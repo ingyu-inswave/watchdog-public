@@ -1,16 +1,23 @@
 """현황 성능 탭(이슈 #20163) — 수집기(`boxstat.Sampler`)의 값으로 JSON 한 벌(`DATA_PATH`)과 화면 뼈대·탭 줄을 짓는다.
 
+등록 PC 를 한 줄씩 견주고 고른 PC(`?pc=`)의 판을 낸다(이슈 #20559). 이 머신은 `boxstat.SAMPLER`, 다른 PC 는 `pcs.SAMPLER.remote(이름)`
+(같은 수집기에 받은 글을 먹인 것)이라 셈은 여기 없다.
+
 - 성능 탭이 현황의 첫 탭이고 주소는 `/infra` 다. 점검 탭은 `/infra/check`, 옛 주소 `/infra/perf` 는 `/infra` 로 302(사용자 답 20163.4).
 - 화면은 뼈대 한 장이고 그리기는 `web/perf.js` 가 `DATA_PATH` 의 JSON 으로 한다. 쪽은 스스로 새로 고치지 않고 5초마다 값만 받는다.
 - 값의 단위: 바이트, B/s, %, 프로세스 CPU 는 코어 하나 = 100. 문턱은 `statusbar.LIMITS` 하나를 읽는다.
 - 명령줄은 수집기가 가린 값(`boxstat.Sampler.cmdline` → `mask_cmdline`)만 나간다. 보이는 줄과 펼친 묶음만 읽는다.
 - 이 모듈은 `console` 을 import 하지 않는다(콘솔은 `__main__` 이라 두 벌이 실린다)."""
+import collections
+import os
 import sqlite3
 import threading
 import time
 
 import boxstat
 import issueload
+import pcperf
+import pcs
 import statusbar
 import ui
 
@@ -26,6 +33,7 @@ MEMBERS = 5
 REST_MIN = 20.0         # 표에 없는 CPU(코어 하나 = 100)가 이만큼은 돼야 「그 밖」 줄을 낸다(r1 결정 18)
 VIEWS = ("name", "one", "issue")
 SORTS = ("cpu", "rss")
+ACT_ICON = "monitoring"  # 「이 화면」의 PC 칸 — 메뉴의 현황과 같은 그래프 아이콘(`icon_scan._constant_icons` 가 읽는다)
 TITLE_TTL_S = 60.0      # 이슈 제목을 이만큼 들고 있는다(이슈별 보기 — 5초마다 DB 를 열지 않는다)
 _TITLES = {}            # N → (읽은 시각, 제목)
 _TITLES_LOCK = threading.Lock()
@@ -141,11 +149,11 @@ def wait_level(psi):
     return statusbar.judge("psi", round(max(vals), 1)) if vals else ""
 
 
-def _state(v, now):
-    """`statusbar._box_fail` 과 같은 규칙 — 첫 값 전이거나 CPU 표본이 둘 미만이면 `start`, 마지막 값이 `GAP_S` 넘게 묵으면 `fail`."""
+def _state(v, now, gap):
+    """`statusbar._box_fail` 과 같은 규칙 — 첫 값 전이거나 CPU 표본이 둘 미만이면 `start`, 마지막 값이 `gap` 넘게 묵으면 `fail`."""
     if v["at"] is None or sum(1 for x in v["cpu_hist"] if x is not None) < 2:
         return "start"
-    return "fail" if abs(now - v["at"]) > boxstat.GAP_S else "ok"
+    return "fail" if abs(now - v["at"]) > gap else "ok"
 
 
 def _limits():
@@ -189,10 +197,15 @@ def _disks(v):
     return out
 
 
-def _procs(sampler, v, q):
-    state = v["procs"]["state"]
+def _procs(seat, q, hidden):
+    sampler, v = seat.sampler, seat.view
+    state = "hidden" if hidden else v["procs"]["state"]
+    if state == "off" and seat.row["state"] in ("ok", "wait") and not seat.row["local"]:
+        state = "measuring"                 # 막 골랐다 — 다른 PC 는 `procs` 를 실은 첫 답이 와야 켜진다
     ptab = sampler.proc_table() if state == "ready" else {"at": None, "count": 0, "rows": ()}
-    got = table(ptab, view=q["view"], sort=q["sort"], n=q["n"], open_key=q["open"], cmd=sampler.cmdline)
+    # 이슈별 보기의 기본 열쇠는 이 머신의 `/proc/<pid>` 를 읽는다 — 다른 PC 의 pid 로 읽으면 남의 프로세스다
+    attr = None if seat.row["local"] else pcperf.RunAttr(seat.runs, sampler.run_of)
+    got = table(ptab, view=q["view"], sort=q["sort"], n=q["n"], open_key=q["open"], cmd=sampler.cmdline, attr=attr)
     rest = None
     if q["view"] == "name" and got["rows"] and v["cpu"] is not None:
         left = round(v["cpu"] * (v["cores"] or len(v["core_pct"])) - got["sum_cpu"], 1)
@@ -200,13 +213,135 @@ def _procs(sampler, v, q):
     return {"state": state, **got, "rest": rest}
 
 
-def reply(sampler, query, *, bad, now):
-    """`GET /infra/perf/data` 의 몸 — 꼴은 계획 `specs/2026-12-09-perf-tab-20163-plan.md` Task 2. `bad` 는 실패한 점검 수(모르면 None)."""
+# ── 등록 PC 줄(이슈 #20559) ──────────────────────────────────────────────────────
+
+# 견줄 PC 하나 — `row` 는 답의 `pcs[]` 한 줄, `view` 는 줄과 아래 판이 함께 읽는 한 회차(따로 읽으면 같은 답 안에서 두 수가 갈린다),
+# `runs` 는 그 PC 에서 도는 `pc_run` 행들, `asked` 는 온 회차가 마지막으로 부른 벽시계(이 머신이면 None).
+Seat = collections.namedtuple("Seat", "row sampler view runs asked")
+
+
+def _with_local(board):
+    """보드에 이 머신이 없으면 맨 앞에 더한다 — 등록한 PC 가 하나도 없어도 한 줄이다."""
+    board = list(board or ())
+    if any(p["ssh"] == "local" for p in board):
+        return board
+    host = os.uname().nodename
+    if any(p["name"] == host for p in board):       # 그 이름을 다른 PC 가 쓴다 — 등록 이름은 ASCII 라 이 글과 안 겹친다
+        host = "이 머신"
+    return [{"name": host, "ssh": "local"}, *board]
+
+
+def _from_sample(s):
+    """30초 표본(`pcs.normalize`)의 값 넷 — 옛 프로그램과, 수집기가 아직 못 먹은 PC 의 몫."""
+    total, avail = s.get("mem_total"), s.get("mem_avail")
+    psi = {"cpu": s.get("psi_cpu10"), "memory": s.get("psi_mem10"), "io": None}
+    return {"ncpu": s.get("nproc"), "load": s.get("load"),
+            "mem": {"used": total - avail, "total": total} if total and avail is not None else None,
+            "psi": psi if any(v is not None for v in psi.values()) else None}
+
+
+def _from_view(v):
+    m = v["mem"]
+    return {"ncpu": v["cores"] or len(v["core_pct"]) or None, "load": None if v["load"] is None else list(v["load"]),
+            "mem": m and {"used": m["used"], "total": m["total"]}, "psi": v["psi"]}
+
+
+def _seat(p, now):
+    local, s = p["ssh"] == "local", p.get("sample") or {}
+    sampler = boxstat.SAMPLER if local else pcs.SAMPLER.remote(p["name"]) or pcperf.RemoteSampler()
     v = sampler.view()
-    q = parse_query(query)
-    return {"at": v["at"], "state": _state(v, now), "t": list(v["t_hist"]), "limits": _limits(), "checks_bad": bad,
-            "cpu": _cpu(v), "psi": v["psi"], "wait": wait_level(v["psi"]), "mem": _mem(v), "swap": _swap(v),
-            "disks": _disks(v), "net": v["net"], "procs": _procs(sampler, v, q)}
+    if local:
+        state = "wait" if v["cpu"] is None else "ok"
+    elif p["kind"] is not None and p["kind"] != "ok":
+        state = "down"
+    elif p["kind"] and (s.get("version") or 0) < pcs.PERF_MIN:
+        state = "old"
+    else:
+        state = "ok" if v["cpu"] is not None and abs(now - v["at"]) <= sampler.gap else "wait"
+    if not local and state != "down" and (state == "old" or v["at"] is None or abs(now - v["at"]) > sampler.gap):
+        sampler = pcperf.RemoteSampler()            # 묵은 값을 지금 값으로 그리지 않는다
+        v, vals = sampler.view(), _from_sample(s)
+    else:
+        vals = _from_view(v)
+    if state == "down":                             # 끊기기 전 그래프만 남긴다
+        vals.update(load=None, mem=None, psi=None)
+    runs = p.get("runs") or []
+    row = {"name": p["name"], "local": local, "state": state, "alert": pcs.alerting(p),
+           "dry": not local and state == "wait" and pcs.SAMPLER.dry(p["name"]), "off": any(r["code"] == "off" for r in p.get("reasons") or ()), **vals,
+           "cpu": v["cpu"] if state == "ok" else None, "hist": list(v["cpu_hist"]), "mem_hist": list(v["mem_hist"]),
+           "runs": [{**{k: r.get(k) for k in ("repo", "kind", "issue_id", "label")}, "mins": pcs.run_mins(r, now)} for r in runs],
+           "last": max((t for t in (v["at"], None if local else p.get("last_ok_at")) if t is not None), default=None),
+           "home": [s["home_size"], s.get("home_free")] if s.get("home_size") and s.get("home_free") is not None else None}
+    return Seat(row, sampler, v, runs, None if local else p.get("at"))
+
+
+def seats(board, now):
+    """견줄 PC 들 — 차례는 보드(`pcs.current_board`) 그대로이고 이 머신이 늘 하나는 있다. 보드를 못 읽었으면 None 을 준다."""
+    return [_seat(p, now) for p in _with_local(board)]
+
+
+def warn(board, now):
+    """탭 줄의 성능 칸 표지 — PC 가운데 하나라도 모자람이면 `warn`(판단 18). 성능·PC·점검 탭이 같은 이것을 읽는다."""
+    return _any_wait(seats(board, now))
+
+
+def _any_wait(all_):
+    return "warn" if any(wait_level(x.row["psi"]) for x in all_) else ""
+
+
+def acts(board):
+    """폰 떠 있는 메뉴 「이 화면」의 PC 마다 한 칸(판단 16) — 줄이 둘 이상일 때만. 대상은 `web/perf.js` 가 줄에 다는 `data-pact` 다."""
+    names = [p["name"] for p in _with_local(board)] if board else []
+    if len(names) < 2:
+        return ()
+
+    def say(n):                                     # 여덟 자(`ui.ACT_NAME_MAX`) — 긴 이름은 끝의 번호가 갈라 주는 일이 많아 가운데를 줄인다
+        return next((t for t in (f"{n} 성능", n) if len(t) <= ui.ACT_NAME_MAX), f"{n[:4]}…{n[-3:]}")
+    return tuple((f"pc:{n}", say(n), ACT_ICON, f"pc-{n}") for n in names[:ui.ACTS_MAX])
+
+
+def _top_state(seat, now):
+    """답의 `state`. 다른 PC 의 `fail`(수집기가 답이 없다)은 온 회차가 멎었을 때만이다 — 꺼진 PC 와 옛 프로그램의 묵은 값은 수집기 탓이 아니다."""
+    base = _state(seat.view, now, seat.sampler.gap)
+    if seat.row["local"] or base == "ok":
+        return base
+    if seat.row["state"] != "down" and seat.asked is not None and now - seat.asked > seat.sampler.gap:
+        return "fail"
+    return "ok" if base == "fail" else base
+
+
+def reply(seat, all_, query, *, bad, now, hidden=False, lost=False):
+    """`GET /infra/perf/data` 의 몸 — 꼴은 계획 `specs/2026-12-09-perf-tab-20163-plan.md` Task 2 와 `specs/2026-12-19-pc-perf-20559-plan.md`.
+    `seat` 은 고른 PC, `all_` 은 견줄 PC 모두(`seats`), `bad` 는 실패한 점검 수(모르면 None), `hidden` 은 프로세스를 안 보는 설정인가,
+    `lost` 는 등록부를 못 읽었나(그때의 한 줄짜리 `pcs` 는 걷힌 것이 아니라 화면이 고른 이름을 잊지 않는다)."""
+    v = seat.view
+    return {"at": v["at"], "state": _top_state(seat, now), "t": list(v["t_hist"]), "limits": _limits(), "checks_bad": bad,
+            "cpu": _cpu(v), "psi": v["psi"], "wait": _any_wait(all_), "mem": _mem(v), "swap": _swap(v),
+            "disks": _disks(v), "net": v["net"], "procs": _procs(seat, parse_query(query), hidden),
+            "pc": seat.row["name"], "now": now, "lost": lost, "pcs": [x.row for x in all_]}
+
+
+def _try(fn, *a):
+    """등록부나 설정을 못 읽어도 이 머신의 값은 낸다 — 못 읽었으면 None."""
+    try:
+        return fn(*a)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def answer(query, *, bad, now):
+    """라우트 몫 — 고른 PC(`?pc=`, 없거나 모르는 이름이면 이 머신)를 정하고 그 PC 의 수집을 살려 둔 뒤 `reply` 를 낸다."""
+    board = _try(pcs.current_board, now)
+    all_ = seats(board, now)
+    want = (query.get("pc") or [""])[0]
+    seat = next((x for x in all_ if x.row["name"] == want), None) or next(x for x in all_ if x.row["local"])
+    if seat.row["local"]:
+        boxstat.SAMPLER.procs_wanted()
+        pcs.SAMPLER.watch(None, False)
+        return reply(seat, all_, query, bad=bad, now=now, lost=board is None)
+    hidden = _try(pcs._setting, "pc.procs") != "same"       # 못 읽었으면 안 본다 — 사람이 끈 것을 DB 가 막혔다고 켜지 않는다
+    pcs.SAMPLER.watch(seat.row["name"], not hidden)
+    return reply(seat, all_, query, bad=bad, now=now, hidden=hidden)
 
 
 def tabs(active, *, bad, warn, sub, pc_bad=None):
@@ -232,12 +367,12 @@ def tabs(active, *, bad, warn, sub, pc_bad=None):
             + f'<span class="tsub">{ui.esc(sub)}</span></div>')
 
 
-def render_page(*, bad, warn, pc_bad=None):
-    """성능 탭 뼈대 — 탭 줄과 `data-perf` 자리 하나. `pc_bad` 는 PC 탭 표지의 `{"down", "fix"}`(`tabs`). 값과 그림은 `web/perf.js` 가 `DATA_PATH` 를 받아 채운다.
+def render_page(*, bad, warn, pc_bad=None, acts=()):
+    """성능 탭 뼈대 — 탭 줄과 `data-perf` 자리 하나. `acts` 는 폰 「이 화면」 칸(이 모듈의 `acts(보드)`). `pc_bad` 는 PC 탭 표지의 `{"down", "fix"}`(`tabs`). 값과 그림은 `web/perf.js` 가 `DATA_PATH` 를 받아 채운다.
     쪽은 스스로 새로 고치지 않는다(`refresh` 없음). `p` 는 이 탭의 멈춤 키, `m` 은 메모리 순 키라 화면 보내기·마킹에서 뗀다
     (`sendkey=False`·`markkey=False`)."""
     body = (f"<style>{ui.INFRA_CSS}{ui.PERF_CSS}</style>" + tabs("perf", bad=bad, warn=warn, sub="5초마다", pc_bad=pc_bad)
             + f'<div class="pf" data-perf data-src="{ui.esc(ui.addr(DATA_PATH))}" data-tick="{TICK_MS}">'
             '<p class="pf-boot">재는 중</p></div>'
             + f"<script>{ui.PERF_JS}</script>")
-    return ui.page("현황", body, active="/infra", recent="현황 · 성능", sendkey=False, markkey=False)
+    return ui.page("현황", body, active="/infra", recent="현황 · 성능", acts=acts, sendkey=False, markkey=False)

@@ -3274,7 +3274,8 @@ PHONE_TOP = {
     "/notifications": ((".fbox-bar input", 1, "이슈 번호·제목 필터 — 남는다"),
                        (".nchips > a.chip", 5, "갈래 칩 — 목록 거르기. 남는다(시안 표 밖)"),
                        (".nchips summary", 1, "종류 더 — 목록 거르기. 남는다(시안 표 밖)")),
-    "/infra": (("div.itabs > a.tab", 3, "성능·PC·점검 탭 — 남는다. 지금 보기를 말한다(이슈 #20163·#20228)"),),
+    "/infra": (("div.itabs > a.tab", 3, "성능·PC·점검 탭 — 남는다. 지금 보기를 말한다(이슈 #20163·#20228)"),
+               ("a.pr[data-pick]", 4, "PC 줄 — 남는다. 지금 어느 PC 를 보는지 말하는 목록이다. 같은 일이 「이 화면」에 있다(이슈 #20559 판단 16)")),
     "/todos": ((".td-at a", 1, "새로 읽기 — 남는다. 아래로 당기면 같은 일이다"),
                (".fbox-bar input", 1, "사유·이슈 번호·제목 필터 — " + _FILTER)),
     # 팀원 요청(이슈 #20494 판 2) — 합류 안 한 관제소의 빈 화면에는 그 다음 걸음 링크 하나만 선다(`/usage` 빈 화면과 같은 처분)
@@ -3323,19 +3324,23 @@ PHONE_EXTRA = ("/issues/1", "/issues/2/talk", "/issues?view=made", "/issues?view
 
 
 def _check_acts(acts):
-    """`acts` 의 꼴을 잰다 — 여덟 넘음·이름 여덟 자 넘음·아이콘 겹침은 `ValueError`(시안 8절 1항)."""
+    """`acts` 의 꼴을 잰다 — 여덟 넘음·이름 여덟 자 넘음·아이콘 겹침은 `ValueError`(시안 8절 1항).
+
+    열쇠가 `<일>:<대상>` 꼴이면 앞이 같은 칸끼리는 아이콘이 같아도 된다 — 한 일을 대상만 바꾼 칸들이라(성능 탭의 PC 마다 한 칸,
+    이슈 #20559) 아이콘을 억지로 가르면 다른 일로 읽힌다."""
     acts = tuple(tuple(a) for a in acts or ())
     if len(acts) > ACTS_MAX:
         raise ValueError(f"acts 는 {ACTS_MAX}칸까지다 — {len(acts)}칸")
-    icons = set()
+    icons = {}
     for a in acts:
         if len(a) != 4 or not all(isinstance(x, str) and x for x in a):
             raise ValueError(f"acts 한 칸은 (열쇠, 이름, 아이콘, 대상) 넷이다 — {a!r}")
         if len(a[1]) > ACT_NAME_MAX:
             raise ValueError(f"acts 이름은 {ACT_NAME_MAX}자까지다 — {a[1]!r}")
-        if a[2] in icons:
+        work, _, who = a[0].partition(":")
+        family = work if who else object()          # 대상이 없는 칸은 저 하나뿐인 일이다
+        if icons.setdefault(a[2], family) != family:
             raise ValueError(f"acts 아이콘이 겹친다 — {a[2]!r}")
-        icons.add(a[2])
     return acts
 
 

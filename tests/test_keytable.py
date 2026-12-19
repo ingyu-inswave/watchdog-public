@@ -210,12 +210,12 @@ def test_face_switch_row():
 
 
 def test_perf_rows_live_on_perf_tab_only():
-    """현황 성능 탭 키 다섯(이슈 #20163) — 그 화면(`[data-perf]`)에서만 되고, 같은 글쇠의 옛 줄(p 화면 보내기·Enter 행 열기·← → 칸
+    """현황 성능 탭 키 다섯(이슈 #20163)과 PC 줄(#20559) — 그 화면(`[data-perf]`)에서만 되고, 같은 글쇠의 옛 줄(p 화면 보내기·Enter 행 열기·← → 칸
     오가기)은 그대로 남는다. 마킹·보내기 줄은 그 글자를 제 것으로 쓰는 화면에서 빠진다(`data-nokey`)."""
     perf = [r for r in keytable.ROWS if r.where == "현황 › 성능"]
-    assert [r.keys for r in perf] == [("p",), ("v",), ("c", "m"), ("←", "→"), ("Enter",)]
+    assert [r.keys for r in perf] == [("p",), ("v",), ("c", "m"), ("←", "→"), ("Enter",), ("j", "k")]
     assert {r.when for r in perf} == {"[data-perf]"} and {r.grp for r in perf} == {"화면 꼴"}
-    assert {r.since for r in perf} == {"2026-12-09"}
+    assert {r.since for r in perf} == {"2026-12-09", "2026-12-19"}      # 뒤는 등록 PC 줄(#20559)
     for k in (("p",), ("Enter",), ("←", "→")):              # 칸과 묶음(#20156)의 셸 줄과 다른 화면 줄(Git 작업대 p, #20292)·대화 면 오가기 Enter(#20301)는 따로 센다
         assert len([r for r in keytable.ROWS if r.keys == k and r.when != keytable._DESK
                     and r.where in ("", "현황 › 성능")]) == 2, k

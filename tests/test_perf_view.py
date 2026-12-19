@@ -1,11 +1,15 @@
 """현황 성능 탭(`perf_view.py`, 이슈 #20163) — 값 JSON 꼴·상태 셋·질의 묶기·프로세스 표·명령줄 가림·탭 줄·뼈대·라우트."""
 import json
 import re
+import time
 
 import pytest
 
 import boxstat
+import defaults
 import helpers
+import pcperf
+import pcs
 import perf_view as pv
 import relayproto
 import statusbar
@@ -38,6 +42,7 @@ def _view(**over):
 
 class Box:
     """가짜 수집기 — `view`·`proc_table`·`cmdline`·`procs_wanted` 만. `cmdline` 을 부른 (pid, 시작 틱) 을 적는다."""
+    gap = boxstat.GAP_S
 
     def __init__(self, rows=(), view=None, at=AT):
         self.v = view or _view()
@@ -64,14 +69,19 @@ ROWS = (P(10, 1, "java", 30.0, 3 * GB), P(11, 1, "tmux", 20.0, GB), P(12, 1, "ja
 
 
 def _reply(box=None, query=None, *, bad=None, now=AT + 1):
-    return pv.reply(box or Box(ROWS), query or {}, bad=bad, now=now)
+    """등록한 PC 가 없는 관제소의 답 — 이 머신 한 줄이다."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(boxstat, "SAMPLER", box or Box(ROWS))
+        return pv.reply(pv.seats([], now)[0], pv.seats([], now), query or {}, bad=bad, now=now)
 
 
 # ── 값 JSON ─────────────────────────────────────────────────────────────────
 
 def test_reply_shape_has_every_top_key():
     got = _reply(bad=1)
-    assert set(got) == {"at", "state", "t", "limits", "checks_bad", "cpu", "psi", "wait", "mem", "swap", "disks", "net", "procs"}
+    assert set(got) == {"at", "state", "t", "limits", "checks_bad", "cpu", "psi", "wait", "mem", "swap", "disks", "net", "procs",
+                        "pc", "now", "lost", "pcs"}
+    assert got["pc"] == got["pcs"][0]["name"] and got["now"] == AT + 1
     assert got["state"] == "ok" and got["checks_bad"] == 1 and got["t"] == [AT - 15, AT - 10, AT - 5, AT]
     assert got["limits"] == {"cpu": 90, "load": 1, "mem": 90, "disk": [85, 95], "psi": 10, "temp": [0, 10]}
     assert set(got["cpu"]) == {"now", "hist", "avg", "max", "cores", "ncpu", "topo", "load", "tasks", "temp"}
@@ -432,3 +442,253 @@ def test_route_data_is_closed_to_tickets_and_guests(relay_srv, box, who):
     code, headers, body = helpers.relay_request(relay_srv, "GET", pv.DATA_PATH, who)
     assert code == 404 and body == b"" and "application/json" not in headers.get("content-type", "")
     assert box.asked == 0
+
+
+# ── 등록 PC 견주기(이슈 #20559) ────────────────────────────────────────────────────
+
+HERE = {"name": "here", "ssh": "local", "slots": 4, "reasons": [], "reach": True, "on_mode": "always", "kind": "ok", "at": AT, "last_ok_at": AT, "runs": [],
+        "sample": {"version": 5, "nproc": 99, "load": [9.0, 9.0, 9.0], "mem_total": 1, "mem_avail": 1, "psi_cpu10": 99.0,
+                   "psi_mem10": 0.0, "home_size": 1000 * GB, "home_free": 380 * GB}}
+SAMPLE = {"version": 5, "nproc": 8, "load": [0.5, 0.4, 0.3], "mem_total": 16 * GB, "mem_avail": 12 * GB, "psi_cpu10": 1.0,
+          "psi_mem10": 2.0, "home_size": 500 * GB, "home_free": 100 * GB}
+
+
+def _far(name="lg", **over):
+    return {"name": name, "ssh": f"user@{name}.example", "slots": 1, "reasons": [], "reach": over.get("kind", "ok") == "ok", "on_mode": "always", "kind": "ok", "at": AT, "last_ok_at": AT - 3,
+            "runs": [], "sample": dict(SAMPLE), **over}
+
+
+class FarBox(Box):
+    """다른 PC 의 수집기 대역 — `gap` 과 실행 id 를 더 안다."""
+    gap = pcperf.GAP_S
+
+    def run_of(self, pid, start):
+        return "r261219-010203-abcdef" if pid == 11 else ""
+
+
+class Pcs:
+    """`pcs.SAMPLER` 대역 — 무엇을 지켜보라고 했나 적는다."""
+
+    def __init__(self, **boxes):
+        self.boxes, self.watched = boxes, []
+
+    def remote(self, name):
+        return self.boxes.get(name)
+
+    def watch(self, name, procs):
+        self.watched.append((name, procs))
+
+    def dry(self, name):
+        return name in getattr(self, "dried", ())
+
+
+@pytest.fixture
+def pool(box, monkeypatch):
+    """`pool(보드, **수집기)` → 대역 `pcs.SAMPLER`."""
+    def make(board, procs="same", **boxes):
+        s = Pcs(**boxes)
+        monkeypatch.setattr(pcs, "SAMPLER", s)
+        monkeypatch.setattr(pcs, "current_board", lambda now=None: [dict(p) for p in board])
+        monkeypatch.setattr(pcs, "_setting", lambda key: {"pc.procs": procs}[key])
+        return s
+    return make
+
+
+def _ask(pc="", now=AT + 1, **q):
+    return pv.answer({**({"pc": [pc]} if pc else {}), **{k: [v] for k, v in q.items()}}, bad=0, now=now)
+
+
+def _by(got):
+    return {r["name"]: r for r in got["pcs"]}
+
+
+def test_rows_follow_the_registry_and_this_machine_reads_boxstat(box, pool):
+    """이 머신 줄은 30초 PC 표본(부하 9, 기다림 99)이 아니라 아래 판과 같은 수집기 값이다."""
+    pool([_far("x1"), HERE, _far("lg")], x1=FarBox(view=_view(cpu=12.0)), lg=FarBox(view=_view(cpu=88.0)))
+    got = _ask()
+    assert [r["name"] for r in got["pcs"]] == ["x1", "here", "lg"] and got["pc"] == "here"
+    r = _by(got)["here"]
+    assert set(r) == {"name", "local", "state", "alert", "off", "dry", "ncpu", "cpu", "hist", "mem", "mem_hist", "load", "psi", "runs", "last", "home"}
+    assert (r["local"], r["state"], r["cpu"], r["ncpu"], r["last"]) == (True, "ok", got["cpu"]["now"], 4, AT)
+    assert r["load"] == got["cpu"]["load"] == [2.5, 2.0, 1.5] and r["psi"] == got["psi"] and r["hist"] == got["cpu"]["hist"]
+    assert r["mem"] == {"used": got["mem"]["used"], "total": got["mem"]["total"]} and r["home"] == [1000 * GB, 380 * GB]
+    x = _by(got)["x1"]
+    assert (x["local"], x["state"], x["cpu"], x["mem_hist"]) == (False, "ok", 12.0, [None, 1, 2, 30 * GB])
+    json.dumps(got, allow_nan=False)
+
+
+def test_unregistered_machine_comes_first_under_its_host_name(box, pool, monkeypatch):
+    import os
+    host = os.uname().nodename
+    pool([])
+    got = _ask()
+    assert [(r["name"], r["local"], r["state"], r["home"]) for r in got["pcs"]] == [(host, True, "ok", None)] and got["pc"] == host
+    pool([_far("lg")], lg=FarBox())
+    assert [r["name"] for r in _ask()["pcs"]] == [host, "lg"]
+    pool([_far(host)], **{host: FarBox()})                      # 그 이름을 다른 PC 가 쓴다 — 두 줄이 한 이름이 되면 못 고른다
+    got = _ask()
+    assert len(_by(got)) == 2 and got["pc"] != host and _ask(host)["pc"] == host
+
+
+def test_a_pc_taken_out_of_use_is_not_an_alarm(box, pool):
+    """빼 둔 PC 가 꺼져도 PC 탭은 위험색을 안 쓴다 — 성능 탭도 같은 판정(`pcs.alerting`)을 읽는다."""
+    off = [{"code": "off", "text": "빼 둠"}, {"code": "down", "text": "닿지 않음"}]
+    pool([HERE, _far("out", kind="conn", sample=None, reasons=off), _far("dead", kind="conn", sample=None, reasons=off[1:])],
+         out=FarBox(), dead=FarBox())
+    got = _by(_ask())
+    assert (got["out"]["state"], got["out"]["alert"], got["out"]["off"]) == ("down", False, True)
+    assert (got["dead"]["state"], got["dead"]["alert"], got["dead"]["off"]) == ("down", True, False)
+
+
+def test_row_states(box, pool):
+    old = dict(SAMPLE, version=4)
+    pool([HERE, _far("ok"), _far("one"), _far("new", kind=None, sample=None, at=None, last_ok_at=None), _far("old", sample=old),
+          _far("down", kind="conn", sample=None), _far("auth", kind="auth", sample=None, on_mode="sometimes"), _far("stale")],
+         ok=FarBox(), one=FarBox(view=_view(cpu=None, cpu_hist=[None])), old=FarBox(), down=FarBox(), auth=pcperf.RemoteSampler(),
+         new=pcperf.RemoteSampler(), stale=FarBox(view=_view(at=AT - 200)))
+    got = _by(_ask())
+    assert {n: r["state"] for n, r in got.items()} == {"here": "ok", "ok": "ok", "one": "wait", "new": "wait", "old": "old",
+                                                       "down": "down", "auth": "down", "stale": "wait"}
+    assert got["down"]["alert"] and not got["auth"]["alert"]
+    d = got["down"]                                             # 끊기기 전 그래프와 마지막 닿음만 — 묵은 값을 지금 값으로 안 낸다
+    assert d["cpu"] is d["mem"] is d["load"] is d["psi"] is d["home"] is None and d["hist"] == [None, 40.0, 60.0, 50.0]
+    assert d["last"] == AT                                      # 빠른 회차가 온 회차보다 나중에 닿았다
+    o = got["old"]                                              # 판 4 는 표본으로 낸다
+    assert o["cpu"] is None and o["hist"] == [] and o["ncpu"] == 8 and o["load"] == [0.5, 0.4, 0.3]
+    assert o["mem"] == {"used": 4 * GB, "total": 16 * GB} and o["psi"] == {"cpu": 1.0, "memory": 2.0, "io": None}
+    assert got["one"]["mem"]["total"] == 64 * GB                # 첫 표본에서 메모리·부하는 먼저 선다
+    assert got["stale"]["cpu"] is None and got["stale"]["mem"]["total"] == 16 * GB
+    assert got["new"]["mem"] is None and got["new"]["ncpu"] is None and got["new"]["last"] is None
+
+
+def test_every_state_can_be_picked(box, pool):
+    pool([HERE, _far("new", kind=None, sample=None, at=None, last_ok_at=None), _far("old", sample=dict(SAMPLE, version=4)),
+          _far("down", kind="conn", sample=None)], old=pcperf.RemoteSampler(), down=FarBox())
+    for name in ("new", "old", "down"):
+        got = _ask(name)
+        assert got["pc"] == name and got["state"] != "fail"
+        json.dumps(got, allow_nan=False)
+    # 오래 꺼진 PC 를 골라도 「수집기가 답이 없다」 띠가 안 선다 — 멎은 것은 수집기가 아니다
+    assert _ask("down", now=AT + 9000)["state"] == "ok"
+    # 온 회차가 멎었다 — 닿던 PC 의 값이 통째로 묵는다
+    assert _ask("old", now=AT + 9000)["state"] == "fail"
+
+
+def test_picking_a_remote_pc_shows_its_panels_and_leaves_this_machine_alone(box, pool):
+    far = FarBox((P(10, 1, "node", 70.0, GB),), _view(cpu=77.0))
+    s = pool([HERE, _far("lg")], lg=far)
+    got = _ask("lg", view="one")
+    assert got["pc"] == "lg" and got["cpu"]["now"] == 77.0 and got["procs"]["rows"][0]["name"] == "node"
+    assert s.watched == [("lg", True)] and box.asked == 0 and far.asked == 0 and box.read == []
+    assert far.read == [(10, 1)]                                # 이 머신의 pid 10 을 읽지 않는다
+    got = _ask()
+    assert s.watched[-1] == (None, False) and box.asked == 1 and got["procs"]["rows"][0]["name"] == "java"
+
+
+def test_remote_gap_is_ninety_seconds(box, pool):
+    pool([HERE, _far("lg")], lg=FarBox())
+    assert _ask("lg", now=AT + 60)["state"] == "ok" and _ask(now=AT + 60)["state"] == "fail"
+
+
+def test_unknown_pc_falls_back_to_this_machine(box, pool):
+    s = pool([HERE, _far("lg")], lg=FarBox())
+    assert _ask("gone")["pc"] == "here" and s.watched == [(None, False)] and box.asked == 1
+
+
+def test_setting_off_hides_processes_without_asking(box, pool):
+    far = FarBox(ROWS)                                          # 설정을 막 바꿨다 — 앞 표가 남아 있어도 안 낸다
+    s = pool([HERE, _far("lg")], procs="off", lg=far)
+    got = _ask("lg")
+    assert s.watched == [("lg", False)] and far.read == []
+    assert got["procs"]["state"] == "hidden" and got["procs"]["rows"] == [] and got["procs"]["count"] == 0
+    assert _ask()["procs"]["state"] == "ready"                  # 이 머신의 표는 그대로다
+
+
+def test_remote_table_waits_as_measuring(box, pool):
+    pool([HERE, _far("lg")], lg=FarBox(view=_view(procs={"state": "off", "by_cpu": []})))
+    assert _ask("lg")["procs"]["state"] == "measuring"
+
+
+def test_remote_issue_view_groups_by_the_run_that_was_sent(box, pool, monkeypatch):
+    monkeypatch.setattr(pv, "_db_titles", lambda ids: {})
+
+    class Never:
+        def key(self, pid, start):
+            raise AssertionError("이 머신의 프로세스를 들여다봤다")
+    monkeypatch.setattr(pv.issueload, "ATTR", Never())
+    run = {"run_id": "r261219-010203-abcdef", "issue_id": 20559, "repo": "edge", "kind": "gate", "label": "머지",
+           "started": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(AT - 600))}
+    pool([HERE, _far("lg", runs=[run])], lg=FarBox(ROWS))
+    got = _ask("lg", view="issue")
+    assert {r["key"] for r in got["procs"]["rows"]} == {"i:20559", "o:"}
+    assert _by(got)["lg"]["runs"] == [{"repo": "edge", "kind": "gate", "issue_id": 20559, "label": "머지", "mins": 10}]
+
+
+def test_wait_counts_every_pc(box, pool):
+    hot = {"cpu": 30.0, "memory": 0.0, "io": 0.0}
+    pool([HERE, _far("lg")], lg=FarBox(view=_view(psi=hot)))
+    assert _ask()["wait"] == "warn" and pv.warn([HERE, _far("lg")], AT) == "warn"
+    pool([HERE, _far("lg", kind="conn", sample=None)], lg=FarBox(view=_view(psi=hot)))
+    assert _ask()["wait"] == "" and pv.warn(None, AT) == ""     # 안 닿는 PC 의 묵은 기다림은 안 센다
+
+
+def test_unreadable_registry_still_shows_this_machine(box, pool, monkeypatch):
+    pool([HERE])
+
+    def boom(now=None):
+        raise RuntimeError("db")
+    monkeypatch.setattr(pcs, "current_board", boom)
+    got = _ask("lg")
+    assert len(got["pcs"]) == 1 and got["pcs"][0]["local"] and got["state"] == "ok"
+    assert got["lost"] is True                  # 한 줄뿐인 답을 「걷힌 이름」으로 읽지 않게
+
+
+def test_a_pc_that_never_gives_values_says_so(box, pool):
+    s = pool([HERE, _far("lg"), _far("x1")], lg=FarBox(view=_view(cpu=None, cpu_hist=[None])), x1=FarBox())
+    s.dried = ("lg", "x1")
+    got = _by(_ask())
+    assert (got["lg"]["state"], got["lg"]["dry"], got["x1"]["dry"]) == ("wait", True, False) and _ask()["lost"] is False
+
+
+def test_unreadable_setting_hides(box, pool, monkeypatch):
+    """볼지 모르면 안 본다 — 사람이 끈 것을 DB 가 막혔다고 켜지 않는다."""
+    s = pool([HERE, _far("lg")], lg=FarBox(ROWS))
+
+    def boom(key):
+        raise RuntimeError("db")
+    monkeypatch.setattr(pcs, "_setting", boom)
+    assert _ask("lg")["procs"]["state"] == "hidden" and s.watched == [("lg", False)]
+
+
+def test_setting_spec():
+    sp = defaults.spec("pc.procs")
+    assert (sp.group, sp.default, [v for v, _l in sp.options]) == ("pcperf", "same", ["same", "off"])
+    gids = [g for g, _t in defaults.GROUPS]
+    assert gids[gids.index("pcpick") + 1] == "pcperf"
+
+
+def test_phone_acts_one_per_pc_only_when_there_are_two():
+    import ui
+    assert pv.acts([HERE]) == () and pv.acts(None) == ()
+    got = pv.acts([_far("lg"), HERE])
+    assert [(n, t) for _k, n, _i, t in got] == [("lg 성능", "pc-lg"), ("here 성능", "pc-here")]
+    assert len(pv.acts([_far("lg")])) == 2                      # 등록 안 한 이 머신도 한 줄이다
+    many = [HERE] + [_far(f"build-server-{i:02d}") for i in range(12)]
+    got = pv.acts(many)
+    assert len(got) == ui.ACTS_MAX and len({n for _k, n, _i, _t in got}) == len(got)     # 긴 이름도 서로 갈린다
+    h = pv.render_page(bad=None, warn="", acts=got)
+    assert 'data-fab-pact="pc-here"' in h and "data-fab-pact" not in pv.render_page(bad=None, warn="")
+
+
+def test_route_passes_the_picked_pc(box, pool, monkeypatch):
+    import urllib.request
+
+    import console
+    s = pool([HERE, _far("lg")], lg=FarBox(view=_view(cpu=77.0, at=time.time())))
+    monkeypatch.setattr(console, "_load_snapshot", lambda: None)
+    with helpers.LiveConsole() as c:
+        with urllib.request.urlopen(c.base + pv.DATA_PATH + "?pc=lg", timeout=10) as r:
+            got = json.load(r)
+        _code, page = c.get(pv.PATH + "?pc=lg")
+    assert got["pc"] == "lg" and got["cpu"]["now"] == 77.0 and s.watched == [("lg", True)]
+    assert 'data-fab-pact="pc-lg"' in page

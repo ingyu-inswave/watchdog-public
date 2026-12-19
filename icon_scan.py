@@ -53,6 +53,7 @@ def _constant_icons(nav=True):
     import merge_rows_view
     import notifications
     import pace
+    import perf_view
     import plainlist
     import repos_page
     import retention_clean_page
@@ -116,6 +117,7 @@ def _constant_icons(nav=True):
             | {settings_page.ACT_TOC[2]}
             # 처리량 단계 「이 화면」 칸(이슈 #20511 판 2) — `page(acts=…)` 튜플의 아이콘 열
             | {ic for _k, _n, ic, _t in pace.LIMIT_ACTS}
+            | {perf_view.ACT_ICON}              # 성능 탭 「이 화면」의 PC 칸(이슈 #20559)
             # 대화 목록 행의 상태 아이콘(이슈 #20544) — `plainlist.STATES` 튜플의 둘째 열. 상태 점인 줄은 이름이 없다.
             | {ic for _w, ic in plainlist.STATES.values() if ic}
             # 업데이트 화면의 상태 다섯 갈래와 「이 화면」 칸(이슈 #20310) — `update_page.STATE`·`ACT_*` 튜플의 아이콘 열.

@@ -202,15 +202,40 @@ def mask_cmdline(text):
     return _LONG.sub(lambda m: MASK if _random(m.group(0)) else m.group(0), text)
 
 
+def shown_cmdline(text):
+    """명령줄 글 → 화면에 나갈 글. 자르기 전에 가린다 — 자른 끝에 걸린 긴 토큰이 40자 아래로 짧아져 가리기를 빠져나가지 않게."""
+    text = mask_cmdline(text.strip())
+    return text[:CMD_MAX] + "…" if len(text) > CMD_MAX else text
+
+
 def _pct(was, cur):
     """두 (busy, total) 사이의 사용률. 커널의 `iowait` 은 줄기도 해서 0~100 으로 묶는다."""
     total = cur[1] - was[1]
     return min(100.0, max(0.0, (cur[0] - was[0]) * 100 / total)) if total > 0 else None
 
 
-def _read(*parts):
-    with open(os.path.join(*parts), encoding="utf-8", errors="replace") as f:
-        return f.read()
+class OsFS:
+    """수집기가 파일에 닿는 자리 모두 — 이 머신의 것이다. 다른 PC 는 받은 글로 같은 메서드를 낸다(`pcperf.SnapFS`, 이슈 #20559).
+    셈은 `Sampler` 한 벌이고 갈리는 것은 이 자리뿐이다."""
+    listdir = staticmethod(os.listdir)
+    exists = staticmethod(os.path.exists)
+    real = staticmethod(os.path.realpath)
+    glob = staticmethod(glob.glob)
+
+    @staticmethod
+    def read(path):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+
+    @staticmethod
+    def read_bytes(path):
+        with open(path, "rb", 0) as f:
+            return f.read()
+
+    @staticmethod
+    def disk_rows(mounts):
+        """`mounts`(`/proc/mounts` 꼴 파일)의 디스크와 `/` 마다 한 줄(`retention.df_rows`)."""
+        return retention.df_rows(["/", *retention.disk_mounts(mounts)])
 
 
 def _try(fn, *a):
@@ -223,12 +248,20 @@ def _try(fn, *a):
 class Sampler:
     """`tick`·`walk` 는 수집 스레드 하나만 부른다. `view`·`procs_wanted`·`proc_table`·`cmdline` 은 아무 요청 스레드나 부른다.
 
-    `now` 는 `clock`(단조 시계)의 값이다 — 고리(`_loop`)도 같은 `clock` 을 쓴다."""
+    `now` 는 `clock`(단조 시계)의 값이다 — 고리(`_loop`)도 같은 `clock` 을 쓴다.
 
-    def __init__(self, *, proc="/proc", sys="/sys", clock=time.monotonic, wall=time.time):
+    `pcperf.RemoteSampler` 가 바꾸는 자리 — `_fs`·`gap`·`hz`·`page`(기계마다 다르다)와 `_push`·`_asking`·`_scan`·`cmdline`."""
+
+    def __init__(self, *, proc="/proc", sys="/sys", clock=time.monotonic, wall=time.time, fs=None):
         self._proc, self._sys, self.clock, self._wall = proc, sys, clock, wall
+        self._fs = fs or OsFS()
+        self.gap, self.hz, self.page = GAP_S, HZ, PAGE
         self.wake = threading.Event()
         self._lock = threading.Lock()       # `_asked`·`_procs`·`_table`·`_cmd` 몫 — 두 쪽이 함께 쓴다
+        self._reset()
+
+    def _reset(self):
+        """아무것도 안 잰 처음으로."""
         self._at = self._cpu = self._net = None     # 앞 표본
         self._vm = self._ds = None          # 앞 표본 — swap 쪽 수, diskstats
         self._cpu_hist = collections.deque(maxlen=KEEP)
@@ -275,17 +308,12 @@ class Sampler:
                 return self._cmd[key]
         text = None
         try:
-            with open(f"{self._proc}/{pid}/cmdline", "rb", 0) as f:
-                raw = f.read()
-            with open(f"{self._proc}/{pid}/stat", "rb", 0) as f:
-                same = proc_stat(f.read())[3] == start
+            raw = self._fs.read_bytes(f"{self._proc}/{pid}/cmdline")
+            same = proc_stat(self._fs.read_bytes(f"{self._proc}/{pid}/stat"))[3] == start
         except _BAD:
             same = False
         if same:
-            # 자르기 전에 가린다 — 자른 끝에 걸린 긴 토큰이 40자 아래로 짧아져 가리기를 빠져나가지 않게
-            text = mask_cmdline(raw.replace(b"\0", b" ").decode("utf-8", "replace").strip())
-            if len(text) > CMD_MAX:
-                text = text[:CMD_MAX] + "…"
+            text = shown_cmdline(raw.replace(b"\0", b" ").decode("utf-8", "replace"))
         with self._lock:
             if len(self._cmd) >= CMD_KEEP:
                 self._cmd.clear()
@@ -301,29 +329,39 @@ class Sampler:
             self._procs = {"state": "measuring", "by_cpu": []}
         self.wake.set()
 
+    def _text(self, *parts):
+        return self._fs.read(os.path.join(*parts))
+
+    def _push(self, ring, value, blank=None):
+        """고리에 이번 값을 넣는 유일한 자리 — 이 머신은 한 회차에 한 칸이다. `blank` 는 그 고리의 빈칸 꼴이다."""
+        ring.append(value)
+
+    def _since(self, now):
+        """앞 표본부터의 초 — 없거나 `gap` 보다 멀거나 시계가 안 나아갔으면 None(차를 내지 않는다)."""
+        dt = None if self._at is None else now - self._at
+        return dt if dt is not None and 0 < dt <= self.gap else None
+
     def tick(self, now):
         """한 회차 — 총량을 재고, 물음이 살아 있으면 프로세스도 훑는다."""
-        dt = None if self._at is None else now - self._at
-        if dt is not None and not 0 < dt <= GAP_S:
-            dt = None
-        stat = _try(_read, self._proc, "stat")     # 글 하나로 CPU 틱과 태스크 수를 둘 다 읽는다
+        dt = self._since(now)
+        stat = _try(self._text, self._proc, "stat")     # 글 하나로 CPU 틱과 태스크 수를 둘 다 읽는다
         cpu = None if stat is None else _try(cpu_ticks, stat)
         tasks = None if stat is None else _try(procs_counts, stat)
         pct, cores = self._cpu_pct(cpu, dt)
-        self._cpu_hist.append(pct)
-        at, temp, m = self._wall(), self._temp(), _try(lambda: mem(_read(self._proc, "meminfo")))
-        self._t_hist.append(at)
-        self._temp_hist.append(temp and temp["now"])
-        self._mem_hist.append(m and m["used"])
+        self._push(self._cpu_hist, pct)
+        at, temp, m = self._wall(), self._temp(), _try(lambda: mem(self._text(self._proc, "meminfo")))
+        self._push(self._t_hist, at)
+        self._push(self._temp_hist, temp and temp["now"])
+        self._push(self._mem_hist, m and m["used"])
         if self._topo is None:
             self._topo = self._read_topo()
-        texts = {k: _try(_read, self._proc, "pressure", k) for k in ("cpu", "memory", "io")}     # 자원마다 한 번만 읽는다
+        texts = {k: _try(self._text, self._proc, "pressure", k) for k in ("cpu", "memory", "io")}     # 자원마다 한 번만 읽는다
         psi = {k: None if t is None else _try(pressure, t) for k, t in texts.items()}
         psi60 = {k: None if texts[k] is None else _try(pressure, texts[k], "avg60") for k in ("cpu", "memory")}
-        disk = _try(lambda: retention.df_rows(["/", *retention.disk_mounts(os.path.join(self._proc, "mounts"))]) or None)
+        disk = _try(lambda: self._fs.disk_rows(os.path.join(self._proc, "mounts")) or None)
         self._totals = {
             "at": at, "cores": len(cores) or None, "cpu": pct, "core_pct": cores, "cpu_hist": list(self._cpu_hist),
-            "load": _try(lambda: load(_read(self._proc, "loadavg"))), "temp": temp, "mem": m, "disk": disk,
+            "load": _try(lambda: load(self._text(self._proc, "loadavg"))), "temp": temp, "mem": m, "disk": disk,
             "net": self._net_rows(dt),
             "t_hist": list(self._t_hist), "temp_hist": list(self._temp_hist), "mem_hist": list(self._mem_hist),
             "psi": psi if any(v is not None for v in psi.values()) else None,
@@ -337,33 +375,33 @@ class Sampler:
     def _swap_rows(self):
         """swap 장치마다 지금 값 + used 8분 고리, zram 장치는 `mm_stat` 도. 사라진 장치의 고리는 버린다.
         `/proc/swaps` 를 이번만 못 읽었으면 빈 목록이고 고리는 둔다."""
-        rows = _try(lambda: swaps(_read(self._proc, "swaps")))
+        rows = _try(lambda: swaps(self._text(self._proc, "swaps")))
         if rows is None:
             return []
         hist = {}
         for r in rows:
             h = hist[r["name"]] = self._swap_hist.get(r["name"]) or collections.deque(maxlen=KEEP)
-            h.append(r["used"])
+            self._push(h, r["used"])
             r["hist"] = list(h)
-            r["zram"] = (_try(lambda: zram_stat(_read(self._sys, "block", os.path.basename(r["name"]), "mm_stat")))
+            r["zram"] = (_try(lambda: zram_stat(self._text(self._sys, "block", os.path.basename(r["name"]), "mm_stat")))
                          if r["kind"] == "zram" else None)
         self._swap_hist = hist
         return rows
 
     def _swap_io(self, dt):
         """swap 읽기·쓰기 속도(바이트/초) — `pswpin`·`pswpout` 쪽 수의 차 × 쪽 크기 ÷ 사이. 줄었으면 이 표본은 버린다."""
-        was, cur = self._vm, _try(lambda: vmstat_swap(_read(self._proc, "vmstat")))
+        was, cur = self._vm, _try(lambda: vmstat_swap(self._text(self._proc, "vmstat")))
         rates = None, None
         if dt and was and cur and cur[0] >= was[0] and cur[1] >= was[1]:
-            rates = (cur[0] - was[0]) * PAGE / dt, (cur[1] - was[1]) * PAGE / dt
+            rates = (cur[0] - was[0]) * self.page / dt, (cur[1] - was[1]) * self.page / dt
         self._vm = cur
-        self._swap_io_hist.append(rates)
+        self._push(self._swap_io_hist, rates, (None, None))
         return {"in": rates[0], "out": rates[1], "hist": [list(x) for x in self._swap_io_hist]}
 
     def _disk_io(self, disk, dt, now):
         """`disk` 행(마운트)마다 하나, 같은 순서 — 그 마운트가 앉은 디스크(파티션이면 부모)의 읽기·쓰기 속도·바쁨·온도."""
-        was, cur = self._ds or {}, _try(lambda: diskstats(_read(self._proc, "diskstats")))
-        devs = _try(lambda: mount_devs(_read(self._proc, "mounts"))) or {}
+        was, cur = self._ds or {}, _try(lambda: diskstats(self._text(self._proc, "diskstats")))
+        devs = _try(lambda: mount_devs(self._text(self._proc, "mounts"))) or {}
         hist, rows = {}, []
         for d in disk or ():
             part = devs.get(d["path"])
@@ -374,7 +412,7 @@ class Sampler:
                 r, w = (b[0] - a[0]) * SECTOR / dt, (b[1] - a[1]) * SECTOR / dt
                 busy = min(100.0, max(0.0, (b[2] - a[2]) * 100 / (dt * 1000)))
             h = hist[d["path"]] = self._disk_hist.get(d["path"]) or collections.deque(maxlen=KEEP)
-            h.append(None if r is None else r + w)
+            self._push(h, None if r is None else r + w)
             rows.append({"path": d["path"], "dev": dev, "kind": kind, "temp": self._disk_temp(part, temp_at, now),
                          "r": r, "w": w, "busy": busy, "hist": list(h)})
         self._ds, self._disk_hist = cur, hist
@@ -388,7 +426,7 @@ class Sampler:
         was = self._dtemp.get(temp_at)
         if was and 0 <= now - was[0] < DISK_TEMP_S:
             return was[1]
-        temp = _try(lambda: int(_read(temp_at)) / 1000)
+        temp = _try(lambda: int(self._text(temp_at)) / 1000)
         if temp is None:                    # 드라이버를 다시 실으면 hwmon 번호가 바뀐다 — 다음 회차에 다시 찾는다
             self._blk.pop(part, None)
             self._dtemp.pop(temp_at, None)
@@ -403,14 +441,15 @@ class Sampler:
         if got is None:
             link = os.path.join(self._sys, "class/block", name)
             disk = name
-            if os.path.exists(os.path.join(link, "partition")):
-                disk = os.path.basename(os.path.dirname(os.path.realpath(link)))
+            if self._fs.exists(os.path.join(link, "partition")):
+                disk = os.path.basename(os.path.dirname(self._fs.real(link)))
             if disk.startswith("nvme"):
                 kind = "NVMe SSD"
             else:
-                kind = {"1": "HDD", "0": "SSD"}.get((_try(_read, self._sys, "block", disk, "queue/rotational") or "").strip(), "")
+                kind = {"1": "HDD", "0": "SSD"}.get((_try(self._text, self._sys, "block", disk, "queue/rotational") or "").strip(), "")
             dev = glob.escape(os.path.join(self._sys, "block", disk, "device"))
-            temps = sorted(glob.glob(f"{dev}/hwmon*/temp1_input")) + sorted(glob.glob(f"{dev}/hwmon/hwmon*/temp1_input"))
+            temps = (sorted(self._fs.glob(f"{dev}/hwmon*/temp1_input"))
+                     + sorted(self._fs.glob(f"{dev}/hwmon/hwmon*/temp1_input")))
             got = self._blk[name] = (disk, kind, temps[0] if temps else None)
         return got
 
@@ -419,13 +458,13 @@ class Sampler:
         코어 수는 `topology/core_id` 의 서로 다른 값 수다. 못 읽으면 코어·스레드가 None 이다."""
         root = os.path.join(self._sys, "devices/system/cpu")
         ids = {}
-        for d in _try(os.listdir, root) or ():
+        for d in _try(self._fs.listdir, root) or ():
             if d.startswith("cpu") and d[3:].isdigit():
-                c = _try(lambda: int(_read(root, d, "topology/core_id")))   # noqa: B023 — 그 자리에서 부른다
+                c = _try(lambda: int(self._text(root, d, "topology/core_id")))   # noqa: B023 — 그 자리에서 부른다
                 if c is not None:
                     ids[int(d[3:])] = c
-        p = _try(lambda: cpu_list(_read(self._sys, "devices/cpu_core/cpus")))
-        e = _try(lambda: cpu_list(_read(self._sys, "devices/cpu_atom/cpus")))
+        p = _try(lambda: cpu_list(self._text(self._sys, "devices/cpu_core/cpus")))
+        e = _try(lambda: cpu_list(self._text(self._sys, "devices/cpu_atom/cpus")))
         if p and e:
             pc = len({ids[i] for i in p if i in ids}) or None
             return {"kind": "hybrid", "p": p, "e": e, "p_cores": pc, "threads": len(p) // pc if pc else None}
@@ -444,11 +483,11 @@ class Sampler:
 
     def _net_rows(self, dt):
         """실물 장치(`/sys/class/net/<dev>/device` 가 있는 것)만 — `wg0`·`docker0`·`veth*` 를 더하면 같은 바이트를 두 번 센다."""
-        was, cur = self._net or {}, _try(lambda: net(_read(self._proc, "net/dev")))
+        was, cur = self._net or {}, _try(lambda: net(self._text(self._proc, "net/dev")))
         if cur is None:
             devs = list(self._net_hist)     # 이번만 못 읽었다 — 알던 장치를 빈 값으로 잇는다
         else:
-            cur = {d: v for d, v in cur.items() if os.path.exists(os.path.join(self._sys, "class/net", d, "device"))}
+            cur = {d: v for d, v in cur.items() if self._fs.exists(os.path.join(self._sys, "class/net", d, "device"))}
             devs = list(cur)
         hist, rows = {}, []
         for d in devs:
@@ -458,7 +497,7 @@ class Sampler:
                 rates = (b[0] - a[0]) / dt, (b[1] - a[1]) / dt
             hist[d] = self._net_hist.get(d) or (collections.deque(maxlen=KEEP), collections.deque(maxlen=KEEP))
             for h, r in zip(hist[d], rates):
-                h.append(r)
+                self._push(h, r)
             rows.append({"dev": d, "rx": rates[0], "tx": rates[1],
                          "rx_hist": list(hist[d][0]), "tx_hist": list(hist[d][1])})
         self._net, self._net_hist = cur, hist
@@ -466,7 +505,7 @@ class Sampler:
         return sorted(rows, key=lambda r: (-sum(x or 0 for x in r["rx_hist"] + r["tx_hist"]), r["dev"]))
 
     def _temp(self):
-        milli = lambda tail: int(_read(self._temp_at + tail)) / 1000    # noqa: E731
+        milli = lambda tail: int(self._text(self._temp_at + tail)) / 1000    # noqa: E731
         for _ in range(2):                  # 찾아 둔 자리에서 못 읽으면 한 번 다시 찾는다(드라이버를 다시 실으면 번호가 바뀐다)
             if self._temp_at is None:
                 self._temp_at = _try(self._find_temp)
@@ -481,36 +520,45 @@ class Sampler:
     def _find_temp(self):
         """`coretemp` 의 `Package id 0` 자리. hwmon 번호는 부팅마다 바뀌어 이름으로 찾는다."""
         root = os.path.join(self._sys, "class/hwmon")
-        for d in sorted(os.listdir(root)):
-            if (_try(_read, root, d, "name") or "").strip() != "coretemp":
+        for d in sorted(self._fs.listdir(root)):
+            if (_try(self._text, root, d, "name") or "").strip() != "coretemp":
                 continue
-            for f in sorted(os.listdir(os.path.join(root, d))):
-                if f.endswith("_label") and (_try(_read, root, d, f) or "").strip() == "Package id 0":
+            for f in sorted(self._fs.listdir(os.path.join(root, d))):
+                if f.endswith("_label") and (_try(self._text, root, d, f) or "").strip() == "Package id 0":
                     return os.path.join(root, d, f.removesuffix("_label"))
         return None
+
+    def _asking(self, now):
+        """프로세스를 훑을까 — `_lock` 을 쥔 채 부른다."""
+        return self._asked is not None and now - self._asked < PROC_KEEP_S
+
+    def _scan(self):
+        """지금 프로세스 — `{(pid, 시작 틱): 쓴 틱}`, `{같은 열쇠: (이름, rss 쪽)}`."""
+        ticks, names = {}, {}
+        read = self._fs.read_bytes
+        for pid in _try(self._fs.listdir, self._proc) or ():
+            if not pid.isdigit():
+                continue
+            try:
+                name, used, rss, start = proc_stat(read(f"{self._proc}/{pid}/stat"))
+            except _BAD:                    # 목록을 뜬 뒤에 끝난 프로세스
+                continue
+            ticks[int(pid), start] = used
+            names[int(pid), start] = name, rss
+        return ticks, names
 
     def walk(self, now):
         """물음이 살아 있으면 프로세스를 한 번 훑는다. 아니면 바탕과 순위를 버린다."""
         with self._lock:
-            if self._asked is None or now - self._asked >= PROC_KEEP_S:
+            if not self._asking(now):
                 self._base, self._procs, self._table = None, {"state": "off", "by_cpu": []}, _NO_TABLE
                 return
         dt = None if self._base is None else now - self._base[0]
         if dt is not None and 0 <= dt < PROC_MIN_S:
             return
-        ticks, names = {}, {}
-        for pid in _try(os.listdir, self._proc) or ():
-            if not pid.isdigit():
-                continue
-            try:
-                with open(f"{self._proc}/{pid}/stat", "rb", 0) as f:
-                    name, used, rss, start = proc_stat(f.read())
-            except _BAD:                    # 목록을 뜬 뒤에 끝난 프로세스
-                continue
-            ticks[int(pid), start] = used
-            names[int(pid), start] = name, rss
+        ticks, names = self._scan()
         top = rows = None
-        if ticks and dt is not None and 0 < dt <= GAP_S:
+        if ticks and dt is not None and 0 < dt <= self.gap:
             top, rows = self._rank(ticks, names, dt)
         self._base = (now, ticks) if ticks else None
         table = _NO_TABLE if rows is None else {"at": self._wall(), "count": len(rows), "rows": rows}
@@ -531,8 +579,8 @@ class Sampler:
             r[0] += 1
             r[1] += d
             r[2] += rss
-            procs.append(Proc(key[0], key[1], name, d * 100 / HZ / dt, rss * PAGE))
-        rows = [{"name": k, "n": n, "cpu": t * 100 / HZ / dt, "rss": rss * PAGE} for k, (n, t, rss) in by.items()]
+            procs.append(Proc(key[0], key[1], name, d * 100 / self.hz / dt, rss * self.page))
+        rows = [{"name": k, "n": n, "cpu": t * 100 / self.hz / dt, "rss": rss * self.page} for k, (n, t, rss) in by.items()]
         top = sorted(rows, key=lambda r: (-r["cpu"], -r["rss"], r["name"]))[:TOP]
         return top, tuple(sorted(procs, key=lambda p: (-p.cpu, -p.rss, p.pid)))
 

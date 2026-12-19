@@ -229,10 +229,18 @@ def test_live_lines_are_informational():
 
 def test_version_two_copy_asks_for_a_new_copy():
     lines, ok = _check(dict(PROBE), stat=dict(STAT, version=2))
-    assert not ok and f"✘ PC 쪽 프로그램 판이 낮다(2 < {pcagent.AGENT_VERSION}) — 다시 복사한다" in lines and any("$ scp " in x for x in lines)
+    assert not ok and f"✘ PC 쪽 프로그램 판이 낮다(2 < {pcs.AGENT_MIN}) — 다시 복사한다" in lines and any("$ scp " in x for x in lines)
 
 def test_agent_version_four_carries_java_and_the_pc_name():
-    assert pcagent.AGENT_VERSION == 4          # java 낱말과 PC 이름 표지는 판 4 부터 — 3 이하 PC 는 복사부터
+    assert pcs.AGENT_MIN == 4                  # java 낱말과 PC 이름 표지는 판 4 부터 — 3 이하 PC 는 복사부터
+
+def test_version_four_copy_works_but_says_the_perf_values_need_five():
+    lines, ok = _check(dict(PROBE), stat=dict(STAT, version=4))
+    assert ok and not any(x.startswith("✘") for x in lines)
+    note = "✔ PC 쪽 프로그램 판 4 — 성능 탭의 CPU·프로세스 값은 판 5 부터다. 다시 복사하면 나온다"
+    assert note in lines and any("$ scp " in x for x in lines)
+    lines, ok = _check(dict(PROBE), stat=dict(STAT, version=pcagent.AGENT_VERSION))
+    assert ok and f"✔ PC 쪽 프로그램 판 {pcagent.AGENT_VERSION}" in lines and not any("판 5 부터다" in x for x in lines)
 
 def test_java_line_is_informational_and_names_what_it_gates():
     ok_java = {"path": "/usr/bin/java", "version": "17.0"}

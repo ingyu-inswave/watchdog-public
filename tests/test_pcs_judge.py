@@ -253,6 +253,7 @@ def test_non_numeric_psi_is_unread_not_a_crash():
     assert b[0]["takes"] is True
 
 
-def test_version_three_is_taken_out():
-    assert pcagent.AGENT_VERSION == 4          # 판 6 — java 낱말·PC 이름 표지. 3 이하 PC 는 복사부터
+def test_version_three_is_taken_out_but_four_still_takes_work():
+    assert pcagent.AGENT_VERSION == 5 and pcs.AGENT_MIN == 4     # 5 는 `perf` 동사 — 일 경로는 4 와 같다
     assert codes(ROW, _st(version=3)) == ["agent"] and codes(ROW, _st(version=2)) == ["agent"] and codes(ROW, _st()) == []
+    assert codes(ROW, _st(version=4)) == []                      # 판 4 PC 는 복사 전에도 일을 받는다

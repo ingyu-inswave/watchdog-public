@@ -44,13 +44,7 @@ def _codes(p):
     return [r["code"] for r in p["reasons"]]
 
 
-def _alerting(p):
-    """알릴 PC 인가 — 늘 켜 둠·빼 두지 않음·잰 적 있음·`reach` 가 거짓(`reach` 는 ssh 가 닿고 PC 쪽 프로그램이 답한 PC 만 참이다).
-
-    그래서 ssh 가 안 닿는 PC(`pc_up` 실패)와, 키·호스트 키가 막혔거나 PC 쪽 프로그램이 없어 답이 안 온 PC(`pc_setup` 실패의 일부)를 센다.
-    닿고 답은 하는데 프로그램 판만 낮은 PC 는 `pc_setup` 이 울려도 `reach` 가 참이라 **세지 않는다**(탭 표지와 알림의 차이)."""
-    codes = _codes(p)
-    return p.get("on_mode") == "always" and "off" not in codes and "unseen" not in codes and not p.get("reach")
+_alerting = pcs.alerting
 
 
 def trouble(board):
@@ -176,8 +170,15 @@ def _acts(p, now, token, back=PATH):
         return ('<div class="pacts">'
                 f'<form class="onf" method="post" action="{ui.esc(ui.addr(FORM_PATHS[FORM_OPS.index("on")]))}">'
                 f'{_hidden(token, p["name"], back)}<button class="pbtn" type="submit" data-on title="다시 쓰기 (o)">'
-                f'{ui.icon("play_arrow")}다시 쓰기</button></form>{_menu(p, now, token, "기한 바꾸기", back)}</div>')
-    return f'<div class="pacts">{_menu(p, now, token, "빼 두기", back)}</div>'
+                f'{ui.icon("play_arrow")}다시 쓰기</button></form>{_menu(p, now, token, "기한 바꾸기", back)}{_perf_link(p, back)}</div>')
+    return f'<div class="pacts">{_menu(p, now, token, "빼 두기", back)}{_perf_link(p, back)}</div>'
+
+
+def _perf_link(p, back):
+    """그 PC 의 성능 판으로 가는 글 링크(이슈 #20559 판단 19) — 현황 카드에만. 설정 고치기 판은 등록을 고치는 자리다."""
+    if back != PATH:
+        return ""
+    return f'<a class="perf-go" href="{ui.esc(ui.addr(perf_view.PATH + "?pc=" + p["name"]))}">성능 보기</a>'
 
 
 def _vals(p):
@@ -220,16 +221,9 @@ def _why(p, now):
 _RUNS_SHOWN = 3
 
 
-def _started(r, now):
-    try:
-        return time.mktime(time.strptime(r.get("started") or "", "%Y-%m-%dT%H:%M:%S"))
-    except (ValueError, OverflowError):
-        return now
-
-
 def _pruns(p, now):
     """도는 실행 줄(이슈 #20228 판 3) — 오래 돈 순 셋까지 `<저장소> <종류> · #<이슈> · <n>분째`, 넘으면 `… 그리고 n건`. 없으면 빈 글."""
-    runs = sorted(p.get("runs") or [], key=lambda r: _started(r, now))
+    runs = sorted(p.get("runs") or [], key=lambda r: pcs.run_started(r, now))
     if not runs:
         return ""
     lis = []
@@ -237,7 +231,7 @@ def _pruns(p, now):
         bits = [f'{r.get("repo") or ""} {r.get("kind") or ""}'.strip()]
         if r.get("issue_id"):
             bits.append(f'#{r["issue_id"]}')
-        bits.append(f"{max(0, int(now - _started(r, now)) // 60)}분째")
+        bits.append(f"{pcs.run_mins(r, now)}분째")
         lis.append(f'<li>{ui.esc(" · ".join(bits))}</li>')
     if len(runs) > _RUNS_SHOWN:
         lis.append(f"<li>… 그리고 {len(runs) - _RUNS_SHOWN}건</li>")

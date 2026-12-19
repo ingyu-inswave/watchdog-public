@@ -659,13 +659,18 @@ def disk_mounts(path=None):
 
     측정이 걸친 파일 시스템만 그리면 측정 자리가 없는 디스크(타워의 `/mnt/hparchive`)가 빠졌다(이슈 #2350 독립 확인
     1회차). 현황 「디스크」 절과 상태 표시줄 타워 판이 같이 읽는다(이슈 #20163). 못 읽으면 빈 목록이다."""
-    out = []
     try:
         with open(path or MOUNTS_PATH, encoding="utf-8") as f:
-            lines = f.read().splitlines()
+            text = f.read()
     except OSError:
-        return out
-    for ln in lines:
+        return []
+    return mounts_in(text)
+
+
+def mounts_in(text):
+    """`/proc/mounts` 글(순수) → 디스크의 마운트 지점 — 다른 PC 가 보낸 글도 같은 규칙으로 고른다(`pcperf`, 이슈 #20559)."""
+    out = []
+    for ln in text.splitlines():
         parts = ln.split()
         if len(parts) < 3:
             continue
@@ -682,22 +687,30 @@ def df_rows(paths):
     """경로들이 걸친 파일 시스템마다 한 줄 `{"path": 마운트 지점, "pct", "used", "size", "avail"}` — 마운트 지점 순.
     `avail` 은 `df` 의 「Avail」(예약 블록을 뺀, 사람이 쓸 수 있는 남은 자리)이다 — 현황 「디스크」 절이 「남은 GB」로 낸다.
     사용률은 `df` 와 같은 식(used / (used + avail), 올림)이다."""
+    return df_table(paths, lambda p: os.stat(p).st_dev, _statvfs)
+
+
+def _statvfs(path):
+    mount = _mount_of(path)
+    v = os.statvfs(mount)
+    return mount, (v.f_blocks, v.f_frsize, v.f_bfree, v.f_bavail)
+
+
+def df_table(paths, dev_of, vfs_of):
+    """`df_rows` 의 셈(순수) — `dev_of(경로)` 는 장치 번호, `vfs_of(경로)` 는 (마운트 지점, (블록 수, 블록 크기, 빈 블록, 쓸 수 있는 블록)).
+    못 읽으면 둘 다 `OSError` 다. 다른 PC 의 값도 이 셈을 거친다(`pcperf.SnapFS`, 이슈 #20559)."""
     seen = {}
     for p in paths:
         try:
-            dev = os.stat(p).st_dev
+            dev = dev_of(p)
+            if dev in seen:
+                continue
+            mount, (blocks, frsize, bfree, bavail) = vfs_of(p)
         except OSError:
             continue
-        if dev in seen:
-            continue
-        mount = _mount_of(p)
-        try:
-            v = os.statvfs(mount)
-        except OSError:
-            continue
-        size = v.f_blocks * v.f_frsize
-        used = size - v.f_bfree * v.f_frsize
-        avail = v.f_bavail * v.f_frsize
+        size = blocks * frsize
+        used = size - bfree * frsize
+        avail = bavail * frsize
         pct = math.ceil(used * 100 / (used + avail)) if used + avail else 0
         seen[dev] = {"path": mount, "pct": pct, "used": used, "size": size, "avail": avail}
     return sorted(seen.values(), key=lambda r: r["path"])

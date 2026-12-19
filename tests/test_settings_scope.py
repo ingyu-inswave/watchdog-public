@@ -69,7 +69,7 @@ SCOPES = {
     "stagemap.window_h": "team", "stagemap.replay_s": "team", "stagemap.skip_lead": "team",     # 다시 보기·전광판 순환(판 3)
     "stagemap.age_step_min": "team", "stagemap.wall_cycle": "team", "stagemap.wall_now_s": "team",
     "stagemap.wall_replay_s": "team", "mark.to": "team", "mark.quiet": "team",
-    "mark.portal": "team", "pc.busy_load": "team", "pc.keep_for_merge": "team",
+    "mark.portal": "team", "pc.busy_load": "team", "pc.keep_for_merge": "team", "pc.procs": "team",
     "ask.draft_mode": "person", "ask.draft_from": "person", "ask.draft_model": "person",   # 답 초안 세션(#20494 판 3)
     "mark.shot": "team",                                        # 마킹 자리의 그림(이슈 #20485 판 2)
     "resv.default_time": "team", "resv.first_pick": "team",     # 예약 시각·처음 고를 줄(이슈 #20485 3-2, 계정 여유 기준과 같은 묶음)

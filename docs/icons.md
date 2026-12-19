@@ -262,7 +262,7 @@
 | `build` | 도구·셸 작업(표지) | 표지·글자 함께 | — | 대화 도구 줄, 세션 셸 작업, 대화 「도구로」, 「유지보수」 꼬리표 | 유지보수 꼬리표에도 선다 (#20279 판 2 보고) | 안 |
 | `data_usage` | 토큰 사용량 | 링크 글자 함께 | — | 대시보드·판·세션 단계 「토큰 사용량」 링크 | `token`(계정 한도) | 안 |
 | `assignment` | 요건 | 카드 머리·칩·접힌 줄 | — | 요건 카드, 「요건에 달기」, 요건 칩 | — | 안 |
-| `monitoring` | 현황 | 상태 줄 칸 | — | 상태 줄 「현황」 | — | 안 |
+| `monitoring` | 현황 | 상태 줄 칸 · 「이 화면」 칸 | — | 상태 줄 「현황」, 성능 탭 폰 「이 화면」의 PC 칸 「<이름> 성능」(PC 마다 한 칸, 같은 아이콘이 여럿 선다 — 열쇠가 `<일>:<대상>` 꼴이면 `ui.page(acts=…)` 가 겹침으로 막지 않는다) | — | 안 |
 
 위 표의 앞쪽 줄은 이슈별로 들였다 — `schedule_send`·`draft`·`calendar_month`·`token` 은 #20289 판 2(시안 `specs/2026-12-11-20253-pan2-mockups/decisions.md` 4절), `find_in_page` 의 글 이름 틀은 #20301, `forward` 는 #20300, `receipt_long` 은 #20311, `screenshot_monitor` 는 #20318, `fact_check`·`tools_wrench` 는 #20293 판 2, `auto_awesome` 은 #20413 이 들였다. `arrow_upward` 부터 `monitoring` 까지는 #20279 판 2 가 제품 소스에서 쓰던 이름을 채웠다(그물 ④).
 정본 뒤에 바뀐 것(#20278 판 1 실측): 화면 보내기는 `screenshot_monitor` 로 갈랐고(카메라는 `photo_camera`), 대화 테마는 `tune` 「보기 설정」 한 단추로 모였으며(#20317), `more_vert` 둘(폰 머리 `.tk-hmore`·단계 껍데기 `.sg-more`)은 `more_horiz` 로 간다.

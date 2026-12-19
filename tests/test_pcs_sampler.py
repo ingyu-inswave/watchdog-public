@@ -1,5 +1,7 @@
+import base64
 import json
 import threading
+import zlib
 
 import config
 import helpers
@@ -134,6 +136,8 @@ def test_current_board_joins_registry_and_view(tmp_path, monkeypatch):
 def test_start_thread_is_a_named_daemon_on_the_singleton(monkeypatch):
     got, ran = [], threading.Event()
     monkeypatch.setattr(pcs, "_THREAD", None)
+    monkeypatch.setattr(pcs, "_FAST", None)
+    monkeypatch.setattr(pcs, "_fast_loop", lambda s: None)
     monkeypatch.setattr(pcs, "_loop", lambda s: (got.append(s), ran.set()))
     th = pcs.start_thread()
     th.join(5)
@@ -143,6 +147,8 @@ def test_start_thread_is_a_named_daemon_on_the_singleton(monkeypatch):
 def test_start_thread_twice_is_one_thread(monkeypatch):
     stop = threading.Event()
     monkeypatch.setattr(pcs, "_THREAD", None)
+    monkeypatch.setattr(pcs, "_FAST", None)
+    monkeypatch.setattr(pcs, "_fast_loop", lambda s: stop.wait(5))
     monkeypatch.setattr(pcs, "_loop", lambda s: stop.wait(5))
     a, b = pcs.start_thread(), pcs.start_thread()
     stop.set()
@@ -193,3 +199,399 @@ def test_rows_from_db_reads_the_registry():
     finally:
         conn.close()
     assert [r["name"] for r in pcs.rows_from_db()] == ["pc-a"]
+
+
+# ── 성능 탭의 빠른 회차(이슈 #20559) ──────────────────────────────────────────────
+
+SECRET = "sk-ant-api03-" + "Z" * 30
+PC_B = {**ROWS[1], "name": "pc-b", "ssh": "user@pc-b.example", "rank": 3}
+FAR = [ROWS[0], ROWS[1], PC_B]
+
+
+class Far:
+    """가짜 PC 들 — 이름마다 판과 실패를 고른다. `perf` 답의 누적 틱은 부를 때의 시각(`t`)을 따라 는다."""
+
+    def __init__(self, t, version=5):
+        self.t, self.version, self.fail, self.calls, self.hook = t, {}, {}, [], None
+        self.default = version
+
+    def words(self, host="pc-a"):
+        return [w for h, w, _t in self.calls if h == host]
+
+    def __call__(self, argv, timeout):
+        host, words = argv[-2].split("@")[1].split(".")[0], argv[-1]
+        self.calls.append((host, words, timeout))
+        if self.hook:
+            self.hook(host, words)
+        got = self.fail.get(host) or self.fail.get((host, words.split()[0]))
+        if got:
+            return got
+        v = self.version.get(host, self.default)
+        data = {**AGENT, "version": v, "load": [self.t[0] / 1000, 0.2, 0.3]}
+        if words.startswith("perf"):
+            if v < 5:
+                return 2, b'{"ok": false, "kind": "bad-request"}', ""
+            n = int(self.t[0] * 100)
+            snap = {"files": {"/proc/stat": f"cpu {n} 0 0 {n} 0 0 0 0\ncpu0 {n} 0 0 {n} 0 0 0 0\n"}}
+            if words == "perf procs":
+                snap["procs"] = [[7, 1, "java", n, 10, "java --token " + SECRET, ""]]
+            data.update(mono=self.t[0], hz=100, page=4096, z=base64.b64encode(zlib.compress(json.dumps(snap).encode())).decode())
+        return 0, (json.dumps(data) + "\n").encode(), ""
+
+
+def _far(tmp_path, rows=FAR, version=5):
+    s, t = _sampler(tmp_path, None, rows)
+    s._runner = far = Far(t, version)
+    s._spawn = lambda fn, *a: fn(*a)            # 시험은 부르기를 그 자리에서 끝낸다
+    return s, t, far
+
+
+def _run_fast(s, t, secs, step=0.5, each=lambda: None):
+    for _ in range(int(secs / step)):
+        t[0] += step
+        each()
+        s.fast(t[0])
+
+
+def test_verb_follows_the_version_of_the_sample_before(tmp_path):
+    s, t, far = _far(tmp_path)
+    far.version["pc-b"] = 4
+    for _ in range(3):
+        s.tick(t[0])
+        t[0] += 30
+    assert far.words("pc-a") == ["stat", "perf", "perf"] and far.words("pc-b") == ["stat"] * 3
+    assert s.remote("pc-a").view()["cpu"] == 50.0 and s.remote("pc-b").view()["at"] is None
+    assert s.remote("here") is None and s.remote("nope") is None
+
+
+def test_refused_perf_falls_back_to_stat_in_the_same_round(tmp_path):
+    """PC 쪽 프로그램을 옛것으로 되돌렸다 — 판정이 그 회차에 「손볼 것」으로 튀지 않는다."""
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    far.version["pc-a"] = 4
+    s.tick(t[0] + 30)
+    assert far.words() == ["stat", "perf", "stat"] and s.view()["pc-a"]["kind"] == "ok"
+    s.tick(t[0] + 60)
+    assert far.words()[3:] == ["stat"]
+
+
+def test_perf_timeout_does_not_take_the_pc_out_of_work(tmp_path):
+    """죽은 마운트 하나에 `perf` 만 매달린 PC — `stat` 으로 되물어 일은 그대로 받고, 5분 동안은 `perf` 를 다시 안 부른다."""
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    far.fail["pc-a", "perf"] = (124, b"", "")
+    start = t[0] = t[0] + 30
+    s.tick(start)
+    assert [(w, sec) for h, w, sec in far.calls if h == "pc-a"][1:] == [("perf", pcs.FAST_SSH_S), ("stat", 20)]
+    assert s.view()["pc-a"]["kind"] == "ok" and s.view()["pc-a"]["sample"] and not s.dry("pc-a")
+    far.calls.clear()
+    while t[0] < start + pcs.SLOW_S - 30:
+        t[0] += 30
+        s.tick(t[0])
+        s.watch("pc-a", True)
+        s.fast(t[0])
+    assert set(far.words()) == {"stat"} and s.dry("pc-a") and not s.dry("pc-b") and not s.dry("nope")
+    far.fail.clear()
+    t[0] = start + pcs.SLOW_S
+    s.tick(t[0])
+    assert far.words()[-1].startswith("perf") and not s.dry("pc-a")
+
+
+def test_fast_round_runs_only_while_watched(tmp_path):
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    assert s.fast(t[0]) is None and len(far.calls) == 2         # 아무도 안 본다
+    far.calls.clear()
+    _run_fast(s, t, 40, each=lambda: s.watch("pc-a", True))
+    assert set(far.words("pc-a")) == {"perf procs"} and set(far.words("pc-b")) == {"perf"}
+    assert 8 <= len(far.words("pc-a")) <= 10 and 4 <= len(far.words("pc-b")) <= 5      # 5초와 10초(앞의 1.5초 하나)
+    assert all(w == pcs.FAST_SSH_S for _h, _w, w in far.calls)
+    far.calls.clear()
+    _run_fast(s, t, pcs.WATCH_S - 1)                            # 마지막 물음 뒤 15초 동안은 산다
+    assert far.calls
+    _run_fast(s, t, 2)
+    far.calls.clear()
+    _run_fast(s, t, 60)
+    assert not far.calls and s.fast(t[0]) is None
+
+
+def test_watching_this_machine_gives_every_pc_ten_seconds(tmp_path):
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    far.calls.clear()
+    _run_fast(s, t, 30, each=lambda: s.watch(None, False))
+    assert far.words("pc-a") == far.words("pc-b") == ["perf"] * 3
+
+
+def test_fast_round_leaves_ring_file_and_kind_alone(tmp_path):
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    before, text = s.view()["pc-a"], (tmp_path / "pcs.json").read_text()
+    s.watch("pc-a", True)
+    t[0] += 5
+    s.fast(t[0])
+    after = s.view()["pc-a"]
+    assert after["sample"]["load"][0] == 1.005 and before["sample"]["load"][0] == 1.0
+    assert {k: v for k, v in after.items() if k != "sample"} == {k: v for k, v in before.items() if k != "sample"}
+    assert (tmp_path / "pcs.json").read_text() == text
+
+
+def test_fast_failure_rests_until_the_next_full_round(tmp_path):
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    far.calls.clear()
+    far.fail["pc-a"] = (124, b"", "")
+    _run_fast(s, t, 20, each=lambda: s.watch("pc-a", True))
+    assert len(far.words("pc-a")) == 1 and len(far.words("pc-b")) == 2
+    assert s.view()["pc-a"]["kind"] == "ok"                     # 판정은 온 회차 몫이다
+    far.fail.clear()
+    s.tick(t[0])
+    far.calls.clear()
+    _run_fast(s, t, 6, each=lambda: s.watch("pc-a", True))
+    assert far.words("pc-a")
+
+
+def test_unreached_pc_is_left_to_the_full_round(tmp_path):
+    s, t, far = _far(tmp_path)
+    far.fail["pc-a"] = (255, b"", "No route to host")
+    s.tick(t[0])
+    far.calls.clear()
+    _run_fast(s, t, 20, each=lambda: s.watch("pc-a", True))
+    assert not far.words("pc-a") and far.words("pc-b")
+
+
+def test_watch_wakes_once_per_new_name(tmp_path):
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    s.fast_wake.clear()
+
+    def woke(name, procs=False):
+        s.watch(name, procs)
+        got = s.fast_wake.is_set()
+        s.fast_wake.clear()
+        return got
+    assert woke(None) and not woke(None) and woke("pc-a", True) and not woke("pc-a", True) and woke("pc-b", True)
+    assert woke("pc-b", False)                                  # 설정을 바꿨다
+    far.calls.clear()
+    s.fast(t[0])
+    assert len(far.calls) == 2
+    t[0] += 1
+    s.fast(t[0])
+    assert len(far.calls) == 2
+    t[0] += pcs.WATCH_S
+    assert woke("pc-a", True)                                   # 끊겼다 다시 보면 처음과 같다
+    s.fast(t[0])
+    assert far.words("pc-a")[1:] == ["perf procs"]
+
+
+def test_picking_a_pc_asks_it_at_once(tmp_path):
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    s.watch(None, False)
+    s.fast(t[0])
+    far.calls.clear()
+    t[0] += 0.2
+    s.watch("pc-b", True)
+    s.fast(t[0])
+    assert far.calls == [("pc-b", "perf procs", pcs.FAST_SSH_S)]
+
+
+def test_two_viewers_keep_both_tables(tmp_path):
+    """폰과 데스크톱이 다른 PC 를 본다 — 한쪽의 물음이 다른 쪽의 프로세스 표를 지우지 않는다."""
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+
+    def both():
+        s.watch("pc-a", True)
+        s.watch("pc-b", True)
+    _run_fast(s, t, 20, each=both)
+    assert {s.remote(n).view()["procs"]["state"] for n in ("pc-a", "pc-b")} == {"ready"}
+    assert len(far.calls) < 14
+
+
+def test_baseline_only_table_is_followed_up_once(tmp_path):
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    s.watch("pc-a", True)
+    far.calls.clear()
+    assert s.fast(t[0]) <= pcs.FAST_BASE_S and s.remote("pc-a").view()["procs"]["state"] == "measuring"
+    assert 0 < s.fast(t[0] + 1) <= 0.5 and far.words("pc-a") == ["perf procs"]
+    t[0] += 1.5
+    s.fast(t[0])
+    assert far.words("pc-a") == ["perf procs"] * 2 and s.remote("pc-a").view()["procs"]["state"] == "ready"
+    s.fast(t[0] + 1.5)
+    assert len(far.words("pc-a")) == 2
+
+
+def test_full_round_keeps_the_watched_table(tmp_path):
+    """온 회차의 표본에 `procs` 가 없으면 수집기가 표를 버린다 — 보고 있는 PC 의 표가 30초마다 비면 안 된다."""
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    s.watch("pc-a", True)
+    for _ in range(3):
+        s.fast(t[0])
+        t[0] += 1.5
+    far.calls.clear()
+    s.tick(t[0])
+    assert far.words("pc-a") == ["perf procs"] and far.words("pc-b") == ["perf"]
+    assert s.remote("pc-a").view()["procs"]["state"] == "ready"
+
+
+def test_procs_off_never_asks_for_processes(tmp_path):
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    _run_fast(s, t, 20, each=lambda: s.watch("pc-a", False))
+    s.tick(t[0])
+    assert len(far.words("pc-a")) > 3 and not any("procs" in w for w in far.words("pc-a"))
+
+
+def test_removed_or_retargeted_pc_drops_its_sampler(tmp_path):
+    rows = list(FAR)
+    s, t, far = _far(tmp_path, rows)
+    s.tick(t[0])
+    old = s.remote("pc-a")
+    rows[1] = {**ROWS[1], "ssh": "user@pc-c.example"}
+    rows.pop()
+    s.watch(None, False)
+    s.fast(t[0] + 1)                                            # 온 회차를 기다리지 않는다
+    assert s.remote("pc-b") is None and s.remote("pc-a") is not old and "pc-b" not in s.view()
+    far.calls.clear()
+    s.tick(t[0] + 60)
+    assert far.words("pc-c")[0] == "stat"                       # 다른 기계다 — 옛 기계의 판을 안 믿는다
+
+
+def test_answer_of_a_pc_removed_midway_goes_nowhere(tmp_path):
+    rows = list(FAR)
+    s, t, far = _far(tmp_path, rows)
+    s.tick(t[0])
+    s.watch("pc-b", True)
+
+    def gone(host, words):
+        if host == "pc-b" and len(rows) == 3:
+            rows.pop()
+            s._sync(rows)
+    far.hook = gone
+    s.fast(t[0])
+    assert s.remote("pc-b") is None and set(s.view()) == {"here", "pc-a"}
+
+
+def test_full_round_discards_a_fast_answer_still_in_flight(tmp_path):
+    """느린 빠른 부르기가 온 회차를 늦추지도, 온 회차보다 나중에 와서 새 값을 덮지도 않는다."""
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    t[0] += 10
+    s.watch("pc-a", True)
+    held = []
+    s._spawn = lambda fn, *a: held.append((fn, a))
+    s.fast(t[0])
+    assert len(held) == 2
+    t[0] += 30
+    s.tick(t[0])
+    at, load = s.remote("pc-a").view()["at"], s.view()["pc-a"]["sample"]["load"]
+    far.fail["pc-a"] = (124, b"", "")
+    t[0] += 1
+    for fn, a in held:
+        fn(*a)
+    assert s.remote("pc-a").view()["at"] == at and s.view()["pc-a"]["sample"]["load"] == load
+    far.fail.clear()
+    s._spawn = lambda fn, *a: fn(*a)
+    t[0] += 5
+    far.calls.clear()
+    s.watch("pc-a", True)
+    s.fast(t[0])
+    assert far.words("pc-a")                                    # 버린 답의 실패로 쉬지 않는다
+
+
+def test_slow_pc_does_not_hold_the_others(tmp_path):
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    s.watch("pc-a", True)
+    held = []
+    s._spawn = lambda fn, name, *a: held.append(name) if name == "pc-b" else fn(name, *a)
+    far.calls.clear()
+    _run_fast(s, t, 30, each=lambda: s.watch("pc-a", True))
+    assert held == ["pc-b"] and len(far.words("pc-a")) >= 6     # 답이 안 온 PC 를 겹쳐 부르지 않는다
+
+
+def test_real_threads_feed_while_a_pc_hangs_in_the_full_round(tmp_path):
+    """한 PC 의 ssh 가 매달려 온 회차가 안 끝나도 고른 PC 의 값은 이미 들어와 있고 빠른 회차가 돈다."""
+    s, t, far = _far(tmp_path)
+    s._spawn = pcs._spawn
+    s.tick(t[0])
+    go, stuck = threading.Event(), threading.Event()
+
+    def hook(host, words):
+        if host == "pc-b":
+            stuck.set()
+            go.wait(10)
+    far.hook = hook
+    t[0] += 30
+    th = threading.Thread(target=s.tick, args=(t[0],), daemon=True)
+    th.start()
+    assert stuck.wait(5)
+    for _ in range(200):
+        if s.remote("pc-a").view()["at"] is not None:
+            break
+        threading.Event().wait(0.02)
+    s.watch("pc-a", True)
+    s.fast(t[0])
+    for _ in range(200):
+        if "perf procs" in far.words("pc-a"):
+            break
+        threading.Event().wait(0.02)
+    assert th.is_alive() and "perf procs" in far.words("pc-a")
+    go.set()
+    th.join(5)
+    assert not th.is_alive()
+
+
+def test_raw_command_lines_are_kept_nowhere(tmp_path, capsys):
+    """`z` 에는 명령줄 원문이 있다 — 상태·표본·파일·로그에 안 남고, 깨진 답의 꼬리도 오류 글로 안 남는다."""
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+    s.watch("pc-a", True)
+    for _ in range(3):
+        t[0] += 2
+        s.fast(t[0])
+    shown = s.remote("pc-a").cmdline(7, 1)
+    assert "java" in shown and SECRET not in shown
+    s.tick(t[0] + 30)
+    far.fail["pc-a", "perf"] = (0, b'{"ok": true, "z": "' + SECRET.encode(), "")
+    s.tick(t[0] + 60)
+    assert s.view()["pc-a"]["kind"] == "ok" and far.words()[-2:] == ["perf", "stat"]
+    seen = capsys.readouterr()
+    for text in (repr(s.view()), (tmp_path / "pcs.json").read_text(), seen.out, seen.err):
+        assert SECRET not in text and '"z"' not in text and "'z'" not in text
+
+
+def test_unreadable_perf_answer_still_judges_the_pc(tmp_path, monkeypatch, capsys):
+    s, t, far = _far(tmp_path)
+    s.tick(t[0])
+
+    def bad(self, reply, wall):
+        raise ValueError(SECRET)
+    monkeypatch.setattr(pcs.pcperf.RemoteSampler, "feed", bad)
+    for i in (1, 2):
+        s.tick(t[0] + 30 * i)
+    v = s.view()["pc-a"]
+    assert v["kind"] == "ok" and v["sample"]["version"] == 5 and len(v["hist"]) == 3
+    err = capsys.readouterr().err
+    assert err.count("pc-a") == 1 and "ValueError" in err and SECRET not in err      # 5초마다 같은 줄을 쌓지 않는다
+
+
+def test_fast_loop_survives_a_failing_round(tmp_path, monkeypatch):
+    s, t, _far_ = _far(tmp_path)
+    done, n = threading.Event(), []
+
+    def fast(now):
+        n.append(now)
+        if len(n) == 1:
+            raise RuntimeError("x")
+        done.set()
+    s.fast = fast
+    threading.Thread(target=pcs._fast_loop, args=(s,), daemon=True).start()
+    for _ in range(100):
+        s.fast_wake.set()
+        if done.wait(0.05):
+            break
+    assert len(n) >= 2

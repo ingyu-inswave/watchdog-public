@@ -164,7 +164,30 @@ def test_route_survives_board_failure(monkeypatch):
         code, body = c.get(pc_view.PATH)
         code2, body2 = c.get("/infra")
     assert code == 200 and "PC 값을 못 읽었다" in body
-    assert code2 == 200 and 'href="/infra/pc"' in body2 and "닿지 않음" not in body2
+    bar = body2.split('<div class="itabs"', 1)[1].split("</div>", 1)[0]      # 쪽에 실린 `web/perf.js` 에도 그 글이 있다
+    assert code2 == 200 and 'href="/infra/pc"' in bar and "닿지 않음" not in bar
+
+
+def test_card_links_to_its_performance():
+    c = _card(_page(_board()), "lap")
+    assert '<a class="perf-go" href="/infra?pc=lap">성능 보기</a>' in c
+
+
+def test_check_and_pc_tabs_carry_the_wait_mark_of_any_pc(monkeypatch):
+    """성능 탭 표지는 세 탭이 같은 도우미를 읽는다 — 다른 PC 하나가 모자라도 선다(이슈 #20559 판단 18)."""
+    import boxstat
+    import console
+    monkeypatch.setattr(console, "_load_snapshot", lambda: None)
+    monkeypatch.setattr(boxstat, "SAMPLER", boxstat.Sampler())
+    st = _st()
+    monkeypatch.setattr(pcs, "current_board", lambda now=None: pcs.board([ROW], {"lap": st}, NOW))
+
+    def perf_tabs():
+        with helpers.LiveConsole() as c:
+            return [re.search(r'<a class="tab" href="/infra"[^>]*>.*?</a>', c.get(a)[1]).group(0) for a in ("/infra", "/infra/pc", "/infra/check")]
+    assert not [t for t in perf_tabs() if "mk wr" in t]
+    st["sample"]["psi_cpu10"] = 55.0
+    assert all("mk wr" in t for t in perf_tabs())
 
 
 # ── 설정 화면 「PC」 카드(작업 9) ─────────────────────────────────────────────────

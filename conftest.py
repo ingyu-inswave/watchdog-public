@@ -486,6 +486,22 @@ def _no_live_token_on_pages(monkeypatch):
     monkeypatch.setattr(ui, "_page_token", lambda: "")
 
 
+@pytest.fixture(scope="session")
+def _page_token_file(tmp_path_factory):
+    p = tmp_path_factory.mktemp("page-token") / "token"
+    p.write_text("test-page-token\n", encoding="utf-8")
+    return str(p)
+
+
+@pytest.fixture(autouse=True)
+def _fixed_shared_token(monkeypatch, _page_token_file):
+    """콘솔의 공유 토큰(`console._read_token` — 폼·fetch 에 실리고 쓰기 검사가 견준다)을 지어낸 값으로 고정한다(이슈 #2577).
+    안 막으면 진짜 `~/.watchdog/token` 을 읽어, 그 파일이 없는 PC(일을 받는 노트북)에서만 폼이 빈 토큰을 싣고 쓰기가 403 이
+    된다. 빈 토큰이나 다른 값을 재는 테스트는 제 몸에서 `console._read_token` 이나 `console.TOKEN_PATH` 를 다시 덮는다."""
+    import console
+    monkeypatch.setattr(console, "TOKEN_PATH", _page_token_file)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_tracker_db(tmp_path, monkeypatch):
     monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "tracker-test.db"))

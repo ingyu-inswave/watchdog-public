@@ -208,3 +208,165 @@ def test_main_results_writes_bytes_or_a_refusal_on_stderr(tmp_path, monkeypatch,
     got = capsys.readouterr()
     assert got.out == "" and json.loads(got.err)["code"] == "bad-request"
     assert pcagent.main(["pcagent"], {"SSH_ORIGINAL_COMMAND": "results bad"}) == 1                      # id 모양
+
+
+# ── perf 동사(판 5) — 콘솔이 이 머신과 같은 셈을 하도록 /proc·/sys 글을 그대로 싣는다 ─────────────────
+
+def _w(root, rel, text):
+    p = pathlib.Path(root) / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text) if isinstance(text, str) else p.write_bytes(text)
+
+
+def _fake_machine(tmp_path):
+    proc, sys_ = tmp_path / "proc", tmp_path / "sys"
+    _w(proc, "stat", "cpu  1 2 3 4 5 6 7 8 9 10\ncpu0 1 2 3 4 5 6 7 8 9 10\nintr 99 1 2 3\nctxt 5\n"
+       "procs_running 2\nprocs_blocked 0\n")
+    _w(proc, "meminfo", "MemTotal: 2000 kB\nMemAvailable: 500 kB\n")
+    _w(proc, "loadavg", "0.10 0.20 0.30 1/2 3\n")
+    _w(proc, "vmstat", "nr_free_pages 5\npswpin 7\npswpout 8\npgfault 9\n")
+    _w(proc, "swaps", "Filename Type Size Used Priority\n/dev/zram0 partition 100 1 100\n")
+    _w(proc, "diskstats", "   8  0 sda 1 2 3 4 5 6 7 8 9 10 11\n   7  0 loop0 1 2 3 4 5 6 7 8 9 10 11\n")
+    _w(proc, "mounts", "proc /proc proc rw 0 0\n/dev/sda1 / ext4 rw 0 0\n/dev/loop3 /snap/x squashfs ro 0 0\n")
+    _w(proc, "net/dev", "Inter-| Receive\n face |bytes\n  eno1: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n")
+    for k in ("cpu", "memory", "io"):
+        _w(proc, f"pressure/{k}", "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+    _w(sys_, "devices/system/cpu/cpu0/topology/core_id", "0\n")
+    _w(sys_, "devices/system/cpu/cpu1/topology/core_id", "1\n")
+    _w(sys_, "devices/cpu_core/cpus", "0-1\n")
+    _w(sys_, "class/hwmon/hwmon0/name", "coretemp\n")
+    _w(sys_, "class/hwmon/hwmon0/temp1_label", "Package id 0\n")
+    _w(sys_, "class/hwmon/hwmon0/temp1_input", "41000\n")
+    _w(sys_, "class/hwmon/hwmon0/temp1_max", "100000\n")
+    _w(sys_, "class/hwmon/hwmon1/name", "iwlwifi\n")
+    _w(sys_, "class/hwmon/hwmon1/temp1_input", "30000\n")
+    _w(sys_, "block/sda/queue/rotational", "0\n")
+    _w(sys_, "block/loop0/queue/rotational", "0\n")
+    _w(sys_, "block/zram0/mm_stat", "10 5 6 0 0 0 0 0\n")
+    _w(sys_, "block/sda/device/hwmon3/temp1_input", "35000\n")
+    _w(sys_, "class/block/sda1/partition", "1\n")
+    os.makedirs(sys_ / "class/net/eno1/device")
+    os.makedirs(sys_ / "class/net/wg0")
+    return proc, sys_
+
+
+def _perf(tmp_path, **kw):
+    proc, sys_ = _fake_machine(tmp_path)
+    got = pcagent.perf(proc=str(proc), sys=str(sys_), home=str(tmp_path), root=str(tmp_path / "r"), now=5.0, **kw)
+    return got, pcagent_unpack(got)
+
+
+def pcagent_unpack(got):
+    import base64
+    import zlib
+    return json.loads(zlib.decompress(base64.b64decode(got["z"])))
+
+
+def test_perf_carries_stat_fields_and_a_compressed_dictionary(tmp_path):
+    got, z = _perf(tmp_path)
+    assert got["ok"] is True and got["version"] == pcagent.AGENT_VERSION and got["at"] == 5.0
+    assert got["load"] == [0.1, 0.2, 0.3] and isinstance(got["mono"], float)
+    assert got["page"] == os.sysconf("SC_PAGE_SIZE") and got["hz"] == os.sysconf("SC_CLK_TCK")
+    assert set(z) == {"files", "dirs", "real", "exists", "vfs"}          # `procs` 를 안 물으면 칸이 없다
+
+
+def test_perf_keys_are_always_the_proc_and_sys_paths_and_only_wanted_lines(tmp_path):
+    _, z = _perf(tmp_path)
+    f = z["files"]
+    assert all(k.startswith(("/proc/", "/sys/")) for k in f), [k for k in f if not k.startswith(("/proc/", "/sys/"))]
+    assert f["/proc/stat"].splitlines() == ["cpu  1 2 3 4 5 6 7 8 9 10", "cpu0 1 2 3 4 5 6 7 8 9 10",
+                                            "procs_running 2", "procs_blocked 0"]      # `intr` 줄이 크다
+    assert f["/proc/vmstat"].splitlines() == ["pswpin 7", "pswpout 8"]
+    assert "loop0" not in f["/proc/diskstats"] and "sda" in f["/proc/diskstats"]
+    assert f["/proc/mounts"].splitlines() == ["/dev/sda1 / ext4 rw 0 0"]             # `/dev/` 줄만, loop 뺌
+    for k in ("meminfo", "loadavg", "swaps", "net/dev", "pressure/cpu", "pressure/memory", "pressure/io"):
+        assert "/proc/" + k in f
+    assert f["/sys/devices/cpu_core/cpus"] == "0-1\n" and "/sys/devices/cpu_atom/cpus" not in f
+    assert "/sys/devices/system/cpu/cpu1/topology/core_id" in f
+
+
+def test_perf_reads_only_coretemp_hwmon_and_skips_loop_blocks(tmp_path):
+    _, z = _perf(tmp_path)
+    f = z["files"]
+    assert f["/sys/class/hwmon/hwmon0/name"] == "coretemp\n" and f["/sys/class/hwmon/hwmon1/name"] == "iwlwifi\n"
+    assert set(k for k in f if k.startswith("/sys/class/hwmon/hwmon0/")) == {
+        "/sys/class/hwmon/hwmon0/name", "/sys/class/hwmon/hwmon0/temp1_label", "/sys/class/hwmon/hwmon0/temp1_input",
+        "/sys/class/hwmon/hwmon0/temp1_max"}
+    assert not any(k.startswith("/sys/class/hwmon/hwmon1/") and not k.endswith("/name") for k in f)   # 다른 센서는 안 읽는다
+    assert not any("loop" in k for k in f)
+    assert f["/sys/block/sda/queue/rotational"] == "0\n" and f["/sys/block/sda/device/hwmon3/temp1_input"] == "35000\n"
+    assert f["/sys/block/zram0/mm_stat"].startswith("10 5 6")
+    assert z["dirs"]["/sys/class/hwmon"] == ["hwmon0", "hwmon1"]
+    assert z["dirs"]["/sys/devices/system/cpu"] == ["cpu0", "cpu1"]
+
+
+def test_perf_lists_what_the_console_needs_to_decide_without_the_files(tmp_path):
+    _, z = _perf(tmp_path)
+    assert "/sys/class/net/eno1/device" in z["exists"] and "/sys/class/net/wg0/device" not in z["exists"]
+    assert "/sys/class/block/sda1/partition" in z["exists"]
+    assert z["vfs"]["/"][:4] and len(z["vfs"]["/"]) == 5
+    assert set(z["vfs"]) == {"/"}                                           # 가상·loop 마운트는 안 싣는다
+
+
+def _fake_proc(proc, pid, comm, *, utime=5, stime=2, start=900, rss=30, cmd=b"", cgroup=""):
+    tail = " ".join(["S", "1", "1", "1", "0", "0", "0", "0", "0", "0", "0", str(utime), str(stime),
+                     "0", "0", "20", "0", "1", "0", str(start), "1000", str(rss)])
+    _w(proc, f"{pid}/stat", f"{pid} ({comm}) {tail} 0 0\n")
+    _w(proc, f"{pid}/cmdline", cmd)
+    _w(proc, f"{pid}/cgroup", cgroup)
+
+
+def test_perf_procs_rows_parse_like_the_consoles_own_scan(tmp_path):
+    import boxstat
+    proc, _ = _fake_machine(tmp_path)
+    rid = "r261219-101500-a1b2c3"
+    _fake_proc(proc, 11, "plain", cmd=b"/usr/bin/x\0--flag\0v\0")
+    _fake_proc(proc, 12, "we (ird) name", utime=9, stime=1, start=777, rss=44, cmd=b"a b\0c" + b"x" * 9000,
+               cgroup=f"0::/user.slice/watchdog-pc-{rid}.service\n")
+    _fake_proc(proc, 13, "kthread", cmd=b"")
+    (proc / "self").mkdir()                                              # 숫자가 아닌 칸은 건너뛴다
+    got = pcagent.perf(procs=True, proc=str(proc), sys=str(tmp_path / "sys"), home=str(tmp_path), root=str(tmp_path / "r"))
+    rows = {r[0]: r for r in pcagent_unpack(got)["procs"]}
+    assert set(rows) == {11, 12, 13}
+    for pid, r in rows.items():
+        name, ticks, rss, start = boxstat.proc_stat((proc / str(pid) / "stat").read_bytes())
+        assert (r[2], r[3], r[4], r[1]) == (name, ticks, rss, start)    # 같은 해석 — 이름·쓴 틱·rss 쪽·시작 틱
+    assert rows[12][2] == "we (ird) name" and rows[12][3] == 10 and rows[12][1] == 777
+    assert rows[11][5] == "/usr/bin/x --flag v" and rows[11][6] == ""
+    assert len(rows[12][5]) == 8000 and rows[12][6] == rid
+    assert rows[13][5] == ""
+
+
+def test_perf_procs_skip_vanished_and_unreadable_without_failing(tmp_path):
+    proc, _ = _fake_machine(tmp_path)
+    _fake_proc(proc, 21, "ok", cmd=b"ok")
+    (proc / "22").mkdir()                                                # stat 이 없다 — 스캔 사이에 끝났다
+    _w(proc, "23/stat", "garbage")                                       # 깨진 글
+    got = pcagent.perf(procs=True, proc=str(proc), sys=str(tmp_path / "sys"), home=str(tmp_path), root=str(tmp_path / "r"))
+    assert [r[0] for r in pcagent_unpack(got)["procs"]] == [21]
+
+
+def test_perf_on_an_empty_machine_still_answers(tmp_path):
+    got = pcagent.perf(procs=True, proc=str(tmp_path / "p"), sys=str(tmp_path / "s"), home=str(tmp_path),
+                       root=str(tmp_path / "r"))
+    z = pcagent_unpack(got)
+    assert got["ok"] is True and z["files"] == {} and z["procs"] == []
+
+
+def test_perf_verb_takes_only_the_word_procs(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(pcagent, "ROOT", str(tmp_path))
+    assert pcagent.parse_ssh("perf") == ("perf", []) and pcagent.parse_ssh("perf procs") == ("perf", ["procs"])
+    for bad in ("perf x", "perf procs extra", "perf 'procs;ls'"):
+        with pytest.raises(pcagent.Refusal):
+            pcagent.parse_ssh(bad)
+    assert pcagent.main(["pcagent"], {"SSH_ORIGINAL_COMMAND": "perf x"}) == 1
+    assert json.loads(capsys.readouterr().out)["code"] == "bad-request"
+    assert pcagent.main(["pcagent", "perf", "x"], {}) == 1               # 사람이 쳐도 같다
+    capsys.readouterr()
+    assert pcagent.main(["pcagent"], {"SSH_ORIGINAL_COMMAND": "perf"}) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True and out["version"] == pcagent.AGENT_VERSION and "z" in out and "procs" not in out
+
+
+def test_perf_is_listed_in_the_head_table():
+    assert "perf [procs]" in pcagent.__doc__

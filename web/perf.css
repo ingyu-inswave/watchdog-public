@@ -56,7 +56,7 @@
 .pf .pf-g:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:2px}
 .pf .pf-g.on .cur-line,.pf .pf-g.on .cur-tip{display:block}
 
-/* 기다림 줄(K9) — 한 줄 48px */
+/* 수집기 멈춤 줄(옛 기다림 줄 K9 의 꼴이 남은 것) — 한 줄 48px */
 .pf .pf-wait{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;padding:8px 16px;min-height:48px;border-radius:8px;
   background:var(--surface);border:1px solid var(--border);margin-bottom:12px}
 .pf .pf-wait>.msr{color:var(--ok)}
@@ -185,12 +185,37 @@
 .pf.pf-sh .go{display:flex;flex-direction:column;gap:8px;margin-top:12px}
 .pf.pf-sh .go .pf-btn{justify-content:center;min-height:44px}
 
-/* 좁은 본문 — CPU 그래프와 코어 격자를 위아래로 */
+/* 좁은 본문 — CPU 그래프와 코어 격자를 위아래로. 프로세스 표도 폰처럼 두 줄 행으로 접는다(이슈 #20561) — 한 줄 표는 고정 칸의 합이
+   416~456px 라 마우스로 좁힌 창의 쪽을 가로로 민다. 마우스는 시트가 없으니 정렬 머리와 펼친 행은 남긴다. 폰 블록이 이 뒤에서 덮어야 한다 */
 @container pf (max-width:599px){
   .pf .cpu-in{grid-template-columns:minmax(0,1fr);gap:12px}
   .pf .facts{grid-template-columns:72px minmax(0,1fr)}
   .pf .swcols{grid-template-columns:minmax(0,1fr)}
   .pf .pf-side{grid-template-columns:minmax(0,1fr)}
+  .pf .pt,.pf .pt thead,.pf .pt tbody{display:block}
+  .pf .pt thead tr{display:flex;justify-content:flex-end;box-shadow:inset 0 -1px 0 var(--border)}
+  .pf .pt th{display:block;box-shadow:none;padding:0 4px}
+  .pf .pt th:not(:has(button)){display:none}
+  .pf .pt tr.prow{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:calc(24px * var(--uz, 1)) calc(20px * var(--uz, 1));min-height:48px;padding:2px 0;
+    border-bottom:1px solid var(--border);align-content:center}
+  .pf .pt tr.prow td{display:block;height:auto;border:0;padding:0 4px}
+  .pf .pt tr.prow td.c-name{grid-column:1;grid-row:1}
+  .pf .pt tr.prow td.c-cmd{grid-column:1;grid-row:2}
+  .pf .pt tr.prow td.c-cpu{grid-column:2;grid-row:1}
+  .pf .pt tr.prow td.c-mem{grid-column:2;grid-row:2;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+  .pf .pt tr.prow td.c-pid{display:none}
+  .pf .pt tr.prow:hover{background:var(--surface-2)}
+  .pf .pt tr.prow[aria-expanded=true]{background:var(--sel-bg)}
+  .pf .pt tr.det,.pf .pt tr.det td{display:block}
+  .pf .pt tr.det td{padding:8px 4px 12px}
+  .pf .pt tr.rest{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:4px 0}
+  .pf .pt tr.rest td{display:block;height:auto;border:0;padding:0 4px}
+  .pf .pt tr.rest td.c-mem{display:none}
+  .pf .cmdl .ci{grid-template-columns:minmax(0,1fr) auto auto;padding:4px 0}
+  .pf .cmdl .ci>.num:first-child{grid-column:1;grid-row:1}
+  .pf .cmdl .ci>.num:nth-child(3){grid-column:2;grid-row:1}
+  .pf .cmdl .ci>.num:nth-child(4){grid-column:3;grid-row:1}
+  .pf .cmdl .ci code{grid-column:1 / -1;grid-row:2}
 }
 
 /* 폰 — 행 두 줄 48px(이름·CPU / 명령줄·메모리), 누르는 자리 44px, 멈춤 단추는 없다(시안 3회차) */
@@ -213,6 +238,7 @@
   .pf .pt tr.prow td.c-cmd{grid-column:1;grid-row:2}
   .pf .pt tr.prow td.c-cpu{grid-column:2;grid-row:1}
   .pf .pt tr.prow td.c-mem{grid-column:2;grid-row:2;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+  .pf .pt tr.prow:hover,.pf .pt tr.prow[aria-expanded=true]{background:none}
   .pf .pt tr.prow td.c-pid{display:none}
   .pf .pt tr.det{display:none}
   .pf .pt tr.rest{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:4px 0}
@@ -226,4 +252,75 @@
   .pf .cmdl .ci>.num:nth-child(4){grid-column:3;grid-row:1}
   .pf .cmdl .ci code{grid-column:1 / -1;grid-row:2}
 }
+/* 등록 PC 줄(이슈 #20559, 시안 `specs/2026-12-19-pc-perf-20559-mockups/tools/pcperf.css`) — 줄마다 PC 하나, 첫 줄은 전체(열 이름을 겸한다).
+   폰은 두 줄 48px, 본문 760px 부터 한 줄 32px. 새 이름은 `k-` 로 시작한다(`c-cpu`·`c-mem` 은 프로세스 표가 쓴다). 색은 토큰뿐 */
+.pf .of{font-weight:400;color:var(--muted)}
+.pf .pcl{background:var(--surface);border:1px solid var(--border);border-radius:8px;margin-bottom:12px;overflow:hidden}
+.pf .pr{display:grid;align-items:center;color:var(--text);text-decoration:none;min-width:0;
+  grid-template-columns:auto minmax(0,1fr) 64px 60px;grid-template-rows:20px 20px;grid-template-areas:"nm st g cpu" "sub sub g cpu";gap:0 8px;padding:4px 12px;min-height:48px}
+.pf .pcl .tot+div .pr,.pf .pcl .pr+.pr{--ln:inset 0 1px 0 var(--border);box-shadow:var(--ln)}
+.pf a.pr:hover{background:var(--surface-2)}
+.pf a.pr[aria-current]{background:var(--sel-bg);box-shadow:inset 4px 0 0 var(--accent)!important}
+.pf a.pr:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:8px}
+.pf .k-nm{grid-area:nm;white-space:nowrap}
+.pf .k-st{grid-area:st;min-width:0;display:flex;align-items:center;overflow:hidden}
+.pf .k-cpu{grid-area:cpu;text-align:right;font-weight:600}
+.pf .k-cpu .v{font-size:calc(16px * var(--uz, 1));display:inline-flex;align-items:center;gap:4px}
+.pf .k-g{grid-area:g;display:flex;justify-content:flex-end;min-width:0}
+.pf .k-g .sp-24{display:none!important}
+.pf .k-g svg.pf-dots{flex:none}
+.pf .k-g .old{font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap}
+.pf .k-sub{grid-area:sub;font-size:calc(12px * var(--uz, 1));color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pf .pr .lb,.pf .cc{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-weight:400}
+.pf .cc,.pf .k-mem,.pf .k-ld,.pf .k-run,.pf .pr .k-act{display:none}
+.pf .k-cpu .lb{display:block;line-height:calc(16px * var(--uz, 1))}
+.pf .k-why{display:grid;gap:0;font-size:calc(12px * var(--uz, 1));color:var(--muted);margin-bottom:4px}
+.pf .k-why b{color:var(--text)}
+.pf .k-why b.wr-t{color:var(--warn)}
+.pf .stale .pr,.pf .stale .wr-t,.pf .stale .st{color:var(--muted)!important}
+.pf .stale .mk{display:none}
+.pf .stale path{stroke:var(--muted)!important}
+.pf .st{display:inline-flex;align-items:center;gap:4px;font-size:calc(12px * var(--uz, 1));white-space:nowrap}
+.pf .down .ph{align-items:center}
+.pf .st .msr{font-size:calc(16px * var(--uz, 1))}
+.pf .st.wr{color:var(--warn);font-weight:600}
+.pf .st.dg{color:var(--danger);font-weight:600}
+.pf .st.mu{color:var(--muted)}
+.pf .st .sn{color:var(--muted);font-weight:400}
+.pf .note{display:flex;gap:8px;margin:0;padding:4px 0 8px;color:var(--muted)}
+.pf .note .msr{color:var(--muted)}
+.pf .rr{display:flex;align-items:center;gap:12px;min-height:32px;border-top:1px solid var(--border);color:var(--text);text-decoration:none}
+.pf .rr .ell{flex:1 1 0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:calc(12px * var(--uz, 1))}
+.pf .rr .end{margin-left:auto;white-space:nowrap}
+.pf .is-down .pf-r1,.pf .is-down .pf-r2{display:none}
+.pf [hidden]{display:none}
+@container pf (min-width:760px){
+  .pf .pr{grid-template-columns:152px 144px 80px 96px 88px 88px minmax(0,1fr) 32px;grid-template-rows:auto;grid-template-areas:"nm st cpu g mem ld run act";gap:0 12px;padding:0 4px 0 16px;min-height:32px}
+  .pf .k-g .sp-16,.pf .k-sub{display:none!important}
+  .pf .k-g .sp-24{display:block!important}
+  .pf .cc{display:inline;margin-left:8px}
+  .pf .k-mem,.pf .k-ld{display:flex;justify-content:flex-end;gap:8px;align-items:center}
+  .pf .k-cpu{display:flex;justify-content:flex-end;gap:8px;align-items:center}
+  .pf .k-cpu .lb{display:inline}
+  .pf .pr .v{display:inline-flex;align-items:center;gap:4px}
+  .pf .k-cpu .v{font-size:calc(14px * var(--uz, 1))}
+  .pf .k-mem{grid-area:mem}.pf .k-ld{grid-area:ld}
+  .pf .k-run{display:block;grid-area:run;font-size:calc(12px * var(--uz, 1));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+  .pf .pr .k-act{display:inline-flex;grid-area:act}
+}
+@container pf (min-width:760px){.pf .k-why{display:none}}
+@container pf (max-width:759.9px){.pf .k-wf{display:none!important}}
+@media (max-width:1179px) and (pointer:coarse){
+  .pf .rr{min-height:48px}
+  .pf .pr .k-act{display:none}
+  .pf .ph a.meta{display:inline-flex;align-items:center;min-height:44px}
+}
+/* FHD — 줄이 늘어난 만큼 프로세스 판의 도구 줄을 머리 줄에 올려 10행을 지킨다(앞 시안 U7) */
+@container pf (min-width:1400px){
+  .pf #procs .ph{min-height:32px;align-items:center;margin-bottom:8px}
+  .pf #procs .ptool{margin-top:-40px;justify-content:flex-end}
+  .pf #procs .ptool .meta{order:-1}
+}
+.pf.is-remote .pf-side{grid-template-columns:minmax(0,1fr)}
+.pf #procs p.s12{margin:8px 0 0}
 @media (prefers-reduced-motion:reduce){.pf .pf-empty .msr,.pf .cmdl .msr{animation:none}}

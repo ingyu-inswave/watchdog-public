@@ -81,6 +81,7 @@
 /* 단추 — 테두리 단추만(채운 주 단추를 두지 않는다, 점검표 8항) */
 .pcs .pacts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .pcs .pacts form.onf{display:contents}
+.pcs .perf-go{display:inline-flex;align-items:center;min-height:32px;margin-left:auto}
 .pcs .pbtn,:where(#sec-pc) .pbtn{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 12px;border:1px solid var(--control-border);
   border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:calc(14px * var(--uz, 1));font-weight:400;text-decoration:none;cursor:pointer;
   white-space:nowrap}
@@ -109,6 +110,7 @@
   .pcs .pbtn,:where(#sec-pc) .pbtn{min-height:44px;padding:0 16px}
   .pcs .pacts>.pbtn,.pcs .pacts .pmenu,.pcs .pacts form.onf>.pbtn{flex:1 1 0}
   .pcs .pacts .pbtn{justify-content:center}
+  .pcs .perf-go{min-height:44px}
   .pcs .pacts .pmenu>summary.pbtn{width:100%;justify-content:center}
   .pcs .pacts .pmenu[open]{flex:1 1 100%}
   .pcs .ph2,.pcs .ph2 a.nm{min-height:44px}

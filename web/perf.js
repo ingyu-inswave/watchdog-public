@@ -2,9 +2,12 @@
    `data-src`(`/infra/perf/data`)의 JSON 으로 `data-tick`(5000ms)마다 받아 판 다섯(CPU · 메모리·swap · 프로세스 · 디스크 · 네트워크)을
    그린다. 그림 계약은 시안 3회차 `specs/2026-12-09-perf-tab-20163-mockups/`(`tools/perf.js` 의 판 함수들을 JSON 꼴에 맞춰 옮겼다).
 
-   - 갱신: 보이는 동안만 받는다. 멈춤(`p`·단추)은 받기는 계속하고(프로세스 훑기가 15초 뒤 꺼지지 않게) 그리기만 멈춘다. 행을 펼쳤거나
-     시트가 열린 동안은 표 줄만 갈지 않는다(그래프·머리값은 간다, r1 결정 20). 받기가 두 번 잇따라 실패하면 수집기 멈춤과 같은 줄을 그린다.
-   - 키는 창 캡처로 keys.js 보다 먼저 받는다 — 그래프 ←/→, 행 ↑/↓·Enter·Space·Esc, 글자 p·v·c·m(단축키 켬일 때만). 받은 키는 막는다.
+   - 맨 위는 등록 PC 줄이다(이슈 #20559, 시안 `specs/2026-12-19-pc-perf-20559-mockups/`) — 「전체」 한 줄과 PC 마다 한 줄, 줄을 누르면 아래 판이 그 PC 것이 된다.
+     고른 이름은 주소 `?pc=` 에만 남기고 물을 때 `&pc=` 로 싣는다. 누르면 줄의 고름 표시만 바로 바뀌고 판은 그 PC 의 답이 올 때 바뀐다 —
+     판 제목은 늘 답의 `pc` 이고 늦게 온 옛 답은 버린다. 닿지 않음·옛 프로그램·막 골라 CPU 값이 없는 PC 만 판을 따로 그린다(`drawOdd`).
+   - 갱신: 보이는 동안만 받는다. 멈춤(`p`·단추)은 받기는 계속하고(프로세스 훑기가 15초 뒤 꺼지지 않게) 그리기만 멈춘다 — PC 를 바꾸는 것은 멈춤에도
+     지나간다. 행을 펼쳤거나 시트가 열린 동안은 표 줄만 갈지 않는다(그래프·머리값은 간다, r1 결정 20). 받기가 두 번 잇따라 실패하면 수집기 멈춤과 같은 줄을 그린다.
+   - 키는 창 캡처로 keys.js 보다 먼저 받는다 — 그래프 ←/→, 행 ↑/↓·Enter·Space·Esc, PC 줄 ↑/↓·Enter, 글자 p·v·c·m·j·k(단축키 켬일 때만). 받은 키는 막는다.
    - 값은 늘 `esc` 해 넣는다. 명령줄은 서버가 가린 뒤의 글이다(J12). 색은 `web/shell.css` 토큰만 — 이 파일은 class 만 단다.
    - 아이콘 이름은 늘 글자 그대로 `icon('pause')` 꼴로 부른다 — `icon_scan.RE_CALL` 이 변수 안 이름을 못 본다.
    순수 부분은 `window.wdPerf.pure` 로 내놓아 node 시험(tests/test_perf_js.py)이 부른다. DOM 은 tests/live/perf.mjs 가 잰다. */
@@ -110,16 +113,12 @@ function coreWhat(topo, id) {
   return '논리 CPU ' + id;
 }
 
-/* 기다림 줄 첫 글 — 기다린 시간(PSI) 가운데 문턱을 넘은 가장 큰 것. PSI 를 못 읽는 커널이면 CPU 사용률로 떨어진다(Review Focus 3) */
-function waitText(psi, cpu, lim) {
-  if (!psi) {
-    var c = cpu && cpu.now;
-    return {warn: false, l1: c == null ? 'CPU 사용률 못 읽음' : 'CPU 사용률 ' + Math.round(c) + '%'};
-  }
-  var over = [['cpu', 'CPU 가 모자라다'], ['memory', '메모리가 모자라다'], ['io', '디스크가 밀린다']]
-    .filter(function (x) { return psi[x[0]] != null && r1(psi[x[0]]) >= lim; })
-    .sort(function (a, b) { return psi[b[0]] - psi[a[0]]; });
-  return over.length ? {warn: true, l1: over[0][1]} : {warn: false, l1: '자원이 넉넉하다'};
+/* 기다린 시간(PSI) 가운데 문턱을 넘은 것의 열쇠 — 큰 것부터. PC 줄의 상태 낱말과 사실 줄의 빨강이 같은 판정을 쓴다(서버 `perf_view.wait_level`
+   과 같은 소수 한 자리 반올림). PSI 를 못 읽는 커널이면 빈 목록이고, 사실 줄이 「못 읽음」이라 말한다 */
+function psiOver(psi, lim) {
+  if (!psi) return [];
+  return ['cpu', 'memory', 'io'].filter(function (k) { return psi[k] != null && r1(psi[k]) >= lim; })
+    .sort(function (a, b) { return psi[b] - psi[a]; });
 }
 
 /* 메모리 구성 막대 폭(%) — 사용 · 비울 수 있는 캐시 · 빈 곳. 셋의 합으로 나눠 늘 100 이다 */
@@ -151,8 +150,122 @@ function sortRows(rows, key) {
     .map(function (x) { return x[0]; });
 }
 
-window.wdPerf = {pure: {size: size, rate: rate, core1: core1, pname: pname, cmdHtml: cmdHtml, dots: dots, grid: grid, waitText: waitText,
-                        memParts: memParts, swapLine: swapLine, sortRows: sortRows, topoText: topoText, issueId: issueId, topUsers: topUsers, nextView: nextView, issueHref: issueHref}};
+/* ── 등록 PC 줄(이슈 #20559) — 시안 `tools/pcperf.js`. 값은 `GET /infra/perf/data` 의 `pcs[]` 한 줄씩 ── */
+var SPARK = {phone: 16, desk: 24};         // 줄 안 작은 그래프의 칸 수(점 사이 4px) — 폰 64px, 넓으면 96px
+function pr0(v) { return v == null ? '—' : Math.round(v) + '%'; }
+function sum(a, f) { return a.reduce(function (s, x) { return s + f(x); }, 0); }
+
+/* 줄 안 점 그래프 — 8분을 cols 칸으로 나눠 칸 평균. 지금 그래프와 같은 8분 축이라 같은 PC 가 두 꼴로 보이지 않는다 */
+function spark(hist, cols, rows, limCpu) {
+  var per = N / cols, h = hist || [], pad = new Array(Math.max(0, N - h.length)).fill(null).concat(h.slice(-N)), P = {k: '', wr: ''};
+  for (var c = 0; c < cols; c++) {
+    var v = vals(pad.slice(c * per, (c + 1) * per)); if (!v.length) continue;
+    var m = sum(v, function (x) { return x; }) / v.length, k = Math.max(1, Math.min(rows, Math.ceil(m * rows / 100)));
+    var d = 'M' + (c * 4 + 2) + ' ' + (rows * 4 - 2) + 'h0'; for (var q = 1; q < k; q++) d += 'm0-4h0';
+    P[Math.round(m) >= limCpu ? 'wr' : 'k'] += d;
+  }
+  var ht = rows * 4, w = cols * 4;
+  return '<svg class="pf-dots sp-' + cols + '" viewBox="0 0 ' + w + ' ' + ht + '" style="width:' + w + 'px;height:' + ht + 'px" aria-hidden="true">'
+    + '<line class="base" x1="0" x2="' + w + '" y1="' + (ht - 0.25) + '" y2="' + (ht - 0.25) + '"/>'
+    + (P.k ? '<path class="k" d="' + P.k + '"/>' : '') + (P.wr ? '<path class="wr" d="' + P.wr + '"/>' : '') + '</svg>';
+}
+function sparks(h, limCpu) { return spark(h, SPARK.phone, 6, limCpu) + spark(h, SPARK.desk, 6, limCpu); }
+
+/* 상태 낱말 — 손쓸 것이 있을 때만 단다(결정 4). 모자람은 PSI 가 문턱을 넘은 가장 큰 것, 닿지 않음은 마지막 닿은 시각과 함께.
+   `c` 는 wr(주의)·dg(위험, 늘 켜 둔 PC 가 안 닿음)·mu(알리지 않음). 바쁘기는 옆의 CPU % 와 그래프가 말한다 */
+var PSI_WORD = {cpu: 'CPU 모자람', memory: '메모리 모자람', io: '디스크 밀림'};
+function stateWord(p, limPsi) {
+  if (p.state === 'down') return {w: '닿지 않음', ic: 'priority_high', c: p.alert ? 'dg' : 'mu', n: p.last ? '· 마지막 ' + hms(p.last).slice(0, 5) : ''};
+  var o = psiOver(p.psi, limPsi)[0];
+  return o ? {w: PSI_WORD[o], ic: 'warning', c: 'wr', n: ''} : {w: '', ic: '', c: 'mu', n: ''};
+}
+/* 아이콘은 글자 그대로 `icon('…')` 로만 부른다(`icon_scan`) — 낱말이 가리키는 아이콘은 여기서 갈라 부른다 */
+function stHtml(s) {
+  return '<span class="st ' + s.c + '">' + (s.ic === 'warning' ? icon('warning') : s.ic === 'priority_high' ? icon('priority_high') : '')
+    + '<span>' + s.w + '</span>' + (s.n ? '<span class="sn num">' + s.n + '</span>' : '') + '</span>';
+}
+function perCore(p) { return p.load && p.ncpu ? p.load[0] / p.ncpu : null; }
+/* 줄의 「도는 실행」 — 가장 오래 돈 하나와 나머지 수. 글은 이미 esc 된 조각 */
+function runText(p) {
+  var rs = (p.runs || []).slice().sort(function (a, b) { return (b.mins || 0) - (a.mins || 0); });
+  if (p.state === 'down' || !rs.length) return '';
+  return esc(rs[0].kind + (rs[0].issue_id ? ' #' + rs[0].issue_id : '') + ' · ' + rs[0].mins + '분째') + (rs.length > 1 ? ' · 외 ' + (rs.length - 1) + '건' : '');
+}
+
+/* 「전체」 줄 — 논리 CPU 수로 무게를 준 합(큰 PC 와 작은 PC 를 같게 보지 않는다, 결정 5). CPU 값이 없는 PC 는 CPU·메모리·부하 모두에서 같이
+   빼서 칸마다 대수가 다르지 않게 하고(결정 28) 그 수를 `live` 로 낸다. 그래프는 CPU 가 있는 PC 가 모두 값을 가진 칸만 찍는다 */
+function total(pcs, L) {
+  pcs = pcs || []; L = L || {};
+  var live = pcs.filter(function (p) { return p.state === 'ok' && p.cpu != null; });
+  var cores = sum(live, function (p) { return p.ncpu; }), used = sum(live, function (p) { return p.cpu * p.ncpu / 100; });
+  var mem = live.filter(function (p) { return p.mem; }), ld = live.filter(function (p) { return p.load; });
+  var mt = sum(mem, function (p) { return p.mem.total; }), lc = sum(ld, function (p) { return p.ncpu; });
+  var hist = [];
+  for (var i = 0; i < N; i++) {
+    var s = 0, c = 0;
+    live.forEach(function (p) { var v = (p.hist || [])[(p.hist || []).length - N + i]; if (v != null) { s += v * p.ncpu; c += p.ncpu; } });
+    hist.push(c && c >= cores * 0.999 ? s / c : null);
+  }
+  return {
+    live: live.length, missing: pcs.length - live.length, cores: cores, cpu: cores ? used * 100 / cores : null, hist: hist,
+    mem: mt ? sum(mem, function (p) { return p.mem.used; }) * 100 / mt : null,
+    load: lc ? sum(ld, function (p) { return p.load[0]; }) / lc : null,
+    runs: sum(pcs, function (p) { return p.state === 'down' ? 0 : (p.runs || []).length; }),
+    short: pcs.filter(function (p) { var c = stateWord(p, L.psi).c; return c === 'wr' || c === 'dg'; }).length     // 모자람 + 늘 켜 둔 PC 의 안 닿음(결정 29)
+  };
+}
+function cell(c, label, v, over) {
+  return '<span class="' + c + (over ? ' wr-t' : '') + '">' + (label ? '<span class="lb">' + label + '</span>' : '') + '<span class="num v">' + (over ? mk('wr') : '') + v + '</span></span>';
+}
+/* PC 줄 묶음 — o: {pcs, want(고른 이름), L(문턱), paused, stale}. PC 가 둘 이상이면 첫 줄 「전체」(열 이름을 겸한다) 아래 PC 마다 한 줄(누르면 고른다),
+   하나면 줄 하나(누르는 것이 아니다, 결정 14). 멈춤 단추는 「전체」 줄 끝(한 대면 그 줄 끝)에 하나만 둔다 */
+function pcTable(o) {
+  var ps = o.pcs || [], L = o.L || {}, many = ps.length > 1, T = total(ps, L), lc = L.cpu, lm = L.mem, ll = L.load == null ? 1 : L.load;
+  var pause = '<button class="pf-ibtn k-act" id="pf-pause" type="button" aria-pressed="' + !!o.paused + '" aria-label="멈춤" data-kbd="p"'
+    + ' data-tip="멈춤 — 그래프와 표" title="멈춤 — 그래프와 표">' + icon('pause', o.paused) + '</button>';
+  if (!ps.length) return '<section class="pcl' + (o.stale ? ' stale' : '') + '" id="pcs" aria-label="PC 부하"><div class="pr"><span class="k-nm"><b>이 머신</b></span>' + pause + '</div></section>';   // 값 길이 PC 줄을 못 줘도 멈춤은 남는다
+  var tot = !many ? '' : '<div class="pr tot"><span class="k-nm"><b>전체</b><span class="cc">논리 CPU ' + T.cores + '</span></span>'
+    + '<span class="k-st"><span class="st ' + (T.short ? 'wr' : 'mu') + '">' + (T.short ? icon('warning') + '<span>주의 ' + T.short + '대</span>' : '')
+    + (T.missing ? '<span class="sn">' + T.live + '대 합</span>' : '') + '</span></span>'
+    + cell('k-cpu', 'CPU', T.cpu == null ? '—' : Math.round(T.cpu) + '%') + '<span class="k-g" title="지난 8분 전체 CPU">' + sparks(T.hist, lc) + '</span>'
+    + cell('k-mem', '메모리', pr0(T.mem)) + cell('k-ld', '부하', T.load == null ? '—' : T.load.toFixed(2))
+    + '<span class="k-run"><span class="lb">도는 실행 ' + T.runs + '건</span></span>'
+    + '<span class="k-sub num">메모리 ' + pr0(T.mem) + ' · 부하 ' + (T.load == null ? '—' : T.load.toFixed(2)) + ' · 실행 ' + T.runs + '</span>' + pause + '</div>';
+  var rows = ps.map(function (p) {
+    var s = stateWord(p, L.psi), m = p.mem && p.mem.total ? p.mem.used * 100 / p.mem.total : null, pc = perCore(p), down = p.state === 'down', lone = !many;
+    var lv = p.cpu != null && Math.round(p.cpu) >= lc;
+    var g = down && !vals(p.hist).length ? '' : p.state === 'old' ? '<span class="old">옛 프로그램</span>' : p.state === 'wait' ? '<span class="old">' + (p.dry ? '값 못 받음' : '재는 중') + '</span>' : sparks(p.hist, lc);
+    var sub = down ? '닿으면 다시 찬다' : '메모리 ' + pr0(m) + ' · 부하 ' + (pc == null ? '—' : pc.toFixed(2)) + ((p.runs || []).length ? ' · 실행 ' + p.runs.length : '');
+    var inner = '<span class="k-nm"><b>' + esc(p.name) + '</b><span class="cc">논리 CPU ' + (p.ncpu == null ? '—' : p.ncpu) + '</span></span><span class="k-st">' + stHtml(s) + '</span>'
+      + cell('k-cpu', lone ? 'CPU' : '', p.cpu == null || down ? '—' : Math.round(p.cpu) + '%', lv && !down) + '<span class="k-g">' + g + '</span>'
+      + cell('k-mem', lone ? '메모리' : '', down ? '—' : pr0(m), m != null && !down && Math.round(m) >= lm)
+      + cell('k-ld', lone ? '부하' : '', down || pc == null ? '—' : pc.toFixed(2), pc > ll && !down)
+      + '<span class="k-run">' + runText(p) + '</span><span class="k-sub num">' + sub + '</span>';
+    var say = p.name + ' — ' + (s.w ? s.w + ', ' : '') + 'CPU ' + (p.cpu == null ? '값 없음' : Math.round(p.cpu) + '%') + ', 메모리 ' + pr0(m) + ', 도는 실행 ' + (p.runs || []).length + '건';
+    if (lone) return '<div class="pr">' + inner + pause + '</div>';
+    var tip = (p.runs || []).map(function (r) { return r.repo + ' ' + r.kind + (r.issue_id ? ' #' + r.issue_id : '') + ' ' + r.mins + '분째'; }).join(' / ');
+    /* `data-pact` 는 폰 ＋ 판 「이 화면」의 「<이름> 성능」 칸이 대신 누르는 자리다(web/fab.js) */
+    return '<a class="pr" href="?pc=' + encodeURIComponent(p.name) + '" data-pick="' + esc(p.name) + '" data-pact="pc-' + esc(p.name) + '"'
+      + (p.name === o.want ? ' aria-current="true"' : '') + ' aria-label="' + esc(say) + '" title="' + esc(tip) + '">' + inner + '</a>';
+  }).join('');
+  return '<section class="pcl' + (o.stale ? ' stale' : '') + '" id="pcs" aria-label="PC 부하">' + tot + '<div data-rows>' + rows + '</div></section>';
+}
+
+/* 늦게 온 옛 답을 버리는 문 — `next()` 가 번호를 주고, 그 뒤 새 번호가 나오면 앞 번호의 답은 `live` 가 거짓이다 */
+function gate() {
+  var n = 0;
+  return {next: function () { return ++n; }, live: function (k) { return k === n; }};
+}
+/* 답이 보여 줄 PC — 물은 이름이 그 답의 `pcs` 에 없으면(걷힌 이름·틀린 주소) 서버가 이 머신으로 답한 것이라 그 이름으로 돌아간다 */
+function shownName(want, j) {
+  var ps = (j && j.pcs) || [];
+  for (var i = 0; i < ps.length; i++) if (ps[i].name === want) return want;
+  return j && j.pc != null ? j.pc : '';
+}
+
+window.wdPerf = {pure: {size: size, rate: rate, core1: core1, pname: pname, cmdHtml: cmdHtml, dots: dots, grid: grid, psiOver: psiOver,
+                        memParts: memParts, swapLine: swapLine, sortRows: sortRows, topoText: topoText, issueId: issueId, topUsers: topUsers, nextView: nextView, issueHref: issueHref,
+                        spark: spark, stateWord: stateWord, runText: runText, total: total, pcTable: pcTable, gate: gate, shownName: shownName}};
 if (typeof document === 'undefined') return;
 
 /* ── 화면 ── */
@@ -164,7 +277,9 @@ function phone() { return MQ.matches; }
 var D = null;              // 그리는 값(멈춤이면 멈춘 때의 값)
 var latest = null;         // 마지막으로 받은 값
 var paused = false, view = 'name', sortKey = 'cpu', openKey = null, more = false, sheetOpen = false;
-var failN = 0, forceRows = false, built = false, seq = 0, timer = null;
+var failN = 0, forceRows = false, built = false, timer = null, ask = gate();
+var want = pcFromUrl();    // 사람이 고른 PC 이름(주소 `?pc=`). 비면 서버가 이 머신으로 답한다. 판 제목은 늘 답의 `pc` 를 쓴다
+var topHtml = '';          // 맨 위(수집기 멈춤 줄 + PC 줄)에 마지막으로 쓴 글
 var cursor = {};           // 그래프 키 → 고른 표본의 시각(초)
 var FMT = {};              // 그래프 키 → (표본 번호) → 풍선 글
 
@@ -179,26 +294,42 @@ function graph(key, hist, o, label, fmt) {
   return '<div class="pf-g" data-g="' + key + '" tabindex="0" role="img" aria-label="' + esc(label) + ' 지난 8분. 왼쪽 오른쪽 화살표로 시각을 고른다">'
     + (o.top ? '<span class="gtop">' + esc(o.top) + '</span>' : '')
     + dots(hist, o) + '<div class="cur-line"></div><div class="cur-tip"></div>'
-    + (o.axis === false ? '' : '<div class="gax"><span>8분 전</span><span>4분 전</span><span>지금</span></div>') + '</div>';
+    + (o.axis === false ? '' : '<div class="gax">' + (o.ax || ['8분 전', '4분 전', '지금']).map(function (x) { return '<span>' + x + '</span>'; }).join('') + '</div>') + '</div>';
 }
 
-/* 기다림 줄(K9) — 한 줄: 아이콘 · 첫 글 · 기다린 시간 셋 · 가장 많이 쓰는 것 둘 · 멈춤 */
-function waitLine() {
-  var p = D.psi, w = waitText(p, D.cpu, lim('psi'));
-  var top = topUsers(D.procs);
-  var l2 = p ? '지난 10초 일이 기다린 시간 CPU <b class="num">' + pct1(p.cpu) + '</b> · 메모리 <b class="num">' + pct1(p.memory)
-      + '</b> · 디스크 <b class="num">' + pct1(p.io) + '</b> (' + lim('psi') + '% 넘으면 모자람)'
-    : '일이 기다린 시간은 이 기계에서 못 읽는다';
-  return '<div class="pf-wait' + (w.warn ? ' warn' : '') + '" id="wait" aria-live="polite">'
-    + (w.warn ? icon('warning') : icon('check_circle'))
-    + '<span class="l1">' + esc(w.l1) + '</span><span class="l2">' + l2 + (top ? ' · 가장 많이 쓰는 것 ' + top : '') + '</span>'
-    + '<span class="acts"><button class="pf-ibtn" id="pf-pause" type="button" aria-pressed="' + paused + '" aria-label="멈춤" data-kbd="p"'
-    + ' data-tip="멈춤 — 그래프와 표" title="멈춤 — 그래프와 표">' + icon('pause', paused) + '</button></span></div>';
+/* 옛 기다림 줄이 말하던 것은 PC 줄(상태 낱말)과 CPU 판의 사실 줄·폰의 두 줄(기다린 시간·많이 쓰는 것)이 나눠 든다(결정 2·20) */
+function pcOf(n) { var ps = (D && D.pcs) || []; for (var i = 0; i < ps.length; i++) if (ps[i].name === n) return ps[i]; return null; }
+function shownPc() { return D && D.pc != null ? pcOf(D.pc) : null; }
+function isLocal() { var p = shownPc(); return !p || !!p.local; }
+function many() { return !!D && (D.pcs || []).length > 1; }
+function who() { return many() && D.pc != null ? ' <span class="of">· ' + esc(D.pc) + '</span>' : ''; }
+/* 다른 PC 의 프로세스를 안 보는 설정이거나 그 PC 의 프로그램이 옛것(판 4)이면 프로세스 자리에 그 PC 에 보낸 실행이 선다(그 PC 를 훑지도 않는다) */
+function noProcs() { var p = shownPc(); return !isLocal() && (p.state === 'old' || (!!D.procs && D.procs.state === 'hidden')); }
+/* CPU 판 사실 줄 맨 앞 두 칸 — 기다린 시간(PSI 를 못 읽는 커널은 「못 읽음」)과 많이 쓰는 것(안 보는 설정이면 도는 실행) */
+function psiFacts() {
+  var p = D.psi, f = function (k, n) { var h = p[k] != null && r1(p[k]) >= lim('psi'); return n + ' <b class="num' + (h ? ' wr-t' : '') + '">' + pct1(p[k]) + '</b>'; };
+  return p ? f('cpu', 'CPU') + ' · ' + f('memory', '메모리') + ' · ' + f('io', '디스크') + ' <span class="mut">' + lim('psi') + '% 넘으면 모자람</span>'
+    : '<span class="mut">이 기계에서 못 읽는다</span>';
+}
+function topFact() {
+  var off = noProcs(), top = off ? runText(shownPc()) : topUsers(D.procs);
+  return {nm: off ? '도는 실행' : '많이 쓰는 것', top: top, none: off ? '없음' : view === 'one' || (view !== 'name' && D.procs.state === 'ready') ? '이름별 보기에서 나온다' : '재는 중'};
+}
+function waitFacts() {
+  var t = topFact();
+  return '<span class="fk k-wf">기다린 시간</span><span class="fv k-wf">' + psiFacts() + '</span>'
+    + '<span class="fk k-wf">' + t.nm + '</span><span class="fv k-wf' + (t.top ? '' : ' mut') + '">' + (t.top || t.none) + '</span>';
+}
+/* 폰은 사실 줄이 접혀 있어 같은 두 가지를 CPU 그래프 위 두 줄로 둔다 — 「왜 바쁜가」가 첫 화면에 있어야 한다(결정 20) */
+function whyLine() {
+  var p = D.psi || {}, o = ['cpu', 'memory', 'io'].map(function (k, i) { var h = p[k] != null && r1(p[k]) >= lim('psi'); return ['CPU', '메모리', '디스크'][i] + ' <b class="num' + (h ? ' wr-t' : '') + '">' + pct1(p[k]) + '</b>'; }).join(' · ');
+  var t = topFact();
+  return '<div class="k-why">' + (t.top ? '<span>' + t.nm + ' ' + t.top + '</span>' : '') + '<span>기다린 시간 ' + (D.psi ? o : '못 읽음') + '</span></div>';
 }
 function failLine() {
   var chk = checkHref();
   return '<div class="pf-wait warn" id="wait" role="alert">' + icon('warning')
-    + '<span class="l1">수집기가 30초 넘게 답이 없다</span>'
+    + '<span class="l1">수집기가 ' + (isLocal() ? 30 : 90) + '초 넘게 답이 없다</span>'
     + '<span class="l2">아래 값과 그래프는 마지막으로 받은 ' + hms(D.at) + ' 의 것이다. 콘솔이 살아 있는지는 점검 탭에서 본다.</span>'
     + (chk ? '<span class="acts"><a class="pf-btn" data-keep-label="next" href="' + esc(chk) + '">' + icon('arrow_right_alt') + '점검 탭 열기</a></span>' : '') + '</div>';
 }
@@ -222,13 +353,13 @@ function cpuPanel() {
   var tlv = T && T.now != null && T.high != null ? (T.now >= T.high + tl[1] ? 'dg' : T.now >= T.high + tl[0] ? 'wr' : '') : '';
   var tn = T && T.high != null ? vals(T.hist).filter(function (v) { return v >= T.high + tl[0]; }).length : 0;
   var tk = C.tasks;
-  return '<div class="ph"><h2 id="h-cpu">CPU</h2><span class="big num' + (lv ? ' wr-t' : '') + '">' + mk(lv) + (now == null ? '—' : Math.round(now) + '%') + '</span>'
+  return '<div class="ph"><h2 id="h-cpu">CPU' + who() + '</h2><span class="big num' + (lv ? ' wr-t' : '') + '">' + mk(lv) + (now == null ? '—' : Math.round(now) + '%') + '</span>'
     + '<span class="meta num">8분 평균 ' + (C.avg == null ? '—' : C.avg + '%') + ' · 가장 높음 ' + (C.max == null ? '—' : C.max + '%') + ' · ' + L + '% 이상 주의</span>'
     + '<span class="meta end">' + esc(topoText(C.topo, ncpu)) + '</span></div>'
-    + '<div class="cpu-in"><div class="cpu-g">' + graph('cpu', C.hist, {rows: phone() ? 20 : 32, top: '100%', tone: function (v) { return Math.round(v) >= L ? 'wr' : 'k'; }},
+    + whyLine() + '<div class="cpu-in"><div class="cpu-g">' + graph('cpu', C.hist, {rows: phone() ? 20 : 32, top: '100%', tone: function (v) { return Math.round(v) >= L ? 'wr' : 'k'; }},
         'CPU 사용률', function (v) { return v == null ? '—' : Math.round(v) + '%'; }) + '</div>'
     + (cols.length ? '<div class="cores" style="grid-template-columns:repeat(' + cols.length + ',minmax(0,1fr))" aria-label="논리 CPU ' + ncpu + '개의 지금 사용률">' + cols.join('') + '</div>' : '')
-    + '</div><div class="facts">'
+    + '</div><div class="facts">' + waitFacts()
     + '<span class="fk">부하 1분</span><span class="fv">' + (ld ? mk(llv) + '<b class="num' + (llv ? ' wr-t' : '') + '">' + ld[0].toFixed(1) + '</b> ' + (per != null ? '<span class="num mut">÷ ' + ncpu + ' = ' + per.toFixed(2) + '</span> ' : '') + '<span class="mut">'
         + lim('load') + ' 넘으면 주의 · 5분 <span class="num">' + ld[1].toFixed(1) + '</span> · 15분 <span class="num">' + ld[2].toFixed(1) + '</span></span>' : '<span class="mut">못 읽음</span>')
     + '<button class="pf-ibtn" type="button" title="부하는 지금 CPU 를 쓰거나 차례를 기다리거나 디스크를 기다리는 일의 수를 1분 동안 평균 낸 값이다. 논리 CPU 수로 나눠 1을 넘으면 할 일이 CPU 보다 많다." aria-label="부하 계산 기준">' + icon('info') + '</button></span>'
@@ -242,7 +373,7 @@ function cpuPanel() {
 
 function memPanel() {
   var m = D.mem, S = D.swap || {};
-  if (!m) return '<div class="ph"><h2 id="h-mem">메모리</h2></div><p class="pf-empty">메모리 값을 못 읽었다</p>';
+  if (!m) return '<div class="ph"><h2 id="h-mem">메모리' + who() + '</h2></div><p class="pf-empty">메모리 값을 못 읽었다</p>';
   var pc = m.total ? Math.round(m.used * 100 / m.total) : null, lv = pc != null && pc >= lim('mem') ? 'wr' : '', w = memParts(m);
   var devs = (S.devs || []).map(function (d, i, all) {
     var key = 'swap' + i, nm = d.kind === 'zram' ? 'zram' : 'swap ' + (d.kind === 'file' ? '파일' : '장치'), p2 = d.size ? Math.round(d.used * 100 / d.size) : 0;
@@ -257,7 +388,7 @@ function memPanel() {
       + '<span class="mut end">swap 읽기·쓰기 <b class="num">' + rate(S.in) + '</b> · <b class="num">' + rate(S.out) + '</b>'
       + '<button class="pf-ibtn" type="button" title="읽기는 swap 에서 메모리로 되읽은 양, 쓰기는 메모리에서 swap 으로 내보낸 양이다. 계속 크면 메모리가 모자라 느려진다." aria-label="swap 읽기·쓰기 뜻">' + icon('info') + '</button></span>'
     : '<span class="mut">swap 없음</span>';
-  return '<div class="ph"><h2 id="h-mem">메모리</h2><span class="big num' + (lv ? ' wr-t' : '') + '">' + mk(lv) + size(m.used) + '</span>'
+  return '<div class="ph"><h2 id="h-mem">메모리' + who() + '</h2><span class="big num' + (lv ? ' wr-t' : '') + '">' + mk(lv) + size(m.used) + '</span>'
     + '<span class="meta num">/ ' + size(m.total) + ' · ' + (pc == null ? '—' : pc + '%') + ' · ' + lim('mem') + '% 이상 주의</span></div>'
     + '<div class="stack" role="img" aria-label="사용 ' + size(m.used) + ', 비울 수 있는 캐시 ' + size(m.cache) + ', 빈 곳 ' + size(m.free) + '">'
     + '<i class="u" style="width:' + w.u.toFixed(2) + '%"></i><i class="c" style="width:' + w.c.toFixed(2) + '%"></i><i class="f" style="width:' + w.f.toFixed(2) + '%"></i></div>'
@@ -280,8 +411,8 @@ function diskPanel() {
       + '<div class="l2"><span class="num s12">읽기 ' + rate(d.r) + ' · 쓰기 ' + rate(d.w) + ' · 바쁨 ' + (d.busy == null ? '—' : Math.round(d.busy) + '%') + '</span>'
       + '<span class="sp">' + graph('disk' + i, d.hist, {rows: 6, vmax: top, axis: false}, d.path + ' 읽고 쓴 양', function (v) { return '읽고 쓴 양 ' + rate(v); }) + '</span></div></div>';
   }).join('');
-  return '<div class="ph"><h2 id="h-disk">디스크</h2><span class="meta">' + (D.disks || []).length + '개 · ' + lv2[0] + '% 넘으면 주의</span>'
-    + (chk ? '<a class="meta end" href="' + esc(chk) + '#infra-disk">어디가 찼나 — 점검 탭</a>' : '') + '</div>'
+  return '<div class="ph"><h2 id="h-disk">디스크' + who() + '</h2><span class="meta">' + (D.disks || []).length + '개 · ' + lv2[0] + '% 넘으면 주의</span>'
+    + (chk && isLocal() ? '<a class="meta end" href="' + esc(chk) + '#infra-disk">어디가 찼나 — 점검 탭</a>' : '') + '</div>'
     + (body || '<p class="pf-empty">디스크 값을 못 읽었다</p>');
 }
 
@@ -301,7 +432,7 @@ function netPanel() {
     return '<div class="lr"><div class="l1"><b>' + esc(x.dev) + '</b><span class="end num s12">받음 <b>' + rate(x.rx) + '</b> · 보냄 <b>' + rate(x.tx) + '</b></span></div>'
       + '<div class="l2"><span class="sp wide">' + g + '</span></div></div>';
   }).join('');
-  return '<div class="ph"><h2 id="h-net">네트워크</h2><span class="meta">실물 장치 ' + nics.length + '개</span></div>'
+  return '<div class="ph"><h2 id="h-net">네트워크' + who() + '</h2><span class="meta">실물 장치 ' + nics.length + '개</span></div>'
     + (body || '<p class="pf-empty">네트워크 장치가 없다</p>');
 }
 
@@ -320,7 +451,7 @@ function detail(r) {
 }
 
 function procPanel() {
-  var P = D.procs || {}, head = '<div class="ph"><h2 id="h-procs">프로세스</h2>';
+  var P = D.procs || {}, head = '<div class="ph"><h2 id="h-procs">프로세스' + who() + '</h2>';
   if (P.state !== 'ready')
     return head + '</div><p class="pf-empty">' + icon('progress_activity') + ' 재는 중 — 1초 사이를 두고 두 번 훑어야 순위가 나온다</p>';
   var one = view === 'one', rows = sortRows(P.rows || [], sortKey === 'rss' ? 'rss' : 'cpu'), ncpu = (D.cpu && D.cpu.ncpu) || '—';
@@ -357,19 +488,95 @@ function procPanel() {
 }
 
 function foot() {
-  var t = vals(D.t), born = D.state === 'start' && t.length ? '콘솔이 ' + hms(t[0]) + ' 에 다시 떴다 — 그래프는 그때부터 쌓인다. ' : '';
-  return born + '지난 8분은 콘솔 메모리에만 있다 — 콘솔을 다시 띄우면 처음부터 쌓인다.';
+  var t = vals(D.t), born = isLocal() && D.state === 'start' && t.length ? '콘솔이 ' + hms(t[0]) + ' 에 다시 떴다 — 그래프는 그때부터 쌓인다. ' : '';
+  return born + (many() ? '고른 PC 는 5초, 나머지는 이 화면을 보는 동안 10초마다 잰다(안 볼 때 30초). ' : '') + '지난 8분은 콘솔 메모리에만 있다 — 콘솔을 다시 띄우면 처음부터 쌓인다.';
+}
+
+/* ── 다른 PC 의 판 가운데 이 머신과 같은 판 함수로 못 그리는 것(닿지 않음·옛 프로그램·막 골라 CPU 값이 아직 없음). 나머지는 같은 판 함수가 그린다 ── */
+function pcHref() {
+  var a = document.querySelector('.itabs a.tab[href$="infra/pc"]');
+  return a ? a.getAttribute('href') : '';
+}
+/* 그 PC 의 카드(PC 탭 `#pc-<이름>`)로 가는 글 링크 — 점검·빼 두기는 PC 탭 몫이라 이 화면은 거기로 잇는다(결정 19) */
+function pcLink(text, name) {
+  var h = pcHref();
+  return h ? '<a class="meta end" href="' + esc(h + '#pc-' + encodeURIComponent(name)) + '">' + text + '</a>' : '';
+}
+function settingsHref() { return (window.WD_BASE || '') + '/settings#sec-g-pcperf'; }
+
+function remoteCpu(p) {
+  var old = p.state === 'old', ld = p.load, per = perCore(p);
+  return '<div class="ph"><h2 id="h-cpu">CPU' + who() + '</h2><span class="big num">—</span><span class="meta end">논리 CPU ' + (p.ncpu == null ? '—' : p.ncpu) + '</span></div>'
+    + '<p class="note">' + (old ? icon('info') + '<span>이 PC 의 프로그램이 옛것이라 사용률과 코어별 값이 없다. 부하·기다림·메모리는 지금도 재고 일도 그대로 받는다. 새로 까는 명령은 <code>bin/pc check '
+        + esc(p.name) + '</code> 이 찍는다.</span>'
+      : p.dry ? icon('info') + '<span>이 PC 가 성능 값을 제때 안 준다 — 닿기는 해서 일은 그대로 받는다. 5분 뒤 다시 묻는다.</span>'
+      : icon('progress_activity') + '<span>재는 중 — 사용률은 두 번째 값부터 나온다(길어도 30초)</span>') + '</p>'
+    + (ld ? '<div class="facts">' + waitFacts() + '<span class="fk">부하 1분</span><span class="fv"><b class="num">' + ld[0].toFixed(1) + '</b> <span class="num mut">÷ ' + p.ncpu + ' = '
+      + (per == null ? '—' : per.toFixed(2)) + '</span> <span class="mut">1 넘으면 주의 · 5분 <span class="num">' + ld[1].toFixed(1) + '</span> · 15분 <span class="num">' + ld[2].toFixed(1) + '</span></span></span></div>' : '');
+}
+function remoteMem(p) {
+  var m = p.mem;
+  if (!m) return '<div class="ph"><h2 id="h-mem">메모리' + who() + '</h2></div><p class="note">' + icon('progress_activity') + '<span>재는 중</span></p>';
+  var pc = Math.round(m.used * 100 / m.total), lv = pc >= lim('mem') ? 'wr' : '';
+  return '<div class="ph"><h2 id="h-mem">메모리' + who() + '</h2><span class="big num' + (lv ? ' wr-t' : '') + '">' + mk(lv) + size(m.used) + '</span><span class="meta num">/ ' + size(m.total) + ' · ' + pc + '% · ' + lim('mem') + '% 이상 주의</span></div>'
+    + '<div class="stack" role="img" aria-label="사용 ' + size(m.used) + '"><i class="u" style="width:' + pc + '%"></i><i class="f" style="width:' + (100 - pc) + '%"></i></div>'
+    + '<div class="legend"><span><i class="u"></i>사용 <b class="num">' + size(m.used) + '</b></span><span><i class="f"></i>남음 <b class="num">' + size(m.total - m.used) + '</b></span></div>'
+    + '<div class="mg">' + graph('mem', p.mem_hist, {rows: phone() ? 10 : 14, vmax: m.total, cls: 'br', top: size(m.total)}, '메모리 사용', function (v) { return size(v); }) + '</div>';
+}
+/* 도는 실행 — 관제소가 그 PC 에 보낸 실행. 이슈 번호가 있어야 링크이고(결정 30) 없으면 글이다 */
+function remoteRuns(p) {
+  var rs = (p.runs || []).slice().sort(function (a, b) { return (b.mins || 0) - (a.mins || 0); }), old = p.state === 'old';
+  return '<div class="ph"><h2 id="h-procs">도는 실행' + who() + '</h2><span class="meta">' + rs.length + '건</span>' + pcLink('자리·빼 두기 — PC 탭', p.name) + '</div>'
+    + (rs.length ? rs.map(function (r) {
+      var in_ = '<b>' + esc(r.repo + ' ' + r.kind) + '</b><span>' + (r.issue_id ? '#' + esc(r.issue_id) : '') + '</span><span class="mut ell">' + esc(r.label) + '</span><span class="num end">' + esc(r.mins) + '분째</span>';
+      return r.issue_id ? '<a class="rr" href="' + esc(issueHref(r.issue_id)) + '">' + in_ + '</a>' : '<div class="rr">' + in_ + '</div>';
+    }).join('') : '<p class="note">관제소가 이 PC 에 보낸 실행이 없다</p>')
+    + '<p class="s12 mut">' + (old ? '이 PC 의 프로그램이 옛것이라 프로세스를 못 본다.'
+      : '다른 PC 의 프로세스는 설정에서 안 보기로 했다 — <a href="' + esc(settingsHref()) + '">설정 「다른 PC 의 프로세스」</a>') + '</p>';
+}
+function remoteDisk(p) {
+  var h = p.home;
+  if (!h || !h[0]) return '<div class="ph"><h2 id="h-disk">디스크' + who() + '</h2></div><p class="pf-empty">디스크 값을 못 읽었다</p>';
+  var pct = Math.round((h[0] - h[1]) * 100 / h[0]);
+  return '<div class="ph"><h2 id="h-disk">디스크' + who() + '</h2><span class="meta">홈이 든 디스크</span></div><div class="lr"><div class="l1"><b>~</b><span class="mut s12">' + size(h[0]) + '</span>'
+    + '<span class="end"><i class="gm"><i style="width:' + pct + '%"></i></i><b class="num">' + pct + '%</b> <span class="num mut s12">' + size(h[1]) + ' 남음</span></span></div></div>';
+}
+function downBox(p) {
+  return '<section class="pn down"><div class="ph"><h2>' + esc(p.name) + '</h2><span class="st ' + (p.alert ? 'dg' : 'mu') + '">' + icon('priority_high') + '<span>닿지 않음</span></span>'
+    + '<span class="meta num">' + (p.last ? '마지막 닿음 ' + hms(p.last) : '콘솔이 뜬 뒤로 닿은 적이 없다') + '</span>' + pcLink('까닭과 할 일 — PC 탭', p.name) + '</div>'
+    + '<p class="note">' + (p.alert ? '늘 켜 둔 PC 다. 전원과 망을 본다.' : p.off ? '빼 둔 PC 라 알리지 않는다. 다시 쓰기는 PC 탭에서 한다.' : '가끔 켜는 PC 라 알리지 않는다. 켜고 사내망에 붙으면 30초 안에 돌아온다.') + '</p>'
+    + (vals(p.hist).length ? graph('cpu', p.hist, {rows: phone() ? 20 : 32, top: 'CPU 100%', ax: ['8분 앞', '4분 앞', '끊긴 때'], tone: function (v) { return Math.round(v) >= lim('cpu') ? 'wr' : 'k'; }}, '끊기기 전까지의 CPU 사용률', pr0) : '') + '</section>';
+}
+/* 닿지 않음은 판 하나, 옛 프로그램·재는 중은 CPU·프로세스 자리만 따로 그리고 서버가 값을 준 판(메모리·디스크·네트워크)은 같은 판 함수로 그린다 */
+function drawOdd(p, rowsToo) {
+  var keepD = D; D = Object.assign({}, D, {psi: p.psi || D.psi});
+  var body = root.querySelector('.pf-body'), down = p.state === 'down';
+  body.classList.toggle('is-down', down); root.classList.add('is-remote');
+  part('.pf-down', down ? downBox(p) : '');
+  if (!down) {
+    part('#cpu', remoteCpu(p));
+    part('#mem', D.mem ? memPanel() : remoteMem(p));
+    if (noProcs()) part('#procs', remoteRuns(p)); else if (rowsToo) part('#procs', procPanel());
+    part('#disk', D.disks && D.disks.length ? diskPanel() : remoteDisk(p));
+    part('#net', D.net && D.net.length ? netPanel() : '');
+    root.querySelector('#net').hidden = !(D.net && D.net.length);
+  } else root.querySelector('#net').hidden = true;
+  part('.pf-foot', esc(foot()));
+  D = keepD;
 }
 
 function build() {
-  root.innerHTML = '<div class="pf-top"></div><div class="pf-body">'
+  root.innerHTML = '<div class="pf-top"></div><div class="pf-body"><div class="pf-down"></div>'
     + '<div class="pf-r1"><section class="pn" id="cpu" aria-labelledby="h-cpu"></section><section class="pn" id="mem" aria-labelledby="h-mem"></section></div>'
     + '<div class="pf-r2"><section class="pn" id="procs" aria-labelledby="h-procs"></section>'
     + '<div class="pf-side"><section class="pn" id="disk" aria-labelledby="h-disk"></section><section class="pn" id="net" aria-labelledby="h-net"></section></div></div></div>'
     + '<p class="pf-foot"></p>';
-  built = true;
+  built = true; topHtml = '';
 }
 function part(sel, html) { var el = root.querySelector(sel); if (el) el.innerHTML = html; }
+/* 같은 글이면 다시 쓰지 않는다 — 5초마다 줄을 통째로 갈면 누르는 도중(손가락이 내려간 뒤 올라가기 전)에 눌린 줄이 사라져 누름이 날아간다 */
+function drawTop(html) { var el = root.querySelector('.pf-top'); if (el && topHtml !== html) { el.innerHTML = html; topHtml = html; } }
+function pcRows() { return pcTable({pcs: D.pcs, want: want || D.pc, L: D.limits, paused: paused, stale: failed()}); }
 
 /* 다시 그리기 — `rowsToo` 가 거짓이면(행 펼침·시트) 표 줄은 둔다. 초점은 data-key·data-g·data-view·data-sort·id 로 되돌린다(시안 `render`) */
 function draw(rowsToo) {
@@ -377,20 +584,25 @@ function draw(rowsToo) {
     if (failN >= 2) root.innerHTML = '<p class="pf-boot">' + icon('warning') + ' 값을 받지 못했다 — 5초마다 다시 묻는다</p>';
     return;
   }
-  var ae = document.activeElement, keep = ae && ae.dataset && root.contains(ae) ? (ae.dataset.key || ae.dataset.g || ae.dataset.view || ae.dataset.sort || ae.id) : null;
+  var ae = document.activeElement, keep = ae && ae.dataset && root.contains(ae) ? (ae.dataset.key || ae.dataset.g || ae.dataset.view || ae.dataset.sort || ae.dataset.pick || ae.id) : null;
   if (!built) build();
-  part('.pf-top', failed() ? failLine() : waitLine());
+  drawTop((failed() ? failLine() : '') + pcRows());
   root.classList.toggle('pf-stale', !!failed());
-  part('#cpu', cpuPanel());
-  part('#mem', memPanel());
-  if (rowsToo) part('#procs', procPanel());
-  part('#disk', diskPanel());
-  part('#net', netPanel());
-  part('.pf-foot', esc(foot()));
+  var sp = shownPc(), body = root.querySelector('.pf-body');
+  if (sp && !sp.local && sp.state !== 'ok') drawOdd(sp, rowsToo);
+  else {
+    body.classList.remove('is-down'); root.classList.remove('is-remote'); part('.pf-down', ''); root.querySelector('#net').hidden = false;
+    part('#cpu', cpuPanel());
+    part('#mem', memPanel());
+    if (noProcs()) part('#procs', remoteRuns(sp)); else if (rowsToo) part('#procs', procPanel());
+    part('#disk', diskPanel());
+    part('#net', netPanel());
+    part('.pf-foot', esc(foot()));
+  }
   tabs();
   for (var g in cursor) setCursor(g);
   if (keep) {
-    var q = '[data-key="' + CSS.escape(keep) + '"],[data-g="' + CSS.escape(keep) + '"],[data-view="' + CSS.escape(keep) + '"],[data-sort="' + CSS.escape(keep) + '"],#' + CSS.escape(keep);
+    var q = '[data-key="' + CSS.escape(keep) + '"],[data-g="' + CSS.escape(keep) + '"],[data-view="' + CSS.escape(keep) + '"],[data-sort="' + CSS.escape(keep) + '"],[data-pick="' + CSS.escape(keep) + '"],#' + CSS.escape(keep);
     var el = root.querySelector(q);
     if (el) el.focus({preventScroll: true});
   }
@@ -481,9 +693,13 @@ function togglePause() {
 }
 
 root.addEventListener('click', function (e) {
-  var t = e.target.closest && e.target.closest('[data-view],[data-sort],#pf-pause,#pf-more,tr.prow');
+  var t = e.target.closest && e.target.closest('[data-view],[data-sort],#pf-pause,#pf-more,tr.prow,a.pr[data-pick]');
   if (!t || !root.contains(t)) return;
   if (e.target.closest('a.iss')) return;       // 이슈 링크는 줄을 펼치지 않고 그대로 간다
+  if (t.dataset.pick != null) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button) return;      // 새 탭·창으로 여는 누름은 주소 그대로 둔다
+    e.preventDefault(); pick(t.dataset.pick, e.isTrusted ? 'tap' : 'act'); return;    // 안 믿는 누름은 폰 ＋ 판의 칸(web/fab.js)이 대신 누른 것이다
+  }
   if (t.dataset.view) setView(t.dataset.view);
   else if (t.dataset.sort) setSort(t.dataset.sort);
   else if (t.id === 'pf-pause') togglePause();
@@ -520,6 +736,14 @@ window.addEventListener('keydown', function (e) {
       var rows = Array.prototype.slice.call(root.querySelectorAll('tr.prow')), k = rows.indexOf(a), nx = rows[k + (e.key === 'ArrowDown' ? 1 : -1)];
       if (nx) nx.focus(); done = true;
     } else if (e.key === 'Enter' || e.key === ' ') { toggleRow(a.dataset.key); done = true; }
+  } else if (a && a.matches && a.matches('.pf a.pr[data-pick]')) {
+    /* PC 줄 — ↑↓(단축키를 켰으면 j·k)로 줄을 옮기고 Enter 로 고른다. 위치는 `[data-rows]` 안이라 셸의 j·k 도 같은 뜻이지만 이 쪽이 먼저 받아 막는다 */
+    var hk = document.documentElement.classList.contains('hkon') && !e.shiftKey && !e.repeat && !document.body.classList.contains('hk-g');
+    var step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : hk ? (letter(e) === 'j' ? 1 : letter(e) === 'k' ? -1 : 0) : 0;
+    if (step) {
+      var pcs = Array.prototype.slice.call(root.querySelectorAll('a.pr[data-pick]')), at = pcs.indexOf(a), to = pcs[at + step];
+      if (to) to.focus(); done = true;
+    } else if (e.key === 'Enter') { pick(a.dataset.pick, 'key'); done = true; }
   }
   if (!done && e.key === 'Escape' && !e.shiftKey) done = closeRow();
   /* g 를 누른 뒤(body.hk-g)의 글자는 전역 화면 이동 몫이다 — `g m` 머지 큐·`g v` 코드를 여기서 가로채지 않는다(#749 결정 749.7) */
@@ -536,15 +760,47 @@ window.addEventListener('keydown', function (e) {
 
 /* ── 받기 ── */
 function url() {
-  return SRC + (SRC.indexOf('?') < 0 ? '?' : '&') + 'view=' + view + '&sort=' + sortKey + '&n=' + nRows() + (openKey ? '&open=' + encodeURIComponent(openKey) : '');
+  return SRC + (SRC.indexOf('?') < 0 ? '?' : '&') + 'view=' + view + '&sort=' + sortKey + '&n=' + nRows() + (openKey ? '&open=' + encodeURIComponent(openKey) : '')
+    + (want ? '&pc=' + encodeURIComponent(want) : '');
+}
+/* 고른 PC 는 주소 `?pc=` 에만 남는다(결정 8) — 셸 안쪽 틀(`wdslot`)이든 따로 창이든 그 화면의 다른 질의를 그대로 두고 이것만 바꾼다 */
+function pcFromUrl() { try { return new URLSearchParams(location.search).get('pc') || ''; } catch (e) { return ''; } }
+function pcToUrl(n) {
+  try { var u = new URL(location.href); u.searchParams.set('pc', n); history.replaceState(history.state, '', u.pathname + u.search + u.hash); } catch (e) {}
+}
+/* 줄의 고름 표시는 누르는 즉시 바꾼다 — 판은 그 PC 의 답이 올 때 바뀐다 */
+function markPick() {
+  root.querySelectorAll('a.pr[data-pick]').forEach(function (a) { if (a.dataset.pick === want) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current'); });
+}
+function pick(n, how) {
+  if (!n || n === (want || (D && D.pc))) return;
+  want = n; pcToUrl(n); markPick();
+  forceRows = true; pull();
+  if (how === 'act' || (how === 'tap' && D && (D.pcs || []).length > 4)) {       // 폰: ＋ 판의 칸이나 PC 가 많을 때는 아래 판으로 내려간다(결정 16)
+    var b = phone() && root.querySelector('.pf-body');
+    if (b && b.scrollIntoView) b.scrollIntoView({block: 'start', behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth'});
+  }
+}
+/* 판이 바뀔 때 들어오는 움직임 — 값은 공용 손맛 `esqFeel.K.leave`(PC 탭 메뉴와 같은 160ms), 움직임 줄이기면 없다 */
+function fade() {
+  var b = root.querySelector('.pf-body'), ms = window.esqFeel ? window.esqFeel.K.leave : 160;
+  if (b && ms && b.animate && !matchMedia('(prefers-reduced-motion:reduce)').matches) b.animate([{opacity: 0.3}, {opacity: 1}], {duration: ms, easing: 'cubic-bezier(0.2,0,0,1)'});
 }
 function got(j) {
   latest = j;
+  var name = shownName(want, j);
+  if (want && name !== want && !j.lost) want = '';            // 등록부를 한 번 못 읽은 답이면 고른 이름을 둔다. 걷힌 이름(주소가 낡았다) — 이 머신으로 돌아온다
+  var switched = !!D && j.pc != null && j.pc !== D.pc;
+  if (switched) {                                              // 다른 PC 의 답 — 열린 행·시트·그래프 시각은 그 PC 것이 아니라 닫는다
+    openKey = null; more = false; cursor = {}; forceRows = true;
+    if (sheetOpen && window.esqSheet) window.esqSheet.close();
+  }
   var force = forceRows, first = !built, rowsToo = force || first || (!openKey && !sheetOpen);
   forceRows = false;
-  if (!paused || !D) D = j;
+  if (!paused || !D || switched) D = j;                        // 멈춤이어도 PC 를 바꾸는 것은 지나간다 — 멈추는 것은 흐르는 그리기다
   else if (force) D = Object.assign({}, D, {procs: j.procs});   // 멈춤 중 사람이 고른 보기·순서·펼침은 표에만 바로 들인다
-  if (!paused || force || first) draw(rowsToo);
+  if (!paused || force || first || switched) draw(rowsToo);
+  if (switched) fade();
   if (sheetOpen && openKey && window.esqSheet) { var r = findRow(openKey); if (r) window.esqSheet.swap(sheetHtml(r)); }
   if (first && location.hash) { var h = document.getElementById(location.hash.slice(1)); if (h) h.scrollIntoView(); }
 }
@@ -552,12 +808,12 @@ function schedule() { clearTimeout(timer); if (!document.hidden) timer = setTime
 function pull() {
   clearTimeout(timer);
   if (document.hidden) return;
-  var my = ++seq;
+  var my = ask.next();
   fetch(url(), {credentials: 'same-origin', cache: 'no-store', headers: {Accept: 'application/json'}})
     .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
-    .then(function (j) { if (my !== seq) return; failN = 0; got(j); })
-    .catch(function () { if (my !== seq) return; failN++; if (failN >= 2) draw(!openKey && !sheetOpen); })
-    .then(function () { if (my === seq) schedule(); });
+    .then(function (j) { if (!ask.live(my)) return; failN = 0; got(j); })
+    .catch(function () { if (!ask.live(my)) return; failN++; if (failN >= 2) draw(!openKey && !sheetOpen); })
+    .then(function () { if (ask.live(my)) schedule(); });
 }
 document.addEventListener('visibilitychange', function () { if (document.hidden) clearTimeout(timer); else pull(); });
 if (MQ.addEventListener) MQ.addEventListener('change', function () { if (D) draw(!openKey && !sheetOpen); });

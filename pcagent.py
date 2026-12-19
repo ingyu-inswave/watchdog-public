@@ -14,6 +14,7 @@ ssh 키의 `command=` 로 이 파일을 묶어 두면 관제소는 아래 ssh �
     동사            ssh  사람   하는 일
     version         예   예     프로그램 판(`version`·`proto`)
     stat            예   예     한 번 읽은 PC 상태 — 부하·메모리·압력·홈 디스크·전원·주소·받는 중인지
+    perf [procs]    예   예     stat 의 칸 전부 + 성능 셈에 쓸 /proc·/sys 글 원문(`z`) — 셈은 관제소가 한다. `procs` 면 프로세스 표도(판 5)
     probe [<url>]   예   예     이 PC 에서 일이 돌 수 있는지 — 파이썬·git·claude·토큰 파일 꼴·관제소 닿기·사용자 매니저
     open            아니  예   일을 받는다(받기 스위치 켬)
     close           아니  예   일을 안 받는다(받기 스위치 끔)
@@ -39,6 +40,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import fcntl
+import glob
 import hashlib
 import importlib.util
 import ipaddress
@@ -57,7 +59,7 @@ import time
 import urllib.request
 import zlib
 
-AGENT_VERSION = 4                                    # 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
+AGENT_VERSION = 5                                    # 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
 PROTO = 1
 PROTO_RUN = 1                                        # submit 요청 꼴의 판
 MEM_FLOOR_MB = 2048
@@ -86,7 +88,7 @@ SEED_SHAS_MAX = 64                                   # `seed-has` 가 돌려주�
 RESULTS_MAX = 256 << 20                              # `results` 가 보내는 캡처 자리 일반 파일 합의 상한(안전 상수)
 
 # 동사 → (최소, 최대) 인자 수. ssh 로 부르는 동사만 든다 — open·close·_run 은 사람과 유닛만.
-VERB_ARGS = {"version": (0, 0), "stat": (0, 0), "probe": (0, 1), "submit": (1, 1), "poll": (1, 1), "cancel": (1, 1),
+VERB_ARGS = {"version": (0, 0), "stat": (0, 0), "perf": (0, 1), "probe": (0, 1), "submit": (1, 1), "poll": (1, 1), "cancel": (1, 1),
              "log": (1, 2), "results": (1, 1), "sync-has": (3, 3), "sync-put": (3, 3), "seed-has": (1, 1)}
 VERBS_SSH = tuple(VERB_ARGS)
 VERBS_LOCAL = VERBS_SSH + ("open", "close", "_run", "_maint")
@@ -247,6 +249,8 @@ def _args_ok(verb, args, table):
         raise Refusal("bad-request", "저장소 키 모양이 아니다")
     if verb == "probe" and args and not _URL_RE.fullmatch(args[0]):
         raise Refusal("bad-request", "probe 인자는 https 주소 하나만 받는다")
+    if verb == "perf" and args and args[0] != "procs":
+        raise Refusal("bad-request", "perf 인자는 procs 하나만 받는다")
 
 
 def parse_ssh(cmd):
@@ -500,6 +504,172 @@ def stat(*, proc="/proc", sys="/sys", home=None, root=None, now=None):
         "accepting": accepting(root),
         "python": _python(),
     }
+
+
+# ── perf — 셈은 관제소가 한 벌로 한다. 여기서는 글만 싣는다 ──────────────────────────────────────
+
+CMD_MAX = 8000                                       # 가리기·2000자 자르기는 콘솔 몫 — 자른 끝이 화면에 안 나온다
+_CMD_READ = 32000                                    # 바이트 상한 — 한 프로세스가 답을 부풀리지 못하게
+_RUN_CG_RE = re.compile(r"watchdog-pc-(r[0-9]{6}-[0-9]{6}-[0-9a-f]{6})")
+_TEMP_FILE_RE = re.compile(r"temp[0-9]+_(label|input|max)")
+_CPU_DIR_RE = re.compile(r"cpu[0-9]+")
+
+
+def _proc_row(proc, pid):
+    """`/proc/<pid>` 한 칸 → `[pid, 시작 틱, 이름, 쓴 틱, rss 쪽, 명령줄, 실행 id | ""]`. 스캔 사이에 끝났으면 None.
+
+    `stat` 해석은 콘솔의 `boxstat.proc_stat` 과 같다 — 이름에 괄호·공백이 들 수 있어 마지막 `)` 에서 자른다."""
+    base = os.path.join(proc, str(pid))
+    try:
+        with open(os.path.join(base, "stat"), "rb") as fh:
+            raw = fh.read()
+        end = raw.rindex(b")")
+        v = raw[end + 1:].split(None, 22)
+        name = raw[raw.index(b"(") + 1:end].decode("utf-8", "replace")
+        ticks, rss, start = int(v[11]) + int(v[12]), int(v[21]), int(v[19])
+    except (OSError, ValueError, IndexError):
+        return None
+    try:
+        with open(os.path.join(base, "cmdline"), "rb") as fh:
+            cmd = fh.read(_CMD_READ).replace(b"\0", b" ").decode("utf-8", "replace").strip()[:CMD_MAX]
+    except (FileNotFoundError, ProcessLookupError):
+        return None                                      # 읽는 사이에 끝났다
+    except OSError:
+        cmd = ""
+    run = ""
+    try:
+        with open(os.path.join(base, "cgroup"), "r", encoding="utf-8", errors="replace") as fh:
+            m = _RUN_CG_RE.search(fh.read(_CMD_READ))
+        run = m.group(1) if m else ""
+    except OSError:
+        pass
+    return [pid, start, name, ticks, rss, cmd, run]
+
+
+def _lines(text, keep):
+    return "".join(ln + "\n" for ln in text.splitlines() if keep(ln))
+
+
+def _no_loop_disk(ln):
+    f = ln.split()
+    return len(f) > 2 and not f[2].startswith("loop")
+
+
+def _dev_mount(ln):
+    f = ln.split()
+    return bool(f) and f[0].startswith("/dev/") and not os.path.basename(f[0]).startswith("loop")
+
+
+def _perf_z(proc, sys_, procs):
+    """성능 셈에 쓰는 글의 사전(JSON → zlib → base64 의 바탕). 못 읽은 것은 사전에 없다."""
+    files, dirs, real, exists, vfs = {}, {}, {}, [], {}
+    sys_real = os.path.realpath(sys_)
+
+    def put(logical, actual, keep=None):
+        text = _try(_read, actual)
+        if text is not None:
+            files[logical] = text if keep is None else _lines(text, keep)
+        return text
+
+    def logical_sys(path):
+        path = os.path.realpath(path)
+        return "/sys" + path[len(sys_real):] if path.startswith(sys_real) else path
+
+    def sysf(rel, keep=None):
+        return put("/sys/" + rel, os.path.join(sys_, rel), keep)
+
+    put("/proc/stat", os.path.join(proc, "stat"), lambda ln: ln.startswith(("cpu", "procs_")))
+    put("/proc/vmstat", os.path.join(proc, "vmstat"), lambda ln: ln.startswith(("pswpin", "pswpout")))
+    put("/proc/diskstats", os.path.join(proc, "diskstats"), _no_loop_disk)
+    put("/proc/mounts", os.path.join(proc, "mounts"), _dev_mount)
+    mounts = files.get("/proc/mounts")                   # 걸러진 글 — 가상 마운트(`/proc`·`/sys`…)를 vfs 에 싣지 않는다
+    for rel in ("meminfo", "loadavg", "swaps", "pressure/cpu", "pressure/memory", "pressure/io"):
+        put("/proc/" + rel, os.path.join(proc, rel))
+    netdev = put("/proc/net/dev", os.path.join(proc, "net", "dev"))
+
+    for rel in ("devices/cpu_core/cpus", "devices/cpu_atom/cpus"):
+        sysf(rel)
+    cpus = _try(os.listdir, os.path.join(sys_, "devices/system/cpu"))
+    if cpus is not None:
+        dirs["/sys/devices/system/cpu"] = sorted(cpus)
+        for d in sorted(cpus):
+            if _CPU_DIR_RE.fullmatch(d):
+                sysf("devices/system/cpu/%s/topology/core_id" % d)
+    hw = _try(os.listdir, os.path.join(sys_, "class/hwmon"))
+    if hw is not None:
+        dirs["/sys/class/hwmon"] = sorted(hw)
+        for d in sorted(hw):
+            name = sysf("class/hwmon/%s/name" % d)
+            if (name or "").strip() != "coretemp":       # 노트북의 다른 센서는 안 읽는다
+                continue
+            for f in sorted(_try(os.listdir, os.path.join(sys_, "class/hwmon", d)) or ()):
+                if _TEMP_FILE_RE.fullmatch(f):
+                    sysf("class/hwmon/%s/%s" % (d, f))
+
+    for line in (netdev or "").splitlines()[2:]:        # 실물 장치만 세므로 장치마다 `device` 가 있는지만 알린다
+        dev = line.split(":", 1)[0].strip()
+        if dev and os.path.exists(os.path.join(sys_, "class/net", dev, "device")):
+            exists.append("/sys/class/net/%s/device" % dev)
+
+    names = []
+    for ln in (files.get("/proc/diskstats") or "").splitlines():
+        names.append(ln.split()[2])
+    mount_points = ["/"]
+    for ln in (mounts or "").splitlines():
+        f = ln.split()
+        if len(f) > 1:
+            names.append(os.path.basename(os.path.realpath(f[0])))
+            mount_points.append(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), f[1]))
+    disks = set()
+    for name in sorted(set(names)):
+        if name.startswith("loop"):
+            continue
+        link = os.path.join(sys_, "class/block", name)
+        disk = name
+        if os.path.exists(os.path.join(link, "partition")):
+            exists.append("/sys/class/block/%s/partition" % name)
+            real["/sys/class/block/" + name] = logical_sys(link)
+            disk = os.path.basename(os.path.dirname(real["/sys/class/block/" + name]))
+        disks.add(disk)
+    for disk in sorted(disks):
+        sysf("block/%s/queue/rotational" % disk)
+        dev = glob.escape(os.path.join(sys_, "block", disk, "device"))
+        for hit in sorted(glob.glob(dev + "/hwmon*/temp1_input")) + sorted(glob.glob(dev + "/hwmon/hwmon*/temp1_input")):
+            sysf(os.path.relpath(hit, sys_))
+    for hit in sorted(glob.glob(glob.escape(os.path.join(sys_, "block")) + "/zram*/mm_stat")):
+        sysf(os.path.relpath(hit, sys_))
+
+    for mp in sorted(set(mount_points)):
+        try:
+            sv, st = os.statvfs(mp), os.stat(mp)
+        except OSError:
+            continue
+        vfs[mp] = [sv.f_blocks, sv.f_frsize, sv.f_bfree, sv.f_bavail, st.st_dev]
+    out = {"files": files, "dirs": dirs, "real": real, "exists": sorted(set(exists)), "vfs": vfs}
+    if procs:
+        rows = []
+        for ent in _try(os.listdir, proc) or ():
+            if ent.isdigit() and ent.isascii():
+                row = _proc_row(proc, int(ent))
+                if row is not None:
+                    rows.append(row)
+        out["procs"] = rows
+    return out
+
+
+def perf(*, procs=False, proc="/proc", sys="/sys", home=None, root=None, now=None):
+    """`stat` 의 칸 전부 + `mono`(이 PC 의 단조 시계 — ssh 지연이 안 섞인 시각 차) + `page`·`hz` + `z`(글 사전, 압축).
+
+    다른 PC 의 셈을 이 파일에 베끼지 않으려고 원문만 보낸다 — 온도 찾기·CPU 짜임은 콘솔의 한 곳에서 한다.
+    뿌리(`proc`·`sys`)를 갈아 끼워도 답의 열쇠는 늘 `/proc/…`·`/sys/…` 다."""
+    out = stat(proc=proc, sys=sys, home=home, root=root, now=now)
+    z = _perf_z(proc, sys, procs)
+    out["mono"] = time.monotonic()
+    out["page"] = os.sysconf("SC_PAGE_SIZE")
+    out["hz"] = os.sysconf("SC_CLK_TCK")
+    raw = json.dumps(z, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    out["z"] = base64.b64encode(zlib.compress(raw, 6)).decode("ascii")
+    return out
 
 
 def _urlopen(req, timeout, context):
@@ -1320,6 +1490,8 @@ def _do(verb, rest, env, stdin, stdout):
         return {"ok": True, "proto": PROTO, "version": AGENT_VERSION}, 0
     if verb == "stat":
         return stat(), 0
+    if verb == "perf":
+        return perf(procs=bool(rest)), 0
     if verb in ("open", "close"):
         set_accepting(ROOT, verb == "open")
         return {"ok": True, "accepting": accepting(ROOT)}, 0

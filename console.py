@@ -1467,12 +1467,11 @@ def render_disk(rounds=None):
             f'{table}{more}</section>')
 
 
-def _infra_page(left, right, *, bad=None, sub="30초 갱신", pc_bad=None):
+def _infra_page(left, right, *, bad=None, sub="30초 갱신", pc_bad=None, warn=""):
     """현황 점검 탭 한 장(이슈 #2350 → #20163) — 탭 줄, 두 열(왼쪽 점검 · 디스크, 오른쪽 워크스페이스 · 기계 · 「슬롯 · 서버」),
     맨 아래 접힌 「모든 화면」. 두 열은 창 1100px 이상에서 나란히 서고(`web/infra.css` `.ichk`) 그 밑은 왼쪽 다음 오른쪽으로 쌓인다.
     `bad` 는 실패한 점검 수(모르면 None) — 탭 줄 점검 칸의 수다. 시각은 탭 줄 오른쪽(`sub`)이라 쪽 머리 부제는 비운다.
-    탭 줄의 성능 칸 표지는 성능 탭과 같은 판정(`perf_view.wait_level`)을 읽는다. `pc_bad` 는 PC 칸 표지의 수(`_pc_trouble`, 모르면 None)."""
-    warn = perf_view.wait_level(boxstat.SAMPLER.view()["psi"])
+    `warn` 은 성능 칸의 표지(`perf_view.warn`), `pc_bad` 는 PC 칸 표지의 수(`pc_view.trouble`, 모르면 None)다."""
     body = (f"<style>{ui.INFRA_CSS}</style>" + perf_view.tabs("check", bad=bad, warn=warn, sub=sub, pc_bad=pc_bad)
             + f'<div class="ichk"><div class="ichk-l">{"".join(left)}</div><div class="ichk-r">{"".join(right)}</div></div>'
             + all_screens_fold() + f"<script>{INFRA_FOLD_JS}</script>")
@@ -1486,10 +1485,10 @@ def _infra_page(left, right, *, bad=None, sub="30초 갱신", pc_bad=None):
 INFRA_TITLE = "현황"
 
 
-def _pc_trouble():
-    """현황 탭 줄 PC 칸의 표지 수(`pc_view.trouble`) — 등록부를 못 읽으면 None 으로 접어 성능·점검 탭을 안 죽인다(이슈 #20228)."""
+def _pc_board():
+    """현황 탭 줄의 성능·PC 칸 표지가 읽는 보드 — 등록부를 못 읽으면 None 으로 접어 성능·점검 탭을 안 죽인다(이슈 #20228)."""
     try:
-        return pc_view.trouble(pcs.current_board())
+        return pcs.current_board()
     except Exception:  # noqa: BLE001 — 표지 하나 때문에 화면을 버리지 않는다
         return None
 
@@ -1514,7 +1513,7 @@ def ok_short(detail):
     return head + (rest if rest.startswith("(") and rest.endswith(")") else f"({rest})")
 
 
-def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host="", pc_bad=None):
+def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host="", pc_bad=None, warn=""):
     """현황 점검 탭 `/infra/check`(결정 947.24, 순서는 이슈 #2350, 두 열은 #20163 — 성능 탭이 `/infra` 를 가져갔다). 탭 줄 →
     왼쪽 열 점검 · 디스크 → 오른쪽 열 워크스페이스(`infra.hub` 조각) · 기계(`infra.body` 조각 — 제공자 쪽 플러그인의 판, `snap`·
     `host` 를 받는다) · 「슬롯 · 서버」 판(`infra.row` 조각의 `ui.kv_row` 행 — edgesquare 의 최신 develop 슬롯·팀 콘솔, `host` 를
@@ -1527,11 +1526,12 @@ def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host="", pc_bad=
     slots = (f'<section class="card" id="slots"><div class="card-head"><span class="card-title">슬롯 · 서버</span></div>'
              + plugin_registry.render_fragments("infra.row", host=host) + _track_summary(tracks, tracks_error) + "</section>")
     if plugin_registry.PROVIDERS.get("infra") is None:
-        return _infra_page([render_disk()], [hub, slots], pc_bad=pc_bad)
+        return _infra_page([render_disk()], [hub, slots], pc_bad=pc_bad, warn=warn)
     if not snap or not snap.get("checks"):
         # relay 쪽 실패를 함께 낸다 — 둘이 겹칠 때 뒤쪽이 통째로 안 보이면
         # "감시도 relay 도 죽었다"를 "감시만 아직 안 돌았다"로 읽게 된다.
-        return _infra_page([ui.alert("snapshot 없음", "감시 tick 최초 실행 대기"), render_disk()], [hub, slots], pc_bad=pc_bad)
+        return _infra_page([ui.alert("snapshot 없음", "감시 tick 최초 실행 대기"), render_disk()], [hub, slots], pc_bad=pc_bad,
+                           warn=warn)
     rows, fine = [], []
     for c in snap["checks"]:
         c = c if isinstance(c, dict) else {}
@@ -1570,7 +1570,7 @@ def render_dashboard(snap, tracks=NOT_ASKED, tracks_error=None, host="", pc_bad=
               f'<span class="card-title">점검</span>{head}</div>{"".join(rows)}</section>')
     return _infra_page([stale, checks, render_disk()],
                        [hub, plugin_registry.render_fragments("infra.body", snap=snap, host=host), slots],
-                       bad=bad, sub=f"30초 갱신 · {ts} 값", pc_bad=pc_bad)
+                       bad=bad, sub=f"30초 갱신 · {ts} 값", pc_bad=pc_bad, warn=warn)
 
 
 def parse_tmux_ls(raw):
@@ -5069,13 +5069,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             elif u.path == perf_view.DATA_PATH:
                 # 현황 성능 탭의 값(이슈 #20163) — 보이는 동안 5초마다 묻는다. 그래서 감사 줄을 남기지 않는다(`statusbar.PATH` 와 같다).
-                # 표로 온 요청은 글 없는 404 다 — 명령줄과 기계 값이 남에게 보이지 않게. 물을 때마다 프로세스 훑기를 살려 둔다.
+                # 표로 온 요청은 글 없는 404 다 — 명령줄과 기계 값이 남에게 보이지 않게. 물을 때마다 고른 PC(`?pc=`)의 수집을 살려 둔다.
                 _REQ.logged = True
                 if config.request_ticket():
                     self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
                     return
-                boxstat.SAMPLER.procs_wanted()
-                got = perf_view.reply(boxstat.SAMPLER, q, bad=_infra_bad(_load_snapshot()), now=time.time())
+                got = perf_view.answer(q, bad=_infra_bad(_load_snapshot()), now=time.time())
                 self._send_bytes(200, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
                                  (("Cache-Control", "no-store"),))
                 return
@@ -5119,9 +5118,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             elif u.path == perf_view.PATH:
                 # 현황 성능 탭(이슈 #20163) — 뼈대 한 장. 값은 위 `DATA_PATH` 를 `web/perf.js` 가 5초마다 받아 그린다
-                code, body = 200, perf_view.render_page(bad=_infra_bad(_load_snapshot()),
-                                                        warn=perf_view.wait_level(boxstat.SAMPLER.view()["psi"]),
-                                                        pc_bad=_pc_trouble())
+                board = _pc_board()
+                code, body = 200, perf_view.render_page(bad=_infra_bad(_load_snapshot()), warn=perf_view.warn(board, time.time()),
+                                                        pc_bad=pc_view.trouble(board), acts=perf_view.acts(board))
             elif u.path == pc_view.PATH:
                 # 현황 PC 탭(이슈 #20228 판 2) — 등록 행 + 표본 판정의 카드. 쪽 전체가 30초마다 다시 그려진다. 등록부를 못 읽으면
                 # 탭 줄은 남기고 본문에 오류 띠를 낸다
@@ -5130,7 +5129,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:  # noqa: BLE001
                     board, err = None, type(e).__name__
                 code, body = 200, pc_view.render_page(board, bad=_infra_bad(_load_snapshot()),
-                                                      warn=perf_view.wait_level(boxstat.SAMPLER.view()["psi"]),
+                                                      warn=perf_view.warn(board, time.time()),
                                                       now=time.time(), token=auth.page_token(), error=err)
             elif u.path == menucount.PATH:
                 # 메뉴 숫자(이슈 #20115) — 스레드가 세어 둔 값을 내고 결정만 지금 센다. `/fresh` 처럼 토큰을 보지 않는다(수만 나간다).
@@ -5294,9 +5293,10 @@ class Handler(BaseHTTPRequestHandler):
                         tracks = fetch_relay_status()
                     except Exception as e:
                         tracks_error = str(e) or e.__class__.__name__
+                board = _pc_board()
                 code, body = 200, render_dashboard(
-                    _load_snapshot(), tracks, tracks_error,
-                    host=_infra_host(self.headers), pc_bad=_pc_trouble())
+                    _load_snapshot(), tracks, tracks_error, host=_infra_host(self.headers),
+                    pc_bad=pc_view.trouble(board), warn=perf_view.warn(board, time.time()))
             elif u.path == "/plan":
                 views = plugin_registry.screen_views("/plan")
                 # 나눔 단추의 `remember=1` 은 적고 주소에서 뺀다(판 3 최종 리뷰 Important 1b — `plan.remember_loc`)

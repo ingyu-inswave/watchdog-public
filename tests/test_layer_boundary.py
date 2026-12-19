@@ -76,6 +76,7 @@ CORE_MODULES = frozenset({
     "statusbar",                         # 상태 표시줄 — 문턱 표와 줄 칸·펼친 판 조각, GET /statusbar(이슈 #20109)
     "perf_view",                         # 현황 성능 탭 /infra — 값 JSON·뼈대·탭 줄(#20163)
     "pcs",                               # PC 등록부·표본·판정 — pc 표·pcs.json(#20228)
+    "pcperf",                            # 다른 PC 의 성능 값 — 받은 /proc·/sys 글을 boxstat 으로 셈한다(#20559)
     "pcagent",                           # PC 쪽 프로그램 — PC 에 한 파일만 복사된다, 표준 라이브러리만(#20228)
     "pcsnap",                            # 작업본 스냅숏·PC 로 push·sync 묶음(#20228)
     "pcrun",                             # 무거운 실행 보내기 — 고르기·타워 자리·실행 고리(#20228)

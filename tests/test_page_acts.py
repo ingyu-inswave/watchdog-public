@@ -26,6 +26,9 @@ def test_acts_validation():
         ui.page("t", "", acts=(("k", "아홉글자이름이다요", "edit", "/x"),))
     with pytest.raises(ValueError):
         ui.page("t", "", acts=(("a", "가", "edit", "/x"), ("b", "나", "edit", "/y")))
+    with pytest.raises(ValueError):                         # 같은 이름의 갈래라도 열쇠가 다른 일이면 겹치지 못한다
+        ui.page("t", "", acts=(("pc:a", "가", "edit", "/x"), ("b", "나", "edit", "/y")))
+    ui.page("t", "", acts=(("pc:a", "가", "edit", "/x"), ("pc:b", "나", "edit", "/y")))      # 한 일을 대상만 바꾼 칸들(이슈 #20559)
     ui.page("t", "", acts=tuple(("k%d" % i, "여덟글자이름이다", "i%d" % i, "/x") for i in range(8)))   # 여덟까지는 선다
 
 

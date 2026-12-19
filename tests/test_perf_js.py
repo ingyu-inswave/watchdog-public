@@ -31,8 +31,8 @@ def _call(*exprs):
 def test_loads_without_a_document():
     """node 의 빈 창에서도 순수 부분만 내놓고 물러난다 — 화면 뼈대(`[data-perf]`)가 없으면 아무것도 그리지 않는다."""
     assert _run("return Object.keys(P).sort();") == sorted(
-        ["size", "rate", "core1", "pname", "cmdHtml", "dots", "grid", "waitText", "memParts", "swapLine", "sortRows", "topoText",
-         "issueId", "topUsers", "nextView", "issueHref"])
+        ["size", "rate", "core1", "pname", "cmdHtml", "dots", "grid", "psiOver", "memParts", "swapLine", "sortRows", "topoText",
+         "issueId", "topUsers", "nextView", "issueHref", "spark", "stateWord", "runText", "total", "pcTable", "gate", "shownName"])
 
 
 def test_size_and_rate():
@@ -86,16 +86,11 @@ def test_grid_columns_plain():
     assert got[3] == "논리 CPU 12 · 코어 6개×2스레드" and got[4] == "논리 CPU 4"
 
 
-def test_wait_line_without_psi():
-    got = _call('P.waitText(null, {"now":46}, 10)', 'P.waitText({"cpu":13.4,"memory":0,"io":0.6}, {"now":46}, 10)',
-                'P.waitText({"cpu":0.2,"memory":0,"io":9.6}, {"now":46}, 10)', 'P.waitText({"cpu":10.4,"memory":12,"io":null}, {}, 10)',
-                'P.waitText({"cpu":0,"memory":0,"io":9.96}, {}, 10)', 'P.waitText(null, {"now":null}, 10)')
-    assert got[0] == {"warn": False, "l1": "CPU 사용률 46%"}
-    assert got[1] == {"warn": True, "l1": "CPU 가 모자라다"}
-    assert got[2] == {"warn": False, "l1": "자원이 넉넉하다"}
-    assert got[3] == {"warn": True, "l1": "메모리가 모자라다"}               # 넘은 것 가운데 가장 큰 것
-    assert got[4] == {"warn": True, "l1": "디스크가 밀린다"}                 # 화면이 보이는 소수 한 자리(10.0)로 잰다 — perf_view.wait_level 과 같다
-    assert got[5] == {"warn": False, "l1": "CPU 사용률 못 읽음"}
+def test_psi_over_picks_levels_largest_first():
+    """문턱을 넘은 기다린 시간의 열쇠 — 큰 것부터. PSI 를 못 읽는 커널은 빈 목록(사실 줄이 「못 읽음」이라 말한다)."""
+    got = _call('P.psiOver(null, 10)', 'P.psiOver({"cpu":13.4,"memory":0,"io":0.6}, 10)', 'P.psiOver({"cpu":0.2,"memory":0,"io":9.6}, 10)',
+                'P.psiOver({"cpu":10.4,"memory":12,"io":null}, 10)', 'P.psiOver({"cpu":0,"memory":0,"io":9.96}, 10)', 'P.psiOver({"cpu":9.94,"memory":0,"io":0}, 10)')
+    assert got == [[], ["cpu"], [], ["memory", "cpu"], ["io"], []]       # 9.96 은 화면이 10.0 으로 보이는 값이라 넘은 것이다
 
 
 def test_view_cycles_name_one_issue():
@@ -130,11 +125,11 @@ def test_issue_links_only_for_issue_and_numbered_gate_rows():
 
 
 def test_wait_level_matches_the_server():
-    """탭 줄 표지(서버 `perf_view.wait_level`)와 기다림 줄(화면 `waitText`)이 같은 값에서 같은 판정이다."""
+    """탭 줄 표지(서버 `perf_view.wait_level`)와 화면의 모자람 판정(`psiOver`)이 같은 값에서 같은 말을 한다."""
     import perf_view
     for psi in ({"cpu": 9.94, "memory": 0, "io": 0}, {"cpu": 9.96, "memory": 0, "io": 0}, {"cpu": 10, "memory": None, "io": 3},
                 {"cpu": 0.0, "memory": 0.0, "io": 0.0}):
-        assert _call(f"P.waitText({json.dumps(psi)}, {{}}, 10).warn")[0] is (perf_view.wait_level(psi) == "warn"), psi
+        assert (len(_call(f"P.psiOver({json.dumps(psi)}, 10)")[0]) > 0) is (perf_view.wait_level(psi) == "warn"), psi
 
 
 def test_mem_parts_widths_sum_to_100():
@@ -186,7 +181,7 @@ def test_icons_are_literal_calls():
     import icon_scan
     js = str(ui.PERF_JS)
     names = set(icon_scan.RE_CALL.findall(js))
-    assert names == {"check_circle", "warning", "info", "pause", "expand_more", "arrow_downward", "progress_activity", "arrow_right_alt"}
+    assert names == {"warning", "info", "pause", "expand_more", "arrow_downward", "progress_activity", "arrow_right_alt", "priority_high"}
     have = set(open(os.path.join(os.path.dirname(__file__), "..", "assets", "msr-icons.txt"), encoding="utf-8").read().split())
     assert names <= have
     assert not re.search(r"\bicon\(\s*[a-zA-Z_]", js.replace("function icon(n, fill)", ""))      # 변수·삼항 안 이름 없음
@@ -218,3 +213,122 @@ def test_scripts_contract_with_the_page():
         assert f'id="{pid}"' in js, pid
     # 키는 창 캡처로 keys.js 보다 먼저 받고, 받은 키는 막는다
     assert "window.addEventListener('keydown'" in js and "}, true);" in js and "stopImmediatePropagation" in js
+
+
+# ── 등록 PC 줄(이슈 #20559) ──
+
+LIM = {"cpu": 90, "mem": 90, "psi": 10, "load": 1}
+
+
+def _pc(name, ncpu, cpu, *, state="ok", mem=None, load=None, psi=None, runs=(), hist=None, alert=False, last=None, local=False):
+    return {"name": name, "local": local, "state": state, "alert": alert, "ncpu": ncpu, "cpu": cpu, "hist": hist if hist is not None else [cpu] * 96,
+            "mem": mem, "mem_hist": [], "load": load, "psi": psi, "runs": list(runs), "last": last, "home": None}
+
+
+def _total(pcs):
+    return _call(f"P.total({json.dumps(pcs)}, {json.dumps(LIM)})")[0]
+
+
+def test_total_weights_cpu_by_logical_cpu_count():
+    """전체 CPU 는 쓰는 CPU ÷ 전체 CPU — 24스레드 98%·8스레드 0%·20스레드 22% 가 40% 가 아니라 54%(결정 5). 메모리·부하도 같은 무게."""
+    pcs = [_pc("tower", 24, 98, mem={"used": 65, "total": 100}, load=[24, 0, 0], local=True),
+           _pc("lg", 8, 0, mem={"used": 24, "total": 100}, load=[0, 0, 0]),
+           _pc("x1", 20, 22, mem={"used": 43, "total": 100}, load=[2.6, 0, 0])]
+    t = _total(pcs)
+    assert t["live"] == 3 and t["missing"] == 0 and t["cores"] == 52
+    assert round(t["cpu"]) == 54 and round(sum(p["cpu"] for p in pcs) / 3) == 40
+    assert round(t["mem"] * 10) / 10 == 44.0 and round(t["load"] * 1000) == round((24 + 0 + 2.6) / 52 * 1000)
+    assert t["hist"][-1] == t["cpu"] and len(t["hist"]) == 96
+
+
+def test_total_leaves_out_unmeasured_pcs_everywhere_and_says_so():
+    """CPU 값이 없는 PC(옛 프로그램·재는 중·안 닿음)는 CPU·메모리·부하 모두에서 같이 빠진다(결정 28) — 그 수는 `live`, 빠진 수는 `missing`.
+    그래프는 CPU 가 있는 PC 가 모두 값을 가진 칸만 찍는다."""
+    pcs = [_pc("a", 10, 50, mem={"used": 50, "total": 100}, load=[5, 0, 0], hist=[None] * 10 + [50] * 86),
+           _pc("old", 10, None, state="old", mem={"used": 100, "total": 100}, load=[10, 0, 0], hist=[]),
+           _pc("b", 30, 10, mem={"used": 10, "total": 100}, load=[3, 0, 0], hist=[10] * 96),
+           _pc("d", 10, None, state="down", last=1.0, hist=[])]
+    t = _total(pcs)
+    assert (t["live"], t["missing"], t["cores"]) == (2, 2, 40)
+    assert round(t["cpu"]) == 20 and round(t["mem"]) == 30 and round(t["load"] * 1000) == 200   # 40 코어에 부하 8 — 옛 PC 의 값이 안 섞인다
+    assert t["hist"][:10] == [None] * 10 and round(t["hist"][-1]) == 20
+    assert _total([_pc("d", 10, None, state="down", hist=[])])["cpu"] is None
+    assert _total([])["cpu"] is None
+
+
+def test_total_counts_attention_and_runs():
+    """「주의 n대」 = 모자람 + 늘 켜 둔 PC 의 안 닿음(결정 29). 가끔 켜는 PC 의 안 닿음은 세지 않는다. 도는 실행은 안 닿는 PC 를 뺀다."""
+    run = {"repo": "e", "kind": "esq-test", "issue_id": 7, "label": "x", "mins": 3}
+    pcs = [_pc("a", 8, 10, psi={"cpu": 12, "memory": 0, "io": 0}, runs=[run, run]), _pc("b", 8, 10, psi={"cpu": 1, "memory": 0, "io": 0}),
+           _pc("c", 8, None, state="down", alert=True, last=1.0, runs=[run]), _pc("d", 8, None, state="down", alert=False, last=1.0)]
+    t = _total(pcs)
+    assert t["short"] == 2 and t["runs"] == 2
+
+
+def test_state_words_only_when_something_needs_doing():
+    """상태 낱말은 손쓸 것이 있을 때만(결정 4) — 모자람(PSI 가장 큰 것)·안 닿음(마지막 HH:MM). 바쁘다는 낱말은 없다."""
+    import datetime
+    import zoneinfo
+    last = 1797638545.0
+    hm = datetime.datetime.fromtimestamp(last, zoneinfo.ZoneInfo("Asia/Seoul")).strftime("%H:%M")
+    ps = {"cpu": 12, "memory": 30, "io": 0}
+    got = _call(f'P.stateWord({json.dumps(_pc("a", 8, 99, psi=ps))}, 10)', f'P.stateWord({json.dumps(_pc("a", 8, 99, psi={"cpu": 99, "memory": 1, "io": 9.94}))}, 10)',
+                f'P.stateWord({json.dumps(_pc("a", 8, 1, psi={"cpu": 1, "memory": 1, "io": 11}))}, 10)',
+                f'P.stateWord({json.dumps(_pc("a", 8, 1, state="down", last=last, alert=True))}, 10)', f'P.stateWord({json.dumps(_pc("a", 8, 1, state="down", last=last))}, 10)',
+                f'P.stateWord({json.dumps(_pc("a", 8, 1, state="old"))}, 10)')
+    assert got[0] == {"w": "메모리 모자람", "ic": "warning", "c": "wr", "n": ""}          # 넘은 것 가운데 가장 큰 것
+    assert got[1]["w"] == "CPU 모자람" and got[2]["w"] == "디스크 밀림"
+    assert got[3] == {"w": "닿지 않음", "ic": "priority_high", "c": "dg", "n": "· 마지막 " + hm}
+    assert got[4]["c"] == "mu" and got[4]["w"] == "닿지 않음"                                 # 가끔 켜는 PC — 위험색이 아니다
+    assert got[5]["w"] == "" and got[5]["c"] == "mu"                                         # 옛 프로그램은 낱말이 아니라 줄 글로 말한다
+
+
+def test_run_text_oldest_first_and_escaped():
+    r = lambda k, i, m: {"repo": "e", "kind": k, "issue_id": i, "label": "", "mins": m}   # noqa: E731
+    got = _call(f'P.runText({json.dumps(_pc("a", 8, 1, runs=[r("esq-test", None, 3), r("claude-test", 20559, 14)]))})',
+                f'P.runText({json.dumps(_pc("a", 8, 1, runs=[r("<b>x</b>", 5, 1)]))})', f'P.runText({json.dumps(_pc("a", 8, 1))})',
+                f'P.runText({json.dumps(_pc("a", 8, None, state="down", runs=[r("esq-test", 1, 3)]))})')
+    assert got[0] == "claude-test #20559 · 14분째 · 외 1건"       # 가장 오래 돈 하나와 나머지 수
+    assert got[1] == "&lt;b&gt;x&lt;/b&gt; #5 · 1분째" and got[2] == "" and got[3] == ""
+
+
+def test_spark_columns_and_warn_tone():
+    """8분 96칸을 cols 칸으로 나눠 칸 평균 — 폭은 cols × 4px, 칸 평균이 문턱 이상이면 주의색 줄."""
+    svg = _call("P.spark([0].concat(new Array(95).fill(100)), 24, 6, 90)")[0]
+    assert 'viewBox="0 0 96 24"' in svg and 'style="width:96px;height:24px"' in svg and 'class="pf-dots sp-24"' in svg
+    assert svg.count('class="wr"') == 1 and 'class="k"' in svg and "M2 22h0" in svg           # 첫 칸 평균 75 는 보통색, 나머지는 주의색
+    assert _call("P.spark([], 16, 6, 90)")[0].count("<path") == 0                                # 값이 없으면 바닥선만
+    assert 'viewBox="0 0 64 24"' in _call("P.spark([50], 16, 6, 90)")[0]
+
+
+def test_pc_table_marks_selected_escapes_and_single_pc_is_not_a_link():
+    """줄은 `a.pr[data-pick]`(고르는 링크), 고른 줄에 aria-current. 이름은 esc·인코딩, 한 대면 「전체」 줄도 링크도 없이 줄 하나."""
+    pcs = [_pc('x<1>"', 8, 50, mem={"used": 1, "total": 2}, load=[1, 1, 1], local=True), _pc("lg", 8, 5, mem={"used": 1, "total": 2}, load=[1, 1, 1])]
+    h = _call(f"P.pcTable({json.dumps({'pcs': pcs, 'want': 'lg', 'L': LIM, 'paused': False, 'stale': False})})")[0]
+    assert h.count('class="pr"') == 2 and h.count("data-pick=") == 2 and h.count('class="pr tot"') == 1 and h.count('id="pf-pause"') == 1
+    assert 'data-pick="x&lt;1&gt;&quot;"' in h and 'href="?pc=x%3C1%3E%22"' in h and "<1>" not in h
+    assert re.search(r'<a class="pr" href="\?pc=lg" data-pick="lg" data-pact="pc-lg" aria-current="true"', h) and h.count("aria-current") == 1
+    one = _call(f"P.pcTable({json.dumps({'pcs': pcs[:1], 'want': '', 'L': LIM, 'paused': True, 'stale': True})})")[0]
+    assert "<a " not in one and 'class="pr tot"' not in one and one.count('id="pf-pause"') == 1 and 'aria-pressed="true"' in one and 'class="pcl stale"' in one
+    assert "메모리" in one and "부하" in one and 'class="lb">CPU' in one                      # 한 대면 줄에 값 이름이 붙는다(전체 줄이 열 이름을 못 겸한다)
+
+
+def test_pc_table_row_wording_per_state():
+    pcs = [_pc("ok", 8, 50, mem={"used": 1, "total": 2}, load=[1, 1, 1]), _pc("old", 8, None, state="old", mem={"used": 1, "total": 2}),
+           _pc("wait", 8, None, state="wait"), {**_pc("dry", 8, None, state="wait"), "dry": True}, _pc("down", 8, None, state="down", last=1.0, alert=True, hist=[])]
+    h = _call(f"P.pcTable({json.dumps({'pcs': pcs, 'want': 'ok', 'L': LIM})})")[0]
+    assert "옛 프로그램" in h and "재는 중" in h and "값 못 받음" in h and "닿지 않음" in h and "닿으면 다시 찬다" in h and "1대 합" in h            # 값 있는 PC 는 하나뿐
+
+
+def test_gate_drops_answers_that_a_newer_ask_overtook():
+    """늦게 온 옛 답은 버린다 — 새로 물은 뒤에는 앞 물음의 답이 거짓이다. 이름이 모르는 것이면 서버가 이 머신으로 답한 것이라 그 PC 로 돌아온다."""
+    got = _run("var g = P.gate(), a = g.next(), b = g.next(); return [g.live(a), g.live(b), g.live(g.next()), g.live(b)];")
+    assert got == [False, True, True, False]
+    j = json.dumps({"pc": "tower", "pcs": [{"name": "tower"}, {"name": "lg"}]})
+    assert _call(f"P.shownName('lg', {j})", f"P.shownName('gone', {j})", f"P.shownName('', {j})", "P.shownName('x', null)") == ["lg", "tower", "tower", ""]
+
+
+def test_pc_table_without_pcs_still_has_the_pause_button():
+    """서버가 PC 줄을 못 주면(옛 답) 줄은 없어도 멈춤 단추 하나는 남는다 — 키 p 와 단추가 같은 일을 한다."""
+    h = _call("P.pcTable({pcs: [], want: '', L: {}, paused: false})", "P.pcTable({})")
+    assert all(x.count('id="pf-pause"') == 1 and "<a " not in x for x in h)

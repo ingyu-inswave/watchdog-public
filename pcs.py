@@ -22,6 +22,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -29,6 +30,7 @@ import traceback
 import boxstat
 import config
 import pcagent
+import pcperf
 
 JOBS = ("run", "session")
 ON_MODES = ("always", "sometimes")
@@ -663,6 +665,7 @@ def crowded(sample, busy_load):
 
 # ── 일을 받나 ─────────────────────────────────────────────────────────────────
 
+AGENT_MIN = 4               # 일을 받을 수 있는 가장 낮은 PC 쪽 프로그램 판 — 5 는 성능 탭의 `perf` 동사를 더했을 뿐 일 경로는 4 와 같다
 REASONS = ("off", "unseen", "down", "auth", "agent", "power", "net", "closed", "busy")
 TAKEN_OUT = ("off", "power", "net", "closed")      # 사람·조건이 뺀 것 — 과부하(`busy`)는 안 센다
 
@@ -713,7 +716,7 @@ def reasons(row, st, now):
         add("auth", {"nokey": f"관제소 키가 없다 — {check}",
                      "hostkey": f"이 PC 의 호스트 키를 모른다 — {check}"}.get(kind, f"관제소 키를 안 받는다 — {check}"))
         return out
-    if kind != "ok" or (sample.get("version") or 0) < pcagent.AGENT_VERSION:
+    if kind != "ok" or (sample.get("version") or 0) < AGENT_MIN:
         add("agent", f"PC 쪽 프로그램이 없거나 낡았다 — {check}")
         if kind != "ok":
             return out
@@ -726,6 +729,18 @@ def reasons(row, st, now):
     if overloaded(sample):
         add("busy", "과부하")
     return out
+
+
+def alerting(p):
+    """알릴 PC 인가 — 늘 켜 둠·빼 두지 않음·잰 적 있음·`reach` 가 거짓(`reach` 는 ssh 가 닿고 PC 쪽 프로그램이 답한 PC 만 참이다).
+
+    그래서 ssh 가 안 닿는 PC(`pc_up` 실패)와, 키·호스트 키가 막혔거나 PC 쪽 프로그램이 없어 답이 안 온 PC(`pc_setup` 실패의 일부)를 센다.
+    닿고 답은 하는데 프로그램 판만 낮은 PC 는 `pc_setup` 이 울려도 `reach` 가 참이라 **세지 않는다**(탭 표지와 알림의 차이).
+    PC 탭과 성능 탭이 같이 읽는다 — 빼 둔 PC 가 한 탭에서만 위험색이 되지 않게."""
+    if p.get("on_mode") != "always" or p.get("reach"):
+        return False
+    codes = {r["code"] for r in p.get("reasons") or ()}
+    return "off" not in codes and "unseen" not in codes
 
 
 def board(rows, states, now, busy=None, runs=None, busy_load=0):
@@ -748,9 +763,30 @@ def board(rows, states, now, busy=None, runs=None, busy_load=0):
     return out
 
 
+def run_started(r, now):
+    """`pc_run` 행이 돌기 시작한 epoch 초 — 못 읽으면 `now`."""
+    try:
+        return time.mktime(time.strptime(r.get("started") or "", "%Y-%m-%dT%H:%M:%S"))
+    except (ValueError, OverflowError):
+        return now
+
+
+def run_mins(r, now):
+    """몇 분째 도나 — PC 탭의 카드와 성능 탭의 줄이 같은 수를 말한다."""
+    return max(0, int(now - run_started(r, now)) // 60)
+
+
 # ── 30초 표본 스레드와 pcs.json ────────────────────────────────────────────────
 
 TICK_S = 30.0               # 표본 간격
+# 성능 탭의 빠른 회차(이슈 #20559). 이 수들은 설정으로 빼지 않는다 — 풀면 ssh 가 몰린다.
+PERF_MIN = 5                # `perf` 동사를 아는 가장 낮은 PC 쪽 프로그램 판
+FAST_S = 5.0                # 고른 PC
+FAST_OTHER_S = 10.0         # 나머지 닿는 PC
+FAST_BASE_S = 1.5           # 프로세스 표가 첫 바탕만 잡혔을 때 다음 부르기까지(`boxstat.PROC_MIN_S` 보다 길어야 한다)
+FAST_SSH_S = 8              # `perf` 부르기의 ssh 시한 — 온 회차도 이것이다(8 + 되묻는 `stat` 20 이 30초 회차 안에 든다)
+SLOW_S = 300.0              # `perf` 가 시한을 넘긴 PC 를 `stat` 으로만 부르는 시간 — 멈춘 부르기가 그 PC 에 회차마다 쌓이지 않게
+WATCH_S = 15.0              # 마지막 물음 뒤 이만큼 빠른 회차가 산다
 KEEP = 96                   # PC 마다 들고 있는 고리 길이(48분)
 BACKOFF_S = 600.0           # 인증·호스트 키 실패 뒤 그 PC 를 안 부르는 시간 — sshd 벌점(PerSourcePenalties)을 안 쌓는다
 STATE_FRESH_S = 600         # `pcs.json` 의 `ts` 가 이보다 묵으면 읽는 쪽이 낡은 파일로 본다(알림·CLI 몫)
@@ -768,10 +804,40 @@ def rows_from_db():
         conn.close()
 
 
-class Sampler:
-    """PC 마다 `pcagent stat` 을 한 번씩 부른다. `tick` 은 스레드 하나만 부르고, `view`·`kick` 은 아무 스레드나 부른다.
+class _Far:
+    """다른 PC 하나에 딸린 것. 이름이 같아도 ssh 대상이 바뀌면 다른 기계라 새로 만든다.
 
-    상태 사전(`_states`)은 회차마다 통째로 갈아 끼우고 안의 사전도 고치지 않는다 — `view` 가 잠금 없이 한 회차의 값을 본다.
+    `lock` 은 `sampler.feed` 를 한 번에 하나로 묶는다. 나머지 칸은 `Sampler._lock` 이 지킨다(둘 다 쥘 때는 `lock` 이 먼저다)."""
+
+    def __init__(self, ssh):
+        self.ssh, self.sampler, self.lock = ssh, pcperf.RemoteSampler(), threading.Lock()
+        self.version = 0            # 마지막으로 닿았을 때의 판 — 모르면 `stat` 부터 부른다
+        self.gen = 0                # 온 회차가 부를 때마다 는다 — 그 전에 떠난 빠른 부르기의 답을 버리는 표지
+        self.full = self.fast = False       # 지금 부르는 중인가
+        self.tired = False          # 빠른 부르기가 실패했다 — 다음 온 회차까지 쉰다
+        self.last = self.soon = None        # 마지막으로 부른 단조 시각, 프로세스 바탕을 이어 잴 시각
+        self.bases = 0              # 바탕만 잡힌 답이 이어진 수 — 프로세스를 못 읽는 PC 를 1.5초마다 부르지 않게
+        self.sick = False           # 답을 못 읽은 것을 이미 적었다
+        self.slow = None            # 이 단조 시각까지 `stat` 만 부른다
+        self.dry = None             # `perf` 값을 못 받기 시작한 단조 시각 — 받으면 None
+
+
+def _spawn(fn, *args):
+    """빠른 부르기 하나를 데몬 스레드로 — 풀을 쓰면 콘솔이 꺼질 때 매달린 ssh 를 기다린다."""
+    threading.Thread(target=fn, args=args, name="pc-fast-ssh", daemon=True).start()
+
+
+class Sampler:
+    """PC 들을 재는 회차 둘. `tick`(온 회차)과 `fast`(빠른 회차)는 저마다 스레드 하나만 부르고, `view`·`kick`·`watch`·`remote` 는
+    아무 스레드나 부른다.
+
+    - 온 회차는 `TICK_S` 마다 모든 PC 를 부르고 판정(`kind`)·48분 고리·`pcs.json` 을 만든다.
+    - 빠른 회차는 성능 탭이 보는 동안만(`watch`) 돌고 `RemoteSampler` 와 그 PC 의 `sample` 만 새로 한다 — 알림과 일 고르기가 읽는
+      판정을 화면을 열었는지에 매이게 하지 않는다.
+    - 답은 온 대로 그 PC 몫만 들인다. 한 PC 의 ssh 가 매달려도 다른 PC 의 값이 그것을 기다리지 않는다.
+
+    상태 사전(`_states`)은 바꿀 때마다 통째로 갈아 끼우고 안의 사전도 고치지 않는다 — `view` 가 잠금 없이 읽는다.
+    `perf` 답의 `z` 에는 명령줄 원문이 있다 — `RemoteSampler.feed` 말고는 아무 데도 넘기거나 남기지 않는다.
     `now` 는 `clock`(단조 시계)이고 상태에 적는 시각은 `wall`(epoch)이다."""
 
     def __init__(self, *, rows_fn, runner=None, key=None, box_view=None, local_stat=None,
@@ -781,13 +847,42 @@ class Sampler:
         self._box_view = box_view or (lambda: boxstat.SAMPLER.view())
         self._local_stat = local_stat or pcagent.stat
         self.clock, self._wall, self._state_path = clock, wall, state_path
-        self.wake = threading.Event()
-        self._lock = threading.Lock()       # `_rest` 몫 — `kick` 과 `tick` 이 함께 쓴다
+        self._spawn = _spawn
+        self.wake, self.fast_wake = threading.Event(), threading.Event()
+        self._lock = threading.Lock()       # `_rest`·`_far`·`_watch`·`_states` 갈아 끼우기 몫
         self._rest = {}                     # 이름 → 이 단조 시각까지 안 부른다
+        self._far = {}                      # 이름 → `_Far`
+        self._watch = {}                    # 보고 있는 이름(이 머신이면 None) → (이 단조 시각까지, 프로세스도 보나)
         self._states = {}
 
     def view(self):
         return copy.deepcopy(self._states)
+
+    def remote(self, name):
+        """그 PC 의 `RemoteSampler` — 이 머신이거나 모르는 이름이면 None."""
+        with self._lock:
+            far = self._far.get(name)
+        return far and far.sampler
+
+    def dry(self, name):
+        """닿기는 하는데 성능 값을 인정 사이(`pcperf.GAP_S`)보다 오래 못 받았나 — 화면이 「재는 중」을 끝없이 말하지 않게."""
+        with self._lock:
+            far = self._far.get(name)
+            return bool(far and far.dry is not None and self.clock() - far.dry > pcperf.GAP_S)
+
+    def watch(self, name, procs):
+        """성능 탭이 이 PC 를 보고 있다(이 머신이면 None) — `WATCH_S` 동안 산다. 부르는 쪽이 등록된 이름만 넘긴다.
+
+        이름마다 따로 산다 — 폰과 데스크톱이 다른 PC 를 볼 때 서로의 프로세스 표를 지우지 않게."""
+        now, procs = self.clock(), bool(procs)
+        with self._lock:
+            was = self._watch.get(name)
+            new = was is None or was[0] <= now or was[1] != procs
+            self._watch[name] = now + WATCH_S, procs
+            if new and name in self._far:
+                self._far[name].last = None         # 간격을 기다리지 않고 바로 부른다
+        if new:
+            self.fast_wake.set()
 
     def kick(self, name=None):
         """스레드를 깨워 바로 한 회차 — 쉬는 PC 의 쉬기는 풀지 않는다(`name` 은 부르는 쪽 모양을 맞추려고 받는다)."""
@@ -799,17 +894,50 @@ class Sampler:
             self._rest.pop(name, None)
         self.wake.set()
 
+    def _sync(self, rows):
+        """등록 행에 맞춘다 — 빠진 이름은 버리고 ssh 대상이 바뀐 PC 는 새로 시작한다."""
+        with self._lock:
+            names = {r["name"] for r in rows}
+            self._far = {r["name"]: far if (far := self._far.get(r["name"])) and far.ssh == r["ssh"] else _Far(r["ssh"])
+                         for r in rows if r["ssh"] != "local"}
+            self._rest = {n: until for n, until in self._rest.items() if n in names}
+            self._states = {n: st for n, st in self._states.items() if n in names}
+
     def _local(self):
         try:
             return Reply("ok", self._local_stat(), "")
         except Exception as exc:  # noqa: BLE001 — 이 머신 표본이 터져도 다른 PC 는 잰다
             return Reply("agent", None, type(exc).__name__)
 
-    def _remote(self, row):
+    def _ask(self, far, words, **kw):
         try:
-            return call(row["ssh"], ["stat"], runner=self._runner, key=self._key)
+            reply = call(far.ssh, words, runner=self._runner, key=self._key, **kw)
         except Exception as exc:  # noqa: BLE001 — PC 하나의 예외는 그 PC 몫으로 가둔다
             return Reply("agent", None, type(exc).__name__)
+        if words[0] == "perf" and reply.kind == "agent":
+            return Reply("agent", None, "")         # 오류 글이 답의 꼬리일 수 있다 — 거기 명령줄 원문이 들었다
+        return reply
+
+    def _words(self, name, far, now):
+        """`_lock` 을 쥔 채 부른다. 보고 있는 PC 는 온 회차도 `procs` 를 싣는다 — 빠진 표본을 먹으면 수집기가 프로세스 표를 버린다."""
+        if far.version < PERF_MIN or (far.slow is not None and now < far.slow):
+            return ["stat"]
+        until, procs = self._watch.get(name, (0, False))
+        return ["perf", "procs"] if procs and until > now else ["perf"]
+
+    def _feed(self, name, far, words, data):
+        """`perf` 답을 그 PC 의 수집기에 — `far.lock` 을 쥔 채 부른다. 못 읽은 답은 빈 값일 뿐 판정을 안 건드린다."""
+        try:
+            far.sampler.feed(data, self._wall())
+            far.sick, far.dry = False, None
+        except Exception as exc:  # noqa: BLE001 — PC 가 보낸 값은 믿지 않는다
+            if not far.sick:                        # 글은 안 적는다 — 답의 일부가 들 수 있다. 이어지는 실패도 한 줄이다
+                print(f"pc-perf {name}: 답을 못 읽었다 — {type(exc).__name__}", file=sys.stderr)
+            far.sick = True
+            far.dry = self.clock() if far.dry is None else far.dry
+        base = "procs" in words and far.sampler.view()["procs"]["state"] == "measuring"
+        far.bases = far.bases + 1 if base else 0
+        far.soon = self.clock() + FAST_BASE_S if far.bases == 1 else None
 
     def _apply(self, old, reply, local):
         """앞 상태 + 이번 답 → 새 상태 사전. kind 가 ok 가 아니면 표본만 비우고 last_ok_at·hist 는 둔다."""
@@ -829,33 +957,109 @@ class Sampler:
         return {"kind": kind, "err": err if kind != "ok" else "", "at": wall, "last_ok_at": last_ok,
                 "sample": sample, "hist": hist}
 
+    def _full(self, name, far, now):
+        """온 회차의 PC 하나 — 부르고 바로 들인다. → (새 상태, 답의 갈래)."""
+        with far.lock, self._lock:
+            far.gen += 1
+            far.full, far.last = True, now
+            words = self._words(name, far, now)
+        reply = self._ask(far, words, **({"timeout": FAST_SSH_S} if words[0] == "perf" else {}))
+        if words[0] == "perf" and reply.kind in ("agent", "timeout"):
+            with self._lock:
+                far.dry = now if far.dry is None else far.dry
+                if reply.kind == "timeout":         # 죽은 마운트나 멈춘 프로세스 하나에 걸린 것이다 — `stat` 은 그것을 안 읽는다
+                    far.slow = now + SLOW_S
+            words = ["stat"]                        # 성능 값을 못 낸다고 일을 못 받는 PC 로 떨어뜨리지 않는다(프로그램을 옛것으로 되돌린 때도)
+            reply = self._ask(far, words)
+        with far.lock:
+            if words[0] == "perf" and reply.kind == "ok":
+                self._feed(name, far, words, reply.data)
+            with self._lock:
+                st = self._apply(self._states.get(name), reply, False)
+                far.full = far.tired = False
+                if st["sample"]:
+                    far.version = _num(st["sample"]["version"]) or 0
+                if self._far.get(name) is far:
+                    self._states = {**self._states, name: st}
+        self.fast_wake.set()
+        return st, reply.kind
+
     def tick(self, now):
         rows = self._rows_fn()
-        old = self._states
-        names = {r["name"] for r in rows}
-        new = {n: old[n] for n in names if n in old}        # 안 부른 PC 는 앞 상태 그대로, 행에서 빠진 이름은 버린다
+        self._sync(rows)
         with self._lock:
-            self._rest = {n: until for n, until in self._rest.items() if n in names}
             resting = {n for n, until in self._rest.items() if until > now}
-        remote = [r for r in rows if r["ssh"] != "local" and r["name"] not in resting]
-        replies = {}
-        if remote:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(_WORKERS, len(remote))) as pool:
-                futs = {r["name"]: pool.submit(self._remote, r) for r in remote}
-                replies = {n: f.result() for n, f in futs.items()}
-        for r in rows:
-            name = r["name"]
-            if r["ssh"] == "local":
-                new[name] = self._apply(old.get(name), self._local(), True)
-            elif name in replies:
-                new[name] = self._apply(old.get(name), replies[name], False)
-                if replies[name].kind in ("auth", "hostkey"):
+            jobs = [(n, far) for n, far in self._far.items() if n not in resting]
+            new = dict(self._states)                # 안 부른 PC 는 앞 상태 그대로
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(_WORKERS, len(jobs) or 1)) as pool:
+            futs = {n: pool.submit(self._full, n, far, now) for n, far in jobs}
+            for r in rows:
+                if r["ssh"] == "local":
+                    st = new[r["name"]] = self._apply(new.get(r["name"]), self._local(), True)
                     with self._lock:
-                        self._rest[name] = now + BACKOFF_S
-        self._states = new
+                        self._states = {**self._states, r["name"]: st}
+            for n, f in futs.items():
+                new[n], kind = f.result()
+                if kind in ("auth", "hostkey"):
+                    with self._lock:
+                        self._rest[n] = now + BACKOFF_S
         wall = self._wall()
         runs = self._runs_fn(wall) if self._runs_fn else None
         write_state(self._state_path or config.PCS_STATE_PATH, board(rows, new, wall, runs=runs), wall)
+
+    def fast(self, now):
+        """빠른 회차 — 때가 된 PC 를 띄우기만 하고 답을 기다리지 않는다. → 다음에 볼 때까지 초, 보는 이가 없으면 None."""
+        with self._lock:
+            self._watch = {n: w for n, w in self._watch.items() if w[0] > now}
+            if not self._watch:
+                return None
+        self._sync(self._rows_fn())
+        jobs, wait = [], FAST_OTHER_S
+        with self._lock:
+            flying = sum(far.fast for far in self._far.values())
+            for name, far in sorted(self._far.items(), key=lambda kv: kv[0] not in self._watch):     # 고른 PC 먼저
+                st = self._states.get(name)
+                if far.full or far.fast or far.tired or st is None or st["kind"] != "ok":
+                    continue
+                every = FAST_S if name in self._watch else FAST_OTHER_S
+                due = now if far.last is None else min(far.last + every, far.soon or math.inf)
+                if due > now:
+                    wait = min(wait, due - now)
+                    continue
+                if name not in self._watch and flying >= _WORKERS:
+                    continue                        # 답이 하나 돌아오면 깨워 다시 본다
+                flying += 1
+                far.fast, far.last, far.soon = True, now, None
+                jobs.append((name, far, far.gen, self._words(name, far, now)))
+                wait = min(wait, every)
+        for job in jobs:
+            try:
+                self._spawn(self._fast_one, *job)
+            except RuntimeError:                    # 스레드를 못 띄웠다 — 다음 온 회차까지 쉰다
+                with self._lock:
+                    job[1].fast, job[1].tired = False, True
+        return min([wait, *(max(0.0, far.soon - now) for _n, far, _g, _w in jobs if far.soon)])
+
+    def _fast_one(self, name, far, gen, words):
+        reply = self._ask(far, words, timeout=FAST_SSH_S)
+        with far.lock:
+            with self._lock:
+                mine = far.gen == gen               # 그 사이 온 회차가 불렀으면 이 답은 낡았다
+            ok = mine and reply.kind == "ok"
+            if ok and words[0] == "perf":
+                self._feed(name, far, words, reply.data)
+            try:
+                sample = normalize(reply.data) if ok else None
+            except Exception:  # noqa: BLE001 — 모양이 어긋난 답. 판정은 온 회차 몫이다
+                sample = None
+            with self._lock:
+                far.fast = False
+                if mine:
+                    far.tired = sample is None
+                st = self._states.get(name)
+                if sample and self._far.get(name) is far and st and st["kind"] == "ok":
+                    self._states = {**self._states, name: {**st, "sample": sample}}
+        self.fast_wake.set()
 
 
 def write_state(path, board_rows, ts):
@@ -925,12 +1129,27 @@ def _loop(s):
         s.wake.wait(max(0.0, due - s.clock()))
 
 
-_THREAD = None
+def _fast_loop(s):
+    """빠른 회차의 고리 — 온 회차와 스레드를 나눠, 매달린 ssh 하나가 고른 PC 의 5초를 세우지 않게 한다. 보는 이가 없으면 잔다."""
+    while True:
+        s.fast_wake.clear()
+        try:
+            wait = s.fast(s.clock())
+        except Exception:  # noqa: BLE001 — 한 회차가 터져도 고리는 산다
+            traceback.print_exc()
+            wait = FAST_S
+        s.fast_wake.wait(wait)
+
+
+_THREAD = _FAST = None
 
 
 def start_thread():
-    """콘솔이 뜰 때 부른다(`console._pc_sampler`) — 데몬 스레드 `pc-stat`. 다시 불러도 도는 것 하나다."""
-    global _THREAD
+    """콘솔이 뜰 때 부른다(`console._pc_sampler`) — 데몬 스레드 `pc-stat`(온 회차)과 `pc-fast`(빠른 회차). 다시 불러도 하나씩이다."""
+    global _THREAD, _FAST
+    if _FAST is None or not _FAST.is_alive():
+        _FAST = threading.Thread(target=_fast_loop, args=(SAMPLER,), name="pc-fast", daemon=True)
+        _FAST.start()
     if _THREAD is None or not _THREAD.is_alive():
         _THREAD = threading.Thread(target=_loop, args=(SAMPLER,), name="pc-stat", daemon=True)
         _THREAD.start()
@@ -1172,8 +1391,11 @@ def check_report(row, reply, probe, *, key_path, pub_key, wd_dir, console_url):
             return lines, False
         ok("ssh 가 닿는다")
     s = normalize(reply.data)
-    if (s.get("version") or 0) < pcagent.AGENT_VERSION:
-        no(f"PC 쪽 프로그램 판이 낮다({s.get('version')} < {pcagent.AGENT_VERSION}) — 다시 복사한다")
+    if (s.get("version") or 0) < AGENT_MIN:
+        no(f"PC 쪽 프로그램 판이 낮다({s.get('version')} < {AGENT_MIN}) — 다시 복사한다")
+        lines.append(_scp_line(target, wd_dir))
+    elif s["version"] < pcagent.AGENT_VERSION:           # 일은 받지만 성능 탭의 CPU·프로세스 값이 안 찬다 — 막지는 않는다
+        ok(f"PC 쪽 프로그램 판 {s['version']} — 성능 탭의 CPU·프로세스 값은 판 {pcagent.AGENT_VERSION} 부터다. 다시 복사하면 나온다")
         lines.append(_scp_line(target, wd_dir))
     else:
         ok(f"PC 쪽 프로그램 판 {s['version']}")
