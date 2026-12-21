@@ -741,13 +741,72 @@ def test_apply_alerts_publishes_place_transitions_with_anchor():
     retention.apply_alerts(rec, pl, jobs, st, 10, publish=lambda *a: out.append(a))
     evs = [(e, anchor) for e, _t, _b, anchor in out]
     assert evs == [("to_fail", "a"), ("to_fail", "a")]
-    assert "retention:a:size" in st and "retention:a:job" in st
+    assert "retention:a:size" in st and "retention:job:batch:j" in st
     assert all(t.startswith("🔴 보관:") for _e, t, _b, _a in out)
     out.clear()
     rec["places"]["a"] = _m(1)
     jobs["a"] = {"enabled": True, "last_at": 10, "last_ok": True, "detail": ""}
     retention.apply_alerts(rec, pl, jobs, st, 20, publish=lambda *a: out.append(a))
     assert [e for e, *_r in out] == ["to_ok", "to_ok"] and out[0][1].startswith("✅ 보관:")
+
+
+def _job(ok=True, at=10, name="작업 폴더 정리"):
+    return {"enabled": True, "name": name, "last_at": at, "last_ok": ok, "detail": "rc 1"}
+
+
+def _alerts(pl, job, st, now, sizes=None):
+    out = []
+    rec = {"places": {p["key"]: _m((sizes or {}).get(p["key"], 1)) for p in pl}, "unlisted": [], "scan": []}
+    retention.apply_alerts(rec, pl, {p["key"]: job for p in pl}, st, now, publish=lambda *a: out.append(a))
+    return out
+
+
+def test_places_sharing_a_job_get_one_failure_and_one_recovery_notice():
+    """이슈 #20601 — 자리 셋이 같은 잡을 쓰면 실패도 복구도 한 통이고 자리 이름은 본문에 선다. 상한 알림은 자리마다 그대로다."""
+    pl = [_place(k, label=f"자리{k}", max_gb=1, runner="batch:j") for k in "abc"]
+    pl.append(_place("z", label="자리z", runner="unit:z.service"))
+    st = {}
+    assert _alerts(pl, _job(), st, 10) == []
+    out = _alerts(pl, _job(ok=False), st, 20, sizes={"b": 2 * GB, "c": 2 * GB})
+    assert [(e, t, a) for e, t, _b, a in out] == [
+        ("to_fail", "🔴 보관: 자리b 상한 넘음", "b"), ("to_fail", "🔴 보관: 자리c 상한 넘음", "c"),
+        ("to_fail", "🔴 보관: 「작업 폴더 정리」 정리 잡 실패", "a"),
+        ("to_fail", "🔴 보관: 자리z 정리 잡 실패", "z")]
+    assert out[2][2] == "정리 잡 마지막 실행이 실패했다 — rc 1\n걸린 자리 3곳: 자리a, 자리b, 자리c"
+    assert _alerts(pl, _job(ok=False), st, 30, sizes={"b": 2 * GB, "c": 2 * GB}) == []
+    out = _alerts(pl, _job(at=40), st, 40, sizes={"b": 2 * GB, "c": 2 * GB})
+    assert [(e, t, a) for e, t, _b, a in out] == [
+        ("to_ok", "✅ 보관: 「작업 폴더 정리」 정리 잡 정상", "a"), ("to_ok", "✅ 보관: 자리z 정리 잡 정상", "z")]
+    assert out[0][2] == "걸렸던 자리 3곳: 자리a, 자리b, 자리c"
+
+
+def test_shared_job_names_only_the_stale_places_and_recovers_once():
+    """`stale_days` 가 자리마다 다르면 걸리는 날이 갈린다 — 먼저 걸린 자리로 한 통, 뒤늦게 걸린 자리는 복구 글에만 더한다."""
+    pl = [_place("a", label="가", stale_days=5, runner="batch:j"), _place("b", label="나", stale_days=1, runner="batch:j"),
+          _place("c", label="다", stale_days=99, runner="batch:j")]
+    st = {}
+    out = _alerts(pl, _job(at=0), st, 2 * DAY)
+    assert len(out) == 1 and out[0][1].endswith("정리 잡 오래 안 돎") and out[0][3] == "b"
+    assert out[0][2].splitlines()[-1] == "걸린 자리 1곳: 나"
+    assert _alerts(pl, _job(at=0), st, 6 * DAY) == []
+    out = _alerts(pl, _job(at=7 * DAY), st, 7 * DAY)
+    assert [(e, a) for e, _t, _b, a in out] == [("to_ok", "b")]         # 실패 알림과 같은 주소 — retract 가 짝짓는다
+    assert out[0][2] == "걸렸던 자리 2곳: 나, 가"
+
+
+def test_missing_shared_job_is_one_notice_named_by_its_key():
+    pl = [_place(k, runner="batch:j") for k in "ab"]
+    out = _alerts(pl, None, {}, 10)
+    assert len(out) == 1 and out[0][1] == "🔴 보관: 「j」 정리 잡 꺼짐"
+
+
+def test_old_per_place_job_state_moves_to_the_job_without_a_second_notice():
+    pl = [_place(k, label=k, runner="batch:j") for k in "ab"]
+    st = {"retention:a:job": {"status": "ok", "since": 1}, "retention:b:job": {"status": "fail", "since": 2}}
+    assert _alerts(pl, _job(ok=False), st, 10) == []
+    assert "retention:a:job" not in st and "retention:b:job" not in st
+    out = _alerts(pl, _job(), st, 20)
+    assert [(e, a) for e, _t, _b, a in out] == [("to_ok", "b")]
 
 
 def test_apply_alerts_groups_unlisted_into_one_notice_each_way():

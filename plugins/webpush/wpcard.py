@@ -20,7 +20,7 @@ import time
 
 import askcopy
 import notify
-import notifshape
+import pushrules
 import recheck
 import retract
 import tracker
@@ -38,24 +38,14 @@ LANES = (("merge_fail", "머지 실패"), ("blocked", "막힘"), ("decision", "�
 LANE_NAME = dict(LANES)
 _LANE_ORDER = [c for c, _ in LANES]
 
-# 결정과 챙길 차례는 원장 행이 아니라 이슈에서 센다(열린 결정, 다시 챙길 날이 돌아온 이슈)
-_ROW_KINDS = tuple(k for k in notify.TODO_KINDS if k not in ("decision", "recheck"))
+# 결정과 챙길 차례는 원장 행이 아니라 이슈에서 센다(열린 결정, 다시 챙길 날이 돌아온 이슈) — 목록은 핵심 `pushrules` 가 든다
+_ROW_KINDS = pushrules.row_kinds()
 RECHECK_AT = "08:30:00"         # 챙길 차례가 카드에 서는 때 — 목록에는 자정부터, 카드와 소리는 08:30 부터(규칙 타)
 _USER_OFF = ("off", "digest", "inbox")     # 사람이 폰에서 뺀 받는 방식 — 알림함만(`inbox`, #20415 판 2)도
-_LOGIN_HEADS = ("claude-deadline:", "claude-relogin:")
-_PERM_DEDUP = re.compile(r"perm_ask(?:_again|_expired)?:(\d+)\Z")
-_ASCII_NAME = re.compile(r"[a-z0-9_.-]+\Z")
 _ISSUE_REF = re.compile(r"#\d+")
-WATCH_PREFIX = "감시 실패: "
-
-
-def strip_glyphs(title, kind):
-    """판단 8 — 제목 맨 앞의 기호(`S*`)·서식(`Cf`)·결합(`Mn`)·공백(`Zs`) 글자를 뗀다. 앞 글자 떼기는 코어 `notifshape.strip_lead` 가 맡는다(손질된 알림이 같은 규칙을 쓴다). 그 뒤 감시 실패이고 남은 제목이 점검
-    이름 꼴(`^[a-z0-9_.-]+$`)이면 「감시 실패: 」를 붙인다. 고정 글자 목록은 두지 않는다."""
-    s = notifshape.strip_lead(title)
-    if kind == "watch_fail" and _ASCII_NAME.match(s):
-        s = WATCH_PREFIX + s
-    return s
+strip_glyphs = pushrules.strip_glyphs      # 판단 8 — 카드와 낱장이 같은 규칙(핵심 `pushrules` 로 옮김, 이름은 둔다)
+target = pushrules.target                  # 판단 13 — 같은 대상 열쇠(앱 싱크도 쓴다)
+WATCH_PREFIX = pushrules.WATCH_PREFIX
 
 
 def _local(value):
@@ -82,29 +72,6 @@ def _cut(text, n):
 def _lane_key(item):
     cat = item.get("cat")
     return _LANE_ORDER.index(cat) if cat in _LANE_ORDER else len(_LANE_ORDER)
-
-
-def target(row):
-    """원장 할 일 행 → (갈래, 열쇠, 이슈) — 판단 13. 같은 대상의 앞 장을 찾는 `wpsend` 도 쓴다(결정 행은 이 열쇠로 세지 않는다)."""
-    kind, rid, iid = row["kind"], row["id"], row["issue_id"]
-    dedup, title = row["dedup"] or "", row["title"] or ""
-    if kind == "perm_ask":
-        m = _PERM_DEDUP.match(dedup)
-        return kind, f"perm_ask:{m.group(1)}" if m else f"perm_ask:n{rid}", iid
-    if kind == "merge_fail":
-        m = retract._MERGE_TITLE.match(title)
-        if m:
-            return kind, f"merge_fail:#{m.group(2)}:{m.group(3)}", iid if iid is not None else int(m.group(2))
-        return kind, f"merge_fail:n{rid}", iid
-    if kind == "watch_fail":
-        head, sep, rest = dedup.partition(":")
-        acct = rest.split(":", 1)[0] if sep and head + ":" in _LOGIN_HEADS else ""
-        if acct:
-            return "login", f"login:{acct}", None
-        return kind, f"watch_fail:{strip_glyphs(title, kind)}", None
-    if iid is not None:
-        return kind, f"{kind}:#{iid}", iid
-    return kind, f"{kind}:{dedup}" if dedup else f"{kind}:n{rid}", None
 
 
 def _what(cat, key, title):

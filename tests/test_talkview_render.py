@@ -213,7 +213,7 @@ def test_answered_decision_line_counts_images_and_shows_a_48px_row():
 def test_attach_line_names_size_and_links_the_file():
     h = _render([{"kind": "attach", "key": "a:6", "ms": tk.ms(3),
                   "row": {"id": 6, "name": "log.txt", "bytes": 2048, "created": tk.loc(3)}}])
-    assert '첨부 · <a href="/issues/9/file/6">log.txt</a> · 2KB' in h and 'data-kind="attach"' in h
+    assert '첨부 · <a href="/issues/9/file/6" download>log.txt</a> · 2KB' in h and 'data-kind="attach"' in h   # download 가 없으면 폰 셸이 화면 이동으로 본다(#20604)
 
 
 def test_history_keys_do_not_move_when_the_first_question_is_answered():
@@ -607,7 +607,7 @@ def test_attach_kinds():
     fid, h = got["p.png"]
     img = f"/issues/{iid}/file/{fid}/img"
     assert f'<a class="tm-shot" href="{img}" data-shot="{img}"' in h and 'alt="p.png"' in h
-    assert f'첨부 · <a href="/issues/{iid}/file/{fid}">p.png</a>' in h
+    assert f'첨부 · <a href="/issues/{iid}/file/{fid}" download>p.png</a>' in h
     fid, h = got["v.webm"]
     assert (f'<div class="tm-video"><video preload="metadata" playsinline src="/issues/{iid}/file/{fid}/media"></video>'
             '<button type="button" class="tm-play" aria-label="재생">') in h and '<span class="tm-dur">길이 모름</span>' in h

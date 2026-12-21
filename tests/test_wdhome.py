@@ -15,6 +15,7 @@ import json, config, sitecfg
 print(json.dumps({
     "token": config.TOKEN_PATH, "search": config.SEARCH_DIR, "retention": config.RETENTION_DIR,
     "agents": config.AGENTS_STATE_PATH, "push": config.PUSH_STATE_PATH, "sweep": config.SWEEP_STATE_PATH,
+    "app_id": config.APP_CONSOLE_ID_PATH,
     "tls_cert": config.TLS_CERT, "site": sitecfg.site_path(), "registry_db": config._registry_db_path(),
     "place": config.SEARCH_PLACES.get("watchdog"),
 }))
@@ -159,7 +160,7 @@ def test_deploy_named_port_clash_refused(tmp_path):
 def test_state_paths_follow_root(tmp_path):
     root = tmp_path / "second"
     v = _probe({"WATCHDOG_HOME": str(root), "HOME": str(tmp_path / "home")})
-    for k in ("token", "search", "retention", "agents", "push", "sweep", "tls_cert", "site", "registry_db",
+    for k in ("token", "search", "retention", "agents", "push", "sweep", "app_id", "tls_cert", "site", "registry_db",
               "place"):
         assert v[k].startswith(str(root)), (k, v[k])
 
@@ -171,6 +172,7 @@ def test_default_root_unchanged(tmp_path):
     assert v["token"] == os.path.join(base, "token")
     assert v["site"] == os.path.join(base, "site.toml")
     assert v["registry_db"] == os.path.join(base, "tracker.db")
+    assert v["app_id"] == os.path.join(base, "app-console-id")
     assert v["tls_cert"] == os.path.join(base, "tls", "console.crt")
 
 

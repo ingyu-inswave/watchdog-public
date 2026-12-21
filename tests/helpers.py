@@ -978,10 +978,10 @@ FAKE_MERGE_REPOS = {
         "github": "inswave/EdgeSquare",
         "base": "develop",
         "gate": ["bin/esq-test"],
-        # 원격 마감 1800 + 여유 30 + 로컬 몫 1560 = 게이트 예산 3390 (이슈 #1527, 실제 선언의 식은 EdgeSquare 쪽 테스트가 지킨다)
+        # 게이트 명령 1800 < 로컬 몫 1860, 원격 마감 2100 + 여유 30 ≤ 예산 3390 (이슈 #1527·#2596, 실제 선언의 관계는 EdgeSquare 쪽 테스트가 지킨다)
         "remote": {"client": "bin/pc-run",
-                   "args": ["esq-test", "--priority", "merge", "--wait", "--deadline", "1800"],
-                   "local_share": 1560},
+                   "args": ["esq-test", "--priority", "merge", "--wait", "--deadline", "2100"],
+                   "local_share": 1860},
         "gate_timeout": 3390,
         "gate_cwd": "",
         "gate_marks": ("test task : 실행됨", "jsTest task : 실행됨", "warInitBuild : 실행됨"),

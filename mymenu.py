@@ -22,10 +22,17 @@
 꼴이 틀리면(글자 배열·글자가 아님) 그 키만 버리고 다음 차례로 가며 stderr 에 한 줄 남긴다 — 콘솔은 선다. 환경변수 차례는
 없다(목록을 환경변수에 담기 어렵다). 숨길 화면(`[menu] hide`)은 `apply_site_hide` 가 `ui.apply_hidden` 으로 모집단에서 걷는다.
 
-「도구 모두」 차례와 숨김(이슈 #20252)은 `TOOLS_KEY = "menu.tools"` 한 행이다 — `{"order": [[묶음 경로, [화면 경로…]]…], "hide":
+「도구 모두」 차례와 숨김(이슈 #20252)은 `TOOLS_KEY = "menu.tools"` 한 행이다 — `{"order": [[묶음 열쇠, [화면 경로…]]…], "hide":
 [화면 경로…]}` JSON. 적재는 관대하고(깨지면 빈 차례·빈 숨김 — 지금 묶음 그대로) 저장은 엄격하다(꼴·겹침·모르는 묶음과 화면·숨길 수
 없는 화면(`ui.NEVER_HIDE`)은 거절, 내 메뉴와 같은 요청에서 둘 다 재고 나서 쓴다). `save` 의 `tools` 를 안 주면(`KEEP`) 행을 그대로
 두고, None 이면 행을 지워 기본 차례로 돌아간다. 사이트 숨김은 모집단에서 화면을 걷으므로 사람 차례보다 먼저다(`ui.tools_groups`).
+
+묶음 고치기(이슈 #20514)는 같은 행을 넓힌다. `order` 의 차례가 묶음 차례이고, `names`(묶음 열쇠 → 내 이름)와 `gone`(지운 공장 묶음 열쇠)은
+비지 않을 때만 싣는다 — 묶음을 안 고친 저장은 옛 꼴과 글자가 같다. 새 묶음 열쇠는 `+n`(`ui.NEW_GROUP_RE`)이고 화면이 저장값과 초안의
+최댓값 + 1 로 짓는다(세는 수는 저장하지 않는다). 서는 묶음은 1개 이상 `GROUP_MAX` 이하다. 이름 하나의 꼴은 `norm_group`, 다른 묶음·화면
+이름과의 겹침은 `group_clashes` 가 재고 화면 스크립트와 같은 판정이어야 한다(두 시험이 `tests/group_name_cases.json` 을 함께 읽는다). 겹침은
+화면 이름 초안까지 읽은 뒤 `save` 가 재며 이번 저장이 새로 만든 겹침만 거절한다 — 업데이트가 같은 이름의 화면을 더했을 때 메뉴를 못 고치게
+되면 안 된다. 직전 저장값에 있던 겹침도 새것이 아니다(되돌리기가 막히지 않게).
 
 메뉴 이름(이슈 #20485 판 3 4-5)은 `NAMES_KEY = "menu.names"` 한 행이다 — JSON 객체이고 두 칸 `name`(경로 → 메뉴 이름)·`tab`(경로 → 하단 탭 짧은 이름)을 든다.
 이름은 `NAME_MAX`(12)자, 짧은 이름은 `TAB_MAX`(4)자까지(코드포인트, 정규화 뒤 — `norm_name`, 화면 `web/mymenu.js` 의 `normName` 과 같다).
@@ -54,6 +61,7 @@ TOOLS_KEY = "menu.tools"
 NAMES_KEY = "menu.names"
 KEEP = object()         # `save(tools=KEEP)` — 「도구 모두」 행을 건드리지 않는다. `names=KEEP` 도 같다(메뉴 이름 행)
 NAME_MAX = 12           # 메뉴 이름 상한(코드포인트) — 안전 막이라 설정 항목이 아니다
+GROUP_MAX = 8           # 서는 묶음 상한(이슈 #20514) — 안전 막이라 설정 항목이 아니다
 TAB_MAX = 4             # 하단 탭 짧은 이름 상한 — 360 폭 칸에 한글 4자가 한 줄이다
 FIXED_TAB_WORDS = ("검색", "메뉴")      # 하단 탭에 늘 서는 두 칸의 글 — 이름이 같으면 두 칸을 못 가른다
 
@@ -67,7 +75,7 @@ _WARNED = set()         # 같은 사이트 값 경고를 한 번만 찍는다(�
 # 직전 저장값 — 저장이 덮어쓴 값(판 3 토스트의 「되돌리기」가 읽는다). None 은 「이 프로세스에서 저장한 적 없음」.
 _PREV = None
 _PREV_HOME = ""         # 직전 저장의 첫 화면 — 되돌리기가 내 메뉴와 함께 돌려놓는다
-# 직전 저장이 「도구 모두」를 바꿨으면 그 전 행 글(행이 없었으면 빈 글), 안 바꿨으면 `KEEP` — 되돌리기가 함께 보낸다
+# 직전 저장이 「도구 모두」(묶음 고침 포함)를 바꿨으면 그 전 행 글(행이 없었으면 빈 글), 안 바꿨으면 `KEEP` — 되돌리기가 함께 보낸다
 _PREV_TOOLS = KEEP
 # 직전 저장이 메뉴 이름을 바꿨으면 그 전 행 글(행이 없었으면 빈 글), 안 바꿨으면 `KEEP`
 _PREV_NAMES = KEEP
@@ -155,42 +163,156 @@ def load_home(conn):
 
 
 def _parse_tools(raw):
-    """`menu.tools` 행 글 → `(차례, 숨김)` — 관대하다. 깨졌거나 꼴이 틀린 칸은 버린다."""
+    """`menu.tools` 행 글 → `(차례, 숨김, 묶음 이름, 지운 묶음)` — 관대하다. 깨졌거나 꼴이 틀린 칸은 버린다. 이름 없는 새 묶음(`+n`)과 차례에
+    자리가 없는 새 묶음의 이름, 차례와 겹친 지움, 지운 묶음의 이름도 버린다. 모르는 공장 열쇠는 남긴다(그릴 때 건너뛴다)."""
     try:
         val = json.loads(raw) if raw else {}
     except (TypeError, ValueError):
-        return [], []
+        val = {}
     if not isinstance(val, dict):
-        return [], []
+        val = {}
+
+    def part(key, kind):
+        return val[key] if isinstance(val.get(key), kind) else kind()
+    names = {g: v for g, v in part("names", dict).items() if isinstance(v, str) and v}
     order, seen = [], set()
-    for e in val.get("order") if isinstance(val.get("order"), list) else []:
-        if (isinstance(e, list) and len(e) == 2 and isinstance(e[0], str) and isinstance(e[1], list)
-                and e[0] not in seen):
+    for e in part("order", list):
+        if (isinstance(e, list) and len(e) == 2 and isinstance(e[0], str) and isinstance(e[1], list) and e[0] not in seen
+                and (not e[0].startswith("+") or (ui.NEW_GROUP_RE.fullmatch(e[0]) and e[0] in names))):
             seen.add(e[0])
             order.append((e[0], _clean(e[1])))
-    hide = val.get("hide")
-    return order, _clean(hide if isinstance(hide, list) else [])
+    gone = list(dict.fromkeys(g for g in part("gone", list) if isinstance(g, str) and not g.startswith("+") and g not in seen))
+    names = {g: v for g, v in names.items() if (g in seen if g.startswith("+") else g not in gone)}
+    return order, _clean(part("hide", list)), names, gone
 
 
 def load_tools(conn):
-    """「도구 모두」 사람 차례 `(차례 [(묶음 경로, [화면 경로…])], 숨김 [화면 경로])`. 행이 없으면 둘 다 빈 목록(지금 묶음 그대로)."""
+    """「도구 모두」 사람 차례 `(차례 [(묶음 열쇠, [화면 경로…])], 숨김 [화면 경로], 묶음 이름 {열쇠: 이름}, 지운 묶음 [열쇠])` — `ui.set_tools` 의
+    인자 차례 그대로다. 행이 없으면 다 비었다(지금 묶음 그대로)."""
     return _parse_tools(people.pref_get(conn, TOOLS_KEY, None, ""))
 
 
+def _prev_tools(current):
+    """직전 저장 앞의 「도구 모두」 값(`_parse_tools` 꼴) — 직전 저장이 안 바꿨으면 `current`."""
+    return _parse_tools(_PREV_TOOLS) if isinstance(_PREV_TOOLS, str) else current
+
+
+def norm_group(raw, own=""):
+    """사람이 쓴 묶음 이름 하나의 꼴 검사 → 정규화한 이름(`norm_name`). `own` 은 그 묶음의 공장 이름, 새 묶음은 빈 글이다. 공장 묶음을 비우면
+    빈 글(공장 이름으로 돌아간다)이고, 거절은 `ValueError(이유 한 줄)` 이다. 겹침은 보지 않는다(`group_clashes`)."""
+    v = norm_name(raw)
+    if len(v) > NAME_MAX:
+        raise ValueError(f"{NAME_MAX}자까지 적는다")
+    if not v and not own:
+        raise ValueError("새 묶음은 이름이 있어야 한다 — 적거나 Esc 로 걷는다")
+    if v.endswith("묶음"):                      # 메뉴의 묶음 머리가 「X 묶음」이다 — 받으면 「운영 묶음 묶음」으로 선다
+        raise ValueError("끝의 「묶음」은 저절로 붙는다 — 빼고 적는다")
+    return v
+
+
+def group_clashes(groups, screens):
+    """내가 지은 묶음 이름이 서는 다른 묶음이나 화면과 같은 글(대소문자 없이)인 자리 `[(겹친 글, 묶음 열쇠, "group"|"screen", 상대 열쇠)]` —
+    묶음 차례로, 한 묶음 안에서는 묶음 겹침이 먼저다. `groups` 는 서는 묶음 `[(열쇠, 지금 이름, 공장 이름)]`, `screens` 는 모집단 화면의
+    `{경로: 지금 이름}` 이고 캐시를 보지 않는다. 공장 이름 그대로인 묶음은 지은 것이 아니라 보지 않는다(공장 이름의 겹침은 제품 몫이고 `tests/test_menu_golden.py` 가 막는다)."""
+    out = []
+    for key, name, own in groups:
+        low = name.casefold()
+        if low == own.casefold():
+            continue
+        out += [(name, key, "group", k) for k, n, _own in groups if k != key and n.casefold() == low]
+        out += [(name, key, "screen", p) for p, n in screens.items() if n.casefold() == low]
+    return out
+
+
+def group_clash_text(clash):
+    """`group_clashes` 한 줄의 거절 글 — 고치는 쪽이 묶음 이름일 때다."""
+    v, _key, kind, _other = clash
+    if kind == "group":
+        return f"「{v}」 묶음이 이미 있다 — 다른 이름을 적는다"
+    return f"「{v}」{_iga(v, '은', '는')} 화면 이름이다 — 묶음 이름은 화면 이름과 다르게 적는다"
+
+
+def _tools_clashes(tools, name):
+    """`(차례, 숨김, 묶음 이름, 지운 묶음)` 과 화면 이름 `name`(경로 → 내 이름)이 함께 섰을 때의 `group_clashes`."""
+    order, _hide, names, gone = tools
+    groups = [(g, lb, fac) for g, lb, _ic, fac in ui.standing_groups([g for g, _ps in order], names, gone)]
+    return group_clashes(groups, {p: name.get(p) or fac for p, fac in ui.factory_names().items()})
+
+
+def _refuse_group_clash(conn, tools_raw, names_raw):
+    """이번 저장(`tools_raw`·`names_raw` 는 쓸 행 글, 안 바꾸는 쪽은 `KEEP`, 지우는 쪽은 None)이 새로 만든 묶음 이름 겹침을 거절한다. 지금
+    저장값과 직전 저장값에 이미 있던 겹침은 받는다. 묶음 이름은 그대로인데 화면 이름이 와서 부딪쳤으면 화면 이름을 고치는 말로 답한다."""
+    cur, cur_name = load_tools(conn), load_names(conn)[0]
+    tools = cur if tools_raw is KEEP else _parse_tools(tools_raw)
+    name = cur_name if names_raw is KEEP else _parse_names(names_raw)[0]
+    prev_name = _parse_names(_PREV_NAMES)[0] if isinstance(_PREV_NAMES, str) else cur_name
+
+    def ident(c):
+        return (c[0].casefold(), *c[1:])
+    had = {ident(c) for c in _tools_clashes(cur, cur_name) + _tools_clashes(_prev_tools(cur), prev_name)}
+    for c in _tools_clashes(tools, name):
+        if ident(c) in had:
+            continue
+        if c[2] == "screen" and cur[2].get(c[1]) == c[0]:
+            _refuse_clash([(c[0], c[3], "")])
+        raise ValueError(group_clash_text(c))
+
+
+def _stand_count(order, gone):
+    """서는 묶음 수 — 차례의 새 묶음과 지우지 않은 지금 공장 묶음. `order` 는 묶음 열쇠 차례다."""
+    return sum(1 for g in order if ui.NEW_GROUP_RE.fullmatch(g)) + len({g for g, _l, _i in ui.NAV} - set(gone))
+
+
+def _check_groups(tools, order, factory, stood=0):
+    """묶음 고치기 칸(`names`·`gone`)의 엄격한 검사 → `(담을 이름, 지운 묶음)`. `order` 는 꼴 검사를 지난 차례의 묶음 열쇠, `factory` 는 받는 공장
+    묶음 열쇠(지금 `NAV` 와 저장값의 열쇠)다. 공장 이름과 같은 이름과 비운 이름은 담지 않는다. 겹침은 `save` 가 잰다.
+    `stood` 는 저장값에서 이미 서는 묶음 수다 — 사이트가 숨겼던 묶음이 돌아와 상한을 넘었으면 더 늘리는 저장만 거절한다."""
+    raw, gone = tools.get("names", {}), tools.get("gone", [])
+    if (not isinstance(raw, dict) or not isinstance(gone, list)
+            or not all(isinstance(x, str) for x in [*raw, *raw.values(), *gone])):
+        raise ValueError("「도구 모두」 꼴이 아니다")
+    if len(set(gone)) != len(gone):
+        raise ValueError(f"겹친 묶음: {next(g for g in gone if gone.count(g) > 1)}")
+    for g in gone:
+        if ui.NEW_GROUP_RE.fullmatch(g):
+            raise ValueError(f"지운 묶음에는 공장 묶음만 든다: {g}")
+        if g not in factory:
+            raise ValueError(f"모르는 묶음: {g}")
+        if g in order or g in raw:
+            raise ValueError(f"지운 묶음에 차례나 이름이 있다: {g}")
+    own = {g: lb for g, lb, _ic in ui.NAV}
+    new = [g for g in order if ui.NEW_GROUP_RE.fullmatch(g)]
+    names = {}
+    for g in [*raw, *(g for g in new if g not in raw)]:
+        if g not in factory and g not in new:
+            raise ValueError(f"모르는 묶음: {g}")
+        # 사이트가 숨긴 묶음(저장값에만 남은 열쇠)은 공장 이름을 모른다 — 비운 이름이 새 묶음으로 읽히지 않게 열쇠를 넘긴다
+        v = norm_group(raw.get(g, ""), "" if g in new else own.get(g, g))
+        if v and v != own.get(g):
+            names[g] = v
+    stand = _stand_count(order, gone)
+    if not stand:
+        raise ValueError("묶음은 하나는 남아야 한다")
+    if stand > max(GROUP_MAX, stood):
+        raise ValueError(f"묶음은 {GROUP_MAX}개까지 둔다")
+    return names, gone
+
+
 def _check_tools(conn, tools):
-    """엄격한 검사 → 저장할 JSON 글. 거절은 `ValueError(이유 한 줄)`. 받는 묶음은 지금 `NAV` 묶음과 지금·직전 저장값의 묶음,
-    받는 화면은 지금 모집단과 지금·직전 저장값의 화면이다(꺼진 플러그인 화면을 되돌리기가 다시 쓸 수 있게 — `save` 와 같은 규칙)."""
-    if not isinstance(tools, dict) or set(tools) - {"order", "hide"}:
+    """엄격한 검사 → 저장할 JSON 글. 거절은 `ValueError(이유 한 줄)`. 받는 묶음은 지금 `NAV` 묶음, 지금·직전 저장값의 묶음, 새 묶음 열쇠(`+n`)이고,
+    받는 화면은 지금 모집단과 지금·직전 저장값의 화면이다(꺼진 플러그인 화면을 되돌리기가 다시 쓸 수 있게 — `save` 와 같은 규칙).
+    `names`·`gone` 이 없는 몸은 묶음 고침 없음이고, 비면 싣지 않는다. 이름 겹침은 여기서 안 본다(`_refuse_group_clash`)."""
+    if not isinstance(tools, dict) or set(tools) - {"order", "hide", "names", "gone"}:
         raise ValueError("「도구 모두」 꼴이 아니다")
     order, hide = tools.get("order", []), tools.get("hide", [])
     if not isinstance(order, list) or not isinstance(hide, list):
         raise ValueError("「도구 모두」 꼴이 아니다")
-    have = [load_tools(conn)]
-    if isinstance(_PREV_TOOLS, str):
-        have.append(_parse_tools(_PREV_TOOLS))
-    groups = {g for g, _l, _i in ui.NAV} | {g for o, _h in have for g, _ps in o}
-    allowed = ({p for p, _l, _g in hotkeys.screens()} | {p for o, _h in have for _g, ps in o for p in ps}
-               | {p for _o, h in have for p in h})
+    cur = load_tools(conn)
+    have = [cur, _prev_tools(cur)]
+    factory = {g for g, _l, _i in ui.NAV} | {g for o, _h, names, gone in have for g in [*(g for g, _ps in o), *names, *gone]
+                                             if not g.startswith("+")}
+    allowed = ({p for p, _l, _g in hotkeys.screens()} | {p for o, *_rest in have for _g, ps in o for p in ps}
+               | {p for _o, h, *_rest in have for p in h})
     seen_g, seen = set(), set()
     for e in order:
         if not (isinstance(e, list) and len(e) == 2 and isinstance(e[0], str) and isinstance(e[1], list)):
@@ -198,7 +320,7 @@ def _check_tools(conn, tools):
         g, ps = e
         if g in seen_g:
             raise ValueError(f"겹친 묶음: {g}")
-        if g not in groups:
+        if g not in factory and not ui.NEW_GROUP_RE.fullmatch(g):
             raise ValueError(f"모르는 묶음: {g}")
         seen_g.add(g)
         for p in ps:
@@ -218,7 +340,11 @@ def _check_tools(conn, tools):
         if p not in allowed:
             raise ValueError(f"모르는 화면: {p}")
         hseen.add(p)
-    return json.dumps({"order": order, "hide": hide}, ensure_ascii=False)
+    # 직전 저장값도 센다 — 하나 지운 저장의 「되돌리기」가 상한에 걸리지 않게(겹침 검사와 같은 규칙)
+    names, gone = _check_groups(tools, [g for g, _ps in order], factory, max(_stand_count([g for g, _ps in t[0]], t[3]) for t in have))
+    return json.dumps({"order": order, "hide": hide, **({"names": names} if names else {}), **({"gone": gone} if gone else {})},
+                      ensure_ascii=False)
+
 
 def _parse_names(raw):
     """`menu.names` 행 글 → `(이름, 짧은 이름)` — 관대하다. 깨졌거나 꼴이 틀린 칸·글 아닌 값·빈 값은 버린다."""
@@ -247,12 +373,12 @@ def norm_name(raw):
     return " ".join(unicodedata.normalize("NFC", raw).split())
 
 
-def _iga(v):
-    """글 끝 글자에 맞는 주격 조사 — 한글이면 받침 유무로 이/가, 아니면 「이(가)」."""
+def _iga(v, closed="이", opened="가"):
+    """글 끝 글자에 맞는 조사 — 한글이면 받침이 있으면 `closed`, 없으면 `opened`, 한글이 아니면 「이(가)」 꼴로 둘 다."""
     c = v[-1:]
     if "\uac00" <= c <= "\ud7a3":
-        return "이" if (ord(c) - 0xAC00) % 28 else "가"
-    return "이(가)"
+        return closed if (ord(c) - 0xAC00) % 28 else opened
+    return f"{closed}({opened})"
 
 
 def tab_slots(paths):
@@ -332,7 +458,7 @@ def _check_names(conn, names, paths):
 def save(conn, paths, home=None, tools=KEEP, names=KEEP):
     """엄격한 저장 — 거절은 `ValueError(이유 한 줄)`, 성공은 쓴 목록. DB 오류(`sqlite3.Error`)는 삼키지 않는다.
     `home` 은 첫 화면이다 — 빈 값은 고르지 않음, 그 밖은 `paths` 안에 든 경로여야 한다. None(받지 않음)이면 지금 첫 화면을
-    `paths` 에 남아 있을 때만 둔다. `tools` 는 「도구 모두」 차례와 숨김(`{"order", "hide"}`, 이슈 #20252) — `KEEP` 이면 그대로,
+    `paths` 에 남아 있을 때만 둔다. `tools` 는 「도구 모두」 차례·숨김·묶음 고침(`{"order", "hide", "names", "gone"}`, 이슈 #20252·#20514) — `KEEP` 이면 그대로,
     None 이면 행을 지운다(기본 차례). `names` 는 메뉴 이름(`{"name": {…}, "tab": {…}}`, 이슈 #20485) — `KEEP` 이면 그대로, None 이면
     행을 지운다(공장 이름). 셋 다 잰 뒤에 쓴다 — 하나라도 걸리면 한 행도 안 쓴다."""
     global _PREV, _PREV_HOME, _PREV_TOOLS, _PREV_NAMES
@@ -364,6 +490,8 @@ def save(conn, paths, home=None, tools=KEEP, names=KEEP):
         kept = load_names(conn)
         had = clashes(*kept, current)
         _refuse_clash([c for c in clashes(*kept, paths) if c not in had])
+    # 묶음 이름의 겹침은 두 몸을 다 읽은 뒤에 잰다 — 묶음 이름만, 화면 이름만 바꾼 저장도 서로 부딪칠 수 있다(이슈 #20514)
+    _refuse_group_clash(conn, KEEP if tools is KEEP else tools_raw, KEEP if names is KEEP else names_raw)
     paths = list(paths)
     old_tools = people.pref_get(conn, TOOLS_KEY, None, "")
     old_names = people.pref_get(conn, NAMES_KEY, None, "")

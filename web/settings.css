@@ -417,3 +417,39 @@
     background:none;color:var(--accent);font:inherit;font-size:calc(14px * var(--uz, 1));cursor:pointer}
   .sheet .mq-vals .vl-more:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 }
+
+/* 설정 「폰 앱」 카드(`/settings#sec-app`, 이슈 #20594 판 1) — 이은 폰 목록. 색은 셸 토큰만 쓴다. 단추는 32px(폰은 44px), 확인은 `<details>` 라 스크립트 없이 돈다 */
+.appset{font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.app-lead{margin:0 0 12px;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.app-empty{margin:8px 0 4px}
+.app-list{list-style:none;margin:0;padding:0;border-top:1px solid var(--border)}
+.app-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)}
+.app-row>.app-nm,.app-row>.app-meta,.app-row>.app-st,.app-row>.app-why{grid-column:1}
+.app-meta,.app-why{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.app-st{display:inline-flex;align-items:center;gap:4px;font-weight:600}
+.app-st.ok{color:var(--ok)}
+.app-st.wr{color:var(--warn)}
+.app-off{grid-column:2;grid-row:1/4;align-self:start;justify-self:end}
+.app-off[open]{grid-column:1;grid-row:auto;justify-self:start;margin-top:4px;position:relative}      /* 펴면 줄 아래로 내려 행이 늘어지지 않게 */
+/* 펴면 「그만」(요약)이 확인 상자 맨 아래 줄에 「끊기」와 나란히 선다(시안 장면 12) — 폼이 그 자리를 비워 둔다 */
+.app-off[open]>summary{position:absolute;left:12px;bottom:8px;box-sizing:border-box;width:72px}
+.app-off form{margin-left:80px}
+.app-off>summary{list-style:none}
+.app-off>summary::-webkit-details-marker{display:none}
+.app-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);color:var(--text);font:inherit;cursor:pointer}
+.app-btn:hover{background:var(--surface-2)}
+.app-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.app-btn.dg{background:var(--danger);border-color:var(--danger);color:var(--danger-ink)}
+.app-btn.dg:hover{filter:brightness(1.08)}
+.app-off .when-closed{display:inline-flex;align-items:center;gap:4px}
+.app-off .when-open{display:none}
+.app-off[open] .when-open{display:inline-flex}
+.app-off[open] .when-closed{display:none}
+.app-cf{padding:8px 12px;border-radius:8px;background:var(--danger-bg);display:flex;flex-direction:column;gap:8px;max-width:360px}
+.app-cf p{margin:0}
+@media (max-width:719px){
+  .app-row{grid-template-columns:minmax(0,1fr)}
+  .app-off{grid-column:1;grid-row:auto;justify-self:start;margin-top:4px}
+  .app-btn{min-height:44px;padding:0 16px}
+}

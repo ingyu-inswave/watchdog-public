@@ -113,8 +113,13 @@ class _HTTPSHandler(_CapDoOpen, urllib.request.HTTPSHandler):
     pass
 
 
+def opener(*handlers):
+    """팀 서버로 가는 이음의 여는 것 — 도메인이 안 닿으면 사내 주소로 물러서는 처리기에 `handlers` 를 더한다(`apppush` 도 쓴다)."""
+    return urllib.request.build_opener(_HTTPHandler, _HTTPSHandler, *handlers)
+
+
 def _open(req, timeout):
-    return urllib.request.build_opener(_HTTPHandler, _HTTPSHandler).open(req, timeout=timeout)
+    return opener().open(req, timeout=timeout)
 
 
 class NotConfigured(Exception):

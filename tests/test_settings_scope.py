@@ -51,6 +51,8 @@ SCOPES = {
     "update.auto_check": "team", "update.check_every": "team",
     "subagent.brake_cut": "team", "subagent.brake_step": "team", "subagent.brake_scope": "team",   # subagent 맥락(이슈 #20341)
     "subagent.read_rule": "team", "subagent.ux_round": "team",
+    "secretary.swap_at": "team", "secretary.swap_idle": "team",         # 조수 낮 교체(이슈 #20568 판 2)
+    "image.cap": "team",                                        # 첨부 그림 한 장의 크기(이슈 #20568 판 3)
     "usage.team_share": "team",                                 # 사용량 팀에 보내기(이슈 #20436 판 4)
     "usage.period": "person",                                   # 사용량 화면 첫 기간(이슈 #20436)
     "sessions.cost_view": "person", "issues.row_title_lines": "person",

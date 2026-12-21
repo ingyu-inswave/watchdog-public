@@ -112,7 +112,7 @@ def test_init_twice_is_idempotent(tmp_path):
     assert "(새로 정했다)" in p1.stdout and "(새로 정했다)" not in p2.stdout
     # 서버 표(schema.TABLES)가 모두 섰다
     have = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert set(schema.TABLES) <= have
+    assert set(schema.TABLES) <= have and "install_code" in schema.TABLES
     c.close()
 
 

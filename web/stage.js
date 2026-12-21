@@ -573,7 +573,7 @@
   var info=P.mapInfo(null), TABS=[], NAMES={}, HOME='', FOLDED=false, mode=T.hist;
   var cur='', stacks={}, hist=0, guard=false, going=0, lost=[], seq=0, built=0, nextNo=1, inflight=0, queue=null, started=false, noteT=0;
   var keyed=false;                 /* 마지막 손이 자판이다 — 아니면 새 단계의 뒤로 단추 초점에 테두리를 안 그린다(손가락 누름 뒤 테두리는 잡음) */
-  var drag=null, eatTill=0, edgeEl=null, MENU_VER='', menuBusy=false;   /* 끌기 하나 · 끌기 뒤 click 먹기 끝 · 끌기 표지 · 메뉴 판 */
+  var drag=null, eatTill=0, edgeEl=null, MENU_VER='', menuBusy=false, menuMiss='', menuMore='';   /* 끌기 하나 · 끌기 뒤 click 먹기 끝 · 끌기 표지 · 메뉴 판(받는 중 · 못 받은 판 · 받는 사이 온 판) */
   var meas=null;                   /* 지금 도는 움직임의 재는 줄 {how, t0(펴 둔 누름 시각)} — run 이 세우고 reveal 이 가져간다(작업 8) */
 
   function base(){ return window.WD_BASE||''; }
@@ -1350,6 +1350,7 @@
     try{ if(w&&w.document.title)document.title=w.document.title; }catch(x){}
     drawHead();
     drawTabs();
+    menuRetry(w);
     save();
   }
   /* 더미를 sessionStorage 에 — 다시 읽으면 `revive` 가 맨 칸 주소가 같을 때 되살린다(판단 39). 칸마다 {url, hash, name, anchor} —
@@ -1835,18 +1836,44 @@
     }catch(x){}
   }
 
-  /* ── 메뉴 고침(판단 41) — 칸 문서의 `data-menu-ver` 가 껍데기 값과 다르면 껍데기 주소를 다시 받아 하단 탭만 갈아 끼운다. 빠진 탭의
-     더미는 걷되 쓰던 글 칸은 「메뉴」 칸 위로 옮긴다(`retab`). 단계 지도·탭 이름·집 탭도 새 껍데기 값으로 ── */
+  /* ── 메뉴 고침(판단 41) — 칸 문서의 `data-menu-ver` 가 껍데기 값과 다르면 껍데기 주소를 다시 받아 하단 탭을 갈아 끼운다. 빠진 탭의
+     더미는 걷되 쓰던 글 칸은 「메뉴」 칸 위로 옮긴다(`retab`). 단계 지도·탭 이름·집 탭도 새 껍데기 값으로. 살려 둔 칸들의 드로어 줄도 함께
+     간다(`menuSlots`, 이슈 #20514) — 「메뉴」 시트가 맨 칸 문서의 드로어를 읽어, 문서를 안 바꾸고 줄만 갈면 쓰던 글이 남는다 ── */
+  function menuVerOf(w){ try{ return w.document.body.getAttribute('data-menu-ver')||''; }catch(x){ return ''; } }
   function menuCheck(w){
-    var v='';
-    try{ v=w.document.body.getAttribute('data-menu-ver')||''; }catch(x){ return; }
-    if(!v||!MENU_VER||v===MENU_VER||menuBusy)return;
-    menuBusy=true;
+    var v=menuVerOf(w);
+    if(!v||!MENU_VER||v===MENU_VER||v===menuMiss)return;
+    if(menuBusy){ menuMore=v; return; }                /* 받는 사이 또 저장했다 — 다 받고 견준다 */
+    menuAsk(v);
+  }
+  /* 못 받은 판(menuMiss)이 있는데 옛 칸이 다시 보인다 — 그때 다시 받는다. 새 판을 든 칸이 설 때는 넘긴다(칸이 설 때마다 다시 받지 않게) */
+  function menuRetry(w){
+    var v=menuMiss&&!menuBusy?menuVerOf(w):'';
+    if(v&&v!==menuMiss)menuAsk(menuMiss);
+  }
+  function menuAsk(v){
+    menuBusy=true; menuMore='';
     fetch(P.menuHref(location.href), {credentials:'same-origin', cache:'no-store'})
       .then(function(r){ return r.ok?r.text():null; })
       .then(function(t){ return !!t&&navFree().then(function(){ return remenu(new DOMParser().parseFromString(t, 'text/html')); }); })
       .catch(function(){ return false; })
-      .then(function(ok){ if(!ok)MENU_VER=v; menuBusy=false; });   /* 못 받았으면 이 판은 넘긴다 — 칸이 설 때마다 다시 받지 않게 */
+      .then(function(ok){
+        menuBusy=false;
+        menuMiss=ok?'':v;
+        if(ok&&menuMore&&menuMore!==MENU_VER)menuAsk(menuMore);
+      });
+  }
+  /* 살려 둔 칸마다 드로어 줄을 새 것으로(web/sheet.js `remenu`) — 새 판을 적어 다시 보일 때 또 갈지 않는다. 쉬던 칸은 깨울 때 서버가 새로
+     그리고, 싣는 중인 칸은 선 뒤 `menuCheck` 가 본다. 줄을 못 가는 칸(내 메뉴를 처음 채웠거나 다 비워 문서의 꼴이 갈렸다)은 가려져 있고 쓰던
+     글이 없을 때 쉬게 해 다시 볼 때 새로 싣는다 */
+  function menuSlots(dr, nav){
+    if(!dr)return;
+    each(function(e){
+      var w=win(e), v=w&&w.__wdStageLanded&&!e.loading&&!e.fail&&!e.dropped?menuVerOf(w):'', S;
+      if(!v||v===MENU_VER)return;
+      try{ S=w.esqSheet; if(!S||!S.remenu||S.remenu(dr, nav)){ w.document.body.setAttribute('data-menu-ver', MENU_VER); return; } }catch(x){ return; }
+      if(e.el&&e.el.classList.contains('off')&&!(drag&&drag.on)&&!keepsDraft(e))rest(e);
+    });
   }
   /* 하단 줄에서 손을 뗄 때까지 — 누르고 있거나 고르개가 떠 있는데 줄을 갈면 누른 칸이 사라져 누름이 끊긴다(이슈 #20564). 뗐다는 소식이 못 온 누름은 3초 뒤 버린다 */
   function navFree(){
@@ -1857,8 +1884,9 @@
     });
   }
   function remenu(doc){
-    var b=doc&&doc.body, nn=doc&&doc.querySelector('body>nav:not(.sg-faces)'), map;
+    var b=doc&&doc.body, nn=doc&&doc.querySelector('body>nav:not(.sg-faces)'), map, src=nn, tpl=doc&&doc.getElementById('sg-menu'), dr=tpl&&tpl.content.querySelector('aside.drawer');
     if(!b||!b.classList.contains('stage-shell')||!nn||!navEl)return false;
+    if(b.getAttribute('data-menu-ver')===MENU_VER){ menuSlots(dr, src); return true; }      /* 옛 칸이 늦게 섰다 — 하단 탭은 이미 새 것이다 */
     try{ map=JSON.parse(b.getAttribute('data-stage-map')||'{}')||{}; }catch(x){ map={}; }
     nn=document.importNode(nn, true);
     navEl.parentNode.replaceChild(nn, navEl);
@@ -1870,6 +1898,7 @@
     FOLDED=b.getAttribute('data-folded')==='1';
     readNames();
     HOME=homeOf(b.getAttribute('data-stage-home'));
+    menuSlots(dr, src);
     drawTabs();                                        /* 갈아 끼운 탭에 지금 불빛(「검색」·「메뉴」 포함)을 다시 칠한다 */
     cntSync();
     run(function(){ var from=topOf(cur); return arrive(P.retab({cur:cur, stacks:stacks}, TABS, HOME, keepsDraft), from).then(sync); });

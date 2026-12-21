@@ -87,7 +87,7 @@ def test_empty_draft_hides_list_parts_and_shows_empty_state(page):
     html = page(("/issues",))
     assert " hidden" in _tag(html, 'class="mm-empty"') and " hidden" not in _tag(html, 'data-list="mine"')
     assert " hidden" in _tag(html, 'data-when="fresh"') and " hidden" not in _tag(html, 'data-when="cleared"')
-    assert ("폰 하단 탭은 작업·기록·인박스·시스템이 된다." in html)       # 「지금」은 이슈로 합쳤다(#20145 판 2)
+    assert ("폰 하단 탭은 업무·기록·챙기기·시스템이 된다." in html)       # 「지금」은 이슈로 합쳤다(#20145 판 2)
 
 
 def test_empty_draft_hides_mine_column_head(page):
@@ -110,7 +110,7 @@ def test_chosen_rows_in_saved_order_and_off_row_named_by_path(page):
     assert 'class="mm-row off"' in off_tag and "플러그인 꺼짐" in off and f'<span class="mm-lb">{OFF}</span>' in off
     assert "data-i=" not in off_tag and "data-g=" not in off_tag and "data-gl=" not in off_tag
     on_tag = _tag(mine, 'data-p="/issues"')
-    assert 'data-g="/issues"' in on_tag and 'data-gl="작업"' in on_tag and 'data-label="이슈"' in on_tag
+    assert 'data-g="/issues"' in on_tag and 'data-gl="업무"' in on_tag and 'data-label="이슈"' in on_tag
     assert re.search(r'data-i="\d+"', on_tag) and 'data-days="29"' in on_tag
     rest = html[html.index('data-card="rest"'):]
     assert 'data-p="/issues"' not in rest and 'data-p="/docs"' not in rest
@@ -148,22 +148,22 @@ def test_only_off_row(page):
 
 def test_rest_groups_use_bundle_names_in_menu_order(page):
     html = page(("/issues",))
-    heads = re.findall(r'<div class="mm-gsub"[^>]*>([^<]+)</div>', html)
+    heads = re.findall(r'<ul class="mm-list" data-group="[^"]*" data-gl="[^"]*" aria-label="([^"]+)"', html.split("<template")[0])
     assert heads == [f"{glabel} 묶음" for _g, glabel, _i, _items in ui.menu_groups()]
     for gpath, glabel, _i, _items in ui.menu_groups():
         assert f'aria-label="{glabel} 묶음"' in _tag(html, f'data-group="{gpath}"')
 
 
-def test_emptied_group_keeps_hidden_head_and_list(page):
-    """행이 다 빠진 묶음도 머리와 빈 `ul` 을 그린다 — JS 가 행을 돌려놓을 자리."""
+def test_emptied_group_keeps_head_and_hidden_list(page):
+    """행이 다 빠진 묶음도 머리와 빈 `ul` 을 그린다 — JS 가 행을 돌려놓을 자리. 머리는 서고(이슈 #20514 판단 45) 목록만 숨는다."""
     gpath, _gl, _gi, items = min(ui.menu_groups(), key=lambda g: len(g[3]))
     html = page(tuple(p for p, _lb, _ic in items))
     ul = _tag(html, f'data-group="{gpath}"')
     assert " hidden" in ul
     at = html.index(ul)
     assert html[at + len(ul):].startswith("</ul>")
-    head = html[html.rindex('<div class="mm-gsub"', 0, at):at]
-    assert " hidden" in head
+    box = html[html.rindex('<div class="mm-grp"', 0, at):at]
+    assert 'class="mm-ghead"' in box and " hidden>" not in _tag(box, 'class="mm-ghead"')
 
 
 def test_cut_line_after_fourth_standing(page):
@@ -294,3 +294,21 @@ def test_sessions_is_not_a_candidate_even_if_saved(page):
     assert 'data-p="/sessions"' in rest and 'data-nofirst="1"' in _tag(rest, 'data-p="/sessions"')
     assert 'data-p="/sessions"' not in _mine(html)
     assert 'data-p="/issues"' in _mine(html)
+
+
+def test_rows_and_group_heads_are_key_items(page):
+    """이슈 #20591 — 화면 행과 묶음 머리(새 묶음 틀까지)가 글쇠로 걷는 항목이다. 빠지면 `.` 이 아무 일도 안 하는데 ⋯ 익히기 알림은 `.` 을 권한다.
+    Enter 가 누를 것은 이름 단추다."""
+    html = page(mine=("/docs", "/issues"))
+    items = re.findall(r'<li class="mm-row[^>]*>|<div class="mm-ghead[^>]*>', html)
+    assert any("mm-ghead" in t and "{k}" in t for t in items) and any("mm-row" in t for t in items)
+    assert [t for t in items if " data-nav-item" not in t] == []
+    names = re.findall(r'<button type="button" class="mm-lb"[^>]*>', html)
+    assert names and [t for t in names if " data-nav-main" not in t] == []
+
+
+def test_menu_key_skips_what_is_not_drawn():
+    """`.` 은 안 그린 ⋯ 를 열지 않고(숨긴 화면 행 — 열린 채 남으면 방향키가 멈춘다) 메뉴의 보이는 첫 항목에 초점을 준다."""
+    fn = ui.KEYS_JS[ui.KEYS_JS.index("function menu()"):]
+    fn = fn[:fn.index("\n  }")]
+    assert "!d.getClientRects().length" in fn and "firstShown(d," in fn

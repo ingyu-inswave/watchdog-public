@@ -986,24 +986,11 @@
       var d=new DOMParser().parseFromString(s, 'text/html'), now=d.querySelector('aside.drawer'), dr=document.querySelector('aside.drawer'), lab={};
       if(!now||!dr)return;
       Array.prototype.forEach.call(d.querySelectorAll('.mm-row[data-p]'), function(r){ lab[r.getAttribute('data-p')]=r.getAttribute('data-label'); });
-      if(!menuRows(dr, now))menuNames(dr, lab);
+      if(!(window.wdMenuCnt&&window.wdMenuCnt.rows(dr, now)))menuNames(dr, lab);      /* 줄은 web/menucnt.js `rows` 가 간다(폰 단계 셸의 칸과 한 벌) */
       retitle(lab);
       rail();draw();
       if(window.wdMenuCnt)window.wdMenuCnt.paint();      /* 새 줄에 숫자를 다시 단다 */
     }).catch(function(e){ if(window.console)console.warn('desk menu', e); });
-  }
-  /* 레일 줄(머리 `.dhead` 와 바닥 `.drfeet` 사이)을 새 것으로 간다. 「도구 모두」 단추는 듣개가 달려 있어 지금 것을 둔다. 내 메뉴를 처음 채웠거나
-     다 비워 접힌 꼴이 갈리면(`.dtools` 가 한쪽에만 있다) 문서의 꼴과 자산까지 달라 갈지 않는다 — 이름만 고치고 차례는 다시 열 때 선다 */
-  function menuRows(dr, now){
-    var keep=dr.querySelector('.dtools'), at=now.querySelector('.dtools'), foot=dr.querySelector('.drfeet');
-    if(!foot||!keep!==!at)return false;
-    function mid(x){ return Array.prototype.filter.call(x.children, function(n){ return !n.classList.contains('dhead')&&!n.classList.contains('drfeet'); }); }
-    var a=document.activeElement, h=a&&dr.contains(a)&&!foot.contains(a)?a.getAttribute('href'):null, top=dr.scrollTop;
-    mid(dr).forEach(function(n){ if(n!==keep)dr.removeChild(n); });
-    mid(now).forEach(function(n){ dr.insertBefore(n===at?keep:document.importNode(n, true), foot); });
-    dr.scrollTop=top;
-    if(h)Array.prototype.some.call(dr.querySelectorAll('a.ditem'), function(x){ if(x.getAttribute('href')!==h)return false; x.focus({preventScroll:true}); return true; });
-    return true;
   }
   function menuNames(dr, lab){
     Array.prototype.forEach.call(dr.querySelectorAll('a.ditem'), function(a){

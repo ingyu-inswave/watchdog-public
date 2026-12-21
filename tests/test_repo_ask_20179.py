@@ -21,7 +21,7 @@ import tracker
 import ui
 
 ASK_A = "Alpha — repo:aa 를 달고 그 저장소에서 뜬다"
-KEEP_LINE = "[결정 재개 안 함] 저장소 카드에 저장소를 고르지 않고 답했다(현 상태 유지나 글 답) — 저장소를 고른 뒤 띄운다"
+KEPT = "저장소 카드({0}.{1})에 저장소를 고르지 않고 답했다 — 저장소를 고르거나 직접 띄우면 풀린다"
 ASK_B = "관제소 — repo:bb 를 달고 그 저장소에서 뜬다"
 
 
@@ -154,7 +154,7 @@ def test_답하면_재개가_꼬리표를_달고_그_저장소에서_띄운다(w
 def test_재개는_저장소를_고른_답만_띄우고_현_상태_유지_답은_띄우지_않는다(w, monkeypatch, pushed, sent, _isolate_dispatch_run_claude,
                                                          tmp_path):
     """같은 `resume_on_decision` 길의 양 상태(리뷰 Important 1) — 저장소를 고른 답은 꼬리표를 달고 그 저장소에서 뜨고, 「현 상태 유지」
-    답은 둘째 카드·알림 없이 표식만 뗀다. 그 뒤의 진짜 무인 발사는 카드를 다시 올린다."""
+    답은 둘째 카드·알림 없이 멈춘다(「사람이 띄울 판」). 그 뒤의 진짜 무인 발사도 다시 묻지 않는다(이슈 #20596)."""
     monkeypatch.setattr(preflight, "check_body", lambda text: ([], ""))
     picked, kept = issue(w, launch=True), issue(w, launch=True)
     for iid in (picked, kept):
@@ -172,15 +172,15 @@ def test_재개는_저장소를_고른_답만_띄우고_현_상태_유지_답은
     sent_before = list(sent)
     answer(w, rk["id"], tracker.STATUS_QUO_LABEL)                  # (나) 「현 상태 유지」 답
     status, line = batch.resume_on_decision(w, kept, by="user", source="answer")
-    assert (status, line) == ("skipped", KEEP_LINE)
+    assert (status, line) == ("skipped", f"{repos.STOP_HEAD} " + KEPT.format(kept, rk["seq"]))
     assert line in logs(w, kept) and repos.issue_tag_repo(w, kept) == ""
     assert tracker.WAIT_DECISION_TAG not in tags(w, kept)
     assert len(cards(w, kept)) == 1 and len(pushed) == 2 and sent == sent_before
     assert len(_isolate_dispatch_run_claude) == 1                  # (가) 의 발사 하나뿐
 
-    # 답이 아닌 뒤의 진짜 무인 발사는 다시 묻는다 — 새 카드 한 장, 알림 한 통, 표식
+    # 뒤의 진짜 무인 발사도 다시 묻지 않는다 — 카드도 알림도 표식도 그대로
     assert issues._auto_launch(w, kept, {}, why="시험", by="event").startswith("launch-held")
-    assert len(cards(w, kept)) == 2 and len(pushed) == 3 and tracker.WAIT_DECISION_TAG in tags(w, kept)
+    assert len(cards(w, kept)) == 1 and len(pushed) == 2 and tracker.WAIT_DECISION_TAG not in tags(w, kept)
 
 
 def test_조정_이슈도_현_상태_유지_답이면_조정자를_부르지_않는다(w, monkeypatch, pushed, sent):
@@ -193,18 +193,165 @@ def test_조정_이슈도_현_상태_유지_답이면_조정자를_부르지_않
     answer(w, did, tracker.STATUS_QUO_LABEL)
     sent_before, pushed_before = list(sent), len(pushed)
     status, line = batch.resume_on_decision(w, iid, by="user", source="answer")
-    assert (status, line) == ("skipped", KEEP_LINE)
+    assert (status, line) == ("skipped", f"{repos.STOP_HEAD} " + KEPT.format(iid, 1))
     assert called == [] and len(cards(w, iid)) == 1 and len(pushed) == pushed_before and sent == sent_before
     assert tracker.WAIT_DECISION_TAG not in tags(w, iid) and tracker.COORD_TAG in tags(w, iid)
 
 
-def test_현_상태_유지_답은_꼬리표_없이_두고_다음_무인_발사가_다시_묻는다(w, pushed):
+def test_고르지_않은_답은_꼬리표_없이_두고_발사_자리가_다시_묻지_않는다(w, pushed):
+    """재개 머리를 거치지 않은 답도 — 발사 자리가 새 카드 없이 멈춤을 세운다."""
     iid = issue(w)
-    first = ask(w, iid).asked
-    answer(w, first, tracker.STATUS_QUO_LABEL)
+    first = ask(w, iid)
+    answer(w, first.asked, tracker.STATUS_QUO_LABEL)
     assert repos.apply_repo_answer(w, iid) is None and repos.issue_tag_repo(w, iid) == ""
-    second = ask(w, iid).asked
-    assert second != first and len(cards(w, iid)) == 2
+    second = ask(w, iid)
+    assert second.asked == first.asked and str(second) == KEPT.format(iid, 1)
+    assert len(cards(w, iid)) == 1 and len(pushed) == 1 and tracker.NO_LAUNCH_TAG in tags(w, iid)
+
+
+# ── 고르지 않은 답 뒤의 멈춤(이슈 #20596) ─────────────────────────────
+
+def queued(conn, monkeypatch):
+    """담당이 클로드로 확정돼 승인 대기열이 집는 이슈 — #20570 이 정리자 승인 뒤 선 꼴."""
+    tracker.set_src("web", "판정 칸")
+    try:
+        iid = tracker.create(conn, "주간 회고", size="M", owner="claude")
+    finally:
+        tracker.clear_src()
+    monkeypatch.setattr(issues, "_launch_agents", lambda *a, **k: [])
+    monkeypatch.setattr(issues, "_live_claude_active_count", lambda *a, **k: 0)
+    return iid
+
+
+def stopped(conn, iid, did, text=tracker.STATUS_QUO_LABEL, opt=True):
+    if opt:
+        answer(conn, did, text)
+    else:
+        tracker.answer_decision(conn, did, answer=text, answer_opt=None, by="user")
+    return batch.resume_on_decision(conn, iid, by="user", source="answer")
+
+
+@pytest.mark.parametrize("text, opt", [(tracker.STATUS_QUO_LABEL, True), ("이번 주는 하지말자. 패쓰.", False)])
+def test_배치_tick_의_대기열이_답한_카드를_다시_올리지_않는다(w, monkeypatch, pushed, sent, _isolate_dispatch_run_claude, text, opt):
+    """#20570 재현 — 둘째·셋째 카드는 10분마다 도는 `batch.fill_launch_queue` 가 올렸다(12-21 18:10·18:20 저널의 launch-queue 줄)."""
+    iid = queued(w, monkeypatch)
+    n, said = batch.fill_launch_queue()
+    assert n == 0 and repos.ASKED in said and len(cards(w, iid)) == 1
+    assert stopped(w, iid, cards(w, iid)[0]["id"], text, opt)[0] == "skipped"
+    for _tick in range(3):
+        assert batch.fill_launch_queue() == (0, "")
+    assert len(cards(w, iid)) == 1 and len(pushed) == 1 and _isolate_dispatch_run_claude == []
+    assert tracker.NO_LAUNCH_TAG in tags(w, iid) and tracker.get(w, iid)["state"] == "open"
+    assert [t for t in logs(w, iid) if t.startswith(repos.STOP_HEAD)] == [f"{repos.STOP_HEAD} " + KEPT.format(iid, 1)]
+    assert issues.launch_ready_now(w, iid, "정리자 승인 — 시험") == "대기 — 내 차례(사람이 띄울 판)"        # 정리자가 부르는 길
+
+
+@pytest.mark.parametrize("by", ["queue", "date", "event", "own", "answer"])
+@pytest.mark.parametrize("tag", [True, False], ids=["표식", "표식_떨어짐"])
+def test_무인_길은_모두_멈춤을_지킨다(w, monkeypatch, pushed, sent, _isolate_dispatch_run_claude, by, tag):
+    """`launchgate._SEES` 의 무인 길마다 — 표식이 떨어졌어도(예약을 걸었다) 발사 자리가 카드 없이 돌려보내고 표식을 다시 세운다."""
+    iid = queued(w, monkeypatch)
+    stopped(w, iid, ask(w, iid).asked)
+    if not tag:
+        tracker.claim_issue_tag(w, iid, tracker.NO_LAUNCH_TAG)
+    line = issues._auto_launch(w, iid, {}, why="시험", by=by)
+    assert line.startswith("launch-held: "), line
+    assert len(cards(w, iid)) == 1 and len(pushed) == 1 and _isolate_dispatch_run_claude == [] and "launch_blocked" not in sent
+    assert tracker.NO_LAUNCH_TAG in tags(w, iid)
+
+
+def test_다른_결정에_답해도_저장소_카드를_다시_올리지_않는다(w, monkeypatch, pushed, _isolate_dispatch_run_claude):
+    monkeypatch.setattr(preflight, "check_body", lambda text: ([], ""))
+    iid = issue(w, launch=True)
+    stopped(w, iid, ask(w, iid).asked)
+    did = tracker.add_decision(w, iid, title="다른 물음", body="b", options=["가", "나"])
+    tracker.add_issue_tag(w, iid, tracker.WAIT_DECISION_TAG)
+    tracker.answer_decision(w, did, answer="가", answer_opt=1, by="user")
+    status, line = batch.resume_on_decision(w, iid, by="user", source="answer")
+    assert (status, line) == ("skipped", "[결정 재개 안 함] " + KEPT.format(iid, 1))
+    assert len(cards(w, iid)) == 1 and _isolate_dispatch_run_claude == [] and tracker.WAIT_DECISION_TAG not in tags(w, iid)
+
+
+def test_다른_결정의_답은_산_세션에_들어간다(w, monkeypatch, pushed):
+    """양 상태 — 멈춤은 새 세션만 막는다. 저장소 카드의 답이 아닌 답은 종전처럼 산 세션이 받는다."""
+    iid = issue(w, launch=True)
+    stopped(w, iid, ask(w, iid).asked)
+    did = tracker.add_decision(w, iid, title="다른 물음", body="b", options=["가", "나"])
+    tracker.add_issue_tag(w, iid, tracker.WAIT_DECISION_TAG)
+    tracker.answer_decision(w, did, answer="가", answer_opt=1, by="user")
+    monkeypatch.setattr(batch, "_push_answer_to_live", lambda *a, **k: ("delivered", "넣었다"))
+    assert batch.resume_on_decision(w, iid, by="user", source="answer") == ("delivered", "넣었다")
+    assert tracker.WAIT_DECISION_TAG not in tags(w, iid)
+
+
+def test_저장소를_고르면_풀리고_대기열이_그_저장소에서_띄운다(w, monkeypatch, pushed, _isolate_dispatch_run_claude, tmp_path):
+    monkeypatch.setattr(preflight, "check_body", lambda text: ([], ""))
+    iid = queued(w, monkeypatch)
+    stopped(w, iid, ask(w, iid).asked)
+    repos.pick(w, iid, "aa", where="이슈 화면에서 골랐다")
+    assert tracker.NO_LAUNCH_TAG not in tags(w, iid) and repos.STOP_FREE_LOG in logs(w, iid)
+    assert batch.fill_launch_queue()[0] == 1
+    [(_args, kw)] = _isolate_dispatch_run_claude
+    assert kw["cwd"] == str(tmp_path / "aa") and len(cards(w, iid)) == 1
+
+
+def test_저장소를_골라도_다른_손이_단_표식은_남는다(w, monkeypatch, pushed):
+    import reserve
+    iid = queued(w, monkeypatch)
+    stopped(w, iid, ask(w, iid).asked)
+    tracker.add_log(w, iid, f"{reserve.CANCEL_HEAD} 12-30")          # 그 뒤에 예약을 걸었다 취소했다
+    repos.pick(w, iid, "aa", where="가")
+    assert tracker.NO_LAUNCH_TAG in tags(w, iid) and repos.STOP_FREE_LOG not in logs(w, iid)
+
+
+def test_멈춘_까닭이_이슈_화면의_말에_선다(w, monkeypatch, pushed):
+    import chain_state
+    import diagnose
+    import next_view
+    iid = queued(w, monkeypatch)
+    stopped(w, iid, ask(w, iid).asked)
+    row, lg = dict(tracker.get(w, iid)), tracker.logs(w, iid)
+    assert diagnose.mark_by(lg)[0] == "repo"
+    said = next_view._mark_reason(w, row, [], lg)
+    assert said.startswith("사람이 띄울 판 — ") and said.endswith(KEPT.format(iid, 1)), said
+    assert chain_state.manual_mine(w, row) is False                 # 일부러 멈췄다 — 내 차례로 세지 않는다
+    assert chain_state._b1(w, row, None) is None
+
+
+@pytest.mark.parametrize("how", ["태그", "프로젝트"])
+def test_저장소를_다른_길로_정해도_다음_tick_이_풀고_띄운다(w, monkeypatch, pushed, _isolate_dispatch_run_claude, tmp_path, how):
+    monkeypatch.setattr(preflight, "check_body", lambda text: ([], ""))
+    iid = queued(w, monkeypatch)
+    stopped(w, iid, ask(w, iid).asked)
+    if how == "태그":
+        tracker.update(w, iid, tags=",".join((*tags(w, iid), "repo:aa")))
+    else:
+        tracker.project_create(w, "pj", "프로젝트")
+        repos.set_default(w, "pj", "aa")
+        tracker.set_issue_projects(w, iid, [tracker.project_get(w, "pj")["id"]])
+    assert batch.fill_launch_queue()[0] == 1
+    [(_args, kw)] = _isolate_dispatch_run_claude
+    assert kw["cwd"] == str(tmp_path / "aa") and repos.STOP_FREE_LOG in logs(w, iid)
+
+
+def test_풀린_뒤에_선_표식은_그_멈춤으로_읽지_않는다(w, monkeypatch, pushed):
+    import chain_state
+    import diagnose
+    iid = queued(w, monkeypatch)
+    stopped(w, iid, ask(w, iid).asked)
+    repos.pick(w, iid, "aa", where="가")
+    tracker.add_issue_tag(w, iid, tracker.NO_LAUNCH_TAG)             # 기록 머리를 안 남기는 손(다시 챙길 날 지우기)
+    assert diagnose.mark_by(tracker.logs(w, iid)) == ("", None)
+    assert chain_state.manual_mine(w, dict(tracker.get(w, iid))) is True
+    repos.pick(w, iid, "bb", where="나")
+    assert repos.free_stops(w) == [] and tracker.NO_LAUNCH_TAG in tags(w, iid)     # 남의 표식은 떼지 않는다
+
+
+def test_멈춘_조정_이슈는_다른_조정_이슈의_사건을_막지_않는다(w, pushed):
+    a, b = (tracker.create(w, t, size="L", tags="조정") for t in ("가", "나"))
+    answer(w, ask(w, a).asked, tracker.STATUS_QUO_LABEL)
+    batch.resume_on_decision(w, a, by="user", source="answer")
+    assert coord._launchable(w, [a, b]) == b and coord._launchable(w, [a]) == a
 
 
 @pytest.mark.parametrize("by", ["default-auto", "user-via-session", "session-default"])

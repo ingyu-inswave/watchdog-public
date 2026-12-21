@@ -188,9 +188,11 @@
     /* 작업 흐름 행 — 동작 판의 「이 이슈」 묶음 첫 줄(고정)로. 옛 행 메뉴의 항목이 그 묶음의 줄이다. 「내가 할 일」 행은 「옮기기」 줄의
        지금 칸 단추로(이슈 #20152 r2 판단 20) */
     if(intoPanel(r.row,function(p){panelItem(p,p.querySelector('[data-mine-to][aria-pressed="true"]')||p.querySelector('[data-pl="pin"] button'));}))return;
-    var d=r.row.querySelector('details.rowmenu');if(!d)return;
+    /* 안 그린 ⋯ 는 열지 않고 안 그린 항목은 건너뛴다(이슈 #20591) — 내 메뉴 고치기는 목록마다 ⋯ 와 항목 몫을 CSS 로 감춘다. 감춘 메뉴를 열면
+       화면에는 아무 일도 없는데 `details[open]` 이 남아 방향키가 멈추고, 감춘 항목은 초점을 못 받아 초점이 행에 남는다 */
+    var d=r.row.querySelector('details.rowmenu');if(!d||!d.getClientRects().length)return;
     d.open=true;
-    var b=d.querySelector('.rmenu button:not([disabled]), .rmenu a[href]');
+    var b=firstShown(d,'.rmenu button:not([disabled]), .rmenu a[href]');
     if(b)b.focus();
   }
   function slow(b){return b.name==='opt'||!!(b.form&&b.form.getAttribute('data-src')==='rec');}

@@ -660,7 +660,7 @@ S.keys = async () => {
 };
 S.mark = async () => {
   const x = await fresh({}), { page, s } = x; await page.evaluate(() => { window.__m = [];
-    window.wdMark = { on: () => false, where: () => ({ path: '/issues#sel=issue-7', title: '이슈', iid: '7' }), set: (v) => __m.push([v, wdScreenSend.isOpen()]) }; });
+    window.wdMark = { on: () => false, using: () => false, dropped: () => '', where: () => ({ path: '/issues#sel=issue-7', title: '이슈', iid: '7' }), set: (v) => __m.push([v, wdScreenSend.isOpen()]) }; });
   s.dests = { ...A.dests, here: { iid: 7, title: '지금 이슈', sid: 'sid-h', team: false } }; await x.open(); await x.type('마킹 갔다 온 글'); await x.hit('.ss [data-a=mark]');
     const m = await page.evaluate(() => __m); await x.open(); const back = await x.st();
   await x.hit('.ss-cur'); await x.hit('.ss-opt[data-k="here:7"]'); await x.hit(x.main); await x.toast(); return { m, back, get: s.gets.at(-1), post: s.posts[0], x };

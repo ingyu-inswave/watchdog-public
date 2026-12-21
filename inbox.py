@@ -130,9 +130,10 @@ MARK_WHOLE = "(화면 전체)"   # 요소 없이 화면에 거는 마크의 자�
 _MARK_CAP = {"path": 400, "title": 120, "selector": 400}
 MARK_MEMO_MAX = 4000
 # 한 마크의 자리 여럿(이슈 #20485 판 2, 설계 specs/2026-12-18-multishot-design.md) — 안전 막이라 설정이 아니라 코드 상수다.
-MARK_MAX_PLACES = 6                     # 자리 상한(시안 판단 6). GET /inbox/mark 의 `cap` 으로 브라우저가 읽는다
+MARK_MAX_PLACES = 12                    # 자리 상한(이슈 #20568 시안 판단 — 화면 여럿). GET /inbox/mark 의 `cap` 으로 브라우저가 읽는다. 화면 수 상한도 같다
 MARK_MAX_PIC = 8 * 1024 * 1024          # 그림 한 장 — markbatch.MAX_PIC 과 같은 값(tests/test_mark_places.py 가 잰다)
-MARK_MAX_POST = MARK_MAX_PLACES * MARK_MAX_PIC + 256 * 1024   # 담기·세션 보내기 multipart 상한
+# 담기·세션 보내기 multipart 상한 — 자리 수에 곱하지 않고 고정한다(자리 12곳이어도 요청 상한은 그대로). 그림 합이 넘으면 브라우저가 질을 낮춘다
+MARK_MAX_POST = 6 * MARK_MAX_PIC + 256 * 1024
 MARK_NOTE_MAX = 200                     # 자리 메모 한 줄
 MARK_PIC_FAIL = "그림 없음(찍지 못했다)"   # markreq.PIC_FAIL 과 같은 글 — markreq 가 이 모듈을 실어 거꾸로는 못 싣는다
 MARK_AREA = "(끌어 고름)"                # 끌어 그린 자리의 머리 — 뒤에 넓이를 감싼 요소의 선택자
@@ -217,7 +218,10 @@ def _place_lines(p, *, note):
             out.append(f"글: 「{p['excerpt']}」")
         if p["rect"]:
             x, y, w, h = p["rect"]
-            out.append(f"좌표: {x},{y} · {w}×{h}" + (f" · 셸 창 {p['shell'][0]}×{p['shell'][1]}" if p["shell"] else ""))
+            # 셸 창이 있으면 그 창이 기준이라 `win` 은 안 싣는다(`parse_places` 도 함께 거른다)
+            suffix = (f" · 셸 창 {p['shell'][0]}×{p['shell'][1]}" if p["shell"]
+                      else f" · 창 {p['win'][0]}×{p['win'][1]}" if p.get("win") else "")
+            out.append(f"좌표: {x},{y} · {w}×{h}{suffix}")
     if note and p["note"]:
         out.append(f"메모: {p['note']}")
     if p["shot"] == "fail":
@@ -227,18 +231,37 @@ def _place_lines(p, *, note):
     return out
 
 
-def mark_body(m, *, places=None):
+def _screen_head(label, s):
+    head = f"{label}: {s['path']}"
+    if s["title"]:
+        head += f" ({s['title']})"
+    if s["vw"] and s["vh"]:
+        head += f" · {s['vw']}×{s['vh']}"
+    return head
+
+
+def mark_body(m, *, places=None, screens=None):
     """마크 dict → 조각 본문(설계 §9.5 의 꼴). 사람이 읽고 세션이 그대로 `capture shot` 인자로
     옮겨 적는 글이라 칸 이름을 줄 머리에 둔다.
 
     `places`(`parse_places` 의 목록)를 주면 자리 여럿 설계(specs/2026-12-18-multishot-design.md 4절)의 꼴이다 —
     자리 하나면 지금 줄에 필요한 줄만 붙고(자리 메모는 안 쓴다), 둘 이상이면 `자리 n:` 머리와 두 칸 들여 쓴 칸 줄이다.
+    `screens`(`parse_screens` 의 목록)를 더 주면 자리가 든 화면이 둘 이상일 때(이슈 #20568, 시안 9절) 화면마다 `화면 k:` 줄 아래
+    그 화면의 자리를 잇는다(화면 번호는 자리가 든 화면끼리 1부터). 자리가 든 화면이 하나뿐이면 그 화면의 주소로 머리를 짓는 지금 꼴이다.
     인자 하나로 부르면 지금과 바이트까지 같다(팀원 갈래 `markbatch`·`markreq` 가 부른다)."""
-    head = f"화면: {m['path']}"
-    if m["title"]:
-        head += f" ({m['title']})"
-    if m["vw"] and m["vh"]:
-        head += f" · {m['vw']}×{m['vh']}"
+    used = sorted({p.get("s", 0) for p in places}) if places else []
+    if screens and len(used) >= 2:
+        lines = []
+        for k, si in enumerate(used, 1):
+            lines.append(_screen_head(f"화면 {k}", screens[si]))
+            for p in places:
+                if p.get("s", 0) == si:
+                    lines.append(f"자리 {p['n']}: {_place_head(p)}")
+                    lines += ["  " + t for t in _place_lines(p, note=True)]
+        return "\n".join(lines)
+    if screens and used and used[0] != 0:
+        m = {**m, **{k: screens[used[0]][k] for k in ("path", "title", "vw", "vh")}}
+    head = _screen_head("화면", m)
     if places is not None:
         if len(places) == 1:
             p = places[0]
@@ -258,6 +281,18 @@ def mark_body(m, *, places=None):
     return "\n".join(lines)
 
 
+def _screen_path(raw):
+    """화면 주소 한 칸 → (거른 경로, None) 또는 (None, 사유) — 맨 위 칸과 `screens` 의 칸이 같은 함수로 거른다."""
+    # 셸이 뜻을 붙이는 글자는 퍼센트로 바꾼다 — 머리말이 세션에게 이 경로를 큰따옴표 안
+    # `--url "…<화면>"` 으로 옮겨 적게 해서, `$(…)`·백틱이 그대로 오면 명령 치환이 된다
+    # (#1120 리뷰). 브라우저는 경로와 질의의 `$`·백틱을 인코딩하지 않는다.
+    path = "".join(_SHELL_PCT.get(ch, ch) for ch in _clip(raw, _MARK_CAP["path"]))
+    # 같은 콘솔의 화면 경로만 받는다 — 세션이 이 글을 `--url <관제소><경로>` 로 이어 쓴다.
+    if not path.startswith("/") or path.startswith("//"):
+        return None, "화면 주소가 관제소 경로가 아니다"
+    return path, None
+
+
 def parse_mark(payload):
     """`POST /inbox/mark` 의 payload(JSON 글) → (마크 dict, None) 또는 (None, 거절 사유).
 
@@ -275,13 +310,9 @@ def parse_mark(payload):
         return None, "메모가 비었다 — 무엇이 불편한지 한 줄 적어라"
     if len(memo) > MARK_MEMO_MAX:
         return None, f"메모가 {MARK_MEMO_MAX}자를 넘는다"
-    # 셸이 뜻을 붙이는 글자는 퍼센트로 바꾼다 — 머리말이 세션에게 이 경로를 큰따옴표 안
-    # `--url "…<화면>"` 으로 옮겨 적게 해서, `$(…)`·백틱이 그대로 오면 명령 치환이 된다
-    # (#1120 리뷰). 브라우저는 경로와 질의의 `$`·백틱을 인코딩하지 않는다.
-    path = "".join(_SHELL_PCT.get(ch, ch) for ch in _clip(d.get("path"), _MARK_CAP["path"]))
-    # 같은 콘솔의 화면 경로만 받는다 — 세션이 이 글을 `--url <관제소><경로>` 로 이어 쓴다.
-    if not path.startswith("/") or path.startswith("//"):
-        return None, "화면 주소가 관제소 경로가 아니다"
+    path, why = _screen_path(d.get("path"))
+    if why:
+        return None, why
     selector = _clip(d.get("selector"), _MARK_CAP["selector"])
     r = d.get("rect") if isinstance(d.get("rect"), dict) else {}
     rect = tuple(_int(r.get(k), -100000) for k in ("x", "y", "w", "h"))
@@ -294,19 +325,45 @@ def parse_mark(payload):
     return m, None
 
 
-def parse_places(payload, m):
-    """payload 의 `places` → (자리 목록, None) 또는 (None, 거절 사유). `m` 은 `parse_mark` 의 결과다.
+def parse_screens(payload, m):
+    """payload 의 `screens` → (화면 목록, None) 또는 (None, 거절 사유)(이슈 #20568). 화면 dict: path·title·vw·vh — 맨 위 칸과 같은 거르개다.
+    `screens` 가 없으면 `m` 의 네 칸이 화면 하나다(옛 클라이언트·화면 하나인 마크). 화면은 `MARK_MAX_PLACES` 곳까지다."""
+    try:
+        d = json.loads(payload or "")
+    except ValueError:
+        return None, "마크 형식이 아니다"
+    raw = d.get("screens") if isinstance(d, dict) else None
+    if raw is None:
+        return [{"path": m["path"], "title": m["title"], "vw": m["vw"], "vh": m["vh"]}], None
+    if not isinstance(raw, list) or not raw or not all(isinstance(s, dict) for s in raw):
+        return None, "화면 형식이 아니다"
+    if len(raw) > MARK_MAX_PLACES:
+        return None, f"화면은 {MARK_MAX_PLACES}곳까지다"
+    out = []
+    for s in raw:
+        path, why = _screen_path(s.get("path"))
+        if why:
+            return None, why
+        out.append({"path": path, "title": _clip(s.get("title"), _MARK_CAP["title"]),
+                    "vw": _int(s.get("vw"), 1), "vh": _int(s.get("vh"), 1)})
+    return out, None
+
+
+def parse_places(payload, m, screens=None):
+    """payload 의 `places` → (자리 목록, None) 또는 (None, 거절 사유). `m` 은 `parse_mark` 의 결과, `screens` 는 `parse_screens` 의 결과다
+    (None 이면 화면 하나로 본다).
     `places` 가 없으면 `m` 의 낱 칸으로 자리 하나를 짓는다(옛 클라이언트) — 그 자리로 지은 본문은 `mark_body(m)` 과 바이트가 같다.
-    자리 dict: n·kind·selector·excerpt·rect(튜플|None)·note·pic(파일 칸 이름|"")·nopic(""|"fail")·shell((vw,vh)|None)·shot(""). 차례는 n 오름차순."""
+    자리 dict: n·s(화면 번호, 0부터)·kind·selector·excerpt·rect(튜플|None)·note·pic(파일 칸 이름|"")·nopic(""|"fail")·shell((vw,vh)|None)·
+    win((vw,vh)|None, 셸이 없을 때만)·shot(""). 차례는 n 오름차순."""
     try:
         d = json.loads(payload or "")
     except ValueError:
         return None, "마크 형식이 아니다"
     raw = d.get("places") if isinstance(d, dict) else None
     if raw is None:
-        return [{"n": 1, "kind": "el" if m["selector"] else "whole", "selector": m["selector"],
+        return [{"n": 1, "s": 0, "kind": "el" if m["selector"] else "whole", "selector": m["selector"],
                  "excerpt": m["excerpt"], "rect": m["rect"], "note": "", "pic": "", "nopic": "",
-                 "shell": None, "shot": ""}], None
+                 "shell": None, "win": None, "shot": ""}], None
     if not isinstance(raw, list) or not raw:
         return None, "자리 형식이 아니다"
     if len(raw) > MARK_MAX_PLACES:
@@ -315,8 +372,9 @@ def parse_places(payload, m):
     for p in raw:
         if not isinstance(p, dict):
             return None, "자리 형식이 아니다"
-        n, kind = _int(p.get("n"), 1, 99), p.get("kind")
-        if n is None or n in seen or kind not in _PLACE_KINDS:
+        n, kind, s = _int(p.get("n"), 1, 99), p.get("kind"), p.get("s", 0)
+        if (n is None or n in seen or kind not in _PLACE_KINDS
+                or isinstance(s, bool) or not isinstance(s, int) or not 0 <= s < len(screens or [None])):
             return None, "자리 형식이 아니다"
         seen.add(n)
         sel = "" if kind == "whole" else _clip(p.get("selector"), _MARK_CAP["selector"])
@@ -324,14 +382,17 @@ def parse_places(payload, m):
         rect = tuple(_int(r.get(k), -100000) for k in ("x", "y", "w", "h"))
         sh = p.get("shell") if isinstance(p.get("shell"), dict) else None
         shell = (_int(sh.get("vw"), 1), _int(sh.get("vh"), 1)) if sh else None
+        win = p.get("win") if isinstance(p.get("win"), dict) else None
+        win = (_int(win.get("vw"), 1), _int(win.get("vh"), 1)) if win else None
         pic = str(p.get("pic") or "")
-        out.append({"n": n, "kind": kind if sel else "whole", "selector": sel,
+        out.append({"n": n, "s": s, "kind": kind if sel else "whole", "selector": sel,
                     "excerpt": _clip(p.get("excerpt"), MARK_EXCERPT) if sel else "",
                     "rect": rect if sel and None not in rect else None,
                     "note": _clip(p.get("note"), MARK_NOTE_MAX),
                     "pic": pic if _PIC_FIELD.fullmatch(pic) else "",
                     "nopic": "fail" if p.get("nopic") == "fail" else "",
-                    "shell": shell if shell and None not in shell else None, "shot": ""})
+                    "shell": shell if shell and None not in shell else None,
+                    "win": win if win and None not in win and not shell else None, "shot": ""})
     return sorted(out, key=lambda p: p["n"]), None
 
 
@@ -350,6 +411,7 @@ def take_pics(places, pics):
 
 
 _PLACE_HEAD_RE = re.compile(r"^자리(?: ([0-9]{1,2}))?: ")
+_SCREEN_HEAD_RE = re.compile(r"^화면 [0-9]{1,2}: ")     # 화면이 여럿인 마크의 화면 머리(이슈 #20568) — 화면 하나는 `화면: `
 _PIC_LINE_RE = re.compile(r"^ *그림: (mark-[0-9]+-[0-9]{1,2}\.jpg)$")
 _NOTE_LINE_RE = re.compile(r"^  메모: (.+)$")
 
@@ -363,6 +425,9 @@ def mark_pics(body):
         h = _PLACE_HEAD_RE.match(line)
         if h:
             n, note = int(h.group(1) or 1), ""
+            continue
+        if _SCREEN_HEAD_RE.match(line):
+            n, note = None, ""      # 화면 줄에서 앞 자리가 끝난다(이슈 #20568)
             continue
         if n is None:
             continue
@@ -389,12 +454,15 @@ def handle_mark(payload, *, pics=None):
     m, why = parse_mark(payload)
     if why:
         return 400, {"error": why}
-    places, why = parse_places(payload, m)
+    screens, why = parse_screens(payload, m)
+    if why:
+        return 400, {"error": why}
+    places, why = parse_places(payload, m, screens)
     if why:
         return 400, {"error": why}
     data = take_pics(places, pics)
     title, rest = _split(m["memo"])
-    body = mark_body(m, places=places) + (f"\n\n{rest}" if rest else "")
+    body = mark_body(m, places=places, screens=screens) + (f"\n\n{rest}" if rest else "")
     repo_key = config.SELF_REPO[0]
     repo_tag = repos.REPO_TAG_PREFIX + repo_key if repo_key else ""
     conn = tracker.connect()
@@ -431,7 +499,7 @@ def handle_mark(payload, *, pics=None):
             p["shot"] = name if fid else "fail"
         if data:   # 이름은 행을 만든 뒤에야 짓는다 — 저장된 것만 그림 줄, 실패는 그림 없음 줄로 본문을 다시 쓴다
             conn.execute("UPDATE issue SET body=? WHERE id=?",
-                         (mark_body(m, places=places) + (f"\n\n{rest}" if rest else ""), iid))
+                         (mark_body(m, places=places, screens=screens) + (f"\n\n{rest}" if rest else ""), iid))
         n = len(tracker.list_ideas(conn, parent_id=gid))
         # 제목·「방금 만졌다」를 한 문장으로 — `handle_add` 와 같은 이유로 직접 쓴다
         # (`tracker.update` 는 순수 touch 를 못 한다).
@@ -490,6 +558,7 @@ def mark_preamble(row):
     return ("[화면 마킹] 아래 항목 하나가 관제소 화면에 찍은 마크 하나다(화면·자리·글·좌표·자리 메모·그림). "
             "마크에 「그림:」 줄이 있으면 같은 이름의 첨부가 찍은 사람이 본 그대로다 — 아래 「첨부 파일」 절의 명령으로 내려받아 먼저 본다. "
             "좌표는 그 자리를 찍은 순간 창 안의 CSS px 이고 「화면:」의 폭×높이가 그 창이다. "
+            "한 마크에 화면이 여럿이면 「화면 1:」·「화면 2:」 아래에 그 화면의 자리가 이어진다 — 자리마다 바로 위 「화면 k:」가 그 자리의 화면이다. "
             f'다시 찍어야 하면 `{wd} capture shot --url "$({wd} url)<화면>" '
             "--selector '<자리>' --width <폭> --height <높이> --out <증거 자리>/marks/<번호>.png` 를 쓴다 — "
             "자리가 (화면 전체)면 --selector 를 빼고, (끌어 고름)이면 그 뒤의 선택자가 그 넓이를 감싼 요소다.\n\n")
@@ -1138,47 +1207,56 @@ def handle_launch(iid, form):
 
 
 def _mark_split(body):
-    """마크 본문 → (머리 줄들, [(자리 번호, 줄들)], 꼬리 줄들) — 머리는 첫 `자리` 줄 앞(`화면:`), 꼬리는 첫 빈 줄 뒤(마크 메모 둘째 줄부터)."""
+    """마크 본문 → (머리 줄들, [(화면 줄|None, [(자리 번호, 줄들)])], 꼬리 줄들) — 머리는 첫 `자리`·`화면 k` 줄 앞(`화면:`), 꼬리는 첫 빈 줄 뒤(마크 메모 둘째 줄부터).
+    화면 하나인 마크는 화면 줄이 None 인 묶음 하나다. 화면이 여럿이면(이슈 #20568) `화면 k:` 줄마다 묶음이 선다."""
     lines = (body or "").split("\n")
     cut = next((i for i, ln in enumerate(lines) if not ln.strip()), len(lines))
-    head, spots, tail = [], [], lines[cut:]
+    head, groups, tail = [], [], lines[cut:]
     for line in lines[:cut]:
         h = _PLACE_HEAD_RE.match(line)
-        if h:
-            spots.append((int(h.group(1) or 1), [line]))
-        elif spots:
-            spots[-1][1].append(line)
+        if _SCREEN_HEAD_RE.match(line):
+            groups.append((line, []))
+        elif h:
+            if not groups:
+                groups.append((None, []))
+            groups[-1][1].append((int(h.group(1) or 1), [line]))
+        elif groups and groups[-1][1]:
+            groups[-1][1][-1][1].append(line)
         else:
             head.append(line)
-    return head, spots, tail
+    return head, groups, tail
 
 
 def _mark_pics_html(cid, body, files):
     """마크 본문의 자리마다 한 칸 — 192×120 그림과 「자리 n · 자리 메모」, 그 옆(폰은 아래)에 그 자리의 글줄(시안 판단 26, 이슈 #20485 판 2).
     누르면 첨부 보기. 첨부가 없는 이름은 그림만 건너뛴다(사람이 본문을 고쳤거나 첨부를 지웠다). `그림:` 줄이 하나도 없으면 ""
-    (호출자가 본문을 종전대로 줄째 보인다)."""
+    (호출자가 본문을 종전대로 줄째 보인다). 화면이 여럿인 마크는 화면마다 머리 한 줄 아래 그 화면의 자리 칸이 선다(이슈 #20568)."""
     if not mark_pics(body):
         return ""
-    head, spots, tail = _mark_split(body)
-    if not spots:
+    head, groups, tail = _mark_split(body)
+    if not any(spots for _, spots in groups):
         return ""
     names = {n: (note, name) for n, note, name in mark_pics(body)}
     out = []
     if head:
         out.append(f'<div class="row-detail markrow">{_mark_lines(chr(10).join(head))}</div>')
-    cells = []
-    for n, lines in spots:
-        fig = ""
-        note, name = names.get(n, ("", ""))
-        fid = files.get(name)
-        if fid:
-            cap = f"자리 {n}" + (f" · {ui.esc(note)}" if note else "")
-            fig = (f'<figure class="markpic"><a href="{ui.addr(f"/issues/{cid}/file/{fid}")}">'
-                   f'<img src="{ui.addr(f"/issues/{cid}/file/{fid}/img")}" alt="자리 {n} 그림" loading="lazy" width="192" height="120"></a>'
-                   f'<figcaption>{cap}</figcaption></figure>')
-            lines = [ln for ln in lines if not _PIC_LINE_RE.match(ln)]
-        cells.append(f'<div class="markspot">{fig}<div class="row-detail markrow">{_mark_lines(chr(10).join(lines))}</div></div>')
-    out.append(f'<div class="markspots">{"".join(cells)}</div>')
+    for screen, spots in groups:
+        if screen:
+            out.append(f'<div class="row-detail markrow">{_mark_lines(screen)}</div>')
+        cells = []
+        for n, lines in spots:
+            fig = ""
+            note, name = names.get(n, ("", ""))
+            fid = files.get(name)
+            if fid:
+                cap = f"자리 {n}" + (f" · {ui.esc(note)}" if note else "")
+                fig = (f'<figure class="markpic"><a href="{ui.addr(f"/issues/{cid}/file/{fid}")}">'
+                       f'<img src="{ui.addr(f"/issues/{cid}/file/{fid}/img")}" alt="자리 {n} 그림" loading="lazy" width="192" height="120"></a>'
+                       f'<figcaption>{cap}</figcaption></figure>')
+                lines = [ln for ln in lines if not _PIC_LINE_RE.match(ln)]
+            cells.append(f'<div class="markspot">{fig}<div class="row-detail markrow">{_mark_lines(chr(10).join(lines))}</div></div>')
+        if cells:
+            out.append(f'<div class="markspots">{"".join(cells)}</div>')
     if tail:
         out.append(f'<div class="row-detail markrow">{_mark_lines(chr(10).join(tail).strip(chr(10)))}</div>')
     return "".join(out)

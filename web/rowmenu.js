@@ -1,11 +1,12 @@
 
 (function(){
-  if(window._rowmenu)return;window._rowmenu=1;
+  if(window._rowmenu)return;window._rowmenu={};
   /* 글을 쓰는 칸 — 여기서는 Esc 를 건드리지 않는다(#780 3j). 단축키가 켜져 있으면 keys.js 가 포커스를 푼다. */
   var WRITE='input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),textarea,select,[contenteditable]';
   function items(d){
     return Array.prototype.slice.call(d.querySelectorAll('.rmenu .mi, .rmenu select'))
-      .filter(function(b){return !b.disabled&&!b.closest('[hidden]');});   /* 숨은 항목(내 메뉴 「원래 이름으로」)은 초점을 못 받아 끝에서 걸린다 */
+      /* 숨은 항목(`hidden` 이나 CSS 로 감춘 것 — 내 메뉴 고치기의 목록마다 다른 칸)은 초점을 못 받아 거기서 걸린다 */
+      .filter(function(b){return !b.disabled&&!b.closest('[hidden]')&&(!b.getClientRects||b.getClientRects().length>0);});
   }
   function shut(d,refocus){
     d.removeAttribute('open');
@@ -58,6 +59,7 @@
     m.querySelectorAll('.mi').forEach(function(i){var c=i.offsetTop+i.offsetHeight/2;if(i.offsetHeight&&c<=max)cut=Math.max(cut,c);});
     st.maxHeight=Math.round(cut>=MIN?cut:max)+'px';st.overflowY='auto';m.scrollTop=y;
   }
+  window._rowmenu.place=place;   /* 연 채 내용을 갈아 끼운 메뉴(web/mymenu.js 둘째 층)가 자리를 다시 잡는다 */
   /* 초점을 받은 항목이 보이게 — 줄인 메뉴 안을 굴리고, 연 채 화면을 굴려 행이 밀려났으면 자리를 다시 잡고 화면도 굴린다 */
   function show(d,el){
     var m=d.querySelector('.rmenu');if(!m||!m.contains(el))return;

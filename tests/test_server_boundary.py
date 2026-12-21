@@ -115,9 +115,24 @@ print(json.dumps({{"ok": body["ok"], "mods": sorted(sys.modules)}}))
     assert not (tmp_path / ".watchdog" / "tracker.db").exists()
 
 
-def test_server_makes_no_outbound_connection_except_github():
-    """서버는 바깥으로 나가는 연결을 GitHub 로그인(`webauth.py`) 말고는 열지 않는다 — 사외 길 중계(`relay.py`)는 콘솔이
-    여는 연결을 받기만 한다(판 F B4)."""
+def test_server_makes_no_outbound_connection_except_github_and_firebase():
+    """서버는 바깥으로 나가는 연결을 GitHub 로그인(`webauth.py`)과 Firebase 알림(`fcm.py` — `server/appapi.py` 가 부른다) 말고는
+    열지 않는다 — 사외 길 중계(`relay.py`)는 콘솔이 여는 연결을 받기만 한다(판 F B4). `server/*.py` 에서는 `webauth.py` 만 연결을
+    열고(`appapi.py` 는 `fcm.Sender` 를 부를 뿐이다), `fcm.py` 가 여는 호스트는 구글 둘뿐이다."""
     hits = {p.name for p in SERVER.glob("*.py")
             if re.search(r"socket\.create_connection|urlopen\(|http\.client\.HTTPS?Connection\(", p.read_text(encoding="utf-8"))}
     assert hits <= {"webauth.py"}, hits
+
+
+def test_fcm_opens_only_the_two_google_hosts():
+    """`fcm.py` 의 주소 상수가 가리키는 호스트는 토큰 받기(`oauth2.googleapis.com`)와 보내기(`fcm.googleapis.com`) 둘뿐이고,
+    파일 안의 다른 `http(s)://` 글은 서명 범위 글자(`www.googleapis.com/auth/…`) 하나뿐이다 — 연결을 여는 새 주소가 슬며시 늘지 않는다."""
+    import urllib.parse
+    import fcm
+    hosts = {urllib.parse.urlsplit(u).hostname for u in (fcm.TOKEN_URL, fcm.SEND_URL)}
+    assert hosts == {"oauth2.googleapis.com", "fcm.googleapis.com"}, hosts
+    text = (WD / "fcm.py").read_text(encoding="utf-8")
+    literals = set(re.findall(r"https?://([A-Za-z0-9.-]+)", text))
+    assert literals == hosts | {"www.googleapis.com"}, literals
+    assert fcm.SCOPE.startswith("https://www.googleapis.com/auth/")
+    assert not re.search(r"socket\.create_connection|http\.client\.HTTPS?Connection\(", text)

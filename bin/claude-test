@@ -27,6 +27,10 @@
     (`claude-plugin/hooks/`)을 재는 그물이다. 각자 독립 실행 스크립트라 판정은 종료코드다(파일 0개는 초록이 아니다).
     관제소 레인의 pytest 는 그 디렉터리를 모으지 않는다(루트 conftest `collect_ignore`)
   · `diff-report/` — 결과 리포트 도구 pytest(이슈 #1052 부터 관제소 트리 안)
+  · `plugins/meetings/spk/` — 화자 식별 시험(`spk : 실행됨`, 이슈 #20520). numpy·torch 가 든 `spk-venv` 의 파이썬으로만
+    돌아 관제소 레인이 못 모은다. 짧은 점검과 겹쳐 돈다. `--only precheck` 에서는 `SPK_PATHS` 를 고친 브랜치만, 전체
+    시험에서는 늘 돈다. **venv 가 없는 머신(등록 PC·공개 레포 클론)은 `spk : 건너뜀` 줄만 찍고 판정은 그대로다** — 그래서
+    선언 marks 에 넣지 않는다
 
 claude-home 자리를 재는 레인(훅 `hooks/test_*.py`, `tools/laptop-run/tests/`)과 세션 호출을 노트북으로 넘기던 이음매는
 claude-home 게이트로 갔다(이슈 #2294 판 A 작업 4). laptop-run 은 claude-home 도구이고 2026-10-19 부터 꺼져 있다.
@@ -83,7 +87,7 @@ Playwright `Timeout 30000ms exceeded`, 단문 요약이 자른 `TimeoutErr...`)�
 `PRECHECK_PERSONAL`(레인 줄 `개인점검`)을 같이 돌려 셋 다 끝난 뒤에야 나머지 레인을 연다. 하나라도 `실패` 면 나머지 레인을
 돌지 않고 `판정 : RED` 로 끝낸다 — 빨강의 대부분이 시험 몇 개가 잡는 것인데 그 빨강마다 전체 시험 8~9분을 다 돌았다. 하나가
 먼저 져도 나머지를 기다린다: 한 번의 수리로 같이 고치게 하려는 것이고, 발행 게이트는 보통 1분이면(부하가 크면 2분 남짓)
-끝난다. 발행 게이트와 `개인점검` 의 `건너뜀` 은 여기서 멈추지 않는다(공개 레포 클론도 나머지 레인은 돈다). 전체 시험은
+끝난다. `spk` 레인도 이때 같이 돌고 규칙이 같다(이슈 #20520). 발행 게이트와 `개인점검`·`spk` 의 `건너뜀` 은 여기서 멈추지 않는다(공개 레포 클론도 나머지 레인은 돈다). 전체 시험은
 이 파일들을 다시 돈다 — 점검은 앞에 선 문이지 전체 시험의 일부를 뗀 것이 아니다.
 
 **`--only precheck`**(이슈 #20121): 짧은 점검만 돈다. 머지 큐가 요청마다 도는 것이 이것이고
@@ -156,6 +160,7 @@ ROOT = root_of(WD)                              # 저장소 뿌리(#750 경고�
 sys.path.insert(0, WD)
 import pubgate  # noqa: E402 — 레인 (1) 목록(`lane1_runs`)은 CI·`bin/publish` 와 같이 쓴다
 from pubgate import PROJECT_PLUGINS  # noqa: E402 — 관제소 레포에 들지 않는 플러그인(레인 (2))
+import wdhome  # noqa: E402 — `spk-venv` 자리(`run_spk`)
 import sitecfg  # noqa: E402 — 개인 묶음 자리 규칙(`personal_src`)의 정본. config 는 싣지 않는다(등록 표·DB 를 안 읽게)
 
 
@@ -278,12 +283,20 @@ PRECHECK_PERSONAL = {
     "mangru/tests/test_ai_sessions.py": "AI 세션 화면의 표시 함수와 글자 이스케이프",
 }
 PRECHECK_WORKERS = 4
+# 개인 플러그인 레인의 워커 수 — 직렬이면 245초로 게이트 시한(`.watchdog/repo.toml` `[gate]` timeout)을 넘긴다. 4 면 64초다(이슈 #20605, 12-21 실측).
+PERSONAL_WORKERS = 4
 PRECHECK_TIMEOUT_SEC = 300
 # `--only precheck` 의 시한 — 생략 점검의 워커 시한(`.watchdog/repo.toml` `[gate.skip_check]` timeout)보다 길어야 한다.
 # 부하로 시한을 넘긴 것은 브랜치 결함이 아니라서 워커가 끊고 `보류` 로 되돌린다. 여기서 먼저 끊으면 빨강으로 읽혀 큐가 선다.
 PRECHECK_ONLY_TIMEOUT_SEC = 900
 PRECHECK_LANE = "짧은점검"          # 레인 줄·머지 진행 단계 이름(`gate_stages.DEFAULT_STAGES`) — 이름에 `pytest` 를 넣지 마라
 PERSONAL_PRECHECK_LANE = "개인점검"  # 같이 도는 레인 이름(`gate_stages.DEFAULT_LANES`)
+# 화자 식별 시험 레인(이슈 #20520, 머리말) — 이름은 `gate_stages.DEFAULT_LANES` 에도 있다. 혼자 5초 남짓이다(2026-12-21).
+SPK_LANE = "spk"
+SPK_TESTS = os.path.join("plugins", "meetings", "spk")
+# 짧은 점검에서 이 레인을 켜는 경로. spk 가 싣는 핵심 모듈(`config.py` 등)은 넣지 않는다 — 그쪽이 깨뜨린 것은 전체 시험이 잡는다.
+SPK_PATHS = (SPK_TESTS, "plugins/meetings/bin/spk-identify", "plugins/meetings/bin/stt-audio-ingest")
+SPK_BASE = "main"
 
 
 FAILED_LINES_MAX = 20
@@ -363,7 +376,8 @@ def _nodeid(line):
 # flaky 줄에 붙이는 처음 사유의 길이 상한(이슈 #1973) — 한 줄 단서면 된다. Playwright 시한 초과는 호출 기록까지 수십 줄이다.
 REASON_MAX = 200
 # 실패 절 머리 `____ <머리줄> ____`(xdist·좁은 폭에서도 양쪽에 `_` 가 한 개 이상 남는다). 셋업·정리 오류는 앞에 말이 붙는다.
-_SECTION = re.compile(r"^_+ (?:ERROR at (?:setup|teardown) of )?(?P<head>.+?) _+$")
+# `_ _ _ _` 는 머리가 아니라 한 역추적 안에서 프레임을 가르는 줄이다 — 머리로 읽으면 그 아래 `E` 묶음이 시험 이름을 잃는다(이슈 #20605).
+_SECTION = re.compile(r"^(?![_ ]+$)_+ (?:ERROR at (?:setup|teardown) of )?(?P<head>.+?) _+$")
 
 
 def _head(nodeid):
@@ -447,13 +461,13 @@ def _gate_env(env):
     return {**(os.environ if env is None else env), "WATCHDOG_GATE_RUN": "1"}
 
 
-def _rerun(cwd, nodeids, env):
+def _rerun(cwd, nodeids, env, python=None):
     """진 nodeid 만 한 번 더 → (초록?, 요약 줄 — `lane_summary`). xdist(`-n`)는 붙이지 않는다 — 몇 개뿐이라 병렬의 덕이 없고, 처음
     판과 다른 실행 모양(워커 분배)이 오히려 재현을 흐린다. **통과 수가 nodeid 수와 같아야 초록이다** — nodeid 가
     파라미터 묶음을 덜 가리키거나 수집이 어긋나 덜 돈 판을 초록으로 읽지 않는다."""
     try:
         p = subprocess.run(
-            [sys.executable, "-m", "pytest", *nodeids, "-q", "-rfE", "--color=no"],
+            [python or sys.executable, "-m", "pytest", *nodeids, "-q", "-rfE", "--color=no"],
             cwd=cwd, capture_output=True, text=True,
             timeout=RERUN_TIMEOUT_SEC, env=_gate_env(_plugin_env(env)))
     except subprocess.TimeoutExpired:
@@ -528,7 +542,7 @@ def timeline_note(path, now=None):
     return " · " + " · ".join(out)
 
 
-def _pytest_lane(cwd, *targets, env=None, timeout=None):
+def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None):
     """(초록?, 요약, 진 테스트 줄들, flaky (nodeid, 처음 사유) 쌍들). **수집 0건은 초록이 아니다** — 경로
     오타·수집 오류가 'nothing to do' 로 접혀 통과로 읽히는 걸 막는다(pytest
     는 수집 0건에 rc=5 를 내지만, 그 값에만 기대면 설정 한 줄로 뒤집힌다).
@@ -538,6 +552,7 @@ def _pytest_lane(cwd, *targets, env=None, timeout=None):
     pytest 레인 전부(관제소·프로젝트 플러그인·개인 플러그인·diff-report)가 이 한 벌을 쓴다 — claude-home 게이트
     (`scripts/claude-home-test`)도 모듈로 실어 빌려 쓴다(이름과 꼴을 지켜라). `env` 를 주면 자식이 그 env 로 돈다(없으면
     물려받는다). `timeout` 은 처음 판의 시한(초), 없으면 `lane_timeout`(PC 안 — `WATCHDOG_PCRUN_PC=1` — 이면 1800, 타워 pc-run 을 포함해 그 밖은 900)이다.
+    `python` 은 자식 인터프리터다(없으면 이 파이썬) — `spk` 레인만 제 venv 를 준다.
 
     rc=1 이고 진 것이 1~RERUN_MAX 건이면(시간 초과로 진 것은 셈에서 뺀다, 이슈 #20102) 그것만 한 번 더 돌린다(머리말
     「진 테스트 1회 재실행」, `_rerun`).
@@ -551,7 +566,7 @@ def _pytest_lane(cwd, *targets, env=None, timeout=None):
         timeline = os.path.join(place, "timeline.jsonl")
         try:
             p = subprocess.run(
-                [sys.executable, "-m", "pytest", *targets, "-q", "-rfE",
+                [python or sys.executable, "-m", "pytest", *targets, "-q", "-rfE",
                  "--color=no", "-p", TIMELINE_MODULE, f"--wd-gate-timeline={timeline}"],
                 cwd=cwd, capture_output=True, text=True,
                 timeout=timeout, env=_gate_env(_plugin_env(env)))
@@ -565,7 +580,7 @@ def _pytest_lane(cwd, *targets, env=None, timeout=None):
         ids = _rerun_targets(failed, text, reasons=why) if p.returncode == 1 else None
         if ids is None:
             return False, f"rc={p.returncode} · {summary}", failed, []
-        ok, last = _rerun(cwd, ids, env)
+        ok, last = _rerun(cwd, ids, env, python)
         if ok:
             return (True, f"{summary} · 재실행 초록(flaky {len(ids)}건)", [],
                     [(i, why.get(i, "")) for i in ids])
@@ -618,7 +633,7 @@ def project_lane():
 def lane_place(lane):
     """레인 줄 이름 → (cwd, 자식 env), 모르는 레인이면 None. 레인과 `--rerun` 이 같이 쓴다 — 진 시험을 다른 자리나 다른
     env 로 다시 돌면 다른 것을 잰다."""
-    if lane in ("pytest", PRECHECK_LANE):
+    if lane in ("pytest", PRECHECK_LANE, SPK_LANE):
         r = _lane1("core")
         return r.cwd, _core_env(r.env)
     if lane == project_lane():
@@ -670,6 +685,36 @@ def run_precheck_personal(timeout=PRECHECK_TIMEOUT_SEC):
     ok, summary, failed, flaky = _pytest_lane(
         cwd, *(os.path.relpath(os.path.join(PERSONAL, f), WD) for f in here), env=env, timeout=timeout)
     return "실행됨" if ok else "실패", f"{summary} · {note}" if note else summary, failed, flaky
+
+
+def spk_python():
+    """화자 식별 시험을 도는 파이썬(`<관제소 홈>/spk-venv`), 없으면 빈 글."""
+    py = wdhome.path("spk-venv", "bin", "python")
+    return py if os.access(py, os.X_OK) else ""
+
+
+def spk_touched(wd=None):
+    """이 트리가 갈라진 뒤 `SPK_PATHS` 를 고쳤나(커밋 안 한 수정까지). 머지 큐의 게이트 트리는 기준 브랜치 끝에 요청을 합친
+    커밋이라 갈라진 자리가 기준 브랜치 끝이고, 남는 차이는 그 요청의 것이다. **못 재면 고친 것으로 친다** — 안 돈 채 초록이 되지 않게."""
+    wd = wd or WD
+    fork = _git_out(wd, "merge-base", SPK_BASE, "HEAD")
+    if not fork:
+        return True
+    return _git_out(wd, "diff", "--name-only", "--no-renames", fork, "--", *SPK_PATHS) != ""
+
+
+def run_spk(timeout=PRECHECK_TIMEOUT_SEC, every=False):
+    """화자 식별 시험 레인 → (상태, 요약, 진 줄들, flaky 쌍들). 상태는 `실행됨`·`실패`·`건너뜀`. `every` 는 고친 경로와 상관없이
+    돈다(전체 시험). 관제소 레인과 같은 자리·같은 env 이고 파이썬만 `spk_python` 이다."""
+    if not every and not spk_touched():
+        return "건너뜀", "이 브랜치가 화자 식별(spk) 파일을 고치지 않았다 · 전체 시험에서는 돈다", [], []
+    python = spk_python()
+    if not python:
+        where = wdhome.shown("spk-venv")
+        return "건너뜀", f"이 머신에 {where} 가 없어 화자 식별(spk) 시험을 돌리지 못했다", [], []
+    cwd, env = lane_place(SPK_LANE)
+    ok, summary, failed, flaky = _pytest_lane(cwd, SPK_TESTS, env=env, timeout=timeout, python=python)
+    return "실행됨" if ok else "실패", summary, failed, flaky
 
 
 def _core_env(lane_env_):
@@ -727,7 +772,9 @@ def run_plugin_personal():
     if not targets:
         return False, f"개인 플러그인 테스트가 없다 — {PERSONAL} 경로를 확인해라", [], []
     cwd, env = lane_place("plugin-personal")
-    return _pytest_lane(cwd, *targets, env=env)
+    par = xdist_args()
+    par = ["-n", str(PERSONAL_WORKERS), *par[2:]] if par else []
+    return _pytest_lane(cwd, *targets, *par, env=env)
 
 
 def run_diff_report():
@@ -950,6 +997,9 @@ def _rerun_pytest(lane, names):
     personal = lane in ("plugin-personal", PERSONAL_PRECHECK_LANE)
     if personal and not os.path.isdir(PERSONAL or ""):
         return {}, "개인 묶음이 없다"
+    python = spk_python() if lane == SPK_LANE else sys.executable
+    if not python:
+        return {}, "spk-venv 가 없다"
     cwd, env = lane_place(lane)
     got, want = {}, {}
     for name in names:
@@ -977,7 +1027,7 @@ def _rerun_pytest(lane, names):
             json.dump([list(files.values()), [w[:2] for w in want.values()], WD], f)
         try:
             # 자식 출력은 버린다 — 시험이 판정 줄과 같은 꼴을 찍으면 그 줄이 판정으로 읽힌다
-            p = subprocess.run([sys.executable, "-c", _RERUN_CHILD, req, out], cwd=cwd, env=_gate_env(_plugin_env(env)),
+            p = subprocess.run([python, "-c", _RERUN_CHILD, req, out], cwd=cwd, env=_gate_env(_plugin_env(env)),
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=RERUN_TIMEOUT_SEC)
             why += f"(pytest rc={p.returncode})"
         except subprocess.TimeoutExpired:
@@ -1171,23 +1221,30 @@ def _in_thread(name, fn, fallback):
     return wait
 
 
-def precheck(timeout=PRECHECK_TIMEOUT_SEC):
-    """짧은 점검(머리말 「짧은 점검을 먼저 돈다」) — 발행 게이트와 개인 플러그인 시험을 스레드로 띄우고 `PRECHECK` 시험을
-    겹쳐 돈 뒤 세 줄을 찍는다 → 셋 다 안 졌나. `짧은점검` 줄을 마지막에 찍는다: 머지 진행 화면은 레인 줄을 받은 때를 그
-    단계의 끝으로 읽으니, 앞에 오면 나머지 둘을 기다린 시간이 다음 단계(pytest)로 넘어간다."""
+def _print_skippable_lane(name, state, summary, failed, flaky):
+    """`건너뜀` 이 있는 pytest 레인(`개인점검`·`spk`)의 줄."""
+    if state == "건너뜀":
+        print(f"[claude-test] {name} : 건너뜀 · {summary}")
+    else:
+        _print_pytest_lane(name, state == "실행됨", summary, failed, flaky)
+
+
+def precheck(timeout=PRECHECK_TIMEOUT_SEC, every_spk=False):
+    """짧은 점검(머리말 「짧은 점검을 먼저 돈다」) — 발행 게이트와 개인 플러그인 시험, 화자 식별 시험(`every_spk` 는 `run_spk` 의
+    `every`)을 스레드로 띄우고 `PRECHECK` 시험을 겹쳐 돈 뒤 네 줄을 찍는다 → 넷 다 안 졌나. `짧은점검` 줄을 마지막에 찍는다: 머지 진행 화면은 레인 줄을 받은 때를 그
+    단계의 끝으로 읽으니, 앞에 오면 나머지를 기다린 시간이 다음 단계(pytest)로 넘어간다."""
     wait_pg = _in_thread("pubgate-lane", run_pubgate, lambda why: ("실패", why, []))
     wait_ps = _in_thread("personal-precheck-lane", lambda: run_precheck_personal(timeout),
                          lambda why: ("실패", why, [], []))
+    wait_spk = _in_thread("spk-lane", lambda: run_spk(timeout, every_spk), lambda why: ("실패", why, [], []))
     ok, summary, failed, flaky = run_precheck(timeout)
     pg_state, pg_sum, pg_hits = wait_pg()
-    ps_state, ps_sum, ps_failed, ps_flaky = wait_ps()
+    ps, spk = wait_ps(), wait_spk()
     _print_pubgate(pg_state, pg_sum, pg_hits)
-    if ps_state == "건너뜀":
-        print(f"[claude-test] {PERSONAL_PRECHECK_LANE} : 건너뜀 · {ps_sum}")
-    else:
-        _print_pytest_lane(PERSONAL_PRECHECK_LANE, ps_state == "실행됨", ps_sum, ps_failed, ps_flaky)
+    _print_skippable_lane(PERSONAL_PRECHECK_LANE, *ps)
+    _print_skippable_lane(SPK_LANE, *spk)
     _print_pytest_lane(PRECHECK_LANE, ok, summary, failed, flaky)
-    return ok and "실패" not in (pg_state, ps_state)
+    return ok and "실패" not in (pg_state, ps[0], spk[0])
 
 
 def main(argv=()):
@@ -1211,7 +1268,7 @@ def main(argv=()):
     # 머리말을 `경고` 로 두어 `gate_marks` 세 줄과 겹치지 않게 한다.
     if warn:
         print(f"[claude-test] 경고 : {warn}", flush=True)
-    green = precheck(PRECHECK_ONLY_TIMEOUT_SEC if only_precheck else PRECHECK_TIMEOUT_SEC)
+    green = precheck(PRECHECK_ONLY_TIMEOUT_SEC if only_precheck else PRECHECK_TIMEOUT_SEC, every_spk=not only_precheck)
     if only_precheck or not (green or no_stop):
         if not only_precheck:
             print("[claude-test] 멈춤 · 짧은 점검이 져서 나머지 시험은 돌지 않았다")

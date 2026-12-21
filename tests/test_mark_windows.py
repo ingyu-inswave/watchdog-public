@@ -105,7 +105,7 @@ def test_docs_html_gets_bar_then_float_toggle():
                                docs_page.HTML_TYPE).decode("utf-8")
     assert out.index("<body>") < out.index('class="topmark markfloat"') < out.index("<p>D</p>")
     assert docs_page._bar().decode("utf-8") in out
-    assert "<script>" + ui.MARK_JS in out          # 문서 CSP 는 inline 허용 — nonce 없음
+    assert "<script>" + ui.MARK_STORE_JS + "\n;\n" + ui.MARK_JS in out          # 문서 CSP 는 inline 허용 — nonce 없음
     # 바 없는(속성 붙은 body) 문서는 종전대로 손대지 않는다
     raw = b'<html><body class="x">D</body></html>'
     assert docs_page.adapt_html(raw, docs_page.HTML_TYPE) == raw

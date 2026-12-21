@@ -327,6 +327,17 @@ CATALOG = {
         "run": "secretary_renew",
         "seed": [("*", "04:30")],
     },
+    # 조수 낮 교체(이슈 #20568 판 2) — 맥락이 문턱을 넘고 한참 조용한 조수에게 원장 갱신과 교체를 시킨다(`secretary.swap_pass`). 배치 10분
+    # tick 이 부른다(`secretary_swap_tick`, `pan-wake` 와 같은 꼴) — 이 잡의 켬·끔과 이력이 그 몫을 든다. 자동 실행 세 조건: ① 무엇을 할지는
+    # 코드(`secretary._swap_why`)가 정하고 ② 이 잡을 끄거나 스케줄을 모두 끄면 tick 이 아무것도 안 하며 ③ 시켰거나 못 한 tick 마다
+    # `batch_run` 한 줄이 남는다(안 시킨 tick 은 하루 144줄이라 남기지 않는다). 스케줄 실행(공장값 매일 13:30)과 「지금 실행」은 같은 판정을
+    # 한 번 돌고 조수마다 까닭을 한 줄로 답한다. command 다 — 교체는 조수가 자기 턴에서 한다. 문턱·조용한 시간은 설정 「조수」 카드다.
+    "secretary-swap": {
+        "name": "조수 낮 교체(10분마다)",
+        "action": "command",
+        "run": "secretary_swap",
+        "seed": [("*", "13:30")],
+    },
     # 이슈 관리인(이슈 #914) — 판정 대기 백로그를 위임 정책 안에서 처리하는 정기 세션.
     # 평일 09·13·17시. 볼 이슈가 0건이거나 앞 회차 실행권이 열려 있으면 게이트가 접는다.
     # 실행권은 발사가 성사된 자리(발사 후 훅)에서만 연다 — `AFTER_LAUNCH` 머리말과 같은
@@ -536,6 +547,7 @@ RUNNERS = {
     "usage_scan": usagescan.run_batch,
     "usage_share": usageshare.run_batch,
     "secretary_renew": secretary.run_batch,
+    "secretary_swap": secretary.run_swap,
     "stale_sweep": stalesweep.run_batch,
     "tmp_sweep": tmpsweep.run_batch,
 }
@@ -1255,6 +1267,15 @@ def catalog_off(conn, catalog_key):
     if job is None:
         return tracker.setting_get(conn, register_marker_key(catalog_key), "") == "1"
     return not job["enabled"] or not any(s.get("enabled", 1) for s in tracker.batch_schedules(conn, job["id"]))
+
+
+def catalog_next_run(conn, catalog_key, now):
+    """카탈로그 잡의 `now` 다음 예정 시각(`datetime`, 로컬 naive). 잡이 없거나 저절로 안 돌면(`catalog_off`) None. 읽기만 한다."""
+    job = tracker.batch_job_by_key(conn, catalog_key)
+    if job is None or catalog_off(conn, catalog_key):
+        return None
+    text = next_run(job, tracker.batch_schedules(conn, job["id"]), now)
+    return None if text == "-" else _dt.datetime.strptime(text, "%Y-%m-%d %H:%M")
 
 
 def when_text(when):
@@ -3985,6 +4006,7 @@ def fill_launch_queue(now=None):
     launched, lines = 0, []
     conn = tracker.connect()
     try:
+        repos.free_stops(conn)            # 저장소가 정해진 이슈의 멈춤부터 푼다(이슈 #20596) — 이번 tick 의 후보가 된다
         cap = pace.cap(conn, "queue")     # 처리량 단계를 탄 상한(이슈 #20511) — 멈춤이면 0 이라 아래서 접는다
         if cap <= 0:
             return 0, ""
@@ -5002,6 +5024,28 @@ def wake_tick(now=None) -> tuple[int, str]:
         conn.close()
 
 
+def secretary_swap_tick(now=None) -> tuple[int, str]:
+    """배치 tick 의 「조수 낮 교체」 몫(이슈 #20568 판 2) — 10분마다 시킬 조수를 본다. (시킨 수, 요약).
+
+    배치 예외 세 조건은 잡 「조수 낮 교체」에 싣는다 — 무엇을 시킬지는 `secretary.swap_pass`(코드), 잡이 꺼졌거나 켜진 스케줄이 없으면
+    (`catalog_off`) 아무것도 안 하고, 시켰거나 못 한 조수가 있으면 그 줄만 잡에 `batch_run` 으로 남긴다(`wake_tick` 과 같은 꼴 — 안 시킨
+    tick 은 줄을 안 남긴다). `now` 는 epoch 초이고, 안 주거나 tick 인자(날짜 글)면 지금이다."""
+    ts = float(now) if isinstance(now, (int, float)) else time.time()
+    conn = tracker.connect()
+    try:
+        job = tracker.batch_job_by_key(conn, "secretary-swap")
+        if job is None or catalog_off(conn, "secretary-swap"):
+            return 0, ""
+        sent, failed, lines = secretary.swap_pass(conn, now=ts, quiet=True)
+        if not (sent or failed):
+            return 0, ""
+        summary = "; ".join(lines)
+        tracker.batch_mark_run(conn, job["id"], None, "", failed == 0, f"[10분 차례] {summary}", consume=False)
+        return sent, summary
+    finally:
+        conn.close()
+
+
 # ── 조건 대상이 끝나면 날짜 전에 깨운다(이슈 #20348) ─────────────────────────────
 
 _MERGE_FAIL = ("failed", "canceled")
@@ -5281,11 +5325,11 @@ def _decision_answer_text(conn, iid, left=0, dids=()):
         rows = conn.execute(
             "SELECT seq, title, answer FROM issue_decision WHERE issue_id=? AND state='answered'"
             " ORDER BY answered_at DESC, id DESC LIMIT 1", (iid,)).fetchall()
-    # 답 그림 꼬리(이슈 #2394)는 답 앞 80자 자르기에서 빼서 따로 전문을 싣는다 — 잘리면 경로가 반쪽이 된다.
+    # 답에 붙은 그림·파일 꼬리(이슈 #2394·#20600)는 답 앞 80자 자르기에서 빼서 따로 전문을 싣는다 — 잘리면 경로가 반쪽이 된다.
     import decisions as dmod  # 지연 import — 두 모듈은 서로 함수 안에서만 부른다
     heads, imgs = [], []
     for d in rows[:ANSWER_TEXT_MAX]:
-        text, img = dmod.split_answer_images(d["answer"])
+        text, img = dmod.split_answer_tail(d["answer"])
         heads.append(f"{iid}.{d['seq']} {(d['title'] or '')[:40]} → {text[:80]}")
         if img:
             imgs.append(img)
@@ -5431,8 +5475,8 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
     비사람 출처(`default-auto`·`session-default`·`session-decided` 등)는 표식을 그대로
     둔다. ③ 이미 닫힌(`done`) 이슈에 표식이 남은 판 — 답의 출처나 남은 결정보다 먼저
     걸러 표식만 뗀다. 이슈를 닫을 때 완료 전이(`tracker.update`)가 표식을 먼저 떼므로
-    드물게만 닿는다. ⑤ 마지막 답이 저장소 카드의 「현 상태 유지」(글 답도)인 판(`repos.unkeyed_answer`, 이슈 #20179 판 2) — 발사
-    없이 표식만 뗀다(띄우면 같은 카드가 곧바로 다시 선다). 그 완료 전이와 손으로 끄는 `issue-wait-decision --off` 는 이 함수
+    드물게만 닿는다. ⑤ 저장소 카드에 고르지 않고 답한 판(`repos.kept_card`, 이슈 #20596) — 발사 없이
+    표식만 뗀다. 머리가 「사람이 띄울 판」을 달아 두어 다른 무인 길도 안 띄운다. 그 뒤에 온 다른 결정의 답은 산 세션이 있으면 넣는다. 그 완료 전이와 손으로 끄는 `issue-wait-decision --off` 는 이 함수
     밖의 길이다.
 
     조수 이슈(이슈 #20111)는 결정이 남아도 사람 답이면 띄운다 — 카드가 서로 다른 부탁이라, 다 기다리면 승인한 일이 남의 답에
@@ -5459,6 +5503,7 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
             repos.apply_repo_answer(conn, iid)
         except repos.NoLaunchRepo as e:
             _log(f"[결정 재개] 저장소 카드 답을 꼬리표로 못 달았다 — {e}")
+        repos.keep_stop(conn, iid, once=True)      # 고르지 않은 답이면 어느 무인 길도 다시 안 묻게 멈춘다(이슈 #20596)
 
     # 산 세션에 답 넣기(이슈 #2098) — 답 경로의 사람 답 하나하나가 대상이다. 보류를 푸는 tick
     # (`hold-release`)은 옛 답을 다시 부르는 길이라 넣지 않고, 세션 경로 답(`user-via-session`·
@@ -5516,7 +5561,8 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
     # 기다린다 — 그 밖은 깨울 이벤트가 다시 오지 않는 낡은 태그라
     # 지나친다(재리뷰 N1, 로그 없음). `push` 는 다음 push 가 같은 판을 다시
     # 집어 스스로 풀리므로 조건 없이 기다린다.
-    kind = issues._wait_kind(row["tags"])
+    kept = repos.kept_card(conn, iid)          # 멈춘 판은 push·머지 재개도 안 띄운다 — 띄운다고 적지 않는다
+    kind = "" if kept is not None else issues._wait_kind(row["tags"])
     if kind == "push":
         return "waiting", _log("[결정 재개 대기] wait:push 가 함께 달려 "
                                "있다 — push 재개가 발사한다")
@@ -5612,14 +5658,20 @@ def resume_on_decision(conn, iid, *, by, source, allow_launch=True, dids=()):
                                    "푸는 tick(10분 이내)에 발사한다")
         return "skipped", _log("[결정 재개 안 함] 사람이 내린 보류다 — 풀고 "
                                "관제소에서 발사해라")
-    if repos.unkeyed_answer(conn, iid) is not None:
-        # 저장소 카드에 「현 상태 유지」(글 답도)로 답했다(이슈 #20179 판 2 리뷰 Important 1) — 꼬리표 없이 「안 정함」에 둔다. 여기서
-        # 띄우면 발사 자리가 같은 카드를 곧바로 다시 올린다(카드 둘·알림 둘). 표식만 떼고 알림은 내지 않는다 — 답한 사람이 앞에 있다.
-        # 다시 묻는 것은 다음의 진짜 무인 발사(발사 큐·push/머지 재개·인계 후속)다. 조정 이슈도 같다 — 조정자 세대 발사가 같은 발사
-        # 자리(`kind="auto"`)를 지나 같은 카드를 다시 올린다(재리뷰 실측).
+    if kept is not None:
+        # 저장소 카드에 「현 상태 유지」(글 답도)로 답했다 — 「안 정함」에 둔다. 여기서 띄우면 발사 자리에서 되돌아오기만 한다. 알림은 내지
+        # 않는다 — 답한 사람이 앞에 있다. 조정 이슈도 같다(조정자 세대 발사가 같은 발사 자리를 지난다).
+        by_card = repos.last_answer(conn, iid, kept)
+        if push and not left and not by_card:
+            st, line = _push_answer_to_live(conn, iid, _log, dids=dids, tail="저장소를 안 골라 새 세션은 띄우지 않는다")
+            if st in ("delivered", "held"):
+                tracker.claim_issue_tag(conn, iid, tag)
+                return st, line
         tracker.claim_issue_tag(conn, iid, tag)
-        return "skipped", _log("[결정 재개 안 함] 저장소 카드에 저장소를 고르지 않고 답했다(현 상태 유지나 글 답) — "
-                               "저장소를 고른 뒤 띄운다")
+        why = repos.kept_text(iid, kept["seq"])
+        said = f"{repos.STOP_HEAD} {why}"
+        # 머리가 방금 같은 까닭을 남겼으면 줄을 더하지 않는다
+        return "skipped", said if by_card and tracker.logs(conn, iid)[0]["text"] == said else _log(f"[결정 재개 안 함] {why}")
     if not allow_launch:
         line = _log("[결정 재개 보류] 한 tick 발사 상한(PUSH_RESUME_MAX) "
                     "초과 — 발사는 관제소에서")
@@ -8550,6 +8602,13 @@ if __name__ == "__main__":
             print(f"[batch] pan-wake-tick: {_summary}", file=sys.stderr, flush=True)
     except Exception as _e:                                 # noqa: BLE001
         print(f"[batch] pan-wake-tick 실패: {_e}", file=sys.stderr, flush=True)
+    try:
+        # 조수 낮 교체 10분 몫(이슈 #20568 판 2) — 잡이 꺼졌으면 그 자리에서 돌아간다. 시킨 조수의 턴은 다음 tick 에 끝나 있다.
+        _n, _summary = secretary_swap_tick(_now_arg)
+        if _summary:
+            print(f"[batch] secretary-swap-tick: {_summary}", file=sys.stderr, flush=True)
+    except Exception as _e:                                 # noqa: BLE001
+        print(f"[batch] secretary-swap-tick 실패: {_e}", file=sys.stderr, flush=True)
     try:
         # 한도로 선 세션 깨우기(이슈 #20275) — 계정 여유 재개 바로 앞이다. 활성 계정에 여유가 없거나 끈 설정이면 그 자리에서 돌아간다.
         _n, _summary = limit_wake(_now_arg)

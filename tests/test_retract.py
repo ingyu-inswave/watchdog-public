@@ -142,6 +142,15 @@ def test_retention_size_and_job_alarms_pair_with_their_own_recovery(conn):
     assert _res(conn, size) is True
 
 
+def test_retention_shared_job_notice_pairs_with_its_recovery(conn):
+    """같은 정리 잡을 쓰는 자리들의 묶음 알림(이슈 #20601)도 주소와 제목 끝말로 짝을 찾는다."""
+    url = f"{BASE}/retention#jobs"
+    row = _note(conn, "watch_fail", "🔴 보관: 「작업 폴더 정리」 정리 잡 실패", url=url)
+    assert _res(conn, row) is False
+    _note(conn, "watch_ok", "✅ 보관: 「작업 폴더 정리」 정리 잡 정상", url=url)
+    assert _res(conn, row) is True
+
+
 def test_retention_unlisted_bundle_is_never_resolved(conn):
     """대장 밖 자리 알림은 여러 곳의 묶음이라 복구 알림 하나와 짝지을 수 없다 — 판정 없음."""
     url = f"{BASE}/retention#unlisted"

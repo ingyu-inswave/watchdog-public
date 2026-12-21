@@ -113,7 +113,7 @@ def items(conn, iid, *, threads):
 def dec_items(conn, iid, *, threads):
     """결정 카드에 쓴 글의 목록 항목(이슈 #20260) — 꼴은 `items` 항목과 같다. `mid` 는 `dec-<결정 id>`(짝 기록 값과 같다 — `config.SRC_MID_RE`),
     `key` 는 흐름 말풍선 열쇠 `m:dec-<id>`(`talkflow.DEC_MINE_KEY`), 회차는 답한 시각에 돌던 회차(그 시각보다 늦지 않게 뜬 마지막
-    실 — 오가기가 그 회차부터 불러와 말풍선을 찾는다), `files` 는 답 그림(첨부 표에 남은 것)."""
+    실 — 오가기가 그 회차부터 불러와 말풍선을 찾는다), `files` 는 답에 붙은 그림·파일(첨부 표에 남은 것)."""
     import decisions               # 늦은 import — decisions 가 ui 를 싣는다
     out = []
     names = {int(r["id"]): (r.get("name") or "") for r in tracker.files_for(conn, iid)}
@@ -123,8 +123,9 @@ def dec_items(conn, iid, *, threads):
         for th in threads:
             if th.get("at") and timeline.norm(th["at"]) <= at:
                 t = th
-        files = [{"id": fid, "name": names[fid], "img": True}
-                 for _n, fid in decisions.answer_images(d.get("answer") or "") if fid in names]
+        imgs, others = decisions.answer_attached(d.get("answer") or "")
+        files = [{"id": fid, "name": names[fid], "img": img}
+                 for part, img in ((imgs, True), (others, False)) for _n, fid in part if fid in names]
         out.append({"mid": f"dec-{int(d['id'])}", "n": t["n"] if t else None, "sid8": t["sid8"] if t else "",
                     "created": at, "text": text, "files": files,
                     "who": DEC_WHO.format(iid=int(d["issue_id"]), seq=int(d["seq"])),

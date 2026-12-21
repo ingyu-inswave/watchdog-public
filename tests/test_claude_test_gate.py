@@ -273,10 +273,10 @@ def test_lane_lines_come_in_the_declared_order(gate, monkeypatch, capsys):
     assert gate.main() == 0
     out = capsys.readouterr().out
     names = [l.split(" : ")[0].removeprefix("[claude-test] ") for l in out.splitlines() if " : " in l]
-    assert names == ["pubgate", "개인점검", "짧은점검", "pytest", "plugin-" + "-".join(gate.PROJECT_PLUGINS),
+    assert names == ["pubgate", "개인점검", "spk", "짧은점검", "pytest", "plugin-" + "-".join(gate.PROJECT_PLUGINS),
                      "plugin-personal", "plugin-hooks", "diff-report", "판정"]
-    assert gate_stages.gate_plan("claude") == tuple(names[2:8])
-    assert gate_stages.DEFAULT_LANES["claude"] == tuple(names[:2])
+    assert gate_stages.gate_plan("claude") == tuple(names[3:9])
+    assert gate_stages.DEFAULT_LANES["claude"] == tuple(names[:3])
 
 
 def test_without_a_personal_bundle_the_personal_lane_is_skipped_not_red(gate, monkeypatch, capsys):
@@ -647,9 +647,15 @@ def test_pinned_env_has_no_personal_path(gate, monkeypatch):
 
 _REAL_LANE_TESTS = {"test_precheck_lane_runs_the_listed_files_like_the_console_lane",     # #20121
                     "test_personal_precheck_runs_the_listed_files_like_the_personal_lane",
+                    "test_personal_lane_runs_in_parallel_when_xdist_is_there",
                     "test_personal_precheck_drops_a_missing_file_and_says_so",
                     "test_personal_precheck_without_files_is_skipped",
                     "test_rerun_uses_the_cwd_and_env_of_that_lane",
+                    # 화자 식별 시험 레인 자체 테스트(이슈 #20520)
+                    "test_spk_lane_runs_with_its_own_python_like_the_console_lane",
+                    "test_spk_lane_is_skipped_without_the_venv_and_says_so",
+                    "test_spk_lane_in_the_short_check_runs_only_when_spk_changed",
+                    "test_rerun_of_spk_without_the_venv_is_not_measured",
                     "test_claude_test_runs_three_lanes",
                     "test_plugin_lanes_are_red_without_their_tests",
                     "test_personal_place_follows_the_config_rule",          # 진짜 `PERSONAL` 값을 잰다
@@ -681,6 +687,7 @@ def _stub_slow_lanes(request, monkeypatch):
     monkeypatch.setattr(g, "PERSONAL", "/stub/watchdog-personal")
     monkeypatch.setattr(g, "run_precheck", lambda *a: (True, "307 passed in 30.00s", [], []))
     monkeypatch.setattr(g, "run_precheck_personal", lambda *a: ("실행됨", "114 passed in 5.00s", [], []))
+    monkeypatch.setattr(g, "run_spk", lambda *a: ("실행됨", "130 passed in 5.00s", [], []))
     monkeypatch.setattr(g, "run_plugin_project", lambda: (True, "512 passed", [], []))
     monkeypatch.setattr(g, "run_plugin_personal", lambda: (True, "140 passed", [], []))
     monkeypatch.setattr(g, "run_plugin_hooks", lambda: (True, "3/3 파일 rc=0", [], []))
@@ -840,7 +847,7 @@ def test_only_precheck_runs_the_two_checks_and_nothing_else(gate, monkeypatch, c
     assert gate.main(["--only", "precheck"]) == 0
     out = capsys.readouterr().out
     names = [l.split(" : ")[0].removeprefix("[claude-test] ") for l in out.splitlines() if " : " in l]
-    assert names == ["pubgate", "개인점검", "짧은점검", "판정"] and "멈춤" not in out
+    assert names == ["pubgate", "개인점검", "spk", "짧은점검", "판정"] and "멈춤" not in out
     monkeypatch.setattr(gate, "run_precheck", lambda *a: (False, "rc=1 · 1 failed", [], []))
     assert gate.main(["--only", "precheck"]) == 1
     assert capsys.readouterr().out.splitlines()[-1] == "[claude-test] 판정 : RED"
@@ -919,6 +926,19 @@ def test_personal_precheck_runs_the_listed_files_like_the_personal_lane(gate, mo
     assert quick["env"]["WATCHDOG_TEST_PLUGIN_PATH"] == str(personal) and quick["env"]["WATCHDOG_TREE"] == gate.WD
 
 
+def test_personal_lane_runs_in_parallel_when_xdist_is_there(gate, monkeypatch, tmp_path):
+    """개인 레인도 병렬이다 — 직렬 약 245초(시험 1,480건)가 전체 시험을 게이트 시한 1500초 밖으로 밀었다(이슈 #20605). xdist 없는 기계는 직렬."""
+    _personal_bundle(gate, monkeypatch, tmp_path, *gate.PRECHECK_PERSONAL)
+    seen = []
+    monkeypatch.setattr(gate.subprocess, "run", lambda argv, *a, **k: seen.append(argv) or _cp(0, "3 passed in 1.0s\n"))
+    for par in (["-n", "auto", "--dist", "worksteal"], []):
+        monkeypatch.setattr(gate, "xdist_args", lambda par=par: par)
+        assert gate.run_plugin_personal()[0]
+    many, serial = seen
+    at = many.index("-n")
+    assert many[at:at + 4] == ["-n", str(gate.PERSONAL_WORKERS), "--dist", "worksteal"] and "-n" not in serial
+
+
 def test_personal_precheck_drops_a_missing_file_and_says_so(gate, monkeypatch, tmp_path):
     """그 파일들은 다른 저장소(claude-home)에 산다 — 거기서 이름이 바뀌었다고 관제소 머지가 다 빨강이 되면 안 된다."""
     import gate_stages
@@ -946,6 +966,7 @@ def test_personal_precheck_without_files_is_skipped(gate, monkeypatch, capsys, t
     monkeypatch.setattr(gate.subprocess, "run", lambda *a, **k: pytest.fail("돌 파일이 없는데 pytest 를 불렀다"))
     monkeypatch.setattr(gate, "run_precheck", lambda *a: (True, "307 passed in 30.00s", [], []))
     monkeypatch.setattr(gate, "run_pubgate", lambda *a, **k: ("실행됨", "고객사 0 in 30.00s", []))
+    monkeypatch.setattr(gate, "run_spk", lambda *a: ("건너뜀", "", [], []))
     monkeypatch.setattr(gate, "wrong_tree_warning", lambda cwd=None: None)
     assert gate.main(["--only", "precheck"]) == 0
     out = capsys.readouterr().out
@@ -975,10 +996,130 @@ def test_personal_precheck_exception_is_red(gate, monkeypatch, capsys):
     assert "[claude-test] 개인점검 : 실패 · " in capsys.readouterr().out
 
 
-def test_the_three_prechecks_overlap(gate, monkeypatch, capsys):
-    """셋이 다 시작해야 하나라도 끝난다 — 차례로 돌면 문턱(barrier)이 깨져 빨강이다. 시한은 짧은 점검과 같은 값이다."""
+# ── 화자 식별 시험 레인 `spk`(이슈 #20520) ────────────────────────────
+
+def _spk_venv(monkeypatch, tmp_path, made=True):
+    """가짜 관제소 홈 — `made` 면 `spk-venv` 의 파이썬이 이 파이썬이다."""
+    home = tmp_path / "wdhome"
+    (home / "spk-venv" / "bin").mkdir(parents=True)
+    py = home / "spk-venv" / "bin" / "python"
+    if made:
+        py.symlink_to(sys.executable)
+    monkeypatch.setenv("WATCHDOG_HOME", str(home))
+    return str(py)
+
+
+def test_spk_lane_runs_with_its_own_python_like_the_console_lane(gate, monkeypatch, tmp_path):
+    """관제소 레인과 같은 자리·같은 env 이고 파이썬만 venv 것이다. 시스템 파이썬에는 numpy·soundfile 이 없어 수집에서 진다."""
+    py, seen = _spk_venv(monkeypatch, tmp_path), []
+
+    def spy(argv, *a, **k):
+        seen.append((argv, k))
+        return _cp(0, "130 passed in 5.00s\n")
+    monkeypatch.setattr(gate.subprocess, "run", spy)
+    assert gate.run_spk(77, True) == ("실행됨", "130 passed in 5.00s", [], [])
+    assert gate.run_precheck(77)[0]
+    (argv, spk), (_argv, core) = seen
+    assert argv[:4] == [py, "-m", "pytest", os.path.join("plugins", "meetings", "spk")] and "-n" not in argv
+    assert spk["cwd"] == core["cwd"] == gate.WD and spk["env"] == core["env"] and spk["timeout"] == 77
+    assert glob.glob(os.path.join(gate.WD, gate.SPK_TESTS, "test_*.py")), "가리키는 자리에 시험이 없다"
+    assert all(os.path.exists(os.path.join(gate.WD, p)) for p in gate.SPK_PATHS), "켜는 경로가 옮겨졌다"
+
+
+def test_spk_flaky_rerun_keeps_the_venv_python(gate, monkeypatch, tmp_path):
+    seen = []
+
+    def spy(argv, *a, **k):
+        seen.append(argv[0])
+        return _cp(1, "FAILED a.py::t - x\n1 failed in 1.00s\n") if len(seen) == 1 else _cp(0, "1 passed in 1.00s\n")
+    monkeypatch.setattr(gate.subprocess, "run", spy)
+    assert gate._pytest_lane(str(tmp_path), "a.py", python="/venv/python")[0] is True
+    assert seen == ["/venv/python"] * 2
+
+
+def test_spk_lane_is_skipped_without_the_venv_and_says_so(gate, monkeypatch, tmp_path):
+    _spk_venv(monkeypatch, tmp_path, made=False)
+    monkeypatch.setattr(gate.subprocess, "run", lambda *a, **k: pytest.fail("venv 가 없는데 pytest 를 불렀다"))
+    state, summary, failed, flaky = gate.run_spk(77, True)
+    assert (state, failed, flaky) == ("건너뜀", [], []) and "spk-venv 가 없어" in summary
+
+
+def test_spk_lane_in_the_short_check_runs_only_when_spk_changed(gate, monkeypatch, tmp_path):
+    """머지 큐의 게이트 트리(기준 브랜치 끝 + `--no-ff` 머지)에서 그 요청이 고친 것만 본다 — 기준 브랜치가 그새 고친 spk 는
+    이 요청의 것이 아니다. 기준 브랜치를 못 찾으면 돈다."""
+    wd = tmp_path / "wd"
+    (wd / "plugins" / "meetings" / "spk").mkdir(parents=True)
+    spk = wd / "plugins" / "meetings" / "spk" / "pilot.py"
+    spk.write_text("a = 1\n")
+    (wd / "ui.py").write_text("a = 1\n")
+    for k in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{k}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{k}_EMAIL", "t@example.invalid")
+    _git(wd, "init", "-q", "-b", "main")
+    _git(wd, "add", "-A")
+    _git(wd, "commit", "-qm", "0")
+    _git(wd, "branch", "other")
+    _git(wd, "branch", "voice")
+
+    def commit(branch, path):
+        _git(wd, "checkout", "-q", branch)
+        path.write_text(f"a = '{branch}'\n")
+        _git(wd, "commit", "-qam", branch)
+    commit("other", wd / "ui.py")
+    commit("voice", spk)
+    _git(wd, "checkout", "-q", "main")
+    (wd / "plugins" / "meetings" / "spk" / "diarize.py").write_text("b = 1\n")     # 기준 브랜치가 고친 spk
+    _git(wd, "add", "-A")
+    _git(wd, "commit", "-qm", "main spk")
+    monkeypatch.setattr(gate, "WD", str(wd))
+    monkeypatch.setattr(gate, "_pytest_lane", lambda *a, **k: (True, "130 passed in 5.00s", [], []))
+    _spk_venv(monkeypatch, tmp_path)
+
+    def merged(branch):
+        _git(wd, "checkout", "-q", "--detach", "main")
+        _git(wd, "merge", "-q", "--no-ff", branch, "-m", "M")
+        return gate.run_spk(77)[0]
+    assert merged("voice") == "실행됨" and merged("other") == "건너뜀"
+    assert gate.run_spk(77, True)[0] == "실행됨", "전체 시험은 고친 경로와 상관없이 돈다"
+    _git(wd, "checkout", "-q", "other")
+    assert gate.run_spk(77)[0] == "건너뜀"
+    spk.write_text("a = 'editing'\n")
+    assert gate.run_spk(77)[0] == "실행됨", "커밋 안 한 수정"
+    _git(wd, "checkout", "-q", "--", ".")
+    _git(wd, "branch", "-qD", "main")
+    assert gate.run_spk(77)[0] == "실행됨", "못 재면 돈다"
+
+
+def test_spk_result_counts_in_the_verdict(gate, monkeypatch, capsys):
+    """진 spk 는 짧은 점검도 전체 시험도 빨강으로 만들고, 건너뛴 것은 초록 그대로다. 전체 시험만 경로를 안 가린다."""
+    _no_full_lanes(gate, monkeypatch)
+    seen = []
+
+    def red(_t, every):
+        seen.append(every)
+        return "실패", "rc=1 · 1 failed in 5.00s", ["FAILED plugins/meetings/spk/test_pilot.py::t - x"], []
+    monkeypatch.setattr(gate, "run_spk", red)
+    for argv in (["--only", "precheck"], []):
+        assert gate.main(argv) == 1
+        out = capsys.readouterr().out
+        assert "[claude-test] spk : 실패 · " in out and "spk 진 테스트 · FAILED plugins/meetings/spk/test_pilot.py::t" in out
+    assert seen == [False, True]
+    monkeypatch.setattr(gate, "run_spk", lambda *a: ("건너뜀", "venv 가 없다", [], []))
+    assert gate.main(["--only", "precheck"]) == 0
+    out = capsys.readouterr().out
+    assert "[claude-test] spk : 건너뜀 · venv 가 없다" in out and "spk : 실행됨" not in out
+
+
+def test_rerun_of_spk_without_the_venv_is_not_measured(gate, monkeypatch, tmp_path, capfd):
+    _spk_venv(monkeypatch, tmp_path, made=False)
+    code, lines = _again(gate, capfd, "spk=plugins/meetings/spk/test_pilot.py::test_x")
+    assert code == 2 and not lines
+
+
+def test_the_prechecks_overlap(gate, monkeypatch, capsys):
+    """넷이 다 시작해야 하나라도 끝난다 — 차례로 돌면 문턱(barrier)이 깨져 빨강이다. 시한은 짧은 점검과 같은 값이다."""
     import threading
-    together, seen = threading.Barrier(3, timeout=10), []
+    together, seen = threading.Barrier(4, timeout=10), []
     _all_lanes_green(gate, monkeypatch)
 
     def lane(result):
@@ -989,9 +1130,11 @@ def test_the_three_prechecks_overlap(gate, monkeypatch, capsys):
         return run
     monkeypatch.setattr(gate, "run_precheck", lane((True, "307 passed", [], [])))
     monkeypatch.setattr(gate, "run_precheck_personal", lane(("실행됨", "114 passed", [], [])))
+    monkeypatch.setattr(gate, "run_spk", lane(("실행됨", "130 passed", [], [])))
     monkeypatch.setattr(gate, "run_pubgate", lane(("실행됨", "고객사 0", [])))
     assert gate.main() == 0, capsys.readouterr().out
-    assert sorted(seen) == [(), (gate.PRECHECK_TIMEOUT_SEC,), (gate.PRECHECK_TIMEOUT_SEC,)]
+    t = gate.PRECHECK_TIMEOUT_SEC
+    assert sorted(seen) == [(), (t,), (t,), (t, True)]
 
 
 # ── `--no-stop`(이슈 #20121 판 3) ────────────────────────────────────
@@ -1344,13 +1487,13 @@ def test_env():
 """
 
 
-@pytest.mark.parametrize("lane", ["pytest", "짧은점검", "개인점검", "plugin-proj1", "plugin-personal", "diff-report"])
+@pytest.mark.parametrize("lane", ["pytest", "짧은점검", "개인점검", "spk", "plugin-proj1", "plugin-personal", "diff-report"])
 def test_rerun_uses_the_cwd_and_env_of_that_lane(gate, monkeypatch, tmp_path, capfd, lane):
     """진 시험을 다른 자리·다른 env 로 다시 돌면 다른 것을 잰다 — 같은 시험을 레인이 돌 때와 `--rerun` 이 돌 때 자식이 본
     값을 댄다. 부르는 셸의 값은 어느 쪽도 안 쓴다."""
     import json
     wd, personal = tmp_path / "wd", tmp_path / "personal"
-    place = {"pytest": wd / "tests", "짧은점검": wd / "tests", "plugin-proj1": wd / "plugins" / "proj1" / "tests",
+    place = {"pytest": wd / "tests", "짧은점검": wd / "tests", "spk": wd / "plugins" / "meetings" / "spk", "plugin-proj1": wd / "plugins" / "proj1" / "tests",
              "diff-report": wd / "diff-report", "개인점검": personal / "mine" / "tests",
              "plugin-personal": personal / "mine" / "tests"}
     for d in {*place.values(), wd / "secret-scrub" / "tests"}:
@@ -1363,6 +1506,7 @@ def test_rerun_uses_the_cwd_and_env_of_that_lane(gate, monkeypatch, tmp_path, ca
     monkeypatch.setattr(gate, "PRECHECK", {"tests/test_e.py": ""})
     monkeypatch.setattr(gate, "PRECHECK_PERSONAL", {"mine/tests/test_e.py": ""})
     monkeypatch.setattr(gate, "xdist_args", lambda: [])
+    monkeypatch.setattr(gate, "spk_python", lambda: sys.executable)
     monkeypatch.setattr(gate, "wrong_tree_warning", lambda cwd=None: None)
     for k in ("WATCHDOG_TEST_PLUGINS", "WATCHDOG_TEST_PLUGIN_PATH", "WATCHDOG_TREE"):
         monkeypatch.setenv(k, "/elsewhere")
@@ -1377,6 +1521,7 @@ def test_rerun_uses_the_cwd_and_env_of_that_lane(gate, monkeypatch, tmp_path, ca
             os.path.exists(site)
     run = {"pytest": gate.run_pytest, "짧은점검": gate.run_precheck, "plugin-proj1": gate.run_plugin_project,
            "diff-report": gate.run_diff_report, "개인점검": lambda: gate.run_precheck_personal(60),
+           "spk": lambda: gate.run_spk(60, True),
            "plugin-personal": gate.run_plugin_personal}[lane]
     run()
     by_lane = saw()
@@ -1439,7 +1584,7 @@ def test_skip_leaves_out_that_lane_and_its_line(gate, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     names = [l.split(" : ")[0].removeprefix("[claude-test] ") for l in out.splitlines() if " : " in l]
-    assert names == ["pubgate", "개인점검", "짧은점검", "pytest", "plugin-edgesquare", "plugin-hooks", "diff-report", "판정"]
+    assert names == ["pubgate", "개인점검", "spk", "짧은점검", "pytest", "plugin-edgesquare", "plugin-hooks", "diff-report", "판정"]
     assert out.splitlines()[-1] == "[claude-test] 판정 : 초록"
     assert gate.SKIPPABLE == ("plugin-personal",)
 
@@ -1524,7 +1669,7 @@ def test_pubgate_lane_overlaps_the_precheck(gate, monkeypatch, capsys):
     assert gate.main() == 0
     out = capsys.readouterr().out
     names = [l.split(" : ")[0].removeprefix("[claude-test] ") for l in out.splitlines() if " : " in l]
-    assert names[:4] == ["pubgate", "개인점검", "짧은점검", "pytest"]
+    assert names[:5] == ["pubgate", "개인점검", "spk", "짧은점검", "pytest"]
 
 
 # ── 진 테스트 1회 재실행(이슈 #1322) ─────────────────────────────────
@@ -2064,6 +2209,24 @@ def test_first_reasons_reads_class_param_and_teardown_sections(gate, tmp_path):
     assert got[f"{f}{_LONG}_p[True]"] == "TimeoutError: locator True 5000ms exceeded"
     assert got[f"{f}{_LONG}_p[False]"] == "TimeoutError: locator False 5000ms exceeded"
     assert got[f"{f}test_td"] == "RuntimeError: teardown broke"
+
+
+def test_first_reasons_survives_tracebacks_with_several_frames(gate, tmp_path):
+    """pytest 는 프레임 사이에 `_ _ _ _` 줄을 넣는다 — 절 머리로 읽으면 이유가 빈다(이슈 #20605). 연쇄 예외는 첫 묶음만 쓴다."""
+    body = (
+        "\nimport pytest\n\n\nclass S:\n    def __init__(self):\n        self.start()\n\n"
+        "    def start(self):\n        raise RuntimeError('no thread')\n\n\n"
+        "@pytest.fixture\ndef server():\n    return S()\n\n\n"
+        f"def {_LONG}_setup(server):\n    pass\n\n\n"
+        f"def {_LONG}_body():\n    S()\n\n\n"
+        f"def {_LONG}_chain():\n    try:\n        S()\n    except RuntimeError:\n        raise ValueError('second')\n")
+    text = _first_run(tmp_path, body)
+    assert "\n_ _ _ _" in text and "During handling of" in text, "프레임 구분 줄과 연쇄 예외가 든 출력이어야 재는 뜻이 있다"
+    failed = gate.failed_lines(text)
+    assert sorted(l.split(" ", 1)[0] for l in failed) == ["ERROR", "FAILED", "FAILED"]
+    f = f"tests/test_s.py::{_LONG}"
+    assert gate.first_reasons(text, failed) == {
+        f"{f}_{k}": "RuntimeError: no thread" for k in ("setup", "body", "chain")}
 
 
 def test_first_reason_is_one_line_capped_and_carries_no_gate_mark(gate, tmp_path):

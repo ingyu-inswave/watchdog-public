@@ -231,7 +231,9 @@ def render_shell(target, *, stamp=None, keep=False, solo=None):
     body_attr = (f' data-desk-target="{ui.esc(target)}" data-desk-menu="{ui.esc(menu)}"'
                  f' data-fresh-seq="{int(f_seq)}" data-fresh-boot="{ui.esc(f_boot)}"'
                  # 따로 창 크기(이슈 #20297) — 탭 메뉴 「창으로 떼기」가 `web/popout.js` 로 여는 창의 크기
-                 f' data-popout-size="{ui.esc(ui.popout_size())}"' + (" data-desk-keep" if keep else "") + (" data-desk-solo" if solo else ""))
+                 f' data-popout-size="{ui.esc(ui.popout_size())}"' + (" data-desk-keep" if keep else "") + (" data-desk-solo" if solo else "")
+                 # 폼 토큰(이슈 #20594) — 앱 다리(`web/appbridge.js`)가 읽는다. 칸 하나 꼴에는 토큰을 든 조수 단추가 없어 몸에 단다
+                 + ui._token_attr())
     bar_css = f'<link rel="stylesheet" href="{ui.addr(ui.STATUSBAR_CSS_URL)}">'
     bar_js = f'<script src="{ui.addr(ui.STATUSBAR_JS_URL)}"></script>'
     # 칸 하나 꼴은 지금 화면처럼 서랍·빠른 액션이 Esc 로 닫히고 접힌 레일에 이름이 뜬다 — 그 둘은 셸 문서의 것이라 칸의 스크립트가 못 한다
@@ -266,7 +268,9 @@ def render_shell(target, *, stamp=None, keep=False, solo=None):
             f'<div role="tablist" id="desk-strip" aria-label="칸"{" hidden" if solo else ""}></div>{"" if solo else sec_button()}'
             f'{bars}<main id="desk-slots"></main><aside id="secwin" class="secwin" hidden></aside>{bar_html()}</div>'
             # 보기 값 저장소(이슈 #20317 작업 3) — 셸 문서의 뿌리도 다른 창(칸·따로 창)이 바꾼 값을 따른다. 몸 끝이라 토큰 자리가 다 선 뒤다
-            f'<script src="{ui.addr(ui.VIEW_JS_URL)}"></script>{team_js}{rail_js}</body></html>')
+            f'<script src="{ui.addr(ui.VIEW_JS_URL)}"></script>{team_js}{rail_js}'
+            # 앱 다리(이슈 #20594) — 화면이 넓은 폰·태블릿의 앱은 이 문서가 맨 위다. 셸이 그린 빠른 액션 뒤라 「앱 설정」 칸이 바로 선다
+            f'<script src="{ui.addr(ui.APPBRIDGE_JS_URL)}"></script></body></html>')
 
 
 def sec_button():

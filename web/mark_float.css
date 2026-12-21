@@ -40,8 +40,10 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
 .markhl{position:fixed;z-index:2147483644;pointer-events:none;display:none;border:2px dashed var(--mk-accent);border-radius:4px;background:none}
 .mkdraw{position:fixed;z-index:2147483644;pointer-events:none;display:none;border:2px dashed var(--mk-accent);border-radius:4px;background:var(--mk-fill)}
 .mklayer{position:absolute;left:0;top:0;width:0;height:0;z-index:2147483644;pointer-events:none}
+.mklayer.calm{z-index:2147483642}
 .mkfr{position:absolute;box-sizing:border-box;border:2px solid var(--mk-accent);border-radius:4px;background:var(--mk-fill);pointer-events:none}
 .mkfr.fx{position:fixed}
+.mkfr.calm{background:none}
 .mkfr.cur{pointer-events:auto;cursor:move;touch-action:none}
 .mkno{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 4px;box-sizing:border-box;border-radius:10px;
   background:var(--mk-accent);color:var(--mk-accent-ink);font-size:12px;font-weight:600;line-height:1}
@@ -67,21 +69,37 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
   font:inherit;font-size:16px;resize:vertical}
 .markhead{display:flex;align-items:center;gap:8px}
 .markwhere{flex:1;min-width:0;font-size:12px;color:var(--mk-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mklist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;max-height:304px;overflow:auto}
+.mkgs{flex:none;max-height:304px;margin:-4px;padding:4px;overflow:auto;overscroll-behavior:contain}   /* 4px — 초점 테가 잘리지 않게 */
+.mklist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.mkg+.mkg{margin-top:4px;padding-top:4px;border-top:1px solid var(--mk-border)}
+.mkgh{display:flex;align-items:center;gap:8px}
+.mkgh+.mklist{margin:4px 0}
+.markbox>*{flex:none}
+.markui .mkgt{flex:1;min-width:0;display:flex;align-items:center;gap:8px;min-height:32px;margin:0;padding:0 4px 0 0;border:0;border-radius:8px;background:none;color:var(--mk-text);
+  font:inherit;text-align:left;cursor:pointer;box-shadow:none}
+.mkar{flex:none;width:16px;color:var(--mk-muted)}
+.markui button:focus-visible{outline:2px solid var(--mk-accent);outline-offset:-2px}
+.mkgn{flex:0 1 auto;min-width:2em;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mkgc,.mkgw{font-size:12px;color:var(--mk-muted);white-space:nowrap}
+.mkgc{flex:none}
+.mkgw{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .mkpl{display:flex;align-items:flex-start;gap:8px}
 .markui .mkth{position:relative;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:128px;height:80px;
   margin:0;padding:0;box-sizing:border-box;border:1px solid var(--mk-border);border-radius:4px;background:var(--mk-surface-2);color:var(--mk-muted);
   font:inherit;font-size:12px;overflow:hidden;cursor:zoom-in}
-.mkth img{display:block;width:100%;height:100%;object-fit:contain}
+.mkth img{position:absolute;display:block;height:auto;max-width:none}
 .markui .mkth.bad{border:2px solid var(--mk-danger);color:var(--mk-danger);cursor:pointer}
 .mkth>.mkno{position:absolute;left:4px;top:4px}
 .mkpb{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
 .mkpm{font-size:12px;line-height:1.5;font-weight:600}
 .mkps{font-size:12px;line-height:1.5;color:var(--mk-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mkps.lost{white-space:normal;word-break:keep-all}
 .markbox textarea.mkpn{font-size:14px;padding:4px 8px;min-height:32px;max-height:120px;resize:none;field-sizing:content;line-height:1.5}
 .markui .btn.mkx{flex:none;min-width:32px;padding:0 8px}
 .mknone{margin:0;font-size:12px;line-height:1.5;color:var(--mk-muted)}
 .markui .btn.mkadd{flex:none;width:100%;border:1px dashed var(--mk-control-border);background:none;color:var(--mk-text)}
+.mkwarn{margin:0;font-size:12px;line-height:1.5;color:var(--mk-warn);word-break:keep-all}
+.mkfoot{position:sticky;bottom:-12px;display:flex;flex-direction:column;gap:8px;margin:0 -12px -12px;padding:4px 12px 12px;background:var(--mk-surface);border-radius:0 0 12px 12px}
 .mklab{font-size:12px;color:var(--mk-muted)}
 .marknote{margin:0;font-size:12px;line-height:1.5;color:var(--mk-muted);word-break:keep-all}
 .markerr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--mk-danger);min-height:1em}
@@ -91,19 +109,28 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
   background:var(--mk-accent);color:var(--mk-accent-ink);box-shadow:none}
 .markui .btn.ghost{background:var(--mk-surface-2);color:var(--mk-text);border:1px solid var(--mk-border)}
 .markui .btn[disabled]{background:var(--mk-surface-2);color:var(--mk-muted);cursor:not-allowed}
-.markbar .btn{flex:none}
+.markbar .btn,.markui .btn.mkfold,.markui .btn.mkgo{flex:none}
 .mkview{position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;background:var(--mk-photo-bg);color:var(--mk-photo-ink);font-size:14px;cursor:auto}
 .mkview header,.mkview footer{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px}
 .mkview .mkvt{flex:1;min-width:0}
+.markui.mkview .btn{flex:none;color:inherit;background:none;border-color:currentColor}
+.mkview footer{justify-content:center}
 .mkvs{font-size:12px;opacity:.8}
 .mkvstage{flex:1;min-height:0;overflow:auto;padding:0 16px}
 .mkvstage img{display:block;margin:0 auto;max-width:100%}
 @media (max-width:1179px) and (pointer:coarse){
-  .markbox,.markbox[data-corner]{left:0;right:0;top:auto;bottom:0;width:100%;max-height:55vh;border-radius:12px 12px 0 0}
-  .markbox.fold .mklist,.markbox.fold .mknone,.markbox.fold .mkadd,.markbox.fold .mklab,.markbox.fold .markmemo,
-  .markbox.fold .marknote,.markbox.fold .markerr,.markbox.fold .mkhs{display:none}
+  .markbox,.markbox[data-corner]{left:0;right:0;top:auto;bottom:0;width:100%;max-height:max(55vh,min(464px,75vh));border-radius:12px 12px 0 0;scroll-padding-bottom:76px}
+  .markbox>.mkgs{flex:0 100 auto;min-height:72px}      /* 모자라면 목록이 먼저 준다 — web/shell.css 와 같은 까닭 */
+  .markbox>textarea.markmemo{flex:0 1 auto;min-height:calc(3em + 24px);line-height:1.5}
+  .markerr:empty{min-height:0;margin-bottom:-8px}
+  .markbar{width:calc(100vw - 16px);flex-wrap:wrap;justify-content:flex-end;padding:8px}
+  .markhint{flex:1 0 100%;padding:0 4px}
+  .mkgs{max-height:168px}
+  .markui .mkgt,.markbox textarea.mkpn{min-height:44px}
   .markui .mkth{width:96px;height:64px}
   .markui .btn,.markui .btn.mkx{min-height:44px;min-width:44px}
+  @media (max-height:560px){.markbox,.markbox[data-corner]{max-height:calc(100vh - 16px)}}
+  @media (max-height:420px){.markbox>.mkgs{min-height:44px}.markbox>:is(.mktip,.mklab){display:none}}
   .mkh{width:44px;height:44px;margin:-22px 0 0 -22px}
   .mkh::after{width:24px;height:24px;margin:-12px 0 0 -12px}
 }
@@ -112,6 +139,16 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
   display:inline-flex;align-items:center;min-height:32px;padding:0 12px;border-radius:999px;
   background:var(--mk-accent);color:var(--mk-accent-ink);font-size:13px;font-weight:700;
   text-decoration:none;box-shadow:0 2px 10px rgba(0,0,0,.18);transition:transform .15s ease}
+/* 쓰는 마크 표지(이슈 #20568) — 알약 자리 */
+.markchip{position:fixed;z-index:2147483643;right:66px;bottom:16px;display:inline-flex;align-items:stretch;max-width:calc(100vw - 82px);
+  border:1px solid var(--mk-accent);border-radius:12px;background:var(--mk-surface);color:var(--mk-text);box-shadow:0 2px 10px rgba(0,0,0,.18);font-size:14px;overflow:hidden}
+.markui.markchip button{display:inline-flex;align-items:center;min-height:40px;margin:0;padding:0 12px;border:0;background:none;color:inherit;font:inherit;white-space:nowrap;box-shadow:none;cursor:pointer}
+.markui.markchip button:hover{background:var(--mk-surface-2)}
+.markchip b{font-weight:600}
+.markchip small{font-size:12px;color:var(--mk-muted)}
+.markui.markchip .mkc-open{min-width:0}
+.markui.markchip .mkc-add{flex:none;border-left:1px solid var(--mk-border)}
+@media (pointer:coarse){.markui.markchip button{min-height:48px}}
 .markpill.bump{transform:scale(1.12)}
 /* 팀원 마킹이 담당자에게 가는 갈래(이슈 #20442, web/mark_keeper.js) — 꼴 원본은 shell.css 의 .km-*. 별도 창은 아이콘 글꼴이
    없어 단추가 글자다. 층은 토글·알약·알림(…43) < 강조(…44) < 띠(…45) < 상자(…46) < 크게 보기(…47).

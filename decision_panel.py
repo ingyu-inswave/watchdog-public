@@ -324,29 +324,31 @@ def _block(row, m, iid, prior, many, flow=False):
             f'{head}{(_what_flow if flow else _what)(row, m, iid, prior)}{qs}{_pics(many or flow)}</fieldset>')
 
 
-PANEL_PICS = "사진"
-PANEL_PICS_FOLD = "사진 붙이기"
+PANEL_PICS = "파일"
+PANEL_PICS_FOLD = "파일 붙이기"
 
 
 def pick_tiles(cls, data):
-    """사진·카메라 고르기 칸 둘(이슈 #2403) — 대화 결정 카드의 [+] 서랍(`_card_ans`, `dc`·`data-dc-pick`)과 공유 판 사진 줄
+    """사진·카메라·파일 고르기 칸 셋(이슈 #2403, 파일은 #20600 — 거르지 않아 아무 파일이나) — 대화 결정 카드의 [+] 서랍(`_card_ans`, `dc`·`data-dc-pick`)과 공유 판 파일 줄
     (`_pics`, `dp`·`data-dp-pick`)이 같이 쓴다. 칸은 감싸는 `<label>` 이라 `id`·`for` 가 없다(판은 복제본이다)."""
     return (f'<label class="{cls}-tile">{ui.icon("image")}<span>{CARD_PIC}</span>'
             f'<input type="file" class="{cls}-in" {data} accept="{CARD_PIC_ACCEPT}" multiple></label>'
             f'<label class="{cls}-tile">{ui.icon("photo_camera")}<span>{CARD_CAM}</span>'
-            f'<input type="file" class="{cls}-in" {data} accept="image/*" capture="environment"></label>')
+            f'<input type="file" class="{cls}-in" {data} accept="image/*" capture="environment"></label>'
+            f'<label class="{cls}-tile">{ui.icon("attach_file")}<span>{CARD_FILE}</span>'
+            f'<input type="file" class="{cls}-in" {data} multiple></label>')
 
 
 def limit_attrs():
-    """그림 상한 속성(이슈 #2403 판 3, 판단 23 = 2회차 판단 12) — 한 번에 올리는 개수·총량(`issue_file.MAX_UPLOAD_*`). 대화 카드
-    (`section.dc`)와 공유 판 사진 줄(`.dp-tray`)이 싣고 `esqDecSend.limitsOf` 가 읽는다 — 스크립트에 수를 따로 적지 않는다."""
+    """파일 상한 속성(이슈 #2403 판 3, 판단 23 = 2회차 판단 12) — 한 번에 올리는 개수·총량(`issue_file.MAX_UPLOAD_*`). 대화 카드
+    (`section.dc`)와 공유 판 파일 줄(`.dp-tray`)이 싣고 `esqDecSend.limitsOf` 가 읽는다 — 스크립트에 수를 따로 적지 않는다."""
     return f' data-max-n="{issue_file.MAX_UPLOAD_FILES}" data-max-bytes="{issue_file.MAX_UPLOAD_BYTES}"'
 
 
 def _pics(many):
-    """블록 끝 사진 줄(이슈 #2403 판 2, 판단 27 덧붙임) — 사진이 어느 결정에 붙나를 자리로 답한다: 결정이 하나면 판에 줄 하나,
-    여럿이면 블록마다 접힌 「사진 붙이기」(그 블록 안에서 펴진다). 상한 막는 줄·HEIC 알림 줄(판 3, 상한 값은 `limit_attrs`)·
-    고른 그림 칸·「n / 20장 · x MB · 모두 빼기」·갈래 한 줄(보기 대신 /
+    """블록 끝 파일 줄(이슈 #2403 판 2, 판단 27 덧붙임) — 파일이 어느 결정에 붙나를 자리로 답한다: 결정이 하나면 판에 줄 하나,
+    여럿이면 블록마다 접힌 「파일 붙이기」(그 블록 안에서 펴진다). 상한 막는 줄·HEIC 알림 줄(판 3, 상한 값은 `limit_attrs`)·
+    고른 것의 칸·「n / 20개 · x MB · 모두 빼기」·갈래 한 줄(보기 대신 /
     덧붙임 — 단추 없이 규칙으로)·막대·알림 줄은 자리만 두고 `web/decpanel.js` 가 채운다. 글은 판의 「글 덧붙이기」(`note`) 그대로다."""
     body = (f'<div class="dp-pick">{pick_tiles("dp", "data-dp-pick")}</div>'
             f'<div class="dp-tray" data-dp-tray hidden{limit_attrs()}>'
@@ -358,7 +360,7 @@ def _pics(many):
             '<div class="dp-prog" data-dp-prog role="status" hidden></div>'
             '<div class="dp-msg" data-dp-msg role="status" aria-live="polite"></div>')
     if many:
-        return (f'<details class="dp-phd dp-pics" data-dp-pics><summary>{ui.icon("image")} {PANEL_PICS_FOLD}</summary>'
+        return (f'<details class="dp-phd dp-pics" data-dp-pics><summary>{ui.icon("attach_file")} {PANEL_PICS_FOLD}</summary>'
                 f'{body}</details>')
     return f'<fieldset class="dp-q dp-pics" data-dp-pics><legend>{PANEL_PICS}</legend>{body}</fieldset>'
 
@@ -419,11 +421,11 @@ def render(token, issue, rows, *, prior, live=False, wait_tag=False, deferred=Fa
             + snz + head + blocks + note + rc + _send(rows, ms) + "</form>")
 
 
-TALK_ANSWER = decisions.TALK_ANSWER   # 「사진·글로 답하기 — 대화에서」(이슈 #2403 판단 26·27)
+TALK_ANSWER = decisions.TALK_ANSWER   # 「글·파일로 답하기 — 대화에서」(이슈 #2403 판단 26·27)
 
 
 def lines(token, issue_id, rows, *, deferred=False, back="flow", issue_link=True):
-    """판 줄 HTML — 밀어 두기(밀어 둔 결정이면 되올리기 — 결정이 여럿이면 첫 결정 것, 그 밖은 결정 화면에서) · 사진·글로 답하기
+    """판 줄 HTML — 밀어 두기(밀어 둔 결정이면 되올리기 — 결정이 여럿이면 첫 결정 것, 그 밖은 결정 화면에서) · 글·파일로 답하기
     — 대화에서(#2403) · 결정 화면에서 보기 · 이슈 열기(`issue_link`). 자식 하나가 줄 하나다. 이슈 화면 패널(#2344)은
     「전체 화면」이 이미 있어 이슈 열기를 뺀다."""
     rows = list(rows)
@@ -432,7 +434,7 @@ def lines(token, issue_id, rows, *, deferred=False, back="flow", issue_link=True
     ic = ui.icon("undo") if deferred else ui.icon("snooze")
     out = (f'<form method="post" action="{ui.base()}/decisions/{did}/defer">' + ui.hidden("token", token)
            + ui.hidden("back", back) + ui.hidden("on", on) + f'<button type="submit">{ic} {word}</button></form>'
-           # 사진·글 답은 대화 결정 카드에서(이슈 #2403 판단 27) — `#dec` 는 그 이슈의 첫 열린 결정에서 카드를 편다
+           # 글·파일 답은 대화 결정 카드에서(이슈 #2403 판단 27) — `#dec` 는 그 이슈의 첫 열린 결정에서 카드를 편다
            + f'<a href="{ui.base()}/issues/{int(issue_id)}/talk#dec">{ui.icon("image")} {TALK_ANSWER}</a>'
            + f'<a href="{ui.base()}/decisions?d={did}">{ui.icon("call_split")} 결정 화면에서 보기</a>')
     if issue_link:
@@ -464,12 +466,12 @@ CARD_QNOTE = "세션이 질문 카드로 기다린다 — 이 답을 보내거�
 # 하나짜리 글 칸의 안 글(이슈 #20562 판단 11) — 무엇을 하면 되는지를 여기서 말하고 칸 아래 안내 줄은 두지 않는다
 CARD_HINT = "보기를 고르거나 글로 답한다"
 CARD_HINT_BUNDLE = "다 고르거나 글로 답한다"
-CARD_HINT_FREE = "글이나 그림으로 답한다"
+CARD_HINT_FREE = "글이나 파일로 답한다"
 CARD_HINT_MORE = "덧붙일 글"
-CARD_FREE = "보기 대신 이 글·그림으로"
-CARD_PLUS = "사진·카메라"
-CARD_PLUS_TIP = "사진·카메라(그림만) — 데스크톱은 붙여넣기(Ctrl+V)로도"
-CARD_PIC, CARD_CAM = "사진", "카메라"
+CARD_FREE = "보기 대신 이 글·파일로"
+CARD_PLUS = "사진·카메라·파일"
+CARD_PLUS_TIP = "사진·카메라·파일 — 데스크톱은 붙여넣기(Ctrl+V)나 끌어다 놓기로도"
+CARD_PIC, CARD_CAM, CARD_FILE = "사진", "카메라", "파일"
 CARD_PIC_ACCEPT = "image/*,.heic,.heif"
 CARD_SQ_NOTE = "위 보기 대신 이것만 보낸다"
 # 여럿을 골라 한 번에 보내기(이슈 #20056) — 머리 일괄 단추 글은 공유 판과 같은 `FILL`·`UNFILL` 이고 아래는 카드에만 있는 글이다.
@@ -532,9 +534,9 @@ def _card_pre(m):
 
 
 def card_go(m):
-    """처음 보내기 이름과 잠김(판단 14) — 공유 판 `go_label` 규칙에서 자유 글 결정만 「글·그림으로 답하기」(글을 쓰면 열린다)."""
+    """처음 보내기 이름과 잠김(판단 14) — 공유 판 `go_label` 규칙에서 자유 글 결정만 「글·파일로 답하기」(글을 쓰면 열린다)."""
     if m["free"] and not m["sq_pre"]:
-        return "글·그림으로 답하기", True
+        return "글·파일로 답하기", True
     return go_label([m])
 
 
@@ -627,7 +629,7 @@ def _card_article(token, iid, row, m, *, cur, rest, wait_tag=False, same_goal=Fa
             f'<form method="post" action="{ui.base()}/decisions/{did}/defer">'
             + ui.hidden("token", token) + ui.hidden("on", on)
             + f'<button type="submit">{ui.icon(ic)}{word}</button></form>'
-            # 보기·글·그림을 비운다(이슈 #20056 판단 12) — 여럿일 때만 스크립트가 보인다
+            # 보기·글·파일을 비운다(이슈 #20056 판단 12) — 여럿일 때만 스크립트가 보인다
             + f'<button type="button" data-dc-wipe hidden>{ui.icon("clear_all")}{CARD_WIPE}</button>'
             # 이어 발사 스위치(판단 18) — 결정 화면·정보 면과 같은 폼(`_wait_toggle`)이고, 누르면 대화 화면 스크립트가 화면을 떠나지
             # 않고 fetch 로 보낸다(302 는 따라가지 않으니 `back` 은 JS 가 없을 때의 자리 — 이슈 상세)
@@ -662,7 +664,7 @@ def _card_ans(iid, cur_row, m, rest, many=0):
             '<p class="dc-cap" data-dc-cap></p>'
             '<div class="dc-tiles" data-dc-tiles></div></div>'
             '<div class="dc-grace" data-dc-grace role="status" hidden></div>'
-            f'<div class="dc-seg" data-dc-seg role="radiogroup" aria-label="이 글·그림을 어떻게 보내나" hidden>'
+            f'<div class="dc-seg" data-dc-seg role="radiogroup" aria-label="이 글·파일을 어떻게 보내나" hidden>'
             f'<button type="button" role="radio" data-mode="free" aria-checked="false"><span>{CARD_FREE}</span></button>'
             '<button type="button" role="radio" data-mode="attach" aria-checked="false"><span></span></button></div>'
             + line + '<div class="dc-row">'

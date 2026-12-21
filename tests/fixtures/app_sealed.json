@@ -1,0 +1,22 @@
+[
+ {
+  "key": "AyJsGVe1dsm-kfaYVPCHjmeuPhL8crqc3aHQOkURRc4",
+  "sealed": "U2FsdGVkX1/sbk+hKZSRNKCu9XEkexL/m60Jh+Ds2zs1Q6VUWRgISFMkhPm/bXpZDCoHeD6im3Kx8+d4RtcXFL/XnOvzVJRJdIuW1yzRfHy2VlNiLA0AZTMus+4OgrNMPPp1TOQNs+xEBSzRL01j8UXcRt7qGine6Ljqe5OUN3G042QR4LrwR8BklzXXFrrigkjX0kftUjRkYZ6HfEdeNyzF146j9hzBDMGMeRGL81zbG372uHLuFt1kX/0Q/SvaP0DFyFBUltWf0Yis9/aNQ/AQHd4zjar2BDRjt3Lt4DnLMwQkYCGPujNt8EfC6Esh+SQ4v1A+IlDLoV7Ksqdzl/wROZ5A2klyXsByQyQbZQfBnTTKPZfwPWr3NIr1Y/TGQDAjgUyfToehJuIGgl+4zQ==",
+  "plain": "{\"v\":1,\"op\":\"note\",\"tag\":\"wd.dec.7\",\"title\":\"결정이 필요하다\",\"body\":\"배포를 지금 할까, 저녁에 할까?\\n둘 다 되돌릴 수 있다.\",\"url\":\"/issues/7#dec\",\"ring\":true,\"at\":\"2026-12-21T20:00:00+09:00\",\"acts\":[],\"close\":[]}"
+ },
+ {
+  "key": "AyJsGVe1dsm-kfaYVPCHjmeuPhL8crqc3aHQOkURRc4",
+  "sealed": "U2FsdGVkX18lZ9ZkWoVqhadjA6HwmsxmEKQbjN7t3sAufHffY8VEbEJQ/ea37gpeQNN5VcYj9Pdm4V6fCpdMfnAsHAlHvxIjG20OJpZclI54weKcdTJSHO9yEmGQ93DFk90gqaScs7h2R9SgiAjBfvA2uOArzo/qgI8egoJlGBOVEcPWVOdKtUOMQWc72Rr1TKRP33jGDucVIRgL0ga5IUtUM06F503X246snl7xwdt5/8lz2CycmBdeyfXQqT9TuL7xo7aFqXo2NvWx7wL7lr+jPgpPjM6Q0C5XsXrMEn96iXVpVHb3GKu6pnPslK+bKL9mYvGuc2k1h8gFDi+MmP3//TEM2huQ8/Hea8FuJtEBXnfVKeG3XwYOykV8mhXhZcz1KatOhc2/n2PUpuasCiFD8XI15Qi9YEAopRGWcWFCt/stht2I4vOqiao8CY6T",
+  "plain": "{\"v\":1,\"op\":\"note\",\"tag\":\"n5\",\"title\":\"리포트가 나왔다\",\"body\":\"확인됨 5/5\",\"url\":\"/reports/5\",\"ring\":false,\"at\":\"2026-12-21T20:01:00+09:00\",\"acts\":[{\"t\":\"리포트 보기\",\"u\":\"/reports/5?full=1\"},{\"t\":\"바깥 문서\",\"u\":\"https://example.com/doc\"}],\"close\":[\"n3\",\"n4\"]}"
+ },
+ {
+  "key": "AyJsGVe1dsm-kfaYVPCHjmeuPhL8crqc3aHQOkURRc4",
+  "sealed": "U2FsdGVkX1+x3U6awWyaWO2pcKHoftknWd5KGjRRaNNQV+609W1SltU4E6gQ7mwP3Oh2p2T3bu80ogDrDC0rOfFnhl9+IOgB+dyXnVwtbDSfVIQ+un1NMSyeRHlp3sQh",
+  "plain": "{\"v\":1,\"op\":\"clear\",\"close\":[\"wd.dec.7\",\"n5\"]}"
+ },
+ {
+  "key": "AyJsGVe1dsm-kfaYVPCHjmeuPhL8crqc3aHQOkURRc4",
+  "sealed": "U2FsdGVkX1+nuKMrfKSBX0CS+hwJmqBQn6fY/ltwgKPUzFmNZGo8zXQbV981RkEL/xHP0BqTFh9FcgV4+8GGSJ00FB95LMi7WrtXTuD3j8aF6ZEMWFgBTrYDh+HCM6xFzUa8PLPqZJlwiNEqpr00Yo/N9GbvKeu1Cbrd4nrbmEabf3moFbK+DVxvmldQp713",
+  "plain": "{\"v\":1,\"op\":\"clear\",\"close\":[[\"wd.dec.7\",1766314800123],[\"wd.talk.7\",1766314801000],\"n5\"]}"
+ }
+]

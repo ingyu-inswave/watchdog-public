@@ -15,6 +15,7 @@ import pytest
 
 import config
 import console
+import imgcap
 import inbox
 import relayproto
 import sessionchat
@@ -300,6 +301,82 @@ def test_send_mark_single_place_without_picture_still_captures(conn):
     assert "캡처: 그 자리를 찍어 붙였다" in posted[0]
 
 
+def _two_screens(places, **kw):
+    return _mark(path="/issues", title="이슈", vw=1040, vh=760, places=places, **kw,
+                 screens=[{"path": "/issues", "title": "이슈", "vw": 1040, "vh": 760},
+                          {"path": "/merge", "title": "머지 큐", "vw": 800, "vh": 600}])
+
+
+def test_send_mark_two_screens_writes_full_urls(conn):
+    """화면이 둘인 마크 — 세션에 가는 글에 화면 1·2 머리가 관제소 주소까지 붙은 전체 주소로 선다(이슈 #20568)."""
+    iid = sd.issue_with_session(conn)
+    code, obj, posted = _send_mark_pics(conn, iid, _two_screens([{**_places("el")[0]}, {**_places("el", "el")[1], "s": 1}]),
+                                        {"pic1": _JPEG, "pic2": _JPEG})
+    assert code == 200 and obj["shot"] == "pics"
+    lines = posted[0].split("\n")
+    assert f"화면 1: {BASE}/issues (이슈) · 1040×760" in lines and f"화면 2: {BASE}/merge (머지 큐) · 800×600" in lines
+    assert lines.index(f"화면 1: {BASE}/issues (이슈) · 1040×760") < lines.index("자리 1: div.P1") < lines.index(f"화면 2: {BASE}/merge (머지 큐) · 800×600") < lines.index("자리 2: div.P2")
+
+
+def test_send_mark_refuses_a_foreign_second_screen(conn):
+    iid = sd.issue_with_session(conn)
+    payload = _mark(screens=[{"path": "/a", "vw": 1, "vh": 1}, {"path": "//evil.test/x", "vw": 1, "vh": 1}], places=_places("el", pic=False))
+    code, obj, posted = _send_mark_pics(conn, iid, payload, None)
+    assert code == 400 and "관제소 경로" in obj["error"] and posted == []
+
+
+def _full_mark(memo=inbox.MARK_MEMO_MAX, n=inbox.MARK_MAX_PLACES):
+    """상한까지 채운 마크 — 화면과 자리가 열둘, 칸마다 제 상한까지, 주소는 서버가 세 글자로 바꾸는 글자로."""
+    sc = [{"path": "/" + "$" * 399, "title": f"{i:02d}" + "제" * 118, "vw": 100000, "vh": 100000} for i in range(12)]
+    return _mark(**sc[0], memo="가" * memo, screens=sc, places=[
+        {"n": 10 + i, "s": i % 12, "kind": "area", "selector": "s" * 400, "excerpt": "글" * 80, "note": "메" * 200,
+         "rect": {"x": -100000, "y": -100000, "w": -100000, "h": -100000}, "pic": f"pic{10 + i}",
+         "shell": {"vw": 100000, "vh": 100000}} for i in range(n)])
+
+
+def test_send_mark_takes_the_largest_legal_mark(conn):
+    """보통 글 상한 8,000자는 마크에 안 걸린다(이슈 #20568) — 담기가 받는 마크는 세션에도 간다. 재는 값은 지은 글과 꼭 같다."""
+    iid = sd.issue_with_session(conn)
+    code, obj, posted = _send_mark_pics(conn, iid, _full_mark(), {f"pic{10 + i}": _JPEG for i in range(12)})
+    assert code == 200 and obj["shot"] == "pics", obj
+    text = conn.execute("SELECT text FROM issue_session_chat").fetchone()[0]
+    # 가장 긴 캡처 줄은 자리 여럿에서 안 쓰는 갈래라 그만큼만 남는다
+    room = max(len(t.format(n=12)) for t in sessionchat.SHOT_NOTE.values()) - len(sessionchat.SHOT_NOTE["pics"].format(n=12))
+    assert sessionchat.TEXT_MAX < len(text) == sessionchat.mark_text_max(BASE) - room
+    assert text in posted[0] and "메" * 200 in posted[0].split("자리 21:")[1]
+
+
+@pytest.mark.parametrize("kw,why", [({"memo": inbox.MARK_MEMO_MAX + 1}, "메모가 4000자를 넘는다"), ({"n": 13}, "자리는 12곳까지다")])
+def test_send_mark_one_over_is_refused_with_the_reason(conn, kw, why):
+    iid = sd.issue_with_session(conn)
+    code, obj, posted = _send_mark_pics(conn, iid, _full_mark(**kw), None)
+    assert (code, obj["error"], posted) == (400, why, [])
+
+
+def test_send_text_max_is_the_callers_and_others_keep_8000(conn, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    monkeypatch.setattr(sessionchat, "mark_text_max", lambda base: 20)
+    code, obj, posted = _send_mark_pics(conn, iid, _full_mark(memo=5), None)
+    assert code == 400 and obj["error"].startswith("글이 20자를 넘는다(") and posted == []
+    code, obj = sessionchat.send(conn, iid, {"sid": [tracker.sessions_for(conn, iid)[0]["claude_sid"]], "text": ["가" * 8001]}, [], agents=sd.live(), agents_err="",
+                                 agents_all=lambda: ([], ""), resume=lambda *a: (True, ""))
+    assert code == 400 and obj["error"] == "글이 8,000자를 넘는다(8,001자)"
+
+
+def test_send_mark_one_place_on_the_second_screen_captures_that_screen(conn):
+    iid = sd.issue_with_session(conn)
+    got = []
+
+    def capture(m, url, out, *, pin=""):
+        got.append((url, m["vw"], m["vh"]))
+        with open(out, "wb") as f:
+            f.write(sd.PNG)
+        return "spot", ""
+    code, obj, posted = _send_mark_pics(conn, iid, _two_screens([{**_places("el", pic=False)[0], "s": 1}]), {}, capture=capture)
+    assert code == 200 and got == [(BASE + "/merge", 800, 600)]
+    assert f"화면: {BASE}/merge (머지 큐) · 800×600" in posted[0].split("\n")
+
+
 def test_route_takes_multipart(env, sock, monkeypatch):
     """multipart(그림)와 urlencoded(종전) 둘 다 200 — 그림이 오면 찍지 않는다. urlencoded 상한은 종전 폼 상한이다."""
     from test_inbox import _multipart
@@ -322,7 +399,7 @@ def test_route_takes_multipart(env, sock, monkeypatch):
 
 def test_capture_limit_leaves_room_for_the_relay_answer():
     """찍기와 그 뒤의 일(세션 다시 묻기, 소켓에 쓰기)이 중계의 답 시작 한도 안이다 — 넘으면 글이 세션에 갔는데도 화면은 504 를 받는다."""
-    assert sessionchat.CAPTURE_TIMEOUT_S + 10 <= relayproto.RESP_HEAD_TIMEOUT
+    assert sessionchat.CAPTURE_TIMEOUT_S + imgcap.SWAP_BUDGET_S + 5 <= relayproto.RESP_HEAD_TIMEOUT      # 찍은 그림을 줄이는 몫까지
 
 
 def test_run_group_kills_the_whole_process_group_on_timeout(tmp_path):
@@ -579,8 +656,8 @@ def test_flow_mark_sends_to_the_issue_now_in_the_panel_not_the_one_at_open(env, 
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["live"]["sent"] == [f"/issues/{target}/sessionchat/mark"], out
-    assert out["live"]["afterSwap"] == ["담기", f"#{target} 세션에 보내기", "취소"], out
-    assert out["dead"]["afterSwap"] == ["담기", "취소"] and out["dead"]["sent"] == 0, out
+    assert out["live"]["afterSwap"] == ["담기", f"#{target} 세션에 보내기", "버리기"], out
+    assert out["dead"]["afterSwap"] == ["담기", "버리기"] and out["dead"]["sent"] == 0, out
 
 
 # ── web/mark.js ────────────────────────────────────────────────
@@ -599,9 +676,11 @@ function El(tag){
 }
 El.prototype.addEventListener = function(t, f){ (this.listeners[t] = this.listeners[t] || []).push(f); };
 El.prototype.appendChild = function(c){ this.children.push(c); c.parentElement = this; return c; };
+El.prototype.insertBefore = function(c, r){ c.remove(); var i = r ? this.children.indexOf(r) : -1; this.children.splice(i < 0 ? this.children.length : i, 0, c); c.parentElement = this; return c; };
 El.prototype.remove = function(){ var p = this.parentElement; if (p) p.children = p.children.filter(function(x){ return x !== this; }, this); };
 El.prototype.setAttribute = function(k, v){ this.attrs[k] = String(v); };
 El.prototype.getAttribute = function(k){ return k in this.attrs ? this.attrs[k] : null; };
+El.prototype.removeAttribute = function(k){ delete this.attrs[k]; };
 El.prototype.querySelector = function(s){
   if (this.qs[s]) return this.qs[s];
   var m = /^\.([\w-]+)$/.exec(s); if (!m) return null;
@@ -649,7 +728,7 @@ function boot(o){
   W.box = function(){ return body.children.filter(function(c){ return /markbox/.test(c.className); })[0] || null; };
   W.bar = function(){ return body.children.filter(function(c){ return /markbar/.test(c.className); })[0] || null; };
   new Function('document', 'window', 'location', 'fetch', 'setTimeout', 'clearTimeout', SRC)(
-    doc, {innerWidth: 1600, innerHeight: 900}, {pathname: o.path, search: o.search || ''}, fetch,
+    doc, {innerWidth: 1600, innerHeight: 900, addEventListener: function(){}}, {pathname: o.path, search: o.search || ''}, fetch,
     function(f, ms){ W.timers.push({f: f, ms: ms}); return W.timers.length; }, function(){});
   W.open = function(){
     W.tog.click();
@@ -663,8 +742,11 @@ function boot(o){
 """
 
 
+MARK_SRC = ui.MARK_STORE_JS + "\n;\n" + ui.MARK_JS          # 셸과 별도 창이 싣는 차례 그대로(이슈 #20568)
+
+
 def _mark_js(scenario):
-    return _node(f"var SRC = {json.dumps(ui.MARK_JS)};\n" + _MARK_HARNESS
+    return _node(f"var SRC = {json.dumps(MARK_SRC)};\n" + _MARK_HARNESS
                  + "(async function(){\n" + scenario + "\n})().then(function(r){"
                    "console.log(JSON.stringify(r)); }, function(e){ console.error(e && e.stack || e);"
                    " process.exit(3); });")
@@ -685,8 +767,8 @@ def test_mark_js_offers_the_session_branch_only_on_a_live_issue_screen():
       r.otherScreen = boot({path: '/inbox', full: true, live: true}).open();
       return r;
     """)
-    with_branch = [["담기", "btn sm"], ["#7 세션에 보내기", "btn sm ghost"], ["취소", "btn sm ghost"]]
-    plain = [["담기", "btn sm"], ["취소", "btn sm ghost"]]
+    with_branch = [["담기", "btn sm"], ["#7 세션에 보내기", "btn sm ghost"], ["버리기", "btn sm ghost"]]
+    plain = [["담기", "btn sm"], ["버리기", "btn sm ghost"]]
     assert got["full"] == with_branch and got["panel"] == with_branch
     assert got["info"] == with_branch and got["talkInfo"] == with_branch
     for k in ("fullDead", "infoDead", "panelHidden", "noPanel", "otherIssue", "otherScreen"):

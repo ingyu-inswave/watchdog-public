@@ -470,7 +470,7 @@ def test_verification_gate_is_wired_to_every_source_not_just_the_db(monkeypatch)
     _seed_trees()
     real = state_backup._copy_tree
 
-    def _not_ok(a, b):
+    def _not_ok(a, b, *_skip):
         # 원본이 없는 트리는 그대로 `None` 을 흘린다 — 없는 것을 실패로 세면
         # 재는 성질("ok=False 가 게이트를 울리나")이 아닌 다른 게 걸린다.
         r = real(a, b)

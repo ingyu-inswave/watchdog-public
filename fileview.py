@@ -56,10 +56,22 @@ EDGE_MARK = "@edge/"
 # `*.db.*` 가 `tracker.db.bak-i146`·`tracker.db.before-restore` 같은 손 백업도 잡는다. 라이브 콘솔이 DB 파일을 열고 닫으면
 # 그 프로세스의 SQLite 잠금이 풀려 운영 DB 가 어긋난다(2026-11-16 장애, #1837) — 내려받기 자체가 위험하다.
 SECRET_NAMES = frozenset({".env", ".netrc", ".pgpass", ".git-credentials", ".htpasswd", ".ssh", ".gnupg",
-                          "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials.json", "people.json"})
+                          "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials.json", "people.json",
+                          "firebase-key.json"})      # 팀 서버의 Firebase 서비스 계정 키(이슈 #20594)
 SECRET_GLOBS = ("*.key", "*.pem", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.env", "*-secret*", "*_secret*",
                 "*-token", "*_token", "*_token.json", "*.token", "*-cred", "*_cred", "*.cred", "*_pw", "*-pw",
                 "*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*.db.*")
+
+
+def _firebase_key():
+    """이 머신의 사이트 파일에 적힌 `[firebase] key_file`(기본 이름 `firebase-key.json` 은 `SECRET_NAMES` 가 따로 막는다) — 글이 아니면
+    없는 것으로 친다. 같은 머신에서 서버가 읽는 사이트 값을 콘솔도 같은 파일에서 읽을 때만 맞는다. 다른 머신의 서버가 이름을 바꿔 둔
+    키 파일은 여기서 알 수 없다."""
+    try:
+        v = config.sitecfg.get("firebase.key_file")
+    except config.sitecfg.SiteError:      # 사이트 파일이 깨졌어도 비밀 그물이 같이 죽지 않는다 — 이름 꼴(`firebase-key.json`)이 남는다
+        return None
+    return os.path.expanduser(v) if isinstance(v, str) and v else None
 
 
 def _secret_paths():
@@ -67,7 +79,7 @@ def _secret_paths():
     tls_home = os.path.expanduser(os.path.join("~", os.path.dirname(config.TLS_KEY_REL)))
     raw = (config.TLS_KEY, tls_home, config.wdhome.path("tls"), config.TOKEN_PATH, config.EXECUTOR_CONF_PATH,
            os.path.dirname(config.SESSION_TOKEN_DIR), config.sitecfg.site_path(),
-           (config.GITHUB_LOGIN or {}).get("secret_file"))
+           (config.GITHUB_LOGIN or {}).get("secret_file"), _firebase_key())
     out = set()
     for p in raw:
         if p:

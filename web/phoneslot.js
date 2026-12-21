@@ -167,12 +167,15 @@
       n.appendChild(nm);
       at = seat(at); row = n; at.parentNode.insertBefore(n, at.nextSibling);
       if (had) { had = seat(had); gone = {el: had, mark: D.createComment('조수')}; had.parentNode.replaceChild(gone.mark, had); }
-    } else {
-      row.remove(); row = null;
-      if (gone) { gone.mark.parentNode.replaceChild(gone.el, gone.mark); gone = null; }
-    }
+    } else unrow();
     if (W.esqSheet && W.esqSheet.reread) W.esqSheet.reread();
   }
+  function unrow(){
+    row.remove(); row = null;
+    if (gone) { gone.mark.parentNode.replaceChild(gone.el, gone.mark); gone = null; }
+  }
+  /* 드로어 줄을 통째 가는 동안(web/sheet.js `remenu`) 조수 줄을 걷었다가 새 줄 위에 다시 세운다 — 안 걷으면 갈린 줄과 함께 사라진 것을 서 있다고 안다 */
+  function around(fn){ if (row) unrow(); fn(); rows(); }
   function settle(){
     rows();
     paint();
@@ -317,7 +320,7 @@
     shellSt.at = w.wdSecWin && w.wdSecWin.isOpen() ? '' : where(path, kind()); shellSt.back = back;
     paint();
   }
-  W.wdSlot = {kind: kind, put: put, paint: paint, marks: marks, mirror: mirror, heard: function(){ return heard; }, pure: pure};
+  W.wdSlot = {kind: kind, put: put, paint: paint, marks: marks, mirror: mirror, around: around, heard: function(){ return heard; }, pure: pure};
 
   function ready(){
     if (!btn()) return;

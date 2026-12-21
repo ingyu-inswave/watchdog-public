@@ -98,6 +98,17 @@ _TABLE_OWNERS = {
     },
     "batch_schedule": {"batch.py", "tracker.py"},
 }
+# 개인 플러그인의 예외 — 개인 묶음이 없는 트리(발행본)에는 파일이 없어 「있으면 허락」으로만 본다. 이름이 모두 `plugin.py` 라 폴더째 적는다.
+_PERSONAL_OWNERS = {
+    # 폴더 정리 플러그인은 제 잡 행의 `enabled` 칸 하나만 읽기 전용으로 읽어, 배치 화면에서 끈 잡이면 비우기도 달지 않는다(이슈 #20588).
+    "batch_job": {"jobs_sweep/plugin.py"},
+}
+
+
+def _owner_name(path):
+    """그물에 적는 파일 이름 — 플러그인의 `plugin.py` 는 이름이 모두 같아 `<플러그인>/plugin.py` 로 가른다."""
+    name = os.path.basename(path)
+    return f"{os.path.basename(os.path.dirname(path))}/{name}" if name == "plugin.py" else name
 
 
 def test_only_batch_and_tracker_know_the_tables():
@@ -121,7 +132,8 @@ def test_only_batch_and_tracker_know_the_tables():
         for path in module_sources():
             with open(path, encoding="utf-8") as f:
                 if table in f.read():
-                    owners.add(os.path.basename(path))
+                    owners.add(_owner_name(path))
+        owners -= _PERSONAL_OWNERS.get(table, set())
         assert owners == _TABLE_OWNERS[table], (table, owners)
 
 

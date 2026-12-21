@@ -1,5 +1,7 @@
 (function(){
-  /* 결정 그림 답 보내기 공용(이슈 #2403 판 2) — 대화 결정 카드(web/deccard.js)와 공유 결정 판(web/decpanel.js)이 같이 쓰는 몫.
+  /* 결정 파일 답 보내기 공용(이슈 #2403 판 2, 그림이 아닌 파일은 #20600) — 대화 결정 카드(web/deccard.js)와 공유 결정 판(web/decpanel.js)이 같이 쓰는 몫.
+     이 파일과 deccard.js·decpanel.js 의 `imgs`·「그림 답」은 붙인 파일 모두를 말한다 — 그림이 아닌 파일도 같은 길로 나가고, 칸의 생김새와
+     종류를 가려 세는 글(`gotText`)만 `isImage` 로 갈린다.
      그림이 붙은 답은 XHR multipart(`/decisions/<id>/answer` + `img` 파트)로 바로 간다(beacon 은 파일을 못 싣는다, 판단 21).
      받아짐 판정(판단 43, 판 1 이탈): 머리를 받았을 때 status 200 이고 302 를 따라 결정 화면(`/decisions`) 경로에 닿았다 →
      본문은 끊는다. 로그인 화면으로 간 것을 받아짐으로 읽지 않게 경로까지 본다. 그래서 그림 답에는 `back` 을 싣지 않는다 —
@@ -10,15 +12,16 @@
      싣는 차례: 이 파일이 먼저, 그다음 deccard.js·decpanel.js(둘 다 실리자마자 `window.esqDecSend` 를 읽는다). */
   if (window.esqDecSend) return;
 
-  var STOP = '올리기를 멈췄다 — 답도 그림도 나가지 않았다(올리던 것은 관제소가 버린다). 고른 그림과 글은 그대로 있다';
+  var STOP = '올리기를 멈췄다 — 답도 파일도 나가지 않았다(올리던 것은 관제소가 버린다). 고른 파일과 글은 그대로 있다';
   var GONE = '이 결정은 다른 곳에서 이미 답했다 — 보내지 않았다';
   var CUT = '연결이 끊겼다';
 
-  function mb(n){ return (n / 1048576).toFixed(1) + 'MB'; }
-  /* 실패 글(판단 21) — n: 남은 그림 장 수. 그림이 없으면 보기·글 꼴(판 1 이탈) */
+  /* 0.1MB 가 안 되면 KB 로 — 로그·문서는 작아 「0.0MB」로만 보였다(이슈 #20600) */
+  function mb(n){ return n > 0 && n < 104858 ? Math.max(1, Math.round(n / 1024)) + 'KB' : (n / 1048576).toFixed(1) + 'MB'; }
+  /* 실패 글(판단 21) — n: 남은 파일 수. 파일이 없으면 보기·글 꼴(판 1 이탈) */
   function failText(why, n){
     return '보내지 못했다 — ' + why + '. ' + (n
-      ? '답도 그림도 나가지 않았다. 고른 그림 ' + n + '장과 글은 그대로 있다 — 보내기 단추로 다시 보낸다'
+      ? '답도 파일도 나가지 않았다. 고른 파일 ' + n + '개와 글은 그대로 있다 — 보내기 단추로 다시 보낸다'
       : '답이 나가지 않았다. 고른 보기와 글은 그대로 있다 — 보내기 단추로 다시 보낸다');
   }
   /* 302 를 따라 닿은 주소가 결정 화면인가 */
@@ -80,10 +83,10 @@
       if (o.onStop) o.onStop();
     }};
   }
-  /* 그림 파일인가 — 형식 표가 HEIC 를 비워 두는 브라우저가 있어 이름도 본다 */
-  function isImage(f){ return /^image\//.test(f.type || '') || /\.(heic|heif)$/i.test(f.name || ''); }
+  /* 그림 파일인가 — 형식 표가 HEIC 를 비워 두는 브라우저가 있어 이름도 본다. SVG 는 서버가 파일로 받는다(`sessionchat.sniff`) */
+  function isImage(f){ return /^image\/(?!svg)/.test(f.type || '') || /\.(heic|heif)$/i.test(f.name || ''); }
 
-  /* ── 상한·형식(이슈 #2403 판 3, 판단 23 = 2회차 판단 11·12) ── 대화 카드와 공유 판 사진 줄이 같이 쓴다 */
+  /* ── 상한·형식(이슈 #2403 판 3, 판단 23 = 2회차 판단 11·12) ── 대화 카드와 공유 판 파일 줄이 같이 쓴다 */
   /* 상한 값 — 서버가 조각·판에 싣는다(`issue_file.MAX_UPLOAD_FILES`·`MAX_UPLOAD_BYTES` → `data-max-n`·`data-max-bytes`).
      싣지 않았으면 0(재지 않는다) — 스크립트에 수를 따로 적지 않는다 */
   function limitsOf(el){
@@ -94,12 +97,12 @@
   /* 넘었나 — 넘었으면 막는 줄 글(그 결정의 보내기가 잠긴다), 아니면 '' */
   function overText(files, lim){
     files = files || []; lim = lim || {};
-    if (lim.n && files.length > lim.n) return '한 번에 ' + lim.n + '장까지 보낸다 — ' + (files.length - lim.n) + '장을 빼야 답이 나간다';
-    if (lim.bytes && sum(files) > lim.bytes) return '그림 합계가 ' + Math.round(lim.bytes / 1048576) + 'MB 를 넘는다 — 몇 장을 빼야 답이 나간다';
+    if (lim.n && files.length > lim.n) return '한 번에 ' + lim.n + '개까지 보낸다 — ' + (files.length - lim.n) + '개를 빼야 답이 나간다';
+    if (lim.bytes && sum(files) > lim.bytes) return '파일 합계가 ' + Math.round(lim.bytes / 1048576) + 'MB 를 넘는다 — 몇 개를 빼야 답이 나간다';
     return '';
   }
-  /* 「n / <상한>장」 — 상한을 모르면 「n장」 */
-  function countText(n, lim){ return n + (lim && lim.n ? ' / ' + lim.n : '') + '장'; }
+  /* 「n / <상한>개」 — 상한을 모르면 「n개」 */
+  function countText(n, lim){ return n + (lim && lim.n ? ' / ' + lim.n : '') + '개'; }
   /* HEIC·HEIF 인가 — 이름이나 형식 표로(형식 표가 빈 브라우저가 있다) */
   function isHeic(f){ return /^image\/hei[cf](-sequence)?$/i.test((f && f.type) || '') || /\.(heic|heif)$/i.test((f && f.name) || ''); }
   /* 칸에 적을 형식 — 이름 꼬리, 없으면 형식 표 뒤쪽(「image/heic」 → HEIC), 그래도 없으면 「그림」. 영숫자만 남겨 그대로 HTML 에 싣는다 */
@@ -109,6 +112,13 @@
     var t = /^image\/([A-Za-z0-9]{1,8})/.exec((f && f.type) || '');
     return t ? t[1].toUpperCase() : '그림';
   }
+  /* 붙인 것을 종류로 센 글 — 「그림 2장 · 파일 1개」, 없는 쪽은 뺀다(서버 `decisions.count_label` 과 같은 글) */
+  function gotText(files){
+    var n = (files || []).length, p = (files || []).filter(isImage).length;
+    return (p ? ['그림 ' + p + '장'] : []).concat(n > p ? ['파일 ' + (n - p) + '개'] : []).join(' · ');
+  }
+  /* 그림이 아닌 파일의 칸 속(이슈 #20600) — 아이콘(부르는 쪽 `icon`)·이름·크기. 긴 이름은 두 줄에서 잘리고 전문은 툴팁이다 */
+  function fileHtml(ic, f, esc){ return '<span class="np nf">' + ic + '<b>' + esc((f && f.name) || '이름 없음') + '</b><span>' + mb((f && f.size) || 0) + '</span></span>'; }
   var NOPREV = '미리보기를 못 하는 형식이다 — 보내면 관제소가 JPEG 로 바꾼다';
   /* 그림 묶음 알림 줄 — HEIC·HEIF 가 있으면 「HEIC n장은 미리보기 없이 보낸다 — 관제소가 JPEG 로 바꾼다」, 없으면 '' */
   function heicNote(files){
@@ -122,7 +132,7 @@
 
   /* ── 제안대로 고르기(이슈 #20056 판단 14~17·22·32) ── */
   /* 이 결정에서 채울 칸 {필드: 값}, 없으면 null(판단 15·16) — 밀어 두지 않았고 제안이 있고 아직 다 고르지 않은 결정만. 묶음은 물음
-     단위라 사람이 고른 물음은 두고 빈 물음만 채운다. 다른 보기·현 상태 유지·글·그림이 있으면 이미 사람이 답한 것이라 덮지 않는다.
+     단위라 사람이 고른 물음은 두고 빈 물음만 채운다. 다른 보기·현 상태 유지·글·파일이 있으면 이미 사람이 답한 것이라 덮지 않는다.
      제안이 현 상태 유지면 그 상자({sq: 번호})다. m: {sq, parked}, b: {kind, n, prop(제안이 있다), propv(제안 값 — 서버 `data-sug`),
      picked, fields(고른 칸), sq, text, imgs} — 공유 판 `state`, 대화 카드 `pick` 이 짓는다 */
   function fills(m, b){
@@ -144,7 +154,7 @@
     return null;
   }
 
-  window.esqDecSend = {fills: fills, headLabel: headLabel, landed: landed, causeOf: causeOf, check: check, upload: upload, failText: failText, isImage: isImage,
+  window.esqDecSend = {fills: fills, headLabel: headLabel, landed: landed, causeOf: causeOf, check: check, upload: upload, failText: failText, isImage: isImage, gotText: gotText, fileHtml: fileHtml,
                        mb: mb, STOP: STOP, GONE: GONE, CUT: CUT, limitsOf: limitsOf, overText: overText, countText: countText,
                        isHeic: isHeic, fmtOf: fmtOf, heicNote: heicNote, npHtml: npHtml, NOPREV: NOPREV};
 })();

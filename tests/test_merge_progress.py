@@ -172,12 +172,12 @@ def test_stage_plan_default_follows_the_repo_gate_command(conn, monkeypatch):
     assert mp.stage_plan(conn, "claude")["names"] == gs.DEFAULT_STAGES["claude"]
     monkeypatch.setitem(config.MERGE_REPOS["claude"], "gate", ["bin/claude-test", "--only", "precheck"])
     plan = mp.stage_plan(conn, "claude")
-    assert plan["names"] == ("준비", "짧은점검", "올리기") and plan["lanes"] == ("pubgate", "개인점검")
+    assert plan["names"] == ("준비", "짧은점검", "올리기") and plan["lanes"] == ("pubgate", "개인점검", "spk")
 
 
 def test_stage_plan_last_merged_then_default_then_generic(conn):
     assert mp.stage_plan(conn, "claude")["names"] == CLAUDE
-    assert mp.stage_plan(conn, "claude")["lanes"] == ("pubgate", "개인점검")
+    assert mp.stage_plan(conn, "claude")["lanes"] == ("pubgate", "개인점검", "spk")
     assert mp.stage_plan(conn, "edge")["names"] == ("준비", "빌드", "warInitBuild", "test", "jsTest", "올리기")
     assert mp.stage_plan(conn, "other")["names"] == ("준비", "게이트", "올리기")
     rid = _req(conn, 10)

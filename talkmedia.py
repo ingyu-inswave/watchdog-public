@@ -224,12 +224,13 @@ def file_kind(path):
 
 
 def sent_fid(read_path, iid):
-    """`realpath(read_path)` 가 `realpath(FILES_DIR)/<iid>/<fid>` 꼴이면 `fid`(정수), 아니면 None."""
+    """`realpath(read_path)` 가 `realpath(FILES_DIR)/<iid>/<fid>` 이나 줄인 사본(`issue_file.small_path`) 꼴이면 `fid`(정수), 아니면
+    None."""
     import issue_file          # 늦게 싣는다 — 이 모듈은 가볍게 남긴다
     try:
         real = os.path.realpath(read_path)
-        folder = os.path.join(os.path.realpath(issue_file.FILES_DIR), str(int(iid)))
+        folders = [os.path.dirname(os.path.realpath(f(iid, 0))) for f in (issue_file.path_for, issue_file.small_path)]
     except (TypeError, ValueError):
         return None
     d, name = os.path.split(real)
-    return int(name) if d == folder and name.isascii() and name.isdigit() else None   # 「²」 는 isdigit 인데 int() 가 못 푼다
+    return int(name) if d in folders and name.isascii() and name.isdigit() else None   # 「²」 는 isdigit 인데 int() 가 못 푼다

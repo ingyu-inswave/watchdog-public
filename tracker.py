@@ -1097,6 +1097,35 @@ CREATE TABLE IF NOT EXISTS tool_token (
   n_issue INTEGER NOT NULL DEFAULT 0,
   n_note  INTEGER NOT NULL DEFAULT 0
 );
+-- 모바일 앱에 이은 폰(이슈 #20594) — 폰마다 한 행. 앱 토큰은 해시만(`hash`), 허가증(`permit`)과 잠그는 열쇠(`seal_key`)는 관제소가
+-- 보낼 때 써야 해서 원문이다(끊으면 비운다). `push_err` 는 보내기 실패 낱말(gone·permit·old_server·net·limit·no_key·push·size·relink), 비면 정상. applink.py.
+CREATE TABLE IF NOT EXISTS app_phone (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  label    TEXT NOT NULL,
+  hash     TEXT NOT NULL UNIQUE,
+  seal_key TEXT NOT NULL,
+  created  TEXT NOT NULL,
+  last_at  TEXT NOT NULL DEFAULT '',
+  off_at   TEXT NOT NULL DEFAULT '',
+  server   TEXT NOT NULL DEFAULT '',
+  permit   TEXT NOT NULL DEFAULT '',
+  push_at  TEXT NOT NULL DEFAULT '',
+  push_err TEXT NOT NULL DEFAULT ''
+);
+-- 앱에서 치운 알림(이슈 #20594) — 표지마다 가장 늦은 때. 웹 푸시의 「이미 봄」 판정과 합쳐 읽는다(applink.seen).
+CREATE TABLE IF NOT EXISTS app_seen (
+  tag TEXT PRIMARY KEY,
+  how TEXT NOT NULL,
+  at  TEXT NOT NULL
+);
+-- 폰 알림판에 서 있는 장(이슈 #20594) — 표지마다 글에 실은 때(`at`, 밀리초)와 마지막으로 울린 때(`rang_at`). `closing` 은 0 서 있다, 1 거둘 차례,
+-- 2 거뒀지만 결정 장의 울린 때가 아직 울림 간격에 든다. apppush.py.
+CREATE TABLE IF NOT EXISTS app_tag (
+  tag     TEXT PRIMARY KEY,
+  at      TEXT NOT NULL,
+  rang_at TEXT NOT NULL DEFAULT '',
+  closing INTEGER NOT NULL DEFAULT 0
+);
 -- 일반 대화(이슈 #20544) — 대화 행(`issue.kind='chat'`)만의 값: 보관·고정·읽음·이슈로 바꾼 때·못 띄움·기다리는 글·목록이 쓰는 마지막 답과 상태.
 -- 값과 동작은 plainchat.py. `nonce` 는 화면이 만든 열쇠라 같은 열쇠의 두 번째 만들기가 같은 번호를 받는다.
 CREATE TABLE IF NOT EXISTS plain_chat (

@@ -60,6 +60,8 @@ CORE_MODULES = frozenset({
     # 핵심 — 화면 뼈대·설정·인증
     "config", "sitecfg", "wdhome", "ui", "tlsserve", "routes",
     "instances",                         # 벌 이름·벌 목록 판정 — 한 계정 여러 벌(이슈 #20204 판 2)
+    "installrec",                        # 설치 기록의 갈래(팀·공개)와 떠난 뒤 클론 자리(이슈 #20573)
+    "installjoin",                       # `bin/install --join` 의 합류 준비 — 토큰·팀 버전·마지막 줄(이슈 #20573)
     "instowner",                         # 세션 소속 판정 — 다른 벌 원장 읽기 전용(이슈 #20204 판 3)
     "desk",                              # 한 창 여러 칸 셸 문서·칸 모드 판정(#20088)
     "stages",                            # 단계 지도 — 경로 → 단계·부모·뒤로 단추 이름(이슈 #20200)
@@ -93,7 +95,7 @@ CORE_MODULES = frozenset({
     "mylinks_view",                      # 설정 화면 「내 링크」·「켤 때 빠진 것」 카드와 그 동작(이슈 #20434)
     "menu_days",                         # 내 메뉴 고치기 화면의 30일 연 날 셈(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
     "mymenu_page",                       # 내 메뉴 고치기 화면 /settings/menu(이슈 #1647) — 설계 #1647 8절·판 3 계획 「설계와 코드 어긋남」 2
-    "icon_scan", "console", "state_backup",
+    "icon_scan", "imgcap", "console", "state_backup",
     "iconwords",                         # 뜻 사전 — 아이콘 이름과 단추 이름 틀·글자 남는 갈래(이슈 #20278)
     "rowpanel",                          # 행 → 판 공용 부품 — 행 안 단추 0, 폰 시트·데스크톱 오른쪽 판(#2308 판 2)
     "decision_panel",                    # 결정 판 HTML 서버 함수 — 지금 손댈 것 결정 행·이슈 화면이 같이 쓴다(#2349)
@@ -117,6 +119,12 @@ CORE_MODULES = frozenset({
     # 핵심 — 이슈 트래커(결정·리포트·프로젝트 포함)
     "tracker", "issues", "issuestage", "decisions",
     "tooltoken",                         # 바깥 도구 토큰 표·하루 몫·출처 열쇠·발사문 머리(#20434 판 2)
+    "fcm",                               # Firebase 로 푸시 한 건 보내기 — 키 파일·접근 토큰·잠깐 캐시(#20594 판 1)
+    "applink",                           # 모바일 앱에 폰 잇기 — 코드·앱 토큰·푸시 길·치운 알림(#20594 판 1)
+    "appdoor",                           # 앱 문 /api/app/ 끝점 넷(#20594 판 1)
+    "app_view",                          # 설정 「폰 앱」 카드(#20594 판 1)
+    "apppush",                           # 폰 앱 발송처 — 알림을 폰마다 잠가 팀 서버로 보내고 거둔다(#20594 판 1)
+    "pushrules",                         # 알림 싱크 공용 규칙 — 결정 장·답 카드 닫기·같은 대상 앞 장·앱에서 치운 알림(웹 푸시에서 옮김, #20594 판 1)
     "askgit_mcp",                        # 답 초안 세션의 읽기 전용 git MCP 서버(#20494 판 3)
     "askdraft",                          # 답 초안 세션 — 인자·발사문·결과 읽기, 실행·저절로 뜨는 길(#20494 판 3)
     "plugin_api",                        # 플러그인 약속 창구·API 판 막이(#20434 판 3) — plugin_registry 가 싣는 가벼운 모듈
@@ -163,6 +171,7 @@ CORE_MODULES = frozenset({
     "teammarks",                         # 팀 포털 화면 마크를 인박스 묶음으로 불러오기(#2182)
     "markbatch",                         # 팀원 콘솔의 보낼 마크 묶음 — 유예·조용한 시간·담당자에게 보내기(#20442)
     "markreq",                           # 화면 마킹 요청 본문 꼴 — 짓기·읽기(#20442)
+    "markonce",                          # 같은 마크는 한 번만 담는다 — 답을 못 듣고 떠난 화면의 되풀이 막이(#20568)
     "verdict", "recent", "plan",
     "timeline",                          # 이슈 상세 시간순 기록(#1081)
     "viewing",                           # 대화 면을 보는 중이면 새 결정 알림을 미룬다(#20173)

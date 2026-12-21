@@ -1210,6 +1210,11 @@ USAGE_DB_PATH = os.environ.get("WATCHDOG_USAGE_DB", wdhome.path("usage.db"))
 # (`MERGE_REPO_DEFAULT` — 행은 등록 표에서만 온다).
 PUSH_STATE_PATH = wdhome.path("push-state.json")
 
+# 폰 앱 알림을 보내도 되는 콘솔 표지(이슈 #20594 최종 리뷰) — 이 PC 의 상태 뿌리에 적힌 콘솔 이름표다. 보낼 자격(허가증·열쇠)은 DB 안에 있어,
+# DB 만 다른 자리·PC 에 놓이면 산 폰을 울린다. 이 파일은 DB 밖이라 DB 복사에 안 딸려 오고 `applink.set_push` 만 쓴다. 상태 백업은 담지 않고
+# (`state_backup`), 콘솔을 통째로 옮길 때만 뿌리 째 따라간다.
+APP_CONSOLE_ID_PATH = wdhome.path("app-console-id")
+
 # 계정 여유 스냅숏(`acctroom`) — 개인 플러그인 tick 이 적고 콘솔·배치·머지 워커가 읽는다(이슈 #20259).
 ACCT_ROOM_PATH = wdhome.path("acct-room.json")
 # 계정 전환 기록(`acctroom.switches`, 이슈 #20436 판 3) — 활성 계정이 바뀐 때마다 `{"at","name"}` 한 줄을 덧붙이는 자리다.

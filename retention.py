@@ -17,7 +17,7 @@
 - 기록: `config.RETENTION_LOG_PATH` 에 회차마다 한 줄(append-only, 지우지 않는다 — 하루 한 줄). 측정 자식의
   stdout·stderr 는 같은 디렉터리의 `measure.log` 에 붙는다 — 회차마다 몇 줄이라 따로 돌리지 않고, `LOG_MAX_BYTES`
   를 넘으면 띄우기 전에 `measure.log.1` 하나로 밀어 둔다(그 이상은 안 남긴다).
-- 판정·알림(`judge`·`apply_alerts`): 상한 초과, 정리 잡 꺼짐·실패·오래 안 돎을 전이 때만 알린다. 전이 상태는
+- 판정·알림(`judge`·`apply_alerts`): 상한 초과, 정리 잡 꺼짐·실패·오래 안 돎을 전이 때만 알린다(정리 잡은 자리가 여럿이어도 잡마다 한 통). 전이 상태는
   `config.RETENTION_STATE_PATH` 에 따로 둔다(selfcheck 머리말의 논거 — 한 파일을 둘이 통째로 쓰면 서로 덮는다).
   대장 밖 큰 자리는 회차마다 새로 넘은 것을 알림 **하나**로 묶는다(첫 회차에 수십 건이 한꺼번에 울리지 않게).
 - 측정이 멎은 것은 측정 회차가 알릴 수 없으니 5분 tick 의 자체 점검이 잡는다(`selfcheck.check_retention_measure`).
@@ -66,6 +66,7 @@ DEFAULT_SCAN_DEPTH = 3
 DEFAULT_UNLISTED_MIN_GB = 20
 DEFAULT_TIMEOUT_SEC = 1800
 UNLISTED_PREFIX = "retention:unlisted:"
+JOB_PREFIX = "retention:job:"                 # 정리 잡 전이 칸 — 뒤에 실행기(`batch:<키>`·`unit:<유닛>`)가 붙는다
 
 KEY_RE = re.compile(r"[a-z][a-z0-9_-]*")
 RUNNER_RE = re.compile(r"(batch:[a-z][a-z0-9-]*|unit:[A-Za-z0-9@_.:-]+\.service)")
@@ -1185,29 +1186,69 @@ def _publish(event, title, body, anchor):
         print(f"[retention] {event} {title} 게이트({gate})로 미발송", file=sys.stderr)
 
 
+def _job_alerts(pl, views, measured, jobs, st, now, publish):
+    """정리 잡 전이 알림 — 같은 실행기를 쓰는 자리를 한 통으로 묶는다(이슈 #20601). 잡 하나가 실패했을 때 자리 수만큼 울리지 않게.
+
+    한 자리라도 걸리면 그 잡은 실패이고, 모두 정상이어야 복구다(자리마다 `stale_days` 가 달라 걸리는 날이 갈릴 수 있다).
+    걸린 자리 키는 상태 칸 `places` 에 걸린 차례로 쌓는다 — 복구 글이 그 이름을 적고, 첫 키가 두 알림의 주소가 된다
+    (`retract` 가 같은 주소와 제목 끝말 「 정리 잡 정상」으로 실패와 복구를 짝짓는다).
+    자리마다 두던 옛 칸 `retention:<키>:job` 은 처음 볼 때 잡 칸으로 옮기고 지운다 — 이미 알린 실패를 다시 알리지 않는다."""
+    groups = {}
+    for p in pl:
+        if p["runner"]:
+            groups.setdefault(p["runner"], []).append(p)
+    for runner, ps in groups.items():
+        k = f"{JOB_PREFIX}{runner}"
+        old = {p["key"]: st.pop(f"retention:{p['key']}:job", None) for p in ps}
+        was = [key for key, o in old.items() if o and o.get("status") == "fail"]
+        if k not in st and was:
+            st[k] = {"status": "fail", "since": min(old[key].get("since", now) for key in was), "places": was}
+        bad = [p for p in ps if not views[p["key"]]["job_ok"]]
+        hit = list((st.get(k) or {}).get("places") or [])       # 전이가 칸을 새로 쓰므로 먼저 읽는다
+        ev = state.transition(st, k, not bad, now)
+        if bad:
+            hit += [p["key"] for p in bad if p["key"] not in hit]
+            st[k]["places"] = hit
+        if ev is None:
+            continue
+        by = {p["key"]: p for p in ps}
+        shown = bad if ev == "to_fail" else [by[key] for key in hit if key in by] or ps
+        if len(ps) == 1:
+            who, where = ps[0]["label"], place_where(ps[0], measured.get(ps[0]["key"]))
+        else:
+            job = next((j for j in (jobs.get(p["key"]) for p in ps) if j), None) or {}
+            who = f"「{job.get('name') or runner.split(':', 1)[1]}」"
+            head = "걸린 자리" if ev == "to_fail" else "걸렸던 자리"
+            where = f"{head} {len(shown)}곳: " + ", ".join(p["label"] for p in shown)
+        anchor = hit[0] if hit else ps[0]["key"]
+        if ev == "to_fail":
+            v = views[bad[0]["key"]]
+            whys = list(dict.fromkeys(views[p["key"]]["job_why"] for p in bad))
+            publish(ev, f"🔴 보관: {who} {STATUS[v['job_state']][1]}", "\n".join([*whys, where]), anchor)
+        else:
+            publish(ev, f"✅ 보관: {who} 정리 잡 정상", where, anchor)
+
+
 def apply_alerts(rec, pl, jobs, st, now, publish=None):
     """측정 회차 끝의 전이 알림 — `st`(전이 상태 dict)를 제자리에서 고친다.
 
-    키: `retention:<키>:size`(상한), `retention:<키>:job`(정리 잡), `retention:unlisted:<경로>`. 크기를 모르는
+    키: `retention:<키>:size`(상한), `retention:job:<실행기>`(정리 잡, 잡마다 한 통 — `_job_alerts`),
+    `retention:unlisted:<경로>`. 크기를 모르는
     회차(시간 초과)는 크기 키를 건드리지 않는다. 대장 밖 자리는 새로 넘은 것을 알림 하나로, 사라진 것을 복구 알림
     하나로 묶고, 사라진 키는 지운다. 훑기가 시간 초과로 못 본 뿌리 아래의 키는 그대로 둔다(모르는 것은 복구가 아니다)."""
     publish = publish or _publish
     measured = rec.get("places") or {}
+    views = {}
     for p in pl:
         key, label = p["key"], p["label"]
-        v = judge(p, measured.get(key), jobs.get(key), now)
+        v = views[key] = judge(p, measured.get(key), jobs.get(key), now)
         if v["size_ok"] is not None:
             ev = state.transition(st, f"retention:{key}:size", v["size_ok"], now)
             if ev == "to_fail":
                 publish(ev, f"🔴 보관: {label} 상한 넘음", f"{v['size_why']}\n{place_where(p, measured.get(key))}", key)
             elif ev == "to_ok":
                 publish(ev, f"✅ 보관: {label} 크기 정상", place_where(p, measured.get(key)), key)
-        if p["runner"]:
-            ev = state.transition(st, f"retention:{key}:job", bool(v["job_ok"]), now)
-            if ev == "to_fail":
-                publish(ev, f"🔴 보관: {label} {STATUS[v['job_state']][1]}", f"{v['job_why']}\n{place_where(p, measured.get(key))}", key)
-            elif ev == "to_ok":
-                publish(ev, f"✅ 보관: {label} 정리 잡 정상", place_where(p, measured.get(key)), key)
+    _job_alerts(pl, views, measured, jobs, st, now, publish)
     cur = {u["path"]: u["bytes"] for u in rec.get("unlisted") or []}
     fresh = []
     for path, b in cur.items():

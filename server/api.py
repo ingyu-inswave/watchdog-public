@@ -16,6 +16,10 @@
 `op_conflict`. 실패 응답(4xx)은 트랜잭션째 버려져 남지 않는다 — 다시 보내면 다시 잰다(아무것도 안 썼으므로 두 번 쓰일
 것이 없다). 바뀐 것이 없는 성공(같은 값 고치기, 이미 있는 커밋)은 그 응답만 따로 적는다.
 
+**인증 없는 끝점.** `health` 와 `POST /install-code`(이슈 #20572) 둘뿐이다. 설치 코드 끝점은 `endpoint()` 를 지나지 않아 판 문·세대
+검사·`touch` 가 없고, 답에 공통 칸(`epoch`·`seq`)을 싣지 않는다(`post_install_code`). `me` 는 `install`(팀원이 받을 판)을 싣고,
+`changes` 는 성공한 길에서만 설치 코드가 이은 토큰의 `joined_at` 을 적는다(`server/install_srv.py`).
+
 **일지에 없는 변경은 없다.** 끝점이 일지 행을 하나도 안 쓰면 `tracker` 함수가 건드린 것(`updated` 시각 등)까지 되돌린다.
 
 **출처.** 콘솔이 보낸 `src.kind` 를 믿는다(조정자 판단 F4) — `tracker.create`·`update` 의 맡는 방식 문턱이 콘솔에서와
@@ -31,7 +35,7 @@ import sqlite3
 import claude_run
 import tracker
 
-from server import app, asks, conntoken, db, journal, settings, version_gate
+from server import app, asks, conntoken, db, install_srv, journal, settings, version_gate
 from server.app import ApiError, json_response
 
 API = "/api/v1"
@@ -458,7 +462,7 @@ def get_me(ctx):
     return ok(200, {"login": who.login, "name": who.name, "role": my_role(conn, who.user_id),
                     "token": {"id": who.token_id, "label": who.token_label, "created": who.token_created},
                     "head": journal.head(conn), "epoch": db.epoch(conn), "ranges": db.ranges(conn),
-                    "version": version_info(conn, who.version)}, conn)
+                    "version": version_info(conn, who.version), "install": install_srv.info(conn)}, conn)
 
 
 def get_changes(ctx):
@@ -478,6 +482,7 @@ def get_changes(ctx):
     if after > head:
         raise ApiError(409, "cursor_ahead", "after 가 서버의 마지막 순번보다 크다 — 서버를 되돌렸다", head=head)
     changes, nxt, head, more = journal.changes_after(conn, after, limit, hide=lambda: asks.hidden_ids(conn, ctx.who.login))
+    install_srv.mark_joined(conn, ctx.who.token_id)        # 성공한 길에서만 — 설치 코드가 이은 토큰이 처음 팀에 이어진 때(이슈 #20572)
     return ok(200, {"after": after, "next": nxt, "head": head, "more": more, "changes": changes}, conn)
 
 
@@ -871,6 +876,49 @@ def post_login_code(ctx):
                          headers=(("Cache-Control", "no-store"),))
 
 
+# ── 설치 코드(이슈 #20572) ────────────────────────────────────────────
+
+NO_STORE = (("Cache-Control", "no-store"),)
+INSTALL_CODE_MAX_BYTES = 4096
+HOST_MAX = 200
+
+
+def post_install_code(req):
+    """`POST /install-code` — 새 PC 의 설치가 포털에서 받은 코드를 연결 토큰으로 바꾼다. 인증 없이 받는 둘째 끝점이라
+    `endpoint()` 를 지나지 않는다(판 문·세대 검사·`touch` 도 없다). 본문 `{"code", "host"}`, `host` 는 받되 저장하지 않는다.
+
+    오류 답에도 `Cache-Control: no-store` 를 단다. 403 `code_invalid` 는 없는 코드·탄 코드·낡은 코드·꺼진 사람·주인 다른 토큰이
+    글자까지 같은 답이다. 409 `token_full` 은 맞는 코드에만 가므로 이 규칙을 깨지 않는다. 답에 다른 끝점의 공통 칸(`epoch`·`seq`)은
+    싣지 않는다."""
+    try:
+        return _install_code(req)
+    except ApiError as e:
+        e.headers = tuple(e.headers) + NO_STORE
+        raise
+
+
+def _install_code(req):
+    _raw, body = Ctx(None, req, None).json(("code", "host"), required=("code",))
+    if not isinstance(body["code"], str):
+        raise bad_request("code 는 글이다", ["code"])
+    host = body.get("host", "")
+    if not isinstance(host, str) or len(host) > HOST_MAX:
+        raise bad_request(f"host 는 {HOST_MAX}자까지의 글이다", ["host"])
+    scheme, _, token = (req.headers.get("Authorization") or "").strip().partition(" ")
+    bearer = token.strip() if scheme.lower() == "bearer" else None
+    conn = db.connect()
+    try:
+        try:
+            out = install_srv.redeem(conn, body["code"], bearer)
+        except install_srv.Invalid:
+            raise ApiError(403, "code_invalid", "설치 코드가 맞지 않다 — 포털의 「관제소 설치」에서 명령을 새로 받는다") from None
+        except conntoken.TooMany:
+            raise ApiError(409, "token_full", "연결 토큰이 10개다 — 포털의 내 연결 토큰에서 하나를 폐기하고 같은 명령을 다시 친다") from None
+    finally:
+        conn.close()
+    return json_response(200, out, headers=NO_STORE)
+
+
 # ── 라우트 ────────────────────────────────────────────────────────────
 
 def _table():
@@ -985,6 +1033,8 @@ def routes():
         Route("POST", f"{API}/asks/", endpoint(_dispatcher("POST"), gate=False, who="ask"), prefix=True,
               max_bytes=askfile.MAX_BYTES, name="ask-write"),
         Route("POST", f"{API}/login-code", endpoint(post_login_code), name="login-code"),
+        # 설치 코드(이슈 #20572) — 인증 없이 받는 둘째 끝점(첫째는 `health`). 판 문·세대 검사 밖, 본문은 4 KiB 까지
+        Route("POST", f"{API}/install-code", post_install_code, max_bytes=INSTALL_CODE_MAX_BYTES, name="install-code"),
         # 팀 사용량 합계(이슈 #20436 판 4) — 사람 토큰만, 판 문 안. 일지에 싣지 않는다(`server/usage_srv.py`)
         Route("POST", f"{API}/usage", endpoint(usage_srv.post_usage), name="usage-put"),
         Route("GET", f"{API}/usage", endpoint(usage_srv.get_usage), name="usage"),

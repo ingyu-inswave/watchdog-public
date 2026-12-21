@@ -463,6 +463,19 @@ def test_ledger_wait_then_run_with_share_runs_with_remaining(repo, led, monkeypa
     assert "--state green" in _finishes(led)[0]
 
 
+def test_ledger_wait_then_worker_timeout_holds(repo, led, monkeypatch):
+    """남의 실행을 기다리고 난 로컬 게이트는 몫에 여유가 몇 초뿐이라 워커 시한에 먼저 걸릴 수 있다 — 빨강이 아니라 보류다(이슈 #2596)."""
+    _commit_cli(repo)
+    _plans(led, WAIT, RUN)
+
+    def late(kw):
+        raise subprocess.TimeoutExpired("bin/esq-test", kw["timeout"])
+    _gate(monkeypatch, action=late)
+    ok, summary, gated = merge_worker.run_gate(spec_of(), "feature", "develop", 3)
+    assert ok is False and summary.startswith("보류: 같은 트리의 다른 실행을 기다린 뒤") and gated is None, summary
+    assert "--state infra" in _finishes(led)[0]
+
+
 # ── 옛 규칙으로 물러남 ───────────────────────────────────────────────────────
 
 def test_ledger_cli_missing_falls_back(repo, conn, led, monkeypatch):
@@ -580,13 +593,13 @@ def test_ledger_call_none_cases(tmp_path):
 # ── 리뷰 1회차(rc 124·보류 계수·원격 갈래) ───────────────────────────────────────
 
 def test_ledger_rc124_gate_is_infra_not_red(repo, led, monkeypatch):
-    """edge 게이트는 `bin/esq-test --timeout 1500` 이라 스스로 시한에 끊기면 124 로 끝나고 출력에 그 종료코드가 남는다.
-    gate_verdict 는 빨강이지만 결과가 아니다 — 기록은 infra(지움)다. 1 의 빨강은 그대로 red 다."""
+    """edge 게이트는 `bin/esq-test --timeout 1800` 이라 스스로 시한에 끊기면 124 로 끝나고 출력에 그 종료코드가 남는다.
+    결과가 아니니 요약은 보류이고 기록은 infra(지움)다(이슈 #2596). 1 의 빨강은 그대로 red 다."""
     _commit_cli(repo)
     _plans(led, RUN, RUN)
     _gate(monkeypatch, out=GREEN_OUT.replace("종료코드  : 0", "종료코드  : 124"), rc=124)
     ok, summary, _g = merge_worker.run_gate(spec_of(), "feature", "develop", 1)
-    assert ok is False and summary == "게이트 종료코드 124"
+    assert ok is False and summary == merge_worker.GATE_LATE_HOLD
     _gate(monkeypatch, out=RED_OUT, rc=1)
     ok, summary, _g = merge_worker.run_gate(spec_of(), "feature", "develop", 2)
     assert ok is False and summary == "게이트 종료코드 1"

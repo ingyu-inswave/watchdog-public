@@ -249,10 +249,10 @@ def test_recent_done_is_one_shared_script_loaded_first():
 
 
 def test_sheet_exports_detail_api_without_touching_the_menu_sheet():
-    """상세 시트 API(Task 4) — `window.esqSheet = {open, swap, close, isOpen}`(+ `reread` — 폰 끝 단추가 메뉴 줄을 바꾼 뒤 시트가 다시 읽게, 이슈 #20544). 메뉴 시트는 그대로 두고 상세 표식(`sdet`)일 때만
+    """상세 시트 API(Task 4) — `window.esqSheet = {open, swap, close, isOpen}`(+ `reread` — 폰 끝 단추가 메뉴 줄을 바꾼 뒤 시트가 다시 읽게, 이슈 #20544, + `remenu` — 살려 둔 칸의 메뉴 줄을 새로 간다, 이슈 #20514). 메뉴 시트는 그대로 두고 상세 표식(`sdet`)일 때만
     58%·92% 단계, 시트 안 좌우 넘김 문턱 시트 폭 30%, 아래로 25%·튕김 닫기, Esc 가 붙는다."""
     js = ui.SHEET_JS
-    assert ("window.esqSheet={reread:readMenu,open:openDetail,swap:swapDetail,step:stepIn,close:closeSheet,isOpen:isOpen,owned:owned,"
+    assert ("window.esqSheet={reread:readMenu,remenu:remenu,open:openDetail,swap:swapDetail,step:stepIn,close:closeSheet,isOpen:isOpen,owned:owned,"
             "menu:openMenu,here:openHere};") in js      # menu·here — 폰 단계 껍데기의 하단 「메뉴」·켜진 탭 다시 누름(이슈 #20200 판 2)
     assert "sheet.offsetWidth*0.3" in js and "* esqFeel.K.close" in js and "dy < -esqFeel.K.full" in js
     assert "e.key==='Escape'" in js and "if(!det)return" in js

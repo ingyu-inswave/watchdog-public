@@ -56,6 +56,11 @@ client_id = ""
 # 앱 비밀값 파일(권한 600). 비밀값 자체는 이 파일에 넣지 않는다.
 secret_file = "~/.watchdog/github-login-secret"
 
+# 팀 서버 사이트 파일 전용(이슈 #20594) — 폰 앱 알림을 보내는 Firebase 서비스 계정 키 파일 경로. 키 내용은 이 파일에 넣지 않는다.
+# 비우면 서버 상태 디렉터리의 firebase-key.json 이다. 파일을 지우면 폰 알림 보내기가 꺼진다.
+# [firebase]
+# key_file = "~/.watchdog-server/firebase-key.json"
+
 [tls]
 # 인증서와 키. 기본은 홈 아래 .watchdog/tls/console.crt, console.key.
 cert = "~/.watchdog/tls/console.crt"
@@ -200,7 +205,7 @@ id_ceiling = 0
 # 팀 서버(이슈 #2294 판 B 2.5) — 콘솔이 팀 이슈를 주고받는 서버. url 은 서버 사이트의 뿌리(끝점은 그 아래
 # /api/v1/)이고 비우면 팀 서버를 쓰지 않는다. token_file 은 포털의 「내 연결 토큰」에서 받은 연결 토큰 파일(첫 줄,
 # wdc_ 로 시작, 권한 600)이고 빼면 아래 값이다. 토큰 자체는 여기 적지 않는다.
-# `bin/install --team-url <주소> --team-token-file <경로>` 가 이 절과 토큰 파일을 깐다(판 D).
+# 팀에 드는 길은 팀 서버 포털의 「관제소 설치」가 주는 `bin/install --join <주소>` 명령 하나이고, 그 명령이 이 절의 url 과 토큰 파일을 깐다.
 # [team]
 # url = "https://team.example.com/watchdog"     # 적으면 메뉴 「바로가기」에 「팀 서버 관리」가 선다
 # token_file = "~/.watchdog/team-token"

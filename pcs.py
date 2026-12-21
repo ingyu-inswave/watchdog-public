@@ -656,7 +656,7 @@ def overloaded(sample):
 def crowded(sample, busy_load):
     """바쁜가(이슈 #20545) — 5분 부하가 코어당 `busy_load` % 이상이면. 15분 부하는 안 본다: 실행이 끝난 PC 가 그 뒤로도 20분쯤
     바쁨으로 남아 놀게 된다. 과부하(`overloaded`)와 달리 일은 그대로 받고,
-    고르기(`pcrun.candidates`)에서 안 바쁜 PC 뒤로 밀릴 뿐이다. 0 이면 끔, 못 쟀으면 안 바쁜 것으로 본다."""
+    고르기(`pcrun.candidates`)에서 뒤로 밀릴 뿐이다(도는 실행이 있나가 먼저다, 이슈 #2596). 0 이면 끔, 못 쟀으면 안 바쁜 것으로 본다."""
     if not busy_load or sample is None:
         return False
     load = _num(sample.get("load5_core"))
@@ -1105,9 +1105,19 @@ def _setting(key):
 
 def merge_soon(conn):
     """게이트를 PC 로 보내는 저장소(선언 `[gate.remote] client` 가 `bin/pc-run`)의 머지 요청이 큐에 있거나 돌고 있나(이슈 #20545).
-    참이면 타워에서도 도는 종류는 타워만 쓴다 — PC 를 머지 게이트 몫으로 비워 둔다."""
+    참이면 타워에서도 도는 종류는 다른 PC 한 대를 머지 게이트 몫으로 비워 둔다(`pcrun.reserved`). 멈춘 큐의 기다리는 요청은 안 센다 —
+    정지를 건 이슈의 수리 요청만 게이트를 돈다(결정 20545.4)."""
+    import merge_worker      # 지연 import — 무거운 모듈
     import tracker
-    return any(((config.MERGE_REPOS.get(r["repo"]) or {}).get("remote") or {}).get("client") == config.PCRUN_CLIENT
+    halted = {}
+
+    def runs(r):
+        repo = r["repo"]
+        if repo not in halted:
+            halted[repo] = (bool(merge_worker._halt_reason(conn, repo)), merge_worker._halt_issue(conn, repo))
+        stop, issue = halted[repo]
+        return not stop or r["state"] == "running" or r["issue_id"] == issue
+    return any(((config.MERGE_REPOS.get(r["repo"]) or {}).get("remote") or {}).get("client") == config.PCRUN_CLIENT and runs(r)
                for r in tracker.merge_reqs_live(conn))
 
 

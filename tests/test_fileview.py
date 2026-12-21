@@ -271,3 +271,17 @@ def test_growing_file_sends_exactly_declared_length(place, monkeypatch):
         assert body == first
         hdrs, body = _raw_get(lc, "/f/p/blob.bin")
         assert body == b"\x00\x01\x02binary" and int(hdrs["content-length"]) == len(body)
+
+
+def test_firebase_key_file_is_a_secret(tmp_path, monkeypatch):
+    """팀 서버의 Firebase 키(이슈 #20594) — 기본 이름도, 사이트 `[firebase] key_file` 이 가리키는 다른 이름도 비밀이다."""
+    site = tmp_path / "site.toml"
+    site.write_text(f'[firebase]\nkey_file = "{tmp_path}/keys/fb-acct.json"\n', encoding="utf-8")
+    monkeypatch.setenv("WATCHDOG_SITE", str(site))
+    config.sitecfg.reset_for_tests()
+    try:
+        for p in (tmp_path / "x" / "firebase-key.json", tmp_path / "keys" / "fb-acct.json"):
+            assert fileview.is_secret(os.path.realpath(p), None), p
+        assert not fileview.is_secret(str(tmp_path / "x" / "notes.json"), None)
+    finally:
+        config.sitecfg.reset_for_tests()

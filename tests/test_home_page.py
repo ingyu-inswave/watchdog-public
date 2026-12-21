@@ -255,7 +255,7 @@ def test_js_copy_and_body_agree_with_server():
            "console.log(JSON.stringify([M.body('t',['/a','/b'],'/b'), M.body('t',['/a']), M.msgHome('머지 큐', true).short,"
            " M.msgHome('', false).long]))"
            % json.dumps(js))
-    p = subprocess.run([node, "-e", src], capture_output=True, text=True, timeout=30)
+    p = subprocess.run([node, "-"], input=src, capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
     with_home, without, msg, off = json.loads(p.stdout.strip().splitlines()[-1])
     assert with_home == "token=t&n=2&p=%2Fa&p=%2Fb&home=%2Fb" and "home" not in without

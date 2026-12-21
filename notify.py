@@ -659,7 +659,25 @@ QUIET_OK = ("burst", "backoff")
 
 
 # ── 발송처 자리(⑩) ────────────────────────────────────────────────────────
-_SINKS = {"discord": sinks.discord_send}      # 이름 → send(note) -> bool
+def _app_send(note):
+    """폰 앱 발송처(이슈 #20594) — `apppush` 가 이 모듈을 싣는 쪽이라 부를 때 싣는다."""
+    import apppush
+    return apppush.send_note(note)
+
+
+def _app_clear(seq):
+    import apppush
+    return apppush.clear(seq)
+
+
+def _app_flush():
+    import apppush
+    apppush.flush()
+
+
+_app_clear.flush = _app_flush      # `retract._flush` 가 쓸기 끝에 부르는 자리
+
+_SINKS = {"discord": sinks.discord_send, "app": _app_send}      # 이름 → send(note) -> bool
 
 
 def register_sinks(pairs):
@@ -688,7 +706,7 @@ def sink(name):
 
 # 거두기 함수 자리(이슈 #2354) — 발송처 이름 → clear(seq) -> bool. 해소된 알림을 폰 알림판에서 치운다
 # (`retract.sweep`). 발송처와 같은 플러그인이 같은 이름으로 넣는다(`plugin_registry.Reg.sink_clear`).
-_CLEARERS = {}
+_CLEARERS = {"app": _app_clear}
 
 
 def register_clearers(pairs):
@@ -739,9 +757,27 @@ def resolver_for(dedup):
     return _RESOLVERS[max(hits, key=len)] if hits else None
 
 
-def enabled_sinks(env=None):
-    raw = (env if env is not None else os.environ).get("WATCHDOG_NOTIFY_SINKS", config.NOTIFY_SINKS)
-    return [n.strip() for n in raw.split(",") if n.strip()]
+APP_PUSH_KEY = "app.push"     # 알림을 보낼 폰이 있나(`applink` 가 폰이 바뀔 때마다 맞춘다)
+
+
+def enabled_sinks(env=None, conn=None):
+    """켠 발송처 이름. env `WATCHDOG_NOTIFY_SINKS` 를 준 프로세스는 그 값 그대로다. 아니면 사이트 설정에, 알림을 받을 폰이 있으면 끝에
+    `app` 을 더한다(이슈 #20594) — 폰을 이은 것이 곧 켠 것이라 설정을 따로 고치지 않는다. DB 를 못 읽으면 안 더한다.
+    `conn` 을 주면 그 연결로 읽는다 — 화면마다 부르는 자리(`sink_state`)가 이미 쥔 연결이 있는데 DB 를 또 열지 않게."""
+    env = os.environ if env is None else env
+    names = [n.strip() for n in env.get("WATCHDOG_NOTIFY_SINKS", config.NOTIFY_SINKS).split(",") if n.strip()]
+    if "WATCHDOG_NOTIFY_SINKS" in env or "app" in names:
+        return names
+    if conn is None:
+        on = _ro_settings(APP_PUSH_KEY).get(APP_PUSH_KEY) == "1"
+    else:
+        try:
+            on = tracker.setting_get(conn, APP_PUSH_KEY) == "1"
+        except Exception:  # noqa: BLE001 — 못 읽으면 안 더한다(읽기 전용 길과 같다)
+            on = False
+    if on:
+        names.append("app")
+    return names
 
 
 _SINKS_LOADED = False     # 콘솔 밖 프로세스가 플러그인 발송처를 지연 등록했나(프로세스당 한 번)
@@ -769,8 +805,11 @@ def preload_sinks():
     지연 등록은 첫 발송 때 플러그인 `plugin.py` 를 디스크에서 읽어 이미 실린 `plugin_registry.Reg` 에 넣는다. 그 사이에
     배포가 파일을 덮으면 새 플러그인이 옛 `Reg` 를 만나 등록이 깨지고 그 프로세스는 끝까지 발송처를 잃는다(2026-12-04
     머지 워커: 자기 배포 뒤 `'Reg' object has no attribute 'sink_clear'` → 「등록 안 된 발송처: <이름>」). 배포를 거칠 수
-    있는 프로세스(머지 워커)는 진입점에서 이걸 불러, 실린 모듈과 같은 판의 플러그인을 쥔 채 일한다."""
-    if any(n not in _SINKS for n in enabled_sinks()):
+    있는 프로세스(머지 워커)는 진입점에서 이걸 불러, 실린 모듈과 같은 판의 플러그인을 쥔 채 일한다. 폰 앱 발송처(`apppush`)도
+    부를 때 싣는 모듈이라 폰이 있든 없든 같이 싣는다(폰은 워커가 사는 동안 이어질 수 있다)."""
+    names = enabled_sinks()
+    import apppush  # noqa: F401 — 폰이 없어도 싣는다: 오래 사는 워커는 배포 뒤에 이어진 폰을 새 판 파일로 읽지 않게
+    if any(n not in _SINKS for n in names):
         _load_plugin_sinks()
 
 
@@ -1249,12 +1288,12 @@ def send_test(*, now=None, conn=None):
     return ok, "" if ok else (note.get(ERR_KEY) or NO_REASON)
 
 
-def working_sinks():
-    """(동작할 발송처 이름, 동작 못 할 이유) — 켠 것 중 등록됐고, discord 면 웹훅 파일이 있는 것.
+def working_sinks(conn=None):
+    """(동작할 발송처 이름, 동작 못 할 이유) — 켠 것 중 등록됐고, discord 면 웹훅 파일이 있는 것. `conn` 은 `enabled_sinks` 로 넘긴다.
 
     「동작한다」는 보낼 길이 있다는 뜻이지 보내 봤다는 뜻이 아니다 — 실제로 닿는지는
     `send_test` 가 잰다. 플러그인 발송처 지연 등록은 `_dispatch` 와 같은 길로 탄다."""
-    names = enabled_sinks()
+    names = enabled_sinks(conn=conn)
     if any(n not in _SINKS for n in names) and not _SINKS_LOADED:
         _load_plugin_sinks()
     ok, why = [], []
@@ -1279,7 +1318,7 @@ def sink_state(conn, now=None):
 
     모든 화면 렌더마다 부르므로 질의는 `idx_noti_at` 를 탄다(24시간 창만 읽는다). 사유는 센 수가 0 이
     아닐 때만 한 번 더 묻는다 — 정상인 화면은 질의 하나다."""
-    ok, why = working_sinks()
+    ok, why = working_sinks(conn)
     if not ok:
         return {"why": "no_sink", "count": 0, "first": "; ".join(why) or NO_SINK}
     at = now or _now()

@@ -253,8 +253,10 @@
     var team = !i || i.team === false ? '' : (i.team ? '' : '팀 이슈가 되면 ') + '이 그림은 팀원 모두가 볼 수 있다';
     var main = S.sending ? ['보내는 중', ''] : e && e.main ? e.main : [i ? (S.pic === 'failed' ? '그림 없이 보내기' : i.send) : '보내기', 'send'];
     S.main = main[1];
+    var lostMark = W.wdMark.dropped();                   /* 버린 지 하루 안이고 쓰는 마크가 없을 때만 글이 온다(이슈 #20568 판단 22) */
     put('modes', mode('stay', true, icon('screenshot_monitor'), '화면 보내기', '그림 한 장과 요청', D.querySelector('.topsend[data-nokey]') ? '' : 'p', false)
-      + mode('mark', false, icon('ads_click'), '화면 마킹', '자리를 찍어 모은다', 'm', off));
+      + mode('mark', false, icon('ads_click'), '화면 마킹', W.wdMark.using() ? '쓰는 마크에 자리를 더한다' : '자리를 찍어 모은다', 'm', off)
+      + (lostMark ? '<button class="ss-mode ss-revive" type="button" data-a="revive"' + (off ? ' disabled' : '') + '>' + icon('undo') + who('버린 마크 되살리기', lostMark) + '</button>' : ''));
     put('pic', s ? '<div class="ss-shot"><img src="' + esc(s.url) + '" alt="지금 화면을 찍은 그림">'
       + '<button class="ss-zoom" type="button" data-a="view" aria-label="그림 크게 보기" title="크게 보기"></button>'
       + '<button class="ss-del" type="button" data-a="drop" aria-label="그림 빼기" title="그림 빼기"' + (off ? ' disabled' : '') + '>' + icon('delete_outline') + '</button></div>'
@@ -531,6 +533,7 @@
     else if (a === 'vclose') unview();
     else if (a === 'drop') { drop(S.shot); S.shot = null; S.pic = 'dropped'; S.view = false; render(); box.focus({preventScroll: true}); }
     else if (a === 'mark') { hide(); W.wdMark.set(true); }
+    else if (a === 'revive') { hide(); W.wdMark.undoDrop(); }
     else if (a === 'talk') leave(WDB + '/issues/' + iid + '/talk');
     else if (a === 'issue') leave(WDB + '/issues/' + iid);
     else if (a === 'list') leave(WDB + '/issues');

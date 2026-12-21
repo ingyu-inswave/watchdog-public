@@ -15,9 +15,9 @@
 레인을 돌지 않는다 — 미리 연 다음 칸은 줄이 안 와서 「안 함」(`close`)으로 닫힌다. 같이 도는 레인만 졌으면 실패한 단계는
 첫 번호 단계 `짧은점검` 이다(그 레인들이 짧은 점검의 몫이다 — 안 그러면 머지 화면이 「단계 모름」이다, 이슈 #20121).
 레인 사이 순서는 기본 목록(결정 6)을 따른다 — 목록 밖 이름(프로젝트 플러그인이 늘어 `plugin-a-b` 가 된 경우)이 오면
-미리 연 칸의 시작을 넘겨받는다. 같이 도는 레인(발행 게이트 `pubgate` 와 `개인점검` — claude-home 갈래는 `laptop-run` 과 `pubgate`)은 게이트
+미리 연 칸의 시작을 넘겨받는다. 같이 도는 레인(발행 게이트 `pubgate` 와 `개인점검`, 화자 식별 시험 `spk` — claude-home 갈래는 `laptop-run` 과 `pubgate`)은 게이트
 시작에 열고, 줄은 겹쳐 돈 레인이 끝난 뒤(join) 찍히므로 끝은 받은 때가 아니라
-「시작 + 그 줄의 `in N s`」(받은 때보다 늦으면 받은 때)다. 정직한 근사다: 레인 줄 사이 시각은 claude-test 가
+「시작 + 그 줄의 `in N s`」(받은 때보다 늦으면 받은 때)다. 건너뛴 레인은 잰 시간이 없어 시작이 곧 끝이다. 정직한 근사다: 레인 줄 사이 시각은 claude-test 가
 줄을 내보낸 때이고, 머지 워커가 `PYTHONUNBUFFERED=1` 로 띄워야 레인이 끝날 때마다 줄이 온다(`merge_worker._gate_env`).
 
 **claude-quick**(`bin/claude-test --only precheck`, 이슈 #20121 판 3): claude 와 같은 줄이고 번호 단계가 `짧은점검` 하나다.
@@ -56,7 +56,7 @@ DEFAULT_STAGES = {
                     "scrub-hooks", "facade", UPLOAD),
     "edge": (PREP, "빌드", "warInitBuild", "test", "jsTest", UPLOAD),
 }
-DEFAULT_LANES = {"claude": ("pubgate", "개인점검"), "claude-quick": ("pubgate", "개인점검"),
+DEFAULT_LANES = {"claude": ("pubgate", "개인점검", "spk"), "claude-quick": ("pubgate", "개인점검", "spk"),
                  "claude-home": ("laptop-run", "pubgate"), "edge": ()}
 _CLAUDE_PROFILES = ("claude", "claude-quick", "claude-home")    # 같은 줄 꼴(`[<도구>] <레인> : 실행됨|실패|건너뜀`)을 읽는 갈래
 _LANES_IN_FIRST_STAGE = ("claude", "claude-quick")      # 같이 도는 레인이 첫 번호 단계(짧은 점검)의 몫인 갈래
@@ -199,6 +199,8 @@ class StageParser:
             secs = _SECS.search(rest)
             if t is not None and s["started"] is not None and secs:
                 end = min(t, s["started"] + float(secs.group(1)))
+            elif word == "건너뜀" and result == "done":
+                end = s["started"]
             s["ended"] = end
             s["result"] = result
             return

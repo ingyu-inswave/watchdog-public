@@ -169,6 +169,8 @@ notes.md 를 다시 쓴다. 기존 것이 없거나 `ok` 가 아닐 때만 종�
 - **`spk/*` 는 venv 전용**(`~/.watchdog/spk-venv` — numpy·torch). 상주 콘솔은 stdlib 전용이라
   import 금지 — 별 프로세스로 호출한다. 그래서 `meetings._gallery_add/_remove` 가
   `spk.identify.register` 의 가중평균 로직을 numpy 없이 복제한다(의미 SOT 는 identify).
+- **시험도 그 venv 로 돈다** — 관제소 디렉터리에서 `~/.watchdog/spk-venv/bin/python -m pytest plugins/meetings/spk -q`. 시스템
+  파이썬으로 돌리면 `soundfile` 이 없어 수집에서 진다. 머지 게이트는 `spk` 레인이 돌린다(이슈 #20520, `bin/claude-test` `run_spk`).
 - **자동 발사 세션은 `claude -p`(mode=once)** — 인터랙티브는 작업을 끝내도 입력 대기로
   영원히 남아 tmux 세션이 누적된다(실측 7개). 모델은 `--model opus` 지정.
 - **원본 음성·voiceprint 는 생체정보** — 외부 API·업로드 금지, 타워 로컬에만.

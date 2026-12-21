@@ -176,7 +176,7 @@ def test_sink_health_never_raises(monkeypatch, capsys):
 def test_page_survives_sink_health_failure(monkeypatch, conn):
     """sink_health 가 진짜로 터져도 화면은 뜬다 — 띠만 없다."""
     _sinks(monkeypatch, {"a": lambda n: True})
-    monkeypatch.setattr(notify, "working_sinks", lambda: (_ for _ in ()).throw(RuntimeError("x")))
+    monkeypatch.setattr(notify, "working_sinks", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
     for html in _pages(conn):
         assert "sinkband" not in html
 

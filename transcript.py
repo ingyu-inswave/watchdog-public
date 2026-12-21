@@ -228,6 +228,33 @@ def _ctx_of(row):
     return int(n) if n > 0 else None
 
 
+ctx_of = _ctx_of                   # 공개 이름 — 조수 낮 교체(`secretary.swap_pass`)가 지금 맥락을 잰다(이슈 #20568)
+FIRST_CTX_BYTES = 8 * 1024 * 1024  # 첫 assistant 줄을 찾으려 앞에서 읽는 상한 — 첫 사람 글에 그림이 실려 한 줄이 MB 일 수 있다
+
+
+def first_ctx(path):
+    """기록 앞에서부터 읽어 처음 나온 맥락 사용량(`ctx_of`) — 그 세대의 첫 요청 크기다. 없거나 못 읽으면 None. 첫 값에서 멈춘다 —
+    수 MB 로 자란 기록을 끝까지 읽지 않는다(꼬리만 읽는 `tail_rows` 와 짝)."""
+    try:
+        with open(path, "rb") as f:
+            seen = 0
+            for line in f:
+                seen += len(line)
+                if seen > FIRST_CTX_BYTES:
+                    return None
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and r.get("type") == "assistant":
+                    n = _ctx_of(r)
+                    if n is not None:
+                        return n
+    except OSError:
+        return None
+    return None
+
+
 def _texts(row):
     c = _content(row)
     if isinstance(c, str):

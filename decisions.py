@@ -113,86 +113,124 @@ def parse_decision_path(path):
 
 
 def is_answer_path(path):
-    """POST /decisions/<id>/answer 인가 — 답 라우트(`console._post_decision_answer`)의 술어. 답만 그림(multipart)을
+    """POST /decisions/<id>/answer 인가 — 답 라우트(`console._post_decision_answer`)의 술어. 답만 파일(multipart)을
     받으니(이슈 #2394) 되돌림·밀어두기는 종전 폼 사슬에 남는다."""
     return parse_decision_path(path or "")[1] == "answer"
 
 
-# 답 그림(이슈 #2394) — 결정 답에 붙인 그림은 그 이슈의 첨부로 저장하고, 답 글 끝에 이 머리로 저장 경로를 붙인다.
+# 답 그림(이슈 #2394)과 답 파일(이슈 #20600) — 결정 답에 붙인 것은 그 이슈의 첨부로 저장하고, 답 글 끝에 이 머리로 저장 경로를 붙인다.
+# 그림 꼬리가 앞, 그림이 아닌 파일의 꼬리가 뒤다(한쪽만 있으면 그 꼬리만). 그림 꼬리의 꼴은 파일이 생기기 전 그대로라 옛 답도 같이 읽힌다.
 # 답 글은 세 곳으로 흘러 간다 — `issue-decisions`(새 회차가 읽는다), `[결정]` 로그 줄(새 회차 발사문의 로그 창),
-# 산 세션에 넣는 글(`batch._decision_answer_text`, 답 앞부분만 자르니 그림 꼬리는 따로 싣는다). 경로를 글에 싣는 것은
-# 세션 대화(`sessionchat.chat_body`)와 같은 꼴이다 — 받는 세션이 Read 도구로 바로 연다.
+# 산 세션에 넣는 글(`batch._decision_answer_text`, 답 앞부분만 자르니 꼬리는 따로 싣는다). 경로를 글에 싣는 것은
+# 세션 대화(`sessionchat.chat_body`)와 같은 꼴이다 — 받는 세션이 바로 연다. 파일은 저장 경로에 확장자가 없어 형식부터 보라고 적는다.
 ANSWER_IMG_MARK = " — 답 그림 "
+ANSWER_FILE_MARK = " — 답 파일 "
+_IMG_NOTE = "장(Read 도구로 열어 봐라"        # 큰 그림을 줄인 사본으로 바꿨으면 이 뒤에 원본 자리를 잇는다(이슈 #20568 판 3)
+_FILE_NOTE = "개(형식을 확인하고 읽어라 — 압축이면 임시 폴더에 풀어라): "
 # 꼬리 머리는 「 — 답 그림 N장(Read 도구로 열어 봐라): 」 전체로 찾는다 — 사람이 글에 「— 답 그림 보고 정함」 이라고 써도
 # 거기서 자르지 않게. 여러 번 나오면 마지막 것이 꼬리다(꼬리는 늘 끝에 붙는다).
-_ANSWER_IMG_HEAD_RE = re.compile(r" — 답 그림 \d+장\(Read 도구로 열어 봐라\): ")
-_ANSWER_IMG_RE = re.compile(r"(\S[^→·]*?)\(#(\d+)\) → (\S+)")
+_ANSWER_IMG_HEAD_RE = re.compile(re.escape(ANSWER_IMG_MARK) + r"\d+" + re.escape(_IMG_NOTE) + r"(?: — [^)\n]*)?\): ")
+_ANSWER_FILE_HEAD_RE = re.compile(re.escape(ANSWER_FILE_MARK) + r"\d+" + re.escape(_FILE_NOTE))
+_ANSWER_ITEM_RE = re.compile(r"(\S.*?)\(#(\d+)\) → (\S+)(?: · )?")     # 이름에 가운뎃점이 있어도 통째로 읽는다
+_ANSWER_ITEMS_RE = re.compile(rf"(?:{_ANSWER_ITEM_RE.pattern})+")
 
 
-def answer_images_suffix(items):
-    """[(저장 이름, fid, 절대 경로)] → 답 글 끝에 붙일 꼬리. 빈 목록이면 ''."""
-    if not items:
-        return ""
-    return (f"{ANSWER_IMG_MARK}{len(items)}장(Read 도구로 열어 봐라): "
-            + " · ".join(f"{n}(#{fid}) → {path}" for n, fid, path in items))
+def answer_files_suffix(imgs, files=()):
+    """그림·파일 [(저장 이름, fid, 절대 경로)] → 답 글 끝에 붙일 꼬리. 둘 다 비면 ''. 큰 그림은 줄인 사본의 경로로 바꾸고 원본 자리를
+    머리에 적는다(`imgcap.swap`)."""
+    def one(mark, note, items):
+        return (f"{mark}{len(items)}{note}" + " · ".join(f"{n}(#{fid}) → {path}" for n, fid, path in items)) if items else ""
+    small = ""
+    if imgs:
+        import imgcap  # 지연 import — 답 대부분은 붙은 것이 없다
+        paths, small = imgcap.swap([p for _n, _f, p in imgs])
+        imgs = [(n, fid, p) for (n, fid, _p), p in zip(imgs, paths)]
+    return one(ANSWER_IMG_MARK, _IMG_NOTE + (f" — {small}" if small else "") + "): ", imgs) + one(ANSWER_FILE_MARK, _FILE_NOTE, files)
 
 
-def split_answer_images(answer):
-    """답 글 → (글, 그림 꼬리). 꼬리가 없으면 (글, '')."""
+def _cut_tail(text):
+    """글 → (사람 글, 그림 몫, 파일 몫) — 몫은 머리를 뗀 항목 글, 없으면 ''. 파일 꼬리 뒤에 그림 꼬리가 또 나오면 그 파일 꼬리는 사람이
+    옮겨 적은 옛 답이라 꼬리로 읽지 않는다(그림이 늘 앞이다)."""
+    t, files = text or "", ""
+    fm, im = list(_ANSWER_FILE_HEAD_RE.finditer(t)), list(_ANSWER_IMG_HEAD_RE.finditer(t))
+    if fm and not (im and im[-1].start() > fm[-1].start()):
+        t, files = t[:fm[-1].start()], t[fm[-1].end():]
+        # 파일 꼬리가 있으면 그림 꼬리는 바로 그 앞까지 이어진다 — 사이에 딴 글이 있으면 사람이 옮겨 적은 옛 꼬리다
+        if im and not _ANSWER_ITEMS_RE.fullmatch(t[im[-1].end():]):
+            im = []
+    if im:
+        return t[:im[-1].start()], t[im[-1].end():], files
+    return t, "", files
+
+
+def split_answer_tail(answer):
+    """답 글 → (글, 그림·파일 꼬리). 꼬리가 없으면 (글, '')."""
     a = answer or ""
-    ms = list(_ANSWER_IMG_HEAD_RE.finditer(a))
-    if not ms:
-        return a, ""
-    i = ms[-1].start()
-    return a[:i], a[i + len(" — "):]
+    text, _i, _f = _cut_tail(a)
+    return text, a[len(text) + len(" — "):] if len(text) < len(a) else ""
 
 
-def _answer_img_link(iid, fid, k):
-    """답 그림 한 장의 첨부 링크. 꼬리에서 긁는 `#N` 은 첨부 번호(fid)지 이슈 번호가 아니다 — 이슈 자리는 부른 쪽이 준
-    `iid` 이고, 첨부 라우트가 그 이슈의 첨부인지 가린다. 그래서 이슈 실존 그물(`tests/test_issue_link_net.py`)의 대상이 아니다."""
-    return (f'<a href="{ui.base()}/issues/{int(iid)}/file/{int(fid)}" target="_blank" rel="noopener">'
-            f'그림 {k}</a>')
+def _items(part):
+    return [(n.strip(), int(fid)) for n, fid, _p in _ANSWER_ITEM_RE.findall(part)] if part else []
 
 
-def answer_images(answer):
-    """답 글 꼬리의 그림 → [(저장 이름, fid)]. 꼬리가 없거나 못 읽으면 []."""
-    _text, img = split_answer_images(answer)
-    # 꼬리 머리(「답 그림 N장(Read 도구로 열어 봐라): 」)를 떼고 읽는다 — 안 떼면 첫 장 이름에 머리가 붙는다(칸의 aria-label)
-    img = img[img.index("): ") + 3:] if img.startswith(ANSWER_IMG_MARK.strip(" —")) and "): " in img else img
-    return [(n.strip(" ·"), int(fid)) for n, fid, _p in _ANSWER_IMG_RE.findall(img)] if img else []   # 「 · 」 사이 글
+def answer_attached(answer):
+    """답 글 꼬리에 붙은 것 → (그림 [(저장 이름, fid)], 파일 [(저장 이름, fid)]). 없거나 못 읽으면 빈 목록."""
+    _text, imgs, files = _cut_tail(answer)
+    return _items(imgs), _items(files)
+
+
+def count_label(n_img, n_file):
+    """「그림 2장 · 파일 1개」 — 없는 쪽은 뺀다. 스크립트의 같은 글은 `web/decsend.js` `gotText`."""
+    return " · ".join(([f"그림 {n_img}장"] if n_img else []) + ([f"파일 {n_file}개"] if n_file else []))
 
 
 def answer_parts(answer, iid, esc=textlinks.esc, *, count=False):
-    """답 표시 조각 — 글은 `esc` 로, 그림 꼬리는 경로 대신 첨부 링크 「그림 N」 으로(폰 화면에 긴 경로를 펴지 않는다).
+    """답 표시 조각 — 글은 `esc` 로, 꼬리는 경로 대신 첨부 링크 「그림 N」·파일 이름으로(폰 화면에 긴 경로를 펴지 않는다).
     꼬리를 링크로 못 읽으면 원문 전체를 그대로 낸다. 결정 화면(`answer_html`)과 이슈 기록(`timeline._answer_html`)이 쓴다.
-    `count` 면 꼬리를 「· 그림 n장」 글 하나로 줄인다 — 그림은 곁의 48px 그림 줄(`answer_got_html`)이 보인다(이슈 #2403
+    `count` 면 꼬리를 「· 그림 n장 · 파일 m개」 글 하나로 줄인다 — 붙은 것은 곁의 줄(`answer_got_html`)이 보인다(이슈 #2403
     판단 24, 대화 흐름의 「결정 답함」 줄과 대화 결정 카드의 답한 장)."""
-    text, img = split_answer_images(answer)
-    links = [_answer_img_link(iid, fid, k)
-             for k, (_n, fid, _p) in enumerate(_ANSWER_IMG_RE.findall(img), 1)] if img else []
-    if not links:
+    text, imgs, files = _cut_tail(answer)
+    imgs, files = _items(imgs), _items(files)
+    if not imgs and not files:
         return esc(answer or "")
     if count:
-        return esc(text) + f" · 그림 {len(links)}장"
-    return esc(text) + " · " + " ".join(links)
+        return f"{esc(text)} · {count_label(len(imgs), len(files))}"
+    # 꼬리에서 긁는 `#N` 은 첨부 번호(fid)지 이슈 번호가 아니다 — 이슈 자리는 부른 쪽이 준 `iid` 이고, 첨부 라우트가 그 이슈의 첨부인지
+    # 가린다. 그래서 이슈 실존 그물(`tests/test_issue_link_net.py`)의 대상이 아니다
+    names = [(f"그림 {k}", fid) for k, (_n, fid) in enumerate(imgs, 1)] + files
+    return esc(text) + " · " + " ".join(f'<a href="{ui.base()}/issues/{int(iid)}/file/{int(fid)}" target="_blank" rel="noopener">{ui.esc(n)}</a>'
+                                        for n, fid in names)
 
 
 GOT_SHOWN = 5   # 답한 그림 줄에 다 보이는 칸 수 — 여섯 장부터 다섯째 칸에 「+N」(#2403 2회차 판단 22)
 
 
 GOT_GONE = "지워진 그림 {n}장 — 이슈 첨부에서 지웠다"   # 지워진 첨부의 점선 칸 아래 줄(#2403 판단 25)
+GOT_FILE_GONE = "이슈 첨부에서 지웠다"                    # 지워진 파일의 이름 뒤(이슈 #20600)
+
+
+def _got_files(iid, files, gone):
+    """답에 붙은 파일의 이름 있는 링크 줄(이슈 #20600) — 누르면 내려받는다(대화에 붙인 파일과 같다). 지워진 파일은 링크 없이 이름과 까닭."""
+    if not files:
+        return ""
+    return '<div class="dgot-fs">' + "".join(
+        f'<span class="dgot-f off">{ui.icon("attach_file")}<span>{ui.esc(n)}</span> <span class="sub">{GOT_FILE_GONE}</span></span>' if fid in gone
+        else f'<a class="dgot-f" href="{ui.base()}/issues/{int(iid)}/file/{int(fid)}" download="{ui.esc(n)}">{ui.icon("attach_file")}<span>{ui.esc(n)}</span></a>'
+        for n, fid in files) + "</div>"
 
 
 def answer_got_html(iid, answer, gone=()):
-    """답한 그림 48px 줄(이슈 #2403 판단 24·25) — 답마다 `[data-flow]` 로 묶어 대화 면 덮개(`web/talkmedia.js`, 누른 칸의 가장
+    """답에 붙은 것 — 그림 48px 줄(이슈 #2403 판단 24·25)과 그 아래 파일 이름 링크 줄(`_got_files`). 그림 줄은 답마다 `[data-flow]` 로 묶어 대화 면 덮개(`web/talkmedia.js`, 누른 칸의 가장
     가까운 `[data-flow]` 안 `a.tm-shot[data-shot]` 을 모은다)가 그 답의 그림만 넘긴다. 다섯 장까지 다 보이고, 여섯 장부터 다섯째
-    칸에 「+N」(나머지 칸은 숨은 채 덮개 목록에 든다, 덮음은 사진 바탕 72%). 그림이 없으면 ''.
+    칸에 「+N」(나머지 칸은 숨은 채 덮개 목록에 든다, 덮음은 사진 바탕 72%). 붙은 것이 없으면 ''.
     `gone`: 이슈 첨부에서 지운 첨부 번호(fid) 모음 — 부르는 쪽이 DB 로 잰다(`gone_map`, 화면 하나에 한 번). 그 칸은 링크
     대신 점선 칸이고(덮개 목록에 들지 않는다), 줄 아래 「지워진 그림 n장 — 이슈 첨부에서 지웠다」."""
-    imgs = answer_images(answer)
-    if not imgs:
-        return ""
+    imgs, files = answer_attached(answer)
     gone = set(gone or ())
+    rest = _got_files(iid, files, gone)
+    if not imgs:
+        return rest
     n, more = len(imgs), len(imgs) > GOT_SHOWN
     tiles, lost = [], 0
     for i, (name, fid) in enumerate(imgs):
@@ -210,17 +248,17 @@ def answer_got_html(iid, answer, gone=()):
                      f' rel="noopener"{hid} aria-label="{ui.esc(lab)}"><img loading="lazy" decoding="async" alt=""'
                      f' src="{ui.esc(ui.url(path))}">' + plus + '</a>')
     tail = f'<p class="dgot-gone">{GOT_GONE.format(n=lost)}</p>' if lost else ""
-    return f'<div class="dgot" data-flow>{"".join(tiles)}</div>{tail}'
+    return f'<div class="dgot" data-flow>{"".join(tiles)}</div>{tail}{rest}'
 
 
 def gone_map(conn, rows):
-    """답한 결정 행들 → {행 id: 답 그림 꼬리의 첨부 중 이슈 첨부에서 지워진 fid 모음}(이슈 #2403 판단 25) — `answer_got_html` 의
-    `gone`. 화면 하나의 모든 답 그림을 `tracker.files_present` 한 번으로 잰다(판 3 — 그림마다 따로 묻지 않는다). 답하지 않았거나
+    """답한 결정 행들 → {행 id: 답 꼬리의 첨부(그림·파일) 중 이슈 첨부에서 지워진 fid 모음}(이슈 #2403 판단 25) — `answer_got_html` 의
+    `gone`. 화면 하나의 모든 답 첨부를 `tracker.files_present` 한 번으로 잰다(판 3 — 하나마다 따로 묻지 않는다). 답하지 않았거나
     답 글이 없는 행은 빠진다."""
     want = {}
     for r in rows:
         if r["state"] == "answered" and r["answer"]:
-            want[r["id"]] = (int(r["issue_id"]), [fid for _n, fid in answer_images(r["answer"])])
+            want[r["id"]] = (int(r["issue_id"]), [fid for part in answer_attached(r["answer"]) for _n, fid in part])
     pairs = {(i, f) for i, fs in want.values() for f in fs}
     have = tracker.files_present(conn, pairs) if pairs else set()
     return {rid: frozenset(f for f in fs if (i, f) not in have) for rid, (i, fs) in want.items()}
@@ -260,7 +298,10 @@ def _bundle_rest(b, text):
     return None if m is None else m[1]
 
 
-IMAGE_ONLY_TEXT = "(그림으로 답했다)"   # 글 없이 그림만 보낸 답에 서버가 넣는 글 — 사람이 쓴 글이 아니다
+IMAGE_ONLY_TEXT = "(그림으로 답했다)"   # 글 없이 그림·파일만 보낸 답에 서버가 넣는 글 — 사람이 쓴 글이 아니다
+FILE_ONLY_TEXT = "(파일로 답했다)"
+BOTH_ONLY_TEXT = "(그림과 파일로 답했다)"
+ONLY_TEXTS = (IMAGE_ONLY_TEXT, FILE_ONLY_TEXT, BOTH_ONLY_TEXT)
 
 
 def mine_login(conn):
@@ -271,7 +312,7 @@ def mine_login(conn):
 def typed_text(row, me=""):
     """답한 결정 행 → 사람이 결정 카드에 직접 쓴 글(이슈 #20260), 없으면 ''.
 
-    사람이 화면에서 답한 행(`answered_by == TYPED_BY`)만 본다. 답 글(그림 꼬리를 뗀 것)이 고른 보기 글 그대로(`N) 보기`)이거나
+    사람이 화면에서 답한 행(`answered_by == TYPED_BY`)만 본다. 답 글(그림·파일 꼬리를 뗀 것)이 고른 보기 글 그대로(`N) 보기`)이거나
     묶음의 「이 조합으로 답」이 엮은 글뿐이면 사람이 쓴 글이 없다. 보기를 고르고 덧붙인 글은 답 글이 그 글 자체이고(`_save_answer`
     는 글이 있으면 글을 저장한다), 묶음에 덧붙인 글은 엮은 글 뒤 「 — 」 다음이다. 보기 없이 자유 글로 답한 것은 그 글 전부다."""
     if (row["answered_by"] or "") != TYPED_BY or row["state"] != "answered":
@@ -280,8 +321,8 @@ def typed_text(row, me=""):
     login = ((row["answered_login"] if "answered_login" in row.keys() else "") or "").strip()
     if login and login.casefold() != (me or "").strip().casefold():
         return ""
-    text = split_answer_images(row["answer"] or "")[0].strip()
-    if not text or text == IMAGE_ONLY_TEXT:
+    text = split_answer_tail(row["answer"] or "")[0].strip()
+    if not text or text in ONLY_TEXTS:
         return ""
     opts = tracker.decision_options(row)
     # 옛 답은 번호 없이 보기 글만 적혔다(「문서를 실측에 맞춘다 — …」) — 그것도 고른 보기다
@@ -329,7 +370,7 @@ def picked_label(row):
     if not opt:
         # 묶음 답은 보기 번호 없이 엮은 글로 저장된다 — 고른 조합의 한 줄 요약(「고칠 곳을 적는다 · 아래」)
         b = parse_bundle(row)
-        m = b and _bundle_match(b, split_answer_images(row["answer"] or "")[0].strip())
+        m = b and _bundle_match(b, split_answer_tail(row["answer"] or "")[0].strip())
         return bundle_short(b, m[0]) if m else ""
     if not (1 <= int(opt) <= len(opts)):
         return ""
@@ -337,55 +378,54 @@ def picked_label(row):
 
 
 def answer_html(row):
-    """답한 결정 행의 답 글 — 그림 꼬리는 「· 그림 n장」 글 하나로(그림은 곁의 `answer_strip` 줄이 보인다, 이슈 #2403 판단 25)."""
+    """답한 결정 행의 답 글 — 꼬리는 「· 그림 n장 · 파일 m개」 글 하나로(붙은 것은 곁의 `answer_strip` 줄이 보인다, 이슈 #2403 판단 25)."""
     return answer_parts(row["answer"], row["issue_id"], count=True)
 
 
 def answer_strip(row, gone=()):
-    """답한 결정 행의 48px 그림 줄(`answer_got_html`) — 결정 화면 기록 보기·되돌릴 수 있음 보기가 답 글 줄 아래에 둔다."""
+    """답한 결정 행의 그림·파일 줄(`answer_got_html`) — 결정 화면 기록 보기·되돌릴 수 있음 보기가 답 글 줄 아래에 둔다."""
     return answer_got_html(row["issue_id"], row["answer"], gone)
 
 
 def log_line_text(text):
-    """`[결정]`·`[기본값 적용]` 로그 줄의 보이는 글 — 끝의 답 그림 경로 꼬리를 「— 답 그림 n장」으로 줄인다(이슈 #2403 판단 25).
+    """`[결정]`·`[기본값 적용]` 로그 줄의 보이는 글 — 끝의 경로 꼬리를 「— 답 그림 n장」·「— 답 파일 m개」로 줄인다(이슈 #2403 판단 25).
     꼬리는 새 회차 발사문의 로그 창이 읽으니 저장 글은 그대로 두고 화면에서만 줄인다. 꼬리가 없거나 못 읽으면 글 그대로."""
     t = text or ""
     if not (t.startswith("[결정]") or t.startswith("[기본값 적용]")):
         return t
-    ms = list(_ANSWER_IMG_HEAD_RE.finditer(t))
-    if not ms:
-        return t
-    n = len(_ANSWER_IMG_RE.findall(t[ms[-1].end():]))
-    return t[:ms[-1].start()] + f"{ANSWER_IMG_MARK}{n}장" if n else t
+    body = split_answer_tail(t)[0]
+    imgs, files = answer_attached(t)
+    return f"{body} — 답 {count_label(len(imgs), len(files))}" if imgs or files else t
 
 
-def _answer_images(conn, row, files):
-    """답 그림 검사와 저장 — (오류 글 | None, [(이름, fid, 경로)]). 검사는 세션 대화와 같은 함수(`prepare_files` — 앞
-    바이트로 가리고 HEIC 는 JPEG 로 바꾼다)다. 그림이 아닌 것이 하나라도 있으면 하나도 저장하지 않는다(반쪽 답 금지)."""
+def _answer_files(conn, row, files):
+    """답에 붙은 그림·파일 검사와 저장 — (오류 글 | None, 그림 [(이름, fid, 경로)], 파일 [같은 꼴]). 상한과 검사는 세션 대화의 첨부와
+    같다(`issue_file.MAX_*`·`prepare_files` — 앞 바이트로 그림을 가리고 HEIC 는 JPEG 로 바꾼다, 그 밖은 파일로 받는다). 못 받는 것이
+    하나라도 있으면 하나도 저장하지 않는다(반쪽 답 금지)."""
     files = [f for f in (files or ()) if f.get("data") or f.get("filename")]
     if not files:
-        return None, []
-    import issue_file, sessionchat  # 지연 import — 두 모듈이 무겁고 답 대부분은 그림이 없다
+        return None, [], []
+    import issue_file, sessionchat  # 지연 import — 두 모듈이 무겁고 답 대부분은 붙은 것이 없다
     if len(files) > issue_file.MAX_UPLOAD_FILES:
-        return f"그림은 한 번에 {issue_file.MAX_UPLOAD_FILES}장까지다", []
+        return f"파일은 한 번에 {issue_file.MAX_UPLOAD_FILES}개까지다", [], []
     if sum(len(f.get("data") or b"") for f in files) > issue_file.MAX_UPLOAD_BYTES:
-        return f"그림 합계가 {issue_file.MAX_UPLOAD_BYTES // (1024 * 1024)}MB 를 넘는다", []
+        return f"파일 합계가 {issue_file.MAX_UPLOAD_BYTES // (1024 * 1024)}MB 를 넘는다", [], []
     imgs, others, bad = sessionchat.prepare_files(files)
     if bad:
         # 이름은 사람이 고른 파일 이름이다 — 이 글은 text/html 로 나가니 이스케이프한다
-        return "그림을 못 받았다 — " + ", ".join(f"{ui.esc(n or '(이름 없음)')}: {ui.esc(why)}" for n, why in bad), []
-    if others:
-        return "답에는 그림만 붙일 수 있다 — " + ", ".join(ui.esc(n) for n, _ in others), []
-    note = f"결정 {row['issue_id']}.{row['seq']} 답 그림"
-    saved = []
-    for name, data in imgs:
-        # 이름 없는 붙여넣기는 `prepare_files` 가 세션 대화 이름(`chat-<시각>-<순번>`)을 붙인다 — 결정 답에선 `answer-` 로
-        name = re.sub(r"^chat-(?=\d{8}-\d{6}-\d+\.)", "answer-", name)
-        fid = issue_file.save(conn, row["issue_id"], name, data, note)
-        if fid is None:
-            return "이슈가 없어 그림을 저장하지 못했다", []
-        saved.append((name, fid, issue_file.path_for(row["issue_id"], fid)))
-    return None, saved
+        return "파일을 못 받았다 — " + ", ".join(f"{ui.esc(n or '(이름 없음)')}: {ui.esc(why)}" for n, why in bad), [], []
+    out = []
+    for what, items in (("그림", imgs), ("파일", others)):
+        saved = []
+        for name, data in items:
+            # 이름 없는 붙여넣기는 `prepare_files` 가 세션 대화 이름(`chat-<시각>-<순번>`)을 붙인다 — 결정 답에선 `answer-` 로
+            name = re.sub(r"^chat-(?=\d{8}-\d{6}-\d+\.)", "answer-", name)
+            fid = issue_file.save(conn, row["issue_id"], name, data, f"결정 {row['issue_id']}.{row['seq']} 답 {what}")
+            if fid is None:
+                return "이슈가 없어 파일을 저장하지 못했다", [], []
+            saved.append((name, fid, issue_file.path_for(row["issue_id"], fid)))
+        out.append(saved)
+    return None, out[0], out[1]
 
 
 def _clear_soon():
@@ -468,9 +508,9 @@ def _moved_closed(row):
             f"않았다. {row['issue_id']}.{row['seq']} 를 열어 확인한다")
 
 
-def _read_answer(row, form, *, has_img=False):
+def _read_answer(row, form, *, has_file=False):
     """답 칸(`opt`·`sq`·`b0`…·`note`·`text`) → (거절 글 또는 None, 보기 번호 또는 None, 글). 한 건 답(`handle_answer`)과
-    여러 건 답(`handle_answers`)이 이 검사 하나를 쓴다. `has_img` 면 글도 번호도 없는 답(그림만)을 받는다."""
+    여러 건 답(`handle_answers`)이 이 검사 하나를 쓴다. `has_file` 면 글도 번호도 없는 답(파일만)을 받는다."""
     raw_opt = (_f(form, "opt") or "").strip()
     text = (_f(form, "text") or "").strip()
     opt = None
@@ -511,7 +551,7 @@ def _read_answer(row, form, *, has_img=False):
         extra = (_f(form, "note") or "").strip()
         if extra:
             text = f"{text} — {extra}"
-    if opt is None and not text and not has_img:
+    if opt is None and not text and not has_file:
         return "빈 답은 저장하지 않는다", None, ""
     return None, opt, text
 
@@ -529,7 +569,7 @@ def _answer_log(conn, iid, text):
 
 def _save_answer(conn, row, opt, text, *, by, tail="", expect_state=None):
     """답 저장과 `[결정]` 로그 한 줄 — 저장했으면 True. `expect_state` 를 주면 그 상태일 때만 쓰고, 아니면 로그도 없이 False.
-    `tail` 은 답 그림 꼬리(`answer_images_suffix`)다."""
+    `tail` 은 답에 붙은 그림·파일 꼬리(`answer_files_suffix`)다."""
     answer = (text or _answer_label(row, opt, text)) + tail
     if not tracker.answer_decision(conn, row["id"], answer=answer, answer_opt=opt, by=by, expect_state=expect_state):
         return False
@@ -542,7 +582,7 @@ def _save_answer(conn, row, opt, text, *, by, tail="", expect_state=None):
     # 그 말이 사라진다 — 로그만 읽는 사람에게는 그게 가장 중요한 한 조각이다.
     if text and opt and text != label:
         label = f'{label} — "{text}"'
-    # 그림 꼬리는 로그 줄에도 싣는다 — 새 회차 발사문의 로그 창이 이 줄을 싣는다(이슈 #2394).
+    # 꼬리는 로그 줄에도 싣는다 — 새 회차 발사문의 로그 창이 이 줄을 싣는다(이슈 #2394).
     _answer_log(conn, row["issue_id"], f'{tag} {row["title"]} → {label}{src}{tail}')
     return True
 
@@ -560,8 +600,8 @@ def handle_answer(did, form, files=()):
     """결정 한 건에 답한다. 빈 답·범위 밖 번호는 400 으로 거절한다 —
     오타 제출이 결정을 닫는 자리를 만들면 판정이 다시 못 믿을 것이 된다.
 
-    `files` 는 multipart 답의 그림 파트 [{'filename', 'data'}] 다(이슈 #2394). 그림만 있는 답도 받는다. 그림은 다른
-    검사를 다 지난 뒤에 이슈 첨부로 저장하고 답 글 끝에 경로 꼬리(`answer_images_suffix`)를 붙인다.
+    `files` 는 multipart 답의 파일 파트 [{'filename', 'data'}] 다(이슈 #2394 그림, #20600 아무 파일). 파일만 있는 답도 받는다.
+    다른 검사를 다 지난 뒤에 이슈 첨부로 저장하고 답 글 끝에 경로 꼬리(`answer_files_suffix`)를 붙인다.
 
     팀으로 올라간 이슈의 옛 결정이면 팀 이슈 쪽 결정에 답한다(이슈 #20431). 그쪽이 이미 닫혔으면 덮지 않고 409 로 알린다 —
     같은 답을 다시 보낸 것(올리기가 오래 걸려 다시 누른 답)이면 받은 것으로 친다."""
@@ -588,8 +628,8 @@ def handle_answer(did, form, files=()):
             return 409, (
                 f"이 결정은 {_carried_to_ref(conn, row['carried_to'])} 로 "
                 "이월됐다 — 그쪽에서 답하라"), None
-        has_img = any(f.get("data") or f.get("filename") for f in (files or ()))
-        err, opt, text = _read_answer(row, form, has_img=has_img)
+        has_file = any(f.get("data") or f.get("filename") for f in (files or ()))
+        err, opt, text = _read_answer(row, form, has_file=has_file)
         if err:
             return 400, err, None
         by = ANSWER_SOURCES.get(_f(form, "via"), "user")
@@ -601,12 +641,12 @@ def handle_answer(did, form, files=()):
                 "경계 결정(합격선·원칙·규칙·예외)이라 기본값으로 진행할 수 없다 — 사람 답을 기다려라. 멈출 때는 "
                 f"`{issues.cli_bin_for(auth.current())}/issue-wait-decision {row['issue_id']}` 로 표식을 달아라: "
                 f"{row['issue_id']}.{row['seq']}"), None
-        img_err, imgs = _answer_images(conn, row, files)
-        if img_err:
-            return 400, img_err, None
-        tail = answer_images_suffix(imgs)
+        file_err, imgs, others = _answer_files(conn, row, files)
+        if file_err:
+            return 400, file_err, None
+        tail = answer_files_suffix(imgs, others)
         if opt is None and not text:
-            text = IMAGE_ONLY_TEXT
+            text = BOTH_ONLY_TEXT if imgs and others else FILE_ONLY_TEXT if others else IMAGE_ONLY_TEXT
         saved = _save_answer(conn, row, opt, text, by=by, tail=tail, expect_state="open" if moved is not None else None)
         if moved is not None and not saved:
             return 409, _moved_closed(row), None
@@ -822,7 +862,7 @@ def handle_answers(iid, form):
     """POST /issues/<id>/decisions/answers — 한 이슈의 결정 여럿에 고른 답을 한 번에 보낸다(이슈 #20056 판단 26).
 
     본문은 결정마다 `d=<결정id>` 와 그 결정의 칸 `d<id>_opt`·`d<id>_sq`·`d<id>_b0…`·`d<id>_text`·`d<id>_note` 다. 칸의 뜻과
-    검사는 한 건 답과 같고(`_read_answer`) 그림은 싣지 않는다. 결정마다 따로 검사하고 열린 것에만 답한다 — 하나가 틀려도
+    검사는 한 건 답과 같고(`_read_answer`) 파일은 싣지 않는다. 결정마다 따로 검사하고 열린 것에만 답한다 — 하나가 틀려도
     나머지는 받고, 먼저 온 답을 덮지 않는다(떠나는 화면의 beacon 이 늦게 닿아도 같다). 로그는 결정마다 `[결정]` 한 줄,
     세션 재개는 끝에 한 번이다.
 
@@ -1880,11 +1920,11 @@ def _tail(token, row, m, kept):
     return f'<div class="dtail">{sq}{free}{src}</div>'
 
 
-TALK_ANSWER = "사진·글로 답하기 — 대화에서"
+TALK_ANSWER = "글·파일로 답하기 — 대화에서"
 
 
 def _talk_answer(row):
-    """「사진·글로 답하기 — 대화에서」 한 줄(이슈 #2403 판단 26) — #2394 「그림 붙이기」 칸 자리. 그 결정에서 대화 화면 결정
+    """「글·파일로 답하기 — 대화에서」 한 줄(이슈 #2403 판단 26) — #2394 「그림 붙이기」 칸 자리. 그 결정에서 대화 화면 결정
     카드를 펴는 주소(`#dec-<id>`)로 간다. 답 단추·「제안대로 n건 보내기」·숫자 키는 정보 면에 그대로다."""
     return (f'<a class="totalk" href="{ui.base()}/issues/{int(row["issue_id"])}/talk#dec-{int(row["id"])}">'
             f'{ui.icon("image")}{TALK_ANSWER}{ui.icon("chevron_right")}</a>')

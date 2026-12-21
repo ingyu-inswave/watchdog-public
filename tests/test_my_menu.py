@@ -117,8 +117,8 @@ def test_personal_fold_keeps_every_group_head(mine):
     assert [p for p, _l, _i in first] == ["/docs", "/inbox"]
     assert loose == []
     labels = [g[1] for g in groups]
-    assert "작업" in labels and "인박스" in labels and "지금" not in labels
-    inbox = next(items for _g, lb, _i, items in groups if lb == "인박스")
+    assert "업무" in labels and "챙기기" in labels and "지금" not in labels
+    inbox = next(items for _g, lb, _i, items in groups if lb == "챙기기")
     assert {"/notifications", "/todos"} <= {p for p, _l, _i in inbox}
 
 
@@ -132,7 +132,7 @@ def test_rail_order_and_heads(mine, monkeypatch):
     i_tools = kids.index('class="dtools"')
     assert all(kids.index(f'href="{p}"') < i_tools for p in _drawn(SIX))
     heads = re.findall(r'<div class="dsect tfold"(?: data-g="[^"]*"| data-ext)?>([^<]+)</div>', kids)
-    assert heads == ["작업 묶음", "기록 묶음", "인박스 묶음", "시스템 묶음", "바로가기"]
+    assert heads == ["업무 묶음", "기록 묶음", "챙기기 묶음", "시스템 묶음", "바로가기"]
     assert not re.search(r'<div class="dsect tfold"[^>]*>[^<]*<span', kids)       # 머리 안에 아이콘 없음
     tools = re.findall(r'<a class="ditem sub tfold(?: on)?" href="([^"]+)"', kids)
     assert sorted(tools) == sorted([p for p in _screens() if p not in _drawn(SIX)] + ["/search", "/o", "/settings/menu"])
@@ -170,7 +170,7 @@ def test_bottom_tabs(mine):
         html = ui.nav("/nope")
         assert _tab_hrefs(html) == want
         assert html.endswith('<span class="ic msr">menu</span><span class="ntl">메뉴</span></label></nav>')
-        assert ">작업<" not in html and ">기록<" not in html
+        assert ">업무<" not in html and ">기록<" not in html
     mine(SIX)
     for active in ("/merge", "/plan", "/settings/menu"):
         assert '<label class="nmenu on"' in ui.nav(active), active
@@ -369,7 +369,7 @@ def test_screen_tiles_mine(mine):
     first_row = re.search(r'<div class="chips">(.*?)</div>', html).group(1)
     assert re.findall(r'href="([^"]+)"', first_row) == list(SIX)
     assert sorted(re.findall(r'<a class="chip" href="([^"]+)"', html)) == sorted(_screens())
-    assert "작업</div>" in html and "지금</div>" not in html
+    assert "업무</div>" in html and "지금</div>" not in html
     assert "묶음</div>" not in html
 
 
@@ -385,7 +385,7 @@ def test_palette_first_mine(mine):
     assert all(s.get("first") is True and s["group"] == "" for s in head)
     assert all("first" not in s for s in rest)
     groups = {s["group"] for s in rest}
-    assert "작업" in groups and not any(g.endswith("묶음") for g in groups)
+    assert "업무" in groups and not any(g.endswith("묶음") for g in groups)
     assert sorted(s["path"] for s in screens) == sorted(_screens() + _search_only())
 
 

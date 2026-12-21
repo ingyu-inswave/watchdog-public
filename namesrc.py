@@ -361,27 +361,28 @@ def issue_items(conn, day=None):
 def screen_items():
     """관제소 화면 항목(키 `a:<경로>`, 종류 act). 메뉴 밖 화면 「프로젝트」(이슈 #2348 판 2 — 메뉴에서 빠져 검색 창이
     입구다)와 고치기 화면 「내 메뉴」 항목을 끝에 더한다(이슈 #1647 설계 6.4 끝 — 0칸에서도. 팔레트 화면 목록에는
-    넣지 않는다)."""
+    넣지 않는다). 묶음 꼬리는 그 화면이 든 묶음의 지금 이름이다(`ui.group_label_of`, 이슈 #20514 판단 62)."""
     rows = hotkeys.screens()
     out, seen = [], set()
     fnames = ui.factory_names()
-    for p, label, group in rows:
+    for p, label, _g in rows:
         if p in seen:
             continue
         seen.add(p)
-        out.append(Item(f"a:{p}", "act", "screen", label, p, group or "", p))
+        group = ui.group_label_of(p)
+        out.append(Item(f"a:{p}", "act", "screen", label, p, group, p))
         # 바꾼 화면은 공장 이름으로도 찾힌다(이슈 #20485 판 3 판단 7·62) — 「지금 → 이슈」 꼴의 별칭 항목
         if fnames.get(p) not in (None, label):
-            out.append(Item(f"a:{p}#공장", "act", "screen", f"{fnames[p]} → {label}", p, group or "", p))
+            out.append(Item(f"a:{p}#공장", "act", "screen", f"{fnames[p]} → {label}", p, group, p))
     # 프로젝트는 메뉴에 서지 않는다(이슈 #2348 판 2) — 입구는 이 행과 상세 머리 「모든 프로젝트」 줄이다. 화면 모듈
     # (`projects`)을 import 하지 않도록 아래 「내 메뉴」처럼 글자로 적는다.
     if "/projects" not in seen:
-        out.append(Item("a:/projects", "act", "screen", "프로젝트", "/projects", "작업", "/projects"))
+        out.append(Item("a:/projects", "act", "screen", "프로젝트", "/projects", ui.group_label_of("/projects"), "/projects"))
     # 메뉴 밖 화면(이슈 #20436 토큰 사용량) — 검색 창이 입구다. 목록은 팔레트와 같은 `hotkeys.search_only()`
     out += [Item(f"a:{p}", "act", "screen", label, p, group, p) for p, label, group in hotkeys.search_only() if p not in seen]
     # 「지금」은 이슈 화면으로 합쳐 메뉴에서 빠졌다(#20145 판 2 판단 45) — 손에 밴 「지금」으로 찾으면 이슈가 나온다.
     if "/issues" in seen:
-        out.append(Item("a:/issues#지금", "act", "screen", "지금 → 이슈", "/issues", "작업", "/issues"))
+        out.append(Item("a:/issues#지금", "act", "screen", "지금 → 이슈", "/issues", ui.group_label_of("/issues"), "/issues"))
     # 경로 글자는 `mymenu_page.PATH` 와 같다 — 이 모듈이 화면 모듈을 import 하지 않도록 글자로 적고 시험이 같은지 잰다.
     out.append(Item("a:/settings/menu", "act", "screen", "내 메뉴", "/settings/menu", "설정", "/settings/menu"))
     # 설정 화면의 카드 하나(이슈 #20433) — 화면 이름만으로는 「탭」으로 찾을 수 없다. 약어 둘은

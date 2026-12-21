@@ -162,7 +162,9 @@ def test_new_class_names_do_not_collide():
     이슈 창(`issuewin.css`·`issuewin.js`, 이슈 #20445 판 1)은 창이 열린 동안(`html.iw-open`) 목록을 좁히려고 이 화면 행의 이름(`wf-row`·`wf-st`·`wf-v`·`wf-cost`·`wf-rp`·`wf-md`)과
     동작 판 `wf-detail` 을 선택자로만 고르고, 받는 중 안내가 행이 든 값 표(`wf-vt`)를 읽는다 — 새 규칙·새 이름은 `iw-` 이고 이 절의 규칙은 건드리지 않는다.
     행 CPU 알약(`issueload.js`, 이슈 #20268)은 이 화면 행(`wf-row`)의 제목 칸(`wf-t`)에 알약(`wf-ld`, 규칙은 이 절)을 넣는 이 화면의 스크립트다.
-    하단 칸으로 보기 바꾸기(`navviews.js`, 이슈 #20564)는 보기 줄이 선 도구줄 `wf-bar` 뒤의 목록을 흐리려고 그 이름을 선택자에만 쓴다."""
+    하단 칸으로 보기 바꾸기(`navviews.js`, 이슈 #20564)는 보기 줄이 선 도구줄 `wf-bar` 뒤의 목록을 흐리려고 그 이름을 선택자에만 쓴다.
+    결정 답의 파일(`decpanel.js`, 이슈 #20600)은 붙여넣기·끌어 놓기가 닿은 결정 판을 찾으려고 `wf-panel` 을 선택자에만 쓴다.
+    화면 마킹(`mark.js`, 이슈 #20568)은 「가기」로 연 동작 판이 닫힐 때 초점이 돌아갈 행을 찾으려고 `wf-row` 를 선택자에만 쓴다."""
     mine = set(re.findall(r"\.(wf-[a-z0-9-]+)", CSS))
     assert {"wf-ring", "wf-cx"} <= mine
     shared = {"plan.py": {"wf-bar", "wf-seg", "wf-tools"}, "ui.py": {"wf-seg", "wf-bar", "wf-tools", "wf-hint", "wf-tabs"},
@@ -172,6 +174,8 @@ def test_new_class_names_do_not_collide():
               "keys.js": {"wf-tabs"}, "keytable.py": {"wf-tabs"},
               "minememo.js": {"wf-hint"},
               "navviews.js": {"wf-bar"},
+              "decpanel.js": {"wf-panel"},
+              "mark.js": {"wf-row"},
               "secwin.css": {"wf-detail"},
               "issuewin.css": {"wf-detail", "wf-row", "wf-st", "wf-v", "wf-cost", "wf-rp", "wf-md", "wf-vt"},
               "issuewin.js": {"wf-vt"},
@@ -183,8 +187,9 @@ def test_new_class_names_do_not_collide():
     for f in sorted(WD.glob("*.py")) + sorted((WD / "web").glob("*.js")) + sorted((WD / "web").glob("*.css")):
         if f.name in ("flow_view.py", "shell.css", "nextcard.py"):
             continue
-        text = f.read_text(encoding="utf-8")
-        others += [(f.name, n) for n in mine - shared.get(f.name, set()) if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text)]
+        # 낱말을 한 번만 뽑아 집합으로 견준다 — 이름(155개)마다 파일(523개)을 다시 훑으면 CPU 80초가 넘어 게이트 시한을 먹는다(이슈 #20605)
+        words = set(re.findall(r"(?<![\w-])wf-[\w-]*", f.read_text(encoding="utf-8")))
+        others += [(f.name, n) for n in sorted((mine & words) - shared.get(f.name, set()))]
     assert not others
     # 셸 CSS 안에서도 wf- 규칙은 이 절 하나에만 산다
     first = CSS.index(".wf-ring{")

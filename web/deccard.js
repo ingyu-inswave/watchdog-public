@@ -1,10 +1,10 @@
 (function(){
   /* 대화 면 결정 카드(이슈 #2403 판 1 Task 2 — 판단 9·10·12·15·16·17·20·21·22·32·33·36·39·42·43·45). 서버 함수
      `decision_panel.talk_card` 가 바닥 칸의 자기 칸(`.sc-decslot`)에 숨긴 채 그린 카드(`section.dc#deccard`)를 펴고 접고 넘기고,
-     보기·갈래·글·그림 답을 보낸다. 질문 카드 칸(`.sc-midslot`)은 web/sessionchat.js 가 조각마다 갈아 끼우니 이 칸에는 손대지
+     보기·갈래·글·파일 답을 보낸다. 질문 카드 칸(`.sc-midslot`)은 web/sessionchat.js 가 조각마다 갈아 끼우니 이 칸에는 손대지
      않고(판단 42) 보기만 한다 — 질문 카드가 서면 쓰던 답이 없을 때 카드를 접는다(판단 33).
      카드를 펼 때마다 GET 조각(`data-src`)으로 다시 받아 다른 곳에서 답한 결정을 걸러 낸다(`handle_answer` 는 열린 결정인지 보지
-     않아 두 번 가면 덮어쓴다). 결정마다 쓰던 것(보기·갈래·글·그림·보내는 중·유예)은 메모리 `D` 에 들고, 보기·갈래·글은 탭의
+     않아 두 번 가면 덮어쓴다). 결정마다 쓰던 것(보기·갈래·글·파일·보내는 중·유예)은 메모리 `D` 에 들고, 보기·갈래·글은 탭의
      `sessionStorage`(`talk:dc:<이슈>`)에도 둔다(판단 32 — 그림은 새로 고침을 넘지 못한다).
      보내기를 누르면 카드는 바로 다음 결정으로 넘어가거나 닫힌다(이슈 #20050). 그 답은 카드 위 줄(`.dc-outs` — 답 하나에 한 줄)로 나가
      거기서 10초 되돌리기·지금 보내기·올린 양·저장됨·못 보냄을 보인다. 그림 없는 답은 10초 되돌리기 뒤 보낸다(판단 17 — web/swipe.js
@@ -73,7 +73,7 @@
     if (s.sq) return s.sqv === s.propv;
     return !s.changed;
   }
-  /* 글·그림이 어디로 가나(판단 15) — o: {chosen(사람이 누른 갈래|''), touched(사람이 이 결정의 보기를 만졌다)}.
+  /* 글·파일이 어디로 가나(판단 15) — o: {chosen(사람이 누른 갈래|''), touched(사람이 이 결정의 보기를 만졌다)}.
      보기를 다 고르지 않았으면 「보기 대신」, 사람이 누른 갈래는 지킨다, 사람이 보기를 직접 골랐으면 「덧붙임」, 서버가 미리 고른
      제안을 손대지 않았으면 「보기 대신」(제안을 말없이 받아들이지 않는다) */
   function modeOf(s, o){
@@ -82,13 +82,13 @@
     if (o.chosen === 'free' || o.chosen === 'attach') return o.chosen;
     return o.touched ? 'attach' : 'free';
   }
-  /* 보내기 이름과 잠김(판단 14·16·29) — o: {draft(글·그림이 있다), mode}. 공유 판 `decision_panel.go_label` 규칙에 「글·그림으로
+  /* 보내기 이름과 잠김(판단 14·16·29) — o: {draft(글·파일이 있다), mode}. 공유 판 `decision_panel.go_label` 규칙에 「글·파일로
      답하기」를 더했다. 서버가 처음 그린 이름(`card_go`)과 같은 글이 나와야 한다 */
   function goLabel(s, o){
     o = o || {};
-    if (o.draft && o.mode === 'free') return {t: '글·그림으로 답하기', off: false};
+    if (o.draft && o.mode === 'free') return {t: '글·파일로 답하기', off: false};
     if (s.sq) return {t: '현 상태 유지로 답하기', off: false};
-    if (s.kind === 'free') return {t: '글·그림으로 답하기', off: true};
+    if (s.kind === 'free') return {t: '글·파일로 답하기', off: true};
     if (s.picked < s.n) return {t: '물음 ' + s.n + '개 중 ' + s.picked + '개 골랐다', off: true};
     var c = s.n > 1 ? ' (물음 ' + s.n + ')' : '';
     return {t: (same(s) && !o.draft ? '제안대로 답하기' : '고른 대로 답하기') + c, off: false};
@@ -107,7 +107,7 @@
     } else if (m.kind === 'opt') { out.push(['opt', s.fields.opt]); if (t) out.push(['text', t]); }
     return out;
   }
-  /* 하나짜리 카드의 보낼 길 — 고른 것이 제안 그대로이고 글·그림이 없으면 `accept-proposals` 한 건(`d=<id>:<번호>`, 묶음 `d=<id>:b` — 서버가 제안을
+  /* 하나짜리 카드의 보낼 길 — 고른 것이 제안 그대로이고 글·파일이 없으면 `accept-proposals` 한 건(`d=<id>:<번호>`, 묶음 `d=<id>:b` — 서버가 제안을
      다시 재고 열린 결정에만 답한다), 아니면 `answer` 칸(`fields`). 「보낼 답」에서 나가는 답은 제안 그대로여도 번호로 싣는다(`sendAll`) */
   function plan(m, s, o){
     o = o || {};
@@ -124,18 +124,18 @@
     if (s.kind === 'bundle') return s.picked < s.n ? '물음 ' + s.n + '개 중 ' + s.picked + '개 골랐다' : heads.join(' · ');
     return heads[0] + (s.fields.opt === s.propv ? ' (제안)' : '');
   }
-  /* 접기 줄 왼쪽(이슈 #20562 판단 3) — 하나짜리 카드에서 지금 나갈 답. o: {heads, sqHead, mode, text(글이 있다), imgs(장 수)}. 돌려줌:
+  /* 접기 줄 왼쪽(이슈 #20562 판단 3) — 하나짜리 카드에서 지금 나갈 답. o: {heads, sqHead, mode, text(글이 있다), imgs(붙인 수), got(그 글 — 「그림 n장 · 파일 m개」)}. 돌려줌:
      null(안 골랐고 안 썼다 — 「남은 n건 · 세션 낱말」이 선다) · {l: 앞말(덜 고른 묶음은 아직 나갈 답이 아니라 없다), a: 답, p: 덧붙는 것} */
   function nowOf(s, o){
     o = o || {};
-    var own = (o.text ? ['쓴 글'] : []).concat(o.imgs ? ['그림 ' + o.imgs + '장'] : []), a = sendText(s, o);
+    var own = (o.text ? ['쓴 글'] : []).concat(o.imgs ? [o.got || '파일 ' + o.imgs + '개'] : []), a = sendText(s, o);
     if (own.length && (o.mode === 'free' || !complete(s))) return {l: '보낼 답', a: own.join(' + '), p: ''};
     if (!a) return null;
     return {l: complete(s) ? '보낼 답' : '', a: a, p: own.length ? '+ ' + own.join(' + ') : ''};
   }
   /* 하나짜리 글 칸의 안 글(이슈 #20562 판단 11, 서버 `card_hint` 와 같다) */
   function hintOf(s){
-    return complete(s) ? '덧붙일 글' : s.kind === 'free' ? '글이나 그림으로 답한다' : s.kind === 'bundle' ? '다 고르거나 글로 답한다' : '보기를 고르거나 글로 답한다';
+    return complete(s) ? '덧붙일 글' : s.kind === 'free' ? '글이나 파일로 답한다' : s.kind === 'bundle' ? '다 고르거나 글로 답한다' : '보기를 고르거나 글로 답한다';
   }
   /* 「제안대로 n건 고르기」가 채울 결정(이슈 #20056 판단 15·16) — items: 장마다 {m(장 메타, parked 포함), entries(고른 라디오), text·imgs,
      todo(아직 답하지 않은 장)}. 돌려줌 [{did, f({필드: 값} — web/decsend.js `fills`)}], 장 차례 */
@@ -168,7 +168,7 @@
     if (!o.n) return '';
     var t = o.n - o.imgs.length, undo = o.secs + '초 안에 되돌릴 수 있다', w;
     if (o.imgs.length) {
-      w = '그림 답(' + o.imgs.join(' · ') + ')은 바로 ';
+      w = '파일을 붙인 답(' + o.imgs.join(' · ') + ')은 바로 ';
       w += t ? (o.live ? '올려 세션에 따로 전하고, ' : '올리고, ') + '나머지 ' + t + '건은 ' + undo : o.live ? '올려 세션에 전한다' : '올린다';
     } else w = (o.live ? (o.n > 1 ? o.n + '건을 한 번에 세션에 전한다. ' : '답을 세션에 전한다. ') : '') + undo;
     if (o.live) return w;
@@ -366,7 +366,7 @@
           var a = card ? artOf(k) : null, fl = Array.isArray(got[k]) ? got[k].filter(function(f){ return f && typeof f.size === 'number'; }) : [];
           if (!fl.length || !isOpen(a) || (D[k] && (D[k].done || D[k].grace || D[k].imgs.length))) { imgDirty = true; return; }
           var d = st(k);
-          fl.forEach(function(f){ var url = ''; try { url = URL.createObjectURL(f); } catch (x) { url = ''; } d.imgs.push({file: f, url: url, fresh: false}); });
+          fl.forEach(function(f){ var url = ''; try { url = X.isImage(f) ? URL.createObjectURL(f) : ''; } catch (x) { url = ''; } d.imgs.push({file: f, url: url, fresh: false}); });
           back = true;
         });
         imgReady = true;
@@ -415,7 +415,7 @@
     else out[m.sq && m.sq === m.sug ? 'sq' : 'opt'] = m.sug;
     return out;
   }
-  /* 골랐나 — 보기를 다 골랐거나 글·그림이 있다. 그림 상한을 넘은 결정은 보낼 수 없어 안 고른 것으로 센다(문항 22) */
+  /* 골랐나 — 보기를 다 골랐거나 글·파일이 있다. 그림 상한을 넘은 결정은 보낼 수 없어 안 고른 것으로 센다(문항 22) */
   function chosen(a){ var k = look(a); return !over(k.d) && (k.draft || complete(k.s)); }
   /* 「보낼 답」에서 나갈 장들 — 여럿이면 골라 둔 밀어 둔 결정도 같이(판단 21), 하나면 그 하나 */
   function outgo(){ return (multi() ? todos() : mains()).filter(chosen); }
@@ -450,7 +450,7 @@
     });
     return {heads: out, sqHead: sqHead};
   }
-  /* 쓰던 결정 답이 있나(판단 33) — 글·그림, 여럿이면 골라 두고 안 보낸 보기도. 유예·올리는 중인 답은 카드 밖 줄에 있어 카드를 붙들지
+  /* 쓰던 결정 답이 있나(판단 33) — 글·파일, 여럿이면 골라 두고 안 보낸 보기도. 유예·올리는 중인 답은 카드 밖 줄에 있어 카드를 붙들지
      않는다 */
   function anyDraft(){
     var many = !!card && rv();
@@ -636,13 +636,12 @@
     $$('input[type=radio]', a).forEach(function(r){ r.disabled = lock; });
     var wipe = $('[data-dc-wipe]', a);
     if (wipe) wipe.hidden = lock || !multi() || !(k.draft || k.s.sq || k.s.picked);
-    /* 알림 줄 — 실패(판단 21)·멈춤·그림 아닌 파일 */
+    /* 알림 줄 — 실패(판단 21)·멈춤 */
     var msg = '';
     /* 앞머리가 「못 보냈다」를 이미 말한다 — 공용 글의 같은 앞말은 여기서만 뗀다(web/decsend.js 는 공유 판도 쓴다) */
     if (d.failed && many) msg += msgHtml('bad', icon('warning'), '못 보냈다 — ' + d.failed + '. 고른 답은 그대로 있다 — 보낼 답에서 다시 보낸다');
     else if (d.failed) msg += msgHtml('bad', icon('warning'), FAIL + ' · ' + X.failText(d.failed, n).replace(/^보내지 못했다 — /, ''));
     else if (d.stopped) msg += msgHtml('info', icon('info'), X.STOP);
-    if (d.msg) msg += msgHtml('warn', icon('warning'), d.msg);
     if (wmsg) msg += msgHtml('bad', icon('warning'), wmsg);
     setHtml($('[data-dc-msg]'), gg ? '' : msg);
     /* 고른 그림(판단 20) */
@@ -667,8 +666,8 @@
     }
     var row = $('.dc-row'), seg = $('[data-dc-seg]');
     if (row) row.hidden = !!gg;
-    /* 접기 줄과 두 갈래(판단 15) — 갈래는 보기와 글·그림이 둘 다 있을 때만 선다(이슈 #20562 판단 12: 한쪽만이면 고를 것이 없다) */
-    var h = heads(a), now = nowOf(k.s, {heads: h.heads, sqHead: h.sqHead, mode: k.mode, text: !!String(d.text || '').trim(), imgs: n});
+    /* 접기 줄과 두 갈래(판단 15) — 갈래는 보기와 글·파일이 둘 다 있을 때만 선다(이슈 #20562 판단 12: 한쪽만이면 고를 것이 없다) */
+    var h = heads(a), now = nowOf(k.s, {heads: h.heads, sqHead: h.sqHead, mode: k.mode, text: !!String(d.text || '').trim(), imgs: n, got: X.gotText(files(d))});
     nowPaint(now, !!gg);
     card.classList.toggle('ready', !counts && !gg && !!now);
     if (seg) {
@@ -681,7 +680,7 @@
         ab.disabled = lock;
         setHtml(ab, '<span>' + esc('덧붙임 — 「' + ah + '」') + '</span>');
       }
-      seg.setAttribute('aria-label', '결정 ' + addr + ' 에 이 글·그림을 어떻게 보내나');
+      seg.setAttribute('aria-label', '결정 ' + addr + ' 에 이 글·파일을 어떻게 보내나');
     }
     /* 답 줄 */
     var ta = $('[data-dc-text]'), plus = $('[data-dc-plus]'), go = $('[data-dc-go]');
@@ -742,10 +741,10 @@
     var w = r.getAttribute('data-det') || '';
     return esc(r.getAttribute('data-head') || '') + (w ? '<span class="w">' + esc(w) + '</span>' : '');
   }
-  /* 나갈 답 — 제안 그대로면 「제안」, 다르게 골랐거나 글·그림이면 「직접」 */
+  /* 나갈 답 — 제안 그대로면 「제안」, 다르게 골랐거나 글·파일이면 「직접」 */
   function answerHtml(a, k){
     var t = String(k.d.text || '').trim(), h = '', on = $$('input[type=radio]', a).filter(function(r){ return r.checked; });
-    if (k.draft && k.mode === 'free') h = line(false, t ? '「' + esc(t) + '」' : '그림으로 답한다');
+    if (k.draft && k.mode === 'free') h = line(false, t ? '「' + esc(t) + '」' : '붙인 파일로 답한다');
     else {
       if (k.s.sq) h = line(same(k.s), esc(heads(a).sqHead));
       else if (k.m.kind === 'bundle') on.forEach(function(r){
@@ -755,8 +754,8 @@
       else if (on[0]) h = line(same(k.s), onHtml(on[0]));
       if (t) h += '<span class="a">덧붙임 「' + esc(t) + '」</span>';
     }
-    if (k.d.imgs.length) h += '<span class="tg">' + k.d.imgs.slice(0, 3).map(function(im){ return im.url ? '<img alt="" src="' + esc(im.url) + '">' : ''; }).join('')
-      + '<span class="num">그림 ' + k.d.imgs.length + '장</span></span>';
+    if (k.d.imgs.length) h += '<span class="tg">' + k.d.imgs.filter(function(im){ return im.url; }).slice(0, 3).map(function(im){ return im.url ? '<img alt="" src="' + esc(im.url) + '">' : ''; }).join('')
+      + '<span class="num">' + X.gotText(files(k.d)) + '</span></span>';
     return h;
   }
   function stayHtml(a, k){
@@ -829,15 +828,16 @@
     box.textContent = '';
     d.imgs.forEach(function(im, i){
       var t = document.createElement('div');
-      t.className = 'dc-pic' + (im.fresh ? ' new' : '');
+      t.className = 'dc-pic' + (X.isImage(im.file) ? '' : ' doc') + (im.fresh ? ' new' : '');
       t._im = im; im.fresh = false;
       t.title = im.file.name || '';
-      t.innerHTML = '<span class="ph"><img alt="' + esc(im.file.name || '') + '" src="' + esc(im.url) + '"></span>'
-        + '<button type="button" class="x" data-dc-x="' + i + '" aria-label="이 그림 빼기: ' + esc(im.file.name || '') + '" title="이 그림 빼기">'
+      t.innerHTML = '<span class="ph">' + (X.isImage(im.file) ? '<img alt="' + esc(im.file.name || '') + '" src="' + esc(im.url) + '">'
+          : X.fileHtml(icon('description'), im.file, esc)) + '</span>'
+        + '<button type="button" class="x" data-dc-x="' + i + '" aria-label="빼기: ' + esc(im.file.name || '') + '" title="빼기">'
         + '<span class="dot">' + icon('close') + '</span></button>';
       /* HEIC 처럼 미리보기를 못 그리는 그림은 칸에 그림 아이콘·형식·크기(판단 23 = 2회차 판단 11) */
       var img = t.querySelector('img');
-      img.addEventListener('error', function(){
+      if (img) img.addEventListener('error', function(){
         var ph = t.querySelector('.ph');
         if (ph) ph.innerHTML = '<span class="np">' + icon('image') + X.npHtml(im.file) + '</span>';
         t.title = (im.file.name ? im.file.name + ' — ' : '') + X.NOPREV;
@@ -890,9 +890,9 @@
     else if (gone) h = icon('info') + '<span class="t">' + whoHtml(g, true) + ' ' + esc(GONE.replace(/^이 결정은 /, '')) + '</span>' + btn('data-dc-close', '닫기');
     else if (g.saved) h = icon('check') + '<span class="t">' + who + ' <span class="s">저장됨 ' + esc(hm(g.saved)) + '</span></span>';
     else if (g.kind === 'left') h = icon('schedule') + '<span class="t">' + who + ' <span class="s">화면을 떠날 때 보냈다</span></span>';
-    else if (g.kind === 'up') h = icon('schedule') + '<span class="t">' + who + ' <span class="s">그림 ' + g.n + '장 올리는 중</span> <span class="s num dc-up"></span></span>'
+    else if (g.kind === 'up') h = icon('schedule') + '<span class="t">' + who + ' <span class="s">' + g.got + ' 올리는 중</span> <span class="s num dc-up"></span></span>'
       + '<span class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="올린 양"><i></i></span>'
-      + '<button type="button" class="btn ghost" data-dc-abort title="올리기를 멈춘다 — 답도 그림도 나가지 않고 고른 그림은 남는다">그만</button>';
+      + '<button type="button" class="btn ghost" data-dc-abort title="올리기를 멈춘다 — 답도 파일도 나가지 않고 고른 파일은 남는다">그만</button>';
     else h = icon('schedule') + '<span class="t">' + who + (g.bulk ? '' : ' ' + esc(g.how)) + ' 답함'
       + ' <span class="s">' + (g.sent ? '보내는 중' : '<b class="num dc-left-s">' + left(g) + '</b>초 뒤 보냄') + '</span></span>'
       + (g.sent ? '' : btn('data-dc-undo', '되돌리기') + btn('data-dc-now', '지금 보내기', true));
@@ -1253,7 +1253,7 @@
     if (sq) d.fill = {};
     else { delete d.fill.sq; names.forEach(function(x){ delete d.fill[x.slice(n)]; }); }
     keepSel(a); store(); paint();
-    /* 저절로 다음으로(판단 9) — 여럿이고, 한 물음이거나 현 상태 유지를 골랐고, 글·그림을 쓰는 중이 아니고, 화살표 키로 옮긴 것이 아닐 때.
+    /* 저절로 다음으로(판단 9) — 여럿이고, 한 물음이거나 현 상태 유지를 골랐고, 글·파일을 쓰는 중이 아니고, 화살표 키로 옮긴 것이 아닐 때.
        고른 줄을 잠깐 보인 뒤 간다. 그새 글을 쓰기 시작했거나 카드가 바뀌었으면 가지 않는다 */
     var dw = $('.dc-drawer'), did = didOf(a);
     var stay = function(){ return !open || rev || curDid !== did || !multi() || draftOf(d) || !!(dw && !dw.hidden) || busy(d); };
@@ -1287,7 +1287,7 @@
     store();
     review();
   }
-  /* 채운 것만 비운다 — 사람이 고른 보기·글·그림은 그대로. 여럿이면 빈 장은 아무도 안 고른 장(`sel` 없음)으로 돌아가고, 하나뿐이면 사람이
+  /* 채운 것만 비운다 — 사람이 고른 보기·글·파일은 그대로. 여럿이면 빈 장은 아무도 안 고른 장(`sel` 없음)으로 돌아가고, 하나뿐이면 사람이
      비운 것이라 기본값을 다시 켜지 않는다 */
   function unfill(){
     var many = multi();
@@ -1300,7 +1300,7 @@
     });
     store(); paint();
   }
-  /* 이 장에서 고른 것 비우기(판단 12) — 보기·글·그림 모두 */
+  /* 이 장에서 고른 것 비우기(판단 12) — 보기·글·파일 모두 */
   function wipe(){
     var a = cur(), d = a ? st(curDid) : null, ta = $('[data-dc-text]');
     if (!a || busy(d)) return;
@@ -1313,21 +1313,17 @@
   }
   function hashDid(){ return hashOf(location.hash); }
 
-  /* ── 그림 더하기(판단 22) ── */
+  /* ── 파일 더하기(판단 22) ── 그림이든 아니든 받는다(이슈 #20600). 미리보기 주소는 그림만 */
   function add(list){
     var a = cur();
     if (!isOpen(a)) return;
     var d = st(curDid);
     if (busy(d)) return;
-    var others = [];
     [].forEach.call(list || [], function(f){
-      if (X.isImage(f)) {
-        var url = '';
-        try { url = URL.createObjectURL(f); } catch (x) { url = ''; }
-        d.imgs.push({file: f, url: url, fresh: true});
-      } else others.push(f.name || '이름 없음');
+      var url = '';
+      try { url = X.isImage(f) ? URL.createObjectURL(f) : ''; } catch (x) { url = ''; }
+      d.imgs.push({file: f, url: url, fresh: true});
     });
-    d.msg = others.length ? '그림이 아닌 파일 ' + others.length + '개(' + others.join(', ') + ')는 빼 두었다 — 답에는 그림만 붙는다' : null;
     d.failed = ''; d.stopped = false;
     keepImgs();
     drawer(false);
@@ -1365,7 +1361,7 @@
   /* 답 하나가 나간다 — 보낸 것은 사람이 고른 것이라 미리 고른 기본값이어도 남긴다(되돌리거나 실패해도 그대로, 이슈 #20056 문항 4) */
   function leaving(a, d){
     if (!d.sel) { keepSel(a); store(); }
-    d.failed = ''; d.stopped = false; d.msg = null;
+    d.failed = ''; d.stopped = false;
     unfail(didOf(a));
     fr('pendPut', iid, didOf(a));
   }
@@ -1578,7 +1574,7 @@
   /* 그림 답 — XHR multipart(web/decsend.js `upload`). 받아짐: 머리를 받았을 때 200 이고 302 를 따라 결정 화면에 닿았다(판단 43) */
   function upload(did, d, job, fromRev){
     var total = d.imgs.reduce(function(t, im){ return t + (im.file.size || 0); }, 0);
-    var g = d.grace = {kind: 'up', dids: [String(did)], names: [nameOf(did)], how: '', n: d.imgs.length, loaded: 0, total: total, h: null, saved: null, rev: !!fromRev};
+    var g = d.grace = {kind: 'up', dids: [String(did)], names: [nameOf(did)], how: '', got: X.gotText(files(d)), loaded: 0, total: total, h: null, saved: null, rev: !!fromRev};
     var on = function(){ return d.grace === g; };
     addRow(g);
     check(did, function(ok){
@@ -1702,13 +1698,13 @@
     if ((b = t.closest('[data-dc-x]'))) {
       var d = st(curDid);
       if (busy(d)) return;
-      drop(d, +b.getAttribute('data-dc-x')); d.msg = null; keepImgs(); paint();
+      drop(d, +b.getAttribute('data-dc-x')); keepImgs(); paint();
       return;
     }
     if ((b = t.closest('[data-dc-clear]'))) {
       var dc = st(curDid);
       while (dc.imgs.length) drop(dc, 0);
-      dc.msg = null; keepImgs(); paint();
+      keepImgs(); paint();
       return;
     }
     if ((b = t.closest('[data-dc-go]'))) { send(); return; }
@@ -1787,7 +1783,7 @@
       try { window._keyActs.used('num'); } catch (y) {}
     }
     d.touched = true;
-    if (d.mode === 'free') d.mode = '';   /* 번호를 눌렀으면 그 보기로 답한다 — 글·그림은 덧붙임(판 3 실행 이탈 Task D) */
+    if (d.mode === 'free') d.mode = '';   /* 번호를 눌렀으면 그 보기로 답한다 — 글·파일은 덧붙임(판 3 실행 이탈 Task D) */
     chose(a, names);
     if (!many && !hold) send();
   }, true);
@@ -1807,8 +1803,7 @@
     if (act === 'ask') location.href = root.querySelector('a.tk-ask').href;
     else if (act === 'fold') fold(true); else openCard('', true);
   }, true);
-  /* 끌어 놓기(판단 22, 데스크톱) — 펴진 카드 위로 파일을 끌어 오면 놓을 자리 표시(`dc-drop`), 놓으면 `add`(그림 아닌 파일은 경고 줄
-     규칙 그대로). 파일이 아닌 끌기(글·링크)는 손대지 않는다. 대화 뿌리(web/sessionchat.js)도 놓기를 받아 작성 줄에 붙이니 잡기
+  /* 끌어 놓기(판단 22, 데스크톱) — 펴진 카드 위로 파일을 끌어 오면 놓을 자리 표시(`dc-drop`), 놓으면 `add`. 파일이 아닌 끌기(글·링크)는 손대지 않는다. 대화 뿌리(web/sessionchat.js)도 놓기를 받아 작성 줄에 붙이니 잡기
      단계에서 먼저 받아 거기로 흘리지 않는다. 지금 장이 받을 수 없으면(유예·올리는 중 — 붙인 그림이 그 답에 타지 않는다, 답한 장)
      놓을 자리를 띄우지 않고 놓기는 먹는다(숨은 작성 줄에 붙거나 브라우저가 파일을 열지 않게).
      돌려줌: 'add'(붙인다) · 'eat'(카드 위 파일이지만 받지 않는다) · ''(카드 밖·파일 아님 — 손대지 않는다) */

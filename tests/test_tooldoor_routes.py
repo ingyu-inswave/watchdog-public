@@ -6,6 +6,7 @@ import urllib.parse
 
 import pytest
 
+import appdoor
 import console
 import tooldoor
 from helpers import LiveConsole
@@ -169,11 +170,13 @@ def test_route_rows_under_tool_prefix_are_auth_tool():
 
 
 def test_every_auth_tool_row_is_under_tool_prefix():
-    """라우트 표는 `tool` 인증을 강제하지 않는다 — 문 밖에 `tool` 행이 있으면 그 행은 열린 길이다."""
+    """라우트 표는 `tool` 인증을 강제하지 않는다 — 문 밖에 `tool` 행이 있으면 그 행은 열린 길이다.
+    문은 둘이다: 바깥 도구 문(`tooldoor`)과 앱 문(`appdoor`, 이슈 #20594) — 둘 다 핸들러 첫 줄에서 제 토큰을 잰다."""
     rows = [r for t in (console.GET_ROUTES, console.POST_ROUTES) for r in t.routes() if r.auth == "tool"]
     assert rows
+    doors = (tooldoor.PREFIX, appdoor.PREFIX)
     for r in rows:
-        assert isinstance(r.pattern, str) and r.pattern.startswith(tooldoor.PREFIX), (r.method, r.pattern)
+        assert isinstance(r.pattern, str) and r.pattern.startswith(doors), (r.method, r.pattern)
 
 
 def test_menu_is_wired():

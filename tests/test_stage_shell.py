@@ -628,3 +628,8 @@ def test_menu_fetch_gets_the_shell_from_the_real_console():
     assert _attr(menu, "data-menu-ver") == ui.menu_ver() and _attr(menu, "data-stage-target") == "/issues/12"
     assert "<nav>" in _text(menu)
     assert not _is_shell(bare)
+    # 살려 둔 칸의 메뉴 줄 몫(이슈 #20514) — 그 표지의 답에만 지금 드로어가 틀(template)로 실린다. 켜진 줄은 없다(칸마다 제 줄을 켠다)
+    body = _text(menu)
+    tpl = body[body.index('<template id="sg-menu">'):body.index("</template>")]
+    assert '<aside class="drawer">' in tpl and 'class="drfeet"' in tpl and "ditem on" not in tpl and "ritem" not in tpl
+    assert 'id="sg-menu"' not in stageshell_mod().render_shell("/issues/12", stamp=("b", 1))

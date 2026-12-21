@@ -6,6 +6,7 @@
 (`issues._launch_core`)는 `fake_launch` 가, 넘기기 스레드(`tempsec._spawn`)는 루트 conftest 가 막는다."""
 import io
 import json
+import re
 import urllib.parse
 import urllib.request
 
@@ -440,7 +441,7 @@ def test_files_copied_to_child(conn, fake_launch, _no_temp_give_thread):
     src = {f["name"]: issue_file.read(conn, sec, f["id"]) for f in tracker.files_for(conn, sec)}
     assert got == src and len(got) == 2
     prompt = fake_launch["calls"][0][2]
-    assert all(f"/issues/{child['id']}/file/{f['id']}'" in prompt for f in tracker.files_for(conn, child["id"]))
+    assert all(re.search(rf"/issues/{child['id']}/file/{f['id']}(/small)?'", prompt) for f in tracker.files_for(conn, child["id"]))
 
 
 # ── 대화 줄 그리기 ───────────────────────────────────────────────────────

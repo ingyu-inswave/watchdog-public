@@ -178,10 +178,11 @@ def _clip(text):
             + f'<details class="more"><summary>{MORE}</summary><div class="full">{textlinks.esc(text)}</div></details>')
 
 
-def _a(href, text, *, blank=False):
+def _a(href, text, *, blank=False, download=False):
     """링크 하나 — `href` 는 앱 경로(`/issues/1`)로 받고 접두는 여기서 `ui.addr` 가 붙인다. 부르는 자리에서 `ui.base()` 를
-    또 붙이면 사외 길(접두 `/watchdog/c/<이름>`)에서 접두가 두 번 붙어 「없는 주소다」로 떨어진다(이슈 #20522)."""
-    tgt = ' target="_blank" rel="noopener"' if blank else ""
+    또 붙이면 사외 길(접두 `/watchdog/c/<이름>`)에서 접두가 두 번 붙어 「없는 주소다」로 떨어진다(이슈 #20522).
+    파일을 내려 주는 주소면 `download` 를 단다 — 없으면 폰 셸(`web/stage.js`)이 화면 이동으로 보고 안 올 화면을 기다린다(이슈 #20604)."""
+    tgt = (' target="_blank" rel="noopener"' if blank else "") + (" download" if download else "")
     return f'<a href="{ui.addr(href)}"{tgt}>{text}</a>'
 
 
@@ -252,7 +253,7 @@ DEC_MINE_PICK = "고른 보기 {label}"
 
 def dec_mine_html(iid, d, text, *, key):
     """결정 카드에 사람이 쓴 글 한 줄(이슈 #20260) — 대화 글과 같은 내 말풍선(`ln mine`)이다. 머리는 「결정 <이슈>.<번호> 답 ·
-    제목」(결정 기록 화면 링크), 보기도 골랐으면 그 아래 작은 줄 「고른 보기 1) 머리」, 글, 답 그림 48px 줄(`answer_got_html`).
+    제목」(결정 기록 화면 링크), 보기도 골랐으면 그 아래 작은 줄 「고른 보기 1) 머리」, 글, 답에 붙은 그림·파일 줄(`answer_got_html`).
     전달 사다리는 없다 — 결정 답은 세션에 글로 넘긴 것이 아니라 결정 기록에 남은 것이다."""
     did = int(d["id"])
     head = (DEC_MINE_WHO.format(iid=int(d.get("issue_id") or iid), seq=int(d.get("seq") or 0))
@@ -293,7 +294,7 @@ def _hist_parts(iid, ev):
     if k == "dec_q":
         return _dec_q(iid, ev)
     if k == "dec_a":
-        # 답 그림 꼬리는 경로 대신 「· 그림 n장」, 그 아래 48px 그림 줄 — 답마다 `[data-flow]` 로 묶여 대화 면 덮개가 그 답의
+        # 답 꼬리는 경로 대신 「· 그림 n장 · 파일 m개」, 그 아래 그림·파일 줄 — 그림은 답마다 `[data-flow]` 로 묶여 대화 면 덮개가 그 답의
         # 그림만 넘긴다(이슈 #2403 판단 24)
         rows = ev.get("rows") or [row]
         return "check_circle", "ok", "".join(
@@ -626,7 +627,7 @@ def render_items(iid, f, *, token, keys=None):
         elif kind == "attach":
             r = it["row"]
             href = f"/issues/{int(iid)}/file/{int(r['id'])}"
-            tx = (f'첨부 · {_a(href, ui.esc(r.get("name") or ""))}'
+            tx = (f'첨부 · {_a(href, ui.esc(r.get("name") or ""), download=True)}'
                   f' · {ui.esc(issue_file._size_label(int(r.get("bytes") or 0)))}') + _attach_media(iid, r)
             out.append(_hist_line(keys(it["key"]), "attach", "attach_file", tx, r.get("created"), attrs=_attrs(it)))
         elif kind == "seam":

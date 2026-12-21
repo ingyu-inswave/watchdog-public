@@ -156,7 +156,7 @@ def test_list_failure_says_so(monkeypatch):
 
 def test_menu_entry_stands_next_to_sessions():
     """「도구 모두」에서 「세션」 바로 뒤 — 서브탭 칸이 없고 첫 단계로도 못 고른다(`/sessions` 와 같은 자리)."""
-    items = [p for p, *_ in ui.drawer_items("/issues", "작업")]
+    items = [p for p, *_ in ui.drawer_items("/issues", "업무")]
     assert items[items.index("/sessions") + 1] == "/show"
     assert "/show" not in [p for p, *_ in ui.SUBNAV["/issues"]] and "/show" in ui.NO_FIRST_TIER
     assert ui.GROUP["/show"] == "/issues" and hotkeys.factory()["/show"] == "0"

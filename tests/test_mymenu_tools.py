@@ -86,7 +86,7 @@ def test_save_and_load_round_trip(conn):
     tools = {"order": _order(**{"/code": ("/issues", 0), "/batch": ("/docs", 0)}), "hide": ["/dashboard"]}
     mymenu.save(conn, MINE, None, tools)
     assert _tools_rows(conn) == tools
-    order, hide = mymenu.load_tools(conn)
+    order, hide, _names, _gone = mymenu.load_tools(conn)
     assert order == [(g, ps) for g, ps in tools["order"]] and hide == ["/dashboard"]
     assert ui.tools_hidden() == {"/dashboard"}                       # 저장이 캐시를 갈아 끼운다
     # 다른 프로세스가 띄운 것처럼 캐시를 비우고 데우면 같은 값이다
@@ -105,9 +105,9 @@ def test_save_and_load_round_trip(conn):
 def test_load_is_lenient(conn):
     for raw in ("{broken", "[]", '{"order": 3, "hide": "x"}', '{"order": [["/issues"], [1, []], ["/docs", ["/docs", 7]]]}'):
         people.pref_set(conn, mymenu.TOOLS_KEY, None, raw)
-        order, hide = mymenu.load_tools(conn)
+        order, hide, _names, _gone = mymenu.load_tools(conn)
         assert hide == [] and all(isinstance(g, str) and all(isinstance(p, str) for p in ps) for g, ps in order), raw
-    assert mymenu.load_tools(conn) == ([("/docs", ["/docs"])], [])
+    assert mymenu.load_tools(conn) == ([("/docs", ["/docs"])], [], {}, [])
 
 
 @pytest.mark.parametrize("tools,why", [
@@ -147,11 +147,11 @@ def test_drawer_follows_person_order_group_move_and_hide():
     assert "/plan" in base and "/batch" in base and "/dashboard" in base
     ui.set_tools(_order(**{"/code": ("/issues", 0), "/batch": ("/docs", 0)}), ["/dashboard"])
     seq = _drawer_seq(ui.drawer("/issues"))
-    work = seq[seq.index("작업 묶음") + 1:seq.index("기록 묶음")]
+    work = seq[seq.index("업무 묶음") + 1:seq.index("기록 묶음")]
     assert work[:2] == ["/code", "/plan"]       # 첫 단(/issues 와 그 뒤 자동 자리 /talk·/field, 이슈 #20544·#20243 판단 5)을 뺀 차례 — /code 를 맨 앞으로 옮겼다
     assert _first_rows(ui.drawer("/issues")) == ["/issues", "/talk", "/field", "/merge"]
     assert "/decisions" in work and "/sessions" in work                       # 고치기 화면 밖 칸(/sessions)도 제 묶음에 남는다
-    rec = seq[seq.index("기록 묶음") + 1:seq.index("인박스 묶음")]
+    rec = seq[seq.index("기록 묶음") + 1:seq.index("챙기기 묶음")]
     assert rec[0] == "/batch"                                                 # 시스템 → 기록 묶음으로 옮겼다
     sysg = seq[seq.index("시스템 묶음") + 1:]
     assert "/batch" not in sysg
@@ -207,15 +207,15 @@ def _row(html, path):
 def test_editor_rows_carry_person_and_default_slots():
     ui.set_mine(MINE)
     html = _render()
-    assert ' hidden>' in re.search(r'<div class="mm-cfoot mm-tfoot"[^>]*>', html).group(0)   # 기본 차례면 「기본 차례로」가 숨는다
+    assert ' hidden>' in re.search(r'<div class="mm-tfoot"[^>]*>', html).group(0)   # 기본 차례면 「기본 차례로」가 숨는다
     plan = _row(html, "/plan")
     g, i = re.search(r'data-i="(\d+)" data-g="([^"]+)"', plan).group(2, 1)
     assert (g, i) == re.search(r'data-dg="([^"]+)" data-di="(\d+)"', plan).group(1, 2)
-    assert f'data-group="/issues" data-gl="작업"' in html
+    assert f'data-group="/issues" data-gl="업무"' in html
     # 사람 차례 — /batch 를 기록 묶음 맨 앞으로, /dashboard 숨김
     ui.set_tools(_order(**{"/batch": ("/docs", 0)}), ["/dashboard"])
     html = _render()
-    assert ' hidden' not in re.search(r'<div class="mm-cfoot mm-tfoot"[^>]*>', html).group(0)
+    assert ' hidden' not in re.search(r'<div class="mm-tfoot"[^>]*>', html).group(0)
     rec = html[html.index('data-group="/docs"'):]
     rec = rec[:rec.index("</ul>")]
     assert re.findall(ROW, rec)[0] == "/batch"
@@ -272,7 +272,7 @@ def test_js_body_messages_and_between():
            "console.log(JSON.stringify([M.body('t',['/a'],'', '{\"order\":[]}'), M.body('t',['/a'],'', ''), M.body('t',['/a']),"
            " M.msgHide('대시보드').short, M.msgShow('대시보드','시스템').long, M.msgGroup('배치','기록').short,"
            " M.between(null,null), M.between(null,3), M.between(4,null), M.between(2,3)]))" % json.dumps(js))
-    p = subprocess.run([node, "-e", src], capture_output=True, text=True, timeout=30)
+    p = subprocess.run([node, "-"], input=src, capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
     got = json.loads(p.stdout.strip().splitlines()[-1])
     assert got[0] == "token=t&n=1&p=%2Fa&home=&tools=%7B%22order%22%3A%5B%5D%7D"

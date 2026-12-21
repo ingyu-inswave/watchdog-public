@@ -590,7 +590,7 @@ def test_first_mark_opens_tagged_group_and_second_joins_it(conn):
     assert [r["id"] for r in tracker.list_ideas(conn)] == [gid]
     assert sorted(r["id"] for r in tracker.list_ideas(conn, parent_id=gid)) \
         == sorted([a["id"], b["id"]])
-    assert inbox.mark_status() == {"group": gid, "n": 2, "shot": "crop", "cap": 6}
+    assert inbox.mark_status() == {"group": gid, "n": 2, "shot": "crop", "cap": 12}
 
 
 def test_marks_and_group_carry_the_console_repo_through_promote(conn):
@@ -642,7 +642,7 @@ def test_old_untagged_mark_group_gets_the_repo_but_a_set_repo_is_kept(conn):
 
 
 def test_mark_status_without_group(conn):
-    assert inbox.mark_status() == {"group": None, "n": 0, "shot": "crop", "cap": 6}
+    assert inbox.mark_status() == {"group": None, "n": 0, "shot": "crop", "cap": 12}
 
 
 def test_plain_fragment_is_not_taken_as_mark_group(conn):
@@ -709,7 +709,7 @@ def test_launching_mark_group_closes_marks_instead_of_returning_them(conn, monke
     logs = [r["text"] for r in tracker.logs(conn, gid)]
     assert any("마크 2개를 이슈 본문으로 옮기고 닫았다" in t for t in logs), logs
     # 다음 마크는 새 묶음을 연다 — 승격된 이슈에 더 붙지 않는다.
-    assert inbox.mark_status() == {"group": None, "n": 0, "shot": "crop", "cap": 6}
+    assert inbox.mark_status() == {"group": None, "n": 0, "shot": "crop", "cap": 12}
     _c, c = inbox.handle_mark(_mark(memo="세 번째"))
     assert c["group"] != gid and c["n"] == 1
 
@@ -893,7 +893,7 @@ def test_mark_routes_enforce_token_and_answer_json(conn, monkeypatch):
             assert r.headers["X-Content-Type-Options"] == "nosniff"
             assert r.headers["Cache-Control"] == "no-store"
             assert r.headers["Content-Type"].startswith("application/json")
-    assert st == {"group": obj["group"], "n": 1, "shot": "crop", "cap": 6}
+    assert st == {"group": obj["group"], "n": 1, "shot": "crop", "cap": 12}
 
 
 
@@ -994,7 +994,7 @@ def test_delete_child_returns_to_parent_and_recounts_mark_group(conn):
     code, _, loc = inbox.handle_delete(a["id"], {})
     assert (code, loc) == (302, f"/inbox/{gid}")
     assert tracker.get(conn, gid)["title"] == inbox.MARK_GROUP_TITLE.format(n=1)
-    assert inbox.mark_status() == {"group": gid, "n": 1, "shot": "crop", "cap": 6}
+    assert inbox.mark_status() == {"group": gid, "n": 1, "shot": "crop", "cap": 12}
 
 
 def test_delete_child_of_plain_fragment_keeps_parent_title(conn):

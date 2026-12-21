@@ -35,7 +35,7 @@ PERSON_KEYS = (
     "notify.deliver",                                         # 종류별 받는 방식(#1236)
     "notify.lane.ask", "notify.lane.alert", "notify.lane.result", "notify.lane.log",  # 관심사 갈래 받는 방식(#20415)
     "menu.mine",                                              # 내 메뉴 — 고른 화면 경로 배열 JSON(#1647)
-    "menu.tools",                                             # 「도구 모두」 차례·숨김 JSON(#20252)
+    "menu.tools",                                             # 「도구 모두」 차례·숨김(#20252)·묶음 이름·지운 묶음(#20514) JSON
     "links.mine",                                             # 내 링크 목록 JSON(#20434)
     "sessions.cost_view",                                     # 세션 비용 칸 금액·토큰(#20209)
     "usage.period",                                           # 사용량 화면 첫 기간(#20436)

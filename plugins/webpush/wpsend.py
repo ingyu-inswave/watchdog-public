@@ -39,11 +39,13 @@ import re
 import sys
 import urllib.parse
 
+import pushrules
 import teamapi
 import tracker
 import wdhome
 import wpapi
 import wpcard
+from pushrules import dec_open, same_target
 from wpcard import strip_glyphs  # noqa: F401 — 판단 8 의 자리는 wpcard 다(카드와 낱장이 같은 규칙)
 
 TITLE_MAX = 200
@@ -246,12 +248,6 @@ def clear(seq, path=None):
     return True
 
 
-def dec_open(conn, issue_id):
-    """그 이슈에 열린 결정(밀어 두지 않은 것)이 하나라도 있나 — 결정 카드·`wd.dec.<이슈>` 장이 서 있을 까닭이다."""
-    return conn.execute("SELECT 1 FROM issue_decision WHERE issue_id=? AND state='open' AND deferred_at IS NULL LIMIT 1",
-                        (int(issue_id),)).fetchone() is not None
-
-
 def _decision_sheet_tag(seq):
     """원장 결정 행 `n<id>` 의 이슈에 열린 결정이 없으면 그 이슈의 장 표지 `wd.dec.<이슈>`, 아니면 빈 글. 못 읽으면 빈 글."""
     m = _SEQ_RE.fullmatch(seq)
@@ -306,14 +302,7 @@ def _wd_base():
     return config.OPS_SVC_BASE.rstrip("/")
 
 
-def _now_dt(now=None):
-    """`now`(datetime·시각 글·None) → 시간대 없는 로컬 datetime(초 단위)."""
-    if isinstance(now, str):
-        now = datetime.datetime.fromisoformat(now)
-    now = now or datetime.datetime.now()
-    if now.tzinfo is not None:
-        now = now.astimezone().replace(tzinfo=None)
-    return now.replace(microsecond=0)
+_now_dt = pushrules.now_dt      # 지금을 로컬 datetime 으로 — 핵심 `pushrules` 로 옮김(시험이 이 이름을 바꿔 끼운다)
 
 
 # ── 맨 위 카드 상태(이슈 #20072) ───────────────────────────────────────────────
@@ -323,11 +312,11 @@ CARD_PATH = wdhome.path("webpush-card.json")       # env `WATCHDOG_WEBPUSH_CARD`
 CARD_REFRESH_MIN = 60           # 바뀐 것이 없어도 낮에 이 분마다 다시 쓴다(판단 11·27)
 TICK_MIN = 5                    # 쓸기(tick) 주기 — `systemd/watchdog.timer.in` 의 `OnUnitActiveSec`
 TODO_HEAD = "할 일 · "
-TALK_TAG = re.compile(r"wd\.(?:talk|chat)\.(\d{1,18})")     # 이슈의 답 카드 `wd.talk.<이슈>` 와 대화(이슈 #20544)의 `wd.chat.<번호>`
+TALK_TAG = pushrules.TALK_TAG     # 이슈의 답 카드 `wd.talk.<이슈>` 와 대화(이슈 #20544)의 `wd.chat.<번호>`
 _CARD_TEXT_KEYS = ("seen_at", "last_text", "last_sent", "last_state", "last_counted", "last_quiet", "last_ring")
 # 맨 위 카드는 울리지 않는다(이슈 #20415) — 모든 알림은 제 낱장이다. 결정 장(`wd.dec.<이슈>`)은 이슈마다 한 장이라 장마다 울리면
 # 시끄럽다: 마지막으로 울린 때(`last_ring`)에서 `RING_GAP_MIN` 분이 지났을 때만 울리고, 그 안에 온 장은 조용히 갈아 끼운다.
-RING_GAP_MIN = 15
+RING_GAP_MIN = pushrules.RING_GAP_MIN       # 핵심 `pushrules` 가 든다(앱 싱크와 같은 간격)
 
 
 @contextlib.contextmanager
@@ -463,12 +452,7 @@ def _close_talk(now):
             for tag, at in talk.items():
                 if tag in done:
                     continue
-                iid = int(TALK_TAG.fullmatch(tag).group(1))
-                chat = conn.execute("SELECT MAX(created) FROM issue_session_chat WHERE issue_id=? AND state='sent'"
-                                    " AND via<>'sched'",
-                                    (iid,)).fetchone()[0]
-                seen = conn.execute("SELECT MAX(seen_at) FROM issue_seen WHERE issue_id=?", (iid,)).fetchone()[0]
-                if (chat and chat > at) or (seen and seen > at):
+                if pushrules.talk_over(conn, tag, at):
                     done.append(tag)
                     clear(tag)
         finally:
@@ -543,8 +527,8 @@ def mark_seen(*, talk="", now=None):
 
 
 RESOLVED_MAX = 100
-_SEQ_RE = re.compile(r"n(\d{1,18})")
-_DEC_RE = re.compile(r"wd\.dec\.(\d{1,18})")
+_SEQ_RE = pushrules.SEQ_RE
+_DEC_RE = pushrules.DEC_RE
 
 
 def resolved_tags(tags):
@@ -575,37 +559,6 @@ def resolved_tags(tags):
     finally:
         conn.close()
     return [f"n{i}" for i in ids if i in got] + [f"{_notify_dec_prefix()}{i}" for i in decs if i in shut]
-
-
-def _same_target(seq):
-    """할 일 행 `n<id>` 와 같은 대상(`wpcard.target`, 판단 13)의 앞 장 — 나갔고 아직 안 거둔 앞 행 표지, 늦은 것이 앞. 결정은
-    결정마다 답 단추가 달라 바꿔 끼지 않는다. 못 읽으면 빈 목록이다(발송은 막지 않는다)."""
-    import retract
-    m = _SEQ_RE.fullmatch(seq) if isinstance(seq, str) else None
-    if not m:
-        return []
-    try:
-        conn = tracker.connect()
-        try:
-            cols = "SELECT id, at, kind, title, issue_id, dedup FROM notification"
-            row = conn.execute(f"{cols} WHERE id=?", (int(m.group(1)),)).fetchone()
-            if row is None or row["kind"] not in _replace_kinds():
-                return []
-            since = (_now_dt(row["at"]) - datetime.timedelta(days=retract.WINDOW_DAYS)).isoformat(timespec="seconds")
-            key = wpcard.target(row)[1]
-            rows = conn.execute(f"{cols} WHERE kind=? AND sent=1 AND cleared_at IS NULL AND id<? AND at>=?"
-                                " ORDER BY id DESC", (row["kind"], row["id"], since)).fetchall()
-        finally:
-            conn.close()
-    except Exception as e:  # noqa: BLE001
-        print(f"[webpush] 같은 대상 앞 장을 못 찾았다: {type(e).__name__}: {e}", file=sys.stderr)
-        return []
-    return [f"n{r['id']}" for r in rows if wpcard.target(r)[1] == key][:MAX_CLOSE]
-
-
-def _replace_kinds():
-    """바꿔 끼는 할 일 종류 — `wpcard` 가 원장 행으로 세는 것과 같다(결정과 챙길 차례는 이슈에서 센다)."""
-    return wpcard._ROW_KINDS
 
 
 def send(note, c=None, extra_close=()):
@@ -710,7 +663,7 @@ def send_note(note):
     extra = ()
     if mode in ("quiet", "sound", "banner"):
         if cls == "todo":
-            extra = _same_target(note.get("seq"))
+            extra = same_target(note.get("seq"))
         if not cls and re.fullmatch(r"n\d+", str(note.get("seq") or "")):      # 갈래 없는 note 의 `n<id>` 는 `i<id>` 로 — 아래 시험 알림 갈래와 같다(실경로는 없다)
             note = dict(note, seq="i" + note["seq"][1:])
         if mode == "quiet":
@@ -719,7 +672,7 @@ def send_note(note):
         else:
             note = dict(_sheet(note, cls or ""), urgency="high")
     elif cls in ("todo", "reply", "loud"):
-        extra = _same_target(note.get("seq")) if cls == "todo" else ()
+        extra = same_target(note.get("seq")) if cls == "todo" else ()
         note = _sheet(note, cls)
     elif cls in ("check", "info"):
         note = _sheet(note, cls)
@@ -787,12 +740,30 @@ def record_event(params, path=None, now=None):
 
 
 def dismissed(now=None, path=None):
-    """관측 기록에서 알림(`n<id>`·`wd.dec.<이슈>`)을 누르거나 밀어 치운 표지 → 그 가장 늦은 `at` — `retract.WINDOW_DAYS` 안(판단 9).
-    못 읽으면 빈 dict. `in` 판정만 쓰는 호출부는 집합일 때와 같다."""
+    """관측 기록과 앱의 치운 기록(`pushrules.app_dismissed`)에서 알림(`n<id>`·`wd.dec.<이슈>`)을 누르거나 밀어 치운 표지 → 그 가장 늦은 `at` —
+    `retract.WINDOW_DAYS` 안(판단 9). 못 읽으면 읽은 만큼만(둘 다 못 읽으면 빈 dict). `in` 판정만 쓰는 호출부는 집합일 때와 같다."""
     import retract
     now = _now_dt(now)
     since = (now - datetime.timedelta(days=retract.WINDOW_DAYS)).isoformat(timespec="seconds")
     path = path or _state_path("EVENTS", EVENTS_PATH)
+    out = _event_dismissed(path, since)
+    try:
+        conn = tracker.connect()
+        try:
+            app = pushrules.app_dismissed(conn, since)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 — 앱 기록을 못 읽어도 웹 푸시 판정은 그대로다
+        print(f"[webpush] 앱에서 치운 기록을 못 읽었다: {type(e).__name__}", file=sys.stderr)
+        return out
+    for tag, at in app.items():
+        if at > out.get(tag, ""):
+            out[tag] = at
+    return out
+
+
+def _event_dismissed(path, since):
+    """웹 푸시 관측 기록 파일에서 `since` 이후 치운 표지 → 가장 늦은 때. 못 읽으면 빈 dict."""
     out = {}
     try:
         with open(path, encoding="utf-8", errors="replace") as f:

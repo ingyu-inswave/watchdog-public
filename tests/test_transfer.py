@@ -226,8 +226,9 @@ def test_shell_bundle_holds_every_script_the_page_used_to_inline():
     # · 조수 창 SECWIN_JS #20243 판 2 로 24 · 보기 값 저장소 VIEW_JS #20317 작업 3 으로 25
     # · 담당자 쪽 팀원 마킹 MARK_KEEPER_PART #20442 로 26 · 서랍·빠른 액션의 키 LAYERKEYS_JS 를 fab.js 에서 떼어 #20445 판 2 로 27
         # · 새 이슈 창 속 자산 주소 NEWISSUE_URL_PART #20485 판 2 로 28
-        # · 폰 끝 단추의 조수·대화 바꾸기 PHONESLOT_JS #20544 로 29 · 폰 하단 줄의 고르개 NAVPICK_JS 와 칸으로 보기 바꾸기 NAVVIEWS_JS #20564 로 31)
-    assert len(ui.SHELL_JS_PARTS) == 31
+        # · 폰 끝 단추의 조수·대화 바꾸기 PHONESLOT_JS #20544 로 29 · 폰 하단 줄의 고르개 NAVPICK_JS 와 칸으로 보기 바꾸기 NAVVIEWS_JS #20564 로 31
+        # · 앱 다리 APPBRIDGE_JS #20594 로 32 · 쓰는 마크의 저장 MARK_STORE_JS #20568 로 33)
+    assert len(ui.SHELL_JS_PARTS) == 33
 
 
 def test_assets_are_immutable_and_revalidate_to_304():

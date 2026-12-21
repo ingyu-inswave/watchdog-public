@@ -17,7 +17,7 @@ from server import people_srv, portal, settings
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORD = "사외"
 NAV = {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}     # 주소창에 쳐서 연 것
-SCREENS = ("/", portal.ADMIN_HOME, "/repos", "/projects", "/settings", "/people", "/token", "/share")
+SCREENS = ("/", portal.ADMIN_HOME, "/repos", "/projects", "/settings", "/people", "/install", "/token", "/share")
 
 
 @pytest.fixture

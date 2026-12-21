@@ -219,6 +219,17 @@ def test_free_text_numbers_outside_list_are_ignored(conn):
     assert any(f"목록 밖 #{outside}" in t for t in _card_logs(conn, card))
 
 
+def test_attached_file_names_are_not_numbers_to_close(conn):
+    """답에 붙인 파일의 이름(「#12 남긴다.txt」)과 첨부 번호는 사람이 적은 번호가 아니다 — 닫지도, 목록 밖이라 적지도 않는다(이슈 #20600)."""
+    import decisions
+    a, b = _stale(conn), _stale(conn)
+    card, did = _card(conn)
+    _answer(conn, did, None, f"#{a} 닫아" + decisions.answer_files_suffix([], [(f"#{b} 남긴다.txt", 1000131, "/x/1000131")]))
+    assert stalesweep.apply_answers() == (1, 0)
+    assert [tracker.get(conn, i)["state"] for i in (a, b)] == ["done", "open"]
+    assert not any("목록 밖" in t for t in _card_logs(conn, card))
+
+
 def test_free_text_reads_only_hash_numbers(conn):
     """「12월 7일」 같은 # 없는 숫자는 번호로 안 읽는다 — 승인 없는 닫힘이 없다. 같은 카드를 두 번 옮겨도 한 번이다."""
     a, b = _stale(conn), _stale(conn)

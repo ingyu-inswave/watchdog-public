@@ -10,6 +10,7 @@
 """
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -40,9 +41,10 @@ EXT_UNASSIGNED = {'ext:webpush': ''}
 _CODE_LINK = '[[links]]\nid = "code"\nlabel = "code-server"\nurl = "/o"\nhotkey = "k"\n'
 
 _CODE = (
-    "import json, console, hotkeys, ui\n"
+    "import json, console, hotkeys, mymenu, ui\n"
     "print(json.dumps({'subnav': {g: [list(i) for i in items] for g, items in ui.SUBNAV.items()},"
-    " 'nav': [p for p, _l, _i in ui.NAV], 'group': ui.GROUP, 'hotkeys': ui.HOTKEY_DEFAULTS,"
+    " 'nav': [p for p, _l, _i in ui.NAV], 'groups': [l for _p, l, _i in ui.NAV], 'screens': ui.factory_names(),"
+    " 'normed': [mymenu.norm_group(l, l) for _p, l, _i in ui.NAV], 'group': ui.GROUP, 'hotkeys': ui.HOTKEY_DEFAULTS,"
     " 'ext': ui.EXT_HOTKEY_DEFAULTS, 'factory': hotkeys.factory()}))\n")
 
 
@@ -84,3 +86,39 @@ def test_group_is_nav_plus_subnav(menus):
     want["/projects"] = "/issues"      # 메뉴 칸 없는 화면의 켜짐 묶음(이슈 #2348 판 2)
     want["/usage"] = "/infra"          # 토큰 사용량(이슈 #20436)
     assert menus["group"] == want
+
+
+def _avoided_groups():
+    """용어집이 피하라고 적은 묶음 이름 — `_Avoid_` 줄에서 「<이름> 묶음」 꼴인 항목의 이름."""
+    out = set()
+    with open(os.path.join(WD, "GLOSSARY.md"), encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("_Avoid_:"):
+                body = re.sub(r"\([^)]*\)", "", line.split(":", 1)[1])
+                out |= {m.group(1) for w in body.split(",") if (m := re.fullmatch(r"(\S+) 묶음", w.strip()))}
+    return out
+
+
+def _group_faults(names, normed, screens, avoided):
+    """공장 묶음 이름이 어긴 규칙 `[(이름, 까닭)]` — 내가 지은 이름에 거는 규칙(`mymenu.group_clashes`)을 공장 이름에도 건다."""
+    low = [n.casefold() for n in names]
+    taken = {s.casefold() for s in screens}
+    out = [(n, "화면 이름과 같다") for n in names if n.casefold() in taken]
+    out += [(n, "다른 묶음과 같다") for n in names if low.count(n.casefold()) > 1]
+    out += [(n, "묶음 이름 꼴이 아니다") for n, v in zip(names, normed, strict=True) if n != v]
+    return out + [(n, "용어집이 피하는 말이다") for n in names if n in avoided]
+
+
+def test_factory_group_names_keep_the_group_name_rules(menus):
+    """공장 묶음 이름도 화면 이름과 다르고, 묶음끼리 다르고, 용어집이 피하는 말이 아니다(이슈 #20513).
+    저장 검사는 공장 이름을 보지 않으니(`mymenu.group_clashes`) 여기서만 잡힌다."""
+    faults = _group_faults(menus["groups"], menus["normed"], menus["screens"].values(), _avoided_groups())
+    assert not faults, "공장 묶음 이름(ui.NAV)이 규칙을 어긴다: " + ", ".join(f"「{n}」 {why}" for n, why in faults)
+
+
+def test_group_name_rules_catch_the_old_names(menus):
+    """위 규칙이 옛 공장 이름 둘과 겹친 묶음을 실제로 잡는다 — 용어집 줄의 꼴이 바뀌어 아무것도 못 읽으면 여기서 진다."""
+    old = ["작업", "기록", "인박스", "시스템", "기록"]
+    assert _group_faults(old, old, menus["screens"].values(), _avoided_groups()) == [
+        ("인박스", "화면 이름과 같다"), ("기록", "다른 묶음과 같다"), ("기록", "다른 묶음과 같다"),
+        ("작업", "용어집이 피하는 말이다")]

@@ -22,6 +22,7 @@
 `person` `delete` 이고 `also` 가 지우기 **전** 행을 받는다. 이름 고치기(`rename`)는 표시 이름만 바꾼다 — 아이디 오타는
 지우고 다시 넣는다."""
 import people
+import tracker
 
 from server import askfile, db, relay, share
 
@@ -137,6 +138,8 @@ def set_disabled(conn, user_id, flag, *, also=None):
             conn.execute("UPDATE user SET disabled=? WHERE id=?", (want, user_id))
             if want:
                 conn.execute("DELETE FROM login_session WHERE user_id=?", (user_id,))
+                # 폰 앱 허가증도 끈다 — 조회가 사람 켜짐을 재도(`appapi._lookup`) 다시 켰을 때 옛 허가증이 되살아나지 않게(로그인 세션과 같다)
+                conn.execute("UPDATE app_permit SET off_at=?, addr='' WHERE user_id=? AND off_at=''", (tracker._now(), user_id))
             changed = True
         row = get(conn, user_id)
         if changed and also is not None:
@@ -226,7 +229,7 @@ def delete(conn, user_id, *, me, also=None):
         people.guard_last_admin(conn, user_id, "마지막 관리자는 지울 수 없다")
         if also is not None:
             also(conn, row)
-        for table in ("login_session", "op_seen", "relay_grant"):     # 로그인한 적 없으면 비었지만 남김없이
+        for table in ("login_session", "op_seen", "relay_grant", "app_permit"):     # 로그인한 적 없으면 비었지만 남김없이
             conn.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
         bodies = [r[0] for r in conn.execute("SELECT id FROM ask_file WHERE owner_id=?", (user_id,))]
         for table in ("ask_draft", "ask_file"):                       # 그 사람의 안 나간 글과 올린 파일 줄(본문은 커밋 뒤에 지운다)

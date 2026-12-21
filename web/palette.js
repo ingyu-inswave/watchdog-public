@@ -52,7 +52,7 @@
     var m=a&&/\/issues\/(\d+)/.exec(a.getAttribute('href')||'');
     if(m)return '#'+m[1];
     /* 타일은 이름 칸(.bt-name)이 있다 — 통째로 읽으면 아이콘 리거처 글자(play_circle)가 섞인다(#1078 리뷰) */
-    return ((r.querySelector('.row-name, .bt-name')||r).textContent||'').replace(/\s+/g,' ').trim().slice(0,20);
+    return ((r.querySelector('.row-name, .bt-name, .mm-lb .t')||r).textContent||'').replace(/\s+/g,' ').trim().slice(0,20);
   }
   /* 창을 여는 순간 포커스가 있던 요소(back)의 행 동작이 먼저, 그다음 문서의 버튼 — 같은 이름·같은 목적지는 한 번(앞의 것).
      행은 창의 행 꼴(kind 'act', `_act` 에 요소, `_grp` 에 「이 행」·「이 화면」)이다. */

@@ -50,7 +50,7 @@ def test_answer_with_option_and_images_saves_attachments_and_paths(conn):
     files = tracker.files_for(conn, iid)
     assert len(files) == 2
     assert all(f["note"] == f"결정 {iid}.1 답 그림" for f in files)
-    text, img = dmod.split_answer_images(row["answer"])
+    text, img = dmod.split_answer_tail(row["answer"])
     assert text == "2) 나" and row["answer_opt"] == 2
     assert img.startswith("답 그림 2장(Read 도구로 열어 봐라): ")
     for f in files:
@@ -67,14 +67,15 @@ def test_image_only_answer_is_accepted(conn):
     assert code == 200
     row = tracker.get_decision(conn, did)
     assert row["state"] == "answered"
-    assert dmod.split_answer_images(row["answer"])[0] == "(그림으로 답했다)"
+    assert dmod.split_answer_tail(row["answer"])[0] == "(그림으로 답했다)"
 
 
-def test_non_image_rejects_whole_answer_and_saves_nothing(conn):
+def test_file_that_cannot_be_taken_rejects_whole_answer_and_saves_nothing(conn):
+    """못 받는 파일(빈 파일)이 하나라도 있으면 답도 다른 파일도 저장하지 않는다 — 대화 첨부와 같은 규칙(`prepare_files`)."""
     iid, did = _decision(conn)
     code, body, _loc = dmod.handle_answer(did, {"text": ["이걸로"]},
-                                          [_img("a.png", PNG), _img("메모.txt", b"hello")])
-    assert code == 400 and "그림만" in body
+                                          [_img("a.png", PNG), _img("메모.txt", b"")])
+    assert code == 400 and "메모.txt" in body
     assert tracker.get_decision(conn, did)["state"] == "open"
     files = tracker.files_for(conn, iid)
     assert files == [] or len(files) == 0
@@ -133,7 +134,7 @@ def test_open_row_free_form_still_takes_multipart_but_has_no_picker(conn):
 
 @pytest.mark.parametrize("default_opt", [None, 1])
 def test_open_row_links_to_talk_card_instead_of_picker(conn, default_opt):
-    """정보 면 결정 카드의 그림 칸 자리는 「사진·글로 답하기 — 대화에서」 한 줄(그 결정에서 대화 결정 카드를 편다). 답 단추는
+    """정보 면 결정 카드의 그림 칸 자리는 「글·파일로 답하기 — 대화에서」 한 줄(그 결정에서 대화 결정 카드를 편다). 답 단추는
     그대로다 — 제안 있는 결정은 접이 밖, 직접 답할 결정은 꼬리 줄 뒤."""
     iid = tracker.create(conn, "제안 결정", size="S")
     did = tracker.add_decision(conn, iid, title="t", body="b", options=["가", "나"], default_opt=default_opt)
@@ -215,18 +216,18 @@ def test_post_limit_is_upload_size_only_for_multipart():
 def test_rejected_file_name_is_escaped(conn):
     """오류 글은 text/html 로 나간다 — 사람이 고른 파일 이름이 태그로 먹히면 안 된다(리뷰 Important 1)."""
     iid, did = _decision(conn)
-    code, body, _loc = dmod.handle_answer(did, {"opt": ["1"]}, [_img("<img src=x onerror=1>.txt", b"hello")])
+    code, body, _loc = dmod.handle_answer(did, {"opt": ["1"]}, [_img("<img src=x onerror=1>.txt", b"")])
     assert code == 400 and "<img" not in body and "&lt;img" in body
 
 
 def test_human_text_with_marker_words_is_not_cut(conn):
     """사람이 글에 「— 답 그림」 을 써도 거기서 자르지 않는다 — 꼬리 머리 전체로 찾는다."""
     a = "A안 — 답 그림 보고 정함"
-    assert dmod.split_answer_images(a) == (a, "")
+    assert dmod.split_answer_tail(a) == (a, "")
     iid, did = _decision(conn)
     dmod.handle_answer(did, {"text": [a]}, [_img("p.png", PNG)])
     row = tracker.get_decision(conn, did)
-    assert dmod.split_answer_images(row["answer"])[0] == a
+    assert dmod.split_answer_tail(row["answer"])[0] == a
     assert dmod.answer_html(row) == f"{a} · 그림 1장"
 
 
@@ -251,7 +252,7 @@ def test_answer_parts_count_shortens_the_tail_and_got_row_opens_in_overlay(conn)
     fids = [f["id"] for f in tracker.files_for(conn, iid)]
     assert dmod.answer_parts(ans, iid, count=True) == "1) 가 · 그림 7장"
     assert "그림 1</a>" in dmod.answer_parts(ans, iid)
-    assert [f for _n, f in dmod.answer_images(ans)] == sorted(fids)
+    assert [f for _n, f in dmod.answer_attached(ans)[0]] == sorted(fids)
     got = dmod.answer_got_html(iid, ans)
     assert got.startswith('<div class="dgot" data-flow>') and got.count('class="tm-shot"') == 7
     assert f'data-shot="/issues/{iid}/file/{min(fids)}/img"' in got and issue_file.path_for(iid, min(fids)) not in got

@@ -20,7 +20,7 @@
         읽는 글에 「새 답」이 붙는다. 기억한 범위가 있으면 그 범위의 새 답만 센다. 대화 화면에 있는 동안은 칠하지 않는다(목록이 그 말을 한다).
      3-6. 폰 하단 끝 단추(이슈 #20544·#20564)에 둔 것 하나의 수는 단추가 말하고 「메뉴」 칸은 나머지 둘을 더한다 — 대화나 지원을 두면 그 수를 빼고 조수의
         볼 것을 더하며, 시트의 조수 줄에 그 수가 선다.
-     4. 안 보이는 칸은 「메뉴」와 닫힌 「도구 모두」가, 「메뉴」 칸이 없는 기본 메뉴는 「작업」 탭이 대신 말한다(결정 8, 이슈 #20141). 펼친 「도구 모두」의 숫자는 team.css 가 감춘다.
+     4. 안 보이는 칸은 「메뉴」와 닫힌 「도구 모두」가, 「메뉴」 칸이 없는 기본 메뉴는 「업무」 탭이 대신 말한다(결정 8, 이슈 #20141). 펼친 「도구 모두」의 숫자는 team.css 가 감춘다.
    숨은 글까지 `.mcnt` 안에 두어 keys.js `keyName` 과 sheet.js `labelOf` 의 이름에 개수가 섞이지 않는다. 움직임도 `aria-live` 도 없다(결정 17).
    DOM 없는 판정은 `pure` 에 모았다(tests/test_menucnt_js.py 가 node 로 잰다). */
 (function(){
@@ -290,7 +290,7 @@
     var rest=all.filter(function(p){return !tabs[p]&&p!==slot;});
     function plus(v){return typeof v==='number'?v+see:v;}
     if(menu)put(menu,plus(speak(rest,val)),'',speakBad(rest,bad));
-    /* 기본 메뉴는 「메뉴」 칸이 없어 폰에서 결정·머지 큐 칸이 안 보인다 — 그 칸들이 든 묶음의 「작업」 탭이 함께 말한다 */
+    /* 기본 메뉴는 「메뉴」 칸이 없어 폰에서 결정·머지 큐 칸이 안 보인다 — 그 칸들이 든 묶음의 「업무」 탭이 함께 말한다 */
     for(p in tabs){
       if(p===ISSUES&&!menu&&rest.length)put(tabs[p],plus(speak([p].concat(rest),val)),'',speakBad([p].concat(rest),bad));
       else put(tabs[p],val(p),WORD[p],bad(p));
@@ -409,8 +409,22 @@
     if(c)try{c.abort();}catch(e){}
   }
   function back(){newer();paint();ask();}
+  /* 메뉴를 고쳐 저장한 뒤 드로어 줄(머리 `.dhead` 와 바닥 `.drfeet` 사이)을 서버가 새로 그린 `now` 의 것으로 간다 — 데스크톱 셸의 레일(web/desk.js
+     `remenu`)과 폰 단계 셸이 살려 둔 칸(web/sheet.js `remenu`)이 함께 쓴다. 숫자와 켜진 줄은 부른 쪽이 다시 단다. 「도구 모두」 단추는 듣개가 달려
+     있어 지금 것을 둔다. 내 메뉴를 처음 채웠거나 다 비워 접힌 꼴이 갈리면(`.dtools` 가 한쪽에만 있다) 문서의 꼴과 자산까지 달라 갈지 않고 false 다 */
+  function rows(dr,now){
+    var keep=dr.querySelector('.dtools'),at=now.querySelector('.dtools'),foot=dr.querySelector('.drfeet');
+    if(!foot||!keep!==!at)return false;
+    function mid(x){return Array.prototype.filter.call(x.children,function(n){return !has(n,'dhead')&&!has(n,'drfeet');});}
+    var a=document.activeElement,h=a&&dr.contains(a)&&!foot.contains(a)?a.getAttribute('href'):null,top=dr.scrollTop;
+    mid(dr).forEach(function(n){if(n!==keep)dr.removeChild(n);});
+    mid(now).forEach(function(n){dr.insertBefore(n===at?keep:document.importNode(n,true),foot);});
+    dr.scrollTop=top;
+    if(h)Array.prototype.some.call(dr.querySelectorAll('a.ditem'),function(x){if(x.getAttribute('href')!==h)return false;x.focus({preventScroll:true});return true;});
+    return true;
+  }
 
-  window.wdMenuCnt={ask:ask,paint:paint,tip:tip,
+  window.wdMenuCnt={ask:ask,paint:paint,tip:tip,rows:rows,
     marks:function(){return {wait:val(TALK)||0,fresh:freshOf(held,TALK),n:val(FIELD)||0,bad:bad(FIELD)};},      /* 폰 하단 끝 단추와 고르개(web/phoneslot.js)가 메뉴 줄과 같은 값을 쓴다 */
     pure:{parse:parse,saved:saved,merge:merge,shown:shown,badOf:badOf,other:other,reds:reds,others:others,speak:speak,speakBad:speakBad,label:label,gap:gap,pathOf:pathOf,freshOf:freshOf}};
 

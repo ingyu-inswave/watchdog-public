@@ -1,4 +1,4 @@
-"""포털 일곱 화면과 팀 설정(이슈 #2294 판 B 작업 6, 3.8·3.9).
+"""포털 여덟 화면과 팀 설정(이슈 #2294 판 B 작업 6, 3.8·3.9).
 
 화면마다 GET 200 과 폼 POST, CSRF 없는 POST 403, 쓰기마다 일지 한 행(토큰은 0), 사람 목록에 씨앗 행이 안 보이는지,
 `team.version_lag` 의 0~20 밖 값 거절, 가짜 GitHub 로그인으로 들어가는 길을 루프백 빈 포트의 서버에 대고 잰다.
@@ -86,7 +86,7 @@ def run():
     r.close()
 
 
-SCREENS = ("/", "/asks", "/repos", "/projects", "/settings", "/people", "/token", "/share")
+SCREENS = ("/", "/asks", "/repos", "/projects", "/settings", "/people", "/install", "/token", "/share")
 
 
 @pytest.mark.parametrize("path", SCREENS)
@@ -96,8 +96,8 @@ def test_each_screen_renders_for_a_logged_in_person(run, path):
     assert r.getheader("Content-Type").startswith("text/html")
     assert r.getheader("Cache-Control") == "no-store"
     assert "alice" in text and "로그아웃" in text
-    for p in ("/asks", "/repos", "/projects", "/settings", "/people", "/token", "/share"):
-        assert f'href="{p}"' in text                      # 머리의 일곱 화면
+    for p in ("/asks", "/repos", "/projects", "/settings", "/people", "/install", "/token", "/share"):
+        assert f'href="{p}"' in text                      # 머리의 여덟 화면
 
 
 def test_portal_responses_refuse_framing(run):
@@ -136,6 +136,7 @@ POSTS = (
     ("/people/delete/ask", {"id": "3"}),
     ("/people/delete", {"id": "3"}),
     ("/asks/new", {"op_id": "op-1"}),
+    ("/install/new", {"label": "타워"}),
     ("/token/new", {"label": "타워"}),
     ("/token/revoke", {"id": "1"}),
     ("/share/add", {"key": "ab" * 16, "path": "", "name": "표", "to": "team", "days": "7"}),
@@ -318,12 +319,13 @@ def test_unknown_or_server_setting_key_is_rejected(run):
 
 def test_settings_table_and_api_list(run):
     assert [k.key for k in settings.KEYS] == ["team.label", "team.version_lag", "team.console_keeper", "relay.enabled",
-                                             "usage.visibility"]
+                                             "usage.visibility", "install.release"]
     assert settings.rows(run.conn) == [{"key": "team.label", "value": "팀"},
                                        {"key": "team.version_lag", "value": "2"},
                                        {"key": "team.console_keeper", "value": ""},
                                        {"key": "relay.enabled", "value": "0"},
-                                       {"key": "usage.visibility", "value": "senders"}]
+                                       {"key": "usage.visibility", "value": "senders"},
+                                       {"key": "install.release", "value": "0"}]
     import tracker
     tracker.setting_set(run.conn, "team.version_lag", "99")             # 손으로 고친 꼴 밖 값은 기본값으로 읽는다
     assert settings.get(run.conn, "team.version_lag") == 2
@@ -845,7 +847,7 @@ def test_login_round_trip_keeps_root_and_admin_home_apart(run):
 # ── 관리자만(이슈 #20049) ─────────────────────────────────────────────
 
 ADMIN_SCREENS = ("/repos", "/projects", "/settings", "/people")
-ADMIN_POSTS = tuple((p, f) for p, f in POSTS if not p.startswith(("/asks", "/token", "/share", "/logout"))) + (
+ADMIN_POSTS = tuple((p, f) for p, f in POSTS if not p.startswith(("/asks", "/install", "/token", "/share", "/logout"))) + (
     ("/people/admin", {"id": "4", "on": "1"}),)                 # 4 = bob — 팀원이 스스로를 올리는 길
 
 
@@ -868,12 +870,12 @@ def test_member_sees_only_the_open_screens(run):
     bob = run.login(run.bob)
     for path in ("/", "/?admin=1", "/token"):
         code, _, text = bob.get(path)
-        assert code == 200 and all(f'href="{p}"' in text for p in ("/asks", "/token", "/share")), path
+        assert code == 200 and all(f'href="{p}"' in text for p in ("/asks", "/install", "/token", "/share")), path
         for p in ADMIN_SCREENS:
             assert f'href="{p}"' not in text, (path, p)
     assert "관리자(alice)" in bob.get("/")[2]
     alice = run.login(run.alice).get("/")[2]
-    assert all(f'href="{p}"' in alice for p in ADMIN_SCREENS + ("/token", "/share")) and "관리자가 없어" not in alice
+    assert all(f'href="{p}"' in alice for p in ADMIN_SCREENS + ("/install", "/token", "/share")) and "관리자가 없어" not in alice
 
 
 @pytest.mark.parametrize("path", ADMIN_SCREENS)
@@ -1047,7 +1049,7 @@ def test_member_opens_and_uses_the_share_screen(run):
     people_srv.set_admin(run.conn, run.alice, True)
     bob = run.login(run.bob)
     code, _, text = bob.get("/share")
-    assert code == 200 and re.search(r'<a href="/share" class=on>보여 주는 중</a>', text)
+    assert code == 200 and re.search(r'<a href="/share" class=on aria-current="page">보여 주는 중</a>', text)
     assert "내 콘솔의 「보여 주는 화면」에서 고른다" in text and 'action="/share/add"' not in text
     _add_share(bob, to=str(run.alice))
     assert [(s["owner_id"], s["to_user"]) for s in _shares()] == [(run.bob, run.alice)]

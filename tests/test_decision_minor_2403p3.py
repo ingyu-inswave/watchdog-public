@@ -43,7 +43,7 @@ def _answered(conn, iid, n, *, delete=()):
     did = tracker.add_decision(conn, iid, title=f"물음 {n}", body="b", options=["가", "나"])
     code, _b, _l = dmod.handle_answer(did, {"opt": ["1"]}, [_img(f"p{i}.png", PNG) for i in range(n)])
     assert code == 200
-    fids = [f for _n, f in dmod.answer_images(tracker.get_decision(conn, did)["answer"])]
+    fids = [f for _n, f in dmod.answer_attached(tracker.get_decision(conn, did)["answer"])[0]]
     for k in delete:
         issue_file.delete(conn, iid, fids[k])
     return did, fids
@@ -74,7 +74,7 @@ def test_gone_map_keeps_the_issue_boundary(conn):
     a = tracker.create(conn, "가", size="S")
     b = tracker.create(conn, "나", size="S")
     _d, (fa,) = _answered(conn, a, 1)
-    tail = dmod.answer_images_suffix([("x.png", fa, issue_file.path_for(a, fa))])
+    tail = dmod.answer_files_suffix([("x.png", fa, issue_file.path_for(a, fa))])
     rows = [{"id": 1, "issue_id": a, "state": "answered", "answer": "1) 가" + tail},
             {"id": 2, "issue_id": b, "state": "answered", "answer": "1) 가" + tail},
             {"id": 3, "issue_id": b, "state": "open", "answer": "1) 가" + tail}]

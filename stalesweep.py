@@ -248,7 +248,10 @@ def _to_close(d):
     if picked == OPT_AUTO:
         return _auto_listed(d["body"]), [], True
     if k is None:
-        nums = list(dict.fromkeys(int(n) for n in _ISSUE_NO.findall(d["answer"] or "")))
+        import decisions  # 지연 import — decisions 가 화면 모듈을 싣는다
+        # 붙인 파일의 이름과 첨부 번호(`…(#31) → 경로`)는 사람이 적은 번호가 아니다(이슈 #20600)
+        text = decisions.split_answer_tail(d["answer"])[0]
+        nums = list(dict.fromkeys(int(n) for n in _ISSUE_NO.findall(text)))
         return [n for n in nums if n in listed], [n for n in nums if n not in listed], False
     return [], [], False
 

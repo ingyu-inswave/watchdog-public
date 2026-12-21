@@ -222,7 +222,7 @@ def test_pick_all_then_send_once_in_a_browser(seeded, tmp_path):
     assert got["refused"] == {"toast": "받지 않은 답이 있다 — 제안이 바뀌었거나 이미 답했다", "posts": 1}
 
     # 그림 답은 따로 바로, 나머지는 한 요청(판단 25) — 그림이 붙은 결정은 일괄이 건드리지 않는다
-    assert "사진 이름: 글·그림 · 그림 1장" in got["photoMixed"]["send"]
+    assert "사진 이름: 글·파일 · 그림 1장" in got["photoMixed"]["send"]
     assert got["photoUps"] == [[f"/decisions/{n}/answer", [["token", "TOK"]], 1]] and got["photoBefore"] == 0
     (post,) = got["photoPosts"]
     assert urllib.parse.parse_qs(post["body"])["d"] == [str(a), str(r), str(b)]

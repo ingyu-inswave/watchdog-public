@@ -21,6 +21,7 @@ import pan_ledger
 import preflight
 import recheck
 import repo_pick
+import repos
 import reserve
 import resvact
 import resvtime
@@ -262,6 +263,8 @@ def _conclude(c, pending=False):
             return "띄울 차례 — 자동 발사가 " + ("막혔다" if ran else "막혀 한 번도 안 돌았다"), why
         if by == "cancel":
             return f"{chain_state.MANUAL_WORD} — 내가 띄울 때까지 안 뜬다", why
+        if by == "repo":
+            return f"{chain_state.MANUAL_WORD} — 저장소를 고를 때까지 안 뜬다", why
         return f"{chain_state.MANUAL_WORD} — 넘긴 세션이 띄우지 말라고 했다", why
     if _queued(c):
         return _idle_first(ran), "승인 대기열에 있다. 자리가 나면 관제소가 띄운다"
@@ -345,8 +348,8 @@ def _held_text(c):
 
 
 def mark_by(logs):
-    """「사람이 띄울 판」 표식을 누가 달았나 — (`session`·`fail`·`cancel`, 그 로그). 이어붙이기 판의 `[잔여]`, 승인 대기열의 발사 실패,
-    사람의 예약 취소 가운데 나중 것이다. 셋 다 없으면 ("", None) — 새 번호 후속으로 넘긴 세션이 달았다."""
+    """「사람이 띄울 판」 표식을 누가 달았나 — (`session`·`fail`·`cancel`·`repo`, 그 로그). 이어붙이기 판의 `[잔여]`, 승인 대기열의 발사 실패,
+    사람의 예약 취소, 저장소 카드에 고르지 않은 답(이슈 #20596) 가운데 나중 것이다. 넷 다 없으면 ("", None) — 새 번호 후속으로 넘긴 세션이 달았다."""
     for e in logs:                          # 새것부터
         text = e["text"] or ""
         if text.startswith("[잔여]"):
@@ -355,6 +358,10 @@ def mark_by(logs):
             return "fail", e
         if text.startswith(reserve.CANCEL_HEAD):
             return "cancel", e
+        if text.startswith(repos.STOP_FREE_LOG):       # 저장소를 정해 표식이 떨어졌다 — 앞의 기록은 지금 표식의 것이 아니다
+            return "", None
+        if text.startswith(repos.STOP_HEAD):
+            return "repo", e
     return "", None
 
 
@@ -400,7 +407,7 @@ def _ev_state(c):
     if k == "coordwait":
         return value, "이슈 조정자가 스스로 승인한 하위 이슈", False
     if k == "manual":
-        return value, {"cancel": "예약을 취소했다", "fail": "자동 발사가 막혔다"}.get(mark_by(c.logs)[0], "띄우지 말라고 넘긴 판"), False
+        return value, {"cancel": "예약을 취소했다", "fail": "자동 발사가 막혔다", "repo": "저장소를 안 골랐다"}.get(mark_by(c.logs)[0], "띄우지 말라고 넘긴 판"), False
     return value, "", False
 
 
@@ -574,7 +581,7 @@ def _ok(c):
         return f"{mine}. 고칠 것은 없다"
     return {"run": "세션이 살아 있고 나를 기다리는 물음이 없다", "idle": "끊긴 것도 막힌 것도 없다",
             "coordwait": "스스로 승인한 하위 이슈라 보류 풀림을 기다린다. 고칠 것은 없다",
-            "manual": {"fail": "", "cancel": "예약을 취소해 저절로 뜨지 않는다"}.get(
+            "manual": {"fail": "", "cancel": "예약을 취소해 저절로 뜨지 않는다", "repo": "저장소를 안 골라 저절로 뜨지 않는다"}.get(
                 mark_by(c.logs)[0], "넘긴 세션이 띄우기를 사람에게 맡겼다"),
             "archived": "" if c.turn.get("broken") else "보관한 이슈라 목록에서 숨어 있다"}.get(k, "")
 

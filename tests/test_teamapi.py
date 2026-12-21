@@ -138,7 +138,8 @@ def test_call_connect_is_capped_at_two_seconds(tmp_path, monkeypatch, scheme):
     code, body, _h = teamapi.call("POST", "/issues/1/reports", data=b"x", timeout=30)
     took = time.monotonic() - t0
     assert code == 0 and body["error"] == "net"
-    assert seen == [teamapi.CONNECT_TIMEOUT] and took < 2.5, (seen, took)
+    # 상한은 `seen` 이 잰다. 걸린 시간은 30초 기다림과만 가른다 — 2.5초로 재면 바쁜 기계에서 거짓 빨강이 난다(이슈 #20602, 2.58초)
+    assert seen == [teamapi.CONNECT_TIMEOUT] == [2] and took < 10, (seen, took)
 
 
 def test_call_read_waits_its_own_timeout_after_connect(tmp_path, monkeypatch):

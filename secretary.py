@@ -16,6 +16,7 @@
 
 새벽마다 배치 잡 `secretary-renew` 가 조수에게 교체를 시킨다(`run_batch` → `renew`). 꺼져 있으면 원장으로 새 세대를 띄운다."""
 import contextlib
+import datetime
 import fcntl
 import json
 import math
@@ -25,7 +26,9 @@ import sys
 import time
 import urllib.parse
 
+import bgtasks
 import config
+import defaults
 import dispatch
 import issues
 import launchgate
@@ -59,6 +62,10 @@ INTRO = "관제소의 조수가 사는 이슈다. 닫지 않는다 — 세션만
 RENEW_HEAD = "[새벽 교체]"
 RENEW_KIND = "secretary_renew"
 RENEW_MAX_SEC = 6 * 3600            # 조수의 턴이 끝나기를 이만큼 기다린다(대화의 「끝난 뒤 보내기」와 같다)
+SWAP_HEAD = "[낮 교체]"             # 낮 교체 글의 머리이자 이슈 로그의 머리 — 세대마다 한 번·하루 상한을 이 로그로 센다
+SWAP_PER_DAY = 6                    # 조수마다 하루 — 되풀이 막이라 설정으로 빼지 않는다(모의에서 12일에 16번이었다)
+SWAP_DAWN_SEC = 30 * 60             # 새벽 교체 앞뒤 이만큼은 시키지 않는다 — 낮 교체가 먼저 넘기면 하루 접기(`[조수 하루]`)가 빠진다
+SWAP_GROWTH = 1.3                   # 첫 요청의 이만큼을 넘어야 한다 — 갓 뜬 세대를 비슷한 크기로 되풀이해 바꾸지 않는다
 
 
 @contextlib.contextmanager
@@ -404,14 +411,21 @@ def _start_locked(conn, key, launch, guard, before):
 # ── 새벽 교체 ───────────────────────────────────────────────────────────
 
 
-def renew_text(iid, bg):
-    """조수에게 교체를 시키는 글. 걸음을 다 적는다 — 지금 세대는 새 지침이 나오기 전에 떴을 수 있다."""
-    return (f"{RENEW_HEAD} 관제소 배치가 세션 {bg} 에 보낸 글이다. 사람 말이 아니니 원장에 적지 말고, 세대를 넘긴 뒤에 보여도 새 세대에 "
-            "전하지 마라. 하던 일이 있으면 그것부터 원장에 옮긴다.\n"
-            f"1. 원장을 갱신한다. 끝난 일은 지우지 말고 「끝」 행으로 둔 채 `{{wd_bin}}/secretary-ledger {iid} --file <원장.md> --day` 로 "
-            f"보낸다. 관제소가 세어 `{secretary_ledger.DAY_HEAD}` 줄을 남기고 「끝」 행을 지운다. 그 뒤에 원장을 또 고치면 세어진 「끝」 행을 다시 넣지 "
-            "말고 `--day` 없이 보낸다.\n"
+def renew_text(iid, bg, *, day=True):
+    """조수에게 교체를 시키는 글. 걸음을 다 적는다 — 지금 세대는 새 지침이 나오기 전에 떴을 수 있다. `day` 거짓이 낮 교체다 —
+    머리가 `SWAP_HEAD` 이고 `--day` 를 시키지 않는다(낮에 「끝」 행을 지우면 그날 끝난 일을 못 센다 — 새벽 교체가 센다)."""
+    head = RENEW_HEAD if day else SWAP_HEAD
+    if day:
+        step1 = (f"1. 원장을 갱신한다. 끝난 일은 지우지 말고 「끝」 행으로 둔 채 `{{wd_bin}}/secretary-ledger {iid} --file <원장.md> --day` 로 "
+                 f"보낸다. 관제소가 세어 `{secretary_ledger.DAY_HEAD}` 줄을 남기고 「끝」 행을 지운다. 그 뒤에 원장을 또 고치면 세어진 「끝」 행을 다시 넣지 "
+                 "말고 `--day` 없이 보낸다.\n")
+    else:
+        step1 = (f"1. 원장을 갱신한다. 끝난 일은 지우지 말고 「끝」 행으로 둔 채 `{{wd_bin}}/secretary-ledger {iid} --file <원장.md>` 로 보낸다. "
+                 "`--day` 는 붙이지 않는다 — 낮에 「끝」 행을 지우면 그날 끝난 일을 못 센다. 새벽 교체가 하루 몫으로 센다.\n")
+    return (f"{head} 관제소 배치가 세션 {bg} 에 보낸 글이다. 사람 말이 아니니 원장에 적지 말고, 세대를 넘긴 뒤에 보여도 새 세대에 "
+            "전하지 마라. 하던 일이 있으면 그것부터 원장에 옮긴다.\n" + step1 +
             f"2. 그 결과를 본 다음, 따로 `handoff-relay --ledger {iid}` 를 부른다. 거절하면 적힌 까닭대로 고치고 다시 부른다.\n"
+            "그 사이에 사람 글이 왔으면 넘기기 전에 처리하고, 답 내용을 대화 글로 쓴다. 원장 행에만 적은 답은 사람이 못 본다.\n"
             "사람에게 알림을 보내지 않는다.")
 
 
@@ -492,19 +506,28 @@ def renew(conn, *, iid=None, only="", launch=None, post=None):
         return "busy", f"#{iid} 조수(세션 {s['bg']})가 일하는 중이다 — 턴이 끝나면 시킨다", s["bg"]
     if _human_first(conn, s["sid"]):
         return "busy", f"#{iid} 조수(세션 {s['bg']})에 사람이 보낸 글이 먼저다 — 그 턴이 끝나면 시킨다", s["bg"]
+    how, line, _ = _tell(conn, iid, s, head=RENEW_HEAD, text=renew_text(iid, s["bg"]), post=post)
+    return how, f"#{iid} {line}", s["bg"]
+
+
+def _tell(conn, iid, s, *, head, text, post=None, note=""):
+    """산 조수 `s` 에 교체 글 `text` 를 넣고 로그를 남긴다 → (결과, 한 줄, bg) — 새벽 교체(`renew`)와 낮 교체(`swap_pass`)가 같이 쓴다.
+    한 줄은 `#이슈 ` 머리가 없다(부르는 쪽이 붙인다). 결과는 `ok`(시켰다)·`fail`(글을 못 넣었거나 승인 창에 걸렸다)이고 `fail` 은 로그를
+    남기지 않는다 — 부르는 쪽이 제 머리로 적는다. `note` 는 성공 로그 끝에 붙는 말(낮 교체가 시킨 까닭)이다."""
     try:
         if not s["sock"]:
             raise peersock.PeerError("수신 소켓이 없다")
         sessionctl.release(conn, s["sid"])     # 사람이 멈춘 채 둔 세션이면 멈춤 표식이 이 턴의 첫 도구를 막는다
-        mark, text = transcript.delivery_mark(s["sid"]), renew_text(iid, s["bg"])
+        mark = transcript.delivery_mark(s["sid"])
         (post or dispatch.post_chat)(s["sock"], text)
     except peersock.PeerError as e:
-        return "fail", f"#{iid} 조수(세션 {s['bg']})에 글을 못 넣었다 — {e}", s["bg"]
+        return "fail", f"조수(세션 {s['bg']})에 글을 못 넣었다 — {e}", s["bg"]
     sessionchat._after_mark(s["sid"], time.monotonic())
     if transcript.watch_delivery(mark, prompt_pieces.fill_machine(text)) == "held":
-        return "fail", f"#{iid} 새벽 글이 조수(세션 {s['bg']})의 승인 창에 걸렸다 — 그 세션에서 승인하면 넘긴다", s["bg"]
-    tracker.add_log(conn, iid, f"{RENEW_HEAD} 세션 {s['bg']} 에 원장 갱신과 교체를 시켰다")
-    return "ok", f"#{iid} 조수(세션 {s['bg']})에 교체를 시켰다", s["bg"]
+        word = head.strip("[]").split()[0]
+        return "fail", f"{word} 글이 조수(세션 {s['bg']})의 승인 창에 걸렸다 — 그 세션에서 승인하면 넘긴다", s["bg"]
+    tracker.add_log(conn, iid, f"{head} 세션 {s['bg']} 에 원장 갱신과 교체를 시켰다" + (f" — {note}" if note else ""))
+    return "ok", f"조수(세션 {s['bg']})에 교체를 시켰다", s["bg"]
 
 
 def _queue_renew(conn, iid, bg):
@@ -580,6 +603,152 @@ def run_renew(p):
 
 
 work.register(RENEW_KIND, lambda p: run_renew(p))
+
+
+# ── 낮 교체 ─────────────────────────────────────────────────────────────
+# 쉬는 조수는 60분이면 데몬이 끈다 — 그래서 낮 교체가 볼 수 있는 때는 조용한 지 30분에서 60분 사이뿐이고, 꺼진 조수는 새벽 교체가
+# 원장으로 새로 띄운다. 켜고 끄기와 이력은 잡 `secretary-swap`(`batch.secretary_swap_tick`)이 들고, 이 아래는 무엇을 시킬지의 판정이다.
+
+
+def _dawn_near(conn, now):
+    """새벽 교체 잡이 `SWAP_DAWN_SEC` 안에 도나. 잡이 꺼졌거나 켜진 스케줄이 없으면 아니다. 방금 지난 슬롯도 10분(배치 tick 하나)은 센다 —
+    그 슬롯을 집을 tick 이 아직 안 왔을 수 있다."""
+    import batch            # 함수 안 — batch 가 이 모듈을 싣는다
+    slot = batch.catalog_next_run(conn, "secretary-renew", datetime.datetime.fromtimestamp(now - 600))
+    return slot is not None and slot.timestamp() - now <= SWAP_DAWN_SEC
+
+
+def _swap_why(conn, row, *, at, idle_min, now):
+    """낮 교체로 이 조수에게 시킬까 → `(산 세션 행, "맥락 148k · 34분 조용")`, 시키지 않으면 `(None, 까닭)`. 까닭은 「지금 실행」이
+    조수마다 한 줄로 답하는 글이다. 싼 것부터 차례로 본다 — 앞의 것이 서면 기록은 읽지 않는다. `now` 는 epoch 초다."""
+    iid = row["id"]
+    why = launchgate.block(conn, row, by="daily")
+    if why:
+        return None, why
+    v = sessguard.check_start(conn, iid)
+    if v.ok:
+        return None, "꺼져 있다 — 새벽 교체가 맡는다"
+    if v.lease:
+        return None, "세대를 바꾸는 중이다"
+    gens = _generations(conn, iid, v.live)
+    if not gens:
+        return None, v.reason
+    s = next(x for x in v.live if x["bg"] == gens[0])
+    if sessguard.in_terminal(s):
+        return None, "사람 터미널에 켜져 있다"
+    if sessionchat.turn_busy(s["status"]):
+        return None, "일하는 중이다"
+    if _dawn_near(conn, now):
+        return None, "곧 새벽 교체다"
+    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now - SWAP_DAWN_SEC))
+    if conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND instr(text, ?)=1 AND at>? LIMIT 1",
+                    (iid, f"{RENEW_HEAD} 세션 {s['bg']} ", since)).fetchone():
+        return None, "방금 새벽 교체를 시켰다"                    # 한참 뒤에도 그 세대면 새벽에 못 넘긴 것이라 다시 시킨다
+    try:                                # `live_bound` 행에는 상태가 된 때와 세션이 선 때가 없다
+        reg = next((r for r in sessguard.registry_rows() if r["sid"] == s["sid"]), None)
+    except sessguard.RegistryError as e:
+        return None, f"세션 레지스트리를 못 읽었다 — {e}"
+    if reg is None or not reg["status_at"]:
+        return None, "쉰 때를 모른다"
+    quiet = int((now - reg["status_at"] / 1000) // 60)
+    if now - reg["status_at"] / 1000 < idle_min * 60:
+        return None, f"{max(quiet, 0)}분 조용하다({idle_min}분부터)"
+    path = transcript.path_for(s["sid"])
+    rows = transcript.tail_rows(path) if path else []
+    ctx = next((c for c in (transcript.ctx_of(r) for r in reversed(rows) if r.get("type") == "assistant") if c is not None), None)
+    if ctx is None:
+        return None, "맥락을 못 읽었다"
+    if ctx < at:
+        return None, f"맥락 {ctx // 1000}k(문턱 {at // 1000}k)"
+    first = transcript.first_ctx(path)
+    if first is not None and ctx < first * SWAP_GROWTH:         # 갓 뜬 세대는 첫 요청이 이미 6만~8만이라 문턱을 넘기 쉽다
+        return None, f"갓 뜬 세대다(첫 요청 {first // 1000}k, 지금 {ctx // 1000}k)"
+    if transcript.limit_case(rows):
+        return None, "한도나 로그인 끊김으로 서 있다"
+    run = bgtasks.running(path, reg["started_at"])
+    if run is None:
+        return None, "배경 작업을 못 읽었다"
+    if run["items"] or run["subs"]:
+        return None, "배경 작업이 돈다"
+    if _human_first(conn, s["sid"]):
+        return None, "사람이 보낸 글이 먼저다"
+    if conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND instr(text, ?)=1 LIMIT 1",
+                    (iid, f"{SWAP_HEAD} 세션 {s['bg']} ")).fetchone():
+        return None, "이 세대엔 이미 시켰다"                      # 못 시켰다는 줄도 센다 — 넘기기가 거절되는 조수에게 10분마다 시키지 않는다
+    today = time.strftime("%Y-%m-%d", time.localtime(now))
+    n = conn.execute("SELECT COUNT(*) FROM issue_log WHERE issue_id=? AND instr(text, ?)=1 AND substr(at, 1, 10)=?",
+                     (iid, SWAP_HEAD, today)).fetchone()[0]
+    if n >= SWAP_PER_DAY:
+        return None, f"오늘 상한({SWAP_PER_DAY}번)"
+    return s, f"맥락 {ctx // 1000}k · {quiet}분 조용"
+
+
+@contextlib.contextmanager
+def _swap_lock():
+    """낮 교체의 한 조수 몫을 한 줄로 세운다 — 10분 tick 과 「지금 실행」이 겹쳐 같은 세대에 두 번 시키지 않게. 잡았으면 True, 다른 회차가
+    쥐고 있으면 기다리지 않고 False 를 낸다(콘솔 밖 프로세스끼리라 파일로 잠근다)."""
+    with open(f"{tracker.DB_PATH}.secretary-swap.lock", "a", encoding="utf-8") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+
+
+def swap_pass(conn, *, now=None, post=None, quiet=False):
+    """낮 교체 한 번 → (시킨 수, 못 한 수, 줄 목록). 열린 조수(`open_all`)마다 `_swap_why` 로 보고, 시킬 조수에게 글을 넣는다. 글을 못 넣었으면
+    그 세대의 `[낮 교체] … 못 시켰다` 로그를 남긴다 — 그 줄이 다시 시키는 것을 막는다. 한 조수의 예외는 그 조수만 실패로 적고 다음으로 간다.
+    `now` 는 epoch 초, `quiet` 면 시키지 않은 조수의 줄을 뺀다 — 10분 tick 이 이력에 시켰거나 못 한 줄만 싣는다. `post` 는 시험이 갈아 끼운다."""
+    now = time.time() if now is None else float(now)
+    at = int(defaults.get(conn, "secretary.swap_at"))
+    if not at:
+        return 0, 0, ["설정에서 낮 교체를 껐다"]
+    idle = defaults.get(conn, "secretary.swap_idle")
+    rows = open_all(conn)
+    if not rows:
+        return 0, 0, ["열린 조수 이슈가 없다 — 할 일이 없다"]
+    sent = failed = 0
+    lines = []
+    for row in rows:
+        iid = row["id"]
+        try:
+            with _swap_lock() as got:
+                if not got:
+                    lines.append("다른 회차가 보는 중이다")
+                    break
+                s, why = _swap_why(conn, row, at=at, idle_min=idle, now=now)
+                if s is None:
+                    if not quiet:
+                        lines.append(f"#{iid} 시키지 않는다 — {why}")
+                    continue
+                how, line, bg = _tell(conn, iid, s, head=SWAP_HEAD, text=renew_text(iid, s["bg"], day=False), post=post, note=why)
+                if how == "ok":
+                    sent += 1
+                    lines.append(f"#{iid} {line} — {why}")
+                else:
+                    failed += 1
+                    tracker.add_log(conn, iid, f"{SWAP_HEAD} 세션 {bg} 에 못 시켰다 — {line}")
+                    lines.append(f"#{iid} {line}")
+        except Exception as e:                  # DB 잠김 같은 조수 하나의 탈이 뒤 조수를 막지 않는다 — 로그를 못 남겼으니 다음 tick 이 다시 본다
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            failed += 1
+            lines.append(f"#{iid} 낮 교체 오류 — {str(e) or e.__class__.__name__}")
+    return sent, failed, lines
+
+
+def run_swap(now=None):
+    """배치 명령 잡 `secretary-swap` 의 몸 → (ok, 한 줄). 「지금 실행」과 스케줄 실행이 부른다(10분 tick 은 `batch.secretary_swap_tick`). 줄은 조수마다
+    `; ` 로 잇고, 하나라도 못 했으면 ok 거짓. 조수가 없으면 `run_batch` 와 같은 글이다."""
+    conn = tracker.connect()
+    try:
+        _sent, failed, lines = swap_pass(conn, now=now)
+        return failed == 0, "; ".join(lines) or "열린 조수 이슈가 없다 — 할 일이 없다"
+    finally:
+        conn.close()
 
 
 # ── API·화면 손잡이 ───────────────────────────────────────────────────────

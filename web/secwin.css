@@ -98,9 +98,9 @@ body.secopen :is(.fab,.fabtog){right:calc(var(--secw,400px) + 8px)}
 /* 마킹 알약(`.markpill`, 넓은 화면은 오른쪽 아래)이 창 바닥줄의 주 단추 「담기만」을 덮었다(이슈 #20485 판 2 후 캡처) — 창이 열린 동안은 그 왼쪽에 선다.
    `--secw` 는 보통 쪽·셸 모두 뿌리에 있다(`secwin.js` `setVar`). 폰 시트는 알약 자리(왼쪽 아래)를 덮으므로 시트가 열린 동안 알약을 감춘다. */
 @media (min-width:1180px){
-  html[style*="--secw"] .markpill{right:calc(var(--secw) + 16px)}
+  html[style*="--secw"] :is(.markpill,.markchip){right:calc(var(--secw) + 16px)}
 }
-body.secsheet .markpill{visibility:hidden}
+body.secsheet :is(.markpill,.markchip){visibility:hidden}
 
 /* 폰 아래 시트(판단 24~30, web/secwin.js 작업 10) — 하단 줄 위에 서고 막이 없다. 높이·바닥은 스크립트가 `visualViewport` 로 잰다. 손잡이 24 와
    머리 48 이 한 손잡이(판단 30), 시트 안 누르는 것은 44 이상(손잡이 막대 하나 빼고). 높이 전환은 `--t-med`·`--ease-in`, 끄는 동안(`.drag`)과

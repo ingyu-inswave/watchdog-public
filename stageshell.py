@@ -108,13 +108,14 @@ def scope_chip():
             '<button type="button" class="topother sg-other" aria-haspopup="dialog" hidden></button></div>')
 
 
-def render_shell(target, *, stamp=None):
+def render_shell(target, *, stamp=None, menu_rows=False):
     """껍데기 문서 — 머리(manifest·아이콘·테마색·내비 접기 부트·`shell.css`·`stage.css`·손맛 `feel.js`(동기 — `stage.js` 가 실릴 때 `esqFeel.K`
     를 한 번 읽는다)·Motion(defer)·`stage.js`)와 몸(머리 줄·면 줄·빈 칸 자리·하단 탭·가장자리 표지·알림 줄). 화면 몸통은 없다 — 첫 칸은
     껍데기 스크립트가 `target`(접두 뗀 앱 주소, 질의 포함, `stage` 뗌)을 칸 문서 표지로 연다. 깊은 진입 사슬(`data-stage-chain`)은 서버가
     `stages.chain` 으로 싣는다(질의·조각 없는 앱 경로 — 맨 끝 칸의 주소는 `target` 이다). `stamp` 는 (기동 id, 변경 번호).
     조수 단추(`ui.sec_html()`)는 하단 탭 옆, 끈 폰과 같은 자리다(판 3 정한 것 4) — 누름과 점·수는 껍데기 스크립트가 맨 칸 문서의 단추에
-    맡기고 베낀다(`stage.js` `onSecClick`·`secSync`)."""
+    맡기고 베낀다(`stage.js` `onSecClick`·`secSync`). `menu_rows` 는 메뉴 고침의 `fetch`(`stagemenu=1`) 몫이다 — 지금 메뉴 드로어를
+    `<template id="sg-menu">` 에 싣고, 껍데기가 살려 둔 칸 문서마다 그 줄로 간다(이슈 #20514 — 껍데기에는 드로어가 서지 않는다)."""
     f_boot, f_seq = stamp if stamp is not None else changes.stamp()
     light, dark = ui.THEME_COLORS
     mine = ui.folded()
@@ -140,6 +141,7 @@ def render_shell(target, *, stamp=None):
                  f' data-fresh-seq="{int(f_seq)}" data-fresh-boot="{ui.esc(f_boot)}"'
                  # 폼 토큰(이슈 #20317 작업 3) — 껍데기엔 폼·마킹 단추가 없어 보기 값을 남길 토큰을 몸에 단다(`web/view.js` 가 읽는다)
                  + ui._token_attr())
+    menu_tpl = f'<template id="sg-menu">{ui.drawer("")}</template>' if menu_rows else ""
     return (f'<!doctype html>{html_tag}<meta charset="utf-8">'
             # 자판이 껍데기 높이를 줄이게 한다(판 3 정한 것 6) — 칸 iframe 도 줄어 칸 문서의 visualViewport 가 맞는 높이를 갖는다
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">'
@@ -168,7 +170,9 @@ def render_shell(target, *, stamp=None):
             '<p id="sg-sum" hidden></p>'
             '<main id="sg-slots"></main>'
             f'{ui.nav(chain[0])}{ui.sec_html()}'
-            f'<div id="sg-edge" aria-hidden="true">{ui.icon("chevron_left")}</div>'
+            f'{menu_tpl}<div id="sg-edge" aria-hidden="true">{ui.icon("chevron_left")}</div>'
             '<div id="sg-note" role="status" aria-live="polite"></div>'
             # 보기 값 저장소(이슈 #20317 작업 3) — 몸 끝이라 토큰 자리가 선 뒤다
-            f'<script src="{ui.addr(ui.VIEW_JS_URL)}"></script></body></html>')
+            f'<script src="{ui.addr(ui.VIEW_JS_URL)}"></script>'
+            # 앱 다리(이슈 #20594) — 앱은 맨 위 문서인 이 껍데기에만 심고 `wdAppLink` 를 부른다. 「앱 설정」 칸은 칸 문서가 그린다
+            f'<script src="{ui.addr(ui.APPBRIDGE_JS_URL)}"></script></body></html>')

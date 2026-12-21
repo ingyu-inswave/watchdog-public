@@ -3986,7 +3986,7 @@ def _head_info(row):
 
 
 def _dec_html(token, row, d, go=None):
-    """이슈 하나의 열린 결정 — 흐름 꼴 결정 판(`decision_panel.render(flow=True)`)과 그 줄(밀어 두기·사진·글로 답하기·결정 화면). 모두 밀어 둔
+    """이슈 하나의 열린 결정 — 흐름 꼴 결정 판(`decision_panel.render(flow=True)`)과 그 줄(밀어 두기·글·파일로 답하기·결정 화면). 모두 밀어 둔
     것이면 한 줄로 접는다(판단 36). go: 데스크톱 판이 주는 「답하기」 칸의 class — 주면 폼·줄·단추를 결정 뿌리 `[data-dp-root]` 에 담는다.
     폰 시트는 행이 뿌리이고 단추는 시트 바닥이라 주지 않는다."""
     import decision_panel

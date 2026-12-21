@@ -118,14 +118,17 @@ PCRUN_CLIENT = config.PCRUN_CLIENT
 # 원격 마감(config 의 `--deadline`)은 예산에서 그 몫과 여유 30초를 뺀 720초다. 원격이 인프라로
 # 실패했을 때 남은 예산이 이 몫보다 크면 로컬로 한 번 돌고, 아니면 보류한다(`_after_remote_failure`).
 # 이 450 은 몫을 선언하지 않은 저장소의 기본값이다. 로컬 게이트가 더 긴 저장소는 선언 `[gate.remote]
-# local_share` 로 제 몫을 말한다(edge 1560, 이슈 #1527) — 전역을 올리면 claude-home 게이트가 늘 보류다.
+# local_share` 로 제 몫을 말한다(edge 1860, 이슈 #1527·#2596) — 전역을 올리면 claude-home 게이트가 늘 보류다.
 # 읽는 자리는 `remote_local_share(spec)` 하나다.
 REMOTE_LOCAL_SHARE_SEC = 450
 # 원격 마감과 로컬 몫 사이의 여유(P72). 마감에 닿은 클라이언트는 cancel 을 10초 시한으로 보내고
 # 끝내며, 클라이언트의 t0 는 워커의 t0(머지 커밋 M 을 만든 직후)보다 늦다. 그래서 69 가 워커에 닿는 때는 늘
 # 마감보다 몇 초 뒤다. 여유 없이 마감을 예산 − 몫에 딱 맞추면 마감 갈래의 남은 예산이 늘 몫
-# 아래라 로컬 한 번이 서지 않고 세 번 보류 뒤 경합이 된다. 코드는 이 이름을 읽지 않는다. 마감 +
-# 여유 + 몫 = 예산을 테스트(test_remote_deadline_is_gate_budget_minus_local_share, 실제 edge 선언은 EdgeSquare 쪽)가 지킨다.
+# 아래라 로컬 한 번이 서지 않고 세 번 보류 뒤 경합이 된다. 코드는 이 이름을 읽지 않는다. 몫을 선언하지 않은 저장소의
+# 마감 + 여유 + 몫 = 예산을 테스트(test_remote_deadline_is_gate_budget_minus_local_share)가 지킨다.
+# edge 는 일부러 이 식을 안 따른다(이슈 #2596): 마감 2100 + 여유 30 + 몫 1860 이 예산 3390 을 넘어, 시한을 다 쓴 원격 뒤에는
+# 로컬 없이 보류하고 다음 차례에 PC 를 새로 고른다. 예산을 늘리면 한 패스(`DRAIN_WALL_SEC`)에 둘째 요청이 못 들어간다.
+# 그 관계는 EdgeSquare `tests/bin/test-gate-timeouts.sh` 가 지킨다.
 # 저장소 선언 `[gate] timeout` 이 이 예산보다 길면(edge 1680, 이슈 #1456) 마감은 그대로라 여유만 는다.
 REMOTE_DEADLINE_MARGIN_SEC = 30
 # 게이트 예산을 넘긴 클라이언트에게 SIGTERM 뒤 주는 유예 — 그동안 클라이언트가 원격 실행을
@@ -1902,6 +1905,13 @@ def _save_gate_log(rid, text):
 # 남은 예산으로 로컬 한 번과 보류를 가른다. 보류는 `보류:` 요약으로 process 에 가서 행을
 # approved 로 되돌리고(다음 tick 에 다시 집는다), 세 번 연속이면 경합으로 내린다.
 
+# 게이트 명령이 제 시한(`bin/esq-test --timeout`)에 스스로 끊긴 종료코드 — 타워가 바빠 못 끝낸 것이지 빨강이 아니라 보류한다
+# (이슈 #2596, 7일에 네 번 이 갈래로 큐가 섰다). 로그에 진 시험이 있어도 글자로 가르지 않는다 — 진짜 실패면 끝까지 돈 다음 판이
+# 1 로 드러낸다. 문안에 초를 넣지 마라: 문안이 같아야 다시 알리지 않는다(`_hold_next`). PC 에서 난 것은 `pcrun.ended` 가 69 로 바꾼다.
+GATE_LATE_RC = 124
+GATE_LATE_HOLD = "보류: 로컬 게이트가 제 시한에 끊겼다(종료코드 124, 시험 실패로 치지 않는다)"
+
+
 def _remote_reason(text, rc):
     """원격 클라이언트 출력의 마지막 비지 않은 줄에서 사유를 뽑는다. 없으면 종료코드."""
     last = next((ln.strip() for ln in reversed((text or '').splitlines()) if ln.strip()), '')
@@ -2412,7 +2422,7 @@ def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None, warn=""):
     `head` 는 gatelog 머리에만 붙는다(원격 사유 줄). **판정은 로컬 출력만 본다** — 원격 사유는
     클라이언트 출력의 끝 줄에서 뗀 글이라, 클라이언트가 원격 로그 본문을 찍다 죽으면 판정
     문자열(`gate_marks`)이 든 줄이 사유가 될 수 있다. 그 줄이 판정에 섞이면 로컬이 돌지 않은
-    것을 돈 것으로 읽는다. `late` 는 시한을 넘겼을 때의 요약이다(없으면 옛 게이트 타임아웃). 명세 사본의 `late_holds`
+    것을 돈 것으로 읽는다. 게이트 명령이 제 시한에 끊겼으면(`GATE_LATE_RC`) 판정하지 않고 보류한다. `late` 는 시한을 넘겼을 때의 요약이다(없으면 옛 게이트 타임아웃). 명세 사본의 `late_holds`
     표지(`_gate_copy`)가 있으면 그 요약은 `보류:` 다."""
     timeout = gate_budget(spec) if timeout is None else timeout
     if spec.get("late_holds"):
@@ -2469,6 +2479,10 @@ def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None, warn=""):
     if live is not None:
         live.close()                                   # 받은 파일 손잡이를 놓고 정본으로 덮는다
     _save_gate_log(rid, head + text)                   # 판정 **전에**, 판정과 무관하게
+    if g.returncode == GATE_LATE_RC:
+        # 판정으로 넘기지 않는다 — `judged` 가 비어야 게이트 기록이 infra 이고, 짧은 점검 저장소가 base 와 견주지 않는다
+        _live_end(live, head, text, ok=False, timed_out=True)
+        return False, GATE_LATE_HOLD, []
     res = _judge(spec, text, g.returncode)
     _live_end(live, head, text, ok=res[0])
     return res
@@ -2507,10 +2521,11 @@ def _remote_gate(spec, temp, gate_cwd, branch, rid, t0):
     remaining = gate_budget(spec) - (_clock() - t0)
     action, wait_cap = _after_remote_failure(remaining, local_share=remote_local_share(spec))
     if action == "hold":
-        _save_gate_log(rid, text)
-        # 유예까지 쓰고 돌아온 클라이언트는 예산을 이미 넘겼다 — 남은 초를 음수로 찍지 않는다.
-        return False, ("보류: 원격 게이트 인프라 실패, 로컬 한 번 몫의 예산이 없다"
-                       f"(남은 {max(0, int(remaining))}초) — {reason}"), []
+        # 남은 초는 로그에만 적는다 — 요약에 넣으면 회차마다 문안이 달라 같은 보류를 다시 알린다(이슈 #2596).
+        # 유예까지 쓰고 돌아온 클라이언트는 예산을 이미 넘겼다 — 음수로 찍지 않는다.
+        _save_gate_log(rid, f"{text.rstrip()}\n머지 워커: 보류 — 남은 예산 {max(0, int(remaining))}초, "
+                            f"로컬 한 번 몫 {remote_local_share(spec)}초\n")
+        return False, f"보류: 원격 게이트 인프라 실패, 로컬 한 번 몫의 예산이 없다 — {reason}", []
     try:
         # pc-run 갈래는 타워의 머지 자리 — `bin/pc-run` 이 타워에서 돌 때 쥐는 그 잠금이다(이슈 #20228 판 3)
         sem = _acquire_sem_a(wait_cap, pcrun.slot_path("M"))
@@ -2534,7 +2549,8 @@ def _remote_gate(spec, temp, gate_cwd, branch, rid, t0):
     if summary == late:
         return False, late, []              # 판정이 없다 — 보류 요약이 이미 폴백과 사유를 말한다
     # 로컬 한 번이 판정했다 — 초록이든 빨강이든 그 사실과 원격 사유를 요약 끝에 싣는다.
-    # 앞머리는 판정의 요약 그대로라 process 의 갈래(충돌·경합·보류·gate_red)가 바뀌지 않는다.
+    # 앞머리는 판정의 요약 그대로라 process 의 갈래(충돌·경합·보류·gate_red)가 바뀌지 않는다. 제 시한에 끊긴 보류
+    # (`GATE_LATE_HOLD`)도 여기로 와 원격이 왜 못 받았는지를 함께 싣는다.
     return ok, f"{summary} — {_fallback_note(reason)}", flaky
 
 
@@ -2883,7 +2899,8 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False):
             elif waited:
                 # 남의 실행을 기다렸으면 그 시간은 예산에서 빠진다(원격 갈래는 t0 로 이미 잰다).
                 ok, summary, flaky = _local_gate(
-                    spec, gate_cwd, rid, timeout=max(1, gate_budget(spec) - (_clock() - t0)), warn=warn)
+                    spec, gate_cwd, rid, timeout=max(1, gate_budget(spec) - (_clock() - t0)), warn=warn,
+                    late="보류: 같은 트리의 다른 실행을 기다린 뒤 로컬 게이트가 남은 예산 안에 끝나지 않았다")   # 빨강이 아니다(이슈 #2596)
             else:
                 ok, summary, flaky = _local_gate(spec, gate_cwd, rid, warn=warn)
         finally:
@@ -3684,7 +3701,8 @@ def _process(rid, prev_detail=_UNSET):
                          f'[머지 실패] {row["branch"]} — 경합({why}) — '
                          f'재등록하라: {summary[:120]}')
                     _notify(row, "머지 경합", _contention_notice(row, summary),
-                            about="", gist="머지가 다른 git 작업과 겹쳤다 — 재시도하거나 재등록")
+                            about="", gist="머지가 연속 보류 끝에 경합으로 졌다 — 재등록" if summary.startswith(_HOLDS_PREFIX)
+                            else "머지가 다른 git 작업과 겹쳤다 — 재시도하거나 재등록")
                     return False, summary, verdict
                 # 400 은 폴백 red 몫이다(이슈 #823, controller 결정) — 원격 사유(200자 상한)를
                 # 실은 표지가 150 에서 잘려 닫는 괄호를 잃었다.
@@ -3952,7 +3970,7 @@ def _ff_refused(out, err):
     return "not possible to fast-forward" in ((out or "") + "\n" + (err or "")).lower()
 
 
-_HOLDS_WHY = (f"게이트 {HOLD_LIMIT}회 연속 보류(원격 인프라 실패, 게이트 도중·뒤 브랜치 이동 또는 "
+_HOLDS_WHY = (f"게이트 {HOLD_LIMIT}회 연속 보류(원격 인프라 실패, 로컬 게이트 시간 초과, 게이트 도중·뒤 브랜치 이동 또는 "
               "fast-forward 직전 base 이동), 충돌도 게이트 red 도 아님")
 
 

@@ -23,6 +23,8 @@
   bytes) 상수시간 비교. 동작은 `ops`(핵심 relay 셋·「지금 업데이트」 `update-now`와 플러그인이 등록한 것 — home 의 슬롯 종료, Claude 계정 전환)의 이름→명령으로만 — 임의 명령 불가, argv는
   `subprocess.run(shell=False)`. 파라미터 검증(슬롯 정수만)으로 셸 인젝션 차단.
 
+**앱 토큰 문**(이슈 #20594)은 토큰 갈래가 하나 더다. 모바일 앱이 `POST /api/app/link` 로 코드를 내고 받은 앱 토큰(`wdp_…`)은 머리 `X-WD-App-Token` 에 싣는다 — 사외 길(중계)이 `Cookie`·`Authorization`·`x-watchdog-relay-*` 를 떼도 이 머리는 남아서다. 코드는 화면 토큰(`X-Watchdog-Token`)으로 받는 `POST /api/app/code` 가 내주고(60초, 한 번), 코드 끝점 말고는 토큰을 `appdoor.handle` 이 잰다(표의 `auth="tool"`). 토큰은 sha256 16진만 두고 끊으면 그 자리에서 죽는다. 푸시 허가증·잠그는 열쇠는 관제소가 보낼 때 써야 해 `app_phone` 행에 원문이고, 끊으면 비운다. 이 문이 받은 값으로 관제소가 밖으로 나가는 곳은 `push` 로 알린 팀 서버 주소 하나이며(`https://`, 또는 루프백·팀 서버 주소의 `http://`), 사용자 정보가 든 주소는 거절한다.
+
 ### 웹 콘솔(`console.py`, wg0:8097, https)
 
 - **https 다**(이슈 #732) — `tlsserve.py` 가 연결마다 TLS/평문을 가르고 평문은 308 로 돌려보낸다. 인증서 발급·배치·게이트는 [`docs/deploy.md`](deploy.md) 「인증서」, 앱·링크는 [`docs/install-app.md`](install-app.md).
@@ -86,6 +88,11 @@
 `watchdog team check` 로 닿는다. 팀 모드(실행기·팀 머지 큐·계정 풀)는 걷었고 되살리지 않는다(그물 `tests/test_no_team_mode.py`).
 설치·사이트 키·유닛·nginx·백업과 되돌리기는 [`docs/deploy.md`](deploy.md) 「서버 모듈」, 계약은
 `specs/2026-12-03-team-shape-pan-b-server-module.md` 2.3·2.4.
+
+**팀에 드는 길(이슈 #20573)** — 팀원 PC 가 팀에 드는 길은 `bin/install --join <주소> [--code <코드>]` 하나이고, 팀 서버 포털의 「관제소 설치」가 그 명령을 준다.
+`bin/install` 은 팀 서버 주소와 연결 토큰을 묻지 않고, `--team-url`·`--team-token-file` 은 2 로 끝난다. 코드를 연결 토큰으로 바꾸고
+클론을 팀 버전으로 옮기는 일은 `installjoin.py`, 설치 기록의 갈래와 떠날 때 클론을 `main` 에 세우는 일은 `installrec.py` 몫이다.
+설치와 배포 차례는 [`docs/deploy.md`](deploy.md) 「팀 설치」와 「서버 배포 차례」.
 
 **팀원 요청(이슈 #20494)** — 팀원이 다른 팀원에게 묻고 답하는 길도 팀 서버가 든다. 요청은 팀 이슈 하나와 `ask` 행 하나이고, 받은 사람은 관제소 없이 포털(`/asks`)에서 폰으로도 답할 수 있다.
 터미널의 Claude 가 쓰는 요청 토큰(`wda_`, `conn_token.scope='ask'`)으로는 팀원에게 글을 보내지 못한다. 초안과 답 초안을 올리고, 파일을 달거나 끄고, 받은 답을 끝낼 수만 있다. 서버는 보내기와 공 넘기기를 요청 토큰에 403 `ask_only` 로 막고, 연결 토큰이어도

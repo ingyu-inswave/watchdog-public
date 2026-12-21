@@ -140,7 +140,7 @@ def _fills(m, en, **kw):
 
 
 def test_fills_only_empty_questions_of_suggested_decisions():
-    """이슈 #20056 판단 15·16·21 — 빈 물음만 채운다. 사람이 다른 보기·글·그림·현 상태 유지로 답한 결정, 다 고른 결정, 밀어 둔 결정,
+    """이슈 #20056 판단 15·16·21 — 빈 물음만 채운다. 사람이 다른 보기·글·파일·현 상태 유지로 답한 결정, 다 고른 결정, 밀어 둔 결정,
     제안 없는 결정은 건드리지 않는다."""
     assert _fills(_M12, _TB) == {"opt": "2"} and _fills(_M15, _TB) == {"sq": "3"}
     assert _fills(_M11, _TB) == {"b0": "0", "b1": "1"}
@@ -219,7 +219,7 @@ def test_answer_marks_and_keeps_row_until_saved():
     for s in ("wdFresh", "pendPut", "pendDone", "'sending'", "'saved'", "못 보냈다 — 다시 눌러 주세요"):
         assert s in src, s
     assert "o.keep" in str(ui.SWIPE_JS)
-    # 그림 답(sendPhotos)도 같은 표지·칸 — 받아지면 「저장됨」 2초 뒤 알림, 실패·멈춤이면 표지를 걷고 칸을 비운다(fix 1)
+    # 파일을 붙인 답(sendPhotos)도 같은 표지·칸 — 받아지면 「저장됨」 2초 뒤 알림, 실패·멈춤이면 표지를 걷고 칸을 비운다(fix 1)
     send = src[src.index("function sendPhotos(key,form,go){"):src.index("/* 주 단추(원본·판·시트 어디든)")]
     for s in ("mark('sending')", "fr('pendPut',iid,d)", "fr('pendDone',did)", "mark('saved',new Date())", "},SAVED_MS);",
               "if(!keep)mark(null)", "toast(FAIL)"):
@@ -553,15 +553,15 @@ def test_photo_mode_is_by_rule():
 
 
 def test_label_photo_block_done_and_names():
-    """그림이 붙은 블록은 다 된 블록이다(보기 대신이면 그림만으로) — 이름은 대화 카드와 같은 「글·그림으로 답하기」/「고른 대로
+    """그림이 붙은 블록은 다 된 블록이다(보기 대신이면 그림만으로) — 이름은 대화 카드와 같은 「글·파일로 답하기」/「고른 대로
     답하기」, 제안 그대로가 아니다. 올리는 중이면 잠긴 「보내는 중」, 실패했으면 같은 단추가 「다시 보내기」."""
     def lb(blocks):
         return _call(f"P.label([{','.join(blocks)}])")
 
     def st(m, en, **kw):
         return f"P.state({json.dumps(dict(m, **kw))}, {json.dumps(en)})"
-    assert lb([st(_M12, _TB, imgs=2)]) == {"text": "글·그림으로 답하기", "disabled": False}
-    assert lb([st(_M12, _TB + [["d12_opt", "2"]], imgs=1)]) == {"text": "글·그림으로 답하기", "disabled": False}
+    assert lb([st(_M12, _TB, imgs=2)]) == {"text": "글·파일로 답하기", "disabled": False}
+    assert lb([st(_M12, _TB + [["d12_opt", "2"]], imgs=1)]) == {"text": "글·파일로 답하기", "disabled": False}
     assert lb([st(_M12, _TB + [["d12_opt", "2"]], imgs=1, touched=True)]) == {"text": "고른 대로 답하기", "disabled": False}
     assert lb([st(_M11, _TB + [["d11_b0", "0"], ["d11_b1", "1"]], imgs=1, touched=True)]) \
         == {"text": "고른 대로 답하기 (물음 2)", "disabled": False}
@@ -616,7 +616,7 @@ def test_photo_wiring_skips_grace_and_uses_shared_sender():
     js = str(ui.DECPANEL_JS)
     for s in ("new WeakMap()", "PICS.get(form)", "window.esqDecSend", "X.upload({", "X.check(WDB+'/issues/'+iid+'/talk/deccard'",
               "window.addEventListener('click',function(e){", "},true);", "filter(function(q){return q.img;})",
-              "'보기 대신 이 글·그림으로'", "'고른 보기에 덧붙임'", "data-dp-abort", "data-dp-x", "data-dp-clear",
+              "'보기 대신 이 글·파일로'", "'고른 보기에 덧붙임'", "data-dp-abort", "data-dp-x", "data-dp-clear",
               "esqRowPanel.open(n,true)", "Sh.close('act')", "if(o)o.click();", "f.classList.toggle('dp-busy',lock);"):
         assert s in js, s
     for s in ("XMLHttpRequest", "responseURL", "DOMParser", "보내지 못했다 — ", "sendBeacon"):
@@ -643,13 +643,13 @@ def test_label_locks_while_a_photo_block_is_over_the_limit():
 
     def st(m, en, **kw):
         return f"P.state({json.dumps(dict(m, **kw))}, {json.dumps(en)})"
-    lock = {"text": "그림 상한을 넘었다", "disabled": True}
+    lock = {"text": "파일 상한을 넘었다", "disabled": True}
     assert lb([st(_M12, _TB, imgs=21, over=True)]) == lock
     assert lb([st(_M12, _TB, imgs=21, over=True, failed=True)]) == lock
     assert lb([st(_M12, _TB, imgs=21, over=True, sending=True)]) == {"text": "보내는 중", "disabled": True}
     en = _TB + [["d11_b0", "0"], ["d11_b1", "1"]]
     assert lb([st(_M11, en), st(_M12, en, imgs=21, over=True)]) == lock
-    assert lb([st(_M12, _TB, imgs=2, over=False)]) == {"text": "글·그림으로 답하기", "disabled": False}
+    assert lb([st(_M12, _TB, imgs=2, over=False)]) == {"text": "글·파일로 답하기", "disabled": False}
     js = ui.DECPANEL_JS
     assert "X.overText(pfiles(q),X.limitsOf(f.querySelector('[data-dp-tray]')))" in js
     assert "X.countText(n,lim)" in js and "X.heicNote(pfiles(q))" in js and "X.npHtml(im.file)" in js and "X.NOPREV" in js

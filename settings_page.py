@@ -98,6 +98,7 @@ CARDS = (
     ("sec-merge", "머지 큐", "게이트와 내보내기는 저장소 선언이 정한다 — 바꾸려면 선언을 고쳐 머지한다. 시점과 켜고 끄기는 여기서 바꾼다."),
     ("relay-card", "도메인으로 열기", "이 관제소를 도메인으로 열 수 있게 켜고 끈다. 팀 서버와 이어진 상태와 도메인 주소를 보인다"),
     ("sec-pc", "PC", "무거운 실행과 세션을 나눠 받을 PC. 저장하면 바로 쓴다(위 저장 줄과 따로)."),
+    ("sec-app", "폰 앱", "관제소 앱을 이은 폰과 알림 상태. 폰에서 앱으로 로그인하면 이어지고, 여기서 끊는다."),
     ("sec-stage", "폰", "이 기기에서 폰 단계 이동"),
     ("sec-notify", "알림 게이트", "조용시간·최소 중요도·종류별 받는 방식은 알림 화면의 폼이 정본이다."),
     ("sec-keys", "단축키", "화면 이동 글자와 사용 여부는 단축키 화면이 정본이다."),
@@ -599,6 +600,24 @@ def _pc_card(token):
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
 
 
+def _app_card(token):
+    """「폰 앱」 카드(이슈 #20594) — 저장 폼 밖이다. 못 읽으면 이 카드만 한 줄로 바뀐다(「PC」 카드와 같은 규칙). 예외 글은 싣지 않고 이름만 적는다
+    (예외 글에 폰 행의 값이 섞여 화면에 갈 길을 막는다)."""
+    try:
+        import app_view                                         # 함수 안 — 설정 화면을 열 때만 싣는다
+        import applink
+        import tracker
+        conn = tracker.connect()
+        try:
+            phones = applink.phones(conn)
+        finally:
+            conn.close()
+        return _mark_card(app_view.settings_card(token, phones, head_tail=LIVE_TAG + HEAD_N), "sec-app")
+    except Exception as e:  # noqa: BLE001
+        return ('<div class="card" id="sec-app"><div class="card-head"><span class="card-title">폰 앱</span></div>'
+                f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
+
+
 def _merge_section(token, vals, saved, raced, gated, job=None):
     """「머지 큐」 절(이슈 #20168) — 저장 폼 밖이다. 카드의 스위치·시각 저장은 배치 처리기로 바로 가고 저장 줄에 안 실린다.
     못 읽으면 이 절만 한 줄로 바뀐다(`_relay_card_live` 와 같은 규칙 — 설정 화면 전체를 죽이지 않는다)."""
@@ -698,7 +717,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
                   f'<span class="card-title">{ui.esc(title)}</span>{HEAD_N}</div>'
                   f'{lead}{fields}</div>')
     # 「폰」(이슈 #20200 판 2)은 늘 선다, 보임은 폰 판정(`_STAGE_CSS`)
-    jump += _jumps("sec-merge", "relay-card", "sec-pc", "sec-stage", "sec-notify", "sec-keys")
+    jump += _jumps("sec-merge", "relay-card", "sec-pc", "sec-app", "sec-stage", "sec-notify", "sec-keys")
     notify = ('<div class="card" id="sec-notify"><div class="card-head">'
               '<span class="card-title">알림 게이트</span></div>'
               f'<p class="meta">{card_lead("sec-notify")}</p>'
@@ -735,6 +754,8 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         + _relay_card_live(token)
         # PC(이슈 #20228 판 2) — 저장 폼 밖, 알림 게이트 앞. 폼은 동작마다 따로고(즉시 저장) 성공하면 이 카드로 돌아온다.
         + _pc_card(token)
+        # 폰 앱(이슈 #20594) — 저장 폼 밖. 끊기는 제 폼으로 `/settings/app/off` 를 쏘고 이 카드로 돌아온다
+        + _app_card(token)
         + _mark_card(stage_card(), "sec-stage")
         + _mark_card(notify, "sec-notify")
         + _mark_card(keys, "sec-keys"))

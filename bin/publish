@@ -95,7 +95,9 @@ import wdhome  # noqa: E402
 
 PLUGINS_DEST = "tools/watchdog-plugins"   # 프로젝트 레포에서 플러그인이 서는 자리
 CACHE_NAMES = frozenset({"__pycache__", ".pytest_cache", "node_modules"})
-PYTEST_TIMEOUT_SEC = 1800
+# 레인 하나의 시한(안전 상수) — 매달린 시험을 끊는다. core 는 바쁘지 않을 때 1,090~1,550초(12-19~12-21 실측)이고, 부하가 코어 수를
+# 넘은 저녁에는 1,800 을 넘겨 진 시험 없이 빨강이 났다(이슈 #20602). `bin/main-check` 작업 시한(5400) 안에 앞의 전체 시험과 함께 든다.
+PYTEST_TIMEOUT_SEC = 2400
 DEFAULT_STATE = wdhome.path("publish-last")
 RELEASE_FILE = "release.json"       # 발행 트리 뿌리의 발행 번호 파일(`release.py` 가 읽는다)
 KST = datetime.timezone(datetime.timedelta(hours=9))     # 발행 날짜는 한국 날짜

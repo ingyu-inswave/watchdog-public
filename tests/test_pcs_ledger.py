@@ -1,7 +1,7 @@
 """무거운 실행 원장(`pc_run`, 이슈 #20228 판 3) — 시작·옮김·끝·낡음, 등록부 판정의 빈 자리, 콘솔 API."""
 import json, time, urllib.error, urllib.parse, urllib.request
 import pytest
-import config, console, pcs, tracker
+import config, console, merge_worker, pcs, tracker
 from helpers import LiveConsole
 
 NOW = 1_765_335_600.0
@@ -99,6 +99,12 @@ def test_list_says_when_a_merge_gate_is_about_to_need_a_pc(monkeypatch, tmp_path
         assert soon() is False
         put("far", "approved")
         assert soon() is True
+        tracker.setting_set(conn, merge_worker.halt_key("far"), "빨강으로 멈췄다")
+        assert soon() is False                                               # 멈춘 큐는 게이트가 안 돈다
+        tracker.setting_set(conn, merge_worker.halt_meta_key("far"), json.dumps({"issue": 1, "row": 9, "branch": "b", "reds": 1}))
+        assert soon() is True                                                # 정지를 건 이슈의 수리 요청은 돈다
+        for key in (merge_worker.halt_key("far"), merge_worker.halt_meta_key("far")):
+            tracker.setting_set(conn, key, "")
 
         def yields():
             return [r["yields"] for r in pcs.handle_api("list", {}, "", now=NOW)[1]["runs"]]

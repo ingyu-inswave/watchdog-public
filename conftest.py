@@ -914,6 +914,13 @@ def _isolate_usage_db(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_app_console_id(tmp_path, monkeypatch):
+    """폰 앱 콘솔 표지 파일(`applink`, 이슈 #20594)을 라이브 `~/.watchdog/app-console-id` 에서 뗀다 — `set_push` 를 부르는 시험이 운영 표지를
+    덮어 산 콘솔의 알림이 끊기지 않게."""
+    monkeypatch.setattr(config, "APP_CONSOLE_ID_PATH", str(tmp_path / "app-console-id-test"))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_acct_room(tmp_path, monkeypatch):
     """계정 여유 스냅숏(`acctroom`, 이슈 #20259)을 라이브 `~/.watchdog/acct-room.json` 에서 뗀다 —
     라이브 스냅숏이 기준을 넘으면 자동 발사 시험이 막힌다."""
@@ -1496,13 +1503,13 @@ def _no_console_threads(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _menu_caches(monkeypatch):
-    """내 메뉴·첫 화면 캐시와 그것에서 파생한 manifest 를 시험마다 되돌린다(이슈 #20203). `console.main()` 을 부르는 시험은
+    """내 메뉴·첫 화면·「도구 모두」 차례와 묶음(`_TOOLS`, 이슈 #20514) 캐시와 그것에서 파생한 manifest 를 시험마다 되돌린다(이슈 #20203). `console.main()` 을 부르는 시험은
     빈 DB 로 `mymenu.warm` 을 돌아 기본 메뉴(행 없음 → `mymenu.DEFAULT_MENU`)를 캐시에 남기는데, 안 되돌리면 같은 일꾼의
     뒤 시험이 접힌 메뉴와 그 manifest 를 본다. 코드 기본값을 시험에서 끄는 손잡이를 두지 않은 까닭: 시험이 기동의 진짜 꼴을
     재야 하고, 캐시가 새는 길(기동, `mymenu.save`·`warm` 직접 호출)은 이 되돌림이 다 덮는다. 숨긴 화면(`NAV`·`SUBNAV`·
     `HIDDEN`)은 되돌리지 않는다 — `[menu] hide` 를 싣는 시험이 스스로 되돌린다(`tests/test_site_menu.py`)."""
     import ui
-    for name in ("_MINE", "_HOME", "_NAMES", "_TABS", "MANIFEST", "MANIFEST_URL"):
+    for name in ("_MINE", "_HOME", "_NAMES", "_TABS", "_TOOLS", "MANIFEST", "MANIFEST_URL"):
         monkeypatch.setattr(ui, name, getattr(ui, name))
     # 내 링크(이슈 #20434) — 목록은 제자리에서 바뀌므로 사본을 물린다. 콘솔을 먼저 싣는다(플러그인 링크가 사본에만 들어가지 않게)
     import console  # noqa: F401

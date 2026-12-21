@@ -1,5 +1,5 @@
 # assets/msr.woff2 가 실제로 가진 ligature 이름 (bin/regen-msr-subset 이 출력 폰트에서 추출 — 손으로 고치지 마라)
-# sha256:cbf5a31daa7eb40127d3fa698fa3e6c128471bdf31554c3eb9e3842a364ab557
+# sha256:3c979a6116946a0899b18fdefd30d226f63b394f14bef659103c5aa99e48eccf
 access_time
 access_time_filled
 account_tree
@@ -126,6 +126,7 @@ note
 note_add
 notifications
 notifications_none
+notifications_off
 open_in_browser
 open_in_new
 outbox
@@ -167,6 +168,7 @@ schedule_send
 screenshot_monitor
 search
 send
+settings
 shortcut
 skip_next
 snooze

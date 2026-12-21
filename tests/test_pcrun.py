@@ -43,19 +43,50 @@ def test_candidates_without_tower_drops_the_tower_slots():
     assert [p["name"] for p in pcrun.candidates(b, [], "session")] == ["t", "pc-b"]       # 칸이 없으면 그대로
 
 def test_candidates_put_crowded_pcs_last_and_rank_breaks_ties():
-    """안 바쁜 PC 먼저, 비기면 등록부 차례(이슈 #20545). 머지 몫으로 비워 둘 때 타워에서도 도는 종류는 타워뿐이다."""
+    """도는 실행이 없는 PC, 안 바쁜 PC, 등록부 차례 순이다(이슈 #20545·#2596). 머지 몫으로 비워 둘 때 타워에서도 도는 종류는 타워뿐이다."""
     t, b, c = _pc("t", ssh="local", rank=1), _pc("pc-b", rank=2), _pc("pc-c", rank=3)
     names = lambda *a, **k: [p["name"] for p in pcrun.candidates(*a, **k)]
     hot = [{**t, "crowded": True}, b, c]
     assert names(hot, [], "session") == ["pc-b", "pc-c", "t"] and names(hot, [], "batch") == ["pc-b", "pc-c", "t"]
-    assert names([{**p, "crowded": True} for p in (t, b, c)], [], "session") == ["t", "pc-b", "pc-c"]
+    assert names([{**p, "crowded": True} for p in (t, b, c)], [], "session") == ["pc-b", "pc-c", "t"]   # 실행 없는 PC 의 부하는 여운이다
+    assert names([t, b, c], [], "session") == ["t", "pc-b", "pc-c"]          # 다 한가하면 등록부 차례
     assert names(hot, [], "session", pick="t") == ["t", "pc-b", "pc-c"]
-    assert names(hot, [], "session", merge_soon=True) == ["t"]               # 머지가 곧 쓴다 — 다른 PC 는 후보가 아니다
+    assert names(hot[:2], [], "session", merge_soon=True) == ["t"]           # 머지가 곧 쓴다 — 하나뿐인 다른 PC 는 후보가 아니다
     assert names([{**t, "takes": False}, b], [], "session", pick="pc-b", merge_soon=True) == []
     assert names([b, c], [], "merge", merge_soon=True) == ["pc-b", "pc-c"]
     assert names([t, {**b, "crowded": True}, c], [], "merge", tower=False, merge_soon=True) == ["pc-c", "pc-b"]
     busy = [{"pc": "pc-b", "state": "running", "caller": "session"}]
     assert names([{**t, "crowded": True}, b], busy, "session") == ["t"]      # 자리가 없으면 바빠도 타워다
+
+
+def test_full_test_leaves_one_pc_for_a_coming_merge():
+    """게이트는 한 번에 하나다 — 머지가 곧 와도 한 대만 비우고, 둘 다 비었으면 앞 차례를 남긴다(결정 20545.4)."""
+    t, b, c = {**_pc("t", ssh="local", rank=1, slots=4), "crowded": True}, _pc("pc-b", rank=2, slots=3), _pc("pc-c", rank=3, slots=3)
+    names = lambda runs, board=(t, b, c), **k: [p["name"] for p in pcrun.candidates(board, runs, "session", merge_soon=True, **k)]
+    on = lambda pc, caller, state="running": {"pc": pc, "state": state, "caller": caller}
+    assert names([])[0] == "pc-c" and names([], board=({**t, "crowded": False}, b, c))[0] == "t"
+    assert names([on("pc-b", "merge")]) == ["pc-c", "t"] and names([on("pc-c", "merge")]) == ["pc-b", "t"]   # 게이트가 도는 PC 와는 안 겹친다
+    assert names([on("pc-b", "session")]) == ["pc-b", "t"]                    # pc-c 가 하나 남은 빈 PC 다 — 이미 쓰는 쪽에만 더 간다
+    assert names([on("pc-b", "merge"), on("pc-c", "batch")]) == ["pc-c", "t"]
+    assert names([on("pc-c", "merge", "queued")]) == ["pc-b", "t"]            # 비켜 달라고 기다리는 게이트의 PC 도 안 쓴다
+    assert names([], board=(t, b, {**c, "takes": False})) == ["t"]
+    assert names([], skip={"pc-c"}) == ["t"]                                  # 이 실행을 거절한 PC 는 게이트도 거절할 수 있다
+
+
+def test_an_empty_pc_comes_before_one_that_is_running_something():
+    """막 게이트를 끝내 부하가 남은 빈 PC 와, 코어가 많아 안 바쁨으로 읽히지만 시험이 도는 PC — 빈 쪽이다(12-21 머지 3108). 머지만이 아니라
+    세션과 배치도 같고(결정 2596.1), 타워는 실행 행이 없어도 바쁘면 도는 것으로 친다."""
+    b, c = {**_pc("pc-b", rank=2), "crowded": True}, _pc("pc-c", rank=3)
+    names = lambda runs, priority: [p["name"] for p in pcrun.candidates([b, c], runs, priority, tower=False)]
+    busy = [{"pc": "pc-c", "state": "running", "caller": "session"}]
+    assert names(busy, "merge") == ["pc-b", "pc-c"]
+    assert names([{**busy[0], "state": "queued"}], "merge") == ["pc-c", "pc-b"]          # 아직 안 도는 것은 안 센다
+    assert names([*busy, {**busy[0], "pc": "pc-b"}], "merge") == ["pc-c", "pc-b"]        # 둘 다 돌면 안 바쁜 쪽
+    roomy = [b, {**c, "slots": 3}]
+    assert {pcrun.candidates(roomy, busy, p, tower=False)[0]["name"] for p in ("session", "batch")} == {"pc-b"}
+    t = {**_pc("t", ssh="local", rank=1, slots=4), "crowded": True}
+    for p in ("merge", "session", "batch"):
+        assert [x["name"] for x in pcrun.candidates([t, *roomy], busy, p)] == ["pc-b", "pc-c", "t"]
 
 
 def test_idle_pc_only_when_the_tower_is_busy_and_a_pc_is_really_free():
@@ -64,7 +95,9 @@ def test_idle_pc_only_when_the_tower_is_busy_and_a_pc_is_really_free():
     assert pcrun.idle_pc([{**t, "crowded": False}, b], [], 8192)[0] == ""
     over = _pc("t", ssh="local", takes=False, codes=("busy",))
     assert pcrun.idle_pc([over, b], [], 8192) == ("pc-b", "")
-    assert pcrun.idle_pc([t, b], [], 8192, merge_soon=True)[0] == ""
+    assert pcrun.idle_pc([t, b], [], 8192, merge_soon=True) == ("", pcrun.KEPT)
+    c = {**b, "name": "pc-c", "rank": 3}
+    assert pcrun.idle_pc([t, b, c], [], 8192, merge_soon=True) == ("pc-c", "")
     assert pcrun.idle_pc([t, b], [], 11000)[0] == ""                         # 메모리가 안 들어간다
     assert pcrun.idle_pc([t, {**b, "crowded": True}], [], 8192)[0] == ""
     assert pcrun.idle_pc([t, b], [{"pc": "pc-b", "state": "running", "caller": "session"}], 8192)[0] == ""

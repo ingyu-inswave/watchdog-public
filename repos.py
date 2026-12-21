@@ -1094,6 +1094,8 @@ def pick(conn, iid, key, *, where, undo=False):
             check_pick(conn, key)
         tracker.update(conn, iid, commit=False, tags=swap_tag(row["tags"], key))
         tracker.add_log(conn, iid, f"{PICK_HEAD} {label(prev)} → {label(key)} — {where}", commit=False)
+        if key and tracker.NO_LAUNCH_TAG in (row["tags"] or "").split(","):
+            _free_stop(conn, iid)
     tracker.team_gained(conn, iid, team_was)
     return {"prev": prev, "key": key, "changed": True}
 
@@ -1139,6 +1141,8 @@ def last_pick(conn, iid):
 # ------------------------------------------------------------------ 저장소를 묻는 결정(이슈 #20179 판 2 작업 2)
 # 「안 정함」 이슈의 무인 발사는 발사 자리에서 멈추고 이 카드 하나를 올린다. 카드는 제목 글자로 알아보고, 보기 글에 키를 실어 답에서
 # 되읽는다(결정 표에 칸을 더하지 않는다 — 갈림길 3). 답은 재개 머리(`batch.resume_on_decision`)와 발사 자리가 `apply_repo_answer` 로 받는다.
+# 저장소를 고르지 않은 답(「현 상태 유지」·글)은 「띄우지 마라」다(이슈 #20596) — 재개 머리가 「사람이 띄울 판」 표식으로 멈추고(`keep_stop`),
+# 표식이 떨어진 채 닿는 무인 발사도 발사 자리(`dispatch.launch_place`)가 새 카드 없이 같은 멈춤으로 돌려보낸다.
 
 ASK_TITLE = "세션을 띄울 저장소"
 ASK_BG = "이 이슈는 어느 저장소 일인지 안 정해져 사람 없이 띄우지 않았다"
@@ -1148,6 +1152,8 @@ _ASK_KEY_RE = re.compile(r" — repo:(\S+) 를 달고 그 저장소에서 뜬다
 ASKED = "저장소를 묻는 결정을 올렸다"
 ASK_LOG = "[발사 자리]"                     # 카드를 올린 기록 머리
 NO_ASK_OPTS = "띄울 수 있는 저장소가 없다"   # 보기가 비어 카드를 올리지 않은 거절의 짧은 까닭
+STOP_HEAD = "[발사 멈춤]"                   # 고르지 않은 답이 단 「사람이 띄울 판」의 기록 머리 — `diagnose.mark_by` 가 읽는다
+STOP_FREE_LOG = "[발사 멈춤 풀림] 저장소가 정해졌다"
 
 
 def asked_text(iid, seq):
@@ -1204,7 +1210,7 @@ def ask_repo(conn, iid):
 
 def answer_key(row):
     """답한 저장소 카드의 키 — 보기 글에서 되읽는다. 「저장소 없음」 보기는 `NO_REPO`, 「현 상태 유지」·글 답·모르는 글은 None(「안 정함」에
-    둔다 — 다음 무인 발사 때 다시 묻는다)."""
+    두고 멈춘다 — `kept_card`)."""
     opts = tracker.decision_options(row)
     n = row["answer_opt"]
     if not n or not 1 <= n <= len(opts):
@@ -1216,15 +1222,66 @@ def answer_key(row):
     return m.group(1) if m else None
 
 
-def unkeyed_answer(conn, iid):
-    """이 이슈에서 가장 최근에 답한 결정이 저장소 카드이고 그 답이 키로 안 읽히면(「현 상태 유지」·글 답, `answer_key` 가 None) 그 카드
-    행, 아니면 None. 꼬리표가 있으면(그새 골랐다) None 이다. 재개 머리가 이 답으로는 띄우지 않는 데 쓴다 — 띄우면 발사 자리가 같은 카드를
-    곧바로 다시 올린다(리뷰 Important 1). 다른 결정에 나중에 답했으면 그 답이 재개의 방아쇠라 None 이다."""
-    d = conn.execute("SELECT * FROM issue_decision WHERE issue_id=? AND state='answered'"
-                     " ORDER BY answered_at DESC, id DESC LIMIT 1", (iid,)).fetchone()
-    if d is None or d["title"] != ASK_TITLE or issue_tag_repo(conn, iid) or answer_key(d) is not None:
+def kept_card(conn, iid):
+    """사람이 저장소를 고르지 않고 답해(「현 상태 유지」·글 답, `answer_key` 가 None) 무인 발사가 멈춘 이슈면 그 카드 행, 아니면 None(이슈
+    #20596). 가장 최근에 답한 저장소 카드 하나로 정한다 — 그 뒤에 다른 결정에 답했어도 저장소는 여전히 모르니 멈춘 채다. 저장소가 정해졌거나
+    (꼬리표·프로젝트 기본) 답을 기다리는 카드가 있으면 멈춘 것이 아니다."""
+    d = conn.execute("SELECT * FROM issue_decision WHERE issue_id=? AND title=? AND state='answered'"
+                     " ORDER BY answered_at DESC, id DESC LIMIT 1", (iid, ASK_TITLE)).fetchone()
+    if d is None or answer_key(d) is not None or repo_key_for(conn, iid) or open_ask(conn, iid) is not None:
         return None
     return d
+
+
+def kept_text(iid, seq):
+    """멈춘 까닭 — 이슈 로그와 막힌 발사 줄이 같이 쓴다."""
+    return f"저장소 카드({iid}.{seq})에 저장소를 고르지 않고 답했다 — 저장소를 고르거나 직접 띄우면 풀린다"
+
+
+def last_answer(conn, iid, card):
+    """`card`(답한 결정 행)가 이 이슈에서 가장 최근에 답한 결정인가."""
+    d = conn.execute("SELECT id FROM issue_decision WHERE issue_id=? AND state='answered'"
+                     " ORDER BY answered_at DESC, id DESC LIMIT 1", (iid,)).fetchone()
+    return d is not None and d["id"] == card["id"]
+
+
+def keep_stop(conn, iid, *, once=False):
+    """멈출 이슈(`kept_card`)면 「사람이 띄울 판」 표식을 달고 까닭 한 줄을 남긴다 → 카드 행, 멈출 것이 없으면 None. 표식이 이미 있으면 로그도 안
+    남긴다. `once` 는 이 답으로 이미 멈춘 적이 있으면 손대지 않는다 — 그 뒤에 표식을 뗀 것은 사람이다(예약을 걸었다). 커밋한다."""
+    d = kept_card(conn, iid)
+    if d is None:
+        return None
+    if once and conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND substr(text,1,?)=? AND at>=? LIMIT 1",
+                             (iid, len(STOP_HEAD), STOP_HEAD, d["answered_at"] or "")).fetchone():
+        return d
+    if tracker.add_issue_tag(conn, iid, tracker.NO_LAUNCH_TAG):
+        tracker.add_log(conn, iid, f"{STOP_HEAD} {kept_text(iid, d['seq'])}")
+    return d
+
+
+def _free_stop(conn, iid):
+    """저장소가 정해져 `keep_stop` 의 멈춤을 푼다 → 풀었나. 지금 선 표식을 그 멈춤이 달았을 때만이다(넘긴 세션·예약 취소·발사 실패가 단 표식은 둔다).
+    커밋하지 않는다."""
+    import diagnose     # 지연 import — diagnose 가 이 모듈을 싣는다
+    if diagnose.mark_by(tracker.logs(conn, iid))[0] == "repo" and tracker.claim_issue_tag(conn, iid, tracker.NO_LAUNCH_TAG, commit=False):
+        tracker.add_log(conn, iid, STOP_FREE_LOG, commit=False)
+        return True
+    return False
+
+
+def free_stops(conn):
+    """저장소가 `pick` 아닌 길(태그 편집, 기본 저장소가 있는 프로젝트 연결)로 정해진 이슈의 멈춤을 푼다 → 푼 이슈 번호. 배치 tick 이 승인
+    대기열을 고르기 앞에서 부른다. 커밋한다."""
+    out = []
+    for r in conn.execute(
+            "SELECT id FROM issue_task WHERE state<>'done' AND instr(',' || tags || ',', ',' || ? || ',')>0 AND "
+            + tracker.mine_clause(conn, "issue_task.id") +
+            " AND EXISTS (SELECT 1 FROM issue_log l WHERE l.issue_id=issue_task.id AND substr(l.text,1,?)=?)",
+            (tracker.NO_LAUNCH_TAG, len(STOP_HEAD), STOP_HEAD)).fetchall():
+        if repo_key_for(conn, r["id"]) and _free_stop(conn, r["id"]):
+            out.append(r["id"])
+    conn.commit()
+    return out
 
 
 def apply_repo_answer(conn, iid):

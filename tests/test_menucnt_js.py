@@ -440,10 +440,10 @@ say = {at: 7, n: {'/issues': 4, '/decisions': 2, '/merge': 1}};"""
 def test_default_menu_work_tab_speaks_for_its_hidden_cells():
     r = _flow("await run(0); out.nav = all(nav);",
               setup="say = {at: 7, n: {'/issues': 3, '/decisions': 2, '/merge': 1}};"
-                    "nav = box([['/', '', '지금'], ['/issues', 'on', '작업'], ['/docs', '', '기록']]);")
-    assert r["nav"] == {"지금": "", "작업": "6|6건", "기록": ""}
-    # 기본 메뉴의 「작업」 탭은 이슈 화면으로 간다(결정 9)
-    assert dict((lb, p) for p, lb, _i in ui.NAV)["작업"] == ui.group_root("/issues") == "/issues"
+                    "nav = box([['/', '', '지금'], ['/issues', 'on', '업무'], ['/docs', '', '기록']]);")
+    assert r["nav"] == {"지금": "", "업무": "6|6건", "기록": ""}
+    # 기본 메뉴의 「업무」 탭은 이슈 화면으로 간다(결정 9)
+    assert dict((lb, p) for p, lb, _i in ui.NAV)["업무"] == ui.group_root("/issues") == "/issues"
 
 
 def test_issue_cell_shows_the_problem_mark_and_zero_is_the_old_look():
@@ -486,16 +486,16 @@ say = {at: 7, n: {'/issues': 4, '/decisions': 2}, b: {'/issues': 1}};"""
     # 문제가 이슈 칸에 없으면 표지도 없다
     r = _flow("await run(0); out.menu = all(nav)['메뉴'];", setup=setup.replace(", b: {'/issues': 1}", ""))
     assert r["menu"] == "6|6건"
-    # 기본 메뉴의 「작업」 탭이 결정·머지 큐 칸을 함께 말할 때도 같다
+    # 기본 메뉴의 「업무」 탭이 결정·머지 큐 칸을 함께 말할 때도 같다
     r = _flow("await run(0); out.nav = all(nav);",
               setup="say = {at: 7, n: {'/issues': 3, '/decisions': 2, '/merge': 1}, b: {'/issues': 1}};"
-                    "nav = box([['/', '', '지금'], ['/issues', 'on', '작업'], ['/docs', '', '기록']]);")
-    assert r["nav"]["작업"] == "6|6건 · 문제 1"
+                    "nav = box([['/', '', '지금'], ['/issues', 'on', '업무'], ['/docs', '', '기록']]);")
+    assert r["nav"]["업무"] == "6|6건 · 문제 1"
     # 못 센 칸이 하나라도 있으면 「?」 — 표지는 안 단다
     r = _flow("await run(0); out.nav = all(nav);",
               setup="say = {at: 7, n: {'/issues': 3, '/decisions': null}, b: {'/issues': 1}};"
-                    "nav = box([['/', '', '지금'], ['/issues', 'on', '작업'], ['/docs', '', '기록']]);")
-    assert r["nav"]["작업"] == "?|개수를 못 셌다"
+                    "nav = box([['/', '', '지금'], ['/issues', 'on', '업무'], ['/docs', '', '기록']]);")
+    assert r["nav"]["업무"] == "?|개수를 못 셌다"
 
 
 def test_field_cell_takes_its_count_and_problem_mark():
@@ -751,7 +751,7 @@ def test_closed_tools_speak_and_open_tools_do_not(live):
 @needs_browser
 def test_wide_tabs_keep_the_number_beside_the_icon_and_no_keys_still_count(live):
     work = _by(live["wide"])["/issues"]
-    assert work["t"] == "99+" and -10 < work["dx"] < 20                  # 기본 메뉴는 「작업」이 3 + 14 + 128 을 함께 말한다
+    assert work["t"] == "99+" and -10 < work["dx"] < 20                  # 기본 메뉴는 「업무」가 3 + 14 + 128 을 함께 말한다
     assert [x["t"] for x in live["nokeys"]] == ["3", "14", "99+"]
 
 

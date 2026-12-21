@@ -1,0 +1,913 @@
+"""발송처 `app`(이슈 #20594 판 1 Task 5) — 잠그기, 푼 글 짓기, 폰마다 보내기, 거두기. 팀 서버는 루프백 가짜다."""
+import ast
+import datetime
+import http.server
+import json
+import os
+import pathlib
+import threading
+import time
+
+import pytest
+
+import applink
+import apppush
+import notify
+import retract
+import tracker
+from test_pushrules import _chat, _decision, _iso, _issue, _note
+
+_real_post = apppush._post
+FIX = json.loads((pathlib.Path(__file__).parent / "fixtures" / "app_sealed.json").read_text(encoding="utf-8"))
+KEY = FIX[0]["key"]
+BASE = "https://tower.example:8097"
+TEAM = "https://team.example/watchdog"
+LAN = "https://192.0.2.7/watchdog"
+OK = (200, {})
+
+
+@pytest.fixture(autouse=True)
+def _site(monkeypatch):
+    monkeypatch.delenv("WATCHDOG_NOTIFY_SINKS", raising=False)
+    monkeypatch.setattr(apppush.config, "OPS_SVC_BASE", BASE)
+    monkeypatch.setattr(apppush.config, "LEGACY_OPS_BASES", ("http://tower.example:8090",))
+    monkeypatch.setattr(apppush.teamapi, "url", lambda: TEAM)
+
+
+class _Team:
+    """가짜 팀 서버 — 허가증마다 답(`(코드, 본문)` 이나 `h` 를 받는 함수)을 정한다. 정하지 않은 허가증은 200."""
+
+    def __init__(self):
+        self.answers, self.got, self.release = {}, [], threading.Event()
+        team = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                team.got.append((self.path, body))
+                ans = team.answers.get(body["permit"], OK)
+                if callable(ans):
+                    ans = ans(self)
+                    if ans is None:
+                        return
+                self.reply(*ans)
+
+            def do_GET(self):
+                team.got.append((self.path, None))
+                self.reply(200, {})
+
+            def reply(self, code, obj, headers=()):
+                raw = json.dumps(obj).encode() if not isinstance(obj, bytes) else obj
+                self.send_response(code)
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *a):
+                pass
+
+        class S(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+
+            def handle_error(self, request, client_address):       # 시한이 지나 끊긴 쪽의 BrokenPipe 를 시험 출력에 안 찍는다
+                pass
+
+        self.srv = S(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_port}/watchdog"
+        self.th = threading.Thread(target=self.srv.serve_forever, args=(0.02,), daemon=True)
+        self.th.start()
+
+    def close(self):
+        self.release.set()
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def silent(self, h):
+        """답을 안 준다."""
+        self.release.wait(30)
+
+    def drip(self, h):
+        """머리를 1초마다 한 줄씩 흘린다 — 소켓 한 번의 시한으로는 안 끊긴다."""
+        h.wfile.write(b"HTTP/1.1 200 OK\r\n")
+        for i in range(30):
+            if self.release.wait(1):
+                return
+            h.wfile.write(b"X-Pad: %d\r\n" % i)
+            h.wfile.flush()
+
+
+@pytest.fixture
+def team():
+    t = _Team()
+    yield t
+    t.close()
+
+
+def _phone(conn, server, permit):
+    out = applink.link(conn, applink.new_code(), "폰")
+    pid = applink.who(conn, out["token"])["id"]
+    applink.set_push(conn, pid, server, permit)
+    conn.execute("UPDATE app_phone SET push_at='' WHERE id=?", (pid,))
+    conn.commit()
+    return pid, out["key"]
+
+
+def _errs(conn):
+    return {r["permit"]: r["push_err"] for r in conn.execute("SELECT permit, push_err FROM app_phone")}
+
+
+def _tags(conn):
+    return {r["tag"]: r["closing"] for r in conn.execute("SELECT tag, closing FROM app_tag")}
+
+
+def _stand(conn, *tags, at=None, rang_at="", closing=0):
+    for t in tags:
+        conn.execute("INSERT INTO app_tag(tag,at,rang_at,closing) VALUES(?,?,?,?)", (t, at or _iso(), rang_at, closing))
+    conn.commit()
+
+
+def _ms(at):
+    return round(datetime.datetime.fromisoformat(at).timestamp() * 1000)
+
+
+class _Screen:
+    """폰 알림판 — 가짜 서버가 받은 글을 계약의 규칙(`close` 의 두 꼴, 이른 `at` 의 note)대로 차례로 먹인다."""
+
+    def __init__(self, key):
+        self.key, self.up = key, {}
+
+    def feed(self, *got):
+        for _, body in got:
+            doc = json.loads(apppush.unseal(self.key, body["s"]))
+            for one in doc["close"]:
+                tag, till = one if isinstance(one, list) else (one, None)
+                if till is None or (tag in self.up and _ms(self.up[tag]["at"]) <= till):
+                    self.up.pop(tag, None)
+            if doc["op"] == "note" and not (doc["tag"] in self.up and _ms(self.up[doc["tag"]]["at"]) > _ms(doc["at"])):
+                self.up[doc["tag"]] = doc
+        return {t: d["title"] for t, d in self.up.items()}
+
+
+def _n(**kw):
+    return {"kind": "done", "title": "제목", "body": "본문", "url": f"{BASE}/issues/3", "cls": "info", "mode": "quiet",
+            "shaped": True, "seq": "n5", "slot": "i5", **kw}
+
+
+def _dec(iid=7, **kw):
+    return _n(**{"kind": "decision", "cls": "todo", "mode": "sound", "slot": f"wd.dec.{iid}", **kw})
+
+
+# ── 잠그기 ───────────────────────────────────────────────────────────────────────────────────
+
+def test_fixture_matches_contract():
+    assert len(FIX) == 4
+    for one in FIX:
+        assert apppush.unseal(one["key"], one["sealed"]) == one["plain"].encode("utf-8")
+
+
+def test_seal_roundtrip():
+    plain = "한글 \n \"따옴표\"".encode()
+    a, b = apppush.seal(KEY, plain), apppush.seal(KEY, plain)
+    assert a != b and "\n" not in a                      # salt 가 매번 다르고 줄바꿈이 없다
+    assert apppush.unseal(KEY, a) == apppush.unseal(KEY, b) == plain
+
+
+def test_seal_tamper_raises():
+    good = apppush.seal(KEY, b"abc")
+    bad = ("A" if good[20] != "A" else "B").join((good[:20], good[21:]))
+    for s in (bad, good[:-8], "", "AAAA", "한글", good + "\n!"):
+        with pytest.raises(ValueError):
+            apppush.unseal(KEY, s)
+    with pytest.raises(ValueError):
+        apppush.unseal("x" * 43, good)
+
+
+def test_seal_key_not_in_argv(monkeypatch):
+    calls, real = [], apppush.subprocess.run
+
+    def spy(args, **kw):
+        calls.append((args, kw))
+        return real(args, **kw)
+
+    monkeypatch.setattr(apppush.subprocess, "run", spy)
+    pw = apppush._keys(KEY)[0].decode()
+    apppush.unseal(KEY, apppush.seal(KEY, b"abc"))
+    assert len(calls) == 2
+    for args, kw in calls:
+        seen = " ".join(args) + json.dumps(dict(kw.get("env") or os.environ))
+        assert KEY not in seen and pw not in seen
+        assert len(kw["pass_fds"]) == 1
+
+
+# ── 주소 ─────────────────────────────────────────────────────────────────────────────────────
+
+def test_app_path(conn):
+    tracker.setting_set(conn, notify.RELAY_OWNER_KEY, "Kim")
+    tracker.setting_set(conn, notify.RELAY_LAN_KEY, LAN)
+    p = apppush.app_path
+    assert p(f"{BASE}/issues/3?a=1#x") == "/issues/3?a=1#x"
+    assert p(BASE) == "/" and p(f"{BASE}?a=1") == "/?a=1"
+    assert p("http://tower.example:8090/merge") == "/merge"                     # 옮기기 전 주소
+    assert p(f"{TEAM}/c/kim/issues/3") == "/issues/3" and p(f"{TEAM}/c/kim") == "/"
+    assert p(f"{LAN}/c/kim/issues/3") == "/issues/3"                            # 물러선 날의 사내 주소
+    for other in (f"{TEAM}/c/kimsh/issues/3", f"{TEAM}/c/lee/issues/3", f"{BASE}0/x", "https://example.com/c/kim/x", "/issues/3", ""):
+        assert p(other) == other
+    assert p(f"{BASE}//example.com/x") == "/example.com/x"                      # 앱 경로가 남의 주소로 읽히지 않게
+
+
+def test_app_path_failure_keeps_the_note(conn, team, monkeypatch, capfd):
+    """도메인 뿌리를 못 읽어도 알림은 원래 주소로 간다."""
+    _, key = _phone(conn, team.url, "wdn_a")
+
+    def broken(*a):
+        raise RuntimeError("비밀글")
+
+    monkeypatch.setattr(notify, "_ro_settings", broken)
+    url = f"{TEAM}/c/kim/issues/3"
+    assert apppush.app_path(url) == url
+    assert apppush.send_note(_n(url=url)) is True
+    assert json.loads(apppush.unseal(key, team.got[0][1]["s"]))["url"] == url
+    err = capfd.readouterr().err
+    assert "RuntimeError" in err and "비밀글" not in err
+
+
+def test_app_path_without_owner():
+    assert apppush.app_path(f"{TEAM}/c/kim/issues/3") == f"{TEAM}/c/kim/issues/3"
+
+
+# ── 푼 글 ────────────────────────────────────────────────────────────────────────────────────
+
+def test_compose_shape():
+    d = apppush.compose(_n(body="첫 줄\r\n둘째 줄\x07"))
+    assert list(d) == ["v", "op", "tag", "title", "body", "url", "ring", "at", "acts", "close"]
+    assert (d["v"], d["op"], d["title"], d["body"], d["url"]) == (1, "note", "제목", "첫 줄\n둘째 줄", "/issues/3")
+    assert datetime.datetime.fromisoformat(d["at"]).tzinfo is not None and len(d["at"].split(".")[1]) == len("123+09:00")
+    assert (d["acts"], d["close"]) == ([], [])
+
+
+def test_compose_tag_is_slot_then_seq():
+    assert apppush.compose(_n())["tag"] == "i5"
+    assert apppush.compose(_n(slot=None))["tag"] == "n5"
+    a = apppush.compose(_n(slot=None, seq=None))["tag"]
+    assert a and apppush.TAG_RE.fullmatch(a)                                      # 원장에 못 적은 알림도 빈 표지로 겹치지 않는다
+
+
+@pytest.mark.parametrize("mode,cls,want", [
+    ("sound", "info", True), ("banner", "check", True), ("quiet", "todo", False), ("quiet", "loud", False),
+    (None, "todo", True), (None, "reply", True), (None, "loud", True), (None, "check", False), (None, "info", False),
+    (None, None, True)])                                                         # 갈래도 방식도 없는 것은 설정의 시험 알림 — 웹 푸시처럼 울린다
+def test_compose_ring_by_mode_then_cls(mode, cls, want):
+    assert apppush.compose(_n(mode=mode, cls=cls))["ring"] is want
+
+
+def test_compose_decision_rings_every_15_minutes(conn):
+    assert apppush.compose(_dec())["ring"] is True
+    _stand(conn, "wd.dec.8", rang_at=_iso(minutes=14))                            # 다른 이슈의 장이 울렸다
+    assert apppush.compose(_dec())["ring"] is False
+    conn.execute("UPDATE app_tag SET rang_at=?", (_iso(minutes=16),))
+    conn.commit()
+    assert apppush.compose(_dec())["ring"] is True
+    assert apppush.compose(_dec(mode="quiet"))["ring"] is False
+
+
+def test_compose_acct_ring():
+    def ring(kind, tags=(), mode="sound"):
+        return apppush.compose(_n(kind=kind, slot=notify.ACCT_TAG, tags=list(tags), mode=mode))["ring"]
+    assert ring("acct_switch_fail") is True and ring("acct_switch_fail", mode="quiet") is True
+    assert ring("acct_limit", [notify.ACCT_SOUND_TAG]) is True
+    assert ring("acct_limit") is False and ring("acct_switch", [notify.ACCT_SOUND_TAG]) is False
+
+
+def test_compose_reply_opens_talk():
+    assert apppush.compose(_n(cls="reply", url_auto=True))["url"] == "/issues/3/talk"
+    assert apppush.compose(_n(cls="reply"))["url"] == "/issues/3"
+    assert apppush.compose(_n(cls="todo", url_auto=True))["url"] == "/issues/3"
+
+
+def test_compose_todo_closes_same_target(conn):
+    a, b = _note(conn, "blocked", issue_id=3), _note(conn, "blocked", issue_id=3)
+    assert apppush.compose(_n(cls="todo", seq=f"n{b}", slot=f"n{b}"))["close"] == [f"n{a}"]
+    assert apppush.compose(_n(cls="info", seq=f"n{b}"))["close"] == []
+
+
+def test_compose_title_head():
+    assert apppush.compose(_n(cls="todo", shaped=False, title="🔔 막혔다"))["title"] == "할 일 · 막혔다"
+    assert apppush.compose(_n(cls="info", shaped=False, title="🔔 끝났다"))["title"] == "끝났다"
+    assert apppush.compose(_n(cls="todo", title="답 필요 · #3"))["title"] == "답 필요 · #3"
+    assert apppush.compose(_n(title=""))["title"] == "관제소"
+
+
+def test_compose_acts():
+    def v(label, url, action="view"):
+        return {"action": action, "label": label, "url": url}
+    d = apppush.compose(_n(actions=[
+        v("같은 곳", f"{BASE}/issues/3"), {**v("재시작", f"{BASE}/op?name=x", "http"), "headers": {"X-Watchdog-Token": "비밀"}},
+        v("이상한 것", "javascript:alert(1)"), v("머지", f"{BASE}/merge"), v("", "https://example.com/doc"), v("셋째", f"{BASE}/x")]))
+    assert d["acts"] == [{"t": "머지", "u": "/merge"}, {"t": "열기", "u": "https://example.com/doc"}]
+    assert "비밀" not in json.dumps(d, ensure_ascii=False)
+
+
+def test_compose_bad_url_is_blank():
+    for u in ("javascript:alert(1)", "//example.com/x", "https://user@example.com/", None, "https://example.com/" + "a" * 2000):
+        assert apppush.compose(_n(url=u))["url"] == ""
+
+
+def test_compose_long_korean():
+    d = apppush.compose(_n(body="가" * 2000))
+    plain = apppush._plain(d)
+    assert 2700 < len(plain) <= apppush.PLAIN_MAX == 2800
+    assert d["body"].endswith("가…")
+    assert len(apppush.seal(KEY, plain)) <= 3900
+
+
+def test_compose_worst_case_still_fits(conn):
+    """주소·단추·거둘 표지가 다 길어도 상한 안이고, 본문과 갈 곳은 남는다."""
+    ids = [_note(conn, "blocked", issue_id=3) for _ in range(25)]
+    long = "/%s" % ("a" * 1000)
+    d = apppush.compose(_n(cls="todo", seq=f"n{ids[-1]}", title="\"😀" * 200, body="\\\"" * 3000 + "\ud800", url=BASE + long,
+                           actions=[{"action": "view", "label": "단추", "url": f"{BASE}{long}{i}"} for i in range(2)]))
+    assert len(apppush._plain(d)) <= 2800
+    assert d["url"] == long and len(d["body"]) > 50
+
+
+# ── 보내기 ───────────────────────────────────────────────────────────────────────────────────
+
+def test_send_note_request_and_record(conn, team):
+    pid, key = _phone(conn, team.url, "wdn_a")
+    assert apppush.send_note(_n(mode="sound")) is True
+    (path, body), = team.got
+    assert path == "/watchdog/api/app/send" and set(body) == {"permit", "c", "s", "high"}
+    assert (body["permit"], body["c"], body["high"]) == ("wdn_a", applink.console_id(conn), True)
+    assert json.loads(apppush.unseal(key, body["s"]))["title"] == "제목"
+    r = conn.execute("SELECT push_err, push_at FROM app_phone WHERE id=?", (pid,)).fetchone()
+    assert r["push_err"] == "" and r["push_at"]
+    assert _tags(conn) == {"i5": 0}
+
+
+def test_quiet_note_is_not_high(conn, team):
+    _phone(conn, team.url, "wdn_a")
+    assert apppush.send_note(_n()) is True
+    assert team.got[0][1]["high"] is False
+
+
+def test_two_phones_one_dead(conn, team, capfd):
+    _phone(conn, team.url, "wdn_a")
+    _phone(conn, team.url, "wdn_b")
+    team.answers["wdn_a"] = (410, {"error": "gone", "message": "비밀글"})
+    assert apppush.send_note(_n()) is True
+    assert _errs(conn) == {"wdn_a": "gone", "wdn_b": ""}
+    assert tracker.setting_get(conn, "app.push") == "1"
+    team.got.clear()
+    assert apppush.send_note(_n()) is True
+    assert [b["permit"] for _, b in team.got] == ["wdn_b"]                         # 죽은 폰은 다시 안 부른다
+    team.answers["wdn_b"] = (410, {"error": "gone"})
+    assert apppush.send_note(_n()) is False
+    assert tracker.setting_get(conn, "app.push") == ""
+    err = capfd.readouterr().err
+    assert "gone" in err and "비밀글" not in err and "wdn_" not in err and "team" not in err
+
+
+def test_gone_for_an_old_permit_does_not_kill_the_phone(conn, team):
+    """보내는 사이 앱이 새 허가증을 올렸으면, 옛 허가증에 온 410 은 그 폰을 죽이지 않는다."""
+    pid, _ = _phone(conn, team.url, "wdn_old")
+
+    def renew(h):
+        c = tracker.connect()
+        try:
+            applink.set_push(c, pid, team.url, "wdn_new")
+        finally:
+            c.close()
+        return 410, {"error": "gone"}
+
+    team.answers["wdn_old"] = renew
+    assert apppush.send_note(_n()) is False
+    assert _errs(conn) == {"wdn_new": ""} and tracker.setting_get(conn, "app.push") == "1"
+
+
+@pytest.mark.parametrize("answer,word", [
+    ((401, {"error": "permit"}), "permit"), ((404, b"<html>not found"), "old_server"), ((413, {"error": "size"}), "size"),
+    ((429, {"error": "limit"}), "limit"), ((502, {"error": "push"}), "push"), ((503, {"error": "no_key"}), "no_key"),
+    ((502, b"<html>bad gateway"), "net"), ((503, b"<html>"), "net"), ((500, {"error": "x"}), "push")])
+def test_error_words(conn, team, answer, word):
+    _phone(conn, team.url, "wdn_a")
+    team.answers["wdn_a"] = answer
+    assert apppush.send_note(_n()) is False
+    assert _errs(conn) == {"wdn_a": word}
+    assert len(applink.push_targets(conn)) == 1                                     # gone 말고는 대상에 남는다
+    assert _tags(conn) == {}                                                        # 502·503 앞단 답은 서버가 받기 전이라 선 장이 없다
+    del team.answers["wdn_a"]
+    assert apppush.send_note(_n()) is True
+    assert _errs(conn) == {"wdn_a": ""}
+
+
+def test_redirect_is_not_followed(conn, team):
+    _phone(conn, team.url, "wdn_a")
+    team.answers["wdn_a"] = lambda h: h.reply(302, {}, [("Location", team.url + "/elsewhere")])
+    assert apppush.send_note(_n()) is False
+    assert len(team.got) == 1 and _errs(conn) == {"wdn_a": "net"} and _tags(conn) == {}
+
+
+def test_gateway_timeout_may_have_reached_the_phone(conn, team):
+    """504 는 앞단이 기다리다 끊은 것이라 서버가 받았을 수 있다 — 선 장을 적는다."""
+    _phone(conn, team.url, "wdn_a")
+    team.answers["wdn_a"] = (504, b"<html>gateway timeout")
+    assert apppush.send_note(_n()) is False
+    assert _errs(conn) == {"wdn_a": "net"} and _tags(conn) == {"i5": 0}
+
+
+def test_refused_connection_is_net(conn, team):
+    """닿지도 못한 실패는 사람에게는 `net` 이지만 선 장도 울린 때도 적지 않는다 — 다음 결정 알림은 그대로 울린다."""
+    _phone(conn, "http://127.0.0.1:1", "wdn_a")
+    assert apppush.send_note(_dec(7)) is False
+    assert _errs(conn) == {"wdn_a": "net"}
+    assert _tags(conn) == {}
+    assert apppush.compose(_dec(8))["ring"] is True
+
+
+def test_bad_gateway_without_our_word_does_not_stand(conn, team):
+    _phone(conn, team.url, "wdn_a")
+    team.answers["wdn_a"] = (503, b"<html>maintenance")
+    assert apppush.send_note(_dec(7)) is False
+    assert _errs(conn) == {"wdn_a": "net"} and _tags(conn) == {}
+    assert apppush.compose(_dec(8))["ring"] is True
+
+
+def test_read_timeout_still_stands_and_rings_once(conn, team, monkeypatch):
+    """요청이 나간 뒤의 시한은 받았을 수 있다 — 선 장과 울린 때를 적고 다음 결정 알림은 조용하다."""
+    _phone(conn, team.url, "wdn_a")
+    monkeypatch.setattr(apppush, "SEND_SEC", 0.5)
+    team.answers["wdn_a"] = team.silent
+    assert apppush.send_note(_dec(7)) is False
+    assert _errs(conn) == {"wdn_a": "net"}
+    assert [r["tag"] for r in conn.execute("SELECT tag FROM app_tag WHERE rang_at<>''")] == ["wd.dec.7"]
+    assert apppush.compose(_dec(8))["ring"] is False
+
+
+def test_flush_unreached_keeps_the_sheet(conn, team):
+    _phone(conn, "http://127.0.0.1:1", "wdn_a")
+    _stand(conn, "n1", closing=1)
+    apppush.flush()
+    assert _tags(conn) == {"n1": 1} and _errs(conn) == {"wdn_a": "net"}
+
+
+def test_unreachable_is_bounded(conn, team):
+    """답을 안 주는 서버와 조금씩 흘리는 서버가 섞여도 10초 안에 끝난다. 폰마다 차례로 기다리면 세 폰에 15초다."""
+    for p in ("wdn_a", "wdn_b", "wdn_c"):
+        _phone(conn, team.url, p)
+    team.answers.update(wdn_a=team.silent, wdn_b=team.drip, wdn_c=team.silent)
+    t = time.monotonic()
+    assert apppush.send_note(_n()) is False
+    assert time.monotonic() - t < 10
+    assert set(_errs(conn).values()) == {"net"}
+
+
+def test_copy_db_never_sends(conn, monkeypatch):
+    _phone(conn, "https://team.example/watchdog", "wdn_a")
+    monkeypatch.setattr(apppush, "_post", lambda *a, **k: pytest.fail("사본이 보냈다"))
+    monkeypatch.setattr(apppush, "seal", lambda *a: pytest.fail("사본이 잠갔다"))
+    assert apppush.teamapi.is_live_db(tracker.DB_PATH) is False
+    assert apppush.send_note(_n()) is False
+    assert _errs(conn) == {"wdn_a": ""} and _tags(conn) == {}
+
+
+# ── 표지 파일 — 운영 DB 가 다른 자리·PC 에 놓여도 산 폰을 울리지 않는다 ──────────────────────────
+
+@pytest.fixture
+def posts(conn, monkeypatch):
+    """운영 자리에 놓인 DB(`LIVE_DB`)와 팀 서버(사외 주소) — 옛 사본 막이는 안 걸리고 보내는 길은 가짜다. 부른 서버 목록을 돌려준다."""
+    monkeypatch.setattr(apppush.teamapi, "LIVE_DB", tracker.DB_PATH)
+    sent = []
+    monkeypatch.setattr(apppush, "_post", lambda server, body, timeout: sent.append((server, body["c"])) or "")
+    return sent
+
+
+def _lose_marker():
+    os.remove(applink.marker_path())
+
+
+def test_marker_equal_sends(conn, posts):
+    _phone(conn, TEAM, "wdn_a")
+    assert applink.marker_ok(conn)
+    assert apppush.send_note(_n()) is True
+    assert posts == [(TEAM, applink.console_id(conn))]
+
+
+def test_db_copied_alone_sends_nothing_and_says_relink(conn, posts):
+    """DB 만 다른 PC 에 놓이면 표지 파일이 없다 — 한 건도 안 보내고 폰 행에 `relink`, 선 장도 안 적는다."""
+    _phone(conn, TEAM, "wdn_a")
+    _lose_marker()
+    assert apppush.send_note(_n()) is False
+    assert posts == [] and _errs(conn) == {"wdn_a": "relink"} and _tags(conn) == {}
+    assert [r["push"] for r in applink.phones(conn)] == ["on"]                # 폰은 그대로 보낼 대상이다 — 다시 이으면 곧 간다
+
+
+def test_other_consoles_marker_sends_nothing(conn, posts):
+    _phone(conn, TEAM, "wdn_a")
+    with open(applink.marker_path(), "w", encoding="utf-8") as f:
+        f.write("0123456789abcdef\n")
+    assert apppush.send_note(_n()) is False
+    assert posts == [] and _errs(conn) == {"wdn_a": "relink"}
+
+
+def test_flush_without_marker_does_not_clear_real_phones(conn, posts):
+    """거두기가 산 폰의 알림을 지우는 길이기도 하다 — 표지가 없으면 거두기도 안 보내고 거둘 표지는 그대로 남는다."""
+    _phone(conn, TEAM, "wdn_a")
+    _stand(conn, "n1", closing=1)
+    _lose_marker()
+    apppush.flush()
+    assert posts == [] and _tags(conn) == {"n1": 1} and _errs(conn) == {"wdn_a": "relink"}
+
+
+def test_linking_again_rewrites_the_marker_and_sends(conn, posts):
+    pid, _ = _phone(conn, TEAM, "wdn_a")
+    _lose_marker()
+    assert apppush.send_note(_n()) is False and posts == []
+    applink.set_push(conn, pid, TEAM, "wdn_a2")                                # 앱이 다시 로그인했다
+    assert _errs(conn) == {"wdn_a2": ""}
+    assert apppush.send_note(_n()) is True
+    assert posts == [(TEAM, applink.console_id(conn))]
+
+
+def test_loopback_server_sends_without_a_marker(conn, team, monkeypatch):
+    """루프백 시험 서버는 표지 파일이 없어도 보낸다(옛 사본 막이와 같은 면제)."""
+    monkeypatch.setattr(apppush.teamapi, "LIVE_DB", tracker.DB_PATH)
+    _phone(conn, team.url, "wdn_a")
+    _lose_marker()
+    assert apppush.send_note(_n()) is True
+    assert len(team.got) == 1 and team.got[0][0].endswith(apppush.SEND_PATH) and _errs(conn) == {"wdn_a": ""}
+
+
+def test_mixed_phones_only_the_loopback_one_sends(conn, team, monkeypatch):
+    monkeypatch.setattr(apppush.teamapi, "LIVE_DB", tracker.DB_PATH)
+    monkeypatch.setattr(apppush, "_post", lambda server, body, timeout: pytest.fail("표지 없는 사외 폰에 보냈다") if server == TEAM
+                        else _real_post(server, body, timeout))
+    _phone(conn, TEAM, "wdn_a")
+    _phone(conn, team.url, "wdn_b")
+    _lose_marker()
+    apppush.send_note(_n())
+    assert len(team.got) == 1 and _errs(conn) == {"wdn_a": "relink", "wdn_b": ""}
+
+
+def test_no_phone_is_false(conn):
+    assert apppush.send_note(_n()) is False
+
+
+def test_record_failure_does_not_hide_a_sent_note(conn, team, monkeypatch, capfd):
+    """폰에 갔는데 결과를 못 적었다고 「못 보냈다」가 되면 같은 알림이 또 나간다."""
+    _phone(conn, team.url, "wdn_a")
+
+    def locked(*a):
+        raise tracker.sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(applink, "push_results", locked)
+    assert apppush.send_note(_n()) is True
+    assert "OperationalError" in capfd.readouterr().err
+
+
+def test_late_answer_is_recorded(conn, team, monkeypatch):
+    """서버가 받아 놓고 답만 늦으면 폰에는 떠 있다 — 못 보냈다고 하되 선 장과 울린 때는 적어, 거두기와 울림 간격이 선다."""
+    _, key = _phone(conn, team.url, "wdn_a")
+    monkeypatch.setattr(apppush, "SEND_SEC", 0.5)
+    _decision(conn, 7)
+    a, b = _note(conn, "blocked", issue_id=3), _note(conn, "blocked", issue_id=3)
+    _stand(conn, f"n{a}")
+    team.answers["wdn_a"] = team.silent
+    assert apppush.send_note(_dec(7)) is False
+    assert apppush.send_note(_n(cls="todo", seq=f"n{b}", slot=f"n{b}")) is False
+    assert _errs(conn) == {"wdn_a": "net"}
+    assert _tags(conn) == {"wd.dec.7": 0, f"n{a}": 0, f"n{b}": 0}                   # 앞 장은 갔는지 몰라 그대로 둔다
+    assert apppush.compose(_dec(8))["ring"] is False
+    phone = _Screen(key)
+    phone.feed(*team.got)
+    team.got.clear()
+    team.answers.clear()
+    conn.execute("UPDATE issue_decision SET state='answered'")
+    conn.commit()
+    apppush.clear(f"n{b}")
+    apppush.flush()
+    assert phone.feed(*team.got) == {}
+
+
+def test_quiet_late_answer_has_no_ring_time(conn, team, monkeypatch):
+    _phone(conn, team.url, "wdn_a")
+    monkeypatch.setattr(apppush, "SEND_SEC", 0.5)
+    team.answers["wdn_a"] = team.silent
+    assert apppush.send_note(_dec(7, mode="quiet")) is False
+    assert [tuple(r) for r in conn.execute("SELECT tag, rang_at FROM app_tag")] == [("wd.dec.7", "")]
+
+
+def test_settings_test_note_rings(conn, team, monkeypatch):
+    """설정의 「시험 보내기」가 만드는 진짜 note — 소리까지 닿는지 재는 자리다."""
+    _, key = _phone(conn, team.url, "wdn_a")
+    monkeypatch.setattr(notify, "_dispatch", apppush.send_note)
+    assert notify.send_test(conn=conn) == (True, "")
+    body = team.got[0][1]
+    assert body["high"] is True and json.loads(apppush.unseal(key, body["s"]))["ring"] is True
+
+
+def test_record_is_the_notes_own_time(conn, team):
+    """적는 때는 보낸 뒤가 아니라 글에 실린 때다 — 보내는 사이 사람이 연 대화의 답 카드도 거둬진다."""
+    _, key = _phone(conn, team.url, "wdn_a")
+    iid = _issue(conn)
+
+    def opened(h):
+        c = tracker.connect()
+        try:
+            time.sleep(1.1)                                                         # `created` 가 초 단위라 한 초를 넘긴다
+            _chat(c, iid, _iso())
+        finally:
+            c.close()
+        return OK
+
+    team.answers["wdn_a"] = opened
+    assert apppush.send_note(_n(cls="reply", mode="sound", slot=f"wd.talk.{iid}")) is True
+    doc = json.loads(apppush.unseal(key, team.got[0][1]["s"]))
+    assert tuple(conn.execute("SELECT at, rang_at FROM app_tag").fetchone()) == (doc["at"], doc["at"])
+    team.answers.clear()
+    apppush.flush()
+    assert _Screen(key).feed(*team.got) == {} and _tags(conn) == {}
+
+
+@pytest.mark.parametrize("act", ["send", "flush"])
+def test_locked_db_is_waited_for_once(conn, team, monkeypatch, capfd, act):
+    """보낸 뒤의 적기는 한 트랜잭션이다 — 잠긴 DB 를 결과와 장으로 두 번 기다리지 않는다."""
+    _phone(conn, team.url, "wdn_a")
+    _stand(conn, "n1", closing=1)
+    real, waits = tracker.connect, []
+
+    def quick(*a, **kw):
+        c = real(*a, **kw)
+        c.execute("PRAGMA busy_timeout=100")
+        if locker.in_transaction:
+            waits.append(1)
+        return c
+
+    locker = tracker.sqlite3.connect(tracker.DB_PATH, check_same_thread=False)
+
+    def lock(h):
+        locker.execute("BEGIN IMMEDIATE")
+        return OK
+
+    team.answers["wdn_a"] = lock
+    monkeypatch.setattr(tracker, "connect", quick)
+    try:
+        assert apppush.send_note(_n()) is True if act == "send" else apppush.flush() is None
+    finally:
+        locker.rollback()
+        locker.close()
+    assert len(waits) == 1 and capfd.readouterr().err.count("OperationalError") == 1
+
+
+def test_no_private_names_of_neighbours():
+    tree = ast.parse(pathlib.Path(apppush.__file__).read_text(encoding="utf-8"))
+    used = {f"{n.value.id}.{n.attr}" for n in ast.walk(tree)
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in ("applink", "teamapi")}
+    assert used and not [u for u in used if "._" in u]
+
+
+def test_replaced_sheets_are_forgotten_only_when_every_phone_got_it(conn, team):
+    _phone(conn, team.url, "wdn_a")
+    _phone(conn, team.url, "wdn_b")
+    a, b, c = (_note(conn, "blocked", issue_id=3) for _ in range(3))
+    _stand(conn, f"n{a}")
+    assert apppush.send_note(_n(cls="todo", seq=f"n{b}", slot=f"n{b}")) is True
+    assert _tags(conn) == {f"n{b}": 0}
+    team.answers["wdn_b"] = (429, {"error": "limit"})
+    assert apppush.send_note(_n(cls="todo", seq=f"n{c}", slot=f"n{c}")) is True
+    assert _tags(conn) == {f"n{b}": 1, f"n{c}": 0}                                  # 못 받은 폰의 앞 장은 거두기가 치운다
+
+
+# ── 거두기 ───────────────────────────────────────────────────────────────────────────────────
+
+def test_clear_batches(conn, team):
+    _, key = _phone(conn, team.url, "wdn_a")
+    _stand(conn, *[f"n{i}" for i in range(1, 131)])
+    for i in range(1, 121):
+        assert apppush.clear(f"n{i}") is True
+    assert apppush.clear("n999") is True and apppush.clear("이상한 것") is True       # 보낸 적 없는 표지는 안 적는다
+    assert sum(_tags(conn).values()) == 120 and len(_tags(conn)) == 130
+    team.answers["wdn_a"] = (429, {"error": "limit"})
+    apppush.clear.flush()
+    assert sum(_tags(conn).values()) == 120                                         # 실패하면 남는다
+    team.answers.clear()
+    team.got.clear()
+    apppush.flush()
+    (_, body), = team.got
+    doc = json.loads(apppush.unseal(key, body["s"]))
+    assert body["high"] is False and set(doc) == {"v", "op", "close"} and doc["op"] == "clear" and len(doc["close"]) == 100
+    assert sum(_tags(conn).values()) == 20
+    apppush.flush()
+    assert _tags(conn) == {f"n{i}": 0 for i in range(121, 131)}
+    team.got.clear()
+    apppush.flush()
+    assert team.got == []                                                           # 거둘 것이 없으면 안 보낸다
+
+
+def test_clear_long_tags_fit(conn, team):
+    _, key = _phone(conn, team.url, "wdn_a")
+    _stand(conn, *[f"wd.talk.{10 ** 17 + i}" for i in range(100)], closing=1)
+    apppush.flush()
+    apppush.flush()
+    sent = [apppush.unseal(key, b["s"]) for _, b in team.got]
+    assert len(sent) == 2 and all(len(p) <= 2800 for p in sent)
+    assert sum(len(json.loads(p)["close"]) for p in sent) == 100
+    assert _tags(conn) == {}
+
+
+def test_flush_closes_answered_decision_and_read_talk(conn, team):
+    _, key = _phone(conn, team.url, "wdn_a")
+    _decision(conn, 7, state="answered")
+    _decision(conn, 8)
+    read, unread = _issue(conn), _issue(conn)
+    stood = _iso(minutes=30)
+    _stand(conn, "wd.dec.7", "wd.dec.8", f"wd.talk.{read}", f"wd.talk.{unread}", at=stood)
+    _chat(conn, read, _iso(minutes=10))
+    apppush.flush()
+    doc = json.loads(apppush.unseal(key, team.got[0][1]["s"]))
+    at = _ms(stood)
+    assert sorted(doc["close"]) == sorted([["wd.dec.7", at], [f"wd.talk.{read}", at]])      # 다시 쓰는 표지는 때와 함께(밀리초 없는 옛 값도 읽는다)
+    assert _tags(conn) == {"wd.dec.8": 0, f"wd.talk.{unread}": 0}
+
+
+def test_closed_decision_keeps_its_ring_time(conn, team):
+    """답해서 거둔 결정 장의 울린 때도 15분 간격에 든다 — 답하자마자 온 다음 결정이 또 울리지 않는다."""
+    _phone(conn, team.url, "wdn_a")
+    _decision(conn, 7)
+    assert apppush.send_note(_dec(7)) is True
+    conn.execute("UPDATE issue_decision SET state='answered'")
+    conn.commit()
+    apppush.flush()
+    assert len(team.got) == 2
+    apppush.flush()
+    assert len(team.got) == 2                                                       # 거둔 장을 또 거두지 않는다
+    assert apppush.compose(_dec(8))["ring"] is False
+    conn.execute("UPDATE app_tag SET rang_at=?", (_iso(minutes=16),))
+    conn.commit()
+    apppush.flush()
+    assert _tags(conn) == {} and apppush.compose(_dec(8))["ring"] is True
+
+
+def test_quiet_replacement_keeps_ring_time(conn, team):
+    _phone(conn, team.url, "wdn_a")
+    rang = _iso(minutes=5)
+    _stand(conn, "wd.dec.7", at=rang, rang_at=rang, closing=1)
+    assert apppush.send_note(_dec(7)) is True
+    r = conn.execute("SELECT * FROM app_tag").fetchone()
+    assert r["rang_at"] == rang and r["closing"] == 0 and r["at"] > rang             # 다시 선 장이다
+
+
+def test_flush_keeps_a_sheet_resent_meanwhile(conn, team):
+    """거두기를 보내는 사이 같은 표지로 새 장이 나갔으면 그 행은 남는다."""
+    _phone(conn, team.url, "wdn_a")
+    _stand(conn, "wd.dec.7", at=_iso(minutes=1), closing=1)
+
+    def again(h):
+        c = tracker.connect()
+        try:
+            apppush._stood(c, "wd.dec.7", _iso(), False)
+            c.commit()
+        finally:
+            c.close()
+        return OK
+
+    team.answers["wdn_a"] = again
+    apppush.flush()
+    assert _tags(conn) == {"wd.dec.7": 0}
+
+
+def test_clear_during_a_send_keeps_the_new_card(conn, team, monkeypatch):
+    """새 결정 장이 폰에 갔는데 아직 못 적은 사이에 앞 장의 거두기가 나가도, 폰에는 새 장이 남는다."""
+    _, key = _phone(conn, team.url, "wdn_a")
+    _decision(conn, 7)
+    phone = _Screen(key)
+    assert apppush.send_note(_dec(7, title="첫 결정")) is True
+    conn.execute("UPDATE issue_decision SET state='answered'")
+    conn.commit()
+    first_at = conn.execute("SELECT at FROM app_tag").fetchone()[0]
+    assert apppush.clear("wd.dec.7") is True                                        # 거둘 차례
+    _decision(conn, 7)
+    real = apppush._stood
+
+    def late(c, *a):
+        c.rollback()                                                                # 적기 직전에 다른 프로세스의 쓸기가 돈다
+        monkeypatch.setattr(apppush, "_stood", real)
+        apppush.flush()
+        return real(c, *a)
+
+    monkeypatch.setattr(apppush, "_stood", late)
+    assert apppush.send_note(_dec(7, title="둘째 결정")) is True
+    assert [json.loads(apppush.unseal(key, b["s"]))["op"] for _, b in team.got] == ["note", "note", "clear"]
+    assert json.loads(apppush.unseal(key, team.got[2][1]["s"]))["close"] == [["wd.dec.7", _ms(first_at)]]
+    assert phone.feed(*team.got) == {"wd.dec.7": "둘째 결정"}
+    assert _tags(conn) == {"wd.dec.7": 0}                                           # 둘째 장은 여전히 거둘 수 있다
+    conn.execute("UPDATE issue_decision SET state='answered'")
+    conn.commit()
+    team.got.clear()
+    apppush.flush()
+    assert phone.feed(*team.got) == {}
+
+
+def test_late_clear_keeps_the_new_card(conn, team):
+    """도즈에서 거두기가 새 장보다 늦게 닿아도 새 장은 남고, 새 장의 거두기는 그 장을 지운다."""
+    _, key = _phone(conn, team.url, "wdn_a")
+    _decision(conn, 7)
+    assert apppush.send_note(_dec(7, title="첫 결정")) is True
+    conn.execute("UPDATE issue_decision SET state='answered'")
+    conn.commit()
+    apppush.flush()
+    _decision(conn, 7)
+    assert apppush.send_note(_dec(7, title="둘째 결정")) is True
+    first, clear, second = team.got
+    phone = _Screen(key)
+    assert phone.feed(first, second, clear) == {"wd.dec.7": "둘째 결정"}
+    conn.execute("UPDATE issue_decision SET state='answered'")
+    conn.commit()
+    team.got.clear()
+    apppush.flush()
+    assert phone.feed(*team.got) == {}
+
+
+def test_older_card_written_last_does_not_hide_the_newer(conn, team):
+    """두 프로세스가 같은 표지로 보내고 이른 쪽이 나중에 적어도, 적힌 때는 폰에 선(늦은) 장의 것이다 — 아니면 거두기가 안 듣는다."""
+    _stand(conn, "wd.dec.7", at="2026-12-21T20:00:00.500+09:00")
+    apppush._stood(conn, "wd.dec.7", "2026-12-21T20:00:00.100+09:00", True)
+    conn.commit()
+    assert tuple(conn.execute("SELECT at, rang_at FROM app_tag").fetchone()) == (
+        "2026-12-21T20:00:00.500+09:00", "2026-12-21T20:00:00.100+09:00")
+
+
+def test_flush_forgets_old_sheets(conn, team):
+    _phone(conn, team.url, "wdn_a")
+    _stand(conn, "n1", "i2", at=_iso(days=retract.WINDOW_DAYS + 1))
+    _stand(conn, "i3")
+    apppush.flush()
+    assert _tags(conn) == {"i3": 0} and team.got == []
+
+
+# ── 알림 쪽에 잇기 ───────────────────────────────────────────────────────────────────────────
+
+def test_enabled_sinks(conn, monkeypatch, tmp_path):
+    monkeypatch.setattr(notify.config, "NOTIFY_SINKS", "webpush")
+    assert notify.enabled_sinks() == ["webpush"]
+    tracker.setting_set(conn, "app.push", "1")
+    assert notify.enabled_sinks() == ["webpush", "app"]
+    monkeypatch.setattr(notify.config, "NOTIFY_SINKS", "app,webpush")
+    assert notify.enabled_sinks() == ["app", "webpush"]                              # 두 번 안 붙는다
+    monkeypatch.setenv("WATCHDOG_NOTIFY_SINKS", "discord")
+    assert notify.enabled_sinks() == ["discord"]
+    monkeypatch.setenv("WATCHDOG_NOTIFY_SINKS", "")
+    assert notify.enabled_sinks() == []
+    monkeypatch.delenv("WATCHDOG_NOTIFY_SINKS")
+    monkeypatch.setattr(notify.config, "NOTIFY_SINKS", "webpush")
+    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "없다.db"))
+    assert notify.enabled_sinks() == ["webpush"]
+
+
+def test_sink_state_reads_the_switch_through_its_own_conn(conn, monkeypatch):
+    """화면 머리 띠·상태 표시줄(`sink_state`)은 이미 쥔 연결로 `app.push` 를 읽는다 — 부를 때마다 DB 를 또 열지 않는다."""
+    monkeypatch.setattr(notify.config, "NOTIFY_SINKS", "none")
+    tracker.setting_set(conn, "app.push", "1")
+    monkeypatch.setattr(notify, "_ro_settings", lambda *k: pytest.fail("연결을 또 열었다"))
+    assert notify.working_sinks(conn)[0] == ["app"]
+    assert notify.sink_state(conn) is None
+    assert notify.enabled_sinks(conn=conn) == ["none", "app"]
+    tracker.setting_set(conn, "app.push", "")
+    assert notify.enabled_sinks(conn=conn) == ["none"]
+
+
+def test_core_sink_reaches_apppush(conn, team, monkeypatch):
+    """`notify` 표의 `app` 이 이 모듈로 닿고, 원장 쓸기가 거두기까지 부른다."""
+    _, key = _phone(conn, team.url, "wdn_a")
+    monkeypatch.setattr(notify.config, "NOTIFY_SINKS", "none")
+    monkeypatch.setattr(notify, "_CLEARERS", {"app": notify._app_clear})              # conftest 가 비운 표
+    assert notify.sink("app")(_n(cls="todo", seq="n5", slot="n5")) is True
+    assert [n for n, _ in retract._clearers()] == ["app"]
+    tracker.setting_set(conn, retract.FROM_KEY, "0")
+    nid = _note(conn, "decision", issue_id=7)
+    conn.execute("INSERT INTO app_tag(tag,at) VALUES(?,?)", (f"n{nid}", _iso()))
+    conn.commit()
+    monkeypatch.setattr(retract, "resolved", lambda *a: True)
+    team.got.clear()
+    retract.sweep(conn, agents_state={}, kinds=("decision",))
+    assert json.loads(apppush.unseal(key, team.got[0][1]["s"]))["close"] == [f"n{nid}"]
+    assert conn.execute("SELECT cleared_at FROM notification WHERE id=?", (nid,)).fetchone()[0]
+
+
+def test_preload_loads_apppush(conn, monkeypatch):
+    """배포를 거치는 프로세스(머지 워커)가 첫 발송 때 새 판 파일을 읽지 않게 미리 싣는다."""
+    import sys
+    monkeypatch.delitem(sys.modules, "apppush")
+    monkeypatch.setattr(notify, "enabled_sinks", lambda env=None: ["discord", "app"])
+    notify.preload_sinks()
+    assert "apppush" in sys.modules
+
+
+def test_preload_loads_apppush_even_without_a_phone(conn, monkeypatch):
+    """시작할 때 폰이 없어도 싣는다 — 오래 사는 머지 워커가 배포 뒤에 폰이 이어져 새 판 apppush 를 옛 notify 로 읽지 않게."""
+    import sys
+    monkeypatch.delitem(sys.modules, "apppush")
+    monkeypatch.setattr(notify, "enabled_sinks", lambda env=None: [])
+    notify.preload_sinks()
+    assert "apppush" in sys.modules

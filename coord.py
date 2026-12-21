@@ -486,6 +486,12 @@ def deliver_all(*, conn=None, registry=None, agents_all=None, post=None, resume=
         _LOCK.release()
 
 
+def _launchable(conn, iids):
+    """새 세대를 띄울 조정 이슈 — 저장소를 안 골라 멈춘 것(`repos.kept_card`, 이슈 #20596)은 건너뛴다. 모두 멈췄으면 첫 것이다(발사 자리가
+    막힌 줄을 낸다). 세대 하나가 열린 조정 이슈를 모두 맡으니, 멈춘 하나 때문에 남의 사건이 밀리면 안 된다."""
+    return next((i for i in iids if repos.kept_card(conn, i) is None), iids[0])
+
+
 def _deliver_locked(conn, *, registry, agents_all, post, resume, run, alert):
     slot = tracker.coord_slot(conn)
     if slot is None:
@@ -510,7 +516,7 @@ def _deliver_locked(conn, *, registry, agents_all, post, resume, run, alert):
         # `_launch_new` 가 우편을 다시 읽어 싣고 성공하면 보낸 것으로 찍으므로 선점부터 푼다.
         tracker.coord_event_release(conn, ids, count=False)
         last = tracker.launch_row_of(conn, slot["bg_id"])
-        ok, line = _launch_new(conn, evs[0]["coord_issue"], who="하위 이슈 사건", text="",
+        ok, line = _launch_new(conn, _launchable(conn, [e["coord_issue"] for e in evs]), who="하위 이슈 사건", text="",
                                model=last.get("model") or "", effort=last.get("effort") or "",
                                gen=slot["gen"] + 1, why=x, run=run, registry=registry)
         if not ok and launchgate.held_why(line) is not None:
@@ -883,7 +889,7 @@ def handover(conn, caller, *, model="", effort="", run=None, registry=None):
         model = model if model in claude_run.MODELS else (last.get("model") or "")
         effort = effort if effort in claude_run.EFFORT_LEVELS else (last.get("effort") or "")
         old_bg, gen = slot["bg_id"], slot["gen"] + 1
-        ok, line = _launch_new(conn, opens[0]["id"], who="세대 교체", text="", model=model,
+        ok, line = _launch_new(conn, _launchable(conn, [o["id"] for o in opens]), who="세대 교체", text="", model=model,
                                effort=effort, gen=gen, why=f"{gen - 1}세대 {old_bg} 가 넘김",
                                run=run, registry=registry, lead_extra=HANDOVER_LEAD)
         if not ok:

@@ -194,6 +194,7 @@ RECENT_JS = _web("recent.js")
 # 스크롤 + 다이얼 닫기(체크 해제)를 얹는다 — 링크 액션들은 페이지 전환으로
 # 저절로 닫히지만 맨위로는 같은 화면에 남아서 닫아 줘야 한다.
 FAB_JS = _web("fab.js")
+APPBRIDGE_JS = _web("appbridge.js")      # 관제소 앱(WebView)이 심는 `wdNative` 가 있을 때만 서는 다리(이슈 #20594) — 앱이 아니면 아무것도 안 만든다
 LAYERKEYS_JS = _web("layerkeys.js")
 
 # 패널 스크립트(spec §3) — `chrome=0` 로 그려진 화면에만 실린다(KEYS_JS 의 조건부 적재와
@@ -517,6 +518,8 @@ ENTERED_JS = _web("entered.js")
 # 메모와 함께 인박스 「화면 마킹」 묶음에 담는다(`POST /inbox/mark`). 구석 알약 「마킹 N」은
 # `GET /inbox/mark` 로 채운다. 캡처는 찍지 않는다 — 선택자·뷰포트만 담고, 발사된 세션이
 # `capture shot` 으로 같은 자리를 다시 찍는다(D7 ①).
+# 자리와 메모는 화면이 바뀌어도, 다른 칸과 창에서도 이어진다(이슈 #20568) — 그 저장(`window.wdMarkStore`)이 MARK_STORE_JS 이고 MARK_JS 바로 앞에 싣는다.
+MARK_STORE_JS = _web("mark_store.js")
 MARK_JS = _web("mark.js")
 # 팀원의 화면 마킹이 담당자에게 가는 갈래(이슈 #20442) — mark.js 가 `GET /inbox/mark` 의 `to` 가 `keeper` 일 때 띠·상자·알약을 넘긴다
 # (`window.wdMarkKeeper`). 셸 묶음에서 MARK_JS 바로 뒤, 별도 창은 `mark_float` 의 같은 스크립트 안이다.
@@ -763,8 +766,8 @@ def brand():
 # 양쪽을 assets/msr-icons.txt 와 대조해 잡는다. 새 이름이 필요하면
 # bin/regen-msr-subset 으로 폰트를 다시 만들어라.
 # 「지금」(`/`)은 이슈 화면으로 합쳐 메뉴에서 빠졌다(#20145 판 2 판단 21·45) — `/` 는 첫 화면으로 302 하는 들머리다.
-NAV = (("/issues", "작업", "folder_open"),
-       ("/docs", "기록", "mic"), ("/inbox", "인박스", "inbox"),
+NAV = (("/issues", "업무", "folder_open"),
+       ("/docs", "기록", "mic"), ("/inbox", "챙기기", "inbox"),
        ("/infra", "시스템", "monitoring"))
 
 # 그룹 안 2단 탭. 하단 탭은 `group_root` — 서브탭 첫 칸으로 간다(판 E). 그래서 하단 탭을
@@ -827,7 +830,7 @@ SUBNAV = {
     # AI 세션·메모는 이슈 #354 에서 각각 판정·인박스로 흡수됐다. 회의록(`/meetings`)은
     # 플러그인 메뉴로 맨 앞에 든다(판 E) — 끈 설치에서는 하단 탭 「기록」이 `/docs` 로 간다.
     "/docs": (("/docs", "문서", "description"),),
-    # 인박스 그룹 — 알림·비서가 그 밑으로 온다(비서는 하단탭에서 내려왔다). 비서(`/assist`)는
+    # 「챙기기」 묶음 — 알림·비서가 그 밑으로 온다(비서는 하단탭에서 내려왔다). 비서(`/assist`)는
     # google 플러그인 메뉴로 알림 뒤에 든다(판 G). 채팅 칸은 없다 — 방 화면은 비서 아래 `/assist/chat` 이다(#2348).
     # 할 일(`/todos`, 이슈 #1478)은 리포트 「당신이 할 일」이 쌓이는 사람 몫 목록이다 — 알림이 지나가는 것이라면
     # 이쪽은 「했다」를 누를 때까지 남는다.
@@ -898,7 +901,7 @@ HOTKEY_DEFAULTS = {
     # 프로젝트·최근 처리가 메뉴에서 빠지며 놓은 `o`·`a` 는 다른 칸에 다시 주지 않는다(이슈 #2348 판 2).
     # 달력이 빠지며 놓은 `c` 도 그렇다(이슈 #2348 판 3). 로드맵이 놓은 `r` 은 「보는 저장소」 고정 키가 됐다(`HOTKEY_FIXED`, 이슈 #20179 판 4).
     "/docs": "d",
-    # 할 일(#1478)은 `3` — 소문자는 다 찼다(사이트 바로가기가 k 를 쓴다). 인박스 묶음의 셋째 칸이다.
+    # 할 일(#1478)은 `3` — 소문자는 다 찼다(사이트 바로가기가 k 를 쓴다). 「챙기기」 묶음의 셋째 칸이다.
     "/inbox": "n", "/notifications": "l", "/todos": "3",
     # 보관 현황(#2325)은 `4` — 소문자는 다 찼다(위 `/sessions` 주석).
     "/infra": "f", "/batch": "b", "/retention": "4",
@@ -2262,11 +2265,12 @@ def drawer(active):
     (이름은 이 그림을 처음 지은 팀 메뉴 이슈 #1346 에서 왔다).
 
     펼친 드로어도 「도구 모두」 사람 차례와 숨김(이슈 #20252)을 따른다 — 고치기 화면의 약속이 내 메뉴를 비운 사람에게도 선다.
+    묶음은 공장 꼴 그대로이고 화면 옮김만 따른다(`tools_groups(factory=True)`, 이슈 #20514 판단 47 — 내 묶음은 내 메뉴가 빈 동안 쉰다).
     사람 값이 없으면 종전 그대로다(글자 하나까지). 있으면 묶음마다 `tools_groups` 의 칸에서 숨긴 화면을 빼고, 다 빠진 묶음은
     없고, 서브탭 없는 묶음이 제 칸 하나만 남으면 종전처럼 머리 없는 링크 하나다."""
     if folded():
         return _team_drawer(active)
-    person = dict((g, items) for g, _l, _i, items in tools_groups()) if (_TOOLS[0] or _TOOLS[1]) else None
+    person = dict((g, items) for g, _l, _i, items in tools_groups(factory=True)) if (_TOOLS[0] or _TOOLS[1]) else None
     out = []
     for gpath, glabel, gic in NAV:
         items = drawer_items(gpath, glabel, gic)
@@ -2520,10 +2524,13 @@ def first_tier():
 def menu_ver():
     """내 메뉴 판 — `first_tier()` 를 줄로 이은 글의 sha256 앞 8자(이슈 #20200 판단 41). 폰 단계 껍데기가 싣고, 메뉴를 고치면 바뀐다.
     메뉴 이름(이슈 #20485)이 있으면 `names_shell()` JSON 한 줄을 더한다 — 이름을 바꿔도 껍데기가 하단 탭을 다시 받는다. 이름이 없으면
-    종전 값 그대로다."""
+    종전 값 그대로다. 「도구 모두」 저장값(차례·숨김·묶음 이름·지운 묶음, 이슈 #20514)도 있을 때만 `tools_shell()` 을 한 줄 더한다 —
+    살려 둔 칸의 메뉴 시트가 옛 묶음으로 남지 않게 껍데기가 새 메뉴를 받는다."""
     text = "\n".join(first_tier())
     if _NAMES or _TABS:
         text += "\n" + json.dumps(names_shell(), sort_keys=True, ensure_ascii=False)
+    if any(_TOOLS):
+        text += "\n" + json.dumps(tools_shell(), sort_keys=True, ensure_ascii=False)
     text += "\nretap=" + _NAV_RETAP       # 다시 누르기 설정(이슈 #20564) — 바꾸면 열린 껍데기도 하단 줄을 다시 받는다
     return hashlib.sha256(text.encode()).hexdigest()[:8]
 
@@ -2563,24 +2570,38 @@ def menu_groups():
     return _fold_rows()[0]
 
 
-# 「도구 모두」 사람 차례(이슈 #20252) — `(차례, 숨김)`. 차례는 `((묶음 경로, (화면 경로…)), …)` 로 묶음 안 차례와 묶음을 옮긴
-# 화면을, 숨김은 「도구 모두」에 안 세울 화면 경로다. 정본은 `setting` 표의 `menu.tools` 한 행이고 `mymenu.py` 가 기동·저장 때
-# `set_tools` 로 갈아 끼운다(`_MINE` 과 같은 사정의 프로세스 캐시). 사이트 숨김(`apply_hidden`)이 먼저다 — 모집단에서 걷힌 화면은
+# 「도구 모두」 사람 차례(이슈 #20252, 묶음 고치기 #20514) — `(차례, 숨김, 묶음 이름, 지운 묶음)`. 차례는 `((묶음 열쇠, (화면 경로…)), …)` 로
+# 묶음 차례·묶음 안 차례·묶음을 옮긴 화면을, 숨김은 「도구 모두」에 안 세울 화면 경로를, 묶음 이름은 열쇠 → 내가 지은 이름을, 지운 묶음은
+# 세우지 않을 공장 묶음 열쇠를 든다. 묶음 열쇠는 공장 묶음이면 `NAV` 경로, 사람이 더한 묶음이면 `+n`(`NEW_GROUP_RE`)이다. 정본은 `setting` 표의
+# `menu.tools` 한 행이고 `mymenu.py` 가 기동·저장 때 `set_tools` 로 갈아 끼운다(`_MINE` 과 같은 사정의 프로세스 캐시). 넷을 튜플 하나로
+# 바꿔 끼워야 그리는 스레드가 새 차례와 옛 이름을 섞어 보지 않는다. 사이트 숨김(`apply_hidden`)이 먼저다 — 모집단에서 걷힌 화면은
 # 차례에 남아 있어도 서지 않는다. 숨김은 메뉴(드로어·레일·폰 메뉴 시트)에서만 빼고 주소·g 키·팔레트·검색은 그대로다.
-_TOOLS = ((), frozenset())
+_TOOLS = ((), frozenset(), {}, frozenset())
+NEW_GROUP_RE = re.compile(r"\+[1-9][0-9]{0,5}")       # 새 묶음 열쇠 — `/` 로 시작하지 않아 `addr` 이 주소로 보지 않는다. `fullmatch` 로 잰다
+NEW_GROUP_ICON = "label"       # 새 묶음 아이콘 하나(판단 38) — 메뉴의 묶음 머리는 글자만이라 현황의 「모든 화면」만 그린다
 
 
-def set_tools(order, hide):
-    """「도구 모두」 사람 차례 캐시 통째 교체 — 글자 아닌 칸은 버린다."""
+def set_tools(order, hide, names=None, gone=()):
+    """「도구 모두」 사람 차례 캐시 통째 교체 — 글자 아닌 칸은 버린다. `names` 는 묶음 열쇠 → 내 이름, `gone` 은 지운 공장 묶음(이슈 #20514)."""
     global _TOOLS
     _TOOLS = (tuple((g, tuple(p for p in ps if isinstance(p, str))) for g, ps in (order or ()) if isinstance(g, str)),
-              frozenset(p for p in (hide or ()) if isinstance(p, str)))
+              frozenset(p for p in (hide or ()) if isinstance(p, str)),
+              {g: v for g, v in (names or {}).items() if isinstance(g, str) and isinstance(v, str) and v},
+              frozenset(g for g in (gone or ()) if isinstance(g, str)))
 
 
 def tools_shell():
     """「도구 모두」 캐시의 JSON 꼴 `{"order": [[묶음, [화면…]]…], "hide": [화면…(글자 차례)]}` — 미리 짓기 ctx 의 셸 값이다
-    (`console.target_ctx`·`render_target(adopt_shell=True)`, 이슈 #20252). 같은 캐시는 늘 같은 값이 나와야 지문이 흔들리지 않는다."""
-    return {"order": [[g, list(ps)] for g, ps in _TOOLS[0]], "hide": sorted(_TOOLS[1])}
+    (`console.target_ctx`·`render_target(adopt_shell=True)`, 이슈 #20252). 같은 캐시는 늘 같은 값이 나와야 지문이 흔들리지 않는다.
+    묶음 이름 `names`(열쇠 차례)와 지운 묶음 `gone`(글자 차례)은 비지 않을 때만 싣는다(이슈 #20514 — 묶음을 안 고친 사람의 지문은 그대로).
+    고치기 화면도 지금 묶음 이름과 지운 묶음을 여기서 읽는다."""
+    order, hide, names, gone = _TOOLS
+    out = {"order": [[g, list(ps)] for g, ps in order], "hide": sorted(hide)}
+    if names:
+        out["names"] = dict(sorted(names.items()))
+    if gone:
+        out["gone"] = sorted(gone)
+    return out
 
 
 def tools_hidden():
@@ -2588,33 +2609,80 @@ def tools_hidden():
     return _TOOLS[1]
 
 
-def tools_groups():
-    """사람 차례를 입힌 모집단 묶음 — `menu_groups` 와 같은 꼴, 묶음 차례는 `NAV` 그대로다(이슈 #20252). 칸이 다 빠진 묶음도
-    빈 목록으로 남는다. 차례에 적힌 칸이 먼저 그 묶음에 서고, 차례에 없는 칸(새로 켠 화면 등)은 제 기본 묶음에서 기본 차례의 앞 칸
-    바로 뒤(앞 칸이 다른 묶음으로 갔으면 그 앞 칸, 없으면 맨 앞)에 선다. 모집단 밖 경로·모르는 묶음은 건너뛴다. 숨김은 거르지 않는다."""
+def standing_groups(order, names, gone):
+    """서는 묶음 `[(열쇠, 지금 이름, 아이콘, 공장 이름)]` — 메뉴에 서는 차례(이슈 #20514). `order` 는 묶음 열쇠 차례이고 새 묶음의 공장 이름은
+    빈 글이다. 캐시를 보지 않아 저장 검사(`mymenu`)도 초안으로 부른다.
+
+    `order` 에 든 서는 묶음이 그 차례로 서고, 거기 없는 공장 묶음은 `NAV` 에서 앞선 묶음 가운데 가장 가까운 서는 묶음 바로 뒤, 없으면 맨 앞이다
+    (저장 뒤 생긴 묶음이 이웃 곁에 선다). 이름 없는 새 묶음과 지금 `NAV` 에 없는 공장 열쇠(은퇴한 `/`, 사이트가 숨긴 묶음)는 건너뛴다.
+    `gone` 이 모든 묶음을 지워 설 묶음이 없으면 `gone` 을 무시한다 — 화면이 설 자리가 없는 메뉴는 없다."""
+    fac = {g: (lb, ic) for g, lb, ic in NAV}
+    new = {g for g in order if NEW_GROUP_RE.fullmatch(g) and names.get(g)}
+    live = [g for g in fac if g not in gone]
+    if not live and not new:
+        live = list(fac)
+    seq = [g for g in dict.fromkeys(order) if g in new or g in live]
+    for i, g in enumerate(live):
+        if g not in seq:
+            seq.insert(seq.index(live[i - 1]) + 1 if i else 0, g)      # 앞 묶음은 앞 바퀴에서 이미 섰다
+    return [(g, names.get(g) or fac[g][0], fac[g][1], fac[g][0]) if g in fac else (g, names[g], NEW_GROUP_ICON, "") for g in seq]
+
+
+def tools_groups(factory=False):
+    """사람 차례를 입힌 모집단 묶음 — `menu_groups` 와 같은 꼴(이슈 #20252). 묶음의 차례·이름·새 묶음·지운 묶음은 `standing_groups` 가 정한다
+    (이슈 #20514). 칸이 다 빠진 묶음도 빈 목록으로 남는다. 모집단 밖 경로·모르는 묶음은 건너뛴다. 숨김은 거르지 않는다.
+
+    차례에 적힌 칸이 먼저 그 묶음에 서고, 차례에 없는 칸(새로 켠 화면 등)은 제 기본 묶음에서 기본 차례의 앞 칸 바로 뒤(앞 칸이 다른 묶음으로
+    갔으면 그 앞 칸, 없으면 맨 앞)에 선다. 제 기본 묶음을 지웠으면 기본 차례의 앞 화면이 지금 사는 묶음에서 그 바로 뒤, 앞 화면이 없으면 첫
+    묶음 끝이다(판단 50 — 지운 묶음을 저절로 되살리지 않고 화면도 잃지 않는다).
+
+    `factory` 면 묶음은 공장 꼴(`NAV` 의 이름과 차례) 그대로이고 공장 묶음 사이의 화면 옮김만 입힌다 — 내 메뉴가 빈 기본 모양의
+    드로어가 읽는다(판단 47)."""
     rows, by_path = _fold_rows()
-    order = _TOOLS[0]
-    if not order:
+    order, _hide, names, gone = _TOOLS
+    if factory:
+        names, gone = {}, ()
+    if not (order or names or gone):
         return rows
-    out = {g: [] for g, _l, _i, _items in rows}
-    placed = set()
+    heads = ([(g, lb, ic) for g, lb, ic, _items in rows] if factory
+             else [(g, lb, ic) for g, lb, ic, _fac in standing_groups([g for g, _ps in order], names, gone)])
+    out = {g: [] for g, _lb, _ic in heads}
+    home = {}                                   # 경로 → 선 묶음 목록
     for g, paths in order:
         if g not in out:
             continue
         for p in paths:
-            if p in by_path and p not in placed:
+            if p in by_path and p not in home:
                 out[g].append(by_path[p])
-                placed.add(p)
+                home[p] = out[g]
     for g, _l, _i, items in rows:
-        lst, anchor = out[g], None
+        own, anchor = out.get(g), None
         for x in items:
-            if x[0] not in placed:
-                lst.insert(lst.index(anchor) + 1 if anchor is not None else 0, x)
-                placed.add(x[0])
+            if x[0] not in home:
+                lst = own if own is not None else home[anchor[0]] if anchor is not None else out[heads[0][0]]
+                lst.insert(lst.index(anchor) + 1 if anchor is not None else 0 if own is not None else len(lst), x)
+                home[x[0]] = lst
                 anchor = x
-            elif x in lst:
+            elif own is None or home[x[0]] is own:
                 anchor = x
-    return [(g, lb, ic, out[g]) for g, lb, ic, _items in rows]
+    return [(g, lb, ic, out[g]) for g, lb, ic in heads]
+
+
+def _group_row_of(path):
+    """`path` 가 든 내 묶음 행(`tools_groups` 의 한 줄, 이슈 #20514). 메뉴 칸이 없는 화면(`/usage`·`/projects`)은 `GROUP` 의 공장 묶음으로 찾고,
+    그 묶음을 지웠거나 모르는 주소면 None. 접힌 메뉴(`folded()`)의 서브탭과 묶음 꼬리가 읽는다."""
+    groups = tools_groups()
+    return (next((r for r in groups if any(x[0] == path for x in r[3])), None)
+            or next((r for r in groups if r[0] == GROUP.get(path)), None))
+
+
+def group_label_of(path):
+    """그 화면이 든 묶음의 지금 이름 — 검색 창·팔레트의 묶음 꼬리(이슈 #20514 판단 62). 접힌 메뉴면 내 묶음 이름, 내 메뉴가 빈 기본 모양이면
+    공장 묶음 이름이다(판단 47). 설 묶음이 없으면 빈 글."""
+    if folded():
+        row = _group_row_of(path)
+        return row[1] if row else ""
+    return next((lb for g, lb, _ic in NAV if g == GROUP.get(path)), "")
 
 
 def _mine_first():
@@ -2778,22 +2846,32 @@ def _team_nav(active, solo=False):
 
 def _team_subnav(active):
     """팀 서브탭(결정 6) — 첫 단계 화면에는 없다. 접힌 화면은 그 묶음에서 첫 단계를 뺀 형제가 둘 이상일 때만."""
-    items = _team_sub_rows(active)
+    group, items = _team_sub(active)
     if not items:
         return ""
     out = "".join(_subchip(path, label, active) for path, label, _ic in items)
-    # 펼친 메뉴와 같은 표지(`data-subnav`, 묶음 경로) — 메뉴 숫자(web/menucnt.js)가 「기술지원」 칩에 수를 달고 폰 서브탭 줄이 오른쪽
+    # 펼친 메뉴와 같은 표지(`data-subnav`, 내 묶음 열쇠 — 새 묶음은 `+n`) — 메뉴 숫자(web/menucnt.js)가 「기술지원」 칩에 수를 달고 폰 서브탭 줄이 오른쪽
     # 32px 를 흐린다(이슈 #20243 판단 5·57). web/swipe.js 넘기기는 「지금」 묶음(`"/"`)만 읽어 이 줄에 닿지 않는다.
-    return f'<div class="chips" data-subnav="{esc(GROUP.get(active, ""))}">{out}</div>'
+    return f'<div class="chips" data-subnav="{esc(group)}">{out}</div>'
+
+
+def _team_sub(active):
+    """팀 서브탭의 `(내 묶음 열쇠, 칩 행)` — 첫 단계 화면은 빈 목록, 접힌 화면은 첫 단계를 뺀 형제가 둘 이상일 때만 그 형제.
+
+    형제는 내 묶음(`_group_row_of`)을 따른다(이슈 #20514 판단 46) — 레일·메뉴 시트와 서브탭의 묶음이 갈리면 「여기가 어디」가 거짓이 된다.
+    칩으로 서는 화면은 서브탭 표(`SUBNAV`)의 화면뿐이라 드로어 전용 화면(`DRAWER_EXTRA`)은 빠지고, 사람이 숨긴 화면은 남는다(숨김은 메뉴 몫이다)."""
+    tier = set(first_tier())
+    row = None if active in tier else _group_row_of(active)
+    if row is None:
+        return "", []
+    chips = {p for items in SUBNAV.values() for p, _l, _ic in items}
+    items = [x for x in row[3] if x[0] in chips and x[0] not in tier]
+    return (row[0], items) if len(items) >= 2 else ("", [])
 
 
 def _team_sub_rows(active):
-    """팀 서브탭 칩 행 — 첫 단계 화면은 빈 목록, 접힌 화면은 첫 단계를 뺀 형제가 둘 이상일 때만 그 형제."""
-    tier = set(first_tier())
-    if active in tier:
-        return []
-    items = [(p, screen_name(p, lb), ic) for p, lb, ic in SUBNAV.get(GROUP.get(active), ()) if p not in tier]
-    return items if len(items) >= 2 else []
+    """팀 서브탭 칩 행 `[(경로, 이름, 아이콘)]` — `_team_sub` 의 둘째 칸."""
+    return _team_sub(active)[1]
 
 
 # ── 셸 정적 자산(이슈 #356) ──────────────────────────────────────────────
@@ -2974,8 +3052,8 @@ NEWISSUE_URL_PART = f"window.wdNewIssueUrl={json.dumps(NEWISSUE_JS_URL)};\n"
 
 SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
-                  FAB_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
-                  PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, SECRETARY_JS, NEWISSUE_URL_PART, SECWIN_JS, NAVPICK_JS, NAVVIEWS_JS, PHONESLOT_JS, STAGEBACK_JS, FRESH_JS)
+                  FAB_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_STORE_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
+                  PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, APPBRIDGE_JS, SECRETARY_JS, NEWISSUE_URL_PART, SECWIN_JS, NAVPICK_JS, NAVVIEWS_JS, PHONESLOT_JS, STAGEBACK_JS, FRESH_JS)
 
 def css_with_base(base):
     """셸 CSS 본문(`SHELL_CSS` — shell.css 와 조수 CSS) — 글꼴 주소(`url(/assets/…)`)에 경로 접두를 붙인다. 접두가 비면
@@ -3082,6 +3160,7 @@ def issuewin_tags():
             f'<script src="{addr(ISSUEWIN_JS_URL)}" defer></script>')
 # 보기 값 저장소(이슈 #20317 작업 3) — 셸 문서가 따로 싣는 주소(셸 문서는 셸 번들을 안 싣는다). 칸 문서는 번들 안의 것을 쓴다.
 VIEW_JS_URL = _register_asset("view", "js", _JS_CTYPE, VIEW_JS)
+APPBRIDGE_JS_URL = _register_asset("appbridge", "js", _JS_CTYPE, APPBRIDGE_JS)      # 셸 번들을 안 싣는 맨 위 문서 둘(`stageshell`·`desk`)이 싣는다(이슈 #20594)
 # 메뉴 숫자(이슈 #20115) — `/menu-counts` 를 묻고 메뉴 칸에 그린다. 셸 번들이 아니라 드로어 바로 뒤(`_drawer_wrap`)에 서는 자산이다:
 # 첫 그림 전에 앞 답을 그려야 하고, 드로어만 그리는 쪽도 따라와야 한다. 숫자는 HTML 에 싣지 않는다(미리 지은 본문·골든이 그대로다).
 MENUCNT_JS = _web("menucnt.js")
@@ -3456,7 +3535,9 @@ def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None):
             '<hr class="fabsep" aria-hidden="true">'
             f'<a class="fabact fabtop" href="#">{icon("vertical_align_top")}<span class="fabn">맨위로</span></a>'
             + (f'<a class="fabact fabsrch" href="{base()}/search" data-swopen>{icon("search")}<span class="fabn">검색</span></a>'
-               if search else ""))
+               if search else "")
+            # 「앱 설정」(이슈 #20594) — 관제소 앱 안에서만 선다. 앱이 아니면 `hidden` 그대로(web/appbridge.js 가 `wdNative` 를 보고 세운다)
+            + f'<button type="button" class="fabact fabapp" data-app-settings hidden>{icon("settings")}<span class="fabn">앱 설정</span></button>')
     rows = seat([a for a in acts if a[0] != SCOPE_ACT[0]])
     here = _fab_sec("fabhere", "이 화면", "".join(_fab_cell(a, on, pressed) if a else '<span class="fabgap" aria-hidden="true"></span>'
                                                  for row in rows for a in row)) if rows else ""
@@ -4057,7 +4138,7 @@ TALKSCHED_CSS = _web("talksched.css")      # 「보내는 때」 메뉴 줄 꼴 
 # 주소는 서버가 `data-shot`·`src` 에 박아 짓지 않아 `_web` 이다.
 TALKMEDIA_JS = _web("talkmedia.js")
 # 대화 면 결정 카드(이슈 #2403 판 1 Task 2) — 바닥 칸 `.sc-decslot` 의 카드(`decision_panel.talk_card`)를 펴고 접고 넘기고, 보기·갈래·
-# 글·그림 답을 보낸다(그림 없는 답은 10초 되돌리기, 그림 답은 XHR multipart). `talkview` 페이지가 `TALKMEDIA_JS` 뒤에 인라인으로
+# 글·파일 답을 보낸다(그림 없는 답은 10초 되돌리기, 그림 답은 XHR multipart). `talkview` 페이지가 `TALKMEDIA_JS` 뒤에 인라인으로
 # 싣는다. 주소는 카드의 `data-src`·`window.WD_BASE` 에서 읽어 `_web` 이다.
 DECCARD_JS = _web("deccard.js")
 
@@ -4081,7 +4162,7 @@ def mark_float(nonce=None):
     return (f'<style>{MARK_FLOAT_CSS}</style>'
             f'<button type="button" class="topmark markfloat" aria-label="화면 마킹"'
             f' aria-pressed="false" title="{title}"{_token_attr()}{hk}>{MARK_ICON_SVG}</button>'
-            f'<script{na}>{wb}{MARK_JS}\n;\n{MARK_KEEPER_PART}</script>')
+            f'<script{na}>{wb}{MARK_STORE_JS}\n;\n{MARK_JS}\n;\n{MARK_KEEPER_PART}</script>')
 
 
 def message_page(msg, *, title=BRAND, active=""):

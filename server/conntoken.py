@@ -68,20 +68,28 @@ def issue(conn, user_id, label, scope=""):
     label = _clean_label(label)
     if scope not in ("", ASK):
         raise ValueError(f"모르는 토큰 갈래다: {scope!r}")
-    token = _PREFIX_OF[scope] + secrets.token_urlsafe(32)
     with db.tx(conn):
-        who = conn.execute("SELECT 1 FROM user WHERE id=? AND kind='person' AND disabled=0 AND github_login<>''",
-                           (user_id,)).fetchone()
-        if who is None:
-            raise ValueError(f"토큰을 낼 수 있는 사람이 아니다: {user_id}")
-        live = conn.execute("SELECT COUNT(*) FROM conn_token WHERE user_id=? AND revoked_at=''",
-                            (user_id,)).fetchone()[0]
-        if live >= MAX_PER_PERSON:
-            raise TooMany(f"살아 있는 연결 토큰이 이미 {MAX_PER_PERSON}개다 — 안 쓰는 것을 먼저 거둬라")
-        cur = conn.execute("INSERT INTO conn_token(user_id, label, token_hash, created, scope) VALUES (?, ?, ?, ?, ?)",
-                           (user_id, label, token_hash(token), tracker._now(), scope))
-        tid = cur.lastrowid
-    return tid, token
+        return issue_in_tx(conn, user_id, label, scope)
+
+
+def issue_in_tx(conn, user_id, label, scope=""):
+    """`issue` 의 안쪽 — 부르는 쪽의 `db.tx()` 안에서 토큰을 낸다. 설치 코드를 태우는 것과 토큰을 만드는 것이 한 트랜잭션이어야
+    해서(`install_srv.redeem`) 갈라 두었다. 검사와 오류는 `issue` 와 같다."""
+    label = _clean_label(label)
+    if scope not in ("", ASK):
+        raise ValueError(f"모르는 토큰 갈래다: {scope!r}")
+    token = _PREFIX_OF[scope] + secrets.token_urlsafe(32)
+    who = conn.execute("SELECT 1 FROM user WHERE id=? AND kind='person' AND disabled=0 AND github_login<>''",
+                       (user_id,)).fetchone()
+    if who is None:
+        raise ValueError(f"토큰을 낼 수 있는 사람이 아니다: {user_id}")
+    live = conn.execute("SELECT COUNT(*) FROM conn_token WHERE user_id=? AND revoked_at=''",
+                        (user_id,)).fetchone()[0]
+    if live >= MAX_PER_PERSON:
+        raise TooMany(f"살아 있는 연결 토큰이 이미 {MAX_PER_PERSON}개다 — 안 쓰는 것을 먼저 거둬라")
+    cur = conn.execute("INSERT INTO conn_token(user_id, label, token_hash, created, scope) VALUES (?, ?, ?, ?, ?)",
+                       (user_id, label, token_hash(token), tracker._now(), scope))
+    return cur.lastrowid, token
 
 
 def lookup(conn, token, *, machine=False):

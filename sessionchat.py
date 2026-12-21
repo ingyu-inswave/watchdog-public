@@ -42,6 +42,7 @@ import sessionref
 import claude_run
 import claudedirs
 import dispatch    # 대화 기본 경로(`post_chat`, 이슈 #1153) — dispatch 는 sessionchat 을 모른다
+import imgcap
 import issue_file
 import machinewait
 import peersock
@@ -196,20 +197,22 @@ def files_block(files):
     확장자가 없어 세션이 형식부터 확인해야 한다."""
     if not files:
         return ""
-    lines = []
-    for f in files:
-        name, path, note = (tuple(f) + ("",))[:3]
-        lines.append(f"- {name} → {path}" + (f" — 설명: {note}" if note else ""))
-    return (f"첨부 파일 {len(files)}개 — 형식을 확인하고 읽어라(압축이면 임시 폴더에 풀어라):\n"
+    rows = [(tuple(f) + ("",))[:3] for f in files]
+    paths, small = imgcap.swap([r[1] for r in rows])
+    lines = [f"- {name} → {path}" + (f" — 설명: {note}" if note else "") for (name, _p, note), path in zip(rows, paths)]
+    small = f" — 큰 그림은 {small}" if small else ""
+    return (f"첨부 파일 {len(files)}개 — 형식을 확인하고 읽어라(압축이면 임시 폴더에 풀어라){small}:\n"
             + "\n".join(lines))
 
 
 def images_block(images):
-    """첨부 이미지 목록 — images 는 [(저장 이름, 절대 경로)]. 비면 빈 글."""
+    """첨부 이미지 목록 — images 는 [(저장 이름, 절대 경로)]. 비면 빈 글. 큰 그림은 줄인 사본의 경로로 바꾸고 원본 자리를 머리에
+    적는다(`imgcap.swap`, 이슈 #20568 판 3). 경로 끝의 첨부 번호는 사본도 같다."""
     if not images:
         return ""
-    return (f"첨부 이미지 {len(images)}장 — Read 도구로 열어 봐라:\n"
-            + "\n".join(f"- {n} → {p}" for n, p in images))
+    paths, small = imgcap.swap([p for _n, p in images])
+    return (f"첨부 이미지 {len(images)}장 — Read 도구로 열어 봐라{f'({small})' if small else ''}:\n"
+            + "\n".join(f"- {n} → {p}" for (n, _p), p in zip(images, paths)))
 
 
 def chat_body(iid, mid, text, images, now=None, files=()):
@@ -621,7 +624,7 @@ def _send_relay(conn, iid, sid, target, *, mid, text, ok_imgs, ok_files, old, no
 def send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
          lookup=peersock.lookup, post=dispatch.post_chat, sock_exists=os.path.exists,
          convert=heif_to_jpeg, now=None, guard=None, fids=None, resend_of=None, on_woke=None, spawn=None,
-         wake_async=True, registry=None, stop=None, hold_on_limit=False, limit=None):
+         wake_async=True, registry=None, stop=None, hold_on_limit=False, limit=None, text_max=TEXT_MAX):
     """POST /issues/<id>/sessionchat 한 번 → (HTTP 코드, 응답 dict). spec 6.2 순서 + 이슈 #2112 설계 5.8 약속.
 
     부수효과 없는 검사(입력, 이미지, 대상)를 다 끝낸 뒤에만 쓴다. 응답의 `state` 는 sent·waking·held·after 다.
@@ -655,7 +658,9 @@ def send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
     닫힌 임시 조수 이슈로 온 글은 무엇이든 깨우지 않고 409 `{"closed": 1, "sec": <조수 번호>}` 다(시안 결정 35, `closed_temp`).
 
     `hold_on_limit`(이슈 #20289)이 참이면 위 한도 갈래를 탄다 — 사람이 누른 보내기 라우트만 켠다(판 2). `limit` 은 판정 주입(기본
-    `chatsched.limit_held`)."""
+    `chatsched.limit_held`).
+
+    `text_max` 는 글 상한이다. 마킹(`send_mark`)만 제 마크 상한에서 셈한 값(`mark_text_max`)을 준다."""
     now = time.time() if now is None else now
     when = _one(fields, "when") or "now"
     if when not in WHEN:
@@ -689,8 +694,8 @@ def send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
         return 400, {"error": str(e)}
     if reuse and not files:
         old, reuse = reuse, []          # 고친 글의 첨부만 왔다 — 다시 보내기와 같은 길(저장 없음)
-    if len(text) > TEXT_MAX:
-        return 400, {"error": f"글이 {TEXT_MAX:,}자를 넘는다({len(text):,}자)"}
+    if len(text) > text_max:
+        return 400, {"error": f"글이 {text_max:,}자를 넘는다({len(text):,}자)"}
     if not text and not files and not old:
         return 400, {"error": "보낼 글도 파일도 없다"}
     if len(files) + len(reuse) > issue_file.MAX_UPLOAD_FILES:
@@ -1411,13 +1416,32 @@ def capture_mark(m, url, out, *, pin="", run=None):
     return "fail", (why or f"종료 코드 {r.returncode}")[:300]
 
 
-def mark_text(m, url, shot, why="", *, places=None, n=0):
+def mark_text(m, url, shot, why="", *, places=None, n=0, screens=None):
     """세션에 갈 글 — 메모가 먼저, 그 아래 인박스 마크 본문(`inbox.mark_body`)과 같은 꼴의 화면·자리·글·좌표,
     끝에 캡처가 어떻게 됐는지 한 줄. 화면 주소는 관제소 주소까지 붙인 전체다(세션이 다시 찍을 수 있게).
-    `places` 는 `inbox.parse_places` 의 자리 목록, `n` 은 붙인 그림 수다(이슈 #20485 판 2)."""
+    `places` 는 `inbox.parse_places` 의 자리 목록, `n` 은 붙인 그림 수다(이슈 #20485 판 2). `screens` 는 주소를 관제소 주소까지 붙인
+    화면 목록이다(이슈 #20568, `inbox.parse_screens` 의 결과를 `send_mark` 가 바꾼 것)."""
     import inbox                        # 늦은 import — 모듈 머리의 의존을 늘리지 않는다
     tail = SHOT_NOTE[shot].format(n=n) + (f"({why})" if why else "")
-    return (f"{MARK_HEAD} {m['memo']}\n\n{inbox.mark_body({**m, 'path': url}, places=places)}\n캡처: {tail}")
+    return (f"{MARK_HEAD} {m['memo']}\n\n{inbox.mark_body({**m, 'path': url}, places=places, screens=screens)}\n캡처: {tail}")
+
+
+def mark_text_max(base):
+    """상한까지 채운 마크(`inbox` 의 메모·화면·자리 상한)가 낼 글의 길이 — `send_mark` 의 글 상한이다. `TEXT_MAX` 는 세션 글이 우편함을 지나던
+    때(훅 출력 상한)의 값이고, 마킹은 늘 소켓이라 그 까닭이 없다. 같은 거르개와 같은 글 짓기를 지나 재므로 꼴이 바뀌면 따라 바뀐다."""
+    import inbox
+    long, low, top, cap = "$" * 1000, -100000, 100000, inbox.MARK_MAX_PLACES      # `$` 는 주소에서 세 글자(%24)가 된다
+    screen = {"path": "/" + long[1:inbox._MARK_CAP["path"]], "title": long, "vw": top, "vh": top}
+    payload = json.dumps({**screen, "memo": "가" * inbox.MARK_MEMO_MAX, "screens": [screen] * cap, "places": [
+        {"n": 99 - i, "s": i, "kind": "area", "selector": long, "excerpt": long, "note": long,
+         "rect": dict.fromkeys("xywh", low), "shell": {"vw": top, "vh": top}} for i in range(cap)]})
+    m, _why = inbox.parse_mark(payload)
+    screens, _why = inbox.parse_screens(payload, m)
+    places, _why = inbox.parse_places(payload, m, screens)
+    for p in places:
+        p["shot"] = f"mark-00000000-000000-{p['n']}.jpg"
+    full = [{**s, "path": base.rstrip("/") + s["path"]} for s in screens]
+    return max(len(mark_text(m, full[0]["path"], shot, places=places, n=cap, screens=full)) for shot in SHOT_NOTE)
 
 
 MARK_STOPPED = "찍는 동안 세션이 멈췄다 — 보내지 않았다(마킹은 멈춘 세션을 이어 띄우지 않는다)"
@@ -1447,7 +1471,10 @@ def send_mark(conn, iid, payload, *, base, agents, agents_err, pin="", capture=N
     m, why = inbox.parse_mark(payload)
     if why:
         return 400, {"error": why}
-    places, why = inbox.parse_places(payload, m)
+    screens, why = inbox.parse_screens(payload, m)
+    if why:
+        return 400, {"error": why}
+    places, why = inbox.parse_places(payload, m, screens)
     if why:
         return 400, {"error": why}
     data = inbox.take_pics(places, pics)
@@ -1456,9 +1483,14 @@ def send_mark(conn, iid, payload, *, base, agents, agents_err, pin="", capture=N
     sid = live_sid(tracker.sessions_for(conn, iid), agents)
     if not sid:
         return 409, {"error": MARK_NO_LIVE}
+    # 화면마다 관제소 주소까지 붙인 전체 주소 — 하나라도 남의 주소면 거절한다(이슈 #20568)
+    urls = [own_url(base, sc["path"]) for sc in screens]
+    if None in urls:
+        return 400, {"error": MARK_NOT_OURS}
     url = own_url(base, m["path"])
     if url is None:
         return 400, {"error": MARK_NOT_OURS}
+    full = [{**sc, "path": u} for sc, u in zip(screens, urls)]
     files = []
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
     if data:
@@ -1472,7 +1504,10 @@ def send_mark(conn, iid, payload, *, base, agents, agents_err, pin="", capture=N
     else:
         with tempfile.TemporaryDirectory(prefix="scmark-") as d:
             out = os.path.join(d, "mark.png")
-            shot, swhy = (capture or capture_mark)(m, url, out, pin=pin)   # 늦게 찾는다 — 시험이 갈아 끼운다
+            # 자리 하나를 찍는 갈래 — 그 자리가 선 화면의 주소와 창 크기로 찍는다(화면 하나면 맨 위 칸 그대로)
+            at = places[0]["s"] if screens else 0
+            cm, curl = ((m, url) if at == 0 else ({**m, **{k: screens[at][k] for k in ("path", "vw", "vh")}}, urls[at]))
+            shot, swhy = (capture or capture_mark)(cm, curl, out, pin=pin)   # 늦게 찾는다 — 시험이 갈아 끼운다
             if shot != "fail":
                 with open(out, "rb") as f:
                     files = [{"filename": f"mark-{stamp}.png", "data": f.read()}]
@@ -1483,8 +1518,9 @@ def send_mark(conn, iid, payload, *, base, agents, agents_err, pin="", capture=N
         if not is_live(sid, agents):
             return 409, {"error": MARK_STOPPED}
     send_kw["resume"] = _no_resume
+    send_kw["text_max"] = mark_text_max(base)
     send_kw["wake_async"] = False      # 판 1 약속 그대로(F2) — 깨우지 않는 갈래라 실패는 동기 502 + 첨부 거둠
-    code, obj = send(conn, iid, {"sid": [sid], "text": [mark_text(m, url, shot, swhy, places=places, n=len(data))]}, files,
+    code, obj = send(conn, iid, {"sid": [sid], "text": [mark_text(m, url, shot, swhy, places=places, n=len(data), screens=full)]}, files,
                      agents=agents, agents_err=agents_err, now=now, **send_kw)
     if obj.get("ok"):
         obj = {**obj, "shot": shot, "note": f"세션에 보냈다 — {SHOT_NOTE[shot].format(n=len(data))}"}

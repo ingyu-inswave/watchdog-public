@@ -18,6 +18,7 @@ import condwake
 import config
 import pan_check
 import pan_ledger
+import repos
 import reserve
 import sessguard
 import sessionlist
@@ -132,7 +133,8 @@ def _b1(conn, row, resv):
         return None
     if resv is not None and reserve.made_after(conn, iid, last[0], last[2]):
         return None
-    if tracker.NO_LAUNCH_TAG in _tags(row) and reserve.canceled_after(conn, iid, last[0], last[2]):
+    if tracker.NO_LAUNCH_TAG in _tags(row) and (reserve.canceled_after(conn, iid, last[0], last[2])
+                                                or repos.kept_card(conn, iid) is not None):       # 저장소를 안 고르기로 했다(이슈 #20596)
         return None
     return {"code": "B1", "why": B1_WHY, "miss": _clip(last[1]), "at": last[0]}
 
@@ -310,14 +312,15 @@ def ref_ids(kind):
 
 def manual_mine(conn, row):
     """「사람이 띄울 판」(`hold:no-launch`)이 내 차례인가(이슈 #20579, 결정 20579.1) — 사람이 안 띄우면 아무도 안 띄우는 이슈라 그렇다.
-    일부러 미룬 셋은 아니다: 세션이 「등록만」 해 두고 아직 판정 안 한 것(`위임대기`, 담당 빔 — 할 일의 「판정할 차례」가 맡는다), 이슈 조정자가 띄울 조각, 사람이
-    예약을 취소한 것. 이슈 목록·메뉴 수(`kind_of` 의 `mine`)와 할 일(`todos_model.mine_issues`)이 이 하나를 읽는다. 결정·산 세션·머지·
+    일부러 미룬 넷은 아니다: 세션이 「등록만」 해 두고 아직 판정 안 한 것(`위임대기`, 담당 빔 — 할 일의 「판정할 차례」가 맡는다), 이슈 조정자가 띄울 조각, 사람이
+    예약을 취소한 것, 저장소 카드에 저장소를 고르지 않고 답한 것(이슈 #20596). 이슈 목록·메뉴 수(`kind_of` 의 `mine`)와 할 일(`todos_model.mine_issues`)이 이 하나를 읽는다. 결정·산 세션·머지·
     선행이 먼저인 것은 부르는 쪽(`kind_of` 의 차례)이 가른다."""
     tags = _tags(row)
     if tracker.DISPOSE_HOLD_TAG in tags and (not row.get("owner") or tracker.coord_held(row)):
         return False
     return (tracker.NO_LAUNCH_TAG in tags
-            and not reserve.canceled_since_run(conn, row["id"]))
+            and not reserve.canceled_since_run(conn, row["id"])
+            and repos.kept_card(conn, row["id"]) is None)
 
 
 def is_mine(turn):

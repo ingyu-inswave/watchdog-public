@@ -142,7 +142,7 @@ def test_saved_requests_screen_drops_out_everywhere(conn, monkeypatch):
     tracker.setting_set(conn, mymenu.TOOLS_KEY, json.dumps({"order": [["/issues", ["/decisions", "/requests", "/code"]]], "hide": ["/requests"]}))
     tracker.setting_set(conn, hotkeys.KEY_MAP, json.dumps({"/requests": "1", "/issues": "i"}))
     assert mymenu.load(conn) == ["/issues", "/merge"] and mymenu.load_home(conn) == ""
-    assert mymenu.load_tools(conn) == ([("/issues", ["/decisions", "/code"])], [])
+    assert mymenu.load_tools(conn) == ([("/issues", ["/decisions", "/code"])], [], {}, [])
     mapping, _on = hotkeys.load(conn)
     assert "/requests" not in mapping and "1" not in mapping.values() and mapping["/issues"] == "i"
     hotkeys.save(conn, mapping, True, keep_empty=[p for p, ch in mapping.items() if not ch])

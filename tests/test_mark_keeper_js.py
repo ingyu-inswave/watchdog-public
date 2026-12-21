@@ -192,7 +192,8 @@ def test_mark_js_hands_over_only_when_to_is_keeper():
     assert "j.to==='keeper'" in src and "wdMarkKeeper.start(" in src
     # 지금 갈래의 담기·알약·팀원 안내 글은 그대로 남는다
     assert "'담은 마크는 내 인박스에만 남는다. 담당자에게는 「화면 보내기」로 보낸다.'" in src
-    assert "post(WDB+'/inbox/mark',m,save,'',\"담지 못했다\"" in src
+    assert "url=WDB+at" in src and "fetch(url,{method:'POST'" in src   # 앞자리 주소는 post 안에서 붙는다
+    assert "post(/*app*/'/inbox/mark',m,save,'',\"담지 못했다\"" in src
 
 
 def test_shell_bundle_and_float_window_carry_the_keeper_script():

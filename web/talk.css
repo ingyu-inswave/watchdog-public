@@ -221,6 +221,12 @@ body:has(#sessionchat.talk) .markpill,body:has(#sessionchat.talk) .edgeband{disp
 html:has(#sessionchat.talk),body:has(#sessionchat.talk){height:100%;overflow:hidden;overscroll-behavior:none}
 body:has(#sessionchat.talk){padding:0}
 @media (min-width:1180px){body:has(#sessionchat.talk):not(.nochrome){padding:0 0 0 var(--rail)}}   /* 따로 연 창(`nochrome`)엔 레일이 없다 — 그 폭을 비우지 않는다(#20485 5-5) */
+/* 쓰는 마크 표지와 띠는 대화 면에도 선다(이슈 #20568 판단 7) — 바닥 칸 윗변 위. 앵커를 모르는 브라우저는 빈 바닥 칸 높이로 어림한다 */
+body:has(#sessionchat.talk) :is(.markchip,.markbar){bottom:calc(128px + env(safe-area-inset-bottom))}
+@supports (anchor-name:--a){
+  #sessionchat.talk>.sc-dockwrap{anchor-name:--tkdock}
+  body:has(#sessionchat.talk) :is(.markchip,.markbar){position-anchor:--tkdock;bottom:calc(anchor(top) + 8px)}
+}
 #sessionchat.talk{display:flex;flex-direction:column;height:100vh;height:100dvh;margin:0;border:0;border-radius:0;min-width:0}
 
 /* 머리 줄(판단 2) — 번호 · 제목(말줄임, 전문은 title) · 면 전환 · 도구 보기 손잡이. 한 줄이다 */
@@ -407,7 +413,7 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk.dc-on>.sc-dockwrap>.sc-decslot{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}
 #sessionchat.talk .sc-decslot>.dc{flex:0 1 auto}
 @media (max-height:640px){#sessionchat.talk.dc-on>.sc-body,#sessionchat.talk .dc-cards{min-height:0}}
-/* 알림 줄 — 실패(--danger)·그림 아닌 파일(--warn)·멈춤(흐린 글) */
+/* 알림 줄 — 실패(--danger)·다른 곳에서 답함(--warn)·멈춤(흐린 글) */
 #sessionchat.talk .dc-msg{display:flex;flex-direction:column;gap:4px}
 #sessionchat.talk .dc-note{display:flex;align-items:flex-start;gap:8px;margin:0;font-size:var(--fs-body)}
 #sessionchat.talk .dc-note.bad{color:var(--danger)}
@@ -432,6 +438,11 @@ body:has(#sessionchat.talk){padding:0}
 #sessionchat.talk .dc-pic .np{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;
   font-size:var(--fs-meta);color:var(--muted);font-variant-numeric:tabular-nums}
 #sessionchat.talk .dc-pic .np b{color:var(--text);font-weight:var(--w-strong)}
+/* 그림이 아닌 파일(이슈 #20600) — 이름이 읽히게 넓은 칸, 이름은 두 줄까지. 공유 판 `.dp-pic.doc` 과 같은 치수 */
+#sessionchat.talk .dc-pic.doc{width:136px}
+#sessionchat.talk .dc-pic .nf{align-items:flex-start;padding:4px 8px;box-sizing:border-box}
+#sessionchat.talk .dc-pic .nf .msr{font-size:calc(16px * var(--uz, 1))}
+#sessionchat.talk .dc-pic .nf b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;max-width:100%;line-height:1.25;overflow-wrap:anywhere}
 #sessionchat.talk .dc-pic .x{position:absolute;z-index:1;top:-16px;right:-16px;display:flex;align-items:center;justify-content:center;
   width:40px;height:40px;margin:0;padding:0;border:0;background:transparent;color:var(--surface);cursor:pointer}
 #sessionchat.talk .dc-pic .x .dot{display:flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:999px;

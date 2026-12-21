@@ -9,6 +9,7 @@ import re
 import sqlite3
 import urllib.parse
 
+import imgcap
 import issue_file
 import prompt_pieces
 import tracker
@@ -210,12 +211,30 @@ def prompt_block(iid, rows):
     빈 문자열 — 종전 프롬프트와 바이트 동일(전문 등가 테스트가 고정)."""
     if not rows:
         return ""
+    pics = {r["id"] for r in rows if (r["name"] or "").rpartition(".")[2].lower() in imgcap.IMAGE_EXTS}
+    if pics and imgcap.cap() <= 0:
+        pics = set()
     lines = "\n".join(
         f"- {prompt_label(r)} ({issue_file._size_label(r['bytes'])}) → "
         f"curl -s -o {issue_file._sq(r['name'])} "
-        f"'{OPS_SVC_BASE}/issues/{int(iid)}/file/{r['id']}'"
+        f"'{OPS_SVC_BASE}/issues/{int(iid)}/file/{r['id']}{'/small' if r['id'] in pics else ''}'"
         for r in rows)
-    return f'\n첨부 파일(참고자료 — 내려받아 확인하라):\n{lines}\n'
+    note = (". 주소가 /small 로 끝나는 그림은 큰 것을 줄인 사본이 온다. 글자가 안 읽히면 /small 을 떼고 원본을 받아 그 부분만 잘라 봐라"
+            if pics else "")
+    return f'\n첨부 파일(참고자료 — 내려받아 확인하라{note}):\n{lines}\n'
+
+
+def small_body(conn, iid, fid, **wait):
+    """`/file/<fid>/small` 이 낼 바이트 — 줄인 사본, 없으면 원본(`body`). 경계도 `body` 와 같다(그 이슈의 첨부 행이 있을 때만)."""
+    data = body(conn, iid, fid, **wait)
+    p = imgcap.small(iid, fid) if data is not None else None
+    if p:
+        try:
+            with open(p, "rb") as f:
+                return f.read()
+        except OSError:
+            pass
+    return data
 
 
 # 업로드 진행률(이슈 #477 5항) — **점진적 향상**이다.

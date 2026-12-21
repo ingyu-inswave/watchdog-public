@@ -293,13 +293,13 @@ def _answer_html(d):
                 if ans.startswith(pre):
                     ans = ans[len(pre):].lstrip()
                     break
-        import decisions as dmod    # 답 그림 꼬리는 「· 그림 n장」 글로 — 그림은 곁의 48px 줄(`_answer_strip`, 이슈 #2403 판단 25)
+        import decisions as dmod    # 답 꼬리는 「· 그림 n장 · 파일 m개」 글로 — 붙은 것은 곁의 줄(`_answer_strip`, 이슈 #2403 판단 25)
         return f'{opt}{dmod.answer_parts(ans, d["issue_id"], esc=ui.esc, count=True)}'
     return f'<span class="muted">{ui.esc(_DEC_STATE.get(d.get("state"), d.get("state") or ""))}</span>'
 
 
 def _answer_strip(d):
-    """답한 결정의 48px 그림 줄(이슈 #2403 판단 25, `decisions.answer_got_html`) — 물음 상자 접이(`details.tdq`) **밖**에 둔다:
+    """답한 결정의 그림·파일 줄(이슈 #2403 판단 25, `decisions.answer_got_html`) — 물음 상자 접이(`details.tdq`) **밖**에 둔다:
     요약 줄 안이면 칸을 누를 때 접이가 열리고 닫힌다. 누르면 같은 화면 덮개(`web/talkmedia.js`)로 연다."""
     if d.get("state") != "answered" or not d.get("answer"):
         return ""

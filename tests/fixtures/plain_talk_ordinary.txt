@@ -494,11 +494,11 @@
 <link rel="stylesheet" href="/assets/issuewin.<판>.css">
 <nav>
 <a href="/issues" class="on">
-<span class="ic msr">folder_open</span>작업</a>
+<span class="ic msr">folder_open</span>업무</a>
 <a href="/meetings" class="">
 <span class="ic msr">mic</span>기록</a>
 <a href="/inbox" class="">
-<span class="ic msr">inbox</span>인박스</a>
+<span class="ic msr">inbox</span>챙기기</a>
 <a href="/infra" class="">
 <span class="ic msr">monitoring</span>시스템</a>
 </nav>

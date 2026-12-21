@@ -114,7 +114,7 @@ def test_whole_place_has_no_text_or_coord_lines():
 def test_places_refusals():
     m, _ = inbox.parse_mark(_mark())
     cases = [
-        ([_place(i) for i in range(1, 8)], "자리는 6곳까지다"),
+        ([_place(i) for i in range(1, 14)], "자리는 12곳까지다"),
         ([_place(1), _place(1)], "자리 형식이 아니다"),
         ([_place(1, kind="box")], "자리 형식이 아니다"),
         ({"n": 1}, "자리 형식이 아니다"),
@@ -202,7 +202,7 @@ def test_handle_mark_saves_pictures_named_by_mark_id(conn):
 
 
 def test_handle_mark_refuses_bad_places(conn):
-    assert inbox.handle_mark(_mark(places=[_place(i) for i in range(1, 8)])) == (400, {"error": "자리는 6곳까지다"})
+    assert inbox.handle_mark(_mark(places=[_place(i) for i in range(1, 14)])) == (400, {"error": "자리는 12곳까지다"})
     assert tracker.list_ideas(conn) == []
 
 
@@ -303,8 +303,8 @@ def test_mark_pill_steps_aside_for_side_window():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     css = open(os.path.join(root, "web", "secwin.css"), encoding="utf-8").read()
     js = open(os.path.join(root, "web", "secwin.js"), encoding="utf-8").read()
-    assert 'html[style*="--secw"] .markpill{right:calc(var(--secw) + 16px)}' in css
-    assert "body.secsheet .markpill{visibility:hidden}" in css
+    assert 'html[style*="--secw"] :is(.markpill,.markchip){right:calc(var(--secw) + 16px)}' in css
+    assert "body.secsheet :is(.markpill,.markchip){visibility:hidden}" in css
     assert "if (shell) { if (w) rootEl().style.setProperty('--secw'" in js
 
 
@@ -328,3 +328,218 @@ def test_idea_attachment_img_route_serves(conn, monkeypatch):
         with urllib.request.urlopen(f"{c.base}/issues/{a['id']}/file/{fid}/img") as r:
             assert r.status == 200 and r.headers["Content-Type"].startswith("image/jpeg")
             assert r.read() == JPEG
+
+
+# ── 화면 여럿(이슈 #20568 판 1, 시안 9절) ────────────────────────────────
+
+def _scr(path, title="", vw=1040, vh=760):
+    return {"path": path, "title": title, "vw": vw, "vh": vh}
+
+
+def _two(places, **kw):
+    """/issues 와 /merge 두 화면에 자리를 건 마크 — 맨 위 칸은 첫 화면의 것이다."""
+    return _mark(path="/issues", title="이슈", vw=1040, vh=760,
+                 screens=[_scr("/issues", "이슈"), _scr("/merge", "머지 큐")], places=places, **kw)
+
+
+def _parsed3(payload):
+    m, why = inbox.parse_mark(payload)
+    assert why is None
+    screens, why = inbox.parse_screens(payload, m)
+    assert why is None
+    places, why = inbox.parse_places(payload, m, screens)
+    assert why is None
+    return m, screens, places
+
+
+def test_parse_screens_defaults_to_the_top_four_fields():
+    payload = _mark()
+    m, _ = inbox.parse_mark(payload)
+    assert inbox.parse_screens(payload, m) == ([{"path": "/issues?state=open", "title": "이슈", "vw": 1280, "vh": 800}], None)
+
+
+def test_parse_screens_reads_each_screen_like_the_top_fields():
+    payload = _mark(screens=[_scr("/a b$x", "t" * 200, 100, 200), _scr("/merge", "머지")])
+    m, _ = inbox.parse_mark(payload)
+    got, why = inbox.parse_screens(payload, m)
+    assert why is None and len(got) == 2
+    assert got[0]["path"] == "/a%20b%24x" and (got[0]["vw"], got[0]["vh"]) == (100, 200)
+    assert got[0]["title"] == inbox.parse_mark(_mark(title="t" * 200))[0]["title"]      # 맨 위 칸과 같은 거르개
+    assert got[1]["path"] == "/merge"
+
+
+@pytest.mark.parametrize("screens, why", [
+    ([_scr("//evil.test/x")], "화면 주소가 관제소 경로가 아니다"),
+    ([_scr("/ok"), _scr("https://x.test/")], "화면 주소가 관제소 경로가 아니다"),
+    ([], "화면 형식이 아니다"),
+    ({"path": "/a"}, "화면 형식이 아니다"),
+    (["/a"], "화면 형식이 아니다"),
+    ([_scr(f"/p{i}") for i in range(13)], "화면은 12곳까지다"),
+])
+def test_parse_screens_refusals(screens, why):
+    payload = _mark(screens=screens)
+    m, _ = inbox.parse_mark(payload)
+    assert inbox.parse_screens(payload, m) == (None, why)
+
+
+def test_parse_screens_twelve_pass():
+    payload = _mark(screens=[_scr(f"/p{i}") for i in range(12)])
+    m, _ = inbox.parse_mark(payload)
+    got, why = inbox.parse_screens(payload, m)
+    assert why is None and len(got) == 12
+
+
+def test_parse_places_reads_screen_index_and_window():
+    m, screens, places = _parsed3(_two([_place(1), _place(2, s=1, win={"vw": 800, "vh": 600}),
+                                        _place(3, s=1, shell={"vw": 1600, "vh": 900}, win={"vw": 1, "vh": 2})]))
+    assert [(p["s"], p["win"], p["shell"]) for p in places] == [(0, None, None), (1, (800, 600), None), (1, None, (1600, 900))]
+
+
+@pytest.mark.parametrize("s", [2, -1, "0", 1.5, True])
+def test_parse_places_screen_index_out_of_range(s):
+    payload = _two([_place(1, s=s)])
+    m, _ = inbox.parse_mark(payload)
+    screens, _ = inbox.parse_screens(payload, m)
+    assert inbox.parse_places(payload, m, screens) == (None, "자리 형식이 아니다")
+
+
+def test_parse_places_without_s_means_first_screen():
+    m, screens, places = _parsed3(_two([_place(1)]))
+    assert places[0]["s"] == 0
+    m, places, _ = _parsed(_mark())
+    assert places[0]["s"] == 0 and places[0]["win"] is None
+
+
+def test_design_example_body_two_screens():
+    """시안 9절의 본문 예시 — 화면 1 의 자리 1(글·좌표·메모·그림)과 화면 2 의 자리 2."""
+    m, screens, places = _parsed3(_two([
+        _place(1, selector="section#is-doing > ul.rows:nth-child(2) > li:nth-child(3) > button.r:nth-child(1)",
+               excerpt="#20600 결정 답에 그림 말고 다른 파일도 붙인다 관제소 12-21 19:41",
+               rect={"x": 25, "y": 217, "w": 990, "h": 48}, note="조수 텍스트 이상해."),
+        _place(2, s=1, selector="section#mq-lines", excerpt="", rect={"x": 10, "y": 20, "w": 300, "h": 40}),
+    ]))
+    places[0]["shot"] = "mark-20603-1.jpg"
+    assert inbox.mark_body(m, places=places, screens=screens) == "\n".join([
+        "화면 1: /issues (이슈) · 1040×760",
+        "자리 1: section#is-doing > ul.rows:nth-child(2) > li:nth-child(3) > button.r:nth-child(1)",
+        "  글: 「#20600 결정 답에 그림 말고 다른 파일도 붙인다 관제소 12-21 19:41」",
+        "  좌표: 25,217 · 990×48",
+        "  메모: 조수 텍스트 이상해.",
+        "  그림: mark-20603-1.jpg",
+        "화면 2: /merge (머지 큐) · 1040×760",
+        "자리 2: section#mq-lines",
+        "  좌표: 10,20 · 300×40",
+    ])
+
+
+def test_screens_group_places_in_screen_order():
+    """자리 1·2·3 이 화면 0·1·0 이면 화면 1 아래 자리 1·3, 화면 2 아래 자리 2 다."""
+    m, screens, places = _parsed3(_two([_place(1, selector="a"), _place(2, s=1, selector="b"), _place(3, selector="c")]))
+    head = [ln for ln in inbox.mark_body(m, places=places, screens=screens).split("\n") if not ln.startswith("  ")]
+    assert head == ["화면 1: /issues (이슈) · 1040×760", "자리 1: a", "자리 3: c",
+                    "화면 2: /merge (머지 큐) · 1040×760", "자리 2: b"]
+
+
+def test_screens_skip_screens_without_places_and_count_from_one():
+    payload = _mark(path="/a", title="", screens=[_scr("/a"), _scr("/b", "비"), _scr("/c", "씨")],
+                    places=[_place(1, s=1, selector="x"), _place(2, s=2, selector="y")])
+    m, screens, places = _parsed3(payload)
+    assert [ln for ln in inbox.mark_body(m, places=places, screens=screens).split("\n") if not ln.startswith("  ")] == [
+        "화면 1: /b (비) · 1040×760", "자리 1: x", "화면 2: /c (씨) · 1040×760", "자리 2: y"]
+
+
+def test_screens_one_place_per_screen_still_writes_notes():
+    m, screens, places = _parsed3(_two([_place(1, note="첫째"), _place(2, s=1, note="둘째")]))
+    body = inbox.mark_body(m, places=places, screens=screens).split("\n")
+    assert "  메모: 첫째" in body and "  메모: 둘째" in body
+
+
+def test_only_a_later_screen_used_writes_that_screens_head_in_the_single_form():
+    m, screens, places = _parsed3(_two([_place(1, s=1, note="안 쓴다")]))
+    assert inbox.mark_body(m, places=places, screens=screens).split("\n") == [
+        "화면: /merge (머지 큐) · 1040×760", "자리: section#lines", "글: 「줄 · 12-17 하루 …」", "좌표: 264,72 · 992×208"]
+
+
+@pytest.mark.parametrize("extra", [{}, {"screens": [_scr("/issues?state=open", "이슈", 1280, 800)]}])
+def test_one_screen_body_is_byte_identical_with_or_without_screens(extra):
+    base = _mark(places=[_place(1, note="x"), _place(2, kind="whole")])
+    with_screens = _mark(places=[_place(1, note="x"), _place(2, kind="whole")], **extra)
+    m, places, _ = _parsed(base)
+    m2, screens, places2 = _parsed3(with_screens)
+    assert inbox.mark_body(m2, places=places2, screens=screens) == inbox.mark_body(m, places=places)
+    one = _mark(**extra)
+    m, places, _ = _parsed(one)
+    m2, screens, places2 = _parsed3(one)
+    assert inbox.mark_body(m2, places=places2, screens=screens) == inbox.mark_body(m)
+
+
+def test_window_suffix_after_the_coordinates():
+    m, screens, places = _parsed3(_two([_place(1), _place(2, s=1, win={"vw": 800, "vh": 600}),
+                                        _place(3, s=1, shell={"vw": 1600, "vh": 900})]))
+    body = inbox.mark_body(m, places=places, screens=screens).split("\n")
+    assert body.count("  좌표: 264,72 · 992×208") == 1
+    assert "  좌표: 264,72 · 992×208 · 창 800×600" in body
+    assert "  좌표: 264,72 · 992×208 · 셸 창 1600×900" in body
+    m, places, _ = _parsed(_mark(places=[_place(1, win={"vw": 800, "vh": 600})]))
+    assert "좌표: 264,72 · 992×208 · 창 800×600" in inbox.mark_body(m, places=places).split("\n")
+
+
+def _two_screen_body():
+    m, screens, places = _parsed3(_two([_place(1, note="첫"), _place(2, s=1, note="둘"), _place(3, note="셋")]))
+    for p in places:
+        p["shot"] = f"mark-9-{p['n']}.jpg"
+    return inbox.mark_body(m, places=places, screens=screens) + "\n\n그림: mark-9-9.jpg"
+
+
+def test_mark_pics_finds_pictures_across_two_screens():
+    assert inbox.mark_pics(_two_screen_body()) == [(1, "첫", "mark-9-1.jpg"), (3, "셋", "mark-9-3.jpg"), (2, "둘", "mark-9-2.jpg")]
+
+
+def test_mark_pics_html_one_head_per_screen():
+    html = inbox._mark_pics_html(7, _two_screen_body(), {"mark-9-1.jpg": 11, "mark-9-2.jpg": 12, "mark-9-3.jpg": 13})
+    assert html.count('class="markspots"') == 2 and html.count("<figure") == 3
+    assert html.index("화면 1: /issues") < html.index("자리 1:") < html.index("자리 3:") < html.index("화면 2: /merge") < html.index("자리 2:")
+    assert "<br>" in html and "화면 1: /issues (이슈) · 1040×760" in html
+
+
+def test_mark_pics_html_single_screen_unchanged():
+    body = "\n".join(["화면: /a · 1×1", "자리 1: x", "  그림: mark-1-1.jpg", "자리 2: y", "  그림: mark-1-2.jpg"])
+    html = inbox._mark_pics_html(5, body, {"mark-1-1.jpg": 1, "mark-1-2.jpg": 2})
+    assert html.startswith('<div class="row-detail markrow">화면: /a · 1×1</div><div class="markspots">')
+    assert html.count('class="markspots"') == 1
+
+
+def test_twelve_places_pass_and_thirteen_do_not():
+    m, _ = inbox.parse_mark(_mark())
+    assert inbox.MARK_MAX_PLACES == 12
+    got, why = inbox.parse_places(_mark(places=[_place(i) for i in range(1, 13)]), m)
+    assert why is None and len(got) == 12
+    assert inbox.parse_places(_mark(places=[_place(i) for i in range(1, 14)]), m) == (None, "자리는 12곳까지다")
+    assert inbox.MARK_MAX_POST == 6 * inbox.MARK_MAX_PIC + 256 * 1024
+
+
+def test_handle_mark_two_screens_saves_body_and_pictures(conn):
+    code, obj = inbox.handle_mark(_two([_place(1, pic="pic1"), _place(2, s=1, pic="pic2")], memo="두 화면\n둘째"),
+                                  pics={"pic1": JPEG, "pic2": JPEG})
+    assert code == 200
+    iid = obj["id"]
+    assert tracker.get(conn, iid)["body"].split("\n") == [
+        "화면 1: /issues (이슈) · 1040×760",
+        "자리 1: section#lines", "  글: 「줄 · 12-17 하루 …」", "  좌표: 264,72 · 992×208", f"  그림: mark-{iid}-1.jpg",
+        "화면 2: /merge (머지 큐) · 1040×760",
+        "자리 2: section#lines", "  글: 「줄 · 12-17 하루 …」", "  좌표: 264,72 · 992×208", f"  그림: mark-{iid}-2.jpg",
+        "", "둘째"]
+    assert sorted(f["name"] for f in tracker.files_for(conn, iid)) == [f"mark-{iid}-1.jpg", f"mark-{iid}-2.jpg"]
+
+
+def test_handle_mark_refuses_bad_screens(conn):
+    assert inbox.handle_mark(_mark(screens=[_scr("//x")])) == (400, {"error": "화면 주소가 관제소 경로가 아니다"})
+    assert inbox.handle_mark(_mark(screens=[])) == (400, {"error": "화면 형식이 아니다"})
+    assert inbox.handle_mark(_two([_place(1, s=2)])) == (400, {"error": "자리 형식이 아니다"})
+    assert tracker.list_ideas(conn) == []
+
+
+def test_preamble_mentions_several_screens(conn):
+    gid = tracker.create(conn, "묶음", kind="idea", tags=inbox.MARK_TAG)
+    text = inbox.mark_preamble(tracker.get(conn, gid))
+    assert "「화면 1:」" in text and "「화면 2:」" in text

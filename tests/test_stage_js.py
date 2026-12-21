@@ -665,6 +665,51 @@ def test_menu_fetch_url_carries_the_marker():
     assert "fetch(P.menuHref(location.href)" in str(ui.STAGE_JS)
 
 
+def test_menu_check_fetches_once_and_refreshes_living_slots():
+    """살려 둔 칸의 메뉴 줄(이슈 #20514) — 새 판을 든 칸이 서면 한 번 받아 옛 칸마다 `esqSheet.remenu` 로 줄을 갈고 새 판을 적는다. 그 뒤 다시
+    보여도 또 받지 않는다. 받는 사이 또 저장했으면 한 번 더 받는다. 못 받은 판은 칸이 설 때마다 되풀이하지 않고 옛 칸이 보일 때 다시 받는다.
+    줄을 못 가는 칸(문서 꼴이 갈렸다)은 가려져 있고 쓰던 글이 없을 때만 쉰다."""
+    got = _run(r"""
+var MENU_VER='v1', menuBusy=false, menuMiss='', menuMore='', drag=null, location={href:'https://h/issues?stage=1'}, asks=[], rests=[], served='v2';
+function doc(v){ var b={v:v}; return {body:{getAttribute:function(){ return b.v; }, setAttribute:function(k, x){ b.v=x; }}}; }
+function slot(id, v, ok, opt){ opt=opt||{}; var e={id:id, el:{classList:{contains:function(){ return !opt.top; }}}, draft:opt.draft, loading:!!opt.loading, n:0};
+  e.w={__wdStageLanded:1, document:doc(v), esqSheet:{remenu:function(){ e.n++; return ok; }}}; return e; }
+var all=[], win=function(e){ return e.w; }, each=function(fn){ all.forEach(fn); };
+function keepsDraft(e){ return !!e.draft; }
+function rest(e){ rests.push(e.id); }
+function remenu(d){ if(!d)return false; MENU_VER=d; menuSlots({}, {}); return true; }
+function DOMParser(){} DOMParser.prototype.parseFromString=function(t){ return t; };
+function fetch(){ var t=served; asks.push(t); return Promise.resolve({ok:!!t, text:function(){ return t; }}); }
+function tick(){ return new Promise(function(r){ setTimeout(r, 5); }); }
+function navFree(){ return Promise.resolve(); }      /* 하단 줄을 누르고 있지 않다 */
+""" + "".join(_fn(n) for n in ("menuVerOf", "menuCheck", "menuRetry", "menuAsk", "menuSlots")) + r"""
+var old=slot('old', 'v1', true), flip=slot('flip', 'v1', false), wr=slot('wr', 'v1', false, {draft:1}), ld=slot('ld', 'v1', true, {loading:1}), me=slot('me', 'v2', true, {top:1});
+all=[old, flip, wr, ld, me];
+var o={};
+menuCheck(me.w);
+tick().then(function(){
+  o.first=[asks.length, old.n, menuVerOf(old.w), menuVerOf(wr.w), ld.n, me.n, rests.slice()];
+  all=[old, me];
+  menuRetry(old.w); menuCheck(old.w); menuCheck(me.w);
+  o.quiet=[asks.length, old.n];
+  served='v4'; menuCheck({document:doc('v3')}); menuCheck({document:doc('v4')});     /* 첫 저장을 받는 사이 둘째 저장 — 서버는 이미 마지막 것을 준다 */
+  return tick();
+}).then(function(){
+  o.twice=[asks.length, MENU_VER, menuVerOf(old.w)];
+  served=''; menuCheck({document:doc('v5')});
+  return tick();
+}).then(function(){
+  menuCheck({document:doc('v5')}); menuRetry({document:doc('v5')});
+  o.miss=[asks.length, MENU_VER, menuMiss];
+  served='v5'; menuRetry(old.w);
+  return tick();
+}).then(function(){ o.again=[asks.length, MENU_VER, menuMiss, menuVerOf(old.w)]; out(o); });
+""")
+    assert got == {"first": [1, 1, "v2", "v1", 0, 0, ["flip"]], "quiet": [1, 1], "twice": [2, "v4", "v4"],
+                   "miss": [3, "v4", "v5"], "again": [4, "v5", "", "v5"]}, got
+    assert "menuRetry(w);" in _fn("shown") and "menuSlots(dr, src);" in _fn("remenu")
+
+
 def test_retab_says_when_the_landing_tab_has_no_stack():
     """메뉴 고침이 지금 탭을 걷고 옮길 쓰던 글이 없으면 집 탭으로 간다 — 집 탭 더미가 한 번도 지어지지 않았으면 그 탭 더미가 없다(리뷰
     Important 3: 그대로 걷기만 하면 보이는 칸까지 걷고 빈 화면). DOM 쪽 `arrive` 가 맨 칸 없음으로 보고 `fadeTo` 로 첫 칸을 짓는다 — 따로

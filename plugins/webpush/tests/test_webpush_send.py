@@ -415,7 +415,7 @@ def test_quiet_mode_todo_keeps_slot_and_head(monkeypatch, tmp_path):
 
 
 def test_quiet_mode_todo_closes_previous_sheet_of_same_target(monkeypatch, tmp_path):
-    """할 일 note 가 조용히(`mode=quiet`)여도 같은 대상의 앞 장은 거둔다(`_same_target`) — 울림과 바꿔 끼움은 따로다."""
+    """할 일 note 가 조용히(`mode=quiet`)여도 같은 대상의 앞 장은 거둔다(`same_target`) — 울림과 바꿔 끼움은 따로다."""
     old = _row("blocked", "막힘: x", issue_id=12)
     new = _row("blocked", "막힘: x 또", issue_id=12, sent=0)
     with wpfake.Fake() as f:

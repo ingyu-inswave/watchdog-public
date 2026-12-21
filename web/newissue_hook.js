@@ -32,16 +32,26 @@
   }
   var arrived = takeHash();
   function openNow(){ var s = sw(); if (s) s.newIssue({q: q, how: 'hash'}); }
+  function board(){ return Array.prototype.some.call(D.querySelectorAll('form.dp'), function(f){ return f.getClientRects().length > 0; }); }
   function openFromHash(){ if (takeHash()) openNow(); }
   function boot(){
     if (arrived) openNow();
     W.addEventListener('hashchange', openFromHash);
-    if (pre != null) return;                 /* 끌어 놓기로 여는 것은 이슈 목록 화면만(설계서 7절 끝 줄) */
+    if (pre != null) return;
+    /* 끌어 놓기로 여는 것은 이슈 목록 화면만(설계서 7절 끝 줄) */
     D.addEventListener('dragover', function(e){
       var t = e.dataTransfer && e.dataTransfer.types, s = sw();
       if (e.defaultPrevented || !t || Array.prototype.indexOf.call(t, 'Files') < 0 || !s || s.isNewOpen()) return;
       e.preventDefault();
-      s.newIssue({how: 'drop'});
+      if (!board()) s.newIssue({how: 'drop'});
+    });
+    /* 결정 판이 펴져 있으면 끄는 것만으로 열지 않는다(이슈 #20600) — 파일을 그 판의 결정에 놓으러 목록 위를 지나는 길에 창이 열리면 판이
+       밀려나 파일이 새 이슈로 간다. 목록에 놓았을 때 연다. 판에 놓은 것은 web/decpanel.js 가 먼저 받아 여기 안 온다 */
+    D.addEventListener('drop', function(e){
+      var fs = e.dataTransfer && e.dataTransfer.files, s = sw();
+      if (e.defaultPrevented || !fs || !fs.length || !s || s.isNewOpen() || !board()) return;
+      e.preventDefault(); e.stopPropagation();
+      s.newIssue({how: 'drop', files: fs});
     });
   }
   /* 창 틀(셸 번들)은 이 갈고리보다 늦게 설 수 있다 — 문서가 다 읽힌 뒤 */

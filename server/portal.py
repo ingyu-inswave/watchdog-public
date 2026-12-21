@@ -1,7 +1,7 @@
-"""관제소 포털 — 일곱 화면과 로그인(이슈 #2294 판 B 3.8, #20059, #20494).
+"""관제소 포털 — 여덟 화면과 로그인(이슈 #2294 판 B 3.8, #20059, #20494, #20572).
 
 포털은 관리 일만 한다(설계자 판단 8) — 이슈 화면은 없다. 예외는 팀원 요청 하나다(이슈 #20494): 관제소가 없는 팀원도 폰에서 읽고
-답해야 해서 여기 두되, 요청이 아닌 이슈 번호에는 404 를 내고 이슈 목록·로그·세션은 보이지 않는다. 화면은 일곱이고 첫 화면(`ADMIN_HOME`)이 그리로 가는 목록과 서버 판·
+답해야 해서 여기 두되, 요청이 아닌 이슈 번호에는 404 를 내고 이슈 목록·로그·세션은 보이지 않는다. 화면은 여덟이고 첫 화면(`ADMIN_HOME`)이 그리로 가는 목록과 서버 판·
 세대·순번을 보인다. 맨 뿌리 `/` 는 내 콘솔이 이어져 있으면 `/c/<아이디>/` 로 보내고, 아니면 첫 화면을 그대로 낸다(이슈 #20046).
 
 | 화면 | 하는 일 | 일지 |
@@ -11,12 +11,13 @@
 | 팀 프로젝트 `/projects` | 목록, 더하기(키·이름), 이름·상태·브리프 고치기(지우기 없음 — 끝나면 상태 `done`) | `project` `upsert` |
 | 팀 설정 `/settings` | `server/settings.py` 의 키(3.9) | `setting` `upsert` |
 | 사람 `/people` | 목록(아이디 있는 사람만), 아이디 넣기, 이름 고치기, 끄고 켜기, 관리자 정하고 내리기, 잘못 넣은 사람 지우기(확인 화면 한 번 — 이슈 #20104). 마지막 사람·마지막 관리자·나 자신 보호 | `person` `upsert` · `delete` |
+| 관제소 설치 `/install` | 새 PC 에 붙일 설치 명령(30분짜리 일회용 코드가 든 두 줄)을 만들고, 그 명령이 어디까지 갔는지 화면이 스스로 알린다 — 화면과 폼은 `server/install_portal.py` 가, 코드와 상태는 `server/install_srv.py` 가 든다(이슈 #20572) | 없음 |
 | 내 연결 토큰 `/token` | 발급(갈래 「연결 토큰」·「요청 토큰」 — 요청 토큰은 `team_ask.py login` 두 줄, 평문은 그 응답에 한 번, 이슈 #20494), 목록(해시 없음, 요청 토큰은 알약), 거두기. 관리자에게는 「기계 토큰」 절이 더 선다(이슈 #20223) | 없음 |
 | 보여 주는 중 `/share` | 내 콘솔의 미리보기 하나를 팀원·팀·링크에 허용(확인 화면), 허용한 것의 목록, 끄기 | 없음 |
 
 - **문지기.** 모든 화면은 쿠키 세션(`server/webauth.py`)을 거친다 — 없으면 GET 은 `/login?next=` 로 302, POST 는 403.
   POST 는 폼의 `token` 칸이 그 세션의 CSRF 와 같아야 한다(`webauth.form_ok`, 콘솔 `auth.form_ok` 꼴) — 아니면 403.
-- **관리자만(이슈 #20049).** 팀 레포·팀 프로젝트·팀 설정·사람 네 화면은 관리자만 쓴다(`people_srv.can_admin`). 팀원에게는 「팀원 요청」·「내 연결 토큰」·「보여 주는 중」만 메뉴와 첫 화면
+- **관리자만(이슈 #20049).** 팀 레포·팀 프로젝트·팀 설정·사람 네 화면은 관리자만 쓴다(`people_srv.can_admin`). 팀원에게는 「팀원 요청」·「관제소 설치」·「내 연결 토큰」·「보여 주는 중」만 메뉴와 첫 화면
   목록에 서고, 나머지는 GET 이든 POST 든 403 과 까닭 한 장이다. 모두에게 여는 화면은 `OPEN_SCREENS` 하나에 적는다 — 새 화면은
   적지 않으면 관리자만이다. 관리자가 아직 없으면 켜진 사람 모두가 쓰고 그렇다고 화면에 적는다.
 - **쓰기 한 번 = 한 트랜잭션 = 일지 한 행.** 폼 하나는 개체 하나를 바꾸고, 행 쓰기와 일지 행(`via` 는 `web`)을 같은
@@ -44,7 +45,7 @@ import people
 import repos
 import tracker
 
-from server import app, askfile, asks_portal, conf, conntoken, db, journal, people_srv, relay, settings, share, version_gate, webauth
+from server import app, askfile, asks_portal, conf, conntoken, db, install_portal, journal, people_srv, relay, settings, share, version_gate, webauth
 from server.app import Response, Route
 
 CSRF_FIELD = "token"
@@ -62,11 +63,12 @@ SCREENS = (
     ("/projects", "팀 프로젝트", "팀 이슈를 묶는 프로젝트 — 더하기, 이름·상태·브리프 고치기"),
     ("/settings", "팀 설정", "팀 이름표, 콘솔 판 허용 폭, 관제소 담당자, 「도메인으로 열기」 스위치"),
     ("/people", "사람", "포털과 서버를 쓰는 사람 — 아이디 넣기, 이름 고치기, 끄고 켜기, 지우기, 관리자 정하기"),
+    ("/install", "관제소 설치", "새 PC 에 관제소를 까는 명령 — 만들기, 복사, 이어졌는지 보기"),
     ("/token", "내 연결 토큰", "내 PC 의 콘솔이 서버를 부를 때 쓰는 토큰 — 발급, 거두기"),
     ("/share", "보여 주는 중", "내가 남에게 허용한 화면 — 받는 사람, 기한, 끄기"),
 )
 
-OPEN_SCREENS = frozenset(("/asks", "/token", "/share"))     # 관리자가 아니어도 쓰는 화면 — 나머지는 모두 관리자만이다
+OPEN_SCREENS = frozenset(("/asks", "/install", "/token", "/share"))     # 관리자가 아니어도 쓰는 화면 — 나머지는 모두 관리자만이다
 
 LOGIN_ERROR_TEXT = {
     "not-allowed": "이 GitHub 계정은 사람 목록에 없다 — 관리자에게 아이디를 넣어 달라고 하라"
@@ -163,6 +165,8 @@ header .cnt{margin-left:5px;padding:0 7px;border-radius:10px;font-size:12px;back
 @media (pointer:coarse){header .brand,header nav a,header button,main button,.copy button,main select,main input:not([type=radio]):not([type=checkbox]):not([type=file]){min-height:44px}}
 @media (max-width:640px){header{gap:0 12px;padding:4px 14px}header form.inline{margin:0}
 header nav{order:3;width:100%;flex-wrap:nowrap;overflow-x:auto;gap:0 16px}header nav a{flex:none;white-space:nowrap}}
+/* 밑줄은 지금 있는 메뉴에만 선다(이슈 #20572 판단 27) — 브라우저 기본 밑줄이 모든 메뉴에 서 있었다 */
+header .brand,header nav a:not(.on){text-decoration:none}
 /* 팀원 요청(이슈 #20494) — 폰은 한 줄로 서고 단추 줄이 아래에 붙는다. 넓은 화면은 왼쪽이 물음과 답, 오른쪽이 근거와 파일이다 */
 main.wide{max-width:1200px}
 .ask{--ai:#7a3fb8;--aibg:#f3ebfb;--me:#e7eefc;overflow-wrap:anywhere;word-break:keep-all}
@@ -208,7 +212,55 @@ border-top:1px solid var(--line);padding:8px 16px calc(8px + env(safe-area-inset
 .ask input:not([type=radio]):not([type=checkbox]){min-height:44px}.ask input,.ask select,.ask textarea{font-size:16px}
 .ask input[type=radio],.ask input[type=checkbox]{width:22px;height:22px}}
 .ask .vh,.ask input.vh{min-height:0}
+/* 관제소 설치 /install 과 /token 의 발급 카드 두 개(이슈 #20572) — 모두 .inst 안에서만 선다. 간격은 4 의 배수, 글자 크기는 20·16·15·13 넷이다 */
+.inst{--tap:44px;--mouse:32px;--cmdfs:13px;word-break:keep-all;overflow-wrap:anywhere}
+.inst .flabel{font-size:13px}.inst .field{gap:4px}
+.inst .pill{font-size:13px;margin-left:0}
+.inst p{margin:8px 0}.inst .meta{margin:8px 0}
+.inst .lead{margin:0 0 16px}
+.inst .card>:first-child{margin-top:0}.inst .card>:last-child{margin-bottom:0}
+.inst .num{font-variant-numeric:tabular-nums}
+.inst b{font-weight:600}
+.inst button,.inst a.btn{min-height:var(--mouse);display:inline-flex;align-items:center;justify-content:center}
+.inst [data-copyfrom]{min-width:88px}
+.inst .make{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;margin:16px 0 0}
+.inst .make .field{flex:0 1 320px}.inst .make .field>.flabel{min-height:20px}
+.inst .make>button{margin-top:24px}
+.inst input,.inst select{border-color:var(--muted);min-height:var(--mouse)}.inst .make input{width:100%}
+.inst .field.bad input{border-color:var(--bad)}.inst .fielderr{color:var(--bad);font-size:13px;margin:4px 0 0}
+.inst .card.stop{border-color:var(--bad)}
+.inst .need{display:grid;grid-template-columns:max-content 1fr;gap:8px 16px;margin:8px 0}
+.inst .need dt{font-weight:600}.inst .need dd{margin:0}
+.inst .cmd{margin:12px 0 8px;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px;
+font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:normal;overflow-wrap:anywhere}
+.inst .cmd code{display:block;padding-left:2ch;text-indent:-2ch;font-size:var(--cmdfs)}
+.inst .cmd code+code{border-top:1px solid var(--line);margin-top:8px;padding-top:8px}
+.inst .cmd.one{margin:8px 0}.inst .cmd.say{font-family:inherit;font-size:15px;line-height:1.5;word-break:keep-all}
+.inst .nb{white-space:nowrap}.inst .nb[data-code]{white-space:normal}
+.inst .acts{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:0}.inst .acts>a.btn{margin:0}
+.inst .acts .meta{margin:0}
+.inst .state{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;margin:0 0 8px}.inst .state .meta{margin:0}
+.inst .live{border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:12px 0;margin:16px 0}
+.inst .live .state{margin:0}
+.inst ul,.inst ol{margin:8px 0;padding-left:24px}.inst li{margin:4px 0}
+.inst .addr{font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:normal}
+@media not all and (max-width:1179px) and (pointer:coarse){.inst .ph{display:none!important}}
+@media (max-width:1179px) and (pointer:coarse){.inst .dk{display:none!important}.inst .noph{background:var(--card);border-color:var(--line);color:var(--fg)}}
+.inst details>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;min-height:var(--mouse);font-weight:600}
+.inst details>summary::-webkit-details-marker{display:none}
+.inst details>summary::before{content:"";width:8px;height:8px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);
+transform:rotate(-45deg);flex:none;margin:0 4px 0 0}
+.inst details[open]>summary::before{transform:rotate(45deg)}
+.inst .remake{margin:12px 0 0}
+.inst details.sm>summary{font-weight:400;color:var(--accent)}
+.inst .trouble{margin:8px 0 0}.inst .trouble dt{font-weight:600;margin:12px 0 0}.inst .trouble dd{margin:4px 0 0}
+@media (pointer:coarse){.inst button,.inst a.btn,.inst details>summary,.inst .make input,.inst select{min-height:var(--tap)}.inst input,.inst select{font-size:16px}}
+@media (max-width:640px){.inst .need{grid-template-columns:1fr;gap:0}.inst .need dd{margin:0 0 12px}.inst .make .field{flex:1 1 100%}.inst .make>button{margin-top:0}}
+html:has(.inst[data-s="shown"]){overscroll-behavior-y:contain}
 """
+
+
+NAV_ON = ' class=on aria-current="page"'      # `class=on` 글자는 시험이 보므로 그 뒤에 붙인다
 
 
 def screens_for(conn, sess):
@@ -228,7 +280,7 @@ def page(conn, title, body, *, sess=None, active="", wide=False):
     label = settings.get(conn, "team.label")
     head = f'<a class="brand" href="{esc(href(ADMIN_HOME))}">{esc(label)} 관제소 서버</a>'
     if sess is not None:
-        nav = "".join(f'<a href="{esc(href(p))}"{" class=on" if p == active else ""}>{esc(n)}{_nav_count(conn, sess, p)}</a>'
+        nav = "".join(f'<a href="{esc(href(p))}"{NAV_ON if p == active else ""}>{esc(n)}{_nav_count(conn, sess, p)}</a>'
                       for p, n, _d in screens_for(conn, sess))
         who = (f'<span class="who"><span>{esc(sess.login)}</span>'
                + form("/logout", sess, '<button type="submit">로그아웃</button>') + '</span>')
@@ -878,28 +930,13 @@ def render_token(conn, sess, req, error, *, issued=None, machine_issued=None):
                  f'{_login_line("맥, 리눅스, WSL", "python3")}{_login_line("윈도우", "py")}</div>')
     elif issued is not None:
         label, token, _scope = issued
-        url = conf.public_url()
-        fresh = ('<div class="card"><h2>새 연결 토큰 — 지금 한 번만 보인다</h2>'
-                 f'<p class="meta">이름표 {esc(label)}. 이 화면을 닫으면 다시 볼 수 없다(잃으면 폐기하고 새로 받는다).</p>'
-                 f'<p class="secret">{esc(token)}</p>'
-                 '<p>이 토큰을 쓸 PC 에서:</p><ol>'
-                 '<li>토큰을 <code>~/.watchdog/team-token</code> 첫 줄에 두고 권한을 600 으로 —'
-                 f' <code>(umask 077; printf \'%s\\n\' \'{esc(token)}\' &gt; ~/.watchdog/team-token)</code></li>'
-                 '<li>그 PC 의 사이트 설정 <code>~/.watchdog/site.toml</code> 에 —'
-                 f' <code>[team]</code> 절과 <code>url = "{esc(url)}"</code></li>'
-                 '<li>확인 — <code>watchdog team check</code></li></ol></div>')
-    new = form("/token/new", sess,
-               field("갈래", '<select name="scope"><option value="">연결 토큰 — 내 PC 의 관제소용</option>'
-                           f'<option value="{conntoken.ASK}">요청 토큰 — 터미널의 Claude 용</option>'
-                           '</select>')
-               + field("이름표(이 토큰을 쓸 PC)", f'<input type="text" name="label" placeholder="타워" '
-                                         f'maxlength="{conntoken.LABEL_MAX}" required>')
-               + '<button type="submit" class="primary">발급</button>')
+        fresh = install_portal.token_fresh_card(conn, sess, label, token)
+    new = install_portal.token_issue_card(conn, sess, primary=issued is None or issued[2] == conntoken.ASK)
     return (f'{fresh}<div class="card"><h1>내 연결 토큰</h1>'
             f'<p class="meta">PC 마다 하나씩, 살아 있는 것은 {conntoken.MAX_PER_PERSON}개까지다. '
             '폐기하면 그 PC 의 콘솔은 곧바로 서버에 못 닿는다.</p>'
             f'{error_card(error)}{listing}</div>'
-            f'<div class="card"><h2>발급</h2>{new}</div>{machine_part(conn, sess, machine_issued)}'), "내 연결 토큰"
+            f'{new}{machine_part(conn, sess, machine_issued)}'), "내 연결 토큰"
 
 
 def token_new(conn, sess, form_):
@@ -1252,6 +1289,8 @@ def routes():
                                          ("/machine/revoke", machine_token_revoke))),
         *pair("/share", render_share, (("/add", share_add), ("/off", share_off))),
         *pair("/asks", asks_portal.render_list, (("/new", asks_portal.new_draft),)),
+        *pair("/install", install_portal.render, (("/new", install_portal.new),)),
+        Route("GET", "/install/state", install_portal.state_route, name="portal-install-state"),
         Route("GET", "/ask/", asks_portal.get, prefix=True, name="portal-ask"),
         Route("POST", "/ask/", asks_portal.post, prefix=True, max_bytes=askfile.MAX_BYTES, name="portal-ask-write"),
         Route("GET", "/login", login_page, name="login"),

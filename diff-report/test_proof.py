@@ -771,6 +771,139 @@ def _round_paths(tmp_path):
     return root, root / 'check' / '1'
 
 
+# ── 파이썬 코드가 찍기만 하는 `..`(#20583) ──
+@pytest.mark.parametrize('cmd', [
+    # #2590 1회차의 원문(글자만 줄였다) — 출력 앞머리로 찍은 `'..'`
+    """D={rd}; curl -s http://h/a | sed -n '/<form/,/<\\/form>/p'; curl -s http://h/b.html | python3 -I -c "\nimport sys,re\n"""
+    """h=sys.stdin.read(); s=h[h.find('id=\\"approve\\"'):]; print(re.sub(r'\\n\\s*\\n+','\\n',re.sub('<[^>]+>','',s)))\n"""
+    """for m in re.finditer('끝내|폐기',s): print('..',s[max(0,m.start()-70):m.end()+70].replace(chr(10),' '))\"""",
+    # #20018 2회차의 원문 — 긴 값을 줄인 글, 뒤에 here-doc
+    """R={rd}; copy show 1 | python3 -c "\nimport json,sys; d=json.load(sys.stdin); print({{k:(v if len(str(v))<200 else '..') """
+    """for k,v in d.items()}})"\npython3 - <<'P'\nprint([r for r in (1,2)])\nP""",
+    """cd {rd}; python3 -c "print('a', '..')" | head -5; ls {rd}""",
+    """python3 -c 'print("..", sep=" .. ")' < {rd}/a.json 2>/dev/null | grep -v x | cat""",
+    """for i in 1 2; do python3 -c "print(f'{{1}} ..', ['..'], ' .. '.join(['a']), 'x' + '..')" 2>&1; done; ls {rd}""",
+    """capture run --out {rd}/a.json -- python3 -c "[print('..', x) for x in 'ab']\"""",
+    """if python3 -c "print('..' if 1 else 'x', '...')"; then ls {rd}; fi""",
+    """python3 -c "import sys; from sys import stdin; print('..', sys.argv, sys.version_info[0], stdin.read())" {rd} < {rd}/a.json""",
+    """D_=1; N_=2; python3 -c "print('..')"; ls {rd} "$D_" "${{N_}}" x""",
+    """python3 -c "import json,re; d=json.load(open('{rd}/a.json')); f_name=stdout=os=1; p=re.compile('x')
+print(d['exit_code'], '..', d['stdout'][:40], d['os'], p.sub('', d['eval']))\"""",
+    """D={rd}; /x/capture run --out $D/a.json -- python3 -c "print('..')" && echo ok; jq -r .output $D/a.json | head -3; ls $D""",
+    """curl -s http://h/history?ps=1; ls {rd}; python3 -c "print('..')\"""",
+    """cd {rd}; PYTHONUTF8=1 python3 -c "print('..')\"""",
+    """N=$(ls {rd} | wc -l); timeout 9 /usr/bin/python3 -Ic "print('..')" && echo "$N\"""",
+])
+def test_dotdot_that_python_only_prints_keeps_independence(tmp_path, monkeypatch, cmd):
+    """`python3 -c` 의 코드가 print 로 화면에 찍기만 하는 글자열은 파일 경로가 아니다(#20583)."""
+    _, rd = _round_paths(tmp_path)
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': cmd.format(rd=rd)})],
+                    cwd=str(tmp_path / 'wt'))
+    prov = P.provenance(str(d), n, 's1')
+    assert prov['ok'], prov['reason']
+
+
+@pytest.mark.parametrize('cmd', [
+    # 기대 결과가 이름을 댄 두 꼴 — 정말 회차 밖으로 나간다
+    "cd ..",
+    "D=$PWD; ls $D/../before",
+    # 찍는 글자열 옆의 진짜 상위 경로
+    """python3 -c "print('..')"; cat ../2/result.json""",
+    """python3 -c "print('..')" ..""",
+    # 혼자서는 이 검사가 못 보는 꼴 — 옆의 찍는 글자열만 풀면 함께 풀린다
+    """python3 -c "print('..')"; python3 -c "import subprocess; print(subprocess.check_output(['ls','..']))\"""",
+    """python3 -c "print('..')"; python3 -c "print([open(p).read() for p in ['../2/x']])\"""",
+    """python3 -c "print('..')"; node -e "f(['..'])\"""",
+    """python3 -c "print('..', open('../2/result.json').read())\"""",
+    """python3 -c "print('..'); print(open('..'+'/2/result.json').read())\"""",
+    """cd ..; python3 -c "print('..')\"""",
+    # 코드가 그 글자열로 파일을 연다
+    """python3 -c "import os; os.chdir('..')\"""",
+    """python3 -c "import os; print(os.listdir('..'))\"""",
+    """python3 -c "import os; print(*os.listdir(os.path.join(P, '..')))\"""",
+    """python3 -c "p='..'; print(p); print(open(p+'/2/x').read())\"""",
+    """python3 -c "print(p:='..'); print(open(p+chr(47)+'2').read())\"""",
+    """python3 -c "print([open(x+chr(47)+'2') for x in ('..',)])\"""",
+    """python3 -c "from os import listdir as print; print('..')\"""",
+    """python3 -c "import os; print=os.listdir; print('..')\"""",
+    """python3 -c "from glob import *; print('..')\"""",
+    """python3 -c "
+def print(x): return open(x+chr(47)+'2')
+print('..')\"""",
+    """python3 -c "import os; globals()['pri'+'nt']=os.listdir; print('..')\"""",
+    """python3 -c "import io,contextlib; f=io.StringIO()
+with contextlib.redirect_stdout(f): print('..',end='')
+print(open(f.getvalue()+chr(47)+'2').read())\"""",
+    """python3 -c "import sys,io; sys.stdout=f=io.StringIO(); print('..'); open(f.getvalue())\"""",
+    """python3 -c "import subprocess as s; print('..', file=s.Popen('sh',stdin=-1,text=True).stdin)\"""",
+    """python3 -c "f=open('l','w'); print('..', file=f)\"""",
+    """python3 -c "print('\\x2e.'); open('../2/x')\"""",
+    # 찍은 글을 셸이 받아 쓴다
+    """cat $(python3 -c "print('..')")/2/result.json""",
+    """cat `python3 -c "print('..')"`/2/result.json""",
+    """python3 -c "print('..')" | xargs ls""",
+    """python3 -c "print('..')" | cat "$(cat)/2/result.json\"""",
+    """python3 -c "print('..')" | grep -r verdict $(cat)""",
+    """python3 -c "print('..')" | head -5 | tail -1 `cat`/2/result.json""",
+    """for i in 1; do python3 -c "print('..')"; done | cat $(cat)""",
+    # capture 가 파일에 담은 글을 셸이 받아 쓴다
+    """/x/capture run --out a.json -- python3 -c "print('..')"; jq -r .output a.json | xargs ls""",
+    """/x/capture run --out a.json -- python3 -c "print('..')"; jq -r .output a.json | sh""",
+    """/x/capture run --out a.json -- python3 -c "print('..')"; ls $(jq -r .output a.json)""",
+    """/x/capture run --out a.json -- python3 -c "print('..')"; jq -r .output a.json | while read p; do ls $p; done""",
+    """C=/x/capture; $C run --out a.json -- python3 -c "print('..')"; . ./a.json""",
+    """/x/capture run --out a.json -- python3 -c "print('..')"; python3 -c "import json; print(open(json.load(open('a.json'))['output'][:2]+chr(47)+'2').read())\"""",
+    """nohup python3 -c "print('ls', '..')"; sh nohup.out""",
+    """python3 -c "from glob import os; print('..')\"""",
+    """python3 -c "import glob; print('..'); glob.os.dup2(3,1)\"""",
+    """python3 -c "print('..')" | head -1 | xargs ls""",
+    """python3 -c "print('ls', '..')" | sh""",
+    """python3 -c "print('ls', '..')" |& sh""",
+    """python3 -c "print('ls', '..')" > a.sh; sh a.sh""",
+    """python3 -c "print('ls', '..')" >> a.sh; sh a.sh""",
+    """python3 -c "print('ls', '..')" &> a.sh; sh a.sh""",
+    """> a.sh python3 -c "print('ls', '..')"; sh a.sh""",
+    """python3 > a.sh -c "print('ls', '..')"; sh a.sh""",
+    """python3 -c "print('ls', '..')" 2>/dev/null > a.sh; sh a.sh""",
+    """(python3 -c "print('ls', '..')") | sh""",
+    """{ python3 -c "print('ls', '..')"; } | sh""",
+    """for i in 1; do python3 -c "print('ls', '..')"; done | sh""",
+    """if :; then python3 -c "print('ls', '..')"; fi | sh""",
+    """for i in 1; do python3 -c "print('ls', '..')"; done > a.sh""",
+    """sh <(python3 -c "print('ls', '..')")""",
+    """python3 -c "print('ls', '..')" > >(sh)""",
+    """exec > a.sh; python3 -c "print('ls', '..')\"""",
+    """f() { python3 -c "print('..')"; }; ls $(f)""",
+    """python3() { ls $3; }; python3 -c "print('..')" ..""",
+    """PATH=$PWD:$PATH; python3 -c "print('..')\"""",
+    """python3 -c "import sys; print('..'); print(open(sys._getframe(0).f_code.co_consts[2]+chr(47)+'2').read())\"""",
+    """python3 -c "import sys as s; print('..'); print(open(s.argv[0]).read())\"""",
+    """python3 -c "from sys import _getframe as g; print('..')\"""",
+    """python3 -c "import re; print('..'); re.sys.settrace(1)\"""",
+    """python3 -c "g=(print('..') for i in 'a'); print(open(g.gi_code.co_consts[0]+chr(47)+'2').read())\"""",
+    """python3 -c "print('..')"; ls ${_:7:2}""",
+    """python3 -c "print('..')"; ls $_""",
+    """python3 -c "print('..')"; cut -c1-9 /proc/$$/cmdline | xargs ls""",
+    """PYTHONPATH=$PWD python3 -c "import json; print('..')\"""",
+    """python3 -c "import sys; print('..'); print(open(sys.orig_argv[2][25:27]+chr(47)+'2').read())\"""",
+    """python3 -c "print('..'); print(open(open('/proc/self/cmdline').read()[19:21]+chr(47)+'2').read())\"""",
+    # 파이썬 코드가 아니거나 다 읽지 못한 글
+    """python3 a.py "print('..')\"""",
+    """./python3 -c "print('..')\"""",
+    """bash -c "print('..')\"""",
+    """python3 -c "print('..', $X)\"""",
+    """python3 -c "print('..'"  """,
+    """ls {'..','x'}""",
+])
+def test_dotdot_that_python_might_open_still_breaks(tmp_path, monkeypatch, cmd):
+    """코드가 그 글자열로 파일을 열 수 있거나, 찍은 글을 셸이 받아 쓰면 그대로 잰다(#20583)."""
+    _, rd = _round_paths(tmp_path)
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': f'ls {rd}; {cmd}'})],
+                    cwd=str(tmp_path / 'wt'))
+    prov = P.provenance(str(d), n, 's1')
+    assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
+
+
 _ESCAPES = {
     # C2 리뷰 I1 이 실측한 다섯 모양 — 글자 접두만 보던 검사를 모두 통과해 확인됨 1/1 이었다
     'read-dotdot': lambda rd, root: [('Read', {'file_path': f'{rd}/../../items.json'})],
@@ -1042,6 +1175,134 @@ def test_dotdot_beside_masking_text_still_breaks(tmp_path, monkeypatch, cmd):
     assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
 
 
+@pytest.mark.parametrize('cmd', [
+    # #2582 판 2 의 1회차 — 인덱스 이름으로 막힌 로그 종류에 닿는지 본 코드를 자기 회차로 capture run 했다
+    """cat > {rd}/probe.py <<'E'\nimport sys; sys.path.insert(0,'/opt/x')\nfor i in ['*','','a_error_*/../a_crash_*','a_*crash*']:\n"""
+    """    print(repr(i),'->',s(a('es_search',index=i,body=B)))\nE\ncapture run --out {rd}/a.json -- python3 {rd}/probe.py""",
+    """capture run --out {rd}/a.json -- python3 -c "print(a('es_search', index='a_error_*/../a_crash_*'))\"""",
+    """capture run --out {rd}/a.json -- curl -s http://h/mcp -d '{{"index":"a_error_*/../a_crash_*"}}'""",
+    "for i in 1 3; do jq -r '..|strings' {rd}/item$i.json; done",      # #2581 1회차
+    "cat {rd}/item1.json | jq -r '.. | strings' | head",
+    'jq -c ".." {rd}/item1.json',
+    "jq '.items | .. | strings' {rd}/a.json; jq '.items|..|strings' {rd}/a.json",
+    "jq '.output | fromjson | .. | .name?' {rd}/a.json; jq '.items | ..' {rd}/a.json",
+    "jq --arg k v '.. | select(. == $k)' {rd}/a.json; jq '[..] | map(..)' {rd}/a.json",
+    "cat > {rd}/b.sh <<'E'\necho \"it's $(date)\"\nE\nbash {rd}/b.sh\njq -r '..|strings' {rd}/b.json",
+    "/usr/bin/jq --indent 1 --unbuffered '..' {rd}/a.json; if jq -e '..' {rd}/a.json; then jq . {rd}/b.json; fi",
+    "capture run --out {rd}/b.json -- jq '..|strings' {rd}/a.json; X=$(jq '..' {rd}/a.json)",
+    'jq "[.. | .\\"name\\"?]" {rd}/a.json; jq -r .. {rd}/a.json',
+])
+def test_dotdot_in_a_name_that_never_opens_keeps_independence(tmp_path, monkeypatch, cmd):
+    """코드가 도구에 넘기는 와일드카드 이름과 jq 의 재귀 필터 속 `..` 는 파일 경로가 아니다(#20590)."""
+    _, rd = _round_paths(tmp_path)
+    c = cmd.format(rd=rd)
+    uses = [('Bash', {'command': c}), ('Write', {'file_path': f'{rd}/s.txt', 'content': c})]
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=uses, cwd=str(tmp_path / 'wt'))
+    prov = P.provenance(str(d), n, 's1')
+    assert prov['ok'], prov['reason']
+
+
+@pytest.mark.parametrize('cmd', [
+    'cat l*/../2/result.json',                                          # 따옴표 없는 글롭은 셸이 편다
+    """X='l*/../2/result.json'; cat $X""",                              # 담아 두었다가 편다
+    """X=('l*/../2/result.json'); cat ${X[0]}""",
+    """cat $(python3 -c "print('l*/../2/result.json')")""",
+    """python3 -c "print('l*/../2/result.json')" | while read p; do cat $p; done""",
+    """python3 -c "import glob; print(glob.glob('l*/../2/*'))\"""",    # 코드가 편다
+    """python3 -c "import os; [os.system('cat '+p) for p in ['l*/../2/result.json']]\"""",
+    """python3 -c "print(a('l*/../2/x')); print(open('q/../2/x'))\"""",  # 다른 `..` 는 그대로다
+    """python3 -c "print(a('l*/../2/x'))"; cat l*/../2/x""",            # 같은 글이 셸 낱말로도 선다
+    """python3 -c "print(a(index='l*/../../2/result.json'))\"""",      # 시작 위로 거슬러 오른다
+    """python3 -c "print(open('l/../2/result.json'))\"""",             # 와일드카드가 없다
+    """python3 -c "print(open('l/../2/r*'))\"""",                      # 와일드카드가 `..` 뒤다
+    """cd ../..; python3 -c "print(a('b*/../after/1.png'))\"""",       # 아는 자리에 붙이면 회차 밖이다
+    "jq -r '..|strings' ../2/result.json",
+    "jq -r . ../2/result.json",
+    "jq -f '../2/f.jq' x.json",
+    "jq --slurpfile a .. '.' x.json",
+    "jq '.. | strings' x.json ..",
+    "jq '..'/2/result.json",
+    """jq -n 'include "x" {search:"../2"}; ..'""",
+    "cat <<E\n$(cat ../2/x)\nE\njq '..' x.json",
+    """python3 -c "print('l*/../2/x')" | while read; do cat $REPLY; done""",
+    """python3 -c "print('cat',('l*/../2/x'))" > /tmp/q.sh; bash /tmp/q.sh""",
+    """python3 -c "print(a('l*/../2/x'))"; cat l*/'..'/2/x""",
+    """python3 -c "print('l*/../2/x')" | perl -ne 'print qx(cat $_)'""",
+    """python3 -c "print('cat',('l*/../2/x'))" | tcsh""",
+    """flock ./lock -c "for p in {y,'l*/../2/x'}; do cat \\$p; done\"""",
+    """script -qc "for p in {y,'l*/../2/x'}; do cat \\$p; done" /dev/null""",
+    """vim -es -c "echo expand('l*/../2/x')\"""",
+    """vim -es - <<'E'\necho expand('l*/../2/x')\nE""",
+    """python3 /x/capture run --out a.json -- flock ./l -c "for p in {y,'l*/../2/x'}; do cat \\$p; done\"""",
+    """cp -P l1 'l*'; python3 -c "print(open('l*/../2/x').read())\"""",
+    """python3 -c "from os.path import *; print(open(normpath(join(B,'l*/../2/x'))))\"""",
+    """node -e "f(p.join(p.dirname(B),'l*/../2/x'))\"""",
+    """python3 -c "import os; os.rename('l1','l*'); print(open('l*/../2/x').read())\"""",
+    """python3 -c "import shutil; shutil.move('l1','l*'); print(open('l*/../2/x').read())\"""",
+    """python3 -c "import os; os.replace('l1','l*'); f('l*/../2/x')\"""",
+    """python3 -c "from os import system as s; s('l*/../2/x')\"""",
+    """python3 -c "print(open('l*/../2/x'))\"""",
+    """python3 -c "import linecache as l; print(l.getlines(urljoin(B,'l*/../2/x')))\"""",
+    """python3 -c "from urllib.request import urlretrieve as u; u(j(B,'l*/../2/x'))\"""",
+    """mv l1 'l*'; python3 -c "f('./l*/../2/x')\"""",
+    """python3 -c "from xml.dom import minidom as m; print(m.parse('l*/../2/x'))\"""",
+    """function python3 { cat $2; }; python3 -c "f(['l*/../2/x'])\"""",
+    """python3() ( cat $2 ); python3 -c "f(['l*/../2/x'])\"""",
+    """node -e "import('./*/../%2e%2e/2/x')\"""",
+    """python3() { cat $2; }; python3 -c "f(['l*/../2/x'])\"""",
+    """node -e "f(new URL('l*/../2/x',b))\"""",
+    """IFS="'"; python3 -c "(['l*/../2/x'])"; cat $_""",
+    """node -e "const p=require('path'); f(p.join(h,'.cache/x*/../y/after/1.txt'))\"""",
+    """mv l1 'l*'; python3 -c "print(open('l*/../2/x').read())\"""",
+    """python3 -c "print('cat',('l*/../2/x'))" | bash; echo rc""",
+    """(python3 -c "print('cat',('l*/../2/x'))" | bash)""",
+    """cat <<'E' | sh>/tmp/o\nf(){ cat $1; }; f ('l*/../2/x')\nE""",
+    """ln -s . 'l*'; python3 -c "print(open('l*/../2/x').read())\"""",
+    "grep -rs items ${x:-(jq .. )}",
+    "grep -rs items ${x:-a;jq .. }",
+    "R=$PWD; declare -A X; X['l*/../2/x']=1; for p in ${!X[@]}; do cat $p; done",
+    "declare -A X=(['l*/../2/x']=1); cat ${!X[@]}",
+    "f() { cat $1; }; f [ 'l*/../2/x' ]",
+    "set -- {'l*/../2/x','z'}; cat $1",
+    "for p in y {'z','l*/../2/x'}; do cat $p; done",
+    """python3 -c "print('cat',('l*/../2/x'))" | $SHELL""",
+    """python3 -c "print('cat',('l*/../2/x'))" > r; chmod +x r; ./r""",
+    """awk 'BEGIN{c="cat "; (c ("l*/../2/x")) | getline x; print x}'""",
+    'grep -r jq ..',                                                    # jq 는 찾을 낱말이고 `..` 는 읽는 자리다
+    "grep -rn jq '..'",
+    'X=(jq ..); grep -r items "${X[@]}"',
+    'X=(-r\njq ..\n); grep items "${X[@]}"',
+    'X=(a); X+=(jq ..); grep -r items "${X[@]}"',
+    'jq() { grep -r items "$@"; }; jq ..',
+    'function jq { grep -r items "$@"; }; jq ..',
+    "shopt -s expand_aliases; alias jq='grep -r items'\njq ..",
+    'rg -- jq ..',
+    'cp -r jq .. /tmp/x',
+    'grep -r $(echo x) jq ..',
+    'grep -r "a; jq " .. " b"',
+    'X=1 grep -e jq ..',
+    'ln -s /bin/ls jq; ./jq ..',
+    'cp /bin/ls /tmp/jq; /tmp/jq ..',
+    'PATH=/tmp/b:$PATH jq ..',
+    """python3 -c "print('cat',('l*/../2/x'))" | sh""",
+    """python3 -c "print('l*/../2/x')" | xargs sh -c 'cat $0'""",
+    "for p in {'l*/../2/x','y'}; do cat $p; done",
+    """jq -n 'import "../2/x" as d; $d'""",
+    """jq -n 'import ".." as d; $d'""",
+    'jq "$(cd ..; cat 2/x)" x.json',
+    """ruby -e "puts Dir['l*/../2/*']; f(['l*/../2/*'])\"""",
+    """python3 -c "import duckdb; f(['l*/../2/*'])\"""",
+    "jq -r '../2/x' x.json",
+])
+def test_dotdot_beside_a_name_that_never_opens_still_breaks(tmp_path, monkeypatch, cmd):
+    """#20590 이 푼 것은 코드의 인자·목록·객체 값 자리에 선 따옴표 와일드카드 이름과 jq 첫 인자의 재귀 필터뿐이다."""
+    _, rd = _round_paths(tmp_path)
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': f'cd {rd}; {cmd}'})],
+                    cwd=str(tmp_path / 'wt'))
+    prov = P.provenance(str(d), n, 's1')
+    assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
+
+
 _ISSUE_FIND = ('find / -type d -name "playwright*" -path "*node_modules*" -maxdepth 8 -not -path "/proc/*" '
                '-not -path "{up}/*"')                          # 이슈 #20544 확인자의 원문(자리만 바꿨다)
 
@@ -1123,6 +1384,174 @@ def test_places_beside_an_exclusion_still_break(tmp_path, monkeypatch, cmd):
     root, rd = _round_paths(tmp_path)
     d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': cmd.format(root=root)})],
                     cwd=str(tmp_path / 'wt'))
+    prov = P.provenance(str(d), n, 's1')
+    assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
+
+
+@pytest.mark.parametrize('cmd', [
+    # 이슈 #20598 확인자의 원문(글만 줄였다) — 자기 회차 스크립트를 sed 로 고친다
+    r"""R={rd}; sed -i 's/python3 -c "x"/WATCHDOG_CACHE_DIR=$R\/cache python3 -c '"'"'y'"'"'/' $R/recipe.sh""",
+    r"sed -i 's/OUT/{rd}\/out/; s/A/{rd}\/a\/b/g' {rd}/s.sh",
+    r'sed -i "s/OUT/{rd}\\/out/" {rd}/s.sh',                     # 큰따옴표 안의 겹 역슬래시
+    r'cat {rd}\/result.json',                                    # 따옴표 밖 — 셸이 / 로 편다
+    r'cat {rd}\/sub\/..\/result.json',                           # 접어도 회차 안이다
+])
+def test_escaped_slash_inside_the_round_keeps_independence(tmp_path, monkeypatch, cmd):
+    """`\\/` 는 `/` 다 — 자기 회차를 가리키는 치환식은 회차 밖이 아니다(#20599). 파일로 쓴 글(Write)도 같다."""
+    _, rd = _round_paths(tmp_path)
+    cmd = cmd.format(rd=rd)
+    d, n = _checked(tmp_path, monkeypatch, cwd=str(tmp_path / 'wt'),
+                    extra_uses=[('Bash', {'command': cmd}),
+                                ('Write', {'file_path': f'{rd}/fix.sh', 'content': cmd.replace('$R', str(rd))})])
+    prov = P.provenance(str(d), n, 's1')
+    assert prov['ok'], prov['reason']
+
+
+@pytest.mark.parametrize('cmd', [
+    r"R={root}; sed -i 's/X/$R\/check\/2\/a.json/' /tmp/s.sh",    # 다른 회차
+    r"sed -i 's/X/{root}\/before\/1.png/' /tmp/s.sh",
+    r"sed -i 's/X/{root}\/after\/1.png/' /tmp/s.sh",
+    r"sed -i 's/X/{root}\/items.json/' /tmp/s.sh",
+    r"sed -i 's/X/{esc}\/after\/1.png/' /tmp/s.sh",              # 뿌리의 슬래시까지 모두 이스케이프
+    r'cat {root}\/after\/1.png',                                # 따옴표 밖
+    r'cat {root}/check/1\/..\/..\/after/1.png',                 # 회차에서 거슬러 나간다
+    r'cat {root}/check/1\/../2/result.json',
+    r'cat {root}/check/1\/$X/../../after/1.png',                # 잴 수 없는 `..`
+    r'cat {root}/check/10\/result.json',                        # 이름이 1 로 시작할 뿐인 다른 회차
+])
+def test_escaped_slash_outside_the_round_still_breaks(tmp_path, monkeypatch, cmd):
+    """#20599 이 푼 것은 회차 안을 가리키는 `\\/` 뿐이다 — 회차 밖 증거 자리는 그 꼴로 적어도 깨짐이다."""
+    root, _ = _round_paths(tmp_path)
+    cmd = cmd.format(root=root, esc=str(root).replace('/', r'\/'))
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': cmd})], cwd=str(tmp_path / 'wt'))
+    prov = P.provenance(str(d), n, 's1')
+    assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
+
+
+@pytest.mark.parametrize('cmd', [
+    # 이슈 #2581 확인자의 원문 세 꼴 — 파이프 뒤, for 안, here-doc 뒤
+    "cat {rd}/result.json | jq -r '.. | strings' | cut -c1-2500; ls {rd}",
+    'for i in 1 2; do echo "== $i"; jq -r \'.. | strings\' {rd}/item$i.json | cut -c1-700; done',
+    "cat > {rd}/b.sh <<'E'\nW=/opt\necho \"$(ls $W | wc -c)\"; it's\nE\nbash {rd}/b.sh\njq -r '..|strings' {rd}/b.json\n"
+    "cat > {rd}/c.js <<-E\n\tx\n\tE\nnode {rd}/c.js",
+    'jq .. {rd}/a.json',                                        # 따옴표 없이
+    'jq "..|.name?" {rd}/a.json',
+    'jq --arg k v --indent 2 -r -- \'[..|select(.k==$k)]\' {rd}/a.json',
+    'jq "..|select(.id==\\"$ID\\")" {rd}/a.json',                # 큰따옴표 속 변수는 낱말 하나다
+    r"""jq '"a \(..|strings) b"' {rd}/a.json""",               # 문자열에 끼운 식
+    "x=$(jq -c '..|numbers' {rd}/a.json); echo $x",
+    "ls {rd}/*.json | xargs jq '..|strings'",
+    "{capture} run --out {rd}/o.json -- jq -r '..|strings' {rd}/a.json",
+    """{capture} run --out {rd}/o.json -- bash -c "cat {rd}/a.json | jq -r '..|strings'" """,
+    "jq '..' <<< '[1]' > {rd}/a.json",
+    # 치환 속 — 독립 확인 1회차가 잡은 꼴
+    'n="$(jq -r \'..|strings\' {rd}/a.json | wc -l)"; echo "$n"',
+    'echo "줄 $(jq -r "..|strings" {rd}/a.json | grep -c "x (y)") 개"',
+    'echo "$(echo "$(jq \'..\' {rd}/a.json)")"',
+    "diff <(jq -S '..' {rd}/a.json) <(jq -S '..' {rd}/b.json)",
+    "echo `jq -r '..|strings' {rd}/a.json`",
+    "jq '..' {rd}/a.json > >(head -3)",
+    # 독립 확인 3회차가 잡은 꼴 — 따옴표로 이어 붙인 변수와, 한 낱말로 펴지는 옵션 값
+    """jq '..|select(.k=="'"$K"'")' {rd}/a.json""",
+    "{{ jq '..|strings' {rd}/a.json; echo; }} | head",
+    "ls {rd}/*.json | xargs -I{{}} jq '..|strings' {{}}",
+    "C={capture}; $C run --out {rd}/o.json -- jq -r '..|strings' {rd}/a.json",
+    """D={rd}; for f in a b; do jq -r --arg f "$f" '..|select(.k=="'"${{f}}"'")' "$D/$f.json"; done""",
+    """a=(1 2); n=($(jq '..|numbers' {rd}/a.json)); jq '..|strings' {rd}/b.json""",
+    """jq --arg d "$(date +%F)" --slurpfile s <(echo 1) '..|select(.d==$d)' {rd}/a.json""",
+    # 독립 확인 2회차가 잡은 꼴
+    r"find {rd} -name '*.json' -exec jq '..|strings' {{}} \;",
+    "find {rd} -name '*.json' -exec echo x ';' -exec jq '..|strings' {{}} +",
+    r"""find {rd} -exec sh -c "jq '..|strings' a.json" \;""",
+    r"""printf $'a\'b\n'; jq '..|strings' {rd}/a.json; echo "$(printf $'\'"')" """,
+])
+def test_jq_recursive_descent_keeps_independence(tmp_path, monkeypatch, cmd):
+    """jq 필터의 `..` 는 값을 재귀로 내려가는 연산자지 상위 폴더가 아니다(#20584). 파일로 쓴 글(Write)도 같다."""
+    _, rd = _round_paths(tmp_path)
+    cmd = cmd.format(rd=rd, capture=P.CAPTURE_CMD)
+    d, n = _checked(tmp_path, monkeypatch, cwd=str(tmp_path / 'wt'),
+                    extra_uses=[('Bash', {'command': cmd}),
+                                ('Write', {'file_path': f'{rd}/w.sh', 'content': cmd})])
+    prov = P.provenance(str(d), n, 's1')
+    assert prov['ok'], prov['reason']
+
+
+@pytest.mark.parametrize('cmd', [
+    "jq '..|strings' {root}/after/1.json",                      # 파일 인자가 회차 밖
+    "jq '..|strings' {root}/check/1/../2/result.json",
+    "cd {rd} && jq '..' ../../after/1.json",                    # 파일 인자의 상대경로
+    "ls {rd}; jq '..' $X/../a.json",                            # 잴 수 없는 파일 인자
+    "ls {rd}; jq -r '.. | strings' a.json; cat $X/../a",        # 이어진 명령
+    "ls {rd}; jq '..' a.json < $X/../a.json",                   # 리다이렉트 대상
+    "ls {rd}; jq -f $X/../p.jq a.json",                         # 필터를 파일에서 읽는다
+    "ls {rd}; jq -rf $X/../p.jq a.json",
+    "ls {rd}; jq -L $X/../lib '.' a.json",
+    "ls {rd}; jq --slurpfile a $X/../a.json '.' b.json",        # 옵션의 값
+    "ls {rd}; jq $OPT $X/.. '.' a.json",                        # 첫 낱말이 무엇인지 모른다
+    "ls {rd}; jq --moo $X/.. a.json",                           # 모르는 옵션
+    """ls {rd}; jq -r '"../../after/1.json"' a.json | xargs cat""",   # 문자열 속 경로
+    """ls {rd}; jq 'import "../../after/1" as $d; $d' a.json""",
+    """ls {rd}; jq '. # "\n | "../x"' a.json""",                # 주석 속 따옴표에 속지 않는다
+    'ls {rd}; jq "..$(cat $X/../a.json)" b.json',               # 필터 안에서 도는 셸 명령
+    "ls {rd}; jq {{..,$X/../a.json}}",                          # 중괄호가 낱말 둘로 편다
+    "ls {rd}; echo jq $X/../a.json",                            # jq 가 명령이 아니다
+    "ls {rd}; grep jq $X/../a.json",
+    "cat {rd}/a <<'E'\njq '..' a\nE2\ncat $X/../a.json",        # 끝 표지가 없는 here-doc
+    "cat > {rd}/a.sh <<'E'\ncat $X/../a.json\nE\njq '..' {rd}/a.json",   # here-doc 몸은 그대로 잰다
+    "cat > {rd}/a.sh <<'E'\nx\nE\ncat {root}/items.json",       # here-doc 뒤의 명령
+    "bash -c \"jq '..' a.json; cat {root}/items.json\"",
+    "ls {rd}; cat $(echo a) jq $X/../a.json",                   # 치환 뒤의 낱말은 바깥 명령의 인자다
+    "ls {rd}; cat $(echo a) jq ../../after/1.json",
+    "ls {rd}; cat <(echo a) jq ../../after/1.json",
+    "ls {rd}; jq <(echo .) ../../after/1.json",                 # 첫 낱말이 치환이면 필터를 모른다
+    """ls {rd}; echo "$(jq '..' $X/../a.json)" """,             # 치환 속 파일 인자
+    """ls {rd}; echo "$(jq '..' a.json; cat $X/../a.json)" """,
+    """ls {rd}; echo "$(jq '..' a.json)" $X/../a.json""",       # 치환 뒤
+    """ls {rd}; echo "$(case a in a) jq $X/../a;; esac)" """,   # 짝을 못 세면 그대로 잰다
+    """ls {rd}; echo '$(jq' $X/../a.json ')'""",                # 홑따옴표 속은 치환이 아니다
+    r"find {rd} -exec jq '..' $X/../a.json \;",
+    'cd {rd}; a=(v .); jq --arg k "${{a[@]}}" ../2/result.json',   # 낱말 둘로 펴진다 — 파일이 필터 자리로 보인다
+    'cd {rd}; set -- v .; jq --arg k "$@" ../2/result.json',
+    'cd {rd}; set -- v .; jq --arg k "${{@:1}}" ../2/result.json',
+    'cd {rd}; jq --arg k $V ../2/result.json',
+    'cd {rd}; a=(v .); r=a[@]; jq --arg k "${{!r}}" ../2/result.json',
+    'cd {rd}; a=(jq ../2/result.json); cat "${{a[1]}}"',         # 배열에 담은 낱말은 명령이 아니다
+    'cd {rd}; a=(x\njq ../2/result.json); cat "${{a[2]}}"',
+    'cd {rd}; declare -a a+=(jq ../2/result.json); cat "${{a[1]}}"',
+    # 실행할 때 -f 가 생기면 첫 낱말이 파일이다 — `/` 에 붙은 `..` 는 필터 자리여도 남긴다
+    'cd {rd}; o=-f; jq ../2/result.json $o a.json',
+    'cd {rd}; o=-f; jq ../2/result.json "$o" a.json',
+    'cd {rd}; echo -f a.json | xargs jq ../2/result.json',
+    'cd {rd}; jq ../2/result.json $(echo -f) a.json',
+    "cd {rd}; bash -c 'jq ../2/result.json $0 a.json' -f",
+    'cd {rd}; V=/2/result.json; o=-f; jq "..$V" $o a.json',
+    """cd {rd}; jq -n 'import "result" as $r {{search:"../2"}}; $r|..'""",
+    # 일어나지 않은 대입 — 원문에서 `"$o"` 가 옵션인지 필터인지 모른다
+    'cd {rd}; o=.items; [ -n "$X" ] && o=-r; jq "$o" ../2/result.json',
+    'cd {rd}; o=.items; (o=-r); jq "$o" ../2/result.json',
+    'cd {rd}; o=-r; printf -v o .items; jq "$o" ../2/result.json',
+    'cd {rd}; f() {{ local o=-r; }}; o=.items; f; jq "$o" ../2/result.json',
+    'cd {rd}; o=.items; [ -n "$X" ] && o=-r; jq "$o" {root}/check/1/../2/result.json',
+    'cd {rd}; cat ${{y:-(jq ../2/result.json )}}',
+    'cd {rd}; t="5 cat"; timeout $t jq ../2/result.json',
+    'cd {rd}; C=cat; [ -n "$X" ] && C=/opt/capture; $C run -- jq ../2/result.json',
+    'cd {rd}; PATH=.:$PATH jq ../2/result.json',
+    'cd {rd}; jq() {{ cat "$1"; }}; jq ../2/result.json',         # 새로 정의한 jq
+    'cd {rd}; jq --arg k $(echo v .) ../2/result.json',
+    'cd {rd}; ./jq ../2/result.json',                           # 이름만 같은 스크립트
+    'cd {rd}; jq "..$(cat ../2/result.json)" a.json',
+    r"find {rd} -exec cat {{}} \; jq $X/../a.json",
+    r"find {rd} -name jq $X/../a.json",
+    r"ls {rd}; jq $'..' $X/../a.json",
+    r"ls {rd}; printf $'\'' jq $X/../a.json",
+    "ls {rd}; F='../a'; cat $F/b",                              # 대입한 값은 경로로도 쓰인다
+])
+def test_paths_beside_a_jq_filter_still_break(tmp_path, monkeypatch, cmd):
+    """#20584 가 푼 것은 필터 인자 속 연산자 `..` 하나뿐이다 — 파일 인자, 옵션의 값, 문자열 속 경로, 이어진 명령,
+    확신 있게 못 읽은 모양은 그대로 깨짐이다."""
+    root, rd = _round_paths(tmp_path)
+    cmd = cmd.format(root=root, rd=rd)
+    d, n = _checked(tmp_path, monkeypatch, extra_uses=[('Bash', {'command': cmd})], cwd=str(tmp_path / 'wt'))
     prov = P.provenance(str(d), n, 's1')
     assert not prov['ok'] and prov['reason'].startswith('독립성 깨짐 — '), prov['reason']
 

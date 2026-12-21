@@ -65,7 +65,8 @@ class Response:
 
 
 def json_response(code, obj, headers=()):
-    return Response(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
+    # 짝 잃은 서로게이트(JSON 으로 올 수 있다)는 utf-8 로 못 바꾼다 — 오류 답이 보낸 칸 이름을 되울리다 연결이 응답 없이 끊기지 않게 글자로 푼다
+    return Response(code, json.dumps(obj, ensure_ascii=False).encode("utf-8", errors="backslashreplace"),
                     "application/json; charset=utf-8", tuple(headers))
 
 
@@ -182,7 +183,7 @@ class Router:
 # ── 기본 행 ───────────────────────────────────────────────────────────
 
 def health(req):
-    """`GET /api/v1/health` — 인증 없이 받는 유일한 끝점(2.3)."""
+    """`GET /api/v1/health` — 인증 없이 받는 끝점(2.3). 둘째는 `POST /install-code`(이슈 #20572, `server/api.py`)다."""
     conn = db.connect()
     try:
         ep = db.epoch(conn)
@@ -193,14 +194,15 @@ def health(req):
 
 
 def default_routes():
-    """서버의 라우트 표 — `health`, 이슈 API(`server/api.py`, 리포트·첨부는 `server/blobs.py`), 포털 일곱 화면과
+    """서버의 라우트 표 — `health`(로그인·연결 토큰 없이 받는 끝점 다섯의 하나 — 나머지 넷은 `api.routes` 의 `install-code`(설치 코드가 문이다)와 `appapi` 의 `send`·`permit/addr`·`permit/off`(허가증이 문이다)다), 이슈 API(`server/api.py`, 리포트·첨부는 `server/blobs.py`), 폰 앱 끝점(`server/appapi.py`), 포털 여덟 화면과
     로그인(`server/portal.py`). 둘이 이 모듈의 `Route`·`ApiError` 를 쓰므로 여기서 늦게 싣는다."""
-    from server import api, portal, relay
+    from server import api, appapi, portal, relay
     return Router([
         Route("GET", "/api/v1/health", health, name="health"),
         *api.routes(),
         *portal.routes(),
         *relay.routes(),
+        *appapi.routes(),
     ])
 
 
@@ -357,10 +359,12 @@ def make_server(host=None, port=None, router=None, base=None):
 
 def start_problem():
     """서버를 띄우면 안 되는 사유 — 괜찮으면 빈 값. 접두 꼴(`conf.base_path` 가 SiteError)과 가짜 GitHub 로그인이 사본
-    서버 꼴이 아닌 설정에서 켜진 경우(`webauth.fake_problem`). 사내 주소 꼴(`conf.lan_url` 이 SiteError)도 접두처럼 그대로 낸다."""
+    서버 꼴이 아닌 설정에서 켜진 경우(`webauth.fake_problem`). 사내 주소 꼴(`conf.lan_url` 이 SiteError)과 공개 저장소 주소 꼴(`conf.public_repo`, 설치 명령에 든다)와 Firebase 키 경로 꼴(`conf.firebase_key_file`)도 접두처럼 그대로 낸다."""
     from server import webauth
     conf.base_path()
     conf.lan_url()
+    conf.public_repo()
+    conf.firebase_key_file()
     why = webauth.fake_problem()
     return f"WATCHDOG_GITHUB_FAKE 는 시험용 사본 서버에서만 켠다 — {why}" if why else ""
 

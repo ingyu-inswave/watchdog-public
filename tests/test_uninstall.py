@@ -65,7 +65,7 @@ def test_uninstall_with_systemd_round_trip(tmp_path, stub):
     두 번째는 「이미 없다」만, 다시 설치하면 남긴 데이터로 선다."""
     w = _world(tmp_path, stub, FAKE_SYSTEMCTL_UN)
     env = w.env(WATCHDOG_OPS=stub)
-    w.run_ok("--name", "시험", "--webhook-file", str(w.hook_file), stdin="\ny\n", env=env)
+    w.run_ok("--name", "시험", "--webhook-file", str(w.hook_file), stdin="y\n", env=env)
     unit_dir = w.home / ".config" / "systemd" / "user"
     ours = sorted(p.name for p in unit_dir.iterdir() if p.is_file())
     assert "console.service" in ours and any(n.endswith(".timer") for n in ours)
@@ -105,7 +105,7 @@ def test_uninstall_with_systemd_round_trip(tmp_path, stub):
 
     # 다시 설치 — 남긴 토큰·설정으로 선다
     token = (w.home / ".watchdog" / "token").read_text()
-    w.run_ok("--name", "시험", "--webhook-file", str(w.hook_file), stdin="\ny\n", env=env)
+    w.run_ok("--name", "시험", "--webhook-file", str(w.hook_file), stdin="y\n", env=env)
     assert (w.home / ".watchdog" / "token").read_text() == token
     assert (unit_dir / "console.service").exists() and os.path.islink(link)
 

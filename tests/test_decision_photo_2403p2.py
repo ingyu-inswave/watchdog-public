@@ -36,12 +36,13 @@ ONE = "[결정 필요] 화면 머리 색 — 1) 그대로 2) 강조색 · 기본
 # ── 판 사진 줄(Task A) ─────────────────────────────────────────────────────
 
 def test_one_decision_panel_shows_photo_row_in_its_block():
-    """결정 하나 — 블록 끝에 「사진」 줄(접지 않는다), 사진·카메라 고르기 둘. 판은 복제본이라 id·for 가 없다."""
+    """결정 하나 — 블록 끝에 「파일」 줄(접지 않는다), 사진·카메라·파일 고르기 셋. 판은 복제본이라 id·for 가 없다."""
     h = _render([_row(ONE)])
     blk = re.search(r'<fieldset class="dp-d".*?</fieldset></fieldset>', h, re.S).group(0)
-    pics = re.search(r'<fieldset class="dp-q dp-pics" data-dp-pics><legend>사진</legend>.*?</fieldset>', blk, re.S).group(0)
-    assert pics.count('type="file"') == 2 and pics.count("data-dp-pick") == 2
+    pics = re.search(r'<fieldset class="dp-q dp-pics" data-dp-pics><legend>파일</legend>.*?</fieldset>', blk, re.S).group(0)
+    assert pics.count('type="file"') == 3 and pics.count("data-dp-pick") == 3
     assert 'accept="image/*,.heic,.heif" multiple' in pics and 'accept="image/*" capture="environment"' in pics
+    assert '<input type="file" class="dp-in" data-dp-pick multiple>' in pics      # 「파일」 칸은 거르지 않는다(이슈 #20600)
     for slot in ("data-dp-tray hidden", "data-dp-cap", "data-dp-tiles", "data-dp-mode hidden", "data-dp-prog",
                  "data-dp-msg"):
         assert slot in pics, slot
@@ -54,7 +55,7 @@ def test_one_decision_panel_shows_photo_row_in_its_block():
 
 
 def test_many_decisions_fold_photo_row_per_block():
-    """결정 여럿 — 블록마다 접힌 「사진 붙이기」(그 블록 안에서 펴진다). 사진이 어느 결정에 붙나를 자리로 답한다."""
+    """결정 여럿 — 블록마다 접힌 「파일 붙이기」(그 블록 안에서 펴진다). 사진이 어느 결정에 붙나를 자리로 답한다."""
     h = _render([_row(ONE, did=11, seq=1), _row(SEED, did=12, seq=2)])
     blocks = re.findall(r'<fieldset class="dp-d" data-did="(\d+)".*?(?=<fieldset class="dp-d"|<details class="dp-note")', h, re.S)
     assert blocks == ["11", "12"]
@@ -62,7 +63,7 @@ def test_many_decisions_fold_photo_row_per_block():
         blk = h[h.index(f'data-did="{did}"'):]
         blk = blk[:blk.index("</details>") + len("</details>")]
         assert '<details class="dp-phd dp-pics" data-dp-pics><summary>' in blk and f"{dp.PANEL_PICS_FOLD}</summary>" in blk
-    assert h.count('<details class="dp-phd') == 2 and "<legend>사진</legend>" not in h
+    assert h.count('<details class="dp-phd') == 2 and "<legend>파일</legend>" not in h
 
 
 def test_card_drawer_and_panel_share_pick_tiles():
@@ -95,7 +96,7 @@ def test_pages_with_the_panel_load_the_shared_sender_first():
 def test_panel_photo_css_uses_shell_tokens_only():
     """새 색 값 없이 셸 토큰만(판 사진 줄·그림 줄) · 터치에서 빼기 누름 자리 44px · 갈래 단추가 없다."""
     css = ui.CSS
-    a = css.index("/* 판 사진 줄(이슈 #2403 판 2")
+    a = css.index("/* 판 파일 줄(이슈 #2403 판 2")
     b = css.index("/* 그림 덮개(#2245 판 3")
     block = re.sub(r"/\*.*?\*/", "", css[a:b], flags=re.S)
     assert re.search(r"#[0-9a-fA-F]{3,8}\b", block) is None and "rgb(" not in block
@@ -113,7 +114,7 @@ def _answered(conn, n, *, delete=()):
     did = tracker.add_decision(conn, iid, title="어느 쪽", body="b", options=["가", "나"])
     code, _b, _l = dmod.handle_answer(did, {"opt": ["1"]}, [_img(f"p{i}.png", PNG) for i in range(n)])
     assert code == 200
-    fids = [f for _n, f in dmod.answer_images(tracker.get_decision(conn, did)["answer"])]
+    fids = [f for _n, f in dmod.answer_attached(tracker.get_decision(conn, did)["answer"])[0]]
     for k in delete:
         issue_file.delete(conn, iid, fids[k])
     return iid, did, fids
@@ -139,7 +140,7 @@ def test_got_strip_plus_n_from_six(conn):
     got = dmod.answer_strip(row)
     assert got.count(" hidden") == 2 and '<span class="n">+3</span>' in got
     # 첫 장 이름에 꼬리 머리가 붙지 않는다(칸의 aria-label — 사본 콘솔 실측에서 「답 그림 7장(Read 도구로…): p0.png」이었다)
-    assert [n for n, _f in dmod.answer_images(row["answer"])][:2] == ["p0.png", "p1.png"]
+    assert [n for n, _f in dmod.answer_attached(row["answer"])[0]][:2] == ["p0.png", "p1.png"]
     assert "Read 도구로" not in got
 
 
@@ -161,7 +162,7 @@ def test_revert_view_row_has_strip(conn):
     iid = tracker.create(conn, "자동 확정 그림", size="S")
     did = tracker.add_decision(conn, iid, title="자동", body="b", options=["가", "나"])
     fid = issue_file.save(conn, iid, "a.png", PNG, "")
-    tail = dmod.answer_images_suffix([("a.png", fid, issue_file.path_for(iid, fid))])
+    tail = dmod.answer_files_suffix([("a.png", fid, issue_file.path_for(iid, fid))])
     tracker.answer_decision(conn, did, answer="1) 가" + tail, answer_opt=1, by="default-auto")
     conn.commit()
     h = dmod.render_page("tok", {"f": ["revert"]})
@@ -182,7 +183,7 @@ def test_timeline_strip_sits_outside_the_fold_with_deleted_marks(conn):
 
 def test_decision_log_line_shows_count_only():
     """`[결정]` 로그 줄은 글 「— 답 그림 n장」만(경로 꼬리 안 보이게) — 저장 글은 그대로, 다른 줄·사람 글은 손대지 않는다."""
-    tail = dmod.answer_images_suffix([("a.png", 3, "/x/files/9/3"), ("b.png", 4, "/x/files/9/4")])
+    tail = dmod.answer_files_suffix([("a.png", 3, "/x/files/9/3"), ("b.png", 4, "/x/files/9/4")])
     line = f"[결정] 어느 쪽 → 1) 가{tail}"
     assert dmod.log_line_text(line) == "[결정] 어느 쪽 → 1) 가 — 답 그림 2장"
     assert dmod.log_line_text(f"[기본값 적용] 어느 쪽 → 1) 가 (자동 기본값){tail}") \

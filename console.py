@@ -61,6 +61,7 @@ import made_view  # noqa: E402 — 이슈 화면 「만든 순」 보기(이슈 
 import newissue  # noqa: E402 — 이슈 화면 「새 이슈 판」(이슈 #2344 판 3)
 import inbox  # noqa: E402
 import markbatch  # noqa: E402 — 팀원 콘솔의 보낼 마크 묶음(이슈 #20442)
+import markonce  # noqa: E402 — 같은 마크는 한 번만 담는다(이슈 #20568)
 import teammarks  # noqa: E402 — 팀 포털 화면 마크 불러오기(이슈 #2182)
 import teamjobs  # noqa: E402 — 팀 작업 손잡이·지난 실행 라우트(이슈 #20223 판 3)
 import teampromote  # noqa: E402 — 팀으로 올린 대화의 새 번호(이슈 #20544)
@@ -176,6 +177,9 @@ import steward  # noqa: E402 — 이슈 관리인(이슈 #914)
 import subbrake  # noqa: E402 — subagent 맥락 브레이크 설정 내보내기(이슈 #20341)
 import tracker  # noqa: E402
 import tooldoor  # noqa: E402 — 바깥 도구 문 `/api/tool/v1/`(이슈 #20434 판 2)
+import applink  # noqa: E402 — 모바일 앱에 폰 잇기(이슈 #20594): 코드 받기
+import appdoor  # noqa: E402 — 앱 문 `/api/app/`(이슈 #20594)
+import app_view  # noqa: E402 — 설정 「폰 앱」 카드의 끊기 주소와 돌아갈 곳(이슈 #20594)
 import tooltoken  # noqa: E402 — 도구 토큰 표(이슈 #20434 판 2)
 import workspan  # noqa: E402 — 리포트 알림의 「일 아직」 한 줄(이슈 #20134 판 B)
 import scope  # noqa: E402 — 보는 저장소 낱말과 쿠키(이슈 #20179 판 4)
@@ -1129,7 +1133,7 @@ def report_thumb_ids(path):
 
 
 def parse_file_path(path):
-    """/issues/<id>/file/<fid>[/delete|/img|/media|/note] → (id, fid, sub). 어긋나면
+    """/issues/<id>/file/<fid>[/delete|/img|/media|/note|/small] → (id, fid, sub). 어긋나면
     (None, None, ''). parse_report_path 의 미러 — 세그먼트 4~5 라 같은 이유로
     parse_issue_path 밖에서 푼다('²' 함정 포함)."""
     parts = path.strip("/").split("/")
@@ -1137,7 +1141,7 @@ def parse_file_path(path):
             or not parts[1].isdecimal() or not parts[3].isdecimal()):
         return None, None, ""
     sub = parts[4] if len(parts) == 5 else ""
-    if sub not in ("", "delete", "img", "media", "note"):
+    if sub not in ("", "delete", "img", "media", "note", "small"):
         return None, None, ""
     try:
         return int(parts[1]), int(parts[3]), sub
@@ -3068,6 +3072,12 @@ POST_ROUTES = routes.Registry([
     # 본문 상한은 읽기 전에 413(`post_max_bytes`) 으로 가른다
     routes.Route("POST", "prefix", tooldoor.PREFIX, "_tool_door_post",
                  auth="tool", body="json", resp="json", max_bytes=lambda: tooldoor.MAX_BODY, name="/api/tool/<v>/<끝>"),
+    # 모바일 앱 폰 잇기(이슈 #20594) — 코드는 화면이 받는다(화면 토큰 머리). 나머지는 앱 토큰 머리 `X-WD-App-Token` 을 `appdoor.handle` 이 잰다.
+    # 플러그인 POST 는 폼 토큰을 강제해 앱 토큰 문이 될 수 없으니 핵심 라우트다. 사외 길(중계)에서도 받는다 — 중계는 이 머리를 남긴다
+    routes.Route("POST", "exact", "/api/app/code", "_post_api_app_code",
+                 auth="header", body="none", resp="json", name="/api/app/code"),
+    routes.Route("POST", "prefix", appdoor.PREFIX, "_app_door_post",
+                 auth="tool", body="json", resp="json", max_bytes=lambda: appdoor.MAX_BODY, name="/api/app/<끝>"),
     # 도구 토큰 관리(이슈 #20434 판 2) — `bin/` 도구와 설정 화면이 부른다(add·list·off). 공유 토큰 머리, 본문은 urlencode 폼, 응답 JSON
     routes.Route("POST", "prefix", "/api/tooltoken/", "_post_api_tooltoken",
                  auth="header", body="form", resp="json", name="/api/tooltoken/<action>"),
@@ -3262,6 +3272,9 @@ POST_ROUTES = routes.Registry([
     # PC 등록 카드의 동작(이슈 #20228 판 2) — 동작마다 따로 폼이라 길도 따로다. 성공은 303 으로 `back` 이 고른 곳, 거절은 까닭 화면.
     *(routes.Route("POST", "exact", p, "_post_pc_form",
                    auth="field", body="form", resp="html", max_bytes=8 * 1024, name=p) for p in pc_view.FORM_PATHS),
+    # 설정 화면 「폰 앱」 카드의 끊기(이슈 #20594) — 폼 하나, 성공은 303 으로 그 카드에 돌아온다
+    routes.Route("POST", "exact", app_view.OFF_PATH, "_post_app_off",
+                 auth="field", body="form", resp="html", max_bytes=2 * 1024, name=app_view.OFF_PATH),
     # 설정 화면 「내 링크」·「켤 때 빠진 것」 카드의 동작(이슈 #20434) — fetch 전용, 응답은 갈아 끼울 카드가 든 JSON. 되돌리기는 지운 행을,
     # 폼은 2000자 주소를 싣는다(한글이면 글자마다 아홉 바이트).
     *(routes.Route("POST", "exact", p, "_post_my_links",
@@ -4169,8 +4182,8 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
         if (shell.get("home") or "") != ui._HOME:
             ui.set_home(shell.get("home") or "")
         tools = shell.get("tools") or {}
-        if tools != ui.tools_shell():              # 「도구 모두」 차례·숨김(이슈 #20252) — 저장 뒤 짓기 프로세스도 따라온다
-            ui.set_tools(tools.get("order") or (), tools.get("hide") or ())
+        if tools != ui.tools_shell():              # 「도구 모두」 차례·숨김(이슈 #20252)·묶음 이름·지운 묶음(#20514) — 저장 뒤 짓기 프로세스도 따라온다
+            ui.set_tools(tools.get("order") or (), tools.get("hide") or (), tools.get("names"), tools.get("gone") or ())
         names = shell.get("names") or {}
         if names != ui.names_shell():              # 메뉴 이름(이슈 #20485) — 저장 뒤 짓기 프로세스도 따라온다
             ui.set_names(names.get("name") or {}, names.get("tab") or {})
@@ -5022,7 +5035,8 @@ class Handler(BaseHTTPRequestHandler):
                     sq = _drop_query_key(_drop_query_key(_drop_query_key(u, ui.STAGE_SHELL_PARAM), stageshell.HIST_PARAM),
                                          stageshell.MENU_PARAM).query
                     target = app + ("?" + sq if sq else "")
-                    self._send_bytes(200, stageshell.render_shell(target, stamp=changes.stamp()).encode(),
+                    self._send_bytes(200, stageshell.render_shell(target, stamp=changes.stamp(),
+                                                                  menu_rows=desk._flag(q, stageshell.MENU_PARAM, "1")).encode(),
                                      "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
                     _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 200)
                     return
@@ -5728,13 +5742,17 @@ class Handler(BaseHTTPRequestHandler):
                 # CSP 가 막은 표면(임의 HTML → 토큰 탈취)이 다시 열린다.
                 # 헤더는 issue_file_view.download_headers 가 SOT(octet-stream +
                 # nosniff + attachment).
-                fiid, fid = file_view_ids(u.path)
+                # `/small` 은 세션이 읽을 줄인 사본이고 못 줄이면 원본이다(이슈 #20568 판 3). 헤더는 같다.
+                fiid, fid, fsub = parse_file_path(u.path)
+                small = fsub == "small"
+                if not small:
+                    fiid, fid = file_view_ids(u.path)
                 data, frow, moved_to = None, None, None
                 if fiid is not None:
                     conn = tracker.connect()
                     try:
                         frow = tracker.get_file(conn, fiid, fid)
-                        data = issue_file_view.body(conn, fiid, fid)
+                        data = (issue_file_view.small_body if small else issue_file_view.body)(conn, fiid, fid)
                         if frow is None:
                             # 서버 번호로 바꿔 단 임시 첨부의 옛 번호(이슈 #2294 판 C 3.5) — 대응표가 새 번호로 넘긴다.
                             import migrate
@@ -5743,7 +5761,7 @@ class Handler(BaseHTTPRequestHandler):
                         conn.close()
                 if moved_to is not None:
                     # 주소는 만들어 낸다(받은 경로를 되울리지 않는다).
-                    self._redirect(f"/issues/{int(fiid)}/file/{int(moved_to)}")
+                    self._redirect(f"/issues/{int(fiid)}/file/{int(moved_to)}{'/small' if small else ''}")
                     return
                 if data is None or frow is None:
                     code, body = 404, _page(
@@ -6358,9 +6376,15 @@ class Handler(BaseHTTPRequestHandler):
                     code, body = 200, _page(f"인박스 조회 실패: {e}",
                                             title="인박스", active="/inbox")
             elif u.path == "/inbox/mark":
-                # 화면 마킹 알약(이슈 #1120) — 열린 묶음과 마크 수. 읽기만 한다.
+                # 화면 마킹 알약(이슈 #1120) — 열린 묶음과 마크 수. 읽기만 한다. `id` 를 주면 그 마크를 받았는지도 답한다(이슈 #20568) —
+                # 답을 못 듣고 떠난 화면의 다음 화면이 묻는다. `at` 은 보낸 주소다(담기가 아니면 세션 갈래).
+                q = urllib.parse.parse_qs(u.query)
                 try:
                     code, obj = 200, inbox.mark_status()
+                    if q.get("id"):
+                        obj["sent"] = markonce.state((q.get("at") or [u.path])[0], q["id"][0])
+                        if obj["sent"]["state"] == "none":
+                            obj["sent"]["up"] = markonce.up()     # 보낸 뒤에 다시 떴으면 잊은 것이다 — 「담지 못했다」고 못 한다
                 except Exception as e:  # noqa: BLE001 — 알약 하나가 화면을 죽이면 안 된다
                     code, obj = 500, {"error": str(e) or e.__class__.__name__}
                 self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(),
@@ -7581,6 +7605,42 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._tool_door(u, data)
 
+    def _app_door_send(self, code, obj):
+        """앱 문의 답 한 건 — 머리 셋(`tooldoor.HEADERS`)을 달아 JSON 으로."""
+        hdrs = dict(tooldoor.HEADERS)
+        ctype = hdrs.pop("Content-Type")
+        self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), ctype, tuple(hdrs.items()))
+
+    def _app_door_post(self, u, length):
+        """POST /api/app/<link|push|seen|unlink> — 413 은 라우팅 앞에서 갈렸다. 모르는 끝과 토큰 머리가 없거나 꼴이 틀린 요청은 DB 를
+        열기 전에 거절하고(`appdoor.precheck`), 토큰·코드는 `appdoor.handle` 이 잰다. DB 가 잠겨 못 열면 503. 감사 줄엔 경로와
+        상태만 남긴다(토큰·코드·본문은 적지 않는다)."""
+        data = self.rfile.read(length) if length else b""
+        bad = appdoor.precheck(u.path, self.headers)
+        if len(data) != length:
+            code, obj = 400, {"error": "input", "message": "본문이 끊겼다"}
+        elif bad is not None:
+            code, obj = bad
+        else:
+            conn = None
+            try:
+                conn = tracker.connect()
+                code, obj = appdoor.handle(conn, u.path, self.headers, data)
+            except Exception as e:  # noqa: BLE001 — 문은 늘 JSON 으로 답한다
+                code, obj = appdoor.error_for(e)
+                if code == 500:
+                    traceback.print_exc(file=sys.stderr)
+            finally:
+                if conn is not None:
+                    conn.close()
+        _log("POST", u.path, bool(self.headers.get("X-WD-App-Token")), code)
+        self._app_door_send(code, obj)
+
+    def _post_api_app_code(self, u, length):
+        """POST /api/app/code — 화면 토큰은 표가 이미 쟀다(`_run_post_route`). 폰 잇기 코드 하나(60초, 한 번)를 준다."""
+        _log("POST", u.path, True, 200)
+        self._app_door_send(200, {"code": applink.new_code(), "ttl": applink.CODE_TTL})
+
     def _post_api_tooltoken(self, u, length):
         """POST /api/tooltoken/<add|list|off> — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`). 원문 토큰은 `add` 의 201 답에만 실린다 —
         `_log` 에는 경로만 남기고 본문·답은 적지 않는다."""
@@ -8067,15 +8127,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post_inbox_mark(self, u, length):
         """POST /inbox/mark — 화면 마킹 담기(이슈 #1120, 자리 여럿 #20485 판 2). 본문 꼴 둘을 Content-Type 으로 가른다: urlencoded(그림 없음,
-        옛 꼴 `token=…&payload=<JSON>`)와 multipart(같은 두 칸 + 그림 `pic<n>`). 응답은 알약 재료 JSON `{id, group, n}`."""
+        옛 꼴 `token=…&payload=<JSON>`)와 multipart(같은 두 칸 + 그림 `pic<n>`). 응답은 알약 재료 JSON `{id, group, n}`.
+        폼 칸 `id`(마크의 id, 이슈 #20568)가 있으면 같은 것이 또 와도 한 번만 담는다(`markonce.run`) — 세션 갈래도 같다."""
         fields, files = self._mark_fields(length)
         if fields is None:
             code, obj = 400, {"error": "본문이 끊겼거나 multipart 폼이 아니다 — 담지 않았다"}
         elif not auth.form_ok((fields.get("token") or [""])[0]):
             code, obj = 403, {"error": "토큰 불일치"}
         else:
-            code, obj = inbox.handle_mark((fields.get("payload") or [""])[0],
-                                          pics={f["name"]: f["data"] for f in files})
+            payload, pics = (fields.get("payload") or [""])[0], {f["name"]: f["data"] for f in files}
+            code, obj = markonce.run(u.path, (fields.get("id") or [""])[0], payload, pics,
+                                     lambda: inbox.handle_mark(payload, pics=pics))
         self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(),
                          "application/json; charset=utf-8", (("X-Content-Type-Options", "nosniff"),))
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
@@ -8139,8 +8201,9 @@ class Handler(BaseHTTPRequestHandler):
         elif not auth.form_ok((fields.get("token") or [""])[0]):
             code, obj = 403, {"error": "토큰 불일치"}
         else:
-            code, obj = sessionchat_mark_send(sessionchat_mark_iid(u.path), (fields.get("payload") or [""])[0],
-                                              pics={f["name"]: f["data"] for f in files})
+            payload, pics = (fields.get("payload") or [""])[0], {f["name"]: f["data"] for f in files}
+            code, obj = markonce.run(u.path, (fields.get("id") or [""])[0], payload, pics,
+                                     lambda: sessionchat_mark_send(sessionchat_mark_iid(u.path), payload, pics=pics))
         self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(),
                          "application/json; charset=utf-8",
                          (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
@@ -8400,6 +8463,28 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(code, ui.page("PC", ui.alert("저장 못 했다", res, "")
                                          + f'<p class="meta"><a href="{ui.url("/settings#sec-pc")}">돌아가기</a></p>',
                                          active="/settings"))
+        _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_app_off(self, u, length):
+        """POST /settings/app/off — 「폰 앱」 카드의 끊기(이슈 #20594). 토큰은 본문 필드라 여기서 잰다. 폰 번호는 글이 아닌 값·없는 폰·이미 끊긴 폰
+        모두 같은 답이다(끊긴 채로 카드에 돌아온다) — 번호로 폰의 있고 없음을 캐지 못하게 한다."""
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        if not auth.form_ok((form.get("token") or [""])[0]):
+            code = 403
+            self._send(code, _page("토큰 불일치", active="/settings"))
+        else:
+            code = 303
+            raw_id = (form.get("id") or [""])[0].strip()
+            if raw_id.isascii() and raw_id.isdigit() and len(raw_id) < 10:
+                conn = tracker.connect()
+                try:
+                    applink.off(conn, int(raw_id))
+                finally:
+                    conn.close()
+            self.send_response(303)
+            self.send_header("Location", app_view.BACK)
+            self.end_headers()
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
     def _post_my_links(self, u, length):
@@ -8828,6 +8913,9 @@ class Handler(BaseHTTPRequestHandler):
                     # 표로 온 `/show/` 의 413 은 격리 머리를 달아야 글 없는 404 로 접히지 않는다(이슈 #20059 판 2)
                     sp = showroute.split(u.path)
                     showroute.send_error(self, showroute.front(self, sp[0]) if sp else "", 413, msg)
+                    return
+                if u.path.startswith(appdoor.PREFIX):
+                    self._app_door_send(413, {"error": "big", "message": "요청 본문이 너무 크다"})
                     return
                 if u.path.startswith(tooldoor.PREFIX):
                     # 바깥 도구 문의 413 도 v1 오류 꼴 JSON 이다(머리 셋 포함) — 도구는 `{"v","error","code"}` 만 읽는다

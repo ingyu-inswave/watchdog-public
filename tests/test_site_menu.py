@@ -180,7 +180,7 @@ def test_hiding_every_item_drops_the_group():
     items = _paths(ui.SUBNAV["/inbox"])          # 플러그인 칸(비서)까지 — 켠 플러그인마다 다르다
     ui.apply_hidden(items)
     assert "/inbox" not in _paths(ui.NAV) and "/inbox" not in ui.SUBNAV
-    assert "인박스" not in ui.nav("/issues")
+    assert "챙기기" not in ui.nav("/issues")
     assert set(items) <= set(_paths(ui.hidden_rows()))
     assert ui.GROUP["/inbox"] == "/inbox"                                           # 주소의 켜짐 묶음은 그대로
 

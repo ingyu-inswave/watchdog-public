@@ -41,7 +41,7 @@ def test_saved_menu_and_keys_with_removed_screens_load_quietly(monkeypatch):
 
 def test_projects_reachable_from_search_window():
     it = {i.key: i for i in namesrc.screen_items()}["a:/projects"]
-    assert (it.name, it.href, it.loc) == ("프로젝트", "/projects", "작업")
+    assert (it.name, it.href, it.loc) == ("프로젝트", "/projects", "업무")
 
 
 def test_project_detail_head_links_all_projects():

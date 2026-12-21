@@ -38,7 +38,9 @@ def screens():
 
     **모집단은 `ui.drawer_items()` 다 — SUBNAV 만 돌면 안 된다**(이슈 #412 M4).
     드로어 전용 화면(`ui.DRAWER_EXTRA`)이 레일에는 서는데 여기 없으면, `/keys`
-    의 칸 목록에서 빠지고 `g` 배지가 그 한 줄만 빈다."""
+    의 칸 목록에서 빠지고 `g` 배지가 그 한 줄만 빈다.
+
+    묶음 이름과 차례는 늘 공장 꼴이다(이슈 #20514) — 내 메뉴가 빈 기본 모양이 읽는 표라서다. 접힌 메뉴는 `ui.fold_screens()` 를 읽는다."""
     out = []
     for gpath, glabel, _ic in ui.NAV:
         items = ui.drawer_items(gpath, glabel, _ic)
@@ -55,9 +57,9 @@ SEARCH_ONLY = (("/usage", "토큰 사용량"),)
 
 
 def search_only():
-    """검색 창에만 서는 화면의 (path, label, group_label) — 그룹은 `ui.GROUP` 이 가리키는 메뉴 묶음의 이름, 없으면 ""."""
-    names = {g: label for g, label, _ic in ui.NAV}
-    return [(p, label, names.get(ui.GROUP.get(p, ""), "")) for p, label in SEARCH_ONLY]
+    """검색 창에만 서는 화면의 (path, label, group_label) — 그룹은 그 화면이 켜는 묶음의 지금 이름
+    (`ui.group_label_of`, 이슈 #20514 — 내 묶음 이름을 따르고, 그 묶음을 지웠으면 "")."""
+    return [(p, label, ui.group_label_of(p)) for p, label in SEARCH_ONLY]
 
 
 def slots():

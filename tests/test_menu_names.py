@@ -72,7 +72,7 @@ def test_every_menu_surface_draws_my_name(named):
 def test_default_shape_keeps_my_screen_names_and_factory_groups(named):
     named(NAMES, mine=[])
     assert not ui.folded()
-    assert "결정할 것" in ui.drawer("/issues") and "작업" in ui.nav("/issues")
+    assert "결정할 것" in ui.drawer("/issues") and "업무" in ui.nav("/issues")
 
 
 def test_page_title_follows_only_the_factory_title(named):
@@ -88,6 +88,21 @@ def test_hidden_rows_and_menu_ver(named, monkeypatch):
     v1 = ui.menu_ver()
     ui.set_names({"/repos": "저장소 목록"}, {"/issues": "일"})
     assert ui.menu_ver() != v1
+
+
+def test_menu_ver_follows_stored_tools_only(named):
+    """「도구 모두」 저장값(#20514)도 메뉴 판에 든다 — 폰 단계 껍데기가 새 묶음을 받는다. 저장값이 없으면 종전 값 그대로다."""
+    import hashlib
+    named()
+    bare = ui.menu_ver()
+    assert bare == hashlib.sha256(("\n".join(ui.first_tier()) + "\nretap=" + ui._NAV_RETAP).encode()).hexdigest()[:8]
+    seen = {bare}
+    for args in (((("/issues", ("/repos",)),), ()), ((), ("/live",)), ((), (), {"/issues": "일"}), ((), (), {}, ("/inbox",))):
+        ui.set_tools(*args)
+        seen.add(ui.menu_ver())
+    assert len(seen) == 5
+    ui.set_tools((), ())
+    assert ui.menu_ver() == bare
 
 
 def test_prebuilt_pages_carry_my_names(named):

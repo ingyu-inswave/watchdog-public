@@ -15,6 +15,7 @@
 status` 만 함수 안에서 diff_report 를 부른다.
 """
 import argparse
+import ast
 import fnmatch
 import glob
 import json
@@ -23,6 +24,7 @@ import re
 import shlex
 import subprocess
 import sys
+import warnings
 from datetime import datetime
 
 # 테스트가 홈을 안 건드리게 뿌리를 환경변수로 옮길 수 있다.
@@ -1160,13 +1162,97 @@ def _glued(text):
             or (m.end() < len(text) and text[m.end()] in _GLUE_AFTER)}
 
 
-def _loose_dotdot(word, glued):
+# 코드가 도구에 넘기는 와일드카드 이름 — `a('es_search', index='logs_a_*/../logs_b_*')`, `['x', 'a_*/../b_*']`,
+# `"index":"a_*/../b_*"`(#20590). 따옴표 글 하나가 통째로 한 이름이고, 함수 인자·목록 원소·객체 값 자리에 선다.
+# 따옴표 안의 `*` 는 셸도 open() 도 펴지 않으니 `a_*` 라는 폴더가 없는 한 파일로 열리지 않는다. 셸 배열
+# (`X=('a*/../b')`)은 나중에 펴질 수 있어 뺀다.
+_CODE_NAME = re.compile(r"""(?:(?<!=)\(|\[|,|\{|(?<=['"])\s*:)\s*(?:\w+\s*=\s*)?(?P<q>\\?['"])"""
+                        r"""(?P<name>[^\s'"`;&|()<>=,$\\{}~/][^\s'"`;&|()<>=,$\\{}]*)(?P=q)(?=\s*[,)\]}])(?!\]\+?=(?!=))""")
+# 이름을 펴거나 셸에 넘길 수 있는 글 — 하나라도 있으면 와일드카드 이름도 경로로 본다.
+_EXPANDS = re.compile(
+    r'normpath|urljoin|abspath|realpath|resolve|dirname|pathlib|rename|glob|symlink|\bln\b|subprocess|popen|spawn|exec|eval|system\s*\(|\$\(|`|<\('
+    r'|\bread\b(?!\s*\()|\b(?:mapfile|readarray|xargs|parallel|chmod|[gm]?awk|perl|ruby)\b|\$\{?(?:SHELL|_|BASH_\w+)\b|\bIFS=|\w\s*\(\)\s*[({]|\bfunction\s+[\w.-]+\s*(?:\(\)\s*)?[({]|\balias\b|\bnew URL\b|%2e'
+    r'|(?:^|[\s;|&(/])(?:(?:ba|z|da|k|c|tc|fi)?sh|source)(?=[\s;|&()<>]|$)'
+    r"""|(?:^|\s)\{\s*(?:'[^':\n]*'|"[^":\n]*")\s*,"""                # 셸의 중괄호 목록 `{'a','b'}`
+    r'|\b(?:read|scan)_\w|polars|duckdb', re.I)
+
+
+# here-doc 하나를 통째로 — 몸에 적은 코드를 꺼낼 때 쓴다(명령을 읽는 것은 _lex 의 몫이다).
+_HEREDOC_BODY = re.compile(r"""(?<!<)<<-?[ \t]*(?P<q>['"]?)(?P<end>\w+)(?P=q)(?=[^\n]*\n)(?P<rest>[^\n]*)"""
+                      r"""(?P<body>\n(?:(?![ \t]*(?P=end)(?:\n|$))[^\n]*\n)*[ \t]*(?P=end)(?=\n|$))""")
+# 파일을 열거나 옮기는 글 — 이름이 든 코드에 이것이 없으면 그 코드는 그 이름으로 파일을 읽을 수 없다.
+_OPENS = re.compile(r'open|(?<!sys\.)\bpath\.\w|\b(?:os|fs|shutil|io|Path|posix\w*|import_module|__import__)\b|readFile|readdir|Stream|require'
+                    r'|\bload\w*\s*\(|fromfile|getattr|homedir|urllib|urlretrieve|linecache|fileinput|tokenize|runpy|mmap'
+                    r'|parse\w*\s*\(|\.read\s*\(|\bimport\s*\(')
+# 받은 글을 셸에 넘기지 않는 명령 — 여기 넘긴 글 속 와일드카드 이름만 뺀다.
+_CODE_TAKERS = re.compile(r'python[\d.]*|node|curl')
+_CODE_FLAG = {'p': re.compile(r'-[A-Za-z]*c'), 'n': re.compile(r'-p?e|-p|--eval|--print')}
+
+
+def _code_args(name, args):
+    """명령에 코드나 자료로 넘긴 글의 _Tok 들 — python·node 는 `-c`·`-e` 바로 뒤 하나, curl 은 인자 모두다.
+    python 이 스크립트를 부르면(`python3 …/capture run … -- flock -c "…"`) 그 뒤의 글은 무엇이 받을지 모른다."""
+    name = os.path.basename(name)
+    if not _CODE_TAKERS.fullmatch(name):
+        return []
+    if name == 'curl':
+        return args
+    for i, k in enumerate(args[:-1]):
+        if not k.text.startswith('-'):
+            break
+        if _CODE_FLAG[name[0]].fullmatch(k.text):
+            return [args[i + 1]]
+    return []
+
+
+def _plain_names(t, shell=False):
+    """따옴표를 떼기 전 글 t 에서, `..` 가 들었지만 파일로 열리지 않는 와일드카드 이름들(#20590).
+
+    `..` 앞 조각에 와일드카드가 있고, `..` 가 이름의 시작 위로 거슬러 오르지 않고, 그 글이 t 에 다른 꼴로는
+    안 나올 때만이다. 셸 명령(shell)이면 셸 낱말 하나 안에 따옴표째 든 코드(`python3 -c "…"`)와 here-doc 의 몸만
+    보고, 그 글을 받는 명령도 _CODE_TAKERS 뿐이다(`flock -c`·`script -c` 처럼 셸에 넘기는 실행기는 많다). 파일을 여는 글이 든 코드는 안 본다. 셸 문법에 바로 선 따옴표 글은 배열·중괄호·연관 배열의 키로 담겼다가 나중에 펴질 수 있다. 닿는 자리를 잴 수 없다는 이유(_loose_dotdot)만 거둔다 — 아는 자리에 붙여 재는 것은
+    그대로라, 증거 자리에서 부른 이름이 회차 밖에 닿으면 여전히 걸린다."""
+    if '..' not in t or _EXPANDS.search(t):
+        return set()
+    codes, others = [t], []
+    if shell:
+        try:
+            words = {(k.start, k.end): k for toks in _lex(t) for k in toks}
+            taken = [k for name, args, _ in _commands(t) for k in _code_args(name, args)]
+        except _Unsure:
+            return set()
+        codes = [k.text for k in taken]
+        others = [k.text for at, k in words.items() if at not in {(c.start, c.end) for c in taken}]
+        for m in _HEREDOC_BODY.finditer(t):    # `cat > x.py <<'E'` · `python3 - <<'E'`
+            head = re.split(r'[\n;|&]', t[:m.start()])[-1].split()
+            if head and re.fullmatch(_CODE_TAKERS.pattern + '|cat|tee', os.path.basename(head[0])):
+                codes.append(m['body'])
+    seen = [m['name'] for c in codes if not _OPENS.search(c) for m in _CODE_NAME.finditer(c)]
+    flat, out = _unquote(t), set()           # `l*/'..'/2` 처럼 쪼갠 글도 셸에는 같은 낱말이다
+    for name in set(seen):
+        parts, depth, low = name.split('/'), 0, 0
+        for x in parts:
+            depth += -1 if x == '..' else x not in ('', '.')
+            low = min(low, depth)
+        head = '/'.join(parts[:parts.index('..')]) if '..' in parts else ''
+        # 셸 쪽에 그 앞 조각이 글자 그대로 서면(`mv l1 'l*'`) 그런 이름의 폴더가 있을 수 있다
+        bare = re.sub(r'^(?:\./+)+', '', head)
+        if bare and low == 0 and _GLOB.search(head) and not any(bare in o for o in others) \
+                and flat.count(name) == seen.count(name):
+            out.add(name)
+    return out
+
+
+def _loose_dotdot(word, glued, names=()):
     """`..` 조각이 든 낱말 가운데 judge 로 닿는 자리를 잴 수 없는 것 — 실패로 닫을 몫(#2092).
 
     웹 주소는 파일 경로가 아니다. 혼자 선 절대경로(~ 를 편 뒤)에 변수·명령 치환·중괄호가 없으면 judge 가
     접고 심링크를 풀어 닿는 자리를 이미 쟀다 — 회차 밖 증거 자리면 거기서 걸렸고, 아니면 통과다.
     남는 것(상대경로, 변수가 든 낱말, 앞뒤 조각에 붙은 낱말, -o<경로> 같은 붙은 꼴)은 기준 자리나 값을
-    확신할 수 없어 닫는다."""
+    확신할 수 없어 닫는다. names 는 파일로 열리지 않는 와일드카드 이름이라(_plain_names)
+    지우고 잰다 — 낱말에는 `{index:<이름>}` 처럼 괄호가 붙어 온다."""
+    for name in names:
+        word = word.replace(name, '')
     if not _DOTDOT.search(word):
         return False
     if word in glued:
@@ -1279,10 +1365,16 @@ def _strings(v, key=''):
 _MIXED_DOTDOT = ' — 증거 자리를 가리키는 입력에 .. 가 섞였다'
 
 
+_ESC_SLASH = re.compile(r'\\+/')
+
+
 def _unquote(t):
     """따옴표를 뗀다 — 셸은 붙은 따옴표 조각을 한 낱말로 잇는다(`"$HOME"/x`, `a/'b'/c`).
-    낱말 경계는 조금 넓게 잡히지만(따옴표 속 공백도 가른다) 놓치는 쪽이 아니다."""
-    return t.replace('"', '').replace("'", '')
+    낱말 경계는 조금 넓게 잡히지만(따옴표 속 공백도 가른다) 놓치는 쪽이 아니다.
+    `\\/` 는 `/` 로 편다 — 따옴표 밖에서는 셸이, `sed 's/…/$R\\/cache/'` 의 치환식에서는 sed 가 그렇게
+    읽는다(#20599). 안 펴면 자기 회차 `1\\/cache` 가 `1\\` 라는 다른 폴더로 읽히고, 회차 밖 `after\\/1.png` 는
+    놓친다. 정규식 리터럴의 `\\/` 를 보는 _drop_selectors 뒤에 불러야 한다."""
+    return _ESC_SLASH.sub('/', t.replace('"', '').replace("'", ''))
 
 
 def _snip(s, width=60):
@@ -1310,7 +1402,8 @@ def _touches_outside(rec, pdir, n):
     잰다. Glob 은 path 에 pattern 을 붙이고, 글롭은 맞을 수 있는 경로로 잰다. 풀 수 없는 모양 둘은
     실패로 닫는다: 증거 자리를 가리키는 입력에 닿는 자리를 잴 수 없는 `..` 조각이 섞였거나(웹 주소와
     혼자 선 절대경로의 `..` 는 잴 수 있다 — _loose_dotdot, #2092. DOM 선택자와 가리는 글 속 `..` 는 읽기 전에
-    지운다 — _drop_selectors, #2227·#20057. 찾는 명령의 제외 조건 값은 닿은 경로로 안 센다 — _drop_excludes,
+    지운다 — _drop_selectors, #2227·#20057. jq 필터의 `..` 도 그렇다 — _drop_jq, #20584.
+    코드 속 와일드카드 이름은 뺀다 — _plain_names, #20590. 찾는 명령의 제외 조건 값은 닿은 경로로 안 센다 — _drop_excludes,
     #20553), 그런 입력에서 풀 수 없는 곳
     (변수·명령 치환)으로 cd 했으면 깨짐이다.
 
@@ -1355,7 +1448,8 @@ _TRAIL_PUNCT = re.compile(r'(?<![./])[.:;!?]+$')
 def _text_hit(reach, text):
     """실행되지 않는 글(설명, Write 내용, 보고문, 모르는 칸) — 절대경로 낱말과 `..` 규칙만 본다.
     낱말 끝 문장부호는 떼고 잰다."""
-    t = _unquote(_drop_selectors(_HOME_VAR.sub(reach.home, text)))
+    t = _drop_jq(_drop_selectors(_HOME_VAR.sub(reach.home, text)))
+    names, t = _plain_names(t), _unquote(t)
     named, loose, glued = bool(reach.named.search(t)), None, _glued(t)
     for raw in filter(None, _WORDS.split(t)):
         w = _TRAIL_PUNCT.sub('', raw)
@@ -1366,7 +1460,7 @@ def _text_hit(reach, text):
             if out:
                 return _snip(w), ''
             named = named or touch
-        loose = loose or (w if _loose_dotdot(w, glued | ({w} if raw in glued else set())) else None)
+        loose = loose or (w if _loose_dotdot(w, glued | ({w} if raw in glued else set()), names) else None)
     if named and loose:
         return _snip_at(t, loose), _MIXED_DOTDOT
     return None
@@ -1442,34 +1536,127 @@ _GREP_OPTS = ('--exclude', '--exclude-dir')
 _EXCLUDE_OPTS = {'grep': _GREP_OPTS, 'egrep': _GREP_OPTS, 'fgrep': _GREP_OPTS, 'rg': ('--glob', '--iglob', '-g')}
 
 
+# here-doc 의 시작 — 끝 표지가 통째로 따옴표에 든 꼴(`<<'EOF'`)과 맨 낱말만 읽는다.
+_HEREDOC = re.compile(r"""<<(?P<dash>-?)[ \t]*(?P<q>['"]?)(?P<word>[\w.-]+)(?P=q)(?=[\s;|&)<>]|$)""")
+
+
+# 큰따옴표 안에서도 낱말 여럿으로 펴지는 변수 — `$@`, `${@:2}`, `${a[@]}`, `${!r}`(r 이 `a[@]` 일 수 있다).
+_MANY = re.compile(r'\$@|\$\{(?:!|[^}]*@)')
+# 읽을 수 있는 `${…}` — 따옴표·괄호·빈칸·치환이 든 것(`${y:-(jq x)}`)은 짝을 못 세니 _Unsure 다.
+_BRACED = re.compile(r"""\$\{[^{}()<>`'"\\\s;|&$]*\}""")
+_ARRAY = re.compile(r'[A-Za-z_]\w*(?:\[.*\])?\+?=$')          # `a=(` 의 앞 낱말
+
+
 class _Unsure(Exception):
     """셸이나 find 식을 확신 있게 못 읽었다 — 아무것도 빼지 않고 지금처럼 글자대로 잰다."""
 
 
 class _Tok:
-    """셸 낱말 하나 — 따옴표를 푼 글, 원문 자리, 셸이 더 펴는 글(따옴표 밖 글롭·중괄호, 변수, 명령 치환)이 들었나."""
-    __slots__ = ('text', 'start', 'end', 'live')
+    """셸 낱말 하나 — 따옴표를 푼 글, 원문 자리, 셸이 더 펴는 글(따옴표 밖 글롭·중괄호, 변수, 명령 치환)이 들었나(live).
+    live 가운데 split 은 낱말 여럿이나 0개로 펴질 수 있는 것(따옴표 밖 변수, `"${a[@]}"`), opaque 는 글로 다 못
+    읽은 것(명령·프로세스 치환, `$'…'`)이다."""
+    __slots__ = ('text', 'start', 'end', 'live', 'split', 'opaque')
 
-    def __init__(self, text, start, end, live):
-        self.text, self.start, self.end, self.live = text, start, end, live
+    def __init__(self, text, start, end, live, split=False, opaque=False):
+        self.text, self.start, self.end, self.live, self.split, self.opaque = text, start, end, live, split, opaque
 
 
-def _lex(t):
-    """명령 글 → 단순 명령마다 _Tok 목록. 리다이렉트와 그 대상은 뺀다. here-doc, 프로세스 치환, 안 닫힌
-    따옴표는 _Unsure — 낱말의 짝이 어긋난 채로 빼면 진짜 경로를 지울 수 있다."""
-    cmds, cur, i, n, skip = [], [], 0, len(t), False
+def _ansi_end(t, i):
+    """i 의 `$'` 를 닫는 홑따옴표 자리 — 이 꼴 안에서는 역슬래시가 따옴표를 건넌다."""
+    i += 2
+    while i < len(t):
+        if t[i] == "'":
+            return i
+        i += 2 if t[i] == '\\' else 1
+    raise _Unsure
+
+
+def _tick_end(t, i):
+    """i 의 백틱을 닫는 백틱 자리. 안에 역슬래시가 있으면 한 겹 더 풀어야 해서 _Unsure."""
+    end = t.find('`', i + 1)
+    if end < 0 or '\\' in t[i:end]:
+        raise _Unsure
+    return end
+
+
+def _paren_end(t, i):
+    """명령 글 i 부터 읽어 이 겹을 닫는 `)` 자리 — `$(` 나 `<(` 바로 뒤에서 부른다. 짝을 셀 수 없으면 _Unsure."""
+    depth, n, start = 0, len(t), i
+    quoted = False
+    stack = []                                 # 큰따옴표 안에서 연 `$(` 마다 바깥의 depth
+    while i < n:
+        c = t[i]
+        if c == '\\':
+            i += 2
+            continue
+        if t.startswith('${', i) and not _BRACED.match(t, i):
+            raise _Unsure
+        if c == '`':
+            i = _tick_end(t, i)
+        elif c == '"':
+            quoted = not quoted
+        elif quoted:
+            if t.startswith('$(', i):
+                stack.append(depth)
+                depth, quoted = 0, False
+                i += 1
+        elif t.startswith("$'", i):
+            i = _ansi_end(t, i)
+        elif c == "'":
+            i = t.find("'", i + 1)
+            if i < 0:
+                raise _Unsure
+        elif c == '#' and t[i - 1] in ' \t\n;|&(':
+            end = t.find('\n', i)
+            i = n if end < 0 else end
+            continue
+        elif t.startswith('<<<', i):
+            i += 2
+        elif t.startswith('<<', i):
+            raise _Unsure
+        elif c == '(':
+            depth += 1
+        elif c == ')':
+            if depth:
+                depth -= 1
+            elif stack:
+                depth, quoted = stack.pop(), True
+            elif re.search(r'\bcase\b', t[start:i]):     # `x)` 갈래가 짝을 어긋나게 한다
+                raise _Unsure
+            else:
+                return i
+        i += 1
+    raise _Unsure
+
+
+def _lex(t, bodies=None):
+    """명령 글 → 단순 명령마다 _Tok 목록. 리다이렉트와 그 대상, here-doc 몸은 뺀다(몸은 명령의 낱말이 아니라
+    글이다 — 지울 것이 없으니 그대로 남아 지금처럼 재진다). 명령 치환(`$(…)`·`` `…` ``)과 프로세스 치환은 바깥
+    낱말의 한 조각(live)이고, 안 명령은 따로 목록에 넣는다. 안 닫힌 따옴표, 끝 표지를 못 찾은 here-doc 은 _Unsure — 낱말의 짝이 어긋난 채로 빼면 진짜 경로를 지울 수 있다.
+    bodies 를 주면 here-doc 몸마다 (시작, 끝)을 담는다."""
+    cmds, cur, i, n, skip, docs = [], [], 0, len(t), False, []
+    array = None                               # `a=(…)` 안이면 여는 괄호 때의 낱말 수
     while i < n:
         c = t[i]
         if t.startswith('\\\n', i):
             i += 2
-        elif c in ' \t\r':
+        elif c in ' \t\r' or (c == '\n' and array is not None):
             i += 1
+        elif c == '(' and array is None and cur and cur[-1].end == i and _ARRAY.match(cur[-1].text):
+            array, i = len(cur), i + 1
+        elif c == ')' and array is not None:   # 배열에 담은 낱말은 명령도 인자도 아니다 — 읽지 않는다
+            del cur[array:]
+            array, i = None, i + 1
         elif c == '#':
             while i < n and t[i] != '\n':
                 i += 1
-        elif c in '<>' or t.startswith('&>', i):
-            if t.startswith('<<', i) or t[i + 1:i + 2] == '(':
+        elif t.startswith('<<', i) and not t.startswith('<<<', i):
+            m = _HEREDOC.match(t, i)
+            if not m:
                 raise _Unsure
+            docs.append((m['word'], bool(m['dash'])))
+            i = m.end()
+        elif (c in '<>' and t[i + 1:i + 2] != '(') or t.startswith('&>', i):
             if cur and cur[-1].end == i and cur[-1].text.isdigit():
                 cur.pop()                          # 2>… 의 2
             while i < n and t[i] in '<>&|':
@@ -1480,8 +1667,20 @@ def _lex(t):
                 cmds.append(cur)
             cur, skip = [], False
             i += 1
+            while c == '\n' and docs:              # 이 줄이 연 here-doc 몸을 차례로 건넌다
+                (word, dash), body = docs.pop(0), i
+                while True:
+                    if i >= n:
+                        raise _Unsure
+                    end = t.find('\n', i)
+                    end = n if end < 0 else end
+                    line, i = t[i:end], min(end + 1, n)
+                    if (line.lstrip('\t') if dash else line) == word:
+                        break
+                if bodies is not None:
+                    bodies.append((body, i))
         else:
-            s, buf, live, q = i, [], False, None
+            s, buf, live, split, opaque, q = i, [], False, False, False, None
             while i < n:
                 c = t[i]
                 if c == '\\' and q != "'" and i + 1 < n:
@@ -1491,13 +1690,35 @@ def _lex(t):
                         buf.append(t[i + 1])
                     i += 2
                     continue
-                if not q and t.startswith("$'", i):
-                    raise _Unsure                  # $'…' 는 따옴표 규칙이 다르다
+                if not q and t.startswith("$'", i):    # 값은 안 푼다 — live 라 이 낱말은 아무도 안 지운다
+                    end = _ansi_end(t, i)
+                    buf.append(t[i:end + 1])
+                    live, opaque, i = True, True, end + 1
+                    continue
+                if q != "'" and t.startswith('${', i):
+                    m = _BRACED.match(t, i)
+                    if not m:
+                        raise _Unsure
+                    split = split or not q or bool(_MANY.match(t, i))
+                    buf.append(m.group())
+                    live, i = True, m.end()
+                    continue
+                if q != "'" and (c == '`' or t.startswith('$(', i)
+                                 or (not q and t.startswith(('<(', '>('), i))):
+                    at = i + (1 if c == '`' else 2)
+                    end = _tick_end(t, i) if c == '`' else _paren_end(t, at)
+                    for toks in _lex(t[at:end]):       # 안 명령 — 자리는 바깥 글 기준으로 옮긴다
+                        cmds.append([_Tok(k.text, k.start + at, k.end + at, k.live, k.split, k.opaque) for k in toks])
+                    split = split or not (q or c in '<>')
+                    buf.append(t[i:end + 1])
+                    live, opaque, i = True, True, end + 1
+                    continue
                 if q:
                     if c == q:
                         q = None
                     else:
                         live = live or (q == '"' and c in '$`')
+                        split = split or (q == '"' and bool(_MANY.match(t, i)))
                         buf.append(c)
                 elif c in '\'"':
                     q = c
@@ -1505,16 +1726,41 @@ def _lex(t):
                     break
                 else:
                     live = live or c in '$`*?[{'
+                    split = split or c in '$`*?[' or (c == '{' and t[i + 1:i + 2] not in ('}', ' ', '\n', ''))
                     buf.append(c)
                 i += 1
-            if q:
+            if q or (docs and '\n' in t[s:i]):     # 여러 줄 따옴표가 here-doc 을 연 줄에 걸치면 몸의 시작을 모른다
                 raise _Unsure
             if not skip:
-                cur.append(_Tok(''.join(buf), s, i, live))
+                cur.append(_Tok(''.join(buf), s, i, live, split, opaque))
             skip = False
+    if docs or array is not None:
+        raise _Unsure
     if cur:
         cmds.append(cur)
     return cmds
+
+
+def _is_capture(word, t):
+    """단순 명령의 첫 낱말이 capture 인가 — `C=<…>/capture; $C run …` 처럼 글에서 한 번만 대입한 변수도 본다."""
+    m = _VAR_USE.fullmatch(word)
+    if m:
+        got = re.findall(r'(?<![\w$])' + (m[1] or m[2]) + r'=([^\s;|&]*)', t)
+        word = got[0].strip('\'"') if len(got) == 1 else ''
+    return os.path.basename(word) == 'capture'
+
+
+def _commands(t):
+    """명령 글 → 단순 명령마다 (친 그대로의 이름, 인자의 _Tok 들, xargs 를 거쳤나). `capture run … --` 와 감싸는 명령,
+    예약어는 뗀다. 뗀 것에 몇 낱말인지 모르는 것이 있으면 그 명령은 건너뛴다. 확신 있게 못 읽으면 _Unsure."""
+    for toks in _lex(t):
+        words = [k.text for k in toks]
+        if '--' in words and _is_capture(words[0], t):     # capture run … -- <명령>
+            toks = toks[words.index('--') + 1:]
+            words = [k.text for k in toks]
+        rest, via_xargs = _strip_head(words)
+        if rest and not any(k.split and not _ASSIGN.match(k.text) for k in toks[:len(toks) - len(rest)]):
+            yield rest[0], toks[len(toks) - len(rest) + 1:], via_xargs
 
 
 def _find_excluded(toks):
@@ -1693,19 +1939,14 @@ def _drop_excludes(t, roots=()):
     글, 이어진 명령은 그대로 둔다. 셸이 먼저 펴는 값(따옴표 없는 글롭)은 셸이 그 자리를 읽으므로 안 지운다.
     확신 있게 못 읽은 명령도 그대로다."""
     try:
-        cmds = _lex(t)
+        cmds = list(_commands(t))
     except _Unsure:
         return t
     spans = []
-    for toks in cmds:
-        words = [k.text for k in toks]
-        if os.path.basename(words[0]) == 'capture' and '--' in words:     # capture run … -- <명령>
-            toks = toks[words.index('--') + 1:]
-            words = [k.text for k in toks]
-        rest, via_xargs = _strip_head(words)
-        if not rest or via_xargs:          # xargs 는 찾을 자리를 표준 입력에서 받는다
+    for name, args, via_xargs in cmds:
+        if via_xargs:                      # xargs 는 찾을 자리를 표준 입력에서 받는다
             continue
-        name, args = os.path.basename(rest[0]), toks[len(toks) - len(rest) + 1:]
+        name = os.path.basename(name)
         try:
             if name == 'find':
                 got = _find_excluded(args)
@@ -1721,12 +1962,272 @@ def _drop_excludes(t, roots=()):
     return t
 
 
+# ── jq 필터의 `..`(#20584) ──
+# jq 의 `..` 는 값 전체를 재귀로 내려가는 연산자다. 필터 인자 하나만 가려내 그 안의 연산자를 지운다.
+_JQ_VALUES = {'--arg': 2, '--argjson': 2, '--slurpfile': 2, '--rawfile': 2, '--indent': 1}
+_JQ_BARE = re.compile(r'-[rjanRscCMSeb]+$|--(?:raw-output0?|join-output|ascii-output|null-input|raw-input|slurp|'
+                      r'compact-output|color-output|monochrome-output|sort-keys|exit-status|binary|tab|unbuffered|'
+                      r'stream|stream-errors|seq|args|jsonargs)$')
+_JQ_FILE = re.compile(r'-[A-Za-z]*[fL]|--(?:from-file|library-path)')
+# 이름이 jq 인 다른 스크립트(`./jq`)는 첫 낱말도 파일로 읽을 수 있다.
+_JQ_NAMES = ('jq', '/usr/bin/jq', '/bin/jq', '/usr/local/bin/jq')
+
+
+def _jq_filter(args):
+    """jq 의 인자 → 필터 _Tok. 필터를 파일에서 읽거나(`-f`), 모르는 옵션이나 몇 낱말인지 모르는 것이 앞서면 None —
+    첫 낱말이 파일일 수 있다."""
+    if any(_JQ_FILE.match(k.text) for k in args):
+        return None
+    i = 0
+    while i < len(args) and not args[i].split:
+        w = args[i].text
+        if w == '--':
+            i += 1
+            break
+        if args[i].live and w.startswith('$'):     # `"$o"` — 옵션일지 필터일지 값을 봐야 안다
+            return None
+        if not w.startswith('-'):
+            break
+        if w not in _JQ_VALUES and not _JQ_BARE.match(w):
+            return None
+        for k in args[i + 1:i + 1 + _JQ_VALUES.get(w, 0)]:
+            if k.split:
+                return None
+        i += 1 + _JQ_VALUES.get(w, 0)
+    # `--` 뒤의 `"$o"` 는 무엇이든 필터다 — 지울 것이 글에 없을 뿐이다
+    # import·include 는 다른 파일을 읽는 프로그램이라 손대지 않는다
+    return args[i] if i < len(args) and not (args[i].split or args[i].opaque or
+                                             re.search(r'\b(?:import|include)\b', args[i].text)) else None
+
+
+def _jq_no_descent(prog):
+    """jq 프로그램에서 연산자 `..` 를 지운 글. 문자열 속 `..` 는 남긴다 — `"../x"` 는 찍어서 다른 명령에 넘기거나
+    `import` 가 읽는 경로일 수 있다. 문자열에 끼운 식(`"\\(..)"`)은 다시 프로그램이다.
+    `/`·`$`·역슬래시에 붙은 `..`(`../2/a.json`)도 남긴다 — jq 식으로는 뜻이 없는 경로 모양이라, 셸이 실행할 때 편
+    `-f` 처럼 필터 자리를 잘못 짚게 하는 꼴이 있어도 파일 경로를 지우지 않는다."""
+    out, i, stack = [], 0, []                  # stack: '"' 는 문자열 속, 수는 끼운 식의 열린 괄호 수
+    while i < len(prog):
+        c, step = prog[i], 1
+        if stack and stack[-1] == '"':
+            if c == '\\':
+                step = 2
+                if prog.startswith('\\(', i):
+                    stack.append(0)
+            elif c == '"':
+                stack.pop()
+        elif c == '"':
+            stack.append('"')
+        elif c == '#':                         # 주석 — 줄 끝까지 따옴표를 세지 않는다
+            step = len(prog[i:].split('\n', 1)[0])
+        elif prog.startswith('..', i) and prog[i + 2:i + 3] not in ('/', '$', '\\') and prog[i - 1:i] not in ('/', '\\'):
+            i += 2
+            continue
+        elif c in '()' and stack:
+            stack[-1] += 1 if c == '(' else -1
+            if stack[-1] < 0:
+                stack.pop()
+        out.append(prog[i:i + step])
+        i += step
+    return ''.join(out)
+
+
+def _drop_jq(t, depth=0):
+    """jq 필터의 재귀 내려가기 `..` 를 지운 글(#20584). 필터 인자 하나만 고치고 파일 인자, 이어진 명령은 그대로
+    둔다. `bash -c '<명령>'` 은 안 명령을 다시 읽는다. 확신 있게 못 읽은 명령은 그대로다. 변수를 값으로 펴기 전의
+    글에 부른다 — _expand_assigned 는 조건 뒤의 대입(`… && o=-r`)도 믿어서, 편 글로는 필터 자리를 잘못 짚는다."""
+    if not re.search(r'\bjq\b', t) or re.search(r'\bjq\s*\(\s*\)|\b(?:function|alias)\s+jq\b|\bPATH=', t):   # 다른 jq 일 수 있다
+        return t
+    try:
+        cmds = list(_commands(t))
+    except _Unsure:
+        return t
+    spans, todo = [], [(name, args) for name, args, _ in cmds]
+    while todo:
+        name, args = todo.pop()
+        tok, new = None, None
+        if os.path.basename(name) == 'find':   # -exec <명령> ';' — 끝 표지까지가 한 명령이다
+            at = next((i for i, a in enumerate(args) if a.text in _FIND_EXECS), None)
+            if at is not None and not any(a.split for a in args[:at]):
+                end = next((i for i in range(at + 1, len(args)) if args[i].text == ';' or
+                            (args[i].text == '+' and args[i - 1].text == '{}')), len(args))
+                rest, _ = _strip_head([a.text for a in args[at + 1:end]])
+                if rest:
+                    todo.append((rest[0], args[end - len(rest) + 1:end]))
+                todo.append(('find', args[end + 1:]))
+            continue
+        if name in _JQ_NAMES:
+            tok = _jq_filter(args)
+            new = _jq_no_descent(tok.text) if tok else None
+        elif os.path.basename(name) in _SHELLS and depth < 3:
+            k = next((i for i, a in enumerate(args) if re.fullmatch(r'-[a-z]*c[a-z]*', a.text)), None)
+            tok = args[k + 1] if k is not None and k + 1 < len(args) else None
+            tok = None if tok and (tok.split or tok.opaque) else tok
+            new = _drop_jq(tok.text, depth + 1) if tok else None
+        if tok and new != tok.text:
+            spans.append((tok.start, tok.end, new))
+    for s, e, new in sorted(spans, reverse=True):
+        t = t[:s] + "'" + new.replace("'", "'\\''") + "'" + t[e:]
+    return t
+
+
+# ── 파이썬 코드가 찍기만 하는 `..`(#20583) ──
+# `python3 -c "print('..', x)"` 의 `..` 는 화면에 찍는 글이지 경로가 아니다. 막을 것을 세지 않고 풀 것을 적는다 —
+# 문법 나무로 읽어 `..` 가 모두 print 로만 흘러가고, 찍은 글을 셸이 받아 쓰지 않을 때만 푼다.
+_PY = re.compile(r'(?:/usr/bin/)?python(?:3(?:\.\d+)?)?')
+_PY_FLAGS, _PY_CODE = re.compile(r'-[IEsSBuOqb]+'), re.compile(r'-[IEsSBuOqb]*c')
+# 표준 출력을 가로채거나 print 를 바꿔 끼우는 데 쓰이지 않는 모듈. 아래 이름과 속성은 그 길이거나 코드 글 자체를 되읽는다
+_PY_MODULES = {'json', 're', 'sys', 'html', 'math', 'datetime', 'time', 'collections', 'itertools', 'textwrap', 'string',
+               'base64', 'hashlib', 'unicodedata', 'difflib', 'statistics', 'csv', 'urllib', 'ssl', 'sqlite3', 'glob'}
+_PY_NAMES = {'exec', 'eval', 'compile', 'globals', 'locals', 'vars', 'getattr', 'setattr', 'delattr', 'breakpoint'}
+_PY_ATTRS = re.compile(r'_*(?:stdout|sys|os|modules|builtins|inspect|traceback|linecache)_*|(?:gi|cr|ag)_(?:code|frame)|tb_frame|co_\w+'
+                       r'|f_(?:code|back|locals|globals|builtins)')
+_PY_SYS = {'stdin', 'stderr', 'argv', 'exit', 'version', 'version_info', 'maxsize'}      # sys 에서 쓸 수 있는 것
+# 자기 명령 글을 되읽는 셸 자리(앞 명령의 마지막 인자 `$_`, `$BASH_COMMAND`)와 다른 파이썬이 돌게 하는 대입
+_SH_REREADS = re.compile(r'\$\{?[!#]?(?:_(?!\w)|BASH)|/proc\b'
+                         r'|\b(?:PATH|PYTHON(?!(?:UTF8|IOENCODING|UNBUFFERED|DONTWRITEBYTECODE)=)\w*|BASH_ENV)=')
+# 값을 그대로 담아 위로 넘기는 식 (노드, 칸) — 여기 없는 자리(함수 인자, 대입, 반복할 목록)에 선 글은 안 푼다
+_PY_CARRIES = {(ast.IfExp, 'body'), (ast.IfExp, 'orelse'), (ast.BinOp, 'left'), (ast.BinOp, 'right'), (ast.BoolOp, 'values'),
+               (ast.JoinedStr, 'values'), (ast.FormattedValue, 'value'), (ast.List, 'elts'), (ast.Tuple, 'elts'),
+               (ast.Set, 'elts'), (ast.Dict, 'keys'), (ast.Dict, 'values'), (ast.ListComp, 'elt'), (ast.SetComp, 'elt'),
+               (ast.GeneratorExp, 'elt'), (ast.DictComp, 'key'), (ast.DictComp, 'value'), (ast.Starred, 'value')}
+# 단순 명령 사이나 뒤에 와도 찍은 글을 딴 데로 안 보내는 것 — 표준 입력을 여는 `<`, 표준 오류를 버리는 `2>`
+_QUIET = r"""(?:[ \t]|\\\n|2>&1|2>[ \t]*/dev/null(?![^\s;|&<>()])|<[ \t]*(?:"[^"`()\\]*"|'[^']*'|[^\s;|&<>()'"`\\]+))*"""
+_QUIET_GAP, _QUIET_END = re.compile(_QUIET), re.compile(_QUIET + r'(?P<end>$|[;\n]|&&|\|\||\|(?!&)|&(?!>))')
+_PASSERS = ('head', 'tail', 'cat', 'cut', 'grep')              # 표준 입력을 글로만 읽어 화면에 내는 명령
+# 출력을 묶어 돌리거나 이름을 바꾸거나 자기 명령 글을 되읽는 낱말
+_REWIRES = {'{', '}', 'function', 'coproc', 'exec', 'alias', 'nohup', 'ps', 'pgrep', 'history', 'fc'}
+# `capture run --out` 은 찍은 글을 파일에 담는다 — 같은 명령의 나머지가 이것뿐일 때만 셸이 그 글을 받아 쓰지 않는다
+_LOOKERS = {'cd', 'ls', 'cat', 'head', 'tail', 'cut', 'grep', 'wc', 'jq', 'echo', 'printf', 'mkdir', 'sleep', 'true',
+            'for', 'done', 'fi'}
+_BARE_DOTDOT = re.compile(r'(?<![./\w])\.\.(?![./\w])')
+_ANY_DOTDOT = re.compile(r'(?<![.\w])\.\.(?![.\w])')
+
+
+def _is_print(node):
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'print'
+
+
+def _only_prints(code):
+    """파이썬 코드에 선 `..` 가 모두, print 로 찍히기만 하는 글자열에 들었나."""
+    if re.search(r'/\\*\.\.|\.\.\\*/', code) or re.search(r'/proc\b|\b__\w+', code):
+        return False
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')            # 코드 속 '\d' 의 경고가 우리 출력에 섞이지 않게
+            tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    nodes = list(ast.walk(tree))
+    up = {kid: (node, field) for node in nodes for field, val in ast.iter_fields(node)
+          for kid in (val if isinstance(val, list) else [val]) if isinstance(kid, ast.AST)}
+
+    def printed(node):
+        at = up.get(node)
+        while at:
+            parent, field = at
+            if (type(parent), field) in _PY_CARRIES:
+                at = up.get(parent)
+            elif isinstance(parent, ast.Attribute) and parent.attr in ('join', 'format') and up[parent][1] == 'func':
+                at = up.get(up[parent][0])             # `' .. '.join(…)` 의 값도 글이다
+            else:
+                if isinstance(parent, ast.keyword) and parent.arg in ('sep', 'end'):
+                    parent, field = up[parent][0], 'args'
+                return field == 'args' and _is_print(parent) and all(k.arg in ('sep', 'end', 'flush') for k in parent.keywords)
+        return False
+
+    total = shown = 0
+    for node in nodes:
+        if isinstance(node, ast.ClassDef):             # 연산자를 바꾼 객체가 글을 받을 수 있다
+            return False
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [node.module or ''] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
+            if any(a.name == '*' for a in node.names) or not {x.split('.')[0] for x in names} <= _PY_MODULES:
+                return False
+            if names == ['sys'] and isinstance(node, ast.ImportFrom) and not {a.name for a in node.names} <= _PY_SYS \
+                    or any(a.name == 'sys' and a.asname for a in node.names):
+                return False
+            if isinstance(node, ast.ImportFrom) and names != ['sys'] and any(_PY_ATTRS.fullmatch(a.name) for a in node.names):
+                return False
+        if isinstance(node, ast.Attribute) and _PY_ATTRS.fullmatch(node.attr):      # `re.sys` 로 돌아 들어가는 것도
+            return False
+        if isinstance(node, ast.Name) and node.id in _PY_NAMES:
+            return False
+        if isinstance(node, ast.Name) and node.id == 'sys' and \
+                not (isinstance(up[node][0], ast.Attribute) and up[node][0].attr in _PY_SYS):
+            return False
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            n = len(_DOTDOT.findall(node.value))
+            total += n
+            shown += n if n and printed(node) else 0
+    # print 라는 이름이 부르는 자리에만 나와야 한다 — 대입·정의·import 로 다른 것이 되지 않았다
+    return shown == total == len(_DOTDOT.findall(code)) and \
+        sum(map(_is_print, nodes)) == len(re.findall(r'\bprint\b', code))
+
+
+def _on_screen(t, cmds, toks):
+    """단순 명령 toks 의 표준 출력이 화면으로만 나가나 — 파일로 돌리거나 모르는 명령이 이어받으면 거짓."""
+    before = re.split(r'[;|&\n]', t[:toks[0].start])[-1]       # `> a.sh python3 …`
+    if before.strip() or not all(_QUIET_GAP.fullmatch(t, a.end, b.start) for a, b in zip(toks, toks[1:])):
+        return False
+    m = _QUIET_END.match(t, toks[-1].end)
+    if not m or m['end'] != '|':
+        return bool(m)
+    after = min((c for c in cmds if c[0].start >= m.end()), key=lambda c: c[0].start, default=None)
+    # 이어받는 명령의 인자에 든 명령 치환(`| cat "$(cat)"`)은 찍은 글을 먼저 읽는다
+    return bool(after) and not t[m.end():after[0].start].strip() and after[0].text in _PASSERS \
+        and not any(k.opaque for k in after) and _on_screen(t, cmds, after)
+
+
+def _drop_printed(t):
+    """`python3 -c` 의 코드가 화면에 찍기만 하는 `..` 를 지운 글(#20583). 코드 인자 하나만 고친다. 명령 치환·괄호·
+    중괄호로 묶은 명령처럼 찍은 글이 어디로 갈지 모르는 꼴과 확신 있게 못 읽은 명령은 그대로다."""
+    if 'python' not in t or not _BARE_DOTDOT.search(t) or _SH_REREADS.search(t):
+        return t
+    bodies = []
+    try:
+        cmds, named = _lex(t, bodies), list(_commands(t))
+    except _Unsure:
+        return t
+    toks = [k for c in cmds for k in c]
+    top = [k for k in toks if not any(o.start < k.start and k.end <= o.end for o in toks)]
+    gaps, at = [], 0                                   # 낱말도 here-doc 몸도 아닌 글
+    for s, e in sorted([(k.start, k.end) for k in top] + bodies):
+        gaps.append(t[at:s])
+        at = max(at, e)
+    if re.search(r'[()]', ''.join(gaps) + t[at:]) or _REWIRES & {k.text for k in toks}:
+        return t
+    spans = []
+    for name, args, via_xargs in named:
+        if via_xargs or not _PY.fullmatch(name):
+            continue
+        i = 0
+        while i < len(args) and _PY_FLAGS.fullmatch(args[i].text):
+            i += 1
+        if i + 1 >= len(args) or not _PY_CODE.fullmatch(args[i].text):
+            continue
+        tok = args[i + 1]
+        own = next((c for c in cmds if any(k.start == tok.start for k in c)), None)
+        if '--' in [k.text for k in own or ()] and _is_capture(own[0].text, t):
+            heads = [_strip_head([k.text for k in c]) for c in cmds if c is not own]
+            if any(k.opaque for k in toks) or any(via or (rest and rest[0] not in _LOOKERS) for rest, via in heads):
+                continue
+        ends = [c for c in cmds if c[0].start > tok.start and c[0].text in ('done', 'fi')]     # 고리째 넘기는 `done | sh`
+        if any(k.start == tok.start for k in top) and not tok.live and _only_prints(tok.text) \
+                and all(_on_screen(t, cmds, c) for c in [own] + ends):
+            spans.append((tok.start, tok.end))
+    new = t
+    for s, e in sorted(spans, reverse=True):
+        new = new[:s] + _BARE_DOTDOT.sub('', new[s:e]) + new[e:]
+    # 다른 `..` 이 하나라도 남으면 안 푼다 — `['ls','..']` 처럼 `..` 규칙이 혼자서는 못 보는 꼴이 옆에 섰을 수 있다
+    return t if _ANY_DOTDOT.search(new) else new
+
+
 def _shell_hit(reach, text, at, here, prev):
     """Bash 명령 한 줄 → (걸린 조각 또는 None, 옮겨 간 자리, 그 앞 자리)."""
-    t = _drop_selectors(_expand_assigned(_PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text))))
+    t = _drop_selectors(_expand_assigned(_drop_printed(_drop_jq(_PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text))))))
     # 제외 조건의 값도 「증거 자리를 가리키는 입력」에는 든다 — 잴 수 없는 `..`·cd 가 섞이면 지금처럼 닫는다
     named = bool(reach.named.search(_unquote(t)))
-    t = _unquote(_drop_excludes(t, reach.roots))
+    names, t = _plain_names(t, True), _unquote(_drop_excludes(t, reach.roots))
     blind, extra, loose, glued = None, set(), None, _glued(t)
     for simple in _SIMPLE.split(t):
         words = [w for w in _WORDS.split(simple) if w]
@@ -1739,7 +2240,7 @@ def _shell_hit(reach, text, at, here, prev):
                 if out:
                     return (_snip(w), ''), here, prev
                 named = named or touch
-            loose = loose or (w if _loose_dotdot(w, glued) else None)
+            loose = loose or (w if _loose_dotdot(w, glued, names) else None)
             if w in _DIR_FLAGS and k + 1 < len(words):
                 new = {os.path.normpath(p) for p in reach.places(words[k + 1], base)}
                 extra, base = extra | new, base | new

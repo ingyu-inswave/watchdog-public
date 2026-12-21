@@ -12,10 +12,16 @@
 사내 주소(이슈 #20219 판 2)는 `[server] lan_url` 이다 — 같은 서버를 사내 망 주소로도 여는 경우의 접두 포함 주소. 요청의
 `Host` 가 그 주소면 사내 출처(`origin_for`)로 본다.
 
+폰 앱 알림의 Firebase 키 파일(이슈 #20594)은 `[firebase] key_file` 이다 — 비밀이라 경로만 다루고 내용은 읽지 않는다.
+
+공개 저장소 주소(이슈 #20572)는 `[server] public_repo` 다 — 포털 `/install` 이 팀원에게 건네는 설치 명령의 `git clone` 주소이고 값이
+셸 명령에 그대로 든다. 그래서 글자 범위를 좁게 잡는다.
+
 이 모듈은 `os`·`urllib.parse`·`sitecfg`·`relayproto`·`config.base_path_problem` 만 쓴다 — `env_defaults()` 앞에서
 실릴 수 있어야 해서 `tracker` 를 import 하지 않는다(`config` 는 import 때 사이트를 읽으므로 함수 안에서만 싣는다.
 `relayproto` 는 표준 라이브러리만 쓰고 import 때 아무것도 읽지 않아 머리에서 실어도 된다)."""
 import os
+import re
 import urllib.parse
 
 import relayproto
@@ -101,6 +107,38 @@ def lan_url():
         raise sitecfg.SiteError(f"site.toml 의 server.lan_url 은 사용자 정보·질의·조각 없는 http(s) 절대 주소여야 한다 — "
                                 f"{sitecfg.site_path()}: {v!r}")
     return good
+
+
+# ── 공개 저장소 주소(이슈 #20572) ─────────────────────────────
+
+_REPO_RE = re.compile(r"(?:https://|file://)[A-Za-z0-9._~:/-]+")
+
+
+def public_repo():
+    """`[server] public_repo` — 설치 명령이 클론할 공개 저장소 주소. 없거나 빈 값이면 빈 글(포털은 명령 대신 까닭을 보인다).
+    값이 셸 명령에 들어가므로 `https://` 나 `file://`(사본 서버가 로컬 저장소를 쓰는 길)로 시작하고 나머지가 `[A-Za-z0-9._~:/-]`
+    뿐인 글만 받는다. 아니면(글이 아님 포함) SiteError — `app.start_problem` 이 띄우기 전에 부른다."""
+    v = sitecfg.get("server.public_repo")
+    if v is None or v == "":
+        return ""
+    if not isinstance(v, str) or _REPO_RE.fullmatch(v) is None:
+        raise sitecfg.SiteError(f"site.toml 의 server.public_repo 는 https:// 나 file:// 로 시작하고 영문·숫자·._~:/- 만 든 주소여야 한다 — "
+                                f"{sitecfg.site_path()}: {v!r}")
+    return v
+
+
+# ── Firebase 키(이슈 #20594) ──────────────────────────────────
+
+def firebase_key_file():
+    """Firebase 서비스 계정 키 파일 경로 — 사이트 `[firebase] key_file`, 없거나 빈 값이면 `<상태 디렉터리>/firebase-key.json`.
+    파일이 있는지·쓸 수 있는 꼴인지는 여기서 보지 않는다(`fcm.Sender` 가 보낼 때 잰다). 키 내용은 어디서도 읽거나 적지 않는다.
+    값이 글이 아니면 SiteError — `app.start_problem` 이 띄우기 전에 부른다."""
+    v = sitecfg.get("firebase.key_file")
+    if v is None or v == "":
+        return os.path.join(state_dir(), "firebase-key.json")
+    if not isinstance(v, str):
+        raise sitecfg.SiteError(f"site.toml 의 firebase.key_file 은 파일 경로(글)여야 한다 — {sitecfg.site_path()}: {v!r}")
+    return os.path.expanduser(v)
 
 
 def lan_origin():

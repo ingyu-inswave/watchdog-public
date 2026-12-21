@@ -73,9 +73,9 @@ def test_claude_home_gate_parses_relayed_and_own_lane_lines():
 def test_default_plans_follow_decision_6():
     assert gs.DEFAULT_STAGES["claude"] == ("준비", "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal",
                                           "plugin-hooks", "diff-report", "올리기")
-    assert gs.DEFAULT_LANES["claude"] == ("pubgate", "개인점검")
+    assert gs.DEFAULT_LANES["claude"] == ("pubgate", "개인점검", "spk")
     assert gs.DEFAULT_STAGES["claude-quick"] == ("준비", "짧은점검", "올리기")
-    assert gs.DEFAULT_LANES["claude-quick"] == ("pubgate", "개인점검")
+    assert gs.DEFAULT_LANES["claude-quick"] == ("pubgate", "개인점검", "spk")
     assert gs.DEFAULT_STAGES["edge"] == ("준비", "빌드", "warInitBuild", "test", "jsTest", "올리기")
     assert gs.DEFAULT_LANES["edge"] == ()
     assert gs.GENERIC_STAGES == ("준비", "게이트", "올리기")
@@ -138,6 +138,7 @@ def test_red_precheck_closes_the_lanes_that_never_ran():
 
 _QUICK = ("[claude-test] pubgate : 실행됨 · 비밀 0 · 리터럴 0 · 고객사 0 in 40.00s\n"
           "[claude-test] 개인점검 : 실행됨 · 114 passed in 5.00s\n"
+          "[claude-test] spk : 건너뜀 · 이 브랜치가 화자 식별(spk) 파일을 고치지 않았다\n"
           "[claude-test] 짧은점검 : 실행됨 · 307 passed in 30.00s\n"
           "[claude-test] 판정 : 초록\n")
 
@@ -153,7 +154,7 @@ def test_quick_profile_has_one_stage_and_two_lanes():
     p = _ended("claude-quick", _QUICK, True)
     assert [(s["name"], s["result"]) for s in p.ordered() if not s["lane"]] == [("짧은점검", "done")]
     assert {s["name"]: (s["result"], s["ended"]) for s in p.ordered() if s["lane"]} == {
-        "pubgate": ("done", 1040.0), "개인점검": ("done", 1005.0)}
+        "pubgate": ("done", 1040.0), "개인점검": ("done", 1005.0), "spk": ("done", 1000.0)}
     assert p.failed_stage() is None and p.verdict_offset is not None
     assert gs.gate_plan("claude-quick") == ("짧은점검",)
 
@@ -162,7 +163,7 @@ def test_a_red_lane_alone_is_the_first_stage_failure():
     """같이 도는 레인만 졌으면 실패한 단계는 첫 번호 단계 `짧은점검` 이다 — 안 그러면 머지 화면이 「단계 모름」이다. 화면은
     적힌 단계 결과를 읽으므로(`merge_progress._fail_info`) 끝날 때 그 칸의 결과도 실패로 남긴다."""
     for profile in ("claude", "claude-quick"):
-        for lane, line in (("pubgate", "pubgate : 실행됨"), ("개인점검", "개인점검 : 실행됨")):
+        for lane, line in (("pubgate", "pubgate : 실행됨"), ("개인점검", "개인점검 : 실행됨"), ("spk", "spk : 건너뜀")):
             text = _QUICK.replace(line, f"{lane} : 실패").replace("판정 : 초록", "판정 : RED")
             assert gs.parse_text(profile, text).failed_stage() == "짧은점검", (profile, lane)
             p = _ended(profile, text, False)

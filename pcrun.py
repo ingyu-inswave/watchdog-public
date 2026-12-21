@@ -6,8 +6,8 @@
 `timeout` 은 캡처 묶음 `results` 에만 싣는다),
 `local(argv, cwd, env, *, low_prio) -> rc`(출력은 부른 쪽 표준 출력으로 흘린다, 우선순위 낮춤 접두는 `local` 몫).
 
-고르기는 안 바쁜 PC(콘솔이 실은 `crowded`)가 먼저, 그다음 등록부 차례(rank)다(이슈 #20545). 머지 게이트가 곧 PC 를 쓸 때(`merge_soon`)
-타워에서도 도는 종류는 타워만 쓴다. 이미 PC 에서 돌던 것은 메모리로 거절된 머지가 그 PC 를 기다리면(원장 `queued` + `pc`)
+고르기는 도는 실행이 없는 PC 가 맨 먼저(이슈 #2596), 다음이 안 바쁜 PC(콘솔이 실은 `crowded`), 그다음 등록부 차례(rank)다(이슈 #20545). 머지 게이트가 곧 PC 를 쓸 때(`merge_soon`)
+타워에서도 도는 종류는 다른 PC 한 대를 비워 둔 채로만 간다(`reserved`, 결정 20545.4). 이미 PC 에서 돌던 것은 메모리로 거절된 머지가 그 PC 를 기다리면(원장 `queued` + `pc`)
 `cancel` 하고 타워에서 처음부터 다시 돈다 — 머지는 `YIELD_WAIT_S` 까지만 기다린다(결정 20545.2). 배치는 타워에서 머지 게이트의
 전체 시험이 도는 동안(`gate_mark`) 타워 자리를 잡지 않는다. 자리 셈은 PC 쪽 `pcagent.admit` 과 같다(머지 몫 하나는 늘 비워 둔다). 타워(`ssh = local`)는
 원격 유닛이 아니라 자리 잠금 파일(`config.PCRUN_SLOT_DIR` 의 `M` 하나 + `1`~`slots-1`)을 잡고 이 머신에서 돈다. 원격은
@@ -125,14 +125,31 @@ def free_for(pc, priority, runs):
     return max(0, slots - 1 - sum(1 for r in mine if r.get("caller") != "merge"))
 
 
+def reserved(board, runs, skip=()):
+    """머지 게이트가 곧 올 때 머지 아닌 실행을 안 보낼 다른 PC 이름들(결정 20545.4) — 게이트가 도는(또는 기다리는) PC 와, 보내면 빈 PC 가
+    하나도 안 남는 PC 다. 게이트는 저장소마다 한 번에 하나라 한 대만 비우면 된다. 이 실행을 거절한 PC(`skip`)는 빈 PC 로 안 센다."""
+    far = [p for p in board if p.get("ssh") != "local"]
+    gate = {r.get("pc") for r in runs if r.get("caller") == "merge"}
+    used = {r.get("pc") for r in runs if r.get("caller") != "merge" and r.get("state") == "running"}
+    free = {p["name"] for p in far if p.get("takes")} - used - set(skip)
+    return {p["name"] for p in far if p["name"] in gate or not free - {p["name"]}}
+
+
 def candidates(board, runs, priority, *, pick="", skip=(), tower=True, merge_soon=False):
-    """받고(`takes`) `skip` 밖이고 빈 자리가 있는 PC 를 안 바쁜 것 먼저, 같으면 등록부 차례대로(이슈 #20545). `pick` 이 그 안에 있으면 맨 앞(없으면 무시).
+    """받고(`takes`) `skip` 밖이고 빈 자리가 있는 PC 를 도는 실행이 없는 것 먼저, 다음 안 바쁜 것, 같으면 등록부 차례대로(이슈 #20545). `pick` 이
+    그 안에 있으면 맨 앞(없으면 무시). 도는 실행을 먼저 보는 까닭은 5분 부하가 막 끝난 게이트의 여운과 도는 시험을 못 가리기 때문이다 — 빈 PC 를
+    두고 시험이 도는 PC 로 간 게이트가 시한을 넘겼다(12-21 머지 3108). 세션과 배치도 같다: 어느 쪽이 나중에 가든 둘이 함께 느려진다(결정 2596.1).
+    타워는 pc-run 밖의 일로도 바쁘니 실행 행이 없어도 바쁘면 도는 것으로 친다.
     `tower` 가 거짓(종류 선언 `tower = false`)이면 타워 자리(`ssh == "local"`)는 후보가 아니다.
-    `merge_soon` 이면 머지 아닌 실행이고 타워도 쓰는 종류일 때 원격 PC 는 후보가 아니다 — 곧 올 머지 게이트 몫으로 비워 둔다."""
-    keep = merge_soon and tower and priority != "merge"
+    `merge_soon` 이면 머지 아닌 실행이고 타워도 쓰는 종류일 때 머지 몫 PC(`reserved`)는 후보가 아니고, 남은 다른 PC 는 차례가 뒤인 것부터다 —
+    앞 차례 PC 를 머지에 남긴다."""
+    soon = merge_soon and priority != "merge"
+    keep = reserved(board, runs, skip) if soon and tower else ()
     ok = [p for p in board if p.get("takes") and p.get("name") not in skip and free_for(p, priority, runs) > 0
-          and (tower if p.get("ssh") == "local" else not keep)]
-    ok.sort(key=lambda p: (bool(p.get("crowded")), p.get("rank") or 0))
+          and (tower if p.get("ssh") == "local" else p.get("name") not in keep)]
+    used = {r.get("pc") for r in runs if r.get("state") == "running"}
+    ok.sort(key=lambda p: (p.get("name") in used or p.get("ssh") == "local" and bool(p.get("crowded")), bool(p.get("crowded")), soon and p.get("ssh") != "local",
+                           (p.get("rank") or 0) * (-1 if soon else 1)))
     if pick:
         ok.sort(key=lambda p: p.get("name") != pick)
     return ok
@@ -170,13 +187,12 @@ def idle_pc(board, runs, mem_mb, *, merge_soon=False):
     codes = [r.get("code") for r in (tower or {}).get("reasons") or []]
     if tower is not None and not tower.get("crowded") and "busy" not in codes:
         return "", "타워가 바쁘지 않다"
-    if merge_soon:
-        return "", KEPT
-    for p in candidates(board, runs, "session", tower=False):
+    keep = reserved(board, runs) if merge_soon else ()
+    for p in candidates(board, runs, "session", skip=keep, tower=False, merge_soon=merge_soon):
         avail = (p.get("sample") or {}).get("mem_avail")
         if not p.get("crowded") and (avail is None or (avail >> 20) - mem_mb >= pcagent.MEM_FLOOR_MB):
             return p["name"], ""
-    return "", "한가한 PC 가 없다"
+    return "", KEPT if keep else "한가한 PC 가 없다"
 
 
 # ── 타워 자리 ────────────────────────────────────────────────────────────────
@@ -332,7 +348,7 @@ class _Run:
         self.lid = None                  # 원장 행 id(못 남겼으면 None)
         self.repo = ""
         self.board, self.runs = [], []
-        self.merge_soon = False          # 머지 게이트가 곧 PC 를 쓴다(콘솔이 잰다) — 이때 타워도 쓰는 종류는 타워만 쓴다
+        self.merge_soon = False          # 머지 게이트가 곧 PC 를 쓴다(콘솔이 잰다) — 이때 타워도 쓰는 종류는 다른 PC 한 대를 비워 둔다
         self.tight = set()               # 메모리로 거절한 PC — 머지가 비켜 달라고 할 자리
         self.asked, self.ask_end = "", 0      # 머지가 비켜 주기를 기다리는 PC 와 그 끝 시각
         self.skip = set()
@@ -449,7 +465,7 @@ class _Run:
 
     def kept(self, row):
         """그 PC 를 머지 게이트 몫으로 비워 두나 — `candidates` 가 빼는 것과 같은 조건."""
-        return self.merge_soon and self.tower_ok and self.o.priority != "merge" and row.get("ssh") != "local"
+        return self.merge_soon and self.tower_ok and self.o.priority != "merge" and row.get("name") in reserved(self.board, self.runs, self.skip)
 
     @property
     def tower_ok(self):

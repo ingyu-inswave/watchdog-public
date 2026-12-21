@@ -13,6 +13,12 @@
 팀 이슈 번호(0 = 없음)·계정 구별값마다 한 행, `usd` NULL 은 단가 모름. 일지에 싣지 않는다(`server/usage_srv.py`).
 팀원 요청(이슈 #20494) 표 셋 — `ask` 는 보낸 요청(이슈와 1:1, 일지에 실린다), `ask_draft` 는 안 나간 글(일지에 안 싣고 쓴 사람만 읽는다),
 `ask_file` 은 보여 주는 파일의 줄(본문은 서버 폴더). `conn_token.scope` 는 빈 값이 연결 토큰, `ask` 가 요청 토큰이다.
+설치 코드(이슈 #20572) — `install_code` 는 포털이 만든 30분 일회용 코드다. 코드는 sha256 만 두고(`login_code` 와 같다) 시각은
+`tracker._now()` 글이다. `used_at` 은 토큰으로 바꾼 때, `token_id` 는 그때 낸(또는 이은) 연결 토큰, `joined_at` 은 그 토큰의 첫
+`GET /changes` 가 성공한 때다. 일지에 싣지 않는다(`server/install_srv.py`).
+폰 앱 알림(이슈 #20594) — `app_permit` 은 사람이 폰마다 받은 허가증이다. 허가증은 sha256 만 두고(`conn_token` 과 같다) `addr` 은 폰의
+Firebase 등록 주소다. 폰 주소가 죽었다고 Firebase 가 알리면(`gone`) `addr` 을 빈 글로 바꿔 두고(빈 글이 죽은 표지다) 폰이 새 주소를
+보낼 때까지 Firebase 를 부르지 않는다. `day`·`n` 은 오늘 보낸 수다. 일지에 싣지 않는다(`server/appapi.py`).
 `relay_grant` 는 이 판에서 빈 채로 만들고 판 F 가 쓴다(나중에 표를 더하는 이전을 피한다).
 스키마는 칸 더하기만 한다 — 표나 칸을 지우지 않는다."""
 import sqlite3
@@ -84,6 +90,16 @@ CREATE TABLE IF NOT EXISTS ask_file (                  -- 보여 주는 파일(5
   draft_id INTEGER, issue_id INTEGER,                  -- 보내기 전에는 초안, 보낸 뒤에는 요청
   name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL,
   days INTEGER NOT NULL DEFAULT 7, expires INTEGER NOT NULL DEFAULT 0);   -- 기한은 보낸 때부터 센다
+CREATE TABLE IF NOT EXISTS install_code (              -- 포털에서 만든 설치 코드. 평문은 두지 않는다
+  code_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, label TEXT NOT NULL, created TEXT NOT NULL,
+  used_at TEXT NOT NULL DEFAULT '', token_id INTEGER, joined_at TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_ic_user ON install_code(user_id);
+CREATE INDEX IF NOT EXISTS idx_ic_token ON install_code(token_id);
+CREATE TABLE IF NOT EXISTS app_permit (                -- 폰 앱 알림 허가증. 평문은 두지 않는다
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, hash TEXT NOT NULL UNIQUE, addr TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '', created TEXT NOT NULL, last_at TEXT NOT NULL DEFAULT '', off_at TEXT NOT NULL DEFAULT '',
+  day TEXT NOT NULL DEFAULT '', n INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_ap_user ON app_permit(user_id);
 """
 
 # 있던 표에 나중에 더한 칸 — 새 DB 는 위 `CREATE` 가 들고, 옛 DB 는 `ensure` 가 `ALTER TABLE ADD COLUMN` 으로 더한다
@@ -94,7 +110,7 @@ ADDED_COLS = {
 }
 
 TABLES = ("team_change", "conn_token", "op_seen", "relay_grant", "relay_share", "login_code",
-          "tjob", "tjob_sched", "tjob_run", "usage_day", "ask", "ask_draft", "ask_file")
+          "tjob", "tjob_sched", "tjob_run", "usage_day", "ask", "ask_draft", "ask_file", "install_code", "app_permit")
 
 
 def ensure(conn):

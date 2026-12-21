@@ -13,6 +13,7 @@ import urllib.parse
 
 import pytest
 
+import decisions
 import talkview
 import ui
 
@@ -52,9 +53,9 @@ def _look(m, entries, chosen="", touched=False, draft=False):
 
 
 def test_mode_untouched_proposal_with_draft_is_instead():
-    """서버가 미리 고른 제안을 손대지 않은 채 글·그림을 넣으면 「보기 대신」(판단 15)."""
+    """서버가 미리 고른 제안을 손대지 않은 채 글·파일을 넣으면 「보기 대신」(판단 15)."""
     got = _look(_OPT, [["d12_opt", "2"]], draft=True)
-    assert got == {"mode": "free", "L": {"t": "글·그림으로 답하기", "off": False}}
+    assert got == {"mode": "free", "L": {"t": "글·파일로 답하기", "off": False}}
 
 
 def test_mode_person_picked_is_attach_and_person_choice_is_kept():
@@ -68,7 +69,7 @@ def test_mode_person_picked_is_attach_and_person_choice_is_kept():
 def test_mode_incomplete_is_instead_even_if_attach_chosen():
     """보기를 다 고르지 않았으면 「보기 대신」 하나뿐 — 덧붙임은 잠긴다."""
     got = _look(_BUN, [["d11_b0", "0"]], chosen="attach", touched=True, draft=True)
-    assert got["mode"] == "free" and got["L"] == {"t": "글·그림으로 답하기", "off": False}
+    assert got["mode"] == "free" and got["L"] == {"t": "글·파일로 답하기", "off": False}
     assert _look(_FREE, [], chosen="attach", draft=True)["mode"] == "free"
 
 
@@ -80,7 +81,7 @@ def test_go_label_follows_shared_panel_rules_without_draft():
     assert _look(_BUN, [["d11_b0", "0"], ["d11_b1", "1"]])["L"] == {"t": "제안대로 답하기 (물음 2)", "off": False}
     assert _look(_BUN, [["d11_b0", "1"], ["d11_b1", "1"]], touched=True)["L"] == {"t": "고른 대로 답하기 (물음 2)", "off": False}
     assert _look(_BUN, [["d11_b0", "1"]], touched=True)["L"] == {"t": "물음 2개 중 1개 골랐다", "off": True}
-    assert _look(_FREE, [])["L"] == {"t": "글·그림으로 답하기", "off": True}
+    assert _look(_FREE, [])["L"] == {"t": "글·파일로 답하기", "off": True}
     # 덧붙임이면 제안 그대로여도 「고른 대로」 — 글이 붙은 답은 제안 승인이 아니다
     assert _look(_OPT, [["d12_opt", "2"]], chosen="attach", draft=True)["L"] == {"t": "고른 대로 답하기", "off": False}
 
@@ -94,7 +95,7 @@ def test_first_label_matches_what_the_server_drew():
     """서버 `decision_panel.card_go` 의 처음 이름과 JS 가 같은 상태에서 다시 센 이름이 같다 — 펴는 순간 글이 바뀌지 않게."""
     import decision_panel
     src = inspect.getsource(decision_panel.card_go) + inspect.getsource(decision_panel.go_label)
-    for word in ("글·그림으로 답하기", "현 상태 유지로 답하기", "제안대로 답하기"):
+    for word in ("글·파일로 답하기", "현 상태 유지로 답하기", "제안대로 답하기"):
         assert word in src
         assert word in ui.DECCARD_JS
     # 제안 없는 한 물음 — 서버 `go_label` 은 「물음 1개 중 0개 골랐다」(잠김), JS 도 같은 글
@@ -170,7 +171,7 @@ def test_instead_sends_text_only_and_image_only_sends_nothing():
     assert _fields(_BUN, [["d11_b0", "0"], ["d11_b1", "1"]], "free", "다르게") == [["text", "다르게"]]
     assert _fields(_OPT, [["d12_sq", "3"]], "free", "글") == [["text", "글"]]
     assert _fields(_OPT, [["d12_opt", "2"]], "free", "", imgs=2) == []
-    # 글·그림이 없으면 갈래와 상관없이 보기 답이다
+    # 글·파일이 없으면 갈래와 상관없이 보기 답이다
     assert _fields(_OPT, [["d12_opt", "2"]], "free") == [["opt", "2"]]
 
 
@@ -195,7 +196,8 @@ def test_fold_line_says_what_goes_out():
     """접기 줄 왼쪽(이슈 #20562 판단 3) — 안 골랐고 안 썼으면 null(남은 수와 세션 낱말), 고르거나 썼으면 나갈 답 하나."""
     assert _now(_OPT, []) is None and _now(_FREE, [], mode="free") is None
     assert _now(_OPT, [["d12_opt", "2"]], ["후속 이슈로"]) == {"l": "보낼 답", "a": "후속 이슈로 (제안)", "p": ""}
-    assert _now(_OPT, [["d12_opt", "1"]], ["이 판에서"], mode="attach", text=True, imgs=2) == {"l": "보낼 답", "a": "이 판에서", "p": "+ 쓴 글 + 그림 2장"}
+    assert _now(_OPT, [["d12_opt", "1"]], ["이 판에서"], mode="attach", text=True, imgs=2, got="그림 1장 · 파일 1개") == {"l": "보낼 답", "a": "이 판에서", "p": "+ 쓴 글 + 그림 1장 · 파일 1개"}
+    assert _now(_OPT, [], mode="free", imgs=2) == {"l": "보낼 답", "a": "파일 2개", "p": ""}
     # 「보기 대신」이면 고른 보기는 나가지 않는다
     assert _now(_OPT, [["d12_opt", "1"]], ["이 판에서"], mode="free", text=True) == {"l": "보낼 답", "a": "쓴 글", "p": ""}
     # 덜 고른 묶음은 아직 나갈 답이 아니다 — 앞말이 없고, 글을 쓰면 글만 나간다
@@ -224,9 +226,9 @@ def test_card_script_strings_and_shape():
     끊김 까닭은 공유 판과 같이 쓰는 web/decsend.js 로 옮겼다(이슈 #2403 판 2) — 두 파일을 함께 잰다."""
     js = ui.DECCARD_JS + ui.DECSEND_JS
     for s in ("답한 결정이다", "초 뒤 보냄", "되돌리기", "올리는 중", "그만",
-              "보내지 못했다 — ", "답도 그림도 나가지 않았다. 고른 그림 ", "보내기 단추로 다시 보낸다",
-              "올리기를 멈췄다 — 답도 그림도 나가지 않았다(올리던 것은 관제소가 버린다). 고른 그림과 글은 그대로 있다",
-              "연결이 끊겼다", "다시 보내기 — ", "그림이 아닌 파일 ", "모두 빼기", "건 답함", "interactive-widget=resizes-content"):
+              "보내지 못했다 — ", "답도 파일도 나가지 않았다. 고른 파일 ", "보내기 단추로 다시 보낸다",
+              "올리기를 멈췄다 — 답도 파일도 나가지 않았다(올리던 것은 관제소가 버린다). 고른 파일과 글은 그대로 있다",
+              "연결이 끊겼다", "다시 보내기 — ", "모두 빼기", "건 답함", "interactive-widget=resizes-content"):
         assert s in js, s
     assert "'talk:dc:'" in js and "history.replaceState" in js
     assert "midslot.innerHTML" not in js and "midslot.textContent" not in js
@@ -277,7 +279,7 @@ _SQP = {"did": "15", "kind": "opt", "sug": "3", "sq": "3", "nq": 1}
 
 
 def test_bulk_fills_only_what_the_person_left_empty():
-    """「제안대로 n건 고르기」(이슈 #20056 판단 15·16) — 빈 결정만 채운다. 다른 보기·글·그림이 있으면 사람이 답한 것이라 두고, 묶음은 빈
+    """「제안대로 n건 고르기」(이슈 #20056 판단 15·16) — 빈 결정만 채운다. 다른 보기·글·파일이 있으면 사람이 답한 것이라 두고, 묶음은 빈
     물음만 채운다. 제안이 현 상태 유지면 그 상자다."""
     got = _bulk([_it(_BUN, []), _it(_OPT, []), _it(_OPT2, []), _it(_SQP, [])])
     assert got == [{"did": "11", "f": {"b0": "0", "b1": "1"}}, {"did": "12", "f": {"opt": "2"}},
@@ -326,9 +328,9 @@ def test_what_happens_when_sent():
     assert _what(n=2, stay=1, part=True) == f"나머지 1건까지 답해야 세션이 이어 뜬다. {undo}"
     assert _what(n=2, stay=1) == f"밀어 둔 1건까지 답해야 세션이 이어 뜬다. {undo}"
     assert _what(wait=False, stay=1, part=True) == f"답은 다음 회차가 읽는다. {undo}"
-    assert _what(live=True, imgs=["7.3"]) == f"그림 답(7.3)은 바로 올려 세션에 따로 전하고, 나머지 2건은 {undo}"
-    assert _what(imgs=["7.3"]) == f"다 답하면 세션이 이어 뜬다. 그림 답(7.3)은 바로 올리고, 나머지 2건은 {undo}"
-    assert _what(n=1, live=True, imgs=["7.3"]) == "그림 답(7.3)은 바로 올려 세션에 전한다"
+    assert _what(live=True, imgs=["7.3"]) == f"파일을 붙인 답(7.3)은 바로 올려 세션에 따로 전하고, 나머지 2건은 {undo}"
+    assert _what(imgs=["7.3"]) == f"다 답하면 세션이 이어 뜬다. 파일을 붙인 답(7.3)은 바로 올리고, 나머지 2건은 {undo}"
+    assert _what(n=1, live=True, imgs=["7.3"]) == "파일을 붙인 답(7.3)은 바로 올려 세션에 전한다"
     assert _what(n=0) == ""
 
 
@@ -383,11 +385,11 @@ def test_over_text_counts_files_then_total_bytes():
     """막는 줄(2회차 판단 12) — 21장이면 장 수, 20장 안인데 합계가 넘으면 크기. 딱 상한이면 넘지 않았다."""
     lim = json.dumps(_LIM)
     assert _send(f"S.overText({_files(20)}, {lim})") == ""
-    assert _send(f"S.overText({_files(21)}, {lim})") == "한 번에 20장까지 보낸다 — 1장을 빼야 답이 나간다"
-    assert _send(f"S.overText({_files(25)}, {lim})") == "한 번에 20장까지 보낸다 — 5장을 빼야 답이 나간다"
+    assert _send(f"S.overText({_files(21)}, {lim})") == "한 번에 20개까지 보낸다 — 1개를 빼야 답이 나간다"
+    assert _send(f"S.overText({_files(25)}, {lim})") == "한 번에 20개까지 보낸다 — 5개를 빼야 답이 나간다"
     assert _send(f"S.overText({_files(2, 150 * 1048576)}, {lim})") == ""
-    assert _send(f"S.overText({_files(3, 101 * 1048576)}, {lim})") == "그림 합계가 300MB 를 넘는다 — 몇 장을 빼야 답이 나간다"
-    assert _send(f"S.countText(3, {lim})") == "3 / 20장" and _send("S.countText(3, {n: 0})") == "3장"
+    assert _send(f"S.overText({_files(3, 101 * 1048576)}, {lim})") == "파일 합계가 300MB 를 넘는다 — 몇 개를 빼야 답이 나간다"
+    assert _send(f"S.countText(3, {lim})") == "3 / 20개" and _send("S.countText(3, {n: 0})") == "3개"
 
 
 def test_heic_detection_by_name_or_type_and_note_counts_only_heic():
@@ -403,6 +405,13 @@ def test_heic_detection_by_name_or_type_and_note_counts_only_heic():
     assert _send("S.npHtml({name: 'IMG_1.HEIC', type: '', size: 2411724})") == "<b>HEIC</b><span>2.3MB</span>"
     assert _send("S.NOPREV") == "미리보기를 못 하는 형식이다 — 보내면 관제소가 JPEG 로 바꾼다"
     assert _send("S.isImage({name: 'x.heic', type: ''})") is True
+    assert _send("S.isImage({name: 'a.svg', type: 'image/svg+xml'})") is False      # 서버가 파일로 받는다
+    # 붙인 것을 종류로 센 글(이슈 #20600) — 서버 `decisions.count_label` 과 같은 글
+    pic, doc = "{name: 'a.png', type: 'image/png'}", "{name: 'run.log', type: 'text/plain'}"
+    assert _send(f"S.gotText([{pic}, {doc}, {pic}])") == "그림 2장 · 파일 1개" == decisions.count_label(2, 1)
+    assert _send(f"S.gotText([{doc}])") == "파일 1개" == decisions.count_label(0, 1)
+    assert _send("S.gotText([])") == "" == decisions.count_label(0, 0)
+    assert "&lt;b&gt;" in _send("S.fileHtml('', {name: '<b>', size: 1}, function(s){ return s.replace(/</g, '&lt;').replace(/>/g, '&gt;'); })")
 
 
 def _key(**kw):
@@ -470,7 +479,7 @@ def test_card_script_pan3_taskd_pieces():
 
 def test_number_key_drops_a_chosen_free_mode_before_sending():
     """숫자 키는 그 번호 보기로 답한다 — 사람이 전에 「보기 대신」 갈래를 골라 뒀어도 보내기 전에 풀어야 opt 가 실린다
-    (판 3 머지 전 리뷰 Important: 풀지 않으면 `modeOf` 가 사람이 누른 갈래를 지켜 글·그림만 나간다)."""
+    (판 3 머지 전 리뷰 Important: 풀지 않으면 `modeOf` 가 사람이 누른 갈래를 지켜 글·파일만 나간다)."""
     src = (ROOT / "web" / "deccard.js").read_text(encoding="utf-8") if "ROOT" in globals() else \
         (__import__("pathlib").Path(__file__).resolve().parents[1] / "web" / "deccard.js").read_text(encoding="utf-8")
     i = src.index("if (act === 'lock') return;")

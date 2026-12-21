@@ -32,7 +32,7 @@ def test_item_lands_after_its_anchor_with_group_and_hotkey(tables):
     assert paths[paths.index("/live") + 1] == "/x929"
     assert ui.GROUP["/x929"] == "/issues"
     assert ui.HOTKEY_DEFAULTS["/x929"] == "7" and ui.hotkeys()["/x929"] == "7"
-    assert ("/x929", "엑스", "작업") in hotkeys.screens()      # 셋째 칸은 그룹 라벨
+    assert ("/x929", "엑스", "업무") in hotkeys.screens()      # 셋째 칸은 그룹 라벨
     assert hotkeys.factory()["/x929"] == "7"
 
 

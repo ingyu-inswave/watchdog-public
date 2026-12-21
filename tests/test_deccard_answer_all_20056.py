@@ -487,7 +487,7 @@ def test_image_answers_go_alone_at_once_and_the_rest_in_one_request(seed):
     assert r["stay"]["did"] == a and r["stay"]["bulk"] == "제안대로 2건 고르기"
     v = r["review"]
     assert v["rows"][0].endswith("직접30분마다 묶는다그림 1장") and v["send"] == "답 3건 보내기"
-    assert v["what"].endswith(f"그림 답({seed.iid}.1)은 바로 올리고, 나머지 2건은 10초 안에 되돌릴 수 있다")
+    assert v["what"].endswith(f"파일을 붙인 답({seed.iid}.1)은 바로 올리고, 나머지 2건은 10초 안에 되돌릴 수 있다")
     assert r["soon"] == [[f"/decisions/{a}/answer", True]] and any(x == "제안대로 2건 답함 10초 뒤 보냄" for x in r["sent"]["outs"])
     assert [x[0] for x in r["posts"]] == [f"/decisions/{a}/answer", seed.answers()] and _q(r["posts"][1][1])["d"] == [str(b), str(c)]
     assert seed.got() == [2, 1, 1]
@@ -496,7 +496,7 @@ def test_image_answers_go_alone_at_once_and_the_rest_in_one_request(seed):
 def test_over_limit_images_stay_behind_with_the_reason(seed):
     """문항 22 — 상한을 넘은 결정은 「안 보내는 결정」에 막는 글로 서고 건수에 세지 않는다."""
     r = seed.run("over", [R1, R2])
-    assert r["review"]["send"] == "고른 1건만 보내기" and r["review"]["stay"] == [f"{seed.iid}.1 알림 간격한 번에 20장까지 보낸다 — 1장을 빼야 답이 나간다"]
+    assert r["review"]["send"] == "고른 1건만 보내기" and r["review"]["stay"] == [f"{seed.iid}.1 알림 간격한 번에 20개까지 보낸다 — 1개를 빼야 답이 나간다"]
     assert [_q(x)["d"] for x in r["posts"]] == [[str(seed.ids[1])]] and seed.got() == [None, 1]
 
 

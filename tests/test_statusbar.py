@@ -528,7 +528,7 @@ def test_unreadable_sink_source_is_not_healthy(monkeypatch, tmp_path):
         return c
     cell, box = _sink_says(board(connect=junk))
     assert cell == "알림 못 읽음" and box.startswith("못 읽음") and "동작한다" not in box
-    monkeypatch.setattr(notify, "working_sinks", lambda: 1 / 0)
+    monkeypatch.setattr(notify, "working_sinks", lambda *a: 1 / 0)
     cell, box = _sink_says(board())
     assert cell == "알림 못 읽음" and "division by zero" in box
     assert notify.sink_state is _REAL_SINK_STATE and helpers._REAL_SINK_HEALTH(None) is None       # 화면 머리 띠는 지금처럼 접는다

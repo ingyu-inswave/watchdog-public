@@ -11,5 +11,5 @@ def test_now_word_finds_issues():
     assert len(alias) == 1
     a = alias[0]
     assert (a.key, a.kind, a.sub, a.name, a.path, a.loc, a.href) == (
-        "a:/issues#지금", "act", "screen", "지금 → 이슈", "/issues", "작업", "/issues")
+        "a:/issues#지금", "act", "screen", "지금 → 이슈", "/issues", "업무", "/issues")
     assert len(keys) == len(set(keys))                                  # 키가 겹치지 않는다(`a:/issues` 와 따로)

@@ -114,6 +114,34 @@
     });
   }
 
+  /* 저장한 메뉴로 갈기(이슈 #20514) — 폰 단계 셸(web/stage.js `menuSlots`)이 살려 둔 칸 문서에 부른다. `dr`·`nav` 는 서버가 새로 그린 드로어와
+     하단 줄이고, 줄을 갈고 켜진 칸을 옮겨 단 뒤 목록을 다시 읽는다 — 문서는 그대로라 쓰던 글이 남는다. 다음에 여는 시트부터 새 메뉴다.
+     접힌 꼴이 갈려 못 갈면 false 다(`wdMenuCnt.rows`) */
+  function remenu(dr, nav){
+    var cnt = window.wdMenuCnt, slot = window.wdSlot, was = drawer.querySelector('a.ditem.on'), tab = navEl.querySelector('.on'), ok = false;
+    var here = was && was.getAttribute('href'), at = tab && tab.getAttribute('href');
+    if (!cnt || !cnt.rows || !dr || !nav) return false;
+    function light(root, sel, href){
+      Array.prototype.some.call(root.querySelectorAll(sel), function(a){
+        if (a.getAttribute('href') !== href) return false;
+        a.classList.add('on'); return true;
+      });
+    }
+    function put(){ ok = cnt.rows(drawer, dr); if (ok && here) light(drawer, 'a.ditem', here); }
+    if (slot && slot.around) slot.around(put); else put();
+    if (!ok) return false;
+    navEl.textContent = '';
+    Array.prototype.forEach.call(nav.children, function(n){ navEl.appendChild(document.importNode(n, true)); });
+    Array.prototype.forEach.call(navEl.querySelectorAll('.on'), function(n){ n.classList.remove('on'); });
+    if (at) light(navEl, 'a[href]', at);
+    /* 켜진 하단 칸이 없는 화면(메뉴 안 화면이거나 하단 칸에서 빠졌다)은 「메뉴」 칸이 켜진다(서버 `ui._team_nav`) */
+    if (tab && !navEl.querySelector('.on') && navEl.querySelector('.nmenu')) navEl.querySelector('.nmenu').classList.add('on');
+    nodrag(navEl);
+    readMenu();
+    cnt.paint();
+    return true;
+  }
+
   /* 지금 화면·지금 그룹은 서버가 이미 표시해 둔 것을 읽는다(`active`).
      **그룹이 없는 경로면 빈 문자열이다** — 그때 다른 그룹을 켜 보이면 하단 탭의
      켜진 표식이 거짓말을 한다(ui.GROUP 주석의 같은 함정). 시트는 그 경우
@@ -1142,7 +1170,7 @@
   });
   /* owned — 남의 끌기 자리(OWNED). 화면 넘기기(web/swipe.js)도 거기서는 시작하지 않는다.
      menu·here — 폰 단계 껍데기(web/stage.js, 이슈 #20200 판 2)가 하단 「메뉴」와 켜진 탭 다시 누름을 맨 칸 문서에 시킨다 */
-  window.esqSheet={reread:readMenu,open:openDetail,swap:swapDetail,step:stepIn,close:closeSheet,isOpen:isOpen,owned:owned,menu:openMenu,here:openHere};
+  window.esqSheet={reread:readMenu,remenu:remenu,open:openDetail,swap:swapDetail,step:stepIn,close:closeSheet,isOpen:isOpen,owned:owned,menu:openMenu,here:openHere};
 
   /* ── I5: bfcache 로 돌아오면 메뉴가 열린 채로 온다 ─────────────────────
      시트 항목은 전부 `<a href>` 라 정상 흐름이 「열기 → 항목 탭 → 이동」이고 그

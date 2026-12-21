@@ -29,12 +29,14 @@ print(json.dumps(tokens))
 FIRST_IDS = ("issue", "issue_report", "issue_decision", "issue_file", "human_todo", "issue_log", "issue_commit")
 
 
-def _free_port():
+def _hold_port():
+    """빈 포트를 잡아 둔 소켓 — 닫을 때까지 커널이 그 포트를 남에게(`bind(0)`, 나가는 연결) 주지 않는다. 듣지 않고
+    `SO_REUSEADDR` 만 켰으므로 같은 옵션을 켜는 서버(`HTTPServer`)는 그 위에 선다. 고르고 바로 놓으면 씨앗을 심는 1~2초
+    사이에 옆 시험이 같은 포트를 집어, 서버가 못 뜨거나 남의 서버가 401 로 답한다(이슈 #20602, 200번에 한 번)."""
     s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+    return s
 
 
 class ServerProc:
@@ -49,7 +51,8 @@ class ServerProc:
     def __init__(self, tmp_path):
         self.root = tmp_path / "srv"
         self.root.mkdir(parents=True, exist_ok=True)
-        self.port = _free_port()
+        self._held = _hold_port()           # `close()` 까지 — 껐다 켜는 사이(`stop`·`start`)에도 같은 포트를 지킨다
+        self.port = self._held.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}"
         self.db_path = str(self.root / "tracker.db")
         self.site = self.root / "site.toml"
@@ -58,8 +61,12 @@ class ServerProc:
         self.site.write_text("\n".join(lines) + "\n", encoding="utf-8")
         self.proc = None
         self.epoch = ""
-        self.tokens = self._seed()
-        self.start()
+        try:
+            self.tokens = self._seed()
+            self.start()
+        except BaseException:
+            self.close()
+            raise
 
     def _env(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("WATCHDOG_")}
@@ -130,6 +137,7 @@ class ServerProc:
 
     def close(self):
         self.stop()
+        self._held.close()
 
 
 def console_site(tmp_path, monkeypatch, srv, who="alice"):

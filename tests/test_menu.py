@@ -107,7 +107,7 @@ def test_drawer_extra_item_reaches_drawer_keys_and_tiles(monkeypatch):
     last_sub = ui.SUBNAV["/issues"][-1][0]
     assert last_sub in hrefs
     assert hrefs.index("/x-extra") == hrefs.index(last_sub) + 1
-    assert ("/x-extra", "엑스트라", "작업") in hotkeys.screens()
+    assert ("/x-extra", "엑스트라", "업무") in hotkeys.screens()
     assert 'href="/x-extra"' in console.screen_tiles()
 
 

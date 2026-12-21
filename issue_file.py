@@ -75,6 +75,15 @@ def path_for(iid, fid):
     return os.path.join(_dir(iid), str(int(fid)))
 
 
+SMALL_DIR = "small"      # 줄인 사본의 폴더 이름 — 첨부는 숫자 이름이라 겹치지 않는다. 백업이 이 이름을 뺀다(`state_backup`)
+
+
+def small_path(iid, fid):
+    """줄인 사본의 자리(이슈 #20568 판 3) — `<첨부 폴더>/<이슈>/small/<첨부>`. 만드는 것은 `imgcap` 이고, 자리와 지우기만 여기가 든다.
+    첨부 폴더 밖에 두지 않는다 — 세션이 묻지 않고 읽는 허용 줄이 `files/**` 하나라, 밖이면 권한 창에서 멈춘다."""
+    return os.path.join(_dir(iid), SMALL_DIR, str(int(fid)))
+
+
 class PartialSave(Exception):
     """파일 쓰기 실패 후 메타 행 롤백까지 실패했다 — 유령 행(목록엔 뜨는데
     내려받기 404)이 남았을 수 있다. 호출자가 "아무것도 바뀌지 않았다"로 접으면
@@ -152,10 +161,11 @@ def delete(conn, iid, fid):
     if tracker.get_file(conn, iid, fid) is None:
         return False
     tracker.delete_file(conn, iid, fid)
-    try:
-        os.remove(path_for(iid, fid))
-    except (OSError, ValueError):
-        pass
+    for p in (path_for(iid, fid), small_path(iid, fid)):
+        try:
+            os.remove(p)
+        except (OSError, ValueError):
+            pass
     return True
 
 

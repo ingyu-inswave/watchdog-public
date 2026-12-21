@@ -161,7 +161,8 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
     fab = _fab(html)
     any_ = _sec(fab, "fabany")
     assert any_[:2] == ("어디서나", "어디서나")
-    assert _names(any_[2]) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로"]
+    assert _names(any_[2]) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "앱 설정"]
+    assert 'data-app-settings hidden>' in any_[2]                       # 앱 안에서만 서는 칸(이슈 #20594) — 처음엔 감춰 둔다
     assert '<p class="fabhint" hidden>누른 채 밀어서 떼도 된다</p>' in fab
     assert "fabhere" not in fab                                         # 절이 비면 서지 않는다
 
@@ -189,7 +190,7 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
 def test_unfolded_console_gets_search_cell(monkeypatch):
     monkeypatch.setattr(ui, "folded", lambda: False)
     cells = _sec(_fab(ui.page("t", "")), "fabany")[2]
-    assert _names(cells) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "검색"]
+    assert _names(cells) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "검색", "앱 설정"]
     assert f'<a class="fabact fabsrch" href="/search" data-swopen>{ui.icon("search")}' in cells
     monkeypatch.setattr(ui, "folded", lambda: True)
     assert "fabsrch" not in ui.page("t", "")

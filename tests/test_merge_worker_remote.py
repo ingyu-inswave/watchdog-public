@@ -227,7 +227,7 @@ def test_remote_deadline_is_gate_budget_minus_local_share():
     t0 보다 늦은 클라이언트의 t0 몫이다. 여유 없이 둘을 딱 맞추면 마감 갈래의 남은 예산이 늘
     로컬 몫 아래라 로컬이 한 번도 서지 않고 세 번 보류 뒤 경합이 된다. 셋 중 하나만 바뀌어도
     이 관계가 깨진다. 이 식은 몫도 예산도 선언하지 않은 가짜 claude 행 꼴(마감 720, 몫 450,
-    예산 1200)을 지킨다. 실제 edge 선언(1800 + 30 + 1560 = 3390)의 식은 EdgeSquare 쪽 테스트(E7)가 지킨다."""
+    예산 1200)을 지킨다. edge 선언은 이 식을 안 따르고(이슈 #2596), 그 관계는 EdgeSquare 쪽 테스트가 지킨다."""
     spec = spec_of("claude")
     remote = spec["remote"]
     assert remote["client"] == "tools/laptop-run/bin/laptop-run"
@@ -249,20 +249,21 @@ def test_remote_local_share_per_repo_value():
     assert merge_worker.remote_local_share({"remote": {}}) == 450
     assert merge_worker.remote_local_share({}) == 450
     assert merge_worker.remote_local_share(None) == 450
-    assert merge_worker.remote_local_share(spec_of("edge")) == 1560
+    assert merge_worker.remote_local_share(spec_of("edge")) == 1860
     assert merge_worker.remote_local_share(spec_of("claude")) == 450
-    # 가짜 edge 행이 실제 선언의 식을 본떴는지(마감 + 여유 + 몫 = 예산)
+    # 가짜 edge 행이 실제 선언의 관계를 본떴는지(예산 ≥ 마감 + 여유, 마감 뒤에는 로컬 몫이 안 남는다 — 이슈 #2596)
     edge = spec_of("edge")
     args = edge["remote"]["args"]
-    assert int(args[args.index("--deadline") + 1]) + merge_worker.REMOTE_DEADLINE_MARGIN_SEC + 1560 == (
-        merge_worker.gate_budget(edge)) == 3390
+    late = int(args[args.index("--deadline") + 1]) + merge_worker.REMOTE_DEADLINE_MARGIN_SEC
+    assert late <= merge_worker.gate_budget(edge) == 3390 < late + 1860
 
 
-@pytest.mark.parametrize("back, action", [(1811, "local"), (1830, "hold"), (1840, "hold")])
+@pytest.mark.parametrize("back, action", [(1500, "local"), (1530, "hold"), (1800, "hold")])
 def test_local_share_per_repo(rr, monkeypatch, back, action):
-    """edge 행(몫 1560, 예산 3390): 원격이 마감 뒤 `back` 초에 돌아와 남은 예산이 1560 을 넘으면 로컬 한 번,
-    1560 이하면 보류다. 경계는 남은 1560 → 보류(`<=`). claude 행의 450 몫이었다면 모두 로컬이다(남은 1500 이상)."""
-    reason = "마감 1800초에 닿아 취소했다"
+    """edge 행(몫 1860, 예산 3390): 원격이 `back` 초에 돌아와 남은 예산이 1860 을 넘으면 로컬 한 번, 1860 이하면 보류다.
+    경계는 남은 1860 → 보류(`<=`). 1800 은 PC 가 게이트 시한을 다 쓰고 끊긴 때다 — 바쁜 타워로 내려가지 않는다(이슈 #2596).
+    claude 행의 450 몫이었다면 모두 로컬이다."""
+    reason = "lg 의 종류 명령이 rc=124 로 끝났다"
     _remote(rr, _infra_out(reason), 69)
     local = _fake_local_gate(monkeypatch)
     monkeypatch.setattr(merge_worker, "_clock",
@@ -274,14 +275,14 @@ def test_local_share_per_repo(rr, monkeypatch, back, action):
     ok, summary, _gated = merge_worker.run_gate(spec_of("edge"), "feature", "develop", 31)
     remaining = 3390 - back
     if action == "local":
-        assert remaining > 1560
+        assert remaining > 1860
         assert ok is True and "로컬 폴백 게이트" in summary, summary
-        assert caps == [remaining - 1560] and len(local) == 1 and local[0]["timeout"] == remaining
+        assert caps == [remaining - 1860] and len(local) == 1 and local[0]["timeout"] == remaining
     else:
-        assert remaining <= 1560
+        assert remaining <= 1860
         assert ok is False and summary.startswith("보류:"), summary
         assert caps == [] and local == []
-        assert f"남은 {remaining}초" in summary
+        assert f"남은 예산 {remaining}초" in gatelog.read(31) and f"{remaining}" not in summary
 
 
 # ── 원격 경로 ─────────────────────────────────────────────────────────────
@@ -295,7 +296,7 @@ def test_remote_green_passes_through_and_logs_header(rr, repo, monkeypatch):
     assert gatelog.read(7).splitlines()[0].startswith("PC-RUN id="), \
         "원격 출력이 원문 그대로 gatelog 가 된다 — 첫 줄이 원격 헤더다"
     assert (rr / "argv").read_text().strip() == (
-        "esq-test --priority merge --wait --deadline 1800 --label merge #7 feature")
+        "esq-test --priority merge --wait --deadline 2100 --label merge #7 feature")
     assert local == [], "원격이 답했으면 로컬 게이트는 돌지 않는다"
     # 이슈 #1137 — 브랜치 ref 는 그대로고, 게이트한 것은 base 위의 최종 머지 커밋 M 이다
     assert _sh(repo, "rev-parse", "feature") == before, "초록이어도 브랜치 ref 는 그대로다"
@@ -548,8 +549,8 @@ def test_no_local_budget_holds(rr, monkeypatch):
     monkeypatch.setattr(merge_worker, "_clock", iter([0, 0, 1950]).__next__)
     ok, summary, _gated = merge_worker.run_gate(spec_of(), "feature", "develop", 10)
     assert ok is False
-    assert summary == ("보류: 원격 게이트 인프라 실패, 로컬 한 번 몫의 예산이 없다"
-                       "(남은 1440초) — 143 에 닿지 않음")
+    assert summary == ("보류: 원격 게이트 인프라 실패, 로컬 한 번 몫의 예산이 없다 — 143 에 닿지 않음")
+    assert "남은 예산 1440초" in gatelog.read(10)      # 초는 로그에만 — 요약에 있으면 회차마다 다시 알린다
     assert local == []
     assert "PC-RUN 인프라 실패 — 143 에 닿지 않음" in gatelog.read(10), \
         "보류도 원격 출력을 남긴다 — 사람이 왜 보류됐는지 읽을 자리다"
@@ -559,12 +560,15 @@ def test_deadline_reached_remote_still_gets_one_local_run(rr, monkeypatch):
     """P72 — 원격이 마감에 닿아 69 로 끝나도 로컬 한 번의 몫이 남는다. 클라이언트는 마감 뒤
     cancel 을 10초 시한으로 보내고 끝나는 데 1초쯤 더 들어, 워커의 시계로 t0 + 마감 + 11초
     (1800 + 11 = 1811)에 돌아온다. 남은 예산 1579초가 로컬 몫 1560초보다 크니 보류가 아니라
-    로컬 한 번이고, 세마포어 대기 상한은 남은 − 1560 = 19초다. 마감을 1830 으로 되돌리면 남은
-    예산이 1560초라 보류가 된다(이 테스트가 깨진다)."""
-    reason = f"마감 {_remote_deadline()}초에 닿아 취소했다"
+    로컬 한 번이고, 세마포어 대기 상한은 남은 − 1560 = 19초다. 마감 + 여유 + 몫 = 예산인 저장소의 일이라 값을 여기서 준다 —
+    edge 는 이 식을 일부러 안 따른다(이슈 #2596, `test_local_share_per_repo`)."""
+    spec = spec_of()
+    spec["remote"] = dict(spec["remote"], local_share=1560,
+                          args=["1800" if a == str(_remote_deadline()) else a for a in spec["remote"]["args"]])
+    reason = "마감 1800초에 닿아 취소했다"
     _remote(rr, _infra_out(reason), 69)
     local = _fake_local_gate(monkeypatch)
-    back = _remote_deadline() + 10 + 1
+    back = 1800 + 10 + 1
     # _clock 은 t0 과 원격 기다림 시한에 0, 원격이 끝난 뒤(남은 예산, 세마포어 시한, 로컬 시한)엔
     # 클라이언트가 돌아온 시각이다
     monkeypatch.setattr(merge_worker, "_clock",
@@ -573,7 +577,6 @@ def test_deadline_reached_remote_still_gets_one_local_run(rr, monkeypatch):
     real_acquire = merge_worker._acquire_sem_a
     monkeypatch.setattr(merge_worker, "_acquire_sem_a",
                         lambda cap, path=None: caps.append(cap) or real_acquire(cap, path))
-    spec = spec_of()
     ok, summary, _gated = merge_worker.run_gate(spec, "feature", "develop", 17)
     assert (ok, summary) == (
         True, f"{GREEN_SUMMARY} — 로컬 폴백 게이트(원격 인프라 실패: {reason})")
@@ -582,6 +585,28 @@ def test_deadline_reached_remote_still_gets_one_local_run(rr, monkeypatch):
     assert caps == [remaining - merge_worker.remote_local_share(spec)] == [19]
     assert len(local) == 1 and local[0]["timeout"] == remaining
     assert local[0]["env"]["ESQ_TEST_LOCAL"] == "1"
+
+
+def test_gate_cut_by_its_own_timeout_holds_the_request_not_the_queue(rr, conn, monkeypatch):
+    """타워 게이트가 제 시한에 끊긴 124 는 보류다(이슈 #2596) — 원격 폴백 뒤든 원격을 끈 로컬이든, 로그에 진 시험이 있어도.
+    세 번 이어지면 그 요청만 경합으로 내려가고 큐는 서지 않는다. 1 은 그대로 빨강이다."""
+    _remote(rr, HEADER + _infra_out("lg 메모리 부족"), 69)
+    out = " × 어떤 화면 시험\n" + RED_OUT.replace("종료코드  : 1", "종료코드  : 124")
+    _fake_local_gate(monkeypatch, out=out, rc=124)
+    notes, launched = _side_effects(monkeypatch)
+    rid = _approved_row(conn)
+    want = merge_worker.GATE_LATE_HOLD[len("보류: "):]
+    assert merge_worker.process(rid) == (
+        False, f"보류(1/3): {want} — 로컬 폴백 게이트(원격 인프라 실패: lg 메모리 부족)", "held")
+    assert gatelog.read(rid).endswith(out)
+    open(config.PCRUN_OFF, "w").close()                # 원격을 끈 로컬
+    assert merge_worker.process(rid) == (False, f"보류(2/3): {want}", "held")
+    ok, summary, verdict = merge_worker.process(rid)
+    assert (ok, verdict) == (False, "contention") and summary.endswith(want)
+    assert launched == [] and merge_worker._halt_reason(conn, "edge") == ""
+    assert not any(ch.isdigit() for ch in want.replace("124", "")), "변하는 초가 들면 같은 보류를 다시 알린다"
+    _fake_local_gate(monkeypatch, out=RED_OUT, rc=1)
+    assert merge_worker.run_gate(spec_of(), "feature", "develop", 77)[:2] == (False, "게이트 종료코드 1")
 
 
 def test_semaphore_wait_cap_holds(rr, monkeypatch):
@@ -602,9 +627,9 @@ def test_semaphore_wait_cap_holds(rr, monkeypatch):
     assert summary == "보류: 로컬 세마포어를 못 잡았다 — 143 에 닿지 않음"
     assert local == []
     # 대기 상한은 (남은 예산 − 그 저장소의 로컬 몫)이다. _clock 이 부를 때마다 1씩 가서 남은 예산은
-    # 3390 − 2 = 3388, 상한은 1828. 1초마다 잡아 보고 그만큼에서 멈춘다.
+    # 3390 − 2 = 3388, 상한은 1528. 1초마다 잡아 보고 그만큼에서 멈춘다.
     cap = merge_worker.gate_budget(spec_of()) - 2 - merge_worker.remote_local_share(spec_of())
-    assert cap == 1828
+    assert cap == 1528
     ones = [s for s in naps if s == 1]
     assert cap - 3 <= len(ones) <= cap, len(ones)
 
@@ -832,7 +857,7 @@ def test_three_holds_become_contention_and_notify_dedup(repo, conn, monkeypatch)
     # 이슈 로그는 진짜 원인을 말한다. index.lock 경합의 괄호 설명을 붙이면 사람이
     # 없는 git 겹침을 찾는다.
     texts = [entry["text"] for entry in tracker.logs(conn, iid)]
-    assert ("[머지 실패] feature — 경합(게이트 3회 연속 보류(원격 인프라 실패, 게이트 도중·뒤 "
+    assert ("[머지 실패] feature — 경합(게이트 3회 연속 보류(원격 인프라 실패, 로컬 게이트 시간 초과, 게이트 도중·뒤 "
             "브랜치 이동 또는 fast-forward 직전 base 이동), 충돌도 게이트 red 도 아님) — 재등록하라: "
             "경합: 게이트가 3회 연속 보류됐다 — X") in texts, texts
     assert not any("다른 git 프로세스" in t for t in texts), texts
@@ -872,7 +897,7 @@ def test_three_holds_on_local_path_too(claude_repo, conn, monkeypatch):
     assert [title for title, _msg in notes] == ["머지 보류", "머지 경합"]
     assert launched == []
     texts = [entry["text"] for entry in tracker.logs(conn, iid)]
-    assert ("[머지 실패] feature — 경합(게이트 3회 연속 보류(원격 인프라 실패, 게이트 도중·뒤 "
+    assert ("[머지 실패] feature — 경합(게이트 3회 연속 보류(원격 인프라 실패, 로컬 게이트 시간 초과, 게이트 도중·뒤 "
             "브랜치 이동 또는 fast-forward 직전 base 이동), 충돌도 게이트 red 도 아님) — 재등록하라: "
             "경합: 게이트가 3회 연속 보류됐다 — 게이트 도중 브랜치가 움직였다") in texts, texts
     assert not any("원격 게이트" in t for t in texts), texts

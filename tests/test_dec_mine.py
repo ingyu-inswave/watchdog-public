@@ -43,7 +43,7 @@ def test_typed_text_keeps_only_what_the_person_wrote():
 def test_typed_text_drops_image_tail_and_bundle_text():
     conn = tracker.connect()
     iid = tracker.create(conn, "묶음", size="S")
-    tail = decisions.answer_images_suffix([("a.png", 7, "/x/a.png")])
+    tail = decisions.answer_files_suffix([("a.png", 7, "/x/a.png")])
     assert decisions.typed_text(_dec(conn, iid, 10, answer="그림 보고 고쳐 줘" + tail)) == "그림 보고 고쳐 줘"
     assert decisions.typed_text(_dec(conn, iid, 20, answer="1) 가 고른다" + tail, opt=1)) == ""
     body = ("[결정 필요] 승인 묶음 — 배경 글이다 — 1) 승인: 이대로 승인 — 넘어간다 (권장) / 고칠 곳을 적는다 — 다시 묻는다 · "
@@ -66,7 +66,7 @@ def test_typed_text_drops_image_tail_and_bundle_text():
 def test_typed_text_drops_image_only_and_other_people():
     conn = tracker.connect()
     iid = tracker.create(conn, "남의 답", size="S")
-    tail = decisions.answer_images_suffix([("a.png", 7, "/x/a.png")])
+    tail = decisions.answer_files_suffix([("a.png", 7, "/x/a.png")])
     # 글 없이 그림만 보낸 답 — 서버가 넣은 「(그림으로 답했다)」는 사람이 쓴 글이 아니다
     assert decisions.typed_text(_dec(conn, iid, 10, answer=decisions.IMAGE_ONLY_TEXT + tail)) == ""
     # 팀 서버에서 받은 남의 답도 answered_by='user' 다 — answered_login 이 이 콘솔의 사람이 아니면 내 글이 아니다

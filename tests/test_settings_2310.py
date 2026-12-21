@@ -88,7 +88,8 @@ def test_jump_chips_match_the_standing_cards_in_order(monkeypatch):
     # 「보기」는 저장 폼 밖 카드라 「화면·동작」 위에 선다(이슈 #20317 판단 14)
     assert names[:7] == ["내 메뉴", "내 링크", "내 도구 잇기", "데스크톱 창", "보기", "화면·동작", "검색 창에 싣기"] and names[-2:] == ["알림 게이트", "단축키"]
     assert names.index("머지 큐") == names.index("도메인으로 열기") - 1
-    assert names.index("PC") == names.index("도메인으로 열기") + 1 and names.index("PC") == names.index("폰") - 1   # 이슈 #20228 K7
+    assert names.index("PC") == names.index("도메인으로 열기") + 1 and names.index("PC") == names.index("폰 앱") - 1   # 이슈 #20228 K7
+    assert names.index("폰 앱") == names.index("폰") - 1                    # 앱으로 이은 폰 카드(이슈 #20594)
     # 「폰」(이슈 #20200 판 2)은 늘 선다 — 알림 게이트 바로 앞. 보임은 폰 판정 CSS 몫이다
     assert names.index("폰") == names.index("알림 게이트") - 1 and names.count("폰") == 1
     assert "chips" not in nav                                           # 셸의 `body>.top+.chips` 는 서브탭 몫이다

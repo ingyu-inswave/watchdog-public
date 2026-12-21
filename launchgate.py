@@ -73,7 +73,7 @@ def _why(key, conn, row, by, today):
         return "사람이 보류했다" if row["state"] == "hold" and not pan_ledger.wait_hold_is_ours(conn, iid) else ""
     if key == "arch":           # 앞날 보관, 그리고 다시 챙길 날은 날짜가 지나도 잡혀 있다(이슈 #20147 규칙 가)
         return recheck.held_why(row, today) if recheck.held(row, today) else ""
-    if key == "manual":         # 넘긴 세션, 발사 실패, 예약 취소가 같은 표식을 단다 — 셋에 다 맞는 말만 한다(`diagnose.mark_by` 가 가른다)
+    if key == "manual":         # 넘긴 세션, 발사 실패, 예약 취소, 저장소를 안 고른 답이 같은 표식을 단다 — 넷에 다 맞는 말만 한다(`diagnose.mark_by` 가 가른다)
         return "사람이 띄울 판이다" if tracker.NO_LAUNCH_TAG in (row["tags"] or "").split(",") else ""
     if key == "ask":
         left = tracker.unanswered_decisions(conn, iid)

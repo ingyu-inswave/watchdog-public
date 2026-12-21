@@ -877,6 +877,10 @@ def renumber_report(conn, iid, old_id, resp):
 def _move_file(conn, iid, old_id, new_id, sha):
     src, dst = issue_file.path_for(iid, old_id), issue_file.path_for(iid, new_id)
     try:
+        os.remove(issue_file.small_path(iid, old_id))      # 줄인 사본은 새 번호로 다시 만든다
+    except OSError:
+        pass
+    try:
         os.replace(src, dst)
     except OSError as e:
         if os.path.exists(dst) and not os.path.exists(src):

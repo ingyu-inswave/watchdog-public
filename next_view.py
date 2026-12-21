@@ -22,6 +22,7 @@ import issues
 import next_action as na
 import now_view
 import repo_pick
+import repos
 import reserve
 import resvtime
 import rowpanel
@@ -476,7 +477,7 @@ def coord_hold_reason(conn, row, logs):
 def _mark_reason(conn, row, rounds, logs):
     """「사람이 띄울 판」 표식 줄(결정 22, 가장 앞 갈래). 승인 대기열이 띄우다 실패해 단 표식이면 그 실패를 말한다(이슈 #20018).
     이어붙이기 판은 가장 새 `[잔여]` 로그와 그 출처 세션, 새 번호 후속은 이슈 출처 칸과 부모를 쓴다. 사람이 예약을
-    취소해 단 것이면 그렇게 말한다. 로그가 있으면 나중에 남은 쪽이 표식을 단 쪽이다(`diagnose.mark_by`)."""
+    취소했거나 저장소 카드에 저장소를 고르지 않고 답해 단 것이면 그렇게 말한다. 로그가 있으면 나중에 남은 쪽이 표식을 단 쪽이다(`diagnose.mark_by`)."""
     if tracker.coord_held(row):             # 스스로 승인한 조각 — 사람이 띄울 판이 아니다(이슈 #20306)
         return f"{tracker.COORD_HOLD_WORD} — {coord_hold_reason(conn, row, logs)}"
     off = "띄우면 이 표시는 떨어진다"
@@ -486,6 +487,8 @@ def _mark_reason(conn, row, rounds, logs):
     if by == "cancel":
         what = rem["text"][len(reserve.CANCEL_HEAD):].strip()
         return f"사람이 띄울 판 — {_hm(rem.get('at'))} 에 예약({what})을 취소했다. {off}"
+    if by == "repo":
+        return f"사람이 띄울 판 — {_hm(rem.get('at'))} 에 멈췄다: {rem['text'][len(repos.STOP_HEAD):].strip()}"
     if by == "fail":
         what = " ".join(rem["text"][len(head):-len(end)].split())[:160].rstrip()
         return f"사람이 띄울 판 — {_hm(rem.get('at'))} 에 관제소가 띄우다 실패했다: {what}. {off}"

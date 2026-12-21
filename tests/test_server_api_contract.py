@@ -77,9 +77,11 @@ def test_health(run):
     assert h["X-Watchdog-Server-Version"] == out["version"]
 
 
-def test_me_with_ranges_and_version(run):
+def test_me_with_ranges_and_version(run, monkeypatch):
+    monkeypatch.setattr(release, "number", lambda *a, **k: 0)       # 발행 트리의 `release.json` 이 있어도 원본 트리로 잰다
     code, _, out = run.api.get("/me", headers={"X-Watchdog-Version": f"{release.compat()}.412"})
-    _ok(code, out, 200, {"login", "name", "role", "token", "head", "epoch", "ranges", "version"})
+    _ok(code, out, 200, {"login", "name", "role", "token", "head", "epoch", "ranges", "version", "install"})
+    assert out["install"] is None            # 발행 번호 0 이면 팀원이 받을 판이 없다
     assert out["login"] == "alice" and out["name"] == "Alice"
     assert out["role"] == "admin"            # 관리자가 없는 서버는 모두 admin(손잡이를 보여도 된다)
     assert set(out["token"]) == {"id", "label", "created"} and out["token"]["label"] == "alice-pc"
@@ -99,6 +101,31 @@ def test_me_version_ok_flag(run, header, ok):
     assert code == 200
     want = ok if ok is not None else (0 >= release.compat() - 2)
     assert out["version"]["ok"] is want and out["version"]["console"] == header
+
+
+def test_me_install_shape_on_a_released_server(run, monkeypatch):
+    """설치 판(이슈 #20572, 설계서 5.3) — `{"release", "commit", "own"}` 세 칸. 새 칸이라 `release.COMPAT` 은 안 올렸다."""
+    monkeypatch.setattr(release, "number", lambda *a, **k: 95)
+    _, _, out = run.api.get("/me")
+    assert out["install"] == {"release": 95, "commit": out["install"]["commit"], "own": 95}
+    assert out["install"]["commit"] is None or len(out["install"]["commit"]) == 40
+
+
+def test_install_code_shapes(run, monkeypatch):
+    """`POST /install-code`(설계서 5.2) — 인증 없이 받고, 성공 답은 `token`·`login`·`install` 셋(이은 토큰이면 `token` 없음)이며
+    다른 끝점의 공통 칸(`epoch`·`seq`)이 없다. 오류는 평평한 `{error, message}` 이고 둘 다 `no-store` 다."""
+    from server import install_srv
+    monkeypatch.setattr(release, "number", lambda *a, **k: 95)
+    uid = run.conn.execute("SELECT id FROM user WHERE github_login='alice'").fetchone()[0]
+    code, h, out = run.api.call("POST", "/install-code", {"code": install_srv.create(run.conn, uid, "타워"), "host": "t"}, token="")
+    assert code == 200 and set(out) == {"token", "login", "install"} and h["Cache-Control"] == "no-store"
+    assert set(out["install"]) == {"release", "commit", "own"}
+    code, h, out = run.api.call("POST", "/install-code", {"code": install_srv.create(run.conn, uid, "노트북")}, token=run.tokens["alice"])
+    assert code == 200 and set(out) == {"login", "install"}
+    code, h, out = run.api.call("POST", "/install-code", {"code": "wdi_nothing"}, token="")
+    assert code == 403 and set(out) == {"error", "message"} and out["error"] == "code_invalid" and h["Cache-Control"] == "no-store"
+    code, _, out = run.api.call("POST", "/install-code", {"code": "wdi_x", "no": 1}, token="")
+    assert code == 400 and set(out) == {"error", "message", "fields"} and out["fields"] == ["no"]
 
 
 def test_upgrade_required_body(run):

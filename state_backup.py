@@ -219,6 +219,8 @@ CONSOLE_RESTORE = {
         "  `nightly`·`docs-stale` 는 캐시가 아니라 위에서 되살린다 — 143 컷오버 뒤",
         "  타워에서는 재생성되지 않는 이력이다.",
         "- `token`·`jira-cred`·`iptime_pw` 등 자격증명 — 일부러 뺐다.",
+        "- `app-console-id` — 폰 앱 알림 표지. DB 만 되돌리면 이 파일이 없어 알림이 멈추고(설정 「폰 앱」 카드에 까닭이 뜬다) 폰에서 앱을",
+        "  열면(로그인이 풀렸으면 로그인도 하면) 돌아온다. 일부러 뺐다 — DB 복사본이 산 폰을 울리지 못하게 하는 표지다.",
     ),
 }
 SERVER_RESTORE = {
@@ -368,8 +370,8 @@ def _copy_db(src_path, dst_path, tables):
             "ok": integrity == ["ok"] and not mismatch and not missing}
 
 
-def _copy_tree(src_dir, dst_dir):
-    """디렉토리 통째 복사 + 크기 대조. 검증 결과 dict 반환(원본 없으면 None).
+def _copy_tree(src_dir, dst_dir, skip=()):
+    """디렉토리 통째 복사 + 크기 대조. 검증 결과 dict 반환(원본 없으면 None). `skip` 은 담지 않을 이름들이다.
 
     **사본 쪽을 걸으며 원본과 크기를 맞춰 본다.** 방향이 중요하다 — 복사 도중
     새로 들어온 첨부가 사본에 없는 건 정상(스냅샷은 한 시점이다)이지만, 사본에
@@ -404,7 +406,7 @@ def _copy_tree(src_dir, dst_dir):
         # 끄면 `copy2` 가 링크를 따라가다 실패해 오류 목록에 실리고, 그 항목은
         # `os.path.exists`(링크를 따라간다)가 False 라 치명이 아니라 `vanished`
         # 로 떨어진다 — 관용은 그대로 받되 기록이 남는다.
-        shutil.copytree(src_dir, dst_dir)
+        shutil.copytree(src_dir, dst_dir, ignore=shutil.ignore_patterns(*skip) if skip else None)
     except FileNotFoundError:
         # 트리 **자체**가 isdir 확인과 복사 사이에 사라졌다(scandir 이 먼저라
         # 사본은 아직 아무것도 안 생겼다). 없는 것을 담았다고 말하지 않는다 —
@@ -719,7 +721,7 @@ def backup(now=None, *, targets=None, restore=None):
             if kind == "db":
                 report[name] = _copy_db(path, dst, tables)
             else:
-                report[name] = _copy_tree(path, dst)
+                report[name] = _copy_tree(path, dst, (issue_file.SMALL_DIR,) if name == "files" else ())     # 첨부 그림의 줄인 사본은 뺀다
             if report[name] is not None:
                 report[name]["source"] = path
 

@@ -316,7 +316,7 @@ def _body(board, now, token, error):
     h += _glance(board) + "</div>"
     h += '<div class="pgrid" data-rows>' + "".join(_card(p, now, token) for p in board) + "</div>"
     h += (f'<p class="foot">과부하 — 15분 부하 코어당 {pcs.LOAD15_PER_CORE_MAX:g} · 메모리 기다림(1분) {pcs.PSI_MEM60_MAX:g}% · '
-          f'쓸 수 있는 메모리 {pcs.MEM_AVAIL_MIN_PCT:g}% 가운데 하나를 넘으면. 바쁨으로 뜬 PC 도 일을 받지만 안 바쁜 PC 가 먼저 받는다. '
+          f'쓸 수 있는 메모리 {pcs.MEM_AVAIL_MIN_PCT:g}% 가운데 하나를 넘으면. 바쁨으로 뜬 PC 도 일을 받지만 도는 실행이 없는 PC, 안 바쁜 PC 순으로 먼저 받는다. '
           f'늘 켜 둔 PC 가 닿지 않으면 5분 점검에서 두 번 이어진 뒤 '
           f'알린다. 등록은 {_settings_link()}.</p>')
     return h

@@ -19,7 +19,8 @@ KINDS = ("exact", "prefix", "pred")
 # auth — 코드가 실제로 하는 그대로다. header: `X-Watchdog-Token` 헤더(CLI·fetch,
 # `auth.header_ok`) — 표가 핸들러 **앞에서** 잰다. field: 폼·multipart
 # 필드 `token` — 본문을 읽어야 보이므로 핸들러가 잰다. none: 토큰 없음.
-# tool: `Authorization: Bearer` 도구 토큰(이슈 #20434 판 2) — 표는 재지 않고 핸들러(`tooldoor.handle`)가 첫 줄에서 잰다.
+# tool: 토큰을 표가 아니라 핸들러가 첫 줄에서 잰다 — 바깥 도구 문(`Authorization: Bearer` 도구 토큰, `tooldoor.handle`, 이슈 #20434 판 2)과
+# 앱 문(머리 `X-WD-App-Token` 앱 토큰, `appdoor.handle`, 이슈 #20594) 둘이 쓴다.
 AUTHS = ("none", "header", "field", "tool")
 BODIES = ("none", "form", "json", "raw", "multipart")
 RESPS = ("html", "plain", "json")

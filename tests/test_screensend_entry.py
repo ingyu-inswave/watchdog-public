@@ -186,20 +186,22 @@ S.headoff = async () => {
   await x.hit('.topsend'); await x.ready(); r.again = await shots(page); return { ...r, x };
 };
 S.memo = async () => {
-  const x = await start(), { page } = x, off = () => page.isDisabled('.markbar [data-ss-open]'), r = {}; await page.keyboard.press('m'); r.before = await off();
-  await page.click('#list .row >> nth=2'); r.open = await off(); await page.fill('.markbox textarea', '적던 메모');
-  await page.evaluate(() => document.activeElement.blur()); r.took = await key(page, { key: 'p', code: 'KeyP' }); await sleep(200);
-  r.kept = [await page.inputValue('.markbox textarea'), await shots(page), await page.evaluate(() => wdMark.on())];
-  await page.click('.markbox >> text=취소'); r.closed = await off(); await page.keyboard.press('p'); await x.ready();
-    r.p = await page.evaluate(() => [__at.length, __at[0].bar, wdMark.on()]); return { ...r, x };
+  const x = await start(), { page } = x, r = {}, memo = () => page.inputValue('.markbox textarea'), seen = () => page.evaluate(() => [!!document.querySelector('.markbox:not(.mkaway)'), !!document.querySelector('.markchip')]);
+  await page.keyboard.press('m'); r.before = await page.isDisabled('.markbar [data-ss-open]');
+  await page.click('#list .row >> nth=2'); r.open = [await page.locator('.markbar').count(), await page.evaluate(() => wdMark.on()), await seen()]; await page.fill('.markbox textarea', '적던 메모');
+  await page.evaluate(() => document.activeElement.blur()); r.took = await key(page, { key: 'p', code: 'KeyP' }); await x.ready();
+  r.kept = [await memo(), await shots(page), await seen()];
+  await page.keyboard.press('Escape'); await page.click('.markchip .mkc-open'); r.again = [await memo(), await seen()];
+  await page.click('.markbox >> text=버리기'); await page.evaluate(() => document.activeElement.blur()); await page.keyboard.press('p'); await x.ready();
+    r.p = await page.evaluate(() => [__at.length, wdMark.on(), !!document.querySelector('.markbox')]); return { ...r, x };
 };
 S.saves = async () => {
   const x = await start(), { page, s } = x; s.answer.mark = [J({ ok: true, group: 5, n: 1 }), J({ ok: true, note: '세션에 보냈다' })];
   await page.keyboard.press('m'); await page.click('#list .row >> nth=2'); await page.fill('.markbox textarea', '여기 좁다'); await page.keyboard.press('Control+Enter');
     await page.waitForSelector('.markpill');
   const on = await page.evaluate(() => wdMark.on()), pill = await page.textContent('.markpill');
-  await page.click('#inpanel'); await page.fill('.markbox textarea', '패널이 좁다'); await page.click('.markbox >> text=#7 세션에 보내기');
-    await page.waitForFunction(() => /보냈다/.test(document.querySelector('.markhint').textContent));
+  await page.keyboard.press('m'); await page.click('#inpanel'); await page.fill('.markbox textarea', '패널이 좁다'); await page.click('.markbox >> text=#7 세션에 보내기');
+    await page.waitForFunction(() => /보냈다/.test((document.querySelector('.markhint') || {}).textContent || ''));
   return { on, pill, posts: s.posts.map((p) => [p.path, p.f.token, JSON.parse(p.f.payload)]), nav: s.navs.length, x };
 };
 S.where = async () => {
@@ -328,11 +330,12 @@ def test_head_button_turns_marking_off(scene):
 
 
 @needs_browser
-def test_band_button_disabled_while_memo_open(scene):
+def test_screen_send_folds_the_memo_box_and_keeps_the_memo(scene):
+    """메모 칸을 연 채 p — 창이 열리고 칸은 표지로 접힌다. 적던 글은 쓰는 마크에 남아 표지로 다시 연다(이슈 #20568)."""
     r = scene("memo")
-    assert (r["before"], r["open"], r["closed"]) == (False, True, False)
-    assert r["kept"] == ["적던 메모", 0, True]                          # 글 칸 밖에서 p 를 쳐도 적던 메모를 안 잃는다
-    assert r["p"] == [1, False, False]
+    assert r["before"] is False and r["open"] == [0, False, [True, False]]
+    assert r["took"] is True and r["kept"] == ["적던 메모", 1, [False, True]]
+    assert r["again"] == ["적던 메모", [True, False]] and r["p"] == [2, False, False]
 
 
 @needs_browser
@@ -341,7 +344,7 @@ def test_marking_still_saves_to_inbox_and_session(scene):
     (p1, t1, m1), (p2, t2, m2) = r["posts"]
     assert (p1, t1, m1["memo"], m1["path"]) == ("/inbox/mark", "tok-1", "여기 좁다", "/issues?view=made") and m1["selector"]
     assert (p2, t2, m2["memo"], m2["path"]) == ("/issues/7/sessionchat/mark", "tok-1", "패널이 좁다", "/issues?view=made#sel=issue-7")
-    assert r["on"] is True and r["pill"] == "마킹 1" and r["nav"] == 1
+    assert r["on"] is False and r["pill"] == "마킹 1" and r["nav"] == 1
 
 
 @needs_browser

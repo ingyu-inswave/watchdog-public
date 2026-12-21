@@ -423,11 +423,12 @@ def test_cli_day_flag_reaches_the_console(conn, tmp_path, monkeypatch):
     assert len(_logs(conn, iid, secretary_ledger.DAY_HEAD)) == 1 and "머지 큐 상태" not in tracker.get(conn, iid)["body"]
 
 
-def test_guide_tells_both_ways_of_changing():
+def test_guide_tells_every_way_of_changing():
     with open(secretary.TEMPLATE, encoding="utf-8") as f:
         guide = f.read()
     part = guide.split("### 교체")[1]
     assert secretary.RENEW_HEAD in part and "--day" in part and secretary_ledger.DAY_HEAD in part
+    assert part.count(f"`{secretary.SWAP_HEAD}`") == 2 and "250K" in part      # 바꾸는 때 하나, 「사람 말이 아니다」 하나
 
 
 # ── 꺼진 조수의 줄 ─────────────────────────────────────────────────────────

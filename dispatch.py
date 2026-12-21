@@ -413,7 +413,8 @@ def launch_place(conn, issue_id=None, *, repo=None, kind="launch"):
     (`repos.UndecidedRepo`)이면 `kind` 가 가른다(이슈 #20179 판 2 작업 2):
 
     - `auto` — 사람 없는 발사. 저장소를 묻는 카드를 올리고(열린 카드가 있으면 그것) `asked` 가 선 `UndecidedRepo` 를 낸다. 새로 올렸으면
-      그 카드의 폰 알림 한 통을 보낸다 — 부르는 쪽은 실패 글·알림을 따로 내지 않는다. 고를 보기가 없으면 카드 없이 보통의
+      그 카드의 폰 알림 한 통을 보낸다 — 부르는 쪽은 실패 글·알림을 따로 내지 않는다. 사람이 그 카드에 저장소를 고르지 않고 답한
+      이슈는 다시 묻지 않는다 — 「사람이 띄울 판」 표식을 세우고 그 카드 번호를 `asked` 로 낸다(`repos.keep_stop`, 이슈 #20596). 고를 보기가 없으면 카드 없이 보통의
       `NoLaunchRepo`(`repos.NO_ASK_OPTS`)다 — 발사 자리 거절 갈래가 받는다.
     - `oneshot` — 1회성 도우미(재해석·판 짜기)는 이슈 글만 읽고 관제소 CLI 를 부르니 중립 작업 폴더에서 뜬다(갈림길 1).
     - 그 밖(`launch` — 사람이 누른 띄우기)은 카드 없이 「저장소를 먼저 고른다」(`repos.PICK_FIRST`, 갈림길 2)."""
@@ -431,6 +432,9 @@ def launch_place(conn, issue_id=None, *, repo=None, kind="launch"):
             return repos.launch_path(conn, repos.NO_REPO), ""
         if kind != "auto":
             raise repos.UndecidedRepo(repos.PICK_FIRST) from None
+    kept = repos.keep_stop(conn, issue_id)
+    if kept is not None:
+        raise repos.UndecidedRepo(repos.kept_text(issue_id, kept["seq"]), asked=kept["id"])
     did, seq, new = repos.ask_repo(conn, issue_id)
     if new:
         _notify_ask(conn, issue_id, did)
