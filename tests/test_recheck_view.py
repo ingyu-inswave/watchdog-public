@@ -140,7 +140,7 @@ def test_future_recheck_is_locked_until_something_moves(conn):
 def test_manual_clear_line(conn):
     iid = _issue(conn, owner="claude")
     _force(conn, iid, _day(3), _day(-1))
-    assert "기다리는 것과 첫날도 지운다. 「대기」로 가고 직접 띄울 때까지 안 뜬다" in _forms(_win(conn, iid))["clear"]
+    assert "기다리는 것과 첫날도 지운다. 「내 차례」로 가고 직접 띄울 때까지 안 뜬다" in _forms(_win(conn, iid))["clear"]
 
 
 def test_warnings_only_when_they_apply(conn):

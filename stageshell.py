@@ -153,7 +153,9 @@ def render_shell(target, *, stamp=None):
             f'<link rel="stylesheet" href="{ui.addr(ui.STAGE_CSS_URL)}">'
             f'<script src="{ui.addr(ui.FEEL_JS_URL)}"></script><script src="{ui.addr(ui.MOTION_JS_URL)}" defer></script>'
             f'<script src="{ui.addr(ui.STAGE_JS_URL)}"></script>'
-            # 하단 끝 단추의 길게 누르기와 바꾼 뒤 알림(이슈 #20544) — 단추가 선 문서 하나가 받는다. 칸 문서의 단추는 감춰져 있다
+            # 하단 줄의 고르개, 칸으로 보기 바꾸기, 끝 단추(이슈 #20544·#20564) — 단추가 선 문서 하나가 받는다. 칸 문서의 단추는 감춰져 있다
+            f'<script src="{ui.addr(ui.NAVPICK_JS_URL)}"></script>'
+            f'<script src="{ui.addr(ui.NAVVIEWS_JS_URL)}"></script>'
             f'<script src="{ui.addr(ui.PHONESLOT_JS_URL)}"></script>'
             f'<body class="stage-shell"{body_attr}>'
             # 머리 ⋯(이슈 #20420 ③, 그림은 가로 점 셋 `more_horiz` — 이슈 #20278 규칙 3-1) — 맨 칸이 `data-stage-more` 를 달면 `web/stage.js` `drawHead` 가 켠다(저장소 칩이 있던 오른쪽 자리)

@@ -29,7 +29,7 @@
 </tbody></table></div>
 
 <h2 id="now">손댈 것 보기</h2>
-<p>사람이 손대야 넘어가는 일은 <code class="ui">이슈</code> 화면에서 봅니다. 이슈에 걸린 일은 목록의 <code class="ui">내 차례</code> 에 섭니다. 답을 기다리는 결정은 <code class="ui">결정 몫</code>, 머지 실패와 승인 대기는 <code class="ui">머지 큐 몫</code> 에 모이고, 아직 안 본 리포트는 행 끝의 <code class="ui">안 본 리포트</code> 표지로 보입니다(<a href="console-guide-2-issues.html#report">결과 리포트 열기</a>).</p>
+<p>사람이 손대야 넘어가는 일은 <code class="ui">이슈</code> 화면에서 봅니다. 이슈에 걸린 일은 목록의 <code class="ui">내 차례</code> 에 섭니다. 세션이 사람에게 넘겨 저절로 안 뜨는 이슈도 <code class="ui">사람이 띄울 판</code> 이라는 까닭으로 여기 서고, 행을 눌러 <code class="ui">띄우기</code> 로 띄웁니다. 답을 기다리는 결정은 <code class="ui">결정 몫</code>, 머지 실패와 승인 대기는 <code class="ui">머지 큐 몫</code> 에 모이고, 아직 안 본 리포트는 행 끝의 <code class="ui">안 본 리포트</code> 표지로 보입니다(<a href="console-guide-2-issues.html#report">결과 리포트 열기</a>).</p>
 <p>이슈가 아닌 경고는 이슈 화면에 서지 않습니다. 경고마다 제 화면에서 봅니다. 데스크톱 앱 창 아래에 상태 표시줄이 서 있으면 현황, 연결, 계정 칸이 같은 경고를 늘 보여 주고, 점검이 실패하면 알림도 옵니다(<a href="#notif">알림 읽기</a>).</p>
 <div class="tbl"><table>
 <thead><tr><th>경고</th><th>뜻</th><th>보는 곳</th></tr></thead>
@@ -58,7 +58,7 @@
 <tbody>
 <tr><td><code class="ui">예약 변경</code></td><td>날짜와 먼저 잴 것을 고친다. 창 맨 아래에 <code class="ui">예약 취소</code> 가 있다</td></tr>
 <tr><td><code class="ui">지금 띄우기</code></td><td>그날을 기다리지 않고 바로 띄운다. 예약이 끝나는지 남아서 그날 또 뜨는지는 창이 미리 말한다</td></tr>
-<tr><td><code class="ui">예약 취소</code></td><td>그날 안 뜬다. 이슈는 대기에 <code class="ui">사람이 띄울 판</code> 으로 남고, 내가 띄우거나 다시 예약할 때까지 그대로다</td></tr>
+<tr><td><code class="ui">예약 취소</code></td><td>그날 안 뜬다. 내 차례가 아니라 대기에 <code class="ui">사람이 띄울 판</code> 으로 남고, 내가 띄우거나 다시 예약할 때까지 그대로다</td></tr>
 </tbody></table></div>
 <p>날짜가 아니라 머지나 push 를 기다리는 예약도 있습니다. 그런 이슈는 바꿀 날짜가 없어 <code class="ui">예약 취소</code> 와 <code class="ui">지금 띄우기</code> 만 있습니다. 창을 열어 둔 사이 다른 곳에서 예약이 바뀌었으면 아무것도 바꾸지 않고 그렇다고 알려 줍니다.</p>
 <p>그날 못 뜬 예약은 <code class="ui">지난 예약</code> 으로 이슈 목록의 <code class="ui">내 차례</code> 에 올라옵니다. 까닭을 보고 바로 띄우거나 <code class="ui">다시 예약</code> 으로 날짜를 새로 잡습니다.</p>

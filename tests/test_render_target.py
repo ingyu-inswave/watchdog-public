@@ -133,7 +133,7 @@ def test_ctx_schema(env):
     assert ctx["token"] == "tok" and ctx["stamp"] == [changes.BOOT, 0] and ctx["dv"] is None
     assert ctx["agents"]["rows"] == {ROW["id"]: ROW} and ctx["agents"]["error"] == ""
     assert set(ctx["agents"]) == {"rows", "error", "at", "gen"}
-    assert set(ctx["shell"]) == {"hk", "mine", "home", "domain", "domain_up", "tools", "names", "view", "popout", "deskwin", "slot", "links"} and set(ctx["shell"]["hk"]) == {"map", "on", "promo"}
+    assert set(ctx["shell"]) == {"hk", "mine", "home", "domain", "domain_up", "tools", "names", "view", "popout", "deskwin", "slot", "retap", "links"} and set(ctx["shell"]["hk"]) == {"map", "on", "promo"}
     assert console.target_ready((f"/issues/{iid}", None, True, None), ctx)
 
 
@@ -311,12 +311,12 @@ def test_adopt_shell_takes_popout():
     try:
         ui.set_popout(True, "mid")
         ctx = console.target_ctx(key)
-        assert ctx["shell"]["popout"] == {"btn": True, "size": "mid"}
-        ctx["shell"]["popout"] = {"btn": False, "size": "wide"}
+        assert ctx["shell"]["popout"] == {"btn": True, "size": "mid", "code": True}
+        ctx["shell"]["popout"] = {"btn": False, "size": "wide", "code": False}
         console.render_target(key, ctx)
-        assert ui.popout_shell() == {"btn": True, "size": "mid"}          # 콘솔 몫: 캐시를 안 건드린다
+        assert ui.popout_shell() == {"btn": True, "size": "mid", "code": True}          # 콘솔 몫: 캐시를 안 건드린다
         console.render_target(key, ctx, adopt_shell=True)
-        assert ui.popout_shell() == {"btn": False, "size": "wide"}
+        assert ui.popout_shell() == {"btn": False, "size": "wide", "code": False}
     finally:
         ui.set_popout(True, "mid")
 

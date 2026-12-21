@@ -652,6 +652,10 @@ def _list_path(sort, q):
     return "/meetings" + ("?" + "&".join(keep) if keep else "")
 
 
+# 하단 「회의록」 칸의 보기(이슈 #20564) — 목록의 차례 줄(`view_bar`)과 같은 둘. 거르던 글은 싣지 않는다(칸은 글 없는 목록으로 간다)
+ui.set_nav_views("/meetings", ((_list_path("", ""), "확인 필요부터"), (_list_path("date", ""), "날짜순")))
+
+
 def _extracted_mids():
     """이슈로 담긴 적 있는 mid 집합 — '이슈를 추출했다 = 확인했다' 파생용.
 

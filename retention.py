@@ -76,8 +76,15 @@ _FIELDS = ("label", "path", "owner", "max_age_days", "max_gb", "disposal", "runn
 _CORE_ONLY = ("age_filter", "age_filter_why", "clean_off")
 # 비우기 흐름(이슈 #20485 판 3)이 쓰는 칸 — `clean` 은 plan·apply·lock 콜러블 셋(실행기가 배치 잡일 때만),
 # `clean_why` 는 「왜 비우기 단추가 없나」 짧은 글·긴 글. 사이트 TOML 로는 적을 수 없다(콜러블).
-_CLEAN_FIELDS = ("clean", "clean_why")
-CLEAN_API = 1
+# `clean_verb` 는 화면이 그 자리를 비우는 일을 부르는 말, `clean_to` 는 옮기는 자리의 받는 곳이다(이슈 #20588, 설계 14.2) —
+# 화면은 자리가 아니라 목록 파일·기록 시작 줄에 옮겨 적힌 값을 읽는다(`retention_clean.wording`·`move_of`).
+_CLEAN_FIELDS = ("clean", "clean_why", "clean_verb", "clean_to")
+CLEAN_DELETE, CLEAN_MOVE = CLEAN_VERBS = ("지우기", "옮기기")
+_CLEAN_TO_KEYS = {"name", "root", "days", "min_days"}
+# `members` — 이름으로 맞는 형제 폴더 여럿을 한 자리로 재는 칸(`~/.cache/i<번호>*` 꼴). 부를 때 읽는 함수(경로 목록)라
+# 사이트 TOML 로는 적을 수 없다. `path` 는 그 부모 폴더의 표시용이고 크기·개수·나이는 항목 폴더에서만 난다.
+_MEMBERS_FIELD = "members"
+CLEAN_API = 2   # 2: `members`·`clean_verb`·`clean_to` 칸. 플러그인은 `retention.CLEAN_API >= 2` 일 때만 싣는다(1 은 `clean`·`clean_why`)
 _CLEAN_HOOKS = ("plan", "apply", "lock")
 LOG_MAX_BYTES = 1_000_000
 
@@ -151,7 +158,7 @@ def make_place(key, spec, *, source):
         raise ValueError(f"보관 대장 키는 [a-z][a-z0-9_-]* 꼴이다: {key!r}")
     if not isinstance(spec, dict):
         raise ValueError(f"{key}: spec 은 dict 여야 한다")
-    extra = sorted(set(spec) - set(_FIELDS) - set(_CORE_ONLY) - set(_CLEAN_FIELDS))
+    extra = sorted(set(spec) - set(_FIELDS) - set(_CORE_ONLY) - set(_CLEAN_FIELDS) - {_MEMBERS_FIELD})
     if extra:
         raise ValueError(f"{key}: 모르는 칸 {extra}")
     core_only = sorted(set(spec) & set(_CORE_ONLY))
@@ -165,8 +172,15 @@ def make_place(key, spec, *, source):
         path = path()
     if not (isinstance(path, str) and path.strip()):
         raise ValueError(f"{key}: path 는 빈 글이 아니어야 한다: {path!r}")
+    members = spec.get(_MEMBERS_FIELD)
+    if members is not None:
+        if source == "site":
+            raise ValueError(f"{key}: members 는 사이트 설정으로 적을 수 없다")
+        if not callable(members):
+            raise ValueError(f"{key}: members 는 경로 목록을 내는 함수여야 한다")
     clean = _clean_hooks(key, spec, source)
     clean_why = _clean_why(key, spec.get("clean_why"))
+    clean_verb, clean_to = _clean_verb(key, spec, source)
     out = {"key": key, "path": os.path.expanduser(path.strip()), "source": source,
            "label": _field("label", spec.get("label")),
            "owner": _field("owner", spec.get("owner", "")),
@@ -177,9 +191,10 @@ def make_place(key, spec, *, source):
            "stale_days": _field("stale_days", spec.get("stale_days", DEFAULT_STALE_DAYS)),
            "consts": _field("consts", spec.get("consts", [])),
            "note": _field("note", spec.get("note", "")),
-           "age_filter": age_filter,
+           "age_filter": age_filter, "members": members,
            "age_filter_why": str(spec.get("age_filter_why") or ""),
-           "clean": clean, "clean_why": clean_why, "clean_off": bool(spec.get("clean_off")),
+           "clean": clean, "clean_why": clean_why, "clean_verb": clean_verb, "clean_to": clean_to,
+           "clean_off": bool(spec.get("clean_off")),
            "site_ignored": []}
     return out
 
@@ -208,6 +223,38 @@ def _clean_why(key, why):
     if not isinstance(long, str):
         raise ValueError(f"{key}: clean_why.long 은 글이어야 한다")
     return {"short": why["short"].strip(), "long": long}
+
+
+def _clean_verb(key, spec, source):
+    """`clean_verb`·`clean_to` 칸 검사 → (말, 받는 곳 dict 또는 None). 「옮기기」면 `clean_to` 가 있어야 하고 「지우기」면 없어야 한다."""
+    given = [n for n in ("clean_verb", "clean_to") if n in spec]
+    if source == "site" and given:
+        raise ValueError(f"{key}: {'·'.join(given)} 는 사이트 설정으로 적을 수 없다")
+    verb, to = spec.get("clean_verb", CLEAN_DELETE), spec.get("clean_to")
+    if verb not in CLEAN_VERBS:
+        raise ValueError(f"{key}: clean_verb 는 {CLEAN_VERBS} 중 하나다: {verb!r}")
+    if verb == CLEAN_DELETE:
+        if to is not None:
+            raise ValueError(f"{key}: clean_to 는 clean_verb 가 「{CLEAN_MOVE}」인 자리만 갖는다")
+        return verb, None
+    try:
+        return verb, check_clean_to(to)
+    except ValueError as e:
+        raise ValueError(f"{key}: {e}") from None
+
+
+def check_clean_to(to):
+    """옮길 곳 `{"name", "root", "days", "min_days"}` 의 꼴을 재고 그대로 낸다 — 이름은 빈 글이 아니고, 자리는 절대경로, 두는 날수
+    `days` 와 모자라도 지키는 날수 `min_days` 는 1 이상 정수에 `min_days` ≤ `days` 다. 안 되면 ValueError."""
+    if not (isinstance(to, dict) and set(to) == _CLEAN_TO_KEYS):
+        raise ValueError(f"clean_to 는 {sorted(_CLEAN_TO_KEYS)} 칸을 가진 dict 여야 한다: {to!r}")
+    if not (isinstance(to["name"], str) and to["name"].strip()):
+        raise ValueError(f"clean_to.name 은 빈 글이 아니어야 한다: {to['name']!r}")
+    if not (isinstance(to["root"], str) and os.path.isabs(to["root"])):
+        raise ValueError(f"clean_to.root 는 절대경로여야 한다: {to['root']!r}")
+    if any(type(to[n]) is not int for n in ("days", "min_days")) or not 1 <= to["min_days"] <= to["days"]:
+        raise ValueError(f"clean_to 의 날수는 1 ≤ min_days ≤ days 인 정수다: {to['min_days']!r}, {to['days']!r}")
+    return dict(to)
 
 
 def _slug(text):
@@ -638,6 +685,54 @@ def _entries(path, now, age_filter=None):
         return None, None, 0, f"목록을 못 읽었다: {e.strerror or e}"
 
 
+def live_members(p):
+    """`members` 칸이 있는 자리의 지금 항목 경로(`~` 를 펴고 끝 빗금을 다듬어 중복을 뺀 순서 그대로) — 없는 것과 링크는 뺀다(링크를
+    따라가 남의 자리를 이 자리 크기에 넣지 않는다). 칸이 없으면 None. 함수가 던지거나 목록이 아니면 그 예외가 나간다 —
+    부르는 쪽이 그 자리 하나의 오류로 받는다."""
+    fn = p.get(_MEMBERS_FIELD)
+    if fn is None:
+        return None
+    got = fn()
+    if isinstance(got, (str, bytes)) or not hasattr(got, "__iter__"):
+        raise ValueError(f"members 가 경로 목록이 아니다: {got!r}")
+    out = []
+    for m in got:
+        if not (isinstance(m, str) and m.strip()):
+            raise ValueError(f"members 항목이 빈 글이 아니어야 한다: {m!r}")
+        m = os.path.normpath(os.path.expanduser(m.strip()))      # 끝 빗금이 있으면 링크가 링크로 안 보이고 같은 폴더가 둘로 세어진다
+        if m not in out and os.path.lexists(m) and not os.path.islink(m):
+            out.append(m)
+    return out
+
+
+def members_where(parent, n=None):
+    """항목 자리의 위치 글 「<부모> 안 n개」 — 부모 폴더가 이 자리의 바이트 주인처럼 읽히지 않게 한다. 개수를 모르면 「안」까지."""
+    return f"{parent} 안 {n}개" if isinstance(n, int) and not isinstance(n, bool) else f"{parent} 안"
+
+
+def place_where(place, m=None):
+    """알림·화면이 자리 줄에 찍는 위치 글 — 보통 자리는 경로, 항목 자리는 `members_where`(`m` 은 그 자리의 측정 줄)."""
+    if place.get(_MEMBERS_FIELD):
+        return members_where(place["path"], (m or {}).get("members"))
+    return place["path"]
+
+
+def _members_entries(members, now, age_filter=None):
+    """항목 폴더들의 (개수, 가장 오래된 mtime 의 나이(일), 나이에서 거른 수) — `_entries` 가 한 폴더의 바로 아래를 세듯 여기는
+    항목 자신을 센다."""
+    skipped, oldest = 0, None
+    for m in members:
+        if age_filter is not None and not age_filter(m):
+            skipped += 1
+            continue
+        try:
+            mt = os.lstat(m).st_mtime
+        except OSError:
+            continue                                        # 재는 사이 사라졌다
+        oldest = mt if oldest is None else min(oldest, mt)
+    return len(members), (round((now - oldest) / DAY, 2) if oldest is not None else None), skipped
+
+
 def _mount_of(path):
     p = os.path.realpath(path)
     while not os.path.ismount(p):
@@ -790,8 +885,64 @@ def scan_roots(roots):
     return [r for r in norm if not any(o != r and _under(r, o) for o in norm)]
 
 
+def _ledger_members(ledger_in, members, total, tree, root, root_dev):
+    """`members` 자리의 항목을 대장 밖 계산의 `ledger_in` 에 낱개로 넣는다. 훑기 깊이 안(`tree`)에 든 항목은 그 크기를,
+    더 깊은 항목은 자리 합계에서 앞의 것들을 뺀 나머지를 첫 항목에 몰아 준다(항목별 크기는 du 합계 한 줄이라 모른다 —
+    같은 부모 아래라 가장 가까운 훑기 조상에서 빠지는 양은 같다)."""
+    rest, first_deep = total, None
+    for m in members:
+        lp = os.path.normpath(m)
+        if not (_under(lp, root) or _under(root, lp)):
+            continue
+        if lp in tree:
+            ledger_in[lp] = tree[lp]
+            rest -= tree[lp]
+            continue
+        try:
+            same = os.stat(lp).st_dev == root_dev
+        except OSError:
+            same = False
+        ledger_in[lp] = 0
+        if same and first_deep is None:
+            first_deep = lp
+    if first_deep is not None:
+        ledger_in[first_deep] = max(rest, 0)
+
+
 def _iso(now):
     return _dt.datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds")
+
+
+def _measure_members(p, row, now, run, left):
+    """`members` 자리 하나를 `row` 에 잰다 → 잰 항목 경로 목록, 목록을 못 읽었으면 None. 함수가 던지면 그 자리의 `err` 만
+    남기고 다른 자리는 그대로 잰다. 항목이 없으면 du 를 부르지 않고 0 이다(인자 없는 du 는 지금 폴더를 잰다).
+
+    `row["path"]` 는 부모 폴더일 뿐 이 자리의 바이트 주인이 아니다 — 읽는 쪽이 부모 전체의 크기로 오해하지 않게 줄이
+    「항목 자리」라는 사실(`members`: 항목 수, 못 읽으면 None)과 이름(`label`)을 함께 든다. 옛 줄에는 이 칸들이 없다."""
+    row["label"], row["members"] = p["label"], None
+    try:
+        members = live_members(p)
+    except Exception as e:  # noqa: BLE001 — 플러그인 함수가 무엇을 던져도 다른 자리의 측정은 산다
+        row["exists"] = os.path.lexists(row["path"])
+        row["err"] = f"members 를 못 읽었다: {e}"
+        return None
+    row["members"] = len(members)
+    row["exists"] = bool(members) or os.path.lexists(row["path"])
+    if not members:
+        row.update(bytes=0, entries=0)
+        return []
+    if left() <= 0:
+        rc, out, err = None, "", "시간 초과(측정 예산 소진)"
+    else:
+        # 항목이 수백 개여도 인자 길이는 문제없다. `--` 는 `-` 로 시작하는 폴더 이름이 옵션이 되지 않게 한다.
+        rc, out, err = run(["du", "-sxc", "--block-size=1", "--", *members], max(left(), 1))
+    row["bytes"] = parse_du_total(out)
+    row["partial"] = rc != 0
+    row["err"] = _err_line(err)
+    row["entries"], row["oldest_days"], skipped = _members_entries(members, now, p.get("age_filter"))
+    if p.get("age_filter") is not None:
+        row["age_skipped"] = skipped
+    return members
 
 
 def measure(pl, scan, now=None, run=None):
@@ -808,11 +959,18 @@ def measure(pl, scan, now=None, run=None):
         return max(deadline - time.monotonic(), 0)
 
     rec_places = {}
+    member_paths = {}                                       # 키 → 이번 회차에 잰 항목 경로(대장 밖 계산이 낱개로 쓴다)
+    unread_parents = []                                     # 항목 목록을 못 읽은 자리의 부모 폴더 — 그 안은 이번 회차 대장 밖 후보에서 뺀다
     for p in pl:
         path = p["path"]
         row = {"path": path, "bytes": None, "entries": None, "oldest_days": None, "exists": False,
                "err": "", "partial": False}
-        if os.path.lexists(path):
+        if p.get(_MEMBERS_FIELD):
+            got = _measure_members(p, row, now, run, left)
+            if got is None:
+                unread_parents.append(os.path.normpath(path))
+            member_paths[p["key"]] = got
+        elif os.path.lexists(path):
             row["exists"] = True
             if left() <= 0:
                 rc, out, err = None, "", "시간 초과(측정 예산 소진)"
@@ -851,8 +1009,12 @@ def measure(pl, scan, now=None, run=None):
             root_dev = None
         ledger_in = {}
         for p in pl:
-            lp = os.path.normpath(p["path"])
             m = rec_places.get(p["key"]) or {}
+            if p.get(_MEMBERS_FIELD):
+                # 부모 폴더는 대장 자리가 아니다 — 같은 부모의 다른 큰 폴더가 가려지지 않게 항목만 낱개로 넣는다.
+                _ledger_members(ledger_in, member_paths.get(p["key"]) or [], m.get("bytes") or 0, tree, root, root_dev)
+                continue
+            lp = os.path.normpath(p["path"])
             if lp in tree:
                 ledger_in[lp] = tree[lp]
             elif _under(lp, root) or _under(root, lp):
@@ -864,6 +1026,10 @@ def measure(pl, scan, now=None, run=None):
         for path, b in unlisted(tree, ledger_in, int(scan.get("min_bytes") or 0)):
             if path in roots:
                 continue                                    # 뿌리 자신은 자리가 아니다 — 흩어진 잔여일 뿐이다
+            if path in unread_parents or os.path.dirname(path) in unread_parents:
+                # 항목을 못 읽었으니 그 항목 폴더들이 대장 밖으로 쏟아진다(부모의 잔여도 그 바이트를 먹는다). 거짓 알림이라
+                # 이번 회차만 뺀다 — 까닭은 그 자리의 `err` 가 이미 말한다.
+                continue
             if path not in found:
                 found[path] = b
     df_paths = [r["path"] for r in rec_places.values() if r["exists"]] + [s["root"] for s in scans]
@@ -954,7 +1120,10 @@ def _bytes_in(rnd, item):
 def top_places(rounds, n):
     """마지막 측정 회차(`places` 가 있는 줄)와, 그 회차의 대장 자리·대장 밖 큰 자리를 합친 크기순 위 n — 「어디가 찼나」
     (현황 「디스크」 절, 이슈 #2350). 자리마다 `{"path", "bytes", "key"(대장 밖이면 None), "growth"}` 이고 `growth` 는
-    `weekly_growth` 와 같은 식(최신 − 7일 이전의 가장 최근 회차, 없으면 None)이다. 측정 회차가 없으면 `(None, [])`."""
+    `weekly_growth` 와 같은 식(최신 − 7일 이전의 가장 최근 회차, 없으면 None)이다. 측정 회차가 없으면 `(None, [])`.
+
+    항목 자리(`members`)의 줄은 `path` 가 부모 폴더뿐이라 바이트 주인이 아니다 — 그 줄에만 `"members"`(항목 수)와 `"label"` 을
+    더한다(옛 줄은 이 칸이 없어 보통 줄로 선다). 읽는 쪽이 `retention.members_where` 로 「<부모> 안 n개」를 쓴다."""
     done = [r for r in rounds if "places" in r]
     if not done:
         return None, []
@@ -962,6 +1131,11 @@ def top_places(rounds, n):
     items = [{"path": row.get("path") or key, "bytes": row["bytes"], "key": key}
              for key, row in (last.get("places") or {}).items()
              if isinstance(row, dict) and isinstance(row.get("bytes"), int)]
+    for it in items:
+        row = last["places"][it["key"]]
+        cnt = row.get("members")
+        if isinstance(cnt, int) and not isinstance(cnt, bool):
+            it["members"], it["label"] = cnt, str(row.get("label") or it["key"])
     items += [{"path": u["path"], "bytes": u["bytes"], "key": None}
               for u in last.get("unlisted") or () if isinstance(u, dict) and isinstance(u.get("bytes"), int)
               and isinstance(u.get("path"), str)]
@@ -1025,15 +1199,15 @@ def apply_alerts(rec, pl, jobs, st, now, publish=None):
         if v["size_ok"] is not None:
             ev = state.transition(st, f"retention:{key}:size", v["size_ok"], now)
             if ev == "to_fail":
-                publish(ev, f"🔴 보관: {label} 상한 넘음", f"{v['size_why']}\n{p['path']}", key)
+                publish(ev, f"🔴 보관: {label} 상한 넘음", f"{v['size_why']}\n{place_where(p, measured.get(key))}", key)
             elif ev == "to_ok":
-                publish(ev, f"✅ 보관: {label} 크기 정상", p["path"], key)
+                publish(ev, f"✅ 보관: {label} 크기 정상", place_where(p, measured.get(key)), key)
         if p["runner"]:
             ev = state.transition(st, f"retention:{key}:job", bool(v["job_ok"]), now)
             if ev == "to_fail":
-                publish(ev, f"🔴 보관: {label} {STATUS[v['job_state']][1]}", f"{v['job_why']}\n{p['path']}", key)
+                publish(ev, f"🔴 보관: {label} {STATUS[v['job_state']][1]}", f"{v['job_why']}\n{place_where(p, measured.get(key))}", key)
             elif ev == "to_ok":
-                publish(ev, f"✅ 보관: {label} 정리 잡 정상", p["path"], key)
+                publish(ev, f"✅ 보관: {label} 정리 잡 정상", place_where(p, measured.get(key)), key)
     cur = {u["path"]: u["bytes"] for u in rec.get("unlisted") or []}
     fresh = []
     for path, b in cur.items():

@@ -2954,21 +2954,10 @@ def all_href(page=1, q=""):
 
 
 def pager_html(span, q=""):
-    """전부 보기 쪽 줄 — 「이전 · 101–200 / 전체 2,595 · 다음 · 최근만 보기」. 끝 쪽의 이전·다음은 글만 흐리게 남겨 자리가
-    흔들리지 않는다. 쪽이 하나면 이전·다음 없이 수와 「최근만 보기」만."""
-    n, pages, total = span["n"], span["pages"], span["total"]
-    count = (f'<span class="num">{span["start"] + 1:,}–{span["end"]:,}</span> / 전체 <span class="num">{total:,}</span>'
-             if total else ("맞는 것 0건" if (q or "").strip() else "끝난 것 0건"))
-    bits = []
-    if pages > 1:
-        bits.append(f'<a href="{ui.url(all_href(n - 1, q))}" rel="prev">{ui.icon("chevron_left")}이전</a>' if n > 1
-                    else f'<span class="mq-pg-off">{ui.icon("chevron_left")}이전</span>')
-    bits.append(f'<span class="mq-pg-n">{count}</span>')
-    if pages > 1:
-        bits.append(f'<a href="{ui.url(all_href(n + 1, q))}" rel="next">다음{ui.icon("chevron_right")}</a>' if n < pages
-                    else f'<span class="mq-pg-off">다음{ui.icon("chevron_right")}</span>')
-    bits.append(f'<a href="{ui.base()}/merge">최근만 보기</a>')
-    return f'<p class="mq-more mq-pager" aria-label="전부 보기 쪽 {n}/{pages}">{" · ".join(bits)}</p>'
+    """전부 보기 쪽 줄 — 「이전 · 101–200 / 전체 2,595 · 다음 · 최근만 보기」(공용 `ui.pager`)."""
+    return ui.pager(span, lambda n: all_href(n, q), label="전부 보기", cls="mq-more",
+                    empty="맞는 것 0건" if (q or "").strip() else "끝난 것 0건",
+                    tail=f'<a href="{ui.base()}/merge">최근만 보기</a>')
 
 
 def _done_more(more, total, show_all, span=None, q=""):

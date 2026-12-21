@@ -174,7 +174,7 @@ def test_clear_marks_manual_first(conn, make, monkeypatch):
     iid = make(conn)
     _force(conn, iid, _day(-1), _day(-10), NOTE)
     assert recheckact.needs_manual(conn, dict(tracker.get(conn, iid), archived_until=None, wait_since=""), _now())
-    assert recheckact.clear_note(conn, tracker.get(conn, iid), _now()) == "기다리는 것과 첫날도 지운다. 「대기」로 가고 직접 띄울 때까지 안 뜬다"
+    assert recheckact.clear_note(conn, tracker.get(conn, iid), _now()) == "기다리는 것과 첫날도 지운다. 「내 차례」로 가고 직접 띄울 때까지 안 뜬다"
     before = (_three(conn, iid), _tags(conn, iid))
 
     def boom(*a, **k):                                     # 날짜 지우기가 실패하면 먼저 단 표식도 남지 않는다(한 트랜잭션)
@@ -190,7 +190,7 @@ def test_clear_marks_manual_first(conn, make, monkeypatch):
     monkeypatch.setattr(tracker, "add_issue_tag", lambda *a, **k: order.append("tag") or real_tag(*a, **k))
     monkeypatch.setattr(tracker, "recheck_clear", lambda *a, **k: order.append("clear") or real_clear(*a, **k))
     code, said, extra = _clear(conn, iid)
-    assert (code, said) == (200, "날짜를 지웠다 · 「대기」에 있다") and order == ["tag", "clear"]
+    assert (code, said) == (200, "날짜를 지웠다 · 「내 차례」에 있다") and order == ["tag", "clear"]
     assert tracker.NO_LAUNCH_TAG in _tags(conn, iid) and extra["undo"]["tag"] == "1"
 
 

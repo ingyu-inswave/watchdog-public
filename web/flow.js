@@ -438,11 +438,10 @@
      aria-expanded 다 — 거르기가 부모 행을 숨기면 자리도 숨고 다시 서면 칸대로 선다(issuefind.js). 칸 누름은 자리를 여닫을 뿐 위 한 번
      누름(판)·두 번 누름(들어가기) 판정에 들지 않는다. 폰 칸 위 길게 누름은 시트이고, 손을 뗀 click 은 web/sheet.js 의 「손짓 뒤 click 막기
      450ms」가 문서 캡처에서 먹는다 — 그래서 칸 누름은 문서 bubble 에서 받는다(창·캡처에서 받으면 막기보다 먼저 돈다). 칸은 끌기 자리
-     (sheet.js OWNED)가 아니다 — 칸 위 길게 누름도 시트다. 「남겨 둔 것 n건」(자리의 자식 `button[aria-expanded]`, aria-controls 없음)은 바로 뒤 숨은 둘째 층을 여닫는다.
+     (sheet.js OWNED)가 아니다 — 칸 위 길게 누름도 시트다. 「남겨 둔 것 n건」·「끝난 하위 이슈 n건」(자리의 자식 `button[data-fold]`)은 바로 뒤 둘째 층을 여닫는다.
      30초 갱신(refreshList)은 갈기 전에 연 자리를 적고(openKeys) 새 목록에서 다시 편다(restore). 탭 기억에는 적지 않는다 — 화면을 떠나면
      접힌다(R2-14). 키(keys.js)는 `window._wfRel` 로 같은 일을 한다 */
-  var XP = 'button[aria-controls]', FOLD = 'button[aria-expanded]:not([aria-controls])';   /* 행의 펼침 칸, 자리의 「남겨 둔 것」 — 둘 다 직계 자식 */
-  var LEFT2 = ' left';                                      /* openKeys 의 둘째 층 — 「<행 열쇠> left」 */
+  var XP = 'button[aria-controls]', FOLD = 'button[data-fold]';   /* 행의 펼침 칸, 자리의 접이 줄(`left`·`done`) — 둘 다 직계 자식 */
   function relOf(row){
     var c = row && row.hasAttribute && row.hasAttribute('data-rel') ? row.querySelector(':scope > ' + XP) : null, a = c && row.nextElementSibling;
     /* 짝은 칸이 가리키는 id 로 확인한다 — 바로 뒤 형제가 남의 자리면(고정 행 끌기 등) 그것을 제 것으로 삼지 않는다 */
@@ -475,15 +474,18 @@
     l.hidden = !on;
     return on;
   }
-  function foldOf(row){ var p = relOf(row); return p ? p.a.querySelector(':scope > ' + FOLD) : null; }
+  /* 자리의 접이 줄마다 fn(줄, 열쇠) — openKeys 의 둘째 층 열쇠는 「<행 열쇠> left」·「<행 열쇠> done」 */
+  function eachFold(row, fn){
+    var p = relOf(row), k = row.getAttribute('data-key');
+    if (p) each(p.a, ':scope > ' + FOLD, function(f){ fn(f, k + ' ' + f.getAttribute('data-fold')); });
+  }
   function openKeys(){
     var l = list(), out = [];
     if (l) each(l, '[data-rel] > button[aria-controls][aria-expanded="true"]', function(c){
-      var row = c.getAttribute('aria-expanded') === 'true' ? c.closest('[data-rel][data-key]') : null, f, k;
+      var row = c.getAttribute('aria-expanded') === 'true' ? c.closest('[data-rel][data-key]') : null;
       if (!row || !relOf(row)) return;
-      k = row.getAttribute('data-key'); f = foldOf(row);
-      out.push(k);
-      if (f && f.getAttribute('aria-expanded') === 'true') out.push(k + LEFT2);
+      out.push(row.getAttribute('data-key'));
+      eachFold(row, function(f, k){ if (f.getAttribute('aria-expanded') === 'true') out.push(k); });
     });
     return out;
   }
@@ -491,10 +493,9 @@
     var l = list();
     if (!l || !keys || !keys.length) return;
     each(l, '[data-rel][data-key]', function(row){
-      var k = row.getAttribute('data-key'), f;
-      if (keys.indexOf(k) < 0) return;
+      if (keys.indexOf(row.getAttribute('data-key')) < 0) return;
       relSet(row, true);
-      if (keys.indexOf(k + LEFT2) >= 0 && (f = foldOf(row))) foldSet(f, true);
+      eachFold(row, function(f, k){ foldSet(f, keys.indexOf(k) >= 0); });   /* 닫은 것도 그대로 — 끝난 하위 이슈뿐인 자리는 서버가 펴서 낸다 */
     });
   }
   window._wfRel = {toggle: relSet, openKeys: openKeys, restore: relRestore};

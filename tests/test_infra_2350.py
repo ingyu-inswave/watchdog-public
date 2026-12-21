@@ -208,6 +208,20 @@ def test_disk_top_five_by_size_with_weekly_growth():
     assert time.strftime("%m-%d %H:%M", time.localtime(now)) + " 측정" in out
 
 
+def test_disk_members_row_shows_label_and_count_not_the_parent_as_owner():
+    """항목 자리의 기록 경로는 부모 폴더뿐이다 — 그대로 찍으면 부모 전체가 그 크기로 읽힌다."""
+    now = int(time.time())
+    _write_rounds([{"ts": now, "df": [{"path": "/"}], "unlisted": [{"path": "/x/c/other", "bytes": 400}],
+                    "places": {"m": {"path": "/x/c", "bytes": 900, "members": 3, "label": "캐시 항목"},
+                               "old": {"path": "/x/c", "bytes": 100}}}])
+    out = console.render_disk()
+    rows = re.findall(r"<tr>(.*?)</tr>", out)
+    first = rows[0]
+    assert "캐시 항목" in first and "/x/c 안 3개" in first and ">/x/c <" not in first
+    assert rows[-1].startswith("<td>/x/c")                       # 필드가 없던 줄은 전과 같다
+    assert "안 3개" not in rows[-1]
+
+
 def test_disk_head_line_and_two_column_table(monkeypatch):
     monkeypatch.setattr(retention, "df_rows", lambda paths: [
         {"path": "/", "pct": 77, "used": 77, "size": 100, "avail": 2048},

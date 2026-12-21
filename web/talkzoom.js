@@ -157,17 +157,24 @@
 
     /* 보기 설정 단추(이슈 #20317 판단 9) — 넓은 창은 머리 줄 `tune` 단추, 좁은 창·폰은 글자 크기 뜬 칸 아래 「보기 설정」 줄(`.tk-thm`)이
        보기 설정 판을 연다. 판 끝에는 머리 줄 틀(`template.tk-thx`)의 「새 창으로 열기」를 싣는다(좁은 창·폰만 보인다 — 넓은 창은 머리 줄
-       단추가 있다). 같은 단추를 다시 누르면 닫는다. 뜬 칸 아래 줄은 뜬 칸을 닫고 판을 백분율 단추에 붙인다(줄은 뜬 칸과 함께 숨는다) */
+       단추가 있다). 같은 단추를 다시 누르면 닫는다. 뜬 칸 아래 줄은 뜬 칸을 닫고 판을 백분율 단추에 붙인다(줄은 뜬 칸과 함께 숨는다).
+       ⋮ 메뉴의 「보기 설정」 줄(이슈 #20502 — `tune` 단추가 숨은 마우스 창)도 메뉴와 함께 숨으므로 판을 ⋮ 단추에 붙인다 */
     function tail(){ var t = root.querySelector('.tk-thx'); return t ? t.innerHTML || '' : ''; }
     root.addEventListener('click', function(e){
       var b = e.target && e.target.closest ? e.target.closest('[data-th]') : null, w = W();
       if (!b || !w || !w.openPanel) return;
       hook();
-      var a = b, p = btn('pop');
-      if (b.getAttribute('data-th') === 'row') { pop(false); if (p && p.offsetParent !== null) a = p; }
+      var a = b, p = btn('pop'), how = b.getAttribute('data-th');
+      if (how === 'row') { pop(false); if (p && p.offsetParent !== null) a = p; }
+      else if (how === 'menu') a = root.querySelector('.tk-dmore') || b;
       if (w.opener && w.opener() === a) w.closePanel();
       else w.openPanel(a, tail());
     });
+    /* ⋮ 에 붙은 판이 열린 채 ⋮ 를 누르면 판을 걷고 메뉴가 선다 — 메뉴가 `aria-expanded` 를 달기 전이어야 해서 잡기 단계다 */
+    root.addEventListener('click', function(e){
+      var m = e.target && e.target.closest ? e.target.closest('.tk-dmore') : null, w = W();
+      if (m && w && w.opener && w.opener() === m) w.closePanel(true);
+    }, true);
     /* 판 끝 「새 창으로 열기」 — 판은 뿌리 밖(몸·셸 시트)이라 `sessionchat.js` 의 뿌리 위임(`newWin`)이 못 받는다. 같은 따로 창으로 띄우고
        판을 닫는다. 막히면 링크 기본 동작(같은 이름 창·새 탭)에 맡긴다. 수정키·가운데 버튼은 브라우저 몫이다 */
     document.addEventListener('click', function(e){

@@ -30,10 +30,12 @@ def test_specs_registered():
     assert (s.group, s.kind, s.default, s.scope) == ("ui", "bool", "1", "team")
     assert (z.group, z.kind, z.default) == ("ui", "select", "mid")
     assert [v for v, _l in z.options] == ["narrow", "mid", "wide"]
+    f = defaults.spec("desk.code_open")
+    assert (f.group, f.kind, f.default, [v for v, _l in f.options]) == ("ui", "select", "window", ["window", "page"])
 
 
 def test_factory_cache():
-    assert ui.popout_shell() == {"btn": True, "size": "mid"}
+    assert ui.popout_shell() == {"btn": True, "size": "mid", "code": True}
     assert ui.POPOUT_SIZES == {"narrow": (560, 860), "mid": (960, 860), "wide": (1280, 900)}
 
 
@@ -43,10 +45,11 @@ def test_warm_popout_loads_cache():
     try:
         tracker.setting_set(c, "desk.popout_btn", "0")
         tracker.setting_set(c, "desk.popout_size", "wide")
+        tracker.setting_set(c, "desk.code_open", "page")
         assert desk.warm_popout(c) is True
     finally:
         c.close()
-    assert ui.popout_shell() == {"btn": False, "size": "wide"}
+    assert ui.popout_shell() == {"btn": False, "size": "wide", "code": False}
     assert ui.popout_btn_on() is False and ui.popout_size() == "wide"
     ui.set_popout(True, "bogus")
     assert ui.popout_size() == "mid"
@@ -59,7 +62,7 @@ def test_warm_popout_own_connection():
     finally:
         c.close()
     assert desk.warm_popout() is True
-    assert ui.popout_shell() == {"btn": True, "size": "narrow"}
+    assert ui.popout_shell() == {"btn": True, "size": "narrow", "code": True}
 
 
 # ---- 작업 2: 공용 부품 web/popout.js ----
@@ -458,3 +461,61 @@ def test_shell_answers_dock_channel():
     assert "type:'dock-here', id:shellId, base:base(), seen:" in js
     assert "if(m.base!==base())return;" in js          # 다른 접두 설치의 글은 받지 않는다(머지 전 리뷰 5)
     assert "D.dock=function(url)" in js and "'따로 창에서 붙임'" in js
+
+
+# ---- 파일 링크를 따로 창으로(이슈 #20581) ----
+
+def test_body_carries_code_window():
+    """크롬·칸·크롬 끔 문서의 `<body>` 가 창 크기를 싣고, 설정이 「링크대로」면 속성이 없다."""
+    ui.set_popout(True, "wide", "window")
+    assert 'data-codewin="wide"' in re.search(r"<body[^>]*>", str(ui.page("결정", "x"))).group(0)
+    ui.set_chrome(False)
+    try:
+        assert 'data-codewin="wide"' in re.search(r"<body[^>]*>", str(ui.page("결정", "x"))).group(0)
+    finally:
+        ui.set_chrome(True)
+    ui.set_popout(True, "wide", "page")
+    assert "data-codewin" not in str(ui.page("결정", "x"))
+
+
+def test_file_win_pure():
+    """파일·미리보기 링크만, 코드 화면 밖에서만. 창 이름은 파일마다(한글 이름도 갈린다)고 미리보기에는 `chrome=0` 을 안 단다."""
+    here = "https://x/wd/issues/7/talk?wdslot=1"
+    r = _pop("[" + ",".join(f"P.fileWin({json.dumps(h)}, {json.dumps(w)})" for h, w in [
+        ("https://x/wd/code/edge/main/blob/docs/a.md?wdslot=1&q=k#L3", here),
+        ("https://x/wd/code/edge/main/preview/m/index.html", here),
+        ("https://x/wd/code/edge/main/blob/%EA%B0%80.md", here),
+        ("https://x/wd/code/edge/main/blob/%EB%82%98.md", here),
+        ("https://x/wd/code/edge/main/tree/docs", here),
+        ("https://x/wd/code/edge", here),
+        ("https://x/wd/issues/8", here),
+        ("https://else/wd/code/edge/main/blob/a.md", here),
+        ("https://x/wd/code/edge/main/blob/b.md", "https://x/wd/code/edge/main/tree?chrome=0"),
+    ]) + "]", base="/wd")
+    assert r[0] == {"name": "wd-file-/code/edge/main/blob/docs/a.md", "apart": False,
+                    "href": "https://x/wd/code/edge/main/blob/docs/a.md?q=k&chrome=0#L3"}
+    assert r[1] == {"name": "wd-file-/code/edge/main/preview/m/index.html", "apart": True, "href": "https://x/wd/code/edge/main/preview/m/index.html"}
+    assert r[2]["name"] != r[3]["name"]
+    assert r[4:] == [None] * 5
+
+
+_CLICK = """(function(){
+  document.body = {getAttribute: function(){ return %(size)s; }};
+  var stop = 0, a = {href: 'https://x/wd/code/edge/main/blob/a.md#L3', hasAttribute: function(){ return false; }, getAttribute: function(){ return '_blank'; }};
+  var ev = {button: 0, ctrlKey: %(ctrl)s, defaultPrevented: false, target: {closest: function(s){ return s === 'a[href]' ? a : null; }}, preventDefault: function(){ stop++; }};
+  document.listeners.click.forEach(function(f){ f(ev); });
+  a.href = 'https://x/wd/code/edge/main/blob/a.md#L9';
+  document.listeners.click.forEach(function(f){ f(ev); });
+  var w = NAMED['wd-file-/code/edge/main/blob/a.md'];
+  return [stop, OPENS.length, w ? [w.location.href, w.location.hash || ''] : null];
+})()"""
+
+
+@pytest.mark.parametrize("size,ctrl,phone,want", [
+    ("wide", False, False, [2, 2, ["https://x/wd/code/edge/main/blob/a.md?chrome=0#L3", "#L9"]]),      # 같은 파일의 다른 줄 — 싣지 않고 줄만
+    ("wide", True, False, [0, 0, None]),
+    ("wide", False, True, [0, 0, None]),
+    (None, False, False, [0, 0, None]),
+])
+def test_file_link_click(size, ctrl, phone, want):
+    assert _pop(_CLICK % {"size": json.dumps(size), "ctrl": json.dumps(ctrl)}, base="/wd", href="https://x/wd/issues/7/talk", phone=phone) == want

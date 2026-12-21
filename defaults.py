@@ -297,6 +297,11 @@ SPECS = (
     Spec("desk.popout_size", "ui", "따로 창 크기",
          "따로 열기·창으로 떼기가 여는 창의 크기. 대화 면의 새 창은 늘 좁게다",
          "select", (("narrow", "좁게 560×860"), ("mid", "보통 960×860"), ("wide", "넓게 1280×900")), "mid", None),
+    # 파일 링크를 여는 꼴(이슈 #20581) — 같은 캐시를 타고 `ui.page` 가 `<body data-codewin>` 으로 싣는다(→ `web/popout.js`)
+    Spec("desk.code_open", "ui", "파일 링크 열기",
+         "이슈·결정·대화 화면에서 저장소 파일 링크를 누를 때. 「따로 창」은 메뉴 없이 그 파일만 띄우고 크기는 「따로 창 크기」를 따른다. "
+         "Ctrl+누름과 가운데 누름은 늘 새 탭이다. 코드 화면 안에서 파일을 오갈 때와 폰은 바뀌지 않는다",
+         "select", (("window", "따로 창"), ("page", "링크대로 (새 탭이나 그 자리)")), "window", None),
     # 독자는 `repo_panel.render`(이슈 #20179 판 5 작업 3, r1 판단 20) — 정리 칸 고르는 판의 「고르면 다음 이슈로」 끄개가 같은 값을 바꾼다.
     Spec("repo.pick_advance", "ui", "고르면 다음 이슈로",
          "「안 정함」 정리 칸의 고르는 판에서 저장소를 고르면 같은 판에 다음 이슈가 바로 들어온다. 끄면 고른 뒤 판이 닫힌다",
@@ -325,6 +330,16 @@ SPECS = (
     Spec("tool.notify", "ui", "바깥 도구 알림",
          "바깥 도구가 보낸 알림을 어디로 받을지. 알림함에만이면 폰이 울리지 않는다",
          "select", (("inbox", "알림함에만"), ("phone", "폰으로도 보낸다")), "inbox", None, "person"),
+    # 폰 하단 켜진 탭을 다시 누를 때(이슈 #20564) — 독자는 `phoneslot.warm` → `ui.set_nav_retap` 캐시 → `ui._team_nav` 의 `data-retap`.
+    # 폰이 읽는 값이라 데스크톱은 보지 않는다. 결정 20564.18
+    Spec("nav.retap", "ui", "켜진 하단 탭을 다시 누르면",
+         "폰에서 켜진 하단 탭을 다시 누를 때. 목록을 내린 동안에는 어느 쪽이든 맨 위로 간다",
+         "select", (("view", "화면 안 보기 바꾸기"), ("top", "맨 위로만")), "view", None, "person"),
+    # 폰 하단 끝 단추의 자리 — 독자는 `phoneslot`(→ `ui.set_phone_slot` 캐시 → `ui.sec_html`). 그 단추를 길게 눌러도 같은 행을 쓴다.
+    # 카드는 `chat` 에서 `ui` 로 옮겼다(이슈 #20564 판단 18) — 열쇠와 저장값은 그대로다
+    Spec("chat.phone_slot", "ui", "폰 하단 오른쪽 끝 단추",
+         "그 단추를 길게 눌러도 고른다. 여기에 없는 둘은 폰 메뉴의 「이슈」 아래에 선다. 데스크톱은 그대로다",
+         "select", (("secretary", "조수"), ("chat", "대화"), ("field", "지원")), "secretary", None, "person"),
     # ---- 세션 발사 기본값(이슈 상세 「옵션 바꿔 띄우기」 폼의 초기값 · 자동 이어발사의 빈칸 채움) ----
     Spec("launch.mode", "launch", "방향",
          "세션이 어디까지 하고 멈추나. 분석 계열(설계까지·조사만)은 리포트만 "
@@ -469,10 +484,6 @@ SPECS = (
     Spec("chat.answer_push", "chat", "안 보고 있을 때 온 답의 폰 알림",
          "보고 있지 않은 대화에 답이 오면 폰으로 알릴지",
          "select", (("1", "보낸다"), ("0", "보내지 않는다")), "1", None),
-    # 폰 하단 끝 단추의 자리 — 독자는 `phoneslot`(→ `ui.set_phone_slot` 캐시 → `ui.sec_html`). 그 단추를 길게 눌러도 같은 행을 쓴다.
-    Spec("chat.phone_slot", "chat", "폰 하단 오른쪽 끝 단추",
-         "그 단추를 길게 눌러도 바뀐다. 여기에 없는 쪽은 폰 메뉴의 「이슈」 아래에 선다. 데스크톱은 그대로다",
-         "select", (("secretary", "조수"), ("chat", "대화")), "secretary", None, "person"),
     # ---- subagent 모델(이슈 #20339) ---- 독자는 플러그인 훅 `claude-plugin/hooks/subagent-model.py`(관제소 DB 를 읽기 전용으로
     # 읽는다). 호출에 `model` 을 적으면 그 값이 이기고, 훅이 없는 세션은 전역 settings 의 `CLAUDE_CODE_SUBAGENT_MODEL` 과 정의의
     # `model:` 이 같은 값을 준다. 공장값은 결정 20339.2 에서 사람이 고른 값이다.

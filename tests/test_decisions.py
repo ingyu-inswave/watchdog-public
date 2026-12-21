@@ -2964,7 +2964,7 @@ def test_decisions_has_row_find_bar_and_row_attrs(conn):
     did = tracker.add_decision(conn, iid, title="첫 질문", body="b", options=["가", "나"], default_opt=1)
     tracker.add_decision(conn, iid, title="둘째 질문", body="b", options=["다", "라"])
     html = dmod.render_page("tok", {"q": ["첫"]})
-    chips = html[html.index('<div class="chips" data-dl-tools>'):html.index('<div data-wd-rows>')]
+    chips = html[html.index('<div class="chips" data-dl-tools data-viewbar>'):html.index('<div data-wd-rows>')]
     assert 'placeholder="이슈 번호·물음 필터"' in chips and 'data-unit="결정"' in chips and 'value="첫"' in chips
     assert chips.count("data-keepq") == len(dmod._FILTERS) and 'data-fk="find"' in html
     assert 'data-wd-total-all="1"' in chips
@@ -2974,7 +2974,7 @@ def test_decisions_has_row_find_bar_and_row_attrs(conn):
     assert html.index('<div data-wd-rows>') < html.index("dl-row") < html.index("data-wd-fzero")
     for f in ("all", "expired", "revert"):
         h = dmod.render_page("tok", {"f": [f]})
-        assert 'data-wd-fbox' in h and '<div data-wd-rows>' in h
+        assert 'data-wd-fbox' in h and ('<div data-wd-rows data-wd-paged>' if f == "all" else '<div data-wd-rows>') in h
     # 기록 보기는 이슈 묶음 카드 하나가 한 건이다
     allh = dmod.render_page("tok", {"f": ["all"]})
     c = _re.search(r'<div class="card dz" data-iid="%d" data-title="([^"]*)" data-ids="%d" data-at="g%d"' % (iid, iid, iid), allh)
@@ -2989,6 +2989,88 @@ def test_decisions_zero_line_stays_hidden_when_opened_with_q(conn):
     h = dmod.render_page("tok", {"q": ["없는글"]})
     z = h[h.index("data-wd-fzero"):][:200]
     assert " hidden>" in z and "에 맞는" not in z and 'value="없는글"' in h
+
+
+def _many_issues(conn, n, *, state="answered"):
+    """이슈 n개에 답한 결정 하나씩 — 등록 시각이 차례대로라 뒤에 만든 것이 최근이다. [(이슈, 결정)]"""
+    out = []
+    for i in range(n):
+        iid = _issue(conn, f"묶음 {i:03d}")
+        did = tracker.add_decision(conn, iid, title=f"물음 {i:03d}", body="b", options=["가", "나"], default_opt=1)
+        conn.execute("UPDATE issue_decision SET created=?, state=?, answer='1) 가', answered_by='user' WHERE id=?",
+                     (f"2026-12-01T{i // 60:02d}:{i % 60:02d}:00", state, did))
+        out.append((iid, did))
+    conn.commit()
+    return out
+
+
+def _cards_of(html):
+    import re as _re
+    return [int(i) for i in _re.findall(r'<div class="card dz" data-iid="(\d+)"', html)]
+
+
+def test_all_view_draws_one_page_of_issues(conn, monkeypatch):
+    """「전체」 보기는 최근 이슈부터 한 쪽만 짓는다(이슈 #20589) — 나머지는 HTML 에 없고, 쪽 줄이 이전·다음을 잇는다."""
+    import decisions as dmod
+    monkeypatch.setattr(dmod, "ALL_PAGE", 5)
+    seed = _many_issues(conn, 12)
+    newest = [iid for iid, _d in reversed(seed)]
+    p1 = dmod.render_page("tok", {"f": ["all"]})
+    assert _cards_of(p1) == newest[:5]
+    assert 'data-wd-total="12" data-q=""' in p1 and 'data-wd-total-all="12"' in p1
+    assert 'href="/decisions?f=all&amp;page=2" rel="next"' in p1 and 'rel="prev"' not in p1 and "1–5" in p1
+    p2 = dmod.render_page("tok", {"f": ["all"], "page": ["2"]})
+    assert _cards_of(p2) == newest[5:10]
+    assert 'href="/decisions?f=all" rel="prev"' in p2 and 'href="/decisions?f=all&amp;page=3" rel="next"' in p2
+    p3 = dmod.render_page("tok", {"f": ["all"], "page": ["99"]})          # 범위 밖은 끝 쪽
+    assert _cards_of(p3) == newest[10:] and 'rel="next"' not in p3
+    assert _cards_of(dmod.render_page("tok", {"f": ["all"], "page": ["x"]})) == newest[:5]
+
+
+def test_all_view_opens_the_page_of_the_linked_decision(conn, monkeypatch):
+    """알림 링크 `&d=<id>` 의 행은 첫 장에 있다 — 쪽 번호가 있거나 글을 쳤으면 주소에 남은 `d` 가 쪽을 옮기지 않는다."""
+    import decisions as dmod
+    monkeypatch.setattr(dmod, "ALL_PAGE", 5)
+    seed = _many_issues(conn, 12)
+    iid, did = seed[0]                                                    # 가장 오래된 것 = 끝 쪽
+    h = dmod.render_page("tok", {"f": ["all"], "d": [str(did)]})
+    assert iid in _cards_of(h) and f'id="d{did}" tabindex="-1" autofocus' in h and h.count(" autofocus") == 1
+    assert "11–12" in h and "&amp;d=" not in h[h.index("pgl"):]            # 쪽 줄은 초점을 잇지 않는다
+    assert iid not in _cards_of(dmod.render_page("tok", {"f": ["all"], "d": [str(did)], "page": ["1"]}))
+    q = dmod.render_page("tok", {"f": ["all"], "d": [str(did)], "q": ["물음"]})
+    assert _cards_of(q) == [i for i, _d in reversed(seed)][:5]
+    assert _cards_of(dmod.render_page("tok", {"f": ["all"], "d": ["99999"]})) == [i for i, _d in reversed(seed)][:5]
+
+
+def test_all_view_filter_covers_every_page(conn, monkeypatch):
+    """필터 칸은 목록 전체를 거른다 — 첫 쪽에 없는 이슈도 번호·물음으로 걸리고, 쪽 줄이 글을 잇는다."""
+    import decisions as dmod
+    monkeypatch.setattr(dmod, "ALL_PAGE", 5)
+    seed = _many_issues(conn, 12)
+    old = seed[0][0]
+    by_title = dmod.render_page("tok", {"f": ["all"], "q": [" 물음 000 "]})
+    assert _cards_of(by_title) == [old] and 'data-wd-total="1" data-q="물음 000"' in by_title
+    assert 'data-wd-total-all="12"' in by_title and 'rel="next"' not in by_title
+    assert old in _cards_of(dmod.render_page("tok", {"f": ["all"], "q": [f"#{old}"]}))
+    many = dmod.render_page("tok", {"f": ["all"], "q": ["물음 0"]})
+    assert 'href="/decisions?f=all&amp;q=%EB%AC%BC%EC%9D%8C%200&amp;page=2" rel="next"' in many
+    zero = dmod.render_page("tok", {"f": ["all"], "q": ["없는<b>글"]})
+    root = zero[zero.index("<div data-wd-rows data-wd-paged>"):]
+    assert 'data-wd-total="0" data-q="없는&lt;b&gt;글"' in root and "「없는&lt;b&gt;글」에 맞는 결정이 없다" in root
+    assert "대기 중인 결정 없음" not in zero and "맞는 것 0건" in root and zero.count("data-wd-fzero") == by_title.count("data-wd-fzero")
+
+
+def test_all_view_reads_details_for_the_shown_page_only(conn, monkeypatch):
+    """답 그림·함께 남긴 글·이월 주소는 그 쪽 행만 읽는다 — 다시 전부 읽으면 여는 데 걸리는 시간이 돌아온다."""
+    import decisions as dmod
+    monkeypatch.setattr(dmod, "ALL_PAGE", 5)
+    _many_issues(conn, 12)
+    seen = {}
+    for name in ("gone_map", "context_lines"):
+        real = getattr(dmod, name)
+        monkeypatch.setattr(dmod, name, lambda c, rs, _n=name, _r=real: (seen.__setitem__(_n, len(rs)), _r(c, rs))[1])
+    dmod.render_page("tok", {"f": ["all"]})
+    assert seen["gone_map"] == 5 and seen["context_lines"] <= 5
 
 
 def test_decisions_revert_row_has_find_attrs(conn):

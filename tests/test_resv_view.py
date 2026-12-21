@@ -9,6 +9,7 @@ import pytest
 
 import acctroom
 import batch
+import chain_state
 import flow
 import issues
 import next_view as nv
@@ -474,3 +475,41 @@ def test_post_refusal_names_the_field(lc, conn, morning):      # noqa: F811
     assert code == 200 and tracker.get(conn, iid)["resv_at"] == f"{_day(2)}T18:30"
     code, body = _post(lc, iid, act="book", at=_day(3), time="18:30", was="", fmt="json")
     assert code == 409 and json.loads(body)["field"] == ""
+
+
+# ── 사람이 띄울 판의 자리(이슈 #20579, 결정 20579.1) ─────────────────────────
+
+def test_manual_issue_is_my_turn_with_a_launch_button(conn):
+    """안 돈 이슈, 막 끝난 회차, 진행으로 남은 이슈가 모두 내 차례에 까닭과 띄우기로 서고 멈춤이라고는 안 한다."""
+    for iid in (_issue(conn, tags=tracker.NO_LAUNCH_TAG), _issue(conn, state="doing", tags=tracker.NO_LAUNCH_TAG + ",wait:decision"),
+                _issue(conn, tags=tracker.NO_LAUNCH_TAG, rounds=1)):
+        row = flow.one(conn, iid)
+        assert (row["bucket"], row["status"], row["why"], row["lead"]) == ("me", "사람이 띄울 판", "사람이 띄울 판", "me"), iid
+        assert row["action"]["kind"] in ("launch", "relaunch") and row["other"] == "" and row["turn"]["kind"] == "held"
+    never = flow.one(conn, _issue(conn, tags=tracker.NO_LAUNCH_TAG))
+    assert never["action"]["kind"] == "launch" and never["now"] != "stall"
+
+
+def test_put_off_manual_issues_stay_waiting(conn):
+    """등록만 해 둔 것, 이슈 조정자의 조각, 예약을 취소한 것, 선행이 남은 것은 대기다."""
+    hold = f"{tracker.NO_LAUNCH_TAG},{tracker.DISPOSE_HOLD_TAG}"
+    listed = _issue(conn, tags=hold)
+    first, blocked = _issue(conn), _issue(conn, tags=tracker.NO_LAUNCH_TAG)
+    tracker.add_dep(conn, blocked, first)
+    canceled = _reserved(conn)
+    assert resvact.cancel(conn, canceled, was=_day(6))[0] == 200
+    for iid in (listed, blocked, canceled):
+        assert flow.one(conn, iid)["bucket"] == "wait", iid
+    assert flow.one(conn, blocked)["why"] == f"선행 #{first} 기다림"
+    tracker.update(conn, first, state="done")                 # 선행이 풀리면 그때 내 차례다
+    assert flow.one(conn, blocked)["bucket"] == "me"
+
+
+def test_a_mark_after_a_later_round_is_not_the_cancel(conn):
+    """취소한 뒤 사람이 띄웠고 그 세션이 다시 사람에게 넘겼으면, 지금 표식은 취소가 아니라 내 차례다."""
+    iid = _reserved(conn)
+    assert resvact.cancel(conn, iid, was=_day(6))[0] == 200
+    assert not chain_state.manual_mine(conn, dict(tracker.get(conn, iid)))
+    conn.execute("UPDATE issue_log SET at=? WHERE issue_id=?", (_day(-2) + "T09:00:00", iid))
+    tracker.add_session(conn, iid, "tmux", bg_id="c0ffee01")
+    assert chain_state.manual_mine(conn, dict(tracker.get(conn, iid)))

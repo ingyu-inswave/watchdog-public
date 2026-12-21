@@ -353,12 +353,32 @@ def test_issue_ask_see_path_becomes_code_view_url(tmp_path, monkeypatch, capsys)
     monkeypatch.setenv("WATCHDOG_OPS", "http://ops.example:8097")
     mod = _load_ask()
     _api(mod, monkeypatch)
-    mod.main(_ARGV + ["--goal", "배포 순서를 바로잡는다", "--see", f"계획서 => {r / 'plan.md'}"])
+    mod.main(_ARGV + ["--goal", "배포 순서를 바로잡는다", "--see", f"계획서 => {r / 'plan.md'}:1"])
     out = capsys.readouterr().out
-    assert " — 볼 것: 계획서 http://ops.example:8097/code/mine/main/blob/plan.md — " in out
+    assert " — 볼 것: 계획서 http://ops.example:8097/code/mine/main/blob/plan.md#L1 — " in out
     with pytest.raises(SystemExit) as e:
         mod.main(_ARGV + ["--goal", "배포 순서를 바로잡는다", "--see", f"계획서 => {tmp_path / 'nope.md'}"])
     assert "--see 1번째" in str(e.value) and "없는 파일이다" in str(e.value)
+
+
+def test_issue_ask_see_path_line_and_anchor(tmp_path, monkeypatch):
+    """`<절대경로>:<줄>` 은 `#L<줄>`, `<절대경로>#<닻>` 은 `#<닻>` 이 붙은 주소가 된다(이슈 #20571)."""
+    r = tmp_path / "myrepo"
+    r.mkdir()
+    _git(str(r), "init", "-q", "-b", "main")
+    _git(str(r), "config", "user.email", "t@t")
+    _git(str(r), "config", "user.name", "t")
+    (r / "plan.md").write_text("# 계획\n\n## 여섯 종류\n", encoding="utf-8")
+    _git(str(r), "add", "-A")
+    _git(str(r), "commit", "-qm", "init")
+    monkeypatch.setattr(config, "MERGE_REPOS", {"mine": {"path": str(r)}})
+    monkeypatch.setenv("WATCHDOG_OPS", "http://ops.example:8097")
+    mod = _load_ask()
+    base = "http://ops.example:8097/code/mine/main/blob/plan.md"
+    out, hints, _w = mod.see_items([f"줄 => {r / 'plan.md'}:3", f"절 => {r / 'plan.md'}#여섯-종류",
+                                    f"없음 => {r / 'nope.md'}:3"])
+    assert out == [f"줄 => {base}#L3", f"절 => {base}#여섯-종류"]
+    assert len(hints) == 1 and hints[0].startswith("--see 3번째") and "없는 파일이다" in hints[0]
 
 
 

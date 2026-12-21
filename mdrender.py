@@ -181,7 +181,7 @@ def _md_table(lines, i, email, local=False):
     return (inner if email else f'<div class="mdt">{inner}</div>'), j
 
 
-def md_html(text, email=False, anchors=None, fence=None, links=None):
+def md_html(text, email=False, anchors=None, fence=None, links=None, line_ids=False):
     """markdown 부분집합 — 펜스·헤딩·목록·인용·수평선·표·인라인. 줄 전체가
     HTML 주석인 줄은 안 그린다(펜스 안은 그대로 글자다).
 
@@ -205,6 +205,13 @@ def md_html(text, email=False, anchors=None, fence=None, links=None):
     경로(이스케이프를 푼 원문, `#닻` 포함)를 받아 주소를 내면 그 링크가 되고(`/` 로 시작하는 콘솔 안 경로면 접두는 여기서
     `ui.addr` 가 붙인다), None 이면 글자 그대로다. `anchors` 없이 주면(코드 화면) 상대 링크만 걸고 머리글 id·닻 링크는
     안 단다.
+
+    `line_ids=True` 는 코드 화면(`/code` md 렌더, 이슈 #20571)만 켜는 선택 인자다 — 원문 줄마다(1부터)
+    `<span class="mdln" id="L<줄>"></span>` 을 그 줄이 든 블록의 맨 앞에 달아 `…#L128` 주소가 렌더된 블록으로 닿게 한다.
+    자리: `<p>`·`<li>`·`<hN>`·`<blockquote>` 는 여는 태그 안 맨 앞, 코드 울타리 `<pre>`·표 `<div class="mdt">`·`<hr>`
+    은 그 블록 앞(목록 `<ul>/<ol>` 직속에는 안 둔다 — 첫 `<li>` 안으로 들어간다). 빈 줄·주석 줄은 다음 블록이 받고,
+    문단은 마지막 문단 줄까지만 받으며, 끝에 남은 줄은 산출 맨 끝에 모인다 — 줄 번호 1..N 이 정확히 한 번씩 나온다.
+    `email=True` 면 무시한다. 안 주면 산출이 글자 하나까지 그대로다.
     """
     if anchors is not None:
         local = links or True
@@ -215,9 +222,23 @@ def md_html(text, email=False, anchors=None, fence=None, links=None):
     in_code, code_buf = False, []
     code_raw, code_lang = [], ""      # fence 고리용 — escape 하지 않은 원문 줄(escape 한 줄을 되돌리지 않는다)
 
-    def flush_code():
+    pend = 1          # 아직 줄 닻을 안 단 다음 줄 번호(`line_ids`)
+    para_last = 0     # 지금 쌓는 문단의 마지막 줄 번호
+
+    def claim(upto):
+        # 줄 pend..upto 의 닻 span 들을 내고 pend 를 옮긴다. 안 켰으면 빈 글.
+        nonlocal pend
+        if not line_ids or email or upto < pend:
+            return ""
+        got = "".join(f'<span class="mdln" id="L{n}"></span>' for n in range(pend, upto + 1))
+        pend = upto + 1
+        return got
+
+    def flush_code(last):
+        # last: 울타리의 끝 줄 번호(닫는 줄, 닫는 줄이 없으면 마지막 줄) — 여는 줄부터 거기까지가 `<pre>` 앞 닻이다
         got = fence(code_lang, "\n".join(code_raw)) if fence is not None else None
-        out.append(got if got is not None else "<pre><code>%s</code></pre>" % "\n".join(code_buf))
+        out.append(claim(last)
+                   + (got if got is not None else "<pre><code>%s</code></pre>" % "\n".join(code_buf)))
     gap = False  # 직전 줄이 빈 줄인가(목록이 열린 채) — 아래 빈 줄 처리 주석
 
     def flush_para():
@@ -228,8 +249,9 @@ def md_html(text, email=False, anchors=None, fence=None, links=None):
         # <br> 이다 — 폼으로 쓴 이슈 본문은 한 줄 개행을 줄바꿈으로 쓴다(소프트
         # 줄바꿈 처리는 G4-2·G6-7 이 따로 다룬다).
         if para:
-            out.append("<p>%s</p>"
-                       % _md_inline("\n".join(para), email, local).replace("\n", "<br>"))
+            out.append("<p>%s%s</p>"
+                       % (claim(para_last),
+                          _md_inline("\n".join(para), email, local).replace("\n", "<br>")))
             para.clear()
 
     def close_lists():
@@ -242,7 +264,7 @@ def md_html(text, email=False, anchors=None, fence=None, links=None):
         i += 1
         if raw.strip().startswith("```"):
             if in_code:
-                flush_code()
+                flush_code(i)
                 code_buf, code_raw, in_code = [], [], False
             else:
                 flush_para()
@@ -278,7 +300,7 @@ def md_html(text, email=False, anchors=None, fence=None, links=None):
             flush_para()
             close_lists()
             tbl, i = _md_table(lines, i - 1, email, local)
-            out.append(tbl)
+            out.append(claim(i) + tbl)
             continue
         m = HEADING_RE.match(s)
         if m:
@@ -287,12 +309,12 @@ def md_html(text, email=False, anchors=None, fence=None, links=None):
             lvl = min(len(m.group(1)) + 2, 6)  # h3부터 — 페이지 h1 과 층이 안 겹치게
             hid = anchors(m.group(2)) if anchors is not None else ""
             ida = f' id="{ui.esc(hid)}"' if hid else ""
-            out.append(f"<h{lvl}{ida}>{_md_inline(ui.esc(m.group(2)), email, local)}</h{lvl}>")
+            out.append(f"<h{lvl}{ida}>{claim(i)}{_md_inline(ui.esc(m.group(2)), email, local)}</h{lvl}>")
             continue
         if re.match(r"^(-{3,}|\*{3,})$", s):
             flush_para()
             close_lists()
-            out.append("<hr>")
+            out.append(claim(i) + "<hr>")
             continue
         m = re.match(r"^[-*]\s+(.*)", s)
         if m:
@@ -301,7 +323,7 @@ def md_html(text, email=False, anchors=None, fence=None, links=None):
                 close_lists()
                 out.append("<ul>")
                 stack.append("ul")
-            out.append(f"<li>{_md_inline(ui.esc(m.group(1)), email, local)}</li>")
+            out.append(f"<li>{claim(i)}{_md_inline(ui.esc(m.group(1)), email, local)}</li>")
             continue
         m = re.match(r"^(\d{1,3})[.)]\s+(.*)", s)
         if m:
@@ -313,19 +335,21 @@ def md_html(text, email=False, anchors=None, fence=None, links=None):
                 n = int(m.group(1))
                 out.append(f'<ol start="{n}">' if n != 1 else "<ol>")
                 stack.append("ol")
-            out.append(f"<li>{_md_inline(ui.esc(m.group(2)), email, local)}</li>")
+            out.append(f"<li>{claim(i)}{_md_inline(ui.esc(m.group(2)), email, local)}</li>")
             continue
         if s.startswith(">"):
             flush_para()
             close_lists()
             quoted = ui.esc(s[1:].lstrip())
-            out.append(f"<blockquote>{_md_inline(quoted, email, local)}</blockquote>")
+            out.append(f"<blockquote>{claim(i)}{_md_inline(quoted, email, local)}</blockquote>")
             continue
         if was_gap:
             close_lists()  # 빈 줄 뒤 문단 — 여기서 목록이 끝난다
+        para_last = i
         para.append(ui.esc(s))   # 인라인 규칙은 flush_para 가 문단째 건다(G3-6)
     if in_code:  # 닫는 펜스가 없는 잘린 본문 — 있는 만큼은 코드로 보여준다
-        flush_code()
+        flush_code(len(lines))
     flush_para()
     close_lists()
+    out.append(claim(len(lines)))   # 끝에 남은 줄(꼬리 빈 줄·주석)
     return '<div class="md">%s</div>' % "".join(out)

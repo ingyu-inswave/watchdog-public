@@ -142,7 +142,7 @@ def test_filter_chip_and_view_bar_take_base_prefix(monkeypatch):
 
 def test_view_bar_row_shape_and_current_seg():
     bar = ui.view_bar([("/a?x=1&y=2", "가", False, 'data-seg="a"'), ("/b", "나", True, 'data-seg="b"')])
-    assert bar.startswith('<div class="chips wf-seg" data-tabs role="navigation" aria-label="보기">')
+    assert bar.startswith('<div class="chips wf-seg" data-tabs data-viewbar role="navigation" aria-label="보기">')      # data-viewbar — 하단 칸이 읽는 보기 줄 표지(#20564)
     assert '<a class="chip" href="/a?x=1&amp;y=2" data-seg="a">가</a>' in bar
     assert f'<a class="chip on" href="/b" data-seg="b" aria-current="page">{CHECK}나</a>' in bar
     assert 'aria-label="갈래"' in ui.view_bar([], label="갈래")

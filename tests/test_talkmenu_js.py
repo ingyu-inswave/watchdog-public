@@ -307,7 +307,7 @@ def test_menu_opener_is_drawer_tile():
     assert re.findall(r'data-act="([a-z-]+)"', h) == ["pin", "model", "relaunch", "relay-now", "tl-open", "find", "sheet", "viewset", "newwin", "tl-open",
                                                        "kill"]          # 새 세션으로 넘어가기(이슈 #20300)는 다시 띄우기 바로 뒤
     assert re.findall(r'<span class="l">([^<]+)</span>', h) == \
-        ["이슈 고정", "모델 바꾸기", "다시 띄우기", "새 세션으로 넘어가기", "다음 결정", "결정 목록", "이슈 정보", "대화 목록", "이 대화에서 찾기", "받는 세션 바꾸기", "보기 설정", "새 창으로 열기", "대화 목록", "화면 보내기", "세션 끄기"]
+        ["이슈 고정", "모델 바꾸기", "다시 띄우기", "새 세션으로 넘어가기", "다음 결정", "결정 목록", "이슈 정보", "대화 목록", "이 대화에서 찾기", "받는 세션 바꾸기", "보기 설정", "새 창으로 열기", "대화 목록", "보기 설정", "화면 보내기", "세션 끄기"]
 
 
 def test_fold_steps_follow_the_order_until_the_title_has_room():
@@ -319,7 +319,7 @@ def test_fold_steps_follow_the_order_until_the_title_has_room():
 
 
 def test_folded_rows_sit_at_the_end_of_the_move_group():
-    """접힌 두 단추의 줄은 「옮겨 가기·보기」 묶음 끝에 접는 차례로, 숨은 채 선다(판단 74). 새 창 줄은 이슈 창의 판을 닫는 표(`tk-win1`)를 든다."""
+    """머리에서 빠진 세 단추의 줄은 「옮겨 가기·보기」 묶음 끝에 접는 차례로, 숨은 채 선다(판단 74, 보기 설정은 이슈 #20502). 새 창 줄은 이슈 창의 판을 닫는 표(`tk-win1`)를 든다."""
     import re
 
     import talkview
@@ -327,7 +327,7 @@ def test_folded_rows_sit_at_the_end_of_the_move_group():
     h = talkview._menu_html(7, None, token="t", facts=facts, session="ab12cd34")
     rows = re.findall(r'<(?:a|button)[^>]*data-fold="(\d)"[^>]*>', h)
     tags = re.findall(r'<(?:a|button)[^>]*data-fold="\d"[^>]*>', h)
-    assert rows == ["1", "2"] and all(" hidden" in t for t in tags) and 'class="tk-mi tk-win1"' in tags[0]
+    assert rows == ["1", "2", "4"] and all(" hidden" in t for t in tags) and 'class="tk-mi tk-win1"' in tags[0]
     assert "session=ab12cd34" in tags[0] and h.index('data-act="viewset"') < h.index('data-fold="1"') < h.index('data-ss-open=".tk-dmore"')
 
 

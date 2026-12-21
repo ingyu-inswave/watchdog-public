@@ -549,7 +549,7 @@ def register(conn, target, *, issue, title, session, now):
 
 INTERNAL_ONLY_MARK = "(사내 전용)"
 _CARD_URL = re.compile(r"https?://[^\s<>\"'`]+")
-_CARD_SEE = re.compile(r"^\s*볼\s*것\s*[:：]\s*(.*?)\s+https?://")
+_CARD_SEE = re.compile(r"^\s*볼\s*것\s*(?:\d{1,2})?\s*[:：]\s*(.*?)\s+https?://")
 _CARD_TAIL = ".,;)」』"
 
 

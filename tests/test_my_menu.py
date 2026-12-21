@@ -176,7 +176,7 @@ def test_bottom_tabs(mine):
         assert '<label class="nmenu on"' in ui.nav(active), active
     for active in ("/issues", "/nope", "/search"):
         assert '<label class="nmenu on"' not in ui.nav(active), active
-    assert '<a href="/issues" class="on">' in ui.nav("/issues")
+    assert '<a href="/issues" class="on"' in ui.nav("/issues")      # 보기가 있는 칸은 뒤에 data-views 가 붙는다(#20564)
 
 
 def test_bottom_tab_uses_short_tab_label(mine, monkeypatch):
@@ -191,7 +191,8 @@ def test_bottom_tab_uses_short_tab_label(mine, monkeypatch):
     mine(("/issues", "/zz-acct"))
     html = ui.nav("/nope")
     assert '<a href="/zz-acct" class=""><span class="ic msr">person</span><span class="ntl" title="Claude 계정">계정</span></a>' in html
-    assert '<a href="/issues" class=""><span class="ic msr">sync</span><span class="ntl" title="이슈">이슈</span></a>' in html   # 짧은 이름 없는 칸
+    assert re.search(r'<a href="/issues" class="" data-views="[^"]*" aria-haspopup="menu" aria-description="[^"]*">'
+                     r'<span class="ic msr">sync</span><span class="ntl" title="이슈">이슈</span></a>', html)   # 짧은 이름 없는 칸(보기 칸이라 data-views 가 붙는다, #20564)
     assert '<span class="dlb" title="Claude 계정">Claude 계정</span></a>' in ui.drawer("/nope")   # 드로어는 원래 이름
     assert ui.tab_label("/issues", "이슈") == "이슈"
 

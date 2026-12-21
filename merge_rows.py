@@ -28,6 +28,7 @@ import merge_progress
 import merge_queue
 import merge_worker
 import tracker
+import ui
 
 WORD = {"wait": "승인 대기", "fail": "실패", "run": "도는 중", "queue": "자동 차례", "ok": "머지됨", "off": "취소",
         "unc": "확인 불가", "fix": "수리 중", "fixw": "머지 기다림",
@@ -493,17 +494,9 @@ def all_pick(rows, repairs, resolved):
     return pick
 
 
-def page_span(total, page, size=ALL_PAGE):
-    """쪽 번호 → `{"n", "pages", "start", "end", "total"}`. 쪽은 1부터, 범위 밖·숫자 아님은 가까운 끝으로 붙인다
-    (행이 없어도 1쪽 하나). `start`·`end` 는 자르기 경계(끝 제외)."""
-    pages = max(1, math.ceil(total / size))
-    try:
-        n = int(page)
-    except (TypeError, ValueError):
-        n = 1
-    n = min(max(1, n), pages)
-    start = (n - 1) * size
-    return {"n": n, "pages": pages, "start": start, "end": min(total, start + size), "total": total}
+def page_span(total, page):
+    """전부 보기의 쪽 자르기 — `ui.page_span` 에 이 목록의 쪽 크기를 준다."""
+    return ui.page_span(total, page, ALL_PAGE)
 
 
 def req_text(r):

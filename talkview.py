@@ -1661,14 +1661,16 @@ def _dock_html():
 
 
 def _fold_items(iid, session=""):
-    """넓은 창 머리 줄이 넘치면 ⋮ 메뉴 「옮겨 가기·보기」 묶음 끝으로 옮겨 오는 두 줄(이슈 #20278, 단추 규칙 2.5절) — 접는 차례대로
-    「새 창으로 열기」·「대화 목록」이다. `hidden` 으로 그리고 `web/talkmenu.js` 「머리 줄 접기」가 그 단추를 접은 동안만 켠다(폰은 늘
-    숨는다). 새 창 줄의 `tk-win1` 은 이슈 창 안에서 누르면 판을 닫는 표다(`web/panel.js`)."""
+    """마우스 창 머리 줄에서 빠진 단추 대신 ⋮ 메뉴 「옮겨 가기·보기」 묶음 끝에 서는 세 줄(이슈 #20278 단추 규칙 2.5절, 이슈 #20502) —
+    접는 차례대로 「새 창으로 열기」·「대화 목록」·「보기 설정」이다. `hidden` 으로 그리고 `web/talkmenu.js` 「머리 줄 접기」가 그 머리
+    단추가 안 보이는 동안만 켠다(넘쳐 접혔든 1024 밑 좁은 꼴이든, 폰은 늘 숨는다). 새 창 줄의 `tk-win1` 은 이슈 창 안에서 누르면 판을 닫는 표다(`web/panel.js`)."""
     win = (f'<a class="tk-mi tk-win1" role="menuitem" data-fold="1" data-act="newwin" hidden target="wd-talk-{int(iid)}" '
            f'href="{ui.esc(ui.url(win_href(iid, session)))}">{ui.icon("open_in_new")}<span class="l">{WIN_LABEL}</span></a>'
            ) if ui.chrome_on() or ui.iwin_on() else ""
     return (win + f'<button type="button" class="tk-mi" role="menuitem" data-fold="2" data-act="tl-open" hidden>{ui.icon("forum")}'
-            f'<span class="l">{TL_LABEL}</span></button>')
+            f'<span class="l">{TL_LABEL}</span></button>'
+            f'<button type="button" class="tk-mi" role="menuitem" data-fold="4" data-th="menu" aria-haspopup="dialog" hidden>{ui.icon("tune")}'
+            f'<span class="l">{MENU_VIEWSET}</span></button>')
 
 
 def _win_item(iid, session=""):
@@ -2081,7 +2083,7 @@ def _menu_html(iid, th, *, token, facts, role="", session="", plain=False):
     2. 옮겨 가기와 보기(`.tk-mg2`): 다음 결정(`facts` 의 `next` — 열린 결정이 있는 다음 이슈, 없으면 숨음)과 결정 목록(이 둘은 넓은 창에도 선다, 이슈
        #20435) · 이슈 정보 · 대화 목록 · 이 대화에서 찾기 · 받는 세션 바꾸기(회차가 둘 이상일 때만 — 처음 값은
        `rounds`, 그 뒤는 JS 가 지금 회차로 고친다) · 보기 설정(도구 줄 보기·글자 크기·테마·새 창을 시트 한 장에).
-       넓은 창은 이 묶음을 숨기고(머리 줄이 넘쳐 접힌 단추는 묶음 끝 `_fold_items` 줄로 온다) 끝의 「화면 보내기」(`.tk-mgd`, 이슈 #20110 판단 5)만 세운다 — 폰은 거꾸로 ＋ 서랍 칸이 그 입구라
+       넓은 창은 이 묶음을 숨기고(머리 줄에서 빠진 단추는 묶음 끝 `_fold_items` 줄로 온다) 끝의 「화면 보내기」(`.tk-mgd`, 이슈 #20110 판단 5)만 세운다 — 폰은 거꾸로 ＋ 서랍 칸이 그 입구라
        이 줄을 숨긴다. 창을 안 싣는 새 창(`chrome=0`)에는 없다.
     3. 끊는 일(`.tk-mg3`, 숨음): 세션 끄기 — 산 세션일 때 JS 가 켠다. 조수·임시 조수 대화(`role`)는 그 위에 멈춤(`.tk-mgp`, 숨음)이 선다 —
        폰 보내기가 멈춤으로 바뀌지 않는 대신이다(이슈 #20111 결정 30). 일하는 중일 때 폰에서만 `web/talkmenu.js` 가 켠다.

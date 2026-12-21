@@ -25,6 +25,7 @@
   const SEEN = root.dataset.scopeRepo || '';             // 보는 저장소가 등록 저장소면 `r:<키>`(이슈 #20182 판 4) — `?repo=` 다음, 마지막으로 연 것 앞
   const RELAY = root.dataset.relay || '';                // 사외 길로 열었으면 서버가 실어 준 안내 한 줄(판단 18, U3)
   const PHONE_Q = window.matchMedia ? window.matchMedia('(max-width:1179px) and (pointer:coarse)') : null;
+  const STACK_Q = window.matchMedia ? window.matchMedia('(max-width:767px)') : null;   // gitbench.css 의 세 칸 쌓기와 같은 폭(이슈 #20503)
   const isPhone = () => !!(PHONE_Q && PHONE_Q.matches);
   const still = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const PAGE_N = 200;                       // 커밋 표는 200개씩, 바닥 가까이에서 더 부른다
@@ -1703,7 +1704,9 @@
     const frag = document.createDocumentFragment();
     add(frag, [page, dlgEl()]);
     const live = ae && ae.tagName === 'INPUT' && root.contains(ae) && keepFk ? ae : null;
+    const pageY = !phone && STACK_Q && STACK_Q.matches ? window.scrollY : null;   // 쌓은 꼴은 쪽이 스크롤한다 — 갈아 끼우는 사이 줄어든 자리를 되돌린다
     if (!(live && keepLive(live, frag))) root.replaceChildren(frag);
+    if (pageY != null && window.scrollY !== pageY) window.scrollTo(0, pageY);
     // 폰 당겨 다시 읽기는 셸(web/sheet.js)이 맡는다 — 브랜치 쪽이면 다시 읽기 단추(data-ptr-press)를 누르고, 그 밖 쪽·상자에서는 끈다
     if (phone && (S.dlg || topPage() !== 'br')) root.setAttribute('data-no-ptr', ''); else root.removeAttribute('data-no-ptr');
     qa('[data-scroll]').forEach(el => { const v = scrolls[el.getAttribute('data-scroll')]; if (v != null) el.scrollTop = v; });
@@ -1937,7 +1940,12 @@
       const sha = cr.getAttribute('data-commit');
       pickCommit(sha);
       if (isPhone()) { goPage('cm'); return; }
-      S.focusKey = 'c:' + sha; render(); return;
+      S.focusKey = 'c:' + sha; render();
+      if (STACK_Q && STACK_Q.matches) {                              // 쌓은 꼴(768 미만) — 상세가 화면 아래 밖이면 머리와 몇 줄이 보일 만큼만 내린다
+        const dh = q('.gb-det-pane .gb-pbar');
+        if (dh) dh.scrollIntoView({ block: 'nearest' });
+      }
+      return;
     }
     const fr = t.closest('[data-file]');
     if (fr) {

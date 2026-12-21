@@ -982,11 +982,11 @@ def test_pager_links_first_middle_last():
     import merge_rows
     first = merge_queue.pager_html(merge_rows.page_span(2595, 1))
     assert 'href="/merge?all=1&page=2" rel="next"' in first and 'rel="prev"' not in first
-    assert '<span class="mq-pg-off">' in first and "1–100" in first and "전체 <span class=\"num\">2,595</span>" in first
+    assert '<span class="pgl-off">' in first and "1–100" in first and "전체 <span class=\"num\">2,595</span>" in first
     assert 'href="/merge">최근만 보기</a>' in first
     mid = merge_queue.pager_html(merge_rows.page_span(2595, 2))
     assert 'href="/merge?all=1" rel="prev"' in mid and 'href="/merge?all=1&page=3" rel="next"' in mid
-    assert "101–200" in mid and "mq-pg-off" not in mid
+    assert "101–200" in mid and "pgl-off" not in mid
     last = merge_queue.pager_html(merge_rows.page_span(2595, 99))
     assert "2,501–2,595" in last and 'href="/merge?all=1&page=25" rel="prev"' in last and 'rel="next"' not in last
     one = merge_queue.pager_html(merge_rows.page_span(3, 1))

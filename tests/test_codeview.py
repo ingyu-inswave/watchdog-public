@@ -419,31 +419,64 @@ def test_blob_line_anchors_match_source_with_leading_blank_lines(repo):
 
 def test_blob_md_renders_and_has_raw_fold(repo):
     r = codeview.handle("/code/edge/main/blob/doc/r.md", {})
-    assert "<h3>제목</h3>" in r.body or "<h1>제목</h1>" in r.body
+    assert re.search(r'<h3 id="[^"]+"><span class="mdln" id="L1"></span>제목</h3>', r.body)
     assert "원문" in r.body and 'id="L1"' in r.body
 
 
 def test_blob_md_render_resolves_relative_links_against_its_dir(repo):
     """코드 화면 md 렌더의 상대 링크(이슈 #20402) — 그 md 의 디렉터리 기준으로 풀어 같은 저장소·같은 판의 blob·tree 로
-    간다. 저장소 밖·없는 경로는 글자로 남는다(죽은 링크 없음). 닻 `#…` 은 버린다(렌더 보기엔 머리글 id 가 없다)."""
+    간다. 저장소 밖·없는 경로는 글자로 남는다(죽은 링크 없음). 닻 `#…` 은 `.md` blob 만 붙여 낸다(이슈 #20571 — 그 화면이 머리글 id 를
+    가진다) — 코드 파일의 `#L2` 는 버린다. 같은 문서 `[닻](#x)` 는 이제 링크다(머리글 id 를 단다)."""
     path, _ = repo
     _commit(path, "links", **{"doc/g/g.md": (
         "[`r.md`](../r.md) [A](../../src/A.java#L2) [데이터](../../data/) [루트](../..)\n"
-        "[없음](nope.md) [밖](../../../etc/passwd) [닻](#x) [웹](https://example.com)\n\n"
+        "[없음](nope.md) [밖](../../../etc/passwd) [닻](#x) [웹](https://example.com) [절](../r.md#제목-1)\n\n"
         "| 파일 | 설명 |\n|---|---|\n| [`notes`](../../notes.txt) | 표 칸 |\n")})
     body = codeview.handle("/code/edge/main/blob/doc/g/g.md", {}).body
     mdcard = body[body.index('class="card mdread"'):body.index('id="mdraw"')]
     # 다른 파일로 가는 blob 링크는 보던 파일을 탭으로 싣는다(`url` 의 기존 규약 — 「이전 파일은 탭에 남는다」)
     assert 'href="/code/edge/main/blob/doc/r.md?t=doc%2Fg%2Fg.md"' in mdcard
+    assert 'href="/code/edge/main/blob/doc/r.md?t=doc%2Fg%2Fg.md#제목-1">절</a>' in mdcard   # `.md` blob 은 `#닻` 이 산다
     mdcard = re.sub(r'\?t=[^"]*', "", mdcard)
     assert '<a href="/code/edge/main/blob/doc/r.md"><code>r.md</code></a>' in mdcard
     assert '<a href="/code/edge/main/blob/src/A.java">A</a>' in mdcard
     assert '<a href="/code/edge/main/tree/data">데이터</a>' in mdcard
     assert '<a href="/code/edge/main/tree">루트</a>' in mdcard
     assert '<a href="/code/edge/main/blob/notes.txt"><code>notes</code></a>' in mdcard
-    for left in ("[없음](nope.md)", "[밖](../../../etc/passwd)", "[닻](#x)"):
+    for left in ("[없음](nope.md)", "[밖](../../../etc/passwd)"):
         assert left in mdcard, left
+    assert '<a href="#x">닻</a>' in mdcard
     assert 'href="https://example.com"' in mdcard
+
+
+def test_blob_md_render_carries_heading_ids_and_line_anchors_once(repo):
+    """렌더 화면이 머리글 id 와 줄 닻 `id="L<n>"` 을 갖는다(이슈 #20571) — `…/blob/<md>#L128` 이 렌더 블록에 닿는다. 줄 닻은
+    렌더 카드 안에만 하나씩이고 접힌 원문 줄은 id 를 떼 같은 id 가 둘이 아니다."""
+    path, _ = repo
+    _commit(path, "lnanchor", **{"doc/l.md": "# 제목\n\n본문 첫\n본문 둘\n\n## 같은\n\n## 같은\n\n```py\nx\n```\n"})
+    body = codeview.handle("/code/edge/main/blob/doc/l.md", {}).body
+    card = body[body.index('class="card mdread"'):body.index('id="mdraw"')]
+    raw = body[body.index('id="mdraw"'):]
+    assert re.findall(r'<h(\d) id="([^"]+)"', card) == [("3", "제목"), ("4", "같은"), ("4", "같은-1")]
+    ids = [int(n) for n in re.findall(r'class="mdln" id="L(\d+)"', card)]
+    assert ids == list(range(1, 14))                                  # 1..N 이 한 번씩(꼬리 빈 줄까지)
+    assert '<p><span class="mdln" id="L2"></span><span class="mdln" id="L3"></span><span class="mdln" id="L4"></span>본문 첫<br>본문 둘</p>' in card
+    # 접이 줄은 id 대신 data-n — 코멘트 바구니(web/tray.js trayNo·trayText)가 그 번호로 줄을 담는다
+    assert 'id="L3"' not in raw and re.findall(r'<div class="l" data-n="(\d+)">', raw)[:3] == ["1", "2", "3"]
+    js = open(os.path.join(os.path.dirname(codeview.__file__), "web/tray.js"), encoding="utf-8").read()
+    assert "dataset.n" in js and '.code > .l[data-n="' in js
+    assert len(re.findall(r'id="L3"', body)) == 1                    # 화면 전체에서도 하나
+    assert re.search(r'<pre>.*?</pre>', card) and '<span class="mdln" id="L10"></span><span class="mdln" id="L11"></span>' \
+        '<span class="mdln" id="L12"></span><pre>' in card
+
+
+def test_blob_md_source_mode_keeps_code_line_ids_and_rendered_fold_has_none(repo):
+    """원문 모드(`v=src`)는 코드 줄이 `#L` 을 받고, 접힌 렌더엔 줄 닻이 없다(같은 id 가 둘이 되지 않는다). 머리글 id 는 있다."""
+    path, _ = repo
+    _commit(path, "lnsrc", **{"doc/m.md": "# 제목\n\n본문\n"})
+    body = codeview.handle("/code/edge/main/blob/doc/m.md", {"v": ["src"]}).body
+    assert 'class="l" id="L3"' in body and "mdln" not in body
+    assert '<h3 id="제목">제목</h3>' in body
 
 
 def test_blob_md_render_link_hook_off_in_source_mode_fold_too(repo):

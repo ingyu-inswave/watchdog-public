@@ -17,14 +17,14 @@
 
 ## 점검 세트 v1
 
-인프라 점검 다섯 개의 방법과 임계를 모은 절입니다. 점검을 더하거나 임계를 바꿀 때 읽습니다.
+인프라 점검의 방법과 임계를 모은 절입니다. 점검을 더하거나 임계를 바꿀 때 읽습니다.
 
 ### 누가 돌리나
 
 핵심 tick 러너(`tick.py`)가 5분마다 두 자리를 돕니다.
 
-- home 개인 플러그인(`watchdog-personal/home/` 의 `watch`, `checks`, `collectors`)의 tick(`infra`)이 셋을 잽니다(`wg_tunnel`,
-  `edgesquare_dev`, `disk`). 상태는 `~/.watchdog/state.json`, 결과는 `snapshot.json` 입니다.
+- home 개인 플러그인(`watchdog-personal/home/` 의 `watch`, `checks`, `collectors`)의 tick(`infra`)이 넷을 잽니다(`wg_tunnel`,
+  `edgesquare_dev`, `disk`, `disk_urgent`). 상태는 `~/.watchdog/state.json`, 결과는 `snapshot.json` 입니다.
 - 핵심 자체 점검(`selfcheck.py`, 이슈 #1051, 결정 1049.8)이 셋을 잽니다(`tracker_db`, `backup_state`, `tls_cert`). 관제소 자신을 재는
   점검이라 핵심에 있습니다. 상태는 `~/.watchdog/selfcheck-state.json`, 결과는 `selfcheck.json` 으로 home 과 따로 둡니다.
 - 같은 핵심 자체 점검이 PC 알림 셋(`pc_up:<이름>`, `pc_setup:<이름>`, `pc_busy:<이름>`)을 더 잽니다(이슈 #20228). 콘솔 표본 스레드가 30초마다 쓰는
@@ -44,6 +44,7 @@
 | `wg_tunnel` | iptime `wg/server/show` active 와 `wg/peer/show` 핸드셰이크 age | age > 5분 또는 서버 inactive |
 | `edgesquare_dev` | 타워 로컬 `registry.json` 과 프로세스, 포트. 실행 JVM 의 포트 생존과 orphan JVM 을 본다 | JVM 은 살아 있는데 포트 무응답, 또는 registry 밖 JVM |
 | `disk` | 타워의 `df`, 그리고 ssh 로 lig-x1 `df`(도달할 때만 잰다. 꺼진 호스트는 디스크 문제가 아니다) | 사용률 > 85% |
+| `disk_urgent` | `disk` 와 같은 `df` 값(도달 못 한 호스트는 안 잰다). **못 잰 호스트는 말하지 않는다** — 못 쟀다는 사실은 `disk` 가 말한다(이슈 #20588) | 사용률 > 92%. urgent. `disk` 가 이미 실패 중이어도 이 점검의 전이가 따로라 92% 를 넘을 때 한 번 더 알린다. 이 머신만 넘쳐 두 점검이 같은 글을 내면 상태 표시줄은 이쪽 줄만 남긴다 |
 | `backup_state` | `systemctl --user show` 로 `backup-state.service` 의 마지막 실행과 `.timer` 의 가동, `state_backup.latest()` 로 최신 스냅샷의 나이(이슈 #534) | 마지막 실행 실패, 타이머가 안 떠 있음, 스냅샷 없음, 최신 스냅샷이 48시간(`BACKUP_MAX_AGE_SEC`)보다 낡음, 못 읽음. 모두 high 이고 걸린 것을 함께 적는다 |
 | `tracker_db` | 자식 프로세스(`dbguard.py`)로 트래커 DB 를 새로 열어 읽고, WAL 과 색인이 같은 세대인지, DB 를 쥔 프로세스가 잠금을 잃지 않았는지 본다(이슈 #1837) | 하나라도 어긋나면 urgent. 세대와 잠금은 세 번 이어 잰 것만 센다. 콘솔이 깨짐 오류를 만나면 이 점검을 안 기다리고 바로 알린다(`dbguard.alarm`, 30분에 한 번). 표 안쪽 페이지만 깨진 것은 여기서 안 재고 야간 백업의 `integrity_check` 가 잡는다 |
 | `tls_cert` | `openssl x509 -enddate`(`config.TLS_CERT`, 이슈 #732) | 30일 안(`TLS_WARN_DAYS`)이면 high, 만료되었거나 못 읽으면 urgent. 갱신은 손으로 한다([`deploy.md`](deploy.md) 「인증서」) |
@@ -117,7 +118,7 @@ PC 점검(`pc_up`·`pc_setup`·`pc_busy`)은 전이 규칙 앞에 한 층이 더
 
 | 심각도 | `prio` | 웹 푸시 `urgency` | discord 표지 |
 |---|---|---|---|
-| urgent(WG 또는 서버 down) | 5 | `high` | 🔴 |
+| urgent(WG 또는 서버 down, 디스크 92% 초과) | 5 | `high` | 🔴 |
 | high(disk, edgesquare) | 4 | `high` | 🟠 |
 | 복구됨 | 3 | `normal` | 없음 |
 
@@ -345,6 +346,16 @@ tmp 파일, os.replace)입니다.
   `worktree-archive` 는 `meta.json` 의 `archived_at` 을 읽을 수 있는 백업만 나이로 봅니다. `worktree_archive.prune` 이
   그런 백업만 지우기 때문입니다(나머지를 넣으면 영영 「상한 넘음」이 됩니다 — 실행기 쪽은 이슈 #2328). 거른 것은 줄에
   「나이 판정 밖 N개 — meta.json 없음」으로 남아 사라지지 않습니다.
+- 이름으로 맞는 형제 폴더 여럿이 한 자리인 곳(`~/.cache/i<번호>*` 꼴)은 코드 전용 칸 `members`(경로 목록을 내는 함수 —
+  핵심·플러그인만 쓰고 사이트 설정에 적으면 대장 오류 한 줄이 됩니다)로 올립니다. 이때 `path` 는 부모 폴더의 표시용이고
+  크기는 `du -sxc --block-size=1 -- <항목들>` 의 합계, 개수는 항목 수, 나이는 항목들의 mtime 으로만 납니다(항목이 없으면
+  `du` 를 부르지 않고 0). 링크와 없는 항목은 뺍니다. `members` 함수가 던지면 그 자리의 오류 한 줄이 되고 다른 자리의
+  측정은 그대로 돕니다. 대장 밖 계산에는 부모 폴더 대신 항목을 낱개로 넣어 같은 부모의 다른 큰 폴더가 가려지지 않고,
+  화면은 이 자리를 부모가 아니라 지금 있는 첫 항목이 놓인 디스크에 묶습니다(항목이 없으면 「경로 없는 자리」).
+  플러그인은 `retention.CLEAN_API >= 2` 일 때만 이 칸을 싣습니다.
+- 지우지 않고 다른 디스크로 옮기는 자리는 코드 전용 칸 둘을 더 적습니다(같은 `CLEAN_API >= 2`, 사이트 설정에 적으면 대장 오류 한 줄).
+  `clean_verb` 는 「지우기」(기본)·「옮기기」이고, 「옮기기」면 `clean_to = {"name", "root", "days", "min_days"}`(화면에 쓸 이름, 옮길
+  절대경로, 두는 날수, 자리가 모자라도 지키는 날수)가 있어야 합니다. 비우기 화면의 글이 이 두 칸으로 바뀝니다.
 - 대장에 없는 큰 자리는 훑기 뿌리마다 `du -x --block-size=1 --max-depth=<깊이>` 한 번으로 찾습니다. 대장 경로와 그
   아래는 빼고, 깊은 쪽부터 「잔여 = 크기 − 그 아래 대장 자리 − 그 아래 이미 보고한 경로」를 계산해 문턱 이상만
   보고합니다. 같은 바이트가 부모와 자식에서 두 번 보고되지 않습니다. 훑기 뿌리 자신(예: 홈)은 흩어진 잔여라 자리로

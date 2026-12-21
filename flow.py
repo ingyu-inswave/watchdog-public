@@ -69,6 +69,14 @@ VERDICTS = (("launch", chain_state.LAUNCH_WORD, "7일 안 · 길게 눌러 띄�
 # 기다려 관제소가 띄울 것은 「예약」. 나머지 갈래는 이 모듈의 종전 판정이 그대로 정한다
 TURN_ME = ("broken", "past", "close")
 TURN_RESV = ("resv", "wait")
+
+
+def turn_me(turn):
+    """사슬 갈래가 행을 「내 차례」에 세우나 — `TURN_ME` 이거나, 사람이 띄워야만 움직이는 「사람이 띄울 판」(이슈 #20579,
+    `chain_state.manual_mine`)이다. 뒤엣것은 끊김이 아니라서 옛 「지금」 갈래(`now`)의 멈춤에는 안 든다."""
+    return (turn or {}).get("kind") in TURN_ME or chain_state.is_mine(turn)
+
+
 # 남이 「화면 보내기」로 나에게 맡긴, 아직 손대지 않은 이슈(이슈 #20110 판단 48·49, `received`) — 차례별 보기와 알림 화면이 부르는 낱말
 RECV_WORD = "받은 요청"
 
@@ -470,8 +478,8 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
     # 닫힌 이슈도 같다(이슈 #2417 판단 7). 되돌리려면 `not closed` 를 더한다
     run = group in ("work", "unknown") or merging
     pending = not me and not run and (sess_new or (sess_pending and rep_state == "doing" and tk not in TURN_RESV))
-    turned = tk in TURN_ME and not run and not (mine_turn and asks)      # 사슬 갈래가 이 행의 글을 정한다
-    manual = tk == "held" and turn.get("word") in chain_state.NO_LAUNCH_WORDS      # 사람이 띄울 판 — 막 끝난 회차라도 대기에 선다(설계 3절)
+    turned = turn_me(turn) and not run and not (mine_turn and asks)      # 사슬 갈래가 이 행의 글을 정한다
+    manual = tk == "held" and turn.get("word") in chain_state.NO_LAUNCH_WORDS      # 사람이 띄울 판 — 막 끝난 회차라도 최근 끝남에 안 선다. 자리는 내 차례(`turned`)이고, 일부러 미룬 것만 대기다(이슈 #20579)
     if me:
         bucket = "me"
     elif run or pending:
@@ -567,7 +575,7 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
     # 차례 수에 안 든다. 다른 까닭(사슬 세션의 물음 `own`, 끊긴 회차, 지난 예약·닫을 차례·끊김, 받은 요청)이 있으면 센다. 이 이슈 머지가
     # 실패해 안 오는 끊김은 머지 실패와 같은 일이라 다른 까닭이 아니다
     same = act == "retry" and (turn.get("broken") or {}).get("why") == chain_state.B4_OWN_FAILED
-    if own or relaunch or (tk in TURN_ME and not same) or issue.get("_recv"):
+    if own or relaunch or (turn_me(turn) and not same) or issue.get("_recv"):
         other = ""
     else:
         other = "mq" if act in ("approve", "retry") else "dec" if act in ("answer", "perm") or (
@@ -600,7 +608,7 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
     # 참이다(머지 전 리뷰 Important 1). 꺼진 조수는 멈춤이 아니다 — 글을 보내면 깨어나고 새벽 교체가 새 세대를 띄운다(이슈 #20111)
     idle_doing = (mine_turn and own_state == "doing" and secretary_ledger.TAG not in itags and not any(t.startswith("wait:") for t in itags)
                   and lstate not in _ACTIVE and not live_sess and not sess_new)
-    if turned and bucket == "me":
+    if turned and bucket == "me" and not manual:
         # 회차로 한 번에 띄우는 것은 표시 이슈 자신의 회차일 때만 — 다른 구성원의 회차면 이슈 상세에서 띄운다
         now_k = "stall"
         stall = ("none" if tk == "close" or not own_round
@@ -658,6 +666,7 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
           "round_text": (_join(ended or "회차 끝", _ago(_end_at(srow), now)) if layer == "round"
                          else status if round_said else rest if wait_round else ""),
           "round_old": wait_round, "blockers": blockers if bucket == "wait" else [],
+          "manual_me": manual and turned and bucket == "me",       # 까닭이 「사람이 띄울 판」인 내 차례(이슈 #20579)
           "tag_word": _TAG_WORD.get(next((t for t in itags if t in _TAG_WORD), ""), "") if bucket == "wait" else "",
           "hold_text": (status if paused else turn.get("word") if manual
                         else "보류" if bucket == "wait" and rep_state == "hold" else ""),
@@ -1432,7 +1441,7 @@ def _exception_rows(exceptions, merges, dcounts, reports, blockers, pending, *, 
 def _member_stalls(chain, rep_row, member_issues, sess, reqs, dcounts, blockers, ids, *, superseded, now, viewer,
                    sess_users):
     """사슬의 표시 이슈가 아닌 구성원의 멈춤 행 — 구성원 자신의 세션·요청·결정으로 `_row_for_issue` 를 한 번 더
-    재서 멈춤(`now="stall"`)과 받은 요청(`recv`)인 것만 낸다(정의가 둘로 갈리지 않게). 행 동작은 그 구성원 id 를 겨눈다."""
+    재서 멈춤(`now="stall"`)과 받은 요청(`recv`), 내 차례인 사람이 띄울 판만 낸다(정의가 둘로 갈리지 않게). 행 동작은 그 구성원 id 를 겨눈다."""
     out = []
     for m in _members(chain):
         mi = member_issues.get(m["id"])
@@ -1444,8 +1453,8 @@ def _member_stalls(chain, rep_row, member_issues, sess, reqs, dcounts, blockers,
                               round_start=max((s.get("start") or "" for s in msess), default="") or None,
                               report_id=None, blockers=[b for b in blockers.get(m["id"], ()) if b not in ids],
                               mine_turn=_turn_is_mine(mi, sess_users.get(m["id"], (0, None))[1], viewer))
-        if mrow["recv"] or mrow["rc"]:
-            # 부모를 달아 사슬 뒤에 숨은 받은 요청(이슈 #20110)과 돌아온 다시 챙길 날(이슈 #20147)도 제 행으로 선다
+        if mrow["recv"] or mrow["rc"] or (mrow["manual"] and mrow["bucket"] == "me"):
+            # 부모를 달아 사슬 뒤에 숨은 받은 요청(이슈 #20110)과 돌아온 다시 챙길 날(이슈 #20147), 사람이 띄울 판(이슈 #20579)도 제 행으로 선다
             out.append(mrow)
             continue
         if mrow["now"] != "stall":
@@ -1557,7 +1566,7 @@ def _hidden_members(conn, issues, live, today, taken, *, doing):
     got = [r for r in _issue_rows(conn, ids) if r.get("kind") not in tracker.HIDDEN_KINDS and not ((r.get("archived_until") or "") > today)]
     attach_turns(conn, got, live, today, taken)
     return {r["id"]: r for r in got
-            if r["_turn"]["kind"] in TURN_ME or r["_recv"] or r["_rc"] or (doing and r["state"] == "doing")}
+            if turn_me(r["_turn"]) or r["_recv"] or r["_rc"] or (doing and r["state"] == "doing")}
 
 
 def _branches(conn, issues, merges, probe):

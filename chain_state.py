@@ -308,6 +308,23 @@ def ref_ids(kind):
     return list(((kind or {}).get("broken") or {}).get("ids") or [])
 
 
+def manual_mine(conn, row):
+    """「사람이 띄울 판」(`hold:no-launch`)이 내 차례인가(이슈 #20579, 결정 20579.1) — 사람이 안 띄우면 아무도 안 띄우는 이슈라 그렇다.
+    일부러 미룬 셋은 아니다: 세션이 「등록만」 해 두고 아직 판정 안 한 것(`위임대기`, 담당 빔 — 할 일의 「판정할 차례」가 맡는다), 이슈 조정자가 띄울 조각, 사람이
+    예약을 취소한 것. 이슈 목록·메뉴 수(`kind_of` 의 `mine`)와 할 일(`todos_model.mine_issues`)이 이 하나를 읽는다. 결정·산 세션·머지·
+    선행이 먼저인 것은 부르는 쪽(`kind_of` 의 차례)이 가른다."""
+    tags = _tags(row)
+    if tracker.DISPOSE_HOLD_TAG in tags and (not row.get("owner") or tracker.coord_held(row)):
+        return False
+    return (tracker.NO_LAUNCH_TAG in tags
+            and not reserve.canceled_since_run(conn, row["id"]))
+
+
+def is_mine(turn):
+    """갈래가 사람이 움직일 「사람이 띄울 판」인가 — `kind_of` 결과의 `mine`. 갈래가 없으면(None·{}) 거짓이다."""
+    return bool((turn or {}).get("mine"))
+
+
 def _human_hold(conn, row):
     """사람이 세운 보류인가 — 판 2 앞의 기계가 세운 기다림 보류(`pan_ledger.wait_hold_is_ours`)는 아니다."""
     return row.get("state") == "hold" and not pan_ledger.wait_hold_is_ours(conn, row["id"])
@@ -341,7 +358,7 @@ def kind_of(conn, row, *, live, today=None):
     close 일 때만 찬다(뒤 둘은 끊김 흔적). `resv` 는 이 이슈의 예약(`reserve.Resv`)이거나 None 이고 **갈래와 상관없이** 실린다 —
     예약으로 부를지는 `kind` 로 정한다. `waits_on` 은 앞날 예약의 조건 글에 적힌 깨울 대상 가운데 아직
     안 온 것(「#20485 판 3 착지 기다림」, 없으면 "", 이슈 #20537)이고, 있으면 예약의 `short` 도 조건 글 대신 이것이다(전문은 `why`). dep 이면 미완 선행 번호 목록 `deps` 가(`build` 가 선행을 다시 묻지 않게, #1955), wait 이면
-    기다리는 것 `wait`(`_wait_info`)가, idle 이면 돈 회차 수 `ran`(세션을 못 읽었으면 0 — 끝났다고 하지 않는다)이 더 든다."""
+    기다리는 것 `wait`(`_wait_info`)가, 사람이 띄울 판이면 내 차례인가 `mine`(`manual_mine`)이, idle 이면 돈 회차 수 `ran`(세션을 못 읽었으면 0 — 끝났다고 하지 않는다)이 더 든다."""
     iid = row["id"]
     today = today or tracker.today_str()
     note = f" · {UNKNOWN_NOTE}" if live is None else ""
@@ -401,7 +418,8 @@ def kind_of(conn, row, *, live, today=None):
     if tracker.NO_LAUNCH_TAG in tags and tracker.coord_held(row):     # 스스로 승인한 조각 — 사람이 띄울 판이 아니다(이슈 #20306)
         return out("held", "위임 처분 요약 뒤 보류가 풀리면 이슈 조정자가 띄운다", word=tracker.COORD_HOLD_WORD)
     if tracker.NO_LAUNCH_TAG in tags:
-        return out("held", "띄울 때까지 안 뜬다", word=MANUAL_WORD)      # 누가 단 표식이든 맞는 말 — 가르는 것은 `diagnose.mark_by` 다
+        # 누가 단 표식이든 맞는 말 — 가르는 것은 `diagnose.mark_by` 다. `mine` 이면 이슈 목록이 「내 차례」에 세운다(이슈 #20579)
+        return dict(out("held", "띄울 때까지 안 뜬다", word=MANUAL_WORD), mine=manual_mine(conn, row))
     # 9 wait — 앞날 예약이 있으면 문이 push·남의 머지·자리를 날짜까지 막는다. 자기 머지를 기다린다고 건 것만 예약을 이기므로, 그
     # 머지가 아직 올 수 있을 때만 wait 이고 아니면 날짜(11)다. 지난 예약은 사건을 안 막는다. 기다리던 것이 더는 안 오면 broken
     # B4 인데, 날짜가 있으면 다음에 뜨는 때가 그 날짜라 아래 10·11 이 받는다

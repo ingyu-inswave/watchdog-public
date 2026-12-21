@@ -184,8 +184,8 @@ def _load(conn, *keys_):
 
 
 def warm_popout(conn=None):
-    """따로 창 설정 두 키(이슈 #20297) DB → `ui` 캐시(`hotkeys.warm` 꼴). DB 실패면 캐시를 종전대로 둔다. 성공이면 True."""
-    vals = _load(conn, "desk.popout_btn", "desk.popout_size")
+    """따로 창 설정 세 키(이슈 #20297·#20581) DB → `ui` 캐시(`hotkeys.warm` 꼴). DB 실패면 캐시를 종전대로 둔다. 성공이면 True."""
+    vals = _load(conn, "desk.popout_btn", "desk.popout_size", "desk.code_open")
     if vals is None:
         return False
     ui.set_popout(*vals)

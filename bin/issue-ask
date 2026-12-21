@@ -2,14 +2,14 @@
 """issue-ask — 사람에게 물을 결정 하나를 칸마다 따로 받아 관제소에 올린다(이슈 #2373).
 
     issue-ask <이슈번호> --title "<무엇을 정하나>" [--goal "<이 이슈가 하려는 것, 한 문장>"] \\
-        --bg "<배경 한 줄>" [--bg "<다음 줄>" …] [--see "<라벨> => <주소|파일 절대경로>" …] \\
+        --bg "<배경 한 줄>" [--bg "<다음 줄>" …] [--see "<라벨> => <주소|파일 절대경로[:줄|#닻]>" …] \\
         --opt "<보기> => <고르면 생기는 일>" --opt "<보기> => <고르면 생기는 일>" [--opt …] \\
         --pick <권하는 보기 번호> --why "<권하는 이유>" [--wait] \\
         [--note "<사람에게 알릴 말>" …] [--dry-run]
 
     짧은 되묻기(「어느 사이트인가요?」처럼 답만 들으면 되는 물음)는 한 줄로 올린다(이슈 #20153):
         issue-ask <이슈번호> --short "<물음>" [--bg "<배경 한 줄>" …] [--opt "<보기>" --opt "<보기>" …] \\
-            [--see "<라벨> => <주소|파일 절대경로>" …]
+            [--see "<라벨> => <주소|파일 절대경로[:줄|#닻]>" …]
 
     판 밖 등록이면 수치 칸을 함께 준다(제목 머리에 [판 밖 등록] 이 붙는다):
         --register --size <S|M|L> --spots <고칠 자리 수> \\
@@ -37,7 +37,9 @@
             결정은 안 주면 앞 결정의 것을 물려받는다.
   --see     사람이 볼 것 하나(여러 번). 「=>」 앞이 라벨, 뒤가 주소다 — http(s) 주소, / 로 시작하는 관제소 경로,
             저장소 안 파일의 절대경로(관제소 /code 보기 주소로 바꾼다, esq-view 와 같은 변환). 카드에서 새 탭 링크로
-            선다.
+            선다. 파일 뒤에 `:<줄>`(그 줄로 가는 `#L<줄>`) 이나 `#<닻>`(설계서 머리글 주소)을 붙이면 그 자리로 간다.
+            결정 글이 사람이 미리 알아야 하는 것(설계서의 절·문단, 코드의 파일·함수)을 언급하면 그 자리로 가는
+            --see 를 단다 — 파일 전체나 설계서 전체 링크로 대신하지 않는다.
   --bg      배경 한 줄. 줄마다 한 문장 — 결정 카드에서 줄마다 한 칸으로 선다. 왜 지금 묻는지, 어디서 봤는지,
             왜 이 판 밖인지를 줄을 나눠 적는다.
   --opt     보기 하나. 「=>」 앞이 보기, 뒤가 고르면 생기는 일이다. 둘 이상.
@@ -141,9 +143,17 @@ def see_items(raw):
         if not sep or not target or target.startswith(("http://", "https://")) or not path.startswith("/"):
             out.append(v)          # 꼴·주소 검사는 compose 가 한다
             continue
+        # `<절대경로>:<줄>` 은 `#L<줄>`, `<절대경로>#<닻>` 은 `#<닻>` 이 붙은 주소가 된다(이슈 #20571).
+        path, _, anchor = path.partition("#")
+        head, _, tail = path.rpartition(":")
+        line = tail if head and tail.isdigit() else ""
+        if line:
+            path = head
         if os.path.exists(path):
             try:
-                url, warn = _esq_view().resolve(path)
+                url, warn = _esq_view().resolve(f"{path}:{line}" if line and not anchor else path)
+                if anchor:
+                    url = f"{url.split('#', 1)[0]}#{anchor}"
             except SystemExit as e:
                 hints.append(f"--see {k}번째: 「{target}」 을 관제소 보기 주소로 바꾸지 못했다({e.code}) — 저장소 밖 파일이면 "
                              "리포트(issue-report)에 붙여 그 주소를 준다")

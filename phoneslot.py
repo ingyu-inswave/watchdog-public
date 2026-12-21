@@ -1,9 +1,11 @@
-"""phoneslot — 폰 하단 오른쪽 끝 단추에 둘 것(이슈 #20544 판 1). 조수와 대화 가운데 하나다.
+"""phoneslot — 폰 하단 오른쪽 끝 단추에 둘 것(이슈 #20544 판 1). 조수·대화·지원 가운데 하나다(지원은 이슈 #20564).
 
 정본은 specs/2026-12-18-plain-chat-20544-mockups/phone-slot/decisions.md 이고 화면에 서는 이름은 「대화」다(결정 20544.3). 값은 사람
 설정 `chat.phone_slot`(`defaults.SPECS`) 한 행이다. 바꾸는 길은 둘이다 — 그 단추를 길게 누르기(`web/phoneslot.js` → `POST /talk/slot`)와
-설정 화면의 「대화」 카드. 읽는 길도 둘이다 — 첫 그림(`ui.sec_html`, 프로세스 캐시 `ui.phone_slot`)과 폰 화면이 되묻는 `/secretary/state` 의
-`slot`(다른 폰 화면이 다음 물음에 따라온다, 판단 15). 데스크톱은 이 값을 보지 않는다."""
+설정 화면의 「화면·동작」 카드. 읽는 길도 둘이다 — 첫 그림(`ui.sec_html`, 프로세스 캐시 `ui.phone_slot`)과 폰 화면이 되묻는 `/secretary/state` 의
+`slot`(다른 폰 화면이 다음 물음에 따라온다, 판단 15). 데스크톱은 이 값을 보지 않는다.
+
+같은 카드의 `nav.retap`(켜진 하단 탭을 다시 누르면, 이슈 #20564)도 폰 하단 줄의 값이라 `warm` 이 함께 데운다(`ui.set_nav_retap`)."""
 import sqlite3
 import time
 
@@ -13,22 +15,25 @@ import tracker
 import ui
 
 KEY = "chat.phone_slot"
+RETAP_KEY = "nav.retap"
 PATH = "/talk/slot"
 
 
 def warm(conn=None):
-    """DB 값 → `ui` 캐시(`desk.warm_window` 와 같은 약속) — 콘솔 기동과 설정 저장 뒤에 부른다. DB 실패면 캐시를 종전대로 두고 False."""
+    """DB 값(끝 단추 자리·다시 누르기) → `ui` 캐시(`desk.warm_window` 와 같은 약속) — 콘솔 기동과 설정 저장 뒤에 부른다. DB 실패면 캐시를 종전대로 두고 False."""
     try:
         own = conn is None
         c = tracker.connect() if own else conn
         try:
             v = defaults.get(c, KEY)
+            retap = defaults.get(c, RETAP_KEY)
         finally:
             if own:
                 c.close()
     except (sqlite3.Error, OSError):
         return False
     ui.set_phone_slot(v)
+    ui.set_nav_retap(retap)
     return True
 
 

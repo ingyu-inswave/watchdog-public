@@ -41,7 +41,8 @@
   function trayLoad(){try{var s=JSON.parse(localStorage.getItem(KEY)||'{}');return {items:s.items||[],note:s.note||'',sent:s.sent||[]};}catch(e){return {items:[],note:'',sent:[]};}}
   function traySave(s){try{localStorage.setItem(KEY,JSON.stringify(s));}catch(e){}}
   function trayEsc(v){return String(v).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
-  function trayNo(el){var m=el&&el.id&&/^L(\d+)$/.exec(el.id);return m?parseInt(m[1],10):0;}
+  /* 렌더한 md 의 원문 접이 줄은 id 없이 data-n 만 든다(이슈 #20571) — 그 화면의 #L<n> 은 렌더 블록의 빈 닻이다 */
+  function trayNo(el){var m=el&&el.id&&/^L(\d+)$/.exec(el.id);return m?parseInt(m[1],10):parseInt(el&&el.dataset&&el.dataset.n||'0',10);}
   function trayLineOf(n){var e=n&&(n.nodeType===1?n:n.parentElement);return e&&e.closest('.code > .l');}
   /* 바구니가 실제로 보이는가 — `#codetray` 는 position:fixed 라 `offsetParent` 가 보여도
      늘 null 이다(M5). `getClientRects` 는 `display:none` 이면 빈 배열을 준다 — 그때만 0. */
@@ -67,7 +68,7 @@
      트리 펼치기 손잡이) 셋 다 장식이지 코드가 아니다. 셋 중 하나라도 빼먹으면 blame 을
      켜 둔 채 담은 스니펫에 "09-20 홍길동" 같은 글자가 실제 코드처럼 섞여 들어간다. */
   function trayText(n){
-    var l=document.getElementById('L'+n),t='';if(!l)return '';
+    var l=document.querySelector('.code > .l[data-n="'+n+'"]')||document.getElementById('L'+n),t='';if(!l)return '';
     Array.prototype.forEach.call(l.childNodes,function(k){
       if(!(k.nodeType===1&&(k.classList.contains('ln')||k.classList.contains('bl')||k.classList.contains('wm'))))t+=k.textContent;
     });

@@ -212,6 +212,7 @@ MADE_HREF = "/issues?view=made"         # 만든 순 보기(이슈 #2344 판 2 �
 SEGMENTS = (("turn", "/issues", "차례별", "차례별 — 다음에 누가 움직이나로 묶음"),
             ("made", MADE_HREF, "만든 순", "만든 순 — 이슈 번호(만든 차례)대로, 「내 요청」을 켜면 보낸 때 순"),
             ("list", LIST_HREF, "상태별", "상태별 — 저장된 상태로 묶음"))
+ui.set_nav_views("/issues", tuple((href, name) for _k, href, name, _tip in SEGMENTS))   # 하단 「이슈」 칸의 보기(이슈 #20564)
 # 폰 떠 있는 메뉴 「이 화면」 칸(이슈 #20111 판 4, 시안 결정 48) — 보기 셋(`SEGMENTS` 의 주소 그대로)과 ⋯ 「더 보기」. 보기 칩은 지금
 # 보기를 말하므로 위에도 남고, ⋯ 는 폰 위에서 걷어(`data-pc`) 이 칸이 그 손잡이(`data-pact`)를 대신 누른다 — 판은 지금 것 그대로다.
 # 아이콘 열은 `icon_scan._constant_icons` 가 이 표를 읽는다. 「더 보기」 대상 이름은 `wf-more` 가 아니다 — 그 이름은 최근 끝남 「최근
@@ -1429,11 +1430,10 @@ GO_BUCKETS = ("me", "run", "done")       # 밀어 가기 행의 구획(이슈 #2
 # 행 끝 펼침 칸(`.wf-xp`, 본문 링크 밖 형제 — 겹친 링크 금지)이 숨긴 펼친 자리(`.wf-rel`, 행 div 뒤 형제)를 편다. 펴고 접는 것은
 # web/flow.js 몫이다. 자식 행은 그 이슈의 목록 행이 있으면 그 재료(표지·단계·꼬리·가는 곳)를 그대로 쓴다.
 
-REL_WORD = {"block": "막는 것", "first": "처음 이슈", "kid": "하위 이슈", "left": "남겨 둔 것"}
+REL_WORD = {"block": "막는 것", "first": "처음 이슈", "kid": "하위 이슈", "left": "남겨 둔 것", "kid_done": "끝난 하위 이슈"}
 REL_HEAD = "관련 이슈 {n}건"
 REL_LEFT = "남겨 둔 것 {n}건"
 REL_DONE = "끝난 하위 이슈 {n}건"
-REL_DONE_GO = "#lineage"                 # 끝난 하위 이슈 줄의 도착지 — 그 행 이슈 정보의 계보 카드(R2-5, web/lineage.js)
 
 
 def rel_items(row, by_iid):
@@ -1510,24 +1510,25 @@ def kid_html(parent_iid, item):
             f'<span class="wf-st" data-lp-m>{tail}</span></a>{rowpanel.acts(lines, pri)}</div>')
 
 
+def _rel_fold(iid, kind, word, its, open_=False):
+    """펼친 자리의 둘째 층 — 접이 줄 단추(`.wf-rel-fold`, 이름 `data-fold`)와 바로 뒤 자식 행 묶음(`.wf-rel-l`). 여닫기는 web/flow.js `foldSet`."""
+    if not its:
+        return ""
+    return (f'<button type="button" class="wf-rel-fold" data-fold="{kind}" aria-expanded="{"true" if open_ else "false"}">{ui.icon("expand_more")}'
+            f'<span>{word.format(n=len(its))}</span></button>'
+            f'<div class="wf-rel-l"{"" if open_ else " hidden"}>{"".join(kid_html(iid, it) for it in its)}</div>')
+
+
 def rel_html(row, items):
-    """숨긴 펼친 자리 — `<div class="wf-rel" id="rel-<iid>" hidden data-rel-of="<iid>">`. 열린 관련 이슈는 자식 행, 남겨 둔 것은 한 줄
-    「남겨 둔 것 n건」(`.wf-rel-fold`) 뒤 숨긴 둘째 층(R2-4 — 접기는 두 층까지), 끝난 하위 이슈는 수 한 줄 — 그 행 이슈 정보의 계보 카드로
-    (R2-5, 셋째 층을 만들지 않는다). 관련 이슈가 없으면 ''."""
+    """숨긴 펼친 자리 — `<div class="wf-rel" id="rel-<iid>" hidden data-rel-of="<iid>">`. 열린 관련 이슈는 자식 행, 「남겨 둔 것 n건」과
+    「끝난 하위 이슈 n건」은 한 줄 뒤 숨긴 둘째 층(R2-4 — 접기는 두 층까지)이고 둘 다 제자리에서 펴진다(이슈 #20564 — 전에는 끝난 쪽이 계보
+    카드로 가는 링크라 목록에서 펼 길이 없었다). 끝난 하위 이슈뿐이면 처음부터 펴 둔다 — 펼쳤는데 접힌 줄 하나만 서지 않게. 관련 이슈가 없으면 ''."""
     if not items:
         return ""
     iid = int(row["iid"])
     opens = "".join(kid_html(iid, it) for it in items if it["kind"] in ("block", "first", "kid"))
-    lefts = [it for it in items if it["kind"] == "left"]
-    dones = sum(1 for it in items if it["kind"] == "kid_done")
-    h = opens
-    if lefts:
-        h += (f'<button type="button" class="wf-rel-fold" aria-expanded="false">{ui.icon("expand_more")}'
-              f'<span>{REL_LEFT.format(n=len(lefts))}</span></button>'
-              f'<div class="wf-rel-l" hidden>{"".join(kid_html(iid, it) for it in lefts)}</div>')
-    if dones:
-        h += (f'<a class="wf-rel-done" href="{ui.esc(ui.addr(f"/issues/{iid}{REL_DONE_GO}"))}">{ui.icon("history")}'
-              f'<span>{REL_DONE.format(n=dones)}</span></a>')
+    lefts, dones = ([it for it in items if it["kind"] == k] for k in ("left", "kid_done"))
+    h = opens + _rel_fold(iid, "left", REL_LEFT, lefts) + _rel_fold(iid, "done", REL_DONE, dones, open_=not opens and not lefts)
     return f'<div class="wf-rel" id="rel-{iid}" hidden data-rel-of="{iid}">{h}</div>'
 
 
@@ -1543,17 +1544,12 @@ def _rel_cell(row, items):
 
 def rel_group(row, items):
     """시트·판 값 표 뒤 「관련 이슈 n건」 묶음(R2-13) — 행에서 접어도 같은 목록을 본다. 줄마다 번호(그 이슈로 가는 링크, 자식 행과 같은
-    곳) · 제목 · 갈래 이름, 끝난 하위 이슈는 수 한 줄(계보 카드로). 시트는 이 덩이를 복제하므로 자식 행(열쇠·시트 재료)은 싣지 않는다."""
+    곳) · 제목 · 갈래 이름, 끝난 하위 이슈도 줄로 선다(이슈 #20564). 접지 않는다 — 목록 안에 열린 `<details>` 가 있으면
+    30초 갱신이 바쁨으로 읽고 물러선다(web/flow.js `busy`). 시트는 이 덩이를 복제하므로 자식 행(열쇠·시트 재료)은 싣지 않는다."""
     if not items:
         return ""
-    iid = int(row["iid"])
     lines = "".join(f'<a class="wf-vrl" href="{ui.esc(ui.addr(_kid_href(it)))}"><span class="id">#{int(it["id"])}</span>'
-                    f' {ui.esc(it["title"])}{_gloss(REL_WORD[it["kind"]])}</a>'
-                    for it in items if it["kind"] != "kid_done")
-    dones = sum(1 for it in items if it["kind"] == "kid_done")
-    if dones:
-        lines += (f'<a class="wf-vrl wf-rel-done" href="{ui.esc(ui.addr(f"/issues/{iid}{REL_DONE_GO}"))}">{ui.icon("history")}'
-                  f'<span>{REL_DONE.format(n=dones)}</span></a>')
+                    f' {ui.esc(it["title"])}{_gloss(REL_WORD[it["kind"]])}</a>' for it in items)
     return f'<div class="wf-vrel"><h3 class="wf-vrh">{REL_HEAD.format(n=rel_count(items))}</h3>{lines}</div>'
 
 

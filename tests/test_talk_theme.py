@@ -400,6 +400,10 @@ async function open(opts){
   const page = await ctx.newPage(); await page.goto('https://wd.test/t'); await page.waitForLoadState('load');
   return { ctx, page };
 }
+/* 머리에 안 보이는 단추와, ⋮ 메뉴에 켜진 그 단추의 줄 */
+const gone = (page) => page.evaluate(() => { const no = (s) => { const e = document.querySelector('#sessionchat>.hd ' + s); return !!e && !e.getClientRects().length; };
+  return [[['1', '.tk-win'], ['2', '.tk-tl'], ['4', '.tk-th']].filter((x) => no(x[1])).map((x) => x[0]),
+          [...document.querySelectorAll('#tk-menu [data-fold]')].filter((x) => !x.hidden).map((x) => x.dataset.fold)]; });
 const st = (page) => page.evaluate(() => { const p = document.querySelector('.vpop'), th = document.querySelector('#sessionchat .tk-th');
   const w = p && p.querySelector('.vpanel > .tk-win1');
   return { pop: !!p, tail: w ? getComputedStyle(w).display : null, label: th.getAttribute('aria-label'), expanded: th.getAttribute('aria-expanded'),
@@ -422,6 +426,13 @@ try {
     await page.click('#sessionchat .tk-thv'); n.open = await st(page);
     n.fzpop = await page.$eval('#sessionchat', (e) => e.classList.contains('fzpop'));
     await page.click('#sessionchat [data-fz=pop]'); n.again = await st(page);
+    n.at = {};
+    for (const w of [1023, 800]) { await page.setViewportSize({ width: w, height: 800 }); await page.waitForTimeout(200); n.at[w] = await gone(page); }
+    await page.click('#sessionchat .tk-dmore'); await page.click('#tk-menu [data-th=menu]'); n.menu = await st(page);
+    n.near = await page.evaluate(() => [document.getElementById('tk-menu').hidden, document.querySelector('.vpop').getBoundingClientRect().top >= document.querySelector('#sessionchat .tk-dmore').getBoundingClientRect().bottom]);
+    await page.click('#sessionchat .tk-dmore');
+    n.back = [(await st(page)).pop, await page.$eval('#tk-menu', (e) => e.hidden), await page.getAttribute('#sessionchat .tk-dmore', 'aria-expanded')];
+    await page.click('#sessionchat .tk-dmore'); await page.setViewportSize({ width: 1280, height: 800 }); await page.waitForTimeout(200); n.wide = await gone(page);
     await ctx.close(); }
   { const { ctx, page } = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     const ph = out.phone = {};
@@ -463,6 +474,10 @@ def test_talk_face_handles_drive_the_global_view_in_a_real_browser(monkeypatch, 
     n = r["narrow"]
     assert n["row"] == "flex" and n["open"]["pop"] is True and n["open"]["tail"] == "flex" and n["fzpop"] is False
     assert n["again"]["pop"] is False
+    # 이슈 #20502 — 좁은 꼴이 머리에서 감춘 단추는 ⋮ 메뉴 줄로 선다. 보기 설정 줄은 판을 ⋮ 아래에 열고, 그때 ⋮ 를 누르면 판 대신 메뉴다
+    assert n["at"] == {"1023": [["1", "4"], ["1", "4"]], "800": [["1", "4"], ["1", "4"]]} and n["wide"] == [[], []]
+    assert n["menu"]["pop"] is True and n["near"] == [True, True]
+    assert n["back"] == [False, False, "true"]
     ph = r["phone"]
     assert ph["sheet"] == {"lead": "글자 크기와 테마는 관제소 모든 화면에 걸린다. 도구 줄 보기는 이 기기에만 남는다.",
                            "select": 0, "cols": 2, "radios": 10}

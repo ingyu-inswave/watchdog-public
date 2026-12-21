@@ -149,16 +149,28 @@ def test_rel_html_folds_left_and_counts_done_kids():
            "kids": [_kid(20195, "done"), _kid(20196, "done")]}
     items = fv.rel_items(row, {})
     h = fv.rel_html(row, items)
-    assert h.count('class="wf-row kid"') == 3
+    assert h.count('class="wf-row kid"') == 5
     fold = h.index('class="wf-rel-fold"')
     assert 'aria-expanded="false"' in h[fold - 40:fold + 80] and "남겨 둔 것 2건" in h
     after = h[h.index("</button>", fold):]
     assert after.startswith('</button><div class="wf-rel-l" hidden>')                             # 남겨 둔 것은 숨긴 둘째 층
-    assert after.index('data-key="kid-20181-20300"') < after.index('class="wf-rel-done"')
+    assert after.index('data-key="kid-20181-20300"') < after.index('data-fold="done"')
     assert h.index('data-key="kid-20181-20182"') < fold
-    done = re.search(r'<a class="wf-rel-done" href="([^"]+)">(.*?)</a>', h)
-    assert done.group(1) == ui.addr("/issues/20181#lineage")
-    assert ui.icon("history") in done.group(2) and "끝난 하위 이슈 2건" in done.group(2)
+    # 끝난 하위 이슈도 제자리에서 펴지는 둘째 층이다(이슈 #20564) — 다른 화면으로 가는 링크가 아니다
+    done = h[h.index('data-fold="done"'):]
+    assert 'aria-expanded="false"' in done[:60] and "끝난 하위 이슈 2건" in done and "#lineage" not in h
+    assert '<div class="wf-rel-l" hidden><div class="wf-row kid"' in done
+    assert done.index('data-key="kid-20181-20195"') < done.index('data-key="kid-20181-20196"') and "닫힘" in done
+
+
+def test_rel_html_opens_done_kids_when_alone():
+    """펼칠 것이 끝난 하위 이슈뿐이면 처음부터 편다 — 행을 폈는데 접힌 줄 하나만 서지 않게(이슈 #20564)."""
+    row = {"iid": 5, "free": False, "title": "부모", "kids": [_kid(8, "done")]}
+    h = fv.rel_html(row, fv.rel_items(row, {}))
+    assert 'data-fold="done" aria-expanded="true"' in h and '<div class="wf-rel-l"><div class="wf-row kid"' in h
+    g = fv.rel_group(row, fv.rel_items(row, {}))
+    # 시트·판의 묶음은 접지 않고 줄로 — 목록 안에 열린 <details> 가 있으면 30초 갱신이 멈춘다(web/flow.js busy)
+    assert "<details" not in g and f'href="{ui.addr("/issues/8")}"' in g and "끝난 하위 이슈" in g
 
 
 def test_kid_row_href_matches_row():
@@ -172,8 +184,8 @@ def test_kid_row_href_matches_row():
     assert k7.startswith('<div class="wf-row kid"') and 'data-panel-iid="7"' in k7 and " data-lp" in k7
     assert f'href="{ui.esc(ui.addr(fv.row_href(r7)))}"' in k7
     assert fv.stage_col(r7) in k7 and fv.row_tail(r7) in k7
-    # 목록 행 칸 셋 가운데 끝난 하위 이슈는 수 한 줄이다 — 자식 행은 열린 것만
-    assert 'data-key="kid-5-9"' not in h and "끝난 하위 이슈 1건" in h
+    # 끝난 하위 이슈의 자식 행은 접이 줄 뒤에 선다
+    assert h.index("끝난 하위 이슈 1건") < h.index('data-key="kid-5-9"')
     lone = fv.kid_html(5, {"id": 9, "kind": "first", "row": None, "title": "닫힌 처음", "state": "done"})
     assert f'href="{ui.addr("/issues/9")}"' in lone and ">닫힘</b>" in lone
     fresh = fv.kid_html(5, {"id": 10, "kind": "kid", "row": None, "title": "새", "state": "open", "sess_n": 0})
@@ -229,7 +241,6 @@ def test_css_expand_cell_and_kid_rows():
     assert re.search(r"@media \(prefers-reduced-motion:reduce\)\{\.wf-xp \.msr\{transition:none\}\}", css)
     assert re.search(r"\.wf-xp\{order:-1;flex:0 0 32px", css)
     assert re.search(r"\.wf-rel\{[^}]*margin-left:16px[^}]*border-left:2px solid var\(--border\)", css)
-    assert re.search(r"\.wf-rel-done\{[^}]*color:var\(--accent\)", css)
 
 
 def test_kid_panel_is_the_issue_itself(no_sessions):

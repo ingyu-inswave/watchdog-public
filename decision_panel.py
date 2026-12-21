@@ -118,7 +118,7 @@ def model(row, *, pre=False):
                              "rec": bool(o.get("rec") or sp["rec"]), "rec_note": sp["rec_note"] or o.get("note") or "",
                              "prop": picks is not None and picks[i] == oi,
                              "pre": give and picks is not None and picks[i] == oi})
-            qs.append({"name": s["label"], "field": f"b{i}", "opts": opts})
+            qs.append({"name": s["label"], "field": f"b{i}", "opts": opts, "n": s["n"], "see": m["see_q"].get(s["n"])})
         has_prop = picks is not None
     else:
         opts = []
@@ -262,7 +262,7 @@ def _what_links(row, m, iid, prior):
     """물음 아래 링크 줄 — 물음 글의 첫 주소와 결정 앞 기록."""
     pre, out = (m["pre"] or "").strip(), ""
     # 볼 것 칸이 있으면 그 링크가 위에 섰다 — 배경 속 첫 주소 링크를 또 내면 겹친다
-    got = None if m.get("see") else first_url([pre] + [t for _hm, t in prior] + [_g(row, "body", "")])
+    got = None if m.get("see") or m.get("see_q") else first_url([pre] + [t for _hm, t in prior] + [_g(row, "body", "")])
     if got:
         name, url = got
         out += (f'<a class="dp-act" href="{ui.addr(ui.esc(url))}" target="_blank" rel="noopener">{ui.icon("open_in_new")} '
@@ -296,6 +296,11 @@ def parked_line(title, n=1):
             '<small><span class="on">펴기</span><span class="off">접기</span></small>')
 
 
+def _q_see(q):
+    """묶음 물음 이름 바로 아래 그 물음의 볼 것 링크(이슈 #20571). legend 밖에 선다 — `deccard.js` 가 legend 글을 나갈 답 줄에 쓴다."""
+    return decisions.see_html(q.get("see"), aria=f'물음 {q["n"]} 볼 것') if q.get("see") else ""
+
+
 def _block(row, m, iid, prior, many, flow=False):
     did = int(_g(row, "id"))
     title = ui.esc(_g(row, "title", ""))
@@ -305,7 +310,7 @@ def _block(row, m, iid, prior, many, flow=False):
     for q in m["qs"]:
         # 흐름 꼴은 물음이 바로 위에 서 있어 이름 없는 물음의 「답」 머리를 뺀다 — 묶음 이름은 남긴다
         lg = ' aria-label="답">' if flow and not q["name"] else f'><legend>{ui.esc(q["name"] or "답")}</legend>'
-        qs += (f'<fieldset class="dp-q{off}"{lg}'
+        qs += (f'<fieldset class="dp-q{off}"{lg}{_q_see(q)}'
                + "".join(_opt_html(f"d{did}_{q['field']}", o) for o in q["opts"]) + "</fieldset>")
     if m["free"]:
         qs += f'<fieldset class="dp-q{off}"><legend>답</legend><textarea name="d{did}_text" aria-label="답"></textarea></fieldset>'
@@ -603,7 +608,7 @@ def _card_article(token, iid, row, m, *, cur, rest, wait_tag=False, same_goal=Fa
     qs = ""
     if m["bundle"]:
         for i, q in enumerate(m["qs"], 1):
-            qs += (f'<fieldset class="dc-q"><legend>{i}) {ui.esc(q["name"])}</legend>'
+            qs += (f'<fieldset class="dc-q"><legend>{i}) {ui.esc(q["name"])}</legend>{_q_see(q)}'
                    f'<div class="dc-opts" role="radiogroup" aria-label="{ui.esc(q["name"])}">'
                    + "".join(_card_opt(f"d{did}_{q['field']}", o) for o in q["opts"]) + '</div></fieldset>')
     else:

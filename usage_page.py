@@ -189,19 +189,28 @@ def pace_icon(state):
     return ui.icon("cloud_off"), "mute"
 
 
+def pace_who(v):
+    """판정의 주어 — 풀이 둘 이상이면 「자동 전환 계정 N개」, 하나면 그 계정 이름(조사까지). 시각이 풀 남은 양을 합친 셈이라 이 말이 없으면
+    한도 화면에서 바로 아래 첫 행(이 PC 가 쓰는 계정)이 차는 때로 읽힌다(이슈 #20548). 시각을 말하는 곧 참만 「합치면」을 붙인다 —
+    여유까지 붙이면 폰 한도 화면의 늘 서 있는 줄이 한 줄 더 높아진다. 다 참 제목은 풀리는 계정 이름을 이미 든다."""
+    if len(v.pool) >= 2:
+        return f"자동 전환 계정 {len(v.pool)}개{'를 합치면' if v.state == 'soon' else '는'} "
+    return f"{esc(v.active)}{josa(v.active, '은', '는')} " if v.active else ""
+
+
 def pace_title(v, now):
-    """띠 제목 — 이스케이프한 글. `now` 는 화면의 지금(KST naive)."""
+    """띠 제목 — 이스케이프한 글. `now` 는 화면의 지금(KST naive). 한도 화면 줄·`/usage` 띠·폰 판이 함께 쓴다."""
     def when(epoch):
         return clock(uw._naive_kst(epoch), now)
 
     def eta(epoch):
         return about(uw._naive_kst(epoch), now)
     if v.state == "room":
-        return "다 차기 전에 풀린다"
+        return f"{pace_who(v)}다 차기 전에 풀린다"
     if v.state == "soon":
-        return f"풀리기 전에 다 찬다 — {eta(v.eta)}쯤" if v.eta else "풀리기 전에 다 찬다"
+        return f"{pace_who(v)}풀리기 전에 다 찬다" + (f" — {eta(v.eta)}쯤" if v.eta else "")
     if v.state == "soon_session":
-        return f"5시간 창이 {eta(v.session.eta)}쯤 찬다 — {_hm(v.session.resets, now)}에 풀린다"
+        return f"{esc(v.active)}의 5시간 창이 {eta(v.session.eta)}쯤 찬다 — {_hm(v.session.resets, now)}에 풀린다"
     if v.state == "full":
         if v.deadline is None:
             return "다 찼다"

@@ -188,6 +188,7 @@ ADDED = (
          "MERGESET_JS",  # 이슈 #20168 — 설정 머지 큐 카드(폰 시트·Esc·폰 선언 접기·카드 초점)
          "SHOWSTORE_JS",        # 이슈 #20166 — /show/ 폴더·파일 HTML 의 메모리 저장소 대역(showroute 가 inject_tag 로 인라인)
          "SECRETARY_JS",        # 이슈 #20111 판 3 — 조수 누름 규칙·상태 칠하기·대화 고르기(셸 번들)
+         "NAVPICK_JS", "NAVVIEWS_JS",          # 이슈 #20564 — 폰 하단 줄의 고르개와 칸으로 보기 바꾸기(셸 번들 끝 단추 앞·단계 껍데기 문서)
          "SECWIN_JS", "PHONESLOT_JS",           # 이슈 #20243 판 2 — 조수 창(셸 번들 조수 뒤·셸 문서)
          "STAGEBACK_JS",        # 이슈 #20200 판 1 — 단계 뒤로 단추 동작·이름(셸 번들, FRESH_JS 앞)
          "PANE_JS",             # 이슈 #20200 판 2 — 두 셸(desk·단계)이 같이 쓰는 칸 판정·갈고리(셸 자산 앞에 이어 붙는다)

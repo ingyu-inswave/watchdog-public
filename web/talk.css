@@ -316,6 +316,8 @@ body:has(#sessionchat.talk){padding:0}
   text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 #sessionchat.talk .dc-q{border:0;margin:0;padding:0}
 #sessionchat.talk .dc-q legend{padding:0 0 4px;font-size:var(--fs-body);font-weight:var(--w-strong);color:var(--muted)}
+/* 물음 이름 아래 그 물음의 볼 것(이슈 #20571) — 위로만 겹친다. 아래로 겹치면 누르는 자리가 첫 보기와 포개진다 */
+#sessionchat.talk .dc-q>.dsee{margin-block:var(--bleed) 0}
 #sessionchat.talk .dc-opts{display:grid;border:1px solid var(--border);border-radius:8px;overflow:hidden}
 #sessionchat.talk .dc-opt{display:grid;grid-template-columns:20px minmax(0,1fr);gap:12px;align-items:start;min-height:48px;
   padding:12px;box-sizing:border-box;border-top:1px solid var(--border);cursor:pointer}

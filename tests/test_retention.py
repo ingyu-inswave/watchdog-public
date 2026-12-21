@@ -386,6 +386,244 @@ def test_measure_never_reports_a_scan_root_and_skips_nested_roots(tmp_path):
     assert rec["roots"] == [str(r)]
 
 
+def _members_place(parent, fn, **kw):
+    return retention.make_place("m", {"label": "m", "path": str(parent), "members": fn, **kw}, source="core")
+
+
+def test_members_measured_as_one_place(tmp_path):
+    for n in ("i1", "i2", "other"):
+        (tmp_path / n).mkdir()
+    now = time.time()
+    os.utime(tmp_path / "i1", (now - 9 * DAY, now - 9 * DAY))
+    os.utime(tmp_path / "i2", (now - 2 * DAY, now - 2 * DAY))
+    os.utime(tmp_path / "other", (now - 90 * DAY, now - 90 * DAY))       # 항목이 아니라 나이에 안 든다
+    m = [str(tmp_path / "i1"), str(tmp_path / "i2")]
+    argv = ["du", "-sxc", "--block-size=1", "--", *m]
+    du = FakeDu({m[-1]: (0, f"300\t{m[0]}\n700\t{m[1]}\n1000\ttotal\n", "")})
+    rec = retention.measure([_members_place(tmp_path, lambda: m)], {"roots": [], "timeout": 60}, now=now, run=du)
+    row = rec["places"]["m"]
+    assert du.calls == [argv]
+    assert row["bytes"] == 1000 and row["entries"] == 2 and row["err"] == "" and row["exists"] is True
+    assert row["oldest_days"] == 9.0
+
+
+def test_members_do_not_hide_siblings_from_unlisted(tmp_path):
+    for n in ("i1", "other"):
+        (tmp_path / n).mkdir()
+    m = [str(tmp_path / "i1")]
+    tree = f"{25 * GB}\t{tmp_path}/i1\n{30 * GB}\t{tmp_path}/other\n{56 * GB}\t{tmp_path}\n"
+    du = FakeDu({m[0]: (0, f"{25 * GB}\t{m[0]}\n{25 * GB}\ttotal\n", ""), str(tmp_path): (0, tree, "")})
+    rec = retention.measure([_members_place(tmp_path, lambda: m)],
+                            {"roots": [str(tmp_path)], "depth": 3, "min_bytes": 20 * GB, "timeout": 60},
+                            now=time.time(), run=du)
+    assert rec["unlisted"] == [{"path": f"{tmp_path}/other", "bytes": 30 * GB}]
+
+
+def test_members_deeper_than_scan_are_subtracted_from_their_ancestor(tmp_path):
+    for n in ("i1", "i2"):
+        (tmp_path / "c" / n).mkdir(parents=True)
+    m = [str(tmp_path / "c" / "i1"), str(tmp_path / "c" / "i2")]
+    tree = f"{40 * GB}\t{tmp_path}/c\n{40 * GB}\t{tmp_path}\n"
+    du = FakeDu({m[-1]: (0, f"{40 * GB}\ttotal\n", ""), str(tmp_path): (0, tree, "")})
+    rec = retention.measure([_members_place(tmp_path / "c", lambda: m)],
+                            {"roots": [str(tmp_path)], "depth": 1, "min_bytes": 20 * GB, "timeout": 60},
+                            now=time.time(), run=du)
+    assert rec["unlisted"] == []
+
+
+def test_members_beside_a_separately_registered_place(tmp_path):
+    """한 부모 밑에 훑기에 잡힌 항목·훑기보다 깊은 항목·따로 올린 자리·대장 밖 폴더가 함께 있을 때 대장 밖 폴더만 남는다."""
+    for n in ("i1", "sub/i2", "foo", "other"):
+        (tmp_path / n).mkdir(parents=True)
+    r = str(tmp_path)
+    m = [f"{r}/i1", f"{r}/sub/i2"]
+    tree = (f"{25 * GB}\t{r}/i1\n{40 * GB}\t{r}/sub\n{50 * GB}\t{r}/foo\n{30 * GB}\t{r}/other\n{145 * GB}\t{r}\n")
+    du = FakeDu({m[-1]: (0, f"{25 * GB}\t{m[0]}\n{40 * GB}\t{m[1]}\n{65 * GB}\ttotal\n", ""),
+                 f"{r}/foo/": (0, f"{50 * GB}\t{r}/foo\n", ""), r: (0, tree, "")})
+    rec = retention.measure([_members_place(tmp_path, lambda: m), _place("foo", path=f"{r}/foo/")],
+                            {"roots": [r], "depth": 1, "min_bytes": 20 * GB, "timeout": 60}, now=time.time(), run=du)
+    assert rec["unlisted"] == [{"path": f"{r}/other", "bytes": 30 * GB}]
+
+
+def test_live_members_trailing_slash_is_the_same_folder(tmp_path):
+    (tmp_path / "i1").mkdir()
+    (tmp_path / "i2").symlink_to(tmp_path / "i1")
+    p = _members_place(tmp_path, lambda: [f"{tmp_path}/i1", f"{tmp_path}/i1/", f"{tmp_path}/i2/"])
+    assert retention.live_members(p) == [f"{tmp_path}/i1"]
+
+
+def test_members_empty(tmp_path):
+    du = FakeDu({})
+    rec = retention.measure([_members_place(tmp_path, lambda: [])], {"roots": [], "timeout": 60},
+                            now=time.time(), run=du)
+    row = rec["places"]["m"]
+    assert du.calls == [] and row["bytes"] == 0 and row["entries"] == 0 and row["err"] == ""
+    assert row["oldest_days"] is None
+
+
+def test_members_symlink_skipped(tmp_path):
+    (tmp_path / "i1").mkdir()
+    (tmp_path / "real").mkdir()
+    (tmp_path / "i2").symlink_to(tmp_path / "real")
+    m = [str(tmp_path / "i1"), str(tmp_path / "i2"), str(tmp_path / "i3-gone")]
+    du = FakeDu({m[0]: (0, f"5\t{m[0]}\n5\ttotal\n", "")})
+    rec = retention.measure([_members_place(tmp_path, lambda: m)], {"roots": [], "timeout": 60},
+                            now=time.time(), run=du)
+    assert du.calls == [["du", "-sxc", "--block-size=1", "--", m[0]]]
+    assert rec["places"]["m"]["entries"] == 1 and rec["places"]["m"]["bytes"] == 5
+
+
+def test_members_raising_breaks_only_that_place(tmp_path):
+    (tmp_path / "ok").mkdir()
+
+    def boom():
+        raise RuntimeError("glob 실패")
+
+    du = FakeDu({str(tmp_path / "ok"): (0, f"7\t{tmp_path}/ok\n", "")})
+    pl = [_members_place(tmp_path, boom), _place("ok", path=str(tmp_path / "ok"))]
+    rec = retention.measure(pl, {"roots": [], "timeout": 60}, now=time.time(), run=du)
+    assert "glob 실패" in rec["places"]["m"]["err"] and rec["places"]["m"]["bytes"] is None
+    assert rec["places"]["ok"]["bytes"] == 7 and rec["places"]["ok"]["err"] == ""
+
+
+def test_members_row_carries_the_fact_and_the_member_count(tmp_path):
+    """부모 경로만 남으면 읽는 쪽이 부모 전체의 크기로 오해한다 — 기록 줄이 「항목 자리」라는 사실과 개수·이름을 든다."""
+    for n in ("i1", "i2"):
+        (tmp_path / n).mkdir()
+    m = [str(tmp_path / "i1"), str(tmp_path / "i2")]
+    du = FakeDu({m[-1]: (0, f"1\t{m[0]}\n2\t{m[1]}\n3\ttotal\n", ""), str(tmp_path / "w"): (0, "4\t/x\n", "")})
+    (tmp_path / "w").mkdir()
+    rec = retention.measure([_members_place(tmp_path, lambda: m), _place("w", path=str(tmp_path / "w"))],
+                            {"roots": [], "timeout": 60}, now=time.time(), run=du)
+    assert rec["places"]["m"]["members"] == 2 and rec["places"]["m"]["label"] == "m"
+    assert "members" not in rec["places"]["w"]                  # 보통 자리 줄은 그대로다
+    empty = retention.measure([_members_place(tmp_path, lambda: [])], {"roots": [], "timeout": 60},
+                              now=time.time(), run=FakeDu({}))
+    assert empty["places"]["m"]["members"] == 0
+
+
+def test_top_places_marks_members_rows_and_tolerates_old_rows():
+    last = {"ts": 100, "places": {
+        "m": {"path": "/h/.cache", "bytes": 300, "members": 4, "label": "캐시 항목"},
+        "old": {"path": "/h/.cache", "bytes": 200},               # 필드가 없던 때의 줄
+        "w": {"path": "/h/w", "bytes": 100}}, "unlisted": []}
+    _last, items = retention.top_places([last], 5)
+    by = {it["key"]: it for it in items}
+    assert by["m"]["members"] == 4 and by["m"]["label"] == "캐시 항목" and by["m"]["path"] == "/h/.cache"
+    assert "members" not in by["old"] and "members" not in by["w"]
+
+
+def test_members_place_alert_bodies_do_not_present_the_parent_as_the_owner():
+    st, out = {}, []
+    pl = [_members_place("/h/.cache", lambda: [], max_gb=1, runner="batch:j")]
+    rec = {"places": {"m": dict(_m(2 * GB), members=3, label="m")}, "unlisted": [], "scan": []}
+    jobs = {"m": {"enabled": False, "last_at": None, "last_ok": None, "detail": ""}}
+    retention.apply_alerts(rec, pl, jobs, st, 10, publish=lambda *a: out.append(a))
+    assert len(out) == 2
+    for _e, _t, body, _a in out:
+        assert body.splitlines()[-1] == "/h/.cache 안 3개"
+
+
+def test_members_place_page_row_says_how_many_inside_the_parent(monkeypatch, tmp_path):
+    now = int(time.time())
+    (tmp_path / "i1").mkdir()
+    pl = [_members_place(tmp_path, lambda: [str(tmp_path / "i1")])]
+    monkeypatch.setattr(retention, "_mount_of", lambda p: "/")
+    monkeypatch.setattr(retention, "df_row", lambda p: {"path": "/", "pct": 1, "used": 1, "size": 100, "avail": 99})
+    monkeypatch.setattr(retention, "places", lambda errors=None: pl)
+    monkeypatch.setattr(retention, "job_views", lambda p: {})
+    _write_rounds({"ts": now, "at": "2026-12-04T03:50:00+09:00", "took_sec": 1.0,
+                   "places": {"m": {"path": str(tmp_path), "bytes": 5, "entries": 1, "oldest_days": 1.0, "exists": True,
+                                    "err": "", "partial": False, "members": 1, "label": "m"}},
+                   "unlisted": [], "scan": [], "df": []})
+    html = retention_page.render(now=now)
+    assert f'<span class="sub">{tmp_path} 안 1개</span>' in html
+    assert f'<span class="sub">{tmp_path}</span>' not in html
+
+
+def _tree_under_unreadable_members(tmp_path):
+    c = tmp_path / "c"
+    for n in ("a", "b"):
+        (c / n).mkdir(parents=True)
+    (tmp_path / "other").mkdir()
+    r = str(tmp_path)
+    tree = f"{30 * GB}\t{r}/c/a\n{30 * GB}\t{r}/c/b\n{60 * GB}\t{r}/c\n{30 * GB}\t{r}/other\n{90 * GB}\t{r}\n"
+    return c, {r: (0, tree, "")}, {"roots": [r], "depth": 2, "min_bytes": 20 * GB, "timeout": 60}
+
+
+def test_unreadable_members_do_not_become_unlisted_alerts(tmp_path):
+    """항목 목록을 못 읽은 회차엔 그 부모 안 폴더가 대장 밖으로 쏟아져 거짓 알림이 된다 — 그 회차만 뺀다."""
+    c, table, scan = _tree_under_unreadable_members(tmp_path)
+
+    def boom():
+        raise RuntimeError("glob 실패")
+
+    rec = retention.measure([_members_place(c, boom)], scan, now=time.time(), run=FakeDu(table))
+    assert "glob 실패" in rec["places"]["m"]["err"]
+    assert rec["unlisted"] == [{"path": f"{tmp_path}/other", "bytes": 30 * GB}]      # 부모 밖 폴더는 그대로 알린다
+    r = str(tmp_path)                                           # 작은 항목 여럿이면 부모 자신의 잔여가 그 바이트를 먹는다
+    small = {r: (0, f"{5 * GB}\t{r}/c/a\n{5 * GB}\t{r}/c/b\n{40 * GB}\t{r}/c\n{40 * GB}\t{r}\n", "")}
+    rec = retention.measure([_members_place(c, boom)], scan, now=time.time(), run=FakeDu(small))
+    assert rec["unlisted"] == []
+    ok = retention.measure([_members_place(c, lambda: [str(c / "a"), str(c / "b")])], scan,
+                           now=time.time(), run=FakeDu(table | {str(c / "b"): (0, f"{60 * GB}\ttotal\n", "")}))
+    assert ok["unlisted"] == [{"path": f"{tmp_path}/other", "bytes": 30 * GB}]
+
+
+def test_site_cannot_set_members(tmp_path, monkeypatch):
+    _site(tmp_path, monkeypatch, '[retention.places.mine]\nlabel = "x"\npath = "/a"\nmembers = "i*"\n')
+    errors = []
+    pl = retention.merge_places([], [], sitecfg.get("retention.places"), errors)
+    assert pl == [] and len(errors) == 1 and "members" in errors[0] and "mine" in errors[0]
+
+
+def test_members_must_be_callable():
+    with pytest.raises(ValueError, match="members"):
+        retention.make_place("m", {"label": "m", "path": "/a", "members": ["/a/i1"]}, source="plugin:x")
+
+
+MOVE_TO = {"name": "HDD", "root": "/mnt/hdd/x", "days": 14, "min_days": 7}
+
+
+def test_clean_verb_defaults_to_delete_and_move_needs_clean_to():
+    base = {"label": "x", "path": "/a"}
+    p = retention.make_place("p", base, source="plugin:x")
+    assert (p["clean_verb"], p["clean_to"]) == ("지우기", None)
+    p = retention.make_place("p", {**base, "clean_verb": "옮기기", "clean_to": MOVE_TO}, source="plugin:x")
+    assert (p["clean_verb"], p["clean_to"]) == ("옮기기", MOVE_TO)
+    for bad in ({"clean_verb": "보관"}, {"clean_verb": None}, {"clean_verb": "옮기기"}, {"clean_to": MOVE_TO},
+                {"clean_verb": "지우기", "clean_to": MOVE_TO}):
+        with pytest.raises(ValueError, match="clean_(verb|to)"):
+            retention.make_place("p", {**base, **bad}, source="plugin:x")
+
+
+@pytest.mark.parametrize("bad", [
+    "HDD", {}, {**MOVE_TO, "more": 1}, {k: v for k, v in MOVE_TO.items() if k != "min_days"}, {**MOVE_TO, "name": " "},
+    {**MOVE_TO, "root": "mnt/hdd"}, {**MOVE_TO, "root": None}, {**MOVE_TO, "days": 14.0}, {**MOVE_TO, "days": True, "min_days": 1},
+    {**MOVE_TO, "min_days": 0}, {**MOVE_TO, "min_days": 15}])
+def test_clean_to_shape(bad):
+    with pytest.raises(ValueError, match="clean_to"):
+        retention.make_place("p", {"label": "x", "path": "/a", "clean_verb": "옮기기", "clean_to": bad}, source="plugin:x")
+
+
+def test_site_cannot_set_clean_verb_or_to():
+    errors = []
+    pl = retention.merge_places([], [], {"mine": {"label": "x", "path": "/a", "clean_verb": "옮기기", "clean_to": MOVE_TO},
+                                         "deleting": {"label": "x", "path": "/a", "clean_verb": "지우기"}}, errors)
+    assert pl == [] and len(errors) == 2 and "clean_verb" in errors[0] and "clean_verb" in errors[1]
+    core = retention.make_place("p", {"label": "x", "path": "/a"}, source="core")
+    got = retention.merge_places([core], [], {"p": {"clean_verb": "옮기기", "clean_to": MOVE_TO}}, errors)
+    assert got[0]["clean_verb"] == "지우기" and got[0]["site_ignored"] == ["clean_to", "clean_verb"]
+
+
+def test_disk_groups_members_place_follows_its_members_not_the_parent(tmp_path):
+    (tmp_path / "i1").mkdir()
+    full = _members_place(tmp_path, lambda: [str(tmp_path / "i1")])
+    empty = retention.make_place("e", {"label": "e", "path": str(tmp_path), "members": lambda: []}, source="core")
+    groups = retention_page.disk_groups([full, empty], time.time())
+    assert [(g["mount"] is None, [p["key"] for p in g["places"]]) for g in groups] == [(False, ["m"]), (True, ["e"])]
+
+
 def test_age_filter_measures_only_entries_the_runner_ages_and_counts_the_rest(tmp_path):
     a = tmp_path / "arc"
     a.mkdir()
@@ -427,7 +665,9 @@ def test_hand_made_archive_folders_without_meta_stay_out_of_the_age_verdict(tmp_
         d = a / name
         d.mkdir()
         if meta:
-            (d / "meta.json").write_text(json.dumps({"archived_at": "2026-12-16T03:00:00"}))
+            # 오늘 기준 — 날짜를 박으면 보존 기간(`PRUNE_DAYS`)이 지난 날부터 아래 prune 이 이 폴더를 지워 진다(이슈 #20578)
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now - age * DAY))
+            (d / "meta.json").write_text(json.dumps({"archived_at": stamp}))
         os.utime(d, (now - age * DAY, now - age * DAY))
     p = {x["key"]: x for x in retention.core_places()}["worktree-archive"]
     rec = retention.measure([p], {"roots": [], "depth": 3, "min_bytes": GB, "timeout": 60}, now=now,
@@ -820,7 +1060,7 @@ def _hooks():
 def test_make_place_takes_clean_hooks_only_with_a_batch_runner():
     spec = {"label": "에이", "path": "/x/a", "runner": "batch:j", "clean": _hooks()}
     p = retention.make_place("a", spec, source="plugin:t")
-    assert callable(p["clean"]["apply"]) and p["clean_why"] is None and retention.CLEAN_API == 1
+    assert callable(p["clean"]["apply"]) and p["clean_why"] is None and retention.CLEAN_API >= 1
     assert retention.make_place("b", {"label": "비", "path": "/x/b"}, source="core")["clean"] is None
     for bad in ({**_hooks(), "plan": 1}, {"plan": _hooks()["plan"]}, "글"):
         with pytest.raises(ValueError):

@@ -1005,13 +1005,13 @@ def set_hotkeys(mapping, on=True, promo=True):
 # `desk.warm_popout` 이 콘솔 기동·짓기 프로세스 기동·설정 저장 뒤 통째로 갈아 끼우고, 짓기 프로세스는 ctx `shell.popout` 으로 따라온다.
 # 크기 표는 `web/popout.js` 의 `SIZES` 와 같은 값이다.
 POPOUT_SIZES = {"narrow": (560, 860), "mid": (960, 860), "wide": (1280, 900)}
-_POP = {"btn": True, "size": "mid"}
+_POP = {"btn": True, "size": "mid", "code": True}
 
 
-def set_popout(btn, size):
-    """캐시를 갈아 끼운다 — 표 밖 크기는 보통(`mid`)."""
+def set_popout(btn, size, code="window"):
+    """캐시를 갈아 끼운다 — 표 밖 크기는 보통(`mid`). `code` 는 파일 링크를 여는 꼴(`desk.code_open`, 이슈 #20581) — `page` 만 끔이다."""
     global _POP
-    _POP = {"btn": bool(btn), "size": size if size in POPOUT_SIZES else "mid"}
+    _POP = {"btn": bool(btn), "size": size if size in POPOUT_SIZES else "mid", "code": code != "page"}
 
 
 def popout_btn_on():
@@ -1020,6 +1020,11 @@ def popout_btn_on():
 
 def popout_size():
     return _POP["size"]
+
+
+def code_window_on():
+    """파일 링크를 따로 창으로 여나(이슈 #20581)."""
+    return _POP["code"]
 
 
 def popout_shell():
@@ -1044,7 +1049,7 @@ def desk_window():
 
 # 폰 하단 오른쪽 끝 단추에 둔 것(이슈 #20544) — `secretary`(조수) | `chat`(대화). 같은 꼴의 프로세스 캐시다: `phoneslot` 이 콘솔 기동, 설정 저장,
 # `POST /talk/slot` 뒤에 갈아 끼운다. 읽는 것은 `sec_html` 하나고 미리 지은 문서에 박히므로 짓기 ctx(`shell.slot`)가 싣는다.
-PHONE_SLOTS = ("secretary", "chat")
+PHONE_SLOTS = ("secretary", "chat", "field")       # 조수·대화·지원(이슈 #20564 판단 U2)
 _PHONE_SLOT = PHONE_SLOTS[0]
 
 
@@ -1056,6 +1061,46 @@ def set_phone_slot(v):
 
 def phone_slot():
     return _PHONE_SLOT
+
+
+# 켜진 하단 탭을 다시 누르면(이슈 #20564 판단 18) — `view`(화면 안 보기 바꾸기) | `top`(맨 위로만). 설정 `nav.retap`(사람 값)의 같은 꼴 캐시:
+# `phoneslot.warm` 이 기동·설정 저장 뒤에 갈아 끼우고 짓기 ctx(`shell.retap`)가 실어 나른다. 읽는 곳은 `_team_nav` 의 `<nav data-retap>` 하나다.
+NAV_RETAPS = ("view", "top")
+_NAV_RETAP = NAV_RETAPS[0]
+
+
+def set_nav_retap(v):
+    """캐시를 갈아 끼운다 — 모르는 값은 공장값(`view`)."""
+    global _NAV_RETAP
+    _NAV_RETAP = v if v in NAV_RETAPS else NAV_RETAPS[0]
+
+
+def nav_retap():
+    return _NAV_RETAP
+
+
+# 하단 칸의 보기 목록(이슈 #20564 공통 약속) — 정본은 여기 하나다. 보기 줄을 가진 화면 모듈이 실릴 때 `set_nav_views(경로, rows)` 로 등록하고,
+# `_team_nav` 가 그 칸에 `data-views` 로 싣는다(길게 누르면 고르개, 켜진 칸을 다시 누르면 다음 보기). `rows` 는 `(앱 주소, 이름)` 튜플의
+# 차례이거나 그것을 내는 함수(`/plan` 처럼 등록부에서 늦게 정해지는 화면). 앱 주소는 접두 없는 콘솔 경로고 접두는 `addr` 가 붙인다.
+_NAV_VIEWS = {}
+
+
+def set_nav_views(path, rows):
+    """`path` 칸의 보기 목록을 등록한다 — 같은 경로를 다시 등록하면 갈아 끼운다."""
+    _NAV_VIEWS[path] = rows
+
+
+def nav_views(path):
+    """`path` 칸의 보기 `[(앱 주소, 이름), …]` — 등록이 없거나 함수가 던지거나 둘보다 적으면 빈 목록(보기를 고를 까닭이 없다).
+    칸 하나의 실패가 하단 줄 전체를 못 짓게 하지 않는다."""
+    rows = _NAV_VIEWS.get(path)
+    if rows is None:
+        return []
+    try:
+        rows = [(str(a), str(n)) for a, n in (rows() if callable(rows) else rows)]
+    except Exception:       # noqa: BLE001 — 등록 함수는 화면 모듈 것이다. 어떤 실패든 이 칸만 보기 없이 둔다
+        return []
+    return rows if len(rows) >= 2 else []
 
 
 # 대화 면(`/issues/<번호>/talk`, 조수 대화 `/secretary/<번호>`) — 자기 머리 단추(`talkview._win_html`)가 있어 공용 「따로 열기」를 그리지 않고,
@@ -2479,6 +2524,7 @@ def menu_ver():
     text = "\n".join(first_tier())
     if _NAMES or _TABS:
         text += "\n" + json.dumps(names_shell(), sort_keys=True, ensure_ascii=False)
+    text += "\nretap=" + _NAV_RETAP       # 다시 누르기 설정(이슈 #20564) — 바꾸면 열린 껍데기도 하단 줄을 다시 받는다
     return hashlib.sha256(text.encode()).hexdigest()[:8]
 
 
@@ -2710,15 +2756,24 @@ def _team_nav(active, solo=False):
     menu_on = active not in tier and (active in GROUP or active == "/settings/menu")
     # 칸 글은 `span.ntl` 이 싼다(이슈 #20485 판단 57 — 두 줄까지 접고 `title` 이 메뉴 이름). 이름 `tl` 은 셸의 시간순 기록 세로선이라 쓰지 않는다.
     # 칸 이름을 읽는 단계 셸(`web/stage.js` `label`)은 이 `span` 의 `title`, 없으면 글을 읽는다.
+    # 보기 줄을 가진 칸은 `data-views`(이슈 #20564 — 길게 누르면 보기 고르개, 켜진 칸을 다시 누르면 다음 보기)를 싣는다. 주소는 칸 `href` 와
+    # 같이 `addr` 를 거친다. 켜지지 않은 칸도 싣는다(그 화면의 그 보기로 바로 간다, 판단 7)
+    def cell_views(p):
+        rows = nav_views(p)
+        if not rows:
+            return ""
+        data = esc(json.dumps([[addr(a), n] for a, n in rows], ensure_ascii=False, separators=(",", ":")))
+        return f' data-views="{data}" aria-haspopup="menu" aria-description="길게 누르면 보기를 고른다"'
+
     cells = "".join(
-        f'<a href="{esc(addr(p))}" class="{"on" if p == active else ""}">'
+        f'<a href="{esc(addr(p))}" class="{"on" if p == active else ""}"{cell_views(p)}>'
         f'<span class="ic msr">{esc(ic)}</span><span class="ntl" title="{esc(lb)}">{esc(tab_name(p, lb))}</span></a>'
         for p, lb, ic in first)
     cells += (f'<a href="{esc(addr("/search"))}" class="nsearch{" on" if active == "/search" else ""}" data-swopen>'
               '<span class="ic msr">search</span><span class="ntl">검색</span></a>')
     cells += (f'<label class="nmenu{" on" if menu_on else ""}" for="mtog">'
               '<span class="ic msr">menu</span><span class="ntl">메뉴</span></label>')
-    return f"<nav{' data-solo' if solo else ''}>{cells}</nav>"
+    return f"<nav{' data-solo' if solo else ''} data-retap=\"{_NAV_RETAP}\">{cells}</nav>"
 
 
 def _team_subnav(active):
@@ -2895,8 +2950,12 @@ NOTEBACK_JS = _web("noteback.js")
 SECRETARY_JS = _web("secretary.js")
 # 조수 창(이슈 #20243 판 2) — 오른쪽 패널(폰은 아래 시트)과 창 머리(`window.wdSecWin`). 조수 공용 스크립트 바로 뒤 — 그 상태(`wdSec`)를 읽는다.
 SECWIN_JS = _web("secwin.js")
-# 폰 하단 끝 단추의 길게 누르기와 대화 자리(이슈 #20544) — 조수 창 뒤에 선다(누름이 그 창을 닫는다). 단계 껍데기 문서는 따로 싣는다.
+# 폰 하단 줄의 고르개(이슈 #20564) — 누른 칸 위에 서는 목록과 밀어서 떼는 손짓. 끝 단추(바로 뒤)와 하단 칸이 쓴다. 단계 껍데기 문서는 따로 싣는다.
+NAVPICK_JS = _web("navpick.js")
+# 폰 하단 끝 단추의 길게 누르기와 대화·지원 자리(이슈 #20544·#20564) — 조수 창 뒤에 선다(누름이 그 창을 닫는다). 단계 껍데기 문서는 따로 싣는다.
 PHONESLOT_JS = _web("phoneslot.js")
+# 켜진 하단 칸을 다시 누르면 다음 보기, 길게 누르면 보기 고르개, 칸 아래 점(이슈 #20564) — 고르개 뒤에 선다. 단계 껍데기 문서는 따로 싣는다
+NAVVIEWS_JS = _web("navviews.js")
 ISSUEWIN_JS = _web("issuewin.js")
 # 단계 뒤로 단추(이슈 #20200 판 1) — 폰 머리 `a.stg-back` 과 대화 면 「‹」의 동작(앞 화면이면 뒤로, 바로 들어왔으면 부모로 바꿔 가기)과
 # 이름 고치기(`window.wdStage`). 셸 번들에서 `FRESH_JS` 바로 앞에 둔다. 주소는 `window.WD_BASE` 를 읽어 접두 글자가 없다 — `_web` 이다.
@@ -2916,7 +2975,7 @@ NEWISSUE_URL_PART = f"window.wdNewIssueUrl={json.dumps(NEWISSUE_JS_URL)};\n"
 SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
                   FAB_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
-                  PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, SECRETARY_JS, NEWISSUE_URL_PART, SECWIN_JS, PHONESLOT_JS, STAGEBACK_JS, FRESH_JS)
+                  PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, SECRETARY_JS, NEWISSUE_URL_PART, SECWIN_JS, NAVPICK_JS, NAVVIEWS_JS, PHONESLOT_JS, STAGEBACK_JS, FRESH_JS)
 
 def css_with_base(base):
     """셸 CSS 본문(`SHELL_CSS` — shell.css 와 조수 CSS) — 글꼴 주소(`url(/assets/…)`)에 경로 접두를 붙인다. 접두가 비면
@@ -3008,6 +3067,8 @@ STATUSBAR_JS_URL = _register_asset("statusbar", "js", _JS_CTYPE, STATUSBAR_JS)
 SECRETARY_JS_URL = _register_asset("secretary", "js", _JS_CTYPE, SECRETARY_JS)
 # 조수 창(이슈 #20243 작업 7) — 셸 문서가 따로 싣는 주소(셸 문서는 셸 번들을 안 싣는다).
 SECWIN_JS_URL = _register_asset("secwin", "js", _JS_CTYPE, SECWIN_JS)
+NAVPICK_JS_URL = _register_asset("navpick", "js", _JS_CTYPE, NAVPICK_JS)            # 단계 껍데기 문서(`stageshell`)가 싣는다
+NAVVIEWS_JS_URL = _register_asset("navviews", "js", _JS_CTYPE, NAVVIEWS_JS)         # 단계 껍데기 문서(`stageshell`)가 싣는다
 PHONESLOT_JS_URL = _register_asset("phoneslot", "js", _JS_CTYPE, PHONESLOT_JS)      # 단계 껍데기 문서(`stageshell`)가 싣는다
 # 이슈 창·따로 창(이슈 #20445 판 1) — 셸 번들에 넣지 않는 따로 자산이다. 셸 번들에 넣으면 셸 해시가 바뀌어 설정과 무관하게 폰·사외 길
 # 모든 화면의 바이트가 바뀐다. 따로 두면 바뀌는 곳이 쓰는 화면(설정이 `page` 가 아닌 `/issues`·이슈 정보·대화 면, 표지 문서)뿐이다.
@@ -3112,6 +3173,7 @@ def manifest(base, *, outside=False):
 
 SECRETARY_PATH = "/secretary"
 TALK_NAME = "대화"      # `/talk` 의 이름(결정 20544.3)
+FIELD_SHORT = "지원"     # 끝 단추·고르개·설정 선택지의 `/field` 이름(이슈 #20564 판단 16) — 메뉴 줄과 화면 제목은 「기술지원」
 
 
 def _personal_shortcuts(base):
@@ -3263,7 +3325,7 @@ PHONE_TOP = {
     "/sessions": ((".fbox-bar input", 1, "세션·이슈 거르기 — " + _FILTER),),
     "/batch": ((".fbox-bar input", 1, "배치 이름 필터 — " + _FILTER),),
     "/retention": (("a.rc-disk", 4, "디스크 알약 — 남는다. 어느 디스크가 얼마나 찼는지 말하고 그 묶음으로 간다"),
-                   ("form.rc-plan button", 2, "지울 것 보기 — 남는다. 카드 안 단추 하나이고 누르면 재기만 한다(결정 20485.14, 판단 25)")),
+                   ("form.rc-plan button", 2, "지울 것 보기·옮길 것 보기 — 남는다. 카드 안 단추 하나이고 누르면 재기만 한다(결정 20485.14, 판단 25)")),
     "/keys": ((".fbox input", 1, "키·하는 일 거르기 — " + _FILTER),
               (".card > label > input", 1, "단축키 켜기 — 남는다. 고르기다")),
     "/docs": ((".dh .fbox input", 1, "문서·절 이름 거르기 — " + _FILTER),
@@ -3412,20 +3474,26 @@ def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None):
 
 def sec_html():
     """폰 하단 줄 오른쪽 끝 단추(이슈 #20111 판 3, 시안 4.0 「단추 둘」) — 56x48, `nav` 밖에 서고 폰 판정에서만 보인다. 설정
-    `chat.phone_slot`(`phone_slot()`)이 조수와 대화 가운데 하나를 둔다(이슈 #20544). 길게 누르면 둘이 바뀐다(`web/phoneslot.js` — 바꿀 때
-    이 HTML 과 같은 꼴로 다시 짓는다, 그물 tests/test_phone_slot.py). `data-slot` 이 지금 둔 것이고 바닥 띠 `.hb` 는 누르는 동안 찬다.
+    `chat.phone_slot`(`phone_slot()`)이 조수·대화·지원 가운데 하나를 둔다(이슈 #20544 → #20564 에서 지원을 더했다). 길게 누르면 셋 가운데
+    고르는 고르개가 뜬다(`web/phoneslot.js` — 고르면 이 HTML 과 같은 꼴로 다시 짓는다, 그물 tests/test_phone_slot.py). `data-slot` 이 지금 둔
+    것이고 바닥 띠 `.hb` 는 누르는 동안 찬다. 세 꼴 모두 `aria-haspopup="menu"` 와 길게 누르는 법을 읽는 이름(`aria-description`)이 선다.
 
     조수일 때: 종 아이콘과 이름은 늘 서고, 작업 중 초록 점(`.dot`)·볼 것 수(`.cnt`)·안 끝난 임시 조수의 펼침 표시(`.sx`)는 감춘 채 서서 값을
     web/secretary.js 가 칠한다. 누르면 조수 창(폰 아래 시트)을 여닫는다. 스크립트가 없으면 `/secretary` 로 간다. 여닫는 단추라
     `role="button"`(눌린 꼴 `aria-pressed` 는 단추 역할에만 있다 — 9-10 리뷰 M4), Space 는 web/secretary.js 가 누름으로 받는다.
-    대화일 때: `/talk` 로 가는 링크다. `data-sec` 를 달지 않는다 — 달면 누름이 조수 창을 연다. 수(나를 기다림)와 「새 답」은 web/phoneslot.js 가 칠한다."""
+    대화일 때: `/talk` 로 가는 링크다. `data-sec` 를 달지 않는다 — 달면 누름이 조수 창을 연다. 수(나를 기다림)와 「새 답」은 web/phoneslot.js 가 칠한다.
+    지원일 때: `/field` 로 가는 보통 링크다(대화와 같은 꼴, 이슈 #20564 판단 13). 읽는 이름은 「지원(기술지원)」 — 단추 글만 줄인다(판단 16)."""
     sec, chat = esc(secretary_ledger.NAME), TALK_NAME
+    pick = f'aria-haspopup="menu" aria-description="길게 누르면 {sec}·{chat}·{FIELD_SHORT} 가운데 고른다"'
     if _PHONE_SLOT == "chat":
-        head = f'href="{base()}/talk" data-slot="chat" aria-label="{chat}" aria-description="길게 누르면 {sec}로 바뀐다"'
+        head = f'href="{base()}/talk" data-slot="chat" aria-label="{chat}" {pick}'
         ic, name = "chat_bubble", chat
+    elif _PHONE_SLOT == "field":
+        head = f'href="{base()}/field" data-slot="field" aria-label="{FIELD_SHORT}(기술지원)" {pick}'
+        ic, name = "support_agent", FIELD_SHORT
     else:
         head = (f'href="{base()}{SECRETARY_PATH}" role="button" data-sec data-slot="secretary" aria-label="{sec}" aria-pressed="false"'
-                f' aria-description="길게 누르면 {chat}로 바뀐다"')
+                f' {pick}')
         ic, name = "room_service", sec
     return (f'<a class="secbtn" {head} draggable="false">'
             f'<span class="bi">{icon(ic)}<span class="sx" hidden>{icon("expand_less")}</span></span>'
@@ -3645,16 +3713,18 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
         fresh_attr += f' data-stage="{stg.level}" data-parent="{esc(stg.parent)}" data-stage-name="{esc(stg.name or title)}"'
         if stg.level >= 2 and chrome and not slot and not stage:
             stage_back = stage_back_html(*(back or (stg.parent, stg.parent_label)))
+    # 파일 링크를 따로 창으로(이슈 #20581) — 값은 창 크기, 끈 콘솔과 폰 단계 칸에는 없다. 누름을 받는 것은 `web/popout.js` 다
+    code_attr = f' data-codewin="{esc(popout_size())}"' if code_window_on() else ""
     if slot:
         if refresh:
             fresh_attr += f' data-slot-refresh="{int(refresh)}"'
-        body_tag = f'<body class="slot"{fresh_attr}>'
+        body_tag = f'<body class="slot"{fresh_attr}{code_attr}>'
     elif stage:
         body_tag = f'<body class="stage"{fresh_attr}{_stage_head_attrs(title, subtitle, active, stg, head)}>'
     else:
         # 이슈 창·따로 창 안 이슈 문서(이슈 #20445)는 크롬 끔에 `iwin` 을 더한다 — 판·창 꼴 CSS 와 `web/issuewin.js` 가 읽는다
-        body_tag = (f'<body{fresh_attr}>' if chrome
-                    else f'<body class="nochrome iwin{" iw-post" if getattr(_REQ, "iwin_post", False) else ""}"{fresh_attr}>' if iwin_on() else f'<body class="nochrome"{fresh_attr}>')
+        body_tag = (f'<body{fresh_attr}{code_attr}>' if chrome
+                    else f'<body class="nochrome iwin{" iw-post" if getattr(_REQ, "iwin_post", False) else ""}"{fresh_attr}{code_attr}>' if iwin_on() else f'<body class="nochrome"{fresh_attr}{code_attr}>')
     # `.top` 은 안 쓰는 화면에서 **글자 하나까지 종전과 같아야** 한다 — 값이 있을 때만
     # 속성이 붙는다. 중첩 f-string 을 안 쓰는 이유는 이 파일의 하한이 3.11 이라서다
     # (같은 따옴표 중첩은 3.12 부터다 — CLAUDE.md 의 `Python ≥ 3.11`).
@@ -4143,6 +4213,36 @@ def row_find_bar(what, unit, *, q="", total=None):
             + filter_box(what, unit, q=q, lst="[data-wd-rows]", total=total, pact=True) + '</div>')
 
 
+def page_span(total, page, size):
+    """쪽 번호 → `{"n", "pages", "start", "end", "total"}`. 쪽은 1부터, 범위 밖·숫자 아님은 가까운 끝으로 붙인다
+    (행이 없어도 1쪽 하나). `start`·`end` 는 자르기 경계(끝 제외)."""
+    pages = max(1, -(-total // size))
+    try:
+        n = int(page)
+    except (TypeError, ValueError):
+        n = 1
+    n = min(max(1, n), pages)
+    start = (n - 1) * size
+    return {"n": n, "pages": pages, "start": start, "end": min(total, start + size), "total": total}
+
+
+def pager(span, href, *, label, empty, tail="", cls=""):
+    """나눠 싣는 목록의 쪽 줄 — 「이전 · 101–200 / 전체 2,595 · 다음」(머지 큐 전부 보기 이슈 #20252, 결정 전체 보기 이슈 #20589). `span` 은
+    `page_span`, `href(쪽)` 은 콘솔 안 경로다(접두는 여기서 붙이고, 이스케이프는 부르는 쪽이 한다). 끝 쪽의 이전·다음은 글만 흐리게 남겨 자리가 흔들리지 않는다. 쪽이 하나면 이전·다음 없이
+    수만 낸다. `label` 은 읽는 이름 앞말, `empty` 는 0건일 때 수 대신 서는 글, `tail` 은 끝에 잇는 링크. 꼴은 `web/shell.css` `.pgl`."""
+    n, pages, total = span["n"], span["pages"], span["total"]
+    count = (f'<span class="num">{span["start"] + 1:,}–{span["end"]:,}</span> / 전체 <span class="num">{total:,}</span>'
+             if total else esc(empty))
+    bits = [f'<span class="pgl-n">{count}</span>']
+    if pages > 1:
+        prev, nxt = f'{icon("chevron_left")}이전', f'다음{icon("chevron_right")}'
+        bits.insert(0, f'<a href="{addr(href(n - 1))}" rel="prev">{prev}</a>' if n > 1 else f'<span class="pgl-off">{prev}</span>')
+        bits.append(f'<a href="{addr(href(n + 1))}" rel="next">{nxt}</a>' if n < pages else f'<span class="pgl-off">{nxt}</span>')
+    if tail:
+        bits.append(tail)
+    return f'<p class="{(cls + " pgl").strip()}" aria-label="{esc(label)} 쪽 {n}/{pages}">{" · ".join(bits)}</p>'
+
+
 def filter_zero(subj, q=""):
     """거르기 0건 줄(판단 29) — 「「q」에 맞는 {subj} 없다」 + 「검색 창에서 「q」 찾기」 단추 하나. `q` 가 비면 숨은 채이고 글은
     `web/filterbox.js` 가 친 글로 채운다. `q` 를 주면(서버가 그 글로 거른 몸통이 이미 0건) 같은 글을 넣어 보이는 채로 낸다 —
@@ -4177,13 +4277,14 @@ def view_bar(segs, *, label="보기"):
     """보기 바꾸기 줄(이슈 #20007 판 3, 시안 판단 33·44) — 같은 목록을 다른 꼴로 보는 나눔 단추 줄. 칩 줄
     (`.chips[data-tabs]` 의 `a.chip`)이라 키 층의 ← → 가 칸 사이를 걷고 본문 ← → 가 앞·뒤 보기로 간다(#1179).
     `segs` 는 `(href, name, on, attrs)` 목록 — `href` 는 콘솔 안 경로(접두는 여기서), `attrs` 는 그 칸의 속성 꼬리(이미
-    이스케이프한 글 — `data-seg`·`data-base`·`data-phone-href`·툴팁). 켜진 칸은 `aria-current="page"` 에 글 앞 `check`."""
+    이스케이프한 글 — `data-seg`·`data-base`·`data-phone-href`·툴팁). 켜진 칸은 `aria-current="page"` 에 글 앞 `check`.
+    `data-viewbar` 는 폰 하단 칸을 다시 누를 때 다음 보기를 누를 줄의 표지다(이슈 #20564) — `data-tabs`(데스크톱 ← →)와 따로 둔다."""
     out = ""
     for href, name, on, attrs in segs:
         attrs = (attrs or "").strip()
         out += (f'<a class="chip{" on" if on else ""}" href="{esc(addr(href))}"' + (" " + attrs if attrs else "")
                 + (' aria-current="page"' if on else "") + ">" + (icon("check") if on else "") + esc(name) + "</a>")
-    return f'<div class="chips wf-seg" data-tabs role="navigation" aria-label="{esc(label)}">{out}</div>'
+    return f'<div class="chips wf-seg" data-tabs data-viewbar role="navigation" aria-label="{esc(label)}">{out}</div>'
 
 
 def tip(text):

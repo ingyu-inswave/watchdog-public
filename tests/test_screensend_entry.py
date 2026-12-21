@@ -88,7 +88,7 @@ def test_talk_surface_entries_and_saved_drawer_order():
     facts = {"pinned": False, "coord": False, "pm": "", "pe": "", "dm": "", "de": "", "rounds": 2}
     m = talkview._menu_html(7, None, token="t", facts=facts)
     names = re.findall(r'<span class="l">([^<]+)</span>', m)
-    assert names[-3:] == ["대화 목록", "화면 보내기", "세션 끄기"]
+    assert names[-3:] == ["보기 설정", "화면 보내기", "세션 끄기"]
 
 
 def test_talk_window_without_chrome_has_no_dead_entries():
@@ -391,10 +391,11 @@ def test_layers_above_the_window_are_known():
     글자 키를 캡처로 먹어 `p` 가 닿지 않고(`scope.js`), 고르개의 받는 중·실패 한 줄(`.scp-line`)은 어느 층 위에서도 보여야 하는 알림이라
     창 위에 남는 것이 뜻이다(이슈 #20179 판 4 작업 7, 판단 35). 팀원 마킹의 띠·상자·크게 보기(`.km-band`·`.km-box`·`.km-view`, 이슈 #20442)는
     `p` 가 `mark_keeper.js` `toSend` 를 거쳐 셋을 다 걷은 뒤 창을 연다. 보기 설정 겹판(`.vpop`, 이슈 #20317 작업 4)은 열면 판 안에 포커스를 두고
-    판 안 글자 키를 캡처로 먹으며(`view.js` `onKey`) 판 밖 누름은 판을 닫아 `p` 가 그 밑에 창을 열 수 없다."""
+    판 안 글자 키를 캡처로 먹으며(`view.js` `onKey`) 판 밖 누름은 판을 닫아 `p` 가 그 밑에 창을 열 수 없다. 하단 줄 고르개와 그 막(`.navpick`·`.npveil`,
+    이슈 #20564)은 선 동안 `navpick.js` 가 창 캡처에서 글자 키를 먹어 `p` 가 닿지 않는다."""
     over = {re.split(r"[:{]", m.group(1).strip())[0] for m in re.finditer(r"([^{}/]+)\{[^{}]*z-index:(\d+)", ui.CSS) if int(m.group(2)) > 78}
     assert over == {".sw-layer", ".sw-sheet-scrim", ".sw-sheet", ".markhl", ".markbar", ".markbox", ".mkdraw", ".mklayer", ".mkview", ".tipbox", ".ss-view", ".ss-toast",
-                    ".scp-pop", ".scp-line", ".vpop", ".km-band", ".km-box", ".km-view"}
+                    ".scp-pop", ".scp-line", ".vpop", ".km-band", ".km-box", ".km-view", ".navpick", ".npveil"}
 
 
 @needs_browser

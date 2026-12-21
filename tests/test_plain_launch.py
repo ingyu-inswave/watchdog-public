@@ -600,8 +600,9 @@ def test_settings(conn):
         "chat.effort": ("새 대화의 effort", "", [same, *claude_run.EFFORT_LEVELS]),
         "chat.outside": ("관제소 밖에서 연 세션", "both", ["함께 보인다", "터미널만 보인다", "보이지 않는다"]),
         "chat.promote_hint": ("코드를 고치기 시작하면 이슈로 바꾸기 권하기", "1", ["권한다", "권하지 않는다"]),
-        "chat.answer_push": ("안 보고 있을 때 온 답의 폰 알림", "1", ["보낸다", "보내지 않는다"]),
-        "chat.phone_slot": ("폰 하단 오른쪽 끝 단추", "secretary", ["조수", "대화"])}
+        "chat.answer_push": ("안 보고 있을 때 온 답의 폰 알림", "1", ["보낸다", "보내지 않는다"])}
+    # 폰 하단 끝 단추는 「화면·동작」 카드로 옮겼다(이슈 #20564 판단 18) — 열쇠와 저장값은 그대로
+    assert defaults.spec("chat.phone_slot").group == "ui"
     assert dict(defaults.GROUPS)["chat"] == "대화"
     assert plainchat.answer_push(conn) is True
     tracker.setting_set(conn, "chat.answer_push", "0")

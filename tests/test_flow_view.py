@@ -161,7 +161,8 @@ def test_new_class_names_do_not_collide():
     `nextcard.py`(이슈 #20421)는 이 화면 작업 탭 맨 위 「다음 처리」 카드를 그리는 `flow_view` 의 갈래 모듈이라 `flow_view.py` 와 같이 친다.
     이슈 창(`issuewin.css`·`issuewin.js`, 이슈 #20445 판 1)은 창이 열린 동안(`html.iw-open`) 목록을 좁히려고 이 화면 행의 이름(`wf-row`·`wf-st`·`wf-v`·`wf-cost`·`wf-rp`·`wf-md`)과
     동작 판 `wf-detail` 을 선택자로만 고르고, 받는 중 안내가 행이 든 값 표(`wf-vt`)를 읽는다 — 새 규칙·새 이름은 `iw-` 이고 이 절의 규칙은 건드리지 않는다.
-    행 CPU 알약(`issueload.js`, 이슈 #20268)은 이 화면 행(`wf-row`)의 제목 칸(`wf-t`)에 알약(`wf-ld`, 규칙은 이 절)을 넣는 이 화면의 스크립트다."""
+    행 CPU 알약(`issueload.js`, 이슈 #20268)은 이 화면 행(`wf-row`)의 제목 칸(`wf-t`)에 알약(`wf-ld`, 규칙은 이 절)을 넣는 이 화면의 스크립트다.
+    하단 칸으로 보기 바꾸기(`navviews.js`, 이슈 #20564)는 보기 줄이 선 도구줄 `wf-bar` 뒤의 목록을 흐리려고 그 이름을 선택자에만 쓴다."""
     mine = set(re.findall(r"\.(wf-[a-z0-9-]+)", CSS))
     assert {"wf-ring", "wf-cx"} <= mine
     shared = {"plan.py": {"wf-bar", "wf-seg", "wf-tools"}, "ui.py": {"wf-seg", "wf-bar", "wf-tools", "wf-hint", "wf-tabs"},
@@ -170,6 +171,7 @@ def test_new_class_names_do_not_collide():
               "skyline.js": {"wf-tabs"},
               "keys.js": {"wf-tabs"}, "keytable.py": {"wf-tabs"},
               "minememo.js": {"wf-hint"},
+              "navviews.js": {"wf-bar"},
               "secwin.css": {"wf-detail"},
               "issuewin.css": {"wf-detail", "wf-row", "wf-st", "wf-v", "wf-cost", "wf-rp", "wf-md", "wf-vt"},
               "issuewin.js": {"wf-vt"},

@@ -240,3 +240,102 @@ def test_stars_inside_inline_code_stay_stars():
         assert "<code>f(x, *, y)</code> b <code>g(*, z)</code> c <i>기울임</i>" in out
         assert "<code>**kw</code>" in mdrender.md_html("`**kw` 와 `**opts`", email=email)
         assert "<b>앞 <code>이름</code> 뒤</b>" in mdrender.md_html("**앞 `이름` 뒤**", email=email)
+
+
+# ── 줄 닻 `line_ids`(이슈 #20571) ───────────────────────────────────────────
+
+import re  # noqa: E402
+
+_LN = '<span class="mdln" id="L%d"></span>'
+_LINE_DOC = ("# 제목\n"           # 1
+             "문단 첫 줄\n"        # 2
+             "문단 둘째 줄\n"      # 3
+             "## 절\n"            # 4  문단 바로 뒤 머리글
+             "\n"                 # 5
+             "<!-- 표지 -->\n"    # 6
+             "- 하나\n"           # 7
+             "\n"                 # 8
+             "- 둘\n"             # 9
+             "\n"                 # 10
+             "```py\n"            # 11
+             "x = 1\n"            # 12
+             "\n"                 # 13
+             "```\n"              # 14
+             "| a | b |\n"        # 15
+             "|---|---|\n"        # 16
+             "| 1 | 2 |\n"        # 17
+             "---\n"              # 18
+             "> 인용\n"           # 19
+             "\n"                 # 20
+             "1. 첫\n"            # 21
+             "\n")                # 22 꼬리 빈 줄 + 23(빈 문자열)
+
+
+def _ids(out):
+    return [int(n) for n in re.findall(r'<span class="mdln" id="L(\d+)"></span>', out)]
+
+
+def test_line_ids_default_output_is_byte_identical():
+    for text in (_LINE_DOC, "a\nb\n\n- c", ""):
+        assert mdrender.md_html(text) == mdrender.md_html(text, line_ids=False)
+        assert "mdln" not in mdrender.md_html(text)
+
+
+def test_line_ids_each_line_exactly_once_in_order():
+    out = mdrender.md_html(_LINE_DOC, line_ids=True)
+    n = len(_LINE_DOC.split("\n"))
+    assert _ids(out) == list(range(1, n + 1))
+
+
+def test_line_ids_paragraph_lines_inside_p_and_heading_gets_own():
+    out = mdrender.md_html("문단 하나\n문단 둘\n## 절\n본문", line_ids=True)
+    assert f"<p>{_LN % 1}{_LN % 2}문단 하나<br>문단 둘</p>" in out
+    # 문단 바로 뒤 머리글은 자기 줄(3)을 갖는다 — 문단이 먹지 않는다
+    assert f"<h4>{_LN % 3}절</h4>" in out
+    assert f"<p>{_LN % 4}본문</p>" in out
+
+
+def test_line_ids_blank_and_comment_lines_go_to_next_block():
+    out = mdrender.md_html("앞\n\n<!-- x -->\n\n뒤", line_ids=True)
+    assert f"<p>{_LN % 1}앞</p>" in out
+    assert f"<p>{_LN % 2}{_LN % 3}{_LN % 4}{_LN % 5}뒤</p>" in out
+
+
+def test_line_ids_list_items_and_never_direct_child_of_list():
+    out = mdrender.md_html("\n- 하나\n\n- 둘\n\n1. 가\n2. 나", line_ids=True)
+    assert f"<ul><li>{_LN % 1}{_LN % 2}하나</li>" in out
+    assert f"<li>{_LN % 3}{_LN % 4}둘</li></ul>" in out
+    assert f'<ol><li>{_LN % 5}{_LN % 6}가</li><li>{_LN % 7}나</li></ol>' in out
+    assert "<ul><span" not in out and "<ol><span" not in out and "</li><span" not in out
+
+
+def test_line_ids_code_fence_table_hr_blockquote():
+    out = mdrender.md_html(_LINE_DOC, line_ids=True)
+    # 울타리 — 여는 줄(11)부터 닫는 줄(14)까지가 <pre> 앞
+    assert "".join(_LN % k for k in (11, 12, 13, 14)) + '<pre><code>x = 1\n</code></pre>' in out
+    # 표(15~17)는 래퍼 앞, hr(18) 앞, 인용(19) 안
+    assert "".join(_LN % k for k in (15, 16, 17)) + '<div class="mdt"><table>' in out
+    assert _LN % 18 + "<hr>" in out
+    assert f"<blockquote>{_LN % 19}인용</blockquote>" in out
+    # 꼬리 빈 줄은 산출 맨 끝
+    assert out.endswith(_LN % 22 + _LN % 23 + "</div>")
+
+
+def test_line_ids_unclosed_fence_and_empty_text():
+    out = mdrender.md_html("```\na\nb", line_ids=True)
+    assert _ids(out) == [1, 2, 3] and out.index(_LN % 3) < out.index("<pre>")
+    assert _ids(mdrender.md_html("", line_ids=True)) == [1]
+
+
+def test_line_ids_fence_hook_keeps_anchor_before_hook_output():
+    out = mdrender.md_html("```x\nq\n```", line_ids=True, fence=lambda lang, code: "<div>F</div>")
+    assert out == '<div class="md">%s<div>F</div></div>' % "".join(_LN % k for k in (1, 2, 3))
+
+
+def test_line_ids_ignored_for_email():
+    assert mdrender.md_html(_LINE_DOC, email=True, line_ids=True) == mdrender.md_html(_LINE_DOC, email=True)
+
+
+def test_line_ids_with_anchors_heading_keeps_id_and_span_inside():
+    out = mdrender.md_html("## 가나\n본문", anchors=lambda t: "g-" + t, line_ids=True)
+    assert f'<h4 id="g-가나">{_LN % 1}가나</h4>' in out

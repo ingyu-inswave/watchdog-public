@@ -22,13 +22,14 @@
          dur:kv('dur', 300), spring:kv('spring', {stiffness:420, ratio:0.92, restDelta:0.5, restSpeed:4}), eat:kv('eat', 450)};
   S.T=T;
 
-  var OVERLAY_KEYS=['esqSheet','fab','sw','tm','rsv','ss','sheet','pick','iw'];   /* 제 이력 칸을 쌓는 겹침(판단 52) — noteover.js 는 칸 안에서 안 쌓는다 */
+  var OVERLAY_KEYS=['esqSheet','fab','sw','tm','rsv','ss','sheet','pick','iw','np'];   /* 제 이력 칸을 쌓는 겹침(판단 52) — noteover.js 는 칸 안에서 안 쌓는다 */
   /* 겹침별 「지금 열려 있다」 표지(판 3 정한 것 1) — 각 파일이 제 popstate·닫기에서 보는 표지 그대로. 시트는 상세 시트만 제 칸을 쌓는다
      (`det && isOpen()`, 메뉴 시트는 `sdet` 이 없다) · ＋ 는 체크박스 · 검색 창은 층의 hidden · 그림 덮개는 dialog open · 예약은 `open` 과
      함께 붙는 `on` · 화면 보내기는 `S.open` 과 함께 붙는 뿌리의 `ss-open` · 조수 창 아래 시트(web/secwin.js, #20243 판 2 — 기록 칸
-     `{sheet:1}`)는 열 때 붙고 닫을 때 바로 떼는 `body.secsheet`, 그 저장소 고르개(`{pick:1}`)는 `body.secpicking` · 이슈 창(web/issuewin.js, #20445 — 기록 칸 `{iw:1}`)은 열 때 붙고 닫을 때 떼는 뿌리의 `iw-open` */
+     `{sheet:1}`)는 열 때 붙고 닫을 때 바로 떼는 `body.secsheet`, 그 저장소 고르개(`{pick:1}`)는 `body.secpicking` · 이슈 창(web/issuewin.js, #20445 — 기록 칸 `{iw:1}`)은 열 때 붙고 닫을 때 떼는 뿌리의 `iw-open` · 하단 줄 고르개(web/navpick.js, #20564 — 기록 칸
+     `{np:1}`)는 서 있는 동안만 있는 `.navpick`. 그 고르개는 껍데기 문서에 서고, 그때의 기록 칸은 껍데기 칸 번호를 함께 싣는다 */
   var OPEN_SEL={esqSheet:'.sheet.sdet.on', fab:'#fabtog:checked', sw:'.sw-layer:not([hidden])', tm:'dialog.tm-ov[open]',
-                rsv:'dialog.rsv.on', ss:'html.ss-open', sheet:'body.secsheet', pick:'body.secpicking', iw:'html.iw-open'};
+                rsv:'dialog.rsv.on', ss:'html.ss-open', sheet:'body.secsheet', pick:'body.secpicking', iw:'html.iw-open', np:'.navpick'};
 
   /* ── 작은 도우미 ── */
   function urlOf(x){ return typeof x==='string'?x:(x&&x.url)||''; }
@@ -199,7 +200,7 @@
     return d>=w*T.swipe||(v>=T.flingV&&d>=T.flingMin)?'pop':'revert';
   }
 
-  /* 켜진 탭 다시 누름(판단 51) — 깊이 2 이상이면 첫 단계로, 첫 단계면 접힌 메뉴는 맨 위로, 아니면 묶음 시트 */
+  /* 켜진 탭 다시 누름(판단 51) — 깊이 2 이상이면 첫 단계로, 첫 단계면 접힌 메뉴는 맨 위로(그 앞에 다음 보기를 본다 — `viewNext`), 아니면 묶음 시트 */
   function retap(depth, folded){
     if(depth>1)return 'first';
     return folded?'top':'sheet';
@@ -741,10 +742,12 @@
       })(t0);
     });
   }
-  /* 차례 — 움직임 하나가 끝나야 다음 것이 돈다. 도는 동안(inflight) 들어온 누름은 버린다 */
+  /* 차례 — 움직임 하나가 끝나야 다음 것이 돈다. 도는 동안(inflight) 들어온 누름은 버린다. 껍데기에 고르개(web/navpick.js)가 서 있으면 먼저 걷는다 —
+     그 기록 칸이 맨 위에 남은 채 이력 칸을 맞추면(`sync`) 뒤로 갈 수가 하나 어긋난다 */
   function run(f, m){
     inflight++;
-    queue=(queue||Promise.resolve()).then(function(){ meas=m||null; return f(); })
+    function go(){ meas=m||null; return f(); }
+    queue=(queue||Promise.resolve()).then(function(){ var c=window.wdNavPick&&window.wdNavPick.close(); return c?c.then(go):go(); })
       .catch(function(err){ try{ console.error(err); }catch(x){} }).then(function(){ meas=null; inflight--; });
     return queue;
   }
@@ -903,17 +906,81 @@
       focusSlot(top);
     });
   }
-  /* 하단 탭 누름 — 켜진 탭이면 다시 누름(판단 51): 첫 단계로 걷기 · 맨 칸 맨 위로 · 맨 칸 묶음 시트 */
+  /* 하단 탭 누름 — 켜진 탭이면 다시 누름(판단 51): 첫 단계로 걷기 · 맨 칸의 다음 보기(이슈 #20564) · 맨 칸 맨 위로 · 맨 칸 묶음 시트 */
   function switchTab(tab){
-    if(tab!==cur)return fadeTo(tab).then(sync);
-    var s=st(), r=P.retap(s.length, FOLDED), w=win(topOf(cur));
-    if(r==='first')return popTo(cur, 0, 'tab').then(function(){ if(atHomeRoot())guard=true; return sync(); });
+    if(tab!==cur)return fadeTo(tab).then(entered).then(sync);
+    var s=st(), r=P.retap(s.length, FOLDED), e=topOf(cur), w=win(e);
+    if(r==='first')return popTo(cur, 0, 'tab').then(function(){ if(atHomeRoot())guard=true; entered(); return sync(); });
+    if(r==='top'&&viewNext(e, w))return Promise.resolve();
     try{
       if(r==='top')w.scrollTo({top:0, behavior:still()?'auto':'smooth'});
       else if(w.esqSheet&&w.esqSheet.here)w.esqSheet.here();
     }catch(x){}
     return Promise.resolve();
   }
+  /* ── 하단 칸으로 보기 바꾸기(이슈 #20564, 판정과 보기 줄은 web/navviews.js) ──
+     `pv` 는 옮기는 중인 보기 {e, i, names} — 새 문서가 설 때까지(landed) 하단 점은 이것을 따른다. 옛 문서의 줄은 `press` 가 바로 옮겨 두므로 받는 동안
+     또 누르면 거기서 다음을 세고, 그 칩의 이동이 앞 이동을 버린다. 새 문서가 실리는 도중이라 줄이 없으면 `late` 로 적어 두었다가 서는 대로 누른다 */
+  var pv=null, enterAt=0, navBusy=0;      /* navBusy — 이때까지는 하단 줄을 누르는 중으로 친다(ms 시각) */
+  function entered(){ var e=topOf(cur); enterAt=Date.now(); if(e&&e.loading)e.enter=true; }      /* 탭에 막 들어왔거나 첫 단계로 걷었다 — 아직 안 실린 칸은 실릴 때 다시 센다 */
+  function viewBar(e){ var V=window.wdNavViews, w=win(e); return V&&w&&w.__wdStageLanded&&!e.fail?V.bar(w):null; }
+  function viewOf(e){ var b=pv&&pv.e===e?pv:e&&viewBar(e); return b?{i:b.i, names:b.names}:null; }
+  /* 참이면 이 누름은 여기서 끝났다 — 거짓이면 맨 위로 */
+  function viewNext(e, w){
+    var V=window.wdNavViews, Q=V&&V.pure, v, b, mode=navEl&&navEl.getAttribute('data-retap');
+    if(!Q||!FOLDED||!e)return false;
+    if(Q.early(enterAt, Date.now(), kv('again', 600)))return true;
+    b=viewBar(e); v=viewOf(e);
+    if(Q.retap({deep:false, bar:!!v, shown:b?V.seen(w, b):!!v, mode:mode})!=='next')return false;
+    V.buzz();
+    viewGo(e, Q.next(v.i, v.names.length), v.names);
+    return true;
+  }
+  function viewGo(e, i, names){
+    var b=viewBar(e);
+    pv={e:e, i:i, names:names, late:!b, d:b?win(e).document:null};
+    if(b)window.wdNavViews.press(win(e), i, function(){ if(pv&&pv.e===e&&pv.i===i)pv=null; drawViews(); });      /* 이동이 안 시작됐다 — 적어 둔 보기를 거두고 줄이 말하는 대로 */
+    drawViews();
+  }
+  function viewLeaving(e, w){ return !!pv&&pv.e===e&&pv.d===w.document; }
+  /* 칸 문서가 섰다 — 적어 둔 보기가 있으면 누르고, 아니면 이 문서의 줄이 정본이다 */
+  function viewLanded(e){
+    var p=pv&&pv.e===e?pv:null, b;
+    if(e.enter){ e.enter=false; if(e===topOf(cur))enterAt=Date.now(); }
+    if(!p)return;
+    pv=null;
+    b=p.late?viewBar(e):null;
+    if(b&&b.i!==p.i&&b.chips[p.i])viewGo(e, p.i, b.names);
+  }
+  function drawViews(){
+    var V=window.wdNavViews, cs, i, a=null, top=topOf(cur);
+    if(!V||!navEl)return;
+    cs=navEl.querySelectorAll('a[data-views]');
+    for(i=0;i<cs.length;i++)if(cellTab(cs[i])===cur)a=cs[i];
+    V.show(a, a&&st().length===1&&navEl.getAttribute('data-retap')==='view'?viewOf(top):null);
+  }
+  /* 고르개(web/navviews.js)가 묻는다 — 그 칸 첫 단계의 지금 보기, 아직 안 연 탭이면 -1 */
+  S.viewAt=function(href, views){
+    var s=stacks[pathOnly(P.canon(href))], e=s&&s[0], v=viewOf(e);
+    return v?v.i:e?window.wdNavViews.pure.at(views, base()+e.url):-1;
+  };
+  /* 고르개에서 골랐다 — 그 탭의 첫 단계를 그 보기로. 줄이 선 산 칸이면 칩을 누르고(거르기 글이 남는다), 아니면 등록된 주소 url 로 연다 */
+  S.viewPick=function(href, i, url){
+    var tab=pathOnly(P.canon(href)), s=stacks[tab], e=s&&s[0];
+    if(TABS.indexOf(tab)<0)return;
+    if(inflight){ queue.then(function(){ S.viewPick(href, i, url); }); return; }
+    run(function(){
+      var b=e&&viewBar(e), p, moves=tab!==cur||st().length>1;
+      if(!e)return fadeTo(tab, P.canon(url)).then(entered).then(sync);
+      if(b){ if(b.i!==i){ if(tab===cur)window.wdNavViews.buzz(); viewGo(e, i, b.names); } }
+      else if(e.frame&&!e.fail)pass(e, P.canon(url));
+      else{ e.url=P.canon(url); e.hash=''; e.rest=null; if(e.fail)reload(e); }      /* 쉬던 칸은 아래에서 깨며 이 주소로, 못 불러온 칸은 지금 다시 */
+      if(!moves){ if(atHomeRoot())guard=true; fill(false); return null; }      /* 첫 단계에 선 채 보기만 바꿨다 — 맞출 이력 칸이 없다. 집 첫 단계면 지킴 칸은 세운다 */
+      p=popTo(tab, 0, 'tab');
+      if(tab!==cur)p=p.then(function(){ return fadeTo(tab); });
+      return p.then(function(){ if(atHomeRoot())guard=true; entered(); return sync(); });
+    }, timed('stage-tab', clockOf(window)));
+  };
   /* 칸 안 이동이 단계 1 탭 뿌리로 간다(route 'tab') — 지금 탭이면 첫 단계로, 아니면 그 탭으로 */
   function toTab(tab, url){
     if(tab===cur)return popTo(cur, 0, 'tab').then(function(){ if(atHomeRoot())guard=true; return sync(); });
@@ -1059,6 +1126,7 @@
     if(w.__wdStageLeaving)return true;              /* DOMContentLoaded 에서 다시 싣기를 낸 문서의 늦은 load — 옛 주소로 덮지 않는다 */
     if(!w.__wdStageAdopted)hook(e, w);
     again=!!w.__wdStageLanded;
+    if(again&&viewLeaving(e, w))return true;        /* 다음 보기로 떠나는 중인 문서의 늦은 load — 옮길 주소를 옛 것으로 덮지 않는다 */
     w.__wdStageLanded=1;
     e.goal=null;
     if(e.want){                                     /* 껍데기 go 가 되감은 칸 — 적어 둔 주소로(기록을 안 쌓는 pass). traverse 로 선 문서만 */
@@ -1080,7 +1148,9 @@
     if(!again){ a=w.navigation&&w.navigation.activation; if(!a||a.navigationType!=='reload')e.past=[]; }
     tally(e);
     if(!again)catchUp(e, w);                        /* 새 문서 — 그 문서가 본 번호와, 실리는 사이 껍데기가 들은 변경 */
+    viewLanded(e);
     if(!again)try{ if(w.wdSec&&w.wdSec.on)w.wdSec.on(function(){ if(win(topOf(cur))===w)secSync(); }); }catch(x){}   /* 조수 상태를 새로 칠함 */
+    if(!again)w.addEventListener('wd:secwin', function(){ if(win(topOf(cur))===w)secSync(); });      /* 조수 창을 여닫음 — 단추의 켜진 꼴 */
     try{ watchCnt(w); watchFaces(e, w); }catch(x){}
     if(e===topOf(cur))shown();
     else save();
@@ -1236,6 +1306,7 @@
       if(lit)c.setAttribute('aria-current', 'page');
       else c.removeAttribute('aria-current');
     }
+    drawViews();
   }
   function say(text){
     if(!noteEl)return;
@@ -1359,6 +1430,7 @@
     unDrag(e);
     unwatch(e);
     e.fail=true; e.loading=false; e.after=null;
+    if(pv&&pv.e===e)pv=null;
     if(e.el)e.el.classList.remove('loading');
     box(e, 'fail', why);
     try{ e.frame.contentWindow.location.replace('about:blank'); }
@@ -1772,9 +1844,17 @@
     menuBusy=true;
     fetch(P.menuHref(location.href), {credentials:'same-origin', cache:'no-store'})
       .then(function(r){ return r.ok?r.text():null; })
-      .then(function(t){ return !!t&&remenu(new DOMParser().parseFromString(t, 'text/html')); })
+      .then(function(t){ return !!t&&navFree().then(function(){ return remenu(new DOMParser().parseFromString(t, 'text/html')); }); })
       .catch(function(){ return false; })
       .then(function(ok){ if(!ok)MENU_VER=v; menuBusy=false; });   /* 못 받았으면 이 판은 넘긴다 — 칸이 설 때마다 다시 받지 않게 */
+  }
+  /* 하단 줄에서 손을 뗄 때까지 — 누르고 있거나 고르개가 떠 있는데 줄을 갈면 누른 칸이 사라져 누름이 끊긴다(이슈 #20564). 뗐다는 소식이 못 온 누름은 3초 뒤 버린다 */
+  function navFree(){
+    return new Promise(function look(res){
+      var N=window.wdNavPick;
+      if(Date.now()<navBusy||(N&&N.isOpen()))setTimeout(function(){ look(res); }, 100);
+      else res();
+    });
   }
   function remenu(doc){
     var b=doc&&doc.body, nn=doc&&doc.querySelector('body>nav:not(.sg-faces)'), map;
@@ -1820,26 +1900,41 @@
      판정 openLayer 는 이력 칸 채우기 tapped 만 본다). 누름은 detail 1 의 click 이라 손가락 누름처럼 간다(`click()` 의 detail 0 은
      secretary.js 가 자판 누름으로 읽어 첫 줄에 초점을 둔다). 맨 칸이 아직 안 실렸으면 `/secretary` 를 지금 탭에 쌓는다 */
   function onSecClick(ev){
-    var a=ev.target&&ev.target.closest?ev.target.closest('a.secbtn'):null, top, w, b=null;
+    var a=ev.target&&ev.target.closest?ev.target.closest('a.secbtn'):null, top, w;
     if(!a||a!==secEl||ev.button>0||ev.ctrlKey||ev.metaKey||ev.shiftKey||ev.altKey)return;
     ev.preventDefault();
     top=topOf(cur);
     w=win(top);
-    if(secEl.getAttribute('data-slot')==='chat'){ talkGo(w, clockOf(window, ev.timeStamp)); return; }
+    secGo(secEl.getAttribute('data-slot'), top, w, clockOf(window, ev.timeStamp));
+  }
+  /* 끝 단추의 것을 연다 — picked 는 고르개에서 골랐나(이미 보고 있으면 닫거나 물러나지 않는다, 이슈 #20564 판단 11) */
+  function secGo(k, top, w, t0, picked){
+    var b=null;
+    if(k!=='secretary'){ listGo(k, w, t0, picked); return; }
     try{ b=w&&w.__wdStageLanded&&!top.loading?w.document.querySelector('.secbtn[data-sec]'):null; }catch(x){ b=null; }
+    if(b&&picked&&secSeen(b))return;
     if(b)b.dispatchEvent(new w.MouseEvent('click', {bubbles:true, cancelable:true, view:w, detail:1}));
-    else if(!inflight)run(function(){ return push(/*app*/'/secretary'); }, timed('stage-open', clockOf(window, ev.timeStamp)));
+    else if(!inflight)run(function(){ return push(/*app*/'/secretary'); }, timed('stage-open', t0));
     setTimeout(secSync, 300);
   }
-  /* 끝 단추에 대화를 두었을 때의 누름(이슈 #20544 판단 5·6·14, 판정은 web/phoneslot.js `pure.press`) — `/talk` 를 지금 탭에 쌓고, 이미 목록이면 그
-     칸을 걷어 있던 화면으로, 대화를 보고 있으면 목록으로 간다. 맨 칸에 조수 창이 열려 있으면 그것부터 닫는다. 연 때(`talkAt`)로 둘째 누름을 거른다 */
-  var talkAt=0;
-  function talkAtOf(e){ return e?window.wdSlotPure.where(String(e.url||'').split(/[?#]/)[0]):''; }
-  function talkGo(w, t0){
-    var s=st(), at=talkAtOf(topOf(cur)), below=talkAtOf(s[s.length-2]), open=false, d;
+  /* 고르개에서 고른 것을 연다(web/phoneslot.js `choose`) */
+  S.slot=function(k){
+    var top=topOf(cur);
+    if(inflight){ queue.then(function(){ S.slot(k); }); return; }
+    secGo(k, top, win(top), clockOf(window), true);
+  };
+  /* 조수를 보고 있나 — 창이 열렸거나(눌린 꼴) 조수 화면이다(web/secretary.js `paint` 가 칠한다) */
+  function secSeen(b){ return b.classList.contains('on')||b.getAttribute('aria-pressed')==='true'; }
+  function secWin(w){ try{ return !!(w&&w.wdSecWin&&w.wdSecWin.isOpen()); }catch(x){ return false; } }
+  /* 끝 단추에 대화나 지원을 두었을 때의 누름(이슈 #20544 판단 5·6·14, #20564 판단 13, 판정은 web/phoneslot.js `pure.press`) — 목록(`/talk`·`/field`)을
+     지금 탭에 쌓고, 이미 목록이면 그 칸을 걷어 있던 화면으로 간다. 이 탭 더미 아래에 목록이 있으면(대화 하나, 지원 목록에서 연 창과 그 안) 새로 쌓지
+     않고 거기까지 걷는다. 맨 칸에 조수 창이 열려 있으면 그것부터 닫는다. 목록에 선 때(`listAt`)로 둘째 누름을 거른다 */
+  var LISTS={chat:/*app*/'/talk', field:/*app*/'/field'}, listAt=0;
+  function placeOf(k, e){ return e?window.wdSlotPure.where(pathOnly(e.url), k):''; }
+  function listGo(k, w, t0, picked){
+    var s=st(), at=placeOf(k, topOf(cur)), d, i;
     if(inflight)return;
-    try{ open=!!(w&&w.wdSecWin&&w.wdSecWin.isOpen()); }catch(x){}
-    d=window.wdSlotPure.press(at, open, Date.now()-talkAt);
+    d=window.wdSlotPure.press(at, secWin(w), Date.now()-listAt, picked);
     function go(){
       if(inflight||!d.go)return;
       if(d.go==='back'){
@@ -1847,9 +1942,12 @@
         else run(function(){ return switchTab(TABS[0]); }, timed('stage-tab', t0));
         return;
       }
-      if(at==='conv'&&below==='list'){ run(function(){ return back('btn').then(sync); }, timed('stage-back', t0)); return; }
-      talkAt=Date.now();
-      run(function(){ return push(/*app*/'/talk'); }, timed('stage-open', t0));
+      listAt=Date.now();
+      for(i=s.length-2;i>=0;i--)if(placeOf(k, s[i])==='list'){
+        run(function(){ return popTo(cur, i, 'btn').then(function(){ if(atHomeRoot())guard=true; return sync(); }); }, timed('stage-back', t0));
+        return;
+      }
+      run(function(){ return push(LISTS[k]); }, timed('stage-open', t0));
     }
     if(d.close){
       try{ w.wdSecWin.close('click'); }catch(x){}
@@ -1862,9 +1960,9 @@
     var s=st(), e=s[s.length-2], h=e&&e.head;
     return h&&h.t||(e?'이전 화면':'');
   }
-  /* 조수 단추 표지 베끼기 — 맨 칸 `.secbtn` 의 `.dot`·`.cnt`·`.sx` 의 hidden 과 `.cnt` 글. 맨 칸이 아직 안 실렸으면 그대로 둔다(조수 상태는
+  /* 조수 단추 표지 베끼기 — 맨 칸 `.secbtn` 의 `.dot`·`.cnt`·`.sx` 의 hidden 과 `.cnt` 글, 켜진 꼴과 읽는 이름. 맨 칸이 아직 안 실렸으면 그대로 둔다(조수 상태는
      칸마다 같아 앞 값이 맞다). 칸이 드러날 때(turnAll)·변경 받기(hear) 뒤·누름 뒤 300ms, 그리고 맨 칸 문서가 조수 상태를 새로 칠할 때
-     (`wdSec.on`, landed 가 단다) */
+     (`wdSec.on`, landed 가 단다)·조수 창을 여닫을 때(`wd:secwin`) */
   function secRead(w){
     var b=w.document.querySelector('.secbtn[data-sec]'), d, c, x;
     if(!b)return null;
@@ -1872,20 +1970,24 @@
     return {dot:!!d&&!d.hidden, cnt:c&&!c.hidden?c.textContent||'':'', sx:!!x&&!x.hidden};
   }
   function secSync(){
-    var top, w, v, d, c, x;
+    var top, w, v, d, c, x, b;
     if(!secEl)return;
     top=topOf(cur);
     w=win(top);
     try{
       if(!w||!w.__wdStageLanded||top.loading)return;
-      if(window.wdSlot)window.wdSlot.mirror(w, talkAtOf(top), talkBack());      /* 자리 종류와 대화 꼴(이슈 #20544) */
-      if(secEl.getAttribute('data-slot')==='chat')return;
-      v=P.secCopy(secRead(w));
+      if(window.wdSlot)window.wdSlot.mirror(w, pathOnly(top.url), talkBack());      /* 자리 종류와 세 표지(이슈 #20544·#20564) */
+      if(secEl.getAttribute('data-slot')!=='secretary')return;
+      v=P.secCopy(secRead(w)); b=w.document.querySelector('.secbtn[data-sec]');
     }catch(e){ return; }
     d=secEl.querySelector('.dot'); c=secEl.querySelector('.cnt'); x=secEl.querySelector('.sx');
     if(d)d.hidden=!v.dot;
     if(c){ c.hidden=!v.cnt; c.textContent=v.cnt; }
     if(x)x.hidden=!v.sx;
+    if(!b)return;
+    secEl.classList.toggle('on', b.classList.contains('on'));
+    secEl.querySelector('.msr').classList.toggle('msr--fill', b.getAttribute('aria-pressed')==='true');
+    ['aria-pressed', 'aria-label'].forEach(function(k){ secEl.setAttribute(k, b.getAttribute(k)||''); });
   }
   /* 자판(판 3 정한 것 6) — 껍데기 높이를 가장 큰 높이(폭이 바뀌면 새로)와 견주어 `body.sg-kbd`(하단 줄 감춤, 칸 자리 바닥 0)를 달고 뗀다.
      껍데기 `resize` 마다, 그리고 칸 문서가 `wdStage.kbd()` 로 물을 때 지금 높이로 다시 잰다(칸의 resize 가 껍데기 것보다 먼저 와도 맞는
@@ -1909,6 +2011,8 @@
   }
   function bind(){
     document.addEventListener('click', eatClick, true);
+    document.addEventListener('pointerdown', function(ev){ if(navEl&&navEl.contains(ev.target))navBusy=Date.now()+3000; }, true);
+    ['pointerup', 'touchend'].forEach(function(t){ document.addEventListener(t, function(){ if(navBusy)navBusy=Date.now()+100; }, true); });
     document.addEventListener('click', function(ev){ tapped(); onNavClick(ev); onSecClick(ev); }, true);
     /* 가장자리 끌기 — 칸 자리의 껍데기 원소(느림·못 불러옴 상자) 위에서 시작한 것. 칸 문서 위의 것은 칸 창 듣개(hook)가 받는다 */
     slotsEl.addEventListener('pointerdown', function(ev){ dragDown(ev, slotOfEl(ev.target)); }, true);

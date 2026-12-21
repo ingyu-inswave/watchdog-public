@@ -284,14 +284,24 @@ def _infra(now):
         ok, name, text = bool(c.get("ok")), str(c.get("name") or "?"), str(c.get("detail") or "")
         level = "" if ok else SEVERITY.get(c.get("severity"), "warn")
         rows.append({"name": name, "text": "정상" if ok else text or "실패", "level": level,
-                     "line": "" if name == "disk" and _only_this_disk(text) else level})
-    return {"age": age if age is None or age >= 0 else None, "rows": rows}
+                     "line": "" if name in _DISK_CHECKS and _only_this_disk(text) else level})
+    return {"age": age if age is None or age >= 0 else None, "rows": _one_local_disk(rows)}
+
+
+_DISK_CHECKS = ("disk", "disk_urgent")      # 85% 점검과 92% 점검 — 둘 다 home 플러그인 `checks` 가 짓는다
 
 
 def _only_this_disk(text):
-    """disk 점검 실패가 이 머신(`self`)의 넘침뿐인가 — 그 값은 디스크 칸이 말한다(판단 106). 다른 호스트의 넘침, 못 잰 것, 모르는 꼴은
-    아니다. 글은 home 플러그인 `checks.check_disk` 가 짓는다."""
+    """disk 계열 점검 실패가 이 머신(`self`)의 넘침뿐인가 — 그 값은 디스크 칸이 말한다(판단 106). 다른 호스트의 넘침, 못 잰 것, 모르는 꼴은
+    아니다. 글은 home 플러그인 `checks.check_disk`·`check_disk_urgent` 가 짓는다."""
     return re.fullmatch(r"디스크 임계 초과: self \d+%", text) is not None
+
+
+def _one_local_disk(rows):
+    """85%·92% 점검이 둘 다 이 머신만 넘쳤다고 하면 같은 넘침을 두 줄로 말하지 않는다 — 더 급한 쪽(`disk_urgent`)의 글을 남기고 `disk` 줄을 뺀다.
+    한쪽이 다른 호스트나 못 잰 것까지 말하면 둘의 글이 다르니 둘 다 남는다."""
+    only = {r["name"] for r in rows if r["level"] and r["name"] in _DISK_CHECKS and _only_this_disk(r["text"])}
+    return [r for r in rows if not (r["name"] == "disk" and only == set(_DISK_CHECKS))]
 
 
 def _conn(conn, now):

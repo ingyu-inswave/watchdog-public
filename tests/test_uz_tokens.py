@@ -255,7 +255,7 @@ FRAMES_WITH_SIZE = {
     ".sw-bar": "14px",            # 검색 창 탭 줄
 }
 FRAMES_OWN_SIZE = ("body.desk", "body.stage-shell", "footer.sb", ".toast", ".tipbox", "[data-tip]::after", ".hkhint",
-                   ".hkwhich", ".hkline", ".secbtn", ".secwin", ".secpk", ".sw-foot", ".tk-lp.tk-lpb")
+                   ".hkwhich", ".hkline", ".secbtn", ".secwin", ".secpk", ".sw-foot", ".tk-lp.tk-lpb", ".navpick", ".slotnote")
 TALK_FLOW = ("#sessionchat.talk>.sc-body", "#sessionchat.talk>.tk-pend", "#sessionchat.talk .sc-decslot",
              "#sessionchat.talk .dc-outs", "#sessionchat.talk .tk-dec")
 
@@ -373,9 +373,9 @@ ROW_RULES = [
     (".wf-go", "min-height", 48, None), (".mb-row>.wf-go", "min-height", 40, None),
     (".wf-g", "min-height", 40, None), (".wf-layer", "min-height", 24, None),
     # 관련 이슈 펼친 자리(이슈 #20284 R1) — 자식 행·접힌 둘째 층 줄. 데스크톱은 한 줄 32
-    (".wf-row.kid>.wf-go", "min-height", 48, None), (".wf-rel-fold,.wf-rel-done,.wf-sf", "min-height", 44, None),
+    (".wf-row.kid>.wf-go", "min-height", 48, None), (".wf-rel-fold,.wf-sf", "min-height", 44, None),
     (".wf-row.kid>.wf-go", "height", 32, "@container wflist (min-width:900px)"),
-    (".wf-rel-fold,.wf-rel-done", "min-height", 32, "@container wflist (min-width:900px)"),
+    (".wf-rel-fold", "min-height", 32, "@container wflist (min-width:900px)"),
     (".wf-bar:not(:empty)", "min-height", 32, None),
     # 목록 끝 층 「본문·대화·결정에서 맞은 이슈」 행(이슈 #20525) — 데스크톱 40, 폰 48
     (".wf-xb", "min-height", 40, None), (".wf-xb", "min-height", 48, "@media (max-width:1179px) and (pointer:coarse)"),

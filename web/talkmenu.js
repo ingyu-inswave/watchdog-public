@@ -693,6 +693,8 @@
      제목 칸(`.tk-title`)이 FOLD_MIN 밑으로 줄면 차례대로 접는다 — ① 새 창으로 ② 대화 목록(⋮ 메뉴의 `data-fold` 줄이 대신 선다) ③ 도구 보기
      세 칸 → 한 단추 ④ 글자 크기와 보기 설정 → 「100%」 뜬 칸. 꼴은 머리 줄 class `tkf1`~`tkf4`(쌓인다)로 `web/talk.css` 가 그린다. 1024px 밑
      마우스 창은 #2245 좁은 꼴이 ①③④ 를 이미 했으므로 그 단계의 폭은 0 이고 ② 만 뜻이 있다. 폰 꼴과 조수 창은 제목 칸이 없어 접지 않는다.
+     ⋮ 메뉴 줄(`data-fold` 1 새 창으로·2 대화 목록·4 보기 설정)은 그 머리 단추가 지금 안 보이면 켠다 — 접기가 감췄든 좁은 꼴이 감췄든 같다
+     (이슈 #20502, 접은 폭으로 가리면 좁은 꼴에서 두 동작이 메뉴에도 없었다).
      재는 일은 늘 다 편 꼴에서 시작해 한 번의 그리기 안에서 끝난다(중간 꼴은 안 보인다). 지켜보는 것은 접기로 폭이 바뀌지 않는 것들뿐이라
      (머리 줄, 접지 않는 자식) 접은 결과가 다시 재기를 부르지 않는다 */
   var FOLD_MIN = 240, FOLD_PLAIN = 200, FOLD = 4;      /* 일반 대화(이슈 #20544)는 목록 옆 칸이라 머리가 좁다 — 시안의 단추 다섯이 다 서는 값 */
@@ -701,14 +703,18 @@
     if (!title || !fz || !fz1 || !title.getClientRects || !window.ResizeObserver) return;
     var min = root.dataset.place ? FOLD_PLAIN : FOLD_MIN;
     var views = q1(hd, '.tk-views'), view1 = q1(hd, '.tk-view1'), more = q1(hd, '.tk-dmore'), at = 0, lastW = 0;
+    var heads = {1: q1(hd, '.tk-win'), 2: q1(hd, '.tk-tl'), 4: th};
     function on(el){ return !!(el && el.getClientRects().length); }
     function put(n){
       for (var i = 1; i <= FOLD; i++) { if (i <= n) hd.classList.add('tkf' + i); else hd.classList.remove('tkf' + i); }
       at = n;
     }
     function wide(){ return title.getBoundingClientRect().width; }
-    function rows(gone){
-      Array.prototype.forEach.call(menu.querySelectorAll('[data-fold]'), function(x){ x.hidden = !gone[x.getAttribute('data-fold')]; });
+    function rows(mouse){
+      Array.prototype.forEach.call(menu.querySelectorAll('[data-fold]'), function(x){
+        var b = heads[x.getAttribute('data-fold')];
+        x.hidden = !mouse || !b || on(b);
+      });
     }
     function pop(open){
       if (open) root.classList.add('fzpop'); else root.classList.remove('fzpop');
@@ -734,8 +740,8 @@
     }
     function fit(){
       if (root.isConnected === false) return;
-      var a = document.activeElement, was = at, w = hd.clientWidth, gains = [], gone = {}, n, i, x, v;
-      if (!on(title) || !inked()) { put(0); rows(gone); lastW = w; return; }    /* 폰 꼴·조수 창, 아이콘 폰트가 아직 안 온 때 */
+      var a = document.activeElement, was = at, w = hd.clientWidth, gains = [], n, i, x, v;
+      if (!on(title) || !inked()) { put(0); rows(on(title)); lastW = w; return; }    /* 폰 꼴·조수 창, 아이콘 폰트가 아직 안 온 때 */
       if (root.classList.contains('fzpop') && !on(fz1)) pop(false);             /* 창을 넓혀 뜬 칸이 없어졌다 — 남은 표를 지운다 */
       put(0);
       x = v = wide();
@@ -744,8 +750,7 @@
       if (held(a, w)) n = was === FOLD ? FOLD : Math.min(n, FOLD - 1);
       put(n);
       lastW = w;
-      for (i = 1; i <= n; i++) gone[i] = gains[i - 1] > 0;
-      rows(gone);
+      rows(true);
       if (!a || a === document.body || !(hd.contains(a) || menu.contains(a))) return;
       if (!on(a) && fz.contains(a)) pop(true);                                  /* 창이 좁아져 세 칸이 접혔다 — 뜬 칸을 열어 그 단추에 남는다 */
       if (!on(a)) { a = heir(a); if (!on(a)) a = more; }

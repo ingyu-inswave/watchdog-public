@@ -41,7 +41,7 @@ def test_segments_follow_registration_with_gantt_last():
     bar = plan.view_bar("week", _views(*CAL))
     assert re.findall(r'data-seg="(\w+)"', bar) == ["month", "week", "day", "gantt"]
     assert re.findall(r'aria-current="page">(?:<span class="msr" aria-hidden="true">check</span>)?([^<]+)<', bar) == ["주"]
-    assert 'class="chips wf-seg" data-tabs role="navigation" aria-label="보기"' in bar
+    assert 'class="chips wf-seg" data-tabs data-viewbar role="navigation" aria-label="보기"' in bar
     assert "rowmenu" not in bar                           # ⋯ 은 간트 보기에만
 
 

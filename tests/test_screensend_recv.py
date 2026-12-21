@@ -125,7 +125,11 @@ OUT = {"launch": _session, "close": lambda c: tracker.update(c, REQ, state="done
 @pytest.mark.parametrize("how", OUT)
 def test_launching_closing_or_holding_takes_it_out(desk, how):
     OUT[how](desk)
-    assert (_at(desk) or ("gone", ""))[0] != "me" and flow.received(desk) == {}
+    assert flow.received(desk) == {}
+    if how == "manual":                 # 사람이 띄울 판은 받은 요청이 아니라 제 까닭으로 내 차례에 선다(이슈 #20579)
+        assert _at(desk) == ("me", "사람이 띄울 판")
+    else:
+        assert (_at(desk) or ("gone", ""))[0] != "me"
 
 
 def test_released_hold_brings_it_back(desk):

@@ -6,6 +6,7 @@
 브라우저로 잰다(Playwright 가 없으면 건너뛴다)."""
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -31,7 +32,7 @@ def test_layer_takes_the_keys_and_hands_the_talk_face_its_own_handle():
 
 def test_pill_is_a_frame_and_sits_under_the_head():
     css = ui.CSS
-    assert ".tk-lp.tk-lpb,.vzpill{--uz:1}" in css
+    assert ".tk-lp.tk-lpb,.vzpill," in css and re.search(r"\.tk-lp\.tk-lpb,\.vzpill[^{}]*\{--uz:1\}", css)
     rule = css[css.index(".vzpill{position:fixed"):]
     rule = rule[:rule.index("}")]
     for s in ("top:80px", "transform:translateX(-50%)", "pointer-events:none", "font-size:calc(13px * var(--uz, 1))"):

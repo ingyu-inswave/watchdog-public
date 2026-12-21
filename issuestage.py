@@ -318,9 +318,11 @@ def _problems(x):
 
 
 def _turn4(x):
-    """6절 차례 4 — 띄울 차례, 닫을 차례, 닫을지 정할 차례, 받은 요청. 7일 넘어 대기에 선 회차 끝은 아니다(차례 7)."""
+    """6절 차례 4 — 띄울 차례, 닫을 차례, 닫을지 정할 차례, 받은 요청, 사람이 띄울 판(이슈 #20579). 7일 넘어 대기에 선 회차 끝은 아니다(차례 7)."""
     if x.get("recv"):
         return f"받은 요청 · {x['recv']}"
+    if x.get("manual_me"):
+        return x.get("turn_word") or ""
     if x.get("round_old"):
         return ""
     tk, bcode = x.get("tk") or "", x.get("bcode") or ""

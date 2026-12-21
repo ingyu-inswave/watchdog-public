@@ -742,6 +742,7 @@ def test_killed_midway_leaves_a_whole_record_and_the_next_run_recovers(world, tm
     world.ran()
     p = subprocess.Popen([sys.executable, "-c", f"import sys\nsys.path.insert(0, {os.path.dirname(maincheck.__file__)!r})\n"
                           "import maincheck\nmaincheck.merge_worker._low_prio_prefix = lambda: []\n"
+                          "maincheck.tmpsweep.room_for_full = lambda: ''\n"      # 자식에는 conftest 의 덮개가 안 닿는다 — 아래 ROOMY
                           "sys.exit(maincheck.run(*sys.argv[1:]))", str(world.repo.path), str(world.state)],
                          stdout=subprocess.DEVNULL)
     try:
@@ -899,6 +900,22 @@ def test_logs_are_kept_to_thirty(world):
     assert (d / "메모.txt").exists()
 
 
+# 자식 프로세스가 시작할 때 싣는 `sitecustomize` — 임시 자리를 늘 넉넉하게 잰다(이슈 #20560). conftest 의 `_isolate_tmpsweep` 은 이
+# 프로세스만 덮어, `/tmp` 가 작은 PC(lg, 7.5G)에서 전체 시험이 도는 동안 자식만 「못 쟀다」로 끝났다.
+ROOMY = """import os
+_statvfs = os.statvfs
+
+
+def statvfs(path):
+    got = list(_statvfs(path))
+    got[2] = got[3] = got[4] = (1 << 40) // got[1]
+    return os.statvfs_result(got)
+
+
+os.statvfs = statvfs
+"""
+
+
 def test_script_runs_as_a_command(world, tmp_path):
     """진짜 실행 파일 — 인자와 종료코드."""
     script = os.path.join(os.path.dirname(os.path.abspath(maincheck.__file__)), "bin", "main-check")
@@ -907,7 +924,9 @@ def test_script_runs_as_a_command(world, tmp_path):
     only.mkdir()
     (only / "python3").symlink_to(sys.executable)
     (only / "git").symlink_to(shutil.which("git"))
-    env = dict(os.environ, HOME=str(tmp_path / "home"), PATH=str(only))
+    (tmp_path / "site").mkdir()
+    (tmp_path / "site" / "sitecustomize.py").write_text(ROOMY, encoding="utf-8")
+    env = dict(os.environ, HOME=str(tmp_path / "home"), PATH=str(only), PYTHONPATH=str(tmp_path / "site"))
     world.repo.commit("깬 것", t__a=f"{A}\nred\n")
     p = subprocess.run(argv, capture_output=True, text=True, timeout=60, env=env)
     assert p.returncode == 1, p.stdout + p.stderr

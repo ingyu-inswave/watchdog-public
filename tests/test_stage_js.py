@@ -1130,11 +1130,11 @@ function hook(){} function paneIndex(){ return 0; } function statusOf(){ return 
 function slotNorm(u){ return P.canon(u)+P.hashOf(u); }
 function fail(e, k){ calls.push('fail:'+k); } function settled(){ calls.push('settled'); } function readHead(){} function tally(){}
 function catchUp(){ calls.push('catchUp'); } function secSync(){} function topOf(){ return null; } function shown(){} function save(){ calls.push('save'); }
-function menuCheck(){} function cap(){}
+function menuCheck(){} function cap(){} function viewLanded(){} function viewLeaving(){ return false; }
 function pass(e, url, how){ e.how=how; e.url=P.canon(url); e.hash=P.hashOf(url); e.loading=true; e._w.location.href='https://h'+P.slotHref(url, ''); }
 """ + _fn("landed") + r"""
 function pane(href, want){
-  var w={location:{href:href}, navigation:{activation:{navigationType:'traverse'}}, __wdStageAdopted:1};
+  var w={location:{href:href}, navigation:{activation:{navigationType:'traverse'}}, __wdStageAdopted:1, addEventListener:function(){}};
   return {_w:w, want:want, marks:[], loading:true, fail:false, dropped:false, el:null, past:[]};
 }
 var a=pane('https://h/issues/12?wdstage=1#d1', '/issues/12#d4'), ra=landed(a, a._w), ca=calls.slice();
@@ -1146,6 +1146,32 @@ out({ra:!!ra, loading:a.loading, url:a.url, hash:a.hash, how:a.how, leaving:!!a.
     assert got == {"ra": False, "loading": False, "url": "/issues/12", "hash": "#d4", "how": "back", "leaving": False,
                    "calls": ["settled", "catchUp", "save"],
                    "rb": True, "bLoading": True, "bLeaving": True, "bCalls": []}, got
+
+
+def test_view_taps_while_loading_keep_the_last_one():
+    """켜진 하단 칸을 다시 눌러 보기를 바꾸는 동안(이슈 #20564) — 또 누르면 옮긴 칸에서 다음을 센다. 새 문서가 실리는 도중이라 보기 줄이 없으면 적어 두었다가
+    그 문서가 선 대로 누른다. 앞 문서의 늦은 load 는 떠나는 중으로 읽는다. 막 들어온 탭의 둘째 누름은 먹기만 하고, 설정이 「맨 위로만」이거나 줄이 없으면 맨 위로다."""
+    import pathlib as _p
+    views = (_p.Path(__file__).resolve().parent.parent / "web" / "navviews.js").read_text(encoding="utf-8")
+    got = _run("var doc0=global.document; delete global.document;\n" + views + "\nglobal.document=doc0;\n" + r"""
+var FOLDED=true, cur='/issues', pv=null, enterAt=0, mode='view', log=[], E={loading:false}, W1={__wdStageLanded:1, document:{n:1}, i:0};
+var navEl={getAttribute:function(){ return mode; }}, V=window.wdNavViews;
+V.bar=function(w){ return w.none?null:{i:w.i, names:['가','나','다'], chips:[1,1,1]}; }; V.seen=function(w){ return !w.down; };
+V.press=function(w, i){ w.i=i; log.push(i); }; V.buzz=function(){};
+var W=W1; function win(){ return W; } function topOf(){ return E; } function drawViews(){} function kv(n, d){ return d; }
+""" + "".join(_fn(n) + "\n" for n in ("entered", "viewBar", "viewOf", "viewNext", "viewGo", "viewLeaving", "viewLanded")) + r"""
+var r={};
+r.two=[viewNext(E, W), viewNext(E, W)]; r.log2=log.slice(); r.pv2=pv.i; r.leaving=viewLeaving(E, W1);
+W={document:{n:2}, i:2};                                   /* 새 문서 — 아직 안 섰다 */
+r.late=viewNext(E, W); r.dots=viewOf(E).i; r.logLate=log.slice();
+W.__wdStageLanded=1; viewLanded(E); r.landed=log.slice(); r.still=!!pv;
+W={__wdStageLanded:1, document:{n:3}, i:0}; viewLanded(E); r.done=pv;
+mode='top'; r.top=viewNext(E, W); mode='view'; W.down=true; r.down=viewNext(E, W); W.down=false; W.none=true; r.none=viewNext(E, W); W.none=false;
+entered(); r.early=viewNext(E, W); r.end=log.slice();
+out(r);
+""")
+    assert got == {"two": [True, True], "log2": [1, 2], "pv2": 2, "leaving": True, "late": True, "dots": 0, "logLate": [1, 2], "landed": [1, 2, 0], "still": True,
+                   "done": None, "top": False, "down": False, "none": False, "early": True, "end": [1, 2, 0]}, got
 
 
 def test_relay_rest_rewrites_only_panes_without_a_frame():
@@ -1169,3 +1195,23 @@ def test_second_finger_drops_edge_drag():
     down = js[js.index("function dragDown(ev, e){"):js.index("function dragMove(ev){")]
     assert "if(ev.isPrimary===false){ if(drag)dragDrop(); return; }" in down
     assert down.index("if(ev.isPrimary===false)") < down.index("if(drag||inflight||")
+
+
+def test_view_pick_without_history_move_still_stands_the_guard_slot():
+    """고르개로 보기만 바꾼 손짓(`S.viewPick`, 이력 칸을 맞출 일 없음)도 집 첫 단계면 지킴 칸을 세운다 — 안 그러면 새로 연 앱의 첫 손짓이
+    이것일 때 뒤로 한 번에 앱이 닫힌다(이슈 #20564 리뷰). 다만 `sync()` 는 부르지 않는다(보기만 바꾸고 맞출 칸이 없는 길에 0.7초 먹힘이 돌아온다)."""
+    js = str(ui.STAGE_JS)
+    body = _fn_src(js, "S.viewPick=function(")
+    i = body.index("if(!moves){")
+    stay = body[i:body.index("}", body.index("return null;", i))]
+    assert "if(atHomeRoot())guard=true;" in stay and "fill(false);" in stay and "sync()" not in stay
+    assert stay.index("guard=true") < stay.index("fill(false)") < stay.index("return null")
+
+
+def test_list_end_button_walk_back_stands_the_guard_slot():
+    """끝 단추로 목록에 물러나(`popTo`) 집 첫 단계에 닿으면 지킴 칸을 세우고 맞춘다 — 집 화면이 `/field`·`/talk` 인 사람이 목록으로 물러난 뒤
+    뒤로 한 번에 앱이 닫히던 것(이슈 #20564 리뷰). 같은 `then` 끝은 칸 안 이동의 다른 길(`toTab`·`'first'`·끌기)과 같은 꼴이다."""
+    js = str(ui.STAGE_JS)
+    body = _fn_src(js, "function listGo(")
+    assert "popTo(cur, i, 'btn').then(function(){ if(atHomeRoot())guard=true; return sync(); })" in body
+    assert "popTo(cur, i, 'btn').then(sync)" not in body

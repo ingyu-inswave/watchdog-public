@@ -38,6 +38,7 @@ SCOPES = {
     "launch.acct_floor": "team", "launch.team_auto": "team", "launch.limit_wake": "team", "launch.limit_wake_batch": "team",
     "chat.start_dir": "team", "chat.model": "team", "chat.effort": "team",   # 대화(이슈 #20544)
     "chat.outside": "team", "chat.promote_hint": "team", "chat.answer_push": "team", "chat.phone_slot": "person",
+    "nav.retap": "person",                                           # 켜진 하단 탭을 다시 누르면(이슈 #20564)
     "subagent.model_default": "team", "subagent.model_review": "team", "subagent.model_check": "team",   # 이슈 #20339
     "subagent.model_recipient": "team", "subagent.model_uiux": "team", "subagent.model_qa": "team",
     "issue.prio": "team", "issue.kind": "team", "issue.owner": "team", "issue.size": "team",
@@ -58,6 +59,7 @@ SCOPES = {
     "newissue.primary": "person", "newissue.after_launch": "person", "newissue.where": "person",   # 새 이슈 창(#20485 판 2)
     "issues.order_age": "person", "issues.next_n": "person",          # 대기 칸 차례·다음 처리(이슈 #20421)
     "desk.popout_btn": "team", "desk.popout_size": "team",      # 따로 창(이슈 #20297)
+    "desk.code_open": "team",                                   # 파일 링크 열기(이슈 #20581)
     "desk.window": "team",                                      # 데스크톱 창을 여는 꼴(이슈 #20433)
     "repo.pick_advance": "person",
     "view.fz_desk": "person", "view.fz_phone": "person", "view.theme": "person",

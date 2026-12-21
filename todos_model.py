@@ -83,8 +83,10 @@ def mine_issues(conn, *, today=None):
     그 줄이 여는 목록(`issues.list_rows` — 예약을 뺀다, 이슈 #20018)과 같은 조회로 센다. `deferred` 는 밀어 둔 열린 결정이다(밀어 둔 시각 순).
 
     사유 「내가 함」이고 기술지원·조수가 아닌 행(`is_direct_row`)은 이슈 목록 몫이라 걷고 그 수를 `direct_n` 으로 낸다(#20152 판 1) —
-    묶음 끝 줄 `DIRECT_TAIL` 이 잇는다. 사람이 띄울 판·판정할 차례·기술지원 「내가 함」은 그대로 선다."""
+    묶음 끝 줄 `DIRECT_TAIL` 이 잇는다. 사람이 띄울 판은 이슈 목록의 「내 차례」와 같은 판정(`chain_state.manual_mine`, 선행이 남았으면
+    아니다)으로 거르고(이슈 #20579), 남은 것과 판정할 차례·기술지원 「내가 함」은 그대로 선다."""
     import issues as issues_view        # 함수 안 — issues 가 무겁고 순환을 피한다
+    import chain_state                  # 같은 까닭
     import fieldstart                   # 같은 까닭(fieldstart 가 issues 를 싣는다)
     arch, arch_day = tracker.archive_visible(today)
     issues = [dict(r) for r in conn.execute(
@@ -97,6 +99,8 @@ def mine_issues(conn, *, today=None):
         if r["id"] in has_decision:
             continue
         chip, why = tracker.triage_chip(r, [], blockers.get(r["id"], []))
+        if why == chain_state.MANUAL_WORD and (blockers.get(r["id"]) or not chain_state.manual_mine(conn, r)):
+            continue                        # 선행을 기다리거나 내가 예약을 취소했다 — 이슈 목록도 대기에 둔다(이슈 #20579)
         if chip == "mine" and why == "내가 함" and is_direct_row(r):
             direct_n += 1
             continue

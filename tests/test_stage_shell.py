@@ -123,7 +123,8 @@ def test_menu_ver_follows_first_tier(monkeypatch):
     import hashlib
     monkeypatch.setattr(ui, "_MINE", ("/issues", "/merge"))
     a = ui.menu_ver()
-    assert a == hashlib.sha256("\n".join(ui.first_tier()).encode()).hexdigest()[:8]
+    # 다시 누르기 설정(이슈 #20564)이 판에 든다 — 바꾸면 열린 껍데기가 하단 줄을 다시 받는다
+    assert a == hashlib.sha256(("\n".join(ui.first_tier()) + "\nretap=" + ui.nav_retap()).encode()).hexdigest()[:8]
     monkeypatch.setattr(ui, "_MINE", ("/merge", "/issues"))
     assert ui.menu_ver() != a and len(ui.menu_ver()) == 8
 

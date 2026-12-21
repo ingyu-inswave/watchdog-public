@@ -51,6 +51,7 @@ PERSON_KEYS = (
     "tool.notify",                                            # 바깥 도구 알림을 어디로 받을지(#20434 판 2)
     "newissue.primary", "newissue.after_launch", "newissue.where",   # 새 이슈 창(#20485 판 2)
     "chat.phone_slot",                                        # 폰 하단 오른쪽 끝 단추(#20544)
+    "nav.retap",                                              # 켜진 하단 탭을 다시 누르면(#20564)
     "launch.pace", "launch.pace_room",                      # 처리량 단계·자동 높임 문턱(#20511)
 )
 

@@ -1322,13 +1322,34 @@ def _snap(bad, age=10, ok=("ntfy",)):
     ([("disk", "high", "디스크 임계 초과: lig 91%")], ["sb-c"], "현황 disk"),
     ([("disk", "high", "디스크 임계 초과: self 86% / 못 쟀다: lig")], ["sb-c"], "현황 disk"),
     ([("disk", "high", "디스크 못 쟀다: self")], ["sb-c"], "현황 disk"),
-    ([("disk", "high", "모르는 꼴")], ["sb-c"], "현황 disk")])
+    ([("disk", "high", "모르는 꼴")], ["sb-c"], "현황 disk"),
+    # 92% 점검(`disk_urgent`)도 이 머신만 넘치면 디스크 칸이 말하고, 다른 호스트가 같이 넘치면 현황이 말한다(위험 줄이다)
+    ([("disk_urgent", "urgent", "디스크 임계 초과: self 93%")], ["sb-c", "sb-calm"], "현황"),
+    ([("disk_urgent", "urgent", "디스크 임계 초과: self 93%, lig-x1 97%")], ["sb-c", "sb-stop"], "현황 disk_urgent")])
 def test_infra_cell(monkeypatch, bad, want, word):
     helpers.fake_infra(monkeypatch, _snap(bad))
     got = board().reply("ops")
     assert (cls(got["line"]["infra"]), text(got["line"]["infra"])) == (want, word)
     t = text(got["pane"]["html"])
     assert "ntfy 정상" in t and all(d in t for _n, _s, d in bad)
+
+
+def test_infra_does_not_say_the_same_local_disk_twice(monkeypatch):
+    """85%·92% 점검이 둘 다 이 머신만 넘쳤다고 하면 더 급한 92% 글 한 줄만 남는다(상자와 풍선 모두)."""
+    same = [("disk", "high", "디스크 임계 초과: self 93%"), ("disk_urgent", "urgent", "디스크 임계 초과: self 93%")]
+    helpers.fake_infra(monkeypatch, _snap(same))
+    got = board().reply("ops")
+    assert text(got["line"]["infra"]) == "현황" and "sb-calm" in cls(got["line"]["infra"])
+    assert text(got["pane"]["html"]).count("디스크 임계 초과: self 93%") == 1
+    assert "disk_urgent" in text(got["pane"]["html"]) and "disk " not in text(got["line"]["infra"])
+    assert [r["name"] for r in sb._infra(NOW)["rows"]] == ["ntfy", "disk_urgent"]
+    # 한쪽이 다른 호스트나 못 잰 것까지 말하면 글이 다르니 둘 다 남는다
+    for other in ("디스크 임계 초과: self 93%, lig-x1 90%", "디스크 임계 초과: self 93% / 못 쟀다: lig-x1"):
+        helpers.fake_infra(monkeypatch, _snap([("disk", "high", other), same[1]]))
+        assert [r["name"] for r in sb._infra(NOW)["rows"]] == ["ntfy", "disk", "disk_urgent"]
+    # 92% 점검만 실패해도(85% 점검이 아직 정상으로 찍힌 낡은 순간) 줄을 지우지 않는다
+    helpers.fake_infra(monkeypatch, _snap([same[1]], ok=("ntfy", "disk")))
+    assert [r["name"] for r in sb._infra(NOW)["rows"]] == ["ntfy", "disk", "disk_urgent"]
 
 
 @pytest.mark.parametrize("snap", [None, {}, {"ts": "x", "checks": [{"name": "a", "ok": False}]},

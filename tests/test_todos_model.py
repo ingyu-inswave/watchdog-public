@@ -1,6 +1,7 @@
 """할 일 한 화면의 재료(이슈 #2145) — 기다린 시간 글·이슈별 묶기·내 차례 이슈·접는 수."""
 import datetime
 
+import reserve
 import todos_model
 import tracker
 
@@ -188,3 +189,12 @@ def test_undecided_count_leaves_repair_issues_out():
         assert {r["id"] for r in issues.list_rows(conn, state="open")[0]} == {mine, fix}
     finally:
         conn.close()
+
+
+def test_mine_issues_manual_follows_the_issue_list(conn):
+    """이슈 #20579 — 사람이 띄울 판은 이슈 목록의 「내 차례」와 같은 판정이다. 선행이 남은 것과 예약을 취소한 것은 안 선다."""
+    mine, first, blocked, canceled = (_mk(conn, "넘긴 판", tags=tracker.NO_LAUNCH_TAG), _mk(conn, "선행"),
+                                      _mk(conn, "선행 남음", tags=tracker.NO_LAUNCH_TAG), _mk(conn, "취소함", tags=tracker.NO_LAUNCH_TAG))
+    tracker.add_dep(conn, blocked, first)
+    tracker.add_log(conn, canceled, f"{reserve.CANCEL_HEAD} 12-30")
+    assert [r["iid"] for r in todos_model.mine_issues(conn)["rows"]] == [mine]

@@ -111,6 +111,16 @@ def test_issue_count_is_the_screen_head(conn, monkeypatch):
     assert mc.issue_count(conn).n == 3
 
 
+def test_issue_count_has_the_manual_issues_of_the_list(conn, monkeypatch):
+    """사람이 띄울 판은 이슈 목록 머리와 메뉴 수에 같이 든다. 등록만 해 둔 것은 둘 다 뺀다(이슈 #20579)."""
+    _sessions(monkeypatch)
+    a = new_issue(conn, "넘긴 판", tags=tracker.NO_LAUNCH_TAG)
+    new_issue(conn, "등록만", tags=f"{tracker.NO_LAUNCH_TAG},{tracker.DISPOSE_HOLD_TAG}")
+    got = mc.issue_count(conn)
+    assert (got.n, got.bad, _issues_head(), _tabs_head()["work"]) == (1, 0, 1, [1, 0])
+    assert got.rows[0]["iid"] == a and "사람이 띄울 판" in got.rows[0]["word"]
+
+
 def test_issue_count_leaves_job_rows_out(conn, monkeypatch):
     """자동 수리 이슈와 배치 세션(`job`, 이슈 #20277)은 메뉴의 이슈 수에도 문제 수에도 안 든다 — 목록 수와 같다."""
     a, rep = new_issue(conn, "물음에 선 이슈"), new_issue(conn, "develop CI 실패", tags=f"CI,{tracker.REPAIR_TAG}")

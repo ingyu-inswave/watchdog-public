@@ -18,7 +18,8 @@
         말하는 합에 그대로 더한다.
      3-5. 대화(`/talk`, 이슈 #20544 판단 14)의 `fresh`({경로: [안 본 새 답이 선 범위 키…]})는 수가 아니라 아이콘 몫이다 — 그 칸의 아이콘이 채워지고(`msr--fill`)
         읽는 글에 「새 답」이 붙는다. 기억한 범위가 있으면 그 범위의 새 답만 센다. 대화 화면에 있는 동안은 칠하지 않는다(목록이 그 말을 한다).
-     3-6. 폰 하단 끝 단추에 대화를 둔 동안(이슈 #20544) 「메뉴」 칸은 대화 수를 빼고 조수의 볼 것을 더하며, 시트의 조수 줄에 그 수가 선다.
+     3-6. 폰 하단 끝 단추(이슈 #20544·#20564)에 둔 것 하나의 수는 단추가 말하고 「메뉴」 칸은 나머지 둘을 더한다 — 대화나 지원을 두면 그 수를 빼고 조수의
+        볼 것을 더하며, 시트의 조수 줄에 그 수가 선다.
      4. 안 보이는 칸은 「메뉴」와 닫힌 「도구 모두」가, 「메뉴」 칸이 없는 기본 메뉴는 「작업」 탭이 대신 말한다(결정 8, 이슈 #20141). 펼친 「도구 모두」의 숫자는 team.css 가 감춘다.
    숨은 글까지 `.mcnt` 안에 두어 keys.js `keyName` 과 sheet.js `labelOf` 의 이름에 개수가 섞이지 않는다. 움직임도 `aria-live` 도 없다(결정 17).
    DOM 없는 판정은 `pure` 에 모았다(tests/test_menucnt_js.py 가 node 로 잰다). */
@@ -210,10 +211,10 @@
   function bad(p){var v=val(p);return typeof v==='number'&&v>0?badOf(held,p):0;}
 
   /* ── 그리기 ── */
-  /* 폰 하단 끝 단추에 둔 것(이슈 #20544, web/phoneslot.js) — 대화를 두었으면 참이다. 그동안 「메뉴」 칸은 대화 수 대신 조수의 볼 것을 말한다: 자리에 선
-     쪽의 수는 단추가 말하고, 없는 쪽이 부르는 것은 메뉴가 말한다(phone-slot 판단 13) */
-  function chatSlot(doc){return !!doc.querySelector('.secbtn[data-slot="chat"]');}
-  function secSee(doc){var b=chatSlot(doc)&&window.wdSec&&window.wdSec.state();return b&&b.see>0?b.see:0;}
+  /* 폰 하단 끝 단추에 둔 것(web/phoneslot.js)이 세는 칸 — 대화 `/talk`, 지원 `/field`, 조수면 ''. 자리에 선 것의 수는 단추가 말하고, 없는 둘이 부르는
+     것은 「메뉴」 칸이 더해 말한다(이슈 #20564 판단 15). 조수의 볼 것은 이 답에 없어 조수 상태에서 읽는다 */
+  function slotPath(doc){var b=doc.querySelector('.secbtn[data-slot]');return b&&{chat:TALK,field:FIELD}[b.getAttribute('data-slot')]||'';}
+  function secSee(doc){var b=slotPath(doc)&&window.wdSec&&window.wdSec.state();return b&&b.see>0?b.see:0;}
   function has(el,c){return !!(el.classList&&el.classList.contains(c));}
   function each(list,f){Array.prototype.forEach.call(list||[],f);}
   function put(el,v,word,nbad){
@@ -285,8 +286,8 @@
       if(has(el,'tfold')&&!has(el,'on'))fold.push(p);      /* 켜진 화면 줄은 닫혀도 남는다(team.css) */
     });
     if(tools)put(tools,speak(fold,val),'',speakBad(fold,bad));
-    var chat=chatSlot(doc),see=secSee(doc);
-    var rest=all.filter(function(p){return !tabs[p]&&!(chat&&p===TALK);});
+    var slot=slotPath(doc),see=secSee(doc);
+    var rest=all.filter(function(p){return !tabs[p]&&p!==slot;});
     function plus(v){return typeof v==='number'?v+see:v;}
     if(menu)put(menu,plus(speak(rest,val)),'',speakBad(rest,bad));
     /* 기본 메뉴는 「메뉴」 칸이 없어 폰에서 결정·머지 큐 칸이 안 보인다 — 그 칸들이 든 묶음의 「작업」 탭이 함께 말한다 */
@@ -300,7 +301,7 @@
     each(doc.querySelectorAll('.sheet a.sgi, .sheet a.sli, .chips[data-subnav] a.chip'),function(el){
       var p=link(el);if(p&&(!has(el,'chip')||p===FIELD))put(el,val(p),WORD[p],bad(p));
       if(p&&!has(el,'chip'))mark(el,p);
-      if(!p&&(el.getAttribute('href')||'')===base()+SECP)put(el,see,'볼 것',0);      /* 대화를 둔 동안 첫 단에 서는 조수 줄 */
+      if(!p&&(el.getAttribute('href')||'')===base()+SECP)put(el,see,'볼 것',0);      /* 조수가 끝 단추가 아닌 동안 첫 단에 서는 조수 줄 */
     });
   }
   /* 보는 저장소 자리(3-3) — 값이 같으면 다시 그리지 않는다 */
@@ -410,7 +411,7 @@
   function back(){newer();paint();ask();}
 
   window.wdMenuCnt={ask:ask,paint:paint,tip:tip,
-    talk:function(){return {wait:val(TALK)||0,fresh:freshOf(held,TALK)};},      /* 폰 하단 끝 단추(web/phoneslot.js)가 메뉴 줄과 같은 값을 쓴다 */
+    marks:function(){return {wait:val(TALK)||0,fresh:freshOf(held,TALK),n:val(FIELD)||0,bad:bad(FIELD)};},      /* 폰 하단 끝 단추와 고르개(web/phoneslot.js)가 메뉴 줄과 같은 값을 쓴다 */
     pure:{parse:parse,saved:saved,merge:merge,shown:shown,badOf:badOf,other:other,reds:reds,others:others,speak:speak,speakBad:speakBad,label:label,gap:gap,pathOf:pathOf,freshOf:freshOf}};
 
   document.addEventListener('visibilitychange',function(){if(visible())back();else stop();});

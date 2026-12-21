@@ -10,6 +10,8 @@
        features — `window.open` 셋째 인자. size 를 안 주면 이 문서가 든 「따로 창 크기」 설정을 읽는다(이슈 #20445 따로 창).
        SIZES — 창 크기 표. 서버 `ui.POPOUT_SIZES` 와 같은 값이다.
        pure  — DOM 없는 조각(tests/test_popout.py 가 node 로 잰다).
+   파일 링크(이슈 #20581) — `<body data-codewin="<크기>">` 인 문서에서 저장소 파일(`/code/<저장소>/<판>/blob|preview/…`)로 가는 링크를 그냥
+   누르면 그 파일만 든 따로 창으로 연다. 창은 파일마다 하나고 같은 파일의 다른 줄이면 그 창에서 줄만 옮긴다. 코드 화면 안과 폰은 링크 그대로다.
    「따로 창」은 `chrome=0` 이고 최상위 창(iframe 아님)이며 `secwin` 이 아닌 문서다 — 알림 판(`web/noteover.js`)·조수 창(`web/secwin.js`) iframe 도
    `chrome=0` 을 달지만 따로 창이 아니다. 다시 붙이기 단추(`[data-dock]`)는 서버가 `hidden` 으로 그리고 이 부품이 따로 창이며 폰 꼴이 아닐 때만
    보인다. 따로 창이 아닌 문서는 셸 채널(`wd-desk`)에 답하지 않는다.
@@ -66,7 +68,8 @@
     return ABS.test(String(href)) ? x.origin + tail : tail;
   }
 
-  function popHref(href){ return edit(href, ['wdslot', 'wdstage', 'desk', 'stage', 'nx'], ['chrome', '0']); }
+  var POP_DROP = ['wdslot', 'wdstage', 'desk', 'stage', 'nx'];
+  function popHref(href){ return edit(href, POP_DROP, ['chrome', '0']); }
   function dockHref(href){ return edit(href, ['chrome', 'secwin'], null); }
 
   function isPop(href, isTop){
@@ -124,7 +127,7 @@
   /* 연다 → {win, how} 또는 null(막힘). how — `opened` 빈 창에 실었다 · `same` 같은 화면을 든 창이라 앞으로만 · `moved` 다른 화면을 든 창에
      쓰던 글이 없어 새 주소로 옮겼다 · `kept` 다른 화면을 든 창에 쓰던 글이 있거나(읽을 수 없거나) 해서 앞으로만 가져오고 옮기지 않았다.
      창 이름은 화면 열쇠마다라(`/code/blob/a`·`/code/blob/b` 가 같은 이름) 같은 이름 창이 같은 화면이라고 볼 수 없다 */
-  function open(href, nm, size){
+  function open(href, nm, size, apart){
     var w = null;
     try{ w = W.open('', nm || '_blank', feat(size)); }catch(e){ w = null; }
     if(!w)return null;
@@ -134,9 +137,11 @@
     try{ to = new URL(String(href), W.location.href).href; }catch(e){ to = null; }
     if(cur === 'about:blank'){
       how = 'opened';
+      if(apart)try{ w.opener = null; }catch(e){}          /* 출처를 끊은 문서(코드 미리보기)에는 연 창을 건네지 않는다 — 링크의 `noopener` 와 같다 */
       try{ if(to)w.location.href = to; }catch(e){}
     }else if(cur !== null && to && sameScreen(cur, to, W.location.href)){
       how = 'same';
+      try{ var hash = new URL(to).hash; if(hash)w.location.hash = hash; }catch(e){}          /* 같은 파일의 다른 줄 — 다시 싣지 않고 그 줄로 */
     }else if(cur !== null && to && !busy(w)){
       how = 'moved';
       try{ w.location.href = to; }catch(e){ how = 'kept'; }
@@ -210,7 +215,23 @@
     }, DOCK_WAIT);
   }
 
-  var P = {feat: feat, popHref: popHref, dockHref: dockHref, isPop: isPop, pickShell: pickShell, name: name, sizeFor: sizeFor, sameScreen: sameScreen};
+  /* 저장소 파일로 가는 링크인가 → {name, href, apart} 또는 null. `here` 는 지금 문서 주소 — 코드 화면 안(`/code…`)의 이동과 다른 출처는 받지 않는다.
+     창 이름은 파일마다다(주소의 경로 그대로 — `slug` 는 한글 이름을 지워 다른 파일이 한 창에 겹친다). 미리보기는 출처를 끊은 문서라 `chrome=0` 을 안 단다 */
+  var FILE = /^\/code\/[^\/]+\/[^\/]+\/(blob|preview)\/./;
+  function app(path){
+    var b = base();
+    return b && (path === b || path.indexOf(b + '/') === 0) ? path.slice(b.length) || '/' : path;
+  }
+  function fileWin(href, here){
+    var x, h;
+    try{ x = new URL(String(href), here); h = new URL(String(here)); }catch(e){ return null; }
+    var m = x.origin === h.origin ? FILE.exec(app(x.pathname)) : null;
+    if(!m || /^\/code(\/|$)/.test(app(h.pathname)))return null;
+    var iso = m[1] === 'preview';
+    return {name: 'wd-file-' + app(x.pathname), apart: iso, href: iso ? edit(x.href, POP_DROP, null) : popHref(x.href)};
+  }
+
+  var P = {fileWin: fileWin, feat: feat, popHref: popHref, dockHref: dockHref, isPop: isPop, pickShell: pickShell, name: name, sizeFor: sizeFor, sameScreen: sameScreen};
   W.wdPopout = {open: open, dock: dock, typing: typing, features: features, SIZES: SIZES, pure: P};
 
   /* 「따로 열기」 링크 — 수정키 없는 왼쪽 누름만 연다(수정키·가운데 버튼은 브라우저 몫). 창이 떴을 때만 링크 기본 동작을 막는다 */
@@ -219,6 +240,18 @@
     var a = e.target && e.target.closest ? e.target.closest('a[data-popout]') : null;
     if(!a)return;
     if(open(a.href, a.target, a.getAttribute('data-size')))e.preventDefault();      /* 막혔으면(null) 링크 기본 동작 */
+  });
+
+  /* 파일 링크(이슈 #20581) — 자기 할 일이 있는 링크(먼저 막은 누름, `data-popout`, 내려받기, 이름 붙은 창)와 폰은 건드리지 않는다.
+     창이 막히면(null) 링크 기본 동작이다 */
+  D.addEventListener('click', function(e){
+    if(e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)return;
+    var size = D.body && D.body.getAttribute('data-codewin');
+    var a = size && e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if(!a || a.hasAttribute('data-popout') || a.hasAttribute('download') || !/^(|_blank|_self)$/i.test(a.getAttribute('target') || ''))return;
+    var f = fileWin(a.href, W.location.href);
+    if(!f || (W.matchMedia && W.matchMedia(PHONE_Q).matches))return;
+    if(open(f.href, f.name, size, f.apart))e.preventDefault();
   });
 
   var pop = false;

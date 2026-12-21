@@ -108,6 +108,22 @@ try {
     out.row = { ...(await shut(page)), panels: st.gets.filter((g) => g.split('?')[0].endsWith('/panel')) };
     out.errs1 = errs; await ctx.close(); }
 
+  /* ── 끝난 하위 이슈(이슈 #20564) — 제자리에서 펴지고 접히며, 30초 갱신이 층마다 여닫힘을 지킨다 ── */
+  { const { ctx, page, errs } = await open();
+    const done = (iid) => page.evaluate((iid) => { const f = document.querySelector(`[data-pane=list] [data-rel-of="${iid}"] [data-fold=done]`), l = f.nextElementSibling;
+      return [f.getAttribute('aria-expanded'), [...l.querySelectorAll('.wf-row.kid')].filter((x) => x.getClientRects().length).map((x) => x.dataset.key)]; }, iid);
+    await page.click(XP('issue-5'));
+    out.done = [await done(5)];
+    await page.click('[data-rel-of="5"] [data-fold=done]');
+    out.done.push(await done(5), new URL(page.url()).pathname, (await rel(page, 5)).fold);
+    await page.click(XP('issue-200'));
+    out.done.push(await done(200));                          /* 끝난 것뿐인 행 — 한 번 누름에 다 보인다 */
+    await page.click('[data-rel-of="200"] [data-fold=done]');
+    out.done.push(await done(200), await page.evaluate(() => window._wfRel.openKeys()));
+    await swapped(page, 'refresh');
+    out.done.push(await done(5), await done(200), errs);
+    await ctx.close(); }
+
   /* ── 데스크톱: 30초 갱신이 펼침을 지키고, 새 문서는 접혀 있다 ── */
   { const { ctx, page, errs } = await open();
     await page.click(XP('issue-5')); await page.waitForTimeout(600);
@@ -283,7 +299,7 @@ def _scene():
     굴릴 거리 행 40개(#200~). 목록 조각 셋 — base(첫 쪽과 같다), shift(위에 120px 덧), other(shift 와 같은 높이, 겹치는 열쇠 없음)."""
     fill = [_issue(200 + i, title=f"굴림 {i}") for i in range(40)]          # 번호가 11 로 시작하지 않는다(Enter 장면)
     rows = _rows([_issue(5), _issue(7, "doing"), _issue(8), _issue(30), *fill], sess=[_sess(7, "work", "working")],
-                 kids={5: [_kid(7, sess_n=1), _kid(11)], 30: [_kid(31), _kid(8)]})
+                 kids={5: [_kid(7, sess_n=1), _kid(11), _kid(13, "done")], 200: [_kid(14, "done")], 30: [_kid(31), _kid(8)]})
     for r in rows:
         if r.get("iid") == 5:
             r["work"] = _brief(5, blocking=(5, 12), left=(20, 21))
@@ -346,6 +362,16 @@ def test_toggle_expands_and_marks(got):
 def test_fold_second_layer(got):
     assert got["fold"]["exp"] == "true" and got["fold"]["fold"] == "true" and got["fold"]["left"] is True
     assert got["unfold"]["fold"] == "false" and got["unfold"]["left"] is False and got["unfold"]["exp"] == "true"
+
+
+@needs_browser
+def test_done_kids_unfold_in_place(got):
+    shut5, open5, path, left, open200, shut200, keys, after5, after200, errs = got["done"]
+    assert shut5 == ["false", []] and open5 == ["true", ["kid-5-13"]]
+    assert path == "/issues" and left == "false"                    # 다른 화면으로 가지 않고, 옆 층도 안 건드린다
+    assert open200 == ["true", ["kid-200-14"]] and shut200 == ["false", []]
+    assert sorted(keys) == ["issue-200", "issue-5", "issue-5 done"]
+    assert after5 == open5 and after200 == shut200 and errs == []
 
 
 @needs_browser

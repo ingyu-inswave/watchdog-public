@@ -760,6 +760,7 @@
   function lpStart(e, a){
     var href = a.getAttribute('href');
     if (!TEAM && (!href || href.charAt(0) !== '/')) return;
+    if (TEAM && a.hasAttribute('data-views') && window.wdNavPick) return;      /* 보기를 가진 칸은 보기 고르개다(이슈 #20564, web/navviews.js) */
     lp = { a: a, pid: e.pointerId, t: setTimeout(function(){
       if (!lp) return;
       var a2 = lp.a; lp.H.end(); lp = null;
@@ -986,8 +987,11 @@
     }
     if (hs && e.pointerId === hs.pid) { hs.x = e.clientX; return; }
     if (!pend || e.pointerId !== pend.pid) return;
+    if (window.wdNavPick && wdNavPick.isOpen()) { pend = null; return; }      /* 고르개가 떴다 — 그 뒤의 끌기는 줄을 고르는 손짓이다 */
     var dy = e.clientY - pend.y0, dx = e.clientX - pend.x0;
-    if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+    /* 길게 누르는 중이면 시트 끌기는 길게 누르기가 취소되는 거리(K.slop 초과)에서야 시작한다 — 6px 에 시작하면 8px 안에서 멈춘 손가락이 시트와 고르개를 함께 띄운다 */
+    var held = pend.kind === 'open' && window.wdNavPick && wdNavPick.holding(), near = held ? esqFeel.K.slop : 6;
+    if (held ? Math.abs(dx) <= near && Math.abs(dy) <= near : Math.abs(dx) < near && Math.abs(dy) < near) return;
     if (pend.kind === 'scrim') return;   /* 방향과 무관하게 pointerup 에서 닫는다 */
     if (pend.kind === 'sheet') {
       /* 가로가 세로보다 뚜렷하게 클 때만 넘기기로 본다 — 1.4배는 비스듬한

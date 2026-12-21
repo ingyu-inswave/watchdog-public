@@ -760,7 +760,7 @@ def test_띠_여유면_지금_속도와_써도_되는_속도를_문장으로(sho
     crowd(u, conn)
     pool_case(monkeypatch)
     got = band(show())
-    assert "다 차기 전에 풀린다" in got and "지금 시간당 4.0%씩 쓴다. 오늘 19시에 b가 풀릴 때까지 시간당 31%를 써도 안 찬다." in got
+    assert "자동 전환 계정 4개는 다 차기 전에 풀린다" in got and "지금 시간당 4.0%씩 쓴다. 오늘 19시에 b가 풀릴 때까지 시간당 31%를 써도 안 찬다." in got
     assert "자동 전환 계정 4개 가운데 3개는 다 썼고, 지금은 a 하나로 돈다." in got and "a 38%, 오늘 19시에 46%쯤" in got
     assert "5시간 창 모름 — 계정 값에 5시간 사용이 아직 없다" in got and "배" not in got          # 배수를 화면에 안 쓴다(판단 14)
 
@@ -801,10 +801,22 @@ def test_띠_곧_참과_다_참(show, u, conn, monkeypatch):
     publish([acct("a", 95, kst(70), active=True)])
     write_log([sample("a", epoch(NOW) - 3 * 3600, 85), sample("a", epoch(NOW), 95)])
     got = band(show())
-    assert "풀리기 전에 다 찬다 — 오늘 19시쯤" in got and "밑이어야 한다" in got      # 남은 5%p 를 시간당 3.3%p 로 1.5시간 → 18:56 → 19시쯤
+    assert "a는 풀리기 전에 다 찬다 — 오늘 19시쯤" in got and "밑이어야 한다" in got      # 남은 5%p 를 시간당 3.3%p 로 1.5시간 → 18:56 → 19시쯤
     publish([acct("a", 100, kst(5), active=True), acct("b", 100, kst(2))])
     got = band(show())
     assert "다 찼다 — 오늘 19시에 b가 풀린다" in got and "자동 전환 계정 2개가 모두 100%다." in got
+
+
+def test_제목은_어느_계정_이야기인지_말한다():
+    """시각은 풀 남은 양을 합친 셈이다 — 주어가 없으면 바로 아래 첫 행이 차는 때로 읽힌다(이슈 #20548)."""
+    at = epoch(NOW) + 3600
+    one = dict(active="edge<1", pool=("edge<1",), eta=at)
+    many = dict(one, pool=("edge<1", "b", "c"), switch=True)
+    assert up.pace_title(pace.Verdict("soon", **many), NOW) == "자동 전환 계정 3개를 합치면 풀리기 전에 다 찬다 — 오늘 18시쯤"
+    assert up.pace_title(pace.Verdict("room", **many), NOW) == "자동 전환 계정 3개는 다 차기 전에 풀린다"
+    assert up.pace_title(pace.Verdict("soon", **one), NOW) == "edge&lt;1은 풀리기 전에 다 찬다 — 오늘 18시쯤"
+    assert up.pace_title(pace.Verdict("soon", **dict(one, switch=True)), NOW) == "edge&lt;1은 풀리기 전에 다 찬다 — 오늘 18시쯤"    # 켜졌어도 셈한 계정이 하나면 이름
+    assert up.pace_title(pace.Verdict("room", **one), NOW) == "edge&lt;1은 다 차기 전에 풀린다"
 
 
 def test_띠_토큰_속도는_접이_안(show, u, conn, monkeypatch):
@@ -827,7 +839,7 @@ def test_띠와_계정_카드는_같은_때를_같은_시로_말한다(show, u, 
     publish([acct("a", 95, kst(70), active=True)])
     write_log([sample("a", epoch(NOW) - 3 * 3600, 85), sample("a", epoch(NOW), 95)])        # 18:56 에 다 찬다
     html = show()
-    assert "풀리기 전에 다 찬다 — 오늘 19시쯤" in band(html) and "오늘 19시쯤 100%" in band(html)
+    assert "a는 풀리기 전에 다 찬다 — 오늘 19시쯤" in band(html) and "오늘 19시쯤 100%" in band(html)
     assert "지금 속도면 오늘 19시쯤 다 찬다" in text(html)
     pool_case(monkeypatch)                                                                # edge 하나만 보면 — 접이와 계정 카드
     html = show()
@@ -843,7 +855,7 @@ def test_5시간_창_판정은_같은_값을_두_번_두지_않는다(show, u, c
                sample("a", epoch(NOW), 40, session=92)])
     html = show()
     got = band(html.split('id="pace-pick"')[0])                                    # 판(판 2)은 띠 왼쪽 글을 다시 싣는다 — 띠 몸만 센다
-    assert 'data-state="soon_session"' in html and "5시간 창이 오늘 18시쯤 찬다 — 18:26에 풀린다" in got
+    assert 'data-state="soon_session"' in html and "a의 5시간 창이 오늘 18시쯤 찬다 — 18:26에 풀린다" in got
     assert got.count("92%") == 1 and got.count("11%") == 1 and got.count("18:26") == 1, got
 
 

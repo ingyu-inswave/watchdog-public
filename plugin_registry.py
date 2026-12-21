@@ -368,7 +368,9 @@ class Reg:
         """보관 대장 자리(이슈 #2325). `spec` 의 칸과 검사는 `retention.make_place` 가 정본이다 — 여기서 미리 재서
         잘못된 자리는 등록 때 그 플러그인을 끈다. `path` 는 글자나 경로 함수다 — 함수는 등록 때 `make_place` 가 한 번
         불러 재고, 대장을 지을 때마다(`retention.plugin_places`) 다시 부른다(테스트 격리가 그 시점 값을 받게).
-        핵심 전용 칸(`age_filter`)은 받지 않는다."""
+        핵심 전용 칸(`age_filter`)은 받지 않는다. 이름으로 맞는 형제 폴더 여럿이 한 자리면 `members`(경로 목록 함수)를
+        적고, 지우지 않고 다른 디스크로 옮기는 자리면 `clean_verb`(「옮기기」)와 `clean_to`(`retention.check_clean_to`)를 적는다 —
+        셋 다 `retention.CLEAN_API >= 2` 인 관제소에만 있는 칸이라, 플러그인은 그 값을 먼저 보고 싣는다."""
         import retention
         retention.make_place(key, spec, source=f"plugin:{self.name}")
         if any(k == key for k, _s in self.retentions):

@@ -178,6 +178,15 @@ def canceled_after(conn, iid, at, log_id):
                         (iid, len(CANCEL_HEAD), CANCEL_HEAD, at, at, log_id)).fetchone() is not None
 
 
+def canceled_since_run(conn, iid):
+    """사람이 예약을 취소한 뒤로 한 번도 안 돌았나(이슈 #20579) — 그러면 지금 선 `hold:no-launch` 는 사람이 일부러 멈춘 것이다. 띄우면 그
+    표식이 떨어지므로, 취소 뒤에 세션이 떴으면 지금 표식은 그 뒤에 다른 손이 단 것이다."""
+    at = conn.execute("SELECT MAX(at) FROM issue_log WHERE issue_id=? AND substr(text, 1, ?)=?",
+                      (iid, len(CANCEL_HEAD), CANCEL_HEAD)).fetchone()[0]
+    return at is not None and conn.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND created>? LIMIT 1",
+                                           (iid, at)).fetchone() is None
+
+
 # ── 낱말 — 화면과 CLI 가 예약을 부르는 말은 여기 하나다 ─────────────────────
 
 def word(resv, today):

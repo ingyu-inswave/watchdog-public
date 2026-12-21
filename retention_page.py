@@ -13,12 +13,14 @@
 자리」 묶음). 묶음 머리 줄(`tr#disk-<슬러그>`)은 디스크 글(`retention.disk_text`)과 오늘 손으로 지운 기록 링크다. 묶음
 안은 크기 순이다. 칸은 자리·주인·처분(한 칸 두 줄)·현재 크기(둘째 줄 「상한 …」)·가장 오래된 것·주간 증가·정리 잡(잡 이름,
 「다음 … · 지난 …」)·상태·비우기. 비우기 칸은 `clean` 이 있고 정리 잡이 켜진 자리만 「지울 것 보기」 POST 폼
-(`retention-plan`, 재기만 한다)이고, 그 밖은 단추 없이 까닭 낱말이다.
+(`retention-plan`, 재기만 한다)이고, 그 밖은 단추 없이 까닭 낱말이다. 지우지 않고 다른 디스크로 옮기는 자리(`clean_verb`,
+이슈 #20588)는 「옮길 것 보기」이고 상세 줄 앞에 어디로 옮기고 언제 지우는지 선다.
 
 자리마다 줄이 둘이다 — 본 줄에는 짧은 칸만 두고(칸이 제 낱말보다 좁아지지 않게), 긴 글(비우기 까닭·일부만 잰 풀이·판정
 사유·측정 오류·나이 판정 밖·메모·실행기 상수·잡의 마지막 결과)은 그 밑 전폭 상세 줄에 둔다. 한 칸에 긴 글을 넣으면 실제
 자료에서 칸이 한 글자 폭으로 눌려 줄이 수백 px 로 늘었다(복사본 콘솔 1280px 실측). 본 줄의 `id` 가 대장 키라 알림
-링크(`/retention#<키>`)가 그 줄로 간다. 아래 절은 「손으로 지운 기록」(`id="cleaned"`)과 대장에 없는 큰 자리
+링크(`/retention#<키>`)가 그 줄로 간다. 아래 절은 「손으로 지운 기록」(`id="cleaned"`, 옮기는 자리나 옮긴 기록이
+있으면 「손으로 비운 기록」)과 대장에 없는 큰 자리
 (`id="unlisted"`). 900px 아래에서는 표 줄이 카드로 접힌다(칸 이름이 값 앞에 선다).
 
 폰 위쪽의 누르는 것(디스크 알약, 카드 안 「지울 것 보기」)은 `ui.PHONE_TOP["/retention"]` 에 까닭이 있다 — 결정 20485.14 의
@@ -137,6 +139,20 @@ def _slug(mount):
 
 # ── 디스크 묶음 ─────────────────────────────────────────────────────────
 
+def _live_path(p):
+    """자리가 놓인 디스크를 가릴 경로 — 지금 있는 것만, 없으면 빈 글. `members` 자리는 부모 폴더가 아니라 지금 있는 첫 항목이다
+    (부모에는 이 자리가 아닌 것도 산다 — 항목이 없으면 이 자리는 비어 있는 것이지 부모가 있는 것이 아니다)."""
+    if p.get("members"):
+        try:
+            found = retention.live_members(p)
+        except Exception as e:  # noqa: BLE001 — 플러그인 함수가 던져도 화면은 산다
+            print(f"[retention_page] members 를 못 읽었다({p.get('key')}): {e}", file=sys.stderr)
+            return ""
+        return found[0] if found else ""
+    path = p.get("path") or ""
+    return path if path and os.path.exists(path) else ""
+
+
 def disk_groups(pl, now=None):
     """자리를 놓인 디스크마다 묶는다 → `[{"mount": 글 | None, "row": df 행 | None, "places": [...]}]`.
 
@@ -147,8 +163,8 @@ def disk_groups(pl, now=None):
     del now
     groups, missing = {}, []
     for p in pl:
-        path = p.get("path") or ""
-        if not (path and os.path.exists(path)):
+        path = _live_path(p)
+        if not path:
             missing.append(p)
             continue
         mount = retention._mount_of(path)
@@ -172,7 +188,8 @@ def _today_link(rec):
     at = str(rec["start"].get("at") or "")
     hhmm = at[11:16] if len(at) >= 16 else ""
     c = rec["counts"]
-    text = f"오늘 {hhmm} 손으로 {int(c.get('removed') or 0)}개 · {retention.fmt_bytes(int(c.get('removed_bytes') or 0))} 지움"
+    text = (f"오늘 {hhmm} 손으로 {int(c.get('removed') or 0)}개 · {retention.fmt_bytes(int(c.get('removed_bytes') or 0))} "
+            + retention_clean.wording(rec["start"])("지움"))
     href = f"{retention_clean_page.RECORD_PREFIX}{int(rec['no'])}"
     return f'<a class="ret-today" href="{ui.esc(ui.url(href))}">{ui.icon("check_circle_outline")} {ui.esc(text)}</a>'
 
@@ -258,14 +275,17 @@ def _status_cell(v, m, job):
 def _clean(p, job):
     """비우기 칸 → (칸 HTML, 상세 줄 앞 조각 또는 빈 글, 폼인가)."""
     batch_href = (job or {}).get("href") or "/batch"
+    w = retention_clean.wording(p)
     if p.get("clean") or p.get("clean_off"):    # clean_off — 정리 잡이 꺼져 core_places 가 실행기를 비운 자리(판단 43)
         if p.get("clean") and (job or {}).get("enabled") is True:
-            return None, "", True
+            to = p["clean_to"]
+            return None, (f"<b>{ui.esc(to['name'])} 로 옮긴다</b> 원래 자리에 링크가 남고, 옮긴 뒤 {to['days']}일이 지나면 지운다"
+                          if to else ""), True
         lead = (f'<b>비우기 없음 · 정리 잡 꺼짐</b> 정리 잡이 꺼져 있어 다음 정리가 없다 — '
-                f'<a href="{ui.esc(ui.url(batch_href))}">배치 화면</a>에서 켜면 「지울 것 보기」가 선다')
+                f'<a href="{ui.esc(ui.url(batch_href))}">배치 화면</a>에서 켜면 「{w("지울 것 보기")}」가 선다')
         return "정리 잡 꺼짐", lead, False
-    if not os.path.exists(p.get("path") or ""):
-        short, long = "경로 없음", "경로가 없다 — 지울 것이 없다"
+    if not _live_path(p):
+        short, long = "경로 없음", w("경로가 없다 — 지울 것이 없다")
     elif p.get("clean_why"):
         short, long = p["clean_why"]["short"], p["clean_why"].get("long") or ""
     elif not p.get("runner"):
@@ -280,7 +300,7 @@ def _clean(p, job):
 
 def _plan_form(p, token):
     return (f'<form class="rc-plan" method="post" action="{ui.url("/op")}?name=retention-plan&amp;key={ui.esc(p["key"])}">'
-            f'{ui.hidden("token", token)}<button type="submit" class="btn sm ghost">지울 것 보기</button></form>'
+            f'{ui.hidden("token", token)}<button type="submit" class="btn sm ghost">{retention_clean.wording(p)("지울 것 보기")}</button></form>'
             f'{_sub("재 보기만 한다")}')
 
 
@@ -342,7 +362,7 @@ def _place_row(p, m, job, rounds, now, token):
     items = _detail_items(p, m, v, job, lead)
     owner = (f'<span class="ret-id">{ui.esc(p["owner"] or "주인 없음")}</span>{_sub(p["disposal"])}')
     main = (f'<tr id="{ui.esc(p["key"])}" class="ret-main{" has-detail" if items else ""}">'
-            + _td("자리", f'<b>{ui.esc(p["label"])}</b>{_sub(p["path"])}', "place")
+            + _td("자리", f'<b>{ui.esc(p["label"])}</b>{_sub(retention.place_where(p, m))}', "place")
             + _td("주인·처분", owner, "owner")
             + _td("현재 크기", ui.esc(size) + entries + _sub(_limit_text(p)), "num")
             + _td("가장 오래된 것", oldest, "num")
@@ -370,34 +390,45 @@ def _table(bodies, cols, cls=""):
 def _rec_state(rec):
     """기록 상태 → 알약 HTML."""
     state, c = rec["state"], rec["counts"]
-    end = rec.get("end") or {}
+    end, w = rec.get("end") or {}, retention_clean.wording(rec["start"])
     if state == "running":
-        return ui.pill("idle", "지우는 중", "hourglass_top")
+        return ui.pill("idle", w("지우는 중"), "hourglass_top")
     if state == "cut":
         return ui.pill("warn", "중간에 멈춤", "warning")
     if state == "busy":
-        return ui.pill("idle", "지우지 않음 — 정리 잡이 도는 중")
+        return ui.pill("idle", w("지우지 않음 — 정리 잡이 도는 중"))
     if state == "blocked":
-        return ui.pill("bad", "지우다 멈춤" if c.get("removed") else "지우지 않음", "report_problem") + (
+        return ui.pill("bad", w("지우다 멈춤" if c.get("removed") else "지우지 않음"), "report_problem") + (
             _sub(str(end.get("blocked") or "")))
     if c.get("failed"):
-        return ui.pill("bad", "일부 못 지움", "report_problem")
+        return ui.pill("bad", w("일부 못 지움"), "report_problem")
     if not c.get("removed"):
-        return ui.pill("idle", "지운 것 없음")                  # 남기거나 이미 없었던 것뿐 — 초록 「지움」이 아니다
-    return ui.pill("ok", "지움", "check_circle_outline")
+        return ui.pill("idle", w("지운 것 없음"))                  # 남기거나 이미 없었던 것뿐 — 초록 「지움」이 아니다
+    return ui.pill("ok", w("지움"), "check_circle_outline")
 
 
-def _rec_row(rec):
+def _kept_until(rec, now):
+    """옮긴 기록의 「HDD 에 <날짜> 까지」 — 지난 뒤에는 끝났다고 말한다. 옮긴 것이 없거나 지운 기록이면 빈 글."""
+    move = retention_clean.record_move(rec["start"])
+    if not move or not rec["counts"].get("removed"):
+        return ""
+    if _dt.datetime.fromtimestamp(now).date() > move["due"]:
+        return f"{move['name']} 에 둔 날 끝남({move['due']})"
+    return f"{move['name']} 에 {move['due']} 까지"
+
+
+def _rec_row(rec, now, count_col):
     start, c = rec["start"], rec["counts"]
+    w = retention_clean.wording(start)
     end = rec.get("end") or {}
     href = f"{retention_clean_page.RECORD_PREFIX}{int(rec['no'])}"
     label = start.get("label") or start.get("key") or ""
-    notes = []
+    notes = [x for x in (_kept_until(rec, now),) if x]
     if c.get("kept"):
         names = " · ".join(str(x) for x in (c.get("kept_names") or ()) if x)
         notes.append(f"남김 {int(c['kept'])}" + (f" — {names}" if names else ""))
     if c.get("failed"):
-        notes.append(f"못 지움 {int(c['failed'])}")
+        notes.append(f"{w('못 지움')} {int(c['failed'])}")
     if c.get("unknown"):
         notes.append(f"결과 모름 {int(c['unknown'])}")
     if c.get("skipped"):
@@ -406,7 +437,7 @@ def _rec_row(rec):
     if before and after:
         disk = retention.disk_change_text(before, after)
     elif before:
-        disk = f"지우기 전 {retention.disk_text(before)}"
+        disk = f"{w('지우기 전')} {retention.disk_text(before)}"
     else:
         disk = "—"
     where = (f'<a href="{ui.esc(ui.url(href))}">{ui.esc(label)}</a>'
@@ -414,20 +445,24 @@ def _rec_row(rec):
     return ('<tr class="ret-main">'
             + _td("때", ui.ts(start.get("at")))
             + _td("자리 · 결과", where, "place")
-            + _td("지운 수", ui.esc(f"{int(c.get('removed') or 0):,}개"), "num")
+            + _td(count_col, ui.esc(f"{int(c.get('removed') or 0):,}개"), "num")
             + _td("크기", ui.esc(retention.fmt_bytes(int(c.get("removed_bytes") or 0))), "num")
             + _td("디스크 남은 자리", ui.esc(disk), "owner")
             + "</tr>")
 
 
-def _records_section(recs):
-    out = ['<h2 id="cleaned" class="sect ret-h">손으로 지운 기록</h2>']
+def _records_section(recs, pl, now):
+    """기록 절. 옮기는 자리가 대장에 있거나 보이는 기록에 옮긴 것이 있으면 두 갈래를 함께 부르는 「비운」이다(설계 판단 70)."""
+    both = any(retention_clean.is_move(x) for x in [*pl, *(r["start"] for r in recs)])
+    did, do_, look = ("비운", "비우면", "「지울 것 보기」·「옮길 것 보기」") if both else ("지운", "지우면", "「지울 것 보기」")
+    count_col = f"{did} 수"
+    out = [f'<h2 id="cleaned" class="sect ret-h">손으로 {did} 기록</h2>']
     if not recs:
-        out.append(f'<div class="ret-empty">{ui.icon("receipt_long")}<span>「지울 것 보기」에서 지우면 여기에 '
-                   '때·자리·개수·크기와 지운 목록이 남는다. 정리 잡이 지운 양은 자리마다 「정리 잡」 칸과 '
+        out.append(f'<div class="ret-empty">{ui.icon("receipt_long")}<span>{look}에서 {do_} 여기에 '
+                   f'때·자리·개수·크기와 {did} 목록이 남는다. 정리 잡이 {did} 양은 자리마다 「정리 잡」 칸과 '
                    f'<a href="{ui.esc(ui.url("/batch"))}">배치 화면</a>에 있다.</span></div>')
         return "".join(out)
-    out.append(_table([[_rec_row(r) for r in recs]], ("때", "자리 · 결과", "지운 수", "크기", "디스크 남은 자리"), "ret-rec"))
+    out.append(_table([[_rec_row(r, now, count_col) for r in recs]], ("때", "자리 · 결과", count_col, "크기", "디스크 남은 자리"), "ret-rec"))
     return "".join(out)
 
 
@@ -502,13 +537,16 @@ def render(now=None, token=""):
         parts.append(ui.empty("측정 기록이 아직 없다 — 배치 잡 「보관 자리 크기 재기」가 매일 03:50 에 잰다"))
     for e in errors + list((last or {}).get("ledger_errors") or ()):
         parts.append(f'<p class="meta">{ui.pill("warn", "대장 항목 건너뜀")} {ui.esc(e)}</p>')
+    # 옮기는 자리는 상한까지 앞당겨 비우기도 한다(결정 20588.2) — 그런 자리가 있는 대장에서 「알림 문턱」은 틀린 글이다
+    tail = ("상한을 넘으면 알린다. 상한까지 앞당겨 비우는 자리는 그 자리 글에 적혀 있다. 「옮길 것 보기」가 있는 자리는 지우지 않고 "
+            "다른 디스크로 옮긴다." if any(retention_clean.is_move(p) for p in pl) else "상한은 알림 문턱이다.")
     parts.append('<p class="ret-note">자리는 놓인 디스크마다 묶었다. 「지울 것 보기」는 그 자리 정리 잡과 같은 기준으로 지금 '
-                 '지울 수 있는 것을 재 본다 — 지우는 것은 목록과 확인을 거친 뒤다. 상한은 알림 문턱이다.</p>')
+                 '지울 수 있는 것을 재 본다 — 지우는 것은 목록과 확인을 거친 뒤다. ' + tail + "</p>")
     bodies = [[_group_head(g, today)]
               + [_place_row(p, measured.get(p["key"]), jobs.get(p["key"]), good, now, token) for p in g["places"]]
               for g in groups]
     parts.append(_table(bodies, COLS))
-    parts.append(_records_section(recs))
+    parts.append(_records_section(recs, pl, now))
     parts.append(_unlisted(last))
     parts.append("</div>")
     return "".join(parts)

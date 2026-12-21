@@ -166,6 +166,10 @@
 <span class="msr" aria-hidden="true">forum</span>
 <span class="l">대화 목록</span>
 </button>
+<button type="button" class="tk-mi" role="menuitem" data-fold="4" data-th="menu" aria-haspopup="dialog" hidden>
+<span class="msr" aria-hidden="true">tune</span>
+<span class="l">보기 설정</span>
+</button>
 <hr class="tk-mgd" role="separator">
 <button type="button" class="tk-mi tk-mgd" role="menuitem" data-ss-open=".tk-dmore">
 <span class="msr" aria-hidden="true">screenshot_monitor</span>
@@ -507,7 +511,7 @@
 <div class="ptr" aria-hidden="true">
 <span class="msr" aria-hidden="true">refresh</span>
 </div>
-<a class="secbtn" href="/secretary" role="button" data-sec data-slot="secretary" aria-label="조수" aria-pressed="false" aria-description="길게 누르면 대화로 바뀐다" draggable="false">
+<a class="secbtn" href="/secretary" role="button" data-sec data-slot="secretary" aria-label="조수" aria-pressed="false" aria-haspopup="menu" aria-description="길게 누르면 조수·대화·지원 가운데 고른다" draggable="false">
 <span class="bi">
 <span class="msr" aria-hidden="true">room_service</span>
 <span class="sx" hidden>

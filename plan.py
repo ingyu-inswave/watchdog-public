@@ -981,6 +981,16 @@ def remember_loc(query, keys):
     return "/plan" + ("?" + "&".join(keep) if keep else "")
 
 
+def _nav_views():
+    """하단 「일정」 칸의 보기(이슈 #20564) — 등록부 보기(월·주·일)와 코어 「간트」. 등록 보기는 플러그인이 늦게 싣는 것이라 부를 때 읽는다.
+    주소는 폰 주소다 — `remember=1` 을 싣지 않는다(폰 기억은 기기마다라 서버 기억을 덮으면 안 된다, `_phone_view_js`)."""
+    import plugin_registry      # 지연 — 등록부는 플러그인을 싣는 쪽이라 이 모듈이 뜰 때 끌어오지 않는다
+    return tuple((f"/plan?view={v.key}", v.label) for v in plugin_registry.screen_views("/plan")) + ((f"/plan?view={GANTT}", "간트"),)
+
+
+ui.set_nav_views("/plan", _nav_views)
+
+
 def view_bar(view, views, *, scan=False, keep="", cap=""):
     """머리 줄 `.wf-bar` — 보기 나눔 단추(월·주·일은 등록부 보기, 마지막이 코어 「간트」)와 ⋯.
 

@@ -1,7 +1,7 @@
 /* Git 작업대 화면 꼴(이슈 #20182 판 1·2) — 시안 `specs/2026-12-09-gitbench-20182-mockups/work/app.css` 를 옮겼다.
    색은 셸 `web/shell.css` `:root` 토큰만 쓴다(새 색 값 없음, 섞은 것 둘). 본문 14px(판단 27), 행 높이 데스크톱 32·폰 48(판단 28).
-   기기 판정은 스크립트가 한다(`ux-profile.md` 5절 질의 하나) — 뿌리에 `gb-desk`·`gb-phone` 을 단다. 좁은 데스크톱(마우스, 1180 미만)만
-   폭 질의로 가른다(판단 3). */
+   기기 판정은 스크립트가 한다(`ux-profile.md` 5절 질의 하나) — 뿌리에 `gb-desk`·`gb-phone` 을 단다. 좁은 데스크톱(마우스)만
+   폭 질의로 가른다 — 1180 미만은 두 칸(판단 3), 768 미만은 한 칸으로 쌓기(이슈 #20503). */
 .gb-app{--gb-row:32px;--gb-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"D2Coding",monospace;
   --hover-bg:color-mix(in srgb, var(--text) 5%, transparent);
   font-size:calc(14px * var(--uz, 1));line-height:1.5;letter-spacing:0;word-break:keep-all;overflow-wrap:anywhere;color:var(--text)}
@@ -308,6 +308,31 @@
   .gb-app.gb-desk .gb-pane.gb-log-pane{border-right:0;border-bottom:1px solid var(--border)}
   .gb-app.gb-desk .gb-panes.gb-diffmode{grid-template-rows:minmax(0,1fr)}
   .gb-app.gb-desk .gb-panes.gb-diffmode .gb-pane{grid-row:auto}
+}
+/* 아주 좁은 마우스 창(768 미만, 이슈 #20503) — 트리 240 옆에 커밋 표를 두면 390 에서 제목 칸이 0px 이다. 세 칸을 세로로 쌓고 쪽이 스크롤한다.
+   트리·커밋은 제 높이 안에서 스크롤하고(커밋 더 읽기가 그 스크롤을 본다) 상세는 다 펼친다. 터치 폰은 `gb-phone` 이라 여기 안 든다 */
+@media (max-width:767px){
+  .gb-app.gb-desk .gb-panes,.gb-app.gb-desk .gb-panes.gb-diffmode{height:auto;grid-template-columns:minmax(0,1fr);grid-template-rows:none}
+  .gb-app.gb-desk .gb-panes .gb-pane,.gb-app.gb-desk .gb-panes.gb-diffmode .gb-pane{grid-row:auto;border-right:0;border-bottom:1px solid var(--border);
+    max-height:calc(200px * var(--uz, 1))}
+  .gb-app.gb-desk .gb-panes .gb-pane.gb-log-pane{max-height:calc(360px * var(--uz, 1))}
+  .gb-app.gb-desk .gb-panes .gb-pane:last-child{border-bottom:0;max-height:none}
+  .gb-app.gb-desk .gb-panes.gb-diffmode .gb-pane:last-child{max-height:var(--gb-h,560px)}
+  .gb-app.gb-desk .gb-panes .gb-pscroll{overscroll-behavior:auto}
+  /* 커밋을 누르면 스크립트가 상세 머리를 화면에 들인다 — 아래로 260px(하단 탭 포함)을 남겨 제목과 바뀐 파일이 함께 선다 */
+  .gb-app.gb-desk .gb-panes .gb-det-pane{min-height:calc(280px * var(--uz, 1))}
+  .gb-app.gb-desk .gb-panes .gb-det-pane .gb-pbar{scroll-margin-bottom:260px}
+}
+/* 600 미만 — 커밋 행을 폰 목록과 같은 두 줄로(제목 한 줄, 작성자·날짜 한 줄). 머리 줄은 화면에서만 숨긴다 */
+@media (max-width:599px){
+  .gb-app.gb-desk table.gb-log,.gb-app.gb-desk table.gb-log tbody{display:block}
+  .gb-app.gb-desk table.gb-log thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .gb-app.gb-desk table.gb-log tr.gb-r{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;padding:4px 8px;border-bottom:1px solid var(--border)}
+  .gb-app.gb-desk table.gb-log tr.gb-r td{display:block;width:auto;height:auto;padding:0}
+  .gb-app.gb-desk table.gb-log tr.gb-r td:first-child{grid-column:1/-1}
+  .gb-app.gb-desk table.gb-log tr.gb-r:hover{background:var(--hover-bg)}
+  .gb-app.gb-desk table.gb-log tr.gb-r.gb-sel{background:var(--sel-bg)}
+  .gb-app.gb-desk table.gb-log tr.gb-r td,.gb-app.gb-desk table.gb-log tr.gb-r:hover td{background:transparent}
 }
 
 /* ── 폰 — 쌓기 넷: 브랜치 > 커밋 > 커밋 상세 > 차이(판단 12) ── */

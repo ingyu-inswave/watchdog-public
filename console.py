@@ -1449,7 +1449,12 @@ def render_disk(rounds=None):
         g = it.get("growth")
         grow = "" if g is None else f' title="주간 {"+" if g >= 0 else ""}{ui.esc(retention.fmt_bytes(g))}"'
         tag = ' <span class="tag">대장 밖</span>' if it["key"] is None else ""
-        rows.append(f'<tr><td>{ui.esc(_home_path(it["path"]))}{tag}</td>'
+        if "members" in it:
+            # 항목 자리는 부모 폴더 전체가 아니다 — 자리 이름에 「<부모> 안 n개」를 붙여 부모가 그 크기로 읽히지 않게 한다.
+            name = f'{ui.esc(it["label"])} <span class="tag">{ui.esc(retention.members_where(_home_path(it["path"]), it["members"]))}</span>'
+        else:
+            name = ui.esc(_home_path(it["path"]))
+        rows.append(f'<tr><td>{name}{tag}</td>'
                     f'<td class="n"{grow}>{ui.esc(retention.fmt_bytes(it["bytes"]))}</td></tr>')
     if last is None:
         table = '<p class="meta">어디가 찼는지는 아직 측정 전 — 「보관 자리 크기 재기」가 매일 03:50 에 잰다</p>'
@@ -4099,6 +4104,8 @@ def target_ctx(key, *, agents=None):
                       "deskwin": ui.desk_window(),
                       # 폰 하단 끝 단추에 둔 것(이슈 #20544) — 지은 문서의 단추가 이 값이다
                       "slot": ui.phone_slot(),
+                      # 켜진 하단 탭을 다시 누르면(이슈 #20564) — 지은 문서의 `<nav data-retap>` 가 이 값이다. 바꾸면 다시 지어진다
+                      "retap": ui.nav_retap(),
                       # 내 링크(이슈 #20434) — 더하면 미리 지은 화면의 메뉴에도 선다
                       "links": ui.links_shell()},
             # 갱신이 실패 중인 캐시 이름 — 실패 기억은 이 프로세스 메모리라 짓기 프로세스는 그 낡음 알림을 못 그린다(miss 로 돌린다)
@@ -4173,9 +4180,11 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
             ui.set_domain_up_source(lambda: up)
         pop = shell.get("popout") or {}
         if pop and pop != ui.popout_shell():       # 따로 열기 단추·창 크기(이슈 #20297) — 저장 뒤 짓기 프로세스도 따라온다
-            ui.set_popout(bool(pop.get("btn", True)), pop.get("size") or "mid")
+            ui.set_popout(bool(pop.get("btn", True)), pop.get("size") or "mid",
+                          "window" if pop.get("code", True) else "page")
         ui.set_desk_window(shell.get("deskwin"))   # 데스크톱 창 꼴(이슈 #20445 판 2) — 칸 문서 머리의 조수 단추가 이 값을 따른다
         ui.set_phone_slot(shell.get("slot"))       # 폰 하단 끝 단추(이슈 #20544)
+        ui.set_nav_retap(shell.get("retap"))       # 켜진 하단 탭을 다시 누르면(이슈 #20564)
         mine_links = shell.get("links") or []
         if mine_links != ui.links_shell():         # 내 링크(이슈 #20434) — 더하고 지운 것을 짓기 프로세스도 따라온다
             ui.set_my_links(mine_links)

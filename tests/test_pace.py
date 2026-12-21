@@ -225,7 +225,7 @@ def test_limit_line_carries_the_verdict_the_level_and_the_pick(conn):
     write_log([sample("a", NOW - 3 * H, 26), sample("a", NOW, 38)])        # 12%p/3시간 = 4.0, 남은 62 / 12시간 = 5.2 → room
     got = pace.limit_line(now=NOW)
     line = got.split('class="card pace-ln"', 1)[1].split("</a>", 1)[0]
-    assert 'href="/usage#pace"' in line and "다 차기 전에 풀린다" in line and "처리량 자동 · 보통" in line and "지금 시간당 4.0%" in line
+    assert 'href="/usage#pace"' in line and "a는 다 차기 전에 풀린다" in line and "처리량 자동 · 보통" in line and "지금 시간당 4.0%" in line
     assert got.count('class="card pace-ln"') == 1 and 'id="pace-pick"' in got and 'data-pact="pace"' in got
     assert '<input type="hidden" name="back" value="/infra/claude">' in got
     tracker.setting_set(conn, "launch.pace", "stop")

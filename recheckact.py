@@ -66,10 +66,11 @@ def _blank(row):
 
 
 def dest(conn, row, now):
-    """날짜를 지우면 가는 구획 이름 — 「진행 중」·「예약」·「내 차례」·「대기」. 표식을 다는 이슈는 늘 「대기」다."""
+    """날짜를 지우면 가는 구획 이름 — 「진행 중」·「예약」·「내 차례」·「대기」. 표식을 다는 이슈는 표식이 선 뒤로 재서 「사람이 띄울
+    판」의 자리(내 차례, 일부러 미룬 것이면 대기 — `chain_state.manual_mine`, 이슈 #20579)를 말한다."""
     row2 = _blank(row)
-    if needs_manual(conn, row2, now):
-        return _BUCKET_NAME["wait"]
+    if needs_manual(conn, row2, now) and tracker.NO_LAUNCH_TAG not in _tags(row2):
+        row2["tags"] = tracker.norm_tags(",".join((*_tags(row2), tracker.NO_LAUNCH_TAG)))
     try:
         turn = chain_state.kind_of(conn, row2, live=None, today=_today(now))
         got = flow.bucket_if(conn, row2, turn, now=now)
@@ -81,7 +82,7 @@ def dest(conn, row, now):
 def clear_note(conn, row, now):
     """창의 지우는 줄 아래 글(4.2 「지우는 줄」)."""
     if needs_manual(conn, _blank(row), now):
-        return "기다리는 것과 첫날도 지운다. 「대기」로 가고 직접 띄울 때까지 안 뜬다"
+        return f"기다리는 것과 첫날도 지운다. 「{dest(conn, row, now)}」로 가고 직접 띄울 때까지 안 뜬다"
     return f"기다리는 것과 첫날도 지운다. 「{dest(conn, row, now)}」로 간다"
 
 
@@ -162,7 +163,6 @@ def clear(conn, iid, *, was, now):
         if was_of(row) != (was or ""):
             return 409, STALE, {}
         manual = needs_manual(conn, _blank(row), now)
-        to = _BUCKET_NAME["wait"] if manual else where
         tagged = manual and tracker.add_issue_tag(conn, iid, tracker.NO_LAUNCH_TAG, commit=False)
         prev = tracker.recheck_clear(conn, iid, commit=False)
         if prev is None:
@@ -170,7 +170,7 @@ def clear(conn, iid, *, was, now):
         undo = {"act": "undo", "until": prev[0], "since": prev[1], "note": prev[2], "cur": "|"}
         if tagged:
             undo["tag"] = "1"
-        return 200, f"날짜를 지웠다 · 「{to}」에 있다", {"head": head(row), "undo": undo}
+        return 200, f"날짜를 지웠다 · 「{where}」에 있다", {"head": head(row), "undo": undo}
     return _locked(conn, iid, work)
 
 

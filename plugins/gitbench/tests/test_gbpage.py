@@ -679,6 +679,19 @@ def test_js_phone_back_ends_select_mode():
     assert "history.back()" in _fn(src, "dropSelEntry")
 
 
+def test_css_narrow_mouse_window_stacks_panes():
+    """마우스 창 768 미만은 세 칸을 쌓고 600 미만은 커밋 행을 두 줄로(이슈 #20503) — 트리 240 옆이면 390 에서 제목 칸이 0px 이다.
+    1180 미만 두 칸 규칙과 선택자 무게가 같으므로 그 뒤에 와야 이긴다."""
+    css = _src(CSS).replace(" ", "")
+    two, one, row = (css.index("@media(max-width:1179px){"), css.index("@media(max-width:767px){"),
+                     css.index("@media(max-width:599px){\n.gb-app.gb-desktable.gb-log"))
+    assert two < one < row
+    assert "{height:auto;grid-template-columns:minmax(0,1fr);grid-template-rows:none}" in css[one:row]
+    assert ".gb-app.gb-desktable.gb-logtr.gb-rtd:first-child{grid-column:1/-1}" in css[row:]
+    # 쌓으면 상세가 화면 아래 밖이다 — 커밋을 누를 때 스크립트가 같은 폭에서 상세 머리를 들인다
+    assert _src(JS).count("matchMedia('(max-width:767px)')") == 1
+
+
 def test_css_result_column_ellipsis():
     """수리 1 — 결과 열(120px)에 「올림 1234개」 같은 긴 수가 넘치지 않게 줄임표(전체 글은 title)."""
     src, css = _src(JS), _src(CSS).replace(" ", "")

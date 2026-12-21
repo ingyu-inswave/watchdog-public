@@ -32,6 +32,7 @@ import codeinbox
 import codeopen
 import codetrace
 import config
+import docsections
 import pathrule
 import fetchstate
 import gitlog
@@ -1465,6 +1466,9 @@ def code_lines(path, text):
 
 
 _LN_RE = re.compile(r'^<div class="l" id="L\d+"><span class="ln">\d+</span>')
+
+
+_LN_ID_RE = re.compile(r'^<div class="l" id="L(\d+)">')
 
 
 def _renumber(lines, start):
@@ -3164,7 +3168,8 @@ def render_trace(spec, ref, sha, snap, path, q):
 def _md_links(spec, ref, snap, path, q, wtv=None):
     """코드 화면 md 렌더의 상대 링크 고리(이슈 #20402, 문서 화면 선례는 `docs_page._rel_href`). `[글](경로)` 의 경로를 이 md
     파일의 디렉터리 기준으로 풀어, 같은 저장소·같은 판에 파일이 있으면 그 blob 주소, 폴더면 tree 주소를 낸다. 저장소 밖으로
-    나가거나 그 판에 없는 경로는 None(글자로 남는다 — 죽은 링크를 안 만든다). 렌더 보기엔 머리글 id 가 없어 닻은 버린다.
+    나가거나 그 판에 없는 경로는 None(글자로 남는다 — 죽은 링크를 안 만든다). 렌더 보기가 머리글 id 와 줄 닻(`#L<n>`)을 달므로(이슈
+    #20571) 행선지가 `.md` blob 이면 `#닻` 을 붙여 낸다. 다른 파일·폴더는 닻을 버린다(그 화면엔 머리글 id 가 없다).
     작업 트리 모드면 스냅샷에 없는 새 파일(`wtv.new_files`)도 행선지로 친다. 「커밋본 보기」(`wt=0`)는 그 뜻을 싣는다."""
     key = spec["key"]
     base = posixpath.dirname(path)
@@ -3184,7 +3189,7 @@ def _md_links(spec, ref, snap, path, q, wtv=None):
         return p in dirs[0]
 
     def href(target):
-        raw = str(target or "").partition("#")[0]
+        raw, _, frag = str(target or "").partition("#")
         if not raw or "\\" in raw or "\0" in raw:
             return None
         full = posixpath.normpath(posixpath.join(base, raw))
@@ -3195,7 +3200,8 @@ def _md_links(spec, ref, snap, path, q, wtv=None):
         if full == ".":
             return url(key, ref, "tree", wt=wt0)
         if not raw.endswith("/") and (full in snap.fileset or full in extra):
-            return url(key, ref, "blob", full, wt=wt0)
+            got = url(key, ref, "blob", full, wt=wt0)
+            return f"{got}#{frag}" if frag and full.lower().endswith(".md") else got
         if is_dir(full):
             return url(key, ref, "tree", full, wt=wt0)
         return None
@@ -3294,7 +3300,12 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
         # 렌더가 접이로 내려간다. 되돌아가는 손잡이(「렌더」)는 같은 자리에 선다.
         lines, mode = code_lines(path, text)
         # 읽는 글이라 폭을 묶는다(`.mdread`, 이슈 #2310 판단 13) — 코드·표·미리보기는 폭 전부다.
-        md_body = mdrender.md_html(text, links=_md_links(spec, ref, snap, path, q, wtv))
+        # 머리글 id 는 `/docs` 와 같은 길(Slugger + plain_heading)이고, 줄 닻 `id="L<n>"` 은 기본(렌더) 모드만 단다 — 원문 모드는
+        # 코드 줄이 그 id 를 가지니 렌더 접이엔 안 단다(이슈 #20571, `esq-view <md>:<줄>` 주소가 렌더 블록에 닿게).
+        slugger = docsections.Slugger()
+        md_body = mdrender.md_html(
+            text, anchors=lambda raw: slugger(docsections.plain_heading(raw)),
+            links=_md_links(spec, ref, snap, path, q, wtv), line_ids=not md_src)
         rendered = f'<div class="card mdread">{md_body}</div>'
         if md_src:
             find = _first(q, "f").strip()[:codecache.Q_MAX]
@@ -3316,7 +3327,10 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
                 rendered = f'<div class="card wtcode wtmd mdread">{md_body}</div>'
             # 이 화면엔 BLOB_JS 조차 없다(위 주석 "스크립트 없음") — 그래도 작업
             # 트리 모드면 wt.js 한 줄은 필요하다(본문 끝에 붙인다, 브리프 Step 3).
-            body += rendered + _fold("mdraw", "원문", _code_block(lines, mode)) + wt_js_tag
+            # 렌더 카드가 줄 닻을 가졌으니 접힌 원문 줄은 id 를 뗀다(같은 id 가 둘이면 주소가 접힌 쪽으로 간다)
+            # — 번호는 `data-n` 으로 남긴다: 코멘트 바구니(web/tray.js)가 접이 안 줄을 그것으로 담는다
+            raw_lines = [_LN_ID_RE.sub(r'<div class="l" data-n="\1">', ln, count=1) for ln in lines]
+            body += rendered + _fold("mdraw", "원문", _code_block(raw_lines, mode)) + wt_js_tag
     elif kind == "html":
         # **코드가 기본이고 미리보기는 접어 둔다**(#717 눈 게이트 A=1, 2026-09-22).
         # md 는 렌더 우선 그대로다 — md 는 읽는 문서고, 이 저장소의 html 은

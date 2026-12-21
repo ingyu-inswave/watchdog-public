@@ -31,7 +31,7 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 | [`docs/dev-standards.md`](docs/dev-standards.md) | **관제소 개발 표준 목차**(이슈 #20292) — 규칙마다 정본 자리와 막는 시험. 키보드·폰과 데스크톱 규칙의 정본이고, 나머지는 정본을 가리킨다. 화면을 고치기 전에 연다 |
 | [`docs/guide-authoring.md`](docs/guide-authoring.md) | 안내서 쓰는 법(이슈 #1621) — 독자 길 표, 절의 꼴, `ui` 표기와 `data-example`, 머리 세 줄(확인 표식 옮기는 법), 공통 셸(`docs/_guide.css`·시리즈 띠)과 캡처 자리(`docs/guide-img/`), 화면 덮임 장부 `docs/guide-exclusions.toml`, 문체, 독자 검증. 그물은 `tests/test_guides.py` |
 | [`docs/components.md`](docs/components.md) | `## 구성요소` 표에서 분리한 파일별 노하우 |
-| [`docs/monitoring.md`](docs/monitoring.md) | 점검 세트(wg_tunnel·edgesquare_dev·disk 와 자체 점검) · 상태 전이 알림(소음 억제) |
+| [`docs/monitoring.md`](docs/monitoring.md) | 점검 세트(wg_tunnel·edgesquare_dev·disk·disk_urgent 와 자체 점검) · 상태 전이 알림(소음 억제) |
 | [`docs/console-screens.md`](docs/console-screens.md) | 웹 콘솔 화면별 노하우 — 이슈 트래커·결과 리포트·홈 타일·인박스·회차 카드·`/assist`·fragment 캐시·배포 사본·세션 목록 `/sessions`. 접힌 화면(`/work`·`/ai`·`/verdict`)과 그 까닭도 여기 |
 | [`docs/sessions.md`](docs/sessions.md) | `claude --bg` 세션 CLI 계약 — 발사 출력 id8·`stop` rc 함정·`agents --json` 캐시·정리 화이트리스트·env 2종 |
 | [`docs/console-paths.md`](docs/console-paths.md) | 명령 경로(token·soft·hard)·웹 콘솔 입력 경로·일일 브리핑·팀 서버와 자기 PC 경계·위치 글자 자리표시자 — 본체에서 옮긴 세부(이슈 #20344) |

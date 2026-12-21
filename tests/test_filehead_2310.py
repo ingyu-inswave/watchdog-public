@@ -150,6 +150,10 @@ def test_failed_worktree_lookup_stays_on_the_phone(changes_wt, monkeypatch):
 
 def test_reading_width_is_only_for_rendered_md(repo):
     assert _rule(ui.CSS, ".mdread>.md")["max-width"] == "880px"
+    # 줄 닻·머리글 id 로 닿은 블록(이슈 #20571) — `.mdread` 범위 안에서만 칠하고 맨 위에 붙지 않게 간격을 둔다
+    assert _rule(ui.CSS, ".mdread .mdln,.mdread :is(h3,h4,h5,h6)[id]")["scroll-margin-top"] == "16px"
+    hit = _rule(ui.CSS, ".mdread :is(p,li,blockquote,h3,h4,h5,h6):has(>.mdln:target),.mdread :is(h3,h4,h5,h6):target")
+    assert hit["background"] == "var(--mark-bg)"
     assert _page("/code/edge/main/blob/doc/r.md").count('class="card mdread"') == 1
     for p in ("src/A.java", "data/d.json", "data/t.csv", "notes.txt", "img/x.png"):
         assert "mdread" not in _page(f"/code/edge/main/blob/{p}"), p

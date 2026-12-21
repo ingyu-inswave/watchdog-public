@@ -18,6 +18,10 @@
   번호 `no` 는 두 벌의 마지막 번호 + 1 이다.
 - 자식 유닛 출력 `RETENTION_DIR/clean.log`.
 
+옮기는 자리(이슈 #20588): 자리의 `clean_verb`·`clean_to` 를 목록 파일과 기록 시작 줄에 옮겨 적고, 화면과 까닭 글은 그 줄만 읽는다
+(`wording`·`move_of`) — 플러그인을 끄거나 날수를 바꿔도 옛 기록의 말이 바뀌지 않는다. 두 칸이 없는 옛 줄은 「지우기」다. 파일·상태·
+유닛은 두 갈래가 같고, 옮긴 폴더의 자리는 항목 줄 `removed` 의 `why` 로 온다.
+
 안전 상수는 코드 상수다(설정 항목이 아니다 — 풀면 막으려던 사고가 돌아온다). 시험은 진짜 유닛을 띄우지 않는다:
 `SPAWN` 을 대역으로 바꾸고, `_systemd_run` 은 pytest 안이면 `wdhome.LiveStateInTest` 를 던진다.
 """
@@ -83,6 +87,49 @@ def list_href(key, list_id):
 
 def record_href(no):
     return f"{RECORD_PATH}{int(no)}"
+
+
+# ── 지우기·옮기기 글 ───────────────────────────────────────────────────
+
+_MOVE_SYLLABLE = {"우": "기", "울": "길", "운": "긴", "움": "김", "웠": "겼"}
+
+
+def is_move(line):
+    """자리·목록 문서·기록 시작 줄이 옮기는 쪽인가 — 칸이 없거나 깨졌으면 아니다."""
+    return (line or {}).get("clean_verb") == retention.CLEAN_MOVE
+
+
+def wording(line):
+    """그 줄의 말로 글을 내는 함수. 코드에는 지우는 자리의 글을 적고, 옮기는 줄이면 「지우다」의 활용꼴을 「옮기다」로 바꿔 낸다
+    (「지울 것」 → 「옮길 것」). 지우는 줄에서는 받은 글 그대로다.
+
+    **코드에 적힌 글에만 쓴다** — 이슈 제목·까닭처럼 밖에서 온 글을 넣으면 남의 말이 바뀐다. HDD 사본을 「지운다」는 글도 넣지 않는다."""
+    if not is_move(line):
+        return lambda text: text
+    return lambda text: re.sub("지([우울운움웠])", lambda m: "옮" + _MOVE_SYLLABLE[m.group(1)], text)
+
+
+def move_of(line, at):
+    """옮기는 줄의 받는 곳 `{"name", "root", "due", "least"}` 또는 None — `due` 는 되찾을 수 있는 마지막 날, `least` 는 자리가 모자라도
+    지키는 마지막 날(`date`)이고 `at`(epoch 초)의 날짜부터 센다. 지우는 줄이거나 칸·때가 깨졌으면 None 이다(화면은 그 글만 뺀다)."""
+    if not is_move(line) or at is None:
+        return None
+    try:
+        to = retention.check_clean_to(line.get("clean_to"))
+        day = _dt.datetime.fromtimestamp(at).date()
+        return {"name": to["name"], "root": to["root"], "due": day + _dt.timedelta(days=to["days"]),
+                "least": day + _dt.timedelta(days=to["min_days"])}
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def record_move(start):
+    """기록 시작 줄의 `move_of` — 옮기기 시작한 날부터 센다."""
+    return move_of(start, _started_epoch(start))
+
+
+def _verb_fields(line):
+    return {"clean_verb": line.get("clean_verb") or retention.CLEAN_DELETE, "clean_to": line.get("clean_to")}
 
 
 # ── 검증(ops params) ──────────────────────────────────────────────────
@@ -480,6 +527,15 @@ def _place_why(place):
     return ""
 
 
+CHANGED_WHY = "목록을 잰 뒤 이 자리의 방식이 바뀌었다 — 다시 잰다"
+
+
+def _way_changed(line, place):
+    """목록·기록 시작 줄이 적어 둔 방식(말·받는 곳·날수)이 지금 자리의 것과 다른가 — 두 칸이 없는 옛 줄은 「지우기」·받는 곳 없음이다.
+    사람이 확인한 글(「되찾을 수 있다」 또는 「되돌릴 수 없다」)과 실행기가 하는 일이 갈라지지 않게 재기 뒤 바뀐 것을 막는다."""
+    return _verb_fields(line) != _verb_fields(place)
+
+
 def _list_why(doc, key, now):
     if doc is None or doc.get("key") != key:
         return "목록이 없다 — 다시 재 주세요"
@@ -502,11 +558,11 @@ def _skip_why(doc, skip):
     except ValueError:
         return "뺀 줄 번호가 목록 밖이다"
     if not items:
-        return "뺀 뒤 지울 것이 없다"
+        return wording(doc)("뺀 뒤 지울 것이 없다")
     return ""
 
 
-def _log_why():
+def _log_why(doc):
     """기록 파일에 덧붙일 수 있나 — `os.access` 로만 본다(확인 GET 이 폴더·빈 기록 파일을 만들지 않게). 파일이 없으면 가장 가까운
     있는 조상 폴더에 쓰고 들어갈 수 있어야 한다(`op_apply` 가 그때 만든다)."""
     path = log_path()
@@ -518,7 +574,7 @@ def _log_why():
         while not os.path.lexists(where) and os.path.dirname(where) != where:
             where = os.path.dirname(where)
         ok = os.path.isdir(where) and os.access(where, os.W_OK | os.X_OK)
-    return "" if ok else f"기록을 남길 수 없어 지우지 않는다 — {where} 에 쓸 수 없다"
+    return "" if ok else f"{wording(doc)('기록을 남길 수 없어 지우지 않는다')} — {where} 에 쓸 수 없다"
 
 
 def precheck_plan(key):
@@ -536,9 +592,11 @@ def precheck_apply(key, list, skip):  # noqa: A002 — ops params 이름이 `lis
     why = _place_why(place)
     if why:
         return why
+    if _way_changed(doc, place):
+        return CHANGED_WHY
     if not lock_free(place["clean"]["lock"]()):
         return "정리 잡이 도는 중이다 — 끝난 뒤 다시 누른다"
-    return _log_why() or _skip_why(doc, skip)
+    return _log_why(doc) or _skip_why(doc, skip)
 
 
 # ── ops 콜백 ──────────────────────────────────────────────────────────
@@ -557,7 +615,8 @@ def op_plan(key):
     lid = new_list_id(key, now)
     doc = {"id": lid, "key": key, "label": place["label"], "path": place["path"], "status": "planning",
            "started_at": now, "ready_at": None, "progress": {"seen": 0, "total": 0}, "plan": None, "next_at": None,
-           "job_name": _job_view(place).get("name") or "", "err": "", "record_no": None}
+           "job_name": _job_view(place).get("name") or "", "err": "", "record_no": None,
+           **_verb_fields(place)}
     write_list(doc)
     ok, err = _spawn(_child_argv("plan", key, lid), plan_unit(key))
     if not ok:
@@ -591,16 +650,17 @@ def _start(key, list_id, skip, now):
                  "listed_at": _iso(doc["ready_at"]) if doc.get("ready_at") else "",
                  "items": [{"key": t["key"], "label": t.get("label") or t["key"], "bytes": t.get("bytes")} for t in items],
                  "skipped": [{"key": t["key"], "label": t.get("label") or t["key"]} for t in skipped],
-                 "before": {"avail": row["avail"], "pct": row["pct"]} if row else None}
+                 "before": {"avail": row["avail"], "pct": row["pct"]} if row else None, **_verb_fields(doc)}
+        w = wording(doc)
         try:
             append(start)
         except OSError as e:
-            return None, False, f"기록을 남길 수 없어 지우지 않는다 — {e.strerror or e}"
+            return None, False, f"{w('기록을 남길 수 없어 지우지 않는다')} — {e.strerror or e}"
         try:
             write_list({**doc, "status": "used", "record_no": no})
         except OSError as e:
-            append(_end_line(no, start, blocked=f"목록을 못 바꿔 지우지 않았다: {e.strerror or e}", now=now))
-            return None, False, f"목록을 못 바꿔 지우지 않는다 — {e.strerror or e}"
+            append(_end_line(no, start, blocked=f"{w('목록을 못 바꿔 지우지 않았다')}: {e.strerror or e}", now=now))
+            return None, False, f"{w('목록을 못 바꿔 지우지 않는다')} — {e.strerror or e}"
         return no, True, ""
 
 
@@ -622,7 +682,7 @@ def op_apply(key, list, skip):  # noqa: A002 — ops params 이름이 `list` 다
         if not ok:
             rec = _collect().get(no)
             if rec is not None:
-                append(_end_line(no, rec["start"], blocked=f"지우기 유닛을 못 띄웠다: {err}"))
+                append(_end_line(no, rec["start"], blocked=f"{wording(rec['start'])('지우기 유닛을 못 띄웠다')}: {err}"))
     return record_href(no), 0
 
 
@@ -688,6 +748,9 @@ def run_apply(no):
     place = place_of(start["key"])
     if place is None or not place.get("clean"):
         append(_end_line(no, start, blocked=_place_why(place), sec=time.monotonic() - t0))
+        return
+    if _way_changed(start, place):   # 확인한 뒤 자리의 방식이 바뀐 것 — 시작 줄이 적은 말대로가 아니면 돌지 않는다
+        append(_end_line(no, start, blocked=CHANGED_WHY, sec=time.monotonic() - t0))
         return
     done = {}
 
