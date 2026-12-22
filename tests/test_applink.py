@@ -252,8 +252,9 @@ def test_set_push_writes_the_marker_outside_the_db(conn):
     assert [f for f in os.listdir(os.path.dirname(path)) if f.startswith(os.path.basename(path)) and f != os.path.basename(path)] == []   # 임시 파일을 안 남긴다
 
 
-def test_marker_must_equal_the_db_console_id(conn):
+def test_marker_must_equal_the_db_console_id(conn, monkeypatch):
     import os
+    monkeypatch.setattr(applink.teamapi, "LIVE_DB", tracker.DB_PATH)                # 이 DB 가 상태 뿌리 자신의 DB 다
     out = _phone(conn)
     pid = applink.who(conn, out["token"])["id"]
     applink.set_push(conn, pid, "https://t.example", "wdn_a")
@@ -266,6 +267,50 @@ def test_marker_must_equal_the_db_console_id(conn):
     assert applink.marker_ok(conn)
 
 
+def test_copy_console_does_not_overwrite_the_live_consoles_marker(conn, monkeypatch):
+    """상태 뿌리를 산 콘솔과 함께 쓰는 사본 콘솔(다른 DB 파일)이 `set_push` 로 산 콘솔의 표지를 제 이름표로 덮으면 산 콘솔이 `relink` 로 멎는다."""
+    import os
+    live = "0123456789abcdef"
+    monkeypatch.setattr(applink.teamapi, "LIVE_DB", os.path.join(os.path.dirname(tracker.DB_PATH), "live-tracker.db"))
+    open(applink.teamapi.LIVE_DB, "w").close()                                         # 산 콘솔의 DB 파일이 이 상태 뿌리에 실제로 있다
+    os.makedirs(os.path.dirname(applink.marker_path()), exist_ok=True)
+    with open(applink.marker_path(), "w", encoding="utf-8") as f:
+        f.write(live + "\n")
+    out = _phone(conn)
+    assert out["console_id"] != live
+    pid = applink.who(conn, out["token"])["id"]
+    applink.set_push(conn, pid, "https://t.example", "wdn_a")
+    assert open(applink.marker_path(), encoding="utf-8").read().strip() == live        # 산 콘솔의 표지는 그대로
+    assert conn.execute("SELECT permit FROM app_phone").fetchone()["permit"] == "wdn_a"  # 사본의 DB 는 제 일을 한다
+    assert not applink.marker_ok(conn)                                                 # 사본은 표지가 제 것이 아니라 알림을 안 보낸다
+
+
+def test_stale_marker_in_an_isolated_root_is_replaced(conn, monkeypatch):
+    """운영 DB 파일이 없는 상태 뿌리(격리된 곳)에는 지킬 산 콘솔이 없다 — 묵은 다른 이름표는 새 표지로 바뀐다."""
+    import os
+    monkeypatch.setattr(applink.teamapi, "LIVE_DB", os.path.join(os.path.dirname(tracker.DB_PATH), "no-live-tracker.db"))
+    assert not os.path.exists(applink.teamapi.LIVE_DB)
+    os.makedirs(os.path.dirname(applink.marker_path()), exist_ok=True)
+    with open(applink.marker_path(), "w", encoding="utf-8") as f:
+        f.write("fedcba9876543210\n")
+    out = _phone(conn)
+    pid = applink.who(conn, out["token"])["id"]
+    applink.set_push(conn, pid, "https://t.example", "wdn_a")
+    assert open(applink.marker_path(), encoding="utf-8").read().strip() == out["console_id"]
+    assert applink.marker_ok(conn)
+
+
+def test_copy_console_may_write_the_marker_when_there_is_none_or_it_is_its_own(conn, monkeypatch):
+    import os
+    monkeypatch.setattr(applink.teamapi, "LIVE_DB", os.path.join(os.path.dirname(tracker.DB_PATH), "live-tracker.db"))
+    out = _phone(conn)
+    pid = applink.who(conn, out["token"])["id"]
+    applink.set_push(conn, pid, "https://t.example", "wdn_a")                           # 표지가 없다 — 처음 쓴다
+    assert applink.marker_ok(conn)
+    applink.set_push(conn, pid, "https://t.example", "wdn_b")                           # 제 이름표가 이미 적혀 있다 — 같은 글을 다시 쓴다
+    assert applink.marker_ok(conn)
+
+
 def test_set_push_on_a_switched_off_phone_leaves_the_marker_alone(conn):
     import os
     out = _phone(conn)
@@ -275,17 +320,109 @@ def test_set_push_on_a_switched_off_phone_leaves_the_marker_alone(conn):
     assert not os.path.exists(applink.marker_path())
 
 
-def test_marker_write_failure_leaves_the_db_untouched(conn, monkeypatch):
-    out = _phone(conn)
-    pid = applink.who(conn, out["token"])["id"]
+def _push_errs(conn):
+    return {r["label"]: r["push_err"] for r in conn.execute("SELECT label, push_err FROM app_phone")}
+
+
+def _routed(conn, label, server="", permit="", addr=""):
+    pid = applink.who(conn, _phone(conn, label)["token"])["id"]
+    applink.set_push(conn, pid, server, permit, addr)
+    return pid
+
+
+def test_a_new_marker_holds_every_other_phone_until_it_registers_again(conn):
+    """DB 를 복사한 콘솔에서 폰 하나를 이으면 표지가 새로 쓰인다 — 복사된 다른 산 폰이 그 표지로 곧바로 울리지 않게 `held` 로 붙든다."""
+    import os
+    a = _routed(conn, "a", "https://t.example", "wdn_a", "addr-a")
+    b = _routed(conn, "b", addr="addr-b")
+    dead = _routed(conn, "dead", addr="addr-d")
+    conn.execute("UPDATE app_phone SET push_err='gone' WHERE id=?", (dead,))
+    bare = _phone(conn, "bare")                                                 # 길이 없는 폰
+    off = _routed(conn, "off", addr="addr-o")
+    applink.off(conn, off)
+    conn.commit()
+    os.remove(applink.marker_path())                                            # DB 만 옮겨 와 표지가 없다
+    new = _routed(conn, "new", addr="addr-n")
+    assert applink.marker_ok(conn)
+    assert _push_errs(conn) == {"a": "held", "b": "held", "dead": "gone", "bare": "", "off": "", "new": ""}
+    assert {r["id"] for r in applink.push_targets(conn)} >= {a, b, new}         # 붙든 폰도 보낼 대상이다(`apppush._routes` 가 거른다)
+    applink.set_push(conn, a, "https://t.example", "wdn_a", "addr-a")           # 폰이 앱을 열어 다시 알리면 풀린다
+    assert _push_errs(conn)["a"] == "" and _push_errs(conn)["b"] == "held"
+    assert bare
+
+
+def test_a_matching_marker_changes_nothing_for_the_other_phones(conn):
+    a = _routed(conn, "a", addr="addr-a")
+    conn.execute("UPDATE app_phone SET push_err='limit' WHERE id=?", (a,))
+    conn.commit()
+    assert applink.marker_ok(conn)
+    _routed(conn, "b", addr="addr-b")
+    assert _push_errs(conn) == {"a": "limit", "b": ""}
+
+
+def test_the_first_ever_link_has_no_other_phones_to_hold(conn):
+    _routed(conn, "a", addr="addr-a")
+    assert _push_errs(conn) == {"a": ""}
+    _routed(conn, "b", addr="addr-b")                                           # 표지는 이미 있다
+    assert _push_errs(conn) == {"a": "", "b": ""}
+
+
+def test_a_refused_marker_write_holds_nobody(conn, monkeypatch):
+    """산 콘솔의 표지를 덮지 않은 사본 콘솔은 표지를 안 썼으니 다른 폰을 붙들 까닭이 없다."""
+    import os
+    monkeypatch.setattr(applink.teamapi, "LIVE_DB", os.path.join(os.path.dirname(tracker.DB_PATH), "live-tracker.db"))
+    open(applink.teamapi.LIVE_DB, "w").close()
+    os.makedirs(os.path.dirname(applink.marker_path()), exist_ok=True)
+    with open(applink.marker_path(), "w", encoding="utf-8") as f:
+        f.write("0123456789abcdef\n")
+    a = _routed(conn, "a", addr="addr-a")
+    conn.execute("UPDATE app_phone SET push_err='' WHERE id=?", (a,))
+    conn.commit()
+    _routed(conn, "b", addr="addr-b")
+    assert _push_errs(conn) == {"a": "", "b": ""} and not applink.marker_ok(conn)
+
+
+def test_marker_write_failure_cannot_make_other_phones_reachable(conn, monkeypatch):
+    """DB 를 먼저 고치고 표지를 나중에 쓴다 — 표지를 못 쓰면 예외가 오르고, 붙든 폰은 그대로 붙들려 있다(표지가 안 맞아 어느 길도 안 나간다)."""
+    import os
+    _routed(conn, "a", addr="addr-a")
+    os.remove(applink.marker_path())
+    pid = applink.who(conn, _phone(conn, "b")["token"])["id"]
 
     def full(*a, **k):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(applink.os, "replace", full)
     with pytest.raises(OSError):
-        applink.set_push(conn, pid, "https://t.example", "wdn_a")
-    assert conn.execute("SELECT permit FROM app_phone").fetchone()["permit"] == ""     # 표지 없이 허가증만 앞서 나가지 않는다
+        applink.set_push(conn, pid, "https://t.example", "wdn_b")
+    assert not applink.marker_ok(conn) and _push_errs(conn)["a"] == "held"
+
+
+def test_db_failure_leaves_the_marker_unwritten(conn, monkeypatch):
+    """행 고침이 못 끝나면 표지도 안 쓴다 — 다른 폰이 붙들리지 않은 채 표지만 맞아 울리는 일이 없다."""
+    import os
+    _routed(conn, "a", addr="addr-a")
+    os.remove(applink.marker_path())
+    pid = applink.who(conn, _phone(conn, "b")["token"])["id"]
+
+    def boom(c):
+        raise RuntimeError("db")
+
+    monkeypatch.setattr(applink, "_write_switch", boom)
+    with pytest.raises(RuntimeError):
+        applink.set_push(conn, pid, "https://t.example", "wdn_b")
+    assert not os.path.exists(applink.marker_path()) and _push_errs(conn)["a"] == ""
+
+
+def test_push_results_never_overwrite_a_held_phone(conn):
+    """붙든 폰(`held`)의 행은 늦게 온 결과(성공이든 실패든)가 덮지 않는다 — 폰이 앱을 열어야 풀린다."""
+    pid = _routed(conn, "a", "https://t.example", "wdn_a", "addr-a")
+    conn.execute("UPDATE app_phone SET push_err='held' WHERE id=?", (pid,))
+    conn.commit()
+    for word in ("", "net", "limit", "gone", "relink"):
+        applink.push_results(conn, [(pid, "wdn_a", "addr-a", word)])
+        assert _push_errs(conn)["a"] == "held"
+    assert len(applink.push_targets(conn)) == 1
 
 
 def test_set_push_clears_error_and_revives(conn):
@@ -593,3 +730,230 @@ def test_link_answer_parts_fail_before_commit(conn, monkeypatch, where):
             applink.link(conn, code, "폰", 101.0)
     assert conn.execute("SELECT COUNT(*) FROM app_phone").fetchone()[0] == 0
     assert applink.link(conn, code, "폰", 102.0) is not None
+
+
+# ── 직접 잇기 문과 폰의 길 둘(이슈 #20594 판 2 Task 2) ─────────────────────────────────────────
+
+class _Sender:
+    """`fcm.Sender` 대역 — 키가 있나만 묻는다."""
+
+    def __init__(self, ready):
+        self._ready = ready
+
+    def ready(self):
+        return self._ready
+
+
+def _route(conn, pid):
+    r = conn.execute("SELECT server, permit, addr, push_err FROM app_phone WHERE id=?", (pid,)).fetchone()
+    return r["server"], r["permit"], r["addr"], r["push_err"]
+
+
+def _one_phone(conn):
+    return applink.who(conn, _phone(conn)["token"])["id"]
+
+
+def test_set_push_writes_all_three_and_blank_clears(conn):
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, addr="fcm-A_b:1")                                     # 주소만
+    assert _route(conn, pid) == ("", "", "fcm-A_b:1", "")
+    assert [x["id"] for x in applink.push_targets(conn)] == [pid]                       # 주소만 있어도 보낼 폰이다
+    assert tracker.setting_get(conn, "app.push") == "1"
+    applink.set_push(conn, pid, "https://t.example", "wdn_a")                           # 서버·허가증만 — 빠진 주소는 지운다
+    assert _route(conn, pid) == ("https://t.example", "wdn_a", "", "")
+    applink.set_push(conn, pid, "https://t.example", "wdn_a", "fcm-x")                  # 셋 다
+    assert _route(conn, pid) == ("https://t.example", "wdn_a", "fcm-x", "")
+    applink.set_push(conn, pid)                                                         # 모두 지우기
+    assert _route(conn, pid) == ("", "", "", "")
+    assert applink.push_targets(conn) == [] and tracker.setting_get(conn, "app.push") == ""
+
+
+def test_set_push_clears_error_for_addr_route_too(conn):
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, addr="fcm-old")
+    conn.execute("UPDATE app_phone SET push_err='gone' WHERE id=?", (pid,))
+    assert applink.push_targets(conn) == []
+    applink.set_push(conn, pid, addr="fcm-new")
+    assert [x["id"] for x in applink.push_targets(conn)] == [pid] and _route(conn, pid)[3] == ""
+
+
+def test_off_clears_addr(conn):
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, "https://t.example", "wdn_a", "fcm-secret-addr")
+    assert applink.off(conn, pid)
+    assert _route(conn, pid)[:3] == ("https://t.example", "", "")                         # 주소·허가증은 비고 서버 주소는 비밀이 아니다
+    assert tracker.setting_get(conn, "app.push") == ""
+
+
+def test_phones_way_and_no_addr_in_view(conn, monkeypatch):
+    a, b, c = (_one_phone(conn) for _ in range(3))
+    applink.set_push(conn, a, addr="fcm-secret-addr-a")
+    applink.set_push(conn, b, "https://t.example", "wdn_b")
+    monkeypatch.setattr(applink, "SENDER", _Sender(True))
+    got = applink.phones(conn)
+    assert [p["way"] for p in got] == ["own", "server", ""]
+    assert "fcm-secret-addr-a" not in repr(got) and "addr" not in got[0]
+    monkeypatch.setattr(applink, "SENDER", _Sender(False))                              # 키가 없으면 주소만 있는 폰은 「직접」이 아니다
+    assert [p["way"] for p in applink.phones(conn)] == ["", "server", ""]
+    applink.set_push(conn, c, "https://t.example", "wdn_c", "fcm-c")                    # 둘 다 있고 키가 있으면 직접이 앞선다
+    monkeypatch.setattr(applink, "SENDER", _Sender(True))
+    assert applink.phones(conn)[2]["way"] == "own"
+
+
+def test_own_push_is_the_sender_ready(monkeypatch):
+    monkeypatch.setattr(applink, "SENDER", _Sender(True))
+    assert applink.own_push() is True
+    monkeypatch.setattr(applink, "SENDER", _Sender(False))
+    assert applink.own_push() is False
+
+
+def test_late_result_of_old_route_is_dropped(conn):
+    """보내는 사이 길이 바뀌면 옛 길에서 온 결과는 새 길의 폰 행에 적지 않는다 — 허가증도 주소도 짝으로 본다."""
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, "https://t.example", "wdn_a", "fcm-1")
+    old = (pid, "wdn_a", "fcm-1", "gone")
+    applink.set_push(conn, pid, "https://t.example", "wdn_a", "fcm-2")                  # 주소만 바뀜
+    applink.push_results(conn, [old])
+    conn.commit()
+    assert _route(conn, pid)[3] == "" and [x["id"] for x in applink.push_targets(conn)] == [pid]
+    applink.set_push(conn, pid, addr="fcm-2")                                           # 허가증이 빠짐
+    applink.push_results(conn, [(pid, "wdn_a", "fcm-2", "net")])
+    conn.commit()
+    assert _route(conn, pid)[3] == ""
+    applink.push_results(conn, [(pid, "", "fcm-2", "gone")])                            # 지금 길의 결과는 적힌다
+    conn.commit()
+    assert _route(conn, pid)[3] == "gone" and applink.push_targets(conn) == []
+    assert tracker.setting_get(conn, "app.push") == ""
+
+
+def test_old_db_gets_addr_column(conn):
+    """판 1 스키마의 DB(`addr` 칸이 없다)를 열면 칸이 생기고 행은 그대로다."""
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, "https://t.example", "wdn_a")
+    conn.execute("ALTER TABLE app_phone DROP COLUMN addr")
+    conn.commit()
+    assert "addr" not in {r["name"] for r in conn.execute("PRAGMA table_info(app_phone)")}
+    c2 = tracker.connect()
+    try:
+        row = c2.execute("SELECT permit, addr FROM app_phone WHERE id=?", (pid,)).fetchone()
+        assert (row["permit"], row["addr"]) == ("wdn_a", "")
+        assert [x["id"] for x in applink.push_targets(c2)] == [pid]
+    finally:
+        c2.close()
+
+
+# ── 인증서 지문과 QR ─────────────────────────────────────────────────────────────────────────
+
+def _openssl_fp(cert_path):
+    """`openssl x509 -fingerprint -sha256` 의 첫 인증서 지문 → (base64url 43자, 확인 글자)."""
+    import base64
+    import subprocess
+    out = subprocess.run(["openssl", "x509", "-in", cert_path, "-noout", "-fingerprint", "-sha256"],
+                         check=True, capture_output=True, text=True).stdout.strip()
+    raw = bytes.fromhex(out.split("=", 1)[1].replace(":", ""))
+    hx = raw[:4].hex().upper()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("="), f"{hx[:4]} {hx[4:]}"
+
+
+def _load(tls_pki, monkeypatch, cert=None):
+    import tlsserve
+    cert = cert or tls_pki["cert"]
+    monkeypatch.setattr(applink.config, "TLS_CERT", cert)
+    tlsserve.make_context(cert, tls_pki["key"])
+    return cert
+
+
+def test_cert_mark_is_none_before_any_load(monkeypatch, tmp_path):
+    monkeypatch.setattr(applink.config, "TLS_CERT", str(tmp_path / "never-loaded.crt"))
+    assert applink.cert_mark() is None
+
+
+def test_cert_mark_is_the_loaded_one(tls_pki, monkeypatch, tmp_path):
+    import shutil
+    cert = str(tmp_path / "console.crt")
+    shutil.copy(tls_pki["cert"], cert)
+    want = _openssl_fp(tls_pki["cert"])
+    assert len(want[0]) == 43 and "=" not in want[0] and re.fullmatch(r"[0-9A-F]{4} [0-9A-F]{4}", want[1])
+    _load(tls_pki, monkeypatch, cert)
+    assert applink.cert_mark() == want
+    shutil.copy(tls_pki["ca"], cert)                                                    # 실은 뒤에 파일이 바뀌어도(껐다 켜기 전)
+    assert _openssl_fp(cert) != want                                                    # 파일은 정말 다른 인증서다
+    assert applink.cert_mark() == want                                                  # 값은 실은 순간의 것이다
+
+
+def test_cert_mark_of_a_chain_is_the_first_certificate(tls_pki, monkeypatch, tmp_path):
+    chain = tmp_path / "chain.crt"
+    chain.write_bytes(open(tls_pki["cert"], "rb").read() + open(tls_pki["ca"], "rb").read())
+    _load(tls_pki, monkeypatch, str(chain))
+    assert applink.cert_mark() == _openssl_fp(tls_pki["cert"]) != _openssl_fp(tls_pki["ca"])
+
+
+def test_join_info_whys(monkeypatch, tls_pki):
+    monkeypatch.setattr(applink.config, "OPS_SVC_BASE", "https://127.0.0.1:8097")
+    assert applink.join_info() == {"why": "loopback"}
+    monkeypatch.setattr(applink.config, "OPS_SVC_BASE", "http://localhost:8097")
+    assert applink.join_info() == {"why": "loopback"}
+    monkeypatch.setattr(applink.config, "OPS_SVC_BASE", "http://console.example:8097")
+    assert applink.join_info() == {"why": "http"}
+    monkeypatch.setattr(applink.config, "OPS_SVC_BASE", "https://console.example:8097/")
+    monkeypatch.setattr(applink.tlsserve, "_LEAF", {})
+    assert applink.join_info() == {"why": "cert"}
+    _load(tls_pki, monkeypatch)
+    fp, shown = _openssl_fp(tls_pki["cert"])
+    assert applink.join_info() == {"url": "https://console.example:8097", "mark": fp, "print": shown}      # 끝 / 는 뗀다
+
+
+def test_join_info_long_boundary(monkeypatch, tls_pki):
+    """QR 글은 주소 말고 77바이트가 더 든다 — 213바이트까지 그려지니 주소 136자는 되고 137자는 `long`."""
+    import qr
+    _load(tls_pki, monkeypatch)
+    ok = "https://" + "a" * 125 + ".ex"                                       # 136자
+    monkeypatch.setattr(applink.config, "OPS_SVC_BASE", ok)
+    assert len(ok) == 136 and applink.join_info()["url"] == ok
+    c = tracker.connect()
+    try:
+        code, obj = applink.qr_answer(c)                                       # 실제로 그려진다
+    finally:
+        c.close()
+    assert code == 200 and obj["svg"].startswith("<svg")
+    monkeypatch.setattr(applink.config, "OPS_SVC_BASE", ok + "a")
+    assert applink.join_info() == {"why": "long"}
+    assert not qr.fits(214) and qr.fits(213)
+    monkeypatch.setattr(applink.tlsserve, "_LEAF", {})
+    assert applink.join_info() == {"why": "long"}                              # 인증서보다 길이를 먼저 가른다
+
+
+def test_cert_mark_survives_a_repointed_symlink(tls_pki, monkeypatch, tmp_path):
+    """인증서를 갈 때 `console.crt` 심링크를 새 파일로 돌려도 — 콘솔을 다시 띄우기 전에는 실은 인증서의 지문이다."""
+    import os
+    import shutil
+    a, b = tmp_path / "a.crt", tmp_path / "b.crt"
+    shutil.copy(tls_pki["cert"], a)
+    shutil.copy(tls_pki["ca"], b)
+    link = tmp_path / "console.crt"
+    os.symlink(a, link)
+    want = _openssl_fp(str(a))
+    _load(tls_pki, monkeypatch, str(link))
+    assert applink.cert_mark() == want
+    link.unlink()
+    os.symlink(b, link)                                                         # 갈아 끼움
+    assert _openssl_fp(str(link)) != want
+    assert applink.cert_mark() == want
+
+
+def test_phones_push_needs_a_route_this_console_can_use(conn, monkeypatch):
+    a, b, c = (_one_phone(conn) for _ in range(3))
+    applink.set_push(conn, a, addr="fcm-a")                                    # 주소만
+    applink.set_push(conn, b, "https://t.example", "wdn_b", "fcm-b")           # 허가증과 주소
+    monkeypatch.setattr(applink, "SENDER", _Sender(False))
+    assert [p["push"] for p in applink.phones(conn)] == ["none", "on", "none"]    # 키가 없으면 주소만 있는 폰은 길 없는 폰(c)과 같다
+    monkeypatch.setattr(applink, "SENDER", _Sender(True))
+    assert [p["push"] for p in applink.phones(conn)] == ["on", "on", "none"]
+    conn.execute("UPDATE app_phone SET push_err='gone' WHERE id=?", (a,))
+    assert applink.phones(conn)[0]["push"] == "dead"
+
+
+def test_tests_never_resolve_the_live_firebase_key(monkeypatch):
+    import os
+    assert os.environ["WATCHDOG_FIREBASE_KEY"] == applink.config.FIREBASE_KEY
+    assert not os.path.exists(applink.config.FIREBASE_KEY) and applink.own_push() is False

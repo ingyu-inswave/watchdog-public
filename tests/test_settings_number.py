@@ -23,6 +23,7 @@ from test_filterbox_js import _HARNESS  # noqa: E402
 from test_sessionchat_js import _node  # noqa: E402
 
 NUMBER_KEYS = {"launch.ctx_max", "launch.spawn_ctx_max", "launch.spawn_cap", "launch.queue_cap",
+               "launch.queue_low", "launch.queue_high", "launch.spawn_low", "launch.spawn_high",   # 단계마다의 동시 수(이슈 #20610)
                "steward.daily_cap", "dispose.daily_cap", "dispose.issue_cap", "dispose.sample_k",
                "launch.acct_floor",                  # 계정 여유 브레이크(이슈 #20259)
                "rules.claude_md_limit", "rules.near_ratio", "rules.memory_index_target",   # 규칙 화면(이슈 #20293)
@@ -169,7 +170,11 @@ def test_full_form_without_script_keeps_an_emptied_number_as_before():
 
 def test_bad_query_ignores_names_that_are_not_number_fields():
     q = {"bad": ["launch_model", "zz", "steward_daily_cap"], "v_steward_daily_cap": ["0"], "v_launch_model": ["x"]}
-    assert settings_page.bad_from_query(q) == {"steward_daily_cap": "0"}
+    # 이름은 모든 칸을 받는다(팀이 잠근 칸도 거절한다, #20575) — 모르는 이름만 버리고, 팀에 안 이어진 콘솔은 그린 때 숫자 칸만 말한다
+    assert settings_page.bad_from_query(q) == {"launch_model": "x", "steward_daily_cap": "0"}
+    html = settings_page.render_page("T", bad=settings_page.bad_from_query(q))
+    assert "set-err" in _row(html, "steward_daily_cap") and "set-err" not in _row(html, "launch_model")
+    assert "저장하지 않았다" not in html
     # 받을 수 있는 값으로 조작된 주소는 까닭을 세우지 않는다
     html = settings_page.render_page("T", bad={"steward_daily_cap": "40"})
     assert "set-err" not in _row(html, "steward_daily_cap")

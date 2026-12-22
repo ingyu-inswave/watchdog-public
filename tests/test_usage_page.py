@@ -2,6 +2,7 @@
 
 작은 가짜 DB 로만 잰다. 화면의 큰 수는 `usagecalc.report` 와 맞아야 하고, 모르는 값은 0 이 아니라 까닭이 선다.
 지금은 2026-12-15 17:26, 공장값 기간은 12-09 부터다(앞 기간은 12-02 부터). out 100만이면 opus 20달러, sonnet 10달러다."""
+import json
 import datetime as dt
 import html as html_
 import re
@@ -21,6 +22,7 @@ import usagecalc as uc
 import usagescan
 import usageshare
 import usagewin
+import view
 from helpers import LiveConsole
 from test_usagecalc import M, ODD, SONNET, old_row, sess, use
 from test_pace import sample, write_log
@@ -876,6 +878,55 @@ def test_pace_post_back_only_to_the_two_screens(back):
     assert up.pace_back(back) == "/usage#pace"
 
 
+def test_pace_post_locked_by_the_team_is_a_readable_409(conn, monkeypatch):
+    monkeypatch.setattr(pace, "verdict", lambda now=None: pace.Verdict("none"))
+    conn.execute("INSERT INTO setting(key,value,updated) VALUES('team.srv.cs.launch.pace', ?, 't')",
+                 (json.dumps({"value": "mid", "mode": "lock", "by": "a", "at": "t", "seq": 1}),))
+    conn.commit()
+    assert up.handle_pace({"level": ["stop"]}, now=PNOW) == (409, "팀이 잠갔다")
+    assert pace.read_changes() == []
+
+
+def _lock_pace(conn, value="mid"):
+    conn.execute("INSERT OR REPLACE INTO setting(key,value,updated) VALUES('team.srv.cs.launch.pace', ?, 't')",
+                 (json.dumps({"value": value, "mode": "lock", "by": "a", "at": "t", "seq": 1}),))
+    conn.commit()
+
+
+@pytest.mark.parametrize("rows", [False, True])
+def test_pace_form_locked_turns_the_buttons_off_and_links_to_the_setting(conn, monkeypatch, rows):
+    """띠(데스크톱)와 판(폰) 둘 다 — 잠기면 단계 단추가 `disabled` 로 꺼지고 「팀이 잠갔다 — 설정에서 보기」 한 줄이 선다. 안 잠겼으면 종전 글자 그대로."""
+    monkeypatch.setattr(pace, "verdict", lambda now=None: pace.Verdict("none"))
+    plain = up.pace_form(pace.current(conn, PNOW), "tok", "/usage", rows=rows)
+    assert "disabled" not in plain and "tlock" not in plain and plain.count("<button") == 5
+    _lock_pace(conn)
+    cur = pace.current(conn, PNOW)
+    assert cur.locked is True
+    got = up.pace_form(cur, "tok", "/usage", rows=rows)
+    assert got.count("<button") == 5 and got.count(" disabled") == 5
+    assert got.count('href="' + ui.url("/settings?at=launch.pace") + '"') == 1 and "팀이 잠갔다 — 설정에서 보기" in got
+    assert got.endswith("</div>" + view.lock_link("launch.pace") + "</form>") and got.startswith(plain.split(">")[0])
+
+
+def test_pace_undo_button_is_off_when_locked(conn, monkeypatch):
+    monkeypatch.setattr(pace, "verdict", lambda now=None: pace.Verdict("none"))
+    pace.choose(conn, "stop", now=PNOW)
+    cur = pace.current(conn, PNOW + 5)
+    when = usagewin._naive_kst(PNOW + 5)
+    h = up.pace_hist(cur, when, "tok", "/usage")
+    assert 'class="us-pk-undo"' in h and "disabled" not in h
+    _lock_pace(conn, "stop")
+    cur = pace.current(conn, PNOW + 5)
+    assert 'class="us-pk-undo" disabled' in up.pace_hist(cur, when, "tok", "/usage")
+
+
+def test_pace_script_reloads_when_the_team_locked_in_between():
+    """그새 잠기면 서버가 409 로 거절한다 — 스크립트는 새로 읽어 꺼진 단추와 링크를 보인다(폼을 그대로 다시 보내지 않는다)."""
+    js = ui.PACE_JS
+    assert "r.status === 409" in js and js.index("r.status === 409") < js.index("throw new Error(String(r.status))")
+    assert "location.reload()" in js.split("r.status === 409")[1].split("\n")[0]
+
+
 def test_pace_post_refuses_unknown_levels(conn):
     assert up.handle_pace({"level": ["fast"]}, now=PNOW)[0] == 400
     assert pace.read_changes() == []
@@ -937,6 +988,20 @@ def test_띠_오른쪽_칸은_다섯_단계와_자동이_고른_까닭(show, u, 
     assert 'class="us-pc-tap" href="#pace-pick" data-pact="pace"' in html and "처리량 자동 · 보통" in got and 'id="pace-pick"' in html
 
 
+def test_단계_판은_사람이_정한_수를_말하고_그_칸으로_간다(show, u, conn, monkeypatch):
+    """이슈 #20610 — 띠 단추 설명과 폰 판 줄이 정한 수를 말하고, 고치는 자리 링크가 띠와 판에 하나씩 선다."""
+    crowd(u, conn)
+    pool_case(monkeypatch)
+    tracker.setting_set(conn, "launch.queue_high", "12")
+    tracker.setting_set(conn, "launch.spawn_low", "1")
+    html = show()
+    assert 'title="자동 발사 12 · 바로 띄우기 4 — 높음에 정한 수(기준 밑으로 안 간다)"' in html
+    rows = re.sub(r"<[^>]+>", " ", html.split('id="pace-pick"', 1)[1].split("</form>", 1)[0])
+    assert "자동 발사 12 · 바로 띄우기 4" in rows and "자동 발사 2 · 바로 띄우기 1" in rows and "자동 발사 3 · 바로 띄우기 2" in rows
+    link = 'href="/settings?at=launch.queue_high"'
+    assert html.count(link) == 2 and html.index("</form>", html.index('id="pace-pick"')) < html.rindex(link) < html.index("<h3>최근 바뀜")
+
+
 def test_띠_손으로_멈추면_표지와_되돌리기(show, u, conn, monkeypatch):
     crowd(u, conn)
     pool_case(monkeypatch)
@@ -991,7 +1056,7 @@ def test_최근_바뀜은_다섯_줄_뒤를_접는다(show, u, conn, monkeypatch
 
 def test_줄일_곳_세션이_연_이슈는_처리량_단계도_가리킨다():
     import inspect
-    assert '("launch.spawn_cap", "launch.pace")' in inspect.getsource(up.Page.cut)               # 판단 44
+    assert '("launch.spawn_cap", "launch.spawn_high", "launch.pace")' in inspect.getsource(up.Page.cut)               # 판단 44
 
 
 def test_한_번도_안_센_관제소에도_띠가_선다(conn, monkeypatch):

@@ -159,13 +159,21 @@ def server_at_least(k):
 
 
 def _update_cmd():
+    """갱신 명령 한 줄 — 팀 갈래는 클론을 맞추는 일까지 실행기가 하니 `bin/install --update` 만 친다(이슈 #20574)."""
     try:
         with open(wdhome.path("install.json"), encoding="utf-8") as f:
             src = json.load(f)["src"]
     except Exception:  # noqa: BLE001
         src = ""
-    return (f"cd {shlex.quote(src)} && git pull --ff-only && bin/install --update" if isinstance(src, str) and src
-            else "공개 클론에서 git pull --ff-only && bin/install --update")
+    if not (isinstance(src, str) and src):
+        return "공개 클론에서 git pull --ff-only && bin/install --update"
+    team = False
+    try:
+        import installrec
+        team = installrec.channel() == installrec.TEAM
+    except Exception:  # noqa: BLE001
+        pass
+    return f"cd {shlex.quote(src)} && " + ("" if team else "git pull --ff-only && ") + "bin/install --update"
 
 
 def words(st):
@@ -184,10 +192,48 @@ def words(st):
     return label, "", _update_cmd()
 
 
+UPDATE_PATH = "/update"         # 업데이트 화면(이슈 #20310) — 띠가 잇는 곳. 상태 표시줄의 같은 이름과 같은 값이다
+
+_TEAM_TAKE_WHY = {"missing": "공개 저장소에 그 발행이 없다",
+                  "mismatch": "공개 저장소의 r{n} 이 팀 서버가 알려 준 커밋과 다르다"}
+
+
+def _team_scene(st):
+    """팀 갈래 공개 설치면 `(장면, 팀 버전)`, 아니면 None — 저장값(`release.json`·`check.json`·설치 기록)만 읽는다. 장면은 `updateinfo.team_case`
+    한 곳이 고른다(화면·상태 표시줄과 같다)."""
+    import updateinfo
+    b = updateinfo.branch()
+    if b["kind"] != updateinfo.PUBLIC or b["channel"] != updateinfo.TEAM:
+        return None
+    rel = updateinfo.read_release(b["deploy_dir"])
+    chk = updateinfo.read_check()
+    return updateinfo.team_case(rel["number"] if rel else None, chk, st.get("state") or ""), chk["latest"]
+
+
+def _team_band(ui, st, active, scene, latest):
+    """팀 갈래의 띠 — 할 일이 있을 때만 선다(받을 수 있다·멈췄다·끊겼다·받을 수 없다). 업데이트 화면에서는 머리 한 줄이 같은 말을 하니 안 세운다
+    (시안 결정 16). 글은 시안 `words` 장면이 정본이다."""
+    if active == UPDATE_PATH or scene not in ("new", "early", "srvoff-new", "blocked", "token", "missing", "mismatch"):
+        return ""
+    code = f"<code>{ui.esc(_update_cmd())}</code>"
+    if scene in ("new", "early", "srvoff-new"):
+        return (f'<details class="stalechip on-bar" role="status"><summary>{ui.icon("deployed_code_update")} '
+                f'<a href="{ui.addr(UPDATE_PATH)}">팀 버전 r{latest} — 업데이트</a></summary><div class="stalechip-more">{code}</div></details>')
+    if scene == "blocked":
+        label, more = "팀 이슈 맞추기가 멈췄다 — 업데이트", [ui.esc(_detail(st)), code]
+    elif scene == "token":
+        label, more = "팀 연결이 끊겼다 — 다시 잇기", [ui.esc(_detail({"state": "token"}))]
+    else:
+        label, more = f"팀 버전 r{latest} 을 받을 수 없다", [ui.esc(_TEAM_TAKE_WHY[scene].format(n=latest))]
+    role = "status" if scene in ("missing", "mismatch") else "alert"
+    return (f'<details class="sinkband" role="{role}"><summary>{ui.icon("warning")} <a href="{ui.addr(UPDATE_PATH)}">{ui.esc(label)}</a></summary>'
+            f'<div class="sinkband-more">{" — ".join(more)}</div></details>')
+
+
 def band(active):
     """`ui.set_band_source` 에 꽂는 띠 — `behind` 는 옅은 칩, `blocked`·`token` 은 짙은 띠(셋 다
     상태 표시줄이 산 칸 문서에서는 `desk.css` 가 감춘다, 이슈 #20109). `[team] url` 이 비면 DB 를
-    열기도 전에 빈 값, 어떤 실패도 빈 값이다(화면마다 도는 길)."""
+    열기도 전에 빈 값, 어떤 실패도 빈 값이다(화면마다 도는 길). 팀 갈래 설치(이슈 #20574)는 `_team_band` 가 그린다."""
     try:
         import teamapi
         if not teamapi.url():
@@ -200,8 +246,13 @@ def band(active):
             left = tracker.setting_get(c, "team.state") == "left"   # 떠나면 서버를 더 안 불러 막힘이 다시 관찰되지 않는다
         finally:
             c.close()
+        if left:
+            return ""
+        team = _team_scene(st)
+        if team is not None:
+            return _team_band(ui, st, active, *team)
         kind = st.get("state")
-        if kind not in ("behind", "blocked", "token") or left:
+        if kind not in ("behind", "blocked", "token"):
             return ""
         label, detail, cmd = (ui.esc(x) for x in words(st))
         code = f"<code>{cmd}</code>" if cmd else ""

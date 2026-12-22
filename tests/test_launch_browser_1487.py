@@ -289,6 +289,30 @@ console.log(JSON.stringify({why: W.dialog.sel['.lc-why'].textContent, opt: W.dia
     assert out["opt"] == '4회차: opus · max · 컨텍스트 40% · 설계까지 · <b class="danger">권한 확인 생략</b> — 접이에서 고친 값'
 
 
+@pytest.mark.parametrize("mode, want", [("do", "설계까지"), ("review", "설계까지"), ("design", "설계까지"), ("probe", "조사만")])
+def test_fold_words_say_design_when_the_permission_mode_is_plan(mode, want):
+    """권한 모드 plan 은 서버가 방향을 「설계까지」로 내린다(`launchmode.with_perm`, 이슈 #20611) — 확인 창도 같은 말을 한다."""
+    out = _launch(r"""
+var f = stopForm(true); f.elements.perm_mode.value = 'plan'; f.elements.skip_perms.checked = false;
+f.elements.mode.value = '""" + mode + r"""';
+submit(W.doc, f, null);
+console.log(JSON.stringify(W.dialog.sel['.lc-opt'].innerHTML));
+""")
+    assert out == f"4회차: opus · max · 컨텍스트 40% · 권한 모드 plan · {want} — 접이에서 고친 값"
+
+
+@pytest.mark.parametrize("pm, want", [("-", "4회차: opus · max · 컨텍스트 40%"), ("plan", "4회차: opus · max · 컨텍스트 40% · 권한 모드 plan")])
+def test_fold_words_have_no_direction_when_the_form_has_no_direction_field(pm, want):
+    """방향이 없는 이슈(조수·일반 대화)의 접이에는 「방향」 칸이 없다(이슈 #20611) — plan 이어도 「설계까지」를 말하지 않는다."""
+    out = _launch(r"""
+var f = stopForm(true); delete f.elements.mode; f.elements.skip_perms.checked = false;
+f.elements.perm_mode.value = '""" + pm + r"""';
+submit(W.doc, f, null);
+console.log(JSON.stringify(W.dialog.sel['.lc-opt'].innerHTML));
+""")
+    assert out == f"{want} — 접이에서 고친 값"
+
+
 def test_reduced_motion_closes_at_once():
     out = _launch(r"""
 var f = stopForm(false); submit(W.doc, f, null);

@@ -269,7 +269,7 @@ def _what_links(row, m, iid, prior):
                 f'{ui.esc(name)} 열기 — 새 탭</a>')
     lid = _g(row, "log_id")
     anchor = f"#log{int(lid)}" if lid else ""
-    out += (f'<a class="dp-act" href="{ui.base()}/issues/{iid}{anchor}">{ui.icon("format_list_bulleted")} '
+    out += (f'<a class="dp-act" href="{ui.base()}/issues/{iid}{anchor}">{ui.icon("history")} '
             f'결정 앞 기록 전부 보기 — 이슈 기록</a>')
     return out
 
@@ -301,6 +301,12 @@ def _q_see(q):
     return decisions.see_html(q.get("see"), aria=f'물음 {q["n"]} 볼 것') if q.get("see") else ""
 
 
+def _fix_mark(m):
+    """승인 카드(이슈 #20611)의 표식 — 둘째 보기 「고칠 곳을 적는다」는 글·파일이 있어야 나간다(`web/decpanel.js`·`web/deccard.js`).
+    다른 결정의 마크업은 그대로다."""
+    return ' data-fix="2"' if tracker.is_approve_opts(m["opts"]) else ""
+
+
 def _block(row, m, iid, prior, many, flow=False):
     did = int(_g(row, "id"))
     title = ui.esc(_g(row, "title", ""))
@@ -319,7 +325,7 @@ def _block(row, m, iid, prior, many, flow=False):
                f'name="d{did}_sq" value="{int(m["sq"])}" data-head="{ui.esc(m["sq_head"])}"{" checked" if m["sq_pre"] else ""}><span><span class="dp-oh">'
                f'{ui.esc(m["sq_head"])}{SUG if m["sq_prop"] else ""}</span><span class="dp-ot">{SQ_NOTE}</span></span></label></fieldset>')
     parked = ' data-parked="1"' if _g(row, "deferred_at") else ""
-    return (f'<fieldset class="dp-d" data-did="{did}" data-kind="{_kind(m)}" data-sug="{m["sug"]}" '
+    return (f'<fieldset class="dp-d" data-did="{did}"{_fix_mark(m)} data-kind="{_kind(m)}" data-sug="{m["sug"]}" '
             f'data-sq="{int(m["sq"]) if m["sq"] else ""}" data-seq="{int(_g(row, "seq", 0))}" data-nq="{_nq(m)}"{parked}>'
             f'{head}{(_what_flow if flow else _what)(row, m, iid, prior)}{qs}{_pics(many or flow)}</fieldset>')
 
@@ -592,7 +598,7 @@ def _card_article(token, iid, row, m, *, cur, rest, wait_tag=False, same_goal=Fa
     opened = state == "open"
     # 장 속성은 대화 화면 스크립트가 읽는 것만 — 보기 칸 이름은 `d{did}_…` 꼴로 스크립트가 안다(보내기 이름·「보낼 답」은 답 칸이
     # 처음 글을 싣고 스크립트가 다시 센다)
-    attrs = (f'class="dc-d" data-did="{did}" data-seq="{seq}" data-addr="{addr}" data-state="{ui.esc(state)}"'
+    attrs = (f'class="dc-d" data-did="{did}"{_fix_mark(m)} data-seq="{seq}" data-addr="{addr}" data-state="{ui.esc(state)}"'
              f' data-kind="{_kind(m)}" data-sug="{m["sug"]}" data-sq="{int(m["sq"]) if m["sq"] else ""}" data-nq="{_nq(m)}"'
              + (' data-dflt="1"' if opened and m["has_prop"] and m["suggest"]["src"] == "default" else "")
              + (' data-samegoal="1"' if same_goal else "")

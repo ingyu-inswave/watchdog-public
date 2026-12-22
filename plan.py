@@ -1193,10 +1193,10 @@ def render_gantt(conn, token, cap, today=None, back=GANTT_BACK, fq=""):
     # 셋 다 0 이면 **빈 간트 대신** 빈 상태와 다음 행동(#760 G3-11) — 범례·
     # ＋－⟲·주 눈금만 선 간트는 고장인지 비었는지 못 가른다.
     if not queue and not off and not done_n:
+        import newissue          # 늦은 import — newissue 가 issues 를 싣는다
         return (stats + '<div class="card">' + ui.empty("예측할 이슈가 없다")
                 + '<p class="meta" style="text-align:center">이슈를 만들면 '
-                  '순서·용량대로 막대가 선다<br>'
-                  f'<a href="{ui.base()}/issues?view=list#new">이슈 목록에서 만들기</a></p></div>')
+                  '순서·용량대로 막대가 선다</p>' + ui.empty_act(newissue.button(empty=True)) + '</div>')
 
     tools = ('<div class="card-head"><span class="card-title">간트</span>'
              + ui.zoom_tools("plan", zvar="--z", wrap=".gwrap",
@@ -1569,7 +1569,7 @@ def render_page(token, tab="", cap_raw="", today=None, *, view_raw="", remember_
             finally:
                 conn.close()
         except sqlite3.Error as e:
-            return ui.page("일정", ui.alert("조회 실패", str(e), ""), active="/plan")
+            return ui.page("일정", ui.alert("조회 실패", str(e), act=ui.reread()), active="/plan")
         if scan:
             inner = f'<p class="meta"><a href="{ui.base()}/plan?view=gantt{cap_tail}">← 간트로</a></p>' + inner
         lead = _CSS
@@ -1577,7 +1577,7 @@ def render_page(token, tab="", cap_raw="", today=None, *, view_raw="", remember_
         try:
             inner = next(v for v in views if v.key == view).render(token, q, today)
         except Exception as e:  # 한 보기의 실패를 접는다 — 나눔 단추는 남아 다른 보기로 갈 수 있다
-            inner = ui.alert("보기 조회 실패", str(e), "")
+            inner = ui.alert("보기 조회 실패", str(e), act=ui.reread())
         lead = ""
     phone = _phone_view_js(view, keys) if views and not scan else ""
     body = phone + lead + view_bar(view, views, scan=scan, keep=keep, cap=cap_tail) + inner

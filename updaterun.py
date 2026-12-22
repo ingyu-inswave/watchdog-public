@@ -8,6 +8,11 @@
 곧 시간순이다. 단계마다 원자 쓰기(임시 파일 + `os.replace`)로 고쳐 쓰고 최근 `RUN_KEEP` 번만 둔다. 상태 폴더는 배포 사본 밖이라
 콘솔이 다시 켜져도 남는다. 화면은 기록이 끝나지 않은 동안 `GET /update/run`(`RUN_PATH`, `reply`)을 2초마다 묻는다.
 
+**팀 갈래**(이슈 #20574)의 공개 설치는 받기 단계가 `git pull` 이 아니라 팀 버전 맞추기다 — 확인을 새로 돌려 팀 서버가 말한 번호를 받고,
+공개 저장소의 그 태그가 서버가 말한 커밋일 때만 클론을 거기로 옮긴 뒤(`teamtake.take`) 설치에 `WD_UPDATE_TAKEN` 으로 알린다. 기록의
+`channel`(`team`|`public`|"")이 그 갈래를 가르고 `retry`(앞 기록이 실패였나)는 「같은 버전을 다시 깔기」를 지나게 한다.
+클론을 옮기면 이 파일도 바뀐다 — 옮긴 뒤에 쓸 모듈은 옮기기 전에 싣는다.
+
 **확인은 rc 를 적은 뒤에만 판정한다**(5.1 의 7) — 콘솔은 재시작 때 이미 뜨지만 `DEPLOYED_FROM` 은 게이트 뒤에야 바뀐다.
 
 `merge_worker` 는 함수 안에서 싣는다(콘솔이 `ops` 를 실을 때 무거운 모듈을 끌어오지 않게).
@@ -101,13 +106,13 @@ def read(run_id):
     return d if isinstance(d, dict) else None
 
 
-def new_run(kind, frm, to, issues, *, frm_full=None, to_full=None, now=None):
+def new_run(kind, frm, to, issues, *, frm_full=None, to_full=None, now=None, **extra):
     """실행 기록을 만든다(state running, step 1) — 실행기를 띄우기 **전에**. 같은 id 가 이미 있으면 `FileExistsError`
-    (같은 초에 둘째 요청이 들어온 것이다 — 덮어쓰지 않는다)."""
+    (같은 초에 둘째 요청이 들어온 것이다 — 덮어쓰지 않는다). `extra`(`channel`·`retry`)는 기록에 그대로 더한다."""
     run_id = new_id(now)
     rec = {"id": run_id, "kind": kind, "step": 1, "state": RUNNING, "started": _now_iso(now), "ended": "",
            "rc": None, "why": "", "from": frm, "to": to, "from_full": frm_full, "to_full": to_full,
-           "issues": issues, "still": ""}
+           "issues": issues, "still": "", **extra}
     os.makedirs(run_dir(), mode=0o700, exist_ok=True)
     tmp = _tmp_for(run_id)
     _dump(tmp, rec)
@@ -265,6 +270,60 @@ def spawn_argv(run_id, kind, runner, env):
     return argv + ["--", sys.executable, runner, "--run", run_id, "--kind", kind]
 
 
+# ── 팀 갈래의 받을 수 있나 ──────────────────────────────────────────────
+
+def _link_state():
+    """팀 연결 상태(`teamver.state` 의 `state`) — 못 읽으면 ""."""
+    try:
+        import teamver
+        import tracker
+        c = tracker.connect()
+        try:
+            return teamver.state(c).get("state") or ""
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001 — 연결 상태를 못 읽어도 검사는 저장값으로 이어 간다
+        return ""
+
+
+def _last_failed():
+    """앞 실행이 실패였나 — 같은 버전을 다시 까는 길(「다시 시도」)을 지나게 한다. 끝을 못 적고 죽은 실행기의 기록도 실패로 읽는다."""
+    rec = settled(latest())
+    return bool(rec) and rec.get("state") == FAILED
+
+
+def _team_block(retry):
+    """팀 갈래에서 지금 업데이트를 못 돌리는 까닭 한 문장 — 돌려도 되면 "". 장면은 `updateinfo.team_case` 한 곳이 고른다:
+    받을 수 있는 것(`new`·`early`·`srvoff-new`)만 지나고, 같음(`same`·`srvoff`)은 다시 시도일 때만 지난다. 막힘(`blocked`)은 연결을
+    빼고 다시 골라 같은 잣대를 쓴다(올릴 버전이 있으면 그 길이 막힘을 푼다)."""
+    import teamtake
+    b = updateinfo.branch()
+    rel = updateinfo.read_release(b["deploy_dir"])
+    cur, chk = (rel["number"] if rel else None), updateinfo.read_check()
+    scene = updateinfo.team_case(cur, chk, _link_state())
+    if scene == "blocked":
+        scene = updateinfo.team_case(cur, chk, "")
+    team, n = chk["team"] or {}, chk["latest"]
+    if scene in ("new", "early", "srvoff-new"):
+        return ""
+    if scene == "token":
+        return "팀 연결이 끊겼다 — 포털에서 설치 명령을 새로 받는다"
+    if scene in ("same", "srvoff"):
+        return "" if retry else f"이 관제소가 이미 팀 버전 r{n} 이다 — 받을 것이 없다"
+    if scene == "ahead":
+        return f"이 관제소 r{cur} 이 팀 버전 r{n} 보다 새것이라 낮추지 않는다"
+    if scene == "unknown":
+        return "팀 버전을 아직 모른다 — 업데이트 확인을 누른다"
+    why = teamtake._cannot(n, team)      # ghoff·bothoff·missing·mismatch — 까닭 글은 `teamtake` 의 것이다
+    return _again_text(why) if why is not None else "팀 버전을 받을 수 없다"
+
+
+def _again_text(exc):
+    """`teamtake` 의 실패 글에서 「같은 명령을 다시 친다」를 이 화면의 말(「다시 시도한다」)로 바꾼다."""
+    import installjoin
+    return str(exc).replace(installjoin.AGAIN, "다시 시도한다")
+
+
 # ── 실행 전 검사·띄우기(op `update-now`) ────────────────────────────────
 
 def precheck():
@@ -282,9 +341,14 @@ def precheck():
         src = updateinfo.install_src()
         if not src or not os.path.isdir(src):
             return "공개 클론 자리를 모른다 — install.json 이 없거나 그 자리가 없다"
-        tag = public_pinned(src)
-        if tag:
-            return f"이 설치는 {tag} 에 고정돼 있다 — 고정을 풀려면 명령으로"
+        if updateinfo.branch()["channel"] == updateinfo.TEAM:
+            why = _team_block(_last_failed())      # 팀 클론은 늘 태그 위의 떨어진 HEAD 라 고정을 보지 않는다
+            if why:
+                return why
+        else:
+            tag = public_pinned(src)
+            if tag:
+                return f"이 설치는 {tag} 에 고정돼 있다 — 고정을 풀려면 명령으로"
     elif not updateinfo.repo_path():
         return "머지 저장소 자리를 모른다"
     runner = runner_path(kind)
@@ -327,11 +391,13 @@ def start():
         why = precheck()
         if why:
             return why, 1
-        kind = updateinfo.branch()["kind"]
+        b = updateinfo.branch()
+        kind = b["kind"]
         frm, to, issues, frm_full, to_full = targets(kind)
         runner = runner_path(kind)
         try:
-            rec = new_run(kind, frm, to, issues, frm_full=frm_full, to_full=to_full)
+            rec = new_run(kind, frm, to, issues, frm_full=frm_full, to_full=to_full, channel=b.get("channel") or "",
+                          retry=_last_failed())
         except FileExistsError:
             return "업데이트가 이미 돌고 있다", 1
     prune()
@@ -534,6 +600,69 @@ def _after_public(rec):
     return {"issues": _release_issues(rec.get("from_full"), rec.get("to_full"), chk.get("notes"))}
 
 
+class _Stop(Exception):
+    """받기 단계를 여기서 멈춘다 — `why` 는 기록의 까닭이고 `cause` 는 화면이 가르는 원인(`mismatch`)이다."""
+
+    def __init__(self, why, cause=""):
+        super().__init__(why)
+        self.why, self.cause = why, cause
+
+
+def _team_fresh(chk, since):
+    """이번 받기가 새로 물은 확인인가 — 다른 확인이 잠금을 쥐고 60초를 넘기면 `check_now` 는 저장값을 내므로 시각(`at`)으로 가른다."""
+    return bool(chk) and bool(chk.get("at")) and chk["at"] >= since
+
+
+def _team_receive(run_id, rec, log, src, dst):
+    """(B) 팀 갈래의 받기 — 새로 묻고 견주고 클론을 팀 버전으로 옮긴다 → 설치 명령. 못 받으면 `_Stop`.
+
+    **이 안에서 클론(= 이 코드)이 바뀐다.** 옮긴 뒤에 부를 모듈은 옮기기 전에 싣는다 — 안 그러면 함수 안 `import` 가 새 버전의 파일을 싣는다."""
+    import installjoin
+    import installrec  # noqa: F401 — 확인이 이미 실었지만 옮긴 뒤 `note_installed`·`branch` 가 다시 찾지 않게 못 박는다
+    import merge_worker  # noqa: F401
+    import release  # noqa: F401
+    import teamtake
+    since = _now_iso()
+    chk = updateinfo.check_now(wait=True)
+    if not _team_fresh(chk, since):
+        raise _Stop("팀 버전을 새로 묻지 못했다 — 다른 업데이트 확인이 끝나지 않았다")
+    team, n = chk.get("team") or {}, chk.get("latest")
+    if team.get("server") == "token":
+        raise _Stop("팀 연결이 끊겼다 — 포털에서 설치 명령을 새로 받는다")
+    down = team.get("server") == "down"
+    if n is None:
+        if down:
+            raise _Stop(f"팀 서버에 닿지 못했다 — {team.get('server_error') or '까닭은 실행 로그에 있다'}")
+        raise _Stop("팀 서버가 팀 버전을 말하지 않았다 — 발행본이 아니다" if team.get("server") == "none"
+                    else "팀 버전을 모른다")
+    cur = current_version(updateinfo.PUBLIC, dst)
+    if cur is None:
+        cur = rec.get("from_full")
+    log.write(f"팀 버전 r{n}, 깔린 버전 r{cur}")
+    if down:    # 서버가 안 닿아도 마지막으로 안 팀 버전과 그 커밋으로 이어 간다(결정 2) — 공개 저장소와의 견주기가 지킨다
+        log.write(f"팀 서버에 닿지 못했다 — {team.get('server_error') or '까닭 모름'}. 마지막으로 안 팀 버전 r{n} 으로 이어 간다")
+    if cur is not None and n < cur:
+        raise _Stop(f"깔려 있는 r{cur} 이 팀 버전 r{n} 보다 새것이라 낮추지 않는다")
+    if cur is not None and n == cur and not rec.get("retry"):
+        raise _Stop(f"이 관제소가 이미 팀 버전 r{n} 이다 — 받을 것이 없다")
+    if cur is None or n > cur:
+        why = teamtake._cannot(n, team)
+        if why is not None:
+            raise _Stop(_again_text(why), "mismatch" if isinstance(why, teamtake.Mismatch) else "")
+    got = {"to": f"r{n}", "to_full": n}
+    if rec.get("to_full") not in (None, n):
+        got["planned"] = rec.get("to")      # 확인 창이 보인 목표 — 그 사이 팀 버전이 바뀌어 받는 것과 다르다(이슈 #20428)
+    update(run_id, **got)
+    before = installjoin._commit(src, "HEAD")
+    try:
+        teamtake.take(src, n, team.get("commit") or "")
+    except installjoin.Fail as e:
+        raise _Stop(_again_text(e), "mismatch" if isinstance(e, teamtake.Mismatch) else "") from e
+    log.write(f"클론 전: {before or '모름'}")
+    log.write(f"클론 후: r{n} {installjoin._commit(src, 'HEAD') or '모름'}")
+    return ["env", f"WD_UPDATE_TAKEN={n}", os.path.join(src, "bin", "install"), "--update"]
+
+
 def run_steps(run_id, kind, *, executor=execute, lock=take_lock, stamp=touch_stamp, dst=None):
     """실행기의 네 단계 — 1 받기 → 2 설치 →(표식 줄을 보면) 3 다시 켜기 → 4 확인. 끝난 기록을 돌려준다.
 
@@ -566,20 +695,28 @@ def run_steps(run_id, kind, *, executor=execute, lock=take_lock, stamp=touch_sta
             src = updateinfo.install_src()
             if not src or not os.path.isdir(src):
                 return _finish_failed(run_id, kind, dst, frm_full, "공개 클론 자리를 모른다 — install.json 이 없거나 그 자리가 없다")
-            tag = public_pinned(src)
-            if tag:
-                return _finish_failed(run_id, kind, dst, frm_full, f"이 설치는 {tag} 에 고정돼 있다 — 고정을 풀려면 명령으로")
-            rc = _run(log, ["git", "-C", src, "pull", "--ff-only"], src, PULL_TIMEOUT_S, executor)
-            if rc != 0:
-                update(run_id, rc=rc)
-                return _finish_failed(run_id, kind, dst, frm_full, "", log)
-            rel = updateinfo.read_release(src)
-            if rel is not None:
-                got = {"to": f"r{rel['number']}", "to_full": rel["number"]}
-                if rec.get("to_full") not in (None, rel["number"]):
-                    got["planned"] = rec.get("to")      # 확인 창이 보인 목표 — 그 사이 새 발행이 나와 받은 것과 다르다(이슈 #20428)
-                rec = update(run_id, **got)
-            cmd, cwd = [os.path.join(src, "bin", "install"), "--update"], src
+            if rec.get("channel") == updateinfo.TEAM:
+                try:
+                    cmd, cwd = _team_receive(run_id, rec, log, src, dst), src
+                except _Stop as e:
+                    if e.cause:
+                        update(run_id, cause=e.cause)
+                    return _finish_failed(run_id, kind, dst, frm_full, e.why)
+            else:
+                tag = public_pinned(src)
+                if tag:
+                    return _finish_failed(run_id, kind, dst, frm_full, f"이 설치는 {tag} 에 고정돼 있다 — 고정을 풀려면 명령으로")
+                rc = _run(log, ["git", "-C", src, "pull", "--ff-only"], src, PULL_TIMEOUT_S, executor)
+                if rc != 0:
+                    update(run_id, rc=rc)
+                    return _finish_failed(run_id, kind, dst, frm_full, "", log)
+                rel = updateinfo.read_release(src)
+                if rel is not None:
+                    got = {"to": f"r{rel['number']}", "to_full": rel["number"]}
+                    if rec.get("to_full") not in (None, rel["number"]):
+                        got["planned"] = rec.get("to")      # 확인 창이 보인 목표 — 그 사이 새 발행이 나와 받은 것과 다르다(이슈 #20428)
+                    rec = update(run_id, **got)
+                cmd, cwd = [os.path.join(src, "bin", "install"), "--update"], src
         else:
             return _finish_failed(run_id, kind, dst, frm_full, "이 관제소의 버전을 모른다")
         # 2 설치(표식 줄을 보면 `_Log.on_line` 이 3 다시 켜기로 넘긴다)

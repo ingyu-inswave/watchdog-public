@@ -56,8 +56,10 @@ client_id = ""
 # 앱 비밀값 파일(권한 600). 비밀값 자체는 이 파일에 넣지 않는다.
 secret_file = "~/.watchdog/github-login-secret"
 
-# 팀 서버 사이트 파일 전용(이슈 #20594) — 폰 앱 알림을 보내는 Firebase 서비스 계정 키 파일 경로. 키 내용은 이 파일에 넣지 않는다.
-# 비우면 서버 상태 디렉터리의 firebase-key.json 이다. 파일을 지우면 폰 알림 보내기가 꺼진다.
+# 폰 앱 알림을 보내는 Firebase 서비스 계정 키 파일 경로(이슈 #20594). 키 내용은 이 파일에 넣지 않는다.
+# 팀 서버는 비우면 서버 상태 디렉터리의 firebase-key.json 이다. 파일을 지우면 폰 알림 보내기가 꺼진다.
+# 개인 콘솔도 같은 키로 폰에 직접 보낸다(판 2) — 환경변수 WATCHDOG_FIREBASE_KEY 가 앞서고, 비우면 상태 뿌리의 firebase-key.json 이다.
+# 파일이 없으면 직접 보내기만 꺼진다.
 # [firebase]
 # key_file = "~/.watchdog-server/firebase-key.json"
 

@@ -60,11 +60,21 @@ def test_family():
     assert usageprice.family("gpt-9") == "gpt-9"
 
 
+def test_5_6_두_모델의_단가():
+    # 공식 표(2026-12-22 확인) — 5.5 와 같은 값이다(이슈 #20616)
+    assert usageprice.rate("claude-opus-5-6", DAY) == Rate(4, 5, 8, 0.20, 20)
+    assert usageprice.rate("claude-opus-5-6[1m]", DAY) == Rate(4, 5, 8, 0.20, 20)
+    assert usageprice.rate("claude-sonnet-5-6", DAY) == Rate(2, 2.5, 4, 0.10, 10)
+    # 빠른 모드 공식 단가는 입력 8, 출력 40
+    fast = usageprice.parts("claude-opus-5-6", DAY, MILLION, 0, 0, 0, MILLION, fast=True)
+    assert fast == pytest.approx((8, 0, 40))
+
+
 def test_이름은_완전_일치만_찾는다():
     # opus-5 가 opus-5-5 에 걸리면 안 된다
     assert usageprice.rate("claude-opus-5", DAY) == Rate(5, 6.25, 10, 0.5, 25)
     assert usageprice.rate("claude-opus-5-5", DAY) == Rate(4, 5, 8, 0.2, 20)
-    assert usageprice.rate("claude-opus-5-6", DAY) is None
+    assert usageprice.rate("claude-opus-5-7", DAY) is None          # 아직 없는 이름이 앞 버전 값을 빌리지 않는다
     assert usageprice.rate("claude-sonnet-5", DAY).cr == pytest.approx(0.2)
     assert usageprice.rate("claude-sonnet-5-5", DAY).cr == pytest.approx(0.1)
 

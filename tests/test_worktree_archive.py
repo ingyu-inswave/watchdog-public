@@ -427,13 +427,52 @@ def test_cli_rejects_main_checkout(repo_with_worktree, tmp_path, monkeypatch):
     assert not os.path.exists(str(tmp_path / "arc"))
 
 
-def test_cli_refuses_detached_head(repo_with_worktree, tmp_path, monkeypatch):
-    """detached 면 브랜치 이름이 없다 — 아무 이름이나 붙여 담으면 복원 레시피가
-    거짓이 되므로, 조용히 진행하지 않고 사람에게 넘긴다."""
+def test_cli_archives_detached_worktree_and_recipe_restores_it(repo_with_worktree, tmp_path, monkeypatch):
+    """브랜치 없는 워크트리도 담고(이슈 #20613), 레시피는 없는 브랜치 이름이 아니라 sha 로 되살린다. 무시되는 인계문과
+    바이너리 변경까지 돌아와야 한다 — 삭제 훅은 이 백업을 믿고 지우게 한다."""
     r, wt = repo_with_worktree
     monkeypatch.setattr(worktree_archive, "ARCHIVE_DIR", str(tmp_path / "arc"))
     _sh(wt, "checkout", "--detach")
+    (r / ".git" / "info" / "exclude").write_text("HANDOFF.md\n")
+    (wt / "HANDOFF.md").write_text("인계\n")
+    (wt / "a.txt").write_bytes(b"\0\1\xff\0")
+    sha = _sh(wt, "rev-parse", "HEAD")
+    assert worktree_archive.main([str(wt)]) == 0
+
+    out = _archived_dir(str(tmp_path / "arc"))
+    meta = json.load(open(os.path.join(out, "meta.json")))
+    assert (meta["branch"], meta["detached"], meta["sha"]) == (f"detached-{sha[:10]}", True, sha)
+    assert not os.path.exists(os.path.join(out, "ignored", "build"))
+    body = open(os.path.join(out, "RESTORE.md")).read()
+    _sh(r, "worktree", "remove", "--force", str(wt))
+    for block in body.split("```bash\n")[1:]:
+        subprocess.run(["bash", "-ec", block.split("```")[0]], check=True, capture_output=True, timeout=30)
+    assert _sh(wt, "rev-parse", "HEAD") == sha
+    assert (wt / "HANDOFF.md").read_text() == "인계\n"
+    assert (wt / "a.txt").read_bytes() == b"\0\1\xff\0"
+    assert (wt / "scratch.md").read_text() == "메모\n"
+
+
+def test_cli_refuses_commit_no_branch_has(repo_with_worktree, tmp_path, monkeypatch, capsys):
+    """백업은 커밋을 담지 않는다. 어느 브랜치에도 없는 커밋을 담았다고 하면 복원이 거짓이 된다."""
+    _r, wt = repo_with_worktree
+    monkeypatch.setattr(worktree_archive, "ARCHIVE_DIR", str(tmp_path / "arc"))
+    _sh(wt, "checkout", "--detach")
+    _sh(wt, "commit", "-am", "이름 없는 커밋")
     assert worktree_archive.main([str(wt)]) == 2
+    assert "switch -c" in capsys.readouterr().err
+    assert not os.path.exists(str(tmp_path / "arc"))
+
+
+def test_cli_refuses_too_large_ignored_files(repo_with_worktree, tmp_path, monkeypatch, capsys):
+    r, wt = repo_with_worktree
+    monkeypatch.setattr(worktree_archive, "ARCHIVE_DIR", str(tmp_path / "arc"))
+    monkeypatch.setattr(worktree_archive, "IGNORED_MAX_BYTES", 10)
+    (r / ".git" / "info" / "exclude").write_text("*.dump\n")
+    (wt / "big.dump").write_text("x" * 11)
+    assert worktree_archive.main([str(wt)]) == 2
+    assert "big.dump" in capsys.readouterr().err
+    assert not os.path.exists(str(tmp_path / "arc"))
 
 
 # ── 슬롯 개념이 없는 저장소 (이슈 #170) ──────────────────────────────────

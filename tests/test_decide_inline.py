@@ -588,7 +588,7 @@ def test_decisions_page_open_view_is_a_list_without_forms(conn):
     import decisions as dmod
     iid, ids = _seeded_issue(conn)
     h = dmod.render_page("tok", {})
-    assert "<form" not in h.split('<div class="chips" data-dl-tools data-viewbar>', 1)[1] and "bulkf" not in h and "btn primary" not in h
+    assert "<form" not in h.split('<div class="chips" data-dl-tools data-viewbar data-app-name-room>', 1)[1] and "bulkf" not in h and "btn primary" not in h
     assert f'href="/issues/{iid}/talk#dec"' in h and 'class="row dl-row"' in h
     card = _card(conn, iid)
     assert "제안대로 답</button>" in card and 'class="bulkf"' in card

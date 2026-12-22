@@ -1,17 +1,18 @@
-"""발송처 `app`(이슈 #20594 판 1) — 핵심 note 한 건을 폰마다 잠가 팀 서버 `/api/app/send` 로 보낸다. 팀 서버와 Firebase 는 글을 못 읽는다.
+"""발송처 `app`(이슈 #20594) — 핵심 note 한 건을 폰마다 잠가 보낸다. 길은 둘이다: 이 관제소에 Firebase 키가 있으면 폰 주소로 직접, 없거나 지면 팀 서버
+`/api/app/send` 로(폰의 허가증). 팀 서버와 Firebase 는 글을 못 읽는다. 어느 폰이 어느 길로 가나는 `_routes`, 물러서기는 `_one` 이 정한다.
 
-흐름은 `send_note` → `compose`(note 를 푼 글로) → `_deliver`(폰마다 스레드 하나: `seal` 로 잠그고 HTTP 한 번) → `applink.push_results`(폰마다
+흐름은 `send_note` → `compose`(note 를 푼 글로) → `_deliver`(폰마다 스레드 하나: `seal` 로 잠그고 길마다 한 번) → `applink.push_results`(폰마다
 결과)와 `app_tag`(폰에 서 있는 장)를 한 트랜잭션에 적기다. 울림·표지·갈아 끼우기 규칙은 웹 푸시(`plugins/webpush/wpsend.py` 의 `send_note`)와 같고, 함께 쓰는 판정은
 `pushrules` 가 든다. 맨 위 카드(`wd.status`)는 만들지 않는다 — 앱은 글 없는 메시지로 바로 거둘 수 있어 그 자리가 필요 없다.
 
 시한은 `SEND_SEC` 하나다. 폰마다 스레드가 따로 돌고 부르는 쪽은 그 시한까지만 기다린다 — 소켓 시한은 읽기 한 번에만 걸려, 이름 풀기가
-멈추거나 답을 조금씩 흘리는 서버를 못 끊는다. 못 끝낸 폰은 `net` 이고 그 스레드(데몬)는 DB 에 쓰지 않는다. 받을 서버에 닿지도 못한 폰은 안쪽 낱말 `unreached` 라 선 장을 안 적는다(기록에는 `net`).
+멈추거나 답을 조금씩 흘리는 서버를 못 끊는다. 직접 길은 허가증 길이 남았으면 시한의 `OWN_SHARE` 까지만 쓴다. 못 끝낸 폰은 `net` 이고 그 스레드(데몬)는 DB 에 쓰지 않는다. 받을 서버에 닿지도 못한 폰은 안쪽 낱말 `unreached` 라 선 장을 안 적는다(기록에는 `net`).
 
 거두기는 `clear`(표시만, 네트워크 없음)와 쓸기 끝의 `flush`(거둘 표지를 모아 `op: clear` 한 건)로 나뉜다. `app_tag.closing` 은 0 서 있다,
 1 거둘 차례, 2 거뒀지만 결정 장의 울린 때(`rang_at`)가 아직 15분 간격에 든다. 2 가 없으면 답하자마자 온 다음 결정이 또 울린다.
 다시 쓰는 표지(`wd.*`)는 거둘 장의 때를 함께 보낸다(`_close_item`) — 거두기가 늦게 닿거나 새 장을 적기 전에 나가도 새 장은 남는다.
 
-비밀(잠그는 열쇠·허가증)과 서버가 준 글은 stderr·DB 어디에도 남기지 않는다. 남는 것은 폰 번호와 오류 낱말뿐이다.
+비밀(잠그는 열쇠·허가증·폰 주소)과 서버가 준 글은 stderr·DB 어디에도 남기지 않는다. 남는 것은 폰 번호와 오류 낱말뿐이다.
 `notify` 는 이 모듈을 함수 안에서 싣는다(이 모듈이 `applink` 를 거쳐 `notify` 를 싣는다)."""
 import base64
 import datetime
@@ -30,6 +31,7 @@ import urllib.request
 
 import applink
 import config
+import fcm
 import notify
 import pushrules
 import sitecfg
@@ -38,6 +40,7 @@ import tracker
 
 SEND_PATH = "/api/app/send"
 SEND_SEC = 5                 # 폰 하나의 시한 — 폰은 함께 보내므로 한 건 전체의 시한이기도 하다
+OWN_SHARE = 0.6              # 직접 보내기가 쓰는 시한의 몫(허가증 길이 남은 폰만) — Firebase 가 막힌 망에서 시한을 다 써 허가증 길까지 죽지 않게
 OPENSSL_SEC = 5
 PLAIN_MAX = 2800             # 푼 글 바이트 상한 — 잠그면 base64 로 3,820자라 Firebase 상한 4,096바이트 안이다
 BODY_KEEP = 600              # 본문에 남겨 둘 바이트 — 모자라면 단추, 거둘 표지 차례로 뺀다
@@ -305,13 +308,45 @@ def _post(server, body, timeout):
         return "net"
 
 
-def _one(phone, cid, plain, high, end):
+def _direct(sender, addr, data, high, timeout):
+    """폰 주소로 직접 한 번 → `(낱말, 폰에 닿았을 수 있나)`. 낱말은 `fcm.FcmError.code` 그대로고 됐으면 빈 글이다."""
+    try:
+        sender.send(addr, data, high=high, timeout=timeout)
+        return "", False
+    except fcm.FcmError as e:
+        return e.code, e.maybe
+    except Exception:  # noqa: BLE001 — 뜻밖의 예외 글엔 폰 주소가 들 수 있어 싣지 않는다. 나갔는지는 모른다
+        return "push", True
+
+
+def _one(phone, sender, cid, plain, high, start):
+    """폰 하나 — 직접 길(`phone["own"]`)이 먼저고, 지면(폰이 죽었다는 `gone` 도) 허가증 길(`phone["team"]`)로 한 번 더. 두 길이 아는 폰 주소는
+    같다고 할 수 없다(앱이 팀 서버와 이 관제소에 따로 알린다) — 한 길의 `gone` 은 그 길의 주소가 죽었다는 것뿐이다.
+
+    돌려주는 낱말(빈 글이 성공)은 이렇게 정한다. ① 어느 길이든 닿으면 빈 글. ② 폰이 죽었다(`gone`)는 **갈 수 있는 길이 모두** 그렇게 답했을 때만이다 —
+    길이 하나뿐인 폰은 그 길의 답 그대로다. ③ 직접 길이 `gone` 이었으면 허가증 길의 결과가 남고, 직접 길이 다른 까닭으로 졌으면 허가증 길이 `gone` 이어도
+    직접 길의 낱말이 남는다(이 관제소의 길이라 고칠 곳도 여기다). ④ 어느 길이든 「받았을 수 있다」면 `net` 이다 — 부르는 쪽이 선 장을 적어야 거둘 수 있다."""
     try:
         sealed = seal(phone["seal_key"], plain)
     except Exception:  # noqa: BLE001 — 잠그지 못하면 보내지 않는다(잠그지 않은 글을 대신 보내는 길은 없다)
         return "push"
+    end, word, maybe = start + SEND_SEC, "unreached", False
+    if phone["own"]:
+        left = (start + SEND_SEC * OWN_SHARE if phone["team"] else end) - time.monotonic()
+        if left > 0:
+            word, maybe = _direct(sender, phone["addr"], {"c": cid, "s": sealed}, high, left)
+            if not word or (word == "gone" and not phone["team"]):
+                return word
+            if phone["team"]:
+                print(f"[app] 폰 {phone['id']}: 직접 보내기 {word} — 팀 서버로 보낸다", file=sys.stderr)
     left = end - time.monotonic()
-    return _post(phone["server"], {"permit": phone["permit"], "c": cid, "s": sealed, "high": high}, left) if left > 0 else "unreached"
+    if phone["team"] and left > 0:
+        again = _post(phone["server"], {"permit": phone["permit"], "c": cid, "s": sealed, "high": high}, left)
+        if not phone["own"] or word in ("gone", "unreached") or again in ("", "net"):      # 직접 길이 안 갔거나 `gone` 이면 허가증 길의 결과가 곧 결과다
+            return again
+    elif phone["team"] and word == "gone":
+        return "unreached"                                       # 허가증 길을 못 해 봤다 — 죽었다고 단정하지 않는다
+    return "net" if maybe else word
 
 
 def _loopback(server):
@@ -322,37 +357,79 @@ def _loopback(server):
         return False
 
 
+def _own_gate(marked):
+    """이 콘솔이 폰에 직접 보내도 되나 — 빈 글이면 된다, `skip` 은 말없이 건너뛴다, `relink` 는 폰 행에 적는다. 루프백이 아닌 서버로 보내는 것과 같게 본다.
+
+    사본 DB(운영 자리가 아닌 DB)는 건너뛴다. 예외는 `WATCHDOG_FIREBASE_KEY` 를 준 프로세스(시험 콘솔이 일부러 켠다)인데, 그래도 표지가 **제 것**이어야
+    한다 — 상태 뿌리에 다른 DB(`teamapi.LIVE_DB`)가 있으면 그 표지는 그 DB 의 것이고, 운영 DB 를 베낀 DB 는 이름표까지 같아 견주기로는 못 가른다."""
+    if not teamapi.is_live_db(tracker.DB_PATH):
+        if not os.environ.get("WATCHDOG_FIREBASE_KEY"):
+            return "skip"
+        marked = marked and not os.path.exists(teamapi.LIVE_DB)
+    return "" if marked else "relink"
+
+
+def _routes(conn, sender):
+    """`(보낼 폰, 표지 탓에 안 보내는 폰)` — 보낼 폰의 행에 갈 길 `own`(직접)·`team`(허가증)을 적는다. 둘 다 막혔고 하나라도 `relink` 면 뒤의 것이다.
+
+    행이 `held` 인 폰(`applink.set_push` 가 다른 폰을 이으며 붙든 것)은 표지가 맞아도 두 길 모두 붙든다 — 루프백 서버의 면제만 그대로다. `relink` 가 적힌
+    폰은 표지가 다시 맞으면 저절로 나간다(파일을 한순간 못 읽은 것으로 모든 폰이 멎지 않게).
+
+    직접 길은 키가 있을 때 간다. 키가 없어도 다른 길이 없는 폰은 직접 길로 보내 본다 — 네트워크 앞에서 바로 지고 그 까닭(`no_key`·`key`)이 폰 행에
+    남아, 알림이 말없이 빠지지 않는다. 허가증이 있는 폰은 오류 없이 그 길로만 간다."""
+    rows = [dict(r) for r in applink.push_targets(conn)]
+    if not rows:
+        return [], []
+    marked = applink.marker_ok(conn)
+    own = _own_gate(marked) if any(p["addr"] for p in rows) else "skip"
+    ready = own == "" and sender.ready()
+    phones, held = [], []
+    for p in rows:
+        team = mine = "skip"
+        sure = marked and p["push_err"] != "held"                  # 붙든 폰(`applink.set_push` 가 건 것)은 표지가 맞아도 제 `set_push` 가 풀 때까지 붙든다
+        if p["permit"] and not teamapi.is_copy(tracker.DB_PATH, p["server"]):
+            team = "" if sure or _loopback(p["server"]) else "relink"
+        if p["addr"]:
+            mine = own if sure or own == "skip" else "relink"
+        p["team"], p["own"] = team == "", mine == "" and (ready or team != "")
+        if p["team"] or p["own"]:
+            phones.append(p)
+        elif "relink" in (team, mine):
+            held.append(p)
+    return phones, held
+
+
 def _deliver(doc, high):
-    """보낼 폰 모두에 한 건씩 함께 보내고 `[(폰 번호, 허가증, 낱말)]`(빈 글이 성공)을 돌려준다. DB 에 적기는 부르는 쪽 몫이다(`_record`).
+    """보낼 폰 모두에 한 건씩 함께 보내고 `[(폰 번호, 허가증, 폰 주소, 낱말)]`(빈 글이 성공)을 돌려준다. DB 에 적기는 부르는 쪽 몫이다(`_record`).
     보낼 폰이 없으면 빈 목록.
 
-    막이 둘이다. ① 사본 DB(`teamapi.is_copy`)는 루프백이 아닌 서버로 보내지 않는다 — 운영 폰에 산 콘솔 행세를 하게 된다(말없이 건너뛴다).
-    ② 보낼 자격(허가증·열쇠)이 DB 안에 있어 운영 DB 가 다른 PC·뿌리에 통째로 놓이면 ①을 피한다 — DB 밖 표지 파일(`applink.marker_ok`)이
-    이 DB 의 이름표와 다르면 루프백이 아닌 서버로 한 건도 안 보내고 그 폰에 `relink` 를 적는다(보내기·거두기·시험 알림이 모두 이 길이다).
-    앱을 열면 폰이 길을 다시 알리고(`applink.set_push`) 표지가 다시 쓰여 풀린다."""
+    막이 둘이다. ① 사본 DB(`teamapi.is_copy`)는 루프백이 아닌 서버로도, 폰에 직접으로도 보내지 않는다 — 운영 폰에 산 콘솔 행세를 하게 된다(말없이 건너뛴다).
+    ② 보낼 자격(허가증·폰 주소·열쇠)이 DB 안에 있어 운영 DB 가 다른 PC·뿌리에 통째로 놓이면 ①을 피한다 — DB 밖 표지 파일(`applink.marker_ok`)이
+    이 DB 의 이름표와 다르면 루프백 서버 말고는 한 건도 안 보내고 그 폰에 `relink` 를 적는다(보내기·거두기·시험 알림이 모두 이 길이다).
+    앱을 열면 폰이 길을 다시 알리고(`applink.set_push`) 표지가 다시 쓰여 풀린다. 직접 길의 예외 하나는 `_own_gate` 에 있다."""
+    sender = applink.SENDER
     conn = tracker.connect()
     try:
-        targets = [dict(r) for r in applink.push_targets(conn) if not teamapi.is_copy(tracker.DB_PATH, r["server"])]
-        mine = bool(targets) and applink.marker_ok(conn)
-        phones = [p for p in targets if mine or _loopback(p["server"])]
-        held = [(p["id"], p["permit"], "relink") for p in targets if p not in phones]
+        phones, stuck = _routes(conn, sender)
         cid = applink.console_id(conn) if phones else ""
     finally:
         conn.close()
+    held = [(p["id"], p["permit"], p["addr"], "relink") for p in stuck]
     if not phones:
         return _held(held)
-    plain, end, done = _plain(doc), time.monotonic() + SEND_SEC, {}
+    plain, start, done = _plain(doc), time.monotonic(), {}
+    end = start + SEND_SEC
 
     def run(p):
-        done[p["id"]] = _one(p, cid, plain, high, end)
+        done[p["id"]] = _one(p, sender, cid, plain, high, start)
 
     threads = [threading.Thread(target=run, args=(p,), name="app-push", daemon=True) for p in phones]
     for t in threads:
         t.start()
     for t in threads:
         t.join(max(0, end - time.monotonic()))
-    got = [(p["id"], p["permit"], done.get(p["id"], "net")) for p in phones]      # 시한 뒤에 늦게 온 답은 안 읽는다
-    for pid, _, word in got:
+    got = [(p["id"], p["permit"], p["addr"], done.get(p["id"], "net")) for p in phones]      # 시한 뒤에 늦게 온 답은 안 읽는다
+    for pid, _, _, word in got:
         if word:
             print(f"[app] 폰 {pid}: {word}", file=sys.stderr)
     return got + _held(held)
@@ -360,7 +437,7 @@ def _deliver(doc, high):
 
 def _held(held):
     """표지가 없어 안 보낸 폰의 결과(`relink`) — 한 줄만 남긴다."""
-    for pid, _, word in held:
+    for pid, _, _, word in held:
         print(f"[app] 폰 {pid}: {word}", file=sys.stderr)
     return held
 
@@ -382,7 +459,7 @@ def _db(what, fn):
 
 def _record(results, fn):
     """폰마다 결과와 선 장(`fn(conn)`)을 한 트랜잭션에 적는다 — 잠긴 DB 를 두 번 기다리지 않는다."""
-    shown = [(i, p, "net" if w == "unreached" else w) for i, p, w in results]       # 안쪽 낱말은 사람 눈에 가지 않는다
+    shown = [(i, p, a, "net" if w == "unreached" else w) for i, p, a, w in results]       # 안쪽 낱말은 사람 눈에 가지 않는다
 
     def write(conn):
         applink.push_results(conn, shown)
@@ -410,7 +487,7 @@ def send_note(note):
     안 적으면 폰에 뜬 그 장을 아무도 안 거둔다."""
     doc = compose(note)
     results = _deliver(doc, doc["ring"])
-    words = {word for _, _, word in results}
+    words = {word for *_, word in results}
 
     def write(conn):
         if words & {"", "net"}:                              # `unreached` 뿐이면 폰에 갔을 리 없어 선 장도 울린 때도 적지 않는다
@@ -469,7 +546,7 @@ def flush():
     if not rows:
         return
     results = _deliver(doc(), False)
-    gone = rows if any(not word for _, _, word in results) else ()
+    gone = rows if any(not word for *_, word in results) else ()
     gap = _ago(minutes=pushrules.RING_GAP_MIN)
 
     def write(c):

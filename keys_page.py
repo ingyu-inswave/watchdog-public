@@ -199,7 +199,7 @@ def render_page(token, *, errors=(), values=None, enabled=None, promo=None, chan
         try:
             cur, on = _current()
         except sqlite3.Error as e:
-            return ui.page("단축키", ui.alert("조회 실패", str(e), ""),
+            return ui.page("단축키", ui.alert("조회 실패", str(e), act=ui.reread()),
                            active="/keys")
         values = cur if values is None else values
         enabled = on if enabled is None else enabled

@@ -39,7 +39,8 @@ HTML_CTYPE = "text/html"
 # 바꿔 달기가 고치는 참조 칸(spec 10절) — 결정·로그·리포트·첨부 번호를 가리키는 칸. 새 칸이 생기면 시험
 # (`test_reference_columns_inventory`)이 빨갛게 된다. 보낼 칸 줄(`sync_outbox.row_id`)은 entity 마다 손으로 고친다.
 RENUMBER_REFS = frozenset({"issue_decision.log_id", "issue_decision.carried_from", "issue_decision.carried_to",
-                           "human_todo.report_id", "issue_session_chat.fids", "issue_stage_log.ref"})
+                           "human_todo.report_id", "issue_session_chat.fids", "issue_stage_log.ref",
+                           "launch_ask.did", "launch_ok.did"})
 
 _LIVE = ("pending", "sending")
 _FOLD_BY_ROW = ("decision_state",)                 # 같은 행의 줄을 하나로 접는다
@@ -780,7 +781,7 @@ def renumber_log(conn, iid, old_id, new_row):
 
 
 def renumber_decision(conn, iid, old_id, new_row):
-    """임시 결정 → 서버 번호·주소. `carried_from`·`carried_to` 와 답·상태 줄의 `row_id` 를 함께 바꾸고 대응표
+    """임시 결정 → 서버 번호·주소. `carried_from`·`carried_to`, 승인 표의 `did`, 답·상태 줄의 `row_id` 를 함께 바꾸고 대응표
     `decision`(`data` = `{"issue_id", "seq_old", "seq_new"}`)에 적는다 — 옛 주소 `404.1001` 이 새 결정으로 넘어간다."""
     new_id, old = int(new_row["id"]), tracker.get_decision(conn, old_id)
     if old_id != new_id:
@@ -796,6 +797,8 @@ def renumber_decision(conn, iid, old_id, new_row):
             conn.execute("UPDATE issue_decision SET id=?, seq=? WHERE id=?", (new_id, new_row["seq"], old_id))
         conn.execute("UPDATE issue_decision SET carried_from=? WHERE carried_from=?", (new_id, old_id))
         conn.execute("UPDATE issue_decision SET carried_to=? WHERE carried_to=?", (new_id, old_id))
+        conn.execute("UPDATE OR REPLACE launch_ask SET did=? WHERE did=?", (new_id, old_id))   # 승인 카드와 승인(이슈 #20611)
+        conn.execute("UPDATE launch_ok SET did=? WHERE did=?", (new_id, old_id))
         conn.execute("UPDATE sync_outbox SET row_id=? WHERE row_id=? AND entity IN ('decision_answer','decision_state')",
                      (new_id, old_id))
     row, local = dict(new_row), tracker.get_decision(conn, new_id)

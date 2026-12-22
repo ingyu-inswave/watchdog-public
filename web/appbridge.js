@@ -5,11 +5,16 @@
       referrer 도 credentials 도 안 건드린다 — 팀 서버 중계(`/c/<login>/`)가 Referer 없는 같은 출처 POST 를 거절한다.
       앱은 맨 위 창만 부르므로 맨 위 문서에만 선다.
    ② 빠른 액션 「어디서나」 끝의 「앱 설정」 칸(`[data-app-settings]`, 처음엔 `hidden`)을 세우고, 누르면 `{wd:1, name:"settings"}` 를 보낸다.
+   ③ 앱이 이은 관제소가 둘 이상이면(`wdNative.many === true`, 판 2) 머리 오른쪽 이름표(`[data-app-name]`)에 이 폰에서 부르는 이름(`wdNative.name`,
+      없으면 PC 이름 `data-app-host`)을 적어 세우고, 「관제소 바꾸기」 칸(`[data-app-consoles]`)을 세워 누르면 `{wd:1, name:"consoles"}` 를 보낸다.
+      이름은 폰이 준 글이라 믿지 않는다 — `textContent` 로만 넣고 여덟 자를 넘으면 자른다. 이름표는 누르는 것이 아니다(자리는 아래 「이름표 자리」가 잰다 — 두 글자 폭도 안 남으면 감춘다). `many` 가 참이 아니면
+      (없거나 거짓이거나 판 1 앱이면) 둘 다 `hidden` 그대로다. 문서가 뒤로 가기 캐시에서 살아나거나(`pageshow`) 앱이 이미 뜬 문서의 값을 갈아 끼우고
+      맨 위 창에 `wdnative` 이벤트를 쏘면 값을 다시 읽어 맞춘다. 앱이 `pageshow` 를 흉내 내지 않는 까닭은 다른 화면의 `pageshow` 듣개(열린 예약 창 닫기 등)까지 깨우기 때문이다.
    맨 위 문서는 셋이다 — 보통 화면(셸 번들), 폰 단계 껍데기(`stageshell`)와 데스크톱 셸(`desk`)은 이 파일을 따로 싣는다. 껍데기의 빠른 액션은
    칸(iframe) 문서가 그리므로, 칸 문서도 맨 위 창의 `wdNative` 와 다리를 쓴다. 맨 위가 다른 출처면 읽을 때 던지고, 그때는 앱이 아닌 것으로 본다.
    칸이 아직 안 그려졌거나 앱이 주입을 늦게 하면 문서가 다 읽힌 뒤에 한 번 더 본다. */
 (function(){
-  var T=window.top,cell=null;
+  var T=window.top,cell=null,cons=null,nameEl=null;
   function app(){try{var n=T.wdNative;return !!n&&n.v===1;}catch(e){return false;}}
   function bridge(){try{var r=T.ReactNativeWebView;return r&&r.postMessage?r:null;}catch(e){return null;}}
   function post(o){
@@ -32,13 +37,186 @@
         },function(){post({name:'code',error:'server'});});
       },function(){post({name:'code',error:'net'});});
   }
+  function many(){try{return T.wdNative.many===true;}catch(e){return false;}}
+  function label(){
+    var n=T.wdNative,t=n&&typeof n.name==='string'?n.name.trim():'',a;
+    if(!t)t=(nameEl.getAttribute('data-app-host')||'').trim();
+    a=Array.from(t);
+    return a.length>8?a.slice(0,8).join('')+'…':t;
+  }
+
+  /* ── 이름표 자리 ── 머리 줄 높이를 안 늘리고 아무것도 안 덮는 자리를 잰다. 두 글자 폭(MIN)도 못 얻으면 감춘다.
+     ① 폰 단계 껍데기(`#sg-head` 가 있는 문서): 머리가 서 있으면(둘째 단계부터) 머리 오른쪽 끝(CSS), 아니면(첫 단계) 면 줄(`nav.sg-faces`)의 마지막 탭
+        오른쪽 남는 자리, 모자라면 그 아래 요약 줄(`#sg-sum`)의 마지막 글줄 오른쪽 남는 자리.
+     ② 보통 화면(`.top`): 탭 머리(`.wf-tabs`, 이슈 화면)면 탭 줄 오른쪽 남는 자리(같은 줄의 칩 오른쪽 끝까지 잰다), 모자라면 요약 줄(`.sub`) 오른쪽 남는 자리.
+        그 밖의 머리는 줄 흐름 안(`.appname`, CSS)이라 폭이 0 으로 셈해져 줄이 안 갈리고 남는 만큼만 선다.
+     자리는 `data-nm`(`ab` = 잰 자리에 놓음, `head` = 껍데기 머리, 없음 = 줄 흐름)와 인라인 top·right·maxWidth·lineHeight 로 준다. */
+  var MIN=26,GAP=8,on=false,watched=false,paged=false,timer=0,sg=false;
+  function shown(e){return !!e&&!e.hidden&&(!e.getClientRects||e.getClientRects().length>0);}
+  function rect(e){return e.getBoundingClientRect();}
+  function line(el){try{var r=document.createRange(),l;r.selectNodeContents(el);l=r.getClientRects();return l.length?l[l.length-1]:null;}catch(e){return null;}}
+  function pick(c){for(var i=0;i<c.length;i++)if(c[i].room>=MIN)return c[i];return null;}
+  function headMark(v){
+    var b=document.body;
+    if(!b||!b.classList||!sg)return;
+    if(b.classList.contains('sg-nm')!==v)b.classList.toggle('sg-nm',v);
+  }
+  function stageSlot(){
+    var vw=document.documentElement.clientWidth,head=document.getElementById('sg-head'),faces=document.querySelector('nav.sg-faces'),
+        sum=document.getElementById('sg-sum'),c=[],r,a,l;
+    if(shown(head))return {m:'head'};
+    if(shown(faces)&&faces.lastElementChild){
+      r=rect(faces);a=rect(faces.lastElementChild);
+      c.push({m:'ab',top:r.top,h:r.height,right:vw-r.right+GAP,room:r.right-GAP-a.right-GAP});
+    }
+    if(shown(sum)&&(l=line(sum))){
+      r=rect(sum);
+      c.push({m:'ab',top:l.top,h:l.height,right:vw-r.right+16,room:r.right-16-l.right-GAP});
+    }
+    return pick(c);
+  }
+  /* 한 줄의 마지막 시각 줄 — `el` 안의 상자들 가운데 가장 아래에 있는 줄(세로로 겹치는 것 모두)의 {top, height, right} */
+  function lastRow(el){
+    try{
+      var r=document.createRange(),l,i,b=null,right=0;
+      r.selectNodeContents(el);l=r.getClientRects();
+      for(i=0;i<l.length;i++)if(l[i].width&&(!b||l[i].bottom>b.bottom))b=l[i];
+      if(!b)return null;
+      for(i=0;i<l.length;i++)if(l[i].width&&l[i].top<b.bottom-2&&l[i].bottom>b.top+2&&l[i].right>right)right=l[i].right;
+      return {top:b.top,height:b.bottom-b.top,right:right};
+    }catch(e){return null;}
+  }
+  /* 폰 단계 칸 문서(`data-app-cell`) — 껍데기 첫 단계에 면 줄도 요약 줄도 없는 화면(결정·머지 큐·만든 순)은 칸 문서가 제 쪽 안에서 이미 그리는 줄 하나
+     (`data-app-name-room` 표지)의 오른쪽 남는 자리에 이름표를 놓는다. `wdNative` 는 위층 창(껍데기)에 있다(`T`). 껍데기 머리가 서 있거나 껍데기가 이미
+     이름을 보이면(첫 단계 이슈 화면) 안 놓는다 — 이름은 하나만 보인다. 이름표는 문서(스크롤) 좌표의 `absolute` 라 그 줄과 함께 스크롤한다 */
+  function cellSlot(){
+    var row=document.querySelector('[data-app-name-room]'),td,sh,sl,r,rr,pr,lim,vw,bp,b;
+    if(!row||!shown(row))return null;
+    try{
+      td=T.document;sh=td.getElementById('sg-head');sl=td.querySelector('[data-app-name]');
+      if(shown(sh)||shown(sl))return null;
+    }catch(e){return null;}
+    r=lastRow(row);
+    if(!r)return null;
+    rr=rect(row);pr=parseFloat(getComputedStyle(row).paddingRight)||0;lim=rr.right-pr;vw=document.documentElement.clientWidth;
+    bp=document.body&&getComputedStyle(document.body).position!=='static';
+    b=bp?rect(document.body):{top:-(window.pageYOffset||0),right:vw};
+    return pick([{m:'ab',top:r.top-b.top,h:r.height,right:b.right-lim,room:lim-r.right-GAP}]);
+  }
+  function topSlot(){
+    var top=document.querySelector('.top'),tabs=null,sub=null,i,k,q,r,t,pr,lim,occ,l,c=[];
+    if(!top)return {m:''};
+    for(i=0;i<top.children.length;i++){
+      k=top.children[i];
+      if(k.classList&&k.classList.contains('wf-tabs'))tabs=k;
+      else if(k.classList&&k.classList.contains('sub'))sub=k;
+    }
+    if(!tabs)return {m:''};
+    t=rect(top);pr=parseFloat(getComputedStyle(top).paddingRight)||0;lim=t.right-pr;
+    if(shown(tabs)){
+      r=rect(tabs);occ=r.right;
+      for(i=0;i<top.children.length;i++){
+        k=top.children[i];
+        if(k===nameEl||!shown(k))continue;
+        q=rect(k);
+        if(q.width&&q.top<r.bottom&&q.bottom>r.top&&q.right>occ)occ=q.right;
+      }
+      c.push({m:'ab',top:r.top-t.top,h:r.height,right:pr,room:lim-occ-GAP});
+    }
+    if(shown(sub)&&(l=line(sub)))c.push({m:'ab',top:l.top-t.top,h:l.height,right:pr,room:lim-l.right-GAP});
+    return pick(c);
+  }
+  /* 줄 흐름 안의 이름표는 남는 자리가 MIN 이 안 되면 도로 감춘다. 머리가 아직 안 그려진 동안은(안 그려진 머리 안에서는 폭이 0 이다) 재지 않고 서 있게 둔다 */
+  function fit(){
+    nameEl.hidden=false;
+    var w=nameEl.clientWidth,r=nameEl.getClientRects;
+    if(r&&!nameEl.getClientRects().length)return;
+    nameEl.hidden=typeof w==='number'&&w<MIN;
+  }
+  function park(s){
+    var st=nameEl.style;
+    if(!s){nameEl.hidden=true;headMark(false);return;}
+    nameEl.hidden=false;
+    if(s.m==='ab'){
+      nameEl.setAttribute('data-nm','ab');
+      st.top=Math.round(s.top)+'px';st.lineHeight=Math.round(s.h)+'px';st.right=Math.round(s.right)+'px';st.maxWidth=Math.floor(s.room)+'px';
+    }else{
+      if(s.m)nameEl.setAttribute('data-nm',s.m);else nameEl.removeAttribute('data-nm');
+      st.top=st.lineHeight=st.right=st.maxWidth='';
+    }
+    headMark(s.m==='head');
+  }
+  function place(){
+    if(!nameEl||!on)return;
+    var cellDoc=nameEl.getAttribute('data-app-cell')!==null;
+    sg=!cellDoc&&!!(document.getElementById&&document.getElementById('sg-head'));
+    var s=cellDoc?cellSlot():sg?stageSlot():topSlot();
+    park(s);
+    if(s&&s.m==='')fit();
+  }
+  function later(){
+    if(timer)return;
+    timer=setTimeout(function(){timer=0;place();},30);
+  }
+  /* 머리 안 내용이 늦게 바뀌어도(늦게 서는 칩·요약 줄 글·단계 이동) 다시 잰다 — 크기가 바뀔 때(ResizeObserver)와 자식·글이 바뀔 때(MutationObserver) */
+  function watch(){
+    if(watched)return;
+    watched=true;
+    window.addEventListener('resize',place);
+    try{
+      var ro=typeof ResizeObserver==='function'?new ResizeObserver(later):null,
+          mo=typeof MutationObserver==='function'?new MutationObserver(later):null,els=[],i,k,top;
+      ['#sg-head','nav.sg-faces','#sg-sum','.top','[data-app-name-room]'].forEach(function(q){var e=document.querySelector(q);if(e)els.push(e);});
+      top=document.querySelector('.top');
+      if(top)for(i=0;i<top.children.length;i++){k=top.children[i];if(k!==nameEl)els.push(k);}
+      if(ro)els.forEach(function(e){ro.observe(e);});
+      if(mo){
+        if(sg&&document.body)mo.observe(document.body,{attributes:true,attributeFilter:['class']});
+        if(nameEl.getAttribute('data-app-cell')!==null){
+          if(document.body)mo.observe(document.body,{childList:true,subtree:true});      // 칸 문서의 줄은 화면이 다시 받아 갈아 끼운다
+          k=T!==window&&T.document&&T.document.querySelector('[data-app-name]');
+          if(k)mo.observe(k,{attributes:true,attributeFilter:['hidden']});               // 껍데기의 이름표가 늦게 서거나 감춰지면 칸도 다시 잰다 — 둘이 서지도, 다 빠지지도 않게
+        }
+        els.forEach(function(e){mo.observe(e,{childList:true,subtree:true,characterData:true});});
+      }
+    }catch(e){}
+  }
+  /* 칸 하나를 세우고 누르면 앱에 `name` 을 보낸다. 이미 세웠으면(`start` 가 두 번 돌아도) 다시 안 단다 */
+  function arm(el,name){
+    el.hidden=false;
+    el.addEventListener('click',function(e){e.preventDefault();post({name:name});});
+  }
+  /* 이은 관제소가 하나가 됐거나(앱이 문서를 되살릴 때 값이 바뀌었다) 앱이 아니면 둘 다 감춘다 */
+  function off(){
+    on=false;
+    if(nameEl){nameEl.hidden=true;headMark(false);}
+    if(cons)cons.hidden=true;
+  }
   function start(){
-    if(!app())return;
+    if(!app()){off();return;}
     if(T===window)window.wdAppLink=link;
-    if(cell||!(cell=document.querySelector('[data-app-settings]')))return;
-    cell.hidden=false;
-    cell.addEventListener('click',function(e){e.preventDefault();post({name:'settings'});});
+    if(!paged){paged=true;window.addEventListener('pageshow',start);}      // 뒤로 가기 캐시(bfcache)에서 살아난 문서는 앱이 심은 값이 바뀌었을 수 있다
+    if(!cell&&(cell=document.querySelector('[data-app-settings]')))arm(cell,'settings');
+    on=many();
+    if(!on){off();return;}
+    if(!nameEl)nameEl=document.querySelector('[data-app-name]');
+    if(nameEl){
+      var t=label();
+      if(nameEl.textContent!==t)nameEl.textContent=t;
+      place();
+      watch();
+    }
+    if(!cons){if((cons=document.querySelector('[data-app-consoles]')))arm(cons,'consoles');}
+    else cons.hidden=false;
+  }
+  /* 앱이 값을 갈아 끼웠다 — 앱은 맨 위 창에만 쏘므로 칸(iframe) 문서에는 여기서 물려준다(칸도 위층 창의 `wdNative` 를 읽는다). 다른 출처의 칸은 건너뛴다 */
+  function changed(){
+    start();
+    for(var i=0,w;i<(window.length||0);i++){
+      try{w=window[i];w.dispatchEvent(new w.Event('wdnative'));}catch(e){}
+    }
   }
   start();
+  window.addEventListener('wdnative',changed);      // 앱만 쏜다 — 첫 문서에 값이 늦게 온 때에도 서도록 `wdNative` 가 없어도 듣는다
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);
 })();

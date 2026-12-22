@@ -2,12 +2,14 @@
 
 판이 안 맞는 플러그인은 그 플러그인만 꺼진다(`load_all`·`_exec_register` 둘 다), API 줄이 없으면 옛날처럼 싣는다.
 """
+import json
 import os
 import re
 import sys
 
 import pytest
 
+import defaults
 import plugin_api
 import plugin_registry
 import tracker
@@ -95,7 +97,6 @@ def test_setting_reads_registered_and_unregistered(conn):
 
 
 def test_setting_registered_key_goes_through_defaults(conn):
-    import defaults
     key = defaults.SPECS[0].key
     assert plugin_api.setting(defaults.spec(key)) == defaults.get(conn, key)
 
@@ -172,3 +173,21 @@ def test_top_level_imports_are_light():
     top = {n.names[0].name.split(".")[0] for n in tree.body if isinstance(n, ast.Import)}
     top |= {n.module.split(".")[0] for n in tree.body if isinstance(n, ast.ImportFrom)}
     assert top <= {"os", "re", "sitecfg", "wdhome"}
+
+
+def test_setting_not_registered_follows_team_order(conn):
+    """5분 일(배치 tick)에는 플러그인 칸이 설정 표에 안 실린다(이슈 #20575) — 그래도 화면과 같은 차례(잠금·내 값·팀 기본값·공장값)로 읽는다."""
+    spec = plugin_api.Spec("demo.team", "plugin_demo", "칸", "도움말", "select", (("a", "가"), ("b", "나"), ("c", "다")), "a", None)
+    with pytest.raises(KeyError):
+        defaults.spec(spec.key)
+
+    def team(value, mode):
+        tracker.setting_set(conn, defaults.TEAM_PREFIX + spec.key, json.dumps({"value": value, "mode": mode, "by": "x", "at": "t", "seq": 1}))
+    team("b", "default")
+    assert plugin_api.setting(spec) == "b"                     # 팀 기본값
+    tracker.setting_set(conn, spec.key, "c")
+    assert plugin_api.setting(spec) == "c"                     # 내 값이 팀 기본값을 이긴다
+    team("b", "lock")
+    assert plugin_api.setting(spec) == "b"                     # 잠금이 내 값을 이긴다
+    team("없는 값", "lock")
+    assert plugin_api.setting(spec) == "c"                     # 꼴 밖의 팀 값은 없는 것과 같다

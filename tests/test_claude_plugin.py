@@ -90,7 +90,7 @@ SETTINGS_LAYOUT = sorted([
     ("CwdChanged", None, "code-inbox.py", "", 5, False),
     ("PostToolUse", None, "code-inbox-gate.sh", "", 5, False),
     ("UserPromptSubmit", None, "code-inbox-gate.sh", "", 5, False),
-    ("PreToolUse", "Bash", "worktree-archive-guard.py", "", 5, False),
+    ("PreToolUse", "Bash", "worktree-archive-guard.py", "", 15, False),
     ("Stop", None, "code-inbox-gate.sh", "", 5, False),
     ("Stop", None, "code-inbox.py", "--wait", 43200, True),
     # 이슈 #1992 — 옛 settings.json 에는 없던 두 줄(권한 요청 폰 답, heredoc 안 `$$(` 막기)
@@ -422,6 +422,7 @@ def test_guard_reads_repos_from_console_config(tmp_path, config_src, fires, base
     repo, wt = _repo_with_worktree(tmp_path)
     tree = _fake_tree(tmp_path, config_src.format(repo=str(repo), other=str(tmp_path / "other")))
     archive = tmp_path / "archive"
+    (wt / "memo.txt").write_text("커밋 안 한 메모", encoding="utf-8")      # 잃을 것이 있어야 훅이 말한다(#20613)
     out = _guard(tree, f"git worktree remove {wt}", archive)
     if not fires:
         assert out is None
@@ -429,14 +430,12 @@ def test_guard_reads_repos_from_console_config(tmp_path, config_src, fires, base
     assert out["permissionDecision"] == "deny"
     reason = out["permissionDecisionReason"]
     assert f"python3 {os.path.realpath(tree)}/worktree_archive.py {wt}" in reason
-    # 등록 명령도 찾은 관제소 트리의 CLI 다 — 맨 `bin/merge-request` 는 훅이 도는 저장소에 없다(#1457).
-    assert f"`{os.path.realpath(tree)}/bin/merge-request " in reason
-    assert "`bin/merge-request`" not in reason
     assert (f"--base {base}" in reason) if base else ("--base" not in reason)
-    # 지금 시점의 백업이 있으면 통과한다.
+    # 그것을 담은 지금 시점의 백업이 있으면 통과한다.
     sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(wt), capture_output=True,
                          text=True, check=True).stdout.strip()
-    (archive / "a").mkdir(parents=True)
+    (archive / "a" / "untracked").mkdir(parents=True)
+    (archive / "a" / "untracked" / "memo.txt").write_text("커밋 안 한 메모", encoding="utf-8")
     (archive / "a" / "meta.json").write_text(json.dumps({"branch": "feat", "sha": sha}),
                                             encoding="utf-8")
     assert _guard(tree, f"git worktree remove {wt}", archive) is None

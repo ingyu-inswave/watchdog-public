@@ -11,7 +11,10 @@
 
 표준 라이브러리와 핵심 `sitecfg`(루프백 판정)만 쓴다. 인증서 발급·갱신은 docs/deploy.md 「인증서」.
 """
+import base64
+import hashlib
 import os
+import re
 import socket
 import socketserver
 import ssl
@@ -28,13 +31,48 @@ _MAXHEADERS = 100       # http.client 와 같은 헤더 줄 수 상한
 _DRAIN_MAX = 64 * 1024  # 이 이하의 평문 본문은 읽어 버리고 답한다
 
 
+_PEM_RE = re.compile(rb"-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----", re.S)
+_LEAF = {}      # 인증서 파일 경로(심링크를 풀지 않은 절대 경로 — 갈아 끼울 때 심링크를 새 파일로 돌려도 실은 것을 찾는다) → (지문 43자, 확인 글자) — 이 프로세스가 **실은** 인증서의 것(이슈 #20594 판 2)
+
+
+def _leaf_mark(pem):
+    """PEM(사슬이어도) 첫 인증서의 DER SHA-256 → (base64url 43자, 앞 4바이트 16진 대문자를 넷씩 띄운 확인 글자). 못 읽으면 None."""
+    m = _PEM_RE.search(pem or b"")
+    if m is None:
+        return None
+    try:
+        der = base64.b64decode(b"".join(m.group(1).split()), validate=True)
+    except ValueError:
+        return None
+    raw = hashlib.sha256(der).digest()
+    hx = raw[:4].hex().upper()
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("="), f"{hx[:4]} {hx[4:]}"
+
+
+def _read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(1 << 20)
+    except OSError:
+        return None
+
+
+def leaf_mark(cert):
+    """`make_context(cert, …)` 가 실은 순간의 첫 인증서 지문과 확인 글자 — 이 프로세스가 실은 적이 없으면 None. 파일을 다시 읽지 않는다:
+    인증서를 갈아 끼우고 콘솔을 아직 안 껐다 켰으면 지금 쓰는 인증서의 것을 말해야 한다."""
+    return _LEAF.get(os.path.abspath(cert))
+
+
 def make_context(cert, key):
     """서버 컨텍스트 — TLS 1.2 이상, ALPN `http/1.1`. 파일이 없거나 짝이 안
-    맞으면 `OSError`(`ssl.SSLError` 포함)를 그대로 올린다."""
+    맞으면 `OSError`(`ssl.SSLError` 포함)를 그대로 올린다. 실은 인증서의 지문을 `leaf_mark` 가 말하도록 적어 둔다."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.set_alpn_protocols(["http/1.1"])
+    before = _read(cert)
     ctx.load_cert_chain(cert, key)      # 짝이 안 맞으면 여기서 KEY_VALUES_MISMATCH
+    # 읽는 사이에 파일이 바뀌었으면 어느 것을 실었는지 모른다 — 적지 않는다(지문이 틀린 QR 보다 못 만드는 것이 낫다)
+    _LEAF[os.path.abspath(cert)] = _leaf_mark(before) if _read(cert) == before else None
     return ctx
 
 

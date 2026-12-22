@@ -203,9 +203,10 @@ def test_taught_issue_ask_examples_compose_without_hints():
     assert len(cmds) >= 2, cmds
     for c in cmds:
         argv = [a.replace("<이슈번호>", "7") for a in shlex.split(c)][2:]
-        text, hints, _notes = mod["build"](mod["_parser"]().parse_args(argv))
+        a = mod["parse_args"](argv)
+        text, hints, _notes = mod["build"](a)
         assert hints == [] and text, (c, hints)
-        assert decisions.lint_decision(text) == []
+        assert decisions.lint_decision(text, approve=a.approve or "") == []      # 승인 카드는 그 종류로만 통과한다(이슈 #20611)
 
 
 # ── 리뷰 반영(머지 전 code-reviewer) ────────────────────────────────────────

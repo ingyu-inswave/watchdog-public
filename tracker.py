@@ -209,6 +209,9 @@ WAIT_TAGS_DROPPED_ON_DONE = (WAIT_DECISION_TAG, "wait:push", "wait:merge",
 # 만드는데, 그것도 같은 계열로 봐야 이월이 두 번 붙이지 않는다.
 STATUS_QUO_PREFIX = "현 상태 유지"
 STATUS_QUO_LABEL = f"{STATUS_QUO_PREFIX} — 아무것도 안 함"
+# 설계·머지 승인 카드(이슈 #20611, `decisions.APPROVE_CARDS`)의 둘째 보기 — 이 글이 둘째면 보기가 둘로 정해진 카드라 「현 상태 유지」가
+# 없다. 글로 가르는 까닭은 팀 서버도 `add_decision` 으로 결정을 만들고, 그쪽은 승인 표를 모르기 때문이다.
+APPROVE_FIX_LABEL = "고칠 곳을 적는다 — 적은 대로 고친 뒤 다시 묻는다. 그때까지 아무것도 합치지 않는다"
 SIZES = ("S", "M", "L")
 SIZE_LABEL = {"S": "반나절", "M": "하루", "L": "이틀+"}
 STALE_DAYS = 28
@@ -264,7 +267,7 @@ CHANNEL_LABEL = {"": "미지정"}
 _EDITABLE = ("title", "body", "state", "prio", "tags", "due", "today_on",
              "kind", "requester", "channel", "promised", "size", "sessions",
              "owner", "maint", "support_url", "end_kind",
-             "launch_model", "launch_effort", "assignee")
+             "launch_model", "launch_effort", "launch_mode", "assignee")
 # `update(expect=…)` 가 조건으로 받는 칸(이슈 #914 최종 리뷰) — 선점·사람 판정 보호가 보는
 # 둘뿐이다. 이 순서대로 WHERE 에 붙고, 열 이름은 이 상수에서만 온다.
 _EXPECT_KEYS = ("owner", "state")
@@ -414,6 +417,13 @@ CREATE TABLE IF NOT EXISTS launch_sched (
   result TEXT NOT NULL DEFAULT '',
   canceled_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_lsched_issue ON launch_sched(issue_id);
+-- 방향의 승인(이슈 #20611). `launch_ask` 는 승인을 묻는 결정 카드(did = 결정 번호)가 무엇을 묻나, `launch_ok` 는 사람이 승인한
+-- 기록이다. 머지 막이는 `launch_ok` 만 읽는다. kind 는 방법 승인과 머지 승인을 가르고, tip 은 승인할 때 본 브랜치 끝이다.
+CREATE TABLE IF NOT EXISTS launch_ask (
+  did INTEGER PRIMARY KEY, issue_id INTEGER, kind TEXT, repo TEXT, branch TEXT, at TEXT);
+CREATE TABLE IF NOT EXISTS launch_ok (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, issue_id INTEGER, kind TEXT, repo TEXT, branch TEXT, did INTEGER,
+  tip TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS issue_report (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   issue_id INTEGER NOT NULL, title TEXT NOT NULL,
@@ -1098,7 +1108,7 @@ CREATE TABLE IF NOT EXISTS tool_token (
   n_note  INTEGER NOT NULL DEFAULT 0
 );
 -- 모바일 앱에 이은 폰(이슈 #20594) — 폰마다 한 행. 앱 토큰은 해시만(`hash`), 허가증(`permit`)과 잠그는 열쇠(`seal_key`)는 관제소가
--- 보낼 때 써야 해서 원문이다(끊으면 비운다). `push_err` 는 보내기 실패 낱말(gone·permit·old_server·net·limit·no_key·push·size·relink), 비면 정상. applink.py.
+-- 보낼 때 써야 해서 원문이다(끊으면 비운다). `addr` 는 폰의 FCM 주소(판 2, 직접 보내기 — 비밀, 끊으면 비운다). `push_err` 는 보내기 실패 낱말(gone·permit·old_server·net·limit·no_key·push·size·relink·held), 비면 정상. applink.py.
 CREATE TABLE IF NOT EXISTS app_phone (
   id       INTEGER PRIMARY KEY AUTOINCREMENT,
   label    TEXT NOT NULL,
@@ -1110,13 +1120,22 @@ CREATE TABLE IF NOT EXISTS app_phone (
   server   TEXT NOT NULL DEFAULT '',
   permit   TEXT NOT NULL DEFAULT '',
   push_at  TEXT NOT NULL DEFAULT '',
-  push_err TEXT NOT NULL DEFAULT ''
+  push_err TEXT NOT NULL DEFAULT '',
+  addr     TEXT NOT NULL DEFAULT ''
 );
 -- 앱에서 치운 알림(이슈 #20594) — 표지마다 가장 늦은 때. 웹 푸시의 「이미 봄」 판정과 합쳐 읽는다(applink.seen).
 CREATE TABLE IF NOT EXISTS app_seen (
   tag TEXT PRIMARY KEY,
   how TEXT NOT NULL,
   at  TEXT NOT NULL
+);
+-- 앱이 쓰이면서 스스로 확인한 것(이슈 #20594) — 폰과 낱말마다 한 행, 처음 본 때와 마지막으로 본 때. 폰을 끊어도 남긴다. applink.marks.
+CREATE TABLE IF NOT EXISTS app_mark (
+  phone_id INTEGER NOT NULL,
+  k        TEXT NOT NULL,
+  first_at TEXT NOT NULL,
+  last_at  TEXT NOT NULL,
+  PRIMARY KEY (phone_id, k)
 );
 -- 폰 알림판에 서 있는 장(이슈 #20594) — 표지마다 글에 실은 때(`at`, 밀리초)와 마지막으로 울린 때(`rang_at`). `closing` 은 0 서 있다, 1 거둘 차례,
 -- 2 거뒀지만 결정 장의 울린 때가 아직 울림 간격에 든다. apppush.py.
@@ -1279,6 +1298,9 @@ _MIGRATE_COLS = {
         # 접이에서 고친 값은 그 자리의 선택이 이긴다. 권한 우회·알림·ctx 는 일부러 없다.
         ("launch_model", "TEXT NOT NULL DEFAULT ''"),
         ("launch_effort", "TEXT NOT NULL DEFAULT ''"),
+        # 이 이슈의 방향(이슈 #20611) — `defaults.SESSION_MODES` 하나, '' = 아직 안 정함. 다음 회차의 방향은 `launchmode` 가
+        # 이 칸에서 고른다. 이 PC 의 칸이라 팀 서버와 주고받지 않는다(`teamschema.SHARED_ISSUE_FIELDS` 에 없다).
+        ("launch_mode", "TEXT NOT NULL DEFAULT ''"),
         # 요건 줄(이슈 #1556) — 요건 하나가 이슈 여러 건을 묶는다. is_req=1 이면 이 행이 요건이고, req_id 는
         # 이 이슈가 속한 요건의 번호다(NULL = 어느 요건에도 안 속함). 요건 자신의 req_id 는 NULL 이다.
         # req_id 는 parent_id 사슬과 별개 칸이다 — 사슬은 후속 계보고 이쪽은 묶음이라, 부모를 바꿔도 이미 찬 값은
@@ -1325,6 +1347,10 @@ _MIGRATE_COLS = {
         # 팀 서버가 아는 쓴 사람의 로그인(이슈 #20519) — 서버 행(`by`)으로만 채운다(`teamapply.apply_log_row`). 개인 이슈 줄과
         # 아직 서버에 안 간 내 줄은 빈 값이고, 발사문은 빈 값을 남의 줄로 치지 않는다(`askcopy.other_writer`).
         ("by_login", "TEXT NOT NULL DEFAULT ''"),
+    ),
+    # 폰의 직접 보내기 주소(이슈 #20594 판 2) — CREATE TABLE 끝과 같은 차례. 판 1 DB 는 빈 값으로 남는다.
+    "app_phone": (
+        ("addr", "TEXT NOT NULL DEFAULT ''"),
     ),
     "plain_chat": (
         ("first_text", "TEXT"),       # 대화의 첫 글(이슈 #20544) — CREATE TABLE 끝과 같은 차례
@@ -1577,6 +1603,26 @@ def _stale_views(conn, want):
     return [name for name, sql in want.items() if have.get(name) != sql]
 
 
+def _add_launch_mode(conn):
+    """`issue.launch_mode` 칸을 더하고, 이미 쓰던 관제소면 `launch.mode=do` 를 적는다(이슈 #20611) — 한 거래다.
+
+    공장값이 「머지 전 확인」이라, 세션을 띄운 적이 있는데 방향을 고른 적이 없는 관제소에는 쓰던 동작을 적어 둔다. 칸이 「이미 했다」의
+    표시라 따로 커밋하면, 그 사이에 잠금으로 진 접속이 다시 돌 때 칸만 보고 지나가 값이 영영 안 적힌다. 잠금 안에서 칸을 다시 재므로
+    늦은 접속은 아무것도 안 하고, 뒤에 사람이 지운 값도 되살리지 않는다. `issue_session` 은 행이 있나만 본다 — 옛 DB 에서는 그 표의
+    칸이 아직 덜 붙었다."""
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if "launch_mode" not in {r["name"] for r in conn.execute("PRAGMA table_info(issue)")}:
+            conn.execute(f"ALTER TABLE issue ADD COLUMN launch_mode {dict(_MIGRATE_COLS['issue'])['launch_mode']}")
+            if conn.execute("SELECT 1 FROM issue_session LIMIT 1").fetchone():
+                conn.execute("INSERT OR IGNORE INTO setting(key, value, updated) VALUES('launch.mode', 'do', ?)", (_now(),))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def _migrate(conn):
     # 이슈 화면이 보는 창(이슈 #354). 이슈가 아닌 행(`HIDDEN_KINDS`)만 가린다 — 화이트리스트
     # (`kind='normal'`)로 쓰면 urgent·dated·unblock 이슈가 조용히 사라진다.
@@ -1615,6 +1661,9 @@ def _migrate(conn):
         have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
         for col, ddl in cols:
             if col not in have:
+                if (table, col) == ("issue", "launch_mode"):
+                    _add_launch_mode(conn)
+                    continue
                 try:
                     conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
@@ -2980,6 +3029,10 @@ def update(conn, iid, *, expect=None, commit=True, **fields):
             return False
         if k == "launch_effort" and v and v not in claude_run.EFFORT_LEVELS:
             return False
+        if k == "launch_mode" and v != "":
+            import defaults  # 함수 안 — defaults 가 tracker 를 싣는다
+            if v not in defaults.SESSION_MODES:
+                return False
         if k == "end_kind" and v and v not in END_KINDS:
             # size 게이트와 같은 모양 — 빈 값은 통과시킨다(대부분의 update
             # 호출은 end_kind 를 아예 안 건드린다). handle_close_api 의 게이트가
@@ -3400,6 +3453,8 @@ def delete(conn, iid):
     # 점이 다르다(최종 리뷰 finding 5, backfill 의 고아→expired 는 백필이
     # 스스로 만든 행만 다뤄 이 자리를 못 대신한다).
     conn.execute("DELETE FROM issue_decision WHERE issue_id=?", (iid,))
+    for table in ("launch_ask", "launch_ok"):                               # 그 결정에 매인 승인(이슈 #20611)
+        conn.execute(f"DELETE FROM {table} WHERE issue_id=?", (iid,))
     conn.execute("DELETE FROM plain_chat WHERE issue_id=?", (iid,))        # 일반 대화의 값(이슈 #20544) — 없는 번호를 가리키지 않게
     # 열람 기록(이슈 #1327) — 없는 이슈의 시각은 뜻이 없다
     conn.execute("DELETE FROM issue_seen WHERE issue_id=?", (iid,))
@@ -5148,14 +5203,21 @@ def upstream_guidance(conn, iid):
 DECISION_STATES = ("open", "answered", "expired", "dropped", "carried")
 
 
+def is_approve_opts(opts):
+    """보기가 둘로 정해진 승인 카드인가(`APPROVE_FIX_LABEL`)."""
+    return len(opts) > 1 and opts[1] == APPROVE_FIX_LABEL
+
+
 def decision_options(row):
     """options JSON → 목록. 깨진 값은 빈 목록으로 접는다 — 결정 자체를
-    못 읽는 것보다 선택지 없는 자유답변형으로 보이는 편이 낫다."""
+    못 읽는 것보다 선택지 없는 자유답변형으로 보이는 편이 낫다. 승인 카드는 옛 판 팀 서버가 「현 상태 유지」를 붙여
+    돌려줘도 보기 둘만 낸다."""
     try:
         v = json.loads(row["options"] or "[]")
     except (ValueError, TypeError):
         return []
-    return [str(x) for x in v] if isinstance(v, list) else []
+    opts = [str(x) for x in v] if isinstance(v, list) else []
+    return opts[:2] if is_approve_opts(opts) else opts
 
 
 def add_decision(conn, issue_id, *, log_id=None, title, body,
@@ -5172,7 +5234,7 @@ def add_decision(conn, issue_id, *, log_id=None, title, body,
     # `default_opt` 는 **건드리지 않는다** — 그 칸이 비어 있어야
     # `_decision_blocks_launch` 가 기한 뒤 발사를 막고 사람에게 넘긴다.
     options = list(options)
-    if not any(o.startswith(STATUS_QUO_PREFIX) for o in options):
+    if not is_approve_opts(options) and not any(o.startswith(STATUS_QUO_PREFIX) for o in options):
         options.append(STATUS_QUO_LABEL)
     now = at or _now()
     # 서버 먼저(이슈 #2294 판 C 3.5) — 팀 이슈의 결정은 주소(`404.2`)가 밖으로 나가므로 서버 번호로 먼저 만든다.
@@ -5322,6 +5384,8 @@ def reopen_decision(conn, did, at=None):
     결정(default_opt 없음, decision_warn 이 아예 안 도는)도 똑같이 라운드가
     갈린다.
 
+    그 답이 준 승인(`launch_ok`)도 거두고, 그 승인으로 머지 큐에 선 요청을 내린다(`launchmode.reopened`, 이슈 #20611).
+
     팀 이슈의 서버에 간 결정은 되돌리지 않는다(`TeamRecordLocked`, 이슈 #2294 판 C 3.3)."""
     r = conn.execute("SELECT issue_id FROM issue_decision WHERE id=?", (did,)).fetchone()
     if r is not None:
@@ -5330,9 +5394,14 @@ def reopen_decision(conn, did, at=None):
         "UPDATE issue_decision SET state='open', answer='', answer_opt=NULL,"
         " answered_at=NULL, answered_by=NULL, answered_user=NULL, notified_at=NULL, deferred_at=NULL WHERE id=?",
         (did,))
+    oks = conn.execute("SELECT * FROM launch_ok WHERE did=?", (did,)).fetchall()
+    conn.execute("DELETE FROM launch_ok WHERE did=?", (did,))     # 되돌린 답은 승인이 아니다(이슈 #20611)
     if cur.rowcount:
         _event(conn, "decision_reopen", detail=str(did))
     conn.commit()
+    if oks:
+        import launchmode  # 지연 import — launchmode 가 tracker 를 싣는다
+        launchmode.reopened(conn, did, oks)
     return cur.rowcount > 0
 
 

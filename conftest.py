@@ -921,6 +921,19 @@ def _isolate_app_console_id(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_firebase_key(tmp_path, monkeypatch):
+    """폰 앱 직접 보내기 키(`config.FIREBASE_KEY`, 이슈 #20594 판 2)를 라이브 `~/.watchdog/firebase-key.json` 에서 뗀다 — 이 PC 에 진짜 키가
+    있어도 시험이 그것을 읽거나 그 키로 진짜 폰에 보내지 않게. 키가 있는 쪽을 재는 시험은 `applink.SENDER` 를 대역으로 갈아 끼운다."""
+    path = str(tmp_path / "firebase-key-test.json")                  # 없는 파일 — 직접 보내기는 꺼진 채로 시작한다
+    monkeypatch.setattr(config, "FIREBASE_KEY", path)
+    monkeypatch.setenv("WATCHDOG_FIREBASE_KEY", path)                # 새로 import 하거나 reload 하거나 자식 프로세스를 띄워도 라이브 키로 풀리지 않게
+    applink = sys.modules.get("applink")
+    if applink is not None:                                           # 이미 실렸으면 모듈에 하나인 보내개를 갈아 끼운다
+        import fcm
+        monkeypatch.setattr(applink, "SENDER", fcm.Sender(path))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_acct_room(tmp_path, monkeypatch):
     """계정 여유 스냅숏(`acctroom`, 이슈 #20259)을 라이브 `~/.watchdog/acct-room.json` 에서 뗀다 —
     라이브 스냅숏이 기준을 넘으면 자동 발사 시험이 막힌다."""

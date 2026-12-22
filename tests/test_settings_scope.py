@@ -32,9 +32,11 @@ SCOPES = {
     "launch.resume_model": "team", "launch.resume_effort": "team",
     "launch.impl_effort_cap": "team",                                     # 단계 상한(이슈 #20356)
     "launch.ctx_max": "team", "launch.team_auto": "team", "launch.skip_perms": "team", "launch.perm_answer": "team", "launch.notify": "team",
+    "launch.auto_mode": "team", "launch.spawn_mode": "team",             # 자동 발사의 방향(이슈 #20611)
     "launch.spawn_model": "team", "launch.spawn_effort": "team", "launch.spawn_ctx_max": "team",
     "launch.spawn_cap": "team", "launch.queue_cap": "team",
     "launch.pace": "person", "launch.pace_room": "person",            # 처리량 단계·자동 높임 문턱(이슈 #20511 판 2)
+    "launch.queue_low": "team", "launch.queue_high": "team", "launch.spawn_low": "team", "launch.spawn_high": "team", "launch.high_open": "team",   # 단계마다의 수(이슈 #20610)
     "launch.acct_floor": "team", "launch.team_auto": "team", "launch.limit_wake": "team", "launch.limit_wake_batch": "team",
     "chat.start_dir": "team", "chat.model": "team", "chat.effort": "team",   # 대화(이슈 #20544)
     "chat.outside": "team", "chat.promote_hint": "team", "chat.answer_push": "team", "chat.phone_slot": "person",
@@ -174,7 +176,9 @@ def test_page_has_no_team_card():
     assert ">알림</span>" not in body                                          # 그룹 카드째 없다
 
 
-def test_full_form_writes_every_key_like_before():
+def test_full_form_without_changed_writes_only_cells_that_differ_from_the_value_in_force():
+    """스크립트 없는 전체 폼(시안 12절 계약) — 지금 듣는 값과 같은 칸은 쓰지 않는다(안 바꾼 칸이 내 값으로 굳지 않게).
+    바로 거는 칸(「데스크톱 창」·「보기」)은 전체 폼이 쓰지 않는다 — 행을 만들면 옛 값 옮기기(이슈 #20317 판단 25)가 막힌다."""
     c = tracker.connect()
     form = _full_form(c, None)
     c.close()
@@ -182,9 +186,20 @@ def test_full_form_writes_every_key_like_before():
     c = tracker.connect()
     try:
         have = {r[0] for r in c.execute("SELECT key FROM setting")}
+        assert not {s.key for s in defaults.SPECS} & have                    # 아무 칸도 안 썼다
+        assert c.execute("SELECT COUNT(*) FROM setting WHERE key LIKE 'team.own.%'").fetchone()[0] == 0
+    finally:
+        c.close()
+    c = tracker.connect()
+    form = _full_form(c, None, launch_model="sonnet")            # 한 칸만 바꿔 보낸다
+    c.close()
+    assert settings_page.handle_save(form) == (200, "", "/settings?done=1")
+    c = tracker.connect()
+    try:
+        assert tracker.setting_get(c, "launch.model") == "sonnet"
+        assert tracker.setting_get(c, "team.own.launch.model") == "1"
         live = {s.key for s in defaults.SPECS if s.group in settings_page.LIVE_GROUPS}
-        assert {s.key for s in defaults.SPECS} - live <= have
-        # 바로 거는 칸(「데스크톱 창」·「보기」)은 전체 폼이 쓰지 않는다 — 행을 만들면 옛 값 옮기기(이슈 #20317 판단 25)가 막힌다
+        have = {r[0] for r in c.execute("SELECT key FROM setting")}
         assert live and not live & have
     finally:
         c.close()

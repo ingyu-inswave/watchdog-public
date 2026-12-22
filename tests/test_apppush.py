@@ -10,8 +10,10 @@ import time
 
 import pytest
 
+import app_view
 import applink
 import apppush
+import fcm
 import notify
 import retract
 import tracker
@@ -105,10 +107,10 @@ def team():
     t.close()
 
 
-def _phone(conn, server, permit):
+def _phone(conn, server="", permit="", addr=""):
     out = applink.link(conn, applink.new_code(), "폰")
     pid = applink.who(conn, out["token"])["id"]
-    applink.set_push(conn, pid, server, permit)
+    applink.set_push(conn, pid, server, permit, addr)
     conn.execute("UPDATE app_phone SET push_at='' WHERE id=?", (pid,))
     conn.commit()
     return pid, out["key"]
@@ -550,6 +552,363 @@ def test_mixed_phones_only_the_loopback_one_sends(conn, team, monkeypatch):
     assert len(team.got) == 1 and _errs(conn) == {"wdn_a": "relink", "wdn_b": ""}
 
 
+def _permits(monkeypatch):
+    """허가증 길로 나간 허가증 목록 — 팀 서버는 사외 주소(루프백 아님)고 길은 가짜다."""
+    sent = []
+    monkeypatch.setattr(apppush, "_post", lambda server, body, timeout: sent.append(body["permit"]) or "")
+    return sent
+
+
+def test_a_phone_linked_on_a_copied_db_does_not_wake_the_copied_phones(conn, monkeypatch):
+    """운영 DB 를 복사해 새 뿌리에 띄우고 폰 하나를 새로 이으면 표지가 쓰인다 — 복사된 폰은 앱을 다시 열기 전까지 안 울린다(허가증 길)."""
+    monkeypatch.setattr(apppush.teamapi, "LIVE_DB", tracker.DB_PATH)
+    sent = _permits(monkeypatch)
+    old, _ = _phone(conn, TEAM, "wdn_old")
+    _lose_marker()                                                              # 새 뿌리에는 표지가 없다
+    new, _ = _phone(conn, TEAM, "wdn_new")
+    assert applink.marker_ok(conn)
+    assert apppush.send_note(_n()) is True
+    assert sent == ["wdn_new"] and _errs(conn) == {"wdn_old": "held", "wdn_new": ""}
+    applink.set_push(conn, old, TEAM, "wdn_old")                               # 옛 폰이 앱을 열면 돌아온다
+    assert apppush.send_note(_n(seq="n6", slot="i6")) is True
+    assert sorted(sent[1:]) == ["wdn_new", "wdn_old"] and _errs(conn) == {"wdn_old": "", "wdn_new": ""}
+
+
+def test_loopback_exemption_still_sends_to_a_held_phone(conn, team, monkeypatch):
+    """루프백 시험 서버의 면제는 그대로다 — 붙든 폰도 허가증 길이 루프백이면 간다."""
+    monkeypatch.setattr(apppush.teamapi, "LIVE_DB", tracker.DB_PATH)
+    _phone(conn, team.url, "wdn_old")
+    _lose_marker()
+    _phone(conn, team.url, "wdn_new")
+    assert apppush.send_note(_n()) is True
+    assert sorted(b["permit"] for _, b in team.got) == ["wdn_new", "wdn_old"]
+    assert _errs(conn) == {"wdn_old": "held", "wdn_new": ""}                  # 붙든 행은 폰이 앱을 열어야 풀린다
+
+
+def test_flush_does_not_clear_through_a_held_phone(conn, posts):
+    """거두기도 같다 — 붙든 폰으로는 거두기가 안 나가고 거둘 표지는 남는다."""
+    _phone(conn, TEAM, "wdn_old")
+    _lose_marker()
+    _phone(conn, TEAM, "wdn_new")
+    _stand(conn, "n1", closing=1)
+    apppush.flush()
+    assert posts == [(TEAM, applink.console_id(conn))] and _errs(conn) == {"wdn_old": "held", "wdn_new": ""}
+
+
+# ── 직접 보내기 — 이 관제소에 Firebase 키가 있을 때(판 2 Task 3) ───────────────────────────────
+
+class _Own:
+    """가짜 `fcm.Sender`. `answers[폰 주소]` 는 오류 낱말, `FcmError`, 또는 시한을 받는 함수다. 정하지 않으면 받는다."""
+
+    def __init__(self):
+        self.key, self.answers, self.got = True, {}, []
+
+    def ready(self):
+        return self.key
+
+    def send(self, addr, data, *, high, ttl=86400, timeout=None):
+        if not self.key:
+            raise fcm.FcmError("no_key")
+        self.got.append((addr, data, high, timeout))
+        ans = self.answers.get(addr)
+        if callable(ans):
+            ans = ans(timeout)
+        if ans:
+            raise ans if isinstance(ans, Exception) else fcm.FcmError(ans)
+
+
+@pytest.fixture
+def own(conn, monkeypatch):
+    """키가 있는 운영 콘솔 — DB 는 운영 자리에 있고 `WATCHDOG_FIREBASE_KEY` 는 안 줬다."""
+    o = _Own()
+    monkeypatch.setattr(applink, "SENDER", o)
+    monkeypatch.setattr(apppush.teamapi, "LIVE_DB", tracker.DB_PATH)
+    monkeypatch.delenv("WATCHDOG_FIREBASE_KEY")
+    return o
+
+
+def _err(conn, pid):
+    return conn.execute("SELECT push_err FROM app_phone WHERE id=?", (pid,)).fetchone()[0]
+
+
+def _why(conn, pid):
+    return app_view.push_text(next(p for p in applink.phones(conn) if p["id"] == pid))
+
+
+def test_own_key_sends_direct(conn, team, own, capfd):
+    pid, key = _phone(conn, team.url, "wdn_a", "addr-a")
+    assert apppush.send_note(_n(mode="sound")) is True
+    (addr, data, high, timeout), = own.got
+    assert team.got == [] and addr == "addr-a" and high is True and 0 < timeout <= apppush.SEND_SEC
+    assert set(data) == {"c", "s"} and data["c"] == applink.console_id(conn)        # 팀 서버가 Firebase 로 보내는 꼴과 같다
+    assert json.loads(apppush.unseal(key, data["s"]))["title"] == "제목"
+    assert _err(conn, pid) == "" and _tags(conn) == {"i5": 0}
+    assert conn.execute("SELECT push_at FROM app_phone").fetchone()[0]
+    apppush.clear("i5")
+    apppush.flush()
+    assert json.loads(apppush.unseal(key, own.got[1][1]["s"]))["op"] == "clear" and own.got[1][2] is False
+    assert _tags(conn) == {} and team.got == [] and "addr-a" not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("word", ["no_key", "key", "push", "limit"])
+def test_falls_back_to_permit(conn, team, own, capfd, word):
+    pid, key = _phone(conn, team.url, "wdn_a", "addr-a")
+    own.answers["addr-a"] = word
+    assert apppush.send_note(_n(mode="sound")) is True
+    assert len(own.got) == 1 and [b["permit"] for _, b in team.got] == ["wdn_a"]
+    assert team.got[0][1]["high"] is True and json.loads(apppush.unseal(key, team.got[0][1]["s"]))["title"] == "제목"
+    direct = own.got[0][1]
+    assert team.got[0][1]["c"] == direct["c"] and team.got[0][1]["s"] == direct["s"]        # 허가증 길도 같은 장(같은 잠근 글·같은 이름표)을 보낸다
+    assert _err(conn, pid) == "" and _tags(conn) == {"i5": 0}
+    err = capfd.readouterr().err
+    assert word in err and "addr-a" not in err and "wdn_a" not in err                  # 제 키가 듣지 않는 것은 로그에 남는다
+
+
+# 직접 길 {성공, 폰이 죽었다, 이 관제소의 사정으로 졌다, 졌지만 폰에 갔을 수 있다} × 허가증 길 {성공, 죽었다, 서버 오류, 답 없음, 허가증 없는 폰}.
+# 두 길이 아는 폰 주소가 다를 수 있다(앱이 팀 서버와 이 관제소에 따로 알린다) — 한 길의 `gone` 만으로 산 폰을 죽이지 않는다.
+_DIRECT = {"ok": None, "gone": "gone", "limit": "limit", "maybe": fcm.FcmError("push", maybe=True)}
+_PERMIT = {"ok": OK, "gone": (410, {"error": "gone"}), "push": (502, {"error": "push"}), "net": (504, b"<html>"), "none": None}
+_EXPECT = {
+    ("ok", "ok"): "", ("ok", "gone"): "", ("ok", "push"): "", ("ok", "net"): "", ("ok", "none"): "",
+    ("gone", "ok"): "", ("gone", "gone"): "gone", ("gone", "push"): "push", ("gone", "net"): "net", ("gone", "none"): "gone",
+    ("limit", "ok"): "", ("limit", "gone"): "limit", ("limit", "push"): "limit", ("limit", "net"): "net", ("limit", "none"): "limit",
+    ("maybe", "ok"): "", ("maybe", "gone"): "net", ("maybe", "push"): "net", ("maybe", "net"): "net", ("maybe", "none"): "net",
+}
+
+
+@pytest.mark.parametrize("way,permit", list(_EXPECT))
+def test_route_matrix(conn, team, own, way, permit):
+    """폰은 모든 길이 `gone` 일 때만 죽는다. 한 길만 `gone` 이면 다른 길의 결과가 남고, 폰은 다음 알림도 받는다."""
+    pid, _ = _phone(conn, team.url if _PERMIT[permit] else "", "wdn_a" if _PERMIT[permit] else "", "addr-a")
+    own.answers["addr-a"] = _DIRECT[way]
+    if _PERMIT[permit]:
+        team.answers["wdn_a"] = _PERMIT[permit]
+    word = _EXPECT[(way, permit)]
+    assert apppush.send_note(_n()) is (word == "")
+    assert _err(conn, pid) == word
+    assert (way == "ok" or permit == "none") == (team.got == [])                # 직접 길이 되면 허가증 길은 안 건드린다
+    assert _tags(conn) == ({"i5": 0} if word in ("", "net") else {})
+    assert (tracker.setting_get(conn, "app.push") == "") == (word == "gone")
+    if word != "gone":                                                         # 다음 알림도 이 폰에 나간다
+        before = len(own.got)
+        apppush.send_note(_n(seq="n6", slot="i6"))
+        assert len(own.got) == before + 1
+
+
+def test_direct_gone_permit_alive_delivers_by_permit(conn, team, own, capfd):
+    pid, key = _phone(conn, team.url, "wdn_a", "addr-a")
+    own.answers["addr-a"] = "gone"
+    assert apppush.send_note(_n()) is True
+    assert [b["permit"] for _, b in team.got] == ["wdn_a"] and json.loads(apppush.unseal(key, team.got[0][1]["s"]))["title"] == "제목"
+    assert _err(conn, pid) == "" and len(applink.push_targets(conn)) == 1 and tracker.setting_get(conn, "app.push") == "1"
+    err = capfd.readouterr().err
+    assert "addr-a" not in err and "wdn_a" not in err
+
+
+@pytest.mark.parametrize("word", ["no_key", "key", "push", "limit"])
+def test_no_permit_keeps_word(conn, team, own, word):
+    pid, _ = _phone(conn, addr="addr-a")
+    own.answers["addr-a"] = word
+    assert apppush.send_note(_n()) is False
+    assert _err(conn, pid) == word and team.got == [] and _tags(conn) == {}
+    assert len(applink.push_targets(conn)) == 1
+
+
+@pytest.mark.parametrize("answer,word", [
+    ((410, {"error": "gone"}), "limit"), ((504, b"<html>"), "net"), ((503, {"error": "no_key"}), "limit"), ((401, {}), "limit")])
+def test_both_routes_fail(conn, team, own, answer, word):
+    """둘 다 지면 이 관제소의 길인 직접 길의 까닭을 적는다. 「받았을 수 있다」(`net`)는 나중 길의 것도 살린다. 허가증 길의 `gone` 은 폰이 죽었다는
+    뜻이 아니다 — 직접 길의 폰 주소는 그와 다를 수 있다."""
+    pid, _ = _phone(conn, team.url, "wdn_a", "addr-a")
+    own.answers["addr-a"], team.answers["wdn_a"] = "limit", answer
+    assert apppush.send_note(_n()) is False
+    assert _err(conn, pid) == word and _tags(conn) == ({"i5": 0} if word == "net" else {})
+
+
+def test_lost_direct_answer_still_stands(conn, team, own):
+    """직접 길이 답만 못 읽었으면 폰에 떴을 수 있다 — 물러선 길이 져도 선 장과 울린 때를 적는다(안 적으면 아무도 안 거둔다)."""
+    pid, _ = _phone(conn, team.url, "wdn_a", "addr-a")
+    own.answers["addr-a"] = fcm.FcmError("push", maybe=True)
+    team.answers["wdn_a"] = (401, {"error": "permit"})
+    assert apppush.send_note(_dec(7)) is False
+    assert _err(conn, pid) == "net" and _tags(conn) == {"wd.dec.7": 0} and apppush.compose(_dec(8))["ring"] is False
+
+
+def test_unexpected_sender_error_is_not_printed(conn, team, own, capfd):
+    pid, _ = _phone(conn, addr="addr-secret")
+    own.answers["addr-secret"] = RuntimeError("addr-secret")
+    assert apppush.send_note(_n()) is False
+    assert _err(conn, pid) == "net" and "addr-secret" not in capfd.readouterr().err
+
+
+def test_key_gone_addr_only(conn, team, own):
+    pid, _ = _phone(conn, addr="addr-a")
+    own.key = False
+    assert apppush.send_note(_n()) is False
+    assert _err(conn, pid) == "no_key"
+    status, why = _why(conn, pid)
+    assert status == "알림이 안 온다" and "이 PC 의 Firebase 키가 없어졌다" in why
+    own.key = True
+    assert "이 PC 의 Firebase 키가 없어졌다" not in _why(conn, pid)[1]                   # 키가 돌아왔다 — 다음 알림을 기다린다
+    assert apppush.send_note(_n()) is True
+    assert _err(conn, pid) == "" and _why(conn, pid) == ("알림이 온다", "")
+
+
+def test_no_key_with_permit_goes_by_permit_without_error(conn, team, own, capfd):
+    pid, _ = _phone(conn, team.url, "wdn_a", "addr-a")
+    own.key = False
+    capfd.readouterr()
+    assert apppush.send_note(_n()) is True
+    assert own.got == [] and len(team.got) == 1 and _err(conn, pid) == "" and "[app]" not in capfd.readouterr().err
+
+
+def test_broken_key_file_with_the_real_sender(conn, team, own, monkeypatch, tmp_path):
+    """진짜 `fcm.Sender` 와 깨진 키 파일 — 허가증이 있으면 그 길로 가고, 없으면 까닭이 키라고 말한다. 네트워크 앞에서 멈춘다."""
+    bad = tmp_path / "bad-key.json"
+    bad.write_text("{")
+    monkeypatch.setattr(applink, "SENDER", fcm.Sender(str(bad), urlopen=lambda *a, **k: pytest.fail("깨진 키로 나갔다")))
+    both, _ = _phone(conn, team.url, "wdn_a", "addr-a")
+    only, _ = _phone(conn, addr="addr-b")
+    assert apppush.send_note(_n()) is True
+    assert [b["permit"] for _, b in team.got] == ["wdn_a"]
+    assert _err(conn, both) == "" and _err(conn, only) == "key"
+    assert _why(conn, only) == ("알림이 안 온다", app_view.WHY["key"])
+
+
+def _copy(monkeypatch, tmp_path):
+    """이 DB 가 운영 자리의 것이 아니게 한다. 상태 뿌리에는 제 DB 가 없다."""
+    live = tmp_path / "root" / "tracker.db"
+    monkeypatch.setattr(apppush.teamapi, "LIVE_DB", str(live))
+    return live
+
+
+def test_copy_db_never_sends_direct(conn, own, monkeypatch, tmp_path, capfd):
+    """키 파일까지 있는 PC 에 뜬 사본 콘솔 — 표지가 같아도 말없이 건너뛴다."""
+    _copy(monkeypatch, tmp_path)
+    monkeypatch.setattr(apppush, "seal", lambda *a: pytest.fail("사본이 잠갔다"))
+    a, _ = _phone(conn, addr="addr-a")
+    b, _ = _phone(conn, TEAM, "wdn_b", "addr-b")
+    _stand(conn, "n1", closing=1)
+    assert applink.marker_ok(conn)
+    capfd.readouterr()
+    for env in (None, ""):                                                            # 빈 값은 안 준 것이다
+        if env is not None:
+            monkeypatch.setenv("WATCHDOG_FIREBASE_KEY", env)
+        assert apppush.send_note(_n()) is False
+        apppush.flush()
+    assert own.got == [] and _err(conn, a) == _err(conn, b) == "" and _tags(conn) == {"n1": 1}
+    assert "[app]" not in capfd.readouterr().err
+
+
+def test_copy_db_with_a_loopback_team_still_uses_the_permit(conn, team, own, monkeypatch, tmp_path):
+    _copy(monkeypatch, tmp_path)
+    _phone(conn, team.url, "wdn_a", "addr-a")
+    assert apppush.send_note(_n()) is True
+    assert own.got == [] and len(team.got) == 1
+
+
+def test_marker_mismatch_relinks_direct(conn, own):
+    pid, _ = _phone(conn, addr="addr-a")
+    both, _ = _phone(conn, TEAM, "wdn_b", "addr-b")
+    _stand(conn, "n1", closing=1)
+    _lose_marker()
+    assert apppush.send_note(_n()) is False
+    apppush.flush()
+    assert own.got == [] and _err(conn, pid) == _err(conn, both) == "relink" and _tags(conn) == {"n1": 1}
+    assert _why(conn, pid) == ("알림이 안 온다", app_view.WHY["relink"])
+    applink.set_push(conn, pid, addr="addr-a")                                         # 앱이 다시 닿았다
+    assert apppush.send_note(_n()) is True
+
+
+def test_env_key_allows_copy_with_marker(conn, own, monkeypatch, tmp_path):
+    _copy(monkeypatch, tmp_path)
+    monkeypatch.setenv("WATCHDOG_FIREBASE_KEY", str(tmp_path / "k.json"))
+    pid, _ = _phone(conn, addr="addr-a")
+    assert apppush.send_note(_n()) is True and [g[0] for g in own.got] == ["addr-a"]
+    own.got.clear()
+    _lose_marker()                                                                    # 운영 DB 를 베껴 새 뿌리에 놓은 것 — 표지가 없다
+    assert apppush.send_note(_n()) is False
+    assert own.got == [] and _err(conn, pid) == "relink"
+
+
+def test_env_key_does_not_borrow_the_live_consoles_marker(conn, own, monkeypatch, tmp_path):
+    """DB 자리만 바꿔 운영 상태 뿌리를 그대로 쓰는 사본 — 표지 파일은 산 콘솔의 것이고 베낀 DB 라 이름표도 같다. 그래도 산 폰을 안 울린다."""
+    live = _copy(monkeypatch, tmp_path)
+    live.parent.mkdir()
+    live.write_bytes(b"")                                                             # 그 뿌리의 주인인 DB 가 따로 있다
+    monkeypatch.setenv("WATCHDOG_FIREBASE_KEY", str(tmp_path / "k.json"))
+    pid, _ = _phone(conn, addr="addr-a")
+    _stand(conn, "n1", closing=1)
+    assert applink.marker_ok(conn)
+    assert apppush.send_note(_n()) is False
+    apppush.flush()
+    assert own.got == [] and _err(conn, pid) == "relink" and _tags(conn) == {"n1": 1}
+
+
+def _hang(maybe):
+    def wait(timeout):
+        time.sleep(timeout)
+        return fcm.FcmError("push", maybe=maybe)
+    return wait
+
+
+def test_deadline_covers_both_routes(conn, team, own):
+    """직접 길도 팀 서버도 답이 없다 — 둘을 합쳐 폰 하나의 시한 안이다."""
+    pid, _ = _phone(conn, team.url, "wdn_a", "addr-a")
+    own.answers["addr-a"], team.answers["wdn_a"] = _hang(True), team.silent
+    t = time.monotonic()
+    assert apppush.send_note(_n()) is False
+    assert time.monotonic() - t < apppush.SEND_SEC + 0.5
+    assert _err(conn, pid) == "net" and len(team.got) == 1
+
+
+def test_silent_firebase_leaves_time_for_the_permit(conn, team, own, monkeypatch):
+    """Firebase 로 가는 길이 막힌 망(버려지는 연결)이어도 허가증 길이 산다 — 직접 길이 시한을 다 쓰면 알림이 늘 빠진다. 허가증이 없으면 다 쓴다."""
+    monkeypatch.setattr(apppush, "SEND_SEC", 1.5)
+    pid, _ = _phone(conn, team.url, "wdn_a", "addr-a")
+    _phone(conn, addr="addr-b")
+    own.answers["addr-a"] = _hang(False)
+    assert apppush.send_note(_n()) is True
+    assert len(team.got) == 1 and _err(conn, pid) == ""
+    left = {g[0]: g[3] for g in own.got}
+    assert left["addr-a"] <= 0.9 and left["addr-b"] > 1.2
+
+
+def test_sender_that_ignores_its_timeout_is_cut(conn, team, own, monkeypatch):
+    monkeypatch.setattr(apppush, "SEND_SEC", 0.5)
+    pid, _ = _phone(conn, team.url, "wdn_a", "addr-a")
+    own.answers["addr-a"] = lambda timeout: team.release.wait(3) and None
+    t = time.monotonic()
+    assert apppush.send_note(_n()) is False
+    assert time.monotonic() - t < 1.5 and _err(conn, pid) == "net" and _tags(conn) == {"i5": 0}
+
+
+def test_two_phones_mixed_routes(conn, team, own):
+    a, ka = _phone(conn, team.url, "wdn_a", "addr-a")
+    b, kb = _phone(conn, team.url, "wdn_b")
+    team.answers["wdn_b"] = (410, {"error": "gone"})
+    assert apppush.send_note(_n()) is True
+    assert [g[0] for g in own.got] == ["addr-a"] and [x["permit"] for _, x in team.got] == ["wdn_b"]
+    assert apppush.unseal(ka, own.got[0][1]["s"]) == apppush.unseal(kb, team.got[0][1]["s"])
+    assert (_err(conn, a), _err(conn, b)) == ("", "gone")
+
+
+def test_late_direct_gone_does_not_kill_a_renewed_phone(conn, own):
+    pid, _ = _phone(conn, addr="addr-old")
+
+    def renew(timeout):
+        c = tracker.connect()
+        try:
+            applink.set_push(c, pid, addr="addr-new")
+        finally:
+            c.close()
+        return "gone"
+
+    own.answers["addr-old"] = renew
+    assert apppush.send_note(_n()) is False
+    assert _err(conn, pid) == "" and tracker.setting_get(conn, "app.push") == "1"
+
+
 def test_no_phone_is_false(conn):
     assert apppush.send_note(_n()) is False
 
@@ -911,3 +1270,39 @@ def test_preload_loads_apppush_even_without_a_phone(conn, monkeypatch):
     monkeypatch.setattr(notify, "enabled_sinks", lambda env=None: [])
     notify.preload_sinks()
     assert "apppush" in sys.modules
+
+
+def test_a_phone_linked_on_a_copied_db_does_not_wake_the_copied_phones_direct(conn, own, monkeypatch):
+    """직접 길도 같다 — 복사된 폰의 주소로 Firebase 에 안 나간다. 새로 이은 폰만 받는다."""
+    sent = _permits(monkeypatch)
+    old, _ = _phone(conn, TEAM, "wdn_old", "addr-old")
+    _lose_marker()
+    new, _ = _phone(conn, TEAM, "wdn_new", "addr-new")
+    assert apppush.send_note(_n()) is True
+    assert [a for a, *_ in own.got] == ["addr-new"] and sent == []
+    assert _err(conn, old) == "held" and _err(conn, new) == "" and _why(conn, old) == ("알림이 안 온다", app_view.WHY["held"])
+    applink.set_push(conn, old, TEAM, "wdn_old", "addr-old")
+    assert apppush.send_note(_n(seq="n6", slot="i6")) is True
+    assert sorted(a for a, *_ in own.got[1:]) == ["addr-new", "addr-old"]
+
+
+def test_a_held_phone_stays_held_even_when_the_marker_matches(conn, own):
+    """`_routes` 는 행이 `held` 인 폰을 표지가 맞아도 붙든다 — 그 폰 자신의 `set_push` 만 푼다."""
+    pid, _ = _phone(conn, addr="addr-a")
+    conn.execute("UPDATE app_phone SET push_err='held' WHERE id=?", (pid,))
+    conn.commit()
+    assert applink.marker_ok(conn)
+    assert apppush.send_note(_n()) is False
+    assert own.got == [] and _err(conn, pid) == "held" and _tags(conn) == {}
+
+
+def test_a_marker_lost_for_a_moment_heals_by_itself(conn, own):
+    """표지를 한순간 못 읽은 때(파일 한도 따위) 알림이 한 번 막혀도, 표지가 다시 맞으면 다음 알림은 폰이 앱을 열지 않아도 간다."""
+    pid, _ = _phone(conn, addr="addr-a")
+    path, aside = applink.marker_path(), applink.marker_path() + ".aside"
+    os.replace(path, aside)
+    assert apppush.send_note(_n()) is False
+    assert own.got == [] and _err(conn, pid) == "relink"
+    os.replace(aside, path)
+    assert apppush.send_note(_n(seq="n6", slot="i6")) is True
+    assert [a for a, *_ in own.got] == ["addr-a"] and _err(conn, pid) == ""

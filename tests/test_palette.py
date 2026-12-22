@@ -153,7 +153,7 @@ MOVED = (
     ("자료 전 빈 「동작」에는 고른 행이 없다(F-3)", "searchwin.js", "if (!q && tab === 'act' && !L0 && !l0failed && !st.moved) st.sel = -1;"),
     ("고른 행이 없을 때 ↓ 첫 행·↑ 끝 행(F-3)", "searchwin.js", "st.sel < 0 ? (a.d > 0 ? 0 : n - 1)"),
     ("옮긴 뒤에만 고른 행을 지킨다(T12-h')", "searchwin.js", "var selKey = st.moved &&"),
-    ("자료를 못 받으면 말한다", "searchwin.js", "'화면·이슈 목록을 못 받았다'"),
+    ("자료를 못 받으면 말한다", "searchwin.js", "'화면·이슈 목록을 못 받았다 <button"),
     ("「\"…\" 전체 검색」 → 동작 끝 행 「전체에서 찾기」(11절)", "searchwin.js", "전체에서 찾기"),
     ("빈 입력 화면 묶음: 이 행 → 이 화면 → 화면", "searchwin.js", "[['이 행',"),
     ("팀 빈 입력 화면은 첫 단계만(#1346 결정 7)", "searchwin.js", "if (empty && team && !s.first) return;"),

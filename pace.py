@@ -23,7 +23,6 @@ import time
 import acctroom
 import config
 import defaults
-import people
 import tracker
 
 HOUR = 3600
@@ -312,12 +311,17 @@ def limit_line(now=None):
 LEVELS = ("stop", "low", "mid", "high")                 # 차례가 곧 크기 — 오르내림은 이 차례로 잰다
 SETTINGS = ("auto",) + LEVELS                            # `launch.pace` 저장 값(판단 39)
 NAMES = {"auto": "자동", "stop": "멈춤", "low": "낮음", "mid": "보통", "high": "높음"}
-HIGH_CEIL = 6                # 높음의 천장 — 기준의 두 배라도 이보다 크게 늘리지 않는다
+HIGH_CEIL = 6                # 높음을 사람이 안 정했을 때의 천장 — 기준의 두 배라도 이보다 크게 늘리지 않는다. 사람이 정하는 수의 끝은 `defaults.LEVEL_CAP_MAX`
 HOLD_MIN = 30                # 자동이 올리는 쪽은 앞 변경에서 이만큼(분) 지나야 — 내리는 쪽은 바로
 ROOM_MIN = 30                # 자동 높임은 풀 남은 양이 이 %p 이상일 때만
 FULL_RATIO = 1.0             # r 이 이 값 이상이면 초기화 전에 다 찬다
 KEEP_DAYS = acctroom.KEEP_DAYS       # 이력도 표본과 같은 8일(decisions.md 머리 결정)
 KINDS = {"queue": "launch.queue_cap", "spawn": "launch.spawn_cap"}
+PICK_KEYS = {"queue": {"low": "launch.queue_low", "high": "launch.queue_high"},      # 단계마다 사람이 정한 수(이슈 #20610)
+             "spawn": {"low": "launch.spawn_low", "high": "launch.spawn_high"}}
+UNLIMITED = 10 ** 6          # 「무제한」의 상한 값 — 셈과 견줌이 그대로 서는 큰 수다. 화면에는 `count` 로 적는다
+OPEN_MEM_MIN = 0.15          # 무제한의 안전 막이 — 쓸 수 있는 메모리가 이 비율 밑이면 정한 수로 돌아온다(설계 9절)
+OPEN_TICK_MAX = 4            # 무제한의 tick 몫 — 방금 뜬 세션은 아직 메모리를 안 쥐어 위 막이에 안 잡힌다. 한 tick 은 이만큼만 더 띄우고 다음 tick 이 다시 잰다
 HAND_WHY = "손으로 골랐다"
 UNDO_WHY = "되돌림"
 SETTINGS_WHY = "설정 화면에서 골랐다"
@@ -422,10 +426,49 @@ def level(conn, changes=None):
     return s if s != "auto" else auto_level(read_changes() if changes is None else changes)
 
 
-def scale(lv, base):
-    """단계 → 동시 상한(설계 3.1). 기준 0(자동 발사 끔)은 어느 단계에서도 0."""
+def mem_tight():
+    """이 PC 에 쓸 수 있는 메모리가 `OPEN_MEM_MIN` 밑인가 — 못 읽으면 모자란 것으로 본다(무제한은 메모리를 볼 수 있을 때만 연다)."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as f:
+            kv = dict(line.split(":", 1) for line in f if ":" in line)
+        return int(kv["MemAvailable"].split()[0]) < OPEN_MEM_MIN * int(kv["MemTotal"].split()[0])
+    except (OSError, ValueError, KeyError, IndexError):
+        return True
+
+
+def opened(conn, kind):
+    """높음에서 이 갈래의 수 제한을 풀어 두었나(설정 `launch.high_open`) — 메모리는 안 본다."""
+    return defaults.get(conn, "launch.high_open") in (kind, "both")
+
+
+def typed(conn, kind):
+    """사람이 적은 단계별 수 `{단계: 수}` — 안 정한 단계(0)는 빠진다(이슈 #20610). 무제한은 안 본다."""
+    got = {lv: defaults.get(conn, key) for lv, key in PICK_KEYS[kind].items()}
+    return {lv: v for lv, v in got.items() if v > 0}
+
+
+def picks(conn, kind):
+    """단계마다 실제로 쓰는 수 — `typed` 에, 높음을 무제한으로 풀었고 메모리가 넉넉하면 높음은 `UNLIMITED` 다. `kind` 는 `KINDS` 의 열쇠.
+    부를 때마다 메모리를 다시 읽는다. 여럿을 잇따라 띄우는 tick 은 건마다 `tick_cap` 으로 다시 물어야 도중에 막힌다."""
+    out = typed(conn, kind)
+    if opened(conn, kind) and not mem_tight():
+        out["high"] = UNLIMITED
+    return out
+
+
+def count(n, unit=""):
+    """동시 수를 화면 글로 — 무제한이면 「무제한」, 아니면 수와 단위."""
+    return "무제한" if n >= UNLIMITED else f"{n}{unit}"
+
+
+def scale(lv, base, picked=None):
+    """단계 → 동시 상한(설계 3.1·9절). 기준 0(자동 발사 끔)은 어느 단계에서도 0. `picked` 는 `picks` — 사람이 정한 수가 있으면 그 수이되,
+    낮음은 기준보다 크지 않고 높음은 기준보다 작지 않다(낮음 ≤ 보통 ≤ 높음이 늘 선다)."""
     if base <= 0 or lv == "stop":
         return 0
+    n = (picked or {}).get(lv)
+    if n is not None:
+        return min(n, base) if lv == "low" else max(n, base)
     if lv == "low":
         return (base + 1) // 2
     if lv == "high":
@@ -439,8 +482,17 @@ def cap(conn, kind, base=None, human=False, lv=None):
     받는다(설계 3.1) — 높음에서 사람 손이 기계 길보다 좁으면 사람이 「자리 없음」을 받은 이슈를 다음 tick 이 띄운다(최종 리뷰 I1)."""
     if base is None:
         base = defaults.get(conn, KINDS[kind])
-    got = scale(level(conn) if lv is None else lv, base)
+    got = scale(level(conn) if lv is None else lv, base, picks(conn, kind))
     return max(base, got) if human else got
+
+
+def tick_cap(conn, kind, live, human=False):
+    """tick 이 여럿을 잇따라 띄울 때의 상한 — 건마다 다시 부른다. `live` 는 tick 을 시작할 때 센 산 세션 수다(띄울 때마다 늘리지 않는다).
+    무제한이면 `live + OPEN_TICK_MAX` 까지다. 다만 무제한이 아닐 때의 수보다 좁아지지는 않는다(푼 쪽이 더 느리면 안 된다)."""
+    got = cap(conn, kind, human=human)
+    if got < UNLIMITED:
+        return got
+    return max(scale("high", defaults.get(conn, KINDS[kind]), typed(conn, kind)), live + OPEN_TICK_MAX)
 
 
 def want(v, room):
@@ -505,13 +557,14 @@ def note_hand(conn, old, value, *, now, why=HAND_WHY):
 
 
 def choose(conn, value, *, now, why=HAND_WHY):
-    """사람이 단계를 고른다(설계 3.3) — 설정 `launch.pace` 를 쓰고 손 줄을 바로 남긴다. 같은 값이면 아무것도 안 하고 None."""
+    """사람이 단계를 고른다(설계 3.3) — 설정 `launch.pace` 를 쓰고 손 줄을 바로 남긴다. 같은 값이면 아무것도 안 하고 None.
+    팀이 잠근 칸이면 `defaults.Locked` 를 올린다(설정도 손 줄도 안 바뀐다) — 부르는 화면이 「팀이 잠갔다」를 보인다."""
     if value not in SETTINGS:
         raise ValueError(f"처리량 단계 값이 아니다: {value!r}")
     old = setting(conn)
     if value == old:
         return None
-    people.pref_set(conn, "launch.pace", None, value)
+    defaults.put(conn, "launch.pace", value)
     return note_hand(conn, old, value, now=now, why=why)
 
 
@@ -526,6 +579,14 @@ class Current:
     queue_base: int
     spawn_base: int
     changes: tuple[Change, ...]  # 최근 KEEP_DAYS 일, 새 것부터
+    locked: bool = False         # 팀이 `launch.pace` 를 잠갔다(이슈 #20575) — 단계 단추가 꺼지고 설정 링크가 선다
+    queue_picks: dict = dataclasses.field(default_factory=dict)      # 사람이 정한 단계별 수(`picks`) — 화면이 다른 단계의 수도 말한다
+    spawn_picks: dict = dataclasses.field(default_factory=dict)
+    open_held: bool = False      # 높음을 무제한으로 풀었는데 메모리가 모자라 정한 수로 돈다
+
+    def caps(self, lv):
+        """단계 `lv` 의 `(자동 발사, 바로 띄우기)` 동시 수 — 실제 상한(`cap`)과 같은 셈이다."""
+        return scale(lv, self.queue_base, self.queue_picks), scale(lv, self.spawn_base, self.spawn_picks)
 
 
 def current(conn, now):
@@ -546,4 +607,7 @@ def current(conn, now):
         since = hand.at if hand else None
     qb, sb = defaults.get(conn, "launch.queue_cap"), defaults.get(conn, "launch.spawn_cap")
     recent = tuple(c for c in reversed(changes) if c.at >= now - KEEP_DAYS * 86400)
-    return Current(s, lv, why, since, scale(lv, qb), scale(lv, sb), qb, sb, recent)
+    qp, sp = picks(conn, "queue"), picks(conn, "spawn")
+    return Current(s, lv, why, since, scale(lv, qb, qp), scale(lv, sb, sp), qb, sb, recent, defaults.is_locked(conn, "launch.pace"),
+                   queue_picks=qp, spawn_picks=sp,
+                   open_held=any(opened(conn, k) and p.get("high") != UNLIMITED for k, p in (("queue", qp), ("spawn", sp))))

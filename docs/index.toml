@@ -23,7 +23,7 @@ key = "ops"
 label = "설치·운영"
 reader = "관제소를 깔고 굴리는 사람이 읽는다"
 word = "운영 문서"
-docs = ["structure.md", "plugins.md", "connect.md", "install-app.md", "deploy.md", "merge-and-deploy.md", "monitoring.md",
+docs = ["structure.md", "plugins.md", "connect.md", "install-app.md", "phone-app-key.md", "deploy.md", "merge-and-deploy.md", "monitoring.md",
         "mangru.md"]
 
 [[group]]

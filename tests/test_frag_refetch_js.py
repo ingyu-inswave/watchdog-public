@@ -1,5 +1,5 @@
 """web/frag.js 의 고정 간격 다시 읽기(`data-refetch-every`, 이슈 #20494 답 초안 세션) — 가려진 탭은 그 번을 건너뛰고, 잇달아 못 받으면
-`FIXED_FAILS`(6) 번에 멈추고 「새로고침」을 단다(최종 리뷰 I4). 받으면 실패 수를 지운다.
+`FIXED_FAILS`(6) 번에 멈추고 「다시 읽기」 단추를 단다(최종 리뷰 I4, 이슈 #20506). 받으면 실패 수를 지운다.
 
 node 위에 최소 가짜 DOM·fetch·타이머를 두고 frag.js 를 싣는다(`test_next_refetch_js.py` 와 같은 방식). node 가 없으면 건너뛴다."""
 import json
@@ -31,7 +31,8 @@ var document = {hidden: false, activeElement: null, body: {},
   querySelectorAll: function(s){ return s === '[data-frag]' ? [cur] : []; },
   createElement: function(tag){
     if (tag === 'template') { var t = {content: {}}; Object.defineProperty(t, 'innerHTML', {set: function(h){ t.content.firstElementChild = mk(h); }}); return t; }
-    return {tag: tag, textContent: '', kids: [], setAttribute: function(){}, appendChild: function(c){ this.kids.push(c); }};
+    return {tag: tag, textContent: '', kids: [], setAttribute: function(){}, appendChild: function(c){ this.kids.push(c); },
+      insertAdjacentHTML: function(at, h){ this.textContent += h; }};
   }};
 var window = {};
 setTimeout = function(f, ms){ timers.push({f: f, ms: ms}); };
@@ -73,7 +74,8 @@ def test_six_failures_in_a_row_stop_and_offer_reload():
       console.log(JSON.stringify({fetches: fetches, rounds: rounds, left: timers.length, text: textOf(cur)}));
     """)
     assert out["fetches"] == 1 + 6 and out["rounds"] == 6 and out["left"] == 0
-    assert out["text"] == "다시 읽지 못해 멈췄다 · 새로고침"
+    assert out["text"].startswith('다시 읽지 못해 멈췄다 <a class="btn ghost sm" href="" data-keep-label="next">')
+    assert "다시 읽기</a>" in out["text"]
 
 
 def test_a_success_clears_the_failure_count():
@@ -83,7 +85,7 @@ def test_a_success_clears_the_failure_count():
       for (var j = 0; j < 5; j++) replies.push({ok: false});
       var rounds = 0;
       while (timers.length && rounds < 11) { await one(); rounds++; }
-      console.log(JSON.stringify({fetches: fetches, left: timers.length, stopped: textOf(cur).indexOf('새로고침') >= 0}));
+      console.log(JSON.stringify({fetches: fetches, left: timers.length, stopped: textOf(cur).indexOf('멈췄다') >= 0}));
     """)
     # 다섯 번 실패 → 받음 → 다섯 번 더 실패해도 아직 멈추지 않는다(잇단 실패가 다섯뿐이다)
     assert out == {"fetches": 1 + 11, "left": 1, "stopped": False}

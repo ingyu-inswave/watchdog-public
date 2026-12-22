@@ -103,6 +103,10 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
 .mklab{font-size:12px;color:var(--mk-muted)}
 .marknote{margin:0;font-size:12px;line-height:1.5;color:var(--mk-muted);word-break:keep-all}
 .markerr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--mk-danger);min-height:1em}
+.mkpt{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px}
+.mkpt .mkpm{flex:1;min-width:0}
+.mkjam{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;line-height:1.5;color:var(--mk-warn);word-break:keep-all}
+.mkjam>span{flex:1 1 200px}
 .markbox .btns{display:flex;gap:8px;flex-wrap:wrap}
 .markui .btn{flex:1;min-height:32px;margin:0;padding:0 10px;border:0;border-radius:8px;white-space:nowrap;
   font:inherit;font-size:14px;font-weight:650;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;
@@ -110,6 +114,7 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
 .markui .btn.ghost{background:var(--mk-surface-2);color:var(--mk-text);border:1px solid var(--mk-border)}
 .markui .btn[disabled]{background:var(--mk-surface-2);color:var(--mk-muted);cursor:not-allowed}
 .markbar .btn,.markui .btn.mkfold,.markui .btn.mkgo{flex:none}
+.markui .btn.mkhide{flex:none;padding:0 8px;border-color:transparent;background:none;color:var(--mk-accent)}
 .mkview{position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;background:var(--mk-photo-bg);color:var(--mk-photo-ink);font-size:14px;cursor:auto}
 .mkview header,.mkview footer{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px}
 .mkview .mkvt{flex:1;min-width:0}
@@ -150,32 +155,27 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
 .markui.markchip .mkc-add{flex:none;border-left:1px solid var(--mk-border)}
 @media (pointer:coarse){.markui.markchip button{min-height:48px}}
 .markpill.bump{transform:scale(1.12)}
-/* 팀원 마킹이 담당자에게 가는 갈래(이슈 #20442, web/mark_keeper.js) — 꼴 원본은 shell.css 의 .km-*. 별도 창은 아이콘 글꼴이
-   없어 단추가 글자다. 층은 토글·알약·알림(…43) < 강조(…44) < 띠(…45) < 상자(…46) < 크게 보기(…47).
-   띠와 알림은 오른쪽 아래 토글(42px)을 비켜 bottom 68px 에 선다. */
-.km-band,.km-box,.km-note,.km-view{font-size:14px;line-height:1.43;color:var(--mk-text)}
+/* 팀원 마킹이 담당자에게 가는 갈래(이슈 #20442, web/mark_keeper.js) — 띠에 펴는 목록과 알림 겸 알약. 꼴 원본은 shell.css. 별도 창은 아이콘 글꼴이
+   없어 단추가 글자다. 띠와 메모 칸은 위의 `.markbar`·`.markbox` 고, 알림은 오른쪽 아래 토글(42px)을 비켜 bottom 68px 에 선다. */
+.markbar.mkmail .markhint{display:flex;align-items:center;gap:0 8px;white-space:normal;word-break:keep-all}
+.markbar.off{left:auto;right:16px;transform:none}
+.markbar.open{flex-wrap:wrap;justify-content:flex-end;width:min(520px,calc(100vw - 16px));overflow:hidden}
+.markbar.open .markhint{flex:1 1 auto}
+.markbar>.km-list{flex:1 0 calc(100% + 22px);margin:-6px -8px 0 -14px}
+.markui .mkbn{display:inline-flex;align-items:center;min-height:32px;margin:0 0 0 -8px;padding:0 8px;border:0;border-radius:8px;background:none;box-shadow:none;
+  color:inherit;font:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
+.markhint .km-s{font-weight:400}
+.km-list,.km-note{font-size:14px;line-height:1.43;color:var(--mk-text)}
 .markui .km-b{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:32px;padding:0 12px;margin:0;
   border:1px solid var(--mk-control-border);border-radius:8px;background:var(--mk-surface);color:var(--mk-text);box-shadow:none;
   font:inherit;font-size:14px;font-weight:400;white-space:nowrap;text-decoration:none;cursor:pointer}
 .markui .km-b.pri{border-color:var(--mk-accent);background:var(--mk-accent);color:var(--mk-accent-ink);font-weight:600}
 .markui .km-b.txt{border-color:transparent;background:none;color:var(--mk-accent)}
-.markui .km-b.bare{border-color:transparent;background:none;color:var(--mk-muted)}
 .markui .km-b[disabled]{border-color:var(--mk-border);background:var(--mk-surface-2);color:var(--mk-muted);cursor:default}
 .markui .km-b.txt[disabled]{background:none;border-color:transparent}
 .markui .km-b:focus-visible{outline:2px solid var(--mk-accent);outline-offset:2px}
 .km-s{font-size:12px;color:var(--mk-muted)}
 .km-el{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.km-band{position:fixed;z-index:2147483645;bottom:68px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 16px);
-  display:flex;flex-direction:column;border:1px solid var(--mk-accent);border-radius:12px;background:var(--mk-surface);
-  box-shadow:0 6px 24px rgba(0,0,0,.22);cursor:auto;overflow:hidden}
-.km-band.off{left:auto;right:16px;transform:none}
-.km-band.open{width:min(520px,calc(100vw - 16px))}
-.km-r{display:flex;align-items:center;gap:8px;padding:8px}
-.km-t{flex:1;min-width:0;display:flex;flex-direction:column;padding:0 8px}
-.km-t b,.km-n{font-weight:600}
-.markui .km-b.km-n{justify-content:flex-start;padding:0 8px;margin-left:-8px;color:inherit}
-.km-acts{display:flex;align-items:center;gap:8px}
-.km-who{display:flex;align-items:center;gap:4px}
 .km-list{border-bottom:1px solid var(--mk-border);max-height:min(50vh,344px);overflow:auto;overscroll-behavior:contain}
 .km-row{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 8px 0 16px;border-bottom:1px solid var(--mk-border)}
 .km-row>.km-m{flex:1;min-width:0}
@@ -184,28 +184,8 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
   border:1px solid var(--mk-border);border-radius:4px;background:var(--mk-surface-2)}
 .km-th img{display:block;width:100%;height:100%;object-fit:cover}
 .markui .km-th.no{display:flex;align-items:center;justify-content:center;color:var(--mk-muted)}
-.markui .km-th.big{width:108px;height:72px}
-.km-th.crop{cursor:zoom-in}
-.km-th.crop img{position:absolute;max-width:none;width:auto;height:auto;object-fit:fill}
-.km-zoom{position:absolute;right:4px;bottom:4px;padding:0 8px;border:1px solid var(--mk-control-border);border-radius:4px;
-  background:var(--mk-surface);color:var(--mk-text);font-size:12px;line-height:1.67}
 .km-foot{display:flex;flex-wrap:wrap;align-items:center;gap:0 4px;padding:4px}
 .km-foot .km-b:first-child{margin-right:auto}
-.km-box{position:fixed;z-index:2147483646;width:min(400px,calc(100vw - 16px));padding:8px 12px 12px;border:1px solid var(--mk-border);
-  border-radius:12px;background:var(--mk-surface);box-shadow:0 6px 24px rgba(0,0,0,.22);cursor:auto}
-.km-bh{display:flex;align-items:center;gap:8px;margin-right:-4px}
-.km-bh .km-el{flex:1;min-width:0}
-.km-box textarea{display:block;width:100%;box-sizing:border-box;margin:4px 0 8px;padding:8px 12px;border:1px solid var(--mk-control-border);
-  border-radius:8px;background:var(--mk-surface);color:var(--mk-text);font-family:inherit;font-size:16px;line-height:1.5;resize:none}
-.km-box textarea.bad{border-color:var(--mk-danger);box-shadow:0 0 0 1px var(--mk-danger)}
-.km-p{display:flex;align-items:center;gap:12px;min-height:72px;margin-bottom:8px}
-.km-p .km-m{flex:1;min-width:0;font-size:12px}
-.km-p .km-m b{display:block}
-.km-err{display:flex;align-items:flex-start;gap:4px;margin:0 0 8px;font-size:12px;color:var(--mk-danger)}
-.km-err[hidden]{display:none}
-.km-bb{display:flex;flex-wrap:wrap;gap:8px}
-.markui .km-bb .km-b{flex:1 1 auto}
-.markui .km-bb .sess{flex:1 0 100%}
 .km-note{position:fixed;z-index:2147483643;right:16px;bottom:68px;display:flex;align-items:center;gap:8px;width:min(400px,calc(100vw - 16px));
   min-height:56px;padding:4px 4px 4px 12px;border:1px solid var(--mk-border);border-radius:12px;background:var(--mk-surface);
   box-shadow:0 6px 24px rgba(0,0,0,.22);overflow:hidden;box-sizing:border-box}
@@ -222,23 +202,16 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
 .km-in{animation:kmin 300ms cubic-bezier(0.05,0.7,0.1,1)}
 @keyframes kmin{from{opacity:0;translate:0 8px}}
 @media (prefers-reduced-motion:reduce){.km-bar,.km-in{animation:none}}
-.km-view{position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;background:var(--mk-photo-bg);color:var(--mk-photo-ink)}
-.km-view header{display:flex;align-items:center;gap:8px;padding:4px 8px 4px 16px}
-.km-view header .km-el{flex:1;min-width:0}
-.markui.km-view .km-b{color:inherit}
-.km-view>div{flex:1;min-height:0;overflow:auto;padding:0 16px 16px}
-.km-view img{display:block;margin:0 auto;max-width:100%}
 @media (max-width:767px){
-  .km-band,.km-band.off{left:8px;right:8px;width:auto;max-width:none;transform:none}
-  .km-band.open{width:auto}
-  .km-r{flex-direction:column;align-items:stretch}
-  .km-t{flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 8px}
-  .km-acts>.grow{flex:1 1 auto}
-  .km-box{left:8px!important;right:8px;width:auto}
   .km-note{right:8px}
 }
 @media (pointer:coarse){
-  .markui .km-b,.markui.km-note.pill{min-height:44px}
+  .markui .km-b,.markui .mkbn,.markui.km-note.pill{min-height:44px}
   .km-row{min-height:56px}
   .markui .km-row .km-th{width:64px;height:44px}
+}
+@media (max-width:1179px) and (pointer:coarse){
+  .markbar.off{left:50%;right:auto;transform:translateX(-50%)}
+  .markbar>.km-list{flex-basis:calc(100% + 16px);margin:-8px -8px 0}
+  .markbar.open .markhint{flex:1 0 100%}
 }

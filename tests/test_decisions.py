@@ -2964,7 +2964,7 @@ def test_decisions_has_row_find_bar_and_row_attrs(conn):
     did = tracker.add_decision(conn, iid, title="첫 질문", body="b", options=["가", "나"], default_opt=1)
     tracker.add_decision(conn, iid, title="둘째 질문", body="b", options=["다", "라"])
     html = dmod.render_page("tok", {"q": ["첫"]})
-    chips = html[html.index('<div class="chips" data-dl-tools data-viewbar>'):html.index('<div data-wd-rows>')]
+    chips = html[html.index('<div class="chips" data-dl-tools data-viewbar data-app-name-room>'):html.index('<div data-wd-rows>')]
     assert 'placeholder="이슈 번호·물음 필터"' in chips and 'data-unit="결정"' in chips and 'value="첫"' in chips
     assert chips.count("data-keepq") == len(dmod._FILTERS) and 'data-fk="find"' in html
     assert 'data-wd-total-all="1"' in chips

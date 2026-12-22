@@ -903,15 +903,16 @@ def test_another_waiting_pan_that_comes_first_is_the_answer(conn):
 
 
 def test_what_will_run_ignores_the_manual_only_settings(conn):
-    """자동 길은 설정의 권한 모드와 방향을 안 본다 — 「뜨는 것」은 그날 정말 뜨는 옵션이고, 「지금 띄우기」는 손 발사의 옵션이다."""
+    """자동 길은 설정의 권한 모드를 안 보고 방향은 본다(이슈 #20611) — 「뜨는 것」은 그날 정말 뜨는 옵션이고, 「지금 띄우기」는 손 발사의 옵션이다."""
     for k, v in (("launch.perm_mode", "plan"), ("launch.mode", "probe"), ("launch.skip_perms", "1"), ("launch.ctx_max", "25")):
         tracker.setting_set(conn, k, v)
     iid = _reserved(conn, "row")
     d = _of(conn, iid)
     will, hand = _chg(d.fixes[0])["뜨는 것"][1], _chg(d.fixes[1])["옵션"][1]
-    assert "권한 모드" not in will and "조사만" not in will and will.endswith("권한 확인 생략") and "권한 모드 plan" in hand
+    assert "권한 모드" not in will and "조사만" in will and will.endswith("권한 확인 생략") and "권한 모드 plan" in hand
     s = _wake(conn, iid)
-    assert will == f"1회차 · {s['model']} · {s['effort'] or 'effort 기본'} · 컨텍스트 {s['ctx_max']}%" + (" · 폰 알림" if s["notify"] else "") \
+    assert tracker.get(conn, iid)["launch_mode"] == "probe"
+    assert will == f"1회차 · {s['model']} · {s['effort'] or 'effort 기본'} · 컨텍스트 {s['ctx_max']}% · 조사만" + (" · 폰 알림" if s["notify"] else "") \
         + (" · 권한 확인 생략" if s["skip_perms"] else "")
 
 

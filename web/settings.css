@@ -10,7 +10,7 @@
 .set{--set-bar:0px;--set-foot:8px}
 .set-main{display:flex;flex-direction:column;min-width:0}
 .set-form{display:contents}
-.set-main>.set-find{order:-1}
+.set-main>:is(.set-find,.tline){order:-1}
 .set-find{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;background:var(--bg)}
 .set-find>.fbox-line{position:relative;flex:1 1 auto}
 .set-find>.fbox-zero{flex:1 0 100%}
@@ -87,12 +87,14 @@
 .set-row input[type=checkbox]{flex:none;width:20px;height:20px;margin:0;accent-color:var(--accent);
   scroll-margin:calc(var(--set-bar) + 8px) 0 max(var(--set-pad,0px), var(--set-foot))}
 .set-row .meta{margin:0;word-break:keep-all}
-.set-was{margin:0;color:var(--accent);font-size:calc(12px * var(--uz, 1));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.set-was[data-live]{color:var(--muted)}
+/* 저장 전 한 줄은 자르지 않고 접는다 — 꼬리(「내 값만 바뀐다」)가 이 줄의 요점이다(이슈 #20575) */
+.set-was{margin:0;color:var(--accent);font-size:calc(12px * var(--uz, 1));word-break:keep-all;overflow-wrap:anywhere}
+.set-was[data-live]{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 수 칸(이슈 #20252) — 적는 칸 + 단위, 그 아래 받는 폭 한 줄. 거절한 칸은 칸 테두리와 까닭 줄이 위험 색이다 */
 .set-num{display:flex;align-items:center;gap:8px;margin:4px 0}
 .set-row .set-num input[type=number]{box-sizing:border-box;flex:0 1 160px;width:160px;min-width:0;margin:0;border:1px solid var(--control-border);
   border-radius:8px;background-color:var(--surface);font-variant-numeric:tabular-nums;scroll-margin:calc(var(--set-bar) + 8px) 0 max(var(--set-pad,0px), var(--set-foot))}
+.set-row .mode-why{margin:8px 0}
 .set-unit{flex:none;color:var(--muted)}
 .set-row .set-span{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .set-bad .set-num input[type=number]{border-color:var(--danger);box-shadow:0 0 0 1px var(--danger)}
@@ -106,6 +108,140 @@
 @media (min-width:720px){
   .set-row{display:grid;grid-template-columns:200px 280px minmax(0,1fr);align-items:center;gap:0 16px;padding:8px 16px}
   .set-row select,.set-row input[type=text],.set-row input[type=password]{margin:0}
+}
+
+/* 팀 값(이슈 #20575, 시안 specs/2026-12-21-team-settings-20575-mockups 의 「설정 화면」·「팀에 걸기 판」) — 마크업은 `teamset_view.py`, 여닫기와 판은
+   `web/teamset.js`. 팀에 이어진 콘솔에만 선다. 새 색 없음. 누르는 자리는 마우스 32px·터치 44px 이다. */
+/* 찾기 줄 바로 밑 — 경고 한 줄, 보기 단추 둘, 아직 하나도 안 건 관리자의 안내 */
+.tline{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:0 0 12px}
+.tline:not(:has(>:not([hidden]))){display:none}
+.set-find:has([data-tall]:not([hidden]))~.tline:not(:has(.tl-w)){display:none}   /* 빈 보기의 글은 그 카드 하나다 */
+.tline p{margin:0;font-size:calc(12px * var(--uz, 1))}
+.tl-w{display:flex;align-items:flex-start;gap:4px;color:var(--warn)}
+.tline .msr,.tm .msr,.tp-hb .msr{flex:none;width:calc(16px * var(--uz, 1));font-size:calc(16px * var(--uz, 1))}
+.tl-w .msr{margin-top:calc(1px * var(--uz, 1))}
+.tl-s{display:inline-flex;overflow:hidden;border:1px solid var(--control-border);border-radius:8px;background:var(--surface)}
+.tl-f{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;padding:0 12px;border:0;background:none;color:var(--text);
+  font-family:inherit;font-size:calc(14px * var(--uz, 1));cursor:pointer;white-space:nowrap}
+.tl-f+.tl-f{border-left:1px solid var(--control-border)}
+.tl-f b{font-weight:600;font-variant-numeric:tabular-nums}
+.tl-f[aria-pressed=true]{background:var(--sel-bg);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+.tl-f:focus-visible{outline-offset:-2px}
+.tl-c{color:var(--muted)}
+.tl-c .msr{color:var(--text);vertical-align:-4px}
+/* 절 목록이 왼쪽에 서는 폭 — 찾기 줄처럼 목록 위까지 뻗고, 목록은 그 줄 밑에서 시작한다(시안 1280) */
+@media (min-width:1180px){
+  .tline{min-height:34px;margin-left:calc(-24px - var(--set-side))}
+  .set:has(.tline>:not([hidden]))>.set-toc{margin-top:calc(var(--set-bar) + 46px)}
+}
+.fbox-zero:has(>[data-tall]:not([hidden])){margin-bottom:8px;padding:16px;border:1px solid var(--border);border-radius:12px;background:var(--surface)}
+.fbox-zero:has(>[data-tall]:not([hidden]))>p{margin-bottom:4px}
+.fbox-zero>[data-tall]{padding:4px 16px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);font-weight:400;font-size:calc(14px * var(--uz, 1))}
+/* 이름 줄 — 이름과 오른쪽 끝의 ⋯. 메뉴는 이름 칸 쪽으로, 쌓는 배치에서는 위로 연다(web/rowmenu.js `data-up`) */
+.set-lb{display:flex;align-items:center;gap:8px;min-width:0}
+.set-lb>.flabel{flex:1;min-width:0}
+.set-tm>summary{min-width:32px;min-height:32px;border-radius:8px}
+.set-tm>summary:hover{background:var(--surface-2)}
+.rowmenu.set-tm .rmenu{top:calc(100% + 4px);box-sizing:border-box;width:224px;padding:4px 0}
+.rowmenu.set-tm .rmenu button.mi{min-height:32px;padding:4px 12px;border-radius:0;font-size:calc(14px * var(--uz, 1));font-weight:400}
+.rowmenu.set-tm .rmenu button.mi:is(:hover,:focus-visible){background:var(--surface-2);outline-offset:-2px}
+.tm-mh{margin:0;padding:4px 12px;color:var(--muted);font-size:calc(12px * var(--uz, 1));overflow-wrap:anywhere}
+/* 잠긴 칸의 값 — 컨트롤 대신 온 글 */
+.lockv{display:flex;align-items:center;min-height:32px;padding:4px 0;font-weight:600;overflow-wrap:anywhere}
+/* 팀 줄 — 늘 한 줄이고 줄 전체가 펼침 단추다. 급한 동작(되돌리기·다시 하기)만 곁에 선다. 펴면 그 밑이 자란다 */
+.tm{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.tm p{margin:0}
+.tm .tm-l{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px}   /* 큰 글자 단계에서는 곁의 단추가 밑으로 접힌다 — 설명 칸을 덮으면 눌리지 않는다 */
+.tm .tm-b{display:inline-flex;align-items:center;gap:4px;min-height:32px;margin:0;padding:0;border:0;border-radius:4px;background:none;color:var(--text);
+  font-family:inherit;font-size:inherit;line-height:1.5;text-align:left;white-space:nowrap}
+.tm button.tm-b{cursor:pointer}
+.tm button.tm-b:hover .tm-t{text-decoration:underline}
+.tm button.tm-b>.msr:last-child{color:var(--muted)}
+.tm.def .tm-b>.msr:first-child{color:var(--accent)}
+.tm.own .tm-b>.msr:first-child{color:var(--muted)}
+.tm.done .tm-b{color:var(--ok)}
+.tm.bad .tm-b{color:var(--danger)}
+.tm .tm-m{padding-left:calc(20px * var(--uz, 1));font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.tm .tm-a{display:flex;flex-wrap:wrap;gap:0 12px;padding-left:calc(16px * var(--uz, 1))}
+.tm .tm-x{min-height:32px;margin:0;padding:0 4px;border:0;border-radius:4px;background:none;color:var(--accent);font-family:inherit;font-size:inherit;white-space:nowrap;cursor:pointer}
+.tm .tm-x:hover{text-decoration:underline}
+.set-bar .btn[disabled]{border:1px solid var(--control-border);background:var(--surface);font-weight:400}
+/* 「팀이 정한 칸」 목록 끝의 포털 링크 — 그 보기에서 칸이 있을 때만 */
+.t-more{display:none;order:9998;margin:0 0 16px}
+.set-main[data-team]>.t-more{display:block}
+/* 그 보기에는 팀이 정한 칸만 선다 — 카드 머리의 설명과 칸이 아닌 줄(「지금 이 창」)은 뺀다 */
+.set-main[data-team] :is(.set-lead,.set-row:not([data-at])){display:none}
+.t-more a{display:inline-flex;align-items:center;min-height:32px}
+/* 폰의 길게 누르기 진행 — 왼쪽 안쪽 테가 찬다 */
+.set-row.holding{box-shadow:inset calc(4px * var(--hold, 0)) 0 0 var(--accent)}
+@media (pointer:coarse){
+  .tl-f,.tm .tm-b,.tm .tm-x,.t-more a,.lockv{min-height:44px}
+  .set-tm>summary{min-width:44px;min-height:44px}
+  .rowmenu.set-tm .rmenu button.mi{min-height:44px}
+  .set-lb{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+}
+@media (max-width:719px){.tl-s{display:flex;flex:1 1 100%}.tl-f{flex:1 1 0}}
+
+/* 「팀에 걸기」 판 — 데스크톱은 오른쪽 440px, 폰은 셸 시트(`.sheet`)다. 판은 `.set` 밖(문서 끝이나 시트)에 선다 */
+.tp-scrim{position:fixed;inset:0;z-index:65;background:var(--scrim);touch-action:none}
+.tp{position:fixed;top:0;right:0;bottom:0;z-index:70;display:flex;flex-direction:column;box-sizing:border-box;width:440px;max-width:100%;
+  border-left:1px solid var(--border);background:var(--surface);box-shadow:var(--pop-shadow);color:var(--text)}
+.tp-wrap.gone{pointer-events:none}
+.tp-wrap.gone>.tp-scrim{display:none}
+:is(.tp-head,.tp-body,.tp-foot) [hidden]{display:none !important}
+.tp-head{display:flex;align-items:flex-start;gap:8px;padding:16px 16px 4px}
+.tp-head h2{flex:1;min-width:0;align-self:center;margin:0;font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5;overflow-wrap:anywhere}
+.tp-head h2:focus{outline:none}
+.tp-x{flex:none;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:none;
+  color:var(--muted);cursor:pointer}
+.tp-x:hover{background:var(--surface-2)}
+.tp-x[disabled]{background:none;color:var(--control-border);cursor:default}
+.tp-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px 16px 16px;font-size:calc(14px * var(--uz, 1));line-height:1.5;word-break:keep-all}
+.tp-body p{margin:0}
+.tp-body .meta{margin:4px 0 0;overflow-wrap:anywhere}
+.tp-sec{min-width:0;margin:0 0 16px;padding:0;border:0}
+.tp-sec>:is(select,input[type=text],input[type=number]){box-sizing:border-box;width:100%;min-height:32px;margin:0;padding:4px 8px;
+  border:1px solid var(--control-border);border-radius:8px;background-color:var(--surface);color:var(--text);font-family:inherit;font-size:calc(14px * var(--uz, 1))}
+.tp-sec>[aria-invalid=true]{border-color:var(--danger);box-shadow:0 0 0 1px var(--danger)}
+.tp-body .set-err{margin-top:4px}
+.tp-hb{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0;border:0;background:none;color:var(--muted);font-family:inherit;
+  font-size:calc(12px * var(--uz, 1));cursor:pointer}
+.opt{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:32px;padding:4px 12px;border:1px solid var(--border);border-radius:8px;
+  color:var(--text);font-size:calc(14px * var(--uz, 1));cursor:pointer}
+.opt+.opt{margin-top:8px}
+.opt:has(:checked){border-color:var(--accent);background:var(--sel-bg)}
+fieldset[disabled]>.opt{cursor:default}
+/* 안 고른 라디오·체크는 바탕이 비고 테만 선다 — 어두움에서 기본 모양은 회색으로 차 꺼진 칸처럼 보인다 */
+.opt input[type=radio],.risk input[type=checkbox]{appearance:none;flex:none;display:grid;place-items:center;box-sizing:border-box;width:20px;height:20px;margin:0;
+  border:2px solid var(--control-border);background:var(--surface);cursor:pointer}
+.opt input[type=radio]{border-radius:50%}
+.risk input[type=checkbox]{border-radius:4px}
+.opt input[type=radio]:checked{border-color:var(--accent);background:radial-gradient(circle closest-side,var(--accent) 56%,var(--surface) 60%)}
+.risk input[type=checkbox]:checked{border-color:var(--accent);background:var(--accent)}
+.risk input[type=checkbox]:checked::after{content:"";width:6px;height:12px;margin-top:-4px;box-sizing:border-box;border:solid var(--accent-ink);border-width:0 2px 2px 0;transform:rotate(45deg)}
+.risk{margin:0 0 16px;padding:12px;border-radius:8px;background:var(--warn-bg)}
+.risk p,.tp-err{display:flex;gap:8px}
+.risk p .msr{color:var(--warn)}
+.risk label{display:flex;align-items:center;gap:8px;min-height:32px;margin:4px 0 0;color:var(--text);font-size:calc(14px * var(--uz, 1));cursor:pointer}
+.tp-body .tp-err{margin:0 0 16px;padding:12px;border-radius:8px;background:var(--danger-bg)}
+.tp-err .msr{color:var(--danger)}
+:is(.risk,.tp-err) .msr{flex:none;font-size:calc(20px * var(--uz, 1));width:calc(20px * var(--uz, 1))}
+.tp-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--border)}
+.tp-foot .btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;padding:4px 16px;border-radius:8px;
+  font-size:calc(14px * var(--uz, 1));font-weight:600;white-space:nowrap}
+.tp-foot .btn.ghost{border-color:var(--control-border);background:var(--surface);font-weight:400}
+@media (pointer:coarse){
+  .tp-x{width:44px;height:44px}
+  .tp-hb,.opt,.risk label,.tp-foot .btn{min-height:44px}
+  .tp-sec>:is(select,input[type=text],input[type=number]){min-height:44px;font-size:max(16px, calc(16px * var(--uz, 1)))}
+}
+@media (max-width:1179px) and (pointer:coarse){
+  /* 시트 높이는 내용만큼이고 88% 가 상한이다 — 상세 시트의 58% 고정과 위로 끌어 92% 를 덮는다 */
+  .sheet.sdet:has(>.tp-foot){display:flex;flex-direction:column;height:auto;max-height:88vh;max-height:88dvh;overflow:hidden;
+    padding-bottom:env(safe-area-inset-bottom)}
+  .sheet.sdet:has(>.tp-foot)>:is(.shandle,.tp-head){flex:none}
+  .sheet .tp-head{padding-top:4px}
+  .tp-foot .btn{flex:1 1 0}
 }
 
 /* 「도메인으로 열기」 카드의 옮기는 차례(이슈 #20149) — 걸음마다 할 일 한 줄과 설명 한 줄 */
@@ -140,7 +276,7 @@
 .set-bar:focus{outline:none}
 .set-bar.on{position:sticky;bottom:0;z-index:4;box-shadow:var(--pop-shadow)}
 /* 걸러 보는 동안 저장 전이 없으면 줄을 세우지 않는다 — 결과만 남는다(판단 49) */
-.set-main[data-filtering] .set-bar:not(.on){display:none}
+.set-main[data-filtering]:not([data-team]) .set-bar:not(.on){display:none}
 .set-msg{flex:1;min-width:0}
 .set-acts{flex:none;display:flex;gap:8px;margin-left:auto}
 .set-acts .btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;padding:4px 16px;
@@ -423,12 +559,21 @@
 .app-lead{margin:0 0 12px;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 .app-empty{margin:8px 0 4px}
 .app-list{list-style:none;margin:0;padding:0;border-top:1px solid var(--border)}
+.app-row:last-child{border-bottom:0}                            /* 마지막 줄의 아랫줄은 「폰 알림」 줄의 윗줄이 긋는다 */
 .app-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)}
 .app-row>.app-nm,.app-row>.app-meta,.app-row>.app-st,.app-row>.app-why{grid-column:1}
 .app-meta,.app-why{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .app-st{display:inline-flex;align-items:center;gap:4px;font-weight:600}
 .app-st.ok{color:var(--ok)}
 .app-st.wr{color:var(--warn)}
+.app-marks,.app-mk-none{grid-column:1/-1;font-size:calc(12px * var(--uz, 1))}
+.app-mk-none{color:var(--muted)}
+.app-marks>summary{cursor:pointer;width:fit-content;min-height:32px;line-height:calc(32px * var(--uz, 1));color:var(--muted)}
+.app-marks>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:2px}
+.app-marks ul{list-style:none;margin:0;padding:0;max-width:480px}
+.app-marks li{display:flex;gap:12px;justify-content:space-between;align-items:baseline;padding:2px 0}
+.app-marks li.no{color:var(--muted)}
+.app-mk-at{flex:none;color:var(--muted)}
 .app-off{grid-column:2;grid-row:1/4;align-self:start;justify-self:end}
 .app-off[open]{grid-column:1;grid-row:auto;justify-self:start;margin-top:4px;position:relative}      /* 펴면 줄 아래로 내려 행이 늘어지지 않게 */
 /* 펴면 「그만」(요약)이 확인 상자 맨 아래 줄에 「끊기」와 나란히 선다(시안 장면 12) — 폼이 그 자리를 비워 둔다 */
@@ -448,8 +593,47 @@
 .app-off[open] .when-closed{display:none}
 .app-cf{padding:8px 12px;border-radius:8px;background:var(--danger-bg);display:flex;flex-direction:column;gap:8px;max-width:360px}
 .app-cf p{margin:0}
+.app-btn .msr{font-size:calc(18px * var(--uz, 1))}
+.app-btn.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.app-btn.pri:hover{background:var(--accent);filter:brightness(1.08)}
+/* 폰 잇기(판 2, 장면 12) — 단추 한 줄, 펼치면 QR·남은 초·주소·코드·확인 글자. 칸의 `hidden` 이 `display` 에 안 지게 따로 적는다 */
+.app-done,.app-bad{display:flex;gap:8px;align-items:flex-start;margin:0 0 12px}
+.app-done{color:var(--ok);font-weight:600}
+.app-done[hidden]{display:none}
+.app-bad{margin:8px 0 0;color:var(--warn)}
+.app-bad .msr,.app-done .msr{flex:none;margin-top:1px}
+.app-bad b{font-weight:600}
+.app-join{margin:0 0 12px}                                /* 줄은 아래 폰 목록의 윗줄이 긋는다 — 구획 사이에 줄은 하나 */
+.app-jrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}
+.app-k{display:inline-block;min-width:72px}
+.app-note{margin:0;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.app-fix{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.app-fix:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:2px}
+.app-fix[hidden],.app-panel[hidden],.app-msg[hidden],.app-btn[hidden]{display:none}
+.app-panel{display:flex;flex-wrap:wrap;align-items:flex-start;gap:16px 24px;margin-top:12px}
+/* 그림은 어두운 화면에서도 흰 바탕이다(서버가 준 svg 의 첫 자식 rect 가 흰색). 한 변 232px — 폰에서도 찍히게 200px 밑으로 안 내려간다 */
+.app-qrb{flex:none;box-sizing:border-box;width:min(100%,232px);min-width:min(100%,200px);aspect-ratio:1;background:#fff;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.app-qrb:empty{display:flex;align-items:center;justify-content:center}
+.app-qrb svg{display:block;width:100%;height:100%}
+.app-jbody{flex:1 1 240px;min-width:0;display:flex;flex-direction:column;gap:12px}
+.app-jbody p{margin:0}
+.app-dl{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px}
+.app-dl dt{color:var(--muted)}
+.app-dl dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.app-msg{color:var(--warn);font-weight:600}
+.app-acts{display:flex;flex-wrap:wrap;gap:8px}
+.app-push{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
+.app-push .app-note{flex:1 1 240px}
+.app-why .app-fix{white-space:nowrap}
 @media (max-width:719px){
   .app-row{grid-template-columns:minmax(0,1fr)}
   .app-off{grid-column:1;grid-row:auto;justify-self:start;margin-top:4px}
   .app-btn{min-height:44px;padding:0 16px}
+  .app-qrb{width:min(100%,260px)}
+}
+/* 터치는 폭과 상관없이 44px — 글 속 링크는 줄 높이를 안 늘리고 누르는 자리만 위아래로 넓힌다 */
+@media (pointer:coarse){
+  .app-btn{min-height:44px;min-width:44px}
+  .app-fix{display:inline-flex;align-items:center;min-height:44px}
+  .app-marks>summary{min-height:44px;line-height:calc(44px * var(--uz, 1))}
 }

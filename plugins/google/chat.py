@@ -314,7 +314,7 @@ def render_card(token, iid, rows, subs):
     tracker_count = len(rows)
     sub_items = "".join(
         '<div class="row"><div class="row-main"><div class="row-name">'
-        f'{ui.icon("sync")} {ui.esc(s["space_label"])}</div>'
+        f'{ui.icon("notifications")} {ui.esc(s["space_label"])}</div>'
         f'<div class="row-detail">커서 {ui.esc(s["cursor"][:16].replace("T", " "))}'
         ' — 발사 때 이 시각 이후 메시지를 싣는다</div></div>'
         f'<form action="{ui.base()}/chat/unsubscribe" method="post" '
@@ -676,7 +676,7 @@ def _room_card(token, space, label, issue_pref, target, at):
             f'<button type="submit" class="btn chat-send">{ui.icon("send")} 전달</button>'
             f'<button type="submit" class="btn chat-sub" formaction="{ui.base()}/chat/subscribe"'
             f'{ui.tip("이 공간의 새 메시지를 발사 때마다 이슈에 싣는다 — 이슈 전용 공간에만")}>'
-            f'{ui.icon("sync")} 구독</button></div></form>')
+            f'{ui.icon("notifications")} 구독</button></div></form>')
     return f'<div class="card chat-room" data-chat-room>{head}{ctx}{form}{datalist}</div>'
 
 

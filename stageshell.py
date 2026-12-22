@@ -164,6 +164,8 @@ def render_shell(target, *, stamp=None, menu_rows=False):
             f'<header id="sg-head">{back}<h1 class="sg-t"></h1><p class="sg-s"></p>'
             f'<button type="button" class="sg-more" hidden title="더 보기" aria-label="더 보기" aria-haspopup="menu">'
             f'{ui.icon("more_horiz")}</button></header>'
+            # 어느 관제소인가(이슈 #20594 판 2) — 머리 밖 몸 직속이다: 첫 단계는 머리가 안 서서(`display:none`) 머리 안에 두면 안 보인다. 자리는 web/appbridge.js 가 잰다
+            f'{ui.app_name_html()}'
             f'{scope_chip()}<script src="{ui.addr(ui.STAGESCOPE_JS_URL)}"></script>'
             '<nav class="sg-faces" hidden aria-label="면"></nav>'
             # 단계 1 의 부제(구획 수 줄) — 감춘 칸 머리 대신 `web/stage.js` `cntSync` 가 맨 칸 `.top>.sub` 를 베낀다(계획 작업 9)

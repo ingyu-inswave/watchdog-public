@@ -610,3 +610,379 @@ def test_cli_maps_record_state_to_rc(monkeypatch):
     with pytest.raises(SystemExit) as e:
         cli.main(["--run", "x", "--kind", "other"])
     assert e.value.code == 2
+
+
+# ── 팀 갈래(이슈 #20574) — 받기는 팀 버전 맞추기, 설치에 번호를 알린다 ──────────────────────
+
+_GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def _g(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, env={**env, **_GIT_ENV}, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+class _Repos:
+    """작업 저장소 → 로컬 bare origin → 클론. 발행 r1·r2 가 있고 클론은 r1 태그 위의 떨어진 HEAD 다(팀 클론의 꼴)."""
+
+    def __init__(self, tmp):
+        self.work, self.origin, self.clone = tmp / "work", tmp / "origin.git", tmp / "clone"
+        self.work.mkdir()
+        _g(self.work, "init", "-q", "-b", "main")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True, capture_output=True)
+        _g(self.work, "remote", "add", "origin", str(self.origin))
+        self.sha = {}
+        self.publish(1)
+        self.publish(2)
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.clone)], check=True, capture_output=True)
+        _g(self.clone, "checkout", "-q", "--detach", "r1")
+        (self.clone / "bin").mkdir()
+        (self.clone / "bin" / "update-run").write_text("#!/bin/sh\n")           # 추적 안 하는 파일 — 깨끗한 클론이다
+
+    def publish(self, n, *, number=None):
+        (self.work / "release.json").write_text(json.dumps({"number": n if number is None else number, "compat": 1}))
+        _g(self.work, "add", "-A")
+        _g(self.work, "commit", "-q", "--allow-empty", "-m", f"관제소 발행 r{n}")
+        _g(self.work, "tag", "-a", f"r{n}", "-m", f"r{n}")
+        _g(self.work, "push", "-q", "origin", "main", f"refs/tags/r{n}")
+        self.sha[n] = _g(self.work, "rev-parse", "HEAD")
+        return self.sha[n]
+
+    def head(self):
+        return _g(self.clone, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def team(_iso, tmp_path, monkeypatch):
+    """r1 을 깐 팀 관제소 — 배포 사본(r1), 설치 기록(`channel` team), 로컬 origin 의 클론, `teamapi.call` 대역(`box["answer"]`)."""
+    import teamapi
+    repos = _Repos(tmp_path)
+    _release(_iso, 1)
+    home = tmp_path / "wdhome"
+    home.mkdir(exist_ok=True)
+    (home / "install.json").write_text(json.dumps({"src": str(repos.clone), "release": "1.1", "channel": "team", "at": "x"}),
+                                       encoding="utf-8")
+    box = {"answer": None, "calls": 0}
+
+    def call(method, path, **kw):
+        box["calls"] += 1
+        if isinstance(box["answer"], Exception):
+            raise box["answer"]
+        return box["answer"]
+    monkeypatch.setattr(teamapi, "call", call)
+    monkeypatch.setattr(updaterun, "_link_state", lambda: "ok")
+    monkeypatch.setattr(updaterun, "systemd_ok", lambda: True)
+    monkeypatch.setattr(updaterun, "_lock_held", lambda: False)
+    box["repos"] = repos
+    return box
+
+
+def _says(release, commit=None, own=None):
+    return (200, {"login": "alice", "install": {"release": release, "commit": commit, "own": own or release}},
+            {"x-watchdog-server-version": f"1.{release}"})
+
+
+def _new_team_run(*, retry=False, to=("r2", 2), frm=("r1", 1), now=None):
+    return updaterun.new_run("public", frm[0], to[0], None, frm_full=frm[1], to_full=to[1], channel="team", retry=retry, now=now)
+
+
+def _failed_before():
+    rec = updaterun.new_run("public", "r1", "r2", None, frm_full=1, to_full=2, now=time.time() - 100)
+    updaterun.update(rec["id"], state="failed", ended="2026-12-21T10:00:00+09:00", why="x")
+
+
+def test_team_precheck_lets_a_takeable_version_through_and_ignores_the_pinned_head(team):
+    repos = team["repos"]
+    assert updaterun.public_pinned(str(repos.clone)) == "r1"               # 팀 클론은 늘 태그 위에 서 있다
+    team["answer"] = _says(2, repos.sha[2])
+    updateinfo.check_now(wait=True)
+    assert updaterun.precheck() == ""                                      # 공개 갈래였다면 「r1 에 고정」으로 막혔다
+
+
+@pytest.mark.parametrize("answer, why", [
+    ((401, {"error": "bad_token"}, {}), "팀 연결이 끊겼다 — 포털에서 설치 명령을 새로 받는다"),
+    ((200, {"login": "a", "install": None}, {"x-watchdog-server-version": "1.0"}), "팀 버전을 아직 모른다"),
+])
+def test_team_precheck_token_and_unknown(team, answer, why):
+    team["answer"] = answer
+    updateinfo.check_now(wait=True)
+    assert updaterun.precheck().startswith(why)
+
+
+def test_team_precheck_cannot_take_says_why_in_one_sentence(team):
+    repos = team["repos"]
+    team["answer"] = _says(2, "f" * 40)                                    # 서버가 말한 커밋이 공개 저장소의 r2 와 다르다
+    updateinfo.check_now(wait=True)
+    why = updaterun.precheck()
+    assert "팀 버전 r2 을 받지 않는다" in why and "\n" not in why
+    team["answer"] = _says(2, repos.sha[2])
+    _g(repos.clone, "remote", "set-url", "origin", str(repos.origin) + ".gone")
+    updateinfo.check_now(wait=True)
+    why = updaterun.precheck()
+    assert why.startswith("팀 버전 r2 을 아직 받을 수 없다") and "다시 친다" not in why
+
+
+def test_team_precheck_same_passes_only_on_retry_and_ahead_never(team, _iso):
+    repos = team["repos"]
+    team["answer"] = _says(1, repos.sha[1])
+    updateinfo.check_now(wait=True)
+    assert updaterun.precheck() == "이 관제소가 이미 팀 버전 r1 이다 — 받을 것이 없다"
+    _failed_before()
+    assert updaterun.precheck() == ""                                      # 앞 기록이 실패 — 같은 버전을 다시 깐다
+    _release(_iso, 3)                                                      # 이 관제소가 팀 버전보다 새것
+    assert updaterun.precheck() == "이 관제소 r3 이 팀 버전 r1 보다 새것이라 낮추지 않는다"
+
+
+def test_team_precheck_blocked_link_is_judged_again_without_the_link(team, monkeypatch):
+    repos = team["repos"]
+    team["answer"] = _says(2, repos.sha[2])
+    updateinfo.check_now(wait=True)
+    monkeypatch.setattr(updaterun, "_link_state", lambda: "blocked")
+    assert updaterun.precheck() == ""                                      # 막힘을 푸는 길이 이 업데이트다
+    team["answer"] = _says(2, "f" * 40)
+    updateinfo.check_now(wait=True)
+    assert "받지 않는다" in updaterun.precheck()
+
+
+def test_start_records_channel_and_retry(team, monkeypatch):
+    repos = team["repos"]
+    team["answer"] = _says(2, repos.sha[2])
+    updateinfo.check_now(wait=True)
+    monkeypatch.setattr(updaterun.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", ""))
+    assert updaterun.start()[1] == 0
+    rec = updaterun.latest()
+    assert (rec["kind"], rec["channel"], rec["retry"], rec["to"], rec["to_full"]) == ("public", "team", False, "r2", 2)
+    updaterun.update(rec["id"], state="failed", ended="2026-12-21T10:00:00+09:00", why="x")
+    time.sleep(1.1)                                                        # 기록 id 는 초 단위다
+    assert updaterun.start()[1] == 0
+    assert updaterun.latest()["retry"] is True
+    assert updaterun.latest()["id"] != rec["id"]
+
+
+def test_start_records_empty_channel_for_author_and_public_for_public(_iso, monkeypatch):
+    monkeypatch.setattr(updaterun, "precheck", lambda: "")
+    monkeypatch.setattr(updaterun, "targets", lambda kind: ("a", "b", None, None, None))
+    monkeypatch.setattr(updaterun.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", ""))
+    for kind, channel in (("author", ""), ("public", "public")):
+        monkeypatch.setattr(updateinfo, "branch", lambda dst=None, k=kind, c=channel: {"kind": k, "channel": c, "deploy_dir": ""})
+        monkeypatch.setattr(updateinfo, "repo_path", lambda: "/repo")
+        monkeypatch.setattr(updateinfo, "install_src", lambda: "/clone")
+        assert updaterun.start()[1] == 0
+        rec = updaterun.latest()
+        assert (rec["kind"], rec["channel"], rec["retry"]) == (kind, channel, False)
+        os.unlink(updaterun.json_path(rec["id"]))
+
+
+def _team_run(team, _iso, rec, installed_to=None, lines=()):
+    """팀 갈래의 실행기 한 번 → `(기록, 설치 명령 호출들, 설치 때 클론의 HEAD)`. 가짜 설치는 `installed_to` 로 배포 사본의 번호를 바꾼다."""
+    repos, seen = team["repos"], []
+
+    def fake(argv, cwd, timeout, on_line):
+        seen.append((argv, cwd, repos.head()))
+        for ln in lines:
+            on_line("out", ln)
+        if installed_to is not None:
+            _release(_iso, installed_to)
+        return 0
+    out = updaterun.run_steps(rec["id"], "public", executor=fake, lock=_Lock, stamp=lambda: None, dst=str(_iso))
+    return out, seen
+
+
+def test_team_run_moves_the_clone_then_installs_with_the_taken_number(team, _iso):
+    repos = team["repos"]
+    team["answer"] = _says(2, repos.sha[2])
+    out, seen = _team_run(team, _iso, _new_team_run(), installed_to=2, lines=["UPDATE-STEP restart"])
+    assert out["state"] == "done" and out["to"] == "r2" and out["to_full"] == 2 and "planned" not in out
+    assert [(a, c) for a, c, _h in seen] == [(["env", "WD_UPDATE_TAKEN=2", str(repos.clone / "bin" / "install"), "--update"],
+                                              str(repos.clone))]
+    assert seen[0][2] == repos.sha[2] and repos.head() == repos.sha[2]       # 설치가 돌 때 클론은 이미 팀 버전 위다
+    log = "\n".join(updaterun.log_tail(out["id"]))
+    assert "$ git" not in log                                                # 공개 갈래의 git pull 은 없다
+    assert f"클론 전: {repos.sha[1]}" in log and f"클론 후: r2 {repos.sha[2]}" in log
+
+
+def test_team_run_takes_the_new_version_not_the_confirmed_one(team, _iso):
+    """확인 창이 r2 를 보였는데 받기에서 다시 물으니 r3 다 — 새로 물은 것을 받고 확인 창의 목표는 planned 로 남는다."""
+    repos = team["repos"]
+    team["answer"] = _says(3, repos.publish(3))
+    out, seen = _team_run(team, _iso, _new_team_run(), installed_to=3)
+    assert out["state"] == "done" and (out["to"], out["to_full"], out["planned"]) == ("r3", 3, "r2")
+    assert seen[0][0][1] == "WD_UPDATE_TAKEN=3" and repos.head() == repos.sha[3]
+
+
+@pytest.mark.parametrize("make_answer, why, cause", [
+    (lambda r: (401, {"error": "bad_token"}, {}), "팀 연결이 끊겼다", ""),
+    (lambda r: (0, {"message": "timed out"}, {}), "팀 서버에 닿지 못했다 — 팀 서버가 제때 답하지 않았다", ""),
+    (lambda r: (200, {"login": "a", "install": None}, {"x-watchdog-server-version": "1.0"}), "팀 서버가 팀 버전을 말하지 않았다", ""),
+    (lambda r: _says(2, "f" * 40), "팀 버전 r2 을 받지 않는다", "mismatch"),
+    (lambda r: _says(7, "a" * 40), "팀 버전 r7 을 받을 수 없다 — 공개 저장소에 그 발행이 없다", ""),
+])
+def test_team_run_failures_leave_the_clone_and_install_untouched(team, _iso, make_answer, why, cause):
+    repos = team["repos"]
+    team["answer"] = make_answer(repos)
+    out, seen = _team_run(team, _iso, _new_team_run())
+    assert seen == [] and out["state"] == "failed" and out["step"] == 1 and out["why"].startswith(why), out
+    assert out.get("cause", "") == cause and out["still"] == "same"
+    assert repos.head() == repos.sha[1] and "다시 친다" not in out["why"]
+
+
+def test_team_run_cannot_reach_the_public_repo_is_a_failure_with_the_reason(team, _iso):
+    repos = team["repos"]
+    team["answer"] = _says(2, repos.sha[2])
+    _g(repos.clone, "remote", "set-url", "origin", str(repos.origin) + ".gone")
+    out, seen = _team_run(team, _iso, _new_team_run())
+    assert seen == [] and out["state"] == "failed" and out["why"].startswith("팀 버전 r2 을 아직 받을 수 없다")
+    assert repos.head() == repos.sha[1]
+
+
+def test_team_run_never_lowers_and_same_version_needs_retry(team, _iso):
+    repos = team["repos"]
+    _release(_iso, 2)
+    team["answer"] = _says(1, repos.sha[1])
+    out, seen = _team_run(team, _iso, _new_team_run(frm=("r2", 2), to=("r1", 1), retry=True))
+    assert seen == [] and out["why"] == "깔려 있는 r2 이 팀 버전 r1 보다 새것이라 낮추지 않는다"     # 다시 시도여도 낮추지 않는다
+    _release(_iso, 1)
+    out, seen = _team_run(team, _iso, _new_team_run(frm=("r1", 1), to=("r1", 1), now=time.time() + 5))
+    assert seen == [] and out["why"] == "이 관제소가 이미 팀 버전 r1 이다 — 받을 것이 없다"
+    out, seen = _team_run(team, _iso, _new_team_run(frm=("r1", 1), to=("r1", 1), retry=True, now=time.time() + 10), installed_to=1)
+    assert len(seen) == 1 and seen[0][0][1] == "WD_UPDATE_TAKEN=1" and out["state"] == "done"      # 다시 시도 — 이어 간다
+
+
+def test_team_run_retry_of_the_same_version_still_compares_the_commit(team, _iso):
+    """같은 버전을 다시 깔 때는 확인이 견주지 않는다 — `take` 가 받은 서버 커밋이 하나뿐인 대조다."""
+    _release(_iso, 1)
+    team["answer"] = _says(1, "f" * 40)
+    out, seen = _team_run(team, _iso, _new_team_run(frm=("r1", 1), to=("r1", 1), retry=True))
+    assert seen == [] and out["state"] == "failed" and out["cause"] == "mismatch"
+
+
+def test_team_run_move_failures_roll_back_and_say_retry(team, _iso):
+    repos = team["repos"]
+    # 고친 파일이 있는 클론은 옮기지 않는다
+    (repos.clone / "release.json").write_text("{}")
+    team["answer"] = _says(2, repos.sha[2])
+    out, seen = _team_run(team, _iso, _new_team_run())
+    assert seen == [] and out["state"] == "failed" and "고친 파일이 있어" in out["why"]
+    assert "같은 명령을 다시 친다" not in out["why"] and out["why"].endswith("다시 시도한다") and out.get("cause", "") == ""
+    _g(repos.clone, "checkout", "-q", "--", "release.json")
+    # 태그의 release.json 번호가 어긋나면 옮겼다가 옛 자리로 되돌린다
+    sha3 = repos.publish(3, number=9)
+    team["answer"] = _says(3, sha3)
+    out, seen = _team_run(team, _iso, _new_team_run(now=time.time() + 5))
+    assert seen == [] and out["state"] == "failed" and "되돌렸다" in out["why"] and "다시 시도한다" in out["why"]
+    assert repos.head() == repos.sha[1] and updaterun.public_pinned(str(repos.clone)) == "r1"
+
+
+def test_team_run_stale_check_is_not_taken_for_a_fresh_answer(team, _iso, monkeypatch):
+    """다른 확인이 잠금을 쥐고 60초를 넘기면 `check_now` 가 저장값을 낸다 — 시각으로 가려 받지 않는다."""
+    repos = team["repos"]
+    old = updateinfo.read_check()
+    monkeypatch.setattr(updateinfo, "check_now", lambda now=None, wait=False: {
+        **old, "latest": 2, "at": "2020-01-01T00:00:00+09:00", "team": {"server": "ok", "take": "ok", "commit": repos.sha[2]}})
+    out, seen = _team_run(team, _iso, _new_team_run())
+    assert seen == [] and out["state"] == "failed" and "새로 묻지 못했다" in out["why"] and repos.head() == repos.sha[1]
+    assert team["calls"] == 0
+
+
+def test_public_channel_run_still_pulls(_iso, tmp_path):
+    """채널 칸이 없거나 public 인 기록은 지금처럼 git pull 한다(옛 기록·공개 설치)."""
+    src = _git_repo(tmp_path / "clone")
+    _release(_iso, 5)
+    _install_json(tmp_path, src, 5)
+    for extra in ({}, {"channel": "public"}):
+        rec = updaterun.new_run("public", "r5", "r6", None, frm_full=5, to_full=6, now=time.time() + len(extra) * 5, **extra)
+        fake, calls = _exec([], 128)
+        out = updaterun.run_steps(rec["id"], "public", executor=fake, lock=_Lock, stamp=lambda: None, dst=str(_iso))
+        assert calls[0][0][:4] == ["git", "-C", str(src), "pull"] and out["step"] == 1
+
+
+# ── 팀 서버가 안 닿아도 마지막으로 안 팀 버전을 받을 수 있다(결정 2, 장면 `srvoff-new`) ─────────────
+
+_DOWN = (0, {"message": "timed out"}, {})
+
+
+def _known_then_down(team, release, commit):
+    """서버가 한 번 팀 버전을 말한 뒤(저장) 끊긴다 — 다음 확인은 down 이고 앞 값(번호·커밋)을 지킨다."""
+    team["answer"] = _says(release, commit)
+    updateinfo.check_now(wait=True)
+    team["answer"] = _DOWN
+
+
+def test_team_run_server_down_but_last_known_newer_version_is_taken(team, _iso):
+    repos = team["repos"]
+    _known_then_down(team, 2, repos.sha[2])
+    assert updaterun.precheck() == ""                                      # 장면 srvoff-new — 누를 수 있다
+    out, seen = _team_run(team, _iso, _new_team_run(), installed_to=2, lines=["UPDATE-STEP restart"])
+    assert out["state"] == "done" and out["to_full"] == 2
+    assert [a for a, _c, _h in seen] == [["env", "WD_UPDATE_TAKEN=2", str(repos.clone / "bin" / "install"), "--update"]]
+    assert seen[0][2] == repos.sha[2] and repos.head() == repos.sha[2]
+    log = "\n".join(updaterun.log_tail(out["id"]))
+    assert "팀 서버에 닿지 못했다" in log and "마지막으로 안 팀 버전 r2" in log
+
+
+def test_team_run_server_down_and_version_never_known_fails_with_the_server_reason(team, _iso):
+    team["answer"] = _DOWN
+    out, seen = _team_run(team, _iso, _new_team_run())
+    assert seen == [] and out["state"] == "failed" and out["why"] == "팀 서버에 닿지 못했다 — 팀 서버가 제때 답하지 않았다"
+    assert out["still"] == "same" and team["repos"].head() == team["repos"].sha[1]
+
+
+def test_team_run_server_down_same_version_goes_on_only_on_retry(team, _iso):
+    repos = team["repos"]
+    _known_then_down(team, 1, repos.sha[1])
+    out, seen = _team_run(team, _iso, _new_team_run(frm=("r1", 1), to=("r1", 1)))
+    assert seen == [] and out["why"] == "이 관제소가 이미 팀 버전 r1 이다 — 받을 것이 없다"
+    out, seen = _team_run(team, _iso, _new_team_run(frm=("r1", 1), to=("r1", 1), retry=True, now=time.time() + 5), installed_to=1)
+    assert out["state"] == "done" and len(seen) == 1 and seen[0][0][1] == "WD_UPDATE_TAKEN=1"
+
+
+def test_team_run_server_down_never_lowers(team, _iso):
+    repos = team["repos"]
+    _known_then_down(team, 1, repos.sha[1])
+    _release(_iso, 2)
+    out, seen = _team_run(team, _iso, _new_team_run(frm=("r2", 2), to=("r1", 1), retry=True))
+    assert seen == [] and out["why"] == "깔려 있는 r2 이 팀 버전 r1 보다 새것이라 낮추지 않는다"
+
+
+def test_team_run_server_down_with_mismatching_stored_commit_fails_as_mismatch(team, _iso):
+    repos = team["repos"]
+    _known_then_down(team, 2, "f" * 40)                                    # 앞서 서버가 말한 커밋이 공개 저장소의 r2 와 다르다
+    out, seen = _team_run(team, _iso, _new_team_run())
+    assert seen == [] and out["state"] == "failed" and out["cause"] == "mismatch" and "팀 버전 r2 을 받지 않는다" in out["why"]
+    assert repos.head() == repos.sha[1]
+
+
+def test_team_run_server_down_and_public_repo_down_still_fails(team, _iso):
+    repos = team["repos"]
+    _known_then_down(team, 2, repos.sha[2])
+    _g(repos.clone, "remote", "set-url", "origin", str(repos.origin) + ".gone")
+    out, seen = _team_run(team, _iso, _new_team_run())
+    assert seen == [] and out["state"] == "failed" and out["why"].startswith("팀 버전 r2 을 아직 받을 수 없다")
+
+
+def test_team_run_token_stays_a_failure_even_with_a_known_version(team, _iso):
+    repos = team["repos"]
+    _known_then_down(team, 2, repos.sha[2])
+    team["answer"] = (401, {"error": "bad_token"}, {})
+    out, seen = _team_run(team, _iso, _new_team_run())
+    assert seen == [] and out["why"].startswith("팀 연결이 끊겼다") and repos.head() == repos.sha[1]
+
+
+def test_link_state_reads_the_real_tracker_setting(tmp_path, monkeypatch):
+    """`_link_state` 는 어떤 오류든 ""로 삼키므로, 진짜 임시 트래커 DB 에서 읽어 값이 나오는지 한 번 잰다."""
+    import teamver
+    import tracker
+    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t" / "tracker.db"))
+    os.makedirs(tmp_path / "t")
+    assert updaterun._link_state() == ""                                   # 설정이 없다
+    c = tracker.connect()
+    try:
+        tracker.setting_set(c, teamver.KEY, json.dumps({"state": "blocked", "server": "5.2"}))
+    finally:
+        c.close()
+    assert updaterun._link_state() == "blocked"
+    monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "no" / "such" / "tracker.db"))
+    assert updaterun._link_state() == ""                                   # 못 열면 비운다

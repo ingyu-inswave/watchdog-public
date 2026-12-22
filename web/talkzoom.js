@@ -22,6 +22,8 @@
                 'term-warm': '따뜻한 어두움', 'term-cool': '차가운 회청'};
   var TAIL = ' (관제소 전체)';
   function W(){ var w = window.wdView; return w && typeof w.setFz === 'function' ? w : null; }
+  /* 팀이 글자 크기를 잠갔나(이슈 #20575) — 이 문서가 뜰 때의 값이라 풀리면 다음에 열 때 돌아온다 */
+  function lockedFz(){ var w = W(), g = w && w.get ? w.get() : null; return !!(g && g.lock && g.lock.fz); }
   function own(o, k){ return Object.prototype.hasOwnProperty.call(o, k); }
   function pct(px){ return Math.round(px / DEF * 100) + '%'; }
 
@@ -65,6 +67,7 @@
       if (root.querySelectorAll) Array.prototype.forEach.call(root.querySelectorAll('.tk-fzpct'), function(x){ if (x.textContent !== pc) x.textContent = pc; });
       if (dn) dn.disabled = fz <= STEPS[0];
       if (up) up.disabled = fz >= STEPS[STEPS.length - 1];
+      if (lockedFz()) [dn, r, up].forEach(function(x){ if (x) { x.disabled = true; x.setAttribute('title', '팀이 잠갔다'); } });
       if (th) {
         var t = '보기 설정 — ' + pc + ' · ' + THEMES[theme] + TAIL;
         th.setAttribute('aria-label', t);
@@ -102,6 +105,7 @@
     function set(px, sh){
       if (STEPS.indexOf(px) < 0) return;
       hook();
+      if (lockedFz()) return;
       var back = hold(), w = W();
       if (w) { w.setFz(px); fz = w.get().fz; }
       else {

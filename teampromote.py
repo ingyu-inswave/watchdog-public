@@ -180,7 +180,7 @@ def _op_of(req):
 
 def _send_create(conn, iid, op, body):
     """만들기를 보내 새 번호를 받는다 — 서버 행을 새 사본으로 넣고(표지 안) 옛 이슈의 순서(`rank`)와 로컬 프로젝트
-    연결, 다시 챙길 날 세 칸(이슈 #20147), 처음 이슈 칸 `from_id`(이슈 #20134 — 옛 행의 값을 새 행으로,
+    연결, 다시 챙길 날 세 칸(이슈 #20147), 방향 `launch_mode`(이슈 #20611), 처음 이슈 칸 `from_id`(이슈 #20134 — 옛 행의 값을 새 행으로,
     옛 번호를 가리키던 것은 새 번호로), 누가 바랐나 `asker`(이슈 #20259)를 잇고, `team_pending.new_id` 를 적어 한 커밋. 실패면 `TeamPromoteBroken`."""
     req = teampush.Request("POST", "/issues", json_bytes=body.encode("utf-8"))
     row = _need(_send(conn, req, "팀 이슈 만들기"), "issue", "팀 이슈 만들기")
@@ -196,6 +196,8 @@ def _send_create(conn, iid, op, body):
         conn.execute("UPDATE issue SET from_id=? WHERE from_id=?", (new_id, iid))
         # 누가 바랐나(이슈 #20259)도 내 관제소 칸이라 받기가 넣은 새 행은 비어 있다 — 옛 행의 값을 잇는다
         conn.execute("UPDATE issue SET asker=? WHERE id=? AND asker=''", (old.get("asker") or "", new_id))
+        # 방향(이슈 #20611)도 내 관제소 칸이다. 새 행이 생기는 이 거래에서 함께 적는다 — 빈 방향은 머지 막이를 지나간다
+        conn.execute("UPDATE issue SET launch_mode=? WHERE id=? AND launch_mode=''", (old.get("launch_mode") or "", new_id))
         if old.get("wait_since"):
             # 다시 챙길 날(이슈 #20147 규칙 거)은 내 관제소의 칸이라 서버로는 안 가고 새 번호로 옮긴다. 옛 번호는 봉하는 닫기가 비운다
             conn.execute("UPDATE issue SET archived_until=?, wait_since=?, wait_note=? WHERE id=?",
@@ -465,6 +467,21 @@ def _settle_quietly(conn, old, new):
         _warn(f"#{old} 의 열린 결정을 #{new} 로 못 옮겼다 — 다음 바퀴에", str(e))
 
 
+def _move_launch(conn, old, new):
+    """방향과 승인을 새 번호로(`launchmode.move`) — `_settle_quietly` 처럼 깨져도 올리기를 막지 않는다. 못 옮긴 승인은 없는
+    것이 되어 머지 등록이 다시 묻는다. 갓 봉한 이슈는 동기화 바퀴가 다시 맞춘다."""
+    import launchmode  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
+    try:
+        dids = [r[0] for r in conn.execute("SELECT did FROM launch_ask WHERE issue_id=?1 UNION SELECT did FROM launch_ok"
+                                           " WHERE issue_id=?1", (old,))]
+        pairs = {d: _mapped(conn, "decision", d) for d in dids}
+        launchmode.move(conn, old, new, {d: int(m) for d, m in pairs.items() if m is not None})
+    except sqlite3.Error as e:
+        if conn.in_transaction:
+            conn.rollback()
+        _warn(f"#{old} 의 방향과 승인을 #{new} 로 못 옮겼다 — 다음 바퀴에", str(e))
+
+
 def promoted_from(conn, new):
     """새 팀 번호 `new` 가 올라오기 전 개인 번호 → 없으면 None(올려서 생긴 이슈가 아니거나 대응표가 아직 없다).
     머지 등록 문턱이 옛 번호 접두 커밋을 찾는 데 쓴다(이슈 #20080). 같은 번호 봉함 행(`old_id == new_id`, #1165 팀 콘솔
@@ -498,6 +515,7 @@ def _promote(conn, iid, *, first, pending_only):
     sealed = _sealed_id(conn, iid)
     if sealed is not None:
         _settle_quietly(conn, iid, sealed)
+        _move_launch(conn, iid, sealed)
         rebind_after_promote(conn, iid, sealed)          # 멱등 — 봉한 뒤 묶기 전에 끊긴 올리기를 여기서 메운다
         with conn:
             conn.execute("DELETE FROM team_pending WHERE issue_id=?", (iid,))
@@ -534,6 +552,7 @@ def _promote(conn, iid, *, first, pending_only):
     except TeamPromoteBroken as e:                       # 이미 봉했다 — 여기서 올리기를 깨면 묶기·알리기가 사라진다
         _warn(f"#{iid} 늦은 기록을 못 보냈다 — 동기화 바퀴가 다시 훑는다", str(e))
     _settle_quietly(conn, iid, int(new_id))              # 옛 번호의 열린 결정을 새 번호 쪽 한 장으로(이슈 #20431)
+    _move_launch(conn, iid, int(new_id))                 # 받은 승인과 열린 승인 카드도 새 번호로(이슈 #20611)
     rebind_after_promote(conn, iid, int(new_id))         # 로컬 묶음만 — 서버 요청 없음(이슈 #20080)
     with conn:
         conn.execute("DELETE FROM team_pending WHERE issue_id=?", (iid,))
@@ -587,6 +606,7 @@ def rescan_recent(conn, *, now=None):
             with _LOCK:
                 sent += resend_stragglers(conn, int(m["old_id"]), int(m["new_id"]))
                 _settle_quietly(conn, int(m["old_id"]), int(m["new_id"]))
+                _move_launch(conn, int(m["old_id"]), int(m["new_id"]))
         except TeamPromoteBroken as e:
             _warn(f"#{m['old_id']} 늦은 기록 다시 훑기가 끊겼다 — 다음 바퀴에", str(e))
     return sent

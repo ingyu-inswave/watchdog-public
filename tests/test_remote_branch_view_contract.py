@@ -36,7 +36,7 @@ git = helpers.git
 KEY = "edge"
 
 # spec 5.9 아이콘 표(자리 순서 그대로)
-SPEC_ICONS = ["refresh", "open_in_new", "undo", "inventory_2", "restore", "delete", "difference", "progress_activity",
+SPEC_ICONS = ["refresh", "swap_horiz", "open_in_new", "undo", "inventory_2", "restore", "delete", "difference", "progress_activity",
               "check_circle", "schedule", "warning", "report_problem", "arrow_right_alt", "expand_more", "folder_open",
               "description"]
 NEW_MODULES = ["remoteview.py", "fetchstate.py", "codeseen.py", "remotebranch.py",

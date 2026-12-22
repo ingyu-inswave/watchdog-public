@@ -164,14 +164,15 @@ def test_new_class_names_do_not_collide():
     행 CPU 알약(`issueload.js`, 이슈 #20268)은 이 화면 행(`wf-row`)의 제목 칸(`wf-t`)에 알약(`wf-ld`, 규칙은 이 절)을 넣는 이 화면의 스크립트다.
     하단 칸으로 보기 바꾸기(`navviews.js`, 이슈 #20564)는 보기 줄이 선 도구줄 `wf-bar` 뒤의 목록을 흐리려고 그 이름을 선택자에만 쓴다.
     결정 답의 파일(`decpanel.js`, 이슈 #20600)은 붙여넣기·끌어 놓기가 닿은 결정 판을 찾으려고 `wf-panel` 을 선택자에만 쓴다.
-    화면 마킹(`mark.js`, 이슈 #20568)은 「가기」로 연 동작 판이 닫힐 때 초점이 돌아갈 행을 찾으려고 `wf-row` 를 선택자에만 쓴다."""
+    화면 마킹(`mark.js`, 이슈 #20568)은 「가기」로 연 동작 판이 닫힐 때 초점이 돌아갈 행을 찾으려고 `wf-row` 를 선택자에만 쓴다.
+    관제소 앱의 이름표(`appbridge.js`, 이슈 #20594)는 이 탭 줄 오른쪽 남는 자리를 재려고 `wf-tabs` 를 선택자에만 쓴다."""
     mine = set(re.findall(r"\.(wf-[a-z0-9-]+)", CSS))
     assert {"wf-ring", "wf-cx"} <= mine
     shared = {"plan.py": {"wf-bar", "wf-seg", "wf-tools"}, "ui.py": {"wf-seg", "wf-bar", "wf-tools", "wf-hint", "wf-tabs"},
               "flow.js": {"wf-panel", "wf-pb", "wf-dh", "wf-dm", "wf-dt", "wf-ls", "wf-pf", "wf-left", "wf-tabs", "wf-tn", "wf-tnw"},
               "issuefind.js": {"wf-v"},
               "skyline.js": {"wf-tabs"},
-              "keys.js": {"wf-tabs"}, "keytable.py": {"wf-tabs"},
+              "keys.js": {"wf-tabs"}, "keytable.py": {"wf-tabs"}, "appbridge.js": {"wf-tabs"},
               "minememo.js": {"wf-hint"},
               "navviews.js": {"wf-bar"},
               "decpanel.js": {"wf-panel"},

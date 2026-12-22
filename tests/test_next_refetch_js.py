@@ -21,7 +21,7 @@ function mk(html){
   var attrs = {'data-src': '/now/next'};
   if (html.indexOf('data-refetch') >= 0) attrs['data-refetch'] = '/now/next';
   var give = html.indexOf('data-giveup') >= 0 ? {textContent: '', getAttribute: function(){ return '못 읽었다'; },
-      appendChild: function(a){ this.textContent += a.textContent; }} : null;
+      insertAdjacentHTML: function(at, h){ this.textContent += h; }} : null;
   return {html: html, isConnected: false, getAttribute: function(k){ return attrs[k] || null; },
     hasAttribute: function(k){ return k in attrs; },
     querySelector: function(s){ return s === '[data-giveup]' ? give : null; },
@@ -81,8 +81,8 @@ def test_filled_card_is_not_blanked_by_a_pending_fragment():
     assert r == {"ms": [1000], "shown": ["<div data-refetch>pending</div>", "filled"]}
 
 
-def test_pending_forever_backs_off_then_gives_up_with_reload_link():
-    """끝내 「모으는 중」이면 1·2·4·8·16초 다섯 번 더 받고 멈춰 「못 읽었다 · 새로고침」 글을 단다(frag.js 와 같은 끝)."""
+def test_pending_forever_backs_off_then_gives_up_with_a_reread_button():
+    """끝내 「모으는 중」이면 1·2·4·8·16초 다섯 번 더 받고 멈춰 「못 읽었다」 글과 「다시 읽기」 단추를 단다(frag.js 와 같은 끝)."""
     r = _run("""
       for (var i = 0; i < 10; i++) replies.push('<div data-refetch data-giveup>pending</div>');
       window.nxRefetch(document.querySelector('.nw-todo[data-src]')); await flush();
@@ -91,7 +91,7 @@ def test_pending_forever_backs_off_then_gives_up_with_reload_link():
     """)
     assert r["ms"] == [1000, 2000, 4000, 8000, 16000]
     assert r["fetches"] == 6
-    assert "새로고침" in r["give"]
+    assert r["give"].startswith("못 읽었다 <a class=\"btn ghost sm\" href=\"\" data-keep-label=\"next\">") and "다시 읽기" in r["give"]
 
 
 def test_superseded_retry_does_not_fetch():

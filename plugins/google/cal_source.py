@@ -4,9 +4,37 @@
 SQLite 속도다 — 구글 동기 왕복은 `/`·`/assist` 에서 6.8~10.3초였다(`cache.py`
 실측). 어디서 왔는지는 `src` 한 필드로 표시하고, 소비자는 그리기만 한다.
 """
+import re
 import urllib.parse
 
+import defaults
 import tracker
+
+
+def _not_zero(raw):
+    # '명시 "0" 이어야 꺼짐'(calsync.overlay_on) — 값이 없는 사람과 끈 사람을 가르는 판정.
+    return raw != "0"
+
+
+# 달력 설정 둘(이슈 #240 C — 옛 `defaults.SPECS` 의 줄을 그대로 옮겼다). 판정의 주인은 그대로다 —
+# `cal.overlay_personal` 은 `calsync.overlay_on`. 읽는 자리(이 모듈·`calsync`)가 `defaults.resolve_spec` 으로 읽으려고
+# 정의를 여기 둔다(`plugin.py` 가 이름만 건다). 옛 「달력 기본 뷰」(`cal.view`)는 판 3 에서 걷혔다 — 첫 보기 기억은
+# 간트까지 넷 중 하나라 플러그인 설정(월·주·일)에 못 두고 코어 열쇠 `plan.view` 가 맡는다(옛 값은 읽기만 한다).
+CAL_OVERLAY = defaults.Spec(
+    "cal.overlay_personal", "cal", "개인 캘린더 겹쳐보기",
+    "동기화가 개인 캘린더를 미러할지. 달력 화면의 소스 알약(그리는 것)과는 "
+    "다른 스위치다",
+    "bool", (), "1", _not_zero)
+CAL_WORK_ID = defaults.Spec(
+    "cal.work_id", "cal", "업무 캘린더 id",
+    "동기화가 push 할 구글 캘린더 id(…@group.calendar.google.com). 비우면 "
+    "push 가 서고 로컬 일정만 남는다",
+    "text", (), "", re.compile(r"^[A-Za-z0-9._%+@-]*$"))
+
+
+def work_id(conn):
+    """업무 캘린더 id — 비면 `""`. 값의 차례(팀 기본값·잠금)는 `defaults` 가 정한다."""
+    return defaults.resolve_spec(conn, CAL_WORK_ID).raw
 
 
 def issue_href(num, back="/plan"):
@@ -53,7 +81,7 @@ def events_in(conn, start_iso, end_iso, sources=SOURCES):
     인덱스 `cal_event_win` 을 그대로 탄다. 새는 쪽은 `end_at > ?` 하나뿐이고
     **초과 포함**이라 안전하므로, 정확한 판정만 `_key` 로 한 번 더 한다.
     비교를 통째로 파이썬으로 옮기면 창 밖 수천 행을 매 렌더마다 읽는다."""
-    work = tracker.setting_get(conn, "cal.work_id")
+    work = work_id(conn)
     rows = conn.execute(
         "SELECT * FROM cal_event WHERE deleted=0 AND start_at < ? "
         "AND end_at > ? ORDER BY start_at, id",

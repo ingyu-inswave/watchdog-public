@@ -1,13 +1,21 @@
 """앱 문 `/api/app/`(이슈 #20594 판 1 Task 3) — `appdoor.handle` 을 소켓 없이 바로 부르고, 코드 끝점과 배선은 진짜 콘솔로 잰다."""
 import datetime as dt
+import errno
 import json
+import re
+import socket
+import struct
+import time
 
 import pytest
 
 import appdoor
 import applink
 import config
+import console
+import plugin_registry
 import teamapi
+import tlsserve
 import tracker
 from helpers import LiveConsole
 
@@ -21,6 +29,14 @@ def _clean(monkeypatch):
     monkeypatch.setattr(teamapi, "url", lambda: "")
     yield
     applink._CODES.clear()
+
+
+class _Sender:
+    def __init__(self, ready):
+        self._ready = ready
+
+    def ready(self):
+        return self._ready
 
 
 def _call(conn, path, data=None, token=None, body=None):
@@ -46,7 +62,7 @@ def tok(conn):
 def test_link_201(conn):
     code, obj = _link(conn)
     assert code == 201
-    assert set(obj) == {"v", "token", "key", "console_id", "name", "webpush"}
+    assert set(obj) == {"v", "token", "key", "console_id", "name", "webpush", "own"}
 
 
 def test_door_errors_look_alike(conn):
@@ -142,7 +158,7 @@ def test_push_input_errors(conn, tok):
 
 def test_push_sets_row_and_switch(conn, tok):
     assert tracker.setting_get(conn, "app.push") == ""
-    assert _call(conn, "/api/app/push", {"server": "https://t.example/", "permit": "wdn_abc"}, token=tok) == (200, {})
+    assert _call(conn, "/api/app/push", {"server": "https://t.example/", "permit": "wdn_abc"}, token=tok) == (200, {"own": False})
     r = conn.execute("SELECT server, permit, push_err FROM app_phone").fetchone()
     assert (r["server"], r["permit"], r["push_err"]) == ("https://t.example", "wdn_abc", "")   # 끝 `/` 는 뗀다
     assert tracker.setting_get(conn, "app.push") == "1"
@@ -322,3 +338,496 @@ def test_busy_leaves_one_line_with_class_only(conn, tok, monkeypatch, capsys):
     assert err == ["[appdoor] 503 OperationalError"] * 2
     assert appdoor.error_for(ValueError("x"))[0] == 500
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("text, code", [("database or disk is full", 507), ("disk I/O error", 500), ("no such table: x", 500)])
+def test_full_disk_from_the_db_is_507_too(conn, tok, monkeypatch, capsys, text, code):
+    def full(*a, **k):
+        raise tracker.sqlite3.OperationalError(text)
+
+    monkeypatch.setattr(applink, "seen", full)
+    assert appdoor.error_for(tracker.sqlite3.OperationalError(text))[0] == code
+    if code == 507:
+        got, obj = _call(conn, "/api/app/seen", {"items": []}, token=tok)
+        assert (got, obj["error"]) == (507, "disk")
+        assert capsys.readouterr().err.splitlines() == ["[appdoor] 507 OperationalError"] * 2
+
+
+# ── 직접 잇기 문과 폰의 길 둘(이슈 #20594 판 2 Task 2) ─────────────────────────────────────────
+
+def _routes(conn):
+    r = conn.execute("SELECT server, permit, addr, push_err FROM app_phone").fetchone()
+    return r["server"], r["permit"], r["addr"], r["push_err"]
+
+
+def test_push_routes(conn, tok, monkeypatch):
+    """본문이 이 폰의 길 전부다 — 빠진 길은 지운다. 짝이 하나 빠지면 400. 답의 own 은 키 유무다."""
+    push = lambda data: _call(conn, "/api/app/push", data, token=tok)      # noqa: E731
+    assert push({"addr": "fcm-A_b:1"}) == (200, {"own": False})
+    assert _routes(conn) == ("", "", "fcm-A_b:1", "")
+    assert tracker.setting_get(conn, "app.push") == "1"                        # 주소만 있어도 보낼 폰이다
+    monkeypatch.setattr(applink, "SENDER", _Sender(True))
+    assert push({"server": "https://t.example/", "permit": "wdn_a"}) == (200, {"own": True})
+    assert _routes(conn) == ("https://t.example", "wdn_a", "", "")             # 빠진 주소는 지운다
+    assert push({"server": "https://t.example", "permit": "wdn_a", "addr": "fcm-x"})[0] == 200
+    assert _routes(conn) == ("https://t.example", "wdn_a", "fcm-x", "")
+    assert push({"addr": "fcm-y"})[0] == 200
+    assert _routes(conn) == ("", "", "fcm-y", "")                              # 서버·허가증이 빠졌으니 지운다
+    assert push({"server": None, "permit": None, "addr": "fcm-z"})[0] == 200   # null 은 빠진 것과 같다
+    assert _routes(conn) == ("", "", "fcm-z", "")
+    assert push({}) == (200, {"own": True})
+    assert _routes(conn) == ("", "", "", "")
+    assert tracker.setting_get(conn, "app.push") == ""
+
+
+def test_push_pair_and_addr_input_errors(conn, tok):
+    push = lambda data: _call(conn, "/api/app/push", data, token=tok)      # noqa: E731
+    assert push({"addr": "fcm-keep"})[0] == 200
+    for bad in ({"server": "https://t.example"}, {"permit": "wdn_a"}, {"permit": "wdn_a", "addr": "fcm-x"},
+                {"addr": ""}, {"addr": "a b"}, {"addr": "a/b"}, {"addr": "가"}, {"addr": "x" * 513}, {"addr": 5},
+                {"addr": ["fcm"]}, {"addr": "fcm\ud800"}):
+        code, obj = push(bad)
+        assert (code, obj["error"]) == (400, "input"), bad
+    assert _routes(conn) == ("", "", "fcm-keep", "")                            # 거절된 요청은 길을 건드리지 않는다
+    assert push({"addr": "x" * 512})[0] == 200
+    assert push({"addr": "fcm", "server": "https://user@t.example", "permit": "wdn_a"})[1]["error"] == "server"
+    assert _routes(conn)[2] == "x" * 512
+
+
+def test_link_says_own(conn, monkeypatch):
+    monkeypatch.setattr(applink, "SENDER", _Sender(True))
+    assert _link(conn)[1]["own"] is True
+    monkeypatch.setattr(applink, "SENDER", _Sender(False))
+    assert _link(conn)[1]["own"] is False
+
+
+def test_off_clears_addr_through_unlink(conn, tok):
+    assert _call(conn, "/api/app/push", {"addr": "fcm-secret"}, token=tok)[0] == 200
+    assert _call(conn, "/api/app/unlink", token=tok) == (200, {})
+    assert conn.execute("SELECT addr FROM app_phone").fetchone()["addr"] == ""
+    assert tracker.setting_get(conn, "app.push") == ""
+
+
+# ── POST /api/app/qr ────────────────────────────────────────────────────────────────────────
+
+URL = "https://console.example:8097"
+
+
+def _tls(tls_pki, monkeypatch):
+    import tlsserve
+    monkeypatch.setattr(config, "TLS_CERT", tls_pki["cert"])
+    tlsserve.make_context(tls_pki["cert"], tls_pki["key"])
+
+
+def _post_qr(c, token="page-tok"):
+    hdr = {"X-Watchdog-Token": token} if token else {}
+    code, h, body = c.request("POST", "/api/app/qr", hdr)
+    return code, h, json.loads(body) if body else {}
+
+
+def test_qr_text(tls_pki, monkeypatch, conn):
+    import console
+    import qr
+    monkeypatch.setattr(console, "_read_token", lambda: "page-tok")
+    monkeypatch.setattr(config, "OPS_SVC_BASE", URL + "/")
+    _tls(tls_pki, monkeypatch)
+    fp, shown = applink.cert_mark()
+    with LiveConsole() as c:
+        code, hdr, obj = _post_qr(c)
+        assert code == 200 and hdr["content-type"].startswith("application/json")
+        assert hdr["cache-control"] == "no-store"
+        assert set(obj) == {"code", "ttl", "url", "print", "svg"}
+        assert obj["ttl"] == 60 and obj["url"] == URL and obj["print"] == shown
+        assert re.fullmatch(r"[A-HJKMNP-Z2-9]{8}", obj["code"])
+        assert obj["svg"] == qr.svg(f"WDAPP1 {URL} {obj['code']} {fp} {applink.console_id(conn)}")
+        code, _, body = c.request("POST", "/api/app/link", {"Content-Type": "application/json"},
+                                  json.dumps({"code": obj["code"], "label": "시험 폰"}).encode())
+        assert code == 201                                                      # 그 코드로 이어진다
+
+
+@pytest.mark.parametrize("base,why", [("https://127.0.0.1:8097", "loopback"), ("http://localhost:8097", "loopback"),
+                                      ("http://console.example:8097", "http")])
+def test_qr_why(monkeypatch, base, why, tls_pki):
+    import console
+    monkeypatch.setattr(console, "_read_token", lambda: "page-tok")
+    monkeypatch.setattr(config, "OPS_SVC_BASE", base)
+    _tls(tls_pki, monkeypatch)
+    with LiveConsole() as c:
+        code, hdr, obj = _post_qr(c)
+        assert (code, obj["error"]) == (409, why) and obj["message"]
+        assert hdr["cache-control"] == "no-store"
+    assert applink._CODES == {}                                                  # 코드를 만들지 않는다
+
+
+def test_qr_why_long(monkeypatch, tls_pki):
+    import console
+    monkeypatch.setattr(console, "_read_token", lambda: "page-tok")
+    monkeypatch.setattr(config, "OPS_SVC_BASE", "https://" + "a" * 126 + ".ex")           # 137자 — QR 글이 214바이트가 된다
+    _tls(tls_pki, monkeypatch)
+    with LiveConsole() as c:
+        code, hdr, obj = _post_qr(c)
+        assert (code, obj["error"]) == (409, "long") and obj["message"]
+        assert hdr["cache-control"] == "no-store"
+    assert applink._CODES == {}                                                  # 코드를 만들기 전에 가른다
+
+
+def test_qr_why_cert(monkeypatch):
+    import console
+    import tlsserve
+    monkeypatch.setattr(console, "_read_token", lambda: "page-tok")
+    monkeypatch.setattr(config, "OPS_SVC_BASE", URL)
+    monkeypatch.setattr(tlsserve, "_LEAF", {})
+    with LiveConsole() as c:
+        code, _, obj = _post_qr(c)
+        assert (code, obj["error"]) == (409, "cert")
+    assert applink._CODES == {}
+
+
+def test_qr_needs_page_token(tls_pki, monkeypatch):
+    import console
+    from helpers import relay_request
+    import tlsserve
+    monkeypatch.setattr(console, "_read_token", lambda: "page-tok")
+    monkeypatch.setattr(config, "OPS_SVC_BASE", URL)
+    _tls(tls_pki, monkeypatch)
+    with LiveConsole() as c:
+        assert _post_qr(c, token=None)[0] == 403
+        assert _post_qr(c, token="wrong-tok")[0] == 403
+    assert applink._CODES == {}
+    srv = tlsserve.Server(("127.0.0.1", 0), console.Handler)
+    try:
+        assert relay_request(srv, "POST", "/api/app/qr")[0] == 403
+        code, hdr, body = relay_request(srv, "POST", "/api/app/qr", {"X-Watchdog-Token": "page-tok"})   # 사외 길도 된다
+        assert code == 200 and hdr["cache-control"] == "no-store"
+        obj = json.loads(body)
+        assert obj["url"] == URL                                  # 사외 길의 주소 바꿔 쓰기를 지나도 직접 주소 그대로다(폰에 옮겨 적는 값)
+        assert b":\\/\\/" in body and URL.encode() not in body      # 글자로는 `:\/\/` 로 적혀 바꾸기에 안 걸린다
+        assert obj["svg"].startswith("<svg") and applink._CODES
+        # 같은 요청의 다른 JSON(409 까닭)은 이 길을 안 타도 멀쩡하다
+        monkeypatch.setattr(config, "OPS_SVC_BASE", "http://console.example:8097")
+        code, _, body = relay_request(srv, "POST", "/api/app/qr", {"X-Watchdog-Token": "page-tok"})
+        assert code == 409 and json.loads(body)["error"] == "http"
+    finally:
+        srv.server_close()
+
+
+def test_qr_leaves_no_secret_in_log_or_stderr(tls_pki, monkeypatch, capfd):
+    import console
+    monkeypatch.setattr(console, "_read_token", lambda: "page-tok")
+    monkeypatch.setattr(config, "OPS_SVC_BASE", URL)
+    _tls(tls_pki, monkeypatch)
+    with LiveConsole() as c:
+        _, _, obj = _post_qr(c)
+    log = open(console.OPS_LOG, encoding="utf-8").read()
+    cap = capfd.readouterr()
+    for s in (obj["code"], applink.cert_mark()[0]):
+        assert s not in log and s not in cap.out and s not in cap.err
+    assert "/api/app/qr" in log
+
+
+def test_qr_route_is_core_with_header_auth():
+    import console
+    r = console.POST_ROUTES.resolve("POST", "/api/app/qr")
+    assert (r.kind, r.auth) == ("exact", "header")
+
+
+# ── 녹음 끝점(이슈 #20594 판 3) — 제공자 자리 `app_rec` 는 가짜로 잰다 ──────────────────────────────
+
+class _Rec:
+    def __init__(self):
+        self.calls, self.boom = [], None
+
+    def call(self, end, data, query, phone_id):
+        self.calls.append((end, data, query, phone_id))
+        if self.boom:
+            raise self.boom
+        return 200, {"ok": end}
+
+
+@pytest.fixture
+def rec(monkeypatch):
+    fake = _Rec()
+    monkeypatch.setitem(plugin_registry.PROVIDERS, "app_rec", fake)
+    return fake
+
+
+REC_ENDS = ("new", "part", "state", "kind", "drop")
+OCTET = "application/octet-stream"
+
+
+def test_rec_ends_need_token(conn, rec):
+    for end in REC_ENDS:
+        assert _call(conn, f"/api/app/rec/{end}", {})[0] == 401, end
+        assert _call(conn, f"/api/app/rec/{end}", {}, token="wdp_nope")[0] == 401, end
+    assert rec.calls == []
+
+
+def test_rec_calls_provider_with_json_and_phone(conn, tok, rec):
+    for end in ("new", "state", "kind", "drop"):
+        assert _call(conn, f"/api/app/rec/{end}", {"a": end}, token=tok) == (200, {"ok": end})
+    assert [(c[0], c[1]) for c in rec.calls] == [(e, {"a": e}) for e in ("new", "state", "kind", "drop")]
+    assert all(c[3] == applink.who(conn, tok)["id"] for c in rec.calls)
+
+
+def test_rec_part_body_is_bytes_and_query_is_passed(conn, tok, rec):
+    raw = b"{not json\xff\x00"
+    assert appdoor.handle(conn, "/api/app/rec/part", {TOKEN_HEADER: tok}, raw, query="id=abc&off=7")[0] == 200
+    assert rec.calls == [("part", raw, {"id": "abc", "off": "7"}, applink.who(conn, tok)["id"])]
+
+
+def test_rec_json_ends_reject_non_json(conn, tok, rec):
+    assert _call(conn, "/api/app/rec/new", token=tok, body=b"\xff")[1]["error"] == "input"
+    assert rec.calls == []
+
+
+def test_rec_without_provider_is_409_off(conn, tok, monkeypatch):
+    monkeypatch.delitem(plugin_registry.PROVIDERS, "app_rec", raising=False)
+    for end in REC_ENDS:
+        code, obj = _call(conn, f"/api/app/rec/{end}", {}, token=tok)
+        assert (code, obj["error"]) == (409, "off"), end
+        assert "회의록" in obj["message"]
+
+
+def test_rec_unknown_end_is_404(conn, tok, rec):
+    for p in ("/api/app/rec/x", "/api/app/rec", "/api/app/rec/", "/api/app/rec/part/", "/api/app/rec/new/x"):
+        assert _call(conn, p, {}, token=tok)[0] == 404, p
+    assert rec.calls == []
+
+
+def test_rec_provider_error_is_500_without_its_text(conn, tok, rec, capsys):
+    rec.boom = OSError("secret-name.m4a")
+    code, obj = _call(conn, "/api/app/rec/state", {}, token=tok)
+    assert (code, obj["error"]) == (500, "fail")
+    assert "secret-name" not in json.dumps(obj, ensure_ascii=False)
+    err = capsys.readouterr().err
+    assert "OSError" in err and "secret-name" not in err
+
+
+def _post(c, path, token, body, ctype=OCTET):
+    return c.request("POST", path, {TOKEN_HEADER: token, "Content-Type": ctype}, body)
+
+
+def test_console_rec_part_bytes_and_limits(conn, tok, rec):
+    with LiveConsole() as c:
+        big = b"\x01" * appdoor.PART_MAX
+        assert _post(c, "/api/app/rec/part?id=abc&off=0", tok, big)[0] == 200
+        assert rec.calls[-1][:3] == ("part", big, {"id": "abc", "off": "0"})
+        rec.calls.clear()
+        code, _, body = c.request("POST", "/api/app/rec/part",
+                                  {TOKEN_HEADER: tok, "Content-Type": OCTET, "Content-Length": str(appdoor.PART_MAX + 1)})
+        assert (code, json.loads(body)["error"]) == (413, "big")
+        code, _, body = c.request("POST", "/api/app/rec/new",
+                                  {TOKEN_HEADER: tok, "Content-Type": "application/json",
+                                   "Content-Length": str(appdoor.MAX_BODY + 1)})
+        assert (code, json.loads(body)["error"]) == (413, "big")
+        assert _post(c, "/api/app/rec/part?id=abc&off=0", "wdp_nope", b"x")[0] == 401
+        assert rec.calls == []
+
+
+def test_console_rec_part_over_relay_keeps_bytes(conn, tok, rec, monkeypatch):
+    """중계로 온 `part` 는 주소 되돌리기를 거치지 않는다. 같은 글을 JSON 으로 보내면 바뀐다(이 시험이 헛돌지 않는다는 대조)."""
+    monkeypatch.setattr(tlsserve, "relay_prefix", lambda h: "/c/alice")
+    monkeypatch.setattr(tlsserve, "relay_origin", lambda h: "https://team.example")
+    outside = "https://team.example/c/alice/issues/3"
+    with LiveConsole() as c:
+        raw = b"\x00\xff " + outside.encode() + b" \x01"
+        assert _post(c, "/api/app/rec/part?id=abc&off=0", tok, raw)[0] == 200
+        assert rec.calls[-1][1] == raw
+        assert _post(c, "/api/app/rec/new", tok, json.dumps({"title": outside}).encode(), "application/json")[0] == 200
+        assert rec.calls[-1][1]["title"] != outside
+
+
+def test_rec_part_route_is_core_exact_raw():
+    import console
+    r = console.POST_ROUTES.resolve("POST", "/api/app/rec/part")
+    assert (r.kind, r.auth, r.body, r.handler) == ("exact", "tool", "raw", "_app_door_post")
+    assert r.limit() == appdoor.PART_MAX
+    assert console.POST_ROUTES.resolve("POST", "/api/app/rec/new").limit() == appdoor.MAX_BODY
+
+
+# ── 쓰면서 확인된 것(`marks`) ────────────────────────────────────────────────────────────────
+
+def _marks(conn, token, items):
+    return _call(conn, "/api/app/marks", {"items": items}, token=token)
+
+
+def _rows(conn):
+    return [tuple(r) for r in conn.execute("SELECT phone_id,k,first_at,last_at FROM app_mark ORDER BY phone_id,k")]
+
+
+def _mk(k, at="2026-12-20T10:00:00+00:00"):
+    return {"k": k, "at": at}
+
+
+def test_marks_need_token(conn, tok):
+    assert _marks(conn, None, [])[0] == 401
+    assert _marks(conn, "wdp_nope", [])[0] == 401
+    assert appdoor.handle(_NoDb(), "/api/app/marks", {}, b"{}")[0] == 401
+
+
+def test_marks_input_errors(conn, tok):
+    for data in ({}, {"items": "x"}, {"items": [_mk("open")] * 21}):
+        code, obj = _call(conn, "/api/app/marks", data, token=tok)
+        assert (code, obj["error"]) == (400, "input"), data
+    assert _rows(conn) == []
+    assert _marks(conn, tok, [_mk("open")] * 20) == (200, {})
+
+
+def test_marks_skip_unknown_and_broken_items(conn, tok):
+    items = [_mk("later_word"), {"k": "open"}, {"k": "drop", "at": "어제"}, "x", {"k": ["open"], "at": "2026-12-20T10:00:00Z"}, _mk("qr")]
+    assert _marks(conn, tok, items) == (200, {})
+    assert [r[1] for r in _rows(conn)] == ["qr"]
+
+
+def _at(iso):
+    return applink._seen_at(iso, dt.datetime.now())
+
+
+def test_marks_keep_earliest_first_and_latest_last(conn, tok):
+    mid, early, late = "2026-12-20T10:00:00+00:00", "2026-12-19T10:00+00:00", "2026-12-21T10:00:00+00:00"
+    for _ in range(2):
+        _marks(conn, tok, [_mk("open", mid)])
+    assert [r[1:] for r in _rows(conn)] == [("open", _at(mid), _at(mid))]
+    _marks(conn, tok, [_mk("open", early)])                  # 늦게 온 이른 때 — 초가 0 이면 앱(Java)은 초를 안 적는다
+    assert [r[1:] for r in _rows(conn)] == [("open", _at(early), _at(mid))]
+    _marks(conn, tok, [_mk("open", late)])
+    assert [r[1:] for r in _rows(conn)] == [("open", _at(early), _at(late))]
+
+
+def test_marks_are_per_phone(conn, tok):
+    other = _link(conn, "다른 폰")[1]["token"]
+    _marks(conn, tok, [_mk("open")])
+    _marks(conn, other, [_mk("qr")])
+    a, b = applink.who(conn, tok)["id"], applink.who(conn, other)["id"]
+    assert [r[:2] for r in _rows(conn)] == [(a, "open"), (b, "qr")]
+
+
+def test_marks_table_appears_in_old_db(tmp_path):
+    path = str(tmp_path / "old.db")
+    c = tracker.connect(path)
+    c.execute("DROP TABLE app_mark")
+    c.commit()
+    c.close()
+    c = tracker.connect(path)
+    try:
+        assert c.execute("SELECT COUNT(*) FROM app_mark").fetchone()[0] == 0
+    finally:
+        c.close()
+
+
+# ── 문 단단히 하기 — 토큰을 먼저, 디스크가 차면 507, 끊긴 조각 ───────────────────────────────
+
+def _raw(c, path, headers, sent=b"", length=None, half_close=False):
+    """소켓에 머리와 `sent` 만 보내고 답을 읽는다 → (코드, 본문 객체). `length` 는 알리는 Content-Length."""
+    s = socket.create_connection(("127.0.0.1", c.srv.server_address[1]), timeout=8)
+    try:
+        head = "".join(f"{k}: {v}\r\n" for k, v in {**headers, "Content-Length": len(sent) if length is None else length}.items())
+        s.sendall(f"POST {path} HTTP/1.0\r\nHost: x\r\n{head}\r\n".encode() + sent)
+        if half_close:
+            s.shutdown(socket.SHUT_WR)
+        got = b""
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            got += chunk
+            if b"\r\n\r\n" in got and got.rstrip().endswith(b"}"):
+                break
+    finally:
+        s.close()
+    head, _, body = got.partition(b"\r\n\r\n")
+    return int(head.split()[1]), json.loads(body)
+
+
+PART = "/api/app/rec/part?id=abc&off=0"
+
+
+@pytest.mark.parametrize("token", ["wdp_nope", None])
+def test_bad_token_is_answered_without_waiting_for_the_body(conn, tok, rec, token):
+    """4MB 를 알리고 한 바이트도 안 보낸다 — 본문을 먼저 읽으면 답이 안 온다."""
+    with LiveConsole() as c:
+        hdr = {"Content-Type": OCTET, **({TOKEN_HEADER: token} if token else {})}
+        code, obj = _raw(c, PART, hdr, length=appdoor.PART_MAX)
+    assert (code, obj["error"]) == (401, "token") and rec.calls == []
+
+
+def test_bad_token_over_relay_is_answered_without_waiting(conn, tok, rec, monkeypatch):
+    monkeypatch.setattr(tlsserve, "relay_prefix", lambda h: "/c/alice")
+    monkeypatch.setattr(tlsserve, "relay_origin", lambda h: "https://team.example")
+    with LiveConsole() as c:
+        code, _ = _raw(c, "/api/app/rec/new", {TOKEN_HEADER: "wdp_nope", "Content-Type": "application/json"}, length=1000)
+    assert code == 401
+
+
+def test_bad_token_client_that_sends_all_first_still_gets_the_answer(conn, tok, rec):
+    """다 보낸 뒤에야 답을 읽는 클라이언트 — 서버가 남은 본문을 안 흘려보내고 닫으면 보내기가 깨진다."""
+    with LiveConsole() as c:
+        for _ in range(3):
+            code, _, body = _post(c, PART, "wdp_nope", b"\x01" * appdoor.PART_MAX)
+            assert (code, json.loads(body)["error"]) == (401, "token")
+    assert rec.calls == []
+
+
+def test_cut_chunk_is_400_and_nothing_is_appended(conn, tok, rec):
+    with LiveConsole() as c:
+        code, obj = _raw(c, PART, {TOKEN_HEADER: tok, "Content-Type": OCTET}, sent=b"abc", length=10, half_close=True)
+    assert (code, obj["error"]) == (400, "input") and rec.calls == []
+
+
+def _reset_mid_body(c, path, headers):
+    """본문을 반만 보내고 RST 로 끊는다 — 신호를 잃은 폰의 꼴."""
+    s = socket.create_connection(("127.0.0.1", c.srv.server_address[1]), timeout=8)
+    head = "".join(f"{k}: {v}\r\n" for k, v in {**headers, "Content-Length": 1000}.items())
+    s.sendall(f"POST {path} HTTP/1.0\r\nHost: x\r\n{head}\r\n".encode() + b"abc")
+    time.sleep(0.3)                             # 서버가 본문을 기다리는 자리에 들게
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    s.close()
+
+
+@pytest.mark.parametrize("relay", [False, True], ids=["직접", "중계"])
+def test_phone_dropping_mid_chunk_is_quiet(conn, tok, rec, monkeypatch, capfd, relay):
+    if relay:
+        monkeypatch.setattr(tlsserve, "relay_prefix", lambda h: "/c/alice")
+        monkeypatch.setattr(tlsserve, "relay_origin", lambda h: "https://team.example")
+    lines = []
+    monkeypatch.setattr(console, "_log", lambda m, p, t, code: lines.append((p, code)))
+    with LiveConsole() as c:
+        _reset_mid_body(c, PART, {TOKEN_HEADER: tok, "Content-Type": OCTET})
+        until = time.monotonic() + 5
+        while not lines and time.monotonic() < until:
+            time.sleep(0.02)
+        time.sleep(0.2)
+        assert _post(c, PART, tok, b"x")[0] == 200         # 콘솔은 그대로 다음 조각을 받는다
+    assert lines[0] == ("/api/app/rec/part", console.CLIENT_GONE_CODE) and len(rec.calls) == 1
+    assert "Traceback" not in capfd.readouterr().err
+
+
+def test_other_ends_still_report_a_dropped_body(conn, monkeypatch, capfd):
+    """조용히 끝내는 것은 앱 문뿐이다."""
+    lines = []
+    monkeypatch.setattr(console, "_log", lambda m, p, t, code: lines.append(code))
+    with LiveConsole() as c:
+        _reset_mid_body(c, "/op", {"Content-Type": "application/x-www-form-urlencoded"})
+        until = time.monotonic() + 5
+        while not lines and time.monotonic() < until:
+            time.sleep(0.02)
+        time.sleep(0.2)
+    assert lines == [500] and "ConnectionResetError" in capfd.readouterr().err
+
+
+def test_unlinked_phone_token_on_recording_ends(conn, tok, rec):
+    applink.off(conn, applink.who(conn, tok)["id"])
+    for end in REC_ENDS:
+        assert _call(conn, f"/api/app/rec/{end}", {}, token=tok)[0] == 401, end
+    with LiveConsole() as c:
+        assert _post(c, PART, tok, b"x")[0] == 401
+    assert rec.calls == []
+
+
+@pytest.mark.parametrize("no", [errno.ENOSPC, errno.EDQUOT])
+def test_full_disk_is_507_disk(conn, tok, rec, capsys, no):
+    rec.boom = OSError(no, "No space left on device", "secret-name.m4a")
+    code, obj = appdoor.handle(conn, "/api/app/rec/part", {TOKEN_HEADER: tok}, b"x", query="id=abc&off=0")
+    assert (code, obj["error"]) == (507, "disk")
+    err = capsys.readouterr().err
+    assert "secret-name" not in err + json.dumps(obj, ensure_ascii=False) and "Traceback" not in err

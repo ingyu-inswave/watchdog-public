@@ -229,14 +229,14 @@ def test_view_sheet_markup():
     assert "새 창으로 열기" not in _js("M.viewHtml({view: 'b', pct: 100, theme: 'default', win: ''})")
 
 
-def _with_view(expr):
+def _with_view(expr, attrs=None):
     """진짜 `web/view.js`(`test_view_js` 하네스 위)로 `wdView` 를 지은 뒤 같은 창에서 ⋮ 메뉴 스크립트를 돈다 — 테마 견본 줄은
     보기 설정 판과 같은 그리기(`wdView.themeRows`)다."""
     import re
     import view
     from test_view_js import SERVER, _H
     boot = re.fullmatch(r"<script>(.*)</script>", view.boot_script(), re.S).group(1)
-    js = (f"var BOOT = {json.dumps(boot)}; var SRC = {json.dumps(ui.VIEW_JS)};" + _H + f"run({json.dumps(SERVER)});\n"
+    js = (f"var BOOT = {json.dumps(boot)}; var SRC = {json.dumps(ui.VIEW_JS)};" + _H + f"run({json.dumps(dict(SERVER, **(attrs or {})))});\n"
           + "var window = {wdView: wdView};\n" + ui.FEEL_JS + "\n" + ui.TALKMENU_JS + "\nvar M = window.WDTalkMenu;\n"
           + f"console.log(JSON.stringify({expr}));")
     return _node(js)
@@ -256,6 +256,19 @@ def test_viewhtml_lead_and_grid():
     on = [r for r in radios if 'aria-checked="true"' in r]
     assert len(on) == 1 and 'data-v="term-dark"' in on[0] and 'tabindex="0"' in on[0]
     assert 'class="vsw" data-sw="light"' in grid and 'class="vsw" data-sw="term-cool"' in grid
+
+
+def test_viewhtml_locked_by_team():
+    """팀이 잠근 손잡이(이슈 #20575) — 크기 세 단추는 꺼지고 테마 줄은 흐리고 설정의 그 칸으로 가는 줄 하나가 선다. 안 잠겼으면 없다."""
+    import re
+    expr = "M.viewHtml({view: 'b', pct: 100, theme: 'default', win: ''})"
+    both = _with_view(expr, {"data-view-lock": "view.theme view.fz_desk"})
+    assert len(re.findall(r'data-tm="z"[^>]* disabled>', both)) == 3 and both.count('data-tm="th"') == both.count('aria-disabled="true"') == 10
+    assert re.findall(r'<a class="tlock vlock" href="([^"]*)">([^<]*)</a>', both) == [("/settings?at=view.theme", "팀이 잠갔다 — 설정에서 보기")]
+    size = _with_view(expr, {"data-view-lock": "view.fz_desk"})
+    assert "at=view.fz_desk" in size and "aria-disabled" not in size and len(re.findall(r'data-tm="z"[^>]* disabled>', size)) == 3
+    free = _with_view(expr)
+    assert "tlock" not in free and "disabled" not in free
 
 
 def test_model_sheet_markup_details():

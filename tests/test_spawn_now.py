@@ -1110,6 +1110,44 @@ def test_throughput_level_scales_the_spawn_cap(conn, live, sent):
         "wait:slot — 처리량 단계 낮음(바로 띄우기 동시 1) — 자리가 나면 관제소가 띄운다")
 
 
+def test_picked_high_number_is_the_spawn_cap(conn, live, sent):
+    """높음의 바로 띄우기 수를 사람이 정하면 그 수까지 띄운다(이슈 #20610) — 기준 2 의 두 배(4)를 넘어 도는 6 에도 뜬다."""
+    tracker.setting_set(conn, "launch.pace", "high")
+    tracker.setting_set(conn, "launch.spawn_high", "7")
+    _running(conn, live, 6)
+    assert issues.handle_spawn_api(_new(conn, tags=SPAWN), SID)[1].startswith("launched")
+
+
+def test_resume_stops_midway_when_memory_runs_out(conn, live, sent, monkeypatch):
+    """무제한으로 풀어 둔 재개는 건마다 메모리를 다시 본다(이슈 #20610 리뷰 1) — 셋째부터 모자라면 거기서 멈추고 나머지는 표식을 단 채 기다린다."""
+    tight = [False]
+    monkeypatch.setattr(issues.pace, "mem_tight", lambda: tight[0])
+    monkeypatch.setattr(issues.pace, "OPEN_TICK_MAX", 99)                  # 막이만 본다
+    tracker.setting_set(conn, "launch.pace", "high")
+    tracker.setting_set(conn, "launch.high_open", "spawn")
+    ids = [_waiting(conn, title=f"대기 {i}") for i in range(9)]
+    real, done = issues._spawn_fire, []
+
+    def fire(*a, **kw):
+        done.append(1)
+        tight[0] = len(done) >= 5
+        return real(*a, **kw)
+    monkeypatch.setattr(issues, "_spawn_fire", fire)
+    assert batch.resume_on_slot()[0] == 5                                  # 정한 수(기준 2 의 두 배 4)는 이미 넘었다
+    assert [SLOT in _tags(conn, i) for i in ids] == [False] * 5 + [True] * 4
+
+
+def test_resume_without_a_limit_launches_four_more_per_tick(conn, live, sent, monkeypatch):
+    """무제한의 tick 몫(이슈 #20610 리뷰 2) — 방금 뜬 세션은 메모리를 아직 안 쥐므로 한 tick 은 넷까지만 더 띄운다."""
+    monkeypatch.setattr(issues.pace, "mem_tight", lambda: False)
+    tracker.setting_set(conn, "launch.pace", "high")
+    tracker.setting_set(conn, "launch.high_open", "both")
+    _running(conn, live, 6)
+    for i in range(7):
+        _waiting(conn, title=f"대기 {i}")
+    assert batch.resume_on_slot()[0] == 4
+
+
 def test_asked_launch_uses_the_base_cap_even_when_stopped(conn, live, sent):
     tracker.setting_set(conn, "launch.pace", "stop")
     _running(conn, live, 1)

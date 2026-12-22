@@ -178,8 +178,9 @@ def _skipped():
 
 
 def _settings(conn):
-    """설정 화면의 칸과 폼 밖 카드. 폰에만 서는 「폰」 카드는 뺀다(판단 71). 데스크톱 창은 칸만 낸다 — 카드 행은 이름 색인의 손 행
+    """설정 화면의 칸과 폼 밖 카드. 폰에만 서는 「폰」 카드는 뺀다(판단 71). 「공장값 바꾸기」 카드는 발행하는 관제소에서만 낸다. 데스크톱 창은 칸만 낸다 — 카드 행은 이름 색인의 손 행
     몫이다(판단 41). 「화면 마킹」 칸은 화면처럼 팀에 든 콘솔에서만 낸다."""
+    import factory_basket
     import settings_page
     titles, joined, out = dict(defaults.GROUPS), _joined(conn), []
     for s in defaults.SPECS:
@@ -189,7 +190,7 @@ def _settings(conn):
         out.append(Entry(s.key, s.label, f"설정 · {card}",
                          (norm(s.label), norm(s.key), norm(card), norm(" ".join(lb for _v, lb in s.options)), norm(s.help))))
     for cid, title, lead in settings_page.CARDS:
-        if cid == "sec-stage" or (cid == "sec-skipped" and not _skipped()):
+        if cid == "sec-stage" or (cid == "sec-skipped" and not _skipped()) or (cid == "sec-factory" and not factory_basket.publisher()):
             continue
         out.append(Entry(cid, title, "설정 · 카드", (norm(title), "", "", "", norm(lead))))
     return out
@@ -197,7 +198,8 @@ def _settings(conn):
 
 def _settings_version(conn):
     # 불변 튜플이라 바뀐 것이 없으면 같은 객체 견주기로 끝난다 — 플러그인이 칸을 더하면 새 튜플이다(`defaults.add_specs`)
-    return defaults.SPECS, defaults.GROUPS, _joined(conn), _skipped()
+    import factory_basket
+    return defaults.SPECS, defaults.GROUPS, _joined(conn), _skipped(), factory_basket.publisher()
 
 
 def _keys(conn):

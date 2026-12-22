@@ -285,3 +285,11 @@ def test_firebase_key_file_is_a_secret(tmp_path, monkeypatch):
         assert not fileview.is_secret(str(tmp_path / "x" / "notes.json"), None)
     finally:
         config.sitecfg.reset_for_tests()
+
+
+def test_console_firebase_key_is_a_secret_whatever_its_name(tmp_path, monkeypatch):
+    """이 콘솔이 직접 보내는 Firebase 키(`config.FIREBASE_KEY`, 이슈 #20594 판 2)는 환경변수·사이트 값으로 이름을 바꿔도 비밀이다."""
+    key = tmp_path / "somewhere" / "push-acct.json"
+    monkeypatch.setattr(config, "FIREBASE_KEY", str(key))
+    assert fileview.is_secret(os.path.realpath(key), None)
+    assert not fileview.is_secret(str(tmp_path / "somewhere" / "other.json"), None)

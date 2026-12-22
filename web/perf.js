@@ -459,7 +459,7 @@ function procPanel() {
   var th = function (k, label, wd) {
     var on = sortKey === k;
     return '<th class="n" style="width:' + wd + '"' + (on ? ' aria-sort="descending"' : '') + '><button type="button" data-sort="' + k + '" title="' + (k === 'cpu' ? 'CPU 순 (c)' : '메모리 순 (m)') + '">'
-      + label + (on ? ' ' + icon('arrow_downward') : '') + '</button></th>';
+      + label + (on ? ' ' + icon('sort') : '') + '</button></th>';
   };
   var cols = one ? 5 : 4;
   var thead = '<thead><tr>' + (one ? '<th class="n" style="width:80px">PID</th>' : '') + '<th style="width:' + (one ? '136px' : '176px') + '">이름</th>'

@@ -5,7 +5,8 @@
      wdNavPick.open({anchor, label, rows, held, pick}) → 섰으면 참
        anchor  연 단추. `nav` 안의 칸이면 칸 가운데(왼쪽 최소 8px), 밖의 단추면 그 오른쪽 끝에 맞춘다
        rows    [{key, name, ic?, n?, tone?, bad?, news?, say?, on}] — n 은 수(tone 이 'see' 면 강조색, 아니면 호박), bad 는 문제 수, news 는 「새 답」,
-               say 는 이름 뒤에 읽는 글, on 은 지금 것
+               say 는 이름 뒤에 읽는 글, on 은 지금 것, off 는 못 고르는 줄(잠금 — 눌러도 아무 일도 없고 고르개는 남는다)
+       lock    {text, href} — 팀이 잠근 자리(이슈 #20575). 줄 밑에 링크 한 줄이 서고(자판 화살표도 거기까지 간다), `off` 줄은 못 고른다
        held    누르고 있는 손가락 {id, x, y}(x·y 는 누른 자리). 자판이나 마우스 오른쪽 단추로 열면 없다
        pick    고른 뒤 부른다 pick(key) — 고르개의 기록 칸이 걷힌 뒤라 여기서 바로 이동해도 된다
      wdNavPick.close() → 닫고, 기록 칸이 걷히면 풀리는 약속. 연 것도 걷는 중인 것도 없으면 null
@@ -74,6 +75,7 @@
     b.type = 'button'; b.tabIndex = -1;
     b.setAttribute('role', 'menuitemradio');
     b.setAttribute('aria-checked', r.on ? 'true' : 'false');
+    if (r.off) { b.classList.add('off'); b.setAttribute('aria-disabled', 'true'); }
     if (r.say) b.setAttribute('aria-label', r.name + ' — ' + r.say);
     if (r.ic) b.appendChild(icon(r.ic, r.news ? ' msr--fill' : ''));
     b.appendChild(el('span', 'npl', r.name));
@@ -102,6 +104,13 @@
     c.box.tabIndex = -1;
     if (!seen()) c.box.appendChild(el('p', 'nph', '누른 채 밀어서 떼도 된다'));
     c.rows = o.rows.map(function(r, i){ if (r.on) at = i; return c.box.appendChild(rowEl(r)); });
+    if (o.lock) {                                          /* 잠긴 자리의 한 줄 — 줄 아래 링크. 화살표 차례의 맨 끝이다 */
+      c.link = el('a', 'nplock tlock', o.lock.text);
+      c.link.setAttribute('href', o.lock.href);
+      c.link.setAttribute('role', 'menuitem');
+      c.link.tabIndex = -1;
+      c.rows.push(c.box.appendChild(c.link));
+    }
     D.body.appendChild(c.veil); D.body.appendChild(c.box);
     place();
     o.anchor.setAttribute('aria-expanded', 'true');
@@ -154,9 +163,21 @@
     if (s && s.np) unseat();
   });
   function choose(i){
-    var c = cur;
+    var c = cur, r = c.o.rows[i];
+    if (!r) { follow(c); return; }                         /* 링크 줄 */
+    if (r.off) return;                                     /* 잠긴 줄 — 고르개는 남고 아무 일도 없다 */
     seen(true);
-    close().then(function(){ c.o.pick(c.o.rows[i].key); });
+    close().then(function(){ c.o.pick(r.key); });
+  }
+  /* 링크 줄을 따라간다 — 닫은 뒤 진짜 링크 하나를 눌러 보낸다(껍데기의 링크 가로채기를 그대로 지난다) */
+  function follow(c){
+    var href = c.link && c.link.getAttribute('href');
+    if (!href) return;
+    close().then(function(){
+      var a = D.createElement('a');
+      a.href = href; a.style.display = 'none';
+      D.body.appendChild(a); a.click(); a.remove();
+    });
   }
 
   /* ── 길게 누르기 ── */
@@ -241,6 +262,7 @@
     /* 떼고 나서 따라온 click 이 먼저다 — 단추를 눌렀어도 뗄 때 그 자리는 막이라 막의 누름으로 온다(실측, 안 삼키면 떼자마자 닫힌다).
        고른 뒤 화면이 스스로 내는 click(보기 칩, 조수 단추)은 손가락 것이 아니라 삼키지 않는다 */
     if (Date.now() < eat && e.isTrusted !== false) { eat = 0; e.preventDefault(); e.stopImmediatePropagation(); return; }
+    if (cur && cur.link && e.target && cur.link.contains(e.target)) return;      /* 링크 줄은 제 길로 간다 */
     if (mine(e)) {
       e.preventDefault(); e.stopImmediatePropagation();
       b = e.target.closest('button');

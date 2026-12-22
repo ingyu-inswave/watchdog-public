@@ -24,6 +24,7 @@
 .us-pk details>summary::-webkit-details-marker{display:none}
 .us-pk details[open]>summary .msr{transform:rotate(180deg)}
 .us-pk details p{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.us-pk .us-go{display:inline-flex;align-items:center;align-self:flex-start;gap:4px;min-height:var(--us-tap);color:var(--accent);text-decoration:none}
 .us-pk-rows{display:flex;flex-direction:column}
 .us-pk-rows button{display:flex;align-items:center;gap:12px;min-height:calc(48px * var(--uz, 1));padding:4px 16px;margin:0 -16px;border:0;
   border-top:1px solid var(--border);background:none;color:var(--text);font:inherit;text-align:left;cursor:pointer}

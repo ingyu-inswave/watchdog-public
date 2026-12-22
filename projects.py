@@ -140,7 +140,7 @@ def _project_row(r, next_ms=None):
     name = ui.esc(r["name"])
     # 유지보수 표기(이슈 #189 5항) — 기술지원시스템 등록 대상 프로젝트 식별.
     pills = ((_state_pill(r["state"]) if r["state"] != "active" else "")
-             + (ui.pill("warn", "유지보수", ic="build") if r.get("maint") else ""))
+             + (ui.pill("warn", "유지보수", ic="engineering") if r.get("maint") else ""))
     return (f'<a class="row" href="{ui.base()}/projects/{ui.esc(r["key"])}">{ui.icon("folder_open")}'
             f'<div class="row-main"><div class="row-name"><span title="{name}">{name}</span>{pills}</div>'
             f'<div class="row-detail" title="{tail}">{tail}</div></div></a>')
@@ -311,7 +311,7 @@ def _brief_card(token, row, known=frozenset()):
              '오늘 정해진 것·바뀐 것"></textarea>'
            + '<div class="btns"><button type="submit" class="btn wide"'
            + ui.tip("브리프 맨 위에 오늘 시각과 함께 얹는다 — 최신이 위")
-           + f'>{ui.icon("vertical_align_top")} 맥락 쌓기</button></div></form>')
+           + f'>{ui.icon("stacks")} 맥락 쌓기</button></div></form>')
     # 읽기·편집은 이슈 상세와 같은 pane 토글이다(이슈 #68 4항) — 전에는 브리프
     # 전문이 늘 textarea 안에 있어, 읽으러 온 사람에게도 입력칸이 먼저 왔다.
     view = ('<div class="pane view">'
@@ -326,7 +326,7 @@ def _brief_card(token, row, known=frozenset()):
             + f'>{ui.icon("edit")} 전문 편집</label></div></div>')
     # 유지보수 표기(이슈 #189 5항) — 알약 + 등록 건 바로가기(저장 게이트가
     # https?:// 만 통과시키므로 href 로 안전).
-    maint_pill = (ui.pill("warn", "유지보수", ic="build")
+    maint_pill = (ui.pill("warn", "유지보수", ic="engineering")
                   if row.get("maint") else "")
     support = ""
     if row.get("support_url"):

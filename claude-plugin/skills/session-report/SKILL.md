@@ -466,6 +466,19 @@ watchdog notify "<요약 줄>" --url "<리포트 URL>" --kind done --issue <이�
 watchdog issue-ask <이슈번호> --short "어느 사이트에서 본 증상인가요?"
 ```
 
+**설계 승인과 머지 승인**은 발사문의 「멈추는 자리」 절이나 `merge-request` 의 거절 글이 시킬 때 `--approve` 로 올린다. 보기는
+「승인한다」·「고칠 곳을 적는다」 둘로 정해져 있어 `--opt`·`--pick`·`--why`·`--wait` 를 주지 않는다.
+
+```bash
+watchdog issue-ask <이슈번호> --approve design --goal "<이 이슈가 하려는 것>" --bg "<무엇을 어떻게 바꾸려는지 한 문장>" --see "설계서 => /<저장소-절대경로>/<설계서>.md"
+watchdog issue-ask <이슈번호> --approve merge --branch <브랜치> --goal "<이 이슈가 하려는 것>" --bg "<무엇이 바뀌고 어떻게 시험했는지 한 문장>" --see "결과 리포트 => /issues/<이슈번호>/report/<리포트번호>"
+```
+
+승인은 사람이 관제소 화면에서 고른 「승인한다」뿐이다. `issue-answer` 로 스스로 답하거나 대화의 말을 승인으로 치지 않는다.
+올린 뒤 `issue-wait-decision` 을 부르고 멈춘다. 사람이 승인했던 것에 「고칠 곳을 적는다」로 답하면 승인이 거둬지고 그 승인으로 머지 큐에 선
+요청도 내려간다. 고친 뒤 다시 승인받아 `merge-request` 를 새로 부른다. 다른 이슈에 `merge-request` 를 불러 승인하라는 거절을 받으면 그
+이슈에 카드를 올리고, 거절 글대로 `issue-attach` 로 붙은 뒤 기다린다.
+
 고르면 생기는 일을 보고 정해야 하는 결정, 승인, 판 밖 등록, 합격선·원칙·규칙·예외 결정은 아래 보통 꼴이다. 결정 하나는 `issue-ask` 로 칸마다 따로
 올린다(이슈 #2373). CSRF 토큰을 손으로 긁을 필요 없다 — CLI 가 한다.
 

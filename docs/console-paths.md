@@ -23,7 +23,7 @@
   bytes) 상수시간 비교. 동작은 `ops`(핵심 relay 셋·「지금 업데이트」 `update-now`와 플러그인이 등록한 것 — home 의 슬롯 종료, Claude 계정 전환)의 이름→명령으로만 — 임의 명령 불가, argv는
   `subprocess.run(shell=False)`. 파라미터 검증(슬롯 정수만)으로 셸 인젝션 차단.
 
-**앱 토큰 문**(이슈 #20594)은 토큰 갈래가 하나 더다. 모바일 앱이 `POST /api/app/link` 로 코드를 내고 받은 앱 토큰(`wdp_…`)은 머리 `X-WD-App-Token` 에 싣는다 — 사외 길(중계)이 `Cookie`·`Authorization`·`x-watchdog-relay-*` 를 떼도 이 머리는 남아서다. 코드는 화면 토큰(`X-Watchdog-Token`)으로 받는 `POST /api/app/code` 가 내주고(60초, 한 번), 코드 끝점 말고는 토큰을 `appdoor.handle` 이 잰다(표의 `auth="tool"`). 토큰은 sha256 16진만 두고 끊으면 그 자리에서 죽는다. 푸시 허가증·잠그는 열쇠는 관제소가 보낼 때 써야 해 `app_phone` 행에 원문이고, 끊으면 비운다. 이 문이 받은 값으로 관제소가 밖으로 나가는 곳은 `push` 로 알린 팀 서버 주소 하나이며(`https://`, 또는 루프백·팀 서버 주소의 `http://`), 사용자 정보가 든 주소는 거절한다.
+**앱 토큰 문**(이슈 #20594)은 토큰 갈래가 하나 더다. 모바일 앱이 `POST /api/app/link` 로 코드를 내고 받은 앱 토큰(`wdp_…`)은 머리 `X-WD-App-Token` 에 싣는다 — 사외 길(중계)이 `Cookie`·`Authorization`·`x-watchdog-relay-*` 를 떼도 이 머리는 남아서다. 코드는 화면 토큰(`X-Watchdog-Token`)으로 받는 `POST /api/app/code` 가 내주고(60초, 한 번), 같은 머리로 `POST /api/app/qr` 가 코드와 QR 그림(`WDAPP1 <주소> <코드> <지문 43자> <console_id>`, 주소는 `config.OPS_SVC_BASE`)을 한 벌로 내준다 — 주소가 루프백이거나 http 이거나 너무 길어 QR 에 안 들어가거나(주소 136자 넘음) 이 프로세스가 TLS 를 싣지 않았으면 코드를 만들지 않고 409 `loopback`·`http`·`long`·`cert` 와 까닭을 준다(이 차례로 가린다). 답의 `url` 은 사외 길(도메인)로 열어도 이 콘솔의 직접 주소 그대로다 — 본문을 `config.json_as_written` 으로 적어 사외 주소 바꿔 쓰기에 안 걸린다. 지문은 파일이 아니라 콘솔이 TLS 를 싣던 순간 읽어 둔 첫 인증서의 것이다(`tlsserve.leaf_mark`). QR 글과 코드는 그 답에만 실리고 `no-store` 라 로그·주소 줄·캐시에 안 남는다. 코드 끝점 말고는 토큰을 `appdoor.handle` 이 잰다(표의 `auth="tool"`). 토큰은 sha256 16진만 두고 끊으면 그 자리에서 죽는다. 푸시 허가증·잠그는 열쇠는 관제소가 보낼 때 써야 해 `app_phone` 행에 원문이고, 끊으면 비운다. `push` 의 본문은 이 폰의 알림 길 전부다 — 팀 서버 길 `{server, permit}`(짝, 하나만이면 400)과 직접 보낼 폰 주소 `addr`(1~512자 `[A-Za-z0-9:_-]`, 비밀이라 `app_phone.addr` 에만 두고 끊으면 비운다)이고 빠진 길은 지우며 `{}` 는 모두 지운다. 답 `{own}` 은 이 관제소가 직접 보낼 키(`config.FIREBASE_KEY`)를 가졌나다(`link` 의 답에도 같은 칸). 이 문이 받은 값으로 관제소가 밖으로 나가는 곳은 `push` 로 알린 팀 서버 주소 하나(직접 보내기는 Firebase 하나)이며(`https://`, 또는 루프백·팀 서버 주소의 `http://`), 사용자 정보가 든 주소는 거절한다.
 
 ### 웹 콘솔(`console.py`, wg0:8097, https)
 
@@ -92,6 +92,7 @@
 **팀에 드는 길(이슈 #20573)** — 팀원 PC 가 팀에 드는 길은 `bin/install --join <주소> [--code <코드>]` 하나이고, 팀 서버 포털의 「관제소 설치」가 그 명령을 준다.
 `bin/install` 은 팀 서버 주소와 연결 토큰을 묻지 않고, `--team-url`·`--team-token-file` 은 2 로 끝난다. 코드를 연결 토큰으로 바꾸고
 클론을 팀 버전으로 옮기는 일은 `installjoin.py`, 설치 기록의 갈래와 떠날 때 클론을 `main` 에 세우는 일은 `installrec.py` 몫이다.
+이미 든 설치의 갱신은 `--join` 을 다시 치는 것이 아니라 화면의 「지금 업데이트」나 `bin/install --update` 이고(이슈 #20574), 팀 서버가 알려 준 팀 버전을 받는 일은 `teamtake.py` 몫이다.
 설치와 배포 차례는 [`docs/deploy.md`](deploy.md) 「팀 설치」와 「서버 배포 차례」.
 
 **팀원 요청(이슈 #20494)** — 팀원이 다른 팀원에게 묻고 답하는 길도 팀 서버가 든다. 요청은 팀 이슈 하나와 `ask` 행 하나이고, 받은 사람은 관제소 없이 포털(`/asks`)에서 폰으로도 답할 수 있다.
@@ -118,6 +119,10 @@
 계약은 `specs/2026-12-03-team-shape-pan-b-server-module.md` 2.3·2.4(이슈 #20223 판 3 개정)와 `specs/2026-12-10-periodic-jobs-20223-design.md` 2.4.
 
 **팀 사용량 합계(이슈 #20436 판 4)** — 켠 사람의 콘솔이 날짜마다 접은 토큰 사용량 합계를 팀 서버에 올리고, 보낸 사람끼리 사용량 화면의 「팀」 탭에서 본다(`usageshare.py`·`server/usage_srv.py`). 서버는 받아 두고 돌려줄 뿐 아무것도 실행하지 않고, **일지(`team_change`)에 싣지 않는다** — 일지는 모든 콘솔이 받아 가므로 실으면 보지 말아야 할 사람에게 간다. 보내기는 배치 한 줄(`usage-share`, 09:00·13:00·19:00)이고 위 「명령 경로」의 세 조건을 지킨다. ① 무엇을 올릴지는 코드(`usageshare.ROW_KEYS` 열둘과 `fold`)가 정하고 ② 설정 `usage.team_share`(공장값 「보내지 않음」)와 `/batch` 에서 언제든 끄며 ③ 발사마다 `batch_run` 이력이 남는다. 지우기는 사용량 화면의 확인 카드를 거친 사람 누름(`POST /usage/clear`)만 한다. 누가 보나는 팀 설정 `usage.visibility`(포털 「팀 설정」)다. 화면의 갈래는 [`console-screens.md`](console-screens.md) 「`/usage` 토큰 사용량」 팀 탭 절.
+
+**팀 값(이슈 #20575)** — 팀 관리자가 설정 칸을 팀 기본값이나 잠금으로 걸면 팀 서버가 칸마다 한 행(`console_setting`)을 들고, 합류한 콘솔이 일지로 받아 설정 표의 사본(`team.srv.cs.<키>`)에 둔다. 서버는 값의 뜻을 모르고 아무것도 실행하지 않으며, 읽고 쓰는 것은 모두 콘솔 몫이라 걷은 팀 모드가 아니다(그물 `tests/test_server_boundary.py`·`tests/test_no_team_mode.py` 가 그대로 초록이다).
+끝점은 `GET /console-settings`(사람 누구나, 콘솔이 사본을 채울 때 부르고 서버는 이 부름으로 그 토큰을 「받은 관제소」로 센다)와 관리자만 쓰는 `POST /console-settings/<키>`·`/<키>/clear` 다. 콘솔은 걸고 푼 답으로 자기 사본을 바로 고치고, 켜진 다른 콘솔은 30초쯤 안에 받는다. 서버가 끝점을 모르는 옛 판이면 404 로 가려 `team.srv.cs_api=old` 를 남기고, 그 콘솔은 ⋯ 메뉴만 안 서고 나머지는 그대로 돈다(옛 서버는 팀 값을 내지도 않는다).
+`release.COMPAT` 은 올리지 않았다. 화면과 값의 차례는 [`console-screens.md`](console-screens.md) 「팀 값」, 서버를 올리는 차례는 [`deploy.md`](deploy.md) 「서버 모듈」이다.
 
 ## 위치 글자 자리표시자(「## 배포」 절에서)
 

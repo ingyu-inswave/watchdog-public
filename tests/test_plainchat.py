@@ -211,7 +211,7 @@ def test_archive_roundtrip(conn):
     assert plainchat.get(conn, iid)["archived_at"] == ""
 
 
-@pytest.mark.parametrize("turn", ["work", "wait"])
+@pytest.mark.parametrize("turn", ["work"])
 def test_archive_refused_while_busy(conn, turn):
     iid = _new(conn)
     _set(conn, iid, turn=turn)
@@ -227,7 +227,7 @@ def test_archive_refused_with_held_message(conn):
         plainchat.archive(conn, iid)
 
 
-@pytest.mark.parametrize("turn", ["", "done", "stopped"])
+@pytest.mark.parametrize("turn", ["", "done", "stopped", "wait"])
 def test_archive_allowed_when_quiet(conn, turn):
     iid = _new(conn)
     _set(conn, iid, turn=turn)

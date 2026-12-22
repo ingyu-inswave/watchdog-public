@@ -43,7 +43,7 @@
   /* 다시 받기 — 조각 뿌리의 data-src. 받은 조각이 「모으는 중」(`data-refetch`)이면 1·2·4·8·16초 뒤 다시 받는다 —
      쓰기 뒤 세션 목록 캐시를 지우면(이슈 #20004 설계 2.4) 미는 변경이 부른 다시 받기가 이 자리로 떨어지는데, 첫 로드의
      백오프(web/frag.js)는 여기서 돌지 않아 손댈 것이 「모으는 중」에 멈췄다(#20004 독립 확인). 끝내 못 받으면 frag.js 와
-     같은 「못 읽었다 · 새로고침」 글. 그사이 새 다시 받기가 자리를 바꿨으면(isConnected 거짓) 옛 줄은 멈춘다.
+     같은 「못 읽었다」 글과 「다시 읽기」. 그사이 새 다시 받기가 자리를 바꿨으면(isConnected 거짓) 옛 줄은 멈춘다.
      이미 채워진 조각이 서 있으면 「모으는 중」으로 바꾸지 않고 둔 채 다시 받는다 — 바꾸면 답하지 않은 결정 행까지 1초쯤
      통째로 비었다(#20004 독립 확인 2회차). 그동안 답한 행이 1초쯤 남지만 미는 변경 합격선(5초) 안이다 */
   function refetch(node,k){
@@ -60,8 +60,8 @@
       if(!wait)return;
       if(k<5){setTimeout(function(){refetch(n,k+1);},1000*Math.pow(2,k));return;}
       var g=n.querySelector('[data-giveup]');
-      if(g){g.textContent=g.getAttribute('data-giveup')+' · ';var a=document.createElement('a');a.href='';
-        a.textContent='새로고침';g.appendChild(a);}
+      if(g){g.textContent=g.getAttribute('data-giveup')+' ';
+        g.insertAdjacentHTML('beforeend','<a class="btn ghost sm" href="" data-keep-label="next"><span class="msr" aria-hidden="true">refresh</span> 다시 읽기</a>');}
     }).catch(function(){});
   }
   window.nxRefetch=refetch;   /* 결정 판(web/decpanel.js)이 답을 보낸 뒤 손댈 것을 다시 받는다 — 복사본을 두지 않는다 */

@@ -464,7 +464,7 @@ def test_tools_stand_in_one_folded_card_with_delete_last(one, monkeypatch):
     rows = _tools(page)
     assert [t for t, _ in rows] == ["화자 4(익명 2) — 이름 달기·조각 듣기", "용어 교정 6쌍 · 확인할 말 2", "메일 공유 — 최근 발송 2026-12-02 12:00",
                                     "재정리", "확인 해제", "회의록 삭제"]
-    for (_t, html), icon in zip(rows, ("people", "label", "mail", "restart_alt", "visibility", "delete")):
+    for (_t, html), icon in zip(rows, ("people", "spellcheck", "mail", "restart_alt", "visibility", "delete")):
         assert ui.icon(icon) in html.split("</summary>")[0], icon
     for (_t, html), key in zip(rows, ("spk", "terms", "share")):
         assert html.startswith(f'<details class="fold-inline mt-tool" id="{key}"><summary>'), key       # 줄을 누르면 그 자리에서 펴진다
@@ -505,7 +505,7 @@ def test_raw_says_where_it_came_from(one):
     _full(NEED)
     page = _page(NEED)
     raw = page[page.index('<details class="card mt-raw"'):]
-    at = [raw.index(s) for s in ("원문 보기", '<p class="meta">출처 audio · 인코딩 utf-8</p>', '<div class="q">')]
+    at = [raw.index(s) for s in ("원문 보기", '<p class="meta">출처 녹음 · 인코딩 utf-8</p>', '<div class="q">')]
     assert at == sorted(at)
     assert "audio" not in _head(page)
 

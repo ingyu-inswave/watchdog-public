@@ -19,6 +19,7 @@ import urllib.parse
 import config
 import fieldstart
 import issues
+import launchmode
 import repo_pick
 import repos
 import tracker
@@ -34,7 +35,7 @@ BACK = "/settings#sec-connect"
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts", "connect-tools.md")
 FOLDER_MAX = 400
 NAME_MAX = 60
-# 발사 칸 — 기술지원 시작과 같은 고정 꼴이고 모드만 보통(처리)이다. 설정 항목이 아니다(사람 단추가 곧 확인).
+# 발사 칸 — 기술지원 시작과 같은 고정 꼴이고, 방향(`mode`)만 띄울 때 자동 차례(`launchmode.auto`)로 채운다. 설정 항목이 아니다(사람 단추가 곧 확인).
 LAUNCH_OPTS = {"model": "opus", "effort": "high", "ctx_max": 90, "notify": 1,
                "skip_perms": 1, "perm_mode": "", "mode": ""}
 # 「찾기 → 만들기 → 가드 → 발사」를 한 줄로 세운다 — 이유는 `fieldstart._START_LOCK` 과 같다(세션 행은 발사가 돌아온 뒤에 기록된다).
@@ -160,7 +161,8 @@ def _start_locked(conn, folder, launch, guard):
     if v.live:
         out.update(existing=True, bg=v.live[0]["bg"])
         return out
-    res = launch(conn, iid, row, dict(LAUNCH_OPTS), issues.session_prompt(row, LAUNCH_OPTS["mode"]))
+    opts = dict(LAUNCH_OPTS, mode=launchmode.auto(conn, row))
+    res = launch(conn, iid, row, opts, issues.session_prompt(row, opts["mode"]))
     if res.kind != "ok":
         issues._log_launch_fail(conn, iid, res.reason, res.maybe)
         key = "refused" if res.kind == "refuse" else "failed"

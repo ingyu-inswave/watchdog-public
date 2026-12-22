@@ -325,18 +325,19 @@ def filters_html(p, chips, today):
 
 
 def head_html(p, total):
-    """목록 머리 줄 — 「46건 · 최신 번호부터 · 만든 날로 묶음」. `from` 이 서 있으면 맨 앞에 「11-20 이전 · 최신으로」(판단 38)."""
+    """목록 머리 줄 — 「46건 · 최신 번호부터 · 만든 날로 묶음」. `from` 이 서 있으면 맨 앞에 「11-20 이전 · 최신으로」(판단 38).
+    `data-app-name-room` 은 관제소 앱의 이름표가 이 줄 오른쪽 남는 자리에 서는 표지다(이슈 #20594, `web/appbridge.js`)."""
     lead = ""
     if p["from"]:
         back = "맨 처음으로" if p["order"] == "asc" else "최신으로"
         lead = (f'{ui.esc(p["from"][5:])} {"이후" if p["order"] == "asc" else "이전"} · '
                 f'<a href="{ui.esc(ui.addr(href(p, **{"from": ""})))}" data-keepq>{back}</a> · ')
     if p["order"] == "done":
-        return f'<p class="mv-head">{lead}{int(total):,}건 · 처리 날로 묶음</p>'
+        return f'<p class="mv-head" data-app-name-room>{lead}{int(total):,}건 · 처리 날로 묶음</p>'
     if p["order"] == SENT:
-        return f'<p class="mv-head">{lead}{int(total):,}건 · 보낸 날로 묶음</p>'
+        return f'<p class="mv-head" data-app-name-room>{lead}{int(total):,}건 · 보낸 날로 묶음</p>'
     order = "오래된 번호부터" if p["order"] == "asc" else "최신 번호부터"
-    return f'<p class="mv-head">{lead}{int(total):,}건 · {order} · 만든 날로 묶음</p>'
+    return f'<p class="mv-head" data-app-name-room>{lead}{int(total):,}건 · {order} · 만든 날로 묶음</p>'
 
 
 def order_line(p):

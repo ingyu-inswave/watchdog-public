@@ -21,6 +21,7 @@ import decisions           # noqa: E402
 import issue_file          # noqa: E402
 import issues              # noqa: E402
 import merge_queue         # noqa: E402
+import newissue            # noqa: E402
 import plan                # noqa: E402
 import projects            # noqa: E402
 import tracker             # noqa: E402
@@ -163,9 +164,9 @@ def _empty_card(html):
     return html[html.rindex('<div class="card">', 0, i):html.index("</div>", i)]
 
 
-def test_g2_22_empty_db_points_at_quick_add():
+def test_g2_22_empty_db_offers_a_new_issue():
     card = _empty_card(issues.render_issues_page("TOK"))
-    assert "아직 이슈가 없다" in card and "위 빠른등록으로 담는다" in card
+    assert "아직 이슈가 없다" in card and newissue.button(empty=True) in card and "빠른등록" not in card
 
 
 def test_g2_22_empty_archive_says_what_archive_is():
@@ -194,14 +195,14 @@ def test_g2_22_filter_or_search_miss_offers_a_way_out():
 
 
 def test_g2_22_chip_plus_text_miss_keeps_the_card_not_the_zero_row():
-    """칩(태그)과 글이 함께 걸린 0건 — 공용 0건 줄은 글만 탓하고 「필터·검색 풀고 전체 보기」 한 번에 다 푸는 길을 잃는다.
+    """칩(태그)과 글이 함께 걸린 0건 — 공용 0건 줄은 글만 탓하고 「필터 지우기」 한 번에 다 푸는 길을 잃는다.
     카드가 말하고 뿌리에 `data-wd-nozero` 가 서서 엔진도 0건 줄을 켜지 않는다(이슈 #20007 판 3 리뷰). 글만의 0건은 그대로 0건 줄."""
     conn = tracker.connect()
     tracker.create(conn, "열린 일", size="M", tags="a")
     conn.close()
     html = issues.render_issues_page("TOK", tag="a", q="zzz-없음")
     card = _empty_card(html)
-    assert "조건에 맞는 이슈가 없다" in card and 'href="/issues?view=list"' in card and "필터·검색 풀고 전체 보기" in card
+    assert "조건에 맞는 이슈가 없다" in card and 'href="/issues?view=list"' in card and "필터 지우기</a>" in card
     root = re.search(r'<div class="iss-list"[^>]*>', html).group(0)
     assert "data-wd-nozero" in root
     assert "「zzz-없음」에 맞는 이슈가 없다" not in html          # 0건 줄은 숨은 빈 틀(글 없음)
@@ -572,7 +573,7 @@ def test_g3_11_all_zero_plan_shows_empty_state_not_an_empty_gantt():
     html = plan.render_page("tok", today="2026-08-16")
     assert "예측할 이슈가 없다" in html
     card = _empty_card(html)
-    assert 'href="/issues?view=list#new"' in card
+    assert newissue.button(empty=True) in card and "이슈 목록에서 만들기" not in card
     assert 'class="gantt"' not in html and 'data-zoomer="plan"' not in html
     _seed_plan()
     assert 'class="gantt"' in plan.render_page("tok", today="2026-08-16")

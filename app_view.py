@@ -2,9 +2,15 @@
 
 - 폰 목록은 `applink.phones` 가 주는 꼴이다 — 토큰 해시·허가증·잠그는 열쇠는 거기서 이미 빠져 있어 이 모듈은 받은 칸만 그린다.
 - 알림이 안 오는 폰은 까닭을 사람 말로 적는다(`push_err` 낱말 → `WHY`). 모르는 낱말은 낱말을 싣지 않고 한 줄로 갈음한다.
+- 폰 줄 아래 「쓰면서 확인된 것」은 앱이 스스로 잰 것(`marks`)을 접어 보인다.
 - 끊기는 제 폼으로 `POST /settings/app/off` 를 쏜다(토큰은 본문 필드, 처리는 `console._post_app_off`) — 이미 끊긴 폰이어도 같은 데로 돌아온다.
-- QR 과 「폰 잇기」는 판 2 몫이라 그리지 않는다. 이 모듈은 `console` 을 import 하지 않는다(콘솔은 `__main__` 이라 두 벌이 실린다).
+- 「폰 잇기」(판 2, 장면 12): 단추 하나와 닫힌 칸을 그린다. QR·코드·남은 초는 `web/appqr.js` 가 펼칠 때 `POST /api/app/qr` 로 받아 채운다 —
+  카드를 그릴 때는 그림도 코드도 싣지 않는다. 주소가 못 잇는 꼴이면(`applink.join_info` 의 `why`) 단추 대신 까닭과 고치는 길을 서버가 그린다.
+- 「폰 알림」 줄은 이 관제소의 길을 말한다(키가 있으면 직접, 없고 허가증 폰이 있으면 팀 서버, 둘 다 없으면 안 온다). 키의 내용·프로젝트·계정은 안 싣는다.
+- 이 모듈은 `console` 을 import 하지 않는다(콘솔은 `__main__` 이라 두 벌이 실린다).
 """
+import datetime
+
 import ui
 
 OFF_PATH = "/settings/app/off"
@@ -13,18 +19,68 @@ BACK = "/settings#sec-app"
 # `push_err` 낱말(`applink.push_results` 가 적는다 — `apppush._word` 가 정한다) → 알림이 안 오는 까닭.
 # 못 간 알림은 다시 보내지 않는다 — 다음 알림이 그 폰에 다시 해 볼 뿐이고, `gone` 은 그것도 안 한다. 글이 재전송을 약속하지 않게 한다
 WHY = {
-    "gone": "폰의 알림 주소가 없어졌다. 앱을 지웠거나 앱 데이터를 지운 때다. 앱을 열어 다시 로그인하면 돌아온다",
+    "gone": "폰의 알림 주소가 없어졌다. 앱을 지웠거나 앱 데이터를 지운 때다. 앱을 열어 다시 로그인하거나 다시 이으면 돌아온다",
     "permit": "폰의 알림 허가가 맞지 않는다. 앱을 열어 다시 로그인한다",
     "old_server": "팀 서버가 옛 판이라 앱 알림을 못 받는다. 팀 서버를 올린다",
     "no_key": "팀 서버에 알림 서비스 키가 없다. 서버 쪽에서 키를 둬야 한다",
+    "key": "이 PC 의 Firebase 키를 쓸 수 없다. 키 파일이 깨졌거나 키가 폐기된 때다. 키를 만든 사람이 새 키 파일을 놓으면 다음 알림부터 온다",
     "push": "알림 서비스(Firebase)가 받지 않았다. 다음 알림 때 다시 해 본다",
     "limit": "짧은 시간에 너무 많이 보내 서버가 잠시 막았다. 다음 알림 때 다시 해 본다",
     "size": "알림 글이 너무 커서 서버가 받지 않았다",
-    "net": "팀 서버에 닿지 못했다. 다음 알림 때 다시 해 본다",
+    "net": "알림을 보낼 서버에 닿지 못했다. 다음 알림 때 다시 해 본다",
     "relink": "이 PC 에 이 관제소의 알림 표지가 없어 보내지 않는다. 관제소를 다른 자리로 옮겼거나 DB 만 복사한 때다. 폰에서 앱을 열면 돌아온다(로그인이 풀렸으면 로그인도 한다)",
+    # 다른 폰을 이으며 붙든 폰(`applink.set_push`) — 표지는 있고 이 폰만 아직 앱을 안 열었다
+    "held": "관제소를 다른 자리로 옮겼거나 DB 를 복사한 뒤로 이 폰이 앱을 연 적이 없어 보내지 않는다. 폰에서 앱을 열면 돌아온다(로그인이 풀렸으면 로그인도 한다)",
 }
 WHY_OTHER = "마지막 알림을 못 보냈다. 다음 알림 때 다시 해 본다"
-WHY_NONE = "이 폰은 알림을 받을 주소를 아직 안 알렸다. 앱에서 팀 서버에 한 번 로그인하면 온다"
+# 직접 보내는 관제소의 `no_key` — `WHY["no_key"]` 는 팀 서버의 키가 없는 때다
+WHY_OWN_KEY = "이 PC 의 Firebase 키가 없어졌다. 키를 만든 사람이 키 파일을 다시 놓으면 다음 알림부터 온다"
+WHY_KEY_BACK = "마지막 알림 때 이 PC 에 Firebase 키가 없었다. 지금은 키가 있으니 다음 알림 때 다시 해 본다"
+WHY_NONE = "이 폰은 알림을 받을 주소를 아직 안 알렸다. 폰에서 앱을 열면 알린다. 이 PC 에 Firebase 키가 없으면 앱에서 팀 서버에 한 번 로그인해야 온다"
+# 폰은 알림 주소를 알렸는데 이 PC 에 키가 없고 허가증도 없다 — 다음 알림 때 `key`·`no_key` 로 적히기 전에도 카드가 까닭과 할 일을 말한다
+WHY_ADDR_ONLY = ("이 폰은 알림 주소를 알렸지만 이 PC 에 Firebase 키 파일이 없거나 쓸 수 없어 보낼 수 없다. 폰의 앱에서 팀 서버에 로그인하면 팀 서버가 보낸다. "
+                 "키 파일은 앱의 Firebase 프로젝트를 만든 사람만 둔다")
+# 이 문장들 뒤에는 「놓는 방법」 링크가 붙는다(키를 놓아야 풀리는 까닭 — 키를 만든 사람이 읽는 글이다. 다른 사람에게 키를 달라고 하지 않는다)
+KEY_WHYS = (WHY["key"], WHY_OWN_KEY, WHY_ADDR_ONLY)
+
+# 폰 잇기 — 못 잇는 까닭(`applink.join_info` 의 `why`)마다 (무엇이 안 되나, 할 일). 서버 답 409 의 `error` 와 같은 넷이다
+JOIN_WHY = {
+    "long": ("관제소 주소가 길어 그림에 다 안 들어간다", "더 짧은 https 주소를 관제소 주소로 정한다"),
+    "loopback": ("이 관제소는 이 PC 안에서만 열린다", "폰이 닿는 https 주소를 관제소 주소로 정한다"),
+    "http": ("https 가 아니라 폰이 이을 수 없다", "https 주소를 관제소 주소로 정한다"),
+    "cert": ("인증서를 못 읽었다", "인증서를 싣고 관제소를 다시 띄운다"),
+}
+FIX_DOC, FIX_HEADING = "deploy.md", "폰 앱을 이을 수 없을 때(이슈 #20594)"      # 고치는 길 — `docs/deploy.md` 의 이 절(시험이 절이 있는지 잰다)
+KEY_DOC = "phone-app-key.md"                                                     # 「놓는 방법」 — 키 파일을 이 PC 에 놓는 길
+
+
+# 앱이 쓰이면서 스스로 확인하는 것(`applink.MARK_KINDS`) → 카드의 글. 사람에게 묻지 않고 되는지 안다
+MARKS = (("open", "알림을 누르면 그 화면이 열린다"),
+         ("drop", "답했거나 본 알림이 폰에서 저절로 사라진다"),
+         ("stay", "하루 뒤에도 로그인이 남아 있다"),
+         ("qr", "QR 로 잇는다"),
+         ("names", "접힌 알림이 어느 관제소 것인지 말한다"))
+MARKS_NONE = "쓰면서 확인된 것 — 앱 0.3.1 부터 저절로 적힌다"
+
+
+def _past(raw, now):
+    """폰이 적은 때 → 「3시간 전」. 폰 시계가 몇 분 앞서면 앞날로 적혀 온다 — 지금으로 자른다."""
+    now = now or datetime.datetime.now()
+    return ui.ago(min(str(raw), now.isoformat(timespec="seconds")), now=now)
+
+
+def _marks_html(phone, now):
+    """폰 줄의 「쓰면서 확인된 것」 — 적은 것이 있으면 접은 줄 하나(펴면 다섯 줄), 하나도 없으면 한 줄."""
+    got = phone.get("marks") or {}
+    done = sum(1 for k, _ in MARKS if k in got)
+    if not done:
+        return f'<span class="app-mk-none">{MARKS_NONE}</span>'
+    lines = "".join(
+        f'<li class="{"ok" if k in got else "no"}"><span>{ui.esc(text)}</span>'
+        f'<span class="app-mk-at num">{ui.esc(_past(got[k]["last"], now)) if k in got else "아직"}</span></li>'
+        for k, text in MARKS)
+    return (f'<details class="app-marks"><summary class="num">쓰면서 확인된 것 {done}/{len(MARKS)}</summary>'
+            f'<ul>{lines}</ul></details>')
 
 
 def push_text(phone):
@@ -33,10 +89,30 @@ def push_text(phone):
     if state == "dead":
         return "알림이 안 온다", WHY["gone"]
     if state != "on":
-        return "알림이 안 온다", WHY_NONE
+        # 길을 새로 적으면 오류가 지워지므로, 오류가 남은 채 보낼 길이 없는 폰은 폰 주소만 있고 이 PC 의 키가 없는 폰이다
+        if err in ("key", "relink", "held"):
+            return "알림이 안 온다", WHY[err]
+        return "알림이 안 온다", WHY_OWN_KEY if err else WHY_ADDR_ONLY if phone.get("has_addr") else WHY_NONE
+    if err == "no_key" and phone.get("way") == "own":
+        return "알림이 안 온다", WHY_KEY_BACK
     if err:
         return "알림이 안 온다", WHY.get(err, WHY_OTHER)
     return "알림이 온다", ""
+
+
+def _doc(name, anchor=""):
+    """관제소 문서(그 절) 주소, 접두 없는 꼴 — 칸에 넣는 쪽이 `ui.url` 을 건다. 문서 화면 모듈은 함수 안에서 싣는다(그 모듈이 `ui` 를 싣는다)."""
+    import docs_page
+    return docs_page.doc_href(name, anchor)
+
+
+def _fix_href():
+    import docsections
+    return _doc(FIX_DOC, docsections.Slugger()(docsections.plain_heading(FIX_HEADING)))
+
+
+def _key_link():
+    return f'<a class="app-fix" href="{ui.esc(ui.url(_doc(KEY_DOC)))}">놓는 방법</a>'
 
 
 def _row(token, p, now):
@@ -46,29 +122,86 @@ def _row(token, p, now):
     status, why = push_text(p)
     ok = status == "알림이 온다"
     icon = ui.icon("notifications") if ok else ui.icon("notifications_off")      # 스캔(`icon_scan`)은 첫 인자의 글자만 읽는다
-    why_html = f'<span class="app-why">{ui.esc(why)}</span>' if why else ""
+    key_link = f" {_key_link()}" if why in KEY_WHYS else ""
+    why_html = f'<span class="app-why">{ui.esc(why)}{key_link}</span>' if why else ""
     return (f'<li class="app-row" data-app-phone="{int(p["id"])}">'
             f'<b class="app-nm">{name}</b>'
             f'<span class="app-meta">이은 때 <span class="num">{made}</span> · 마지막으로 쓴 때 <span class="num">{last}</span></span>'
             f'<span class="app-st {"ok" if ok else "wr"}">{icon}{ui.esc(status)}</span>{why_html}'
-            f'<details class="app-off"><summary class="app-btn"><span class="when-closed">끊기</span>'
+            f'<details class="app-off"><summary class="app-btn"><span class="when-closed">{ui.icon("link_off")}끊기</span>'
             f'<span class="when-open">그만</span></summary>'
             f'<div class="app-cf" role="group" aria-label="{name} 끊기 확인"><p><b>{name}</b> — 이 폰을 끊는다. 이 관제소를 못 열고 '
             f'알림도 못 받는다. 다시 쓰려면 폰에서 앱으로 다시 잇는다.</p>'
             f'<form method="post" action="{ui.esc(ui.addr(OFF_PATH))}">'
             f'<input type="hidden" name="token" value="{ui.esc(token)}"><input type="hidden" name="id" value="{int(p["id"])}">'
-            f'<button class="app-btn dg" type="submit" aria-label="{name} 끊기">끊기</button></form></div></details></li>')
+            f'<button class="app-btn dg" type="submit" aria-label="{name} 끊기">{ui.icon("link_off")}끊기</button></form></div></details>'
+            f'{_marks_html(p, now)}</li>')
 
 
-def settings_card(token, phones, now=None, head_tail=""):
+def push_line(phones, own):
+    """「폰 알림」 줄 → `(상태 글, 오나, 덧글, 놓는 방법 링크를 붙이나)` — 이 관제소가 폰에 알림을 어느 길로 보내나.
+    키가 있으면 직접, 없고 허가증으로 갈 폰이 있으면 팀 서버, 둘 다 없으면 안 온다. 키의 내용·프로젝트·계정은 이 줄에 오지도 않는다."""
+    team = any(p.get("push") == "on" and p.get("way") == "server" for p in phones)
+    if own:
+        note = "이 PC 의 Firebase 키로 폰에 바로 보낸다." + (" 허가증만 있는 폰은 팀 서버가 보낸다." if team else "")
+        return "이 PC 가 직접 보낸다", True, note, False
+    if team:
+        return "팀 서버가 보낸다", True, "이은 폰이 팀 서버에 로그인해 받은 허가증으로 간다.", False
+    return ("알림이 안 온다", False,
+            "이은 폰의 앱에서 팀 서버에 한 번 로그인하면 간다. 팀 서버가 없으면 이 관제소는 알림을 못 보낸다. "
+            "키 파일은 앱의 Firebase 프로젝트를 만든 사람만 이 PC 에 둔다.", True)
+
+
+def _push_html(phones, own):
+    status, ok, note, link = push_line(phones, own)
+    icon = ui.icon("notifications") if ok else ui.icon("notifications_off")
+    return (f'<div class="app-push" data-app-push><b class="app-k">폰 알림</b>'
+            f'<span class="app-st {"ok" if ok else "wr"}">{icon}{ui.esc(status)}</span>'
+            f'<p class="app-note">{ui.esc(note)}{" " + _key_link() if link else ""}</p></div>')
+
+
+def _join_html(token, join):
+    """「폰 잇기」 줄 — 못 잇는 꼴이면 까닭과 고치는 길, 아니면 단추와 닫힌 칸(`web/appqr.js` 가 펼칠 때 채운다). `join` 은 `applink.join_info()` 의 값이고
+    `None` 이면(부르는 쪽이 못 쟀다) 잇는 꼴로 그리고 서버의 답(409)이 가른다."""
+    why = (join or {}).get("why")
+    if why in JOIN_WHY:
+        what, todo = JOIN_WHY[why]
+        return ('<div class="app-join" data-app-join-bad><b class="app-k">폰 잇기</b>'
+                f'<p class="app-bad">{ui.icon("link_off")}<span><b>QR 을 띄울 수 없다</b> — {ui.esc(what)}. {ui.esc(todo)}. '
+                f'<a class="app-fix" href="{ui.esc(ui.url(_fix_href()))}">고치는 법</a></span></p></div>')
+    reasons = "".join(f' data-why-{k}="{ui.esc(a)}. {ui.esc(b)}."' for k, (a, b) in JOIN_WHY.items())
+    return (f'<div class="app-join" data-app-join data-token="{ui.esc(token)}" data-fix="{ui.esc(ui.url(_fix_href()))}"{reasons}>'
+            '<div class="app-jrow"><b class="app-k">폰 잇기</b>'
+            f'<button type="button" class="app-btn pri" data-app-open aria-expanded="false" aria-controls="app-panel" hidden>{ui.icon("qr_code_2")}QR 띄우기</button>'
+            '<noscript><p class="app-note">QR 띄우기는 스크립트가 켜져 있어야 한다</p></noscript>'
+            '<p class="app-note">팀에서 쓰는 관제소는 앱에서 로그인하면 되니 안 해도 된다</p></div>'
+            '<div class="app-panel" id="app-panel" data-app-panel hidden>'
+            '<div class="app-qrb" data-app-qr></div>'
+            '<div class="app-jbody">'
+            '<p>폰의 관제소 앱에서 <b>「PC 의 QR 찍기」</b>를 누르고 이 그림을 찍는다.</p>'
+            '<p class="app-note num" role="timer" data-app-clock></p>'
+            '<p class="app-note">카메라를 못 쓰면 앱에 이것을 적는다.</p>'
+            '<dl class="app-dl num"><dt>주소</dt><dd data-app-url></dd><dt>코드</dt><dd data-app-code></dd>'
+            '<dt>확인 글자</dt><dd data-app-print></dd></dl>'
+            '<p class="app-msg" role="status" data-app-msg hidden></p>'
+            f'<a class="app-fix" data-app-fix href="{ui.esc(ui.url(_fix_href()))}" hidden>고치는 법</a>'
+            '<div class="app-acts"><button type="button" class="app-btn" data-app-again hidden>새 그림 띄우기</button>'
+            '<button type="button" class="app-btn" data-app-close>그만</button></div>'
+            '</div></div></div>')
+
+
+def settings_card(token, phones, now=None, head_tail="", join=None, own=False):
     """설정 화면 「폰 앱」 카드(`settings_page._app_card` 가 「PC」 카드 뒤에 싣는다) — `<div class="card" id="sec-app">` 로 시작한다
-    (절 이동 칩 시험이 그 꼴만 센다). `head_tail` 은 머리 제목 뒤에 붙는 조각(이미 이스케이프한 것)."""
+    (절 이동 칩 시험이 그 꼴만 센다). `head_tail` 은 머리 제목 뒤에 붙는 조각(이미 이스케이프한 것). `join` 은 `applink.join_info()` 의 값,
+    `own` 은 이 관제소가 직접 보낼 키를 가졌나(`applink.own_push()`)."""
     head = f'<div class="card" id="sec-app"><div class="card-head"><span class="card-title">폰 앱</span>{head_tail}</div>'
     import settings_page                                     # 함수 안 — 설정 화면이 이 모듈을 부른다
     lead = f'<p class="app-lead">{settings_page.card_lead("sec-app")}</p>'
     if not phones:
         body = ('<p class="app-empty"><b>아직 이은 폰이 없다.</b></p>'
-                '<p class="app-lead">폰의 관제소 앱에서 GitHub 로 로그인하면 이어진다.</p>')
+                '<p class="app-lead">폰의 관제소 앱에서 GitHub 로 로그인하거나, 위 「폰 잇기」의 QR 을 앱으로 찍으면 이어진다.</p>')
     else:
         body = '<ul class="app-list">' + "".join(_row(token, p, now) for p in phones) + "</ul>"
-    return head + lead + f'<div class="appset">{body}</div></div>'
+    done = f'<p class="app-done" role="status" data-app-done hidden>{ui.icon("check_circle")}<span data-app-done-text></span></p>'
+    return (head + lead + f'<div class="appset">{done}{_join_html(token, join)}'
+            f'<div class="app-phones" data-app-phones>{body}</div>{_push_html(phones, own)}</div></div>')

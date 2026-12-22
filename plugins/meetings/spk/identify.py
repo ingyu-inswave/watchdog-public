@@ -14,6 +14,8 @@ import sys
 
 import numpy as np
 
+import apprec
+
 # 관제소 디렉터리(이 파일에서 spk·meetings·plugins 세 단계 위).
 _WD_DIR = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
@@ -40,7 +42,7 @@ WD_HOME = os.environ.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog")
 GALLERY_PATH = os.path.join(WD_HOME, "speaker-gallery.json")
 MATCH_LOG = os.path.join(WD_HOME, "speaker-match-log.jsonl")
 AUDIO_DIRS = [os.path.expanduser("~/stt-inbox"),
-              os.path.join(WD_HOME, "spk-audio-inbox")]
+              os.path.join(WD_HOME, apprec.INBOX_NAME)]
 AUDIO_EXTS = (".m4a", ".wav", ".mp3", ".ogg")
 MATCH_THR = 0.80      # 갤러리 매칭(클러스터 평균 코사인)
 MERGE_THR = 0.80      # 반분 코사인 미만이면 복수 인물 의심
@@ -69,6 +71,12 @@ def _stem(name):
     return s.strip()
 
 
+def match_names(meta):
+    """글의 메타 → 그 음성을 찾는 이름 (파일 이름, 회의명). 앱 녹음의 회의명은 사람이 마음대로 적은 것이라 뺀다 — 다른
+    녹음의 파일 이름과 같으면 남의 소리를 집는다. 앱 녹음의 소리는 늘 `orig_name` 으로 놓인다."""
+    return meta.get("orig_name") or "", "" if meta.get("source") == apprec.DOC_SOURCE else meta.get("title") or ""
+
+
 def resolve_audio(orig_name, title, dirs=None):
     """STT 파일명(우선)·회의명으로 음성 파일을 찾는다. 없으면 None.
 
@@ -77,13 +85,16 @@ def resolve_audio(orig_name, title, dirs=None):
     wanted = [w for w in (_stem(orig_name), _stem(title)) if w]
     if not wanted:
         return None
+    listed = []
     for d in dirs if dirs is not None else AUDIO_DIRS + REC_FOLDERS:
         try:
-            files = sorted(os.listdir(d))
+            listed += [(d, f) for f in sorted(os.listdir(d)) if f.lower().endswith(AUDIO_EXTS)]
         except OSError:
             continue
-        for f in files:
-            if f.lower().endswith(AUDIO_EXTS) and _stem(f) in wanted:
+    # 파일명을 다 본 뒤에 회의명을 본다 — 앞 폴더에 회의명과 같은 남의 파일이 있어도 자기 파일이 이긴다.
+    for want in wanted:
+        for d, f in listed:
+            if _stem(f) == want:
                 return os.path.join(d, f)
     return None
 
@@ -299,7 +310,7 @@ def run(mid, meetings_dir=None, cache_dir=None):
         return
 
     # 받는 폴더(REC_FOLDERS)가 resolve_audio 의 기본 폴더에 들어 있어 폰에서 따로 받아 올 길이 없다.
-    audio_src = resolve_audio(meta.get("orig_name", ""), meta.get("title", ""))
+    audio_src = resolve_audio(*match_names(meta))
     if audio_src is None:
         # 원본은 보존 기간(audio_ingest.RETENTION_DAYS)이 지나면 수거기가 지운다(이슈 #1946).
         # 그 뒤 재정리가 오면 이미 식별해 실명까지 붙인 결과를 no-audio 로 덮지 않는다 —

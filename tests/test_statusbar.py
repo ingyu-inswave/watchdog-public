@@ -1943,3 +1943,113 @@ def test_version_cell_stands_in_the_ops_group_after_the_team():
     ops = desk.BAR["ops"][1]
     assert ops[-1] == "ver" and ops[-2] == "conn" and sb.CELLS["ver"][0] == "/update"
     assert "tag" in open(os.path.join(os.path.dirname(sb.__file__), "assets", "msr-icons.txt"), encoding="utf-8").read().split()
+
+
+# ── 팀 갈래의 「버전」 칸과 「팀」 칸(이슈 #20574) ───────────────────────────
+
+@pytest.fixture
+def team_home(ver_home, tmp_path, monkeypatch):
+    """팀 갈래 공개 설치 r95 — 설치 기록(`team`)과 release.json. 칸은 저장값만 읽는다(`ver_home` 이 망·git 을 막는다)."""
+    home = tmp_path / "wdhome"
+    home.mkdir()
+    (home / "install.json").write_text(json.dumps({"src": "/x/clone", "channel": "team"}), encoding="utf-8")
+    _release(ver_home, 95)
+    monkeypatch.setattr(teamapi, "url", lambda: "https://team.example")
+    return ver_home
+
+
+def _team_checked(latest=97, *, server="ok", take="ok", own=None):
+    at = "2026-12-21T09:00:00+09:00"
+    updateinfo._write_check({"channel": "team", "latest": latest, "notes": None, "at": at, "error": "", "ok_at": at,
+                             "team": {"commit": "b" * 40, "own": own if own is not None else latest, "known_at": at, "server": server,
+                                      "server_error": "", "take": take, "take_error": "", "public_commit": ""}})
+
+
+def _link(conn, state):
+    tracker.setting_set(conn, teamver.KEY, json.dumps({"state": state, "since": iso(hours=2), "server": "5.96", "min": 1}))
+
+
+@pytest.mark.parametrize("kw, want, tone", [
+    ({}, "버전 r95 · 팀 버전 r97", "sb-wr"),                                          # new
+    ({"own": 96}, "버전 r95 · 팀 버전 r97", "sb-wr"),                                 # early
+    ({"server": "down"}, "버전 r95 · 팀 버전 r97", "sb-wr"),                          # srvoff-new — 서버에 안 닿아도 받을 수 있다
+    ({"take": "down"}, "버전 r95 · 팀 버전 r97 아직 못 받음", "sb-sub"),               # ghoff
+    ({"take": "down", "server": "down"}, "버전 r95 · 팀 버전 r97 아직 못 받음", "sb-sub"),   # bothoff
+    ({"take": "missing"}, "버전 r95 · 팀 버전 받을 수 없음", "sb-dg"),
+    ({"take": "mismatch"}, "버전 r95 · 팀 버전 받을 수 없음", "sb-dg"),
+    ({"latest": 94, "take": ""}, "버전 r95 · 팀 버전 r94", "sb-sub"),                  # ahead
+    ({"latest": 95, "take": ""}, "버전 r95", ""),                                     # same
+    ({"latest": 95, "take": "", "server": "down"}, "버전 r95", ""),                   # srvoff
+    ({"latest": None, "take": "", "server": "none"}, "버전 r95", ""),                 # unknown
+    ({"server": "token", "take": ""}, "버전 r95", "")])                               # token
+def test_team_version_cell_says_the_team_version(team_home, kw, want, tone):
+    _team_checked(**{"latest": 97, **kw})
+    h = line()["ver"]
+    assert text(h) == want and 'href="/update"' in h
+    # 정도 색은 한 곳에만 — 주황 sb-wr 은 받을 수 있을 때, 빨강 sb-dg 는 받을 수 없을 때, 회색 sb-sub 은 기다리면 될 때
+    assert [t for t in ("sb-wr", "sb-dg", "sb-sub") if t in h] == ([tone] if tone else [])
+    assert "새 버전 r" not in text(h)
+
+
+def test_team_version_cell_tip_speaks_team_words(team_home):
+    _team_checked(take="mismatch")
+    assert "공개 저장소의 r97 이 팀 서버가 알려 준 커밋과 다르다" in line()["ver"]
+    _team_checked(take="missing")
+    assert "공개 저장소에 그 발행이 없다" in line()["ver"]
+    _team_checked(take="down")
+    assert "공개 저장소에 닿지 못했다" in line()["ver"]
+    _team_checked()
+    assert "팀이 새 버전 r97 을 열었다" in line()["ver"] and "누르면 업데이트" in line()["ver"]
+
+
+def test_team_version_cell_blocked_picks_second_line_without_link(team_home, conn):
+    """426 은 「팀」 칸이 맡고, 「버전」 칸의 둘째 줄은 멈춤을 빼고 고른다 — 받을 수 있으면 주황, 못 받으면 그 까닭의 색."""
+    _link(conn, "blocked")
+    _team_checked()
+    assert text(line()["ver"]) == "버전 r95 · 팀 버전 r97" and "sb-wr" in line()["ver"]
+    _team_checked(take="down")
+    h = line()["ver"]
+    assert text(h) == "버전 r95 · 팀 버전 r97 아직 못 받음" and "sb-wr" not in h
+    _team_checked(latest=95, take="")
+    assert text(line()["ver"]) == "버전 r95"
+    _link(conn, "token")                                       # 끊김은 「팀」 칸이 맡고 「버전」 칸은 번호만 말한다
+    _team_checked(server="token", take="")
+    assert text(line()["ver"]) == "버전 r95"
+    _team_checked()                                            # 확인이 통한 뒤에 폐기됐어도 끊김이다 — 받을 수 있다고 말하지 않는다
+    assert text(line()["ver"]) == "버전 r95"
+    _link(conn, "ok")                                          # 200 을 받아 풀리면 팀 버전을 다시 말한다
+    assert text(line()["ver"]) == "버전 r95 · 팀 버전 r97"
+
+
+def test_team_version_cell_new_team_version_is_fresh_then_old(team_home):
+    _team_checked(latest=95, take="")
+    clock = Clock()
+    b = board(clock=clock)
+    assert "sb-fresh" not in cls(b.reply()["line"]["ver"])
+    _team_checked()
+    clock.t += 5
+    assert "sb-fresh" in cls(b.reply()["line"]["ver"])
+    clock.t += sb.FRESH_S + 5
+    assert "sb-fresh" not in cls(b.reply()["line"]["ver"])
+
+
+def test_team_channel_conn_cell_leaves_behind_to_the_version_cell(team_home, conn):
+    """팀 갈래는 「뒤처짐」을 「팀」 칸이 말하지 않는다(버전 칸이 맡는다). 멈춤·끊김은 그대로이고 끊김의 링크도 /update(결정 17)."""
+    _team_checked()
+    _link(conn, "behind")
+    assert line()["conn"] == ""
+    for state, word in (("blocked", "연결 멈춤"), ("token", "연결 끊김")):
+        _link(conn, state)
+        h = line()["conn"]
+        assert text(h) == word and "sb-stop" in cls(h) and 'href="/update"' in h
+
+
+def test_public_channel_conn_cell_still_speaks_behind_and_links_team_for_token(ver_home, conn, monkeypatch):
+    """공개 갈래(설치 기록 없음·public)는 팀 주소가 있어도 옛 칸 그대로 — 뒤처짐을 말하고 끊김은 /team 으로 잇는다."""
+    monkeypatch.setattr(teamapi, "url", lambda: "https://team.example")
+    _release(ver_home, 95)
+    _link(conn, "behind")
+    h = line()["conn"]
+    assert text(h) == "연결 뒤처짐" and 'href="/update"' in h
+    _link(conn, "token")
+    assert 'href="/team"' in line()["conn"]

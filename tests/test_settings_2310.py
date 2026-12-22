@@ -116,7 +116,7 @@ def test_changed_list_writes_only_those_keys():
     before = _rows()
     form = _f(token="T", _form="settings", _changed="launch_ctx_max", launch_model="opus", launch_ctx_max="50", issue_prio="high")
     assert settings_page.handle_save(form) == (200, "", "/settings?done=1")
-    assert _rows() == {**before, "launch.ctx_max": "50"}
+    assert _rows() == {**before, "launch.ctx_max": "50", "team.own.launch.ctx_max": "1"}     # 쓴 칸은 내가 고른 칸이다
 
 
 def test_changed_bool_and_cleared_text():
@@ -124,7 +124,7 @@ def test_changed_bool_and_cleared_text():
     before = _rows()
     # 풀린 박스와 비운 글은 폼에 안 실린다(parse_qs 가 빈 값을 버린다) — 이름이 목록에 있을 때만 쓴다
     settings_page.handle_save(_f(token="T", _form="settings", _changed="merge_auto,issue_tags"))
-    assert _rows() == {**before, "merge.auto": "0", "issue.tags": ""}
+    assert _rows() == {**before, "merge.auto": "0", "issue.tags": "", "team.own.merge.auto": "1", "team.own.issue.tags": "1"}
 
 
 def test_changed_ignores_unknown_names_and_nothing_changed_writes_nothing():

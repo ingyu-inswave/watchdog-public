@@ -345,16 +345,33 @@ def _version(conn):
     # 떠나면 서버를 더 안 불러 막힘이 풀린 것을 모른다(`teamver.band`)
     if tracker.setting_get(conn, "team.state") == "left" or link.get("state") not in LINK:
         return None
+    # 팀 갈래 설치(이슈 #20574)는 뒤처짐을 「버전」 칸의 「팀 버전 r97」이 맡는다 — 두 칸이 같은 말을 하면 못 받을 때도 주황이 남는다
+    team = updateinfo.branch()["channel"] == updateinfo.TEAM
+    if team and link["state"] == "behind":
+        return None
     level, word = LINK[link["state"]]
     label, why, cmd = teamver.words(link)
-    # 뒤처짐·멈춤은 이 관제소를 올릴 일이라 업데이트 화면으로 잇는다 — 화면 머리 띠(`teamver.band`)와 같다. 끊김은 연결 일이라 팀 화면이다
-    return _link("팀", "/team" if link["state"] == "token" else UPDATE_PATH, level, word, text=label, tip=" — ".join(x for x in (label, why, cmd) if x), why=why, cmd=cmd,
-                 on={f"team:{link['state']}": _epoch(link.get("since"))})
+    # 뒤처짐·멈춤은 이 관제소를 올릴 일이라 업데이트 화면으로 잇는다 — 화면 머리 띠(`teamver.band`)와 같다. 끊김은 연결 일이라 팀 화면이지만,
+    # 팀 갈래는 다시 잇는 길이 업데이트 화면에도 있어 거기로 잇는다(시안 결정 17)
+    return _link("팀", "/team" if link["state"] == "token" and not team else UPDATE_PATH, level, word, text=label,
+                 tip=" — ".join(x for x in (label, why, cmd) if x), why=why, cmd=cmd, on={f"team:{link['state']}": _epoch(link.get("since"))})
 
 
 UPDATE_PATH = "/update"         # 업데이트 화면(이슈 #20310) — 「버전」 칸과 팀 뒤처짐·멈춤이 잇는다
 _VER_MEMO = (None, None)        # (열쇠, (A) 배포 전 값) — `Board` 의 잠금 안에서만 쓴다
 _VER_FAIL = [None, 0.0]        # (열쇠, 못 잰 monotonic 시각) — 실패 뒤 60초 쉼
+
+
+def _ver_scene(conn, cur, chk):
+    """팀 갈래의 「버전」 칸 장면 — `updateinfo.team_case` 한 곳이 고른다(화면·띠와 같다). 멈춤(426)은 「팀」 칸이 말하니 둘째 줄을 링크 없이 다시
+    골라 쓰고, 끊김은 번호만 말한다. 저장값만 읽는다."""
+    link = ""
+    if teamapi.url() and tracker.setting_get(conn, "team.state") != "left":
+        link = teamver.state(conn).get("state") or ""
+    scene = updateinfo.team_case(cur, chk, link)
+    if scene == "blocked":
+        scene = updateinfo.team_case(cur, chk, "")
+    return "same" if scene == "token" else scene
 
 
 def _ver(conn):
@@ -395,8 +412,11 @@ def _ver(conn):
         if rel is None:
             return {"kind": updateinfo.UNKNOWN}
         chk = updateinfo.read_check()
-        return {"kind": updateinfo.PUBLIC, "number": rel["number"], "published": rel["published"], "latest": chk["latest"],
-                "at": chk["at"], "error": chk["error"]}
+        out = {"kind": updateinfo.PUBLIC, "number": rel["number"], "published": rel["published"], "latest": chk["latest"],
+               "at": chk["at"], "error": chk["error"]}
+        if b["channel"] == updateinfo.TEAM:
+            out["scene"] = _ver_scene(conn, rel["number"], chk)
+        return out
     return {"kind": updateinfo.UNKNOWN}
 
 
@@ -602,13 +622,13 @@ CELLS = {
     "sink": ("/notifications", ui.icon("notifications"), "알림"),
     "sec": (secretary_board.PATH, ui.icon("room_service"), secretary_ledger.NAME),    # 「내 몫」 끝 칸(이슈 #20111 판 3, 시안 결정 57)
     "merge": ("/merge", ui.icon("account_tree"), "머지"),
-    "sess": ("/sessions", ui.icon("hourglass_top"), "세션"),
+    "sess": ("/sessions", ui.icon("smart_toy"), "세션"),
     "batch": ("/batch", ui.icon("play_circle"), "배치"),
     "acct": ("/infra/claude", ui.icon("person"), "계정"),
     # 현황 칸은 점검 상태를 보이니 점검 탭으로, 타워 다섯 칸은 성능 탭(`/infra`)의 그 판으로 간다(이슈 #20163, 사용자 답 20163.4)
     "infra": ("/infra/check", ui.icon("monitoring"), "현황"),
     "conn": ("/team", ui.icon("sync"), "연결"),
-    "ver": (UPDATE_PATH, ui.icon("tag"), "버전"),        # 이 관제소의 버전(이슈 #20310, 판단 26) — 늘 선다
+    "ver": (UPDATE_PATH, ui.icon("deployed_code"), "버전"),        # 이 관제소의 버전(이슈 #20310, 판단 26) — 늘 선다
     "cpu": ("/infra#cpu", "", "CPU"),
     "load": ("/infra#cpu", "", "부하"),
     "temp": ("/infra#cpu", "", "온도"),
@@ -857,6 +877,36 @@ def _ver_when(at):
     return (d.astimezone() if d.tzinfo is not None else d).strftime("%m-%d %H:%M")
 
 
+_TEAM_VER_TIP = {
+    "new": "팀이 새 버전 r{n} 을 열었다 — 이 관제소는 r{cur}", "early": "팀이 새 버전 r{n} 을 열었다 — 이 관제소는 r{cur}(팀 서버는 아직 그 버전으로 돌지 않는다)",
+    "srvoff-new": "팀 버전 r{n} 을 받을 수 있다 — 이 관제소는 r{cur}(팀 서버에는 닿지 못했다)",
+    "ghoff": "팀 버전 r{n} 을 아직 받을 수 없다 — 공개 저장소에 닿지 못했다",
+    "bothoff": "팀 버전 r{n} 을 아직 받을 수 없다 — 팀 서버와 공개 저장소에 닿지 못했다",
+    "missing": "팀 버전 r{n} 을 받을 수 없다 — 공개 저장소에 그 발행이 없다",
+    "mismatch": "팀 버전 r{n} 을 받지 않는다 — 공개 저장소의 r{n} 이 팀 서버가 알려 준 커밋과 다르다",
+    "ahead": "팀 버전 r{n} 보다 앞선 버전이다", "same": "팀 버전과 같다", "srvoff": "팀 서버에 닿지 못했다 — 마지막으로 안 팀 버전과 같다",
+    "unknown": "팀 버전을 아직 모른다"}
+
+
+def _c_ver_team(v, tip, seen, miss, go, fresh):
+    """팀 갈래의 「버전」 칸(이슈 #20574, 시안 `decisions.md` 3절) — 「r95 · 팀 버전 r97」(주황, 받을 수 있다) · 「팀 버전 r97 아직 못 받음」(회색, 기다리면 된다) ·
+    「팀 버전 받을 수 없음」(빨강) · 앞서면 「r100 · 팀 버전 r95」(회색) · 그 밖은 번호만."""
+    cur, latest, scene = v["number"], v["latest"], v["scene"]
+    say = _TEAM_VER_TIP.get(scene, "").format(n=latest, cur=cur)
+    tip += (f". {say}" if say else ". 최신 버전을 아직 확인하지 않았다") + seen + miss + go
+    head = _n(f"r{cur} ·")
+    if scene in ("new", "early", "srvoff-new"):
+        return _cell("ver", tip, head + _val(f"팀 버전 r{latest}", "warn"), fresh=fresh("ver", {f"팀 r{latest}": None}))
+    fresh("ver", {})
+    if scene in ("ghoff", "bothoff"):
+        return _cell("ver", tip, head + _sub(f"팀 버전 r{latest} 아직 못 받음"))
+    if scene in ("missing", "mismatch"):
+        return _cell("ver", tip, head + _val("팀 버전 받을 수 없음", "stop"))
+    if scene == "ahead":
+        return _cell("ver", tip, head + _sub(f"팀 버전 r{latest}"))
+    return _cell("ver", tip, _n(f"r{cur}"))
+
+
 def _c_ver(v, now, fresh):
     """「버전 main 17d8e5b8 · 배포 전 7」·「버전 r80 · 새 버전 r82」·「버전 모름」(판단 26). 누르면 업데이트 화면이다."""
     go = ". 누르면 업데이트"
@@ -880,6 +930,8 @@ def _c_ver(v, now, fresh):
         checked = _ver_when(v["at"])
         miss = f". 최신 버전 확인 못 함 — {v['error']}" if v["error"] else ""
         seen = f"(확인 {checked})" if checked else ""
+        if v.get("scene"):
+            return _c_ver_team(v, tip, seen, miss, go, fresh)
         if latest is not None and latest > cur:
             new = fresh("ver", {f"r{latest}": None})
             return _cell("ver", tip + f". 새 버전 r{latest} 있음 — 이 관제소는 r{cur}{seen}{miss}" + go,

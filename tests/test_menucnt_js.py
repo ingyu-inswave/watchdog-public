@@ -836,8 +836,9 @@ def test_talk_count_and_fresh_ride_the_reply():
 def test_fresh_of_follows_the_remembered_scope():
     held = '{at: 1, n: {"/talk": 0}, fresh: {"/talk": ["aa"]}%s}'
     assert _pure(f"P.freshOf({held % ''}, '/talk')") is True                       # 전체 — 어느 범위든
-    assert _pure(f"P.freshOf({held % ', s: \"aa\"'}, '/talk')") is True
-    assert _pure(f"P.freshOf({held % ', s: \"bb\"'}, '/talk')") is False         # 다른 저장소의 새 답은 이 메뉴가 말하지 않는다
+    aa, bb = held % ', s: "aa"', held % ', s: "bb"'
+    assert _pure(f"P.freshOf({aa}, '/talk')") is True
+    assert _pure(f"P.freshOf({bb}, '/talk')") is False                            # 다른 저장소의 새 답은 이 메뉴가 말하지 않는다
     assert _pure("P.freshOf({at: 1, n: {}}, '/talk')") is False
     assert _pure(f"P.freshOf({held % ''}, '/issues')") is False
 

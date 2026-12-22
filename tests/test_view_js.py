@@ -167,6 +167,21 @@ def test_set_fz_uses_form_key():
     assert r["got"]["phone"] is True and r["got"]["fz_desk"] == 14
 
 
+def test_take_applies_a_server_value_without_sending():
+    """설정 화면에서 팀 값을 걸거나 풀어 새로 선 값(이슈 #20575) — 이 창에 걸고 보내지 않는다. 못 남긴 표시는 지운다. 그 뒤 앞 값을
+    다시 고르면 남긴다. 잠긴 키와 모르는 키·값은 버린다."""
+    r = _run("wdView.take('view.theme', 'term-dark'); wdView.take('view.fz_desk', '18')")
+    assert r["a"]["data-theme"] == "term-dark" and r["st"]["--fz"] == "18px" and r["calls"] == [] and r["store"]["theme"] == "term-dark"
+    r = _run("wdView.take('view.theme', 'term-dark'); wdView.setTheme('default')")
+    assert _bodies(r) == ["token=TK&view_theme=default"]
+    r = _run("mode = 'reject'; wdView.setTheme('term-hc'); await settle(); wdView.take('view.theme', 'term-dark')")
+    assert r["store"]["pending"] == [] and r["store"]["theme"] == "term-dark"
+    r = _run("wdView.take('view.theme', '없는것'); wdView.take('theme', 'term-dark'); wdView.take('view.x', '1')")
+    assert r["a"]["data-theme"] == "default"
+    r = _run("wdView.take('view.theme', 'term-dark')", attrs={"data-view-lock": "view.theme"})
+    assert r["a"]["data-theme"] == "default"
+
+
 def test_failure_keeps_value_and_pending():
     r = _run("mode = 'reject'; wdView.setTheme('term-dark')")
     assert r["a"]["data-theme"] == "term-dark"

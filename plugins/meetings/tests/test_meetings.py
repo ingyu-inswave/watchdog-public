@@ -1378,6 +1378,9 @@ def test_run_failed_matrix(monkeypatch, tmp_path):
     assert meetings.run_failed(fresh, set()) is False               # 발사 직후 유예
     bad = {**meta, "run": {**meta["run"], "rc": 2}}
     assert meetings.run_failed(bad, None) is True                   # 발사 자체가 실패
+    nameless = {**meta, "run": {"label": "", "at": 1, "rc": 1}}
+    assert meetings.run_failed(nameless, set()) is True             # 이름이 붙기 전에 졌다
+    assert meetings.run_failed({**meta, "run": {"label": "", "at": 1, "rc": None}}, set()) is False     # 떴는지 모른다
 
 
 def test_live_run_labels_sees_a_named_process(monkeypatch):
@@ -1593,3 +1596,9 @@ def test_spk_scripts_cd_to_own_dir(tmp_path, name):
                            capture_output=True, text=True, timeout=30)
         assert p.returncode == 0, p.stderr
         assert p.stdout.strip() == str(meet.resolve())
+
+
+def test_source_is_shown_in_words():
+    """회의록과 메모 화면이 `app` 같은 저장 값을 그대로 보이지 않는다."""
+    assert [meetings.source_word({"source": x}) for x in ("app", "audio", "file", "paste", "옛값", None)] == \
+        ["폰 앱", "녹음", "파일", "붙여 넣기", "옛값", ""]

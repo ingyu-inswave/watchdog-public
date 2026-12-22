@@ -176,7 +176,7 @@ def test_menu_has_the_chat_lines_and_no_issue_lines(tmp_path, monkeypatch):
     menu = page[page.index('<div class="tk-menu"'):]
     menu = menu[:menu.index("<div class=\"sc-body\"")]
     ops = re.findall(r'data-pc-op="(\w+)" data-pc-url="([^"]+)"', menu)
-    assert [o for o, _u in ops] == ["pin", "rename", "promote", "place", "archive"]
+    assert [o for o, _u in ops] == ["pin", "rename", "promote", "archive", "delete", "place"]        # 보관은 맨 위 묶음(이슈 #20618), 지우기는 숨어 있다
     assert all(u == f"/talk/{iid}/{o}" for o, u in ops)
     for name in ("고정", "이름 바꾸기", "이슈로 바꾸기", "보관", "다른 폴더에서 새로 시작", "모델 바꾸기", "새 세션으로 넘어가기", "세션 끄기"):
         assert f'<span class="l">{name}</span>' in menu
@@ -185,6 +185,7 @@ def test_menu_has_the_chat_lines_and_no_issue_lines(tmp_path, monkeypatch):
     conn.execute("UPDATE plain_chat SET archived_at=? WHERE issue_id=?", (tk.loc(0), iid))
     conn.commit()
     ops = re.findall(r'data-pc-op="(\w+)"', _page(iid))
+    assert re.search(r'data-pc-op="delete"[^>]*', page)[0] and re.search(r'hidden data-pc-op="delete"', page) and not re.search(r'hidden data-pc-op="delete"', _page(iid))
     assert "unpin" in ops and "unarchive" in ops and "pin" not in ops and "archive" not in ops
 
 

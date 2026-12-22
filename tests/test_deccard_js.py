@@ -572,3 +572,41 @@ def test_fold_key_a_goes_to_the_ask_card_on_an_ask_issue():
     assert "a.tk-ask" in blk and "act === 'ask'" in blk
     click = js[js.index("/* 여는 길 — 띠(`#dec`)"):js.index("if ((b = t.closest('.dc-out'))")]
     assert "a.tk-ask" in click and "!card" in click
+
+
+# ---- 승인 카드의 「고칠 곳을 적는다」(이슈 #20611) — 글·파일 없이는 안 나간다 ----------------
+
+_FIX = {"did": "14", "kind": "opt", "sug": "", "sq": "", "nq": 1, "fix": "2"}
+
+
+def _fix(entries, o):
+    return _call(f"(function(){{var s = C.pick({json.dumps(_FIX)}, {json.dumps(entries)}, {json.dumps(o)});"
+                 f"var mode = C.modeOf(s, {{chosen: '', touched: true}});"
+                 f"return {{done: C.complete(s), L: C.goLabel(s, {{draft: !!(s.text || s.imgs), mode: mode}}), hint: C.hintOf(s),"
+                 f" fields: C.fields({json.dumps(_FIX)}, s, {{mode: mode, text: {json.dumps('머리글' if o.get('text') else '')}}}),"
+                 f" now: C.nowOf(s, {{heads: ['고칠 곳을 적는다'], mode: mode, text: s.text}})}};}})()")
+
+
+def test_the_fix_choice_without_text_is_locked_and_asks_for_the_text():
+    got = _fix([["d14_opt", "2"]], {})
+    assert got["done"] is False and got["L"] == {"t": "고칠 곳을 적는다", "off": True} and got["hint"] == "고칠 곳"
+    assert got["now"] == {"l": "", "a": "고칠 곳을 적는다", "p": ""}
+
+
+def test_the_fix_choice_with_text_or_a_file_can_be_sent():
+    got = _fix([["d14_opt", "2"]], {"text": True})
+    assert got["done"] is True and got["L"] == {"t": "고른 대로 답하기", "off": False}
+    assert got["fields"] == [["opt", "2"], ["text", "머리글"]]
+    assert _fix([["d14_opt", "2"]], {"imgs": 1})["done"] is True
+    assert _fix([["d14_opt", "1"]], {})["L"] == {"t": "고른 대로 답하기", "off": False}
+
+
+def test_the_shared_panel_holds_the_fix_choice_until_there_is_text():
+    src = _HARNESS + str(ui.DECSEND_JS) + str(ui.DECPANEL_JS) + "\nvar P = window.esqDecPanel;\n"
+    body = """var m = %s, look = function(e){ var b = P.state(m, e); return {L: P.label([b]),
+      posts: P.posts([m], e, 'T', 7, 'now').map(function(p){ return p.data; })}; };
+console.log(JSON.stringify([look([['d14_opt', '2']]), look([['d14_opt', '2'], ['note', 'x']]), look([['d14_opt', '1']])]));""" % json.dumps(_FIX)
+    empty, noted, yes = _node(src + body)
+    assert empty == {"L": {"text": "고칠 곳을 적는다", "disabled": True}, "posts": []}
+    assert noted["L"]["disabled"] is False and "d14_opt=2&d14_text=x" in noted["posts"][0]
+    assert yes["L"]["disabled"] is False and "d14_opt=1" in yes["posts"][0]

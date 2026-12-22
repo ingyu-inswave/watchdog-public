@@ -397,8 +397,8 @@ def _direct_tail(counts):
             f'{ui.esc(todos_model.DIRECT_TAIL.format(n=n))}</a></p>')
 
 
-# 0건(점검표 12, 구현자 몫) — 표 머리 없이 다음에 할 일 한 줄. 새 이슈는 셸의 빠른 액션 「새 이슈」로 만든다.
-EMPTY_ALL = "맡길 거리가 없다 — 새 일은 빠른 액션 「새 이슈」로 담는다"
+# 0건(점검표 12, 구현자 몫) — 표 머리 없이 한 줄과 「새 이슈」 단추(이슈 #20506).
+EMPTY_ALL = "맡길 거리가 없다"
 
 
 def _total(m):
@@ -441,7 +441,8 @@ def render_list(m, *, token, more=False, bundle=None):
     tidy_rows, other_rows = m.get("tidy") or [], m.get("other") or []
     tail = _direct_tail(counts)
     if not (ready_rows or tidy_rows or other_rows or m.get("bundles")):
-        empty = f'<div class="dlg-empty dlg-none"><p>{ui.esc(EMPTY_ALL)}</p>{tail}</div>'
+        import newissue          # 늦은 import — newissue 가 issues 를 싣는다
+        empty = f'<div class="dlg-empty dlg-none"><p>{ui.esc(EMPTY_ALL)}</p>{ui.empty_act(newissue.button(empty=True))}{tail}</div>'
         return f'<div class="dlg dlg-l"{attrs}>{head}{pending}{m.get("note") or ""}{empty}{foot}</div>'
 
     fill = _fill_target(m)

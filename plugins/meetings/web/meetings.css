@@ -8,6 +8,14 @@
 .mt-head .mt-run,.mt-row .mt-run{color:var(--muted)}
 .mt-head .mt-done,.mt-acts .mt-done,.mt-tools .mt-done,.mt-row .mt-done{color:var(--ok)}
 
+/* ── 폰에서 받은 녹음 ── 목록 위 카드. 줄은 셸의 `.row` 이고, 설치 명령은 길어 줄을 바꾼다 */
+.mt-rec{border-radius:8px;box-shadow:none}
+.mt-rec .meta{margin-top:4px;word-break:keep-all}
+.mt-rec .row-name{overflow-wrap:anywhere}
+.mt-rec .row form{flex:none;margin:0}
+.mt-cmd{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}
+.mt-cmd code{flex:1 1 240px;min-width:0;overflow-wrap:anywhere}
+
 /* ── 도구 줄 ── 차례 · 거르기 칸 · 오른쪽 끝에 총수와 STT 업로드 */
 .mt-n{flex:none;margin-left:auto;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
 /* 아이콘만 단추(단추 규칙 1-3, 이슈 #20278) — 마우스 32 · 터치 44 정사각 */

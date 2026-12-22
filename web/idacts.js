@@ -45,7 +45,7 @@
   function sync(){
     var go=target('go'),pin=target('pin'),want=[];
     if(go){
-      var name=go.getAttribute('data-pact-name')||'',ic=go.getAttribute('data-pact-icon')||'call_split';
+      var name=go.getAttribute('data-pact-name')||'',ic=go.getAttribute('data-pact-icon')||'flag';
       if(!pool.go)pool.go=make('go',name,ic);else paint(pool.go,name,ic);
     }
     if(!pool.done&&target('done'))pool.done=make('done',MADE.done[0],MADE.done[1]);

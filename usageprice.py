@@ -7,7 +7,7 @@
 - 같은 모델의 행이 여럿이면 `day` 이하에서 가장 늦은 시작일의 행을 쓴다(`''` 은 처음부터).
 - 사이트 설정 `[usage.prices.<모델>]` 이 코드 표를 덮는다 — 다섯 항목이 모두 0 이상의 수일 때만 쓰고, 덮으면 날짜와
   10만 구분 없이 그 값 하나다. 못 쓰는 항목은 코드 표로 돌아가고 `problems()` 가 까닭을 말한다.
-- 빠른 모드(`fast`)는 표준 단가의 두 배다(공식 표: opus 5.5 8/40, fable 5.2 16/80).
+- 빠른 모드(`fast`)는 표준 단가의 두 배다(공식 표: opus 5.6·5.5 8/40, fable 5.2 16/80).
 - haiku 5.5 는 프롬프트(입력 + 캐시 쓰기 + 캐시 읽기)가 10만 토큰을 넘으면 다섯 배 단가라 `over100k` 로 부른다.
 """
 import re
@@ -35,6 +35,7 @@ PRICES = (
     ("claude-mythos-5-1", "", Rate(10, 12.5, 20, 0.25, 50), None),
     ("claude-fable-5", "", Rate(10, 12.5, 20, 1, 50), None),
     ("claude-mythos-5", "", Rate(10, 12.5, 20, 1, 50), None),
+    ("claude-opus-5-6", "", Rate(4, 5, 8, 0.20, 20), None),
     ("claude-opus-5-5", "", Rate(4, 5, 8, 0.20, 20), None),
     ("claude-opus-5", "", Rate(5, 6.25, 10, 0.50, 25), None),
     ("claude-opus-4-8", "", Rate(5, 6.25, 10, 0.50, 25), None),
@@ -43,6 +44,7 @@ PRICES = (
     ("claude-opus-4-5", "", Rate(5, 6.25, 10, 0.50, 25), None),
     ("claude-opus-4-1", "", Rate(15, 18.75, 30, 1.5, 75), None),
     ("claude-opus-4", "", Rate(15, 18.75, 30, 1.5, 75), None),
+    ("claude-sonnet-5-6", "", Rate(2, 2.5, 4, 0.10, 10), None),
     ("claude-sonnet-5-5", "", Rate(2, 2.5, 4, 0.10, 10), None),
     ("claude-sonnet-5", "", Rate(2, 2.5, 4, 0.20, 10), None),
     ("claude-sonnet-4-6", "", Rate(3, 3.75, 6, 0.30, 15), None),

@@ -437,7 +437,7 @@ def test_view_set_marks_the_root_and_both_handles():
       w.win.talkView.set('b'); r.api = [tvs(o), m.store['talk:view']];
       return r;""", _VIEW)
     assert r["boot"] == [["tv-a"], ["false", "false", "true"], "unfold_more", "도구 보기: 전부 펼침 — 누르면 묶음", "도구 보기: 전부 펼침 — 누르면 묶음"]
-    assert r["set"] == [["tv-l"], ["false", "true", "false"], "format_list_bulleted", "도구 보기: 줄마다 — 누르면 전부 펼침", "도구 보기: 줄마다 — 누르면 전부 펼침", "l"]
+    assert r["set"] == [["tv-l"], ["false", "true", "false"], "density_small", "도구 보기: 줄마다 — 누르면 전부 펼침", "도구 보기: 줄마다 — 누르면 전부 펼침", "l"]
     assert r["cyc"] == [["tv-a"], ["false", "false", "true"], "unfold_more", "도구 보기: 전부 펼침 — 누르면 묶음", "도구 보기: 전부 펼침 — 누르면 묶음", "a"]
     assert r["bad"] == ["tv-a"]
     assert r["api"] == [["tv-b"], "b"]

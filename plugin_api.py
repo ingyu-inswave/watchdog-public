@@ -52,17 +52,14 @@ def api_problem(value):
 
 
 def setting(spec):
-    """설정 항목의 지금 값. 설정 표에 실린 항목이면 `defaults.get`, 아니면 `setting` 표의 저장 글을 `spec` 으로 재서
-    못 쓰는 글이거나 행이 없으면 `spec.default` 다."""
+    """설정 항목의 지금 값 — 차례는 잠금·내 값·팀 기본값·공장값이다(`defaults.resolve_spec`, 이슈 #20575). 콘솔 밖 프로세스(5분 일)에는
+    플러그인 칸이 설정 표에 안 실리지만 같은 차례로 읽는다 — 저장 글을 바로 읽으면 화면은 팀 값인데 일은 내 값으로 돈다.
+    못 쓰는 글이거나 아무 데도 값이 없으면 `spec.default` 다."""
     import defaults
     import tracker
     conn = tracker.connect()
     try:
-        try:
-            defaults.spec(spec.key)
-        except KeyError:
-            return defaults.coerce_spec(spec, tracker.setting_get(conn, spec.key, None))
-        return defaults.get(conn, spec.key)
+        return defaults.resolve_spec(conn, spec).value
     finally:
         conn.close()
 

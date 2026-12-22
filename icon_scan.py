@@ -46,13 +46,16 @@ def _constant_icons(nav=True):
     """상수 테이블의 아이콘 열. `nav=False` 면 `nav_icons()` 를 뺀 나머지 테이블만 본다(그물 ④)."""
     import codeview
     import dash_model
+    import factory_view
     import flow_view
     import console  # noqa: F401 — import 가 켠 플러그인의 메뉴를 SUBNAV 에 넣는다(아래 셋째 열)
     import issues
     import links
+    import merge_queue
     import merge_rows_view
     import notifications
     import pace
+    import pc_view
     import perf_view
     import plainlist
     import repos_page
@@ -62,6 +65,7 @@ def _constant_icons(nav=True):
     import settings_page
     import skyline_page
     import talkview
+    import teamset_view
     import ui
     import update_page
     # `SHEET_JS`(이슈 #522)는 아이콘을 `ic('이름')` 헬퍼로 조립한다 — `RE_CALL`
@@ -115,8 +119,13 @@ def _constant_icons(nav=True):
             | {ic for _k, _n, ic, _t in retention_clean_page.ACTS}
             # 설정 화면 필터 메뉴 「절로 가기」와 폰 ＋ 칸(이슈 #20485 6-1) — `FMenuItem` 의 아이콘 열과 `acts` 튜플의 셋째 열이라 정규식이 못 본다.
             | {settings_page.ACT_TOC[2]}
+            # 설정 화면 칸의 팀 줄(이슈 #20575) — 폰 「이 화면」 두 칸은 `acts` 튜플의 셋째 열이고, 팀 줄의 상태 아이콘은 `teamset_view.line` 이 변수로 그린다.
+            | {teamset_view.ACT_TEAM[2], teamset_view.ACT_PORTAL[2], "lock", "group", "check_circle"}
+            | {factory_view.ACT_ICON}           # 설정 화면 폰 「이 화면」의 「담은 공장값」 칸(이슈 #20509)
             # 처리량 단계 「이 화면」 칸(이슈 #20511 판 2) — `page(acts=…)` 튜플의 아이콘 열
             | {ic for _k, _n, ic, _t in pace.LIMIT_ACTS}
+            # 수리 세션 「고치는 연장」(이슈 #20504) — 알약 표·확인 폼 인자·PC 상태 튜플이라 정규식이 못 본다(`handyman` 이 폰트에서 빠진다)
+            | {merge_queue.REPAIR_ICON, pc_view.FIX_ICON}
             | {perf_view.ACT_ICON}              # 성능 탭 「이 화면」의 PC 칸(이슈 #20559)
             # 대화 목록 행의 상태 아이콘(이슈 #20544) — `plainlist.STATES` 튜플의 둘째 열. 상태 점인 줄은 이름이 없다.
             | {ic for _w, ic in plainlist.STATES.values() if ic}

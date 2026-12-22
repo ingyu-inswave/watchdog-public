@@ -332,7 +332,7 @@ def test_sheet_words_and_limits_and_launch_line(conn):
     html = newissue.block("TOK", "/issues")
     for w in ("첫 줄은 제목, 둘째 줄부터는 세션이 처음 읽을 말", "닫기 — 쓰던 글과 첨부는 남는다", "파일 넣기",
               "한 파일 200MB, 한 번에 300MB까지", "다른 방식으로 담기", "다듬어 담기", "클로드에게 맡기고 담기",
-              "세션은 설정의 띄우기 기본값(지금 opus · high)으로 뜨고, 뜨면 대화 면으로 간다.",
+              "세션은 설정의 띄우기 기본값(지금 opus · high · 머지 전 확인)으로 뜨고, 뜨면 대화 면으로 간다.",
               "담기만", "담고 세션 시작", 'name="launch" value="1"', 'name="refine" value="1"', 'name="to_claude" value="1"',
               'type="file" name="files" multiple'):
         assert w in html, w
@@ -379,7 +379,7 @@ def _sheet(p, tails=None):
 def test_안_채운_판은_종전과_바이트까지_같다():
     """이슈 화면의 판은 저장소 줄을 얹기 전(2ecc586)에 찍은 지문 그대로다. 판을 일부러 고치는 날 새로 찍는다."""
     html = newissue.sheet("TOK", "/issues", defaults.factory("launch"))
-    assert hashlib.sha256(html.encode()).hexdigest() == "ee48b34726e766635185851d9e02345a4846bee13c900c9a429ca3339c957b1e"
+    assert hashlib.sha256(html.encode()).hexdigest() == "9f73821c05c4263b4c8288c5757059c185997c465832b6760b9ff4d9a3061ea5"
     for mark in ("data-ni-preset", "data-ni-pc", 'name="repo"', 'name="home"', "rk-"):
         assert mark not in html
     # 이슈 화면의 판(`block`)은 이제 「안 정함」 저장소 접이와 그 스타일을 늘 싣는다(이슈 #20179 판 2 갈림길 5) — `sheet` 에 `pick` 을
@@ -608,7 +608,16 @@ def test_pure_title_of_follows_inbox_split():
 def test_launch_line_without_effort():
     d = defaults.factory("launch")
     assert d["launch.model"] == "opus" and d["launch.effort"] == "-"
-    assert "(지금 opus)으로 뜨고" in newissue._launch_line(d)          # effort 가 '-'(지정 안 함)면 모델만
+    assert "(지금 opus · 머지 전 확인)으로 뜨고" in newissue._launch_line(d)          # effort 가 '-'(지정 안 함)면 모델만
+
+
+@pytest.mark.parametrize("mode, perm, want", [
+    ("do", "-", ""), ("probe", "-", " · 조사만"), ("design", "-", " · 설계까지"), ("approve", "-", " · 설계 확인"),
+    ("review", "-", " · 머지 전 확인"), ("review", "plan", " · 설계까지"), ("probe", "plan", " · 조사만")])
+def test_launch_line_names_the_direction(mode, perm, want):
+    """「처리」는 안 적는다(이슈 #20611). 권한 모드 plan 이면 실제로 뜨는 방향인 「설계까지」다."""
+    line = newissue._launch_line({**defaults.factory("launch"), "launch.mode": mode, "launch.perm_mode": perm})
+    assert f"(지금 opus{want})으로 뜨고" in line
 
 
 def test_launch_line_stay_branch():

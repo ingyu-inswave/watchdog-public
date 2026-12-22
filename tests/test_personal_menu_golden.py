@@ -35,10 +35,11 @@ import console, hotkeys, keys_page, palette, tracker, ui, config
 
 ASSET = re.compile(r"/assets/([A-Za-z0-9_-]+)\.[0-9a-f]{12}\.([a-z]+)")
 BOOT = re.compile(r'data-fresh-boot="[0-9a-f]+"')   # 기동마다 새 id(changes.BOOT, 이슈 #20004)
+HOST = re.compile(r'data-app-host="[^"]+"')         # 이름표의 PC 이름은 기계마다 다르다(이슈 #20594 판 2)
 
 
 def norm(s):
-    return BOOT.sub('data-fresh-boot="BOOT"', ASSET.sub(r"/assets/\1.\2", s))
+    return HOST.sub('data-app-host="HOST"', BOOT.sub('data-fresh-boot="BOOT"', ASSET.sub(r"/assets/\1.\2", s)))
 
 
 out = {}

@@ -26,6 +26,7 @@
 /* 높이는 글자를 따른다 — 32px 고정이면 171% 에서 글자가 상자 밖으로 5px 나간다(이슈 #20410 실측). 100% 이하는 오늘 32px */
 .gb-app .gb-btn{display:inline-flex;align-items:center;gap:4px;height:max(32px, calc(32px * var(--uz, 1)));padding:0 12px;border-radius:6px;position:relative;
   border:1px solid var(--control-border);background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap;font-size:calc(14px * var(--uz, 1))}
+.gb-app a.gb-btn{text-decoration:none}
 .gb-app .gb-btn:hover{background:var(--surface-2)}
 .gb-app .gb-btn[disabled]{color:var(--muted);border-color:var(--border);background:var(--surface-2);cursor:not-allowed}
 /* 채운 단추 — 미리보기 상자의 실행 하나에만(판단 5·점검표 8). 막혔으면 꺼진 회색 */

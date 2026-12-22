@@ -257,7 +257,7 @@ def _compare_html(claimed, committed):
                 if more else "")
     return (f'<p class="meta">{ui.icon("description")} 리포트가 말한 파일: '
             f'{ui.esc(c1)}</p>' + _fold(claimed[CLAIMED_SHOW:])
-            + f'<p class="meta">{ui.icon("call_split")} 이 회차가 만진 파일: '
+            + f'<p class="meta">{ui.icon("difference")} 이 회차가 만진 파일: '
             f'{ui.esc(c2)}</p>' + _fold(committed[CLAIMED_SHOW:]))
 
 
@@ -395,7 +395,7 @@ def round_parts(conn, iid, s, commit_rows, rep_rows, evid_rows):
 
     키: diff(범위 diff 링크 문단), compare(나란히 놓기), evidence(증적 목록), verdict(남은 판정 한 줄)."""
     url = range_url(commit_rows)
-    diff = (f'<p><a href="{ui.addr(url)}">{ui.icon("call_split")} 이 회차가 '
+    diff = (f'<p><a href="{ui.addr(url)}">{ui.icon("difference")} 이 회차가 '
             f'만진 코드 보기 ({len(commit_rows)}건)</a></p>' if url else "")
     return {"diff": diff,
             "compare": _compare_html(claimed_paths(_report_texts(conn, iid, rep_rows)),

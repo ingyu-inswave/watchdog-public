@@ -40,6 +40,7 @@ def conn():
     team_fixture.joined(c)
     team_fixture.team_issue(c, TEAM, title="팀", assignee="alice", size="S")
     tracker.setting_set(c, "team.caught_up", "1")
+    tracker.setting_set(c, "team.srv.cs_api", "ok")      # 팀 값 사본 채우기(`teamset.fill`)는 `test_teamset.py` 가 잰다 — 여기서는 바퀴의 망 차례만 센다
     yield c
     c.close()
 

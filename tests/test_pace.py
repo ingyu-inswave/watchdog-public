@@ -263,6 +263,79 @@ def test_scale_by_level():
     assert (pace.scale("high", 7), pace.scale("high", 6), pace.scale("low", 1)) == (7, 6, 1)    # 기준 7 이상이면 높음은 기준 그대로
 
 
+def test_scale_takes_the_picked_number_but_keeps_the_order():
+    """사람이 정한 수(이슈 #20610) — 높음은 6보다 커도 되고, 낮음 ≤ 보통 ≤ 높음은 셈이 지킨다. 보통·멈춤·끈 대기열은 안 탄다."""
+    p = {"low": 1, "high": 9}
+    assert [pace.scale(lv, 3, p) for lv in pace.LEVELS] == [0, 1, 3, 9]
+    assert pace.scale("low", 3, {"low": 8}) == 3 and pace.scale("high", 5, {"high": 2}) == 5       # 어긋난 값은 보통 값
+    assert [pace.scale(lv, 0, p) for lv in pace.LEVELS] == [0, 0, 0, 0]
+    assert pace.scale("low", 3, {"high": 9}) == 2 and pace.scale("high", 3, {"low": 1}) == 6       # 안 정한 쪽은 오늘 셈
+
+
+def test_picked_numbers_reach_the_cap_and_the_screen(conn):
+    """실제 상한(`cap`)과 화면 값(`current().caps`)이 모든 단계에서 같고, 자동이 고른 높음도 같은 수를 쓴다. 두 갈래는 따로다."""
+    for k, v in (("launch.queue_high", "9"), ("launch.spawn_high", "7"), ("launch.queue_low", "1")):
+        tracker.setting_set(conn, k, v)
+    for lv in pace.LEVELS:
+        tracker.setting_set(conn, "launch.pace", lv)
+        cur = pace.current(conn, NOW)
+        assert cur.caps(lv) == (cur.queue, cur.spawn) == (pace.cap(conn, "queue"), pace.cap(conn, "spawn"))
+    assert (cur.queue, cur.spawn) == (9, 7) and cur.caps("low") == (1, 1) and cur.caps("mid") == (3, 2)
+    assert (pace.cap(conn, "queue", human=True), pace.cap(conn, "queue", human=True, lv="low")) == (9, 3)   # 사람 손은 기준 밑으로 안 내려간다
+    tracker.setting_set(conn, "launch.pace", "auto")
+    pace._append(pace.Change(NOW, "auto", "mid", "high", "auto", "auto", "넉넉하다"), now=NOW)
+    assert pace.cap(conn, "queue") == 9 and pace.current(conn, NOW).queue == 9
+    tracker.setting_set(conn, "launch.queue_cap", "0")
+    assert pace.cap(conn, "queue") == 0 and pace.cap(conn, "queue", human=True) == 0
+
+
+def test_high_can_be_opened_without_a_limit_while_memory_lasts(conn, monkeypatch):
+    """무제한(이슈 #20610, 대화 c3043fa5a) — 고른 갈래의 높음만 풀린다. 메모리가 모자라면 정한 수, 끈 대기열은 0, 다른 단계는 그대로다."""
+    tight = [False]
+    monkeypatch.setattr(pace, "mem_tight", lambda: tight[0])
+    tracker.setting_set(conn, "launch.pace", "high")
+    tracker.setting_set(conn, "launch.queue_high", "9")
+    got = {}
+    for v in ("none", "queue", "spawn", "both"):
+        tracker.setting_set(conn, "launch.high_open", v)
+        got[v] = tuple(pace.count(pace.cap(conn, k), "개") for k in ("queue", "spawn"))
+    assert got == {"none": ("9개", "4개"), "queue": ("무제한", "4개"), "spawn": ("9개", "무제한"), "both": ("무제한", "무제한")}
+    cur = pace.current(conn, NOW)
+    assert cur.caps("high") == (pace.UNLIMITED,) * 2 and cur.caps("mid") == (3, 2) and cur.caps("low") == (2, 1) and not cur.open_held
+    tight[0] = True
+    assert (pace.cap(conn, "queue"), pace.cap(conn, "spawn")) == (9, 4) and pace.current(conn, NOW).open_held
+    tight[0] = False
+    tracker.setting_set(conn, "launch.queue_cap", "0")
+    assert pace.cap(conn, "queue") == 0
+
+
+def test_tick_cap_bounds_an_open_tick_but_never_below_the_typed_number(conn, monkeypatch):
+    """무제한의 tick 몫(이슈 #20610) — 시작할 때 산 수에 넷을 더한 데까지, 다만 정한 수보다 좁아지지는 않는다. 무제한이 아니면 `cap` 그대로다."""
+    monkeypatch.setattr(pace, "mem_tight", lambda: False)
+    tracker.setting_set(conn, "launch.pace", "high")
+    tracker.setting_set(conn, "launch.queue_high", "9")
+    assert pace.tick_cap(conn, "queue", 0) == 9 == pace.cap(conn, "queue")
+    tracker.setting_set(conn, "launch.high_open", "both")
+    assert [pace.tick_cap(conn, "queue", n) for n in (0, 5, 6, 30)] == [9, 9, 10, 34]
+    assert pace.tick_cap(conn, "spawn", 0) == 4 and pace.tick_cap(conn, "spawn", 3, human=True) == 7
+    tracker.setting_set(conn, "launch.pace", "low")
+    assert pace.tick_cap(conn, "queue", 30) == 2 and pace.tick_cap(conn, "queue", 30, human=True) == 3
+
+
+def test_mem_tight_reads_meminfo_and_fails_closed(monkeypatch):
+    import builtins
+    import io
+
+    def meminfo(text):
+        monkeypatch.setattr(builtins, "open", lambda *a, **k: io.StringIO(text))
+        try:
+            return pace.mem_tight()
+        finally:
+            monkeypatch.undo()
+    assert meminfo("MemTotal: 1000 kB\nMemAvailable: 149 kB\n") and not meminfo("MemTotal: 1000 kB\nMemAvailable: 150 kB\n")
+    assert meminfo("MemTotal: 1000 kB\n") and meminfo("")                    # 못 읽으면 모자란 것으로 본다
+
+
 def test_settings_values_are_the_setting_choices():
     assert pace.SETTINGS == defaults.choices("launch.pace") == ("auto", "stop", "low", "mid", "high")
 
@@ -347,6 +420,17 @@ def test_choose_writes_the_setting_and_a_hand_line_at_once(conn, monkeypatch):
     assert back.auto_why.startswith("지금 속도가 써도 되는 속도의 절반 이하") and pace.level(conn) == "high"
     with pytest.raises(ValueError):
         pace.choose(conn, "fast", now=NOW)
+
+
+def test_choose_raises_locked_and_changes_nothing_when_the_team_locked_it(conn, monkeypatch):
+    _fix(monkeypatch, ROOMY)
+    conn.execute("INSERT INTO setting(key,value,updated) VALUES('team.srv.cs.launch.pace', ?, 't')",
+                 (json.dumps({"value": "mid", "mode": "lock", "by": "a", "at": "t", "seq": 1}),))
+    conn.commit()
+    with pytest.raises(defaults.Locked):
+        pace.choose(conn, "stop", now=NOW)
+    assert pace.read_changes() == [] and pace.setting(conn) == "mid"
+    assert pace.choose(conn, "mid", now=NOW) is None                 # 지금 듣는 값과 같으면 거절이 아니다
 
 
 def test_current_says_who_chose_and_since_when(conn, monkeypatch):

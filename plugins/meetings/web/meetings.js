@@ -1,5 +1,13 @@
 /* 회의록(이슈 #2310 판 3) — 목록과 한 건이 본문에 함께 싣는다. 조각 넷은 서로 기대지 않고 제 자리가 없는 화면에서는 아무 일도 안 한다. */
 
+/* 「폰에서 받은 녹음」의 설치 명령 — 클립보드에 담기만 한다(실행하지 않는다). 못 담으면 골라 둔다. 문서에 한 번만 건다(화면을 다시
+   받아도 겹치지 않게). */
+if(!window.mtCopy){window.mtCopy=1;document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest?e.target.closest('.mt-cmd [data-copy]'):null,text=b&&b.dataset&&b.dataset.copy;if(!text)return;
+  function pick(){var r=document.createRange();r.selectNodeContents(b.parentElement.querySelector('code'));var s=getSelection();s.removeAllRanges();s.addRange(r)}
+  try{navigator.clipboard.writeText(text).then(function(){b.textContent='복사했다'},pick)}catch(_){pick()}
+});}
+
 /* 목록 — 폰에서 행을 왼쪽으로 밀면 확인함으로 바꾸거나 푼다. 행 안 폼을 그대로 낸다 — 바깥 영향이 없고 같은 손짓으로 되돌리므로 10초 유예를
    쓰지 않는다. 밀기 엔진(web/swipe.js `esqSwipe`)은 머리 「더 보기」 단추와 함께 쪽 끝에 실려 문서를 다 읽은 뒤에 물린다. 엔진이 없는
    화면(칸 모드, 패널, 업로드 폼을 편 목록)에는 행 안 단추가 있다. */

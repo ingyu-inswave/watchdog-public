@@ -11,6 +11,7 @@
 """
 import pytest
 
+import apprec
 from spk import audio_ingest
 
 
@@ -19,13 +20,15 @@ from spk import audio_ingest
 _STATE_ATTRS = ("LOG", "SEEN_FILE", "SKIPPED_FILE", "DIR_STATE_FILE",
                 "PULL_FAIL_FILE", "TOKEN_FILE", "ATTEMPT_FILE",
                 # 보존 정리(이슈 #1946)가 **지우는** 자리 — 새면 운영 음성이 지워진다.
-                "MEETINGS_DIR", "INBOX_DIR", "CACHE_DIR")
+                "MEETINGS_DIR", "MEMOS_DIR", "INBOX_DIR", "CACHE_DIR")
 
 
 @pytest.fixture(autouse=True)
 def _isolate_state_files(tmp_path, monkeypatch):
     for attr in _STATE_ATTRS:
         monkeypatch.setattr(audio_ingest, attr, str(tmp_path / attr.lower()))
+    # 앱이 보낸 녹음(이슈 #20594) — 수거기가 글로 바꾸고 소리를 지우는 자리다.
+    monkeypatch.setattr(apprec, "ROOT", str(tmp_path / "app-rec"))
     # 회의 목록은 있는 빈 폴더로 둔다 — 없으면 run() 이 주기마다 '목록을 못 읽었다' 줄을 남긴다.
     (tmp_path / "meetings_dir").mkdir()
     # 업로드 토큰은 쓰기가 아니라 **읽기**가 문제다 — 격리를 안 하면 테스트가

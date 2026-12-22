@@ -431,7 +431,7 @@ def _commits_group(e):
             + '</details>') if more else ""
     head = (f'<span class="who">커밋 {len(rows)}건</span>'
             + (f' · {_rnd(e)}' if e.get("round") else "") + when(e["at"]))
-    return item("commits", e["at"], "call_split", head + lines + fold)
+    return item("commits", e["at"], "commit", head + lines + fold)
 
 
 def merge_parts(e):
@@ -472,7 +472,7 @@ NO_COMMITS = '<p class="meta">이 회차에 등록된 커밋이 없다(저장소
 
 def _child_line(e):
     c = e["row"]
-    return item("child", e["at"], "label",
+    return item("child", e["at"], "subdirectory_arrow_right",
                 f'<span class="who">후속 등록</span> <a href="{ui.base()}/issues/{int(c["id"])}">#{int(c["id"])}</a>'
                 f' {ui.esc(c["title"])} '
                 + ui.pill(_CHILD_DOT.get(c["state"], "idle"),
@@ -499,7 +499,7 @@ def _one(token, iid, e, *, log_item, dec_log, round_parts, src_frag, keep=(), lo
     if k == "dec_a":
         return _dec_a(iid, e)
     if k == "commit":
-        return item(k, e["at"], "call_split", f'커밋 {_commit_line(e["row"], e["at"])}')
+        return item(k, e["at"], "commit", f'커밋 {_commit_line(e["row"], e["at"])}')
     if k == "commits":
         return _commits_group(e)
     if k == "report":

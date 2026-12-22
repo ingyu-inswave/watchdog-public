@@ -9,12 +9,16 @@
   최신 = 머지 저장소 main HEAD(망에 닿지 않는다). 「배포 전 n건」은 `/merge` 알약과 같은 함수(`merge_queue.deploy_probe`)로 센다.
 - (B) 공개 설치 `public` — 배포 자리에 `release.json` 이 있다. 이 관제소 = 그 파일의 번호·발행 날짜·원본, 최신 = 확인(`check_now`)이
   `<상태 폴더>/update/check.json` 에 남긴 값.
-- (C) 팀 연결 — 사이트 설정 `[team] url` 이 있다. 위 둘과 겹치는 축이고, 팀 서버는 「최신」의 출처가 아니다.
+- (C) 팀 연결 — 사이트 설정 `[team] url` 이 있다. 위 둘과 겹치는 축이다.
+- 팀 갈래 `channel == "team"` — (B) 가운데 설치 기록의 갈래(`installrec.channel`)가 `team` 인 것이다(이슈 #20574). 여기서만 최신이
+  팀 서버가 말한 **팀 버전**이고, 공개 저장소에 더 새 발행이 있어도 말하지 않는다. 묻기와 견주기는 `teamtake`, 어느 장면인지는
+  `team_case` 하나가 정한다(화면·띠·상태 표시줄이 함께 쓴다).
 - 버전 모름 `unknown` — 둘 다 없다.
 
 **망에 닿는 곳은 `check_now` 하나다**(3.2) — 공개 클론(`install.json` `src`)에서 `git fetch --tags --quiet origin` 을 20초 안에.
 (A)·모름 갈래에서는 망에 닿지 않는다. 화면과 상태 표시줄은 `check.json` 만 읽는다. 저절로 확인은 핵심 tick 일 `update_check`
 (`tick_check`)이 설정 `update.auto_check`·`update.check_every` 를 따라 한다 — 끄면 망에 전혀 닿지 않는다.
+팀 갈래의 확인은 공개 저장소에 앞서 팀 서버에 한 번 묻는다.
 「지금 업데이트」가 (B)에서 끝나면 실행기가 `note_installed` 로 `check.json` 을 받은 번호 이상으로 고쳐 쓴다(망 없이 로컬 태그, 이슈 #20428).
 
 `tracker`·`defaults`·`merge_queue`·`links`·`teamapi` 는 함수 안에서 싣는다(tick 프로세스가 화면 모듈을 끌어오지 않게).
@@ -35,6 +39,7 @@ import teamrange
 import wdhome
 
 AUTHOR, PUBLIC, UNKNOWN = "author", "public", "unknown"
+TEAM = "team"                 # `channel` 의 값 — 공개 설치의 갈래는 `team` 아니면 `public` 이다(`installrec`)
 RELEASE_FILE = "release.json"
 NOTES_FILE = "release-notes.json"
 
@@ -45,6 +50,7 @@ SCREEN_REASK_S = 600          # 화면을 열 때 마지막 확인이 이 안이
 FETCH_TIMEOUT_S = 20          # fetch 시간 제한
 PUBLISH_WINDOW = 30           # 발행 기록 창(최근 30 발행)
 GIT_TIMEOUT_S = 10            # 로컬 git 읽기 시간 제한
+LOCK_WAIT_S = 60              # 업데이트가 도는 중인 다른 확인을 기다리는 위 끝(`check_now(wait=True)`)
 
 _TAG_RE = re.compile(r"r([0-9]{1,9})")
 _SRC_RE = re.compile(r"watchdog ([0-9a-f]{7,64})")
@@ -103,7 +109,8 @@ def team_url():
 # ── 갈래 ────────────────────────────────────────────────────────────────
 
 def branch(dst=None):
-    """`{"kind": author|public|unknown, "team": bool, "deploy_dir": 배포 자리}` — 3.1 표."""
+    """`{"kind": author|public|unknown, "team": bool, "deploy_dir": 배포 자리, "channel": team|public|""}` — 3.1 표.
+    `channel` 은 공개 설치가 어느 최신을 따르나이고(기록이 없으면 `public`), 작성자·모름은 ""다."""
     dst = deploymark.deploy_dir() if dst is None else dst
     if dst and os.path.isfile(os.path.join(dst, RELEASE_FILE)):
         kind = PUBLIC
@@ -111,7 +118,11 @@ def branch(dst=None):
         kind = AUTHOR
     else:
         kind = UNKNOWN
-    return {"kind": kind, "team": bool(team_url()), "deploy_dir": dst}
+    channel = ""
+    if kind == PUBLIC:
+        import installrec
+        channel = TEAM if installrec.channel() == installrec.TEAM else PUBLIC
+    return {"kind": kind, "team": bool(team_url()), "deploy_dir": dst, "channel": channel}
 
 
 def read_release(dst):
@@ -140,11 +151,11 @@ def _git_env():
     return env
 
 
-def _git(path, *args, timeout=GIT_TIMEOUT_S):
-    """(rc, stdout, stderr) — 못 띄웠거나 시한을 넘기면 rc 는 -1."""
+def _git(path, *args, timeout=GIT_TIMEOUT_S, env=None):
+    """(rc, stdout, stderr) — 못 띄웠거나 시한을 넘기면 rc 는 -1. `env` 는 덧붙일 환경변수다."""
     try:
         p = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, env=_git_env(), stdin=subprocess.DEVNULL)
+                           errors="replace", timeout=timeout, env={**_git_env(), **(env or {})}, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return -1, "", f"{timeout}초 안에 끝나지 않았다"
     except (OSError, subprocess.SubprocessError) as e:
@@ -281,25 +292,45 @@ def _age_s(at, now=None):
     return (time.time() if now is None else now) - d.timestamp()
 
 
-def _empty_check():
-    return {"latest": None, "notes": None, "at": "", "error": "", "ok_at": ""}
+def _empty_check(channel=PUBLIC):
+    return {"channel": channel, "latest": None, "notes": None, "at": "", "error": "", "ok_at": "", "team": None}
+
+
+def _team_part(d):
+    """`check.json` 의 `team` 칸 — 사전이 아니거나 모르는 상태면 None, 칸 하나가 깨졌으면 그 칸만 빈 값."""
+    if not isinstance(d, dict) or d.get("server") not in ("ok", "down", "token", "none"):
+        return None
+    out = {k: d.get(k) if isinstance(d.get(k), str) else ""
+           for k in ("commit", "known_at", "server", "server_error", "take", "take_error", "public_commit")}
+    return {**out, "own": _int(d.get("own"))}
 
 
 def read_check():
-    """`check.json` → `{"latest": 번호|None, "notes": 발행 목록|None, "at": 마지막 확인 시각, "error": 마지막 확인의 실패 까닭(성공이면 ""),
-    "ok_at": 마지막으로 성공한 시각}` — 없거나 깨졌으면 빈 꼴(모두 None·"")."""
-    out = _empty_check()
+    """`check.json` → `{"channel": 이 값을 남긴 갈래, "latest": 번호|None, "notes": 발행 목록|None, "at": 마지막 확인 시각,
+    "error": 마지막 확인의 실패 까닭(성공이면 ""), "ok_at": 마지막으로 성공한 시각, "team": 팀 갈래의 칸|None}` — 없거나 깨졌으면
+    빈 꼴(모두 None·"").
+
+    저장된 갈래가 지금과 다르면(합류·떠나기 뒤) 빈 꼴이다 — 공개 최신과 팀 버전은 서로의 최신이 아니다. 칸이 없는 옛 파일은 공개다.
+
+    팀 갈래에서 `latest` 는 팀 버전이고 `team` 은 `{"commit": 서버가 말한 커밋|"", "own": 서버가 도는 번호|None, "known_at": 서버가 팀 버전을
+    말한 마지막 시각(`ok_at` 과 같다), "server": ok|down|token|none(답했는데 팀 버전이 없다), "server_error": down 의 까닭,
+    "take": 팀 버전이 이 관제소보다 높을 때 ok|down|missing|mismatch 아니면 "", "take_error": take 가 down 인 까닭,
+    "public_commit": mismatch 때 공개 저장소의 커밋|""}` 이다."""
+    channel = branch()["channel"] or PUBLIC
+    out = _empty_check(channel)
     try:
         with open(check_path(), encoding="utf-8") as f:
             d = json.load(f)
     except (OSError, ValueError):
         return out
-    if not isinstance(d, dict):
+    if not isinstance(d, dict) or d.get("channel", PUBLIC) != channel:
         return out
     out["latest"] = _int(d.get("latest"))
     out["notes"] = parse_notes(d.get("notes")) if d.get("notes") is not None else None
     for k in ("at", "error", "ok_at"):
         out[k] = d.get(k) if isinstance(d.get(k), str) else ""
+    if channel == TEAM:
+        out["team"] = _team_part(d.get("team"))
     return out
 
 
@@ -309,7 +340,7 @@ def _write_check(data):
     os.makedirs(d, mode=0o700, exist_ok=True)
     tmp = os.path.join(d, f".check.json.{os.getpid()}.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
+        json.dump({"channel": PUBLIC, "team": None, **data}, f, ensure_ascii=False)
     os.replace(tmp, check_path())
 
 
@@ -345,18 +376,63 @@ def _check_public(now=None):
     return read_check()
 
 
-def check_now(now=None):
-    """「업데이트 확인」 — (B) 공개 설치면 fetch 하고 `check.json` 을 고쳐 쓴 뒤 그 값(`read_check` 꼴)을 낸다. 다른 확인이 돌고 있으면
-    기다리지 않고 저장값을 낸다. (A)·모름은 망에 닿지 않고 None 이다 — (A)의 확인은 로컬 다시 읽기라 화면이 `status` 를 다시 부른다."""
-    if branch()["kind"] != PUBLIC:
+def team_look(prev, src, cur, now=None, record=True, fetch=True):
+    """팀 갈래의 확인 한 번 → 새 `check.json` 값(쓰지는 않는다). `prev` 는 앞 값, `src` 는 공개 클론, `cur` 는 이 관제소의 번호다.
+
+    서버가 안 닿거나 토큰을 안 받으면 앞에서 안 팀 버전을 지키고 실패만 적는다. 공개 저장소는 팀 버전이 더 높을 때만 견주고, 아니면 기록에 쓸
+    태그만 받는다. `record`·`fetch` 가 거짓이면 연결 상태를 안 고치고 공개 저장소에 안 닿는다(dry-run)."""
+    import teamtake
+    at = _now_iso(now)
+    ans = teamtake.ask(record=record)
+    old = prev["team"] or {}
+    latest = prev["latest"]
+    team = {"commit": old.get("commit", ""), "own": old.get("own"), "known_at": old.get("known_at", ""),
+            "server": ans["server"], "server_error": ans["server_error"], "take": "", "take_error": "", "public_commit": ""}
+    if ans["server"] == "ok":
+        latest = ans["release"]
+        team.update(commit=ans["commit"], own=ans["own"], known_at=at)
+    elif ans["server"] == "none":
+        latest = None
+        team.update(commit="", own=None)
+    has_src = bool(src) and os.path.isdir(src)
+    if fetch and ans["server"] != "token":
+        if latest is not None and cur is not None and latest > cur:
+            team.update(teamtake.probe(src, latest, team["commit"], timeout=FETCH_TIMEOUT_S) if has_src
+                        else {"take": "down", "take_error": "공개 클론 자리를 모른다"})
+        elif has_src:
+            teamtake.fetch_only(src, timeout=FETCH_TIMEOUT_S)
+    notes = None
+    if has_src and latest is not None and (team["take"] == "ok" or latest == cur):
+        notes = notes_at_tag(src, latest)
+    return {"channel": TEAM, "latest": latest, "notes": prev["notes"] if notes is None else notes, "at": at,
+            "error": team["server_error"] or team["take_error"], "ok_at": team["known_at"], "team": team}
+
+
+def _check_team(dst, now=None):
+    rel = read_release(dst)
+    _write_check(team_look(read_check(), install_src(), rel["number"] if rel else None, now))
+    return read_check()
+
+
+def check_now(now=None, wait=False):
+    """「업데이트 확인」 — (B) 공개 설치면 fetch 하고(팀 갈래면 팀 서버에 먼저 묻고) `check.json` 을 고쳐 쓴 뒤 그 값(`read_check` 꼴)을
+    낸다. 다른 확인이 돌고 있으면 기다리지 않고 저장값을 낸다. `wait` 면 `LOCK_WAIT_S` 까지 기다린 뒤 새로 확인한다. (A)·모름은 망에
+    닿지 않고 None 이다 — (A)의 확인은 로컬 다시 읽기라 화면이 `status` 를 다시 부른다."""
+    b = branch()
+    if b["kind"] != PUBLIC:
         return None
     os.makedirs(state_dir(), mode=0o700, exist_ok=True)
+    until = time.monotonic() + (LOCK_WAIT_S if wait else 0)
     with open(os.path.join(state_dir(), "check.lock"), "a") as lk:
-        try:
-            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return read_check()
-        return _check_public(now)
+        while True:
+            try:
+                fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= until:
+                    return read_check()
+                time.sleep(0.5)
+        return _check_team(b["deploy_dir"], now) if b["channel"] == TEAM else _check_public(now)
 
 
 def note_installed(n, now=None):
@@ -364,9 +440,10 @@ def note_installed(n, now=None):
 
     실행기의 `git pull --ff-only` 가 방금 origin 을 받았으니(발행 태그도 따라온다) 망에 다시 닿지 않고 로컬 태그로 다시 잰다 —
     최신 = max(마지막으로 안 최신, 받은 번호, 로컬 가장 큰 태그). 안 고치면 끝난 화면의 「최신 발행」이 다음 저절로 확인까지
-    이 관제소보다 낮게 남는다. 고쳐 쓴 값(`read_check` 꼴)을 낸다. `n` 이 None 이면 아무것도 쓰지 않는다."""
+    이 관제소보다 낮게 남는다. 고쳐 쓴 값(`read_check` 꼴)을 낸다. `n` 이 None 이면 아무것도 쓰지 않는다.
+    팀 갈래도 쓰지 않는다 — 최신은 팀 서버가 말한 값이고 실행기가 받기 직전에 이미 다시 물었다."""
     prev = read_check()
-    if n is None:
+    if n is None or prev["channel"] == TEAM:
         return prev
     src = install_src()
     local = _latest_tag(src) if src and os.path.isdir(src) else None
@@ -463,21 +540,60 @@ def publish_axis():
     return {"latest": n, "date": tags[n]["date"]}
 
 
+# ── 팀 갈래의 장면 ───────────────────────────────────────────────────────
+
+def takeable(cur, chk):
+    """팀 버전이 이 관제소(`cur`)보다 높고 지금 받을 수 있나 — 「지금 업데이트」를 세울지."""
+    return bool(cur is not None and chk["latest"] is not None and chk["latest"] > cur
+                and (chk["team"] or {}).get("take") == "ok")
+
+
+def team_case(cur, chk, link=""):
+    """팀 갈래의 장면 이름 하나 — 화면, 띠, 상태 표시줄이 모두 이것을 쓴다(시안 `decisions.md` 3절 「겹칠 때 고르는 차례」).
+
+    `cur` 는 이 관제소의 번호, `chk` 는 `read_check` 값, `link` 는 `teamver.state()["state"]` 다. `token`(연결 끊김) · `blocked`(서버가 이 버전을
+    안 받음 — 둘째 줄은 `link` 없이 다시 불러 고른다) · `unknown`(어느 쪽이든 번호를 모름) · `ahead` · `same`·`srvoff`(같다, 뒤는 서버에
+    안 닿음) · `ghoff`·`bothoff`·`missing`·`mismatch`(더 높은데 못 받음) · `new`·`early`·`srvoff-new`(받을 수 있음, 가운데는 서버도 아직
+    안 도는 버전)."""
+    team = chk["team"] or {}
+    server, take, latest, own = team.get("server"), team.get("take"), chk["latest"], team.get("own")
+    if "token" in (server, link):      # 확인이 통한 뒤 폐기됐을 수도 있다 — 되살아나면 200 을 받는 순간 `teamver.observe` 가 푼다
+        return "token"
+    if link == "blocked":
+        return "blocked"
+    if latest is None or cur is None:
+        return "unknown"
+    if cur > latest:
+        return "ahead"
+    down = server == "down"
+    if cur == latest:
+        return "srvoff" if down else "same"
+    if take == "down":
+        return "bothoff" if down else "ghoff"
+    if take in ("missing", "mismatch"):
+        return take
+    if down:
+        return "srvoff-new"
+    return "early" if own is not None and own < latest else "new"
+
+
 # ── 지금 버전·최신 버전 ─────────────────────────────────────────────────
 
 def status(conn=None):
     """화면 한 장의 재료(망에 닿지 않는다). 칸:
 
-    - `branch`: author|public|unknown · `team`: 팀 주소가 있나 · `team_url` · `deploy_dir`
+    - `branch`: author|public|unknown · `channel`: team|public|"" · `team_url` · `deploy_dir`
+    - `team`: 팀 갈래면 `read_check` 의 `team` 칸(아직 안 물었으면 None), 그 밖은 팀 주소가 있나(bool)
     - `current`: (A) `{"sha", "short", "at", "dirty", "pending_mark", "bad_copy"}` — 표가 깨졌으면 None ·
       (B) `{"number", "published", "source", "compat"}` · 모름 None
-    - `latest`: (A) `{"sha", "short"}`(머지 저장소 main HEAD, 못 재면 None) · (B) `{"number", "at", "ok_at", "error"}`(`check.json`) · 모름 None
+    - `latest`: (A) `{"sha", "short"}`(머지 저장소 main HEAD, 못 재면 None) · (B) `{"number", "at", "ok_at", "error"}`(`check.json`,
+      팀 갈래의 번호는 팀 버전) · 모름 None
     - `pending`: (A) `author_pending` 값(`conn` 이 없으면 tracker 를 연다) · 그 밖 None
     - `publish`: (A) `publish_axis` 값 · 그 밖 None
-    - `newer`: (B) 최신 번호가 지금 번호보다 크다 · (A) 최신 sha 가 표 sha 와 다르다 · 모름 False
+    - `newer`: (B) 최신 번호가 지금 번호보다 크다(팀 갈래는 `takeable` — 받을 수도 있어야 한다) · (A) 최신 sha 가 표 sha 와 다르다 · 모름 False
     - `settings`: `settings_now` 값"""
     b = branch()
-    out = {"branch": b["kind"], "team": b["team"], "team_url": team_url(), "deploy_dir": b["deploy_dir"],
+    out = {"branch": b["kind"], "channel": b["channel"], "team": b["team"], "team_url": team_url(), "deploy_dir": b["deploy_dir"],
            "current": None, "latest": None, "pending": None, "publish": None, "newer": False,
            "settings": settings_now()}
     dst = b["deploy_dir"]
@@ -506,7 +622,11 @@ def status(conn=None):
         out["current"] = rel
         chk = read_check()
         out["latest"] = {"number": chk["latest"], "at": chk["at"], "ok_at": chk["ok_at"], "error": chk["error"]}
-        out["newer"] = bool(rel and chk["latest"] is not None and chk["latest"] > rel["number"])
+        if b["channel"] == TEAM:
+            out["team"] = chk["team"]
+            out["newer"] = takeable(rel["number"] if rel else None, chk)
+        else:
+            out["newer"] = bool(rel and chk["latest"] is not None and chk["latest"] > rel["number"])
     return out
 
 
@@ -591,8 +711,10 @@ def history_public(conn=None):
     """(B) 업데이트 기록(4.2 읽는 쪽) — 발행마다 한 묶음, 새것 먼저, 최근 `PUBLISH_WINDOW` 발행.
 
     재료: 설치된 발행의 `release-notes.json`(배포 자리)과 확인이 받아 둔 최신 태그의 기록(`check.json` `notes`), 공개 클론의 로컬 태그
-    (날짜·원본). 묶음 `{"rel", "published", "source", "installed": 이 관제소에 들었나, "current": 지금 도는 발행인가,
+    (날짜·원본). 묶음 `{"rel", "published", "source", "installed": 이 관제소에 들었나, "current": 지금 도는 발행인가, "ahead",
     "notes": 기록이 있나, "merges": [{"issue", "pan", "sha8", "at", "q", "title", "team"}] | None, "view_url": 공개 저장소의 그 발행 주소|""}`.
+    `"ahead"` 는 팀 버전보다 새것인데 이미 깔린 발행이다(「팀은 아직 안 엶」). 팀 갈래에서 아는 최신은 지금 번호와 팀 버전 가운데 큰 것이라,
+    공개 저장소의 더 새 발행은 태그를 받아 뒀어도 싣지 않는다.
     기록이 없는 발행(r82 까지)은 `notes` 거짓·`merges` None — 화면은 판단 28 꼴(발행 날짜 + 원본 sha + 「공개 저장소에서 보기」)로 그린다.
     `{"repo_url": 공개 저장소 주소|"", "current": 지금 번호|None, "latest": 아는 최신|None, "groups": [묶음]}`."""
     b = branch()
@@ -607,7 +729,9 @@ def history_public(conn=None):
         notes[e["rel"]] = e
     for e in chk["notes"] or ():                          # 확인이 받은 최신 태그의 기록이 더 새것을 든다
         notes[e["rel"]] = e
-    known = [n for n in (cur, chk["latest"], max(tags) if tags else None, max(notes) if notes else None) if n is not None]
+    team = b["channel"] == TEAM
+    known = [cur, chk["latest"]] if team else [cur, chk["latest"], max(tags) if tags else None, max(notes) if notes else None]
+    known = [n for n in known if n is not None]
     latest = max(known) if known else None
     repo_url = repo_view_url(src)
     ranges = _team_ranges(conn)
@@ -623,6 +747,7 @@ def history_public(conn=None):
                 merges = [{**m, "team": teamrange.in_range(ranges, "issue", m["issue"])} for m in e["merges"]]
             groups.append({"rel": n, "published": published, "source": source,
                            "installed": cur is not None and n <= cur, "current": n == cur,
+                           "ahead": bool(team and cur is not None and chk["latest"] is not None and chk["latest"] < n <= cur),
                            "notes": e is not None, "merges": merges,
                            "view_url": f"{repo_url}/tree/r{n}" if repo_url else ""})
     return {"repo_url": repo_url, "current": cur, "latest": latest, "groups": groups}

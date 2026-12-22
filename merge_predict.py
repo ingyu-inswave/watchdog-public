@@ -213,6 +213,20 @@ def branch_sha(repo_path, branch, *, budget_s=5):
     return branch_state(repo_path, branch, budget_s=budget_s)[1]
 
 
+def commits_after(repo_path, old, new, *, budget_s=5):
+    """`old` 위에 `new` 까지 더 붙은 커밋 수 — `old` 가 `new` 의 조상이 아니거나(다시 쓴 브랜치) 못 재면 None."""
+    try:
+        if not repo_path or not os.path.isdir(repo_path):
+            return None
+        g = _Git(repo_path, budget_s)
+        if g.run("merge-base", "--is-ancestor", old, new)[0] != 0:
+            return None
+        rc, out, _e = g.run("rev-list", "--count", f"{old}..{new}")
+    except _Fail:
+        return None
+    return int(out) if rc == 0 and out.strip().isdecimal() else None
+
+
 def for_request(conn, repo, spec, branch, *, budget_s=BUDGET_S, head=None):
     """등록 한 건의 예측 → (내 브랜치 sha, 결과). 경로는 레지스트리 행의 메인 체크아웃이다(워커가 머지하는 자리).
 

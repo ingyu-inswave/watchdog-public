@@ -512,3 +512,55 @@ def test_lone_surrogate_project_id_is_key_error(env, keypair):
         env.s.send(ADDR, {}, high=True)
     assert ei.value.code == "key" and ei.value.__context__ is None and ei.value.__cause__ is None
     assert not env.fake.of("send")
+
+
+# ── 부르는 쪽의 시한(`timeout`, 판 2 Task 3) ─────────────────────────────────────────────────
+
+def test_timeout_is_one_budget_for_token_and_send(env):
+    """토큰 받기와 보내기가 한 시한을 나눠 쓴다 — 요청마다 새로 주면 두 배를 기다린다."""
+    env.fake.delay = 0.3
+    env.s.send(ADDR, {}, high=True, timeout=2)
+    (tok,), (sent,) = env.fake.of("token"), env.fake.of("send")
+    assert 0 < tok["timeout"] <= 2 and 0 < sent["timeout"] <= 1.7
+    env.s.send(ADDR, {}, high=True, timeout=60)
+    assert env.fake.of("send")[-1]["timeout"] == fcm.HTTP_TIMEOUT       # 넉넉히 줘도 요청 하나의 상한은 그대로다
+
+
+def test_spent_timeout_does_not_send(env):
+    env.fake.delay = 0.3
+    assert _code(env, timeout=0.2) == ("push", False)
+    assert env.fake.of("send") == []
+
+
+def test_timeout_bounds_waiting_for_another_threads_token(env):
+    env.fake.gate = threading.Event()
+    t1 = threading.Thread(target=lambda: env.s.send(ADDR, {}, high=True))
+    t1.start()
+    assert env.fake.entered.wait(5)
+    t0 = time.monotonic()
+    assert _code(env, timeout=0.3) == ("push", False)
+    assert time.monotonic() - t0 < 2
+    env.fake.gate.set()
+    t1.join(5)
+    env.s.send(ADDR, {}, high=True)                   # 기다리다 만 것은 실패로 기억하지 않는다
+    assert len(env.fake.of("token")) == 1
+
+
+def _code(env, **kw):
+    with pytest.raises(fcm.FcmError) as e:
+        env.s.send(ADDR, {}, high=True, **kw)
+    return e.value.code, e.value.maybe
+
+
+def test_maybe_only_when_the_request_had_left(env):
+    """답만 못 읽은 것은 Firebase 가 받았을 수 있다(`maybe`) — 부르는 쪽이 폰에 섰을 장을 적는다. 닿지도 못한 것과 거절은 아니다."""
+    q = env.fake.q
+    for item, want in ((TimeoutError("read"), True), (http.client.RemoteDisconnected("x"), True),
+                       (urllib.error.URLError("refused"), False), ((500, b"{}"), False)):
+        q["send"].append(item)
+        assert _code(env) == ("push", want), item
+    q["send"].append((429, b"{}"))
+    assert _code(env) == ("limit", False)
+    env.clock[0] += 4000                              # 토큰이 죽었다 — 토큰 받기의 시한은 보내기가 나가기 전이다
+    q["token"].append(TimeoutError("read"))
+    assert _code(env) == ("push", False)

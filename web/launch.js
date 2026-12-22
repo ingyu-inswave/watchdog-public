@@ -29,7 +29,7 @@
   function line(){return document.getElementById('launch');}
 
   /* ── ① 확인 창 ─────────────────────────────────────────────────────── */
-  var MODE={design:'설계까지',probe:'조사만'};
+  var MODE={probe:'조사만',design:'설계까지',approve:'설계 확인',review:'머지 전 확인'};      /* `defaults.SESSION_MODE_WORD` 와 같은 표 */
   /* 접이 칸의 값으로 옵션 줄 글 — 서버 `next_view.opt_words` 와 같은 낱말·같은 차례 */
   function foldWords(f){
     function el(n){return f.elements?f.elements[n]:null;}
@@ -37,7 +37,8 @@
     function on(n){var e=el(n);return !!(e&&e.checked);}
     var p=[v('model')==='-'?'기본 모델':v('model'),v('effort')==='-'?'effort 기본':v('effort'),'컨텍스트 '+v('ctx_max')+'%'];
     var pm=v('perm_mode');if(pm&&pm!=='-')p.push('권한 모드 '+pm);
-    if(MODE[v('mode')])p.push(MODE[v('mode')]);
+    var md=v('mode');if(el('mode')&&pm==='plan'&&md!=='probe')md='design';      /* 서버도 내린다(`launchmode.with_perm`). 칸이 없으면 방향이 없는 이슈다 */
+    if(MODE[md])p.push(MODE[md]);
     if(on('notify'))p.push('폰 알림');
     if(on('skip_perms'))p.push(RISK);
     return p.join(' · ');

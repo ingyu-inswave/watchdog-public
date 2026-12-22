@@ -130,6 +130,8 @@ POSTS = (
     ("/projects/add", {"key": "team", "name": "팀"}),
     ("/projects/edit", {"key": "team", "name": "팀2", "state": "active", "brief": ""}),
     ("/settings", {"key": "team.label", "value": "응용팀"}),
+    ("/settings/console/clear", {"key": "launch.effort"}),
+    ("/settings/console/restore", {"key": "launch.effort"}),
     ("/people/add", {"login": "carol"}),
     ("/people/toggle", {"id": "2", "off": "1"}),
     ("/people/rename", {"id": "2", "name": "새 이름"}),

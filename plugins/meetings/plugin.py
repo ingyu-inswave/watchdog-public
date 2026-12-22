@@ -1,13 +1,14 @@
 """meetings 팀 플러그인(이슈 #947 판 E) — 회의록, 메모, 회의록 메일 공유, STT 인제스트.
 
-라우트는 정확 셋(목록, 업로드 둘), 접두 둘(상세·녹음 조각, 메모 상세), 술어 둘(회의록·메모 동작)이다.
-검색 갈래 둘, 번호 점프 제공자, 백업 대상 둘, 메뉴 한 줄(「기록」 그룹 맨 앞)을 등록한다.
+라우트는 정확 셋(목록, 업로드 둘), 접두 둘(상세·녹음 조각, 메모 상세), 술어 넷(회의록·메모 동작, 앱 녹음의 글·단추)이다.
+검색 갈래 둘, 번호 점프 제공자, 폰 앱 녹음 제공자(`recdoor`), 백업 대상 둘, 메뉴 한 줄(「기록」 그룹 맨 앞)을 등록한다.
 
 동작 술어는 옛 콘솔 사슬의 허용 목록 그대로다 — 목록 밖 꼬리(`…/rerun/`)는 표가 모르는 주소라
 토큰 검사 전에 404 다(라우트 골든). 동작 이름은 꼬리로 가른다(옛 사슬과 같이 `endswith`) — 앞을
 `/` 로 쪼개면 id 자리에 `/` 가 든 주소가 500 이 된다. 토큰 검사는 콘솔의 플러그인 POST 어댑터가 한다."""
 import meetings
 import memos
+import recdoor
 import share
 import ui
 
@@ -23,12 +24,16 @@ _M = (("/rerun", lambda mid, form: meetings.handle_rerun(mid)),
 _N = (("/rerun", lambda mid, form: memos.handle_rerun(mid)),
       ("/to-issues", lambda mid, form: memos.handle_to_issues(mid, form)),
       ("/delete", lambda mid, form: memos.handle_delete(mid)))
+_R = (("/text", lambda rid, form: recdoor.handle_text(rid, form)),)      # 수거기가 앱 녹음의 글을 올린다(이슈 #20594)
+_D = (("/again", lambda rid, form: recdoor.handle_again(rid)),            # 「폰에서 받은 녹음」 카드의 단추
+      ("/delete", lambda rid, form: recdoor.handle_delete(rid)))
 
 
-def _pred(prefix, acts):
+def _pred(prefix, acts, skip=()):
     tails = tuple(t for t, _fn in acts)
     upload = prefix + "upload"
-    return lambda path: path.startswith(prefix) and path != upload and path.endswith(tails)
+    return lambda path: (path.startswith(prefix) and path != upload and path.endswith(tails)
+                         and not (skip and path.startswith(skip)))
 
 
 def _action(prefix, acts):
@@ -94,12 +99,18 @@ def register(reg):
     reg.post("/meetings/upload", _wrap(lambda p, f: meetings.handle_upload(f)),
              max_bytes=lambda: meetings.UPLOAD_MAX_BYTES)
     reg.post("/memos/upload", _wrap(lambda p, f: memos.handle_upload(f)))
-    reg.post_match(_pred("/meetings/", _M), _wrap(_action("/meetings/", _M)),
+    # `/meetings/rec/…` 는 회의가 아니라 앱 녹음이다 — 겹치면 표가 AmbiguousRoute 로 선다.
+    reg.post_match(_pred("/meetings/", _M, skip="/meetings/rec/"), _wrap(_action("/meetings/", _M)),
                    label="/meetings/<id>/rerun")
     reg.post_match(_pred("/memos/", _N), _wrap(_action("/memos/", _N)),
                    label="/memos/<id>/rerun")
+    reg.post_match(_pred("/meetings/rec/", _R), _wrap(_action("/meetings/rec/", _R)),
+                   label="/meetings/rec/<id>/text", max_bytes=lambda: meetings.UPLOAD_MAX_BYTES)
+    reg.post_match(_pred("/meetings/rec/", _D), _wrap(_action("/meetings/rec/", _D)),
+                   label="/meetings/rec/<id>/delete")
     reg.menu("/docs", "/meetings", "회의록", "mic", after=None, hotkey="t")
     reg.provider("meeting_jump", _Jump)
+    reg.provider("app_rec", recdoor.Door)       # 폰 앱의 녹음 끝점(이슈 #20594)
     reg.search_source("회의록", meetings.list_meetings,
                       lambda mid: meetings.read_text(mid, "notes.md"), "/meetings")
     reg.search_source("메모", memos.list_memos,

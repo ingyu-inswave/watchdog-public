@@ -105,5 +105,5 @@ def test_empty_hold_list_explains_hold(monkeypatch):
     h = _page(state="hold")
     assert "내가 미룬 이슈가 없다" in h
     assert "보류는 내가 일부러 미룬 이슈만 선다. 이슈의 행 메뉴에서 「보류로」를 누르면 여기로 온다." in h
-    assert "필터·검색 풀고 전체 보기" in _page(state="hold", tag="x")
+    assert "필터 지우기</a>" in _page(state="hold", tag="x")
     assert "예약한 이슈가 없다" in _page(state="resv")

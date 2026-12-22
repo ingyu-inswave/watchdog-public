@@ -864,7 +864,7 @@ function bind(root){
      세 칸(`[data-act=view-set]`, `aria-pressed`)과 폰·좁은 창 단추 하나(`.tk-view1`, 지금 방식 아이콘 + 「도구 보기: <방식>」
      이름 — 누르면 무엇이 되는지도 말한다, #2291·#20278). 값마다 [이름, 다음 값, 아이콘(서버 `talkview.VIEWS` 와 같다)]. 글쇠 `o` 는 keys.js 가 `window.talkView.cycle()`
      로 부른다 */
-  var VIEWS = {b: ['묶음', 'l', 'unfold_less'], l: ['줄마다', 'a', 'format_list_bulleted'], a: ['전부 펼침', 'b', 'unfold_more']};
+  var VIEWS = {b: ['묶음', 'l', 'unfold_less'], l: ['줄마다', 'a', 'density_small'], a: ['전부 펼침', 'b', 'unfold_more']};
   var VIEW_KEY = 'talk:view', tv = '';
   function viewSet(v, keep){
     if (!talk || !VIEWS.hasOwnProperty(v)) return;

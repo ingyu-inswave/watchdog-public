@@ -14,6 +14,7 @@ build 28)고 나머지는 git 에 이미 있는 소스다. **git 이 모르는 �
 RESTORE.md 에 경고로 남긴다(독립 리뷰 Critical, 2026-08-20).
 """
 import datetime as dt
+import importlib.util
 import json
 import os
 import re
@@ -39,6 +40,8 @@ DEVLS_LIVE_STATES = ("실행중", "기동중")
 # 때문이다 — 복원이 실제로 필요했던 건은 지금까지 0건이고, 5일이면 금요일 머지도
 # 다음 주 수요일까지 덮는다. `merge_worker --tick` 이 매 tick 이 값으로 `prune` 한다.
 PRUNE_DAYS = 5
+# 손 정리 CLI 가 담는 무시 파일의 합 상한 — 넘으면 담지 않고 거절한다. 백업은 수 KB 를 전제로 며칠 쌓이는 자리다.
+IGNORED_MAX_BYTES = 200 * 2 ** 20
 
 
 def _git(cwd, *args):
@@ -58,10 +61,11 @@ def _git_bytes(cwd, *args):
     `evidence/2026-08-31-webtop-404-json/smoke-selfboot.txt`, 실측). 그 파일이
     diff 에 걸리는 워크트리는 텍스트 모드로는 어떤 errors 정책이든 틀린다 —
     strict 는 죽고 replace 는 패치를 망가뜨려 `git apply` 가 거부한다.
-    바이트 그대로 담아야 복원 레시피가 성립한다."""
+    바이트 그대로 담아야 복원 레시피가 성립한다. 끝의 공백도 깎지 않는다 — 바이너리 패치는
+    빈 줄로 끝나고, 빈 줄로 끝나는 문맥도 있어서 깎으면 `git apply` 가 거부한다(이슈 #20613)."""
     p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True,
                         timeout=GIT_TIMEOUT_SEC)
-    return p.returncode, (p.stdout or b"").strip(), (p.stderr or b"").decode("utf-8", "replace").strip()
+    return p.returncode, p.stdout or b"", (p.stderr or b"").decode("utf-8", "replace").strip()
 
 
 def _untracked(worktree):
@@ -217,8 +221,13 @@ def _headline(branch, sha, base, merged_sha, issue_id):
     return " · ".join(parts)
 
 
-def archive(repo, worktree_path, branch, sha, base, merged_sha, issue_id):
+def archive(repo, worktree_path, branch, sha, base, merged_sha, issue_id, *,
+            ignored=(), detached=False):
     """git 이 모르는 것 + 복원 레시피를 담는다. 만든 디렉토리 경로 반환.
+
+    `ignored` 는 무시되는 파일 가운데 함께 담을 상대 경로다. 손 정리 CLI 만 준다(이슈 #20613 —
+    `claude-plugin/lib/wtloss.py` 가 고른다). `detached` 면 `branch` 는 브랜치가 아니라 백업 이름이라, 복원
+    레시피가 브랜치 대신 sha 로 워크트리를 만든다.
 
     `os.makedirs(out)` 이후는 통째로 감싼다 — 이 디렉토리를 만든 게 이
     함수이니 담다가 죽어도 이 함수가 치운다(2026-08-20 독립 리뷰 round 2:
@@ -232,12 +241,12 @@ def archive(repo, worktree_path, branch, sha, base, merged_sha, issue_id):
     out = _alloc_archive_dir(day, safe_branch)
     os.makedirs(out)
     try:
-        rc, diff, _e = _git_bytes(worktree_path, "diff", "HEAD")
+        rc, diff, _e = _git_bytes(worktree_path, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD")
         if rc != 0:
             diff = b""
         if diff:
             with open(os.path.join(out, "uncommitted.patch"), "wb") as f:
-                f.write(diff + b"\n")
+                f.write(diff)
 
         # git 이 보고한 것과 실제로 복사에 성공한 것을 따로 센다 — meta.json 과
         # RESTORE.md 는 "실제로 담은 것"만 말해야 한다. git 이 셌지만 복사가 안 된
@@ -255,27 +264,35 @@ def archive(repo, worktree_path, branch, sha, base, merged_sha, issue_id):
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copy2(src, dst)
             copied.append(rel)
+        for rel in ignored:
+            dst = os.path.join(out, "ignored", rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(os.path.join(worktree_path, rel), dst)
 
         meta = {"branch": branch, "sha": sha, "base": base,
                 "merged_sha": merged_sha, "worktree_path": worktree_path,
                 "repo": repo, "issue_id": issue_id,
                 "archived_at": dt.datetime.now().isoformat(timespec="seconds"),
                 "untracked_count": len(copied), "untracked_uncopied": uncopied,
+                "ignored_count": len(ignored), "detached": detached,
                 "has_patch": bool(diff)}
         with open(os.path.join(out, "meta.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)
 
+        add = (f"git worktree add --detach {worktree_path} {sha}" if detached else
+               f"git worktree add {worktree_path} {branch}"
+               f"   # 브랜치 ref 가 없으면: git worktree add {worktree_path} {sha}")
         lines = [
             f"# 복원 — {branch} ({day})",
             "",
+            f"브랜치 없는 워크트리(detached) · HEAD: `{sha}`" if detached else
             _headline(branch, sha, base, merged_sha, issue_id),
             "",
             "## 워크트리 다시 만들기",
             "",
             "```bash",
             f"cd {repo}",
-            f"git worktree add {worktree_path} {branch}"
-            f"   # 브랜치 ref 가 없으면: git worktree add {worktree_path} {sha}",
+            add,
             "```",
             "",
         ]
@@ -298,6 +315,15 @@ def archive(repo, worktree_path, branch, sha, base, merged_sha, issue_id):
                 "```",
                 "",
             ]
+        if ignored:
+            lines += [
+                f"## 무시되는 파일 {len(ignored)}건 되돌리기",
+                "",
+                "```bash",
+                f"cp -r {os.path.join(out, 'ignored')}/. {worktree_path}/",
+                "```",
+                "",
+            ]
         if uncopied:
             lines += [
                 "## ⚠ 백업하지 못한 untracked 파일",
@@ -311,7 +337,8 @@ def archive(repo, worktree_path, branch, sha, base, merged_sha, issue_id):
         lines += [
             "## 담지 않은 것",
             "",
-            "- `build/`·`.gradle/` 등 gitignore 대상 — 재빌드로 생긴다",
+            "- `build/`·`.gradle/` 등 gitignore 대상 — 재빌드로 생긴다"
+            + ("(위에 적은 것은 담았다)" if ignored else ""),
             "- 커밋된 소스 — git 이 들고 있다(위 SHA)",
             "",
         ]
@@ -495,6 +522,16 @@ def _main_repo(worktree):
     return None
 
 
+def _wtloss():
+    """삭제 훅과 함께 쓰는 판정 모듈 — 플러그인 `lib/` 에 있다(그 폴더의 `relay.py` 가 이 트리의 `relay` 와 이름이
+    겹쳐 sys.path 에 얹지 않고 파일로 싣는다)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude-plugin", "lib", "wtloss.py")
+    spec = importlib.util.spec_from_file_location("wtloss", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def main(argv=None):
     import argparse
 
@@ -535,11 +572,7 @@ def main(argv=None):
         return 2
 
     rc, branch, err = _git(wt, "symbolic-ref", "--short", "HEAD")
-    if rc != 0:
-        # detached HEAD 면 브랜치 이름이 없다 — 이름 없이는 복원 레시피가 반쪽이라
-        # 조용히 아무 이름이나 붙이지 않고 사람에게 넘긴다.
-        print(f"워크트리 HEAD 를 못 읽었다(detached?): {err}", file=sys.stderr)
-        return 2
+    branch = branch if rc == 0 else None        # None 이면 detached
     rc, sha, err = _git(wt, "rev-parse", "HEAD")
     if rc != 0:
         print(f"HEAD SHA 를 못 읽었다: {err}", file=sys.stderr)
@@ -549,6 +582,32 @@ def main(argv=None):
     if not repo:
         print(f"메인 체크아웃을 못 찾았다: {wt}", file=sys.stderr)
         return 2
+
+    # 삭제 훅과 같은 잣대로 무시되는 파일 가운데 잃을 것을 고른다(이슈 #20613). 못 재면 옛 범위로 담고 그렇다고 말한다.
+    wtloss = _wtloss()
+    ignored = []
+    try:
+        loss = wtloss.measure(wt, branch=branch, sha=sha,
+                              deadline=time.monotonic() + GIT_TIMEOUT_SEC)
+        ignored = loss.ignored
+    except wtloss.Unmeasured as e:
+        if branch is None:
+            print(f"브랜치 없는 워크트리라 재지 못하면 담지 않는다: {e}", file=sys.stderr)
+            return 2
+        print(f"경고: 무시되는 파일을 재지 못해 담지 않는다({e})", file=sys.stderr)
+    else:
+        if loss.commit:
+            # 백업은 커밋을 담지 않는다. 닿는 브랜치가 없으면 git 이 언젠가 치우므로 이름부터 달게 한다.
+            print(f"HEAD 커밋 {sha[:10]} 이 어느 브랜치에도 없다 — 먼저 브랜치를 달아라: "
+                  f"git -C {wt} switch -c <이름>", file=sys.stderr)
+            return 2
+    size = sum(os.path.getsize(os.path.join(wt, f)) for f in ignored)
+    if size > IGNORED_MAX_BYTES:
+        print(f"무시되는 파일이 {size // 2**20}MB 라 백업에 담지 않는다({ignored[0]} 등 {len(ignored)}개) — "
+              "남길 것을 워크트리 밖으로 옮기고 다시 돌려라", file=sys.stderr)
+        return 2
+    detached = branch is None
+    branch = wtloss.archive_label(branch, sha)
 
     # base 가 이미 이 브랜치를 담고 있을 때만 그 SHA 가 '머지된 지점'이다.
     # **포함 여부를 실제로 본다** — 초판은 이 주석만 있고 검사가 없어서, 머지 전
@@ -571,7 +630,8 @@ def main(argv=None):
             print(f"경고: {branch} 는 {a.base} 에 아직 머지되지 않았다 — "
                   "'머지 완료' 를 적지 않고 담는다", file=sys.stderr)
 
-    out = archive(repo, wt, branch, sha, a.base, merged_sha, a.issue)
+    out = archive(repo, wt, branch, sha, a.base, merged_sha, a.issue,
+                  ignored=ignored, detached=detached)
     print(out)
     return 0
 

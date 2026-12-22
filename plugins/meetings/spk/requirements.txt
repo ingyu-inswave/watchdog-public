@@ -1,0 +1,25 @@
+# 글로 바꾸는 도구(`bin/spk-setup` 이 까는 venv)의 꾸러미. 직접 쓰는 것과, 결과를 가르는데 깐 날에 따라
+# 판이 달라질 간접 꾸러미를 못 박는다. torch 는 CPU 판이라 파이토치 색인이 더 든다.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# numpy 2.5 · scipy 1.18 은 파이썬 3.11(관제소 최저 판)용이 없다.
+numpy==2.5.4 ; python_version >= "3.12"
+numpy==2.4.6 ; python_version < "3.12"
+scipy==1.18.1 ; python_version >= "3.12"
+scipy==1.17.1 ; python_version < "3.12"
+scikit-learn==1.9.1
+soundfile==0.14.0
+faster-whisper==1.2.1
+silero-vad==6.2.3
+speechbrain==1.1.2
+torch==2.14.1+cpu
+torchaudio==2.11.0+cpu
+# 머지 게이트(`bin/claude-test` 의 spk 레인)가 이 venv 로 시험을 돈다 — 빠지면 게이트가 빨갛다.
+pytest==9.1.1
+
+# av 18.1.0 은 소리를 풀다 메모리를 망가뜨려 배포가 거둬졌다 — 그 판으로 내리지 마라.
+av==18.1.1
+ctranslate2==4.8.3
+huggingface_hub==2.2.0
+onnxruntime==1.31.0
+tokenizers==0.23.3

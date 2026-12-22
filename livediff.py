@@ -1459,7 +1459,7 @@ def _wt_row(p, sess_rows):
     badges = session_badges(sess_rows)
     bits = []
     if p.branch:
-        bits.append(f'{ui.icon("call_split")} <code>{ui.esc(p.branch)}</code>')
+        bits.append(f'{ui.icon("graph_1")} <code>{ui.esc(p.branch)}</code>')
     else:
         bits.append(f'<code>detached {ui.esc(p.head[:10])}</code>')
     if p.err:

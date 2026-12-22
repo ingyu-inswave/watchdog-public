@@ -49,13 +49,13 @@ WD = ("월", "화", "수", "목", "금", "토", "일")
 # 종류별 표기. 순서는 **읽는 순서** — 프로젝트 일정(◆)이 먼저, 그 다음 사람에게
 # 한 약속(●), 그 다음 밀린 마감(↷), 그 다음 오늘·미래 마감(○), 마지막이 완료
 # (✓). 표지는 MSR 아이콘이다(이슈 #2308 판 3 판단 11 — 유니코드 글리프를 같은 뜻의 아이콘으로): 일정 `event` · 약속
-# `schedule` · 밀린 마감 `history` · 마감 `flag` · 완료 `check_circle`. 범례·칸 안 블록·폰 「일」 행이 같은 표를 쓴다.
+# `schedule` · 밀린 마감 `history` · 마감 `alarm` · 완료 `check_circle`. 범례·칸 안 블록·폰 「일」 행이 같은 표를 쓴다.
 # `dict(ic=…)` 꼴은 아이콘 수집기(`icon_scan.RE_KWARG`)가 읽는 자리다 — `{"icon": …}` 딕트로 쓰면 재생성이 이 이름들을 못 보고
-# 폰트에서 떨군다(`flag` 는 이 표에만 있다).
+# 폰트에서 떨군다(`alarm` 은 이 표에만 있다).
 KINDS = {
     "ms":       dict(ic="event", cls="ev-ms", word="일정"),
     "promised": dict(ic="schedule", cls="ev-pm", word="약속"),
-    "due":      dict(ic="flag", cls="ev-du", word="마감"),
+    "due":      dict(ic="alarm", cls="ev-du", word="마감"),
     "roll":     dict(ic="history", cls="ev-roll", word="밀린 마감"),
     "done":     dict(ic="check_circle", cls="ev-done", word="완료"),
 }

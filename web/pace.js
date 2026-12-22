@@ -72,8 +72,14 @@
     if (b && b.name) fd.set(b.name, b.value);
     fd.set('part', '1');                             /* 갈아 끼울 조각만 — 화면 전체는 분마다 사용량을 다시 세어 몇 초가 걸린다(이슈 #20541) */
     fetch(f.action, {method: 'POST', body: new URLSearchParams(fd), credentials: 'same-origin'})
-      .then(function(r){ if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+      .then(function(r){
+        /* 그새 팀이 잠갔다(이슈 #20575) — 새로 읽으면 단추가 꺼지고 「팀이 잠갔다 — 설정에서 보기」가 선다 */
+        if (r.status === 409) { location.reload(); return null; }
+        if (!r.ok) throw new Error(String(r.status));
+        return r.text();
+      })
       .then(function(html){
+        if (html === null) return;
         /* 고름은 이미 서버에 섰다 — 갈아 끼우다 지면 폼을 다시 보내지 않고 새로 읽는다 */
         try {
           swapFrom(html);

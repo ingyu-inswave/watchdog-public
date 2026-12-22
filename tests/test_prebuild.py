@@ -753,6 +753,23 @@ def test_agents_invalidate_rebuilds_detail_not_old_body(live, monkeypatch):
     assert path in [k[0] for k in mgr._q]
 
 
+def test_unread_agents_page_is_not_kept(live, monkeypatch):
+    """세션 목록을 못 읽고 그린 상세는 저장소에 두지 않는다(이슈 #20506) — 두면 목록이 살아난 뒤 그 화면의 「다시 읽기」 첫 누름이
+    옛 실패 화면을 한 번 더 받는다(「내고 다시 짓기」). 살아난 뒤에는 지금처럼 짓고 둔다."""
+    lc, iid, mgr, proc = live
+    path, said = f"/issues/{iid}", "세션 상태를 못 물어봤다"
+    err = ["세션 목록이 답하지 않는다"]
+    monkeypatch.setattr(console, "_agents_shown", lambda: (None, err[0]) if err else ({ROW["id"]: ROW}, ""))
+    for _ in range(3):                                              # 첫 열람은 열람 기록을 써 한 번 더 바뀐다
+        body = _fetch(lc, path, NAV)[2].decode()
+        assert said in body and 'data-keep-label="next"' in body
+    err.clear()
+    assert said not in _fetch(lc, path, NAV)[2].decode()            # 첫 누름에 풀린다
+    n = len(proc.calls)
+    _fetch(lc, path, NAV)
+    assert len(proc.calls) == n                                     # 읽은 화면은 그대로 둔다
+
+
 def test_flights_do_not_join_other_agents_gen():
     """세션 목록 세대는 저장소 번호(state)에 든다 — 겹침도 세대가 다른 짓기에 붙지 않는다."""
     ctx = {"dv": [1, 2], "token": "t", "shell": {}, "stamp": [1, 0], "agents": {"rows": {}, "gen": 1, "at": 5.0}}

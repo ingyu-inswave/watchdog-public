@@ -783,7 +783,7 @@ NOT_REFS = {
     "issue_merge_src.issue_id", "issue_milestone.issue_id", "issue_project.issue_id", "issue_repeat.issue_id",
     "issue_report.issue_id",
     "issue_seen.issue_id", "issue_session.issue_id", "issue_session_chat.issue_id", "issue_session_chat.child_id", "issue_summary.issue_id",
-    "launch_sched.issue_id", "ledger_copy.issue_id", "merge_flaky_issue.issue_id", "merge_request.issue_id",
+    "launch_sched.issue_id", "launch_ask.issue_id", "launch_ok.issue_id", "ledger_copy.issue_id", "merge_flaky_issue.issue_id", "merge_request.issue_id",
     "notification.issue_id", "session_ctl.issue_id", "session_event.issue_id", "session_lease.issue_id",
     "session_status.issue_id", "session_token.issue_id", "work.issue_id", "sync_outbox.issue_id", "issue_stage_log.issue_id",
     "team_fetch.issue_id", "team_pending.issue_id", "team_pending.new_id", "pc_run.issue_id",
@@ -794,7 +794,7 @@ NOT_REFS = {
     "issue_seen.user_id", "issue_session.bg_id", "issue_session.user_id", "issue_session.executor_id",
     "key_use.user_id", "login_session.user_id", "merge_flaky.mr_id", "merge_progress.mr_id",
     "merge_request.work_id", "merge_stage.mr_id", "merge_submission.work_id", "notification.user_id",
-    "notification_read.notification_id", "notification_read.user_id", "perm_ask.session_id", "project.app_id",
+    "app_mark.phone_id", "notification_read.notification_id", "notification_read.user_id", "perm_ask.session_id", "project.app_id",
     "project_file.project_id", "project_milestone.project_id", "project_person.project_id",
     "project_rev.project_id", "repo.project_id", "search_click.user_id", "search_open.user_id",
     "search_query.user_id", "session_ctl.turn_prompt_id", "session_event.bg_id", "session_owner.executor_id",
@@ -810,6 +810,8 @@ NOT_REFS = {
     "ask_draft_run.ask_id",
     # 일반 대화의 값(이슈 #20544) — 개인 이슈 번호다. 팀으로 올려도 옛 번호에 남고 서버로 안 간다
     "plain_chat.issue_id",
+    # 개인 번호 이슈의 결정만 가리킨다 — 임시 번호는 팀 이슈의 결정에만 선다
+    "promote_ask.did",
     # 글 칸 — 번호가 아니다
     "code_query_recent.ref",          # git 참조(브랜치) 글
     "sync_outbox.op_id", "team_pending.op_id", "pc_run.run_id",
@@ -824,7 +826,7 @@ def test_reference_columns_inventory(conn):
     for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"):
         for col in conn.execute(f"PRAGMA table_info('{table}')"):
             name = col[1]
-            if name.endswith("_id") or name in ("fids", "ref") or name.startswith("carried_"):
+            if name.endswith("_id") or name in ("fids", "ref", "did") or name.startswith("carried_"):
                 found.add(f"{table}.{name}")
     # 플러그인 표는 켠 플러그인에 따라 있다 없다 하므로 「없어진 칸」은 RENUMBER_REFS 만 잰다
     assert not found - set(teampush.RENUMBER_REFS) - NOT_REFS, \
@@ -832,7 +834,7 @@ def test_reference_columns_inventory(conn):
     assert set(teampush.RENUMBER_REFS) <= found
     assert teampush.RENUMBER_REFS == {"issue_decision.log_id", "issue_decision.carried_from",
                                       "issue_decision.carried_to", "human_todo.report_id",
-                                      "issue_session_chat.fids", "issue_stage_log.ref"}
+                                      "issue_session_chat.fids", "issue_stage_log.ref", "launch_ask.did", "launch_ok.did"}
 
 
 # ── 커밋·다시 보내기·버리기 ───────────────────────────────────────────

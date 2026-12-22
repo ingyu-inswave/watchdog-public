@@ -238,6 +238,13 @@ def test_search_source_kind_clash_disables_plugin(tmp_path, tables):
         reg.search_source("k2", list, str, "/k2/")
 
 
+def test_app_rec_provider_slot_requires_call():
+    assert plugin_registry.PROVIDER_SLOTS["app_rec"] == ("call",)
+    reg = plugin_registry.Reg("x")
+    with pytest.raises(ValueError):
+        reg.provider("app_rec", object())
+
+
 def test_meeting_jump_provider_slot_requires_find():
     assert plugin_registry.PROVIDER_SLOTS["meeting_jump"] == ("find",)
     reg = plugin_registry.Reg("x")

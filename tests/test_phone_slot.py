@@ -134,6 +134,21 @@ def test_save_field_slot(db):
     assert defaults.get(db, "chat.phone_slot") == "field"
 
 
+def test_locked_slot_is_409_and_writes_nothing(db):
+    import json
+    db.execute("INSERT INTO setting(key,value,updated) VALUES('team.srv.cs.chat.phone_slot', ?, 't')",
+               (json.dumps({"value": "chat", "mode": "lock", "by": "a", "at": "t", "seq": 1}),))
+    db.commit()
+    code, out = phoneslot.handle({"value": ["field"]})
+    assert (code, out) == (409, {"ok": False, "error": "팀이 잠갔다"})
+    assert db.execute("SELECT 1 FROM setting WHERE key IN ('chat.phone_slot','team.own.chat.phone_slot')").fetchone() is None
+
+
+def test_saved_slot_leaves_my_mark(db):
+    phoneslot.handle({"value": ["secretary"]})                      # 공장값과 같아도 내가 고른 칸이다
+    assert db.execute("SELECT value FROM setting WHERE key='team.own.chat.phone_slot'").fetchone()[0] == "1"
+
+
 @pytest.mark.parametrize("form", [{}, {"value": [""]}, {"value": ["talk"]}, {"value": ["조수"]}, {"value": ["support"]}])
 def test_unknown_value_is_refused(db, form):
     code, out = phoneslot.handle(form)
@@ -444,3 +459,38 @@ def test_a_pane_drawn_before_the_save_does_not_undo_the_pick():
       k = 'chat'; at = 99; window.wdSlot.mirror(pane, '/field', '이슈');
       console.log(JSON.stringify({stale, puts, other: btn.getAttribute('data-slot')}));""")
     assert got == {"stale": "field", "puts": [["field", 1]], "other": "chat"}
+
+
+# ── 팀이 잠근 끝 단추(이슈 #20575, 시안 12절) ──
+
+def test_the_picker_is_plain_unless_the_team_locked():
+    """안 잠겼으면 고르개는 종전 그대로(줄도 링크도 없다). 문서 뿌리 `data-team-lock` 에 칸이 있으면 지금 줄 말고는 못 고르게 하고 링크 줄을 단다."""
+    probe = """
+      document.documentElement = {getAttribute: k => k === 'data-team-lock' ? LOCKATTR : null};
+      fire('pointerdown'); await wait(120);
+      const o = opened[0];
+      console.log(JSON.stringify({rows: o.rows.map(r => [r.key, !!r.on, !!r.off]), lock: o.lock || null}));"""
+    plain = _hold(probe.replace("LOCKATTR", "null"))
+    assert plain == {"rows": [["secretary", True, False], ["chat", False, False], ["field", False, False]], "lock": None}
+    locked = _hold(probe.replace("LOCKATTR", json.dumps("chat.phone_slot")))
+    assert locked["rows"] == [["secretary", True, False], ["chat", False, True], ["field", False, True]]
+    assert locked["lock"] == {"text": "팀이 잠갔다 — 설정에서 보기", "href": "/settings?at=chat.phone_slot"}
+    other = _hold(probe.replace("LOCKATTR", json.dumps("nav.retap")))
+    assert other == plain
+
+
+def test_a_409_save_says_locked_and_the_next_picker_shows_the_lock():
+    """저장하는 사이 잠겼다(문서는 아직 모른다) — 단추만 되돌리고 같은 글로 말하고, 그 뒤 고르개는 잠긴 꼴로 뜬다."""
+    got = _hold("""
+      const spans = [], mk = document.createElement;
+      document.createElement = t => { const o = mk(t); o.tag = t; if (t === 'span') spans.push(o); return o; };
+      document.body.classList.contains = c => c === 'stage-shell';
+      global.wdStageShell = {slot(){}};
+      global.fetch = (u, o) => Promise.resolve({ok: false, status: 409, json: () => Promise.resolve({ok: false, error: '팀이 잠갔다'})});
+      fire('pointerdown'); await wait(120); fire('pointerup');
+      opened[0].pick('field'); await wait(20);
+      fire('pointerdown'); await wait(120);
+      const o = opened[opened.length - 1];
+      console.log(JSON.stringify({after: btn.getAttribute('data-slot'), said: spans.map(s => s.textContent), off: o.rows.map(r => !!r.off), lock: !!o.lock}));""")
+    assert got["after"] == "secretary" and "팀이 잠갔다 — 설정에서 보기" in got["said"]
+    assert got["off"] == [False, True, True] and got["lock"] is True

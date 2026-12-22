@@ -1468,6 +1468,7 @@ body:has(#sessionchat.talk){--colcap:none}
   font-size:var(--fs-body);font-weight:400;text-decoration:none;font-variant-numeric:tabular-nums;cursor:pointer}
 .tm-sh .tm-b:hover{background:var(--surface-2)}
 .tm-sh .tm-b .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
+.tm-sh .tm-b[disabled]{background:var(--surface-2);color:var(--muted);cursor:not-allowed}
 .tm-sh .tm-b.wide{width:100%}
 /* 뜬 칸 그릇 — 데스크톱은 연 손잡이 옆(자리는 JS 가 `data-at` 과 함께 준다, 폭 360·모서리 12·그림자), 폰 대체(셸 시트가 없을 때)는
    바닥에 붙은 칸(모서리 16). 열기 전환 300ms, 움직임 줄이기면 없다. 닫기는 전환 없이 바로 숨는다(talkmenu.js `shut` — 아래 바탕

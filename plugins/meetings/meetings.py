@@ -11,10 +11,12 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import time
 import traceback
 import urllib.parse
 
+import apprec
 import dispatch
 import prompt_pieces
 import repos
@@ -134,7 +136,31 @@ def find_by_source(key):
     return None
 
 
-def create_meeting(text, title, source, orig_name="", orig_encoding=""):
+def find_app_doc(key):
+    """`source_key` 가 `key` 인 폰 앱 녹음의 글 → `meetings/<mid>`·`memos/<mid>`, 없으면 `""`. 앱 글의 `orig_name` 은 id 가 붙은
+    inbox 이름이라, 같은 녹음의 전사 백업(`…_original.txt`)은 폰의 원래 이름(`rec_name`)으로 견줘야 알아본다. 이름에 녹음 시각이
+    든 것만 본다 — 「회의.m4a」 같은 이름까지 견주면 상관없는 글을 삼킨다."""
+    if not key:
+        return ""
+    import memos                        # memos 가 이 모듈을 import 한다
+    for folder, rows in (("meetings", list_meetings()), ("memos", memos.list_memos())):
+        for m in rows:
+            at, name = m.get("rec_at"), m.get("rec_name") or ""
+            if m.get("source") == apprec.DOC_SOURCE and at and apprec.at_of(name) == at and source_key(name, "") == key:
+                return f"{folder}/{m['id']}"
+    return ""
+
+
+SOURCE_WORDS = {"app": "폰 앱", "audio": "녹음", "file": "파일", "paste": "붙여 넣기"}
+
+
+def source_word(meta):
+    """글이 온 길을 화면의 말로 — 회의록과 메모가 함께 쓴다. 모르는 값은 그대로 보인다."""
+    return SOURCE_WORDS.get(meta.get("source"), meta.get("source") or "")
+
+
+def create_meeting(text, title, source, orig_name="", orig_encoding="", extra=None):
+    """`extra` 는 메타에 더 적을 칸이다 — 폰 앱 녹음이 자기 시각과 크기를 적는다(`apprec.doc_marks`)."""
     # 발번은 디렉터리를 만들기 전에 한다. 발번이 실패해도(.seq 를 못 열거나 못 잠금)
     # 녹취는 번호보다 중요하니 번호 없이 저장한다. 원인이 풀린 뒤의 기동 소급이 매긴다.
     try:
@@ -153,16 +179,27 @@ def create_meeting(text, title, source, orig_name="", orig_encoding=""):
     mid = cand
     d = os.path.join(MEETINGS_DIR, mid)
     os.makedirs(d)
-    with open(os.path.join(d, "raw.txt"), "w", encoding="utf-8") as f:
-        f.write(text)
     meta = {
         "title": title.strip() or "회의록", "created": time.strftime("%Y-%m-%d %H:%M", ts),
         "source": source, "orig_name": orig_name, "orig_encoding": orig_encoding,
         "source_key": source_key(orig_name, title), "status": "처리중"}
     if no is not None:              # 번호가 없으면 키도 없다 — "no": null 을 쓰지 않는다
         meta["no"] = no
-    _write_meta(mid, meta)
+    meta.update(extra or {})
+    fill_new(d, text, lambda: _write_meta(mid, meta))
     return mid
+
+
+def fill_new(d, text, write_meta):
+    """새 폴더에 원문과 메타를 쓴다. 쓰다 지면(디스크가 찼다) 폴더째 치운다 — 메타 없는 폴더는 화면에 안 보이고 보존 정리를 멎게 하며,
+    수거기는 자리가 날 때까지 주기마다 다시 올린다. 메모와 함께 쓴다."""
+    try:
+        with open(os.path.join(d, "raw.txt"), "w", encoding="utf-8") as f:
+            f.write(text)
+        write_meta()
+    except Exception:
+        shutil.rmtree(d, ignore_errors=True)
+        raise
 
 
 def load_meta(mid):
@@ -283,11 +320,13 @@ def launch(mid):
     # Fable 회피, 사용자 지시) 띄우고 끝나면 tmux 도 닫는다(once — 잔류 세션 누적 방지).
     try:
         cwd, eid = dispatch.launch_place_open(kind="oneshot")
+        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, model="opus", once=True,
+                                  **({"executor": eid} if eid else {}))
     except repos.NoLaunchRepo as e:
         res = ("", 1, str(e))
-    else:
-        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, model="opus", once=True,
-                                   **({"executor": eid} if eid else {}))
+    except Exception as e:
+        _record_run(mid, raised_run(e))
+        raise
     _record_run(mid, res)
     return res
 
@@ -299,16 +338,23 @@ ONCE_LOG_DIR = wdhome.path()
 RUN_GRACE_S = 20
 
 
-def _record_run(mid, res):
+def raised_run(err):
+    """예외로 끝난 발사의 결과 튜플. 안 남기면 앞 회차의 이름이 남아 도는 세션을 끝난 것으로 읽는다. 시한을 넘긴 것은 떴을
+    수도 있어 rc 를 비운다."""
+    return ("", None if isinstance(err, subprocess.TimeoutExpired) else 1, "")
+
+
+def _record_run(mid, res, load=None, write=None):
     """발사 결과를 meta.run 에 남긴다(이슈 #801). 세션이 meta 를 못 고치고 끝나도
     관제소가 「끝났는데 완료가 아님」을 가를 근거는 세션이 아니라 여기 있어야 한다
-    (2026-09-29: 권한 판정 서버 오류로 세션의 쓰기가 전부 막혀 「처리중」에 머물렀다)."""
+    (2026-09-29: 권한 판정 서버 오류로 세션의 쓰기가 전부 막혀 「처리중」에 머물렀다).
+    `load`·`write` 는 메타를 읽고 쓰는 함수다 — 메모가 제 것을 준다."""
     name, rc, _ = res
-    meta = load_meta(mid)                 # 다시 읽는다 — 그 사이 세션이 썼을 수 있다
+    meta = (load or load_meta)(mid)       # 다시 읽는다 — 그 사이 세션이 썼을 수 있다
     if meta is None:
         return
     meta["run"] = {"label": name, "at": int(time.time()), "rc": rc}
-    _write_meta(mid, meta)
+    (write or _write_meta)(mid, meta)
 
 
 def _live_run_labels():
@@ -339,10 +385,12 @@ def run_failed(meta, live):
     if meta.get("status") == "완료":
         return False
     run = meta.get("run")
-    if not isinstance(run, dict) or not run.get("label"):
+    if not isinstance(run, dict):
         return False
-    if run.get("rc") not in (0, None):
+    if run.get("rc") not in (0, None):      # 이름이 붙기 전에 진 발사도 여기서 걸린다
         return True
+    if not run.get("label"):
+        return False
     if live is None or time.time() - (run.get("at") or 0) < RUN_GRACE_S:
         return False
     return run["label"] not in live
@@ -362,6 +410,13 @@ def run_log_tail(meta, lines=15):
         return ""
     keep = [ln for ln in text.splitlines() if not ln.startswith("Permission allow rule")]
     return "\n".join(keep[-lines:]).strip()
+
+
+def upload_marks(form):
+    """올린 폼 → 메타에 더 적을 칸. 수거기가 소리의 바이트를 함께 보낸다 — 같은 시각의 다른 녹음을 가른다(`apprec.pick_doc`).
+    옛 수거기와 사람이 올린 글에는 없다."""
+    size = (form.get("rec_size") or [""])[0]
+    return {"rec_size": int(size)} if re.fullmatch(r"[0-9]{1,15}", size) else {}
 
 
 def handle_upload(form):
@@ -386,11 +441,15 @@ def handle_upload(form):
     dup = memos.find_by_source(key)
     if dup:
         return 302, "", f"/memos/{dup}?dup=1"
+    # 크기를 안 보낸 글(전사 백업)만 — 크기를 보낸 수거기의 글은 시각과 크기로 이미 갈랐다.
+    app = "" if upload_marks(form) else find_app_doc(key)
+    if app:
+        return 302, "", f"/{app}?dup=1"
     mid = create_meeting(
         text, (form.get("title") or [""])[0],
         (form.get("source") or ["paste"])[0],
         orig_name=(form.get("orig_name") or [""])[0],
-        orig_encoding=(form.get("orig_encoding") or [""])[0])
+        orig_encoding=(form.get("orig_encoding") or [""])[0], extra=upload_marks(form))
     # 발사 실패여도 302 — 상세가 '처리중'을 보여주고 재정리 버튼이 있다(설계 의도).
     # dispatch.run_claude 가 timeout 등으로 예외를 발사해도 회의록은 이미 저장돼
     # 사용자가 재정리로 복구할 수 있으므로 여기서 삼킨다.
@@ -407,6 +466,7 @@ def handle_rerun(mid):
     if meta is None:
         return 404, ui.page("회의록", ui.empty("없는 회의록이다")), None
     meta["status"] = "처리중"
+    meta.pop("run", None)       # 앞 회차의 이름이 남으면 새 세션이 뜨는 사이 「죽었다」로 읽혀 메모로 바꾸기가 통과한다
     _write_meta(mid, meta)
     # 발사 실패여도 302 — 상세가 '처리중'을 보여주고 재정리 버튼이 있다(설계 의도)
     try:
@@ -483,7 +543,7 @@ def _terms_card(mid, token):
     if marks:
         chips = " · ".join(ui.esc(t) for t in marks[:10])
         hints = f'<div class="row-detail">확인할 말(?): {chips}</div>'
-    return _tool("terms", ui.icon("label"), f"용어 교정 {len(load_glossary())}쌍" + (f" · 확인할 말 {len(marks)}" if marks else ""), (
+    return _tool("terms", ui.icon("spellcheck"), f"용어 교정 {len(load_glossary())}쌍" + (f" · 확인할 말 {len(marks)}" if marks else ""), (
         f'{hints}'
         f'<form class="mt-line" action="{ui.base()}/meetings/{mid}/terms/add" method="post">'
         f'{ui.hidden("token", token)}'
@@ -860,9 +920,11 @@ def render_list_page(token, q="", sort="", upload=False):
     q, sort = (q or "").strip(), "date" if sort == "date" else ""
     items = list_meetings()
     style = f"<style>{CSS}</style>"
+    import recdoor                      # recdoor 가 이 모듈을 import 한다
+    recs = recdoor.card(token)          # 「폰에서 받은 녹음」 — 볼 것이 없으면 빈 글
     if not items:                              # 거를 것도 차례도 없다 — 다음 행동은 업로드뿐이다
-        return ui.page("회의록", f'{style}{_upload_card(token, False)}<div class="card">{ui.empty("아직 회의록이 없다")}</div>',
-                       active="/meetings")
+        return ui.page("회의록", f'{style}{recs}{_upload_card(token, False)}<div class="card">{ui.empty("아직 회의록이 없다")}</div>'
+                       + (f"<script>{JS}</script>" if recs else ""), active="/meetings")
     extracted = _extracted_mids()
     live = False                               # 아직 안 셌다 — None(모른다)과 구분
     rows = []
@@ -887,7 +949,7 @@ def render_list_page(token, q="", sort="", upload=False):
                + "".join(_list_row(m, st, token, q, sort) for m, st in rows)
                + f'</div>{ui.filter_zero("회의록이")}</div>'
                f'<script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script><script>{JS}</script>{swipe}')
-    return ui.page("회의록", style + (_upload_card(token, True) if upload else "") + bar + listing,
+    return ui.page("회의록", style + recs + (_upload_card(token, True) if upload else "") + bar + listing,
                    active="/meetings", acts=() if upload else LIST_ACTS)
 
 
@@ -1335,7 +1397,7 @@ def render_detail_page(mid, token):
                 + (f'<div class="card">{md_html(last)}</div>' if last else "") + main)
     raw = read_text(mid, "raw.txt") or ""
     attributed = _attributed_raw_html(mid)
-    origin = " · ".join(f"{k} {ui.esc(meta[f])}" for k, f in (("출처", "source"), ("인코딩", "orig_encoding")) if meta.get(f))
+    origin = " · ".join(f"{k} {ui.esc(v)}" for k, v in (("출처", source_word(meta)), ("인코딩", meta.get("orig_encoding"))) if v)
     # 카드 전체가 접이라 details.card 관용구다(#760 G6-9) — 맨 summary 는 터치에서
     # 글이 44px 상자 위에 붙고, 표식도 이 화면군의 다른 접이와 달랐다.
     raw_html = (f'<details class="card mt-raw"><summary>원문 보기{" — 화자 매칭" if attributed else ""} ({len(raw):,}자)</summary>'

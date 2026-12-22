@@ -211,6 +211,11 @@
        고른 단추가 있으면 true — 숫자 답 사용 날(#2346 used('num'))은 고른 때 센다. */
     for(var i=0;i<bs.length;i++)if(shown(bs[i])){if(slow(bs[i]))grace(bs[i]);else submitForm(bs[i]);return true;}
   }
+  /* 승인 카드의 둘째 보기(이슈 #20611)는 답 단추가 아니라 글 칸으로 가는 「고칠 곳 적기」다 — 그 번호는 누르기와 같이 칸에 초점을 준다 */
+  function fixGo(c){
+    var r=rowOf(),a=r&&r.row.querySelector('[data-dfix="'+c+'"]');
+    if(a&&shown(a))a.click();
+  }
   /* ↑↓←→(이슈 #1077) — 처리했으면 true, 아니면 false 를 돌려 브라우저 기본(스크롤)에 맡긴다.
      포커스가 본문이나 항목·탭 줄 안일 때만 걷는다. 메뉴가 열렸거나 방향키를 제 것으로 쓰는 부품이
      있는 화면에선 손대지 않는다. */
@@ -1333,7 +1338,7 @@
         case 'u':e.preventDefault();answerRow('form.rev button[type=submit]');break;
         /* 「현 상태 유지」(.sq)는 번호가 없다(이슈 #1326 결정 12) — 숫자 키가 그 단추를 누르지 않는다 */
         case '1':case '2':case '3':case '4':case '5':case '6':case '7':case '8':case '9':
-          e.preventDefault();if(answerRow('button[name=opt][value="'+c+'"]:not(.sq)'))used('num');break;
+          e.preventDefault();if(answerRow('button[name=opt][value="'+c+'"]:not(.sq)'))used('num');else fixGo(c);break;
       }
       /* `;` 표지·`r` 글 칸(키보드 층 #2345 가 만든다) — 이 switch 가 받아 막은 키면 쓴 날로 센다(#2346). 그 키가
          여기 말고 다른 자리에서 처리되면 그 자리가 window._keyActs.used(';') 를 부른다. */

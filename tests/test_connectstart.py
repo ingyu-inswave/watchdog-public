@@ -153,8 +153,8 @@ def test_creates_issue_and_launches(conn, tool):
     assert row["title"] == connectstart.title_for(str(tool)) and row["tags"] == "도구잇기,repo:none" and row["size"] == "S"
     assert str(tool) in row["body"]
     (iid, opts, _prompt), = calls
-    assert iid == got["issue"] and opts == connectstart.LAUNCH_OPTS
-    assert opts["model"] == "opus" and opts["effort"] == "high" and opts["mode"] == ""
+    assert iid == got["issue"] and opts == {**connectstart.LAUNCH_OPTS, "mode": "review"}     # 공장 설정의 방향
+    assert opts["model"] == "opus" and opts["effort"] == "high"
     assert any(connectstart.LOG_HEAD in l["text"] and "abcd1234" in l["text"] and str(tool) in l["text"]
                for l in tracker.logs(conn, iid))
 

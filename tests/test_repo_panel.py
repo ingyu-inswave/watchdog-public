@@ -131,6 +131,20 @@ def test_고르면_다음_이슈로는_사람_설정이고_판_뿌리가_스크�
     assert defaults.get(w, "repo.pick_advance", auth.acting_user()) is True
 
 
+def test_고르면_다음_이슈로를_팀이_잠그면_끄개가_꺼지고_설정_링크가_선다(w):
+    """안 잠겼으면 판 조각은 종전 그대로(`disabled` 도 링크도 없다). 잠기면(이슈 #20575) 잠근 값이 이기고 끄개가 꺼진다."""
+    iid = issue(w, "bug")
+    plain = frag(w, iid)
+    assert "disabled" not in plain.split("rp-foot")[1] and "tlock" not in plain
+    w.execute("INSERT OR REPLACE INTO setting(key,value,updated) VALUES('team.srv.cs.repo.pick_advance', ?, 't')",
+              (json.dumps({"value": "0", "mode": "lock", "by": "a", "at": "t", "seq": 1}),))
+    w.commit()
+    got = frag(w, iid)
+    assert attr(got, "data-rp-adv") == "0"
+    assert '<input type="checkbox" data-rp-box disabled>고르면 다음 이슈로</label><a class="tlock"' in got
+    assert 'href="/settings?at=repo.pick_advance"' in got and "팀이 잠갔다 — 설정에서 보기" in got
+
+
 def test_없는_이슈는_404다(w):
     assert repo_panel.render(w, 99999, "T") is None
     code, html = repo_panel.render_fragment("T", 99999)

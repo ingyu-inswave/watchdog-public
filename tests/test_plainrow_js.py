@@ -32,10 +32,11 @@ def test_next_row_stops_at_both_ends_and_starts_from_the_first_shown():
 
 def test_menu_drops_what_the_row_cannot_do():
     ops = "['pin','unpin','archive','unarchive','rename','promote']"
-    assert call(f"P.drops({{pinned:false,archived:false,issue:false}},{ops})") == ["unpin", "unarchive", "place"]
-    assert call(f"P.drops({{pinned:false,archived:false,issue:false,place:true}},{ops})") == ["unpin", "unarchive"]
-    assert call(f"P.drops({{pinned:true,archived:true,issue:true}},{ops})") == ["pin", "archive", "place", "promote"]
-    assert call("P.drops({},['pin'])") == ["unpin", "unarchive", "place", "promote"]                  # 표에 없는 동작은 세우지 않는다
+    assert call(f"P.drops({{pinned:false,archived:false,issue:false}},{ops})") == ["unpin", "unarchive", "place", "delete"]
+    assert call(f"P.drops({{pinned:false,archived:false,issue:false,place:true}},{ops})") == ["unpin", "unarchive", "delete"]
+    assert call(f"P.drops({{archived:true,place:true}},{ops[:-1]},'delete'])") == ["unpin", "archive"]      # 지우기는 보관한 대화에만
+    assert call(f"P.drops({{pinned:true,archived:true,issue:true}},{ops})") == ["pin", "archive", "place", "promote", "delete"]
+    assert call("P.drops({},['pin'])") == ["unpin", "unarchive", "place", "promote", "delete"]                  # 표에 없는 동작은 세우지 않는다
 
 
 def test_archive_says_why_it_rests():
@@ -45,7 +46,7 @@ def test_archive_says_why_it_rests():
 
 def test_menu_body_names_only_ops_the_server_has():
     ops = re.findall(r'data-pc-op="(\w+)"', plainpage._rowmenu())
-    assert ops == ["pin", "unpin", "rename", "adopt", "promote", "place", "archive", "unarchive"]
+    assert ops == ["pin", "unpin", "rename", "adopt", "promote", "place", "archive", "unarchive", "delete"]
     assert set(ops) - {"adopt"} <= set(plainchat.OPS)               # 「대화로 열기」는 번호가 없는 행의 것이라 `POST /talk/open` 이 따로 받는다
 
 
@@ -98,8 +99,8 @@ def test_ctrl_z_does_not_take_the_text_field_or_the_bare_z():
 def test_row_without_a_number_keeps_only_open_as_a_conversation():
     """메뉴에는 「대화로 열기」 하나만 남는다 — 번호가 있어야 하는 동작은 모두 뺀다. 번호 있는 행은 그 한 줄만 빠지고 앞 규칙 그대로다."""
     ops = "['pin','unpin','archive','unarchive','rename','promote']"
-    assert call(f"P.drops({{sid:true}},{ops})") == ["pin", "unpin", "rename", "promote", "place", "archive", "unarchive"]
-    assert call(f"P.drops({{sid:true,pinned:true,archived:true,issue:true,place:true}},{ops})") == ["pin", "unpin", "rename", "promote", "place", "archive", "unarchive"]
+    assert call(f"P.drops({{sid:true}},{ops})") == ["pin", "unpin", "rename", "promote", "place", "archive", "unarchive", "delete"]
+    assert call(f"P.drops({{sid:true,pinned:true,archived:true,issue:true,place:true}},{ops})") == ["pin", "unpin", "rename", "promote", "place", "archive", "unarchive", "delete"]
     assert "adopt" not in call(f"P.drops({{pinned:false,archived:false,issue:false}},{ops})")
 
 

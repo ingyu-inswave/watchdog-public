@@ -66,7 +66,7 @@ var C = %s, log = [], on = {};
 var b = {textContent: ''}, why = {textContent: ''};
 var row = {hidden: true, querySelector: function(q){ return q === 'b' ? b : why; }};
 var s = {value: '', options: ['tabs', 'single'].map(function(v){ return {value: v, defaultSelected: v === C.set}; }),
-  addEventListener: function(k, f){ on[k] = f; }};
+  addEventListener: function(k, f){ on[k] = f; }, dispatchEvent: function(e){ log.push(e.type); }};
 var card = {querySelector: function(){ return s; }};
 var form = {getAttribute: function(){ return '/settings/save'; }};
 global.document = {getElementById: function(id){ return id === 'sec-desk' ? card : row; }, body: {classList: {contains: function(){ return !!C.pop; }}},
@@ -79,6 +79,7 @@ global.innerWidth = C.w || 1280;
 global.location = {pathname: '/settings', replace: function(u){ log.push('go ' + u); }};
 global.fetch = function(u, o){ log.push(u + ' ' + o.body.toString()); return Promise.resolve({status: C.fail && o.body.get('desk_window') === C.fail ? 503 : C.status || 204}); };
 %s
+window.CustomEvent = C.kept ? CustomEvent : null;
 function out(){ console.log(JSON.stringify({now: b.textContent, why: why.textContent, v: s.value, hidden: row.hidden, log: log})); }
 function pick(v){ s.value = v; on.change(); }
 %s
@@ -125,6 +126,12 @@ def test_pick_tabs_stays_where_no_shell_can_stand(c):
 def test_failed_save_puts_the_value_back():
     r = _run("pick('tabs'); setTimeout(out, 5);", set="single", status=503)
     assert r["v"] == "single" and "저장하지 못했다" in r["why"] and len(r["log"]) == 1
+
+
+def test_locked_save_puts_the_value_back_and_says_the_team_locked_it():
+    """그새 팀이 잠갔다(이슈 #20575) — 서버가 409 로 거절한다. 값은 되돌리고 까닭이 「저장하지 못했다」가 아니라 「팀이 잠갔다」다."""
+    r = _run("pick('tabs'); setTimeout(out, 5);", set="single", status=409)
+    assert r["v"] == "single" and "팀이 잠갔다" in r["why"] and "저장하지 못했다" not in r["why"] and len(r["log"]) == 1
 
 
 def test_shell_decides_when_to_save():
@@ -307,3 +314,9 @@ def test_only_the_solo_shell_carries_the_rail_keys():
     assert ui.RAILKEYS_JS_URL in solo and ui.RAILKEYS_JS_URL not in tabs
     js = ui.shell_asset(ui.RAILKEYS_JS_URL.rpartition("/")[2])[0].decode()
     assert "var ids=['mtog','fabtog'];" in js and ui.TIP_JS in js
+
+
+def test_kept_value_is_told_and_a_failed_one_is_not():
+    """남긴 뒤에만 `wd:kept` 로 알린다(이슈 #20575) — 팀 줄이 「내 값」으로 바뀐다(`web/teamset.js`)."""
+    go = "pick('single'); setTimeout(out, 5);"
+    assert "wd:kept" in _run(go, kept=1)["log"] and "wd:kept" not in _run(go, kept=1, status=409)["log"]

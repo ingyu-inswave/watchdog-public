@@ -392,13 +392,12 @@ def test_layers_above_the_window_are_known():
     마킹의 층(가리킴·끄는 넓이·자리 틀 `.mklayer`·띠·메모 칸·자리 크게 보기 `.mkview`, 이슈 #20485 2-1)은 마킹 중이라 띠의 단추가 맡고,
     툴팁은 눌리지 않는 글이며, 크게 보기와 알림은 이 창의 것이다. 보는 저장소 고르개 겹판(`.scp-pop`)은 열린 동안
     글자 키를 캡처로 먹어 `p` 가 닿지 않고(`scope.js`), 고르개의 받는 중·실패 한 줄(`.scp-line`)은 어느 층 위에서도 보여야 하는 알림이라
-    창 위에 남는 것이 뜻이다(이슈 #20179 판 4 작업 7, 판단 35). 팀원 마킹의 띠·상자·크게 보기(`.km-band`·`.km-box`·`.km-view`, 이슈 #20442)는
-    `p` 가 `mark_keeper.js` `toSend` 를 거쳐 셋을 다 걷은 뒤 창을 연다. 보기 설정 겹판(`.vpop`, 이슈 #20317 작업 4)은 열면 판 안에 포커스를 두고
+    창 위에 남는 것이 뜻이다(이슈 #20179 판 4 작업 7, 판단 35). 보기 설정 겹판(`.vpop`, 이슈 #20317 작업 4)은 열면 판 안에 포커스를 두고
     판 안 글자 키를 캡처로 먹으며(`view.js` `onKey`) 판 밖 누름은 판을 닫아 `p` 가 그 밑에 창을 열 수 없다. 하단 줄 고르개와 그 막(`.navpick`·`.npveil`,
     이슈 #20564)은 선 동안 `navpick.js` 가 창 캡처에서 글자 키를 먹어 `p` 가 닿지 않는다."""
     over = {re.split(r"[:{]", m.group(1).strip())[0] for m in re.finditer(r"([^{}/]+)\{[^{}]*z-index:(\d+)", ui.CSS) if int(m.group(2)) > 78}
     assert over == {".sw-layer", ".sw-sheet-scrim", ".sw-sheet", ".markhl", ".markbar", ".markbox", ".mkdraw", ".mklayer", ".mkview", ".tipbox", ".ss-view", ".ss-toast",
-                    ".scp-pop", ".scp-line", ".vpop", ".km-band", ".km-box", ".km-view", ".navpick", ".npveil"}
+                    ".scp-pop", ".scp-line", ".vpop", ".navpick", ".npveil"}
 
 
 @needs_browser

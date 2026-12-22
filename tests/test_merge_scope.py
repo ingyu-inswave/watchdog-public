@@ -53,11 +53,11 @@ def test_page_shows_only_the_shown_lane(db):
     _conn, r = db
     html = merge_queue.render_page("T")
     assert _lanes(html) == {"edge", "claude"} and {r["a"], r["b"]} <= _items(html)
-    assert '<div class="mq-sec-h">줄</div>' in html and 'class="mq-doc"' not in html          # 「전체」에서는 없다(판단 63)
+    assert '<div class="mq-sec-h" data-app-name-room>줄</div>' in html and 'class="mq-doc"' not in html          # 「전체」에서는 없다(판단 63)
     ui.set_scope("claude", None)
     html = merge_queue.render_page("T")
     assert _lanes(html) == {"claude"} and r["b"] in _items(html) and r["a"] not in _items(html)
-    assert '<div class="mq-sec-h">claude-home 줄' in html
+    assert '<div class="mq-sec-h" data-app-name-room>claude-home 줄' in html
     ui.set_scope("claude", "edge")                                  # 잠시 보기가 이긴다
     html = merge_queue.render_page("T")
     assert _lanes(html) == {"edge"} and r["a"] in _items(html) and r["b"] not in _items(html)
@@ -189,4 +189,4 @@ def test_scoped_lane_head_links_the_deploy_doc(db, monkeypatch):
     assert re.search(rf'<a class="mq-doc" href="{re.escape(href)}"[^>]*>.*?머지·배포 정본</a>', html)
     monkeypatch.setitem(merge_queue.config.MERGE_REPOS["edge"], "label", "새저장소")
     html = merge_queue.render_page("T")
-    assert '<div class="mq-sec-h">새저장소 줄' in html and 'class="mq-doc"' not in html
+    assert '<div class="mq-sec-h" data-app-name-room>새저장소 줄' in html and 'class="mq-doc"' not in html

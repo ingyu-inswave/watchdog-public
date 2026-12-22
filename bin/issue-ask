@@ -11,6 +11,10 @@
         issue-ask <이슈번호> --short "<물음>" [--bg "<배경 한 줄>" …] [--opt "<보기>" --opt "<보기>" …] \\
             [--see "<라벨> => <주소|파일 절대경로[:줄|#닻]>" …]
 
+    설계나 머지를 사람에게 승인받을 때는 보기를 주지 않는다 — 「승인한다」·「고칠 곳을 적는다」 둘로 정해져 있다(이슈 #20611):
+        issue-ask <이슈번호> --approve design|merge [--branch <브랜치>] [--repo <키>] [--title "<제목>"] [--goal …] \\
+            --bg "<배경 한 줄>" [--bg …] [--see …] [--note …] [--dry-run]
+
     판 밖 등록이면 수치 칸을 함께 준다(제목 머리에 [판 밖 등록] 이 붙는다):
         --register --size <S|M|L> --spots <고칠 자리 수> \\
         --impact "<안 하면 무엇이 얼마나 자주 생기나>" --basis <실측|추정> [--evidence "<근거>"]
@@ -48,6 +52,12 @@
   --wait    기본값 없이 사람 답을 기다린다 — 눈 승인, 되돌리기 어려운 실행 승인, 합격선·원칙·규칙·예외 결정.
   --note    사람에게 알릴 말 한 줄(여러 번). 결정 바로 앞 줄로 남아 카드의 「세션이 함께 남긴 글」에 선다 — 만들 것,
             안 할 것, 고친 사실, 답하기 전에 알아 둘 것.
+  --approve 사람의 승인을 청한다. design 은 만들기 전에 방법을, merge 는 원래 코드에 합치기(머지) 전에 만든 것을 묻는다.
+            제목 머리에 [설계 승인]·[머지 승인] 이 붙고, 권하는 보기도 기본값도 없이 답을 기다린다. 사람이 관제소 화면에서 고른
+            「승인한다」만 승인이다 — 세션이 issue-answer 로 답해도 승인이 되지 않는다. --opt·--pick·--why·--wait·--short·
+            --register 와 함께 쓰지 않는다. --title 을 안 주면 정해진 제목이 선다.
+  --branch  --approve merge 로 승인받을 브랜치(꼭 준다). merge-request 에 줄 이름과 같아야 한다.
+  --repo    그 브랜치의 저장소 키. 안 주면 merge-request 와 같은 판별로 브랜치가 있는 등록 저장소를 고른다.
   --size    판 밖 일의 크기 S·M·L.
   --spots   고칠 자리(파일·함수) 수.
   --impact  안 하면 생기는 일 — 빈도와 영향(예: 「보류 행이 있을 때마다 다음 차례를 잘못 읽는다」).
@@ -80,6 +90,9 @@ def _parser():
     p = _Parser(prog="issue-ask", add_help=False)
     p.add_argument("issue", type=int)
     p.add_argument("--short")
+    p.add_argument("--approve", choices=("design", "merge"))
+    p.add_argument("--branch", default="")
+    p.add_argument("--repo", default="")
     p.add_argument("--title")
     p.add_argument("--goal", default="")
     p.add_argument("--bg", action="append", default=[])
@@ -100,9 +113,25 @@ def _parser():
 
 
 def parse_args(args):
-    """인자 → 이름공간. 짧은 물음(`--short`)과 보통 결정은 받는 칸이 달라, 어느 쪽에 무엇이 빠지고 남는지를 여기서 가른다."""
+    """인자 → 이름공간. 승인 카드(`--approve`)·짧은 물음(`--short`)·보통 결정은 받는 칸이 달라, 어느 쪽에 무엇이 빠지고 남는지를
+    여기서 가른다."""
     p = _parser()
     a = p.parse_args(args)
+    if a.approve:
+        extra = [f for f, v in (("--opt", a.opt or None), ("--pick", a.pick), ("--why", a.why), ("--wait", a.wait or None),
+                                ("--short", a.short), ("--register", a.register or None), ("--size", a.size or None),
+                                ("--spots", a.spots), ("--impact", a.impact or None), ("--basis", a.basis or None),
+                                ("--evidence", a.evidence or None)) if v is not None]
+        if extra:
+            p.error(f"--approve 는 {', '.join(extra)} 와 함께 못 쓴다 — 승인 카드의 보기는 「승인한다」와 「고칠 곳을 적는다」 둘로 정해져 있다")
+        a.branch, a.repo = a.branch.strip(), a.repo.strip()
+        if a.approve == "merge" and not a.branch:
+            p.error("--approve merge 는 --branch 가 있어야 한다 — merge-request 에 줄 브랜치 이름을 준다")
+        if a.approve == "design" and (a.branch or a.repo):
+            p.error("--branch·--repo 는 --approve merge 에만 쓴다 — 설계 승인은 이슈에 한 번이다")
+        return a
+    if a.branch or a.repo:
+        p.error("--branch·--repo 는 --approve merge 에만 쓴다")
     if a.short is None:
         missing = [f for f, v in (("--title", a.title), ("--pick", a.pick), ("--why", a.why)) if v is None]
         if missing:
@@ -123,14 +152,19 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _FS_ROOTS = ("home", "tmp", "mnt", "var", "opt", "usr", "etc", "root", "srv", "media", "data", "run")
 
 
-def _esq_view():
-    """`bin/esq-view` 모듈 — 파일 경로 → 관제소 `/code` 보기 주소 변환(`resolve`)을 새로 짓지 않고 그대로 쓴다."""
-    path = os.path.join(_HERE, "esq-view")
-    loader = importlib.machinery.SourceFileLoader("esq_view", path)
-    spec = importlib.util.spec_from_loader("esq_view", loader)
+def _script(name):
+    """같은 폴더의 명령 `bin/<name>` 을 모듈로 — 그 함수를 새로 짓지 않고 그대로 쓴다."""
+    mod_name = name.replace("-", "_")
+    loader = importlib.machinery.SourceFileLoader(mod_name, os.path.join(_HERE, name))
+    spec = importlib.util.spec_from_loader(mod_name, loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
+
+
+def _esq_view():
+    """`bin/esq-view` 모듈 — 파일 경로 → 관제소 `/code` 보기 주소 변환(`resolve`)."""
+    return _script("esq-view")
 
 
 def see_items(raw):
@@ -207,6 +241,11 @@ def build(a, *, goal="", require_goal=False, goal_from="", has_prior=False):
     for w in warns:
         print(w, file=sys.stderr)
     given = _given_goal(a)
+    if a.approve:
+        text, hints = decisions.compose_approve(a.approve, title=a.title or "", bg=a.bg, goal=given or goal, see=see,
+                                                require_goal=require_goal, goal_from="" if given else goal_from,
+                                                has_prior=has_prior)
+        return _with_notes(a, "" if see_hints else text, see_hints + hints)
     text, hints = decisions.compose_decision(title=a.title, bg=a.bg, opts=a.opt, pick=a.pick, why=a.why,
                                              wait=a.wait, register=reg, goal=given or goal, see=see,
                                              require_goal=require_goal, goal_from="" if given else goal_from,
@@ -247,6 +286,16 @@ def _check(iid, text, token, base):
             raise
 
 
+def _post_approve(a, repo, text, token, base, *, check=False):
+    """승인 카드를 올린다 → 콘솔이 답한 글. `check` 면 거절될지만 본다."""
+    data = {"token": token, "kind": a.approve, "repo": repo, "branch": a.branch, "text": text}
+    if check:
+        data["check"] = "1"
+    with cli_request("issue-ask", f"/issues/{a.issue}/approve-ask", data=data, method="POST", timeout=60,
+                     resolved=(token, base)) as r:
+        return r.read().decode("utf-8", "replace").strip()
+
+
 def main(argv):
     args = argv[1:]
     if cli_wants_help(args) or not args:
@@ -281,12 +330,17 @@ def main(argv):
     if not token:
         sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
     base = base.rstrip("/")
+    # 등록과 같은 판별이라야 승인이 그 등록에 맞는다
+    repo = _script("merge-request").choose_repo(a.repo, a.branch) if a.approve == "merge" else ""
     try:
         # 알릴 말이 먼저다 — 결정 바로 앞 같은 세션 줄이라야 카드의 「세션이 함께 남긴 글」에 선다(decisions.context_lines)
-        if notes:
-            _check(a.issue, text, token, base)     # 결정이 거절되면 알릴 말만 남고 다시 부를 때 겹친다(이슈 #20059)
+        if notes:                                  # 결정이 거절되면 알릴 말만 남고 다시 부를 때 겹친다(이슈 #20059)
+            _post_approve(a, repo, text, token, base, check=True) if a.approve else _check(a.issue, text, token, base)
         for n in notes:
             _post(a.issue, n, token, base)
+        if a.approve:
+            print(_post_approve(a, repo, text, token, base))
+            return
         _post(a.issue, text, token, base)
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace").strip()

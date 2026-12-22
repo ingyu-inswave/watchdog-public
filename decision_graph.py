@@ -11,7 +11,8 @@
 실제 관제소 데이터로 렌더해 사용자 눈으로 검증한 값이다. 새로 짜지 마라.
 """
 import html
-import json
+
+import tracker
 
 # 시안이 실제 데이터로 눈 검증한 좌표계다 — W 는 viewBox 의 좌표계라
 # 줄이면 그림 전체가 확대되고 `fit()` 이 제목을 더 일찍 자른다.
@@ -48,10 +49,7 @@ def load(conn, root):
     by = {}
     for r in ds:
         d = dict(r)
-        try:
-            d["options"] = json.loads(d["options"] or "[]")
-        except (ValueError, TypeError):
-            d["options"] = []
+        d["options"] = tracker.decision_options(d)
         by.setdefault(d["issue_id"], []).append(d)
     _resolve_carried(conn, by)
     for r in chain:

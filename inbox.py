@@ -135,7 +135,9 @@ MARK_MAX_PIC = 8 * 1024 * 1024          # 그림 한 장 — markbatch.MAX_PIC �
 # 담기·세션 보내기 multipart 상한 — 자리 수에 곱하지 않고 고정한다(자리 12곳이어도 요청 상한은 그대로). 그림 합이 넘으면 브라우저가 질을 낮춘다
 MARK_MAX_POST = 6 * MARK_MAX_PIC + 256 * 1024
 MARK_NOTE_MAX = 200                     # 자리 메모 한 줄
-MARK_PIC_FAIL = "그림 없음(찍지 못했다)"   # markreq.PIC_FAIL 과 같은 글 — markreq 가 이 모듈을 실어 거꾸로는 못 싣는다
+MARK_PIC_FAIL = "그림 없음(찍지 못했다)"   # `markreq` 가 이 글로 읽는다 — markreq 가 이 모듈을 실어 거꾸로는 못 싣는다
+MARK_PIC_USER = "그림 없음(사람이 뺐다)"   # 팀원 콘솔의 「그림 빼기」
+MARK_MASKED = "그림에서 입력칸 {n}곳의 값을 가렸다"
 MARK_AREA = "(끌어 고름)"                # 끌어 그린 자리의 머리 — 뒤에 넓이를 감싼 요소의 선택자
 _PLACE_KINDS = ("el", "area", "whole")
 _PIC_FIELD = re.compile(r"pic[1-9][0-9]?")
@@ -224,10 +226,12 @@ def _place_lines(p, *, note):
             out.append(f"좌표: {x},{y} · {w}×{h}{suffix}")
     if note and p["note"]:
         out.append(f"메모: {p['note']}")
-    if p["shot"] == "fail":
-        out.append(MARK_PIC_FAIL)
+    if p["shot"] in ("fail", "user"):
+        out.append(MARK_PIC_FAIL if p["shot"] == "fail" else MARK_PIC_USER)
     elif p["shot"]:
         out.append(f"그림: {p['shot']}")
+        if p.get("masked"):
+            out.append(MARK_MASKED.format(n=p["masked"]))
     return out
 
 
@@ -353,8 +357,9 @@ def parse_places(payload, m, screens=None):
     """payload 의 `places` → (자리 목록, None) 또는 (None, 거절 사유). `m` 은 `parse_mark` 의 결과, `screens` 는 `parse_screens` 의 결과다
     (None 이면 화면 하나로 본다).
     `places` 가 없으면 `m` 의 낱 칸으로 자리 하나를 짓는다(옛 클라이언트) — 그 자리로 지은 본문은 `mark_body(m)` 과 바이트가 같다.
-    자리 dict: n·s(화면 번호, 0부터)·kind·selector·excerpt·rect(튜플|None)·note·pic(파일 칸 이름|"")·nopic(""|"fail")·shell((vw,vh)|None)·
-    win((vw,vh)|None, 셸이 없을 때만)·shot(""). 차례는 n 오름차순."""
+    자리 dict: n·s(화면 번호, 0부터)·kind·selector·excerpt·rect(튜플|None)·note·pic(파일 칸 이름|"")·nopic(""|"fail"|"user")·
+    masked(그림에서 가린 입력칸 수)·shell((vw,vh)|None)·win((vw,vh)|None, 셸이 없을 때만)·shot(""). 차례는 n 오름차순.
+    `user`(사람이 그림을 뺐다)와 `masked` 는 팀원 콘솔이 싣는다(이슈 #20568 판 4)."""
     try:
         d = json.loads(payload or "")
     except ValueError:
@@ -362,7 +367,7 @@ def parse_places(payload, m, screens=None):
     raw = d.get("places") if isinstance(d, dict) else None
     if raw is None:
         return [{"n": 1, "s": 0, "kind": "el" if m["selector"] else "whole", "selector": m["selector"],
-                 "excerpt": m["excerpt"], "rect": m["rect"], "note": "", "pic": "", "nopic": "",
+                 "excerpt": m["excerpt"], "rect": m["rect"], "note": "", "pic": "", "nopic": "", "masked": 0,
                  "shell": None, "win": None, "shot": ""}], None
     if not isinstance(raw, list) or not raw:
         return None, "자리 형식이 아니다"
@@ -390,7 +395,8 @@ def parse_places(payload, m, screens=None):
                     "rect": rect if sel and None not in rect else None,
                     "note": _clip(p.get("note"), MARK_NOTE_MAX),
                     "pic": pic if _PIC_FIELD.fullmatch(pic) else "",
-                    "nopic": "fail" if p.get("nopic") == "fail" else "",
+                    "nopic": p["nopic"] if p.get("nopic") in ("fail", "user") else "",
+                    "masked": _int(p.get("masked")) or 0,
                     "shell": shell if shell and None not in shell else None,
                     "win": win if win and None not in win and not shell else None, "shot": ""})
     return sorted(out, key=lambda p: p["n"]), None
@@ -398,10 +404,14 @@ def parse_places(payload, m, screens=None):
 
 def take_pics(places, pics):
     """자리마다 붙일 그림 → {n: 바이트}. `pics` 는 {파일 칸 이름: 바이트}. 칸이 없거나 JPEG 가 아니거나 `MARK_MAX_PIC` 를 넘으면
-    그 자리만 `shot="fail"` 로 고치고 마크는 담는다(설계 3.2). 브라우저가 못 찍었다고 적은 자리(`nopic`)도 `shot="fail"`."""
+    그 자리만 `shot="fail"` 로 고치고 마크는 담는다(설계 3.2). 브라우저가 못 찍었다고 적은 자리(`nopic`)도 `shot="fail"` 이고, 사람이
+    그림을 뺀 자리는 그림이 실려 와도 버리고 `shot="user"` 다."""
     import sessionchat   # 늦은 import — 그림 판별의 정본(`raster_type`) 하나를 쓴다
     got = {}
     for p in places:
+        if p["nopic"] == "user":
+            p["shot"] = "user"
+            continue
         data = (pics or {}).get(p["pic"]) if p["pic"] else None
         if data and len(data) <= MARK_MAX_PIC and sessionchat.raster_type(data) == "image/jpeg":
             got[p["n"]] = data

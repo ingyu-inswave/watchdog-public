@@ -12,7 +12,8 @@
      `template[data-up-logt]`(끝 40줄)를 같은 꼴로 연다. 첫 포커스는 취소·닫기, Esc 와 「취소」는 닫고 포커스를 연 자리로 돌린다.
    - 진행(머리 `[data-up-run]`): `GET /update/run` 을 2초마다 묻고(`data-up-runk` 의 `every`), 단계 칸의 class·머리 글·지난 초를
      서버가 준 글귀(`data-up-runk`)로 고쳐 쓴다. 못 닿으면(다시 켜는 중) 띠를 내고 계속 묻는다. 기록이 끝났거나 다른 기록이면 화면을
-     새로 읽는다 — 성공·실패 꼴은 서버가 그린다(`/fresh` 기동 id 가 먼저 새로 읽어도 같다).
+     새로 읽는다 — 성공·실패 꼴은 서버가 그린다(`/fresh` 기동 id 가 먼저 새로 읽어도 같다). 답이 90초(`stuck.after`) 넘게 없으면 함께 실려
+     온 「아직 켜지지 않았다」 꼴(`stuck` — 글·명령 칸 html)로 바꿔 그리고 계속 묻는다(이슈 #20574 결정 24). 답이 오면 새로 읽는다.
    판정 재료 `{"p": {알약 열쇠: html}, "i": {이슈: [알약, 이 관제소 글, 둘째 줄 글, [머지 줄]]}, "s": {sha8: [이슈, 판, 알약, 둘째 줄 글]}}` —
    알약 html 은 서버가 지었다. 색 값·아이콘 이름을 들지 않는다. */
 (function(){
@@ -200,11 +201,13 @@
     try { RK = JSON.parse((document.querySelector('[data-up-runk]') || {}).textContent || '{}'); } catch (_) { RK = {}; }
     var rid = runEl.getAttribute('data-up-run'), step = +runEl.getAttribute('data-up-step') || 1;
     var el0 = +runEl.getAttribute('data-up-el') || 0, t0 = Date.now(), lost = false;
+    var stuck = false, lostAt = 0, missAt = 0, GAP = 30000, WAIT = 10000;
     var band = document.querySelector('[data-up-band]'), ago = runEl.querySelector('[data-up-ago]'), h1 = runEl.querySelector('.up-st h1');
     var lis = Array.prototype.slice.call(document.querySelectorAll('[data-up-steps] li'));
     var every = +RK.every || 2000;
     function fill(tp, o){ return String(tp || '').replace(/\{(\w+)\}/g, function(_, k){ return o[k] == null ? '' : String(o[k]); }); }
     function paint(){
+      if (stuck) return;
       if (ago && RK.ago) ago.textContent = fill(RK.ago, {s: el0 + Math.round((Date.now() - t0) / 1000)});
       var h = fill(RK.h, {n: step, s: (RK.steps || [])[step - 1] || ''});
       if (h1 && RK.h && h1.textContent !== h) h1.textContent = h;
@@ -215,16 +218,46 @@
       });
       if (band) band.hidden = !(lost || step === 3);
     }
+    /* 90초 넘게 답이 없다 — 머리·단계·명령 칸을 함께 실려 온 꼴로 한 번 바꾼다. 묻기는 계속한다 */
+    function showStuck(){
+      var S = RK.stuck, st = runEl.querySelector('.up-st:not(.up-chking)'), ol = document.querySelector('[data-up-steps]');
+      if (stuck || !S || !st) return;
+      stuck = true;
+      st.className = 'up-st ' + S.cls; st.setAttribute('data-up-stuck', '');
+      var si = st.querySelector('.up-si'), box = h1 && h1.parentNode;
+      if (si) { si.className = 'up-si'; si.innerHTML = S.icon; }
+      if (box) {
+        box.innerHTML = '<h1>' + esc(S.h) + '</h1>' + (S.p || []).map(function(t){ return '<p class="up-num">' + esc(t) + '</p>'; }).join('');
+        h1 = box.querySelector('h1');
+      }
+      lis.forEach(function(li){
+        var k = +li.getAttribute('data-k');
+        li.className = k < 3 ? 'done' : k === 3 ? 'bad' : '';
+        if (k === 3) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
+      });
+      if (band) band.hidden = true;
+      if (ol) ol.insertAdjacentHTML('afterend', S.cmd || '');
+    }
+    /* 답이 없던 시간 — 화면이 잠들었다 깨면(물음 사이가 뜨면) 처음부터 다시 잰다: 폰을 깨우자마자 「안 켜졌다」고 하지 않는다 */
+    function miss(){
+      var now = Date.now();
+      if (!lost || now - missAt > GAP) lostAt = now;
+      lost = true; missAt = now;
+      if (RK.stuck && now - lostAt >= RK.stuck.after * 1000 && navigator.onLine !== false) showStuck();
+      paint(); setTimeout(poll, every);
+    }
     function poll(){
-      fetch((window.WD_BASE || '') + (RK.path || '/update/run'), {credentials: 'same-origin', cache: 'no-store'})
+      var ac = window.AbortController ? new AbortController() : null, tm = ac && setTimeout(function(){ ac.abort(); }, WAIT);
+      fetch((window.WD_BASE || '') + (RK.path || '/update/run'), {credentials: 'same-origin', cache: 'no-store', signal: ac ? ac.signal : undefined})
         .then(function(r){ if (!r.ok) throw new Error(String(r.status)); return r.json(); })
         .then(function(j){
           var r = j && j.run;
-          if (!r || r.id !== rid || r.ended || !j.running) { location.reload(); return; }
+          clearTimeout(tm);
+          if (stuck || !r || r.id !== rid || r.ended || !j.running) { location.reload(); return; }
           lost = false;
           step = Math.min(Math.max(+r.step || step, 1), (RK.steps || []).length || 4);
           paint(); setTimeout(poll, every);
-        }, function(){ lost = true; paint(); setTimeout(poll, every); });   /* 다시 켜는 중 — 띠를 내고 계속 묻는다 */
+        }, function(){ clearTimeout(tm); miss(); });                        /* 다시 켜는 중 — 띠를 내고 계속 묻는다 */
     }
     setInterval(paint, 1000);
     setTimeout(poll, every);

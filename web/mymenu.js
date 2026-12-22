@@ -593,21 +593,23 @@
       var k = gKey(ul), name = gName(ul), known = k in gfac, fac = gfac[k] || '', ren = known && name !== fac, h = gHead(ul);
       var rs = members(ul), n = rowsIn(ul).length, m = rs.filter(function(r){ return r.parentNode === mine; }).length;
       var hid = rs.filter(function(r){ return r.parentNode === hidList; }).length, dest = destOf(ul);
-      var word = name ? name + ' 묶음' : '새 묶음', tag = ren ? NAME_FAC + fac : known ? '' : '새 묶음';
+      var word = name ? name + ' 묶음' : '새 묶음', tag = ren ? NAME_FAC + fac : known ? '' : '새 묶음', note = facNote(h);
       total += n;
       if (!known) fresh += 1; else if (ren) renamed += 1;
       ul.setAttribute('aria-label', word);
       var b = one('button.mm-lb', h), tg = one('.mm-gtag', h), bt = one('.mm-gbt', h), mh = one('.rmenu .mi-head', h);
       one('.t', b).textContent = name;
-      b.setAttribute('aria-label', word + (ren ? ', ' + NAME_FAC + fac : '') + ' — 이름 바꾸기');
-      tg.textContent = tag;
-      tg.hidden = !tag || !!(edit && edit.g === ul);
+      b.setAttribute('aria-label', word + (ren ? ', ' + NAME_FAC + fac : '') + (note ? ', ' + note : '') + ' — 이름 바꾸기');
+      tg.textContent = tag + (tag && note ? ' · ' : '');
+      if (h.hasAttribute('data-fbad')) tg.appendChild(facMark(h)); else tg.textContent += note;
+      tg.hidden = !(tag || note) || !!(edit && edit.g === ul);
       bt.textContent = groupCount(n, m, hid);
       bt.title = '도구 모두에 서는 칸' + (m || hid ? ' — 그 밖은 이 묶음 화면 가운데 내 메뉴·숨긴 화면 카드에 선 것' : '');
       one('details.rowmenu > summary', h).setAttribute('aria-label', word + ' 메뉴');
       mh.textContent = NAME_FAC + fac;
       mh.hidden = !ren;
       one('[data-act="gunname"]', h).hidden = !ren;
+      facFold(h, nowName(h));
       flag(one('[data-act="gup"]', h), 'aria-disabled', !i, 'true');
       flag(one('[data-act="gdown"]', h), 'aria-disabled', i === groups.length - 1, 'true');
       flag(one('[data-act="gdel"]', h), 'aria-disabled', !dest, 'true');
@@ -893,6 +895,25 @@
     });
     r._al = label;
   }
+  /* ── 공장값으로 담기(이슈 #20509) — 담고 거두는 일은 `web/factory.js` 가 하고 여기서는 이름 곁 글과 구획 접기만 그린다. `data-fb` 는 서버가 준
+     글(담았다·올렸다)이고 `data-fbad` 는 방금 못 했다는 글이라 그것이 이긴다. 발행하지 않는 관제소에는 둘 다 없다 ── */
+  function facNote(s){ return s.getAttribute('data-fbad') || s.getAttribute('data-fb') || ''; }
+  function facMark(s){ return mk('span', 'mm-orig mm-fb' + (s.hasAttribute('data-fbad') ? ' bad' : ''), facNote(s)); }
+  // ⋯ 의 구획 — 공장 이름 그대로(`data-same`)면 접고, 저장 전 이름이 다르면 펴서 까닭을 말한다
+  function facFold(s, now){
+    var f = one('.fac-mi', s);
+    if (!f) return;
+    f.hidden = f.hasAttribute('data-same') && now === f.getAttribute('data-cur');
+    f.previousElementSibling.hidden = f.hidden;
+  }
+  // 행이나 묶음 머리의 지금 이름 — 고치는 중이면 적는 값
+  function nowName(s){
+    if (!named(s)) {
+      var ul = one('ul[data-group]', s.parentNode), k = gKey(ul);
+      return edit && edit.r === s ? normName(edit.inp.value).v || gfac[k] || '' : gName(ul);
+    }
+    return liveName(s);
+  }
   // 이름 단추·아래 줄·읽기 이름·행 메뉴 이름 칸·겹침 표지를 초안대로(서버 mymenu_page._name_parts·_clash_bands 와 같은 규칙)
   function drawNames(){
     var slots = slotRows(), cl = clashes(), dup = {}, plain = {};
@@ -901,6 +922,7 @@
       var p = pOf(r), label = r.getAttribute('data-label'), f = fl(r), ren = label !== f, tab = r.getAttribute('data-tab') || '';
       var parts = [], aria = [label], b = r.querySelector('button.mm-lb');
       if (ren) { parts.push(orig(NAME_FAC + f)); aria.push(NAME_FAC + f); }
+      if (facNote(r)) { parts.push(facMark(r)); aria.push(facNote(r)); }
       if (slots.indexOf(r) >= 0) {
         var t = tab || (ren ? label : '') || r.getAttribute('data-tl') || label;
         if (t !== label) { parts.push(orig('하단 탭 「' + t + '」')); aria.push('하단 탭에서는 ' + t); }
@@ -919,6 +941,7 @@
       var h = r.querySelector('.rmenu .mi-head'), u = r.querySelector('.rmenu [data-act="unname"]');
       if (h) { h.textContent = NAME_FAC + f; h.hidden = !ren; }
       if (u) u.hidden = !ren;
+      facFold(r, nowName(r));
       relabel(r, label);
     });
     bands.forEach(function(x){ x.hidden = !cl.length; });
@@ -1036,7 +1059,7 @@
     setNote(e.tfit, bad2 ? ['', ''] : shortNote(short ? linesOf(cell) : 0));
   }
   // 적는 동안 — 글 수·미리보기·재기·(한 번 거절된 뒤면) 오류 줄을 바로 고친다
-  function live(){ if (!edit) return; var c = check(); drawPv(); paint(c); }
+  function live(){ if (!edit) return; var c = check(); drawPv(); paint(c); facFold(edit.r, nowName(edit.r)); }
   function nameBtn(r){ return r.querySelector('button.mm-lb'); }       // `r` 은 행이나 묶음 머리
   function touch(){ return !!(coarse && coarse.matches); }
   function nameInput(value, aria){
@@ -2050,6 +2073,23 @@
   newHits().forEach(function(c){ gHad[clashId(c)] = 1; });
   draw();
   bar();
+  /* 공장값 스크립트(`web/factory.js`)가 쓰는 고리 — `seat(갈래, 열쇠)` 는 그 행이나 묶음 머리, `now` 는 그 이름, `redraw(말)` 은 이름 곁 글과 구획을
+     다시 그리고 말을 읽어 준다. 초안(차례·이름·고치던 칸)은 행의 속성과 자리 그대로라 다시 그려도 남는다 */
+  window.wdMyMenu = {
+    seat: function(kind, key){
+      // 묶음은 처음 연 상자에서 찾는다 — 초안에서 지운 묶음도 「바꾼 것 버리기」로 돌아온다
+      var l = kind === 'group' ? snap0.boxes.map(function(x){ return one('.mm-ghead', x[0]); }) : nameRows();
+      return l.filter(function(s){ return s.getAttribute(kind === 'group' ? 'data-g' : 'data-p') === key; })[0] || null;
+    },
+    now: nowName,
+    redraw: function(text){
+      drawNames();
+      drawGroups();
+      markTwo();
+      msg = { short: text, long: text };
+      bar();
+    }
+  };
   if (renameP) {
     var rr = null;
     nameRows().forEach(function(r){ if (pOf(r) === renameP && nameBtn(r)) rr = r; });

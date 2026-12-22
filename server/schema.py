@@ -1,5 +1,5 @@
 """서버만 쓰는 표(이슈 #2294 판 B 2.4) — 변경 일지·연결 토큰·같은 쓰기 기록·사외 길 허용·미리보기 공유·사내 로그인 코드·
-팀 주기 작업 셋.
+팀 주기 작업 셋·팀 기본값과 잠금.
 
 서버 DB 는 콘솔과 같은 `tracker` 스키마이고(`tracker.connect()` 가 만든다), 그 위에 이 열을 더한다.
 `login_code` 는 사내 주소 일회용 로그인 코드다(이슈 #20219 판 2) — 코드와 state 는 sha256 만, 시각은 에포크 초.
@@ -13,6 +13,9 @@
 팀 이슈 번호(0 = 없음)·계정 구별값마다 한 행, `usd` NULL 은 단가 모름. 일지에 싣지 않는다(`server/usage_srv.py`).
 팀원 요청(이슈 #20494) 표 셋 — `ask` 는 보낸 요청(이슈와 1:1, 일지에 실린다), `ask_draft` 는 안 나간 글(일지에 안 싣고 쓴 사람만 읽는다),
 `ask_file` 은 보여 주는 파일의 줄(본문은 서버 폴더). `conn_token.scope` 는 빈 값이 연결 토큰, `ask` 가 요청 토큰이다.
+`console_setting`(이슈 #20575, `server/console_settings.py`)은 관리자가 거는 팀 기본값·잠금 — 키마다 한 행, `mode` 는 `default`(내 값이
+없을 때 쓰는 값)·`lock`(내 값을 덮는다). 서버는 칸의 뜻을 모르고 글만 든다(`label`·`shown` 은 콘솔이 화면에 보일 이름·값 글). 일지에 실린다.
+`conn_token.cs_seen` 은 그 토큰이 `GET /console-settings` 를 마지막으로(하루에 한 번만 고친다) 부른 때 — 빈 값이면 이 끝점을 모르는 옛 판 관제소다.
 설치 코드(이슈 #20572) — `install_code` 는 포털이 만든 30분 일회용 코드다. 코드는 sha256 만 두고(`login_code` 와 같다) 시각은
 `tracker._now()` 글이다. `used_at` 은 토큰으로 바꾼 때, `token_id` 는 그때 낸(또는 이은) 연결 토큰, `joined_at` 은 그 토큰의 첫
 `GET /changes` 가 성공한 때다. 일지에 싣지 않는다(`server/install_srv.py`).
@@ -35,7 +38,7 @@ CREATE TABLE IF NOT EXISTS conn_token (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '',
   token_hash TEXT NOT NULL UNIQUE, created TEXT NOT NULL, last_used TEXT NOT NULL DEFAULT '',
   last_version TEXT NOT NULL DEFAULT '', revoked_at TEXT NOT NULL DEFAULT '', repo_key TEXT NOT NULL DEFAULT '',
-  scope TEXT NOT NULL DEFAULT '');
+  scope TEXT NOT NULL DEFAULT '', cs_seen TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS op_seen (
   user_id INTEGER NOT NULL, op_id TEXT NOT NULL, route TEXT NOT NULL, body_sha TEXT NOT NULL,
   code INTEGER NOT NULL, response TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (user_id, op_id));
@@ -90,6 +93,10 @@ CREATE TABLE IF NOT EXISTS ask_file (                  -- 보여 주는 파일(5
   draft_id INTEGER, issue_id INTEGER,                  -- 보내기 전에는 초안, 보낸 뒤에는 요청
   name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL,
   days INTEGER NOT NULL DEFAULT 7, expires INTEGER NOT NULL DEFAULT 0);   -- 기한은 보낸 때부터 센다
+CREATE TABLE IF NOT EXISTS console_setting (           -- 팀 기본값·잠금(이슈 #20575). 키마다 한 행, 일지에 실린다
+  key TEXT PRIMARY KEY, value TEXT NOT NULL, mode TEXT NOT NULL,   -- mode: default | lock
+  label TEXT NOT NULL DEFAULT '', shown TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+  by TEXT NOT NULL, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS install_code (              -- 포털에서 만든 설치 코드. 평문은 두지 않는다
   code_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, label TEXT NOT NULL, created TEXT NOT NULL,
   used_at TEXT NOT NULL DEFAULT '', token_id INTEGER, joined_at TEXT NOT NULL DEFAULT '');
@@ -105,12 +112,14 @@ CREATE INDEX IF NOT EXISTS idx_ap_user ON app_permit(user_id);
 # 있던 표에 나중에 더한 칸 — 새 DB 는 위 `CREATE` 가 들고, 옛 DB 는 `ensure` 가 `ALTER TABLE ADD COLUMN` 으로 더한다
 # (`tracker._MIGRATE_COLS` 와 같은 꼴, 칸 더하기만).
 ADDED_COLS = {
-    "conn_token": (("repo_key", "TEXT NOT NULL DEFAULT ''"), ("scope", "TEXT NOT NULL DEFAULT ''")),
+    "conn_token": (("repo_key", "TEXT NOT NULL DEFAULT ''"), ("scope", "TEXT NOT NULL DEFAULT ''"),
+                   ("cs_seen", "TEXT NOT NULL DEFAULT ''")),
     "tjob": (("disabled_by", "TEXT NOT NULL DEFAULT ''"), ("missed_slot", "TEXT NOT NULL DEFAULT ''")),
 }
 
 TABLES = ("team_change", "conn_token", "op_seen", "relay_grant", "relay_share", "login_code",
-          "tjob", "tjob_sched", "tjob_run", "usage_day", "ask", "ask_draft", "ask_file", "install_code", "app_permit")
+          "tjob", "tjob_sched", "tjob_run", "usage_day", "ask", "ask_draft", "ask_file",
+          "install_code", "app_permit", "console_setting")
 
 
 def ensure(conn):

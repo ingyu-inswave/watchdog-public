@@ -34,6 +34,7 @@ API: `spec(key)` · `form_name(key)`(`.`→`_`) · `coerce(key, raw)`(순수) ·
 (`d["launch.model"]`) — 그룹 접두를 벗기면 독자 쪽 grep 그물(모든 키에 독자가
 있다)이 키 문자열을 못 찾는다.
 """
+import json
 import re
 from collections import namedtuple
 
@@ -43,8 +44,9 @@ import tracker
 import view
 
 # `scope` — 「team」은 모두가 같은 값(`setting` 표), 「person」은 사람마다(`people.pref_*`; 개인 콘솔은 같은 `setting` 표).
-Spec = namedtuple("Spec", "key group label help kind options default validate scope",
-                  defaults=("team",))
+# `team_ask` — 플러그인 칸이 팀에 걸 때 확인받는지(`True`·`False`, `None` 은 안 적음 = 확인받는다, 설계 7.3.1).
+Spec = namedtuple("Spec", "key group label help kind options default validate scope team_ask",
+                  defaults=("team", None))
 
 # 그룹 id → 화면 카드 제목. 순서가 곧 화면 순서.
 GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`settings_page._desk_card`, 이슈 #20433)
@@ -118,17 +120,32 @@ SESSION_PERM_OPTIONS = (("-", "권한 모드 기본"),
 SESSION_PERM_MODES = tuple(v for v, _label in SESSION_PERM_OPTIONS)
 assert set(SESSION_PERM_MODES) - {"-"} == set(claude_run.PERM_MODES)
 
-# 발사 방향 select(이슈 #660) — 이 이슈를 맡을 세션이 **어디까지 하고 멈추나**.
-# perm_mode 와는 다른 축이다: perm_mode 는 도구 제약(plan 이면 편집이 막힌다),
-# 이쪽은 의도다. 종전엔 의도를 고르는 자리가 없어 프롬프트 머리말·지침이 늘
-# "처리하고 issue-close 로 닫아라" 였고, plan 으로 띄워도 followup_block 꼬리만
-# 설계로 바뀌어 앞뒤가 어긋났다. 'do' 가 공장값이라 안 고르면 종전 프롬프트와
-# 바이트 동일하다(전문 등가 테스트 계약 유지).
+# 발사 방향 select(이슈 #660, 다섯으로 #20611) — 이 이슈를 맡을 세션이 **어디까지 하고 멈추나**. 적게 나가는 것부터 늘어놓는다.
+# perm_mode 와는 다른 축이다: perm_mode 는 도구 제약(plan 이면 편집이 막힌다), 이쪽은 의도다. 어느 회차가 어느 방향으로 뜨나는
+# `launchmode` 가 정한다. 'do' 발사문은 방향이 없던 때의 글과 바이트까지 같다(전문 등가 시험).
 SESSION_MODE_OPTIONS = (
-    ("do", "처리 — 끝까지 하고 닫는다"),
-    ("design", "설계까지 — 접근안 내고 멈춘다(이슈 안 닫음)"),
-    ("probe", "조사만 — 파악·진단, 코드 0줄(이슈 안 닫음)"))
+    ("probe", "조사만 — 코드는 안 고친다"),
+    ("design", "설계까지 — 방법만 내고 멈춘다"),
+    ("approve", "설계 확인 — 승인하면 끝까지"),
+    ("review", "머지 전 확인 — 만들고 멈춘다"),
+    ("do", "처리 — 묻지 않고 끝까지"))
 SESSION_MODES = tuple(v for v, _label in SESSION_MODE_OPTIONS)
+# 옵션 줄에 적는 짧은 이름. 「처리」는 멈추지 않는 방향이라 적지 않는다. `web/launch.js` 의 `MODE` 가 같은 표다.
+SESSION_MODE_WORD = {v: label.split(" — ")[0] for v, label in SESSION_MODE_OPTIONS if v != "do"}
+# 고른 방향 아래에 보이는 두 줄 — (어디서 멈추나, 바깥에 나가는 것)
+SESSION_MODE_HELP = {
+    "probe": ("알아낸 것을 보고하고 멈춘다. 이슈는 열어 둔다", "없음"),
+    "design": ("방법을 적어 내고 멈춘다. 만드는 세션은 내가 따로 띄운다", "없음"),
+    "approve": ("만들기 전에 방법을 결정 카드로 묻는다",
+                "승인하면 만들어서 원래 코드에 합친다(머지). push 와 배포는 저장소 설정을 따른다"),
+    "review": ("만들고 시험한 뒤 결과를 보여 주고 결정 카드로 묻는다",
+               "승인 전에는 없음. 승인하면 원래 코드에 합친다(머지). push 와 배포는 저장소 설정을 따른다"),
+    "do": ("멈추지 않는다. 막히는 갈림길만 묻는다",
+           "원래 코드에 합친다(머지). push 와 배포는 저장소 설정을 따른다"),
+}
+# 자동 발사의 방향 칸 둘 — 「위 방향과 같게」는 이 칸을 안 쓴다는 값이다
+MODE_SAME = "same"
+AUTO_MODE_OPTIONS = ((MODE_SAME, "위 방향과 같게"),) + SESSION_MODE_OPTIONS
 
 # 컨텍스트 상한 옵션(기본 70 — 이슈 #30 추가요건). 발사 폼 select 의 보기다. 25 는
 # 2026-09-15 설정 기본을 30→25 로 내리며 추가했다(10% 단위의 유일한 예외).
@@ -138,15 +155,23 @@ CTX_CHOICES = (25, 30, 40, 50, 60, 70, 80, 90)
 CTX_RANGE = range(10, 91)
 CTX_DEFAULT = 70
 
+LEVEL_CAP_MAX = 50        # 동시 상한 여섯 칸(기준값 둘, 단계마다의 수 넷)이 받는 끝 — 까닭은 아래 `LEVEL_CAP_RANGE`
+
 # 바로 띄우기 동시 상한 선택지(이슈 #768) — `issue-new --now` 로 뜬 산 세션 수의 상한.
 # 기본 2 는 #703 큐 상한과 같은 크기다(부하일 머지 게이트 실패는 경합이었다).
 SPAWN_CAP_CHOICES = (1, 2, 3, 4)
-SPAWN_CAP_RANGE = range(1, 11)
+SPAWN_CAP_RANGE = range(1, LEVEL_CAP_MAX + 1)
 
 # 승인 대기열 동시 상한(이슈 #914 spec 4.3) — 0 은 자동 발사 끔. 판 밖 발사의
 # `launch.spawn_cap` 과 따로 센다(합쳐 최대 5+4 가 아니라 기본 3+2).
 QUEUE_CAP_CHOICES = (0, 1, 2, 3, 4, 5)
-QUEUE_CAP_RANGE = range(0, 11)
+QUEUE_CAP_RANGE = range(0, LEVEL_CAP_MAX + 1)
+
+# 처리량 단계마다 사람이 정하는 동시 수(이슈 #20610) — 낮음·높음 × 자동 발사·바로 띄우기 넷이 같은 폭을 쓴다. 0 은 안 정함(기준에 맞춘 셈).
+# 끝은 잘못 적은 수를 막는 막이다(설정으로 빼지 않는다) — PC 를 늘리는 사람이 직접 정하게 넉넉히 둔다(결정 20610.1). 근거는
+# `specs/2026-12-18-pace-throttle-design.md` 9절. 두 기준값의 끝도 이 수다 — 보통이 10 에서 막히면 단계 사이가 벌어지기만 한다.
+LEVEL_CAP_RANGE = range(0, LEVEL_CAP_MAX + 1)
+LEVEL_CAP_OPTIONS = ((0, "0 (안 정함)"),) + tuple((n, f"{n}개") for n in (1, 2, 3, 4, 6, 8, 10, 15, 20))
 
 # 계정 여유 기준(이슈 #20259 설계 4.2) — 활성 계정 주간 사용 %. 0 은 브레이크 끔. 독자는 `launchgate.acct_block`.
 ACCT_FLOOR_CHOICES = (0, 80, 85, 90, 95, 100)
@@ -348,9 +373,9 @@ SPECS = (
          "select", (("secretary", "조수"), ("chat", "대화"), ("field", "지원")), "secretary", None, "person"),
     # ---- 세션 발사 기본값(이슈 상세 「옵션 바꿔 띄우기」 폼의 초기값 · 자동 이어발사의 빈칸 채움) ----
     Spec("launch.mode", "launch", "방향",
-         "세션이 어디까지 하고 멈추나. 분석 계열(설계까지·조사만)은 리포트만 "
-         "붙이고 이슈를 닫지 않는다. 후속·이어발사엔 승계되지 않는다",
-         "select", SESSION_MODE_OPTIONS, "do", None),
+         "세션이 어디까지 하고 멈추나. 띄울 때 고른 방향은 이슈에 적혀 다음 회차로 이어진다. 조사만과 설계까지는 리포트만 "
+         "붙이고 이슈를 닫지 않는다. 설계 확인과 머지 전 확인은 승인해야 원래 코드에 합치고(머지), 후속 이슈에도 이어진다",
+         "select", SESSION_MODE_OPTIONS, "review", None),
     Spec("launch.model", "launch", "모델",
          "이슈를 처음 띄울 때의 모델. 사람이 누른 띄우기, 조수에게 부탁했거나 사람 글에서 나온 이슈, 승인된 이슈의 자동 발사가 "
          "쓴다. 세션이 스스로 찾아 띄운 것은 아래 「세션이 찾아 띄울 때」, 다음 회차는 아래 이어·재개 회차 칸을 쓴다",
@@ -358,6 +383,10 @@ SPECS = (
     Spec("launch.effort", "launch", "effort",
          "이슈를 처음 띄울 때의 effort. 쓰이는 발사는 위 「모델」과 같다. '-' 는 지정 안 함(CLI 기본)",
          "select", SESSION_EFFORT_OPTIONS, "-", None),
+    # 자동 발사의 방향 둘(이슈 #20611, 결정 20611.1) — 독자는 `launchmode.auto`. 이슈에 적힌 방향이 이 칸보다 먼저다.
+    Spec("launch.auto_mode", "launch", "자동 발사 방향",
+         "승인 대기열과 부탁받아 바로 띄운 이슈가 처음 뜰 때의 방향. 이슈에 적힌 방향이 있으면 그것을 쓴다",
+         "select", AUTO_MODE_OPTIONS, MODE_SAME, None),
     # 회차 성격 갈래(이슈 #20336) — 독자는 `issues._launch_opts_from`(`issues.ROUND_KEYS`). 차례는 판에 정한 값 → 이 칸 →
     # 앞 세션 값 → 위 설정 기본이다. 공장값 「물려받기」는 이 칸을 건너뛰어 오늘 동작과 같다.
     Spec("launch.next_model", "launch", "이어 회차 모델",
@@ -410,6 +439,9 @@ SPECS = (
     Spec("launch.spawn_effort", "launch", "세션이 찾아 띄울 때 effort",
          "위 「세션이 찾아 띄울 때 모델」과 같은 발사의 effort. '-' 는 지정 안 함(CLI 기본)",
          "select", SESSION_EFFORT_OPTIONS, "medium", None),
+    Spec("launch.spawn_mode", "launch", "세션이 찾아 띄울 때 방향",
+         "위 「세션이 찾아 띄울 때 모델」과 같은 발사의 방향. 「위 방향과 같게」는 맨 위 「방향」을 따른다",
+         "select", AUTO_MODE_OPTIONS, MODE_SAME, None),
     Spec("launch.spawn_ctx_max", "launch", "세션이 찾아 띄울 때 컨텍스트 상한",
          "같은 발사의 프롬프트 끝 예산 지침의 %. 작은(S) 일 한 건을 한 세션에 끝낼 몫",
          "int", tuple((c, f"{c}%") for c in CTX_CHOICES), 40, CTX_RANGE),
@@ -426,12 +458,32 @@ SPECS = (
     # 처리량 단계(이슈 #20511 판 2, 설계 3·5절) — 독자는 `pace.level`·`pace.tick`·`pace.choose`. 공장값 auto 는 「공장값 = 오늘 동작」의
     # 예외다 — 계정 스냅숏이 없는 관제소는 자동이 늘 보통이라 오늘 동작과 같다. 저장 값은 판단 39, 화면 글은 판단 25.
     Spec("launch.pace", "launch", "처리량 단계",
-         "위 두 동시 상한을 이 단계로 늘이고 줄인다 — 멈춤 0, 낮음 절반(올림), 보통 그대로, 높음 두 배(6까지, 기준이 이미 6 이상이면 그대로). 자동이면 10분마다 계정 "
+         "위 두 동시 상한을 이 단계로 늘이고 줄인다 — 멈춤 0, 보통 그대로, 낮음과 높음은 아래 칸에서 정한 수(안 정하면 낮음 절반, 높음 두 배에 6까지). 자동이면 10분마다 계정 "
          "사용 속도를 보고 빠듯하면 낮음, 넉넉하면 높음으로 오르내린다(올릴 때는 앞 변경에서 30분 뒤). 손으로 고르면 「자동」을 고를 "
          "때까지 그대로다. 판정 칸 「클로드」와 조수가 부탁받아 바로 띄운 일은 기준값 밑으로 내려가지 않고(높음은 받는다), "
          "사람이 누른 띄우기는 이 단계를 타지 않는다",
          "select", (("auto", "자동 — 여유를 보고 오르내린다"), ("stop", "멈춤"), ("low", "낮음"), ("mid", "보통"), ("high", "높음")),
          "auto", None, "person"),
+    # 단계마다의 동시 수(이슈 #20610) — 독자는 `pace.picks`. 보통은 위 두 기준값이 정하고 멈춤은 늘 0 이라 칸이 없다. 공장값 0(안 정함)은 오늘 셈 그대로다.
+    # 기준보다 큰 낮음·작은 높음은 저장하되 보통 값으로 돈다(`pace.scale`) — 기준을 나중에 바꿔도 저장이 거절되지 않게 값이 아니라 셈에서 막는다.
+    Spec("launch.queue_low", "launch", "낮음일 때 자동 발사 수",
+         "처리량 단계가 낮음일 때 「자동 발사 동시 상한」 대신 쓰는 수. 0 이면 안 정한 것이라 그 상한의 절반(올림)으로 돈다. 그 상한보다 크게 고르면 그 상한으로 돌고, 상한이 0(끔)이면 여기서 정해도 0이다",
+         "int", LEVEL_CAP_OPTIONS, 0, LEVEL_CAP_RANGE),
+    Spec("launch.queue_high", "launch", "높음일 때 자동 발사 수",
+         "처리량 단계가 높음일 때 「자동 발사 동시 상한」 대신 쓰는 수. 0 이면 안 정한 것이라 그 상한의 두 배(6까지)로 돈다. 그 상한보다 작게 고르면 그 상한으로 돌고, 상한이 0(끔)이면 여기서 정해도 0이다. "
+         "자동 발사와 바로 띄우기는 따로 세므로 둘을 더한 만큼 한꺼번에 돌 수 있다. 24코어 PC 한 대에서는 세션 10개가 함께 일할 때 부하가 코어 수를 넘었다",
+         "int", LEVEL_CAP_OPTIONS, 0, LEVEL_CAP_RANGE),
+    Spec("launch.spawn_low", "launch", "낮음일 때 바로 띄우기 수",
+         "처리량 단계가 낮음일 때 「바로 띄우기 동시 상한」 대신 쓰는 수. 0 이면 안 정한 것이라 그 상한의 절반(올림)으로 돈다. 그 상한보다 크게 고르면 그 상한으로 돈다. 조수가 부탁받아 띄운 일은 그 상한 밑으로 내려가지 않는다",
+         "int", LEVEL_CAP_OPTIONS, 0, LEVEL_CAP_RANGE),
+    Spec("launch.spawn_high", "launch", "높음일 때 바로 띄우기 수",
+         "처리량 단계가 높음일 때 「바로 띄우기 동시 상한」 대신 쓰는 수. 0 이면 안 정한 것이라 그 상한의 두 배(6까지)로 돈다. 그 상한보다 작게 고르면 그 상한으로 돈다",
+         "int", LEVEL_CAP_OPTIONS, 0, LEVEL_CAP_RANGE),
+    Spec("launch.high_open", "launch", "높음일 때 수 제한",
+         "처리량 단계가 높음일 때 위에서 정한 수로 막을지, 수를 세지 않고 띄울지. 무제한이어도 정한 수를 넘는 몫은 10분마다 갈래별로 4개까지만 새로 띄우고, 이 PC 에 남은 메모리가 15% 밑이면 위에서 정한 수로 돌아온다. "
+         "계정 여유 기준과 자동 발사 동시 상한 0(끔)은 그대로 막는다. 단계가 자동이면 자동이 높음으로 올렸을 때도 무제한이다",
+         "select", (("none", "정한 수까지만"), ("queue", "자동 발사만 무제한"), ("spawn", "바로 띄우기만 무제한"), ("both", "둘 다 무제한")),
+         "none", None),
     Spec("launch.pace_room", "launch", "자동 높임 문턱",
          "자동이 높음으로 올리는 때 — 지금 속도가 써도 되는 속도(가장 이른 초기화까지 다 안 차게 쓸 수 있는 속도)의 이만큼 이하이고 "
          "남은 양이 30% 이상일 때",
@@ -871,12 +923,16 @@ def reject(key, raw):
 def accepts(key, raw):
     """저장 게이트 — 이 raw 를 그대로 써도 되나. bool 은 저장 쪽이 "1"/"0" 으로
     정규화해 쓰므로 여기선 항상 True. int 는 폭(`validate` 의 range)이 있으면 폭 안의 수, 없으면 선택지 안의 수다."""
-    s = _BY_KEY[key]
+    return accepts_spec(_BY_KEY[key], raw)
+
+
+def accepts_spec(s, raw):
+    """`accepts` 의 Spec 판 — 표에 안 실린 항목도 잰다."""
     if s.kind == "select":
-        return raw in choices(key)
+        return raw in tuple(o for o, _l in s.options)
     if s.kind == "int":
         v = _int_of(raw)
-        return v is not None and _int_ok(key, v)
+        return v is not None and _int_ok_spec(s, v)
     if s.kind in ("text", "secret"):
         return raw is not None and s.validate.fullmatch(raw) is not None
     return True
@@ -914,18 +970,187 @@ def coerce(key, raw):
     return coerce_spec(_BY_KEY[key], raw)
 
 
+# ---- 값의 차례 — 잠금 > 내 값 > 팀 기본값 > 공장값(이슈 #20575, 설계 7.1·7.4) ----
+# 팀 값 사본 `team.srv.cs.<키>`(JSON `{"value","mode","by","at","seq"}`)는 팀 일지 적용이 쓴다. `mode` 는 `default`·`lock`,
+# 풀린 자리는 `""` 표지로 남아 있다(옛 일지가 되살리지 못하게). `team.own.<키>`(값 `1`)는 사람이 손으로 고른 칸의 표지다.
+# 이 차례가 사는 곳은 여기 `resolve_spec` 하나와, 별도 프로세스라 따로 두는 `claude-plugin/hooks/subagent-model.py` 뿐이다.
+TEAM_PREFIX = "team.srv.cs."
+OWN_PREFIX = "team.own."
+
+Resolved = namedtuple("Resolved", "value raw src team own")
+# value 독자가 쓰는 값 · raw 그 저장 글 · src "lock"|"own"|"team"|"factory" · team 사본 `{"value","mode","by","at"}`
+# (꼴 밖·풀림이면 None) · own 내 값이 있으면 그 행의 저장 글(잠겨도 준다), 아니면 None.
+
+
+class Locked(Exception):
+    """팀이 잠근 칸에 쓰려 했다."""
+
+    def __init__(self, key):
+        super().__init__(f"팀이 잠근 칸이다: {key}")
+        self.key = key
+
+
+def team_accepts(s, raw):
+    """팀 사본의 값이 이 칸에 들어갈 수 있나. 켬·끔은 `0`·`1` 만(`accepts` 가 늘 참이라 따로 — 엉뚱한 글이 「끔」으로
+    잠기지 않게), 비밀값은 늘 거짓(팀이 내려 주지 않는다), 나머지는 저장 게이트와 같다."""
+    if s.kind == "secret" or not isinstance(raw, str):
+        return False
+    if s.kind == "bool":
+        return raw in ("0", "1")
+    return accepts_spec(s, raw)
+
+
+def _team_of(s, text):
+    """사본 행의 글 → 쓸 수 있는 팀 값 `{"value","mode","by","at"}`, 아니면 None(없음·깨진 JSON·풀린 자리·꼴 밖)."""
+    if not text:
+        return None
+    try:
+        d = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(d, dict):
+        return None
+    mode, value = d.get("mode"), d.get("value")
+    if mode not in ("default", "lock") or not team_accepts(s, value):
+        return None
+    return {"value": value, "mode": mode, "by": d.get("by") or "", "at": d.get("at") or ""}
+
+
+def _resolve_rows(s, row, team_text, marked):
+    """행 셋(값 행의 글·사본 글·내 값 표지 유무)에서 차례대로 값을 정한다 — 순수 함수, 읽기는 부른 쪽 몫."""
+    team = _team_of(s, team_text)
+    # 내 값: 행이 있고 (표지가 있거나 공장값과 다르다). 표지 없이 공장값과 같은 옛 행은 저장 단추가 쓴 것일 수 있어 내 값이 아니다.
+    mine = row is not None and (marked or coerce_spec(s, row) != coerce_spec(s, s.default))
+    own = row if mine else None
+    if team is not None and team["mode"] == "lock":
+        return Resolved(coerce_spec(s, team["value"]), team["value"], "lock", team, own)
+    if mine:
+        return Resolved(coerce_spec(s, row), row, "own", team, own)
+    if team is not None:
+        return Resolved(coerce_spec(s, team["value"]), team["value"], "team", team, own)
+    if row is not None:
+        return Resolved(coerce_spec(s, row), row, "factory", team, own)
+    return Resolved(coerce_spec(s, s.default), str(s.default), "factory", team, own)
+
+
+def resolve_spec(conn, s, user=None):
+    """`resolve` 의 Spec 판 — 표에 안 실린 항목(플러그인 설정·화면 시험의 가짜 칸)도 잰다. 읽기는 SQL 한 번이다.
+    사람 설정 칸도 같은 `setting` 표다(`people.pref_get`)라 `user` 는 받기만 한다."""
+    keys_ = (s.key, TEAM_PREFIX + s.key, OWN_PREFIX + s.key)
+    rows = {r[0]: r[1] for r in conn.execute(
+        "SELECT key, value FROM setting WHERE key IN (?,?,?)", keys_)}
+    return _resolve_rows(s, rows.get(keys_[0]), rows.get(keys_[1]), keys_[2] in rows)
+
+
+def resolve(conn, key, user=None):
+    """한 칸의 값과 어디서 왔는지(`Resolved`). 표에 없는 키는 KeyError."""
+    return resolve_spec(conn, _BY_KEY[key], user)
+
+
+def raw(conn, key, user=None):
+    """이긴 쪽의 저장 글 — 저장 글을 직접 읽던 독자(`merge.auto` 등)가 쓴다."""
+    return resolve(conn, key, user).raw
+
+
+def is_locked(conn, key):
+    """팀이 이 칸을 잠갔나 — 쓸 수 있는 잠금 사본이 있을 때만 참."""
+    r = conn.execute("SELECT value FROM setting WHERE key=?", (TEAM_PREFIX + key,)).fetchone()
+    t = _team_of(_BY_KEY[key], r[0] if r else None)
+    return t is not None and t["mode"] == "lock"
+
+
+def put(conn, key, raw, user=None):
+    """설정 값을 쓰는 길 하나 — 값 행과 「내가 고른 칸」 표지 `team.own.<키>` 를 한 커밋으로 쓴다. 잠긴 칸이면 `Locked`
+    (아무 행도 안 바뀐다). 값이 공장값과 같아도 표지가 있어 내 값이다(설계 7.4). 값의 꼴 검사는 부르는 쪽(`accepts`) 몫이다."""
+    _BY_KEY[key]    # 모르는 키는 KeyError
+    if is_locked(conn, key):
+        raise Locked(key)
+    now = tracker._now()
+    seen = view.shot(conn) if key in view.KEYS else None
+    up = ("INSERT INTO setting(key,value,updated) VALUES(?,?,?) "
+          "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated")
+    conn.execute(up, (key, str(raw), now))
+    conn.execute(up, (OWN_PREFIX + key, "1", now))
+    if seen:
+        view.settle(conn, seen)
+    conn.commit()
+
+
+def follow_team(conn, key, user=None):
+    """「팀 기본값 따르기」 — 값 행과 표지를 함께 지운다. 잠긴 칸이면 `Locked`. 보기 칸이면 지운 때를 남긴다(`view.settle`) — 안 남기면
+    브라우저가 기기 사본의 내 값을 계속 쓴다."""
+    _BY_KEY[key]
+    if is_locked(conn, key):
+        raise Locked(key)
+    seen = view.shot(conn) if key in view.KEYS else None
+    gone = conn.execute("DELETE FROM setting WHERE key IN (?,?)", (key, OWN_PREFIX + key)).rowcount
+    if seen:
+        if gone:
+            view.keep_known(conn, [key], seen[0])       # 안 적으면 오래 안 연 기기가 옛 값을 다시 내 값으로 올린다
+        view.settle(conn, seen, moved=gone > 0)
+    conn.commit()
+
+
+def sweep_legacy(conn):
+    """표지(`team.own.<키>`)가 없는 옛 칸 행을 가른다(이슈 #20509) → 지운 키 목록. 보이는 값은 어느 쪽이든 그대로다.
+
+    - 지금 공장값과 같은 행은 지운다. 이미 내 값이 아니라(`_resolve_rows`) 다음에 공장값이 바뀌면 따라간다.
+    - 공장값과 다른 행은 사람이 고른 값이라 표지를 단다. 안 달면 뒤의 판에서 공장값이 그 값과 같아지는 순간 위의 행이 되어 지워지고,
+      공장값이 또 바뀔 때 고른 값이 말없이 바뀐다. 단 것은 돌려주는 목록에 없다.
+
+    `team_accepts` 를 거치는 까닭은 둘이다 — 비밀값이 빠지고, 꼴이 틀린 옛 값(이미 공장값으로 읽힌다)을 건드리지 않는다. 보기 칸을 지우면
+    `view.settle` 이 때(`at`)를 그대로 지키고(앞으로 보내면 기기가 아직 못 보낸 보기 값을 공장값이 덮는다) `view.keep_known` 이 값이
+    있던 키임을 남긴다. 표지는 `at` 에 들지 않는다.
+
+    읽기와 쓰기는 쓰기 자물쇠 하나 안이다 — 사이에 다른 프로세스가 저장한 값을 지우지 않게. 부른 쪽이 이미 트랜잭션 안이면 거기에 얹고
+    커밋과 되돌리기도 부른 쪽 몫이다."""
+    outer = conn.in_transaction
+    if not outer:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        rows = {r[0]: r[1] for r in conn.execute("SELECT key, value FROM setting")}
+        old = [s for s in SPECS if s.key in rows and OWN_PREFIX + s.key not in rows and team_accepts(s, rows[s.key])]
+        gone = [s.key for s in old if coerce_spec(s, rows[s.key]) == coerce_spec(s, s.default)]
+        now = tracker._now()
+        conn.executemany("INSERT INTO setting(key,value,updated) VALUES(?,'1',?)",
+                         [(OWN_PREFIX + s.key, now) for s in old if s.key not in gone])
+        views = [k for k in gone if k in view.KEYS]
+        seen = view.shot(conn) if views else None
+        conn.executemany("DELETE FROM setting WHERE key=?", [(k,) for k in gone])
+        if views:
+            view.keep_known(conn, views, seen[0])
+            view.settle(conn, seen)
+        if not outer:
+            conn.commit()
+    finally:
+        if not outer and conn.in_transaction:
+            conn.rollback()
+    return gone
+
+
 def get(conn, key, user=None):
-    """현재 값. `scope="person"` 키는 `user`(사람 id 나 `.user_id` 를 가진 주체)의 값이다 —
-    개인 모드는 사람을 가리지 않고 `setting` 표를 읽는다(`people.pref_get`)."""
-    s = _BY_KEY[key]
-    if s.scope == "person":
-        return coerce(key, people.pref_get(conn, key, user, s.default))
-    return coerce(key, tracker.setting_get(conn, key, s.default))
+    """현재 값(차례는 `resolve_spec`). `scope="person"` 키는 `user`(사람 id 나 `.user_id` 를 가진 주체)의 값이다 —
+    개인 모드는 사람을 가리지 않고 `setting` 표를 읽는다(`people.pref_get`). 팀 값이 하나도 없으면 오늘과 같다."""
+    return resolve(conn, key, user).value
+
+
+def _prefix_end(prefix):
+    return prefix[:-1] + chr(ord(prefix[-1]) + 1)
 
 
 def load(conn, group=None, user=None):
-    """그룹(또는 전체)의 현재 값 — 행이 없는 키는 공장값. 키는 전체 이름. `user` 는 사람 설정 키의 사람."""
-    return {k: get(conn, k, user) for k in keys(group)}
+    """그룹(또는 전체)의 현재 값 — 행이 없는 키는 공장값. 키는 전체 이름. `user` 는 사람 설정 키의 사람.
+    값 행·사본·표지 행을 SQL 한 번으로 읽는다(`LIKE` 대신 범위 비교)."""
+    specs = [s for s in SPECS if group is None or s.group == group]
+    if not specs:
+        return {}
+    ks = [s.key for s in specs]
+    sql = ("SELECT key, value FROM setting WHERE key IN (" + ",".join("?" * len(ks)) + ")"
+           " OR (key >= ? AND key < ?) OR (key >= ? AND key < ?)")
+    args = ks + [TEAM_PREFIX, _prefix_end(TEAM_PREFIX), OWN_PREFIX, _prefix_end(OWN_PREFIX)]
+    rows = {r[0]: r[1] for r in conn.execute(sql, args)}
+    return {s.key: _resolve_rows(s, rows.get(s.key), rows.get(TEAM_PREFIX + s.key),
+                                 OWN_PREFIX + s.key in rows).value for s in specs}
 
 
 def factory(group=None):

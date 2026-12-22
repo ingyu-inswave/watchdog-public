@@ -10,7 +10,6 @@ import sqlite3
 import time
 
 import defaults
-import people
 import tracker
 import ui
 
@@ -39,16 +38,18 @@ def warm(conn=None):
 
 def handle(form, user=None):
     """`POST /talk/slot` 의 몸통(토큰은 콘솔이 쟀다) → (code, 답). 됐으면 200 `{"ok": true, "value", "at"}` — `at` 은 저장한 서버 시각이고,
-    화면은 그보다 앞서 센 `/secretary/state` 답의 자리 값을 버린다. 모르는 값은 400 이고 아무것도 안 쓴다."""
+    화면은 그보다 앞서 센 `/secretary/state` 답의 자리 값을 버린다. 모르는 값은 400, 팀이 잠근 칸은 409 `{"ok": false, "error": "팀이 잠갔다"}` 이고 아무것도 안 쓴다."""
     v = (form.get("value") or [""])[0]
     if not defaults.accepts(KEY, v):
         return 400, {"ok": False, "error": "모르는 값이다"}
     try:
         conn = tracker.connect()
         try:
-            people.pref_set(conn, KEY, user, v)
+            defaults.put(conn, KEY, v, user)
         finally:
             conn.close()
+    except defaults.Locked:
+        return 409, {"ok": False, "error": "팀이 잠갔다"}
     except (sqlite3.Error, OSError) as e:
         return 500, {"ok": False, "error": f"저장소 오류 — {str(e) or e.__class__.__name__}"}
     ui.set_phone_slot(v)

@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""spk-setup — 녹음을 글로 바꾸는 도구(venv 와 모델)를 관제소 상태 뿌리의 `spk-venv` 에 깐다.
+
+    plugins/meetings/bin/spk-setup            # 안 깔렸으면 깐다(끊겼으면 이어서)
+    plugins/meetings/bin/spk-setup --force    # 깔려 있어도 venv 를 새로 만든다
+
+이름 있는 벌은 `WATCHDOG_HOME=<그 벌 뿌리>` 를 붙여 부른다. sudo 는 부르지 않는다 — 빠진 것은 말만 한다.
+
+까는 동안 `spk-venv/.installing` 을 둔다. 끝까지 가야 지우므로, 그 전에는 콘솔(`recdoor.tool_ok`)과
+수거기(`bin/stt-audio-ingest`)가 도구를 없는 것으로 본다. `spk-venv` 가 바로가기면 그 너머를 지우지 않는다(다른 벌과
+함께 쓰는 venv 일 수 있다).
+
+끝값: 0 깔림(또는 이미 깔림) · 1 설치 실패 · 2 먼저 갖출 것이 있다.
+"""
+import argparse
+import fcntl
+import importlib.util
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+
+MEETINGS_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+REQUIREMENTS = os.path.join(MEETINGS_DIR, "spk", "requirements.txt")
+NEED_GB = 6
+MARK = ".installing"
+TAIL = 20                       # 실패하면 보일 마지막 줄 수
+# venv 가 만드는 것만 지운다 — 새로 만들 때도 표식과 그 밖의 파일은 둔다.
+VENV_ENTRIES = ("bin", "include", "lib", "lib64", "share", "pyvenv.cfg")
+# 모델 캐시 자리를 정하는 환경값. 수거기는 systemd 가 부르므로 그쪽 값을 따라야 받은 모델을 찾는다.
+CACHE_ENV = ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "XDG_CACHE_HOME")
+# venv 파이썬이 도는 글. 전사 모델 이름과 화자 임베딩 자리는 수거기가 쓰는 코드에서 그대로 가져온다.
+PREFETCH = """\
+from faster_whisper import WhisperModel
+from silero_vad import load_silero_vad
+from spk import pilot, transcribe
+WhisperModel(transcribe.MODEL, device="cpu", compute_type="int8")
+pilot.load_encoder()
+load_silero_vad()
+"""
+IMPORTS = "import faster_whisper, numpy, scipy, silero_vad, sklearn, soundfile, speechbrain, torch, torchaudio"
+# 파이썬은 `-P` 로 띄운다 — 부른 자리의 파일이 같은 이름 모듈을 가리지 않게.
+DOWNLOADS = ("꾸러미 설치", "모델 받기")        # 네트워크를 타는 단계
+RUNNING = ("activating", "active", "reloading", "deactivating")
+# `systemctl show-environment` 의 `$'…'` 이스케이프
+ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, "'": 39, '"': 34, "?": 63}
+
+
+class Failed(Exception):
+    def __init__(self, what, output=""):
+        super().__init__(what)
+        self.what, self.output = what, output
+
+
+def _run(argv, env=None):
+    """(끝값, 출력). 시험이 갈아 끼운다."""
+    try:
+        p = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, errors="replace")
+    except OSError as e:
+        return 127, f"{type(e).__name__}: {e}"
+    return p.returncode, p.stdout
+
+
+_which = shutil.which
+
+
+def _has_module(name):
+    return importlib.util.find_spec(name) is not None
+
+
+def _free_bytes(path):
+    """`path` 가 놓일 디스크의 빈 자리 — 아직 없으면 있는 윗폴더에서 잰다."""
+    while not os.path.exists(path):
+        path = os.path.dirname(path)
+    return shutil.disk_usage(path).free
+
+
+def _console():
+    """콘솔의 `recdoor`·`wdhome` — 「깔렸나」와 「수거기 깨우기」를 콘솔과 같은 코드로 한다. `WATCHDOG_HOME` 이 틀렸으면
+    `ValueError`(`recdoor` 가 싣는 `config` 보다 먼저 본다)."""
+    for p in (os.path.dirname(os.path.dirname(MEETINGS_DIR)), MEETINGS_DIR):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import wdhome
+    wdhome.root()
+    import recdoor
+    return recdoor, wdhome
+
+
+def missing(venv):
+    """먼저 갖출 것 — `(말 목록, apt 꾸러미 목록)`."""
+    lacks, apt = [], []
+    free = _free_bytes(venv)
+    if free < NEED_GB * 1024 ** 3:
+        lacks.append(f"빈 디스크 {NEED_GB}GB 이상(지금 {free / 1024 ** 3:.1f}GB)")
+    if not _which("ffmpeg"):
+        lacks.append("ffmpeg")
+        apt.append("ffmpeg")
+    # 데비안 계열은 `venv` 모듈만 있고 `ensurepip` 이 따로 꾸러미다.
+    if not (_has_module("venv") and _has_module("ensurepip")):
+        lacks.append("파이썬 venv 모듈")
+        apt.append("python3-venv")
+    return lacks, apt
+
+
+def _unquote(value):
+    """`show-environment` 의 값. 따옴표 친 꼴을 풀 수 없으면 `None`."""
+    if not value.startswith(("$'", "'", '"')):
+        return value
+    quoted = re.fullmatch(r"\$'(.*)'", value, re.S)
+    if not quoted:
+        return None
+    out = bytearray()
+    for esc, plain, stray in re.findall(r"\\(x[0-9a-fA-F]{2}|[0-7]{3}|.)|([^\\']+)|(.)", quoted[1], re.S):
+        if stray:
+            return None
+        if plain:
+            out += plain.encode("utf-8", "surrogateescape")
+        elif len(esc) == 3:
+            out.append(int(esc[1:], 16) if esc[0] == "x" else int(esc, 8) & 0xFF)
+        elif esc in ESCAPES:
+            out.append(ESCAPES[esc])
+        else:
+            return None
+    return out.decode("utf-8", "surrogateescape")
+
+
+def model_env(root):
+    env = dict(os.environ)
+    rc, out = _run(["systemctl", "--user", "show-environment"])
+    if rc == 0:
+        service = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        for key in CACHE_ENV:
+            env.pop(key, None)
+            if key not in service:
+                continue
+            value = _unquote(service[key])
+            if value is None:
+                print(f"systemd 의 {key} 값을 읽지 못해 설정 안 한 것으로 봅니다", flush=True)
+            else:
+                env[key] = value
+    env["PYTHONPATH"] = MEETINGS_DIR
+    env["WATCHDOG_HOME"] = root
+    return env
+
+
+def _step(say, what, argv, env=None):
+    print(say, flush=True)
+    rc, out = _run(argv, env=env)
+    if rc != 0:
+        raise Failed(what, out)
+
+
+def _pip_ok(venv):
+    return _run([os.path.join(venv, "bin", "python"), "-P", "-m", "pip", "--version"])[0] == 0
+
+
+def _linked_with_venv(venv):
+    """바로가기 너머에 지울 venv 가 있나."""
+    return os.path.islink(venv) and any(os.path.lexists(os.path.join(venv, n)) for n in VENV_ENTRIES)
+
+
+def _collector_running(recdoor):
+    """이 벌의 수거기 유닛이 지금 도나. 수거기는 전사하는 동안 쥐는 잠금이 없어 유닛 상태로 잰다."""
+    try:
+        name = recdoor._unit()
+    except Exception:  # noqa: BLE001 — 유닛을 못 읽으면 잴 것이 없다
+        return False
+    if not name:
+        return False
+    rc, out = _run(["systemctl", "--user", "show", "-p", "ActiveState", "--value", name])
+    return rc == 0 and out.strip() in RUNNING
+
+
+def _denied(error, venv):
+    """권한 때문에 진 것이면 막힌 경로, 아니면 `None`."""
+    if isinstance(error, PermissionError):
+        name = error.filename
+    elif isinstance(error, Failed):
+        tail = "\n".join(error.output.splitlines()[-TAIL:])
+        if "Permission denied" not in tail:
+            return None
+        found = re.search(r"Permission denied: '([^']+)'", tail)
+        name = found[1] if found else None
+    else:
+        return None
+    return name if isinstance(name, str) and os.path.isabs(name) else venv
+
+
+def _owner(path):
+    """`(있는 가장 가까운 경로, 주인 이름)`."""
+    while path != os.path.dirname(path) and not os.path.lexists(path):
+        path = os.path.dirname(path)
+    try:
+        uid = os.stat(path).st_uid
+        return path, pwd.getpwuid(uid).pw_name
+    except (OSError, KeyError):
+        return path, "알 수 없음"
+
+
+def install(venv, root, force):
+    py = os.path.join(venv, "bin", "python")
+    # pip 까지 도는 venv 면 그대로 이어 깐다. 만들다 끊겼거나 파이썬이 바뀌어 죽은 것은 새로 만든다.
+    if force or not _pip_ok(venv):
+        for name in VENV_ENTRIES:
+            path = os.path.join(venv, name)
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            elif os.path.lexists(path):
+                os.unlink(path)
+        _step("venv 를 만듭니다", "venv 만들기", [sys.executable, "-P", "-m", "venv", venv])
+    _step("파이썬 꾸러미를 깝니다(2GB 남짓, 몇 분 걸립니다)", "꾸러미 설치",
+          [py, "-P", "-m", "pip", "install", "-r", REQUIREMENTS])
+    _step("모델을 받습니다(2GB 남짓)", "모델 받기", [py, "-P", "-c", PREFETCH], env=model_env(root))
+    _step("깔린 것을 확인합니다", "확인", [py, "-P", "-c", IMPORTS])
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="spk-setup", description="녹음을 글로 바꾸는 도구를 깐다")
+    ap.add_argument("--force", action="store_true", help="깔려 있어도 venv 를 새로 만든다")
+    args = ap.parse_args(argv)
+    if sys.version_info < (3, 11):
+        print("먼저 갖춰야 합니다: 파이썬 3.11 이상", file=sys.stderr)
+        return 2
+    try:
+        recdoor, wdhome = _console()
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
+    venv = recdoor.VENV_DIR or wdhome.path("spk-venv")
+    if recdoor.tool_ok() and not args.force:
+        print(f"이미 깔려 있습니다: {venv}\n새로 깔려면 --force")
+        return 0
+    # 표식을 두기 전에 본다 — 함께 쓰는 venv 에 표식이 남으면 그쪽 도구까지 없는 것이 된다.
+    if _linked_with_venv(venv) and (args.force or not _pip_ok(venv)):
+        print(f"{venv} 는 {os.path.realpath(venv)} 를 가리키는 바로가기라 지우지 않습니다(다른 벌이 함께 쓸 수 "
+              "있습니다). 그 자리를 쓰는 벌에서 --force 로 새로 깔거나, 바로가기를 지우고 다시 부르세요", file=sys.stderr)
+        return 1
+    lacks, apt = missing(venv)
+    if lacks:
+        print("먼저 갖춰야 합니다: " + ", ".join(lacks), file=sys.stderr)
+        if apt:
+            print("  sudo apt install " + " ".join(apt), file=sys.stderr)
+        return 2
+    mark = os.path.join(venv, MARK)
+    try:
+        os.makedirs(venv, exist_ok=True)
+        made = not os.path.exists(mark)
+        with open(mark, "a") as held:
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("이미 설치 중입니다. 그쪽이 끝나기를 기다리세요", file=sys.stderr)
+                return 1
+            # 표식을 둔 뒤에 잰다 — 이 뒤에 뜨는 수거기는 표식을 보고 그냥 끝난다.
+            if args.force and _collector_running(recdoor):
+                if made:
+                    os.unlink(mark)
+                print("수거기가 지금 녹음을 글로 바꾸는 중이라 새로 깔지 않습니다. 끝난 뒤 다시 부르세요",
+                      file=sys.stderr)
+                return 1
+            install(venv, wdhome.root(), args.force)
+            os.sync()       # 표식이 사라진 뒤 전원이 나가도 반쯤 쓰인 도구가 남지 않게
+            os.unlink(mark)
+    except (Failed, OSError, KeyboardInterrupt) as e:
+        _report(e, venv, mark)
+        return 1
+    recdoor.wake()
+    if recdoor.can()["why"] == "stopped":
+        print("다 깔았습니다. 「녹음 받기」가 꺼져 있어 받아 둔 녹음은 그대로 있습니다 — 관제소 배치 화면(/batch)에서 켜세요")
+    else:
+        print("다 깔았습니다. 받아 둔 녹음부터 글이 됩니다")
+    return 0
+
+
+def _report(e, venv, mark):
+    if isinstance(e, Failed):
+        print("\n".join(e.output.splitlines()[-TAIL:]), file=sys.stderr)
+        why = f"{e.what}에 실패했습니다"
+    else:
+        why = "중단했습니다" if isinstance(e, KeyboardInterrupt) else f"설치하지 못했습니다: {e}"
+    notes = [why]
+    denied = _denied(e, venv)
+    if denied:
+        path, owner = _owner(denied)
+        notes.append(f"권한이 없습니다: {path}(주인 {owner}). 권한을 고치기 전에는 다시 불러도 같습니다")
+    elif isinstance(e, Failed) and e.what in DOWNLOADS:
+        notes.append("네트워크 연결을 확인하세요")
+    if os.path.exists(mark):
+        notes.append("끝날 때까지 도구는 없는 것으로 보입니다")
+    if not denied:
+        notes.append("다시 부르면 이어서 끝냅니다(같은 자리에서 또 지면 --force)")
+    print(". ".join(notes), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

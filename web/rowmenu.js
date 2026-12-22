@@ -50,7 +50,8 @@
     /* 들어오는 움직임(PC 화면의 scale)에 안 흔들리게 메뉴 높이는 offset 으로 잰다 */
     var h=m.offsetHeight,gap=m.offsetTop-s.offsetTop-s.offsetHeight,b=s.getBoundingClientRect(),r=room(d,m);
     var below=r.bot-PAD-b.bottom-gap,above=b.top-gap-r.top-PAD;
-    if(h<=below)return;
+    /* 칸 메뉴(`data-up`, 설정 화면의 ⋯)는 쌓는 배치에서 제 칸의 값과 팀 줄을 안 가리게 위로 먼저 연다 */
+    if(h<=below&&!(d.hasAttribute('data-up')&&window.innerWidth<=719&&h<=above))return;
     var up=above>=h||above>below,max=Math.max(MIN,Math.floor(up?above:below));
     if(up){st.top='auto';st.bottom='calc(100% + '+gap+'px)';}
     if(h<=max)return;

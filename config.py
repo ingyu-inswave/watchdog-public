@@ -407,6 +407,11 @@ TLS_CERT = os.environ.get("WATCHDOG_TLS_CERT") or os.path.expanduser(
 TLS_KEY = os.environ.get("WATCHDOG_TLS_KEY") or os.path.expanduser(
     _site("tls.key", wdhome.path("tls", "console.key")))
 
+# 폰 앱에 알림을 직접 보내는 Firebase 서비스 계정 키 파일(이슈 #20594 판 2) — **비밀 파일이라 내용은 어디에도 적지 않는다**.
+# 자리는 env `WATCHDOG_FIREBASE_KEY` → site.toml `[firebase] key_file` → 홈 아래 `firebase-key.json`. 파일이 없으면 직접 보내기만 꺼진다.
+FIREBASE_KEY = os.environ.get("WATCHDOG_FIREBASE_KEY") or os.path.expanduser(
+    _site_str("firebase.key_file", wdhome.path("firebase-key.json")))
+
 
 def _default_base():
     """바인드 주소로 짓는 관제소 주소. 루프백이고 인증서 파일이 없으면 평문(`tlsserve.context_for_bind`

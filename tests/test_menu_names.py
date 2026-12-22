@@ -116,7 +116,9 @@ def test_prebuilt_pages_carry_my_names(named):
 
 
 RAW = {"SUBNAV", "DRAWER_EXTRA", "_HIDDEN_ROWS", "TAB_LABELS"}
-RAW_OK = {"console.py": "_core_screens 는 경로만 읽는다", "icon_scan.py": "아이콘 열만 읽는다"}
+RAW_OK = {"console.py": "_core_screens 는 경로만 읽는다", "icon_scan.py": "아이콘 열만 읽는다",
+          "mymenu.py": "sweep_factory_names 는 공장 짧은 이름이 있는지만 본다(이슈 #20509)",
+          "factory_issue.py": "place 는 경로가 어느 표에 있는지만 본다(이슈 #20509)"}
 
 
 def test_raw_menu_tables_are_read_only_where_the_resolver_runs():

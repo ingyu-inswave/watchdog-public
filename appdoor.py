@@ -1,17 +1,25 @@
-"""앱 문 `/api/app/`(이슈 #20594 판 1) — 모바일 앱이 관제소에 폰을 잇고 푸시 길·치운 알림을 알리는 끝점 넷의 순수 함수.
+"""앱 문 `/api/app/`(이슈 #20594 판 1) — 모바일 앱이 관제소에 폰을 잇고 푸시 길·치운 알림을 알리는 끝점 다섯의 순수 함수.
 
-끝은 `link`(코드로 잇기)·`push`·`seen`·`unlink`(앱 토큰) 넷이다. 코드를 받는 `/api/app/code` 는 화면 토큰 머리로 재는 다른 라우트다(console.py).
+끝은 `link`(코드로 잇기)·`push`·`seen`·`marks`·`unlink`(앱 토큰) 다섯이다. 코드를 받는 `/api/app/code`·QR 을 받는 `/api/app/qr` 는 화면 토큰 머리로 재는
+다른 라우트다(console.py, 답은 `applink.qr_answer`).
 입구는 `handle` 하나이고 답은 늘 `(HTTP 코드, JSON 객체)` — 오류는 `{"error": <낱말>, "message": <한 줄>}`. 차례는 ① 경로(모르는 끝은 404 `path`)
 ② `link` 면 코드 ③ 나머지는 `X-WD-App-Token`(없거나 끊긴 토큰은 401 `token`) ④ 본문 JSON(400 `input`) ⑤ 끝점이다.
 
+녹음 끝 다섯(`rec/new`·`rec/part`·`rec/state`·`rec/kind`·`rec/drop`, 판 3)은 앱 토큰을 잰 뒤 제공자 자리 `app_rec` 에 넘긴다
+(`part` 의 본문은 바이트 그대로, 나머지는 JSON). 제공자가 없으면 409 `off`, 제공자가 낸 예외는 500 `fail` 이고 예외 글은 답에도 로그에도
+싣지 않는다. 디스크가 다 차 못 쓴 것(ENOSPC·EDQUOT, DB 의 「disk is full」)은 507 `disk` 다.
+
 바깥 도구 문(`tooldoor`)과 달리 사외 길(중계)로 와도 받는다 — 폰은 집 밖에서 팀 서버 중계를 거쳐 오고, 중계는 `Cookie`·`Authorization` 머리를
 떼지만 `X-WD-App-Token` 은 남긴다. 그래서 `Authorization` 이 아니라 이 머리에 토큰을 싣는다. 틀린 코드·지난 코드·쓴 코드의 답은 글자까지 같다."""
+import errno
 import json
 import re
 import sys
+import traceback
 import urllib.parse
 
 import applink
+import plugin_registry
 import sitecfg
 import teamapi
 import tracker
@@ -19,11 +27,16 @@ import tracker
 PREFIX = "/api/app/"
 MAX_BODY = 16 * 1024
 SEEN_MAX = 100
+MARKS_MAX = 20
 SERVER_MAX = 300
 PERMIT_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}\Z")
-_ENDS = ("link", "push", "seen", "unlink")
+ADDR_RE = re.compile(r"^[A-Za-z0-9:_-]{1,512}\Z")
+PART_MAX = 4 * 1024 * 1024      # 녹음 조각 하나(`rec/part` 의 413 문턱)
+_REC = "rec/"
+_ENDS = ("link", "push", "seen", "marks", "unlink", "rec/new", "rec/part", "rec/state", "rec/kind", "rec/drop")
 _MSG = {"code": "코드가 맞지 않거나 지났다", "token": "앱 토큰이 없거나 끊겼다", "path": "모르는 주소다",
-        "input": "요청 본문이 맞지 않는다", "server": "서버 주소가 맞지 않는다"}
+        "input": "요청 본문이 맞지 않는다", "server": "서버 주소가 맞지 않는다", "disk": "관제소의 남은 자리가 모자랍니다",
+        "off": "회의록 기능이 꺼져 있다 — 관제소 PC 의 site.toml [plugins] enabled 에 meetings 를 넣고 콘솔을 다시 띄우면 켜진다"}
 
 
 class _Bad(Exception):
@@ -89,18 +102,25 @@ def _link(conn, data):
     if not isinstance(code, str) or not isinstance(label, str):
         raise _Bad("input")
     out = applink.link(conn, code, label)
-    return _err(403, "code") if out is None else (201, out)
+    return _err(403, "code") if out is None else (201, {**out, "own": applink.own_push()})
 
 
 def _push(conn, phone, data):
-    server, permit = data.get("server"), data.get("permit")
-    if not isinstance(server, str) or not isinstance(permit, str) or not PERMIT_RE.match(permit):
+    """폰의 푸시 길 전부 — 본문이 길을 통째로 바꾼다(빠진 길은 지운다, `{}` 는 모두 지우기). 팀 서버 길은 `server`·`permit` 짝이라 하나만 있으면
+    400 `input`. `null` 은 빠진 것과 같다. 답은 이 관제소가 직접 보낼 키를 가졌나(`own`)."""
+    server, permit, addr = (data.get(k) for k in ("server", "permit", "addr"))
+    if (server is None) != (permit is None):
         raise _Bad("input")
-    ok = server_ok(server)
-    if ok is None:
-        raise _Bad("server")
-    applink.set_push(conn, phone["id"], ok, permit)
-    return 200, {}
+    if server is not None:
+        if not isinstance(server, str) or not isinstance(permit, str) or not PERMIT_RE.match(permit):
+            raise _Bad("input")
+        server = server_ok(server)
+        if server is None:
+            raise _Bad("server")
+    if addr is not None and (not isinstance(addr, str) or not ADDR_RE.match(addr)):
+        raise _Bad("input")
+    applink.set_push(conn, phone["id"], server or "", permit or "", addr or "")
+    return 200, {"own": applink.own_push()}
 
 
 def _seen(conn, phone, data):
@@ -111,9 +131,33 @@ def _seen(conn, phone, data):
     return 200, {}
 
 
+def _marks(conn, phone, data):
+    items = data.get("items")
+    if not isinstance(items, list) or len(items) > MARKS_MAX:
+        raise _Bad("input")
+    applink.marks(conn, phone["id"], items)
+    return 200, {}
+
+
 def _unlink(conn, phone, data):
     applink.off(conn, phone["id"])
     return 200, {}
+
+
+def _rec(end, query, phone, body):
+    """녹음 끝 하나를 제공자에게 넘긴다. 예외는 종류와 자리만 stderr 에 남긴다(예외 글에 녹음 이름이 비칠 수 있다)."""
+    door = plugin_registry.PROVIDERS.get("app_rec")
+    if door is None:
+        return _err(409, "off")
+    data = body if end == "part" else _json_body(body)
+    try:
+        return door.call(end, data, dict(urllib.parse.parse_qsl(query, keep_blank_values=True)), phone["id"])
+    except Exception as e:  # noqa: BLE001 — 문은 늘 JSON 으로 답한다
+        code, obj = error_for(e)
+        if code == 500:
+            print(f"[appdoor] 500 {_REC}{end} {type(e).__name__}", file=sys.stderr)
+            traceback.print_tb(e.__traceback__, file=sys.stderr)
+        return code, obj
 
 
 def precheck(path, headers):
@@ -130,16 +174,40 @@ def precheck(path, headers):
     return None
 
 
+def refusal(path, headers, connect):
+    """본문을 읽기 **전에** 거절할 답 `(코드, 객체)`, 받아도 되면 None — 토큰이 틀린 요청의 4MB 를 읽지 않는다. `connect` 는 DB 를 여는 함수이고
+    모르는 끝·토큰 꼴이 틀린 것·`link` 는 열지 않는다."""
+    bad = precheck(path, headers)
+    if bad is not None or path.partition("?")[0] == PREFIX + "link":
+        return bad
+    conn = None
+    try:
+        conn = connect()
+        return None if applink.who(conn, _header(headers, applink.TOKEN_HEADER)) else _err(401, "token")
+    except Exception as e:  # noqa: BLE001 — 문은 늘 JSON 으로 답한다
+        code, obj = error_for(e)
+        if code == 500:
+            traceback.print_exc(file=sys.stderr)
+        return code, obj
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def error_for(exc):
-    """문을 부르다 난 예외 → `(코드, 객체)`. 잠긴 DB 는 503 `busy`(다시 해 볼 일), 그 밖은 500 `fail`.
-    503 은 여기서 stderr 에 예외 종류만 한 줄 남긴다(예외 글은 싣지 않는다) — 500 의 자취는 부르는 쪽(`console._app_door_post`)이 남긴다."""
+    """문을 부르다 난 예외 → `(코드, 객체)`. 잠긴 DB 는 503 `busy`(다시 해 볼 일), 다 찬 디스크는 507 `disk`(자리가 나면 이어 보낼 일),
+    그 밖은 500 `fail`. 503·507 은 여기서 stderr 에 예외 종류만 한 줄 남긴다(예외 글은 싣지 않는다) — 500 의 자취는 부르는 쪽(`console._app_door_post`)이 남긴다."""
     if isinstance(exc, tracker.sqlite3.OperationalError) and ("locked" in str(exc) or "busy" in str(exc)):
         print(f"[appdoor] 503 {type(exc).__name__}", file=sys.stderr)
         return 503, {"error": "busy", "message": "관제소 DB 가 바쁘다 — 잠시 뒤 다시"}
+    if (isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT)
+            or isinstance(exc, tracker.sqlite3.OperationalError) and "disk is full" in str(exc)):
+        print(f"[appdoor] 507 {type(exc).__name__}", file=sys.stderr)
+        return _err(507, "disk")
     return 500, {"error": "fail", "message": "관제소가 요청을 처리하지 못했다"}
 
 
-def handle(conn, path, headers, body):
+def handle(conn, path, headers, body, query=""):
     """문 한 건 → `(HTTP 코드, JSON 객체)`. 모르는 끝이면 DB 를 만지기 전에 404, 토큰 머리가 없거나 꼴이 틀리면 DB 를 만지기 전에 401,
     토큰이 틀리면 끝점을 부르기 전에 401."""
     bad = precheck(path, headers)
@@ -152,13 +220,15 @@ def handle(conn, path, headers, body):
         phone = applink.who(conn, _header(headers, applink.TOKEN_HEADER))
         if phone is None:
             return _err(401, "token")
+        if end.startswith(_REC):
+            return _rec(end[len(_REC):], query, phone, body)
         data = {} if end == "unlink" else _json_body(body)
-        return {"push": _push, "seen": _seen, "unlink": _unlink}[end](conn, phone, data)
+        return {"push": _push, "seen": _seen, "marks": _marks, "unlink": _unlink}[end](conn, phone, data)
     except _Bad as e:
         word = e.args[0] if e.args else "input"
         return _err(400, word, e.args[1] if len(e.args) > 1 else None)
     except tracker.sqlite3.OperationalError as e:
         code, obj = error_for(e)
-        if code == 503:
+        if code != 500:
             return code, obj
         raise

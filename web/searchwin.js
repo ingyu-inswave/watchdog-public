@@ -35,7 +35,7 @@
   /* 0건·실패 자리 다음 동작 단추의 아이콘(1-8, 이슈 #20279) — 다시 찾기는 refresh, 경로 풀기는 filter_list_off, 경로 고치기는 edit,
      다른 곳·탭·사본에서 찾기는 find_in_page. 단추는 늘 아이콘+글자이고 표식은 next 갈래다 */
   /* 표의 값을 `icon('…')` 글자째로 적는다 — 폰트 재생성(`icon_scan`)이 이 이름들을 이 파일에서 직접 본다 */
-  var NEXT_IC = {retry: icon('refresh'), 'path-clear': icon('filter_list_off'), 'path-fix': icon('edit')};
+  var NEXT_IC = {retry: icon('refresh'), 'l0-retry': icon('refresh'), 'path-clear': icon('filter_list_off'), 'path-fix': icon('edit')};
   function nextIc(act){ return NEXT_IC[act] || icon('find_in_page'); }
   function app(h){
     h = String(h || '');
@@ -139,6 +139,9 @@
       .catch(function(){ l0failed = true; live.forEach(function(sw){ sw.l0arrived(); }); });
     return l0req;
   }
+
+  /* 못 받은 목록을 다시 받는다(이슈 #20506) — 받는 동안은 「받는 중」 줄이 서고, 끝나면 `l0arrived` 가 다시 그린다 */
+  function reloadL0(){ if (L0 || !l0failed) return; l0req = null; l0failed = false; loadL0(); }
 
   /* ── 연 것 기록(계획 결정 8) — 열기 직전 sendBeacon(FormData, 토큰 칸 — decide.js 의 꼴) ── */
   function beacon(row, q, rank, sid, act){
@@ -278,6 +281,7 @@
       else if (k === 'page') this.toPage();
       else if (k === 'talk-new') this.toTalk();
       else if (k === 'retry') this.kick();
+      else if (k === 'l0-retry'){ reloadL0(); this.rebuild(); if (!isPhone()) this.inp.focus(); }
       else if (k === 'zero-skip'){ if (this.zeroHref) this.leave(this.zeroHref, e.shiftKey || e.ctrlKey || e.metaKey); }
       else if (k === 'rq'){ this.inp.value = a.getAttribute('data-q'); this.st.q = this.inp.value; this.kick(); this.inp.focus(); }
       else if (k === 'open' || k === 'newtab' || k === 'copy' || k === 'alt' || k === 'talk') this.activate(k);
@@ -719,7 +723,7 @@
         h += '<div class="sw-grp" role="presentation">' + esc(g[0]) + '</div>';
         g[1].slice(0, g[0] === '화면' ? 40 : 8).forEach(add);
       });
-      if (!L0) h += '<p class="sw-legend">' + (l0failed ? '화면·이슈 목록을 못 받았다' : icon('progress_activity') + ' 화면 목록을 받는 중') + '</p>';
+      if (!L0) h += '<p class="sw-legend">' + (l0failed ? '화면·이슈 목록을 못 받았다 <button class="sw-btn" type="button" data-act="l0-retry" data-keep-label="next">' + nextIc('l0-retry') + '다시 받기</button>' : icon('progress_activity') + ' 화면 목록을 받는 중') + '</p>';
       return h;
     }
     var rec = ((L0 && L0.recent) || []).slice(0, 10), qs = ((L0 && L0.queries) || []).slice(0, 5);
@@ -732,7 +736,8 @@
       rec = [];
       if (!pi) h += '<p class="sw-legend">' + icon('progress_activity') + ' 경로 안의 최근 연 것을 찾는 중</p>';
       else if (pi.error) h += '';
-      else if (!inScope.length) h += '<div class="sw-grp" role="presentation">최근 연 것 — 경로 안</div><p class="sw-legend">' + esc('경로 「' + pi.text + '」 안에서 최근 연 것이 없다') + '</p>';
+      else if (!inScope.length) h += '<div class="sw-grp" role="presentation">최근 연 것 — 경로 안</div><p class="sw-legend">' + esc('경로 「' + pi.text + '」 안에서 최근 연 것이 없다') +
+        ' <button class="sw-btn" type="button" data-act="path-clear" data-keep-label="next">' + nextIc('path-clear') + '경로 풀고 보기</button></p>';
       else {
         h += '<div class="sw-grp" role="presentation">최근 연 것 — 경로 안</div>';
         inScope.forEach(function(r){ add({kind: r.kind, key: r.key, title: r.title, href: r.href, when: r.at, _recent: true}); });

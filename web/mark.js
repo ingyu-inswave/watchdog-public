@@ -25,8 +25,9 @@
   if(!tog)return;
   var snd=tog.classList.contains('markfloat')?null:document.querySelector('.topsend'),sndTip=snd?snd.getAttribute('data-tip')||'':'';
   var on=false,hl=null,bar=null,box=null,pill=null,chip=null,watch=null,mate=false;   /* on — 고르는 중 */
-  /* 팀원 콘솔이 담당자에게 보내는 갈래(이슈 #20442) — `to` 가 `keeper` 면 띠·상자·알약을 web/mark_keeper.js 에 넘긴다. 그 밖은 이 파일 그대로다 */
-  var keeper=null;
+  /* 팀원 콘솔이 담당자에게 보내는 갈래(이슈 #20442) — `GET /inbox/mark` 의 `to` 가 `keeper` 면 web/mark_keeper.js 를 켠 손잡이, 아니면 null.
+     고르고 굽고 적는 일은 두 갈래가 같고(이슈 #20568 판 4), 갈리는 자리는 모두 이 이름으로 묻는다. 담은 뒤의 일은 그 파일이 한다 */
+  var mail=null;
 
   function mk(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
   function ours(el){return !!(el&&el.closest&&el.closest('.markui,.topmark,.topsend,div.ss,.ss-view,.ss-toast'));}   /* 맨 `.ss` 는 코드 색칠의 `span.ss` 까지 잡는다 */
@@ -226,7 +227,7 @@
         return {left:r.left-f.left,right:r.right-f.left,top:r.top-f.top,bottom:r.bottom-f.top,width:r.width,height:r.height};
       }};
   })();
-  /* 누른 자리 하나 — 두 갈래(이 파일·web/mark_keeper.js)가 같은 값을 쓴다. 셸의 자리는 폭·높이·좌표가 셸 창의 것이다: 셸 없이 연 화면도 그 창
+  /* 누른 자리 하나. 셸의 자리는 폭·높이·좌표가 셸 창의 것이다: 셸 없이 연 화면도 그 창
      크기에서 같은 자리에 메뉴를 그린다. `near` 는 메모 상자를 세울 칸 좌표다 */
   /* 틀의 자리 이름표 — 아이콘 폰트의 글자 이름(`call_split`·`menu`)은 글이 아니니 빼고, 남는 글이 없으면 `aria-label`·`title` 을 쓴다 */
   function zoneSaid(el){
@@ -249,6 +250,7 @@
        M.open   메모 칸이 이 문서에 열려 있나. 저장의 `box` 가 이 문서일 때만이라 여러 문서 가운데 하나다
      places[] 는 저장의 칸(FIELD)에 이 문서의 것을 더 든다. 이 문서가 구운 자리(`held`)는 {el, sp, w0(고른 때 창 폭), bk:{img, vw, vh, sx, sy},
      an(틀이 따라가는 요소), ae(다음 문서가 다시 찾을 요소), blob, url, job, done}, 그 밖의 자리는 {lr(지금 화면에서 다시 찾은 틀), blob, url}.
+     담당자에게 보내는 갈래의 자리에는 safe(그 갈래의 규칙으로 찍었다), masked(그림에서 가린 입력칸 수), hide(사람이 그림을 뺐다)가 더 든다.
      from(고르기를 어디서 켰나 — box·chip·off), view(크게 보는 자리), gone(뺀 자리 되돌리기), kept(방금 버린 마크의 사본), say(띠가 잠깐 하는 말),
      drag(끄는 넓이), grab(손잡이) */
   var D=document,FLOAT=tog.classList.contains('markfloat'),NONCE=(D.currentScript&&D.currentScript.nonce)||'';
@@ -256,10 +258,10 @@
   var MAX_PIC=8*1024*1024;         /* 그림 한 장 상한 — 서버 inbox.MARK_MAX_PIC 과 같은 값 */
   var MAX_SUM=6*MAX_PIC;           /* 그림 합 상한 — 서버 inbox.MARK_MAX_POST 에서 글 몫을 뺀 값 */
   var ST=window.wdMarkStore,PICK='wd.mkpick'+WDB,GO='wd.mkgo'+WDB,MINE='wd.mkmine'+WDB,STALE=10000,SENDING=60000,LEAVE=3000,YIELD=5000,UNREAD=4;
-  var FIELD=['s','kind','far','zone','fixed','r','selector','said','note','ar','rect','shell','win','pic','picT','own'];
+  var FIELD=['s','kind','far','zone','fixed','r','selector','said','note','ar','rect','shell','win','pic','picT','own','safe','masked','hide'];
   var M=null,view=null,gone=null,kept=null,say=null,drag=null,grab=null,eat=false,pickT=0,layer=null,draw=null,dom=null,siz=null,bakeP=null,padB=null,T={};
   var job=null,hunt='',leaving=0,away=false,under=[];   /* job — 이 문서가 지금 보내는 것. hunt — 받았는지 묻는 마크. leaving·away — 떠나려 한 때·떠났다. under — 칸을 열 때 먼저 떠 있던 층 */
-  var ready=false,made='',from='off',flagOk=false,tried={},ask=false;   /* ready — 팀원 갈래가 아닌 것을 안다. made — 이 문서가 시작한 마크. ask — 이튿날 물음이 서 있다 */
+  var ready=false,made='',from='off',flagOk=false,tried={},ask=false;   /* ready — 어느 갈래인지 안다. made — 이 문서가 시작한 마크. ask — 이튿날 물음이 서 있다 */
   function K(k,d){var f=window.esqFeel&&window.esqFeel.K;return f&&f[k]!=null?f[k]:d;}
   function phone(){
     var f=window.esqFeel;if(f&&f.phone)return f.phone();
@@ -287,7 +289,8 @@
   function kindOf(p){return p.kind==='area'?'끌어 고름':p.kind==='whole'?'화면 전체':'요소';}
   function josa(n){return [1,3,6,7,8,0].indexOf(n%10)>=0?'을':'를';}
   function wait(ms){return new Promise(function(ok){setTimeout(function(){ok(null);},ms);});}
-  function canPick(){return on&&!keeper&&!view;}
+  function canPick(){return on&&!view;}
+  var INBOX=/*app*/'/inbox/mark',BATCH=/*app*/'/mark/add';     /* 담는 두 길 — 내 인박스, 담당자에게 보낼 묶음 */
 
   /* ── 어느 문서가 앞인가 ── 표지와 고르기 잇기는 쓰는 칸 하나에만 선다(판단 5·8). 패널(nochrome)과 화면 안 틀(문서 화면이 띄운 별도 창 문서)은
      바깥 화면과 겹치니 늘 뺀다(BARE) */
@@ -311,7 +314,6 @@
   function flag(v){if(BARE)return;try{if(v)window.sessionStorage.setItem(PICK,'1');else window.sessionStorage.removeItem(PICK);flagOk=true;}catch(e){flagOk=false;}}
   function flagged(){try{return window.sessionStorage.getItem(PICK)==='1';}catch(e){return false;}}
   function settle(){
-    if(keeper)return;
     var f=front();
     if(!on){if(f&&ready&&!BARE&&flagged())setMode(true,true);}
     else if(!f||(!BARE&&flagOk&&!flagged()))setMode(false,true);
@@ -325,8 +327,17 @@
   function sending(){return !!(M&&M.send&&now()-M.send<SENDING);}
   function byN(l,n){for(var i=0;i<l.length;i++)if(l[i].n===n)return l[i];return null;}
   function pack(p){var o={n:p.n};FIELD.forEach(function(k){o[k]=p[k];});return o;}
+  /* 담당자에게 가는 그림과 글은 팀원 모두가 본다. 이 갈래가 아닐 때 찍은 자리(응답 전, 설정을 바꾸기 전)는 입력칸의 값이 글에 들었거나 그림이
+     오린 것일 수 있다 — 글을 비우고 그림을 버린다. 그 화면에 다시 서면 `rescue` 가 새로 찍는다 */
+  function scrub(){
+    ST.update(function(s){(s.mark?s.mark.places:[]).forEach(function(q){
+      if(q.safe)return;
+      q.safe=1;q.said='';q.masked=0;if(q.kind!=='whole'&&q.pic||q.pic==='wait'){q.pic='bad';q.picT=now();}
+    });});
+  }
   /* 저장된 마크를 M 에 맞춘다. 이 문서가 구운 자리는 구운 결과를 이 문서가 먼저 아니 글과 화면 번호만 읽는다 */
   function pull(){
+    if(mail)scrub();
     var s=ST.get();
     if(!s){if(M)shut();return;}
     if(!M||M.id!==s.id){
@@ -337,7 +348,7 @@
     var late=0;
     M.places=s.places.map(function(q){
       var p=byN(M.places,q.n)||(gone&&gone.id===M.id&&gone.p.n===q.n?gone.p:{n:q.n,blob:null,url:''}),mineQ=held(p)&&q.own===ST.me;
-      if(mineQ){p.note=q.note;p.s=q.s;}
+      if(mineQ){p.note=q.note;p.s=q.s;p.hide=q.hide;}
       else{
         if(p.picT!==q.picT||p.own!==q.own)drop(p);
         FIELD.forEach(function(k){p[k]=q[k];});p.w0=0;p.bk=null;
@@ -358,7 +369,7 @@
     p.rect=rectOf(p);p.shell=shellOf(p);
     ST.place(p.mid,p.n,function(q,m){
       p.win=winOf(p,m.screens[q.s]);
-      FIELD.forEach(function(k){if(k!=='note'&&k!=='s')q[k]=p[k];});
+      FIELD.forEach(function(k){if(k!=='note'&&k!=='s'&&k!=='hide')q[k]=p[k];});       /* 셋은 사람이 정한 것이라 다른 문서가 더 새것일 수 있다 */
     });
   }
   function rectOf(p){if(!held(p)&&p.rect)return p.rect;var r=vr(p);return {x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.w),h:Math.round(r.h)};}
@@ -505,6 +516,7 @@
       var tw=D.createTreeWalker(el,4),n=0,len=0,top=1;
       while(tw.nextNode()&&n++<4000&&len<120){
         var t=tw.currentNode,s=squash(t.nodeValue);if(!s||ours(t.parentElement)||t.parentElement.closest('.msr'))continue;
+        if(mail&&t.parentElement.closest('input,textarea,select,[contenteditable]'))continue;      /* 적던 글과 고른 값은 안 보낸다 */
         var rg=D.createRange();rg.selectNodeContents(t);var q=rg.getBoundingClientRect();
         if(q.width&&q.left>=v.x-1&&q.top>=v.y-1&&q.right<=v.x+v.w+1&&q.bottom<=v.y+v.h+1){said.push(s);len+=s.length+1;if(s.length>top){top=s.length;first=t.parentElement;}}
       }
@@ -514,7 +526,7 @@
   }
 
   /* ── 굽기(판단 4·47·49) — 고른 순간 그 창을 한 번 굽고(`wdBake`) 그 자리를 오린다. 손잡이로 넓이를 고치면 같은 구운 그림에서 다시 오린다 ── */
-  /* 굽기 자산이 없는 문서(패널·별도 창)는 받아 싣는다 — web/mark_keeper.js 의 need() 와 같은 길(그 파일은 고치지 않는다, 판단 52) */
+  /* 굽기 자산이 없는 문서(패널·별도 창)는 받아 싣는다. 리포트 창은 nonce 하나만 열려 있어 글로 받아 그 nonce 로 싣는다 */
   function need(){
     if(window.wdBake)return Promise.resolve();
     if(!window.wdBakeUrl)return Promise.reject(new Error('bake'));
@@ -541,18 +553,34 @@
       im.src=u;
     });
   }
+  /* 셸 그림 위 칸 자리에 칸 그림을 얹는다 — 담당자에게 가는 그림은 늘 창 전체라, 셸 틀 자리도 셸 창 한 장이어야 한다. `f` 는 칸 틀의 셸 좌표, `vw` 는
+     셸 창 폭, `cv` 는 칸 위에 얹힌 셸의 층(덮개 메뉴·빠른 액션)이라 셸 그림에서 도로 얹는다 */
+  function joined(a,o,f,vw,cv){
+    return Promise.all([loadImg(a.blob),loadImg(o.blob)]).then(function(im){
+      var c=D.createElement('canvas'),g=c.getContext('2d'),k=im[0].naturalWidth/vw;
+      c.width=im[0].naturalWidth;c.height=im[0].naturalHeight;
+      g.drawImage(im[0],0,0);g.drawImage(im[1],f.left*k,f.top*k,f.width*k,f.height*k);
+      cv.forEach(function(r){g.drawImage(im[0],r.left*k,r.top*k,r.width*k,r.height*k,r.left*k,r.top*k,r.width*k,r.height*k);});
+      return jpeg(c,0.92).then(function(b){if(!b)throw new Error('jpeg');return {blob:b,masked:(a.masked||0)+(o.masked||0)};});
+    });
+  }
   function bake(p){
     if(CFG.shot==='off'||p.kind==='area'&&!p.r){p.pic='';return;}
-    var w=p.far?far.win():window,lim=K('shot',5000),tok={},bk={};
+    var w=p.far?far.win():window,both=!!(mail&&p.far),lim=K('shot',5000),tok={},bk={};
     p.pic='wait';p.picT=now();p.job=tok;p.bk=null;p.sto=null;p.w0=window.innerWidth;p.h0=window.innerHeight;
     if(!w){p.pic='bad';return;}
     /* 그 창을 읽는 때의 스크롤 — 굽기 자산을 받아 실은 뒤 읽으면 그새 폰 시트가 화면을 밀었을 수 있다 */
-    function go(){bk.vw=w.innerWidth;bk.vh=w.innerHeight;bk.sx=p.far?0:sx();bk.sy=p.far?0:sy();return w.wdBake();}
+    function go(){bk.vw=w.innerWidth;bk.vh=w.innerHeight;bk.sx=p.far?0:sx();bk.sy=p.far?0:sy();
+      if(!both)return w.wdBake();
+      var f=far.frame(),cv=far.covers();
+      return Promise.all([w.wdBake(),window.wdBake()]).then(function(r){return joined(r[0],r[1],f,bk.vw,cv);});
+    }
     var job;
-    if(w.wdBake){try{job=Promise.resolve(go());}catch(e){job=Promise.reject(e);}}
-    else job=(p.far?needFar(w):need()).then(go);
+    if(w.wdBake&&(!both||window.wdBake)){try{job=Promise.resolve(go());}catch(e){job=Promise.reject(e);}}
+    else job=(both?Promise.all([needFar(w),need()]):p.far?needFar(w):need()).then(go);
     p.done=Promise.race([job.then(function(o){
       try{if(o.url)URL.revokeObjectURL(o.url);}catch(e){}
+      bk.masked=o.masked||0;
       return loadImg(o.blob);
     }),wait(lim)]).then(function(im){
       if(p.job!==tok)return;
@@ -572,7 +600,8 @@
     return (v||'').trim()||dflt;
   }
   function jpeg(c,q){return new Promise(function(ok){try{c.toBlob(function(b){ok(b);},'image/jpeg',q);}catch(e){ok(null);}});}
-  /* 오리기 — 설정 `mark.shot`: crop 은 그 자리만, ring 은 창 전체에 자리 테 두 겹(web/mark_keeper.js `ringed` 꼴을 옮겨 적었다) */
+  /* 오리기 — 설정 `mark.shot`: crop 은 그 자리만, ring 은 창 전체에 자리 테 두 겹. 담당자에게 보낼 때는 늘 ring 이다 — 담당자의 카드가 창 전체 그림을
+     그 자리 둘레로 오려 보이므로, 오린 그림을 보내면 엉뚱한 곳이 선다 */
   function cut(p){
     var bk=p.bk,im=bk.img,k=im.naturalWidth/bk.vw,r=vr(p),c=D.createElement('canvas'),g;
     if(p.kind==='whole'||CFG.shot==='ring'){
@@ -593,7 +622,7 @@
       if(p.job!==tok)return;
       if(!b||b.size>MAX_PIC){miss(p);return;}
       if(p.url)URL.revokeObjectURL(p.url);
-      p.blob=b;p.url=URL.createObjectURL(b);p.pic='ok';p.picT=now();paintRow(p);
+      p.blob=b;p.url=URL.createObjectURL(b);p.pic='ok';p.picT=now();if(mail)p.masked=bk.masked||0;paintRow(p);
       p.sto=ST.putPic(p.mid,p.n,b).then(function(ok){if(ok&&p.job===tok)put(p);});     /* 그림이 먼저 들어야 다른 문서가 「찍었다」를 보고 읽을 수 있다 */
     });
   }
@@ -626,6 +655,8 @@
   function drop(p){p.job=null;if(p.url){try{URL.revokeObjectURL(p.url);}catch(e){}p.url='';}p.blob=null;p.no=0;if(p.nap){clearTimeout(p.nap);p.nap=0;}}
 
   /* ── 자리 고르기 ── */
+  /* 누른 곳의 글 — 담당자에게 가는 것은 입력칸의 값을 안 싣는다 */
+  function saidOf(el,sp){return mail?mail.excerpt(el):sp.said||excerpt(el);}
   /* 누른 요소(el), 화면 전체(null) — 셸 틀(far)도 이 길이다 */
   function pick(el){
     if(!canPick())return;
@@ -642,9 +673,11 @@
     pull();
     if(sending()){tell('담는 중이다');return;}
     if(M&&M.places.length>=CFG.cap){tell('자리는 '+CFG.cap+'곳까지다');return;}
+    if(mail&&!M&&mail.full()){tell('한 번에 '+mail.cap()+'까지다 — 담은 것을 먼저 보낸다');return;}
     var key=keyOf(sp.path),p={kind:kind,el:el,far:!!sp.far,sp:sp,zone:sp.zone||'',note:'',ar:null,pic:'',picT:now(),own:ST.me,w0:window.innerWidth,h0:window.innerHeight,bk:null,blob:null,url:''};
+    if(mail)p.safe=1;
     if(kind==='area'){p.fixed=area.fixed;p.r=toR({left:area.v.x,top:area.v.y,width:area.v.w,height:area.v.h},area.fixed);p.selector=sp.selector;p.said=area.said;p.ae=area.first||el;}
-    else if(el){p.fixed=p.far||fixedOf(el);p.r=toR(sp.r,p.fixed);p.selector=sp.selector;p.said=sp.said||excerpt(el);p.ae=el;}
+    else if(el){p.fixed=p.far||fixedOf(el);p.r=toR(sp.r,p.fixed);p.selector=sp.selector;p.said=saidOf(el,sp);p.ae=el;}
     else{p.fixed=true;p.r=null;p.selector='';p.said='';}
     if(p.r)anchor(p,el||p.ae);
     if(p.r&&!p.far&&p.ae)p.ar={sel:p.ae===el?p.selector:cssPath(p.ae,panelOf(p.ae)),said:excerpt(p.ae),row:rowOf(p.ae),dx:0,dy:0};
@@ -682,7 +715,16 @@
   /* 다른 문서가 고른 자리를 이 문서의 것으로 — 다시 찾은 틀(`lr`)과 요소를 제 자리로 삼는다 */
   function adopt(p){
     if(p.kind!=='whole'){p.r=p.lr;p.lr=null;p.el=p.ae=p.an.a;rebase(p);}
+    if(mail&&p.kind==='el'&&!p.said)p.said=mail.excerpt(p.el);        /* `scrub` 이 비운 글 */
     p.mid=M.id;p.own=ST.me;
+  }
+  /* 응답이 오기 전에 이 문서가 찍은 자리 — 이제 어느 갈래인지 아니 글과 그림을 그 갈래의 규칙으로 다시 짓는다. 자리는 아직 눈앞에 있다 */
+  function resafe(){
+    if(M)M.places.forEach(function(p){
+      if(p.safe||!held(p))return;
+      p.safe=1;p.said=p.kind==='area'?areaInfo(vr(p)).said:p.el?mail.excerpt(p.el):'';
+      rebase(p);bake(p);put(p);
+    });
   }
   function mayRenew(p){return !held(p)&&!p.far&&here(p)&&(p.kind==='whole'||!!(p.vis&&p.lr&&p.an));}
   /* 끝내 못 읽는 그림 — 사람이 눌렀을 때만 지금 화면으로 다시 찍는다 */
@@ -849,26 +891,40 @@
     var foot=mk('div','mkfoot'),oth=mk('p','mknone mkoth');
     var row=mk('div','btns');
     var save=mk('button','btn sm','담기');save.type='button';
+    /* 담당자에게 보내는 갈래 — 채운 단추가 담고 보내고, 둘째가 담고 더 찍는다. 글은 묶음의 수를 따라 바뀐다(`words`) */
+    var next=mail?btn('btn sm ghost','',null,null):null;
+    if(mail){box.classList.add('mkmail');save.title='Ctrl+Enter';next.title='Ctrl+Shift+Enter';warn.children[warn.children.length-1].textContent='이 브라우저에는 마크를 둘 수 없다 — 화면을 옮기기 전에 보내라';}
     /* 세션 갈래의 대상은 상자를 연 순간이 아니라 지금 화면의 이슈다(이슈 #1232) — 상자가 열린 뒤에도 패널은 바뀔 수 있다
        (flow.js 의 키보드 포커스 고르기. 올려 놓기로는 고르지 않는다, 이슈 #20090). 그래서 단추는 늘 만들어 두고, 패널이 바뀔 때마다
        글(대상 번호)과 보임을 다시 맞추고, 누를 때 한 번 더 읽는다. 화면이 하나인 마크의 패널 안 자리는 그 패널의
        이슈만 대상이 된다 — 다른 이슈 패널로 바뀌었으면 그 마크를 남의 세션에 보내지 않는다. 화면이 여럿이면 지금 화면의 세션이 다 받는다(#20568 판단 27). */
     var toS=mk('button','btn sm ghost','');toS.type='button';
     var cancel=mk('button','btn sm ghost','버리기');cancel.type='button';
-    row.appendChild(save);row.appendChild(toS);row.appendChild(cancel);
+    row.appendChild(save);if(next)row.appendChild(next);row.appendChild(toS);row.appendChild(cancel);
     /* 팀원 콘솔에만(#20110 판단 52) — 마크는 팀 이슈가 되지 않는다. 담당자에게 간 줄 알고 기다리지 않게 */
-    var note=mate?mk('p','marknote','담은 마크는 내 인박스에만 남는다. 담당자에게는 「화면 보내기」로 보낸다.'):null;
+    var note=mail?mk('p','marknote'):mate?mk('p','marknote','담은 마크는 내 인박스에만 남는다. 담당자에게는 「화면 보내기」로 보낸다.'):null;
+    /* 묶음이 차서 못 담을 때의 까닭과, 담은 것을 먼저 보내는 단추 — 쓰는 마크가 있으면 목록이 안 서서 여기 말고는 보낼 길이 없다 */
+    var jam=mail?mk('div','mkjam'):null,ahead=jam&&btn('btn sm ghost','',null,function(){mail.send();});
+    if(jam){jam.setAttribute('role','status');jam.appendChild(mk('span'));jam.appendChild(ahead);foot.appendChild(jam);}
     [head,list,none,more,cap,warn,tip,hs,lab,ta].forEach(function(x){box.appendChild(x);});
     if(note)box.appendChild(note);
     foot.appendChild(err);foot.appendChild(oth);foot.appendChild(row);box.appendChild(foot);box.gs={};box.gopen={};box.tip=tip;box.warn=warn;
-    box.where=where;box.list=list;box.none=none;box.more=more;box.cap=cap;box.hs=hs;box.ta=ta;box.err=err;box.save=save;box.toS=toS;box.fold=fold;box.aim=aim;
+    box.where=where;box.list=list;box.none=none;box.more=more;box.cap=cap;box.hs=hs;box.ta=ta;box.err=err;box.save=save;box.toS=toS;box.fold=fold;box.aim=aim;box.next=next;
     D.body.appendChild(box);
-    var busyS=false;
+    var busyS=false,posting=false;
+    function words(){
+      if(!next||!M||posting)return;
+      var on1=M.places.filter(function(p){return !p.hide&&(p.pic==='ok'||p.pic==='wait');}),t=mail.box(on1.length),n=on1.reduce(function(a,p){return a+(p.masked||0);},0);
+      save.textContent=t.done;save.disabled=!!t.jam;next.textContent=t.more;next.disabled=t.full||!!t.jam;
+      note.textContent=on1.length?'지금 화면을 팀원 모두가 본다 — 보낸 뒤에는 지울 수 없다'+(n?' · 입력칸 '+n+'곳은 가렸다':''):'그림 없이 메모와 자리만 간다 — 보낸 뒤에는 지울 수 없다';
+      jam.style.display=t.jam?'':'none';jam.children[0].textContent=t.jam;ahead.textContent=t.first;ahead.style.display=t.first?'':'none';
+    }
     function target(){
       var i=liveIssue(),g=M?used(M):[],c=g.length===1&&M.screens[g[0]],pn=c&&/#sel=issue-(\d+)$/.exec(c.key);
       return pn&&pn[1]!==i?'':i;
     }
     function aim(){
+      words();
       if(busyS)return;
       var i=target();
       /* .btn 의 display 가 [hidden] 을 덮는다 — 스타일로도 숨긴다 */
@@ -877,7 +933,7 @@
       oth.style.display=far1?'':'none';oth.textContent=far1?'#'+i+' 세션에 보내면 다른 화면의 자리 '+far1+'곳도 함께 간다':'';
       if(!i)return;
       toS.textContent='#'+i+' 세션에 보내기';
-      toS.title='#'+i+' 의 산 세션에 메모와 자리 그림을 보낸다 — 인박스에는 안 담는다';
+      toS.title='#'+i+' 의 산 세션에 메모와 자리 그림을 보낸다 — '+(mail?'담당자에게는 안 간다':'인박스에는 안 담는다');
     }
     aim();
     var MO=window.MutationObserver,pn=D.querySelector('[data-pane=detail]');
@@ -890,7 +946,7 @@
     ta.addEventListener('keydown',function(e){
       if(e.isComposing)return;
       if(e.key==='Escape')escText(e);
-      else if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();save.click();}
+      else sendKey(e);
     });
     function memoOf(){
       var memo=ta.value.trim();
@@ -901,18 +957,19 @@
        단추 글을 busy 로 바꿔 둔다(.markerr 는 빨강이라 진행 글을 거기 쓰지 않는다). 저장에 담는 중 표식을 먼저 적어 다른 창에서 또 담지 않게 한다.
        찍는 중인 자리가 있으면 그 자리의 남은 시간만 기다린다(판단 49) */
     /* `at` 은 앞자리 없는 앱 경로다 — 서버가 같은 마크를 가르는 열쇠(markonce.py)이자 다음 문서가 물을 때 주는 값이다. 접두는 여기서 붙인다 */
-    function post(at,memo,btn0,busy,fail,done){
+    /* `how` 는 묶음에 담은 뒤 할 일이다 — `done` 보낸다, `more` 더 찍는다. 답을 못 듣고 떠나면 다음 문서가 알아야 해서 표식과 함께 적는다 */
+    function post(at,memo,btn0,busy,fail,done,how){
       var label=btn0.textContent,id=M.id,pics=[],url=WDB+at;
       pull();
       if(!M||M.id!==id){tell('이 마크는 다른 창에서 끝났다');return;}
       if(sending()){err.textContent='담는 중이다';return;}
       claim(id);stash();                    /* 보내는 글과 저장의 글을 맞춘다 — 답이 오면 둘을 견준다(`took`) */
-      var me=job={id:id,t0:now(),t:toS===btn0?'보내는 중이다':'담는 중이다'};me.p=new Promise(function(ok){me.end=ok;});
+      var me=job={id:id,t0:now(),t:toS===btn0||how==='done'?'보내는 중이다':'담는 중이다'};me.p=new Promise(function(ok){me.end=ok;});
       function mark(v){
-        me.v=v;ST.update(function(s){var m=s.mark;if(!m||m.id!==id)return;unmark(m);if(v){m.send=v;m.at=at;}});
+        me.v=v;ST.update(function(s){var m=s.mark;if(!m||m.id!==id)return;unmark(m);if(v){m.send=v;m.at=at;if(how)m.how=how;}});
         if(M&&M.id===id){M.send=v;M.left=0;}
       }
-      function rest(){save.disabled=false;toS.disabled=false;btn0.textContent=label;busyS=false;aim();}
+      function rest(){save.disabled=false;toS.disabled=false;btn0.textContent=label;busyS=posting=false;aim();}
       function over(){if(job===me)job=null;me.end();}
       function again(t){
         rest();mark(0);over();
@@ -931,14 +988,14 @@
       }
       function lost(){if(M&&M.id===id)return false;over();tell('이 마크는 다른 창에서 끝났다');return true;}
       function shots(){
-        return Promise.all(M.places.filter(function(p){return p.pic==='wait';}).map(function next(p){
+        return Promise.all(M.places.filter(baking).map(function next(p){
           if(held(p)&&p.done)return p.done;
-          return wait(300).then(function(){pull();if(M&&M.places.indexOf(p)>=0&&p.pic==='wait')return next(p);});
+          return wait(300).then(function(){pull();if(M&&M.places.indexOf(p)>=0&&baking(p))return next(p);});
         }));
       }
       function go(){
         if(lost())return;
-        var l=M.places.filter(function(p){return p.pic==='ok';}),far0=l.filter(function(p){return !p.blob;});
+        var l=M.places.filter(function(p){return p.pic==='ok'&&!p.hide;}),far0=l.filter(function(p){return !p.blob;});
         pics=l.filter(function(p){return p.blob;}).map(function(p){return {n:p.n,b:p.blob};});
         if(!far0.length)return fit();
         Promise.all(far0.map(function(p){return ST.getPic(id,p.n).then(function(b){return b||ST.getPic(id,p.n);}).then(function(b){if(b)pics.push({n:p.n,b:b});});})).then(fit);
@@ -961,21 +1018,28 @@
         fetch(url,{method:'POST',credentials:'same-origin',headers:hd,body:body})
           .then(function(res){return res.json().then(function(j){return {ok:res.ok,j:j};});})
           .then(function(x){
-            if(!x.ok){again((x.j&&x.j.error)||fail);return;}
+            if(!x.ok){if(mail&&x.j&&x.j.batch)mail.apply(x.j.batch);again((x.j&&x.j.error)||fail);return;}
             rest();pull();
             /* 담는 사이에도 글과 자리는 고칠 수 있다 — 보낸 것만 끝내고 그 뒤 고친 것은 남긴다 */
-            if(took(id,at,{answer:x.j,payload:JSON.stringify(m)},{v:me.v,was:was})==='all'&&done)done();
+            if(took(id,at,{answer:x.j,payload:JSON.stringify(m)},{v:me.v,was:was,how:how})==='all'&&done)done();
             over();
           })
           .catch(broke);
       }
-      save.disabled=true;toS.disabled=true;err.textContent='';mark(now());
-      if(!M.places.some(function(p){return p.pic==='wait';})){go();return;}
+      save.disabled=true;toS.disabled=true;posting=true;if(next)next.disabled=true;err.textContent='';mark(now());
+      if(!M.places.some(baking)){go();return;}
       btn0.textContent='그림 기다리는 중…';
       shots().then(go,go);
     }
+    function baking(p){return p.pic==='wait'&&!p.hide;}
+    if(next)next.addEventListener('click',function(){
+      var m=memoOf(),c=M&&M.cur,el=c&&held(c)&&!c.far&&c.el;if(!m)return;
+      /* 다시 고르는 중으로 — 초점은 찍던 자리로 돌려 키보드로 이어 찍는다 */
+      post(BATCH,m,next,'','담지 못했다',function(){setMode(true);pickT=now();back(null,el&&el.tabIndex>=0?el:null,snd||tog);},'more');
+    });
     save.addEventListener('click',function(){
       var m=memoOf();if(!m)return;
+      if(mail){post(BATCH,m,save,'','보내지 못했다',null,'done');return;}
       post(/*app*/'/inbox/mark',m,save,'',"담지 못했다",function(){
         if(pill){pill.classList.add('bump');setTimeout(function(){if(pill)pill.classList.remove('bump');},600);}
       });
@@ -985,21 +1049,24 @@
       aim();
       var siid=target();
       if(sending()){err.textContent='담는 중이다';return;}
-      if(!siid){err.textContent='이 화면 이슈에 산 세션이 없어 보내지 못했다 — 「담기」로 인박스에 담아라';return;}
+      if(!siid){err.textContent='이 화면 이슈에 산 세션이 없어 보내지 못했다 — '+(mail?'담당자에게 보내라':'「담기」로 인박스에 담아라');return;}
       busyS=true;
       post(/*app*/'/issues/'+siid+'/sessionchat/mark',m,toS,'찍어서 보내는 중…','세션에 보내지 못했다');
     });
   }
+  /* 글 칸의 Ctrl+Enter 는 채운 단추, 담당자에게 보내는 갈래의 Ctrl+Shift+Enter 는 「담고 더 찍기」다 */
+  function sendKey(e){if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();if(box)(box.next&&e.shiftKey?box.next:box.save).click();}}
   function stored(j,n){showPill(j);tell('인박스 「관제소 화면 마킹」 묶음 #'+j.group+'에 담았다 — 자리 '+n+'곳, 묶음 '+j.n+'건',WDB+'/inbox/'+j.group);}
-  function unmark(m){m.send=0;delete m.at;delete m.left;delete m.miss;delete m.rest;}
-  function stays(at,sure){return (sure?at===/*app*/'/inbox/mark'?'담지 못했다':'세션에 보내지 못했다':at===/*app*/'/inbox/mark'?'담겼는지 확인하지 못했다':'세션에 갔는지 확인하지 못했다')+' — 마크는 그대로 있다';}
+  function unmark(m){m.send=0;delete m.at;delete m.how;delete m.left;delete m.miss;delete m.rest;}
+  function puts(at){return at===INBOX||at===BATCH;}
+  function stays(at,sure){return (sure?puts(at)?'담지 못했다':'세션에 보내지 못했다':puts(at)?'담겼는지 확인하지 못했다':'세션에 갔는지 확인하지 못했다')+' — 마크는 그대로 있다';}
   function going(id){return !!(leave||(job&&job.id===id&&job.free));}      /* 붙든 이동이 곧 이어진다 — 여기서 하는 말은 못 본다 */
   /* 담기를 누른 창 — 보이는 창이 둘이면 그 창의 다음 문서가 묻고 말한다. 다른 창은 `YIELD` 만큼 기다렸다가 그 창이 안 뜰 때만 맡는다 */
   function claim(id){try{window.sessionStorage.setItem(MINE,id);}catch(e){}}
   function mine(id){try{return window.sessionStorage.getItem(MINE)===id;}catch(e){return true;}}
   /* 앞 화면이 옮기기를 붙든 사이에 담기가 실패했거나(`miss`) 그새 고친 것이 남았다(`rest`) — 표지만 서면 어찌 됐는지 모르니 새 화면이 한 번 말한다 */
   function missed(late){
-    if(keeper||!ready||BARE||leave||away||!M||!(M.miss||M.rest)||D.hidden||!front())return;
+    if(!ready||BARE||leave||away||!M||!(M.miss||M.rest)||D.hidden||!front())return;
     var id=M.id,at=M.miss,t=M.rest;
     if(!late&&!mine(id)){if(!T.miss)T.miss=setTimeout(function(){T.miss=0;missed(true);},YIELD);return;}
     M.miss=M.rest='';ST.update(function(s){if(s.mark&&s.mark.id===id){delete s.mark.miss;delete s.mark.rest;}});
@@ -1009,8 +1076,8 @@
      마크를 끝내고, 세 번 모른다고 하면(2초쯤) 표식을 떼어 다시 담을 수 있게 한다. 처리 중이면 끝날 때까지 묻는다. `then` 은 답이 끊긴 그 문서가
      준다 — 화면을 안 떠났으니 가려져 있어도, 표지를 안 세우는 문서(BARE)여도 묻고, 끝나면 부른다 */
   function chase(then){
-    if(hunt||keeper||!M||!M.send||(!then&&(!ready||BARE||D.hidden||!front()||(!!job&&!M.left)))){if(then)then();return;}
-    var id=M.id,at=M.at||/*app*/'/inbox/mark',sent=M.send,no=0,left=then?0:!M.left?SENDING-(now()-sent):mine(id)?0:YIELD-(now()-M.left);
+    if(hunt||!M||!M.send||(!then&&(!ready||BARE||D.hidden||!front()||(!!job&&!M.left)))){if(then)then();return;}
+    var id=M.id,at=M.at||INBOX,sent=M.send,no=0,left=then?0:!M.left?SENDING-(now()-sent):mine(id)?0:YIELD-(now()-M.left);
     clearTimeout(T.due);
     if(left>0){T.due=setTimeout(function(){chase();},left+50);return;}      /* `pagehide` 없이 죽은 문서의 것은 60초가 되는 때 묻는다 */
     hunt=id;
@@ -1033,18 +1100,19 @@
     })();
   }
   /* 자리의 지금 꼴 — 손잡이로 고치거나 다시 찍으면 달라진다. 창 좌표(`rect`)는 안 찍은 자리에서 굴리기만 해도 달라져 못 쓴다 */
-  function stamp(p){return JSON.stringify([p.r,p.picT]);}
+  function stamp(p){return JSON.stringify([p.r,p.picT].concat(p.hide?1:[]));}
   function brief(t){for(var i=0,h=5381;i<t.length;i++)h=(h*33^t.charCodeAt(i))>>>0;return t.length+'.'+h;}
   /* 서버가 받은 마크 — 그 뒤 더하거나 고친 것이 없으면 끝낸다. 있으면 받은 자리만 빼고 남긴다(사람이 더한 것을 말없이 버리지 않는다). 메모만
      고쳤으면 통째로 남긴다 — 글을 앞뒤로 못 가르고, 자리 없는 글은 뜻이 안 선다. 남은 것은 같은 id 로 또 가지만 내용이 달라 서버가 새로 담는다(markonce.py).
      `live` 는 답을 바로 들은 문서가 준다 — {v: 제 담는 중 표식, was: 보낸 때의 자리마다의 `stamp`}. 그새 버린 마크도 같이 가른다.
      돌려주는 값 — 'all' 끝냈다 · 'more' 남겼다 · 'old' 이미 끝낸 앞엣것의 답이다(`past`, 지금 물은 것은 서버가 모른다) · '' 할 일이 없다 */
   function took(id,at,s,live){
-    var a=null,inbox=at===/*app*/'/inbox/mark',sum=brief(s.payload||''),binned=false,t='',cut=[],l=M&&M.id===id?M.places:[];try{a=JSON.parse(s.payload);}catch(e){}
+    var a=null,inbox=at===INBOX,into=puts(at),how=live&&live.how||'',sum=brief(s.payload||''),binned=false,t='',cut=[],l=M&&M.id===id?M.places:[];try{a=JSON.parse(s.payload);}catch(e){}
     var old=a&&a.places||[],did=ST.update(function(st){
       var m=st.mark,add=[],memo;
       if(live&&(!m||m.id!==id)&&st.drop&&st.drop.mark.id===id){m=st.drop.mark;binned=true;}
       if(!m||m.id!==id||(!live&&!m.send))return '';
+      how=how||m.how||'';
       function off(){if(!live||!(m.send>live.v))unmark(m);}
       if(a)add=m.places.filter(function(p){
         var q=byN(old,p.n);
@@ -1059,8 +1127,8 @@
         cut=m.places.filter(function(p){return add.indexOf(p)<0;}).map(function(p){return p.n;});
         m.places=add;if(!byN(add,m.cur))m.cur=add[add.length-1].n;
       }
-      t='앞서 누른 것은 '+(inbox?'담겼다':'세션에 갔다')+' — 그 뒤 '+(binned?'고친 것은 버린 마크에 남아 있다':cut.length?(memo?'고친 메모와 ':'')+'더하거나 고친 자리만 남겼다':
-        '고친 것이 '+(a?'있어':'있는지 몰라')+' 마크를 남겼다. '+(inbox?'다시 담으면 한 건이 더 생긴다':'다시 보내면 글이 하나 더 간다'));
+      t='앞서 누른 것은 '+(into?'담겼다':'세션에 갔다')+' — 그 뒤 '+(binned?'고친 것은 버린 마크에 남아 있다'+(at===BATCH?'. 담긴 것은 「보낼 마크」에서 뺀다':''):cut.length?(memo?'고친 메모와 ':'')+'더하거나 고친 자리만 남겼다':
+        '고친 것이 '+(a?'있어':'있는지 몰라')+' 마크를 남겼다. '+(into?'다시 담으면 한 건이 더 생긴다':'다시 보내면 글이 하나 더 간다'));
       if(!binned&&going(id))m.rest=t;
       return 'more';
     });
@@ -1070,27 +1138,39 @@
       cut.forEach(function(n){var p=byN(l,n);if(p)drop(p);ST.delPic(id,n);});pull();paint();
       if(inbox)showPill(s.answer);
       tell(t,inbox?WDB+'/inbox/'+s.answer.group:'');
+      if(at===BATCH)taken(s.answer,how,live,true,binned);
       return did;
     }
     if(!did&&!live)return did;
     ST.clear(id);if(M&&M.id===id)shut();
     pull();paint();
-    if(inbox)stored(s.answer,old.length);else tell(s.answer.note||'세션에 보냈다');
+    if(inbox)stored(s.answer,old.length);else if(at===BATCH)taken(s.answer,how,live,false,binned);else tell(s.answer.note||'세션에 보냈다');
     return 'all';
+  }
+  /* 묶음에 담긴 뒤 — 「담당자에게 보내기」였으면 이어서 보낸다(10초 유예가 선다). 앞 문서가 못 들은 답이면 묶음은 그새 바뀌었을 수 있어 다시 읽는다.
+     `binned` 는 보내는 사이 사람이 버린 마크다 — 이어서 보내지 않고, 담긴 것을 뺄 자리를 말한다 */
+  function taken(j,how,live,said,binned){
+    if(!mail){if(!said)tell('보낼 마크에 담았다');return;}
+    if(live)mail.apply(j);
+    if(binned){if(!said)tell('버리기 전에 이미 담겼다 — 「보낼 마크」에서 뺀다');return;}
+    if(how==='done')mail.send(true);
+    else if(!live)mail.read();
+    if(!said&&(BARE||(!live&&how!=='done')))tell(how==='done'?'담당자에게 보낸다':'보낼 마크에 담았다');       /* 패널에는 알림이 안 선다 */
   }
   /* 보내는 몸 — 여덟 칸(첫 화면의 첫 자리를 비춘다, 옛 서버·옛 본문과 같다) + `places`(설계 3.1). 자리가 없으면 `places` 를 빼 화면 전체 마크로 간다(판단 23).
      자리가 든 화면이 둘 이상일 때만 `screens` 와 자리의 `s` 가 선다 — 하나면 지금 몸과 같다(이슈 #20568 계약 1). pics 는 실을 그림 [{n, b}] */
   function payload(memo,pics){
     var g=used(M),many=g.length>1,c0=M.screens[g[0]],p1=M.places.filter(function(p){return p.s===g[0];})[0],
       m={path:c0.path,title:c0.title,vw:c0.vw,vh:c0.vh,memo:memo,selector:'',excerpt:''};
-    if(p1&&p1.kind!=='whole'&&p1.selector){m.selector=p1.selector;m.excerpt=p1.said;m.rect=rectOf(p1);}
+    if(p1&&p1.kind!=='whole'&&p1.selector){m.selector=p1.selector;m.excerpt=p1.hide?'':p1.said;m.rect=rectOf(p1);}
     if(many)m.screens=g.map(function(i){var c=M.screens[i];return {path:c.path,title:c.title,vw:c.vw,vh:c.vh};});
     if(M.places.length)m.places=M.places.map(function(p){
-      var ok=!!byN(pics,p.n),o={n:p.n,kind:p.kind,selector:p.kind==='whole'?'':p.selector,excerpt:p.kind==='whole'?'':p.said,
-        note:p.note||'',pic:ok?'pic'+p.n:'',nopic:CFG.shot!=='off'&&!ok?'fail':'',shell:shellOf(p)},w=winOf(p,M.screens[p.s]);
+      var ok=!!byN(pics,p.n),o={n:p.n,kind:p.kind,selector:p.kind==='whole'?'':p.selector,excerpt:p.kind==='whole'||p.hide?'':p.said,
+        note:p.note||'',pic:ok?'pic'+p.n:'',nopic:p.hide?'user':CFG.shot!=='off'&&!ok?'fail':'',shell:shellOf(p)},w=winOf(p,M.screens[p.s]);
       if(p.kind!=='whole')o.rect=rectOf(p);
       if(many)o.s=g.indexOf(p.s);
       if(w)o.win=w;
+      if(ok&&p.masked)o.masked=p.masked;
       return o;
     });
     return m;
@@ -1192,6 +1272,12 @@
     var c=shotWin(p),r=vr(p),bw=phone()?94:126,bh=phone()?62:78,all=p.kind==='whole'||CFG.shot==='ring',
       w=all?c.vw:Math.min(c.vw,r.x+r.w)-Math.max(0,r.x),h=all?c.vh:Math.min(c.vh,r.y+r.h)-Math.max(0,r.y),k=Math.min(bw/w,bh/h);
     if(!(k>0))return;
+    /* 담당자에게 가는 그림은 창 전체다 — 줄이면 어디인지 안 보이니 찍은 자리 둘레만 보인다(담당자의 카드도 이렇게 오린다) */
+    if(mail&&p.kind!=='whole'){
+      var a=bw/bh,cw=Math.min(c.vw,Math.max(240,Math.min(300,Math.max(r.w+48,(r.h+32)*a)))),ch=cw/a,
+        x=Math.max(0,Math.min(c.vw-cw,r.w+48>cw?r.x-24:r.x+r.w/2-cw/2)),y=Math.max(0,Math.min(c.vh-ch,r.h+32>ch?r.y-16:r.y+r.h/2-ch/2));
+      k=bw/cw;im.style.width=Math.round(c.vw*k)+'px';im.style.left=-Math.round(x*k)+'px';im.style.top=-Math.round(y*k)+'px';return;
+    }
     if(CFG.shot!=='ring'||p.kind==='whole')k=Math.min(2,Math.max(k,.5));
     im.style.width=Math.round(w*k)+'px';im.style.left=Math.round(Math.max(0,(bw-w*k)/2))+'px';im.style.top=Math.round(Math.max(0,(bh-h*k)/2))+'px';
   }
@@ -1199,18 +1285,23 @@
   function paintRow(p){
     var row=p.row;if(!row||!box||row.box!==box||!M||M.places.indexOf(p)<0)return;
     var multi=M.places.length>1,lab='자리 '+p.n,r=vr(p),th=null,can=hold(p)&&(p.kind==='whole'||p.far?here(p):!!p.vis),away=!here(p),lostPic=p.pic==='ok'&&!p.url&&p.no>=UNREAD,re=lostPic&&mayRenew(p);
-    if(p.pic==='ok'&&!p.url)fetchPic(p);
+    if(p.pic==='ok'&&!p.url&&!p.hide)fetchPic(p);
     /* 글 칸은 처음 한 번만 붙인다 — 뗐다 붙이면 초점과 한글 조합이 깨진다. 그림은 바뀔 때만 다시 세운다 */
     if(!row.bd){
       row.appendChild(row.th=mk('div','mktw'));row.appendChild(row.bd=mk('div','mkpb'));
-      row.bd.appendChild(row.pm=mk('div','mkpm'));
+      row.pm=mk('div','mkpm');
+      if(mail){
+        var top=mk('div','mkpt');top.appendChild(row.pm);
+        top.appendChild(row.hb=btn('btn sm ghost mkhide','',null,function(){hidePic(p);}));row.bd.appendChild(top);
+      }else row.bd.appendChild(row.pm);
       row.bd.appendChild(row.ps=mk('div','mkps'));
       row.appendChild(ib('btn sm ghost mkx','delete_outline',lab+' 빼기','빼기',function(){removePlace(p);}));
     }
-    var sig=p.pic+'|'+p.url+'|'+(lostPic?'x'+re+away:p.no?'r':'')+'|'+(p.pic==='bad'&&can)+(p.pic==='bad'&&away);
+    var sig=p.pic+'|'+p.url+'|'+(lostPic?'x'+re+away:p.no?'r':'')+'|'+(p.pic==='bad'&&can)+(p.pic==='bad'&&away)+(p.hide?'h':'');
     if(row.sig!==sig){
       row.sig=sig;clear(row.th);
-      if(lostPic&&(re||away)){th=btn('mkth bad','다시 찍기','report_problem',function(){if(re)renew(p);else goTo(p);});th.setAttribute('aria-label',lab+' 그림을 못 읽었다 — '+(re?'':'그 화면으로 가서 ')+'다시 찍기');}
+      if(p.hide){th=mk('div','mkth');th.setAttribute('role','img');th.setAttribute('aria-label',lab+' 그림을 뺐다');var i0=icon('image');if(i0)th.appendChild(i0);th.appendChild(mk('span',null,'뺐다'));}
+      else if(lostPic&&(re||away)){th=btn('mkth bad','다시 찍기','report_problem',function(){if(re)renew(p);else goTo(p);});th.setAttribute('aria-label',lab+' 그림을 못 읽었다 — '+(re?'':'그 화면으로 가서 ')+'다시 찍기');}
       else if(lostPic){th=mk('div','mkth bad');th.setAttribute('role','img');th.setAttribute('aria-label',lab+' 그림을 못 읽었다');th.appendChild(mk('span',null,'못 읽음'));}
       else if(p.pic==='ok'&&!p.url&&p.no){th=mk('div','mkth wait');th.setAttribute('role','img');th.setAttribute('aria-label',lab+' 그림을 못 읽었다 — 다시 읽는 중');th.appendChild(mk('span',null,'읽는 중'));}
       else if(p.pic==='wait'||(p.pic==='ok'&&!p.url)){th=mk('div','mkth wait');th.setAttribute('role','img');th.setAttribute('aria-label',lab+' 그림 찍는 중');var i1=icon('hourglass_top');if(i1)th.appendChild(i1);th.appendChild(mk('span',null,'찍는 중'));}
@@ -1226,8 +1317,13 @@
       p.thumb=th;
     }
     row.pm.textContent=lab+' · '+kindOf(p)+(p.zone?' · '+p.zone:'')+' · '+Math.round(r.w)+'×'+Math.round(r.h);
-    row.ps.textContent=p.lost?'화면이 바뀌어 틀을 못 세운다 — 그림은 찍은 때 그대로다':p.said?'「'+p.said+'」':'';
-    row.ps.className='mkps'+(p.lost?' lost':'');row.ps.style.display=p.lost||p.said?'':'none';
+    row.ps.textContent=p.hide?'그림과 누른 곳의 글은 뺐다':p.lost?'화면이 바뀌어 틀을 못 세운다 — 그림은 찍은 때 그대로다':p.said?'「'+p.said+'」':'';
+    row.ps.className='mkps'+(p.lost?' lost':'');row.ps.style.display=p.lost||p.said||p.hide?'':'none';
+    if(row.hb){
+      row.hb.tx.textContent=p.hide?'그림 넣기':'그림 빼기';row.hb.setAttribute('aria-label',lab+(p.hide?' 그림 넣기':' 그림 빼기'));
+      row.hb.title=p.hide?'그림과 누른 곳의 글을 다시 넣는다':'그림과 누른 곳의 글을 뺀다 — 메모와 자리만 간다';row.hb.style.display=p.hide||p.pic==='ok'||p.pic==='wait'?'':'none';
+      if(box.aim)box.aim();         /* 그림이 오거나 빠지면 알림 줄의 가린 수와 단추의 잠김이 달라진다 */
+    }
     if((multi||p.note)&&!row.note){
       if(!p.noteEl){
         var t=mk('textarea','mkpn');t.rows=1;t.maxLength=200;t.placeholder='이 자리 한 줄 — 안 적어도 된다';t.setAttribute('aria-label',lab+' 메모');
@@ -1235,8 +1331,8 @@
         t.addEventListener('input',function(){p.note=t.value;ST.place(M?M.id:p.mid,p.n,function(q){q.note=t.value;});});
         t.addEventListener('keydown',function(e){
           if(e.isComposing)return;
-          if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();if(box)box.save.click();}
-          else if(e.key==='Escape')escText(e);
+          if(e.key==='Escape')escText(e);
+          else sendKey(e);
         });
         p.noteEl=t;
       }
@@ -1276,6 +1372,12 @@
     clear(err);err.textContent='';err.gone=true;
     err.appendChild(mk('span',null,'자리 '+k+josa(k)+' 뺐다'+(refs?' — 메모가 자리 '+k+josa(k)+' 말한다':'')));
     err.appendChild(btn('btn sm ghost','되돌리기',null,undoRemove));
+  }
+  /* 「그림 빼기」(#20442 판단 6) — 자리와 메모만 보낸다. 그림은 이 브라우저에 남아 되돌릴 수 있다 */
+  function hidePic(p){
+    if(sending()){tell('보내는 중이다');return;}
+    p.hide=p.hide?0:1;p.picT=now();
+    ST.place(M.id,p.n,function(q){q.hide=p.hide;q.picT=p.picT;});paint();
   }
   function removePlace(p){
     var i=M.places.indexOf(p),id=M.id;if(i<0)return;
@@ -1397,9 +1499,16 @@
   }
   /* 띠는 할 말이 있을 때만 선다 — 고르는 중, 잠깐 하는 말, 버린 마크 되돌리기 */
   function paintBar(){
-    var ph=phone(),hint='',kids=[],d=null;
+    var ph=phone(),hint='',kids=[],d=null,mb=mail&&!view&&!M?mail.band({marking:on,send:!!snd,touch:ph}):null;
     function whole(){return btn('btn ghost','화면 전체 고르기',null,function(){pick(null);});}
     if(view);
+    else if(mb){
+      hint=say?say.t:mb.sub;
+      kids=mb.acts.map(function(a){
+        var b=btn('btn'+(a[2]==='pri'?'':' ghost'),a[1],null,{whole:function(){pick(null);},off:stopPick,on:function(){mail.fold();startAdd();},go:function(){mail.send();},shut:function(){mail.fold();}}[a[0]]);
+        b.disabled=!!a[3];b.setAttribute('data-a',a[0]);return b;
+      });
+    }
     else if(on&&M){
       hint=say?say.t:'자리 '+(M.seq+1)+' — '+(ph?'눌러서 고른다':'눌러서 고르거나 끌어서 그린다');
       kids=[whole(),btn('btn ghost','메모로 돌아가기',null,backToBox),btn('btn ghost','그만 고르기',null,function(){setMode(false);})];
@@ -1420,18 +1529,38 @@
     clearTimeout(T.band);if(d)T.band=setTimeout(paint,Math.max(0,K('undo',10000)-(now()-d.t))+50);
     if(!hint){if(bar){bar.remove();bar=null;}return;}
     /* 같은 띠면 그대로 둔다 — 창이 초점을 받을 때마다 다시 세우면 띠 안의 초점을 잃는다 */
-    var sig=hint+'|'+kids.map(function(k){return k.textContent;}).join('|')+(say&&say.link||'')+(on?'+':'')+(M?'m':'');
+    var sig=hint+'|'+kids.map(function(k){return k.textContent;}).join('|')+(say&&say.link||'')+(on?'+':'')+(M?'m':'')+(mb?mb.head+mb.sig:'');
     if(bar&&bar.sig===sig)return;
+    /* 묶음이 1초마다 다시 읽혀도 띠 안의 초점과 목록을 굴린 자리는 남는다 */
+    var fa=bar&&mail&&bar.contains(D.activeElement)?D.activeElement:null,fk=fa&&[fa.getAttribute('data-a'),fa.getAttribute('data-k')],ls=fa&&bar.querySelector('.km-list'),lt=ls?ls.scrollTop:0;
     if(!bar){bar=mk('div','markui markbar');bar.setAttribute('role','status');D.body.appendChild(bar);}
     clear(bar);bar.sig=sig;
+    if(mail){
+      bar.classList.toggle('mkmail',!!mb);bar.classList.toggle('open',!!(mb&&mb.open));bar.classList.toggle('off',!on&&!!mb);
+      if(mb&&mb.list){bar.setAttribute('role','region');bar.setAttribute('aria-label','보낼 마크');}else{bar.setAttribute('role','status');bar.removeAttribute('aria-label');}
+    }
     /* 「화면 보내기」로 돌아가기(#20110 판단 42) — 고르기를 끄고 새로 찍는 것은 web/screensend.js 의 입구(`data-ss-open`)가 한다. 자리를 더하는
        중에는 숨기고 꺼 둔다(판단 54) — `p`(wdScreenSend.press)가 이 단추를 본다 */
     if(snd&&on){
       var ts=btn('btn ghost','화면 보내기',null,null);ts.setAttribute('data-ss-open','.topsend');ts.disabled=!!M;
-      if(M){ts.style.display='none';kids.push(ts);}else kids.splice(1,0,ts);
+      if(M||(mb&&mb.list)){ts.style.display='none';kids.push(ts);}else kids.splice(1,0,ts);      /* 담은 것이 있으면 「보내고 끄기」와 헷갈려 목록 발에 선다 */
     }
-    bar.appendChild(mk('span','markhint',hint));
+    var hs=mk('span','markhint',mb&&mb.list?null:hint);
+    if(mb&&mb.list){
+      if(mb.open)bar.appendChild(mb.el());
+      var hb=btn('mkbn',mb.head,mb.open?'expand_more':'expand_less',function(){mail.show(!mb.open);});
+      hb.setAttribute('data-a','list');hb.setAttribute('aria-expanded',String(mb.open));hb.setAttribute('aria-controls','km-list');
+      hs.appendChild(hb);hs.appendChild(mk('span','km-s',hint));
+    }
+    bar.appendChild(hs);
     kids.forEach(function(k){bar.appendChild(k);});
+    if(ls&&(ls=bar.querySelector('.km-list')))ls.scrollTop=lt;
+    if(fk)focusBand(fk[0],fk[1]);
+  }
+  /* 띠 안의 단추로 — 있던 단추가 바뀌었으면 같은 마크의 줄, 그것도 없으면 첫 단추 */
+  function focusBand(a,k){
+    var q=function(s){return bar&&bar.querySelector(s);},b=(a&&q('[data-a="'+a+'"]'+(k?'[data-k="'+k+'"]':'')))||(k&&q('[data-k="'+k+'"]'))||q('[data-a=list]')||q('.btn');
+    if(b)b.focus();
   }
   /* 메모 칸이 띠를 덮으면(폰 시트, 좁은 창의 오른쪽 아래) 띠를 위로 올린다 — 칸을 연 채 하는 말도 보여야 한다 */
   function lift(){
@@ -1475,7 +1604,7 @@
     var p=M&&M.open&&!on&&!view&&M.cur;
     if(p&&p.far&&held(p)){far.place(p.sp.r);far.fold(true);}else{far.unplace();far.fold(false);}
   }
-  function paint(){if(keeper)return;follow();paintFrames();paintBox();paintBar();lift();paintChip();paintFar();}
+  function paint(){follow();paintFrames();paintBox();paintBar();lift();paintChip();paintFar();if(mail)mail.paint();}
 
   /* 머리 단추의 꼴 — 고르는 중에는 눌린 「화면 마킹」이고 누르면 꺼진다. 글은 이름뿐이다 — 글쇠 `m` 은 툴팁 끝 상자가 키 표에서 싣는다(web/tip.js, #20278) */
   function face(v){
@@ -1503,8 +1632,14 @@
     if(M&&M.open){stash();M.open=false;var id=M.id;ST.update(function(s){if(s.mark&&s.mark.id===id&&s.mark.box===ST.me)s.mark.box='';});}
     say=null;ask=false;turn(true,quiet);paint();
   }
-  /* `m`·Esc·머리 토글 — 칸에서 켰으면 칸으로 돌아간다 */
-  function stopPick(){var f=from;if(f==='box'&&M){backToBox();return;}setMode(false);}
+  /* `m`·Esc·띠의 「끄기」 — 칸에서 켰으면 칸으로 돌아간다. 담당자에게 보내는 갈래에서 쓰는 마크가 없으면 끄기가 보내기다(결정 20442.1) */
+  function stopPick(){
+    var f=from;if(f==='box'&&M){backToBox();return;}
+    setMode(false);
+    if(mail&&!M&&mail.n())mail.send();
+  }
+  /* `m`·머리 단추·화면 보내기 창의 「화면 마킹」 — 보내기 직전(10초 유예)이면 되돌리고 켠다(#20442 판단 7) */
+  function flip(){if(on)stopPick();else if(mail&&mail.graced())mail.undo();else setMode(true);}
 
   /* 구석 알약 「마킹 N」 → 묶음 상세. 패널(iframe) 안에는 띄우지 않는다 — 바깥 화면과 겹친다. */
   function showPill(st){
@@ -1519,20 +1654,20 @@
   }
 
   /* 화면 보내기가 찍는 동안(길면 5초)은 켜지 않는다(#20110) — 다 찍으면 창이 마킹을 덮어, 그새 적던 메모를 잃는다 */
-  tog.addEventListener('click',function(e){e.preventDefault();if(!on&&window.wdScreenSend&&wdScreenSend.shooting())return;if(keeper){keeper.toggle();return;}if(on)stopPick();else setMode(true);});
+  tog.addEventListener('click',function(e){e.preventDefault();if(!on&&window.wdScreenSend&&wdScreenSend.shooting())return;flip();});
   /* 화면 보내기 창이 쓰는 문(#20110) — where 는 마크에 싣는 것과 같은 주소(열린 패널이면 `#sel=`, 이슈 정보 면이면 `#info`)·제목, iid 는 산 세션이 붙은 이슈 */
   window.wdMark={
-    on:function(){return keeper?keeper.on():on;},
-    set:function(v){if(keeper){keeper.set(!!v);return;}if(!!v!==on)setMode(!!v);},
+    on:function(){return on;},
+    set:function(v){if(!!v===on)return;if(v)flip();else setMode(false);},          /* 화면 보내기로 바꾸는 것이라 끄되 보내지 않는다 */
     where:function(){
       var pn=D.querySelector('[data-pane=detail] [data-panel]');
       return {path:markPath(pn&&!pn.closest('[hidden]')?panelOf(pn):null),title:screenTitle(),iid:liveIssue()};
     },
     live:liveIssue,
     /* 화면 보내기 창의 두 줄(판단 22, 시안 7절) — 쓰는 마크가 있나, 하루 안에 버린 마크를 되살릴 수 있나 */
-    using:function(){return !keeper&&!!ST.get();},
-    dropped:function(){var d=!keeper&&ready&&!ST.get()&&ST.dropped();return d?count(d.mark)+' · '+hm(d.t)+' 에 버렸다':'';},
-    undoDrop:function(){if(!keeper)undoDrop();}
+    using:function(){return !!ST.get();},
+    dropped:function(){var d=ready&&!ST.get()&&ST.dropped();return d?count(d.mark)+' · '+hm(d.t)+' 에 버렸다':'';},
+    undoDrop:undoDrop
   };
   D.addEventListener('mousemove',function(e){
     if(!canPick()||drag)return;
@@ -1546,7 +1681,6 @@
      고르는 동안에만 화면의 원래 동작(링크 이동·단추·<details> 열기)을 막는다 — 잡기 단계에서 가로챈다. 고르기를 끝낸 누름의 뒤따르는 click 은
      `eat` 가 먹는다. 안 먹으면 찍은 행이 그대로 열린다 */
   function down(e){
-    if(keeper)return;
     if(e.type==='pointerdown')eat=false;
     var t=e.target,hd=t&&t.closest&&t.closest('.mkh'),fr=!hd&&t&&t.closest&&t.closest('.mkfr.cur');
     if(e.type==='pointerdown'&&(hd||fr)&&!e.button&&M&&M.open&&M.cur&&hold(M.cur)){
@@ -1603,8 +1737,9 @@
   },true);
   D.addEventListener('pointercancel',cancel,true);
   D.addEventListener('click',function(e){
-    if(keeper)return;
-    if(eat||(!on&&e.detail>1&&now()-pickT<500)){eat=false;e.preventDefault();e.stopPropagation();return;}     /* 고르기를 끝낸 누름의 뒤 — 두 번 누름의 둘째도 */
+    /* 머리 단추 — 고르는 중이면 `m` 과 같이 끄고(담은 것을 보낸다), 보내기 직전이면 되돌린다. `p` 가 누른 것(사람이 누르지 않은 click)은 화면 보내기다 */
+    if(mail&&e.isTrusted!==false&&(on?!M:mail.graced())&&e.target.closest&&e.target.closest('.topsend')){e.preventDefault();e.stopPropagation();flip();return;}
+    if(eat||((mail||!on)&&e.detail>1&&now()-pickT<500)){eat=false;e.preventDefault();e.stopPropagation();return;}     /* 고르기를 끝낸 누름의 뒤 — 두 번 누름의 둘째도. 「담고 더 찍기」의 둘째가 칸 밑의 요소를 찍지 않게 */
     /* 화면 보내기 창을 열면 칸을 접는다 — 칸이 창 위에 앉는다. 글은 마크에 남는다 */
     if(!on&&M&&M.open&&e.target.closest&&e.target.closest('[data-ss-open]'))foldBox(true);
     if(!on||ours(e.target))return;
@@ -1624,7 +1759,7 @@
   /* 떠나는 문서 — 열린 칸을 놓고, 굽던 자리는 못 찍은 것으로 적는다. 뒤로 가기로 되살아나 굽기가 마저 끝나면 다시 적힌다 */
   onWin('pagehide',function(){
     away=true;
-    if(keeper||!M)return;
+    if(!M)return;
     if(job)ST.update(function(s){var m=s.mark;if(m&&m.id===job.id&&m.send)m.left=now();});     /* 답을 못 듣고 떠난다 — 다음 문서가 묻는다(`chase`) */
     if(M.open)unbox();
     M.places.forEach(function(p){if(held(p)&&(p.pic==='wait'||p.fly))ST.place(p.mid,p.n,function(q){q.pic='bad';q.picT=now();});});
@@ -1636,7 +1771,7 @@
      제 표식을 켠 채 옮긴다 — 그 마지막 이동만 붙들고, 이을 때 같은 표식을 켜야 셸이 새 이동으로 다시 세지 않는다 */
   var NAV=window.navigation,leave=null,held0=0;     /* held0 — 처음 붙든 때. 거듭 눌러도 기한은 여기서 센다 */
   if(NAV&&NAV.addEventListener)NAV.addEventListener('navigate',function(e){
-    var l=keeper||!M?[]:M.places.filter(function(p){return held(p)&&p.fly;}),j=job&&!job.free?job:null,to=e.destination,url=to.url,how=e.navigationType,tok={},t0,
+    var l=!M?[]:M.places.filter(function(p){return held(p)&&p.fly;}),j=job&&!job.free?job:null,to=e.destination,url=to.url,how=e.navigationType,tok={},t0,
       pass=window.__wdDeskPass?'__wdDeskPass':window.__wdStagePass?'__wdStagePass':'';
     if((!l.length&&!j)||!e.cancelable||how==='traverse'||to.sameDocument||e.hashChange||e.formData||e.downloadRequest!=null||(SLOT&&!pass&&how!=='reload'))return;
     e.preventDefault();t0=now();if(!leave)held0=t0;leave=tok;tell((j?j.t:'그림을 찍는 중이다')+' — 끝나면 옮긴다');
@@ -1648,7 +1783,7 @@
       finally{if(pass)window[pass]=0;}
     });
   });
-  ST.on(function(){if(keeper||(!ready&&!M))return;pull();settle();paint();chase();});
+  ST.on(function(){if(!ready&&!M)return;var had=M;pull();settle();paint();chase();if(mail&&had&&!M)mail.read();});      /* 다른 칸이 담아 끝냈으면 알약의 수가 바뀐다 */
 
   /* ── Esc 는 층마다 하나(설계 8절, #20568 판단 23) — 크게 보기 → 끄는 중인 넓이 → 고르기 → 메모 칸 접기. 표지만 서 있으면 안 받는다(다른 층의
      Esc 를 가로채지 않는다). 닫은 층을 연 자리로 초점을 돌린다 ── */
@@ -1677,6 +1812,7 @@
   function escLayer(){
     if(view){closeView();return;}
     if(drag){cancelDrag();return;}
+    if(mail&&mail.listed()){mail.show(false);return;}
     if(!on){foldBox();return;}
     /* 고르기 끄기 — 초점이 띠 안에 있었을 때만 머리 단추로 돌린다(띠는 초점을 가두는 층이 아니다) */
     var a=D.activeElement,inBar=!!(bar&&a&&bar.contains&&bar.contains(a)),f=from;
@@ -1690,7 +1826,7 @@
     if(l)l.removeAttribute('open');else escLayer();
   }
   function onEsc(e){
-    if(keeper||e.key!=='Escape'||!(on||view||drag||(M&&M.open)))return;
+    if(e.key!=='Escape'||!(on||view||drag||(M&&M.open)||(mail&&mail.listed())))return;
     if(window._kb0){if(!window._kb0.takeEsc(e))return;}
     else{if(e.defaultPrevented)return;e.preventDefault();}
     escLayer();
@@ -1708,28 +1844,28 @@
     if(t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName||'')))return;
     var k=e.key||'',c=(k.length===1&&k.charCodeAt(0)>=32&&k.charCodeAt(0)<127)?k.toLowerCase():(e.code==='KeyM'?'m':'');
     if(c!=='m')return;
-    e.preventDefault();if(keeper)keeper.toggle();else if(on)stopPick();else setMode(true);
+    e.preventDefault();flip();
   });
 
   /* 패널(nochrome)도 묻는다 — 담당자에게 가는 갈래인지 알아야 한다. 지금 갈래의 패널은 종전대로 알약을 안 띄운다(showPill).
      마킹 자리의 그림(`shot`, 설정 mark.shot)과 자리 상한(`cap`)도 여기서 읽는다(이슈 #20485 판 2) */
   /* 저장을 읽어 표지로 선다 — 칸은 안 연다(판단 20). 고르던 창이면 고르기를 잇는다 */
-  function begin(){if(ready||keeper)return;ready=true;pull();settle();askOld();paint();chase();missed();}
+  function begin(){if(ready)return;ready=true;if(mail)resafe();pull();settle();askOld();paint();chase();missed();}
   function load(){
     fetch(WDB+'/inbox/mark',{credentials:'same-origin',headers:{'Accept':'application/json'}})
       .then(function(r){return r.ok?r.json():null;}).then(function(j){
+        if(j&&j.cap>0)CFG.cap=j.cap;
         if(j&&j.to==='keeper'&&window.wdMarkKeeper){
-          if(on)setMode(false);
-          /* 이 갈래에는 쓰는 마크가 없다 — 응답 전에 고른 것도 걷는다 */
-          if(made&&M&&M.id===made)ST.clear(made);
-          flag(false);shut();say=null;paint();
-          if(layer){layer.remove();layer=null;}
-          keeper=wdMarkKeeper.start({tog:tog,token:tog.dataset.token||'',face:face,ours:ours,panelOf:panelOf,spotOf:spotOf,far:far,liveIssue:liveIssue,float:tog.classList.contains('markfloat'),
-            nochrome:D.body.classList.contains('nochrome'),send:!!(snd&&window.wdScreenSend),batch:j.batch});
-          return;
+          CFG.shot='ring';
+          mail=window.wdMarkKeeper.start({token:tog.dataset.token||'',float:FLOAT,nochrome:D.body.classList.contains('nochrome'),batch:j.batch,
+            marking:function(){return on;},using:function(){return !!M;},boxed:function(){return !!(M&&M.open&&!on);},front:front,chip:function(){return chip;},bar:function(){return bar;},
+            pick:function(){setMode(true);},quit:function(){quit();},paint:paint,tell:tell,focusBand:focusBand});
+          /* 응답 전에 연 메모 칸은 작성자의 단추로 서 있다 — 적던 글은 저장에 두고 다시 세운다 */
+          var up=M&&M.open&&box;
+          if(up){stash();if(watch){watch.disconnect();watch=null;}box.remove();box=null;}
+          begin();if(up&&M)openBox();return;
         }
         if(j&&/^(crop|ring|off)$/.test(j.shot||''))CFG.shot=j.shot;
-        if(j&&j.cap>0)CFG.cap=j.cap;
         begin();
         if(D.body.classList.contains('nochrome'))return;
         mate=!!(j&&j.keeper);showPill(j);

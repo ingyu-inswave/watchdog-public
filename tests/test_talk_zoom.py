@@ -97,10 +97,10 @@ var clock = 0, fDate = {now: function(){ return clock; }};
 function tick(){ timers.forEach(function(x){ var f = x.f; x.f = null; if (f) f(); }); }
 var fWin = {localStorage: fStore, navigator: fNav};
 /* `web/view.js` 대역 — 보기 값 하나, 부른 것 기록, 구독 알림, 판 여닫기 */
-var vcalls = [], vsubs = [], vstate = {theme: 'default', fz: 14}, vopen = null;
+var vcalls = [], vsubs = [], vstate = {theme: 'default', fz: 14}, vopen = null, vlock;
 var fView = {
   THEMES: [['default', '기본', '기기 밝기 따름'], ['term-dark', '터미널 어두움', '']],
-  get: function(){ return {theme: vstate.theme, fz: vstate.fz, fz_desk: vstate.fz, fz_phone: 14, phone: false, pending: false}; },
+  get: function(){ return {theme: vstate.theme, fz: vstate.fz, fz_desk: vstate.fz, fz_phone: 14, phone: false, pending: false, lock: vlock}; },
   setFz: function(px){ vcalls.push('fz:' + px); if (vstate.fz === px) return; vstate.fz = px; docEl.style.setProperty('--fz', px + 'px'); vtell(); },
   setTheme: function(v){ vcalls.push('th:' + v); vstate.theme = v; vtell(); },
   on: function(f){ vsubs.push(f); return function(){}; },
@@ -591,3 +591,11 @@ def test_background_task_lines_keep_their_size_and_hit_area():
     assert "min-height:var(--tap)" in css.split(root + ".tk-bgl:not([hidden]){", 1)[1].split("}")[0]
     assert root + ".tk-bgslot:not(:has(>.tk-bgl:not([hidden]))){display:none}" in css
     assert ".sc-sub{" not in ui.CSS                                       # 옛 「배경 서브에이전트 N개」 줄
+
+
+def test_locked_size_turns_the_buttons_off_and_nothing_moves():
+    """팀이 글자 크기를 잠갔으면(이슈 #20575) 세 단추가 꺼지고, 휠·키로도 안 바뀌고 알약도 안 뜬다."""
+    r = _node(_ZOOM + "vlock = {fz: true, theme: false}; boot({}); talkZoom.step(1, true); wheel(body, -100, true);"
+              " console.log(JSON.stringify([btn('down').disabled, btn('reset').disabled, btn('up').disabled, attr('up', 'title'),"
+              " vcalls, root.querySelector('.tk-zind').textContent]));")
+    assert r == [True, True, True, "팀이 잠갔다", [], ""]

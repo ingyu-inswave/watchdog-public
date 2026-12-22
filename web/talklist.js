@@ -41,7 +41,7 @@
     }
 
     function tlFail(box){
-      box.innerHTML = '<div class="alert"><b>대화 목록을 불러오지 못했다</b> <a href="">새로고침</a></div>';
+      box.innerHTML = '<div class="alert"><b>대화 목록을 불러오지 못했다</b><p class="empty-act"><a class="btn ghost sm" href="" data-keep-label="next"><span class="msr" aria-hidden="true">refresh</span> 다시 읽기</a></p></div>';
     }
 
     /* 세션 상태를 아직 못 모았거나 낡은 값(서버는 그 요청에 새로 모으기 시작했다)이면 몇 초 뒤 다시 받는다 — 안 받으면 열어 둔 내내

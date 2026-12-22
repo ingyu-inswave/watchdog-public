@@ -10,10 +10,11 @@
   /* 다음 자리 — `at` 은 지금 자리(없으면 -1), `first` 는 자리가 없을 때 설 행. 끝에서는 그대로다 */
   function next(n, at, d, first) { return !n ? -1 : at < 0 ? Math.max(0, first) : Math.max(0, Math.min(n - 1, at + d)); }
   /* 메뉴에서 뺄 동작 — `r` 은 행의 {pinned, archived, issue, place(폴더를 바꿀 수 있나)}, `ops` 는 있는 동작 이름 */
-  var OWN = ['pin', 'unpin', 'rename', 'promote', 'place', 'archive', 'unarchive'];      /* 번호가 있어야 하는 동작 */
+  var OWN = ['pin', 'unpin', 'rename', 'promote', 'place', 'archive', 'unarchive', 'delete'];      /* 번호가 있어야 하는 동작 */
   function drops(r, ops) {
     if (r.sid) return OWN;                                                /* 번호 없는 행은 「대화로 열기」만 남는다 */
-    return [r.pinned ? 'pin' : 'unpin', r.archived ? 'archive' : 'unarchive'].concat(r.place ? [] : ['place'], r.issue || ops.indexOf('promote') < 0 ? ['promote'] : []);
+    return [r.pinned ? 'pin' : 'unpin', r.archived ? 'archive' : 'unarchive'].concat(r.place ? [] : ['place'], r.issue || ops.indexOf('promote') < 0 ? ['promote'] : [],
+      r.archived && !r.issue && ops.indexOf('delete') >= 0 ? [] : ['delete']);      /* 지우기는 보관한 대화에만, 이슈가 된 것은 이슈 화면에서 */
   }
   /* 보관이 쉬는 까닭(서버 `plainlist.Row.arch_note`) — 쉬지 않으면 빈 글 */
   function why(r) { return r.can || r.archived ? '' : r.why || '답을 마친 뒤에'; }
@@ -124,6 +125,13 @@
     try { r = W.wdPopout ? W.wdPopout.open(a.href, a.target, 'narrow') : null; } catch (x) {}
     if (r) e.preventDefault();
   }
+  /* 마우스를 올린 행 끝의 단추(이슈 #20618) — 메뉴의 그 줄을 누른 것과 같다. 초점을 행에 두어 행이 빠진 뒤 그 자리의 다음 행이 받게 한다 */
+  box.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('.pc-qa') : null, r = b && b.parentNode.querySelector('.pc-row');
+    if (!r) return;
+    r.focus({ preventScroll: true });
+    act(b.getAttribute('data-pc-quick'), r);
+  });
   box.addEventListener('contextmenu', function (e) {
     var r = e.target.closest ? e.target.closest('.pc-row') : null;
     if (!r || e.shiftKey || (S && S.phone())) return;                      /* 폰은 길게 누르기가 연다. Shift 는 브라우저 메뉴로 남긴다 */

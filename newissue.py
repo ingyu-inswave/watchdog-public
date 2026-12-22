@@ -9,6 +9,10 @@
 - `block(token, back)` — 판 폼 한 벌 + 스크립트. 띄우기 기본값 한 줄은 설정 `launch.*` 에서 읽는다(판단 25).
 - `preset(judged, key, want)` — 저장소 화면에서 여는 판에 채울 글과 저장소(이슈 #20028 판 4). `block(…, preset)` 이 같은 폼에 저장소 줄을
   더하고 글을 채운다. 주소에는 이름만 있고 글은 지금 판정에서 다시 만든다. 마치거나 닫으면 저장소 화면으로 돌아간다(폼 칸 `home`).
+- `factory_preset(conn, judged)` — 담은 공장값을 올리는 채운 조각(`frag` 의 `factory=1`, 이슈 #20509). 글은 `factory_issue.text` 가
+  담긴 바구니에서 짓고, 폼에는 숨은 칸 `factory`(올리는 항목 JSON)가 선다. `handle_post` 는 그 칸을 믿지 않는 입력으로 꼴을 재고,
+  이슈를 만든 바로 뒤에 무엇을 올렸는지만 적는다(`factory_basket.file`) — 그 칸에서 글을 짓지 않는다. 모두 이미 열린 이슈로 올린 것이면
+  만들지 않고 그 번호를 말한다. 다듬어 담기는 이 창에 없고 서버도 거절한다(다듬는 세션이 원 이슈를 닫아 올린 벌이 번호를 잃는다).
 - `handle_post(fields, files)` — `POST /issues/new` 의 multipart 한 번 길: 담기 → 첨부 올리기 → (모두 올랐을 때만) 띄우기·다듬기.
   urlencoded(빠른등록 폼·CLI `bin/issue-new`)는 종전 `issues.handle_create` 가 그대로 받는다(`console._post_issue_new` 가 가른다).
 - 같은 길의 `to=keeper` 는 화면 보내기 창이 관제소 담당자에게 보낸 요청이다(이슈 #20110, `_to_keeper`) — 담당자에게 맡긴 팀 이슈만 만들고 아무것도 안 띄운다.
@@ -16,6 +20,8 @@
 
 글 칸은 `textarea name=text` 하나다 — 첫 줄 제목·나머지 본문(`inbox._split`, 판단 23). `input[name=title]` 을 쓰지 않는다: 키 층
 `focusTitle`(web/keys.js)이 옛 「지금」 화면의 빠른등록 칸을 찾던 이름이다. CSS 는 `web/shell.css` 「새 이슈 판」 절."""
+import contextlib
+import json
 import os
 import sqlite3
 import sys
@@ -23,9 +29,12 @@ import threading
 import time
 
 import defaults
+import factory_basket
+import factory_issue
 import inbox
 import issue_file
 import issues
+import launchmode
 import repo_pick
 import repos
 import screensend
@@ -33,6 +42,7 @@ import teamrange
 import teamsync
 import tracker
 import ui
+import updateinfo
 
 PATH = "/issues/new"
 NEW_HREF = "/issues#new"
@@ -57,8 +67,17 @@ WHERE_LABEL = "보던 화면 함께 적기"
 WHERE_HEAD = "보던 화면: "
 SETTINGS_LAUNCH = "/settings#sec-g-launch"
 FRAG_MISSING = "채울 글을 찾지 못했다 — 저장소 화면에서 다시 연다"
+# 공장값 바꾸기 채운 조각(이슈 #20509) — `factory` 칸 한도는 외부 입력 막이
+FACTORY_EMPTY = "올릴 것이 없다 — 설정 화면에서 다시 연다"
+FACTORY_BROKEN = "채운 글의 항목을 읽지 못했다 — 설정 화면에서 다시 연다"
+FACTORY_REFINE = "공장값을 올리는 이슈는 다듬어 담지 못한다 — 「담기만」으로 올린다"
+FACTORY_FILED = "이미 이슈로 올렸다"
+FACTORY_CLOSE = "/settings"
+FACTORY_RAW_MAX = 100_000
+FACTORY_SIZE = "S"
 REFINE_NOTE = ("다듬어 담기는 담은 뒤 AI 세션이 명확한 이슈로 다시 써 계보에 올리고 원 이슈를 닫는다. 클로드에게는 처리 주체를 "
                "클로드로 정한다. 둘 다 첨부는 이 이슈에 붙고 작업 세션은 띄우지 않는다.")
+FACTORY_NOTE = "클로드에게는 처리 주체를 클로드로 정한다. 첨부는 이 이슈에 붙고 작업 세션은 띄우지 않는다."
 
 
 def _mb(n):
@@ -86,12 +105,16 @@ def button(empty=False):
 
 
 def _launch_line(launch, stay=False):
-    """판 바닥 띄우기 기본값 한 줄(판단 25) — 「지금 <model> · <effort>」. effort 가 '-'(지정 안 함)면 모델만.
+    """판 바닥 띄우기 기본값 한 줄(판단 25) — 「지금 <model> · <effort> · <방향>」. effort 가 '-'(지정 안 함)거나 방향이 「처리」면 그 낱말은 없다.
     `stay` 는 새 이슈 창(이슈 #20485 판 2)에서 띄운 뒤 보던 화면에 머무는 갈래다 — 거짓이면 JS 없는 길의 쪽 폼 글 그대로."""
     model = launch.get("launch.model") or "opus"
     effort = launch.get("launch.effort") or "-"
     now = model if effort in ("", "-") else f"{model} · {effort}"
-    if launch.get("launch.skip_perms") and not (launch.get("launch.perm_mode") or "").strip("-"):
+    perm = (launch.get("launch.perm_mode") or "").strip("-")
+    word = defaults.SESSION_MODE_WORD.get(launchmode.with_perm(launch.get("launch.mode") or "", perm))
+    if word:
+        now += f" · {word}"
+    if launch.get("launch.skip_perms") and not perm:
         now += " · 권한 확인 생략"   # 판 단추는 이 값을 곧바로 쓴다(상세 폼은 초기 체크만) — 켜져 있으면 말한다(리뷰 Minor)
     if stay:
         return (f"세션은 설정의 띄우기 기본값(지금 {now})으로 뜨고, 띄워도 이 화면에 머문다. "
@@ -164,6 +187,35 @@ def preset(judged, key, want):
         todo = MANIFEST_TODO if not key and want == MANIFEST_TODO["id"] else None
     return todo and {"key": key, "want": want, "judged": judged, "repo": j, "pc": todo["pc"],
                      "text": f"{todo['title']}\n{todo['body']}".strip()}
+
+
+def factory_preset(conn, judged):
+    """담은 공장값을 올리는 판에 채울 것, 올릴 것이 없으면 None(이슈 #20509). `preset` 과 같은 열쇠에 `factory`
+    (`[[kind, key, new], …]`)를 더한 사전이다. 저장소는 관제소 자신(`updateinfo.repo_key()`)이다."""
+    items = factory_basket.ready(conn)
+    if not items:
+        return None
+    key = updateinfo.repo_key()
+    return {"key": key, "want": "factory", "judged": judged, "repo": next((x for x in judged if x["key"] == key), None),
+            "pc": False, "text": factory_issue.text(conn, items),
+            "factory": [[i["kind"], i["key"], i["new"]] for i in items]}
+
+
+def _factory_items(raw):
+    """폼 칸 `factory` → `[[kind, key, new], …]`, 꼴이 깨졌으면 None."""
+    if not raw or len(raw) > FACTORY_RAW_MAX:
+        return None
+    try:
+        items = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(items, list) or not items:
+        return None
+    for e in items:
+        if not (isinstance(e, list) and len(e) == 3 and all(isinstance(v, str) for v in e)
+                and e[0] in factory_basket.KINDS and e[1]):
+            return None
+    return items
 
 
 def _tails(judged):
@@ -287,27 +339,35 @@ def sheet(token, back, launch, projects="", preset=None, tails=None, pick="", *,
     repo = pick
     close, tip, rows, hint, lead = "#", CLOSE_TIP, 6, TITLE_MISSING, "세션이 처음 읽을 말"
     if preset:
-        close = REPOS_PATH + (f"#repo-{preset['key']}" if preset["key"] else "")
-        attrs = (f' data-ni-preset="{ui.esc(preset["key"])}/{ui.esc(preset["want"])}" data-ni-home="{ui.esc(ui.addr(close))}"'
-                 + (" data-ni-pc" if preset["pc"] else ""))
-        hidden = ui.hidden("home", "repos") + ui.hidden("home_key", preset["key"])
-        filled, repo, tip = ui.esc(preset["text"]), _repo_row(preset, tails or {}), PRESET_CLOSE_TIP
+        if preset.get("factory") is None:
+            close = REPOS_PATH + (f"#repo-{preset['key']}" if preset["key"] else "")
+            attrs = (f' data-ni-preset="{ui.esc(preset["key"])}/{ui.esc(preset["want"])}" data-ni-home="{ui.esc(ui.addr(close))}"'
+                     + (" data-ni-pc" if preset["pc"] else ""))
+            hidden = ui.hidden("home", "repos") + ui.hidden("home_key", preset["key"])
+            repo = _repo_row(preset, tails or {})
+        else:                      # 공장값 바꾸기(이슈 #20509) — 저장소 화면이 아니라 설정에서 연다. 쓰던 글의 열쇠가 갈린다
+            close, attrs = FACTORY_CLOSE, ' data-ni-preset="factory/"'
+            hidden = ui.hidden("factory", json.dumps(preset["factory"], ensure_ascii=False))
+            repo = (_repo_row(preset, tails or {}) if preset["repo"]
+                    else pick_row(preset["judged"], tails or {}))          # 관제소가 등록 전이면 고르게 한다
+        filled, tip = ui.esc(preset["text"]), PRESET_CLOSE_TIP
         if preset["text"]:
             lines = preset["text"].split("\n")
             rows, hint = max(6, min(len(lines) + 1, 14)), f"제목: {ui.esc(lines[0][:60])}"
         if preset["pc"]:
             lead = "할 말"
     ks = ' aria-keyshortcuts="Control+Enter"' if win else ""
-    fold_head = ('<span class="ni-fl">다른 방식으로 담기<span class="ni-fh"> — 다듬어 담기 · 클로드에게 맡기고 담기</span></span>' if win
-                 else "다른 방식으로 담기")
+    fac = bool(preset) and preset.get("factory") is not None
+    refine = "" if fac else '<button class="ni-btn" type="submit" name="refine" value="1" data-ni-act="refine">다듬어 담기</button>'
+    fold_head = (f'<span class="ni-fl">다른 방식으로 담기<span class="ni-fh"> — {"" if fac else "다듬어 담기 · "}클로드에게 맡기고 담기</span></span>'
+                 if win else "다른 방식으로 담기")
     if preset and preset["pc"]:
         other, meta = "", PC_NOTE
         buttons = f'<button class="ni-btn pri" type="submit" data-ni-act="save"{ks}>담기만</button>'
     else:
         other = (f'<details class="ni-fold"><summary>{ic("expand_more")}{fold_head}</summary><div class="ni-fb">'
-                 '<button class="ni-btn" type="submit" name="refine" value="1" data-ni-act="refine">다듬어 담기</button>'
-                 '<button class="ni-btn" type="submit" name="to_claude" value="1" data-ni-act="toclaude">클로드에게 맡기고 담기</button>'
-                 f'</div><p class="ni-hint">{REFINE_NOTE}</p></details>')
+                 f'{refine}<button class="ni-btn" type="submit" name="to_claude" value="1" data-ni-act="toclaude">클로드에게 맡기고 담기</button>'
+                 f'</div><p class="ni-hint">{FACTORY_NOTE if fac else REFINE_NOTE}</p></details>')
         meta = _launch_line(launch, stay=win and after != "talk")
         if not win:
             buttons = ('<button class="ni-btn" type="submit" data-ni-act="save">담기만</button>'
@@ -401,23 +461,38 @@ def _no_where(seen):
 def frag(token, q):
     """`GET /issues/new?frag=1` — 새 이슈 창 속 폼 조각 `(code, html)`(이슈 #20485 판 2 3-1, 설계서 6절). `q` 는 `parse_qs` 꼴이다.
     `back` 은 보던 화면 경로 — 폼 칸에는 `issues.safe_back` 로 접은 값이 가고, 보던 화면 줄을 세울지는 접기 전 값으로 가른다.
-    `new`·`for` 가 있으면 저장소 화면의 채운 조각이고 모르는 이름이면 404 와 까닭 한 줄이다."""
+    `new`·`for` 가 있으면 저장소 화면의 채운 조각이고 모르는 이름이면 404 와 까닭 한 줄이다. `factory=1` 은 담은 공장값을
+    올리는 채운 조각이고(발행하는 관제소만) 올릴 것이 없으면 404 다(이슈 #20509)."""
     def one(k):
         return (q.get(k) or [""])[0]
     seen = one("back")
     back = issues.safe_back(seen)
     key, want = one("new"), one("for")
+    factory = one("factory") == "1"
     p = tails = None
-    if key or want:
+    if factory or key or want:
         import repos_page            # 늦은 import — repos_page 가 newissue 를 늦게 싣는다
-        p = preset(repos_page.judged()[0], key, want)
+        if factory:
+            p = None
+            if factory_basket.publisher():
+                judged = repos_page.judged()[0]
+                conn = tracker.connect()
+                try:
+                    p = factory_preset(conn, judged)
+                finally:
+                    conn.close()
+        else:
+            p = preset(repos_page.judged()[0], key, want)
         if p is None:
-            return 404, f'<p class="ni-hint" role="alert">{ui.esc(FRAG_MISSING)}</p>'
+            return 404, f'<p class="ni-hint" role="alert">{ui.esc(FACTORY_EMPTY if factory else FRAG_MISSING)}</p>'
         tails = _tails(p["judged"])
     st = _person_settings()
     primary = st.get("newissue.primary") if st.get("newissue.primary") in ("save", "launch") else "save"
     after = st.get("newissue.after_launch") if st.get("newissue.after_launch") in ("stay", "talk") else "stay"
-    where = None if p or _no_where(seen) else {"on": st.get("newissue.where") in (True, 1, "1")}
+    if factory:
+        where = {"on": False}        # 줄은 서되 꺼진 채 — 올리는 글에 설정 화면 주소가 저절로 붙지 않게
+    else:
+        where = None if p or _no_where(seen) else {"on": st.get("newissue.where") in (True, 1, "1")}
     kw = {"win": True, "primary": primary, "after": after, "where": where}
     if p:
         form = sheet(token, back, _launch_defaults(), _project_field(), p, tails, **kw)
@@ -622,6 +697,26 @@ def _late_pictures(conn, iid, out):
             pass                         # 글은 이미 갔다 — 로그 한 줄이 그 답을 막지 않는다
 
 
+_FACTORY_LOCK = threading.Lock()      # 이미 올렸나 보기·이슈 만들기·올린 벌 적기가 한 덩이다. 팀 이슈면 서버를 기다리므로 담기의 자물쇠와 따로 둔다
+
+
+def _factory_filed(js, nos):
+    """모두 이미 올린 공장값이라는 409 — 여럿이면 새 이슈로 가는 길을 준다."""
+    why = f"{FACTORY_FILED} #" + ", #".join(str(n) for n in nos)
+    if js:
+        return 409, {"ok": False, "why": why, "filed": nos[0]}, ""
+    go = f'<a class="btn sm" href="{ui.base()}/issues/{nos[0]}">이슈 열기</a>'
+    return 409, ui.page("이슈", ui.alert("만들지 않았다", why, act=go), active="/issues"), ""
+
+
+def _file_factory(conn, iid, items):
+    """올린 공장값을 적는다. 실패해도 이슈는 이미 있으니 표준 오류에 한 줄만 남긴다."""
+    try:
+        factory_basket.file(conn, iid, items)
+    except Exception as e:  # noqa: BLE001 — 적기가 이슈 만들기의 답을 막지 않는다
+        print(f"[newissue] #{iid} 의 올린 공장값을 적지 못했다 — {type(e).__name__}: {e}", file=sys.stderr)
+
+
 def handle_post(fields, files):
     """`POST /issues/new` multipart → (code, 답, loc). 답은 `fmt=json` 이면 사전(콘솔이 JSON 으로 낸다), 아니면 HTML 이고
     `loc` 이 있으면 302 다.
@@ -640,7 +735,12 @@ def handle_post(fields, files):
     등록 기본 태그의 `repo:` 도 뗀다.
 
     칸 `to` 는 화면 보내기 창이 싣는다(이슈 #20110) — `keeper` 는 관제소 담당자에게 보내는 팀 이슈라 `_to_keeper` 가 따로 맡고, `new` 는 출처만
-    「화면 보내기」다. 모르는 값이면 만들지 않는다."""
+    「화면 보내기」다. 모르는 값이면 만들지 않는다.
+
+    칸 `factory` 는 공장값 바꾸기 채운 조각이 싣는다(이슈 #20509). 꼴이 깨졌으면 아무것도 안 만든다. 성하면 크기 S 로 만들고 번호를
+    받은 바로 뒤에 올린 항목을 적는다 — 적기가 실패해도 이슈는 남는다. 글은 이 칸이 아니라 `text` 에서만 온다. 항목이 모두 열린 이슈에 같은
+    값으로 올라 있으면 만들지 않고 409 `{ok:false, why, filed:N}` 이다(창 둘에서 보냈거나, 답이 끊겨 다시 보냈다). `refine=1` 과 함께 오면
+    거절한다."""
     js = _f(fields, "fmt") == "json"
     back = issues.safe_back(_f(fields, "back"))
     if "text" in fields:
@@ -652,6 +752,13 @@ def handle_post(fields, files):
     line = where_line(_f(fields, "where_path"), _f(fields, "where_title"))   # 새 이슈 창의 보던 화면(#20485 판 2)
     if line:
         body = (body + "\n\n" if body else "") + line
+    factory = None
+    if "factory" in fields:
+        factory = _factory_items(_f(fields, "factory"))
+        if factory is None:
+            return _refused(js, FACTORY_BROKEN)
+        if _f(fields, "refine") == "1":
+            return _refused(js, FACTORY_REFINE)
     to = _f(fields, "to")
     if to == "keeper":
         return _to_keeper(title, body, files)
@@ -662,6 +769,8 @@ def handle_post(fields, files):
     form = {"title": [title], "body": [body or ""], "back": [back],
             "to_claude": ["1" if _f(fields, "to_claude") == "1" else ""],
             "project": fields.get("project") or []}      # 판의 「프로젝트」 접이(합류한 콘솔, 이슈 #2294 판 C)
+    if factory:
+        form["size"] = [FACTORY_SIZE]
     out = {"ok": False, "issue": None, "title": title, "uploaded": [], "failed": [], "launched": False,
            "talk": "", "loc": "", "why": ""}
     repo, home = _f(fields, "repo").strip() or None, ""
@@ -677,11 +786,17 @@ def handle_post(fields, files):
                     return _refused(js, repo_pick.refusal_text(e, "아무것도 만들지 않았다"), e.code)
             elif repo is not None:
                 form["tags"] = [repos.swap_tag(defaults.load(conn, "issue")["issue.tags"], "")]
-            iid, why, _hint = issues.create_core(conn, form, src_detail=tracker.SCREEN_SEND_SRC[1] if to else SRC_DETAIL, repo=repo)
-            if why:
-                return _refused(js, why)
-            if not iid:
-                return _refused(js, "이슈를 만들지 못했다 — 등록 기본값(크기)을 확인해라", 500)
+            with _FACTORY_LOCK if factory else contextlib.nullcontext():
+                filed = factory_basket.filed_open(conn, factory) if factory else []
+                if filed:
+                    return _factory_filed(js, filed)
+                iid, why, _hint = issues.create_core(conn, form, src_detail=tracker.SCREEN_SEND_SRC[1] if to else SRC_DETAIL, repo=repo)
+                if why:
+                    return _refused(js, why)
+                if not iid:
+                    return _refused(js, "이슈를 만들지 못했다 — 등록 기본값(크기)을 확인해라", 500)
+                if factory:
+                    _file_factory(conn, iid, factory)
             out["issue"] = iid
             out["loc"] = issues.detail_loc(iid, back)
             if _f(fields, "home") == "repos":

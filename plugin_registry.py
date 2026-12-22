@@ -123,6 +123,9 @@ PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
                   "infra": ("snapshot",),
                   # 회의록 번호 점프(판 E) — `find(n) -> (제목, 설명, 주소) | None`(`jump._meeting`).
                   "meeting_jump": ("find",),
+                  # 폰 앱의 녹음 끝점(이슈 #20594) — `call(끝, 본문, 질의, 폰 id) -> (HTTP 코드, 객체)`. 끝은 `new`·`part`·
+                  # `state`·`kind`·`drop` 이고 `part` 의 본문만 바이트다. 부르는 쪽은 `appdoor`(토큰을 잰 뒤).
+                  "app_rec": ("call",),
                   # 터미널(이슈 #1051) — `base()` 가 ttyd 주소(`https://<호스트>`, 포트 없이). 핵심 화면의 세션
                   # 「터미널」 링크는 걷었다(이슈 #2395) — home 플러그인이 아직 이 자리에 등록해 자리만 남긴다
                   # (모르는 자리는 등록을 거절한다).
@@ -217,6 +220,9 @@ TIMER_NOTES = {}
 # 콘솔 문맥(판 G, 이름 → 함수) — `load_all` 이 Host 의 `context` 로 채운다. 지금 콘솔이 넘기는 키는 없다
 # (`console.PLUGINS`; 옛 넷 `peek_agents`·`agents_or_none`·`load_snapshot`·`request_host` 는 오늘 화면과 함께 걷었다).
 CONSOLE_CTX = {}
+# 메뉴 경로·설정 키를 낸 플러그인 {경로나 키: (이름, 폴더)} — `factory_basket` 이 공개판에 안 실리는 칸을 가를 때 읽는다(이슈 #20509).
+MENU_OWNER = {}
+SETTING_OWNER = {}
 # 전 화면 스크립트 이름(판 G) — `web/` 아래 파일 이름. 확장자까지 받는다.
 PAGE_SCRIPT_RE = re.compile(r"[a-z][a-z0-9_]*\.js")
 _HEADLESS = {}      # 이름 → Reg
@@ -1389,6 +1395,7 @@ def _load_one(host, name, d):
     for r in rows:
         host.tables[r.method].add(r)
     host.add_menu(reg.menus)
+    MENU_OWNER.update({m.path: (name, d) for m in reg.menus})
     host.add_links(reg.links)
     host.providers.update(reg.providers)
     host.add_batch(reg.batches)
@@ -1406,6 +1413,7 @@ def _load_one(host, name, d):
     _views_add(name, reg.views, host.views)
     host.add_schema(schemas)
     host.add_settings(reg.settings)
+    SETTING_OWNER.update({spec.key: (name, d) for spec, _group in reg.settings})
     host.add_scripts(scripts)
     _scope_skips_add(host, reg.scope_skips)
     _scope_follows_add(host, reg.scope_follows)

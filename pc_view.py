@@ -56,6 +56,9 @@ def trouble(board):
     return {"down": down, "fix": len(bad) - down}
 
 
+FIX_ICON = "handyman"        # 「손볼 것」 — 고치는 연장. 튜플 자리라 `icon_scan._constant_icons` 가 이 이름으로 읽는다(이슈 #20504)
+
+
 def status(p):
     """상태 여섯 → `(낱말, 아이콘, 색)`. 차례는 결정 3 — 빼 둠 > 재는 중 > 닿지 않음 > 손볼 것 > 그 밖 안 받음 > 과부하만 > 받는다."""
     codes, alert = _codes(p), _alerting(p)
@@ -66,7 +69,7 @@ def status(p):
     if "down" in codes:
         return "닿지 않음", "priority_high", "dg" if alert else "mut"
     if "auth" in codes or "agent" in codes:
-        return "손볼 것", "build", "dg" if alert else "wr"
+        return "손볼 것", FIX_ICON, "dg" if alert else "wr"
     if codes == ["busy"]:
         return "과부하", "warning", "wr"
     if codes:

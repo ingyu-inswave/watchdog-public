@@ -1,5 +1,5 @@
 """일반 대화(이슈 #20544)의 흐름에 더하는 것 둘과 그 판 — 커밋 줄의 「바뀐 파일 n개 보기」(판단 51), 「코드를 고치기 시작했다」 줄(판단 18·52),
-「이슈로 바꾸기」 확인 판(판단 17).
+「이슈로 바꾸기」·「지우기」 확인 판(판단 17, 이슈 #20618).
 
 읽기만 한다. 이슈가 된 뒤에도 그 대화에서 시작한 이슈면 줄은 그대로 서고, 대화로 시작하지 않은 이슈에는 아무것도 더하지 않는다.
 
@@ -39,7 +39,7 @@ TEAM_LINE = "팀 저장소라 이슈로 올려 머지한다. 이 대화의 글�
 OPEN_TEXT, GONE_TEXT = "작업 폴더에서 고친 것이다. 원래 코드는 아직 그대로다.", "이 커밋은 저장소에 남아 있지 않다. 작업 폴더와 브랜치를 지우면서 함께 사라졌다."
 BAD_TEXT, NOT_MINE = "바뀐 파일을 읽지 못했다. 잠시 뒤 다시 연다.", "이 대화에 적힌 커밋이 아니다."
 
-_PANEL_RE = re.compile(re.escape(plainchat.PATH) + r"/([0-9]{1,12})/(promote|files)")
+_PANEL_RE = re.compile(re.escape(plainchat.PATH) + r"/([0-9]{1,12})/(promote|delete|files)")
 
 
 # ── 범위 재기 ───────────────────────────────────────────────────────────────
@@ -363,12 +363,31 @@ def promote_panel(conn, iid):
         '<button type="submit" class="btn pri">이슈로 바꾸기</button></div></form>')
 
 
+def delete_panel(conn, iid):
+    """「지우기」 확인 판(이슈 #20618) → (코드, html). 지울 수 없으면 까닭만 말한다."""
+    row = plainchat.get(conn, iid)
+    why = plainchat.delete_refusal(conn, row)
+    if why:
+        return 409, _panel("대화 지우기", f"{ui.esc(why)}.", "")
+    points = ["주고받은 글과 붙인 파일이 관제소에서 사라진다"]
+    points.append("관제소가 이어 띄운 세션은 꺼진다. 터미널에 켜 둔 세션은 그대로 두고, 이 목록에는 다시 나오지 않는다" if row["nonce"].startswith("out:")
+                  else "떠 있는 세션은 꺼진다")
+    if tracker.commits_for(conn, iid) or tracker.merge_reqs_for(conn, iid):
+        points.append(f"고친 코드와 머지는 그대로다. 거기 적힌 번호 #{int(iid)} 로는 이 대화를 다시 못 연다")
+    points.append("Claude 가 따로 남긴 세션 기록 파일은 지우지 않아 검색에는 나올 수 있다")
+    return 200, _panel(
+        "대화 지우기", f"「{ui.esc(row['title'])}」 — 지우면 되돌릴 수 없다.",
+        f'<form class="po-df" novalidate><ul class="po-pts">{"".join(f"<li>{p}</li>" for p in points)}</ul><p class="po-err" role="alert" hidden></p>'
+        '<div class="po-acts"><button type="button" class="btn ghost" data-po-close>그만두기</button>'
+        '<button type="submit" class="btn danger">지우기</button></div></form>')
+
+
 def is_panel_path(path):
     return _PANEL_RE.fullmatch(path or "") is not None
 
 
 def handle_panel(path, q):
-    """`GET /talk/<번호>/promote`·`/talk/<번호>/files?sha=` → (코드, 판 html 조각). 대화로 시작하지 않은 번호는 404."""
+    """`GET /talk/<번호>/promote`·`delete`·`/talk/<번호>/files?sha=` → (코드, 판 html 조각). 대화로 시작하지 않은 번호는 404."""
     m = _PANEL_RE.fullmatch(path)
     iid = int(m[1])
     try:
@@ -376,8 +395,10 @@ def handle_panel(path, q):
         try:
             if plainchat.get(conn, iid) is None:
                 return 404, _panel("대화", "대화로 시작한 번호가 아니다.", "")
+            if m[2] == "delete":
+                return delete_panel(conn, iid)
             return promote_panel(conn, iid) if m[2] == "promote" else files_panel(conn, iid, (q.get("sha") or [""])[0])
         finally:
             conn.close()
     except (sqlite3.Error, OSError):
-        return 500, _panel("이슈로 바꾸기" if m[2] == "promote" else "바뀐 파일", "관제소가 기록을 읽지 못했다. 잠시 뒤 다시 연다.", "")
+        return 500, _panel({"promote": "이슈로 바꾸기", "delete": "대화 지우기"}.get(m[2], "바뀐 파일"), "관제소가 기록을 읽지 못했다. 잠시 뒤 다시 연다.", "")

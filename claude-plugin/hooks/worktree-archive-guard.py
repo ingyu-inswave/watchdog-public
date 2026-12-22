@@ -14,8 +14,11 @@ RESTORE.md 동봉). 문제는 그 바깥이다 — **손으로 머지하고 손�
 로컬 develop 에 --no-ff 머지" 라고만 적혀 있었다. 문서를 고쳐도 다음 세션이 그 줄을
 못 읽을 수 있으므로, **삭제 지점 자체**를 기계로 잡는다.
 
-막는 건 '손 머지' 가 아니라 '백업 없는 삭제' 다. 그 시점의 백업이 이미 있으면(큐를
-탔든 손으로 떴든) 조용히 통과한다.
+막는 건 '손 머지' 도 '백업 없는 삭제' 도 아니라 **무엇인가를 잃는 삭제**다. 지울 워크트리를 git 으로
+재서(`lib/wtloss.py`) 잃을 것이 없으면 백업이 없어도, 브랜치가 없어도 조용히 통과한다. 쓰임이 끝난
+워크트리는 세션이 묻지 않고 치운다(결정 20612.1, 이슈 #20613 — 옛 판은 백업 유무만 봐서, 변경 0건이고
+커밋이 다른 브랜치에 있는 시험용 워크트리까지 막고 사람에게 묻게 했다). 잃을 것이 있으면 그것을 담은
+백업이 있을 때만 통과한다.
 
 ## 모르면 되묻는다 (fail-closed)
 
@@ -36,13 +39,16 @@ permissions 모드에서 훅의 `ask` 는 무시되고 그냥 통과한다**(실
 아무 프롬프트 없이 삭제됐다. 훅은 실행됐다 — 로그로 확인). 그리고 사고가 난 모드가
 정확히 그 모드다. 같은 실측에서 `deny` 는 bypass 에서도 차단됐다.
 
-그래서 `deny` 로 세우되, **빠져나갈 문을 명시적으로 준다**: 명령에
+그래서 `deny` 로 세우되, 안내문은 세션이 스스로 풀 길(커밋하거나 백업을 뜬 뒤 다시 지운다)을 먼저
+주고, **버리는 문도 명시적으로 준다**: 명령에
 `ESQ_NO_ARCHIVE_GUARD=1` 을 붙이면 통과한다(이 저장소가 `ESQ_NO_MERGE_RESTART=1` 로
 쓰는 것과 같은 패턴). 의도적 우회는 한 줄이면 되고, 무심코 지나가는 것만 막힌다 —
 가드가 사람의 판단을 대신하지 않으면서도 무음으로 뚫리지 않는다.
 
 Fail-open(예외): 어떤 예외에서도 세션을 막지 않는다. 위의 fail-closed 는 '대상을 못
 읽었을 때' 의 정책이고, 이건 '훅 자신이 깨졌을 때' 의 정책이라 서로 다른 축이다.
+잃을 것을 재다가 git 이 실패하거나 시간이 모자란 것은 앞쪽이다 — 막는다. hooks.json 의 시한을 넘기면
+하네스가 훅을 버리고 명령을 통과시키므로, 재는 시간(`wtloss.BUDGET_SEC`)은 그 시한보다 짧아야 한다.
 
 ## 이 훅이 조용해지는 조건 (전부)
 
@@ -52,7 +58,11 @@ Fail-open(예외): 어떤 예외에서도 세션을 막지 않는다. 위의 fai
   1. 명령이 아무것도 안 지운다 — 읽기 전용 세그먼트·주석·heredoc 본문(`strip_noise`)
   2. 대상이 지킬 저장소 목록(`guarded_repos`) **밖** 저장소이거나, 연결된 워크트리가
      아니다(메인 체크아웃·일반 디렉토리) — 백업이 애초에 안 뜨는 곳이다
-  3. 지금 시점(브랜치+sha)의 백업이 이미 있다 — 큐를 탔든 손으로 떴든
+  3. 잃을 것이 없다 — 추적 파일 변경·스테이지·새 파일 0, 무시되는 파일은 다시 만드는 것뿐, HEAD 커밋이
+     삭제 뒤에도 브랜치나 원격 브랜치나 태그에서 닿는다, 진행 중인 병합·리베이스 없음. 세지 않는 것은
+     `wtloss` 머리말에 있다. 하나라도 못 재면 이 갈래가 아니다
+  3-b. 잃을 것이 있지만 지금 시점(브랜치+sha)의 백업이 그것을 담고 있다 — 큐를 탔든 손으로 떴든. 못 쟀는데 그
+     시점의 백업이 있는 때도 여기다
   4. 명령에 `ESQ_NO_ARCHIVE_GUARD=1` 이 붙었다 — 사람이 명시한 판단
   5. 훅 자신이 예외로 죽었다 — 위 fail-open
   6. 관제소를 못 찾았거나(`watchdog` 명령이 없는 머신) 관제소가 머지 저장소를 하나도 안 든다
@@ -70,9 +80,11 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
 import wdtree  # noqa: E402 — 플러그인 lib/ 의 관제소 찾기
+import wtloss  # noqa: E402 — 지우면 무엇을 잃나(백업 CLI 와 같은 잣대)
 
 def _parse_repos(raw):
     """`<경로>[=<base>]` 콜론 목록 → {확장경로: base or None}.
@@ -303,52 +315,44 @@ def head_of(path):
     return branch, (sha if rc == 0 and sha else None)
 
 
-def find_archive(branch, sha):
-    """('exact'|'stale'|None, 참고문자열) — 판정은 meta.json 이 정본이다.
+def find_archives(branch, sha, path):
+    """([(폴더, meta)] 이 시점의 백업들, 시점이 다른 백업 이름) — 판정은 meta.json 이 정본이다.
 
     디렉토리 이름은 `_alloc_archive_dir` 이 `/`→`_` 로 뭉개므로 `feature/x` 와
     `feature_x` 를 못 가른다. 그리고 **이름만 맞으면 통과** 시키면, 같은 이름으로 다시
     판 워크트리가 한 달 전 백업 때문에 침묵한다(독립 리뷰 I2 실측) — 사고와 같은
-    계열이라 sha 까지 본다.
+    계열이라 sha 까지 본다. 브랜치가 없으면 백업 이름이 sha 뿐이라 워크트리 경로까지 본다.
     """
-    if not os.path.isdir(ARCHIVE_DIR):
-        return None, ""
-    stale = ""
+    exact, stale = [], ""
+    label = wtloss.archive_label(branch, sha or "")
     try:
-        names = os.listdir(ARCHIVE_DIR)
+        names = sorted(os.listdir(ARCHIVE_DIR), reverse=True)
     except OSError:
-        return None, ""
+        return exact, stale
     for name in names:
+        box = os.path.join(ARCHIVE_DIR, name)
         try:
-            with open(os.path.join(ARCHIVE_DIR, name, "meta.json"),
-                      encoding="utf-8") as f:
+            with open(os.path.join(box, "meta.json"), encoding="utf-8") as f:
                 meta = json.load(f)
         except (OSError, ValueError):
             continue
         # **브랜치가 먼저다.** sha 부터 보면 방금 분기해 같은 커밋을 가리키는 다른
         # 브랜치의 백업이 이 워크트리를 침묵시킨다(자체 그물에서 실제로 그렇게 새어
         # 케이스 전부가 거짓 통과했다). 백업의 주인은 브랜치이고 sha 는 그 시점이다.
-        if not branch or meta.get("branch") != branch:
+        if meta.get("branch") != label:
+            continue
+        if branch is None and os.path.realpath(meta.get("worktree_path") or "") != os.path.realpath(path):
             continue
         if sha and meta.get("sha") == sha:
-            return "exact", name
-        stale = name                       # 주인은 맞는데 시점이 다르다
-    return ("stale", stale) if stale else (None, "")
+            exact.append((box, meta))
+        else:
+            stale = name                   # 주인은 맞는데 시점이 다르다
+    return exact, stale
 
 
-ESCAPE = ("백업이 필요 없다고 판단했으면 명령 앞에 `ESQ_NO_ARCHIVE_GUARD=1` 을 붙여 "
-          "다시 실행하세요 — 그 판단은 사람 몫입니다.")
-
-
-def _howto():
-    # 등록 명령은 관제소 CLI 다 — 맨 `bin/merge-request` 는 훅이 도는 저장소(EdgeSquare 등)
-    # 기준으로 읽혀 없는 파일을 가리킨다(이슈 #1457). 백업 도구 줄과 같은 관제소 트리로 박는다.
-    cli = os.path.join(wdtree.tree() or "<관제소>", "bin", "merge-request")
-    return ("이 저장소의 워크트리 백업은 관제소 머지 큐에 붙어 있습니다 — "
-            f"`{cli} <이슈> <브랜치> --green \"<검증 증적>\"` 로 등록하면 머지하면서 "
-            "자동으로 뜨고 5일 보존됩니다($WATCHDOG_HOME/worktree-archive(기본 ~/.watchdog/worktree-archive), "
-            "RESTORE.md 동봉). "
-            "손으로 머지하고 손으로 지우면 그 백업이 통째로 빠집니다.")
+ESCAPE = ("이 내용을 버려도 된다면 명령 앞에 `ESQ_NO_ARCHIVE_GUARD=1` 을 붙이면 지워집니다 — "
+          "버린다는 판단은 사람 몫입니다.")
+SHOWN = 8                                  # 종류마다 이름을 이만큼만 적는다
 
 
 def _cmd_for(path, base):
@@ -361,33 +365,62 @@ def _cmd_for(path, base):
     return f"  python3 {tool} {path}{flag}"
 
 
-def reason_missing(path, branch, base):
-    return (f"WORKTREE ARCHIVE: '{branch}' 의 백업이 없습니다.\n\n{path}\n\n"
-            f"{_howto()}\n\n지우기 전에 백업을 뜨려면:\n{_cmd_for(path, base)}\n\n"
-            f"{ESCAPE}")
+def _names(files):
+    more = f" 외 {len(files) - SHOWN}개" if len(files) > SHOWN else ""
+    return ", ".join(files[:SHOWN]) + more
 
 
-def reason_stale(path, branch, name, base):
-    return (f"WORKTREE ARCHIVE: '{branch}' 의 백업은 있지만 **지금 이 워크트리의 것이 "
-            f"아닙니다**({name}).\n\n{path}\n\n같은 이름으로 다시 판 워크트리이거나 그 "
-            "뒤로 커밋이 얹혔습니다 — 지금 지우면 그 작업분은 어디에도 남지 않습니다.\n\n"
-            f"지금 시점으로 다시 뜨려면:\n{_cmd_for(path, base)}\n\n{ESCAPE}")
+def reason_loss(path, branch, sha, base, loss, *, had_backup, stale, branch_dies):
+    """무엇을 잃는지, 그다음 세션이 스스로 할 일. 할 일은 잃는 것에 맞는 것만 적는다."""
+    rows, todo = [], []
+    files = loss.changed or loss.new or loss.ignored
+    if loss.changed:
+        rows.append(f"- 커밋 안 한 변경 {len(loss.changed)}개: {_names(loss.changed)}")
+    if loss.new:
+        rows.append(f"- 새 파일 {len(loss.new)}개: {_names(loss.new)}")
+    if loss.ignored:
+        rows.append(f"- git 이 무시하는 파일 {len(loss.ignored)}개: {_names(loss.ignored)}")
+    if loss.hidden:
+        rows.append(f"- 변경을 숨기는 표시(assume-unchanged·skip-worktree)가 달린 파일: {_names(loss.hidden)}")
+        todo.append("숨김 표시를 떼고(`git update-index --no-assume-unchanged --no-skip-worktree <파일>`) 다시 지웁니다.")
+    if loss.op:
+        rows.append(f"- 진행 중인 {loss.op} 작업")
+        todo.append(f"진행 중인 {loss.op} 작업을 끝내거나 그만둡니다(`--continue`·`--abort`).")
+    if loss.commit and branch_dies:
+        rows.append(f"- 커밋 {loss.commit[:10]} — 같은 명령이 브랜치도 지우는데 "
+                    f"{base + ' 이나 ' if base else ''}원격 브랜치에 없습니다")
+        todo.append("브랜치 지우기를 빼고 워크트리만 지웁니다 — 브랜치에 커밋이 남습니다.")
+    elif loss.commit:
+        rows.append(f"- 커밋 {loss.commit[:10]} — 어느 브랜치에도 없습니다")
+        todo.append(f"브랜치를 달아 둡니다: git -C {path} switch -c <이름>")
+    if files:
+        verb = "백업을 뜹니다" if loss.ignored else "커밋하거나, 백업을 뜹니다"
+        todo.append(f"{verb}(위 파일을 담아 5일 보존합니다):\n{_cmd_for(path, base)}")
+    note = ""
+    if had_backup:
+        note = "\n\n이 시점의 백업이 있지만 위의 것은 거기 없습니다."
+    elif stale:
+        note = f"\n\n같은 이름의 백업({stale})은 지금 이 워크트리의 것이 아닙니다 — 시점이 다릅니다."
+    return (f"WORKTREE ARCHIVE: 이 워크트리({branch or 'detached HEAD'})를 지우면 잃는 것이 있습니다.\n\n"
+            f"{path}\n" + "\n".join(rows) + note
+            + "\n\n사람에게 묻지 않고 풀 수 있습니다. 아래를 한 뒤 삭제를 **다른 명령으로** 다시 치면 통과합니다:\n"
+            + "\n".join(f"{i}. {t}" for i, t in enumerate(todo, 1)) + f"\n\n{ESCAPE}")
 
 
-def reason_detached(path, sha):
-    return (f"WORKTREE ARCHIVE: 이 워크트리는 detached HEAD 라({sha or '?'}) "
-            "브랜치 이름으로 백업을 확인할 수 없습니다.\n\n"
-            f"{path}\n\n{_howto()}\n\n확인 없이 지우면 되돌릴 수 없습니다.\n\n{ESCAPE}")
+def reason_unmeasured(path, branch, base, why):
+    return (f"WORKTREE ARCHIVE: 이 워크트리({branch or 'detached HEAD'})를 지우면 잃는 것이 있는지 "
+            f"재지 못했습니다 — {why}.\n\n{path}\n\n한 번 더 지워 보고(느린 디스크면 두 번째는 빠릅니다), "
+            f"그래도 막히면 백업을 뜬 뒤 다시 지우세요:\n{_cmd_for(path, base)}\n\n{ESCAPE}")
 
 
 def reason_unknown(cmd):
     return ("WORKTREE ARCHIVE: `git worktree remove` 의 대상 경로를 읽지 못했습니다 — "
-            "백업이 있는지 확인할 수 없습니다.\n\n"
+            "지워서 잃는 것이 있는지 잴 수 없습니다.\n\n"
             f"{cmd.strip()[:200]}\n\n"
             "명령 치환·변수·`xargs`·`bash -c` 는 셸이 풀기 전에는 대상을 알 수 없어서, "
             "이 가드는 통과시키는 대신 묻습니다(파괴 지점에서 침묵은 되돌릴 수 없습니다).\n\n"
-            "확인하려면 경로를 펼쳐 다시 치거나, 백업 상태를 직접 보세요:\n"
-            f"  ls ${{WATCHDOG_HOME:-~/.watchdog}}/worktree-archive/\n\n{ESCAPE}")
+            "경로를 글자 그대로 적어 다시 치세요(여럿이면 한 줄에 하나씩) — 잃을 것이 없으면 바로 "
+            f"통과합니다.\n\n{ESCAPE}")
 
 
 def main():
@@ -414,6 +447,8 @@ def main():
     if repos is None:
         return
     msgs = []
+    branch_dies = wtloss.force_deletes_branch(strip_noise(cmd))
+    deadline = time.monotonic() + wtloss.BUDGET_SEC
     for target in targets:
         if target is None:
             msgs.append(reason_unknown(cmd))
@@ -421,17 +456,24 @@ def main():
         guarded, base = guarded_worktree_of(target, repos)
         if not guarded:
             continue
-        branch, sha = head_of(target)
-        if branch is None:
-            msgs.append(reason_detached(target, sha))
+        branch, exact = None, []
+        try:
+            branch, sha = head_of(target)
+            exact, stale = find_archives(branch, sha, target)
+            loss = wtloss.measure(target, branch=branch, sha=sha, base=base,
+                                  branch_dies=branch_dies, deadline=deadline)
+            for box, meta in exact:
+                if not loss:
+                    break
+                loss = wtloss.missing_from(box, meta, target, loss, deadline)
+        except Exception as e:             # noqa: BLE001 — 지킬 워크트리인 줄 안 뒤로는 무엇이 깨져도 「못 쟀다」다
+            if not exact:
+                why = e if isinstance(e, wtloss.Unmeasured) else f"{type(e).__name__}: {str(e)[:150]}"
+                msgs.append(reason_unmeasured(target, branch, base, why))
             continue
-        state, name = find_archive(branch, sha)
-        if state == "exact":
-            continue
-        if state == "stale":
-            msgs.append(reason_stale(target, branch, name, base))
-        else:
-            msgs.append(reason_missing(target, branch, base))
+        if loss:
+            msgs.append(reason_loss(target, branch, sha, base, loss, had_backup=bool(exact),
+                                    stale=stale, branch_dies=branch_dies))
 
     if not msgs:
         return

@@ -4,7 +4,7 @@
 보내면 10초 유예(`grace`) 뒤에 간다. 시간은 서버가 세서 화면을 옮기거나 닫아도 간다.
 
 **상태는 파일 하나다.** 조작마다 `state.json` 을 잠금 안에서 읽고 고쳐 쓴다 — 메모리에 사본이 없어 콘솔이 언제 내려가도 다시 뜬 콘솔이
-같은 것을 본다. 그림은 그 곁의 `<열쇠>.jpg` 이고, 상태가 가리키지 않는 그림은 조작 끝에 지운다.
+같은 것을 본다. 그림은 그 곁의 `<열쇠>.jpg`(자리가 둘 이상인 마크는 자리마다 `<열쇠>-<자리 번호>.jpg`)이고, 상태가 가리키지 않는 그림은 조작 끝에 지운다.
 
 **보내기는 잠금 밖이다**(팀 서버가 1분 넘게 안 답할 수 있다). 때가 된 마크를 먼저 `jobs` 칸으로 옮겨 적고 제목·본문·그림 이름을 거기서 굳힌다.
 부르는 동안 담고 빼는 것은 새 묶음만 건드리고, 도중에 죽으면 굳힌 글로 다시 불러 `newissue._sent_before` 가 같은 이슈를 찾는다.
@@ -12,8 +12,12 @@
 
 `state.json` 칸: `marks`(담은 마크, 뺀 것은 `gone` 에 뺀 때) · `due`(저절로 갈 때) · `grace`(유예가 끝날 때, 유예가 아니면 null) · `quiet`(담을 때의
 조용한 시간, 초) · `jobs`(보내는 중인 묶음) · `notes`(알림) · `recent`(이미 떠났거나 뺀 열쇠 — 늦게 온 되보내기가 되살리지 않게).
+
+마크 하나에 자리가 둘 이상이면(이슈 #20568 판 4) 마크에 `places`·`screens` 가 더 들고 나머지 칸은 첫 자리를 비춘다 — 그 두 칸을 모르는 옛 코드로
+되돌려도 첫 자리의 마크로 읽힌다. 자리가 하나면 두 칸이 없다.
 """
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -41,16 +45,16 @@ NOTE_S = 60                              # 간 묶음의 알림을 들고 있는
 RETRY_S = 30
 TRIES = 5
 IDLE_S = 60                              # 할 일이 없을 때 스레드가 다시 보는 간격
-MAX_MARKS = issue_file.MAX_UPLOAD_FILES  # 마크마다 그림 하나라 이슈 하나에 붙는 첨부 수가 상한이다
+MAX_PICS = issue_file.MAX_UPLOAD_FILES   # 묶음 하나가 이슈 하나라 거기 붙는 첨부 수가 상한이다
+MAX_MARKS = MAX_PICS
 MAX_PIC = 8 * 1024 * 1024
-MAX_POST = MAX_PIC + 256 * 1024          # 그림 하나와 마크 글
 RECENT = 200
 STICKY = ("refused", "inbox")
 KINDS = ("sent", "late", "picrefused", "queued", *STICKY)
 _KIND_OF = {"sent": "sent", "piclate": "late", "picrefused": "picrefused", "queued": "queued", "refused": "refused"}
 
 _KEY_RE = re.compile(r"[a-z0-9]{8,40}")
-_PIC_FILE_RE = re.compile(r"([a-z0-9]{8,40})\.jpg")
+_PIC_FILE_RE = re.compile(r"([a-z0-9]{8,40}(?:-[1-9][0-9]?)?)\.jpg")
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 _LOCK = threading.RLock()                # 상태 파일
@@ -74,10 +78,11 @@ def _state_file():
     return os.path.join(_dir(), "state.json")
 
 
-def _pic_file(key):
-    if not _KEY_RE.fullmatch(key):
+def _pic_file(stem):
+    """그림 파일 — `stem` 은 마크의 열쇠이거나 `<열쇠>-<자리 번호>`(`_stems`)다."""
+    if not _PIC_FILE_RE.fullmatch(stem + ".jpg"):
         raise ValueError("열쇠 꼴이 아니다")
-    return os.path.join(_dir(), key + ".jpg")
+    return os.path.join(_dir(), stem + ".jpg")
 
 
 def _write(path, data):
@@ -107,11 +112,28 @@ def _str(d, *names):
     return all(isinstance(d.get(k), str) for k in names)
 
 
+def _ints(v, n):
+    return isinstance(v, list) and len(v) == n and all(map(_num, v))
+
+
+def _good_places(m):
+    """자리가 하나인 마크(두 칸이 없다)이거나, 둘 이상인 자리와 그 화면이 온전한가."""
+    ps, cs = m.get("places"), m.get("screens")
+    if "places" not in m and "screens" not in m:
+        return True
+    return (isinstance(ps, list) and len(ps) > 1 and isinstance(cs, list)
+            and all(isinstance(c, dict) and _str(c, "path", "title") and all(c.get(k) is None or _num(c[k]) for k in ("vw", "vh")) for c in cs)
+            and all(isinstance(p, dict) and _str(p, "kind", "selector", "excerpt", "note", "nopic") and isinstance(p.get("pic"), bool)
+                    and type(p.get("n")) is int and 0 < p["n"] < 100 and type(p.get("s")) is int and 0 <= p["s"] < len(cs) and _num(p.get("masked"))
+                    and all(k in p and (p[k] is None or _ints(p[k], n)) for k, n in (("rect", 4), ("shell", 2), ("win", 2))) for p in ps)
+            and len({p["n"] for p in ps}) == len(ps))
+
+
 def _good_mark(m):
     return (isinstance(m, dict) and _str(m, "key", "memo", "path", "title", "selector", "excerpt", "nopic")
             and bool(_KEY_RE.fullmatch(m["key"])) and bool(m["memo"]) and isinstance(m.get("pic"), bool)
             and all(m.get(k) is None or _num(m[k]) for k in ("vw", "vh", "gone")) and _num(m.get("masked"))
-            and (m.get("rect") is None or (isinstance(m["rect"], list) and len(m["rect"]) == 4 and all(map(_num, m["rect"])))))
+            and (m.get("rect") is None or _ints(m["rect"], 4)) and _good_places(m))
 
 
 def _good_job(j):
@@ -172,8 +194,24 @@ def _keys(s):
     return {m["key"] for m in s["marks"]} | {m["key"] for j in s["jobs"] for m in j["marks"]}
 
 
-def _pic_keys(s):
-    return {m["key"] for m in [*s["marks"], *(x for j in s["jobs"] for x in j["marks"])] if m["pic"]}
+def _stems(m):
+    """마크가 든 그림들의 파일 이름(`.jpg` 앞), 자리 차례로."""
+    if "places" in m:
+        return [f"{m['key']}-{p['n']}" for p in m["places"] if p["pic"]]
+    return [m["key"]] if m["pic"] else []
+
+
+def _held(s):
+    """들고 있는 마크 전부 — 담은 것과 보내는 중인 것."""
+    return [*s["marks"], *(x for j in s["jobs"] for x in j["marks"])]
+
+
+def _pic_stems(s):
+    return {f for m in _held(s) for f in _stems(m)}
+
+
+def _npics(marks):
+    return sum(len(_stems(m)) for m in marks)
 
 
 def _listdir():
@@ -189,7 +227,7 @@ def _set_aside(raw, s, now):
     aside = os.path.join(_dir(), name)
     os.makedirs(aside, mode=0o700)
     _write(os.path.join(aside, "state.json"), raw)
-    keep = _pic_keys(s)
+    keep = _pic_stems(s)
     for f in _listdir():
         m = _PIC_FILE_RE.fullmatch(f)
         if m and m[1] not in keep:
@@ -221,7 +259,7 @@ def _save(s):
 
 def _sweep(s):
     """상태가 가리키지 않는 그림과 쓰다 만 파일을 지운다. 그림은 잠금 안에서 쓰므로 담는 중인 그림을 지우지 않는다."""
-    keep = _pic_keys(s)
+    keep = _pic_stems(s)
     for f in _listdir():
         m = _PIC_FILE_RE.fullmatch(f)
         if (m and m[1] not in keep) or f.endswith(".tmp"):
@@ -282,12 +320,14 @@ def goes_to(conn):
 
 def status(now=None):
     """화면이 그릴 묶음 — 꼴은 계획 작업 2. `state` 는 유예(`grace`)가 보내는 중(`sending`)보다, 보내는 중이 기다림(`wait`)보다 먼저다.
-    앞 묶음이 가는 동안 새로 담은 마크는 `state` 가 `sending` 이어도 `marks`·`due` 에 든다."""
+    앞 묶음이 가는 동안 새로 담은 마크는 `state` 가 `sending` 이어도 `marks`·`due` 에 든다. `room` 은 더 담을 수 있는 그림 수이고 `full` 은 마크나
+    그림이 찬 것이다. `marks` 줄의 `pic` 은 그림이 한 장이라도 있나(`GET /mark/pic/<열쇠>` 가 첫 그림이다), `whole` 은 자리 하나이고 화면 전체인가다."""
     now = time.time() if now is None else now
     with _LOCK:
         s = _load(now)
     _settle(s, now)
     live = _live(s)
+    room = max(0, MAX_PICS - _npics(live))
     due = s["grace"] if s["grace"] is not None else s["due"]
     state = "grace" if s["grace"] is not None else "sending" if s["jobs"] else "wait" if live else "idle"
     notes = sorted(s["notes"], key=lambda n: (n["kind"] not in STICKY, n["at"] if n["kind"] in STICKY else -n["at"]))
@@ -296,9 +336,10 @@ def status(now=None):
         who = screensend.keeper(conn)
     finally:
         conn.close()
-    return {"state": state, "n": len(live), "full": len(live) >= MAX_MARKS, "keeper": who,
-            "marks": [{"key": m["key"], "memo": m["memo"], "title": m["title"], "whole": not m["selector"], "pic": m["pic"],
-                       "nopic": m["nopic"], "gone": m["gone"] is not None} for m in s["marks"]],
+    return {"state": state, "n": len(live), "room": room, "full": len(live) >= MAX_MARKS or not room, "keeper": who,
+            "marks": [{"key": m["key"], "memo": m["memo"], "title": m["title"], "whole": not m["selector"] and "places" not in m,
+                       "pic": bool(_stems(m)), "nopic": "" if _stems(m) else m["nopic"], "places": markreq.count(m),
+                       "screens": len({p["s"] for p in m["places"]}) if "places" in m else 1, "gone": m["gone"] is not None} for m in s["marks"]],
             "due": due, "due_text": time.strftime("%H:%M", time.localtime(due)) if due is not None else "", "now": now,
             "note": notes[0] if notes else None}
 
@@ -311,14 +352,15 @@ def mark_status(conn):
 
 
 def picture(key):
-    """들고 있는 마크의 그림 바이트, 없으면 None."""
+    """들고 있는 마크의 첫 그림 바이트, 없으면 None."""
     if not _KEY_RE.fullmatch(key or ""):
         return None
     with _LOCK:
-        if key not in _pic_keys(_load(time.time())):
+        stems = next((_stems(m) for m in _held(_load(time.time())) if m["key"] == key), [])
+        if not stems:
             return None
         try:
-            with open(_pic_file(key), "rb") as f:
+            with open(_pic_file(stems[0]), "rb") as f:
                 return f.read()
         except FileNotFoundError:
             return None
@@ -348,24 +390,39 @@ def _readable(m):
         return False
 
 
-def _new_mark(form, has_pic):
-    """폼 → (마크 dict, 까닭). 받는 카드가 도로 읽지 못할 칸은 여기서 비운다 — 담은 뒤에는 묶음이 그 칸 때문에 멈추지 않는다."""
+def _old_mark(form, files):
+    """옛 폼(칸 `key`·`pic`·`nopic`·`masked`, 배포 때 떠 있던 묵은 탭) → (마크 dict, {파일 이름: 그림}, 까닭). 받는 카드가 도로 읽지 못할 칸은 여기서 비운다 — 담은 뒤에는 묶음이 그 칸 때문에 멈추지 않는다."""
+    key, pic = _f(form, "key"), next((f["data"] for f in files if f["name"] == "pic"), None)
+    if not _KEY_RE.fullmatch(key):
+        return None, {}, "마크 열쇠가 아니다"
     m, why = inbox.parse_mark(_f(form, "payload"))
     if why:
-        return None, why
+        return None, {}, why
     nopic = _f(form, "nopic")
     if nopic not in ("", "user", "fail"):
-        return None, "그림 상태를 모른다"
-    nopic = nopic or ("" if has_pic else "fail")
+        return None, {}, "그림 상태를 모른다"
+    nopic = nopic or ("" if pic is not None else "fail")
+    if not nopic and len(pic) > MAX_PIC:
+        return None, {}, f"그림이 {MAX_PIC // 1024 // 1024}MB 를 넘는다"
+    if not nopic and sessionchat.raster_type(pic) != "image/jpeg":
+        return None, {}, "그림이 JPEG 가 아니다"
+    m, why = _one(m, key, nopic, inbox._int(_f(form, "masked")) or 0)
+    return m, {key: pic} if m and m["pic"] else {}, why
+
+
+NO_MEMO = "메모가 비었다 — 무엇이 불편한지 한 줄 적어라"
+
+
+def _one(m, key, nopic, masked):
+    """거른 칸들 → (자리 하나인 마크, 까닭)."""
     for k in ("memo", "path", "title", "selector", "excerpt"):
         m[k] = _plain(m[k])
     m["memo"] = m["memo"].strip()
     if not m["memo"]:
-        return None, "메모가 비었다 — 무엇이 불편한지 한 줄 적어라"
+        return None, NO_MEMO
     if nopic:
         m.update(excerpt="", path=_no_query(m["path"]))
-    m.update(key=_f(form, "key"), rect=list(m["rect"]) if m["rect"] else None, pic=not nopic, nopic=nopic, gone=None,
-             masked=0 if nopic else inbox._int(_f(form, "masked")) or 0)
+    m.update(key=key, rect=list(m["rect"]) if m["rect"] else None, pic=not nopic, nopic=nopic, gone=None, masked=0 if nopic else masked)
     for drop in ({}, {"title": ""}, {"excerpt": ""}, {"selector": "", "rect": None}):
         m.update(drop)
         if _readable(m):
@@ -373,22 +430,57 @@ def _new_mark(form, has_pic):
     return m, None
 
 
+def _new_mark(form, files):
+    """작성자의 `POST /inbox/mark` 와 같은 폼(`id`·`payload`·`pic<n>`) → (마크 dict, {파일 이름: 그림}, 까닭).
+
+    열쇠는 `id` 와 글의 지문이다. 답을 못 들은 브라우저는 그 뒤 더한 자리만 같은 `id` 로 또 보낸다 — `id` 만 열쇠면 그것이 앞의 마크를 덮거나
+    「이미 떠난 열쇠」로 삼켜진다."""
+    payload = _f(form, "payload")
+    key = hashlib.sha256(f"{_f(form, 'id')}\0{payload}".encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    m, why = inbox.parse_mark(payload)
+    screens, why = (None, why) if why else inbox.parse_screens(payload, m)
+    places, why = (None, why) if why else inbox.parse_places(payload, m, screens)
+    if why:
+        return None, {}, why
+    got = inbox.take_pics(places, {f["name"]: f["data"] for f in files})
+    ps = [{k: p[k] for k in ("n", "s", "kind", "selector", "excerpt", "note")}
+          | {k: list(p[k]) if p[k] else None for k in ("rect", "shell", "win")}
+          | {"pic": p["n"] in got, "nopic": "" if p["n"] in got else p["shot"] or "fail", "masked": p["masked"] if p["n"] in got else 0} for p in places]
+    if len(ps) == 1:
+        p = ps[0]
+        memo = m["memo"] + (f"\n{_plain(p['note'])}" if _plain(p["note"]) else "")      # 자리 하나의 본문에는 자리 메모 칸이 없다 — 적은 글을 버리지 않고 메모 끝에 붙인다
+        m, why = _one({**markreq.lone(p, screens[p["s"]]), "memo": memo[:inbox.MARK_MEMO_MAX]}, key, p["nopic"], p["masked"])
+        return m, {key: got[p["n"]]} if m and m["pic"] else {}, why
+    for c in screens:
+        c.update(path=_plain(c["path"]), title=_plain(c["title"]))
+    for p in ps:
+        p.update(selector=_plain(p["selector"]), excerpt="" if p["nopic"] else _plain(p["excerpt"]), note=_plain(p["note"]))
+        if not p["selector"] or p["selector"].startswith("("):          # `(화면 전체)`·`(끌어 고름)` 을 흉내 낸 글은 도로 못 읽는다. CSS 선택자는 `(` 로 시작하지 않는다
+            p.update(kind="whole", selector="", excerpt="", rect=None)
+        if p["nopic"]:                                                  # 같은 화면에 그림이 남은 자리가 있어도 사람이 뺀 화면의 질의는 안 싣는다
+            screens[p["s"]]["path"] = _no_query(screens[p["s"]]["path"])
+    one, why = _one({**markreq.lone(ps[0], screens[ps[0]["s"]]), "memo": m["memo"]}, key, ps[0]["nopic"], ps[0]["masked"])
+    if why:
+        return None, {}, why
+    return {**one, "places": ps, "screens": screens}, {f"{key}-{n}": b for n, b in got.items()}, None
+
+
+def _fits(others, m):
+    """`others` 에 `m` 을 더해도 상한 안인가 — 넘으면 거절한다."""
+    if len(others) >= MAX_MARKS:
+        raise Refused(f"한 번에 마크 {MAX_MARKS}개까지다. 담은 것을 먼저 보낸다")
+    if _npics([*others, m]) > MAX_PICS:
+        raise Refused(f"한 번에 그림 {MAX_PICS}장까지다. 담은 것을 먼저 보낸다")
+
+
 def add(form, files, now=None):
     """`POST /mark/add` 몸통 → (code, 답). 같은 열쇠가 또 오면 한 마크다: 같은 마크면 그대로 두고(때도 유예도 안 건드린다), 메모를 고쳐
-    다시 보낸 것이면 바꾼다. 이미 떠났거나 뺀 열쇠는 담지 않는다."""
+    다시 보낸 것(옛 폼)이면 바꾼다. 이미 떠났거나 뺀 열쇠는 담지 않는다."""
     now = time.time() if now is None else now
-    key = _f(form, "key")
-    if not _KEY_RE.fullmatch(key):
-        return 400, {"error": "마크 열쇠가 아니다"}
-    pic = next((f["data"] for f in files if f["name"] == "pic"), None)
-    m, why = _new_mark(form, pic is not None)
+    m, pics, why = _new_mark(form, files) if _f(form, "id") else _old_mark(form, files)
     if why:
         return 400, {"error": why}
-    if m["pic"]:
-        if len(pic) > MAX_PIC:
-            return 400, {"error": f"그림이 {MAX_PIC // 1024 // 1024}MB 를 넘는다"}
-        if sessionchat.raster_type(pic) != "image/jpeg":
-            return 400, {"error": "그림이 JPEG 가 아니다"}
+    key = m["key"]
     conn = tracker.connect()
     try:
         keeps = defaults.get(conn, "mark.to") == "keeper" and teamrange.joined(conn)
@@ -401,10 +493,9 @@ def add(form, files, now=None):
             if not (old == m or (old and old["gone"] is not None) or (old is None and key in _keys(s) | set(s["recent"]))):
                 if not keeps:
                     raise Refused("마크를 내 인박스에 담는 콘솔이다. 화면을 새로 고치고 다시 찍는다")
-                if old is None and len(_live(s)) >= MAX_MARKS:
-                    raise Refused(f"한 번에 {MAX_MARKS}곳까지다. 담은 것을 먼저 보낸다")
-                if m["pic"]:
-                    _write(_pic_file(key), pic)
+                _fits([x for x in _live(s) if x is not old], m)
+                for stem, data in pics.items():
+                    _write(_pic_file(stem), data)
                 if old is None:
                     s["marks"].append(m)
                 else:
@@ -440,8 +531,7 @@ def _op(s, op, key, now):
         if m is None:
             raise Refused("되돌릴 시간이 지났다")
         if m["gone"] is not None:
-            if len(live) >= MAX_MARKS:
-                raise Refused(f"한 번에 {MAX_MARKS}곳까지다. 담은 것을 먼저 보낸다")
+            _fits(live, m)
             m["gone"] = None
             if not live:
                 _arm(s, now)
@@ -480,18 +570,20 @@ def act(form, now=None):
 # ── 보내기 ───────────────────────────────────────────────────────────────────
 
 def _new_job(marks, now):
-    """보낼 마크를 굳힌다 — 제목·본문·그림 이름은 여기서 한 번 정하고 다시 부를 때 그대로 쓴다(같은 요청으로 알아보는 잣대다)."""
+    """보낼 마크를 굳힌다 — 제목·본문·그림 이름은 여기서 한 번 정하고 다시 부를 때 그대로 쓴다(같은 요청으로 알아보는 잣대다).
+    그림 이름의 번호는 묶음 안의 자리를 차례로 센 것이고, `names` 의 열쇠는 그림 파일 이름이다(`_stems`)."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
-    names, rows = {}, []
-    for k, m in enumerate(marks, 1):
-        row = dict(m)
-        if m["pic"] and os.path.exists(_pic_file(m["key"])):
-            names[m["key"]] = row["pic"] = f"mark-{stamp}-{k}.jpg"
-        elif m["pic"]:
-            row.update(pic="", nopic="fail", masked=0)
-        else:
-            row["pic"] = ""
-        rows.append(row)
+    names, rows, k = {}, [], 0
+
+    def shot(p, stem):
+        nonlocal k
+        k += 1
+        if p["pic"] and os.path.exists(_pic_file(stem)):
+            names[stem] = f"mark-{stamp}-{k}.jpg"
+            return {**p, "pic": names[stem]}
+        return {**p, "pic": "", **({"nopic": "fail", "masked": 0} if p["pic"] else {})}
+    for m in marks:
+        rows.append({**m, "places": [shot(p, f"{m['key']}-{p['n']}") for p in m["places"]]} if "places" in m else shot(m, m["key"]))
     job = {"id": secrets.token_hex(6), "marks": marks, "names": names, "title": markreq.title(marks), "body": None, "why": "",
            "since": teamsync.plus(None, -newissue.SAME_SEC), "made": tracker._now(), "tries": 0, "next": now, "inbox": None}
     try:
@@ -503,10 +595,10 @@ def _new_job(marks, now):
 
 def _pictures(job):
     out = []
-    for m in job["marks"]:
-        name = job["names"].get(m["key"])
+    for stem in (f for m in job["marks"] for f in _stems(m)):
+        name = job["names"].get(stem)
         if name:
-            with contextlib.suppress(FileNotFoundError), open(_pic_file(m["key"]), "rb") as f:
+            with contextlib.suppress(FileNotFoundError), open(_pic_file(stem), "rb") as f:
                 out.append({"name": "files", "filename": name, "data": f.read()})
     return out
 
@@ -555,17 +647,27 @@ def _sent_already(job, now):
 
 
 def _payload(m):
-    rect = dict(zip("xywh", m["rect"])) if m["rect"] else None
-    return json.dumps({**{k: m[k] for k in ("memo", "path", "title", "selector", "excerpt", "vw", "vh")}, "rect": rect})
+    """마크 → 인박스에 담을 글. 자리마다의 글은 다 싣고 그림은 안 싣는다(인박스 조각에는 그림이 안 간다)."""
+    def box(v, names):
+        return dict(zip(names, v)) if v else None
+    out = {**{k: m[k] for k in ("memo", "path", "title", "selector", "excerpt", "vw", "vh")}, "rect": box(m["rect"], "xywh")}
+    if "places" in m:
+        out.update(screens=m["screens"], places=[
+            {**{k: p[k] for k in ("n", "s", "kind", "selector", "excerpt", "note")}, "rect": box(p["rect"], "xywh"),
+             "shell": box(p["shell"], ("vw", "vh")), "win": box(p["win"], ("vw", "vh"))} for p in m["places"]])
+    return json.dumps(out)
 
 
 def _piece(m):
     """이 마크로 `inbox.handle_mark` 가 만들 조각의 (제목, 본문)."""
-    parsed, _why = inbox.parse_mark(_payload(m))
-    if parsed is None:
+    payload = _payload(m)
+    parsed, _why = inbox.parse_mark(payload)
+    screens, why = inbox.parse_screens(payload, parsed) if parsed else (None, "-")
+    places, why = (None, why) if why else inbox.parse_places(payload, parsed, screens)
+    if why:
         return None
     title, rest = inbox._split(parsed["memo"])
-    return title, inbox.mark_body(parsed) + (f"\n\n{rest}" if rest else "")
+    return title, inbox.mark_body(parsed, places=places, screens=screens) + (f"\n\n{rest}" if rest else "")
 
 
 def _inbox_has(m, job, done):

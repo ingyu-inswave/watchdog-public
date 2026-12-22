@@ -153,6 +153,7 @@ class World:
         self.hook_file = root / "hook.txt"
         self.hook_file.write_text(self.hook_url + "\n", encoding="utf-8")
         self.stub = stub
+        self.install = INSTALL            # 이 세계가 돌리는 설치 파일 — 공개 클론에서 도는 시험은 그 클론의 것으로 바꾼다
         self.outputs = []
         self.secrets = []                 # 어떤 실행의 출력에도 나오면 안 되는 값(설치 코드·연결 토큰) — `run` 이 본다
 
@@ -167,8 +168,15 @@ class World:
         env.update(extra)
         return env
 
-    def run(self, *args, stdin="", env=None, install=INSTALL):
-        r = subprocess.run(["bash", str(install), *args], input=stdin, env=env or self.env(),
+    def run(self, *args, stdin="", env=None, install=None):
+        install = install or self.install
+        env = dict(env or self.env())
+        if str(install) == INSTALL:
+            # 이 트리가 클론인 자리에서는 팀 갈래의 갱신이 `git fetch origin` 을 부른다 — 진짜 공개 저장소에 닿지 않게 origin 을 없는 자리로
+            env.setdefault("GIT_CONFIG_COUNT", "1")
+            env.setdefault("GIT_CONFIG_KEY_0", "remote.origin.url")
+            env.setdefault("GIT_CONFIG_VALUE_0", str(self.root / "no-origin"))
+        r = subprocess.run(["bash", str(install), *args], input=stdin, env=env,
                            cwd=str(self.root), capture_output=True, text=True, timeout=240)
         self.outputs.append(r.stdout + r.stderr)
         for v in self.secrets:
@@ -737,6 +745,10 @@ def _as_team(w, url, joined=True, channel="team"):
     w.secrets.append(TEAM_TOKEN)
 
 
+# 팀 갈래의 갱신이 만들고 고쳐 쓰는 업데이트 화면의 확인 기록(`update/` — 확인 시각이 매번 바뀐다) — 같은 HOME 비교에서 빼는 것은 이것과 추적 DB 뿐이다
+_CHECK_SKIP = re.compile(r"^\.watchdog/(tracker\.db|update($|/))")
+
+
 def _db(home):
     return sqlite3.connect(str(home / ".watchdog" / "tracker.db"))
 
@@ -962,7 +974,8 @@ def test_install_team_channel_from_old_record_and_server_down(tmp_path, stub):
     assert "서버에 닿지 못했다" in step8 and "  주소와 망을 확인하고 watchdog team check\n" in step8
     assert "아직 팀에 이어지지" not in step8 and "합류" not in step8
     assert _record(w)["channel"] == "team"
-    assert f"설치 끝 — 갱신은 bin/install --join {url}(" in r.stdout
+    assert "설치 끝 — 갱신은 bin/install --update(클론을 팀 버전으로 맞춘다)\n" in r.stdout      # #20574: 팀 갈래의 갱신도 --update 하나다
+    assert "0-1 팀 버전" in r.stdout and "팀 서버에 닿지 못했다" in r.stdout.split("0-1 팀 버전")[1].split("\n2 ")[0]
 
 
 def test_install_refuses_clone_shared_with_other_channel(tmp_path, stub):
@@ -1110,6 +1123,7 @@ def test_install_hints_cross_session_inbound(tmp_path, stub):
 
 class _UpgradeMe(http.server.BaseHTTPRequestHandler):
     """`GET /api/v1/me` 에 판 폭 밖(`version.ok` 거짓)으로 답하는 팀 서버 흉내 — `me` 는 판 문 밖이라 200 이다."""
+    VERSION = "5.40"
 
     def do_GET(self):  # noqa: N802
         if self.path != "/api/v1/me":
@@ -1117,10 +1131,10 @@ class _UpgradeMe(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = json.dumps({"login": "alice", "name": "Alice", "epoch": "e0", "head": 0, "ranges": [],
-                           "version": {"ok": False, "server": "5.40", "min": 3, "console": "1.0"}}).encode()
+                           "version": {"ok": False, "server": self.VERSION, "min": 3, "console": "1.0"}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
-        self.send_header("X-Watchdog-Server-Version", "5.40")
+        self.send_header("X-Watchdog-Server-Version", self.VERSION)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -1129,23 +1143,25 @@ class _UpgradeMe(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def test_install_team_upgrade_hint_names_server_version(tmp_path, stub):
-    """team check 가 「갱신 필요」면 8단계 안내가 서버 버전을 채운다 — `?` 가 아니라 teamver 가 남긴 `team.link` 에서."""
+def test_install_team_upgrade_hint_names_server_version(tmp_path, stub, public_repo):
+    """team check 가 「갱신 필요」면 8단계 안내가 서버 버전을 채운다 — `?` 가 아니라 teamver 가 남긴 `team.link` 에서.
+    서버가 말한 팀 버전(r2)이 이 클론과 같아 0-1 은 옮길 것이 없다(#20574 — 클론은 로컬 공개 저장소의 것이다)."""
+    _UpgradeMe.VERSION = "5.2"
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _UpgradeMe)
     th = threading.Thread(target=srv.serve_forever, daemon=True)
     th.start()
     url = f"http://127.0.0.1:{srv.server_address[1]}"
     try:
-        w = World(tmp_path, stub)
-        w.run_ok(*BASIC, "--webhook-file", str(w.hook_file))
+        w, _clone = _clone_world(tmp_path, stub, public_repo, 2)
         _as_team(w, url)
         r = w.run_ok("--update", "--no-systemd")
     finally:
         srv.shutdown()
         srv.server_close()
+        _UpgradeMe.VERSION = "5.40"
     out = r.stdout.split("8 팀 서버 확인")[1]
     assert "갱신 필요" in out, out
-    assert (f"  이 클론이 호환 1(r{release.number(HERE)}), 서버가 호환 5(r40)다 — 팀 버전으로 맞추려면: bin/install --join {url}\n"
+    assert (f"  이 클론이 호환 1(r2), 서버가 호환 5(r2)다 — 팀 버전으로 맞추려면: bin/install --join {url}\n"
             in out), out
     assert "?" not in out.split("갱신 필요")[1], out
     assert "합류:" not in out
@@ -1272,6 +1288,164 @@ def test_install_restarts_only_once(tmp_path, stub, public_repo, monkeypatch):
     assert "\n2 " not in r.stdout and not (w.home / ".watchdog" / "site.toml").exists()
 
 
+def _clone_world(tmp_path, stub, pub, n):
+    """공개 저장소 r<n> 의 클론에서 공개로 깐 관제소 → `(World, 클론)`. 이 세계의 설치 파일은 그 클론의 것이다 — 클론의 origin 은
+    로컬 공개 저장소라 팀 갈래의 갱신이 부르는 fetch 가 바깥 망에 닿지 않는다."""
+    clone = tmp_path / "clone"
+    _git(tmp_path, "-c", "advice.detachedHead=false", "clone", "-q", "--branch", f"r{n}", str(pub), str(clone))
+    w = World(tmp_path, stub)
+    w.install = clone / "bin" / "install"
+    w.run_ok(*BASIC, "--webhook-file", str(w.hook_file))
+    return w, clone
+
+
+class _FakeTeam:
+    """`GET /api/v1/me` 에 팀 버전(`install`)을 말하는 팀 서버 흉내(루프백) — 말하는 값을 바꿔 끼울 수 있고 불린 횟수를 센다.
+    `release` 가 None 이면 서버가 발행본이 아니다(`install: null`)."""
+
+    def __init__(self, release=None, commit=""):
+        self.release, self.commit, self.calls = release, commit, 0
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                outer.calls += 1
+                if self.path != "/api/v1/me":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                n = outer.release or 0
+                body = json.dumps({"login": "alice", "name": "Alice", "epoch": "e0", "head": 0, "ranges": [],
+                                   "version": {"ok": True, "server": f"1.{n}", "min": 1, "console": "1.0"},
+                                   "install": ({"release": n, "commit": outer.commit, "own": n} if n else None)}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("X-Watchdog-Server-Version", f"1.{n}")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+@pytest.fixture
+def fake_team():
+    made = []
+
+    def make(*a, **kw):
+        made.append(_FakeTeam(*a, **kw))
+        return made[-1]
+    yield make
+    for t in made:
+        t.close()
+
+
+def _tag(pub, n):
+    return _git(pub, "rev-parse", f"r{n}^{{commit}}")
+
+
+def _release_in(d):
+    return json.loads((d / "release.json").read_text(encoding="utf-8"))["number"]
+
+
+# ── 팀 갈래의 갱신 — `--update` 가 클론을 팀 버전으로 맞춘다(이슈 #20574) ───────────────────
+
+def test_install_update_follows_the_team_version(tmp_path, stub, public_repo, fake_team):
+    """팀 서버가 r2 를 말하면 r1 클론을 r2 로 옮기고 새 파일로 다시 시작해 배포 사본까지 r2 로 깐다. 다시 치면 옮길 것이 없다."""
+    w, clone = _clone_world(tmp_path, stub, public_repo, 1)
+    team = fake_team(2, _tag(public_repo, 2))
+    _as_team(w, team.url)
+    assert _release_in(w.dst) == 1
+    r = w.run_ok("--update", "--no-systemd")
+    assert "0-1 팀 버전" in r.stdout and "클론을 r2 으로 옮겼다(전: r1)" in r.stdout
+    assert r.stdout.count("옮긴 버전의 설치로 다시 시작한다") == 1
+    assert "0 버전 r1(" in r.stdout and "0 버전 r2(" in r.stdout and "(지난 설치 r1)" in r.stdout
+    assert "이미 r2 으로 맞춰져 있다 — 팀 서버에 다시 묻지 않는다" in r.stdout          # 다시 시작한 쪽은 서버에 안 묻는다
+    assert _git(clone, "rev-parse", "HEAD") == _tag(public_repo, 2)
+    assert _release_in(w.dst) == 2 and _record(w)["release"] == f"{release.compat()}.2" and _record(w)["channel"] == "team"
+    assert r.stdout.splitlines()[-2] == "설치 끝 — 갱신은 bin/install --update(클론을 팀 버전으로 맞춘다)"
+    r = w.run_ok("--update", "--no-systemd")                                          # 다시 — 옮길 것이 없다
+    assert "클론이 이미 r2 이다" in r.stdout and "다시 시작" not in r.stdout
+
+
+def test_install_update_stops_when_the_public_commit_differs(tmp_path, stub, public_repo, fake_team):
+    """공개 저장소의 r2 가 팀 서버가 말한 커밋이 아니면 클론도 배포 사본도 그대로 두고 멈춘다 — 뒤 단계는 돌지 않는다."""
+    w, clone = _clone_world(tmp_path, stub, public_repo, 1)
+    team = fake_team(2, "f" * 40)
+    _as_team(w, team.url)
+    head, before = _git(clone, "rev-parse", "HEAD"), _snapshot(w.home, skip=_CHECK_SKIP)
+    r = w.run("--update", "--no-systemd")
+    assert r.returncode == 1 and "팀 버전 r2 을 받지 않는다" in _last(r) and "팀 관리자에게 알린다" in _last(r), r.stdout + r.stderr
+    assert "\n2 " not in r.stdout and "다시 시작" not in r.stdout
+    assert _git(clone, "rev-parse", "HEAD") == head and _release_in(w.dst) == 1
+    assert _snapshot(w.home, skip=_CHECK_SKIP) == before
+
+
+def test_install_update_reinstalls_the_installed_version_when_server_is_off(tmp_path, stub, public_repo):
+    """팀 서버가 꺼졌고 앞서 안 팀 버전도 없으면 멈추지 않는다 — 손 명령은 멈춘 관제소를 되살리는 길이라 깔린 버전을 다시 깐다."""
+    w, clone = _clone_world(tmp_path, stub, public_repo, 1)
+    _as_team(w, f"http://127.0.0.1:{_closed_port()}")
+    head = _git(clone, "rev-parse", "HEAD")
+    r = w.run_ok("--update", "--no-systemd")
+    zero = r.stdout.split("0-1 팀 버전")[1].split("\n2 ")[0]
+    assert "팀 서버에 닿지 못했다" in zero and "팀 버전을 모른다 — 깔린 버전 그대로 이어 간다" in zero
+    assert _git(clone, "rev-parse", "HEAD") == head and "다시 시작" not in r.stdout
+    assert "\n8 확인" in r.stdout and r.stdout.splitlines()[-2].startswith("설치 끝 — 갱신은 bin/install --update")
+
+
+def test_install_update_with_taken_number_does_not_ask_the_server(tmp_path, stub, public_repo, fake_team):
+    """실행기가 클론을 옮겨 두고 `WD_UPDATE_TAKEN` 으로 알리면 서버를 부르지 않는다. 클론 번호와 다르면 아무것도 쓰기 전에 멈춘다."""
+    w, clone = _clone_world(tmp_path, stub, public_repo, 1)
+    team = fake_team(2, _tag(public_repo, 2))
+    _as_team(w, team.url)
+    before = _snapshot(w.home)
+    r = w.run_ok("--update", "--dry-run", "--no-systemd", env=w.env(WD_UPDATE_TAKEN="1"))
+    assert "이미 r1 으로 맞춰져 있다 — 팀 서버에 다시 묻지 않는다" in r.stdout and team.calls == 0
+    for bad in ("2", "x1"):
+        r = w.run("--update", "--dry-run", "--no-systemd", env=w.env(WD_UPDATE_TAKEN=bad))
+        assert r.returncode == 1 and f"실행기가 받은 팀 버전(r{bad})과 클론(r1)이 다르다" in _last(r), r.stdout + r.stderr
+    assert team.calls == 0 and _snapshot(w.home) == before
+    # 알리지 않은 dry-run 은 서버에 묻기만 하고 아무것도 옮기거나 쓰지 않는다
+    r = w.run_ok("--update", "--dry-run", "--no-systemd")
+    assert team.calls == 1 and "(dry-run) 클론을 r2 으로 옮기고 설치를 다시 시작한다(지금 r1)" in r.stdout
+    assert _git(clone, "rev-parse", "HEAD") == _tag(public_repo, 1) and _snapshot(w.home) == before
+
+
+def test_install_update_restarts_from_the_moved_file_once(tmp_path, stub, public_repo, fake_team):
+    """옮긴 뒤에는 옛 파일에서 한 줄도 더 돌지 않고 새 파일이 이어받는다 — 인자는 그대로, `WD_UPDATE_TAKEN` 이 붙는다. 또 옮기게 되면 멈춘다."""
+    w, clone = _clone_world(tmp_path, stub, public_repo, 1)
+    team = fake_team(3, _tag(public_repo, 3))
+    _as_team(w, team.url)
+    r = w.run("--update", "--no-systemd", stdin="남은 입력\n")
+    assert r.returncode == 7, r.stdout + r.stderr                                # r3 의 가짜 설치가 7 로 끝난다
+    head, tail = r.stdout.split("  옮긴 버전의 설치로 다시 시작한다\n")
+    assert "클론을 r3 으로 옮겼다(전: r1)" in head
+    lines = tail.splitlines()
+    assert lines and all(x.startswith("R3 ") for x in lines), "새 파일 뒤에 옛 파일이 더 돌았다: " + tail
+    assert [x[len("R3 인자=["):-1] for x in lines if x.startswith("R3 인자=[")] == ["--update", "--no-systemd"]
+    assert "R3 환경 WD_INSTALL_RESTARTED=1" in lines and "R3 환경 WD_UPDATE_TAKEN=3" in lines and "R3 입력=남은 입력" in lines
+    _git(clone, "checkout", "-q", "--detach", "r1")
+    r = w.run("--update", "--no-systemd", env=w.env(WD_INSTALL_RESTARTED="1"))
+    assert r.returncode == 1 and "설치하는 사이 팀 버전이 또 바뀌었다" in _last(r), r.stdout + r.stderr
+
+
+def test_install_update_public_channel_does_not_ask_the_team(tmp_path, stub, public_repo, fake_team):
+    """공개 갈래의 `--update` 는 0-1 을 돌지 않고 팀 서버도 부르지 않는다(떠난 관제소는 팀 주소가 남아 있어도 그렇다)."""
+    w, _clone = _clone_world(tmp_path, stub, public_repo, 2)
+    team = fake_team(3, _tag(public_repo, 3))
+    _as_team(w, team.url, joined=False, channel="public")
+    r = w.run_ok("--update", "--dry-run", "--no-systemd", env=w.env(WD_UPDATE_TAKEN="9"))
+    assert "0-1" not in r.stdout and team.calls == 0 and "다시 시작" not in r.stdout
+
+
 # ── 갱신 `--update`(이슈 #20311) — 「지금 업데이트」가 공개 클론에서 `git pull --ff-only && bin/install --update` ──────
 
 UPDATE_REFUSE = "지난 설치(install.json)가 없다 — 처음 설치는 bin/install 로"
@@ -1300,7 +1474,7 @@ def test_install_update_asks_nothing_and_sends_no_test_notification(tmp_path, st
     _as_team(w, url)
     w.run_ok("--update", "--no-systemd")                      # 고친 site.toml 의 해시를 새로 남긴다
     assert len(_Stub.posts) == 1
-    before = _snapshot(w.home)
+    before = _snapshot(w.home, skip=None)
     site_before = (w.home / ".watchdog" / "site.toml").read_text(encoding="utf-8")
     r = w.run_ok("--update", "--no-systemd", stdin="n\nn\nn\nn\n")
     assert len(_Stub.posts) == 1, "--update 가 시험 알림을 보냈다"
@@ -1313,9 +1487,11 @@ def test_install_update_asks_nothing_and_sends_no_test_notification(tmp_path, st
     assert (w.home / ".watchdog" / "discord-webhook").read_text(encoding="utf-8").strip() == w.hook_url
     assert (w.home / ".watchdog" / "team-token").read_text(encoding="utf-8") == TEAM_TOKEN + "\n"
     assert _record(w)["channel"] == "team"                                    # 갈래도 그대로다
-    assert _snapshot(w.home) == before, sorted(set(before.items()) ^ set(_snapshot(w.home).items()))[:10]
+    # 0-1 팀 버전(#20574)이 업데이트 화면의 확인 기록(`update/check.json`, 확인 시각이 매번 바뀐다)을 고쳐 쓴다 — 그 밖은 같다
+    now = _snapshot(w.home, skip=_CHECK_SKIP)
+    assert now == {k: v for k, v in before.items() if not _CHECK_SKIP.match(k)}, sorted(set(before.items()) ^ set(now.items()))[:10]
     assert "  이미 같다 — 건드리지 않았다" in r.stdout                          # 바뀐 단계만 쓴다
-    assert r.stdout.splitlines()[-2] == f"설치 끝 — 갱신은 bin/install --join {url}(클론을 팀 버전으로 맞춘다)"
+    assert r.stdout.splitlines()[-2] == "설치 끝 — 갱신은 bin/install --update(클론을 팀 버전으로 맞춘다)"
     # 설치 끝 안내(이슈 #20434 판 4) — 설치 중에는 세션을 띄우지 않고 한 줄로 알려 주기만 한다
     assert r.stdout.splitlines()[-1] == "이미 쓰는 내 도구가 있으면 watchdog connect <도구 폴더> 로 잇는다(설정 화면 「내 도구 잇기」도 같다)"
     # dry-run 도 시험 알림을 보내겠다고 적지 않는다

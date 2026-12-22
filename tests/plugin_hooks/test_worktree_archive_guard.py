@@ -5,7 +5,8 @@
 #2294 판 A 작업 4 — claude-home `hooks/` 의 호환 심링크를 거치던 것을 옮겼다).
 
 발화 조건: 명령이 실제로 `git worktree remove` 를 실행하고, 대상이 지킬 저장소 목록
-(`guarded_repos` — env `CLAUDE_WT_REPOS`, 없으면 관제소 `config.MERGE_REPOS`) 중 한 저장소의 **연결된** 워크트리이며, 지금 시점의 백업이 없을 때. 대상을 해석하지
+(`guarded_repos` — env `CLAUDE_WT_REPOS`, 없으면 관제소 `config.MERGE_REPOS`) 중 한 저장소의 **연결된** 워크트리이며, 지우면 잃는 것이 있고(`lib/wtloss.py`) 그것을 담은
+지금 시점의 백업이 없을 때. 대상을 해석하지
 못하면 통과가 아니라 되묻는다(fail-closed) — 파괴 지점에서 침묵은 되돌릴 수 없다.
 
 실제 git repo 를 임시로 만들고 아카이브 디렉토리도 임시로 주입하므로, 머신의
@@ -28,6 +29,9 @@
     두 번째 문이 생기면 사고는 신호 없이 난다(케이스 18)
   · 안내하는 백업 명령에 그 저장소의 `--base` 가 박힌다 — 기본값 `develop` 로
     돌면 base 가 `main` 인 저장소에서 `merged_sha` 가 빈 백업이 뜬다(케이스 19)
+  · 잃을 것이 없으면 백업이 없어도, detached 여도 침묵한다(케이스 20, 이슈 #20613). 그래서 1~19 의
+    워크트리에는 커밋 안 한 파일(`scratch.txt`)을 하나씩 둔다 — 없으면 다른 축이 다 침묵으로 죽는다
+  · 잃을 것은 종류마다 이름을 대며 막고, 백업은 그것을 담았을 때만 통과시킨다(케이스 21~23)
 """
 
 import json
@@ -79,7 +83,7 @@ def make_repo(path):
     git("commit", "-qm", "init", "--no-verify", cwd=path)
 
 
-def add_worktree(repo, path, branch):
+def add_worktree(repo, path, branch, dirty=True):
     git("worktree", "add", "-q", path, "-b", branch, cwd=repo)
     # 워크트리마다 HEAD 를 다르게 만든다. 전부 같은 커밋이면 sha 축이 죽어서, 백업
     # 판정이 sha 부터 보던 초판에서 **남의 백업이 이 워크트리를 exact 로 침묵시켰다**
@@ -89,14 +93,28 @@ def add_worktree(repo, path, branch):
         f.write(branch + "\n")
     git("add", "mark.txt", cwd=path)
     git("commit", "-qm", f"mark {branch}", "--no-verify", cwd=path)
+    if dirty:
+        put(path, "scratch.txt", SCRATCH)
+
+
+SCRATCH = "커밋 안 한 메모\n"
+
+
+def put(root, rel, text):
+    full = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w", encoding="utf-8") as f:
+        f.write(text)
 
 
 def write_archive(archive_dir, dirname, branch, sha):
+    """`scratch.txt` 를 담은 백업 — 실제 백업 도구가 새 파일을 두는 자리(`untracked/`)다."""
     d = os.path.join(archive_dir, dirname)
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "meta.json"), "w", encoding="utf-8") as f:
         json.dump({"branch": branch, "sha": sha,
                    "archived_at": "2026-08-21T00:00:00"}, f)
+    put(d, "untracked/scratch.txt", SCRATCH)
 
 
 def run(cmd, repos, archive_dir, cwd=None, home=None):
@@ -176,6 +194,163 @@ def config_pairs():
             for spec in config.MERGE_REPOS.values()}
 
 
+def loss_cases(tmp, edge, archive):
+    """잃을 것을 재는 축(이슈 #20613). `edge` 저장소에 상황마다 워크트리를 하나씩 만든다."""
+    with open(os.path.join(edge, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+        f.write("HANDOFF.md\n.superpowers/\n__pycache__/\n*.gz\nbuild/\n")
+
+    def wt(name, detach=False):
+        path = os.path.join(edge, ".worktrees", name)
+        add_worktree(edge, path, "l-" + name, dirty=False)
+        if detach:
+            git("checkout", "-q", "--detach", cwd=path)
+        return path
+
+    def commit(path, text):
+        put(path, "mark.txt", text)
+        git("commit", "-qam", text, "--no-verify", cwd=path)
+
+    def expect(label, cmd, *words, env=None):
+        """`words` 가 비면 침묵, 있으면 그 말을 담은 차단을 기대한다."""
+        for k, v in (env or {}).items():
+            os.environ[k] = v
+        try:
+            fired, reason = run(cmd, f"{edge}=develop", archive)
+        finally:
+            for k in env or {}:
+                del os.environ[k]
+        if fired == bool(words) and all(w in reason for w in words):
+            ok(label)
+        else:
+            bad(label, f"fired={fired} {reason[:400]}")
+
+    rm = "git worktree remove --force "
+    print("=== 20. 잃을 것이 없으면 백업 없이도 통과 ===")
+    expect("브랜치 워크트리, 머지 전 커밋은 브랜치에 남는다", rm + wt("clean"))
+    expect("detached, HEAD 가 다른 브랜치에 있다", rm + wt("clean-det", detach=True))
+    p = wt("regen")
+    for rel in ("__pycache__/a.pyc", "build/out.txt", "x.js.gz"):
+        put(p, rel, "x")
+    put(p, "x.js", "x")
+    git("add", "x.js", cwd=p)
+    git("commit", "-qm", "x", "--no-verify", cwd=p)
+    expect("무시 파일이 다시 만드는 것뿐", rm + p)
+    p = wt("link")
+    os.symlink("/etc/hostname", os.path.join(p, "CLAUDE.md"))
+    expect("새 심볼릭 링크는 세지 않는다", rm + p)
+    p = wt("same")
+    put(edge, "HANDOFF.md", "같은 글\n")
+    put(p, "HANDOFF.md", "같은 글\n")
+    expect("무시 파일이 메인 체크아웃에 똑같이 있다", rm + p)
+    put(p, "HANDOFF.md", "다른 글\n")
+    expect("메인 체크아웃 것과 내용이 다르면 막는다", rm + p, "HANDOFF.md")
+    os.unlink(os.path.join(edge, "HANDOFF.md"))
+    p = wt("snap")
+    put(p, "HANDOFF.md", "인계\n")
+    blob = git_out("hash-object", "-w", "HANDOFF.md", cwd=p)
+    tree = subprocess.run(["git", "mktree"], cwd=p, input=f"100644 blob {blob}\tHANDOFF.md\n",
+                          capture_output=True, text=True).stdout.strip()
+    git("update-ref", "refs/handoff/l-snap", git_out("commit-tree", tree, "-m", "s", cwd=p), cwd=p)
+    expect("인계문이 스냅숏과 같다", rm + p)
+    put(p, "HANDOFF.md", "고친 인계\n")
+    expect("인계문이 스냅숏과 다르면 막는다", rm + p, "HANDOFF.md")
+    expect("`branch -d` 는 git 이 머지를 확인하니 통과", rm + wt("d") + " && git branch -d l-d")
+
+    print("=== 21. 잃을 것은 이름을 대며 막는다 ===")
+    p = wt("edit")
+    put(p, "f.txt", "고침\n")
+    expect("커밋 안 한 변경", rm + p, "커밋 안 한 변경 1개: f.txt", "worktree_archive.py", "--base develop")
+    git("add", "f.txt", cwd=p)
+    expect("스테이지만 한 변경", rm + p, "커밋 안 한 변경 1개: f.txt")
+    p = wt("new")
+    put(p, "한글 메모.md", "x")
+    expect("새 파일(한글 이름)", rm + p, "새 파일 1개: 한글 메모.md")
+    git("config", "status.showUntrackedFiles", "no", cwd=edge)
+    expect("사용자 설정이 새 파일을 숨겨도 센다", rm + p, "한글 메모.md")
+    git("config", "--unset", "status.showUntrackedFiles", cwd=edge)
+    p = wt("ign")
+    put(p, "HANDOFF.md", "인계\n")
+    put(p, ".superpowers/sdd/progress.md", "장부\n")
+    expect("무시되는 인계문과 장부", rm + p, "HANDOFF.md", ".superpowers/sdd/progress.md")
+    p = wt("gz")
+    put(p, "dump.sql.gz", "원본 없는 압축")
+    expect("원본이 옆에 없는 압축 파일", rm + p, "dump.sql.gz")
+    p = wt("orphan", detach=True)
+    commit(p, "어디에도 없는 커밋")
+    expect("어느 브랜치에도 없는 커밋", rm + p, "어느 브랜치에도 없습니다", "switch -c")
+    git("tag", "keep-orphan", cwd=p)
+    expect("태그가 있으면 닿는다", rm + p)
+    p = wt("op")
+    git("branch", "side", "HEAD~1", cwd=p)
+    side = os.path.join(edge, ".worktrees", "side")
+    git("worktree", "add", "-q", side, "side", cwd=edge)
+    put(side, "f.txt", "옆 커밋\n")
+    git("commit", "-qam", "옆 커밋", "--no-verify", cwd=side)
+    git("merge", "--no-commit", "-s", "ours", "side", cwd=p)
+    expect("바뀐 파일이 없어도 병합 도중이면", rm + p, "진행 중인 병합")
+    p = wt("hide")
+    git("update-index", "--assume-unchanged", "f.txt", cwd=p)
+    put(p, "f.txt", "숨은 고침\n")
+    expect("git 이 말하지 않는 변경", rm + p, "assume-unchanged", "f.txt")
+    p = wt("kill")
+    for tail in ("git branch -D l-kill", "git branch -df l-kill", "git -C . branch --delete --force l-kill",
+                 "git update-ref -d refs/heads/l-kill"):
+        expect(f"머지 전 브랜치까지 지움: {tail[:34]}", f"{rm}{p} && {tail}", "브랜치 지우기를 빼고")
+    git("merge", "-q", "--no-ff", "-m", "m", "l-kill", cwd=edge)
+    expect("base 에 머지됐으면 `branch -D` 도 통과", f"{rm}{p} && git branch -D l-kill")
+
+    print("=== 22. 못 재면 막는다 ===")
+    p = wt("broken")
+    fake = os.path.join(tmp, "fakebin")
+    real = subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()
+    put(fake, "git", f'#!/bin/sh\ncase "$*" in *" status "*) echo boom >&2; exit 1;; esac\nexec {real} "$@"\n')
+    os.chmod(os.path.join(fake, "git"), 0o755)
+    old = os.environ["PATH"]
+    expect("git status 가 실패한다", rm + p, "재지 못했습니다", "boom", env={"PATH": fake + ":" + old})
+    os.environ["PATH"] = old
+
+    print("=== 23. 백업은 잃을 것을 담았을 때만 통과시킨다 ===")
+    cli = os.path.join(WD, "worktree_archive.py")
+
+    def backup(path):
+        return subprocess.run([sys.executable, cli, path, "--base", "develop", "--archive-dir", archive],
+                              capture_output=True, text=True).returncode
+    p = wt("bk", detach=True)
+    put(p, "f.txt", "고침\n")
+    put(p, "새 폴더/새 파일.md", "x")
+    put(p, "HANDOFF.md", "인계\n")
+    with open(os.path.join(p, "mark.txt"), "wb") as f:
+        f.write(b"\0\1\xff\0")              # 바이너리도 패치에 담겨야 한다
+    expect("백업 전", rm + p, "f.txt", "새 파일.md", "HANDOFF.md")
+    if backup(p) == 0:
+        ok("detached 도 백업된다")
+    else:
+        bad("detached 백업이 거절됐다")
+    expect("백업 뒤 — detached 여도 통과", rm + p)
+    broken = {"PATH": fake + ":" + old}
+    expect("못 쟀어도 이 시점의 백업이 있으면 통과", rm + p, env=broken)
+    os.environ["PATH"] = old
+    q = wt("bk2")
+    git("checkout", "-q", "--detach", "l-bk", cwd=q)
+    expect("커밋이 같은 다른 detached 워크트리의 백업은 내 것이 아니다", rm + q, "재지 못했습니다", env=broken)
+    os.environ["PATH"] = old
+    put(p, "HANDOFF.md", "백업 뒤에 고침\n")
+    expect("백업 뒤에 고친 무시 파일은 다시 막는다", rm + p, "거기 없습니다", "HANDOFF.md")
+    put(p, "HANDOFF.md", "인계\n")
+    put(p, "f.txt", "백업 뒤에 고침\n")
+    expect("백업 뒤에 고친 추적 파일도 다시 막는다", rm + p, "거기 없습니다", "f.txt")
+    p = wt("bk4")
+    commit(p, "머지 전 커밋")
+    backup(p)
+    expect("백업은 커밋을 담지 않으니 브랜치까지 지우면 막는다", f"{rm}{p} && git branch -D l-bk4", "커밋")
+    p = wt("bk3", detach=True)
+    commit(p, "이름 없는 커밋")
+    if backup(p) != 0:
+        ok("브랜치에 없는 커밋은 백업이 거절한다(백업은 커밋을 담지 않는다)")
+    else:
+        bad("담지 못하는 커밋을 백업했다고 했다")
+
+
 def main():
     # 실행마다 git 저장소 넷과 워크트리를 만들어 inode 400 가까이 쓴다. 지우지
     # 않으면 tmpfs /tmp 에 쌓여 inode 를 고갈시킨다(이슈 #796) — 실패·예외에도
@@ -245,16 +420,16 @@ def run_cases(tmp):
 
     print("=== 3. 이름만 같고 시점이 다른 백업은 통과시키지 않는다 ===")
     fired, reason = run(f"git worktree remove {wt_stale}", edge, archive)
-    if fired and "아닙니다" in reason:
+    if fired and "2026-07-20-b-stale" in reason and "시점이 다릅니다" in reason:
         ok("stale 백업을 '있음' 으로 세지 않는다")
     else:
         bad("한 달 전 백업으로 침묵했다", reason[:160])
 
     print("=== 4. 백업 판정은 디렉토리 이름이 아니라 meta.json ===")
     fired, reason = run(f"git worktree remove {wt_slash}", edge, archive)
-    # '백업 없음' 이어야 한다 — stale('시점이 다름')로 떨어지면 이름 매칭으로 회귀한
+    # 백업이 없다고 봐야 한다 — stale('시점이 다름')로 떨어지면 이름 매칭으로 회귀한
     # 구현도 통과하므로 문구까지 갈라 본다.
-    if fired and "feature/x" in reason and "백업이 없습니다" in reason:
+    if fired and "feature/x" in reason and "같은 이름의 백업" not in reason:
         ok("이름이 뭉개진 백업을 자기 것으로 착각하지 않는다")
     else:
         bad("feature/x 를 feature_x 백업으로 오인했다", reason[:160])
@@ -402,10 +577,10 @@ def run_cases(tmp):
     else:
         bad("탈출구가 안내에 없다", reason[:160])
 
-    print("=== 16. detached HEAD 는 확인 불가로 되묻는다 ===")
+    print("=== 16. detached HEAD 도 잃을 것이 있으면 막는다 ===")
     fired, reason = run(f"git worktree remove {wt_detached}", edge, archive)
     if fired and "detached" in reason:
-        ok("브랜치를 못 읽으면 침묵하지 않고 묻는다")
+        ok("브랜치가 없어도 침묵하지 않는다")
     else:
         bad("detached 워크트리를 조용히 통과시켰다", reason[:160])
 
@@ -511,6 +686,8 @@ def run_cases(tmp):
     else:
         bad("훅 기본 목록이 정본과 어긋났다",
             f"hook={hook_pairs} config={cfg_pairs} seeded={seeded}")
+
+    loss_cases(tmp, edge, archive)
 
     print()
     print(f"결과: PASS={_PASS} FAIL={_FAIL}")

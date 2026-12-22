@@ -13,12 +13,15 @@
      5. 다른 폰 화면은 `/secretary/state` 의 `slot` 을 듣고 알림 없이 따라온다.
      6. 폰 단계 껍데기(web/stage.js)도 이 파일을 싣는다 — 단추가 껍데기에 서므로 손짓·고르개·저장은 껍데기가 하고, 칸 문서의 감춘 단추에는 값만
         넣어 준다(`put`). 표지는 맨 칸 문서의 것을 `mirror` 로 받고, 여는 일은 칸을 쌓고 걷는 일이라 stage.js `S.slot` 이 한다.
+     7. 팀이 잠갔으면(이슈 #20575, 시안 12절 — 문서 뿌리 `data-team-lock` 에 `chat.phone_slot`, 아니면 저장이 `409` 로 거절당한 뒤부터) 고르개는 지금 줄 말고는
+        못 고르게 흐려 두고 밑에 「팀이 잠갔다 — 설정에서 보기」(`/settings?at=chat.phone_slot`)를 단다. 저장하다 거절당하면 단추를 되돌리고 같은 글로 말한다.
    DOM 없는 판정은 `pure` 다(tests/test_phone_slot.py 가 node 로 잰다). */
 (function(){
   if (typeof window === 'undefined' || window.wdSlot) return;
   var SEC = 'secretary', CHAT = 'chat', FIELD = 'field', KINDS = [SEC, CHAT, FIELD], WAIT = '나를 기다림', NEWS = '새 답';
   var NM = {secretary: '조수', chat: '대화', field: '지원'}, SAYS = {secretary: '조수', chat: '대화', field: '지원(기술지원)'};
   var IC = {secretary: 'room_service', chat: 'chat_bubble', field: 'support_agent'};
+  var LOCK_KEY = 'chat.phone_slot', LOCK_SAY = '팀이 잠갔다 — 설정에서 보기';     /* `view.LOCK_SAY` 와 같다(tests/test_view_lock.py 가 잰다) */
   var LIST = {chat: /*app*/'/talk', field: /*app*/'/field'}, HOME = /*app*/'/secretary', ISSUES = /*app*/'/issues', SAVE = /*app*/'/talk/slot';
   var FROM = {chat: 'wd.talk.from', field: 'wd.field.from'}, SENT = 'wd.slot.sent', LIMIT_MS = 10000, LEAVE_MS = 300, SENT_MS = 15000;
 
@@ -215,13 +218,18 @@
       } catch (e) { return false; }
     });
   }
+  /* 팀이 잠갔나 — 문서 뿌리(`view.root_attrs`)가 알고, 저장이 409 로 거절당했으면 이 문서가 새로 읽을 때까지 그것도 안다 */
+  var locked = false;
+  function isLocked(){
+    try { return locked || (' ' + (D.documentElement.getAttribute('data-team-lock') || '') + ' ').indexOf(' ' + LOCK_KEY + ' ') >= 0; } catch (e) { return locked; }
+  }
   function failed(){
     var e = D.createElement('div'), old = D.querySelector('.slotnote');
     if (old) old.remove();
     clearTimeout(noteT);
     e.className = 'slotnote' + (lifted() ? ' up' : '');
     e.setAttribute('role', 'status');
-    ['b', 'span'].forEach(function(t, i){ var x = D.createElement(t); x.textContent = ['끝 단추를 못 바꿨다', '연결을 확인하고 다시 고른다.'][i]; e.appendChild(x); });
+    ['b', 'span'].forEach(function(t, i){ var x = D.createElement(t); x.textContent = ['끝 단추를 못 바꿨다', isLocked() ? LOCK_SAY : '연결을 확인하고 다시 고른다.'][i]; e.appendChild(x); });
     D.body.appendChild(e);
     noteT = setTimeout(function(){ e.remove(); }, K('note'));
   }
@@ -233,7 +241,7 @@
     to = setTimeout(function(){ if (ctl) ctl.abort(); }, LIMIT_MS);
     o = {method: 'POST', credentials: 'same-origin', keepalive: true, body: new URLSearchParams({token: token(), value: k})};
     if (ctl) o.signal = ctl.signal;
-    W.fetch(WDB + SAVE, o).then(function(r){ return r.ok ? r.json() : null; }).then(function(j){ done(j && j.ok ? j : null); }, function(){ done(null); });
+    W.fetch(WDB + SAVE, o).then(function(r){ if (r.status === 409) locked = true; return r.ok ? r.json() : null; }).then(function(j){ done(j && j.ok ? j : null); }, function(){ done(null); });
     function done(j){
       clearTimeout(to);
       if (j) { good = k; saved = j.at || 0; doneAt = Date.now(); }
@@ -267,7 +275,12 @@
     b.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, view: W, detail: 1}));      /* 손가락 누름처럼 — `click()` 의 detail 0 은 자판으로 읽힌다 */
   }
   function pick(held){
-    return !!W.wdNavPick && W.wdNavPick.open({anchor: btn(), label: '끝 단추에 둘 것', rows: choices(kind(), marks()), held: held, pick: choose});
+    var o = {anchor: btn(), label: '끝 단추에 둘 것', rows: choices(kind(), marks()), held: held, pick: choose};
+    if (isLocked()) {                    /* 팀이 잠갔다 — 지금 줄 말고는 못 고른다(지금 것을 고르면 열기만 한다) */
+      o.rows.forEach(function(r){ r.off = !r.on; });
+      o.lock = {text: LOCK_SAY, href: WDB + '/settings?at=' + LOCK_KEY};
+    }
+    return !!W.wdNavPick && W.wdNavPick.open(o);
   }
 
   /* 길게 누르기와 바닥 띠, 뜬 뒤의 손짓은 web/navpick.js 몫이다 */

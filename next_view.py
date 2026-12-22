@@ -88,7 +88,7 @@ def _ic(kind, lit=True):
     elif kind == "unknown":
         ic = ui.icon("sync")
     elif kind == "coord":
-        ic = ui.icon("account_tree")
+        ic = ui.icon("subdirectory_arrow_right")
     else:
         ic = ui.icon("description")
     return f'<span class="nx-ic{" k-" + kind if lit else ""}">{ic}</span>'
@@ -322,7 +322,6 @@ AUTO_MISS_HEADS = (
 RESUME_WAITS = ("wait:merge", "wait:push", "wait:slot", "wait:acct")
 LAUNCH_BRANCHES = ("first", "ended", "stall", "broken", "past", "idle", "design")     # 경고 줄을 늘 그리는 갈래
 WEEKDAYS = "월화수목금토일"
-_MODE_WORD = {"design": "설계까지", "probe": "조사만"}
 # 한 번 누름이 띄우지 않고 돌려보낸 까닭(`?look=`) — 그 응답 한 번만 선다(결정 19 첫째, 계획 빈칸 1)
 LOOK_TEXT = {
     "live": "이 이슈에 산 세션이 있어 띄우지 않았다",
@@ -714,8 +713,8 @@ def opt_words(o, *, html=True):
              f'컨텍스트 {int(o["ctx_max"])}%']
     if o.get("perm_mode"):
         parts.append(ui.esc(f'권한 모드 {o["perm_mode"]}'))
-    if o.get("mode") in _MODE_WORD:
-        parts.append(_MODE_WORD[o["mode"]])
+    if o.get("takes_mode", True) and o.get("mode") in defaults.SESSION_MODE_WORD:     # 방향이 없는 이슈는 안 적는다
+        parts.append(defaults.SESSION_MODE_WORD[o["mode"]])
     if o.get("notify"):
         parts.append("폰 알림")
     if o.get("skip_perms"):
@@ -809,7 +808,8 @@ def _launch_btn(ctx, token, label, *, filled=True, stop=False, back=""):
     if o:
         fields += [("model", o["model"]), ("effort", o["effort"]), ("ctx_max", str(int(o["ctx_max"]))),
                    ("skip_perms", "1" if o["skip_perms"] else "0"), ("notify", "1" if o["notify"] else "0"),
-                   ("perm_mode", o["perm_mode"] or "-"), ("mode", o["mode"])]
+                   ("perm_mode", o["perm_mode"] or "-"),
+                   ("mode", o.get("record_mode") or o["mode"])]     # 권한 모드로 내리기 전 방향 — 내리는 것은 서버다
     fields += [("prompt", ""), ("prompt_base", ""), ("quick", "1"), ("pf_seen", ctx.get("pf_seen") or ""),
                ("back", back)]
     attrs = f' data-launch data-round="{rnd}" data-pf-seen="{ui.esc(ctx.get("pf_seen") or "")}"'
@@ -1206,7 +1206,7 @@ def _again(ctx):
     """「다시 확인」 — 세션 상태를 다시 묻는다. 스크립트가 없으면 쪽을 다시 연다."""
     path = f'/issues/{ctx["iid"]}?fresh=1#launch'
     return (f'<a class="btn sm ghost nx-b" data-dg-again href="{ui.addr(path)}"'
-            + ui.tip("세션이 살았는지 다시 읽는다") + f'>{ui.icon("sync")} 다시 확인</a>')
+            + ui.tip("세션이 살았는지 다시 읽는다") + f'>{ui.icon("refresh")} 다시 확인</a>')
 
 
 def _taken_head(got, ctx, kind, what, sub, go, *, token, fr, fixable=True):
@@ -1320,7 +1320,7 @@ def close_slot(html, got, token):
 # 이름·아이콘(`data-pact-name`·`data-pact-icon`)을 달고, 상세 쪽은 그것으로 칸을 짓고(`go_act`), 줄이 조각으로 바뀌면 web/idacts.js 가
 # 같은 표식을 다시 읽는다 — 이름을 짓는 규칙은 여기 하나다.
 GO_PACT = "id-go"
-GO_ICON = "call_split"                  # 단추에 아이콘이 없거나 다른 칸과 겹칠 때
+GO_ICON = "flag"                  # 단추에 아이콘이 없거나 다른 칸과 겹칠 때
 _GO_START = '<div class="go">'
 _GO_TAG = re.compile(r"<(a|button)\b([^>]*)>(.*?)</\1>", re.S)
 

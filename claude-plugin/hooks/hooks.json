@@ -78,7 +78,7 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/worktree-archive-guard.py\"",
-            "timeout": 5
+            "timeout": 15
           },
           {
             "type": "command",

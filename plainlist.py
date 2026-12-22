@@ -138,6 +138,11 @@ def _asks(conn, sess, merge=True):
     return _plus_merge(conn, out) if merge else out
 
 
+def asked(conn, iid):
+    """이 대화에 답할 권한 요청·질문 카드·결정이 열려 있나 — 보관을 막는 물음이다(머지 실패는 아니다)."""
+    return int(iid) in _asks(conn, _sessions(conn), merge=False)
+
+
 def _plus_merge(conn, asks):
     """`asks`(`merge=False`)에 풀리지 않은 머지 실패를 더한다 — 이미 있는 물음이 앞선다."""
     return {**{iid: why for iid, (why, _at) in _merge_failures(conn).items()}, **asks}
@@ -363,12 +368,10 @@ def refresh(conn, *, agents, now=None, registry=None):
                 if fail or row["turn"]:
                     writes.append((row, {"turn": "", "turn_at": "", **fail}, len(mine)))
             continue
-        # 보관은 읽은 때의 값과 상관없이 푼다 — 읽는 사이 보관했어도 물음이 숨지 않게
-        back = {"archived_at": ""} if chat and row["turn"] != "wait" else {}
         if mtime == row["src_mtime"] and not _reread(row, live):
             # 세션은 턴이 끝난 뒤에야 「막힘」이 된다 — 기록은 그대로다
             if row["turn"] == "done" and live.blocked and machinewait.peek(conn, iid) is None:
-                writes.append((row, {"turn": "wait", **back}, None))
+                writes.append((row, {"turn": "wait", **({ASKED_AT: row["turn_at"]} if chat else {})}, None))
             continue
         tail = transcript.tail_rows(path, TAIL_BYTES)
         read += 1
@@ -376,9 +379,15 @@ def refresh(conn, *, agents, now=None, registry=None):
         turn, turn_at = _judge(conn, tail, row, live)
         last_at, who, text = _last(tail, row)
         writes.append((row, {"turn": turn, "turn_at": turn_at, "last_at": last_at, "last_who": who, "last_text": text,
-                             "src_mtime": mtime, "fail_kind": "", "fail_text": "", **(back if turn == "wait" else {})}, None))
+                             "src_mtime": mtime, "fail_kind": "", "fail_text": "", **({ASKED_AT: turn_at} if chat and turn == "wait" else {})}, None))
     _write(conn, writes)
     return read
+
+
+# 물음의 때 — 보관한 뒤에 온 물음만 보관을 푼다(이슈 #20618). 보관하기 전의 물음은 사람이 보고 치운 것이다: 턴이 끝나고 `AGENT_LAG_S` 가 지나야
+# 물음으로 읽히므로, 그 사이 보관한 대화가 같은 물음으로 되돌아오지 않게 턴이 아니라 시각으로 가른다. 적는 때의 값과 견줘야 읽는 사이 보관한 것도 맞다
+ASKED_AT = "asked_at"
+_ASKED_SQL = "archived_at=CASE WHEN ?>=archived_at THEN '' ELSE archived_at END"
 
 
 def _write(conn, writes):
@@ -388,7 +397,7 @@ def _write(conn, writes):
         return
     try:
         for row, cols, n in writes:
-            sql = (f"UPDATE plain_chat SET {', '.join(k + '=?' for k in cols)}"
+            sql = (f"UPDATE plain_chat SET {', '.join(_ASKED_SQL if k == ASKED_AT else k + '=?' for k in cols)}"
                    " WHERE issue_id=? AND turn=? AND turn_at=? AND src_mtime=? AND fail_kind=?")
             args = [*cols.values(), row["issue_id"], row["turn"], row["turn_at"], row["src_mtime"], row["fail_kind"]]
             if n is not None:
@@ -700,6 +709,6 @@ def _cell(conn, row, *, scope, asks, held, mine, sess, names, snip, now, live=fr
                repo=scopes.name(_scope(conn, row)) if scope is None else "", sub=sub, at=_at(row, mine),
                pinned=bool(row["pinned_at"]), archived=bool(row["archived_at"]), issue_no=no if issue else 0,
                issue_closed=issue and closed, gone=gone, fresh=st == "new",
-               can_archive=can, arch_note="" if can or row["archived_at"] else "답을 마친 뒤에" if iid in held or row["turn"] in ("work", "wait") else "글을 거둔 뒤에",
+               can_archive=can, arch_note="" if can or row["archived_at"] else "답한 뒤에" if iid in held else "답을 마친 뒤에" if row["turn"] == "work" else "글을 거둔 뒤에",
                can_place=not issue and bool(row["fail_kind"] or (row["hold_at"] and not ss)),
                outside=("live" if row["nonce"][len(plainoutside.KEY_HEAD):] in live else "out") if out else "")

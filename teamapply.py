@@ -42,11 +42,13 @@ _LIVE = ("pending", "sending")   # 아직 서버에 안 간 보낼 칸 줄
 class Ctx:
     """넣기 한 묶음의 문맥. `after` 는 커밋 뒤에 할 일 —
     `("resume", iid, by)`·`("notify", title, body, iid)`·`("notify_decision", title, body, iid, did)`·
-    `("merged", iid, branch, sha)`·`("notify_job", 제목, 본문, 주소, 중복 키)`·`("ask_turn", iid, 앞 상태, 뒤 상태)`·`("fetch", kind, id)`. `seen` 이 있으면(세대가 바뀌어 처음부터 다시 받을 때) 넣은 `(표, id)` 를 더한다."""
+    `("merged", iid, branch, sha)`·`("notify_job", 제목, 본문, 주소, 중복 키)`·`("ask_turn", iid, 앞 상태, 뒤 상태)`·`("fetch", kind, id)`. `seen` 이 있으면(세대가 바뀌어 처음부터 다시 받을 때) 넣은 `(표, id)` 를 더한다.
+    `held` 는 그때 팀 기본값·잠금 일지(`console_setting`)를 넣지 않고 키마다 마지막 것만 모으는 사전이다(`teamset.swap` 이 끝에서 한 번에 바꾼다)."""
     ranges: dict
     me: str
     after: list
     seen: set | None = None
+    held: dict | None = None
 
 
 def _now():
@@ -552,6 +554,9 @@ def apply(conn, change, ctx):
         apply_tjob(conn, change, data, ctx)
     elif entity == "ask":
         apply_ask(conn, change, data, ctx)
+    elif entity == "console_setting":                 # 팀 기본값·잠금(이슈 #20575) — 사본 `team.srv.cs.<키>`
+        import teamset  # 함수 안 — 맨 위는 가볍게 둔다
+        teamset.apply_change(conn, change, ctx)
 
 
 # ── 커밋 뒤 ───────────────────────────────────────────────────────────

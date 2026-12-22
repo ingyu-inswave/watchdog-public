@@ -33,10 +33,12 @@ LOG_KEYS = ("id", "issue_id", "at", "text", "by", "src_kind", "src_detail")
 TJOB_COLS = ("id", "repo", "key", "name", "unit", "timeout_s", "note", "enabled", "last_result", "last_at", "prev_result",
              "missed_slot", "schedules", "created_at", "updated_at")
 TJOB_SCHED_COLS = ("id", "dow", "at", "every_min", "enabled")
+# 팀 기본값·잠금(이슈 #20575, `server/console_settings.py`) — 일지 `console_setting` 행의 `data`(`delete` 의 `data` 는 풀린 행 그대로).
+CONSOLE_SETTING_COLS = ("key", "value", "mode", "label", "shown", "note", "by", "updated")
 CHANGE_KEYS = ("seq", "tx", "at", "by", "via", "entity", "op", "id", "issue_id", "fields", "data")
 
 ENTITIES = ("issue", "log", "decision", "report", "file", "todo", "commit", "issue_projects", "issue_deps",
-            "project", "repo", "setting", "person", "tjob", "ask")
+            "project", "repo", "setting", "person", "tjob", "ask", "console_setting")
 
 
 # ── 행의 꼴 ───────────────────────────────────────────────────────────
@@ -152,6 +154,11 @@ def ask_row(conn, iid):
 def setting_row(conn, key):
     r = conn.execute("SELECT key, value FROM setting WHERE key=?", (key,)).fetchone()
     return dict(r) if r is not None else None
+
+
+def console_setting_row(conn, key):
+    """팀 기본값·잠금 한 칸 — `console_setting` 행. 없으면 None."""
+    return _pick(conn.execute("SELECT * FROM console_setting WHERE key=?", (key,)).fetchone(), CONSOLE_SETTING_COLS)
 
 
 # ── 쓰기 ──────────────────────────────────────────────────────────────

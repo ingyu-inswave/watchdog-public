@@ -757,7 +757,7 @@ def _launch(conn, iid, issue, d, brief, deps, setst):
         raise _Fail("launch", f"인계문을 남기지 못했다 — {_why(e)}") from None
     setst("launching")
     row = tracker.get(conn, iid) or issue
-    opts = issues.manual_launch_opts(conn, iid, row)
+    opts = issues.manual_launch_opts(conn, iid, row, carry=True)
     res = deps.launch(conn, iid, row, opts, issues.session_prompt(row, opts["mode"]))
     if res.kind != "ok" or not res.bg:
         raise _Fail("launch", _first_line(res.reason) or "띄우지 못했다")
@@ -1077,7 +1077,7 @@ def preview(conn, iid, *, registry=None, deps=None):
     text, parts = build_brief(f, first_msg=False)
     text = _shown(text)
     sec = secretary_ledger.is_secretary(issue)
-    opts = secretary.LAUNCH_OPTS if sec else issues.manual_launch_opts(conn, iid, issue)
+    opts = secretary.LAUNCH_OPTS if sec else issues.manual_launch_opts(conn, iid, issue, carry=True)
     state = server_state(live)
     eff = opts.get("effort")                # `-` 는 「effort 기본」 자리 값이다(tracker·coord 와 같이 빈 값으로)
     return 200, {"ok": 1, "n_old": f["n"], "n_new": len(tracker.sessions_for(conn, iid)) + 1,

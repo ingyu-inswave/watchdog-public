@@ -546,7 +546,7 @@ def test_first_launch_line_option_line_and_hidden_fields_equal_manual_opts(conn,
     assert 'id="launch" tabindex="-1"' in line and 'data-kind="launch"' in line
     assert _first(line) == "대기 — 아직 안 띄웠다"
     assert _second(line).startswith("대화 세션 808bf4c3 이 ") and _second(line).endswith("에 등록했다") and 'class="why"' not in line
-    assert ('<span class="when-closed">opus · high · 컨텍스트 30% · 폰 알림 · <b class="danger">권한 확인 생략</b> — '
+    assert ('<span class="when-closed">opus · high · 컨텍스트 30% · 머지 전 확인 · 폰 알림 · <b class="danger">권한 확인 생략</b> — '
             '설정 기본값</span><span class="when-open" hidden>아래 칸의 값으로 띄운다</span>') in line
     (action, attrs, body), = _launch_forms(line)
     o = issues.manual_launch_opts(conn, a)

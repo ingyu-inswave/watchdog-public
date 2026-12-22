@@ -93,8 +93,9 @@ def _row(key, label, *, fo="", fh="", fd=False, cls="", box=False, card="", coun
     name = key.replace(".", "_")
     ctl = (f'<input type="checkbox" id="set-{name}" name="{name}" value="1">' if box else f'<input type="text" id="set-{name}" name="{name}" value="가">')
     n = findlist.norm
+    cnt = "" if count is None else f'<span class="set-cnt">{count}건</span>'
     return (f'<div class="field set-row{cls}" data-set="{name}" data-fn="{n(label)}" data-fk="{n(key)}" data-fc="{n(card)}" data-fo="{n(fo)}"'
-            f' data-fh="{n(fh)}" data-at="{key}"{" data-fd" if fd else ""}><label class="flabel" for="set-{name}">{label}{"" if count is None else f'<span class="set-cnt">{count}건</span>'}</label>'
+            f' data-fh="{n(fh)}" data-at="{key}"{" data-fd" if fd else ""}><label class="flabel" for="set-{name}">{label}{cnt}</label>'
             f'<div class="set-v">{ctl}</div><div class="set-h"><p class="set-was" hidden></p><div class="meta">{fh}</div></div></div>')
 
 
@@ -158,6 +159,31 @@ def test_factory_chip_ands_with_text():
       F.apply('', true); r.push(D.querySelector('[data-wd-fzt]').textContent, D.querySelector('[data-wd-fzero] a').hidden, D.querySelector('[data-wd-fzero]').hidden);
       return r;""")
     assert got == [{"n": 1, "on": True}, "항목 1/5건", "?c=1", False, 0, "「opus」에 맞는 설정 항목이 없다", "공장값과 다른 항목이 없다", True, False]
+
+
+def test_factory_card_stays_on_top_of_the_factory_view_without_being_counted():
+    """「공장값과 다름」 — 담은 칸을 고르러 온 자리라 올리는 카드가 남는다(이슈 #20509). 항목은 아니라 맞은 수에 안 든다."""
+    got = _run("""
+      var F = start(), k = D.getElementById('sec-k'), a = D.querySelector('[data-toc=sec-k]'), out = [];
+      k.setAttribute('data-fkeep', '');
+      function see(){ return [k.getClientRects().length > 0, k.style.order, a.getClientRects().length > 0, k.querySelector('.set-hn').hidden]; }
+      out.push([F.apply('', true).n, see()]); out.push([F.apply('없는 글', true).n, see()]);
+      out.push([F.apply('단축키', false).n, see()]); out.push([F.apply('', false).n, see()]);
+      return out;""")
+    # 저장이 거절한 칸(`a.bad`)이 늘 하나 든다
+    assert got[0] == [2, [True, "-1", True, True]] and got[1] == [1, [True, "-1", True, True]]
+    assert got[2][0] == 2 and got[2][1][3] is False and got[3][1] == [True, "", True, True]
+
+
+def test_row_that_just_followed_stays_until_the_next_filter():
+    """「공장값과 다름」으로 거른 채 따르면 칸이 공장값과 같아진다 — 되돌리기를 누를 자리라 줄은 다시 거를 때까지 남는다(이슈 #20509)."""
+    got = _run("""
+      var F = start(), r = row('a.ctx'), f = build(['div', {'class': 'meta set-fac done'}, []]), out = [];
+      F.apply('', true);
+      r.removeAttribute('data-fd'); r.appendChild(f); F.rerun(); out.push(vis('a.ctx')); F.rerun(); out.push(vis('a.ctx'));
+      F.apply('컨텍스트', true); out.push(vis('a.ctx')); F.rerun(); out.push(vis('a.ctx')); F.apply('', true); out.push(vis('a.ctx'));
+      return out;""")
+    assert got == [True, True, False, False, False]
 
 
 def test_phone_card_counts_only_where_it_is_drawn():

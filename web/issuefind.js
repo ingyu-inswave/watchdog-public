@@ -40,7 +40,7 @@
    - 「내 요청」 칩(이슈 #20525 판 2) — 필터 메뉴의 `wd:fmenu`(열쇠 `asked`)를 받아 주소와 링크의 `asked` 를 고치고 그 보기의 목록 조각을
      받는다(쪽을 새로 열지 않는다). 받는 동안 뿌리에 `aria-busy`. 다 받았는데 뿌리 `data-asked` 가 바란 상태가 아니면 칩·주소·링크를 되돌리고
      알린다(`settled`). 칩이 켜진 목록은 글이 비어도 거르는 중이다(`on`) — 목록 밖 층이 서고 칸 안에 수가 선다. 보내기 전 묶음
-     (`[data-unsent-box]`)은 글이 비었을 때만 선다. 「필터 끄기」(`a[data-asked-off]`)는 칩을 누른 것과 같다.
+     (`[data-unsent-box]`)은 글이 비었을 때만 선다. 「내 요청 필터 끄기」(`a[data-asked-off]`)는 칩을 누른 것과 같다.
    - 길잡이 「검색 창에서 더 찾기 — 「q」」 줄(`[data-guides] a[data-sw-q]`)은 그 자리에서 검색 창(`window._sw`)을 연다. 창이 없으면 링크대로 간다.
      0건 줄의 단추는 모듈 몫이다.
    - 상태별에서 받은 몸통이 끌기 목록(뿌리 `data-drag` — 거르기가 풀린 기본 목록)이면 갈아 끼우지 않고 쪽을 새로 연다 —
@@ -401,7 +401,7 @@
   document.addEventListener('wd:fmenu', function(e){
     if (e.detail && e.detail.key === 'asked') toggle(!!e.detail.on);
   });
-  /* 빈 목록의 「필터 끄기」 — 칩을 누른 것과 같다(새 탭·가운데 단추는 링크대로) */
+  /* 빈 목록의 「내 요청 필터 끄기」 — 칩을 누른 것과 같다(새 탭·가운데 단추는 링크대로) */
   document.addEventListener('click', function(e){
     var a = e.target && e.target.closest ? e.target.closest('a[data-asked-off]') : null, c = a && document.querySelector('[data-wd-fchip="asked"]');
     if (!c || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;

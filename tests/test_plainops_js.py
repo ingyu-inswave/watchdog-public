@@ -32,9 +32,9 @@ def test_refusal_is_the_servers_own_words():
 
 
 def test_archive_rests_only_while_working_or_waiting_for_the_person():
-    got = call("[['busy','busy'],['busy','shell'],['wait','perm'],['wait','limit'],['wait','held'],['idle','idle'],['off','closed'],['rest','']]"
+    got = call("[['busy','busy'],['busy','shell'],['wait','perm'],['wait','limit'],['wait','ask'],['wait','wait'],['wait','card'],['wait','held'],['idle','idle'],['off','closed'],['rest','']]"
                ".map(function(x){return P.archiveRests(x[0],x[1])})")
-    assert got == [True, False, True, False, False, False, False, False]
+    assert got == [True, False, True, False, False, False, True, False, False, False, False]
 
 
 def test_seen_key_is_one_per_answer_and_none_while_working():

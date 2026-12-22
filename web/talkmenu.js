@@ -199,15 +199,18 @@
   function thAttr(x){ return 'data-tm="th" data-v="' + esc(x) + '"'; }
   function viewHtml(v){
     var vn = views(), wv = window.wdView;
-    var h = head('보기 설정') + '<p class="tm-lead">글자 크기와 테마는 관제소 모든 화면에 걸린다. 도구 줄 보기는 이 기기에만 남는다.</p>'
+    /* 팀이 잠근 손잡이는 흐리고 줄 하나로 말한다(이슈 #20575) — 판(`web/view.js`)과 같은 링크 */
+    var lk = (wv && wv.get && wv.get().lock) || {}, zoff = lk.fz ? ' disabled' : '';
+    function th(x){ return thAttr(x) + (lk.theme ? ' aria-disabled="true"' : ''); }
+    var h = head('보기 설정') + '<p class="tm-lead">글자 크기와 테마는 관제소 모든 화면에 걸린다. 도구 줄 보기는 이 기기에만 남는다.</p>' + (wv && wv.lockLink ? wv.lockLink() : '')
       + '<div class="tm-fld"><div class="tm-lg">도구 줄 보기</div>'
       + seg('v', '도구 줄 보기', ['b', 'l', 'a'].map(function(k){ return [k, (vn[k] || VIEWN[k])[0]]; }), v.view) + '</div>'
       + '<div class="tm-fld"><div class="tm-lg">글자 크기<span class="tm-hint">흐름을 두 손가락으로 집어도 바뀐다</span></div><div class="tm-row2">'
-      + '<button type="button" class="tm-b" data-tm="z" data-v="-1" aria-label="글자 작게" title="글자 작게">' + icon('remove') + '</button>'
-      + '<button type="button" class="tm-b" data-tm="z" data-v="0" aria-label="기본 크기로" title="기본 크기로">' + esc(v.pct) + '%</button>'
-      + '<button type="button" class="tm-b" data-tm="z" data-v="1" aria-label="글자 크게" title="글자 크게">' + icon('add') + '</button></div></div>'
+      + '<button type="button" class="tm-b" data-tm="z" data-v="-1" aria-label="글자 작게" title="글자 작게"' + zoff + '>' + icon('remove') + '</button>'
+      + '<button type="button" class="tm-b" data-tm="z" data-v="0" aria-label="기본 크기로" title="기본 크기로"' + zoff + '>' + esc(v.pct) + '%</button>'
+      + '<button type="button" class="tm-b" data-tm="z" data-v="1" aria-label="글자 크게" title="글자 크게"' + zoff + '>' + icon('add') + '</button></div></div>'
       + '<div class="tm-fld vph"><div class="tm-lg" id="tk-msh-thl">테마</div><div class="vthl" role="radiogroup" aria-labelledby="tk-msh-thl">'
-      + (wv && wv.themeRows ? wv.themeRows(v.theme, thAttr) : '') + '</div></div>';
+      + (wv && wv.themeRows ? wv.themeRows(v.theme, th) : '') + '</div></div>';
     if (v.win) h += '<a class="btn wide tm-b" data-tm="win" href="' + esc(v.win) + '" target="' + winName(v.win) + '">' + icon('open_in_new')
       + '<span>새 창으로 열기</span></a>';
     return '<div class="tm-sh">' + h + '</div>';
@@ -592,6 +595,8 @@
     function themeVals(){ var w = window.wdView; return w && w.THEMES ? w.THEMES.map(function(t){ return t[0]; }) : []; }
     /* 보기 설정 — 값이 바뀌면 시트를 다시 그리고 메뉴의 「묶음 · 100%」를 고친다 */
     function viewAct(tm, v, e, b){
+      var g = window.wdView && window.wdView.get ? window.wdView.get() : null;
+      if (tm === 'th' && g && g.lock && g.lock.theme) return;
       var tv = window.talkView, tz = window.talkZoom, tt = window.talkTheme;
       if (tm === 'v' && tv && tv.set) tv.set(v);
       else if (tm === 'z' && tz) { if (v === '0') tz.set(14); else tz.step(v === '1' ? 1 : -1); }

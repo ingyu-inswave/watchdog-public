@@ -23,6 +23,8 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+import cal_source  # noqa: E402
+import defaults  # noqa: E402
 import google_gapi  # noqa: E402
 import tracker  # noqa: E402
 
@@ -203,7 +205,7 @@ def mark_local_new(conn, title, start_at, end_at, allday=0, issue_id=None,
     id 는 `local:<uuid>` 다 — 구글이 준 id 가 아니라는 사실이 **문자열에 보여야**
     Task 5 의 삭제 청소가 이 행을 건너뛴다."""
     import uuid
-    cal = tracker.setting_get(conn, "cal.work_id")
+    cal = cal_source.work_id(conn)
     if not cal:
         return ""
     eid = f"local:{uuid.uuid4().hex}"
@@ -282,7 +284,7 @@ def pull(conn, run=None, days=90, back_days=45):
 
     실패는 삼키되 사유를 돌려준다: 한 사이클이 죽어도 다음 주기가 돌아야 한다."""
     run = run or _run
-    cal = tracker.setting_get(conn, "cal.work_id")
+    cal = cal_source.work_id(conn)
     if not cal:
         return {"upserted": 0, "full": False}
     # **과거를 포함한다.** gcal list 의 time_min 은 오늘 00:00 이라 그냥
@@ -322,7 +324,7 @@ def overlay_on(conn):
     `setting_get` 의 기본값이 빈 문자열이라 '설정한 적 없음'과 '껐음'이 같은
     값으로 보인다. 그래서 **끔을 명시값 `'0'` 으로** 잡는다 — 안 그러면 토글을
     한 번도 안 만진 사람에게 겹쳐보기가 꺼진 채로 나간다."""
-    return tracker.setting_get(conn, "cal.overlay_personal", "1") != "0"
+    return defaults.resolve_spec(conn, cal_source.CAL_OVERLAY).raw != "0"
 
 
 def pull_personal(conn, run=None, days=90, back_days=45):
@@ -384,7 +386,7 @@ def push(conn, run=None):
     조용히 증발하고, 사용자는 화면에서 옮긴 일정이 다음 pull 에 되돌아오는
     것만 본다(원인은 아무 데도 안 남는다)."""
     run = run or _run
-    cal = tracker.setting_get(conn, "cal.work_id")
+    cal = cal_source.work_id(conn)
     if not cal:
         return {"pushed": 0, "failed": 0}
     ok = bad = 0

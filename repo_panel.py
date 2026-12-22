@@ -9,7 +9,7 @@
   있는 이슈(어긋남 절의 행)는 제목 쪽 저장소(`repo_suggest.mismatch`)를 짚고, 지금 저장소 줄을 다시 고르는 것이 「맞다」다.
 - 저장은 이 조각이 하지 않는다 — `POST /issues/<N>/repo`(`repo_pick.handle_post`)가 한다. 이 조각의 폼은 그 주소와 토큰만 든다.
 - 「고르면 다음 이슈로」는 사람 설정 `repo.pick_advance`(`defaults.SPECS`)다 — 판 뿌리의 `data-rp-adv` 로 스크립트에 넘기고, 끄개가 같은 값을
-  바꾼다(`/settings/save`).
+  바꾼다(`/settings/save`). 팀이 잠근 칸이면(이슈 #20575) 끄개가 꺼지고 곁에 「팀이 잠갔다 — 설정에서 보기」가 선다.
 """
 import auth
 import defaults
@@ -18,6 +18,7 @@ import repo_suggest
 import repos
 import tracker
 import ui
+import view
 
 ACTION = "repopanel"                                    # GET /issues/<N>/repopanel
 GONE = "없는 이슈다"
@@ -60,6 +61,7 @@ def render(conn, iid, token):
     kind = "mis" if st["picked"] else "sort"
     focus, why, chips = _reason(names, st, kind, row)
     adv = defaults.get(conn, "repo.pick_advance", auth.acting_user())
+    lock = view.lock_link("repo.pick_advance") if defaults.is_locked(conn, "repo.pick_advance") else ""
     n = min(len(judged) + 1, MAX_KEY)                   # 등록 저장소들 + 「저장소 없음」
     team = ",".join(j["key"] for j in judged if j["team"])
     form = (f'<form class="rk-form rk-slim rp-form" method="post" action="{ui.url("/issues/%s/repo" % iid)}">'
@@ -76,7 +78,7 @@ def render(conn, iid, token):
             + '<p class="rp-say" role="status" aria-live="polite" hidden></p>'
             '<div class="rp-recent" aria-label="방금 정한 것" hidden></div>'
             '<div class="rp-foot"><label class="rp-adv"><input type="checkbox" data-rp-box'
-            f'{" checked" if adv else ""}>고르면 다음 이슈로</label><span class="rp-left" data-rp-left></span>'
+            f'{" checked" if adv else ""}{" disabled" if lock else ""}>고르면 다음 이슈로</label>{lock}<span class="rp-left" data-rp-left></span>'
             f'<span class="rp-hint">1~{n} · Enter 는 짚인 줄</span></div></div>')
 
 

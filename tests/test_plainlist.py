@@ -383,7 +383,7 @@ def test_can_archive_agrees_with_the_refusal(conn):
     failed, _ = _chat(conn, at=at, rows=(), fail_kind="trust")
     agents = _agent((sid, "working"), (sid2, "blocked"))
     got = {r.id: r.can_archive for _n, rs in _build(conn, agents=agents).groups for r in rs}
-    assert got == {done: True, busy: False, asks: False, held: False, failed: True}
+    assert got == {done: True, busy: False, asks: True, held: False, failed: True}
     for iid, ok in got.items():
         if ok:
             plainchat.archive(conn, iid)
@@ -444,6 +444,7 @@ def _archived(conn, **kw):
     iid, sid = _chat(conn, **kw)
     _build(conn)
     plainchat.archive(conn, iid)
+    plainchat._set(conn, iid, archived_at=_loc(_at(minutes=30)))       # 시험의 때(`NOW`)로 — 아래 물음들은 보관한 뒤에 온다
     return iid, sid
 
 
@@ -465,6 +466,23 @@ def test_archived_chat_that_asks_comes_back(conn):
     assert [bool(plainchat.get(conn, i)["archived_at"]) for i in (blocked, card, quiet, perm)] == [False, False, True, False]
 
 
+def test_chat_archived_while_asking_stays_put_until_a_new_question(conn):
+    """글로 묻고 쉬는 채로 보관하면 그 물음 그대로는 돌아오지 않고, 보관한 뒤의 새 물음에만 돌아온다(이슈 #20618)."""
+    at = _at(minutes=10)
+    iid, sid = _chat(conn, at=at)
+    live = _agent((sid, "blocked"))
+    r = _row(conn, iid, agents=live)
+    assert (r.state, r.can_archive) == ("wait", True)
+    conn.execute("UPDATE plain_chat SET archived_at=? WHERE issue_id=?", (_loc(_at(minutes=5)), iid))
+    conn.commit()
+    _write(sid, _turn("일", at), _at(minutes=4))                    # 기록 파일만 다시 쓰였다 — 물음은 그대로다
+    _build(conn, agents=live)
+    assert plainchat.get(conn, iid)["archived_at"] and plainlist.waiting_count(conn, None) == 0
+    _write(sid, [*_turn("일", at), *_turn("이어서", _at(minutes=2), say="이것도 할까?")], _at(minutes=2))
+    _build(conn, agents=live)
+    assert plainchat.get(conn, iid)["archived_at"] == "" and plainlist.waiting_count(conn, None) == 1
+
+
 def test_archived_chat_comes_back_for_a_decision(conn):
     iid, _ = _archived(conn)
     _ask(conn, iid)
@@ -480,8 +498,21 @@ def test_archived_chat_comes_back_for_a_decision(conn):
 
 def test_archiving_while_the_question_is_read_does_not_hide_it(conn, monkeypatch):
     iid, _ = _chat(conn, rows=_card(_at(minutes=5)), at=_at(minutes=5))
-    _meanwhile(monkeypatch, lambda other: plainchat._set(other, iid, archived_at=_loc(NOW)))
+    _meanwhile(monkeypatch, lambda other: plainchat._set(other, iid, archived_at=_loc(_at(minutes=6))))
     assert _row(conn, iid).state == "wait"
+
+
+def test_archiving_right_after_the_question_does_not_bounce_back(conn):
+    """턴이 끝난 지 75초(`AGENT_LAG_S`) 안에는 물음이 아직 「마침」으로 읽힌다 — 그때 보관해도 나중에 같은 물음으로 되돌아오지 않는다."""
+    at = _at(seconds=30)
+    iid, sid = _chat(conn, at=at)
+    live = _agent((sid, "blocked"))
+    plainlist.refresh(conn, agents=live, now=NOW)
+    assert plainchat.get(conn, iid)["turn"] == "done"
+    plainchat._set(conn, iid, archived_at=_loc(_at(seconds=10)))
+    plainlist.refresh(conn, agents=live, now=NOW + dt.timedelta(minutes=2))
+    got = plainchat.get(conn, iid)
+    assert got["turn"] == "wait" and got["archived_at"]
 
 
 # ── 찾기 ────────────────────────────────────────────────────────────────────
@@ -497,7 +528,7 @@ def index(tmp_path, monkeypatch):
         for sid, lines in says.items():
             p = root / "-home-x" / f"{sid}.txt"
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text("".join(f"{_utc(at[0] if at else NOW)}\t{role}\t{" ".join(text.split())}\n" for role, text, *at in lines), encoding="utf-8")
+            p.write_text("".join(f"{_utc(at[0] if at else NOW)}\t{role}\t{' '.join(text.split())}\n" for role, text, *at in lines), encoding="utf-8")
         sync_index(["talk"])
     return go
 

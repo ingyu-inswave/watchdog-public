@@ -3,6 +3,8 @@
 이슈로 바꾸기와 되돌리기(`promote`·`unpromote`)는 tests/test_plain_promote.py 가 잰다. 화면 쪽 판단은 tests/test_plainops_js.py 다."""
 import datetime as dt
 import json
+import os
+import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -10,15 +12,22 @@ import urllib.request
 import pytest
 
 import console
+import dispatch
+import issue_file
 import issues
+import permask
 import plainchat
+import plaindiff
 import plainlist
+import plainoutside
+import sessguard
+import sessionwake
 import teampromote
 import test_plainlist as T
 import tracker
 from helpers import LiveConsole
 
-OPS = ("rename", "archive", "unarchive", "pin", "unpin", "seen")
+OPS = ("rename", "archive", "unarchive", "pin", "unpin", "seen", "delete")
 
 
 @pytest.fixture
@@ -114,7 +123,7 @@ def test_archive_and_back(conn, web):
         assert plainchat.get(conn, iid)["archived_at"] == ""
 
 
-@pytest.mark.parametrize("cols, word", [({"turn": "work"}, "일하는 중이거나"), ({"turn": "wait"}, "일하는 중이거나"),
+@pytest.mark.parametrize("cols, word", [({"turn": "work"}, "일하는 중인"),
                                         ({"hold_at": "2026-12-18T09:00:00"}, "보내려고 기다리는 글")])
 def test_archive_is_refused_while_busy_or_holding(conn, web, cols, word):
     iid, _sid = T._chat(conn, at=_ago(hours=1), rows=(), **{"turn_at": T._loc(_ago(minutes=1)), **cols})
@@ -134,7 +143,7 @@ def test_archive_reads_the_record_before_it_judges(conn, web):
     assert plainchat.get(conn, busy)["turn"] == "done"
     T._write(sid, [*T._turn("일", at), *T._turn("둘", now, say="", end=False)], now)
     code, obj = _post(web, busy, "archive")
-    assert code == 409 and "일하는 중이거나" in obj["error"]
+    assert code == 409 and "일하는 중인" in obj["error"]
 
 
 def test_archive_asks_for_sessions_only_when_needed(conn, web, agents):
@@ -159,3 +168,169 @@ def test_seen_clears_the_new_answer_mark_until_the_next_answer(conn, web):
     later = dt.datetime.now().replace(microsecond=0) + dt.timedelta(seconds=2)
     T._write(sid, [*T._turn("일", at), *T._turn("둘", later, say="새 답")], later)
     assert state() == "new"
+
+
+# ── 보관을 막는 권한 요청, 지우기(이슈 #20618) ───────────────────────────────
+
+GONE_TABLES = ("issue", "plain_chat", "issue_session_chat", "issue_log", "issue_file", "notification")
+
+
+def _count(conn, iid):
+    return {t: conn.execute(f"SELECT COUNT(*) FROM {t} WHERE {'id' if t == 'issue' else 'issue_id'}=?", (iid,)).fetchone()[0] for t in GONE_TABLES}
+
+
+def _full(conn, **kw):
+    """보관했고 글·로그·알림·첨부가 딸린 대화 → (번호, sid, 첨부 자리)."""
+    iid, sid = T._chat(conn, at=_ago(hours=1), **kw)
+    tracker.add_session_chat(conn, iid, sid, "m1", "socket", "보낸 글", [])
+    tracker.add_log(conn, iid, "기록 한 줄")
+    conn.execute("INSERT INTO notification(at, kind, title, issue_id) VALUES ('2026-12-22T09:00:00', 'reply', '답', ?)", (iid,))
+    issue_file.save(conn, iid, "a.txt", b"x")
+    conn.execute("UPDATE plain_chat SET archived_at='2026-12-22T09:00:00' WHERE issue_id=?", (iid,))
+    conn.commit()
+    return iid, sid, issue_file._dir(iid)
+
+
+@pytest.fixture
+def stops(monkeypatch):
+    class Calls(list):
+        terminal = ()
+    calls = Calls()
+    monkeypatch.setattr(sessguard, "terminal_bg", lambda bg, registry=None: bg in calls.terminal)
+    monkeypatch.setattr(dispatch, "stop_session", lambda bg: calls.append(bg) or (True, "stopped"))
+    return calls
+
+
+def test_archive_is_refused_while_a_permission_is_open(conn, web):
+    iid, sid = T._chat(conn, at=_ago(hours=1))
+    permask.open_request(conn, {"tool_name": "Bash", "tool_input": {"command": "rm x"}, "session_id": sid, "watch": True})
+    code, obj = _post(web, iid, "archive")
+    assert code == 409 and "답한 뒤에" in obj["error"] and plainchat.get(conn, iid)["archived_at"] == ""
+
+
+def test_delete_removes_the_talk_and_only_that_talk(conn, web, stops):
+    iid, sid, at = _full(conn)
+    other, _s, at2 = _full(conn)
+    before = _count(conn, other)
+    assert os.path.isdir(at) and min(_count(conn, iid).values()) == 1
+    assert _post(web, iid, "delete") == (200, {"ok": True, "id": iid})
+    assert set(_count(conn, iid).values()) == {0} and not os.path.exists(at)
+    assert _count(conn, other) == before and os.path.isdir(at2)
+    assert tracker.sessions_for(conn, iid), "세션 연결은 남는다 — 지우면 밖에서 연 세션으로 목록에 다시 선다"
+    assert not plainoutside.can(conn, sid)
+    assert _post(web, iid, "delete")[0] == 404 and stops == []
+
+
+def _live(conn, iid, sid, agents, **more):
+    bg = tracker.sessions_for(conn, iid)[0]["bg_id"] or sid[:8]
+    agents[bg] = {"id": bg, "sid": sid, "pid": 4242, "state": "done", **more}
+    return bg
+
+
+def test_delete_stops_its_own_live_session_first(conn, web, agents, stops):
+    iid, sid, _at = _full(conn)
+    bg = _live(conn, iid, sid, agents)
+    agents["ffffffff"] = {"id": "ffffffff", "sid": "ffffffff-0000-4000-8000-000000000000", "pid": 1, "state": "done"}
+    assert _post(web, iid, "delete")[0] == 200 and stops == [bg]
+
+
+def test_delete_leaves_sessions_that_are_not_only_its_own(conn, web, agents, stops):
+    shared, sid, _at = _full(conn)
+    _live(conn, shared, sid, agents)
+    issue = tracker.create(conn, "보통 이슈", size="S")
+    conn.execute("INSERT INTO issue_session(issue_id, tmux, claude_sid, bg_id, created) VALUES (?, '', ?, ?, '2026-12-22T09:00:00')", (issue, sid, sid[:8]))
+    out, sid2, _at = _full(conn)
+    _live(conn, out, sid2, agents)
+    conn.execute("UPDATE plain_chat SET nonce=? WHERE issue_id=?", ("out:" + sid2, out))
+    conn.commit()
+    assert [_post(web, i, "delete")[0] for i in (shared, out)] == [200, 200] and stops == []
+
+
+def test_delete_stops_an_outside_session_only_after_the_console_resumed_it(conn, web, agents, stops):
+    got = []
+    for terminal in (False, True):
+        iid, sid, _at = _full(conn)
+        bg = _live(conn, iid, sid, agents)
+        stops.terminal = (bg,) if terminal else ()
+        conn.execute("UPDATE plain_chat SET nonce=? WHERE issue_id=?", ("out:" + sid, iid))
+        conn.execute("UPDATE issue_session_chat SET mode='resume' WHERE issue_id=?", (iid,))
+        conn.commit()
+        assert _post(web, iid, "delete")[0] == 200
+        got.append((bg, terminal))
+    assert stops == [got[0][0]]                                     # 터미널에 켜져 있으면 두고 지운다
+
+
+def test_nothing_is_put_away_while_a_message_is_on_its_way(conn, web, stops, monkeypatch):
+    """받아 둔 글이 있거나 보낸 글로 세션을 깨우는 중이면 보관도 지우기도 안 한다 — 뒤늦게 뜬 세션이 대화 없이 혼자 일한다. 일이 끝난 묵은
+    `waking` 행은 막지 않는다."""
+    waking = set()
+    monkeypatch.setattr(sessionwake, "running", lambda sid: sid in waking)
+    for state, wakes, ok in (("held", 0, False), ("after", 0, False), ("sched", 0, False), ("waking", 1, False), ("waking", 0, True)):
+        iid, sid, _at = _full(conn)
+        conn.execute("UPDATE issue_session_chat SET state=? WHERE issue_id=?", (state, iid))
+        conn.commit()
+        waking.update([sid] if wakes else [])
+        assert (_post(web, iid, "delete")[0] == 200) is ok, state
+        if not ok:
+            plainchat.unarchive(conn, iid)
+            assert _post(web, iid, "archive")[0] == 409, state
+    assert stops == []
+
+
+def test_delete_keeps_everything_when_the_session_cannot_be_stopped(conn, web, agents, monkeypatch):
+    iid, sid, at = _full(conn)
+    _live(conn, iid, sid, agents)
+    monkeypatch.setattr(sessguard, "terminal_bg", lambda bg: False)
+    before = _count(conn, iid)
+    monkeypatch.setattr(dispatch, "stop_session", lambda bg: (False, "안 꺼짐"))
+    code, obj = _post(web, iid, "delete")
+    assert code == 409 and "안 꺼짐" in obj["error"] and _count(conn, iid) == before and os.path.isdir(at)
+    def late(_bg):
+        raise subprocess.TimeoutExpired("claude", 15)
+    monkeypatch.setattr(dispatch, "stop_session", late)
+    code, obj = _post(web, iid, "delete")
+    assert code == 409 and "끄지 못해" in obj["error"] and _count(conn, iid) == before
+    monkeypatch.setattr(issues, "_launch_agents", lambda: None)
+    code, obj = _post(web, iid, "delete")
+    assert code == 409 and "읽지 못해" in obj["error"] and _count(conn, iid) == before
+
+
+def test_delete_stops_when_a_message_came_in_meanwhile(conn, web, agents, monkeypatch):
+    """세션을 끄는 사이 사람이 글을 보내면 보관이 풀린다 — 그 대화는 지우지 않는다."""
+    iid, sid, at = _full(conn)
+    _live(conn, iid, sid, agents)
+
+    def stop(_bg):
+        c = tracker.connect()
+        plainchat.unarchive(c, iid)
+        c.close()
+        return True, ""
+    monkeypatch.setattr(sessguard, "terminal_bg", lambda bg: False)
+    monkeypatch.setattr(dispatch, "stop_session", stop)
+    code, obj = _post(web, iid, "delete")
+    assert code == 409 and "보관한 대화만" in obj["error"] and min(_count(conn, iid).values()) == 1 and os.path.isdir(at)
+
+
+def test_delete_is_refused_unless_archived_quiet_and_still_a_talk(conn, web, stops):
+    def why(sql, *a):
+        iid, _sid, _at = _full(conn, rows=())
+        conn.execute(sql, (*a, iid))
+        conn.commit()
+        code, obj = _post(web, iid, "delete")
+        assert code == 409 and plainchat.get(conn, iid) and plaindiff.delete_panel(conn, iid)[0] == 409
+        return obj["error"]
+    assert "보관한 대화만" in why("UPDATE plain_chat SET archived_at='' WHERE issue_id=?")
+    assert "일하는 중인" in why("UPDATE plain_chat SET turn='work', turn_at=? WHERE issue_id=?", T._loc(_ago(minutes=1)))
+    assert "이슈 화면에서" in why("UPDATE issue SET kind='normal' WHERE id=?")
+    for state in ("approved", "waiting", "running"):
+        assert "머지 큐" in why("INSERT INTO merge_request(repo, branch, base, state, created, updated, issue_id) VALUES ('watchdog', 'b', 'main', ?,"
+                              " '2026-12-22T09:00:00', '2026-12-22T09:00:00', ?)", state)
+    assert stops == []
+
+
+def test_delete_panel_says_it_cannot_be_undone(conn):
+    iid, _sid, _at = _full(conn)
+    conn.execute("UPDATE issue SET title='<b>이름' WHERE id=?", (iid,))
+    conn.commit()
+    code, html = plaindiff.handle_panel(f"/talk/{iid}/delete", {})
+    assert code == 200 and "되돌릴 수 없다" in html and "&lt;b&gt;이름" in html and 'class="po-df"' in html and "세션은 꺼진다" in html

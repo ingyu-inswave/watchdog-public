@@ -13,20 +13,36 @@ import stageshell
 import ui
 
 _HEAD = r"""
-function El(){ this.hidden = true; this.listeners = {}; this.attrs = {}; }
+function El(){ this.hidden = true; this.listeners = {}; this.attrs = {}; this.style = {}; }
+El.prototype.setAttribute = function(k, v){ this.attrs[k] = String(v); };
+El.prototype.removeAttribute = function(k){ delete this.attrs[k]; };
 El.prototype.addEventListener = function(t, f){ (this.listeners[t] = this.listeners[t] || []).push(f); };
 El.prototype.click = function(){ var e = {prevented: false, preventDefault: function(){ this.prevented = true; }};
   (this.listeners.click || []).forEach(function(f){ f(e); }); return e; };
 El.prototype.getAttribute = function(k){ return this.attrs[k] === undefined ? null : this.attrs[k]; };
+function NameEl(){ El.call(this); this.textContent = ''; this.clientWidth = 85; this.attrs['data-app-host'] = 'PC-HOST';
+  Object.defineProperty(this, 'innerHTML', {set: function(){ throw new Error('innerHTML 로 넣었다'); }}); }
+NameEl.prototype = Object.create(El.prototype);
 function boot(opts){
   opts = opts || {};
-  var W = {posted: [], calls: [], loads: [], cell: new El(), tok: new El()};
+  var W = {posted: [], calls: [], loads: [], cell: new El(), cons: new El(), nm: new NameEl(), tok: new El(), ro: [], mo: []};
   W.tok.attrs['data-token'] = opts.token === undefined ? 'tk-1' : opts.token;
   var doc = {readyState: opts.ready || 'complete', listeners: {},
     querySelector: function(s){
       if (s === '[data-token]') return opts.noToken ? null : W.tok;
       if (s === '[data-app-settings]') return opts.noCell ? null : W.cell;
+      if (s === '[data-app-consoles]') return opts.noCons ? null : W.cons;
+      if (s === '[data-app-name]') return opts.noName ? null : W.nm;
+      if (opts.lay && opts.lay.stage) { var g = lay.stage;
+        if (s === 'nav.sg-faces') return g.faces || null;
+        if (s === '#sg-head') return g.head; if (s === '#sg-sum') return g.sum; }
+      if (opts.lay && opts.lay.top && s === '.top') return opts.lay.top;
+      if (opts.lay && opts.lay.row && s === '[data-app-name-room]') return opts.lay.row;
       return null; },
+    getElementById: function(i){ var g = opts.lay && opts.lay.stage; if (!g) return null; return i === 'sg-head' ? g.head : i === 'sg-sum' ? g.sum : null; },
+    documentElement: {clientWidth: opts.vw || 390},
+    body: {classList: {s: {}, contains: function(c){ return !!this.s[c]; }, toggle: function(c, v){ this.s[c] = v; }}},
+    createRange: function(){ return {selectNodeContents: function(e){ this.e = e; }, getClientRects: function(){ return this.e.lines || []; }}; },
     addEventListener: function(t, f){ (this.listeners[t] = this.listeners[t] || []).push(f); }};
   var win = {}, top = win;
   /* 앱은 맨 위 창에만 심는다 — `framed` 면 이 문서는 칸(iframe)이고 `wdNative`·다리는 위층 창의 것이다. `foreign` 은 다른 출처의 위층(읽으면 던진다) */
@@ -37,6 +53,11 @@ function boot(opts){
   if (!opts.noRN) top.ReactNativeWebView = {postMessage: function(m){ if (this !== top.ReactNativeWebView) throw new Error('this'); W.posted.push(JSON.parse(m)); }};
   if (opts.foreign) win.top = new Proxy({}, {get: function(){ throw new Error('SecurityError'); }, has: function(){ throw new Error('SecurityError'); }});
   W.top = top;
+  var lay = opts.lay; W.lay = lay;
+  if (opts.cell) W.nm.attrs['data-app-cell'] = '';
+  if (opts.shell || opts.cell) { var sh = opts.shell || {}; top.document = {getElementById: function(){ return sh.head || null; }, querySelector: function(){ return sh.label || null; }}; }
+  if (opts.room !== undefined) W.nm.clientWidth = opts.room;
+  if (opts.unrendered) W.nm.getClientRects = function(){ return []; };
   win.addEventListener = function(t, f){ W.loads.push([t, f]); };
   W.fetch = function(url, o){
     W.calls.push({url: url, o: o});
@@ -50,6 +71,17 @@ function boot(opts){
   new Function('window', 'document', 'fetch', SRC)(win, doc, W.fetch);
   return W;
 }
+globalThis.getComputedStyle = function(){ return {paddingRight: '0px', position: 'static'}; };
+globalThis.ResizeObserver = function(cb){ this.cb = cb; (globalThis.__ro = globalThis.__ro || []).push(this); this.observe = function(){}; };
+globalThis.MutationObserver = function(cb){ this.cb = cb; (globalThis.__mo = globalThis.__mo || []).push(this); this.observe = function(){}; };
+/* 상자 가짜 — r = [left, top, right, bottom], 안 그려진 것은 getClientRects 가 빈다 */
+function Box(r, o){ El.call(this); o = o || {}; this.hidden = false; this.r = r; this.gone = !!o.gone; this.lines = o.line ? [box(o.line)] : []; this.cls = o.cls || ''; this.children = []; this.lastElementChild = null;
+  var me = this; this.classList = {contains: function(c){ return me.cls.split(' ').indexOf(c) >= 0; }}; }
+Box.prototype = Object.create(El.prototype);
+function box(r){ return {left: r[0], top: r[1], right: r[2], bottom: r[3], width: r[2] - r[0], height: r[3] - r[1]}; }
+Box.prototype.getBoundingClientRect = function(){ return box(this.r); };
+Box.prototype.getClientRects = function(){ return this.gone ? [] : [box(this.r)]; };
+function faces(r, last){ var f = new Box(r); var l = new Box(last); f.lastElementChild = l; return f; }
 function flush(){ return new Promise(function(r){ setImmediate(r); }).then(function(){ return new Promise(function(r){ setImmediate(r); }); }); }
 """
 
@@ -205,3 +237,325 @@ def test_plain_page_gets_the_bridge_from_the_bundle_only():
     out = ui.page("x", "본문", active="/issues")
     out = out.decode() if isinstance(out, bytes) else out
     assert ui.SHELL_JS_URL in out and "/assets/appbridge" not in out
+
+
+# ── 어느 관제소인가(이슈 #20594 판 2 Task 5) — `many` 일 때만 이름이 서고 「관제소 바꾸기」가 선다 ───────────────
+
+_NM = "console.log(JSON.stringify({hidden: W.nm.hidden, text: W.nm.textContent, clicks: (W.nm.listeners.click || []).length}));"
+
+
+def test_many_puts_the_name_in_the_head_as_a_label_nobody_presses():
+    out = _run("var W = boot({native: {v: 1, many: true, name: '사무실 타워'}});" + _NM)
+    assert out == {"hidden": False, "text": "사무실 타워", "clicks": 0}
+
+
+def test_a_long_name_is_cut_after_eight_letters():
+    out = _run("var W = boot({native: {v: 1, many: true, name: '가나다라마바사아자차'}});" + _NM)
+    assert out["text"] == "가나다라마바사아…"
+    out = _run("var W = boot({native: {v: 1, many: true, name: '가나다라마바사아'}});" + _NM)
+    assert out["text"] == "가나다라마바사아"                             # 딱 여덟이면 안 자른다
+
+
+@pytest.mark.parametrize("name", ["''", "'   '", "undefined", "5", "null"])
+def test_an_empty_or_odd_name_is_the_pc_name(name):
+    out = _run("var W = boot({native: {v: 1, many: true, name: %s}});" % name + _NM)
+    assert out == {"hidden": False, "text": "PC-HOST", "clicks": 0}
+
+
+def test_the_name_goes_in_as_text_never_markup():
+    out = _run("var W = boot({native: {v: 1, many: true, name: '<img src=x onerror=1>'}});" + _NM)      # innerHTML 로 넣으면 가짜 칸이 던진다
+    assert out["text"] == "<img src=x onerror=1>"[:8] + "…"
+
+
+@pytest.mark.parametrize("native", ["{v: 1}", "{v: 1, many: false, name: 'A'}", "{v: 1, many: 'true', name: 'A'}", "{v: 1, many: 1, name: 'A'}"])
+def test_without_many_nothing_new_shows(native):
+    """관제소가 하나인 사람(과 판 1 앱)에게는 이름도 「관제소 바꾸기」도 없다 — `many` 가 참(true)일 때만이다."""
+    out = _run("var W = boot({native: %s});" % native + "console.log(JSON.stringify({name: W.nm.hidden, text: W.nm.textContent, cons: W.cons.hidden, clicks: (W.cons.listeners.click || []).length}));")
+    assert out == {"name": True, "text": "", "cons": True, "clicks": 0}
+
+
+def test_many_stands_the_switch_cell_and_press_posts_consoles():
+    out = _run("var W = boot({native: {v: 1, many: true, name: 'A'}}); var e = W.cons.click();"
+               "console.log(JSON.stringify({hidden: W.cons.hidden, posted: W.posted, prevented: e.prevented, settings: W.cell.hidden}));")
+    assert out == {"hidden": False, "posted": [{"wd": 1, "name": "consoles"}], "prevented": True, "settings": False}
+
+
+def test_a_page_without_the_label_or_the_cell_does_not_throw():
+    out = _run("var W = boot({native: {v: 1, many: true, name: 'A'}, noName: true, noCons: true}); console.log(JSON.stringify(W.posted));")
+    assert out == []
+
+
+def test_the_label_and_cell_wait_for_a_late_wdnative():
+    out = _run("var W = boot({ready: 'loading'}); W.win.wdNative = {v: 1, many: true, name: 'B'}; var l = W.doc.listeners.DOMContentLoaded || [];"
+               "l.forEach(function(f){ f(); });" + _NM.replace("clicks:", "cons: W.cons.hidden, clicks:"))
+    assert out == {"hidden": False, "text": "B", "cons": False, "clicks": 0}
+
+
+def test_the_label_is_filled_once_even_if_start_runs_twice():
+    out = _run("var W = boot({native: {v: 1, many: true, name: 'A'}, ready: 'loading'}); var l = W.doc.listeners.DOMContentLoaded || [];"
+               "l.forEach(function(f){ f(); });" "console.log(JSON.stringify({clicks: (W.cons.listeners.click || []).length}));")
+    assert out == {"clicks": 1}
+
+
+# ── 맨 위 문서의 자리: 이름표는 보통 화면 머리와 폰 단계 껍데기 머리에만 있다(처음엔 감춘다) ────────────────
+
+def _plain(**kw):
+    out = ui.page("x", "본문", active="/issues", **kw)
+    return out.decode() if isinstance(out, bytes) else out
+
+
+def test_the_plain_page_head_carries_a_hidden_name_label_and_the_switch_cell(monkeypatch):
+    monkeypatch.setattr(ui.socket, "gethostname", lambda: "pc-<1>")
+    out = _plain()
+    label = re.findall(r'<span class="appname"[^>]*></span>', out)
+    assert len(label) == 1 and " hidden>" in label[0] and 'data-app-host="pc-&lt;1&gt;"' in label[0]
+    assert out.index('<div class="top"') < out.index("data-app-name") < out.index("</h1>") + 400          # 머리 줄 안, 제목 뒤다
+    assert re.search(r'<button type="button" class="fabact fabapp" data-app-consoles hidden>[^<]*<[^>]*>dns</[^>]*><span class="fabn">관제소 바꾸기</span></button>', out)
+
+
+def test_the_stage_shell_carries_the_label_outside_the_head_as_a_direct_child_of_the_body():
+    """첫 단계는 `#sg-head` 가 `display:none` 이라 머리 안에 두면 안 보인다 — 머리 밖 `</header>` 바로 뒤에 선다."""
+    out = stageshell.render_shell("/issues", stamp=("b", 1))
+    head = re.search(r'<header id="sg-head">.*?</header>', out, re.S).group(0)
+    assert "data-app-name" not in head
+    assert re.search(r'</header><span class="appname" data-app-name data-app-host="[^"]*" hidden></span>', out)
+    assert out.count("data-app-name") == 1
+
+
+def test_golden_normalisation_does_not_swallow_an_empty_host():
+    """골든이 PC 이름을 `HOST` 로 바꿔 견주되, 이름이 빈 글이면 차이로 남게 `+`(한 글자 이상)로 읽는다."""
+    for f in ("tests/test_my_menu_golden.py", "tests/test_personal_menu_golden.py"):
+        src = open(f, encoding="utf-8").read()
+        assert "data-app-host=\"[^\"]+\"" in src and "data-app-host=\"[^\"]*\"" not in src, f
+
+
+def test_a_stage_cell_draws_its_own_cell_label_and_a_desk_slot_none(monkeypatch):
+    """폰 단계 칸 문서는 머리를 감추므로 이름표를 `data-app-cell` 꼴로 몸 끝에 따로 싣는다(머리 안에는 안 싣는다). 데스크톱 칸·보통 화면은 그 꼴이 아니다."""
+    monkeypatch.setattr(ui, "stage_slot_on", lambda: True)
+    out = _plain()
+    assert len(re.findall(r'<span class="appname"[^>]*data-app-cell[^>]*hidden></span>', out)) == 1 and out.count("data-app-name") == 1
+    assert "data-app-name" not in re.search(r'<div class="top".*?</h1>', out, re.S).group(0)
+    monkeypatch.undo()
+    assert "data-app-cell" not in _plain() and "data-app-name" in _plain()
+    ui.set_slot(True)
+    try:
+        assert "data-app-name" not in _plain()
+    finally:
+        ui.set_slot(False)
+
+
+def test_the_label_is_not_a_button_or_a_link_and_the_css_holds_its_height():
+    assert "<button" not in re.search(r'<span class="appname".*?</span>', _plain()).group(0) and "<a " not in re.search(r'<span class="appname".*?</span>', _plain()).group(0)
+    css = ui.shell_css() if callable(getattr(ui, "shell_css", None)) else open("web/shell.css", encoding="utf-8").read()
+    rule = re.search(r"\.appname\{[^}]*\}", css).group(0)
+    assert "pointer-events:none" in rule and "white-space:nowrap" in rule
+    assert "max-width:92px" in rule and "flex:1 1 0" in rule                              # 폭 0 으로 셈해 줄바꿈을 안 만든다 — 남은 자리만큼만 선다
+
+
+def test_a_head_without_room_for_three_letters_shows_no_label():
+    """남은 자리가 모자란 머리(이슈 화면 탭 줄)에서는 글자 한두 개만 비치므로 감춘다."""
+    out = _run("var W = boot({native: {v: 1, many: true, name: 'A'}, room: 8});" + _NM)
+    assert out["hidden"] is True
+    out = _run("var W = boot({native: {v: 1, many: true, name: 'A'}, room: 40});" + _NM)
+    assert out["hidden"] is False and out["text"] == "A"
+
+
+def test_the_label_is_measured_again_when_the_window_changes():
+    out = _run("var W = boot({native: {v: 1, many: true, name: 'A'}, room: 8}); var a = W.nm.hidden; W.nm.clientWidth = 90;"
+               "W.loads.filter(function(l){ return l[0] === 'resize'; }).forEach(function(l){ l[1](); });"
+               "console.log(JSON.stringify({before: a, after: W.nm.hidden}));")
+    assert out == {"before": True, "after": False}
+
+
+def test_a_label_in_a_head_not_drawn_yet_is_left_standing():
+    """폰 단계 껍데기 머리는 첫 단계에서 `display:none` 이다 — 그때 재면 폭이 0 이라 감추면 둘째 단계에서도 못 본다."""
+    out = _run("var W = boot({native: {v: 1, many: true, name: 'A'}, room: 0, unrendered: true});" + _NM)
+    assert out["hidden"] is False
+
+
+# ── 자리 잰다: 폰 단계 껍데기 첫 단계(머리 없음)와 보통 화면 이슈 탭 머리(이슈 #20594 판 2 고침 1회차) ──────────────
+
+_ST = ("var W = boot({native: {v: 1, many: true, name: %s}, vw: %d, lay: {stage: {head: new Box([0, 0, %d, 56], {gone: %s}), "
+       "faces: faces([0, 0, %d, 40], %s), sum: %s}}});")
+_OUT = ("console.log(JSON.stringify({hidden: W.nm.hidden, nm: W.nm.attrs['data-nm'] || '', top: W.nm.style.top, right: W.nm.style.right, "
+        "max: W.nm.style.maxWidth, lh: W.nm.style.lineHeight, mark: !!W.doc.body.classList.s['sg-nm']}));")
+
+
+def _stage(vw, last_right, name="'사무실 타워 관제소'", head_gone="true", sum_="null"):
+    return _run(_ST % (name, vw, vw, head_gone, vw, f"[0, 0, {last_right}, 40]", sum_) + _OUT)
+
+
+def test_first_stage_step_puts_the_name_at_the_right_end_of_the_tab_row():
+    """첫 단계는 머리 줄이 없다 — 면 줄(탭 줄)의 마지막 탭 오른쪽 남는 자리에 선다(390 에서 남는 80px 남짓)."""
+    out = _stage(390, 300)
+    assert out["hidden"] is False and out["nm"] == "ab"
+    assert out["top"] == "0px" and out["lh"] == "40px"                       # 탭 줄과 같은 높이·세로 가운데
+    assert out["right"] == "8px" and out["max"] == "74px"                    # 390 − 8 − 300 − 8
+    assert out["mark"] is False                                              # 머리 몫의 비킴을 안 단다
+
+
+def test_first_stage_step_at_360_still_shows_when_two_letters_fit():
+    out = _stage(360, 322)                                                   # 남는 자리 22px — 두 글자 폭(26) 못 미침 → 감춘다
+    assert out["hidden"] is True
+    out = _stage(360, 315)                                                   # 29px — 두 글자와 말줄임이 든다
+    assert out["hidden"] is False and out["max"] == "29px"
+
+
+def test_a_full_tab_row_falls_back_to_the_right_end_of_the_summary_line():
+    s = "(function(){var e = new Box([0, 40, 390, 64]); e.lines = [box([16, 44, 270, 60])]; return e; })()"
+    out = _stage(390, 380, sum_=s)                                           # 탭 줄은 찼다(남는 2px)
+    assert out["hidden"] is False and out["nm"] == "ab"
+    assert out["top"] == "44px" and out["lh"] == "16px"                      # 요약 글줄과 같은 높이
+    assert out["right"] == "16px" and out["max"] == "96px"                   # 390 − 16 − 270 − 8
+
+
+def test_no_tab_row_and_no_summary_means_no_label():
+    """결정·머지 큐·현황 처럼 첫 단계에 줄이 하나도 없는 화면에는 이름표를 놓을 자리가 없다 — 새 줄을 만들지 않는다."""
+    out = _run("var W = boot({native: {v: 1, many: true, name: 'A'}, vw: 390, lay: {stage: {head: new Box([0, 0, 390, 56], {gone: true}), faces: null, sum: null}}});" + _OUT)
+    assert out["hidden"] is True
+
+
+def test_with_the_head_standing_the_label_is_the_heads_and_the_title_gives_way():
+    out = _stage(390, 300, head_gone="false")
+    assert out["hidden"] is False and out["nm"] == "head" and out["top"] == "" and out["max"] == "" and out["mark"] is True
+
+
+@pytest.mark.parametrize("name,width", [("'집'", 360), ("'회사'", 360), ("'집'", 390), ("'회사'", 390)])
+def test_a_short_name_is_whole_where_the_room_is_given(name, width):
+    out = _stage(width, 315 if width == 360 else 300, name=name)
+    assert out["hidden"] is False and int(out["max"][:-2]) >= 26
+
+
+# 보통 화면 이슈 탭 머리 — 탭 줄(.wf-tabs)·같은 줄의 칩(.topscope)·요약 줄(.sub)
+def _top(vw, tabs, chip, sub_line, extra=""):
+    kids = [f"new Box({tabs}, {{cls: 'wf-tabs'}})"]
+    if chip:
+        kids.append(f"new Box({chip}, {{cls: 'topscope'}})")
+    kids.append(f"new Box([0, 100, {vw - 12}, 120], {{cls: 'sub', line: {sub_line}}})")
+    return _run("var T = new Box([12, 0, %d, 120]); T.children = [%s]; var W = boot({native: {v: 1, many: true, name: '사무실 타워 관제소'}, vw: %d, lay: {top: T}});" % (vw - 12, ", ".join(kids), vw) + _OUT.replace("mark: !!W.doc.body.classList.s['sg-nm']", "mark: 0"))
+
+
+def test_plain_issue_head_at_360_puts_the_name_at_the_right_end_of_the_tab_row():
+    out = _top(360, "[16, 9, 269, 59]", None, "[12, 102, 280, 118]")           # 칩은 다음 줄로 내려가 탭 줄 오른쪽이 비었다
+    assert out["hidden"] is False and out["nm"] == "ab" and out["top"] == "9px" and out["lh"] == "50px"
+    assert out["right"] == "0px" and out["max"] == "71px"                          # 348 − 269 − 8
+
+
+def test_plain_issue_head_at_390_goes_to_the_summary_line_when_the_chip_shares_the_tab_row():
+    out = _top(390, "[16, 9, 269, 59]", "[277, 12, 362, 50]", "[12, 102, 270, 118]")      # 칩이 같은 줄을 차지해 탭 줄 오른쪽엔 8px 만 남는다
+    assert out["hidden"] is False and out["nm"] == "ab" and out["top"] == "102px" and out["lh"] == "16px"
+    assert out["max"] == "100px"                                                    # 378 − 270 − 8
+
+
+def test_plain_issue_head_with_no_room_anywhere_shows_nothing():
+    out = _top(390, "[16, 9, 269, 59]", "[277, 12, 362, 50]", "[12, 102, 372, 118]")
+    assert out["hidden"] is True
+
+
+# 값이 바뀌거나 머리 안이 늦게 바뀔 때
+
+def test_pageshow_from_the_bfcache_reads_wdnative_again():
+    out = _run("var W = boot({native: {v: 1, many: true, name: '처음'}}); var first = W.nm.textContent;"
+               "W.top.wdNative = {v: 1, many: true, name: '바뀜'}; W.loads.filter(function(l){ return l[0] === 'pageshow'; }).forEach(function(l){ l[1]({persisted: true}); });"
+               "var second = W.nm.textContent;"
+               "W.top.wdNative = {v: 1, many: false, name: '바뀜'}; W.loads.filter(function(l){ return l[0] === 'pageshow'; }).forEach(function(l){ l[1]({persisted: true}); });"
+               "console.log(JSON.stringify({first: first, second: second, nameHidden: W.nm.hidden, consHidden: W.cons.hidden, listeners: (W.cons.listeners.click || []).length}));")
+    assert out == {"first": "처음", "second": "바뀜", "nameHidden": True, "consHidden": True, "listeners": 1}
+
+
+def test_pageshow_brings_them_back_when_many_turns_true_again_without_a_second_click_listener():
+    out = _run("var W = boot({native: {v: 1, many: false}}); var a = [W.nm.hidden, W.cons.hidden]; W.top.wdNative = {v: 1, many: true, name: 'B'};"
+               "W.loads.filter(function(l){ return l[0] === 'pageshow'; }).forEach(function(l){ l[1]({persisted: true}); });"
+               "W.loads.filter(function(l){ return l[0] === 'pageshow'; }).forEach(function(l){ l[1]({persisted: true}); });"
+               "console.log(JSON.stringify({a: a, name: W.nm.hidden, cons: W.cons.hidden, text: W.nm.textContent, n: (W.cons.listeners.click || []).length}));")
+    assert out == {"a": [True, True], "name": False, "cons": False, "text": "B", "n": 1}
+
+
+_CHANGED = "W.loads.filter(function(l){ return l[0] === 'wdnative'; }).forEach(function(l){ l[1]({}); });"
+
+
+def test_the_app_own_event_reads_wdnative_again_without_a_fake_pageshow():
+    """앱은 뜬 문서의 값을 갈아 끼우고 `wdnative` 를 쏜다 — `pageshow` 를 흉내 내면 다른 화면의 듣개(열린 예약 창 닫기)까지 깨운다."""
+    out = _run("var W = boot({native: {v: 1, many: true, name: '처음'}}); var first = W.nm.textContent;"
+               "W.top.wdNative = {v: 1, many: true, name: '바뀜'};" + _CHANGED + "var second = W.nm.textContent;"
+               "W.top.wdNative = {v: 1, many: false, name: '바뀜'};" + _CHANGED +
+               "console.log(JSON.stringify({first: first, second: second, nameHidden: W.nm.hidden, consHidden: W.cons.hidden, listeners: (W.cons.listeners.click || []).length}));")
+    assert out == {"first": "처음", "second": "바뀜", "nameHidden": True, "consHidden": True, "listeners": 1}
+
+
+def test_a_value_that_arrives_after_the_first_document_still_brings_the_cells_up():
+    out = _run("var W = boot({}); var a = [W.cell.hidden, W.cons.hidden]; W.top.wdNative = {v: 1, many: true, name: 'B'};" + _CHANGED +
+               "console.log(JSON.stringify({a: a, cell: W.cell.hidden, cons: W.cons.hidden, text: W.nm.textContent, link: typeof W.win.wdAppLink}));")
+    assert out == {"a": [True, True], "cell": False, "cons": False, "text": "B", "link": "function"}
+
+
+def test_the_event_is_handed_down_to_frames_and_a_foreign_frame_does_not_stop_it():
+    out = _run("var W = boot({native: {v: 1, many: true, name: 'A'}}), got = []; function Ev(t){ this.type = t; }"
+               "W.win[0] = new Proxy({}, {get: function(){ throw new Error('SecurityError'); }});"
+               "W.win[1] = {Event: Ev, dispatchEvent: function(e){ got.push(e.type); }}; W.win.length = 2;" + _CHANGED +
+               "console.log(JSON.stringify(got));")
+    assert out == ["wdnative"]
+
+
+def test_a_late_chip_in_the_head_is_measured_again_by_the_observers():
+    """늦게 서는 칩이 탭 줄 옆 자리를 먹으면(ResizeObserver·MutationObserver 가 알린다) 도로 감추고, 치워지면 다시 낸다."""
+    out = _run("var T = new Box([12, 0, 378, 120]); var tabs = new Box([16, 9, 269, 59], {cls: 'wf-tabs'}), chip = new Box([277, 12, 300, 50], {cls: 'topscope'}),"
+               "sub = new Box([0, 100, 378, 120], {cls: 'sub', line: [12, 102, 372, 118]}); T.children = [tabs, chip, sub];"
+               "var W = boot({native: {v: 1, many: true, name: 'A'}, vw: 390, lay: {top: T}}); var a = W.nm.hidden; chip.r = [277, 12, 372, 50];"
+               "(globalThis.__ro || []).forEach(function(o){ o.cb(); }); await new Promise(function(r){ setTimeout(r, 80); }); var b = W.nm.hidden;"
+               "chip.r = [277, 12, 280, 50]; (globalThis.__mo || []).forEach(function(o){ o.cb(); }); await new Promise(function(r){ setTimeout(r, 80); });"
+               "console.log(JSON.stringify({a: a, b: b, c: W.nm.hidden, ro: (globalThis.__ro || []).length > 0, mo: (globalThis.__mo || []).length > 0}));")
+    assert out == {"a": False, "b": True, "c": False, "ro": True, "mo": True}
+
+
+# ── 폰 단계 칸 문서: 첫 단계에 줄이 없는 화면(결정·머지 큐)은 제 쪽의 표지 줄(data-app-name-room)에 놓는다 ───────────────
+
+def _cell(vw, last_right, name="'사무실 타워 관제소'", many="true", shell="", row_lines=None):
+    lines = row_lines or f"[box([20, 10, {vw - 20}, 60]), box([20, 70, 60, 110]), box([70, 70, 200, 110]), box([210, 70, {last_right}, 110])]"
+    return _run("var row = new Box([0, 0, %d, 140]); row.lines = %s;"
+                "var W = boot({native: {v: 1, many: %s, name: %s}, framed: true, cell: true, vw: %d, lay: {row: row}%s});" % (vw, lines, many, name, vw, shell)
+                + _OUT.replace("mark: !!W.doc.body.classList.s['sg-nm']", "mark: 0"))
+
+
+def test_a_cell_page_puts_the_name_at_the_right_end_of_its_marked_chip_row():
+    out = _cell(390, 295)
+    assert out["hidden"] is False and out["nm"] == "ab"
+    assert out["top"] == "70px" and out["lh"] == "40px"                  # 위쪽 입력 줄이 아니라 마지막 줄(칩 줄)에 겹쳐 선다
+    assert out["right"] == "0px" and out["max"] == "87px"                # 390 − 295 − 8
+
+
+def test_a_cell_page_at_360_with_short_and_long_names():
+    out = _cell(360, 295, name="'집'")
+    assert out["hidden"] is False and out["max"] == "57px"
+    assert _cell(360, 295)["hidden"] is False
+
+
+def test_a_cell_page_with_less_than_two_letters_of_room_shows_nothing():
+    assert _cell(390, 366)["hidden"] is True                              # 남는 16px
+
+
+def test_a_cell_page_shows_no_name_unless_many_is_true():
+    assert _cell(390, 295, many="false")["hidden"] is True
+    assert _cell(390, 295, many="'true'")["hidden"] is True
+
+
+def test_a_cell_page_leaves_the_name_to_the_shell_head_or_the_shell_label():
+    """껍데기 머리가 서 있거나(둘째 단계) 껍데기가 이미 이름을 보이면 칸 문서는 안 놓는다 — 이름은 하나만 보인다."""
+    assert _cell(390, 295, shell=", shell: {head: new Box([0, 0, 390, 56])}")["hidden"] is True
+    assert _cell(390, 295, shell=", shell: {label: new Box([300, 0, 380, 40])}")["hidden"] is True
+    assert _cell(390, 295, shell=", shell: {head: new Box([0, 0, 390, 56], {gone: true})}")["hidden"] is False
+
+
+def test_a_cell_page_without_a_marked_row_or_with_a_hidden_one_shows_nothing():
+    out = _run("var W = boot({native: {v: 1, many: true, name: 'A'}, framed: true, cell: true, vw: 390, lay: {}});" + _OUT.replace("mark: !!W.doc.body.classList.s['sg-nm']", "mark: 0"))
+    assert out["hidden"] is True
+    out = _run("var row = new Box([0, 0, 390, 40], {gone: true}); var W = boot({native: {v: 1, many: true, name: 'A'}, framed: true, cell: true, vw: 390, lay: {row: row}});"
+               + _OUT.replace("mark: !!W.doc.body.classList.s['sg-nm']", "mark: 0"))
+    assert out["hidden"] is True
+
+
+def test_a_cell_page_name_is_hidden_again_on_pageshow_when_many_goes_false():
+    out = _run("var row = new Box([0, 0, 390, 140]); row.lines = [box([20, 70, 60, 110])]; var W = boot({native: {v: 1, many: true, name: 'A'}, framed: true, cell: true, vw: 390, lay: {row: row}});"
+               "var a = W.nm.hidden; W.top.wdNative = {v: 1, many: false}; W.loads.filter(function(l){ return l[0] === 'pageshow'; }).forEach(function(l){ l[1]({persisted: true}); });"
+               "console.log(JSON.stringify({a: a, b: W.nm.hidden}));")
+    assert out == {"a": False, "b": True}

@@ -986,6 +986,42 @@ def test_session_answer_does_not_promote(tmp_path, monkeypatch, srv, registry):
         conn.close()
 
 
+@pytest.mark.parametrize("moved", [True, False])
+def test_direction_and_approvals_follow_the_promotion(tmp_path, monkeypatch, srv, registry, moved):
+    """방향과 승인(이슈 #20611)이 새 번호로 간다 — 방향은 새 행이 생기는 순간 이미 있다(뒤의 옮기기가 깨져도 막이가 선다)."""
+    import decisions
+    import launchmode
+    conn = _console(tmp_path, monkeypatch, srv)
+    try:
+        iid, _ = _piled(conn)
+        conn.execute("UPDATE issue SET launch_mode='review' WHERE id=?", (iid,))
+        text, hints = decisions.compose_approve("merge", bg=["목록이 두 벌로 뜨던 것을 고쳤다"], goal="목록을 한 벌로 만든다")
+        assert hints == []
+        done = launchmode.ask(conn, iid, text, kind="merge", repo="edge", branch="a")
+        tracker.answer_decision(conn, done, answer="승인한다", answer_opt=1, by="user")
+        conn.execute("INSERT INTO launch_ok(issue_id, kind, repo, branch, did, tip, at) VALUES(?, 'merge', 'edge', 'a', ?, '', ?)",
+                     (iid, done, tracker._now()))
+        conn.commit()
+        waits = launchmode.ask(conn, iid, text, kind="merge", repo="edge", branch="b")
+        if not moved:
+            monkeypatch.setattr(teampromote, "_move_launch", lambda *a: None)
+        new = teampromote.promote(conn, iid)
+        assert tracker.get(conn, new)["launch_mode"] == "review"
+        assert launchmode.refusal(conn, new, "edge", "b")
+        if not moved:
+            assert launchmode.refusal(conn, new, "edge", "a")
+            return
+        assert launchmode.refusal(conn, new, "edge", "a") == ""
+        new_done, new_waits = (teampromote._mapped(conn, "decision", d) for d in (done, waits))
+        assert [tuple(r) for r in conn.execute("SELECT issue_id, did FROM launch_ok")] == [(new, new_done)]
+        assert sorted(tuple(r) for r in conn.execute("SELECT issue_id, did FROM launch_ask")) == sorted(
+            [(new, new_done), (new, new_waits)])
+        card = tracker.get_decision(conn, new_waits)
+        assert card["state"] == "open" and len(tracker.decision_options(card)) == 2 and "저장소의 b 브랜치" in card["body"]
+    finally:
+        conn.close()
+
+
 def test_answer_other_option_does_not_promote(tmp_path, monkeypatch, srv, registry):
     conn, iid, events = _ask_setup(tmp_path, monkeypatch, srv)
     try:

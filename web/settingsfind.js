@@ -5,7 +5,11 @@
    - 필터가 걸린 동안 카드와 칸을 등급 차례로 세운다(CSS `order` — DOM 차례, 곧 폼 제출 차례는 그대로). 안 맞은 것은 `data-wd-fout` 로만
      숨어 폼에 남는다. 착지한 칸(뿌리 `data-at`)·저장이 거절한 칸(`.set-bad`)·저장 줄이 데려간 칸(`show`)은 늘 보인다.
    - 절로 가기: 1180px 이상은 왼쪽 절 목록의 지금 절로 초점, 그 밑은 그 목록을 복제한 판이다(폰은 아래에서 오르고, 마우스는 칸 밑에 선다).
-   - 밖에 내는 것: `window.wdSetFind = {apply(q, c), state(), show(칸 줄)}`. 거를 때마다 저장 줄(`window.wdSetBar`)을 다시 세게 한다. */
+   - 「팀이 정한 칸」(`t`, 이슈 #20575)은 팀에 이어진 콘솔에만 있다(뿌리 `data-t`) — 「공장값과 다름」과 한 번에 하나만 켜진다. 머리의 보기 단추
+     (`[data-tl]`)와 폰 「이 화면」 칸(`data-pact="team"`)도 같은 상태를 바꾼다. 켜진 동안에는 방금 풀어 되돌리기가 선 칸도 남는다.
+   - 「공장값과 다름」이 켜진 동안(이슈 #20509) `data-fkeep` 카드(「공장값 바꾸기」)는 맨 앞에 남고 맞은 수에는 안 든다. 방금 공장값을 따른 칸
+     (`.set-fac.done`)은 다시 거를 때까지 남는다 — 거기 「되돌리기」가 있다.
+   - 밖에 내는 것: `window.wdSetFind = {apply(q, c), state(), show(칸 줄), rerun()}`. 거를 때마다 저장 줄(`window.wdSetBar`)을 다시 세게 한다. */
 (function(){
   var root = document.querySelector('[data-set-root]'), main = root && root.querySelector('.set-main'),
       inp = root && root.querySelector('[data-set-find]');
@@ -14,7 +18,8 @@
   var FIELDS = ['data-fn', 'data-fk', 'data-fc', 'data-fo', 'data-fh'], STEP = 1000;
   var line = inp.closest('[data-wd-fline]'), bar = inp.closest('.set-find'), toc = root.querySelector('[data-set-toc]');
   var c = root.getAttribute('data-c') === '1', at = root.getAttribute('data-at') || '';
-  var pins = [], hits = [], last = null, seen = null, api = null;
+  var team = root.hasAttribute('data-t'), t = team && root.getAttribute('data-t') === '1', tall = root.querySelector('[data-tall]');
+  var pins = [], gone = [], hits = [], last = null, seen = null, api = null;
 
   function list(el, sel){ return Array.prototype.slice.call(el.querySelectorAll(sel)); }
   function comma(n){ return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
@@ -38,14 +43,20 @@
     }
     return r;
   }
-  function kept(x){ return (!!at && x.getAttribute('data-at') === at) || x.classList.contains('set-bad') || pins.indexOf(x) >= 0; }
+  function kept(x){ return (!!at && x.getAttribute('data-at') === at) || x.classList.contains('set-bad') || pins.indexOf(x) >= 0
+    || (t && !!x.querySelector('.tm.done')) || (c && gone.indexOf(x) < 0 && !!x.querySelector('.set-fac.done')); }
 
   function apply(q){
-    var ws = norm(q).split(' ').filter(Boolean), on = ws.length > 0 || c, shown = [], per = {}, all = painted(), n = 0;
+    var ws = norm(q).split(' ').filter(Boolean), on = ws.length > 0 || c || t, shown = [], per = {}, all = painted(), n = 0, key = (t ? 't' : c ? '1' : '0') + ws.join(' ');
+    /* 찾는 말이나 필터가 바뀌었다 — 방금 따른 칸을 붙들던 것은 여기까지다 */
+    if (seen !== key) gone = list(main, '.set-fac.done').map(function(x){ return x.closest('.set-row'); });
+    function pinned(card){ return c && card.hasAttribute('data-fkeep'); }
     cards().forEach(function(card, i){
       var best = null;
+      per[card.id] = 0;
+      if (pinned(card)) { out(card, false); card.style.order = '-1'; return; }
       itemsOf(card).forEach(function(x, j){
-        var r = rank(ws, x, card), hit = r !== null && (!c || x.hasAttribute('data-fd')), see = (hit || kept(x)) && !x.hidden;
+        var r = rank(ws, x, card), hit = r !== null && (!c || x.hasAttribute('data-fd')) && (!t || x.hasAttribute('data-ft')), see = (hit || kept(x)) && !x.hidden;
         if (!hit) r = FIELDS.length;
         if (x !== card) { out(x, on && !see); x.style.order = on ? String(r * STEP + j) : ''; }
         if (!see) return;
@@ -54,7 +65,6 @@
       });
       out(card, on && best === null);
       card.style.order = on && best !== null ? String(best * STEP + i) : '';
-      per[card.id] = 0;
       shown.forEach(function(h){ if (h.card === card) h.top = best; });
     });
     shown = shown.filter(function(h){ return !all || drawn(h.el); });           /* 데스크톱의 「폰」 카드는 CSS 로 숨는다 — 세지 않는다 */
@@ -62,30 +72,34 @@
     shown.forEach(function(h){ per[h.card.id]++; n++; });
     cards().forEach(function(card){
       var hn = card.querySelector('.set-hn');
-      if (hn) { hn.textContent = on ? comma(per[card.id]) + '건' : ''; hn.hidden = !on; }
+      if (hn) { hn.textContent = on ? comma(per[card.id]) + '건' : ''; hn.hidden = !on || pinned(card); }
     });
     tocLinks().forEach(function(a){
-      var id = a.getAttribute('data-toc'), k = per[id] || 0, tn = a.querySelector('.set-tn'), el = document.getElementById(id);
-      out(a, on && !k);
-      if (tn) { tn.textContent = on ? comma(k) : ''; tn.hidden = !on; }
+      var id = a.getAttribute('data-toc'), k = per[id] || 0, tn = a.querySelector('.set-tn'), el = document.getElementById(id), pin = !!el && pinned(el);
+      out(a, on && !k && !pin);
+      if (tn) { tn.textContent = on ? comma(k) : ''; tn.hidden = !on || pin; }
       if (el && !el.hasAttribute('data-card')) out(el, on);                       /* 못 읽은 카드(한 줄 대역)는 항목이 없다 */
     });
     if (on) main.setAttribute('data-filtering', ''); else main.removeAttribute('data-filtering');
     hits = shown;
     /* 내려 읽다가 거르면 가장 잘 맞은 칸이 화면 위쪽 밖에 있다 — 목록 머리로 올린다 */
-    var key = (c ? '1' : '0') + ws.join(' ');
     if (seen !== null && seen !== key && main.getBoundingClientRect().top < 0) window.scrollTo(0, (window.scrollY || 0) + main.getBoundingClientRect().top);
     seen = key;
+    if (team) {
+      /* 팀 칸 보기는 고치러 오는 자리라 바꾼 칸이 없어도 저장 줄이 선다(web/settings.css) */
+      if (t && n) main.setAttribute('data-team', ''); else main.removeAttribute('data-team');
+      if (tall) tall.hidden = !(t && !n && !ws.length);                         /* 빈 보기의 다음 동작 「전체 보기」 */
+    }
     if (window.wdSetBar) window.wdSetBar();
     watch();
-    last = {n: n, on: c};
-    if (!n && !ws.length && c) last.zero = '공장값과 다른 항목이 없다';
+    last = {n: n, on: c || t};
+    if (!n && !ws.length && (c || t)) last.zero = t ? '팀이 정한 칸이 없다' : '공장값과 다른 항목이 없다';
     return last;
   }
 
   /* ── 값 칸으로 ── */
   function ctl(x){
-    if (!x.hasAttribute('data-item')) return x.querySelector('.set-v select') || x.querySelector('.set-v input') || x;
+    if (!x.hasAttribute('data-item')) return x.querySelector('.set-v select') || x.querySelector('.set-v input') || x.querySelector('.tm-b') || x;      /* 잠긴 칸은 팀 줄 */
     var l = list(x, 'a[href]').concat(list(x, 'button'), list(x, 'input')).filter(function(e){ return e.type !== 'hidden' && !e.disabled && drawn(e); });
     return l[0] || x;
   }
@@ -233,11 +247,12 @@
   if (pact) pact.addEventListener('click', openToc);
 
   /* ── 칸·메뉴 잇기 ── */
-  /* 주소 — `q`·`c` 만 남긴다. 착지 열쇠(`at`)와 저장 알림(`done`)은 한 번 쓰고 뗀다(새로 읽을 때 또 데려가거나 또 알리지 않게) */
+  /* 주소 — `q`·`c`·`t` 만 남긴다. 착지 열쇠(`at`)와 저장 알림(`done`)은 한 번 쓰고 뗀다(새로 읽을 때 또 데려가거나 또 알리지 않게) */
   function url(q){
     var u = window.wdFilter.withQ(location.pathname + location.search, q), i = u.indexOf('?'), path = i < 0 ? u : u.slice(0, i);
-    var ps = (i < 0 ? '' : u.slice(i + 1)).split('&').filter(function(p){ return p && !/^(c|at|done)(=|$)/.test(p); });
+    var ps = (i < 0 ? '' : u.slice(i + 1)).split('&').filter(function(p){ return p && !/^(c|at|done)(=|$)/.test(p) && !(team && /^t(=|$)/.test(p)); });
     if (c) ps.push('c=1');
+    if (t) ps.push('t=1');
     return path + (ps.length ? '?' + ps.join('&') : '') + location.hash;
   }
   var eng = {
@@ -256,28 +271,56 @@
     },
     top: function(){ return first() ? false : null; }          /* 맞은 칸이 없으면 공용대로 검색 창을 연다 */
   };
-  function put(on){
-    c = !!on;
+  /* 메뉴의 두 필터 — 하나를 켜면 다른 하나는 꺼진다 */
+  function put(k, on){
+    if (k === 'c') { c = !!on; if (c) off('t'); } else if (team) { t = !!on; if (t) off('c'); }
     root.setAttribute('data-c', c ? '1' : '0');
+    if (!team) return;
+    root.setAttribute('data-t', t ? '1' : '0');
+    list(root, '.tl-s [data-tl]').forEach(function(b){ b.setAttribute('aria-pressed', (b.getAttribute('data-tl') === 'team') === t ? 'true' : 'false'); });
+    var f = document.querySelector('[data-fab-pact="team"]');                    /* 폰 「이 화면」 칸의 눌린 상태 */
+    if (f) f.setAttribute('aria-pressed', t ? 'true' : 'false');
   }
+  function off(k){
+    if (k === 'c' ? !c : !t) return;
+    if (k === 'c') c = false; else t = false;
+    if (window.wdFMenu) window.wdFMenu.set(line, k, false);
+  }
+  /* 보기 단추·「이 화면」 칸 — 「전체」는 두 필터를 다 끈다 */
+  function pickTeam(on){
+    if (!on) off('c');
+    put('t', on);
+    if (window.wdFMenu) window.wdFMenu.set(line, 't', t);
+    api.run(); api.flush();
+  }
+  if (team) root.addEventListener('click', function(e){
+    var b = e.target.closest ? e.target.closest('[data-tl],[data-tall],[data-pact=team]') : null;
+    if (!b) return;
+    pickTeam(b === tall ? false : b.hasAttribute('data-tl') ? b.getAttribute('data-tl') === 'team' : !t);
+    if (b === tall) inp.focus({preventScroll: true});                                  /* 누른 단추가 사라진다 */
+  });
   if (line) line.addEventListener('wd:fmenu', function(e){
     var d = e.detail || {};
     if (d.key === 'toc') openToc();
-    else if (d.key === 'c') { put(d.on); api.run(); api.flush(); }
+    else if (d.key === 'c' || d.key === 't') { put(d.key, d.on); api.run(); api.flush(); }
   });
 
   /* 전체 수 — 서버 수는 기기를 모른다. 폰에만 서는 「폰」 카드와 감춘 줄을 이 기기에 선 대로 다시 센다(판단 47·71) */
-  if (painted()) inp.setAttribute('data-wd-total-all', String(cards().reduce(function(s, card){
-    return s + itemsOf(card).filter(drawn).length; }, 0)));
+  if (painted()) {
+    var sum = cards().reduce(function(s, card){ return s + itemsOf(card).filter(drawn).length; }, 0), tn = root.querySelector('[data-tl=all] .num');
+    inp.setAttribute('data-wd-total-all', String(sum));
+    if (tn) tn.textContent = sum;                                             /* 보기 단추 「전체 N」 도 같은 수다 */
+  }
   api = window.wdFilter.mount(inp, eng);
 
   window.wdSetFind = {
     apply: function(q, on){
-      if (on !== undefined) { put(on); if (window.wdFMenu) window.wdFMenu.set(line, 'c', c); }
+      if (on !== undefined) { put('c', on); if (window.wdFMenu) window.wdFMenu.set(line, 'c', c); }
       api.set(q);
       return last;
     },
-    state: function(){ return {q: api.q(), c: c}; },
+    state: function(){ return {q: api.q(), c: c, t: t}; },
+    rerun: function(){ if (main.hasAttribute('data-filtering')) api.run(); },      /* 칸 줄을 갈아 끼웠다(web/setrow.js) */
     show: function(row){ if (pins.indexOf(row) < 0) pins.push(row); api.run(); }
   };
 

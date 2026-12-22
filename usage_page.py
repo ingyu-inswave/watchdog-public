@@ -31,6 +31,7 @@ import ui
 import usagecalc as uc
 import usageshare
 import usagewin as uw
+import view
 
 PATH = "/usage"
 TITLE = "토큰 사용량"
@@ -771,7 +772,7 @@ class Page:
             self.lever("opus가 맡은 구현과 작업 리뷰", lambda c, _w: c.family == "opus", lambda c, _w: c.role in ("구현", "작업 리뷰"),
                        "그 일의 금액에서", ("subagent.model_default",),
                        extra='<p class="us-fine">이 설정은 모델을 안 적고 띄운 것에만 든다. 계획이나 세션이 opus를 적어 띄우면 그대로 opus로 돈다.</p>'),
-            self.lever("세션이 스스로 연 이슈", opened, lambda _c, _w: True, "전체 금액에서", ("launch.spawn_cap", "launch.pace"), blind=unknown_who,
+            self.lever("세션이 스스로 연 이슈", opened, lambda _c, _w: True, "전체 금액에서", ("launch.spawn_cap", "launch.spawn_high", "launch.pace"), blind=unknown_who,
                        extra=f'<p class="us-fine">이슈 {count:,}개다. 이 상한은 한꺼번에 도는 수를 묶을 뿐 이슈 수를 줄이지는 않는다.{hint}</p>'),
             self._hot()]
         out = sorted((x for x in out if x), key=lambda x: -x[0])
@@ -1248,7 +1249,7 @@ def _days_only(n):
 # ── 처리량 띠(이슈 #20511 판 1·2) ───────────────────────
 
 HIST_TOP = 5
-LEVEL_TIPS = {"stop": "승인된 일은 단계가 오르면 뜬다", "low": "기준의 절반(올림)", "mid": "설정 기준값", "high": "기준을 늘린 값(6까지, 기준이 이미 6 이상이면 그대로)"}
+LEVEL_TIPS = {"stop": "승인된 일은 단계가 오르면 뜬다", "low": "낮음에 정한 수(기준을 넘지 않는다)", "mid": "설정 기준값", "high": "높음에 정한 수(기준 밑으로 안 간다)"}
 
 
 def pace_bar(v, now, now_s):
@@ -1365,31 +1366,36 @@ def pace_speed_html(v, now, parts):
 
 
 def _caps(lv, cur):
-    return f"자동 발사 {pace.scale(lv, cur.queue_base)} · 바로 띄우기 {pace.scale(lv, cur.spawn_base)}"
+    q, s = cur.caps(lv)
+    return f"자동 발사 {pace.count(q)} · 바로 띄우기 {pace.count(s)}"
 
 
 def pace_form(cur, token, back, *, rows=False):
     """단계 고르기 폼 — 띠는 다섯 칸 나눔 단추(판단 8·10), 판은 48px 단추 줄(판단 9). 누름·Enter·Space 가 고르고 방향키는 초점만
     옮긴다(`web/pace.js`). 스크립트가 없으면 폼 그대로 `POST /usage/pace`(판단 43)."""
     out = []
+    off = " disabled" if cur.locked else ""      # 팀이 잠갔다(이슈 #20575) — 단계 단추가 꺼지고 줄 밑에 설정 링크가 선다
     for v in pace.SETTINGS:
         on = "true" if v == cur.setting else "false"
         if rows:
             ds = (("여유를 보고 오르내린다" + (f" · 지금 {pace.NAMES[cur.level]}" if cur.setting == "auto" else "")) if v == "auto"
                   else _caps(v, cur) + (" · 설정 기준값" if v == "mid" else ""))
-            out.append(f'<button type="submit" name="level" value="{v}" aria-pressed="{on}"><span class="us-pk-dot" aria-hidden="true"></span>'
+            out.append(f'<button type="submit" name="level" value="{v}" aria-pressed="{on}"{off}><span class="us-pk-dot" aria-hidden="true"></span>'
                        f'<span class="us-pk-nm">{pace.NAMES[v]}</span><span class="us-pk-ds">{ds}</span></button>')
         else:
             label = f"자동 · {pace.NAMES[cur.level]}" if v == "auto" and cur.setting == "auto" else pace.NAMES[v]
             tip = (f"여유를 보고 스스로 오르내린다 — 지금은 {pace.NAMES[cur.level]}" if v == "auto" else f"{_caps(v, cur)} — {LEVEL_TIPS[v]}")
-            out.append(f'<button type="submit" name="level" value="{v}" title="{esc(tip)}" aria-pressed="{on}">{label}</button>')
+            out.append(f'<button type="submit" name="level" value="{v}" title="{esc(tip)}" aria-pressed="{on}"{off}>{label}</button>')
     return (f'<form method="post" action="{esc(ui.addr(PACE_PATH))}" data-pace>{ui.hidden("token", token)}{ui.hidden("back", back)}'
-            f'<div class="{"us-pk-rows" if rows else "us-pc-seg"}" role="group" aria-label="처리량 단계">{"".join(out)}</div></form>')
+            f'<div class="{"us-pk-rows" if rows else "us-pc-seg"}" role="group" aria-label="처리량 단계">{"".join(out)}</div>'
+            f'{view.lock_link("launch.pace") if cur.locked else ""}</form>')
 
 
 def pace_reason(cur, now):
     """오른쪽 칸 까닭 글(판단 10·37)."""
-    caps = f"자동 발사 동시 <b>{cur.queue}</b> · 바로 띄우기 <b>{cur.spawn}</b> (기준 {cur.queue_base}·{cur.spawn_base})"
+    caps = f"자동 발사 동시 <b>{pace.count(cur.queue)}</b> · 바로 띄우기 <b>{pace.count(cur.spawn)}</b> (기준 {cur.queue_base}·{cur.spawn_base})"
+    if cur.open_held and cur.level == "high":
+        caps += ". 무제한을 골랐지만 지금은 이 PC 의 메모리가 모자라 정한 수로 돈다"
     if cur.setting == "auto":
         return f"자동이 <b>{pace.NAMES[cur.level]}</b>을 골랐다 — {esc(cur.why)}. {caps}"
     since = f"{_hm(cur.since, now)}부터, " if cur.since else ""
@@ -1424,14 +1430,14 @@ def pace_change_text(c):
     return f"{_lv_label(c.frm_set, c.frm)}에서 {_lv_label(c.to_set, c.to)}으로{tail}"
 
 
-def _hist_row(c, i, now, token, back):
+def _hist_row(c, i, now, token, back, locked=False):
     step = pace.LEVELS.index(c.to) - pace.LEVELS.index(c.frm)
     icon = ui.icon("trending_up") if step > 0 else ui.icon("trending_down") if step < 0 else ""
     undo = ""
     if i == 0 and c.by == "hand":            # 맨 위가 손 줄일 때만 — 그 줄의 「전」 설정으로(판단 12)
         undo = (f' <form method="post" action="{esc(ui.addr(PACE_PATH))}" data-pace class="us-pk-uf">{ui.hidden("token", token)}'
                 f'{ui.hidden("back", back)}{ui.hidden("why", PACE_UNDO)}'
-                f'<button type="submit" class="us-pk-undo" name="level" value="{c.frm_set}">되돌리기</button></form>')
+                f'<button type="submit" class="us-pk-undo"{" disabled" if locked else ""} name="level" value="{c.frm_set}">되돌리기</button></form>')
     return (f'<tr><td class="us-pk-when">{_hm(c.at, now)}</td><td>{icon}{pace_change_text(c)}</td>'
             f'<td class="us-pk-who">{"자동" if c.by == "auto" else "손"}{undo}</td></tr>')
 
@@ -1440,7 +1446,7 @@ def pace_hist(cur, now, token, back, *, fold=True):
     """최근 바뀜(판단 21) — 띠는 접이(기본 닫힘), 판은 펼친 목록. 다섯 줄 넘으면 끝에 「8일 치 n건 모두」 접이. 비었으면 머리 없이 한 줄."""
     if not cur.changes:
         return '<p class="us-pk-fine us-pk-none">단계가 처음 바뀌면 여기에 시각·까닭·자동인지 손인지가 남는다.</p>'
-    rows = [_hist_row(c, i, now, token, back) for i, c in enumerate(cur.changes)]
+    rows = [_hist_row(c, i, now, token, back, cur.locked) for i, c in enumerate(cur.changes)]
     body = f'<table class="us-pk-t"><tbody>{"".join(rows[:HIST_TOP])}</tbody></table>'
     if len(rows) > HIST_TOP:
         body += (f'<details class="us-pk-more"><summary>{pace.KEEP_DAYS}일 치 {len(rows)}건 모두{ui.icon("expand_more")}</summary>'
@@ -1451,7 +1457,9 @@ def pace_hist(cur, now, token, back, *, fold=True):
 
 
 def pace_setlink():
-    return go(ui.addr("/settings#sec-g-launch"), "기준값과 자동 높임 문턱 — 설정", ui.icon("tune"))
+    """단계마다의 동시 수를 정하는 칸으로 바로 간다(이슈 #20610) — 착지한 칸(높음일 때 자동 발사 수) 둘레에 기준값·낮음·자동 높임 문턱이 있다.
+    카드 해시(`#sec-g-…`)를 함께 달지 않는다 — 브라우저의 해시 이동이 칸의 초점과 표시를 지우고, 가끔 카드 머리에 멈춘다(12번에 2번)."""
+    return go(ui.addr("/settings?at=launch.queue_high"), "단계마다 동시 수 정하기 — 설정", ui.icon("tune"))
 
 
 def pace_right(cur, now, token, back):
@@ -1472,8 +1480,9 @@ def pace_pick(speed_html, cur, now, token, back, *, hidden=False):
             f'<div class="us-pk-sec"><h3>속도</h3>{speed_html}</div>'
             f'<div class="us-pk-sec"><h3>처리량 단계</h3>{pace_form(cur, token, back, rows=True)}'
             + (f'<p class="us-pk-cap">{pace_reason(cur, now)}</p>' if cur.setting != "auto" else "")
-            + '<p class="us-pk-fine">사람이 누른 띄우기·결정 답 재개는 단계를 타지 않고, 조수 부탁은 기준 밑으로 내려가지 않는다.</p></div>'
-            f'<div class="us-pk-sec"><h3>최근 바뀜</h3>{pace_hist(cur, now, token, back, fold=False)}{pace_setlink()}</div></div>')
+            + '<p class="us-pk-fine">사람이 누른 띄우기·결정 답 재개는 단계를 타지 않고, 조수 부탁은 기준 밑으로 내려가지 않는다.</p>'
+            f'{pace_setlink()}</div>'
+            f'<div class="us-pk-sec"><h3>최근 바뀜</h3>{pace_hist(cur, now, token, back, fold=False)}</div></div>')
 
 
 def pace_band_html(tconn, now, token, back, tok=None):
@@ -1567,7 +1576,7 @@ def pace_back(raw):
 
 def handle_pace(form, now=None):
     """`POST /usage/pace`(토큰·출처 머리는 부르는 쪽이 본다) → `(303, 갈 앱 주소)` 또는 `(400, 글)`.
-    `level` 은 `pace.SETTINGS` 다섯, `why=undo` 면 까닭 「되돌림」. 같은 값이면 줄 없이 그대로 303."""
+    `level` 은 `pace.SETTINGS` 다섯, `why=undo` 면 까닭 「되돌림」. 같은 값이면 줄 없이 그대로 303. 팀이 잠근 칸이면 `409` 와 글 한 줄."""
     level = (form.get("level") or [""])[0]
     if level not in pace.SETTINGS:
         return 400, "처리량 단계 값이 틀렸다"
@@ -1575,6 +1584,8 @@ def handle_pace(form, now=None):
     conn = tracker.connect()
     try:
         pace.choose(conn, level, now=time.time() if now is None else now, why=why)
+    except defaults.Locked:
+        return 409, "팀이 잠갔다"
     finally:
         conn.close()
     return 303, pace_back((form.get("back") or [""])[0])

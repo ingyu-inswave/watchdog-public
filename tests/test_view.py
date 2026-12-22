@@ -82,7 +82,8 @@ def test_talk_themes_point_at_view():
 
 def test_state_unset_and_at(conn):
     st = view.state(conn, None)
-    assert st == {"theme": "default", "fz_desk": 14, "fz_phone": 14, "at": "", "unset": view.KEYS}
+    assert st == {"theme": "default", "fz_desk": 14, "fz_phone": 14, "at": "", "unset": view.KEYS, "lock": (), "team_lock": (),
+                  "raw": {"view.theme": "default", "view.fz_desk": "14", "view.fz_phone": "14"}}
     people.pref_set(conn, "view.theme", None, "term-dark")
     st = view.state(conn, None)
     assert st["theme"] == "term-dark" and st["unset"] == ("view.fz_desk", "view.fz_phone") and st["at"]
@@ -374,3 +375,36 @@ def test_boot_without_matchmedia():
               + "root.attrs['data-theme']='default'; new Function('document','localStorage','matchMedia', SRC)"
               "(fDoc, fStore, undefined); console.log(JSON.stringify([root.attrs['data-scheme'], root.st['--fz'], root.st['--uz']]));")
     assert r == ["light", "14px", "1"]                                     # 질의를 못 쓰면 데스크톱 꼴
+
+
+# ── 팀 값(이슈 #20575) ────────────────────────────────────────────────────────
+
+def _team(conn, key, value, mode, at="2026-12-20T10:00:00"):
+    import json
+    conn.execute("INSERT OR REPLACE INTO setting(key,value,updated) VALUES(?,?,?)",
+                 (defaults.TEAM_PREFIX + key, json.dumps({"value": value, "mode": mode, "by": "a", "at": at, "seq": 1}), at))
+    conn.commit()
+
+
+def test_state_follows_team_default_and_is_not_unset(conn):
+    _team(conn, "view.theme", "term-dark", "default")
+    st = view.state(conn, None)
+    assert st["theme"] == "term-dark" and st["raw"]["view.theme"] == "term-dark"
+    assert "view.theme" not in st["unset"] and st["lock"] == () and st["at"] == "2026-12-20T10:00:00"
+
+
+def test_state_my_row_beats_team_default_and_lock_beats_my_row(conn):
+    _team(conn, "view.fz_desk", "16", "default")
+    defaults.put(conn, "view.fz_desk", "12")
+    assert view.state(conn, None)["fz_desk"] == 12
+    _team(conn, "view.fz_desk", "18", "lock", at="2026-12-20T11:00:00")
+    st = view.state(conn, None)
+    assert st["fz_desk"] == 18 and st["lock"] == ("view.fz_desk",) and st["raw"]["view.fz_desk"] == "18"
+    mine = conn.execute("SELECT updated FROM setting WHERE key='view.fz_desk'").fetchone()[0]
+    assert st["at"] == max(mine, "2026-12-20T11:00:00")        # 내 행·사본 가운데 늦은 쪽
+
+
+def test_state_released_copy_is_unset(conn):
+    _team(conn, "view.fz_phone", "", "")             # 풀린 자리 표지 — 없는 것으로 읽힌다
+    st = view.state(conn, None)
+    assert "view.fz_phone" in st["unset"] and st["fz_phone"] == 14

@@ -52,6 +52,8 @@ TJOB_SCHED = {"id", "dow", "at", "every_min", "enabled"}
 TJOB_ITEM = TJOB | {"running_since", "run_now_at", "overdue_slot"}
 TJOB_RUN = {"id", "job_id", "slot", "kind", "started_at", "ended_at", "result", "exit_code", "tail"}
 TURN_RUN = {"run_id", "job_key", "unit", "timeout_s"}
+# 팀 기본값·잠금(이슈 #20575) — 계획서 Task 1 에서 손으로 옮겼다(일지 `console_setting` 행의 `data` 도 같다).
+CONSOLE_SETTING = {"key", "value", "mode", "label", "shown", "note", "by", "updated"}
 SEVEN = {"issue", "issue_report", "issue_decision", "issue_file", "human_todo", "issue_log", "issue_commit"}
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -176,6 +178,28 @@ def test_teamjobs_shapes(run):
     assert code == 403 and set(out) == {"error", "message"}
     code, _, out = a.post("/teamjobs/turn", {"repo": "old"}, token=machine)       # 토큰은 저장소 하나에 묶인다
     assert code == 403 and set(out) == {"error", "message"} and out["error"] == "repo_mismatch"
+
+
+def test_console_settings_shapes(run):
+    """팀 기본값·잠금 끝점 셋의 응답 칸과 일지 `console_setting` 행의 `data` 칸(풀린 행도 같은 꼴)."""
+    a = run.api
+    code, _, out = a.get("/console-settings")
+    _ok(code, out, 200, {"settings", "head"})
+    code, _, out = a.post("/console-settings/launch.model", {"value": "sonnet", "mode": "lock", "label": "모델"})
+    _ok(code, out, 200, {"setting", "prev"})
+    assert set(out["setting"]) == CONSOLE_SETTING and out["prev"] is None
+    code, _, out = a.get("/console-settings")
+    _ok(code, out, 200, {"settings", "head"})
+    assert out["settings"] and all(set(r) == CONSOLE_SETTING for r in out["settings"]) and out["head"] == 1
+    code, _, out = a.post("/console-settings/launch.model/clear", {})
+    _ok(code, out, 200, {"setting", "prev"})
+    assert out["setting"] is None and set(out["prev"]) == CONSOLE_SETTING
+    _, _, out = a.changes()
+    rows = [c for c in out["changes"] if c["entity"] == "console_setting"]
+    assert [c["op"] for c in rows] == ["upsert", "delete"]
+    assert all(set(c) == CHANGE and set(c["data"]) == CONSOLE_SETTING for c in rows)
+    code, _, out = a.post("/console-settings/Bad", {"value": "x", "mode": "lock"})
+    assert code == 400 and set(out) == {"error", "message", "fields"} and out["error"] == "bad_request"
 
 
 def test_usage_shapes(run):

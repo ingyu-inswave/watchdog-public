@@ -41,12 +41,14 @@ import batch
 import cache
 import claude_run
 import config
+import defaults    # 설정 칸의 값은 차례(잠금·내 값·팀 기본값)를 지켜 읽고 쓴다(이슈 #20575)
 import deploymark   # 배포 표 읽기·판정(이슈 #2298) — deploymark 는 config 만 부른다
 import dispatch
 import fetchstate  # 받기 번호·상태(이슈 #1374) — fetchstate 는 merge_queue 를 머리에서 import 하지 않는다
 import flow_view     # 머지 띠 그림(이슈 #1082) — flow_view 는 ui 만 import 한다
 import gatelog
 import gitlog
+import launchmode     # 사람 승인 없는 머지 막이(이슈 #20611) — launchmode 는 이 모듈을 안 부른다
 import links
 import mainfix        # 마지막 전체 시험 기록(이슈 #20277) — mainfix 는 config·deploymark·tracker 만 부른다
 import merge_band    # 머지 진행 띠 자리·도는 줄(이슈 #1217 마크 2) — merge_band 는 이 모듈을 함수 안에서만 부른다
@@ -65,6 +67,7 @@ import textlinks
 import tracker
 import transcript    # 수리 세션 대화 기록 자리(이슈 #20030)
 import ui
+import view   # 팀이 잠근 칸의 손잡이 곁 링크(이슈 #20575) — view 는 표준 라이브러리만 싣는다
 import work          # 확인 불가 일 읽기(이슈 #2413 판 2) — work 는 표준 라이브러리만 부른다
 from config import OPS_SVC_BASE
 import wdhome
@@ -399,7 +402,10 @@ def handle_request_api(iid, branch, green, repo=None, mode="", pan=""):
 
     `pan` 은 이 머지가 끝내는 판 장부의 판 번호다(이슈 #1779, `--pan`) — 1 이상 정수 글자만 받고(그 밖 400), 이슈
     본문 장부에 그 판이 없으면 409 다. 착지하면 머지 워커가 그 판에 끝남을 적는다. 없이 온 요청은 같은 (이슈, 브랜치)
-    의 가장 최근 행이 실패이고 판 번호가 있으면 그 번호를 물려받는다(수리 세션의 재등록)."""
+    의 가장 최근 행이 실패이고 판 번호가 있으면 그 번호를 물려받는다(수리 세션의 재등록).
+
+    이슈의 방향이 사람 승인을 받는 것이면(이슈 #20611) 승인 없는 등록은 409 와 승인을 청할 명령이다(`launchmode.refusal`). 방향이
+    빈 이슈를 세션이 등록하면 그 세션이 발사된 이슈의 방향으로 본다(`launchmode._gate`)."""
     mode = mode or ""
     if mode not in REQUEST_MODES:
         return 400, f"모르는 mode 다: {mode} — check · anyway · wait 중 하나거나 비워라"
@@ -434,6 +440,11 @@ def handle_request_api(iid, branch, green, repo=None, mode="", pan=""):
             row = tracker.get(conn, iid)
             if row is None:
                 return 404, f"없는 이슈다: #{iid}"
+            if mode != "check":
+                # 사람 승인 없이는 등록하지 않는 방향(이슈 #20611) — 행·로그·알림을 남기지 않는다. 예측만 묻는 것은 막지 않는다.
+                why = launchmode.refusal(conn, iid, repo, branch)
+                if why:
+                    return 409, why
             title = row["title"]
             track = _track_kind(conn, iid, row)
             pan_k, inherited = _request_pan(conn, row, branch, pan)
@@ -466,7 +477,7 @@ def handle_request_api(iid, branch, green, repo=None, mode="", pan=""):
                     "저장소 같은 브랜치의 대기 중복 중 하나다")
             # 설정 기본값도 "1"(자동) — merge.auto 를 아직 아무도 안 건드린
             # 새 설치에서도 #107 이 남긴 벽이 다시 서지 않는다.
-            auto = tracker.setting_get(conn, "merge.auto", "1") == "1"
+            auto = defaults.raw(conn, "merge.auto") == "1"
             # **그 저장소의** 정지를 본다 — 전역 하나로 보면 claude-home 이
             # 선 동안 EdgeSquare 등록에도 "정지 상태다" 라고 답한다(반대도
             # 같다). 응답 문구는 세션이 손을 뗄지 말지를 정하는 근거다.
@@ -486,6 +497,9 @@ def handle_request_api(iid, branch, green, repo=None, mode="", pan=""):
             tracker.add_log(conn, iid,
                             f'[머지 대기] 큐 {rid} {spec["label"]} {branch} — '
                             f"초록: {green[:120]}{forced}{inherited}")
+            moved = launchmode.tip_note(conn, iid, repo, branch, head_sha)
+            if moved:
+                tracker.add_log(conn, iid, moved)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -1293,7 +1307,7 @@ def _bump_form(token, rid):
     return (f'<form action="{ui.base()}/merge/{int(rid)}/bump" method="post">'
             + ui.hidden("token", token)
             + '<button type="submit" class="btn ghost sm"' + ui.tip(BUMP_TIP)
-            + f'>{ui.icon("vertical_align_top")} 다음 차례로</button></form>')
+            + f'>{ui.icon("move_up")} 다음 차례로</button></form>')
 
 
 def _bump_mark(r, now=None):
@@ -1303,7 +1317,7 @@ def _bump_mark(r, now=None):
     mins = _minutes_since(r["bumped_at"], now or _dt.datetime.now())
     when = "방금" if not mins else f"{mins}분 전"
     who = r.get("bumped_by") or "?"
-    return ui.pill("warn", f"당김 · {who} · {when}", "vertical_align_top")
+    return ui.pill("warn", f"당김 · {who} · {when}", "move_up")
 
 
 # ── 실패 행의 수리 상태(이슈 #1217 마크 1) ───────────────────────────────────
@@ -1315,10 +1329,11 @@ def _bump_mark(r, now=None):
 # 수리 세션은 `issue_session` 의 `origin='repair'` 행이고, 이름(`tmux` 칸)이 `merge-{큐 번호}-{브랜치}` 다
 # (`merge_worker.repair_display` — DB 에 실제 `claude --name` 이 남는다, 이슈 #1994). 그 앞 행은 wrapper 라벨
 # `subexec-{큐 번호}-{슬러그}` 로 남아 있어(옛 행은 고치지 않는다) 두 접두를 다 읽는다 — 시각을 대 보지 않고 큐 번호로 잇는다.
+REPAIR_ICON = "handyman"      # 고치는 연장 — 수리 세션(「수리 멈춤」 알약, 「수리 세션 띄우기」). 튜플·인자 자리라 `icon_scan._constant_icons` 가 이 이름으로 읽는다(이슈 #20504)
 _REPAIR_PILL = {
     "reregistered": ("idle", "재등록됨", ""),
     "repairing": ("warn", "수리 중", "progress_activity"),
-    "repair_idle": ("warn", "수리 멈춤", "build"),     # `pause_circle` 은 줄 「정지」 하나만(#2413 판 3)
+    "repair_idle": ("warn", "수리 멈춤", REPAIR_ICON),     # `pause_circle` 은 줄 「정지」 하나만(#2413 판 3)
     "repair_held": ("warn", "수리 보류", "snooze"),
     "repair_wait": ("idle", "머지 기다림", "schedule"),
     "repair_over": ("bad", "수리 끝남 · 재등록 안 됨", ""),
@@ -1926,7 +1941,7 @@ def queue_facts(conn, now, *, rows=None, halts=None, repairs=None, pending_fn=No
             "marks": _marks_for(rows, shown, peek=pending_fn is push_pending_peek),
             "uncertain": _uncertain_for(conn, rows, peek=pending_fn is push_pending_peek),
             "lanex": _lane_extras_for(conn, now, peek=pending_fn is push_pending_peek),
-            "auto": tracker.setting_get(conn, "merge.auto", "1") == "1"}
+            "auto": defaults.raw(conn, "merge.auto") == "1"}
 
 
 _HALT_MEMO = {}   # 끝난 실패 행의 정지 판정 — 번호 → (끝난 시각, 요약, 판정). 오늘 실패만 남는다(`merge_halts._verdict`)
@@ -2224,7 +2239,7 @@ def _self_key():
     return updateinfo.repo_key()
 
 
-def _auto_card(token, auto, halted_labels=()):
+def _auto_card(token, auto, halted_labels=(), locked=False):
     """자동/승인 모드 토글 행 — 폰에서 첫눈에 "지금 자동인가"를 답해야 하는
     행이라 상태 카드 맨 위에 둔다.
 
@@ -2251,8 +2266,8 @@ def _auto_card(token, auto, halted_labels=()):
             + f'<form action="{ui.base()}/merge/auto" method="post">'
             + ui.hidden("token", token)
             + ui.hidden("to", "0" if auto else "1")
-            + f'<button type="submit" class="btn ghost sm"{ui.tip(tip)}>{btn}</button>'
-            '</form>')
+            + f'<button type="submit" class="btn ghost sm"{" disabled" if locked else ""}{ui.tip(tip)}>{btn}</button>'
+            '</form>' + (view.lock_link(merge_worker.auto_key()) if locked else ""))     # 팀이 잠갔다(이슈 #20575) — 단추가 꺼지고 링크가 선다
     return _srow(f'<b>머지 큐</b> {ui.esc(label)}', side)
 
 
@@ -2311,7 +2326,7 @@ def _launch_form(token, fixing):
     같은 발사(`merge_worker.launch_repair`)라 가드·로그·알림이 같다."""
     rid = int(fixing["rid"])
     return _confirm_form(
-        f"/merge/{rid}/repair", token, LAUNCH_LABEL, "build",
+        f"/merge/{rid}/repair", token, LAUNCH_LABEL, REPAIR_ICON,
         f"큐 {rid} 의 수리 세션을 띄운다 — 워커가 실패 때 띄우는 것과 같은 세션이다(그 브랜치 워크트리, 권한 생략). "
         "이 이슈에 일하는 세션이 있으면 띄우지 않고 보류로 남긴다.",
         form_attrs=" data-launch")        # 셸 제출 가드가 누른 단추를 「띄우는 중」으로 잠근다(길면 20초)
@@ -3194,7 +3209,8 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None, p
         conn = tracker.connect()
         try:
             rows = tracker.merge_reqs(conn)
-            auto = tracker.setting_get(conn, "merge.auto", "1") == "1"
+            auto = defaults.raw(conn, "merge.auto") == "1"
+            auto_locked = defaults.is_locked(conn, merge_worker.auto_key())
             # **레지스트리 전체**를 훑는다 — 지금 목록에 행이 하나도 없는 저장소가 정지해 있을 수 있고(마지막 행이
             # 종결된 뒤 해제를 잊음), 그 정지는 다음 등록을 조용히 세운다. 행에서만 키를 모으면 그 줄이 「정지」로 안 선다.
             halts = _halts(conn)
@@ -3245,7 +3261,7 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None, p
         fold_t = (f"처리 방식 · 승인 — 다만 {stopped} 는 정지라 승인해도 안 민다" if halts
                   else "처리 방식 · 승인 — 사람이 승인해야 민다")
     folds = merge_rows_view.fold_html(
-        "auto", fold_t, '<div class="card mq-status">' + _auto_card(token, auto, labels) + "</div>")
+        "auto", fold_t, '<div class="card mq-status">' + _auto_card(token, auto, labels, auto_locked) + "</div>")
     if flaky:
         folds += merge_rows_view.fold_html(
             "flaky", f"flaky {merge_worker.FLAKY_WINDOW_DAYS}일 · {sum(int(g['n']) for g in flaky)}번 · "
@@ -3318,7 +3334,7 @@ def handle_cancel(rid, _form):
     return 200, "", "/merge"
 
 
-def _transition(rid, allowed, to, detail, err_title, err_msg, *, wake=True,
+def _transition(rid, allowed, to, detail, err_title, err_msg, *, wake=True, gate=False,
                 log_line=None, form=None, clear_bump=False):
     """승인/재시도/내리기 공통 골격 — 허용 상태 밖이면 화면으로 사유를 말하고
     바꾸지 않는다. 성공하면 워커를 깨운다(등록과 같은 이유 — 이미 자동으로
@@ -3342,6 +3358,10 @@ def _transition(rid, allowed, to, detail, err_title, err_msg, *, wake=True,
     `flow.back_loc` 의 고정 값뿐이다. 거절 화면의 「돌아가기」도 같은 곳을 가리키되 토스트 표식(`?nx=`)은 뗀다 —
     두 번 누름·두 탭으로 거절된 재시도가 「머지 큐에 다시 올렸다」를 띄우면 안 된다.
 
+    `gate` 면 새로 합치기로 정하는 단추라 등록과 같은 승인 막이를 지난다(이슈 #20611, `launchmode.lacking`) — 등록할 때 있던
+    승인이 그 뒤 거둬졌거나 다른 요청의 착지로 다 쓰였을 수 있다. 방향이 빈 이슈면 사람이 누른 단추는 그 자체가 사람의 결정이라
+    지나고, 세션이 부른 것이면 등록과 똑같이 막힌다. 화면의 사람에게는 카드 없이 합치는 길도 알린다(`launchmode.hand_hint`).
+
     `clear_bump` 는 전이와 같은 조건부 UPDATE 에서 당김(이슈 #2362)을 지운다(`tracker.merge_req_mark_if`) — 재시도 몫."""
     import flow     # 함수 안 — flow 가 이 모듈을 import 한다(순환)
     back = flow.back_loc(form or {}) or "/merge"
@@ -3353,6 +3373,14 @@ def _transition(rid, allowed, to, detail, err_title, err_msg, *, wake=True,
             if row is None or row["state"] not in allowed:
                 return 200, ui.page(
                     "머지 큐", ui.alert(err_title, err_msg, "")
+                    + f'<p class="meta"><a href="{ui.addr(undone)}">← 돌아가기</a></p>', active="/merge"), ""
+            miss = launchmode.lacking(conn, row["issue_id"], _repo_of(row), row["branch"]) if gate else None
+            if miss:
+                hint = launchmode.hand_hint(conn, row["issue_id"])
+                return 200, ui.page(
+                    "머지 큐", ui.alert(err_title, f"{miss[0]}. 승인 카드에서 「승인한다」를 고른 뒤 다시 누른다."
+                                     + (f" {hint}" if hint else ""),
+                                     f"승인 카드가 없으면 이슈 #{row['issue_id']} 의 세션이 이 명령으로 올린다: {miss[1]}")
                     + f'<p class="meta"><a href="{ui.addr(undone)}">← 돌아가기</a></p>', active="/merge"), ""
             text = detail(row) if callable(detail) else detail
             if not tracker.merge_req_mark_if(conn, rid, allowed, to, text, clear_bump=clear_bump):
@@ -3383,7 +3411,7 @@ def _transition(rid, allowed, to, detail, err_title, err_msg, *, wake=True,
 
 def handle_approve(rid, form):
     return _transition(rid, ("waiting",), "approved", "사람이 승인",
-                       "승인하지 못했다", "승인 대기 상태가 아니다", form=form)
+                       "승인하지 못했다", "승인 대기 상태가 아니다", form=form, gate=True)
 
 
 def _retry_absent_text(rid):
@@ -3427,7 +3455,7 @@ def handle_retry(rid, form):
             + f'<p class="meta"><a href="{ui.addr(undone)}">← 돌아가기</a></p>', active="/merge"), ""
     # 당긴 채 실패한 요청의 옛 당김은 지운다(이슈 #2362) — 남으면 재시도한 행이 줄 맨 앞에 끼어든다
     return _transition(rid, ("failed",), "approved", "사람이 재시도",
-                       "재시도하지 못했다", "실패 상태가 아니다", form=form, clear_bump=True)
+                       "재시도하지 못했다", "실패 상태가 아니다", form=form, clear_bump=True, gate=True)
 
 
 def handle_dismiss(rid, form):
@@ -3610,7 +3638,7 @@ def handle_resume(_form, repo=""):
 
 def _strip_queue(conn):
     """(자동 처리 켜짐, [(저장소 이름, 정지 사유)]) — 콘솔 전체 키(`_halts`)다."""
-    auto = tracker.setting_get(conn, "merge.auto", "1") == "1"
+    auto = defaults.raw(conn, "merge.auto") == "1"
     return auto, [(name, why) for _key, name, why in halt_lanes(conn)]
 
 
@@ -3639,6 +3667,7 @@ def render_strip(token):
         try:
             rows = tracker.merge_reqs(conn)
             auto, halts = _strip_queue(conn)
+            locked = defaults.is_locked(conn, merge_worker.auto_key())
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -3648,7 +3677,8 @@ def render_strip(token):
     for key in push_repos():
         n, err = push_pending_cached(key)
         pushes.append((key, _repo_label(key), n, err, (push_spec(key) or {}).get("how") == "direct"))
-    return flow_view.strip(token, auto=auto, halts=halts, counts=counts, pushes=pushes)
+    return flow_view.strip(token, auto=auto, halts=halts, counts=counts, pushes=pushes,
+                           lock=view.lock_link(merge_worker.auto_key()) if locked else "")
 
 
 def handle_auto_toggle(form):
@@ -3657,9 +3687,12 @@ def handle_auto_toggle(form):
     try:
         conn = tracker.connect()
         try:
-            tracker.setting_set(conn, merge_worker.auto_key(), to)
+            defaults.put(conn, merge_worker.auto_key(), to)
         finally:
             conn.close()
+    except defaults.Locked:
+        return 409, ui.page("머지 큐", ui.alert("설정을 못 바꿨다", "팀이 잠갔다", ""),
+                            active="/merge"), ""
     except sqlite3.Error as e:
         return 500, ui.page("머지 큐", ui.alert("설정을 못 바꿨다", str(e), ""),
                             active="/merge"), ""
@@ -3977,7 +4010,7 @@ def _read_queue():
     conn = tracker.connect()
     try:
         rows = tracker.merge_reqs(conn)
-        auto = tracker.setting_get(conn, "merge.auto", "1") == "1"
+        auto = defaults.raw(conn, "merge.auto") == "1"
         halts = {k: v for k, v in (
             (k, tracker.setting_get(conn, merge_worker.halt_key(k), ""))
             for k in config.MERGE_REPOS) if v}

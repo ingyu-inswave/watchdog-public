@@ -139,7 +139,7 @@ def test_empty_says_so_with_a_way_out(view):
     conn = tracker.connect(); d.issue(conn, "가나", at=d.stamp(NOW, 900)); conn.close()
     h = body(view)
     assert fv.ASKED_NONE in h and not keys(h)
-    off = _html.unescape(re.search(r'<a href="([^"]+)" data-asked-off>필터 끄기</a>', h).group(1))
+    off = _html.unescape(re.search(r'<a class="btn ghost sm" href="([^"]+)" data-keep-label="next" data-asked-off>.*?내 요청 필터 끄기</a>', h).group(1))
     assert "asked" not in off and off.endswith({"turn": "/issues", "made": "view=made", "list": "view=list"}[view])
     z = body(view, q="없는말")                                             # 글도 걸렸으면 지금 0건 줄이다
     assert fv.ASKED_NONE not in z and "「없는말」에 맞는 이슈가 없다" in z
@@ -253,7 +253,7 @@ def test_mine_board_follows_the_filter_state():
     assert re.findall(r'data-nav-item data-key="issue-(\d+)"', h[h.index("data-mine-board"):]) == ["1"]
     assert mine_view.render_board([], token="T", now=MINE_NOW, filtering=True) == ""
     none = fv.render_list(rows, token="T", now=MINE_NOW, tab="mine", asked=set())
-    assert fv.ASKED_NONE in none and "data-mol-open" not in none and 'href="/issues?t=mine" data-asked-off' in none
+    assert fv.ASKED_NONE in none and "data-mol-open" not in none and 'href="/issues?t=mine" data-keep-label="next" data-asked-off' in none
 
 
 # ── 만든 순 ────────────────────────────────────────────────────────────────────────────────────────
@@ -357,7 +357,7 @@ def test_list_shows_each_reached_issue_and_not_the_chain_representative():
 
 def test_list_empty_with_other_filters_keeps_the_card_that_clears_them(seed):
     h = body("list", state="hold")
-    assert "조건에 맞는 이슈가 없다" in h and "필터·검색 풀고 전체 보기" in h and fv.ASKED_NONE not in h
+    assert "조건에 맞는 이슈가 없다" in h and "필터 지우기</a>" in h and fv.ASKED_NONE not in h
 
 
 # ── 보내기 전 묶음 ──────────────────────────────────────────────────────────────────────────────────

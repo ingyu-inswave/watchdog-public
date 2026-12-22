@@ -7,7 +7,10 @@
 비밀(키·접근 토큰·폰 주소)은 어느 예외 글에도 싣지 않는다 — 예외 글은 코드별 고정 문구고, `FcmError` 는 언제나 `except` 블록 밖에서
 던져 `__context__`·`__cause__` 가 비어 있다(원인 예외의 문서·본문·URL 이 따라 붙지 않고 응답도 먼저 닫는다).
 락은 둘이다 — 캐시 락은 읽고 쓰는 순간만 잡고, 갱신 락이 openssl 과 HTTP 를 감싼다. 그래서 `ready()` 와 아직 유효한
-토큰을 쓰는 `send` 는 네트워크를 기다리지 않는다."""
+토큰을 쓰는 `send` 는 네트워크를 기다리지 않는다.
+
+`send(timeout=)` 은 부르는 쪽이 준 시한 하나를 락 기다리기·서명·토큰 받기·보내기가 나눠 쓴다(요청 하나의 상한 `HTTP_TIMEOUT` 은 그대로). 콘솔이
+폰 하나의 시한 안에서 다른 길로 물러설 때 쓴다(`apppush`, 판 2). 안 주면 요청마다 `HTTP_TIMEOUT` 이다."""
 import base64
 import http.client
 import json
@@ -40,18 +43,30 @@ MESSAGES = {
 
 
 class FcmError(Exception):
-    """`code` 는 no_key | key | gone | limit | push. 글은 코드별 고정 문구다(비밀이 들어갈 틈이 없다)."""
+    """`code` 는 no_key | key | gone | limit | push. 글은 코드별 고정 문구다(비밀이 들어갈 틈이 없다).
+    `maybe` 는 보내기 요청이 나간 뒤 답만 못 읽었다는 표시다 — Firebase 가 받았을 수 있다."""
 
-    def __init__(self, code):
+    def __init__(self, code, maybe=False):
         super().__init__(MESSAGES[code])
         self.code = code
+        self.maybe = maybe
+
+
+def _left(end, cap):
+    """이 걸음에 쓸 초 — 시한(`end`, 단조 시계)이 없으면 `cap`, 있으면 남은 시간과 `cap` 가운데 작은 것. 시한이 다했으면 FcmError("push")."""
+    if end is None:
+        return cap
+    left = end - time.monotonic()
+    if left <= 0:
+        raise FcmError("push")
+    return min(cap, left)
 
 
 def _b64url(raw):
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
-def sign_rs256(private_key_pem, message):
+def sign_rs256(private_key_pem, message, timeout=SIGN_TIMEOUT):
     """`message` 의 RSA-SHA256 서명 바이트. 키는 파이프로 `openssl dgst -sha256 -sign /dev/fd/N` 에 넘긴다
     (명령 인자·환경변수·파일에 싣지 않는다). 키가 틀리면 FcmError("key"), openssl 을 못 돌리면 "push"."""
     try:
@@ -68,7 +83,7 @@ def sign_rs256(private_key_pem, message):
         finally:
             os.close(w)
         p = subprocess.run(["openssl", "dgst", "-sha256", "-sign", f"/dev/fd/{r}"], input=message,
-                           capture_output=True, pass_fds=(r,), timeout=SIGN_TIMEOUT)
+                           capture_output=True, pass_fds=(r,), timeout=timeout)
         if p.returncode == 0 and p.stdout:
             out = p.stdout
         else:
@@ -152,21 +167,21 @@ class Sender:
         return True
 
     # --- 접근 토큰 ---
-    def _fetch_token(self, key):
-        """토큰 한 번 받기 → (토큰, 수명 초). 실패는 FcmError. 락을 잡지 않고 부른다."""
+    def _fetch_token(self, key, end):
+        """토큰 한 번 받기 → (토큰, 수명 초). 실패는 FcmError. 캐시 락을 잡지 않고 부른다."""
         iat = int(self._now())
         head = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
         claims = _b64url(json.dumps({"iss": key["client_email"], "scope": SCOPE, "aud": TOKEN_URL,
                                      "iat": iat, "exp": iat + JWT_LIFE}, separators=(",", ":")).encode())
         signing = f"{head}.{claims}"
-        assertion = f"{signing}.{_b64url(sign_rs256(key['private_key'], signing.encode('ascii')))}"
+        assertion = f"{signing}.{_b64url(sign_rs256(key['private_key'], signing.encode('ascii'), _left(end, SIGN_TIMEOUT)))}"
         form = urllib.parse.urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
                                        "assertion": assertion}).encode()
-        reply, code = None, None
+        reply, code, wait = None, None, _left(end, HTTP_TIMEOUT)
         try:
             req = urllib.request.Request(TOKEN_URL, data=form, method="POST", headers={
                 "Content-Type": "application/x-www-form-urlencoded"})
-            with self._urlopen(req, timeout=HTTP_TIMEOUT) as r:
+            with self._urlopen(req, timeout=wait) as r:
                 reply = json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             # 서명·계정이 틀린 답(400·401·403)은 키 탓이고, 한도나 서버 탓은 그대로 알린다
@@ -184,8 +199,8 @@ class Sender:
             life = JWT_LIFE
         return tok, life
 
-    def _access_token(self, stale=None):
-        """(접근 토큰, 키). `stale` 은 방금 401 을 받은 토큰 — 캐시가 아직 그것일 때만 버린다."""
+    def _access_token(self, end, stale=None):
+        """(접근 토큰, 키). `stale` 은 방금 401 을 받은 토큰 — 캐시가 아직 그것일 때만 버린다. `end` 는 부르는 쪽의 시한(없으면 None)."""
         with self._cache:
             key = self._load()
             if stale is not None and self._token == stale:
@@ -198,14 +213,15 @@ class Sender:
             # 만료 5분 앞 — 한 스레드만 새로 받고 나머지는 아직 유효한 옛 토큰을 그대로 쓴다
             if not self._refresh.acquire(blocking=False):
                 return tok, key
-        else:
-            self._refresh.acquire()
+        elif not self._refresh.acquire(timeout=-1 if end is None else _left(end, HTTP_TIMEOUT)):
+            raise FcmError("push")             # 다른 스레드의 토큰 받기를 기다리다 시한이 다했다 — 받기가 진 것은 아니라 실패로 기억하지 않는다
         try:
-            return self._refresh_locked(key, usable)
+            _left(end, HTTP_TIMEOUT)           # 다한 시한으로 받아 보고 그 실패를 남들에게 기억시키지 않게
+            return self._refresh_locked(key, usable, end)
         finally:
             self._refresh.release()
 
-    def _refresh_locked(self, key, usable):
+    def _refresh_locked(self, key, usable, end):
         """갱신 락 안. 앞서 받은 스레드가 있으면 그것을 쓰고, 짧은 실패 기억이 있으면 바로 같은 실패를 낸다."""
         with self._cache:
             key = self._load()
@@ -223,7 +239,7 @@ class Sender:
             raise FcmError(code)
         tok = life = None
         try:
-            tok, life = self._fetch_token(key)
+            tok, life = self._fetch_token(key, end)
         except FcmError as e:
             code = e.code
         with self._cache:
@@ -239,8 +255,10 @@ class Sender:
         return tok, key
 
     # --- 보내기 ---
-    def send(self, addr, data, *, high, ttl=86400):
-        """data 메시지 한 건을 `addr`(폰의 FCM 등록 토큰)로 보낸다. 실패는 모두 FcmError."""
+    def send(self, addr, data, *, high, ttl=86400, timeout=None):
+        """data 메시지 한 건을 `addr`(폰의 FCM 등록 토큰)로 보낸다. 실패는 모두 FcmError. `timeout` 은 이 부름 전체의 시한(초)이다 —
+        이름 풀기와 조금씩 오는 답은 소켓 시한에 안 걸려 넘을 수 있으니, 꼭 끊어야 하는 쪽은 밖에서도 잰다."""
+        end = None if timeout is None else time.monotonic() + timeout
         body = None
         try:
             body = json.dumps({"message": {"token": addr, "data": data, "android": {
@@ -250,7 +268,7 @@ class Sender:
             pass
         if body is None:
             raise FcmError("push")
-        tok, key = self._access_token()
+        tok, key = self._access_token(end)
         url = None
         try:
             url = SEND_URL.format(project=urllib.parse.quote(key["project_id"], safe=""))
@@ -259,21 +277,23 @@ class Sender:
         if url is None:
             raise FcmError("key")
         for attempt in (0, 1):
-            status = text = None
+            status, text, maybe, wait = None, None, False, _left(end, HTTP_TIMEOUT)
             try:
                 req = urllib.request.Request(url, data=body, method="POST", headers={
                     "Authorization": f"Bearer {tok}", "Content-Type": "application/json; charset=UTF-8"})
-                with self._urlopen(req, timeout=HTTP_TIMEOUT) as r:
+                with self._urlopen(req, timeout=wait) as r:
                     r.read()
                 return
             except urllib.error.HTTPError as e:
                 status, text = _http_error(e)
-            except Exception:   # noqa: BLE001 — 연결·시간 초과·http.client.HTTPException 어느 것이든
+            except urllib.error.URLError:       # 거절·이름 풀기·연결 시한·TLS 악수 실패 — 요청이 나가지 못했다
                 pass
+            except Exception:   # noqa: BLE001 — 읽기 시한·끊김·http.client.HTTPException — 요청이 나간 뒤일 수 있다
+                maybe = True
             if status is None:
-                raise FcmError("push")
+                raise FcmError("push", maybe)
             if status == 401 and attempt == 0:      # 토큰이 거절됐다 — 쓴 토큰이면 버리고 새 토큰으로 딱 한 번 더
-                tok, key = self._access_token(stale=tok)
+                tok, key = self._access_token(end, stale=tok)
                 continue
             if (status == 404 and "UNREGISTERED" in text) or (status == 400 and "registration token" in text.lower()):
                 raise FcmError("gone")

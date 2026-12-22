@@ -35,7 +35,7 @@
 <span class="msr" aria-hidden="true">unfold_less</span>
 </button>
 <button type="button" class="btn ghost" data-act="view-set" data-v="l" title="줄마다" aria-label="줄마다" aria-pressed="false">
-<span class="msr" aria-hidden="true">format_list_bulleted</span>
+<span class="msr" aria-hidden="true">density_small</span>
 </button>
 <button type="button" class="btn ghost" data-act="view-set" data-v="a" title="전부 펼침" aria-label="전부 펼침" aria-pressed="false">
 <span class="msr" aria-hidden="true">unfold_more</span>

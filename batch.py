@@ -3697,14 +3697,14 @@ def resume_on_slot(now=None):
         if launchgate.acct_block(conn, "event"):
             return 0, ""                   # 계정 여유가 없다(이슈 #20259) — 세지도 띄우지도 않고 표식을 둔다
         waiters = slot_waiters(conn)
-        auto_cap = issues._spawn_cap(conn)                 # 처리량 단계를 탄 상한(이슈 #20511)
-        asked_cap = issues._spawn_cap(conn, human=True)    # 부탁받은 일 — 기준값 밑으로 안 내려가고 높음은 받는다(설계 3.1)
-        if auto_cap <= 0 and not any(issues._is_asked(r) for r in waiters):
+        if issues._spawn_cap(conn) <= 0 and not any(issues._is_asked(r) for r in waiters):
             return 0, ""                                   # 멈춤 — 띄울 수 있는 것이 없으니 `claude agents` 도 안 묻는다
         live = issues._spawn_live_count(conn, issues._launch_agents())
         taken = 0
         for row in waiters:
-            if live + taken >= (asked_cap if issues._is_asked(row) else auto_cap):
+            # 처리량 단계를 탄 상한(이슈 #20511) — 부탁받은 일은 기준값 밑으로 안 내려가고 높음은 받는다(설계 3.1). 건마다 다시 읽는다 —
+            # 무제한은 앞 건을 띄운 뒤 메모리가 모자라면 여기서 멈춰야 한다(이슈 #20610)
+            if live + taken >= pace.tick_cap(conn, "spawn", live, human=issues._is_asked(row)):
                 continue
             taken += 1                                     # 집기 전에 센다 — 옛 `[:room]` 자르기와 같다(놓친 집기도 자리를 쓴 것으로 본다)
             if not tracker.claim_issue_tag(conn, row["id"], tracker.WAIT_SLOT_TAG):
@@ -4018,9 +4018,9 @@ def fill_launch_queue(now=None):
         agents = issues._launch_agents()
         if agents is None:
             return 0, f"{issues.LIVE_UNKNOWN} — 이번 tick 은 안 띄운다"
-        live = issues._live_claude_active_count(conn, agents)
+        live = first = issues._live_claude_active_count(conn, agents)
         for row in queue:
-            if live >= cap:
+            if live >= pace.tick_cap(conn, "queue", first):     # 건마다 다시 읽는다 — 무제한의 메모리 막이와 tick 몫(이슈 #20610)
                 break
             try:
                 line = issues.launch_ready_now(conn, row["id"], "승인 대기열 자동 발사",
@@ -8042,7 +8042,7 @@ def render_page(token, now=None, saved=None, raced=None, gated=None, q="", timer
         finally:
             conn.close()
     except Exception as e:                                  # noqa: BLE001
-        return ui.page("배치", ui.alert("조회 실패", str(e), ""), active="/batch")
+        return ui.page("배치", ui.alert("조회 실패", str(e), act=ui.reread()), active="/batch")
     # 배너는 타일 안이 아니라 건강 줄 바로 아래에 잡 이름과 함께 선다 — 폰은 타일이 펼쳐지지 않아 안에 두면 안 보인다.
     banner = "".join(_saved_banner(job, scheds, now, _block_text(st)) * (saved == job["id"]) + _raced_banner(job) * (raced == job["id"])
                      + _gated_banner(job) * (gated == job["id"]) for job, scheds, _runs, st in loaded)

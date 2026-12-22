@@ -313,11 +313,14 @@ def _send(notices, emit=None):
 
 
 def tick(*, emit=None):
-    """배치 tick 이 부른다 — 자기 연결로 `refresh`. 예외는 부른 쪽이 stderr 로만 남긴다. → 보낸 알림 수."""
+    """배치 tick 이 부른다 — 자기 연결로 `refresh` 하고 팀 값 사본을 채운다(`teamset.fill`). 예외는 부른 쪽이 stderr 로만 남긴다. → 보낸 알림 수."""
     import tracker
     conn = tracker.connect()
     try:
-        return refresh(conn, emit=emit)
+        sent = refresh(conn, emit=emit)
+        import teamsync
+        teamsync.fill_team_values(conn)        # 팀 기본값·잠금 사본 채우기 — 옛 서버가 올라온 것과 새 토큰의 `cs_seen` 을 10분마다 잡는다(이슈 #20575)
+        return sent
     finally:
         conn.close()
 

@@ -601,9 +601,14 @@ def _decision_body(st, ctx):
     keep = (ui.hidden("token", ctx["token"]) + ui.hidden("back", "sessions")
             + ui.hidden("s", ctx["key"]) + ui.hidden("step", str(st["i"])))
     action = f"/decisions/{int(did)}/answer"
-    forms = "".join(_opt_form(action, keep, n, label) for n, label in enumerate(_opts(dec), 1))
+    import decisions    # 함수 안 — decisions 는 결정 화면 전부를 싣는다
+    opts = _opts(dec)
+    approve = tracker.is_approve_opts(opts)     # 승인 카드의 둘째 보기는 답 단추가 아니라 글 칸으로 간다(이슈 #20611)
+    forms = "".join(decisions.fix_link(f"slfix{int(did)}", "sl-opt") if approve and n == 2 else
+                    _opt_form(action, keep, n, label) for n, label in enumerate(opts, 1))
+    mark, ph = ((f' id="slfix{int(did)}"', decisions.FIX_PLACEHOLDER) if approve else ("", "선택지 밖 답"))
     free = (f'<form class="sl-free-ans" action="{ui.addr(action)}" method="post">{keep}'
-            '<input type="text" name="text" placeholder="선택지 밖 답" autocomplete="off">'
+            f'<input type="text"{mark} name="text" placeholder="{ph}" autocomplete="off">'
             '<button type="submit" class="sl-opt">직접</button></form>')
     return (f'<div class="sl-dec"><p class="sl-q">{ui.esc(dec.get("title") or "")}</p>{body}'
             f'<p class="sl-act">답하기 ▸</p>{forms}{free}'

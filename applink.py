@@ -7,7 +7,10 @@
 
 `app.push` 설정은 「보낼 폰이 하나라도 있나」의 스위치라 폰이 바뀌는 자리(`set_push`·`off`·`push_results`)마다 같은 트랜잭션에서 맞춘다. 보내기 실패로
 죽은 폰(`push_err == "gone"`)은 보낼 대상(`push_targets`)에서 빠지고 `set_push` 가 다시 쓰면 살아난다. `set_push` 는 콘솔 표지 파일(DB 밖, `marker_path`)도 쓴다 —
-`apppush` 는 그 파일이 DB 의 이름표와 같을 때만 사외 서버로 보낸다. 이 모듈은 `console` 을 싣지 않는다."""
+`apppush` 는 그 파일이 DB 의 이름표와 같을 때만 사외 서버로 보낸다. 이 모듈은 `console` 을 싣지 않는다.
+
+판 2: 폰의 알림 길이 둘이다(팀 서버 허가증, 직접 보낼 폰 주소 `addr`). 폰을 QR 로도 잇는다 — `qr_answer` 가 코드와 그림을 한 벌로 낸다. 폰 주소·허가증·QR 글·코드는 비밀이라
+로그·예외 글·화면 목록에 싣지 않는다."""
 import contextlib
 import datetime
 import hashlib
@@ -18,10 +21,16 @@ import secrets
 import socket
 import threading
 import time
+import urllib.parse
 
 import config
+import fcm
 import notify
+import qr
 import retract
+import sitecfg
+import teamapi
+import tlsserve
 import tracker
 
 TOKEN_HEADER = "X-WD-App-Token"
@@ -37,9 +46,19 @@ SEEN_MAX_AHEAD_SEC = 300  # 폰 시계가 이만큼 넘게 앞서면 지금으�
 SEEN_KEEP_DAYS = 14      # 치운 알림 기록을 두는 날수 — 웹 푸시의 「이미 봄」 판정이 보는 창보다 훨씬 길다
 SEEN_TAG_RE = re.compile(r"^(?:[ni][0-9]{1,12}|wd\.(?:dec|talk|chat)\.[0-9]{1,12}|wd\.acct)\Z")
 SEEN_HOW = ("click", "close")
+# 앱이 쓰이면서 확인하는 낱말 — 카드의 글은 `app_view.MARKS`
+MARK_KINDS = ("open", "drop", "stay", "qr", "names")
 
-# 보낼 폰의 조건 — `push_targets` 와 스위치(`_SWITCH_SQL`)가 이 한 글을 같이 쓴다(갈라지면 스위치가 거짓말을 한다)
-TARGET_WHERE = "off_at='' AND permit<>'' AND push_err<>'gone'"
+# 보낼 폰의 조건 — `push_targets` 와 스위치(`_SWITCH_SQL`)가 이 한 글을 같이 쓴다(갈라지면 스위치가 거짓말을 한다).
+# 길은 둘이다 — 팀 서버 허가증(`permit`)이나 직접 보낼 폰 주소(`addr`) 중 하나라도 있으면 된다(이슈 #20594 판 2)
+TARGET_WHERE = "off_at='' AND (permit<>'' OR addr<>'') AND push_err<>'gone'"
+QR_HEAD = "WDAPP1"       # QR 글의 머리 — 앱이 이 머리를 모르면 「앱을 업데이트한다」로 말한다
+QR_FIXED = len(f"{QR_HEAD}    ") + CODE_LEN + 43 + 16      # 주소 말고 QR 글에 드는 바이트 — 머리, 빈칸 넷, 코드 8, 지문 43, console_id 16
+_WHY = {"loopback": "관제소 주소가 이 PC 안에서만 닿는 주소(루프백)라 폰이 찾아오지 못한다. 폰이 닿는 https 주소를 관제소 주소로 정해야 한다",
+        "http": "관제소 주소가 https 가 아니라 앱이 잇지 않는다. https 주소를 관제소 주소로 정해야 한다",
+        "long": "관제소 주소가 너무 길어 QR 에 들어가지 않는다. 더 짧은 https 주소를 관제소 주소로 정해야 한다",
+        "cert": "이 관제소가 싣고 있는 인증서를 읽지 못해 폰이 확인할 지문을 만들 수 없다. 관제소가 인증서를 싣고 뜬 뒤에 다시 한다"}
+SENDER = fcm.Sender(config.FIREBASE_KEY)      # 모듈에 하나 — 접근 토큰 캐시가 한 벌이어야 한다. 시험이 갈아 끼운다
 # 스위치를 한 문장으로 쓴다 — 보낼 폰이 있나를 읽는 것과 적는 것이 한 문장이라 사이에 다른 연결이 끼지 못한다
 _SWITCH_SQL = ("INSERT INTO setting(key,value,updated) "
                f"SELECT 'app.push', CASE WHEN EXISTS(SELECT 1 FROM app_phone WHERE {TARGET_WHERE}) THEN '1' ELSE '' END, ? "
@@ -116,9 +135,27 @@ def marker_ok(conn):
     return hmac.compare_digest(have.encode("utf-8"), cid.encode("utf-8"))
 
 
+def _marker_refused(cid):
+    """이 프로세스가 표지 파일을 쓰면 안 되나 — **남의 표지는 덮지 않는다**. 이 프로세스의 DB 가 상태 뿌리 자신의 DB(`teamapi.is_live_db`,
+    `apppush._own_gate` 가 같은 잣대를 쓴다)가 아니고 그 상태 뿌리에 운영 DB 파일(`teamapi.LIVE_DB`)이 실제로 있고 파일에 이미 다른 이름표가
+    적혀 있으면, 상태 뿌리를 산 콘솔과 함께 쓰는 사본 콘솔이라 그 파일은 산 콘솔의 것이다. 덮으면 산 콘솔이 `relink` 로 멎는다. 운영 DB 파일이 없는
+    격리된 상태 뿌리의 묵은 표지는 지킬 산 콘솔이 없으니 바꾼다. 표지가 없거나 읽을 수 없거나 같은 글이면 쓴다."""
+    if not teamapi.is_live_db(tracker.DB_PATH) and os.path.exists(teamapi.LIVE_DB):
+        try:
+            with open(marker_path(), encoding="utf-8") as f:
+                have = f.read(64).strip()
+        except (OSError, ValueError):
+            have = ""
+        return bool(have) and have != cid
+    return False
+
+
 def _write_marker(cid):
-    """표지 파일을 통째로 바꿔 쓴다(임시 파일에 쓰고 옮긴다 — 반쯤 쓴 글을 읽는 쪽이 없다). 권한 600."""
+    """표지 파일을 통째로 바꿔 쓴다(임시 파일에 쓰고 옮긴다 — 반쯤 쓴 글을 읽는 쪽이 없다). 권한 600. 썼으면 True.
+    남의 표지는 덮지 않고 False 다(`_marker_refused`) — 사본은 표지가 제 것이 아니라 그대로 알림을 안 보낸다."""
     path = marker_path()
+    if _marker_refused(cid):
+        return False
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -132,6 +169,7 @@ def _write_marker(cid):
         except OSError:
             pass
         raise
+    return True
 
 
 def new_code(now=None):
@@ -208,53 +246,128 @@ def who(conn, raw):
     return row
 
 
-def set_push(conn, phone_id, server, permit):
-    """폰의 푸시 길(팀 서버 주소·허가증)을 적고 보내기 실패 표시를 지운다. 끊은 폰이면 아무것도 안 한다. 값 검사는 부르는 쪽 몫이다.
-    행 고침과 스위치는 한 트랜잭션이다 — 잠긴 DB 가 행만 고치고 스위치를 못 쓴 채 끝나지 않는다.
+def set_push(conn, phone_id, server="", permit="", addr=""):
+    """폰의 푸시 길(팀 서버 주소·허가증, 직접 보낼 폰 주소)을 적고 보내기 실패 표시를 지운다 — 셋을 함께 적고 빈 값은 지운다(빠진 길은 없는 길이다).
+    끊은 폰이면 아무것도 안 한다. 값 검사는 부르는 쪽 몫이다. 행 고침과 스위치는 한 트랜잭션이다 — 잠긴 DB 가 행만 고치고 스위치를 못 쓴 채 끝나지 않는다.
 
-    산 폰이면 DB 를 고치기 **전에** 콘솔 표지 파일(`marker_path`)을 이 DB 의 이름표로 다시 쓴다 — 앱이 이 관제소에 다시 닿았다는 뜻이라,
-    DB 를 옮겨 와 표지가 없던 관제소(`apppush` 가 `relink` 로 막던 것)가 여기서 풀린다. 파일을 못 쓰면 예외가 올라 DB 는 그대로다."""
-    if conn.execute("SELECT 1 FROM app_phone WHERE id=? AND off_at=''", (phone_id,)).fetchone() is not None:
-        _write_marker(console_id(conn))
+    산 폰이면 DB 를 고친 **뒤에** 콘솔 표지 파일(`marker_path`)을 이 DB 의 이름표로 다시 쓴다 — 앱이 이 관제소에 다시 닿았다는 뜻이라,
+    DB 를 옮겨 와 표지가 없던 관제소(`apppush` 가 `relink` 로 막던 것)가 여기서 풀린다. 단 산 콘솔의 표지를 사본 콘솔이 덮지는 않는다
+    (`_marker_refused`) — 그때 DB 는 고치고 표지만 그대로 둔다.
+
+    **표지가 새로 쓰이는 때**(쓰기 전에 `marker_ok` 가 거짓이고 쓰기가 거절되지 않을 때) 표지는 이 PC 에 하나뿐이라 DB 를 복사해 온 다른 산 폰의
+    길도 한꺼번에 맞아 버린다. 그 폰들이 앱을 연 적 없는 채로 복사본 콘솔에서 울리지 않게 같은 트랜잭션에서 `push_err='held'` 로 붙든다 —
+    `apppush._routes` 가 그 행을 폰 자신의 `set_push` 가 지울 때까지 어느 길로도 안 보낸다. 죽은 폰(`gone`)과 길 없는 폰은 건드리지 않는다.
+    낱말이 `relink` 와 다른 까닭: `relink` 는 표지를 한순간 못 읽었을 때도 적히고, 그때는 표지가 다시 맞으면 저절로 풀려야 한다.
+
+    **순서는 닫는 쪽으로 진다**: 붙들기와 행 고침을 먼저 커밋하고 표지를 나중에 쓴다. DB 가 못 끝나면 표지는 안 쓰여 그대로 막혀 있고, 표지를 못 쓰면
+    예외가 올라 폰은 붙든 채로 둘 다 보내기가 막혀 있다(표지가 안 맞는다). 표지를 먼저 쓰면 DB 가 진 뒤 다른 폰이 붙들리지 않은 채 울릴 수 있다."""
+    live = conn.execute("SELECT 1 FROM app_phone WHERE id=? AND off_at=''", (phone_id,)).fetchone() is not None
+    cid = console_id(conn) if live else ""
+    fresh = live and not marker_ok(conn) and not _marker_refused(cid)
     with tx(conn):
-        conn.execute("UPDATE app_phone SET server=?, permit=?, push_at=?, push_err='' WHERE id=? AND off_at=''",
-                     (server, permit, _now(), phone_id))
+        if fresh:
+            conn.execute(f"UPDATE app_phone SET push_err='held' WHERE id<>? AND {TARGET_WHERE}", (phone_id,))
+        conn.execute("UPDATE app_phone SET server=?, permit=?, addr=?, push_at=?, push_err='' WHERE id=? AND off_at=''",
+                     (server, permit, addr, _now(), phone_id))
         _write_switch(conn)
+    if live:
+        _write_marker(cid)
 
 
 def push_results(conn, results):
-    """보낸 결과를 폰 행에 적는다 — `(폰 번호, 보낼 때 쓴 허가증, 오류 낱말)` 묶음, 빈 낱말이 성공이다. 성공은 `push_err` 를 지우고 `push_at` 을
-    적는다. 죽은 폰(`gone`)이 있으면 스위치도 같은 트랜잭션에서 맞춘다. 그 사이 허가증이 바뀌었거나 끊겼거나 이미 죽은 폰은 건드리지
-    않는다 — 옛 허가증에 온 답이 새로 이은 폰을 죽이거나, 늦은 답이 죽은 폰을 스위치 모르게 살리지 않는다. 커밋은 부르는 쪽(`tx`)."""
-    for phone_id, permit, word in results:
+    """보낸 결과를 폰 행에 적는다 — `(폰 번호, 보낼 때 쓴 허가증, 보낼 때 쓴 폰 주소, 오류 낱말)` 묶음, 빈 낱말이 성공이다(길이 허가증뿐이면 주소는 빈 글).
+    성공은 `push_err` 를 지우고 `push_at` 을 적는다. 죽은 폰(`gone`)이 있으면 스위치도 같은 트랜잭션에서 맞춘다. 그 사이 길(허가증·주소 짝)이
+    바뀌었거나 끊겼거나 이미 죽은 폰, 붙든 폰(`held` — `set_push` 가 푸는 것이라 늦은 답이 덮지 않는다)은 건드리지 않는다 — 옛 길에 온 답이 새로 이은 폰을 죽이거나, 늦은 답이 죽은 폰을 스위치 모르게 살리지
+    않는다. 커밋은 부르는 쪽(`tx`)."""
+    for phone_id, permit, addr, word in results:
         conn.execute("UPDATE app_phone SET push_err=?, push_at=CASE WHEN ?='' THEN ? ELSE push_at END "
-                     f"WHERE id=? AND permit=? AND {TARGET_WHERE}", (word, word, _now(), phone_id, permit))
-    if any(word == "gone" for _, _, word in results):
+                     f"WHERE id=? AND permit=? AND addr=? AND {TARGET_WHERE} AND push_err<>'held'",
+                     (word, word, _now(), phone_id, permit, addr))
+    if any(r[3] == "gone" for r in results):
         _write_switch(conn)
 
 
 def off(conn, phone_id):
-    """폰을 끊는다 — 끊은 때를 적고 허가증과 잠그는 열쇠를 비운다. 산 폰이 아니었으면 False. 행 고침과 스위치는 한 트랜잭션이다."""
+    """폰을 끊는다 — 끊은 때를 적고 허가증·폰 주소·잠그는 열쇠를 비운다. 산 폰이 아니었으면 False. 행 고침과 스위치는 한 트랜잭션이다."""
     with tx(conn):
-        cur = conn.execute("UPDATE app_phone SET off_at=?, permit='', seal_key='' WHERE id=? AND off_at=''", (_now(), phone_id))
+        cur = conn.execute("UPDATE app_phone SET off_at=?, permit='', addr='', seal_key='' WHERE id=? AND off_at=''", (_now(), phone_id))
         _write_switch(conn)
     return cur.rowcount == 1
 
 
 def phones(conn):
-    """산 폰 목록(설정 화면용) — 토큰 해시·허가증·잠그는 열쇠는 안 낸다. `push` 는 `on`(보냄)·`none`(허가증 없음)·`dead`(폰 주소가 죽음),
-    `push_err` 는 마지막 보내기 실패 낱말(비면 정상)이라 화면이 까닭을 말할 수 있다."""
+    """산 폰 목록(설정 화면용) — 토큰 해시·허가증·폰 주소·잠그는 열쇠는 안 낸다. `push` 는 `on`(보냄: 허가증이 있거나, 폰 주소가 있고 이 관제소에 키가 있다)·`none`(보낼 길 없음)·`dead`(폰 주소가 죽음),
+    `marks` 는 앱이 쓰면서 확인한 것(`{낱말: {"first", "last"}}`),
+    `push_err` 는 마지막 보내기 실패 낱말(비면 정상)이라 화면이 까닭을 말할 수 있다. `has_addr` 는 폰 주소를 알렸나(주소 자체는 안 낸다) — 주소만 있고
+    이 관제소에 키가 없는 폰은 `push` 가 `none` 이고 아직 한 번도 안 보냈으면 `push_err` 도 비어, 이것이 없으면 「주소를 안 알렸다」와 가를 수 없다. `way` 는 알림이 갈 길 — `own`(이 관제소가 직접: 키가 있고 폰 주소가
+    있다), `server`(팀 서버 허가증), 둘 다 아니면 빈 글."""
+    own = own_push()
+    got = {}
+    for r in conn.execute("SELECT phone_id,k,first_at,last_at FROM app_mark"):
+        got.setdefault(r["phone_id"], {})[r["k"]] = {"first": r["first_at"], "last": r["last_at"]}
     out = []
-    for r in conn.execute("SELECT id,label,created,last_at,permit,push_at,push_err FROM app_phone WHERE off_at='' ORDER BY id"):
-        push = "dead" if r["push_err"] == "gone" else ("on" if r["permit"] else "none")
+    for r in conn.execute("SELECT id,label,created,last_at,permit,addr,push_at,push_err FROM app_phone WHERE off_at='' ORDER BY id"):
+        # 주소만 있는 폰은 이 관제소에 키가 있어야 보낼 길이 있다 — 키가 없으면 길 없는 폰과 같은 낱말이다
+        push = "dead" if r["push_err"] == "gone" else ("on" if r["permit"] or (r["addr"] and own) else "none")
+        way = "own" if own and r["addr"] else ("server" if r["permit"] else "")
         out.append({"id": r["id"], "label": r["label"], "created": r["created"], "last_at": r["last_at"],
-                    "push": push, "push_at": r["push_at"], "push_err": r["push_err"]})
+                    "push": push, "way": way, "has_addr": bool(r["addr"]), "push_at": r["push_at"], "push_err": r["push_err"],
+                    "marks": got.get(r["id"], {})})
     return out
 
 
 def push_targets(conn):
-    """알림을 보낼 폰 — 산 폰 가운데 허가증이 있고 폰 주소가 죽지 않은 것."""
+    """알림을 보낼 폰 — 산 폰 가운데 허가증이나 폰 주소가 있고 그 주소가 죽지 않은 것."""
     return conn.execute(f"SELECT * FROM app_phone WHERE {TARGET_WHERE} ORDER BY id").fetchall()
+
+
+def own_push():
+    """이 관제소가 폰에 직접 보낼 키를 가졌나 — 키 파일이 있고 네 칸이 찼다. 네트워크는 기다리지 않는다."""
+    return SENDER.ready()
+
+
+def cert_mark():
+    """(지문 43자, 확인 글자) — 이 콘솔 프로세스가 TLS 를 실을 때 읽어 둔 첫 인증서의 것. 인증서를 안 실었거나(평문·사외 길만 열었거나)
+    다른 프로세스면 None. 파일을 지금 다시 읽지 않는다 — 갈아 끼우고 아직 안 껐다 켰으면 폰이 만날 인증서는 실려 있는 쪽이다."""
+    return tlsserve.leaf_mark(config.TLS_CERT)
+
+
+def join_info():
+    """폰을 QR 로 잇는 데 쓸 값 — `{"url", "mark", "print"}`, 못 쓰면 `{"why": "loopback"|"http"|"long"|"cert"}`(앞의 것부터 가린다).
+    주소는 `config.OPS_SVC_BASE` 에서 끝 `/` 를 뗀 것이고 https 만 된다."""
+    url = (config.OPS_SVC_BASE or "").rstrip("/")
+    try:
+        p = urllib.parse.urlsplit(url)
+        host = p.hostname
+    except ValueError:
+        return {"why": "http"}
+    if sitecfg.is_loopback(host):
+        return {"why": "loopback"}
+    if p.scheme != "https":
+        return {"why": "http"}
+    if not qr.fits(QR_FIXED + len(url.encode("utf-8"))):          # 그림을 못 그릴 길이는 코드를 만들기 전에 가른다
+        return {"why": "long"}
+    mark = cert_mark()
+    if mark is None:
+        return {"why": "cert"}
+    return {"url": url, "mark": mark[0], "print": mark[1]}
+
+
+def qr_answer(conn):
+    """`POST /api/app/qr` 의 답 → `(HTTP 코드, 본문)`. 잇을 수 있으면 코드를 만들어 `WDAPP1 <주소> <코드> <지문> <console_id>` 글의 QR 을 싣고
+    (코드·글은 이 답에만 — 아무 데도 적지 않는다), 못 이으면 코드를 만들지 않고 409 와 까닭."""
+    info = join_info()
+    if "why" in info:
+        return 409, {"error": info["why"], "message": _WHY[info["why"]]}
+    cid = console_id(conn)
+    code = new_code()
+    try:
+        svg = qr.svg(f"{QR_HEAD} {info['url']} {code} {info['mark']} {cid}")
+    except BaseException:
+        with _LOCK:
+            _CODES.pop(code, None)             # 그림을 못 그렸으면 코드도 쓸 곳이 없다 — 20칸 자리를 차지하지 않게
+        raise
+    return 200, {"code": code, "ttl": CODE_TTL, "url": info["url"], "print": info["print"], "svg": svg}
 
 
 def _write_switch(conn):
@@ -301,5 +414,23 @@ def seen(conn, items):
         n += 1
     cut = (now - datetime.timedelta(days=SEEN_KEEP_DAYS)).replace(microsecond=0).isoformat()
     conn.execute("DELETE FROM app_seen WHERE at<?", (cut,))
+    conn.commit()
+    return n
+
+
+def marks(conn, phone_id, items):
+    """앱이 쓰이면서 확인한 것을 `app_mark` 에 적는다 — 폰과 낱말마다 한 행이고, 처음 때는 가장 이른 것, 마지막 때는 가장 늦은 것이 남는다.
+    모르는 낱말(앱이 먼저 새 낱말을 보낼 수 있다)과 꼴이 틀린 항목은 건너뛴다. 적은 수를 돌려준다. 시각 규칙은 `seen` 과 같다."""
+    now = datetime.datetime.now()
+    n = 0
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        k, at = it.get("k"), _seen_at(it.get("at"), now)
+        if not isinstance(k, str) or k not in MARK_KINDS or at is None:
+            continue
+        conn.execute("INSERT INTO app_mark(phone_id,k,first_at,last_at) VALUES(?,?,?,?) ON CONFLICT(phone_id,k) "
+                     "DO UPDATE SET first_at=min(first_at,excluded.first_at), last_at=max(last_at,excluded.last_at)", (phone_id, k, at, at))
+        n += 1
     conn.commit()
     return n

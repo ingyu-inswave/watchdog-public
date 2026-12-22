@@ -1,6 +1,8 @@
 /* 설정 화면(`/settings`, 이슈 #2310 판 2) — 바뀐 칸을 세어 저장 줄(`.set-bar`)에 보이고, 제출할 때 바뀐 칸 이름을 싣는다.
    필터(`web/settingsfind.js`, 이슈 #20485 6-1)가 가린 칸도 세고 보내며, 저장 전 칸이 있으면 떠나기 전에 묻는다.
    스크립트가 없으면 셈 글과 되돌리기가 안 서고 폼 전체가 저장된다(`settings_page.handle_save` 의 종전 길).
+   팀에 이어진 콘솔(뿌리 `data-t`, 이슈 #20575)에서는 바꾼 칸이 없으면 「저장」을 끄고, 갈아 끼운 칸 줄을 `wdSetBar.scan()` 으로 다시 읽는다
+   (`web/teamset.js`). 잠긴 칸은 `data-set` 이 없어 세지 않는다.
    「저장 전」은 서버가 그린 값(defaultValue·defaultChecked·defaultSelected)과 견준 것이라 원래대로 돌린 칸은 빠진다. */
 (function(){
   var form=document.querySelector('.set-form');
@@ -8,11 +10,17 @@
   var SHOWN=2;                                   /* 저장 줄에 늘 보이는 항목 수 — 나머지는 「외 N」 */
   var bar=form.querySelector('.set-bar'),num=bar.querySelector('.set-n'),list=bar.querySelector('.set-list'),
       more=bar.querySelector('.set-more'),note=bar.querySelector('.set-note'),undo=bar.querySelector('.set-undo');
-  var rows=[].map.call(form.querySelectorAll('[data-set]'),function(r){
-    return {name:r.getAttribute('data-set'),el:r.querySelector('select')||r.querySelector('input'),
-            label:name(r.querySelector('label')),was:r.querySelector('.set-was'),
-            unit:(r.querySelector('.set-unit')||{}).textContent||''};      /* 수 칸의 단위(이슈 #20252) — 「전 값 30건」 */
-  });
+  var rows=[];
+  function scan(){
+    rows=[].map.call(form.querySelectorAll('[data-set]'),function(r){
+      return {name:r.getAttribute('data-set'),el:r.querySelector('select')||r.querySelector('input'),
+              label:name(r.querySelector('label')),was:r.querySelector('.set-was'),
+              own:r.querySelector('[data-ts=own]'),                          /* 「이 값을 내 값으로」 — 저장 전에 고친 칸에서는 감춘다 */
+              team:r.hasAttribute('data-tv'),                                /* 팀 값이 있는 칸(관리자) — 저장은 내 값만 바꾼다 */
+              unit:(r.querySelector('.set-unit')||{}).textContent||''};      /* 수 칸의 단위(이슈 #20252) — 「전 값 30건」 */
+    });
+  }
+  scan();
   /* 저장이 거절한 수 칸(이슈 #20252) — 서버가 적은 글을 값에, 저장값을 `data-base` 에 그렸다. 전 값을 저장값으로 돌려놓아 이 칸이
      바뀐 칸으로 서게 한다(그래야 고쳐 다시 저장할 때 `_changed` 에 실린다). value 를 다시 넣어 defaultValue 바꿈이 칸 글을 덮지 않게 한다 */
   rows.forEach(function(r){
@@ -27,6 +35,8 @@
   }
   var open=false,sent=null,going=false,pending=0,lift=0;
   var root=form.closest&&form.closest('[data-set-root]');
+  var save=root&&root.hasAttribute('data-t')?bar.querySelector('button[type=submit]'):null;
+  var done=bar.getAttribute('data-done');                                      /* 저장한 뒤 돌아온 화면 — 다시 고치기 전까지 「저장했다 n건」 */
   function masked(el){return !!(el.closest&&el.closest('[data-wd-fout]'));}        /* 필터로 가린 칸 */
 
   /* select 에서 고른 보기의 글 — key 는 selected(지금)나 defaultSelected(서버가 그린 것). 없으면 첫 보기다 */
@@ -110,15 +120,19 @@
   function count(){
     var ch=changed(),n=ch.length,off=ch.filter(function(x){return masked(x.row.el);}).length;
     pending=n;
-    rows.forEach(function(r){r.was.hidden=true;r.was.textContent='';});
+    rows.forEach(function(r){r.was.hidden=true;r.was.textContent='';if(r.own)r.own.hidden=false;});
     list.textContent='';
     ch.forEach(function(x){
       x.row.was.textContent=(x.d.secret?'저장 전 — 새 값을 넣었다':'저장 전 — 전 값 '+x.d.a)
-        +(x.row.name.indexOf('search_find_')?'':' · 저장하면 검색 창'+(x.row.el.checked?'에 실린다':'에서 빠진다'));
+        +(x.row.name.indexOf('search_find_')?'':' · 저장하면 검색 창'+(x.row.el.checked?'에 실린다':'에서 빠진다'))
+        +(x.row.team?' · 내 값만 바뀐다':'');
+      if(x.row.own)x.row.own.hidden=true;
       x.row.was.hidden=false;
       list.appendChild(item(x));
     });
-    var t=n?'저장 전 '+n+'건'+(off?' · 필터로 가린 '+off+'건 포함':''):'저장 전 없음';
+    if(n)done=null;
+    if(save)save.disabled=!n;
+    var t=n?'저장 전 '+n+'건'+(off?' · 필터로 가린 '+off+'건 포함':''):done?'저장했다 '+done+'건':'저장 전 없음';
     if(num.textContent!==t)num.textContent=t;      /* role=status — 수가 바뀔 때만 읽는다 */
     if(n<=SHOWN)open=false;
     list.hidden=note.hidden=undo.hidden=!n;
@@ -142,19 +156,26 @@
     if(!sent){sent=document.createElement('input');sent.type='hidden';sent.name='_changed';form.appendChild(sent);}
     /* 빈 값은 서버가 안 실린 것으로 읽어 전체 저장이 된다 — 바뀐 것이 없으면 쉼표 하나 */
     going=true;
-    var st=window.wdSetFind&&window.wdSetFind.state(),fq=form.querySelector('input[name=_fq]'),fc=form.querySelector('input[name=_fc]');
+    var st=window.wdSetFind&&window.wdSetFind.state(),fq=form.querySelector('input[name=_fq]'),fc=form.querySelector('input[name=_fc]'),ft=form.querySelector('input[name=_ft]');
     if(st&&fq)fq.value=st.q;                         /* 저장한 뒤 같은 필터로 돌아온다(`settings_page.handle_save`) */
     if(st&&fc)fc.value=st.c?'1':'';
+    if(st&&ft)ft.value=st.t?'1':'';
     sent.value=changed().map(function(x){return x.row.name;}).join(',')||',';
   });
   /* 다른 듣개가 보내기를 막았으면 떠남 물음을 도로 켠다 — 창까지 올라온 때라 폼·문서의 듣개가 다 돈 뒤다 */
   window.addEventListener('submit',function(e){if(e.target===form&&e.defaultPrevented)going=false;});
   /* 「찍은 마크가 가는 곳」(이슈 #20442) — 인박스에 담으면 「저절로 보내기까지」는 쓸 일이 없다. 감춘 칸도 폼에 남아 값은 안 바뀐다 */
-  var to=form.querySelector('select[name=mark_to]'),quiet=form.querySelector('[data-set=mark_quiet]');
-  if(to&&quiet)to.addEventListener('change',function(){quiet.hidden=to.value!=='keeper';});
+  form.addEventListener('change',function(e){                                  /* 폼에서 듣는다 — 칸 줄이 갈려도 산다 */
+    var to=form.querySelector('select[name=mark_to]'),quiet;
+    if(!to||e.target!==to)return;
+    quiet=form.querySelector('[data-set=mark_quiet],[data-at="mark.quiet"]');
+    if(quiet)quiet.hidden=to.value!=='keeper';
+  });
   /* 저장 전 칸을 두고 떠나면 묻는다 — 글은 브라우저가 정한다. 이 폼을 내는 중에는 막지 않는다 */
   window.addEventListener('beforeunload',function(e){if(going||!count())return;e.preventDefault();e.returnValue='';});
   window.wdSetBar=function(){if(pending)count();};     /* 필터가 바뀌었다 — 가린 수를 다시 센다 */
+  window.wdSetBar.scan=function(){scan();count();};    /* 칸 줄이 갈렸다(web/teamset.js) */
+  window.wdSetBar.n=function(){return pending;};
   window.addEventListener('pageshow',function(){going=false;count();});       /* 뒤로 가기로 돌아오면 브라우저가 값을 되살린 뒤다 */
   bar.querySelector('.set-msg').hidden=false;
   count();

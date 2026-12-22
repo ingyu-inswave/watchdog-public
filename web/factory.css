@@ -1,0 +1,75 @@
+/* 공장값 줄, ⋯ 의 공장값 구획, 「공장값 바꾸기」 카드(이슈 #20509). 마크업은 `factory_view.py`, 못 했다는 줄(`.bad`)은 `web/factory.js` 다.
+   줄의 글자 크기와 ⋯ 메뉴의 폭(224px)은 `web/settings.css` 가 정한다. */
+:is(.set-fac,.ftab,.fc-p,.fc-bad) .tm-x{min-width:32px;min-height:32px;margin:0;padding:0 4px;border:0;border-radius:4px;background:none;color:var(--accent);
+  font-family:inherit;font-size:calc(12px * var(--uz, 1));font-weight:400;line-height:inherit;white-space:nowrap;cursor:pointer}
+:is(.set-fac,.ftab,.fc-p,.fc-bad) .tm-x:hover{text-decoration:underline}
+:is(.set-fac,.ftab,.fc-p,.fc-bad) .tm-x[hidden]{display:none}
+/* 공장값 줄 — 도움말 밑 한 줄 */
+div.set-fac{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;margin-top:4px}
+.set-fac .tm-x{margin:0 -4px}      /* 글이 길어 밑으로 접혀도 왼쪽 끝이 글과 맞는다 */
+.fac-t{display:inline-flex;align-items:flex-start;gap:4px;min-width:0;padding:4px 0}
+:is(.fac-t,.fw,.fc-p)>.msr{flex:none;margin:0;font-size:calc(16px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));vertical-align:0}
+.set-fac.done .fac-t{color:var(--ok)}
+.bad>.fac-t{color:var(--danger)}
+.fac-m{flex:1 1 100%;margin:0;padding-left:calc(20px * var(--uz, 1));color:var(--muted);overflow-wrap:anywhere}
+/* ⋯ 의 구획 */
+.set-tm .rmenu hr{margin:4px 0;border:0;border-top:1px solid var(--border)}
+.mi-sub{margin:0;padding:0 12px 8px;color:var(--muted);font-size:calc(12px * var(--uz, 1));white-space:normal;word-break:keep-all;overflow-wrap:anywhere}
+.rowmenu .rmenu .fac-mi button.mi[aria-disabled=true]{background:none;color:var(--muted);cursor:not-allowed}
+/* 「공장값 바꾸기」 카드 — 표는 카드 끝까지 간다 */
+.set #sec-factory{padding:0}
+#sec-factory>.card-head{margin:0;padding:12px 16px}
+.fc-p{display:flex;align-items:flex-start;gap:4px;margin:0;padding:0 16px 12px}
+.fc-p>.msr{font-size:calc(20px * var(--uz, 1));line-height:calc(20px * var(--uz, 1))}
+.fc-p.warn{color:var(--warn)}
+.fc-filed{align-items:center;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.fc-filed>.msr{color:var(--ok)}
+.fc-filed.shut>.msr{color:var(--muted)}
+.ftab+.fc-filed{padding-top:12px;border-top:1px solid var(--border)}
+.ftab{width:100%;border-collapse:collapse;font-size:calc(14px * var(--uz, 1))}
+.ftab th{height:32px;padding:0 16px 0 0;border-bottom:1px solid var(--border);color:var(--muted);font-size:calc(12px * var(--uz, 1));font-weight:600;text-align:left;white-space:nowrap}
+.ftab td{height:40px;padding:0 16px 0 0;border-top:1px solid var(--border);word-break:keep-all;overflow-wrap:anywhere}
+.ftab tbody tr:first-child td{border-top:0}
+.ftab :is(td,th):first-child{padding-left:16px}
+.ftab .c-n{width:44%}
+.ftab .c-n a{display:inline-flex;align-items:center;min-height:32px;color:var(--text);text-decoration:none}
+.ftab .c-n a:hover{text-decoration:underline}
+.ftab .c-o{color:var(--muted)}
+.ftab .c-v{font-weight:600}
+.ftab .c-x{width:64px;text-align:right}
+.ftab .off :is(.c-n a,.c-v){color:var(--muted);font-weight:400}
+.ftab tr.why td{height:auto;padding-bottom:4px;border-top:0}
+/* 이슈 번호 링크 — 글 속 링크라 줄 높이와 옆 글은 그대로 두고 누르는 자리만 32px 로 넓힌다. `position` 은 뒤에 오는 글이 넓힌 자리를 덮지 않게,
+   `:not([class])` 는 셸의 좁은 폭 규칙(`.meta a:not([class])`)이 칸의 줄에서 이 여백을 덮지 않게 한다. 칸의 줄은 바로 위가 고르는 칸이라
+   (사이 6px) 위로는 6px 까지만, 나머지는 아래로 넓힌다 */
+:is(.meta.set-fac,.fc-p.fc-filed) a:not([class]){display:inline;position:relative;padding:9px 10px;margin:0 -10px}
+.meta.set-fac a:not([class]){padding-block:6px 12px}
+.fw{display:inline-flex;align-items:flex-start;gap:4px;color:var(--warn);font-size:calc(12px * var(--uz, 1));vertical-align:middle}
+.fw+.tm-x{margin-left:4px}
+.fw.no{color:var(--muted)}
+.fc-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 16px;padding:12px 16px;border-top:1px solid var(--border)}
+.fc-e{flex:1}
+.fc-bad{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;padding:4px 16px;border-top:1px solid var(--border);font-size:calc(12px * var(--uz, 1))}
+/* 절 목록의 올릴 수 — 필터의 맞은 수(`.set-tn`)와 달리 늘 진하다 */
+.set-tb{flex:none;color:var(--text);font-size:calc(12px * var(--uz, 1));font-weight:600;font-variant-numeric:tabular-nums}
+/* 좁은 폭 — 표를 쌓는다. 머리 줄이 없으니 값 앞에 무엇인지를 붙인다 */
+@media (max-width:599px){
+  .ftab thead{display:none}
+  .ftab,.ftab tbody{display:block}
+  .ftab tr{display:block;position:relative;padding:8px 80px 8px 16px;border-top:1px solid var(--border)}
+  .ftab tbody tr:first-child{border-top:0}
+  .ftab td,.ftab :is(td,th):first-child{display:inline;width:auto;height:auto;padding:0;border:0}
+  .ftab td.c-n:first-child{display:block}
+  .ftab .c-o::before{content:"지금 "}
+  .ftab .c-v::before{content:" · 새 ";color:var(--muted);font-weight:400}
+  .ftab .c-x{display:block;position:absolute;top:8px;right:8px;width:auto}
+  .ftab tr.why{padding:0 16px 8px;border-top:0}
+}
+@media (pointer:coarse){
+  :is(.set-fac,.ftab,.fc-p,.fc-bad) .tm-x{min-width:44px;min-height:44px}
+  .ftab .c-n a{min-height:44px}
+  :is(.meta.set-fac,.fc-p.fc-filed) a:not([class]){padding:15px 16px;margin:0 -16px}
+  .meta.set-fac a:not([class]){padding-block:6px 24px}
+  .fc-filed+.fc-filed:not(.shut){padding-top:16px}      /* 올린 줄이 이어지면 44px 자리끼리 겹치지 않게 벌린다 */
+  .fc-foot .btn{flex:1 1 100%}
+}

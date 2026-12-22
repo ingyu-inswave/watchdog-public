@@ -192,7 +192,7 @@ def test_field_labels_are_wired_to_their_controls():
             assert f'id="{f}"' in part, f"끊긴 for: {f}"
 
         # 설명은 aria-describedby 로 따로 잇는다(이름은 라벨 몫)
-        for d in re.findall(r'aria-describedby="([^"]+)"', part):
+        for d in " ".join(re.findall(r'aria-describedby="([^"]+)"', part)).split():     # 칸 하나가 설명 둘을 가리킬 수 있다
             assert f'id="{d}"' in part, f"끊긴 describedby: {d}"
         n_help = sum(1 for s in shown if s.help)
         assert part.count("aria-describedby=") == n_help > 0
@@ -318,9 +318,10 @@ _CARD_H = r"""
 var dcl = [], calls = [], subs = [], offs = 0, state = {theme: 'term-hc', fz_desk: 18, fz_phone: 14};
 function Sel(k, v){ this.k = k; this.value = v; this.L = {};
   this.getAttribute = function(a){ return a === 'data-view-key' ? this.k : null; };
-  this.addEventListener = function(t, f){ this.L[t] = f; }; }
-var sels = [new Sel('view.fz_desk', '14'), new Sel('view.fz_phone', '14'), new Sel('view.theme', 'default')];
-var card = {isConnected: true, querySelectorAll: function(){ return sels; }};
+  this.dispatchEvent = function(e){ kept.push(this.k); return true; };
+  this.L.change = function(){ onChange({target: this}); }.bind(this); }
+var onChange = null, kept = [], sels = [new Sel('view.fz_desk', '14'), new Sel('view.fz_phone', '14'), new Sel('view.theme', 'default')];
+var card = {isConnected: true, querySelectorAll: function(){ return sels; }, addEventListener: function(t, f){ if (t === 'change') onChange = f; }};
 var doc = {getElementById: function(id){ return id === 'sec-g-view' ? card : null; },
            addEventListener: function(t, f){ if (t === 'DOMContentLoaded') dcl.push(f); }};
 var win = {};
@@ -467,6 +468,31 @@ console.log(JSON.stringify(calls));
     assert _node(js) == [["pick", "term-amber"], ["view.fz_desk", "20"], ["view.theme", "term-dark"]]
 
 
+def test_view_card_survives_row_swap_and_tells_when_a_value_was_kept():
+    """팀 값을 걸거나 풀면 칸 줄이 통째로 갈린다(이슈 #20575) — 새 select 로 골라도 걸린다. 다 남았을 때만 `wd:kept` 로 알리고, 보내는
+    중이거나 못 남겼으면 알리지 않는다. 다른 자리(보기 설정 판)에서 고른 값도 알린다."""
+    from test_sessionchat_js import _node
+    js = (f"var SRC = {json.dumps(settings_page.VIEW_CARD_JS)};" + _CARD_H + """
+var log = [];
+function st(o){ return Object.assign({theme: 'default', fz_desk: 14, fz_phone: 14, busy: false, pending: false}, o); }
+state = st({});
+win.wdView = fake; win.CustomEvent = global.CustomEvent = function(){};
+new Function('window', 'document', SRC)(win, doc);
+log.push(kept.length);
+sels[2] = new Sel('view.theme', 'default');
+sels[2].value = 'term-dark'; sels[2].L.change();
+subs[0](st({theme: 'term-dark', busy: true})); log.push(kept.length);
+subs[0](st({theme: 'term-dark'})); log.push(kept.join());
+subs[0](st({theme: 'term-dark'})); log.push(kept.length);
+subs[0](st({theme: 'term-hc', pending: true})); log.push(kept.length);
+subs[0](st({theme: 'term-hc'})); log.push(kept.length);
+console.log(JSON.stringify({calls: calls, log: log}));
+""")
+    r = _node(js)
+    assert r["calls"] == [["view.theme", "term-dark"]]
+    assert r["log"] == [0, 0, "view.theme", 1, 1, 2]
+
+
 # ── 찾기(이슈 #20485 6-1) ──────────────────────────────────────────────────────
 
 def test_find_bar_menu_and_toc_replace_jump_chips():
@@ -577,10 +603,37 @@ def test_console_done_param_is_capped():
 def test_pace_rows_sit_under_the_caps_and_show_the_level_now(conn):
     """판단 24·26 — 두 상한 밑·계정 여유 기준 위, 두 상한 밑에 지금 걸린 수, 단계 밑에 지금 단계와 사용량 화면 링크."""
     page = settings_page.render_page("T")
-    at = [page.index(f'data-set="{n}"') for n in ("launch_spawn_cap", "launch_queue_cap", "launch_pace", "launch_pace_room", "launch_acct_floor")]
+    at = [page.index(f'data-set="{n}"') for n in ("launch_spawn_cap", "launch_queue_cap", "launch_pace", "launch_queue_low", "launch_queue_high",
+                                                  "launch_spawn_low", "launch_spawn_high", "launch_high_open", "launch_pace_room", "launch_acct_floor")]
     assert at == sorted(at)
     assert "처리량 단계로 지금 2개" in page and "처리량 단계로 지금 3개" in page      # 공장값 — 자동·이력 없음은 보통(기준 2·3)
     assert "지금 보통(자동)" in page and "/usage#pace" in page
+
+
+def test_level_number_rows_say_what_really_runs(conn):
+    """단계마다의 수 칸 밑 한 줄(이슈 #20610) — 실제로 도는 수, 고른 수가 보통과 어긋나면 그 까닭, 끈 대기열이면 끔."""
+    page = settings_page.render_page("T")
+    assert "낮음이면 2개 — 안 정해서 동시 상한의 절반(올림)이다" in page and "높음이면 6개 — 안 정해서 동시 상한의 두 배(6까지)다" in page
+    assert "높음이면 4개 — 안 정해서" in page                                                              # 기준 3·2 의 오늘 셈
+    settings_page.handle_save({"launch_queue_high": ["24"], "launch_spawn_high": ["1"], "launch_queue_low": ["8"]})
+    page = settings_page.render_page("T")
+    assert "높음이면 24개</div>" in page and pace.current(conn, 0).caps("high") == (24, 2)
+    assert "높음이면 2개 — 고른 1개가 보통(2개)보다 작아서 보통 값으로 돈다" in page
+    assert "낮음이면 3개 — 고른 8개가 보통(3개)보다 커서 보통 값으로 돈다" in page
+    tracker.setting_set(conn, "launch.queue_cap", "0")
+    assert "높음이면 0개 — 동시 상한이 0(끔)이다" in settings_page.render_page("T")
+
+
+def test_open_high_says_unlimited_and_why_it_is_held(conn, monkeypatch):
+    """무제한을 고르면 칸 밑 줄이 「무제한」이고, 메모리가 모자라면 정한 수로 돈다고 말한다(이슈 #20610)."""
+    monkeypatch.setattr(pace, "mem_tight", lambda: False)
+    settings_page.handle_save({"launch_high_open": ["queue"], "launch_pace": ["high"]})
+    page = settings_page.render_page("T")
+    assert "높음이면 무제한 — 아래 「높음일 때 수 제한」에서 풀었다" in page and "처리량 단계로 지금 무제한" in page
+    assert "1000000개" not in page and "무제한을 골랐지만" not in page
+    monkeypatch.setattr(pace, "mem_tight", lambda: True)
+    page = settings_page.render_page("T")
+    assert "무제한을 골랐지만 지금은 이 PC 의 메모리가 모자라 높음이어도 정한 수로 돈다" in page and "높음이면 6개" in page
 
 
 def test_saving_the_pace_in_settings_leaves_a_hand_line(conn, monkeypatch):

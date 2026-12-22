@@ -643,7 +643,7 @@ def test_the_coordination_card_says_what_the_call_does_and_the_ordinary_card_kee
     assert '이슈 조정자에게 보낼 말 — 비우면 부르기만' in card and 'name="back" value=""' in card
     ordinary_only_texts = ("글을 손대지 않으면 방향에 맞는 전문으로 바꿔 보내고", "권한 모드를 plan 으로 고르면",
                            '<b class="danger">권한 확인 생략</b>', "폰 알림", "판부터 짜기(지금은 안 띄움)",
-                           "컨텍스트 상한 70%", "처리 — 끝까지 하고 닫는다", "plan — 설계까지만")
+                           "컨텍스트 상한 70%", "처리 — 묻지 않고 끝까지", "plan — 설계까지만")
     for text in ordinary_only_texts:
         assert text not in card, text
         assert text in pcard, text                             # 일반 카드는 그대로

@@ -12,11 +12,18 @@
 창의 주 단추가 곧 hard op 확인 폼이다(서버가 넣은 토큰·`confirm=1` 을 `/op` 로, 판단 59). 콘솔이 돌릴 수 없는 자리(systemd 사용자
 유닛 없음·공개 클론 고정·자리 모름 — 검사가 까닭을 낸다)에는 명령과 「명령 복사」(시안 B4)가 서고 꼬리 첫 줄이 까닭을 말한다.
 
+**팀 갈래**(이슈 #20574, `st["channel"] == "team"`)의 머리·버전 표의 「팀 버전」 줄·「업데이트 기준」·확인 창의 「하는 일」은 `update_team` 이 짓고
+여기는 뼈대에 끼운다. 어느 장면인지는 `updateinfo.team_case` 하나가 정한다. 시안과 결정 번호는
+`specs/2026-12-20-team-install-20569-mockups/update/decisions.md` 다(아래 「결정 n」). 「업데이트 기준」은 공개 설치 둘에, 실패 단계마다의 글(결정 23),
+90초 화면(결정 24), 다섯 줄(결정 30), 확인 창의 네 줄은 작성자 관제소까지 모두에 선다.
+
 머리 차례: 진행 중(이 화면의 실행 기록이 돈다 → 「업데이트 중 — n/4 <단계>」·단계 목록·3단계 띠, 또는 머지 뒤 자동 배포) > 실패 >
 막힘 > 서버보다 뒤 > 확인 못 함 > 들어올 것 있음 > 최신. **실패**는 마지막 실행 기록이 실패이고 그 뒤 다른 배포가 버전을 바꾸지
 않은 동안 선다(`_fail_shown` — (A) 배포 표 시각이 기록의 끝보다 뒤거나, 「그대로다」였는데 지금 버전이 기록의 출발 버전과 다르면 걷는다).
 **성공 꼬리** 「방금 업데이트했다 · 이슈 n건 들어옴」(확인 창 뒤 새 발행을 받았으면 「받은 버전은 확인 창의 r<a> 보다 새 r<b>」가 끼인다, 이슈 #20428)은 마지막 기록이 끝남이고 지금 버전이 그 목표이며 머리가 최신일 동안이다(판단 33).
-진행 글귀는 서버 한 곳(`RUN_*`)에 두고 화면이 `data-up-runk` JSON 으로 받아 같은 글로 고쳐 쓴다(`web/update.js`).
+커밋이 달라 받기에서 멈춘 실패(`cause` 가 `mismatch`)는 실패 머리 대신 팀 갈래의 커밋 다름 장면으로 간다(다시 시도해도 같다).
+진행 글귀는 서버 한 곳(`RUN_*`·`STUCK_*`)에 두고 화면이 `data-up-runk` JSON 으로 받아 같은 글로 고쳐 쓴다(`web/update.js`) — 다시 켜는
+중에 90초 넘게 답이 없을 때의 글과 명령도 함께 실어 둔다. 콘솔이 꺼지면 물을 곳이 없다.
 
 손잡이: 기록 뿌리 `data-up-log`, 묶음 `details[data-up-g]`, 줄 `.up-row`(`data-i` 이슈 번호 · `data-shas` 머지 sha 앞 8자들),
 판정 재료 `<script type="application/json" data-up-verdict>`(`{"i": {번호: html}, "s": {sha8: html}}`), 빈 거르기 줄 `[data-up-miss]`.
@@ -29,6 +36,8 @@ import shlex
 import sys
 import time
 
+import config
+import update_team
 import updateinfo
 import updaterun
 import ui
@@ -37,11 +46,13 @@ PATH = "/update"
 CHECK_PATH = "/update/check"
 TITLE = "업데이트"
 HISTORY_MERGES = 1000        # (A) 기록에 싣는 최근 머지 수 상한 — 화면 한 장의 크기 막이(코드 상수)
-ROWS_SHOWN = 20              # 묶음 안 처음 보이는 줄 수, 그 뒤는 「n건 더」(판단 20)
+ROWS_SHOWN = 5               # 묶음 안 처음 보이는 줄 수, 그 뒤는 「n건 더」(판단 20, 결정 30)
 
-# 상태 다섯 갈래(시안 2절) → (아이콘, 색 표지). 「확인 못 함」은 cloud_off 이고 색은 warn 이다.
+# 상태 갈래(시안 2절) → (아이콘, 색 표지). 「확인 못 함」은 cloud_off 이고 색은 warn 이다. 팀의 새 버전은 단추와 같은 그림(결정 27),
+# 이 관제소가 팀보다 앞서면 할 일이 없어 회색이다(결정 11).
 STATE = {"ok": ("check_circle", "up-k-ok"), "warn": ("hourglass_top", "up-k-warn"), "off": ("cloud_off", "up-k-warn"),
-         "bad": ("report_problem", "up-k-bad"), "run": ("progress_activity", "up-k-run")}
+         "bad": ("report_problem", "up-k-bad"), "run": ("progress_activity", "up-k-run"),
+         "go": ("deployed_code_update", "up-k-warn"), "wait": ("pause_circle", "up-k-wait")}
 # 폰 떠 있는 메뉴 「이 화면」 칸(`ui.page(acts=…)`, 판단 25) — 본문의 `[data-pact]` 를 대신 누른다. 명령 복사 칸은 명령이 설 때만 싣는다.
 ACT_CHECK = ("check", "업데이트 확인", "update", "up-check")
 ACT_COPY = ("copy", "명령 복사", "content_copy", "up-copy")
@@ -50,13 +61,20 @@ ACT_GO = ("go", "지금 업데이트", "deployed_code_update", "up-go")       # 
 ACT_RETRY = ("go", "다시 시도", "deployed_code_update", "up-go")         # 실패 뒤(판단 12) — 같은 확인 길
 ACT_LOG = ("log", "실행 로그 보기", "receipt_long", "up-log")
 
+TARGET_WHY = "다시 잰 버전이 목표와 다르다"      # `updaterun.judge` 의 글 — 화면이 두 번호를 붙인다
+MISMATCH = "mismatch"        # 실행 기록의 `cause` 이자 `team_case` 의 장면 이름 — 공개 저장소의 커밋이 팀 서버가 말한 것과 다르다
+
 # 「지금 업데이트」 진행 글귀(판단 11·12·33) — 서버가 그리고, 화면 스크립트는 `data-up-runk` 로 같은 글을 받아 고쳐 쓴다
 GO_PATH = "/confirm?name=update-now"
 RUN_H = "업데이트 중 — {n}/4 {s}"
 RUN_AGO = "{s}초 지남"
 RUN_TAIL = "다 되면 관제소가 다시 켜지고 이 화면을 새로 읽는다"
 RUN_BAND = "관제소가 다시 켜지는 중 — 연결을 기다린다"
+RUN_KEEPS = "이 화면을 닫아도 계속된다 · 중간에 멈출 수는 없다"
 RUN_POLL_MS = 2000           # 실행 기록을 묻는 간격(설계서 5.1 의 6)
+# 다시 켜는 중에 답이 없는 채 이만큼 지나면 화면이 아래 글과 손 명령으로 바뀐다(결정 24) — `bin/install` 이 기다리는 시간과 같다
+STUCK_S = 90
+STUCK_H = "관제소가 아직 켜지지 않았다 — 3/4 다시 켜기"
 
 # 자리 이름 풀이(판단 43) — 툴팁과 접힌 「낱말 풀이」가 같은 글을 쓴다
 DEF = {
@@ -64,30 +82,29 @@ DEF = {
     "main": "작업 레포 main 의 마지막 머지 — 배포하면 이 관제소가 여기까지 온다",
     "공개 발행": "공개 저장소에 올린 버전. 팀원과 공개 설치는 이것을 받는다",
     "최신 발행": "공개 저장소에 올라온 가장 새 버전",
+    "팀 버전": "팀 서버가 팀원에게 정해 준 버전. 보통 팀 서버와 같고, 관리자가 먼저 열면 더 새것일 수 있다. 팀에 든 관제소는 이 버전까지만 받는다",
     "팀 서버": "팀 이슈를 드는 서버의 버전. 이 관제소가 서버보다 뒤면 팀 이슈가 멈출 수 있다",
     "세션 플러그인": "세션이 읽는 관제소 규칙 묶음. 업데이트 뒤 새로 뜨는 세션부터 실린다",
 }
 
+BASIS_DEF = ("<dt>업데이트 기준</dt><dd>무엇을 최신으로 보나. 팀에 들었으면 팀 버전, 혼자 쓰면 공개 저장소의 최신 발행이다. 파일은 둘 다 공개 "
+             "저장소에서 받는다</dd><dt>발행</dt><dd>공개 저장소에 올린 버전 하나. r97 은 97번째 발행이다</dd>")
+
 
 # ── 작은 조각 ────────────────────────────────────────────────────────────
 
-def _hm(at):
-    """ISO 시각 → `MM-DD HH:MM`(로컬, 판단 29). 날짜만이면 `MM-DD`, 못 읽으면 앞 16자."""
-    if not at or not isinstance(at, str):
-        return ""
-    try:
-        d = _dt.datetime.fromisoformat(at)
-    except ValueError:
-        return at[:16]
-    if d.tzinfo is not None:
-        d = d.astimezone()
-    return d.strftime("%m-%d") if len(at) <= 10 else d.strftime("%m-%d %H:%M")
+_hm = update_team.hm
 
 
 def _pill(kind, text, tip=""):
     ic, cls = STATE[kind]
     t = f' title="{ui.esc(tip)}"' if tip else ""
     return f'<span class="up-pill {cls}"{t}>{ui.icon(ic)}{ui.esc(text)}</span>'
+
+
+def _summary(text):
+    """접힌 묶음의 머리 — 여닫힘 화살표와 글."""
+    return (f'<summary><span class="up-ex">{ui.icon("expand_more")}</span><span class="up-ex1">{ui.icon("expand_less")}</span>{text}</summary>')
 
 
 def _in_pill():
@@ -184,6 +201,36 @@ def _pinned():
         return ""
 
 
+def _now():
+    return _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _left(conn):
+    """팀을 떠난 관제소인가 — 떠나면 서버를 더 안 불러 팀 연결 상태가 멎는다(`teamver.band` 와 같은 판정)."""
+    try:
+        import tracker
+        return tracker.setting_get(conn, "team.state") == "left"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _last_took(kind):
+    """「지난번에는 n초 걸렸다」(결정 22) — 이 관제소에서 마지막으로 끝난 실행 기록의 시작부터 끝까지. 없거나 못 읽으면 ""(재지 않은 수를
+    적지 않는다)."""
+    try:
+        for run_id in reversed(updaterun._ids()):
+            rec = updaterun.read(run_id)
+            if rec and rec.get("state") == updaterun.DONE and rec.get("kind") == kind:
+                a, b = (_dt.datetime.fromisoformat(rec[k]) for k in ("started", "ended"))
+                n = round((b - a).total_seconds())
+                m, sec = divmod(n, 60)
+                span = f"{m}분 {sec}초" if m and sec else f"{m}분" if m else f"{sec}초"
+                return f"지난번에는 {span} 걸렸다" if n > 0 else ""
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 def _team_state(conn):
     try:
         import teamver
@@ -213,9 +260,9 @@ def collect(conn):
     """화면 한 장의 재료 — 망에는 `cached_or_check` 만 닿는다."""
     updateinfo.cached_or_check(updateinfo.SCREEN_REASK_S)
     st = updateinfo.status(conn)
-    v = {"st": st, "hist": None, "team": _team_state(conn) if st["team"] else None,
+    v = {"st": st, "hist": None, "team": _team_state(conn) if st["team_url"] and not _left(conn) else None,
          "plugin": plugin_info(st["deploy_dir"]), "deploying": False, "main_at": "", "pub": None,
-         "now": _dt.datetime.now().astimezone().isoformat(timespec="seconds"), "cmd": "",
+         "now": _now(), "cmd": "", "case": "", "base": "", "stopped": False, "stay": False, "took": _last_took(st["branch"]),
          "run": None, "running": False, "held": False, "fail": False, "just": False, "why": "", "pin": "", "go": False}
     if st["branch"] == updateinfo.AUTHOR:
         v["hist"] = updateinfo.history_author(conn, limit=HISTORY_MERGES)
@@ -230,11 +277,15 @@ def collect(conn):
     v["deploying"] = st["branch"] == updateinfo.AUTHOR and v["held"] and not v["running"]
     v["fail"] = _fail_shown(v)
     v["just"] = _just_done(v)
+    v["case"], v["base"] = update_team.case(st, (v["team"] or {}).get("state") or ""), update_team.case(st)
+    v["stopped"] = _stopped_by_mismatch(v)
     if _can_update(v) and not _busy(v):
         v["why"] = _precheck()
-        if v["why"] and st["branch"] == updateinfo.PUBLIC:
+        if v["why"] and st["branch"] == updateinfo.PUBLIC and not update_team.follows_team(st):
             v["pin"] = _pinned()
         v["go"] = not v["why"]
+        v["stay"] = bool(v["why"]) and v["base"] in update_team.STOPPED
+    _draw_running_version(v)
     v["cmd"] = command(v)
     return v
 
@@ -273,7 +324,7 @@ def _fail_shown(v):
     (A) 배포 표 시각이 기록의 끝보다 뒤면 그 뒤 배포(머지 뒤 자동 배포·손 배포)가 끝난 것이라 걷는다. 「그대로다」였던 실패는 지금 버전이
     기록의 출발 버전과 다르면 걷는다. 「중간에 멈췄다」는 지금 버전이 바뀌어 보여도 남긴다 — 틀린 안심을 주지 않는다(판단 61)."""
     rec = _rec_of_here(v)
-    if not rec or rec.get("state") != updaterun.FAILED:
+    if not rec or rec.get("state") != updaterun.FAILED or rec.get("cause") == MISMATCH:
         return False
     cur = v["st"].get("current") or {}
     if v["st"]["branch"] == updateinfo.AUTHOR and _later(cur.get("at"), rec.get("ended")):
@@ -282,6 +333,34 @@ def _fail_shown(v):
     if rec.get("still") == updaterun.STILL_SAME and frm not in (None, "") and now is not None and now != frm:
         return False
     return True
+
+
+def _stopped_by_mismatch(v):
+    """마지막 업데이트가 커밋이 달라 받기에서 멈췄고 지금도 다른가 — 커밋 다름 장면의 둘째 줄 앞에 그 말을 붙인다(4절 답 20)."""
+    rec = _rec_of_here(v)
+    return bool(rec and rec.get("state") == updaterun.FAILED and rec.get("cause") == MISMATCH and v["base"] == MISMATCH
+                and rec.get("from_full") == _now_ver(v))
+
+
+def _draw_running_version(v):
+    """받기·설치 단계에서는 콘솔이 아직 출발 버전으로 도는데 사본의 `release.json` 은 벌써 새 번호일 수 있다 — 「이 관제소」를 실행 기록의
+    출발 버전으로 그린다(decisions.md 9절). 다시 켜기부터는 새로 읽은 번호가 맞고, 실행기가 끝을 못 적고 멈춘 기록은 머신이 다시 켜졌을
+    수 있어 고치지 않는다."""
+    st, rec = v["st"], v.get("run") or {}
+    frm, cur = rec.get("from_full"), st.get("current") or {}
+    half = v["fail"] and _step(rec) == 2 and rec.get("still") == updaterun.STILL_PARTIAL and rec.get("why") != updaterun.DEAD_WHY
+    if not (st["branch"] == updateinfo.PUBLIC and (half or (v["running"] and _step(rec) <= 2)) and isinstance(frm, int)
+            and cur.get("number") is not None and frm < cur["number"]):
+        return
+    hist = v["hist"] or {"groups": []}
+    was = next((g for g in hist["groups"] if g["rel"] == frm), {})
+    lat = (st.get("latest") or {}).get("number")
+    v["st"] = {**st, "current": {**cur, "number": frm, "published": was.get("published") or ""},
+               "newer": st["newer"] or (lat is not None and lat > frm)}
+    v["hist"] = {**hist, "current": frm, "groups": [
+        {**g, "installed": g["rel"] <= frm, "current": g["rel"] == frm, "ahead": bool(g.get("ahead")) and g["rel"] <= frm}
+        for g in hist["groups"]]}
+    v["base"] = update_team.case(v["st"])
 
 
 def _just_done(v):
@@ -311,7 +390,8 @@ def _can_update(v):
 
 
 def command_text(v):
-    """이 관제소를 올리는 명령 한 줄 — (A) 머지 저장소 메인 체크아웃의 배포 명령, (B) 공개 클론의 받기 + `bin/install --update`
+    """이 관제소를 올리는 명령 한 줄 — (A) 머지 저장소 메인 체크아웃의 배포 명령, 팀 갈래는 공개 클론의 `bin/install --update`
+    (그 명령이 팀 서버에 묻고 견주고 받는다), (B) 공개 클론의 받기 + `bin/install --update`
     (고정된 클론이면 main 으로 돌아가는 것부터 — 고정은 말없이 풀지 않는다, 설계서 5.1 의 4 표). 확인 창 「명령 보기」와 시안 B4 가 쓴다."""
     if v["st"]["branch"] == updateinfo.AUTHOR:
         repo = updateinfo.repo_path()
@@ -319,13 +399,16 @@ def command_text(v):
         return f"cd {where} && bin/deploy-console"
     src = updateinfo.install_src()
     where = shlex.quote(src) if src else "<공개 클론>"
+    if update_team.follows_team(v["st"]):
+        return f"cd {where} && bin/install --update"
     unpin = "git checkout main && " if v.get("pin") else ""
     return f"cd {where} && {unpin}git pull --ff-only && bin/install --update"
 
 
 def command(v):
-    """「지금 업데이트」 대신 서는 명령(시안 B4) — 설 자리인데(판단 8) 콘솔이 돌릴 수 없을 때(실행 전 검사의 까닭이 있다). 아니면 ""."""
-    if not (_can_update(v) and not _busy(v) and v.get("why")):
+    """「지금 업데이트」 대신 서는 명령(시안 B4) — 설 자리인데(판단 8) 콘솔이 돌릴 수 없을 때(실행 전 검사의 까닭이 있다). 아니면 "".
+    팀 갈래에서 손 명령도 같은 까닭으로 멈출 때(`stay`)는 명령도 세우지 않는다."""
+    if v.get("stay") or not (_can_update(v) and not _busy(v) and v.get("why")):
         return ""
     return command_text(v)
 
@@ -358,9 +441,10 @@ def _last_in_public(v):
 def _newer_public(v):
     cur = v["st"]["current"]["number"] if v["st"]["current"] else None
     gs = [g for g in _public_groups(v) if cur is not None and g["rel"] > cur]
-    known = all(g["notes"] for g in gs)
+    k = max(g["rel"] for g in gs) - cur if gs else 0    # 기록은 최근 30 발행만 든다 — 더 뒤면 번호로 세고 이슈 수는 말하지 않는다
+    known = len(gs) == k and all(g["notes"] for g in gs)
     issues = {m["issue"] for g in gs for m in (g["merges"] or ())}
-    return len(gs), (len(issues) if known else None)
+    return k, (len(issues) if known else None)
 
 
 def _team_server(v):
@@ -388,21 +472,51 @@ def run_title(step):
     return RUN_H.format(n=step, s=updaterun.STEPS[step - 1])
 
 
-def _fail_head(v):
-    """실패 꼴(판단 12·61) — 멈춘 단계, 까닭(실행 로그의 마지막 오류 줄), 「그대로다」 또는 「중간에 멈췄다」."""
-    rec, st = v["run"], v["st"]
-    cur = st.get("current") or {}
+def _why_text(v, rec):
+    """실패 까닭 한 줄(decisions.md 3절 「까닭 글」) — 아는 오류는 사람 말로, 그 밖은 오류의 마지막 줄 그대로 200자까지."""
     why = (rec.get("why") or "").strip()
-    if rec.get("still") == updaterun.STILL_SAME:
-        if st["branch"] == updateinfo.AUTHOR:
-            ver = f"main {cur['short']}" if cur.get("short") else f"main {rec.get('from') or '모름'}"
-        else:
-            ver = f"r{cur['number']}" if cur.get("number") is not None else (rec.get("from") or "모름")
-        still = f"도는 버전은 {ver} 그대로다 · 다시 시도는 받기부터 다시 돈다"
+    if not why:
+        return ""
+    if "no space left" in why.lower():
+        return "디스크가 가득 찼다 — 자리를 비운다"
+    if "200 으로 답하지 않는다" in why:                       # `bin/install` 8단계의 글
+        return "관제소가 90초 안에 답하지 않았다"
+    if _step(rec) == 1 and v["st"]["branch"] == updateinfo.PUBLIC:
+        import teamtake
+        return teamtake._git_why(why)
+    return why[:200]
+
+
+def _fail_head(v):
+    """실패 꼴(판단 12·61, 결정 23) — 멈춘 단계, 까닭, 그리고 단계마다 남는 것: 지금 도는 버전과 다시 눌러도 되는지."""
+    rec, st = v["run"], v["st"]
+    cur, step, why = st.get("current") or {}, _step(rec), _why_text(v, rec)
+    author = st["branch"] == updateinfo.AUTHOR
+    frm = rec.get("from") or "모름"
+    if author:
+        frm, to = f"main {frm}", f"main {rec.get('to') or '모름'}"
+        ver = f"main {cur['short']}" if cur.get("short") else frm
     else:
-        still = "설치가 중간에 멈췄다 — 사본 일부가 바뀌었을 수 있다. 다시 시도하면 처음부터 맞춘다"
-    return {"k": "bad", "h": f"업데이트 실패 — {updaterun.STEPS[_step(rec) - 1]} 단계에서 멈췄다",
-            "p": [f"까닭: {why}" if why else "까닭은 실행 로그에 있다", still]}
+        to = rec.get("to") or "모름"
+        ver = f"r{cur['number']}" if cur.get("number") is not None else frm
+    if why == TARGET_WHY:
+        why += f" — 목표 {to}, 지금 {ver}"
+    again = "다시 시도는 받기부터 다시 돈다"
+    if rec.get("still") == updaterun.STILL_SAME:
+        left = ("바뀐 것이 없다. " if step <= 2 else "") + f"도는 버전은 {ver} 그대로다 · {again}"
+    elif rec.get("why") == updaterun.DEAD_WHY or step == 4:
+        left = "설치가 중간에 멈췄다 — 사본 일부가 바뀌었을 수 있다. 다시 시도하면 처음부터 맞춘다"
+    elif step == 1:
+        left = "이번에 바뀐 것은 없다. 앞서 설치가 중간에 멈췄을 수 있으니 다시 시도하면 처음부터 맞춘다"
+    elif step == 2:
+        left = f"아직 다시 켜지 않아 {frm} 로 돌고 있지만 파일 일부가 바뀌었을 수 있다 · 까닭을 고치고 다시 시도하면 처음부터 맞춘다"
+    elif rec.get("to_full") not in (None, "") and _now_ver(v) == rec["to_full"]:
+        left = f"그 뒤에 켜져 지금은 {ver} 로 돈다. 설치를 끝까지 마치지 못했으니 다시 시도하면 처음부터 맞춘다"
+    else:
+        left = "설치가 중간에 멈췄다 — 사본 일부가 바뀌었을 수 있다. 다시 시도하면 처음부터 맞춘다"
+    return {"k": "bad", "h": f"업데이트 실패 — {updaterun.STEPS[step - 1]} 단계에서 멈췄다",
+            "p": [f"까닭: {why}" if why else "까닭은 실행 로그에 있다", left,
+                  update_team.stay_line(v) if v.get("stay") else ""]}
 
 
 def head_state(v):
@@ -414,7 +528,8 @@ def head_state(v):
     줄이 그 까닭이다."""
     if v.get("running") and v.get("run"):
         rec = v["run"]
-        return {"k": "run", "h": run_title(_step(rec)), "p": [RUN_AGO.format(s=_elapsed(rec)), RUN_TAIL]}
+        keeps = [" · ".join(x for x in (v["took"], RUN_KEEPS) if x)] if update_team.follows_team(v["st"]) else []
+        return {"k": "run", "h": run_title(_step(rec)), "p": [RUN_AGO.format(s=_elapsed(rec)), *keeps, RUN_TAIL]}
     if v.get("fail") and not v["deploying"]:
         s = _fail_head(v)
     else:
@@ -424,8 +539,9 @@ def head_state(v):
         n, plan = rec.get("issues"), rec.get("planned")
         moved = f" · 받은 버전은 확인 창의 {plan} 보다 새 {rec.get('to')}" if plan and plan != rec.get("to") else ""   # 이슈 #20428
         s["p"] = ["방금 업데이트했다" + moved + (f" · 이슈 {n}건 들어옴" if isinstance(n, int) else "")] + s["p"][1:]
-    if v.get("cmd") and v.get("why"):
-        why = (f"이 설치는 {v['pin']} 에 고정돼 있다 — 고정을 풀려면 아래 명령을 터미널에서 친다" if v.get("pin")
+    team = update_team.follows_team(v["st"])
+    if v.get("cmd") and v.get("why") and (v["fail"] or not team):      # 팀 갈래의 까닭은 「누르면 …」 자리에 선다(`update_team.head`)
+        why = (f"{v['why']}. 관제소를 돌리는 PC 의 터미널에서 아래 명령을 쳐도 된다" if team else f"이 설치는 {v['pin']} 에 고정돼 있다 — 고정을 풀려면 아래 명령을 터미널에서 친다" if v.get("pin")
                else f"{v['why']} — 아래 명령을 터미널에서 친다")
         s["p"] = [why] + [x for x in s["p"] if x]
     return s
@@ -467,6 +583,8 @@ def _base_head(v):
         last = f"마지막으로 들어온 것 #{m['issue']} · {_hm(m['at'])} 머지" if m else ""
         k_new, n_new = _newer_public(v)
         comes = f"발행 {k_new}개" + (f" · 이슈 {n_new}건이 들어온다" if n_new is not None else "가 들어온다")
+        if v["case"]:
+            return update_team.head(v, comes, last or (f"{_hm(cur['published'])} 발행" if cur.get("published") else ""))
         if team and team[1] == "blocked":
             if team[0] is not None and n_lat is not None and n_lat >= team[0]:
                 fix = f"최신 발행 r{n_lat} 로 올리면 맞는다"
@@ -498,16 +616,19 @@ def _base_head(v):
 
 # ── 머리 ────────────────────────────────────────────────────────────────
 
-def _check_btn(token, main=True):
+def _check_btn(token, main=True, team=False):
     """「업데이트 확인」 폼 — 머리 것(`main`)은 「이 화면」 칸과 당기기(`data-ptr-press`, web/sheet.js)가 대신 누른다."""
+    tip = "업데이트 확인 — " + ("팀 서버가 연 버전을 다시 묻는다" if team else "새 버전이 있는지 본다")
     hook = ' data-pact="up-check" data-ptr-press' if main else ""
     return (f'<form method="post" action="{ui.url(CHECK_PATH)}" class="up-chkf" data-up-check>'
             f'<input type="hidden" name="token" value="{ui.esc(token)}">'
-            f'<button type="submit" class="up-btn"{hook}{ui.tip("업데이트 확인 — 새 버전이 있는지 본다")}>{ui.icon("update")}업데이트 확인</button>'
+            f'<button type="submit" class="up-btn"{hook}{ui.tip(tip)}>{ui.icon("update")}업데이트 확인</button>'
             '</form>')
 
 
 def _checking_text(v):
+    if update_team.follows_team(v["st"]):
+        return "팀 서버에 팀 버전을 묻고 공개 저장소에서 그 발행을 받아 본다 — 도는 관제소는 바뀌지 않는다"
     if v["st"]["branch"] == updateinfo.PUBLIC:
         return "공개 저장소에서 새 버전을 받아 본다 — 도는 관제소는 바뀌지 않는다"
     return "작업 레포 main 과 발행 기록을 읽는다 — 망에는 닿지 않는다"
@@ -521,7 +642,8 @@ def _go_btn(v, main=True):
         label, tip = "다시 시도", "다시 시도 — 받기부터 다시 돈다"
     else:
         label = "지금 업데이트"
-        tip = "지금 업데이트 — " + ("main 을 이 관제소에 배포한다" if v["st"]["branch"] == updateinfo.AUTHOR else "새 버전을 받아 설치한다")
+        tip = "지금 업데이트 — " + ("main 을 이 관제소에 배포한다" if v["st"]["branch"] == updateinfo.AUTHOR
+                                else "팀 버전을 받아 설치한다" if update_team.follows_team(v["st"]) else "새 버전을 받아 설치한다")
     return (f'<a class="up-btn up-pri" href="{ui.url(GO_PATH)}" data-up-go{hook}{ui.tip(tip)}>'
             f'{ui.icon("deployed_code_update")}{label}</a>')
 
@@ -529,6 +651,68 @@ def _go_btn(v, main=True):
 def _log_btn(main=True):
     hook = ' data-pact="up-log"' if main else ""
     return f'<button type="button" class="up-btn" data-up-logb{hook}>{ui.icon("receipt_long")}실행 로그 보기</button>'
+
+
+def _tell_btn(text):
+    tip = ui.tip("알릴 글 복사 — 버전과 커밋이 든 글을 메신저에 붙인다")
+    return f'<button type="button" class="up-btn" data-up-copy="{ui.esc(text)}"{tip}>{ui.icon("content_copy")}알릴 글 복사</button>'
+
+
+def _portal_btn():
+    """「포털에서 설치 명령 받기」(결정 12) — 팀 주소가 웹 주소가 아니면 ""."""
+    import teamapi
+    href = teamapi.portal_url("/install")
+    if not href.startswith(("http://", "https://")):
+        return ""
+    return (f'<a class="up-btn up-pri" href="{ui.addr(ui.esc(href))}" target="_blank" rel="noopener">{ui.icon("open_in_new")}'
+            '포털에서 설치 명령 받기</a>')
+
+
+def _btn(name, v, s, token, main):
+    """머리·폰 본문의 단추 하나 — 이름은 `update_team.head` 의 `acts`·`phone` 과 같다."""
+    if name == "check":
+        return _check_btn(token, main, update_team.follows_team(v["st"]))
+    if name == "go":
+        return _go_btn(v, main)
+    if name == "log":
+        return _log_btn(main)
+    if name == "tell":
+        return _tell_btn(s["tell"]) if s.get("tell") else ""
+    return _portal_btn()
+
+
+def _head_btns(v, s):
+    """(데스크톱 머리의 단추 이름들, 폰 본문의 것) — 폰은 확인을 당기기와 「이 화면」 칸이 맡고, 지금 받을 수 없을 때만 본문에도 세운다
+    (판단 25, 결정 18)."""
+    go = ("go",) if v["go"] else ()
+    if _busy(v):
+        return (), ()
+    if v.get("fail"):
+        both = ("log", *(go or (("check",) if update_team.follows_team(v["st"]) else ())))
+        return both, both
+    if "acts" in s:
+        return s["acts"], s["phone"]
+    return ("check", *go), ((("check",) if s["k"] == "off" and v["st"]["branch"] == updateinfo.PUBLIC else ()) + go)
+
+
+def _cmd_box(label, cmd, pact=""):
+    """터미널에서 칠 명령 한 줄과 「명령 복사」."""
+    hook = f' data-pact="{pact}"' if pact else ""
+    head, _sep, tail = cmd.rpartition(" && ")               # 좁은 폭에서 「--update」가 붙임표에서 갈리지 않게 끝 토막을 묶는다
+    code = (f"{ui.esc(head)} &amp;&amp; " if head else "") + f'<span class="up-nb">{ui.esc(tail)}</span>'
+    return (f'<div class="up-cmd"><span class="up-cmdl">{label}</span><code class="up-code">{code}</code>'
+            f'<button type="button" class="up-btn" data-up-copy="{ui.esc(cmd)}"{hook}>{ui.icon("content_copy")}명령 복사</button></div>')
+
+
+def _stuck(v):
+    """다시 켜는 중에 90초 넘게 답이 없을 때 화면이 바꿔 그릴 꼴(결정 24) — 콘솔이 꺼진 뒤에는 물을 곳이 없어 진행 화면에 미리 싣는다."""
+    ic, cls = STATE["bad"]
+    end = "팀 관리자에게 보낸다" if update_team.follows_team(v["st"]) else "본다"
+    return {"after": STUCK_S, "h": STUCK_H, "cls": cls, "icon": ui.icon(ic),
+            "p": ["90초 넘게 답이 없다 · 이 화면은 계속 물어보고, 켜지면 저절로 새로 읽는다",
+                  "도는 이슈 세션은 그대로다. 관제소를 돌리는 PC 의 터미널에서 아래 명령을 치면 처음부터 다시 맞춘다",
+                  f"그래도 안 켜지면 journalctl --user -u {config.unit_name('console')} 의 끝 줄을 {end}"],
+            "cmd": _cmd_box("터미널에서 다시 맞추기", command_text(v))}
 
 
 def steps_html(rec, failed=False):
@@ -568,19 +752,24 @@ def confirm_parts(v):
         k, n = _newer_public(v) if st.get("current") else (0, None)
         what = (f"발행 {k}개" + (f" · 이슈 {n}건" if n is not None else "")) if k else "새 발행 없음 — 같은 버전을 다시 설치한다"
         how = f"공개 저장소에서 {target} 를 받아 이 머신에 설치한다"
+        if update_team.follows_team(st):
+            target = target if n_lat is not None else "팀 버전"
+            how = update_team.confirm_how(v)
     return {"title": f"{target} 로 업데이트", "what": what, "how": how, "cmd": command_text(v)}
 
 
 def _confirm_inner(v, token, cancel):
     """확인 창 속 — 화면의 창·시트와 `/confirm?name=update-now` 가 같은 글을 쓴다. 주 단추가 곧 hard op 확인 폼이다(판단 59)."""
     c = confirm_parts(v)
+    took = f" {v['took']}." if v.get("took") else ""
     return (f'<h3 class="up-cft">{ui.esc(c["title"])}</h3>'
             f'<dl class="up-kv"><dt>들어오는 것</dt><dd class="up-num">{ui.esc(c["what"])}</dd>'
             f'<dt>하는 일</dt><dd>{ui.esc(c["how"])}</dd></dl>'
-            '<ul class="up-cfl"><li>관제소가 다시 켜진다. 그동안 이 화면이 잠깐 끊기고, 다시 켜지면 저절로 새로 읽는다.</li>'
-            '<li>도는 세션은 끊기지 않는다. 새 플러그인 규칙은 업데이트 뒤 새로 뜨는 세션부터 실린다.</li>'
-            '<li>실패하면 단계와 까닭이 이 화면에 남고, 도는 버전은 그대로다.</li></ul>'
-            f'<details class="up-gloss up-cfc"><summary>명령 보기</summary><code class="up-code">{ui.esc(c["cmd"])}</code></details>'
+            f'<ul class="up-cfl"><li>관제소만 다시 켜진다. 화면이 잠깐 끊겼다가 저절로 새로 읽힌다.{took}</li>'
+            '<li>도는 이슈 세션은 끊기지 않는다. 관제소가 직접 쓰던 글(팀원 요청의 답 초안, 이슈 요약)은 멈춘다. 새 플러그인 규칙은 그 뒤 새로 '
+            '뜨는 세션부터 실린다.</li>'
+            '<li>실패하면 멈춘 단계와 까닭이 이 화면에 남고, 다시 시도하면 처음부터 맞춘다.</li><li>올린 버전은 낮출 수 없다.</li></ul>'
+            f'<details class="up-gloss up-cfc">{_summary("명령 보기")}<code class="up-code">{ui.esc(c["cmd"])}</code></details>'
             f'<form method="post" action="{ui.base()}/op" class="up-cff" data-up-gof>'
             f'{ui.hidden("name", "update-now")}{ui.hidden("confirm", "1")}{ui.hidden("token", token)}'
             f'<div class="up-bar">{cancel}<button type="submit" class="up-btn up-pri" data-up-yes>'
@@ -630,36 +819,24 @@ def head_html(v, token):
     if p:
         ph = ' <span class="up-ph">· 당기면 다시 확인</span>' if v["st"]["branch"] != updateinfo.UNKNOWN and s["k"] != "run" else ""
         lines += f'<p class="up-num">{ui.esc(p[-1])}{ph}</p>'
-    busy = _busy(v)
-    fail = v.get("fail") and not busy
+    fail = v.get("fail") and not _busy(v)
     # 데스크톱 머리 동작(판단 9) — 폰에서는 `data-pc` 로 걷고 「이 화면」 칸·당기기·본문 동작 자리가 같은 단추를 누른다(판단 25)
-    if busy:
-        acts, phone = "", ""
-    elif fail:
-        acts = _log_btn() + (_go_btn(v) if v["go"] else "")
-        phone = _log_btn(main=False) + (_go_btn(v, main=False) if v["go"] else "")
-    else:
-        acts = _check_btn(token) + (_go_btn(v) if v["go"] else "")
-        # 확인 못 함이면 폰 본문에도 「업데이트 확인」(판단 25)
-        phone = (_check_btn(token, main=False) if s["k"] == "off" and v["st"]["branch"] == updateinfo.PUBLIC else "")
-        phone += _go_btn(v, main=False) if v["go"] else ""
+    acts, phone = ("".join(_btn(n, v, s, token, main) for n in names) for names, main in zip(_head_btns(v, s), (True, False)))
     acts = f'<div class="up-acts" data-pc>{acts}</div>' if acts else ""
     phact = f'<div class="up-phact">{phone}</div>' if phone else ""
     extra = ""
     if run:
         extra = steps_html(v["run"]) + (f'<div class="up-band" role="status" data-up-band{"" if _step(v["run"]) == 3 else " hidden"}>'
                                         f'{ui.icon("progress_activity")}{ui.esc(RUN_BAND)}</div>')
-        k = {"h": RUN_H, "ago": RUN_AGO, "steps": list(updaterun.STEPS), "path": updaterun.RUN_PATH, "every": RUN_POLL_MS}
+        k = {"h": RUN_H, "ago": RUN_AGO, "steps": list(updaterun.STEPS), "path": updaterun.RUN_PATH, "every": RUN_POLL_MS,
+             "stuck": _stuck(v)}
         extra += ('<script type="application/json" data-up-runk>'
                   + json.dumps(k, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c") + '</script>')
     elif fail:
         extra = steps_html(v["run"], failed=True) + _log_tpl(v["run"])
     cmd = ""
     if v["cmd"]:
-        cmd = (f'<div class="up-cmd"><span class="up-cmdl">{ui.icon("deployed_code_update")}지금 업데이트는 터미널에서 — '
-               f'관제소가 다시 켜진다</span><code class="up-code">{ui.esc(v["cmd"])}</code>'
-               f'<button type="button" class="up-btn" data-up-copy="{ui.esc(v["cmd"])}" data-pact="up-copy">'
-               f'{ui.icon("content_copy")}명령 복사</button></div>')
+        cmd = _cmd_box("지금 업데이트는 터미널에서 — 관제소가 다시 켜진다", v["cmd"], "up-copy")
     dlg = ""
     if v["go"]:
         cancel = '<button type="button" class="up-btn" data-up-x>취소</button>'
@@ -679,7 +856,7 @@ def head_acts(v):
     if busy:
         out = ()
     elif v.get("fail"):
-        out = (ACT_LOG,) + ((ACT_RETRY,) if v["go"] else ())
+        out = (ACT_LOG,) + ((ACT_RETRY,) if v["go"] else (ACT_CHECK,) if update_team.follows_team(v["st"]) else ())
     else:
         out = (ACT_CHECK,) + ((ACT_GO,) if v["go"] else ())
     return out + ((ACT_COPY,) if v["cmd"] else ()) + ((ACT_FIND,) if v["hist"] is not None else ())
@@ -706,10 +883,16 @@ def _plugin_cell(v):
     elif p["want"] and p["have"] != p["want"]:
         pill = _pill("warn", "다름", f"이 버전의 플러그인은 {p['want']} — 다시 업데이트하면 맞춘다")
     elif p["want"]:
-        pill = _pill("ok", "맞음", "설치된 플러그인이 이 버전의 것과 같다")
+        pill = _pill("ok", "관제소 버전에 맞음", "설치된 플러그인이 이 버전의 것과 같다")
     else:
         pill = ""
     return ("세션 플러그인", p["have"] or "—", f"{_hm(p['at'])} 설치" if p["at"] else "", pill)
+
+
+def _team_rows(v):
+    """팀 갈래의 두 줄(`update_team.rows`)에 상태 글을 알약이나 흐린 글로 입힌다."""
+    return [(a, b, c, "" if not d else _pill(*d) if d[0] else f'<span class="up-mu">{ui.esc(d[1])}</span>')
+            for a, b, c, d in update_team.rows(v)]
 
 
 def version_rows(v):
@@ -736,6 +919,8 @@ def version_rows(v):
                 note = (f'<span class="up-mu" title="r{pub["rel"]} 뒤에 머지된 이슈 {n}건은 다음 공개 발행에 실린다">'
                         f'뒤 머지 이슈 {n}건 — 다음 발행에</span>')
             rows.append(("공개 발행", f"r{pub['rel']}", f"{_hm(pub['date'])} 발행" if pub.get("date") else "", note))
+    elif v["base"]:
+        rows += _team_rows(v)
     elif st["branch"] == updateinfo.PUBLIC and st["current"]:
         cur, lat = st["current"], st["latest"] or {}
         if lat.get("error"):
@@ -756,7 +941,7 @@ def version_rows(v):
             rows.append(("최신 발행", "모름", "", '<span class="up-mu">아직 확인 안 함</span>'))
     else:
         rows.append(("이 관제소", "모름", "", _pill("off", "버전 모름")))
-    t = _team_cell(v)
+    t = None if v["base"] else _team_cell(v)
     if t:
         rows.append(t)
     rows.append(_plugin_cell(v))
@@ -776,8 +961,9 @@ def versions_html(v):
     lst = ('<div class="up-vl">' + "".join(
         f'<div class="up-vr"><div class="up-l1">{lab(a)}</div><div class="up-l1 up-r up-num">{ui.esc(b)}</div>'
         f'<div class="up-l2 up-num">{ui.esc(c)}</div><div class="up-r">{d}</div></div>' for a, b, c, d in rows) + '</div>')
-    gl = ('<details class="up-gloss"><summary>낱말 풀이</summary><dl>'
+    gl = (f'<details class="up-gloss">{_summary("낱말 풀이")}<dl>'
           + "".join(f'<dt>{ui.esc(a)}</dt><dd>{ui.esc(DEF.get(a, ""))}</dd>' for a, _b, _c, _d in rows)
+          + (BASIS_DEF if v["st"]["branch"] == updateinfo.PUBLIC else "")
           + '<dt>배포 전 · 설치 전</dt><dd>머지됐거나 발행됐고 이 관제소에는 아직 없다</dd>'
             '<dt>판</dt><dd>이슈 안에서 머지 하나로 닫는 일 단위(판 장부의 판)</dd></dl></details>')
     return f'<h2 class="up-h2">버전</h2>{tbl}{lst}{gl}'
@@ -901,10 +1087,20 @@ def _author_log(v):
     return rng, groups, {"p": _pills(kind), "i": vi, "s": vs}, {"num": t, "sha": t, "text": t}
 
 
+def _overlap(groups):
+    """설치 전 발행에 겹쳐 든 이슈 수의 한 마디 — 머리의 「이슈 n건」과 묶음 줄의 수를 더한 것이 왜 다른지 말한다."""
+    new = [{m["issue"] for m in g["merges"]} for g in groups if not g["installed"] and g["notes"]]
+    n = sum(map(len, new)) - len(set().union(*new))
+    return f" · {'두' if len(new) == 2 else '여러'} 발행에 겹친 이슈 {n}건은 한 번만 센다" if n else ""
+
+
 def _public_log(v):
     """(B) 발행마다 묶음(판단 19·28·39·47) — 기록 없는 발행은 판단 28 꼴. 판정 재료 꼴은 `_author_log` 와 같다(셋째 칸이 「실린 발행」)."""
     hist = v["hist"] or {"groups": [], "current": None}
     kind = updateinfo.PUBLIC
+    hide = update_team.hidden_note(v) if v["base"] else ""
+    if hide:                                               # 커밋이 다르거나 없는 발행 — 그 기록은 믿거나 읽을 수 없다
+        hist = {**hist, "groups": [g for g in hist["groups"] if g["installed"]]}
     pairs_of = {}
     for g in hist["groups"]:
         for m in g["merges"] or ():
@@ -932,6 +1128,10 @@ def _public_log(v):
         if not g["notes"]:
             view = (f'<a class="up-btn" href="{ui.addr(ui.esc(g["view_url"]))}" target="_blank" rel="noopener">'
                     f'{ui.icon("open_in_new")}공개 저장소에서 보기</a>' if g["view_url"] else f'<span class="up-sha">r{g["rel"]}</span>')
+            if not g["installed"] and v["base"] in ("ghoff", "bothoff"):
+                note = f'<div class="up-gnote">{ui.icon("cloud_off")}이 발행의 기록을 받지 못했다 — 공개 저장소에 닿으면 실린다</div>'
+                groups.append(_group(f"r{g['rel']}", f"발행 r{g['rel']}", "", pill, [], open_=open_, note=note))
+                continue
             note = (f'<div class="up-gnote"><span>이 발행에는 업데이트 기록이 실리지 않았다 · 원본 '
                     f'<span class="up-sha">{ui.esc((g["source"] or "")[:8])}</span></span>{view}</div>')
             groups.append(_group(f"r{g['rel']}", f"발행 r{g['rel']}", _hm(g["published"]), pill, [],
@@ -951,17 +1151,24 @@ def _public_log(v):
             rows.append(_row(v, ln, ln["merges"], tag))
         n_m = len(g["merges"])
         sub = (f"{_hm(g['published'])} · " if g["published"] else "") + f"이슈 {len(lines)} · 머지 {n_m}"
+        sub += " · 팀은 아직 안 엶" if g.get("ahead") else ""             # 이미 깔린 것은 감추지 않는다(결정 19)
         groups.append(_group(f"r{g['rel']}", f"발행 r{g['rel']}", sub, pill, rows, open_=open_, here=g["current"]))
     rels = [g["rel"] for g in hist["groups"]]
     lo, hi = (min(rels), max(rels)) if rels else (0, 0)
     rng = "공개 발행마다 묶음" if nonotes_all else (f"발행 r{lo}~r{hi} · 발행마다 묶음" if rels else "발행마다 묶음")
+    if v["base"]:
+        rng += _overlap(hist["groups"])
     if nonotes_all:
         t = "「{q}」 — 이 관제소의 발행에는 업데이트 기록이 실리지 않아 찾을 수 없다. 공개 저장소의 발행 커밋으로 본다"
         miss = {"num": t, "sha": t, "text": t}
     else:
-        t = f"「{{q}}」 — 발행 r{lo}~r{hi} 의 기록에 없다. 이 관제소는 발행에 실린 것만 안다 — 머지됐어도 다음 발행 전이면 여기 없다"
+        until = update_team.known_until(v) if v["base"] else ""
+        t = (f"「{{q}}」 — 발행 r{lo}~r{hi} 의 기록에 없다. "
+             + (until or "이 관제소는 발행에 실린 것만 안다 — 머지됐어도 다음 발행 전이면 여기 없다"))
         miss = {"num": t, "text": t,
-                "sha": f"「{{q}}」 — 발행 r{lo}~r{hi} 기록의 머지 커밋이 아니다. 이 관제소는 머지 커밋과 이슈 번호·제목으로 찾는다"}
+                "sha": f"「{{q}}」 — 발행 r{lo}~r{hi} 기록의 머지 커밋이 아니다. " + (until or "이 관제소는 머지 커밋과 이슈 번호·제목으로 찾는다")}
+    if hide:
+        groups.insert(0, f'<div class="up-gnote" data-up-hide>{ui.icon("report_problem")}{ui.esc(hide)}</div>')
     return rng, groups, {"p": _pills(kind), "i": vi, "s": vs}, miss
 
 
@@ -1010,7 +1217,8 @@ def render_page(token="", q=None, conn=None):
         finally:
             if own:
                 conn.close()
-        body = head_html(v, token) + versions_html(v) + log_html(v, fq)
+        basis = update_team.basis_html(v) if v["st"]["branch"] == updateinfo.PUBLIC else ""
+        body = head_html(v, token) + versions_html(v) + basis + log_html(v, fq)
         acts = head_acts(v)
     except Exception as e:  # noqa: BLE001 — 못 읽은 것은 화면이 말한다
         print(f"[update] 화면 재료를 못 읽었다: {type(e).__name__}: {e}", file=sys.stderr)

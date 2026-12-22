@@ -2539,7 +2539,7 @@ def test_gate_log_link_uses_history(monkeypatch):
     assert "description</span>" in rng
 
 
-def test_repair_idle_pill_is_build(conn, monkeypatch):
+def test_repair_idle_pill_is_handyman(conn, monkeypatch):
     iid = tracker.create(conn, "이슈", size="M")
     rid = tracker.merge_req_create(conn, iid, "i7-fix", "초록")
     tracker.merge_req_mark(conn, rid, "failed", "충돌: 선병합 실패")
@@ -2548,7 +2548,7 @@ def test_repair_idle_pill_is_build(conn, monkeypatch):
     monkeypatch.setattr(sessguard, "proc_start", {11: "100"}.get)
     write_session(sessguard.root(), sid, pid=11, status="idle")
     card = _card(merge_queue.render_page("T"), rid)
-    assert "build</span> 수리 멈춤" in card
+    assert "handyman</span> 수리 멈춤" in card
     pill = card[card.index('<span class="pill warn">'):]
     pill = pill[:pill.index("수리 멈춤")]
     assert "pause_circle" not in pill

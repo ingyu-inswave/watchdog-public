@@ -518,6 +518,50 @@ def save(conn, paths, home=None, tools=KEEP, names=KEEP):
     return paths
 
 
+def _row_dict(conn, key):
+    """행 글 → JSON 객체. 행이 없거나 깨졌거나 객체가 아니면 빈 사전."""
+    try:
+        val = json.loads(people.pref_get(conn, key, None, "") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return val if isinstance(val, dict) else {}
+
+
+def sweep_factory_names(conn):
+    """공장 이름과 같은 메뉴 이름(`menu.names` 의 `name`)과 묶음 이름(`menu.tools` 의 `names`)을 뺀다(이슈 #20509) → 뺀 수.
+    두 행의 다른 칸은 그대로 두고, `name` 과 `tab` 이 다 비면 `menu.names` 행을 지운다. 플러그인 공장 짧은 이름(`ui.TAB_LABELS`)이
+    있고 내 짧은 이름이 없는 화면은 둔다 — 이름을 지우면 하단 탭 글이 짧은 이름으로 바뀐다(`ui.tab_name`). 공장 이름을 모르는
+    경로(꺼진 플러그인 화면)도 둔다. 뺄 것이 없는 행은 다시 쓰지 않는다."""
+    count = 0
+    val = _row_dict(conn, NAMES_KEY)
+    name = val.get("name")
+    if isinstance(name, dict):
+        tabs = _parse_names(people.pref_get(conn, NAMES_KEY, None, ""))[1]
+        drop = [p for p, v in name.items() if isinstance(v, str) and v == ui.factory_name(p)
+                and (p in tabs or not ui.TAB_LABELS.get(p))]
+        if drop:
+            for p in drop:
+                del name[p]
+            if name or val.get("tab"):
+                people.pref_set(conn, NAMES_KEY, None, json.dumps(val, ensure_ascii=False))
+            else:
+                people.pref_clear(conn, NAMES_KEY, None)
+            count += len(drop)
+    val = _row_dict(conn, TOOLS_KEY)
+    names = val.get("names")
+    if isinstance(names, dict):
+        fac = {g: lb for g, lb, _ic in ui.NAV}
+        drop = [g for g, v in names.items() if g in fac and v == fac[g]]
+        if drop:
+            for g in drop:
+                del names[g]
+            if not names:
+                del val["names"]                # 저장(`_check_tools`)도 비면 싣지 않는다
+            people.pref_set(conn, TOOLS_KEY, None, json.dumps(val, ensure_ascii=False))
+            count += len(drop)
+    return count
+
+
 def warm(conn=None):
     """DB → ui 캐시. DB 실패는 삼키고 캐시를 종전대로 둔다(콘솔 기동이 설정 하나 때문에 서지 않는다).
     성공이면 True."""

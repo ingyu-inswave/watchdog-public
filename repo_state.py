@@ -23,6 +23,7 @@ import re
 import shlex
 
 import config
+import defaults
 import repo_jobs
 import repos
 import tracker
@@ -127,7 +128,7 @@ def collect(conn, *, pairs=None, claude_json=None, now=None):
     live = tracker.merge_reqs_live(conn)
     return {
         "now": now, "home": os.path.expanduser("~"), "repos": items,
-        "auto": tracker.setting_get(conn, merge_worker.auto_key(), "1") == "1",
+        "auto": defaults.raw(conn, merge_worker.auto_key()) == "1",
         # 아래 넷은 `merge_rows` 의 `facts` 꼴이다 — `repair_row`·`_unc_in` 이 그대로 읽는다.
         "halts": halts, "halt_meta": metas, "rows": live, "uncertain": merge_queue.uncertain_map(conn, live),
         "repairs": _repairs(conn, metas, now),

@@ -161,8 +161,9 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
     fab = _fab(html)
     any_ = _sec(fab, "fabany")
     assert any_[:2] == ("어디서나", "어디서나")
-    assert _names(any_[2]) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "앱 설정"]
+    assert _names(any_[2]) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "앱 설정", "관제소 바꾸기"]
     assert 'data-app-settings hidden>' in any_[2]                       # 앱 안에서만 서는 칸(이슈 #20594) — 처음엔 감춰 둔다
+    assert 'data-app-consoles hidden>' in any_[2]                       # 이은 관제소가 둘 이상일 때만 서는 칸(판 2) — 처음엔 감춰 둔다
     assert '<p class="fabhint" hidden>누른 채 밀어서 떼도 된다</p>' in fab
     assert "fabhere" not in fab                                         # 절이 비면 서지 않는다
 
@@ -190,7 +191,7 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
 def test_unfolded_console_gets_search_cell(monkeypatch):
     monkeypatch.setattr(ui, "folded", lambda: False)
     cells = _sec(_fab(ui.page("t", "")), "fabany")[2]
-    assert _names(cells) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "검색", "앱 설정"]
+    assert _names(cells) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "검색", "앱 설정", "관제소 바꾸기"]
     assert f'<a class="fabact fabsrch" href="/search" data-swopen>{ui.icon("search")}' in cells
     monkeypatch.setattr(ui, "folded", lambda: True)
     assert "fabsrch" not in ui.page("t", "")
@@ -284,7 +285,7 @@ def test_issue_list_views_get_view_cells_and_more(monkeypatch):
         cells = re.findall(r'<(a|button) (?:type="button" )?class="fabact"([^>]*)>', here[2])
         on = [re.search(r'data-fk="([^"]+)"', a).group(1) for _t, a in cells if 'aria-current="page"' in a]
         assert on == [view], (view, on)
-        for key, ic in (("turn", "flag"), ("made", "arrow_downward"), ("list", "format_list_bulleted")):
+        for key, ic in (("turn", "flag"), ("made", "format_list_numbered"), ("list", "view_kanban")):
             assert f'<a class="fabact" href="{hrefs[key]}" data-fk="{key}"' in here[2], (view, key)
             assert ui.icon(ic) in here[2]
         assert f'data-fab-pact="viewmore" data-fk="more">{ui.icon("more_horiz")}' in here[2]

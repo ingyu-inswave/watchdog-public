@@ -148,5 +148,5 @@ def render_page():
     나눔 단추가 눌린 칸 없이 서고 거르기 칸이 없다(이슈 #2344 판단 47 — 들어온 길은 ⋯ 「사슬 보기」)."""
     import flow_view
     body = (flow_view._sink_band(team=True) + flow_view.toolbar("chains")
-            + ui.frag(ui.with_peek(FRAG_PATH), FRAG_TITLE, "account_tree"))     # 조각이 잠시 보기를 잇는다(이슈 #20179 판 4)
+            + ui.frag(ui.with_peek(FRAG_PATH), FRAG_TITLE, "subdirectory_arrow_right"))     # 조각이 잠시 보기를 잇는다(이슈 #20179 판 4)
     return ui.page(flow_view.TITLE, body, active="/issues")

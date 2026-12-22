@@ -746,9 +746,9 @@
     if (!l) return [];
     const div = l.behind > 0 && l.ahead > 0, out = [];
     if (l.behind > 0) out.push(h('span', { class: 'ab in' + (div ? ' div' : ''), title: phone ? null : '들어올 커밋 ' + l.behind + '개 (' + (l.upstream || '') + ')' },
-      icon('arrow_downward'), h('b', null, n99(l.behind)), h('span', { class: 'sr' }, '개 들어올 커밋')));
+      icon('download'), h('b', null, n99(l.behind)), h('span', { class: 'sr' }, '개 들어올 커밋')));
     if (l.ahead > 0) out.push(h('span', { class: 'ab' + (div ? ' div' : ''), title: phone ? null : '나갈 커밋 ' + l.ahead + '개' },
-      icon('arrow_upward'), h('b', null, n99(l.ahead)), h('span', { class: 'sr' }, '개 나갈 커밋')));
+      icon('upload'), h('b', null, n99(l.ahead)), h('span', { class: 'sr' }, '개 나갈 커밋')));
     return out;
   }
   function leafTags(l) {
@@ -1115,7 +1115,7 @@
     return h('div', { class: 'menu', role: 'menu', 'aria-label': '보기 설정', style: 'left:' + S.menu.x + 'px;top:' + S.menu.y + 'px' },
       grp, fav,
       h('hr'),
-      item('selbehind', 'menu:inc', icon('arrow_downward'), '들어올 것 있는 로컬 모두 고르기'),
+      item('selbehind', 'menu:inc', icon('download'), '들어올 것 있는 로컬 모두 고르기'),
       h('hr'),
       item('expandall', 'menu:open', icon('unfold_more'), '모두 펼치기'),
       item('collapseall', 'menu:close', icon('unfold_less'), '모두 접기'));
@@ -1132,7 +1132,7 @@
       why ? h('div', { class: 'why', id: 'gb-rmwhy' }, why) : null];
     if (isDel(id)) out.push(item('rowrestore', 'restore', icon('restore'), '되살리기'));
     else {
-      out.push(item('rowlog', 'log', icon('format_list_bulleted'), '커밋 보기'));
+      out.push(item('rowlog', 'log', icon('commit'), '커밋 보기'));
       if (id !== 'HEAD' && id !== curFull()) {
         if (curFull()) out.push(item('rowcmp', 'cmp', icon('difference'), '현재 브랜치(' + cur + ')와 비교', 'c'));
         out.push(item('merge', 'merge', icon('merge'), '현재 브랜치(' + cur + ')에 머지', 'm'));
@@ -1226,7 +1226,7 @@
         h('h2', null, '고르는 중 · ', h('span', { class: 'num' }, String(n)), '개')),
       h('div', { class: 'mpage', 'data-page': 'br' }, mBranches()),
       h('div', { class: 'selbar', role: 'toolbar', 'aria-label': '고르기' },
-        h('button', { class: 'btn', 'data-act': 'selbehind', 'data-fk': 'selbehind' }, icon('arrow_downward'), '들어올 것 모두'),
+        h('button', { class: 'btn', 'data-act': 'selbehind', 'data-fk': 'selbehind' }, icon('download'), '들어올 것 모두'),
         h('span', { class: 'grow' }),
         h('button', { class: 'btn', 'data-act': 'upd', 'data-fk': 'selupd', 'data-keep-label': 'risk', disabled: !n }, icon('fast_forward'),
           h('span', { class: 'num' }, '업데이트 ' + n99(n) + '개')))];      // 글 마디 하나 — 단추의 flex gap 이 낱말 사이에 끼지 않게
@@ -1418,7 +1418,7 @@
   // 폰 행 시트(판단 10·32) — 길게 누른 트리 행, 또는 커밋 쪽 머리의 more_horiz. 다른 브랜치 push·머지는 여기서
   function rowModel(d) {
     const id = d.id, b = id === 'HEAD' ? curFull() : kindOf(id) === 'local' ? id : null;
-    const items = [h('li', null, h('button', { 'data-act': 'rowlog', 'data-id': id, 'data-fk': 'row:log' }, icon('format_list_bulleted'), '커밋 보기'))];
+    const items = [h('li', null, h('button', { 'data-act': 'rowlog', 'data-id': id, 'data-fk': 'row:log' }, icon('commit'), '커밋 보기'))];
     if (b) items.push(h('li', null, h('button', { 'data-act': 'push', 'data-id': b, 'data-fk': 'row:push' }, icon('upload'),
       h('span', { style: 'flex:1;min-width:0' }, 'push', h('span', { class: 'sub' }, shortOf(b) + ' — 미리보기부터')))));
     if (id !== 'HEAD' && id !== curFull() && String(id).startsWith('refs/'))
@@ -1482,8 +1482,8 @@
   function updIcon(st) {
     if (st === 'updated') return icon('check_circle', 's16');
     if (st === 'up-to-date') return icon('remove', 's16');
-    if (st === 'ahead') return icon('arrow_upward', 's16');
-    if (st === 'diverged') return icon('call_split', 's16');
+    if (st === 'ahead') return icon('upload', 's16');
+    if (st === 'diverged') return icon('swap_vert', 's16');
     return icon('skip_next', 's16');
   }
   function updLabel(r) {
@@ -1656,7 +1656,8 @@
       h('button', { class: 'btn', 'data-act': 'rerepos', 'data-fk': 'rerepos', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기'));
     if (!S.repos) return h('div', { class: 'busy' }, icon('hourglass_top'), '저장소 목록 불러오는 중');
     if (!S.repos.length) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '고를 저장소가 없다'),
-      h('div', null, '관제소에 등록한 저장소가 없고, 사이트 설정 [plugins.gitbench] roots 아래에도 git 폴더가 없다.'));
+      h('div', null, '관제소에 등록한 저장소가 없고, 사이트 설정 [plugins.gitbench] roots 아래에도 git 폴더가 없다.'),
+      h('a', { class: 'btn', href: WDB + '/repos', 'data-fk': 'addrepo', 'data-keep-label': 'next' }, icon('add'), '저장소 더하기'));
     return null;
   }
   function sizePanes() {

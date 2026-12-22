@@ -36,9 +36,9 @@
   }
   /* 덧붙이기·새로 시작의 보내기 열쇠 — 같은 내용(`sig`)을 다시 보내면 앞 열쇠를 쓴다(답이 유실돼 사람이 다시 눌러도 서버가 한 번만 한다), 내용이 바뀌었으면 새로 짓는다 */
   function sendKey(prev, sig, mk) { return prev && prev.sig === sig ? prev : { sig: sig, n: mk() }; }
-  /* 보관을 쉬게 하나 — `c` 는 ⋮ 메뉴의 갈래(`WDTalkMenu.cls`), `kind` 는 상태. 도는 중과 사람 답을 기다리는 중이면 쉰다. 턴이 끝나고 백그라운드
-     명령만 남은 것(`shell`)과 계정 한도·붙든 세션은 서버가 잰다 */
-  function archiveRests(c, kind) { return c === 'busy' ? kind !== 'shell' : c === 'wait' && kind !== 'limit' && kind !== 'held'; }
+  /* 보관을 쉬게 하나 — `c` 는 ⋮ 메뉴의 갈래(`WDTalkMenu.cls`), `kind` 는 상태. 도는 중과 권한 요청·질문 카드가 떠 있는 동안이면 쉰다. 턴이 끝나고
+     백그라운드 명령만 남은 것(`shell`), 글로 묻고 쉬는 것(이슈 #20618), 계정 한도·붙든 세션은 서버가 잰다 */
+  function archiveRests(c, kind) { return c === 'busy' ? kind !== 'shell' : c === 'wait' && (kind === 'perm' || kind === 'perm_term' || kind === 'card'); }
   /* 읽음의 열쇠 — 답 하나에 하나. 도는 중이면 빈 글이다(아직 답이 아니다) */
   function seenKey(sig, c) { return !sig || c === 'busy' ? '' : 'k' + (sig.ended || 0); }
   /* 탭 이름의 대화 이름 자리(맨 앞 하나)만 바꾼다 — 이름이 「대」처럼 짧아도 나머지 글을 건드리지 않게 */
@@ -56,6 +56,7 @@
     if (ms <= 500) return null;
     var u = { id: +o.id, title: String(o.title || ''), ms: ms };
     if (o.back && typeof o.back === 'object') u.back = o.back;
+    if (o.gone) u.gone = true;
     return u;
   }
 
@@ -225,7 +226,28 @@
     });
   }
 
+  /* 「지우기」 확인 판(이슈 #20618) — 되돌릴 수 없어 늘 묻는다. 지운 뒤의 자리와 알림은 `ctx.done` 이 맡는다. 거절은 판 안에 적는다 */
+  function askDelete(ctx) {
+    return openPanel(opUrl(ctx.url, 'delete'), '대화 지우기', ctx.anchor || D.activeElement, ctx.note).then(function (box) {
+      var f = box && box.querySelector('form.po-df');
+      if (!f) return !!box;
+      var err = f.querySelector('.po-err'), go = f.querySelector('[type=submit]');
+      f.addEventListener('submit', function (e) {
+        var c = Object.create(ctx);
+        e.preventDefault();
+        if (go.disabled) return;
+        go.disabled = true;
+        err.hidden = true;
+        c.note = function (t) { err.textContent = t; err.hidden = false; };
+        c.done = function (op, j) { shut(true); if (ctx.done) ctx.done(op, j); };
+        send('delete', c).then(function () { go.disabled = false; });
+      });
+      return true;
+    });
+  }
+
   var OPS = {
+    'delete': function (ctx) { return askDelete(ctx); },
     /* `data.title` 을 주면 묻지 않고 바꾼다 */
     promote: function (ctx, data, quiet) { return data ? toIssue(ctx, data.title, quiet) : askIssue(ctx); },
     pin: simple('pin', '고정했다', 'unpin'),
@@ -320,7 +342,7 @@
     function ctx(id, title) {
       var tok = pc.querySelector('input[name=token]');
       return { id: id, title: title, token: tok ? tok.value : '', url: pc.getAttribute('data-item').replace(/0$/, id + '/'), note: toast,
-        done: function (op, j) { again(); mirror(id, op, j); } };
+        done: function (op, j) { if (op === 'delete') { deleted(id); return; } again(); mirror(id, op, j); } };
     }
     /* 목록에서 고친 것을 열린 칸의 머리와 메뉴에도 */
     function mirror(id, op, j) {
@@ -348,6 +370,12 @@
         });
       } });
     }
+    /* 지운 대화가 옆 칸에 열려 있으면 새 대화 칸으로 — 되돌리기는 없다 */
+    function deleted(id) {
+      if (sel() === id) W.wdPlain.fresh();
+      again();
+      toast('대화를 지웠다');
+    }
     /* 거둔 글을 새 대화 칸으로 — 10초 안에 되돌리면 칸은 앞 글로, 대화는 다시 여유를 기다린다(판단 37) */
     function recalled(id, title, j, ms) {
       var c = ctx(id, title), back = W.wdPlain.take(id, j);
@@ -372,6 +400,7 @@
       if (!m || m.wd !== MSG || e.origin !== location.origin || !frame || e.source !== frame.contentWindow) return;
       if (m.what === 'changed') again();
       else if (m.what === 'archived') archived(+m.id, String(m.title || ''));
+      else if (m.what === 'deleted') deleted(+m.id);
       else if (m.what === 'recalled') recalled(+m.id, String(m.title || ''), m.data || {});
       else if (m.what === 'fresh') W.wdPlain.fresh(true);
       else if (m.what === 'key') key(m.key);
@@ -383,7 +412,7 @@
       if (!raw || D.hidden) return;
       try { sessionStorage.removeItem(UNDO); } catch (e) {}
       u = undoLeft(raw, Date.now());
-      if (u && u.back) recalled(u.id, u.title, u.back, u.ms); else if (u) archived(u.id, u.title, u.ms);
+      if (u && u.gone) deleted(u.id); else if (u && u.back) recalled(u.id, u.title, u.back, u.ms); else if (u) archived(u.id, u.title, u.ms);
     }
     W.addEventListener('storage', function (e) {
       if (e.key === UNDO) arrived(); else if (e.key === CHANGED && !D.hidden) again();
@@ -447,6 +476,7 @@
       return true;
     };
     ctx.done = function (op, j) {
+      if (op === 'delete') { if (framed) tell('deleted'); else { changed(); leave(null, true); } return; }
       took(op, j);
       if (op === 'archive' && (framed || coarse())) return;       /* 옮겨 가는 쪽이 알린다 */
       changed();
@@ -475,6 +505,8 @@
       if (!b) return;
       turn(b, on ? 'unarchive' : 'archive', on ? '목록으로 되돌리기' : '보관');
       b.querySelector('.msr').textContent = on ? 'undo' : 'inventory_2';
+      var x = menu.querySelector('[data-pc-op="delete"]');
+      if (x) x.hidden = !on;
       rest();
     }
     function rehead() { try { if (W.parent !== W && W.parent.wdStage && W.parent.wdStage.reread) W.parent.wdStage.reread(W); } catch (e) {} }
@@ -519,7 +551,9 @@
     }
     /* 「보관」은 답을 마친 뒤에만 — 메뉴를 열 때와 상태가 바뀔 때 정한다 */
     function rest() {
-      var b = menu.querySelector('[data-pc-op=archive]'), any = menu.querySelector('.po-why'), off = !!b && archiveRests(cls(), api.state().kind);
+      var b = menu.querySelector('[data-pc-op=archive]'), any = menu.querySelector('.po-why'), c = cls(), off = !!b && archiveRests(c, api.state().kind);
+      var word = c === 'wait' ? '답한 뒤에' : '답을 마친 뒤에';
+      if (any) any.textContent = word;
       if (any && (!off || any.parentNode !== b)) any.remove();
       if (!b) { var u = menu.querySelector('[data-pc-op=unarchive]'); if (u) u.removeAttribute('aria-disabled'); return; }
       if (!off) { b.removeAttribute('aria-disabled'); return; }
@@ -527,26 +561,26 @@
       if (!b.querySelector('.po-why')) {
         var s = D.createElement('span');
         s.className = 'dim po-why';
-        s.textContent = '답을 마친 뒤에';
+        s.textContent = word;
         b.appendChild(s);
       }
     }
 
     /* 폰은 보관하면 목록으로 간다. 되돌리기 줄은 목록이 세운다. 앞 화면이 목록이면 뒤로, 아니면 목록을 연다 */
-    function leave(back) {
+    function leave(back, gone) {
       var a = root.querySelector('a.tk-back[href]'), S = W.wdStage, home = a ? a.pathname : opUrl(ctx.url, '').replace(/\/\d+\/$/, '');
       var base = W.WD_BASE || '', ref = S && S.ref ? base + String(S.ref).split(/[?#]/)[0] : '';
-      try { sessionStorage.setItem(UNDO, JSON.stringify({ id: id, title: ctx.title, until: Date.now() + UNDO_MS, back: back || null })); } catch (e) {}
+      try { sessionStorage.setItem(UNDO, JSON.stringify({ id: id, title: ctx.title, until: Date.now() + UNDO_MS, back: back || null, gone: !!gone })); } catch (e) {}
       var under = '';
       try { if (W.parent !== W && W.parent.wdStage && W.parent.wdStage.under) under = base + W.parent.wdStage.under(W); } catch (e) {}
       if (under === home) W.history.back();                      /* 폰 껍데기 — 바로 아래가 목록이면 한 단계 나간다(목록을 또 쌓지 않게) */
       else if (a && ref === home) a.click(); else location.replace(a ? a.href : home);
     }
     function act(op, b) {
-      if (op === 'promote') {                                    /* 메뉴와 서랍은 누르면 닫힌다 — 판은 보이는 손잡이 곁에 선다 */
+      if (op === 'promote' || op === 'delete') {                                    /* 메뉴와 서랍은 누르면 닫힌다 — 판은 보이는 손잡이 곁에 선다 */
         ctx.anchor = b && b.classList.contains('po-lnk') ? b : [root.querySelector('.tk-dmore'), root.querySelector('.tk-hmore'), root.querySelector('.tk-plus')]
           .filter(function (x) { return x && x.getClientRects().length; })[0];
-        return run('promote', ctx);
+        return run(op, ctx);
       }
       if (op === 'rename') {
         var wide = tt && tt.getClientRects().length, bar = root.querySelector('.po-bar');

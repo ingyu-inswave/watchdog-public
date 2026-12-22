@@ -25,7 +25,7 @@ REG_SIGS = {
     "setting": "(spec, *, group=None)",
 }
 API_SIGS = {"setting": "(spec)", "page": "(title, body, *, active='')", "section": "(name)", "data_dir": "(name)"}
-SPEC_FIELDS = ("key", "group", "label", "help", "kind", "options", "default", "validate", "scope")
+SPEC_FIELDS = ("key", "group", "label", "help", "kind", "options", "default", "validate", "scope", "team_ask")
 
 
 def test_version():

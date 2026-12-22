@@ -4,6 +4,7 @@
 모양, 머지 띠가 `push_pending` 을 직접 부르지 않는 것, 세 GET 라우트를 소켓으로 지나가며 잰다."""
 import datetime as dt
 import inspect
+import json
 import re
 
 import pytest
@@ -16,6 +17,7 @@ import merge_queue
 import sessionlist as sl
 import tracker
 import ui
+import view
 
 NOW = dt.datetime(2026, 10, 14, 15, 0, 0)
 
@@ -361,6 +363,35 @@ def test_render_strip_counts_toggle_and_halt(monkeypatch):
     assert ui.hidden("to", "1") in toggle and ui.hidden("back", flow.BACK) in toggle and "자동 처리로" in toggle
 
 
+def _lock_auto(conn):
+    conn.execute("INSERT OR REPLACE INTO setting(key,value,updated) VALUES('team.srv.cs.merge.auto', ?, 't')",
+                 (json.dumps({"value": "1", "mode": "lock", "by": "a", "at": "t", "seq": 1}),))
+    conn.commit()
+
+
+def test_render_strip_locked_turns_the_toggle_off_and_links_to_the_setting(monkeypatch):
+    """팀이 「머지 큐 자동 실행」을 잠갔으면(이슈 #20575) 토글 단추가 꺼지고 곁에 「팀이 잠갔다 — 설정에서 보기」. 안 잠겼으면 종전 그대로."""
+    monkeypatch.setattr(merge_queue, "push_repos", lambda: [])
+    plain = merge_queue.render_strip("TOK")
+    assert "disabled" not in plain and "tlock" not in plain
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, "merge.auto", "0")
+        _lock_auto(conn)
+        got = merge_queue.render_strip("TOK")
+    finally:
+        conn.close()
+    toggle = re.search(r'<form class="wf-af" action="/merge/auto"[^>]*>(.*?)</form>(.*?)</span>', got, re.S)
+    assert 'class="btn ghost sm" disabled' in toggle.group(1) and toggle.group(2) == view.lock_link("merge.auto")
+    assert 'href="/settings?at=merge.auto"' in got and "팀이 잠갔다 — 설정에서 보기" in got
+    assert got.replace(" disabled", "").replace(view.lock_link("merge.auto"), "") .count("<button") == plain.count("<button")
+
+
+def test_strip_unlocked_html_is_byte_identical():
+    assert fv.strip("T", auto=True) == fv.strip("T", auto=True, lock="")
+    assert " disabled" not in fv.strip("T", auto=False)
+
+
 def test_strip_halt_banner_and_failure_shape():
     h = fv.strip("T", auto=True, halts=[("EdgeSquare", "게이트 red")])
     assert 'class="wf-halt" href="/merge"' in h and "EdgeSquare 큐 정지" in h
@@ -599,7 +630,7 @@ def test_week_panel_lines():
     assert 'name="do" value="day"' in days and 'name="was" value="0123456789abcdef"' in days and 'name="token" value="T"' in days
     assert re.findall(r'<button type="submit" name="day" value="(.)" aria-pressed="(true|false)"', days) == [
         ("월", "false"), ("화", "false"), ("수", "false"), ("목", "true"), ("금", "false")]
-    assert "replay" in days and " 매주</span>" in days
+    assert "repeat" in days and " 매주</span>" in days
     skip = lines["wskip"]
     assert re.match(r'<form data-pl="wskip" action="/issues/6/week" method="post" data-mw>', skip) and 'name="do" value="skip"' in skip
     assert "이번은 건너뛰기" in skip and 'name="was" value="0123456789abcdef"' in skip

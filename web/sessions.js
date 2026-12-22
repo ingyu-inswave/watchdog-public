@@ -35,7 +35,7 @@
   }
 
   function slFail(ex){
-    ex.innerHTML = '<div class="alert"><b>카드를 불러오지 못했다</b> <a href="">새로고침</a></div>';
+    ex.innerHTML = '<div class="alert"><b>카드를 불러오지 못했다</b><p class="empty-act"><a class="btn ghost sm" href="" data-keep-label="next"><span class="msr" aria-hidden="true">refresh</span> 다시 읽기</a></p></div>';
   }
 
   function slLoad(it){

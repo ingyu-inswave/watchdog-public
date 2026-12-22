@@ -1,7 +1,7 @@
 """달력 판 3(이슈 #2308, 시안 `specs/2026-12-03-console-all-screens-mockups/A/decisions.md` 판단 10·11·12·18).
 
 - 조작 줄에 채운 단추가 없다 — 앞·뒤·오늘·칸 크기는 테두리 단추, 업무·개인·이슈·완료는 거르기 칩(월·주·일 나눔은 화면 머리 줄로 옮겼다).
-- 범례·칸 안 블록의 표지는 MSR 아이콘이다(`flag` 는 폰트 재생성으로 들어왔다).
+- 범례·칸 안 블록의 표지는 MSR 아이콘이다(`alarm` 는 폰트 재생성으로 들어왔다).
 - 폰 「일」 보기는 그날 항목을 두 줄 행으로, 날짜 옮기기는 판의 날짜 칸이다(칸 끌기와 같은 서버 길).
 - 폰·데스크톱의 보기 기억은 코어 `/plan` 머리 줄로 옮겼다(`tests/test_plan_views.py` 가 잰다, #2348 판 3).
 """
@@ -74,7 +74,7 @@ def test_legend_uses_msr_icons_and_no_glyphs():
     html = calendar_page.render_page("T", view_raw="month", today=TODAY)
     key = html[html.index('<p class="calkey">'):html.index("</p>", html.index('<p class="calkey">'))]
     icons = re.findall(r'<span><span class="msr" aria-hidden="true">([a-z_]+)</span>([^<]+)</span>', key)
-    assert icons == [("event", "일정"), ("schedule", "약속"), ("history", "밀린 마감"), ("flag", "마감"),
+    assert icons == [("event", "일정"), ("schedule", "약속"), ("history", "밀린 마감"), ("alarm", "마감"),
                      ("check_circle", "완료")]
     assert not re.search("[◆●↷○✓⊘↺◀▶]", key)
 
@@ -84,17 +84,17 @@ def test_grid_blocks_carry_the_same_icons_as_the_legend():
     tracker.create(conn, "마감 있는 일", due="2026-08-26", size="M")
     conn.close()
     html = calendar_page.render_page("T", view_raw="month", today=TODAY)
-    assert re.search(r'class="ev ev-du"[^>]*><i class="g"><span class="msr" aria-hidden="true">flag</span></i>', html)
+    assert re.search(r'class="ev ev-du"[^>]*><i class="g"><span class="msr" aria-hidden="true">alarm</span></i>', html)
     i = html.index('class="calgrid')
     grid = html[i:html.index("<script", i)]
     assert not re.search("[◆●↷○✓⊘↺]", grid)
 
 
-def test_flag_is_in_the_font_subset_and_seen_by_the_scan():
+def test_alarm_is_in_the_font_subset_and_seen_by_the_scan():
     names = {ln.strip() for ln in open(icon_scan.MANIFEST, encoding="utf-8") if ln.strip() and not ln.startswith("#")}
-    assert {"flag", "event_busy", "call_split", "pause_circle", "filter_list"} <= names
+    assert {"alarm", "event_busy", "call_split", "pause_circle", "filter_list"} <= names
     used = icon_scan.scan_sources()
-    assert "flag" in used and "event_busy" in used
+    assert "alarm" in used and "event_busy" in used
 
 
 # ── 폰 「일」 보기 ──────────────────────────────────────────────────────────
@@ -110,10 +110,10 @@ def _day(src_raw=""):
 def test_day_view_renders_two_line_rows_with_a_date_input_in_the_panel():
     a, b, html = _day()
     rows = html[html.index('<section class="card calrows"'):html.index("</section>")]
-    # 그날 마감 행 — 아이콘 flag · 제목 · 꼬리 「마감」, 행 안에 보이는 단추·폼은 0(동작은 숨은 .rp-acts)
+    # 그날 마감 행 — 아이콘 alarm · 제목 · 꼬리 「마감」, 행 안에 보이는 단추·폼은 0(동작은 숨은 .rp-acts)
     row = rows[rows.index(f'data-key="cal-due-{a}"'):]
     row = row[:row.index('<div class="rp-row', 1) if '<div class="rp-row' in row[1:] else len(row)]
-    assert '<span class="msr" aria-hidden="true">flag</span>' in row
+    assert '<span class="msr" aria-hidden="true">alarm</span>' in row
     assert f'<div class="rp-t">#{a} 오늘 마감</div><div class="rp-tail">마감</div>' in row
     acts = row[row.index('<div class="rp-acts" hidden>'):]
     assert f'<form class="caldate" method="post" action="/issues/{a}/date">' in acts

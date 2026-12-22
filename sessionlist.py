@@ -1696,7 +1696,7 @@ def next_round_ok(conn, iid, issue, rounds, *, registry, now):
 def handle_launch(form):
     """POST /sessions/launch — 끝난 회차의 다음 회차를 띄운다(spec 4.4). 다음 회차 후보 판정(`NEXT_ROUND` — 끊김·세움·
     정상 종료, 이슈 #1117) 뒤에는 이슈 상세 머리 줄의 한 번 누름과 같은 길을 탄다(이슈 #1487 결정 20·30, builder check
-    정리 1): 옵션은 `issues.manual_launch_opts`, 가드·경고·띄우기는 `issues._quick_launch` 이고 `_auto_launch` 는 거치지
+    정리 1): 옵션은 `issues.manual_launch_opts(carry=True)`(방향은 이슈에 적힌 그대로), 가드·경고·띄우기는 `issues._quick_launch` 이고 `_auto_launch` 는 거치지
     않는다. 사람이 누른 발사로 기록한다 — `_mark_doing` 은 손 발사 규칙이라 「사람이 띄울 판」 표식(`hold:no-launch`)도
     뗀다.
 
@@ -1736,7 +1736,7 @@ def handle_launch(form):
         if held:
             # 옮기는 중(이슈 #1165 A8) — 어느 발사 길로도 띄우지 않는다. 글 한 줄은 지금 그대로다.
             return 409, held, ""
-        opts = issues.manual_launch_opts(conn, iid, issue)
+        opts = issues.manual_launch_opts(conn, iid, issue, carry=True)
         if coord.is_coord(issue):
             # 조정 이슈는 현재 조정자를 부른다(이슈 #841 spec 6절) — 지금 그대로다(실패는 그 줄 한 줄).
             msg = issues._coord_launch(conn, iid, issue, opts, "세션 목록에서 띄우기")
@@ -1767,7 +1767,7 @@ def render_page(token, q, *, now=None):
     try:
         (rows, notes, hidden), stale = _assembled(more, now)
     except Exception as e:  # noqa: BLE001 — 행을 만들 수 없으니 화면 전체 대신 경고 하나(spec 7)
-        return ui.page("세션", ui.alert("세션 목록을 만들 수 없다", str(e) or e.__class__.__name__),
+        return ui.page("세션", ui.alert("세션 목록을 만들 수 없다", str(e) or e.__class__.__name__, act=ui.reread()),
                        active="/sessions")
     # 흐름 전용 행(3일 창 밖, 이슈 #1117)은 이 화면 목록에 없다 — `?s=` 로 연 그 회차가 「찾은 회차」로 서게 펼침 판단과
     # 목록 그림에 같은 걸러진 목록을 준다(결정 답 뒤 `decisions._back` 이 이 주소로 돌려보낸다)

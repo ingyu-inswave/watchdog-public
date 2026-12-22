@@ -106,7 +106,7 @@ def test_date_go_and_from_head_line(seeded):
     assert "날짜로 가기" in form and '>event<' in form and f'max="{TODAY}"' in form
     assert "이전 · " not in h
     h = _page(**{"from": "2026-12-03"})
-    head = re.search(r'<p class="mv-head">(.*?)</p>', h).group(1)
+    head = re.search(r'<p class="mv-head" data-app-name-room>(.*?)</p>', h).group(1)
     assert head.startswith("12-03 이전 · <a href=\"/issues?view=made\" data-keepq>최신으로</a> · 2건 · 최신 번호부터")
     assert "12-03 이전부터" in h
     assert "대화 기록" not in h                                    # 12-04 행은 빠진다
@@ -380,7 +380,7 @@ def _opens(**qs):
         page, frag = mv.render_page(link), mv.render_rows(link)[1]
         ids = [int(re.search(r'data-id="(\d+)"', r).group(1)) for r in _rows(page)]
         assert _rows(frag) == _rows(page)
-        assert int(re.search(r'<p class="mv-head">(\d+)건', page).group(1)) == len(ids)
+        assert int(re.search(r'<p class="mv-head" data-app-name-room>(\d+)건', page).group(1)) == len(ids)
         out[name] = (int(n), ids)
     return out
 

@@ -93,13 +93,13 @@ def test_sheet_rows_are_remote_and_base_only_with_unique_keys(land):
 def test_sheet_lines_and_icons(land, monkeypatch):
     card = _card(_body(), "edge")
     base = _grp(card, "base")
-    assert (f'<a hidden href="/code/edge/develop/tree">{ui.icon("account_tree")}파일 트리</a>') in base
+    assert (f'<a hidden href="/code/edge/develop/tree">{ui.icon("folder_open")}파일 트리</a>') in base
     assert re.search(r'<a class="pkside" href="/code/edge/develop/changes"[^>]*>' + re.escape(ui.icon("difference")) + "변경 보기</a>", base)
     assert base.index("파일 트리</a>") < base.index("변경 보기</a>")
     mates = _grp(card, "mates")
     n = mates.count("data-lsheet=")
     assert n == 2 and mates.count(ui.icon("difference") + "변경 보기</a>") == n
-    assert mates.count(ui.icon("sync") + " 원격 보기 바꿔 열기</button>") == n
+    assert mates.count(ui.icon("swap_horiz") + " 원격 보기 바꿔 열기</button>") == n
     sha = land.shas["for-meritz"]
     monkeypatch.setattr(remoteview, "view_state", lambda key: {
         "exists": True, "head_known": True, "cur": {"branch": "origin/for-meritz", "sha": sha}, "prev": None, "job": None, "failure": None})
@@ -110,8 +110,8 @@ def test_sheet_lines_and_icons(land, monkeypatch):
 
 def test_css_drawn_icon_is_in_the_font():
     """행 앞 아이콘은 행마다 요소를 더하지 않고 CSS 로 그린다 — 소스 스캔이 CSS 를 안 보므로 이름을 여기서 붙든다."""
-    assert re.findall(r'content:"([a-z_]+)"', codeview._LANDING_PHONE) == ["call_split"]
-    assert "call_split" in icon_scan.manifest_names() and icon_scan.scan_sources().get("call_split")
+    assert re.findall(r'content:"([a-z_0-9]+)"', codeview._LANDING_PHONE) == ["graph_1"]
+    assert "graph_1" in icon_scan.manifest_names() and icon_scan.scan_sources().get("graph_1")
 
 
 # ── 「가져오기」 하나 ─────────────────────────────────────────────────────
@@ -309,7 +309,7 @@ def _check_rows(out):
     assert x["over"] == 0 and x["n"] > 10 and x["ctl"] == 0 and x["spill"] == 0
     assert all(64 <= h <= 72 for h in x["h"]), x["h"]
     assert max(x["name"]) <= 24 and max(x["tail"]) <= 20                     # 긴 이름도 한 줄씩
-    assert set(x["ic"]) == {'"call_split"'} and x["never"][0] != x["never"][1]
+    assert set(x["ic"]) == {'"graph_1"'} and x["never"][0] != x["never"][1]
     assert x["all"] and x["fetch"] == 1 and x["stamp"] == 2                  # 받기 단추 하나, 마지막 받기 글은 저장소마다
     # 로컬 줄 꼬리는 커밋 제목만 줄고 시각과 셈은 다 보인다 — 로컬 줄은 판이 없어 잘린 글을 볼 자리가 없다(리뷰 Important 2)
     assert all(seen for seen, _cut, _n in x["cut"]) and any(cut and n for _seen, cut, n in x["cut"]), x["cut"]
@@ -325,10 +325,10 @@ def _check_rows(out):
 def _check_sheets(s):
     base, mer = s["edge:develop"], s["edge:origin/for-meritz"]
     assert base["s"]["t"].startswith("develop") and base["s"]["rows"] == ["파일 트리", "변경 보기"] and base["stay"] == 0
-    assert base["s"]["ics"] == ["account_tree", "difference"]
+    assert base["s"]["ics"] == ["folder_open", "difference"]
     assert base["go"] == [["GET /code/edge/develop/tree"], ["GET /code/edge/develop/changes"]]
     assert base["tap"] == ["GET /code/edge/develop/tree"] and base["tapSheet"] is None       # 누름은 도착지(이슈 #20169)
-    assert mer["s"]["t"] == "for-meritz" and mer["s"]["m"].startswith("아직 안 봄 · ") and mer["s"]["ics"] == ["difference", "sync"]
+    assert mer["s"]["t"] == "for-meritz" and mer["s"]["m"].startswith("아직 안 봄 · ") and mer["s"]["ics"] == ["difference", "swap_horiz"]
     for key, name in (("edge", "for-meritz"), ("edge", SAME), ("claude", SAME)):
         x = s[f"{key}:origin/{name}"]
         assert x["s"]["rows"] == ["변경 보기", "원격 보기 바꿔 열기"] and x["stay"] == 0

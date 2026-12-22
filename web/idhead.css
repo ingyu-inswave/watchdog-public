@@ -138,3 +138,10 @@
   background:var(--surface);color:var(--text);font-family:inherit;font-size:calc(16px * var(--uz, 1))}
 .rq-g{display:flex;flex-wrap:wrap;gap:8px}
 @media (pointer:coarse){.rq-form input[name=why]{min-height:44px}.rq-g .btn.sm{min-height:44px}}
+/* 자리가 둘 이상인 마킹 요청 카드(이슈 #20568 판 4, issues._mark_spots) — 메모 하나 밑에 화면 이름 줄과 자리들. 칸 꼴은 셸의 `.mk-*` 를 쓴다 */
+.mk-ps{min-width:0}
+.mk-w.mk-sc{margin-top:12px;font-size:calc(14px * var(--uz, 1));color:var(--text)}
+.mk-p{margin-top:8px}
+.mk-p+.mk-p{margin-top:16px}
+.mk-pn{margin:0;font-size:calc(14px * var(--uz, 1));line-height:1.5;overflow-wrap:anywhere}
+.mk-pn+.mk-w{margin-top:4px}

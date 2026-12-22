@@ -9,13 +9,20 @@
 - 주석, 그리고 한 겹 따옴표 안의 줄바꿈
 
 고치는 법은 안쪽 따옴표를 바꾸거나 값을 먼저 변수로 빼는 것이다.
+
+여기는 그물의 판정(`_bad`)과 그 시험이고, 트리 전체를 재는 시험은 `tests/test_layer_boundary.py` 의 `test_sources_read_on_311` 이다 —
+이 파일은 머지 큐의 짧은 점검에 없어, 콘솔이 통째로 안 뜨는 줄이 3시간마다 도는 전체 시험까지 안 보였다(이슈 #20509).
 """
 import io
+import os
 import pathlib
+import re
 import sys
 import tokenize
 
 import pytest
+
+from helpers import TREE_SKIP
 
 WD = pathlib.Path(__file__).resolve().parent.parent
 
@@ -57,19 +64,22 @@ def _is_python(p):
     return head.startswith(b"#!") and b"python" in head
 
 
-def _sources():
-    got = list(WD.glob("*.py"))
-    for d in ("plugins", "server", "bin"):
-        got += [p for p in (WD / d).rglob("*") if p.is_file() and _is_python(p)]
+def sources():
+    """재는 파일 — 이 트리의 파이썬 전부(확장자 없는 `bin/` 스크립트와 시험까지). `specs/` 와 점으로 시작하는 디렉터리만 뺀다."""
+    got = []
+    for d, dirs, files in os.walk(WD):
+        dirs[:] = [x for x in dirs if x not in TREE_SKIP and x != "specs" and not x.startswith(".")]
+        got += [p for p in (pathlib.Path(d, f) for f in files) if p.is_file() and _is_python(p)]
     return sorted(got)
 
 
-def test_sources_read_on_311():
-    files = _sources()
-    names = {str(p.relative_to(WD)) for p in files}
-    assert {"console.py", "bin/issue-log", "server/conf.py", "plugins/google/plugin.py"} <= names   # 훑기가 비지 않았다
-    bad = [f"{p.relative_to(WD)}:{row} {why}" for p in files for row, why in _bad(p.read_text(encoding="utf-8"))]
-    assert not bad, "Python 3.11 이 못 읽는 f-string — 안쪽 따옴표를 바꾸거나 값을 변수로 빼라:\n" + "\n".join(bad)
+_FSTR = re.compile(r"""(?<![A-Za-z0-9_])(?:[fF][rR]?|[rR][fF])["']""")
+
+
+def bad_lines(files):
+    """3.11 이 못 읽는 줄 `["파일:행 까닭"]`. f-string 이 없는 파일은 토큰으로 가르지 않는다(시간)."""
+    texts = ((p, p.read_text(encoding="utf-8")) for p in files)
+    return [f"{p.relative_to(WD)}:{row} {why}" for p, text in texts if _FSTR.search(text) for row, why in _bad(text)]
 
 
 @pytest.mark.parametrize("src, why", [

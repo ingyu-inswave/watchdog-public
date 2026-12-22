@@ -6,13 +6,17 @@ import json
 import sqlite3
 import time
 
+import pytest
+
 import config
+import deploymark
 import helpers
 import notify
 import team_fixture
 import teamapi
 import teamver
 import tracker
+import updateinfo
 
 H = "x-watchdog-server-version"
 REFUSED = {"error": "upgrade_required", "server_version": "7.1", "min_version": 6, "console_version": "5.7"}
@@ -249,6 +253,140 @@ def test_band_empty_on_exception(monkeypatch):
 
     monkeypatch.setattr(teamver, "state", boom)
     assert teamver.band("/issues") == ""
+
+
+# ── 팀 갈래의 띠(이슈 #20574) ─────────────────────────────────────────
+
+@pytest.fixture
+def team_ins(tmp_path, monkeypatch):
+    """팀 갈래 공개 설치 r95 — 배포 자리의 release.json 과 설치 기록(`team`)을 임시로 깐다. 띠는 저장값만 읽으니 망·git 에 닿으면 넘어진다."""
+    home = tmp_path / "wdhome"
+    home.mkdir()
+    monkeypatch.setenv("WATCHDOG_HOME", str(home))
+    dst = tmp_path / "deploy"
+    dst.mkdir()
+    monkeypatch.setattr(config, "DEPLOY_DIR", str(dst))
+    (dst / "release.json").write_text(json.dumps({"number": 95, "compat": 1, "source": "a" * 40, "published": "2026-12-10"}), encoding="utf-8")
+    (home / "install.json").write_text(json.dumps({"src": "/x/my clone", "channel": "team"}), encoding="utf-8")
+
+    def boom(*a, **k):
+        raise AssertionError("띠가 망·공개 클론 git 에 닿았다")
+    monkeypatch.setattr(updateinfo, "_fetch", boom)
+    monkeypatch.setattr(updateinfo, "_git", boom)
+    monkeypatch.setattr(teamapi, "url", lambda: "https://t.example")
+    _mine(monkeypatch, 5, 95)
+    deploymark.reset_for_tests()
+    yield home
+    deploymark.reset_for_tests()
+
+
+def _team_check(latest=97, *, server="ok", take="ok", own=None, error=""):
+    """`check.json` 의 팀 칸 — `take` 는 팀 버전이 이 관제소보다 높을 때만 뜻이 있다."""
+    updateinfo._write_check({"channel": "team", "latest": latest, "notes": None, "at": "2026-12-21T09:00:00+09:00", "error": error,
+                             "ok_at": "2026-12-21T09:00:00+09:00",
+                             "team": {"commit": "b" * 40, "own": own if own is not None else latest, "known_at": "2026-12-21T09:00:00+09:00",
+                                      "server": server, "server_error": error if server == "down" else "", "take": take, "take_error": "",
+                                      "public_commit": "c" * 40 if take == "mismatch" else ""}})
+
+
+def test_team_band_receivable_is_a_light_chip_linked_to_update(team_ins):
+    """받을 수 있는 셋(new·early·srvoff-new)은 옅은 칩 「팀 버전 r97 — 업데이트」 — 서버가 아직 안 도는 버전이어도, 서버에 안 닿아도 같다."""
+    for kw in ({}, {"own": 96}, {"server": "down", "error": "팀 서버가 제때 답하지 않았다"}):
+        _team_check(**kw)
+        b = teamver.band("/issues")
+        assert 'class="stalechip on-bar"' in b and '<span class="msr" aria-hidden="true">deployed_code_update</span>' in b, kw
+        assert '<a href="/update">팀 버전 r97 — 업데이트</a>' in b, kw
+        assert "cd &#x27;/x/my clone&#x27; &amp;&amp; bin/install --update" in b and "git pull" not in b, kw
+
+
+def test_team_band_blocked_names_the_stop_and_keeps_reason_and_command(team_ins):
+    """426 은 짙은 띠다 — 둘째 줄이 못 받는 쪽이어도 띠 글은 같고(고칠 길은 화면이 말한다), 까닭과 명령은 펼친 줄에 그대로다."""
+    _team_check()
+    _set_state("blocked")
+    b = teamver.band("/issues")
+    assert 'class="sinkband" role="alert"' in b and '<a href="/update">팀 이슈 맞추기가 멈췄다 — 업데이트</a>' in b
+    more = b[b.index("sinkband-more"):]
+    assert "최저 호환 6" in more and "bin/install --update" in more and "git pull" not in more
+    _team_check(take="missing")
+    assert "팀 이슈 맞추기가 멈췄다 — 업데이트" in teamver.band("/issues")
+
+
+def test_team_band_token_goes_to_update_screen_with_portal_reason(team_ins):
+    """토큰 폐기는 서버 답(401)이 낸 것이든 저장된 링크 상태든 「다시 잇기」, 링크는 /update(결정 17), 까닭은 포털 안내 그대로다."""
+    _team_check(server="token", take="")
+    b = teamver.band("/issues")
+    assert 'class="sinkband" role="alert"' in b and '<a href="/update">팀 연결이 끊겼다 — 다시 잇기</a>' in b
+    assert "https://t.example/token" in b and teamapi.token_file() in b
+    _team_check(server="down", take="ok")
+    _set_state("token")
+    assert "팀 연결이 끊겼다 — 다시 잇기" in teamver.band("/issues")
+    _team_check()                                                        # 확인이 통한 뒤에 폐기됐어도 바로 말한다
+    assert "팀 연결이 끊겼다 — 다시 잇기" in teamver.band("/issues")
+    _set_state("ok")                                                     # 200 을 받으면 observe 가 풀고 띠도 돌아온다
+    assert "다시 잇기" not in teamver.band("/issues")
+
+
+@pytest.mark.parametrize("take, why", [("missing", "공개 저장소에 그 발행이 없다"),
+                                       ("mismatch", "공개 저장소의 r97 이 팀 서버가 알려 준 커밋과 다르다")])
+def test_team_band_unreceivable_is_a_red_chip(team_ins, take, why):
+    _team_check(take=take)
+    b = teamver.band("/issues")
+    assert 'class="sinkband" role="status"' in b and '<a href="/update">팀 버전 r97 을 받을 수 없다</a>' in b and why in b
+    assert "bin/install" not in b
+
+
+@pytest.mark.parametrize("kw, link", [
+    ({"latest": 95, "take": ""}, "ok"),                                  # same
+    ({"latest": 95, "take": "", "server": "down"}, "ok"),                # srvoff
+    ({"latest": 94, "take": ""}, "ok"),                                  # ahead
+    ({"take": "down"}, "ok"), ({"take": "down", "server": "down"}, "ok"),     # ghoff·bothoff — 기다리면 된다
+    ({"latest": 95, "take": ""}, "behind"),                              # 팀 갈래는 뒤처짐을 띠로 말하지 않는다(버전 칸이 맡는다)
+    ({"latest": None, "server": "none", "take": ""}, "ok")])             # unknown
+def test_team_band_silent_when_nothing_to_do(team_ins, kw, link):
+    _team_check(**{"latest": 97, **kw})
+    _set_state(link)
+    assert teamver.band("/issues") == ""
+
+
+def test_team_band_not_stood_on_the_update_screen(team_ins):
+    """업데이트 화면은 머리 한 줄이 같은 말을 한다(결정 16) — 팀 버전·연결 띠를 안 세운다. 다른 화면은 그대로 선다."""
+    for kw, link in (({}, "ok"), ({}, "blocked"), ({"server": "token", "take": ""}, "ok"), ({"take": "missing"}, "ok")):
+        _team_check(**kw)
+        _set_state(link)
+        assert teamver.band("/issues") and teamver.band("/update") == "", (kw, link)
+
+
+def test_team_band_after_leave_and_without_url_stays_silent(team_ins, monkeypatch):
+    _team_check()
+    assert teamver.band("/issues")
+    c = tracker.connect()
+    try:
+        tracker.setting_set(c, "team.state", "left")
+    finally:
+        c.close()
+    assert teamver.band("/issues") == ""
+    monkeypatch.setattr(teamapi, "url", lambda: "")
+    assert teamver.band("/issues") == ""
+
+
+def test_public_install_with_team_url_keeps_the_old_band(team_ins):
+    """공개 갈래(기록이 public)는 팀 서버 주소가 있어도 옛 띠 — 글자 하나까지 같다."""
+    (team_ins / "install.json").write_text(json.dumps({"src": "/x/my clone", "channel": "public"}), encoding="utf-8")
+    _team_check()
+    assert teamver.band("/issues") == ""
+    _set_state("behind", server="5.96")
+    b = teamver.band("/issues")
+    assert "새 버전 r96 — 갱신" in b and "git pull --ff-only &amp;&amp; bin/install --update" in b
+    assert "새 버전 r96 — 갱신" in teamver.band("/update")              # 공개 갈래는 업데이트 화면에서도 옛 띠 그대로
+
+
+def test_update_cmd_by_channel(team_ins):
+    """팀 갈래는 클론을 맞출 필요가 없다(실행기가 한다) — `bin/install --update` 한 줄. 공개는 지금 글 그대로."""
+    assert teamver._update_cmd() == "cd '/x/my clone' && bin/install --update"
+    (team_ins / "install.json").write_text(json.dumps({"src": "/x/my clone", "channel": "public"}), encoding="utf-8")
+    assert teamver._update_cmd() == "cd '/x/my clone' && git pull --ff-only && bin/install --update"
+    (team_ins / "install.json").unlink()
+    assert teamver._update_cmd() == "공개 클론에서 git pull --ff-only && bin/install --update"
 
 
 # ── 새 칸 싣기 판정·연결 ─────────────────────────────────────────────

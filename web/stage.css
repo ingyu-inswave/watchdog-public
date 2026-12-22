@@ -62,6 +62,14 @@ body.stage-shell:not(.sg-h) #sg-head{display:none}
 #sg-head .sg-more[hidden]{display:none}
 #sg-head .sg-more .msr{font-size:calc(24px * var(--uz, 1));vertical-align:0}
 body.stage-shell.sg-m #sg-head{padding-right:52px}
+/* 어느 관제소인가(이슈 #20594 판 2) — 이름표는 껍데기 몸의 직속 `position:fixed` 이고 자리는 `web/appbridge.js` 가 잰다(`data-nm`). 머리가 서 있으면(`head`,
+   둘째 단계부터) 머리 오른쪽 끝(⋮ 가 서면 그 왼쪽)이고 제목 줄이 그 폭(여덟 자 108px + 가장자리와 사이 24px = 132px, ⋮ 가 서면 168px)만큼 비킨다(`sg-nm`).
+   머리가 없는 첫 단계는 면 줄 오른쪽 남는 자리나 요약 줄 오른쪽 남는 자리에 인라인 값으로 놓인다(`ab`) — 새 줄도 높이도 더하지 않는다 */
+body.stage-shell>.appname{position:fixed;z-index:31;flex:none;margin:0;width:auto;max-width:108px;right:16px}
+body.stage-shell>.appname[data-nm=head]{top:28px;transform:translateY(-50%);line-height:1.5}
+body.stage-shell.sg-m>.appname[data-nm=head]{right:52px}
+body.stage-shell.sg-nm #sg-head{padding-right:calc(132px * var(--uz, 1))}
+body.stage-shell.sg-nm.sg-m #sg-head{padding-right:calc(168px * var(--uz, 1))}
 #sg-head .sg-t[role=button]{cursor:pointer}
 #sg-head .sg-more:focus-visible,#sg-head .sg-t[role=button]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:8px}
 

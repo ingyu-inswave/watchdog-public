@@ -102,24 +102,24 @@ def fix_lines(items, now):
         fix = it.get("fix") or ""
         if fix == "merge":
             add(merge_progress.gate_path(rid), ui.icon("history"), f"게이트 로그 — 큐 {rid}")
-            add(lane, ui.icon("format_list_bulleted"), f"머지 큐 {name} 줄 — 다시 올리기는 거기서")
+            add(lane, ui.icon("account_tree"), f"머지 큐 {name} 줄 — 다시 올리기는 거기서")
         elif fix == "gate":
             at = cs.when_long(it.get("fix_at") or "", now)
             # 자동 수리는 push 를 따라가는 저장소 작업이라 지난 실행은 머지 큐 카드에 있다(이슈 #20168)
             add(f"/settings#merge-{key}", ui.icon("history"),
                 f"머지 큐 설정 지난 실행 — 자동 수리 {at}" if at else "머지 큐 설정 지난 실행")
-            add(lane, ui.icon("format_list_bulleted"), f"머지 큐 {name} 줄 — 지금 push 는 거기서")
+            add(lane, ui.icon("account_tree"), f"머지 큐 {name} 줄 — 지금 push 는 거기서")
         elif fix in ("deploy", "back"):
             add(f"/issues/{int(it.get('iid') or 0)}", ui.icon("history"), "배포 기록 — 마지막 줄")
             if fix == "deploy":                       # 되돌린 배포는 손으로 다시 쳐도 또 되돌아간다
-                add(lane, ui.icon("format_list_bulleted"), f"머지 큐 {name} 줄 — 손 배포 명령과 다시 배포")
+                add(lane, ui.icon("account_tree"), f"머지 큐 {name} 줄 — 손 배포 명령과 다시 배포")
         elif it.get("k") == "me" and it.get("word") == "승인 대기":
-            add(lane, ui.icon("format_list_bulleted"), f"머지 큐 {name} 줄 — 승인은 거기서")
+            add(lane, ui.icon("account_tree"), f"머지 큐 {name} 줄 — 승인은 거기서")
         elif it.get("k") == "run" and it.get("word") == cs.GATE:
             add(merge_progress.gate_path(rid), ui.icon("history"), f"게이트 로그 — 큐 {rid}")
         elif (it.get("k") == "wait" and int(it.get("done") or 0) >= 1
               and any(s[1] == cs.PUSH for s in it.get("steps") or ())):
-            add(lane, ui.icon("format_list_bulleted"), f"머지 큐 {name} 줄 — 지금 push 는 거기서")
+            add(lane, ui.icon("account_tree"), f"머지 큐 {name} 줄 — 지금 push 는 거기서")
     return "".join(out)
 
 

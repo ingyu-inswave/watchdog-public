@@ -22,7 +22,8 @@
 `toolUseId` 를 들어 「설정이 채운 호출」을 가를 수 있다. 기록이 실패해도 출력은 그대로다.
 
 **설정 읽기** — 관제소 DB(`WATCHDOG_TRACKER_DB`, 없으면 `<관제소 홈>/tracker.db`)의 `setting` 표를 읽기 전용으로 한 번
-읽는다. 행이 없거나 고를 수 없는 값이면 공장값(`FACTORY`)이다 — `defaults.coerce` 의 select 판정과 같고, 표 셋(`ROLES`·
+읽는다. 값의 차례는 잠금 → 내 값 → 팀 기본값 → 공장값이다(`resolve`, `defaults.resolve` 와 같은 차례를 따로 든다 — 팀 값은
+`team.srv.cs.<키>` 사본 행, 내 값 표지는 `team.own.<키>`). 행이 없거나 고를 수 없는 값이면 공장값(`FACTORY`)이다 — `defaults.coerce` 의 select 판정과 같고, 표 셋(`ROLES`·
 `FACTORY`·`LABELS`)이 `defaults.SPECS` 와 같은지는 `tests/test_subagent_model_hook.py` 가 잰다. 트리 모듈(`defaults`)을 싣지
 않는 까닭은 무게다 — 이 훅은 Agent 호출마다 돈다.
 
@@ -154,19 +155,55 @@ def coerce(raw, key):
     return raw if raw in CHOICES else FACTORY[key]
 
 
+TEAM_PREFIX = "team.srv.cs."        # 팀 값 사본 행(`defaults.TEAM_PREFIX`)
+OWN_PREFIX = "team.own."            # 내가 손으로 고른 칸 표지 행(`defaults.OWN_PREFIX`)
+
+
+def _team_value(text):
+    """사본 행의 글 → `(값, mode)`, 못 쓰는 사본(없음·깨진 JSON·풀린 자리·고를 수 없는 값)이면 None(`defaults._team_of`)."""
+    if not text:
+        return None
+    try:
+        d = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(d, dict):
+        return None
+    mode, value = d.get("mode"), d.get("value")
+    if mode not in ("default", "lock") or not isinstance(value, str) or value not in CHOICES:
+        return None
+    return value, mode
+
+
+def resolve(key, row, team_text, marked):
+    """한 칸의 값 — 잠금 → 내 값 → 팀 기본값 → 공장값(순수). `defaults._resolve_rows` 와 같은 차례이고, 별도 프로세스라
+    트리 모듈을 싣지 않고 따로 둔다 — 두 곳이 같은 표로 같은 답을 내는지는 시험이 행 조합 전수로 잰다.
+    내 값은 행이 있고 (표지가 있거나 공장값과 다르다) — 표지 없이 공장값과 같은 옛 행은 내 값이 아니다."""
+    team = _team_value(team_text)
+    if team is not None and team[1] == "lock":
+        return team[0]
+    if row is not None and (marked or coerce(row, key) != FACTORY[key]):
+        return coerce(row, key)
+    if team is not None:
+        return team[0]
+    return coerce(row, key)
+
+
 def read_settings(db_path):
-    """관제소 DB 의 `subagent.*` 여섯 값 `{키: 값}` — 읽기 전용 한 번. 못 열거나 못 읽으면 None(아무것도 안 한다)."""
+    """관제소 DB 의 `subagent.*` 여섯 값 `{키: 값}` — 읽기 전용 한 번. 못 열거나 못 읽으면 None(아무것도 안 한다).
+    값의 차례(잠금·내 값·팀 기본값·공장값)는 `resolve`."""
     keys = tuple(FACTORY)
+    want = keys + tuple(TEAM_PREFIX + k for k in keys) + tuple(OWN_PREFIX + k for k in keys)
     try:
         c = sqlite3.connect("file:" + urllib.parse.quote(db_path) + "?mode=ro", uri=True, timeout=1)
         try:
             rows = {k: v for k, v in c.execute(
-                f"SELECT key, value FROM setting WHERE key IN ({','.join('?' * len(keys))})", keys)}
+                f"SELECT key, value FROM setting WHERE key IN ({','.join('?' * len(want))})", want)}
         finally:
             c.close()
     except sqlite3.Error:
         return None
-    return {k: coerce(rows.get(k), k) for k in keys}
+    return {k: resolve(k, rows.get(k), rows.get(TEAM_PREFIX + k), OWN_PREFIX + k in rows) for k in keys}
 
 
 def db_path(env=None):

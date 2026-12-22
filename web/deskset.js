@@ -7,7 +7,7 @@
 (function(){
   var card=document.getElementById('sec-desk'), s=card&&card.querySelector('select'), row=document.getElementById('desk-now');
   if(!s||!row)return;
-  var AT=(window.WD_BASE||'')+'/settings#sec-desk', set='tabs', D=null, line=Promise.resolve(), extra='', sent;
+  var AT=(window.WD_BASE||'')+'/settings#sec-desk', set='tabs', D=null, line=Promise.resolve(), extra='', sent, teamLocked=false;
   /* 새로 읽으면 브라우저가 전에 고른 값을 칸에 되살린다 — 서버가 그린 값이 정본이다 */
   [].forEach.call(s.options, function(o){ if(o.defaultSelected)set=o.value; });
   s.value=sent=set;                                  /* sent — 마지막으로 보낸 값. 답이 오기 전에 되돌리면 set 은 아직 옛 값이라 이것과 견준다 */
@@ -54,12 +54,16 @@
     line=line.then(function(){
       return fetch(at.getAttribute('action'), {method:'POST', credentials:'same-origin', cache:'no-store', redirect:'manual',
         body:new URLSearchParams({token:tk?tk.value:'', _live:'1', desk_window:v})});
-    }).then(function(r){ return r.status===204; }, function(){ return false; }).then(function(ok){
-      if(ok){ if(v!==set)was(set);set=v;say(''); }
+    }).then(function(r){ teamLocked=r.status===409; return r.status===204; }, function(){ teamLocked=false; return false; }).then(function(ok){
+      if(ok){
+        if(v!==set)was(set);
+        set=v;say('');
+        if(s.dispatchEvent&&window.CustomEvent)s.dispatchEvent(new CustomEvent('wd:kept',{bubbles:true}));   /* 팀 줄이 「내 값」으로 바뀐다(`web/teamset.js`) */
+      }
       else{
         if(sent===v)sent=set;
         if(s.value===v)s.value=set;                    /* 그새 다시 골랐으면 그 값은 제 답을 기다린다 */
-        say('저장하지 못했다 — 값은 그대로다');
+        say((teamLocked?'팀이 잠갔다':'저장하지 못했다')+' — 값은 그대로다');   /* 409 — 그새 팀이 잠갔다(이슈 #20575). 이 화면이 설정이라 링크는 없다 */
       }
       return ok;
     });

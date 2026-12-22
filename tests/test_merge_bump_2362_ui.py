@@ -182,7 +182,7 @@ def test_rows_show_lane_position_button_and_bumped_mark(conn, monkeypatch):
     first, second = _card(html, e1), _card(html, e2)
     assert "줄 1째" in first and f"/merge/{e1}/bump" not in first
     assert "줄 2째" in second and f'action="/merge/{e2}/bump"' in second and "다음 차례로" in second
-    assert "vertical_align_top" in second
+    assert "move_up" in second
     assert "줄 1째" in _card(html, c1) and f"/merge/{c1}/bump" not in _card(html, c1)
     # 보류 행도 워커 차례에 든다(틱마다 다시 집힌다) — 번호가 서고 2째부터 단추도 선다
     assert "줄 3째" in _card(html, held) and f'action="/merge/{held}/bump"' in _card(html, held)

@@ -4123,7 +4123,7 @@ def _landing_card(spec, *, fetched_no=None):
         refs = remotebranch.all_refs(spec)
         meta = _commit_meta(spec, recent)
     except gitlog.GitError as e:
-        note = ui.alert("브랜치 목록 실패", str(e))
+        note = ui.alert("브랜치 목록 실패", str(e), act=ui.reread())
     rm = codepick._Remote(key, fetched_no=fetched_no) if refs else None
     mates = {r.name for r in rm.mates} if rm else set()
     base_rows = [r for r in refs if not r.remote and r.name == base]
@@ -4296,7 +4296,7 @@ def _branch_row(key, lead, r, wt_paths, *, base=False, more=False, now=None):
         tree = url(key, name, "tree")
         return (f'<div class="row lbase"{attrs} data-href="{ui.esc(ui.url(tree))}" data-lsheet="{ui.esc(key)}:{ui.esc(name)}">'
                 f'<a class="row-main" href="{ui.addr(ui.esc(tree))}" title="파일 트리로 간다">{inner}</a>'
-                f'<a hidden href="{ui.addr(ui.esc(tree))}">{ui.icon("account_tree")}파일 트리</a>'
+                f'<a hidden href="{ui.addr(ui.esc(tree))}">{ui.icon("folder_open")}파일 트리</a>'
                 f'<a class="pkside" href="{ui.addr(ui.esc(chg))}" title="변경 화면 — 미커밋 카드와 갈라진 뒤 비교">'
                 f'{ui.icon("difference")}변경 보기</a></div>')
     return (f'<a class="row" href="{ui.addr(ui.esc(chg))}"{attrs}{" data-more hidden" if more else ""}>'
@@ -4347,7 +4347,7 @@ _LANDING_PHONE = ('<style>@media (max-width:1179px) and (pointer:coarse){'
                   # 가름줄은 아이콘 자리를 비우고 글 자리부터 긋는다
                   '[data-land] .row[data-ref]{flex-wrap:nowrap;gap:12px;box-sizing:border-box;min-height:64px;'
                   'border-image:linear-gradient(to right,transparent 44px,var(--border) 44px) 1}'
-                  '[data-land] .row[data-ref]::before{content:"call_split";flex:none;color:var(--muted);'
+                  '[data-land] .row[data-ref]::before{content:"graph_1";flex:none;color:var(--muted);'
                   "font-family:'Material Symbols Rounded';font-weight:400;font-size:calc(20px * var(--uz, 1));line-height:1;"
                   "font-variation-settings:'FILL' 0,'wght' 400,'GRAD' 0,'opsz' 20}"
                   '[data-land] .row[data-ref]>.row-main{flex:1 1 0;min-width:0}'

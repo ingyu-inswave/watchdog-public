@@ -24,6 +24,7 @@ import re
 import pytest
 
 import config
+import test_fstring_311
 from helpers import in_work_checkout, tree_py
 
 WD = pathlib.Path(__file__).resolve().parent.parent
@@ -62,6 +63,8 @@ CORE_MODULES = frozenset({
     "instances",                         # 벌 이름·벌 목록 판정 — 한 계정 여러 벌(이슈 #20204 판 2)
     "installrec",                        # 설치 기록의 갈래(팀·공개)와 떠난 뒤 클론 자리(이슈 #20573)
     "installjoin",                       # `bin/install --join` 의 합류 준비 — 토큰·팀 버전·마지막 줄(이슈 #20573)
+    "qr",                                # QR 칸 표·SVG 그리기 — 폰 앱 이음 카드(이슈 #20594 판 2, 표준 라이브러리만)
+    "teamtake",                          # 팀 버전 묻기·견주기·클론 옮기기(이슈 #20574)
     "instowner",                         # 세션 소속 판정 — 다른 벌 원장 읽기 전용(이슈 #20204 판 3)
     "desk",                              # 한 창 여러 칸 셸 문서·칸 모드 판정(#20088)
     "stages",                            # 단계 지도 — 경로 → 단계·부모·뒤로 단추 이름(이슈 #20200)
@@ -149,6 +152,12 @@ CORE_MODULES = frozenset({
     "asks_page",                         # 팀원 요청 — 목록 `/asks` 와 보내기 전 화면·보내기 폼(#20494 판 2 Task 7)
     "teamjobs",                          # 팀 작업 사본·읽기·손잡이 — 서버가 일정과 장부를 들고 실행기가 돌린다(#20223 판 3)
     "teamsync",                          # 팀 사본 동기화의 바탕 — 설정 키·서버 부르기·끊김·거절 표시(#2294 판 C)
+    "teamset",                           # 팀 기본값·잠금의 콘솔 사본 — 받기·채우기·떠나기·걸기·캐시 데우기(#20575)
+    "teamset_notes",                     # 팀에 걸 때 확인받는 칸의 결과 문장 — 확인받는 칸 묶음과 안 받는 칸 묶음(#20575)
+    "teamset_view",                      # 설정 화면의 팀 줄·⋯ 메뉴·보기 단추와 `POST /settings/team`(#20575)
+    "factory_basket",                    # 담은 공장값과 올린 벌, 담을 수 있는지의 판정(#20509)
+    "factory_view",                      # 설정 화면의 공장값 줄·⋯ 구획·「공장값 바꾸기」 카드와 `POST /settings/factory`(#20509)
+    "factory_issue",                     # 담은 공장값을 올리는 이슈 글(#20509)
     "workspan",                          # 이어 생긴 이슈와 일(work) — from_id 채우기·일 계산(#20134 판 2)
     "widefind",                          # 이슈 목록 칸 낱말 넓히기 — 내 글 맞춤·본문 층 재료(#20525 판 1)
     "teampush",                          # 보내기·접기·얼리기·바꿔 달기(#2294 판 C 3.4·3.5)
@@ -196,6 +205,7 @@ CORE_MODULES = frozenset({
     "limitcase",                         # 계정 한도·로그인 끊김으로 선 세션의 판정 하나 — 구획·꼬리·지금 줄·알림 카드가 같이 읽는다(#20290)
     "limitcard",                         # 한도 알림 카드 — 한 판에 카드 하나(표지 wd.acct), 판 상태·차례·소리(#20290)
     "launchgate",                        # 자동 발사 문 — 사람이 안 누른 발사가 띄우면 안 되는 까닭(#20018)
+    "launchmode",                        # 이슈의 방향 — 이번 회차가 어디까지 하고 멈추나(#20611)
     "diagnose",                          # 이슈 진단 — 결론·근거 여섯 줄·누르면 바뀌는 것(#20018)
     "pan_check",                         # 매일 판 장부 점검 — 멈춘 것만 아침 한 건(#1779)
     "chain_state",                       # 사슬 상태 판정 — 갈래·끊김·재개 지점(이슈 #1947)
@@ -236,6 +246,7 @@ CORE_MODULES = frozenset({
     "scope_picker",                      # 보는 저장소 고르개 판 조각 `/scope/picker`·「다른 저장소 n」 셈(#20179 판 4 작업 7)
     "repos_page",                        # 「저장소」 화면 /repos — 판정을 행과 판으로(#20028)
     "repos_steps",                       # 저장소 더하기·묶기·끄고 켜기의 걸음 화면과 길(#20028 판 3)
+    "update_team",                       # 업데이트 화면의 팀 갈래 — 머리·「팀 버전」 줄·업데이트 기준·확인 창 글(#20574)
     "update_page",                       # 「업데이트」 화면 /update — 버전·최신 버전·업데이트 기록(#20310)
     "skyline_model",                     # 이슈 스카이라인 모형 — 단계 칸·건물 높이·기준선·병목·문제 표지(#20328 판 2)
     "skyline_replay",                    # 이슈 스카이라인 재생 모형 — 처음 상태 + 덮어쓰기 사건, 창 끝 맞춤·칸 폭 최대·시간 띠(#20328 판 3)
@@ -663,3 +674,15 @@ def test_personal_layer_is_measured_in_this_checkout():
     root = _personal()
     assert root is not None and root == pathlib.Path(config.PERSONAL_SRC)
     assert any(kind == "personal" for kind, _d in _plugin_dirs()), "개인 층 플러그인이 하나도 안 잡혔다"
+
+
+def test_sources_read_on_311():
+    """저장소가 약속한 Python 3.11 이 못 읽는 f-string 이 없다 — 판정은 `tests/test_fstring_311.py`. 최상위 모듈 한 줄이면 콘솔이 통째로
+    안 뜨는데 개발 머신은 더 새 판이라 다른 시험이 다 지나간다. 층 경계와 상관없지만 머지 큐의 짧은 점검에 드는 트리 그물이라 여기 둔다
+    (이슈 #20509)."""
+    files = test_fstring_311.sources()
+    names = {p.relative_to(WD).as_posix() for p in files}
+    assert {"console.py", "bin/issue-log", "server/conf.py", "plugins/google/plugin.py", "tests/helpers.py"} <= names   # 훑기가 비지 않았다
+    assert not any(n.startswith("specs/") for n in names)
+    bad = test_fstring_311.bad_lines(files)
+    assert not bad, "Python 3.11 이 못 읽는 f-string — 안쪽 따옴표를 바꾸거나 값을 변수로 빼라:\n" + "\n".join(bad)

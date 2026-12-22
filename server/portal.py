@@ -45,7 +45,7 @@ import people
 import repos
 import tracker
 
-from server import app, askfile, asks_portal, conf, conntoken, db, install_portal, journal, people_srv, relay, settings, share, version_gate, webauth
+from server import app, askfile, asks_portal, conf, conntoken, console_settings, db, install_portal, journal, people_srv, relay, settings, share, version_gate, webauth
 from server.app import Response, Route
 
 CSRF_FIELD = "token"
@@ -61,7 +61,7 @@ SCREENS = (
     ("/asks", "팀원 요청", "팀원에게 묻고 답하기 — 받은 것, 보낸 것, 보내기 전"),
     ("/repos", "팀 레포", "팀 이슈를 띄울 저장소 — 더하기, 켜고 끄기"),
     ("/projects", "팀 프로젝트", "팀 이슈를 묶는 프로젝트 — 더하기, 이름·상태·브리프 고치기"),
-    ("/settings", "팀 설정", "팀 이름표, 콘솔 판 허용 폭, 관제소 담당자, 「도메인으로 열기」 스위치"),
+    ("/settings", "팀 설정", "팀원 관제소에 건 설정, 팀 이름표, 콘솔 판 허용 폭, 관제소 담당자, 「도메인으로 열기」 스위치"),
     ("/people", "사람", "포털과 서버를 쓰는 사람 — 아이디 넣기, 이름 고치기, 끄고 켜기, 지우기, 관리자 정하기"),
     ("/install", "관제소 설치", "새 PC 에 관제소를 까는 명령 — 만들기, 복사, 이어졌는지 보기"),
     ("/token", "내 연결 토큰", "내 PC 의 콘솔이 서버를 부를 때 쓰는 토큰 — 발급, 거두기"),
@@ -165,6 +165,32 @@ header .cnt{margin-left:5px;padding:0 7px;border-radius:10px;font-size:12px;back
 @media (pointer:coarse){header .brand,header nav a,header button,main button,.copy button,main select,main input:not([type=radio]):not([type=checkbox]):not([type=file]){min-height:44px}}
 @media (max-width:640px){header{gap:0 12px;padding:4px 14px}header form.inline{margin:0}
 header nav{order:3;width:100%;flex-wrap:nowrap;overflow-x:auto;gap:0 16px}header nav a{flex:none;white-space:nowrap}}
+/* 팀원 관제소 설정 목록(이슈 #20575) — 폰은 세 줄: 칸 이름 / 값과 방식 / 받은 수·건 사람과 때·하는 일 둘. 마우스 32px, 터치 44px */
+.cs button,.cs>p>a{min-height:32px}.cs form.inline{margin:0}.cs .pill{margin-left:0}
+.cs .pill.lk{color:var(--fg);border:1px solid var(--fg);border-radius:4px;font-weight:600;white-space:nowrap}
+.cs>p:not(.meta){display:flex;align-items:center;min-height:32px;margin:4px 0}.cs>p>a{display:inline-flex;align-items:center}
+.cs .banner{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.cstab{width:100%;border-collapse:collapse}
+.cstab th{height:32px;padding:0 8px;text-align:left;font-weight:600;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line);white-space:nowrap}
+.cstab td{height:48px;padding:0 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+.cstab tr:last-child td{border-bottom:0}.cstab .md,.cstab td.by{white-space:nowrap}
+.cstab .when{display:block;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.cstab th.act,.cstab td.act{text-align:right;white-space:nowrap}
+.cstab td.act a{display:inline-flex;align-items:center;min-height:32px;margin-right:12px}.cstab td.act form{display:inline-flex}
+.cstab .nr{text-align:right;font-variant-numeric:tabular-nums}.cstab .nl{display:none}
+.cstab .lb{font-weight:600}.cstab .r-t{display:block;color:var(--muted);font-size:12px;font-weight:400}
+.cs .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.tsrv>.row:first-of-type{border-top:0}
+@media (pointer:coarse){.cs button,.cs .banner button,.cs>p>a{min-height:44px}.cstab td.act a{min-height:44px;min-width:44px}}
+@media (max-width:640px){
+.cstab thead{display:none}.cstab,.cstab tbody{display:block;width:100%}
+.cstab tr{display:flex;flex-wrap:wrap;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.cstab tr::after{content:"";flex:0 0 100%;height:0;order:1}.cstab tr:last-child{border-bottom:0}
+.cstab td{height:auto;padding:0;border:0}.cstab td:first-child{flex:0 0 100%}.cstab td:nth-child(3){flex:none}
+.cstab td:nth-child(3)::before,.cstab td:nth-child(5)::before{content:"·";margin:0 4px}
+.cstab td:nth-child(n+4){order:2}.cstab td.by{flex:1 1 0;min-width:0;white-space:normal}
+.cstab .when,.cstab .nl{display:inline}.cstab td:nth-child(n+4):not(.act){color:var(--muted);font-size:12px}
+.cstab td.act{flex:none;display:flex;align-items:center;gap:8px}.cstab td.act a{min-width:44px;min-height:44px;margin:0}}
 /* 밑줄은 지금 있는 메뉴에만 선다(이슈 #20572 판단 27) — 브라우저 기본 밑줄이 모든 메뉴에 서 있었다 */
 header .brand,header nav a:not(.on){text-decoration:none}
 /* 팀원 요청(이슈 #20494) — 폰은 한 줄로 서고 단추 줄이 아래에 붙는다. 넓은 화면은 왼쪽이 물음과 답, 오른쪽이 근거와 파일이다 */
@@ -650,9 +676,9 @@ def render_settings(conn, sess, req, error):
                   + '<button type="submit">저장</button>')
         rows.append(f'<div class="row"><b>{esc(s.label)}</b> <code>{esc(s.key)}</code>'
                     f'<p class="meta">{esc(s.help)} 지금 값: {esc(_setting_shown(s, value, logins))}</p>{f_}</div>')
-    return (f'<div class="card"><h1>팀 설정</h1>'
-            '<p class="meta">서버가 읽거나 팀의 모든 콘솔이 똑같이 따르는 값만 둔다. 세션 발사 기본값 같은 값은 각자의 콘솔 설정이다.</p>'
-            f'{error_card(error)}{"".join(rows)}</div>'), "팀 설정"
+    top = console_card(conn, sess, first(req.query, "cleared"))
+    return (f'{error_card(error)}{top}<div class="card tsrv"><h2>팀 서버 설정</h2>'
+            f'<p class="meta">팀 서버와 모든 콘솔이 따르는 값</p>{"".join(rows)}</div>'), "팀 설정"
 
 
 def setting_save(conn, sess, form_):
@@ -665,6 +691,136 @@ def setting_save(conn, sess, form_):
     except ValueError as e:
         raise Refused(400, str(e)) from None
     relay.on_setting_saved(key)         # 커밋 뒤 — 「도메인으로 열기」 스위치가 꺼졌으면 산 연결을 닫는다
+    return None
+
+
+# ── 팀원 관제소 설정 목록(이슈 #20575 작업 8) ───────────────────────────
+
+CS_CLIP = 60                    # 목록의 값은 60자까지 보이고 줄인다(시안 12절)
+
+
+def _cs_clip(text):
+    return text if len(text) <= CS_CLIP else text[:CS_CLIP] + "…"
+
+
+def _cs_when(stamp):
+    """`2026-12-19T09:22:00` → 올해면 `12-19 09:22`, 지난해 이전이면 `2025-12-19 09:22`."""
+    day, clock = stamp[:10], stamp[11:16]
+    return f"{day[5:]} {clock}" if day[:4] == tracker._now()[:4] else f"{day} {clock}"
+
+
+def _relay_linked(conn, sess):
+    """내 관제소가 도메인으로 이어졌나 — `relay_line` 의 「이어짐」 판정(스위치 켬 · 허용 · 산 연결)과 같다."""
+    return (relay.enabled(conn) and relay.grant_of(conn, sess.user_id) is not None
+            and relay.HUB.info(sess.user_id) is not None)
+
+
+def _cs_name(row):
+    return row["label"] or row["key"]
+
+
+def _cs_reach(conn, rows):
+    """칸마다 받은 수 `[(받음, 전체)…]` 와 안 받은 관제소 줄 `[(로그인, 이름표, 칸 수, 까닭, 마지막 사용)…]`.
+    까닭은 `console_settings.reach` 의 `old`(옛 판) · `soon`(방금 걸어 아직이다) · `away`(그 뒤로 끊김)다."""
+    got, lines = [], {}
+    for r in rows:
+        reach = console_settings.reach(conn, r["updated"])
+        got.append((reach["got"], reach["all"]))
+        for m in reach["missing"]:
+            line = lines.setdefault((m["login"], m["label"]), {"n": 0, "why": m["why"]})
+            line["n"] += 1
+    out = []
+    for (login, label), line in lines.items():
+        last = ""
+        if line["why"] == "away":
+            last = conn.execute(
+                "SELECT MAX(t.last_used) FROM conn_token t JOIN user u ON u.id=t.user_id"
+                " WHERE u.github_login=? AND t.label=? AND t.revoked_at='' AND t.scope=''", (login, label)).fetchone()[0] or ""
+        out.append((login, label, line["n"], line["why"], last))
+    return got, out
+
+
+def _cs_missing_lines(lines):
+    """안 받은 관제소마다 한 줄 — 같은 사람이 둘 이상이면 이름표를 붙여 가른다. 모두 받았으면 없다."""
+    per_login = {}
+    for login, *_ in lines:
+        per_login[login] = per_login.get(login, 0) + 1
+    out = []
+    for login, label, n, why, last in lines:
+        who = f"{login}({label})" if per_login[login] > 1 else login
+        tail = {"old": "업데이트해야 받는다", "soon": "곧 받는다"}.get(why) or f"{_cs_when(last)} 뒤로 끊김"
+        out.append(f'<p class="meta">{esc(who)} {n}칸 안 받음 · {esc(tail)}</p>')
+    return "".join(out)
+
+
+def _cs_table(sess, rows, got, linked):
+    body = []
+    for r, (n, total) in zip(rows, got):
+        name = _cs_name(r)
+        mode = '<span class="pill lk">잠금</span>' if r["mode"] == "lock" else "팀 기본값"
+        note = f'<span class="r-t">{esc(r["note"])}</span>' if r["note"] else ""
+        change = ""
+        if linked:
+            at = urllib.parse.quote(r["key"], safe="")
+            change = f'<a href="{esc(href(console_path(sess) + "settings?at=" + at))}">바꾸기<span class="sr"> — {esc(name)}, 내 관제소에서 연다</span></a>'
+        clear = form("/settings/console/clear", sess, hidden("key", r["key"])
+                     + f'<button type="submit">풀기<span class="sr"> — {esc(name)}</span></button>')
+        body.append(
+            f'<tr data-key="{esc(r["key"])}"><td><span class="lb">{esc(name)}</span>{note}</td>'
+            f'<td>{esc(_cs_clip(r["shown"] or r["value"]))}</td><td class="md">{mode}</td>'
+            f'<td class="nr">{n}/{total}<span class="nl"> 받음</span></td>'
+            f'<td class="by">{esc(r["by"])} <span class="when">{esc(_cs_when(r["updated"]))}</span></td>'
+            f'<td class="act">{change}{clear}</td></tr>')
+    head = ("<th>칸</th><th>값</th><th>방식</th><th class=\"nr\">받은 관제소</th><th>건 사람과 때</th>"
+            '<th class="act"><span class="sr">하는 일</span></th>')
+    return f'<table class="cstab"><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>'
+
+
+def _cs_banner(conn, sess, cleared):
+    """방금 여기서 푼 칸(`cleared`, 풀기가 돌려보낸 주소의 키)의 「다시 걸기」 띠. 화면을 떠났다 오면 없고, 그 칸이 다시 걸렸거나
+    그새 다른 칸이 풀렸으면(`console_settings.last_cleared`) 없다."""
+    last = console_settings.last_cleared(conn)
+    if last is None or last["key"] != cleared:
+        return ""
+    again = form("/settings/console/restore", sess, hidden("key", last["key"]) + '<button type="submit">다시 걸기</button>')
+    return f'<div class="banner" role="status"><span>풀었다 — {esc(_cs_name(last))}</span>{again}</div>'
+
+
+def console_card(conn, sess, cleared=""):
+    """`/settings` 맨 위 카드 — 팀 서버에 걸린 콘솔 설정(`console_settings.rows`), 최근에 건 것부터."""
+    rows = console_settings.rows(conn)
+    linked = _relay_linked(conn, sess)
+    count = f' <span class="meta">{len(rows)}칸</span>' if rows else ""
+    head = f"<h1>팀원 관제소 설정{count}</h1>"
+    if not rows:
+        none = ('<p><a href="' + esc(href(console_path(sess) + "settings")) + '">내 관제소 설정 열기</a></p>'
+                if linked else '<p class="meta">내 관제소 설정에서 건다</p>')
+        return f'<div class="card cs">{head}{_cs_banner(conn, sess, cleared)}<p>건 설정이 없다</p>{none}</div>'
+    got, lines = _cs_reach(conn, rows)
+    away = "" if linked else '<p class="meta">바꾸기는 내 관제소 설정에서 한다</p>'
+    return (f'<div class="card cs">{head}{away}{_cs_missing_lines(lines)}{_cs_banner(conn, sess, cleared)}'
+            f'{_cs_table(sess, rows, got, linked)}</div>')
+
+
+def console_clear(conn, sess, form_):
+    """「풀기」 — 그 칸의 팀 값을 풀고 일지 `delete` 한 행을 남긴다. 이미 풀렸으면 아무것도 안 한다."""
+    key = first(form_, "key")
+    if not console_settings.KEY_RE.fullmatch(key):
+        raise Refused(400, f"팀 설정 키가 아니다: {key!r}")
+    with db.tx(conn):
+        console_settings.clear(conn, _journal(conn, sess), key)
+    return redirect("/settings?" + urllib.parse.urlencode({"cleared": key}))
+
+
+def console_restore(conn, sess, form_):
+    """「다시 걸기」 — 마지막으로 푼 칸의 값과 방식을 풀기 일지에서 읽어 다시 건다(폼에서 받지 않는다). 폼이 가리킨 칸이
+    마지막으로 푼 칸이 아니면(그 사이 다른 칸이 풀렸다) 아무것도 안 하고 화면이 바뀐 띠를 보인다."""
+    key = first(form_, "key")
+    with db.tx(conn):
+        last = console_settings.last_cleared(conn)
+        if last is not None and last["key"] == key:
+            console_settings.put(conn, _journal(conn, sess), key, last["value"], last["mode"],
+                                 label=last["label"], shown=last["shown"], note=last["note"])
     return None
 
 
@@ -1278,7 +1434,8 @@ def routes():
         Route("GET", "/", root, name="portal-root"),
         *pair("/repos", render_repos, (("/add", repo_add), ("/toggle", repo_toggle))),
         *pair("/projects", render_projects, (("/add", project_add), ("/edit", project_edit))),
-        *pair("/settings", render_settings, (("", setting_save),)),
+        *pair("/settings", render_settings, (("", setting_save), ("/console/clear", console_clear),
+                                              ("/console/restore", console_restore))),
         *pair("/people", render_people, (("/add", person_add), ("/toggle", person_toggle),
                                           ("/admin", person_admin), ("/rename", person_rename),
                                           ("/delete/ask", person_delete_ask), ("/delete", person_delete))),

@@ -152,3 +152,51 @@ def test_keys():
       for (const key of ['ArrowDown', 'End', 'ArrowDown', 'ArrowUp', 'Home']) { fire('keydown', {key}); seen.push(at()); }
       fire('keydown', {key: 'Escape'}); await wait(20); done({seen, back: document.activeElement === btn});""")
     assert got == {"seen": [0, 1, 2, 0, 2, 0], "back": True, "open": False, "up": False, "picks": [], "hist": 1}
+
+
+# ── 팀이 잠근 자리(이슈 #20575, 시안 12절) ──
+
+_LOCKED = """const clicks = [], mk = document.createElement;
+  document.createElement = t => { const o = mk(t); o.click = () => clicks.push(o.href); return o; };
+  const lock = {text: '팀이 잠갔다 — 설정에서 보기', href: '/settings?at=chat.phone_slot'};
+  const lopen = held => NP.open({anchor: btn, label: '고르기', held, pick: k => picks.push([k, hist.length]), lock,
+    rows: ['a', 'b', 'c'].map((k, i) => ({key: k, name: k, on: i === 0, off: i !== 0}))});
+  const link = () => box().kids[3];
+"""
+
+
+def test_locked_rows_cannot_be_picked_and_the_link_line_stands():
+    got = _hand(_LOCKED + """lopen(null); const b = box().kids[1];
+      fire('pointerdown', {target: b}); fire('click', {target: Object.assign(b, {closest: () => b})}); await wait(20);
+      done({kids: box().kids.map(k => [k.tag, k.className, k.getAttribute('aria-disabled'), k.textContent || null]).slice(0, 4)});""")
+    assert got["picks"] == [] and got["open"] is True
+    assert got["kids"] == [["button", "on", None, None], ["button", "off", "true", None], ["button", "off", "true", None],
+                           ["a", "nplock tlock", None, "팀이 잠갔다 — 설정에서 보기"]]
+
+
+def test_a_locked_slide_over_an_off_row_picks_nothing_and_over_the_link_follows_it():
+    got = _hand(_LOCKED + """lopen(HELD); box().rect = {left: 202, right: 386, top: 536, bottom: 732};
+      box().kids.forEach((k, i) => { k.rect = {left: 206, right: 382, top: 584 + 48 * i, bottom: 632 + 48 * i}; });
+      fire('pointermove', {clientX: 300, clientY: 650}); fire('pointerup', {clientX: 300, clientY: 650}); await wait(30);
+      const stay = NP.isOpen();
+      fire('pointerdown', {target: link()});
+      fire('pointermove', {clientX: 300, clientY: 700}); fire('pointermove', {clientX: 300, clientY: 790});
+      done({stay, link: link().getAttribute('href')});""")
+    assert got["stay"] is True and got["picks"] == [] and got["link"] == "/settings?at=chat.phone_slot"
+
+
+def test_a_click_on_the_link_line_is_left_to_the_browser():
+    got = _hand(_LOCKED + """lopen(null); const a = link();
+      const stopped = fire('click', {target: a}); await wait(20);
+      done({stopped, clicks});""")
+    assert got["stopped"] is False and got["picks"] == [] and got["open"] is True
+
+
+def test_arrow_keys_reach_the_link_line_and_a_slide_release_there_follows_it():
+    got = _hand(_LOCKED + """lopen(HELD); box().rect = {left: 202, right: 386, top: 536, bottom: 732};
+      box().kids.forEach((k, i) => { k.rect = {left: 206, right: 382, top: 584 + 48 * i, bottom: 632 + 48 * i}; });
+      fire('keydown', {key: 'End'}); const at = box().kids.indexOf(document.activeElement);
+      fire('pointermove', {clientX: 300, clientY: 650}); fire('pointermove', {clientX: 300, clientY: 584 + 48 * 3 + 10});
+      fire('pointerup', {clientX: 300, clientY: 584 + 48 * 3 + 10}); await wait(40);
+      done({at, clicks});""")
+    assert got["at"] == 3 and got["clicks"] == ["/settings?at=chat.phone_slot"] and got["open"] is False and got["picks"] == []

@@ -22,6 +22,8 @@
     setTimeout(tick,every);
   }
   var FIXED_FAILS=6;   /* 고정 간격 자리가 잇달아 못 받으면 멈추는 횟수 — 서버가 4xx·5xx 를 내도 5초마다 두드리지 않는다 */
+  /* 끝내 못 받은 자리의 다음 동작(단추 규칙 1-8, 이슈 #20506) — 지금 주소를 다시 연다 */
+  var REREAD='<a class="btn ghost sm" href="" data-keep-label="next"><span class="msr" aria-hidden="true">refresh</span> 다시 읽기</a>';
   function load(el,n){
     fetch(el.dataset.frag).then(function(r){
       if(!r.ok)throw new Error(r.status);
@@ -51,19 +53,17 @@
       }else{
         var b=node.querySelector('.busy');
         if(b)b.textContent=' · 갱신 지연 — 새로고침으로 확인';
-        /* 끝내 못 받은 자리가 스스로 말할 글(이슈 #1327 B10) — 「모으는 중」을 그 글 + 새로고침으로 바꾼다 */
+        /* 끝내 못 받은 자리가 스스로 말할 글(이슈 #1327 B10) — 「모으는 중」을 그 글 + 「다시 읽기」로 바꾼다 */
         var g=node.querySelector('[data-giveup]');
-        if(g){g.textContent=g.getAttribute('data-giveup')+' · ';var a=document.createElement('a');a.href='';
-          a.textContent='새로고침';g.appendChild(a);}
+        if(g){g.textContent=g.getAttribute('data-giveup')+' ';g.insertAdjacentHTML('beforeend',REREAD);}
       }
     }).catch(function(){
       var ev=+el.getAttribute('data-refetch-every')||0;
       if(n>0&&ev>0&&el.isConnected){
-        /* 고정 간격 자리 — 끊겨도 다음 번에 다시 읽되, FIXED_FAILS 번 잇달아 못 받으면 멈추고 새로고침을 단다 */
+        /* 고정 간격 자리 — 끊겨도 다음 번에 다시 읽되, FIXED_FAILS 번 잇달아 못 받으면 멈추고 「다시 읽기」를 단다 */
         if(n<FIXED_FAILS){later(el,el.dataset.frag,n+1,ev);return;}
         var p=document.createElement('p');p.className='meta';p.setAttribute('data-refetch-stop','');
-        p.textContent='다시 읽지 못해 멈췄다 · ';
-        var a=document.createElement('a');a.href='';a.textContent='새로고침';p.appendChild(a);
+        p.textContent='다시 읽지 못해 멈췄다 ';p.insertAdjacentHTML('beforeend',REREAD);
         el.appendChild(p);
         return;
       }
@@ -78,7 +78,7 @@
       }
       el.className='alert';
       el.innerHTML='<b><span class="msr" aria-hidden="true">warning</span> 카드를 불러오지 못했다</b>'
-        +'<a href="">새로고침</a>';
+        +'<p class="empty-act">'+REREAD+'</p>';
     });
   }
   document.querySelectorAll('[data-frag]').forEach(function(el){load(el,0)});

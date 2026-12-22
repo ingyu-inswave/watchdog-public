@@ -1,6 +1,10 @@
+import contextlib
+import json
 import os
+import subprocess
 
 import numpy as np
+import pytest
 
 from spk import identify as idf
 
@@ -15,6 +19,38 @@ def test_resolve_audio_falls_back_to_title(tmp_path):
     (tmp_path / "260810_162115_본부장.wav").write_bytes(b"x")
     p = idf.resolve_audio("", "260810_162115_본부장", [str(tmp_path)])
     assert p and p.endswith("260810_162115_본부장.wav")
+
+
+def test_resolve_audio_prefers_the_file_name_over_the_title(tmp_path):
+    """앱 녹음의 회의명이 다른 녹음의 파일명과 같아도 제 소리를 찾는다(이슈 #20594) — 틀리면 화자가 뒤바뀐다."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    (a / "회의.m4a").write_bytes(b"x")
+    (b / "회의_ab12cd34.m4a").write_bytes(b"x")
+    p = idf.resolve_audio("회의_ab12cd34.m4a", "회의", [str(a), str(b)])
+    assert p == str(b / "회의_ab12cd34.m4a")
+
+
+@pytest.mark.parametrize("source, found", [("app", False), ("audio", True)])
+def test_run_does_not_take_audio_by_an_app_title(tmp_path, monkeypatch, source, found):
+    """앱 녹음의 제목은 자유라 남의 파일 이름과 같을 수 있다. 다른 글의 제목은 지금처럼 열쇠다."""
+    (tmp_path / "주간회의.m4a").write_bytes(b"other")
+    d = tmp_path / "meetings" / "m1"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({"title": "주간회의", "orig_name": "회의_ab12cd34.m4a", "source": source}))
+    monkeypatch.setattr(idf, "AUDIO_DIRS", [str(tmp_path)])
+    monkeypatch.setattr(idf, "REC_FOLDERS", [])
+    used = []
+
+    def ffmpeg(argv, **kw):
+        used.append(argv[argv.index("-i") + 1])
+        raise InterruptedError
+    monkeypatch.setattr(subprocess, "run", ffmpeg)
+    with contextlib.suppress(InterruptedError):
+        idf.run("m1", str(tmp_path / "meetings"), str(tmp_path / "cache"))
+    assert used == ([str(tmp_path / "주간회의.m4a")] if found else [])
+    assert (d / "speakers.json").exists() is not found
 
 
 def test_resolve_audio_none_when_missing(tmp_path):

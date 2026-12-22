@@ -15,7 +15,10 @@
        5. 다른 창(판단 23) — `wd.view` 의 `storage` 이벤트로 뿌리를 맞추고 알린다(남기지 않는다). 뒤로가기 캐시에서 되살아나면(`pageshow`)
           `wd.view` 를 다시 읽는다. 기기 꼴이 바뀌면(판단 38) `--fz`·곱 토큰을 그 꼴 값으로. 테마가 바뀌면 앱 창 색(`theme-color`)도.
      `at` 은 서버 `setting.updated` 와 같은 꼴(`YYYY-MM-DDTHH:MM:SS`, 시각대 없음)을 브라우저 시계로 쓴다 — 인라인이 둘을 `Date.parse`
-     로 견주므로 같은 꼴끼리다. 기기와 관제소가 같은 시각대라는 전제다(한 사람의 관제소). 저장소·질의를 못 쓰는 창도 던지지 않는다. */
+     로 견주므로 같은 꼴끼리다. 기기와 관제소가 같은 시각대라는 전제다(한 사람의 관제소). 저장소·질의를 못 쓰는 창도 던지지 않는다.
+       6. 팀이 잠근 키(이슈 #20575, 시안 12절) — 뿌리 `data-view-lock="view.theme …"`. 그 키는 서버 값이 이기고(머리 인라인이 이미 걸어 두었다) 이 스크립트가
+          바꾸지도 서버로 보내지도 않는다(`put`·`flush`·옛 값 옮기기·다른 창 따르기). 기기 사본에는 그 키의 기기 값(`wdViewBoot.D`)을 그대로 두어
+          잠금이 풀린 뒤 내 값이 돌아온다. 판은 그 손잡이를 끄고 「팀이 잠갔다 — 설정에서 보기」(`/settings?at=<키>`)를 단다. */
   var D = document, R = D.documentElement;
   if (!R || window.wdView) return;
   /* `view.py` 와 같다 — `STORE_KEY`·`PHONE_MQ`·`STEPS`·`DEF`·`BIG`·`THEMES`·`LIGHT`(tests/test_view_js.py 가 잰다) */
@@ -30,6 +33,7 @@
   var SURFACE = {'term-dark': '#0d1117', 'term-light': '#ffffff', 'term-teal': '#002b36', 'term-paper': '#fdf6e3',
                  'term-phosphor': '#050a05', 'term-amber': '#0f0a00', 'term-hc': '#000000', 'term-warm': '#272822', 'term-cool': '#2e3440'};
   var TINT = ['#f6f7f9', '#0f1216'];
+  var LOCK_SAY = '팀이 잠갔다 — 설정에서 보기';       /* `view.LOCK_SAY` 와 같다(tests/test_view_lock.py 가 잰다) */
   var NAMES = ['theme', 'fz_desk', 'fz_phone'], FIELD = {theme: 'view_theme', fz_desk: 'view_fz_desk', fz_phone: 'view_fz_phone'};
 
   function okTheme(v){ for (var i = 0; i < THEMES.length; i++) if (THEMES[i][0] === v) return true; return false; }
@@ -57,6 +61,9 @@
   function has(a, k){ return a.indexOf(k) >= 0; }
   function add(a, k){ if (!has(a, k)) a.push(k); }
   function cut(a, k){ var i = a.indexOf(k); if (i >= 0) a.splice(i, 1); }
+  /* 팀이 잠근 키 — 뿌리 `data-view-lock` 의 이름들(`view.` 떼고). 이 문서가 뜰 때의 값이다 — 열린 창은 다음에 열거나 새로 고칠 때 바뀐다(시안 12절) */
+  var LOCK = (attr('data-view-lock') || '').split(' ').map(function(n){ return n.replace('view.', ''); }).filter(function(n){ return NAMES.indexOf(n) >= 0; });
+  function locked(k){ return LOCK.indexOf(k) >= 0; }
 
   /* 문서의 서버 값 — 크기는 뿌리 속성, 테마는 인라인이 덮기 전에 둔 자리(`data-view-srv-theme` — 뿌리 `data-theme` 는 이 스크립트 앞의
      다른 스크립트가 바꿨을 수 있다) */
@@ -73,6 +80,9 @@
     cur[n1] = ok(n1, v1) ? v1 : doc[n1];
   }
   if (boot) { pend = keysOf(boot.P); at = String(boot.at || ''); base = String(boot.srv || ''); }
+  /* 잠긴 키의 기기 값 — 사본에 그대로 다시 쓴다(`save`). 인라인이 못 건넸으면 지금 값 */
+  var keep = {};
+  for (var i3 = 0; i3 < LOCK.length; i3++) { var kv = boot && boot.D ? val(boot.D, LOCK[i3]) : null; keep[LOCK[i3]] = ok(LOCK[i3], kv) ? kv : cur[LOCK[i3]]; }
   for (var i2 = 0; i2 < NAMES.length; i2++) srv[NAMES[i2]] = has(pend, NAMES[i2]) ? doc[NAMES[i2]] : cur[NAMES[i2]];
 
   function now(){
@@ -82,7 +92,9 @@
   }
   function save(){
     try {
-      localStorage.setItem(K, JSON.stringify({theme: cur.theme, fz_desk: cur.fz_desk, fz_phone: cur.fz_phone, pending: pend.slice(), at: at, srv: base}));
+      var w = {};
+      for (var i = 0; i < NAMES.length; i++) w[NAMES[i]] = locked(NAMES[i]) ? keep[NAMES[i]] : cur[NAMES[i]];
+      localStorage.setItem(K, JSON.stringify({theme: w.theme, fz_desk: w.fz_desk, fz_phone: w.fz_phone, pending: pend.slice(), at: at, srv: base}));
     } catch (e) { /* 저장소를 못 쓴다 — 이 창에서만 */ }
   }
   function scheme(t){
@@ -130,7 +142,8 @@
   /* 알림 — 보내는 동안은 실패로 알리지 않는다(판·시트의 실패 줄이 저장마다 깜빡이지 않게). 실패가 남으면 다 돌아온 뒤에 알린다 */
   var subs = [], flying = 0, inKey = {}, dirty = {};
   function get(){
-    return {theme: cur.theme, fz: cur[fzKey()], fz_desk: cur.fz_desk, fz_phone: cur.fz_phone, phone: phone(), pending: pend.length > 0 && flying === 0, busy: flying > 0};
+    return {theme: cur.theme, fz: cur[fzKey()], fz_desk: cur.fz_desk, fz_phone: cur.fz_phone, phone: phone(), pending: pend.length > 0 && flying === 0, busy: flying > 0,
+            lock: {theme: locked('theme'), fz: locked(fzKey())}};
   }
   function tell(){
     var g = get(), s = subs.slice();
@@ -183,6 +196,7 @@
     var send = [], cut0 = false;
     for (var i = 0; i < NAMES.length; i++) {
       var k = NAMES[i];
+      if (locked(k)) continue;                                  /* 잠긴 키는 보내지 않는다 */
       if (has(must, k)) send.push(k);
       else if (has(pend, k) && !inKey[k]) { if (cur[k] !== srv[k]) send.push(k); else { cut(pend, k); cut0 = true; } }
     }
@@ -197,7 +211,7 @@
     tell();
   }
   function put(k, v){
-    if (!ok(k, v) || cur[k] === v) return;
+    if (locked(k) || !ok(k, v) || cur[k] === v) return;
     cur[k] = v;
     apply();
     flush([k]);
@@ -234,7 +248,7 @@
     get: get, on: on,
     setTheme: function(v){ put('theme', v); },
     /* 사람이 테마를 고른다 — 값을 걸고 그날을 적는다(`usedTheme`). 대화 보기 설정 시트는 `talkTheme.set` 뒤에 `usedTheme` 만 부른다 */
-    pickTheme: function(v){ put('theme', v); usedTheme(v); },
+    pickTheme: function(v){ if (locked('theme')) return; put('theme', v); usedTheme(v); },
     usedTheme: usedTheme,
     setFz: function(px){ put(fzKey(), +px); },
     /* 키를 골라 건다(설정 화면 「보기」 카드, 작업 5) — `view.theme`·`view.fz_desk`·`view.fz_phone`. 뿌리에 걸리는 것은 테마와 지금 꼴의
@@ -248,10 +262,19 @@
       var i = STEPS.indexOf(cur[fzKey()]), j = Math.max(0, Math.min(STEPS.length - 1, (i < 0 ? STEPS.indexOf(DEF) : i) + (d < 0 ? -1 : 1)));
       put(fzKey(), STEPS[j]);
     },
+    /* 서버에서 이미 바뀐 값을 이 창에 건다(설정 화면에서 팀 값을 걸거나 풀어 칸 줄이 새로 그려진 때, `web/teamset.js`) — 보내지 않는다 */
+    take: function(key, v){
+      var k = String(key || '').replace(/^view\./, '');
+      v = k === 'theme' ? String(v) : +v;
+      if (('view.' + k) !== key || NAMES.indexOf(k) < 0 || locked(k) || inKey[k] || !ok(k, v)) return;
+      srv[k] = v; cut(pend, k);
+      if (cur[k] !== v) { cur[k] = v; apply(); }
+      save(); tell();
+    },
     retry: function(){ flush([]); },
     /* 전역 키(판 2 작업 5, 판단 15·16·28) — 한 단계 바꾸고 알약 「글자 nn% · 모든 화면」을 1초 띄운다. 끝 단계에서도 띄운다(더 못 간다는
        것이 보인다). 판 안 단추는 `step` 이라 알약이 없다(판단 28 — 판의 백분율 글이 바뀐다) */
-    bump: function(d){ api.step(d); pill(); }
+    bump: function(d){ if (locked(fzKey())) return; api.step(d); pill(); }
   };
   window.wdView = api;
 
@@ -280,8 +303,8 @@
   /* 옛 값 옮기기(판단 25) — 행이 없는 키만, 두 옛 키는 늘 지운다. 단계 밖 옛 크기(예 15)와 모르는 옛 테마는 올리지 않고 버린다 */
   var unset = ' ' + (attr('data-view-unset') || '') + ' ', moved = [];
   var oldFz = +load('talk:fz'), oldTh = load('talk:theme'), fk = fzKey();
-  if (okFz(oldFz) && unset.indexOf(' view.' + fk + ' ') >= 0) { cur[fk] = oldFz; moved.push(fk); }
-  if (okTheme(oldTh) && unset.indexOf(' view.theme ') >= 0) { cur.theme = oldTh; moved.push('theme'); }
+  if (okFz(oldFz) && !locked(fk) && unset.indexOf(' view.' + fk + ' ') >= 0) { cur[fk] = oldFz; moved.push(fk); }
+  if (okTheme(oldTh) && !locked('theme') && unset.indexOf(' view.theme ') >= 0) { cur.theme = oldTh; moved.push('theme'); }
   drop('talk:fz');
   drop('talk:theme');
   if (moved.length) apply(); else tint();   /* 앱 창 색 — 인라인이 기기 값을 걸었으면 문서가 낸 색과 다르다 */
@@ -296,9 +319,10 @@
      다시 읽는다 */
   function adopt(q){
     if (!q) return;
-    var qp = keysOf(q.pending);
+    var qp = keysOf(q.pending).filter(function(k){ return !locked(k); });
     for (var i = 0; i < NAMES.length; i++) {
       var n = NAMES[i], v = val(q, n);
+      if (locked(n)) { keep[n] = ok(n, v) ? v : keep[n]; continue; }       /* 잠긴 키는 서버 값 그대로 — 다른 창의 기기 값은 사본에만 남긴다 */
       if (ok(n, v)) { cur[n] = v; if (!has(qp, n)) srv[n] = v; }
     }
     pend = qp;
@@ -357,6 +381,7 @@
       '<div class="vstat" role="alert" data-vstat hidden>' + ic('report_problem') +
       '<span class="vst">이 기기에는 걸었다. 관제소에 남기지 못해 다른 기기는 지금 값 그대로다.</span>' +
       '<button type="button" class="btn ghost sm" data-vretry>다시 남기기</button></div>' +
+      '<a class="tlock vlock" data-vlock href="#" hidden>' + LOCK_SAY + '</a>' +
       '<div class="vf"><div class="vl" data-vdev></div><div class="vz" role="group" aria-label="글자 크기">' +
       '<button type="button" class="vzb" data-vstep="-1" aria-label="글자 작게" title="글자 작게">' + ic('remove') + '</button>' +
       '<button type="button" class="vzb vpct" data-vstep="0" data-vpct title="기본 크기로"></button>' +
@@ -365,6 +390,12 @@
       (!ph && window._keyActs ? '<p class="vkeys">글 칸 밖 어디서나 <kbd>-</kbd> 작게 · <kbd>=</kbd> 크게</p>' : '') +
       '<a class="vgo" href="' + esc((window.WD_BASE || '') + '/settings#sec-g-view') + '">설정 화면에서 보기</a>' + (tail || '') + '</div>';
   }
+  function lockKey(g){ return g.lock.theme ? 'view.theme' : g.lock.fz ? 'view.' + fzKey() : ''; }
+  /* 대화 보기 설정 시트(`web/talkmenu.js`)가 싣는 같은 링크 — 잠긴 것이 없으면 빈 글 */
+  api.lockLink = function(){
+    var k = lockKey(get());
+    return k ? '<a class="tlock vlock" href="' + esc((window.WD_BASE || '') + '/settings?at=' + k) + '">' + LOCK_SAY + '</a>' : '';
+  };
   /* 열린 판 몸 — 겹판이거나 셸 시트 안 */
   function box(){
     if (pop) return pop;
@@ -383,12 +414,20 @@
     var pc = api.pct(g.fz) + '%', i = STEPS.indexOf(g.fz);
     each('[data-vdev]', function(e){ e.textContent = '글자 크기 — ' + (g.phone ? '폰' : '데스크톱') + ' · 모든 화면'; }, p);
     each('[data-vpct]', function(e){ e.textContent = pc; e.setAttribute('aria-label', '글자 크기 ' + pc + ', 누르면 기본 크기로'); }, p);
-    each('[data-vstep="-1"]', function(e){ e.setAttribute('aria-disabled', i <= 0 ? 'true' : 'false'); }, p);
-    each('[data-vstep="1"]', function(e){ e.setAttribute('aria-disabled', i >= STEPS.length - 1 ? 'true' : 'false'); }, p);
+    each('[data-vstep="-1"]', function(e){ e.setAttribute('aria-disabled', g.lock.fz || i <= 0 ? 'true' : 'false'); }, p);
+    each('[data-vstep="1"]', function(e){ e.setAttribute('aria-disabled', g.lock.fz || i >= STEPS.length - 1 ? 'true' : 'false'); }, p);
+    each('[data-vstep="0"]', function(e){ if (g.lock.fz) e.setAttribute('aria-disabled', 'true'); else e.removeAttribute('aria-disabled'); }, p);
     each('[data-vtheme]', function(e){
       var on = e.getAttribute('data-vtheme') === g.theme;
       e.setAttribute('aria-checked', on ? 'true' : 'false');
+      if (g.lock.theme) e.setAttribute('aria-disabled', 'true'); else e.removeAttribute('aria-disabled');
       e.tabIndex = on ? 0 : -1;
+    }, p);
+    /* 잠긴 손잡이가 있으면 줄 하나 — 테마가 잠겼으면 테마 칸으로, 아니면 지금 꼴의 크기 칸으로(시안 12절) */
+    var lk = lockKey(g);
+    each('[data-vlock]', function(e){
+      e.hidden = !lk;
+      if (lk) e.setAttribute('href', (window.WD_BASE || '') + '/settings?at=' + lk);
     }, p);
     each('[data-vstat]', function(e){ e.hidden = !g.pending; }, p);
   }

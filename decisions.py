@@ -653,6 +653,8 @@ def handle_answer(did, form, files=()):
         _clear_soon()
         import sessionlist  # 지연 import — 순환 회피(이슈 #20004 설계 2.4, 쓰기 뒤 세션 목록 캐시 비우기)
         sessionlist.drop_list_cache()
+        if saved:
+            _approve_on_answer(conn, did, opt, by)       # 올리기보다 먼저 — 승인을 이 번호에 적어야 새 번호로 함께 옮겨진다
         # 올리기 결정(이슈 #20080) — 사람이 화면에서 「올린다」를 골랐으면 재개보다 먼저 올린다. 산 세션이 답보다 새 번호
         # 알림을 먼저 받고, 재개는 새 번호로 간다.
         new = _promote_on_answer(conn, did, opt, by) if saved else None
@@ -673,6 +675,33 @@ def handle_answer(did, form, files=()):
         return 200, "", _back(form, did, row["issue_id"])
     finally:
         conn.close()
+
+
+def _approve_on_answer(conn, did, opt, by):
+    """답을 저장한 바로 뒤, 설계·머지 승인 카드면 승인을 적는다(이슈 #20611, `launchmode.approve_on_answer`). 답은 이미 저장됐다:
+    깨지면 stderr 한 줄로 삼킨다 — 승인이 안 적힌 것이라 머지 등록이 다시 묻는다."""
+    try:
+        import launchmode  # 지연 import — 결정 화면은 이 모듈 없이 선다
+        launchmode.approve_on_answer(conn, did, opt, by)
+    except Exception as e:  # noqa: BLE001
+        if conn.in_transaction:
+            conn.rollback()
+        print(f"[decisions] 승인 기록 실패 {did}: {e}", file=sys.stderr, flush=True)
+        _approve_lost(conn, did, opt, by, e)
+
+
+def _approve_lost(conn, did, opt, by, exc):
+    """사람의 답을 승인 표에 옮기다 깨졌다 — 승인 카드면 이슈 로그에 한 줄. 이것도 깨지면 삼킨다."""
+    try:
+        d = tracker.get_decision(conn, did)
+        tag = next((h for h, _t, _o in APPROVE_CARDS.values() if d and d["title"].startswith(h)), "")
+        if not tag or by != "user" or not tracker.by_hand_now():
+            return
+        why = (f"승인으로 적지 못했다({exc.__class__.__name__}) — 카드에서 다시 답한다" if opt == 1 else
+               f"먼저 받은 승인을 거두지 못했을 수 있다({exc.__class__.__name__}) — 머지 큐를 확인한다")
+        _answer_log(conn, d["issue_id"], f"{tag} 결정 {d['issue_id']}.{d['seq']} 의 답을 저장했지만 {why}")
+    except Exception as e:  # noqa: BLE001
+        print(f"[decisions] 승인 실패 기록도 못 남겼다 {did}: {e}", file=sys.stderr, flush=True)
 
 
 def _promote_on_answer(conn, did, opt, by, src=None):
@@ -898,6 +927,8 @@ def handle_answers(iid, form):
         # 올리기 결정(이슈 #20080) — 한 건 답과 같은 판정(요청 출처). 답을 **모두 저장한 뒤** 판정한다: 고리 안에서 올리면
         # 옛 번호가 봉해진 뒤 저장한 답은 옛 행에만 남고 새 팀 사본에 가지 않는다(대응표에 오른 행은 다시 보내지 않는다).
         # 올리기 결정이 아닌 것은 `promote_on_answer` 가 그대로 지나간다 — 실제로 오르는 것은 그 하나다.
+        for did, opt in picked:
+            _approve_on_answer(conn, did, opt, "user")   # 모두 적은 뒤 올린다 — 한 건 답과 같은 차례
         for did, opt in picked:
             new = _promote_on_answer(conn, did, opt, "user") or new
         saved = [d for d, _opt in picked]
@@ -1843,19 +1874,39 @@ def _is_suggested(m, n):
     return bool(p and p["kind"] == "opt" and p["opt"] == n)
 
 
+# 승인 카드(이슈 #20611)의 둘째 보기 「고칠 곳을 적는다」는 답 단추가 아니라 글 칸으로 가는 길이다 — 글 없이 나가면 세션이 무엇을
+# 고칠지 모른다. 서버는 글 없는 `opt=2` 도 받는다: 승인이 아니고 먼저 받은 승인을 거두는 안전한 쪽이라, 옛 화면에서 온 답을 물리치면
+# 승인이 남는다.
+FIX_PLACEHOLDER = "고칠 곳"
+FIX_GO = "고칠 곳 적기"
+
+
+def fix_link(field_id, cls):
+    """글 칸 `field_id` 로 가는 「고칠 곳 적기」 — 아무것도 보내지 않는다. 누르기·Enter 로 칸에 초점이 간다(스크립트가 없으면 앵커가
+    칸으로 굴린다). `data-dfix="2"` 는 숫자 키 2 의 자리다(`web/keys.js`)."""
+    js = f"var t=document.getElementById('{field_id}');if(t){{t.focus();return false}}"
+    return (f'<a class="{cls}" data-dfix="2" href="#{field_id}" onclick="{ui.esc(js)}"'
+            f' aria-label="2번: 고칠 곳을 적는 칸으로">{FIX_GO}</a>')
+
+
 def _choice_card(token, did, n, label, m, kept):
     """선택지 카드 한 장(결정 1·11·31) — 번호 원, 머리, 「제안」/「세션 권장」, 「근거 보기」 접이, 「이걸로 답」.
     `<button>` 안에 접이를 못 넣으므로(HTML 규칙) 답 단추는 따로 선다. 전문은 머리 + 근거 접이로 늘 닿는다."""
     s = split_label(label)
+    approve = tracker.is_approve_opts(m["opts"])       # 승인 카드는 고르면 생기는 일을 접지 않는다(이슈 #20611)
+    if approve:                                        # 글이 짧아도 이름과 생기는 일을 가른다
+        s["head"], _, s["detail"] = str(label).partition(" — ")
     is_prop = _is_suggested(m, n)
     tags = (_dtag("prop", "제안") if is_prop else "") + (_dtag("rec", "세션 권장") if s["rec"] and not is_prop else "")
     why = " · ".join(x for x in (s["detail"], f'권하는 이유: {s["rec_note"]}' if s["rec_note"] else "") if x)
-    why_html = (f'<details class="why"><summary>근거 보기</summary><p>{textlinks.esc(why)}</p></details>'
-                if why else "")
+    why_html = ("" if not why else f'<p class="why">{textlinks.esc(why)}</p>' if approve else
+                f'<details class="why"><summary>근거 보기</summary><p>{textlinks.esc(why)}</p></details>')
     sq = str(label).startswith(tracker.STATUS_QUO_PREFIX)
-    return (f'<div class="ch{" is-prop" if is_prop else ""}"><span class="num">{n}</span>'
-            f'<div class="txt"><div class="head">{textlinks.esc(s["head"])}{tags}</div>{why_html}</div>'
-            f'<form action="{ui.base()}/decisions/{did}/answer" method="post" data-stay>' + ui.hidden("token", token) + kept
+    head = (f'<div class="ch{" is-prop" if is_prop else ""}"><span class="num">{n}</span>'
+            f'<div class="txt"><div class="head">{textlinks.esc(s["head"])}{tags}</div>{why_html}</div>')
+    if approve and n == 2:
+        return head + fix_link(f"dtext{did}", "btn ghost") + '</div>'
+    return (head + f'<form action="{ui.base()}/decisions/{did}/answer" method="post" data-stay>' + ui.hidden("token", token) + kept
             + (ui.hidden("sq", "1") if sq else "")
             + f'<button type="submit" class="btn ghost{" sq" if sq else ""}" name="opt" value="{n}"'
             + f' aria-label="{n}번으로 답: {ui.esc(s["head"])}">이걸로 답</button></form></div>')
@@ -1911,9 +1962,11 @@ def _tail(token, row, m, kept):
               + ui.tip(m["opts"][m["sq"] - 1]) + '>현 상태 유지</button></form>')
     # 이 폼만 multipart 다(이슈 #2394) — 그림 고르기 칸은 걷었지만(#2403 판단 26, 사진 답은 대화 결정 카드로) 서버는 이
     # 폼으로 오는 `img` 파트를 그대로 받는다(`console._post_decision_answer`).
+    # 승인 카드의 글 칸은 「고칠 곳 적기」가 오는 자리다 — 빈 채로 누르면 브라우저가 그 칸을 짚는다(보내면 거절 한 줄뿐인 흰 화면이다)
+    ph, mark = ((FIX_PLACEHOLDER, f' id="dtext{did}" required') if tracker.is_approve_opts(m["opts"]) else ("선택지 밖 답", ""))
     free = (f'<form class="dfree" id="dfree{did}" action="{ui.base()}/decisions/{did}/answer" method="post"'
             ' enctype="multipart/form-data">' + ui.hidden("token", token) + kept
-            + '<input type="text" name="text" placeholder="선택지 밖 답" autocomplete="off" aria-label="선택지 밖 답">'
+            + f'<input type="text"{mark} name="text" placeholder="{ph}" autocomplete="off" aria-label="{ph}">'
             + '<button type="submit" class="btn ghost"' + ui.tip("적은 글을 그대로 답으로 남긴다") + '>이 글로 답</button></form>')
     src = (f'<details class="srcd"><summary>세션이 남긴 원문</summary><p>{textlinks.esc(row["body"] or "")}</p></details>'
            if (row["body"] or "").strip() else "")
@@ -1930,9 +1983,13 @@ def _talk_answer(row):
             f'{ui.icon("image")}{TALK_ANSWER}{ui.icon("chevron_right")}</a>')
 
 
-def _reason_line(m):
+def _reason_line(m, title=""):
     """제안 없는 결정이 왜 일괄에서 빠지는지(결정 7, H5). 일부 물음에만 권장이 있는 묶음은 골라 둔 물음 수를 말한다 —
     나머지를 골라야 「이 조합으로 답」이 나간다."""
+    if tracker.is_approve_opts(m["opts"]):
+        # 세션이 제안을 안 남긴 것이 아니라 사람만 답하는 카드다. 설계 승인은 만들기 전, 머지 승인은 합치기 전에 선다(`title` 머리표)
+        verb = "만들지" if title.startswith(APPROVE_CARDS["design"][0]) else "합치지"
+        return f'<p class="why-out">사람이 답할 때까지 {verb} 않는다</p>'
     b = m["bundle"]
     k = sum(1 for x in _rec_picks(b) if x >= 0) if b else 0
     if k:
@@ -2020,7 +2077,7 @@ def _open_row(token, row, m, *, af, dk, kept, ctx=()):
     return (f'<div {attrs}><div class="dec-h" data-fr-head><h3 class="dec-t">{head}</h3>'
             + ui.pill("warn", "직접 답할 결정", "priority_high") + '</div>' + ctx_html(m) + nums
             + _ctx_block(ctx, open_=True)
-            + _reason_line(m) + pre_html + _choices(token, row, m, kept) + _tail(token, row, m, kept)
+            + _reason_line(m, row["title"]) + pre_html + _choices(token, row, m, kept) + _tail(token, row, m, kept)
             + _talk_answer(row) + '</div>')
 
 
@@ -2831,7 +2888,7 @@ def render_page(token, q):
                  + (ui.pager(span, lambda n: _all_href(n, fq), label="결정 전체", empty="맞는 것 0건") if span["all"] else ""))
         zero = ""
     bar = ui.row_find_bar("이슈 번호·물음", "결정", q=fq, total=total)
-    return ui.page("결정", f'<div data-fresh-root><div class="chips" data-dl-tools data-viewbar>{chips}{bar}</div>'
+    return ui.page("결정", f'<div data-fresh-root><div class="chips" data-dl-tools data-viewbar data-app-name-room>{chips}{bar}</div>'
                    f'<div data-wd-rows{paged}>{inner}</div>{zero}</div>'
                    + ui.ROWFIND_SCRIPTS + (f'<script>{ui.DECIDE_JS}</script>' if rows and f else "")
                    + (f'<script>{ui.TALKMEDIA_JS}</script>' if f else "")
@@ -3221,15 +3278,62 @@ def _lint_links(text, *, short=False):
     return problems
 
 
-def lint_decision(text):
-    """`[결정 필요]` 원문 한 줄 → 빠진 칸마다 한 줄(「배경: …」 꼴). 빈 목록이면 통과(설계 §3.2)."""
+# 승인 카드(이슈 #20611) — 종류 → (제목 머리표, 안 준 제목, 보기 둘). 첫 보기를 사람이 고른 것이 승인이라 글을 세션이 못 바꾼다.
+_APPROVE_FIX = tracker.APPROVE_FIX_LABEL.replace(" — ", " => ", 1)
+APPROVE_CARDS = {
+    "design": ("[설계 승인]", "이 방법으로 만들까",
+               ("승인한다 => 이 이슈에서 이어서 만들고 원래 코드에 합친다(머지)", _APPROVE_FIX)),
+    "merge": ("[머지 승인]", "만든 것을 원래 코드에 합칠까",
+              ("승인한다 => 세션이 합치고 이슈를 닫는다. push 와 배포는 저장소 설정을 따른다", _APPROVE_FIX)),
+}
+
+
+TARGET_HEAD = "합칠 것:"
+
+
+def with_merge_target(text, label, branch):
+    """머지 승인 카드 글의 배경 맨 앞(목적 칸 다음)에 「합칠 것: <저장소> 저장소의 <브랜치> 브랜치」 칸을 넣는다 — 접히거나 잘리는
+    화면에서도 보이는 자리다."""
+    segs = text.split(" — ")
+    segs.insert(2 if len(segs) > 1 and GOAL_PREFIX_RE.match(segs[1]) else 1, f"{TARGET_HEAD} {label} 저장소의 {branch} 브랜치")
+    return " — ".join(segs)
+
+
+def same_choice(a, b):
+    """두 결정 글이 화면에서 같은 제목, 보기, 기본값으로 읽히나."""
+    a, b = tracker.parse_decision(a), tracker.parse_decision(b)
+    return all(a[k] == b[k] for k in ("title", "options", "default_opt"))
+
+
+def _lint_approve(text, kind):
+    """승인 카드의 정해진 자리 — 머리표, 보기 둘의 글, 제안도 기본값도 없음. 「합칠 것」 칸은 관제소가 적는다."""
+    if TARGET_HEAD in text:
+        return [f"승인 카드: 「{TARGET_HEAD}」 줄은 관제소가 --repo·--branch 로 적는다 — 그 글을 뺀다."]
+    head, _title, opts = APPROVE_CARDS[kind]
+    d = tracker.parse_decision(text)
+    want = [" — ".join(o.split(f" {ASK_OPT_SEP} ", 1)) for o in opts]
+    if d["title"].startswith(head + " ") and d["options"] == want and not d["default_opt"]:
+        return []
+    return [f"승인 카드: 머리표 {head} 와 보기 둘(「승인한다」·「고칠 곳을 적는다」)이 정해진 꼴과 다르다 — "
+            f"issue-ask --approve {kind} 로 올린다."]
+
+
+def lint_decision(text, *, approve=""):
+    """`[결정 필요]` 원문 한 줄 → 빠진 칸마다 한 줄(「배경: …」 꼴). 빈 목록이면 통과(설계 §3.2). `approve` 는 승인 카드의 종류
+    (`APPROVE_CARDS`)다 — 그 길 밖에서 온 승인 머리표는 거절한다. 답해도 승인으로 적히지 않는 카드라 사람이 헛답한다."""
+    if approve:
+        return _lint_approve(text, approve) + _lint_fields(text, ask=False) + _lint_links(text)
     if is_short_text(text):
         return _lint_short(text) + _lint_links(text, short=True)
-    return _lint_fields(text) + _lint_links(text)
+    title = tracker.parse_decision(text)["title"] or ""
+    fake = [f"승인 카드: 머리표 {head} 는 issue-ask --approve {kind} 로만 올린다 — 다른 길로 올린 카드의 답은 승인이 되지 않는다."
+            for kind, (head, _t, _o) in APPROVE_CARDS.items() if title.startswith(head)]
+    return fake + _lint_fields(text) + _lint_links(text)
 
 
-def _lint_fields(text):
-    """보통 결정과 묶음의 칸 검사 — 배경·수치·보기별 결과·제안·이유(자료 링크는 `_lint_links`)."""
+def _lint_fields(text, *, ask=True):
+    """보통 결정과 묶음의 칸 검사 — 배경·수치·보기별 결과·제안·이유(자료 링크는 `_lint_links`). `ask=False` 면 제안과 이유를
+    보지 않는다(승인 카드 — 세션이 권하지 않는다)."""
     body, _clause = _cut_default(_lint_head(text))
     marks = tracker._option_marks(body)
     problems = []
@@ -3288,6 +3392,8 @@ def _lint_fields(text):
     miss = [k + 1 for k, o in enumerate(options) if not _lint_has_result(o)]
     if miss:
         problems.append(f"보기별 결과: {_lint_join(miss)} 보기" + _LINT_NO_RESULT)
+    if not ask:
+        return problems
     recs = [(k + 1, m) for k, o in enumerate(options) if (m := _REC_RE.search(o))]
     dflt = d["default_opt"]
     note = (d["default_note"] or "").strip()
@@ -3386,8 +3492,16 @@ _SEE_WORD_RE = re.compile(r"시안|캡처|리포트|보고서|문서|설계서|�
 _BG_ADDR_RE = re.compile(r"https?://\S|(?:^|\s|[`(「])/(?![/\\\s])\S")
 
 
+def compose_approve(kind, *, title="", bg=(), goal="", see=(), **kw):
+    """승인 카드 한 줄(이슈 #20611) → (`[결정 필요]` 한 줄, 고칠 말 목록). 머리표와 보기 둘은 `APPROVE_CARDS` 의 것이고 제안도
+    기본값도 없다. 나머지 칸은 `compose_decision` 과 같다."""
+    _head, dflt, opts = APPROVE_CARDS[kind]
+    return compose_decision(title=title or dflt, bg=bg, opts=opts, pick=None, why="", wait=True, goal=goal, see=see,
+                            approve=kind, **kw)
+
+
 def compose_decision(*, title, bg, opts, pick, why, wait=False, register=None, goal="", see=(), require_goal=False,
-                     goal_from="", has_prior=False):
+                     goal_from="", has_prior=False, approve=""):
     """칸마다 받은 결정 → (`[결정 필요]` 한 줄, 고칠 말 목록). 고칠 말이 하나라도 있으면 글은 ''.
 
     `bg` 는 배경 줄 목록(카드에서 줄마다 한 칸), `opts` 는 `"<보기> => <고르면 생기는 일>"` 목록, `pick` 은 권하는
@@ -3399,13 +3513,14 @@ def compose_decision(*, title, bg, opts, pick, why, wait=False, register=None, g
     주소는 http(s) 또는 `/` 관제소 경로 — 파일 경로를 주소로 바꾸는 것은 `bin/issue-ask` 몫)이다. `require_goal` 이면
     목적이 비었을 때 거절한다(`issue-ask` 가 앞 결정에서도 못 물려받았을 때, 이슈 #2416) — `has_prior` 는 그 이슈에 앞
     결정이 있었나(거절 말이 「첫 결정」인지 「앞 결정에 목적 줄이 없다」인지 가른다). `goal_from` 은 목적을 물려받은 결정
-    주소다 — 물려받은 목적에 이슈 안 이름이 있으면 `--goal` 탓이 아니라 그 결정을 짚는다."""
+    주소다 — 물려받은 목적에 이슈 안 이름이 있으면 `--goal` 탓이 아니라 그 결정을 짚는다. `approve` 는 승인 카드의 종류로,
+    `compose_approve` 만 준다."""
     hints = []
     title = " ".join((title or "").split())
     bg = [" ".join(b.split()) for b in (bg or []) if b and b.strip()]
     why = " ".join((why or "").split())
     goal = GOAL_PREFIX_RE.sub("", " ".join((goal or "").split()), count=1).strip()
-    reg_head = "[판 밖 등록] " if register else ""
+    reg_head = "[판 밖 등록] " if register else f"{APPROVE_CARDS[approve][0]} " if approve else ""
     if not goal and require_goal:
         hints.append(_ask_hint("--goal", "이 이슈의 앞 결정에 목적 줄이 없다" if has_prior else "이 이슈 첫 결정이다",
                                "--goal 로 이 이슈가 하려는 것을 한 문장으로 적는다"))
@@ -3463,9 +3578,13 @@ def compose_decision(*, title, bg, opts, pick, why, wait=False, register=None, g
         pairs.append((head, res))
     if len(pairs) < 2:
         hints.append(_ask_hint("--opt", f"{len(pairs)}개다", "고를 보기를 둘 이상 준다"))
-    if not (isinstance(pick, int) and 1 <= pick <= max(len(pairs), 1)):
+    if approve:
+        pass                  # 권하는 보기도 까닭도 없다 — 사람이 고른다
+    elif not (isinstance(pick, int) and 1 <= pick <= max(len(pairs), 1)):
         hints.append(_ask_hint("--pick", f"{pick} 은 보기 번호(1~{len(pairs)}) 밖이다", "권하는 보기 번호를 준다"))
-    if not why:
+    if approve:
+        pass
+    elif not why:
         hints.append(_ask_hint("--why", "비었다", "왜 그 보기를 권하는지 한 줄로 적는다"))
     elif wait and ")" in why:
         hints.append(_ask_hint("--why", "「)」 가 있다 — 「(권장, …)」 괄호가 거기서 닫힌다", "괄호를 빼거나 쉼표로 바꾼다"))
@@ -3502,7 +3621,7 @@ def compose_decision(*, title, bg, opts, pick, why, wait=False, register=None, g
     text = (f"{tracker.DECISION_PREFIX} {reg_head}{title} — " + " — ".join(segs + ([metric] if metric else []))
             + " — " + " ".join(lines) + f" · {tail}")
     hints = _ask_roundtrip(text, title=reg_head + title, bg=bg, pairs=pairs, pick=pick, wait=wait, metric=bool(metric),
-                           goal=goal, see=see_pairs)
+                           goal=goal, see=see_pairs, approve=approve)
     return ("" if hints else text), hints
 
 
@@ -3554,9 +3673,9 @@ def compose_short(*, ask, bg=(), opts=(), goal="", see=()):
     return ("" if hints else text), hints
 
 
-def _ask_roundtrip(text, *, title, bg, pairs, pick, wait, metric, goal="", see=(), title_flag="--title"):
+def _ask_roundtrip(text, *, title, bg, pairs, pick, wait, metric, goal="", see=(), title_flag="--title", approve=""):
     """조립한 줄을 화면 파서로 되읽어 입력과 다른 칸마다 힌트 한 줄 — 같으면 빈 목록. 검사기 거절도 여기서 미리 본다."""
-    hints = [f"검사기: {p}" for p in lint_decision(text)]
+    hints = [f"검사기: {p}" for p in lint_decision(text, approve=approve)]
     d = tracker.parse_decision(text)
     if d["title"] != title:
         hints.append(_ask_hint(title_flag, f"되읽으니 제목이 「{d['title']}」 다", "괄호 짝을 맞추거나 짧게 줄인다"))

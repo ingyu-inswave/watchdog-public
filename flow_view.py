@@ -217,7 +217,7 @@ ui.set_nav_views("/issues", tuple((href, name) for _k, href, name, _tip in SEGME
 # 보기를 말하므로 위에도 남고, ⋯ 는 폰 위에서 걷어(`data-pc`) 이 칸이 그 손잡이(`data-pact`)를 대신 누른다 — 판은 지금 것 그대로다.
 # 아이콘 열은 `icon_scan._constant_icons` 가 이 표를 읽는다. 「더 보기」 대상 이름은 `wf-more` 가 아니다 — 그 이름은 최근 끝남 「최근
 # 처리에서 더 보기」 링크의 것이다(`test_toolbar_menu_button_is_an_icon_button_not_the_done_more_link`).
-VIEW_ICONS = {"turn": "flag", "made": "arrow_downward", "list": "format_list_bulleted"}
+VIEW_ICONS = {"turn": "flag", "made": "format_list_numbered", "list": "view_kanban"}
 MORE_ACT = ("more", "더 보기", "more_horiz", "viewmore")
 # 「내가 할 일」 탭의 한 줄 담기 칸(이슈 #20152 판 2 계획이 정한 것 2) — 이 탭에서만 맨 앞(`ui.seat` 의 아랫줄 오른쪽 끝, 엄지 자리).
 # 본문의 숨은 `[data-pact="oneline"]`(`mine_view.oneline_form`)을 누르고 `web/mineline.js` 가 시트를 연다
@@ -296,11 +296,11 @@ def read_asked(on, conn=None):
 
 
 def asked_line(asked, off_href):
-    """칩이 켜진 목록에 맞는 이슈가 없을 때의 한 줄과 「필터 끄기」(세 보기 공통). 못 읽었으면 `ASKED_OFF` 한 줄이다."""
+    """칩이 켜진 목록에 맞는 이슈가 없을 때의 한 줄과 「내 요청 필터 끄기」(세 보기 공통). 못 읽었으면 `ASKED_OFF` 한 줄과 「다시 읽기」다."""
     if not asked.ok:
-        return f'<p class="empty" data-asked-fail>{ui.esc(ASKED_OFF)}</p>'
-    return (f'<p class="empty" data-asked-none>{ui.esc(ASKED_NONE)} · '
-            f'<a href="{ui.esc(ui.addr(off_href))}" data-asked-off>필터 끄기</a></p>')
+        return f'<p class="empty" data-asked-fail>{ui.esc(ASKED_OFF)}</p>{ui.empty_act(ui.reread())}'
+    return (f'<p class="empty" data-asked-none>{ui.esc(ASKED_NONE)}</p>'
+            + ui.empty_act(ui.next_link("filter_list_off", "내 요청 필터 끄기", off_href, " data-asked-off")))
 
 
 def asked_attr(asked):
@@ -1870,7 +1870,7 @@ def _week_lines(row, token, nav, pri):
     btns = "".join(f'<button type="submit" name="day" value="{c}" aria-pressed="{"true" if c in days else "false"}"{nav}>{c}</button>'
                    for c in mineweek.buttons(days))
     out = {"wdays": _week_form("wdays", iid, token, "day", was,
-                               f'<span class="nm">{ui.icon("replay")} {WEEK_DAYS}</span><span class="mb-to">{btns}</span>',
+                               f'<span class="nm">{ui.icon("repeat")} {WEEK_DAYS}</span><span class="mb-to">{btns}</span>',
                                cls="mb-mvl mw-days", label=WEEK_DAYS)}
     if not wk:
         return out
@@ -2683,7 +2683,7 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
     asked: 「내 요청」 칩(이슈 #20525 판 2)이 켜졌으면 내 글이 간 이슈 번호 집합, None 이면 꺼짐 — 행 번호나 사슬 구성원이 그 집합에 드는 행만 남고
     (이슈 없는 세션 행은 빠진다) 글과 함께면 교집합이다. 켜진 동안은 글이 비어도 「거르는 중」이라 다른 탭 층·끝 층이 서고 접이는 펴지며, 정지 행·
     「다음 처리」 카드·대기 「모두」 줄·최근 끝남 끝 줄·정리 칸은 서지 않는다. 탭 수와 부제(`sub`)는 거르기 전 그대로다. 뿌리에 `data-asked="1"`, 첫
-    자식에 보내기 전 묶음(`unsent_box` — 글이 비었을 때만). 맞는 행이 없으면 `ASKED_NONE` 과 「필터 끄기」(글이 있으면 0건 줄). asked_ok 가 거짓이면
+    자식에 보내기 전 묶음(`unsent_box` — 글이 비었을 때만). 맞는 행이 없으면 `ASKED_NONE` 과 「내 요청 필터 끄기」(글이 있으면 0건 줄). asked_ok 가 거짓이면
     내 요청을 못 읽었다 — 행 없이 `ASKED_OFF` 한 줄.
 
     빈 목록(거르지 않는데 구획이 하나도 없다)은 `EMPTY` 와 `EMPTY_HOW`(1회차 판단 30), 「새 이슈」 단추 하나다(4.2 빈 화면).
@@ -4097,11 +4097,12 @@ def _panel_fail(iid, title, detail):
 
 # ── 머지 큐 띠(태스크 8) ─────────────────────────────────────────────────────
 
-def strip(token, *, auto, halts=(), counts=(0, 0, 0), pushes=()):
+def strip(token, *, auto, halts=(), counts=(0, 0, 0), pushes=(), lock=""):
     """머지 큐 띠 — `merge_queue.render_strip` 이 재료를 넘긴다. 뿌리 `.wf-strip[data-slot=merge-strip]` 하나.
 
     halts: [(저장소 이름, 사유)], counts: (승인 대기, 등록 자동 차례, 진행), pushes: [(키, 이름, 대기 커밋 수|None,
-    사유, 콘솔이 직접 미는가)]. 토글은 `back=flow` 로 흐름에 돌아오고, 「지금 push」는 머지 큐의 확인 단계로 간다."""
+    사유, 콘솔이 직접 미는가)]. 토글은 `back=flow` 로 흐름에 돌아오고, 「지금 push」는 머지 큐의 확인 단계로 간다.
+    lock: 팀이 자동 처리 칸을 잠갔으면(이슈 #20575) 「팀이 잠갔다 — 설정에서 보기」 링크 HTML — 토글 단추가 꺼지고 링크가 곁에 선다."""
     import flow
     out = [f'<a class="wf-halt" href="{ui.base()}/merge"{ui.tip(why)}>{ui.icon("warning")} {ui.esc(lab)} 큐 정지 — '
            '아무것도 안 민다</a>' for lab, why in halts]
@@ -4110,9 +4111,9 @@ def strip(token, *, auto, halts=(), counts=(0, 0, 0), pushes=()):
                + ui.pill("ok" if auto else "warn", "자동 처리 켜짐" if auto else "승인 대기")
                + f'<form class="wf-af" action="{ui.base()}/merge/auto" method="post">'
                + ui.hidden("token", token) + ui.hidden("to", to) + ui.hidden("back", flow.BACK)
-               + '<button type="submit" class="btn ghost sm"'
+               + '<button type="submit" class="btn ghost sm"' + (" disabled" if lock else "")
                + ui.tip("등록이 곧 승인이던 것을 사람 승인으로 바꾼다" if auto else "등록되면 큐가 순서대로 민다")
-               + f'>{"승인 대기로" if auto else "자동 처리로"}</button></form></span>')
+               + f'>{"승인 대기로" if auto else "자동 처리로"}</button></form>{lock}</span>')
     w, a, r = counts
     out.append(f'<span class="wf-sg wf-cnt">승인 대기 <b>{int(w)}</b> · 등록, 자동 차례 <b>{int(a)}</b>'
                f' · 진행 <b>{int(r)}</b></span>')

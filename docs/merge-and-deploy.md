@@ -29,6 +29,7 @@
 - 머지 워커는 `merge-worker.timer` 가 5분마다(`systemd/merge-worker.timer.in:8-9`) `merge_worker.py --tick` 으로 띄운다. 등록 API 는 그 저장소만 `--drain --repo` 로 곧바로 띄운다(`merge_worker.py:5142-5145`).
 - 패스 하나의 벽시계 상한은 90분이고 유닛 `TimeoutStartSec` 와 같다(`merge_worker.py:132`, `systemd/merge-worker.service.in:31`). 넘치면 남은 행은 다음 tick 몫이다(`merge_worker.py:1017`).
 - 당긴 요청(bump)이 먼저고 나머지는 들어온 순서대로 집는다(`merge_worker.py:947-981`, `tracker.py:5072-5073`). 정지된 저장소는 건너뛰되, 정지를 건 이슈의 수리 행만 집는다(`merge_worker.py:991-1006`).
+- 등록 API 는 이슈의 방향이 사람 승인을 받는 것인데 승인이 없으면 409 로 거절하고 승인을 청할 명령을 돌려준다(이슈 #20611). `/merge` 의 승인·재시도 단추도 같은 막이를 지나고, 이미 줄에 선 요청은 워커가 다시 묻지 않는다. 대신 사람이 승인을 거두면 그 승인으로 선 요청을 그때 줄에서 내린다(이미 도는 것은 두고 이슈 로그에 적는다). 방향이 빈 이슈를 세션이 등록하면 그 세션이 발사된 이슈의 방향으로 막는다. 규칙은 [`console-screens.md`](console-screens.md) 「방향 다섯과 승인」이다.
 - 게이트는 기준 브랜치 끝에서 `.worktrees/_gate-<브랜치>` 를 detached 로 파고 `merge --no-ff` 로 만든 머지 커밋 M 위에서 돈다. 초록이고 기준이 그대로면 기준을 M 으로 fast-forward 한다(`merge_worker.py:2721-2900`, `3738-3771`).
 - 보류 경로(`[merge] hold_paths`)에 걸리면 실패가 아니라 보류다. 지금 claude-home 만 선언했다(`projects/**/*.jsonl`, `claude-home:.watchdog/repo.toml` `[merge]`; 판정 `merge_worker.py:1553-1571`).
 - 패스 끝에 락을 쥔 채 차례대로 ① 배포 ② push ③ 머지 뒤 작업(`[[on.merge]]`) ④ 배포 되돌림 처리를 한다(`merge_worker.py:1097-1117`). 배포가 실패해도 push 는 친다.
@@ -37,7 +38,7 @@
 
 **게이트.** 선언은 `.watchdog/repo.toml` `[gate]`·`[gate.quick]` 다. `[gate.remote]` 는 걷었다(이슈 #20228 판 4).
 
-- 요청마다 짧은 점검 `bin/claude-test --only precheck` 만 돈다(시한 600초, `.watchdog/repo.toml:20-26`). 짧은 점검은 `PRECHECK` 16개 파일과 `PRECHECK_PERSONAL` 5개, pubgate 레인이다(`bin/claude-test:171-202`). 짧은 점검은 늘 타워(머지 워커가 도는 머신)에서 돈다 — 게이트 명세 사본에서 `remote` 를 뗀다(`merge_worker._gate_copy(remote=False)`).
+- 요청마다 짧은 점검 `bin/claude-test --only precheck` 만 돈다(시한 600초, `.watchdog/repo.toml:20-26`). 짧은 점검은 `PRECHECK` 27개 파일과 `PRECHECK_PERSONAL` 4개, pubgate 레인이다(표는 `bin/claude-test`). 짧은 점검은 늘 타워(머지 워커가 도는 머신)에서 돈다 — 게이트 명세 사본에서 `remote` 를 뗀다(`merge_worker._gate_copy(remote=False)`).
 - **화자 식별 시험은 `spk` 레인이 따로 돈다**(이슈 #20520, `bin/claude-test` `run_spk`). numpy·torch 가 든 `~/.watchdog/spk-venv` 의 파이썬으로만 돌아 다른 레인이 못 모은다. 짧은 점검에서는 `plugins/meetings/spk/` 나 그 실행 파일 둘(`SPK_PATHS`)을 고친 요청만 돌고, 전체 시험에서는 늘 돈다. 지면 다른 레인처럼 빨강이다. venv 가 없는 머신(등록 PC, 공개 레포 클론)은 `[claude-test] spk : 건너뜀 · …` 줄을 찍고 판정은 바꾸지 않는다 — 그래서 선언 `marks` 에 넣지 않는다. main 점검의 전체 시험이 다른 PC 로 간 차례에는 spk 를 재지 않는다.
 - 바뀐 파일이 `full_paths`(머지 워커·배포·게이트 자체 파일과 `systemd/**`)에 걸리거나, 시험 밖 `.py` 의 바뀐 줄이 `full_grep`(DB 스키마 꼴)에 걸리면 전체 시험을 먼저 받는다. 못 재도 전체 시험이다(`merge_worker.py:1574-1589`). 전체 시험 시한은 선언이 없어 기본 1200초다(`merge_worker.py:99`).
 - **게이트 전체 시험은 타워다**(이슈 #20228 판 4, 결정 20228.30 의 갈림길 4 1안). 선언에 `[gate.remote]` 가 없어 워커가 원격 갈래를 켜지 않고(`merge_worker._remote_enabled`) 전체 시험을 타워에서 시한 1200초로 돈다. 까닭: 노트북 실측에서 PC 의 전체 시험은 임시 자리를 tmpfs 로 옮겨도 pytest 레인이 900초를 넘겼고(전체 1090초), PC 마감과 게이트 시한을 올리면 워커 한 패스(90분 벽시계, `DRAIN_WALL_SEC`)가 요청마다 (시한 + 600초)의 두 배(`repo_request_wall`)와 패스 끝 여유 900초(`pass_end_reserve`)를 떼어 두므로 패스마다 요청 하나만 집는다. 타워 평균은 948초(12-11 원장)라 시한 안이다.

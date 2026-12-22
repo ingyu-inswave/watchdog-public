@@ -57,7 +57,7 @@ import ui
 import view          # 보기 설정 — 테마 표 정본(이슈 #20317)
 
 # 도구 보기 세 방식(판단 4·6) — (값, 이름, 아이콘). 기본은 묶음.
-VIEWS = (("b", "묶음", "unfold_less"), ("l", "줄마다", "format_list_bulleted"), ("a", "전부 펼침", "unfold_more"))
+VIEWS = (("b", "묶음", "unfold_less"), ("l", "줄마다", "density_small"), ("a", "전부 펼침", "unfold_more"))
 
 # 명령 요지(판단 44) — 도구 줄은 `build` 가 이 함수를 `LogCtx.gist` 로 넘겨 `_tool_html` 이 그린다(판정 C5).
 gist = talkflow.gist
@@ -303,14 +303,14 @@ def _hist_parts(iid, ev):
             f'{decisions.answer_got_html(iid, _answer(d))}</div>' for d in rows)
     if k == "commit":
         p = commits.row_parts(row)
-        return "call_split", "", f'커밋 <code>{p["cell"]}</code> {p["subject"]}{plaindiff.files_html(iid, ev)}'
+        return "commit", "", f'커밋 <code>{p["cell"]}</code> {p["subject"]}{plaindiff.files_html(iid, ev)}'
     if k == "commits" and ev.get("chat"):               # 대화로 시작한 이슈의 묶음 줄(#20544) — 일반 이슈 면은 아래 그대로
-        return "call_split", "", plaindiff.commits_html(iid, ev)
+        return "commit", "", plaindiff.commits_html(iid, ev)
     if k == "commits":
         rows = ev.get("rows") or [row]
         lines = "".join(f'<div><code>{commits.row_parts(r)["cell"]}</code> {commits.row_parts(r)["subject"]}</div>'
                         for r in rows)
-        return "call_split", "", f'<details class="more"><summary>커밋 {len(rows)}건</summary><div class="full">{lines}</div></details>{plaindiff.files_html(iid, ev)}'
+        return "commit", "", f'<details class="more"><summary>커밋 {len(rows)}건</summary><div class="full">{lines}</div></details>{plaindiff.files_html(iid, ev)}'
     if k == plaindiff.WORKTREE:
         return "folder_open", "", plaindiff.worktree_html(iid, row)
     if k == plaindiff.BECAME:
@@ -330,7 +330,7 @@ def _hist_parts(iid, ev):
         return icon, tone, head + (f'<div class="sub">{tail}</div>' if tail else "")
     if k == "child":
         cid = int(row["id"])
-        return "label", "acc", (f'후속 등록 · {_a(f"/issues/{cid}", f"#{cid}")} '
+        return "subdirectory_arrow_right", "acc", (f'후속 등록 · {_a(f"/issues/{cid}", f"#{cid}")} '
                                 f'{ui.esc(row.get("title") or "")}')
     if k == "round_end":
         took = timeline._dur(timeline.norm(row.get("created")), ev.get("at"))
@@ -1836,6 +1836,7 @@ COMPOSE_HINT_MORE = '<kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Enter</kbd> 보내는 �
 # (`kind` 가 바뀌면) 다음 그림부터 보통 이슈 꼴이다(판단 41). 글은 시안 `decisions.md` 판단 7·12·19·49 다.
 PLAIN_BACK = f"뒤로 — {plainchat.NAME}"
 PLAIN_PROMOTE, PLAIN_RENAME, PLAIN_ARCHIVE, PLAIN_UNARCHIVE = "이슈로 바꾸기", "이름 바꾸기", "보관", "목록으로 되돌리기"
+PLAIN_DELETE = "지우기"      # 보관한 대화에만 선다(이슈 #20618)
 PLAIN_PIN, PLAIN_UNPIN, PLAIN_PLACE = "고정", "고정 풀기", "다른 폴더에서 새로 시작"
 PLAIN_NUM = "번호 #{iid} — 커밋과 머지 큐에 남는 번호"
 PLAIN_NOREPO = repos.NO_REPO_NAME
@@ -1864,13 +1865,14 @@ def _pc_attrs(iid, op):
     return f'data-pc-op="{op}" data-pc-url="{ui.base()}{plainchat.PATH}/{int(iid)}/{op}"'
 
 
-def _pc_item(iid, op, ic, name, *, role="menuitem", attrs="", tail=""):
-    return (f'<button type="button" class="tk-mi" role="{role}" {attrs}{_pc_attrs(iid, op)}>{ic}'
+def _pc_item(iid, op, ic, name, *, role="menuitem", attrs="", tail="", cls=""):
+    return (f'<button type="button" class="tk-mi{cls}" role="{role}" {attrs}{_pc_attrs(iid, op)}>{ic}'
             f'<span class="l">{name}</span>{tail}</button>')
 
 
 def _plain_menu(iid, facts):
-    """⋮ 메뉴에서 일반 대화만의 줄 → (맨 위 줄들, 세션 줄 뒤, 끝 줄들). 번호는 화면 어디에도 없고 여기 끝 한 줄뿐이다(판단 19)."""
+    """⋮ 메뉴에서 일반 대화만의 줄 → (맨 위 줄들, 세션 줄 뒤, 끝 줄). 보관은 맨 위 묶음에 둔다 — 끝에 두면 폰에서 메뉴를 굴려야
+    보인다(이슈 #20618). 「지우기」는 보관한 동안만 보인다(`web/plainops.js` `archRow` 가 켜고 끈다). 번호는 화면 어디에도 없고 여기 끝 한 줄뿐이다(판단 19)."""
     on = bool(facts["pinned"])
     top = (_pc_item(iid, "unpin" if on else "pin", ui.icon("push_pin", fill=on), PLAIN_UNPIN if on else PLAIN_PIN,
                     role="menuitemcheckbox", attrs=f'aria-checked="{"true" if on else "false"}" ',
@@ -1879,10 +1881,10 @@ def _plain_menu(iid, facts):
            + _pc_item(iid, "promote", ui.icon("add_task"), PLAIN_PROMOTE))
     arch = (_pc_item(iid, "unarchive", ui.icon("undo"), PLAIN_UNARCHIVE) if facts.get("archived") else
             _pc_item(iid, "archive", ui.icon("inventory_2"), PLAIN_ARCHIVE))
+    arch += _pc_item(iid, "delete", ui.icon("delete"), PLAIN_DELETE, cls=" risk", attrs="" if facts.get("archived") else "hidden ")
     # 관제소 밖에서 시작한 대화는 늘 시작한 대화라 폴더를 못 바꾼다(`plainchat.place`) — 눌러 봐야 거절이라 줄을 세우지 않는다
     place = "" if facts.get("outside") else _pc_item(iid, "place", ui.icon("source"), PLAIN_PLACE)
-    return (top, place,
-            f'<hr role="separator">{arch}', f'<div class="tk-mnum" role="none">{PLAIN_NUM.format(iid=int(iid))}</div>')
+    return (top + arch, place, f'<div class="tk-mnum" role="none">{PLAIN_NUM.format(iid=int(iid))}</div>')
 
 
 def _plain_hint():
@@ -2112,7 +2114,7 @@ def _menu_html(iid, th, *, token, facts, role="", session="", plain=False):
     screen = ('<hr class="tk-mgd" role="separator">'
               f'<button type="button" class="tk-mi tk-mgd" role="menuitem" data-ss-open=".tk-dmore">{ui.icon("screenshot_monitor")}'
               f'<span class="l">{MENU_SCREEN}</span>{"<kbd>p</kbd>" if ui.hotkeys_on() else ""}</button>') if ui.chrome_on() else ""
-    pc_top, pc_place, pc_arch, pc_num = _plain_menu(iid, facts) if plain else ("", "", "", "")
+    pc_top, pc_place, pc_num = _plain_menu(iid, facts) if plain else ("", "", "")
     top = pc_top if plain else (
             f'<button type="button" class="tk-mi" role="menuitemcheckbox" aria-checked="{"true" if pinned else "false"}" '
             f'data-act="pin">{ui.icon("push_pin", fill=pinned)}<span class="l">{MENU_UNPIN if pinned else MENU_PIN}</span>'
@@ -2147,7 +2149,6 @@ def _menu_html(iid, th, *, token, facts, role="", session="", plain=False):
               f'<span class="dim tk-mvs">{VIEWS[0][1]} · 100%</span></button>'
             + _fold_items(iid, session)
             + screen
-            + pc_arch
             + '<hr class="tk-mg3" role="separator" hidden>'
             + (f'<button type="button" class="tk-mi risk tk-mg3 tk-mgp" role="menuitem" data-act="stop" hidden>{ui.icon("stop")}'
                f'<span class="l">{MENU_STOP}</span><span class="dim">{MENU_STOP_NOTE}</span></button>' if role else "")

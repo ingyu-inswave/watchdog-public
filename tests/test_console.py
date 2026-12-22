@@ -691,12 +691,14 @@ def test_deploy_reach_gate_waits_through_connection_refused(tmp_path):
     count = tmp_path / "n"
     body = tmp_path / "body"
 
+    screens = 'data-infra-fold="screens"'
+
     def run(refuse, answer="200", tries=None):
         count.write_text("0")
         curl = (f'local n=$(( $(cat {str(count)!r}) + 1 )); echo $n > {str(count)!r}; '
                 f'if [ {shlex.quote(str(refuse))} = always ] || [ $n -le {0 if refuse == "always" else refuse} ]; '
                 f"then printf 000; return 7; fi; "
-                f"printf '%s' {shlex.quote('data-infra-fold=\"screens\"')} > {str(body)!r}; printf '%s' {answer}")
+                f"printf '%s' {shlex.quote(screens)} > {str(body)!r}; printf '%s' {answer}")
         pre = f"DEPLOY_UP_TRIES={tries}; " if tries is not None else ""
         return _run_gate("reach-gate", {"curl": curl, "sleep": ":",
                                         "__pre": pre}, tmp_path)

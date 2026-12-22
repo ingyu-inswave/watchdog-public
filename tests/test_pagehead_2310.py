@@ -31,8 +31,10 @@ def test_page_without_acts_has_no_here_section():
     for word in ("topmore", "hasmore", "data-more", "fabhere", ui.SWIPE_JS_URL):
         assert word not in html, word
     assert '<div class="top"><label class="topmenu"' in html          # 종전 머리 글자 그대로(햄버거에 `data-pc` 만 붙었다)
-    # 부제 뒤는 보는 저장소 이름표·「다른」 칩(이슈 #20179 판 4 작업 7), 그 뒤 마킹
-    assert '</p><button type="button" class="topscope"' in html and 'hidden></button><button type="button" class="topmark tipdown"' in html
+    # 부제 뒤는 보는 저장소 이름표·「다른」 칩(이슈 #20179 판 4 작업 7), 그 뒤 감춰 둔 앱 이름표(이슈 #20594 판 2), 그 뒤 마킹
+    assert '</p><button type="button" class="topscope"' in html
+    assert f'hidden></button>{ui.app_name_html()}<button type="button" class="topmark tipdown"' in html
+    assert ui.app_name_html().endswith(" hidden></span>")
 
 
 def test_acts_leave_the_head_alone():

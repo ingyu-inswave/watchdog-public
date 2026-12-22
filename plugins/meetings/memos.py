@@ -39,7 +39,8 @@ def _write_meta(mid, meta):
     os.replace(tmp, _meta_path(mid))
 
 
-def create_memo(text, title, source, orig_name="", orig_encoding=""):
+def create_memo(text, title, source, orig_name="", orig_encoding="", extra=None):
+    """`extra` 는 메타에 더 적을 칸이다(`meetings.create_meeting` 과 같다)."""
     ts = time.localtime()
     base = time.strftime("%Y%m%d-%H%M%S", ts)
     slug = meetings._slug(title)
@@ -51,13 +52,13 @@ def create_memo(text, title, source, orig_name="", orig_encoding=""):
     mid = cand
     d = os.path.join(MEMOS_DIR, mid)
     os.makedirs(d)
-    with open(os.path.join(d, "raw.txt"), "w", encoding="utf-8") as f:
-        f.write(text)
-    _write_meta(mid, {
+    meta = {
         "title": title.strip() or "음성 메모",
         "created": time.strftime("%Y-%m-%d %H:%M", ts),
         "source": source, "orig_name": orig_name, "orig_encoding": orig_encoding,
-        "source_key": meetings.source_key(orig_name, title), "status": "처리중"})
+        "source_key": meetings.source_key(orig_name, title), "status": "처리중"}
+    meta.update(extra or {})
+    meetings.fill_new(d, text, lambda: _write_meta(mid, meta))
     return mid
 
 
@@ -155,10 +156,15 @@ def launch(mid):
     # 사용자 지시)·once(잔류 tmux 세션 누적 방지) 도 meetings 와 같은 판단.
     try:
         cwd, eid = dispatch.launch_place_open(kind="oneshot")
+        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, model="opus", once=True,
+                                  **({"executor": eid} if eid else {}))
     except repos.NoLaunchRepo as e:
-        return ("", 1, str(e))
-    return dispatch.run_claude(prompt, int(time.time()), cwd=cwd, model="opus", once=True,
-                               **({"executor": eid} if eid else {}))
+        res = ("", 1, str(e))
+    except Exception as e:
+        meetings._record_run(mid, meetings.raised_run(e), load_meta, _write_meta)
+        raise
+    meetings._record_run(mid, res, load_meta, _write_meta)
+    return res
 
 
 def handle_upload(form):
@@ -179,11 +185,14 @@ def handle_upload(form):
     dup = meetings.find_by_source(key)
     if dup:
         return 302, "", f"/meetings/{dup}?dup=1"
+    app = "" if meetings.upload_marks(form) else meetings.find_app_doc(key)
+    if app:
+        return 302, "", f"/{app}?dup=1"
     mid = create_memo(
         text, (form.get("title") or [""])[0],
         (form.get("source") or ["paste"])[0],
         orig_name=(form.get("orig_name") or [""])[0],
-        orig_encoding=(form.get("orig_encoding") or [""])[0])
+        orig_encoding=(form.get("orig_encoding") or [""])[0], extra=meetings.upload_marks(form))
     # 발사 실패여도 302 — 메모는 이미 저장됐고 상세의 🔁 재정리가 복구 수단이다
     try:
         launch(mid)
@@ -198,6 +207,7 @@ def handle_rerun(mid):
     if meta is None:
         return 404, ui.page("메모", ui.empty("없는 메모다"), active="/memos"), None
     meta["status"] = "처리중"
+    meta.pop("run", None)       # `meetings.handle_rerun` 과 같은 까닭
     _write_meta(mid, meta)
     try:
         launch(mid)
@@ -392,9 +402,9 @@ def _home(meta):
 
     `/memos` 는 GROUP 밖이라(목록은 `/inbox` 로 302 — console `ABSORBED`) 그 값을
     `active` 로 넘기면 하단 탭·레일·서브탭이 아무것도 안 켜지고 돌아갈 길도 없었다.
-    갈래는 `ABSORBED` 주석이 정한 대로다: 음성 메모(인제스트가 `source="audio"` 로
-    싣는다)는 `/meetings`(기록)가 계속 받고, 텍스트 메모는 조각이라 `/inbox` 다."""
-    if meta.get("source") == "audio":
+    갈래는 `ABSORBED` 주석이 정한 대로다: 음성 메모(인제스트가 `source="audio"`,
+    폰 앱의 녹음이 `"app"` 으로 싣는다)는 `/meetings`(기록)가 계속 받고, 텍스트 메모는 조각이라 `/inbox` 다."""
+    if meta.get("source") in ("audio", "app"):
         return "/meetings", "기록"
     return "/inbox", "인박스"
 
@@ -423,7 +433,7 @@ def render_detail_page(mid, token):
             '</div></div>'
             f'{subj_part}'
             f'<p class="meta">{ui.ts(meta.get("created"))} · '
-            f'{ui.esc(meta.get("source"))}</p></div>')
+            f'{ui.esc(meetings.source_word(meta))}</p></div>')
     notes = read_text(mid, "notes.md")
     notes_html = (f'<div class="card">{md_html(notes)}</div>'
                   if notes else

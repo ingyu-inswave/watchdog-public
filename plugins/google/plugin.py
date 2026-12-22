@@ -28,13 +28,11 @@ TEAM_LITERALS = frozenset({
     "c_1884g74s19riehlmla3oabef8p3e4@resource.calendar.google.com",
 })
 
-import re  # noqa: E402
-
 import cal_soon  # noqa: E402
+import cal_source  # noqa: E402
 import calendar_page  # noqa: E402
 import calsync  # noqa: E402
 import chat  # noqa: E402
-import defaults  # noqa: E402
 import gjobs  # noqa: E402
 import gscreens  # noqa: E402
 
@@ -42,25 +40,10 @@ import gscreens  # noqa: E402
 _CAL_GROUP = ("cal", "달력·동기화")
 
 
-def _not_zero(raw):
-    # '명시 "0" 이어야 꺼짐'(calsync.overlay_on) — 값이 없는 사람과 끈 사람을
-    # 가르는 판정. tracker.setting_get 주석이 SOT.
-    return raw != "0"
-
-
-# 달력 설정 둘(이슈 #240 C — 옛 `defaults.SPECS` 의 줄을 그대로 옮겼다). 판정의 주인은 그대로다 —
-# `cal.overlay_personal` 은 `calsync.overlay_on`. 옛 「달력 기본 뷰」(`cal.view`)는 판 3 에서 걷혔다 — 첫 보기 기억은
-# 간트까지 넷 중 하나라 플러그인 설정(월·주·일)에 못 두고 코어 열쇠 `plan.view` 가 맡는다(옛 값은 읽기만 한다).
-CAL_OVERLAY = defaults.Spec(
-    "cal.overlay_personal", "cal", "개인 캘린더 겹쳐보기",
-    "동기화가 개인 캘린더를 미러할지. 달력 화면의 소스 알약(그리는 것)과는 "
-    "다른 스위치다",
-    "bool", (), "1", _not_zero)
-CAL_WORK_ID = defaults.Spec(
-    "cal.work_id", "cal", "업무 캘린더 id",
-    "동기화가 push 할 구글 캘린더 id(…@group.calendar.google.com). 비우면 "
-    "push 가 서고 로컬 일정만 남는다",
-    "text", (), "", re.compile(r"^[A-Za-z0-9._%+@-]*$"))
+# 달력 설정 둘의 정의는 읽는 쪽(`cal_source`)이 든다 — 읽는 모듈이 이 모듈(`calsync` 를 부른다)을 못 부르니
+# 정의를 한 단계 아래에 두고 여기서는 이름만 건다(이슈 #20575: 값은 `defaults.resolve_spec` 으로 읽는다).
+CAL_OVERLAY = cal_source.CAL_OVERLAY
+CAL_WORK_ID = cal_source.CAL_WORK_ID
 
 
 def register(reg):

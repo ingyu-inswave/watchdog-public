@@ -63,6 +63,8 @@
     } else if (m.kind === 'opt') {
       var o1 = get(entries, p + 'opt');
       if (o1) { s.picked = 1; s.fields.opt = o1; if (sug !== o1) s.changed = true; }
+      /* 승인 카드의 「고칠 곳을 적는다」(이슈 #20611, m.fix) — 글도 파일도 없으면 아직 고르는 중이다. 글 없이 나가면 세션이 무엇을 고칠지 모른다 */
+      if (m.fix && o1 === m.fix && !s.text && !s.imgs) { s.need = true; s.picked = 0; }
     }
     return s;
   }
@@ -88,6 +90,7 @@
     o = o || {};
     if (o.draft && o.mode === 'free') return {t: '글·파일로 답하기', off: false};
     if (s.sq) return {t: '현 상태 유지로 답하기', off: false};
+    if (s.need) return {t: '고칠 곳을 적는다', off: true};
     if (s.kind === 'free') return {t: '글·파일로 답하기', off: true};
     if (s.picked < s.n) return {t: '물음 ' + s.n + '개 중 ' + s.picked + '개 골랐다', off: true};
     var c = s.n > 1 ? ' (물음 ' + s.n + ')' : '';
@@ -120,6 +123,7 @@
     o = o || {};
     var heads = o.heads || [];
     if (s.sq) return o.sqHead || '';
+    if (s.need) return heads[0] || '';
     if (!s.picked) return '';
     if (s.kind === 'bundle') return s.picked < s.n ? '물음 ' + s.n + '개 중 ' + s.picked + '개 골랐다' : heads.join(' · ');
     return heads[0] + (s.fields.opt === s.propv ? ' (제안)' : '');
@@ -135,6 +139,7 @@
   }
   /* 하나짜리 글 칸의 안 글(이슈 #20562 판단 11, 서버 `card_hint` 와 같다) */
   function hintOf(s){
+    if (s.need) return '고칠 곳';
     return complete(s) ? '덧붙일 글' : s.kind === 'free' ? '글이나 파일로 답한다' : s.kind === 'bundle' ? '다 고르거나 글로 답한다' : '보기를 고르거나 글로 답한다';
   }
   /* 「제안대로 n건 고르기」가 채울 결정(이슈 #20056 판단 15·16) — items: 장마다 {m(장 메타, parked 포함), entries(고른 라디오), text·imgs,
@@ -229,7 +234,7 @@
     return Object.keys(open).some(function(v){ return !s[v]; })
       || Object.keys(s).some(function(v){ return all[v] && !open[v]; });
   }
-  window.esqDecCard = {pick: pick, modeOf: modeOf, goLabel: goLabel, fields: fields, plan: plan, sendText: sendText, nowOf: nowOf, hintOf: hintOf, bulkOf: bulkOf,
+  window.esqDecCard = {pick: pick, complete: complete, modeOf: modeOf, goLabel: goLabel, fields: fields, plan: plan, sendText: sendText, nowOf: nowOf, hintOf: hintOf, bulkOf: bulkOf,
                        wordOf: wordOf, keyOf: keyOf, foldKeyOf: foldKeyOf, hashOf: hashOf, sumText: sumText, allText: allText, whatText: whatText,
                        freshOf: freshOf, driftOf: driftOf};
 
@@ -422,7 +427,8 @@
   function saveText(){ if (rev) return; var ta = $('[data-dc-text]'), d = curDid ? st(curDid) : null; if (ta && d && !d.done) d.text = ta.value; }
   function metaOf(a){
     return {did: a.getAttribute('data-did'), kind: a.getAttribute('data-kind'), sug: a.getAttribute('data-sug') || '', sq: a.getAttribute('data-sq') || '',
-            nq: +a.getAttribute('data-nq') || 1, parked: parked(a), addr: a.getAttribute('data-addr') || ''};
+            nq: +a.getAttribute('data-nq') || 1, parked: parked(a), addr: a.getAttribute('data-addr') || '',
+            fix: a.getAttribute('data-fix') || ''};
   }
   function entriesOf(a){ return $$('input[type=radio]', a).filter(function(r){ return r.checked; }).map(function(r){ return [r.name, r.value]; }); }
   function draftOf(d){ return !!String(d.text || '').trim() || d.imgs.length > 0; }
@@ -689,6 +695,7 @@
       var say = addr + ' 에 답할 글';
       ta.setAttribute('aria-label', '결정 ' + say);
       if (!many) say = hintOf(k.s);
+      else if (k.s.need) say = addr + ' 의 ' + hintOf(k.s);
       if (ta.placeholder !== say) { ta.placeholder = say; grow(ta); }     /* 좁은 창에서 안내 글이 두 줄로 접혔다 짧아지면 칸도 줄인다 */
     }
     hide('[data-dc-step]', !many);
@@ -1253,6 +1260,13 @@
     if (sq) d.fill = {};
     else { delete d.fill.sq; names.forEach(function(x){ delete d.fill[x.slice(n)]; }); }
     keepSel(a); store(); paint();
+    /* 「고칠 곳을 적는다」 를 골랐다 — 글 칸으로 간다(화살표 키로 보기를 훑는 중이면 초점을 뺏지 않는다) */
+    if (look(a).s.need) {
+      var fix = $('[data-dc-text]');
+      clearTimeout(tm);
+      if (!arrow && fix && curDid === didOf(a)) fix.focus();
+      return;
+    }
     /* 저절로 다음으로(판단 9) — 여럿이고, 한 물음이거나 현 상태 유지를 골랐고, 글·파일을 쓰는 중이 아니고, 화살표 키로 옮긴 것이 아닐 때.
        고른 줄을 잠깐 보인 뒤 간다. 그새 글을 쓰기 시작했거나 카드가 바뀌었으면 가지 않는다 */
     var dw = $('.dc-drawer'), did = didOf(a);

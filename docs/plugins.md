@@ -102,7 +102,7 @@ watchdog plugin check <플러그인 폴더> --run
 | 등록 자리(`reg`) | 아래 코드 블록의 여덟 |
 | 홈 조각 | `dashboard.section` 하나. `fn(now, acct_fresh)` 가 조각 dict 나 `None` 을 돌려준다(꼴은 `dash_model.py` 머리말) |
 | 모듈 | `plugin_api` 와 `sitecfg.section(name)` |
-| `plugin_api` | `Spec`(설정 항목 꼴), `setting(spec)`(값 읽기, 5분 일 안에서도 된다), `page`(관제소 셸을 입힌 화면, 서명은 아래 코드 블록), `section(name)`(`[plugins.<이름>]` 값), `data_dir(name)`(그 플러그인의 자료 폴더, 없으면 만든다), 판 번호 `API` |
+| `plugin_api` | `Spec`(설정 항목 꼴. 팀 관리자가 이 칸을 팀에 걸 때 확인받지 않게 하려면 `team_ask=False`), `setting(spec)`(값 읽기 — 팀 잠금, 내 값, 팀 기본값, 공장값 차례. 5분 일 안에서도 같은 값이다), `page`(관제소 셸을 입힌 화면, 서명은 아래 코드 블록), `section(name)`(`[plugins.<이름>]` 값), `data_dir(name)`(그 플러그인의 자료 폴더, 없으면 만든다), 판 번호 `API` |
 | 화면 함수 | GET 은 `fn(path, q, token="")`, POST 는 `fn(path, form, token="")` 이고 둘 다 `(코드, 본문, 콘텐츠 종류 또는 None)` 을 돌려준다 |
 | 판 | `plugin.py` 에 `API = 1` 을 적는다 |
 
@@ -235,10 +235,10 @@ systemctl --user restart console
 
 ### 갱신
 
-갱신은 관제소 갱신과 같다. 클론에서 `git pull` 뒤 `bin/install` 을 다시 돌린다. 플러그인 버전은 발행할 때 정해진다.
+갱신은 관제소 갱신과 같다. 클론에서 `git pull` 뒤 `bin/install` 을 다시 돌린다. 팀에 든 설치(팀 갈래)는 `git pull` 이 먹지 않으므로 `bin/install --update` 만 친다 — 클론을 팀 버전으로 옮기는 일까지 한다. 플러그인 버전은 발행할 때 정해진다.
 플러그인 내용이 지난 발행과 같으면 버전도 그대로고, 바뀌었으면 `0.<발행 날짜>.<원본 커밋 수>` 로 새 버전이 붙는다. install 은
 발행본의 버전을 그대로 쓰고 다시 찍지 않는다. 그래서 `claude plugin list` 에 보이는 버전이 발행 버전과 같다. 플러그인은
-배포 사본 자리에서 그대로 실려 버전이 아무것도 고정하지 않는다. 판은 클론의 체크아웃이 정한다 — `git pull && bin/install`
+배포 사본 자리에서 그대로 실려 버전이 아무것도 고정하지 않는다. 판은 클론의 체크아웃이 정한다 — `git pull && bin/install`(팀 갈래는 `bin/install --update`)
 뒤 새 세션부터 새 판이고, 이미 떠 있는 세션의 훅도 그 순간부터 새 스크립트를 부른다. 옛 판으로 돌아가려면
 `git checkout r<n>` 뒤 `bin/install`. 버전은 `claude plugin list` 에 보이는 표시일 뿐이다.
 

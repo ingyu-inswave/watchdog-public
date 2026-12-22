@@ -434,6 +434,7 @@ def test_css_has_no_raw_colors_in_the_merge_section():
     css = (WD / "web" / "settings.css").read_text(encoding="utf-8")
     part = css[css.index("/* 「머지 큐」 절(이슈 #20168)"):]
     part = re.sub(r"/\*.*?\*/", "", part, flags=re.S)
+    part = re.sub(r"\.app-qrb\{[^}]*\}", "", part)        # QR 은 어두운 화면에서도 흰 바탕이어야 폰이 읽는다(이슈 #20594) — 이 규칙 하나만 뺀다
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(", part)
 
 

@@ -187,7 +187,7 @@ def test_unreadable_meetings_dir_plans_nothing(tmp_path):
 def _phone_plan(tmp_path, listing, now, seen=(), days=7):
     idx, meetings, broken = ai.meeting_index(str(tmp_path / "meetings"))
     ok, _why = ai.unpaired_allowed(meetings, broken, set(seen))
-    return [(n, d, r) for n, d, r in ai.plan_phone_prune(listing, idx, set(seen), now, days=days,
+    return [(n, d, r) for n, d, r in ai.plan_phone_prune(listing, idx, meetings, {}, set(seen), now, days=days,
                                                          unpaired=ok)]
 
 
@@ -361,7 +361,7 @@ def test_plan_defaults_never_touch_unpaired(tmp_path):
     seen = {"261101_095000_주간회의"}
     assert ai.plan_local_prune(idx, meetings, seen, now, days=7, inbox_dir=str(tmp_path / "inbox"),
                                cache_dir=str(tmp_path / "cache")) == []
-    assert ai.plan_phone_prune([("음성 261101_095000_주간회의 ✅.m4a", 0, VOICE)], idx, seen, now,
+    assert ai.plan_phone_prune([("음성 261101_095000_주간회의 ✅.m4a", 0, VOICE)], idx, meetings, {}, seen, now,
                                days=7) == []
 
 

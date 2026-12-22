@@ -380,7 +380,7 @@ def test_go_button_stands_only_when_precheck_passes(author):
     c = _confirm(html)
     assert "<h3 class=\"up-cft\">main bbbbbbbb 로 업데이트</h3>" in c and "이슈 2건 · 머지 2개" in c
     assert "작업 레포 main 을 이 관제소 사본으로 옮겨 설치한다" in c
-    assert "도는 세션은 끊기지 않는다" in c and "<summary>명령 보기</summary>" in c
+    assert "도는 이슈 세션은 끊기지 않는다" in c and "명령 보기</summary>" in c
     assert c.index('data-up-x>취소') < c.index('data-up-yes>')                    # 취소가 먼저(첫 포커스)
     # 실행 전 검사에 걸리면 단추 대신 명령(시안 B4) + 꼬리 첫 줄이 까닭
     author["why"] = "이 자리는 systemd 사용자 유닛이 없어 콘솔이 업데이트를 돌리지 못한다"
@@ -528,3 +528,436 @@ def test_run_route_json(_iso, monkeypatch):
         code, body = c.get(updaterun.RUN_PATH)
     j = json.loads(body)
     assert code == 200 and j["run"]["id"] == rec["id"] and j["running"] is True and "log" not in j
+
+
+# ── 팀 갈래의 장면(이슈 #20574) — 시안 `specs/2026-12-20-team-install-20569-mockups/update/decisions.md` 3절 ─────────
+
+SHA_SRV, SHA_PUB = "0081f82e" + "0" * 32, "ac10e2af" + "1" * 32
+KNOWN = "2026-12-21T07:53:00+09:00"
+CHECKED = "2026-12-21T08:53:00+09:00"
+PRESS = "누르면 관제소만 다시 켜진다 — 도는 이슈 세션은 끊기지 않는다"
+KEEP = "이 관제소 r95 는 그대로 돈다"
+EVERY = "30분마다 저절로 다시 묻는다"
+NO_NAME = "팀 서버 이름을 찾지 못했다 — 사내망이나 VPN 연결을 본다"
+NO_HUB = "github.com 이름을 찾지 못했다 — 인터넷 연결을 본다"
+
+
+def _team_part(server="ok", take="", **kw):
+    return {"commit": SHA_SRV, "own": 97, "known_at": KNOWN if server in ("down", "token") else CHECKED, "server": server,
+            "server_error": NO_NAME if server == "down" else "", "take": take, "take_error": NO_HUB if take == "down" else "",
+            "public_commit": SHA_PUB if take == "mismatch" else "", **kw}
+
+
+def _team_st(cur=95, latest=97, server="ok", take="ok", **kw):
+    part = _team_part(server, take, **kw)
+    return {"branch": "public", "channel": "team", "team": part, "team_url": "https://team.example/wd", "deploy_dir": "/d",
+            "current": {"number": cur, "published": "2026-12-18", "source": "7d5e56cd", "compat": 1},
+            "latest": {"number": latest, "at": CHECKED, "ok_at": part["known_at"], "error": ""}, "pending": None, "publish": None,
+            "newer": latest is not None and latest > cur and take == "ok", "settings": SET}
+
+
+@pytest.fixture
+def team(monkeypatch):
+    """팀에 든 공개 설치 — `box["st"]`(상태)·`box["link"]`(팀 연결)·`box["why"]`(실행 전 검사)를 바꾼다."""
+    box = {"st": _team_st(), "hist": None, "why": "", "link": "ok"}
+    issues = {97: [20203, 2310], 96: [20203, 20204], 95: [2311]}
+
+    def hist(conn=None):
+        if box["hist"]:
+            return box["hist"]
+        st = box["st"]
+        cur, latest, take = st["current"]["number"], st["latest"]["number"], (st["team"] or {}).get("take")
+        gs = []
+        for n in range(max(x for x in (cur, latest) if x is not None), 94, -1):
+            known = n <= cur or take == "ok"
+            g = _rel(n, cur, [_pm(i, f"{n:04d}{i:05d}"[:8]) for i in issues.get(n, [n])], notes=known)
+            gs.append({**g, "ahead": latest is not None and latest < n <= cur})
+        return {"repo_url": "https://github.com/o/wd", "current": cur, "latest": latest, "groups": gs}
+    monkeypatch.setattr(update_page, "_precheck", lambda: box["why"])
+    monkeypatch.setattr(update_page, "_team_state", lambda conn: {"state": box["link"], "server": "1.97"})
+    monkeypatch.setattr(updateinfo, "cached_or_check", lambda *a, **k: None)
+    monkeypatch.setattr(updateinfo, "status", lambda conn=None: box["st"])
+    monkeypatch.setattr(updateinfo, "history_public", hist)
+    monkeypatch.setattr(updateinfo, "install_src", lambda: "/srv/wd-team")
+    monkeypatch.setattr("teamapi.url", lambda: "https://team.example/wd")
+    monkeypatch.setattr(updateinfo, "_git", _boom)
+    monkeypatch.setattr(updateinfo, "_fetch", _boom)
+    return box
+
+
+def _body(html):
+    """틀(`<template>`)과 스크립트를 뺀 화면."""
+    return re.sub(r"<(template|script|style)\b.*?</\1>", "", html, flags=re.S)
+
+
+def _btns(html, cls):
+    """그 자리(`up-acts`·`up-phact`)의 단추 이름을 차례대로 — 주 단추는 앞에 `*`."""
+    m = re.search(rf'<div class="{cls}"[^>]*>(.*?)</div>', _body(html), re.S)
+    out = []
+    for c, inner in re.findall(r'<(?:a|button)[^>]*class="(up-btn[^"]*)"[^>]*>(.*?)</(?:a|button)>', m.group(1) if m else "", re.S):
+        out.append(("*" if "up-pri" in c else "") + re.sub(r"<span.*?</span>|<[^>]+>", "", inner, flags=re.S))
+    return out
+
+
+def _lines(html):
+    return [re.sub(r"<[^>]+>", "", x).replace(" · 당기면 다시 확인", "") for x in re.findall(r"<p[^>]*>(.*?)</p>", _h1(html).group(2), re.S)]
+
+
+def _rows(html):
+    return {re.sub(r"<[^>]+>", "", c[0]): [re.sub(r'<span class="msr".*?</span>|<[^>]+>', "", x) for x in c[1:]]
+            for c in (re.findall(r"<td[^>]*>(.*?)</td>", r, re.S) for r in re.findall(r"<tr>.*?</tr>", _table(html), re.S)) if c}
+
+
+CHECK, GO = "업데이트 확인", "*지금 업데이트"
+COMES = "발행 2개 · 이슈 3건이 들어온다"
+SCENES = {
+    "t-same": (dict(latest=95, take="", own=95), "ok", "팀 버전과 같다 — r95",
+               ["마지막으로 들어온 것 #2311 · 12-09 04:00 머지", "확인 12-21 08:53"], [CHECK], [],
+               ["팀과 같음", "r95", "팀 서버도 r95 · 확인 12-21 08:53", ""]),
+    "t-new": (dict(), "behind", "팀이 새 버전 r97 을 열었다 — 이 관제소는 r95",
+              [PRESS, f"{COMES} · 확인 12-21 08:53"], [CHECK, GO], [GO],
+              ["팀보다 발행 2개 뒤", "r97", "팀 서버도 r97 · 확인 12-21 08:53", ""]),
+    "t-early": (dict(own=95, commit=""), "ok", "팀이 새 버전 r97 을 열었다 — 이 관제소는 r95",
+                [PRESS, "관리자가 먼저 받아 보라고 연 버전이다. 정식 발행본이고, 팀 서버(r95)는 그다음에 올라간다",
+                 f"{COMES} · 확인 12-21 08:53"], [CHECK, GO], [GO],
+                ["팀보다 발행 2개 뒤", "r97", "관리자가 먼저 엶(팀 서버 r95) · 확인 12-21 08:53", ""]),
+    "t-srvoff-new": (dict(server="down"), "ok", "팀 버전 r97 을 받을 수 있다 — 이 관제소는 r95",
+                     [PRESS, "팀 서버에는 지금 닿지 않는다. 버전과 커밋은 07:53 에 알려 준 것을 쓰고, 파일은 공개 저장소에서 받는다",
+                      f"{COMES} · 확인 시도 12-21 08:53"], [CHECK, GO], [GO],
+                     ["팀보다 발행 2개 뒤", "r97", "12-21 07:53 에 마지막으로 앎", "지금은 못 물음"]),
+    "t-blocked": (dict(), "blocked", "팀 이슈 맞추기가 멈췄다 — 팀 서버가 이 관제소 r95 를 받지 않는다",
+                  ["팀 버전 r97 로 올리면 다시 맞는다. 그때까지 팀 이슈만 멈추고 이 관제소 안의 일은 그대로 된다", PRESS,
+                   f"{COMES} · 확인 12-21 08:53"], [CHECK, GO], [GO],
+                  ["팀보다 발행 2개 뒤", "r97", "팀 서버도 r97 · 확인 12-21 08:53", ""]),
+    "t-blocked-off": (dict(take="down"), "blocked", "팀 이슈 맞추기가 멈췄다 — 팀 서버가 이 관제소 r95 를 받지 않는다",
+                      ["팀 버전 r97 로 올려야 맞는데 공개 저장소에 닿지 못했다. 닿으면 「지금 업데이트」가 선다",
+                       "그때까지 팀 이슈만 멈추고 이 관제소 안의 일은 그대로 된다", f"까닭: {NO_HUB} · 확인 시도 12-21 08:53"],
+                      [CHECK], [CHECK], ["팀보다 발행 2개 뒤", "r97", "팀 서버도 r97 · 확인 12-21 08:53", "아직 못 받음"]),
+    "t-srvoff": (dict(latest=95, server="down", take="", own=95), "ok", "팀 서버에 닿지 못했다 — 07:53 까지는 팀 버전과 같았다(r95)",
+                 [f"이 관제소 안의 일은 그대로 된다 · {EVERY}", f"까닭: {NO_NAME} · 확인 시도 12-21 08:53"], [CHECK], [CHECK],
+                 ["07:53 에는 팀과 같음", "r95", "12-21 07:53 에 마지막으로 앎", "지금은 못 물음"]),
+    "t-ghoff": (dict(take="down"), "ok", "팀 버전 r97 을 아직 받을 수 없다 — 공개 저장소에 닿지 못했다",
+                [f"버전은 팀 서버가 정하고 파일은 공개 저장소(github.com)에서 받는다 · {KEEP} · {EVERY}",
+                 f"까닭: {NO_HUB} · 확인 시도 12-21 08:53"], [CHECK], [CHECK],
+                ["팀보다 발행 2개 뒤", "r97", "팀 서버도 r97 · 확인 12-21 08:53", "아직 못 받음"]),
+    "t-bothoff": (dict(server="down", take="down"), "ok",
+                  "팀 버전 r97 을 아직 받을 수 없다 — 팀 서버와 공개 저장소에 모두 닿지 못했다",
+                  [f"{KEEP} · {EVERY}", "까닭: 두 곳의 이름을 모두 찾지 못했다 — 이 PC 의 인터넷 연결을 본다 · 확인 시도 12-21 08:53"],
+                  [CHECK], [CHECK], ["팀보다 발행 2개 뒤", "r97", "12-21 07:53 에 마지막으로 앎", "아직 못 받음"]),
+    "t-mismatch": (dict(take="mismatch"), "ok", "팀 버전 r97 을 받지 않는다 — 공개 저장소의 r97 이 팀 서버가 알려 준 커밋과 다르다",
+                   ["내용이 바뀌었을 수 있어 깔지 않는다. 관제소가 대신 알리지 않으니 「알릴 글 복사」로 팀 관리자에게 보낸다",
+                    f"팀 서버 0081f82e · 공개 저장소 ac10e2af · {KEEP} · 확인 12-21 08:53"], [CHECK, "알릴 글 복사"],
+                   ["알릴 글 복사", CHECK], ["팀보다 발행 2개 뒤", "r97", "팀 서버도 r97 · 확인 12-21 08:53", "커밋 다름"]),
+    "t-missing": (dict(latest=101, take="missing"), "ok", "팀 버전 r101 을 받을 수 없다 — 공개 저장소에 그 발행이 없다",
+                  ["팀 관리자가 번호를 고치거나 그 발행이 올라오면 이어진다. 관제소가 대신 알리지 않으니 「알릴 글 복사」로 팀 관리자에게 "
+                   "보낸다", f"{KEEP} · 확인 12-21 08:53"], [CHECK, "알릴 글 복사"], ["알릴 글 복사", CHECK],
+                  ["팀보다 뒤", "r101", "관리자가 먼저 엶(팀 서버 r97) · 확인 12-21 08:53", "발행 없음"]),
+    "t-unknown": (dict(latest=None, server="none", take="", own=None, commit="", known_at=""), "ok",
+                  "팀 버전을 아직 모른다 — 팀 서버가 알려 준 버전이 없다",
+                  ["팀 서버가 정식 발행본으로 돌지 않으면 번호를 주지 않는다 · 며칠째 그대로면 「알릴 글 복사」로 팀 관리자에게 보낸다",
+                   f"{KEEP} · {EVERY} · 확인 12-21 08:53"], [CHECK, "알릴 글 복사"], [CHECK, "알릴 글 복사"],
+                  ["팀과 견줄 수 없음", "모름", "팀 서버가 안 알려 줌 · 확인 12-21 08:53", ""]),
+    "t-ahead": (dict(cur=100, latest=95, take="", own=95), "ok", "팀 버전보다 앞선 버전 — 이 관제소 r100, 팀 버전 r95",
+                ["지금 할 일은 없다. 버전은 낮추지 않고, 팀 버전이 r100 을 넘으면 「지금 업데이트」가 다시 선다", "확인 12-21 08:53"],
+                [CHECK], [], ["팀보다 발행 5개 앞", "r95", "팀 서버도 r95 · 확인 12-21 08:53", ""]),
+    "t-token": (dict(latest=95, server="token", take="", own=95), "token", "팀 연결이 끊겼다 — 업데이트와 팀 이슈 맞추기가 멈췄다",
+                ["연결 토큰이 폐기됐거나 팀 서버에서 이 사람이 꺼졌다 · 이 관제소 안의 이슈와 세션은 그대로 된다",
+                 "포털에서 명령을 받아 관제소를 돌리는 PC 의 터미널에 붙인 뒤 「업데이트 확인」을 누른다 · 혼자 쓰려면 아래 「업데이트 기준」"],
+                [CHECK, "*포털에서 설치 명령 받기"], ["*포털에서 설치 명령 받기", CHECK],
+                ["팀과 견줄 수 없음", "r95", "12-21 07:53 에 마지막으로 앎", "연결이 끊겨 못 물음"]),
+}
+
+
+@pytest.mark.parametrize("name", list(SCENES))
+def test_team_scene(team, name, monkeypatch):
+    kw, link, h, lines, acts, phone, rows = SCENES[name]
+    team["st"], team["link"] = _team_st(**kw), link
+    monkeypatch.setattr(update_page, "_now", lambda: "2026-12-21T08:54:00+09:00")
+    html = update_page.render_page(TOKEN)
+    assert _h1(html).group(1) == h
+    assert _lines(html) == lines
+    assert _btns(html, "up-acts") == acts and _btns(html, "up-phact") == phone
+    t = _rows(html)
+    assert [t["이 관제소"][2], *t["팀 버전"]] == rows
+    assert "최신 발행" not in t and "팀 서버" not in t                              # 같은 값을 두 줄에 적지 않는다(결정 8)
+    b = _body(html)
+    assert 'class="sinkband"' not in b and 'class="stalechip' not in b             # 이 화면 위에는 팀 띠가 없다(결정 16)
+    assert "팀 — " in b and ('<details class="up-chf" open>' in b) == (name == "t-token")     # 결정 5
+    assert ("<template data-up-confirm" in html) == (GO in acts)
+
+
+def test_team_ghoff_history_and_missing_history(team):
+    team["st"] = _team_st(take="down")
+    html = update_page.render_page(TOKEN)
+    assert html.count("이 발행의 기록을 받지 못했다 — 공개 저장소에 닿으면 실린다") == 2       # r97·r96
+    for take, latest, note in (("mismatch", 97, "r97 의 커밋이 팀 서버가 알려 준 것과 달라 설치 전 발행의 기록은 보이지 않는다"),
+                               ("missing", 101, "r101 은 공개 저장소에 없어 기록도 없다")):
+        team["st"] = _team_st(take=take, latest=latest)
+        html = update_page.render_page(TOKEN)
+        assert note in html and 'data-up-g="r97"' not in html and 'data-up-g="r95"' in html
+        assert "발행 r95~r95 · 발행마다 묶음" in html
+        assert "이 관제소 r95 까지의 기록만 안다 — 머지됐어도 다음 발행 전이면 여기 없다" in html
+
+
+def test_team_history_overlap_ahead_and_miss(team):
+    html = update_page.render_page(TOKEN)
+    assert "발행 r95~r97 · 발행마다 묶음 · 두 발행에 겹친 이슈 1건은 한 번만 센다" in html
+    assert "팀 버전 r97 까지의 기록만 안다 — 머지됐어도 팀이 그 발행을 열기 전이면 여기 없다" in html
+    team["st"] = _team_st(cur=97, latest=95, take="")
+    html = update_page.render_page(TOKEN)
+    assert html.count(" · 팀은 아직 안 엶") == 2 and "이 관제소 r97 까지의 기록만 안다" in html
+
+
+@pytest.mark.parametrize("commit,public,head,line", [
+    ("", SHA_PUB, "공개 저장소의 r97 이 이 PC 가 전에 받은 r97 과 다르다", "팀 서버의 커밋은 모름 · 공개 저장소 ac10e2af"),
+    (SHA_SRV, "", "공개 저장소의 r97 이 이 PC 가 전에 받은 r97 과 다르다", "팀 서버 0081f82e · 공개 저장소의 커밋은 읽지 못함"),
+    (SHA_SRV, SHA_SRV, "공개 저장소의 r97 이 이 PC 가 전에 받은 r97 과 다르다", "팀 서버와 공개 저장소는 모두 0081f82e"),
+    ("", "", "공개 저장소의 r97 이 이 PC 가 전에 받은 r97 과 다르다", "두 커밋은 모두 모름"),
+])
+def test_team_mismatch_never_says_equal_or_empty_commits_differ(team, commit, public, head, line):
+    team["st"] = _team_st(take="mismatch", commit=commit, public_commit=public)
+    html = update_page.render_page(TOKEN)
+    assert _h1(html).group(1) == f"팀 버전 r97 을 받지 않는다 — {head}"
+    assert _lines(html)[1].startswith(line + f" · {KEEP}")
+    tell = re.search(r'data-up-copy="(관제소 팀 버전[^"]*)"', html).group(1)
+    assert "팀 서버가 알려 준 커밋과 다릅니다" not in tell and "커밋은 ," not in tell and "커밋은  " not in tell
+
+
+def test_team_tell_texts(team):
+    def tell():
+        return re.search(r'data-up-copy="(관제소[^"]*)"', update_page.render_page(TOKEN)).group(1)
+    team["st"] = _team_st(take="mismatch")
+    assert tell() == ("관제소 팀 버전 r97 을 받지 못합니다. 팀 서버가 알려 준 커밋은 0081f82e, 공개 저장소 r97 의 커밋은 ac10e2af 입니다. "
+                      "제 관제소는 r95 이고 12-21 08:53 에 확인했습니다.")
+    team["st"] = _team_st(take="missing", latest=101)
+    assert tell() == ("관제소 팀 버전 r101 을 받지 못합니다. 공개 저장소에 r101 발행이 없습니다. "
+                      "제 관제소는 r95 이고 12-21 08:53 에 확인했습니다.")
+    team["st"] = _team_st(latest=None, server="none", take="", own=None)
+    assert tell() == ("관제소가 팀 버전을 받지 못합니다. 팀 서버가 버전 번호를 주지 않습니다. "
+                      "제 관제소는 r95 이고 12-21 08:53 에 확인했습니다.")
+
+
+def test_team_unknown_when_server_never_answered(team):
+    team["st"] = _team_st(latest=None, server="down", take="", own=None, known_at="")
+    html = update_page.render_page(TOKEN)
+    assert _h1(html).group(1) == "팀 버전을 아직 모른다 — 팀 서버에 아직 닿은 적이 없다"
+    assert _lines(html)[0] == f"까닭: {NO_NAME}"
+    team["st"] = {**_team_st(latest=None), "team": None}                       # 아직 한 번도 안 물었다
+    assert _h1(update_page.render_page(TOKEN)).group(1) == "팀 버전을 아직 모른다 — 아직 묻지 않았다"
+
+
+def test_team_auto_check_off_says_so(team):
+    team["st"] = {**_team_st(take="down"), "settings": {"auto_check": False, "check_every": 30}}
+    html = update_page.render_page(TOKEN)
+    assert "저절로 확인이 꺼져 있다 — 업데이트 확인을 누른다" in _h1(html).group(2) and EVERY not in html
+
+
+def test_team_local_cause_is_not_called_unreachable(team):
+    """못 받는 까닭이 이 PC 에 있으면 「공개 저장소에 닿지 못했다」고 하지 않는다."""
+    team["st"] = _team_st(take="down", take_error="디스크가 가득 찼다 — 자리를 비운다")
+    assert _h1(update_page.render_page(TOKEN)).group(1) == "팀 버전 r97 을 아직 받을 수 없다 — 디스크가 가득 찼다"
+
+
+def test_team_command_scene(team):
+    """`t-cmd` — 콘솔이 못 돌리는 자리: 누르기 전 줄 대신 까닭, 단추 대신 명령 한 줄."""
+    team["why"] = "이 자리는 systemd 사용자 유닛이 없어 콘솔이 업데이트를 돌리지 못한다"
+    html = update_page.render_page(TOKEN)
+    assert _h1(html).group(1) == "팀이 새 버전 r97 을 열었다 — 이 관제소는 r95"
+    assert _lines(html) == [f"{team['why']} — 관제소를 돌리는 PC 의 터미널에서 아래 명령을 친다", f"{COMES} · 확인 12-21 08:53"]
+    assert _btns(html, "up-acts") == [CHECK] and _btns(html, "up-phact") == []
+    assert '<code class="up-code">cd /srv/wd-team &amp;&amp; <span class="up-nb">bin/install --update</span></code>' in html and "git pull" not in _body(html)
+    assert "지금 업데이트는 터미널에서 — 관제소가 다시 켜진다" in html and "<template data-up-confirm" not in html
+
+
+def test_team_confirm_says_what_is_compared(team):
+    c = _confirm(update_page.render_page(TOKEN))
+    assert "r97 로 업데이트" in c and "발행 2개 · 이슈 3건" in c
+    assert "공개 저장소에서 r97 을 받고, 팀 서버가 알려 준 커밋과 같은지 본 뒤 이 PC 에 설치한다" in c
+    assert "cd /srv/wd-team &amp;&amp; bin/install --update" in c
+    team["st"] = _team_st(server="down")
+    assert "팀 서버가 07:53 에 알려 준 커밋과 같은지 본 뒤" in _confirm(update_page.render_page(TOKEN)).replace("12-21 ", "")
+    team["st"] = _team_st(own=95, commit="")
+    assert ("공개 저장소에서 r97 을 받아 이 PC 에 설치한다. 팀 서버가 아직 r97 의 커밋을 몰라 견주지 않는다"
+            in _confirm(update_page.render_page(TOKEN)))
+
+
+def _team_rec(**kw):
+    return _rec(**{"kind": "public", "frm": "r95", "frm_full": 95, "to_full": 97, "issues": 3, **kw})
+
+
+def _named(rec, **kw):
+    return updaterun.update(rec["id"], **{"to": "r97", "channel": "team", **kw})
+
+
+def test_team_running_and_done(team):
+    rec = _named(_team_rec(step=1))
+    html = update_page.render_page(TOKEN)
+    assert _h1(html).group(1) == "업데이트 중 — 1/4 받기"
+    assert _lines(html)[1:] == ["이 화면을 닫아도 계속된다 · 중간에 멈출 수는 없다", "다 되면 관제소가 다시 켜지고 이 화면을 새로 읽는다"]
+    assert _btns(html, "up-acts") == [] and _rows(html)["이 관제소"][2] == "업데이트 중" and _rows(html)["팀 버전"][2] == ""
+    updaterun.update(rec["id"], state="done", step=4, rc=0, ended="2026-12-21T08:50:00+09:00")
+    team["st"] = _team_st(cur=97, take="")
+    html = update_page.render_page(TOKEN)
+    assert _h1(html).group(1) == "팀 버전과 같다 — r97"
+    assert _lines(html) == ["방금 업데이트했다 · 이슈 3건 들어옴", "확인 12-21 08:53"]
+
+
+def test_last_took_comes_from_last_done_record(team):
+    """「지난번에는 n초 걸렸다」(결정 22) — 마지막으로 **끝난** 기록이고, 실패한 기록이나 없는 기록은 말하지 않는다."""
+    a = _named(_team_rec(step=4, state="done", age=7200))
+    updaterun.update(a["id"], started="2026-12-15T10:00:00+09:00", ended="2026-12-15T10:00:07+09:00")
+    html = update_page.render_page(TOKEN)
+    assert _lines(html)[0] == f"{PRESS} · 지난번에는 7초 걸렸다" and "지난번에는 7초 걸렸다." in _confirm(html)
+    updaterun.update(a["id"], ended="2026-12-15T10:02:05+09:00")
+    assert "지난번에는 2분 5초 걸렸다" in _h1(update_page.render_page(TOKEN)).group(2)
+    updaterun.update(a["id"], state="failed", step=1, still="same", ended="2026-12-15T10:00:07+09:00")
+    assert "지난번에는" not in update_page.render_page(TOKEN)
+
+
+# ── 실패 네 단계(결정 23) ────────────────────────────────────────────────
+
+FAILS = {
+    "t-fail1": (dict(step=1, still="same", why=NO_HUB), {}, "받기",
+                [f"까닭: {NO_HUB}", "바뀐 것이 없다. 도는 버전은 r95 그대로다 · 다시 시도는 받기부터 다시 돈다"], "팀보다 발행 2개 뒤"),
+    "t-fail2": (dict(step=2, still="partial", why="rsync: write failed: No space left on device (28)"), {}, "설치",
+                ["까닭: 디스크가 가득 찼다 — 자리를 비운다", "아직 다시 켜지 않아 r95 로 돌고 있지만 파일 일부가 바뀌었을 수 있다 · "
+                 "까닭을 고치고 다시 시도하면 처음부터 맞춘다"], "설치를 마치지 못함"),
+    "t-fail2-same": (dict(step=2, still="same", why="아무 줄"), {}, "설치",
+                     ["까닭: 아무 줄", "바뀐 것이 없다. 도는 버전은 r95 그대로다 · 다시 시도는 받기부터 다시 돈다"], "팀보다 발행 2개 뒤"),
+    "t-fail3": (dict(step=3, still="partial", why="관제소가 200 으로 답하지 않는다(http://x/ → 응답 없음) — journalctl --user -u console"),
+                dict(cur=97, take=""), "다시 켜기",
+                ["까닭: 관제소가 90초 안에 답하지 않았다", "그 뒤에 켜져 지금은 r97 로 돈다. 설치를 끝까지 마치지 못했으니 "
+                 "다시 시도하면 처음부터 맞춘다"], "설치를 마치지 못함"),
+    "t-fail4": (dict(step=4, still="same", why="다시 잰 버전이 목표와 다르다"), {}, "확인",
+                ["까닭: 다시 잰 버전이 목표와 다르다 — 목표 r97, 지금 r95", "도는 버전은 r95 그대로다 · 다시 시도는 받기부터 다시 돈다"],
+                "팀보다 발행 2개 뒤"),
+}
+
+
+@pytest.mark.parametrize("name", list(FAILS))
+def test_team_failures_say_what_is_left(team, name):
+    kw, st, step, lines, pill = FAILS[name]
+    team["st"] = _team_st(**st)
+    _named(_team_rec(state="failed", **kw))
+    html = update_page.render_page(TOKEN)
+    assert _h1(html).group(1) == f"업데이트 실패 — {step} 단계에서 멈췄다" and _lines(html) == lines
+    assert _btns(html, "up-acts") == _btns(html, "up-phact") == ["실행 로그 보기", "*다시 시도"]
+    assert _rows(html)["이 관제소"][2] == pill and _rows(html)["팀 버전"][2] == ""
+
+
+def test_failed_install_draws_the_version_still_running(team):
+    """설치 단계에서 멈추면 사본의 번호는 이미 새것일 수 있다 — 도는 것은 출발 버전이다(decisions.md 9절)."""
+    team["st"] = _team_st(cur=97, take="")
+    _named(_team_rec(state="failed", step=2, still="partial", why="x"))
+    html = update_page.render_page(TOKEN)
+    assert _rows(html)["이 관제소"][0] == "r95" and "아직 다시 켜지 않아 r95 로 돌고 있지만" in _h1(html).group(2)
+    assert re.search(r'data-up-g="r95".*?지금 도는 버전', html, re.S) and "발행 2개 · 이슈 3건" in _confirm(html)
+    # 실행기가 끝을 못 적고 멈췄으면(머신이 다시 켜졌을 수 있다) 「아직 다시 켜지 않아」라고 하지 않는다
+    updaterun.update(updaterun.latest()["id"], why=updaterun.DEAD_WHY)
+    html = update_page.render_page(TOKEN)
+    assert "아직 다시 켜지 않아" not in html and "설치가 중간에 멈췄다" in _h1(html).group(2)
+
+
+def test_mismatch_failure_goes_to_the_mismatch_scene(team):
+    team["st"] = _team_st(take="mismatch")
+    rec = _named(_team_rec(state="failed", step=1, still="same", why="커밋 다름"), cause="mismatch")
+    html = update_page.render_page(TOKEN)
+    assert _h1(html).group(1).startswith("팀 버전 r97 을 받지 않는다")
+    assert _lines(html)[0].startswith("업데이트를 받기 단계에서 멈췄다. 내용이 바뀌었을 수 있어 깔지 않는다")
+    assert _btns(html, "up-acts") == [CHECK, "알릴 글 복사"] and "다시 시도" not in _body(html)
+    team["st"] = _team_st()                                                       # 관리자가 고친 뒤 — 여느 새 버전이다
+    html = update_page.render_page(TOKEN)
+    assert _btns(html, "up-acts") == [CHECK, GO] and "단계에서 멈췄다" not in _body(html)
+    assert rec["cause"] == "mismatch"
+
+
+def test_failed_retry_that_cannot_work_is_not_offered(team):
+    """실패한 뒤 지금도 받을 수 없으면(실행 전 검사가 막는다) 안 될 단추도, 같은 까닭으로 멈출 명령도 세우지 않고 확인을 세운다."""
+    team["st"], team["why"] = _team_st(take="down"), "팀 버전 r97 을 아직 받을 수 없다"
+    _named(_team_rec(state="failed", step=1, still="same", why=NO_HUB))
+    html = update_page.render_page(TOKEN)
+    assert _btns(html, "up-acts") == _btns(html, "up-phact") == ["실행 로그 보기", CHECK]
+    assert "bin/install --update" not in _body(html) and "<template data-up-confirm" not in html
+    assert _lines(html)[-1] == ("지금은 다시 시도할 수 없다(공개 저장소에 닿지 못했다) · 고친 뒤 「업데이트 확인」을 누르면 「다시 시도」가 선다")
+    # 팀 버전을 모르면 손 명령이 깔린 버전으로 다시 맞춘다 — 명령과 확인을 함께 세운다
+    team["st"], team["why"] = _team_st(latest=None, server="none", take="", own=None), "팀 버전을 아직 모른다"
+    html = update_page.render_page(TOKEN)
+    assert _btns(html, "up-acts") == ["실행 로그 보기", CHECK] and "bin/install --update" in _body(html)
+    assert _lines(html)[0] == "팀 버전을 아직 모른다. 관제소를 돌리는 PC 의 터미널에서 아래 명령을 쳐도 된다"
+
+
+def test_fail_texts_reach_public_and_author(public, monkeypatch):
+    public["st"] = _public_st(cur=80, latest=82)
+    _rec(kind="public", state="failed", step=1, still="same", frm="r80", frm_full=80, to_full=82,
+         why="fatal: unable to access 'https://github.com/o/wd/': Could not resolve host: github.com")
+    html = update_page.render_page(TOKEN)
+    assert _lines(html) == [f"까닭: {NO_HUB}", "바뀐 것이 없다. 도는 버전은 r80 그대로다 · 다시 시도는 받기부터 다시 돈다"]
+
+
+# ── 90초 넘게 안 켜질 때(결정 24) ─────────────────────────────────────────
+
+def _runk(html):
+    return json.loads(re.search(r'<script type="application/json" data-up-runk>(.*?)</script>', html, re.S).group(1))
+
+
+@pytest.mark.parametrize("which,cmd,tail", [
+    ("team", "cd /srv/wd-team &amp;&amp; bin/install --update", "journalctl --user -u console 의 끝 줄을 팀 관리자에게 보낸다"),
+    ("public", "cd /srv/pub-clone &amp;&amp; git pull --ff-only &amp;&amp; bin/install --update", "journalctl --user -u console 의 끝 줄을 본다"),
+    ("author", "bin/deploy-console", "journalctl --user -u console 의 끝 줄을 본다")])
+def test_stuck_words_are_carried_with_the_running_page(which, cmd, tail, request):
+    request.getfixturevalue(which)
+    (_rec(step=3) if which == "author" else _team_rec(step=3))
+    k = _runk(update_page.render_page(TOKEN))["stuck"]
+    assert k["after"] == 90 and k["h"] == "관제소가 아직 켜지지 않았다 — 3/4 다시 켜기"
+    assert k["p"][0] == "90초 넘게 답이 없다 · 이 화면은 계속 물어보고, 켜지면 저절로 새로 읽는다"
+    assert k["p"][1] == ("도는 이슈 세션은 그대로다. 관제소를 돌리는 PC 의 터미널에서 아래 명령을 치면 처음부터 다시 맞춘다")
+    assert k["p"][2] == f"그래도 안 켜지면 {tail}"
+    assert "터미널에서 다시 맞추기" in k["cmd"] and cmd in k["cmd"] and "명령 복사" in k["cmd"]
+    assert "report_problem" in k["icon"] and k["cls"] == "up-k-bad"
+
+
+# ── 업데이트 기준·다섯 줄·확인 창(혼자 쓰는 관제소도 받는다) ───────────────
+
+def test_public_basis_and_five_rows(public):
+    rows = [_pm(3000 + i, f"dddd{i:04d}") for i in range(7)]
+    public["st"] = _public_st(cur=82, latest=82)
+    public["hist"] = {"repo_url": "", "current": 82, "latest": 82, "groups": [_rel(82, 82, rows)]}
+    html = update_page.render_page(TOKEN)
+    b = _body(html)
+    assert _h1(html).group(1) == "최신 — r82"
+    assert "혼자 쓴다 — 공개 저장소의 최신 발행을 받는다" in b and "팀에 들려면" in b and "watchdog team leave" not in b
+    assert b.count("data-up-rest") == 2 and "2건 더" in b                            # 결정 30
+    assert "최신 발행" in _rows(html) and "팀 버전" not in _rows(html)
+
+
+def test_author_has_no_basis_group(author):
+    assert "업데이트 기준" not in _body(update_page.render_page(TOKEN))
+
+
+def test_confirm_lines_for_everyone(author):
+    c = _confirm(update_page.render_page(TOKEN))
+    for t in ("관제소만 다시 켜진다. 화면이 잠깐 끊겼다가 저절로 새로 읽힌다.",
+              "관제소가 직접 쓰던 글(팀원 요청의 답 초안, 이슈 요약)은 멈춘다",
+              "실패하면 멈춘 단계와 까닭이 이 화면에 남고, 다시 시도하면 처음부터 맞춘다.", "올린 버전은 낮출 수 없다."):
+        assert t in c
+    assert "도는 버전은 그대로다" not in c                                           # 2·3단계에서 틀린 말이었다
+
+
+def test_left_console_does_not_speak_of_the_team_server(public, monkeypatch):
+    """떠난 관제소는 팀 서버에 묻지 않는다 — 멎은 팀 연결 상태를 머리와 표에 올리지 않는다."""
+    public["st"] = _public_st(cur=82, latest=82, team=True, team_url="https://team.example")
+    monkeypatch.setattr(update_page, "_team_state", lambda conn: {"state": "blocked", "server": "1.82"})
+    monkeypatch.setattr(update_page, "_left", lambda conn: True)
+    html = update_page.render_page(TOKEN)
+    assert _h1(html).group(1) == "최신 — r82" and "팀 서버" not in _rows(html)
+
+
+def test_newer_public_counts_by_number_past_the_history_window():
+    """기록은 최근 30 발행만 든다 — 더 뒤처진 관제소에서 머리의 「발행 N개」가 표의 「N개 뒤」와 어긋나지 않고, 모자란 이슈 수는 말하지 않는다(#20574)."""
+    def v(cur, latest):
+        gs = [{"rel": n, "notes": True, "merges": [{"issue": n}]} for n in range(latest, max(0, latest - 30), -1)]
+        return {"st": {"current": {"number": cur}}, "hist": {"groups": gs}}
+    assert update_page._newer_public(v(7, 40)) == (33, None)
+    assert update_page._newer_public(v(10, 40)) == (30, 30)
+    assert update_page._newer_public(v(38, 40)) == (2, 2)
+    assert update_page._newer_public(v(40, 40)) == (0, 0)

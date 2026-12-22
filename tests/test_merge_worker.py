@@ -5,6 +5,7 @@
 ③ 죽은 워커의 running 을 회수하는가.
 """
 import json
+import re
 import os
 import sqlite3
 import subprocess
@@ -2043,6 +2044,18 @@ def test_auto_toggle_flips_setting(conn):
     assert tracker.setting_get(conn, "merge.auto", "1") == "1"
 
 
+def test_auto_toggle_marks_my_choice_and_refuses_when_the_team_locked_it(conn):
+    merge_queue.handle_auto_toggle({"to": ["1"]})
+    assert conn.execute("SELECT value FROM setting WHERE key='team.own.merge.auto'").fetchone()[0] == "1"
+    conn.execute("INSERT INTO setting(key,value,updated) VALUES('team.srv.cs.merge.auto', ?, 't')",
+                 (json.dumps({"value": "0", "mode": "lock", "by": "a", "at": "t", "seq": 1}),))
+    conn.commit()
+    code, body, loc = merge_queue.handle_auto_toggle({"to": ["1"]})
+    assert code == 409 and loc == "" and "팀이 잠갔다" in body
+    assert conn.execute("SELECT value FROM setting WHERE key='merge.auto'").fetchone()[0] == "1"     # 내 행은 그대로
+    assert merge_queue._strip_queue(conn)[0] is False                                                 # 읽는 쪽은 잠금이 이긴다
+
+
 def test_render_page_shows_auto_state_and_new_pills(conn):
     iid = tracker.create(conn, "이슈", size="M")
     rid = tracker.merge_req_create(conn, iid, "feature", "초록")
@@ -2136,6 +2149,19 @@ def test_render_page_auto_card_reflects_setting_both_ways(conn):
     html_off = merge_queue.render_page("tok")
     assert "승인 대기 — 사람이 승인해야" in html_off
     assert ">자동 처리로</button>" in html_off
+
+
+def test_render_page_auto_card_locked_by_the_team(conn):
+    """잠기면(이슈 #20575) 머지 큐 화면의 자동/승인 토글도 꺼지고 설정 링크가 곁에 선다 — 안 잠겼으면 `disabled` 도 링크도 없다."""
+    plain = merge_queue.render_page("tok")
+    assert "disabled" not in plain.split("mq-status")[1].split("</form>")[0] and 'data-tlock="merge.auto"' not in plain
+    conn.execute("INSERT OR REPLACE INTO setting(key,value,updated) VALUES('team.srv.cs.merge.auto', ?, 't')",
+                 (json.dumps({"value": "0", "mode": "lock", "by": "a", "at": "t", "seq": 1}),))
+    conn.commit()
+    html = merge_queue.render_page("tok")
+    assert "승인 대기 — 사람이 승인해야" in html                         # 잠근 값이 이긴다
+    assert re.search(r'<button type="submit" class="btn ghost sm" disabled[^>]*>자동 처리로</button></form><a class="tlock"', html)
+    assert 'href="/settings?at=merge.auto"' in html
 
 
 def test_render_page_footer_no_longer_claims_human_executes(conn):

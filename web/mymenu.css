@@ -74,6 +74,10 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
 .mm-lb .sub{display:inline-flex;align-items:center;gap:8px;min-width:0;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 .mm-lb .sub:empty{display:none}
 .mm-orig{min-width:0;overflow-wrap:anywhere}          /* 줄임표 없이 감싼다(판단 72) */
+/* 이름 곁의 공장값 글(이슈 #20509) — 담았다·올렸다·담지 못했다. 앞에 「공장 이름 X」가 있으면 가운뎃점으로 잇는다 */
+.mm-lb .mm-orig+.mm-fb{margin-left:-4px}
+.mm-lb .mm-orig+.mm-fb::before{content:"· "}
+.mm .mm-fb.bad{color:var(--danger)}
 .mm-autol,.mm-secn{display:none}
 .mm-row.mm-auto .mm-autol,.mm-list[data-list=hidden] .mm-secn{display:inline}
 .mm-st{display:flex;align-items:center;gap:4px;color:var(--muted);font-size:calc(12px * var(--uz, 1));white-space:nowrap}
@@ -126,6 +130,10 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
 .mm .rmenu button.mi[aria-disabled=true]{color:var(--muted);cursor:not-allowed}
 .mm .rmenu button.mi[aria-disabled=true]:is(:hover,:active){background:none}
 .mm .rmenu .mi-why{display:block;max-width:240px;padding:8px 12px;color:var(--muted);font-size:calc(12px * var(--uz, 1));white-space:normal}
+/* 공장값 구획(이슈 #20509) — 담기 항목과 까닭 줄 꼴은 web/factory.css, 머리 글은 설정 화면(web/settings.css)과 같다 */
+.mm .rmenu .fac-mi{max-width:240px}
+.mm .rmenu:has(.fac-mi:not([hidden])){min-width:200px}      /* 구획 글이 낱말마다 꺾이지 않게 */
+.mm .rmenu .tm-mh{margin:0;padding:8px 12px 4px;color:var(--muted);font-size:calc(12px * var(--uz, 1));white-space:normal}
 /* 행 아래 줄(고치는 칸 안내·까닭, 화면 스크립트가 세운다) */
 .mm-hintli{list-style:none}
 .mm-hint{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-height:32px;padding:4px 12px 4px 72px;border-top:1px dashed var(--border);
@@ -269,7 +277,15 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
   button.mm-lb{display:grid;grid-template-columns:minmax(0,1fr) auto;justify-content:start;align-content:center;width:100%;flex:1 1 auto}
   .mm-lb .sub{grid-column:1/-1}
   .mm-row .mm-lb .t{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.25}
-  .mm-lb.two .sub{display:none}
+  .mm-lb.two .sub:not(:has(.mm-fb)),.mm-lb.two .mm-orig:not(.mm-fb){display:none}     /* 담았다·못 했다는 두 줄 이름에서도 보인다 */
+  .mm-lb.two .mm-orig+.mm-fb{margin-left:0}
+  .mm-lb.two .mm-orig+.mm-fb::before{content:none}
+  /* 공장값 글이 붙으면 한 줄에 안 든다 — 토막마다 칸을 나누지 않고 글처럼 이어 접는다 */
+  .mm-row button.mm-lb:has(.mm-fb){padding-block:4px;outline-offset:-2px}
+  .mm-ghead:is([data-fb],[data-fbad]) .mm-gnm{padding-bottom:4px}
+  .mm-lb .sub:has(.mm-fb){display:block;text-align:left}
+  .mm-lb .mm-orig+.mm-fb{margin-left:4px}
+  .mm-lb .mm-fb+.mm-orig{margin-left:8px}
   .mm-hint{padding:4px 12px}
   .mm-head{padding:8px 8px 8px 12px}
   /* 묶음 머리 셈은 두 줄까지 접힌다 — 머리 높이(터치 48) 안. 이름이 남는 폭을 쓴다 */

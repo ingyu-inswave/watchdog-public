@@ -69,6 +69,7 @@ STYLES = {"CSS": "shell.css",
           "MYLINKS_CSS": "mylinks.css",      # 이슈 #20434 — 설정 「내 링크」·「켤 때 빠진 것」 카드(인라인)
           "SECRETARY_CSS": "secretary.css",     # 이슈 #20111 판 3 — 조수 머리 단추 표지·대화 고르기(셸 CSS 자산 뒤에 붙는다)
           "SECWIN_CSS": "secwin.css",           # 이슈 #20243 판 2 — 조수 창(셸 CSS 자산에 조수 CSS 뒤로 붙는다)
+          "FACTORY_CSS": "factory.css",         # 이슈 #20509 — 공장값 줄·⋯ 구획·「공장값 바꾸기」 카드(설정 화면 인라인)
           "ISSUEWIN_CSS": "issuewin.css",       # 이슈 #20445 판 1 — 이슈 창·따로 창(따로 자산)
           "STAGE_CSS": "stage.css"}             # 이슈 #20200 판 2 — 폰 단계 이동(칸 문서·껍데기만 싣는 자산)
 
@@ -76,6 +77,7 @@ ADDED = (
     "RETENTION_CLEAN_JS",  # 이슈 #20485 6-2 — 보관 현황 비우기 화면(따로 자산 `RETENTION_CLEAN_JS_URL`)
     "ISSUEWIN_JS",       # 이슈 #20445 판 1 — 이슈 창·따로 창·폰 넘김 줄(따로 자산)
     "MYLINKS_JS",        # 이슈 #20434 — 설정 「내 링크」·「켤 때 빠진 것」 카드
+    "APPQR_JS",          # 이슈 #20594 판 2 — 설정 「폰 앱」 카드의 「폰 잇기」(QR 받기·60초 바꾸기·이은 폰 알아보기, settings_page 가 인라인)
     "WT_JS", "TRAY_JS",   # 이슈 #746 — 처음부터 web/ 에 난 블록(Task 7·9)
          "TRACE_JS",            # 이슈 #749 — 코드 추적
          "SESSIONCHAT_JS",      # 이슈 #769 — 이슈 화면 세션 대화 패널
@@ -104,9 +106,13 @@ ADDED = (
          "PACE_JS",           # 이슈 #20511 판 2 — 처리량 판·단계 고르기·키 t·길게 누르기
          "SETTINGS_JS",         # 이슈 #2310 판 2 — 설정 화면(바뀐 항목 셈·바닥 저장 줄)
          "SETTINGSFIND_JS",     # 이슈 #20485 6-1 — 설정 화면 필터 엔진(맞춤 차례·절 목록과 절 판·착지, SETTINGS_JS 앞 인라인)
+         "SETROW_JS",           # 이슈 #20509 — 설정 칸 줄 갈아 끼우기·폰 길게 누르기(모든 관제소, ROWMENU_JS 뒤·TEAMSET_JS 앞 인라인)
+         "FACTORY_JS",          # 이슈 #20509 — 공장값 따르기·담기·올리기(모든 관제소, SETROW_JS·TEAMSET_JS 뒤 인라인)
+         "TEAMSET_JS",          # 이슈 #20575 — 설정 화면 칸의 팀 줄·거는 판·보내기(팀에 이어진 콘솔만, SETTINGS_JS·ROWMENU_JS 뒤 인라인)
          "ROWPANEL_JS",         # 이슈 #2308 — 행 → 판 공용 부품(폰 상세 시트 꼴·데스크톱 오른쪽 판·판 키)
          "DECPANEL_JS",         # 이슈 #2349 — 결정 판 클라이언트(주 단추 글·잠금·보낼 답 줄·POST 목록 유예)
          "RECENT_DONE_JS",      # 이슈 #1229 — 「방금 처리」 줄(esqRecent — 같은 탭 목록·그림)
+         "MODEWHY_JS",          # 이슈 #20611 — 「방향」 칸 아래 두 줄(이슈 상세와 설정 화면 끝 인라인)
          "LAUNCH_JS",           # 이슈 #1487 — 머리 줄 띄우기(쉬는 세션 확인 창·토스트·도착 초점·다시 재기)
          "DIAG_JS",             # 이슈 #20018 — 이슈 진단(근거 접이·끝난 방식 기억, 닫기와 취소)
          "RESV_JS",             # 이슈 #20018 — 예약 창(걸기·변경·취소·지금 띄우기)

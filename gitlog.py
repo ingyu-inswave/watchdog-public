@@ -376,7 +376,7 @@ def _head_card(c, spec, is_merge, extra_title="", *, known_ids):
     body_html = f'<pre class="meta">{ui.esc(c["body"])}</pre>' if c["body"] else ""
     graph_url = _codeopen_url(spec["path"])
     graph_link = (f'<a href="{ui.addr(html.escape(graph_url, quote=True))}" target="_blank" rel="noreferrer">'
-                  f'{ui.icon("account_tree")} code-server 그래프</a>' if graph_url else "")
+                  f'{ui.icon("open_in_new")} code-server 그래프</a>' if graph_url else "")
     gh_slug = KEY_TO_GH.get(spec.get("key"))
     gh_link = ""
     if gh_slug:
@@ -390,7 +390,7 @@ def _head_card(c, spec, is_merge, extra_title="", *, known_ids):
     # 제목은 여러 줄을 허용한다(`.card-title.wrap`, #760 G5-2) — 이 화면의 핵심 정보인데 한 줄
     # 말줄임이면 폰에서 거의 늘 잘리고, 본문 없는 머지 커밋은 전문을 볼 자리가 어디에도 없다.
     return (f'<div class="card"><div class="card-head"><span class="card-title wrap">'
-            f'{ui.icon("call_split")} {subject}{extra_title}</span>{merge_pill}</div>'
+            f'{ui.icon("commit")} {subject}{extra_title}</span>{merge_pill}</div>'
             f'<p class="meta"><code title="{ui.esc(c["sha"])}">{ui.esc(c["short"])}</code> · '
             f'{ui.esc(c["author"])} · {ui.ts(c["at"])}'
             f'{" · 부모 " + parents if parents else ""}</p>{body_html}'
@@ -487,9 +487,9 @@ def _render_range(spec, rev, a, b, sep, known_of=None):
             if more_commits else "")
     graph = _codeopen_url(repo_path)                 # code-server 주소를 안 정한 관제소면 None — 링크 줄을 안 그린다
     glink = (f'<p class="meta"><a href="{ui.addr(html.escape(graph, quote=True))}" target="_blank" rel="noreferrer">'
-             f'{ui.icon("account_tree")} code-server 그래프</a></p>' if graph else "")
+             f'{ui.icon("open_in_new")} code-server 그래프</a></p>' if graph else "")
     head = (f'<div class="card"><div class="card-head"><span class="card-title">'
-            f'{ui.icon("call_split")} {ui.esc(a)} → {ui.esc(b)}</span>'
+            f'{ui.icon("difference")} {ui.esc(a)} → {ui.esc(b)}</span>'
             f'{ui.pill("idle", f"커밋 {count}건")}</div>'
             f'{_commit_rows(rows, spec["key"], known_ids=known)}{tail}{glink}</div>')
 

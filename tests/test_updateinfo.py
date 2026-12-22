@@ -15,6 +15,7 @@ import defaults
 import deploymark
 import merge_queue
 import sitecfg
+import teamapi
 import tracker
 import updateinfo
 
@@ -67,7 +68,7 @@ def _no_net(monkeypatch):
 
 def test_branch_author_public_unknown_and_team_axis(_iso, tmp_path, monkeypatch):
     dst = _iso
-    assert updateinfo.branch() == {"kind": "unknown", "team": False, "deploy_dir": str(dst)}
+    assert updateinfo.branch() == {"kind": "unknown", "team": False, "deploy_dir": str(dst), "channel": ""}
     _mark(dst, "0" * 40)
     assert updateinfo.branch()["kind"] == "author"
     _release(dst, 5)
@@ -298,6 +299,180 @@ def test_parse_notes_drops_broken_entries():
     assert [e["rel"] for e in got] == [2, 1] and got[1]["merges"] == [
         {"issue": 3, "pan": 0, "sha8": "", "at": "", "q": None, "title": ""}]
     assert updateinfo.parse_notes({"oops": 1}) is None
+
+
+# ── 팀 갈래(이슈 #20574) — 최신은 팀 서버가 말한 번호다 ────────────────────
+
+@pytest.fixture
+def team(public, tmp_path, monkeypatch):
+    """공개 설치 r2 를 팀 갈래로 — `teamapi.call` 대역. `say(번호, …)` 이 다음 답을 정한다."""
+    publish, clone = public
+    rec = tmp_path / "wdhome" / "install.json"
+    rec.write_text(json.dumps({"src": str(clone), "channel": "team"}), encoding="utf-8")
+    box = {}
+    monkeypatch.setattr(teamapi, "call", lambda *a, **k: box["answer"])
+
+    def say(release, commit=None, own=None, code=200, body=None):
+        body = body or {"login": "a", "install": {"release": release, "commit": commit, "own": own or release}}
+        box["answer"] = (code, body, {"x-watchdog-server-version": f"1.{own or release or 0}"})
+    say(2)
+    return publish, clone, say, rec
+
+
+def _sha(clone, n):
+    return _sh(clone, "rev-parse", f"r{n}^{{commit}}")
+
+
+def test_channel_axis(team, _iso, conn):
+    _p, clone, _say, rec = team
+    assert updateinfo.branch()["channel"] == "team" and updateinfo.branch()["kind"] == "public"
+    rec.write_text(json.dumps({"src": str(clone)}), encoding="utf-8")                   # 옛 기록 — 합류로 정한다
+    assert updateinfo.branch()["channel"] == "public"
+    tracker.setting_set(conn, "team.ranges", json.dumps({"issue": [1, 1]}))
+    assert updateinfo.branch()["channel"] == "team"
+    rec.unlink()
+    assert updateinfo.branch()["channel"] == "public"                                   # 기록이 없는 공개 설치
+    os.remove(_iso / "release.json")
+    _mark(_iso, "0" * 40)
+    assert updateinfo.branch()["channel"] == ""
+
+
+def test_team_check_takes_team_version_not_public_latest(team):
+    publish, clone, say, _rec = team
+    publish(3, [{"rel": 3, "source": "c" * 40, "published": "2026-12-11", "merges": []}])
+    publish(4)
+    _sh(clone, "fetch", "-q", "--tags")
+    say(3, _sha(clone, 3), own=2)
+    got = updateinfo.check_now()
+    assert got["channel"] == "team" and got["latest"] == 3 and got["error"] == ""
+    assert got["at"] == got["ok_at"] == got["team"]["known_at"]
+    assert got["team"] == {"commit": _sha(clone, 3), "own": 2, "known_at": got["at"], "server": "ok", "server_error": "",
+                           "take": "ok", "take_error": "", "public_commit": ""}
+    assert [e["rel"] for e in got["notes"]] == [3]
+    st = updateinfo.status()
+    assert st["channel"] == "team" and st["latest"]["number"] == 3 and st["newer"] is True and st["team"] == got["team"]
+    assert updateinfo.team_case(2, got) == "early"
+    h = updateinfo.history_public()
+    assert h["latest"] == 3 and [g["rel"] for g in h["groups"]] == [3, 2, 1]            # 공개 r4 는 싣지 않는다
+    assert not any(g["ahead"] for g in h["groups"])
+
+
+def test_team_server_failure_keeps_last_known(team):
+    publish, clone, say, _rec = team
+    publish(3)
+    _sh(clone, "fetch", "-q", "--tags")
+    say(3, _sha(clone, 3))
+    first = updateinfo.check_now(now=time.time() - 60)
+    say(0, code=503)
+    got = updateinfo.check_now()
+    assert (got["latest"], got["team"]["commit"], got["team"]["own"]) == (3, _sha(clone, 3), 3)
+    assert got["team"]["known_at"] == got["ok_at"] == first["at"] != got["at"]
+    assert got["team"]["server"] == "down" and got["error"] == got["team"]["server_error"] == "팀 서버가 오류(503)로 답했다"
+    assert got["team"]["take"] == "ok" and updateinfo.team_case(2, got) == "srvoff-new"
+    say(0, code=401, body={"error": "bad_token"})
+    got = updateinfo.check_now()
+    assert got["latest"] == 3 and got["team"]["server"] == "token" and got["team"]["take"] == ""
+    assert updateinfo.team_case(2, got) == "token" and updateinfo.status()["newer"] is False
+    say(0, body={"login": "a", "install": None})
+    got = updateinfo.check_now()
+    assert got["latest"] is None and got["team"]["server"] == "none" and updateinfo.team_case(2, got) == "unknown"
+
+
+def test_team_cannot_take(team, tmp_path):
+    publish, clone, say, rec = team
+    say(9, "f" * 40)
+    got = updateinfo.check_now()
+    assert got["team"]["take"] == "missing" and updateinfo.status()["newer"] is False
+    publish(3)
+    say(3, "f" * 40)
+    got = updateinfo.check_now()
+    assert got["team"]["take"] == "mismatch" and got["team"]["public_commit"] == _sha(clone, 3)
+    _sh(clone, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    got = updateinfo.check_now()
+    assert got["team"]["take"] == "down" and got["error"] == got["team"]["take_error"] != ""
+    rec.write_text(json.dumps({"src": str(tmp_path / "nowhere"), "channel": "team"}), encoding="utf-8")
+    assert updateinfo.check_now()["team"]["take_error"] == "공개 클론 자리를 모른다"
+
+
+def test_nothing_to_take_does_not_mention_public_repo(team, tmp_path):
+    _p, clone, say, _rec = team
+    _sh(clone, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    for n, case in ((2, "same"), (1, "ahead")):
+        say(n, "f" * 40)
+        got = updateinfo.check_now()
+        assert got["team"]["take"] == "" and got["error"] == "" and updateinfo.team_case(2, got) == case
+    h = updateinfo.history_public()
+    assert h["latest"] == 2 and [(g["rel"], g["ahead"]) for g in h["groups"]] == [(2, True), (1, False)]
+
+
+def test_channel_change_drops_the_old_check(team):
+    publish, clone, say, rec = team
+    publish(3)
+    updateinfo._write_check({"latest": 3, "notes": None, "at": "x", "error": "", "ok_at": "x"})     # 옛 파일 = 공개
+    assert updateinfo.read_check() == {"channel": "team", "latest": None, "notes": None, "at": "", "error": "",
+                                       "ok_at": "", "team": None}
+    assert updateinfo.status()["team"] is None
+    say(2)
+    assert updateinfo.check_now()["latest"] == 2
+    rec.write_text(json.dumps({"src": str(clone), "channel": "public"}), encoding="utf-8")
+    assert updateinfo.read_check()["latest"] is None
+    got = updateinfo.check_now()
+    assert got["channel"] == "public" and got["latest"] == 3 and got["team"] is None
+
+
+def test_note_installed_leaves_team_check_alone(team):
+    publish, clone, _say, _rec = team
+    publish(3)
+    _sh(clone, "fetch", "-q", "--tags")
+    before = updateinfo.check_now()
+    assert updateinfo.note_installed(3) == before == updateinfo.read_check()
+
+
+def test_check_waits_for_the_lock(team, monkeypatch):
+    os.makedirs(updateinfo.state_dir(), exist_ok=True)
+    with open(os.path.join(updateinfo.state_dir(), "check.lock"), "a") as lk:
+        updateinfo.fcntl.flock(lk, updateinfo.fcntl.LOCK_EX)
+        assert updateinfo.check_now()["at"] == ""                                       # 기다리지 않는다
+        monkeypatch.setattr(updateinfo.time, "sleep",
+                            lambda s: updateinfo.fcntl.flock(lk, updateinfo.fcntl.LOCK_UN))
+        assert updateinfo.check_now(wait=True)["latest"] == 2
+
+
+def _chk(latest=97, server="ok", take="", own=None):
+    return {"latest": latest, "team": {"server": server, "take": take, "own": own}}
+
+
+@pytest.mark.parametrize("cur, chk, link, want", [
+    (95, _chk(server="token", take="ok"), "", "token"),
+    (95, _chk(server="down", take="ok"), "token", "token"),
+    (95, _chk(take="ok", own=97), "token", "token"),                # 확인이 통한 뒤에 폐기됐다 — 실패할 단추를 안 세운다
+    (95, _chk(95), "token", "token"),
+    (95, _chk(take="ok"), "blocked", "blocked"),
+    (95, _chk(None), "blocked", "blocked"),
+    (95, _chk(None, server="none"), "", "unknown"),
+    (95, {"latest": None, "team": None}, "", "unknown"),
+    (None, _chk(take="ok"), "", "unknown"),
+    (100, _chk(server="down"), "", "ahead"),
+    (97, _chk(server="down"), "", "srvoff"),
+    (97, _chk(), "behind", "same"),
+    (95, _chk(take="down"), "", "ghoff"),
+    (95, _chk(server="down", take="down"), "", "bothoff"),
+    (95, _chk(take="missing"), "", "missing"),
+    (95, _chk(server="down", take="mismatch"), "", "mismatch"),
+    (95, _chk(server="down", take="ok", own=95), "", "srvoff-new"),
+    (95, _chk(take="ok", own=95), "", "early"),
+    (95, _chk(take="ok", own=97), "", "new"),
+    (95, _chk(take="ok"), "", "new"),
+])
+def test_team_case_table(cur, chk, link, want):
+    assert updateinfo.team_case(cur, chk, link) == want
+
+
+def test_takeable():
+    assert updateinfo.takeable(95, _chk(take="ok")) is True
+    for cur, chk in ((97, _chk(take="ok")), (95, _chk(take="down")), (None, _chk(take="ok")), (95, _chk(None, take="ok")),
+                     (95, {"latest": 97, "team": None})):
+        assert updateinfo.takeable(cur, chk) is False
 
 
 # ── tick 확인 ──────────────────────────────────────────────────────────

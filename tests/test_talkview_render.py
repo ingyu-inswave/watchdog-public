@@ -196,7 +196,7 @@ def test_history_kinds_link_where_the_info_face_does():
     assert "결정 답함 · 첫째 → 가" in h and "결정 답함 · 둘째 → 나" in h
     assert "결과 리포트 5 · 결과" in h and 'href="/issues/9/report/5"' in h and "통과" in h
     assert "1회차 끝남 · " in h and 'href="/issues/12"' in h
-    for ic in ("priority_high", "check_circle", "description", "stop_circle", "label"):
+    for ic in ("priority_high", "check_circle", "description", "stop_circle", "subdirectory_arrow_right"):
         assert f">{ic}</span>" in h
 
 

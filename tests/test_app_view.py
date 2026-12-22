@@ -1,5 +1,7 @@
 """설정 화면 「폰 앱」 카드(이슈 #20594 판 1 Task 6) — 그리기와 `POST /settings/app/off`."""
 import datetime as dt
+import os
+import pathlib
 import re
 
 import pytest
@@ -7,6 +9,8 @@ import pytest
 import app_view
 import applink
 import console
+import config
+import docsections
 import settings_page
 import teamapi
 import tracker
@@ -45,8 +49,8 @@ def _card(conn, **kw):
 def test_empty_says_no_phone_and_how(conn):
     html = _card(conn)
     assert html.startswith('<div class="card" id="sec-app">')
-    assert "아직 이은 폰이 없다" in html and "GitHub 로 로그인하면 이어진다" in html
-    assert "끊기" not in html and "QR" not in html
+    assert "아직 이은 폰이 없다" in html and "GitHub 로 로그인하거나" in html and "QR 을 앱으로 찍으면 이어진다" in html
+    assert "끊기" not in html and "WDAPP1" not in html            # 그림과 코드는 카드를 그릴 때 안 싣는다 — 펼칠 때 부른다
 
 
 def test_row_shows_name_dates_and_receiving(conn):
@@ -66,7 +70,7 @@ def test_last_used_is_relative(conn):
     assert "3시간 전" in _card(conn)
 
 
-@pytest.mark.parametrize("err", ["permit", "gone", "limit", "push", "no_key", "net", "old_server", "size", "relink"])
+@pytest.mark.parametrize("err", ["permit", "gone", "limit", "push", "no_key", "key", "net", "old_server", "size", "relink", "held"])
 def test_every_push_word_has_its_own_plain_reason(conn, err):
     _phone(conn, permit="wdn_a", err=err)
     html = _card(conn)
@@ -232,14 +236,265 @@ def _one(**kw):
     return app_view.settings_card("tk", [{"id": 1, "label": "폰 A", "created": None, "last_at": None, "push": "on", "push_err": "", **kw}])
 
 
+def _li(html):
+    """폰 줄 하나만 — 카드의 「폰 알림」 줄(이 관제소의 길)은 폰 줄의 알림 표지와 따로다."""
+    return re.search(r"<li .*?</li>", html, re.S).group(0)
+
+
 def test_a_silent_phone_has_its_own_icon_and_the_scan_sees_it():
     import icon_scan
-    assert ">notifications<" in _one() and ">notifications_off<" not in _one()
-    assert ">notifications_off<" in _one(push_err="net") and ">notifications<" not in _one(push_err="net")
+    assert ">notifications<" in _li(_one()) and ">notifications_off<" not in _li(_one())
+    assert ">notifications_off<" in _li(_one(push_err="net")) and ">notifications<" not in _li(_one(push_err="net"))
     assert "notifications_off" in icon_scan.scan_sources()                    # 스캔이 못 보면 폰트에서 빠져 글자로 뜬다
 
 
 def test_confirm_takes_no_particle_after_the_name_and_names_the_button():
     html = _one()
     assert "<b>폰 A</b> 을" not in html and "<b>폰 A</b> — 이 폰을 끊는다." in html
-    assert '<button class="app-btn dg" type="submit" aria-label="폰 A 끊기">끊기</button>' in html
+    assert '<button class="app-btn dg" type="submit" aria-label="폰 A 끊기"><span class="msr" aria-hidden="true">link_off</span>끊기</button>' in html
+
+
+# 직접 보내기의 키(판 2 Task 3) — 팀 서버의 키가 없는 것과 가른다
+
+@pytest.mark.parametrize("row,want", [
+    (dict(push="none", push_err="no_key"), "WHY_OWN_KEY"),               # 폰 주소만 있고 이 PC 에 키가 없다
+    (dict(push="none", push_err="push"), "WHY_OWN_KEY"),                 # 앞서 다른 까닭으로 졌고 그 뒤 키가 없어졌다
+    (dict(push="on", way="own", push_err="no_key"), "WHY_KEY_BACK"),     # 키가 돌아왔고 다음 알림이 아직이다
+    (dict(push="none", push_err=""), "WHY_NONE")])
+def test_own_key_reasons(row, want):
+    assert app_view.push_text(row) == ("알림이 안 온다", getattr(app_view, want))
+    assert app_view.push_text(dict(push="none", push_err="key"))[1] == app_view.WHY["key"]
+    for word in ("relink", "held"):
+        assert app_view.push_text(dict(push="none", push_err=word))[1] == app_view.WHY[word]
+    assert app_view.push_text(dict(push="on", way="server", push_err="no_key"))[1] == app_view.WHY["no_key"]
+    assert "이 PC 의 Firebase 키가 없어졌다" in app_view.WHY_OWN_KEY and "팀 서버" not in app_view.WHY_OWN_KEY + app_view.WHY["net"]
+
+
+# ── 폰 잇기(판 2 Task 4) — 장면 12 ────────────────────────────────
+
+OK_JOIN = {"url": "https://192.0.2.5:8097", "mark": "m" * 43, "print": "A3F2 91C0"}
+
+
+def _join(conn, join=OK_JOIN, **kw):
+    return _card(conn, join=join, **kw)
+
+
+def test_join_row_has_a_button_and_a_closed_panel_with_the_scene_12_texts(conn):
+    html = _join(conn)
+    assert "폰 잇기" in html and "QR 띄우기" in html and 'data-app-open' in html
+    assert 'aria-expanded="false"' in html and 'aria-controls="app-panel"' in html
+    assert re.search(r'<div class="app-panel" id="app-panel" data-app-panel hidden>', html)
+    assert "「PC 의 QR 찍기」" in html and "이 그림을 찍는다" in html
+    assert 'role="timer"' in html and "카메라를 못 쓰면 앱에 이것을 적는다" in html
+    for label in ("주소", "코드", "확인 글자"):
+        assert f"<dt>{label}</dt>" in html
+    assert "팀에서 쓰는 관제소는 앱에서 로그인하면 되니 안 해도 된다" in html
+    assert ">qr_code_2<" in html and "새 그림 띄우기" in html and ">그만<" in html
+    assert 'data-token="app-view-token"' in html                       # 펼칠 때 부르는 `POST /api/app/qr` 의 머리값
+
+
+def test_join_panel_is_empty_until_opened(conn):
+    html = _join(conn)
+    assert "WDAPP1" not in html and "<svg" not in html and "https://192.0.2.5:8097" not in html
+
+
+@pytest.mark.parametrize("why,text", [
+    ("long", "관제소 주소가 길어 그림에 다 안 들어간다"),
+    ("loopback", "이 관제소는 이 PC 안에서만 열린다"),
+    ("http", "https 가 아니라 폰이 이을 수 없다"),
+    ("cert", "인증서를 못 읽었다"),
+])
+def test_cannot_link_says_why_and_links_to_the_fixing_section(conn, why, text):
+    html = _join(conn, join={"why": why})
+    assert text in html and ">link_off<" in html
+    assert "data-app-open" not in html and "data-app-panel" not in html          # 못 잇는데 단추를 세우지 않는다
+    m = re.search(r'<a class="app-fix" href="([^"]+)">', html)
+    assert m
+    href = m.group(1)
+    assert href.startswith("/docs/console/deploy.md#")
+    import urllib.parse
+    anchor = urllib.parse.unquote(href.split("#", 1)[1])
+    import docs_page
+    info = docsections.doc_info(os.path.join(docs_page.CONSOLE_DIR, "deploy.md"))
+    assert anchor in {sec.anchor for sec in info.sections}                       # 링크가 가리키는 절이 실제로 있다
+
+
+def test_every_cannot_link_reason_matches_the_server_words():
+    assert set(app_view.JOIN_WHY) == set(applink._WHY) == {"long", "loopback", "http", "cert"}
+
+
+def _push_line(html):
+    return re.search(r'<div class="app-push"[^>]*>(.*?)</div>', html, re.S).group(1)
+
+
+def test_push_line_own_key(conn):
+    _phone(conn, permit="wdn_a")
+    html = _join(conn, own=True)
+    assert "이 PC 가 직접 보낸다" in _push_line(html) and "놓는 방법" not in html
+
+
+def test_push_line_team_server(conn):
+    _phone(conn, permit="wdn_a")
+    line = _push_line(_join(conn, own=False))
+    assert "팀 서버가 보낸다" in line and "놓는 방법" not in line
+
+
+def test_no_text_asks_people_to_get_a_key(conn):
+    """키 파일은 나눠 주지 않는다(설계 5절) — 키가 없는 사람에게는 팀 서버 로그인을 말하고, 키를 구하라는 글이 카드·안내서 어디에도 없다."""
+    note = app_view.push_line([], False)[2]
+    assert "팀 서버에 한 번 로그인" in note and "만든 사람만" in note
+    assert "팀 서버에 로그인" in app_view.WHY_ADDR_ONLY and "만든 사람만" in app_view.WHY_ADDR_ONLY
+    guide = (pathlib.Path(app_view.__file__).parent / "docs" / app_view.KEY_DOC).read_text(encoding="utf-8")
+    assert "나눠 주지 않습니다" in guide and "받은 키" not in guide and "받아" not in guide
+    for text in (note, app_view.WHY["key"], app_view.WHY_OWN_KEY, app_view.WHY_ADDR_ONLY, guide):
+        assert "키를 받" not in text and "키 파일을 받" not in text and "구해" not in text.replace("구하지", "")
+
+
+def test_push_line_neither_says_not_coming_and_links_to_the_key_doc(conn):
+    _phone(conn)
+    html = _join(conn, own=False)
+    line = _push_line(html)
+    assert "알림이 안 온다" in line and ">notifications_off<" in line
+    assert '<a class="app-fix" href="/docs/console/phone-app-key.md">놓는 방법</a>' in line
+
+
+def test_push_line_never_shows_key_content_project_or_account(conn, monkeypatch):
+    _phone(conn, permit="wdn_a")
+    for own in (True, False):
+        html = _join(conn, own=own)
+        for word in ("private_key", "client_email", "project_id", "BEGIN PRIVATE", "firebase-key", "service account", ".iam.gserviceaccount"):
+            assert word not in html
+        assert config.FIREBASE_KEY not in html
+
+
+def test_address_only_phone_without_a_key_says_why_and_what_to_do(conn):
+    """폰 주소만 있고 이 PC 에 키가 없다 — 「주소를 아직 안 알렸다」가 아니라 키를 놓으라고 말한다."""
+    pid = _phone(conn)
+    applink.set_push(conn, pid, "", "", "addr-a")
+    p = applink.phones(conn)[0]
+    assert p["push"] == "none" and p["push_err"] == "" and p["has_addr"] is True
+    assert app_view.push_text(p) == ("알림이 안 온다", app_view.WHY_ADDR_ONLY)
+    assert "키" in app_view.WHY_ADDR_ONLY and app_view.WHY_ADDR_ONLY != app_view.WHY_NONE
+    html = _join(conn, own=False)
+    assert app_view.WHY_ADDR_ONLY in html and "addr-a" not in html
+    assert re.search(r'class="app-why">.*?놓는 방법</a>', html, re.S)             # 할 일 옆에 놓는 방법이 선다
+
+
+def test_phone_without_any_address_keeps_the_old_words(conn):
+    _phone(conn)
+    p = applink.phones(conn)[0]
+    assert p["has_addr"] is False and app_view.push_text(p) == ("알림이 안 온다", app_view.WHY_NONE)
+
+
+def test_phones_do_not_expose_the_address(conn):
+    pid = _phone(conn)
+    applink.set_push(conn, pid, "", "", "addr-secret")
+    assert "addr-secret" not in repr(applink.phones(conn))
+
+
+def test_disconnect_button_has_the_link_off_icon(conn):
+    _phone(conn, permit="wdn_a")
+    assert ">link_off<" in _join(conn)
+
+
+def test_settings_page_passes_the_join_state_and_the_key(conn, monkeypatch):
+    monkeypatch.setattr(applink, "join_info", lambda: {"why": "http"})
+    monkeypatch.setattr(applink, "own_push", lambda: True)
+    html = settings_page._app_card(TOKEN)
+    assert "https 가 아니라 폰이 이을 수 없다" in html and "이 PC 가 직접 보낸다" in html
+    monkeypatch.setattr(applink, "join_info", lambda: dict(OK_JOIN))
+    monkeypatch.setattr(applink, "own_push", lambda: False)
+    html = settings_page._app_card(TOKEN)
+    assert "data-app-open" in html and "알림이 안 온다" in html
+
+
+def test_settings_page_loads_the_script(conn):
+    import ui
+    page = settings_page.render_page(TOKEN)
+    assert ui.APPQR_JS in page
+
+
+def test_the_script_hooks_exist_in_the_card_html(conn):
+    """`web/appqr.js` 가 집는 이름이 카드 꼴에 그대로 있다 — 한쪽만 이름이 바뀌면 이은 폰을 알아보지 못하는데 다른 시험은 초록이다."""
+    import ui
+    pid = _phone(conn)
+    html = _join(conn, own=True)
+    for hook in ("data-app-join", "data-app-open", "data-app-panel", "data-app-qr", "data-app-clock", "data-app-url", "data-app-code", "data-app-print",
+                 "data-app-msg", "data-app-fix", "data-app-again", "data-app-close", "data-app-phones", "data-app-push", "data-app-done", "data-app-done-text"):
+        assert f"[{hook}]" in ui.APPQR_JS, hook                                 # 스크립트가 이 이름을 집는다
+        assert re.search(rf'<[^>]*\b{hook}[\s>=]', html), hook                    # 카드가 이 이름을 단다
+    assert "[data-app-phone]" in ui.APPQR_JS and f'<li class="app-row" data-app-phone="{pid}"' in html.replace("\n", " ")
+    assert "'.app-nm'" in ui.APPQR_JS and re.search(r'data-app-phone="%d".*?class="app-nm"' % pid, html, re.S)
+
+
+def test_open_button_waits_for_the_script_and_a_noscript_line_says_why(conn):
+    """스크립트가 안 돌면 「QR 띄우기」는 아무것도 안 한다 — 단추는 `hidden` 으로 두고 스크립트가 보인다."""
+    import ui
+    html = _join(conn)
+    assert re.search(r'<button [^>]*data-app-open[^>]*\bhidden\b', html)
+    assert "openBtn.hidden = false" in ui.APPQR_JS
+    assert re.search(r'<noscript>.*?QR.*?</noscript>', html)
+
+
+def test_address_only_reason_is_true_for_a_key_that_exists_but_cannot_be_used():
+    assert "없거나" in app_view.WHY_ADDR_ONLY and "쓸 수 없" in app_view.WHY_ADDR_ONLY
+
+
+# ── 쓰면서 확인된 것 ─────────────────────────────────────────────────────────────────────────
+
+MARK_TEXTS = ("알림을 누르면 그 화면이 열린다", "답했거나 본 알림이 폰에서 저절로 사라진다", "하루 뒤에도 로그인이 남아 있다",
+              "QR 로 잇는다", "접힌 알림이 어느 관제소 것인지 말한다")
+
+
+def _text(html):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).strip()
+
+
+def _mark(conn, pid, k, ago):
+    applink.marks(conn, pid, [{"k": k, "at": (NOW - ago).isoformat(timespec="seconds")}])
+
+
+def test_phone_without_marks_says_one_line(conn):
+    _phone(conn, permit="wdn_a")
+    html = _card(conn)
+    assert "쓰면서 확인된 것 — 앱 0.3.1 부터 저절로 적힌다" in _text(html)
+    assert "app-marks" not in html and not any(t in html for t in MARK_TEXTS)
+
+
+def test_marks_fold_counts_and_five_lines(conn):
+    pid = _phone(conn, permit="wdn_a")
+    _mark(conn, pid, "open", dt.timedelta(hours=3))
+    _mark(conn, pid, "stay", dt.timedelta(days=2))
+    _mark(conn, pid, "qr", dt.timedelta(minutes=5))
+    html = _card(conn)
+    box = re.search(r'<details class="app-marks">.*?</details>', html, re.S).group(0)
+    assert _text(re.search(r"<summary[^>]*>.*?</summary>", box, re.S).group(0)) == "쓰면서 확인된 것 3/5"
+    lines = [_text(li) for li in re.findall(r"<li.*?</li>", box, re.S)]
+    assert [line.startswith(t) for line, t in zip(lines, MARK_TEXTS)] == [True] * 5 and len(lines) == 5
+    assert lines[0].endswith("3시간 전") and lines[1].endswith("아직") and lines[4].endswith("아직")
+    assert "저절로 적힌다" not in html and " open" not in box.split(">", 1)[0]
+
+
+def test_marks_and_the_door_know_the_same_words_in_the_same_order():
+    assert tuple(k for k, _text in app_view.MARKS) == applink.MARK_KINDS
+
+
+def test_mark_from_a_fast_phone_clock_reads_as_now(conn):
+    """폰 시계가 5분 안으로 앞서면 앞날이 그대로 적힌다(`applink._seen_at`) — 「4분 후」 가 아니라 「방금」 이다."""
+    pid = _phone(conn, permit="wdn_a")
+    conn.executemany("INSERT INTO app_mark(phone_id,k,first_at,last_at) VALUES(?,?,?,?)",
+                     [(pid, k, at, at) for k, at in (("open", (NOW + dt.timedelta(minutes=4)).isoformat(timespec="seconds")),
+                                                     ("drop", (NOW - dt.timedelta(minutes=4)).isoformat(timespec="seconds")))])
+    lines = [_text(li) for li in re.findall(r"<li.*?</li>", re.search(r'<details class="app-marks">.*?</details>', _card(conn), re.S).group(0), re.S)]
+    assert lines[0].endswith("방금") and lines[1].endswith("4분 전")
+
+
+def test_marks_are_the_phones_own_and_unlinked_phone_leaves(conn):
+    a = _phone(conn, "폰 가", permit="wdn_a")
+    b = _phone(conn, "폰 나", permit="wdn_b")
+    _mark(conn, a, "open", dt.timedelta(hours=1))
+    got = {p["id"]: p["marks"] for p in applink.phones(conn)}
+    assert list(got[a]) == ["open"] and set(got[a]["open"]) == {"first", "last"} and got[b] == {}
+    applink.off(conn, a)
+    assert [p["id"] for p in applink.phones(conn)] == [b] and "app-marks" not in _card(conn)
+    assert conn.execute("SELECT COUNT(*) FROM app_mark").fetchone()[0] == 1          # 행은 남긴다

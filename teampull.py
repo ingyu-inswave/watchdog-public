@@ -59,9 +59,9 @@ def _caught_up(conn):
 
 # ── 페이지 ────────────────────────────────────────────────────────────
 
-def _page(conn, after, seen=None, *, quiet=False, now=None):
+def _page(conn, after, seen=None, *, held=None, quiet=False, now=None):
     """`after` 다음 한 페이지를 받아 넣는다 → 응답 사전, 실패면 None(까닭은 `on_http_fail` 이 설정에 적었다).
-    `quiet` 면 넣은 뒤 할 일에서 `fetch` 만 남긴다(첫 따라잡기)."""
+    `quiet` 면 넣은 뒤 할 일에서 `fetch` 만 남긴다(첫 따라잡기). `seen`·`held` 는 다시 받기(`resync`)가 모으는 것이다(`teamapply.Ctx`)."""
     code, body, _h = teamsync.api(conn, "GET", "/changes", query={"after": after, "limit": PAGE},
                                   timeout=teamsync.JSON_TIMEOUT)
     if code != 200:
@@ -70,7 +70,7 @@ def _page(conn, after, seen=None, *, quiet=False, now=None):
     if not isinstance(body, dict) or not isinstance(body.get("changes"), list):
         _warn("받기 응답 꼴이 틀렸다", repr(body)[:200])
         return None
-    ctx = teamapply.Ctx(ranges=teamrange.ranges_of(conn), me=teamsync.login(conn), after=[], seen=seen)
+    ctx = teamapply.Ctx(ranges=teamrange.ranges_of(conn), me=teamsync.login(conn), after=[], seen=seen, held=held)
     try:
         with teamschema.applying(conn, f"pull:{after}"):          # BEGIN IMMEDIATE … COMMIT
             teamsync.refuse_if_left(conn)                         # 떠난 뒤 온 페이지는 지운 행을 되살린다(판 5 결함 3)
@@ -123,20 +123,20 @@ def _notify_apply_fail(conn, after, exc):
         _warn("알림 실패", repr(e))
 
 
-def _pages(conn, after, seen=None, *, quiet=False, now=None):
-    """`more` 가 거짓일 때까지 → (넣은 변경 수, 끝까지 받았나)."""
+def _pages(conn, after, seen=None, *, held=None, quiet=False, now=None):
+    """`more` 가 거짓일 때까지 → (넣은 변경 수, 끝까지 받았나, 받은 데까지의 순번)."""
     n = 0
     while True:
-        body = _page(conn, after, seen, quiet=quiet, now=now)
+        body = _page(conn, after, seen, held=held, quiet=quiet, now=now)
         if body is None:
-            return n, False
+            return n, False, after
         n += len(body["changes"])
         nxt = int(body["next"])
         if not body.get("more"):
-            return n, True
+            return n, True, nxt
         if nxt <= after:
             _warn(f"받기 커서가 나아가지 않는다(after={after}, next={nxt}) — 이번 받기를 멈춘다")
-            return n, False
+            return n, False, after
         after = nxt
 
 
@@ -144,7 +144,7 @@ def pull_once(conn, *, now=None):
     """`team.cursor` 다음부터 `more` 가 거짓일 때까지 받는다 → 넣은 변경 수. 다 받았으면 `team.last_pull` 을 적고
     끊김 표시를 지우고, 첫 따라잡기였으면 `team.caught_up='1'` 을 세운다."""
     quiet = not _caught_up(conn)
-    n, done = _pages(conn, int(teamsync.setting(conn, "team.cursor") or 0), quiet=quiet, now=now)
+    n, done, _at = _pages(conn, int(teamsync.setting(conn, "team.cursor") or 0), quiet=quiet, now=now)
     if done:
         teamsync.set_setting(conn, "team.last_pull", teamsync.now_str(now))
         if quiet:
@@ -242,16 +242,20 @@ def _drop_unseen_asks(conn, seen):
 
 def resync(conn, *, now=None):
     """커서 0 부터 모두 덮어 받는다(보내기는 `team.resync='1'` 동안 쉰다) → 서버에 없는 팀 기록(`team.orphans` 에도
-    적는다). 받지 못한 팀 작업 사본은 걷는다(`_drop_unseen_tjobs`). 도중에 끊기면 None — 표시가 남아 다음 바퀴가 다시 한다. 따라잡은 사본이면 새 것을 알리고, 아직 첫
+    적는다). 받지 못한 팀 작업 사본은 걷는다(`_drop_unseen_tjobs`). 팀 기본값·잠금은 받는 동안 고치지 않고 모아 두었다가 끝에서 한 번에 바꾼다
+    (`teamset.swap`, 이슈 #20575) — 쪽 사이나 끊긴 자리에서 이미 풀린 옛 잠금이 듣지 않게. 도중에 끊기면 None — 표시가 남아 다음 바퀴가 다시 한다. 따라잡은 사본이면 새 것을 알리고, 아직 첫
     따라잡기 중이면 그때처럼 조용히 넣는다(`team.caught_up` 은 건드리지 않는다)."""
+    import teamset  # 함수 안 — 맨 위는 뿌리 모듈만
     teamsync.set_setting(conn, "team.cursor", "0")
-    seen = set()
-    _n, done = _pages(conn, 0, seen, quiet=not _caught_up(conn), now=now)
+    teamsync._clear(conn, teamset.HEAD_KEY)                  # 사본의 순번은 앞 세대 것이다 — 그 사이의 10분 채우기가 견주지 않고 갈아 끼운다
+    seen, held = set(), {}
+    _n, done, last = _pages(conn, 0, seen, held=held, quiet=not _caught_up(conn), now=now)
     if not done:
         return None
     orphans = _orphans(conn, seen)
     _drop_unseen_tjobs(conn, seen)
     _drop_unseen_asks(conn, seen)
+    teamset.swap(conn, held, last)                           # 팀 기본값·잠금 사본(이슈 #20575) — 오지 않은 칸도 걷는다
     teamsync.set_setting(conn, "team.orphans", json.dumps(orphans, ensure_ascii=False))
     teamsync.set_setting(conn, "team.last_pull", teamsync.now_str(now))
     teamsync._clear(conn, "team.resync")

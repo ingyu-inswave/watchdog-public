@@ -23,6 +23,16 @@ html.iw-doc #sessionchat.talk[data-place]>.hd:not(.tkf1)>.tk-win{display:inline-
 /* 메뉴가 열린 행 — 무엇에 하는 동작인지(판단 56) */
 #pc .pc-row.mo{background:var(--surface-2);box-shadow:inset 0 0 0 2px var(--accent)}
 #pc .pc-row:focus-visible{outline-offset:-2px}
+/* 마우스를 올린 행 끝의 보관·되돌리기 단추(이슈 #20618) — 시각 자리에 선다. 터치에는 없다(왼쪽 밀기가 그 몫이다) */
+#pc .pc-qa{display:none;position:absolute;top:50%;right:8px;width:32px;height:32px;margin:0;padding:0;transform:translateY(-50%);place-items:center;
+  border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);cursor:pointer}
+@media (hover:hover) and (pointer:fine){
+  #pc .pc-rw:not(.po-on):hover>.pc-qa{display:grid}
+  #pc .pc-qa:hover{background:var(--sel-bg)}
+  #pc .pc-rw:hover>.pc-row:has(+.pc-qa){padding-right:48px}
+  #pc .pc-rw:hover>.pc-row:has(+.pc-qa) .pc-tm{display:none}
+}
+.pc-pan .pc-mi.risk,.pc-pan .pc-mi.risk>.msr{color:var(--danger)}
 .pc-rm hr{height:0;margin:8px 0;border:0;border-top:1px solid var(--border)}
 .pc-rm .pc-sh b{overflow-wrap:anywhere}
 .pc-rm .pc-mi{box-sizing:border-box;text-decoration:none}

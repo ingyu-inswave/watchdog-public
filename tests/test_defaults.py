@@ -29,7 +29,9 @@ def _set(**kv):
 def test_factory_launch_equals_todays_literals():
     """행이 없을 때 발사 폼·run_claude 가 받던 리터럴 그대로다(바이트 동일)."""
     assert defaults.factory("launch") == {
-        "launch.mode": "do",
+        # 방향(이슈 #20611) — 「공장값 = 오늘 동작」의 예외다. 새로 설치한 관제소는 머지 전에 승인을 받고, 이미 쓰던
+        # 관제소는 이행이 `do` 를 적어 오늘 동작을 지킨다(`tests/test_launchmode.py`).
+        "launch.mode": "review", "launch.auto_mode": "same", "launch.spawn_mode": "same",
         "launch.model": "opus", "launch.effort": "-", "launch.perm_mode": "-",
         # 회차 성격 갈래(이슈 #20336) — 「물려받기」는 칸을 건너뛰어 오늘 고르는 값과 같다.
         "launch.next_model": "inherit", "launch.next_effort": "inherit",
@@ -46,6 +48,9 @@ def test_factory_launch_equals_todays_literals():
         # 처리량 단계(이슈 #20511 판 2) — 「공장값 = 오늘 동작」의 예외다. 계정 스냅숏이 없는 관제소(공개판)에서는 자동이 늘
         # 보통이라 두 상한이 기준값 그대로고, 있는 관제소에서는 여유에 따라 오르내린다(결정 20511.1).
         "launch.pace": "auto", "launch.pace_room": "0.5",
+        # 단계마다의 동시 수(이슈 #20610) — 안 정함이 오늘 셈(낮음 절반, 높음 두 배에 6까지) 그대로다.
+        "launch.queue_low": 0, "launch.queue_high": 0, "launch.spawn_low": 0, "launch.spawn_high": 0,
+        "launch.high_open": "none",
         # 팀 이슈 자동 발사(이슈 #20524) — 켬이 오늘 동작이다(저장소 안 묶인 팀 이슈 건너뛰기는 설정과 상관없이 선다).
         "launch.team_auto": True,
         # 계정 여유 기준(이슈 #20259) — 「공장값 = 오늘 동작」의 첫 예외다. 계정 스냅숏이 없는 관제소(공개판)에서는
@@ -215,16 +220,16 @@ def test_int_setting_is_judged_by_its_own_range():
     중 실측한 결함이다. 보기(선택지)는 화면 제안이고 받는 값은 폭이다."""
     assert defaults.SPAWN_CAP_CHOICES == (1, 2, 3, 4)
     assert defaults.choices("launch.spawn_cap") == (1, 2, 3, 4)
-    assert defaults.bounds("launch.spawn_cap") == (1, 10, 1)
+    assert defaults.bounds("launch.spawn_cap") == (1, 50, 1)
     assert defaults.coerce("launch.spawn_cap", "3") == 3
     assert defaults.coerce("launch.spawn_cap", "1") == 1
     assert defaults.coerce("launch.spawn_cap", "9") == 9          # 보기 밖, 폭 안
-    assert defaults.coerce("launch.spawn_cap", "40") == 2
+    assert defaults.coerce("launch.spawn_cap", "60") == 2
     assert defaults.coerce("launch.spawn_cap", "0") == 2
     assert defaults.coerce("launch.spawn_cap", "x") == 2
     assert defaults.coerce("launch.spawn_cap", None) == 2
     assert defaults.accepts("launch.spawn_cap", "4") and defaults.accepts("launch.spawn_cap", "9")
-    assert not defaults.accepts("launch.spawn_cap", "40")
+    assert not defaults.accepts("launch.spawn_cap", "60")
     # 컨텍스트 칸은 parse_ctx 와 같은 결과
     assert defaults.coerce("launch.spawn_ctx_max", "60") == 60
     assert defaults.coerce("launch.spawn_ctx_max", "55") == 55
@@ -239,11 +244,11 @@ def test_queue_cap_is_zero_to_five_and_zero_means_off():
     assert defaults.choices("launch.queue_cap") == defaults.QUEUE_CAP_CHOICES == (0, 1, 2, 3, 4, 5)
     assert defaults.coerce("launch.queue_cap", "0") == 0
     assert defaults.coerce("launch.queue_cap", "5") == 5
-    assert defaults.coerce("launch.queue_cap", "6") == 6          # 보기 밖, 폭(0~10) 안 — 이슈 #20252
-    assert defaults.coerce("launch.queue_cap", "11") == 3
+    assert defaults.coerce("launch.queue_cap", "6") == 6          # 보기 밖, 폭(0~50) 안 — 이슈 #20252
+    assert defaults.coerce("launch.queue_cap", "51") == 3
     assert defaults.coerce("launch.queue_cap", None) == 3
     assert defaults.accepts("launch.queue_cap", "0")
-    assert not defaults.accepts("launch.queue_cap", "11")
+    assert not defaults.accepts("launch.queue_cap", "51")
 
 
 def test_spawn_selects_share_the_launch_option_lists():
@@ -489,6 +494,16 @@ def test_search_find_list_screens_are_off_by_default():
     assert tuple(defaults.keys("search"))[-3:] == ("search.find.todos", "search.find.merge", "search.find.live")
 
 
+def test_level_number_specs_registered():
+    """단계마다의 동시 수 넷(이슈 #20610) — 직접 적는 수이고 0 은 안 정함(공장값). 끝은 안전 막이 상수이고 두 기준값의 끝과 같다."""
+    assert defaults.LEVEL_CAP_MAX == 50
+    for k in ("launch.queue_low", "launch.queue_high", "launch.spawn_low", "launch.spawn_high"):
+        assert defaults.bounds(k) == (0, 50, 1) and defaults.coerce(k, None) == 0
+        assert defaults.accepts(k, "0") and defaults.accepts(k, "37") and not defaults.accepts(k, "51")
+        assert defaults.coerce(k, "37") == 37 and defaults.coerce(k, "99") == 0
+    assert defaults.bounds("launch.queue_cap") == (0, 50, 1) and defaults.bounds("launch.spawn_cap") == (1, 50, 1)
+
+
 def test_pace_specs_registered():
     """처리량 단계 두 키(이슈 #20511 판 2, 판단 25·39) — 저장 값·공장값·거절, 자리는 두 상한 밑·계정 여유 기준 위(판단 24)."""
     assert defaults.choices("launch.pace") == ("auto", "stop", "low", "mid", "high")
@@ -496,7 +511,9 @@ def test_pace_specs_registered():
     assert defaults.coerce("launch.pace", None) == "auto" and defaults.coerce("launch.pace", "fast") == "auto"
     assert defaults.coerce("launch.pace_room", None) == "0.5" and not defaults.accepts("launch.pace_room", "0.9")
     keys = defaults.keys("launch")
-    assert keys.index("launch.queue_cap") + 1 == keys.index("launch.pace") == keys.index("launch.pace_room") - 1
+    i = keys.index("launch.pace")
+    assert keys[i - 1:i + 7] == ("launch.queue_cap", "launch.pace", "launch.queue_low", "launch.queue_high", "launch.spawn_low",
+                                 "launch.spawn_high", "launch.high_open", "launch.pace_room")               # 단계마다의 수는 단계 바로 밑(이슈 #20610)
     assert keys.index("launch.pace_room") + 1 == keys.index("launch.acct_floor")
     assert "처리량 단계가 이 값을 기준으로 늘이고 줄인다" in defaults.spec("launch.spawn_cap").help
     assert "처리량 단계가 이 값을 기준으로 늘이고 줄인다" in defaults.spec("launch.queue_cap").help

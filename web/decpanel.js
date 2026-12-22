@@ -40,6 +40,8 @@
     }else if(kind==='opt'){
       var o=get(entries,p+'opt');
       if(o){s.picked=1;s.fields.opt=o;if(sug!==o)s.changed=true;}
+      /* 승인 카드의 「고칠 곳을 적는다」(이슈 #20611, m.fix) — 「글 덧붙이기」 글이나 파일이 없으면 아직 고르는 중이다(deccard.js `pick`) */
+      if(o&&m.fix&&o===m.fix&&!(get(entries,'note')||'').trim()&&!s.imgs){s.need=true;s.picked=0;}
     }else{
       var t=(get(entries,p+'text')||'').trim();s.text=!!t;s.fields.text=t;
     }
@@ -69,6 +71,7 @@
     if(blocks.length===1){
       var b=blocks[0];
       if(b.sq)return {text:'현 상태 유지로 답하기',disabled:false};
+      if(b.need)return {text:'고칠 곳을 적는다',disabled:true};
       if(b.imgs>0)return photoMode(b)==='free'?{text:'글·파일로 답하기',disabled:false}
                                               :{text:'고른 대로 답하기'+(b.n>1?' (물음 '+b.n+')':''),disabled:false};
       if(b.kind==='free')return {text:'답 보내기',disabled:!b.text};
@@ -147,7 +150,7 @@
     var ph=PICS?PICS.get(form):null;
     return [].map.call(form.querySelectorAll('fieldset.dp-d'),function(f){
       var did=f.getAttribute('data-did'),q=ph&&ph[did],X=window.esqDecSend;
-      return {did:did,kind:f.getAttribute('data-kind'),sug:f.getAttribute('data-sug')||'',sq:f.getAttribute('data-sq')||'',
+      return {did:did,fix:f.getAttribute('data-fix')||'',kind:f.getAttribute('data-kind'),sug:f.getAttribute('data-sug')||'',sq:f.getAttribute('data-sq')||'',
               nq:+f.getAttribute('data-nq')||1,parked:f.hasAttribute('data-parked'),el:f,
               imgs:q?q.imgs.length:0,got:q&&X?X.gotText(pfiles(q)):'',failed:!!(q&&q.failed),sending:!!(q&&q.sending),touched:f.hasAttribute('data-touched'),
               over:!!(q&&q.imgs.length&&X&&X.overText(pfiles(q),X.limitsOf(f.querySelector('[data-dp-tray]'))))};
@@ -183,6 +186,7 @@
       else if(m.kind==='free'){if(b.text)heads.push(b.fields.text);}
       else [].forEach.call(m.el.querySelectorAll('input[type=radio]'),function(r){if(r.checked)heads.push(r.getAttribute('data-head')||'');});
       var got=heads.length?heads.map(function(h){return '<b>'+esc(h)+'</b>';}).join(' · '):'고른 보기 없음';
+      if(b.need&&!many)got+=' — 고칠 곳을 적어야 나간다';
       /* 그림이 붙은 블록 — 「보기 대신」이면 고른 보기 대신 글·파일, 「덧붙임」이면 고른 보기에 붙인 것(`b.got` — 「그림 n장 · 파일 m개」)을 덧붙인다 */
       if(b.imgs>0)got=(photoMode(b)==='free'?'<b>글·파일</b>':got)+' · '+b.got;
       if(!many){go.push(got);return;}
@@ -213,6 +217,21 @@
     var d=c.closest('fieldset.dp-d');
     if(d)[].forEach.call(d.querySelectorAll('.dp-q:not(.dp-or):not(.dp-pics)'),function(q){q.classList.toggle('off',!!c.checked);});
   }
+  /* 「고칠 곳을 적는다」 가 켜진 동안 「글 덧붙이기」 가 고칠 곳 칸이다 — 고른 그 손에 접이를 펴고 초점을 준다. 화살표 키로 보기를 훑는
+     중이면 초점은 두고 펴기만 한다 */
+  var arrowed=false;
+  document.addEventListener('keydown',function(e){arrowed=/^Arrow/.test(e.key||'');},true);
+  document.addEventListener('pointerdown',function(){arrowed=false;},true);
+  function toFix(t,form){
+    var ta=form.querySelector('textarea[name=note]');if(!ta)return;
+    var on=[].some.call(form.querySelectorAll('fieldset.dp-d[data-fix]'),function(f){
+      var c=f.querySelector('input[type=radio]:checked');return !!c&&c.value===f.getAttribute('data-fix');});
+    ta.placeholder=on?'고칠 곳':'';
+    var b=t.closest('fieldset.dp-d');
+    if(!on||!t.checked||!b||t.value!==b.getAttribute('data-fix'))return;
+    ta.closest('details').open=true;
+    if(!arrowed)ta.focus();
+  }
   function touched(e){
     var t=e.target,form=t&&t.closest&&t.closest('form.dp');if(!form)return;
     var key=form.getAttribute('data-dkey');if(!key)return;
@@ -226,6 +245,7 @@
     /* 현 상태 유지를 켜면 그 결정의 다른 물음을 흐린다(판단 38·39) */
     if(t.name&&/_sq$/.test(t.name))dim(t);
     refresh(form);
+    if(e.type==='change'&&t.type==='radio')toFix(t,form);
     /* 보기를 바꾸면 그림 블록의 갈래 한 줄이 바뀐다 */
     var ph=PICS&&PICS.get(form);if(ph)Object.keys(ph).forEach(function(d){paintPics(form,d);});
   }

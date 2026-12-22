@@ -196,6 +196,18 @@ def test_send_mark_capture_failure_still_sends_the_text(conn):
     assert tracker.files_for(conn, iid) == [] and "첨부 이미지" not in posted[0][1]
 
 
+def test_send_mark_never_retakes_the_picture_the_person_took_out(conn):
+    """팀원 콘솔의 「그림 빼기」(이슈 #20568 판 4) — 서버가 그 자리를 도로 찍어 붙이면 뺀 화면이 팀 첨부로 간다. 못 찍은 자리는 지금처럼 찍는다."""
+    iid = sd.issue_with_session(conn)
+    seen, capture = _cap()
+    place = {"n": 1, "kind": "el", "selector": "#a", "excerpt": "", "rect": None, "note": "", "pic": "", "nopic": "user"}
+    code, obj, posted = _send_mark(conn, iid, _mark(places=[place]), agents=sd.live(), capture=capture)
+    assert code == 200 and obj["shot"] == "none" and seen == [] and tracker.files_for(conn, iid) == []
+    assert "그림 없음(사람이 뺐다)" in posted[0][1] and "찍어 붙였다" not in posted[0][1]
+    code, obj, _ = _send_mark(conn, iid, _mark(places=[{**place, "nopic": "fail"}]), agents=sd.live(), capture=capture)
+    assert code == 200 and obj["shot"] == "spot" and len(seen) == 1
+
+
 def test_send_mark_fallback_sends_viewport_and_says_so(conn):
     iid = sd.issue_with_session(conn)
     _seen, capture = _cap("fallback")

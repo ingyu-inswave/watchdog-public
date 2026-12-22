@@ -561,8 +561,8 @@ def test_js_update_result_statuses():
     """판단 22 — 맨 위 다섯 상태 수, 표 넷 열(폰은 두 줄 행), 상태 = 색 + 아이콘 + 글. 출력 있는 행마다 접힌 「<이름> — git 출력」."""
     src = _src(JS)
     ic = _fn(src, "updIcon")
-    for st, name in (("updated", "check_circle"), ("up-to-date", "remove"), ("ahead", "arrow_upward"),
-                     ("diverged", "call_split")):
+    for st, name in (("updated", "check_circle"), ("up-to-date", "remove"), ("ahead", "upload"),
+                     ("diverged", "swap_vert")):
         assert f"if (st === '{st}') return icon('{name}', 's16');" in ic, st
     assert "return icon('skip_next', 's16');" in ic                  # 건너뜀과 모르는 상태
     assert "updated: '올림', 'up-to-date': '이미 최신', ahead: '앞섬', diverged: '갈라짐', skipped: '건너뜀'" in src

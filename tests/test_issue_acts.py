@@ -125,17 +125,17 @@ def test_go_marks_the_main_button_of_the_line():
     assert out.index("고치기") < out.index('<div class="go">') and "고치기</button>" in out.split('<div class="go">')[0]
 
 
-def test_go_falls_back_to_first_button_and_call_split():
+def test_go_falls_back_to_first_button_and_flag():
     again = f'<a class="btn sm ghost nx-b" data-dg-again href="/issues/5?fresh=1#launch">{ui.icon("sync")} 다시 확인</a>'
     out = nv.mark_go(_line(again))
     assert nv.go_act(out) == ("다시 확인", "sync")
-    # 아이콘이 다른 칸과 겹치거나 없으면 call_split
+    # 아이콘이 다른 칸과 겹치거나 없으면 flag
     talk_only = f'<a class="btn sm ghost nx-b sec" href="/issues/5/talk">{ui.icon("forum")} 대화 보기</a>'
     assert nv.go_act(nv.mark_go(_line(talk_only))) is None                     # 대화로 가는 것뿐이면 칸이 없다
     clash = f'<a class="btn sm" data-nav-main href="/x">{ui.icon("edit")} 리포트 열기</a>'
-    assert nv.go_act(nv.mark_go(_line(clash))) == ("리포트 열기", "call_split")
+    assert nv.go_act(nv.mark_go(_line(clash))) == ("리포트 열기", "flag")
     bare = '<a class="btn sm ghost nx-b sec" href="/x" data-remeasure="/y">다시 재기</a>'
-    assert nv.go_act(nv.mark_go(_line(bare))) == ("다시 재기", "call_split")
+    assert nv.go_act(nv.mark_go(_line(bare))) == ("다시 재기", "flag")
     locked = f'<form><button type="submit" class="btn sm rk-lock" disabled title="t">{ui.icon("play_arrow")} 띄우기</button></form>'
     assert nv.go_act(nv.mark_go(_line(locked))) is None                        # 잠긴 단추는 누를 수 없다
     assert nv.go_act(nv.mark_go(_line(""))) is None and nv.mark_go(_line("")) == _line("")

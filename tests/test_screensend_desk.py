@@ -32,8 +32,12 @@ async function shell(opt = {}) {
   x.add = async (url, how = 'link') => { const id = await page.evaluate(([u, h]) => wdDesk.open(u, h), [url, how]); await x.idle(); return id; };
   x.go = (id) => page.click(`#desk-strip [role=tab][data-id="${id}"]`);
   x.pill = (id) => page.evaluate((i) => (document.querySelector(`#desk-strip [data-id="${i}"] .dst`) || {}).textContent || '', id);
-  /* 사람이 닫는다 — 물으면 그 글, 안 물었으면 빈 글 */
-  x.shut = async (id) => { await page.click(`#desk-strip [data-id="${id}"] .x`); return page.evaluate(() => (document.querySelector('#desk-ask[open] p') || { textContent: '' }).textContent); };
+  /* 사람이 닫는다 — 물으면 그 글, 안 물었으면 빈 글. 그 탭을 먼저 다 보이게 넘기고 「n ›」 이 ✕ 위에서 걷힌 뒤에 누른다. 넘기기를 `click` 에 맡기면
+     ✕ 만 줄 끝에 맞춰 서서, 누름과 뗌 사이에 「1 ›」 이 그 위로 올라와 닫기가 안 눌린다(이슈 #20614) */
+  x.shut = async (id) => {
+    await page.evaluate((i) => document.querySelector(`#desk-strip [data-id="${i}"]`).scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'instant' }), id);
+    await page.waitForFunction((i) => { const b = document.querySelector(`#desk-strip [data-id="${i}"] .x`), q = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2)); }, id);
+    await page.click(`#desk-strip [data-id="${id}"] .x`); return page.evaluate(() => (document.querySelector('#desk-ask[open] p') || { textContent: '' }).textContent); };
   x.up = (f) => f.waitForFunction(() => wdScreenSend.isOpen() && !document.querySelector('.ss .spin') && !document.querySelector('.ss-box').getAnimations().length);
   x.isUp = (f) => f.evaluate(() => wdScreenSend.isOpen());
   x.esc = async (f) => { await f.focus('.ss textarea'); await page.keyboard.press('Escape'); };

@@ -309,7 +309,7 @@ def _remote_row(rm, r, view, *, mine=False, back="/o", new_tab=False, lead="", s
                f'title="지금 원격 보기 그대로 code-server 를 연다(바꾸지 않는다)">{ui.icon("open_in_new") if sheet else ""}code-server 에서 열기</a>')
     else:
         btn = remoteview.switch_form(key, r.name, r.sha, back, label="원격 보기 바꿔 열기", new_tab=new_tab,
-                                     ic="sync" if sheet else "")
+                                     ic="swap_horiz" if sheet else "")
     chg = _changes(key, r.name)
     tip = "변경 화면 — 본 뒤 올라온 파일부터. 원격 보기는 그대로다"
     mark = f' data-lsheet="{ui.esc(key)}:{ui.esc(r.name)}"' if sheet else ""

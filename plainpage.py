@@ -109,7 +109,16 @@ def _row(r, *, q, sel, now, day):
             + f'><span class="pc-ic {tone}">{ic}</span><span class="pc-mid"><span class="pc-t">'
             + (f'<span class="pc-pin">{ui.icon("push_pin")}</span>' if r.pinned else "") + f'{_mark(r.title, q)}</span>'
             f'<span class="pc-u"><span class="pc-s">{" · ".join(sub)}</span><span class="pc-tm num">{ui.esc(_time(r.at, now, day))}</span>'
-            "</span></span></a></div>")
+            "</span></span></a>" + _quick(r) + "</div>")
+
+
+def _quick(r):
+    """마우스를 올린 행 끝의 단추 하나 — 보관, 보관함에서는 되돌리기(이슈 #20618). 할 수 없는 행에는 없다(까닭은 행 메뉴가 말한다). 터치에서는
+    CSS 가 감추고(밀기가 그 몫이다), 키보드는 행 메뉴(`.`)로 가므로 Tab 차례에 넣지 않는다."""
+    op, icon, label = ("unarchive", "undo", "목록으로 되돌리기") if r.archived else ("archive", "inventory_2", "보관")
+    if not (r.archived or r.can_archive):
+        return ""
+    return f'<button type="button" class="pc-qa" tabindex="-1" data-pc-quick="{op}" aria-label="{label}" title="{label}">{ui.icon(icon)}</button>'
 
 
 def _group(name, rows, *, q, sel, now):
@@ -214,8 +223,8 @@ def _stale():
 
 def _rowmenu():
     """행 메뉴의 몸(시안 장면 `row`) — `web/plainrow.js` 가 떠서 그 행에 맞지 않는 줄을 빼고 이름·번호를 채운다. 폰은 「새 창」 줄이 없다(CSS)."""
-    def it(op, icon, label, more="", fill=False):
-        return (f'<button type="button" class="pc-mi" role="menuitem" data-pc-op="{op}">{ui.icon(icon, fill=fill)}<span class="pc-l">{label}</span>{more}</button>')
+    def it(op, icon, label, more="", fill=False, cls=""):
+        return (f'<button type="button" class="pc-mi{cls}" role="menuitem" data-pc-op="{op}">{ui.icon(icon, fill=fill)}<span class="pc-l">{label}</span>{more}</button>')
     t = "<kbd>t</kbd>" if ui.hotkeys_on() else ""
     return ('<template id="pc-rowmenu"><div class="pc-sh"><b data-pc-rt></b><span class="c-mut" data-pc-rs></span></div>'
             '<div class="pc-mis" role="menu" aria-label="이 대화">'
@@ -223,6 +232,7 @@ def _rowmenu():
             + it("adopt", "chat", "대화로 열기") + it("promote", "add_task", "이슈로 바꾸기") + it("place", "source", "폴더 바꾸기")
             + f'<a class="pc-mi" role="menuitem" data-pc-win href="{ui.esc(ui.addr(PATH + "/0"))}?chrome=0">{ui.icon("open_in_new")}<span class="pc-l">새 창으로 열기</span></a>'
             + '<hr>' + it("archive", "inventory_2", "보관", '<span class="c-mut" data-pc-why></span>') + it("unarchive", "undo", "목록으로 되돌리기")
+            + it("delete", "delete", "지우기", cls=" risk")
             + '<hr></div><div class="pc-sh c-mut num" data-pc-num>번호 #<span data-pc-rn></span> — 커밋과 머지 큐에 남는 번호</div></template>')
 
 

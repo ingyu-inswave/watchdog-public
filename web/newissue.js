@@ -129,17 +129,19 @@
     var MAXF = +F.getAttribute('data-max-file'), MAXT = +F.getAttribute('data-max-total'), MAXN = +F.getAttribute('data-max-n');
     var NOTE_MAX = +F.getAttribute('data-note-max') || 200;
     var PRE = F.getAttribute('data-ni-preset'), preset = PRE !== null, PC = F.hasAttribute('data-ni-pc');
+    var FAC = !!$('input[name=factory]');      /* 공장값 바꾸기 채운 창(#20509) — 보던 화면 표지를 일반 새 이슈와 따로 둔다(꺼진 체크가 옮지 않게) */
+    var KWF = FAC ? KW + '-factory' : KW;
     var KEYS = draftKeys(PRE, T.defaultValue), KD = KEYS[0], KF = KEYS[1];
     var files = [];          /* {f, name, size, url, note, up, why} — up: 올림, why: 서버가 못 올린 사유 */
     var mode = 'edit';       /* edit · sending · fail(첨부 실패 — 이슈 있음) · lfail(띄우기 실패) · net(답 없음) */
-    var want = '', iid = 0, lastAct = '', home = '', composing = false, sentWhere = false, metaText = meta ? meta.textContent : '';
+    var want = '', iid = 0, lastAct = '', home = '', composing = false, taken = false, sentWhere = false, metaText = meta ? meta.textContent : '';
     var marks = doc.createElement('div'), done = doc.createElement('p');
     marks.className = 'ni-marks'; done.className = 'ni-done'; done.hidden = true;
     if (body) { body.insertBefore(done, body.firstChild); body.insertBefore(marks, body.firstChild); }
     /* 접이 둘은 JS 쪽에서 누름 단추로 — 폼의 submit 단추는 채운 단추 하나다(Ctrl+Enter·암묵 제출이 그것만 누른다) */
     F.querySelectorAll('.ni-fb button').forEach(function(b){ b.type = 'button'; });
     var d0 = preset || !T.value ? ss(KD) : ''; if (d0) T.value = d0;
-    if (whereC) { var w0 = ssJson(KW); if (w0 && w0.off) whereC.checked = false; }
+    if (whereC) { var w0 = ssJson(KWF); if (w0 && w0.off) whereC.checked = false; }
 
     function token(){ var t = F.querySelector('input[name=token]'); return t ? t.value : ''; }
     function back(){ var t = F.querySelector('input[name=back]'); return t ? t.value : ''; }
@@ -154,7 +156,7 @@
       if (env && env.base && path.indexOf(env.base + '/') === 0) path = path.slice(env.base.length);
       return {path: String(path).slice(0, 300), title: String(title).replace(/\s+/g, ' ').trim().slice(0, 120)};
     }
-    function whereOf(){ var w = ssJson(KW); return w && w.path ? w : screenNow(); }
+    function whereOf(){ var w = ssJson(KWF); return w && w.path ? w : screenNow(); }
     function whereShown(){ return !!whereC && !/^\/issues(?:[?#]|$)/.test(whereOf().path); }
     function whereOn(){ return whereShown() && whereC.checked && !whereC.disabled; }
     function drawWhere(){
@@ -256,7 +258,7 @@
     function clearDraft(){
       files.forEach(function(x){ if (x.url) try { URL.revokeObjectURL(x.url); } catch (e) {} });
       files = []; T.value = ''; T.readOnly = false; iid = 0; want = ''; mode = 'edit'; say(''); drawSteps(null);
-      ss(KD, null); ss(KF, null); ss(KW, null);
+      ss(KD, null); ss(KF, null); ss(KWF, null);
       if (whereC) whereC.checked = whereC.defaultChecked;
       /* 프로젝트 체크도 푼다 — 남으면 다음 이슈가 말없이 팀 이슈가 된다(서버에 지우기가 없다) */
       Array.prototype.forEach.call(F.querySelectorAll('input[name="project"]'), function(c){ c.checked = false; });
@@ -283,6 +285,13 @@
           return r.json().catch(function(){ if (r.status >= 400 && r.status < 500) return {ok: false, why: '담지 못했다 — 서버가 거절했다(' + r.status + ')'}; throw new Error(r.status); })
             .then(function(j){ if (j && !j.why && j.error) j.why = j.error; return j; });
         });
+    }
+    /* 이슈를 만든 순간 보던 화면에 알린다(#20509 — 설정 화면이 바구니를 다시 그린다). 화면이 없거나 다른 출처면 넘어간다 */
+    function made(n){
+      try {
+        var d = env && env.screen ? env.screen() : null, w = d && d.defaultView;
+        if (w) d.dispatchEvent(new w.CustomEvent('wd:issue-made', {detail: {issue: n, factory: FAC}}));
+      } catch (e) { /* 다른 출처 */ }
     }
     function remember(r, lostN){ ss(KL, JSON.stringify({iid: r.issue, title: r.title || titleOf(T.value), at: Date.now(), lost: lostN || 0})); }
     /* 끝 — 창을 닫고 그 화면에 머물며 두 줄 알림. 채운 창이면 그 화면이 아직 저장소 화면일 때만 다시 받는다 */
@@ -324,6 +333,17 @@
       say('#' + r.issue + ' 은 담겼고 세션을 띄우지 못했다 — ' + (r.why || '사유 모름'), loc);
       draw();
     }
+    /* 이미 이슈로 올린 공장값이다(#20509 — 다른 창이 먼저 올렸거나, 답이 끊긴 앞 요청이 만들었다). 그 이슈로 가는 길을 세우고 보던 화면의 카드도
+       다시 그리게 한다. 쓰던 글은 닫을 때까지 보이고 닫으면 비운다 — 남으면 다음에 연 창이 옛 항목을 또 보낸다 */
+    function already(n, why){
+      var a = doc.activeElement, b;
+      mode = 'lfail'; taken = true; drawSteps(null);
+      ss(KD, null); ss(KF, null); ss(KWF, null);
+      say(why, /*app*/'/issues/' + n); draw();
+      b = !a || a === doc.body || F.contains(a) ? bt.querySelector('.pri') : null;
+      if (b) b.focus();
+      made(n);
+    }
     function afterFiles(r){
       /* 첨부가 다 오른 뒤의 끝 — 띄우기면 세션, 다듬어 담기면 재해석, 나머지는 끝 */
       if (want === 'launch') {
@@ -351,7 +371,7 @@
       (ans.failed || []).forEach(function(f){ var x = take(f.name); if (x) x.why = f.why; });
     }
     function failState(){
-      mode = 'fail'; ss(KD, null); ss(KF, null); ss(KW, null);   /* 이슈가 생겼다 — 새로 고침 뒤 같은 글로 또 담지 않게 */
+      mode = 'fail'; ss(KD, null); ss(KF, null); ss(KWF, null);   /* 이슈가 생겼다 — 새로 고침 뒤 같은 글로 또 담지 않게 */
       /* 못 올린 줄을 맨 위로 — 빨간 줄로 그리고 그 줄로 구른다 */
       files = files.filter(function(x){ return x.why; }).concat(files.filter(function(x){ return !x.why; }));
       say(failShort(iid, want));
@@ -383,15 +403,17 @@
       // 묶을 프로젝트(이슈 #2294 판 C — 합류한 콘솔에만 칸이 선다). 고른 것만 싣는다.
       Array.prototype.forEach.call(F.querySelectorAll('input[name="project"]:checked'), function(c){ fd.append('project', c.value); });
       /* 저장소 화면에서 연 판의 칸 — 저장소는 고른 라디오이거나 숨은 칸이다 */
-      Array.prototype.forEach.call(F.querySelectorAll('input[name=repo]:checked:not(:disabled),input[type=hidden][name=repo],input[name=home],input[name=home_key]'),
+      Array.prototype.forEach.call(F.querySelectorAll('input[name=repo]:checked:not(:disabled),input[type=hidden][name=repo],input[name=home],input[name=home_key],input[name=factory]'),
         function(c){ fd.append(c.name, c.value); });
       files.forEach(function(x){ fd.append('files', x.f, x.name); fd.append('note', x.note || ''); });
       var st = stepList(files.length, a === 'launch');
       drawSteps(st); draw();
       post(F.getAttribute('action'), fd).then(function(r){
         ss(KS, null);                 /* 어떤 답이든 받았다 — 「담겼는지 모른다」가 아니다 */
+        if (r && r.filed) { already(r.filed, r.why); return; }
         if (!r || !r.issue) { mode = 'edit'; drawSteps(null); say((r && r.why) || '담지 못했다'); draw(); return; }
         iid = r.issue; home = r.home || ''; st[0][1] = 1;
+        made(iid);
         applyUpload(files, r);
         if (files.length) st[1][1] = (r.failed || []).length ? -1 : 1;
         if ((r.failed || []).length) { remember(r, r.failed.length); drawSteps(st); failState(); return; }
@@ -430,7 +452,7 @@
       afterFiles({issue: iid, title: titleOf(T.value)});
     }
     function act(a){
-      if (mode === 'sending') return;
+      if (mode === 'sending' || FAC && a === 'refine') return;      /* 다듬는 세션은 원 이슈를 닫는다 — 올린 공장값이 번호를 잃는다 */
       if (a === 'retry') { retry(); return; }
       if (a === 'skipfail') { skipFail(); return; }
       if (a === 'resend') { mode = 'edit'; send(lastAct || 'save'); return; }
@@ -462,14 +484,14 @@
       var t = e.target;
       if (t === T) {
         ss(KD, T.value);
-        if (whereC && T.value && !(ssJson(KW) || {}).path) { var w = screenNow(); ss(KW, JSON.stringify({path: w.path, title: w.title, off: !whereC.checked})); }
+        if (whereC && T.value && !(ssJson(KWF) || {}).path) { var w = screenNow(); ss(KWF, JSON.stringify({path: w.path, title: w.title, off: !whereC.checked})); }
         if (mode === 'edit') say(''); draw(); return;
       }
       if (t.hasAttribute && t.hasAttribute('data-ni-note')) { var x = files[+t.getAttribute('data-ni-note')]; if (x) x.note = t.value; }
     });
     if (whereC) whereC.addEventListener('change', function(){
-      var w = ssJson(KW) || screenNow();
-      ss(KW, JSON.stringify({path: w.path, title: w.title, off: !whereC.checked}));
+      var w = ssJson(KWF) || screenNow();
+      ss(KWF, JSON.stringify({path: w.path, title: w.title, off: !whereC.checked}));
     });
     T.addEventListener('compositionstart', function(){ composing = true; });
     T.addEventListener('compositionend', function(){ composing = false; });
@@ -504,7 +526,8 @@
     draw();
     return {
       form: F, q: q,
-      state: function(){ return {text: T.value, files: files.length, mode: mode, composing: composing}; },
+      /* 공장값 창의 글은 채운 것이다 — 손대지 않았으면 빈 칸과 같다. 닫고 더 담거나 값을 바꾼 뒤 다시 열면 새로 채운 글이 선다 */
+      state: function(){ return {text: FAC && T.value === T.defaultValue ? '' : T.value, files: files.length, mode: mode, composing: composing}; },
       mode: function(){ return mode; },
       focus: function(){
         if (mode === 'fail' || mode === 'lfail' || mode === 'net') { var b = bt.querySelector('.pri'); if (b) { b.focus(); return; } }
@@ -529,6 +552,7 @@
           clearDraft(); draw();
           return;
         }
+        if (taken) { taken = false; clearDraft(); draw(); return; }
         if (mode === 'lfail' || mode === 'net') { mode = 'edit'; say(''); drawSteps(null); draw(); return; }
         if (mode === 'edit' && how !== 'done' && how !== 'swap' && how !== 'leave' && titleOf(T.value)) {
           toast({head: '쓰던 글은 남겨 두었다 — ' + (phone() ? '＋ 의 「새 이슈」로 다시 연다' : 'n 으로 다시 연다'), line: ''}, feel('note', 4000));

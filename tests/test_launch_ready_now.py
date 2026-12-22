@@ -838,6 +838,49 @@ def test_throughput_level_scales_the_queue_cap(conn, launches):
     assert issues.launch_ready_now(conn, iid, "t", live=5).startswith("launched")
 
 
+def test_picked_high_number_opens_the_queue_past_six(conn, launches):
+    """높음의 수를 사람이 정하면 6을 넘어 띄운다(이슈 #20610) — 산 세션 8, 정한 수 9 면 자리 1, 9 면 자리 없음."""
+    tracker.setting_set(conn, "launch.pace", "high")
+    tracker.setting_set(conn, "launch.queue_high", "9")
+    iid = _ready(conn)
+    assert issues.launch_ready_now(conn, iid, "t", live=9) == "대기 — 자리 없음"
+    assert issues.launch_ready_now(conn, iid, "t", live=8).startswith("launched")
+
+
+def test_open_high_launches_past_any_number(conn, launches, monkeypatch):
+    """높음을 무제한으로 풀면 산 세션이 200 이어도 띄우고, 메모리가 모자라면 정한 수에서 막는다(이슈 #20610)."""
+    pace = issues.pace
+    monkeypatch.setattr(pace, "mem_tight", lambda: True)
+    tracker.setting_set(conn, "launch.pace", "high")
+    tracker.setting_set(conn, "launch.high_open", "queue")
+    iid = _ready(conn)
+    assert issues.launch_ready_now(conn, iid, "t", live=200) == "대기 — 자리 없음"
+    monkeypatch.setattr(pace, "mem_tight", lambda: False)
+    assert issues.launch_ready_now(conn, iid, "t", live=200).startswith("launched")
+
+
+def test_open_queue_fills_in_ticks_and_stops_when_memory_runs_out(conn, launches, monkeypatch):
+    """무제한으로 푼 대기열 채우기(이슈 #20610 리뷰) — 한 tick 은 넷까지만 더 띄우고, 도중에 메모리가 모자라면 정한 수에서 멈춘다."""
+    pace = issues.pace
+    tight = [False]
+    monkeypatch.setattr(pace, "mem_tight", lambda: tight[0])
+    monkeypatch.setattr(issues, "_launch_agents", lambda: {})
+    monkeypatch.setattr(issues, "_live_claude_active_count", lambda c, a: 10)
+    tracker.setting_set(conn, "launch.pace", "high")
+    tracker.setting_set(conn, "launch.high_open", "queue")
+    for i in range(12):
+        _ready(conn, f"승인됨 {i}")
+    assert batch.fill_launch_queue()[0] == 4
+    real = issues.launch_ready_now
+
+    def one_then_tight(*a, **kw):
+        line = real(*a, **kw)
+        tight[0] = True
+        return line
+    monkeypatch.setattr(issues, "launch_ready_now", one_then_tight)
+    assert batch.fill_launch_queue()[0] == 1
+
+
 def test_stop_holds_the_queue_but_not_the_verdict_cell(conn, launches):
     tracker.setting_set(conn, "launch.pace", "stop")
     iid = _ready(conn)

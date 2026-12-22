@@ -603,7 +603,7 @@ def render_card(rows, note="", title="커밋", tail_lead=""):
                    f"{len(rows)} · 미머지 {unmerged_n}" if unmerged_n
                    else str(len(rows)))
     return ('<div class="card"><div class="card-head">'
-            f'<span class="card-title">{ui.icon("call_split")} {ui.esc(title)}'
+            f'<span class="card-title">{ui.icon("commit")} {ui.esc(title)}'
             f'</span>{pill}</div>'
             f'{tail_lead}<div class="rows">{"".join(items[:ROWS_SHOW])}</div>'
             + _more(items[ROWS_SHOW:]) + tail + '</div>')

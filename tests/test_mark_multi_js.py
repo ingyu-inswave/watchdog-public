@@ -452,17 +452,6 @@ def test_presses_reach_the_screen_when_not_picking():
     assert got == [[True, True], True, [False, False], False, [False, False]]
 
 
-def test_keeper_branch_keeps_nothing():
-    """담당자에게 보내는 갈래에는 쓰는 마크가 없다 — 응답 전에 고른 것도 저장에서 걷고 표지와 이어 고르기도 없다."""
-    got = _run(r"""
-      var o = world(), tab = {}, w = boot2({world: o, tab: tab, win: {wdMarkKeeper: {start: function(){ return {on: function(){ return false; }, set: function(){}, toggle: function(){}}; }}}});
-      w.on(); w.click(); w.more(); var had = o.mark().places.length;
-      w.reply(w.calls[0], 200, {to: 'keeper', group: null, n: 0}); await flush();
-      return [had, o.mark(), Object.keys(tab.ss), w.box(), w.chip(), w.bar()];
-    """)
-    assert got == [1, None, [], None, None, None]
-
-
 def test_leaving_while_baking_waits_for_the_picture():
     """굽는 중에 옮기면 붙들었다가 그림이 저장에 든 뒤 같은 곳으로 잇는다. 셸이 칸을 옮기는 중이었으면 그 표식을 켠 채 잇고, 그새 다른 곳을
     눌렀으면 나중 것만 간다. 다 구운 뒤, 뒤로 가기, 글을 보내는 폼은 붙들지 않는다."""

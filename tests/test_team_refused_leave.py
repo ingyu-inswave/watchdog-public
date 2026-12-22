@@ -648,3 +648,68 @@ def test_pull_page_after_leave_does_not_resurrect_rows(conn, monkeypatch):
     assert conn.execute("SELECT COUNT(*) FROM issue WHERE id BETWEEN ? AND ?", (a, b)).fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM issue_log WHERE id=901").fetchone()[0] == 0
     assert teamsync.setting(conn, "team.cursor") == ""                # 커서도 되살리지 않는다
+
+
+# ── 팀 기본값·잠금 사본(이슈 #20575) — 다른 팀 합류가 지우고, 떠나기가 지우고, 다시 합류가 되살린다 ──────────
+
+def _cs_post(key, value, mode):
+    import teamapi
+    code, body, _h = teamapi.call("POST", f"/console-settings/{key}", json={"op_id": f"t-cs-{value}", "value": value, "mode": mode})
+    assert code == 200, body
+    return body
+
+
+def test_joining_another_team_drops_team_values_copy(srv, tmp_path, monkeypatch):
+    console_site(tmp_path, monkeypatch, srv)
+    c = tracker.connect()
+    try:
+        teamrange.reserve(c)
+        tracker.setting_set(c, "team.srv.cs.launch.pace", json.dumps({"value": "high", "mode": "lock", "by": "x", "at": "t", "seq": 99}))
+        tracker.setting_set(c, "team.srv.cs_api", "ok")
+        tracker.setting_set(c, "launch.pace", "low")                                  # 내 값은 팀 것이 아니다 — 남는다
+        assert teamsync.join(c)[0] == 0                                               # 다른 팀(첫 합류) — 옛 팀의 사본이 지워진다
+        assert tracker.setting_get(c, "team.srv.cs.launch.pace", "") == ""
+        assert tracker.setting_get(c, "team.srv.cs_api", "") == "ok" and int(tracker.setting_get(c, "team.srv.cs_head")) < 99     # 새 팀의 목록으로 채웠다
+        assert tracker.setting_get(c, "launch.pace") == "low"
+    finally:
+        c.close()
+
+
+def test_leave_forgets_team_values_and_rejoin_fills_them_back(srv, tmp_path, monkeypatch):
+    import defaults
+    console_site(tmp_path, monkeypatch, srv)
+    _cs_post("launch.pace", "high", "lock")
+    c = tracker.connect()
+    try:
+        teamrange.reserve(c)
+        tracker.setting_set(c, "launch.pace", "low")                                  # 잠기기 전 내 값
+        assert teamsync.join(c)[0] == 0
+        assert defaults.get(c, "launch.pace") == "high" and defaults.resolve(c, "launch.pace").src == "lock"
+        cursor = teamsync.setting(c, "team.cursor")
+        assert teamsync.leave(c, dry_run=True)[0] == 0 and defaults.get(c, "launch.pace") == "high"
+        assert teamsync.leave(c)[0] == 0
+        assert defaults.get(c, "launch.pace") == "low"                                # 떠나면 잠그기 전 내 값으로 돌아간다
+        assert tracker.setting_get(c, "team.srv.cs_api", "") == ""
+        assert teamsync.run_cycle(c) == "left" and defaults.get(c, "launch.pace") == "low"
+        rc, _lines = teamsync.join(c)                                                 # 같은 사람·같은 번호대 — 커서를 잇는다
+        assert rc == 0 and teamsync.setting(c, "team.cursor") == cursor
+        assert defaults.get(c, "launch.pace") == "high" and tracker.setting_get(c, "team.srv.cs_api") == "ok"
+    finally:
+        c.close()
+
+
+def test_join_records_my_role_at_once(srv, tmp_path, monkeypatch):
+    """합류가 `GET /me` 의 역할을 적는다 — 안 적으면 새로 합류한 관리자의 설정에 배치 tick(10분)까지 「팀에 걸기」가 없다(이슈 #20575).
+    옛 팀에서 남은 역할은 새 팀의 것으로 바뀐다."""
+    import teamapi
+    import teamjobs
+    console_site(tmp_path, monkeypatch, srv)
+    role = teamapi.call("GET", "/me")[1]["role"]
+    c = tracker.connect()
+    try:
+        teamrange.reserve(c)
+        tracker.setting_set(c, teamjobs.ROLE_KEY, "member" if role == "admin" else "admin")
+        assert teamsync.join(c)[0] == 0
+        assert teamjobs.my_role(c) == role
+    finally:
+        c.close()

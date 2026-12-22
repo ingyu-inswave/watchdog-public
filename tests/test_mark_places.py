@@ -257,7 +257,8 @@ def test_detail_shows_place_pictures(conn):
     assert html.count('<figure class="markpic">') == 2
     assert "자리 1 · &lt;b&gt;위로&lt;/b&gt;" in html and "<b>위로</b>" not in html
     files = {f["name"]: f["id"] for f in tracker.files_for(conn, a["id"])}
-    assert f'/issues/{a["id"]}/file/{files[f"mark-{a["id"]}-1.jpg"]}/img"' in html
+    fid = files[f"mark-{a['id']}-1.jpg"]
+    assert f'/issues/{a["id"]}/file/{fid}/img"' in html
     one = inbox.render_detail("tok", a["id"])
     assert one.count('<figure class="markpic">') == 2
 

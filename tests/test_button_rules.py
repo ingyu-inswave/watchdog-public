@@ -342,9 +342,81 @@ def test_net_sees_the_known_lines(screens):
 _EMPTY = {}
 
 # 빈 자료로 라우트를 지나는 화면(트래커에 이슈 0건, 거르기 글 「zzz」 는 아무것에도 안 맞는다)
-EMPTY_PATHS = ["/issues", "/issues?view=list", "/issues?view=list&q=zzz", "/issues?view=made", 
+EMPTY_PATHS = ["/issues", "/issues?view=list", "/issues?view=list&q=zzz", "/issues?view=made",
+               "/issues?view=list&tag=zz", "/issues?view=list&req=1", "/issues?view=list&req=1&q=zzz",
+               "/issues?asked=1", "/issues?view=made&asked=1", "/issues?view=list&asked=1",
                "/notifications?q=zzz", "/keys", "/batch", "/docs?q=zzz", "/code", "/delegate", "/dashboard", "/merge",
                "/decisions", "/plan", "/plan?view=gantt", "/sessions", "/meetings", "/dbbench", "/gitbench", "/infra"]
+
+
+# 자리마다 서야 하는 단추(이슈 #20506 판단표 — 서버가 그리는 자리). 이름만 모아 재면(아래 「known_spots」) 한 자리에서 단추가 사라져도
+# 다른 자리의 같은 글이 가린다. 조각 이름은 `_failed_spots` 가 만든다
+SPOT_NEXT = {
+    "/issues?view=list": ("새 이슈", "note_add"),
+    "/issues?view=list&tag=zz": ("필터 지우기", "filter_list_off"),
+    "/issues?view=list&req=1": ("요건 필터 끄기", "filter_list_off"),
+    "/issues?view=list&req=1&q=zzz": ("검색어 지우기", "filter_list_off"),
+    "/issues?asked=1": ("내 요청 필터 끄기", "filter_list_off"),
+    "/issues?view=made&asked=1": ("내 요청 필터 끄기", "filter_list_off"),
+    "/issues?view=list&asked=1": ("내 요청 필터 끄기", "filter_list_off"),
+    "/plan?view=gantt": ("새 이슈", "note_add"),
+    "/delegate": ("새 이슈", "note_add"),
+    "상태별 — 끝난 것만 있다": ("새 이슈", "note_add"),
+    "상태별 — 세션 상태 못 물어봄": ("다시 읽기", "refresh"),
+    "이슈 상세 — 세션 상태 못 물어봄": ("다시 읽기", "refresh"),
+    "내 요청 못 읽음": ("다시 읽기", "refresh"),
+    "코드 — 브랜치 목록 실패": ("다시 읽기", "refresh"),
+    "일정 — 간트 조회 실패": ("다시 읽기", "refresh"),
+    "일정 — 보기 하나 조회 실패": ("다시 읽기", "refresh"),
+    "단축키 조회 실패": ("다시 읽기", "refresh"),
+    "배치 조회 실패": ("다시 읽기", "refresh"),
+    "세션 목록 만들 수 없음": ("다시 읽기", "refresh"),
+}
+
+
+def _failed_spots(monkeypatch):
+    """못 읽은 자리와 자료가 조금 있어야 서는 빈 자리 — 화면을 그리는 함수를 대역으로 부른다(이슈 #20506)."""
+    import sqlite3
+    import types
+    import batch
+    import codeview
+    import flow_view
+    import gitlog
+    import issues
+    import keys_page
+    import plan
+    import remotebranch
+    import sessionlist
+    import tracker
+
+    def boom(exc):
+        def f(*_a, **_k):
+            raise exc
+        return f
+    conn = tracker.connect()
+    iid = tracker.create(conn, "끝난 일", size="S")
+    tracker.update(conn, iid, state="done")
+    conn.close()
+    out = {"상태별 — 끝난 것만 있다": issues.render_issues_page(TOKEN),
+           "상태별 — 세션 상태 못 물어봄": issues.render_issues_page(TOKEN, agents_error="응답 없음"),
+           "이슈 상세 — 세션 상태 못 물어봄": issues.render_issue_detail(TOKEN, iid, agents_error="응답 없음")[1],
+           "내 요청 못 읽음": flow_view.asked_line(flow_view.Asked({}, False), "/issues"),
+           "일정 — 보기 하나 조회 실패": plan.render_page(TOKEN, view_raw="week", views=(
+               types.SimpleNamespace(key="week", label="주", icon="calendar_view_week", render=boom(RuntimeError("깨짐"))),))}
+    with monkeypatch.context() as m:
+        m.setattr(remotebranch, "all_refs", boom(gitlog.GitError("git 이 답하지 않는다")))
+        out["코드 — 브랜치 목록 실패"] = codeview._landing_card({"key": "edge", "label": "가짜", "base": "develop", "path": ROOT})
+    locked = sqlite3.OperationalError("database is locked")
+    with monkeypatch.context() as m:
+        m.setattr(plan, "render_gantt", boom(locked))
+        out["일정 — 간트 조회 실패"] = plan.render_page(TOKEN)
+        m.setattr(keys_page, "_current", boom(locked))
+        out["단축키 조회 실패"] = keys_page.render_page(TOKEN)
+        m.setattr(batch, "_load", boom(locked))
+        out["배치 조회 실패"] = batch.render_page(TOKEN)
+        m.setattr(sessionlist, "_assembled", boom(locked))
+        out["세션 목록 만들 수 없음"] = sessionlist.render_page(TOKEN, {})
+    return out
 
 
 def next_marks(markup):
@@ -405,6 +477,7 @@ def _render_empty(monkeypatch, tmp_path):
     shots["이슈 빈 목록·범위 빈 자리"] = (flow_view.empty_list() + flow_view.scope_empty(repos.NO_REPO, 3, TOKEN)
                                    + flow_view.scope_empty("edge", None, TOKEN))
     shots["머지·결정 범위 빈 자리"] = merge_queue.no_lane_html(repos.NO_REPO, TOKEN) + decisions.scope_empty("edge", others=2)
+    shots.update(_failed_spots(monkeypatch))
     return shots
 
 
@@ -415,11 +488,21 @@ def empty_screens(monkeypatch, tmp_path):
     return _EMPTY
 
 
-@pytest.mark.parametrize("name", EMPTY_PATHS + ["대시보드 절 못 읽음·빈 꼴", "문서 못 읽음", "맡길 거리 정리하러",
+FAILED_SPOTS = [k for k in SPOT_NEXT if not k.startswith("/")]
+
+
+@pytest.mark.parametrize("name", EMPTY_PATHS + FAILED_SPOTS + ["대시보드 절 못 읽음·빈 꼴", "문서 못 읽음", "맡길 거리 정리하러",
                                                 "이슈 빈 목록·범위 빈 자리", "머지·결정 범위 빈 자리"])
 def test_net6_next_actions_show_icon_and_name(empty_screens, name):
     bad = check_next(empty_screens[name])
     assert not bad, f"{name} 다음 동작 어긋남 {len(bad)}건:\n" + "\n".join(bad)
+
+
+@pytest.mark.parametrize("name", list(SPOT_NEXT))
+def test_net6_each_spot_has_its_next_action(empty_screens, name):
+    """판단표가 단추를 두기로 한 자리마다 그 단추가 그 아이콘으로 선다(이슈 #20506)."""
+    want, ic = SPOT_NEXT[name]
+    assert [t for t, i in next_marks(empty_screens[name]) if t == want and ic in i], (name, next_marks(empty_screens[name]))
 
 
 def test_net6_sees_the_known_spots(empty_screens):
@@ -444,6 +527,11 @@ def test_net6_catches_a_broken_next_action(what, markup):
 # {파일: [(글, 표식 둘레에 설 아이콘)]} — 글이 소스 식이면(검색 창의 `esc(a.label)` 등) 글 자리에 그 식을 적고 이름은 아래 시험이 잰다.
 JS_NEXT = {
     "web/madelist.js": [("다시 받기", "refresh")],
+    "web/talklist.js": [("다시 읽기", "refresh")],
+    "web/sessions.js": [("다시 읽기", "refresh")],
+    "web/frag.js": [("다시 읽기", "refresh")],               # 글 하나(`REREAD`)를 세 자리가 쓴다 — 아래 시험이 센다
+    "web/next.js": [("다시 읽기", "refresh")],
+    "web/todos.js": [("다시 읽기", "refresh")],               # frag.js 「모으는 중」 포기의 쌍둥이 — 동작 뒤 다시 받기가 끝내 못 받은 자리
     "web/flow.js": [("다시 받기", "refresh"), ("다시 받기", "refresh")],
     "web/batchteam.js": [("다시 받기", "refresh")],
     "web/talkmine.js": [("다시 받기", "refresh"), ("필터 지우기", "filter_list_off")],
@@ -456,7 +544,7 @@ JS_NEXT = {
     "web/skyline.js": [("다시 세기", "refresh"), ("다시 세기", "refresh")],
     "web/screensend.js": [("다시 읽기", "refresh")],
     "web/perf.js": [("점검 탭 열기", "arrow_right_alt")],
-    "web/searchwin.js": [("다시 찾기", "nextIc"), ("alt[1]", "nextIc"), ("전체에서 보기", "nextIc"), ("esc(a.label)", "nextIc"),
+    "web/searchwin.js": [("다시 찾기", "nextIc"), ("alt[1]", "nextIc"), ("다시 받기", "nextIc"), ("경로 풀고 보기", "nextIc"), ("전체에서 보기", "nextIc"), ("esc(a.label)", "nextIc"),
                          ("esc(bz.act.label)", "nextIc"), ("esc(a.label)", "nextIc")],
 }
 _JS_MARK = re.compile(r"""data-keep-label="next"|'data-keep-label',\s*'next'""")
@@ -474,6 +562,25 @@ def test_net6_script_next_actions_have_icon_and_name():
             assert ic in win, f"{rel} 「{label}」 둘레에 아이콘 {ic} 이 없다(1-8 은 아이콘+글자)"
             if re.fullmatch(r"[^\x00-\x7f ].*", label):
                 assert iconwords.keep_ok("next", label), (rel, label)
+
+
+def test_net6_frag_uses_its_reread_button_in_all_three_dead_ends():
+    """조각을 끝내 못 받은 세 자리(「모으는 중」 포기 · 고정 간격 멈춤 · 카드 못 불러옴)가 같은 단추를 쓰고, 글 속 링크 「새로고침」이 남지 않았다."""
+    for rel, n in (("web/frag.js", 4), ("web/next.js", None), ("web/todos.js", None), ("web/talklist.js", None), ("web/sessions.js", None)):
+        with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+            src = f.read()
+        assert ">새로고침</a>" not in src and "textContent='새로고침'" not in src, rel
+        assert n is None or src.count("REREAD") == n, rel        # 선언 하나 + 쓰는 자리 셋
+
+
+def test_net6_searchwin_next_buttons_have_a_press_handler():
+    """검색 창 다음 동작 단추의 `data-act` 마다 누름을 받는 갈래(`k === '…'`)가 있다 — 줄을 지우면 글과 아이콘만 남은 죽은 단추가 된다."""
+    with open(os.path.join(ROOT, "web/searchwin.js"), encoding="utf-8") as f:
+        src = f.read()
+    acts = set(re.findall(r'data-act="([a-z0-9-]+)"[^>]*data-keep-label="next"', src))
+    assert {"retry", "l0-retry", "path-clear"} <= acts
+    assert [a for a in sorted(acts) if f"k === '{a}'" not in src] == []
+    assert re.search(r"k === 'l0-retry'\)\{ reloadL0\(\);", src)          # 「다시 받기」는 목록을 다시 받는다
 
 
 def test_net6_script_dynamic_names_are_listed():
@@ -548,6 +655,79 @@ def test_net4_nav_icons_are_left_out_only_when_nothing_else_uses_them():
     assert "forum" in nav and "forum" not in left_out
 
 
+# ── 한 이름 한 뜻의 자리(이슈 #20504) ────────────────────────────────────────────────────────────
+# 한때 여러 뜻으로 쓰던 열여섯 이름이 지금 한 뜻만 가진다. 이름마다 그 뜻과, 그 뜻으로 쓰는 파일을 못박는다 — 다른 파일이 같은 이름을
+# 쓰면 새 뜻이 끼어들었는지(3-1 어김) 사람이 한 번 보게 한다. 파일 목록은 `icon_scan.scan_sources(nav=False)` 가 보는 자리 그대로다
+# (`<상수 테이블>` 은 튜플·딕트 값이라 정규식이 못 보는 자리의 가짜 항목). 개인 플러그인은 목록에 안 든다 — 개인 묶음이 없는 체크아웃에서도
+# 같은 결과여야 해서 `personal_root=""` 로 잰다.
+ONE_MEANING = {
+    "call_split": ("결정", ["<상수 테이블>", "decision_panel.py", "next_view.py", "statusbar.py", "talkview.py", "web/keys.js"]),
+    "account_tree": ("머지 큐", ["<상수 테이블>", "codestage_view.py", "flow_view.py", "merge_queue.py", "next_view.py", "sessionchat.py", "statusbar.py"]),
+    "tag": ("이슈 번호(#)", ["<상수 테이블>"]),
+    "sync": ("맞추기(갱신·끊김·불러오는 중)", ["issues.py", "merge_band.py", "merge_rows_view.py", "next_view.py", "sessionchat.py", "statusbar.py",
+                                              "team_page.py", "web/sessionchat.js", "web/talkbg.js"]),
+    "vertical_align_top": ("화면 맨 위로", ["ui.py"]),
+    "update": ("업데이트 확인", ["<상수 테이블>", "batch.py", "update_page.py"]),
+    "arrow_back": ("돌아가기", ["<상수 테이블>", "console.py", "docs_page.py", "merge_gate_view.py", "repos_steps.py", "retention_clean_page.py",
+                               "talkview.py", "web/searchwin.js", "web/sessionchat.js"]),
+    "arrow_downward": ("아래로(찾은 곳·내 글 사이 내리기)", ["web/sessionchat.js", "web/talkfind.js", "web/talkmine.js"]),
+    "hourglass_top": ("기다리는 중·하는 중", ["<상수 테이블>", "batch.py", "issue_summary.py", "issues.py", "next_view.py", "plugins/dbbench/web/dbbench.js",
+                                            "plugins/gitbench/web/gitbench.js", "plugins/meetings/meetings.py", "plugins/meetings/memos.py",
+                                            "retention_clean_page.py", "talklist.py", "update_page.py", "usage_page.py", "web/mark.js",
+                                            "web/screensend.js", "web/talkbg.js"]),
+    "flag": ("내 차례·챙길 차례", ["<상수 테이블>", "recheck_view.py", "statusbar.py", "talkview.py"]),
+    "inventory_2": ("보관", ["codepick.py", "flow_view.py", "issues.py", "next_view.py", "now_view.py", "plainpage.py", "recheck_view.py",
+                             "remoteview.py", "talkview.py"]),
+    "lock_open": ("권한 승인", ["statusbar.py"]),
+    "label": ("저장소 안 정함(이름표)", ["flow_view.py"]),
+    "build": ("도구·셸 작업", ["sessionchat.py", "talkview.py", "web/talkbg.js", "web/talkfind.js"]),
+    "replay": ("다시 하기(재시도·다시 보내기)", ["flow_view.py", "merge_band.py", "next_view.py", "team_page.py"]),
+    "format_list_bulleted": ("목록으로·목록 보기", ["flow_view.py", "plugins/google/chat.py", "projects.py"]),
+}
+
+
+def one_meaning_problems(used, table=ONE_MEANING):
+    """`used`(아이콘 이름 → 쓰는 파일 집합)가 `table`(이름 → (뜻, 허용 파일 목록))과 같은지 잰다. 어긋난 줄을 글로 돌려준다.
+    목록 밖 파일이 쓰면 새 뜻이 끼어들었을 수 있고, 목록 안 파일이 안 쓰면 목록이 거짓이 된다 — 둘 다 사람이 한 번 보게 한다."""
+    out = []
+    for name, (meaning, files) in sorted(table.items()):
+        have = set(used.get(name, ()))
+        for f in sorted(have - set(files)):
+            out.append(
+                f"{f} 가 아이콘 「{name}」 을 쓴다 — 「{name}」 은 「{meaning}」 한 뜻이다(3-1). 그 파일의 뜻이 「{meaning}」 이 맞는지 보고, 맞으면 "
+                f"tests/test_button_rules.py ONE_MEANING[\"{name}\"] 목록에 「{f}」 를 더해라. 다른 뜻이면 이 이름을 쓰지 말고 "
+                f"docs/icons.md 뜻 사전에서 그 뜻의 아이콘을 골라라.")
+        for f in sorted(set(files) - have):
+            out.append(f"ONE_MEANING[\"{name}\"] 목록의 「{f}」 가 더는 「{name}」 을 안 쓴다 — 목록에서 뺀다(목록은 지금 쓰는 파일만 든다).")
+    return out
+
+
+def test_net4_split_names_keep_one_meaning_in_their_files():
+    """④의 뒤 시험 — 뜻을 가르고 난 열여섯 이름은 지정한 파일에서만 쓴다(이슈 #20504). 새 파일이 이 이름을 쓰면 뜻이 맞는지 사람이 본다.
+    못 잡는 것: 이미 목록에 든 파일(「<상수 테이블>」 칸 포함)이 다른 뜻으로 이 이름을 더 쓰는 것은 알아채지 못한다 — 새 파일만 잡는다."""
+    used = icon_scan.scan_sources(personal_root="", nav=False)
+    assert one_meaning_problems(used) == [], "\n" + "\n".join(one_meaning_problems(used))
+
+
+def test_net4_split_names_table_is_in_the_dictionary():
+    """표의 이름은 모두 뜻 사전에 있고, 뜻은 빈 글이 아니다."""
+    assert [n for n in ONE_MEANING if n not in iconwords.ICONS] == []
+    assert all(m.strip() and files for m, files in ONE_MEANING.values())
+
+
+def test_net4_split_names_catch_a_new_user_and_a_stale_entry():
+    """그물이 빈손이 아니다 — 가짜 스캔 결과에 목록 밖 파일을 심으면 파일·이름·뜻·고치는 길을 말하고, 목록 안 파일이 빠져도 건다."""
+    table = {"flag": ("내 차례·챙길 차례", ["a.py", "b.py"])}
+    assert one_meaning_problems({"flag": {"a.py", "b.py"}}, table) == []
+    planted = one_meaning_problems({"flag": {"a.py", "b.py", "new_screen.py"}}, table)
+    assert len(planted) == 1
+    for need in ("new_screen.py", "「flag」", "내 차례·챙길 차례", "ONE_MEANING", "뜻 사전"):
+        assert need in planted[0], (need, planted[0])
+    stale = one_meaning_problems({"flag": {"a.py"}}, table)
+    assert len(stale) == 1 and "b.py" in stale[0] and "더는" in stale[0]
+    assert one_meaning_problems({}, table) != []                       # 이름을 아무도 안 쓰면 목록 둘이 다 거짓이다
+
+
 def test_dictionary_names_match_the_table_column():
     """표 「글 이름」 칸이 상수의 이름 틀을 그대로 든다(정규식의 `.+` 자리는 표에서 `<…>` 로 적는다). 틀이 없는 아이콘은 칸이 「—」다."""
     for names, cell, _font in _dict_rows():
@@ -583,7 +763,7 @@ def test_dictionary_shape_and_json():
         for n in names:
             owners.setdefault(n, []).append(ic)
     shared = {n: o for n, o in owners.items() if len(o) > 1}
-    assert shared == {"도구 보기": ["unfold_less", "format_list_bulleted", "unfold_more"]}, shared
+    assert shared == {"도구 보기": ["unfold_less", "density_small", "unfold_more"]}, shared
     assert "more_vert" not in iconwords.ICONS
 
 
@@ -639,6 +819,8 @@ def test_next_labels_in_the_workbench_scripts_are_listed():
         bad = [n for n in names if not iconwords.keep_ok("next", n)]
         assert not bad, f"{rel} — iconwords.KEEP['next'] 에 없는 이름 {bad}"
         seen += len(names)
+        if rel.endswith("gitbench.js"):
+            assert "저장소 더하기" in names                          # 고를 저장소가 없는 작업대의 하나뿐인 길(이슈 #20506 판단 13)
     assert seen >= 10
     for n in ("새 이슈", "저장소 고르기", "머지 큐 보기", "전체 줄 보기", "안 정함 3건 보기"):      # 서버가 그리는 빈 자리 단추
         assert iconwords.keep_ok("next", n), n

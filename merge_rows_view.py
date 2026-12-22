@@ -150,7 +150,7 @@ def lanes_section(lanes, bodies=None, title="줄", doc=""):
     head = "".join(f'<span{right if h in _HEAD_RIGHT else ""}{tip.get(h, "")}>{h}</span>' for h in CELL_HEAD)
     link = (f'<a class="mq-doc" href="{ui.esc(ui.url(doc))}"{ui.tip("이 저장소의 머지 게이트·배포·시점 정본 절로 간다")}>'
             f'{ui.icon("description")}머지·배포 정본</a>') if doc else ""
-    return (f'<section class="mq-sec" data-sec="lanes"><div class="mq-sec-h">{ui.esc(title)}{link}</div>'
+    return (f'<section class="mq-sec" data-sec="lanes"><div class="mq-sec-h" data-app-name-room>{ui.esc(title)}{link}</div>'
             f'<div class="mq-lanehead" aria-hidden="true">{head}</div>'
             + "".join(lane_html(ln, bodies.get(f'lane-{ln["key"]}')) for ln in lanes)
             + '</section>')

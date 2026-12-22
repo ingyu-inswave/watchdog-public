@@ -21,7 +21,7 @@ def test_sessions_is_not_a_subtab_any_more():
 
 
 def test_sessions_stays_in_tools_as_sessions():
-    assert ("/sessions", "세션", "hourglass_top") in ui.drawer_items("/issues", "이슈")
+    assert ("/sessions", "세션", "smart_toy") in ui.drawer_items("/issues", "이슈")
     assert ui.HOTKEY_DEFAULTS["/sessions"] == "."
 
 

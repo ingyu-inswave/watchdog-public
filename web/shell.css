@@ -3,7 +3,7 @@
    font-display:block — lazy fetch 완료 전 ligature 텍스트("delete" 등) 노출 회피. */
 @font-face{
   font-family:'Material Symbols Rounded';font-style:normal;font-weight:100 700;
-  src:url(/assets/msr.woff2?v=3c979a6116) format('woff2');font-display:block;
+  src:url(/assets/msr.woff2?v=cadfa8a95d) format('woff2');font-display:block;
 }
 .msr{
   font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;
@@ -920,7 +920,14 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
 .marknote{margin:0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);word-break:keep-all}
 .markerr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:calc(12px * var(--uz, 1));color:var(--danger);min-height:1em}
 .markerr:has(.btn){color:var(--text)}
-/* 크게 보기(판단 14) — 사진 덮개, 팀원 갈래 .km-view 와 같은 꼴 */
+/* 담당자에게 보내는 갈래의 메모 칸(이슈 #20568 판 4) — 자리 줄의 「그림 빼기」, 묶음이 차서 못 담는 까닭 */
+.mkpt{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px}
+.mkpt .mkpm{flex:1;min-width:0}
+.markbox .mkhide{flex:none;padding:0 8px;color:var(--accent)}
+.markbox .mkhide:not(:hover){background:none;border-color:transparent}
+.mkjam{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--warn);word-break:keep-all}
+.mkjam>span{flex:1 1 200px}
+/* 크게 보기(판단 14) — 사진 덮개 */
 .mkview{position:fixed;inset:0;z-index:95;display:flex;flex-direction:column;background:var(--photo-bg);color:var(--photo-ink);
   font-size:calc(14px * var(--uz, 1));box-shadow:var(--pop-shadow);cursor:auto}
 .mkview header,.mkview footer{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px}
@@ -972,33 +979,30 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
   .markspot .markpic img{width:100%;height:auto;max-height:200px}
   .markspot .markrow{margin-top:6px}
 }
-/* 팀원의 화면 마킹이 담당자에게 간다(이슈 #20442, web/mark_keeper.js) — 띠·메모 상자·알림 겸 알약. 꼴은 시안 app.css 의 `.mb`·`.mk`·`.mn`.
-   띠는 모든 폭에서 아래 가운데(폰은 하단 탭 바로 위, 판단 20). 층은 강조(90) < 띠(91) < 상자(92) < 크게 보기(95), 알림은 빠른 액션(47) 위 토스트(50) 밑 */
-.km-band,.km-box,.km-note,.km-view{font-size:calc(14px * var(--uz, 1));line-height:1.43;color:var(--text)}
+/* 팀원의 화면 마킹이 담당자에게 간다(이슈 #20442, web/mark_keeper.js) — 띠에 펴는 목록과 알림 겸 알약. 꼴은 시안 app.css 의 `.mk`·`.mn`.
+   띠와 메모 칸은 위의 `.markbar`·`.markbox` 다(이슈 #20568 판 4). 알림은 빠른 액션(47) 위 토스트(50) 밑 */
+.markbar.mkmail .markhint{display:flex;align-items:center;gap:0 8px}
+.markbar.off{left:auto;right:16px;transform:none}      /* 고르기가 꺼진 채 편 목록 — 알약이 있던 자리다 */
+.markbar.open{flex-wrap:wrap;justify-content:flex-end;width:min(520px,calc(100vw - 16px));overflow:hidden}
+.markbar.open .markhint{flex:1 1 auto}
+.markbar>.km-list{flex:1 0 calc(100% + 16px);margin:-4px -4px 4px -12px}
+.mkbn{display:inline-flex;flex-direction:row-reverse;align-items:center;gap:4px;min-height:32px;margin:0 0 0 -8px;padding:0 8px;border:0;border-radius:8px;background:none;
+  color:inherit;font-family:inherit;font-size:inherit;font-weight:600;line-height:inherit;white-space:nowrap;cursor:pointer}
+.mkbn:hover{background:var(--surface-2)}
+.mkbn:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.markhint .km-s{font-weight:400}
+.km-list,.km-note{font-size:calc(14px * var(--uz, 1));line-height:1.43;color:var(--text)}
 .km-b{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:32px;padding:0 12px;margin:0;
   border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);
   font-family:inherit;font-size:calc(14px * var(--uz, 1));font-weight:400;white-space:nowrap;text-decoration:none;cursor:pointer}
 .km-b.pri{border-color:var(--accent);background:var(--accent);color:var(--accent-ink);font-weight:600}
 .km-b.txt{border-color:transparent;background:none;color:var(--accent)}
-.km-b.bare{border-color:transparent;background:none;color:var(--muted)}
 .km-b.ib{width:32px;padding:0;border-color:transparent;background:none;color:var(--muted)}
 .km-b[disabled]{border-color:var(--border);background:var(--surface-2);color:var(--muted);cursor:default}
 .km-b.txt[disabled],.km-b.ib[disabled]{background:none;border-color:transparent}
 .km-b:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .km-s{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .km-el{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.km-band{position:fixed;z-index:91;bottom:16px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 16px);
-  display:flex;flex-direction:column;border:1px solid var(--accent);border-radius:12px;background:var(--surface);
-  box-shadow:var(--pop-shadow);cursor:auto;overflow:hidden}
-.km-band.off{left:auto;right:16px;transform:none}
-.km-band.open{width:min(520px,calc(100vw - 16px))}
-.km-r{display:flex;align-items:center;gap:8px;padding:8px}
-.km-t{flex:1;min-width:0;display:flex;flex-direction:column;padding:0 8px}
-.km-t b,.km-n{font-weight:600}
-.km-b.km-n{justify-content:flex-start;padding:0 8px;margin-left:-8px;color:inherit}
-.km-acts{display:flex;align-items:center;gap:8px}
-.km-who{display:flex;align-items:center;gap:4px}
-.km-who .msr{font-size:calc(16px * var(--uz, 1))}
 .km-list{border-bottom:1px solid var(--border);max-height:min(50vh,344px);overflow:auto;overscroll-behavior:contain}
 .km-row{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 8px 0 16px;border-bottom:1px solid var(--border)}
 .km-row>.km-m{flex:1;min-width:0}
@@ -1007,29 +1011,8 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
   border:1px solid var(--border);border-radius:4px;background:var(--surface-2)}
 .km-th img{display:block;width:100%;height:100%;object-fit:cover}
 .km-th.no{display:flex;align-items:center;justify-content:center;color:var(--muted)}
-.km-th.big{width:108px;height:72px}
-.km-th.crop{cursor:zoom-in}
-.km-th.crop img{position:absolute;max-width:none;width:auto;height:auto;object-fit:fill}
-.km-zoom{position:absolute;right:4px;bottom:4px;padding:0 8px;border:1px solid var(--control-border);border-radius:4px;
-  background:var(--surface);color:var(--text);font-size:calc(12px * var(--uz, 1));line-height:1.67}
 .km-foot{display:flex;flex-wrap:wrap;align-items:center;gap:0 4px;padding:4px}
 .km-foot .km-b:first-child{margin-right:auto}
-.km-box{position:fixed;z-index:92;width:min(400px,calc(100vw - 16px));padding:8px 12px 12px;border:1px solid var(--border);
-  border-radius:12px;background:var(--surface);box-shadow:var(--pop-shadow);cursor:auto}
-.km-bh{display:flex;align-items:center;gap:8px;margin-right:-4px}
-.km-bh .km-el{flex:1;min-width:0}
-.km-box textarea{display:block;width:100%;box-sizing:border-box;margin:4px 0 8px;padding:8px 12px;border:1px solid var(--control-border);
-  border-radius:8px;background:var(--surface);color:var(--text);font-family:inherit;font-size:calc(16px * var(--uz, 1));line-height:1.5;resize:none}
-.km-box textarea.bad{border-color:var(--danger);box-shadow:0 0 0 1px var(--danger)}
-.km-p{display:flex;align-items:center;gap:12px;min-height:72px;margin-bottom:8px}
-.km-p .km-m{flex:1;min-width:0;font-size:calc(12px * var(--uz, 1))}
-.km-p .km-m b{display:block}
-.km-err{display:flex;align-items:flex-start;gap:4px;margin:0 0 8px;font-size:calc(12px * var(--uz, 1));color:var(--danger)}
-.km-err .msr{font-size:calc(16px * var(--uz, 1))}
-.km-err[hidden]{display:none}
-.km-bb{display:flex;flex-wrap:wrap;gap:8px}
-.km-bb .km-b{flex:1 1 auto}
-.km-bb .sess{flex:1 0 100%}
 .km-note{position:fixed;z-index:49;right:16px;bottom:16px;display:flex;align-items:center;gap:8px;width:min(400px,calc(100vw - 16px));
   min-height:56px;padding:4px 4px 4px 12px;border:1px solid var(--border);border-radius:12px;background:var(--surface);
   box-shadow:var(--pop-shadow);overflow:hidden}
@@ -1048,12 +1031,6 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
 .km-in{animation:kmin 300ms var(--ease-in)}
 @keyframes kmin{from{opacity:0;translate:0 8px}}
 @media (prefers-reduced-motion:reduce){.km-bar,.km-in{animation:none}}
-.km-view{position:fixed;inset:0;z-index:95;display:flex;flex-direction:column;background:var(--photo-bg);color:var(--photo-ink)}
-.km-view header{display:flex;align-items:center;gap:8px;padding:4px 8px 4px 16px}
-.km-view header .km-el{flex:1;min-width:0}
-.km-view .km-b{color:inherit}
-.km-view>div{flex:1;min-height:0;overflow:auto;padding:0 16px 16px}
-.km-view img{display:block;margin:0 auto;max-width:100%}
 /* 화면 마킹 폰(이슈 #20485 판 2, 판단 18·19·41·42) — 띠는 하단 탭 바로 위, 메모 칸은 아래 시트(55vh 까지). 손잡이 보이는 24·맞는 폭 44,
    단추·빼기 44. 틀과 손잡이만 touch-action:none — 세로 긁기는 스크롤로 남는다 */
 @media (max-width:1179px) and (pointer:coarse){
@@ -1062,6 +1039,11 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
   body.stage .markbar{bottom:calc(60px + env(safe-area-inset-bottom))}   /* 단계 칸에는 하단 줄이 없다 — ＋ 바로 위 */
   .markhint{flex:1 0 100%;margin:0;padding:0 4px}
   .markbar .btn{min-height:44px}
+  .markbar.off{left:50%;right:auto;transform:translateX(-50%)}
+  .markbar.mkmail .markhint{flex-wrap:wrap;justify-content:space-between}
+  .markbar.open .markhint{flex:1 0 100%}
+  .markbar>.km-list{margin:-8px -8px 0}
+  .mkbn{min-height:44px;margin-left:0;padding:0 4px}
   .markbox,.markbox[data-corner]{left:0;right:0;top:auto;bottom:0;width:100%;max-height:max(55vh,min(464px,75vh));border-radius:12px 12px 0 0;
     padding-bottom:calc(12px + env(safe-area-inset-bottom));scroll-padding-bottom:calc(76px + env(safe-area-inset-bottom))}
   /* 자리가 모자라면 자리 목록이 먼저 줄고(제 안에서 구른다) 메모 칸은 두 줄 밑으로 안 준다 — 칸째 구르면 붙박이 단추 줄이 메모를 덮었다(#20568) */
@@ -1088,18 +1070,10 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
   .markpill.bump{transform:none}
 }
 @media (max-width:1179px){
-  .km-band{bottom:calc(64px + env(safe-area-inset-bottom))}
   .km-note{bottom:calc(120px + env(safe-area-inset-bottom))}
   .km-note.pill{right:auto;left:16px;bottom:calc(64px + env(safe-area-inset-bottom))}
-  .km-band.off{right:auto;left:16px}
 }
 @media (max-width:767px){
-  .km-band,.km-band.off{left:8px;right:8px;width:auto;max-width:none;transform:none}
-  .km-band.open{width:auto}
-  .km-r{flex-direction:column;align-items:stretch}
-  .km-t{flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 8px}
-  .km-acts>.grow{flex:1 1 auto}
-  .km-box{left:8px!important;right:8px;width:auto}
   .km-note{right:8px}
   .km-note.pill{left:8px}
 }
@@ -1454,6 +1428,15 @@ button.fabact{cursor:pointer}
 .fabhere,.fabsech,.fabsrch,.secbtn{display:none}
 /* 「앱 설정」 칸(이슈 #20594) — 관제소 앱 안에서만 선다(web/appbridge.js 가 `hidden` 을 푼다). `.fabact` 의 flex 가 `hidden` 을 이기지 않게 한다 */
 .fabapp[hidden]{display:none}
+/* 어느 관제소인가(이슈 #20594 판 2) — 관제소 앱이 이은 곳이 둘 이상일 때만 머리 첫 줄 오른쪽 끝에 서는 이름표(web/appbridge.js 가 `hidden` 을 푼다).
+   누르는 것이 아니고 머리 높이를 안 늘린다: `flex:1 1 0` 이라 줄바꿈을 정할 때 폭이 0 으로 셈해져(제목·칩·탭이 이미 찬 줄에서도 이 이름표 때문에 줄이
+   안 갈린다) 남은 자리만큼만(여덟 자 폭 92px 까지) 서고, 남은 자리가 없으면 폭 0 이라 안 보인다. 글은 오른쪽에 붙이고 모자라면 말줄임한다 */
+.appname{flex:1 1 0;max-width:92px;min-width:0;margin-left:auto;text-align:right;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);font-weight:400;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;-webkit-user-select:none;user-select:none;pointer-events:none}
+.appname[hidden]{display:none}
+/* 잰 자리에 놓는 이름표(`data-nm=ab`, web/appbridge.js) — 탭 머리(이슈 화면)는 칸 폭을 다 써서 줄 흐름 안에 둘 수 없다. 자리(top·right·maxWidth·lineHeight)는 스크립트가 준다 */
+.appname[data-nm=ab]{position:absolute;flex:none;margin:0;width:auto}
+.appname[data-app-cell]{z-index:3}
 /* **하단 탭이 서 있는 폭(≤1023px)에서 FAB 는 그 띠 안에 산다**(이슈 #395 C3).
    종전엔 탭 바로 위(bottom 64px)에 떠서, 지름 52px 이 **보이는 본문**을 덮었다 —
    `/plan` 의 「제외」·`/assist` 의 「+」·`/batch` 의 「끄기」가 실제로 안 눌렸다
@@ -1971,6 +1954,12 @@ details.tdq-src>summary::before{margin-right:2px}
   75%{opacity:1}
   100%{opacity:0;visibility:hidden}
 }
+/* 빈 목록·오류 자리의 다음 동작 한 줄(단추 규칙 1-8, `ui.empty_act`) — 카드에서는 글 아래 가운데, 실패 상자와 맡길 거리 빈 칸에서는 글과 같은 왼쪽.
+   `.ni-new`(새 이슈)는 기본이 넓은 창에서만 서는 도구줄 꼴이라 여기서 편다 */
+.empty-act{margin:8px 0 16px;text-align:center}
+.alert>.empty-act,.dlg-empty>.empty-act{margin:8px 0 0;text-align:left}
+.empty-act>.ni-new{display:inline-flex;margin-left:0}
+@media (max-width:1179px) and (pointer:coarse){.empty-act>.ni-new{min-height:44px}}
 .alert .why{color:var(--text);opacity:.8;font-size:calc(12px * var(--uz, 1));margin-top:4px}
 /* 값이 낡았다는 한 줄 칩(이슈 #2320, `ui.stale_chip`) — 빨간 .alert 상자가 폰에서 목록 위 세 줄을 먹었다.
    한 줄로 서고 눌러야 사유가 펼쳐진다. 색은 --warn(실패가 아니라 「그 시점 값」이라는 단서다). */
@@ -2281,9 +2270,9 @@ code{
      기본 상태로 산다. 폰(<1180) 드로어는 이 블록 밖이라 그대로다. */
   .dfold{width:100%;border:0;border-radius:8px;background:none;font-family:inherit;cursor:pointer}
   .dfold:hover{background:var(--surface-2);color:var(--text)}
-  .dfold .msr+.msr,.dfold .lbu{display:none}            /* 펼침: arrow_back·「레일 접기」 만 */
+  .dfold .msr+.msr,.dfold .lbu{display:none}            /* 펼침: left_panel_close·「레일 접기」 만 */
   html.navfold .dfold .msr,html.navfold .dfold .lbf{display:none}
-  html.navfold .dfold .msr+.msr{display:inline-block}   /* 접힘: menu 만(글은 아래 접힌 바닥 줄 규칙이 접는다) */
+  html.navfold .dfold .msr+.msr{display:inline-block}   /* 접힘: left_panel_open 만(글은 아래 접힌 바닥 줄 규칙이 접는다) */
   html.navfold{--rail:56px}
   /* 접힌 레일의 빠른 액션 — 글 이름표 자리가 없다. 44px 정사각을 레일 가운데(6px)에 둔다(이슈 #2308 판단 3) */
   html.navfold .fab,html.navfold .fabtog{left:6px}
@@ -6130,6 +6119,11 @@ b.danger{color:var(--danger);font-weight:600}
   border-color:var(--control-border);border-radius:8px}
 .lform textarea{min-height:120px;line-height:1.5;resize:vertical;margin-bottom:12px}
 .lform .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 16px}
+/* 「방향」 칸 아래 두 줄(이슈 #20611, `ui.mode_why`) — 발사 폼과 설정 화면이 같이 쓴다. 폼에서는 한 줄을 다 써서 설명이 좁은 칸에 접히지 않는다 */
+.lform .mode-f{grid-column:1/-1}
+.mode-why{margin-top:8px;color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.6;word-break:keep-all;overflow-wrap:anywhere}
+.mode-why>div{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 12px}
+.mode-why span:first-child{color:var(--muted)}
 .lform .chk{display:flex;align-items:flex-start;gap:8px;font-size:calc(13px * var(--uz, 1));margin-top:12px;line-height:1.5}
 .lform .chk input{margin:4px 0 0;width:16px;height:16px;flex:none}
 .lform .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;align-items:center}
@@ -6836,6 +6830,7 @@ html.sw-open{overflow:hidden}
 .sw-err .sw-orig{display:block;color:var(--muted);font-family:var(--sw-mono)}
 .sw-legend{padding:12px;margin:0;font-size:calc(12px * var(--uz, 1));color:var(--muted);line-height:2}
 .sw-legend kbd{white-space:nowrap}
+.sw-legend .sw-btn{color:var(--text);line-height:1.5;white-space:nowrap;vertical-align:middle}
 .sw-meta{font-size:calc(12px * var(--uz, 1));color:var(--muted);margin:4px 0 12px}
 .sw-toast{flex:none;margin:0 12px 8px;padding:8px 12px;border-radius:4px;background:var(--text);color:var(--surface);font-size:calc(12px * var(--uz, 1))}
 .sw-live{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
@@ -6897,7 +6892,7 @@ html.sw-open{overflow:hidden}
 .sw-sheet.open{transform:none;transition-timing-function:var(--sw-enter);transition-delay:0s;visibility:visible}
 .sw-sheet-scrim.open{opacity:1;pointer-events:auto}
 .sw-grab{width:32px;height:4px;border-radius:2px;background:var(--border);margin:0 auto 12px}
-.sw-sheet .sw-btn{min-height:44px}
+.sw-sheet .sw-btn,.sw.sw-phone .sw-legend .sw-btn{min-height:44px}
 .sw-sheet .sw-sheetclose{width:100%;justify-content:center;margin-top:16px}
 .sw-sheet .sw-filters{border:0;padding:0;flex-direction:column;align-items:flex-start}
 .sw-sheet .sw-filters label{min-height:44px}
@@ -7560,6 +7555,7 @@ a.tm-shot.tm-fail>img{display:none}
 .sl-q{font-weight:600;font-size:calc(13px * var(--uz, 1));margin:0}
 .sl-dec form{margin:0}
 .sl-opt{display:block;width:100%;text-align:left;margin:4px 0;border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:7px;padding:6px 9px;font-size:calc(12.5px * var(--uz, 1));cursor:pointer;font-family:inherit;overflow-wrap:anywhere}
+a.sl-opt{text-decoration:none}  /* 승인 카드의 「고칠 곳 적기」(이슈 #20611) 는 답 단추 자리의 링크다 */
 .sl-free-ans{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
 .sl-free-ans input{flex:1 1 160px;min-width:0}
 .sl-free-ans .sl-opt{display:inline-block;width:auto;margin:0}
@@ -7961,3 +7957,17 @@ div.ss.on .ss-box.dragging{transition:none}
 }
 /* 보는 저장소 고르개의 줄·폰 이름표(이슈 #20179 판 4 작업 7) — 터치는 44px. 이름표는 머리 높이(38px)를 늘리지 않고 누르는 자리만 위아래 3px 넓힌다 */
 @media (pointer:coarse){.scp-o{min-height:44px}.topscope,.topother{position:relative}.topscope::after,.topother::after{content:'';position:absolute;inset:-3px 0}}
+/* 팀이 잠근 칸의 손잡이 곁 링크(이슈 #20575 작업 7, 시안 12절) — 「팀이 잠갔다 — 설정에서 보기」 한 줄. 마우스 32px·터치 44px. 새 색 없음 */
+a.tlock{display:inline-flex;align-items:center;min-height:32px;color:var(--accent);font-size:calc(12px * var(--uz, 1))}
+a.tlock[hidden]{display:none}
+.vthi[aria-disabled=true]{cursor:default}
+.vthi[aria-disabled=true]:not([aria-checked=true]){opacity:.55}
+.vthi[aria-disabled=true]:hover{background:none}
+.vthi[aria-disabled=true][aria-checked=true]:hover{background:var(--sel-bg)}
+@media (pointer:coarse){a.tlock{min-height:44px}}
+/* 하단 줄 고르개의 잠긴 자리(이슈 #20575) — 못 고르는 줄은 흐리고, 줄 밑에 「팀이 잠갔다 — 설정에서 보기」 링크 한 줄(터치 44px) */
+.navpick>button.off{color:var(--muted);cursor:default}
+.navpick>a.nplock{box-sizing:border-box;width:100%;min-height:44px;padding:0 12px;border-top:1px solid var(--border);border-radius:0 0 8px 8px;font-size:inherit;white-space:nowrap}
+.navpick>a.nplock.hov{background:var(--sel-bg)}
+/* 머지 큐 띠의 잠긴 토글(이슈 #20575) — 폰 폭에서 링크가 잘리지 않게 그 묶음만 줄을 바꾼다 */
+.wf-strip .wf-sg:has(>a.tlock){flex-wrap:wrap;white-space:normal}

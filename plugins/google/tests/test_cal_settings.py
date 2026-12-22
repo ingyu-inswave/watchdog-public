@@ -96,7 +96,7 @@ def test_저장_라운드트립과_주인_판정():
         _f(token="T", _form="settings", merge_auto="1"))
     assert code == 200 and loc.startswith("/settings?done=") and "bad=" not in loc   # 전체 폼 저장은 쓴 칸 수를 싣는다(이슈 #20485)
     conn = tracker.connect()
-    assert tracker.setting_get(conn, "merge.auto", "") == "1"
+    assert defaults.raw(conn, "merge.auto") == "1"         # 공장값과 같은 칸은 전체 폼이 쓰지 않는다(시안 12절) — 읽는 값은 그대로 켬
     # 체크 안 한 박스(overlay)는 폼에 안 실려도 "0" 으로 쓴다 — 안 쓰면
     # 마지막 켬을 영영 못 끈다(notifications 음소거와 같은 갈래).
     assert tracker.setting_get(conn, "cal.overlay_personal", "") == "0"

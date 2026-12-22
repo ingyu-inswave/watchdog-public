@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import secrets
+import sys
 import threading
 import traceback
 
@@ -43,6 +44,7 @@ BACKOFF_MAX = 300         # 미루기 상한(두 배씩, 5분)
 RECHECK_SEC = 600         # 401·426 뒤 `GET /me` 다시 보기
 POLL_SEC = 2              # 스레드 한 바퀴 사이(보낼 칸 훑기)
 PULL_EVERY = 30           # 받기 주기(초) — 보내기 성공 직후·「지금 맞추기」는 기다리지 않는다
+CS_FILL_RETRY = 60        # 팀 값 사본 채우기(`teamset.fill`)를 못 마쳤을 때 다시 해 보는 간격(초) — 서버를 부르는 빈도의 상한이라 코드 상수
 
 TS = "%Y-%m-%dT%H:%M:%S"  # tracker._now() 꼴
 JSON_CTYPE = "application/json; charset=utf-8"
@@ -617,6 +619,19 @@ def _due_pull(conn, now):
 
 
 def run_cycle(conn, *, now=None):
+    """스레드 한 바퀴의 몸통(`_cycle`)과 그 뒤의 데우기 — 합류했으면(`left`·`copy` 여도, CLI 로 떠나거나 합류한 것을 콘솔이 안다) 팀 값 사본의
+    지문이 바뀌었는지 보고 값에 기댄 캐시를 다시 데운다(`teamset.warm_if_changed`, 이슈 #20575). 반환은 `_cycle` 그대로다."""
+    out = _cycle(conn, now=now)
+    if out != "off":
+        try:
+            import teamset
+            teamset.warm_if_changed(conn)
+        except Exception:                                   # noqa: BLE001 — 캐시 데우기가 받기 고리를 죽이지 않는다
+            traceback.print_exc()
+    return out
+
+
+def _cycle(conn, *, now=None):
     """스레드 한 바퀴 → `"off"`(합류 안 함)·`"left"`·`"copy"`(사본 DB)·`"refused"`·`"upgrade"`·`"resync"`·`"down"`·`"stopped"`(이번
     보내기가 410·거절·끊김을 만났다)·`"ok"`. 시험과 e2e 드라이버가 직접 부른다. 다시 받기 표시를 보내기보다 먼저
     본다 — `push_once` 의 0 은 까닭을 말하지 않는다. 끊김 동안은 망을 한 번도 부르지 않는다."""
@@ -651,6 +666,11 @@ def run_cycle(conn, *, now=None):
         teampull.pull_once(conn, now=now)
         if can_talk(conn, now) and setting(conn, "team.resync") != "1":
             teampull.fill_log_by(conn, now=now)         # 옛 줄의 쓴 사람 한 번 채우기(이슈 #20519) — 다 채웠으면 아무것도 안 한다
+    if can_talk(conn, now) and setting(conn, "team.resync") != "1":
+        import teamset
+        if not teamset.api_state(conn) and _due(conn, "team.cs_fill_at", now):
+            set_setting(conn, "team.cs_fill_at", plus(now, CS_FILL_RETRY))
+            fill_team_values(conn)                     # 새 콘솔의 첫 바퀴 — 끝점을 아는지와 걸린 값을 한 번 묻는다(이슈 #20575)
     if can_talk(conn, now) and setting(conn, "team.resync") != "1":
         teampull.fetch_due(conn, now=now)
     if can_talk(conn, now) and setting(conn, "team.resync") != "1":
@@ -1027,17 +1047,17 @@ LEAVE_RESET_KEYS = ("team.cursor", "team.head", "team.caught_up", "team.orphans"
 
 
 def _set_many(conn, pairs, clear=(), prefix=""):
-    """설정 여럿을 한 커밋으로 적고(`pairs`) 지운다(`clear`, 그리고 `prefix` 로 시작하는 것 모두)."""
+    """설정 여럿을 한 커밋으로 — `prefix` 로 시작하는 것을 모두 지운 뒤 `pairs` 를 적고 `clear` 를 지운다."""
     now = now_str()
     with conn:
+        if prefix:
+            conn.execute("DELETE FROM setting WHERE substr(key, 1, ?)=?", (len(prefix), prefix))
         for key, value in pairs:
             conn.execute("INSERT INTO setting(key, value, updated) VALUES(?, ?, ?)"
                          " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
                          (key, str(value), now))
         if clear:
             conn.execute(f"DELETE FROM setting WHERE key IN ({', '.join('?' for _ in clear)})", tuple(clear))
-        if prefix:
-            conn.execute("DELETE FROM setting WHERE substr(key, 1, ?)=?", (len(prefix), prefix))
 
 
 def _me_ranges(body):
@@ -1066,6 +1086,15 @@ def _join_fail(code, body):
     return f"합류하지 않았다 — 서버가 {code}({err or '?'}) 로 답했다. 무엇을 고칠지는 watchdog team check 로 보라"
 
 
+def fill_team_values(conn):
+    """팀 기본값·잠금 사본 채우기(`teamset.fill`) — 실패해도 합류·떠나기·tick 은 그대로 끝난다."""
+    try:
+        import teamset  # 함수 안 — 맨 위는 뿌리 모듈만
+        teamset.fill(conn)
+    except Exception as e:  # noqa: BLE001 — 팀 값은 덤이라 합류를 막지 않는다
+        print(f"[teamsync] 팀 값 채우기 실패: {e!r}", file=sys.stderr)
+
+
 def join(conn):
     """`watchdog team join` — 합류 한 번 → `(종료 코드, 줄 목록)`(spec 3.2).
 
@@ -1077,7 +1106,7 @@ def join(conn):
     떠난 콘솔의 읽기 전용 트리거도 갈아 끼운다) ③ 설정 한 커밋(`team.login`·`team.pc`(처음만 8자 임의 글)·
     `team.ranges`·`team.state='ok'`, 첫 합류면 `team.epoch`·`team.cursor=0` 이고 앞 팀의 설정 사본 `team.srv.*` 를 지운다). 합류 판정(`team.ranges`)이 마지막에 서므로
     ①·② 뒤에 꺼져도 합류 안 한 콘솔로 남고(트리거는 서버 번호대에 로컬 행이 없어 아무것도 하지 않는다) 다시 치면
-    처음부터 한다. 그 뒤 첫 받기는 `teampull.pull_once` 를 지난다 — 첫 합류면 `team.caught_up` 이 비어 옛 이력의 알림·
+    처음부터 한다. 그 뒤 팀 기본값·잠금을 목록으로 채우고(`fill_team_values`), 첫 받기는 `teampull.pull_once` 를 지난다 — 첫 합류면 `team.caught_up` 이 비어 옛 이력의 알림·
     재개 없이 조용히 따라잡는다. 콘솔의 `team-sync` 스레드와 함께 받아도 된다(커서는 `MAX` 로만 오른다)."""
     import teampull  # 함수 안 — 맨 위는 뿌리 모듈만
     import teamschema
@@ -1105,18 +1134,25 @@ def join(conn):
              ("team.state", "ok")]
     if not pc(conn):
         pairs.append(("team.pc", secrets.token_hex(4)))
+    import people  # 함수 안 — 위와 같다
+    if body.get("role") in people.ROLES:
+        pairs.append(("team.srv.my_role", body["role"]))    # `teamjobs.ROLE_KEY` — 배치 tick(10분)을 안 기다리고 관리자에게 「팀에 걸기」가 선다(#20575)
     clear = ["team.recheck_at"]
     if not rejoin:
         pairs += [("team.epoch", ep), ("team.cursor", "0")]
         clear += [k for k in LEAVE_RESET_KEYS if k != "team.cursor"]   # 커서를 0 으로 돌리면 첫 따라잡기부터다
     elif not epoch(conn):
         pairs.append(("team.epoch", ep))
+    if not rejoin:
+        import teamset  # 함수 안 — 위와 같다
+        teamset.forget(conn)                                # 아래 줄도 지우지만 보기 칸이 바뀐 때를 남기지 못한다(`view.settle`, #20575)
     _set_many(conn, pairs, clear, prefix="" if rejoin else "team.srv.")      # 커서를 0 으로 돌려 이 팀의 설정은 첫 받기가 다시 준다
     notes = []
     n = 0
     if rejoin:
         left = conn.execute("SELECT COUNT(*) FROM sync_outbox WHERE state IN ('pending','sending','held')").fetchone()[0]
         notes.append(f"다시 합류 — 받기 커서 {setting(conn, 'team.cursor') or 0} 과 보낼 칸 {left}줄을 잇는다")
+    fill_team_values(conn)                                  # 받기보다 먼저 — 일지를 처음부터 넣으면 쪽 사이마다 이미 풀린 옛 잠금이 듣는다(이슈 #20575)
     if setting(conn, "team.resync") == "1":
         notes.append("서버 세대가 바뀌었다 — 콘솔의 받기 스레드가 처음부터 다시 받는다")
     else:
@@ -1172,7 +1208,8 @@ def _team_copy(conn, first, last):
 # 붙는다(남은 `launch_sched` 는 없는 이슈로 발사를 시도한다) — 그래서 여기서는 모두 걷는다(판 5 결함 3).
 PURGE_ISSUE_TABLES = ("issue_log", "issue_decision", "issue_report", "issue_file", "human_todo", "issue_commit",
                       "issue_project", "issue_milestone", "issue_seen", "sync_outbox", "team_fetch",
-                      "issue_session", "launch_sched", "issue_session_chat", "issue_summary", "notification")
+                      "issue_session", "launch_sched", "launch_ask", "launch_ok", "issue_session_chat", "issue_summary",
+                      "notification")
 
 
 def _purge(conn, first, last, iids):
@@ -1255,6 +1292,8 @@ def leave(conn, *, purge=False, drop_unsent=False, dry_run=False):
         return 0, lines + ["미리 보기 — 아무것도 바꾸지 않았다"]
     set_setting(conn, "team.state", "left")                 # 스레드가 먼저 멈춘다 — 다음 바퀴부터 `"left"`
     teamschema.install(conn, ranges, readonly=True)
+    import teamset  # 함수 안 — 맨 위는 뿌리 모듈만
+    teamset.forget(conn)                                    # 팀 기본값·잠금 사본을 지운다 — 떠난 콘솔에 팀 값이 안 닿는다(이슈 #20575)
     if purge:
         _purge(conn, first, last, iids)
         lines.append("팀 사본을 지웠다" + (f"(안 보낸 줄 {unsent}개를 버렸다)" if unsent else ""))

@@ -1499,7 +1499,7 @@ def send_mark(conn, iid, payload, *, base, agents, agents_err, pin="", capture=N
             if p["n"] in data:
                 p["shot"] = f"mark-{stamp}-{p['n']}.jpg"
         shot, swhy = "pics", ""
-    elif len(places) > 1:
+    elif len(places) > 1 or places[0]["nopic"] == "user":      # 사람이 뺀 그림을 서버가 도로 찍지 않는다(이슈 #20568 판 4) — 첨부는 팀에도 간다
         shot, swhy = "none", ""
     else:
         with tempfile.TemporaryDirectory(prefix="scmark-") as d:

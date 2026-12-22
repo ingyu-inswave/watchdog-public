@@ -167,8 +167,8 @@ def test_cards_match_the_rendered_cards():
     """`CARDS` 는 화면의 폼 밖 카드 그대로다 — 제목이 카드에 서고, 머리 글이 늘 같은 카드는 그 글도 그대로 선다."""
     page = settings_page.render_page("TOK")
     for cid, title, lead in settings_page.CARDS:
-        if cid == "sec-skipped":
-            continue                                             # 할 말이 있을 때만 선다
+        if cid in ("sec-skipped", "sec-factory"):
+            continue                                             # 할 말이 있을 때만, 발행하는 관제소에만 선다
         card = page[page.index(f'id="{cid}"'):][:3000]
         assert html.escape(title) in card, cid
         if cid not in ("sec-menu", "sec-links", "relay-card"):

@@ -375,6 +375,7 @@ def test_live_view_readers_are_listed():
         ("plainoutside.py", "_number"),            # 밖에서 연 세션이 이미 붙은 번호 — 세션 하나의 번호만 읽는다
         ("issues.py", "handle_api_relay_facts"),   # 인계하는 대화 세션의 이름 재료 — 번호 하나만 읽는다
         ("plainchat.py", "_owners"),               # 기록 없는 세션을 띄웠을 수 있는 다른 대화 — kind='chat' 만 읽는다
+        ("plainchat.py", "_own_live"),             # 대화를 지울 때 다른 이슈나 대화에도 붙은 세션은 끄지 않게 — 있는지만 읽는다(이슈 #20618)
         ("talkview.py", "_card_stamp"),            # 대화 안내 칸의 도장 — 그 대화 번호 하나만 읽는다
     }
     got = _view_readers("issue_live")

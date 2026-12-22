@@ -33,6 +33,8 @@
 import json
 import sqlite3
 
+import factory_basket
+import factory_view
 import menu_days
 import mymenu
 import tracker
@@ -132,10 +134,11 @@ def _days_cell(st, p):
 
 class _Names:
     """한 장을 그리는 동안의 이름 사정(이슈 #20485) — 행마다 다시 셈하지 않는다. `fac` 공장 이름(경로 → 이름), `tabs` 내 짧은 이름,
-    `slots` 하단 탭 칸(서는 내 메뉴 앞 넷), `dup` 겹침 띠에 든 행, `plain` 그 가운데 내 이름이 없는 쪽(「공장 이름 그대로」)."""
+    `slots` 하단 탭 칸(서는 내 메뉴 앞 넷), `dup` 겹침 띠에 든 행, `plain` 그 가운데 내 이름이 없는 쪽(「공장 이름 그대로」),
+    `keep` 공장값으로 담기 몫(`_keeping`, 경로 → (구획, 이름 곁 글))."""
 
-    def __init__(self, fac=None, tabs=None, slots=(), dup=(), plain=()):
-        self.fac, self.tabs = fac or {}, tabs or {}
+    def __init__(self, fac=None, tabs=None, slots=(), dup=(), plain=(), keep=None):
+        self.fac, self.tabs, self.keep = fac or {}, tabs or {}, keep or {}
         self.slots, self.dup, self.plain = set(slots), set(dup), set(plain)
 
 
@@ -144,6 +147,34 @@ _NO_NAMES = _Names()
 
 def _orig(text):
     return f'<span class="mm-orig">{ui.esc(text)}</span>'
+
+
+def _keeping(names, groups):
+    """공장값으로 담기 몫(이슈 #20509) — `({경로: (⋯ 구획, 이름 곁 글)}, {묶음 열쇠: 같은 꼴})`. 발행하는 관제소에만 있고, DB 오류면 이 몫 없이
+    화면이 선다. 새 묶음은 공장 이름이 없어 구획이 빈 글이고 그런 것은 싣지 않는다."""
+    if not factory_basket.publisher():
+        return {}, {}
+    try:
+        conn = tracker.connect()
+        try:
+            ctx = factory_view.context(conn, {})
+            out = [{k: (factory_view.part(ctx, conn, kind, k), factory_view.mark(ctx, conn, kind, k)) for k in keys}
+                   for kind, keys in (("name", names), ("group", groups))]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}, {}
+    return tuple({k: v for k, v in x.items() if v[0]} for x in out)
+
+
+def _keep_mi(sec):
+    """⋯ 끝의 가름선과 공장값 구획 — 접힌 구획이면 가름선도 접힌다(화면 스크립트 `facFold` 가 함께 편다)."""
+    same = _hidden(sec.startswith('<div class="fac-mi" data-same'))
+    return f"<hr{same}>{sec}" if sec else ""
+
+
+def _keep_attr(fb):
+    return f' data-fb="{ui.esc(fb)}"' if fb else ""
 
 
 AUTO_P = {p: after for after, p in ui.AUTO_ROWS}             # 저절로 서는 화면 → 그 앞 화면(대화는 이슈 #20544 판단 2)
@@ -165,10 +196,14 @@ def _name_parts(p, label, nx, auto):
     f = nx.fac.get(p) or label
     ren = label != f
     tab = nx.tabs.get(p, "")
+    sec, fb = nx.keep.get(p, ("", ""))
     subs, aria = [], [label]
     if ren:
         subs.append(_orig(NAME_FAC + f))
         aria.append(NAME_FAC + f)
+    if fb:                                          # 담았다·올렸다(이슈 #20509) — 단추 안이라 링크 없이 글만
+        subs.append(f'<span class="mm-orig mm-fb">{ui.esc(fb)}</span>')
+        aria.append(fb)
     if p in nx.slots:
         t = ui.tab_name(p, f)
         if t != label:
@@ -190,7 +225,7 @@ def _name_parts(p, label, nx, auto):
            f'<span class="sub">{"".join(subs)}</span></button>')
     mi = (f'<hr><span class="mi-head"{_hidden(not ren)}>{ui.esc(NAME_FAC + f)}</span>'
           f'<button type="button" class="mi" data-act="rename">{RENAME_MI}</button>'
-          f'<button type="button" class="mi" data-act="unname"{_hidden(not ren)}>{UNNAME_MI}</button>')
+          f'<button type="button" class="mi" data-act="unname"{_hidden(not ren)}>{UNNAME_MI}</button>{_keep_mi(sec)}')
     return f, btn, mi
 
 
@@ -227,7 +262,7 @@ def _row(p, info, st, home_p="", dflt=None, hid=False, nx=_NO_NAMES, auto=False)
         name_btn, name_mi = f'<span class="mm-lb">{lb}</span>', ""
     else:
         f, name_btn, name_mi = _name_parts(p, label, nx, auto)
-        names = f' data-fl="{ui.esc(f)}"' + names
+        names = f' data-fl="{ui.esc(f)}"' + names + _keep_attr(nx.keep.get(p, ("", ""))[1])
     if nofirst:
         names += ' data-nofirst="1"'
     if auto:
@@ -249,7 +284,7 @@ def _row(p, info, st, home_p="", dflt=None, hid=False, nx=_NO_NAMES, auto=False)
             f'<span class="mm-hdl" aria-hidden="true" title="끌어서 순서 바꾸기">{ui.icon("drag_indicator")}</span>'
             f'<span class="mm-ic">{ui.icon(icon_name) if icon_name else ""}</span>'
             f'<span class="mm-nm">{name_btn}{status}'
-            f'<span class="mm-homeb"{_hidden(p != home_p)}>{ui.icon("flag")}{HOME_BADGE}</span></span>'
+            f'<span class="mm-homeb"{_hidden(p != home_p)}>{ui.icon("home")}{HOME_BADGE}</span></span>'
             f'<kbd class="mm-hk">{"g " + ui.esc(letter) if letter else ""}</kbd>'
             + _days_cell(st, p)
             + f'<button type="button" class="btn sm ghost" data-act="out" aria-label="{lb} 내 메뉴에서 빼기">빼기</button>{am}'
@@ -266,7 +301,7 @@ def _home_line(saved, by_path, home_p):
     on = home_p and home_p in saved and home_p in by_path
     name = ui.esc(by_path[home_p][0]) if on else HOME_NONE
     tail = HOME_TAIL_ON if on else HOME_TAIL_OFF
-    return (f'<p class="mm-home" data-home-none="{ui.esc(HOME_NONE)}">{ui.icon("flag")}<span>첫 화면 <b class="mm-homen">{name}</b>'
+    return (f'<p class="mm-home" data-home-none="{ui.esc(HOME_NONE)}">{ui.icon("home")}<span>첫 화면 <b class="mm-homen">{name}</b>'
             f'<span class="mm-homet"> — {tail}</span></span></p>')
 
 
@@ -332,10 +367,10 @@ def _mine_card(saved, by_path, st, home_p="", dflt=None, hide=frozenset(), nx=_N
 
 class _Groups:
     """한 장을 그리는 동안의 묶음 사정(이슈 #20514) — `fac` 공장 묶음 열쇠 → 공장 이름(`ui.NAV` 차례), `gone` 지운 공장 묶음(상자가 없는 것),
-    `max` 서는 묶음 상한. 공장 열쇠가 아닌 묶음은 새 묶음이다."""
+    `max` 서는 묶음 상한, `keep` 공장값으로 담기 몫(`_keeping`). 공장 열쇠가 아닌 묶음은 새 묶음이다."""
 
-    def __init__(self, fac=None, gone=(), gmax=mymenu.GROUP_MAX, dup=()):
-        self.fac, self.gone, self.max, self.dup = fac or {}, list(gone), gmax, set(dup)
+    def __init__(self, fac=None, gone=(), gmax=mymenu.GROUP_MAX, dup=(), keep=None):
+        self.fac, self.gone, self.max, self.dup, self.keep = fac or {}, list(gone), gmax, set(dup), keep or {}
 
 
 _NO_GROUPS = _Groups()
@@ -367,15 +402,17 @@ def _gempty(names, in_mine, in_hid):
     return f"든 화면 {'·'.join(f'「{x}」' for x in names)}{mymenu._iga(last, '은', '는')} {place}에 있다 — {GEMPTY_AWAY}."
 
 
-def _group_box(key, name, fac, fresh, rows, count, why, empty, can_up, can_down, can_del, dup=False):
+def _group_box(key, name, fac, fresh, rows, count, why, empty, can_up, can_down, can_del, dup=False, keep=("", "")):
     """묶음 상자 하나 — 머리(`.mm-ghead`)와 목록(`ul[data-group]`)과 놓을 자리 줄(`.mm-gempty`). 묶음을 옮기고 지우는 단위다. `key` 는 묶음 열쇠
-    (공장 묶음은 `NAV` 경로, 새 묶음은 `+n`), `fac` 는 공장 이름(새 묶음은 빈 글), `rows` 는 행 HTML 몫, `empty` 는 행이 없을 때의 줄 글이다.
+    (공장 묶음은 `NAV` 경로, 새 묶음은 `+n`), `fac` 는 공장 이름(새 묶음은 빈 글), `rows` 는 행 HTML 몫, `empty` 는 행이 없을 때의 줄 글,
+    `keep` 은 공장값으로 담기 몫 `(⋯ 구획, 이름 곁 글)` 이다.
     제목 구실(`role=heading`)은 이름 단추를 싼 `.mm-gh` 만 든다 — 머리 전체에 달면 읽는 이름에 셈과 메뉴가 함께 붙는다. 묶음 이름의 읽기 이름은 목록이 든다.
     새 묶음 틀(`<template>`)도 이 함수로 그린다 — `key` 에 `{k}`, `name` 에 `{n}` 을 넘기고 화면 스크립트가 바꿔 끼운다."""
     k, n = ui.esc(key), ui.esc(name)
     ren = bool(fac) and name != fac
-    tag = GNEW_TAG if fresh else NAME_FAC + fac if ren else ""
-    aria = f"{n} {GROUP_WORD}" + (f", {NAME_FAC}{ui.esc(fac)}" if ren else "")
+    sec, fb = keep
+    tag = GNEW_TAG if fresh else " · ".join(t for t in (NAME_FAC + fac if ren else "", fb) if t)
+    aria = f"{n} {GROUP_WORD}" + (f", {NAME_FAC}{ui.esc(fac)}" if ren else "") + (f", {ui.esc(fb)}" if fb else "")
     title = "도구 모두에 서는 칸" + (" — 그 밖은 이 묶음 화면 가운데 내 메뉴·숨긴 화면 카드에 선 것" if "그 밖" in count else "")
 
     def dis(on):
@@ -386,8 +423,8 @@ def _group_box(key, name, fac, fresh, rows, count, why, empty, can_up, can_down,
             f'<button type="button" class="mi" data-act="gup"{dis(can_up)}>{GROUP_MI[2][1]}</button>'
             f'<button type="button" class="mi" data-act="gdown"{dis(can_down)}>{GROUP_MI[3][1]}</button><hr>'
             f'<button type="button" class="mi" data-act="gdel"{dis(can_del)}>{GROUP_MI[4][1]}</button>'
-            f'<span class="mi-why">{ui.esc(why)}</span>')
-    head = (f'<div class="mm-ghead{" mm-dup" if dup else ""}" data-g="{k}" data-nav-item><span class="mm-gnm"><span class="mm-gh" role="heading" aria-level="3">'
+            f'<span class="mi-why">{ui.esc(why)}</span>{_keep_mi(sec)}')
+    head = (f'<div class="mm-ghead{" mm-dup" if dup else ""}" data-g="{k}"{_keep_attr(fb)} data-nav-item><span class="mm-gnm"><span class="mm-gh" role="heading" aria-level="3">'
             f'<button type="button" class="mm-lb" data-act="grename" aria-label="{aria} — 이름 바꾸기" data-nav-main>'
             f'<span class="t">{n}</span><span class="gsx">{GROUP_WORD}</span><span class="pen">{ui.icon("edit")}</span></button></span>'
             f'<span class="mm-orig mm-gtag"{_hidden(not tag)}>{ui.esc(tag)}</span></span>'
@@ -420,7 +457,7 @@ def _rest_card(saved, groups, st, hide=frozenset(), dflt=None, at_default=True, 
             "".join(_row(p, info, st, dflt=dflt.get(p), nx=nx) for p, info in rest),
             _gcount(len(rest), len(mine), len(hid)), _gwhy([lb for _p, lb in every], dest),
             _gempty([lb for p, lb in every], bool(mine), bool(hid)), at > 0, at < len(groups) - 1, dest is not None,
-            gpath in gx.dup))
+            gpath in gx.dup, gx.keep.get(gpath, ("", ""))))
     n_new = sum(1 for g, *_ in groups if g not in gx.fac)
     n_ren = sum(1 for g, lb, *_ in groups if g in gx.fac and lb != gx.fac[g])
     loss = [f"{w} {c}" for w, c in ((LOSS_NEW, n_new), (LOSS_REN, n_ren), (LOSS_GONE, len(gx.gone))) if c]
@@ -564,11 +601,12 @@ def render_page(token, query, log_path):
              "names": {g: v for g, v in tshell.get("names", {}).items() if g not in boxes},
              "gone": [g for g in tshell.get("gone", []) if g not in fac]}
     gbands, gdup = _group_bands(tshell, ui.names_shell()["name"])
-    gx = _Groups(fac, gone, dup=gdup)
+    keep_n, keep_g = _keeping(by_path, [g for g, *_ in flat])
+    gx = _Groups(fac, gone, dup=gdup, keep=keep_g)
     # 메뉴 이름(이슈 #20485) — 저장값·하단 탭 칸·저장 뒤 생긴 겹침, 저절로 선 대화·기술지원(판단 63)
     shell = ui.names_shell()
     bands, dup, plain = _clash_bands(shell["name"], shell["tab"], saved)
-    nx = _Names(ui.factory_names(), shell["tab"], [p for p in saved if p in by_path][:TAB_SLOTS], dup, plain)
+    nx = _Names(ui.factory_names(), shell["tab"], [p for p in saved if p in by_path][:TAB_SLOTS], dup, plain, keep_n)
     auto = tuple(pair[1] for pair in ui.AUTO_ROWS if ui.field_auto(saved, saved, hide, pair) and pair[1] in by_path)
     root = (f'<section class="mm" data-state="{ui.esc(st["state"])}" '
             f'data-saved="{ui.esc(json.dumps(saved, ensure_ascii=False))}" data-home="{ui.esc(home_p)}" '
@@ -579,7 +617,9 @@ def render_page(token, query, log_path):
             f'data-name-max="{mymenu.NAME_MAX}" data-tab-max="{mymenu.TAB_MAX}" data-sec-p="{ui.esc(ui.SECRETARY_PATH)}" '
             f'data-group-max="{mymenu.GROUP_MAX}" data-gnames="{ui.esc(_j({g: v for g, v in tshell.get("names", {}).items() if g in boxes}))}" '
             f'data-ggone="{ui.esc(_j(gone))}" data-gfactory="{ui.esc(_j(fac))}" data-gkeep="{ui.esc(_j(gkeep))}">')
-    body = (f'<style>{ui.MYMENU_CSS}</style>' + root
+    # 공장값으로 담기의 꾸밈과 스크립트는 그 구획이 선 화면에만 싣는다 — 발행하지 않는 관제소의 화면은 이 몫이 생기기 전과 같다
+    fcss, fjs = (f"<style>{ui.FACTORY_CSS}</style>", f"<script>{ui.FACTORY_JS}</script>") if keep_n or keep_g else ("", "")
+    body = (f'<style>{ui.MYMENU_CSS}</style>{fcss}' + root
             + f'<div class="crumbs"><a href="{ui.base()}/settings">{ui.esc(ui.screen_name("/settings", "설정"))}</a></div>'
             f'<p class="mm-lead">{LEAD_NAMES}<span class="mm-long">{LEAD_LONG}</span>{LEAD_SHORT}</p>'
             f'<noscript><p class="mm-nojs">{NOSCRIPT}</p></noscript>'
@@ -593,7 +633,8 @@ def render_page(token, query, log_path):
             + '<div class="mm-meas" aria-hidden="true"><span data-k="sheet"></span><span data-k="rail"></span></div>'
             + "</section>" + _toast(query)
             # 행 메뉴 스크립트가 먼저 — 화면 스크립트가 그 `window._reorder.sync` 고리를 심는다(토스트 뒤라 토스트도 집는다)
-            + f"<script>{ui.ROWMENU_JS}</script><script>{ui.MYMENU_JS}</script>")
+            # 공장값 스크립트는 맨 뒤 — `window.wdMyMenu`(이름 다시 그리기)를 화면 스크립트가 먼저 낸다
+            + f"<script>{ui.ROWMENU_JS}</script><script>{ui.MYMENU_JS}</script>{fjs}")
     return ui.page("내 메뉴", body, active=PATH if ui.folded() else "/settings")
 
 

@@ -24,6 +24,7 @@ import json
 import math
 import os
 import re
+import socket
 import sys
 import threading
 import urllib.parse
@@ -381,6 +382,9 @@ NEXT_JS = _web("next.js")
 # 읽어 경로 접두 글자가 없어 `_web` 이다. 누른 단추와 머리 줄 글(「띄우는 중」)은 셸의 `SUBMIT_GUARD_JS` 몫이다.
 LAUNCH_JS = _web("launch.js")
 
+# 「방향」 칸 아래 두 줄 설명을 고른 값에 맞춘다(이슈 #20611, `mode_why`). 이슈 상세와 설정 화면 끝 인라인.
+MODEWHY_JS = _web("modewhy.js")
+
 # 이슈 진단(이슈 #20018 판 3) — 근거 접이·고른 끝난 방식 기억, 닫기·보류 풀기를 `fmt=json` 으로 보내기, 닫은 자리의 취소. 이슈 상세 끝
 # 인라인이고 이슈 목록 시트가 받는 조각(`/issues/N/diag?on=flow`)에도 걸린다. 주소는 폼·속성에서 읽어 `_web` 이다.
 DIAG_JS = _web("diag.js")
@@ -521,7 +525,7 @@ ENTERED_JS = _web("entered.js")
 # 자리와 메모는 화면이 바뀌어도, 다른 칸과 창에서도 이어진다(이슈 #20568) — 그 저장(`window.wdMarkStore`)이 MARK_STORE_JS 이고 MARK_JS 바로 앞에 싣는다.
 MARK_STORE_JS = _web("mark_store.js")
 MARK_JS = _web("mark.js")
-# 팀원의 화면 마킹이 담당자에게 가는 갈래(이슈 #20442) — mark.js 가 `GET /inbox/mark` 의 `to` 가 `keeper` 일 때 띠·상자·알약을 넘긴다
+# 팀원의 화면 마킹이 담당자에게 가는 갈래(이슈 #20442) — mark.js 가 `GET /inbox/mark` 의 `to` 가 `keeper` 일 때 켜고, 담은 뒤의 묶음(알약·목록·보내기)만 맡긴다
 # (`window.wdMarkKeeper`). 셸 묶음에서 MARK_JS 바로 뒤, 별도 창은 `mark_float` 의 같은 스크립트 안이다.
 MARK_KEEPER_JS = _web("mark_keeper.js")
 
@@ -1874,7 +1878,7 @@ def subnav_items(active):
 # 하드코딩 라벨이 둘이 되고 **지는 쪽(여기)이 화면에 안 보이는데**, 그 어긋남이 한 번 드로어 그물을 깨뜨렸다
 # (SUBNAV "머지큐" vs 여기 "머지 큐", #130). 겹침 dedupe 와 서브탭 없는 그룹의 입구 계약은 test_menu 가 픽스처로 잰다.
 # 조수(이슈 #20111 판 3)는 「세션」 앞이다 — `/secretary` 는 열 곳을 고르는 입구라 서브탭 칸이 없다(시안 결정 10·37).
-DRAWER_EXTRA = {"/issues": (("/secretary", secretary_ledger.NAME, "room_service"), ("/sessions", "세션", "hourglass_top"),
+DRAWER_EXTRA = {"/issues": (("/secretary", secretary_ledger.NAME, "room_service"), ("/sessions", "세션", "smart_toy"),
                             ("/show", "보여 주는 화면", "image"))}
 # 첫 단계로 고를 수 없는 화면 — 「도구 모두」 전용(이슈 #2417 판단 3). `first_tier()` 가 거르고 고치기 화면 후보에서도 빠진다.
 # 저장된 `menu.mine` 은 고치지 않는다 — 거기 남은 값은 읽을 때만 건너뛴다(이행 코드 없음).
@@ -2339,10 +2343,10 @@ def _rail_foot():
     접힌 레일은 아이콘만이라 끔 줄도 툴팁이 이름을 잇는다(시안 글 「단축키 화면에서 켠다」). 묶음 맨 위는 「보기 설정」 줄이다
     (`_view_row`, #20317 판단 10)."""
     # 레일 접기(#717 눈 게이트 1)는 이 줄 아래에 선다(이슈 #20179 판 4 — 머리 자리를 고르개가 가졌다, r2 판단 4). 아이콘 둘을 함께 싣고 CSS 가
-    # 상태에 따라 하나만 그린다: 펼침엔 arrow_back(접는다)·「레일 접기」, 접힘엔 menu(펼친다)·「레일 펴기」. 상태는 `html.navfold` +
+    # 상태에 따라 하나만 그린다: 펼침엔 left_panel_close(접는다)·「레일 접기」, 접힘엔 left_panel_open(펼친다)·「레일 펴기」. 상태는 `html.navfold` +
     # localStorage `wd.navfold`(B=1: 브라우저에 기억, 모든 화면) — NAVFOLD_JS. 두 줄을 감싼 `.drfeet` 가 바닥에 붙는다.
     fold = ('<button class="dfold" type="button" aria-label="메뉴 접기" title="메뉴 접기·펼치기 (이 브라우저에 기억)">'
-            f'{icon("arrow_back")}{icon("menu")}<span class="lb lbf">레일 접기</span><span class="lb lbu">레일 펴기</span></button>')
+            f'{icon("left_panel_close")}{icon("left_panel_open")}<span class="lb lbf">레일 접기</span><span class="lb lbu">레일 펴기</span></button>')
     if hotkeys_on():
         return (f'<div class="drfeet">{_view_row()}<a class="drfoot" href="{esc(url("/keys"))}" data-wd-help{tip("이 화면 단축키")}>'
                 f'{icon("keyboard")}<span class="lb">이 화면 단축키</span><kbd>?</kbd></a>{fold}</div>')
@@ -3442,7 +3446,9 @@ PHONE_TOP = {
                                       "지난 창이 있을 때만 선다")),
     "/settings": (("#sec-menu a", 1, "내 메뉴 고치기 — 남는다. 화면의 본문에 있는 단추다"),
                   (".set-find .fbox input", 1, "설정 이름·설명·키 필터 — " + _FILTER),
-                  (".set-find .fbox .fbtn", 1, "필터 메뉴 — 남는다. 「공장값과 다름」과 「절로 가기」가 든 메뉴를 여는 칸 왼쪽 단추다(이슈 #20485 판단 75·88)")),
+                  (".set-find .fbox .fbtn", 1, "필터 메뉴 — 남는다. 「공장값과 다름」과 「절로 가기」가 든 메뉴를 여는 칸 왼쪽 단추다(이슈 #20485 판단 75·88)"),
+                  (".tline .tl-f", 2, "전체·팀이 정한 칸 — 남는다. 지금 거르기를 말한다. 「이 화면」에도 있다(결정 20569.5 물음 5 가 12-09 답의 예외로 승인, 이슈 #20575). "
+                                      "팀에 이어진 콘솔에서 팀 값이 하나라도 있을 때만 선다")),
     "/settings/menu": ((".mm .crumbs a", 1, "설정(길잡이) — 남는다"),),
     # 토큰 사용량(이슈 #20436) — 메뉴 밖 화면. 본문 「되돌아가기」(.us-back)는 폰에서 숨고 머리 뒤로 단추 하나다
     "/usage": ((".us-tabs > a", 3, "무엇이 먹었나·줄일 곳·가르기 — 남는다. 지금 보기를 말한다"),
@@ -3537,7 +3543,9 @@ def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None):
             + (f'<a class="fabact fabsrch" href="{base()}/search" data-swopen>{icon("search")}<span class="fabn">검색</span></a>'
                if search else "")
             # 「앱 설정」(이슈 #20594) — 관제소 앱 안에서만 선다. 앱이 아니면 `hidden` 그대로(web/appbridge.js 가 `wdNative` 를 보고 세운다)
-            + f'<button type="button" class="fabact fabapp" data-app-settings hidden>{icon("settings")}<span class="fabn">앱 설정</span></button>')
+            + f'<button type="button" class="fabact fabapp" data-app-settings hidden>{icon("settings")}<span class="fabn">앱 설정</span></button>'
+            # 「관제소 바꾸기」(판 2) — 앱이 이은 관제소가 둘 이상일 때만 선다(`wdNative.many`). 누르면 앱의 관제소 고르기 화면이 열린다
+            + f'<button type="button" class="fabact fabapp" data-app-consoles hidden>{icon("dns")}<span class="fabn">관제소 바꾸기</span></button>')
     rows = seat([a for a in acts if a[0] != SCOPE_ACT[0]])
     here = _fab_sec("fabhere", "이 화면", "".join(_fab_cell(a, on, pressed) if a else '<span class="fabgap" aria-hidden="true"></span>'
                                                  for row in rows for a in row)) if rows else ""
@@ -3898,7 +3906,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             f'{stage_back}{topmenu}'
             # 보는 저장소 이름표는 머리 줄 글 뒤에 선다(이슈 #20179 판 4 작업 7) — 부제 앞이고, 폰 머리는 부제를 둘째 줄로 보내(`order`)
             # 이름표가 제목 옆에 남는다. 칸 하나 꼴 셸의 칸은 `topmenu` 와 같은 폭에서 든다(`desk.css`)
-            f'<h1>{esc(title)}</h1>{head_tabs}{peek_tag() if chrome else ""}{sub}{head_end}{scope_chip() if chrome and (not slot or _DESK_WINDOW == "single") else ""}'
+            f'<h1>{esc(title)}</h1>{head_tabs}{peek_tag() if chrome else ""}{sub}{head_end}{scope_chip() if chrome and (not slot or _DESK_WINDOW == "single") else ""}{app_name_html() if chrome and not slot and not stage else ""}'
             # 검색은 어느 그룹에도 안 속한다(이슈 #68 1항) — 요건이 "어느 화면을 열지
             # 모를 때"라, 탭 하나로 가두면 정작 헤맬 때 못 찾는다. 그래서 머리에 상시로 둔다.
             # 화면 마킹 토글(이슈 #1120) — 검색 옆. 누르면 일어나는 일이 「이 화면의 자리를
@@ -3917,7 +3925,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             # 잠시 보기 띠(이슈 #20179 판 4 작업 8)는 머리 아래·본문 앞이다 — 서브탭 인접 계약 뒤(「저장소를 가리지 않는다」 줄은 #20485 4-1 로 걷었다)
             f'{sub_html}{note}{band}{peek_band() if chrome else ""}{body}{bottom_nav}'
             # 조수 단추(이슈 #20111 판 3)는 시트 껍데기 뒤 — 하단 탭 띠의 포커스 표시가 `nav:has(+.sheetscrim)` 인접에 기댄다
-            f'{sheet}{sec_html() if chrome and not slot else ""}'
+            f'{sheet}{sec_html() if chrome and not slot else ""}{app_name_html(True) if stage else ""}'
             # 모든 페이지에 싣는다 — 가드는 폼 있는 화면 전부의 연타 방어고,
             # 로더·토스트 정리는 해당 요소 없는 화면에선 no-op 이다.
             # 14개를 한 파일로 묶어 낸다(SHELL_JS_PARTS 가 그 순서의 SOT) —
@@ -3926,6 +3934,14 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             f'<script src="{addr(SHELL_JS_URL)}"></script>'
             # 플러그인의 전 화면 스크립트(`PAGE_SCRIPT_URLS`, 판 G)는 셸 바로 뒤에 선다.
             f'{page_js}{send_js}{pop_js}{sheet_js}{scope_js}{panel_js}{keys}{team_js}{iw_js}</body></html>')
+
+
+def app_name_html(cell=False):
+    """관제소 앱 안에서 관제소가 둘 이상일 때 머리 오른쪽에 서는 이름표(이슈 #20594 판 2) — 처음엔 `hidden` 이고 `web/appbridge.js` 가 `wdNative.many` 를 보고
+    글(폰이 준 이름, 없으면 `data-app-host` 의 PC 이름)을 `textContent` 로 넣어 세운다. 누르는 것이 아니다(단추도 링크도 아니다). 맨 위 문서만 싣는다 —
+    보통 화면 머리(`.top`)와 폰 단계 껍데기 머리(`#sg-head`). 데스크톱 칸 문서(`wdslot`)는 머리를 감추거나 셸이 그리므로 안 싣는다. 폰 단계 칸 문서는
+    `cell=True` 로 몸 끝에 싣는다 — 첫 단계에 면 줄도 요약 줄도 없는 화면(결정·머지 큐·만든 순)이 제 쪽의 표지 줄(`data-app-name-room`) 오른쪽에 놓는다(web/appbridge.js)."""
+    return (f'<span class="appname" data-app-name{" data-app-cell" if cell else ""} data-app-host="{esc(socket.gethostname())}" hidden></span>')
 
 
 def scope_chip():
@@ -4043,6 +4059,10 @@ BATCHTEAM_JS = _web("batchteam.js")
 SETTINGS_CSS = _web("settings.css")
 SETTINGS_JS = _web("settings.js")
 SETTINGSFIND_JS = _web("settingsfind.js")      # 설정 화면 필터 엔진(이슈 #20485 6-1) — 공용 칸·메뉴·착지 뒤, `SETTINGS_JS` 앞
+SETROW_JS = _web("setrow.js")            # 설정 칸 줄 갈아 끼우기·폰 길게 누르기(이슈 #20509) — 모든 관제소, `ROWMENU_JS` 뒤·`TEAMSET_JS` 앞
+TEAMSET_JS = _web("teamset.js")          # 설정 화면 칸의 팀 줄·거는 판·보내기(이슈 #20575) — 팀에 이어진 콘솔만, `SETTINGS_JS`·`ROWMENU_JS` 뒤
+FACTORY_JS = _web("factory.js")          # 공장값 따르기·담기·올리기(이슈 #20509) — 모든 관제소, `SETROW_JS`(있으면 `TEAMSET_JS`) 뒤
+FACTORY_CSS = _web("factory.css")
 DESKSET_JS = _web("deskset.js")          # 「데스크톱 창」 카드(이슈 #20433) — 카드 바로 뒤에 인라인
 # 설정 화면 머지 큐 카드(이슈 #20168) — 폰 시트·Esc 닫기·폰 선언 접기·`#merge-<키>` 초점. `SWIPE_JS`·`BATCH_JS` 뒤에 선다. 주소를 안 읽어 `_web`.
 MERGESET_JS = _web("mergeset.js")
@@ -4089,6 +4109,8 @@ PCSET_CSS = _web("pcset.css")
 # `settings_page.render_page` 가 그 화면에만 싣는다. 주소는 카드가 들고 있어(`data-post`) 둘 다 `_web` 이다.
 MYLINKS_CSS = _web("mylinks.css")
 MYLINKS_JS = _web("mylinks.js")
+# 설정 화면 「폰 앱」 카드의 「폰 잇기」(이슈 #20594 판 2) — 펼치면 `POST /api/app/qr` 로 그림·코드를 받고 60초마다 바꾼다. `settings_page.render_page` 가 그 화면에만 싣는다
+APPQR_JS = _web("appqr.js")
 # 머지 큐(`/merge`, 이슈 #2413) — `merge_queue.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 —
 # 14px 경계 `.mq` 와 행·줄·절 꼴은 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
 MQ_CSS = _web("mq.css")
@@ -4195,8 +4217,9 @@ _FBOX_LST = re.compile(r'\[data-[a-z0-9-]+(?:="[^"\\]*")?\]')
 
 
 # 필터 메뉴 항목 하나(이슈 #20485 6-1, 시안 판단 76·89) — `on` 이 True/False 면 켜고 끄는 항목(`menuitemcheckbox`, 앞 체크 칸이라
-# `icon` 은 안 쓴다), None 이면 동작 항목(`menuitem`, 앞 `icon`). `n` 은 항목 뒤 수(없으면 None).
-FMenuItem = namedtuple("FMenuItem", "key label icon n on")
+# `icon` 은 안 쓴다), None 이면 동작 항목(`menuitem`, 앞 `icon`). `n` 은 항목 뒤 수(없으면 None). `chip` 이 거짓이면 켜져도 칸 뒤 칩을 안
+# 그린다 — 화면이 같은 상태를 말하고 끄는 단추를 따로 세운 항목이다(설정의 「팀이 정한 칸」, 이슈 #20575).
+FMenuItem = namedtuple("FMenuItem", "key label icon n on chip", defaults=(True,))
 
 # 폰 ＋ 「이 화면」의 「필터 칸」 칸(판단 81) — `filter_box(pact=True)` 의 input(`data-pact="find"`)을 대신 누른다. web/fab.js 는 입력
 # 칸이면 누르지 않고 초점을 주고 그 자리로 굴린다.
@@ -4221,6 +4244,8 @@ def _fmenu(menu):
             rows.append(f'<button type="button" role="menuitemcheckbox" aria-checked="{"true" if it.on else "false"}"'
                         f' data-fkey="{esc(it.key)}" tabindex="-1" data-flabel="{esc(it.label)}">'
                         f'<span class="fck">{icon("check")}</span>{lab}{n}</button>')
+            if not it.chip:
+                continue
             off = f"{it.label} 필터 끄기"
             chips.append(f'<button type="button" class="fchip" data-wd-fchip="{esc(it.key)}" aria-label="{esc(off)}"{tip(off)}'
                          f'{"" if it.on else " hidden"}><span>{esc(it.label)}</span>{icon("clear")}</button>')
@@ -4399,15 +4424,33 @@ def kv_row(name, detail="", status="", action="", *, bad=False, sub=False, title
             f'<span class="ks">{status}</span><span class="ka">{action}</span></div>')
 
 
-def alert(title, detail, why=""):
+def next_link(ic, text, href, attrs=""):
+    """빈 목록·오류 자리의 다음 동작 링크(단추 규칙 1-8) — 아이콘+글자, `data-keep-label="next"`. 글은 `iconwords.KEEP["next"]` 에 있어야 한다."""
+    return f'<a class="btn ghost sm" href="{esc(addr(href))}" data-keep-label="next"{attrs}>{icon(ic)} {esc(text)}</a>'
+
+
+def reread():
+    """못 읽은 자리의 「다시 읽기」 — 지금 주소를 다시 연다(빈 `href` 는 그 문서 주소다. 셸 칸 안이면 그 칸만 다시 연다).
+    스스로 다시 읽는 화면에는 두지 않는다(`docs/icons.md` 「빈·오류 자리 다음 동작」)."""
+    return next_link("refresh", "다시 읽기", "")
+
+
+def empty_act(html):
+    """빈 자리 글 아래에 서는 다음 동작 한 줄 — `next_link` 나 `newissue.button(empty=True)` 하나를 담는다."""
+    return f'<p class="empty-act">{html}</p>'
+
+
+def alert(title, detail, why="", *, act=""):
     """실패를 **실패로** 보이게 하는 상자.
 
     '조용한 실패'(못 물어봤는데 "없습니다"로 보이는 것)를 막는 것이 이 부품의 존재
     이유다. 그래서 무엇이 안 됐는지(title)와 왜 그렇게 판단했는지(detail)를 둘 다
-    낸다 — 사람이 폰에서 이걸 보고 '아무 일 없음'과 구분해야 한다."""
+    낸다 — 사람이 폰에서 이걸 보고 '아무 일 없음'과 구분해야 한다.
+
+    act: 상자 끝에 설 다음 동작 하나(HTML, 보통 `reread()`)."""
     why_html = f'<div class="why">{esc(why)}</div>' if why else ""
     return (f'<div class="alert"><b>{icon("warning")} {esc(title)}</b>{esc(detail)}'
-            f"{why_html}</div>")
+            f"{why_html}{empty_act(act) if act else ''}</div>")
 
 
 def stale_chip(label, detail, why="", *, on_bar=False):
@@ -4512,6 +4555,17 @@ def bar_chart(buckets, value_key, fmt, mid="peak"):
             f'<span>{esc(str(buckets[0].get("label") or ""))}</span>'
             f"<span>{esc(peak)}</span>"
             f'<span>{esc(str(buckets[-1].get("label") or ""))}</span></div>')
+
+
+def mode_why(helps, mode, name, hid, perm=""):
+    """「방향」 칸 아래의 「멈추는 곳」·「나가는 것」 두 줄(이슈 #20611). `helps` 는 `defaults.SESSION_MODE_HELP`, `name` 은 같은 폼의 그
+    select 이름, `hid` 는 select 의 `aria-describedby` 가 가리킬 id 다. 처음 값의 설명은 서버가 그리고 고르면 `MODEWHY_JS` 가 바꾼다.
+    `perm` 은 같은 폼의 권한 모드 select 이름 — 그 값이 plan 이면 「설계까지」로 내려간 설명을 보인다(`mode` 는 내린 값으로 준다)."""
+    stop, out = helps[mode]
+    return (f'<div class="mode-why" id="{esc(hid)}" data-for="{esc(name)}" data-mode-why="{esc(json.dumps(helps, ensure_ascii=False))}"'
+            + (f' data-perm="{esc(perm)}"' if perm else "") +
+            f' aria-live="polite"><div><span>멈추는 곳</span><span>{esc(stop)}</span></div>'
+            f'<div><span>나가는 것</span><span>{esc(out)}</span></div></div>')
 
 
 def hidden(name, value):

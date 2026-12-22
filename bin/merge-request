@@ -203,6 +203,29 @@ def pick_repo(branch, known, cwd_key, cwd_root):
     return cwd_key
 
 
+def choose_repo(repo, branch):
+    """등록할 저장소 키 — `repo` 를 주었으면 등록된 키인지 보고, 안 주었으면 브랜치가 있는 등록 저장소로 정한다. 못 정하면
+    종료한다. `issue-ask --approve merge` 도 이 판별로 승인할 저장소를 정한다 — 둘이 갈리면 승인이 등록에 안 맞는다."""
+    # 이 머신에 콘솔 등록부가 있으면 모르는 키를 보내기 전에 막는다. 없으면 키는 콘솔이 잰다(400).
+    if repo:
+        if MERGE_REPOS and repo not in MERGE_REPOS:
+            sys.exit(f"모르는 저장소다: {repo} — 키: {', '.join(MERGE_REPOS)}")
+        return repo
+    cwd_key, root = detect_repo()
+    if not cwd_key and root:
+        # 여기는 등록된 저장소가 아니다 — 기본값으로 넘기면 워커가 **다른
+        # 저장소의 동명 브랜치**를 머지·게이트·워크트리 제거까지 한다.
+        sys.exit(f"여기가 어느 등록 저장소인지 모르겠다: {root}\n"
+                 f"  등록된 키: {', '.join(MERGE_REPOS)}\n"
+                 "  맞는 키를 `--repo <키>` 로 직접 줘라 — 기본값으로 "
+                 "눕히면 남의 저장소 동명 브랜치가 머지된다")
+    repo = pick_repo(branch, MERGE_REPOS, cwd_key, root)
+    if not repo:
+        # git 밖이고 브랜치 소재로도 못 골랐다 — 기본값으로 보내지 않는다(이슈 #20179).
+        sys.exit(NOT_A_REPO)
+    return repo
+
+
 def _git_env():
     """물려받은 git 위치 변수를 뗀 env — 훅 안에서 불리면 `GIT_DIR` 이 `-C` 자리를 덮는다."""
     return {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
@@ -321,25 +344,8 @@ def main(argv):
     if parsed is None:
         sys.exit(USAGE)
     iid, branch, green, repo, mode, pan = parsed
-    # 이 머신에 콘솔 등록부가 있으면 모르는 키를 보내기 전에 막는다. 없으면 키는 콘솔이 잰다(400).
-    local = bool(MERGE_REPOS)
-    if repo and local and repo not in MERGE_REPOS:
-        sys.exit(f"모르는 저장소다: {repo} — 키: {', '.join(MERGE_REPOS)}")
-    if not repo:
-        known = MERGE_REPOS
-        cwd_key, root = detect_repo()
-        if not cwd_key and root:
-            # 여기는 등록된 저장소가 아니다 — 기본값으로 넘기면 워커가 **다른
-            # 저장소의 동명 브랜치**를 머지·게이트·워크트리 제거까지 한다.
-            sys.exit(f"여기가 어느 등록 저장소인지 모르겠다: {root}\n"
-                     f"  등록된 키: {', '.join(known)}\n"
-                     "  맞는 키를 `--repo <키>` 로 직접 줘라 — 기본값으로 "
-                     "눕히면 남의 저장소 동명 브랜치가 머지된다")
-        repo = pick_repo(branch, known, cwd_key, root)
-        if not repo:
-            # git 밖이고 브랜치 소재로도 못 골랐다 — 기본값으로 보내지 않는다(이슈 #20179).
-            sys.exit(NOT_A_REPO)
-    if local:
+    repo = choose_repo(repo, branch)
+    if MERGE_REPOS:
         refuse_on_publish_hits(repo, branch)
     token, base = cli_token()
     if not token:

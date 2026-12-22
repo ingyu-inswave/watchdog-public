@@ -143,7 +143,7 @@
 
   /* 다시 받기 — 조각 뿌리의 data-src. 기다리는 동작이 있으면 미뤘다가 그것이 끝난 뒤 받는다.
      이 스크립트가 끼운 조각은 frag.js 를 거치지 않으므로 서버의 다시 받기 약속(`data-refetch` — 세션 상태 모름·경고 띠·실패)을
-     여기서 지킨다: frag.js 와 같은 상한(4000·2^n ms 뒤, n<4 — 주기 새로고침 아님), 끝내 못 받으면 `data-giveup` 글 + 새로고침.
+     여기서 지킨다: frag.js 와 같은 상한(4000·2^n ms 뒤, n<4 — 주기 새로고침 아님), 끝내 못 받으면 `data-giveup` 글 + 「다시 읽기」(이슈 #20506).
      받기 실패(연결·5xx)도 같은 상한으로 다시 받는다. 자리마다 가장 나중 사슬 하나만 이어 간다(`chain`).
      frag.js 가 앞서 건 다시 받기 사슬은 frag.js 를 고치지 않고는 멈출 수 없다 — 그 사슬은 문서에서 떨어진 옛 뿌리를 갈아 끼우려
      해서(부모 없는 `replaceWith` 는 아무 일도 안 한다) 화면은 바뀌지 않고, 남은 횟수(최대 4번)만큼 GET 만 나간다. */
@@ -153,7 +153,8 @@
     if(!node)return;
     var b=node.querySelector('.busy');if(b)b.textContent=' · 갱신 지연 — 새로고침으로 확인';
     var g=node.querySelector('[data-giveup]');
-    if(g){g.textContent=g.getAttribute('data-giveup')+' · ';var a=document.createElement('a');a.href='';a.textContent='새로고침';g.appendChild(a);}
+    if(g){g.textContent=g.getAttribute('data-giveup')+' ';
+      g.insertAdjacentHTML('beforeend','<a class="btn ghost sm" href="" data-keep-label="next"><span class="msr" aria-hidden="true">refresh</span> 다시 읽기</a>');}
   }
   function refetch(part,n){
     n=n||0;

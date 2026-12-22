@@ -571,7 +571,7 @@
       band.innerHTML=(live?'<div class="sk-bctl">'+
         '<button type="button" class="sk-btn sk-ib" data-sk-play aria-keyshortcuts="Space"></button>'+
         '<button type="button" class="sk-btn sk-ib" data-sk-next title="다음 사건 (→)" aria-label="다음 사건 (→)" aria-keyshortcuts="ArrowRight" hidden>'+icon('skip_next')+'</button>'+
-        '<button type="button" class="sk-btn" data-sk-now title="지금으로 (t)" aria-label="지금으로 (t)" aria-keyshortcuts="t" hidden>'+icon('update')+'<span>지금</span></button></div>':'')+
+        '<button type="button" class="sk-btn" data-sk-now title="지금으로 (t)" aria-label="지금으로 (t)" aria-keyshortcuts="t" hidden>'+icon('my_location')+'<span>지금</span></button></div>':'')+
         '<div class="sk-tl" '+(live?'role="slider" tabindex="0" aria-keyshortcuts="ArrowLeft ArrowRight Home End" aria-valuemin="0"':'aria-hidden="true"')+'></div>';
       tl=band.querySelector('.sk-tl');bandKey='';
       if(fk){var nf=band.querySelector(fk);if(nf&&nf.hidden)nf=tl;if(nf&&nf.focus)nf.focus({preventScroll:true});}

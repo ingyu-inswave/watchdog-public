@@ -166,6 +166,46 @@ def test_read_settings_factory_then_saved_values():
         conn.close()
 
 
+def _team_text(kind, key):
+    if kind == "none":
+        return None
+    if kind == "broken":
+        return "{깨진"
+    if kind == "list":
+        return "[]"
+    d = {"value": "haiku", "mode": "default", "by": "a", "at": "t", "seq": 1}
+    d.update({"default": {}, "lock": {"mode": "lock"}, "released": {"value": "", "mode": ""},
+              "bad_value": {"value": "엉뚱"}, "bad_mode": {"mode": "force"}, "int_value": {"value": 3},
+              "lock_inherit": {"mode": "lock", "value": "inherit"}}[kind])
+    return json.dumps(d)
+
+
+@pytest.mark.parametrize("team", ["none", "default", "lock", "released", "bad_value", "bad_mode", "int_value",
+                                  "broken", "list", "lock_inherit"])
+@pytest.mark.parametrize("marked", [False, True])
+@pytest.mark.parametrize("row", [None, "opus", "sonnet", "haiku", "inherit", "엉뚱"])
+def test_read_settings_matches_defaults_resolve_for_every_row_combination(row, marked, team):
+    """훅이 따로 든 값의 차례가 `defaults.resolve` 와 행 조합 전수(내 행 없음·공장값·다른 값 × 표지 × 사본 없음·기본·잠금·꼴 밖)에서
+    같다. 갈리면 화면이 보인 값과 훅이 채운 모델이 다르다."""
+    key = "subagent.model_review"               # 공장값 opus
+    conn = tracker.connect()
+    try:
+        conn.execute("DELETE FROM setting WHERE key IN (?,?,?)",
+                     (key, defaults.TEAM_PREFIX + key, defaults.OWN_PREFIX + key))
+        if row is not None:
+            conn.execute("INSERT INTO setting(key,value,updated) VALUES(?,?,'t')", (key, row))
+        if marked:
+            conn.execute("INSERT INTO setting(key,value,updated) VALUES(?,'1','t')", (defaults.OWN_PREFIX + key,))
+        text = _team_text(team, key)
+        if text is not None:
+            conn.execute("INSERT INTO setting(key,value,updated) VALUES(?,?,'t')", (defaults.TEAM_PREFIX + key, text))
+        conn.commit()
+        want = defaults.get(conn, key)
+    finally:
+        conn.close()
+    assert hook.read_settings(tracker.DB_PATH)[key] == want
+
+
 def test_read_settings_missing_db_is_none(tmp_path):
     assert hook.read_settings(str(tmp_path / "없음.db")) is None
     assert not (tmp_path / "없음.db").exists()

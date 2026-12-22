@@ -5,7 +5,10 @@
 `start` 하나이고 사람이 보낸 요청에서만 부른다.
 
 - 만들기(`create`): 화면이 만든 열쇠(`nonce`) 하나에 대화 하나. 두 번 눌러도, 두 프로세스가 함께 만들어도 이슈 행과 이 표의 행은 하나다.
-- 보관(`archive`): 지우기는 없다. 일하는 중이거나 기다리는 글이 있으면 못 한다. 글을 보내면(`tracker.add_session_chat`) 풀린다.
+- 보관(`archive`): 일하는 중이거나, 답할 결정·권한 요청이 있거나, 기다리는 글이 있으면 못 한다. 글로 물은 채 쉬는 대화는 된다(이슈 #20618).
+  글을 보내면(`tracker.add_session_chat`) 풀린다.
+- 지우기(`delete`, 이슈 #20618): 보관한 대화만, 화면의 확인 판을 거쳐서 한다. 되돌릴 수 없다. 떠 있는 제 세션을 끄고 글·첨부·알림을 지운다.
+  세션 연결 행(`issue_session`)은 남긴다 — 지우면 그 세션이 「밖에서 연 세션」으로 목록에 다시 선다. Claude 의 기록 파일은 건드리지 않는다.
 - 이슈로 바꾸기(`promote`): 같은 번호의 `kind` 를 `normal` 로 바꾼다. `tracker.promote` 를 안 부르고 제 UPDATE 를 쓴다 — 거기서
   부르는 `teamsync.on_idea_promoted` 가 팀에 올리기 때문이다(설계서 4.5: 혼자 한 대화가 팀에 보이면 되돌릴 수 없다). 10초(`UNDO_SEC`)
   안에는 `unpromote` 로 되돌린다. 세션에 이슈 글을 넣는 것은 10초가 지난 뒤이고(`tell` — 콘솔 타이머와 5분 점검), 멈춘 세션이면
@@ -53,6 +56,7 @@ UNDO_SEC = 10                 # 이슈로 바꾼 뒤 되돌릴 수 있는 시간
 TEXT_MAX = 80 * 1024
 WAKE_TEXT_MAX = 10_000        # 이어 받는 새 세션의 발사문에 싣는 첫 글 글자 수 — 기록 절과 함께 위 상한 안에 들게
 NONCE_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
+ASKING_TEXT = "답할 결정이나 권한 요청이 있는 대화는 {what} 수 없다. 답한 뒤에 한다"
 UNSURE_TEXT = "세션 목록을 읽지 못해 띄우지 않았다 — 앞서 띄운 세션이 살아 있을 수 있다. 잠시 뒤 다시 띄운다"
 AMBIG_TEXT = ("같은 이름으로 막 뜬 세션이 있는데 이 대화의 것인지 가릴 수 없어 건드리지 않았다 — 같은 이름의 다른 대화가 있거나 "
               "그런 세션이 둘 이상이다. 세션 화면에서 그 세션을 직접 정리한 뒤 다시 띄운다")
@@ -210,18 +214,93 @@ def rename(conn, iid, title):
     tracker.update(conn, int(iid), title=title)
 
 
-def archive_refusal(conn, row):
-    """대화 한 줄(`get` 의 칸)을 보관할 수 없는 까닭, 할 수 있으면 빈 글 — 일하는 중(`work`)이거나 물음에 답을 기다리는 중(`wait`, 열린
-    결정)이거나 「여유가 돌아오면 보내기」·예약 발송 글이 남아 있다."""
-    if row["turn"] in ("work", "wait") or any(not d["deferred_at"] for d in tracker.decisions(conn, row["issue_id"], state="open")):
-        return "지금 일하는 중이거나 답을 기다리는 대화는 보관할 수 없다"
-    if row["hold_at"] or conn.execute("SELECT 1 FROM issue_session_chat WHERE issue_id=? AND state='sched'", (row["issue_id"],)).fetchone():
-        return "보내려고 기다리는 글이 있는 대화는 보관할 수 없다"
+def archive_refusal(conn, row, what="보관할"):
+    """대화 한 줄(`get` 의 칸)을 보관할(`what`) 수 없는 까닭, 할 수 있으면 빈 글 — 일하는 중(`work`)이거나 열린 결정이 있거나 「여유가
+    돌아오면 보내기」·예약 발송 글이 남아 있다. 글로 묻고 쉬는 것(`wait`)은 막지 않는다 — 볼일이 끝난 대화를 답 없이 치울 길이 없었다."""
+    if row["turn"] == "work":
+        return f"지금 일하는 중인 대화는 {what} 수 없다"
+    if any(not d["deferred_at"] for d in tracker.decisions(conn, row["issue_id"], state="open")):
+        return ASKING_TEXT.format(what=what)
+    if row["hold_at"] or conn.execute("SELECT 1 FROM issue_session_chat WHERE issue_id=? AND state IN ('sched','held','after')",
+                                      (row["issue_id"],)).fetchone():
+        return f"보내려고 기다리는 글이 있는 대화는 {what} 수 없다"
+    # 방금 보낸 글이 멈춘 세션을 깨우는 중 — 기록이 자라기 전이라 턴은 아직 「마침」이다. 행(`waking`)이 아니라 도는 일을 본다: 묵은 행이 영영 막지 않게
+    import sessionwake
+    if any(s["claude_sid"] and sessionwake.running(s["claude_sid"]) for s in tracker.sessions_for(conn, row["issue_id"])):
+        return f"보낸 글로 세션을 깨우는 중인 대화는 {what} 수 없다. 잠시 뒤 다시 누른다"
     return ""
 
 
+def delete_refusal(conn, row):
+    """대화 한 줄을 지울 수 없는 까닭, 지울 수 있으면 빈 글. 머지 큐에 있는 대화는 결과를 받을 자리가 없어지므로 끝날 때까지 못 지운다."""
+    if row["kind"] != tracker.CHAT_KIND:
+        return "이슈가 된 대화는 이슈 화면에서 지운다"
+    if not row["archived_at"]:
+        return "보관한 대화만 지울 수 있다"
+    if conn.execute("SELECT 1 FROM merge_request WHERE issue_id=? AND state IN ('running','approved','waiting')", (row["issue_id"],)).fetchone():
+        return "머지 큐에 있는 대화는 지울 수 없다. 머지가 끝난 뒤에 지운다"
+    return archive_refusal(conn, row, "지울")
+
+
+def _own_live(conn, row, agents):
+    """이 대화를 지울 때 끌 산 세션의 bg id 들. 다른 이슈에도 붙은 세션, 사람 터미널에 켜져 있는 세션, 관제소 밖에서 연 뒤 관제소가 이어
+    띄운 적 없는 세션은 이 대화만의 것이 아니라 뺀다. 터미널인지 못 읽으면 `Refused`."""
+    import sessguard
+    if (row["nonce"] or "").startswith("out:") and not conn.execute(               # `plainoutside.KEY_HEAD`
+            "SELECT 1 FROM issue_session_chat WHERE issue_id=? AND mode='resume'", (row["issue_id"],)).fetchone():
+        return []
+    mine = {s["claude_sid"] or s["bg_id"]: s for s in tracker.sessions_for(conn, row["issue_id"]) if s["origin"] != "commit"}
+    out = []
+    for a in agents.values():
+        ours = a["id"] == row["fail_bg"] or any(a["id"] == s["bg_id"] or (a.get("sid") and a["sid"] == s["claude_sid"]) for s in mine.values())
+        if ours and a.get("pid") and not conn.execute(
+                "SELECT 1 FROM issue_session s JOIN issue_live i ON i.id=s.issue_id WHERE s.issue_id<>? AND s.origin<>'commit'"
+                " AND (s.bg_id=? OR (s.claude_sid<>'' AND s.claude_sid=?))", (row["issue_id"], a["id"], a.get("sid") or "")).fetchone():
+            try:
+                if not sessguard.terminal_bg(a["id"]):
+                    out.append(a["id"])
+            except sessguard.RegistryError as e:
+                raise Refused("세션이 터미널에 켜져 있는지 읽지 못해 지우지 않았다. 잠시 뒤 다시 누른다") from e
+    return out
+
+
+def delete(conn, iid, agents):
+    """보관한 대화를 지운다 — 되돌릴 수 없다. `agents` 는 세션 목록(`issues._launch_agents()`)이고 못 읽었으면(None) 지우지 않는다: 산 세션이
+    남으면 대화 없이 홀로 돈다. 세션을 끄지 못해도 지우지 않는다. 끄는 사이 글이 와서 보관이 풀렸으면 쓰기 잠금 안에서 다시 재어 멈춘다."""
+    import dispatch
+    import issue_report
+    with _lock("s", iid):
+        row = _need(conn, iid)
+        why = delete_refusal(conn, row)
+        if why:
+            raise Refused(why)
+        if agents is None:
+            raise Refused("세션 목록을 읽지 못해 지우지 않았다. 잠시 뒤 다시 누른다")
+        for bg in _own_live(conn, row, agents):
+            try:
+                ok, out = dispatch.stop_session(bg)
+            except Exception as e:  # noqa: BLE001 — 끄는 길의 탈은 여럿이고 모두 「못 껐다」다(`_stop_old` 와 같다)
+                ok, out = False, type(e).__name__
+            if not ok:
+                raise Refused(f"세션을 끄지 못해 지우지 않았다 — {out or bg}")
+        _begin(conn)
+        try:
+            row = _need(conn, iid)
+            why = delete_refusal(conn, row)
+            if why:
+                raise Refused(why)
+            for table in ("issue_session_chat", "issue_log", "notification"):
+                conn.execute(f"DELETE FROM {table} WHERE issue_id=?", (int(iid),))
+            tracker.delete(conn, int(iid))                    # 커밋한다
+        except BaseException:
+            conn.rollback()
+            raise
+    issue_file.delete_all_files(int(iid))
+    issue_report.delete_all_files(int(iid))
+
+
 def archive(conn, iid):
-    """보관한다(지우기는 없다). 보관할 수 없는 때면(`archive_refusal`) `Refused`, 이미 보관했으면 그대로다."""
+    """보관한다. 보관할 수 없는 때면(`archive_refusal`) `Refused`, 이미 보관했으면 그대로다."""
     row = _need(conn, iid)
     if row["archived_at"]:
         return
@@ -1494,8 +1573,19 @@ def _op_archive(conn, iid, _fields):
         import issues           # 늦은 import — 두 모듈이 이 모듈을 싣는다
         import plainlist
         plainlist.refresh(conn, agents=issues._launch_agents())
+        if plainlist.asked(conn, iid):
+            raise Refused(ASKING_TEXT.format(what="보관할"))
         archive(conn, iid)
     return {"undo_sec": UNDO_SEC}
+
+
+def _op_delete(conn, iid, _fields):
+    """보관과 같이 기록부터 다시 읽는다 — 보관한 대화도 머지 결과 같은 사건에 깨어 일하고 있을 수 있다."""
+    import issues
+    import plainlist
+    agents = issues._launch_agents()
+    plainlist.refresh(conn, agents=agents)
+    delete(conn, iid, agents)
 
 
 def _op_start(conn, iid, _fields):
@@ -1533,7 +1623,7 @@ def _op_restart(conn, iid, fields):
 FILE_OPS = ("add", "restart")
 LAUNCH_OPS = ("retry", "startnow", "place", "restart")      # 세션을 띄울 수 있는 동작 — 콘솔이 세션 목록 캐시를 비운다
 # 동작 이름 → `함수(conn, 번호, 칸들)`. 안 되면 `Refused` 를 던지고, 답에 실을 칸의 사전이나 None 을 돌려준다.
-OPS = {"promote": _op_promote, "unpromote": _op_unpromote, "rename": _op_rename, "archive": _op_archive,
+OPS = {"promote": _op_promote, "unpromote": _op_unpromote, "rename": _op_rename, "archive": _op_archive, "delete": _op_delete,
        "unarchive": lambda conn, iid, _f: unarchive(conn, iid), "pin": lambda conn, iid, _f: pin(conn, iid, True),
        "unpin": lambda conn, iid, _f: pin(conn, iid, False), "seen": lambda conn, iid, _f: seen(conn, iid),
        "retry": _op_start, "startnow": _op_start, "place": _op_place, "recall": _op_recall, "unrecall": lambda conn, iid, _f: unrecall(conn, iid),
