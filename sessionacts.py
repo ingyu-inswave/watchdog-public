@@ -25,6 +25,7 @@ import threading
 import chatsched
 import claude_run
 import dispatch
+import driver
 import peersock
 import permask
 import sessguard
@@ -51,6 +52,7 @@ NONE_TEXT = "(하나도 안 고름)"
 TERMINAL = "이 세션은 터미널에서 연 것이라 여기서 모델을 바꾸지 못한다"
 FLAGS_FAIL = "세션 저장 옵션을 못 고쳤다 — 모델은 그대로다"                    # 끄지 않았을 때만(이미 꺼진 세션)
 FLAGS_FAIL_KILLED = "세션은 꺼졌고 모델은 못 바꿨다 — 다음에 보내는 글이 전 모델로 깨운다."   # 끈 뒤 — 「그대로」가 아니다
+NO_SWAP = "이 구동기는 뜬 세션의 모델을 못 바꾼다"
 KILLING = "세션을 끄는 중이다 — 끝난 뒤 다시 누른다"
 BAD_HOW = "바꾸는 때 값이 아니다"
 CONT_TEXT = "모델을 {label} 바꾸느라 하던 일이 끊겼다. 이어서 한다."
@@ -244,8 +246,16 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
         how, model, effort = _one(fields, "how"), _one(fields, "model"), _one(fields, "effort")
         if how not in HOWS:
             return 400, {"error": BAD_HOW}
-        if not (model in claude_run.MODELS and effort in claude_run.EFFORT_LEVELS):
+        if not (driver.model_ok(model) and driver.effort_ok(effort)):
             return 400, {"error": talkacts.BAD_MODEL}
+        try:
+            if not driver.can(sid, "swap_model"):
+                return 409, {"error": NO_SWAP}                  # 끄기 전에 거절한다
+            foreign = driver.fit(driver.CLAUDE, model, effort) != (model, effort) and driver.owner(sid) is None
+        except driver.DriverError as e:
+            return 502, {"error": str(e)}
+        if foreign:
+            return 400, {"error": talkacts.BAD_MODEL}           # Claude 세션은 다른 구동기의 모델로 못 바꾼다 — 끄기 전에 거절
         if tracker.has_coord_tag((tracker.get(conn, iid) or {}).get("tags")):
             return 409, {"error": talkacts.COORD_NO}
         if reg_row is None:
@@ -307,6 +317,8 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
             return 200, {"ok": True, "state": "answered"}
         if why in ("answered", "terminal"):
             return late_answered(row["id"], why)
+        if why == "undelivered":           # 행은 다시 열려 있다 — 같은 카드를 다시 누른다
+            return 502, {"error": permask.UNDELIVERED}
         if why != "expired":
             return 409, {"error": CARD_MISSING}
         # 마감 지남 — 훅이 deny 로 턴을 끝냈다. 답을 새 글로(설계 5.6-5). 두 번 누름·두 패널은 잡기 한 문장이 가른다

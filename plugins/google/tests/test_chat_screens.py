@@ -88,38 +88,33 @@ def _forward(iid, n=1):
         conn.close()
 
 
-def _fold(body):
-    """이슈 상세의 빈 카드 묶음(이슈 #802) 안쪽 — 없으면 ''."""
-    i = body.find('class="card emptycards"')
-    if i < 0:
-        return ""
-    depth = 0
-    for m in re.finditer(r"<details\b|</details>", body[i:]):
-        depth += 1 if m.group() != "</details>" else -1
-        if depth == 0:
-            return body[i:i + m.end()]
-    raise AssertionError("빈 카드 묶음의 <details> 가 닫히지 않는다")
+def _sessions_box(body):
+    """이슈 상세의 세션 칸(`#sessions`) 안쪽."""
+    i = body.index('id="sessions"')
+    return body[i:body.index("</section>", i)]
 
 
 # ── 이슈 상세 채팅 카드 조각(⑦ issue.chat_card) ───────────────────────────────
 
-def test_chat_fragment_empty_label_goes_to_empty_fold(monkeypatch):
-    """전달분 0 이면 카드가 빈 카드 묶음(「채팅 전달 0」)에 접히고, 1 이면 묶음 밖 제자리에 선다."""
+def test_chat_fragment_is_a_line_when_empty_and_a_card_otherwise(monkeypatch):
+    """전달분 0 이면 세션 칸 끝의 「구글 채팅에서 메시지 가져오기」 한 줄, 1 이면 세션 칸 뒤의 카드다(이슈 #20621 답 27)."""
     monkeypatch.setattr(chat, "_run", lambda argv: "")
     assert any(p == "google" for p, _fn in plugin_registry.FRAGMENTS["issue.chat_card"])
     empty, full = _issue("빈 채팅"), _issue("찬 채팅")
     _forward(full)
-    assert chat.issue_card("tok", empty)[1] == "채팅 전달 0"
+    line, name = chat.issue_card("tok", empty)
+    assert name == "채팅 전달 0" and line.startswith('<a class="ses-chat"') and "arrow_right_alt" in line
     assert chat.issue_card("tok", full)[1] == ""
     with LiveConsole() as c:
         s1, b1 = c.get(f"/issues/{empty}")
         s2, b2 = c.get(f"/issues/{full}")
     assert (s1, s2) == (200, 200)
-    fold = _fold(b1)
-    assert "채팅 전달 0" in fold and f'href="/assist/chat?issue={empty}"' in fold
-    assert "채팅 전달 0" not in _fold(b2)
-    assert "메시지 1" in b2 and "메시지 1" not in _fold(b2)
-    assert f'href="/assist/chat?issue={full}"' in b2
+    box = _sessions_box(b1)
+    assert "구글 채팅에서 메시지 가져오기" in box and f'href="/assist/chat?issue={empty}"' in box
+    assert "구글 채팅에서 메시지 가져오기" not in b2
+    card = f'href="/assist/chat?issue={full}"'
+    assert "메시지 1" in b2 and card not in _sessions_box(b2)
+    assert b2.index(card) > b2.index('id="sessions"')
 
 
 # ── 발사 프롬프트 조각(⑨ issue_chat) ───────────────────────────────────────

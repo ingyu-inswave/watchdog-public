@@ -203,7 +203,7 @@ def test_keys_js_exports_the_palette_table():
         assert needle in js, needle
     # 단추 ↔ 키 쌍은 키 표 하나의 `acts`(#2345 판단 18·45)로 옮겼다 — keys.js 는 그 표를 `keyFor` 로 읽는다(쌍 글자 0).
     import keytable
-    for pair in (("form.quickdone button", "x"), ("details.rowmenu>summary", "."),
+    for pair in (('[data-ra-k="done"]', "x"), ("details.rowmenu>summary", "."),
                  ('.pane.view label[for^="edittog"]', "e")):
         assert pair + ("",) in keytable.ACTS, pair
     assert "keys:[[" not in js

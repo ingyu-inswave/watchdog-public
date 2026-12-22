@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+import helpers
 import permask
 import sessionacts
 import sessionchat
@@ -723,3 +724,41 @@ def test_cut_whose_send_is_refused_after_the_kill_says_it_changed(conn, tmp_path
     code, obj = _model(env, conn, iid, "cut", status="busy")
     assert code != 200 and obj["changed"] is True and obj["how"] == "cut" and obj.get("error") and "mid" not in obj
     assert env.stops == [sd.BG] and _flags(p)[2] == "sonnet" and tracker.get(conn, iid)["launch_model"] == "sonnet"
+
+
+def test_card_answer_not_delivered_says_so(conn, tmp_path, monkeypatch):
+    """구동기가 세션에 못 전한 답(이슈 #20632) — 다시 누르라고 말하고 새 글로 돌리지 않는다."""
+    iid = sd.issue_with_session(conn)
+    _card_row(conn)
+    sd.rows_file(tmp_path, monkeypatch, OPEN)
+    monkeypatch.setattr(permask, "answer_card", lambda *a, **k: (False, "undelivered"))
+    env = _Env(tmp_path)
+    assert _act(env, conn, iid, "card", {"picks": PICKS}) == (502, {"error": "세션에 전하지 못했다. 다시 누른다"})
+    assert env.posts == [] and env.resumes == []
+
+
+def test_swap_refuses_another_drivers_model_before_killing(conn, tmp_path, monkeypatch):
+    """가짜 구동기가 실려 있어도 Claude 세션은 그쪽 모델로 못 바꾼다 — 끄기 전에 거절한다(이슈 #20632)."""
+    helpers.fake_driver(monkeypatch, tmp_path)
+    iid = sd.issue_with_session(conn)
+    sd.rows_file(tmp_path, monkeypatch, BUSY)
+    p = _jobs()
+    env = _Env(tmp_path)
+    assert _model(env, conn, iid, "swap", status="idle", model="fake-big", effort="low") == (400, {"error": talkacts.BAD_MODEL})
+    assert env.stops == [] and _flags(p) == FLAGS and tracker.get(conn, iid)["launch_model"] == ""
+    code, obj = talkacts.act(conn, iid, "model-undo", {k: [v] for k, v in {"model": "fake-big", "effort": "low", "sid": sd.SID,
+                                                                          "fm": "fake-big", "fe": "low"}.items()}, registry=[])
+    assert (code, obj["session"]) == (200, "failed") and _flags(p) == FLAGS
+    assert tracker.get(conn, iid)["launch_model"] == "fake-big"        # 이슈의 다음 회차 값은 받는다
+
+
+def test_model_change_answers_502_when_the_owner_is_unknown(conn, tmp_path, monkeypatch):
+    iid = sd.issue_with_session(conn)
+    monkeypatch.setattr(sessionacts.driver, "fit", lambda name, m, e: ("sonnet", e))     # 다른 구동기의 모델로 읽히게
+
+    def unknown(x):
+        raise sessionacts.driver.DriverError("주인을 못 물었다")
+    monkeypatch.setattr(sessionacts.driver, "owner", unknown)
+    env = _Env(tmp_path)
+    code, obj = _model(env, conn, iid, "swap", status="idle", model="opus")
+    assert (code, obj) == (502, {"error": "주인을 못 물었다"}) and env.stops == []

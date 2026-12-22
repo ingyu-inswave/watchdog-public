@@ -261,24 +261,18 @@ def test_fragment_results_returns_values_and_isolates_failure(capsys):
 
 
 def _detail(iid):
+    """(이슈 상세 본문, 세션 칸 안쪽)."""
     from helpers import LiveConsole
     with LiveConsole() as lc:
         status, body = lc.get(f"/issues/{iid}")
     assert status == 200
-    i = body.find('class="card emptycards"')
-    if i < 0:
-        return body, ""
-    depth = 0
-    for m in re.finditer(r"<details\b|</details>", body[i:]):
-        depth += 1 if m.group() != "</details>" else -1
-        if depth == 0:
-            return body, body[i:i + m.end()]
-    raise AssertionError("빈 카드 묶음의 <details> 가 닫히지 않는다")
+    i = body.index('id="sessions"')
+    return body, body[i:body.index("</section>", i)]
 
 
 def test_issue_detail_without_chat_fragment_renders_no_card():
-    """조각(`issue.chat_card`)이 없는 이슈 상세에는 채팅 카드도, 빈 카드 묶음의 「채팅 전달 0」도
-    없다(google 을 끈 설치). 대조로 조각을 두면 빈 카드 이름은 묶음으로, 빈 이름은 제자리로 간다."""
+    """조각(`issue.chat_card`)이 없는 이슈 상세에는 채팅 카드도 줄도 없다(google 을 끈 설치). 대조로 조각을 두면 빈 이름이 있는
+    HTML 은 세션 칸 끝에, 빈 이름의 카드는 세션 칸 뒤에 선다."""
     conn = tracker.connect()
     try:
         iid = tracker.create(conn, "조각 없는 상세", size="M")
@@ -286,19 +280,18 @@ def test_issue_detail_without_chat_fragment_renders_no_card():
     finally:
         conn.close()
     plugin_registry.FRAGMENTS["issue.chat_card"][:] = []
-    body, fold = _detail(iid)
-    assert "채팅 전달 0" not in body and "gc-chat-card" not in body
-    assert fold.startswith('class="card emptycards"') and "첨부 0 · 선행 없음 — 펼쳐서 추가" in fold
+    body, box = _detail(iid)
+    assert "채팅" not in box and "gc-chat-card" not in body and "/assist/chat?issue=" not in body
 
     plugin_registry.FRAGMENTS["issue.chat_card"][:] = [
-        ("gs", lambda token, iid: (f'<div class="card gc-chat-card">빈 {iid}</div>', "채팅 전달 0"))]
-    body, fold = _detail(iid)
-    assert "첨부 0 · 채팅 전달 0 · 선행 없음" in fold and f"gc-chat-card\">빈 {iid}" in fold
+        ("gs", lambda token, iid: (f'<a class="ses-chat gc-chat-card">빈 {iid}</a>', "채팅 전달 0"))]
+    body, box = _detail(iid)
+    assert box.endswith(f'<a class="ses-chat gc-chat-card">빈 {iid}</a>')
 
     plugin_registry.FRAGMENTS["issue.chat_card"][:] = [
         ("gs", lambda token, iid: ('<div class="card gc-chat-card">찬 카드</div>', ""))]
-    body, fold = _detail(iid)
-    assert "gc-chat-card" in body and "gc-chat-card" not in fold and "채팅 전달 0" not in body
+    body, box = _detail(iid)
+    assert "gc-chat-card" not in box and body.index("gc-chat-card") > body.index('id="sessions"')
 
 
 def test_issue_chat_piece_defaults_to_empty_and_loads_lazily(tmp_path, monkeypatch, capsys):

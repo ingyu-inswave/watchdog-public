@@ -157,13 +157,6 @@ def test_human_done_without_register_ask_is_unchanged(conn, action):
     assert loc and tracker.get(conn, iid)["state"] == "done"
 
 
-def test_drag_confirm_names_register_asks(conn):
-    iid = tracker.create(conn, "이슈", size="M")
-    issues.handle_log(iid, _form(text=REG, back=""))
-    code, msg = issues._bucket_gate(conn, iid, "done", False)
-    assert code == 409 and msg.startswith("confirm:") and "판 밖 등록 물음 1건" in msg
-
-
 # ── 발사 지시문 ──────────────────────────────────────────────────────────
 
 def test_spawn_rule_asks_through_console_decision():

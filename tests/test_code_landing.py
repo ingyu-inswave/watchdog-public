@@ -350,7 +350,7 @@ def test_landing_empty_states_and_fetch_forms(land):
     html = _markup(_body({"q": ["hanacard"]}))
     top = html[html.index("data-lempty"):html.index('id="lgrid"')]
     # 첫 줄은 공용 0건 줄(이슈 #20007 판 3 결정 이력 6) — 글은 거르기 모듈이 친 글로 채운다, 받기 줄은 그 아래 그대로
-    assert 'class="fbox-zero" data-wd-fzero data-subj="브랜치가" hidden' in top and "검색 창에서 찾기</span></a>" in top
+    assert 'class="fbox-zero" data-wd-fzero data-subj="브랜치가" hidden' in top and "통합 검색에서 찾기</span></a>" in top
     assert top.index("data-wd-fzero") < top.index('class="stamp"') < top.index('action="/code/fetch"')
     text = re.sub(r"<[^>]+>", "", top)
     assert ("EdgeSquare 마지막 받기" in text or "EdgeSquare 받은 기록이 없다" in text) and "claude-home " in text

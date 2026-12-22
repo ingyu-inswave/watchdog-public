@@ -41,11 +41,11 @@
   var EDIT = 'input,textarea,select,[contenteditable]';
   function list(){ return document.querySelector('[data-pane=list]'); }
   function pane(){ return document.querySelector('[data-pane=detail]'); }
-  /* ── 대기 칸 접이·대기|예약 나눔(이슈 #20361 설계 7.3 S3) ── 접이 단추 `button[data-sf=block|stall|new]` 는 `aria-expanded` 와 `aria-controls` 상자(`hidden`)로
-     열고 닫는다. 연 열쇠는 기기마다(경로 접두는 서버가 풀어 넣는다) localStorage 'wd.sfold' 에 공백으로 이은 글로, 나눔 칸은 'wd.wseg' 에 예약 칸일 때만 'resv' 로 적는다.
+  /* ── 막힘·대기 칸 접이(이슈 #20361 설계 7.3 S3) ── 접이 단추 `button[data-sf=block|stall|new]` 는 `aria-expanded` 와 `aria-controls` 상자(`hidden`)로
+     열고 닫는다. 연 열쇠는 기기마다(경로 접두는 서버가 풀어 넣는다) localStorage 'wd.sfold' 에 공백으로 이은 글로 적는다.
      거르는 동안 서버가 편 채 그린 접이(`data-sfq`)는 기억을 읽지도 적지도 않는다(거르기가 편 것까지 적으면 글을 지운 뒤에도 펴진 채 남는다). 30초 조각 갈이·거르기 뒤에는
-     `window._wfFolds(뿌리)` 가 기억을 새 뿌리에 다시 입힌다. 첫 그림은 목록 뒤 작은 인라인 스크립트(`flow_view.FOLD_OPEN_JS`·`WSEG_JS`)가 같은 열쇠로 입힌다 */
-  var SF_K = 'wd.sfold', WSEG_K = 'wd.wseg';
+     `window._wfFolds(뿌리)` 가 기억을 새 뿌리에 다시 입힌다. 첫 그림은 목록 뒤 작은 인라인 스크립트(`flow_view.FOLD_OPEN_JS`)가 같은 열쇠로 입힌다 */
+  var SF_K = 'wd.sfold';
   function memGet(k){ try { return window.localStorage.getItem(k) || ''; } catch (x) { return ''; } }
   function memSet(k, v){
     try { if (v) window.localStorage.setItem(k, v); else window.localStorage.removeItem(k); } catch (x) { /* 막힌 저장소 — 이번 쪽만 */ }
@@ -55,39 +55,16 @@
     var x = (root || document).querySelector('#' + b.getAttribute('aria-controls'));
     if (x) x.hidden = !on;
   }
-  function wsegPick(tabs, key, root){
-    tabs.querySelectorAll('[data-wseg]').forEach(function(b){
-      var on = b.getAttribute('data-wseg') === key, p = (root || document).querySelector('#' + b.getAttribute('aria-controls'));
-      b.classList.toggle('on', on);
-      b.setAttribute('aria-selected', on ? 'true' : 'false');
-      if (on) b.removeAttribute('tabindex'); else b.setAttribute('tabindex', '-1');
-      if (p) p.hidden = !on;
-    });
-  }
-  var hashResv = false;      /* 주소가 예약 칸 id(`#<예약 칸 id>`)로 열렸다 — 기억은 안 바꾸고 예약 칸을 고른다(나눔을 누르면 놓는다) */
   window._wfFolds = function(root){
     root = root || document;
     var keys = memGet(SF_K).split(' ');
     root.querySelectorAll('[data-sf]').forEach(function(b){
       if (!b.hasAttribute('data-sfq')) sfOpen(b, keys.indexOf(b.getAttribute('data-sf')) >= 0, root);
     });
-    if (memGet(WSEG_K) === 'resv' || hashResv) root.querySelectorAll('[data-wsegs]').forEach(function(t){ wsegPick(t, 'resv', root); });
   };
-  /* 주소가 예약 칸 id(예약 단추의 `aria-controls`, 서버 `flow_view` 가 정한 이름 — 이 파일에 적지 않는다)를 조각으로 가리키면 첫 그림 뒤 예약 칸을 고르고
-     그 구획으로 스크롤한다. 기억(`wd.wseg`)은 안 바꾼다 */
-  function resvHash(){
-    var h = (location.hash || '').slice(1), b = h ? document.querySelector('[data-wsegs] [data-wseg=resv]') : null;
-    if (!b || b.getAttribute('aria-controls') !== h) return;
-    hashResv = true;
-    window._wfFolds(document);
-    var p = document.getElementById(h);
-    if (p && p.scrollIntoView) p.scrollIntoView();
-  }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', resvHash); else resvHash();
-  window.addEventListener('hashchange', resvHash);
   document.addEventListener('click', function(e){
     var t = e.target && e.target.closest ? e.target : null;
-    var f = t && t.closest('[data-sf]'), g = t && t.closest('[data-wsegs] [data-wseg]');
+    var f = t && t.closest('[data-sf]');
     if (f && !e.defaultPrevented) {
       var k = f.getAttribute('data-sf'), want = f.getAttribute('aria-expanded') !== 'true';
       sfOpen(f, want);
@@ -96,24 +73,6 @@
         memSet(SF_K, (want ? rest.concat(k) : rest).join(' '));
       }
     }
-    if (g && !e.defaultPrevented) {
-      var key = g.getAttribute('data-wseg');
-      wsegPick(g.closest('[data-wsegs]'), key);
-      hashResv = false;
-      memSet(WSEG_K, key === 'resv' ? 'resv' : '');
-    }
-  });
-  /* 나눔 칸 위 ← → — 옆 칸을 고르고(누른 것과 같다) 포커스도 옮긴다. 끝에서는 멈춘 채 키를 먹는다. Tab 은 고른 칸만 닿는다(`tabindex` 로빙,
-     wsegPick). 포커스가 나눔 밖이면 손대지 않는다 — 본문 ← → 는 키 층의 보기 바꾸기다(`data-tabs` 를 달지 않은 까닭: keys.js viewTab 이 첫 `[data-tabs]` 를 고른다) */
-  document.addEventListener('keydown', function(e){
-    if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.defaultPrevented || e.isComposing
-        || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    var a = document.activeElement, g = a && a.closest ? a.closest('[data-wsegs] [data-wseg]') : null, bar = g && g.closest('[data-wsegs]');
-    if (!bar) return;
-    var ts = Array.prototype.slice.call(bar.querySelectorAll('[data-wseg]')),
-        j = ts.indexOf(g) + (e.key === 'ArrowRight' ? 1 : -1);
-    e.preventDefault();
-    if (j >= 0 && j < ts.length) { ts[j].click(); ts[j].focus(); }
   });
   if (!list() || !pane()) return;
 
@@ -636,9 +595,10 @@
     focusIn(el || p.querySelector('[data-nav-item]') || p);
   }
   /* 빠진 행 다음의 보이는 행 — 키보드로 닫은 사람의 자리 */
+  function seen(x){ return x.checkVisibility ? x.checkVisibility() : x.getClientRects().length > 0; }      /* 닫힌 details 속 행은 Chromium 에서 자리를 쥔 채 남는다 */
   function after(r){
     var l = list(), rs = l ? Array.prototype.slice.call(l.querySelectorAll('[data-nav-item][data-key]')) : [], i = rs.indexOf(r);
-    for (var j = i + 1; i >= 0 && j < rs.length; j++) if (rs[j].getClientRects().length && rowOf(rs[j])) return rs[j];
+    for (var j = i + 1; i >= 0 && j < rs.length; j++) if (seen(rs[j]) && rowOf(rs[j])) return rs[j];
     return null;
   }
   function undoOf(k, id, j){
@@ -686,6 +646,10 @@
       if (j && j.page) {                                    /* 닫기 전 경고 — 화면으로 거친다(web/diag.js 와 같다) */
         adopt(t, null);
         if (!f.isConnected) { f.hidden = true; document.body.appendChild(f); }
+        ['end', 'was'].forEach(function(n){                  /* 경고 화면이 되싣는다 — 빠지면 「그래도 완료」가 끝난 방식 · 기록 · 되돌리기 · 그새 바뀜 막이를 잃는다 */
+          var i = f.querySelector('input[name=' + n + ']') || f.appendChild(document.createElement('input'));
+          i.type = 'hidden'; i.name = n; i.value = fd[n];
+        });
         f.submit();
         return;
       }
@@ -695,7 +659,7 @@
       if (k === 'seen') { ssSet(SEEN + id, {prev: j.prev || '', to: seenTo(url)}); unmark(r, url); }
       if (k === 'unseen') ssSet(SEEN + id, null);
       if (leave) {
-        var had = pane().contains(document.activeElement), next;
+        var here = document.activeElement, had = pane().contains(here) || (!PHONE.matches && !!r && r.contains(here)), next;   /* 행의 ⋯ 에서 했으면 초점이 행 안이다(이슈 #20619) */
         if (r) relSet(r, false);                            /* 펼친 자리도 함께 — 자식 행이 위 행 밑에 붙어 서지 않고, 다음 행이 그 자식이 되지 않게 */
         next = r && after(r);
         if (cur === key) close(false);
@@ -990,9 +954,9 @@
   document.addEventListener('keydown', function(e){
     if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.defaultPrevented || e.isComposing
         || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    var a = document.activeElement, t = a && a.closest ? a.closest('a[data-wtab]') : null;
+    var a = document.activeElement, t = a && a.closest ? a.closest('nav[data-badtip]>a[role=tab]') : null;
     if (!t) return;
-    var ts = Array.prototype.slice.call(t.parentNode.querySelectorAll('a[data-wtab]')),
+    var ts = Array.prototype.slice.call(t.parentNode.querySelectorAll('a[role=tab]')),
         j = ts.indexOf(t) + (e.key === 'ArrowRight' ? 1 : -1);
     e.preventDefault();
     if (j >= 0 && j < ts.length) ts[j].focus();
@@ -1008,6 +972,48 @@
     t.textContent = (a.getAttribute('data-unl') || '') + '안 정함 ' + n.toLocaleString('en-US') + (m ? ' · 어긋남 ' + m.toLocaleString('en-US') : '');
     a.hidden = !n && !m;
   }
+  /* 짜임 단추(이슈 #20619) — 도구 줄의 `details[data-wf-lay]`(서버 `flow_view.layout_button`). 고르면 설정 `issues.layout` 을 부분 POST 로
+     남기고(`_live=1` — 빈 204 만 성공, 409 는 팀이 잠근 칸) 메뉴를 닫은 뒤 목록 조각만 다시 받는다. 지금 짜임의 정본은 목록 뿌리의
+     `data-layout` 이라 단추 글과 체크는 갱신(`wf:swapped`) 때 거기서 맞춘다 — 다른 창에서 바꾼 값도 따라온다. 못 남기면 알리기만 하고
+     고른 것은 그대로다. 스크립트가 없으면 폼이 그대로 저장한다 */
+  function layMark(){
+    var d = document.querySelector('details[data-wf-lay]'), l = list(), v = l && l.getAttribute('data-layout');
+    if (!d || !v) return;
+    var name = '';
+    d.querySelectorAll('button[name=issues_layout]').forEach(function(b){
+      var on = b.value === v;
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+      if (on) name = b.getAttribute('data-name');
+    });
+    if (!name) return;
+    var t = d.querySelector('[data-wf-lay-name]'), s = d.querySelector('summary'), said = d.getAttribute('data-wf-lay') + ' — ' + name;
+    if (t) t.textContent = name;
+    ['aria-label', 'data-tip', 'title'].forEach(function(a){ s.setAttribute(a, said); });
+  }
+  document.addEventListener('wf:swapped', layMark);
+  var laying = false;
+  document.addEventListener('submit', function(e){
+    var f = e.target, d = f && f.closest ? f.closest('details[data-wf-lay]') : null, b = e.submitter;
+    if (!d || !b || e.defaultPrevented || !window.fetch || !window.URLSearchParams) return;
+    e.preventDefault();
+    if (laying) return;
+    laying = true;
+    var body = new URLSearchParams();
+    body.set('token', f.querySelector('input[name=token]').value);
+    body.set(b.name, b.value);
+    body.set('_live', '1');
+    function done(failed){
+      laying = false;
+      /* 메뉴부터 닫는다 — 열린 행 메뉴는 목록 갈기를 세운다(`busy`) */
+      d.removeAttribute('open');
+      d.querySelector('summary').focus({preventScroll: true});
+      if (failed) say(failed);
+      else window._wfRefresh();
+    }
+    fetch(f.getAttribute('action'), {method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual', body: body}).then(function(res){
+      done(res.status === 204 ? '' : res.status === 409 ? '팀이 잠갔다' : '짜임을 저장하지 못했다');
+    }, function(){ done('짜임을 저장하지 못했다'); });
+  });
   var lseq = 0;
   /* 손이 목록에서 막 움직였으면(1초) 멈출 때까지 목록 갈기를 미룬다(판단 33). 길어도 5초 — 미루기 시작한 때부터 세어, 그새 더 새 요청이
      나가도 다시 5초를 벌지 않는다. 미루기 시작한 때(h.at)는 받는 쪽마다 따로 둔다 */
@@ -1163,7 +1169,7 @@
   PHONE.addEventListener('change', function(){ if (PHONE.matches) close(false); });
   /* 주소 해시 `#sel=issue-<번호>` 가 가리키는 행(이슈 #1181 리뷰) — 화면 마킹이 패널 안 자리를 찍을 때 싣는다. 새로 연
      화면(세션의 capture shot, 서버 캡처)이 그 이슈의 판을 연 채 서게 한다. 그 밖에는 닫힌 채 연다. 접이 안에 숨은 행도 받는다.
-     쿼리가 아니라 해시다 — `q` 말고 다른 쿼리가 붙은 `/issues` 는 서버가 흐름 화면이 아니라 상태별 목록을 그린다. */
+     쿼리가 아니라 해시다 — `q` 말고 다른 쿼리가 붙은 `/issues` 는 서버가 흐름 화면이 아니라 옛 주소 표로 302 한다. */
   function wanted(){
     var m = /^#sel=(issue-\d+)$/.exec(location.hash || ''), l = list();
     return m && l ? rowOf(l.querySelector('[data-key="' + m[1] + '"]')) : null;

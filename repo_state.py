@@ -24,6 +24,7 @@ import shlex
 
 import config
 import defaults
+import driver
 import repo_jobs
 import repos
 import tracker
@@ -101,6 +102,7 @@ def collect(conn, *, pairs=None, claude_json=None, now=None):
     pairs = pairs if ahead else repos.pairs(conn)
     names = repos.display_names([(row, repos.declared_label(er)) for row, er in pairs])
     states = batch.job_states(conn)
+    asks_trust = driver.launches_claude(conn)
     items, jobs = {}, {k for k in batch.CATALOG if batch.push_owner_path(k)}
     for row, er in pairs:
         key, er = row["key"], er or {}
@@ -117,7 +119,7 @@ def collect(conn, *, pairs=None, claude_json=None, now=None):
             "manifest": row.get("manifest_path") or repos.DEFAULT_MANIFEST,
             "team": bool(row.get("team")), "redirect": row.get("merge_redirect") or "",
             "path": path, "exists": bool(path) and os.path.isdir(path), "real": os.path.realpath(path) if path else "",
-            "trusted": bool(path) and repos.trusted(path, claude_json),
+            "trusted": bool(path) and repos.trusted(path, claude_json), "asks_trust": asks_trust,
             "probed_at": er.get("reported_at") or "", "spec": spec, "why": why, "push": push,
             "manifest_ok": bool(er.get("manifest_ok")), "absent": absent, "sha": er.get("manifest_sha") or "",
             "deploy": None if loose is None else "deploy" in loose,
@@ -196,7 +198,12 @@ def _todo(fid, r, what, body, *, pc=False):
 
 
 def _can_launch(r):
-    return r["enabled"] and r["exists"] and r["trusted"]
+    return r["enabled"] and r["exists"] and not _untrusted(r)
+
+
+def _untrusted(r):
+    """폴더 신뢰가 없어 세션을 못 띄우나 — `asks_trust` 가 거짓이면 발사가 Claude 로 가지 않아 신뢰를 안 묻는다(`repos.untrusted` 와 같다)."""
+    return not r["trusted"] and r.get("asks_trust", True)
 
 
 # ------------------------------------------------------------------ 갈래마다의 판정 — 저마다 (되는 일, [(손볼 것, 낱말, 꼬리)])
@@ -219,7 +226,7 @@ def _session(r, shown):
             [f"{shown} 가 지금 이 PC 에 없다. 세션도 머지도 이 폴더에서 돈다.",
              "PC 에서 폴더를 되살린 뒤 점검한다. 옮겼다면 옮긴 폴더를 고른다."],
             pick=True), NO_LAUNCH, "폴더 없음")]
-    if not r["trusted"]:
+    if _untrusted(r):
         cmd = f"cd {_shell(r['path'], shown)} && claude"
         return ("bad", "안 됨", "폴더 신뢰가 없다"), [(_fix(
             "bad", "세션을 못 띄운다",

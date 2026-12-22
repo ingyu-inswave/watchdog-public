@@ -46,8 +46,9 @@
   document.addEventListener('click', function(e){
     var a = e.target.closest && e.target.closest('a[data-back]');
     if (!a || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-    var r = ref();
-    if (r && r.pathname === path(a) && history.length > depth + 1){ e.preventDefault(); history.go(-(depth + 1)); }
+    /* 여기서 묻기 판이 폰에서 쌓은 기록 칸(`{ask:1}`, web/herask.js)도 이 문서의 것이다 — 그 칸에서 절로 갔으면 `dmd` 가 이미 셌다 */
+    var r = ref(), s = state(), n = depth + 1 + (s.ask && typeof s.dmd !== 'number' ? 1 : 0);
+    if (r && r.pathname === path(a) && history.length > n){ e.preventDefault(); history.go(-n); }
   });
   function boot(){
     var hub = document.querySelector('[data-dm-hub]'), r = ref();

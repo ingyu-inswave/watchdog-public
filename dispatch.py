@@ -9,6 +9,7 @@ import time
 import claude_run
 import codeinbox
 import config
+import driver
 import ops
 import peersock
 import prompt_pieces
@@ -54,13 +55,30 @@ def run_op(op):
     return (out, p.returncode)
 
 
+def _merged_agents(claude, ended):
+    """Claude 의 목록(`claude()`)에 다른 구동기의 행을 더한다(이슈 #20632). 다른 구동기가 실려 있고 설정 `driver.on` 에 claude 가
+    없어도 등록부에 산 Claude 세션이 남아 있으면 `claude` 에 묻는다 — 도는 세션을 「없다」로 읽지 않는다. 그마저 없을 때만 부르지
+    않는다. 구동기나 등록부에 못 물었으면 「없다」가 아니라 RuntimeError 다."""
+    import sessguard        # 함수 안 — sessguard 가 이 모듈을 싣는다
+    try:
+        ask = not driver.others() or driver.CLAUDE in driver.enabled() or bool(sessguard._claude_rows())
+        rows = claude() if ask else []
+        return rows + [driver.agent_row(r) for r in driver.live_rows(ended=ended)]
+    except (driver.DriverError, sessguard.RegistryError) as e:
+        raise RuntimeError(f"agents 조회 실패: {e}") from e
+
+
 def agents():
-    """살아 있는 세션(대화형+백그라운드) 목록. claude_run.parse_agents 형태.
+    """살아 있는 세션(대화형+백그라운드) 목록. claude_run.parse_agents 형태. 모든 구동기를 합친다(`_merged_agents`).
 
     **못 물어본 것을 '없다'로 접지 않는다** — rc≠0 이거나 출력이 JSON 배열이
     아니면 예외를 던진다. 여기서 조용히 빈 목록을 내면 살아 있는 세션이 전부
     '종료됨' 뱃지로 뒤집히고, 사람은 발사가 실패한 줄 안다(tmux 시절
     list_sessions 의 rc==255 계약과 같은 이유, 2R finding 2)."""
+    return _merged_agents(_claude_agents, False)
+
+
+def _claude_agents():
     p = subprocess.run(claude_run.agents_argv(), capture_output=True, text=True,
                        timeout=15)
     out = p.stdout or ""
@@ -75,6 +93,10 @@ def agents_all():
     sessionId 로 푸는 자리 하나뿐이다. **생존 판정에는 쓰지 않는다**(`agents()`
     문서 그대로 — 종료된 세션까지 수백 건 실린다). 못 물어본 것을 '없다'로
     접지 않는다(`agents()` 와 같은 계약)."""
+    return _merged_agents(_claude_agents_all, True)
+
+
+def _claude_agents_all():
     p = subprocess.run(claude_run.agents_argv(include_ended=True),
                        capture_output=True, text=True, timeout=15)
     out = p.stdout or ""
@@ -106,7 +128,7 @@ TERMINAL_KEEP = "터미널에서 연 세션이라 여기서 끄지 않는다"
 
 def stop_session(bg_id):
     """세션 종료. (멈췄나, 출력요약). 일 종류 `stop` 으로 `work` 를 지난다(이슈 #1153) — 몸통은
-    `_stop_now`."""
+    그 세션의 구동기 `stop`, Claude 면 `_stop_now`(`_h_stop`)."""
     return work.run("stop", {"bg_id": bg_id})
 
 
@@ -172,9 +194,37 @@ def _take_over(take):
         print(f"[dispatch] 담당 넘겨받기 실패(발사는 됐다): {e!r}", file=sys.stderr, flush=True)
 
 
+class Launched(tuple):
+    """고른 모델이나 effort 를 구동기가 안 받아 바꿔 띄운 발사의 `run_claude` 결과. 모양은 `(이름, rc, 출력)` 그대로고, `used` 는
+    바뀐 칸의 실제 값(`model`·`effort`, effort 없이 띄웠으면 ''), `note` 는 사람에게 보일 한 줄이다. 읽는 곳은 `replaced`."""
+    used, note = {}, ""
+
+
+def replaced(res):
+    """`run_claude` 결과 → `(실제로 쓴 값, 한 줄)`. 바꾼 것이 없으면 `({}, "")`."""
+    return getattr(res, "used", {}), getattr(res, "note", "")
+
+
+def swapped(name, asked, fitted):
+    """구동기 `name` 이 고른 값 `asked` 대신 `fitted`(둘 다 (model, effort))를 쓴다 → `(바뀐 칸의 실제 값, 한 줄)`. 안 고른 칸을
+    구동기가 채운 것은 바꾼 것이 아니다."""
+    (model, effort), (got_model, got_effort) = asked, fitted
+    used, notes = {}, []
+    if model and got_model != model:
+        used["model"] = got_model
+        notes.append(f"{driver.LABELS[name]} 구동기에 없는 모델이라 {got_model} 모델로 띄웠다(고른 값 {model})")
+    if effort and got_effort != effort:
+        used["effort"] = got_effort or ""
+        notes.append(f"{driver.LABELS[name]} 구동기에 없는 effort 라 effort 지정 없이 띄웠다(고른 값 {effort})")
+    return used, " · ".join(notes)
+
+
 def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
                effort=None, skip_perms=False, perm_mode=None, kind=None, issue_id=None):
-    """세션 발사. (이름, rc, 출력요약). `work` 를 지난다(이슈 #1153) — 몸통은 `_launch_now`.
+    """세션 발사. (이름, rc, 출력요약). `work` 를 지난다(이슈 #1153) — 몸통은 고른 구동기(`driver.pick`)의 `start`, Claude 면
+    `_launch_now`. 구동기를 못 고르면 `(label, 2, "refused: <사유>")` 다. Claude 밖의 구동기면 페이로드에 `driver` 를 싣고
+    모델과 노력을 그 구동기의 목록에 맞춘다(`driver.fit`). 고른 값을 바꿔 띄웠으면 결과가 `Launched` 다 — 세션의 모델·effort 를
+    적는 자리는 `replaced` 로 실제 값을 받는다.
     이름은 실제 `claude --name`(display, 비면 wrapper 라벨 `subexec-*` — `claude_run.build_argv`, 이슈 #1994)이고
     호출부가 세션 행(`tmux` 칸)에 적는다. 원장의 `via` 도 같은 값이다(`_h_launch`).
     `prompt` 의 기계 자리표시(`{wd_bin}` 따위)는 처리기가 실행 직전에 채운다. 처리기가 거절하면
@@ -196,13 +246,21 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
                "display": display, "effort": effort, "skip_perms": skip_perms,
                "perm_mode": perm_mode}
     try:
+        name = driver.pick()
+        payload["model"], payload["effort"] = driver.fit(name, model, effort)
+        if name != driver.CLAUDE:
+            payload["driver"] = name
         res = work.run(kind, payload, issue_id=iid)
-    except work.Refused as e:
+    except (driver.Refused, work.Refused) as e:
         # 거절(채우지 않은 자리표시 따위)은 지금 있는 실패 꼴로 접는다 — 발사는 일어나지 않았다.
         # 이름은 발사가 됐다면 붙었을 `claude --name`(display, 비면 wrapper 라벨 — `build_argv` 와 같다, 이슈 #1994).
         return (display or claude_run.session_name(seq, prompt), 2, f"refused: {e}")
     if res[1] == 0:
         _take_over(take)
+        used, note = swapped(name, (model, effort), (payload["model"], payload["effort"]))
+        if note:
+            res = Launched(res)
+            res.used, res.note = used, note
     return res
 
 
@@ -256,13 +314,18 @@ def resume_claude(session_id, prompt, cwd, *, issue_id=None):
     """멈춘 세션 이어 띄우기. (ok, 출력요약). 일 종류 `resume` 으로 `work` 를 지난다(이슈 #1153) —
     몸통과 그 계약은 `_resume_now`. 처리기가 거절하면(채우지 않은 자리표시) `(False, "refused: <사유>")`.
     `issue_id` 를 주면 발사와 같은 담당 문턱을 지난다(이슈 #2294 판 C 3.9) — 거절은 `(False, "refused: <사유>")`.
-    사람 발사가 넘겨받는 담당은 발사가 성공한 뒤에 쓴다(이월 결함 7) — 실패·거절된 발사는 담당을 바꾸지 않는다."""
+    사람 발사가 넘겨받는 담당은 발사가 성공한 뒤에 쓴다(이월 결함 7) — 실패·거절된 발사는 담당을 바꾸지 않는다.
+    그 세션의 구동기(`driver.for_resume`)가 Claude 가 아니면 페이로드에 `driver` 를 싣는다. 구동기를 못 정하면 거절이다."""
     why, take = _launch_gate(issue_id)
     if why:
         return (False, f"refused: {why}")
+    payload = {"session_id": session_id, "prompt": prompt, "cwd": cwd}
     try:
-        res = work.run("resume", {"session_id": session_id, "prompt": prompt, "cwd": cwd})
-    except work.Refused as e:
+        name = driver.for_resume(session_id)
+        if name != driver.CLAUDE:
+            payload["driver"] = name
+        res = work.run("resume", payload)
+    except (driver.Refused, driver.DriverError, work.Refused) as e:
         return (False, f"refused: {e}")
     if res[0]:
         _take_over(take)
@@ -353,11 +416,11 @@ def _resume_now(session_id, prompt, cwd):
     return (False, msg, "", stray)
 
 
-def _record_bg_id(bg, via):
+def _record_bg_id(bg, via, driver=""):
     """id8 을 원장(`tracker.bg_launch`)에 남긴다 — 기록 실패가 발사 자체를
     실패로 만들면 안 된다(세션은 이미 떴다). 기록 몫 `_rec_launch`(새로 뜬 bg)와
     `_rec_resume`(이어 띄운 세션, 판정 P41)이 공유한다 — **원장에 쓰는 자리는 여기
-    하나다**.
+    하나다**. `driver` 는 띄운 구동기 이름이고 빈 값이 Claude 다.
 
     `tracker.bg_launch_add` 는 멱등이다(`INSERT OR IGNORE`) — 이미 있는 id 를
     다시 적어도 안전하다(이어 띄우기가 원래 발사 때 이미 기록된 id 를 다시
@@ -372,7 +435,7 @@ def _record_bg_id(bg, via):
         import tracker
         conn = tracker.connect()
         try:
-            tracker.bg_launch_add(conn, bg, via=via)
+            tracker.bg_launch_add(conn, bg, via=via, driver=driver)
         finally:
             conn.close()
     except Exception as e:                                  # noqa: BLE001
@@ -385,7 +448,7 @@ def _record_bg_id(bg, via):
 def post_chat(sock, text, *, timeout=peersock.TIMEOUT_S):
     """산 세션 소켓에 글 한 줄(`peersock.post` 와 같은 반환·같은 예외). 일 종류 `chat` 으로 `work` 를
     지난다(이슈 #1153). 처리기가 거절하면(`work.Refused`) `peersock.PeerError("refused: <사유>")` 로
-    접는다 — 부르는 쪽은 지금 있는 소켓 실패 갈래를 그대로 탄다."""
+    접는다 — 부르는 쪽은 지금 있는 소켓 실패 갈래를 그대로 탄다. 소켓 주인이 다른 구동기면 그 `send` 로 간다(`_h_chat`)."""
     try:
         return work.run("chat", {"sock": sock, "text": text, "timeout": timeout})
     except work.Refused as e:
@@ -498,24 +561,49 @@ def _fill(text, vals=None):
         raise work.Refused(str(e)) from e
 
 
+def _driver_of(p):
+    """페이로드의 `driver` 칸(Claude 가 아닐 때만 있다) → 구동기 객체. 여기서 없으면 일을 거절한다."""
+    try:
+        return driver.get(p.get("driver") or driver.CLAUDE)
+    except driver.Refused as e:
+        raise work.Refused(str(e)) from e
+
+
+def _driver_tag(p):
+    """결과에 싣는 구동기 칸 — Claude 면 없다. 기록 몫이 원장에 옮겨 적는다."""
+    return {"driver": p["driver"]} if p.get("driver") else {}
+
+
 def _h_launch(p):
     """발사 셋(`launch`·`session`·`oneshot`). 결과 `{"rc","out","id8","via"}` — `id8` 은 발사 출력의
-    `backgrounded · <id8>` 줄(once 면 빈 값), `via` 는 세션 이름(원장의 `via` 칸)."""
-    label, rc, out = _launch_now(**dict(p, prompt=_fill(p["prompt"])))
+    `backgrounded · <id8>` 줄(once 면 빈 값), `via` 는 세션 이름(원장의 `via` 칸). Claude 가 아닌 구동기의 `out` 앞에는 같은
+    꼴의 줄을 붙인다 — 부르는 쪽이 모두 `parse_bg_id(out)` 로 id 를 뽑는다. 결과에 `driver` 도 싣는다."""
+    d = _driver_of(p)
+    kw = dict(p, prompt=_fill(p["prompt"]))
+    kw.pop("driver", None)
+    label, rc, out, id8 = d.start(**kw)
+    if d.NAME != driver.CLAUDE:
+        if rc == 0 and id8:
+            out = f"backgrounded · {id8} · {label}\n{out}"
+        out = out[:200]
     return ((label, rc, out), "done" if rc == 0 else "failed",
-            {"rc": rc, "out": out, "id8": claude_run.parse_bg_id(out), "via": label})
+            {"rc": rc, "out": out, "id8": id8, "via": label, **_driver_tag(p)})
 
 
 def _h_resume(p):
-    """이어 띄우기. 결과 `{"ok","out","id8","stray"}` — `_resume_now` 의 깨운 id8 과 고아 id8."""
-    ok, out, woke, stray = _resume_now(p["session_id"], _fill(p["prompt"]), p["cwd"])
-    return (ok, out), ("done" if ok else "failed"), {"ok": ok, "out": out, "id8": woke, "stray": stray}
+    """이어 띄우기. 결과 `{"ok","out","id8","stray"}` — `_resume_now` 의 깨운 id8 과 고아 id8(다른 구동기면 `driver` 도)."""
+    ok, out, woke, stray = _driver_of(p).resume(p["session_id"], _fill(p["prompt"]), p["cwd"])
+    return ((ok, out), ("done" if ok else "failed"),
+            {"ok": ok, "out": out, "id8": woke, "stray": stray, **_driver_tag(p)})
 
 
 def _h_stop(p):
     """멈춤. `if_alive` 가 있으면(이어달리기의 늦춘 정지) 그 새 세대가 이 머신 `claude agents` 목록에 살아 있을 때만
     멈춘다 — 없으면 거절(`refused`, 옛 relay 의 STOP-SKIPPED)이고, 목록을 못 읽으면 예외(`failed`)다. 옛 세션을 끄고
     새 세션이 없는 상태가 이어달리기가 만들 수 있는 최악의 사고다.
+
+    멈추는 손은 그 세션의 구동기(`driver.owner`)이고 아무도 제 것이라 하지 않으면 `_stop_now` 다. 주인을 못 물으면
+    멈추지 않은 것으로 끝낸다.
 
     `idle_by`(이슈 #2117)가 아직 안 왔는데 옛 세션이 목록에서 일하는 중(`status` 가 idle 이 아님)이면 멈추지 않고
     `held` 로 `IDLE_POLL_SEC` 뒤 같은 일을 다시 낸다 — 이어달리기를 부른 옛 세대가 마지막 보고를 쓰는 중이다.
@@ -534,7 +622,11 @@ def _h_stop(p):
         if old is not None and old.get("status") != "idle":
             return ((False, "턴이 안 끝났다"), "held",
                     {"retry_sec": IDLE_POLL_SEC, "reason": f"옛 세션 {p['bg_id']} 이 아직 일한다 — {idle_by} 까지 턴 끝을 기다린다"})
-    stopped, out = _stop_now(p["bg_id"])
+    try:
+        d = driver.owner(p["bg_id"])
+        stopped, out = _stop_now(p["bg_id"]) if d is None else d.stop(p["bg_id"])
+    except driver.DriverError as e:
+        stopped, out = False, str(e)
     return (stopped, out), ("done" if stopped else "failed"), {"stopped": stopped, "out": out}
 
 
@@ -544,11 +636,24 @@ def _h_chat(p):
     text = _fill(p["text"])
     # timeout 은 기본값이 아닐 때만 넘긴다 — `post(sock, text)` 두 인자만 받는 가짜가 테스트에 있다.
     kw = {} if p["timeout"] == peersock.TIMEOUT_S else {"timeout": p["timeout"]}
+    try:
+        d = driver.owner(p["sock"])
+        if d is not None:
+            return d.send(p["sock"], text, **kw), "done", {}
+    except driver.DriverError as e:
+        raise peersock.PeerError(str(e)) from e
     return peersock.post(p["sock"], text, **kw), "done", {}
 
 
 def _h_code_mail(p):
     # 채우지 않는다 — 본문은 사람 코멘트와 코드 조각뿐이고 콘솔이 짓는 기계 경로가 없다.
+    # 우편은 Claude 의 훅이 배달한다 — 다른 구동기의 세션 앞으로는 쌓지 않는다. 보내는 쪽(`codesend.send`)이 먼저 거른다.
+    try:
+        d = driver.owner(p["sid"])
+    except driver.DriverError as e:
+        raise work.Refused(str(e)) from e
+    if d is not None:
+        raise work.Refused(f"{driver.LABELS[d.NAME]} 구동기의 세션에는 코드 우편을 넣을 수 없다")
     mid = codeinbox.post(p["sid"], p["full"], p["short"], p["meta"])
     return mid, "done", {"mid": mid}
 
@@ -585,7 +690,7 @@ def _rec_launch(conn, row, state, result):
     if state != "done":
         return
     result = result or {}
-    _record_bg_id(result.get("id8") or "", result.get("via") or "")
+    _record_bg_id(result.get("id8") or "", result.get("via") or "", **_driver_tag(result))
 
 
 def _rec_resume(conn, row, state, result):
@@ -594,9 +699,9 @@ def _rec_resume(conn, row, state, result):
     del conn, row
     result = result or {}
     if state == "done" and result.get("id8"):
-        _record_bg_id(result["id8"], "resume")
+        _record_bg_id(result["id8"], "resume", **_driver_tag(result))
     elif state == "failed" and result.get("stray"):
-        _record_bg_id(result["stray"], "resume-stray")
+        _record_bg_id(result["stray"], "resume-stray", **_driver_tag(result))
 
 
 def _rec_repo_probe(conn, row, state, result):

@@ -206,18 +206,6 @@ def test_g2_19_commit_rows_render_the_markup_the_rule_targets(monkeypatch):
     assert '<a class="meta" href="https://' in name, name
 
 
-# ── G1-18 판정 칸 44px ──────────────────────────────────────────────────────
-
-def test_g1_18_verdict_segments_and_confirm_are_44px_on_touch():
-    """세그먼트 칸 31px · 「확정」 32px 가 틈 없이 붙어 옆 칸을 누르기 쉬웠다 —
-    「확정」은 누르는 즉시 판정이 바뀐다. E3-12 블록 선택자에 `.vform` 이 없었다."""
-    m = re.search(r"([^{}\n]*\.vform \.seg label[^{}]*)\{min-height:44px\}", CSS)
-    assert m, "판정 칸 44px 규칙이 없다"
-    sels = {s.strip() for s in m.group(1).split(",")}
-    assert {".vform .seg label", ".row.rowform>form.vform button[type=submit]"} <= sels
-    assert "pointer:coarse" in _media_of(CSS, m.group(0).strip())
-
-
 # ── G2-7 · G3-2 링크 버튼 가운데 ─────────────────────────────────────────────
 
 def test_g2_7_link_buttons_centre_their_label_like_real_buttons():
@@ -277,19 +265,6 @@ def test_g2_8_forms_emit_no_input_type_outside_the_common_rule():
         types |= set(re.findall(r'<input[^>]*\btype="([a-z]+)"', html))
     assert "url" in types, types          # 표본이 실제로 url 칸을 낸다
     assert types - _OWN_LOOK <= _common_input_types(), types - _OWN_LOOK - _common_input_types()
-
-
-# ── G2-13 판정 폼 폭 ────────────────────────────────────────────────────────
-
-def test_g2_13_verdict_form_takes_its_content_width_on_wide_rows():
-    """basis 260px 은 #712 세그먼트 전환 전 자연 폭(253px)의 값이다 — 지금 내용은
-    약 200px 이라 「확정」 뒤 약 60px 이 비고, 제목 칸이 그만큼 좁아 1024 에서
-    3줄로 감겼다. 701px 이상에선 내용 폭, 폰은 종전대로 줄을 통째로 쓴다."""
-    body = _decls(_rule_body(CSS, ".row.rowform>form.vform"))
-    assert body.get("flex-basis") == "auto", body
-    assert "@media (max-width:700px){.row.rowform>form.vform{flex-basis:100%}}" in CSS
-    # E3-8 간격 계약(✓ 가 앞 항목과 44px = gap 10 + margin 34)은 그대로다
-    assert re.search(r"\.row form\.quickdone[^{}]*\{flex:none;margin-left:34px\}", CSS)
 
 
 # ── G2-14 중간 폭 마우스 밴드의 밑줄 서브탭 ───────────────────────────────────

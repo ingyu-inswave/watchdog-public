@@ -260,6 +260,22 @@ def test_console_md_is_rendered_in_console_shell(console_docs):
     assert 'href="/code/claude/main/blob/tools/watchdog/docs/b.md"' in html
 
 
+def test_console_md_carries_the_ask_panel(console_docs):
+    """여기서 묻기(이슈 #20628) — md 본문 카드만 읽는 칸이고, 단추는 돌아가는 줄 밖에 선다. 폰은 ＋ 의 「이 화면」 칸이 그 단추를 대신 누른다."""
+    html = docs_page.fetch("console/b.md")[1]
+    assert '<div class="card" data-ask="docs">' in html and html.count("data-ask=") == 1
+    assert html.count('data-pact="ask"') == 1 and 'data-fab-pact="ask"' in html
+    assert 'data-here-face="docs"' in html
+    nav = html[html.index('class="dm-meta"'):]
+    assert "askopen" not in nav[:nav.index("</div>")]
+
+
+def test_html_docs_and_hub_have_no_ask_panel(console_docs):
+    guide = docs_page.fetch("console/guide.html")[2]
+    for body in (guide.decode("utf-8"), docs_page.render_index()):
+        assert "data-ask=" not in body and 'data-pact="ask"' not in body and "data-here-face" not in body
+
+
 @pytest.mark.parametrize("self_repo, href", [
     (("claude", "tools/watchdog"), "/code/claude/main/blob/tools/watchdog/docs/b.md"),
     (("watchdog", ""), "/code/watchdog/main/blob/docs/b.md"),

@@ -80,7 +80,6 @@ def test_chip_vocabulary_is_closed():
     """어휘를 늘리면 화면·배치가 모르는 값을 만난다."""
     assert tracker.CHIPS == ("ready", "wait", "mine", "untriaged")
     assert set(tracker.CHIP_LABEL) == set(tracker.CHIPS)
-    assert set(tracker.CHIP_ICON) == set(tracker.CHIPS)
 
 
 def test_end_kind_vocabulary_is_closed():

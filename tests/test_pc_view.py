@@ -389,3 +389,20 @@ def test_card_runs_oldest_first_capped_at_three_and_no_runs_no_list():
     assert h.index("r k · 15분째") < h.index("r k · #3 · 5분째") < h.index("r k · #4 · 2분째")
     assert "#1 · 1분째" not in h and "… 그리고 1건" in h
     assert "pruns" not in _card(_page(_board()), "lap") and "도는 실행" not in _card(_page(_board()), "lap")
+
+
+def test_card_lists_who_waits_for_the_pc():
+    """기다리는 실행은 도는 실행 아래 줄이고 자리를 쓰지 않는다(이슈 #20631)."""
+    def run(i, state, age, **over):
+        at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(NOW - age))
+        return {"id": i, "pc": "lap", "state": state, "caller": "session", "repo": "edge", "kind": "esq-test", "issue_id": None,
+                "queued": at, "started": at, **over}
+    runs = [run(1, "running", 600), run(2, "queued", 180, kind="nightly-full"), run(3, "queued", 30, issue_id=9)]
+    b = pcs.board([ROW], {"lap": _st()}, NOW, runs=runs)
+    assert b[0]["busy"] == 1 and [w["id"] for w in b[0]["waits"]] == [2, 3]
+    h = _card(_page(b), "lap")
+    assert h.index("edge esq-test · 10분째") < h.index("기다림 · edge nightly-full · 3분<") < h.index("기다림 · edge esq-test · #9<")
+    many = _card(_page(pcs.board([ROW], {"lap": _st()}, NOW, runs=[run(i, "queued", 60 * i) for i in range(1, 6)])), "lap")
+    assert many.count("<li>기다림 · edge") == 3 and "… 그리고 기다림 2건" in many
+    other = pcs.board([ROW], {"lap": _st()}, NOW, runs=[run(4, "queued", 180, pc="other"), run(5, "queued", 180, pc="")])
+    assert other[0]["waits"] == [] and "기다림 ·" not in _card(_page(other), "lap")

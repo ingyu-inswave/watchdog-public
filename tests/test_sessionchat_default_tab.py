@@ -78,15 +78,16 @@ def test_record_is_always_the_first_tab_on_both_places(no_sessions, agents):
     assert p.count('<form class="wf-plog"') == 1
 
 
-def test_a_session_puts_the_talk_face_line_above_the_record(no_sessions):
-    """세션 행이 있으면 정보 면 작성칸 위에 「대화 열기」 한 줄, 흐름 동작 판에는 같은 표지가 숨어 선다(줄은 「대화 열기」가 맡는다,
+def test_a_session_puts_the_talk_face_line_in_the_record_box(no_sessions):
+    """세션 행이 있으면 정보 면 작성칸의 글 칸 아래에 「대화 열기」 한 줄(이슈 #20621 답 12), 흐름 동작 판에는 같은 표지가 숨어 선다(줄은 「대화 열기」가 맡는다,
     이슈 #20145) — `data-live` 는 산 세션 판단(`talkview.face_live`)이고 화면 마킹이 읽는다. 세션 행이 없으면 둘 다 없다(판단 26)."""
     iid = _issue()
     go = f'<p class="tk-go" data-iid="{iid}" data-live='
     link = f'href="/issues/{iid}/talk">'
-    h, comp = _detail(iid, sd.live()), '<div class="composer"'
+    h = _detail(iid, sd.live())
     at = h.index(go + '"1">')
-    assert at < h.index(link, at) < h.index(comp, at) and "대화 열기" in h[at:h.index(comp, at)]
+    field = h.index("data-wd-compose")
+    assert h.index('<div class="composer"') < field < at < h.index(link, at) < h.index("</p>", at) and "대화 열기" in h[at:h.index("</p>", at)]
     mark = f'<span class="tk-go" data-iid="{iid}" data-live="%d" hidden></span>'
     assert go + '"0">' in _detail(iid, {}) and mark % 1 in _panel(iid, sd.live()) and mark % 0 in _panel(iid, {})
     conn = tracker.connect()

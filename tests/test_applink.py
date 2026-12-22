@@ -7,6 +7,7 @@ import threading
 import pytest
 
 import applink
+import fcm
 import retract
 import tracker
 
@@ -826,6 +827,77 @@ def test_late_result_of_old_route_is_dropped(conn):
     assert tracker.setting_get(conn, "app.push") == ""
 
 
+def _kill(conn, pid, permit="", addr="fcm-1", word="gone"):
+    applink.push_results(conn, [(pid, permit, addr, word, True)])
+    conn.commit()
+
+
+def test_dead_addr_offered_again_is_told_and_not_revived(conn):
+    """주소뿐인 폰 — 새 주소를 받을 줄 아는 앱(`renew`)이 죽은 그 주소를 다시 알리면 참을 내고 죽은 채로 둔다. 다른 주소는 산다."""
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, addr="fcm-1")
+    _kill(conn, pid)
+    assert _route(conn, pid)[2:] == (fcm.dead_mark("fcm-1"), "gone")                   # 글자 그대로는 안 남는다
+    for _ in range(2):
+        assert applink.set_push(conn, pid, addr="fcm-1", renew=True) is True
+        assert _route(conn, pid)[2:] == (fcm.dead_mark("fcm-1"), "gone")
+        assert applink.push_targets(conn) == [] and tracker.setting_get(conn, "app.push") == ""
+        assert applink.phones(conn)[0]["push"] == "dead"
+    assert applink.set_push(conn, pid, addr="fcm-2", renew=True) is False
+    assert _route(conn, pid)[2:] == ("fcm-2", "") and tracker.setting_get(conn, "app.push") == "1"
+
+
+def test_dead_row_of_the_former_version_is_told_at_the_first_open(conn):
+    """앞 판은 `push_err='gone'` 만 적고 주소는 글자 그대로 두었다 — 그 행도 한 번 열면 죽었다고 답하고 표지로 바꾼다. 산 행과 다른 주소는 그대로 받는다."""
+    pid, other = _one_phone(conn), _one_phone(conn)
+    for p in (pid, other):
+        applink.set_push(conn, p, addr="fcm-1")
+    conn.execute("UPDATE app_phone SET push_err='gone' WHERE id=?", (pid,))
+    conn.commit()
+    assert applink.set_push(conn, other, addr="fcm-1", renew=True) is False            # 산 주소다
+    for _ in range(2):
+        assert applink.set_push(conn, pid, addr="fcm-1", renew=True) is True
+        assert _route(conn, pid)[2:] == (fcm.dead_mark("fcm-1"), "gone")
+    conn.execute("UPDATE app_phone SET addr='fcm-1', push_err='gone' WHERE id=?", (pid,))
+    conn.commit()
+    assert applink.set_push(conn, pid, addr="fcm-2", renew=True) is False              # 앱이 이미 새 주소를 받았다
+    assert _route(conn, pid)[2:] == ("fcm-2", "")
+    conn.execute("UPDATE app_phone SET push_err='net' WHERE id=?", (pid,))
+    conn.commit()
+    assert applink.set_push(conn, pid, addr="fcm-2", renew=True) is False              # 다른 까닭은 죽은 것이 아니다
+
+
+def test_dead_addr_from_an_app_that_cannot_renew_is_taken_as_before(conn):
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, addr="fcm-1")
+    _kill(conn, pid)
+    assert applink.set_push(conn, pid, addr="fcm-1") is False
+    assert _route(conn, pid)[2:] == ("fcm-1", "") and [x["id"] for x in applink.push_targets(conn)] == [pid]
+
+
+def test_dead_addr_keeps_the_permit_road(conn, monkeypatch):
+    """허가증이 있는 폰은 주소만 죽는다 — 같은 부름이 가져온 새 허가증은 적고, 알림은 그 길로 간다."""
+    monkeypatch.setattr(applink, "SENDER", _Sender(True))
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, "https://t.example", "wdn_a", "fcm-1")
+    _kill(conn, pid, "wdn_a", word="")
+    assert _route(conn, pid)[2:] == (fcm.dead_mark("fcm-1"), "")
+    got = applink.phones(conn)[0]
+    assert (got["push"], got["way"], got["has_addr"]) == ("on", "server", False)
+    assert applink.set_push(conn, pid, "https://t.example", "wdn_b", "fcm-1", renew=True) is True
+    assert _route(conn, pid) == ("https://t.example", "wdn_b", fcm.dead_mark("fcm-1"), "")
+    assert [x["id"] for x in applink.push_targets(conn)] == [pid]
+    applink.set_push(conn, pid, "https://t.example", "wdn_b")                          # 주소를 안 실었으면 물을 것이 없다
+    assert applink.set_push(conn, pid, "https://t.example", "wdn_b", "fcm-1", renew=True) is False
+
+
+def test_late_death_of_an_old_addr_is_dropped(conn):
+    pid = _one_phone(conn)
+    applink.set_push(conn, pid, addr="fcm-2")
+    _kill(conn, pid)
+    assert _route(conn, pid)[2:] == ("fcm-2", "")
+
+
 def test_old_db_gets_addr_column(conn):
     """판 1 스키마의 DB(`addr` 칸이 없다)를 열면 칸이 생기고 행은 그대로다."""
     pid = _one_phone(conn)
@@ -957,3 +1029,12 @@ def test_tests_never_resolve_the_live_firebase_key(monkeypatch):
     import os
     assert os.environ["WATCHDOG_FIREBASE_KEY"] == applink.config.FIREBASE_KEY
     assert not os.path.exists(applink.config.FIREBASE_KEY) and applink.own_push() is False
+
+
+def test_marks_take_the_recording_words(conn):
+    """녹음이 스스로 잰 넷(이슈 #20594 판 4) — 앞 셋은 카드의 줄이고 `late` 는 셈 밖의 한 줄이다. 모르는 낱말은 여전히 건너뛴다."""
+    out = applink.link(conn, applink.new_code(), "폰")
+    pid = applink.who(conn, out["token"])["id"]
+    at = dt.datetime.now().isoformat(timespec="seconds")
+    assert applink.marks(conn, pid, [{"k": k, "at": at} for k in ("rec", "night", "boot", "late", "charge")]) == 4
+    assert sorted(applink.phones(conn)[0]["marks"]) == ["boot", "late", "night", "rec"]

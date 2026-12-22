@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 import acctroom
 import defaults
+import driver
 import pan_ledger
 import recheck
 import reserve
@@ -124,7 +125,10 @@ def acct_block(conn, by: str, *, now: float | None = None) -> str | None:
 
     활성 계정의 주간 사용 % 가 `launch.acct_floor` 이상이면 막는다 — 자동 전환이 켜져 있으면 활성 계정과 바꿀 계정 중 여유가 큰 쪽으로 판정한다
     (이슈 #20275, `acctroom` 머리글). 기준 0 은 끔이고, 스냅숏이 없거나 낡았으면
-    (`acctroom.read` 가 None) 막지 않는다. `block()` 에 넣지 않는 까닭은 머리말."""
+    (`acctroom.read` 가 None) 막지 않는다. `block()` 에 넣지 않는 까닭은 머리말.
+
+    Claude 로 가지 않는 자동 발사(`driver.launches_claude` 가 거짓)는 막지 않는다 — 계정 여유는 Claude 의 것이다(이슈 #20632).
+    `askdraft` 같은 짧은 호출은 아직 Claude 라 그대로 막는다."""
     if by not in ACCT_BYS:
         return None
     floor = defaults.get(conn, "launch.acct_floor")
@@ -134,12 +138,14 @@ def acct_block(conn, by: str, *, now: float | None = None) -> str | None:
     if room is None:
         return None
     pct, name, _age = room
-    return f"{ACCT_HEAD}({name} 주간 {pct}%, 기준 {floor}%)" if pct >= floor else None
+    if pct < floor or (by != "askdraft" and not driver.launches_claude(conn)):
+        return None
+    return f"{ACCT_HEAD}({name} 주간 {pct}%, 기준 {floor}%)"
 
 
 class Room(NamedTuple):
     """계정 여유 판정 한 벌(이슈 #20485 3-2)."""
-    state: str          # off(기준 0) · unknown(사용량을 못 읽음) · full(기준 이상) · room
+    state: str          # off(기준 0·Claude 로 안 감) · unknown(사용량을 못 읽음) · full(기준 이상) · room
     pct: int | None
     name: str
     floor: int
@@ -147,9 +153,10 @@ class Room(NamedTuple):
 
 
 def room_state(conn, *, now=None) -> Room:
-    """계정 여유 판정 한 벌(이슈 #20485 3-2) — 예약 창 상태 줄과 `batch.resume_on_acct` 가 같이 읽는다. `acct_block` 과 같은 잣대다."""
+    """계정 여유 판정 한 벌(이슈 #20485 3-2) — 예약 창 상태 줄과 `batch.resume_on_acct` 가 같이 읽는다. `acct_block` 과 같은 잣대다
+    (Claude 로 가지 않으면 기준 0 처럼 `off`)."""
     floor = defaults.get(conn, "launch.acct_floor")
-    if not floor:
+    if not floor or not driver.launches_claude(conn):
         return Room("off", None, "", 0, None)
     j = acctroom.judged(now=now)
     if j is None:

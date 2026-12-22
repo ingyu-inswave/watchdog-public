@@ -377,6 +377,10 @@ def _rel_href(target):
     return textlinks.path_url(full)
 
 
+# 폰 떠 있는 메뉴 「이 화면」 칸 — 머리의 「여기서 묻기」 단추(`data-pact="ask"`)를 대신 누른다(코드 화면 `codeview.FILE_ACTS` 의 첫 줄과 같다)
+MD_ACTS = (("ask", "여기서 묻기", "dictionary", "ask"),)
+
+
 def _render_md(doc, text, origin=None):
     """관제소 md 한 편을 콘솔 셸에 싣는다. 렌더러는 `mdrender.md_html` — escape-first
     라 콘솔 오리진에 그대로 실어도 된다. 상대 링크는 `_rel_href` 가 행선지를 정하고(이슈 #20234 — 못 정하면 글자),
@@ -408,6 +412,8 @@ def _render_md(doc, text, origin=None):
     # `<nav>` 가 아니다 — 셸 CSS 의 `nav` 규칙은 하단 탭 몫이라 이 줄이 바닥에 붙는다.
     meta = (f'<div class="dm-meta" role="navigation" aria-label="돌아가기">{links}'
             + (f'<a href="{ui.addr(src)}">원문·이력은 코드 화면</a>' if src else "") + '</div>')
+    ask = (f'<button type="button" class="askopen" data-pact="ask" aria-haspopup="dialog">{ui.icon("dictionary")}<span>여기서 묻기</span>'
+           '<kbd>q</kbd></button>')
     h2s = [s for s in docsections.split_md(text) if s.level == 2]
     toc = ""
     if h2s:
@@ -415,10 +421,11 @@ def _render_md(doc, text, origin=None):
         toc = (f'<details class="dm-toc" data-dm-toc{" open" if len(h2s) <= 16 else ""}>'
                f'<summary><b>절</b><span class="dm-n">{len(h2s)}</span>{ui.icon("expand_more")}</summary>'
                f'<ul class="dm-toc-l">{items}</ul></details>')
-    body = (f'<style>{ui.DOCS_CSS}</style><div class="dm-doc">{meta}{toc}<div class="card">{body_md}</div></div>'
-            f'<script>{ui.DOCS_BACK_JS}</script>')
+    body = (f'<style>{ui.DOCS_CSS}</style><div class="dm-doc"><div class="dm-top">{meta}{ask}</div>{toc}'
+            f'<div class="card" data-ask="docs">{body_md}</div></div><script>{ui.DOCS_BACK_JS}</script>'
+            + ui.herask_tags("docs"))
     return ui.page(doc["title"], body, active="/docs",
-                   subtitle=f"관제소 문서 · {doc['name']}")
+                   subtitle=f"관제소 문서 · {doc['name']}", acts=MD_ACTS)
 
 
 def _open_plain(path):

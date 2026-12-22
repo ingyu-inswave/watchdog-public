@@ -63,8 +63,8 @@ def test_route_view_carries_matching_nonce_and_float_toggle():
     nonce = _csp_dirs(h["content-security-policy"])["script-src"][0][len("'nonce-"):-1]
     assert len(nonce) >= 16
     # 우리 스크립트만 nonce 를 들고, 본문 <script> 는 nonce 없이 남는다(그래서 막힌다)
-    # (마킹 묶음과 뒤로 단추 스크립트 — 이슈 #20200 — 둘)
-    assert body.count(f'nonce="{nonce}"') == 2 and body.count("wd.stage.names") >= 1
+    # (마킹 묶음, 여기서 묻기 — 이슈 #20628 —, 뒤로 단추 스크립트 — 이슈 #20200 — 셋)
+    assert body.count(f'nonce="{nonce}"') == 3 and body.count("wd.stage.names") >= 1
     assert f'<script nonce="{nonce}">' in body and "<script>evil()</script>" in body
     assert 'class="topmark markfloat"' in body and ui.MARK_ICON_PATH[:40] in body
     # 바·토글이 본문 앞 — mark.js 가 집는 첫 .topmark 는 이것이다

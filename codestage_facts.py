@@ -16,8 +16,8 @@ push 가 새로 둔다, 이슈 #20229), 파일·DB 쓰기 없음, 머지·배포
   플러그인을 모른다. 답이 없으면 단계 표에서 그 칸이 빠진다(4절). 회차가 이 머지를 돌렸나는 회차 head 의 조상인가로
   가르고, 가장 이른 그런 회차가 말한다(R5).
 
-이슈·흐름·저장소 행 함수는 `tracker.merge_reqs` 를 **한 번** 읽고(해소 판정은 전체 행 — `merge_queue.superseded_fn`
-머리말) 묶어서 `gather` 를 한 번 부른다."""
+흐름·저장소 행 함수는 `tracker.merge_reqs` 를 **한 번** 읽고(해소 판정은 전체 행 — `merge_queue.superseded_fn`
+머리말), 이슈 함수(`for_issues`)는 그 이슈의 요청만 읽는다. 어느 쪽이든 묶어서 `gather` 를 한 번 부른다."""
 import datetime as _dt
 import os
 import re
@@ -26,6 +26,8 @@ import codestage
 import config
 import deploymark
 import links
+import pcs
+import pcwait
 import plugin_registry
 import tracker
 
@@ -106,7 +108,18 @@ def _repo_facts(conn, key, reqs, now):
         _deploy_facts(conn, rf, path, merged)
     else:
         _push_facts(rf, path, base, merged, lane, lgate, now)
+        if rf["gate"] is not None:
+            _gate_wait(conn, rf["gate"], key, now)
     return rf
+
+
+def _gate_wait(conn, gate, key, now):
+    """배치 게이트가 기다리는 PC 자리의 글을 `waiting` 에 싣는다(이슈 #20631). 산 기다림은 게이트가 도는 증거다 — `running_since` 는 미리
+    돌리기 작업이 띄운 회차만 알려서, 비었으면 기다리기 시작한 때를 회차 시작으로 친다."""
+    w = pcwait.batch_of(pcs.live_waits(conn, now.timestamp()), key)
+    if w is not None:
+        gate["waiting"] = pcwait.words(w)
+        gate["running_since"] = gate["running_since"] or _naive(w["queued"])
 
 
 def _progress(conn, reqs, now):
@@ -162,6 +175,7 @@ def _push_facts(rf, path, base, merged, lane, lgate, now):
                       "running_since": _naive(lgate.get("running_since") or ""),
                       "last_start": _naive(runs[-1].get("start")) if runs else "",
                       "next": _naive(lgate.get("next") or ""),
+                      "waiting": "",
                       "repair_next": _naive(((lane.get("repair") or {}).get("next")) or "")}
     if split is None:
         rf["err"] = NO_ORIGIN
@@ -275,8 +289,8 @@ def for_issues(conn, iids, now, *, flows=None):
     iids = sorted({int(i) for i in iids})
     if not iids:
         return {}
-    want = set(iids)
-    by = _by_issue(r for r in tracker.merge_reqs(conn) if int(r["issue_id"]) in want)
+    # 상세의 조각(`/issues/<id>/todoline`)이 이슈 하나로 부른다 — 표 전체를 읽지 않고 그 이슈 것만, 차례는 `tracker.merge_reqs` 처럼 늦은 것부터
+    by = {i: tracker.merge_reqs_for(conn, i)[::-1] for i in iids}
     facts = gather(conn, [r for iid in iids for r in by.get(iid, ())], now, only_requested=True)
     metas, hand = _metas(conn, iids)
     flows = flows or {}

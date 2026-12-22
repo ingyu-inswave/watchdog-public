@@ -3,12 +3,14 @@
 DB 격리는 conftest 의 autouse fixture(_isolate_tracker_db)가 한다. 발사 경로
 테스트는 dispatch.run_claude 와 dispatch.agents 를 반드시 patch 한다 — 안 하면
 테스트가 실제 ssh 를 친다."""
+import re
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import console  # noqa: E402
 import issues  # noqa: E402
+import made_view  # noqa: E402
 import tracker  # noqa: E402
 
 
@@ -199,10 +201,6 @@ def test_collapse_root_open_children_done_shows_root():
     assert r["_open_n"] == 1 and r["_chain_n"] == 2
     assert r["_rep_state"] == "open"
     conn.close()
-    html = issues.issue_rows(rows, "tok", "/issues", reorder=True)
-    assert "후속완료" not in html                    # 완료 자식은 접힌다
-    assert "후속 2" in html                          # 사슬 크기는 보인다
-    assert f'data-rid="{a}"' in html                 # 드래그 = root(= 표시 행)
 
 
 def test_collapse_sorts_by_root_rank():
@@ -218,25 +216,6 @@ def test_collapse_sorts_by_root_rank():
     rows = tracker.collapse_chains(conn, tracker.list_issues(conn))
     assert [r["id"] for r in rows] == [b, solo]   # 자식이 root rank=1 자리로
     conn.close()
-
-
-def test_issue_rows_rep_row_render():
-    """대표(자식) 행: 굵은 제목=부모(메인), `└` 줄=자식 링크, 원탭은 자식
-    대상. 미완 2건이라 표시 행은 첫 미완(후속, 이슈 #115 I6)이다(트리 표현
-    이후 — 옛 '↳ 부모' 브레드크럼은 `└` 줄로 대체)."""
-    conn = tracker.connect()
-    a = _mk(conn, "부모")
-    b = _mk(conn, "후속", parent_id=a)
-    c = _mk(conn, "후속2", parent_id=b)
-    tracker.update(conn, a, state="done")
-    rows = tracker.collapse_chains(conn, tracker.list_issues(conn))
-    conn.close()
-    html = issues.issue_rows(rows, "tok", "/issues", reorder=True)
-    assert f'<div class="row-name"><a href="/issues/{a}" data-wd-name>' in html  # 메인
-    assert f'<div class="row-tree">└ <a href="/issues/{b}" data-wd-name>' in html  # 현재 판
-    assert f'action="/issues/{b}/state"' in html    # 원탭 대상 = 자식(복원)
-    assert f'data-rid="{a}"' in html                # 드래그는 root rank
-    assert "외 1건 미완" in html                    # open 2건 중 표시 밖 1건
 
 
 # ---------------------------------------------------------------- 폼 경로
@@ -289,25 +268,11 @@ def test_detail_renders_lineage_card_with_current_marked():
     a, b, _c = _chain3(conn)
     conn.close()
     _code, html = issues.render_issue_detail("TOK", b)
-    assert "계보" in html
-    assert f'href="/issues/{a}"' in html           # 시작점으로 가는 링크
+    assert '<h2 class="card-title">관계</h2>' in html
+    assert f'data-rel="부모" href="/issues/{a}"' in html           # 시작점으로 가는 링크
     assert "후속 등록" in html                      # 등록 폼 동반
     # 현재 이슈는 링크가 아니라 강조 표기다
     assert f'<a href="/issues/{b}">#{b} 후속1</a>' not in html
-
-
-def test_list_collapses_by_default_and_expands_on_toggle():
-    """접힘 기본 보기: 미완 3건 사슬은 표시 행 = 첫 미완(이슈 #115 I6 —
-    '지금 무슨 판인가'). 뒷 구성원은 숨고 시작점이 표시 행 자신이다."""
-    conn = tracker.connect()
-    a, _b, _c = _chain3(conn)
-    conn.close()
-    html = issues.render_issues_page("TOK")
-    assert "후속1" not in html and "후속2" not in html  # 뒷 판은 숨는다
-    assert "시작점" in html and "외 2건 미완" in html   # 첫 미완 + 미완 알약
-    assert "expand=1" in html                       # 펼치기 토글
-    expanded = issues.render_issues_page("TOK", expand=True)
-    assert "후속1" in expanded and "후속2" in expanded
 
 
 def test_launch_card_has_ctx_option_and_no_auto_next():
@@ -546,23 +511,6 @@ def test_handoff_api_post_create_failure_reports_created(monkeypatch):
     assert text.startswith("followup #") and "warn:" in text
 
 
-def test_collapsed_rep_row_toggle_targets_display_issue():
-    """접힌 행은 표시 이슈(말단 미완) 자신이 원탭 대상이다(스펙 A) — 시작점
-    자신의 버튼은 접힌 목록에 안 나온다(시작점 자체가 그 자리에 없어서다,
-    옛 원탭 가드(독립 리뷰 M2)는 표시 행이 root 고정이던 시절 방어라 폐기)."""
-    conn = tracker.connect()
-    a = _mk(conn, "시작점")
-    b = _mk(conn, "후속1", parent_id=a)
-    tracker.update(conn, a, state="done")            # root done, 말단 open
-    conn.close()
-    html = issues.render_issues_page("TOK")
-    assert f'action="/issues/{a}/state"' not in html
-    assert f'action="/issues/{b}/state"' in html      # 표시 행(말단) 자신의 버튼
-    # 펼치면 각자 자기 버튼 — 완료 행은 「닫힘 · 일 아직」 거르기에 선다(후속이 열림, 이슈 #20270)(기본 목록은 「완료」 줄 하나, 이슈 #2344 판단 35)
-    expanded = issues.render_issues_page("TOK", expand=True, state="pend")
-    assert f'action="/issues/{a}/state"' in expanded
-
-
 # ---------------------------------------------------------------- 라우팅
 
 def test_parse_issue_path_accepts_new_actions():
@@ -588,75 +536,36 @@ def test_open_chain_members_excludes_self_and_done():
     conn.close()
 
 
-def test_expanded_done_row_shows_open_chain_pill():
-    """펼친 보기의 완료 행엔 '후속 열림 #N' 경고 알약 — 접힌 기본 보기는
-    대표 상태(열림)가 이미 말하므로 알약이 없다."""
-    conn = tracker.connect()
-    a, b, c = _chain3(conn)
-    tracker.update(conn, a, state="done")
-    conn.close()
-    # 완료 행은 「닫힘 · 일 아직」 거르기에 선다(후속이 열림, 이슈 #20270)(기본 목록은 「완료」 줄 하나, 이슈 #2344 판단 35)
-    expanded = issues.render_issues_page("TOK", expand=True, state="pend")
-    assert f"후속 열림 #{b} #{c}" in expanded
-    collapsed = issues.render_issues_page("TOK")
-    assert "후속 열림" not in collapsed
-
-
-def test_expanded_all_done_chain_has_no_open_pill():
-    conn = tracker.connect()
-    a, b, c = _chain3(conn)
-    for i in (a, b, c):
-        tracker.update(conn, i, state="done")
-    conn.close()
-    html = issues.render_issues_page("TOK", expand=True, state="done")   # 완료 행은 「완료」 거르기에 선다
-    assert f'href="/issues/{a}"' in html and "후속 열림" not in html
-
-
-def test_detail_done_issue_shows_open_chain_pill_in_head():
-    """상세 머리: 완료 이슈인데 사슬에 미완이 남았으면 경고 알약.
-    미완 이슈 자신의 상세엔 붙지 않는다."""
+def test_detail_done_issue_says_the_open_child_in_the_relation_box():
+    """상세: 완료 이슈인데 후속이 열려 있으면 「남은 일」 줄과 관계 칸 머리의 수가 말한다(이슈 #20621 — 머리의 「후속 열림」 알약을 걷었다)."""
     conn = tracker.connect()
     a, b, _c = _chain3(conn)
     tracker.update(conn, a, state="done")
     conn.close()
     _code, html = issues.render_issue_detail("TOK", a)
-    assert "후속 열림" in html
-    _code, html_b = issues.render_issue_detail("TOK", b)
-    assert "후속 열림" not in html_b
+    assert "후속 열림" not in html and '<span class="c">이 일 3건 · 열린 2</span>' in html
+    # 「남은 일」 줄이 말한 이슈는 관계 칸이 되풀이하지 않는다(답 15)
+    assert re.search(rf'<p class="nx-left">.*?/issues/{b}"', html, re.S) and 'data-rel="하위"' not in html
 
 
 # ------------------------------------------ 상태 필터는 구성원 단위 노출
+def _made(st):
+    return {r["id"] for r in made_view.fetch(made_view.params({"state": [st]}))["rows"]}
+
 
 def test_done_filter_shows_members_not_collapsed_root():
-    """완료 필터에 접힌 시작점이 '열림' 대표 상태로 섞이면 역방향 혼란 —
-    상태 필터는 매칭 단위(구성원) 그대로 노출하고, 완료 행엔 후속 열림
-    알약이 붙는다."""
+    """상태로 거르면(만든 순) 사슬을 안 접고 매칭 단위(구성원) 그대로 선다 — 닫힌 시작점이 「닫힘 · 일 아직」에 제 행으로."""
     conn = tracker.connect()
     a, b, c = _chain3(conn)
     tracker.update(conn, a, state="done")
     conn.close()
-    html = issues.render_issues_page("TOK", state="pend")
-    assert "시작점" in html                        # done 구성원 자신이 나온다
-    assert "후속1" not in html and "후속2" not in html
-    assert f"후속 열림 #{b} #{c}" in html
-    assert "후속 2" not in html                    # 접힘 뱃지(시작점 행) 없음
+    assert _made("pend") == {a}
+    assert _made("open") == {b, c}
 
 
 def test_open_filter_shows_open_members_individually():
     conn = tracker.connect()
-    _a, b, _c = _chain3(conn)
+    a, b, c = _chain3(conn)
     tracker.update(conn, b, state="done")
     conn.close()
-    html = issues.render_issues_page("TOK", state="open")
-    assert "시작점" in html and "후속2" in html    # open 구성원 각자
-    assert "후속1" not in html                     # done 은 안 나온다
-    assert "후속 열림" not in html                 # 미완 행엔 알약 없음
-
-
-def test_expand_chip_hidden_under_state_filter():
-    """상태 필터 화면은 안 접으므로 '후속 펼치기' 칩이 무동작 — 안 낸다."""
-    conn = tracker.connect()
-    _chain3(conn)
-    conn.close()
-    assert "후속 펼치기" not in issues.render_issues_page("TOK", state="done")
-    assert "후속 펼치기" in issues.render_issues_page("TOK")
+    assert _made("open") == {a, c}                 # open 구성원 각자, done 은 안 나온다

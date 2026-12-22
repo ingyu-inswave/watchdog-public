@@ -98,6 +98,15 @@ def _was(row, rep):
     return mineweek.was_of(row["due"], row["state"], rep)
 
 
+def was_map(conn, rows):
+    """`{이슈 번호: 지문}` — 「이번 차례 끝」을 받을 매주 하는 일만 든다. 목록 행의 ⋯(`rowacts.cell` 의 `wwas`)와 맡길 거리의 줄이 모두 이것으로 완료와
+    차례 끝을 가른다(이슈 #20619). `handle_week` 와 같은 잣대다: 닫힌 이슈와 팀 이슈는 빠진다. rows: `id`·`state`·`due` 가 든 이슈 줄."""
+    ranges = teamrange.ranges_of(conn)
+    live = [r for r in rows if r["state"] != "done" and not (ranges is not None and teamrange.in_range(ranges, "issue", r["id"]))]
+    reps = tracker.repeat_map(conn, [r["id"] for r in live])
+    return {r["id"]: _was(r, reps[r["id"]]) for r in live if r["id"] in reps}
+
+
 def _snap(row, rep):
     rep = rep or {}
     snap = {"due": row["due"] or "", **{k: rep.get(k) or "" for k in _SNAP_KEYS[1:]}, "at": tracker._now()}

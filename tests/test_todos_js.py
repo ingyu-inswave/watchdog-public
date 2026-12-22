@@ -95,9 +95,9 @@ def test_empty_block_rendered_hidden(conn):
     """빈 화면(판단 20)은 골격에 숨긴 채 선다 — 일곱 갈래 0·세션 ok·조각 성공은 조각이 와야 알아서 스크립트가 편다."""
     page = todos.render_page("tok")
     block = _block(page)
-    assert block.startswith('<div class="td-empty" hidden><p>지금 손댈 것이 없다 — 일곱 갈래 모두 0건이다.</p>')
+    assert block.startswith('<div class="td-empty" hidden><p>지금 손댈 것이 없다 — 일곱 갈래 모두 0건이다.<span data-fold> 접어 둔 것은')
     assert 'href="/delegate"' in block and "outbox" in block and "맡길 거리 고르기" in block
-    assert "접어 둔 것" not in block
+    assert '남아 있다: <a data-give href="/delegate"' in block      # 수는 위 조각이 채우고, 0 이면 이 말째 걷는다(이슈 #20619)
     assert page.index('class="td-band"') < page.index('class="td-empty"') < page.index("part=top")
     src = _src()
     assert ".td-empty" in src and "frag.got.top&&frag.got.rep" in src     # 두 조각을 다 읽었을 때만
@@ -112,8 +112,8 @@ def test_empty_block_names_folded(conn):
         tracker.clear_src()
     tracker.update(conn, iid, state="hold")
     block = _block(todos.render_page("tok"))
-    assert "일곱 갈래 모두 0건이다. 접어 둔 것은 남아 있다: " in block
-    assert 'href="/issues?state=hold"' in block and '보류 <span class="num">1</span>' in block
+    assert "일곱 갈래 모두 0건이다.<span data-fold> 접어 둔 것은 남아 있다: " in block
+    assert 'href="/issues?view=made&amp;state=hold"' in block and '보류 <span class="num">1</span>' in block
 
 
 HARNESS = os.path.join(HERE, "tests", "todos_js_harness.js")
@@ -146,7 +146,7 @@ def test_empty_screen_stays_closed_while_a_count_is_unknown():
 
 
 def _folded_li(deferred, hold_n=0):
-    band = todos.band_html({"todo": 0, "mine": 0}, {"hold_n": hold_n, "none_n": 0, "deferred": deferred})
+    band = todos.band_html({"todo": 0, "mine": 0}, {"hold_n": hold_n, "deferred": deferred})
     m = re.search(r"<li data-folded>.*?</li>", band)
     return m.group(0)
 
@@ -158,12 +158,32 @@ def test_fold_drops_deferred_link_when_all_its_issues_stand_as_ask_rows():
     """위 조각이 빈 `data-dfr` 를 실으면(밀어 둔 결정의 이슈가 모두 답 기다림 행이다) 골격의 「밀어 둔 결정」 링크를 걷는다 —
     다른 접어 둔 것(보류)은 남는다. 끝 줄과 같은 목록이다(서버 `todos._deferred_left`)."""
     li = _folded_li([{"id": 4, "iid": 1}], hold_n=2)
-    out = _run_harness("fold", folded=li, counts=FOLD_COUNTS, dfr=[])
+    out = _run_harness("fold", folded=li, counts=FOLD_COUNTS, dfr=[], give=[])
     assert "밀어 둔 결정" in li and "data-dfr" in li
     assert "밀어 둔 결정" not in out["band"] and "data-dfr" not in out["band"]
     assert '보류 <span class="num">2</span></a></span></li>' in out["band"] and " · </span>" not in out["band"]
-    out = _run_harness("fold", folded=_folded_li([{"id": 4, "iid": 1}]), counts=FOLD_COUNTS, dfr=[])
+    out = _run_harness("fold", folded=_folded_li([{"id": 4, "iid": 1}]), counts=FOLD_COUNTS, dfr=[], give=[])
     assert "data-folded" not in out["band"] and "접어 둠" not in out["band"]     # 남는 링크가 없으면 덩어리째 걷는다
+
+
+def test_fragment_fills_the_delegate_count_everywhere(conn):
+    """위 조각의 `data-give`(맡길 거리에 선 이슈)로 접어 둠, 빈 화면 문장, 내 차례 묶음 끝 줄의 수와 「판정할 차례」 행의 단추를 채운다(이슈 #20619)."""
+    tail = re.search(r"<span data-fold>(.*?)</span></p>", todos._empty_block({"hold_n": 0, "deferred": []})).group(1)
+    kw = dict(folded=_folded_li([{"id": 4, "iid": 1}]), tail=tail, counts=FOLD_COUNTS, dfr=[4], rows=[7, 8])
+    out = _run_harness("fold", give=[7, 9], **kw)
+    n = '맡길 거리 <span class="num">2</span></a>'
+    assert n + " · <a data-dfr" in out["band"] and out["tail"].endswith(n + ".") and "남아 있다" in out["tail"]
+    assert out["foot"] == '맡길 거리 <span class="num">2</span>건'
+    assert out["rows"] == [["/delegate?q=7", " 맡길 거리"], ["/issues/8", " 열기"]]
+    # 0 이면 접어 둠 링크와 빈 화면 말은 걷고(앞에 선 링크라 뒤 「 · 」도 함께) 묶음 끝 줄은 0 으로 선다
+    out = _run_harness("fold", give=[], **kw)
+    assert "접어 둠 <a data-dfr" in out["band"] and "맡길 거리" not in out["band"] and out["tail"] == ""
+    assert out["foot"] == '맡길 거리 <span class="num">0</span>건' and out["rows"][0] == ["/issues/7", " 열기"]
+    # 못 셌으면(목록이 없다) 수 없는 링크가 그대로다
+    out = _run_harness("fold", **kw)
+    assert "맡길 거리</a>" in out["band"] and out["tail"] == tail and out["foot"] == "맡길 거리"
+    # 다시 받은 조각에서 빠진 이슈의 단추는 이슈로 되돌아간다
+    assert _run_harness("fold", give=[7], again=[8], **kw)["rows"] == [["/issues/7", " 열기"], ["/delegate?q=8", " 맡길 거리"]]
 
 
 def test_fold_narrows_deferred_link_to_fragment_list():

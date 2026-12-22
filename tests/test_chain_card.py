@@ -1,4 +1,4 @@
-"""이슈 #1947 Task 4 — 이슈 상세 계보 카드의 사슬 상태 줄(`issues._lineage_card(..., state=)`, spec 5.5).
+"""이슈 #1947 Task 4 — 이슈 상세 계보 카드의 사슬 상태 줄(`issue_rel.render(..., state=)`, spec 5.5).
 
 카드는 `chain_state.build` 결과 dict 만 읽는다 — 시험은 dict 를 손으로 짓는다(DB 는 상세 화면 시험에만 쓴다).
 CLI(`chain_cli.format_chain`)와 같은 말(why·막힌 줄·다시·인계)을 내는지도 함께 잰다."""
@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import chain_cli  # noqa: E402
 import chain_state  # noqa: E402
+import issue_rel  # noqa: E402
 import issues  # noqa: E402
 import tracker  # noqa: E402
 import ui  # noqa: E402
@@ -47,8 +48,8 @@ def test_card_unchanged_without_state():
     chain = [dict(tracker.get(conn, a), _depth=0), dict(tracker.get(conn, b), _depth=1)]
     row = tracker.get(conn, b)
     conn.close()
-    plain = issues._lineage_card("tok", row, chain, [], followup=False)
-    assert issues._lineage_card("tok", row, chain, [], followup=False, state=None) == plain
+    plain = issue_rel.render("tok", row, "/issues", chain=chain)
+    assert issue_rel.render("tok", row, "/issues", chain=chain, state=None) == plain
     assert 'class="chain-state"' not in plain
     assert not any(f">{w}</span>" in plain for w in ("시작", "꼬리", "판 밖"))
 
@@ -71,14 +72,14 @@ def test_card_shows_broken_tail_line():
     assert '<span class="pill bad"><span class="msr" aria-hidden="true">warning</span> 끊김</span>' in block   # 판단 21
     assert ":" not in re.sub(r"<[^>]+>", "", block).replace("11:01", "").split("launch-blocked")[0]   # 콜론 라벨 없음(판단 15)
     # 상태 줄은 카드 머리 바로 아래, 행 목록 위
-    assert html.index("card-head") < html.index('class="chain-state"') < html.index('<div class="rows">')
+    assert html.index("card-title") < html.index('class="chain-state"') < html.index('<div class="rows">')
 
 
 def _block(html):
     """상태 블록(`div.chain-state`)만 — 구성원 줄 앞까지."""
     start = html.index('class="chain-state"')
     end = html.find('<div class="rows">', start)
-    return html[start:end if end > 0 else html.find("<details", start)]
+    return html[start:end if end > 0 else html.find("</section>", start)]
 
 
 def _row(iid):
@@ -129,7 +130,7 @@ def _has(row_html, word):
 
 
 def _render(a, b, st):
-    return issues._lineage_card("tok", _row(b), _chain(a, b), [], followup=False, state=st)
+    return issue_rel.render("tok", _row(b), "/issues", chain=_chain(a, b), state=st)
 
 
 def test_card_role_pills():
@@ -144,7 +145,7 @@ def test_card_role_pills():
     conn = tracker.connect()
     chain = _chain(a, b) + [dict(tracker.get(conn, c), _depth=2)]
     conn.close()
-    html = issues._lineage_card("tok", _row(b), chain, [], followup=False, state=st)
+    html = issue_rel.render("tok", _row(b), "/issues", chain=chain, state=st)
     rows = _rows(html)
     by = {i: next(r for r in rows if f"#{i} " in r) for i in (a, b, c)}
     assert _has(by[a], "시작") and not _has(by[a], "꼬리") and not _has(by[a], "판 밖")
@@ -173,7 +174,7 @@ def test_card_single_issue_still_shows_state_line():
           "members": [_member(a, "단독", role="tail", cur=True)],
           "open": [_open(a, "단독", "tail", kind="broken", why=BROKEN_WHY, miss=MISS, restart=RESTART)],
           "done": False, "live_unknown": False}
-    html = issues._lineage_card("tok", row, [row], [], followup=False, state=st)
+    html = issue_rel.render("tok", row, "/issues", chain=[row], state=st)
     assert '<div class="rows">' not in html           # 1건이면 목록은 여전히 없다
     assert 'class="chain-state"' in html and "끊김" in html and '<span class="cs-k">다시</span>' in html
     assert f"#{a}" not in _block(html)                 # 이 쪽 하나뿐 — 같은 번호를 두 번 말하지 않는다(판단 16)
@@ -355,7 +356,7 @@ def test_detail_renders_state_line_for_idle_tail():
     assert "<form" not in block
     assert '<noscript><p class="cs-pend"><a href="#launch">확인하지 못했다 — 머리 줄에서 띄우기</a></p></noscript>' in block
     assert 'data-fail="확인하지 못했다 — 머리 줄에서 띄우기" data-fail-href="#launch"' in block
-    assert '<div class="card" id="sessions">' in html             # 「세션 보기·종료」 착지 자리(판단 9)
+    assert '<section class="card isec" id="sessions"' in html             # 「세션 보기·종료」 착지 자리(판단 9)
 
 
 def test_detail_survives_chain_state_error(monkeypatch, capsys):
@@ -558,7 +559,7 @@ def test_ask_and_dep_restart_links_and_quiet_kinds_have_nothing():
     st["members"].append(_member(9001, "꼬리", role="tail", depth=2))
     st["open"] = [_open(9001, "꼬리", "tail", kind="ask", why="결정 9001.2 답 기다림", restart="결정에 답하기"),
                   _open(b, "후속", "mid", kind="dep", why="선행 #7 기다림", restart="선행 #7 끝내기")]
-    html = issues._lineage_card("tok", _row(b), _chain(a, b), [], followup=False, state=st, known={7})
+    html = issue_rel.render("tok", _row(b), "/issues", chain=_chain(a, b), state=st, known={7})
     assert '<span class="cs-k">다시</span> <a href="/issues/9001#idec">결정에 답하기</a></p>' in html
     assert '<span class="cs-k">다시</span> 선행 <a href="/issues/7#lineage">#7</a> 끝내기</p>' in html
     # 실존을 확인하지 못한 번호는 링크하지 않는다(죽은 링크 그물)
@@ -579,7 +580,7 @@ def test_act_slot_only_for_broken_and_idle_on_own_page():
     # 같은 사슬의 다른 쪽(#a 쪽)에서 본 #b 줄 — 이름이 그 쪽 계보로 데려가고 띄우기 자리는 없다
     st = _state_for(a, b)
     st["members"][1]["cur"], st["members"][0]["cur"] = False, True
-    html = issues._lineage_card("tok", _row(a), _chain(a, b), [], followup=False, state=st)
+    html = issue_rel.render("tok", _row(a), "/issues", chain=_chain(a, b), state=st)
     assert f'<a class="cs-who" href="/issues/{b}#lineage">꼬리 #{b}</a>' in html
     assert "chainact" not in html and "<form" not in _block(html)
 
@@ -625,14 +626,14 @@ def test_member_row_pills_follow_chain_kind():
     assert '<span class="pill bad"><span class="msr" aria-hidden="true">warning</span> 끊김</span>' in rows[b]
     assert "진행" not in re.sub(r"<[^>]+>", "", rows[b]).replace("후속", "")
     # state 가 없으면 종전 상태 알약
-    plain = issues._lineage_card("tok", _row(b), _chain(a, b), [], followup=False)
+    plain = issue_rel.render("tok", _row(b), "/issues", chain=_chain(a, b))
     assert f'<span class="pill warn">{tracker.STATE_LABEL["doing"]}</span>' in plain
 
 
-def test_depth_pill_has_title():
+def test_head_and_fold_count_the_members():
     a, b = _pair()
     html = _render(a, b, _state_for(a, b))
-    assert '<span class="pill idle" title="이 사슬의 이슈 2개">2단</span>' in html
+    assert '<span class="c">이 일 2건 · 열린 2</span>' in html and "<summary>" in html and "이 일 전체 2건</summary>" in html
 
 
 def test_broken_pill_is_bad_everywhere():

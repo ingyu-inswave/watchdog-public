@@ -15,6 +15,7 @@ import socket
 
 import claude_run
 import claudedirs
+import driver
 
 SID_RE = claude_run.RESUME_SID_RE
 DEFAULT_ROOT = "~/.claude/sessions"
@@ -35,7 +36,24 @@ def root():
 
 
 def lookup(sid):
-    """sid → 행 dict 또는 None. 깨진 파일·소켓 경로 없는 행은 건너뛴다.
+    """sid → 행 dict 또는 None. Claude 등록부를 먼저 보고 없을 때만 그 세션의 구동기에 묻는다(이슈 #20632). 못 물었으면 RegistryError 다."""
+    hit = _claude_lookup(sid)
+    return hit if hit is not None else _driver_lookup(sid)
+
+
+def _driver_lookup(sid):
+    try:
+        if driver.owner(sid) is None:
+            return None
+        rows = driver.live_rows()
+    except driver.DriverError as e:
+        raise RegistryError(str(e)) from e
+    r = next((r for r in rows if r["sid"] == sid and r["sock"]), None)
+    return None if r is None else {k: r[k] for k in ("pid", "sock", "status", "cwd", "name")}
+
+
+def _claude_lookup(sid):
+    """`lookup` 의 Claude 몫 — 깨진 파일·소켓 경로 없는 행은 건너뛴다.
 
     프로세스가 없는 행도 건너뛴다(이슈 #20544) — 강제로 끝났거나 PC 가 꺼진 세션은 등록부 파일과 소켓 파일이 남는다. 그 행을
     믿으면 없는 소켓에 글을 넣으려다 늘 실패하고 이어 띄우지 못한다. 산 판정은 `sessguard.registry_rows` 와 같다."""

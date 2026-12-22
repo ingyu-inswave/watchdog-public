@@ -1,0 +1,133 @@
+/* 꼬리 줄의 값 단추와 고르는 판의 속(이슈 #20621 판 2) — 마크업은 `issues._tail_row` 와 `issue_vals`, 줄의 배치는 `web/idhead.css`.
+   바꿀 수 있는 값은 점선 밑줄, 앞머리(담당·저장소·프로젝트)는 회색이고 안 정한 값은 값만 회색이다(결정 23·24). 판은 값을 누른 자리나 폰 시트에
+   서므로 감싸는 상자 `.vp-in` 아래만 꾸민다. 새 색 값 없음. 글자 14·12px, 간격은 4의 배수, 누르는 자리는 마우스 32·터치 44 */
+
+.id-tail .iv{display:flex;min-width:0;max-width:100%}
+.id-tail .iv>template{display:none}
+.id-tail .ivb{display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;width:auto;min-width:0;max-width:100%;min-height:32px;margin:0;
+  padding:0 8px;border:0;border-radius:8px;background:none;color:var(--text);font-family:inherit;font-size:calc(14px * var(--uz, 1));line-height:1.5;
+  white-space:nowrap}
+.id-tail button.ivb{cursor:pointer}
+.id-tail .ivb[aria-expanded=true]{background:var(--surface-2)}
+.id-tail .ivb[aria-expanded=true]::after{display:none}      /* 판이 열린 동안 툴팁이 제목을 덮지 않게 */
+@media (hover:hover){.id-tail button.ivb:hover{background:var(--surface-2)}}
+.id-tail .ivb:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.id-tail .ivk{flex:none;color:var(--muted)}
+.id-tail .ivx{min-width:0;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.id-tail button.ivb>.ivx{text-decoration:underline dotted var(--control-border);text-underline-offset:4px}
+.id-tail .ivx.no{color:var(--muted)}
+.id-tail .ivb>.msr{display:none;flex:none;font-size:calc(16px * var(--uz, 1));line-height:1;color:var(--muted)}      /* 저장소 아이콘 — 폰만 */
+.id-tail .ivb .pill{display:inline-flex;align-items:center;gap:4px;margin:0;min-width:0}
+.id-tail .ivb .pill .msr{font-size:calc(16px * var(--uz, 1));line-height:1}
+@media (pointer:coarse){.id-tail .ivb{min-height:44px;min-width:44px;justify-content:center}}
+
+/* 폰 — 첫 줄에 든다. 저장소는 남는 폭을 받아(바탕 폭 0) 먼저 말줄임이 되고, 44px 로도 모자랄 때만 나머지가 줄어든다. 바탕 폭을 내용에
+   두면 소수점만큼 줄어든 짧은 값까지 말줄임이 된다. 프로젝트와 담당 팀원은 설정 시트에서 고친다 */
+@media (max-width:1179px) and (pointer:coarse){
+  .id-tail .iv{flex:0 1 auto;min-width:44px}
+  .id-tail .iv[data-v=state]{flex:none}
+  .id-tail .iv[data-v=repo]{flex:1 1 0;max-width:max-content}
+  .id-tail .iv:is([data-v=assignee],[data-v=proj]){display:none}
+  .id-tail .ivb{padding:0 4px;overflow:hidden}
+  .id-tail .ivb .pill{gap:0;padding-right:4px}
+  .id-tail .iv[data-v=repo] .ivk{display:none}
+  .id-tail .ivb>.msr{display:inline-block}
+}
+
+/* 저장하는 동안 — 새 글에 도는 표시 */
+.id-tail .ivb[aria-busy=true]{color:var(--muted);cursor:progress}
+.id-tail .ivb[aria-busy=true]>.ivx{text-decoration:none}
+.id-tail .ivb>.msr.spin{display:inline-block}
+
+/* 값 아래에 뜨는 판(web/idvals.js) — 자리와 줄인 높이는 스크립트가 정한다 */
+.ivp{position:absolute;z-index:60;box-sizing:border-box;width:352px;max-width:calc(100vw - 32px);max-height:min(480px,72vh);overflow-y:auto;
+  overscroll-behavior:contain;padding:8px;border:1px solid var(--border);border-radius:12px;background:var(--surface);box-shadow:var(--pop-shadow);outline:none}
+.ivp.side{z-index:71;width:320px}      /* 좁은 마우스 창의 설정 칸은 CSS 시트(70)다 — 그 줄의 판이 위에 선다 */
+
+/* 설정 줄 — 판이 열린 동안과 저장하는 동안(web/idvals.js) */
+#iset summary[data-v-open][aria-expanded=true]{margin:0 -8px;padding-left:8px;padding-right:8px;border-radius:8px;background:var(--surface-2)}
+#iset summary[data-v-open][aria-expanded=true]>.gear .msr{transform:rotate(180deg)}
+#iset summary[aria-busy=true]{color:var(--muted);cursor:progress}
+#iset summary[aria-busy=true] .v .spin{font-size:calc(16px * var(--uz, 1));line-height:1}
+
+/* 폰의 판(셸 시트) — 높이는 속만큼, 찾기가 있는 긴 목록은 92%. 설정이나 ⋯ 를 담은 시트에서는 앞의 속을 감추고 그 자리에 선다 */
+.sheet.sdet:has(>.ivs):not(:has(>.ivs [data-vp-find])){height:auto;max-height:85vh;max-height:85dvh}
+.sheet>.ivs{padding:0 16px 8px;outline:none}
+.sheet>.ivs~:is(.shead,.iv-msg,.idh-tip,#iset,.id-mpanel){display:none !important}
+.sheet>.ivs:not(:last-child){padding-bottom:96px}      /* 알림에 가린 끝 줄을 굴려 올릴 자리 — 설정 시트와 같다 */
+.ivs .vf-find{top:0}
+.ivs .vf{padding:4px 8px 8px}
+.iv-bk{display:inline-flex;flex:none;align-items:center;justify-content:center;box-sizing:border-box;width:44px;height:44px;margin:0 0 0 -12px;padding:0;border:0;
+  border-radius:8px;background:none;color:var(--muted);cursor:pointer}
+.iv-bk>.msr{font-size:calc(20px * var(--uz, 1));line-height:1}
+.iv-bk:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* 못 바꾼 까닭 — 꼬리 줄 바로 아래에 닫을 때까지 남는다 */
+.iv-msg{display:grid;gap:4px;margin:4px 0}
+.iv-msg[hidden]{display:none}
+.sheet>.iv-msg{margin:0 16px 8px}
+.iv-m{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;box-sizing:border-box;min-height:40px;padding:4px 4px 4px 12px;border:1px solid var(--border);
+  border-radius:8px;background:var(--warn-bg);color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:calc(20px * var(--uz, 1))}
+.iv-m>.msr{flex:none;font-size:calc(20px * var(--uz, 1));line-height:1;color:var(--warn)}
+.iv-m .t{flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
+.iv-m .go{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.iv-m .go .btn{flex:none;min-height:32px;border:1px solid var(--control-border);background:var(--surface);color:var(--text);
+  font-size:calc(14px * var(--uz, 1));font-weight:500}
+.iv-m .go .btn.no{color:var(--danger)}
+.iv-x{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:32px;min-height:32px;margin:0;padding:0;border:0;border-radius:8px;
+  background:none;color:var(--muted);cursor:pointer}
+.iv-x>.msr{font-size:calc(20px * var(--uz, 1));line-height:1}
+@media (hover:hover){.iv-x:hover{background:var(--surface-2)}}
+.iv-x:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@media (pointer:coarse){
+  .iv-m .t{flex:1 1 240px}
+  .iv-m .go{margin-left:auto}
+  .iv-m .go .btn,.iv-x{min-width:44px;min-height:44px}
+}
+
+/* 판의 속 — 줄은 「이름 / 고르면 생기는 일」, 지금 값은 check 와 고른 바탕 */
+.vp-in{--rk-tap:32px;color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));text-align:left;white-space:normal;overflow-wrap:anywhere}
+.vp-in [hidden]{display:none !important}
+.vp-in .vo{display:grid;grid-template-columns:20px minmax(0,1fr);align-items:center;gap:0 8px;box-sizing:border-box;width:100%;min-height:32px;margin:0;
+  padding:4px 8px;border:0;border-radius:8px;background:none;color:var(--text);font-family:inherit;font-size:calc(14px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));
+  text-align:left;cursor:pointer}
+.vp-in .vo[aria-selected=true]{background:var(--sel-bg)}
+@media (hover:hover){.vp-in .vo:hover{background:var(--surface-2)}}
+.vp-in .vo:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;background:var(--surface-2)}
+.vp-in .vo>.msr{font-size:calc(18px * var(--uz, 1));line-height:1;color:var(--accent)}
+.vp-in .vo .d{display:block;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.vp-in .vo .d.go{color:var(--warn)}
+.vp-in .vo .chip{margin-left:4px;min-height:0;padding:0 4px;border:1px solid var(--control-border);border-radius:4px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.vp-in .vo[aria-disabled=true]{cursor:default}
+.vp-in .vo[aria-disabled=true]:not([aria-selected=true]){background:none}      /* 잠긴 지금 값은 고른 바탕으로 남는다 */
+.vp-in .vo[aria-disabled=true] :is(.n,.msr){color:var(--muted)}
+.vp-in .vg{margin:8px 0 0;padding:8px 8px 4px;border-top:1px solid var(--border);font-size:calc(12px * var(--uz, 1));font-weight:600;line-height:calc(20px * var(--uz, 1));color:var(--muted)}
+.vp-in .vg:first-child{margin:0;padding-top:0;border:0}
+.vp-in .vg:empty{padding:0 0 4px}      /* 여러 프로젝트에 넣기 앞의 선 */
+.vp-in .vn{margin:0;padding:4px 8px;font-size:calc(12px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));color:var(--muted)}
+.vp-in .vn.w{color:var(--warn)}
+/* 저장소 판의 머지 줄 글·어긋남 줄·「저장소 화면 열기」는 저장소 고르기(`repopick.css`)의 것 — 판의 여백에 맞춘다 */
+.vp-in :is(.rk-merge,.rk-tail){padding-left:8px;padding-right:8px}
+.vp-in .rk-mismatch{margin:4px 0;padding:4px 4px 4px 8px}
+.vp-in .rk-mismatch .rk-tail{padding:0}
+.vp-in .rk-btn{margin:4px 0 0}
+
+/* 찾기 칸·글 폼 */
+.vp-in .vf-find{position:sticky;top:-8px;z-index:1;margin:0 0 4px;padding:4px 0;background:var(--surface)}
+.vp-in :is(.vf-find input,.vf input){box-sizing:border-box;width:100%;min-height:32px;margin:0;padding:0 8px;border:1px solid var(--control-border);
+  border-radius:8px;background:var(--surface);color:var(--text);font-family:inherit;font-size:calc(14px * var(--uz, 1))}
+.vp-in .vf{display:grid;gap:8px;margin:0;padding:4px 8px 8px}
+.vp-in .vf label{display:grid;gap:4px;margin:0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.vp-in .vf .vn{padding:0}
+.vp-in .vf>.btn{justify-self:end}
+.vp-in :is(.vf>.btn,[data-vp-save]){min-height:32px;border:1px solid var(--control-border);background:var(--surface);color:var(--text);font-weight:500}
+@media (hover:hover){.vp-in :is(.vf>.btn,[data-vp-save]):hover{background:var(--surface-2)}}
+.vp-in [data-vp-save]{display:block;margin:8px 8px 4px auto}
+
+@media (pointer:coarse){
+  .vp-in{--rk-tap:44px}
+  .vp-in .vo{min-height:48px;padding:4px 12px}
+  .vp-in :is(.vg,.vn){padding-left:12px;padding-right:12px}
+  .vp-in :is(.vf-find input,.vf input){min-height:44px;font-size:calc(16px * var(--uz, 1))}      /* 16px 아래면 아이폰이 확대한다 */
+  .vp-in :is(.vf>.btn,[data-vp-save]){min-height:44px}
+}

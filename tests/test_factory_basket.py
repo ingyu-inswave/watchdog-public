@@ -28,7 +28,7 @@ def conn():
 @pytest.fixture(autouse=True)
 def _ui_caches(monkeypatch):
     monkeypatch.setattr(ui, "_NAMES", {})
-    monkeypatch.setattr(ui, "_TOOLS", ((), frozenset(), {}, frozenset()))
+    monkeypatch.setattr(ui, "_TOOLS", ((), frozenset(), {}, frozenset(), {}))
     monkeypatch.setattr(plugin_registry, "MENU_OWNER", {})
     monkeypatch.setattr(plugin_registry, "SETTING_OWNER", {})
 
@@ -88,8 +88,8 @@ def test_why_covers_exactly_the_asked_keys():
     sets = [keys for _name, _text, keys in fb.WHY]
     union = frozenset().union(*sets)
     assert union == set(teamset_notes.ASK)
-    assert sum(len(s) for s in sets) == len(union) == 43
-    assert [len(s) for s in sets] == [9, 3, 3, 17, 4, 3, 4]
+    assert sum(len(s) for s in sets) == len(union) == 45
+    assert [len(s) for s in sets] == [9, 3, 3, 17, 4, 5, 4]
 
 
 def test_why_texts():
@@ -110,7 +110,7 @@ def test_why_texts():
 # ---- 2. 못 담는 칸 ----
 
 def test_plain_cells_are_open():
-    assert len(teamset_notes.PLAIN) == 87
+    assert len(teamset_notes.PLAIN) == 97
     for key in teamset_notes.PLAIN:
         assert fb.locked_why("spec", key) == "", key
 
@@ -233,7 +233,7 @@ def test_put_refuses_a_factory_value(conn):
 
 def test_put_screen_and_group_names(conn, monkeypatch):
     monkeypatch.setattr(ui, "_NAMES", {"/code": "코드 보기"})
-    monkeypatch.setattr(ui, "_TOOLS", ((("+1", ()),), frozenset(), {"/inbox": "받은 일", "+1": "내 묶음"}, frozenset()))
+    monkeypatch.setattr(ui, "_TOOLS", ((("+1", ()),), frozenset(), {"/inbox": "받은 일", "+1": "내 묶음"}, frozenset(), {}))
     assert fb.current_of(conn, "name", "/code") == "코드 보기"
     assert fb.current_of(conn, "group", "/inbox") == "받은 일"
     assert fb.current_of(conn, "group", "/infra") == "시스템"

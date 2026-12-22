@@ -1,9 +1,7 @@
-"""#710 — 분류기의 「안 함」 제안과 오래 멈춘 건의 「안 함」 preselect.
+"""#710 — 분류기의 「안 함」 제안.
 
-두 갈래가 한 자리(`tracker.verdict_preselect`)로 모인다. 하나는 **저장되는
-판단**(AI 가 낸 `owner_hint='drop'`), 다른 하나는 **계산되는 사실**(마지막
-활동 이후 `IDLE_DROP_DAYS` 일). 그물의 무게중심도 그 경계에 둔다 — 계산 쪽이
-컬럼으로 굳으면 활동이 생겨도 「안 함」이 안 풀린다.
+「안 함」은 **저장되는 판단**(AI 가 낸 `owner_hint='drop'`)이고 담당이 아니다. 오래 멈춘 건의 preselect 는 상태별 목록의
+판정 칸과 함께 걷었다(이슈 #20619).
 """
 import console  # noqa: F401 — 콘솔 import 가 플러그인 디렉터리(google)를 sys.path 에 얹는다(판 G)
 import issue_triage
@@ -18,20 +16,6 @@ def _mk(conn, **kw):
                               size=kw.pop("size", "M"), **kw)
     finally:
         tracker.clear_src()
-
-
-def _log_at(conn, iid, at, text="손댐"):
-    """활동 한 줄을 **원하는 시각으로** 심는다 — `tracker.add_log` 는 늘
-    `_now()` 를 박아서 '14일 전'을 만들 수 없다."""
-    conn.execute("INSERT INTO issue_log (issue_id, at, text) VALUES (?,?,?)",
-                 (iid, at, text))
-    conn.commit()
-
-
-def _ago(days):
-    import datetime
-    return (datetime.datetime.fromisoformat(tracker._now()[:19])
-            - datetime.timedelta(days=days)).isoformat(timespec="seconds")
 
 
 # ── 제안 값 목록 ──────────────────────────────────────────────────────
@@ -97,126 +81,6 @@ def test_prompt_documents_drop():
     assert "근거가 본문에 있을 때만" in issue_triage.SYSTEM_PROMPT
 
 
-# ── 멈춤 계산 ─────────────────────────────────────────────────────────
-
-def test_idle_falls_back_to_created(conn):
-    iid = _mk(conn)
-    conn.execute("UPDATE issue SET created=?, updated=? WHERE id=?",
-                 (_ago(9), _ago(9), iid))
-    conn.commit()
-    assert tracker.idle_days_map(conn, [iid])[iid] == 9
-
-
-def test_idle_counts_from_last_log(conn):
-    iid = _mk(conn)
-    conn.execute("UPDATE issue SET created=?, updated=? WHERE id=?",
-                 (_ago(40), _ago(40), iid))
-    conn.commit()
-    _log_at(conn, iid, _ago(3))
-    assert tracker.idle_days_map(conn, [iid])[iid] == 3
-
-
-def test_idle_ignores_classifier_logs(conn):
-    """분류기가 오늘 남긴 줄이 멈춤을 0 으로 되돌리면 「안 함」은 영원히
-    안 선다 — 기계가 제 손으로 신선도를 되살리는 꼴이다."""
-    iid = _mk(conn)
-    conn.execute("UPDATE issue SET created=?, updated=? WHERE id=?",
-                 (_ago(30), _ago(30), iid))
-    conn.commit()
-    _log_at(conn, iid, tracker._now(), "[분류 제안] 크기 M · 담당 제안 claude — x")
-    _log_at(conn, iid, tracker._now(), "[분류 실패] 출력을 못 읽었다")
-    assert tracker.idle_days_map(conn, [iid])[iid] == 30
-
-
-def test_idle_sees_form_edits(conn):
-    """편집 폼(`tracker.update`)은 로그를 **한 줄도** 안 남긴다 — 그 손댐이
-    안 보이면 어제 고친 이슈에 「안 함」이 미리 찍힌다.
-
-    머지 전 리뷰 I1 · 라이브 실측 2026-09-21: 문턱에 걸린 7건 중 5건
-    (#360·#362·#363·#364·#373)이 이 오검출이었다. 다섯 다 `updated` 가
-    이틀 전이고 `issue_log` 에는 분류기 줄 하나뿐이었다."""
-    iid = _mk(conn)
-    conn.execute("UPDATE issue SET created=?, updated=? WHERE id=?",
-                 (_ago(40), _ago(40), iid))
-    conn.commit()
-    assert tracker.idle_days_map(conn, [iid])[iid] == 40
-    tracker.update(conn, iid, prio="high")
-    assert tracker.idle_days_map(conn, [iid])[iid] == 0
-
-
-def test_idle_takes_the_newest_of_three_axes(conn):
-    """로그가 `updated` 보다 최근이면 로그가 이긴다 — 최댓값이지 우선순위가
-    아니다."""
-    iid = _mk(conn)
-    conn.execute("UPDATE issue SET created=?, updated=? WHERE id=?",
-                 (_ago(40), _ago(20), iid))
-    conn.commit()
-    _log_at(conn, iid, _ago(5))
-    assert tracker.idle_days_map(conn, [iid])[iid] == 5
-
-
-def test_idle_empty_ids(conn):
-    assert tracker.idle_days_map(conn, []) == {}
-
-
-def test_idle_is_one_query_for_many_rows(conn):
-    """행마다 쿼리하면 목록이 행 수에 비례해 느려진다(open_blockers_map
-    과 같은 계약). 쿼리 수를 직접 센다."""
-    ids = [_mk(conn, title=f"이슈{i}") for i in range(5)]
-    seen = []
-    conn.set_trace_callback(seen.append)
-    try:
-        got = tracker.idle_days_map(conn, ids)
-    finally:
-        conn.set_trace_callback(None)
-    assert len(got) == 5
-    assert len([q for q in seen if "issue_log" in q]) == 1, seen
-
-
-# ── preselect 우선순위 ────────────────────────────────────────────────
-
-def test_preselect_none_when_nothing(conn):
-    iid = _mk(conn)
-    assert tracker.verdict_preselect(dict(tracker.get(conn, iid)), 0) == ""
-
-
-def test_preselect_uses_stored_hint(conn):
-    iid = _mk(conn)
-    tracker.set_owner_hint(conn, iid, "me")
-    assert tracker.verdict_preselect(dict(tracker.get(conn, iid)), 0) == "me"
-
-
-def test_preselect_drop_hint(conn):
-    iid = _mk(conn)
-    tracker.set_owner_hint(conn, iid, "drop")
-    assert tracker.verdict_preselect(dict(tracker.get(conn, iid)), 0) == "drop"
-
-
-def test_idle_threshold_beats_hint(conn):
-    """멈춤과 제안은 **다른 질문**에 답한다 — 분류기는 '하면 누가 하나'
-    만 답하고 '할 것인가' 는 못 답한다. 사람이 몇 주째 답을 안 한 쪽을
-    먼저 묻는다(사용자 결정 2026-09-21)."""
-    iid = _mk(conn)
-    tracker.set_owner_hint(conn, iid, "claude")
-    row = dict(tracker.get(conn, iid))
-    assert tracker.verdict_preselect(row, tracker.IDLE_DROP_DAYS) == "drop"
-    assert tracker.verdict_preselect(row, tracker.IDLE_DROP_DAYS - 1) == "claude"
-
-
-def test_preselect_without_idle_material(conn):
-    """재료가 없을 때 「안 함」을 찍는 것이 가장 나쁜 실패다."""
-    iid = _mk(conn)
-    tracker.set_owner_hint(conn, iid, "claude")
-    assert tracker.verdict_preselect(dict(tracker.get(conn, iid)), None) == "claude"
-
-
-def test_preselect_ignores_unknown_stored_hint(conn):
-    iid = _mk(conn)
-    conn.execute("UPDATE issue SET owner_hint='maybe' WHERE id=?", (iid,))
-    conn.commit()
-    assert tracker.verdict_preselect(dict(tracker.get(conn, iid)), 0) == ""
-
-
 # ── 상세 화면 제안 카드 ───────────────────────────────────────────────
 
 def test_detail_card_does_not_delegate_a_drop_hint(conn):
@@ -250,73 +114,3 @@ def test_detail_card_wording_for_me_hint(conn):
     html = issues._propose_card("tok", dict(tracker.get(conn, iid)), "/issues")
     assert "클로드에게 위임" not in html
     assert "직접 처리" in html
-
-
-# ── 화면 ──────────────────────────────────────────────────────────────
-
-def _radio(html, value):
-    """그 라디오가 checked 인가. 통짜 `in` 은 다른 라디오의 checked 에
-    걸린다(test_triage_row._verdict_form 과 같은 논거)."""
-    i = html.index(f'value="{value}"')
-    return html[i:i + 40].startswith(f'value="{value}" checked')
-
-
-def test_row_preselects_drop_when_idle(conn):
-    iid = _mk(conn)
-    rows = [dict(tracker.get(conn, iid))]
-    html = issues.issue_rows(rows, "tok", "/issues",
-                             idle={iid: tracker.IDLE_DROP_DAYS})
-    assert _radio(html, "drop")
-    assert not _radio(html, "claude")
-    assert f"{tracker.IDLE_DROP_DAYS}일 멈춤" in html, "왜 찍혔는지를 같은 줄에서 말해야 한다"
-
-
-def test_row_no_idle_pill_below_threshold(conn):
-    iid = _mk(conn)
-    rows = [dict(tracker.get(conn, iid))]
-    html = issues.issue_rows(rows, "tok", "/issues",
-                             idle={iid: tracker.IDLE_DROP_DAYS - 1})
-    assert "일 멈춤" not in html
-    assert not _radio(html, "drop")
-
-
-def test_no_idle_pill_on_done_rows(conn):
-    """판정할 수 없는 행에 「멈춤」만 뜨면 안 된다.
-
-    라이브 실측(2026-09-21, 폰 390): owner 만 보고 알약을 붙였더니 알약
-    36개에 preselect 7개가 됐다 — 나머지 29개는 `owner=''` 로 남은 **완료
-    행**(#703 이전에 닫혀 판정 칸이 아예 안 서는 581건)이었다. 알약 조건은
-    판정 칸 조건과 **같아야** 한다."""
-    iid = _mk(conn)
-    tracker.update(conn, iid, state="done")
-    html = issues.issue_rows([dict(tracker.get(conn, iid))], "tok", "/issues",
-                             idle={iid: tracker.IDLE_DROP_DAYS + 5})
-    assert "일 멈춤" not in html
-    assert "/verdict" not in html, "완료 행에 판정 칸이 서면 전제가 깨진 것이다"
-
-
-def test_no_idle_pill_in_merge_mode(conn):
-    """병합 모드엔 판정 칸이 없다 — 설명할 preselect 가 없으면 알약도 없다."""
-    iid = _mk(conn)
-    html = issues.issue_rows([dict(tracker.get(conn, iid))], "tok", "/issues",
-                             merge=True, idle={iid: tracker.IDLE_DROP_DAYS})
-    assert "일 멈춤" not in html
-
-
-def test_row_hint_pill_says_which(conn):
-    """"제안" 한 단어로는 claude 제안과 「안 함」 제안을 못 가른다."""
-    iid = _mk(conn)
-    tracker.set_owner_hint(conn, iid, "drop")
-    html = issues.issue_rows([dict(tracker.get(conn, iid))], "tok", "/issues")
-    assert "제안 안 함" in html
-
-
-def test_old_caller_without_idle_unchanged(conn):
-    """idle 을 안 넘기는 옛 호출자는 종전대로 제안만 본다."""
-    iid = _mk(conn)
-    tracker.set_owner_hint(conn, iid, "claude")
-    html = issues.issue_rows([dict(tracker.get(conn, iid))], "tok", "/issues")
-    assert _radio(html, "claude")
-    assert "일 멈춤" not in html
-
-

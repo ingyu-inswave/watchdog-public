@@ -23,6 +23,7 @@ import time
 
 import claude_run
 import dispatch
+import driver
 import peersock
 import plainchat
 import sessguard
@@ -125,13 +126,18 @@ def _size(path):
 
 def job_state(id8):
     """잡 `<jobs>/<id8>/state.json` → {"state", "updatedAt"(epoch 초)} — 문서 밖 계약이라 못 읽거나 꼴이 다르면 None(사건 없음).
-    보관 자리로 옮긴 잡도 읽는다(`claude_run.job_path`, 이슈 #2134)."""
+    보관 자리로 옮긴 잡도 읽는다(`claude_run.job_path`, 이슈 #2134). 잡 파일이 없으면 다른 구동기에 묻는다(이슈 #20632)."""
     path = claude_run.job_path(id8, "state.json")
     if path is None:
         return None
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
+    except FileNotFoundError:
+        try:
+            d = driver.job_state(id8)
+        except driver.DriverError:
+            return None
     except (OSError, ValueError):
         return None
     if not isinstance(d, dict):

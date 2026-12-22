@@ -806,7 +806,7 @@
   function envOf(opts){
     return {base: WDB, screen: screenDoc, back: screenPath, close: closeNew, open: follow, shell: shell, doc: D,
             origin: function(){ return nOrigin; }, phone: phone, sheet: function(){ return on && sheet; }, raise: raiseSheet,
-            q: opts.q || '', files: opts.files || null, how: opts.how || ''};
+            q: opts.q || '', files: opts.files || null, text: opts.text || '', how: opts.how || ''};
   }
   function openNew(opts){
     opts = opts || {};
@@ -825,7 +825,7 @@
       if (!sheet) layout();
       tell();
     }
-    if (was && q === nQ && W.WdNewIssue && W.WdNewIssue.focus) { W.WdNewIssue.focus(); return true; }   /* 열린 채 — 글 칸으로만(판단 15) */
+    if (was && q === nQ && W.WdNewIssue && W.WdNewIssue.focus) { if (opts.text) W.WdNewIssue.fill(opts.text); else W.WdNewIssue.focus(); return true; }   /* 열린 채 — 글 칸으로만(판단 15) */
     nQ = q;
     if (opts.files) nPend = opts.files;
     loadNew(function(){

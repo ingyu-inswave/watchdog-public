@@ -213,9 +213,9 @@ def _agent(state):
 
 
 def test_kill_button_hidden_for_finished_session():
-    """agents 에 없는 세션 = '종료됨' — 종료 버튼을 그리지 않는다."""
+    """agents 에 없는 세션 = 「끝남」 — 종료 버튼을 그리지 않는다."""
     html = issues._session_row(1, "T", _srow(), {}, "이슈")
-    assert "종료됨" in html
+    assert ">끝남</span>" in html
     assert "/session/kill" not in html
 
 
@@ -223,7 +223,7 @@ def test_kill_button_kept_when_registry_knows_a_session_the_list_misses():
     """세션 목록은 60초까지 낡을 수 있다(이슈 #20027) — 배치가 방금 띄워 목록에 없는 세션도 등록부에 살아 있으면 안 끝났다."""
     reg = [{"bg": "abc12345", "sid": "s1", "status": "busy"}]
     html = issues._session_row(1, "T", _srow(), {}, "이슈", reg=reg)
-    assert "종료됨" not in html and "/session/kill" in html
+    assert "끝남" not in html and "/session/kill" in html
     assert "/session/kill" not in issues._session_row(1, "T", _srow(), {"abc12345": _agent("done")}, "이슈", reg=reg)
 
 
@@ -242,14 +242,14 @@ def test_kill_button_kept_for_live_session():
 
 
 def test_session_that_ended_blocked_reads_as_ended():
-    """막힌 채 끝난 세션은 목록에 `pid` 없이 남는다(이슈 #20150) — 목록에 없는 세션과 같이 「종료됨」이고 종료 버튼이 없다.
+    """막힌 채 끝난 세션은 목록에 `pid` 없이 남는다(이슈 #20150) — 목록에 없는 세션과 같이 「끝남」이고 종료 버튼이 없다.
     이 기기 등록부가 살아 있다고 하면 안 끝났다."""
     ended = {"abc12345": {**_agent("blocked"), "pid": ""}}
     html = issues._session_row(1, "T", _srow(), ended, "이슈")
-    assert "종료됨" in html and "/session/kill" not in html
+    assert ">끝남</span>" in html and "/session/kill" not in html
     reg = [{"bg": "abc12345", "sid": "s1", "status": "busy"}]
     html = issues._session_row(1, "T", _srow(), ended, "이슈", reg=reg)
-    assert "종료됨" not in html and "/session/kill" in html
+    assert "끝남" not in html and "/session/kill" in html
 
 
 def test_kill_button_kept_when_agents_unknown():

@@ -126,8 +126,8 @@ def test_faces_are_subnav_only_at_level_one():
 
 
 def test_issues_faces_carry_the_work_and_mine_tabs():
-    """`/issues` 칸 문서의 면 줄(최종 리뷰 Important 3) — 껍데기가 칸의 `.top` 을 감춰 제목 줄 탭(#20145 판 3 → #20152 판 1 탭 둘, 기술지원은
-    `/field`)이 안 보이므로 탭이 면 줄 맨 앞에 선다. 작업 탭 주소는 `t=work` 를 달아(껍데기 면 누름은 칸의 `a[data-wtab]` click 을 안 거쳐
+    """`/issues` 칸 문서의 면 줄(최종 리뷰 Important 3) — 껍데기가 칸의 `.top` 을 감춰 제목 줄 탭(#20145 판 3 → #20152 판 1 → #20619 탭 다섯,
+    기술지원은 `/field`)이 안 보이므로 탭이 면 줄 맨 앞에 선다. 작업 탭 주소는 `t=work` 를 달아(껍데기 면 누름은 칸의 `a[data-wtab]` click 을 안 거쳐
     기억이 안 바뀐다) 탭 맞춤이 기억(mine)으로 되돌려 보내지 않게 한다. 나머지는 서브탭 칩 가운데 `/issues` 아닌 것. 칸 문서가 아니면 면 줄이 없다."""
     with LiveConsole() as c:
         _s, plain = c.get("/issues")
@@ -135,7 +135,7 @@ def test_issues_faces_carry_the_work_and_mine_tabs():
         _s, mine = c.get("/issues?t=mine&wdstage=1")
     rest = [[n, p, 0] for n, p, _on in ui.subnav_items("/issues") if p != "/issues"]
     tabs = [["작업", "/issues?t=work"], ["내가 할 일", "/issues?t=mine"], ["끝남", "/issues?t=done"]]   # 끝남 = 셋째 탭(#20361)
-    sky = [["스카이라인", "/skyline", 0]]   # 셋째 탭(#20328 판 2 — 이슈 화면 제목 줄 탭이 스카이라인의 하나뿐인 입구)
+    sky = [["만든 순", "/issues?view=made", 0], ["스카이라인", "/skyline", 0]]   # 넷째·다섯째(이슈 #20619 — 만든 순이 탭 줄로 올랐다, #20328 판 2)
     assert json.loads(_attr(work, "data-faces")) == [t + [int(n == 0)] for n, t in enumerate(tabs)] + sky + rest
     assert json.loads(_attr(mine, "data-faces")) == [t + [int(n == 1)] for n, t in enumerate(tabs)] + sky + rest
     assert all("t=field" not in f[1] for f in json.loads(_attr(work, "data-faces")))

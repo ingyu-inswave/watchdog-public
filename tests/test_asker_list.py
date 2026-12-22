@@ -70,10 +70,10 @@ def test_session_opened_rows_stand_in_their_own_section_with_the_mark():
     assert by[4]["bucket"] == "me" and by[3]["bucket"] == "run" and by[1]["bucket"] == "wait"
     h = fv.render_list(rows, token="T", now=NOW)
     assert 'id="wf-g-auto"' not in h and "data-auto" not in h and "wf-from" not in h
-    assert _keys(_sec(h, "run")) == ["issue-5", "issue-3"] and _keys(_sec(h, "wait")) == ["issue-1", "issue-2"]
-    assert _keys(_sec(h, "me")) == ["issue-4"] and "wf-pins" in _sec(h, "run")
+    assert _keys(_sec(h, "run")) == ["issue-3"] and _keys(_sec(h, "wait")) == ["issue-5", "issue-1", "issue-2"]
+    assert _keys(_sec(h, "me")) == ["issue-4"] and "wf-pins" in _sec(h, "wait")
     n = fv.bucket_counts(rows)
-    assert "auto" not in n and n["run"] == 1 and n["wait"] == 2 and n["me"] == 1 and n["pin"] == 1
+    assert "auto" not in n and n["run"] == 1 and n["wait"] == 3 and n["me"] == 1 and n["pin"] == 0
     assert fv.AUTO_NAME not in fv.subtitle(rows)
     # 거를 때와 안 거를 때 셈이 같다 — 치는 순간 셈과 서버 셈이 갈리지 않는다
     assert fv.bucket_counts(rows, filtering=True) == n
@@ -106,7 +106,7 @@ def test_no_fold_while_filtering_either():
     rows = _mixed()
     h = fv.render_list(rows, token="T", now=NOW, q="이슈")
     assert "data-auto" not in h and 'id="wf-g-auto"' not in h
-    assert _keys(_sec(h, "run")) == ["issue-5", "issue-3"] and _keys(_sec(h, "wait")) == ["issue-1", "issue-2"]
+    assert _keys(_sec(h, "run")) == ["issue-3"] and _keys(_sec(h, "wait")) == ["issue-5", "issue-1", "issue-2"]
     assert f'{fv.AUTO_ICON}</span></span>' in _sec(h, "run") and 'class="wf-au"' in _sec(h, "run")
 
 

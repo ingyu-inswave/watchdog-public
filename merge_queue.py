@@ -59,6 +59,8 @@ import merge_progress
 import merge_rows_view  # 머지 큐 행·줄·절 그리기(이슈 #2413) — merge_queue 를 import 하지 않는다
 import merge_worker
 import notify
+import pcs           # 배치 게이트의 PC 자리 기다림(이슈 #20631) — pcs 는 이 모듈을 안 부른다
+import pcwait
 import pan_ledger   # 판 번호 검사·승계(이슈 #1779) — pan_ledger 는 tracker·config·gitlog 만 부른다
 import scope  # 알림 주소에 저장소 낱말을 잇는다(판 6) — scope 는 config 만 부른다
 import sessguard     # 수리 세션이 살았나(이슈 #1217 마크 1) — sessguard 는 이 모듈을 안 부른다
@@ -1407,7 +1409,8 @@ def repair_state(r, rows, sess_rows=(), live_rows=None, held_ids=frozenset(), no
     그 요청이 머지되면 관제소가 깨운다 — 사람이 할 일이 없다. `wait` 에 그 큐 번호.
     `repair_idle` — 수리 세션이 살아 있으나 멈췄다: 쉬는 중(`idle`)이거나 물음을 띄웠다(`waiting`, `ask` 는 권한이면
     `perm`, 아니면 `ask`). `mins` 는 그렇게 된 지 분.
-    `repair_held` — 산 세션이 있어 수리 발사가 보류됨(`held_ids`). 그 세션을 알면 `bg`.
+    `repair_held` — 산 세션이 있어 수리 발사가 보류됨(`held_ids`). 그 세션을 알면 `bg`. 구동기의 거절로 보류했으면(`held_ids` 가
+    dict 이고 값이 있으면) 그 사유가 `driver` 다.
     `repair_over` — 수리 세션이 끝났는데 다시 등록되지 않았다. `last` 는 마지막 활동부터 분.
     `failed` — 수리 세션이 뜬 적 없다. 재료를 못 읽어 모르면 `unread` 가 붙는다.
 
@@ -1473,7 +1476,8 @@ def repair_state(r, rows, sess_rows=(), live_rows=None, held_ids=frozenset(), no
                 return dict(base(s, x), key="repairing", relay=True, mins=_minutes_since(s.get("created"), now))
     if rid in held_ids:
         s = next((s for s in bound if _live_of(s, live_rows or ()) is not None), None)
-        return dict({"bg": s["bg_id"], "issue": iid} if s else {}, key="repair_held")
+        why = held_ids.get(rid) if isinstance(held_ids, dict) else ""
+        return dict({"bg": s["bg_id"], "issue": iid} if s else {}, key="repair_held", **({"driver": why} if why else {}))
     if waiting and mine:
         return dict(base(mine[0]), key="repair_wait", wait=wait[0])
     if sess_rows is None or (mine and live_rows is None):
@@ -1528,8 +1532,8 @@ def _session_last(bg, sid):
 
 
 def repair_inputs(conn, rows, superseded=None):
-    """`repair_state` 의 재료 → (이슈에 묶인 세션 행, 산 세션 목록 | None, 보류 중인 큐 번호, 기다리는 요청) — 화면 한 장에
-    한 번.
+    """`repair_state` 의 재료 → (이슈에 묶인 세션 행, 산 세션 목록 | None, 보류 중인 {큐 번호: 구동기 거절 사유}, 기다리는
+    요청) — 화면 한 장에 한 번. 산 세션에 막힌 보류의 사유는 빈 글이다.
 
     물을 행은 해소되지도 재등록되지도 않은 실패뿐이다(실측 2026-12-07: 실패 200건 가운데 2건) — 그런 행이 없으면
     DB 도 레지스트리도 안 읽는다. 레지스트리는 세션 행이 있을 때만 한 번 읽고, 못 읽으면(`RegistryError`)
@@ -1539,7 +1543,7 @@ def repair_inputs(conn, rows, superseded=None):
     cand = [r for r in rows if r["state"] == "failed" and not sup(r)
             and later.get((_repo_of(r), r["branch"], r["base"]), 0) <= int(r["id"])]
     if not cand:
-        return [], None, frozenset(), {}
+        return [], None, {}, {}
     sess = [s for iid in dict.fromkeys(int(r["issue_id"]) for r in cand)
             for s in tracker.sessions_for(conn, iid) if s.get("origin") in sessguard.BOUND_ORIGINS]
     live = None
@@ -1548,7 +1552,8 @@ def repair_inputs(conn, rows, superseded=None):
             live = sessguard.registry_rows()
         except sessguard.RegistryError:
             live = None
-    held = frozenset(int(r["id"]) for r in cand if merge_worker._held(conn, r))
+    held = {int(r["id"]): merge_worker.held_driver_why(got[1])
+            for r in cand if (got := merge_worker._held(conn, r))}
     return sess, live, held, _repair_waits(conn, cand)
 
 
@@ -1714,6 +1719,8 @@ def repair_text(rep, full=False):
         bg8, busy = str(rep.get("bg") or "")[:8], rep.get("busy")
         if rep.get("stuck") == "unswept":
             return "수리 발사 보류 — 저절로 다시 안 뜬다" + (f"(세션 {bg8} 쉬는 중)" if busy == "idle" and bg8 else "")
+        if rep.get("driver"):                   # 막은 것은 세션이 아니라 구동기다(이슈 #20632)
+            return f"수리 발사 보류 — {rep['driver']}"
         if rep.get("stuck") == "person":
             if busy == "ask":
                 return f"수리 발사 보류 — 막은 세션 {bg8} 이 사람 답을 기다린다"
@@ -1833,8 +1840,12 @@ def _repair_note(repair):
         bg8 = str(repair["bg"])[:8]
         link = (f' · <a href="{ui.base()}/issues/{int(repair["issue"])}/talk#s-{ui.esc(bg8)}">'
                 f'세션 {ui.esc(bg8)} 대화 보기</a>')
-    return (f'<p class="meta mq-repair">{ui.esc(text)}{link}</p>'
-            f'<p class="meta">{ui.esc(_STUCK_NEXT.get(repair.get("stuck")) or _REPAIR_NEXT[repair["key"]])}</p>')
+    stuck = repair.get("stuck")
+    if repair.get("driver") and stuck not in ("unswept", "reds"):
+        nxt = "구동기가 돌아오면 관제소가 수리 세션을 띄운다."
+    else:
+        nxt = _STUCK_NEXT.get(stuck) or _REPAIR_NEXT[repair["key"]]
+    return f'<p class="meta mq-repair">{ui.esc(text)}{link}</p><p class="meta">{ui.esc(nxt)}</p>'
 
 
 # ── 줄 · 손댈 것 · 도는 중 · 차례 자리(이슈 #2413 판 1 — 옛 맨 위 요약 카드 #1217 마크 2 를 갈음) ──────────────────
@@ -2000,9 +2011,14 @@ def _lane_answer(key, spec, now):
 
 
 def _lane_extras(conn, now):
-    """줄 곁 값(판 3) — 저장소마다 merge.lane 답·다음 push 시각·머지 뒤 훅 마지막 실행·장비 이름. 칸마다 접는다
+    """줄 곁 값(판 3) — 저장소마다 merge.lane 답·다음 push 시각·머지 뒤 훅 마지막 실행·장비 이름·배치 게이트의 PC 자리 기다림. 칸마다 접는다
     (그 칸만 None·빈 글·빈 목록·빈 이름 — 화면을 죽이지 않는다). **30초 화면 길에서만** 부른다(`_lane_extras_for`)."""
-    out = {"lane": {}, "push_next": {}, "hooks": {}, "hosts": {}}
+    out = {"lane": {}, "push_next": {}, "hooks": {}, "hosts": {}, "batch_wait": {}}
+    try:
+        waits = pcs.live_waits(conn, now.timestamp())
+        out["batch_wait"] = {key: pcwait.batch_of(waits, key) for key in config.MERGE_REPOS}
+    except Exception:   # noqa: BLE001
+        pass
     for key, spec in config.MERGE_REPOS.items():
         try:
             out["lane"][key] = _lane_answer(key, spec, now)
@@ -2905,7 +2921,8 @@ def _lane_detail(token, lane, facts, window=(True, ""), running="", load=None):
         pending_err=((facts.get("pending") or {}).get(key) or (None, ""))[1],
         push_next=(lx.get("push_next") or {}).get(key) or "", hooks=(lx.get("hooks") or {}).get(key) or [],
         load=load, now=facts["now"], pace=merge_rows.pace_text(band) if band else "",
-        normal_text=merge_rows._normal_text(normal), push_how=(push_spec(key) or {}).get("how", ""))
+        normal_text=merge_rows._normal_text(normal), push_how=(push_spec(key) or {}).get("how", ""),
+        batch_wait=(lx.get("batch_wait") or {}).get(key))
     rows = []
     if push_spec(key):
         rows.append(_push_card(token, key, *((facts.get("pending") or {}).get(key) or (None, "")), window, running))
@@ -3513,7 +3530,7 @@ def handle_repair(rid, _form):
     `[머지 수리 보류]` 를 남기면 그 세션이 끝난 뒤 tick 이 또 띄운다.
 
     결과는 발사가 남긴 이슈 로그 줄로 가른다 — `[머지 수리 발사]` 면 머지 큐 그 줄로, `[머지 수리 보류]` 면 그 사유를 말하는
-    화면, 둘 다 없으면(워크트리 없음·발사 실패 — 발사가 알림으로 사유를 보냈다) 그 말을 하는 화면이다."""
+    화면(구동기의 거절로 남긴 보류면 기다릴 세션이 없어 그렇게 말한다), 둘 다 없으면(워크트리 없음·발사 실패 — 발사가 알림으로 사유를 보냈다) 그 말을 하는 화면이다."""
     if not _REPAIR_LOCK.acquire(blocking=False):
         return _repair_back(rid, "수리 세션을 띄우지 않았다", "다른 화면에서 방금 띄우는 중이다", "머지 큐를 새로 본다")
     try:
@@ -3566,8 +3583,10 @@ def _handle_repair(rid):
         return 200, "", f"/merge#lane-{repo}"
     held = next((t for t in new if t.startswith("[머지 수리 보류]")), "")
     if held:
-        return _repair_back(rid, "수리 세션을 바로 띄우지 못했다 — 보류로 남겼다", held,
-                            "그 세션이 끝나면 관제소가 띄운다. 기다리지 않으려면 그 세션에 답하거나 끝낸다", row["issue_id"])
+        then = ("구동기가 돌아오면 관제소가 띄운다. 기다리지 않으려면 플러그인을 켜거나 설정 「구동기」 를 바꾼다"
+                if held.endswith(merge_worker.HELD_DRIVER_TAIL)
+                else "그 세션이 끝나면 관제소가 띄운다. 기다리지 않으려면 그 세션에 답하거나 끝낸다")
+        return _repair_back(rid, "수리 세션을 바로 띄우지 못했다 — 보류로 남겼다", held, then, row["issue_id"])
     return _repair_back(rid, "수리 세션을 띄우지 못했다", "워크트리가 없거나 발사가 실패했다 — 사유는 방금 간 알림에 있다",
                         "이슈에서 세션을 띄우거나 재시도한다", row["issue_id"])
 

@@ -140,17 +140,13 @@ def test_an_expired_round_always_sends(conn):
 
 @pytest.mark.parametrize("mode,tag", [("run", steward.TAG_HUMAN),
                                       ("suggest", steward.TAG_SUGGEST)], ids=["run", "suggest"])
-def test_digest_link_lands_on_exactly_the_tag(conn, mode, tag):
-    """Review Focus 5 — 폰에서 누르는 링크가 그 태그만 거른다."""
+def test_digest_link_opens_the_delegate_screen(conn, mode, tag):
+    """폰에서 누르는 링크는 정리할 이슈가 모이는 맡길 거리다 — 태그로 거르던 상태별은 없앴다(이슈 #20619)."""
     tracker.setting_set(conn, "steward.mode_seen", mode)
-    d = steward.digest(conn, OPENED)
-    base, _sep, q = d["url"].partition("/issues?tag=")
-    assert base == config.OPS_SVC_BASE and "%" in q
-    assert urllib.parse.parse_qs("tag=" + q)["tag"] == [tag]     # 콘솔이 쿼리를 읽는 그 방식
+    assert steward.digest(conn, OPENED)["url"] == f"{config.OPS_SVC_BASE}/delegate"
     hit = new_issue(conn, "그 태그", tags=f"관제소,{tag}")
-    new_issue(conn, "비슷한 태그", tags=f"{tag}들")
-    new_issue(conn, "앞부분만", tags="관리인")
-    assert [r["id"] for r in tracker.list_issues(conn, tag=tag)] == [hit]
+    import delegate_model
+    assert hit in delegate_model.shown_ids(conn)
 
 
 # ── finish — done ─────────────────────────────────────────────────────────
@@ -165,7 +161,7 @@ def test_finish_notifies_once_saves_the_digest_and_closes_the_lease(conn, emitte
         ("steward", "🗂 이슈 정리자 제안 — 1건", f"steward-{OPENED}")]
     kw = emitted[0][2]
     assert kw["prio"] == 3                                  # 긴급(조용시간을 뚫는 값)이 아니다
-    assert kw["url"].startswith(f"{config.OPS_SVC_BASE}/issues?tag=")
+    assert kw["url"] == f"{config.OPS_SVC_BASE}/delegate"
     assert f"#{a} 가 — 승인 — 근거" in kw["body"]
     saved = json.loads(tracker.setting_get(conn, "steward.last_digest"))
     assert saved["opened"] == OPENED and saved["sent"] is True

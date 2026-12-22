@@ -860,9 +860,9 @@ def _detach_idea_parent(conn, iid):
     `chain_root_id` 는 `WHERE id=?` 단건 걷기라 뷰가 원리적으로 못 가리고
     (그물의 구조적 사각), 그 걷기가 **조각을 사슬 시작점으로** 세우면
     `collapse_chains` 가 조각을 `/issues` **표시행**으로 그린다. 실측 재현:
-    `render_issues_page()` 출력에 조각 제목이 그대로 났다.
+    당시 상태별 목록 출력에 조각 제목이 그대로 났다.
 
-    파급이 목록 한 줄에서 안 끝난다 — `tree_annotate` 의 `_parent_title`·
+    파급이 목록 한 줄에서 안 끝난다 — 부모 제목(`_parent_title`)·
     `chain_of` 가 조각을 싣고, **`upstream_guidance` 는 조각의 로그 본문을
     후속 세션 프롬프트에 넣는다**. 조각 rank 는 `create()` 가 주는 가장 낮은
     음수라 그 행이 목록 **맨 위**에 선다.

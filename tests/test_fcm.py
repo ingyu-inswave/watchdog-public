@@ -564,3 +564,15 @@ def test_maybe_only_when_the_request_had_left(env):
     env.clock[0] += 4000                              # 토큰이 죽었다 — 토큰 받기의 시한은 보내기가 나가기 전이다
     q["token"].append(TimeoutError("read"))
     assert _code(env) == ("push", False)
+
+
+def test_a_key_of_another_project_is_not_a_dead_phone(env):
+    """다른 프로젝트의 키로 보내면 403 `SENDER_ID_MISMATCH` 다. 폰 주소는 살아 있으니 `gone` 이 아니다."""
+    env.fake.q["send"].append((403, b'{"error":{"status":"PERMISSION_DENIED","details":[{"errorCode":"SENDER_ID_MISMATCH"}]}}'))
+    assert _code(env) == ("push", False)
+
+
+def test_dead_mark_is_a_hash_no_live_addr_can_look_like():
+    mark = fcm.dead_mark(ADDR)
+    assert ADDR not in mark and fcm.is_dead(mark) and not fcm.is_dead(ADDR) and not fcm.is_dead("")
+    assert mark == fcm.dead_mark(ADDR) != fcm.dead_mark(ADDR + "x") and mark.startswith(fcm.DEAD)

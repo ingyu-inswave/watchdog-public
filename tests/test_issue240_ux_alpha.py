@@ -206,11 +206,12 @@ def test_e3_9_report_card_title_is_text_links_are_tokens(conn):
 def test_e3_9_file_cards_title_is_text(conn):
     row = {"id": 1, "name": "첨부 파일 이름이 길다 — 설계서 v3 최종본.pdf",
            "bytes": 2048, "created": "2026-09-02T10:00:00+09:00"}
-    for html in (issue_file_view.render_card("T", 1, [row]),
-                 project_file.render_card("T", "pj", [row])):
-        assert row["name"] in html
-        for t in _anchor_texts(html):
-            assert row["name"] not in t, t
+    html = project_file.render_card("T", "pj", [row])
+    assert row["name"] in html
+    for t in _anchor_texts(html):
+        assert row["name"] not in t, t
+    # 이슈 상세 첨부 칸은 예외다 — 이름이 곧 내려받기 링크다(이슈 #20621 결정 11)
+    assert any(row["name"] in t for t in _anchor_texts(issue_file_view.render_card("T", 1, [row])))
 
 
 # ── E3-10 입력 글자 16px — 무효 shorthand 금지 ───────────────────────────────

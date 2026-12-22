@@ -248,36 +248,6 @@ def test_promote_log_says_requirement_leaves_queues(conn):
     assert last.startswith("[요건] 요건으로 올림") and last.endswith("발사 큐·일정 예측에서 빠진다")
 
 
-def test_requirement_not_in_owner_propose(conn):
-    """「클로드 위임 제안 받기」는 미정 목록 전체를 once 세션에 싣는다 — 요건뿐이면 보낼 것이 없다."""
-    new_issue(conn, "미정 요건", is_req=1, size="M")
-    code, html, _ = issues.handle_owner_propose_launch({})
-    assert code == 200 and "제안할 이슈가 없다" in html
-
-
-def test_requirement_row_has_no_verdict_form_or_idle_pill(conn, pair):
-    """`/issues` 와 `/` 의 행은 owner='' 면 「미판정」 칩과 판정 칸(「안 함」 미리 찍힘), 「N일 멈춤」 알약을 단다 —
-    요건은 어느 것도 달지 않는다. 달린 이슈는 종전 그대로다."""
-    req, att = pair
-    _age(conn, req, att)
-    conn.execute("DELETE FROM issue_log")       # 멈춤 일수는 마지막 로그 기준 — 달 때 남은 로그를 치운다
-    conn.commit()
-    rows = [tracker.get(conn, req), tracker.get(conn, att)]
-    idle = tracker.idle_days_map(conn, [req, att])
-    assert idle[req] >= tracker.IDLE_DROP_DAYS
-    html = issues.issue_rows(rows, "tok", "/issues", idle=idle)
-
-    def row(iid):
-        i = html.index(f'data-key="issue-{iid}"')
-        j = html.find('data-key="issue-', i + 1)
-        return html[i:j if j > 0 else len(html)]
-
-    r, a = row(req), row(att)
-    assert f"/issues/{req}/verdict" not in r and "일 멈춤" not in r and "미판정" not in r
-    assert "열림" in r and "요건 하나" in r
-    assert f"/issues/{att}/verdict" in a and "일 멈춤" in a and "미판정" in a
-
-
 def test_requirement_not_in_plan_forecast(conn, pair):
     """일정 예측 큐·미지정 절 모두 — 요건의 일은 달린 이슈에 있어 세면 용량을 두 번 쓴다."""
     req, att = pair

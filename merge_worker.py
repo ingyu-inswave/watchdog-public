@@ -65,6 +65,7 @@ import commits  # noqa: E402
 import config  # noqa: E402
 import deploymark  # noqa: E402
 import dispatch  # noqa: E402
+import driver  # noqa: E402
 import gate_stages  # noqa: E402
 import gatefail  # noqa: E402
 import gatelog  # noqa: E402
@@ -118,7 +119,7 @@ PCRUN_CLIENT = config.PCRUN_CLIENT
 # 원격 마감(config 의 `--deadline`)은 예산에서 그 몫과 여유 30초를 뺀 720초다. 원격이 인프라로
 # 실패했을 때 남은 예산이 이 몫보다 크면 로컬로 한 번 돌고, 아니면 보류한다(`_after_remote_failure`).
 # 이 450 은 몫을 선언하지 않은 저장소의 기본값이다. 로컬 게이트가 더 긴 저장소는 선언 `[gate.remote]
-# local_share` 로 제 몫을 말한다(edge 1860, 이슈 #1527·#2596) — 전역을 올리면 claude-home 게이트가 늘 보류다.
+# local_share` 로 제 몫을 말한다(edge 3060, 이슈 #1527·#20631) — 전역을 올리면 claude-home 게이트가 늘 보류다.
 # 읽는 자리는 `remote_local_share(spec)` 하나다.
 REMOTE_LOCAL_SHARE_SEC = 450
 # 원격 마감과 로컬 몫 사이의 여유(P72). 마감에 닿은 클라이언트는 cancel 을 10초 시한으로 보내고
@@ -126,7 +127,7 @@ REMOTE_LOCAL_SHARE_SEC = 450
 # 마감보다 몇 초 뒤다. 여유 없이 마감을 예산 − 몫에 딱 맞추면 마감 갈래의 남은 예산이 늘 몫
 # 아래라 로컬 한 번이 서지 않고 세 번 보류 뒤 경합이 된다. 코드는 이 이름을 읽지 않는다. 몫을 선언하지 않은 저장소의
 # 마감 + 여유 + 몫 = 예산을 테스트(test_remote_deadline_is_gate_budget_minus_local_share)가 지킨다.
-# edge 는 일부러 이 식을 안 따른다(이슈 #2596): 마감 2100 + 여유 30 + 몫 1860 이 예산 3390 을 넘어, 시한을 다 쓴 원격 뒤에는
+# edge 는 일부러 이 식을 안 따른다(이슈 #2596·#20631): 마감 3300 + 여유 30 + 몫 3060 이 예산 3390 을 넘어, 시한을 다 쓴 원격 뒤에는
 # 로컬 없이 보류하고 다음 차례에 PC 를 새로 고른다. 예산을 늘리면 한 패스(`DRAIN_WALL_SEC`)에 둘째 요청이 못 들어간다.
 # 그 관계는 EdgeSquare `tests/bin/test-gate-timeouts.sh` 가 지킨다.
 # 저장소 선언 `[gate] timeout` 이 이 예산보다 길면(edge 1680, 이슈 #1456) 마감은 그대로라 여유만 는다.
@@ -382,9 +383,12 @@ def _quick_of(key):
 def repo_request_wall(key):
     """요청 하나가 시험에 쓸 수 있는 가장 긴 시간(초) — 다음 행을 집을지(`drain`)와 일 임대가 이 값을 본다.
 
-    `[gate.quick]` 저장소는 예산의 두 배다(이슈 #20121). 전체 시험을 먼저 받는 요청이 짧은 점검에서 멈췄고 그것이 base 탓이면
-    게이트와 다시 돌기가 두 번씩 돈다(`_gate_quick`). 한 번 몫만 남기고 집으면 유닛 상한이 도는 요청을 끊는다."""
-    return repo_gate_budget(key) * (2 if _quick_of(key) else 1) + repo_sync_budget(key)
+    `[gate.quick]` 저장소는 앞 판 몫을 더한다(이슈 #20121). 전체 시험을 먼저 받는 요청이 짧은 점검에서 멈췄고 그것이 base 탓이면
+    게이트와 다시 돌기가 두 번씩 돈다(`_gate_quick`). 한 번 몫만 남기고 집으면 유닛 상한이 도는 요청을 끊는다. 앞 판은 짧은 점검의
+    시한으로 센다 — 그보다 길었으면 `_gate_quick` 이 둘째 판을 돌지 않아 이 셈이 참이다(이슈 #20631)."""
+    quick = _quick_of(key)
+    first = quick["timeout"] + BASE_RERUN_TIMEOUT_SEC if quick else 0
+    return first + repo_gate_budget(key) + repo_sync_budget(key)
 
 
 def pass_end_reserve(key):
@@ -406,7 +410,7 @@ def running_limit(row):
         return repo_gate_budget(key), False
     if (row["detail"] or "").startswith(QUICK_WHAT):
         return quick["timeout"], True
-    return repo_gate_budget(key) - BASE_RERUN_TIMEOUT_SEC, False
+    return repo_gate_budget(key) - BASE_RERUN_TIMEOUT_SEC, True
 
 
 def valid_repo_key(repo):
@@ -1905,7 +1909,7 @@ def _save_gate_log(rid, text):
 # 남은 예산으로 로컬 한 번과 보류를 가른다. 보류는 `보류:` 요약으로 process 에 가서 행을
 # approved 로 되돌리고(다음 tick 에 다시 집는다), 세 번 연속이면 경합으로 내린다.
 
-# 게이트 명령이 제 시한(`bin/esq-test --timeout`)에 스스로 끊긴 종료코드 — 타워가 바빠 못 끝낸 것이지 빨강이 아니라 보류한다
+# 게이트 명령이 제 시한(`bin/esq-test --timeout`, `bin/claude-test` 의 pytest 레인 시한)에 스스로 끊긴 종료코드 — 타워가 바빠 못 끝낸 것이지 빨강이 아니라 보류한다
 # (이슈 #2596, 7일에 네 번 이 갈래로 큐가 섰다). 로그에 진 시험이 있어도 글자로 가르지 않는다 — 진짜 실패면 끝까지 돈 다음 판이
 # 1 로 드러낸다. 문안에 초를 넣지 마라: 문안이 같아야 다시 알리지 않는다(`_hold_next`). PC 에서 난 것은 `pcrun.ended` 가 69 로 바꾼다.
 GATE_LATE_RC = 124
@@ -2153,6 +2157,11 @@ def _run_gate_cmd(argv, cwd, env, timeout):
             p.wait()
         for t in threads:
             t.join(REMOTE_KILL_GRACE_SEC)
+        if any(t.is_alive() for t in threads):
+            # 직계는 TERM 에 끝났는데 TERM 을 무시하는 자손이 파이프를 쥐었다 — 그대로 닫으면 그 자손이 끝날 때까지 함께 멈춘다(이슈 #20631)
+            _killpg(p.pid, signal.SIGKILL)
+            for t in threads:
+                t.join(REMOTE_KILL_GRACE_SEC)
     else:
         p.wait()
     for pipe in (p.stdout, p.stderr):
@@ -2423,10 +2432,11 @@ def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None, warn=""):
     클라이언트 출력의 끝 줄에서 뗀 글이라, 클라이언트가 원격 로그 본문을 찍다 죽으면 판정
     문자열(`gate_marks`)이 든 줄이 사유가 될 수 있다. 그 줄이 판정에 섞이면 로컬이 돌지 않은
     것을 돈 것으로 읽는다. 게이트 명령이 제 시한에 끊겼으면(`GATE_LATE_RC`) 판정하지 않고 보류한다. `late` 는 시한을 넘겼을 때의 요약이다(없으면 옛 게이트 타임아웃). 명세 사본의 `late_holds`
-    표지(`_gate_copy`)가 있으면 그 요약은 `보류:` 다."""
+    표지(`_gate_copy`)가 있으면 그 요약은 `보류:` 다. 문안에 초를 넣지 않는 까닭은 `GATE_LATE_RC` 와 같다."""
     timeout = gate_budget(spec) if timeout is None else timeout
     if spec.get("late_holds"):
-        late = f"보류: {QUICK_WHAT} 타임아웃({timeout}초)"         # 부하지 이 브랜치의 결함이 아니다(이슈 #20121)
+        # 부하지 이 브랜치의 결함이 아니다(이슈 #20121·#20631)
+        late = f"보류: {QUICK_WHAT if spec.get('light') else '전체 시험'}이 워커 시한에 끊겼다(시험 실패로 치지 않는다)"
     live = None
     if rid is not None:
         # 받는 대로 게이트 로그에 덧붙이고 단계를 가른다(이슈 #1328). 원격 실패 뒤의 로컬 한 번(`head` 가 있다)은
@@ -2441,8 +2451,8 @@ def _local_gate(spec, gate_cwd, rid, timeout=None, head="", late=None, warn=""):
     head = warn + head
     token = _LIVE.set(live)
     try:
-        # 짧은 점검(`late_holds`)이 아니면 표지를 쥔다 — main 점검이 같은 때 타워에서 겹쳐 돌지 않게(이슈 #20545, `pcrun.gate_on`)
-        with contextlib.nullcontext() if spec.get("late_holds") else pcrun.gate_mark():
+        # 짧은 점검(`light`)이 아니면 표지를 쥔다 — main 점검이 같은 때 타워에서 겹쳐 돌지 않게(이슈 #20545, `pcrun.gate_on`)
+        with contextlib.nullcontext() if spec.get("light") else pcrun.gate_mark():
             g = _run_gate_cmd([*_low_prio_prefix(), *spec["gate"]], cwd=gate_cwd, timeout=timeout, env=_gate_env())
     except subprocess.TimeoutExpired as e:
         # 타임아웃도 남긴다(spec 4-1) — 20분 뒤 어디서 멈췄는지가 곧 원인이다. 시한을 넘긴
@@ -3000,13 +3010,14 @@ def run_skip_check(spec, branch, rid=None):
 
 # ── 짧은 점검으로 머지하는 저장소(`[gate.quick]`, 이슈 #20121) ─────────────────────────
 
-def _gate_copy(spec, cmd, marks, timeout, *, late_holds=False, remote=True):
+def _gate_copy(spec, cmd, marks, timeout, *, light=False):
     """`run_gate` 에 넘길 명세 사본 — 돌릴 명령과 그 마크, 시한만 바꾼다. `red_record` 는 빨강에도 잰 기록을 달라는 표지,
     `late_holds` 는 시한 초과를 `보류:` 로 내라는 표지다. `quick` 을 떼어야 시한에 다시 돌기 몫이 안 얹힌다.
-    `remote=False` 면 `remote` 도 뗀다 — 짧은 점검은 타워에서 돌고 전체 시험만 원격으로 간다(이슈 #20228 판 3)."""
-    out = dict(spec, gate=list(cmd), gate_marks=tuple(marks), gate_timeout=timeout, red_record=True, late_holds=late_holds)
+    `light` 는 짧은 점검이다 — 전체 시험의 표지 잠금(`pcrun.gate_mark`)을 쥐지 않고, `remote` 를 떼어 타워에서만 돈다(전체 시험만
+    원격으로 간다, 이슈 #20228 판 3)."""
+    out = dict(spec, gate=list(cmd), gate_marks=tuple(marks), gate_timeout=timeout, red_record=True, late_holds=True, light=light)
     del out["quick"]
-    if not remote:
+    if light:
         out.pop("remote", None)
     return out
 
@@ -3050,7 +3061,7 @@ def _gate_quick(conn, rid, row, spec, msg):
       디스크가 찼다며 지고 그 빨강이 이 요청 탓이 된다(이슈 #20354).
     - 빨강이면 base 와 견준다(`_against_base`). 이 요청 탓이 아니고 선언한 레인이 다 돌았으면 게이트한 M 을 그대로 올린다.
     - 전체 시험이 앞의 짧은 점검에서 멈췄으면 나머지는 아무도 안 쟀다. 그 빨강이 base 탓이면 `gate_all` 로 끝까지 돌아 그 결과로
-      정한다.
+      정한다. 앞 판이 짧은 점검의 시한보다 길었으면 돌지 않고 보류한다 — 한 요청의 벽시계 셈(`repo_request_wall`)을 넘긴다.
     - 잰 sha 가 근거의 전부다. 견주는 동안 브랜치가 움직였으면, 또는 고를 때와 다른 끝을 게이트해 전체 시험을 받아야 할 요청이
       짧은 점검만 받았으면 보류한다."""
     base, branch, q = row["base"], row["branch"], spec["quick"]
@@ -3064,11 +3075,13 @@ def _gate_quick(conn, rid, row, spec, msg):
         runs = [(f"전체 시험({why})", _gate_copy(spec, spec["gate"], spec["gate_marks"], full)),
                 (f"끝까지 도는 전체 시험({why})", _gate_copy(spec, spec["gate_all"], spec["gate_marks"], full))]     # 앞이 멈췄을 때만
     else:
-        runs = [(QUICK_WHAT, _gate_copy(spec, q["cmd"], q["marks"], q["timeout"], late_holds=True, remote=False))]
+        runs = [(QUICK_WHAT, _gate_copy(spec, q["cmd"], q["marks"], q["timeout"], light=True))]
     while True:
         what, one = runs.pop(0)
         _mark(conn, rid, "running", f"{what} 실행 중")
+        t0 = _clock()
         ok, summary, gated = _gate_result(run_gate(one, branch, base, rid, msg))
+        took = _clock() - t0
         if gated is None and not ok:
             # 빨강이 아니거나(갈래는 요약의 머리가 정한다) 판정한 출력이 없는 빨강이다 — 견줄 이름이 없다
             return False, summary if summary.startswith(("보류:", "충돌:", "경합:", WAIT_PREFIX)) else f"{summary} — {what}", None, ""
@@ -3089,6 +3102,8 @@ def _gate_quick(conn, rid, row, spec, msg):
             return True, summary, dict(gated, base_red=True), f"{what} 빨강 — {base} 에서도 진다: {_few(theirs)}"
         if mine or not runs:
             return False, f"{summary} — {what} · {mine or '안 돈 시험이 있다'}", None, ""
+        if took > q["timeout"]:
+            return False, "보류: 앞 판이 오래 걸려 끝까지 도는 전체 시험을 이번 패스에 돌지 않는다", None, ""
         _progress_again(conn, rid)
 
 
@@ -4600,6 +4615,17 @@ _REPAIR_TITLE = {
 }
 
 
+# 구동기의 거절로 남긴 보류 줄의 꼬리 — 머리는 산 세션 보류와 같아 `sweep_held_repairs` 가 함께 집고, 사람이 누른 띄우기의
+# 결과 화면(`merge_queue.handle_repair`)이 이 꼬리로 둘을 가른다
+HELD_DRIVER_TAIL = "구동기가 돌아오면 tick 이 다시 띄운다"
+
+
+def _driver_alert(why, iid):
+    """구동기의 거절로 못 띄운 수리를 알린다 — 관제소 전체에 하루 한 통(`issues.driver_alert`)."""
+    import issues  # 지연 import — issues 는 무겁고 거절할 때만 쓴다
+    issues.driver_alert(why, f"#{iid} 의 머지 수리")
+
+
 def launch_repair(row, verdict, detail):
     """수리 세션을 띄운다. **`contention` 으로는 부르지 않는다**(이슈 #551 —
     경합은 고칠 것이 없다; `process` 가 알림만 보낸다). 제목 표는 그래도
@@ -4619,7 +4645,10 @@ def launch_repair(row, verdict, detail):
     막으면 이슈 로그 `[머지 수리 보류]` 와 알림 한 통을 남기고 돌아간다. 가드를 못
     물었을 때(DB 연결 실패 등)도 띄우지 않는다 — 두 수리 세션이 한 워크트리를 만지는
     쪽이 더 비싸다. 띄우면 `repair` 묶음 행을 남긴다 — 그 행이 있어야 다음 가드가 이
-    세션을 산 세션으로 센다."""
+    세션을 산 세션으로 센다.
+
+    **구동기의 거절(이슈 #20632)은 가드보다 앞에서 묻는다** — 가드가 쉬는 세션을 멈추므로 그 뒤에 거절을 받으면 세션만 잃는다.
+    거절이면 산 세션 때와 같은 머리의 보류 줄을 남겨 구동기가 돌아온 tick 이 띄운다."""
     title = _REPAIR_TITLE.get(verdict, f"머지 실패({verdict})")
     # **그 브랜치의 워크트리에서 시작시킨다** — 프롬프트는 "이 브랜치의
     # 워크트리 안에서만 고쳐라" 라고 말하는데 정작 어디인지는 안 말한다.
@@ -4643,13 +4672,14 @@ def launch_repair(row, verdict, detail):
     try:
         conn = tracker.connect()
         try:
-            cleared, reason = sessguard.clear_for_launch(conn, row["issue_id"])
+            refused = driver.refusal(conn)
+            cleared, reason = (False, refused) if refused else sessguard.clear_for_launch(conn, row["issue_id"])
             if not cleared:
-                # 큐 번호와 판정을 박는다 — 산 세션이 끝난 뒤 `sweep_held_repairs` 가
+                # 큐 번호와 판정을 박는다 — 막은 것이 풀린 뒤 `sweep_held_repairs` 가
                 # 이 줄로 행과 판정을 되찾아 다시 띄운다(이슈 #959, 형식은 `_HELD_RE`).
+                tail = HELD_DRIVER_TAIL if refused else "산 세션이 끝나면 tick 이 다시 띄운다"
                 _log(conn, row["issue_id"],
-                     f'[머지 수리 보류] {row["branch"]} (큐 {row["id"]} · {title}) — '
-                     f'{reason[:150]} — 산 세션이 끝나면 tick 이 다시 띄운다')
+                     f'[머지 수리 보류] {row["branch"]} (큐 {row["id"]} · {title}) — {reason[:150]} — {tail}')
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001 — 가드를 못 물었으면 띄우지 않는다
@@ -4659,8 +4689,11 @@ def launch_repair(row, verdict, detail):
                 about="", gist=f"{title} — 가드를 못 물어 수리 세션을 안 띄웠다")
         return
     if not cleared:
+        if refused:
+            _driver_alert(refused, row["issue_id"])
+        why = "구동기를 못 써" if refused else "산 세션이 있어"
         _notify(row, title, f'{detail[:100]} / 수리 세션 미발사 — {reason[:120]}',
-                about="", gist=f"{title} — 산 세션이 있어 수리 세션을 안 띄웠다")
+                about="", gist=f"{title} — {why} 수리 세션을 안 띄웠다")
         return
     try:
         # 무인 발사 — 권한은 명시 bypass. 안 주면 auto 모드 분류기가
@@ -4818,6 +4851,10 @@ def archive_after_merge(conn, row, sha, *, retry=False):
         # 세션도 센다. 세션이 끝난 뒤는 지금의 정리 스윕(`sweep_leftover_worktrees`, retry=True)이 지운다.
         try:
             live = sessguard.live_bound(conn, issue_id, sessguard.registry_rows())
+            # 못 실은 구동기의 세션은 등록부에 없다(이슈 #20632) — 「없다」가 아니라 「못 물어봤다」다
+            unseen = "" if live else sessguard._broken_driver_hold(conn, issue_id, set())
+            if unseen:
+                raise sessguard.RegistryError(unseen)
         except sessguard.RegistryError as e:
             if not retry:
                 _log(conn, issue_id,
@@ -5072,6 +5109,14 @@ def _held(conn, row):
     return None if verdict is None else (verdict, held[2])
 
 
+def held_driver_why(text):
+    """보류 줄(`_held` 의 글)이 구동기의 거절로 남은 것이면 그 사유, 아니면 빈 글 — 화면은 이때 막은 세션이 아니라 이 사유를 말한다."""
+    m = _HELD_RE.match(text)
+    if not m or not text.endswith(HELD_DRIVER_TAIL):
+        return ""
+    return text[m.end():].removesuffix(HELD_DRIVER_TAIL).strip().strip("—").strip()
+
+
 def manual_verdict(detail, held=None, sync=False):
     """사람이 띄우는 수리(`merge_queue.handle_repair`, 이슈 #20252)의 verdict — 워커가 실패 때 고른 것과 같은 자로 되짚는다.
     보류 줄의 verdict(`_held`)가 있으면 그것, 따라 받기 충돌 정지(`sync`)면 `sync_conflict`, 실패 글이 「충돌:」이면
@@ -5108,7 +5153,7 @@ def held_sweeper(rows, days=HELD_REPAIR_DAYS, now=None):
 
 
 def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
-    """가드에 막혀 보류된 수리 세션을, 막던 세션이 끝난 뒤 한 번 다시 띄운다(이슈 #959).
+    """보류된 수리 세션을, 막던 것(산 세션, 구동기의 거절)이 풀린 뒤 한 번 다시 띄운다(이슈 #959·#20632).
 
     `launch_repair` 는 그 이슈에 산 세션이 있으면 `[머지 수리 보류]` 와 알림만 남기고
     돌아간다(이슈 #841 가드). 그 세션이 실패를 받아 고치면 좋지만, 「등록이 곧 인계」
@@ -5123,9 +5168,13 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
     다음 tick 을 기다린다(`launch_repair` 를 바로 부르면 5분마다 보류 줄과 알림이 쌓인다).
     통과하면 `[머지 수리 재개]` 를 먼저 적고 `launch_repair` 를 부른다 — 재개 줄이 이 행을
     대상에서 빼므로 발사가 워크트리 없음·rc≠0 으로 실패해도 다시 시도하지 않는다(그 실패는
-    `launch_repair` 가 사람에게 알린다). 가드를 못 물었으면 띄우지 않는다(fail-closed)."""
+    `launch_repair` 가 사람에게 알린다). 가드를 못 물었으면 띄우지 않는다(fail-closed).
+
+    고른 구동기가 새 발사를 거절하면(`driver.refusal`, 이슈 #20632) 가드를 묻지 않는다 — 가드가 쉬는 세션을 멈춘다. 재개 줄도
+    남기지 않아 다음 tick 이 다시 보고, 알림은 관제소 전체에 하루 한 통이다."""
     out = {"relaunched": 0, "waiting": 0, "deferred": 0, "reasons": []}
     sweeps = held_sweeper(tracker.merge_reqs(conn), days)
+    refused = None                              # 보류 행이 있을 때만 한 번 묻는다
     for row in reversed(tracker.merge_reqs(conn, state="failed")):
         if not sweeps(row):
             continue
@@ -5136,6 +5185,12 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
         branch = row.get("branch") or ""
         if out["relaunched"] >= limit:
             out["deferred"] += 1
+            continue
+        if refused is None and (refused := driver.refusal(conn)):
+            _driver_alert(refused, row["issue_id"])
+        if refused:
+            out["waiting"] += 1
+            out["reasons"].append(f"{branch}: {refused[:120]}")
             continue
         try:
             cleared, reason = sessguard.clear_for_launch(conn, row["issue_id"])

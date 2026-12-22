@@ -11,6 +11,7 @@
 """
 import datetime as dt
 import html as _html
+import json
 import re
 import sqlite3
 import threading
@@ -18,9 +19,12 @@ import urllib.parse
 
 import delegate_model as dm
 import issues
+import mineweekact
 import preflight
+import recheck
 import repo_pick
 import repos
+import rowacts
 import rowpanel
 import tracker
 import ui
@@ -34,7 +38,9 @@ _HINT_ABBR = ("자동 분류가 붙인 제안 — 클로드: 클로드에게 맡
 _DESC_READY = ("크기 S, 「정리자:사람」 꼬리표 없음, 분류 제안 「내가」 아님. "
                "위임 큐에 넣은 이슈가 있으면 맨 앞에 선다(지금 {n}건)")
 _DESC_TIDY = "「정리자:사람」 꼬리표가 붙은 것 — 범위·크기를 사람이 정한 뒤 맡긴다"
-_DESC_OTHER = "크기가 M·L 이거나 아직 없는 것, 내가 직접 하기로 한 것(담당 「직접」 또는 분류 제안 「내가」)"
+_DESC_OTHER = ("크기가 M·L 이거나 아직 없는 것, 내가 직접 하기로 한 것(담당 「직접」 또는 분류 제안 「내가」), "
+               "먼저 끝낼 이슈가 제안만 된 것")
+_TIP_DEP = "먼저 끝낼 이슈를 자동 분류가 제안했다 — 이슈를 열어 확정하거나 지운다"
 _PENDING = "세션 상태를 모으는 중 — 끊긴 회차가 섞여 있을 수 있다"
 _TIP_GIVE = "세션 하나를 띄워 클로드에게 맡긴다"
 _TIP_TIDY = "이슈 상세의 편집 칸을 열어 범위·크기를 정한다"
@@ -72,6 +78,14 @@ def _prio(r):
     return f'<span class="dlg-prio">{ui.icon("priority_high")}높음</span>'
 
 
+def _dep_mark(r):
+    """제목 앞의 까닭 — 확정 안 된 선행 제안(`proposed`)이 있어 「그 밖」에 선 행이다(이슈 #20619)."""
+    if not r.get("proposed"):
+        return ""
+    ids = " ".join(f"#{int(d)}" for d in r["proposed"])
+    return f'<span class="dlg-prio dlg-dep"{ui.tip(_TIP_DEP)}>선행 제안 {ids}</span>'
+
+
 def _shown_title(r, head):
     """덩어리 안 행은 머리를 뗀 나머지만 보인다(결정 2) — 원 제목은 `title` 속성."""
     if head:
@@ -103,8 +117,11 @@ def _ready_item(r):
 
 
 def _place_info(r, kind):
-    """판의 띄우기 줄(pan2 결정 78) — 맡기는 단추가 있는 행에만 선다. 바꾸는 길은 같은 판의 「이슈 열기」다."""
-    return f'<div class="rk-card">{repo_pick.launch_line(r["place"])}</div>' if kind != "tidy" and r.get("place") else ""
+    """판의 띄우기 줄(pan2 결정 78) — 맡기는 단추가 있는 행에만 선다(정리 묶음은 세션을 띄울 수 있을 때만 그 단추가 있다). 바꾸는 길은 같은
+    판의 「이슈 열기」다."""
+    if not r.get("place") or (kind == "tidy" and _stopped(r)):
+        return ""
+    return f'<div class="rk-card">{repo_pick.launch_line(r["place"])}</div>'
 
 
 def _give_form(r, token, *, label=GIVE_LABEL):
@@ -147,17 +164,24 @@ def _tidy_btn(r, *, fill=False, label="정리하러"):
             f'{ui.icon("edit_note")}{ui.esc(label)}</a>')
 
 
+def _anyway_form(r, token):
+    """「그래도 맡기기」 줄 — 크기가 어긋났거나 먼저 정리할 이슈를 그대로 띄운다. 맡기기 폼 그대로라 10초 되돌리기를 탄다."""
+    return _give_form(r, token, label=f"그래도 맡기기 — 크기 {_size(r)} · 10초 안에 되돌릴 수 있다")
+
+
 def _acts(r, kind, token, *, sw=False):
     """판의 줄과 주 동작(시안 대응표 「맡길 거리」 줄) — 숨은 `.rp-acts` 하나. 줄 순서는 시안 판 그대로다."""
     if kind == "ready":
         # 주 동작이 맡기기 폼이면 폰 누름은 이슈로 간다(이슈 #20169). 「발사 준비 화면」 링크면 그것이 도착지다
-        return rowpanel.acts(_tidy_item(r) + _later_form(r, token, sw=sw) + _open_item(r, go=not _stopped(r)),
+        # 폰의 이 묶음 행에는 ⋯ 가 없다(이슈 #20619 판단 10) — 길게 누른 시트가 완료로 · 고정 · 다시 챙길 날을 앞에 싣는다. 데스크톱 판도 같다
+        side = rowacts.side_lines(r["id"], token, PATH, was=r.get("state") or "open", pinned=bool(r.get("pinned")), wwas=r.get("wwas") or "")
+        return rowpanel.acts(side + _tidy_item(r) + _later_form(r, token, sw=sw) + _open_item(r, go=not _stopped(r)),
                              _ready_item(r) if _stopped(r) else _give_form(r, token))
     if kind == "tidy":
-        return rowpanel.acts(_later_form(r, token, sw=sw) + _open_item(r), _tidy_item(r))
+        # 정리 없이 바로 맡기는 줄(이슈 #20619) — 주 동작은 「정리하러」 그대로다. 세션을 못 띄우는 저장소에는 안 선다
+        return rowpanel.acts(("" if _stopped(r) else _anyway_form(r, token)) + _later_form(r, token, sw=sw) + _open_item(r), _tidy_item(r))
     # 「그 밖」의 맡기기는 크기가 어긋난 일을 밀어 넣는 쪽이라 주 동작이 아니라 줄이다(결정 64 — 위험이 다른 동작은 다르게 보인다)
-    anyway = (_ready_item(r) if _stopped(r) else
-              _give_form(r, token, label=f"그래도 맡기기 — 크기 {_size(r)} · 10초 안에 되돌릴 수 있다"))
+    anyway = _ready_item(r) if _stopped(r) else _anyway_form(r, token)
     return rowpanel.acts(anyway + _later_form(r, token, sw=sw), _open_item(r, "열기"))
 
 
@@ -169,18 +193,32 @@ def _find(r):
 
 
 def _desk_row(r, kind, token, *, head="", more=False):
-    """데스크톱 표 한 행(40px) — 번호·제목·크기·대기·분류 제안은 글이고 끝 칸은 `chevron_right` 뿐이다. 행을 누르면 오른쪽
+    """데스크톱 표 한 행(40px) — 번호·제목·크기·대기·분류 제안은 글이고 끝 칸은 ⋯ 와(「바로」 묶음은) 「맡기기」다(이슈 #20619). 행을 누르면 오른쪽
     판(`web/rowpanel.js`)이 열린다. 판이 읽는 꼬리 줄(`.rp-tail`)은 숨겨 둔다 — 표에서는 칸들이 같은 것을 보인다."""
     cls = "dlg-row rp-row" + (" dlg-more" if more else "")
     title = r.get("title") or ""
     return (f'<tr class="{cls}" data-nav-item data-key="dlg-d-{r["id"]}" data-id="{r["id"]}"{rowpanel.ARIA}{_find(r)}>'
             f'<td class="num">#{r["id"]}</td>'
-            f'<td class="ttl"><span class="rp-t" title="{ui.esc(title)}">{_prio(r)}{ui.esc(_shown_title(r, head))}</span>'
+            f'<td class="ttl"><span class="rp-t" title="{ui.esc(title)}">{_prio(r)}{_dep_mark(r)}{ui.esc(_shown_title(r, head))}</span>'
             f'<span class="rp-tail" hidden>{ui.esc(_phone_meta(r))}</span>{_acts(r, kind, token)}'
             f'{rowpanel.info(_place_info(r, kind))}</td>'
             f'<td>{ui.esc(_size(r))}</td><td class="num">{_age(r)}</td>'
             f'<td class="hintc">{ui.esc(dm.hint_label(r))}</td>'
-            f'<td class="cue"><span class="msr rp-cue" aria-hidden="true">{rowpanel.CUE}</span></td></tr>')
+            f'<td class="cue"><span class="ra-end">{rowacts.give_button(r["id"]) if _gives(r, kind) else ""}{_dots(r, kind)}</span></td></tr>')
+
+
+def _gives(r, kind):
+    """행에 「맡기기」가 보이나 — 「바로 맡길 수 있음」이고 그 저장소에서 세션을 띄울 수 있다."""
+    return kind == "ready" and not _stopped(r)
+
+
+def _dots(r, kind):
+    """행 끝 ⋯(이슈 #20619). 「맡기기」 줄은 행에 단추가 없을 때만, 「나중에」는 날짜가 안 걸렸을 때만 선다."""
+    at = r.get("archived_until") or ""
+    return rowacts.cell(r["id"], "delegate", was=r.get("state") or "open", give=not _stopped(r) and not _gives(r, kind), size=_size(r),
+                        pinned=bool(r.get("pinned")), dated=bool(at), day=recheck.day(at) if at and recheck.on(r) else "",
+                        report=f'/issues/{r["id"]}/report/{int(r["rep_last"])}' if r.get("rep_last") else "", until=issues._archive_default(),
+                        wwas=r.get("wwas") or "")
 
 
 def _phone_meta(r):
@@ -188,6 +226,8 @@ def _phone_meta(r):
     if r.get("age") is not None:
         parts.append(f"{r['age']}일 대기")
     parts.append(f"분류 제안 {dm.hint_label(r)}")
+    if r.get("proposed"):
+        parts.append("이슈를 열어 선행 제안을 확정하거나 지운다")
     return " · ".join(parts)
 
 
@@ -196,9 +236,10 @@ def _phone_row(r, kind, token, *, head="", more=False):
     띄우는 바깥 영향이라 밀기에 두지 않는다."""
     title = r.get("title") or ""
     return rowpanel.row(key=f"dlg-p-{r['id']}", icon=_ICON[kind],
-                        title_html=f'<span title="{ui.esc(title)}">{_prio(r)}{ui.esc(_shown_title(r, head))}</span>',
+                        title_html=f'<span title="{ui.esc(title)}">{_prio(r)}{_dep_mark(r)}{ui.esc(_shown_title(r, head))}</span>',
                         tail_html=ui.esc(_phone_meta(r)), acts_html=_acts(r, kind, token, sw=True),
                         info_html=_place_info(r, kind),
+                        end_html=rowacts.give_button(r["id"]) if _gives(r, kind) else _dots(r, kind),
                         cls="dlg-prow" + (" dlg-more" if more else ""),
                         attrs=f' data-id="{r["id"]}" data-swipe-l="later"{_find(r)}')
 
@@ -208,7 +249,7 @@ def _thead():
             '<col class="c-cue"></colgroup><thead><tr><th class="num" scope="col">번호</th><th scope="col">제목</th>'
             '<th scope="col">크기</th><th class="num" scope="col">대기</th>'
             f'<th scope="col"><abbr title="{ui.esc(_HINT_ABBR)}">분류 제안</abbr></th>'
-            '<th class="cue" scope="col"><span class="sr">동작은 판에서</span></th></tr></thead>')
+            '<th class="cue" scope="col"><span class="sr">동작</span></th></tr></thead>')
 
 
 # ── 덩어리와 확인 줄 ──────────────────────────────────────────────────────────
@@ -364,8 +405,7 @@ def _ready(m, token, bundle, fill):
 
 def _ready_foot(m):
     return (f'<p class="dlg-foot">위임 큐 {int(m.get("queue_n") or 0)}건 · '
-            f'<a href="{ui.addr("/issues?owner=claude")}">클로드가 진행 중·보류 {int(m.get("active_n") or 0)}건</a> · '
-            f'<a href="{ui.addr("/issues?owner=none")}">분류 제안만 붙은 이슈 {int(m.get("hint_n") or 0)}건 — 미정 목록에서</a></p>')
+            f'<a href="{ui.addr("/issues?t=work")}">클로드가 진행 중·보류 {int(m.get("active_n") or 0)}건</a></p>')
 
 
 def _rows_block(rows, kind, token, *, sid, more, cap=None, empty=""):
@@ -435,7 +475,7 @@ def render_list(m, *, token, more=False, bundle=None):
         hint = " · 묶기는 상태가 모인 뒤에 된다 — 잠시 뒤 다시 읽기" if confirm_open else ""
         pending = f'<p class="dlg-pending">{_PENDING}{hint}</p>'
     foot = (f'<p class="dlg-foot">보관 중 {int(m.get("archived_n") or 0)}건 — 기한이 지나면 여기로 돌아온다 · '
-            f'<a href="{ui.addr("/issues?archived=1")}">보관 목록</a> · 분류 제안은 자동 분류가 붙인 것이다'
+            f'<a href="{ui.esc(ui.addr("/issues?view=made&archived=1"))}">보관 목록</a> · 분류 제안은 자동 분류가 붙인 것이다'
             '(클로드: 클로드에게 · 내가: 내가 직접 · 안 함: 할 필요가 없어 보임)</p>')
     ready_rows = (m.get("queue") or []) + (m.get("singles") or []) + [r for c in m.get("chunks") or () for r in c["rows"]]
     tidy_rows, other_rows = m.get("tidy") or [], m.get("other") or []
@@ -468,7 +508,15 @@ def _viewer():
 def _build(conn):
     """목록 화면의 재료 — 맡기는 단추가 설 행에 저장소를 단다."""
     m = dm.build(conn, **_viewer())
-    dm.place(conn, m["queue"] + m["singles"] + [r for c in m["chunks"] for r in c["rows"]] + m["other"])
+    rows = m["queue"] + m["singles"] + [r for c in m["chunks"] for r in c["rows"]] + m["tidy"] + m["other"]
+    dm.place(conn, rows)
+    ids = [r["id"] for r in rows]
+    if ids:      # ⋯ 의 「리포트 열기」(이슈마다 최신 하나)와 「이번 차례 끝」
+        last = {x[0]: x[1] for x in conn.execute(
+            f"SELECT issue_id, MAX(id) FROM issue_report WHERE issue_id IN ({','.join('?' * len(ids))}) GROUP BY issue_id", ids)}
+        weeks = mineweekact.was_map(conn, rows)
+        for r in rows:
+            r.update(rep_last=last.get(r["id"]), wwas=weeks.get(r["id"], ""))
     return m
 
 
@@ -524,7 +572,9 @@ def render_page(token, *, m=None, more=False, bundle=None, gave=None, bundled=No
         body += ui.toast(f"묶음 #{int(bundled)} 세션을 띄웠다 — 대화 보기", _talk_href(int(bundled)))
     # 「방금 처리」 목록·밀기 엔진이 먼저(이슈 #1229) — delegate.js 가 읽자마자 둘을 쓴다. 행 → 판(이슈 #2308)은 엔진 뒤
     body += (ui.ROWFIND_SCRIPTS + f"<script>{ui.ROWMENU_JS}</script><script>{ui.RECENT_DONE_JS}</script>"
-             f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.DELEGATE_JS}</script>")
+             f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.RESV_JS}</script><script>{ui.RECHECK_JS}</script>"
+             # 맡기기의 10초 유예(`esqRowActs.defer`)를 delegate.js 가 빌리니 앞에 싣는다
+             + rowacts.template(token, PATH) + f"<script>{ui.ROWACTS_JS}</script><script>{ui.DELEGATE_JS}</script>")
     return ui.page(TITLE, body, active=PATH, acts=PAGE_ACTS)
 
 
@@ -573,6 +623,17 @@ def _population_now(conn):
     return {r["id"] for r in dm.population(conn, busy=busy)}, st["sess"]
 
 
+def givable(conn, ids, *, busy=frozenset()):
+    """이 이슈들 가운데 지금 맡길 수 있는 것(이슈 #20619, 다른 목록의 ⋯ 「맡기기」 줄) — 맡길 거리 모집단에 들고 그 저장소에서 세션을 띄울 수
+    있다. busy: 부르는 화면이 아는 세션 상태로 뺄 이슈(`dm.BUSY`). 안 주면 세션은 안 보고, 받는 쪽(`handle_give`)이 다시 잰다."""
+    if not ids:
+        return set()
+    rows = [r for r in dm.population(conn, busy=busy) if r["id"] in ids]
+    if rows:
+        dm.place(conn, rows)
+    return {r["id"] for r in rows if not _stopped(r)}
+
+
 def _give_stale():
     return _fail_page(409, "목록이 바뀌었다", "그 사이 맡겨졌거나 묶음에 들어갔거나 다른 일에 묶인 이슈다",
                       "아무것도 띄우지 않았다 — 맡길 거리를 다시 열어 확인해라")
@@ -591,7 +652,21 @@ def handle_give(iid, form):
     """맡기기(계획 D2) — 도달성 실패와 세션을 못 띄우는 저장소만 막고 `handle_session_launch` 로 띄운다. 성공은 `/delegate?gave=<id>`.
 
     띄우기 전에 그 이슈가 아직 맡길 거리 모집단인지 다시 잰다(리뷰 반영 1) — 낡은 탭이 묶음에 든 이슈를 맡기면 산 세션
-    가드는 못 막는다(묶음 세션은 묶음 이슈 번호에 붙는다). 어긋나면 409 로 아무것도 띄우지 않는다."""
+    가드는 못 막는다(묶음 세션은 묶음 이슈 번호에 붙는다). 어긋나면 409 로 아무것도 띄우지 않는다.
+
+    `fmt=json`(다른 목록의 ⋯ 「맡기기」, 이슈 #20619)이면 받음은 `{"ok", "said"}`, 거절은 번호와 그 화면의 「제목 — 까닭」을 든 `{"ok": false, "error"}` 다."""
+    code, html, loc = _give(iid, form)
+    if _first(form, "fmt") != "json":
+        return code, html, loc
+    if loc:
+        return 200, json.dumps({"ok": True, "said": "세션을 띄웠다"}, ensure_ascii=False), ""
+    title, detail, _why = _alert_parts(html)
+    said = " — ".join(x for x in (title, detail) if x) or "서버가 받지 않았다"
+    return (code if code >= 400 else 409), json.dumps({"ok": False, "error": f"#{int(iid)} {said}"}, ensure_ascii=False), ""
+
+
+def _give(iid, form):
+    """맡기기의 몸 — `handle_give` 가 답의 꼴을 고른다."""
     try:
         conn = tracker.connect()
         try:

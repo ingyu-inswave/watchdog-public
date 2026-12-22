@@ -563,8 +563,7 @@ def _rev_detail(token, row, revs, i):
 
 
 def _issues_card(row, rows, pending=None):
-    # issues.issue_rows 를 재사용하지 않는 이유: 그쪽 행은 완료 토글 폼(토큰)이
-    # 붙는 조작 행이고, 여기는 프로젝트에서 이슈로 건너가는 **읽기 목록**이다.
+    # 이슈 목록의 조작 행(⋯·완료 토글)을 재사용하지 않는 이유: 여기는 프로젝트에서 이슈로 건너가는 **읽기 목록**이다.
     # pending: {이슈 id: 「닫힘 · 일 아직」} — 닫혔는데 일이 안 끝난 처음 이슈는 「완료」가 아니다(이슈 #20134 판단 44·50)
     pending = pending or {}
 

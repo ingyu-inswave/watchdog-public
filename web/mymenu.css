@@ -71,7 +71,7 @@ button.mm-lb{display:inline-flex;align-items:center;flex-wrap:wrap;gap:0 8px;min
 button.mm-lb:focus-visible .pen{display:inline-flex}
 @media (pointer:coarse){.mm button.mm-lb .pen{display:none}}
 /* 아래 줄 — 공장 이름·하단 탭 이름·저절로·조수. 기술지원·조수 줄은 늘 그려 두고 저절로 행·숨긴 화면 카드에서만 보인다 */
-.mm-lb .sub{display:inline-flex;align-items:center;gap:8px;min-width:0;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.mm-lb .sub{display:inline-flex;align-items:center;gap:8px;min-width:0;color:var(--muted);font-size:calc(12px * var(--uz, 1));text-align:left}   /* 셸의 맨 `.sub{text-align:right}` 를 되돌린다 — 접히면 오른쪽으로 몰렸다 */
 .mm-lb .sub:empty{display:none}
 .mm-orig{min-width:0;overflow-wrap:anywhere}          /* 줄임표 없이 감싼다(판단 72) */
 /* 이름 곁의 공장값 글(이슈 #20509) — 담았다·올렸다·담지 못했다. 앞에 「공장 이름 X」가 있으면 가운뎃점으로 잇는다 */
@@ -119,10 +119,27 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
 /* 앞의 `.mm` 은 특이도 몫이다 — 행 메뉴 칸 꼴 `.rowmenu .rmenu button.mi`(web/shell.css, 0-3-1)가 이기면 저절로 행 메뉴에 옮기기가 다시 선다(Task 8 사본 실측) */
 .mm .mm-row:not(.mm-auto) .mm-am{display:none}
 .mm .mm-row.mm-auto [data-act=out],.mm .mm-row.mm-auto [data-mv],.mm .mm-row.mm-auto .mm-homemi,.mm .mm-row.mm-auto .mm-hidemi{display:none}
+/* 이름 곁의 팀 표지(이슈 #20622) — 아래 줄의 맨 앞 한 토막. 공장 이름 줄(`.mm-orig`)과 같은 12px 이고 가운뎃점으로 잇는다. 묶음 머리는 이름 단추
+   밖에 선다. 못 고치는 이름에는 고치는 밑줄과 연필이 없다 */
+.mm-tm{display:inline-flex;align-items:center;gap:4px;min-width:0;color:var(--muted);font-size:calc(12px * var(--uz, 1));font-weight:400}
+.mm-tm .msr{font-size:calc(16px * var(--uz, 1));width:calc(16px * var(--uz, 1))}
+.mm-tm.def .msr{color:var(--accent)}
+.mm-tm.lock{color:var(--text)}
+.mm-ghead .mm-tm{flex:none}
+.mm-tm+.mm-orig{margin-left:-4px}
+.mm-tm+.mm-orig::before{content:"· "}
+.mm-tm+.mm-orig.mm-otab{margin-left:0}
+.mm-tm+.mm-orig.mm-otab::before{content:none}
+.mm :is(.mm-row,.mm-ghead)[data-tmode=lock] .mm-lb .t{text-decoration:none}
+.mm :is(.mm-row,.mm-ghead)[data-tmode=lock] .mm-lb .pen{display:none}
+.mm :is(.mm-row,.mm-ghead)[data-tmode=lock] button.mm-lb{cursor:pointer}
 /* 저장한 뒤에 생긴 겹침(판단 60) — 내 메뉴 카드 위 경고 띠, 두 행에 경고색 왼쪽 선 */
 .mm-warn{display:flex;align-items:flex-start;gap:8px;margin:0 0 8px;padding:8px 12px;border-radius:12px;background:var(--warn-bg);color:var(--warn)}
 .mm-warn .msr{font-size:calc(16px * var(--uz, 1));width:calc(16px * var(--uz, 1));margin-top:2px}
 .mm-row.mm-dup{box-shadow:inset 4px 0 0 var(--warn)}
+/* 팀 이름이 든 겹침 띠(이슈 #20622) — 저장을 안 막고, 끝에 고치는 길 하나 */
+.mm-warn .txt{flex:1;min-width:0}
+.mm-warn a.mm-fix{flex:none;display:inline-flex;align-items:center;min-height:var(--mm-ctl);margin-block:-4px;padding:0 4px;color:var(--accent);white-space:nowrap}
 /* 행 메뉴의 이름 칸 — 가름선·「공장 이름 X」 머리·저절로 까닭 */
 .mm .rmenu hr{margin:4px 0;border:0;border-top:1px solid var(--border)}
 .mm .rmenu .mi-head{display:block;padding:8px 12px 4px;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
@@ -132,8 +149,13 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
 .mm .rmenu .mi-why{display:block;max-width:240px;padding:8px 12px;color:var(--muted);font-size:calc(12px * var(--uz, 1));white-space:normal}
 /* 공장값 구획(이슈 #20509) — 담기 항목과 까닭 줄 꼴은 web/factory.css, 머리 글은 설정 화면(web/settings.css)과 같다 */
 .mm .rmenu .fac-mi{max-width:240px}
-.mm .rmenu:has(.fac-mi:not([hidden])){min-width:200px}      /* 구획 글이 낱말마다 꺾이지 않게 */
+.mm .rmenu:has(:is(.fac-mi,.tm-mi):not([hidden])){min-width:200px}      /* 구획 글이 낱말마다 꺾이지 않게 */
 .mm .rmenu .tm-mh{margin:0;padding:8px 12px 4px;color:var(--muted);font-size:calc(12px * var(--uz, 1));white-space:normal}
+/* 구획 머리 바로 밑 — 「공장 이름 X」와 지금 팀 값은 머리에 붙는다(이슈 #20622) */
+.mm .rmenu .tm-mh+.mi{margin-top:0}
+.mm .rmenu .tm-mh+.mi-head{padding-top:0;color:var(--text)}
+.mm .rmenu .tm-st{display:block;padding:0 12px 4px;color:var(--text);font-size:calc(12px * var(--uz, 1));white-space:normal}
+.mm .rmenu .tm-mi{max-width:240px}
 /* 행 아래 줄(고치는 칸 안내·까닭, 화면 스크립트가 세운다) */
 .mm-hintli{list-style:none}
 .mm-hint{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-height:32px;padding:4px 12px 4px 72px;border-top:1px dashed var(--border);
@@ -185,6 +207,20 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
 .mm-ghead.editing .mm-gnm{flex-wrap:nowrap}
 .mm-ghead .rmenu{min-width:200px}      /* 지우기 아래 까닭 줄이 낱말마다 꺾이지 않게 */
 .mm-hint.g{padding-left:12px}
+/* 행 아래 한 줄(이슈 #20622) — 잠긴 까닭, 걸었다·풀었다, 저장하지 않았다. 단추는 `.tm-x`, 꺾이지 않는 토막은 `.nb` */
+.mm-hint.tmn{align-items:center;flex-wrap:nowrap}
+.mm-hint.tmn .txt{flex:0 1 auto;min-width:0;padding:4px 0}
+.mm-hint .nb{white-space:nowrap}
+.mm-hint.tmn .txt b{color:var(--text);font-weight:600}
+.mm-hint.tmn.lock>.msr{color:var(--text)}
+.mm-hint.tmn.ok>.msr,.mm-hint.tmn.ok .txt b{color:var(--ok)}
+.mm-hint.tmn.bad{color:var(--danger);background:var(--danger-bg)}
+.mm-hint.tmn.bad .txt b{color:var(--danger)}
+.mm-hint .tm-x{flex:none;min-width:32px;min-height:var(--mm-ctl);margin:0;padding:0 4px;border:0;border-radius:4px;background:none;color:var(--accent);
+  font-family:inherit;font-size:calc(12px * var(--uz, 1));white-space:nowrap;cursor:pointer}
+@media (pointer:coarse){.mm-hint.tmn{min-height:44px}.mm-hint .tm-x{min-width:44px}}
+.mm-hint .tby{display:inline-flex;align-items:center;gap:4px}      /* 고치는 칸 밑의 누가·언제 */
+.mm .mm-in::placeholder{color:var(--muted);opacity:1}
 .mm-gempty{margin:0;padding:8px 12px 8px 48px;color:var(--muted);font-size:calc(12px * var(--uz, 1));border-top:1px dashed var(--border)}
 /* 끄는 동안 빈 묶음 줄은 놓을 자리로 선다 — 높이는 그대로라 끌기를 시작해도 아래가 안 밀린다 */
 .mm-dropping .mm-gempty{outline:1px dashed var(--control-border);outline-offset:-4px;color:var(--text)}
@@ -231,6 +267,10 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
 @media (max-width:1179px) and (pointer:coarse){.mm-bar{padding-right:56px}}
 .mm-err{flex:1 0 100%;display:flex;align-items:flex-start;gap:8px;margin-top:8px;padding:8px 12px;border-radius:8px;
   background:var(--danger-bg);color:var(--danger)}
+/* 고치는 사이 팀이 잠가 저장하지 않은 이름(이슈 #20622) — 다른 고침은 저장됐으니 붉은 띠가 아니다 */
+.mm-err.lk{align-items:center;background:var(--surface-2);color:var(--text)}
+.mm-err.lk span:nth-child(2){flex:1;min-width:0}
+.mm-err.lk a{flex:none;display:inline-flex;align-items:center;min-height:var(--mm-ctl);padding:0 4px;color:var(--accent);white-space:nowrap}
 /* 바뀐 것 없고 고치는 중이 아니면 제자리(판단 30) — 화면 스크립트가 `data-idle` 을 켜고 끈다 */
 .mm-bar[data-idle]{position:static}
 /* 붙은 저장 줄(과 1179 밑 하단 탭) 밑에 행이 숨지 않게 — 초점이 와 굴러오는 행의 바닥 여백. 줄 높이는 화면 스크립트가 4의 배수로
@@ -277,7 +317,7 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
   button.mm-lb{display:grid;grid-template-columns:minmax(0,1fr) auto;justify-content:start;align-content:center;width:100%;flex:1 1 auto}
   .mm-lb .sub{grid-column:1/-1}
   .mm-row .mm-lb .t{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.25}
-  .mm-lb.two .sub:not(:has(.mm-fb)),.mm-lb.two .mm-orig:not(.mm-fb){display:none}     /* 담았다·못 했다는 두 줄 이름에서도 보인다 */
+  .mm-lb.two .sub:not(:has(.mm-fb,.mm-tm)),.mm-lb.two .mm-orig:not(.mm-fb){display:none}     /* 담았다·못 했다는 두 줄 이름에서도 보인다 */
   .mm-lb.two .mm-orig+.mm-fb{margin-left:0}
   .mm-lb.two .mm-orig+.mm-fb::before{content:none}
   /* 공장값 글이 붙으면 한 줄에 안 든다 — 토막마다 칸을 나누지 않고 글처럼 이어 접는다 */
@@ -286,6 +326,16 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
   .mm-lb .sub:has(.mm-fb){display:block;text-align:left}
   .mm-lb .mm-orig+.mm-fb{margin-left:4px}
   .mm-lb .mm-fb+.mm-orig{margin-left:8px}
+  /* 첫 화면 표지는 집 아이콘만 남는다(글은 카드의 첫 화면 줄이 든다) — 글까지 서면 이름 자리 120px 을 나눠 가져 「이슈」도 두 줄로 접힌다(이슈 #20624) */
+  .mm-homeb{font-size:0;gap:0;padding:0 4px}
+  /* 팀 표지 — 이름 자리 120px 에 표지만 두고 공장 이름은 ⋯ 와 고치는 칸이 말한다 */
+  .mm-row .mm-lb .sub:has(.mm-tm){display:flex;flex-wrap:wrap;gap:0 8px}
+  .mm-row .mm-tm{align-items:flex-start;text-align:left}     /* 긴 팀 이름이 접혀도 아이콘 곁 왼쪽에 붙는다 */
+  .mm-tm+.mm-orig.mm-ofac{display:none}
+  .mm-row button.mm-lb:has(.mm-tm){padding-block:4px;outline-offset:-2px;line-height:1.35}
+  .mm-warn:has(.mm-fix){flex-wrap:wrap}
+  .mm-warn:has(.mm-fix) .txt{flex:1 1 calc(100% - 24px)}
+  .mm-warn a.mm-fix{margin:0 0 0 20px}
   .mm-hint{padding:4px 12px}
   .mm-head{padding:8px 8px 8px 12px}
   /* 묶음 머리 셈은 두 줄까지 접힌다 — 머리 높이(터치 48) 안. 이름이 남는 폭을 쓴다 */

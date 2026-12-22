@@ -22,7 +22,8 @@
     }
     return null;
   }
-  function room(d,m){
+  /* `s` 는 메뉴를 연 것(없으면 `summary`) — 이슈 상세의 고르는 판(web/idvals.js)이 단추를 준다 */
+  function room(d,m,s){
     var ih=window.innerHeight,r=m.getBoundingClientRect(),top=0,bot=ih;
     function each(sel,fn){
       Array.prototype.forEach.call(document.querySelectorAll(sel),function(el){
@@ -38,7 +39,7 @@
       if(getComputedStyle(n).overflowY==='visible')continue;
       var c=n.getBoundingClientRect();t=Math.max(t,c.top);b=Math.min(b,c.bottom);
     }
-    var s=d.querySelector('summary').getBoundingClientRect();
+    s=(s||d.querySelector('summary')).getBoundingClientRect();
     return Math.max(b-s.bottom,s.top-t)<MIN+PAD?{top:top,bot:bot}:{top:t,bot:b};
   }
   function place(d){
@@ -60,6 +61,7 @@
     m.querySelectorAll('.mi').forEach(function(i){var c=i.offsetTop+i.offsetHeight/2;if(i.offsetHeight&&c<=max)cut=Math.max(cut,c);});
     st.maxHeight=Math.round(cut>=MIN?cut:max)+'px';st.overflowY='auto';m.scrollTop=y;
   }
+  window._rowmenu.room=room;
   window._rowmenu.place=place;   /* 연 채 내용을 갈아 끼운 메뉴(web/mymenu.js 둘째 층)가 자리를 다시 잡는다 */
   /* 초점을 받은 항목이 보이게 — 줄인 메뉴 안을 굴리고, 연 채 화면을 굴려 행이 밀려났으면 자리를 다시 잡고 화면도 굴린다 */
   function show(d,el){

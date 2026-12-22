@@ -814,6 +814,9 @@ html.vz-pinch #sessionchat.talk{touch-action:pan-x pan-y}
 /* 찾은 자리 칩이 서 있는 동안 흐름 끝 여백 — 흐름 상자가 굴려 문서 끝 .inf-spacer 가 안 먹는다(infind.js SPACER_PX 와 같은 값, #20061 결정 22) */
 html.inf-on #sessionchat.talk>.sc-body{padding-bottom:64px}
 /* 새 줄 칩(16절 16) — 흐름 오른쪽 아래, 바닥 칸 바로 위에 뜬다. 자판이 올라오면(뿌리 `kbd`, 판단 39) 지금 줄 설명을 숨긴다 */
+/* 여기서 묻기 판(이슈 #20628, web/herask.css z 42)이 선 동안 — 머리에서 연 메뉴와 뜬 칸은 판 위에 서고, 판에 덮이는 「새 줄」 칩은 닫으면 돌아온다 */
+html.here-on #sessionchat.talk :is(.tk-menu,.tk-tlp,.tk-mlist,.tk-fpanel:not(.dock),.tk-fz,.tk-thm){z-index:43}
+html.here-on #sessionchat.talk .sc-newc{visibility:hidden}
 #sessionchat.talk .sc-newc{position:absolute;right:16px;bottom:calc(100% + 8px);z-index:2;margin:0;gap:4px}
 #sessionchat.talk.kbd .now .d{display:none}
 

@@ -10,6 +10,12 @@
     for(var i=0;i<els.length;i++)if(d(els[i]))return true;
     return false;
   }
+  /* 자리 안 행의 ⋯ 메뉴가 열려 있거나 10초 유예 중인 줄이 있나(이슈 #20619) — 갈아 끼우면 누르려던 메뉴가 사라지고 접어 둔 줄이 되살아난다.
+     맡길 거리는 세션 상태를 모으는 첫 1분 동안 이 길로 통째 바뀐다 */
+  function held(el){
+    var S=window.esqSwipe;
+    return !!(el.isConnected&&el.querySelector&&(el.querySelector('details.rowmenu[open]')||(el.querySelector('details.ra')&&S&&S.pending&&S.pending())));
+  }
   /* 고정 간격 다시 읽기 한 번 예약(이슈 #20494 답 초안 세션) — 탭이 가려져 있거나 자리 안에 쓰던 글·포커스가 있으면 그 번은 건너뛴다
      (가려진 탭이 팀 서버를 계속 읽지 않게, 갈아 끼우면 친 글을 잃지 않게). n 은 1 + 잇단 실패 수다 */
   function later(el,src,n,every){
@@ -32,6 +38,7 @@
       var t=document.createElement('template');
       t.innerHTML=h;
       var node=t.content.firstElementChild;
+      if(held(el)){setTimeout(function wait(){if(held(el))setTimeout(wait,500);else if(el.isConnected)load(el,n);},500);return;}      /* 놓으면 그때 새로 받는다 */
       if(!node){el.remove();return;}
       /* 포커스가 이 자리 안에 있었으면 같은 항목으로 되돌린다(#1077) */
       var fk=window._focusKeep&&window._focusKeep.key(el);
@@ -81,5 +88,7 @@
         +'<p class="empty-act">'+REREAD+'</p>';
     });
   }
-  document.querySelectorAll('[data-frag]').forEach(function(el){load(el,0)});
+  /* 조각을 통째로 갈아 낀 화면(이슈 상세의 옆 칸, web/req_card.js)은 새로 선 자리를 이것으로 받는다 */
+  window._fragScan=function(root){root.querySelectorAll('[data-frag]').forEach(function(el){load(el,0)})};
+  window._fragScan(document);
 })();

@@ -146,6 +146,26 @@ def all_recs(deleted=False):
     return sorted(recs, key=lambda r: (r["created"], r["id"]))
 
 
+def unread(now=None):
+    """받는 중일 수 있는데 못 읽는 녹음이 있나 — `rec.json` 이 있는데 깨졌거나 안 읽힌다. 폰 원본 정리가 그 주기를 거른다.
+    `RECEIVING_DAYS` 넘게 안 바뀐 것은 세지 않는다 — 받는 중이었어도 버려졌을 나이이고, `prune` 은 못 읽는 것을 안 치워(받은 소리를
+    말없이 지우지 않는다) 깨진 하나가 정리를 영영 막게 된다. 목록을 못 읽으면 OSError 를 올린다."""
+    now = time.time() if now is None else now
+    try:
+        names = os.listdir(root())
+    except FileNotFoundError:
+        return False
+    for rid in filter(_known_shape, names):
+        try:
+            if now - os.stat(_path(rid, "rec.json")).st_mtime <= RECEIVING_DAYS * 86400 and _read(rid) is None:
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue                            # 막 여는 중이거나 그새 지웠다
+        except OSError:
+            return True
+    return False
+
+
 def _save(rec, now=None):
     """잠금을 쥔 채로만 부른다."""
     rec["updated"] = time.time() if now is None else now

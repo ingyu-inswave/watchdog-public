@@ -4,7 +4,7 @@
    - 되면 시트(`[data-sheet-target]` 이 `:target` 일 때)를 닫고 `[data-rk-part="<이름>"]` 자리를 서버가 다시 그린 것으로 바꾼 뒤 알림과
      「되돌리기」 10초를 낸다. 저장소 값을 보이는 자리마다 그 표지를 단다 — 값이 바뀌어도 자리 자체는 늘 있어야 한다(안이 비는 것은 된다).
    - 안 되면 라디오를 앞 값(서버가 그린 값)으로 돌리고 까닭을 말한다.
-   - 데스크톱(1000px 이상)은 시트 대신 설정 칸의 줄을 쓴다. 「바꾸기」와 시트 주소(`#irepo`)가 그 줄(`#irepo-row`)을 편다.
+   - 이슈 상세는 이 폼 대신 꼬리 줄의 저장소 판을 쓴다(폰은 시트). 「바꾸기」와 주소 조각(`#irepo`·`#irepo-row`)은 web/idvals.js 가 받는다.
    - 꼬리표와 제목이 어긋난다는 줄의 「맞다」(`form[data-repo-confirm]`)도 같은 길로 보내고, 되돌리기 없이 자리만 다시 그린다.
    - 다른 화면이 바꾸고 보낸 길이면 서버가 숨은 칸(`[data-rk-moved]`, `repo_pick.moved_note`)을 싣고 여기서 같은 알림을 낸다.
    - 보내는 동안과 「되돌리기」가 서 있는 동안 화면 스스로 다시 받기를 미룬다(`wdFresh.hold`) — 내 저장이 부른 새로 고침이 알림을 걷는다.
@@ -13,7 +13,7 @@
    서버 규칙대로 다시 고른다(`wd:scope`, 이슈 #20179 판 6 작업 3 — 사람이 고른 판은 그대로). 머리 줄 조각을 다시 받아 판이 갈려도 사람이 고른 값을
    되돌려 놓는다(이슈 #20332).
    저장(`post`)과 답 읽기(`outcome`)는 정리 칸 고르는 판(web/repopanel.js, 이슈 #20179 판 5)도 `window.wdParts` 로 쓴다.
-   다시 그리기는 `window.wdParts.redraw(이름들)` 로 내놓는다 — 설정 시트(web/idhead.js)가 고친 줄만 바꿀 때 쓴다. 이름을 안 주면 저장소 값이
+   다시 그리기는 `window.wdParts.redraw(이름들)` 로 내놓는다 — 이슈 상세의 값 바꾸기(web/idvals.js)가 고친 자리만 바꿀 때 쓴다. 이름을 안 주면 저장소 값이
    보이는 자리(`OWN`)만이다: 설정의 다른 줄도 표지를 달고 있어, 다 바꾸면 거기 친 값이 지워진다. 되면 true 로 풀린다.
    둘째 인자는 그 쓰기를 보내기 전에 받은 화면 신선도 표(`wdFresh.mine()`)다 — 받은 쪽을 그대로 돌려주어, 내 쓰기가 부른 변경에
    「새 변경 있음」 줄이 서지 않게 한다(web/fresh.js `F.adopt`, 이슈 #20299). 받기가 실패해도 표는 푼다. */
@@ -34,13 +34,14 @@
     });
     form.classList.remove('rk-keyed');form.removeAttribute('aria-busy');
   }
-  /* `doc` 의 `names` 자리마다 `fresh` 의 같은 이름으로 바꾼다. 초점이 그 안의 라디오에 있었으면 새 목록의 고른 행으로, 가로로 민 칩 줄은 그 자리로.
+  /* `doc` 의 `names` 자리마다 `fresh` 의 같은 이름으로 바꾼다. 초점이 그 안의 라디오에 있었으면 새 목록의 고른 행으로, 값 단추에 있었으면 새 단추로, 가로로 민 칩 줄은 그 자리로.
      늦게 받는 조각(`data-frag`)이 든 자리는 첫 화면에서만 채우므로(web/frag.js) 여기서 부른다 */
   function swap(doc,fresh,names){
     var got={};
     [].forEach.call(fresh.querySelectorAll('[data-rk-part]'),function(n){got[n.getAttribute('data-rk-part')]=n;});
     [].forEach.call(doc.querySelectorAll('[data-rk-part]'),function(o){
-      var n=got[o.getAttribute('data-rk-part')],a=doc.activeElement,on=a&&a.type==='radio'&&o.contains(a),x=o.scrollLeft;
+      var n=got[o.getAttribute('data-rk-part')],a=doc.activeElement,on=a&&a.type==='radio'&&o.contains(a),x=o.scrollLeft,
+          v=a&&!on&&a.getAttribute&&o.contains(a)&&a.getAttribute('data-v-open');
       if(!n||names.indexOf(o.getAttribute('data-rk-part'))<0)return;
       n=doc.importNode(n,true);
       /* 저장이 세션 목록 캐시를 지워 머리 줄이 「확인 중」으로 온다 — 있던 줄을 두고 저장소 칸만 바꾼 뒤 다 지어지면 통째로 받는다 */
@@ -51,6 +52,7 @@
       o.replaceWith(n);
       if(x)n.scrollLeft=x;
       if(on){a=n.querySelector('input:checked');if(a)a.focus({preventScroll:true});}
+      if(v&&(a=n.querySelector('[data-v-open="'+v+'"]')))a.focus({preventScroll:true});      /* 꼬리 줄의 값(web/idvals.js) */
       if(n.hasAttribute('data-frag')&&window.nxRefetch)nxRefetch(n);
     });
   }
@@ -71,7 +73,9 @@
   function redraw(names,t){
     return fetch(location.pathname+location.search,{credentials:'same-origin',cache:'no-store'}).then(function(r){
       if(!r.ok)throw new Error(r.status);return r.text();
-    }).then(function(h){var d=new DOMParser().parseFromString(h,'text/html');swap(document,d,names||OWN);adopt(t,d);return true;})
+    }).then(function(h){var d=new DOMParser().parseFromString(h,'text/html');swap(document,d,names||OWN);
+      if(document.dispatchEvent&&window.CustomEvent)document.dispatchEvent(new CustomEvent('wd:parts',{detail:{names:names||OWN}}));      /* 열어 둔 판과 도는 표시를 새 자리에 옮긴다(web/idvals.js) */
+      adopt(t,d);return true;})
       .catch(function(){adopt(t,null);return false;});
   }
   window.wdParts={redraw:redraw,own:OWN,post:post,outcome:outcome};      /* 정리 칸 고르는 판(web/repopanel.js)이 저장·답 읽기 길을 같이 쓴다 */
@@ -79,10 +83,13 @@
     var s=form.closest('[data-sheet-target]');
     if(s&&s.matches(':target'))location.replace('#_');
   }
-  function undoer(action,token,key){
+  /* `was` 는 방금 쓴 키 — 그새 남이 바꾼 저장소면 서버가 409 로 막고 그 까닭을 알린다 */
+  function undoer(action,token,key,was){
     return function(){
       var t=ticket();hold(WAIT_MS);
-      post(action,new URLSearchParams({token:token,key:key,undo:'1'})).then(function(d){
+      var body=new URLSearchParams({token:token,key:key,undo:'1'});
+      if(typeof was==='string')body.set('was',was);
+      post(action,body).then(function(d){
         var r=outcome(d,NOUNDO);
         return (r.ok?redraw(null,t):(adopt(t,null),Promise.resolve())).then(function(){hold(0);toast(r.say);});
       });
@@ -101,7 +108,7 @@
       }
       close(form);
       if(r.undo===null){adopt(t,null);hold(0);return;}
-      return redraw(null,t).then(function(){hold(UNDO_MS);toast(r.say,undoer(action,body.get('token'),r.undo));});
+      return redraw(null,t).then(function(){hold(UNDO_MS);toast(r.say,undoer(action,body.get('token'),r.undo,d.key));});
     });
   }
   function mine(el){return el&&el.closest?el.closest('form[data-repo-pick]'):null;}
@@ -182,30 +189,10 @@
     });
   });
 
-  /* 설정 칸의 줄을 편다 — 주소로 가면 브라우저가 그 줄을 화면 맨 위로 올려 띄우기 줄이 밀려나므로 조금만 굴린다. 스크립트가 없으면
-     링크가 접힌 `details` 안을 가리켜 브라우저가 편다 */
-  function side(){
-    var r=document.getElementById('irepo-row'),d=r&&r.closest('details');
-    if(!d)return false;
-    d.open=true;d.scrollIntoView({block:'nearest'});
-    var on=r.querySelector('input:checked:not(:disabled)')||r.querySelector('input:not(:disabled)');
-    if(on)on.focus({preventScroll:true});
-    return true;
-  }
-  function arrive(){
-    if(location.hash==='#irepo'&&window.matchMedia&&matchMedia('(min-width:1000px)').matches&&side())
-      history.replaceState(null,'',location.pathname+location.search);
-  }
-  document.addEventListener('click',function(e){
-    if(!e.defaultPrevented&&e.target&&e.target.closest&&e.target.closest('a[href="#irepo-row"]')&&side())e.preventDefault();
-  });
-  window.addEventListener('hashchange',arrive);
-  arrive();
-
   var moved=document.querySelector('[data-rk-moved]'),back=moved&&moved.getAttribute('data-undo');
   if(moved){
     moved.remove();
     if(back===null)toast(moved.getAttribute('data-rk-moved'),null,SAY_MS);
-    else{hold(UNDO_MS);toast(moved.getAttribute('data-rk-moved'),undoer(moved.getAttribute('data-action'),moved.getAttribute('data-token'),back));}
+    else{hold(UNDO_MS);toast(moved.getAttribute('data-rk-moved'),undoer(moved.getAttribute('data-action'),moved.getAttribute('data-token'),back,moved.getAttribute('data-was')));}
   }
 })();

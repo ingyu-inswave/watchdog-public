@@ -112,3 +112,26 @@ html.mine .sheet .stools{margin-top:6px;padding-top:10px;border-top:1px solid va
 @media (pointer:coarse){html.mine .sheet .smbar .gb{min-height:44px}}
 /* 고른 화면 중 서브탭이 없는 화면의 빈 자리 표지 — 셸 `.chips{display:flex}` 가 hidden 을 이기므로 끈다(이슈 #1647 판 3) */
 html.mine body > .top + .chips[data-nosub]{display:none}
+
+/* ── 폰 하단 「검색」 칸의 둘째 누름 차례(이슈 #20619, web/findpress.js) ──
+   자판이 없으면 칸 글이 「통합 검색」이고, 자판이 떴으면(단계 껍데기 `sg-kbd`, 끈 폰 `findkb`) 하단 줄이 이 칸만 남아 자판 위 44px 띠가 된다.
+   768px 이상은 하단 줄이 translateX(-50%) 라 자리를 `bottom` 으로만 옮긴다 */
+@media (max-width:1179px) and (pointer:coarse){
+  html.mine body.findon>nav a.nsearch .fl{display:none}
+  html.mine body.findon>nav a.nsearch{color:var(--accent);font-weight:650}
+  html.mine body.findon>nav a.nsearch .ic{margin:0 4px;border-radius:12px;background:var(--sel-bg)}
+  html.mine body.findon:is(.findkb,.sg-kbd)>nav:not(.sg-faces):not(.faces){display:flex;padding:0;bottom:var(--findkb,0px);height:auto;z-index:72}
+  html.mine body.navhide.findon:is(.findkb,.sg-kbd)>nav:not(.sg-faces):not(.faces){transform:none}
+  html.mine body.findon:is(.findkb,.sg-kbd)>nav:not(.sg-faces):not(.faces)>:not(.nsearch){display:none}
+  html.mine body.findon:is(.findkb,.sg-kbd)>nav a.nsearch{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;min-height:44px;
+    padding:0 16px;font-size:calc(15px * var(--uz, 1))}
+  html.mine body.findon:is(.findkb,.sg-kbd)>nav a.nsearch .ic{flex:none;margin:0;background:none;font-size:calc(20px * var(--uz, 1))}
+  html.mine body.findon:is(.findkb,.sg-kbd)>nav a.nsearch .ntl{display:block;min-width:0}
+  html.mine body.findon:is(.findkb,.sg-kbd)>nav a.nsearch .fs{display:none}
+  html.mine body.findon:is(.findkb,.sg-kbd)>nav a.nsearch .fl{display:flex;white-space:nowrap}
+  html.mine body.findon:is(.findkb,.sg-kbd)>nav a.nsearch .fl i{font-style:normal;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  html.mine body.findon.findkb>a.secbtn{display:none}
+}
+@media (min-width:768px) and (max-width:1179px) and (pointer:coarse){
+  html.mine body.navhide.findon:is(.findkb,.sg-kbd)>nav:not(.sg-faces):not(.faces){transform:translateX(-50%)}
+}

@@ -1,0 +1,18 @@
+/* 결과 리포트 열람 창의 여기서 묻기(이슈 #20628) — `web/herask.js` 가 섀도 뿌리에 `web/herask.css` 뒤로 넣는다. 셸 CSS 가 없는 창이라 셸이 주던 바탕
+   (글꼴, 글쇠 표시, 아이콘 크기)을 여기서 준다. 토큰은 `ui.py` 가 `web/shell.css` 에서 뽑아 `.hr` 에 둔다 — `:host` 에 두면 리포트의 같은 이름이 이긴다. */
+.hr{font:calc(14px * var(--uz, 1))/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;color:var(--text);direction:ltr}
+.hr .msr{display:inline-block;width:1em;height:1em;fill:currentColor}
+.hr kbd{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:calc(20px * var(--uz, 1));height:calc(20px * var(--uz, 1));padding:0 4px;
+  border:1px solid var(--control-border);border-radius:4px;background:var(--surface-2);font-family:inherit;font-size:calc(12px * var(--uz, 1));font-weight:600;line-height:1}
+/* 층 — 리포트 복귀 줄(2147483000) 위, 마킹의 틀·띠·메모 칸(…44 부터) 아래. 마킹 단추(…43)와 같은 층이고, 여는 단추만 하나 아래라 마킹의 알림이 덮는다 */
+.hr :is(.ask,.ask-chip){z-index:2147483643}
+/* 여는 단추 — 마킹 단추(`.markfloat` 42px, 오른쪽·아래 16px) 바로 위에 같은 꼴로 선다. 자리 칸이 두 단추를 함께 감싸 고른 글의 묻기 단추가 비킬 넓이가 된다 */
+.hr-side{position:fixed;z-index:2147483642;right:16px;bottom:16px;width:42px;height:92px;pointer-events:none}
+.hr-side button{display:flex;align-items:center;justify-content:center;width:42px;height:42px;margin:0;padding:0;box-sizing:border-box;border:1px solid var(--border);border-radius:12px;
+  background:var(--surface);color:var(--text);box-shadow:var(--shadow);cursor:pointer;pointer-events:auto}
+.hr-side .msr{font-size:calc(22px * var(--uz, 1))}
+.hr-side button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.hr.ph .hr-side{right:15px;height:94px;width:44px}
+.hr.ph .hr-side button{width:44px;height:44px}
+.hr.on .hr-side{display:none}
+@media print{.hr{display:none}}

@@ -10,8 +10,12 @@
 토큰을 쓰는 `send` 는 네트워크를 기다리지 않는다.
 
 `send(timeout=)` 은 부르는 쪽이 준 시한 하나를 락 기다리기·서명·토큰 받기·보내기가 나눠 쓴다(요청 하나의 상한 `HTTP_TIMEOUT` 은 그대로). 콘솔이
-폰 하나의 시한 안에서 다른 길로 물러설 때 쓴다(`apppush`, 판 2). 안 주면 요청마다 `HTTP_TIMEOUT` 이다."""
+폰 하나의 시한 안에서 다른 길로 물러설 때 쓴다(`apppush`, 판 2). 안 주면 요청마다 `HTTP_TIMEOUT` 이다.
+
+`gone` 을 들은 폰 주소는 팀 서버(`server/appapi.py`)와 관제소(`applink.py`)가 주소 칸에 `dead_mark` 로 바꿔 적는다(판 4) — 글자 그대로 두지 않고도 앱이
+같은 주소를 다시 들고 왔을 때 알아본다."""
 import base64
+import hashlib
 import http.client
 import json
 import os
@@ -40,6 +44,18 @@ MESSAGES = {
     "limit": "Firebase 가 보내기 한도를 알렸다",
     "push": "Firebase 로 보내지 못했다",
 }
+
+
+DEAD = "!"               # 폰 주소에는 없는 글자 — 죽은 표지가 산 주소와 섞이지 않는다
+
+
+def dead_mark(addr):
+    """죽은 폰 주소 대신 적는 표지 — 주소의 sha256 이라 견줄 수만 있다."""
+    return DEAD + hashlib.sha256(addr.encode()).hexdigest()
+
+
+def is_dead(text):
+    return text.startswith(DEAD)
 
 
 class FcmError(Exception):

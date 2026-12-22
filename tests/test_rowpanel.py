@@ -23,7 +23,7 @@ def _row(iid, title="제목", *, size="S", hint="", prio="normal", age=1):
 def _m(**kw):
     base = {"queue": [], "chunks": [], "singles": [], "tidy": [], "other": [], "bundles": [],
             "counts": {"ready": 0, "tidy": 0, "other": 0, "total": 0}, "queue_n": 0, "active_n": 0,
-            "hint_n": 0, "archived_n": 0, "sess": "ok", "note": "", "at": AT}
+            "archived_n": 0, "sess": "ok", "note": "", "at": AT}
     base.update(kw)
     return base
 
@@ -58,14 +58,16 @@ def _body(row):
     return re.sub(r'<div class="rp-info" hidden>.*</div>', "", body, flags=re.S)
 
 
-def _check_rows(html, n):
+def _check_rows(html, n, *, cue=True):
+    """행에 보이는 단추가 없다. cue: 끝에 화살표가 선다 — 맡길 거리는 그 자리에 ⋯ 나 「맡기기」가 서서 화살표가 없다(이슈 #20619)."""
     rows = _rows(html)
     assert len(rows) == n, len(rows)
     for r in rows:
         body, acts = _split(r)
         body = _body(r)
         assert "<button" not in body and "<form" not in body and "<details" not in body, body[:300]
-        assert "chevron_right" in body and 'class="msr rp-cue" aria-hidden="true"' in body
+        assert ("chevron_right" in body and 'class="msr rp-cue" aria-hidden="true"' in body) is cue
+        assert cue or "rp-cue" not in body
         assert acts.count("data-rp-primary") <= 1
     return rows
 
@@ -93,11 +95,18 @@ def test_hint_carries_phone_and_desk_text():
 
 # ── 맡길 거리 ─────────────────────────────────────────────────────────────────
 
-def test_delegate_rows_have_no_buttons_and_one_primary_each():
+_END = re.compile(r'<button type="button" class="ra-g" .*?</button>|<details class="rowmenu ra" .*?</details>', re.S)
+
+
+def test_delegate_rows_show_only_give_or_menu_and_one_primary_each():
+    """행에 보이는 것은 「맡기기」(바로 묶음)와 ⋯ 뿐이다(이슈 #20619) — 폰의 바로 묶음은 「맡기기」만, 나머지 묶음은 ⋯ 만."""
     m = _m(singles=[_row(1, "바로")], tidy=[_row(2, "정리", size="L")], other=[_row(3, "그밖", size="M")],
            counts={"ready": 1, "tidy": 1, "other": 1, "total": 3})
     h = dv.render_list(m, token="T")
-    rows = _check_rows(h, 6)                               # 데스크톱 표 3 + 폰 줄 3
+    got = {("d" if r.startswith("<tr") else "p") + re.search(r'data-id="(\d+)"', r).group(1):
+           ("give" * ("data-ra-give" in r) + " menu" * ('class="rowmenu ra"' in r)).strip() for r in _rows(h)}
+    assert got == {"d1": "give menu", "d2": "menu", "d3": "menu", "p1": "give", "p2": "menu", "p3": "menu"}
+    rows = _check_rows(_END.sub("", h), 6, cue=False)                 # 데스크톱 표 3 + 폰 줄 3 — 그 둘을 빼면 보이는 단추가 없다
     for r in rows:
         assert _split(r)[1].count("data-rp-primary") == 1
 
@@ -117,6 +126,8 @@ def test_delegate_primary_per_section_is_the_button_the_row_had():
     assert 'href="/issues/2?back=/delegate&amp;edit=1"' in p2 and "정리하러" in p2 and "<form" not in p2
     assert 'href="/issues/3?back=/delegate"' in p3 and "</span>열기</a>" in p3
     acts1 = _split(by[1])[1]
+    # 폰의 이 묶음에는 ⋯ 가 없다 — 완료로 · 고정 · 다시 챙길 날이 지금 줄 앞에 선다(이슈 #20619)
+    assert acts1.index("완료로") < acts1.index('data-ra-f="pin"') < acts1.index("data-resv") < acts1.index("정리하러")
     assert acts1.index("정리하러") < acts1.index("나중에") < acts1.index("이슈 열기") < acts1.index("data-rp-primary")
     acts3 = _split(by[3])[1]
     assert "그래도 맡기기 — 크기 M" in acts3[:acts3.index("data-rp-primary")]          # 그 밖의 맡기기는 줄
@@ -143,12 +154,13 @@ def test_delegate_hint_line_once_under_first_section_with_rows():
     assert "길게 누르면 동작 · 왼쪽으로 밀면 나중에" in h and rowpanel.DESK_HINT in h
 
 
-def test_delegate_desktop_rows_are_table_rows_with_cue():
+def test_delegate_desktop_rows_are_table_rows_with_give_and_menu():
     h = dv.render_list(_m(singles=[_row(7)]), token="T")
     desk = h.split('<div class="dlg-phone')[0]
     tr = _rows(desk)[0]
     assert tr.startswith('<tr class="dlg-row rp-row" data-nav-item data-key="dlg-d-7" data-id="7" aria-controls="rp-panel" aria-expanded="false" data-title="#7 제목" data-ids="7" data-at="7">')
-    assert '<td class="cue"><span class="msr rp-cue" aria-hidden="true">chevron_right</span></td>' in tr
+    assert '<td class="cue"><span class="ra-end"><button type="button" class="ra-g" data-ra-give aria-label="#7 맡기기"' in tr
+    assert 'data-ra="done pin resv later all" data-iid="7"' in tr and "rp-cue" not in tr      # 단추가 보이는 행의 메뉴에는 맡기기 줄이 없다
     assert '<span class="rp-tail" hidden>#7 · 크기 S · 1일 대기 · 분류 제안 제안 없음</span>' in tr
     assert '<col class="c-cue">' in desk and "c-act" not in desk
 
@@ -156,7 +168,7 @@ def test_delegate_desktop_rows_are_table_rows_with_cue():
 def test_delegate_empty_screen_is_one_line_without_table_head():
     h = dv.render_list(_m(), token="T")
     assert dv.EMPTY_ALL in h and "<table" not in h and "<thead" not in h and 'class="dlg-sec"' not in h
-    assert 'href="/issues?archived=1"' in h                 # 보관 목록(나중에 되살리는 길)은 남는다
+    assert 'href="/issues?view=made&amp;archived=1"' in h                 # 보관 목록(나중에 되살리는 길)은 남는다
 
 
 # ── 할 일 ────────────────────────────────────────────────────────────────────

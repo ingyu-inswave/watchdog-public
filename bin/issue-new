@@ -65,7 +65,7 @@ web 이 아니므로 서버(`tracker.update`)가 결정적으로 제안(owner_hi
 
 `--model`·`--effort`(이슈 #1400)는 **판에 정한 발사 옵션**이다 — 자동 발사 길(머지·push·결정 재개, 닫기의 다음 판
 이어발사, 인계 후속, `--now` 의 바로 띄우기)이 조상 발사분 대신 이 값으로 띄운다. owner·dep 처럼 등록 뒤
-`/api/issues/<id>` 로 붙이고, `--now` 의 발사보다 먼저 붙인다. 값 목록은 `claude_run.MODELS`·`EFFORT_LEVELS` 다.
+`/api/issues/<id>` 로 붙이고, `--now` 의 발사보다 먼저 붙인다. 값 목록은 `driver.model_names`·`effort_names` 다.
 
 `--repo <키>`(이슈 #1709)는 이 이슈가 속한 등록 저장소를 태그 `repo:<키>` 로 단다 — 세션 발사 자리와 `wait:push`
 깨움이 그 저장소를 따른다(`repos.repo_key_for`). 이 머신에 등록부가 있으면 모르는 키는 등록 전에 거절한다.
@@ -96,7 +96,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import claude_run  # noqa: E402 — 발사 옵션 값 목록의 정본(CLI 계약)
+import driver  # noqa: E402 — 발사 옵션 값 검사(이슈 #20632)
 from config import (CLI_BIN, SRC_MID_HELP, cli_option_shaped, cli_request, cli_token, cli_wants_help,  # noqa: E402
                     split_src_mid)
 
@@ -360,9 +360,10 @@ def split_launch(args):
             if i + 1 >= len(args):
                 return args, None, None, f"{a} 에 값이 없다"
             val = args[i + 1]
-            allowed = claude_run.MODELS if a == "--model" else claude_run.EFFORT_LEVELS
-            if val not in allowed:
-                return args, None, None, f"{a} 는 {'·'.join(allowed)} 중 하나다: {val}"
+            ok, names = ((driver.model_ok, driver.model_names) if a == "--model"
+                         else (driver.effort_ok, driver.effort_names))
+            if not ok(val):
+                return args, None, None, f"{a} 는 {'·'.join(names())} 중 하나다: {val}"
             got[a] = val
             i += 2
             continue

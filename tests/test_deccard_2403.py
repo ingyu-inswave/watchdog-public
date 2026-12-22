@@ -206,7 +206,7 @@ def test_card_absent_without_open_decisions_and_404_for_missing_issue(conn, live
 def test_talk_page_puts_the_card_in_its_own_dock_slot(conn, live):
     iid, _ids = _seeded_issue(conn)
     page = live.get(f"/issues/{iid}/talk")[1]
-    slot = page.index('<div class="sc-decslot"><section class="dc" id="deccard"')
+    slot = page.index('<div class="sc-decslot" data-ask="talk"><section class="dc" id="deccard"')
     assert page.index('class="sc-midslot"') < slot < page.index('<form id="sc-form-')
     frag = live.get(f"/issues/{iid}/talk/deccard")[1]
     assert frag in page                                                          # 같은 마크업(판단 42)

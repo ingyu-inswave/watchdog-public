@@ -13,7 +13,7 @@
 
 든 때의 판(`was`)은 `mine.was_of` 지문이다(R10) — `updated` 만으로는 다른 기기의 고정 변경을 못 잡는다. 다르면 409 이고
 아무것도 안 쓴다. 고정은 사슬 단위로 본다 — 표시 행(`collapse_chains` 의 `_pinned`)과 같은 자라야 끌어낸 결과가 화면에
-나타난다(`issues._bucket_gate` 와 같은 까닭). 고정 풀기는 `tracker.unpin_chain`, 고정은 `tracker.set_pinned` 를
+나타난다(표시 행만 보면 숨은 구성원의 고정을 놓친다). 고정 풀기는 `tracker.unpin_chain`, 고정은 `tracker.set_pinned` 를
 `commit=False` 로 부른다(R11 — 같은 SQL 을 베끼지 않는다).
 
 답은 늘 JSON 이다 — fetch 전용 길이다(`handle_pin_order` 와 같은 결). 토큰은 console 라우팅 몫."""

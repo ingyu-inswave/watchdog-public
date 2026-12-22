@@ -3,7 +3,7 @@
    font-display:block — lazy fetch 완료 전 ligature 텍스트("delete" 등) 노출 회피. */
 @font-face{
   font-family:'Material Symbols Rounded';font-style:normal;font-weight:100 700;
-  src:url(/assets/msr.woff2?v=cadfa8a95d) format('woff2');font-display:block;
+  src:url(/assets/msr.woff2?v=f60898deab) format('woff2');font-display:block;
 }
 .msr{
   font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;
@@ -287,10 +287,6 @@ details.fnote form{margin-top:6px}
 .rows+details.fold-inline{margin-top:14px}
 /* 로그 가운데 접이(`details.logmore`)와 태그 줄 행(`.row.logtag`)의 규칙은 이슈 #1081 에서 걷었다 — 상세 기록이
    시간순 타임라인(`.tl`)이 되며 두 꼴 다 그려지지 않는다. 태그 줄은 `.tli.logtag` 가 진다(아래 「시간순 기록」). */
-/* 목록 대기 구획의 21번째부터(이슈 #802) — 행은 컨테이너의 직계 자식으로 남고
-   (reorder.js 계약) 손잡이 details 가 닫혀 있는 동안만 숨는다. */
-.rows>details.rankmore{padding:2px 12px;border-top:1px solid var(--border)}
-.rows>details.rankmore:not([open])~.row.rankover{display:none}
 details.fold-inline+.meta{margin-top:12px}   /* 접이 요약과 다음 절 이름이 한 목록처럼 붙지 않게(/code 랜딩) */
 /* /code 변경 화면의 기준(base) 폼 — 검색창이 아니라 한 줄 소형이다(codeview.render_changes 주석) */
 .basebar{display:flex;gap:8px;align-items:center;margin-top:8px}
@@ -307,22 +303,6 @@ details.fold-inline+.meta{margin-top:12px}   /* 접이 요약과 다음 절 이�
   font-weight:700;color:var(--muted);font-size:calc(12px * var(--uz, 1));
 }
 .rows .sect:first-child{padding-top:2px}
-/* 드래그 중에만 켜지는 착지 표시(이슈 #138) — 구획 소제목과 완료 카드가
-   '여기 놓을 수 있다'를 말해야 상태 전이 드래그가 발견된다. 평상시엔 표식이
-   없다: 목록은 읽는 화면이지 조작판이 아니다. 빈 구획도 드래그 중엔 소제목이
-   서 있어(issues.render_issues_page) 비어 있는 칸으로 옮길 수 있다. */
-/* 여백은 건드리지 않는다 — 소제목 3개의 세로 여백을 드래그 시작 순간에 바꾸면
-   목록이 ~30px 밀려, 방금 잡은 행이 손가락 밖으로 튄다(첫 pointermove 가
-   바로잡지만 폰에서 눈에 띈다). 배경·테두리만 바꾼다(레이아웃 불변). */
-/* 상태별 「완료」 줄(이슈 #2344 판단 35) — 접이 카드 대신 만든 순 「끝남」으로 가는 링크 한 줄. 끌기가 켜지면 놓는 자리라
-   빈 `.rows` 를 품는다 — 끄는 행이 들어오기 전엔 자리를 먹지 않는다(`.rows` 의 음수 여백이 카드 안쪽 여백을 먹는다) */
-.iss-done>a{display:flex;align-items:center;gap:8px;min-height:24px;text-decoration:none;overflow-wrap:anywhere}
-.iss-done>a>.msr{flex:none}
-.iss-done>.rows:empty{display:none}
-.rows.dnd .sect,details.dnd>summary,.iss-done.dnd>a{
-  outline:1.5px dashed var(--border);outline-offset:-2px;border-radius:8px;
-  background:var(--surface-2);
-}
 .row{
   display:flex;align-items:center;gap:10px;padding:8px 12px;
   border-top:1px solid var(--border);scroll-margin:64px 0 88px;
@@ -351,7 +331,7 @@ label.row{cursor:pointer}
 .row.bad{box-shadow:inset 3px 0 0 var(--danger)}
 .row-main{flex:1;min-width:0}
 /* 오른쪽에 **폼**이 붙는 행(판정 대기 — 이슈 #395 I2). 버튼 한두 개가 아니라
-   입력 + 버튼 짝이 통째로 붙으므로 `.quickdone` 처럼 `flex:none` 으로 못 세운다:
+   입력 + 버튼 짝이 통째로 붙으므로 `flex:none` 으로 못 세운다:
    제목이 길면 폼이 min-content 까지 눌려 라벨과 메타가 한 글자씩 세로로
    흘렀다(폰 390 실측 — 됐/다, 다/시, 2/일/전/·/커/밋/6/건).
    둘 다 **최소 폭(basis)** 을 갖고 안 맞으면 폼이 다음 줄로 내려간다. 눌린 채
@@ -368,81 +348,6 @@ label.row{cursor:pointer}
    본문이 81px 로 눌리는 것은 `.rowform` 을 통째로 뺐을 때의 값이다. */
 .row.rowform>form{flex:0 1 250px;min-width:0;margin:0}
 @media (max-width:700px){.row.rowform>form{flex-basis:100%}}
-/* 이슈 목록 판정 칸(이슈 #707). 플렉스로 세우는 이유: 라디오 셋과 「확정」이
-   인라인으로 흐르면 한글은 글자 사이 어디서나 끊겨 라벨이 「클로」/「드」로
-   갈린다. 플렉스 항목이면 **항목 사이에서만** 줄이 바뀐다. basis 가 위
-   `.row.rowform>form` 의 250 보다 넓은 이유: 그렇게 세운 이 폼의 자연 폭이
-   데스크톱 1280 실측 253px 라, 250 이면 매 행이 두 줄로 접혀 행 높이가
-   30 → 58px 이 된다(여유 13px). 세로 간격이 가로보다 좁은 것은 줄이 바뀌어도
-   한 폼으로 읽혀 옆 행의 판정 칸과 안 섞이게 하기 위해서다.
-   **지금 basis 는 내용 폭(auto)이다**(#760 G2-13) — 위 253px 은 #712 세그먼트 전환
-   전의 값이고, 세그먼트가 된 뒤 내용은 ≈200px 라 260 은 「확정」 뒤 ≈60px 을 비워
-   두고 제목 칸을 그만큼 좁혔다(1024 에서 제목 3줄). 폰은 아래 100% 가 덮으므로 이
-   값은 701px 이상에만 듣는다. 제안 선행 칩이 붙는 행은 그만큼만 자라고, ✓ 와의
-   간격(E3-8 — gap 10 + margin 34 = 44)은 그대로다. */
-.row.rowform>form.vform{display:flex;flex-wrap:wrap;align-items:center;
-  gap:6px 8px;flex-basis:auto}
-.row.rowform>form.vform label{display:inline-flex;align-items:center;gap:4px}
-/* 위 basis 는 특이도가 (0,3,1) 이라 폰의 `.row.rowform>form{flex-basis:100%}`
-   (0,2,1)까지 눌러 버린다 — 폼이 줄을 통째로 쓰게 두는 그쪽 의도를 되세운다. */
-@media (max-width:700px){.row.rowform>form.vform{flex-basis:100%}}
-/* 판정 세그먼트(이슈 #712 태스크 C 진단 5) — 라디오 셋이 가로로 펼쳐져
-   데스크탑에선 행 오른쪽을 넓게 먹고 폰 390 에선 한 줄을 통째로 썼다(실측
-   2026-09-21: 폰 행 높이 중앙 77px·최대 208px). 동그라미를 지우고 라벨끼리
-   붙여 한 덩어리로 만들면 같은 선택지가 훨씬 좁은 폭에 든다.
-   **색만으로 말하지 않는다**(이 파일 머리말 원칙) — 켜진 칸은 배경·글자색이
-   함께 뒤집혀 흑백에서도 어느 칸이 켜졌는지 보인다.
-   라디오는 지우지 않고 화면 밖으로만 보낸다(display:none 이 아니다) —
-   키보드 포커스와 폼 제출 값이 그대로 살아야 한다. */
-.vform .seg{display:inline-flex;border:1px solid var(--border);
-  border-radius:6px;overflow:hidden}
-.vform .seg label{display:inline-flex;align-items:center;padding:3px 9px;
-  font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));color:var(--muted);cursor:pointer;
-  border-left:1px solid var(--border);gap:0}
-.vform .seg label:first-child{border-left:0}
-.vform .seg input{position:absolute;width:1px;height:1px;opacity:0;
-  pointer-events:none}
-.vform .seg label:has(input:checked){background:var(--accent);
-  color:var(--accent-ink);font-weight:650}
-.vform .seg:focus-within{outline:2px solid var(--accent);outline-offset:1px}
-/* 「확정」의 **키는** 세그먼트와 같고 **결은 다르다**(사용자 피드백
-   2026-09-21, 2회차).
-   1회차: 맨 <button> 이라 위쪽 `button{font-size:16px}` 를 받아 혼자 16px 로
-   섰고, 12px 세그먼트 옆에서 글자만 큰 상자가 됐다 — 키를 맞췄다.
-   2회차: 그러면서 배경까지 세그먼트의 회색으로 맞췄더니 **셋과 확정이 통째로
-   한 덩어리**로 보였다("버튼 3개는 괜찮았는데 라디오 박스가 됐다"). 고를 것
-   셋과 **누를 것** 하나는 다른 물건이라 결이 갈려야 한다.
-   그래서 채움이 아니라 **테두리**로 낸다 — 안 고른 칸의 회색 채움과도,
-   고른 칸의 파랑 채움과도 안 겹친다. 색을 하나 더 쓰지 않고 셋과 갈린다. */
-.row.rowform>form.vform button[type=submit]{font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));
-  padding:3px 13px;border:1px solid var(--accent);border-radius:6px;
-  background:var(--surface);color:var(--accent);font-weight:700;
-  font-family:inherit;cursor:pointer;margin-left:2px}
-.row.rowform>form.vform button[type=submit]:active{
-  background:var(--accent);color:var(--accent-ink)}
-@media (max-width:700px){
-  .vform .seg label{padding:6px 11px}
-  .row.rowform>form.vform button[type=submit]{padding:6px 14px}
-}
-/* ③ 완료 ✓ 와 ⋯ 는 **늘 행의 오른쪽 끝**이다(사용자 피드백 2026-09-21).
-   판정 칸이 붙는 행에서만 그 둘이 가운데로 밀려, 같은 버튼이 행마다 다른
-   자리에 서서 눈이 매번 다시 찾아야 했다. flex `order` 로 시각 순서만
-   바꾼다 — DOM 순서를 바꾸면 `_rowmenu` JS·키보드 순회가 따라 움직인다.
-   **폰에는 걸지 않는다**: 폰은 ✓ 가 숨고 판정 칸이 제 줄로 내려가 ⋯ 가
-   이미 첫 줄 오른쪽 끝인데, 여기서 순서를 바꾸면 ⋯ 가 판정 줄 **아래**
-   셋째 줄로 밀린다. */
-@media (min-width:701px){
-  .row.rowform>form.quickdone,.row.rowform>details.rowmenu{order:1}
-}
-/* 폰의 후속 줄 한 줄 조이기(이슈 #712 태스크 C 진단 6) — `└ #373 …` 은
-   그 행의 **참조**지 제목이 아니다. 폰 390 에서 이 줄이 세 줄까지 자라, 가장
-   높은 행 여섯이 전부 여기서 36~54px 를 먹었다(실측 2026-09-21). 한 줄로
-   조이고 나머지는 줄임표 — 전문은 그 번호를 한 번 누르면 나온다. 데스크탑은
-   폭이 남아 접히는 일이 드물어 그대로 둔다. */
-@media (max-width:700px){
-  .row-tree{display:-webkit-box;-webkit-line-clamp:1;
-    -webkit-box-orient:vertical;overflow:hidden}
-}
 /* 폰 카드 머리(이슈 #695 G) — 이슈 상세 「#695 관제소 UI/…」가 알약 셋·버튼 둘에
    밀려 132px 까지 눌렸다. 접기를 허용하고 제목이 **최소 절반 이상**을 갖게
    하면 알약 하나짜리 머리는 한 줄 그대로고, 셋 넘는 것만 둘째 줄로 내려간다.
@@ -461,7 +366,6 @@ label.row{cursor:pointer}
 }
 /* 필터가 걸린 목록(web/rowfind.js 가 뿌리에 `data-wd-filtering` 을 단다)에서는 끌 수 없다 — 흐리게, 손가락 스크롤은 살린다(web/reorder.js) */
 [data-wd-filtering] .drag-h{opacity:.35;cursor:not-allowed;touch-action:pan-y}
-.drag-gap{visibility:hidden;flex:none;padding:6px 2px;display:flex}   /* 안 끌리는 예약 행(이슈 #20018) — 손잡이 폭만 비워 제목 줄을 맞춘다 */
 .row.dragging{opacity:.55;background:var(--surface-2)}
 /* 행 메뉴(⋯, 이슈 #142) — 상태 전환·고정·다음으로를 상세 없이 처리하는
    드롭다운. <details> 라 JS 없이도 열리고, 바깥 탭 닫기·하나만 열림은
@@ -497,36 +401,6 @@ label.row{cursor:pointer}
 .rowmenu .rmenu button.mi.danger{color:var(--danger)}
 /* 순서 알림 영역(#780 3d) — 화면에는 안 보이고 스크린리더가 읽는다 */
 .srlive{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-/* 보관 항목(이슈 #712 태스크 B) — 「돌아올 날」 라벨 + 기간 고르기 +
-   「보관」 버튼이 **한 항목**이다. 날짜 상자 하나만 두었더니 그 값이 마감인지
-   시작일인지 안 읽혔다(사용자 피드백 2026-09-21) — 라벨이 무엇인지 말하고,
-   고르는 값은 「1달 뒤 · 10/21」처럼 **기간과 날짜를 같이** 보여 준다.
-   세로로 쌓는 이유: 옆에 두면 메뉴 폭이 두 배가 되고 폰에서 메뉴가 화면
-   밖으로 밀린다.
-   **`font-size` 를 여기서 줄이지 마라**(머지 전 리뷰 I5) — 기반 규칙이
-   `select` 에 16px 를 주면서 "16px 미만이면 iOS 사파리가 포커스 때 화면을
-   확대한다"고 못박아 뒀는데, 이 선택자는 특이도가 높아 그것을 이긴다.
-   한 번 13px 로 내렸다가 되돌렸다. 폭은 `min-width` 가 쥔다. */
-.rowmenu .rmenu form.miarch{display:flex;flex-direction:column;gap:2px;
-  padding:6px 12px 8px}
-.rowmenu .rmenu form.miarch .miarch-lab{color:var(--muted);font-size:calc(11px * var(--uz, 1));
-  line-height:calc(16px * var(--uz, 1))}
-.rowmenu .rmenu form.miarch select{width:100%;min-width:160px;
-  margin:0 0 4px;padding:6px 10px}
-.rowmenu .rmenu form.miarch button.mi{padding:8px 0;justify-content:center;
-  background:var(--surface-2)}
-/* 폰 폭에선 한 탭 완료 버튼을 접는다 — 행에 버튼 둘이면 390px 에서 제목이
-   줄바꿈돼 행이 자란다(실측 964→1083). 완료·되돌리기는 ⋯ 메뉴의
-   완료로/열림으로가 대신한다. 데스크톱은 폭이 남아 둘 다 산다. */
-@media (max-width:700px){.row form.quickdone{display:none}}
-/* 데스크톱 완료 버튼은 44×44(이슈 #240 E3-8 — 종전 36×40) 이고 본문(행 링크)과 44px
-   간격을 둔다(`.row` gap 10 + margin 34). 손잡이는 행 왼쪽 끝이라 멀다. 새 폼이
-   아니라 기존 폼을 키운 것 — `_carry_decisions` 409 confirm 되묻기는 그대로. */
-/* `.row.rowform>form`(0,2,1) 과 특이도가 같아 문서 순서로만 이기고 있었다 —
-   판정 칸이 붙은 행(이슈 #707)에는 이 폼이 형제로 함께 서므로 명시 선택자로
-   못 박는다. 빠른완료는 자라지도 눌리지도 않는 고정 버튼이다. */
-.row form.quickdone,.row.rowform>form.quickdone{flex:none;margin-left:34px}
-.row form.quickdone .btn{min-width:44px;min-height:44px;padding:9px 0}
 /* 로그 행의 연필(이슈 #142) — row-detail 글자보다 표적을 키운다(.row-detail a
    와 같은 이유). */
 a.logedit{flex:none;color:var(--muted);padding:8px;display:flex;
@@ -561,8 +435,7 @@ a.logedit{flex:none;color:var(--muted);padding:8px;display:flex;
 .talkline{display:flex;gap:6px;align-items:baseline;margin-top:2px}
 .talkline>:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .talkline .who{flex:none;font-weight:650;color:var(--text);opacity:.65}
-.row-tree{font-size:calc(12.5px * var(--uz, 1));word-break:break-word}
-/* 이슈 트리 들여쓰기(펼친 목록·계보 카드) — 깊이만큼 왼쪽 가이드선 */
+/* 이슈 트리 들여쓰기(계보 카드) — 깊이만큼 왼쪽 가이드선 */
 .row.d1{padding-left:26px}.row.d2{padding-left:40px}
 .row.d3{padding-left:54px}.row.d4{padding-left:68px}
 .row.d1>.row-main,.row.d2>.row-main,.row.d3>.row-main,.row.d4>.row-main{
@@ -618,8 +491,6 @@ a.logedit{flex:none;color:var(--muted);padding:8px;display:flex;
 .wk-sec a .m-id{color:var(--accent)}
 .wk-sec .row.cur{background:var(--surface-2);box-shadow:inset 2px 0 0 var(--accent)}
 .wk-sec .row.cur .row-name{font-weight:600}
-.wk-tree{margin:0}
-.wk-tree>.rows{margin:0 -12px}
 .wk-fail{margin:8px 0;word-break:keep-all}
 .wk-fail .cs-retry{margin:8px 0 0}
 .wk-why>summary{display:flex;align-items:center;min-height:32px;font-size:calc(12px * var(--uz, 1));color:var(--muted);cursor:pointer}
@@ -1429,6 +1300,8 @@ button.fabact{cursor:pointer}
 .fabhere,.fabsech,.fabsrch,.secbtn{display:none}
 /* 「앱 설정」 칸(이슈 #20594) — 관제소 앱 안에서만 선다(web/appbridge.js 가 `hidden` 을 푼다). `.fabact` 의 flex 가 `hidden` 을 이기지 않게 한다 */
 .fabapp[hidden]{display:none}
+/* 「폰 녹음」(이슈 #20594 판 4) — 관제소 앱 안인데 녹음을 안 쓰면(`html.wd-norec`, web/appbridge.js) 메뉴·메뉴 시트·검색·하단 탭의 길을 모두 뺀다 */
+html.wd-norec a[href$="/app/rec"]{display:none !important}
 /* 어느 관제소인가(이슈 #20594 판 2) — 관제소 앱이 이은 곳이 둘 이상일 때만 머리 첫 줄 오른쪽 끝에 서는 이름표(web/appbridge.js 가 `hidden` 을 푼다).
    누르는 것이 아니고 머리 높이를 안 늘린다: `flex:1 1 0` 이라 줄바꿈을 정할 때 폭이 0 으로 셈해져(제목·칩·탭이 이미 찬 줄에서도 이 이름표 때문에 줄이
    안 갈린다) 남은 자리만큼만(여덟 자 폭 92px 까지) 서고, 남은 자리가 없으면 폭 0 이라 안 보인다. 글은 오른쪽에 붙이고 모자라면 말줄임한다 */
@@ -1616,15 +1489,6 @@ form input[type=checkbox]{width:auto;margin-top:0}
   .chips.scrollx::-webkit-scrollbar{display:none}
   .chips.scrollx .chip{flex:none}
 }
-/* 칩 접이(이슈 #189 10항) — 태그·프로젝트 칩 벽이 목록을 밀어내지 않게
-   summary 를 칩 한 개로 세운다. ▶ 기본 마커는 chip 모양을 깨서 지운다
-   (display:inline-flex 가 표준 마커를, ::-webkit- 이 사파리 마커를 각각 끈다). */
-.chipfold{margin-bottom:8px}
-.chipfold>summary{display:inline-flex;align-items:center;gap:4px;
-  cursor:pointer;user-select:none}
-.chipfold>summary::-webkit-details-marker{display:none}
-.chipfold[open]>summary{color:var(--text);border-color:var(--muted)}
-.chipfold>.chips{margin:6px 0 0}
 /* 자유 답변 한 줄 — `.searchbar` 와 같은 모양(입력이 늘고 버튼은 제 몫만
    차지). 이름을 따로 두는 이유는 `.searchbar` 가 화면 머리 전용이라서다.
    타입 칸을 붙이는 이유: 위 `.btns input[type=text]`(0,2,1)가 `.dfree input`
@@ -2600,9 +2464,6 @@ code{
      `label.btn`·`a.btn` 의 gap 과 같은 관용구다. */
   .chip,button.pill,a.pill{display:inline-flex;align-items:center;
     justify-content:center;gap:4px}
-  /* 판정 칸(세그먼트 셋 + 「확정」)도 44px(#760 G1-18) — 30~32px 칸이 틈 없이 붙어
-     옆 칸을 누르기 쉬웠고, 「확정」은 누르는 즉시 판정을 바꾼다. 행이 그만큼(12~14px) 커진다. */
-  .vform .seg label,.row.rowform>form.vform button[type=submit]{min-height:44px}
   /* 상세줄 인라인 링크(E3-24, α 잔여) — 폰에서 39×14 였다. inline-block 으로
      세워 위아래 6px·좌우 3px 을 탭 영역에 보태고 음수 margin 으로 줄 높이는
      거의 그대로(+4px) 둔다. 44px 까지 키우지 않는 이유: 그만큼 겹치면 바로
@@ -2960,7 +2821,7 @@ a.hit.row:hover .ln{background:var(--surface-2)}
 .crumbs{font-size:calc(13px * var(--uz, 1));overflow-wrap:anywhere}   /* break-all 이 아니다 — `code{}` 주석(#760 G4-15) */
 /* 파일 머리 링크 줄(#717 19회차 — GitHub 파일 머리 꼴 세 무리, codeview.blob_head): 왼쪽 보기 토글 ·
    가운데 이 파일의 다른 화면 · 오른쪽 파일 도구. 무리는 줄을 바꿔 가며 서고(폰 390 가로 넘침 0) 오른쪽
-   무리는 남는 폭 끝으로 민다. 토글은 `.vform .seg` 와 같은 결 — 켜진 칸은 배경·글자색이 함께 뒤집힌다
+   무리는 남는 폭 끝으로 민다. 토글은 세그먼트 결 — 켜진 칸은 배경·글자색이 함께 뒤집힌다
    (색만으로 말하지 않는다). 하위 화면의 지금 칸(aria-current=page)은 굵게 + 밑줄 없이. */
 .acts{font-size:calc(13px * var(--uz, 1));margin:8px 0 0;display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px}
 .acts .seg{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden}
@@ -3077,7 +2938,7 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
   .top{--tl:0px;--tr:0px}
   /* 본문의 걷은 손잡이(이슈 #20111 판 4) — 이슈 목록 ⋯ 처럼 본문 머리에 선 손잡이도 `data-pc` 를 달면 걷고 「이 화면」 칸이 대신
      누른다. 「이 화면」이 없는 패널·칸에서는 걷지 않는다. 스크립트가 없으면 그 화면의 `noscript` 가 되살린다. 감춘 ⋯ 의 판 자리는
-     이슈 목록 도구줄 절(아래 「⋯ 는 나눔 단추와 같은 테두리」 뒤)에 있다. */
+     이슈 목록 도구줄 절(아래 「⋯ 는 「새 이슈」 바로 왼쪽」 뒤)에 있다. */
   body:not(.nochrome,.slot) [data-pc]{display:none}
   /* 최근 칩도 여기서만 걷는다 — 시트 맨 위 「최근」 줄이 대신한다. 767px 이하 마우스 창까지 걷으면 시트가 없어 최근 화면으로
      가는 자리가 통째로 사라진다(리뷰 Minor 1). */
@@ -3225,7 +3086,6 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
   .sd-body .sd-m .why{color:var(--text)}
   .sd-acts{display:flex;flex-direction:column;gap:8px;margin:4px 0 12px}
   .sd-acts form{margin:0}
-  .sd-acts form>.miarch-lab{display:block;font-size:calc(12px * var(--uz, 1));color:var(--muted);margin-bottom:4px}
   .sd-acts .sd-b{display:flex;align-items:center;gap:8px;width:100%;min-height:48px;
     box-sizing:border-box;padding:0 16px;border:0;border-radius:10px;background:var(--surface-2);color:var(--text);
     font:600 calc(14px * var(--uz, 1)) system-ui,-apple-system,sans-serif;text-align:left;text-decoration:none;cursor:pointer}
@@ -3485,10 +3345,8 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
   .btns>.btn,.btns>.btn:not(.wide){flex:none}
   .btn.sm{min-height:28px;padding:3px 9px;font-size:calc(12.5px * var(--uz, 1));border-radius:6px}
   .btn .msr{font-size:calc(17px * var(--uz, 1))}
-  /* 화면별로 padding 9px 을 다시 준 자리(검색 띠·직접 답·코드 찾기 띠)와 행의 「빠른 완료」 정사각
-     44px 도 같은 줄에 세운다 — 특이도가 높아 위 맨 `.btn` 이 못 덮는다 */
+  /* 화면별로 padding 9px 을 다시 준 자리(검색 띠·직접 답·코드 찾기 띠)도 같은 줄에 세운다 — 특이도가 높아 위 맨 `.btn` 이 못 덮는다 */
   .searchbar .btn,.dfree .btn,.codefind .cb-main .btn,.codebar .btn{padding:5px 12px}
-  .row form.quickdone .btn{min-width:32px;min-height:32px;padding:0 6px}
   /* 검색 띠의 칸은 공통 `form input{margin-top:7px}` 를 받아 7px 내려앉고, 띠가 늘어난 높이(41px)로
      옆 버튼을 끌어올렸다 — 띠 안에선 칸과 버튼의 윗선이 같다 */
   .searchbar input{margin-top:0}
@@ -3568,7 +3426,7 @@ dialog.keyhelp a{text-decoration:none}
 dialog.keyhelp a:hover{text-decoration:underline}
 @media (max-width:767px){dialog.keyhelp section>p,dialog.keyhelp details>p{grid-template-columns:112px minmax(0,1fr)}}
 /* 이슈 상세 2단(#1080, 계획서 #1055 §3.5 B, 시안 issue-detail-2col.html). 머리(꼬리 줄·⋯ 는 `web/idhead.css`, #2309) →
-   왼쪽 읽고 답하는 절 / 오른쪽 설정과 관계. 1000px 이상에서만 2단이고, 그 아래는 본문 쪽이 먼저 선다. */
+   답할 결정, 리포트, 기록, 본문, 옆 칸(설정과 관계) 차례의 한 줄이다. 넓은 창의 칸 나눔은 `web/idinfo.css` 다(#20621). */
 .id-hrow{display:flex;align-items:flex-start;gap:8px}
 .id-hrow>.card-title{flex:1;min-width:0}
 .id-head .card-title{font-size:calc(18px * var(--uz, 1));line-height:1.35;font-weight:700}
@@ -3580,14 +3438,7 @@ dialog.keyhelp a:hover{text-decoration:underline}
 .id-hacts .btn.icon[aria-pressed="true"]{background:var(--sel-bg);border-color:var(--accent)}
 .id-hacts .btn.icon[aria-pressed="true"]>.msr{color:var(--accent)}
 .id-head>.meta{margin:4px 0 0}
-.id-grid{display:block}
 .id-main,.id-side{min-width:0}
-/* 「이 판의 문서」 칸(#1331 결정 24)의 접이 머리만 링크 색 — 회색 글 한 줄로는 누르는 것으로 안 보였다(시안 리뷰).
-   접이 표식·크기·여백은 셸 `details.fold-inline` 그대로다. 특이도 (0,2,2) 로 셸 규칙(0,1,2)을 이긴다. */
-.issue-docs details.fold-inline>summary{color:var(--accent)}
-@media (min-width:1000px){
-  .id-grid{display:grid;grid-template-columns:minmax(0,7fr) minmax(280px,3fr);gap:16px;align-items:start}
-}
 /* 설정 블록 — 값 한 줄이 접이 하나다. 펴면 그 칸 하나짜리 폼(`/issues/<id>/set`)이 나온다. */
 .sblk.kv{background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:4px 12px 6px;
   margin-bottom:8px;font-size:calc(13px * var(--uz, 1))}
@@ -3619,15 +3470,13 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
 .kvform .btns{margin-top:6px;justify-content:flex-start}
 /* 사이드바 안 카드는 폭이 좁으니 머리를 줄인다 */
 .id-side>.card{margin-bottom:8px}
-/* 요건 카드(이슈 #1556, 시안 r2 decisions.md) — 요건 카드·달린 이슈 카드(`.card.rq`), 지정 제안 줄(`.rq-line`), 계보 카드
-   입구(`.rq-entry`). 새 색 값은 없다(셸 토큰만). 글자 13·12, 굵기 400·700, 여백 4의 배수. 줄 높이는 마우스 32·터치 48,
+/* 요건(이슈 #1556, 시안 r2 decisions.md) — 요건 줄의 접이 속(`.rq`), 지정 제안 줄(`.rq-line`), 「관계 고치기」의 요건 폼
+   (`.rq-entry`). 자리는 이슈 상세의 관계 칸이다(web/idinfo.css). 새 색 값은 없다(셸 토큰만). 글자 13·12, 굵기 400·700, 여백 4의 배수. 줄 높이는 마우스 32·터치 48,
    표적은 마우스 32·터치 44. 물음은 데스크톱 2줄·700px 이하 3줄로 접는다. 접이 표식은 셸 `expand_more` 그대로, 움직임은 없다. */
 .rq,.rq-line,.rq-entry{--rq-row:32px;--rq-tap:32px;--rq-clamp:2}
 @media (pointer:coarse){.rq,.rq-line,.rq-entry{--rq-row:48px;--rq-tap:44px}}
 @media (max-width:700px){.rq{--rq-clamp:3}}
 .rq{font-size:calc(13px * var(--uz, 1));line-height:1.5;letter-spacing:0;word-break:keep-all;overflow-wrap:anywhere}
-.card.rq{padding:12px}
-.rq .card-head{margin-bottom:4px}
 .rq a{text-decoration:none}
 .rq a:hover{text-decoration:underline}
 .rq .n{font-variant-numeric:tabular-nums;font-weight:400}
@@ -3702,11 +3551,6 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
 .rq-tag.off{color:var(--muted);font-weight:400}
 .rq-foot{border-top:1px solid var(--border);margin:8px -12px 0;padding:4px 12px 0}
 .rq-cli{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-height:var(--rq-tap);margin:0;color:var(--text)}
-.rq-reqlink{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:8px;align-items:start;min-height:var(--rq-row);
-  padding:4px 0;color:var(--text);font-weight:700}
-.rq-reqlink .no{color:var(--accent);font-variant-numeric:tabular-nums}
-.rq-reqlink .tx{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
-.rq-move{margin-top:8px}
 .rq-line{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 8px;padding:8px 12px;font-size:calc(13px * var(--uz, 1));line-height:1.5;
   background:var(--surface);border:1px solid var(--border);border-radius:12px;word-break:keep-all;overflow-wrap:anywhere}
 .rq-line>.msr{color:var(--muted)}
@@ -3719,8 +3563,6 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
 .rq-cands li .tx{flex:1 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .rq-cands li a{flex:none;font-variant-numeric:tabular-nums;text-decoration:none}
 .rq-cands li.rq-more{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
-.rq-entry>summary{min-height:var(--rq-row)}
-.rq-chip .msr{font-size:calc(16px * var(--uz, 1))}
 /* 작성칸 — 라디오 셋이 탭이다(JS 없음). 라디오는 눈에서만 숨기고 포커스·방향키는 그대로 받는다. */
 /* overflow 는 clip — 둥근 모서리는 자르되 스크롤 상자를 만들지 않는다. hidden 이면 안에 든 세션 대화 붙박이(sticky)가
    composer 를 기준으로 잡혀 화면 아래·하단 탭 위에 안 붙는다(이슈 #2112 Task 11 실측). flow-root 는 hidden 이 만들던 블록 서식 문맥 */
@@ -4142,12 +3984,7 @@ nav.faces .tk-tabslot .st{display:inline-flex;align-items:center}
 nav.faces .tk-tabslot .dot{display:block;width:7px;height:7px;margin-left:5px;border-radius:50%;background:var(--muted)}
 nav.faces .tk-tabslot .st.ok .dot{background:var(--ok)}
 nav.faces .tk-tabslot .st.warn .dot{background:var(--warn)}
-/* 칩 — 상세 머리의 표지 줄(`.id-marks`) */
-.id-marks>.ichip{flex:none;display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border:1px solid var(--border);
-  border-radius:999px;background:var(--surface);font-size:calc(12px * var(--uz, 1));color:var(--text);text-decoration:none;white-space:nowrap}
-.id-marks>.ichip .k{color:var(--muted)}
-@media (pointer:coarse){.id-marks>.ichip{min-height:44px}}
-/* 폰 — 머리는 두 줄이다: 제목과 ⋯, 면 전환과 오른쪽 끝의 단추들(#2309). 설정 블록은 평소 숨었다가 꼬리 줄 끝의 「설정」을 누르면(`#iset:target`) 아래 시트로 뜬다. 닫기는 다른 앵커로 간다. */
+/* 폰 — 머리는 두 줄이다: 제목과 ⋯, 면 전환과 오른쪽 끝의 단추들(#2309) */
 @media (max-width:700px){
   .id-hrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 8px;align-items:center}
   .id-hrow>.card-title{grid-area:1/1/2/3}
@@ -4156,6 +3993,10 @@ nav.faces .tk-tabslot .st.warn .dot{background:var(--warn)}
   .id-hrow>.id-hacts{grid-area:2/2/3/4}
   .id-hacts .btn.sm{padding:4px 8px}      /* 폭 360 에서 「완료·편집·고정 해제」가 한 줄에 든다 */
   .id-head .card-title{font-size:calc(17px * var(--uz, 1))}
+}
+/* 폰(#20621 결정 19) — 설정 블록은 평소 숨었다가 꼬리 줄 끝의 「설정」을 누르면(`#iset:target`) 아래 시트로 뜬다. 닫기는 다른 앵커로 간다.
+   좁은 마우스 창에서는 페이지 끝에 보통 칸으로 선다 */
+@media (max-width:1179px) and (pointer:coarse){
   #iset{display:none}
   #iset:target{display:block;position:fixed;left:0;right:0;bottom:0;z-index:70;max-height:80vh;overflow:auto;
     margin:0;border-radius:14px 14px 0 0;padding:6px 14px calc(14px + env(safe-area-inset-bottom));
@@ -4171,8 +4012,8 @@ nav.faces .tk-tabslot .st.warn .dot{background:var(--warn)}
 }
 /* 시간순 기록(이슈 #1081, 계획서 #1055 §5.3, 시안 issue-detail-2col.html 의 `.tl` 덧칠을 옮겼다) — 세로선
    하나(`.tl::before`)에 사건 항목(`.tli`)이 선다. 왼쪽 동그라미(`.ic`)가 종류, 오른쪽(`.tx`)이 글이다.
-   상자 사건(결정 물음, 회차 시작, 리포트)은 `.boxed` + `.tcard`, 기계 줄은 작은 `.sys`. 색은 셸 토큰만 쓴다. */
-.tlsec{margin-top:4px}
+   상자 사건(결정 물음, 회차 시작, 리포트)은 `.boxed` + `.tcard`, 기계 줄은 작은 `.sys`. 색은 셸 토큰만 쓴다.
+   이 꼴은 작업 흐름 동작 판의 것이다 — 이슈 상세의 기록은 web/idinfo.css 가 다시 그린다(이슈 #20621). */
 .tl{position:relative;margin:4px 0 0;padding:0}
 .tl::before{content:"";position:absolute;left:19px;top:0;bottom:0;width:2px;background:var(--border)}
 .tli{position:relative;display:flex;align-items:flex-start;gap:8px;padding:5px 0;scroll-margin:64px 0 88px}
@@ -4231,16 +4072,6 @@ details.tdq[open]>summary>span{white-space:normal}
 .tcl{padding:2px 0 0}
 .tcl .tsub{display:inline!important;margin-left:6px}
 details.tclmore>summary{padding:2px 0}
-/* 이전 기록 접기 — 「이전 기록 N건」 띠. 펴면 접혔던 항목이 같은 세로선 위에 그대로 선다. */
-details.tlmore>summary{list-style:none;cursor:pointer;display:flex;justify-content:center;margin:6px 0 6px 40px;
-  padding:10px 0;border-top:1px dashed var(--border);border-bottom:1px dashed var(--border);
-  background:repeating-linear-gradient(-45deg,transparent 0 6px,color-mix(in srgb,var(--border) 45%,transparent) 6px 7px)}
-details.tlmore>summary::-webkit-details-marker{display:none}
-details.tlmore>summary .tlbtn{display:inline-flex;align-items:center;flex-wrap:wrap;justify-content:center;gap:2px 6px;
-  max-width:calc(100% - 16px);padding:5px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);
-  font-size:calc(13px * var(--uz, 1));font-weight:600;color:var(--text)}
-details.tlmore>summary .why{color:var(--muted);font-weight:500;font-size:calc(12px * var(--uz, 1))}
-details.tlmore[open]>summary{margin-bottom:2px}
 .tlnote{margin:4px 0 0 48px}
 /* 날짜 띠 — 날짜가 바뀌는 자리에 한 줄. 줄 끝 시각은 `HH:MM` 만 낸다. */
 .tlday{position:relative;z-index:1;margin:6px 0 2px 48px;font-size:calc(12px * var(--uz, 1));font-weight:700;color:var(--muted)}
@@ -4248,14 +4079,11 @@ details.tlmore[open]>summary{margin-bottom:2px}
   .tl::before{left:15px}
   .tli>.ic{width:32px}
   .tli>.ic>span{width:24px;height:24px}
-  details.tlmore>summary{margin-left:32px}
-  details.tlmore>summary .why{display:none}
   details.tdq>summary{grid-template-columns:52px minmax(0,40%) minmax(0,1fr)}
   .tdq-b{padding-left:0}
   .tlnote,.tlday{margin-left:40px}
 }
 @media (pointer:coarse){
-  details.tlmore>summary .tlbtn{min-height:44px}
   details.tdq>summary{min-height:44px;align-items:center}
 }
 /* 작업 흐름 단계 표시(이슈 #1082, spec 1055 §3.3 고리 계열 9) — flow_view.ring(옛 「지금」 고정 행)·big_cells(동작 판 「이번 회차가 한 일」).
@@ -4311,9 +4139,8 @@ details.tlmore[open]>summary{margin-bottom:2px}
 @media (prefers-reduced-motion: reduce){.wf-cx{animation:none}}
 /* 작업 흐름 목록(이슈 #1082 태스크 5) — flow_view.render_list. 시안 mockup.css 2절(행 배치)과 5절 .lite(글자 규칙 1~5:
    제목 13px 보통 굵기, 상태 글 11.5px, 굵기와 색은 「내 차례」 상태 글에만, 폰은 비용·걸린 시간을 숨긴다). */
-/* 이슈 화면 도구줄(이슈 #2344, #2280 판단 10·48·88) — flow_view.toolbar: 나눔 단추(보기) · ⋯ · 거르기 칸. 데스크톱은 한 줄
-   (단추는 글 폭, 칸 32px), 폰·터치는 단추가 폭 전부(칸마다 44px 높이)이고 거르기 칸이 둘째 줄 전부다. 나눔 단추는 칩 줄
-   (`.chips[data-tabs] a.chip` — 키 층 ← →)이라 셸 칩 모양을 여기서 덮는다. */
+/* 이슈 화면 도구줄(이슈 #2344 → #20619, #2280 판단 10·48·88) — flow_view.toolbar: 짜임 단추 · 거르기 칸 · ⋯ · 「새 이슈」. 데스크톱은 한 줄,
+   폰·터치의 단추는 44px 다. `.wf-seg`(`ui.view_bar` 의 나눔 단추 칩 줄 — 키 층 ← →)는 셸 칩 모양을 여기서 덮는다. */
 .wf-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px}
 /* 도구 줄 높이도 행 높이를 따른다(이슈 #20317 판단 41) — 오늘 높이는 그 안 32px 칸이다(터치·좁은 창은 칸이 44px 라 그 높이 그대로).
    빈 줄(일정 화면에 보기도 ⋯ 도 없을 때)은 오늘처럼 높이 0 이다 */
@@ -4327,11 +4154,49 @@ details.tlmore[open]>summary{margin-bottom:2px}
 .wf-seg>.chip:first-child{border-left:0}
 .wf-seg>.chip.on{background:var(--sel-bg);color:var(--text);border-color:var(--control-border);font-weight:600}
 .wf-seg>.chip:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-/* ⋯ 는 나눔 단추와 같은 테두리의 아이콘 단추 — 마우스 32px, 폰·터치 44px(아래 블록) */
+/* ⋯ 는 테두리를 두른 아이콘 단추 — 마우스 32px, 폰·터치 44px(아래 블록) */
 .wf-bar>.wf-tools>summary{min-width:32px;min-height:32px;box-sizing:border-box;border:1px solid var(--control-border);
   border-radius:8px;background:var(--surface);color:var(--text)}
 .wf-bar>.wf-tools>summary .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
-.wf-bar>.wf-tools .rmenu{left:0;right:auto;min-width:200px}
+.wf-bar>.wf-tools{margin-left:auto}                   /* ⋯ 는 「새 이슈」 바로 왼쪽 — 탭마다 같은 자리(이슈 #20619) */
+.wf-bar>.wf-tools~.ni-new{margin-left:0}
+.wf-bar>.wf-tools .rmenu{left:auto;right:0;min-width:200px}
+/* 짜임 단추(이슈 #20619) — 보기 칸 뒤. 마우스는 아이콘과 지금 이름(32px), 폰·터치는 44px 아이콘(아래 블록) */
+:is(.wf-bar,.wf-ctl)>.wf-lay>summary{display:flex;align-items:center;justify-content:center;gap:6px;min-height:32px;box-sizing:border-box;padding:0 12px;
+  list-style:none;cursor:pointer;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);
+  font-size:calc(14px * var(--uz, 1));font-weight:400;white-space:nowrap}
+:is(.wf-bar,.wf-ctl)>.wf-lay>summary .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
+:is(.wf-bar,.wf-ctl)>.wf-lay .rmenu{left:0;right:auto;min-width:260px}
+/* 메뉴 줄 — 왼쪽 체크(지금 것만), 이름과 한 줄 설명. 좁은 창에서는 설명이 줄을 바꾼다 */
+.rowmenu.wf-lay .rmenu button.mi{gap:8px;white-space:normal}
+.rowmenu.wf-lay .rmenu button.mi>.msr{font-size:calc(18px * var(--uz, 1))}
+.rowmenu.wf-lay .rmenu button.mi[aria-checked="false"]>.msr{visibility:hidden}
+.wf-lay-t{display:flex;flex-direction:column;min-width:0}
+.wf-lay-t b{font-weight:600}
+.wf-lay-t small{font-size:calc(12px * var(--uz, 1));line-height:calc(16px * var(--uz, 1));font-weight:400;color:var(--muted)}
+/* 필터 접기(이슈 #20619 §4) — 폰(터치)만 칸을 44px 단추 뒤로 접는다(단추의 `aria-expanded=false` 면 도구 줄의 칸을 감춘다). 단추는
+   `web/barlift.js` 가 머리의 보는 저장소 이름표 줄(`.top>.wf-ctl`)로 올리고, 이름표가 없는 문서에서는 도구 줄에 선다.
+   데스크톱 칸은 320px 까지다 — 공용 `.fbox-line>.fbox`(480px)는 다른 화면이 쓰니 이 도구 줄만 덮는다 */
+.wf-bar>.wf-find{display:none}
+@media (pointer:fine) and (min-width:1180px){.wf-bar>.fbox-line>.fbox{flex:0 1 320px}}
+@media (max-width:1179px) and (pointer:coarse){
+  :is(.wf-bar,.wf-ctl)>.wf-find{display:flex;flex:none;align-items:center;justify-content:center;box-sizing:border-box;width:44px;min-height:44px;margin:0 0 0 auto;
+    padding:0;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);cursor:pointer}
+  :is(.wf-bar,.wf-ctl)>.wf-find>.msr{font-size:calc(20px * var(--uz, 1))}
+  :is(.wf-bar,.wf-ctl)>.wf-find[aria-expanded=true]{background:var(--sel-bg);border-color:var(--accent)}
+  :is(.wf-bar,.wf-ctl)>.wf-find[aria-expanded=true]>.msr{color:var(--accent)}
+  body:has([data-wf-find][aria-expanded=false]) .wf-bar>.fbox-line{display:none}
+  .wf-bar>.wf-lay{margin-left:auto}
+  .wf-bar>.wf-lay~.wf-find{margin-left:0}
+  /* 올린 단추 — 이름표 줄 오른쪽 끝. 탭 줄은 제 줄을 갖고, 비운 도구 줄은 높이를 안 차지한다(필터를 펴면 칸만 선다) */
+  .top>.wf-ctl{display:flex;flex:none;align-items:center;align-self:center;gap:8px;margin-left:auto}
+  .top:has(>.wf-ctl)>.wf-tabs{flex-basis:100%}
+  .wf-bar.wf-lifted:not(:empty){min-height:0;margin:0}
+  .wf-bar.wf-lifted>.fbox-line{margin-bottom:12px}
+  /* 걷은 ⋯ 는 자리를 안 차지한다(판은 고정 위치로 뜬다). 「이 화면」에 이미 있는 「맡길 거리」 줄은 폰 판에서 뺀다 */
+  body:not(.nochrome,.slot) .wf-bar>.wf-tools:has(>summary[data-pc]){position:absolute;margin:0}
+  body:not(.nochrome,.slot) .wf-tools .rmenu>a[data-in-acts]{display:none}
+}
 /* 「행 읽는 법」 접이 손잡이 — 옆 항목(a.mi)과 같은 꼴. summary 라 위 a.mi·button.mi 규칙이 닿지 않는다 */
 .rowmenu .rmenu summary.mi{display:flex;align-items:center;gap:6px;padding:10px 12px;border-radius:8px;list-style:none;
   font-size:calc(13.5px * var(--uz, 1));font-weight:600;color:var(--text);white-space:nowrap;cursor:pointer}
@@ -4349,7 +4214,9 @@ details.tlmore[open]>summary{margin-bottom:2px}
   .wf-bar>.wf-seg{flex:1 1 0;min-width:0}
   .wf-seg>.chip{flex:1 1 0;min-width:0;min-height:44px;padding:0 8px}
   .wf-bar>.wf-tools>summary{min-width:44px;min-height:44px}
-  .wf-bar>.wf-tools .rmenu{left:auto;right:0}
+  :is(.wf-bar,.wf-ctl)>.wf-lay>summary{width:44px;min-height:44px;padding:0}
+  .wf-lay-name{display:none}
+  :is(.wf-bar,.wf-ctl)>.wf-lay .rmenu{left:auto;right:0}
   .wf-bar>.fbox{flex:1 1 100%;max-width:none}
   .wf-bar>.fbox-line{flex:1 1 100%}
   .rowmenu .rmenu summary.mi{min-height:44px}
@@ -4467,16 +4334,16 @@ p.pgl.pgl{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
 .fbox-zero[hidden],[data-wd-fhide][hidden]{display:none}
 ::highlight(wd-filter){background-color:var(--mark-bg);color:var(--text)}
 /* 화면 거르기(issuefind.js)가 숨긴 행 — 행은 grid·flex 라 [hidden] 기본 규칙을 이긴다 */
-.wf-row[hidden],.wf-fold[hidden],.iss-list .row[hidden]{display:none}
+.wf-row[hidden],.wf-fold[hidden]{display:none}
 /* 판 4 네 목록(배치 타일·회의록 행·알림 묶음과 행·세션 행과 묶음)의 거른 행 — 같은 까닭 */
 .tilegrid>[data-title][hidden],[data-wd-meets] .row[hidden],[data-wd-nlist] [data-title][hidden],
 #sl .sl-item[hidden],#sl .sl-grp[hidden]{display:none}
-/* 거를 때 맨 앞 길잡이 줄(판단 41) — 「검색 창에서 더 찾기 — 「…」」. 목록 카드와 같은 상자에 링크 한 줄 */
+/* 거를 때 맨 앞 길잡이 줄(판단 41) — 「통합 검색에서 더 찾기 — 「…」」. 목록 카드와 같은 상자에 링크 한 줄 */
 .wf-guides{margin:0 0 4px;background:var(--surface);border:1px solid var(--border);border-radius:11px;box-shadow:var(--shadow)}
 .wf-guide{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 12px;font-size:calc(13.5px * var(--uz, 1));text-decoration:none;
   overflow-wrap:anywhere}
 .wf-guide>.msr{flex:none;font-size:calc(18px * var(--uz, 1))}
-/* 차례별은 길잡이가 두 줄(「끝난 이슈까지 만든 순에서 보기」·「검색 창에서 더 찾기」, 판단 41)이고, 대기 카드 끝 「대기 n건 모두」 줄(판단
+/* 차례별은 길잡이가 두 줄(「끝난 이슈까지 만든 순에서 보기」·「통합 검색에서 더 찾기」, 판단 41)이고, 대기 카드 끝 「대기 n건 모두」 줄(판단
    40)도 같은 줄 꼴이다 — 줄 사이 금. flex 가 [hidden] 기본 규칙을 이겨 숨김을 따로 건다 */
 .wf-guide+.wf-guide,.wf-bl>.wf-guide{border-top:1px solid var(--border)}
 .wf-guide[hidden],.wf-guide [hidden]{display:none}
@@ -4537,10 +4404,15 @@ p.pgl.pgl{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
 .mv-rows>.mv-day:first-child{border-top:0}
 .mv-dn{font-weight:400;font-variant-numeric:tabular-nums}
 .mv-row{min-height:max(min(var(--rowfloor, 24px), 40px), calc(40px * var(--uz, 1)));border-top:1px solid var(--border);color:var(--text);text-decoration:none}
-.mv-day+.mv-row{border-top:0}
+.mv-day+.mv-line>.mv-row{border-top:0}
 .mv-row:hover{background:var(--surface-2)}
 .mv-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.mv-rows>.mv-row:last-child{border-radius:0 0 8px 8px}
+.mv-rows>.mv-line:last-child>.mv-row{border-radius:0 0 8px 8px}
+/* 행이 링크라 ⋯ 는 감싸는 칸 안의 형제다(이슈 #20619). 데스크톱은 표 끝에 32px 열 하나만큼 비운다 — 열 머리도 같다 */
+.mv-line{position:relative}
+.mv-line:has(>.mv-row[hidden]){display:none}
+.mv-th,.mv-line>.mv-row{padding-right:52px}
+.mv-line>.rowmenu.ra{right:8px}
 .mv-ic{display:flex;align-items:center}
 .mv-ic .msr{font-size:calc(18px * var(--uz, 1))}
 .mv-acc{color:var(--accent)}
@@ -4585,6 +4457,10 @@ p.pgl.pgl{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
 }
 @media (max-width:1179px) and (pointer:coarse){
   .mv-row{min-height:max(var(--rowfloor, 24px), calc(64px * var(--uz, 1)))}
+  .mv-line>.mv-row{padding-right:12px}      /* 폰은 ⋯ 가 둘째 줄 끝이라 제목이 안 준다 */
+  .mv-line .mv-t2{margin-right:32px}
+  .mv-line>.rowmenu.ra{right:0}
+  .mv-line>.rowmenu.ra>summary{padding-bottom:8px}
 }
 /* 가벼운 판(판단 18·20·21·36·42) — made_view.render_peek, web/made.js. 1180px 이상은 목록 오른쪽 400px 판(고를 때만 선다 —
    처음엔 목록이 폭 전부), 그 아래는 상세 시트(web/sheet.js). 고른 행은 왼쪽 막대 + `--sel-bg`. 마우스 좁은 창(문항 28)은 셸이 시트를 그리지 않아(`(pointer:coarse)` 블록) 만든 순
@@ -4920,8 +4796,8 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 .wf-t .id{color:var(--muted);font-variant-numeric:tabular-nums}   /* 제목과의 띄움은 글자 사이 빈칸(flow_view.row_html) */
 /* 세션이 연 이슈 표지(이슈 #20413, flow_view.auto_icon) — 제목 칸 맨 앞 작은 아이콘. 번호와 같은 흐린 색이라 내가 바란 일 제목이 먼저 눈에 든다.
    글자 줄 안에 서므로 줄 높이를 안 키운다(높이 0 블록) */
-.wf-au{display:inline-block;margin-right:4px;color:var(--muted);vertical-align:-2px;line-height:0}
-.wf-au>.msr{font-size:calc(15px * var(--uz, 1));line-height:1}
+.wf-au,.wf-pi{display:inline-block;margin-right:4px;color:var(--muted);vertical-align:1px;line-height:0}
+.wf-au>.msr,.wf-pi>.msr{font-size:calc(15px * var(--uz, 1));line-height:1}
 .wf-row.au .wf-t{color:var(--muted)}   /* 세션이 연 행은 제목도 흐리게 — 내가 바란 일 제목이 먼저 눈에 든다(결정 20413.3) */
 /* 그 이슈 몫 CPU 알약(이슈 #20268, web/issueload.js) — 번호 바로 뒤. 글은 `::after` 라 제목 칸 `textContent` 에 안 든다. 줄 높이를 15px 로 눌러
    한 줄 40px·폰 48/64px 행의 제목 줄(18px 안팎)을 알약이 키우지 않게 한다. 2코어 이상(`.wr`)은 주의 색 */
@@ -5048,6 +4924,9 @@ nav.wf-tabs>a:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .wf-v[data-v=model]>b,.wf-v[data-v=cause]>b.k{font-weight:600}
 .wf-v[data-v=model]>b{color:var(--text)}
 .wf-v[data-v=cause]>b.k{color:var(--text)}
+.wf-v[data-v=cause]>b.n{color:var(--accent);font-weight:600}
+/* 막는 이슈 제목은 꼬리 폭의 36% 까지 — 다 쓰면 뒤 값(안 본 리포트, 닫힘)이 말줄임 밖으로 밀린다. 좁은 꼴은 아래 블록이 안 본 리포트가 있으면 제목을 뺀다 */
+.wf-v[data-v=cause]>.bt{display:inline-block;max-width:36%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
 .wf-v[data-v=cause]>b.k[data-rank="0"]{color:var(--danger)}
 .wf-v[data-v=cause]>b.k:is([data-rank="1"],[data-rank="3"]){color:var(--warn)}
 .wf-v[data-v=cause]>b.k:is([data-rank="4"],[data-rank="5"],[data-rank="6"]){color:var(--muted)}
@@ -5160,6 +5039,8 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:calc(12px * var(-
   .wf-st>.wf-v{flex:none;white-space:nowrap}
   .wf-st>.wf-v>.vf,.wf-st>.wf-v.xm{display:none}
   .wf-st>.wf-v>.vm{display:inline}
+  .wf-v[data-v=cause]>.bt{display:inline;max-width:none}
+  .wf-st:has(>.wf-v[data-v=unseen])>.wf-v[data-v=cause]>.bt{display:none}
   .wf-st>.wf-v.xf{display:block}
   .wf-st>.wf-v.m1{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
   /* 폰 모델 값(`.xf`)은 첫 보이는 값 바로 뒤에 꼭 선다 — 줄바꿈이면 첫 값이 길 때 숨는 둘째 줄로 밀린다(독립 확인 2회차). 그 꼬리는 한 줄로 두어
@@ -5281,16 +5162,30 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:calc(12px * var(-
 .wf-nx-ask{display:flex;align-items:center;min-height:calc(32px * var(--uz, 1));margin:0;padding:0 16px;border-top:1px solid var(--border);color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 .wf-nx-all{min-height:calc(44px * var(--uz, 1));padding:0 16px}
 }
-/* 진행 구획의 고정 묶음(`.wf-pins#wf-g-pin`, 이슈 #20361 판단 27) — 띠 없이 묶음 밑에 선 하나(고정 밖 진행 중 행이 이어질 때만 그어진다). 고정이 다 풀려 비면 숨는다.
-   머리 칩 `.wf-pinc` 는 「고정 k」 — 알약 옆 12px 굵게 흐린 글과 16px 핀 */
+/* 맨 위에 고른 카드(`next_at == top`, 이슈 #20619) — 데스크톱도 폰처럼 접은 한 줄이다. 안내 줄은 머리 대신 상자 안에 둔다 */
+.wf-nx-top .wf-nx-h{display:none}
+.wf-nx-top .wf-sf.wf-nx-sf{display:flex;border-top:0;background:transparent;color:var(--text)}
+.wf-nx-top .wf-sf.wf-nx-sf>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wf-nx-top #wf-sf-next[hidden]{display:none}
+.wf-nx-top .wf-nx-r:first-child{border-top:1px solid var(--border)}
+.wf-nx-top .wf-nx-ask{display:flex;align-items:center;min-height:calc(32px * var(--uz, 1));margin:0;padding:0 12px;border-top:1px solid var(--border);color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+@media (max-width:1179px) and (pointer:coarse){.wf-nx-top .wf-nx-ask{padding:0 16px}}
+/* 칸 맨 위 고정 묶음(`.wf-pins`, 이슈 #20361 판단 27 → #20619 칸마다 하나) — 띠 없이 묶음 밑에 선 하나(고정 밖 행이 이어질 때만 그어진다). 고정이 다 풀려 비면
+   숨는다. 뒤에 제 윗선이 있는 접이 줄이 오면 그 선이 대신한다(대기 칸 기준 줄도 같다) */
 .wf-pins{border-bottom:1px solid var(--control-border)}
-.wf-pins:last-child{border-bottom:0}
+.wf-pins:last-child,.wf-pins:has(+.wf-sf),.wf-order:has(+.wf-sf){border-bottom:0}
 .wf-pins:empty{display:none}
-.wf-pinc{display:inline-flex;align-items:center;gap:2px;margin-left:8px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted)}
-.wf-pinc .msr{margin:0;font-size:calc(16px * var(--uz, 1))}
-/* 대기|예약 나눔(`.wf-wseg`, 판단 21) — 머리 자리에 선 `.wf-seg`(위 도구 줄 꼴) 그대로, 칸 안 수는 12px 굵게 자릿수 맞춤. 칸 높이는 마우스 32 · 터치 44(`.wf-seg` 규칙) */
-.wf-g>.wf-wseg{display:flex;flex:none;margin:4px 0}
-.wf-wseg>.chip b{font-size:calc(12px * var(--uz, 1));font-weight:600;font-variant-numeric:tabular-nums}
+/* 막힘 칸 머리 덧말 「막는 이슈 밑에 n건 더」(짜임 `under`) — 설명(.wf-gx)과 달리 폰에도 선다. 여기 안 선 막힌 이슈가 어디 있는지 말한다 */
+.wf-g>.wf-gu{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-weight:400;font-size:calc(12px * var(--uz, 1))}
+/* 자식 행 제목 앞 관계 이름(`REL_WORD`·「기다림」) */
+.wf-row.kid .relw{margin-right:4px;color:var(--muted);font-weight:600;font-size:calc(12px * var(--uz, 1))}
+/* 막는 이슈 바로 밑 줄(짜임 `under`, flow_view.under_html) — 자식 행 꼴을 펼친 자리처럼 왼쪽 2px 선 안에 들여 위 행에 딸린 줄로 읽힌다. 위 행과의 사이에는
+   선이 없고, 다음 행은 선을 끝까지 그어 묶음을 닫는다. 내 글 줄이 선 행만 키가 자란다 */
+.wf-row.wf-under{margin-left:16px;border-left:2px solid var(--border)}
+.wf-row.wf-under::before{border-top:0}      /* 숨은 펼친 자리(.wf-rel) 뒤에 서도 같다 */
+.wf-row.wf-under:last-child{border-bottom-left-radius:0}
+.wf-row.wf-under+.wf-row:not(.wf-under)::before{left:0}
+.wf-row.wf-under>.wf-go:has(>.wf-said){height:auto}
 /* 끝남 탭이 비었을 때 본문 앞 한 줄(4절 4번) */
 p.wf-none{margin:0;padding:12px;font-size:calc(14px * var(--uz, 1));color:var(--muted)}
 /* 시트·판 값 표 뒤 「관련 이슈 n건」 묶음(R2-13, flow_view.rel_group) — 줄마다 번호(강조색) · 제목 · 갈래 이름 */
@@ -5311,6 +5206,8 @@ p.wf-none{margin:0;padding:12px;font-size:calc(14px * var(--uz, 1));color:var(--
   .wf-row.kid .wf-t{grid-column:3;grid-row:1}
   .wf-row.kid .wf-st{grid-column:4;grid-row:1}
   .wf-rel-fold{min-height:max(min(var(--rowfloor, 24px), 32px), calc(32px * var(--uz, 1)))}
+  .wf-row.wf-under{margin-left:43px}      /* 2px 선이 표지 열 앞(펼침 칸 32 + 여백)에 선다 — 안의 표지는 그만큼 한 칸 들어간다 */
+  .wf-row.kid.wf-under>.wf-go{grid-template-columns:20px 144px minmax(0,1fr) fit-content(40%)}      /* 막는 이슈를 되풀이하지 않아 꼬리가 짧다 — 남는 폭은 제목이 쓴다 */
 }
 /* 좁은 꼴(목록 900px 밑)의 옆 칸(이슈 #20361 판단 5) — 틀 선을 걷고 누르는 자리만 44px(터치). 고정 행은 펼침 칸(칸이 없으면 빈 자리)이 왼쪽 맨 앞, 손잡이가
    오른쪽 끝(DOM 차례 그대로)이고 본문 링크의 좌우 여백은 그 칸들이 대신한다. 그 밖 행의 펼침 칸은 오른쪽 끝 그대로(결정 20284.4) */
@@ -5326,6 +5223,75 @@ p.wf-none{margin:0;padding:12px;font-size:calc(14px * var(--uz, 1));color:var(--
     .wf-xp,.wf-row.pin>.wf-xp,.wf-row.pin>.wf-xs,.wf-row.pin>.wf-pin-h{flex:0 0 32px;min-width:0}   /* `.wf-row.pin>.wf-xp` 는 위 44px 규칙과 같은 힘이라야 이긴다 */
     .wf-row.pin+.wf-row.pin::before,.wf-rel+.wf-row.pin::before{left:32px}
   }
+}
+/* 행 끝 ⋯ 메뉴와 「맡기기」(이슈 #20619, rowacts.py · web/rowacts.js — specs/2026-12-22-issue-list-layout-20619-mockups/rowacts-decisions.md). ⋯ 는
+   늘 흐리게 보이고(판단 8), 데스크톱은 32px 칸이 행 오른쪽 빈 44px 안에, 폰은 44px 칸이 둘째 줄 끝에 서서 제목을 줄이지 않는다(판단 6). */
+.rowmenu.ra{position:absolute;right:4px;top:50%;margin-top:-16px;z-index:2}
+.rowmenu.ra[open]{z-index:9}
+.rowmenu.ra>summary{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:32px;height:32px;min-width:0;min-height:0;margin:0;padding:0;border:0;border-radius:8px;
+  background:none;color:var(--muted);cursor:pointer;list-style:none;overflow:hidden}
+.rowmenu.ra>summary .msr{margin:0;font-size:min(calc(20px * var(--uz, 1)), 32px);line-height:1}      /* 누르는 칸은 글자 크기를 안 따른다 — 그림은 칸(32px)까지만 커진다 */
+.rowmenu.ra>summary:hover,.rowmenu.ra[open]>summary{background:var(--surface-2);color:var(--text)}
+.rowmenu.ra>summary:focus-visible,.ra-g:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.rowmenu.ra .rmenu{right:0;left:auto;top:calc(100% + 4px);min-width:264px;padding:4px;box-sizing:border-box;font-weight:400;text-align:left;white-space:nowrap}
+.rowmenu.ra .rmenu .mi{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:0 12px;border-radius:4px;color:var(--text);
+  font-size:calc(14px * var(--uz, 1));font-weight:400;line-height:calc(20px * var(--uz, 1))}
+.rowmenu.ra .rmenu .mi .msr{flex:none;margin:0;font-size:calc(20px * var(--uz, 1));line-height:1;color:var(--muted)}
+.rowmenu.ra .rmenu .mi small{margin-left:auto;padding-left:16px;color:var(--muted);font-size:calc(12px * var(--uz, 1));font-weight:400}
+.rowmenu.ra .rmenu .mi:hover,.rowmenu.ra .rmenu .mi:focus-visible{background:var(--surface-2);text-decoration:none}
+.rowmenu.ra .rmenu .mi:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ra-n{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}      /* 읽어 주는 이름 */
+.ra-dg{display:none}
+.ra-g{flex:none;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:32px;margin:0;padding:0 8px;border:0;border-radius:8px;background:none;
+  color:var(--accent);font-family:inherit;font-size:calc(14px * var(--uz, 1));font-weight:600;white-space:nowrap;cursor:pointer}
+.ra-g:hover{background:var(--surface-2)}
+/* 데스크톱 고정 행의 손잡이는 16px 로 줄어 ⋯ 왼쪽에 선다 — 그림이 모델 칸 글에 안 닿는다 */
+@container wflist (min-width:900px){
+  .wf-row.pin>.wf-pin-h{right:32px;width:16px}
+  .wf-row.wf-under>.wf-go{padding-right:44px}
+}
+/* 마우스로 쓰는 좁은 창(768 등) — ⋯ 자리를 본문 링크가 비운다. 펼침 칸이 있는 행은 그 칸 왼쪽이다 */
+@media (pointer:fine){
+  @container wflist (max-width:899px){
+    .wf-row:has(>.ra):not(.mb-row,.pin)>.wf-go{padding-right:40px}
+    .wf-xp+.rowmenu.ra{right:32px}
+    .wf-row.pin>.wf-xp+.rowmenu.ra{right:4px}
+    .wf-row.pin>.wf-pin-h{flex:0 0 16px;margin-right:36px}
+  }
+}
+/* 「내가 할 일」 보드 행 — 메모 자리가 ⋯ 만큼 비킨다 */
+.mb-row>.mb-last{margin-right:32px}
+@container mbsec (min-width:900px){
+  .mb-row:has(>.mb-memo:not([hidden]))>.rowmenu.ra{top:20px}      /* 메모를 펴도 ⋯ 는 첫 줄(40px)에 — 가운데로 두면 메모 글 위로 내려간다 */
+}
+@media (max-width:1179px) and (pointer:coarse){
+  .rowmenu.ra{right:0;top:auto;bottom:0;margin:0}
+  .rowmenu.ra>summary{width:44px;height:44px;align-items:flex-end;justify-content:flex-end;padding:0 12px 4px 0;border-radius:0;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
+  .rowmenu.ra>summary:hover{background:none}
+  .wf-row:not(.mb-row,.pin)>.wf-go>.wf-st{margin-right:28px}
+  /* 펼침 칸이 있는 행 — ⋯ 는 그 칸 왼쪽에 선다 */
+  @container wflist (max-width:899px){
+    .wf-xp{min-width:0;overflow:hidden}
+    .wf-xp+.rowmenu.ra{right:44px}
+    .wf-xp+.rowmenu.ra>summary{justify-content:center;padding-right:0}
+  }
+  .wf-row:not(.mb-row,.pin)>.wf-go:has(+.wf-xp)>.wf-st{margin-right:36px}
+  /* 고정 행 — 손잡이와 한 칸이다. ⋯ 가 오른쪽 44px 을 행 높이만큼 덮고 손잡이는 그 위쪽의 그림이다. 누르면 메뉴, 8px 넘게 움직이면 차례
+     바꾸기(web/pinsort.js). touch-action 은 이 칸에만 끈다 */
+  .wf-row.pin>.wf-pin-h{align-items:flex-start;box-sizing:border-box;padding-top:4px}
+  .wf-row.pin>.rowmenu.ra{top:0}
+  .wf-row.pin>.rowmenu.ra>summary{height:100%;justify-content:center;padding-right:0;touch-action:none}
+  .ra-d .ra-dg{display:inline}
+  .mb-row>.rowmenu.ra>summary{padding-bottom:8px}
+  /* 맡길 거리 — 끝 화살표 자리를 제목이 쓰고, 둘째 줄이 ⋯ 나 「맡기기」 만큼 비킨다 */
+  .dlg-prow{position:relative}
+  .dlg-prow>.rowmenu.ra{position:absolute;right:0;bottom:0}
+  .dlg-prow .rp-tail{margin-right:36px}
+  .dlg-prow:has(>.ra-g) .rp-tail{margin-right:68px}
+  .dlg-prow>.ra-g{position:absolute;right:0;bottom:0;height:44px;min-width:44px;align-items:flex-end;padding:0 16px 13px 12px;border-radius:0;font-size:calc(13px * var(--uz, 1));-webkit-touch-callout:none}
+  .dlg-prow>.ra-g:hover{background:none}
+  .dlg-prow>.rowmenu.ra>summary{padding-bottom:13px}
+  .sheet.sdet:has(.ra-s){height:auto;max-height:92vh;max-height:92dvh}
 }
 /* 동작 판(이슈 #20145 판단 5·7) — flow_view.render_panel, web/flow.js. 부를 때만 화면 오른쪽 끝에 서서 목록을 덮는다. 목록 자리는 안
    바뀐다(누른 행이 커서 밑에 남는다). 1180px 밑에서는 하단 탭 위에서 끝난다. */
@@ -5637,6 +5603,7 @@ div.mb{display:grid;grid-template-columns:minmax(0,1fr);column-gap:16px;
   .mb-s .wf-row.mb-row[data-pin-iid]:not([hidden]){grid-template-columns:auto 24px minmax(0,max-content) minmax(44px,1fr)}
   .mb-row>.wf-pin-h{grid-column:1;grid-row:1}
   .mb-row>.wf-go{grid-column:2/-1;grid-row:1}
+  .mb-row>.rowmenu.ra{grid-row:1/2}      /* 떠 있는 칸의 기준도 행 grid 의 첫 줄이다 — 메모를 펴면 「완료」 단추 위에 겹쳤다(이슈 #20619) */
   .mb-row>.mb-last{grid-column:-2;grid-row:1;align-self:end;min-width:0;min-height:18px;margin-bottom:4px;padding-left:4px}   /* 둘째 줄이 메모뿐이면 제목 줄 글 머리에 맞춘다 */
   /* 메모 칸이 펴기 자리(44px)까지 줄면 날짜도 말줄임으로 준다 — 안 그러면 날짜가 글자 가운데서 잘리고 펴기 단추가 밀려난다 */
   .mb-row>.mb-last>.mb-ld{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -5898,15 +5865,6 @@ html[data-mb-wrote] .fr-bar{display:none}
 /* 지금 오늘 끝남 아래 「전에 끝남 · 아직 못 씀 n」 층 머리(R22) — 행이 아니라 흐린 작은 글 한 줄, 위 줄로 오늘 행과 가른다 */
 .cd-layer{padding:4px 16px;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);border-top:1px solid var(--border)}
 .cd-layer+.rp-row{border-top:1px solid var(--border)}
-/* 이슈 상세 「코드가 쓸 수 있기까지」 카드(판단 25, `codestage_view.issue_card`) — 머리 한 줄이 접이 머리이고(이슈 #2309) 그 아래
-   단계 목록, 끝에 다음 걸음 링크 줄(실행 단추 없음, 판단 21). 머리의 상태 아이콘은 카드 제목 글자 크기에 맞춘다 */
-.cd-card[open]>summary{margin-bottom:8px}
-@media (pointer:coarse){.cd-card{padding-top:0}.cd-card:not([open]){padding-bottom:0}}      /* 머리가 이미 44px 다 — 접힌 카드는 그 한 줄 높이 */
-.cd-card .card-title .nw-ic{vertical-align:-4px}
-.cd-card .cd-pipe:last-child,.cd-card .cd-note:last-child{margin-bottom:0;padding-bottom:0}
-.cd-lines{display:flex;flex-direction:column;gap:4px}
-.cd-lines a{display:flex;align-items:center;gap:8px;min-height:32px;font-size:calc(14px * var(--uz, 1));line-height:1.5}
-.cd-lines a .msr{font-size:calc(20px * var(--uz, 1));color:var(--muted)}
 /* 토큰 칩·폰 토큰 카드 — 조각 자리 `now.tokens` 의 글(Claude 계정 플러그인, 계획 D13). 80% 이상 빨강, 재로그인 주황.
    이슈 #1330: 칩마다 5시간·7일 두 값(범례 `.nchip-lg` 는 줄 머리에 한 번), 전환할 수 있는 칩에 「전환」 조각(`.nchip-sw`,
    확인 화면 행). 칩 본체 치수(3px 10px·12.5px·26px)는 #1318 몫이라 지금 값 그대로 — 조각은 `stretch` 로 칩 높이를 따른다.
@@ -6192,8 +6150,9 @@ dialog.lconfirm.on::backdrop{opacity:1}
    결론과 근거 사이에 서고 접어도 남는다. `::details-content` 를 모르는 브라우저는 근거가 결론 바로 아래다(동작은 같다).
    `.dg-own` 결론이 머리, `.dg-tk` 다른 할 일이 머리, `.dg-fx` 고치는 동작이 있음, `.dg-q` 멀쩡해서 접힌 채 시작. 새 색 값 없음. 글자 16·14·12px */
 .nx-line.dg-own,.nx-line.dg-tk{gap:0 12px;align-items:start;grid-template-rows:auto auto auto auto 1fr;font-size:calc(14px * var(--uz, 1))}
-.nx-line.dg-own{grid-template-columns:20px minmax(0,1fr) auto;--dg1:2}
-.nx-line.dg-tk{grid-template-columns:auto 20px minmax(0,1fr) auto;--dg1:3}
+/* 단추 칸은 줄의 절반까지다 — 넘치면 그 안에서 줄을 바꾸고 결론 글을 누르지 않는다(이슈 #20621 답 16) */
+.nx-line.dg-own{grid-template-columns:20px minmax(0,1fr) fit-content(50%);--dg1:2}
+.nx-line.dg-tk{grid-template-columns:auto 20px minmax(0,1fr) fit-content(50%);--dg1:3}
 .nx-line.dg-own>.nx-ic,.nx-line.dg-tk>.nx-ic{grid-row:1;margin-top:6px}
 .nx-line.dg-tk>.lab{grid-row:1;line-height:calc(32px * var(--uz, 1))}
 .nx-line .dg-d{grid-column:var(--dg1)/-1;min-width:0}
@@ -6481,7 +6440,7 @@ dialog.rsv.on::backdrop{opacity:1}
 .rc-facts dt{color:var(--muted);white-space:nowrap}
 .rc-facts dd{margin:0;font-variant-numeric:tabular-nums}
 .rc-mi .rc-g{display:flex;flex-direction:column;flex:1;min-width:0;text-align:left}
-.rc-mi small,.rowmenu .rmenu form.miarch .miarch-why{font-size:calc(12px * var(--uz, 1));font-weight:400;line-height:calc(16px * var(--uz, 1));color:var(--muted)}
+.rc-mi small{font-size:calc(12px * var(--uz, 1));font-weight:400;line-height:calc(16px * var(--uz, 1));color:var(--muted)}
 .mi .rc-r{margin-left:auto;padding-left:12px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
 /* 판·정보 면·창의 단추는 무게가 같은 테두리 단추다(판단 13, 점검 N-3) — 셸 `.btn.ghost` 의 회색 채움과 마우스 블록의 `.btn.sm` 28px 을
    `.dlg .btn.sm.ghost` 와 같은 토큰·32px 로 덮는다. (0,4,0) 이라 마우스 블록·화면별 (0,2,0) 을 순서와 무관하게 이긴다. 터치는 44px */
@@ -6546,13 +6505,18 @@ details.ngrp>summary::after{margin-left:auto;color:var(--muted)}
 .dlg-phone{display:none}
 table.dlg-t{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:12px;background:var(--surface);
   border-radius:8px;box-shadow:inset 0 0 0 1px var(--border)}
-.dlg-t .c-num{width:72px}.dlg-t .c-size{width:56px}.dlg-t .c-age{width:64px}.dlg-t .c-hint{width:88px}.dlg-t .c-cue{width:40px}
+.dlg-t .c-num{width:72px}.dlg-t .c-size{width:56px}.dlg-t .c-age{width:64px}.dlg-t .c-hint{width:88px}.dlg-t .c-cue{width:104px}
 .dlg-t th{font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted);text-align:left;height:32px;padding:0 8px;box-shadow:inset 0 -1px 0 var(--border)}
 .dlg-t td{height:40px;padding:0 8px;box-shadow:inset 0 -1px 0 var(--border);vertical-align:middle;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis}
 .dlg-t .num{text-align:right;font-variant-numeric:tabular-nums}
 .dlg-t th.cue,.dlg-t td.cue{text-align:right}
-.dlg-t td.cue .rp-cue{vertical-align:middle}
+.dlg-t td.cue{position:relative;overflow:visible;padding-right:4px}
+.dlg-t td.cue:has(>.ra-end>.ra[open]){z-index:9}
+.ra-end{display:inline-flex;align-items:center;gap:4px;vertical-align:middle}
+.dlg-t .rowmenu.ra{position:relative;right:auto;top:auto;margin:0}
+/* 마우스로 쓰는 좁은 창의 줄 — 폰은 위 절대로 선 ⋯ 가 이겨야 제목이 화살표 자리를 쓴다(판단 6) */
+@media (pointer:fine){.dlg-prow>.rowmenu.ra{position:relative;right:auto;top:auto;margin:0}}
 .dlg-t .hintc{color:var(--muted)}
 .dlg-t tbody tr:last-child td{box-shadow:none}
 .dlg-t .dlg-bhead th{height:48px;padding:0 8px;background:var(--surface-2);color:var(--text);font-size:calc(14px * var(--uz, 1));font-weight:400;

@@ -25,7 +25,6 @@ function boot(o){
     addEventListener: function(t, f){ (this.listeners[t] = this.listeners[t] || []).push(f); },
     querySelector: function(s){
       if (o.dom && s.charAt(0) === '#') return o.dom.ids[s.slice(1)] || null;
-      if (o.dom && s === '[data-wsegs] [data-wseg=resv]') return o.dom.seg.resv;
       if (s === '[data-pane=list]') return W.list;
       if (s === '[data-pane=detail]') return pane;
       if (s === '[data-wd-filter]') return 'filter' in o ? {value: o.filter} : null;
@@ -39,7 +38,8 @@ function boot(o){
       if (t !== 'template') return El(t);              /* 경고 상자 같은 보통 요소 */
       return {set innerHTML(h){ this.content = {firstElementChild: makeList(h)}; }};
     },
-    createTextNode: function(t){ return {text: String(t)}; }};
+    createTextNode: function(t){ return {text: String(t)}; },
+    dispatchEvent: function(e){ (this.listeners[e.type] || []).forEach(function(f){ f(e); }); }};
   /* 보통 요소 — 자식·속성·글·눌림 처리기만 든다(목록 받기 실패 경고가 쓴다) */
   function El(t){
     var e = {tagName: t.toUpperCase(), children: [], attrs: {}, className: '', textContent: '', on: {}, removed: false,
@@ -69,7 +69,7 @@ function boot(o){
     if (/^<div class="alert"/.test(h)) return {matches: function(){ return false; }, textContent: h.replace(/<[^>]+>/g, '')};
     /* 'LIST:<열쇠>,… TAB:<탭> TABS:<json> UN:<수> MIS:<수>' — TAB·TABS 는 뿌리 속성 data-tab·data-tabcount(이슈 #20145 판 3 → #20152 판 1), UN·MIS 는 data-unpicked·data-mis(빈칸 없는 글) */
     var parts = h.split(' '), at = {};
-    parts.slice(1).forEach(function(p){ var i = p.indexOf(':'); at[{TAB: 'data-tab', TABS: 'data-tabcount', UN: 'data-unpicked', MIS: 'data-mis'}[p.slice(0, i)]] = p.slice(i + 1); });
+    parts.slice(1).forEach(function(p){ var i = p.indexOf(':'); at[{TAB: 'data-tab', TABS: 'data-tabcount', UN: 'data-unpicked', MIS: 'data-mis', LAY: 'data-layout'}[p.slice(0, i)]] = p.slice(i + 1); });
     var keys = parts[0].replace(/^LIST:/, '').split(',').filter(Boolean), rows = keys.map(row), l;
     l = {rows: rows,
       querySelector: function(s){
@@ -140,14 +140,14 @@ function boot(o){
       a.attrs['data-wtab'] = k;
       a.parentNode = W.nav;
       a.focus = function(){ doc.activeElement = a; };
-      a.closest = function(s){ return s === 'a[data-wtab]' ? a : s === '[data-badtip]' ? W.nav : null; };
+      a.closest = function(s){ return s === 'a[data-wtab]' || s === 'nav[data-badtip]>a[role=tab]' ? a : s === '[data-badtip]' ? W.nav : null; };
       a.querySelector = function(s){
         return s === '[data-tn]' ? a.children.filter(function(c){ return !c.removed && /\sdata-tn\b/.test(c.html || ''); })[0] || null : null; };
       a.insertAdjacentHTML = function(where, h){ if (where === 'beforeend') a.appendChild({html: h, remove: function(){ this.removed = true; }}); };
       if (o.tabs[k]) a.insertAdjacentHTML('beforeend', '<span class="wf-tn" data-tn>' + o.tabs[k] + '</span>');
       return a;
     });
-    W.nav.querySelectorAll = function(s){ return s === 'a[data-wtab]' ? W.tabEls : []; };
+    W.nav.querySelectorAll = function(s){ return s === 'a[data-wtab]' || s === 'a[role=tab]' ? W.tabEls : []; };
     /* 탭마다 지금 수 칸의 html — 없으면 null */
     W.tabs = function(){
       var out = {};
@@ -174,7 +174,7 @@ function boot(o){
     var p = r && pane.panes.filter(function(q){ return q.tab === r.id; })[0];
     return p ? /cp-([a-z]+)/.exec(p.className)[1] : null;
   };
-  function fetch(url){ return new Promise(function(res, rej){ W.calls.push({url: url, res: res, rej: rej}); }); }
+  function fetch(url, opt){ return new Promise(function(res, rej){ W.calls.push({url: url, opt: opt, res: res, rej: rej}); }); }
   W.reply = function(c, text, status){ status = status || 200;
     c.res({ok: status < 300, status: status, text: function(){ return Promise.resolve(text); }}); };
   W.fail = function(c){ c.rej(new Error('net')); };          /* 연결이 끊겼다 */
@@ -826,8 +826,8 @@ def test_refresh_redraws_the_head_unpicked_link():
     assert got["pre"] == ["전체 안 정함 20 · 어긋남 2", False] and got["noLink"] is True
 
 
-# ── 대기 칸 접이·나눔의 기기 기억(이슈 #20361 작업 5) ───────────────────────────
-# 가짜 뿌리 — 접이 단추 셋(`[data-sf]`, 상자는 `aria-controls` 의 `#id`)과 나눔 단추 둘(`[data-wsegs] [data-wseg]`). `flow.js` 가 쓰는 선택자만 답한다.
+# ── 막힘·대기 칸 접이의 기기 기억(이슈 #20361 작업 5) ───────────────────────────
+# 가짜 뿌리 — 접이 단추 셋(`[data-sf]`, 상자는 `aria-controls` 의 `#id`). `flow.js` 가 쓰는 선택자만 답한다.
 _FOLD_DOM = r"""
 function foldDom(o){
   o = o || {};
@@ -841,8 +841,6 @@ function foldDom(o){
       classList: {toggle: function(c, on){ if (on) e.cls[c] = 1; else delete e.cls[c]; }, contains: function(c){ return !!e.cls[c]; }},
       closest: function(s){
         if (s === '[data-sf]') return e.kind === 'sf' ? e : null;
-        if (s === '[data-wsegs] [data-wseg]') return e.kind === 'seg' ? e : null;
-        if (s === '[data-wsegs]') return e.kind === 'seg' ? tabs : e === tabs ? tabs : null;
         return null;
       }};
     all.push(e);
@@ -855,22 +853,15 @@ function foldDom(o){
     if (q) sf[k].attrs['data-sfq'] = '';
     boxes[k] = el({id: 'wf-sf-' + k}, {hidden: !q});
   });
-  var tabs = el({'data-wsegs': ''}), wait = el({id: 'wf-p-wait'}), resv = el({id: 'wf-g-resv'}, {hidden: true});
-  var seg = {wait: el({'data-wseg': 'wait', 'aria-controls': 'wf-p-wait', 'aria-selected': 'true'}), resv: el({'data-wseg': 'resv', 'aria-controls': 'wf-g-resv', 'aria-selected': 'false', tabindex: '-1'})};
-  seg.wait.cls.on = 1; seg.wait.kind = seg.resv.kind = 'seg';
-  tabs.querySelectorAll = function(s){ return s === '[data-wseg]' ? [seg.wait, seg.resv] : []; };
   var ids = {}; all.forEach(function(e){ if (e.attrs.id) ids[e.attrs.id] = e; });
   var root = {querySelectorAll: function(s){
       if (s === '[data-sf]') return [sf.block, sf.stall, sf.new];
-      if (s === '[data-wsegs]') return o.noSeg ? [] : [tabs];
       return [];
     },
     querySelector: function(s){ return s.charAt(0) === '#' ? ids[s.slice(1)] || null : null; }};
-  return {root: root, sf: sf, boxes: boxes, seg: seg, wait: wait, resv: resv, ids: ids,
+  return {root: root, sf: sf, boxes: boxes, ids: ids,
     state: function(){ return {open: ['block', 'stall', 'new'].filter(function(k){ return sf[k].attrs['aria-expanded'] === 'true' && !boxes[k].hidden; }),
-      shut: ['block', 'stall', 'new'].filter(function(k){ return sf[k].attrs['aria-expanded'] === 'false' && boxes[k].hidden; }),
-      seg: seg.resv.cls.on ? 'resv' : 'wait', resvHidden: resv.hidden, waitHidden: wait.hidden,
-      tab: [seg.wait.attrs.tabindex === undefined, seg.resv.attrs.tabindex === undefined], sel: [seg.wait.attrs['aria-selected'], seg.resv.attrs['aria-selected']]}; }};
+      shut: ['block', 'stall', 'new'].filter(function(k){ return sf[k].attrs['aria-expanded'] === 'false' && boxes[k].hidden; })}; }};
 }
 function memory(init){
   var m = Object.assign({}, init || {});
@@ -902,7 +893,7 @@ def test_folds_memory_is_applied_after_a_list_swap():
       return r;
     """)
     assert got["seen"] == [True]
-    assert got["state"]["open"] == ["block", "new"] and got["state"]["shut"] == ["stall"] and got["state"]["seg"] == "wait"
+    assert got["state"]["open"] == ["block", "new"] and got["state"]["shut"] == ["stall"]
     based = _run_folds(r"""
       var w = boot(), d = foldDom();
       w.win.localStorage = memory({'wd.sfold': 'block new', 'wd.sfold/watchdog': 'stall'});
@@ -937,70 +928,3 @@ def test_fold_press_toggles_and_remembers():
     assert got["filterShut"] == [["stall"], None]
     assert got["filterKept"] == ["stall"]
 
-
-def test_wseg_press_remembers_resv_and_survives_a_swap():
-    """나눔 「예약」 누름 → `wd.wseg == "resv"` 와 칸·알약·tabindex 가 바뀌고, 갈이 뒤 새 뿌리도 예약 칸이 보인다. 「대기」를 다시 누르면 기억이 빠진다."""
-    got = _run_folds(r"""
-      var w = boot(), r = {}, d = foldDom();
-      w.win.localStorage = memory(); bind(w, d);
-      press(w, d.seg.resv);
-      r.resv = [d.state(), w.win.localStorage.getItem('wd.wseg')];
-      var n = foldDom();                                   /* 갈이로 온 새 뿌리 — 서버는 대기 칸을 골라 보냈다 */
-      w.win._wfFolds(n.root);
-      r.swapped = n.state();
-      press(w, d.seg.wait);
-      r.back = [d.state().seg, d.state().resvHidden, w.win.localStorage.getItem('wd.wseg')];
-      var m = foldDom({noSeg: true}); w.win._wfFolds(m.root);           /* 예약이 없는 뿌리 — 아무 일 없다 */
-      r.noSeg = m.state().seg;
-      return r;
-    """)
-    st = {"open": [], "shut": ["block", "stall", "new"], "seg": "resv", "resvHidden": False, "waitHidden": True, "tab": [False, True], "sel": ["false", "true"]}
-    assert got["resv"] == [st, "resv"] and got["swapped"] == st
-    assert got["back"] == ["wait", True, None] and got["noSeg"] == "wait"
-
-
-def test_arrow_keys_pick_the_other_wseg_cell_and_move_focus_and_stop_at_the_ends():
-    """나눔 단추에 포커스가 있으면 ← → 가 옆 칸을 누른 것처럼 고르고(`aria-selected`·`tabindex` 로빙) 포커스도 옮긴다. 끝에서는 멈춘 채 키를 먹는다.
-    포커스가 나눔 밖이면 손대지 않는다(본문 ← → 는 키 층의 보기 바꾸기). 고른 칸은 기억(`wd.wseg`)에도 든다 — 누른 것과 같다."""
-    got = _run_folds(r"""
-      var w = boot(), r = {}, d = foldDom();
-      w.win.localStorage = memory(); bind(w, d);
-      ['wait', 'resv'].forEach(function(k){
-        d.seg[k].click = function(){ press(w, d.seg[k]); };
-        d.seg[k].focus = function(){ w.doc.activeElement = d.seg[k]; };
-      });
-      w.doc.activeElement = d.seg.wait;
-      r.right = [w.key('ArrowRight'), d.state().seg, w.doc.activeElement === d.seg.resv, d.state().tab, w.win.localStorage.getItem('wd.wseg')];
-      r.end = [w.key('ArrowRight'), d.state().seg, w.doc.activeElement === d.seg.resv];
-      r.left = [w.key('ArrowLeft'), d.state().seg, w.doc.activeElement === d.seg.wait, d.state().tab, w.win.localStorage.getItem('wd.wseg')];
-      r.start = [w.key('ArrowLeft'), d.state().seg];
-      w.doc.activeElement = w.doc.body;
-      r.body = w.key('ArrowRight');
-      return r;
-    """)
-    assert got["right"] == [True, "resv", True, [False, True], "resv"]
-    assert got["end"] == [True, "resv", True]
-    assert got["left"] == [True, "wait", True, [True, False], None]
-    assert got["start"] == [True, "wait"] and got["body"] is False
-
-
-def test_hash_wf_g_resv_selects_the_resv_cell_without_remembering_it():
-    """`/issues#wf-g-resv` 로 열면 예약 칸을 고르고 그 구획으로 스크롤한다 — 기억(`wd.wseg`)은 안 바꾼다. 30초 갈이가 뿌리를 바꿔도 예약 칸이 서고,
-    사람이 「대기」를 누르면 그 뒤 갈이는 대기 칸이다. 해시가 다르면 아무 일 없다."""
-    got = _run_folds(r"""
-      var r = {}, d = foldDom(), scrolled = 0;
-      d.resv.scrollIntoView = function(){ scrolled++; };
-      var w = boot({dom: d, hash: '#wf-g-resv'});
-      r.opened = [d.state().seg, d.state().resvHidden, d.state().waitHidden, scrolled];
-      w.win.localStorage = memory(); bind(w, d);
-      var n = foldDom(); w.win._wfFolds(n.root);
-      r.swapped = n.state().seg;
-      press(w, d.seg.wait);
-      var m = foldDom(); w.win._wfFolds(m.root);
-      r.afterWait = [d.state().seg, m.state().seg, w.win.localStorage.getItem('wd.wseg')];
-      var d2 = foldDom(); boot({dom: d2, hash: '#sel=issue-7'});
-      r.other = d2.state().seg;
-      return r;
-    """)
-    assert got["opened"] == ["resv", False, True, 1] and got["swapped"] == "resv"
-    assert got["afterWait"] == ["wait", "wait", None] and got["other"] == "wait"

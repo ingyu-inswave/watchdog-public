@@ -15,6 +15,7 @@ import config
 import coord
 import defaults
 import disposition
+import driver
 import launchgate
 import pan_ledger
 import reserve
@@ -30,6 +31,7 @@ _NOT_MINE = "담당이 아니다"                              # `teamsync.launc
 _BREAK = re.compile(r"\s*[\x00-\x1f\x7f\x85  ]+\s*")
 ROOM_WORD = chain_state.WAIT_WORD[tracker.WAIT_ACCT_TAG].removeprefix("예약 · ")     # 「계정 여유가 돌아오면」(이슈 #20485 3-2)
 ROOM_WHY = "계정 여유 예약"                                # 맡김 사건의 `why` — 엔진이 맡긴 것과 가르는 것은 `wake.room` 이다
+API_AWAY = "발사가 API 구동기로 가서"                  # 계정 여유 기준이 안 걸리는 관제소의 까닭(이슈 #20632)
 
 
 class Said(str):
@@ -284,8 +286,11 @@ def _write_room(conn, row, old, rm, cond, now, *, bg="", cli=False, k=0, key="")
     창(`cli=False`)은 사용량을 못 읽거나 기준이 꺼져 있으면 새로 걸지 못한다(지금 예약이 이것이면 조건만 고칠 수 있다)."""
     iid, base = row["id"], clean_cond(condwake.strip(cond))
     st = launchgate.room_state(conn)
+    # `off` 는 둘이다 — 기준이 0 이거나, 발사가 Claude 로 가지 않는다(이슈 #20632)
+    away = bool(st.state == "off" and defaults.get(conn, "launch.acct_floor") and not driver.launches_claude(conn))
     if rm is None and not cli and st.state in ("unknown", "off"):
-        why = "계정 사용량을 못 읽어" if st.state == "unknown" else "계정 여유 기준이 꺼져 있어"
+        why = ("계정 사용량을 못 읽어" if st.state == "unknown" else
+               f"{API_AWAY} Claude 계정 여유를 기다릴 일이 없어" if away else "계정 여유 기준이 꺼져 있어")
         return 409, f"{why} 「{ROOM_WORD}」를 고를 수 없다. {SAME}"
     if old is not None and old.pan:                    # 장부 예약 — 판 기다림 줄은 두고(판단 40) 「더 일찍」 표지만 뗀다
         k, key = old.pan, resvtime.ledger_when(old.at, old.hm)
@@ -314,7 +319,12 @@ def _write_room(conn, row, old, rm, cond, now, *, bg="", cli=False, k=0, key="")
     tail = {"room": f"지금 여유가 있어 다음 차례 {resvtime.next_tick(now)} 에 뜬다",
             "full": f"쓴 양이 {st.floor}% 밑이 되면 10분 안에 뜬다",
             "unknown": "지금 계정 사용량을 못 읽는다 — 읽히고 기준 밑이 되면 띄운다",
-            "off": "계정 여유 기준이 꺼져 있어 다음 차례(10분 안)에 뜬다"}[st.state]
+            "off": (f"{API_AWAY} 계정 여유를 기다리지 않고 다음 차례(10분 안)에 뜬다" if away
+                    else "계정 여유 기준이 꺼져 있어 다음 차례(10분 안)에 뜬다")}[st.state]
+    try:
+        driver.pick(conn)
+    except driver.Refused:          # `batch.resume_on_acct` 가 구동기가 돌아올 때까지 그대로 둔다
+        tail = "지금은 고른 구동기를 못 써 안 뜬다 — 구동기가 돌아오면 다음 차례에 띄운다"
     return 200, f"{head}. {tail}"
 
 

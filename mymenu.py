@@ -42,6 +42,9 @@
 이름끼리와 화면 이름만 견준다. 저장은 내 메뉴·첫 화면·「도구 모두」와 한 요청에서 다 잰 뒤에 쓰고, 덮어쓴 행 글은 `_PREV_NAMES` 에 남겨
 토스트 「되돌리기」가 보낸다. 받는 경로는 모집단 + 지금·직전 저장값에 든 경로다(꺼진 플러그인 화면 이름이 남는다).
 
+팀에 건 이름(이슈 #20622)은 팀 사본(`teamnames.rows`)과 저장값을 `_hear` 에서 합쳐 `ui` 캐시에 듣는 이름만 넣는다 — 메뉴를 그리는 쪽은 따로
+모른다. 저장값 읽개(`load_names`·`load_tools`)는 늘 내 값만 낸다. 팀 행이 있는 칸의 내 이름은 `team_seats` 가 든다.
+
 `hotkeys.py` 를 넓히지 않는 까닭: 그 모듈은 경로→글자 사상과 글자 겹침 검사를 들고 있어 순서 있는 경로 배열을
 담지 못한다."""
 import json
@@ -49,6 +52,7 @@ import sqlite3
 import sys
 import unicodedata
 
+import driver
 import hotkeys
 import people
 import sitecfg
@@ -74,6 +78,7 @@ _WARNED = set()         # 같은 사이트 값 경고를 한 번만 찍는다(�
 
 # 직전 저장값 — 저장이 덮어쓴 값(판 3 토스트의 「되돌리기」가 읽는다). None 은 「이 프로세스에서 저장한 적 없음」.
 _PREV = None
+_TEAM = {"name": {}, "group": {}}     # `team_seats` 캐시
 _PREV_HOME = ""         # 직전 저장의 첫 화면 — 되돌리기가 내 메뉴와 함께 돌려놓는다
 # 직전 저장이 「도구 모두」(묶음 고침 포함)를 바꿨으면 그 전 행 글(행이 없었으면 빈 글), 안 바꿨으면 `KEEP` — 되돌리기가 함께 보낸다
 _PREV_TOOLS = KEEP
@@ -134,7 +139,10 @@ def site_hide():
 def apply_site_hide():
     """사이트가 숨긴 화면을 모집단에서 걷는다(이슈 #20203). 플러그인 메뉴를 실은 뒤, 단축키·내 메뉴 데우기 전에 한 번 부른다.
     이슈(`/issues`)·설정(`/settings`)과 옛 지금(`/`)은 받지 않고 경고한다."""
-    refused = ui.apply_hidden(site_hide())
+    hide = site_hide()
+    if not driver.uses_claude():                     # Claude 계정 화면(개인 플러그인)은 Claude 를 쓸 때만 메뉴에 선다(이슈 #20632)
+        hide = [*hide, "/infra/claude"]
+    refused = ui.apply_hidden(hide)
     if refused:
         _warn(f"site.toml 의 [menu] hide 에서 숨길 수 없는 화면을 뺐다(돌아갈 길이 사라진다): {', '.join(map(str, refused))}")
 
@@ -232,16 +240,54 @@ def group_clash_text(clash):
     return f"「{v}」{_iga(v, '은', '는')} 화면 이름이다 — 묶음 이름은 화면 이름과 다르게 적는다"
 
 
-def _tools_clashes(tools, name):
-    """`(차례, 숨김, 묶음 이름, 지운 묶음)` 과 화면 이름 `name`(경로 → 내 이름)이 함께 섰을 때의 `group_clashes`."""
+def _team_groups(names, team):
+    """팀 이름이 서는 묶음 열쇠 — 잠겼거나 내 이름(`names`)이 없는 팀 행이다(이슈 #20622)."""
+    return {g for g, row in team.get("group", {}).items() if row["mode"] == "lock" or not names.get(g)}
+
+
+def _tools_clashes(tools, name, team):
+    """`(차례, 숨김, 묶음 이름, 지운 묶음)` 과 화면 이름 `name`(경로 → 내 이름)이 함께 섰을 때의 `group_clashes`. `team` 은 팀 행
+    (`teamnames.rows`)이고 겹침은 듣는 이름으로 잰다(이슈 #20622). 팀 이름이 서는 묶음은 셋째 칸에 제 이름을 넘겨 지은 것으로 안 세고,
+    대신 내 화면 이름이 그 묶음 이름과 같은 자리를 `(화면 이름, 묶음 열쇠, "screen", 경로)` 로 덧붙인다. 팀 값이 있는 칸에서 고른 공장
+    이름은 지은 것이지만 공장 이름이 서는 상대와는 재지 않는다(공장 이름끼리는 제품 몫)."""
     order, _hide, names, gone = tools
-    groups = [(g, lb, fac) for g, lb, _ic, fac in ui.standing_groups([g for g, _ps in order], names, gone)]
-    return group_clashes(groups, {p: name.get(p) or fac for p, fac in ui.factory_names().items()})
+    factory, fac = {g: lb for g, lb, _ic in ui.NAV}, ui.factory_names()
+    teamed = _team_groups(names, team)
+    shown, chose = dict(names), set()
+    for g, row in team.get("group", {}).items():
+        shown[g] = heard(names.get(g, ""), row, factory.get(g))
+        if g not in teamed and names[g] == factory.get(g):
+            chose.add(g)
+    groups = [(g, lb, lb if g in teamed else "" if g in chose else own)
+              for g, lb, _ic, own in ui.standing_groups([g for g, _ps in order], shown, gone)]
+    rows = team.get("name", {})
+    screens = {p: heard(name.get(p, ""), rows.get(p), lb) for p, lb in fac.items()}
+    plain_screens = {p for p in fac if p not in rows and not name.get(p)}
+    plain_groups = {g for g, _lb, _own in groups if g not in team.get("group", {}) and not names.get(g)}
+    out = [c for c in group_clashes(groups, screens)
+           if not (c[1] in chose and c[3] in (plain_screens if c[2] == "screen" else plain_groups))]
+    mine = [p for p, lb in fac.items() if name.get(p) and (rows[p]["mode"] != "lock" if p in rows else name[p].casefold() != lb.casefold())]
+    out += [(screens[p], g, "screen", p) for g, lb, _own in groups if g in teamed
+            for p in mine if screens[p].casefold() == lb.casefold()]
+    return out
 
 
-def _refuse_group_clash(conn, tools_raw, names_raw):
+def _tools_team_side(clash, names, name, team):
+    """`_tools_clashes` 한 줄에서 팀 이름이 선 쪽과 내가 지은 쪽 `((갈래, 열쇠), (갈래, 열쇠))` — 팀 이름이 안 든 겹침이면 None. `names` 는 내 묶음
+    이름, `name` 은 내 화면 이름이다."""
+    v, g, kind, other = clash
+    teamed = _team_groups(names, team)
+    if g in teamed:
+        return ("group", g), ("name", other)
+    if other in teamed if kind == "group" else _from_team((v, "", other), name, team.get("name", {})):
+        return ("group" if kind == "group" else "name", other), ("group", g)
+    return None
+
+
+def _refuse_group_clash(conn, tools_raw, names_raw, team):
     """이번 저장(`tools_raw`·`names_raw` 는 쓸 행 글, 안 바꾸는 쪽은 `KEEP`, 지우는 쪽은 None)이 새로 만든 묶음 이름 겹침을 거절한다. 지금
-    저장값과 직전 저장값에 이미 있던 겹침은 받는다. 묶음 이름은 그대로인데 화면 이름이 와서 부딪쳤으면 화면 이름을 고치는 말로 답한다."""
+    저장값과 직전 저장값에 이미 있던 겹침은 받는다(팀 이름이 뒤에 와서 생긴 겹침도 여기 든다). 묶음 이름은 그대로이거나 팀 이름인데 화면
+    이름이 와서 부딪쳤으면 화면 이름을 고치는 말로 답한다. `team` 은 팀 행(`teamnames.rows`)이다."""
     cur, cur_name = load_tools(conn), load_names(conn)[0]
     tools = cur if tools_raw is KEEP else _parse_tools(tools_raw)
     name = cur_name if names_raw is KEEP else _parse_names(names_raw)[0]
@@ -249,11 +295,12 @@ def _refuse_group_clash(conn, tools_raw, names_raw):
 
     def ident(c):
         return (c[0].casefold(), *c[1:])
-    had = {ident(c) for c in _tools_clashes(cur, cur_name) + _tools_clashes(_prev_tools(cur), prev_name)}
-    for c in _tools_clashes(tools, name):
+    had = {ident(c) for c in _tools_clashes(cur, cur_name, team) + _tools_clashes(_prev_tools(cur), prev_name, team)}
+    teamed = _team_groups(tools[2], team)
+    for c in _tools_clashes(tools, name, team):
         if ident(c) in had:
             continue
-        if c[2] == "screen" and cur[2].get(c[1]) == c[0]:
+        if c[2] == "screen" and (c[1] in teamed or cur[2].get(c[1]) == c[0]):
             _refuse_clash([(c[0], c[3], "")])
         raise ValueError(group_clash_text(c))
 
@@ -263,9 +310,10 @@ def _stand_count(order, gone):
     return sum(1 for g in order if ui.NEW_GROUP_RE.fullmatch(g)) + len({g for g, _l, _i in ui.NAV} - set(gone))
 
 
-def _check_groups(tools, order, factory, stood=0):
+def _check_groups(tools, order, factory, stood, team, kept, skipped):
     """묶음 고치기 칸(`names`·`gone`)의 엄격한 검사 → `(담을 이름, 지운 묶음)`. `order` 는 꼴 검사를 지난 차례의 묶음 열쇠, `factory` 는 받는 공장
-    묶음 열쇠(지금 `NAV` 와 저장값의 열쇠)다. 공장 이름과 같은 이름과 비운 이름은 담지 않는다. 겹침은 `save` 가 잰다.
+    묶음 열쇠(지금 `NAV` 와 저장값의 열쇠)다. 공장 이름과 같은 이름과 비운 이름은 담지 않는다 — 팀 행(`team`)이 있는 묶음은 공장 이름도
+    담는다. 잠긴 묶음은 몸 대신 저장된 내 이름(`kept`)을 두고, 몸이 그것과 다르면 `skipped` 에 적는다(이슈 #20622). 겹침은 `save` 가 잰다.
     `stood` 는 저장값에서 이미 서는 묶음 수다 — 사이트가 숨겼던 묶음이 돌아와 상한을 넘었으면 더 늘리는 저장만 거절한다."""
     raw, gone = tools.get("names", {}), tools.get("gone", [])
     if (not isinstance(raw, dict) or not isinstance(gone, list)
@@ -288,8 +336,17 @@ def _check_groups(tools, order, factory, stood=0):
             raise ValueError(f"모르는 묶음: {g}")
         # 사이트가 숨긴 묶음(저장값에만 남은 열쇠)은 공장 이름을 모른다 — 비운 이름이 새 묶음으로 읽히지 않게 열쇠를 넘긴다
         v = norm_group(raw.get(g, ""), "" if g in new else own.get(g, g))
-        if v and v != own.get(g):
+        if v and (v != own.get(g) or g in team):
             names[g] = v
+    for g, row in team.items():
+        if row["mode"] != "lock" or g in gone:
+            continue
+        sent, stored = norm_name(raw.get(g, "")), kept.get(g, "")
+        if sent != stored:
+            skipped.append(("group", g, sent))
+        names.pop(g, None)
+        if stored:
+            names[g] = stored
     stand = _stand_count(order, gone)
     if not stand:
         raise ValueError("묶음은 하나는 남아야 한다")
@@ -298,10 +355,11 @@ def _check_groups(tools, order, factory, stood=0):
     return names, gone
 
 
-def _check_tools(conn, tools):
+def _check_tools(conn, tools, team, skipped):
     """엄격한 검사 → 저장할 JSON 글. 거절은 `ValueError(이유 한 줄)`. 받는 묶음은 지금 `NAV` 묶음, 지금·직전 저장값의 묶음, 새 묶음 열쇠(`+n`)이고,
     받는 화면은 지금 모집단과 지금·직전 저장값의 화면이다(꺼진 플러그인 화면을 되돌리기가 다시 쓸 수 있게 — `save` 와 같은 규칙).
-    `names`·`gone` 이 없는 몸은 묶음 고침 없음이고, 비면 싣지 않는다. 이름 겹침은 여기서 안 본다(`_refuse_group_clash`)."""
+    `names`·`gone` 이 없는 몸은 묶음 고침 없음이고, 비면 싣지 않는다. 이름 겹침은 여기서 안 본다(`_refuse_group_clash`). `team` 은 묶음의
+    팀 행, `skipped` 는 잠겨서 안 쓴 이름을 담을 목록이다."""
     if not isinstance(tools, dict) or set(tools) - {"order", "hide", "names", "gone"}:
         raise ValueError("「도구 모두」 꼴이 아니다")
     order, hide = tools.get("order", []), tools.get("hide", [])
@@ -341,7 +399,8 @@ def _check_tools(conn, tools):
             raise ValueError(f"모르는 화면: {p}")
         hseen.add(p)
     # 직전 저장값도 센다 — 하나 지운 저장의 「되돌리기」가 상한에 걸리지 않게(겹침 검사와 같은 규칙)
-    names, gone = _check_groups(tools, [g for g, _ps in order], factory, max(_stand_count([g for g, _ps in t[0]], t[3]) for t in have))
+    names, gone = _check_groups(tools, [g for g, _ps in order], factory, max(_stand_count([g for g, _ps in t[0]], t[3]) for t in have),
+                                team, cur[2], skipped)
     return json.dumps({"order": order, "hide": hide, **({"names": names} if names else {}), **({"gone": gone} if gone else {})},
                       ensure_ascii=False)
 
@@ -387,27 +446,42 @@ def tab_slots(paths):
     return [p for p in paths if p in pop and p not in ui.NO_FIRST_TIER][:TAB_MAX]
 
 
-def clashes(name, tab, paths):
+def clashes(name, tab, paths, team=None):
     """내가 지은 이름·짧은 이름이 다른 화면과 같은 글(대소문자 없이)로 서는 자리 `[(겹친 글, 내가 지은 쪽 경로, 다른 쪽 경로)]` —
     경로 차례(모집단 차례)로, 같은 쌍은 한 번만. 다른 쪽은 모집단 다른 화면의 메뉴 이름(내 이름, 없으면 공장 이름)과 앞 넷(`tab_slots`)에
     서는 하단 탭 이름이고, 하단 탭에 늘 서는 「검색」·「메뉴」(`FIXED_TAB_WORDS`)는 다른 쪽 경로가 빈 글이다. 내 이름이 그 화면의
     공장 이름과 같거나 내 짧은 이름이 제 메뉴 이름과 같으면 지은 것이 아니라 겹침을 보지 않는다. 짧은 이름은 앞 넷 화면 것만 선다.
-    공장 이름끼리의 겹침은 제품 몫이라 보지 않는다. 저장 검사(`_check_names`)와 같은 함수다."""
+    공장 이름끼리의 겹침은 제품 몫이라 보지 않는다. 저장 검사(`_check_names`)와 같은 함수다.
+
+    `team` 은 화면의 팀 행 `{경로: 행}` 이고 겹침은 듣는 이름으로 잰다(이슈 #20622). 내가 지은 것은 서 있는 내 이름뿐이다 — 팀 이름과
+    잠겨 쉬는 내 이름·짧은 이름은 아니다. 팀 값이 있는 칸에서 고른 공장 이름은 지은 것이지만 공장 이름만 서는 상대와는 재지 않는다."""
     fac = ui.factory_names()
+    team = team or {}
     slots = tab_slots(paths)
-    n_of = {q: name.get(q) or fac[q] for q in fac}
-    t_of = {q: tab.get(q) or name.get(q) or ui.tab_label(q, "") or fac[q] for q in slots}
+    rested = {q for q, row in team.items() if row["mode"] == "lock"}
+    short = {q: v for q, v in tab.items() if q not in rested}
+    n_of = {q: heard(name.get(q, ""), team.get(q), fac[q]) for q in fac}
+
+    def on_tab(q):
+        # `ui.tab_name` 과 같은 차례 — 팀 행이 있는 칸은 `_hear` 처럼 듣는 이름이 공장 이름과 다를 때만 메뉴 이름이 선다
+        menu = name.get(q) if q not in team else n_of[q] if n_of[q] != fac[q] else ""
+        return short.get(q) or menu or ui.tab_label(q, "") or fac[q]
+    t_of = {q: on_tab(q) for q in slots}
     fixed = {w.casefold() for w in FIXED_TAB_WORDS}
     out, seen = [], set()
     for p in fac:
+        own = "" if p in rested else name.get(p, "")
+        chose = own if p in team and own.casefold() == fac[p].casefold() else ""
         mine = []
-        if name.get(p) and name[p].casefold() != fac[p].casefold():
-            mine.append(name[p])
-        if p in slots and tab.get(p) and tab[p].casefold() != n_of[p].casefold():
-            mine.append(tab[p])
+        if own and (chose or own.casefold() != fac[p].casefold()):
+            mine.append(own)
+        if p in slots and short.get(p) and short[p].casefold() != n_of[p].casefold():
+            mine.append(short[p])
         for v in mine:
             key = v.casefold()
             others = [q for q in fac if q != p and (n_of[q].casefold() == key or (q in t_of and t_of[q].casefold() == key))]
+            if v == chose:
+                others = [q for q in others if q in team or name.get(q) or short.get(q)]
             if key in fixed:
                 others.insert(0, "")
             for q in others:
@@ -422,9 +496,23 @@ def _refuse_clash(found):
         raise ValueError(f"「{v}」{_iga(v)} 이미 메뉴에 있다 — 다른 이름을 적는다")
 
 
-def _check_names(conn, names, paths):
+def _from_team(clash, name, team):
+    """`clashes` 한 줄의 상대 쪽 글이 팀 이름인가 — 상대 화면에 팀 이름이 서 있고 겹친 글이 그 이름이다."""
+    v, _p, q = clash
+    row = team.get(q)
+    return bool(row) and row["value"].casefold() == v.casefold() and (row["mode"] == "lock" or not name.get(q))
+
+
+def _check_names(conn, names, paths, team, skipped):
     """엄격한 검사 → 저장할 JSON 글(두 칸이 다 비면 None). 거절은 `ValueError(이유 한 줄)`. 받는 경로는 모집단과 지금·직전 저장값에
-    든 경로다. 공장 이름과 같은 이름·제 메뉴 이름과 같은 짧은 이름은 담지 않는다. `paths` 는 내 메뉴 초안이다(앞 넷이 하단 탭 칸)."""
+    든 경로다. 공장 이름과 같은 이름·제 메뉴 이름과 같은 짧은 이름은 담지 않는다. `paths` 는 내 메뉴 초안이다(앞 넷이 하단 탭 칸).
+
+    `team` 은 화면의 팀 행이다(이슈 #20622). 팀 행이 있는 칸은 공장 이름과 같은 내 이름도 담는다 — 팀 기본값 대신 공장 이름을 고르는 길이다.
+    팀 이름과 같은 글은 여기서 안 거른다(거르면 「되돌리기」가 전 이름을 못 돌려놓는다). 잠긴 칸은 몸 대신 저장값을 두고, 몸이 그것과 다르면
+    `skipped` 에 적는다. 팀 이름과의 겹침은 저장값(지금·직전)에 이미 있던 것이면 받는다. `names` 가 None(행 지우기)이면 잠긴 칸의 저장값만
+    남기고 `skipped` 에는 안 적는다."""
+    drop = names is None
+    names = {} if drop else names
     if not isinstance(names, dict) or set(names) - {"name", "tab"}:
         raise ValueError("이름 꼴이 아니다")
     fac = ui.factory_names()
@@ -449,18 +537,37 @@ def _check_names(conn, names, paths):
                 out[p] = v
         return out
     name, tab = clean("name", NAME_MAX), clean("tab", TAB_MAX)
-    name = {p: v for p, v in name.items() if v != fac.get(p)}
-    tab = {p: v for p, v in tab.items() if v != (name.get(p) or fac.get(p))}
-    _refuse_clash(clashes(name, tab, paths))
+    kept_name, kept_tab = load_names(conn)
+    locked = {p for p, row in team.items() if row["mode"] == "lock"}
+    for p in (p for p in team if p in locked):
+        sent, stored = (name.get(p, ""), tab.get(p, "")), (kept_name.get(p, ""), kept_tab.get(p, ""))
+        if sent != stored and not drop:
+            skipped.append(("name", p, sent[0] if sent[0] != stored[0] else sent[1]))
+        for part, v in zip((name, tab), stored):
+            part.pop(p, None)
+            if v:
+                part[p] = v
+    name = {p: v for p, v in name.items() if p in team or v != fac.get(p)}
+    # 팀 행이 있는 칸의 짧은 이름은 내 메뉴 이름과 같을 때만 버린다 — 공장 이름 글이어도 팀 이름 대신 서는 값이다
+    tab = {p: v for p, v in tab.items() if p in locked or v != (name.get(p) if p in team else name.get(p) or fac.get(p))}
+    if not drop:
+        prev = _parse_names(_PREV_NAMES) if isinstance(_PREV_NAMES, str) else (kept_name, kept_tab)
+        current = load(conn)
+        had = {(v.casefold(), p, q) for old in ((kept_name, kept_tab), prev) for v, p, q in clashes(*old, current, team)}
+        _refuse_clash([c for c in clashes(name, tab, paths, team)
+                       if not (_from_team(c, name, team) and (c[0].casefold(), c[1], c[2]) in had)])
     return json.dumps({"name": name, "tab": tab}, ensure_ascii=False) if name or tab else None
 
 
-def save(conn, paths, home=None, tools=KEEP, names=KEEP):
+def save(conn, paths, home=None, tools=KEEP, names=KEEP, skipped=None):
     """엄격한 저장 — 거절은 `ValueError(이유 한 줄)`, 성공은 쓴 목록. DB 오류(`sqlite3.Error`)는 삼키지 않는다.
     `home` 은 첫 화면이다 — 빈 값은 고르지 않음, 그 밖은 `paths` 안에 든 경로여야 한다. None(받지 않음)이면 지금 첫 화면을
     `paths` 에 남아 있을 때만 둔다. `tools` 는 「도구 모두」 차례·숨김·묶음 고침(`{"order", "hide", "names", "gone"}`, 이슈 #20252·#20514) — `KEEP` 이면 그대로,
     None 이면 행을 지운다(기본 차례). `names` 는 메뉴 이름(`{"name": {…}, "tab": {…}}`, 이슈 #20485) — `KEEP` 이면 그대로, None 이면
-    행을 지운다(공장 이름). 셋 다 잰 뒤에 쓴다 — 하나라도 걸리면 한 행도 안 쓴다."""
+    행을 지운다(공장 이름). 셋 다 잰 뒤에 쓴다 — 하나라도 걸리면 한 행도 안 쓴다.
+
+    팀이 잠근 이름은 몸이 뭐라 하든(행을 지워도) 저장된 내 이름을 그대로 둔다(이슈 #20622). 부른 쪽이 빈 목록 `skipped` 를 주면 그래서
+    안 쓴 이름 `("name"|"group", 열쇠, 적은 글)` 을 채운다."""
     global _PREV, _PREV_HOME, _PREV_TOOLS, _PREV_NAMES
     if not isinstance(paths, list):
         raise ValueError("경로 목록이 아니다")
@@ -484,23 +591,33 @@ def save(conn, paths, home=None, tools=KEEP, names=KEEP):
         home = cur_home if cur_home in seen else ""
     elif not isinstance(home, str) or (home and home not in seen):
         raise ValueError(f"첫 화면이 내 메뉴에 없다: {home}")
-    tools_raw = None if tools is KEEP or tools is None else _check_tools(conn, tools)
-    names_raw = None if names is KEEP or names is None else _check_names(conn, names, paths)
+    import teamnames
+    team = teamnames.rows(conn)
+    unsaved = []
+    if tools is KEEP:
+        tools_raw = None
+    elif tools is None:                         # 행 지우기 — 잠긴 묶음의 내 이름만 남긴다
+        held = {g: v for g, v in load_tools(conn)[2].items() if team["group"].get(g, {}).get("mode") == "lock"}
+        tools_raw = json.dumps({"order": [], "hide": [], "names": held}, ensure_ascii=False) if held else None
+    else:
+        tools_raw = _check_tools(conn, tools, team["group"], unsaved)
+    names_raw = None if names is KEEP else _check_names(conn, names, paths, team["name"], unsaved)
     if names is KEEP:                           # 이름은 그대로여도 앞 넷이 바뀌면 짧은 이름이 새로 겹칠 수 있다 — 새로 생긴 겹침만 거절한다
         kept = load_names(conn)
-        had = clashes(*kept, current)
-        _refuse_clash([c for c in clashes(*kept, paths) if c not in had])
+        had = clashes(*kept, current, team["name"])
+        _refuse_clash([c for c in clashes(*kept, paths, team["name"]) if c not in had])
     # 묶음 이름의 겹침은 두 몸을 다 읽은 뒤에 잰다 — 묶음 이름만, 화면 이름만 바꾼 저장도 서로 부딪칠 수 있다(이슈 #20514)
-    _refuse_group_clash(conn, KEEP if tools is KEEP else tools_raw, KEEP if names is KEEP else names_raw)
+    _refuse_group_clash(conn, KEEP if tools is KEEP else tools_raw, KEEP if names is KEEP else names_raw, team)
     paths = list(paths)
     old_tools = people.pref_get(conn, TOOLS_KEY, None, "")
     old_names = people.pref_get(conn, NAMES_KEY, None, "")
     people.pref_set(conn, KEY, None, json.dumps(paths, ensure_ascii=False))
     people.pref_set(conn, HOME_KEY, None, home)
-    if tools is None:
-        people.pref_clear(conn, TOOLS_KEY, None)
-    elif tools is not KEEP:
-        people.pref_set(conn, TOOLS_KEY, None, tools_raw)
+    if tools is not KEEP:
+        if tools_raw is None:
+            people.pref_clear(conn, TOOLS_KEY, None)
+        else:
+            people.pref_set(conn, TOOLS_KEY, None, tools_raw)
     if names is not KEEP:
         if names_raw is None:
             people.pref_clear(conn, NAMES_KEY, None)
@@ -511,11 +628,54 @@ def save(conn, paths, home=None, tools=KEEP, names=KEEP):
     _PREV_NAMES = KEEP if names is KEEP else old_names
     ui.set_mine(paths)
     ui.set_home(home)
-    if tools is not KEEP:
-        ui.set_tools(*_parse_tools(tools_raw or ""))
-    if names is not KEEP:
-        ui.set_names(*_parse_names(names_raw or ""))
+    _hear(teamnames.rows(conn), load_tools(conn), load_names(conn))
+    if skipped is not None:
+        skipped.extend(sorted(unsaved, key=lambda x: x[0] != "name"))      # 화면 이름 먼저
     return paths
+
+
+def heard(own, row, fac):
+    """이름 하나의 듣는 값 — 차례는 여기 한 곳이다(이슈 #20622): 잠금, 내 이름, 팀 기본값, 공장 이름. `row` 는 팀 행(`teamnames.rows`)이나 None."""
+    if row is not None and row["mode"] == "lock":
+        return row["value"]
+    if own:
+        return own
+    return row["value"] if row is not None else fac
+
+
+def team_seats():
+    """팀 행이 있는 칸 `{"name": {경로: {"value","mode","by","at","own","tab"}}, "group": {열쇠: {"value","mode","by","at","own"}}}` —
+    `own`·`tab` 은 저장된 내 이름(없으면 빈 글)이다. `ui` 캐시에는 듣는 이름만 있어 내 이름이 필요한 쪽이 여기를 읽는다. 데우기와 저장이 통째로 갈아 끼운다."""
+    return _TEAM
+
+
+def _hear(team, tools, names):
+    """저장값(`load_tools`·`load_names`)과 팀 사본(`teamnames.rows`)을 합쳐 `ui` 캐시 둘과 `team_seats` 를 갈아 끼운다. 팀 행이 없는 칸은
+    저장값 그대로다. 팀 행이 있는 칸은 `heard` 를 넣되 공장 이름과 같으면 안 넣는다 — 넣으면 `ui.tab_name` 이 공장 짧은 이름보다 먼저 집는다.
+    잠긴 화면의 하단 탭 짧은 이름은 쉰다. 지운 묶음의 이름은 안 넣는다(`ui.set_tools` 의 `team` 에는 팀 행 전부가 든다)."""
+    global _TEAM
+    order, hide, groups, gone = tools
+    name, tab = names
+    shown, short = dict(name), dict(tab)
+    for p, row in team["name"].items():
+        fac = ui.factory_name(p)
+        v = heard(name.get(p, ""), row, fac)
+        shown.pop(p, None)
+        if v != fac:
+            shown[p] = v
+        if row["mode"] == "lock":
+            short.pop(p, None)
+    factory = {g: lb for g, lb, _ic in ui.NAV}
+    shown_groups = dict(groups)
+    for g, row in team["group"].items():
+        v = heard(groups.get(g, ""), row, factory.get(g))
+        shown_groups.pop(g, None)
+        if v != factory.get(g) and g not in gone:
+            shown_groups[g] = v
+    _TEAM = {"name": {p: {**row, "own": name.get(p, ""), "tab": tab.get(p, "")} for p, row in team["name"].items()},
+             "group": {g: {**row, "own": groups.get(g, "")} for g, row in team["group"].items()}}
+    ui.set_tools(order, hide, shown_groups, gone, {g: row["value"] for g, row in team["group"].items()})
+    ui.set_names(shown, short)
 
 
 def _row_dict(conn, key):
@@ -531,14 +691,17 @@ def sweep_factory_names(conn):
     """공장 이름과 같은 메뉴 이름(`menu.names` 의 `name`)과 묶음 이름(`menu.tools` 의 `names`)을 뺀다(이슈 #20509) → 뺀 수.
     두 행의 다른 칸은 그대로 두고, `name` 과 `tab` 이 다 비면 `menu.names` 행을 지운다. 플러그인 공장 짧은 이름(`ui.TAB_LABELS`)이
     있고 내 짧은 이름이 없는 화면은 둔다 — 이름을 지우면 하단 탭 글이 짧은 이름으로 바뀐다(`ui.tab_name`). 공장 이름을 모르는
-    경로(꺼진 플러그인 화면)도 둔다. 뺄 것이 없는 행은 다시 쓰지 않는다."""
+    경로(꺼진 플러그인 화면)도 둔다. 팀 이름이 걸린 칸(화면·묶음)은 둔다 — 공장 이름을 골라 둔 것이 팀 기본값을 이기는 길이다(이슈 #20622).
+    뺄 것이 없는 행은 다시 쓰지 않는다."""
+    import teamnames
+    held = teamnames.rows(conn)
     count = 0
     val = _row_dict(conn, NAMES_KEY)
     name = val.get("name")
     if isinstance(name, dict):
         tabs = _parse_names(people.pref_get(conn, NAMES_KEY, None, ""))[1]
         drop = [p for p, v in name.items() if isinstance(v, str) and v == ui.factory_name(p)
-                and (p in tabs or not ui.TAB_LABELS.get(p))]
+                and p not in held["name"] and (p in tabs or not ui.TAB_LABELS.get(p))]
         if drop:
             for p in drop:
                 del name[p]
@@ -551,7 +714,7 @@ def sweep_factory_names(conn):
     names = val.get("names")
     if isinstance(names, dict):
         fac = {g: lb for g, lb, _ic in ui.NAV}
-        drop = [g for g, v in names.items() if g in fac and v == fac[g]]
+        drop = [g for g, v in names.items() if g in fac and v == fac[g] and g not in held["group"]]
         if drop:
             for g in drop:
                 del names[g]
@@ -563,8 +726,9 @@ def sweep_factory_names(conn):
 
 
 def warm(conn=None):
-    """DB → ui 캐시. DB 실패는 삼키고 캐시를 종전대로 둔다(콘솔 기동이 설정 하나 때문에 서지 않는다).
-    성공이면 True."""
+    """DB → ui 캐시(팀에 건 이름을 합친 듣는 이름, `_hear`). DB 실패는 삼키고 캐시를 종전대로 둔다(콘솔 기동이 설정 하나 때문에
+    서지 않는다). 성공이면 True."""
+    import teamnames
     own = conn is None
     try:
         if own:
@@ -574,6 +738,7 @@ def warm(conn=None):
             home = load_home(conn)
             tools = load_tools(conn)
             names = load_names(conn)
+            team = teamnames.rows(conn)
         finally:
             if own:
                 conn.close()
@@ -581,6 +746,5 @@ def warm(conn=None):
         return False
     ui.set_mine(paths)
     ui.set_home(home)
-    ui.set_tools(*tools)
-    ui.set_names(*names)
+    _hear(team, tools, names)
     return True

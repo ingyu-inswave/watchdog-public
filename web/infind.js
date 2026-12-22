@@ -30,7 +30,7 @@
      서브탭으로 걷던 셸 CSS 계약과 같은 고르개)·하단 탭과 면 전환(`body>nav`)·서랍·FAB·시트 껍데기·당겨 새로 고침, 검색 창 층과
      그 시트, 이 파일의 칩·경고 줄·여백, 뜨는 덧층(툴팁·표지·keys.js 의 키 알림 줄·키 권함·어느 키 상자·토스트·새 변경 줄·화면 마킹),
      글이 아닌 것. `.chips` 를 통째로 빼면
-     본문의 보기 칩 줄(/issues·/decisions)까지 빠진다 */
+     본문의 첫 칩 줄(/issues 만든 순의 거르기·/decisions)까지 빠진다 */
   var CHROME = 'body>.top,body>.top+.chips,[data-subnav],body>nav,aside.drawer,.fab,.fabscrim,.sheetscrim,.edgeband,.ptr';
   var FLOAT = '.sw-layer,#sw-sheet,#sw-sheet-scrim,.inf-chip,.inf-note,.inf-spacer,.tipbox,.hkhint,.hkline,.hkpromo,.hkwhich,.toast,.fr-bar,.markui,.markhl,.markbar';
   var SKIP = CHROME + ',' + FLOAT + ',.sheet,script,style,noscript,template,textarea,select,option,svg,[aria-hidden=true],.msr,[data-fresh-ignore]';

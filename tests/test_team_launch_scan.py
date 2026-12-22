@@ -11,8 +11,6 @@ import helpers
 
 # 이슈 없이 띄우는 발사 — (파일 이름, 그 호출을 감싼 맨 바깥 함수): 사유. 2026-12-05 에 잰 자리 전부다.
 NO_ISSUE_LAUNCHES = {
-    ("issues.py", "_launch_merge"): "여러 이슈를 한 번에 재는 합치기 제안 세션(imrg) — 이슈 하나에 매이지 않는다",
-    ("issues.py", "_launch_owner_propose"): "여러 이슈의 맡는 방식 제안 세션(ownp)",
     ("batch.py", "_launch_session"): "배치 목록의 세션 발사 — 이슈를 고르는 일은 고르는 조회의 mine_clause 가 막는다",
     ("console.py", "handle_claude_run"): "사람이 친 자유 프롬프트 세션 — 이슈 없음",
     ("coord.py", "_launch_new"): "조정자 새 세대 — 문턱은 coord._call_locked 입구에서 건다",

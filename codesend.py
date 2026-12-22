@@ -23,10 +23,13 @@
 """
 import os
 import re
+import sys
 import time
 
 import claude_run
 import codeinbox
+import driver
+import work
 import dispatch     # 우편 경로(`post_code_mail`, 이슈 #1153) — dispatch 는 codesend 를 모른다
 import sessionchat   # 이어 깨우기 자리(이슈 #841) — sessionchat 은 codesend 를 모른다
 
@@ -160,6 +163,28 @@ def _fresh(rec, now):
     return now - t <= WHERE_FRESH_S
 
 
+def _other_driver(row):
+    """코드 우편이 못 닿는 행인가 — 우편은 Claude 의 훅이 배달하므로 다른 구동기의 세션은 후보가 아니다. 주인을 못 물은 행도
+    뺀다(「모른다」를 Claude 로 접지 않는다)."""
+    try:
+        return any(driver.owner(x) is not None for x in (row["sid"], row["bg"]))
+    except driver.DriverError as e:
+        print(f"[codesend] 세션 주인을 못 물어 후보에서 뺀다({row['bg'] or row['name']}): {e}", file=sys.stderr, flush=True)
+        return True
+
+
+def _mail_refusal(sid):
+    """코드 우편을 넣으면 안 되는 사유, 넣어도 되면 빈 글 — `_other_driver` 와 같은 잣대를 보내는 자리에서 다시 잰다
+    (바구니가 실어 온 대상은 후보 목록을 거치지 않았을 수 있다)."""
+    try:
+        d = driver.owner(sid)
+    except driver.DriverError as e:
+        return f"세션 주인을 못 물어 코드 코멘트를 보내지 않았다 — {e}"
+    if d is None:
+        return ""
+    return f"{driver.LABELS[d.NAME]} 구동기의 세션에는 아직 코드 코멘트를 보낼 수 없다 — 이슈 대화로 보내라"
+
+
 def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), agents_all=()):
     """보낼 수 있는 세션 — 가까운 순.
 
@@ -257,6 +282,7 @@ def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), age
     if RESUME_OK and newest and newest not in seen_bg:
         rows.append({"sid": "", "bg": newest, "name": f"{newest}{_STOPPED_SUFFIX}",
                      "state": _STOPPED_STATE, "why": _why(False, True, True), "mode": "resume"})
+    rows = [r for r in rows if not _other_driver(r)]
     rows.sort(key=lambda r: (_RANK.get(r["why"], 9), r["name"]))
     return rows
 
@@ -339,6 +365,9 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
         sid = t["sid"]
         if not codeinbox.SID_RE.match(sid):
             return 400, {"error": "세션 ID 꼴이 아니다"}
+        why = _mail_refusal(sid)
+        if why:
+            return 409, {"error": why}
         row = next((a for a in (agents or []) if a.get("sid") == sid), None)
         if row is not None and not row.get("pid"):
             # P51 — 살았음은 pid 다. state 철자("done" 등)와 무관하게 pid 가
@@ -351,7 +380,10 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
         why = guard(conn, sid[:8], False) if guard and conn is not None else ""
         if why:
             return 409, {"error": why}
-        mid = dispatch.post_code_mail(sid, full, short, {"items": n, "repo": first["repo"], "ref": first["ref"]})
+        try:
+            mid = dispatch.post_code_mail(sid, full, short, {"items": n, "repo": first["repo"], "ref": first["ref"]})
+        except work.Refused as e:               # 앞 검사 뒤에 구동기를 못 물었을 수 있다 — `post_chat` 처럼 사유로 답한다
+            return 409, {"error": str(e)}
         _log_issue(conn, iid, f"[코드 코멘트] {n}곳 → 세션 {t['bg'] or sid[:8]} (우편 {mid})")
         return 200, {"ok": True, "mode": "session", "sid": sid, "mid": mid}
     if t["mode"] == "resume":
@@ -372,6 +404,9 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
         if row is None:
             return 409, {"error": "그 세션을 못 찾았다(claude agents --all) — 이미 지워졌을 수 있다"}
         sid = row.get("sid") or ""
+        why = _mail_refusal(sid)
+        if why:
+            return 409, {"error": why}
         if row.get("pid"):
             # P51 — 살아 있다(pid 있음). 이어 띄우기가 아니라 그 세션으로 바로
             # 보내야 한다 — 살아 있는 세션에 --resume 을 쓸 이유가 없다.
@@ -400,7 +435,10 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
             return 409, {"error": sessionchat.WAKING_BUSY}
         ok = False
         try:
-            mid = dispatch.post_code_mail(sid, full, short, {"items": n, "repo": first["repo"], "ref": first["ref"]})
+            try:
+                mid = dispatch.post_code_mail(sid, full, short, {"items": n, "repo": first["repo"], "ref": first["ref"]})
+            except work.Refused as e:
+                return 409, {"error": str(e)}
             try:
                 ok, msg = resume(sid, RESUME_PROMPT, cwd)
             except Exception as e:  # noqa: BLE001 — I3(리뷰 재라운드): resume() 은

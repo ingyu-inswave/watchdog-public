@@ -29,7 +29,7 @@
         다시 받기 대신 그 함수로 칸들을 돌린다. 판은 그 창의 칸이 둘 이상이면 `?panes=<n>` 으로 받아 바닥에 「이 창의 칸 모두가 …」가 선다.
         3 의 링크로 바꾼 것도 같은 사건을 쏘아 퍼진다. 폰 고르개(상세 시트) 위에서 고친 주소는 시트가 걷힌 뒤 다시 적는다(`afterSheet`).
    다시 받는 길: 화면이 건 받기(`wdFresh.refresh` — 이슈 목록 flow.js·머지 큐 mq.js, 참·거짓을 돌려준다) → 뿌리(`[data-fresh-root]`, 결정 화면 —
-   `wdFresh.regrow`) → 따라가는 화면의 나머지(만든 순·상태별·규칙 — 이슈 #20293)는 같은 주소를 먼저 받아 보고 되면 다시 싣는다. 따라가지 않는 화면은 받지 않는다.
+   `wdFresh.regrow`) → 따라가는 화면의 나머지(만든 순·규칙 — 이슈 #20293)는 같은 주소를 먼저 받아 보고 되면 다시 싣는다. 따라가지 않는 화면은 받지 않는다.
    DOM 없는 판정은 `pure` 에 모았다(tests/test_scope_js.py 가 node 로 잰다). */
 (function(){
   if(window.wdScope)return;
@@ -252,7 +252,7 @@
   /* ── 잠시 보기(작업 8 — 판단 24·26·48·72·81) — 서버가 띠를 세운 화면만 `<html data-peek-word>` 가 있다 ── */
   function peekWord(){var h=document.documentElement;return h&&h.getAttribute?h.getAttribute('data-peek-word')||'':'';}
   /* 잇지 않는 자리(판단 72) — 레일·하단 탭·메뉴 시트·떠 있는 메뉴·검색 창·서브탭(메뉴로 옮기면 풀린다), 띠 자신·고르개 판. 그 밖(목록의 행,
-     같은 화면의 보기 바꾸기 — 만든 순·상태별 칩·차례 링크·사슬 새로 고침·결정 거르기 칩)은 잇는다 */
+     같은 화면의 보기 바꾸기 — 만든 순 칩·차례 링크·사슬 새로 고침·결정 거르기 칩)은 잇는다 */
   var NOCARRY='.drawer,body>nav,.sheet,.fabacts,.sw-layer,.sw-sheet,[data-subnav],.secbtn,[data-peek-band],[data-nocarry],.scp-pop,.scp-line';
   /* 사외 길은 메뉴로 가는 길에도 잇는다 — 빼는 것은 일부러 표지한 자리와 고르개 판·한 줄뿐이다(판 6 작업 2) */
   var NOCARRY_RELAY='[data-nocarry],.scp-pop,.scp-line';

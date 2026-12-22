@@ -10,7 +10,8 @@
 - `events(conn, iid, …)` — 조립기. **DB 만 읽는다**(`issue_summary.snapshot` 과 같은 계약). 사건을
   시각 오름차순으로 낸다(종류, 시각, 회차 번호, 원본 행). git 은 호출자가 이미 한 일(`commits.discover`
   의 발견분)을 인자로 받을 뿐 여기서 부르지 않는다.
-- `render(…)` — 세로선 html. 상세(`section`)는 새것이 위이고 작업 흐름 패널은 시간 순이다(이슈 #2309). 회차 시작 상자는 `verdict.round_parts` 를 그대로 쓴다(범위 diff 검증,
+- `render(…)` — html. 꼴이 둘이다. 작업 흐름의 동작 판은 시간 순 세로선(`_one`)이고, 상세(`section`)는 `newest=True` 로 새것부터 한 줄씩
+  세우며 뒷정리를 앞줄 밑에 접는다(`_row`, 이슈 #20621). 회차 시작의 곁가지는 `verdict.round_parts` 를 그대로 쓴다(범위 diff 검증,
   나란히 놓기, 증적, 판정 — 회차 카드와 한 벌). 로그 행은 호출자(`issues.py`)가 그린다: 고치기 폼,
   출처 배지, 태그 줄 접기가 거기 산다.
 
@@ -18,6 +19,7 @@
 있고, `#log<id>` 딥링크는 브라우저가 닫힌 접이를 스스로 편다. `?editlog=` 가 접힌 행을 가리키면
 서버가 접이를 연 채로 낸다."""
 import datetime as _dt
+import re
 
 import commits
 import gatelog
@@ -42,15 +44,24 @@ MERGE_END = ("merged", "failed", "canceled")
 # 통째로 박으면 한 회차에 커밋 20건이 줄줄이 서서 그 앞뒤 사건이 화면 밖으로 밀렸다.
 COMMIT_RUN_MIN = 4
 COMMIT_SHOW = 3
-# 상세가 펴 두는 새 사건 수(이슈 #2309, 시안 B) — 그보다 이른 것은 접는다. 접힐 것이 한 건이면 접지 않는다: 요약 줄
-# 하나로 바꿔 봐야 줄지 않는다(이슈 #802 의 로그 접기가 쓰던 판단과 같다).
+# 상세가 처음에 펴는 줄 단위 수(이슈 #20621 결정 9) — 폰(한 칸, 터치) · 좁은 마우스 창과 두 칸 · 세 칸. 서버는 내용 폭을 모르니 가장 많은 14를 접이 밖에
+# 다 그리고, 넷째부터와 일곱째부터에 표지(`.tl-w3`·`.tl-w6`)를 달아 CSS 가 감춘다(web/idinfo.css).
 TL_OPEN = 3
+TL_OPEN_MID = 6
+TL_OPEN_WIDE = 14
+# 기록 줄의 아이콘(같은 이슈 시안 결정 7절) — 표에 없는 머리표는 `label_outline`, 실패는 `warning`, 머리표 없는 글은 `edit_note`.
+TAG_ICON = {"[완료]": "check_circle", "[절단]": "do_not_disturb_alt", "[인계]": "forward", "[잔여]": "forward", "[잔여 본문]": "forward",
+            "[결정]": "check", "[결정 필요]": "priority_high", "[판 장부]": "checklist", "[예약]": "schedule", "[예약 깨움]": "schedule",
+            "[진행]": "edit_note", "[현장]": "edit_note", "[현장 메모]": "edit_note", "[메모]": "edit_note"}
+# 뒷정리 — 제 줄을 앞세우지 않고 바로 앞 시각의 뜻 있는 사건에 딸리는 로그 머리표와 사건 종류(이슈 #20621 결정 8, 답 7).
+# 목록에 없는 새 머리표는 펴진 채로 선다.
+CLEANUP_TAGS = ("[워크트리 정리]", "[워크트리 보관]", "[워크트리 프로세스]", "[push]", "[배포]", "[커밋 기록]", "[머지 대기]",
+                "[머지 완료]", "[머지 재개]", "[머지 큐 정지 자동 해제]", "[인계 잠금]", "[발사 옵션]", "[결정 재개]",
+                "[결정 재개 표식]", "[위임 풀림]", "[리포트 생략]", "[합격선 종료]")
+CLEANUP_KINDS = ("round", "round_end")
+_HEAD_RE = re.compile(r"\[[^\]\n]{1,24}\]")
+_FAILED_RE = re.compile(r"제거 실패|전달 실패|rc=(?!0(?!\d))-?\d+")     # 「전달 실패」는 `[머지 재개]` 같은 깨우기 글, 뒤는 0 이 아닌 rc(`rc=-9` 도)
 
-# 접이 요약에 세는 종류 이름(사람 말). 키가 없는 종류는 여기서 빠지지 않게 `_kind_label` 이
-# 종류 키를 그대로 낸다.
-KIND_LABEL = {"create": "등록", "round": "회차 시작", "round_end": "회차 끝", "log": "기록",
-              "dec_q": "결정 물음", "dec_a": "결정 답", "commit": "커밋", "commits": "커밋",
-              "report": "리포트", "merge": "머지 등록", "merged": "머지 결과", "child": "후속"}
 _DEC_STATE = {"open": "답 대기", "expired": "만료", "dropped": "취소", "carried": "이월"}
 _MERGE_RESULT = {"merged": ("okf", "check_circle", "머지됨"), "failed": ("warn", "warning", "머지 실패"),
                  "canceled": ("", "close", "머지 취소")}
@@ -229,6 +240,58 @@ def events(conn, iid, *, found=(), ends=None, keep_logs=()):
     return _group_commits([evs[i] for i in order])
 
 
+# ── 뒷정리 가르기 ─────────────────────────────────────────────────────────
+
+def _head(e):
+    """로그 사건의 머리표(`[…]`). 로그가 아니거나 머리표로 시작하지 않으면 ''."""
+    m = _HEAD_RE.match(e["row"]["text"] or "") if e["kind"] == "log" else None
+    return m.group(0) if m else ""
+
+
+def is_cleanup(e):
+    """앞줄 밑에 접는 사건인가 — 회차 시작·끝남이거나 `CLEANUP_TAGS` 머리표의 로그."""
+    return e["kind"] in CLEANUP_KINDS or _head(e) in CLEANUP_TAGS
+
+
+def cleanup_failed(e):
+    """접는 머리표의 로그인데 글이 실패를 말하는가 — 접되, 묶음이 경고와 실패 수를 세운다."""
+    return _head(e) in CLEANUP_TAGS and bool(_FAILED_RE.search(e["row"]["text"]))
+
+
+def is_alarm(e):
+    """머리표가 실패나 되돌림을 말하는 로그인가 — 접지 않고 경고로 선다."""
+    head = _head(e)
+    return "실패" in head or "되돌림" in head
+
+
+def units(evs, fold=True):
+    """사건 목록(시각 오름차순) → 줄 단위 `{"main": 사건|None, "group": [사건]}` 목록, 새것부터(`group` 안도 새것부터).
+
+    뒷정리(`is_cleanup`)는 목록에서 바로 앞선 뜻 있는 사건의 `group` 에 든다. 앞선 것이 없으면 `main` 이 None 인
+    단위 하나에 모인다. `fold=False` 면 사건마다 단위 하나다."""
+    out = []
+    for e in evs:
+        if fold and is_cleanup(e):
+            if not out:
+                out.append({"main": None, "group": []})
+            out[-1]["group"].append(e)
+        else:
+            out.append({"main": e, "group": []})
+    for u in out:
+        u["group"].reverse()
+    return out[::-1]
+
+
+def log_fold(conn):
+    """보는 사람이 뒷정리를 접는가(`issues.log_fold`). 못 읽으면 접는다 — 설정 하나 때문에 상세가 서면 안 된다."""
+    import auth
+    import defaults
+    try:
+        return defaults.get(conn, "issues.log_fold", auth.acting_user()) != "open"
+    except Exception:  # noqa: BLE001
+        return True
+
+
 # ── 렌더 ──────────────────────────────────────────────────────────────────
 
 def when(at):
@@ -307,6 +370,12 @@ def _answer_strip(d):
     return dmod.answer_got_html(d["issue_id"], d["answer"], d.get("_gone", ()))
 
 
+def _dec_wait(d):
+    import decisions as dmod        # decisions 는 issues 를 함수 안에서 부른다 — 여기도 늦게 묶는다
+    p = dmod.decision_model(d)["suggest"]
+    return f'답 대기 · 제안 {ui.esc(p["short"])}' if p else "답 대기 · 직접 답할 결정"
+
+
 def _dec_open(iid, d, text, anchor, ask=False):
     """답을 기다리는 결정 한 줄(이슈 #1326 결정 13·30) — 주소 · 물음 · 상태(「답 대기 · 제안 …」 또는 「직접 답할
     결정」)와 「결정 대기에서 답하기」 링크(`#d<id>`) 하나. 답 조작은 두지 않는다 — 한 결정에 답하는 곳은 결정 대기
@@ -314,13 +383,10 @@ def _dec_open(iid, d, text, anchor, ask=False):
     그려 유일한 답 자리가 못 된다. 링크는 카드의 그 결정으로 옮기며 선택지 접이를 연다(`web/decide.js`, JS 가 없으면
     이동만). 로그 원문(고치기 연필)과 알림 딥링크 자리(`id="log<id>"`)는 이 줄에 남는다. 팀원 요청(`ask`)의 물음은 결정 대기가 아니라
     요청 카드에서 답하므로 링크가 「요청 카드에서 답하기」(`#ask-card`)다(이슈 #20494 판 3 정한 것 10)."""
-    import decisions as dmod        # decisions 는 issues 를 함수 안에서 부른다 — 여기도 늦게 묶는다
-    p = dmod.decision_model(d)["suggest"]
-    state = f'답 대기 · 제안 {ui.esc(p["short"])}' if p else "답 대기 · 직접 답할 결정"
     src = (f'<details class="tdq-src"><summary>세션이 남긴 원문</summary><div class="tdq-b">{text}</div></details>'
            if text else "")
     return (f'<div class="tq"{anchor}><span class="a">{int(iid)}.{int(d["seq"])}</span>'
-            f'<div class="tq-m"><div class="tq-q">{ui.esc(d["title"])}</div><div class="tq-st">{state}</div>{src}</div>'
+            f'<div class="tq-m"><div class="tq-q">{ui.esc(d["title"])}</div><div class="tq-st">{_dec_wait(d)}</div>{src}</div>'
             + (_ask_jump(iid) if ask else
                f'<a class="jump" href="#d{int(d["id"])}" data-jump="{int(d["id"])}">결정 대기에서 답하기</a>') + '</div>')
 
@@ -508,7 +574,7 @@ def _one(token, iid, e, *, log_item, dec_log, round_parts, src_frag, keep=(), lo
                     f'<div class="tcard"><div class="tcard-h"><b>결과 리포트 {int(r["id"])}</b>'
                     + (f' <span>· {_rnd(e)}</span>' if e.get("round") else "") + when(e["at"])
                     + f'</div><div class="tcard-b"><div class="rows">'
-                    f'{issue_report_view.render_row(token, iid, r, lock=lock)}</div></div></div>',
+                    f'{issue_report_view.render_row(token, iid, r, lock=lock, plain=True)}</div></div></div>',
                     tone="ok", cls="boxed")
     if k in ("merge", "merged"):
         return _merge_line(e)
@@ -517,47 +583,226 @@ def _one(token, iid, e, *, log_item, dec_log, round_parts, src_frag, keep=(), lo
     return ""
 
 
-def _span(evs):
-    ats = [e["at"] for e in evs if e["at"]]
-    if not ats:
+# ── 상세의 꼴(이슈 #20621) — 새것부터 한 줄씩 ─────────────────────────────
+
+def line(kind, at, icon, tx, *, key="", tone="", cls="", attrs="", src="", full=None, link=""):
+    """상세 기록의 한 줄(`.tli.tlr`) — 시각, 아이콘, 글, 출처, 꺾쇠. 넘겨받는 것은 모두 이스케이프를 끝낸 html 이다.
+
+    full 이 None 이면 펴지지 않는 줄이고 글이 길면 줄을 바꾼다. 빈 글이면 말줄임만 풀리는 접이다. key 는 펼침을 기억할 이름(접이에만),
+    link 는 줄 오른쪽 끝의 링크다 — 접이의 `summary` 안에 링크를 두지 않으려고 밖에 선다. `data-at` 은 라이브 하네스가 차례를 재는 값이다."""
+    row = (f'{when(at)}<span class="tlr-i{" " + tone if tone else ""}">{ui.icon(icon)}</span><span class="tx">{tx}</span>'
+           + (f'<span class="tlr-s">{src}</span>' if src else ""))
+    if full is None:
+        body = f'<div class="tld">{row}</div>'
+    else:
+        body = (f'<details class="tld" data-keep-tab="tld-{ui.esc(key)}" data-fresh-ok><summary>{row}{_CHEV}</summary>'
+                + (f'<div class="tlr-full">{full}</div>' if full else "") + '</details>')
+    return f'<div class="tli tlr{" " + cls if cls else ""}" data-kind="{kind}" data-at="{ui.esc(norm(at))}"{attrs}>{body}{link}</div>'
+
+
+_CHEV = ui.icon("expand_more").replace('class="msr"', 'class="msr x"', 1)
+
+
+def log_mark(text):
+    """로그 글 → 줄의 (아이콘, 색조)."""
+    e = {"kind": "log", "row": {"text": text}}
+    if is_alarm(e) or cleanup_failed(e):
+        return "warning", "warn"
+    tag = _head(e)
+    return TAG_ICON.get(tag, "label_outline") if tag else "edit_note", "ok" if tag == "[완료]" else ""
+
+
+def _mut(s):
+    return f' <span class="mut">{s}</span>' if s else ""
+
+
+def _subject(r, iid):
+    """커밋 제목(안 머지됐으면 그 알약을 앞에) — 이 이슈의 머리표(`[#20621]`)는 뗀다. 제 화면에서는 줄마다 같은 말이다."""
+    p = commits.row_parts(r)
+    return (ui.pill("warn", "미머지") + " " if p["unmerged"] else "") + (p["subject"].removeprefix(f"[#{int(iid)}] ") or p["subject"])
+
+
+def _commit_full(r):
+    p = commits.row_parts(r)
+    return " · ".join(x for x in (f'<code>{p["cell"]}</code>{p["gh"]}', p["branch"], p["src"]) if x)
+
+
+def _dec_rows(token, iid, e, dec_log, keep, lock):
+    """결정 물음의 줄 — 열린 것은 하나에 한 줄(「답하기」는 맨 위 카드의 그 결정으로 간다), 답했거나 닫힌 것은 모아 접이 한 줄이다. 물음을 남긴
+    로그의 원문과 딥링크 자리(`id="log<id>"`)는 그 줄 안에 있다(`_dec_q` 와 같은 약속)."""
+    def anchor(d, text):
+        return f' id="log{int(d["log_id"])}"' if text else ""
+
+    out, done = [], []
+    for d in e["rows"]:
+        text = dec_log(d["log_id"]) if d.get("log_id") else ""
+        if d.get("state") != "open":
+            done.append((d, text))
+            continue
+        go = (_ask_jump(iid) if e.get("ask") else
+              f'<a class="jump" href="#d{int(d["id"])}" data-jump="{int(d["id"])}">답하기</a>')
+        out.append(line("dec_q", e["at"], "priority_high", f'결정 물음{_mut(ui.esc(d["title"]))}', key=f'dec{int(d["id"])}', tone="warn",
+                        attrs=anchor(d, text), link=go,
+                        full=f'<p class="mut">{int(iid)}.{int(d["seq"])} · {_dec_wait(d)}</p>' + (f'<div>{text}</div>' if text else "")))
+    if done:
+        items = []
+        for d, text in done:
+            src = text or ui.esc(d.get("body") or "").replace("\n", "<br>")
+            items.append(f'<div class="tlr-q"{anchor(d, text)}><p><span class="mut">{int(iid)}.{int(d["seq"])}</span>{" " + ui.esc(d["title"]) if len(done) > 1 else ""}</p>'
+                         f'<p class="tlr-an">{ui.icon("check") if d.get("state") == "answered" else ""}<span>{_answer_html(d)}</span></p>'
+                         + _answer_strip(d)
+                         + (f'<details class="tdq-src"><summary>세션이 남긴 원문</summary><div>{src}</div></details>' if src else "")
+                         + _reopen_form(token, d, keep, lock=lock) + '</div>')
+        n = f" {len(done)}건" if len(done) > 1 else ""
+        out.append(line("dec_q", e["at"], "priority_high", f'결정 물음{n}{_mut(ui.esc(done[0][0]["title"]))}', key=f'dec{int(done[0][0]["id"])}',
+                        full="".join(items)))
+    return "".join(out)
+
+
+def _row(token, iid, e, *, log_item, dec_log, round_parts, src_frag, keep=(), lock=None):
+    """사건 하나 → 상세의 줄(`line`). `_one` 의 짝이다."""
+    k, at, r = e["kind"], e["at"], e["row"]
+    if k == "log":
+        return log_item(r)
+    if k == "create":
+        return line(k, at, "note_add", f"등록{src_frag}")
+    if k == "round":
+        bits = verdict.session_bits(r)
+        p = round_parts.get(r["id"]) or {}
+        body = ((p.get("diff") or (NO_COMMITS if p.get("no_commits") else ""))
+                + p.get("compare", "") + p.get("evidence", "") + p.get("verdict", ""))
+        model = (ui.esc(r["model"]) + (f' · {ui.esc(r["effort"])}' if r.get("effort") else "")) if r.get("model") else ""
+        return line(k, at, "play_circle", f'{e["round"]}회차 시작{_mut(model)}', key=f'round{int(r["id"])}', attrs=f' id="round{int(r["id"])}"',
+                    full=(f'<p>{" · ".join(bits)}</p>' if bits else "") + body or None)
+    if k == "round_end":
+        return line(k, at, "stop_circle", f'{e["round"]}회차 끝남{_mut(_dur(norm(r["created"]), at))}')
+    if k == "dec_q":
+        return _dec_rows(token, iid, e, dec_log, keep, lock)
+    if k == "dec_a":
+        import decisions as dmod        # decisions 는 issues 를 함수 안에서 부른다 — 여기도 늦게 묶는다
+        by = dmod.ANSWERED_BY_LABEL.get(r.get("answered_by") or "", "자동")
+        addrs = " · ".join(f'{int(iid)}.{int(d["seq"])}' for d in e["rows"])
+        return line(k, at, "check_circle", f'결정 {len(e["rows"])}건 답함 · {ui.esc(by)}{_mut(addrs)}')
+    if k == "commit":
+        return line(k, at, "commit", _subject(r, iid), key=f'commit{r.get("sha") or ""}', full=_commit_full(r))
+    if k == "commits":
+        rows = [f'<div class="tlr-c">{_subject(c, iid)}<div class="mut">{_commit_full(c)}{when(norm(c.get("at") or c.get("recorded")))}</div></div>'
+                for c in e["rows"]]
+        more = rows[COMMIT_SHOW:]
+        return line(k, at, "commit", f'커밋 {len(rows)}건{_mut(_subject(r, iid))}', key=f'commits{r.get("sha") or ""}',
+                    full="".join(rows[:COMMIT_SHOW]) + (f'<details class="ifo" data-keep-tab="tlc-{ui.esc(r.get("sha") or "")}"><summary>{_CHEV}'
+                                                       f'{len(more)}개 더</summary>{"".join(more)}</details>' if more else ""))
+    if k == "report":
+        title = ui.esc(r["title"])
+        return line(k, at, "description", f'<b>결과 리포트</b>{_mut(title)}', tone="acc",
+                    link=f'<a class="jump" href="{ui.base()}/issues/{int(iid)}/report/{int(r["id"])}" target="_blank" rel="noopener"'
+                         f' aria-label="열기 — {title}">열기</a>')
+    if k in ("merge", "merged"):
+        icon, tone, text, tail = merge_parts(e)
+        tone = {"okf": "ok"}.get(tone, tone)
+        if not tail:
+            return line(k, at, icon, text, tone=tone)
+        return line(k, at, icon, re.sub(r"</?a\b[^>]*>", "", text), key=f'mq{int(r["id"])}', tone=tone,       # `summary` 안에는 링크를 두지 않는다
+                    full=f'<p><a href="{ui.base()}/merge#mq{int(r["id"])}">머지 큐 {int(r["id"])}</a></p><p>{tail}</p>')
+    if k == "child":
+        return line(k, at, "subdirectory_arrow_right",
+                    f'후속 등록 <a href="{ui.base()}/issues/{int(r["id"])}">#{int(r["id"])}</a> {ui.esc(r["title"])} '
+                    + ui.pill(_CHILD_DOT.get(r["state"], "idle"), reserve.state_word(r)), tone="acc")
+    return ""
+
+
+def _group(u, day, one, opened):
+    """앞줄에 딸린 뒷정리 묶음(`details.tlg`) — 안에 무엇이 있나를 글로 말하고, 실패가 있으면 경고를 세운다. 앞줄이 없으면(맨 끝) 제 시각을 단다."""
+    evs, main = u["group"], u["main"]
+    if not evs:
         return ""
-    a, b = ats[0], ats[-1]
-    fa = f"{a[5:10]} {a[11:16]}"
-    fb = b[11:16] if b[:10] == a[:10] else f"{b[5:10]} {b[11:16]}"
-    return fa if fa.endswith(fb) and a[:16] == b[:16] else f"{fa}~{fb}"
+    bad = sum(1 for e in evs if cleanup_failed(e))
+    rounds = [e for e in evs if e["kind"] == "round"]
+    tags = {_head(e) for e in evs}
+    says = [f'{"뒤이어 " if main else ""}뒷정리 {len(evs)}줄',
+            f'회차 시작 {len(rounds)}' if len(rounds) > 1 else f'{rounds[0]["round"]}회차 시작' if rounds else "",
+            "배포" if "[배포]" in tags else "", "push" if "[push]" in tags else "", f"실패 {bad}" if bad else ""]
+    rows = []
+    for e in evs:       # 묶음은 앞줄보다 뒤에 있은 일이라 날이 넘어갈 수 있다
+        d = e["at"][:10]
+        rows.append((_day(e["at"]) if d and d != day else "") + one(e))
+        day = d or day
+    last = evs[-1]      # 새 뒷정리는 앞에 붙는다 — 이름은 가장 이른 것으로 지어야 펼침 기억이 산다
+    return (f'<details class="tlg" data-fail="{bad}" data-keep-tab="tlg-{last["kind"]}{int(last["row"]["id"])}" data-fresh-ok{" open" if opened else ""}>'
+            f'<summary>{"" if main else when(evs[0]["at"])}<span class="tlr-i{" warn" if bad else ""}">{ui.icon("warning") if bad else ""}</span>'
+            f'<span class="tx">{" · ".join(x for x in says if x)}</span>{_CHEV}</summary><div class="tlr-in">{"".join(rows)}</div></details>')
 
 
-def _counts(evs):
-    n = {}
-    for e in evs:
-        lb = KIND_LABEL.get(e["kind"], e["kind"])
-        n[lb] = n.get(lb, 0) + (len(e["rows"]) if e["kind"] in ("commits", "dec_q", "dec_a") else 1)
-    return " · ".join(f"{k} {v}" for k, v in sorted(n.items(), key=lambda kv: -kv[1]))
+def _is_log(e, lid):
+    return bool(lid) and e["kind"] == "log" and e["row"]["id"] == lid
 
 
-def _has_log(e, lid):
-    if e["kind"] == "log":
-        return e["row"]["id"] == lid
-    if e["kind"] == "dec_q":
-        return any(d.get("log_id") == lid for d in e["rows"])
-    return False
+def _newest(token, iid, evs, *, editlog, fold, **kw):
+    """상세의 기록 — 줄 단위(`units`)를 새것부터 세우고 열다섯째부터는 「이전 기록 N건」 접이(`details.tlmore`)다.
+
+    접이 밖이라도 좁은 폭에서는 넷째·일곱째부터가 감춰진다(`TL_OPEN`). 그래서 접이의 수는 폭마다 다르다 — 셋을 다 그리고 CSS 가 하나만 보인다.
+    접이에 감춘 실패가 있으면 그 폭의 「실패 n」을 경고 꼴로 덧붙인다.
+    `data-none` 은 접을 것이 없는 폭(그 폭에서는 접이가 안 선다)이고, `data-all` 은 감춘 것 안에 볼 줄이 있어 다 보이라는 표식이다
+    (고치기 폼은 여기서, `#log<id>` 는 web/idhead.js 가 단다)."""
+    us = units(evs, fold)
+    in_group = [any(_is_log(e, editlog) for e in u["group"]) for u in us]
+    hit = next((i for i, u in enumerate(us) if in_group[i] or u["main"] and _is_log(u["main"], editlog)), -1)
+    day, out = "", []
+
+    def one(e):
+        return _row(token, iid, e, **kw)
+
+    for i, u in enumerate(us):
+        at = (u["main"] or u["group"][-1])["at"]
+        band = _day(at) if at[:10] and at[:10] != day else ""
+        day = at[:10] or day
+        cls = "tlu" + (" tl-w3" if TL_OPEN <= i < TL_OPEN_WIDE else "") + (" tl-w6" if TL_OPEN_MID <= i < TL_OPEN_WIDE else "")
+        out.append(f'<div class="{cls}">{band}{one(u["main"]) if u["main"] else ""}{_group(u, day, one, in_group[i])}</div>')
+
+    def hidden(n, phone=False):
+        return len(evs) - sum(bool(u["main"]) + (0 if phone and not any(map(cleanup_failed, u["group"])) else len(u["group"])) for u in us[:n])
+
+    def failed(n):      # 넷째(일곱째, 열다섯째)부터에 든 실패 — 폰에서 감추는 앞쪽 묶음은 실패가 없는 것뿐이라 더할 것이 없다
+        return sum(is_alarm(e) or cleanup_failed(e) for u in us[n:] for e in [u["main"], *u["group"]] if e)
+
+    left = {TL_OPEN: hidden(TL_OPEN, True), TL_OPEN_MID: hidden(TL_OPEN_MID), TL_OPEN_WIDE: hidden(TL_OPEN_WIDE)}
+    more = ""
+    if left[TL_OPEN]:
+        d, _h = ui._parse_ts(next((e["at"] for e in evs if e["at"]), ""))
+        since = f' · {d.strftime("%m-%d %H:%M" if d.year == _dt.date.today().year else "%Y-%m-%d %H:%M")} 부터' if d else ""
+        nums = "".join(f'<span class="tlr-n" data-w="{w}">{n}</span>' for w, n in left.items())
+        # `data-keep` 도 남긴다 — 딥링크나 `editlog` 로 펴진 접이는 누른 적이 없어 탭 기억(`data-keep-tab`)에 없는데, 그 안에서 폼을 내면
+        # 편 화면 기준 자리로 돌아가야 한다. `data-fresh-ok` 는 「다시 열기」 폼이 든 접이를 펴 두어도 화면이 스스로 바뀌게 한다.
+        fails = "".join(f'<span class="tlr-n warn" data-w="{w}"> · {ui.icon("warning")} 실패 {failed(w)}</span>' for w in left if failed(w))
+        more = (f'<details class="ifo tlmore" data-none="{" ".join(str(w) for w, n in left.items() if not n)}" data-keep="tlmore" data-keep-tab="tlmore"'
+                f' data-fresh-ok{" open" if hit >= TL_OPEN_WIDE else ""}><summary>{_CHEV}<span>이전 기록 {nums}건{since}{fails}</span></summary>'
+                + "".join(out[TL_OPEN_WIDE:]) + '</details><!--/tlmore-->')
+    show = " data-all" if TL_OPEN <= hit < TL_OPEN_WIDE or hit >= 0 and in_group[hit] else ""
+    return f'<div class="tl" role="group" aria-label="시간순 기록"{show}>{"".join(out[:TL_OPEN_WIDE])}{more}</div>'
+
+
+def _note(note):
+    return f'<p class="meta tlnote">{ui.icon("warning")} {ui.esc(note)}</p>' if note else ""
 
 
 def render(token, iid, evs, *, log_item, dec_log=lambda lid: "", round_parts=None, src_frag="",
-           editlog=0, note="", keep=(), lock=None, newest=False):
-    """사건 목록(시각 오름차순) → 세로선 html(`.tl`). 기본은 시간 순이고 접지 않는다(작업 흐름 패널).
+           editlog=0, note="", keep=(), lock=None, newest=False, fold=True):
+    """사건 목록(시각 오름차순) → html(`.tl`). 기본은 시간 순 세로선이고 접지 않는다(작업 흐름 패널).
 
-    - newest: 새것을 위로 그리고 앞 `TL_OPEN` 건만 편다. 나머지는 「이전 기록 N건」 접이다(상세)
+    - newest: 상세의 꼴 — 새것부터 한 줄씩, 뒷정리는 앞줄 밑에, 이른 것은 「이전 기록 N건」에 접는다(`_newest`)
+    - fold: 뒷정리를 접는가(`log_fold`). `newest` 에만 걸린다
     - log_item(row) → 로그 행 하나의 `.tli` html(호출자 몫 — 고치기 폼·출처 배지·태그 줄)
     - dec_log(log id) → 결정 물음 상자가 펼 그 로그의 원문 html(고치기 연필 포함), 없으면 ''
     - round_parts: {세션 행 id: `verdict.round_parts` 결과} — 회차 시작 상자의 곁가지
-    - editlog: 고치기 폼을 편 로그 id — 그 줄이 접이 안이면 접이를 연 채로 낸다
+    - editlog: 고치기 폼을 편 로그 id — 그 줄을 담은 묶음과 접이를 연 채로 낸다(`newest`)
     - note: 커밋 자동 수집이 불완전할 때의 사유 한 줄(`commits.discover`) — 조용히 적게 내지 않는다
     - keep: 결정 상자의 답 폼마다 실을 숨은 칸 `(이름, 값)` — 답한 뒤 돌아올 화면(`decisions._back`)
     - lock: `tracker.team_lock_check` 술어 — 팀 이슈의 서버에 간 리포트·결정의 지우기·「다시 열기」 단추를 가린다
       (이슈 #2294 판 C 3.3). None 이면 늘 그린다"""
     round_parts = round_parts or {}
-
+    if newest:
+        return _newest(token, iid, evs, log_item=log_item, dec_log=dec_log, round_parts=round_parts, src_frag=src_frag,
+                       editlog=editlog, keep=keep, lock=lock, fold=fold) + _note(note)
     seen = {"day": ""}
 
     def one(e):
@@ -569,31 +814,21 @@ def render(token, iid, evs, *, log_item, dec_log=lambda lid: "", round_parts=Non
         return band + _one(token, iid, e, log_item=log_item, dec_log=dec_log, round_parts=round_parts,
                            src_frag=src_frag, keep=keep, lock=lock)
 
-    if newest and len(evs) > TL_OPEN + 1:
-        old, top = evs[:-TL_OPEN], evs[-TL_OPEN:]
-        opened = " open" if editlog and any(_has_log(e, editlog) for e in old) else ""
-        why = " · ".join(x for x in (_counts(old), _span(old)) if x)
-        # `data-keep` 도 남긴다 — 딥링크나 `editlog` 로 펴진 접이는 누른 적이 없어 탭 기억(`data-keep-tab`)에 없는데, 그 안에서 폼을 내면
-        # 편 화면 기준 자리로 돌아가야 한다. `data-fresh-ok` 는 「다시 열기」 폼이 든 접이를 펴 두어도 화면이 스스로 바뀌게 한다.
-        body = ("".join(one(e) for e in reversed(top))
-                + f'<details class="tlmore" data-keep="tlmore" data-keep-tab="tlmore" data-fresh-ok{opened}><summary>'
-                f'<span class="tlbtn">{ui.icon("more_horiz")} 이전 기록 {len(old)}건'
-                f'<span class="why">{ui.esc(why)}</span></span></summary>'
-                + "".join(one(e) for e in reversed(old)) + '</details><!--/tlmore-->')
-    else:
-        body = "".join(one(e) for e in (reversed(evs) if newest else evs))
-    warn = f'<p class="meta tlnote">{ui.icon("warning")} {ui.esc(note)}</p>' if note else ""
     # 목록 역할(list)을 주지 않는다 — 접이(details)와 날짜 띠가 세로선의 직계 자식이라 listitem 소유가
     # 깨진다(리뷰 Minor). 이름 붙은 묶음(group)으로 둔다.
-    return f'<div class="tl" role="group" aria-label="시간순 기록">{body}</div>{warn}'
+    return f'<div class="tl" role="group" aria-label="시간순 기록">{"".join(one(e) for e in evs)}</div>{_note(note)}'
+
+
+def head(n):
+    """상세 기록 칸의 머리(`.ish`) — 이름과 사건 수."""
+    return f'<div class="ish"><h2 class="card-title">기록</h2><span class="c">{int(n)} · 새것이 위</span></div>'
 
 
 def section(token, iid, *, log_item, dec_log, src_frag="", editlog=0, agents=None, keep=(), found=None):
     """상세가 부르는 입구 — 조립(DB), 회차 부품(git 범위 검증), 렌더를 한 번에. 연결은 제 것을 연다
     (`verdict.render_session_cards` 와 같은 관용 — 상세의 연결은 렌더 전에 닫힌다).
 
-    돌려주는 것은 (html, 사건 수)다 — 수는 머리 꼬리 줄의 「기록 N」이 쓴다(이슈 #2309). html 은 「기록 N · 새것이 위」 머리와 새것이
-    위인 세로선이다.
+    돌려주는 것은 (html, 사건 수)다 — 수는 칸 머리(`head`)와 꼬리 줄의 「기록 N」이 쓴다(이슈 #2309).
 
     log_item·dec_log·keep: `render` 의 같은 이름 인자. found: 부르는 쪽이 이미 물은 `commits.discover` 의 답 `(행, 사유)` —
     한 화면이 저장소별 커밋 캐시(JSON)를 두 번 풀지 않게(이슈 #20027)."""
@@ -607,6 +842,7 @@ def section(token, iid, *, log_item, dec_log, src_frag="", editlog=0, agents=Non
         reports = tracker.reports_for(conn, iid)
         files = tracker.files_for(conn, iid)
         lock = tracker.team_lock_check(conn, iid)   # 렌더는 연결이 닫힌 뒤다 — 번호대를 여기서 읽어 둔다
+        fold = log_fold(conn)
         rep_b = verdict._bucket(sess, reports)
         file_b = verdict._bucket(sess, files)
         parts = {}
@@ -619,6 +855,5 @@ def section(token, iid, *, log_item, dec_log, src_frag="", editlog=0, agents=Non
     finally:
         conn.close()
     recorded = any(e["kind"] in ("commit", "commits") for e in evs)
-    return (f'<div class="tlhead">기록 {len(evs)} · 새것이 위</div>'
-            + render(token, iid, evs, log_item=log_item, dec_log=dec_log, round_parts=parts, src_frag=src_frag,
-                     editlog=editlog, note=note if recorded else "", keep=keep, lock=lock, newest=True), len(evs))
+    return render(token, iid, evs, log_item=log_item, dec_log=dec_log, round_parts=parts, src_frag=src_frag, editlog=editlog,
+                  note=note if recorded else "", keep=keep, lock=lock, newest=True, fold=fold), len(evs)

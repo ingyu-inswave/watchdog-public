@@ -29,6 +29,7 @@ import time
 import tomllib
 
 import config
+import driver
 import repo_jobs
 import teamrange
 import tracker
@@ -908,7 +909,7 @@ def launch_cwd(conn, issue_id=None, *, repo=None, executor_id="local", claude_js
     return launch_path(conn, key, executor_id=executor_id, claude_json=claude_json)
 
 
-def _neutral_path(executor_id, claude_json, make=True):
+def _neutral_path(conn, executor_id, claude_json, make=True):
     """「저장소 없음」의 자리 — 중립 작업 폴더(`config.NEUTRAL_DIR`). 이 PC 에만 있으니 원격 실행기면 거절하고, 여기서는 폴더 신뢰를
     잰다. 없는 폴더는 `make` 일 때만 만든다 — 뜰 수 있나만 재는 읽기 길(`make=False`)은 디스크를 바꾸지 않는다(폴더 신뢰는 경로로
     재니 폴더가 없어도 답이 같다, 이슈 #20332)."""
@@ -921,7 +922,7 @@ def _neutral_path(executor_id, claude_json, make=True):
             os.makedirs(path, exist_ok=True)
         except OSError as e:
             raise NoLaunchRepo(f"중립 작업 폴더를 못 만들었다: {path} — {e.strerror or e}", "폴더가 없다") from e
-    if not trusted(path, claude_json):
+    if untrusted(conn, path, claude_json):
         raise NoLaunchRepo(f"중립 작업 폴더의 폴더 신뢰가 없다: {path} — PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 골라라",
                            "폴더 신뢰가 없다")
     return path
@@ -930,12 +931,13 @@ def _neutral_path(executor_id, claude_json, make=True):
 def launch_path(conn, key, *, executor_id="local", claude_json=None, make=True):
     """저장소 `key` 에서 세션을 띄울 폴더 — 이 실행기에 묶인 글자 그대로다(`~` 는 대상 셸이 확장한다). 등록돼 있고 켜져 있고
     (`enabled=1`) 경로가 묶여 있어야 하고 아니면 `NoLaunchRepo` 다. 실행기가 `local` 이면 그 경로가 지금 있는 디렉터리인지(없는
-    자리에서 띄우면 세션이 홈으로 떨어진다, P1 잔여 ②)와 Claude 의 폴더 신뢰가 있는지(없으면 CLI 가 띄우지 못한다)도 잰다.
+    자리에서 띄우면 세션이 홈으로 떨어진다, P1 잔여 ②)와 Claude 의 폴더 신뢰가 있는지(없으면 CLI 가 띄우지 못한다)도 잰다. 신뢰는
+    발사가 Claude 로 갈 때만 묻는다(`untrusted`).
     `claude_json` 은 `.claude.json` 자리(없으면 기본 자리). 「저장소 없음」(`NO_REPO`)은 등록 표를 보지 않고 중립 작업 폴더다.
     빈 키는 「안 정함」이라 등록 표와 상관없이 `UndecidedRepo` 다(이슈 #20179 판 2). `make=False` 는 뜰 수 있나만 재는 읽기 길이다 —
     중립 작업 폴더가 없어도 만들지 않는다(`_neutral_path`)."""
     if key == NO_REPO:
-        return _neutral_path(executor_id, claude_json, make)
+        return _neutral_path(conn, executor_id, claude_json, make)
     if not key:
         raise UndecidedRepo()
     repo = get(conn, key)
@@ -953,7 +955,7 @@ def launch_path(conn, key, *, executor_id="local", claude_json=None, make=True):
     if executor_id == "local":
         if not os.path.isdir(os.path.expanduser(path)):
             raise NoLaunchRepo(f"묶인 경로가 없다({where}): {path} — watchdog repo bind {path} 로 다시 묶어라", "폴더가 없다")
-        if not trusted(path, claude_json):
+        if untrusted(conn, path, claude_json):
             raise NoLaunchRepo(f"저장소 {key} 의 폴더 신뢰가 없다({where}): {path} — PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 골라라",
                                "폴더 신뢰가 없다")
     return path
@@ -1000,6 +1002,14 @@ class PickRefused(Exception):
     def __init__(self, code, key, name, why, *, rule=False):
         super().__init__(f"{name}: {why}")
         self.code, self.key, self.name, self.why, self.rule = code, key, name, why, rule
+
+
+class PickStale(PickRefused):
+    """화면이 아는 앞 키와 지금 고른 키가 다르다(409) — `prev` 는 지금 키(없으면 빈 글)다. 이름은 부르는 쪽이 짓는다."""
+
+    def __init__(self, key, prev):
+        super().__init__(409, key, key, "그새 바뀌었다")
+        self.prev = prev
 
 
 def names(conn):
@@ -1067,11 +1077,12 @@ def merge_queued_repo(conn, iid):
     return None if r is None else r[0] or ""
 
 
-def pick(conn, iid, key, *, where, undo=False):
+def pick(conn, iid, key, *, where, undo=False, was=None):
     """이슈의 저장소를 `key` 로 바꾼다(빈 글이면 「안 고름」) → `{"prev": 앞 태그 키(없으면 빈 글), "key", "changed"}`.
 
     `repo:` 태그만 갈아 끼우고 로그 `[저장소] A → B — <where>` 한 줄을 같은 거래로 남긴다. 지금 값과 같으면 아무것도 안 쓴다.
-    못 바꾸면 `PickRefused`. `undo` 는 되돌리기다 — 마지막 `[저장소]` 로그가 바꾼 바로 그 앞 값이면 모르는 키나 못 띄우는 저장소라도
+    `was` 는 화면이 아는 앞 키다(안 고름은 빈 글, None 이면 안 견준다) — 지금 키와 다르면 `PickStale` 이고 아무것도 안 쓴다. 견주기와
+    쓰기는 한 거래다(이슈 #20621). 못 바꾸면 `PickRefused`. `undo` 는 되돌리기다 — 마지막 `[저장소]` 로그가 바꾼 바로 그 앞 값이면 모르는 키나 못 띄우는 저장소라도
     되돌린다. 다시 고르기의 서버 규칙 둘(이슈 #20179 판 2) — 이 이슈의 머지 요청이 줄에 서 있으면(`merge_queued`) `MERGE_QUEUED`,
     팀 이슈가 팀 저장소(`team_pick_keys`) 밖으로 가면 `TEAM_ONLY`(둘 다 409) — 은 되돌리기에도 걸리고 저장소 검사보다 먼저다
     (팀 이슈에 모르는 키는 팀 규칙이 막는다). 산 세션은 막지 않는다 — 고르고, 화면이 「지금 폴더에서 계속 돈다」를
@@ -1083,6 +1094,8 @@ def pick(conn, iid, key, *, where, undo=False):
         if row is None:
             raise PickRefused(404, key, label(key), "없는 이슈다")
         prev = tag_repo(row["tags"])
+        if was is not None and prev != was:
+            raise PickStale(key, prev)
         if prev == key:
             return {"prev": prev, "key": key, "changed": False}
         allowed = team_pick_keys(conn, iid)
@@ -1751,6 +1764,12 @@ def _default_claude_json():
 
 
 TRUST_RETRY_S = 0.2
+
+
+def untrusted(conn, path, claude_json=None):
+    """폴더 신뢰가 없어 `path` 에서 못 띄우나 — 신뢰는 Claude 의 것이라, 지금 발사가 다른 구동기로 가면(`driver.launches_claude`) 묻지
+    않는다(이슈 #20632)."""
+    return not trusted(path, claude_json) and driver.launches_claude(conn)
 
 
 def trusted(path, claude_json):

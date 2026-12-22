@@ -85,16 +85,6 @@ def test_list_row_says_the_same_word(sess, bucket):
     assert not cut["status"].startswith("띄울 차례") and not cut["round_said"]
 
 
-def test_by_state_row_says_the_same_word():
-    """상태별 보기의 행 글도 저장된 「진행」이 아니라 「띄울 차례」다. 안 돌았거나 세션을 못 읽으면 저장된 상태다."""
-    import issues
-    said = dict(_turn("idle", "띄울 차례", "4회차 끝남"), ran=4)
-    for state in ("doing", "open"):
-        assert issues._turn_text({"state": state, "_turn": said}) == "띄울 차례 · 4회차 끝남"
-    assert issues._turn_text({"state": "doing", "_turn": _idle(0)}) == ""
-    assert issues._turn_text({"state": "done", "_turn": said}) == ""
-
-
 def test_fold_of_old_rows_says_the_same_word():
     """하루 넘은 행의 접이 이름도 행과 같은 낱말이다 — 안은 「띄울 차례」인데 접이만 「끊긴 회차」라고 하지 않는다."""
     import flow_view

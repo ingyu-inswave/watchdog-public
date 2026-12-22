@@ -3,6 +3,7 @@
 밀기의 실행 결과(문턱·튕김·세로 포기·조각 갈아 끼움 취소·폰 문맥 마우스)는 `tests/live/gestures.mjs` 가 브라우저에서 잰다.
 여기는 손맛 값이 한 곳에 있고, 쓰는 쪽보다 엔진이 먼저 실리며, 리포트 행이 엔진을 쓰는지를 잰다.
 """
+import json
 import os
 import re
 
@@ -232,6 +233,13 @@ def test_deferred_success_returns_to_the_swiped_page_and_refusals_do_not(monkeyp
     monkeypatch.setattr(issues, "handle_session_launch", lambda i, f: (409, "<p>거절</p>", ""))
     code, _body, loc = delegate_view.handle_give(iid, {"token": ["T"]})
     assert code == 409 and not loc
+    # 다른 목록의 ⋯ 「맡기기」(이슈 #20619)는 JSON 으로 받는다 — 거절 글은 10초 뒤 알림에 혼자 서므로 어느 이슈인지 번호가 앞에 선다
+    code, body, loc = delegate_view.handle_give(iid, {"token": ["T"], "fmt": ["json"]})
+    got = json.loads(body)
+    assert code == 409 and not loc and got["ok"] is False and got["error"].startswith(f"#{iid} ")
+    monkeypatch.setattr(issues, "handle_session_launch", lambda i, f: (200, "", f"/issues/{i}"))
+    code, body, loc = delegate_view.handle_give(iid, {"token": ["T"], "fmt": ["json"]})
+    assert code == 200 and not loc and json.loads(body) == {"ok": True, "said": "세션을 띄웠다"}
 
 
 def test_recent_done_is_one_shared_script_loaded_first():

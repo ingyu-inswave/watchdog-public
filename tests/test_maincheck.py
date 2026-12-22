@@ -68,7 +68,7 @@ if bad:
         say("pytest 진 테스트 · … 외 3건")
     if has("sub"):
         say("pytest 진 테스트 · SUBFAILED(i=1) tests/test_s.py::T::test_s")
-elif has("late"):
+elif has("late") or has("cut"):
     say("pytest : 실패 · pytest 타임아웃(900초)")
 elif has("killed"):
     say("pytest : 실패 · rc=-9 · (출력 없음)")
@@ -83,6 +83,9 @@ if has("hang"):
 if has("die"):
     os.kill(os.getpid(), 15)
 ok = ok and not bad and not any(map(has, ("late", "killed", "oops")))
+if has("cut"):
+    say("판정 : RED(시한에 끊김)")
+    sys.exit(124)
 say("판정 : " + ("초록" if ok else "RED"))
 sys.exit(0 if ok else 1)
 '''
@@ -398,6 +401,36 @@ def test_pc_run_infra_falls_back_to_one_local_run(repo, cli, tmp_path, monkeypat
     assert [ln.split()[0] for ln in w.ran()][:2] == ["pc-run", "gate"]
 
 
+def test_cut_on_the_pc_is_unsure_and_not_measured_here(repo, cli, tmp_path, monkeypatch, capsys):
+    """PC 에서 시한에 끊긴 판(124)은 못 보낸 것(69)이 아니다 — 타워에서 다시 돌지 않고 다음 차례에 맡긴다."""
+    w = _pc_world(repo, cli, tmp_path, monkeypatch)
+    repo.commit("머지", f__cut="")
+    assert w.check() == 0 and [ln.split()[0] for ln in w.ran()] == ["pc-run", "gate"]
+    assert "게이트가 제 시한에 끊겼다(종료코드 124)" in capsys.readouterr().out
+    assert "last" not in w.saved() and w.saved()["unsure"] == 1 and cli.calls == []
+
+
+@pytest.mark.parametrize("took,want", [(60, 2400), (3060, 1740)])
+def test_fallback_here_gets_only_what_the_job_has_left(repo, cli, tmp_path, monkeypatch, took, want):
+    """작업 시한은 SIGKILL 이라 넘기면 못 쟀다는 기록도 안 남는다 — PC 에서 쓴 시간과 다시 돌기 몫을 뺀 만큼만 여기서 돈다(이슈 #20631)."""
+    w = _pc_world(repo, cli, tmp_path, monkeypatch)
+    repo.commit("시한", **{".watchdog/repo.toml": (repo.path / ".watchdog/repo.toml").read_text(encoding="utf-8")
+                         .replace("timeout = 30", "timeout = 2400")})
+    now, seen = [0.0], []
+    monkeypatch.setattr(maincheck, "_clock", lambda: now[0])
+    real = maincheck.merge_worker._run_gate_cmd
+
+    def run(argv, cwd, env, timeout):
+        if any(a.endswith("pc-run") for a in argv):
+            now[0] += took
+            return maincheck.subprocess.CompletedProcess(argv, 69, stdout="", stderr="")
+        if "--no-stop" in argv:
+            seen.append(timeout)
+        return real(argv, cwd=cwd, env=env, timeout=timeout)
+    monkeypatch.setattr(maincheck.merge_worker, "_run_gate_cmd", run)
+    assert w.check() == 0 and seen == [want]
+
+
 def test_short_temp_place_is_unsure_not_red(world, cli, monkeypatch, capsys):
     """이슈 #20354 — 임시 자리가 모자라면 전체 시험을 돌지 않고 못 쟀다고 적는다. 자리가 나면 다음 차례가 잰다."""
     short = ["임시 자리가 없다"]
@@ -574,6 +607,7 @@ def test_red_without_names_is_still_red(world, cli, files, word):
     {"t__a": f"{A}\nonce\n"},                                       # 다시 돌리면 다 통과
     {"t__a": f"{A}\nonce\n", "f__many": ""},                        # 잘린 목록 — 읽은 것이 다 통과면 나머지도 흔들림이다
     {"f__late": ""},                                                # 레인이 시한을 넘겨 진 이름이 없다
+    {"f__cut": ""},                                                 # 게이트가 시한에만 끊겼다고 124 로 알렸다
     {"f__die": ""},                                                 # 게이트가 판정 전에 죽었다
     {"f__killed": ""},                                              # 레인이 신호로 죽었다
     {"f__oops": ""},                                                # 게이트 자신의 예외(디스크가 찼다)

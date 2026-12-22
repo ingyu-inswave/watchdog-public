@@ -45,11 +45,13 @@ import asks_page  # noqa: E402 — 팀원 요청 목록과 보내기 폼 `/asks`
 import desk  # noqa: E402 — 한 창 여러 칸 셸 문서·칸 모드 판정(이슈 #20088)
 import disposition  # noqa: E402 — 판 밖 위임 처분(이슈 #1963)
 import dispatch  # noqa: E402
+import driver  # noqa: E402
 import docs_page  # noqa: E402
 import fetchstate  # noqa: E402 — 받기 번호·상태(이슈 #1374)
 import flow_view  # noqa: E402 — 작업 흐름(이슈 #1082)
 import gatelog  # noqa: E402
 import gitlog  # noqa: E402
+import herask_run  # noqa: E402 — 여기서 묻기(이슈 #20628)
 import codeview  # noqa: E402
 import sealfwd  # noqa: E402 — 봉한 옛 번호로 친 CLI 쓰기 넘기기(이슈 #20080)
 import searchrecent  # noqa: E402 — 통합검색 사람별 기록(이슈 #1409 T6)
@@ -65,6 +67,7 @@ import markbatch  # noqa: E402 — 팀원 콘솔의 보낼 마크 묶음(이슈 
 import markonce  # noqa: E402 — 같은 마크는 한 번만 담는다(이슈 #20568)
 import teammarks  # noqa: E402 — 팀 포털 화면 마크 불러오기(이슈 #2182)
 import teamjobs  # noqa: E402 — 팀 작업 손잡이·지난 실행 라우트(이슈 #20223 판 3)
+import teamnames  # noqa: E402 — 메뉴 이름 키를 든 `/settings?at=` 넘기기(이슈 #20622)
 import teampromote  # noqa: E402 — 팀으로 올린 대화의 새 번호(이슈 #20544)
 import teamsync  # noqa: E402 — 팀 사본 동기화 스레드·「지금 맞추기」(이슈 #2294 판 C)
 import teamver  # noqa: E402 — 팀 서버 판 상태 띠(이슈 #2294 판 D)
@@ -128,6 +131,7 @@ import notify  # noqa: E402
 import next_action  # noqa: E402 — 다음 할 일 판정·열람 기록(이슈 #1327)
 import next_view  # noqa: E402 — 다음 할 일 카드·상세 머리 한 줄(이슈 #1327)
 import delegate_view  # noqa: E402 — 맡길 거리(이슈 #1228)
+import oldissues  # noqa: E402 — 없앤 상태별 목록의 옛 주소 표(이슈 #20619)
 import palette  # noqa: E402
 import work  # noqa: E402 — 내장 실행기의 대기 일 고리(늦춘 멈춤, #1159)
 import plainchat  # noqa: E402 — 이슈 없이 여는 대화 `/talk`(이슈 #20544)
@@ -1387,10 +1391,11 @@ def _screen_rows():
         return _folded_screen_rows()
     groups = []
     for gpath, glabel, gic in ui.NAV:
-        items = ui.drawer_items(gpath, glabel, gic) or ((gpath, ui.screen_name(gpath, glabel), gic),)
+        label = ui.nav_label(gpath, glabel)          # 팀이 건 묶음 이름(이슈 #20622)
+        items = ui.drawer_items(gpath, glabel, gic) or ((gpath, ui.screen_name(gpath, label), gic),)
         chips = "".join(f'<a class="chip" href="{ui.addr(ui.esc(p))}">{ui.esc(lb)}</a>'
                         for p, lb, _ic in items)
-        groups.append(f'<div class="meta">{ui.icon(gic)} {ui.esc(glabel)}</div>'
+        groups.append(f'<div class="meta">{ui.icon(gic)} {ui.esc(label)}</div>'
                       f'<div class="chips">{chips}</div>')
     return "".join(groups)
 
@@ -2171,9 +2176,10 @@ def _agent_card(a, token):
     links = [talk] if talk else []
     stop = ""
     if a["kind"] == BG_KIND:
+        after = ("대화는 남아 `claude attach`로 다시 열 수 있습니다" if driver.shows(a["id"], "attach", True)
+                 else "대화는 남습니다. 이 화면에서 답한다")
         stop = (f'<form action="{ui.base()}/sessions/stop" method="post" '
-                'onsubmit="return confirm(\'이 세션을 끝낼까요? 대화는 남아 '
-                '`claude attach`로 다시 열 수 있습니다\')">'
+                f'onsubmit="return confirm(\'이 세션을 끝낼까요? {after}\')">'
                 f'{ui.hidden("token", token)}{ui.hidden("bg_id", a["id"])}'
                 '<div class="btns end"><button type="submit" class="btn sm danger">'
                 f'{ui.icon("stop_circle")} 종료</button></div></form>')
@@ -2311,7 +2317,17 @@ def _not_mine(bg_id):
 
 def _sweep_session_ctl():
     """세션 정리 끝의 멈춤 표식·cap 쓸기(이슈 #2112 설계 5.7 풀림 4). 등록부와 `agents --all` 을 **둘 다** 읽었을 때만
-    — 하나라도 못 읽으면 쓸지 않는다(fail-closed: 산 세션의 표식을 지우면 멈춤이 샌다). 실패는 정리를 막지 않는다."""
+    — 하나라도 못 읽으면 쓸지 않는다(fail-closed: 산 세션의 표식을 지우면 멈춤이 샌다). 실패는 정리를 막지 않는다.
+    다른 구동기가 실려 있고 설정 `driver.on` 에 claude 가 없으면 `agents --all` 에 끝난 Claude 세션이 빠질 수 있어 쓸지 않는다
+    (이슈 #20632). 켠 구동기가 깨져 그 세션이 목록에 안 실리는 동안에도 쓸지 않는다(`sessguard.api_sessions_unseen`)."""
+    try:
+        if driver.others() and driver.CLAUDE not in driver.enabled():
+            return
+    except driver.DriverError:
+        return
+    import sessguard
+    if sessguard.api_sessions_unseen():
+        return
     reg, _why = _registry_or_none()
     if reg is None:
         return
@@ -2996,6 +3012,10 @@ GET_ROUTES = routes.Registry([
     routes.Route("GET", "exact", plainpage.LIST_PATH, "_get_plain_list", resp="html", name="/talk/list"),
     routes.Route("GET", "pred", plaindiff.is_panel_path, "_get_plain_panel", resp="html", name="/talk/<id>/<판>"),
     routes.Route("GET", "pred", plainpage.ITEM_RE.fullmatch, "_get_plain_item", resp="html", name="/talk/<id>"),
+    # 여기서 묻기(이슈 #20628) — 물은 글과 답이 나가므로 GET 도 헤더 토큰을 핸들러가 잰다. 하위는 CORE_SUBTREES 가 덮는다
+    routes.Route("GET", "exact", "/here/list", "_get_here", auth="header", resp="json", name="/here/list"),
+    routes.Route("GET", "exact", "/here/names", "_get_here", auth="header", resp="json", name="/here/names"),
+    routes.Route("GET", "pred", herask_run.ID_RE.fullmatch, "_get_here", auth="header", resp="json", name="/here/<id>"),
 ])
 
 # 본문을 읽기 **전에** 갈리는 POST 16갈래(이슈 #737). 넷째 칸은 Handler 메서드
@@ -3096,6 +3116,10 @@ POST_ROUTES = routes.Registry([
     # 보여 줄 폴더·파일·포트 등록(이슈 #20059 판 2) — `bin/show` 가 부른다. 본문은 urlencode 폼, 응답 JSON.
     routes.Route("POST", "prefix", "/api/show/", "_post_api_show",
                  auth="header", body="form", resp="json", name="/api/show/<action>"),
+    # 여기서 묻기(이슈 #20628) — 답은 NDJSON 흐름이다. 끊기는 본문이 없다
+    routes.Route("POST", "exact", "/here/ask", "_post_here_ask", auth="header", body="json", resp="json", name="/here/ask"),
+    routes.Route("POST", "pred", herask_run.STOP_RE.fullmatch, "_post_here_stop",
+                 auth="header", body="none", resp="json", name="/here/<id>/stop"),
     # 바깥 도구 문(이슈 #20434 판 2) — `Authorization: Bearer` 도구 토큰을 `tooldoor.handle` 이 잰다(표의 `header` 재기는 안 탄다).
     # 본문 상한은 읽기 전에 413(`post_max_bytes`) 으로 가른다
     routes.Route("POST", "prefix", tooldoor.PREFIX, "_tool_door_post",
@@ -3387,7 +3411,7 @@ def _plugin_post(fn, resp):
     return handle
 
 
-def _plugin_stream(handler, code, chunks, ctype):
+def _plugin_stream(handler, code, chunks, ctype, method="GET"):
     """스트림 응답(판 B Task 7) — 헤더를 보낸 뒤 조각마다 write+flush 한다. Content-Length 가 없고
     HTTP/1.0 이라 응답 끝은 연결 닫힘이다(옛 `_proxy_ai_events` 와 같은 꼴).
 
@@ -3405,7 +3429,7 @@ def _plugin_stream(handler, code, chunks, ctype):
             handler.send_header(k, v)
         handler.end_headers()
         try:  # 헤더가 나갔다 — 감사 로그가 던져도 500 으로 못 돌린다
-            _log("GET", handler.path, bool(handler.headers.get("X-Watchdog-Token")), code)
+            _log(method, handler.path, bool(handler.headers.get("X-Watchdog-Token")), code)
         except Exception:  # noqa: BLE001
             traceback.print_exc()
         try:
@@ -3496,6 +3520,7 @@ CORE_SUBTREES = (
     "/asks/",           # 팀원 요청 보내기 전 화면과 보내기 폼(`asks_page.parse_draft_path`, 이슈 #20494 판 2)
     "/search/",         # 검색 흐름·적중·미리보기·코드·층 0
     "/talk/",           # 대화 하나와 목록 조각, 새 대화 보내기(이슈 #20544)
+    "/here/",           # 여기서 묻기 — 묻기·끊기·다시 열기·목록(`herask_run`, 이슈 #20628)
     "/team/",           # 팀 보류
     "/o/",              # 사외 길 안내·`/o/remote-view/`
     "/assets/",         # 셸 자산 서빙
@@ -3610,10 +3635,6 @@ ISSUE_FORM_ACTIONS = {
     "req":"handle_req",                      # 이슈 #1556 — 요건 올리기·달기·떼기·고치기
     "merge-rollback": "handle_merge_rollback",  # 이슈 #70 3항
     "owner": "handle_owner",                  # 이슈 #200
-    # 목록 판정 칸(이슈 #703). **이름 주의**: "handle_" 바로 뒤에 "verdict" 를
-    # 잇지 마라 — verdict.py 에 접힌 회차 판정 화면의 동명 함수가 있고, 이 파일
-    # 소스에 그 문자열이 남으면 test_issue494.py 가 라우트 부활 오탐으로 선다.
-    "verdict": "handle_row_verdict",
     "summary": "handle_summary",              # 요약설명(이슈 #552)
     "seen": "handle_seen",                    # 다음 할 일 「봤음」(이슈 #1327 결정 28)
     "resv": "handle_resv",                    # 예약 걸기·변경·취소(이슈 #20018 판 4)
@@ -3635,11 +3656,20 @@ ISSUE_FORM_REFUSED = {
 }
 
 
+def old_write_gone():
+    """걷은 상태별 목록의 쓰기 주소(이슈 #20619) — 켜 둔 옛 탭의 폼이 닿는다. 아무것도 쓰지 않는다."""
+    body = (f'<div class="card"><p>{ui.esc(oldissues.WRITE_GONE)}</p>'
+            f'<p class="meta"><a href="{ui.base()}{oldissues.DELEGATE}">{ui.icon("folder_open")} 맡길 거리</a></p></div>')
+    return 410, ui.page("이슈", body, active="/issues"), ""
+
+
 def issue_form_action(iid, action, form):
     """`/issues/<id>[/<동작>]` 폼 POST 한 건 → (code, body, loc). 토큰은 부르는
     쪽이 이미 쟀다. 못 읽은 경로·표에 없는 동작은 404 이고 아무 필드도 안 바꾼다."""
     if iid is None:
         return 404, _page("없는 경로"), ""
+    if action == "verdict":
+        return old_write_gone()
     if action in ISSUE_FORM_REFUSED:
         return 400, _page(ISSUE_FORM_REFUSED[action]), ""
     name = ISSUE_FORM_ACTIONS.get(action)
@@ -4147,6 +4177,8 @@ def target_ctx(key, *, agents=None):
             "day": datetime.date.today().isoformat(),
             "shell": {"hk": {"map": dict(ui.hotkeys()), "on": ui.hotkeys_on(), "promo": ui.hotkeys_promo()},
                       "mine": list(ui._MINE), "home": ui._HOME, "domain": ui.domain(), "domain_up": ui.domain_up(),
+                      # 이은 폰이 있나(이슈 #20594) — 「폰 녹음」 칸이 서는 조건이라 바뀌면 지은 화면이 다시 지어진다
+                      "phone": ui.app_phone(),
                       # 「도구 모두」 사람 차례·숨김(이슈 #20252) — 셸 값이라 지문(`state`)에 들어가 바뀌면 지은 화면이 다시 지어진다
                       "tools": ui.tools_shell(),
                       # 메뉴 이름(이슈 #20485) — 셸 값이라 지문에 들어가 바꾸면 다시 지어진다
@@ -4161,6 +4193,8 @@ def target_ctx(key, *, agents=None):
                       "slot": ui.phone_slot(),
                       # 켜진 하단 탭을 다시 누르면(이슈 #20564) — 지은 문서의 `<nav data-retap>` 가 이 값이다. 바꾸면 다시 지어진다
                       "retap": ui.nav_retap(),
+                      # 하단 「검색」 칸을 누르면(이슈 #20619) — `<nav data-find>` 가 이 값이다
+                      "find": ui.nav_find(),
                       # 내 링크(이슈 #20434) — 더하면 미리 지은 화면의 메뉴에도 선다
                       "links": ui.links_shell()},
             # 갱신이 실패 중인 캐시 이름 — 실패 기억은 이 프로세스 메모리라 짓기 프로세스는 그 낡음 알림을 못 그린다(miss 로 돌린다)
@@ -4218,6 +4252,7 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
     q = q or {}
     shell = ctx.get("shell") or {}
     if adopt_shell:
+        ui.set_app_phone(shell.get("phone"))       # 「폰 녹음」 칸(이슈 #20594) — 내 메뉴보다 먼저(모집단)
         mine = tuple(shell.get("mine") or ())
         if mine != ui._MINE:
             ui.set_mine(mine)
@@ -4225,7 +4260,7 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
             ui.set_home(shell.get("home") or "")
         tools = shell.get("tools") or {}
         if tools != ui.tools_shell():              # 「도구 모두」 차례·숨김(이슈 #20252)·묶음 이름·지운 묶음(#20514) — 저장 뒤 짓기 프로세스도 따라온다
-            ui.set_tools(tools.get("order") or (), tools.get("hide") or (), tools.get("names"), tools.get("gone") or ())
+            ui.set_tools(tools.get("order") or (), tools.get("hide") or (), tools.get("names"), tools.get("gone") or (), tools.get("team"))
         names = shell.get("names") or {}
         if names != ui.names_shell():              # 메뉴 이름(이슈 #20485) — 저장 뒤 짓기 프로세스도 따라온다
             ui.set_names(names.get("name") or {}, names.get("tab") or {})
@@ -4240,6 +4275,7 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
         ui.set_desk_window(shell.get("deskwin"))   # 데스크톱 창 꼴(이슈 #20445 판 2) — 칸 문서 머리의 조수 단추가 이 값을 따른다
         ui.set_phone_slot(shell.get("slot"))       # 폰 하단 끝 단추(이슈 #20544)
         ui.set_nav_retap(shell.get("retap"))       # 켜진 하단 탭을 다시 누르면(이슈 #20564)
+        ui.set_nav_find(shell.get("find"))         # 하단 「검색」 칸을 누르면(이슈 #20619)
         mine_links = shell.get("links") or []
         if mine_links != ui.links_shell():         # 내 링크(이슈 #20434) — 더하고 지운 것을 짓기 프로세스도 따라온다
             ui.set_my_links(mine_links)
@@ -4476,7 +4512,7 @@ def _menu_issues():
     _pb_kick(got.get("stale") or ())
     return menucount.Tally(got["n"], got["rows"], bad=got.get("bad") or 0, by=got["by"], bad_by=got.get("bad_by") or {},
                            field_n=got.get("field_n") or 0, field_bad=got.get("field_bad") or 0,
-                           field_by=got.get("field_by") or {})
+                           field_by=got.get("field_by") or {}, done_by=got.get("done_by") or {})
 
 
 def menu_counter(**kw):
@@ -4490,6 +4526,7 @@ def menu_counter(**kw):
 
 
 MENU = menu_counter()
+flow_view.ISSUE_TALLY = lambda: MENU.last(menucount.ISSUES)   # 만든 순 탭 줄의 수(이슈 #20619) — 새로 세지 않는다
 tooldoor.MENU = MENU      # 문의 「멈춘 이슈」는 메뉴 숫자 셈이 든 값을 읽는다(이슈 #20434 판 2)
 statusbar.BOARD.menu = lambda: MENU.view()       # 상태 표시줄의 「결정」·「내 차례」가 메뉴 숫자와 같은 값을 읽는다(이슈 #20109)
 scope_picker.MENU = lambda: MENU.view()          # 고르개 판의 줄마다 손댈 것·「다른 저장소 n」도 같은 값(이슈 #20179 판 4 작업 7)
@@ -5268,6 +5305,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_bytes(200, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
                                  (("Cache-Control", "no-store"),))
                 return
+            elif u.path == ui.APP_REC:
+                # 폰 녹음(이슈 #20594 판 4) — 관제소 앱은 이 주소를 가로챈다. 여기 닿는 것은 브라우저라 안내 한 장이다
+                code, body = 200, app_view.rec_page()
             elif u.path == update_page.PATH:
                 # 업데이트(이슈 #20310) — 이 관제소의 버전·최신 버전·업데이트 기록. 망에 닿는 곳은 (B)에서 마지막 확인이 10분 넘었을 때의
                 # 확인 하나다(`updateinfo.cached_or_check`). 읽기 실패는 `render_page` 가 화면 안에서 말한다
@@ -5619,7 +5659,7 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/issues" and (q.get("view") or [""])[0] == "chains":
                 # 사슬 보기(이슈 #1956 D1·I15) — 골격만 그리고 목록은 조각 `/issues/chains` 가 채운다. 다른 거르기 쿼리
                 # (state·tag·kind·project·owner·q — q 의 명시 주소 건너뛰기 포함)는 무시한다: 판정이 거르기를 모른다.
-                # 모르는 `view` 값은 이 갈래를 타지 않고 아래 상태별 보기 그대로다.
+                # 모르는 `view` 값은 이 갈래를 타지 않고 아래 옛 주소 표(`oldissues`)로 간다.
                 code, body = 200, chain_view.render_page()
             elif u.path == "/issues" and (q.get("view") or [""])[0] == made_view.VIEW:
                 # 만든 순 보기(이슈 #2344 판 2) — 첫 100건을 서버가 그린다. 거르기 글 `q` 의 명시 번호 주소는 아래 갈래와 같이
@@ -5644,69 +5684,40 @@ class Handler(BaseHTTPRequestHandler):
                     if uniq is not None:
                         self._redirect(uniq.href)
                         return
-                qkeys = {k for k, _v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)}
-                # 따로 창(`chrome=0`)도 차례별이다(이슈 #20297) — 두 허용 집합에 `chrome` 이 든다
+                # 없앤 상태별 목록의 옛 주소(이슈 #20619 작업 7) — 표 하나(`oldissues`, `safe_back` 과 같다)로 새 자리에 한 번 302 한다.
+                # 들머리가 뗀 칸·껍데기 표지(`desk`·`stage` 등)까지 싣도록 받은 주소의 질의를 준다. 켜 둔 옛 탭의 몸통 조각(`frag=rows`)도
+                # 같다 — 받은 몸통이 옛 목록이 아니면 `web/issuefind.js` 가 갈아 끼우지 않는다.
+                moved = oldissues.new_loc(urllib.parse.urlsplit(self.path).query)
+                if moved is not None:
+                    self._redirect(moved)
+                    return
                 tv = (q.get("t") or [""])[0]
-                if "t" in qkeys and qkeys <= {"q", "nx", "added", "t", "repo", "chrome", "asked"} and tv not in flow_view.TAB_NAME:
+                if tv and tv not in flow_view.TAB_NAME:
                     # 탭(`flow_view.TABS` — `t=work` 작업, `t=mine` 내가 할 일, 이슈 #20152 판 1)이 아닌 `t`. 옛 기술지원 탭(#20145 판 3
-                    # `t=field`)은 걷었다(이슈 #20243 판 3 작업 13) — 그 창 목록 `/field` 로, 그 밖 모르는 `t` 는 `t` 만 뺀 차례별 주소로
+                    # `t=field`)은 걷었다(이슈 #20243 판 3 작업 13) — 그 창 목록 `/field` 로, 그 밖 모르는 `t` 는 `t` 만 뺀 작업 목록 주소로
                     # 보낸다. `t=work` 는 302 하지 않고 그린다 — 단계 칸 면 줄(`flow_view.STAGE_TAB_HREF`)이 그 주소로 탭 기억을 작업으로
-                    # 덮는다(맨 `/issues` 로 보내면 기억한 「내가 할 일」로 되돌아간다). 다른 쿼리(`view=list` 등)가 섞이면 종전처럼
-                    # 상태별이 `t` 를 모른 채 그린다.
+                    # 덮는다(맨 `/issues` 로 보내면 기억한 「내가 할 일」로 되돌아간다).
                     if tv == "field":
                         self._redirect(fieldstart.PATH)
                     else:
                         rest = [(k, v) for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if k != "t"]
                         self._redirect("/issues" + ("?" + urllib.parse.urlencode(rest) if rest else ""))
                     return
-                if qkeys <= {"q", "nx", "added", "repo", "t", "chrome", "asked"}:
-                    # 맨 `/issues` 는 작업 흐름(이슈 #1082, spec 1055 §5.4 태스크 6) — ssh(agents) 없이 세션 목록
-                    # 캐시를 빌린다. 거르기 글 `q` 하나만 실린 주소도 차례별이다(이슈 #2344 — 거르기 칸이 주소에 남긴다).
-                    # `nx` 는 패널 결정 판의 거절 표식(`flow.FLOW_REFUSED_LOC`, 판 4)과 옛 「지금」의 머지 실패 행 표식이고, `added` 는
-                    # 담기 뒤 표식이다 — 차례별 쪽이 고정 낱말·숫자만 토스트로 낸다(#20145 판 2, 옛 `/` 가 302 로 싣는다).
-                    # `asked` 는 필터 칸의 「내 요청」 칩(이슈 #20525 판 2)이다 — 글 `q` 처럼 주소에만 있다.
-                    # `repo` 는 그 화면만의 잠시 보기(이슈 #20179 판 4)다 — 질의라 미리 지은 본문을 안 거치고 직접 그린다.
-                    # `t` 는 탭(`t=mine` 이면 「내가 할 일」, 이슈 #20152 판 1 — 여기 오는 `t` 는 위에서 탭 이름만 남았다).
-                    # 그 밖의 쿼리가 하나라도 있으면(필터·`view=list`) 아래 상태별 목록이다 — 상태별 담기는 `view=list` 를 싣는다.
-                    # 목록 다음에 여는 것은 대개 이슈나 대화다 — 그 화면이 쓸 세션 상태를 요청 밖에서 미리 데운다(`_agents_shown`,
-                    # 이슈 #20027). 이 화면은 기다리지 않는다.
-                    # 그리기는 미리 짓기와 한 자리다(`render_target`, 이슈 #20060 판 3) — 데우기는 그 앞, 여기 라우트 몫이다.
-                    # 낡은 받기 걸기(이슈 #20145 판 2 작업 8)도 같은 까닭으로 여기서 건다.
-                    _agents_warm()
-                    _kick_stale_fetch()
-                    try:
-                        code, body = self._target_body(u, q)
-                    except Exception as e:  # noqa: BLE001
-                        code, body = 200, _page(f"차례별 보기 조회 실패: {e}", title="이슈",
-                                                active="/issues")
-                else:
-                    agents, agents_error = _agents_or_none()
-                    try:
-                        code, body = 200, issues.render_issues_page(
-                            auth.page_token(),
-                            state=(q.get("state") or [None])[0] or None,
-                            tag=(q.get("tag") or [None])[0] or None,
-                            q=(q.get("q") or [None])[0] or None,
-                            kind=(q.get("kind") or [None])[0] or None,
-                            project=(q.get("project") or [None])[0] or None,
-                            added=added, agents=agents, agents_error=agents_error,
-                            expand=(q.get("expand") or [""])[0] == "1",
-                            merge=(q.get("merge") or [""])[0] == "1",
-                            owner=(q.get("owner") or [None])[0] or None,
-                            # 보관함(이슈 #712 태스크 B) — 상태 축이 아니라
-                            # 다른 화면이다. 켜지면 보관 중인 것만 보인다.
-                            archived=(q.get("archived") or [""])[0] == "1",
-                            # 「요건」 거르기(이슈 #1556) — `1` 만 켠다. 모르는 값은 끈 것으로 본다.
-                            req_only=(q.get("req") or [""])[0] == "1",
-                            # 목록 몸통 조각(이슈 #2344) — 거르기 칸이 치는 대로 받아 갈아 낀다
-                            frag=(q.get("frag") or [""])[0] == "rows",
-                            # 「내 요청」 칩(이슈 #20525 판 2) — 주소에만 있다
-                            asked=flow_view.asked_param(q),
-                            # 「팀」 거르기(이슈 #2294 판 C 3.9) — 합류하지 않은 콘솔이면 화면이 버린다
-                            team=(q.get("team") or [None])[0] or None)
-                    except Exception as e:
-                        code, body = 200, _page(f"상태별 보기 조회 실패: {e}",
-                                                title="이슈", active="/issues")
+                # 여기 오는 질의는 `oldissues.KNOWN` 뿐이다 — 작업 목록(이슈 #1082, spec 1055 §5.4 태스크 6)이 ssh(agents) 없이 세션 목록
+                # 캐시를 빌려 그린다. `q` 는 거르기 글(이슈 #2344), `nx` 는 고정 낱말 토스트(패널 결정 판의 거절 `flow.FLOW_REFUSED_LOC`,
+                # 머지 실패 행, 없앤 필터 `oldissues.GONE`), `added` 는 담기 뒤 표식, `asked` 는 「내 요청」 칩(이슈 #20525 판 2), `repo` 는
+                # 그 화면만의 잠시 보기(이슈 #20179 판 4 — 질의라 미리 지은 본문을 안 거친다), `t` 는 탭(이슈 #20152 판 1)이다.
+                # 목록 다음에 여는 것은 대개 이슈나 대화다 — 그 화면이 쓸 세션 상태를 요청 밖에서 미리 데운다(`_agents_shown`,
+                # 이슈 #20027). 이 화면은 기다리지 않는다.
+                # 그리기는 미리 짓기와 한 자리다(`render_target`, 이슈 #20060 판 3) — 데우기는 그 앞, 여기 라우트 몫이다.
+                # 낡은 받기 걸기(이슈 #20145 판 2 작업 8)도 같은 까닭으로 여기서 건다.
+                _agents_warm()
+                _kick_stale_fetch()
+                try:
+                    code, body = self._target_body(u, q)
+                except Exception as e:  # noqa: BLE001
+                    code, body = 200, _page(f"이슈 목록 조회 실패: {e}", title="이슈",
+                                            active="/issues")
             elif u.path == chain_view.FRAG_PATH:
                 # 사슬 보기 목록 조각(이슈 #1956 D12) — 캐시·자동 갱신 없음, 부를 때마다 `chain_state.open_chains`. 판정
                 # 실패도 200 + 실패 상자(frag.js 는 200 이 아니면 자리를 안 바꾼다). `/issues/` 접두 갈래(숫자 id) 앞에 둔다.
@@ -6701,6 +6712,11 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/settings":
                 # 흩어진 설정 모음(이슈 #189 3항) — 판정은 각 주인 화면,
                 # 저장 폼은 여기에도 있다(settings_page 머리말이 SOT).
+                # 팀 포털의 「바꾸기」가 메뉴 이름 키를 들고 오면 내 메뉴 고치기의 그 행으로 넘긴다(이슈 #20622)
+                at = (q.get("at") or [""])[0][:120]
+                if teamnames.parse(at):
+                    self._redirect(mymenu_page.PATH + "?" + urllib.parse.urlencode({"at": at}))
+                    return
                 try:
                     # saved·raced·gated=<잡> — 머지 큐 카드의 배너(이슈 #20168). `/batch` 갈래와 같은 십진 판정이다.
                     # job=<잡> — 그 카드 행에 착지(이슈 #20223 판 1, 배치 화면 머지 큐 줄이 잇는다)
@@ -9891,21 +9907,13 @@ class Handler(BaseHTTPRequestHandler):
                         # 차례별 보기 고정 구획 끌기 저장(이슈 #20011) — reorder 와 같은 fetch 전용 평문, 같은 이유로
                         # parse_issue_path 앞에서 잡는다
                         code, body, loc = issues.handle_pin_order(form)
-                    elif u.path == "/issues/merge-launch":
-                        # 병합 모드의 [선택 병합](이슈 #70 3항) — reorder 처럼
-                        # 컬렉션 수준 경로라 parse_issue_path 앞에서 잡는다.
-                        code, body, loc = issues.handle_merge_launch(form)
+                    elif u.path in oldissues.WRITE_PATHS:
+                        code, body, loc = old_write_gone()
                     elif u.path == "/issues/scan-act":
                         # 일정 진단 탭 쓰기 액션(이슈 #51 — 병합·사슬·무시·
-                        # 에픽·정체 일괄). reorder·merge-launch 와 같은 이유로
+                        # 에픽·정체 일괄). reorder 와 같은 이유로
                         # 컬렉션 수준 경로라 parse_issue_path 앞에서 잡는다.
                         code, body, loc = plan.handle_scan_act(form)
-                    elif u.path == "/issues/owner-propose-launch":
-                        # /issues?owner=none 화면의 [클로드 위임 제안 받기]
-                        # (이슈 #200) — merge-launch 와 같은 이유로 컬렉션
-                        # 수준 경로라 parse_issue_path 앞에서 잡는다.
-                        code, body, loc = issues.handle_owner_propose_launch(
-                            form)
                     elif parse_issue_path(u.path)[1] == askcard.TURN_ACTION:
                         # 팀원 요청 공 넘기기(이슈 #20494 판 2 Task 6) — 사람이 화면에서 누른 폼만 받는다. 명령 출처 머리나 세션 머리가
                         # 실렸으면(꼴이 어긋나 `_req_src` 가 `web` 으로 접은 머리까지) 서버를 부르지 않고 403. 서버가 받으면 303 으로 카드.
@@ -10003,6 +10011,46 @@ class Handler(BaseHTTPRequestHandler):
     def _get_plain(self, u, q):
         """GET /talk — 대화 목록과 새 대화 칸(이슈 #20544)."""
         return 200, plainpage.render_page(auth.page_token(), q=q, agents=_agents_shown()[0])
+
+    def _get_here(self, u, q):
+        """GET /here/list?url= · /here/names · /here/<id>[?url=] — 여기서 묻기(이슈 #20628). 헤더 토큰을 여기서 잰다. 직접 답했으니 None."""
+        if not auth.header_ok(self.headers):
+            _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 403)
+            self._send_json(403, '{"error": "토큰 불일치"}')
+            return None
+        url = (q.get("url") or [""])[0]
+        m = herask_run.ID_RE.fullmatch(u.path)
+        if m:
+            _plugin_stream(self, 200, herask_run.follow(m[1], url), herask_run.CTYPE)
+            return None
+        try:
+            code, obj = 200, herask_run.listing(url) if u.path == "/here/list" else herask_run.names()
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            code, obj = 500, {"error": f"읽지 못했다: {e.__class__.__name__}"}
+        _log("GET", self.path, True, code)
+        self._send_json(code, json.dumps(obj, ensure_ascii=False))
+        return None
+
+    def _post_here_ask(self, u, length):
+        """POST /here/ask — 답을 NDJSON 으로 흘린다. 읽는 쪽이 떠나도 부름은 끝까지 돈다(`herask_run`)."""
+        try:
+            body = json.loads(self.rfile.read(length) if length else b"")
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            _log("POST", self.path, True, 400)
+            self._send_json(400, '{"error": "본문이 JSON 이 아니다"}')
+            return
+        _plugin_stream(self, 200, herask_run.ask(body), herask_run.CTYPE, method="POST")
+
+    def _post_here_stop(self, u, length):
+        """POST /here/<id>/stop — 도는 물음을 끊는다. 이미 끝났으면 `ok` 가 거짓이다."""
+        if length:
+            self.rfile.read(length)
+        ok = herask_run.stop(int(herask_run.STOP_RE.fullmatch(u.path)[1]))
+        _log("POST", self.path, True, 200)
+        self._send_json(200, json.dumps({"ok": ok}))
 
     def _get_plain_item(self, u, q):
         """GET /talk/<번호> — 그 대화를 고른 두 칸 화면, 폰과 따로 창은 대화 면 자체다. 대화가 아닌 번호는 이슈 대화 면으로 302."""
@@ -10150,6 +10198,7 @@ def main():
     desk.warm_window()  # 데스크톱 창을 여는 꼴 → ui 캐시(이슈 #20433). 실패해도 공장값(탭으로)으로 뜬다.
     phoneslot.warm()    # 폰 하단 끝 단추에 둘 것 → ui 캐시(이슈 #20544). 실패해도 공장값(조수)으로 뜬다.
     subbrake.export()   # subagent 맥락 설정 → subagent-brake.json(이슈 #20341). 실패해도 훅이 공장값으로 돈다.
+    applink.warm_menu()     # 이은 폰이 있나 → ui 캐시(「폰 녹음」 칸, #20594). 내 메뉴보다 먼저 — 모집단이 서야 저장값이 그 칸을 안 버린다.
     mymenu.warm()   # 내 메뉴 저장값 → ui 캐시(#1647 설계 6.3). 플러그인을 실은 뒤라 모집단이 다 있다. 실패해도 지금 메뉴로 뜬다.
     _domain_sync()      # 도메인 주소 → ui 캐시(이슈 #20149). 직접 주소로 깐 앱의 이름이 여기서 갈린다
     plugin_registry.report(PLUGINS)   # import 때 꺼진 플러그인을 알림함에(이슈 #929)

@@ -33,8 +33,8 @@ def body(conn, iid, rid):
 
 def report_view_headers(nonce):
     """리포트 **열람** 응답 헤더(이슈 #1132) — `REPORT_CSP` 에 nonce 하나만 연다. 열람 창에 얹는
-    화면 마킹(`ui.mark_float`)의 스크립트가 그 nonce 를 들고, 리포트 본문의 스크립트는 nonce 를 몰라
-    계속 막힌다. `connect-src 'self'` 는 마킹의 담기·알약(`/inbox/mark`) 몫이다.
+    화면 마킹(`ui.mark_float`)과 여기서 묻기(`ui.ask_float`)의 스크립트가 그 nonce 를 들고, 리포트 본문의 스크립트는 nonce 를 몰라
+    계속 막힌다. `connect-src 'self'` 는 마킹의 담기·알약(`/inbox/mark`)과 묻기(`/here/…`) 몫이다.
     **script-src 에 'unsafe-inline'·'self' 를 넣지 마라** — 본문이 콘솔 토큰을 긁는 길이 다시 열린다.
     내려받기(`?dl=1`)는 저장본 그대로라 스크립트가 없고 `REPORT_VIEW_HEADERS` 를 그대로 쓴다."""
     # base-uri 'none' — 본문의 `<base href>` 가 마킹의 상대 주소(/inbox/…)를 딴 데로 돌리지 못하게. 저장 리포트
@@ -384,7 +384,7 @@ def with_view_bar(conn, iid, rid, data, nonce=None):
     """열람 응답용 — 이슈·회차 제목을 DB 에서 읽어 바를 얹는다. 행이 없으면
     (read 가 통과했으니 실제론 없다) 바 없이 원문.
 
-    `nonce` 가 오면 바 뒤에 화면 마킹 묶음(`ui.mark_float`, 이슈 #1132)도 얹는다 — 응답 헤더는
+    `nonce` 가 오면 바 뒤에 화면 마킹 묶음(`ui.mark_float`, 이슈 #1132)과 여기서 묻기(`ui.ask_float`, 이슈 #20628)도 얹는다 — 응답 헤더는
     같은 nonce 로 `report_view_headers` 를 써야 스크립트가 돈다. 바·마킹이 본문 앞(`<body>` 바로 뒤)에
     서고, mark.js 는 `.topmark.markfloat` 를 먼저 집으므로 본문의 `.topmark` 를 토글로 잡지 않는다."""
     issue = tracker.get(conn, iid)
@@ -396,7 +396,7 @@ def with_view_bar(conn, iid, rid, data, nonce=None):
     if len(reports) > 1:
         bar += sibling_nav(iid, rid, reports, report_rounds(conn, iid, reports))
     if nonce:
-        bar += ui.mark_float(nonce) + ui.stageback_script(nonce)
+        bar += ui.mark_float(nonce) + ui.ask_float(nonce, f"#{iid} 결과 리포트 「{rep['title']}」") + ui.stageback_script(nonce)
     return inject_bar(with_bundle_links(iid, rid, data), bar)
 
 
@@ -408,10 +408,29 @@ def _size_label(n):
     return f"{n / (1024 * 1024):.1f}MB"
 
 
-def render_row(token, iid, r, *, lock=None):
-    """리포트 한 행(제목, 시각, 크기, 열기, ⋯ 안의 내려받기·지우기) — 카드와 이슈 상세 타임라인의 리포트 상자
+def _confirm_bits(iid, facts):
+    """행 아랫줄의 확인 수와 내 할 일(이슈 #20621 결정 17) — `facts` 는 `issue_face.report_facts` 의 한 칸이고 없는 값은 안 그린다."""
+    if not facts:
+        return []
+    bits = []
+    if facts.get("ok") is not None:
+        all_ok = facts["ok"] == facts["n"] and not facts["un"]
+        more = f' · 확인 못 한 것 {facts["un"]}' if facts["un"] else ""
+        bits.append(f'<span class="rp-ck {"ok" if all_ok else "warn"}">{ui.icon("check_circle" if all_ok else "priority_high")}'
+                    f'확인됨 {int(facts["ok"])}/{int(facts["n"])}{more}</span>')
+    if facts.get("todo"):
+        at = f'?at=todo-{int(facts["first"])}' if facts.get("first") else ""
+        bits.append(f'<a class="rp-todo" href="{ui.base()}/todos{at}"{ui.tip("할 일 화면의 이 리포트 줄로 간다")}>'
+                    f'{ui.icon("flag")}내 할 일 {int(facts["todo"])}</a>')
+    return bits
+
+
+def render_row(token, iid, r, *, lock=None, facts=None, plain=False):
+    """리포트 한 행(제목, 판정, 확인 수·내 할 일·시각, 열기, ⋯ 안의 내려받기·지우기) — 카드와 이슈 상세 타임라인의 리포트 상자
     (`timeline.py`, 이슈 #1081)가 같은 행을 쓴다. `lock` 은 `tracker.team_lock_check` 술어다 — 팀 이슈의 서버에
-    간 리포트는 지우기가 거절되므로(이슈 #2294 판 C 3.3) 지우기 항목을 그리지 않는다. None 이면 늘 그린다."""
+    간 리포트는 지우기가 거절되므로(이슈 #2294 판 C 3.3) 지우기 항목을 그리지 않는다. None 이면 늘 그린다.
+    `facts` 는 `issue_face.report_facts` 의 한 칸이다(이슈 #20621 결정 17). 꼴은 `web/idinfo.css` 의 `.rp-main`.
+    `plain` 은 그 꼴 규칙이 닿지 않는 화면(작업 흐름 동작 판)이 받는 행이다 — 제목, 시각과 크기, 열기, ⋯ 만 있고 `facts` 는 안 쓴다."""
     delete = "" if lock and lock("issue_report", r["id"]) else (
         f'<form action="{ui.base()}/issues/{int(iid)}/report/{r["id"]}/delete" '
         'method="post" onsubmit="return confirm(\'이 리포트를 지울까요? '
@@ -420,18 +439,25 @@ def render_row(token, iid, r, *, lock=None):
         f'<button type="submit" class="mi danger"{ui.tip("이 리포트를 지운다")}>'
         f'{ui.icon("delete")} 리포트 지우기</button>'
         '</form>')
-    # 내려받기와 지우기는 행의 ⋯ 안이다(이슈 #20621 결정 6) — `details` 라 스크립트가 없어도 열린다
+    # 내려받기와 지우기는 행의 ⋯ 안이다(이슈 #20621 결정 6) — `details` 라 스크립트가 없어도 열린다. 용량도 거기 있다(결정 17)
+    size = "" if plain else f' · {ui.esc(_size_label(r["bytes"]))}'
     more = ('<details class="rowmenu"><summary aria-label="더 보기"'
             + ui.tip("더 보기 — 내려받기 · 리포트 지우기" if delete else "더 보기 — 내려받기")
             + f'>{ui.icon("more_horiz")}</summary><div class="rmenu">'
             f'<a class="mi" href="{ui.base()}/issues/{int(iid)}/report/{r["id"]}?dl=1" download>'
-            f'{ui.icon("download")} 내려받기</a>{delete}</div></details>')
+            f'{ui.icon("download")} 내려받기{size}</a>{delete}</div></details>')
+    if plain:
+        main = (f'<div class="row-main"><div class="row-name">{ui.icon("description")} {ui.esc(r["title"])}</div>'
+                f'<div class="row-detail">{ui.ts(r["created"])} · {ui.esc(_size_label(r["bytes"]))}</div></div>')
+    else:
+        title = ui.esc(r["title"])
+        verdict = (dict(r).get("verdict") or "").strip()
+        main = (f'<div class="row-main rp-main">{ui.icon("description")}'
+                f'<div class="row-name" title="{title}">{title}</div>'
+                + (f'<div class="rp-v">{ui.esc(verdict)}</div>' if verdict else "")
+                + f'<div class="row-detail">{"".join(_confirm_bits(iid, facts))}{ui.ts(r["created"])}</div></div>')
     return (
-        '<div class="row"><div class="row-main"><div class="row-name">'
-        f'{ui.icon("description")} {ui.esc(r["title"])}</div>'
-        f'<div class="row-detail">'
-        f'{ui.ts(r["created"])} · '
-        f'{ui.esc(_size_label(r["bytes"]))}</div></div>'
+        f'<div class="row">{main}'
         f'<a class="btn ghost" href="{ui.base()}/issues/{int(iid)}/report/{r["id"]}" '
         'target="_blank" rel="noopener" style="flex:none">'
         f'{ui.icon("visibility")} 열기</a>'

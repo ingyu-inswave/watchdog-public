@@ -120,7 +120,7 @@ def _page(lst, *, line=True, fab=False):
     form = mine_view.oneline_form("T", NAMES) if line else ""
     dial = ui.TOGGLES + ui.fab_html(acts=fv.view_acts("turn", "", tab="mine" if line else "work")) if fab else ""
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>{ui.CSS}</style>'
-            f'{form}<div class="wf-cols">{lst}{fv.FOLD_OPEN_JS}{fv.WSEG_JS}{fv.DETAIL_SLOT}</div>{_SHELL}{dial}{_NI_STUB}{scripts}')
+            f'{form}<div class="wf-cols">{lst}{fv.FOLD_OPEN_JS}{fv.DETAIL_SLOT}</div>{_SHELL}{dial}{_NI_STUB}{scripts}')
 
 
 def _data(**more):

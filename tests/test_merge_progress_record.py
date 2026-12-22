@@ -44,6 +44,7 @@ print("[claude-test] plugin-edgesquare : 실행됨 · 1 passed in 0.01s")
 print("[claude-test] plugin-personal : 실행됨 · 1 passed in 0.01s")
 print("[claude-test] plugin-hooks : 실행됨 · 1/1 파일 rc=0")
 print("[claude-test] diff-report : 실행됨 · 1 passed in 0.01s")
+print("[claude-test] off-plugins : 건너뜀 · 표식 든 플러그인이 없다")
 print("[claude-test] 판정 : 초록")
 print("stderr 끝 줄", file=sys.stderr)
 '''
@@ -169,7 +170,7 @@ def test_live_gate_appends_records_stages_and_marks_plain_log_partial(conn, clau
         finally:
             c.close()
         assert b["state"] == "running" and b["word"] == "게이트 도는 중"
-        assert b["current"]["name"] == "plugin-edgesquare" and (b["idx"], b["total"]) == (4, 8)
+        assert b["current"]["name"] == "plugin-edgesquare" and (b["idx"], b["total"]) == (4, 9)
         assert b["deadline_at"] is not None and b["gate_href"] == f"/merge/{rid}/gate" and "log_href" not in b
         # 평문 주소는 받은 부분 + 도는 중 표지
         import console
@@ -191,7 +192,7 @@ def test_live_gate_appends_records_stages_and_marks_plain_log_partial(conn, clau
     st = _stages(rid)
     names = [n for n, s in sorted(st.items(), key=lambda kv: kv[1]["seq"]) if not s["lane"]]
     assert names == ["준비", "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report",
-                     "올리기"]
+                     "off-plugins", "올리기"]
     assert all(s["result"] == "done" for s in st.values()), st
     assert st["plugin-personal"]["log_offset"] == raw.index("[claude-test] plugin-personal".encode())
     p = _prog(rid)
@@ -252,7 +253,8 @@ def test_red_precheck_shows_the_rest_as_not_run(conn, claude_gate, monkeypatch):
     assert b["fail"]["stage"] == "짧은점검" and b["fail"]["line"] == "FAILED tests/test_keys.py::t - x"
     assert {s["name"]: s["state"] for s in b["stages"]} == {
         "준비": "done", "짧은점검": "fail", "pytest": "close", "plugin-edgesquare": "close", "plugin-personal": "close",
-        "plugin-hooks": "close", "diff-report": "close", "올리기": "close"}
+        "plugin-hooks": "close", "diff-report": "close",
+        "off-plugins": "close", "올리기": "close"}
 
 
 def test_times_follow_pick_gate_finish_with_a_fixed_clock(conn, claude_gate, monkeypatch):

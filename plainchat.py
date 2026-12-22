@@ -34,6 +34,7 @@ import zlib
 
 import claude_run
 import defaults
+import driver
 import issue_file
 import launchgate
 import prompt_pieces
@@ -276,6 +277,10 @@ def delete(conn, iid, agents):
             raise Refused(why)
         if agents is None:
             raise Refused("세션 목록을 읽지 못해 지우지 않았다. 잠시 뒤 다시 누른다")
+        import sessguard
+        unseen = sessguard._broken_driver_hold(conn, iid, set())      # 못 실은 구동기의 산 세션은 `agents` 에 없다(이슈 #20632)
+        if unseen:
+            raise Refused(unseen)
         for bg in _own_live(conn, row, agents):
             try:
                 ok, out = dispatch.stop_session(bg)
@@ -915,13 +920,24 @@ def _opts(conn, issue):
 
 
 def _record(conn, issue, bg, opts):
-    """떴지만 기록하지 못한 세션 `bg` 를 대화에 적는다 → `LaunchResult`. 칸은 `issues._launch_core` 가 적는 것과 같다."""
+    """떴지만 기록하지 못한 세션 `bg` 를 대화에 적는다 → `LaunchResult`. 칸은 `issues._launch_core` 가 적는 것과 같다. 모델과
+    effort 는 그 세션의 구동기가 받았을 값이다(`driver.fit` — 원장의 빈 값은 Claude)."""
+    import dispatch
     import issues
+    name, blank = tracker.driver_of_bg(conn, bg) or driver.CLAUDE, ("", "-")
+    asked = tuple(None if opts[k] in blank else opts[k] for k in ("model", "effort"))
+    note = ""
+    try:
+        used, note = dispatch.swapped(name, asked, driver.fit(name, *asked))
+        opts = {**opts, **used}
+    except (driver.DriverError, driver.Refused):
+        pass            # 목록을 못 물으면 고른 값을 적는다 — 세션은 이미 떠 있다
     try:
         tracker.add_session(conn, issue["id"], session_name(issue["title"]), issues._resolve_sid(bg), bg, auto_next=0,
                             **{k: opts[k] for k in ("ctx_max", "model", "effort", "skip_perms", "perm_mode", "notify")})
     except sqlite3.Error as e:
         return issues.LaunchResult("fail", bg=bg, maybe=True, reason=f"세션 {bg} 은 떴는데 기록하지 못했다 — {e}")
+    issues._log_swap(conn, issue["id"], note)
     return issues.LaunchResult("ok", bg=bg)
 
 
@@ -1329,6 +1345,8 @@ def place(conn, iid, repo):
             raise Refused("시작한 대화의 폴더는 바꿀 수 없다")
         if not _usable(conn, repo):
             raise Refused("그 폴더에서는 지금 세션이 안 뜬다 — 다른 폴더를 고른다")
+        if row["fail_kind"] and (why := driver.refusal(conn)):      # 끄기 앞이다 — 뒤에서 거절하면 그 세션만 잃는다
+            raise Refused(f"{why} — 폴더는 그대로다")
         olds = _stop_old(conn, iid, row) if row["fail_kind"] else []
         _retag(conn, iid, row, repo)
         if not row["fail_kind"]:
@@ -1494,9 +1512,9 @@ def handle_new(fields, files):
     try:
         if not NONCE_RE.fullmatch(nonce):
             raise Refused("보내기 열쇠가 없거나 꼴이 틀리다 — 화면을 다시 받는다. 아무것도 만들지 않았다", 400)
-        if model and model not in claude_run.MODELS:
+        if model and not driver.model_ok(model):
             raise Refused(f"모르는 모델이다: {model} — 아무것도 만들지 않았다", 400)
-        if effort and effort not in claude_run.EFFORT_LEVELS:
+        if effort and not driver.effort_ok(effort):
             raise Refused(f"모르는 effort 다: {effort} — 아무것도 만들지 않았다", 400)
         size = len(text.encode("utf-8", "replace"))
         if size > TEXT_MAX:

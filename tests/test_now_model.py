@@ -1,6 +1,7 @@
 """첫 화면 「지금」 행 모델(이슈 #1214, 판 1 Task 2) — 카드 셋 가르기, 멈춘 시각, 「끝나면 →」 다음 판 걷기,
 세션 상태를 아직 모르는 순간의 빈 카드(Review Focus 1)."""
 import batch
+import delegate_model
 import now_model
 import sessionlist
 import tracker
@@ -97,7 +98,7 @@ def test_build_hides_cards_while_sessions_pending(monkeypatch):
     c = tracker.connect(); tracker.update(c, _mk(c, "진행"), state="doing")
     m = now_model.build(c)
     # 모으는 중은 조용한 한 줄이다(spec §5, 눈 확인 라운드 1) — 세션 목록의 빨간 「모으는 중」 알림은 싣지 않는다
-    assert m["sess"] == "pending" and m["stall"] == [] and m["run"] == [] and m["note"] == ""
+    assert m["sess"] == "pending" and m["stall"] == [] and m["run"] == [] and m["note"] == "" and m["now_of"] == {}
 
 
 def test_build_hides_cards_when_sessions_failed(monkeypatch):
@@ -124,3 +125,4 @@ def test_build_ok_attaches_next_to_run_rows(monkeypatch):
     monkeypatch.setattr(sessionlist, "_assembled", lambda more, now, wait=True: (([srow], [], 0), ""))
     m = now_model.build(c, now=NOW)
     assert [r["iid"] for r in m["run"]] == [a] and m["run"][0]["next"] == [{"id": b, "title": "다음 판", "auto": True}]
+    assert m["now_of"][a] == "run" and m["now_of"] == delegate_model.session_state(c, now=NOW)["now_of"]     # 맡길 거리의 세션 경계와 같다

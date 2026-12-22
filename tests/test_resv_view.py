@@ -331,9 +331,9 @@ def test_window_address_is_a_page_and_a_fragment(lc, conn):      # noqa: F811
     iid = _issue(conn, title="제목 <i>x</i>")
     code, page = lc.get(f"/issues/{iid}/resv?do=book")
     assert code == 200 and page.lstrip().lower().startswith("<!doctype") and 'class="card rsv-pg"' in page and "wdResv" in page
-    code, frag = lc.get(f"/issues/{iid}/resv?do=book&back=/issues%3Fview%3Dlist&frag=1")
+    code, frag = lc.get(f"/issues/{iid}/resv?do=book&back=/issues%3Fview%3Dmade&frag=1")
     assert code == 200 and frag.startswith('<div class="rsv-in"') and frag.split("data-rs-do")[1][:20] in page
-    assert 'data-rs-x href="/issues?view=list"' in frag and "제목 &lt;i&gt;x" in frag and "<i>x" not in frag
+    assert 'data-rs-x href="/issues?view=made"' in frag and "제목 &lt;i&gt;x" in frag and "<i>x" not in frag
     assert 'data-rs-x href="/issues"' in lc.get(f"/issues/{iid}/resv?do=book&back=//evil.example&frag=1")[1]      # 바깥 주소로 안 돌려보낸다
     assert lc.get("/issues/999999/resv?do=book")[0] == 404 and lc.get("/issues/999999/resv?frag=1") == (404, '<p class="dgn-fail">없는 이슈다</p>')
 
@@ -391,7 +391,7 @@ def test_form_without_script_goes_back_where_it_came_from(conn, morning):
         return issues.handle_resv(iid, {k: [v] for k, v in f.items() if v})
     iid = _issue(conn)
     assert post(iid, act="book", at=_day(1)) == (200, "", f"/issues/{iid}#launch")
-    assert post(iid, act="book", at=_day(2), was=_day(1), back="/issues?view=list") == (200, "", "/issues?view=list")
+    assert post(iid, act="book", at=_day(2), was=_day(1), back="/issues?view=made") == (200, "", "/issues?view=made")
     code, page, loc = post(iid, act="cancel", was=_day(1))
     assert (code, loc) == (409, "") and "그새 바뀌었다" in page and "예약을 바꾸지 않았다" in page
 
@@ -438,16 +438,15 @@ def test_reserved_diag_foot_has_both_buttons_back_to_issues(conn):
                                                                  (f"/issues/{iid}/resv?do=now&back=/issues", "지금 띄우기")]
 
 
-def test_row_menus_carry_the_window_only_on_reserved_rows(conn):
+def test_work_tab_carries_the_window_only_on_reserved_rows(conn, monkeypatch):
+    import flow_view
+    monkeypatch.setattr(sessionlist, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))   # `snap` 의 낡음 칸 None 은 목록 화면이 못 받는다
     dated, push, plain = _reserved(conn), _issue(conn, tags="wait:push"), _issue(conn)
-    for iid, want in ((dated, ["예약 변경", "지금 띄우기"]), (push, ["예약 취소", "지금 띄우기"]), (plain, [])):
-        row = flow.one(conn, iid)
-        menu = issues._row_menu(row["issue"], "T", "/issues", turn=row["turn"])
-        assert [t for _a, t in _resv_links(menu)] == want
-    listed = issues.issue_rows(
-        issues._with_turns(conn, [dict(tracker.get(conn, i)) for i in (dated, plain)], chain=False), "T", "/issues?view=list")
-    assert [a for a, _t in _resv_links(listed)] == [f"/issues/{dated}/resv?do={do}&back=/issues%3Fview%3Dlist" for do in ("edit", "now")]
-    assert "wdResv" in listed
+    h = flow_view.render_page("T")
+    hrefs = [html.unescape(a) for a in re.findall(r' data-resv href="([^"]+)"', h) if "/recheck" not in a]   # 판의 줄은 `data-pl` 이 앞선다
+    for iid, dos in ((dated, ("edit", "now")), (push, ("cancel", "now")), (plain, ())):
+        assert [a for a in hrefs if a.startswith(f"/issues/{iid}/")] == [f"/issues/{iid}/resv?do={do}&back=/issues" for do in dos]
+    assert "wdResv" in h
 
 
 def test_canceled_issue_waits_for_a_person(conn):

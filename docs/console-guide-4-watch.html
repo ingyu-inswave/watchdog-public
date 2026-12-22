@@ -14,7 +14,7 @@
 <article>
 <h1>알림과 상태 살피기</h1>
 <p class="lede">관제소가 사람을 부르는 길과, 장비와 배치 잡이 제대로 도는지 보는 화면을 다룹니다. 이슈 화면과 할 일 화면, 알림 화면, 인박스, 현황과 배치 화면입니다.</p>
-<p class="meta">2026-12-07 관제소 화면으로 확인했고, 화면 보내기, 화면 마킹 절은 2026-12-09 화면으로, 화면 마킹의 담당자에게 보내기는 2026-12-22 화면으로, 현황 보기와 배치 절은 2026-12-14 화면으로, 손댈 것 보기 절과 메뉴 이름은 2026-12-16 화면으로 다시 확인했습니다. 캡처는 실제 기록을 싣지 않으려고 같은 코드를 예시 기록으로 띄운 사본에서 찍었습니다.</p>
+<p class="meta">2026-12-07 관제소 화면으로 확인했고, 화면 보내기, 화면 마킹 절은 2026-12-09 화면으로, 화면 마킹의 담당자에게 보내기는 2026-12-22 화면으로, 현황 보기와 배치 절은 2026-12-14 화면으로, 손댈 것 보기 절과 메뉴 이름은 2026-12-16 화면으로 다시 확인했습니다. 이슈 목록의 기다림 구획과 최근 끝남 구획은 2026-12-22 화면으로 다시 확인했습니다. 캡처는 실제 기록을 싣지 않으려고 같은 코드를 예시 기록으로 띄운 사본에서 찍었습니다.</p>
 
 <div class="tbl"><table class="paths">
 <thead><tr><th>독자</th><th>하려는 일</th><th>읽을 곳</th></tr></thead>
@@ -39,13 +39,13 @@
 <tr><td>재로그인 필요</td><td>Claude 계정의 로그인이 풀렸다</td><td>Claude 계정 화면, 아래 할 일 화면의 <code class="ui">계정</code> 묶음</td></tr>
 <tr><td>한도 문턱</td><td>Claude 계정이 사용 한도에 가깝다. 고장도 할 일도 아니다</td><td>상태 표시줄의 계정 칸</td></tr>
 </tbody></table></div>
-<p>도는 세션은 <code class="ui">작업</code> 탭의 <code class="ui">진행 중</code> 구획에 섭니다. 정한 날에 뜰 이슈는 <code class="ui">대기</code> 구획 머리의 나눔 단추 <code class="ui" data-example>대기 n · 예약 n</code> 에서 <code class="ui">예약</code> 칸을 고르면 보입니다. 최근에 닫힌 이슈는 리포트를 아직 안 봤으면 작업 탭 맨 아래의 <code class="ui">최근 끝남 · 안 본 리포트</code> 구획에, 봤으면 <code class="ui">끝남</code> 탭의 <code class="ui">최근 끝남</code> 에 섭니다. 끝남 탭의 <code class="ui">최근 끝남</code> 끝에 서는 <code class="ui">오늘 처리 전부</code> 줄에는 오늘 닫힘, 머지, 리포트 수가 있고, 누르면 오늘 처리된 이슈를 모두 봅니다.</p>
+<p>도는 세션은 <code class="ui">작업</code> 탭의 <code class="ui">진행 중</code> 구획에 섭니다. 정한 날에 뜰 이슈처럼 때나 남의 차례를 기다리는 이슈는 <code class="ui">기다림</code> 구획에 섭니다. 최근에 닫힌 이슈는 리포트를 아직 안 봤으면 작업 탭 맨 아래의 <code class="ui">최근 끝남</code> 구획에, 봤으면 <code class="ui">끝남</code> 탭의 <code class="ui">최근 끝남</code> 에 섭니다. 끝남 탭의 <code class="ui">최근 끝남</code> 끝에 서는 <code class="ui">오늘 처리 전부</code> 줄에는 오늘 닫힘, 머지, 리포트 수가 있고, 누르면 오늘 처리된 이슈를 모두 봅니다.</p>
 <h3 id="todos">할 일 화면</h3>
 <p>손댈 것을 갈래별로 한 화면에 모아 보려면 메뉴 <code class="ui">도구 모두</code> 의 <code class="ui" data-example>챙기기 묶음</code> 에서 <code class="ui">할 일</code> 을 엽니다. 이슈 화면의 <code class="ui">내가 할 일</code> 탭과는 다른 화면입니다. 그 탭은 내가 직접 맡은 이슈를 모으고(<a href="console-guide-2-issues.html#mine">내가 할 일 챙기기</a>), 이 화면은 갈래마다 사람이 손댈 것을 모읍니다. 위에서부터 <code class="ui">답 기다림</code>, <code class="ui">머지 실패</code>, <code class="ui">멈춤</code>, <code class="ui">계정</code>, <code class="ui">리포트 할 일</code>, <code class="ui">안 본 리포트</code> 순으로 서고, 맨 아래에 판정하거나 띄울 차례인 이슈가 <code class="ui">내 차례 이슈</code> 로 섭니다. 맨 위 칩을 누르면 그 묶음으로 갑니다. 행을 누르면 판이 열리고, 안 본 리포트는 거기서 <code class="ui">봤음</code> 을 누릅니다. <code class="ui">리포트 할 일</code> 은 세션 리포트의 <code class="ui">당신이 할 일</code> 을 모은 것으로, 끝냈으면 판의 <code class="ui">했다</code> 를 눌러 지웁니다. 이 화면은 저절로 새로 읽지 않으니 오래 열어 두었으면 <code class="ui">새로 읽기</code> 를 누릅니다.</p>
 <figure class="shot"><img alt="할 일 화면, 위에 답 기다림 2, 머지 실패 1, 멈춤 1, 계정 1, 안 본 리포트 4 칩, 아래에 갈래마다 묶인 행" src="guide-img/console-guide-4-watch/todos-1.webp" width="1240" height="892"><figcaption>할 일 화면의 윗부분입니다.</figcaption></figure>
 
 <h3 id="resv">이슈를 정한 날에 띄우기</h3>
-<p>지금 할 일이 아니면 날짜와 시각을 잡아 둡니다(시각을 비우면 기본 08:00). 그때가 되면 관제소가 10분 안에 세션을 띄웁니다. 「계정 여유가 돌아오면」으로 잡을 수도 있습니다. 예약한 이슈는 이슈 화면 <code class="ui">작업</code> 탭의 <code class="ui">대기</code> 구획에서 <code class="ui">예약</code> 칸을 고르면 이른 날짜부터 서고, <code class="ui" data-example>예약 12-13</code> 처럼 날짜로 부릅니다.</p>
+<p>지금 할 일이 아니면 날짜와 시각을 잡아 둡니다(시각을 비우면 기본 08:00). 그때가 되면 관제소가 10분 안에 세션을 띄웁니다. 「계정 여유가 돌아오면」으로 잡을 수도 있습니다. 예약한 이슈는 이슈 화면 <code class="ui">작업</code> 탭의 <code class="ui">기다림</code> 구획에 서고(예약한 이슈끼리는 이른 날짜부터), <code class="ui" data-example>예약 12-13</code> 처럼 날짜로 부릅니다.</p>
 <ol class="steps">
 <li><p>이슈를 엽니다. 띄울 차례인 이슈에는 띄우는 단추 옆에 <code class="ui">예약 띄우기</code> 가 있습니다.</p></li>
 <li><p>날짜를 고릅니다. <code class="ui">내일</code>, <code class="ui">한 주 뒤</code>, <code class="ui">4주 뒤</code> 가 바로 있고, 다른 날은 <code class="ui">날짜 고르기</code> 로 잡습니다. 그날 이미 잡힌 예약이 있으면 몇 건인지 보입니다.</p></li>
@@ -63,9 +63,7 @@
 <p>날짜가 아니라 머지나 push 를 기다리는 예약도 있습니다. 그런 이슈는 바꿀 날짜가 없어 <code class="ui">예약 취소</code> 와 <code class="ui">지금 띄우기</code> 만 있습니다. 창을 열어 둔 사이 다른 곳에서 예약이 바뀌었으면 아무것도 바꾸지 않고 그렇다고 알려 줍니다.</p>
 <p>그날 못 뜬 예약은 <code class="ui">지난 예약</code> 으로 이슈 목록의 <code class="ui">내 차례</code> 에 올라옵니다. 까닭을 보고 바로 띄우거나 <code class="ui">다시 예약</code> 으로 날짜를 새로 잡습니다.</p>
 
-<h3 id="today-mark">오늘 다룰 이슈와 오늘 브리핑</h3>
-<p>오늘 다루기로 한 이슈는 이슈 화면의 <code class="ui">상태별</code> 보기에서 행에 <code class="ui">오늘</code> 표지를 답니다. 이슈의 <code class="ui">편집</code> 에서 <code class="ui">오늘로 올리기</code> 날짜를 오늘로 적으면 붙고, 날이 바뀌거나 이슈를 닫으면 사라집니다.</p>
-<figure class="shot"><img alt="상태별 보기의 이슈 행, 제목 아래 줄에 오늘 표지" src="guide-img/console-guide-4-watch/today-mark-1.webp" width="984" height="58"><figcaption>제목 아래 줄의 달력 아이콘과 오늘이 그 표지입니다.</figcaption></figure>
+<h3 id="today-mark">오늘 브리핑과 다가오는 일정</h3>
 <p>평일의 개시와 마감 브리핑은 <code class="ui">비서</code> 화면의 <code class="ui">브리핑</code> 줄에서 엽니다. 하나만 나왔으면 줄을 누르는 대로 그 브리핑이 열리고, 둘 다 나왔으면 판에서 개시와 마감 가운데 고릅니다. 그날 나온 브리핑이 없으면 이 줄도 없습니다. 오늘과 내일, 모레의 일정은 같은 화면 맨 위 <code class="ui">다가오는 일정</code> 에 있습니다.</p>
 <figure class="shot"><img alt="비서 화면의 브리핑 줄, 오늘 브리핑 개시" src="guide-img/console-guide-4-watch/today-mark-2.webp" width="984" height="88"><figcaption>비서 화면의 브리핑 줄입니다. 개시 브리핑만 나온 때입니다.</figcaption></figure>
 

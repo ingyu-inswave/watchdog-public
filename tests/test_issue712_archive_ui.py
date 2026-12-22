@@ -2,12 +2,15 @@
 
 백엔드(컬럼·필터·멈춤 시계)는 `test_archive.py` 가 잰다. 이 파일이 재는 것은
 **사람이 닿는 자리**다: 한 번 눌러 보관되나, 기한을 잘못 주면 조용히
-성공처럼 보이나, 꺼내는 길이 있나, 돌아온 것이 왜 돌아왔는지 화면이 말하나.
+성공처럼 보이나, 끝난 것에는 안 서나. 꺼내는 길(상세)은 `test_issue_absorb_20619.py`, 보관 중인 행의 그날 글은
+`test_made_view.py` 가 잰다(이슈 #20619).
 """
 import datetime as _dt
 
 import console
+import flow_view
 import issues
+import rowacts
 import tracker
 
 
@@ -20,19 +23,13 @@ def _mk(conn, **kw):
         tracker.clear_src()
 
 
-def _row(conn, iid):
-    return [dict(tracker.get(conn, iid))]
-
-
-def _menu(html, iid):
-    """그 행의 ⋯ 메뉴 안쪽만 자른다."""
-    i = html.index(f"#{iid} ")
-    j = html.index('<div class="rmenu">', i) + len('<div class="rmenu">')
-    return html[j:html.index("</details>", j)]
-
-
 def _day(n):
     return (_dt.date.today() + _dt.timedelta(days=n)).isoformat()
+
+
+def _line(conn, iid):
+    """작업 판의 「보관」 줄(`flow_view._archive_line`) — 목록에서 보관하고 푸는 자리(이슈 #20619 전에는 상태별 ⋯)."""
+    return flow_view._archive_line(iid, dict(tracker.get(conn, iid)), "tok", "")
 
 
 # ── 한 번 눌러 끝난다 ────────────────────────────────────────────
@@ -41,7 +38,7 @@ def test_menu_offers_archive_with_default_deadline(conn):
     """기본 기한이 미리 골라져 있어야 한 번 눌러 끝난다. 비어 있으면 사람이
     날짜를 매번 생각해야 하고, 그 마찰이 곧 "그냥 안 함" 으로 새는 길이 된다."""
     iid = _mk(conn)
-    m = _menu(issues.issue_rows(_row(conn, iid), "tok", "/issues"), iid)
+    m = _line(conn, iid)
     assert f'action="/issues/{iid}/archive"' in m
     assert f'value="{_day(tracker.ARCHIVE_DEFAULT_DAYS)}" selected' in m
     assert "보관" in m
@@ -49,12 +46,10 @@ def test_menu_offers_archive_with_default_deadline(conn):
 
 def test_archive_field_says_what_the_date_means(conn):
     """날짜 상자 하나만 두었더니 그 값이 마감인지 시작일인지 안 읽혔다
-    (사용자 피드백 2026-09-21). 라벨이 무엇인지 말하고, 고를 값은 **기간과
-    날짜를 같이** 보여 준다 — 사람이 정하는 것은 「얼마나 뒤」다."""
+    (사용자 피드백 2026-09-21). 고를 값은 **기간과 날짜를 같이** 보여 준다 — 사람이 정하는 것은 「얼마나 뒤」다."""
     iid = _mk(conn)
-    m = _menu(issues.issue_rows(_row(conn, iid), "tok", "/issues"), iid)
-    assert '<span class="miarch-lab">돌아올 날</span>' in m
-    assert '<select name="until">' in m
+    m = _line(conn, iid)
+    assert '<select name="until"' in m
     assert 'type="date"' not in m          # 맨 날짜 상자로 되돌리지 마라
     assert "1주 뒤 ·" in m and "1달 뒤 ·" in m
     # 기본값이 후보에 없어도 골라져 있어야 한다 — 상수를 바꿨는데 화면이
@@ -65,72 +60,19 @@ def test_archive_field_says_what_the_date_means(conn):
 def test_archive_options_always_contain_the_default(conn, monkeypatch):
     monkeypatch.setattr(tracker, "ARCHIVE_DEFAULT_DAYS", 45)
     iid = _mk(conn)
-    m = _menu(issues.issue_rows(_row(conn, iid), "tok", "/issues"), iid)
+    m = _line(conn, iid)
     assert f'value="{_day(45)}" selected' in m
     assert "45일 뒤 ·" in m
 
 
-def test_done_row_has_no_archive(conn):
-    """끝난 일은 보관할 것이 없다 — 판정 칸을 완료 행에서 뺀 것과 같은 판정."""
-    iid = _mk(conn)
-    tracker.update(conn, iid, state="done")
-    m = _menu(issues.issue_rows(_row(conn, iid), "tok", "/issues"), iid)
-    assert f'action="/issues/{iid}/archive"' not in m
-
-
-def test_archived_row_offers_the_way_out(conn):
-    """기한만이 유일한 출구면 보관은 되돌릴 수 없는 버림이 된다 —
-    「나중에 꺼낼 수 있으면 좋겠다」가 원래 요구였다."""
-    iid = _mk(conn)
-    assert tracker.archive(conn, iid, _day(30))
-    m = _menu(issues.issue_rows(_row(conn, iid), "tok", "/issues"), iid)
-    assert f'action="/issues/{iid}/unarchive"' in m
-    assert f'action="/issues/{iid}/archive"' not in m
-
-
-# ── 화면이 왜 그런지 말한다 ──────────────────────────────────────
-
-def test_pills_tell_archived_apart_from_returned(conn):
-    """보관 중과 돌아옴은 **다른 사실**이라 다르게 서야 한다. 돌아온 것이
-    왜 판정 큐에 다시 떴는지를 화면이 말하지 않으면, 사람은 그 물음을 매번
-    다시 푼다."""
-    # 제목에 표식 낱말을 쓰지 마라 — `html.index("돌아옴")` 이 알약이 아니라
-    # 제목에 걸려 거짓 실패(그리고 반대 방향이면 거짓 통과)가 난다.
-    keep = _mk(conn, title="치워둔판")
-    back = _mk(conn, title="기한지난판")
-    assert tracker.archive(conn, keep, _day(30))
-    # 돌아온 상태는 기한을 지난 값으로 직접 만든다 — archive() 는 과거를
-    # 안 받는다(그 거절 자체가 계약이라 여기서 우회하는 것이 맞다).
-    conn.execute("UPDATE issue SET archived_until=? WHERE id=?",
-                 (_day(-3), back))
-    conn.commit()
-    html = issues.issue_rows(
-        [dict(tracker.get(conn, keep)), dict(tracker.get(conn, back))],
-        "tok", "/issues")
-    # 보관 중은 그날 일어날 일을 말한다(이슈 #20147 규칙 바) — 「12-15(화) 대기로」 뒤에 ` · 보관`
-    wd = "월화수목금토일"[_dt.date.fromisoformat(_day(30)).weekday()]
-    assert 'class="pill idle"' in html and f"{_day(30)[5:]}({wd}) 대기로</span> · 보관" in html
-    assert "돌아옴" in html
-    # 「돌아옴」은 경고가 아니라 사실이다 — warn 은 「N일 멈춤」 몫이다.
-    i = html.index("돌아옴")
-    assert 'pill ok' in html[max(0, i - 80):i]
-
-
-# ── 보관함 ───────────────────────────────────────────────────────
-
-def test_archive_shelf_chip_exists(conn):
-    chips = issues._filter_chips(conn, None, None, None, None)
-    assert "보관함" in chips
-    assert "archived=1" in chips
-
-
-def test_shelf_view_shows_only_archived(conn):
-    keep = _mk(conn, title="보관중")
-    plain = _mk(conn, title="그냥열림")
-    assert tracker.archive(conn, keep, _day(30))
-    html = issues.render_issues_page("tok", archived=True)
-    assert "보관중" in html
-    assert "그냥열림" not in html
+def test_done_row_has_no_archive():
+    """끝난 일은 보관할 것이 없다 — 작업 판에도 맡길 거리 ⋯ 「나중에」에도 안 선다."""
+    from test_flow_page import _issue, _rows
+    (done,) = _rows([_issue(1, state="done", end_kind="완료", done_at=_dt.datetime.now().isoformat(timespec="seconds"))])
+    assert "archive" not in [k for k, _h in flow_view.panel_lines(done, token="T")]
+    (live,) = _rows([_issue(2)])
+    assert "archive" in [k for k, _h in flow_view.panel_lines(live, token="T")]       # 반대 면
+    assert "later" not in rowacts.keys("delegate", closed=True) and "later" in rowacts.keys("delegate")
 
 
 # ── 핸들러 ───────────────────────────────────────────────────────
@@ -197,15 +139,3 @@ def test_unarchive_on_never_archived_is_a_no_op(conn):
     before = len(tracker.logs(conn, iid))
     assert tracker.unarchive(conn, iid) is False
     assert len(tracker.logs(conn, iid)) == before
-
-
-def test_shelf_chip_turns_off_the_all_chip(conn):
-    """둘이 같이 켜지면 지금 보는 것이 전체인지 보관함인지 화면이 두 말을
-    한다 — 보관함은 다른 화면이지 전체의 부분집합이 아니다."""
-    on = issues._filter_chips(conn, None, None, None, None, archived=True)
-    i_all = on.index("전체")
-    assert 'class="chip on"' not in on[max(0, i_all - 120):i_all]
-    # 꺼진 상태에선 「전체」가 켜져 있어야 한다(반대 방향 대조군).
-    off = issues._filter_chips(conn, None, None, None, None)
-    j = off.index("전체")
-    assert 'class="chip on"' in off[max(0, j - 120):j]

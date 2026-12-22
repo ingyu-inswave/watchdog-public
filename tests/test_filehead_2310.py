@@ -68,7 +68,7 @@ def test_acts_are_the_floating_menu_cells(repo):
     assert _rows(acts) == ["기록", "문자열 기록", "직전 diff", "원문", "이 폴더 검색", "편집↗"]
     assert re.findall(r'data-pact="([a-z]+)"', acts) == ["log", "pick", "diff", "raw", "dir", "edit"]
     assert acts.index('class="seg"') < acts.index('class="agrp"')        # 보기 단추는 칸이 안 된다
-    assert sorted(_here(body)) == sorted(["log", "pick", "diff", "raw", "dir", "edit"])
+    assert sorted(_here(body)) == sorted(["ask", "log", "pick", "diff", "raw", "dir", "edit"])
     assert body.count('href="/code/edge/main/log/src/A.java') == 1        # 동작을 두 벌 그리지 않는다
 
 
@@ -222,11 +222,12 @@ try {
     await page.tap('label.fabmain'); await page.waitForTimeout(400);
     out.sheet = await page.evaluate(() => { const cells = [...document.querySelectorAll('.fabhere .fabact')];
       return { rows: cells.map((c) => c.querySelector('.fabn').textContent), keys: cells.map((c) => c.getAttribute('data-fab-pact')),
-        want: Object.fromEntries([...document.querySelectorAll('.filehead [data-pact]')].map((e) => [e.getAttribute('data-pact'),
+        want: Object.fromEntries([...document.querySelectorAll('.filehead [data-pact]:not(.askopen)')].map((e) => [e.getAttribute('data-pact'),
           e.matches('button') ? 'POST ' + new URL(e.form.action).pathname : 'GET ' + decodeURIComponent(new URL(e.href).pathname)])) }; });
     await ctx.close(); }
   out.rows = [];
   for (const k of out.sheet.keys) {
+    if (k === 'ask') continue;                    /* 가는 곳이 없는 칸 — 판이 그 자리에서 선다(tests/live/herask.mjs) */
     const { ctx, page, seen } = await open('remote', PHONE);
     await page.tap('label.fabmain'); await page.waitForTimeout(400); await page.tap(`.fabhere [data-fab-pact="${k}"]`);
     for (let n = 0; n < 100 && !seen.length; n++) await page.waitForTimeout(50);
@@ -303,8 +304,8 @@ def _check_phone_head(m):
 def _check_sheet(out):
     """칸은 본문 링크가 가는 곳으로 한 번 간다 — 원격 보기는 POST 폼 하나. 칸 자리는 `ui.seat`(앞 넷이 아랫줄, 첫째가 오른쪽 끝)."""
     s = out["sheet"]
-    assert s["rows"] == ["원격 보기", "이 폴더 검색", "원문", "직전 diff", "문자열 기록", "기록"]
-    assert out["rows"] == [[k, [s["want"][k]]] for k in s["keys"]] and s["want"]["rv"] == "POST /o/remote-view/edge/switch"
+    assert s["rows"] == ["원격 보기", "이 폴더 검색", "원문", "직전 diff", "문자열 기록", "기록", "여기서 묻기"]
+    assert out["rows"] == [[k, [s["want"][k]]] for k in s["keys"] if k != "ask"] and s["want"]["rv"] == "POST /o/remote-view/edge/switch"
 
 
 def _check_reading_width(d, c):

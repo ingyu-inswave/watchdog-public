@@ -48,6 +48,14 @@ ASK = {
         "review": "세션이 찾아 띄운 이슈가 결과를 승인받아야 합친다.",
         "do": "세션이 찾아 띄운 이슈가 승인 없이 원래 코드에 합친다.",
     },
+    "driver.on": {
+        "claude": "팀원의 새 세션이 Claude 로만 뜬다.",
+        "api": "팀원의 새 세션이 API 모델로만 뜬다. 플러그인이 없는 관제소에서는 뜨지 않는다.",
+        "both": "팀원이 두 구동기를 함께 쓴다.",
+    },
+    "driver.default": {
+        "*": "둘 다 켠 팀원의 새 세션이 {v} 로 뜬다.",
+    },
     "launch.perm_mode": {
         "-": "세션이 계획에서 안 멈추고 파일을 고친다.",
         "plan": "팀원이 계획을 승인해야 고치기 시작한다.",
@@ -197,7 +205,7 @@ ASK = {
     },
 }
 
-# 확인 없이 거는 핵심 칸 — 화면 모양·개인 취향이라 팀 전체의 일이 아니다. `desk.code_open`·`nav.retap` 도 화면 모양이다.
+# 확인 없이 거는 핵심 칸 — 화면 모양·개인 취향이라 팀 전체의 일이 아니다. `desk.code_open`·`nav.retap`·`nav.find` 도 화면 모양이다.
 PLAIN = frozenset((
     "ask.draft_model",
     "chat.answer_push",
@@ -211,11 +219,19 @@ PLAIN = frozenset((
     "desk.popout_btn",
     "desk.popout_size",
     "desk.window",
+    "here.chip",
+    "here.keep",
+    "here.model",
+    "here.scope",
+    "here.web",
     "image.cap",
     "issue.kind",
     "issue.owner",
     "issue.prio",
     "issue.size",
+    "issues.layout",
+    "issues.next_at",
+    "issues.log_fold",
     "issues.next_n",
     "issues.open_in",
     "issues.order_age",
@@ -239,10 +255,12 @@ PLAIN = frozenset((
     "mark.quiet",
     "mine.proj_order",
     "mine.week_lead",
+    "nav.find",
     "nav.retap",
     "newissue.after_launch",
     "newissue.primary",
     "newissue.where",
+    "pc.batch_wait",
     "pc.busy_load",
     "pc.keep_for_merge",
     "pc.procs",

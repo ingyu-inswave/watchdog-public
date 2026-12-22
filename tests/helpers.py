@@ -738,9 +738,9 @@ OLD_AT = "2020-01-02T03:04:05"      # 묵은 이슈 조회(정리·보류 재고
 def hidden_row_reads():
     """이슈 화면 쪽 목록형 조회 `[(이름, 그 조회가 집을 행 값, fn(conn) → 번호들)]` — 이슈가 아닌 행(`tracker.HIDDEN_KINDS`)이
     어디에도 안 나오는지 `test_inbox_leak`(조각)와 `test_plain_leak`(일반 대화)가 이 한 표로 잰다."""
+    import delegate_model
     import hold_review
     import issue_triage
-    import issues
     import stalesweep
     import todos_model
     import tracker
@@ -750,7 +750,8 @@ def hidden_row_reads():
     return [
         ("list_issues", {}, lambda c: ids(tracker.list_issues(c))),
         ("collapse_chains", {}, lambda c: ids(tracker.collapse_chains(c, tracker.list_issues(c)))),
-        ("issues.list_rows", {}, lambda c: ids(issues.list_rows(c, state="open")[0])),
+        ("만든 순", {}, lambda c: ids(tracker.made_rows(c)["rows"])),
+        ("맡길 거리", {}, lambda c: ids(delegate_model.population(c))),
         ("undated_open_issues", {}, lambda c: ids(tracker.undated_open_issues(c))),
         ("dated_issues_between", {"due": tracker.today_str()},
          lambda c: ids(tracker.dated_issues_between(c, "2000-01-01", "2999-12-31"))),
@@ -1649,3 +1650,38 @@ def pw_stage_off(pw):
     from urllib.parse import quote
     here = pathlib.Path(__file__).resolve().with_name("pw_stage_off.mjs")
     return f"{here}?pw={quote(pw, safe='/')}"
+
+
+FAKE_DRIVER_ROOT = pathlib.Path(__file__).resolve().parent / "fake_driver"
+
+
+def fake_driver(monkeypatch, tmp_path):
+    """가짜 구동기(`tests/fake_driver/fakedrv`, 이슈 #20632)를 이 시험의 상태 뿌리에서 싣고 그 객체를 돌려준다.
+    띄운 `sleep` 은 루트 conftest 의 `_fresh_drivers` 가 거둔다."""
+    import driver
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "wdhome"))
+    monkeypatch.syspath_prepend(str(FAKE_DRIVER_ROOT / "fakedrv"))
+    import fakedrv_core
+    obj = fakedrv_core.FakeDriver()
+    driver.add([("fakedrv", obj)])
+    return obj
+
+def broken_driver(monkeypatch, tmp_path):
+    """켰는데 등록이 지는 **진짜** 구동기 플러그인(표식 `DRIVER`)을 콘솔 밖 싣기 길에 둔다 — 실패 기록을 대역 없이 만든다
+    (이슈 #20632). 실린 것이 없는 상태로 돌려놓으므로 다음에 `driver` 를 물으면 싣다가 진다."""
+    import sys
+    import driver
+    import plugin_registry
+    d = tmp_path / "broken-ext" / "brokendrv"
+    d.mkdir(parents=True)
+    (d / "plugin.py").write_text('def register(reg):\n    raise RuntimeError("부서짐")\n', encoding="utf-8")
+    (d / "DRIVER").write_text("")
+    for name, value in (("_HEADLESS", {}), ("_APPLIED", set()), ("HEADLESS_FAILED", {}), ("LAST_RESULTS", []),
+                        ("_ALL_RAN", False)):
+        monkeypatch.setattr(plugin_registry, name, value)
+    monkeypatch.setattr(driver, "_ready", False)
+    monkeypatch.setattr(driver, "_failed", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("WATCHDOG_PLUGIN_PATH", str(tmp_path / "broken-ext"))
+    monkeypatch.setenv("WATCHDOG_PLUGINS", "brokendrv")
+

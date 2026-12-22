@@ -333,20 +333,23 @@ def render_card(token, iid, rows, subs):
     return f'<div class="card">{head}{body}</div>'
 
 
-EMPTY_CARD = "채팅 전달 0"     # 이슈 상세 빈 카드 묶음(이슈 #802)의 이름
+EMPTY_CARD = "채팅 전달 0"     # 전달분도 구독도 없다는 표 — 조각의 둘째 값
 
 
 def issue_card(token, iid):
-    """조각 `issue.chat_card`(판 G) — `(카드 html, 빈 카드 이름)`. 전달분도 구독도 없으면 이름이
-    `EMPTY_CARD` 라 이슈 상세가 빈 카드 묶음(첨부 0 · 채팅 전달 0 · 선행 없음)에 접는다. 행·구독은
-    제 연결로 읽는다(옛 상세는 상세의 연결로 읽어 넘겼다)."""
+    """조각 `issue.chat_card`(판 G) — `(html, 빈 이름)`. 전달분이나 구독이 있으면 빈 이름이 빈 글이고 html 은 채팅 카드다
+    (이슈 상세가 세션 칸 뒤에 세운다). 둘 다 없으면 이름이 `EMPTY_CARD` 이고 html 은 세션 칸 끝에 끼우는 「구글 채팅에서
+    메시지 가져오기」 한 줄이다(이슈 #20621 답 27). 행·구독은 제 연결로 읽는다."""
     conn = tracker.connect()
     try:
         rows = chat_rows(conn, iid)
         subs = chat_subs(conn, iid)
     finally:
         conn.close()
-    return render_card(token, iid, rows, subs), ("" if rows or subs else EMPTY_CARD)
+    if rows or subs:
+        return render_card(token, iid, rows, subs), ""
+    return (f'<a class="ses-chat" href="{ui.base()}/assist/chat?issue={int(iid)}">'
+            f'{ui.icon("arrow_right_alt")}구글 채팅에서 메시지 가져오기</a>'), EMPTY_CARD
 
 
 # --- 방 화면(`/assist/chat`)·fragment·전달/구독 핸들러(이슈 #596 Task 5) ------

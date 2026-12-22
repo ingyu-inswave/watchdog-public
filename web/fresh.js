@@ -230,12 +230,30 @@
     b.appendChild(t);
     setTimeout(function(){if(t.parentNode)t.parentNode.removeChild(t);},3600);
   };
-  /* 다음 화면에서 띄울 알림 — reload 를 건너 sessionStorage 로 넘긴다 */
-  F.note=function(text){try{sessionStorage.setItem(NOTE,String(text));}catch(e){}};
+  /* 다음 화면에서 띄울 알림 — reload 를 건너 sessionStorage 로 넘긴다. undo({url, body}: 되돌리기 POST 의 주소와 칸, 토큰은 뺀다)가 있으면 그 화면의
+     알림에 「되돌리기」가 선다(web/closeask.js) — 밀기 엔진(web/swipe.js)과 쓰기 토큰이 없는 화면이면 글만 */
+  F.note=function(text,undo){try{sessionStorage.setItem(NOTE,undo?JSON.stringify({text:text,undo:undo}):String(text));}catch(e){}};
   function showNote(){
     var n=null;
     try{n=sessionStorage.getItem(NOTE);if(n)sessionStorage.removeItem(NOTE);}catch(e){n=null;}
-    if(n)F.toast(n);
+    if(!n)return;
+    var u=null,S=window.esqSwipe,tok;
+    if(n.charAt(0)==='{')try{var o=JSON.parse(n);n=o.text;u=o.undo;}catch(e){}
+    if(u&&S&&S.toast&&(tok=writeToken()))S.toast(n,function(){noteUndo(u,tok);});
+    else F.toast(n);
+  }
+  function writeToken(){
+    var i=document.querySelector('input[name=token]'),t=document.querySelector('template[data-ra-menu]');
+    i=i||(t&&t.content.querySelector('input[name=token]'));
+    return i?i.value:'';
+  }
+  function noteUndo(u,tok){
+    var b=new URLSearchParams({token:tok,fmt:'json'});
+    Object.keys(u.body).forEach(function(k){if(u.body[k]!=null&&u.body[k]!=='')b.set(k,u.body[k]);});
+    fetch(u.url,{method:'POST',credentials:'same-origin',cache:'no-store',body:b}).then(function(r){return r.json();}).then(function(j){
+      F.note(j&&j.ok===true?j.said||'되돌렸다':'되돌리지 못했다 — '+(j&&j.said||'서버가 받지 않았다'));
+      window.location.reload();
+    }).catch(function(){F.toast('되돌렸는지 모른다 — 새로 고쳐 확인해라');});
   }
   /* 화면 스크립트(nxToast 등)가 다 실린 뒤에 띄운다 — 인라인 화면 스크립트는 번들 앞, 플러그인·키 스크립트는 번들 뒤다 */
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',showNote);

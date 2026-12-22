@@ -158,6 +158,11 @@
 <span class="l">보기 설정</span>
 <span class="dim tk-mvs">묶음 · 100%</span>
 </button>
+<button type="button" class="tk-mi tk-mgd" role="menuitem" data-pact="ask" aria-haspopup="dialog">
+<span class="msr" aria-hidden="true">dictionary</span>
+<span class="l">여기서 묻기</span>
+<kbd>q</kbd>
+</button>
 <a class="tk-mi tk-win1" role="menuitem" data-fold="1" data-act="newwin" hidden target="wd-talk-1" href="/issues/1/talk?chrome=0">
 <span class="msr" aria-hidden="true">open_in_new</span>
 <span class="l">새 창으로 열기</span>
@@ -217,7 +222,7 @@
 </div>
 </div>
 </div>
-<div class="sc-body">
+<div class="sc-body" data-ask="talk">
 </div>
 <div class="tk-pend">
 </div>
@@ -259,7 +264,7 @@
 </div>
 <button type="button" class="sc-unfold" data-act="unfold" hidden>
 </button>
-<div class="sc-decslot">
+<div class="sc-decslot" data-ask="talk">
 </div>
 <div class="tk-dbar" role="group" aria-label="서랍 순서 바꾸기" hidden>
 </div>
@@ -377,7 +382,7 @@
 </div>
 <div class="tk-dhint" role="status">
 </div>
-<div class="tk-drawer" id="tk-drawer-1" role="group" aria-label="첨부와 도구" data-order="[]" data-save="/talk/drawer" data-dflt="pic,cam,file,sid,fz,info,menu,find,list,last,wake,screen,when" hidden>
+<div class="tk-drawer" id="tk-drawer-1" role="group" aria-label="첨부와 도구" data-order="[]" data-save="/talk/drawer" data-dflt="pic,cam,file,sid,fz,info,menu,find,list,last,wake,screen,when,ask" hidden>
 <label class="tk-dt" data-d="pic">
 <span class="msr" aria-hidden="true">image</span>
 <span>사진</span>
@@ -436,6 +441,10 @@
 <span class="msr" aria-hidden="true">schedule_send</span>
 <span>보내는 때</span>
 </button>
+<button type="button" class="tk-dt" data-d="ask" data-pact="ask" aria-haspopup="dialog">
+<span class="msr" aria-hidden="true">dictionary</span>
+<span>여기서 묻기</span>
+</button>
 <button type="button" class="tk-dt" data-d="edit" data-act="drawer-edit">
 <span class="msr" aria-hidden="true">drag_indicator</span>
 <span>순서 바꾸기</span>
@@ -491,6 +500,7 @@
 <div class="sc-live" role="status">
 </div>
 </div>
+<link rel="stylesheet" href="/assets/herask.<판>.css">
 <link rel="stylesheet" href="/assets/issuewin.<판>.css">
 <nav>
 <a href="/issues" class="on">

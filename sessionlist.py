@@ -16,6 +16,7 @@ from typing import NamedTuple
 import askcopy
 import cache
 import claude_run
+import driver
 import machinewait
 import pan_ledger
 import sessguard
@@ -143,7 +144,8 @@ def round_of_bg(conn, bg, sid=""):
 
 def job_state(bg):
     """잡 `state.json` dict — 폴더가 없으면 None, 깨졌으면 JOB_BROKEN. 보관 자리(`jobs-archive`)로 옮긴 잡도
-    읽는다(`claude_run.job_path`, 이슈 #2134). id8 꼴이 아니면 없는 것으로 본다."""
+    읽는다(`claude_run.job_path`, 이슈 #2134). id8 꼴이 아니면 없는 것으로 본다.
+    Claude 의 잡 파일이 없으면 다른 구동기에 묻는다(이슈 #20632) — 못 물었으면 「없다」가 아니라 JOB_BROKEN 이다."""
     path = claude_run.job_path(bg, "state.json")
     if path is None:
         return None
@@ -151,7 +153,10 @@ def job_state(bg):
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
     except FileNotFoundError:
-        return None
+        try:
+            return driver.job_state(bg)
+        except driver.DriverError:
+            return JOB_BROKEN
     except (OSError, ValueError):
         return JOB_BROKEN
     return d if isinstance(d, dict) else JOB_BROKEN
@@ -221,6 +226,7 @@ class Signals(NamedTuple):
     limit_why: str = ""      # 마지막 assistant 줄이 한도 갈래면 까닭 — "limit"(계정 한도)·"login"(로그인 끊김), 아니면 ""(이슈 #20290)
     limit_at: str = ""       # 그 줄의 시각(기록의 UTC 글 그대로), 아니면 "" — 끝난 세션도 싣는다
     limit_window: str = ""   # 한도 글의 창 — "session"(5시간)·"weekly"(주간), 모르면 ""(대화 지금 줄과 같은 판정이 되게, 이슈 #20290)
+    idle: bool = False       # 다른 구동기의 산 세션이 턴을 마치고 쉰다(이슈 #20632) — Claude 세션은 잡 `state.json` 이 말하므로 늘 거짓이다
     limit_human: bool = False  # 사람 터미널 세션(등록부 `kind == "interactive"`)이다 — 관제소가 깨우지 않는다(매트릭스 13번)
 
 
@@ -263,7 +269,7 @@ def verdict(s):
             return Verdict("work", "quiet" if s.sub_min is not None and s.sub_min > QUIET_MIN else "sub")
         if s.quiet_min is not None and s.quiet_min > QUIET_MIN:
             return Verdict("work", "quiet")
-        return Verdict("work", "working")
+        return Verdict("work", "idle" if s.idle else "working")
     if s.relaunch:
         # 다음 회차 후보(최신 회차·열린 이슈·산 회차 없음·`next_turn`) 가운데 끊긴 회차만 나를 기다림이다(이슈 #1117).
         # 정상 종료는 결과를 보고 닫거나 다음 회차를 정할 회차(next), 세움은 세운 쪽이 까닭을 아는 회차다
@@ -412,13 +418,14 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
     ours = mine is None or mine(rnd.bg)
     rest = (free and jst == "done" and reg["status"] == "idle" and not (job.get("inFlight") or {}).get("tasks")
             and not (job.get("inFlight") or {}).get("queued"))
+    idle = bool(live) and reg.get("status") == "idle" and driver.name_of(conn, rnd.sid or rnd.bg) != driver.CLAUDE
     limit = _limit_info(rnd.sid) if (block == "limit" or live is False) else ("", "", "", "")
     return Signals(live, open_dec, block, block_min, tempo, detail, relaunch, sub, quiet, machine,
                    ended, t_state, jst, job_at, utc_to_kst(t_at) if t_at else None,
                    limit[0], turn,
                    _sub_min(rnd.sid, quiet, now) if live and sub else None,
                    rest, waits, free and ours and reg.get("kind") == "bg",
-                   closed=_closed(conn, rnd, issue), limit_why=limit[1], limit_at=limit[2], limit_window=limit[3],
+                   closed=_closed(conn, rnd, issue), limit_why=limit[1], limit_at=limit[2], limit_window=limit[3], idle=idle,
                    limit_human=bool(reg) and reg.get("kind") == "interactive")
 
 
@@ -576,6 +583,8 @@ def status_line(v, s, row):
             return f"조용함 {dur_text(s.sub_min if s.sub_wait else s.quiet_min)}째"
         if k == "job":
             return "잡 상태 못 읽음"
+        if k == "idle":
+            return RESTING["idle"] + left
         if k in machinewait.WORD:
             return machinewait.text(s.machine) + (f" {dur_text(s.block_min)}째" if s.block_min is not None else "")
         tail = " · 곧 끝남" if row.get("soon") else left
@@ -924,14 +933,15 @@ def _dot(c):
     return "unk"
 
 
-STILL = ("quiet", *machinewait.WORD)      # 일하는 중 묶음에 서지만 움직이지 않는 종류
+RESTING = {"idle": "쉬는 중", **machinewait.WORD}      # 일하는 중 묶음에 서지만 턴을 마치고 쉬는 종류와 그 낱말
+STILL = ("quiet", *RESTING)              # 일하는 중 묶음에 서지만 움직이지 않는 종류
 
 
 def mark(kinds, stale=False):
     """대화 목록(옛 「지금」도)의 상태 점(이슈 #20026 판단 16) — `kinds` 는 그 줄에 걸린 일하는 중 세션들의 판정 종류다. 하나라도 일하면
-    초록 찬 점, 모두 머지·push 를 기다리면 흐린 찬 점(쉬는 세션과 같다), 모두 조용하거나 기다리면 본문색 빈 고리, 낡은 값(`stale_note` 가 서는 때)이거나 일하는지 못 물어본 줄은 흐린 빈 고리. 목록 값은
+    초록 찬 점, 모두 쉬거나 머지·push 를 기다리면 흐린 찬 점(쉬는 세션과 같다), 모두 조용하거나 기다리면 본문색 빈 고리, 낡은 값(`stale_note` 가 서는 때)이거나 일하는지 못 물어본 줄은 흐린 빈 고리. 목록 값은
     늦게 와서 「나아가는 것을 봤다」(점과 테)와 움직임은 쓰지 않는다."""
-    cls = ("open" if stale or not kinds else "" if all(k in machinewait.WORD for k in kinds)
+    cls = ("open" if stale or not kinds else "" if all(k in RESTING for k in kinds)
            else "ink open" if all(k in STILL for k in kinds) else "ok")
     return f'<i class="{f"mk {cls}".strip()}" aria-hidden="true"></i>'
 
@@ -1572,6 +1582,8 @@ def stop_ask(row):
         what = "답을 기다리는 세션이다. 끄면 하던 일이 여기서 멈춘다."
     elif (g, k) == ("work", "quiet"):
         what = "일을 마치지 않았고 지금은 조용하다. 끄면 하던 일이 멈춘다."
+    elif (g, k) == ("work", "idle"):
+        what = "턴을 마치고 쉬는 세션이다."
     elif g == "work":
         what = "지금 일하는 중이다. 끄면 하던 일이 멈춘다."
     else:
@@ -1774,7 +1786,7 @@ def render_page(token, q, *, now=None):
     rows, hidden, total, pending = _narrow([r for r in rows if not r.get("flow_only")], hidden, more, flt, now)
     # 거른 글에 안 맞는 `?s=` 행도 「찾은 회차」로 그려 둔다 — 화면이 숨겼다가 글을 지우면 제자리로 옮긴다(web/sessions.js)
     open_key, open_html, found = _opened(token, q, rows, now=now)
-    # 보기 칩은 이슈 화면의 두 보기 몫이다(spec 1113 §4.6) — 세션은 서랍 「도구 모두」로 간다. 「대화 · 세션별」 나눔은
+    # 이슈 화면의 제목 줄 탭에 세션 칸은 없다(spec 1113 §4.6 → #20619) — 세션은 서랍 「도구 모두」로 간다. 「대화 · 세션별」 나눔은
     # 이슈 #2417 판단 5 로 걷었다(맨 `/sessions` 가 늘 세션별이다)
     body = (RM_NOTE + "".join(ui.alert(*n) for n in notes)
             + '<div class="fbox-bar">' + ui.filter_box("세션·이슈", "세션", q=flt, lst="[data-wd-sl]") + '</div>'

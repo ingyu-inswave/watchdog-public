@@ -69,7 +69,7 @@ def test_screens_declare_what_they_watch(seeded):
     """설계 2.7 — 목록·결정·인박스·일정·이슈 상세는 볼 변경을 `data-fresh` 로 적고, 대화·머지 큐·설정은 적지 않는다
     (그래도 `data-fresh-seq` 는 다 낸다)."""
     iid, _did = seeded
-    # 맨 `/issues` 는 차례별(flow_view), 쿼리가 실리면 상태별 목록(issues.render_issues_page) — 둘 다 목록이다
+    # 맨 `/issues` 는 차례별(flow_view), `view=made` 면 만든 순(made_view) — 둘 다 목록이다
     # 권한 요청(`perms`, 이슈 #20020)은 세션 상태를 그리는 화면이 본다 — 지금은 스스로 다시 받는 때가 이것뿐이다.
     # 결정 화면은 열린 권한 요청을 맨 위에 세우니 함께 본다(이슈 #20151)
     want = {"/": "issues decisions perms", "/issues": "issues decisions perms", "/issues?view=list": "issues decisions perms",

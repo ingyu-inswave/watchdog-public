@@ -19,7 +19,8 @@ def test_view_chip_rows_carry_data_tabs():
     import plan
     import search
 
-    assert "data-tabs" in flow_view.toolbar("turn")
+    # 이슈 화면은 보기 칩 줄을 걷고 제목 줄 탭이 그 일을 한다(이슈 #20619) — ← → 는 keys.js 가 `nav.wf-tabs` 를 직접 고른다
+    assert 'class="wf-tabs"' in flow_view.tabs_html({}, "work") and "data-tabs" not in flow_view.toolbar("turn").split("<script", 1)[0]
     import plugin_registry
 
     assert "data-tabs" in plan.view_bar("gantt", [plugin_registry.View("t", "week", "주", lambda *a, **k: "")])
@@ -40,7 +41,7 @@ def test_subnav_is_not_a_view_tab_row(monkeypatch):
 def test_arrow_goes_to_view_tab_from_body_and_plain_rows():
     js = ui.KEYS_JS
     vt = _fn(js, "viewTab")
-    assert "querySelectorAll('[data-tabs]')" in vt
+    assert "querySelectorAll('[data-tabs], nav.wf-tabs')" in vt
     assert "if(!n)return false;" in vt                         # 끝에서 감지 않는다 — 키도 먹지 않는다
     assert "if(inHScroll())return false;" in vt                # 가로 스크롤 상자 안은 브라우저 몫(리뷰 I1)
     ar = _fn(js, "arrow")

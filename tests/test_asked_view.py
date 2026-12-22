@@ -8,7 +8,6 @@ import sqlite3
 import pytest
 
 import flow_view as fv
-import issues
 import made_view as mv
 import mine_view
 import myreq_data as d
@@ -20,8 +19,8 @@ from test_flow_page import _issue, _rows
 from test_mine_view import _me, _mrows, NOW as MINE_NOW
 
 NOW = dt.datetime.now().replace(microsecond=0)
-VIEWS = ("turn", "made", "list")
-ROOT = {"turn": '<div class="wf-list', "made": '<div class="mv" ', "list": '<div class="iss-list"'}
+VIEWS = ("turn", "made")
+ROOT = {"turn": '<div class="wf-list', "made": '<div class="mv" '}
 
 
 def _asked(v, on=True):
@@ -32,20 +31,16 @@ def body(view, *, q="", asked=True, **qs):
     """그 보기의 목록 조각(뿌리 하나) — 스크립트가 받아 끼우는 것과 같은 길."""
     if view == "turn":
         return fv.render_list_fragment("TOK", q=q, asked=asked, t=qs.get("t", "work"))
-    if view == "made":
-        qd = {"view": ["made"], "q": [q], **_asked(view, asked), **{k: [v] for k, v in qs.items()}}
-        code, h = mv.render_rows(qd)
-        assert code == 200, h
-        return h
-    return issues.render_issues_page("TOK", q=q or None, asked=asked, frag=True, **qs)
+    qd = {"view": ["made"], "q": [q], **_asked(view, asked), **{k: [v] for k, v in qs.items()}}
+    code, h = mv.render_rows(qd)
+    assert code == 200, h
+    return h
 
 
 def page(view, *, q="", asked=True, **qs):
     if view == "turn":
         return fv.render_page("TOK", q=q, asked=asked, **qs)
-    if view == "made":
-        return mv.render_page({"view": ["made"], "q": [q], **_asked(view, asked), **{k: [v] for k, v in qs.items()}}, token="TOK")
-    return issues.render_issues_page("TOK", q=q or None, asked=asked, **qs)
+    return mv.render_page({"view": ["made"], "q": [q], **_asked(view, asked), **{k: [v] for k, v in qs.items()}}, token="TOK")
 
 
 def keys(h):
@@ -116,7 +111,7 @@ def test_on_keeps_only_issues_my_messages_reached(view, seed):
         assert seed["b"] in got                                          # 다른 탭 층 「끝남 탭에서 n」
         assert "data-wd-total" not in root_tag(view, h)
     else:
-        assert f'data-wd-total="{4 if view == "made" else 2}"' in root_tag(view, h)
+        assert 'data-wd-total="4"' in root_tag(view, h)
 
 
 @pytest.mark.parametrize("view", VIEWS)
@@ -140,7 +135,7 @@ def test_empty_says_so_with_a_way_out(view):
     h = body(view)
     assert fv.ASKED_NONE in h and not keys(h)
     off = _html.unescape(re.search(r'<a class="btn ghost sm" href="([^"]+)" data-keep-label="next" data-asked-off>.*?내 요청 필터 끄기</a>', h).group(1))
-    assert "asked" not in off and off.endswith({"turn": "/issues", "made": "view=made", "list": "view=list"}[view])
+    assert "asked" not in off and off.endswith({"turn": "/issues", "made": "view=made"}[view])
     z = body(view, q="없는말")                                             # 글도 걸렸으면 지금 0건 줄이다
     assert fv.ASKED_NONE not in z and "「없는말」에 맞는 이슈가 없다" in z
 
@@ -168,15 +163,15 @@ def test_menu_and_links_carry_the_chip(view, seed):
     on, off = page(view, q="가나"), page(view, q="가나", asked=False)
     assert 'aria-checked="true" data-fkey="asked"' in on and 'aria-checked="false" data-fkey="asked"' in off
     for h, want in ((on, True), (off, False)):
-        bar = h[h.index('<div class="wf-bar">'):]
-        segs = re.findall(r'<a class="chip[^"]*" href="([^"]+)"[^>]*data-base="[^"]*" data-keepq', bar)[:3]
-        acts = re.findall(r'<a class="fabact" href="([^"]+)" data-fk="(?:turn|made|list)"', h)
-        assert len(segs) == 3 and len(acts) == 3
+        tabs = re.findall(r'<a role="tab"[^>]* href="([^"]+)"[^>]* data-keepq>', h)     # 작업 화면은 만든 순 탭, 그 밖은 작업·만든 순
+        acts = re.findall(r'<a class="fabact" href="([^"]+)" data-fk="(?:turn|made)"', h)
+        segs = tabs
+        assert len(tabs) == (1 if view == "turn" else 2) and len(acts) == 2
         assert all(("asked=1" in x) is want and "q=" in x for x in segs + acts), (segs, acts)
     if view == "turn":
         assert [("asked=1" in x) for x in re.findall(r'<a role="tab"[^>]* href="([^"]+)"[^>]* data-wtab=', on)] == [True] * 3
         assert "asked=1" not in re.search(r'href="([^"]+)" data-sky-tab', on).group(1)      # 목록이 아닌 쪽에는 안 싣는다
-        assert [("asked=1" in p) for _n, p, _o in fv.stage_head("work", True)[2][:4]] == [True, True, True, False]
+        assert [("asked=1" in p) for _n, p, _o in fv.stage_head("work", True)[2][:5]] == [True, True, True, True, False]
         assert fv.stage_head("work") == fv.stage_head("work", False) and "asked" not in str(fv.stage_head("work"))
 
 
@@ -324,42 +319,6 @@ def test_made_from_cuts_by_sent_day(seed):
     assert _order(h) == [] and "이 필터에 맞는 이슈가 없다" in h and fv.ASKED_NONE not in h   # 날짜도 걸렸으니 칩만 탓하지 않는다
 
 
-# ── 상태별 ─────────────────────────────────────────────────────────────────────────────────────────
-
-def test_list_locks_dragging_and_counts_done_inside_the_chip(seed):
-    h = body("list")
-    assert "data-drag" not in root_tag("list", h) and "data-drop" not in h and "data-drag" in root_tag("list", body("list", asked=False))
-    line = re.search(r'<div class="card iss-done"[^>]*><a href="([^"]+)" data-keepq>.*?</a>', h)
-    assert "asked=1" in line.group(1) and "state=done" in line.group(1) and "완료 <b>1</b>" in line.group(0)
-    assert keys(body("made", state="done")) == {seed["b"]}      # 줄의 수가 누르면 서는 쪽의 수다
-    pend = re.search(r'<a href="([^"]+state=pend[^"]*)" data-keepq>.*?</a>', h)          # 인계로 닫혔고 이어 생긴 것이 열려 있다
-    assert "asked=1" in pend.group(1) and "<b>1</b>" in pend.group(0)
-
-
-def test_list_chips_and_back_carry_the_chip(seed):
-    h = body("list")
-    chips = [_html.unescape(u) for u in re.findall(r'<a class="chip[^"]*"[^>]* href="([^"]+)"', h)]
-    assert chips and all("asked=1" in u for u in chips if "archived=" not in u)
-    whole = chips[0]
-    assert "view=list" in whole                                          # `/issues?asked=1` 은 차례별이라 튄다
-    assert issues.list_back(asked=True) == "/issues?view=list&asked=1" and issues.list_back(asked=True, state="hold") == "/issues?state=hold&asked=1"
-    assert issues.safe_back(issues.list_back(asked=True)) == "/issues?view=list&asked=1"
-    assert 'name="back" value="/issues?view=list&amp;asked=1"' in h
-
-
-def test_list_shows_each_reached_issue_and_not_the_chain_representative():
-    """사슬을 접으면 대표 행이 내 글이 안 간 후속일 수 있다 — 범위가 선 목록처럼 접지 않는다."""
-    conn = tracker.connect()
-    a = d.issue(conn, "내가 부탁한 일", at=d.stamp(NOW, 900)); kid = d.issue(conn, "따로 생긴 후속", at=d.stamp(NOW, 800), parent_id=a)
-    d.chat(conn, a, d.stamp(NOW, 10), d.SID, "c0000k001", "고쳐 줘"); conn.close()
-    assert keys(body("list")) == {a} and kid not in keys(body("list"))
-
-
-def test_list_empty_with_other_filters_keeps_the_card_that_clears_them(seed):
-    h = body("list", state="hold")
-    assert "조건에 맞는 이슈가 없다" in h and "필터 지우기</a>" in h and fv.ASKED_NONE not in h
-
-
 # ── 보내기 전 묶음 ──────────────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("view", VIEWS)
@@ -410,10 +369,8 @@ def test_routes_keep_the_chip(seed):
         assert st == 302 and loc.endswith("/issues?asked=1")
         _s, h = c.get("/issues/flow?asked=1")
         assert h.startswith(ROOT["turn"]) and 'data-asked="1"' in root_tag("turn", h)
-        _s, h = c.get("/issues?view=list&asked=1")
-        assert 'data-asked="1"' in root_tag("list", h) and keys(h) == {seed["a"], seed["new"]}
-        _s, h = c.get("/issues?view=list&asked=1&frag=rows")
-        assert h.startswith(ROOT["list"]) and 'data-asked="1"' in root_tag("list", h)
+        for old in ("view=list&asked=1", "view=list&asked=1&frag=rows"):                  # 없앤 상태별(이슈 #20619) — 칩은 이어 싣는다
+            assert c.get_raw("/issues?" + old)[:2] == (302, "/issues?t=work&asked=1")
         _s, h = c.get("/issues/made/rows?view=made&asked=1")
         assert h.startswith(ROOT["made"]) and 'data-asked="1"' in root_tag("made", h)
         st, loc, _h = c.get_raw(f'/issues?q=%23{seed["a"]}&asked=1')

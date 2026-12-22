@@ -53,6 +53,7 @@ import autorepair   # 머지 큐 카드 잡 줄의 띠 꼴(이슈 #20277)
 import config
 import connect_view
 import defaults
+import driver
 import factory_basket
 import factory_view
 import findlist
@@ -232,7 +233,7 @@ def _number(s, attrs, fid, val, bad):
             f'<p class="set-span meta">{lo}~{hi}{ui.esc(unit)}</p>{err}')
 
 
-def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, count=None, tm=None, fc=None):
+def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, count=None, tm=None, fc=None, off=False):
     """스펙 하나 → 한 줄(이름·값·설명 세 칸, 이슈 #2310 판단 14). 입력 이름은 `defaults.form_name`.
 
     네 종류가 같은 뼈대다. 720px 이상은 나란히, 그 아래는 쌓는다(`web/settings.css`). 이름은 모든 종류에서
@@ -248,6 +249,8 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
     찾기(이슈 #20485 6-1): 줄에 낱말 맞춤 칸 다섯(`data-fn` 이름·`data-fk` 키·`data-fc` 카드·`data-fo` 보기·`data-fh` 도움말, 모두 `findlist.norm`)과
     `data-at`(스펙 키 — 착지 열쇠)을 단다. 공장값과 다르면 `data-fd` 와 설명 밑 「공장값 X」 줄을 둔다(비밀값은 안 둔다, 판단 13·52).
     `count` 는 「검색 창에 싣기」 칸의 이름 옆 수(`set-cnt`)다.
+    `off` 는 Claude 를 안 쓰는 관제소의 Claude 전용 칸(이슈 #20632) — 줄은 감춰 그려 폼에 남기고(저장해도 값이 그대로다), 찾기 속성
+    (`data-fn`…·`data-at`·`data-fd`)은 안 달아 화면 안 찾기와 항목 수에서 빠진다.
 
     팀에 이어진 콘솔은 `tm`(`teamset_view.Row`)을 받는다(이슈 #20575). 팀이 잠근 칸은 컨트롤 대신 온 글(`.lockv`)이 서고, 이름은 `label for` 가 아니라
     `span` 이며 저장 줄이 세는 `data-set` 도 없다. 값 칸 차례는 컨트롤 → 저장이 거절한 글 → 팀 줄 → 곁글이다. 팀 관리자는 이름 옆에 ⋯ 메뉴가 선다.
@@ -309,6 +312,8 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
     fline = (factory_view.line(fc.ctx, s, fac, followed=fc.followed) if fc
              else f'<p class="meta set-fac">공장값 {ui.esc(fac)}</p>' if fac else "")
     team = teamset_view.refused_line(s, tm) + teamset_view.line(s, tm)
+    if off:
+        hidden, find = True, ""
     anchor = f' id="{fid}"' if lock else ""           # 잠긴 칸엔 컨트롤이 없다 — `#set-<칸>` 착지가 이름과 거절 줄까지 보이게 줄이 받는다
     return (f'<div class="{row}"{anchor}{mark}{" hidden" if hidden else ""}{find}{teamset_view.attrs(s, tm, hidden)}>{lab}'
             f'<div class="set-v">{ctl}{team}{extra}</div><div class="set-h">{was}{help_}'
@@ -382,6 +387,9 @@ def _pace_note(key, cur):
 
 
 ASK_GROUP = "ask"                                # 「팀원 요청」 카드(이슈 #20494 판 3) — 합류 안 한 콘솔엔 한 줄이 붙는다
+DRIVER_GROUP = "driver"                          # 「구동기」 카드(이슈 #20632) — `driver.visible` 일 때만 선다
+DRIVER_LEAD = ("Claude 를 끄면 Claude 에만 있는 설정 칸과 메뉴 「Claude 계정」을 감춘다. 메뉴는 콘솔을 다시 띄워야 감춰지고 "
+               "돌아온다")
 ASK_NOT_JOINED = "팀 서버에 합류하면 쓴다"
 
 
@@ -785,9 +793,15 @@ def _state(conn, bad=None, only=None):
     tctx = teamset_view.context(conn)
     fctx = factory_view.context(conn, tctx and tctx["res"])
     keys = [] if not fctx.pub else [s.key for s in defaults.SPECS] if only is None else [only]
-    return {"vals": defaults.load(conn, user=auth.acting_user()), "mark": _mark_state(conn), "counts": _find_counts(conn),
+    return {"vals": defaults.load(conn, user=auth.acting_user()), "drivers": driver.visible(conn), "mark": _mark_state(conn), "counts": _find_counts(conn),
+            "off": frozenset() if driver.uses_claude(conn) else defaults.CLAUDE_KEYS,
             "cur": pace.current(conn, time.time()), "tctx": tctx, "bad": bad, "fctx": fctx,
             "fmenu": {k: factory_view.section(fctx, conn, "spec", k, force=bool(tctx and tctx["admin"])) for k in keys}}
+
+
+def _groups(st):
+    """화면에 서는 카드 `(id, 제목)` — 「구동기」는 `driver.visible` 일 때만(이슈 #20632)."""
+    return tuple((gid, title) for gid, title in defaults.GROUPS if st["drivers"] or gid != DRIVER_GROUP)
 
 
 def _fielder(st, only=None, undo=None, followed=False):
@@ -801,11 +815,13 @@ def _fielder(st, only=None, undo=None, followed=False):
         num, refused = _refusal(st["bad"], k, st["tctx"])
         tm = teamset_view.row(st["tctx"], k, undo=undo, refused=refused)
         fc = factory_view.Cell(st["fctx"], st["fmenu"].get(k, ""), followed)
+        if k in st["off"]:
+            kw["off"] = True
         if s.group in LIVE_GROUPS:
             return _field(s, st["vals"][k], live=True, tm=tm, fc=fc, **kw)
-        if not kw:
+        if not set(kw) - {"off"}:
             src = k.removeprefix("search.find.") if s.group == "search" else ""
-            kw = {"count": st["counts"].get(src), "extra": _pace_note(k, st["cur"]) + _mode_note(k, st["vals"][k])}
+            kw = dict(kw, count=st["counts"].get(src), extra=_pace_note(k, st["cur"]) + _mode_note(k, st["vals"][k]))
         return _field(s, st["vals"][k], num, tm=tm, fc=fc, **kw)
     return fld
 
@@ -830,7 +846,7 @@ def factory_card(conn, st=None):
     if not factory_basket.publisher():
         return ""
     st = _state(conn) if st is None else st
-    n = 0 if st["fctx"].basket else sum(len(_FD_RE.findall(_cell(st, k))) for gid, _t in defaults.GROUPS for k in defaults.keys(gid))
+    n = 0 if st["fctx"].basket else sum(len(_FD_RE.findall(_cell(st, k))) for gid, _t in _groups(st) for k in defaults.keys(gid))
     return _mark_card(factory_view.card(st["fctx"], conn, n), factory_view.CARD)
 
 
@@ -862,7 +878,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
     view_card = _view_card(fld)
     if view_card:
         jump.append((f"sec-g-{LIVE_GROUP}", dict(defaults.GROUPS)[LIVE_GROUP]))
-    for gid, title in defaults.GROUPS:
+    for gid, title in _groups(st):
         if gid in LIVE_GROUPS:
             continue               # 폼 밖 카드(`_desk_card`·`_view_card`)
         fields = ""
@@ -874,9 +890,12 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
             fields = f'<p class="meta">{ui.esc(ASK_NOT_JOINED)}</p>' + fields
         if not fields:
             continue               # 칸이 없는 그룹은 카드째 없다(「화면 마킹」은 팀 밖 콘솔에서 없다)
-        jump.append((f"sec-g-{gid}", title))
-        lead = f'<p class="meta set-lead">{ui.esc(_search_lead())}</p>' if gid == "search" else ""
-        cards += (f'<div class="card set-sec" id="sec-g-{gid}" data-card="{_nf(title)}"><div class="card-head">'
+        gone = all(k in st["off"] for k in defaults.keys(gid))     # 감춘 줄만 남은 카드는 통째로 감춘다(칸은 폼에 남는다)
+        if not gone:
+            jump.append((f"sec-g-{gid}", title))
+        text = _search_lead() if gid == "search" else DRIVER_LEAD if gid == DRIVER_GROUP else ""
+        lead = f'<p class="meta set-lead">{ui.esc(text)}</p>' if text else ""
+        cards += (f'<div class="card set-sec" id="sec-g-{gid}" data-card="{_nf(title)}"{" hidden" if gone else ""}><div class="card-head">'
                   f'<span class="card-title">{ui.esc(title)}</span>{HEAD_N}</div>'
                   f'{lead}{fields}</div>')
     # 「폰」(이슈 #20200 판 2)은 늘 선다, 보임은 폰 판정(`_STAGE_CSS`)
@@ -934,8 +953,10 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
     team = None if tctx is None else (tctx, n_ft, on_t)
     acts, pressed = teamset_view.acts(tctx, n_ft, on_t)
     dt = "" if tctx is None else f' data-t="{1 if on_t else 0}"'
+    # 거는 판(이슈 #20622 에서 갈랐다)은 여는 단추가 있는 팀 관리자 화면에만 싣는다
+    pcss, pjs = (ui.TEAMPANEL_CSS, f"<script>{ui.TEAMPANEL_JS}</script>") if tctx is not None and tctx["admin"] else ("", "")
     body = (
-        f'<style>{autorepair.CSS}{ui.SETTINGS_CSS}{ui.PCS_CSS}{ui.PCSET_CSS}{ui.MYLINKS_CSS}{ui.FACTORY_CSS}</style>'
+        f'<style>{autorepair.CSS}{ui.SETTINGS_CSS}{pcss}{ui.PCS_CSS}{ui.PCSET_CSS}{ui.MYLINKS_CSS}{ui.FACTORY_CSS}</style>'
         f'<div class="set" data-set-root data-at="{ui.esc(at)}" data-c="{1 if c else 0}"{dt}>{_toc(jump)}'
         f'<div class="set-main">{_find_bar(q, c, done, total=total, n_fd=n_fd, team=team, factory=pub)}'
         f'{teamset_view.head(tctx, total=total, n=n_ft, on=on_t)}{main}'
@@ -945,7 +966,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         f'<script>{ui.SETTINGSFIND_JS}</script><script>{ui.SETTINGS_JS}</script><script>{ui.MODEWHY_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script>'
         f'<script>{ui.MERGESET_JS}</script><script>{ui.ROWMENU_JS}</script><script>{ui.PCS_JS}</script>'
         f'<script>{ui.MYLINKS_JS}</script><script>{ui.APPQR_JS}</script><script>{ui.SETROW_JS}</script>'
-        + ("" if tctx is None else f'{teamset_view.specs_json(tctx)}<script>{ui.TEAMSET_JS}</script>')
+        + ("" if tctx is None else f'{teamset_view.specs_json(tctx, skip=(() if st["drivers"] else defaults.keys(DRIVER_GROUP)) + tuple(st["off"]))}{pjs}<script>{ui.TEAMSET_JS}</script>')
         + f'<script>{ui.FACTORY_JS}</script>')
     return ui.page("설정", body, active="/settings",
                    subtitle="판정은 각 화면, 저장은 여기서도",

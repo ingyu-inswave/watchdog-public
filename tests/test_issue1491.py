@@ -96,7 +96,7 @@ ROUTES = {
     "set": lambda conn, iid: [f"/issues/{iid}/set", "set=state", "state=done"],
     "update": lambda conn, iid: [f"/issues/{iid}"] + _update_form(conn, iid),
     "followup": lambda conn, iid: [f"/issues/{iid}/followup", "title=잔여", "close_parent=1"],
-    "verdict": lambda conn, iid: [f"/issues/{iid}/verdict", "verdict=drop"],
+    "withdraw": lambda conn, iid: [f"/issues/{iid}/state", "state=done", "end=절단", "withdraw=1"],      # 「안 하고 닫기」
 }
 
 

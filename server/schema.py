@@ -20,7 +20,7 @@
 `tracker._now()` 글이다. `used_at` 은 토큰으로 바꾼 때, `token_id` 는 그때 낸(또는 이은) 연결 토큰, `joined_at` 은 그 토큰의 첫
 `GET /changes` 가 성공한 때다. 일지에 싣지 않는다(`server/install_srv.py`).
 폰 앱 알림(이슈 #20594) — `app_permit` 은 사람이 폰마다 받은 허가증이다. 허가증은 sha256 만 두고(`conn_token` 과 같다) `addr` 은 폰의
-Firebase 등록 주소다. 폰 주소가 죽었다고 Firebase 가 알리면(`gone`) `addr` 을 빈 글로 바꿔 두고(빈 글이 죽은 표지다) 폰이 새 주소를
+Firebase 등록 주소다. 폰 주소가 죽었다고 Firebase 가 알리면(`gone`) `addr` 을 `!` 로 시작하는 해시(`fcm.dead_mark`, 앞 판은 빈 글)로 바꿔 두고 폰이 새 주소를
 보낼 때까지 Firebase 를 부르지 않는다. `day`·`n` 은 오늘 보낸 수다. 일지에 싣지 않는다(`server/appapi.py`).
 `relay_grant` 는 이 판에서 빈 채로 만들고 판 F 가 쓴다(나중에 표를 더하는 이전을 피한다).
 스키마는 칸 더하기만 한다 — 표나 칸을 지우지 않는다."""

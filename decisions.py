@@ -2113,12 +2113,14 @@ def _bulk_html(token, iid, a, b, *, on, kept, where="위", parked=()):
             + f'<span class="bx"></span>{ex} · {_session_clause(on)}</span></div>')
 
 
-def decision_area(token, iid, rows, *, on, keep=(), data_key="", anchor=True, toggle_back="detail", ctx=None):
-    """이슈 상세의 결정 대기 카드(이슈 #1326 결정 6·21) — 「제안이 있는 결정 N」(한 줄씩) → 일괄 줄 → 「직접 답할
+def decision_area(token, iid, rows, *, on, keep=(), data_key="", anchor=True, toggle_back="detail", ctx=None,
+                  title="결정 대기"):
+    """이슈 상세의 답할 결정 카드(이슈 #1326 결정 6·21) — 「제안이 있는 결정 N」(한 줄씩) → 일괄 줄 → 「직접 답할
     결정 N」(펴짐) → 「밀어 둔 결정 N」. 밀어 둔 것은 하나씩만 답한다 — 사람이 나중으로 미룬 답이 일괄에 묻어 나가지
     않게 대화 카드·공유 판처럼 뺀다(이슈 #20056 판단 21·30). 일괄 단추는 그것이 덮는 목록 바로 아래, 이슈에 하나다. 일괄 폼에는 화면이 「든다」고 보인
     결정만 싣는다(결정 7). 유예·되돌리기·beacon 은 `web/decide.js` 가 카드의 `data-grace` 를 읽어 맡는다.
-    `ctx` 는 `context_lines` 결과(결정 id → 줄 목록, 이슈 #1498 §5.3) — 안 주면 함께 남긴 글 접이가 없다."""
+    `ctx` 는 `context_lines` 결과(결정 id → 줄 목록, 이슈 #1498 §5.3) — 안 주면 함께 남긴 글 접이가 없다.
+    `title` 은 카드 이름 — 이슈 상세는 「답할 결정」을 준다(이슈 #20621 결정 18)."""
     ctx = ctx or {}
     kept = "".join(ui.hidden(k, v) for k, v in keep)
     dk = f' data-key="{ui.esc(data_key)}"' if data_key else ""
@@ -2140,8 +2142,8 @@ def decision_area(token, iid, rows, *, on, keep=(), data_key="", anchor=True, to
         out.append(f'<h3 class="sec-h">밀어 둔 결정 {len(z)}</h3><div class="decs">{rows_z}</div>')
     aid = ' id="idec"' if anchor else ""
     return (f'<div class="card dz"{aid} data-iid="{int(iid)}" data-grace="{BULK_GRACE_SECONDS}"'
-            f' data-wait="{1 if on else 0}" aria-label="결정 대기">'
-            '<div class="card-head"><span class="card-title">결정 대기</span>'
+            f' data-wait="{1 if on else 0}" aria-label="{ui.esc(title)}">'
+            f'<div class="card-head"><span class="card-title">{ui.esc(title)}</span>'
             f'<span class="pill warn">{len(rows)}</span>' + _wait_toggle(token, iid, on, toggle_back) + '</div>'
             '<div class="resbox" role="status" aria-live="polite"></div>' + "".join(out) + '</div>')
 

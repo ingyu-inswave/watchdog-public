@@ -54,10 +54,12 @@
     return bg;
   }
   /* 마우스로 민 뒤의 click 은 행 안 링크·단추에 떨어진다 — 그 한 번을 삼킨다 */
-  function eatClick(){
-    var f=function(e){e.preventDefault();e.stopPropagation();};
-    document.addEventListener('click',f,true);
-    setTimeout(function(){document.removeEventListener('click',f,true);},0);
+  function eatClick(ms){   /* 터치의 click 은 떼기와 다른 차례에 온다 — 그때는 시한(ms)을 준다 */
+    var off=function(){window.removeEventListener('click',f,true);window.removeEventListener('pointerdown',off,true);};
+    var f=function(e){e.preventDefault();e.stopImmediatePropagation();if(ms)off();};
+    window.addEventListener('click',f,true);
+    if(ms)window.addEventListener('pointerdown',off,true);
+    setTimeout(off,ms||0);
   }
 
   /* ── 행 밀기(이슈 #20186 — 판정은 `esqFeel.drag`) ─────────────────────────────────────────────────────────────
@@ -184,7 +186,7 @@
   },{capture:true,passive:true});
   document.addEventListener('pointerup',function(e){
     var s=sw;if(!s||e.pointerId!==s.pid)return;
-    if(s.mouse&&s.on)eatClick();
+    if((s.mouse||e.target.closest&&e.target.closest('.ra,.ra-g'))&&s.on)eatClick(s.mouse?0:450);   /* ⋯·「맡기기」 위에서 시작한 밀기는 그 단추의 누름이 아니다(이슈 #20619) */
     /* 움직임 줄이기 — Motion 의 onEnd 는 다음 프레임에 와서 놓은 첫 프레임에 행이 아직 손가락 자리다. 끝자리가 바로 서게 놓는 순간
        같은 문턱으로 가른다(속도는 따라가는 값의 최근 속도). 뒤따르는 onEnd 는 이미 가른 손짓이라 아무것도 안 한다 */
     if(still()&&s.started)decide(s,s.F.velocity());
@@ -553,7 +555,7 @@
     if(!e.isPrimary||!phone()||(e.pointerType==='mouse'&&e.button!==0))return;
     var S=sheetApi();if(!S||S.isOpen())return;
     if(owned(e.target))return;   /* 정렬 손잡이(이슈 #20011)를 잡고 가만히 있어도 시트를 열지 않는다 — 끌기 몫이다 */
-    var hit=findDet(e.target);if(!hit||e.target.closest('input,select,textarea,[contenteditable]'))return;
+    var hit=findDet(e.target);if(!hit||e.target.closest('input,select,textarea,[contenteditable],.ra,.ra-g'))return;   /* ⋯ 와 「맡기기」(이슈 #20619)는 제 누름이 있다 */
     if(hit.d.c.tap===false)return;
     if(hit.row.matches('a.rp-row'))return;   /* 링크 행(`a.rp-row`)은 판·시트가 없다 — 길게 눌러도 빈 시트를 열지 않는다 */
     var me={row:hit.row,d:hit.d,pid:e.pointerId,x:e.clientX,y:e.clientY,moved:false,long:false,up:false};
@@ -629,6 +631,7 @@
      없다. 칩 줄이 없으면 `neighbour` 가 이슈 면(`faceNext`)을 읽으니 지금 실제로 도는 갈래는 이슈 면 넘기기 하나다 */
   var PAGED=['/'],PG_SKIP='input,textarea,select,[contenteditable],.sheet,.sheetscrim,.toast,nav,aside.drawer,.fab,.fabscrim,.edgeband,'+
       '.sw-layer,.sw-sheet,.sw-sheet-scrim,[role=dialog],dialog,[aria-modal=true],'+   /* 검색 창(web/searchwin.js)은 제 가로 넘김(종류 탭)을 쓴다 */
+      '.ask-chip,'+   /* 여기서 묻기 단추(web/herask.js) — 판은 role=dialog 라 위 줄에 든다 */
       '.sc-dockwrap,.tk-menu,.tk-tlp,.tk-msheet,.tk-bgp';   /* 대화 면의 작성 줄(＋ 서랍·오가기 줄 포함)과 ⋮ 메뉴·판 */
   var pg=null,lastPage=null;
   /* 두 손가락으로 확대한 동안은 가로 손짓이 확대된 화면을 옮기는 몫이다 — 넘기기를 시작하지 않고 body 의 touch-action 도 푼다 */

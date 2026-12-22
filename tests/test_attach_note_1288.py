@@ -5,6 +5,7 @@
 있는가(남의 이슈 첨부는 못 고친다), 설명이 네 자리(첨부 카드·회차 증적 상자·
 이슈 요약·발사 프롬프트)에 보이는가, 설명이 없는 첨부는 **종전 그대로**인가.
 """
+import os
 import re
 import urllib.error
 
@@ -105,12 +106,15 @@ def _row(note=""):
             "created": "2026-10-26T10:00:00", "evidence": 1, "note": note}
 
 
+def _part(html, cls):
+    return re.search(rf'<span class="{cls}">(.*?)</span></a>' if cls == "att-m" else rf'<span class="{cls}">(.*?)</span>', html).group(1)
+
+
 def test_card_shows_note_as_title_and_name_below():
     html = issue_file_view.render_card("tok", 7, [_row("화이트보드 사진")])
-    name = re.search(r'<div class="row-name">(.*?)</div>', html).group(1)
-    detail = re.search(r'<div class="row-detail">(.*?)</div>', html).group(1)
+    name, meta = _part(html, "att-n"), _part(html, "att-m")
     assert "화이트보드 사진" in name and "20260916_114747.jpg" not in name
-    assert detail.startswith("20260916_114747.jpg · ")
+    assert meta.startswith("20260916_114747.jpg · ") and "2KB" in meta and "증적" in meta
     assert 'action="/issues/7/file/5/note"' in html
     assert 'value="화이트보드 사진"' in html and "설명 고치기" in html
     assert 'id="file5"' in html
@@ -118,14 +122,44 @@ def test_card_shows_note_as_title_and_name_below():
 
 def test_card_without_note_keeps_name_as_title():
     html = issue_file_view.render_card("tok", 7, [_row()])
-    name = re.search(r'<div class="row-name">(.*?)</div>', html).group(1)
-    assert "20260916_114747.jpg" in name
-    assert "설명 달기" in html
+    assert "20260916_114747.jpg" in _part(html, "att-n")
+    assert "20260916_114747.jpg" not in _part(html, "att-m")
+
+
+def test_name_is_the_download_link():
+    html = issue_file_view.render_card("tok", 7, [_row()])
+    assert re.search(r'<a class="att-t" href="/issues/7/file/5" download><span class="att-n">', html)
+
+
+def test_note_panel_opens_under_its_row_without_script():
+    """⋯ 의 「설명 고치기」는 `#fnote-<id>` 링크이고 그 칸은 행 바로 다음 형제다 — `:target` 이 편다."""
+    html = issue_file_view.render_card("tok", 7, [_row()])
+    assert '<a class="mi" href="#fnote-5">' in html
+    assert re.search(r'</details></div><form class="att-note" id="fnote-5" action="/issues/7/file/5/note" method="post">', html)
+    css = open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "web", "idinfo.css"), encoding="utf-8").read()
+    assert ".att-note{display:none" in css and ".att-note:target{display:flex}" in css
+
+
+def test_fourth_attachment_folds():
+    rows = [dict(_row(), id=i, name=f"f{i}.txt") for i in (9, 8, 7, 6, 5)]     # 새것부터(`tracker.files_for`)
+    html = issue_file_view.render_card("tok", 7, rows)
+    # 접이 안에 폼이 있어도 펴 둔 동안 화면이 스스로 바뀌고(`data-fresh-ok`), 다시 받아도 펴 둔 채다. 치던 설명은 고친 값 판정이 붙잡는다
+    head, fold = html.split('<details class="ifo" data-keep-tab="att-more" data-fresh-ok>', 1)
+    assert all(f'id="file{i}"' in head for i in (9, 8, 7)) and 'id="file6"' not in head
+    assert "이전 첨부 2" in fold and 'id="file6"' in fold and 'id="file5"' in fold
+    assert "이전 첨부" not in issue_file_view.render_card("tok", 7, rows[:3])
+    assert '<span class="c">5</span>' in head
+
+
+def test_empty_box_is_head_and_upload_only_and_alert_leads():
+    html = issue_file_view.render_card("tok", 7, [], alert='<div class="alert">못 올림</div>')
+    assert html.startswith('<section class="card isec" id="files" aria-labelledby="h-files"><div class="alert">')
+    assert '<details class="upw">' in html and 'class="att"' not in html and '<span class="c">' not in html
 
 
 def test_note_is_escaped():
     html = issue_file_view.render_card("tok", 7, [_row('<b>"x"</b>')])
-    assert "<b>" not in html.split('class="row-name">', 1)[1].split("</div>", 1)[0]
+    assert "<b>" not in _part(html, "att-n")
 
 
 def test_evidence_box_shows_note_without_edit():

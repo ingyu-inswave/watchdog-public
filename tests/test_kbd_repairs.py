@@ -40,15 +40,10 @@ def test_blame_wide_media_hides_tgl_tab_stop():
     # 오늘 동작(포커스 가능·Space 로 토글)을 지킨다 — 그건 위
     # test_console_fold_checkbox_is_focusable_with_a_ring 이 이미 잰다.
     #
-    # `@media (min-width:701px){` 는 ui.CSS 에 두 번 있다(다른 규칙이 같은
-    # 질의를 또 연다, 실측) — media_block() 은 첫 번째만 찾으므로 그 뒤부터
-    # 다시 찾아 blame 이 실제로 사는 두 번째 블록을 잡는다. 안의 규칙(`.blame
-    # .bl`·`.blame>.fh`)은 2칸 들여쓰기라 css_rule()의 앞머리 `\n` 단서가 안
+    # 안의 규칙(`.blame .bl`·`.blame>.fh`)은 2칸 들여쓰기라 css_rule()의 앞머리 `\n` 단서가 안
     # 맞는다 — 이 블록의 기존 두 규칙도 같은 이유로 css_rule() 이 아니라
     # 문자열 포함으로 잰다(media_block 만 쓰는 파일 내 다른 용례와 같은 결).
-    head = "@media (min-width:701px){"
-    second = ui.CSS.index(head, ui.CSS.index(head) + 1)
-    wide = media_block(ui.CSS[second:], head)
+    wide = media_block(ui.CSS, "@media (min-width:701px){")
     assert ".blame>.tgl{display:none}" in wide
 
 
@@ -103,13 +98,9 @@ def test_tip_js_esc_marks_tipoff_without_consuming():
     assert "preventDefault" not in esc[:200]      # 툴팁 숨김은 창 닫기가 아니다
 
 
-def test_three_tip_spans_take_focus():
-    # 셋째(회의록 목록의 `pill ok`)는 meetings 플러그인의 `tests/test_meetings_ux.py` 가 잰다(판 E).
-    import issues
-    for mod, needle in ((issues, '<span class="logsrc" tabindex="0"'),
-                        (issues, '<span class="srcdot" tabindex="0"')):
-        with open(mod.__file__, encoding="utf-8") as f:
-            assert needle in f.read(), needle
+def test_tip_spans_take_focus():
+    # 다른 하나(회의록 목록의 `pill ok`)는 meetings 플러그인의 `tests/test_meetings_ux.py` 가 잰다(판 E).
+    assert '<span class="logsrc" tabindex="0"' in _src("issues.py")
 
 
 # ---- 행 메뉴 키(spec 3i) -----------------------------------------------------
@@ -160,15 +151,6 @@ def test_move_items_markup():
     assert ui.MOVE_ITEMS.count('<button type="button" class="mi"') == 4
 
 
-def test_issue_menu_has_move_items_only_unfiltered():
-    _issues()
-    with LiveConsole() as lc:
-        code, html = lc.get("/issues?view=list")       # 맨 /issues 는 작업 흐름(#1082)
-        assert code == 200 and html.count('data-mv="up"') == 3
-        code, html = lc.get("/issues?state=open")
-        assert code == 200 and 'data-mv=' not in html
-
-
 def test_reorder_js_exports_and_announces():
     js = _js("reorder.js")
     for needle in ("window._reorder={move:move,sync:sync}", "aria-live", "data-reorder-reload",
@@ -198,7 +180,7 @@ def test_reorder_js_announces_after_reload_restore():
     js = _js("reorder.js")
     restore = js[js.index("sessionStorage.getItem('kbd.focusRid')"):]
     assert "focusRow(fx);" in restore
-    assert "var ps=peers(fx);" in restore
+    assert "var ps=peers();" in restore
     assert "say(ps.length+'개 중 '+(ps.indexOf(fx)+1)+'번째');" in restore
 
 
@@ -208,8 +190,8 @@ def test_reorder_js_skips_send_after_reload_has_started():
     ruling 4, 리뷰 Minor 3)."""
     js = _js("reorder.js")
     assert "var reloading=false;" in js
-    assert js.count("reloading=true;location.reload();return false;") == 3
-    assert "return reloading?false:send(r,order(),'',0);" in js
+    assert js.count("reloading=true;location.reload();return false;") == 2      # 저장 뒤 다시 그림 · 저장 실패
+    assert "return reloading?false:send(order());" in js
 
 
 def test_reorder_js_move_closes_the_open_menu_before_refocusing():
@@ -222,12 +204,10 @@ def test_reorder_js_move_closes_the_open_menu_before_refocusing():
     assert mv.index("removeAttribute('open')") < mv.index("focusRow(r);")
 
 
-def test_reorder_js_peers_reuses_bucket_no_duplicate_section_walk():
-    """구획 계산은 bucket() 한 곳뿐 — sectOf 같은 중복 걷기를 또 두지 않는다
-    (controller ruling 6, 리뷰 Minor 1)."""
+def test_reorder_js_peers_are_the_lists_direct_children():
+    """차례를 세는 모집단은 그 목록의 직계 행뿐이다 — 상태별 목록의 구획 계산(bucket)은 걷었다(이슈 #20619)."""
     js = _js("reorder.js")
-    assert "sectOf" not in js
-    assert "function peers(r){\n    var s=bucket(r);\n    return rows().filter(" in js
+    assert "function peers(){return rows().filter(function(x){return x.parentNode===list;});}" in js
 
 
 # ---- /plan(spec 3d·3e) ------------------------------------------------------
@@ -820,7 +800,7 @@ def test_1077_focus_keep_contract():
     assert "window._focusKeep.key(root)" in sj
     # 열쇠는 행을 옮기기 전에 잰다(리뷰 I4b) — 펼친 패널을 옮기면 그 안 포커스가 body 로 떨어진다
     assert sj.index("window._focusKeep.key(root)") < sj.index("newEx.replaceWith(oldEx)")
-    assert "data-key=\"issue-{r[\"id\"]}\"" in _src("issues.py")
+    assert 'data-nav-item data-key="issue-{iid}"' in _src("made_view.py")
 
 
 def test_1077_self_focus_items_and_tilegrid():

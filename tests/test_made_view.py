@@ -6,6 +6,7 @@
   「다음 100건 보기 — 남은 n건」, 0건 줄. 조각 `/issues/made/rows` 는 offset 0 이면 몸통째, 그 뒤는 덧붙일 덩이.
 """
 import html
+import json
 import re
 import sqlite3
 import urllib.parse
@@ -17,8 +18,8 @@ from helpers import LiveConsole, index_docs, new_issue
 import chain_state
 import flow
 import flow_view as fv
-import issues
 import made_view as mv
+import mineweekact
 import pan_ledger
 import tracker
 from test_flow_turn import _day, _ledger
@@ -60,20 +61,26 @@ def _rows(h):
 
 # ── 도구줄 ───────────────────────────────────────────────────────────────────
 
-def test_segments_three_made_in_the_middle():
+def test_made_is_a_title_tab_not_a_chip_in_the_toolbar():
+    """「만든 순」은 제목 줄 탭이다(이슈 #20619) — 도구줄에는 보기를 고르는 칸이 없고, 탭이 거르기 글을 싣고 켜진다."""
     h = fv.toolbar("made", q="대화")
-    segs = re.findall(r'<a class="chip( on)?" href="([^"]+)" data-base="([^"]+)"([^>]*)>(?:<span class="msr" aria-hidden="true">check</span>)?([^<]+)</a>', h)
-    assert [s[4] for s in segs] == ["차례별", "만든 순", "상태별"]
-    assert [s[2] for s in segs] == ["/issues", "/issues?view=made", "/issues?view=list"]
-    assert segs[1][1] == "/issues?view=made&amp;q=%EB%8C%80%ED%99%94"
-    assert [bool(s[0]) for s in segs] == [False, True, False]
-    assert "만든 순 — 이슈 번호(만든 차례)대로" in segs[1][3]
-    assert 'data-view="made"' in h
+    assert "wf-seg" not in h and "view=made" not in h.split("<script", 1)[0].replace('data-view="made"', "") and 'data-view="made"' in h
+    tabs = fv.tabs_html({}, fv.MADE_TAB, q="대화")
+    made = re.search(r'<a role="tab" aria-selected="true" href="([^"]+)"([^>]*)>만든 순</a>', tabs)
+    assert made.group(1) == "/issues?view=made&amp;q=%EB%8C%80%ED%99%94"
+    assert " data-view-tab" in made.group(2) and " data-keepq" in made.group(2)
+    assert tabs.count('aria-selected="true"') == 1
+
+
+def _menu(h):
+    """⋯ 판 — 거르기 칸 뒤, 「새 이슈」 앞에 선다(이슈 #20619)."""
+    a = h.index('class="rowmenu wf-tools"')
+    return h[a:h.index("ni-new", a)]
 
 
 def test_menu_has_order_flip_and_no_legend(seeded):
     h = _page(q="대화")
-    menu = h[h.index('class="rowmenu wf-tools"'):h.index('class="fbox"')]
+    menu = _menu(h)
     first = re.search(r'<a class="mi" href="([^"]+)" data-keepq>([^<]+)</a>', menu)
     assert first.group(2) == "만든 순을 오래된 번호부터"
     assert html.unescape(first.group(1)) == "/issues?view=made&order=asc&q=%EB%8C%80%ED%99%94"
@@ -184,9 +191,9 @@ def test_empty_lines(seeded):
     index_docs([dict(kind="issue", key="i:999", body="다른 글", label="x", href="/issues/999")])
     h = _page(q="회의실 예약")
     assert 'class="mv-tbl"' not in h and 'class="mv-row"' not in h
-    # 0건 줄은 공용 `ui.filter_zero`(이슈 #20007 판 3) — 「검색 창에서 「q」 찾기」 단추가 「검색 창에서 더 찾기」 일을 한다
+    # 0건 줄은 공용 `ui.filter_zero`(이슈 #20007 판 3) — 「통합 검색에서 「q」 찾기」 단추가 「통합 검색에서 더 찾기」 일을 한다
     assert '<p data-wd-fzt>「회의실 예약」에 맞는 이슈가 없다</p>' in h and "<span data-gt>" not in h
-    assert 'data-sw-q="회의실 예약"' in h and "검색 창에서 「회의실 예약」 찾기" in h
+    assert 'data-sw-q="회의실 예약"' in h and "통합 검색에서 「회의실 예약」 찾기" in h
     assert 'data-q="회의실 예약" data-wd-total="0"' in h
     assert '<div class="wf-guides" data-guides hidden></div>' in h          # 줄이 없으면 빈 길잡이 상자를 안 세운다
     h = _page(state="hold")
@@ -240,18 +247,35 @@ def test_routes(seeded):
         assert con.get_raw(f"/issues?view=made&q=%23{a}")[:2] == (302, f"/issues/{a}")
         s, loc, body = con.get_raw(f"/issues/made/rows?q=%23{a}")
         assert (s, loc) == (200, "") and body.startswith('<div class="mv" data-pane="made"')
-        # 맨 `/issues`·`?q=` 는 그대로 차례별, 다른 쿼리는 상태별
+        # 맨 `/issues`·`?q=` 는 그대로 차례별, 없앤 상태별의 옛 주소는 새 자리(이슈 #20619)
         s, body = con.get("/issues?q=" + urllib.parse.quote("대화"))
         assert 'data-pane="list"' in body and 'data-pane="made"' not in body
-        s, body = con.get("/issues?view=list")
-        assert 'data-pane="ilist"' in body
+        assert con.get_raw("/issues?state=hold&q=x")[:2] == (302, "/issues?view=made&state=hold&q=x")
+
+
+def test_rows_upto_gives_the_whole_loaded_range(monkeypatch):
+    """행 하나를 바꾼 뒤의 다시 받기(이슈 #20619) — 「다음 100건」으로 편 끝까지 몸통 뿌리 하나로 온다. 다음 줄은 그 끝부터 잇고 쪽 주소에는 안 남는다."""
+    monkeypatch.setattr(mv, "PAGE", 2)
+    conn = tracker.connect()
+    ids = _seed(conn, [(f"이슈 {k}", "2026-12-04", "open", 0) for k in range(7)])[::-1]
+    conn.close()
+
+    def got(**qs):
+        code, h = mv.render_rows({k: [str(v)] for k, v in qs.items()}, today=TODAY)
+        assert code == 200 and h.startswith('<div class="mv" data-pane="made"')
+        more = re.search(r'href="([^"]*)" data-mv-more="(\d+)"', h)
+        return [int(re.search(r'data-id="(\d+)"', r).group(1)) for r in _rows(h)], more and (html.unescape(more.group(1)), more.group(2))
+    assert got() == (ids[:2], ("/issues?view=made&offset=2", "2"))
+    assert got(upto=4) == (ids[:4], ("/issues?view=made&offset=4", "4"))
+    assert got(offset=2, upto=6) == (ids[2:6], ("/issues?view=made&offset=6", "6"))       # 스크립트 없이 연 다음 쪽에서 시작한 목록
+    assert got(upto=7) == (ids, None)
 
 
 def test_madelist_js_states_and_hooks():
     """받는 중·못 받음(판단 33)·덧붙임(문항 13·14)의 글과 자리 — 스크립트 글 그물. 행동은 사본 콘솔에서 진짜 브라우저로 쟀다."""
     import ui
     js = ui.MADELIST_JS
-    assert "window._mvRefresh = refresh" in js and "'data-mv-chunk'" in js
+    assert "window._mvRefresh = refresh" in js and "window._mvAgain = again" in js and "'data-mv-chunk'" in js
     assert "ic('hourglass_top')" in js and "받는 중" in js
     assert "ic('warning')" in js and " 에 받은 목록을 그대로 둔다" in js and "다시 받기" in js and "data-at" in js
     assert "first.getAttribute('data-mv-day') === last" in js                # 같은 날 머리를 다시 세우지 않는다
@@ -304,19 +328,19 @@ def test_done_order_on_line_and_menu(processed):
     back = re.search(r'<a href="([^"]+)" data-keepq>만든 순으로</a>', line)
     assert html.unescape(back.group(1)) == "/issues?view=made&state=done&q=%EB%8C%80%ED%99%94"
     assert h.index('class="mv-f"') < h.index('class="mv-ord"') < h.index('class="mv-head"')       # 거르기 줄 아래
-    menu = h[h.index('class="rowmenu wf-tools"'):h.index('class="fbox"')]
+    menu = _menu(h)
     items = re.findall(r'<a class="mi" href="([^"]+)" data-keepq>([^<]+)</a>', menu)
     assert [i[1] for i in items] == ["만든 순으로"]
     # 만든 순에서는 번호 차례 뒤집기 옆에 「처리된 순으로」 — 날짜는 처리 날과 뜻이 달라 뺀다
     h = _page(q="대화", **{"from": "2026-12-03"})
-    menu = h[h.index('class="rowmenu wf-tools"'):h.index('class="fbox"')]
+    menu = _menu(h)
     items = [(html.unescape(u), n) for u, n in re.findall(r'<a class="mi" href="([^"]+)" data-keepq>([^<]+)</a>', menu)]
     assert items == [("/issues?view=made&from=2026-12-03&order=asc&q=%EB%8C%80%ED%99%94", "만든 순을 오래된 번호부터"),
                      ("/issues?view=made&order=done&q=%EB%8C%80%ED%99%94", "처리된 순으로")]
     assert 'class="mv-ord"' not in h
     # 몸통 끝 `<template data-mv-order>` 에 같은 항목이 한 벌 더 있다 — 조각이 갈리면 스크립트가 ⋯ 로 옮긴다(이슈 #20525 판 2)
     h = _page(order="asc")
-    for part in (h[h.index('class="rowmenu wf-tools"'):h.index('class="fbox"')], h[h.index("<template data-mv-order>"):]):
+    for part in (_menu(h), h[h.index("<template data-mv-order>"):]):
         assert [n for _u, n in re.findall(r'<a class="mi" href="([^"]+)" data-keepq>([^<]+)</a>', part)] == ["만든 순을 최신 번호부터", "처리된 순으로"]
 
 
@@ -390,6 +414,44 @@ def _row(h, iid):
     return part[:part.index("</a>")]
 
 
+def test_row_menu_says_what_the_issue_is_now(seeded):
+    """행 끝 ⋯(이슈 #20619)가 읽는 사실 — 고정됨 · 리포트 · 닫힘. 행 조회가 `pinned` 을 안 실으면 고정한 뒤에도 메뉴가 「고정」으로 남는다."""
+    conn = tracker.connect()
+    tracker.set_pinned(conn, seeded[1], 1)
+    conn.commit()
+    conn.close()
+    h = _page()
+    got = {int(i): (k, "data-pin" in rest, "data-rep" in rest)
+           for k, i, rest in re.findall(r'<details class="rowmenu ra" data-ra="(\w+)[^"]*" data-iid="(\d+)"([^>]*)>', h)}
+    assert got == {seeded[0]: ("reopen", False, True), seeded[1]: ("done", True, False), seeded[2]: ("done", False, False)}
+
+
+def _wwas(h, iid):
+    m = re.search(rf'<details class="rowmenu ra" data-ra="wend[^"]*" data-iid="{iid}"[^>]* data-wwas="(\w+)"', h)
+    return m and m.group(1)
+
+
+def test_weekly_row_carries_the_mark_the_server_accepts(monkeypatch):
+    """기한이 있는 매주 하는 일의 「이번 차례 끝」 — 쪽이 그린 `data-wwas` 를 그대로 보내면 받는다. 행 조회가 `due` 를 안 실으면 지문이 늘 어긋나
+    누를 때마다 409 였다(이슈 #20619). 그사이 바뀐 것은 여전히 409 다."""
+    monkeypatch.setattr(tracker, "today_str", lambda: TODAY)
+    conn = tracker.connect()
+    iid = new_issue(conn, "주간 보고 올리기", owner="me", due="2026-12-10")
+    tracker.repeat_put(conn, iid, days="목")
+    conn.commit()
+    old = _wwas(_page(), iid)
+
+    def end(was):
+        code, body, _loc = mineweekact.handle_week(iid, {"do": ["end"], "was": [was], "fmt": ["json"]})
+        return code, json.loads(body)
+    code, got = end(old)
+    assert (code, got["ok"], got["due"]) == (200, True, "2026-12-17")
+    code, got = end(old)                                      # 끝낸 뒤 옛 쪽에서 한 번 더
+    assert (code, got["stale"]) == (409, True) and tracker.get(conn, iid)["due"] == "2026-12-17"
+    assert _wwas(_page(), iid) not in (None, old)
+    conn.close()
+
+
 def _peek_t2(iid):
     code, h = mv.render_peek(iid)
     assert code == 200
@@ -420,8 +482,8 @@ def test_every_state_chip_counts_the_rows_it_opens(reserved, qs):
         assert set(got[chip][1]) == {reserved[k] for k in names if qs.get("q", "") in k}
 
 
-def test_reserved_state_is_the_by_state_views_word_and_query():
-    assert (issues.RESV_STATE, issues.RESV_LABEL) == ("resv", mv.STATE["resv"][0])
+def test_reserved_state_word_and_query():
+    assert mv.STATE["resv"][0] == "예약"
     assert mv.params({"state": ["resv"]})["st"] == "resv"
 
 
@@ -455,3 +517,24 @@ def test_stored_states_stand_when_judging_fails(reserved, monkeypatch):
     assert {k: (n, len(ids)) for k, (n, ids) in _opens().items()} == {
         "전체": (8, 8), "진행": (2, 2), "예약": (0, 0), "대기": (3, 3), "보류": (2, 2), "닫힘 · 일 아직": (0, 0), "끝남": (1, 1), "보관": (0, 0)}
     assert '<b class="mv-acc">진행</b>' in _peek_t2(reserved["예약 진행"])
+
+
+def test_filtered_empty_list_offers_one_way_out(seeded):
+    """상태·리포트·날짜로 걸러 비면 「필터 지우기」 하나가 모두 푼다(이슈 #20609·#20619) — 글이 걸린 0건은 0건 줄이 맡는다."""
+    def body(**kw):
+        return mv.render_rows({k: [v] for k, v in kw.items()}, today="2026-12-04")[1]
+    h = body(state="hold", report="1", asked="0", order="asc")
+    assert "이 필터에 맞는 이슈가 없다" in h
+    a = re.search(r'<p class="empty-act"><a class="btn ghost sm" href="([^"]+)" data-keep-label="next">.*?filter_list_off.*?필터 지우기</a>', h)
+    assert a and a.group(1) == "/issues?view=made&amp;order=asc"
+    assert "empty-act" not in body(state="hold", q="없는글") and "empty-act" not in body()
+
+
+def test_archived_row_says_when_it_comes_back(seeded):
+    conn = tracker.connect()
+    iid = new_issue(conn, "치워 둔 일")
+    tracker.archive(conn, iid, "2999-01-21")
+    conn.close()
+    h = mv.render_rows({"archived": ["1"]}, today="2026-12-04")[1]
+    row = h[h.index(f'data-id="{iid}"'):]
+    assert '<span class="mv-dt">01-21 돌아옴</span>' in row[:row.index("</a>")]

@@ -14,6 +14,7 @@ import urllib.parse
 import pytest
 
 import console
+import issue_face
 import issue_file
 import issue_report
 import migrate
@@ -435,6 +436,8 @@ def test_detail_first_render_skips_preview(tmp_path, monkeypatch, srv):
         monkeypatch.setattr(migrate, "text_rules", counted("text_rules", migrate.text_rules))
         monkeypatch.setattr(issue_report, "path_for", counted("report_body", issue_report.path_for))
         monkeypatch.setattr(migrate, "scan_issue", counted("scan_issue", migrate.scan_issue))
+        # 리포트 행의 확인 수(#20621 결정 17)는 맨 위 한 건의 앞 64KB 만 읽는다 — 미리 보기 셈이 아니라 여기서 뺀다
+        monkeypatch.setattr(issue_face, "_sumline", lambda *a: (None, None, None))
         with LiveConsole() as c:
             code, page = c.get(f"/issues/{iid}")
             assert code == 200

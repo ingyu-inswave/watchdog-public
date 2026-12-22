@@ -1403,7 +1403,7 @@ def _scan_fail(title, detail):
 
 def handle_scan_act(form):
     """POST /issues/scan-act — 진단 탭 쓰기 액션(이슈 #51). reorder·
-    merge-launch 처럼 컬렉션 수준 경로라 console 이 parse_issue_path **앞**에서
+    reorder 처럼 컬렉션 수준 경로라 console 이 parse_issue_path **앞**에서
     잡는다(#35 trip-wire 의 경로 차원 이행 — 여기 없는 act 는 400 이고,
     per-issue 폼 키(title/body/state)가 아예 없어 handle_update 로 샐 길이
     없다).

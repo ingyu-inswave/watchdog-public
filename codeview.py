@@ -2635,7 +2635,7 @@ def _crumbs(spec, ref, path, leaf=False):
 # 파일 화면(파일·하위 화면·지운 파일)의 동작 — 폰 떠 있는 메뉴의 「이 화면」 칸(`ui.page(acts=…)`, 이슈 #20111 판 3)이다. 칸은
 # 파일 머리의 링크·단추(`data-pact="<열쇠>"`)를 대신 누른다. 차례가 곧 자주 쓰는 차례이고, 아이콘 열은 `icon_scan` 이 이 표를
 # 읽는다(튜플 칸의 문자열은 정규식이 못 본다). 이름은 칸에 두 줄까지 서는 짧은 이름이다.
-FILE_ACTS = (("log", "기록", "history"), ("pick", "문자열 기록", "manage_search"), ("diff", "직전 diff", "difference"),
+FILE_ACTS = (("ask", "여기서 묻기", "dictionary"), ("log", "기록", "history"), ("pick", "문자열 기록", "manage_search"), ("diff", "직전 diff", "difference"),
              ("raw", "원문", "description"), ("dir", "이 폴더 검색", "folder_open"), ("edit", "편집", "edit"),
              ("rv", "원격 보기", "open_in_new"))
 _PACT_RE = re.compile(r'\sdata-pact="([a-z]+)"')
@@ -2659,8 +2659,14 @@ def _size_text(size, nlines):
     return "" if size is None else f"{size:,} B" + (f" · {nlines:,}줄" if nlines else "")
 
 
+def _ask_face(card):
+    """「여기서 묻기」(이슈 #20628)가 서는 읽는 칸 — 카드에 `data-ask="file"` 을 단다. 고른 글이 이 안이면 묻기 단추가 뜬다.
+    작업 트리 카드는 `wt.js` 가 통째로 갈아 끼우므로 바깥에 싸지 않고 카드 자신에 단다."""
+    return card.replace('<div ', '<div data-ask="file" ', 1)
+
+
 def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, chip=True,
-              is_new=False, wt_err="", kind=None, rng=None):
+              is_new=False, wt_err="", kind=None, rng=None, ask=False):
     """파일 머리 — 경로 · 크기 한 줄과 링크 줄.
 
     링크 줄은 세 무리다(#717 눈 게이트 15차 답 — GitHub 파일 머리 꼴). 왼쪽은 보기
@@ -2704,7 +2710,9 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
     검색은 산다. 모르면(None) 종전 그대로다.
 
     `rng`(이슈 #1374, `_RangeCtx`) — 원격 브랜치 비교 범위. 원격 브랜치 파일이면 「편집↗」 자리가 원격 보기 단추·링크
-    (`_rv_file_tool`, 결정 15)이고 그 단추의 `back` 이 이 화면(범위 포함)이다."""
+    (`_rv_file_tool`, 결정 15)이고 그 단추의 `back` 이 이 화면(범위 포함)이다.
+
+    `ask`(이슈 #20628) — 「여기서 묻기」 단추. 읽는 칸(`data-ask`)이 선 글자 파일 화면만 True 다. 폰의 「이 화면」 칸이 대신 누른다."""
     textual = kind not in ("image", "binary")
     key = spec["key"]
     query = _first(q, "q")
@@ -2812,7 +2820,11 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
             f'<p class="meta">{meta}</p>'
             f'<div class="acts">{seg_grp}'
             f'<span class="agrp" role="group" aria-label="이 파일의 다른 화면">{mid}</span>'
-            f'<span class="agrp tools" role="group" aria-label="파일 도구">{right}</span></div></div>'
+            f'<span class="agrp tools" role="group" aria-label="파일 도구">{right}</span></div>'
+            # 경로 줄 오른쪽 끝이다(`web/herask.css`) — 링크 줄에 세우면 1280 에서 그 줄이 둘로 접혀 본문이 내려간다
+            + (f'<button type="button" class="askopen" data-pact="ask" aria-haspopup="dialog">{ui.icon("dictionary")}<span>여기서 묻기</span>'
+               f'<kbd>q</kbd></button>' if ask else "")
+            + '</div>'
             + _FILEHEAD_NOSCRIPT)
 
 
@@ -3272,7 +3284,7 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
             + (_band_card(spec, ref, sha, rng, path, "blob") if rng else "")
             + blob_head(spec, ref, sha, path, size, nlines, q,
                         current="render" if kind == "md" and not md_src else "code",
-                        wtv=wtv, chip=chip, is_new=is_new, wt_err=wt_err, kind=kind, rng=rng))
+                        wtv=wtv, chip=chip, is_new=is_new, wt_err=wt_err, kind=kind, rng=rng, ask=kind not in ("image", "binary")))
     # 찾기 손잡이(`fc`·`fw`)와 검색에서 온 질의(`q`)는 갈래 둘이 똑같이 쓴다 —
     # 여기서 한 번만 읽는다. 값 검사는 `?f=` 와 같은 규약(길이 상한 + strip).
     fcase, fword = _first(q, "fc") == "1", _first(q, "fw") == "1"
@@ -3306,7 +3318,7 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
         md_body = mdrender.md_html(
             text, anchors=lambda raw: slugger(docsections.plain_heading(raw)),
             links=_md_links(spec, ref, snap, path, q, wtv), line_ids=not md_src)
-        rendered = f'<div class="card mdread">{md_body}</div>'
+        rendered = _ask_face(f'<div class="card mdread">{md_body}</div>')
         if md_src:
             find = _first(q, "f").strip()[:codecache.Q_MAX]
             src_lines = _src_lines(text)
@@ -3318,19 +3330,19 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
             note += wt_note
             body += (_find_bar(find, q, case=fcase, word=fword)
                      + _fold("mdview", "렌더", rendered)
-                     + f'<div class="{card}">{note}{_code_block(lines, mode)}</div>'
+                     + _ask_face(f'<div class="{card}">{note}{_code_block(lines, mode)}</div>')
                      + f'<script>{ui.BLOB_JS}{ui.BLAME_JS}{ui.ANNOT_JS}</script>' + trace_tag + wt_js_tag)
         else:
             if wtv is not None:
                 # md 렌더 모드(기본 화면)는 이 카드가 **본문 전체**다 — wt.js(Task 7)
                 # 가 이 카드를 통째로 간다(브리프 Step 4 — `wtcode wtmd`).
-                rendered = f'<div class="card wtcode wtmd mdread">{md_body}</div>'
+                rendered = _ask_face(f'<div class="card wtcode wtmd mdread">{md_body}</div>')
             # 이 화면엔 BLOB_JS 조차 없다(위 주석 "스크립트 없음") — 그래도 작업
             # 트리 모드면 wt.js 한 줄은 필요하다(본문 끝에 붙인다, 브리프 Step 3).
             # 렌더 카드가 줄 닻을 가졌으니 접힌 원문 줄은 id 를 뗀다(같은 id 가 둘이면 주소가 접힌 쪽으로 간다)
             # — 번호는 `data-n` 으로 남긴다: 코멘트 바구니(web/tray.js)가 접이 안 줄을 그것으로 담는다
             raw_lines = [_LN_ID_RE.sub(r'<div class="l" data-n="\1">', ln, count=1) for ln in lines]
-            body += rendered + _fold("mdraw", "원문", _code_block(raw_lines, mode)) + wt_js_tag
+            body += rendered + _fold("mdraw", "원문", _ask_face(_code_block(raw_lines, mode))) + wt_js_tag
     elif kind == "html":
         # **코드가 기본이고 미리보기는 접어 둔다**(#717 눈 게이트 A=1, 2026-09-22).
         # md 는 렌더 우선 그대로다 — md 는 읽는 문서고, 이 저장소의 html 은
@@ -3372,7 +3384,7 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
         # 순서는 일반 코드 갈래와 같다: 찾기 칸(sticky) → 접힌 것(미리보기) → 본문.
         body += (_find_bar(find, q, case=fcase, word=fword)
                  + fold
-                 + f'<div class="{card}">{note}{_code_block(lines, mode)}</div>'
+                 + _ask_face(f'<div class="{card}">{note}{_code_block(lines, mode)}</div>')
                  + f'<script>{ui.BLOB_JS}{ui.BLAME_JS}{ui.ANNOT_JS}</script>' + trace_tag + wt_js_tag)
     elif kind == "csv":
         # 맨 앞 BOM(U+FEFF)은 걷는다(#760 G4-12) — `decode("utf-8")` 이 남긴 그 글자가 첫 칸
@@ -3393,7 +3405,7 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
         else:
             tail = ""
         body += (f'<style>{_CSV_CSS}</style>'
-                 f'<div class="card"><div class="tablewrap csvwrap"><table class="csv">{trs}</table></div>{tail}</div>')
+                 + _ask_face(f'<div class="card"><div class="tablewrap csvwrap"><table class="csv">{trs}</table></div>{tail}</div>'))
     else:
         # `reformatted`(재리뷰 Important 1, P28) — json 재포맷(`sort_keys`·`indent=2`)이
         # 원문을 실제로 바꿨으면 참. 띠는 git diff 가 준 **원문** 줄 번호로 칠하는데, 화면은
@@ -3425,7 +3437,7 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
         # 이 다 그려진 뒤에 훑는다.
         body += (screen_preview(spec, sha, path, text, is_new=is_new, unc=unc)
                  + _find_bar(find, q, case=fcase, word=fword) + ("" if unc else _outline(snap, path))
-                 + f'<div class="{card}">{note}{_code_block(lines, mode)}</div>'
+                 + _ask_face(f'<div class="{card}">{note}{_code_block(lines, mode)}</div>')
                  + f'<script>{ui.BLOB_JS}{ui.BLAME_JS}{ui.ANNOT_JS}</script>' + trace_tag + wt_js_tag)
     if truncated:
         # html 은 미리보기가 `preview` 라우트로 **전문**을 렌더한다 — 잘린 것은
@@ -3452,6 +3464,8 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
         else:
             body += (f'<div class="card">{ui.alert("잘림", _what, "")}'
                      f'<p class="meta"><a href="{ui.addr(ui.esc(url(key, ref, "raw", path)))}">raw 로 전체</a></p></div>')
+    if kind not in ("image", "binary"):
+        body += ui.herask_tags("file", _token())
     # 크기와 줄 수는 부제에도 선다(이슈 #2310 판단 12) — 폰은 카드의 `.fbase` 를 감춘다.
     return Resp(200, ui.page(path.rsplit("/", 1)[-1], body, active="/code",
                              subtitle=f'{spec["label"]} · {ref} · {_size_text(size, nlines)}', acts=file_acts(body)))

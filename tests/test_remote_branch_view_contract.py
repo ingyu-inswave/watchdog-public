@@ -46,7 +46,7 @@ NEW_MODULES = ["remoteview.py", "fetchstate.py", "codeseen.py", "remotebranch.py
 # `cloud_download` 은 「가져오기」 단추의 뜻 사전 아이콘이다(이슈 #20278 `iconwords.py`, 옛 「지금 받기」 refresh 를 바꿨다)
 BEFORE_ICONS = {"codepick.py": {"sync", "cloud_download"}, "web/codepick.js": set(),
                 "codeview.py": {"description", "difference", "folder_open", "history", "manage_search", "search",
-                                "visibility", "account_tree"}}
+                                "visibility", "account_tree", "dictionary"}}     # dictionary: 여기서 묻기(#20628)
 
 # `decisions.md` 11절 표 순서(spec 4절 정본) — 12행은 팀 모드와 함께 걷었다
 ROWS = {

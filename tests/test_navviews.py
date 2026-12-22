@@ -6,6 +6,8 @@ import json
 import pathlib
 import subprocess
 
+import pytest
+
 import ui
 
 JS = pathlib.Path(__file__).resolve().parent.parent / "web" / "navviews.js"
@@ -71,7 +73,8 @@ function el(tag, cls, attrs){ const o = {tagName: tag, kids: [], nodeType: 1, cl
   classList: {add: c => o.cls.add(c), remove: c => o.cls.delete(c), contains: c => o.cls.has(c), toggle: (c, v) => v ? o.cls.add(c) : o.cls.delete(c)}, set className(v){ o.cls = new Set(v.split(' ')); },
   getAttribute(k){ return k in o.attrs ? o.attrs[k] : null; }, hasAttribute(k){ return k in o.attrs; }, setAttribute(k, v){ o.attrs[k] = v; }, removeAttribute(k){ delete o.attrs[k]; },
   appendChild(c){ if (c.up) c.up.kids = c.up.kids.filter(x => x !== c); c.up = o; o.kids.push(c); return c; }, insertBefore(c, r){ c.up.kids = c.up.kids.filter(x => x !== c); c.up = o; o.kids.unshift(c); }, remove(){ if (o.up) o.up.kids = o.up.kids.filter(x => x !== o); },
-  querySelectorAll(){ return o.kids.filter(k => k.cls.has('chip')); }, querySelector(s){ return s === '.msr' ? o.kids.find(k => k.cls.has('msr')) || null : s.startsWith('a.on') ? cell : null; },
+  querySelectorAll(s){ return o.kids.filter(k => /data-view-tab/.test(s) ? 'data-view-tab' in k.attrs : /role=/.test(s) ? k.attrs.role === 'tab' : k.cls.has('chip')); },
+  querySelector(s){ if (/aria-selected/.test(s)) return o.kids.find(k => k.attrs['aria-selected'] === 'true') || null; return s === '.msr' ? o.kids.find(k => k.cls.has('msr')) || null : s.startsWith('a.on') ? cell : null; },
   closest(s){ return s.startsWith('body>nav') ? (o.up === nav && (!/data-views/.test(s) || 'data-views' in o.attrs) ? o : null) : null; }, getClientRects(){ return [1]; }, getBoundingClientRect(){ return o.rect; }, ls: {}, addEventListener(t, f){ (o.ls[t] = o.ls[t] || []).push(f); }, removeEventListener(t, f){ o.ls[t] = (o.ls[t] || []).filter(x => x !== f); },
   click(){ went.push(o.attrs.href); if (!SWALLOW) (o.ls.click || []).splice(0).forEach(f => f({})); }}; return o; }
 global.window = global; global.document = {readyState: 'complete', addEventListener: (t, f) => (on[t] = on[t] || []).push(f), createElement: t => el(t)};
@@ -154,3 +157,52 @@ def test_a_blocked_leave_puts_the_bar_back():
     assert (got["lit"], got["dots"], got["dim"]) == ("100", "O..", False)
     got = _hand("tap(cell); setTimeout(() => { on.wbeforeunload.forEach(f => f({defaultPrevented: false})); setTimeout(() => out({}), 20); }, 5);")
     assert (got["lit"], got["dots"], got["dim"]) == ("010", ".O.", True)
+
+
+# ── 이슈 화면의 탭 줄(이슈 #20619) — 보기는 작업 ↔ 만든 순 둘뿐이고, 그 밖의 탭에서는 한 번에 작업 ──
+
+_TABS = r"""
+const tabs = body.appendChild(el('NAV', 'wf-tabs', {'data-viewbar': 'issues'}));
+[['/issues?t=work', '작업', 1], ['/issues?t=mine', '내가 할 일'], ['/issues?t=done', '끝남'], ['/issues?view=made', '만든 순', 1], ['/skyline', '스카이라인']].forEach(([h, n, v], i) => {
+  const a = tabs.appendChild(el('A', '', Object.assign({href: h, role: 'tab', 'aria-selected': i === LIT ? 'true' : 'false'}, v ? {'data-view-tab': ''} : {}))); a.txt = n; a.rect = tabs.rect; });
+body.kids = [tabs, bar, list, nav];
+cell.pathname = '/issues';
+document.querySelector = s => s === '[data-viewbar]' ? tabs : s === '.wf-bar' ? bar : s.includes('a.on') ? cell : nav;
+const sel = () => tabs.kids.findIndex(k => k.attrs['aria-selected'] === 'true');
+"""
+
+
+def _tabs(body, lit, **kw):
+    return _hand(_TABS.replace("LIT", str(lit)) + body, **kw)
+
+
+def test_tabs_toggle_between_work_and_made_only():
+    got = _tabs("tap(cell); out({sel: sel()});", 0)
+    assert (got["went"], got["sel"], got["dots"], got["dim"]) == (["/issues?view=made"], 3, ".O", True)
+    got = _tabs("tap(cell); tap(cell); out({sel: sel()});", 0)
+    assert (got["went"], got["sel"], got["dots"]) == (["/issues?view=made", "/issues?t=work"], 0, "O.")
+
+
+@pytest.mark.parametrize("lit", [1, 2, 4, -1])
+def test_tabs_any_other_tab_goes_to_work_in_one_press(lit):
+    """내가 할 일·끝남·스카이라인, 켜진 탭이 없는 상태별(-1)에서는 한 번에 작업이다. 점은 아무것도 안 켠 둘이다."""
+    got = _tabs("tap(cell); out({sel: sel()});", lit)
+    assert (got["went"], got["sel"], got["dots"]) == (["/issues?t=work"], 0, "O.")
+
+
+def test_tabs_on_the_skyline_count_as_the_issue_screen():
+    """스카이라인은 주소가 `/issues` 가 아니어도 탭 줄의 `data-viewbar` 로 이슈 칸의 화면이다 — 링크(기억한 탭)가 아니라 작업으로 간다."""
+    got = _tabs("location.pathname = '/skyline'; const k = tap(cell); out({k});", 4)
+    assert (got["k"], got["went"]) == (True, ["/issues?t=work"])
+
+
+@pytest.mark.parametrize("lit", [2, -1])
+def test_tabs_a_swallowed_click_puts_the_lit_tab_back(lit):
+    got = _tabs("tap(cell); out({sel: sel()});", lit, swallow=True)
+    assert (got["sel"], got["dim"]) == (lit, False)
+
+
+def test_at_treats_t_work_as_the_plain_address():
+    v = "[['/issues?t=work','작업'],['/issues?view=made','만든 순']]"
+    assert _pure(f"[P.at({v},'/issues'),P.at({v},'/issues?t=work'),P.at({v},'/issues?view=made&q=a'),P.at({v},'/issues?t=mine'),"
+                 f"P.at({v},'/issues/12')]") == [0, 0, 1, 0, -1]

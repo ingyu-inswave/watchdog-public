@@ -14,7 +14,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest  # noqa: E402
 
 import console  # noqa: E402,F401 — 플러그인 메뉴까지 실린 모집단으로 잰다
+import defaults  # noqa: E402
 import desk  # noqa: E402
+import helpers  # noqa: E402
 import hotkeys  # noqa: E402
 import mylinks  # noqa: E402
 import mymenu  # noqa: E402
@@ -147,6 +149,14 @@ def test_empty_hide_is_a_no_op():
     mymenu.apply_site_hide()                     # 사이트 설정 없음
     assert ui.NAV is nav and ui.SUBNAV == subnav and ui.MANIFEST_URL == url and ui.drawer("/issues") == drawer
     assert ui.HIDDEN == frozenset() and ui.hidden_rows() == []
+
+
+@pytest.mark.parametrize("on, hidden", [("claude", False), ("both", False), ("api", True)])
+def test_claude_account_menu_is_hidden_without_claude(conn, monkeypatch, tmp_path, on, hidden):
+    helpers.fake_driver(monkeypatch, tmp_path)
+    defaults.put(conn, "driver.on", on)
+    mymenu.apply_site_hide()
+    assert ("/infra/claude" in ui.HIDDEN) is hidden
 
 
 def test_hide_removes_a_screen_from_every_menu():

@@ -313,6 +313,20 @@ def test_for_issues_handoff_and_meta(conn, monkeypatch):
     assert cf.for_issues(conn, [d], NOW)[d]["word"] == "코드 변경 없음"
 
 
+def test_for_issues_reads_only_its_own_requests(conn, monkeypatch):
+    """상세가 여는 때마다 도는 길이라 머지 요청 표 전체를 읽지 않는다. 한 이슈의 요청 차례는 전체 읽기와 같이 늦은 것부터다."""
+    _repos(monkeypatch, wd=_wd_spec("/없는/자리"))
+    a, b = _issue(conn), _issue(conn)
+    first = _mr(conn, a, "wd", "cancelled", "", branch="b1")
+    second = _mr(conn, a, "wd", "waiting", "", branch="b2")
+    _mr(conn, b, "wd", "waiting", "", branch="b3")
+    seen = {}
+    monkeypatch.setattr(codestage, "issue_stage", lambda meta, reqs, *a_, **k: seen.setdefault("ids", [r["id"] for r in reqs]))
+    monkeypatch.setattr(tracker, "merge_reqs", lambda *a_, **k: pytest.fail("표 전체를 읽었다"))
+    cf.for_issues(conn, [a], NOW)
+    assert seen["ids"] == [second["id"], first["id"]]
+
+
 def test_for_rows_uses_chain_members(conn, monkeypatch, tmp_path):
     path, (c0, c1, c2, c3) = _repo(tmp_path / "ch")
     _origin(path, "main", c2)
@@ -452,3 +466,71 @@ def test_log_lines_like(conn):
     tracker.add_log(conn, b, "100%_달성", at="2026-12-05T14:00:00")
     assert tracker.log_lines_like(conn, [b], ("100%_",)) == {b: [("2026-12-05T14:00:00", "100%_달성")]}
     assert tracker.log_lines_like(conn, [b], ("100%x",)) == {}
+
+
+# ── 배치 게이트의 PC 자리 기다림(이슈 #20631) ─────────────────────────────────
+
+def _wait_row(conn, repo="edge", caller="batch", *, start=NOW - dt.timedelta(minutes=3), beat=NOW, state=None):
+    import pcs
+    rid = pcs.run_begin(conn, repo=repo, kind="nightly-full", caller=caller, label="t", sha="a" * 40, issue_id=None,
+                        now=start.timestamp())
+    pcs.run_update(conn, rid, now=start.timestamp(), pc="lg")
+    pcs.run_update(conn, rid, now=beat.timestamp(), state=state)
+    return rid
+
+
+def _edge_gate(conn, monkeypatch, tmp_path, *, running=None, gate=True):
+    """→ (앞에 끝난 머지를 판정한 것, 뒤에 끝난 머지를 판정한 것, 사실)."""
+    path, (c0, c1, c2, _c3) = _repo(tmp_path / "edge", base="develop")
+    _repos(monkeypatch, edge=_edge_spec(path))
+    _origin(path, "develop", c0)
+    at = [(NOW - dt.timedelta(minutes=m)).strftime(cf.ISO) for m in (60, 1)]
+    a, b = (_mr(conn, _issue(conn), "edge", "merged", c, updated=t, base="develop") for c, t in zip((c1, c2), at))
+    lane = {"push": {"next": "2026-12-07T07:00:00"}}
+    if gate:
+        lane["gate"] = {"name": "배치 게이트", "runs": [], "running_since": running, "next": "2026-12-07T06:20:00"}
+    plugin_registry.FRAGMENTS["merge.lane"].append(("fake", lambda repo, spec, now: lane))
+
+    def judge():
+        rf = cf.gather(conn, [a, b], NOW)["edge"]
+        return codestage.judge(a, rf, NOW), codestage.judge(b, rf, NOW), rf
+    return judge
+
+
+def test_batch_wait_is_proof_that_the_gate_runs(conn, monkeypatch, tmp_path):
+    """미리 돌리기 말고 push 회차가 띄운 게이트는 `running_since` 가 없다 — 기다리는 행이 도는 중의 증거다."""
+    import pcs
+    judge = _edge_gate(conn, monkeypatch, tmp_path)
+    plain = judge()
+    assert plain[0]["word"] == plain[1]["word"] == "배치 게이트 대기" and plain[2]["gate"]["waiting"] == ""
+    rid = _wait_row(conn)
+    a, b, _rf = judge()
+    assert (a["k"], a["word"], a["det"]) == ("run", "배치 게이트 도는 중", "EdgeSquare 배치 게이트가 lg 자리 기다림 · 3분")
+    assert b == plain[1]                                     # 기다리기 시작한 뒤의 머지는 이 회차에 안 든다
+    pcs.run_update(conn, rid, now=NOW.timestamp(), pc="lg", state="running")
+    assert judge()[:2] == plain[:2]                          # 기다림이 끝나면 오늘 글
+
+
+def test_batch_wait_keeps_the_known_gate_start(conn, monkeypatch, tmp_path):
+    since = (NOW - dt.timedelta(minutes=30)).strftime(cf.ISO)
+    judge = _edge_gate(conn, monkeypatch, tmp_path, running=since)
+    _wait_row(conn)
+    a, _b, rf = judge()
+    assert rf["gate"]["running_since"] == since and a["det"].endswith("배치 게이트가 lg 자리 기다림 · 3분")
+
+
+@pytest.mark.parametrize("over", [
+    {"repo": "watchdog"}, {"caller": "session"}, {"caller": "merge"}, {"state": "running"},
+    {"beat": NOW - dt.timedelta(seconds=121)}])
+def test_only_this_repos_live_batch_wait_counts(conn, monkeypatch, tmp_path, over):
+    judge = _edge_gate(conn, monkeypatch, tmp_path)
+    plain = judge()
+    _wait_row(conn, **over)
+    assert judge() == plain
+
+
+def test_repo_without_a_gate_gains_none(conn, monkeypatch, tmp_path):
+    judge = _edge_gate(conn, monkeypatch, tmp_path, gate=False)
+    _wait_row(conn)
+    a, _b, rf = judge()
+    assert rf["gate"] is None and a["word"] == "push 대기"

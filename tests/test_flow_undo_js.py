@@ -288,7 +288,7 @@ def test_panel_keeps_drafts_and_undoes_what_it_did_in_a_browser(scene):
     assert got["next"]["post"][0] == f"/issues/{other}/next" and "fmt" not in got["next"]["post"][1] and got["next"]["toast"] is None
     assert got["stateBackToast"] == [f"#{plain} 바꿨다", False]           # 서버가 되돌릴 칸을 안 주면 알림만 선다
     # 거절 — 닫기 전 경고는 같은 폼을 보통으로 내어 화면을 거친다
-    assert got["warned"] == [[f"/issues/{plain}/state", "json", "완료"], [f"/issues/{plain}/state", "", ""]]
+    assert got["warned"] == [[f"/issues/{plain}/state", "json", "완료"], [f"/issues/{plain}/state", "", "완료"]]     # 끝난 방식을 그대로 싣는다(이슈 #20619)
     assert got["refused"] == {"open": str(plain), "row": True, "sel": [f"issue-{plain}"],
                               "toast": [f"#{plain} 그새 바뀌었다 — 지금은 「보류」다. 아무것도 바꾸지 않았다.", False]}
     # 30초 갱신으로 빠진 행

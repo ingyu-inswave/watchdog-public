@@ -185,7 +185,9 @@ class TestNoScreenSlipsBack:
     OK_HANDLERS = ("cancel", "hide", "mcancel", "lpCancel", "dragCancel", "holdCancel")
     # 놓음과 취소를 한 함수가 받되 이벤트 종류로 가르는 자리 — (파일, 함수). 이름만으로는 저장인지 모르니 파일을 못박고, 가르는 판정은
     # 제 시험이 잰다: stage.js `dragEnd` 는 `release(ev.type, …)` 가 pointercancel 이면 늘 'revert'(tests/test_stage_js.py, #20200)
-    OK_BY_FILE = {("stage.js", "dragEnd")}
+    # pinsort.js `release` 는 잡기 전 대기(`wait`)를 걷고 뒤따르는 누름을 먹을 때를 적을 뿐이다 — 저장은 `drop`, 취소는 `cancel` 이 받는다(#20619)
+    # 나머지 둘은 `pointerup` 일 때만 닫거나 넘긴다
+    OK_BY_FILE = {("stage.js", "dragEnd"), ("herask.js", "end"), ("pinsort.js", "release")}
 
     def _sources(self):
         """**브라우저로 나가는 소스만** 센다.

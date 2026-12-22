@@ -67,13 +67,13 @@ def test_누르면_저장하고_시트를_닫고_다시_그린_뒤_되돌리기�
     assert o["calls"] == [["/issues/7/repo", "token=T&key=bb", "application/json"]]      # 보내는 동안의 누름은 한 번 더 안 간다
     assert (o["busy"], o["busy2"], o["gone"], o["parts"], o["says"]) == ("true", "", ["#_"], ["새", "그대로"], ["바꿨다"])
     assert o["holds"] == [30000, 10000]                                                  # 되돌리기가 서 있는 동안 스스로 새로 고치지 않는다
-    assert o["back"] == ["/issues/7/repo", "token=T&key=aa&undo=1", "application/json"]
+    assert o["back"] == ["/issues/7/repo", "token=T&key=aa&undo=1&was=bb", "application/json"]      # 방금 쓴 키를 실어 그새 남이 바꾼 저장소를 안 덮는다
     assert (o["said"], o["undoAgain"], o["end"]) == ("되돌렸다", None, 0)
 
 
 def test_앞_값이_태그_없음이면_빈_키로_되돌린다():
     o = run("reply={ok:true,changed:true,prev:'',key:'bb',toast:'x'};choose(1);await tick();window.undo();await tick();o.b=calls[1][1];")
-    assert o["b"] == "token=T&key=&undo=1"
+    assert o["b"] == "token=T&key=&undo=1&was=bb"
 
 
 @pytest.mark.parametrize("reply,said", [("{ok:false,toast:'거절 까닭'}", "거절 까닭"), ("null", "저장소를 바꾸지 못했다. 다시 고른다")])
@@ -146,9 +146,9 @@ MOVED = """moved={at:%s,getAttribute:function(k){return k in this.at?this.at[k]:
 
 
 def test_다른_화면이_바꾸고_보냈으면_같은_알림을_낸다():
-    at = {"data-rk-moved": "바꿨다", "data-undo": "", "data-token": "T", "data-action": "/issues/7/repo"}
+    at = {"data-rk-moved": "바꿨다", "data-undo": "", "data-was": "bb", "data-token": "T", "data-action": "/issues/7/repo"}
     o = run("o.says=says.slice();o.holds=holds.slice();o.gone=moved.gone;window.undo();await tick();o.b=calls[0];", MOVED % json.dumps(at))
-    assert o == {"says": ["바꿨다"], "holds": [10000], "gone": 1, "b": ["/issues/7/repo", "token=T&key=&undo=1", "application/json"]}
+    assert o == {"says": ["바꿨다"], "holds": [10000], "gone": 1, "b": ["/issues/7/repo", "token=T&key=&undo=1&was=bb", "application/json"]}
 
 
 def test_바꾸고_띄운_알림은_되돌리기_없이_4초다():
@@ -156,20 +156,11 @@ def test_바꾸고_띄운_알림은_되돌리기_없이_4초다():
     assert o["o"] == [["바꾸고 세션을 띄웠다"], [], None, 4000]
 
 
-SIDE = """var row={open:false,scrollIntoView:function(){}},pickd={focus:function(){this.on=1}};
-window.matchMedia=function(){return {matches:%s}};var matchMedia=window.matchMedia,cleaned=[],history={replaceState:function(a,b,u){cleaned.push(u)}};els={'irepo-row':{closest:function(){return row},querySelector:function(){return pickd}}};location.hash='%s';"""
-
-
-@pytest.mark.parametrize("wide,hash_,opened", [("true", "#irepo", True), ("false", "#irepo", False), ("true", "", False)])
-def test_넓은_화면은_시트_주소로_와도_설정_칸의_줄을_편다(wide, hash_, opened):
-    o = run("o.o=[row.open,!!pickd.on,cleaned];", SIDE % (wide, hash_))
-    assert o["o"] == [opened, opened, ["/issues/7"] if opened else []]
-
-
-def test_바꾸기는_주소를_안_바꾸고_줄을_편다():
-    o = run("var a={closest:function(){return {}}},n=0;fire('click',{target:a,preventDefault:function(){n++}});o.o=[row.open,n];",
-            SIDE % ("true", ""))
-    assert o["o"] == [True, 1]
+def test_다시_그린_뒤_어느_자리였는지_알린다():
+    """꼬리 줄이 갈리면 열어 둔 고르는 판이 새 단추를 찾는다(web/idvals.js, 이슈 #20621)."""
+    o = run(OK + "var told=[];document.dispatchEvent=function(e){told.push([e.type,e.detail.names.indexOf('tail')>=0,parts[0].v])};"
+                 "window.CustomEvent=function(t,o){this.type=t;this.detail=o.detail};var CustomEvent=window.CustomEvent;choose(1);await tick();o.t=told;")
+    assert o["t"] == [["wd:parts", True, "새"]]
 
 
 def test_다시_그리기는_저장소_값이_보이는_자리만_바꾼다():

@@ -156,6 +156,25 @@ try {
     await wait(1400);                                        /* 늦은 받기·저장 뒤 받기가 다 닿는다 */
     out.late = { screen, after: await order(page), server: log.server, gets: log.gets };
     await ctx.close(); }
+  /* 막는 이슈 밑 줄(`[data-under]`, 이슈 #20619) — 고정 행 사이에 낀 줄은 제 위 행과 한 덩이로 움직인다. 키와 끌기 둘 다, 보내는 차례는 고정 번호만 */
+  { const { ctx, page, log } = await open({ viewport: { width: 1280, height: 900 } });
+    log.server = null;                                       /* 저장 뒤 받기가 끼운 줄을 지우지 않게 */
+    await page.evaluate(([f]) => { window._wfRefreshSoft = null; const r = document.querySelector(`[data-pinsort] [data-pin-iid="${f}"]`);
+      let at = r.nextElementSibling; while (at && at.hasAttribute('data-rel-of')) at = at.nextElementSibling;
+      for (const k of ['u1', 'u2']) { const u = document.createElement('div'); u.className = 'wf-row kid wf-under'; u.setAttribute('data-under', ''); u.setAttribute('data-key', k);
+        u.style.height = '32px'; r.parentNode.insertBefore(u, at); } }, [P.first]);
+    const seq = () => page.evaluate(() => [...document.querySelectorAll('[data-pinsort] > :not([data-rel-of])')].map((r) => r.getAttribute('data-pin-iid') || r.getAttribute('data-key')).join(','));
+    const mv = (i, d) => page.evaluate(([i, d]) => window._pinsort.move(document.querySelector(`[data-pinsort] [data-pin-iid="${i}"]`), d), [i, d]);
+    const idle = () => until(() => page.evaluate(() => !document.querySelector('[data-pinsort].dnd')));
+    out.under = { before: await seq() };
+    await mv(P.first, 'down'); await idle(); out.under.down = await seq();
+    await mv(P.last, 'up'); await idle(); out.under.over = await seq();
+    await page.locator(`[data-pinsort] [data-pin-iid="${P.first}"]`).hover();
+    const h = await page.locator(hdl(P.first)).boundingBox(), top = await page.locator(`[data-pinsort] [data-pin-iid="${P.mid}"]`).boundingBox();
+    await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2); await page.mouse.down();
+    await page.mouse.move(h.x + h.width / 2, top.y + 4, { steps: 6 }); await page.mouse.up(); await idle();
+    out.under.drag = await seq(); out.under.last = decodeURIComponent(log.posts[log.posts.length - 1].body.split('ids=')[1]);
+    await ctx.close(); }
   /* 저장 실패 — 줄 선 요청까지 한 번만 알리고 새로고침한다 */
   { const { ctx, page, log } = await open({ viewport: { width: 1280, height: 900 } });
     log.delay = 200; log.fail = true;
@@ -235,6 +254,9 @@ def test_drag_handle_saves_new_pin_order_in_a_browser(_no_sessions, tmp_path):
     assert bst["screen"] == f"{last},{mid},{first}" and bst["maxActive"] == 1 and bst["dnd"] is False
     assert len(bst["posts"]) == 2 and bst["posts"][-1] == bst["screen"]
     assert bst["posts"][0] == f"{first},{last},{mid}"                   # 첫 요청은 첫 이동 직후 차례
+    u = got["under"]                                                     # 밑 줄은 늘 제 위 행 바로 뒤다
+    assert u["before"] == f"{first},u1,u2,{mid},{last}" and u["down"] == f"{mid},{first},u1,u2,{last}"
+    assert u["over"] == f"{mid},{last},{first},u1,u2" and u["drag"] == f"{first},u1,u2,{mid},{last}" and u["last"] == f"{first},{mid},{last}"
     # 늦은 받기 — 저장 사이에 떠나 둘째 저장 뒤 닿은 중간 차례 조각이 화면을 덮지 않는다, 화면·서버 차례가 같다
     lt = got["late"]
     assert lt["screen"] == f"{first},{last},{mid}" and lt["server"] == lt["screen"]

@@ -195,7 +195,7 @@ def _git_shim(tmp_path, env, fail=None):
 
 def test_publish_gate_allows_general_plugins(tmp_path, env):
     """일반 플러그인(google·meetings·ntfy 꼴)은 발행 트리에 실리고 게이트를 지나간다 — 개인 콘솔을 쓰는 팀원 몫이다.
-    팀 모드에서 거르는 건 발행이 아니라 `enabled_names` 다(아래 시험)."""
+    무엇을 켤지는 각 관제소의 `config.wanted_plugins` 가 정하고 팀 허용 목록으로는 거르지 않는다(아래 시험)."""
     extra = {f"plugins/{n}/plugin.py": "TEAM_LITERALS = frozenset()\n" for n in ("google", "meetings", "ntfy")}
     _claude_home(tmp_path, env, {**SYNTH, **extra})
     _, clone = _remote_and_clone(tmp_path, env)
@@ -206,7 +206,8 @@ def test_publish_gate_allows_general_plugins(tmp_path, env):
 
 def test_publish_tree_plugins_all_enable(tmp_path):
     """실제 발행 트리(원본 HEAD 에서 뜬 것)의 `plugins/*` 이름은 허용 목록(`plugin_registry.TEAM_PLUGINS`) 밖이고,
-    `enabled_names` 는 그 이름을 다 켠다. 목록 상수도 여기서 못 박는다."""
+    `config.wanted_plugins` 는 그 이름을 다 켠다. 목록 상수도 여기서 못 박는다."""
+    import config
     import plugin_registry
     src = _source_layout()
     if src is not None:
@@ -222,7 +223,7 @@ def test_publish_tree_plugins_all_enable(tmp_path):
     assert names and PROJ not in names      # 프로젝트 플러그인은 발행 트리에 없다(143 에는 따로 간다)
     assert pubgate.plugin_dirs_outside_team(root) == names
     assert plugin_registry.TEAM_PLUGINS == (PROJ,)
-    assert plugin_registry.enabled_names({"WATCHDOG_PLUGINS": ",".join(names + [PROJ])}, None, []) == sorted(names + [PROJ])
+    assert sorted(config.wanted_plugins({}, ",".join(names + [PROJ]), None)) == sorted(names + [PROJ])
 
 
 # ── 발행 번호(`release.json` · 태그 `r<n>`) ──────────────────────────────────────

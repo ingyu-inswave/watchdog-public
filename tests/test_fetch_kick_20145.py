@@ -78,10 +78,10 @@ def test_issues_page_route_kicks(lc):
 
 
 def test_issues_state_list_does_not_kick(lc):
-    """상태별 목록(`view=list`)은 차례별 갈래가 아니다 — 걸지 않는다."""
+    """없앤 상태별 목록의 옛 주소는 302 한 번이다(이슈 #20619) — 그리지 않으니 받기도 걸지 않는다."""
     c, calls = lc
-    s, _body = c.get("/issues?view=list")
-    assert s == 200
+    s, loc, _body = c.get_raw("/issues?view=list")
+    assert (s, loc) == (302, "/issues?t=work")
     assert calls == []
 
 

@@ -3,7 +3,8 @@
      ① 띠 채우기 — 조각이 끼워지면(`.td-frag` 등장) 위 자리의 `data-counts`·`data-halt` 로 갈래 띠를 다시 그린다. 규칙은
         서버 `todos.band_html` 과 같다(안 온 갈래 「불러오는 중」 한 덩어리 → 남은 갈래 칩 → 0건 한 덩어리 → 접어 둠). 갈래
         이름·아이콘은 띠의 `data-k`, 골격이 센 수는 `data-base` 에서 읽는다(두 벌로 적지 않는다). 조각이 실패(`.alert`)나
-        경고 띠(`.nx-stale`)로 오면 다섯 갈래 칩은 「못 읽음」.
+        경고 띠(`.nx-stale`)로 오면 다섯 갈래 칩은 「못 읽음」. 맡길 거리에 선 이슈(`data-give`)도 위 조각이 싣는다 — 접어 둠·빈 화면
+        문장·내 차례 끝 줄의 수와 「판정할 차례」 행의 단추를 채운다(이슈 #20619, 골격은 작업 흐름을 모으지 않는다).
      ② 누름 막기 — 조각이 끼워진 뒤 450ms 는 행 안 단추·링크 누름을 버린다(판단 27, web/sheet.js 의 click 막기 값).
      ③ 판 — 행은 공용 행 → 판 부품이다(이슈 #2308 판단 4·5, web/rowpanel.js 가 이 파일보다 먼저 실린다). 행을 누르면 데스크톱은
         오른쪽 판이 열리고(폰은 누름이 「리포트」·「이슈 열기」 도착지로 가고 길게 누르면 상세 시트 — 이슈 #20169) 주 단추 「했다」·줄 「리포트」·덧줄(합격선·판정·이슈)이 거기 선다. 판은 행의
@@ -32,8 +33,8 @@
   var K=json(band&&band.getAttribute('data-k'),[]);          /* [[갈래, 이름, 아이콘], …] — todos_model.KINDS 순 */
   var base=json(band&&band.getAttribute('data-base'),{});    /* 골격이 센 수(리포트 할 일·내 차례 이슈) */
   var foldedLi=band?band.querySelector('li[data-folded]'):null,foldedHtml=foldedLi?foldedLi.outerHTML:'';
-  var frag={counts:null,halt:'',dfr:null,bad:{top:false,rep:false},got:{top:false,rep:false}};
-  var emptyEl=root.querySelector('.td-empty');
+  var frag={counts:null,halt:'',dfr:null,give:null,bad:{top:false,rep:false},got:{top:false,rep:false}};
+  var emptyEl=root.querySelector('.td-empty'),tailEl=emptyEl&&emptyEl.querySelector('[data-fold]'),tailHtml=tailEl?tailEl.innerHTML:'';
   var adj=[];   /* 화면이 먼저 뺀 수 {k, n, st:'pend'|'sent', at} — 되돌리면 빠지고, 서버가 안 수를 받으면 걷힌다 */
   var SPIN='<span class="msr spin" aria-hidden="true">progress_activity</span>';
   function ic(k,icon){return '<span class="k-'+k+'"><span class="msr" aria-hidden="true">'+esc(icon)+'</span></span>';}
@@ -44,15 +45,31 @@
     adj.forEach(function(a){if(typeof c[a.k]==='number')c[a.k]=Math.max(0,c[a.k]-a.n);});
     return c;
   }
-  /* 접어 둠 — 골격 덩어리에서 「밀어 둔 결정」 링크(`a[data-dfr]`)만 위 조각의 `data-dfr`(답 기다림 행에 선 이슈의 결정을 뺀
-     id 목록, 서버 `todos._deferred_left` — 묶음 끝 줄과 같은 목록)로 줄인다: 수와 `?d=` 를 고치거나, 비면 링크(와 앞 「 · 」)를
-     걷고, 남는 링크가 없으면 덩어리째 걷는다. 골격은 답 기다림 행을 몰라 늘 다 세어 둔다. 줄이기만 한다(새 링크를 짓지 않는다).
-     빈 화면 문장(`.td-empty`)은 고치지 않는다 — 그 문장이 펴질 때는 답 기다림이 0 이라 뺄 결정이 없다. */
-  function foldNow(){
-    var h=foldedHtml,m=/<a data-dfr[^>]*>[\s\S]*?<\/a>/.exec(h),d=frag.dfr;
-    if(!m||!d)return h;
-    if(!d.length){h=h.replace(' · '+m[0],'').replace(m[0],'');return /<a /.test(h)?h:'';}
-    return h.replace(m[0],m[0].replace(/([?&]d=)\d+/,'$1'+(+d[0])).replace(/(<span class="num">)\d+/,'$1'+d.length));
+  /* 접어 둠 — 골격 글(띠의 덩어리, 빈 화면 문장의 끝 말)에서 위 조각이 와야 아는 링크 둘을 고친다. 「밀어 둔 결정」(`a[data-dfr]`)은
+     `data-dfr`(답 기다림 행에 선 이슈의 결정을 뺀 id 목록, 서버 `todos._deferred_left` — 묶음 끝 줄과 같은 목록)로 수와 `?d=` 를 줄이고,
+     「맡길 거리」(`a[data-give]`)는 `data-give` 의 수를 붙인다. 목록이 비면 링크(와 옆 「 · 」)를 걷고, 남는 링크가 없으면 글째 걷는다.
+     새 링크를 짓지 않는다. */
+  function foldNow(h){
+    function put(re,ids,fn){
+      var m=ids&&re.exec(h);if(!m)return;
+      h=ids.length?h.replace(m[0],fn(m[0])):h.replace(' · '+m[0],'').replace(m[0]+' · ','').replace(m[0],'');
+    }
+    put(/<a data-dfr[^>]*>[\s\S]*?<\/a>/,frag.dfr,function(a){
+      return a.replace(/([?&]d=)\d+/,'$1'+(+frag.dfr[0])).replace(/(<span class="num">)\d+/,'$1'+frag.dfr.length);});
+    put(/<a data-give[^>]*>[\s\S]*?<\/a>/,frag.give,function(a){return a.replace('</a>',' '+giveNum()+'</a>');});
+    return /<a /.test(h)?h:'';
+  }
+  function giveNum(){return '<span class="num">'+frag.give.length+'</span>';}
+  /* 내 차례 묶음 — 끝 줄의 수(0 이어도 선다)와 「판정할 차례」 행의 단추. 맡길 거리에 선 이슈면 그 화면의 그 행으로, 아니면 골격대로 이슈로 간다 */
+  function drawGive(){
+    var foot=root.querySelector('.td-gfoot a[data-give]');
+    if(foot&&frag.give)foot.innerHTML='맡길 거리 '+giveNum()+'건';
+    [].forEach.call(root.querySelectorAll('a[data-give-href]'),function(a){
+      var t=a.lastChild,on=!!frag.give&&frag.give.indexOf(+a.closest('.td-row').getAttribute('data-iid'))>=0;
+      if(!a._was)a._was=[a.getAttribute('href'),t.nodeValue];
+      a.setAttribute('href',on?a.getAttribute('data-give-href'):a._was[0]);
+      t.nodeValue=on?' '+a.getAttribute('data-give-word'):a._was[1];
+    });
   }
   function drawBand(){
     if(!band)return;
@@ -75,9 +92,10 @@
     if(zero.length)h+=(h?'<li class="td-sep" aria-hidden="true"></li>':'')+'<li data-zero data-kinds="'
       +zero.map(function(x){return x[0];}).join(' ')+'"><span class="td-zero" title="지금 없는 갈래">0건 '
       +esc(zero.map(function(x){return x[1];}).join('·'))+'</span></li>';
-    var fold=foldNow();
+    var fold=foldNow(foldedHtml);
     if(fold)h+=(h?'<li class="td-sep" aria-hidden="true"></li>':'')+fold;
     var ul=band.querySelector('ul');if(ul&&ul.innerHTML!==h)ul.innerHTML=h;
+    if(tailEl)tailEl.innerHTML=foldNow(tailHtml);
     /* 빈 화면(판단 20) — 일곱 갈래가 모두 0(null 「세는 중」·「못 읽음」이 아니고)이고 두 조각을 다 읽었고 머지 큐가 안 멈췄을 때만
        (정지는 수가 0 이어도 조각이 「머지 큐 정지」 묶음·행을 그린다). 서버가 숨겨 둔 문장을 편다. 화면이 먼저 뺀 수(유예 중 「했다」)로 0 이 된 것도 같다 — 되돌리면 다시 숨는다 */
     var empty=frag.got.top&&frag.got.rep&&!frag.bad.top&&!frag.bad.rep&&!frag.halt&&K.every(function(x){return c[x[0]]===0;});
@@ -114,6 +132,7 @@
     if(part==='top'&&!failed){
       frag.counts=json(n.getAttribute('data-counts'),null);frag.halt=n.getAttribute('data-halt')||'';
       var dfr=json(n.getAttribute('data-dfr'),null);frag.dfr=Array.isArray(dfr)?dfr:null;
+      frag.give=json(n.getAttribute('data-give'),null);drawGive();
     }
     var since=n._tdAt;   /* 이 스크립트가 받은 조각이면 받기 시작한 때 — 그 전에 보낸 동작은 서버가 이미 안다 */
     if(since){

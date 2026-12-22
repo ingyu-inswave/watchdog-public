@@ -44,15 +44,6 @@ COMMON_NAMES = ("index.html", "proto.html", "README.md")
 
 KIND_SPEC, KIND_PLAN, KIND_MOCK, KIND_DOC, KIND_EVID = "설계", "계획", "시안", "문서", "증적"
 
-# 머지 큐 입구 아이콘(decisions 6절) — 머지됨·실패·취소는 타임라인 머지 사건(`timeline._MERGE_RESULT`)과 같은
-# 아이콘이다. 대기는 `hourglass_top` 이 이슈 상세에서 이미 「선행」 뜻이라 `schedule` 이다.
-_STATE_ICON = {"waiting": "schedule", "approved": "schedule", "running": "progress_activity",
-               "merged": "check_circle", "failed": "warning", "canceled": "close"}
-# 종결 요청은 머지 큐 기본 목록에 최근 `CLOSED_SHOWN` 장만 실린다 — 그 밖이면 앵커가 허공을 가리킨다. 실패는
-# 해소되기 전까지 활성 쪽이다(`merge_queue.is_closed`). 저장소마다 가장 최근 요청만 입구에 서므로 그 실패를
-# 해소할 더 늦은 머지가 같은 이슈에 있을 수 없다.
-_CLOSED_STATES = ("merged", "canceled")
-
 
 _SHA_RE = re.compile(r"^[0-9a-f]{4,64}$")
 
@@ -303,35 +294,6 @@ def _label(key):
     return spec.get("label") or key
 
 
-def _entrance(merge_reqs):
-    """칸 머리 오른쪽의 머지 큐 입구(결정 21) — 저장소마다 id 가 가장 큰 요청 하나를 상태 알약 링크로.
-
-    읽은 뒤의 다음 걸음이 머지 큐라(문서 읽기 직후 `/merge` 100회) 칸 안에서 닿게 했다. 글·색은 머지 큐
-    화면(`merge_queue._STATE_PILL`)과 같아야 두 화면이 같은 말을 한다. `a.pill` 로 내는 이유: 누르는 알약은
-    테두리가 버튼임을 말하고 터치에서 44px 하한을 받는다(`web/shell.css`). 요청이 없으면 상태가 아니라
-    사실이라 색도 아이콘도 없는 글자다."""
-    import merge_queue          # 머지 큐 화면의 상태 글·저장소 기본값을 그대로 쓴다(타임라인과 같은 지역 import)
-    last = {}
-    for r in merge_reqs or []:
-        key = merge_queue._repo_of(r)
-        if key not in last or int(r["id"]) > int(last[key]["id"]):
-            last[key] = r
-    if not last:
-        return '<span class="sub" style="flex:none">머지 큐에 없음</span>'
-    out = []
-    for key in sorted(last):
-        r = last[key]
-        rid = int(r["id"])
-        kind, word = merge_queue._STATE_PILL.get(r["state"], ("idle", r["state"]))
-        q = f"?all=1&at={rid}" if r["state"] in _CLOSED_STATES else ""     # 그 행이 든 쪽으로(이슈 #20252)
-        ic = _STATE_ICON.get(r["state"], "account_tree")
-        out.append(f'<a class="pill {kind}" href="{ui.base()}/merge{q}#mq{rid}">'
-                   f'{ui.icon(ic)} {ui.esc(f"머지 큐 {rid} {word}")}</a>')
-        if len(last) > 1:
-            out.append(f'<span class="sub" style="flex:none">{ui.esc(_label(key))}</span>')
-    return "".join(out)
-
-
 def _merge_state(rows):
     """한 저장소 행들 → "반영" · "머지 전" · "일부 머지 전" · ""(판정할 행이 없다). 증적 폴더도 센다(Q14)."""
     known = [d["merged"] for d in rows if d.get("merged") is not None]
@@ -387,8 +349,11 @@ def _fold_label(older, plain, evid, seen):
     return " · ".join(x for x in (f"이전 리포트 {len(older)}" if older else "", doc, f"안 본 것 {new}" if new else "") if x)
 
 
-def render_card(token, iid, reports, docs, note, sessions, merge_reqs, *, lock=None, seen=None):
+def render_card(token, iid, reports, docs, note, sessions, *, lock=None, seen=None, facts=None):
     """결과 리포트와 이 판의 문서 칸. 리포트 0 · 문서 0 · 사유 없음이면 ""(결정 11 — 누를 것 없는 상자를 맨 위에 두지 않는다).
+
+    칸은 `section.card.isec` 이고 머리(`div.ish`)는 「결과 리포트」와 수(`.c`)다(이슈 #20621 판 3). `facts` 는
+    `issue_face.report_facts` 의 값이고 리포트 행이 제 칸을 읽는다(확인 수는 맨 위 리포트만, 결정 17).
 
     머리는 「결과 리포트 N」이고 리포트가 없으면 「이 판의 문서」다. 펴진 것은 최신 리포트 한 행뿐이고 나머지는 접힌 한 줄
     (`_fold_label`)이다(이슈 #2309 판단 4 — 문서 다섯 행이 리포트와 같은 무게로 펴져 본문과 기록을 밀어냈다). 접을 것이 없으면
@@ -402,23 +367,32 @@ def render_card(token, iid, reports, docs, note, sessions, merge_reqs, *, lock=N
     「머지 전」 행 표지는 그 저장소가 섞였을 때만 붙는다 — 표본 7건 모두 섞임 0 이라 행마다 쓰면 같은 말이
     반복된다. 저장소 이름은 행들이 저장소 둘 이상에 걸칠 때만 붙인다.
 
-    `sessions` 는 `tracker.sessions_for`(새것부터), `merge_reqs` 는 `tracker.merge_reqs_for`. `lock` 은 리포트 행의
+    `sessions` 는 `tracker.sessions_for`(새것부터). `lock` 은 리포트 행의
     지우기 단추를 가리는 `tracker.team_lock_check` 술어다(`issue_report_view.render_row`, 이슈 #2294 판 C 3.3). `seen` 은 이 쪽을
     열기 **전** 열람 시각(`tracker.seen_get`)이고 None 이면 연 적 없음이다."""
     reports, docs = list(reports or []), list(docs or [])
     if not reports and not docs and not note:
         return ""
     iid = int(iid)
+    facts = facts or {}
+
+    def row(r):
+        return issue_report_view.render_row(token, iid, r, lock=lock, facts=facts.get(r["id"]))
+
+    def fold(label, body, attrs="", tail=""):
+        return (f'<details class="ifo"{attrs}><summary><span class="msr x" aria-hidden="true">expand_more</span>'
+                f'<span>{label}</span></summary><div class="rows">{body}</div>{tail}</details>')
+
     parts = []
     if reports:
-        parts.append('<div class="rows">' + issue_report_view.render_row(token, iid, reports[0], lock=lock) + '</div>')
+        parts.append('<div class="rows">' + row(reports[0]) + '</div>')
     older = reports[1:]
     plain = [d for d in docs if d["kind"] != KIND_EVID]
     evid = [d for d in docs if d["kind"] == KIND_EVID]
     # 이전 리포트와 문서는 한 `.rows` 안에 잇는다 — 셸의 `.rows` 는 카드 끝 목록을 전제로 아래여백이 -11px 라, 목록을
     # 둘 세우면 둘째 소제목이 앞 행에 5px 로 붙는다(1280 캡처). 한 목록 안의 둘째 `.sect` 는 셸이 위 여백 10px 를
     # 준다. 안쪽 접이가 끼면 거기서 목록을 끊는다(접이 뒤 목록은 셸 `.rows+details` 관례대로 선다).
-    rows, folds = [issue_report_view.render_row(token, iid, r, lock=lock) for r in older], ""
+    rows, folds = [row(r) for r in older], ""
     if docs:
         by_repo = {}
         for d in docs:
@@ -435,22 +409,18 @@ def render_card(token, iid, reports, docs, note, sessions, merge_reqs, *, lock=N
         rows.append(f'<div class="sect">{ui.esc(sect)}</div>')
         rows += doc_rows[:SHOWN_DOCS] if plain else ev_rows
         if len(doc_rows) > SHOWN_DOCS:
-            folds += ('<details class="fold-inline"><summary>'
-                      f'문서 {len(doc_rows) - SHOWN_DOCS}건 더</summary><div class="rows">'
-                      + "".join(doc_rows[SHOWN_DOCS:]) + '</div></details>')
+            folds += fold(f'문서 {len(doc_rows) - SHOWN_DOCS}건 더', "".join(doc_rows[SHOWN_DOCS:]))
         if plain and evid:
-            folds += ('<details class="fold-inline"><summary>'
-                      f'증적 폴더 {len(evid)}개</summary><div class="rows">'
-                      + "".join(ev_rows) + '</div></details>')
+            folds += fold(f'증적 폴더 {len(evid)}개', "".join(ev_rows))
     if rows:
         # `data-fresh-ok` — 안에 지우기 폼이 있지만 펼침을 기억하므로(`data-keep-tab`) 다시 받아도 잃을 것이 없다. 없으면 펴 둔 화면이 스스로 안 바뀐다.
-        parts.append('<details class="fold-inline" data-keep-tab="docs" data-fresh-ok>'
-                     f'<summary>{ui.esc(_fold_label(older, plain, evid, seen))}</summary>'
-                     f'<div class="rows">{"".join(rows)}</div>{folds}</details>')
+        parts.append(fold(ui.esc(_fold_label(older, plain, evid, seen)), "".join(rows),
+                          ' data-keep-tab="docs" data-fresh-ok', folds))
     if note:
         parts.append(f'<p class="meta" style="color:var(--warn)">{ui.icon("warning")} '
                      f'{ui.esc(note)}</p>')
-    title = f"결과 리포트 {len(reports)}" if reports else "이 판의 문서"
-    return ('<div class="card issue-docs" id="docs"><div class="card-head">'
-            f'<span class="card-title">{ui.icon("folder_open")} {title}</span>'
-            f'{_entrance(merge_reqs)}</div>' + "".join(parts) + '</div>')
+    title = "결과 리포트" if reports else "이 판의 문서"
+    count = f'<span class="c">{len(reports) or len(plain)}</span>' if reports or plain else ""
+    return ('<section class="card isec issue-docs" id="docs" aria-labelledby="h-rep"><div class="ish">'
+            f'<h2 class="card-title" id="h-rep">{title}</h2>{count}</div>'
+            + "".join(parts) + '</section>')

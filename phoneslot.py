@@ -5,7 +5,8 @@
 설정 화면의 「화면·동작」 카드. 읽는 길도 둘이다 — 첫 그림(`ui.sec_html`, 프로세스 캐시 `ui.phone_slot`)과 폰 화면이 되묻는 `/secretary/state` 의
 `slot`(다른 폰 화면이 다음 물음에 따라온다, 판단 15). 데스크톱은 이 값을 보지 않는다.
 
-같은 카드의 `nav.retap`(켜진 하단 탭을 다시 누르면, 이슈 #20564)도 폰 하단 줄의 값이라 `warm` 이 함께 데운다(`ui.set_nav_retap`)."""
+같은 카드의 `nav.retap`(켜진 하단 탭을 다시 누르면, 이슈 #20564)과 `nav.find`(「검색」 칸을 누르면, 이슈 #20619)도 폰 하단 줄의 값이라
+`warm` 이 함께 데운다(`ui.set_nav_retap`·`ui.set_nav_find`)."""
 import sqlite3
 import time
 
@@ -15,17 +16,19 @@ import ui
 
 KEY = "chat.phone_slot"
 RETAP_KEY = "nav.retap"
+FIND_KEY = "nav.find"
 PATH = "/talk/slot"
 
 
 def warm(conn=None):
-    """DB 값(끝 단추 자리·다시 누르기) → `ui` 캐시(`desk.warm_window` 와 같은 약속) — 콘솔 기동과 설정 저장 뒤에 부른다. DB 실패면 캐시를 종전대로 두고 False."""
+    """DB 값(끝 단추 자리·다시 누르기·「검색」 칸) → `ui` 캐시(`desk.warm_window` 와 같은 약속) — 콘솔 기동과 설정 저장 뒤에 부른다. DB 실패면 캐시를 종전대로 두고 False."""
     try:
         own = conn is None
         c = tracker.connect() if own else conn
         try:
             v = defaults.get(c, KEY)
             retap = defaults.get(c, RETAP_KEY)
+            find = defaults.get(c, FIND_KEY)
         finally:
             if own:
                 c.close()
@@ -33,6 +36,7 @@ def warm(conn=None):
         return False
     ui.set_phone_slot(v)
     ui.set_nav_retap(retap)
+    ui.set_nav_find(find)
     return True
 
 

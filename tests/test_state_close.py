@@ -8,13 +8,16 @@ import re
 import pytest
 
 import auth
+import flow_view as fv
 import issues
 import tracker
+import ui
 from helpers import LiveConsole
 
 SID = "ab12cd34"
 T0, T1 = "2026-12-07T10:00:00", "2026-12-07T10:00:09"
 REG = "[결정 필요] [판 밖 등록] 다른 화면도 깨졌다 — 1) 지금 등록 2) 기록만 남긴다 · 기본값(답 없으면): 2"
+REG_TITLE = "[판 밖 등록] 다른 화면도 깨졌다"
 
 
 @pytest.fixture(autouse=True)
@@ -181,6 +184,14 @@ def test_stale_says_what_it_is_now(conn):
     iid = _issue(conn, state="hold")
     code, got = _js(iid, state="done", end="완료", was="doing")
     assert code == 409 and "지금은 「보류」" in got["said"] and "아무것도 바꾸지 않았다" in got["said"]
+    assert got["now"] == {"vals": {"state": "hold"}, "word": "보류", "same": False}
+
+
+def test_stale_on_a_closed_issue_says_it_is_already_so(conn):
+    iid = _issue(conn)
+    tracker.update(conn, iid, state="done", end_kind="절단")
+    code, got = _js(iid, state="done", end="완료")
+    assert code == 409 and got["now"] == {"vals": {"state": "done"}, "word": "완료", "same": True}
 
 
 @pytest.mark.parametrize("kw", [{"was": "done"}, {}, {"was": "doing"}])
@@ -242,14 +253,32 @@ def test_register_warning_hands_over_to_the_page(conn):
     conn.commit()
     before = _all(conn, iid)
     kw = {"state": "done", "end": "절단", "was": "doing"}
-    assert _js(iid, **kw) == (200, {"ok": False, "page": True}) and _all(conn, iid) == before
+    assert _js(iid, **kw) == (200, {"ok": False, "page": True, "asks": {"n": 1, "title": REG_TITLE}}) and _all(conn, iid) == before
     # 화면은 같은 폼을 보통으로 보낸다 — 경고 화면의 「그래도 완료」가 끝난 방식과 그릴 때의 상태를 되싣는다
     code, body, loc = _post(iid, back="/issues", **kw)
     assert code == 200 and loc == "" and "그래도 완료" in body and _all(conn, iid) == before
     again = dict(re.findall(r'name="(\w+)" value="([^"]*)"', body))
     assert (again["end"], again["was"], again["confirm_register"]) == ("절단", "doing", "1")
-    assert _post(iid, **{k: v for k, v in again.items() if k != "token"})[2]
-    assert tracker.get(conn, iid)["end_kind"] == "절단"
+    assert 'data-close-ask="/issues"' in body and ui.CLOSEASK_JS in body        # 되돌리기는 스크립트가 다음 화면으로 넘긴다(이슈 #20619)
+    code, got = _js(iid, **{k: v for k, v in again.items() if k != "token"})
+    assert code == 200 and got["undo"]["as"] == "절단"
+    row = tracker.get(conn, iid)
+    assert (row["state"], row["end_kind"]) == ("done", "절단") and "[절단] 화면에서 닫음" in [r["text"] for r in tracker.logs(conn, iid)]
+    assert _js(iid, **got["undo"])[0] == 200 and tracker.get(conn, iid)["state"] == "doing"
+    # 까닭을 적은 닫기와 끝난 방식이 없는 폼은 되돌릴 칸이 없어 보통 폼이다
+    for kw in ({"state": "done", "end": "절단", "was": "doing", "why": "안 한다"}, {"state": "done"}):
+        body = _post(iid, back="/issues", **kw)[1]
+        assert "그래도 완료" in body and "data-close-ask" not in body
+
+
+def test_register_warning_says_how_many_and_the_first_title(conn):
+    """제목은 첫 물음의 한 줄이고 120자에서 자른다."""
+    iid = _issue(conn)
+    for title in ("가" * 200 + "\n둘째 줄", "뒤 물음"):
+        tracker.add_decision(conn, iid, title=title, body="[결정 필요] [판 밖 등록] 다른 화면도 깨졌다")
+    conn.commit()
+    asks = _js(iid, state="done", end="완료", was="doing")[1]["asks"]
+    assert asks == {"n": 2, "title": "가" * 120}
 
 
 def test_stale_comes_before_the_register_warning(conn):
@@ -557,9 +586,11 @@ def test_over_the_wire(conn, monkeypatch):
     assert tracker.get(conn, iid)["end_kind"] == "인계"
 
 
-@pytest.mark.parametrize("state,want", [("hold", "보류 풀기"), ("doing", "열림으로"), ("done", "열림으로")])
+@pytest.mark.parametrize("state,want", [("hold", "보류 풀기"), ("doing", "열림"), ("done", "열림")])
 def test_releasing_a_hold_is_called_that(conn, state, want):
+    """판의 「상태」 줄 — 보류를 여는 것은 푸는 것이라 「보류 풀기」로 부른다(이슈 #20018)."""
     iid = _issue(conn, state=state)
-    menu = issues._row_menu(tracker.get(conn, iid), "TOK", "/issues")
-    labels = dict(re.findall(r'name="state" value="(\w+)"[^>]*>\s*<button type="submit" class="mi">([^<]+)</button>', menu))
+    _code, h = fv.render_panel("TOK", iid)
+    line = h[h.index('data-pl="state"'):]
+    labels = dict(re.findall(r'<option value="(\w+)"[^>]*>([^<]+)</option>', line[:line.index("</select>")]))
     assert labels["open"] == want and state not in labels

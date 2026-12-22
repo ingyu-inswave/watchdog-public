@@ -677,7 +677,7 @@ def test_phone_bar_is_left_out_when_it_would_only_say_list_in_a_stage_cell():
     for path in ("/issues/12#info", "/issues/12/talk"):
         assert _phonedoc(path, n, body_cls=("stage",)) == [0, False]
         assert _phonedoc(path, n) == [1, True] == _phonedoc(path, n, ss=_PHONE_ORDER, body_cls=("stage",))
-    assert "html.iw-barred:has(#sessionchat.talk.dc-on):not(:has(.iw-dock>.iw-ask:not([hidden]))) .iw-dock{display:none}" in ui.ISSUEWIN_CSS
+    assert "html.iw-barred:is(:has(#sessionchat.talk.dc-on),.here-on):not(:has(.iw-dock>.iw-ask:not([hidden]))) .iw-dock{display:none}" in ui.ISSUEWIN_CSS
 
 
 def test_phone_issue_doc_bar_edges_and_no_order():

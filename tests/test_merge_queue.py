@@ -2472,7 +2472,7 @@ def test_lane_extras_fold_each_failure(conn, monkeypatch):
     monkeypatch.setattr(batch, "next_run_at", boom)
     monkeypatch.setitem(plugin_registry.FRAGMENTS, "merge.lane", [("fake", boom)])
     lx = merge_queue._lane_extras(conn, NOW_1217)
-    assert set(lx) == {"lane", "push_next", "hooks", "hosts"}
+    assert set(lx) == {"lane", "push_next", "hooks", "hosts", "batch_wait"}
     for key in config.MERGE_REPOS:
         assert lx["push_next"][key] == "" and lx["lane"][key] is None
         assert isinstance(lx["hooks"][key], list) and isinstance(lx["hosts"][key], dict)
@@ -3091,3 +3091,26 @@ def test_main_check_read_failures_do_not_break_the_page(conn, monkeypatch):
     monkeypatch.setattr(merge_queue, "main_checks_html", broken)
     html = merge_queue.render_page("T")
     assert _checks(html) == {} and '<section class="mq-sec" data-sec="lanes"' in html
+
+
+def test_lane_extras_carry_each_repos_batch_wait(monkeypatch):
+    """줄 곁 값이 저장소마다 배치 실행의 자리 기다림을 싣고(이슈 #20631), 못 읽으면 그 칸만 빈다."""
+    import pcs
+    conn = tracker.connect()
+    now = _dt1217.datetime(2026, 12, 22, 20, 50)
+    try:
+        for repo, caller in (("edge", "batch"), ("claude", "session")):
+            rid = pcs.run_begin(conn, repo=repo, kind="nightly-full", caller=caller, label="t", sha="a" * 40, issue_id=None,
+                                now=now.timestamp() - 180)
+            pcs.run_update(conn, rid, now=now.timestamp(), state="queued")
+            conn.execute("UPDATE pc_run SET pc='lg' WHERE id=?", (rid,))
+        got = merge_queue._lane_extras(conn, now)["batch_wait"]
+        assert (got["edge"]["pc"], got["edge"]["mins"]) == ("lg", 3)
+        assert not any(v for k, v in got.items() if k != "edge")
+
+        def boom(*_a):
+            raise OSError("x")
+        monkeypatch.setattr(pcs, "live_waits", boom)
+        assert merge_queue._lane_extras(conn, now)["batch_wait"] == {}
+    finally:
+        conn.close()

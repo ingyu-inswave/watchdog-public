@@ -19,6 +19,7 @@ import re
 import time
 
 import claudedirs
+import driver
 
 TAIL_BYTES = 512 * 1024
 DEFAULT_PROJECTS = "~/.claude/projects"
@@ -62,7 +63,32 @@ _PATH_MEMO_MAX = 4096
 def path_for(sid):
     """기록 파일 자리. 찾은 자리는 기억하고 파일이 그대로 있는지만 확인한다 — 세션 목록이 회차마다 물어
     프로젝트 폴더 230여 개를 훑던 glob(2.3ms)이 목록 한 번에 0.15초였다(#1024 spec 6.4).
-    못 찾은 것은 기억하지 않는다(곧 생길 수 있다). 파일이 옮겨졌으면 다시 훑는다."""
+    못 찾은 것은 기억하지 않는다(곧 생길 수 있다). 파일이 옮겨졌으면 다시 훑는다.
+    Claude 에 없을 때만 그 세션의 구동기에 묻고, 찾은 자리는 같은 기억에 담는다(이슈 #20632)."""
+    hit = _claude_path(sid)
+    return hit if hit is not None else _driver_path(sid)
+
+
+def _driver_path(sid):
+    try:
+        d = driver.owner(sid)
+        path = d.rows(sid) if d is not None else None
+    except Exception as e:  # noqa: BLE001 — 부르는 자리는 「아직 없다」를 받는다. 산 판정은 `live` 쪽이 던진다
+        driver.say(f"[transcript] 구동기에 기록 자리를 못 물었다({sid}): {e}")
+        return None
+    if path is not None:
+        _remember((projects_root(), sid), path)
+    return path
+
+
+def _remember(key, path):
+    if len(_PATH_MEMO) >= _PATH_MEMO_MAX:
+        _PATH_MEMO.clear()
+    _PATH_MEMO[key] = path
+
+
+def _claude_path(sid):
+    """`path_for` 의 Claude 몫 — `projects/*/<sid>.jsonl`(이슈 #20632)."""
     key = (projects_root(), sid)
     hit = _PATH_MEMO.get(key)
     if hit is not None and os.path.isfile(hit):
@@ -71,9 +97,7 @@ def path_for(sid):
     if not hits:
         _PATH_MEMO.pop(key, None)
         return None
-    if len(_PATH_MEMO) >= _PATH_MEMO_MAX:
-        _PATH_MEMO.clear()
-    _PATH_MEMO[key] = hits[0]
+    _remember(key, hits[0])
     return hits[0]
 
 
@@ -117,7 +141,24 @@ _NAMES_MEMO = {}                   # 프로젝트 루트 → (monotonic 시각, 
 def sid_names(ttl=60):
     """기록 파일이 남은 세션 이름 집합 — `projects/*/<sid>.jsonl` 의 sid(확장자 뺀 이름). 「그 이슈의 대화가
     남았나」는 날짜가 아니라 파일 유무가 정본이다(이슈 #2348 판단 80 — 날짜 칼은 30~90일에 남은 기록을 놓친다).
-    디렉터리 훑기 한 번이라 프로세스 안에서 `ttl` 초 기억한다(`ttl=0` 이면 늘 다시 읽는다)."""
+    디렉터리 훑기 한 번이라 프로세스 안에서 `ttl` 초 기억한다(`ttl=0` 이면 늘 다시 읽는다).
+    다른 구동기의 기록(`row_names`)을 더한다(이슈 #20632) — 그쪽은 기억하지 않는다."""
+    names, extra = _claude_names(ttl), _driver_names()
+    return names | extra if extra else names
+
+
+def _driver_names():
+    names = frozenset()
+    try:
+        for d in driver.others():
+            names |= d.row_names()
+    except Exception as e:  # noqa: BLE001 — `_driver_path` 와 같다
+        driver.say(f"[transcript] 구동기에 기록 목록을 못 물었다: {e}")
+    return names
+
+
+def _claude_names(ttl=60):
+    """`sid_names` 의 Claude 몫(이슈 #20632)."""
     root = projects_root()
     now = time.monotonic()
     hit = _NAMES_MEMO.get(root)
@@ -153,6 +194,9 @@ def look_fresh(sid="", bg="", young=False):
         hits = sorted(glob.glob(os.path.join(root, "*", f"{bg}-*.jsonl")))
         if hits:
             found = os.path.basename(hits[0])[:-len(".jsonl")]
+    if not found:
+        names = _driver_names()
+        found = sid if sid in names else next((n for n in sorted(names) if bg and n[:8] == bg), "")
     if found:
         _NAMES_MEMO.pop(root, None)
         _MISS_MEMO.pop(key, None)

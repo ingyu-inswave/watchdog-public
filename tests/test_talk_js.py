@@ -1360,7 +1360,7 @@ def test_talk_root_exposes_the_menu_api():
     r = _run("""var w = bootTalk(SRC); var a = w.one.root.scApi;
       return {keys: Object.keys(a).sort(), view: w.win.talkView.get()};""")
     assert r == {"keys": ["body", "clearSent", "compose", "composeHold", "confirmSlot", "earlier", "fill", "fold", "from", "keepCompose",
-                          "kill", "op", "parts", "pends", "post", "ready", "refresh", "relayConfirm", "state", "toEnd", "toLine", "unfold"],
+                          "kill", "op", "parts", "pends", "post", "reading", "ready", "refresh", "relayConfirm", "state", "toEnd", "toLine", "unfold"],
                  "view": "b"}
 
 

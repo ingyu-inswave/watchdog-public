@@ -41,7 +41,7 @@ def conn():
 @pytest.fixture(autouse=True)
 def _ui_caches(monkeypatch):
     monkeypatch.setattr(ui, "_NAMES", {})
-    monkeypatch.setattr(ui, "_TOOLS", ((), frozenset(), {}, frozenset()))
+    monkeypatch.setattr(ui, "_TOOLS", ((), frozenset(), {}, frozenset(), {}))
     monkeypatch.setattr(plugin_registry, "MENU_OWNER", {})
     monkeypatch.setattr(plugin_registry, "SETTING_OWNER", {})
 

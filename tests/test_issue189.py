@@ -56,14 +56,6 @@ def test_project_maint_and_support_url(conn):
 
 # ----------------------------------------------------------- 화면·프롬프트
 
-def test_issue_rows_show_maint_pill(conn):
-    iid = tracker.create(conn, "유지보수 건", size="M")
-    tracker.update(conn, iid, maint="1")
-    rows = tracker.list_issues(conn)
-    html = issues.issue_rows(rows, "T", "/issues")
-    assert "유지보수" in html
-
-
 def test_detail_shows_support_link(conn):
     iid = tracker.create(conn, "유지보수 건", size="M")
     tracker.update(conn, iid, maint="1",

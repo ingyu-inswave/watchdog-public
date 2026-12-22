@@ -1,0 +1,144 @@
+/* 여기서 묻기(이슈 #20628) — 고른 글 곁의 묻기 단추와 읽는 칸 아래 끝의 판. 꼴은 시안 `ask.css`, 색은 셸 토큰만 쓴다.
+   폰 꼴(`.ph`)은 `web/herask.js` 가 `web/sheet.js` 의 폰 판정으로 단다 — 여기서 미디어 질의로 다시 가르지 않는다.
+   리포트의 섀도 뿌리에도 이 파일이 그대로 들어가니 `html`·`body` 에 기대는 줄은 맨 아래 한 묶음뿐이다. */
+.ask-chip,.ask{box-sizing:border-box;font-size:calc(14px * var(--uz, 1));line-height:1.5;text-align:left;letter-spacing:normal}
+.ask-chip *,.ask *{box-sizing:border-box}
+.ask :is(h2,h3,p,dl,dd,pre){margin:0;padding:0;border:0;background:none;color:inherit;font-size:inherit;letter-spacing:inherit}
+.ask :is(button,input),.ask-chip button{font:inherit;color:inherit;letter-spacing:inherit;box-shadow:none;margin:0}
+.ask .msr,.ask-chip .msr{flex:none;font-size:calc(20px * var(--uz, 1));line-height:1;vertical-align:middle}
+.ask [hidden]{display:none!important}
+.ask :focus-visible,.ask-chip :focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.ask-chip{position:fixed;z-index:42;display:flex;min-height:34px;background:var(--surface);color:var(--text);border:1px solid var(--control-border);border-radius:8px;
+  box-shadow:var(--pop-shadow);user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;white-space:nowrap}
+.ask-chip button{display:flex;align-items:center;gap:8px;min-width:32px;min-height:32px;padding:0 8px;border:0;background:none;font-weight:600;cursor:pointer;border-radius:8px}
+.ask-chip button:hover{background:var(--surface-2)}
+.ask-chip .msr{color:var(--accent)}
+.ask-chip.ph,.ask-chip.ph button{border-radius:24px}
+.ask-chip.ph button{min-height:44px;min-width:48px;padding:0 16px 0 12px}
+.ask-chip.ph kbd{display:none}
+/* ── 판 ── */
+.ask{position:fixed;z-index:42;display:flex;flex-direction:column;background:var(--surface);color:var(--text);border-top:1px solid var(--control-border);
+  box-shadow:var(--pop-shadow);container-type:inline-size;transition:height var(--t-med) var(--ease-std),transform var(--t-out, 160ms) var(--ease-std)}
+.ask.ph{border-radius:16px 16px 0 0}
+.ask.in{animation:asksheet var(--t-med) var(--ease-in)}
+.ask.drag{transition:none}
+@keyframes asksheet{from{transform:translateY(100%)}to{transform:none}}
+@media (prefers-reduced-motion:reduce){.ask.in{animation:none}.ask{transition:none}}
+.ask-grip{display:none}
+.ask.ph .ask-grip{display:grid;place-items:center;flex:none;height:16px;touch-action:none}
+.ask-grip::after{content:"";width:32px;height:4px;border-radius:2px;background:var(--control-border)}
+.ask.crossed .ask-grip::after{background:var(--accent)}
+/* 넓은 칸에서 글줄이 길어지지 않게 속 글만 1160 에서 멈춘다 */
+.ask-h,.ask-b,.ask-f{width:100%;max-width:1160px}
+.ask-h{display:flex;align-items:center;gap:8px;flex:none;min-height:40px;padding:0 12px 0 16px}
+.ask.ph .ask-h{min-height:44px;touch-action:none;padding-right:4px;gap:0}
+.ask-h>.msr{color:var(--accent)}
+.ask .ask-t{display:flex;flex:1;min-width:0;font-size:calc(16px * var(--uz, 1));font-weight:600;white-space:nowrap}
+.ask .ask-t.long{font-size:calc(14px * var(--uz, 1))}
+.ask.ph .ask-t{padding-left:8px}
+.ask-t span{overflow:hidden;text-overflow:ellipsis}
+.ask-t .z{flex:none}
+.ask-t .a,.ask-t .z{white-space:pre}
+.ask .ask-ib{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:none;color:var(--muted);cursor:pointer}
+.ask .ask-ib:hover{background:var(--surface-2);color:var(--text)}
+.ask.ph .ask-ib{width:44px;height:44px}
+.ask-b{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 16px 8px;outline-offset:-2px;overflow-wrap:anywhere;word-break:keep-all}
+.ask-line{display:flex;align-items:center;gap:8px;min-height:32px;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.ask-line span:not(.msr){flex:1;min-width:0}
+.ask-line.old{color:var(--warn)}
+.ask :is(.ask-line,.ask-lh,.w) .msr{font-size:calc(16px * var(--uz, 1))}
+.ask .ask-ctx{display:grid;grid-template-columns:calc(72px * var(--uz, 1)) minmax(0,1fr);gap:4px 8px;margin:0 0 12px;padding:8px 12px;background:var(--surface-2);border-radius:8px;font-size:calc(12px * var(--uz, 1))}
+.ask-ctx dt{color:var(--muted)}
+/* 답 토막 — 좁으면 위아래, 720 부터 나란히 */
+.ask-ps{display:grid;gap:8px}
+@container (min-width:720px){
+  .ask-ps:has(>.ask-p+.ask-p){grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 24px}
+  .ask-p[data-k=h] .ask-sk i:last-child{display:none}
+  .ask-p+.ask-p{padding-left:24px;border-left:1px solid var(--border)}
+}
+.ask .ask-p h3{display:flex;align-items:center;gap:8px;min-height:24px;font-weight:400}
+.ask-p h3 b{flex:none;font-weight:600}
+.ask-p h3 small{flex:1;min-width:0;font-size:calc(12px * var(--uz, 1));color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ask .ask-p h3 .ask-btn{margin:-4px 0;font-size:calc(12px * var(--uz, 1));gap:4px}
+.ask.ph .ask-p h3 .ask-btn{margin:-10px 0}
+.ask-turn+.ask-turn{margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}
+.ask .ask-q{font-weight:600;margin-bottom:4px}
+.ask .ask-a :is(p,pre)+:is(p,pre){margin-top:8px}
+.ask .ask-a .li{padding-left:16px;text-indent:-12px}
+.ask .ask-a .li::before{content:"·";display:inline-block;width:12px;text-indent:0}
+.ask .ask-a .li+.li{margin-top:0}
+.ask .ask-a pre{font-family:var(--term-mono, ui-monospace,Menlo,Consolas,monospace);font-size:calc(12px * var(--uz, 1));white-space:pre-wrap}
+.ask .ask-src{margin-top:4px;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.ask-src a{color:var(--accent)}
+.ask-sk i{display:block;height:calc(21px * var(--uz, 1));padding:4px 0;background:var(--surface-2);background-clip:content-box}
+.ask-sk i:nth-child(2){width:92%}
+.ask-sk i:nth-child(3){width:76%}
+.ask-sk i:nth-child(4){width:60%}
+.ask-st{display:flex;gap:8px;margin-top:8px;padding:8px 12px;border-radius:8px;background:var(--warn-bg)}
+.ask-st .msr{color:var(--warn)}
+.ask-st.bad{background:var(--danger-bg)}
+.ask-st.bad .msr{color:var(--danger)}
+.ask-acts{display:flex;align-items:center;gap:8px;margin:8px 0}
+.ask .ask-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:32px;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);font-weight:600;cursor:pointer;white-space:nowrap}
+.ask .ask-btn:hover{background:var(--surface-2)}
+.ask .ask-btn:disabled{opacity:.6;cursor:default}
+.ask .ask-btn.pri{border-color:var(--accent);color:var(--accent)}
+.ask .ask-btn.txt{border-color:transparent;padding:0;font-weight:400;color:var(--accent);background:none}
+.ask .ask-btn.txt:hover{text-decoration:underline}
+.ask.ph .ask-btn{min-height:44px}
+.ask-btn .msr+span{overflow:hidden;text-overflow:ellipsis}
+.ask .ask-last{max-width:100%;margin:4px 0}
+.ask-f{display:flex;align-items:center;gap:8px;flex:none;padding:8px 16px;border-top:1px solid var(--border)}
+.ask.ph .ask-f{padding-bottom:max(8px, env(safe-area-inset-bottom))}
+.ask .ask-in{flex:1;min-width:0;width:auto;height:calc(32px * var(--uz, 1));min-height:32px;padding:0 12px;border:1px solid var(--control-border);border-radius:8px;background:var(--surface)}
+.ask-in::placeholder{color:var(--muted);opacity:1}
+.ask.ph .ask-in{height:max(44px, calc(44px * var(--uz, 1)));font-size:calc(16px * var(--uz, 1))}
+.ask-end{flex:1;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+/* ⋯ 메뉴 — 머리 위로 펴져 답을 안 가린다. 판을 키웠을 때만 아래로 */
+.ask-menu{position:absolute;z-index:1;right:12px;bottom:calc(100% - 4px);min-width:208px;padding:4px 0;background:var(--surface);border:1px solid var(--control-border);border-radius:8px;box-shadow:var(--pop-shadow)}
+@container (min-width:1160px){.ask-menu{right:auto;left:940px}}
+.ask.full .ask-menu{bottom:auto;top:60px}
+.ask .ask-menu button{display:flex;align-items:center;gap:12px;width:100%;min-height:32px;padding:0 12px;border:0;border-radius:0;background:none;text-align:left;cursor:pointer}
+.ask.ph .ask-menu button{min-height:44px}
+.ask .ask-menu button:hover{background:var(--surface-2)}
+.ask-menu .msr{color:var(--muted)}
+.ask-say{position:absolute;z-index:1;left:50%;bottom:calc(100% + 12px);transform:translateX(-50%);padding:8px 16px;border-radius:8px;background:var(--text);color:var(--surface);white-space:nowrap}
+.ask-copy{position:fixed;left:0;top:0;width:1px;height:1px;opacity:0}
+/* 웹에서 찾기 — 나갈 글자를 먼저 보인다 */
+.ask-web{display:grid;gap:8px;padding:4px 0}
+.ask-web label{font-weight:600}
+.ask .ask-web .ask-in{width:100%}
+.ask :is(.ask-web small,.ask-web .w){font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.ask .ask-web .w{display:flex;gap:4px;color:var(--warn)}
+.ask-web .r{display:flex;gap:8px}
+/* 지난 물음 */
+.ask .ask-lh{display:flex;align-items:center;gap:4px;min-height:32px;width:100%;padding:0;border:0;border-radius:0;background:none;font-size:calc(12px * var(--uz, 1));color:var(--muted);text-align:left}
+.ask button.ask-lh{cursor:pointer;border-top:1px solid var(--border);margin-top:4px}
+.ask.ph button.ask-lh{min-height:44px}
+.ask .ask-row{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;align-content:center;width:100%;min-height:max(48px, calc(48px * var(--uz, 1)));padding:0;border:0;border-radius:0;background:none;text-align:left;cursor:pointer}
+.ask .ask-row+.ask-row{border-top:1px solid var(--border)}
+.ask .ask-row:hover{background:var(--surface-2)}
+.ask-row b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ask-row time{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;text-align:right;align-self:center}
+.ask-row span{grid-column:1/-1;font-size:calc(12px * var(--uz, 1));color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ask .ask-none{padding:8px 0;color:var(--muted)}
+::highlight(wd-ask){background-color:var(--sel-bg)}
+/* ── 문서를 읽는 화면의 몫 ── 파일 머리의 단추는 경로 줄 오른쪽 끝에, `/docs` 문서는 돌아가는 줄 오른쪽 끝에 선다. 폰은 떠 있는 ＋ 의 「이 화면」 칸이 대신 누르니 감추고(`.agrp` 와 같다),
+   판이 선 동안 하단 줄·＋·조수 단추가 비킨다 */
+.filehead:has(>.askopen){position:relative}
+.filehead:has(>.askopen) .crumbs{padding-right:calc(152px * var(--uz, 1))}
+.askopen{flex:none;display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0 8px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);color:var(--text);font-size:calc(14px * var(--uz, 1));cursor:pointer;white-space:nowrap}
+.askopen:hover{background:var(--surface-2)}
+.askopen .msr{color:var(--accent)}
+.filehead .askopen{position:absolute;top:8px;right:12px}
+html:not(.hkon) .askopen kbd{display:none}      /* 단축키 끔 */
+@media (max-width:1179px) and (pointer:coarse){
+  html.here-on :is(body>nav,body>.fab,body>.secbtn,body>.edgeband){display:none}
+  .filehead:has(>.askopen) .crumbs{padding-right:0}
+  .askopen{min-height:44px}
+  .askopen kbd{display:none}
+  .filehead .askopen{position:static;order:2}
+  body:not(.nochrome,.slot) .askopen{display:none}
+}

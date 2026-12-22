@@ -2,7 +2,7 @@
 import os
 import urllib.parse
 
-import issues
+import flow_view
 import merge_queue
 import search
 import tracker
@@ -81,15 +81,20 @@ def test_issues_search_box_jumps_on_an_explicit_address():
         assert lc.get_raw("/issues?state=done&tag=x&q=%231")[:2] == (302, "/issues/1")
 
 
-def test_issues_bare_number_shows_the_card_above_the_old_results():
-    # 맨 `/issues?q=` 는 차례별이 되었다(이슈 #2344) — 번호 후보 카드는 상태별 목록 몸통에 남는다
+def test_issues_bare_number_shows_the_card_on_every_list():
+    """맨숫자는 어디로 갈지 정하지 않는다 — 거르기 칸 아래에 후보 카드가 서고 거른 결과도 그대로다. 쪽과 치는 대로 받는 조각이 같다(이슈 #20619)."""
     _seed()
     with LiveConsole() as lc:
-        status, loc, body = lc.get_raw("/issues?view=list&q=1")
-    assert status == 200 and loc == ""
-    assert 'id="jump"' in body and 'href="/issues/1/report/1"' in body
-    assert body.index('id="jump"') > body.index('data-wd-filter')
-    assert "번호로 갈 이슈" in body                        # 종전 검색 결과는 그대로
+        for path in ("/issues?view=made&q=1", "/issues/made/rows?q=1", "/issues?t=work&q=1", "/issues/flow?t=work&q=1"):
+            status, loc, body = lc.get_raw(path)
+            assert (status, loc) == (200, ""), path
+            assert body.count('id="jump"') == 1 and 'href="/issues/1/report/1"' in body, path
+            assert body.index('id="jump"') > body.index("data-pane="), path      # 몸통 안이라 조각과 함께 갈린다
+            assert 'data-key="issue-1"' in body, path
+            if "/issues?" in path:
+                assert body.index('id="jump"') > body.index("data-wd-filter"), path
+        for path in ("/issues?view=made", "/issues/made/rows?q=%EB%B2%88%ED%98%B8", "/issues/flow?t=work"):
+            assert 'id="jump"' not in lc.get_raw(path)[2], path
 
 
 def test_issues_missing_explicit_address_neither_jumps_nor_shows_a_card():
@@ -103,7 +108,7 @@ def test_issues_missing_explicit_address_neither_jumps_nor_shows_a_card():
 
 def test_issues_filter_field_hands_number_addresses_to_the_server():
     # 「#번호는 바로 간다」는 거르기 칸 Enter 가 맡는다(이슈 #2344 구현자 몫) — 칸이 번호 주소 꼴을 들고 있다
-    assert 'data-jump="' in issues.render_issues_page("tok")
+    assert 'data-jump="' in flow_view.render_page("tok")
     # 번호 주소 꼴의 Enter 는 그 글을 실은 쪽 주소로(이슈 #20007 판 3 — 이슈 엔진의 top 이 돌려주고 공용 모듈이 간다)
     assert "if (JUMP.test(q)) return here(q);" in ui.ISSUEFIND_JS
 

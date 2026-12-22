@@ -15,7 +15,8 @@
 있는 커밋을 하나도 안 가리키는 PC 는 push 하지 않고 뺀다(저장소 전체를 보내다 push 시한을 넘긴다 — 사람이
 `bin/pc seed <PC>` 로 한 번 심는다). 거절·닿지 않음·`lost` 면
 원장 `note` 에 `<PC> <까닭>` 을 잇고 다음 후보로 간다. 기다리는 동안 30초(`BOARD_S`)마다 등록부를 다시 읽어 그 PC 가 사람·조건으로 빠졌으면(`TAKEN_OUT`)
-`cancel` 하고 다른 PC 로 다시 보낸다 — 과부하(`busy`)는 취소하지 않는다. 앞 시도가 출력을 흘렸으면 다음 시도 앞에
+`cancel` 하고 다른 PC 로 다시 보낸다 — 과부하(`busy`)는 취소하지 않는다. 타워를 못 쓰는 종류의 배치는 받는 PC 에 자리만 없으면 콘솔이 실은
+`batch_wait` 초까지 기다리고(`wait_room`, 이슈 #20631), 나중에 온 머지 아닌 실행은 그 PC 로 가지 않는다. 기다리는 행은 원장의 `queued` + `pc` 다. 앞 시도가 출력을 흘렸으면 다음 시도 앞에
 `RESEND_LINE` 한 줄을 찍고, 머지 워커는 마지막 그 줄 뒤만 판정한다(`last_attempt` — 로그는 전부 남는다).
 
 이 모듈이 스스로 찍는 줄은 모두 `plain` 을 거쳐 게이트 마크(`X : 실행됨` 꼴)를 만들지 않는다. 원격 실행의 출력은 받은
@@ -57,6 +58,9 @@ DRAIN_TRIES = 3              # 끝난 뒤 출력 끝을 받는 시도 수 — �
 DRAIN_GAP_S = 2              # 그 시도 사이 쉼
 RESULTS_TIMEOUT_S = 300      # 캡처 묶음(`results`) 한 번 받는 ssh 시한 — 시도 수·쉼은 `DRAIN_TRIES`·`DRAIN_GAP_S`
 YIELD_WAIT_S = 90            # 메모리로 거절된 머지가 전체 시험이 비켜 주기를 기다리는 한도 — 알아채기 `BOARD_S` + 유닛 멈춤 30초를 담는다
+TIGHT_RETRY_S = 120          # 자리를 기다리는 배치가 거절한 PC(메모리·자리)에 다시 보내 보기까지 — 그 PC 의 도는 실행이 바뀌면 바로 보낸다
+PASSING = {"unseen", "busy"}      # 기다리던 PC 가 잠깐 안 받는 까닭 — 콘솔이 막 다시 떠 아직 안 쟀거나, 지금 도는 시험이 과부하를 냈다
+DOWN_GRACE_S = 120           # 기다리던 PC 가 이만큼 이어서 안 닿아야 접는다 — 붐비는 PC 는 재기 한 번쯤 ssh 시한을 넘긴다
 GATE_WAIT_S = 1200           # 배치가 타워 게이트 전체 시험이 끝나기를 기다리는 한도
 RUN_SHARE_S = 1600           # 그 기다림이 남은 마감에서 남겨 두는 전체 시험 한 벌 몫 — 12-18 타워에서 가장 길었던 것이 1592초다
 TAKEN_OUT = pcs.TAKEN_OUT
@@ -135,17 +139,21 @@ def reserved(board, runs, skip=()):
     return {p["name"] for p in far if p["name"] in gate or not free - {p["name"]}}
 
 
-def candidates(board, runs, priority, *, pick="", skip=(), tower=True, merge_soon=False):
+def candidates(board, runs, priority, *, pick="", skip=(), tower=True, merge_soon=False, lid=None):
     """받고(`takes`) `skip` 밖이고 빈 자리가 있는 PC 를 도는 실행이 없는 것 먼저, 다음 안 바쁜 것, 같으면 등록부 차례대로(이슈 #20545). `pick` 이
     그 안에 있으면 맨 앞(없으면 무시). 도는 실행을 먼저 보는 까닭은 5분 부하가 막 끝난 게이트의 여운과 도는 시험을 못 가리기 때문이다 — 빈 PC 를
     두고 시험이 도는 PC 로 간 게이트가 시한을 넘겼다(12-21 머지 3108). 세션과 배치도 같다: 어느 쪽이 나중에 가든 둘이 함께 느려진다(결정 2596.1).
     타워는 pc-run 밖의 일로도 바쁘니 실행 행이 없어도 바쁘면 도는 것으로 친다.
     `tower` 가 거짓(종류 선언 `tower = false`)이면 타워 자리(`ssh == "local"`)는 후보가 아니다.
     `merge_soon` 이면 머지 아닌 실행이고 타워도 쓰는 종류일 때 머지 몫 PC(`reserved`)는 후보가 아니고, 남은 다른 PC 는 차례가 뒤인 것부터다 —
-    앞 차례 PC 를 머지에 남긴다."""
+    앞 차례 PC 를 머지에 남긴다. 머지 아닌 실행은 먼저 온(원장 id 가 `lid` 보다 작은, `lid` 가 없으면 모든) 배치가 자리를 기다리는 PC 로 가지
+    않는다 — 짧은 세션 시험이 빈 자리를 번갈아 채우면 배치가 끝내 못 들어간다(이슈 #20631)."""
+    first = () if priority == "merge" else {r.get("pc") for r in runs if r.get("caller") == "batch" and r.get("state") == "queued"
+                                            and (lid is None or (r.get("id") or 0) < lid)}
     soon = merge_soon and priority != "merge"
     keep = reserved(board, runs, skip) if soon and tower else ()
-    ok = [p for p in board if p.get("takes") and p.get("name") not in skip and free_for(p, priority, runs) > 0
+    ok = [p for p in board if p.get("takes") and p.get("name") not in skip and p.get("name") not in first
+          and free_for(p, priority, runs) > 0
           and (tower if p.get("ssh") == "local" else p.get("name") not in keep)]
     used = {r.get("pc") for r in runs if r.get("state") == "running"}
     ok.sort(key=lambda p: (p.get("name") in used or p.get("ssh") == "local" and bool(p.get("crowded")), bool(p.get("crowded")), soon and p.get("ssh") != "local",
@@ -352,6 +360,13 @@ class _Run:
         self.tight = set()               # 메모리로 거절한 PC — 머지가 비켜 달라고 할 자리
         self.asked, self.ask_end = "", 0      # 머지가 비켜 주기를 기다리는 PC 와 그 끝 시각
         self.skip = set()
+        self.batch_wait = 0              # 배치가 PC 자리를 기다리는 한도(초) — 콘솔이 설정 `pc.batch_wait` 로 싣는다
+        self.waited = 0                  # 그렇게 기다린 시간 — 마감에서 뺀다
+        self.wait_pc = ""                # 원장에 적은, 자리를 기다리는 PC
+        self.wait_told = ""              # 기다린다는 줄을 찍은 PC
+        self.awaited = set()             # 자리를 기다릴 만하다고 본 PC — 잠깐 안 받아도(`PASSING`) 기다림을 접지 않는다
+        self.gone = {}                   # 기다리던 PC → 안 닿기 시작한 시각(`DOWN_GRACE_S`)
+        self.refused = {}                # 메모리·자리로 거절한 PC → (그 시각, 그때 거기서 돌던 실행 id 들)
         self.pick_told = False           # `--pc` 로 집은 PC 를 못 쓰는 까닭을 이미 찍었나
         self.notes = []
         self.remote_off = ""             # 원격 후보를 모두 뺀 까닭(빈 글이면 원격도 쓴다)
@@ -424,6 +439,8 @@ class _Run:
             raise ApiDown("콘솔 답의 꼴이 맞지 않는다")
         self.board = got["pcs"]
         self.merge_soon = bool(got.get("merge_soon"))
+        wait = got.get("batch_wait")
+        self.batch_wait = wait if _is_rc(wait) else 0
         self.runs = [r for r in got.get("runs") or [] if self.lid is None or r.get("id") != self.lid]
         self.repo = got.get("repo") or self.repo
 
@@ -438,7 +455,7 @@ class _Run:
     def deadline_left(self):
         if self.o.deadline is None:
             return None
-        return self.o.deadline - (self.clock() - self.t0)
+        return self.o.deadline - (self.clock() - self.t0 - self.waited)
 
     def check_deadline(self):
         left = self.deadline_left()
@@ -447,7 +464,7 @@ class _Run:
 
     def choices(self):
         got = candidates(self.board, self.runs, self.o.priority, pick=self.o.pick, skip=self.skip,
-                         tower=self.tower_ok, merge_soon=self.merge_soon)
+                         tower=self.tower_ok, merge_soon=self.merge_soon, lid=self.lid)
         if self.o.pick and not self.pick_told and self.o.pick not in self.skip \
                 and not any(p.get("name") == self.o.pick for p in got):
             self.pick_told = True           # 집은 PC 를 못 쓰는 까닭은 한 번만 — 고르기는 받는 자리로 그대로 간다
@@ -608,7 +625,12 @@ class _Run:
                 self.say(infra_line(f"PC 자리 없음 — {why}"))
                 return INFRA_RC
             if self.o.priority == "batch" and not self.tower_ok:
-                why = ", ".join(self.notes) or "받는 PC 가 없다"       # 타워 자리를 안 쓰는 종류 — 부른 쪽이 타워 로컬을 고른다
+                if self.wait_room():
+                    continue
+                full = self.waited and self.waited >= self.batch_wait
+                why = ", ".join(self.notes) or ("빈 자리가 없다" if full else "받는 PC 가 없다")       # 타워 자리를 안 쓰는 종류 — 부른 쪽이 타워 로컬을 고른다
+                if self.waited >= 60:
+                    why = f"{int(self.waited // 60)}분 기다렸다, {why}"
                 self.finish("failed")
                 self.say(infra_line(f"PC 자리 없음 — {why}"))
                 return INFRA_RC
@@ -620,12 +642,71 @@ class _Run:
                         and (p.get("ssh") == "local" and self.tower_ok
                              or p.get("ssh") != "local" and not self.remote_off)]
             if waitable and self.clock() - self.t0 < SESSION_WAIT_S:
+                self.mark_wait(next((p["name"] for p in waitable if self.has_env(p["name"])), ""))
                 self.sleep(POLL_S)
                 self.refresh()
                 continue
+            self.mark_wait("")
             why = self.remote_off or ", ".join(self.notes) or (
                 "받는 PC 가 없다" if not waitable else KEPT if all(self.kept(p) for p in waitable) else "빈 자리가 없다")
             return self.here(why)
+
+    def has_env(self, name):
+        """종류가 쓰는 사이트 값이 그 PC 에 다 있나 — 없으면 자리가 나도 못 간다."""
+        return not resolve_env(self.spec["env"], self.site("pcrun.env", {}), name)[1]
+
+    def mark_wait(self, name):
+        """원장에 그 PC 의 자리를 기다린다고 적는다 — 매번 다시 적는다(콘솔이 다시 뜨는 중이면 한 번은 사라진다). 빈 이름이면 적은 것을 거둔다."""
+        if name:
+            self.ledger(pc=name, state="queued")
+        elif self.wait_pc:
+            self.ledger(pc="")
+        self.wait_pc = name
+
+    def room(self):
+        """자리만 나면 이 실행이 갈 PC 이름들 — `--pc` 로 집은 것, 그다음 등록부 차례. 거절한 PC 는 메모리·자리 때문일 때만 든다.
+        과부하만으로 안 받는 PC 도 든다 — 지금 도는 시험이 낸 부하라 그 시험이 끝나면 풀린다."""
+        if self.remote_off:
+            return []
+
+        def stays(p):
+            codes = {r.get("code") for r in p.get("reasons") or []}
+            if codes != {"down"}:
+                self.gone.pop(p["name"], None)
+            elif p["name"] in self.awaited:
+                return self.clock() - self.gone.setdefault(p["name"], self.clock()) < DOWN_GRACE_S
+            return p.get("takes") or bool(codes) and codes <= (PASSING if p["name"] in self.awaited else {"busy"})
+        got = [p for p in self.board if p.get("ssh") != "local" and stays(p) and self.has_env(p["name"])
+               and (p["name"] not in self.skip or p["name"] in self.refused)]
+        got.sort(key=lambda p: (p["name"] != self.o.pick, p.get("rank") or 0))
+        return [p["name"] for p in got]
+
+    def wait_room(self):
+        """배치가 PC 자리를 기다린다(이슈 #20631) → 다시 고르나. 실행 하나에 통틀어 `batch_wait` 초까지이고, 넘거나 기다릴 PC 가 없어지면
+        표지를 거두고 거짓. 등록부를 못 읽는 동안은 앞 값으로 이어 간다."""
+        while True:
+            names, left = self.room(), self.batch_wait - self.waited
+            if not names or left <= 0:
+                self.mark_wait("")
+                return False
+            self.awaited = set(names)
+            t = self.clock()                      # 표지를 적느라 걸린 시간도 기다린 시간이다 — 콘솔이 매달리면 마감을 먹는다
+            self.mark_wait(names[0])
+            if self.wait_told != names[0]:
+                self.wait_told = names[0]
+                self.say(f"PC-RUN {names[0]} 자리를 기다린다 — {-int(-left // 60)}분까지")
+            self.sleep(min(POLL_S, left))
+            self.refresh()
+            self.waited += self.clock() - t
+            for name, (at, ran) in list(self.refused.items()):
+                if self.running_on(name) != ran or self.clock() - at >= TIGHT_RETRY_S:
+                    del self.refused[name]
+                    self.skip.discard(name)
+            if self.choices():
+                return True
+
+    def running_on(self, name):
+        return {r.get("id") for r in self.runs if r.get("pc") == name and r.get("state") == "running"}
 
     def ask_room(self):
         """메모리로 거절한 PC 에서 비켜 줄 실행(콘솔이 실은 `yields`)이 돌면 원장에 그 PC 를 기다린다고 적고 다시 고를 때까지 쉰다
@@ -894,6 +975,8 @@ class _Run:
             self.drop(name, code)
             if code == "memory":
                 self.tight.add(name)
+            if code in ("memory", "busy"):
+                self.refused[name] = (self.clock(), self.running_on(name))
             return None
         self.ledger(pc=name, run_id=rid, state="running")
         self.attempt_start()

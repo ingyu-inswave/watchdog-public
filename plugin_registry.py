@@ -5,9 +5,10 @@
 경로는 환경변수 `WATCHDOG_PLUGIN_PATH`(`os.pathsep` 목록), 그 키가 없으면 site.toml `plugins.path`
 (`config.plugin_path`, 이슈 #1050).
 
-켤 목록: 환경변수 `WATCHDOG_PLUGINS`(쉼표 목록)가 있으면 빈 값이어도 그것이 이긴다. 없으면
-`config.PLUGINS_ENABLED` 이고, None 이면 `plugins/` 와 바깥 경로 아래 전부다(바깥 경로를 준 것
-자체가 켜겠다는 뜻이다 — 결정 947.14). 목록을 주면 바깥 플러그인도 그 목록에 이름이 있어야 켜진다.
+켤 목록(`config.wanted_plugins`): 환경변수 `WATCHDOG_PLUGINS`(쉼표 목록)가 있으면 빈 값이어도 그것이 이긴다. 없으면
+`config.PLUGINS_ENABLED` 이고, None 이면 `plugins/` 와 바깥 경로 아래 찾은 것을 켠다(바깥 경로를 준 것 자체가
+켜겠다는 뜻이다 — 결정 947.14). 다만 `OFF_BY_DEFAULT` 파일이 든 것은 빼고, 그것은 목록에 적거나
+`[plugins.<이름>] enabled = true` 로 켠다(#20632). 목록을 주면 바깥 플러그인도 그 목록에 이름이 있어야 켜진다.
 
 실패 격리: import 가 실패하거나 register 가 던지거나(`sys.exit` 도) 등록이 이미 있는 자리와 부딪히면 그
 플러그인만 끈다. 등록이 `REGISTER_LIMIT_SEC` 안에 안 끝나면 이름과 코드 해시를 적고 프로세스를 끝내며, 다음 기동이
@@ -87,6 +88,11 @@ stderr 에만 적고, 알림은 진짜 기동(`console.main`)이 `report` 로 �
 지금은 콘솔이 넘기는 키가 없다(읽던 오늘 화면을 #2348 판 4 로 걷었다) — 이음매만 남았다. 콘솔 밖이나 가짜
 Host 에서는 키가 없으므로, 없을 때의 값은 플러그인이 스스로 정한다.
 
+구동기(`reg.driver`, 이슈 #20632): 세션을 띄우고 읽는 객체를 `driver` 의 표에 넣는다. 계약은 `driver` 머리말이다. 발사와 세션 조회는
+머지 워커·배치·CLI 도 하므로 `load_headless` 의 `"drivers"` 종류이고, 그 프로세스들이 플러그인을 다 실행하지 않도록 디렉터리에
+빈 파일 `DRIVER` 를 둔 플러그인만 싣는다(`load_drivers`). 표식 없이 `reg.driver` 를 부르면 그 플러그인을 끈다 — 콘솔에서만 실려
+콘솔 밖에서는 없는 구동기가 되는 것을 막는다. 바깥에 한 약속(`plugin_api.PROMISED_REG`)은 아니다.
+
 계약 판(`plugin_api`, 이슈 #20434 판 3): 플러그인이 모듈 최상위에 `API = 1` 을 적으면 `exec_module` 직후 `_check_api` 가 받는
 판(`plugin_api.ACCEPTED`)인지 잰다. 줄이 없으면 옛날처럼 싣고, 안 맞으면 `register` 를 부르기 전에 그 플러그인만 끈다
 (`load_all` 과 `load_headless` 계열 `_exec_register` 둘 다). 약속의 표와 판을 올리는 때는 `plugin_api` 머리말이 정본이다.
@@ -95,6 +101,7 @@ import collections
 import contextlib
 import dataclasses
 import fcntl
+import functools
 import hashlib
 import importlib.util
 import json
@@ -136,6 +143,7 @@ PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
 OPTIONAL_METHODS = {"docs": ("search_sections",), "sessions": ("names_by_id",)}
 # 등록된 제공자 {자리: 객체}. 콘솔 프로세스에서만 찬다 — 밖에서는 `sessionref.NULL` 갈래다.
 PROVIDERS = {}
+DRIVER_MARK = "DRIVER"      # 플러그인 디렉터리의 빈 파일 — 구동기를 넣는 플러그인이라는 표식(이슈 #20632)
 
 
 def provider_method(slot, name):
@@ -206,7 +214,8 @@ def screen_views(screen):
     """화면 `screen` 의 보기 목록(나눔 단추 순서) — 없는 화면이면 빈 목록. 부를 때 모듈 전역을 읽는다."""
     return list(SCREEN_VIEWS.get(screen, ()))
 # 콘솔 밖 프로세스의 지연 등록(판 D) — 플러그인은 프로세스당 한 번 싣고, 자리 종류마다 한 번 넣는다.
-HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema", "retention", "timers", "resolvers")
+HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema", "retention", "timers", "resolvers",
+                  "drivers")
 # 검색 파일 출처(판 E) {갈래: (플러그인, list_fn, read_fn, 접두)} — 콘솔 프로세스에서만 찬다.
 SEARCH_SOURCES = {}
 # 백업 대상(판 E) [(플러그인, "tree", 이름, path_fn)] — 콘솔은 load_all, bin/backup-state 는 load_headless.
@@ -233,6 +242,7 @@ _FAILED = set()     # `load_all` 이 끈 이름 — 지연 등록이 다시 싣�
 HEADLESS_FAILED = {}
 # 마지막 `load_all` 의 결과 [Result] — 설정 화면이 `console` 을 import 하지 않고 읽는다(이슈 #20434). 부를 때마다 새 목록으로 바뀐다.
 LAST_RESULTS = []
+_ALL_RAN = False    # 이 프로세스에서 `load_all` 이 돌았나(콘솔) — 돌았으면 `load_drivers` 가 다시 싣지 않는다
 _RELEASED = set()   # 이 프로세스에서 `release` 로 기록을 지운 이름 — 기록이 없어도 「다시 켤 차례」로 보인다(`skipped_rows`)
 
 # 등록 막이(이슈 #20434) — 안전 막이라 설정으로 빼지 않는다.
@@ -242,6 +252,9 @@ HELD_FILE = "plugin-held.json"      # `wdhome.path` 아래 {이름: {"hash", "at
 HELD_DIE_SEC = 5                    # 기록·출력이 막혀도 끝내는 보조 시계 — `late()` 가 켜고 이 시간 뒤 `_die` 를 부른다
 HELD_LOCK_SEC = 2                   # 기록 잠금을 기다리는 상한 — 넘으면 잠금 없이 쓴다(끝내는 일이 먼저다)
 HASH_SKIP = frozenset({"__pycache__", ".git", "tests", "node_modules", ".venv"})
+# 싣기는 한 번에 한 스레드만 한다 — 다른 스레드가 반쯤 실은 플러그인을 「이미 실었다」로 읽지 않게 끝날 때까지 기다린다(이슈 #20632).
+# 등록 도중 같은 스레드가 다시 들어오는 것은 막지 않는다. `driver._ensure` 도 이 잠금을 쓴다.
+LOAD_LOCK = threading.RLock()
 _LIMITS = threading.local()         # .stack — 이 스레드에서 싣는 중인 플러그인 시계(바깥이 앞)
 # 팀 허용 플러그인 목록(이슈 #1157) — 콘솔은 더 읽지 않는다(팀 모드는 이슈 #2294 판 B 가 걷었다). 발행 트리 도우미
 # `pubgate.team_plugin_names` 가 이 선언을 AST 로 읽는다.
@@ -325,6 +338,7 @@ class Reg:
         self.schemas = []       # [(sql, on_issue_delete)] — ④ 표(판 G)
         self.settings = []      # [(spec, group)] — ⑥ 설정 항목(판 G)
         self.page_scripts = []  # [web/ 아래 파일 이름] — 전 화면 스크립트(판 G)
+        self.drivers = []       # [구동기 객체] — 이슈 #20632
         self.scope_skips = []   # [앱 경로 접두] — `repo=` 를 다른 뜻으로 읽는 경로(이슈 #20179 판 6)
         self.scope_follows = []  # [(앱 경로, 이름)] — 보는 저장소를 따라가는 화면(이슈 #20183 판 3)
 
@@ -460,6 +474,11 @@ class Reg:
         if name in self.providers:
             raise ValueError(f"제공자 자리가 겹친다: {name}")
         self.providers[name] = obj
+
+    def driver(self, obj):
+        """세션 구동기 하나(이슈 #20632, 계약은 `driver` 머리말). 모으기만 하고 이름·메서드·겹침은 `driver.check` 가 본다.
+        플러그인 디렉터리에 빈 파일 `DRIVER` 가 있어야 한다(`_driver_mark_check`)."""
+        self.drivers.append(obj)
 
     def batch(self, key, item, *, run=None, gate=None, after_launch=None, trigger="schedule", after=0):
         """배치 카탈로그 한 줄(③). `item` 은 `batch.CATALOG` 의 값 꼴이고, 그 안의 `run`·`gate`·
@@ -740,6 +759,28 @@ def _timers_check(entries, taken=None):
             raise ValueError(f"타이머 유닛을 이미 누가 쓴다: {unit}")
 
 
+def _drivers_check(entries):
+    """`[(플러그인, 구동기)]` — 구동기가 없는 플러그인은 `driver` 를 싣지 않는다."""
+    if entries:
+        import driver
+        driver.check(entries)
+
+
+def _drivers_add(entries):
+    if entries:
+        import driver
+        driver.add(entries)
+
+
+MARK_WHY = f"reg.driver 를 부르는 플러그인은 디렉터리에 빈 파일 {DRIVER_MARK} 를 둔다"
+
+
+def _driver_mark_check(reg, d):
+    """`reg.driver` 를 부른 플러그인에 표식 파일이 있나 — 없으면 콘솔 밖(`load_drivers`)이 못 찾는다."""
+    if reg.drivers and not os.path.isfile(os.path.join(d, DRIVER_MARK)):
+        raise ValueError(MARK_WHY)
+
+
 def _views_check(plugin, entries, taken):
     """보기 key 가 이미 실린 다른 플러그인 key 와 겹치거나 `after` 가 모르는 key 면 거절한다. `after` 는 이미 실린
     보기나 이 플러그인이 앞서 등록한 보기만 가리킨다."""
@@ -828,6 +869,7 @@ class Host:
         검사 / 넣는다(판 G — `tracker.check_plugin_schema`·`add_plugin_schema`).
     check_settings(entries) · add_settings(entries) : 설정 항목 묶음(⑥, `[(spec, group)]`)을 검사 /
         넣는다(판 G — `defaults.check_specs`·`add_specs`).
+    check_drivers(entries) · add_drivers(entries) : 구동기 묶음(`[(플러그인, 객체)]`, 이슈 #20632)을 검사 / 넣는다.
     add_scripts(pairs) : 전 화면 스크립트 `[(자산 이름 줄기, 본문)]` 을 넣는다(판 G — `ui.add_page_script`).
     add_scope_skips(prefixes) : `repo=` 를 다른 뜻으로 읽는 경로 접두(`reg.scope_skip`)를 넣는다 — 기본은 `scope.add_other_repo`(이슈 #20179 판 6).
     add_scope_follows(path, label) : 따라가는 화면 하나(`reg.scope_follow`)를 넣는다 — 기본은 `scope.add_follow_screen`(이슈 #20183 판 3).
@@ -862,6 +904,8 @@ class Host:
     add_schema: object = _schema_add
     check_settings: object = _settings_check
     add_settings: object = _settings_add
+    check_drivers: object = _drivers_check
+    add_drivers: object = _drivers_add
     add_scripts: object = _scripts_add
     add_scope_skips: object = None
     add_scope_follows: object = None
@@ -875,18 +919,6 @@ class Result:
     reason: str = ""
     path: str = ""
     held: bool = False  # 앞서 멈춘 기록 때문에 건너뛰었다(failed 의 한 갈래) — 설정 화면이 「멈춤」과 「실패」를 가른다(이슈 #20434)
-
-
-def enabled_names(env, configured, internal):
-    """켤 이름 목록(중복 없이, 이름 순)."""
-    raw = env.get("WATCHDOG_PLUGINS")
-    if raw is not None:
-        names = [s.strip() for s in raw.split(",") if s.strip()]
-    elif configured is None:
-        names = list(internal)
-    else:
-        names = list(configured)
-    return sorted(set(names))
 
 
 def discover(roots, results):
@@ -918,8 +950,8 @@ def _find_enabled(env, plugins_dir, configured, results):
     configured = config.PLUGINS_ENABLED if configured is ... else configured
     extra = config.plugin_path(env)     # env → site.toml `plugins.path`(이슈 #1050)
     found = discover([plugins_dir, *extra], results)
-    # 바깥 경로를 준 것 자체가 켜겠다는 뜻이다(결정 947.14) — 찾은 것 전부가 기본값이다.
-    return found, enabled_names(env, configured, list(found))
+    # 바깥 경로를 준 것 자체가 켜겠다는 뜻이다(결정 947.14) — 표식(`OFF_BY_DEFAULT`)이 없는 찾은 것이 기본값이다.
+    return found, sorted(config.wanted_plugins(found, env.get("WATCHDOG_PLUGINS"), configured))
 
 
 # ------------------------------------------------- 등록 막이(이슈 #20434 판 1)
@@ -1115,6 +1147,19 @@ def _limit(name, d):
             stack[-1][1] = _clock(*stack[-1][0])
 
 
+def registering():
+    """이 스레드가 지금 등록하는 중인 플러그인 이름들(바깥이 앞). 등록 밖이면 빈 목록이다."""
+    return [args[0] for args, _stop in getattr(_LIMITS, "stack", ())]
+
+
+def _one_at_a_time(fn):
+    @functools.wraps(fn)
+    def run(*a, **k):
+        with LOAD_LOCK:
+            return fn(*a, **k)
+    return run
+
+
 def _fail_why(e):
     """등록이 던진 것을 까닭 글로. `sys.exit` 는 예외 이름보다 무엇을 불렀는지가 낫다."""
     if isinstance(e, SystemExit):
@@ -1155,9 +1200,11 @@ def report_held(emit=None, env=None, plugins_dir=None):
     report([Result(n, "failed", _held_text(rec), d) for n, rec, d in held_skipped(env, plugins_dir)], emit or _emit_unseen)
 
 
+@_one_at_a_time
 def load_all(host, *, plugins_dir=None, env=None, configured=...):
     """찾고 켤 것만 싣는다. [Result](실패 포함). 실패는 stderr 에만 적는다 — 알림은 report."""
-    global LAST_RESULTS
+    global LAST_RESULTS, _ALL_RAN
+    _ALL_RAN = True
     env = os.environ if env is None else env
     CONSOLE_CTX.update(host.context)
     results = []
@@ -1174,6 +1221,8 @@ def load_all(host, *, plugins_dir=None, env=None, configured=...):
         if r.state == "failed":
             print(_message(r), file=sys.stderr)
     LAST_RESULTS = results
+    if "driver" in sys.modules:      # 진 플러그인이 콘솔 밖 길로 먼저 넣은 구동기는 뺀다(이슈 #20632)
+        sys.modules["driver"].drop({r.name for r in results if r.state == "failed"})
     return results
 
 
@@ -1193,7 +1242,8 @@ def prepare_paths(env=None, plugins_dir=None):
     return dirs
 
 
-def load_headless(kinds, env=None, plugins_dir=None):
+@_one_at_a_time
+def load_headless(kinds, env=None, plugins_dir=None, only=None):
     """켠 플러그인의 화면 밖 자리(`HEADLESS_KINDS` 중 `kinds`)만 넣는다(콘솔 밖 프로세스용).
     넣은 (이름, 종류) 목록을 돌려준다.
 
@@ -1206,12 +1256,15 @@ def load_headless(kinds, env=None, plugins_dir=None):
     (`_APPLIED`) — 먼저 부른 쪽이 발송처만 원했어도 뒤에 배치를 원하면 그때 배치를 넣는다.
     `load_all` 이 실은 플러그인과 `load_all` 이 끈 플러그인(`_FAILED`)은 건너뛴다. 플러그인 하나의
     실패는 stderr 한 줄로 삼키고 `HEADLESS_FAILED` 에 (이름, 종류) 로 남긴다 — 켠 목록에 있는데 못
-    찾은 것·못 실은 것·자리 검사에 걸린 것이다. 안 켠 플러그인은 남지 않는다."""
+    찾은 것·못 실은 것·자리 검사에 걸린 것이다. 안 켠 플러그인은 남지 않는다.
+    `only`(이름 집합)를 주면 켠 것 가운데 그 이름만 본다(`load_drivers`)."""
     env = os.environ if env is None else env
     bad = sorted(set(kinds) - set(HEADLESS_KINDS))
     if bad:
         raise ValueError(f"모르는 종류: {bad}")
     found, want = _find_enabled(env, plugins_dir, ..., [])
+    if only is not None:
+        want = [n for n in want if n in only]
     done = []
     for name in want:
         if name not in found:
@@ -1257,6 +1310,8 @@ def load_headless(kinds, env=None, plugins_dir=None):
                 elif kind == "resolvers":
                     # 종류가 발송처와 갈라져 있어 접두가 겹쳐도 이 종류만 실패로 남는다(발송처는 제 종류에서 따로 든다)
                     notify.register_resolvers(reg.notify_resolvers)
+                elif kind == "drivers":
+                    _drivers_add([(name, o) for o in reg.drivers])
                 else:
                     _pieces_check(reg.pieces)
                     _pieces_add(reg.pieces)
@@ -1282,6 +1337,53 @@ def load_sinks(env=None, plugins_dir=None):
     return [s for n in found_names for s, _ in _HEADLESS[n].sinks]
 
 
+def _driver_dirs(env=None, plugins_dir=None):
+    """켠 플러그인 가운데 표식(`DRIVER_MARK`)이 든 것 {이름: 디렉터리}."""
+    return {n: d for n, d in config.enabled_plugin_dirs(env, plugins_dir).items()
+            if os.path.isfile(os.path.join(d, DRIVER_MARK))}
+
+
+def load_drivers(env=None, plugins_dir=None):
+    """콘솔 밖 프로세스에서 구동기 플러그인만 싣는다(이슈 #20632) — `driver.others()` 가 처음 불릴 때 한 번 부른다. 넣은 플러그인
+    이름 목록. 표식이 든 것이 없으면 폴더 목록만 읽고 끝나고, 표식 없는 플러그인의 `plugin.py` 는 실행하지 않는다. `load_all` 이 돈
+    콘솔에서는 하지 않는다 — 그쪽이 이미 넣었거나 껐다."""
+    if _ALL_RAN:
+        return []
+    only = set(_driver_dirs(env, plugins_dir))
+    return [n for n, _k in load_headless(("drivers",), env, plugins_dir, only=only)] if only else []
+
+
+def _unmarked_driver(name, d):
+    """표식 없이 `reg.driver` 를 부르는 플러그인인가 — 콘솔 밖에서는 싣지 않으므로 실패 기록이 없으면 `plugin.py` 글로 본다."""
+    whys = [r.reason for r in LAST_RESULTS if r.name == name] + [w for (n, _k), w in list(HEADLESS_FAILED.items()) if n == name]
+    if any(MARK_WHY in w for w in whys):
+        return True
+    try:
+        with open(os.path.join(d, "plugin.py"), encoding="utf-8") as f:
+            return re.search(r"^[^#\n]*\breg\.driver\(", f.read(), re.M) is not None
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def driver_failures(env=None, plugins_dir=None):
+    """켰는데 못 실은 구동기 플러그인의 사유 한 줄(`이름: 까닭`), 없으면 빈 글 — 발사 거절 글이 싣는다. 못 찾은 이름은 무엇을 넣는
+    플러그인인지 알 수 없으므로 모두 적는다."""
+    found, want = _find_enabled(os.environ if env is None else env, plugins_dir, ..., [])
+    failed = {r.name: r.reason for r in LAST_RESULTS if r.state == "failed"}
+    marked, busy = _driver_dirs(env, plugins_dir), registering()
+    out = []
+    for n in want:
+        if n not in found:
+            why = "켤 목록에 있는데 못 찾았다"
+        elif n in marked:
+            why = HEADLESS_FAILED.get((n, "drivers")) or failed.get(n) or ("아직 싣는 중이다" if n in busy else "")
+        else:
+            why = MARK_WHY if _unmarked_driver(n, found[n]) else ""
+        if why:
+            out.append(f"{n}: {why}")
+    return " · ".join(out)
+
+
 def _check_api(mod):
     """플러그인이 적은 계약 판(`API = 1`)이 받는 판인지 잰다 — 줄이 없으면 옛날처럼 싣는다. 안 맞으면 `ValueError` 라
     싣는 자리의 `except` 가 그 플러그인만 끈다(`register` 를 부르기 전이라 반쯤 등록되지도 않는다, 이슈 #20434 판 3)."""
@@ -1300,7 +1402,8 @@ def _exec_register(name, d):
         # load_all 이 껐다 — 여기서 다시 실으면 검사를 건너뛴 반쪽 등록이 된다
         return None, "콘솔 등록(load_all)이 껐다"
     if f"wdplugin_{name}" in sys.modules and name not in _HEADLESS:
-        return None, None   # load_all 이 실었다 — 그쪽이 이미 넣었다
+        # load_all 이 실었다 — 그쪽이 이미 넣었다. 아니면 이 스레드가 등록하는 중이다(`registering`) — 바깥 호출이 마저 넣는다
+        return None, None
     why = _held_why(name, d)
     if why:
         print(f"[plugin] 건너뜀: {name} — {why}", file=sys.stderr)
@@ -1322,6 +1425,7 @@ def _exec_register(name, d):
             reg = Reg(name)
             register(reg)
             _check_shadow(d)
+            _driver_mark_check(reg, d)
     except (Exception, SystemExit) as e:  # noqa: BLE001 — 한 플러그인의 실패가 다른 일을 막으면 안 된다
         sys.modules.pop(modname, None)
         if added:
@@ -1365,6 +1469,9 @@ def _load_one(host, name, d):
             if taken:
                 raise ValueError(f"제공자 자리를 이미 누가 차지했다: {taken}")
             _check_shadow(d)
+            _driver_mark_check(reg, d)
+            drivers = [(name, o) for o in reg.drivers]
+            host.check_drivers(drivers)
             host.check_batch(reg.batches)
             host.check_ticks(reg.ticks)
             host.check_ops(reg.ops)
@@ -1414,6 +1521,7 @@ def _load_one(host, name, d):
     host.add_schema(schemas)
     host.add_settings(reg.settings)
     SETTING_OWNER.update({spec.key: (name, d) for spec, _group in reg.settings})
+    host.add_drivers(drivers)
     host.add_scripts(scripts)
     _scope_skips_add(host, reg.scope_skips)
     _scope_follows_add(host, reg.scope_follows)

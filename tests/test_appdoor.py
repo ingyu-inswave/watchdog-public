@@ -13,6 +13,7 @@ import appdoor
 import applink
 import config
 import console
+import fcm
 import plugin_registry
 import teamapi
 import tlsserve
@@ -154,6 +155,19 @@ def test_push_input_errors(conn, tok):
     assert _call(conn, "/api/app/push", {"server": "https://t.example", "permit": "x" * 300}, token=tok)[1]["error"] == "input"
     assert _call(conn, "/api/app/push", {"server": 5, "permit": "wdn_a"}, token=tok)[1]["error"] == "input"
     assert _call(conn, "/api/app/push", body=b"nope", token=tok)[1]["error"] == "input"
+
+
+def test_push_tells_a_dead_addr_only_to_an_app_that_renews(conn, tok):
+    push = lambda **kw: _call(conn, "/api/app/push", {"addr": "fcm-1", **kw}, token=tok)      # noqa: E731
+    assert push(renew=True) == (200, {"own": False})
+    conn.execute("UPDATE app_phone SET addr=?, push_err='gone'", (fcm.dead_mark("fcm-1"),))
+    conn.commit()
+    assert push(renew=True) == (200, {"own": False, "gone": True})
+    assert push(renew=True, addr="fcm-2") == (200, {"own": False})
+    conn.execute("UPDATE app_phone SET addr=?, push_err='gone'", (fcm.dead_mark("fcm-1"),))
+    conn.commit()
+    assert push() == (200, {"own": False})                                                # 옛 앱 — 답도 뒤도 전과 같다
+    assert push(renew=1)[1]["error"] == "input"
 
 
 def test_push_sets_row_and_switch(conn, tok):

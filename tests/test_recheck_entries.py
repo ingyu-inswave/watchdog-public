@@ -54,10 +54,10 @@ def _mk(conn, state="none", title="고객사 나 — 새 버전 전달"):
 
 
 def _menu(conn, iid):
-    return issues._row_menu(dict(tracker.get(conn, iid)), "T", "/issues")
+    return recheck_view.menu_items(dict(tracker.get(conn, iid)), back="/issues")
 
 
-# ── 행 메뉴 ────────────────────────────────────────────────────────────────
+# ── 창을 여는 줄(판·폰 시트) ─────────────────────────────────────────────────
 
 @pytest.mark.parametrize("state, first, second, right", [
     ("none", "다시 챙길 날", "그날 「내 차례」에 선다", "chevron_right"),
@@ -74,25 +74,22 @@ def test_row_menu_lines(conn, state, first, second, right):
         assert line[1].endswith(ui.icon(right))
     else:
         assert line[1].endswith(f'<span class="rc-r">{_wd(_day(7))}</span>')
-    # 보관 바로 위에 선다
-    if state == "none":
-        assert m.index("rc-mi") < m.index('class="miarch"')
-    if state == "plain_future":
-        assert m.index("rc-mi") < m.index("보관 해제") and '보관 해제<span class="rc-r">지금 대기로</span>' in m
+    # 판에서 보관 바로 위에 선다
+    if state != "recheck":
+        keys = re.findall(r'<(?:a|form) data-pl="([a-z0-9-]+)"', fv.render_panel("T", iid)[1])
+        assert keys.index("recheck") + 1 == keys.index("archive")
 
 
-def test_row_menu_hides_archive_when_dated_and_adds_archive_second_line(conn):
+def test_panel_hides_archive_when_dated(conn):
     for state in ("recheck", "due"):     # 앞날이든 돌아왔든 날짜가 걸렸으면 보관이 안 선다(판단 3)
-        m = _menu(conn, _mk(conn, state))
-        assert "miarch" not in m and "보관 해제" not in m and "/archive" not in m and "/unarchive" not in m
-    m = _menu(conn, _mk(conn, "none"))
-    assert '<span class="miarch-lab">돌아올 날</span><small class="miarch-why">그날 알림 없이 「대기」로</small>' in m
+        h = fv.render_panel("T", _mk(conn, state))[1]
+        assert 'data-pl="archive"' not in h and 'data-pl="unarchive"' not in h and '/archive"' not in h and '/unarchive"' not in h
 
 
 def test_row_menu_has_nothing_for_closed_issue(conn):
     iid = _mk(conn)
     tracker.update(conn, iid, state="done")
-    assert "rc-mi" not in _menu(conn, iid)
+    assert _menu(conn, iid) == ""
 
 
 # ── 판(데스크톱)과 시트(폰) ──────────────────────────────────────────────────
@@ -238,16 +235,11 @@ def test_archive_box_rows(conn):
     today = _day(0)
     later = {"state": "open", "archived_until": _day(5), "wait_since": _day(-14), "wait_note": "2주 동안 연락 없으면 끝"}
     plain = {"state": "open", "archived_until": _day(6), "wait_since": "", "wait_note": ""}
-    assert recheck.park_text(later, today) == f"{_wd(_day(5))} 내 차례로 · 2주 동안 연락 없으면 끝 · 14일째"
-    assert recheck.park_text(dict(later, wait_note=""), today) == f"{_wd(_day(5))} 내 차례로 · 14일째"
-    assert recheck.park_text(plain, today) == f"{_wd(_day(6))} 대기로 · 보관"
-    # 상태별 ?archived=1 — 알약 뒤 글
-    a, b = _mk(conn), _mk(conn)
+    assert recheck.park_tail(later, today) == f"{_wd(_day(5))} 내 차례로 · 2주 동안 연락 없으면 끝 · 14일째"
+    assert recheck.park_tail(dict(later, wait_note=""), today) == f"{_wd(_day(5))} 내 차례로 · 14일째"
+    assert recheck.park_tail(plain, today) == f"{_wd(_day(6))} 대기로"
+    a = _mk(conn)
     _force(conn, a, _day(5), _day(-14), "2주 동안 연락 없으면 끝")
-    assert tracker.archive(conn, b, _day(6))
-    h = issues.issue_rows([dict(tracker.get(conn, a)), dict(tracker.get(conn, b))], "T", "/issues?archived=1")
-    assert f'<span class="pill acc">{ui.icon("flag")} {_wd(_day(5))} 내 차례로</span> · 2주 동안 연락 없으면 끝 · 14일째' in h
-    assert f'<span class="pill idle">{ui.icon("inventory_2")} {_wd(_day(6))} 대기로</span> · 보관' in h
     # 만든 순 — 상태 낱말 「보관」이 앞(계획 1절 마)
     assert mv.tail(dict(later, st="arch"), today) == f'<b class="mv-mut">보관</b> · {_wd(_day(5))} 내 차례로 · 2주 동안 연락 없으면 끝 · 14일째'
     assert mv.tail(dict(plain, st="arch"), today) == f'<b class="mv-mut">보관</b> · {_wd(_day(6))} 대기로'
@@ -258,11 +250,20 @@ def test_archive_box_rows(conn):
     assert (row["wait_since"], row["wait_note"]) == (_day(-14), "2주 동안 연락 없으면 끝")
 
 
-def test_status_list_pill_for_due_recheck(conn):
+def _made_tail(conn, iid):
+    row = next(r for r in tracker.made_rows(conn, today=_day(0))["rows"] if r["id"] == iid)
+    return mv.tail(row, _day(0))
+
+
+def test_list_pages_show_a_due_recheck_and_carry_the_window_scripts(conn):
     iid = _mk(conn, "due")
-    h = issues.issue_rows([dict(tracker.get(conn, iid))], "T", "/issues")
-    assert f'<span class="pill warn">{ui.icon("flag")} 챙길 차례 8일 지남</span>' in h
-    assert ui.RESV_JS in h and ui.RECHECK_JS in h
+    assert "챙길 차례 8일 지남" in _made_tail(conn, iid)
+    for page in (mv.render_page({}, token="T"), fv.render_page("T")):
+        assert ui.RESV_JS in page and ui.RECHECK_JS in page and page.index(ui.RESV_JS) < page.index(ui.RECHECK_JS)
+
+
+def test_made_row_marks_a_plain_archive_that_came_back(conn):
+    """날짜만 건 보관이 만료되면 「돌아옴」이 유도된다(`tracker` — 칸은 만료돼도 안 지운다). 걷은 상태별 목록 행이 그 표식을 들었다."""
     plain = _mk(conn)
     _force(conn, plain, _day(-3))
-    assert "돌아옴" in issues.issue_rows([dict(tracker.get(conn, plain))], "T", "/issues")
+    assert "돌아옴" in _made_tail(conn, plain)

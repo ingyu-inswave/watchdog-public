@@ -266,10 +266,10 @@ def _body(html):
     return re.search(r'<section class="mm".*?</section>', html, re.S).group(0)
 
 
-def _run(html, answers, scenario, raw="null"):
+def _run(html, answers, scenario, raw="null", mm=_MM):
     return _node(f"var SRC = {json.dumps(ui.MYMENU_JS)}, FAC = {json.dumps(ui.FACTORY_JS)};\nvar TREE = {json.dumps(_tree(_body(html)), ensure_ascii=False)};\n"
                  + _HARNESS + _MORE + _DOM.replace("new Function('window', 'document', 'location', 'fetch', 'setTimeout', 'clearTimeout', 'CustomEvent', SRC)(",
-                                                   "(function(){})(") + _MM
+                                                   "(function(){})(") + mm
                  + f"\nANS = {json.dumps(answers, ensure_ascii=False)};\n(async function(){{ open2({raw});\n" + scenario
                  + "\n})().then(function(r){ console.log(JSON.stringify(r)); });")
 

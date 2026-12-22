@@ -10,12 +10,14 @@ import tomllib
 
 import pytest
 
+import config
 import console
 import defaults
 import plugin_check
 import plugin_kit
 import plugin_registry
 import routes
+import sitecfg
 from helpers import LiveConsole
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -395,6 +397,101 @@ def test_enable_allows_neighbors_when_enabled_list_or_path_already_set(tmp_path,
     assert plugin_kit.main(["enable", d, "--yes"]) == 0, capsys.readouterr().out
     (tmp_path / "site.toml").write_text(f'[plugins]\npath = ["{tmp_path / "pl"}"]\n', encoding="utf-8")   # 이미 경로에 있다
     assert plugin_kit.main(["enable", d, "--yes"]) == 0, capsys.readouterr().out
+
+
+def test_enable_ignores_marked_neighbors_that_stay_off(tmp_path, monkeypatch, capsys):
+    """`OFF_BY_DEFAULT` 가 든 이웃은 경로를 더해도 안 실린다(#20632). 제 절이 `enabled = true` 면 실리니 그때는 막는다."""
+    _fake_restart(monkeypatch)
+    monkeypatch.setattr(plugin_check, "run", lambda d, **kw: None)
+    other = plugin_kit.scaffold("other", str(tmp_path / "pl"))
+    open(os.path.join(other, "OFF_BY_DEFAULT"), "w").close()
+    d = plugin_kit.scaffold("demo", str(tmp_path / "pl"))
+    (tmp_path / "site.toml").write_text("[plugins.other]\nenabled = true\n", encoding="utf-8")
+    assert plugin_kit.main(["enable", d, "--yes"]) == 1 and "other" in capsys.readouterr().out
+    (tmp_path / "site.toml").unlink()
+    assert plugin_kit.main(["enable", d, "--yes"]) == 0, capsys.readouterr().out
+
+
+def _state(tmp_path):
+    """적힌 사이트 설정으로 본 `demo` 의 실제 상태 — 콘솔이 쓰는 고르기(`config.wanted_plugins`)를 그대로 부른다."""
+    sitecfg.reset_for_tests()
+    found = {"demo": str(tmp_path / "pl" / "demo")}
+    listed = sitecfg.get("plugins.enabled")
+    return "demo" in config.wanted_plugins(found, None, listed)
+
+
+def _marked_demo(tmp_path, monkeypatch):
+    _fake_restart(monkeypatch)
+    monkeypatch.setattr(plugin_check, "run", lambda d, **kw: None)
+    d = plugin_kit.scaffold("demo", str(tmp_path / "pl"))
+    open(os.path.join(d, "OFF_BY_DEFAULT"), "w").close()
+    return d
+
+
+@pytest.mark.parametrize("before", [
+    None,
+    "",
+    "[plugins]\npath = [\"{pl}\"]\n",                                       # 적을 것이 절 하나뿐
+    "[plugins.demo]\nx = 1\n",                                                 # 절은 있고 enabled 가 없다
+    "[plugins.demo]\nenabled = false  # 꺼 둠\nx = 1\n[team]\nurl = \"u\"\n",     # 껐다가 다시 켠다
+    "[plugins]\npath = [\"{pl}\"]\n[plugins.demo]\nenabled = false\n",
+])
+def test_enable_marked_without_list_writes_own_section(tmp_path, monkeypatch, capsys, before):
+    d = _marked_demo(tmp_path, monkeypatch)
+    site = tmp_path / "site.toml"
+    if before is not None:
+        site.write_text(before.format(pl=tmp_path / "pl"), encoding="utf-8")
+        assert not _state(tmp_path)
+    assert plugin_kit.main(["enable", d, "--yes"]) == 0, capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "[plugins.demo]" in out and "enabled = true" in out                   # 미리보기 줄
+    data = tomllib.loads(site.read_text(encoding="utf-8"))["plugins"]
+    assert data["demo"]["enabled"] is True and "enabled" not in data and data["path"] == [str(tmp_path / "pl")]
+    old = tomllib.loads((before or "").format(pl=tmp_path / "pl")).get("plugins", {}).get("demo", {})
+    assert data["demo"] == {**old, "enabled": True}
+    assert _state(tmp_path)
+    # 다시 켜기는 아무것도 안 바꾼다
+    text = site.read_text(encoding="utf-8")
+    assert plugin_kit.main(["enable", d, "--yes"]) == 0 and site.read_text(encoding="utf-8") == text
+    # 적힌 줄을 false 로 돌리면 다시 꺼진다
+    site.write_text(text.replace("enabled = true", "enabled = false"), encoding="utf-8")
+    assert not _state(tmp_path)
+
+
+def test_enable_marked_with_list_only_adds_to_the_list(tmp_path, monkeypatch, capsys):
+    d = _marked_demo(tmp_path, monkeypatch)
+    site = tmp_path / "site.toml"
+    site.write_text("[plugins]\nenabled = [\"google\"]\n", encoding="utf-8")
+    assert plugin_kit.main(["enable", d, "--yes"]) == 0, capsys.readouterr().out
+    assert "[plugins.demo]" not in capsys.readouterr().out
+    data = tomllib.loads(site.read_text(encoding="utf-8"))["plugins"]
+    assert data["enabled"] == ["google", "demo"] and "demo" not in data and _state(tmp_path)
+    # 목록에서 빼면 꺼진다 — 절을 함께 적었으면 여기서 안 꺼졌다
+    site.write_text(site.read_text(encoding="utf-8").replace(', "demo"', ""), encoding="utf-8")
+    assert not _state(tmp_path)
+
+
+def test_enable_unmarked_without_list_writes_no_section(tmp_path, monkeypatch, capsys):
+    _fake_restart(monkeypatch)
+    monkeypatch.setattr(plugin_check, "run", lambda d, **kw: None)
+    d = plugin_kit.scaffold("demo", str(tmp_path / "pl"))
+    assert plugin_kit.main(["enable", d, "--yes"]) == 0, capsys.readouterr().out
+    assert "[plugins.demo]" not in capsys.readouterr().out
+    assert tomllib.loads((tmp_path / "site.toml").read_text(encoding="utf-8"))["plugins"] == {
+        "path": [str(tmp_path / "pl")]}
+    assert _state(tmp_path)
+
+
+@pytest.mark.parametrize("before", [
+    "[plugins\n",                                        # 깨진 TOML
+    "plugins.demo.enabled = false\n",                    # 점 키 — 절을 새로 못 연다
+    "[plugins]\ndemo = {{ enabled = false }}\n",         # 인라인 표
+    "[plugins]\ndemo = 3\n",                             # 절 자리에 다른 값
+])
+def test_site_add_marked_shows_section_when_it_cannot_edit(tmp_path, monkeypatch, before):
+    _marked_demo(tmp_path, monkeypatch)
+    new, lines = plugin_kit.site_add(before.format(), "demo", str(tmp_path / "pl"))
+    assert new is None and "[plugins.demo]" in lines and "enabled = true" in lines
 
 
 def test_enable_without_tty_prints_lines_only(tmp_path, monkeypatch, capsys):

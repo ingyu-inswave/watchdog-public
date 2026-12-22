@@ -259,13 +259,12 @@ def test_issue_list_and_detail_pills_say_permission_request(conn, monkeypatch):
     iid = _session(conn, monkeypatch)
     _ask(conn)
     monkeypatch.setattr(permask, "_now", lambda: NOW)
-    assert issues._live_by_issue(conn, {BG: {"state": "working", "sid": SID, "pid": "1"}}) == {iid: "perm"}
     reg = issues.with_perm_asks(conn, sessguard.registry_rows())
     row = tracker.sessions_for(conn, iid)[0]
     assert "권한 요청" in issues._session_row(iid, "t", row, {}, "x", reg=reg)
     conn.execute("UPDATE perm_ask SET seen_at=?", (_at(61),))
     conn.commit()
-    assert issues._live_by_issue(conn, {BG: {"state": "working", "sid": SID, "pid": "1"}}) == {iid: "working"}
+    assert "권한 요청" not in issues._session_row(iid, "t", row, {}, "x", reg=issues.with_perm_asks(conn, sessguard.registry_rows()))
 
 
 def test_a_design_round_stuck_on_a_request_is_not_design_done(conn, monkeypatch):

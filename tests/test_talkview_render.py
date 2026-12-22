@@ -1548,7 +1548,7 @@ def test_temp_talk_has_first_line_fold_and_closed_shape(monkeypatch):
     conn = tracker.connect()
     sec, temp = _sec_issues(conn)
     page = _page(temp, monkeypatch)[1]
-    assert f'<p class="tk-tfirst">{talkview.TEMP_FIRST}</p><div class="sc-body">' in page
+    assert f'<p class="tk-tfirst">{talkview.TEMP_FIRST}</p><div class="sc-body" data-ask="talk">' in page
     assert talkview.TEMP_FIRST == "조수가 작업 중일 때 받은 부탁 하나 — 끝나면 닫힌다"
     fold = page[page.index('<div class="tk-tfold" hidden>'):]
     for w, t in (("idle", "쉬고 있다. 더 시킬 것이 없으면 접는다"), ("wait", "답을 기다린다. 안 시킬 일이면 접는다"),

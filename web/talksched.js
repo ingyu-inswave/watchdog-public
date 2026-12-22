@@ -499,7 +499,7 @@
     });
     return off;
   }
-  /* 이슈 화면의 그릇에 붙인다 — 조각이 갈릴 때마다 부른다(차례별 `wf:swapped`, 만든 순 `mv:rows`, 상태별은 web/issuefind.js 가 직접). 같은
+  /* 이슈 화면의 그릇에 붙인다 — 조각이 갈릴 때마다 부른다(차례별 `wf:swapped`, 만든 순 `mv:rows`). 같은
      그릇이면 그대로 두고, 바뀌었거나 사라졌으면 옛 것을 걷는다 */
   var box = null;
   function bindBox(){
@@ -513,7 +513,6 @@
   function boot(){
     var r = document.getElementById('sessionchat');
     if (r) bindTalk(r);
-    window.WDTalkSched.bindBox = bindBox;
     bindBox();
     document.addEventListener('wf:swapped', bindBox);
     document.addEventListener('mv:rows', bindBox);

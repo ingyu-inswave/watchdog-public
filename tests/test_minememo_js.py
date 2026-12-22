@@ -112,7 +112,7 @@ def _page(lst, *, mine_js=True):
     js = [ui.FEEL_JS, ui.FLOW_JS, ui.SWIPE_JS] + ([ui.MINEMEMO_JS] if mine_js else []) + [ui.KBDBASE_JS, ui.KEYS_JS, ui.SHEET_JS]
     scripts = "".join(f"<script>{s}</script>" for s in js)
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>{ui.CSS}</style>'
-            f'<div class="wf-cols">{lst}{fv.FOLD_OPEN_JS}{fv.WSEG_JS}{fv.DETAIL_SLOT}</div>{_SHELL}{scripts}')
+            f'<div class="wf-cols">{lst}{fv.FOLD_OPEN_JS}{fv.DETAIL_SLOT}</div>{_SHELL}{scripts}')
 
 
 def _data(**more):
@@ -393,5 +393,6 @@ def test_phone_write_sheet(tmp_path):
 
 def test_keytable_r_mentions_mine_tab():
     import keytable
-    row = [r for r in keytable.ROWS if r.keys == ("r",) and r.grp == "찾기와 글 칸"]
+    row = [r for r in keytable.ROWS if r.keys == ("r",) and r.grp == "찾기와 글 칸"
+           and "web/herask.js" not in r.by]          # 「여기서 묻기」 판의 r 은 따로 선 줄이다(#20628)
     assert len(row) == 1 and "내가 할 일 탭에서는 고른 행의 메모" in row[0].more

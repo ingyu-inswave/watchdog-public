@@ -6,7 +6,8 @@
 `settings_page` 가 `context(conn)` 한 벌로 화면을 그리고, 칸마다 `row(ctx, 키)`(`Row`)를 `_field` 에 넘긴다. 팀에 안 이어진 콘솔은
 `context` 가 None 이라 화면에 아무것도 안 는다. 여닫기·판·보내기는 `web/teamset.js` 다.
 
-`POST /settings/team`(폼, 토큰) — `key`, `act`, `value`, `mode`, `confirm`, `undo`:
+`POST /settings/team`(폼, 토큰) — `kind`, `key`, `act`, `value`, `mode`, `confirm`, `undo`. `kind` 가 없거나 `spec` 이면 설정 칸이고 아래 표다.
+`name`·`group`(메뉴·묶음 이름, 이슈 #20622)은 `teamnames_view` 가 받는다(답의 꼴도 다르다).
 
 | act | 하는 일 |
 |---|---|
@@ -245,15 +246,15 @@ def _notes(s):
     return {"*": f"팀원 관제소의 「{s.label}」{teamset_notes._josa(s.label, '이', '가')} {{v}}{{이가}} 된다"}
 
 
-def specs_json(ctx):
+def specs_json(ctx, skip=()):
     """거는 판이 읽는 칸 표(`#team-specs`, 관리자만) — `{키: {"l" 이름, "k" 종류, "o" 보기, "b" 폭, "u" 단위, "f" 공장값, "r" 결과 문장}}`.
-    칸 설명은 그 칸 줄에서 베낀다."""
+    칸 설명은 그 칸 줄에서 베낀다. `skip` 은 화면에 안 세운 칸의 키다(「구동기」 카드, 이슈 #20632)."""
     if ctx is None or not ctx["admin"]:
         return ""
     import settings_page
     out = {}
     for s in defaults.SPECS:
-        if s.kind == "secret":
+        if s.kind == "secret" or s.key in skip:
             continue
         d = {"l": s.label, "k": s.kind, "f": _norm(s, s.default)}
         if s.kind == "bool":
@@ -308,6 +309,9 @@ def handle(form):
     """`POST /settings/team` → `(코드, 답 사전)`. 토큰은 부르는 쪽이 이미 쟀다. 폼은 빈 값까지 읽은 것이다(글 칸의 빈 글도 값이다)."""
     import pace
     import settings_page
+    if (form.get("kind") or [""])[0] not in ("", "spec"):          # 메뉴·묶음 이름(이슈 #20622)
+        import teamnames_view
+        return teamnames_view.handle(form)
     act, user = (form.get("act") or [""])[0], auth.acting_user()
     try:
         s = defaults.spec((form.get("key") or [""])[0])

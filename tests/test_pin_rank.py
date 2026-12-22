@@ -2,10 +2,8 @@
 
 고정하면 고정 구획 끝에 붙고(pin_rank = 지금 최댓값 + 1), 해제하면 NULL 이 된다. 순서는 사람이 끌어 바꿀 때까지
 그대로다. **`_ORDER`·`_QUEUE_ORDER` 에는 넣지 않는다** — 그 정렬은 plan 예측 큐 같은 여러 화면이 함께 쓴다
-(`tracker.set_pinned` docstring 의 계약). 끌기 저장은 두 길이다: 차례별 보기의 `POST /issues/pin-order`, 상태별 목록의
-`/issues/reorder`(rank 를 쓴 뒤 같은 ids 로 `pin_order` 를 한 번 더)."""
-import re
-
+(`tracker.set_pinned` docstring 의 계약). 끌기 저장은 `POST /issues/pin-order` 하나다 — `/issues/reorder`(/plan 예측 큐)는
+고정 차례를 건드리지 않는다."""
 from helpers import LiveConsole, new_issue
 
 import issues
@@ -134,8 +132,6 @@ def test_new_pin_lands_after_legacy_pins():
     conn.close()
     order = [r["id"] for r in sorted(rows, key=tracker.pin_key)]
     assert order[-1] == c and set(order[:2]) == {a, b}
-    html = issues.render_issues_page("tok")
-    assert _live_block(html)[-1] == c
 
 
 def test_pin_order_reuses_the_targets_slots_and_never_touches_unlisted_pins():
@@ -163,70 +159,8 @@ def test_pin_order_gives_null_targets_slots_after_the_max():
 
 # ── issues · console ─────────────────────────────────────────────────────────
 
-def _live_block(html):
-    """상태별 목록의 고정 구획 행 번호 차례."""
-    i = html.index('data-sect="pin"')
-    j = html.index('data-sect="doing"', i)
-    return [int(x) for x in re.findall(r'data-sid="(\d+)"', html[i:j])]
-
-
-def test_status_list_pin_section_follows_pin_rank():
-    conn = _conn()
-    a, b, c = (new_issue(conn, t) for t in ("가", "나", "다"))
-    for i in (a, b, c):
-        tracker.set_pinned(conn, i, 1)
-    tracker.pin_order(conn, [b, c, a])
-    conn.close()
-    html = issues.render_issues_page("tok")
-    assert _live_block(html) == [b, c, a]
-
-
-def test_reorder_carries_pin_order_into_pin_rank():
-    conn = _conn()
-    a, b, c = (new_issue(conn, t) for t in ("가", "나", "다"))
-    tracker.set_pinned(conn, a, 1)
-    tracker.set_pinned(conn, b, 1)
-    conn.close()
-    code, body, _ = issues.handle_reorder({"ids": [f"{b},{a},{c}"], "pin": ["1"]})
-    assert (code, body) == (200, "ok")
-    conn = _conn()
-    assert (_pr(conn, b), _pr(conn, a), _pr(conn, c)) == (1, 2, None)
-    assert tracker.get(conn, b)["rank"] == 1
-    conn.close()
-
-
-def test_drop_into_pin_section_keeps_the_dropped_place():
-    conn = _conn()
-    a, b, c = (new_issue(conn, t) for t in ("가", "나", "다"))
-    tracker.set_pinned(conn, a, 1)
-    tracker.set_pinned(conn, b, 1)
-    conn.close()
-    code, body, _ = issues.handle_reorder({"ids": [f"{a},{c},{b}"], "to": ["pin"], "sid": [str(c)], "pin": ["1"]})
-    assert (code, body) == (200, "ok")
-    conn = _conn()
-    assert tracker.get(conn, c)["pinned"] == 1
-    assert (_pr(conn, a), _pr(conn, c), _pr(conn, b)) == (1, 2, 3)
-    conn.close()
-
-
-def test_drag_out_of_pin_section_unpins_and_clears_rank():
-    """두 상태 매트릭스 — `pin=1` 이 실린 구획 이동 `to=doing` 은 종전대로 핀을 풀고(pin_rank 도 지움), 남은 고정 차례는 그대로."""
-    conn = _conn()
-    a, b = new_issue(conn, "가"), new_issue(conn, "나")
-    tracker.set_pinned(conn, a, 1)
-    tracker.set_pinned(conn, b, 1)
-    conn.close()
-    code, body, _ = issues.handle_reorder({"ids": [f"{a},{b}"], "to": ["doing"], "sid": [str(b)], "pin": ["1"]})
-    assert (code, body) == (200, "ok")
-    conn = _conn()
-    rb = tracker.get(conn, b)
-    assert (rb["pinned"], rb["pin_rank"], rb["state"]) == (0, None, "doing")
-    assert (tracker.get(conn, a)["pinned"], _pr(conn, a)) == (1, 1)
-    conn.close()
-
-
 def test_reorder_without_pin_flag_leaves_pin_rank_alone():
-    """`/plan` 예측 큐도 `/issues/reorder` 를 쓴다 — 거기서 끈 순서가 고정 차례를 바꾸면 안 된다(`pin=1` 은 상태별 목록만)."""
+    """`/plan` 예측 큐도 `/issues/reorder` 를 쓴다 — 거기서 끈 순서가 고정 차례를 바꾸면 안 된다(고정 끌기는 `pin-order` 만)."""
     conn = _conn()
     a, b, c = (new_issue(conn, t) for t in ("가", "나", "다"))
     tracker.set_pinned(conn, a, 1)
@@ -236,20 +170,6 @@ def test_reorder_without_pin_flag_leaves_pin_rank_alone():
     conn = _conn()
     assert (_pr(conn, a), _pr(conn, b)) == (1, 2) and tracker.get(conn, c)["rank"] == 1
     conn.close()
-
-
-def test_only_status_list_container_carries_pin_order():
-    import plan
-    conn = _conn()
-    a = new_issue(conn, "가")
-    tracker.set_pinned(conn, a, 1)
-    conn.close()
-    html = issues.render_issues_page("tok")
-    assert re.search(r'<div class="rows" data-reorder="1" data-token="tok" data-pin-carry>', html)
-    page = plan.render_page("tok")
-    assert "data-reorder=" in page and "data-pin-carry" not in page        # 예측 큐는 고정 차례를 옮기지 않는다
-    js = open(issues.__file__.rsplit("/", 1)[0] + "/web/reorder.js", encoding="utf-8").read()
-    assert "data-pin-carry" in js and "'&pin=1'" in js
 
 
 def test_chain_unpin_from_sheet_unpins_every_pinned_member():

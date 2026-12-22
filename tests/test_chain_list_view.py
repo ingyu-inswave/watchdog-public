@@ -7,7 +7,7 @@
 - 묶음 넷·요약 줄·알약·시각·「사슬 #…」 규칙(D5·D9·D13·R5·R7·I7)
 - 빈 상태(I8)·세션 모름(`UNKNOWN_LINE`)·판정 실패(I1·I6)
 - 라우팅 — `view=chains` 는 다른 거르기 쿼리를 무시하고, 모르는 `view` 는 상태별 보기 그대로(I15). 조각 상태 코드
-- 계보 카드 착지 자리 `id="lineage"`(D10·I11)
+- 관계 칸 착지 자리 `id="lineage"`(D10·I11)
 시각은 지금에서 거꾸로 센다(절대 날짜 금지)."""
 import datetime
 import html as htmllib
@@ -16,10 +16,12 @@ import re
 import pytest
 from helpers import LiveConsole, inline_assets
 
+import auth
 import chain_cli
 import chain_state
 import chain_view
 import flow_view
+import issue_rel
 import issues
 import tracker
 
@@ -194,7 +196,7 @@ def test_zero_buckets_are_dropped_but_broken_zero_stays(conn):
 def test_empty_state(conn):
     h = _frag(conn)
     assert chain_cli.format_list(chain_state.open_chains(conn, live=set())) == chain_cli.EMPTY_LIST
-    assert chain_cli.EMPTY_LIST in h and "차례별 보기로" in h and 'href="/issues"' in h
+    assert chain_cli.EMPTY_LIST in h and "작업으로 가기" in h and 'href="/issues?t=work"' in h
     assert "15:50 기준" in h and "새로고침" in h
     assert 'class="cl-sum"' not in h and "터미널 watchdog chain" not in h and "cl-g" not in h
     assert _lines(h) == []
@@ -261,12 +263,14 @@ def test_fragment_has_a_single_root_element(conn):
 
 # ---------------------------------------------------------------- 보기 칩·라우팅
 
-def test_chains_toolbar_has_no_pressed_segment_and_a_menu_way_in():
-    # 사슬은 나눔 단추가 아니라 ⋯ 「사슬 보기」로 들어온다(이슈 #2344 판단 9·47) — 사슬 보기에서는 아무 칸도 눌린 채가 아니다.
-    # 나눔 단추는 차례별 · 만든 순(판 2) · 상태별 셋이다
+def test_chains_page_has_a_lit_tab_at_the_end_and_a_menu_way_in():
+    # 사슬은 탭이 아니라 ⋯ 「사슬 보기」로 들어온다(이슈 #2344 판단 9·47) — 연 동안만 탭 줄 끝에 켜진 「사슬」이 선다(이슈 #20619)
     h = flow_view.toolbar("chains")
-    assert re.findall(r'<a class="chip" href="([^"]+)"', h) == ["/issues", "/issues?view=made", "/issues?view=list"]
-    assert "chip on" not in h and "data-tabs" in h
+    assert "wf-seg" not in h and "data-wd-filter" not in h
+    page = chain_view.render_page()
+    tabs = re.findall(r'<a role="tab" aria-selected="(\w+)"[^>]*>([^<]+)', page)
+    assert [n.strip() for _s, n in tabs] == ["작업", "내가 할 일", "끝남", "만든 순", "스카이라인", "사슬"]
+    assert [n.strip() for sel, n in tabs if sel == "true"] == ["사슬"]
     assert f'<a class="mi" href="{chain_view.CHAINS_HREF}">사슬 보기</a>' in flow_view.toolbar("turn")
 
 
@@ -289,13 +293,11 @@ def test_routes(conn, monkeypatch):
         for extra in ("&state=open", "&tag=x&kind=task", "&q=%23" + str(a), "&project=p&owner=o"):
             s2, body2 = c.get("/issues?view=chains" + extra)
             assert s2 == 200 and flow_view.toolbar("chains") in body2, extra
-        # 모르는 view 는 지금처럼 상태별 보기
-        s, body = c.get("/issues?view=nope")
-        assert s == 200 and flow_view.toolbar("list") in body
-        s, body = c.get("/issues?view=list")
-        assert s == 200 and flow_view.toolbar("list") in body
+        # 모르는 view 와 없앤 상태별은 작업 목록으로 간다(이슈 #20619)
+        for old in ("nope", "list"):
+            assert c.get_raw(f"/issues?view={old}")[:2] == (302, "/issues?t=work")
         s, body = c.get("/issues")
-        assert s == 200 and flow_view.toolbar("turn") in body
+        assert s == 200 and flow_view.toolbar("turn", layout_btn=flow_view.layout_button(auth.page_token(), "state")) in body
         # 조각
         s, frag = c.get("/issues/chains")
         assert s == 200 and frag.startswith('<div class="cl"') and "<title>" not in frag
@@ -317,13 +319,13 @@ def test_fragment_failure_is_still_200(conn, monkeypatch):
     assert s == 200 and "사슬을 읽지 못했다" in frag and "깨짐" in frag
 
 
-# ---------------------------------------------------------------- 계보 카드 착지 자리
+# ---------------------------------------------------------------- 관계 칸 착지 자리
 
-def test_lineage_card_has_the_anchor(conn):
+def test_relation_box_has_the_anchor(conn):
     a = _issue(conn, "설계")
     row = tracker.get(conn, a)
-    card = issues._lineage_card("TOK", row, [row], followup=False)
-    assert card.startswith('<div class="card" id="lineage">')
+    card = issue_rel.render("TOK", row, "/issues", chain=[row])
+    assert card.startswith('<section class="card isec rel" id="lineage"')
 
 
 def test_issue_detail_page_carries_the_anchor_and_landing_script(conn, monkeypatch):
@@ -332,7 +334,7 @@ def test_issue_detail_page_carries_the_anchor_and_landing_script(conn, monkeypat
     with LiveConsole() as c:
         s, body = c.get(f"/issues/{a}")
     assert s == 200 and body.count('id="lineage"') == 1
-    assert "location.hash!=='#lineage'" in inline_assets(body)
+    assert "h==='#lineage'" in inline_assets(body)
 
 
 def test_chips_share_one_address():

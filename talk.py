@@ -258,9 +258,12 @@ def cache_path(src):
 
 def sources():
     """훑을 전사 파일 목록(절대경로, 정렬). 캐시 자리를 못 잡는 꼴은 뺀다."""
+    import herask_db                                    # 늦게 — 이 모듈은 평소 트래커를 안 싣는다
+    # 「여기서 묻기」의 기록에는 읽던 글 전문이 든다 — 검색에 들어가면 두는 날이 지나도 캐시에 남는다(이슈 #20628)
+    skip = os.path.basename(herask_db.transcript_dir())
     out = []
     for root, dirs, files in os.walk(PROJECTS_DIR):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != skip]
         for name in files:
             if not name.endswith(".jsonl"):
                 continue

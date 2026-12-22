@@ -123,8 +123,8 @@ def test_menu_ver_follows_first_tier(monkeypatch):
     import hashlib
     monkeypatch.setattr(ui, "_MINE", ("/issues", "/merge"))
     a = ui.menu_ver()
-    # 다시 누르기 설정(이슈 #20564)이 판에 든다 — 바꾸면 열린 껍데기가 하단 줄을 다시 받는다
-    assert a == hashlib.sha256(("\n".join(ui.first_tier()) + "\nretap=" + ui.nav_retap()).encode()).hexdigest()[:8]
+    # 다시 누르기 설정(이슈 #20564)과 「검색」 칸 설정(이슈 #20619)이 판에 든다 — 바꾸면 열린 껍데기가 하단 줄을 다시 받는다
+    assert a == hashlib.sha256(("\n".join(ui.first_tier()) + "\nretap=" + ui.nav_retap() + "\nfind=" + ui.nav_find()).encode()).hexdigest()[:8]
     monkeypatch.setattr(ui, "_MINE", ("/merge", "/issues"))
     assert ui.menu_ver() != a and len(ui.menu_ver()) == 8
 
@@ -255,13 +255,27 @@ def test_stage_css_folds_bottom_row_on_kbd():
     rules = re.findall(r"([^{}]*)\{([^{}]*)\}", css)
     hide = [sel for sel, body in rules if "sg-kbd" in sel and re.search(r"display\s*:\s*none", body)]
     sels = ",".join(hide)
-    assert re.search(r"body\.stage-shell\.sg-kbd\s*>\s*nav:not\(\.sg-faces\)", sels), hide
+    # 찾기 칸에 커서가 있으면(`findon`, 이슈 #20619) 하단 줄은 「검색」 칸만 남은 띠라 감추지 않고 칸 자리가 그 위까지다
+    assert re.search(r"body\.stage-shell\.sg-kbd:not\(\.findon\)\s*>\s*nav:not\(\.sg-faces\)", sels), hide
+    assert any(sel.strip() == "body.stage-shell.sg-kbd.findon #sg-slots" and body.strip() == "bottom:45px" for sel, body in rules), rules
     assert re.search(r"body\.stage-shell\.sg-kbd\s*>\s*a\.secbtn", sels), hide
     assert any("sg-kbd" in sel and "#sg-slots" in sel and re.search(r"bottom\s*:\s*0(px)?\s*(;|$)", body.strip())
                for sel, body in rules), rules
     # 알림 줄도 하단 줄 없는 자리(바닥 16px + safe-area)로 — 하단 줄 위 자리(56 + 16)에 떠 있지 않게
     assert any("sg-kbd" in sel and "#sg-note" in sel and re.search(r"bottom\s*:\s*calc\(\s*16px\s*\+\s*env\(safe-area-inset-bottom\)\s*\)", body)
                for sel, body in rules), rules
+
+
+def test_stage_css_folds_bottom_row_on_here():
+    """여기서 묻기 판이 열리면(`body.sg-here`, 이슈 #20628) 자판과 같은 꼴로 접는다. 표지는 따로다 — 한쪽을 떼어도 다른 쪽이 서 있으면 접힌 채다.
+    하단 「검색」이 화면 필터를 잡은 동안(`findon`, 이슈 #20619)은 자판만 하단 줄을 띠로 남기니 그 몫은 견주지 않는다."""
+    css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "stage.css"), encoding="utf-8").read()
+    rules = re.findall(r"([^{}]*)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", css, flags=re.S))
+
+    def of(mark):
+        return sorted((x.strip().replace(mark, "@").replace(":not(.findon)", ""), re.sub(r"\s", "", body))
+                      for sel, body in rules for x in sel.split(",") if mark in x and mark + ".findon" not in x)
+    assert of("sg-here") and of("sg-here") == of("sg-kbd")
 
 
 def test_stage_css_hides_pane_secbtn():

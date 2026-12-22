@@ -610,13 +610,13 @@ def fired(desk, monkeypatch):
     return out
 
 
-@pytest.mark.parametrize("how", ["verdict", "launch"])
+@pytest.mark.parametrize("how", ["give", "launch"])
 def test_a_person_can_still_start_a_received_request(desk, monkeypatch, fired, how):
-    """담당자가 판정 칸 「클로드」나 「띄우기」를 누르면 뜬다."""
+    """담당자가 맡길 거리의 「맡기기」나 「띄우기」를 누르면 뜬다."""
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
     with LiveConsole() as c:
-        if how == "verdict":
-            c.post(f"/issues/{REQ}/verdict", {"token": "tok", "verdict": "claude", "back": "/issues"})
+        if how == "give":
+            c.post(f"/delegate/give/{REQ}", {"token": "tok"})
         else:
             c.post(f"/issues/{REQ}/session", {"token": "tok", "fmt": "json"})
     assert fired == [f"i{REQ}x1"]

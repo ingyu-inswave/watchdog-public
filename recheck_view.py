@@ -226,7 +226,6 @@ def handle_post(iid, form):
 # ── 입구(작업 6) — 행 메뉴·판·시트·정보 면이 같은 창을 연다(판단 13·14) ────────────────────────────────────────────────
 
 MENU_WHY = "그날 「내 차례」에 선다"
-ARCHIVE_WHY = "그날 알림 없이 「대기」로"
 DONE_LABEL, AGAIN_LABEL = "완료로", "날짜 다시 잡기"
 
 
@@ -295,20 +294,3 @@ def settings_row(row, *, today, back=""):
     return (f'<div class="kvr rc-krow"><span class="k">{TITLE}</span><span class="v"><span class="none">없음</span></span>'
             f'<a class="btn sm ghost" data-resv href="{ui.esc(ui.addr(href(iid, back or f"/issues/{iid}")))}">'
             f'{ui.icon("flag")} 날짜 잡기</a></div>')
-
-
-def status_pill(r, today):
-    """상태별 보기의 보관 알약 자리 — 돌아온 다시 챙길 날 호박 `챙길 차례 8일 지남`, 앞날 다시 챙길 날 강조 `12-14(월) 내 차례로` 뒤에
-    ` · 글 · 14일째`, 앞날 그냥 보관 `12-15(화) 대기로` 뒤에 ` · 보관`. 돌아온 그냥 보관과 날짜 없음은 None(부르는 쪽 그대로)."""
-    at = r.get("archived_until") or ""
-    if not at:
-        return None
-    rc = recheck.due(r, today)
-    if rc:
-        return ui.pill("warn", f"챙길 차례 {recheck.late_word(rc)}", ic="flag")
-    if at <= today:
-        return None
-    tail = recheck.park_text(r, today)
-    lead, _sep, rest = tail.partition(" · ")
-    pill = ui.pill("acc", lead, ic="flag") if recheck.on(r) else ui.pill("idle", lead, ic="inventory_2")
-    return pill + (f" · {ui.esc(rest)}" if rest else "")

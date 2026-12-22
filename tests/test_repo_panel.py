@@ -9,7 +9,6 @@ import auth
 import config
 import defaults
 import flow_view as fv
-import issues
 import made_view as mv
 import people
 import repo_panel
@@ -196,8 +195,9 @@ def test_key_none_이_길_끝까지_받아진다(neutral):
     iid = issue(w, "bug")
     with LiveConsole() as c:
         st, body, _loc = post(c, iid, {"key": repos.NO_REPO, "where": "sort"})
-        assert (st, body) == (200, {"ok": True, "changed": True, "prev": "", "key": "none",
-                                    "toast": f"#{iid} 저장소를 저장소 없음으로 바꿨다. 새로 띄우는 세션부터다"})
+        said = f"#{iid} 저장소를 저장소 없음으로 바꿨다. 새로 띄우는 세션부터다"
+        assert (st, body) == (200, {"ok": True, "changed": True, "prev": "", "key": "none", "toast": said, "said": said,
+                                    "undo": {"key": "", "undo": "1", "was": "none"}})
         assert tags(w, iid) == "bug,repo:none" and repos.issue_tag_repo(w, iid) == "none"
         assert picked_logs(w, iid) == ["[저장소] 안 정함 → 저장소 없음 — 안 정함 칸에서 골랐다"]
         assert post(c, iid, {"key": "", "undo": "1", "where": "sort"})[1]["toast"] == f"#{iid} 저장소를 안 정함으로 되돌렸다"
@@ -218,7 +218,8 @@ def test_key_none_은_팀_이슈에서_거절된다(team):
     team.execute("INSERT INTO issue(id,title,size,tags,parent_id,created,updated) VALUES(160,'팀 정리','S','',NULL,'t','t')")
     team.commit()
     code, body = repo_pick.handle_post(160, {"key": [repos.NO_REPO], "where": ["sort"]})
-    assert code == 409 and body == {"ok": False, "toast": f"{repos.TEAM_ONLY}. 아무것도 바꾸지 않았다"} and tags(team, 160) == ""
+    said = f"{repos.TEAM_ONLY}. 아무것도 바꾸지 않았다"
+    assert code == 409 and body == {"ok": False, "toast": said, "said": said} and tags(team, 160) == ""
 
 
 def test_key_none_은_저장소_없음에서_세션을_못_띄우면_거절한다(w, tmp_path, monkeypatch):
@@ -242,16 +243,15 @@ def _order(html):
     return [html.find(x) for x in (ui.REPOPICK_JS, ui.REPOPANEL_JS)]
 
 
-def test_이슈_목록_세_보기가_고르는_판_스크립트를_저장_길_뒤에_싣는다(lists):
-    pages = {"flow": fv.render_page("T"), "made": mv.render_page({}, today="2026-12-04", token="T"),
-             "state": issues.render_issues_page("T")}
+def test_이슈_목록_두_보기가_고르는_판_스크립트를_저장_길_뒤에_싣는다(lists):
+    pages = {"flow": fv.render_page("T"), "made": mv.render_page({}, today="2026-12-04", token="T")}
     for name, h in pages.items():
         a, b = _order(h)
         assert 0 <= a < b, name                                                    # 저장 길(`wdParts.post`)이 먼저
         assert ui.REPOPICK_CSS_URL in h, name                                      # 판 스타일은 `repopick.css`(새 이슈 판 접이와 같은 자산)
-    # 알림 엔진: 차례별은 인라인(이미 서 있다), 만든 순·상태별은 내용주소 자산으로 잇는다
+    # 알림 엔진: 차례별은 인라인(이미 서 있다), 만든 순은 내용주소 자산으로 잇는다
     assert f'<script src="{ui.SWIPE_JS_URL}">' not in pages["flow"] and pages["flow"].count(f"<script>{ui.SWIPE_JS}</script>") == 1
-    assert all(f'<script src="{ui.SWIPE_JS_URL}"></script>' in pages[k] for k in ("made", "state"))
+    assert f'<script src="{ui.SWIPE_JS_URL}"></script>' in pages["made"]
     assert "wf-row" in pages["flow"] or "data-repo-pick" in pages["flow"]
 
 

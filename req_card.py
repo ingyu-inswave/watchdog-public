@@ -1,4 +1,5 @@
-"""이슈 상세의 요건 카드(이슈 #1556) — 요건 카드, 달린 이슈 카드, 지정 제안 줄, 계보 카드 입구, 칩 줄 「요건」 칩.
+"""이슈 상세 「관계」 칸의 요건 몫(이슈 #1556, 자리는 #20621 판 3 작업 7) — 요건 이슈의 접이 속, 요건 변경·해제 폼, 지정 제안 줄, 지정·달기 폼과
+요건 줄 오른쪽 글(`word`). 칸 자체와 줄은 `issue_rel` 이 그린다.
 
 재료는 `requirement.card_data` 가 만들고 여기서는 그리기만 한다. 모양의 계약은 승인된 시안 r2
 (`specs/2026-11-08-requirement-card-mockups/decisions.md`)의 판단 표다 — 화면 이름(요건·요청자·받는 사람·받는 사람 물음·
@@ -8,7 +9,7 @@
 셸 한 줄 알림을 띄운다). `web/req_card.js` 가 있으면 `fmt=json` 으로 가로채 10초 되돌리기 알림을 단다. 알림 글은
 `toast_text` 한 곳이 낸다(PRG 와 JSON 이 같은 글을 쓴다).
 
-카드의 링크는 인자 없는 평범한 GET 이다 — 연 것을 검토로 적지 않는다(판단 U5)."""
+링크는 인자 없는 평범한 GET 이다 — 연 것을 검토로 적지 않는다(판단 U5)."""
 import re
 
 import requirement
@@ -109,7 +110,7 @@ def _pill(k):
     import issues                               # issues 가 이 모듈을 import 한다 — 순환을 부를 때로 미룬다
     if k.get("word") == workspan.PILL_CLOSED_PENDING:        # 닫혔는데 일이 안 끝난 처음 이슈는 초록 「완료」가 아니다(이슈 #20134 판단 44·50)
         return ui.pill("idle", k["word"])
-    return issues._pill_for({"state": k["status"]}, k.get("word"))  # 같은 열 계보 카드와 같은 알약(판단 25), 예약은 「예약 12-13」
+    return issues._pill_for({"state": k["status"]}, k.get("word"))  # 「이 일 전체」의 줄과 같은 알약(판단 25), 예약은 「예약 12-13」
 
 
 def _datalist(list_id, reqs):
@@ -122,7 +123,7 @@ def _num_field(label, list_id):
             f'<input type="text" name="req" inputmode="numeric" list="{list_id}" autocomplete="off" required></label>')
 
 
-# ── 요건 카드 ──────────────────────────────────────────────────────────────────────────
+# ── 요건 이슈의 접이 속 ──────────────────────────────────────────────────────────────────────────
 
 def _who_block(token, d, back):
     """요청자·받는 사람 두 줄과 함께 고치는 접이 하나(판단 4·42). 폼의 `set` 이름 둘이 「두 칸 다 실었다」는 표식이라
@@ -320,8 +321,8 @@ def _head_counts(d):
     return '<span class="rq-cnt">' + " · ".join(bits) + '</span>'
 
 
-def requirement_card(token, d, back):
-    """요건 카드(판단 2~12·27~33·36·41·42) — 사람 두 줄, 받는 사람 물음, 달린 이슈, 회차, 경과 한눈에 보기, 요건 내리기.
+def requirement_body(token, d, back):
+    """요건 이슈의 요건 줄을 펴면 서는 속(판단 2~12·27~33·36·41·42) — 사람 두 줄, 받는 사람 물음, 달린 이슈, 회차, 경과 한눈에 보기, 요건 내리기.
 
     경과 한눈에 보기는 링크가 아니라 CLI 이름이다 — `GET /api/issues/<id>/req-digest` 는 헤더 토큰만 받아 브라우저 쿠키로는
     403 이다(구현자 몫 「묶어 읽기 링크」, `tests/test_req_card.py` 가 잰다)."""
@@ -331,8 +332,7 @@ def requirement_card(token, d, back):
                    f'<p class="rq-hint">이 이슈를 일반 이슈로 되돌리고 달린 이슈 {n}건을 모두 해제한다. 이슈와 기록, 리포트는 '
                    '그대로다. 다시 지정하면 후속과 세션이 만든 이슈가 다시 달린다.</p>'
                    '<div class="rq-btns">' + _btn("요건 내리기") + '</div>')
-    return ('<div class="card rq" id="req">'
-            f'<div class="card-head"><span class="card-title">{ui.icon("assignment")} 요건</span>{_head_counts(d)}</div>'
+    return (f'<div class="rq">{_head_counts(d)}'
             + _who_block(token, d, back) + _questions_block(d) + _issues_block(d) + _rounds_block(d)
             + '<div class="rq-foot">'
               f'<p class="rq-cli"{ui.tip("관제소 CLI 로 연다 — 달린 이슈를 만든 순서대로 평문 한 장")}>'
@@ -341,44 +341,35 @@ def requirement_card(token, d, back):
               '</div></div>')
 
 
-# ── 달린 이슈 카드 ───────────────────────────────────────────────────────────────────────
+# ── 요건 줄의 글과 달린 이슈의 폼 ───────────────────────────────────────────────────────
 
-def attached_card(token, iid, d, back, open_reqs):
-    """달린 이슈 상세의 작은 카드(판단 13·15·38·39·41) — 요건 번호·제목 링크, 사람 한 줄, 물음 줄, 「요건 해제 · 요건 변경」."""
-    rid = d["req_id"]
-    st, qf = d["questions_state"], d["questions_from"]
-    if st == "ok":
-        # 물음이 다른 이슈의 점검이면 그 번호를 끝에 단다 — 없으면 제 점검으로 읽힌다(#1975 판단 58)
-        other = (f' · <a href="{ui.url(_issue_path(qf["issue"]))}">#{int(qf["issue"])}</a>'
-                 if int(qf["issue"]) != int(iid) else "")
-        lead = (f'받는 사람 물음 <a href="{ui.url(_issue_path(rid, "#req"))}">{len(d["questions"])}개</a>'
-                if d["questions"] else f'<a href="{ui.url(_issue_path(rid, "#req"))}">새 받는 사람 물음 없음</a>')
-        qline = (f'<p class="rq-note">{lead} · {STAGE_LABEL[qf["stage"]]} '
-                 f'{ui.esc(ui.fmt_dt(qf["at"]))}{other}</p>')
-    elif st == "broken":
-        qline = (f'<p class="rq-note rq-warn">{ui.icon("warning")} 받는 사람 물음을 읽지 못했다 — '
-                 f'<a href="{ui.url(_issue_path(rid, "#req"))}">요건 카드</a></p>')
-    else:
-        qline = '<p class="rq-note">받는 사람 점검 아직 없음</p>'
+def word(d):
+    """요건 줄 오른쪽 글과 경고인가 — 「물음 10」·「물음 못 읽음」·「점검 전」."""
+    st = d["questions_state"]
+    return (f'물음 {len(d["questions"])}', False) if st == "ok" else ("물음 못 읽음", True) if st == "broken" else ("점검 전", False)
+
+
+def about(d):
+    """요건 줄 툴팁의 뒤 글 — 요청자와 받는 사람, 단 이슈 수, 물음을 낸 점검과 그 때. 자세한 글은 요건 이슈의 화면이 든다."""
+    qf = d["questions_from"]
+    m = re.fullmatch(r"\s*(.+?)\s*<[^<>]+>\s*", d["requester"] or "")
+    return " · ".join(x for x in (
+        f'요청자 {m.group(1) if m else (d["requester"] or "").strip() or "비어 있음"}', f'받는 사람 {d["recipient"].strip() or "비어 있음"}',
+        f'단 이슈 {len(d["issues"])} · 열린 {d["open_count"]}',
+        f'{STAGE_LABEL[qf["stage"]]} {ui.fmt_dt(qf["at"])} #{int(qf["issue"])}' if qf else "받는 사람 점검 아직 없음") if x)
+
+
+def move_forms(token, iid, d, back, open_reqs):
+    """달린 이슈의 「요건 변경 · 해제」(판단 13·15·38·39) — 「관계 고치기」 안에 선다."""
     list_id = f"rq-open-{int(iid)}"
-    others = [r for r in open_reqs if r["id"] != rid][:_open_limit()]
-    move = _form(token, iid, "attach", back,
-                 _num_field("바꿀 요건 번호", list_id) + _datalist(list_id, others)
-                 + '<p class="rq-hint">이 이슈만 옮긴다. 이미 달린 후속은 지금 요건에 남는다.</p>'
-                 + '<div class="rq-btns">' + _btn("요건 변경") + '</div>')
-    detach = _form(token, iid, "detach", back,
-                   '<p class="rq-hint">해제하면 이 이슈만 빠진다. 이미 달린 후속은 그대로이고, 해제한 뒤 새로 생기는 후속은 '
-                   '요건에 안 달린다.</p><div class="rq-btns">' + _btn("요건 해제") + '</div>')
-    return ('<div class="card rq" id="req">'
-            f'<div class="card-head"><span class="card-title">{ui.icon("assignment")} 요건</span>'
-            f'<span class="rq-cnt">이슈 {len(d["issues"])} · 열린 {d["open_count"]}</span></div>'
-            f'<a class="rq-reqlink" href="{ui.url(_issue_path(rid, "#req"))}"><span class="no">#{int(rid)}</span>'
-            f'<span class="tx">{ui.esc(d["req_title"])}</span></a>'
-            f'<p class="rq-note">요청자 {who_name(d["requester"])} · 받는 사람 '
-            f'{ui.esc(d["recipient"]) if d["recipient"].strip() else _none()}</p>'
-            + qline
-            + f'<details class="rq-fold rq-move"><summary>요건 해제 · 요건 변경</summary>{move}{detach}</details>'
-            '</div>')
+    others = [r for r in open_reqs if r["id"] != d["req_id"]][:_open_limit()]
+    return (_form(token, iid, "attach", back,
+                  _num_field("바꿀 요건 번호", list_id) + _datalist(list_id, others)
+                  + '<p class="rq-hint">이 이슈만 옮긴다. 이미 달린 후속은 지금 요건에 남는다.</p>'
+                  + '<div class="rq-btns">' + _btn("요건 변경") + '</div>')
+            + _form(token, iid, "detach", back,
+                    '<p class="rq-hint">해제하면 이 이슈만 빠진다. 이미 달린 후속은 그대로이고, 해제한 뒤 새로 생기는 후속은 '
+                    '요건에 안 달린다.</p><div class="rq-btns">' + _btn("요건 해제") + '</div>'))
 
 
 def _open_limit():
@@ -386,7 +377,7 @@ def _open_limit():
     return requirement.OPEN_LIMIT
 
 
-# ── 지정 제안 줄과 계보 카드 입구 ────────────────────────────────────────────────────────
+# ── 지정 제안 줄과 지정·달기 폼 ────────────────────────────────────────────────────────
 
 def suggest_line(token, iid, d, back):
     """지정 제안 한 줄(판단 16·34·35) — 닫기 없음, 확인 창 없음, 아무것도 막지 않는다."""
@@ -405,11 +396,11 @@ def suggest_line(token, iid, d, back):
                  cls="rq-line")
 
 
-def lineage_entry(token, iid, back, open_reqs, promote=True):
-    """계보 카드 안 접이(판단 17) — 카드가 없는 이슈(요건도 달린 이슈도 아니고 제안도 안 뜨는 이슈)의 지정·달기 입구.
+def entry_forms(token, iid, back, open_reqs, promote=True):
+    """요건 없는 이슈의 지정·달기 폼(판단 17) — 「관계 고치기」 안에 선다.
 
     제안 줄이 선 이슈는 `promote=False` 로 부른다 — 달기만 싣는다. 「요건으로 지정」은 제안 줄에 이미 있어 두 벌이
-    되면 안 되고, 달기 입구는 알림 밖 복구 길(판단 14)이라 빠지면 안 된다(해제한 뿌리가 곧 제안 줄로 바뀐다)."""
+    되면 안 되고, 달기는 알림 밖 복구 길(판단 14)이라 빠지면 안 된다(해제한 뿌리가 곧 제안 줄로 바뀐다)."""
     list_id = f"rq-open-l{int(iid)}"
     promote_form = _form(token, iid, "promote", back,
                          '<p class="rq-hint">이 이슈를 요건으로 지정한다. 후속과 이 이슈에서 일한 세션이 만든 이슈가 함께 달린다'
@@ -417,34 +408,4 @@ def lineage_entry(token, iid, back, open_reqs, promote=True):
     attach = _form(token, iid, "attach", back,
                    _num_field("달 요건 번호", list_id) + _datalist(list_id, open_reqs[:_open_limit()])
                    + '<div class="rq-btns">' + _btn("달기") + '</div>')
-    if not promote:
-        return (f'<details class="fold-inline rq-entry"><summary>{ui.icon("assignment")} 요건에 달기</summary>'
-                f'{attach}</details>')
-    return (f'<details class="fold-inline rq-entry"><summary>{ui.icon("assignment")} 요건으로 지정 · 요건에 달기</summary>'
-            f'{promote_form}{attach}</details>')
-
-
-def side_top(token, iid, d, back, open_reqs):
-    """사이드 열 맨 위(판단 1) — 요건 카드, 달린 이슈 카드, 제안 줄 가운데 하나. 해당 없으면 빈 글."""
-    if d is None:
-        return ""
-    if d["kind"] == "requirement":
-        return requirement_card(token, d, back)
-    if d["kind"] == "attached":
-        return attached_card(token, iid, d, back, open_reqs)
-    return suggest_line(token, iid, d, back)
-
-
-def chip(d):
-    """머리 표지 줄(`.id-marks`, 이슈 #2309)의 「요건」 칩(판단 2·40) — 카드(`#req`)로 간다. 카드가 옆에 서는 1000px 이상에서는 숨는다."""
-    if d is None or d["kind"] not in ("requirement", "attached"):
-        return ""
-    if d["kind"] == "attached":
-        text = f'#{int(d["req_id"])}'
-    elif d["questions_state"] == "ok":
-        text = f'물음 {len(d["questions"])}'
-    elif d["questions_state"] == "broken":
-        text = "물음 못 읽음"
-    else:
-        text = f'이슈 {len(d["issues"])}'
-    return f'<a class="ichip rq-chip" href="#req">{ui.icon("assignment")}<span class="k">요건</span> {ui.esc(text)}</a>'
+    return (promote_form if promote else "") + attach

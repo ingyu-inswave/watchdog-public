@@ -4,7 +4,7 @@
 줄 글은 `chain_cli` 의 `head_item`·`chain_span`·`list_line` 을 함께 부른다 — `watchdog chain`(번호 없이)과 다른 말을 할
 길이 없다. 줄마다 `data-line` 에 CLI 줄 글을 그대로 실어 시험이 줄마다 대조한다.
 
-- `render_page(token)` — `GET /issues?view=chains` 쪽. 보기 칩과 조각 자리(`ui.frag`)만 그린다(D12 — 첫 글자 빨리).
+- `render_page(token)` — `GET /issues?view=chains` 쪽. 도구줄과 조각 자리(`ui.frag`)만 그린다(D12 — 첫 글자 빨리).
 - `render_fragment()` — `GET /issues/chains` 조각. 캐시·자동 갱신 없음 — 부를 때마다 `open_chains` 를 돈다(캐시가 있으면
   다시 띄운 사슬이 끊김으로 남아 CLI 와 어긋난다). 판정이 실패해도 200 + 실패 상자다(`web/frag.js` 는 200 이 아니면
   자리를 바꾸지 않는다). 루트 원소는 하나다(`frag.js` 는 첫 원소만 끼운다).
@@ -30,10 +30,10 @@ FRAG_TITLE = "열린 사슬"
 BUCKETS = ((0, "멈춤", "bad"), (1, "결정 기다림", "warn"), (2, "띄울 차례·대기", "idle"), (3, "그 밖", "idle"))
 REST_RANK = 3
 MIXED_RANKS = (0, REST_RANK)            # 갈래가 섞여 줄마다 알약을 다는 묶음
-GUIDE = "터미널 watchdog chain 과 같은 판정, 같은 순서다. 줄을 누르면 그 이슈의 계보 카드로 간다."
+GUIDE = "터미널 watchdog chain 과 같은 판정, 같은 순서다. 줄을 누르면 그 이슈의 관계 칸으로 간다."
 FAIL_TITLE = "사슬을 읽지 못했다"
 FAIL_WHY = "GET /api/chains 와 같은 함수(chain_state.open_chains)가 실패했다"
-TO_FLOW = "차례별 보기로"
+TO_FLOW = "작업으로 가기"
 _UNSET = chain_state._UNSET
 
 
@@ -83,13 +83,13 @@ def _at_line(at):
 
 def render_list(chains, *, at, live_unknown=False):
     """판정 결과 → 조각 HTML(루트 `div.cl` 하나). `at` 은 판정을 마친 시각(datetime) — 「HH:MM 기준」.
-    빈 상태(I8)는 기준 시각·세션 모름 줄·`EMPTY_LIST`·「차례별 보기로」만 — 요약 줄·안내 줄·묶음 머리는 없다."""
+    빈 상태(I8)는 기준 시각·세션 모름 줄·`EMPTY_LIST`·「작업으로 가기」만 — 요약 줄·안내 줄·묶음 머리는 없다."""
     rs = rows(chains)
     unknown = f'<p class="meta cl-unknown">{ui.esc(chain_state.UNKNOWN_LINE)}</p>' if live_unknown else ""
     if not rs:
         return (f'<div class="cl" aria-label="{FRAG_TITLE}"><p class="cl-sum cl-only-at">{_at_line(at)}</p>{unknown}'
                 f'<div class="card cl-empty"><p>{ui.esc(chain_cli.EMPTY_LIST)}</p>'
-                f'<a class="btn sm ghost" href="{ui.addr("/issues")}">{TO_FLOW}</a></div></div>')
+                f'<a class="btn sm ghost" href="{ui.addr("/issues?t=work")}">{TO_FLOW}</a></div></div>')
     count = {b: sum(1 for r in rs if r["rank"] == b) for b, _n, _t in BUCKETS}
     items = [f'<span class="it">열린 사슬 <span class="n">{len(rs)}</span></span>']
     # 멈춤은 0 이어도 싣는다(「멈춘 것 없음」이 답이다), 나머지 0 묶음은 요약·머리 모두 뺀다(I7)
@@ -144,9 +144,11 @@ def render_fragment(*, conn=None, live=_UNSET, now=None):
 
 def render_page():
     """`GET /issues?view=chains` — 골격(알림 띠, 도구줄, 조각 자리). 목록은 조각이 채운다. 행 동작이 없는 읽기 전용
-    보기라 폼 토큰을 받지 않는다. 다른 거르기 쿼리는 부르는 쪽이 넘기지 않는다(I15 — 판정이 거르기를 모른다). 도구줄은
-    나눔 단추가 눌린 칸 없이 서고 거르기 칸이 없다(이슈 #2344 판단 47 — 들어온 길은 ⋯ 「사슬 보기」)."""
+    보기라 폼 토큰을 받지 않는다. 다른 거르기 쿼리는 부르는 쪽이 넘기지 않는다(I15 — 판정이 거르기를 모른다). 도구줄에는
+    거르기 칸이 없고(이슈 #2344 판단 47 — 들어온 길은 ⋯ 「사슬 보기」), 제목 줄 탭 끝에 「사슬」이 켜진 채 선다(이슈 #20619)."""
     import flow_view
     body = (flow_view._sink_band(team=True) + flow_view.toolbar("chains")
             + ui.frag(ui.with_peek(FRAG_PATH), FRAG_TITLE, "subdirectory_arrow_right"))     # 조각이 잠시 보기를 잇는다(이슈 #20179 판 4)
-    return ui.page(flow_view.TITLE, body, active="/issues")
+    return ui.page(flow_view.TITLE, body, active="/issues",
+                   head_tabs=flow_view.tabs_html(flow_view.cached_counts(), flow_view.CHAINS_TAB),
+                   head=flow_view.stage_head(flow_view.CHAINS_TAB))

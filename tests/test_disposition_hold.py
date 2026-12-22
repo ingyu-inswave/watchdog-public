@@ -2,9 +2,11 @@
 
 「등록만」으로 만든 이슈(표식 `hold:no-launch`·`위임대기`)는 다음 위임 처분 요약 뒤에 풀릴 때까지 어느 자동 길로도
 뜨지 않고, 세션 CLI(`issue-launch`)의 손 발사도 서버가 거절한다. 사람(web)이 손으로 띄우면 두 표식이 떨어지고
-`[위임 되돌림]` 줄 하나가 남는다. 이슈 정리자는 그 이슈를 후보로 안 보고, 목록의 판정 칸은 그 행에 선다."""
+`[위임 되돌림]` 줄 하나가 남는다. 이슈 정리자는 그 이슈를 후보로 안 보고, 맡길 거리에는 선다."""
 import pytest
 
+import delegate_model
+import delegate_view
 import disposition
 import issues
 import steward
@@ -109,11 +111,16 @@ def test_steward_still_sees_plain_issue(conn):
     assert iid in [r["id"] for r in steward._candidate_rows(conn)]
 
 
-def test_held_issue_row_is_judgeable(conn, held_issue):
+def test_held_issue_row_is_judgeable(conn, held_issue, fake_run, monkeypatch):
+    """판정 자리는 맡길 거리다 — 담당 빈 위임대기 판이 모집단에 서고 사람이 맡기면 표식을 떼고 되돌림 한 줄을 남긴다."""
     row = conn.execute("SELECT * FROM issue_task WHERE id=?", (held_issue,)).fetchone()
     assert tracker.triage_chip(row, [], []) == ("untriaged", "위임 처분 요약 대기")
-    html = issues.render_issues_page("tok", tag=disposition.HOLD_TAG)
-    assert f'action="/issues/{held_issue}/verdict">' in html
+    assert held_issue in [r["id"] for r in delegate_model.population(conn)]
+    tracker.set_src("web", "POST /delegate/give")
+    code, _html, loc = delegate_view.handle_give(held_issue, {})
+    assert (code, loc) == (200, f"/delegate?gave={held_issue}") and len(fake_run) == 1
+    assert _tags(conn, held_issue) == ["proj"]
+    assert _reverts(conn, held_issue) == [REVERT]
 
 
 def test_held_issue_with_owner_is_not_untriaged(conn):
@@ -124,34 +131,12 @@ def test_held_issue_with_owner_is_not_untriaged(conn):
     assert tracker.triage_chip(row, [], []) == ("mine", "사람이 띄울 판")
 
 
-def test_judge_claude_on_held_row_logs_revert(conn, held_issue, fake_run, monkeypatch):
-    monkeypatch.setattr(issues, "_live_claude_active_count", lambda conn: 0)
-    tracker.set_src("web", "판정 칸")
-    issues.handle_row_verdict(held_issue, {"verdict": ["claude"]})
-    assert len(fake_run) == 1
-    assert _tags(conn, held_issue) == ["proj"]
-    assert _reverts(conn, held_issue) == [REVERT]
-
-
-def test_judge_claude_without_room_still_releases_once(conn, held_issue, fake_run, monkeypatch):
-    """자리가 없어 대기열에 남아도 사람의 판정이 되돌림이다 — 뒤의 배치 발사가 줄을 다시 쓰지 않는다."""
-    monkeypatch.setattr(issues, "_live_claude_active_count", lambda conn: 99)
-    tracker.set_src("web", "판정 칸")
-    issues.handle_row_verdict(held_issue, {"verdict": ["claude"]})
-    assert fake_run == []
-    assert _tags(conn, held_issue) == ["proj"]
-    assert _reverts(conn, held_issue) == [REVERT]
-    tracker.set_src("batch", "tick")
-    assert issues._auto_launch(conn, held_issue, None).startswith("launched")
-    assert _reverts(conn, held_issue) == [REVERT]
-
-
 def test_auto_launch_refuses_held_issue(conn, held_issue, fake_run):
     assert issues._auto_launch(conn, held_issue, {}).startswith("launch-held")
     assert fake_run == []
 
 
-# ── 리뷰 반영 I1 — 세션 손 띄움 구멍(판정 칸·issue set·issue-followup) ──────────────
+# ── 리뷰 반영 I1 — 세션 손 띄움 구멍(맡기기·issue set·issue-followup) ──────────────
 
 
 def _session_hand(kind, monkeypatch):
@@ -160,16 +145,15 @@ def _session_hand(kind, monkeypatch):
         tracker.set_src("cli", "issue-x", "abcd1234")
     else:
         monkeypatch.setattr(issues.auth, "session_caller", lambda: True)
-        tracker.set_src("web", "POST /issues/1/verdict")
+        tracker.set_src("web", "POST /delegate/give")
 
 
 @pytest.mark.parametrize("hand", ["cli", "console-post"])
 def test_session_caller_verdict_on_held_issue_is_refused(conn, held_issue, fake_run, monkeypatch, hand):
-    """판정 칸 「클로드」는 사람 손의 되돌림이다 — 세션이 같은 라우트를 부르면 아무것도 쓰기 전에 409 다."""
-    monkeypatch.setattr(issues, "_live_claude_active_count", lambda conn: 0)
+    """「맡기기」는 사람 손의 되돌림이다 — 세션이 같은 라우트를 부르면 아무것도 쓰기 전에 409 다."""
     _session_hand(hand, monkeypatch)
-    code, body, _loc = issues.handle_row_verdict(held_issue, {"verdict": ["claude"]})
-    assert code == 409 and "위임 처분 요약" in body
+    code, html, loc = delegate_view.handle_give(held_issue, {})
+    assert code == 409 and loc == "" and "위임 처분 요약" in html
     row = tracker.get(conn, held_issue)
     assert row["owner"] == "" and row["state"] == "open" and fake_run == []
     assert {tracker.NO_LAUNCH_TAG, disposition.HOLD_TAG} <= set(_tags(conn, held_issue))

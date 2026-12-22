@@ -89,3 +89,20 @@ def test_a_success_clears_the_failure_count():
     """)
     # 다섯 번 실패 → 받음 → 다섯 번 더 실패해도 아직 멈추지 않는다(잇단 실패가 다섯뿐이다)
     assert out == {"fetches": 1 + 11, "left": 1, "stopped": False}
+
+
+def test_open_row_menu_holds_the_swap_then_reads_again():
+    """이슈 #20619 — 맡길 거리는 세션 상태를 모으는 첫 1분 동안 목록을 통째 갈아 끼운다. 그 안 행의 ⋯ 메뉴가 열려 있거나 맡기기 유예가 도는
+    동안은 갈지 않고, 놓으면 그때 새로 받아 간다(연 채 둔 동안의 묵은 답을 끼우지 않는다)."""
+    out = _run("""
+      var el = cur, menu = true, ra = false, pend = false;
+      window.esqSwipe = {pending: function(){ return pend; }};
+      el.querySelector = function(s){ return s === 'details.rowmenu[open]' ? (menu || null) : s === 'details.ra' ? (ra || null) : null; };
+      await one();                                // 고정 간격 차례 — 받았지만 메뉴가 열려 있다
+      var a = [cur === el, fetches, timers[0].ms];
+      await one(); var b = [cur === el, fetches];
+      menu = null; ra = true; pend = true; await one(); var c = [cur === el, fetches];
+      pend = false; await one(); var d = [cur === el, fetches];
+      console.log(JSON.stringify([a, b, c, d]));
+    """)
+    assert out == [[True, 2, 500], [True, 2], [True, 2], [False, 3]]

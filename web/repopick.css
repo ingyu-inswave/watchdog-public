@@ -60,7 +60,7 @@
 .rk-live dd .rk-tail{display:inline}
 .rk-live p.rk-tail,.rk-live .rk-st{margin:4px 0 0}
 
-/* 이슈 상세 — 머리 줄의 아래 칸, 저장소 시트(1000px 아래), 설정 칸의 줄 */
+/* 이슈 상세 — 머리 줄의 아래 칸, 저장소 시트(폰), 설정 칸의 줄 */
 .nx-line>.rk-where{grid-column:1/-1;min-width:0;border-top:1px solid var(--border);padding-top:8px;color:var(--text)}
 .nx-line .btn.sm.rk-lock,.lfold .btn.sm.rk-lock{background:var(--surface-2);border:1px solid var(--control-border);color:var(--muted);opacity:1;cursor:not-allowed}
 .lform .rk-line{flex-basis:100%}
@@ -71,7 +71,7 @@
 .lform .acts .rk-lpick{flex-basis:100%;margin-bottom:0}
 .id-head:has(>.lfold[open])>.nx-line .rk-lpick,.id-head:has(>.id-hrow>.id-more[open] .lfold[open])>.nx-line .rk-lpick{display:none}
 .rk-sheet,.rk-scrim,.rk-btn.rk-nar{display:none}
-@media (max-width:999px){
+@media (max-width:1179px) and (pointer:coarse){
   .rk-btn.rk-nar{display:inline-flex}
   .rk-btn.rk-wide{display:none}
   .rk-sheet:target{display:block;position:fixed;left:0;right:0;bottom:0;z-index:70;box-sizing:border-box;width:100%;max-width:720px;max-height:92vh;

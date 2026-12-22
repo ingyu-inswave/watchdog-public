@@ -260,9 +260,9 @@ def state_note(st):
     return f'<span class="rk-tail rk-st"><span class="{cls}">{ui.icon(icon)}</span><span>{_state_html(st["key"], j)}</span></span>'
 
 
-def live_lines(st, *, rest, change=""):
+def live_lines(st, *, rest):
     """산 세션이 있는 이슈의 띄우기 줄(결정 27·66) — 「지금 세션」의 폴더, 다음에 띄울 저장소가 다르거나 못 띄우면 「다음 세션」.
-    `rest` 는 그 세션이 쉬어 지금 새로 띄울 수 있나, `change` 는 못 띄울 때만 서는 「바꾸기」."""
+    `rest` 는 그 세션이 쉬어 지금 새로 띄울 수 있나. 저장소를 바꾸는 단추는 없다 — 이 줄이 서는 이슈 상세는 꼬리 줄의 「저장소」가 그 자리다."""
     live, j, stop = st["live"], st["repo"], blocked(st)
 
     def row(label, name, path):
@@ -278,7 +278,7 @@ def live_lines(st, *, rest, change=""):
     if moved:
         out += ('<p class="rk-tail">지금 세션에 글을 보내면 옛 폴더에서 이어 간다.' + ("" if stop else
                 " 새 폴더에서 일하게 하려면 " + ("" if rest else "이 세션이 쉴 때 ") + "「옵션 바꿔 띄우기」로 새로 띄운다.") + "</p>")
-    return f'<div class="rk-live">{out}{change if stop else ""}</div>'
+    return f'<div class="rk-live">{out}</div>'
 
 
 def launch_line(st, change=""):
@@ -459,7 +459,7 @@ def moved_note(conn, iid, prev, kind, token):
     if not at:
         return ""
     if kind == "open":
-        say, undo = CHANGED, (f' data-undo="{ui.esc(prev)}" data-token="{ui.esc(token)}"'
+        say, undo = CHANGED, (f' data-undo="{ui.esc(prev)}" data-was="{ui.esc(key)}" data-token="{ui.esc(token)}"'
                               f' data-action="{ui.url(f"/issues/{iid}/repo")}"')
     else:
         last = next(iter(tracker.sessions_for(conn, iid)), None)
@@ -470,21 +470,42 @@ def moved_note(conn, iid, prev, kind, token):
 
 
 def handle_post(iid, form):
-    """`POST /issues/<N>/repo` 의 몸통 → `(HTTP 코드, {ok, toast, prev, key, changed})`. 폼 칸은 `key`(빈 글이면 「안 고름」이고 칸이
+    """`POST /issues/<N>/repo` 의 몸통 → `(HTTP 코드, {ok, toast, said, prev, key, changed, undo})`. `said` 는 `toast` 와 같은 글이다(상태,
+    설정 저장의 답과 같은 이름). `undo` 는 바뀌었고 되돌리기가 아닐 때만 있고 그대로 되보낼 폼 칸이다(방금 쓴 키를 `was` 로
+    싣는다 — 그새 남이 바꾼 저장소를 되돌리기가 덮지 않는다). `was` 칸(화면이 아는 앞 키, 안
+    정함은 빈 글)이 지금 키와 다르면 409 `{ok: False, toast, said, now: {vals: {key}, word, same}}` 이고 안 쓴다(이슈 #20621). 폼 칸은 `key`(빈 글이면 「안 고름」이고 칸이
     없으면 400 — 빈 값을 살려 읽은 폼이어야 한다)와 `undo`(되돌리기면 1), `where`(정리 칸 고르는 판이 싣는 `sort`·`mis` — 로그 꼬리를
     `WHERE_PANEL` 의 글로 바꾼다. 모르는 값은 이슈 화면에서 골랐다)다. 거절은 4xx 와 `{ok: False, toast}`. 사외 길에서도 받는다."""
+    code, got = _post(iid, form)
+    return code, {**got, "said": got["toast"]}
+
+
+def _called(conn, iid, key):
+    """저장소 키의 화면 이름."""
+    if not key:
+        return none_name(repos.unpicked_key(conn, iid)[0])
+    return repos.NO_REPO_NAME if key == repos.NO_REPO else repos.names(conn).get(key, key)
+
+
+def _post(iid, form):
+    """`handle_post` 의 몸통 — `said` 만 뺀 답."""
     import sessionlist  # 함수 안 — 세션 목록은 이슈 화면을 싣는다
     if (form.get("confirm") or [""])[0] == "1":
         return _confirm(iid)
     if "key" not in form:
         return 400, {"ok": False, "toast": "어느 저장소 일인지 고른다"}
     key, undo = form["key"][0].strip(), (form.get("undo") or [""])[0] == "1"
+    was = form["was"][0].strip() if "was" in form else None
     conn = tracker.connect()
     try:
         where = WHERE_PANEL.get((form.get("where") or [""])[0], WHERE_ISSUE)
-        got = repos.pick(conn, iid, key, where=WHERE_UNDO if undo else where, undo=undo)
-        name = (repos.NO_REPO_NAME if key == repos.NO_REPO else repos.names(conn).get(key, key)) if key else none_name(repos.unpicked_key(conn, iid)[0])
+        got = repos.pick(conn, iid, key, where=WHERE_UNDO if undo else where, undo=undo, was=was)
+        name = _called(conn, iid, key)
         live = got["changed"] and _has_live(conn, iid)
+    except repos.PickStale as e:
+        word = _called(conn, iid, e.prev)
+        return 409, {"ok": False, "toast": f"그새 바뀌었다 — 지금은 저장소 「{word}」이다. 아무것도 바꾸지 않았다.",
+                     "now": {"vals": {"key": e.prev}, "word": word, "same": e.prev == key}}
     except repos.PickRefused as e:
         return e.code, {"ok": False, "toast": refusal_text(e, "아무것도 바꾸지 않았다")}
     except sqlite3.Error as e:                      # 팀을 떠난 콘솔의 팀 이슈는 트리거가 막는다 — 까닭은 그 글이다
@@ -499,7 +520,8 @@ def handle_post(iid, form):
         toast = f"{to} 되돌렸다" + (f". {LIVE_CHANGED}" if live else "")
     else:
         toast = f"{to} 바꿨다. {LIVE_CHANGED}" if live else f"{to} {CHANGED}"
-    return 200, {"ok": True, "toast": toast, **got}
+    back = {"undo": {"key": got["prev"], "undo": "1", "was": got["key"]}} if got["changed"] and not undo else {}
+    return 200, {"ok": True, "toast": toast, **got, **back}
 
 
 def _confirm(iid):

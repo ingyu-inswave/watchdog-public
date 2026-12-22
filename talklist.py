@@ -13,7 +13,6 @@ import time
 import urllib.parse
 from typing import NamedTuple
 
-import machinewait
 import screensend
 import sessionlist
 import tracker
@@ -199,7 +198,7 @@ def _row_html(r, kinds=(), stale=False, *, now=None):
     head, cls = ui.icon(icon) if icon else "", ""
     if r.group == "work":
         quiet = bool(kinds) and all(k in sessionlist.STILL for k in kinds)
-        word = next((machinewait.WORD[k] for k in kinds if k in machinewait.WORD), QUIET_WORD) if quiet else word
+        word = next((sessionlist.RESTING[k] for k in kinds if k in sessionlist.RESTING), QUIET_WORD) if quiet else word
         head, cls = sessionlist.mark(kinds, stale), " tl-old" if stale else " tl-quiet" if quiet else ""
     mine = f'<span class="tl-s">나: {ui.esc(r.mine)}</span>' if r.mine else ""
     return (f'<a class="tl-row tl-g-{r.group}{cls}" href="{ui.addr(href(r))}" data-iid="{r.iid}"'
@@ -225,7 +224,7 @@ def _empty(flt, conn, verdicts, have):
             return (f'<div class="tl-empty"><p class="empty">#{int(t)} 은 보관 기간이 지나 대화가 없다'
                     f' (마지막 세션 {ui.esc(last[5:10])})</p>'
                     f'<a class="tl-act" href="{ui.base()}/issues/{int(t)}">#{int(t)} 정보 면 열기</a></div>')
-    # 공용 0건 줄(`ui.filter_zero`, 이슈 #20007 판 3) — 「검색 창에서 「q」 찾기」 단추는 거르기 모듈(web/filterbox.js)이 그 자리에서
+    # 공용 0건 줄(`ui.filter_zero`, 이슈 #20007 판 3) — 「통합 검색에서 「q」 찾기」 단추는 거르기 모듈(web/filterbox.js)이 그 자리에서
     # 창을 연다(창이 없으면 검색 쪽 주소로 간다). 거르기 지우기는 칸 안 지우기 단추·Esc 가 한다
     return f'<div class="tl-empty">{ui.filter_zero("대화가", q=flt)}</div>'
 

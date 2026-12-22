@@ -31,6 +31,7 @@ def _slot_back():
     yield
     ui.set_phone_slot(None)
     ui.set_nav_retap(None)
+    ui.set_nav_find(None)
 
 
 @pytest.fixture
@@ -203,6 +204,38 @@ def test_shell_adopt_takes_retap(monkeypatch):
     assert 'ui.set_nav_retap(shell.get("retap"))' in src
 
 
+# ── 하단 「검색」 칸을 누르면(이슈 #20619) ──
+
+def test_nav_find_setting_spec():
+    """`nav.find` 는 `nav.retap` 앞에 선다 — `nav.retap` 과 끝 단추 줄의 이웃은 그대로다."""
+    s = defaults._BY_KEY["nav.find"]
+    assert (s.group, s.scope, s.default, s.label) == ("ui", "person", "screen", "하단 검색 칸을 누르면")
+    assert tuple(s.options) == (("screen", "화면 필터 먼저"), ("all", "바로 통합 검색"))
+    ui_keys = defaults.keys("ui")
+    assert ui_keys.index("nav.find") + 1 == ui_keys.index("nav.retap")
+    assert "nav.find" in people.PERSON_KEYS
+
+
+def test_warm_loads_find_from_the_db(db):
+    ui.set_nav_find("bogus")
+    assert ui.nav_find() == "screen"         # 모르는 값은 공장값
+    tracker.setting_set(db, "nav.find", "all")
+    phoneslot.warm()
+    assert ui.nav_find() == "all"
+
+
+def test_find_is_in_nav_fingerprint_and_menu_ver():
+    ui.set_nav_find("screen")
+    v = ui.menu_ver()
+    assert console.target_ctx(("/issues", None))["shell"]["find"] == "screen"
+    assert 'data-find="screen"' in ui._team_nav("/issues")
+    ui.set_nav_find("all")
+    assert console.target_ctx(("/issues", None))["shell"]["find"] == "all"
+    assert ui.menu_ver() != v and 'data-find="all"' in ui._team_nav("/issues")
+    src = pathlib.Path(console.__file__).read_text(encoding="utf-8")
+    assert 'ui.set_nav_find(shell.get("find"))' in src
+
+
 # ── 하단 칸의 보기 목록(이슈 #20564) ──
 
 def _cell(html, path):
@@ -219,8 +252,8 @@ def test_nav_cells_carry_views_in_the_canonical_order(monkeypatch):
     monkeypatch.setattr(ui, "first_tier", lambda: ("/issues", "/decisions", "/merge", "/sessions"))
     html = ui._team_nav("/issues")
     issues = _cell(html, "/issues")
-    assert _views(issues) == [[ui.addr(href), name] for _k, href, name, _t in flow_view.SEGMENTS]
-    assert [n for _a, n in _views(issues)] == ["차례별", "만든 순", "상태별"]
+    assert _views(issues) == [[ui.addr(href), name] for href, name in flow_view.NAV_VIEWS]
+    assert [n for _a, n in _views(issues)] == ["작업", "만든 순"]                     # 상태별은 보기가 아니다(이슈 #20619)
     assert 'aria-description="길게 누르면 보기를 고른다"' in issues
     dec = _cell(html, "/decisions")
     assert _views(dec) == [[ui.addr("/decisions" + ("?f=" + v if v else "")), label] for v, label in decisions._FILTERS]

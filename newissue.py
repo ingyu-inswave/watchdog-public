@@ -29,6 +29,7 @@ import threading
 import time
 
 import defaults
+import driver
 import factory_basket
 import factory_issue
 import inbox
@@ -280,7 +281,7 @@ _PICK_LOCK = threading.Lock()
 
 
 def _pick_key(conn):
-    """접이 재료의 지문 — 이 DB 파일, 등록과 묶음(켜짐·팀·경로·선언), `.claude.json` 의 시각과 크기, 팀 합류 여부. 폴더가 생기고 없어지는 것은 TTL 이 맡는다."""
+    """접이 재료의 지문 — 이 DB 파일, 등록과 묶음(켜짐·팀·경로·선언), `.claude.json` 의 시각과 크기, 그 신뢰를 묻나(설정 「구동기」), 팀 합류 여부. 폴더가 생기고 없어지는 것은 TTL 이 맡는다."""
     db = tuple(r[2] for r in conn.execute("PRAGMA database_list"))
     regs = tuple((r["key"], r["enabled"], r.get("team"), r.get("label"), (er or {}).get("local_path"), (er or {}).get("manifest_sha"))
                  for r, er in repos.pairs(conn))
@@ -289,7 +290,7 @@ def _pick_key(conn):
         trust = (st.st_mtime_ns, st.st_size)
     except OSError:
         trust = None
-    return db, regs, trust, teamrange.joined(conn)         # 합류하면 팀 꼬리(와 안내 줄)가 선다
+    return db, regs, trust, driver.launches_claude(conn), teamrange.joined(conn)         # 합류하면 팀 꼬리(와 안내 줄)가 선다
 
 
 def _pick_parts():

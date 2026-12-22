@@ -49,7 +49,7 @@
   var POLL_MS = 600, POLL_N = 15;    // 세는 중 다시 부르기 — 약 9초 안에 안 끝나면 못 셈으로 본다
   var TAB = 4, LOW = 8;              // 폰 하단 탭 넷, 다섯째~여덟째는 메뉴 시트 바닥(판단 26·51)
   var NARROW = 600;                  // 뿌리 폭이 이보다 좁으면 짧은 글(판단 45·67)
-  var Y_KEY = 'wd.mymenu.y';
+  var Y_KEY = 'wd.mymenu.y', SKIP_KEY = 'wd.mymenu.skipped';
   // 서버(mymenu_page.CUT·NOTE·DAYS_SR)와 같은 글 — 서버가 안 그린 상태로 바뀔 때 여기서 세운다(시험이 짝을 잰다)
   var CUT = '폰 하단 탭은 여기까지 · 메뉴 시트 바닥 「다섯째~여덟째」: ', CUT_TOP = '여기부터 메뉴 시트 맨 위 「아홉째부터」';
   // 첫 화면(이슈 #20010) — mymenu_page.HOME_* 와 같은 글
@@ -142,11 +142,12 @@
       });
     }).join('');
   }
+  function takenText(v){ return '「' + v + '」' + iga(v) + ' 이미 메뉴에 있다 — 다른 이름을 적는다'; }
   // 고치는 칸 하나의 잘못 — 길이, 다른 화면과 겹침(`taken` 은 `fold` 열쇠, `own` 과 대소문자 없이 같으면 겹침을 보지 않는다)
   function nameProblem(v, own, taken, max){
     if (cp(v) > max) return max + '자까지 적는다';
     var k = fold(v);
-    if (v && k !== fold(own) && taken[k]) return '「' + v + '」' + iga(v) + ' 이미 메뉴에 있다 — 다른 이름을 적는다';
+    if (v && k !== fold(own) && taken[k]) return takenText(v);
     return '';
   }
   // 이름 칸 아래 줄의 줄 수 알림(판단 49·67, 계획 「시안 밖」) — `o = {slot, lines, sheet, rail, short, tl, name}`. `lines` 는 하단 탭
@@ -165,24 +166,59 @@
     if (o.rail > 1) at.push('좁은 레일');
     return ['', at.length ? at.join('·') + ALL_SEEN : ''];
   }
+  // 미리보기에서 두 줄이 된 이름들의 꼬리 글 — 팀이 잠근 이름에는 짧은 이름 칸이 안 열리니 그리로 보내지 않는다(이슈 #20622)
+  function pvTail(open, locked){
+    return '이 폰 하단 탭에서 두 줄로 선다 — 칸 한 줄에는 한글 4자 안팎이 든다. '
+      + (!open ? '팀이 잠근 이름이라 여기서는 못 줄인다' : (locked ? '잠기지 않은 이름은 ' : '') + '짧은 이름 칸에 적거나 그대로 저장해도 된다');
+  }
   // 짧은 이름 칸 아래 줄 — 0 은 빈 칸
   function shortNote(lines){ return !lines ? ['', ''] : lines > 1 ? ['warn', '폰 하단 탭에서 두 줄로 선다'] : ['', '한 줄에 든다']; }
+  /* ── 팀에 건 이름(이슈 #20622) — 차례와 판정은 서버 `mymenu.heard`·`clashes`·`_tools_clashes`, 표지와 ⋯ 는 `teamnames_view.Seat`·`mymenu_page._name_mi`
+     와 같다(짝 시험이 잰다). `own` 은 내 이름, `tn`·`tmode` 는 팀 이름과 방식(없으면 빈 글), `fac` 는 공장 이름이다 ── */
+  // 서는 이름 — 잠금, 내 이름, 팀 기본값, 공장 이름
+  function stand(own, tn, tmode, fac){ return tmode === 'lock' ? tn : own || (tmode ? tn : fac); }
+  // 칸에 적은 글 → 담을 내 이름. 이미 담긴 글 그대로면 그대로, 비우면 설 이름(`base` — 팀 이름, 없으면 공장 이름)과 같으면 빈 글(따른다)
+  function ownText(v, own, base){ return v === own || v !== base ? v : ''; }
+  // 이름 곁 표지 `[클래스, 아이콘, 글]` — 팀 값이 없으면 null
+  function markOf(own, tn, tmode){
+    return !tmode ? null : tmode === 'lock' ? ['lock', 'lock', '팀이 잠갔다'] : !own ? ['def', 'group', '팀 기본값']
+      : ['own', 'group', own === tn ? '팀 이름과 같다' : '팀 이름 ' + tn];
+  }
+  // ⋯ 의 이름 구획과 팀 구획 — 머리 글(빈 글이면 접는다), 「~ 이름으로」가 서나, 팀 구획의 상태와 단추 글
+  function nameMenu(own, tn, tmode, fac, admin){
+    var label = stand(own, tn, tmode, fac), locked = tmode === 'lock', wins = !!tmode && !locked && !!own;
+    var back = !!fac && label !== fac && !(wins && tn === fac);
+    return { locked: locked, tname: wins, unname: back && !locked,
+      head: (wins && !admin && tn !== label ? ['팀 이름 ' + tn] : []).concat(back ? ['공장 이름 ' + fac] : []).join(' · '),
+      st: tmode ? (locked ? '잠금' : '팀 기본값') + ' 「' + tn + '」' : '', set: tmode ? '팀 값 바꾸기' : '팀에 걸기' };
+  }
+  // 잠긴 까닭 줄 끝 — 풀리면 돌아올 내 이름과 짧은 이름
+  function keepText(own, tn, tab){
+    var t = (own && own !== tn ? ['내 이름 「' + own + '」'] : []).concat(tab ? ['짧은 이름 「' + tab + '」'] : []).join(', ');
+    return t && t + ' — 풀리면 돌아온다';
+  }
+  // 그 화면에 서는 글 `v` 가 팀 이름인가(서버 `_from_team`)
+  function fromTeam(r, v){ return !!r.tmode && fold(r.tn) === fold(v) && (r.tmode === 'lock' || !r.name); }
+
   // 겹침(판단 6·60, 짧은 이름은 앞 넷만 — 「남겨 둔다」 사람 결정) — 서버 `mymenu.clashes` 와 같은 결과 `[[겹친 글, 내가 지은 쪽, 다른 쪽]]`. `rows` 는 모집단 차례의
-  // `{p, fl, name, tab, tl}`(내 이름·짧은 이름은 없으면 빈 글), `slots` 는 하단 탭 앞 넷. 「검색」·「메뉴」는 다른 쪽이 빈 글이다
+  // `{p, fl, name, tab, tl, tn, tmode}`(내 이름·짧은 이름·팀 값은 없으면 빈 글), `slots` 는 하단 탭 앞 넷. 「검색」·「메뉴」는 다른 쪽이 빈 글이다. 겹침은 서는 이름으로
+  // 재고, 잠겨 쉬는 내 이름은 안 센다. 팀 값이 있는 칸에서 고른 공장 이름은 지은 것이지만 공장 이름만 서는 화면과는 재지 않는다
   function clashList(rows, slots){
-    var low = fold, n = {}, t = {}, inSlot = {}, out = [], seen = {};
+    var low = fold, n = {}, t = {}, inSlot = {}, tab = {}, plain = {}, out = [], seen = {};
     slots.forEach(function(p){ inSlot[p] = 1; });
     rows.forEach(function(r){
-      n[r.p] = r.name || r.fl;
-      if (inSlot[r.p]) t[r.p] = r.tab || r.name || r.tl || r.fl;
+      n[r.p] = stand(r.name, r.tn, r.tmode, r.fl);
+      tab[r.p] = r.tmode === 'lock' ? '' : r.tab;
+      plain[r.p] = !r.tmode && !r.name && !tab[r.p];
+      if (inSlot[r.p]) t[r.p] = tab[r.p] || (r.tmode ? (n[r.p] !== r.fl ? n[r.p] : '') : r.name) || r.tl || r.fl;
     });
     rows.forEach(function(r){
-      var mine = [];
-      if (r.name && low(r.name) !== low(r.fl)) mine.push(r.name);
-      if (inSlot[r.p] && r.tab && low(r.tab) !== low(n[r.p])) mine.push(r.tab);
+      var mine = [], own = r.tmode === 'lock' ? '' : r.name, chose = own && r.tmode && low(own) === low(r.fl) ? own : '';
+      if (own && (chose || low(own) !== low(r.fl))) mine.push(own);
+      if (inSlot[r.p] && tab[r.p] && low(tab[r.p]) !== low(n[r.p])) mine.push(tab[r.p]);
       mine.forEach(function(v){
         var k = low(v), others = rows.filter(function(q){
-          return q.p !== r.p && (low(n[q.p]) === k || (q.p in t && low(t[q.p]) === k));
+          return q.p !== r.p && (low(n[q.p]) === k || (q.p in t && low(t[q.p]) === k)) && !(v === chose && plain[q.p]);
         }).map(function(q){ return q.p; });
         if (FIXED.indexOf(k) >= 0) others.unshift('');
         others.forEach(function(q){
@@ -247,23 +283,76 @@
     });
     return out;
   }
-  function clashId(c){ return JSON.stringify([fold(c[0]), c[1], c[2], c[3]]); }
+  function clashId(c){ return JSON.stringify([fold(c[0])].concat(c.slice(1))); }
+  // 팀 값까지 넣은 묶음 겹침(이슈 #20622, 서버 `_tools_clashes`) — `groups` 는 서는 묶음 `{k, fac, own, tn, tmode}`, `screens` 는 `clashList` 의 `rows` 다. 팀 이름이
+  // 서는 묶음은 지은 것으로 안 세고, 대신 내 화면 이름이 그 이름과 같은 자리를 `[화면 이름, 묶음 열쇠, 'screen', 경로]` 로 덧붙인다
+  function teamStands(g){ return !!g.tmode && (g.tmode === 'lock' || !g.own); }
+  function toolsClashes(groups, screens){
+    var gs = [], sc = {}, plain = { group: {}, screen: {} }, chose = {}, out;
+    groups.forEach(function(g){
+      var v = stand(g.own, g.tn, g.tmode, g.fac), held = teamStands(g);
+      if (!held && g.tmode && g.own === g.fac) chose[g.k] = 1;
+      if (!g.tmode && !g.own) plain.group[g.k] = 1;
+      gs.push([g.k, v, held ? v : chose[g.k] ? '' : g.fac]);
+    });
+    screens.forEach(function(q){
+      sc[q.p] = stand(q.name, q.tn, q.tmode, q.fl);
+      if (!q.tmode && !q.name) plain.screen[q.p] = 1;
+    });
+    out = groupClashes(gs, sc).filter(function(c){ return !(chose[c[1]] && plain[c[2]][c[3]]); });
+    groups.filter(teamStands).forEach(function(g){
+      screens.forEach(function(q){
+        var mine = q.name && (q.tmode ? q.tmode !== 'lock' : fold(q.name) !== fold(q.fl));
+        if (mine && fold(sc[q.p]) === fold(g.tn)) out.push([sc[q.p], g.k, 'screen', q.p]);
+      });
+    });
+    return out;
+  }
+  // 그 겹침에서 팀 이름이 선 쪽과 내가 지은 쪽 `[[갈래, 열쇠], [갈래, 열쇠]]` — 팀 이름이 안 들었으면 null(서버 `_tools_team_side`)
+  function toolsTeamSide(c, groups, screens){
+    function held(k){ return groups.some(function(g){ return g.k === k && teamStands(g); }); }
+    if (held(c[1])) return [['group', c[1]], ['name', c[3]]];
+    if (c[2] === 'group') return held(c[3]) ? [['group', c[3]], ['group', c[1]]] : null;
+    return screens.some(function(q){ return q.p === c[3] && fromTeam(q, c[0]); }) ? [['name', c[3]], ['group', c[1]]] : null;
+  }
+  // 팀 이름과 내가 지은 이름의 겹침 모두 `[[글, 팀 쪽 갈래, 팀 쪽 열쇠, 내 쪽 갈래, 내 쪽 열쇠]]` — 띠 `data-tclash` 의 꼴이다(서버 `_team_mine`)
+  function teamHits(rows, slots, groups){
+    var by = {}, out = [];
+    rows.forEach(function(r){ by[r.p] = r; });
+    clashList(rows, slots).forEach(function(c){ if (c[2] && fromTeam(by[c[2]], c[0])) out.push([c[0], 'name', c[2], 'name', c[1]]); });
+    toolsClashes(groups, rows).forEach(function(c){
+      var s = toolsTeamSide(c, groups, rows);
+      if (s) out.push([c[0]].concat(s[0], s[1]));
+    });
+    return out;
+  }
+  // 관리자에게만 서는 띠가 아직 맞나 — 팀원이 보는 이름으로 잰다(내 이름은 안 본다). `low` 는 접은 글, `team`·`other` 는 `{own, tn, tmode, fac}`
+  function memberClash(low, team, other){
+    return !!team.tmode && fold(team.tn) === low && fold(other.tmode ? other.tn : other.fac) === low && !(!other.tmode && fold(team.tn) === fold(team.fac));
+  }
+  // 띠 글(서버 `teamnames_view.bands`) — `team`·`mine` 은 `[갈래, 공장 이름]`, 내가 더한 묶음은 공장 이름이 빈 글이다
+  function teamBand(v, team, mine){
+    function at(x){ return x[1] ? '「' + x[1] + '」' + (x[0] === 'group' ? ' 묶음' : '') : '내가 더한 묶음'; }
+    return '이름 「' + v + '」' + iga(v) + ' 둘이다 — 팀이 ' + at(team) + '에, ' + (mine[1] ? '내가 ' : '나는 ') + at(mine) + '에 붙였다';
+  }
   function groupClashText(c){
     return c[2] === 'group' ? '「' + c[0] + '」 묶음이 이미 있다 — 다른 이름을 적는다'
       : '「' + c[0] + '」' + eun(c[0]) + ' 화면 이름이다 — 묶음 이름은 화면 이름과 다르게 적는다';
   }
   // 고치는 묶음 이름 하나의 판정 → `{v: 정규화한 글, err: 거절 글}`. `own` 은 공장 이름(새 묶음은 빈 글), `groups` 는 서는 다른 묶음
   // `[열쇠, 지금 이름, 공장 이름]`, `had` 는 이미 저장된 겹침(`clashId` 열쇠 — 서버도 받는다). 공장 이름으로 돌아가다 남이 지은 이름과
-  // 부딪치는 쪽도 본다. `touch` 면 Esc 대신 묶음 메뉴를 말한다
-  function groupProblem(raw, key, own, groups, screens, had, max, touch){
+  // 부딪치는 쪽도 본다. `touch` 면 Esc 대신 묶음 메뉴를 말한다. `team` 은 팀 사정이다(이슈 #20622) — `base` 비우면 설 이름, `hits` 그 글을 적은
+  // 초안의 새 겹침(`toolsClashes`), `teamed` 그때 팀 이름이 서나(그러면 화면과 부딪친 쪽은 화면 이름이다)
+  function groupProblem(raw, key, own, groups, screens, had, max, touch, team){
     var n = normName(raw), v = n.v;
     if (n.err) return { v: v, err: n.err };
     if (cp(v) > max) return { v: v, err: max + '자까지 적는다' };
     if (!v && !own) return { v: v, err: '새 묶음은 이름이 있어야 한다 — 적거나 ' + (touch ? '묶음 메뉴의 「묶음 지우기」로' : 'Esc 로') + ' 걷는다' };
     if (/묶음$/.test(v)) return { v: v, err: '끝의 「묶음」은 저절로 붙는다 — 빼고 적는다' };
-    var found = groupClashes(groups.concat([[key, v || own, own]]), screens).filter(function(c){ return !had[clashId(c)]; });
+    var found = team ? team.hits : groupClashes(groups.concat([[key, v || own, own]]), screens).filter(function(c){ return !had[clashId(c)]; });
     var hit = found.filter(function(c){ return c[1] === key; })[0] || found.filter(function(c){ return c[2] === 'group' && c[3] === key; })[0];
-    return { v: v, err: hit ? groupClashText([v || own, key, hit[2], '']) : '' };
+    if (hit && team && team.teamed && hit[2] === 'screen') return { v: v, err: takenText(hit[0]) };
+    return { v: v, err: hit ? groupClashText([v || (team ? team.base : own), key, hit[2], '']) : '' };
   }
   // 서는 묶음 상한 — 저장값이 이미 넘었으면(사이트가 숨겼던 묶음이 돌아왔다) 그 수까지는 둔다. 서버 `_check_groups` 와 같은 판정이다
   function groupCap(max, stored){ return Math.max(max, stored); }
@@ -314,6 +403,7 @@
     a.keys.forEach(function(k){
       var o = a.names[k], n = b.names[k];
       if (b.keys.indexOf(k) < 0) out.push('「' + o + '」 묶음 지움');
+      else if ((b.tn || {})[k] && a.own[k] && !b.own[k]) out.push('묶음 「' + o + '」' + jo(o) + ' 팀 이름으로');      // 서는 글이 그대로여도 이제 따른다
       else if (o !== n) out.push('묶음 「' + o + '」' + jo(o) + ' 「' + n + '」' + ro(n));
     });
     b.keys.forEach(function(k){
@@ -365,7 +455,7 @@
     if (g.length) t.gone = g;
     return t;
   }
-  // 「바꾼 것」 목록(판단 30) — `a` 저장값, `b` 초안, 꼴 `{mine, home, name, tab, hide, order, groups, gfac, label, fl, slots}`. 화면 이름은 초안의
+  // 「바꾼 것」 목록(판단 30) — `a` 저장값, `b` 초안, 꼴 `{mine, home, name, tab, tn, hide, order, groups, gfac, label, fl, slots}`(`tn` 은 화면의 팀 이름). 화면 이름은 초안의
   // 지금 이름(`label`, 없으면 `fl`). 앞 넷 밖으로 밀린 짧은 이름은 남으니(「남겨 둔다」 사람 결정) 밀려남은 지움이 아니다 — 짧은 이름 줄은
   // 값이 바뀐 것만 말하고 `slots` 는 읽지 않는다
   function changes(a, b){
@@ -378,9 +468,9 @@
     }
     function has(l, p){ return (l || []).indexOf(p) >= 0; }
     keys(a.name, b.name).forEach(function(p){
-      var o = (a.name || {})[p] || '', n = (b.name || {})[p] || '', was = o || (a.fl || {})[p] || p;
+      var o = (a.name || {})[p] || '', n = (b.name || {})[p] || '', tn = (b.tn || {})[p], was = o || tn || (a.fl || {})[p] || p;
       if (o === n) return;
-      out.push('이름 「' + was + '」' + jo(was) + (n ? ' 「' + n + '」' + ro(n) : ' 공장 이름으로'));
+      out.push('이름 「' + was + '」' + jo(was) + (n ? ' 「' + n + '」' + ro(n) : tn ? ' 팀 이름으로' : ' 공장 이름으로'));
     });
     keys(a.tab, b.tab).forEach(function(p){
       var o = (a.tab || {})[p] || '', n = (b.tab || {})[p] || '';
@@ -426,13 +516,38 @@
     var plain = /^text\/plain\b/i.test(ctype || '');
     return (plain && t.split('\n')[0].trim().slice(0, 120)) || 'HTTP ' + status;
   }
+  /* ── 고치는 사이 팀이 잠갔다(이슈 #20622) — 저장은 됐고 그 이름만 빠졌다 ── */
+  // 서버 `handle_save` 의 `{"skipped": [[갈래, 열쇠, 적은 글]…]}` — 그 꼴의 200 이 아니면 null
+  function skippedOf(status, t){
+    try { t = status === 200 ? JSON.parse(t) : null; } catch (_) { t = null; }
+    return t && Array.isArray(t.skipped) ? t.skipped : null;
+  }
+  // 빠진 이름을 뺀 「바꾼 것」의 수 — `a`·`b` 는 `changes` 의 저장값과 초안
+  function savedCount(a, b, skipped){
+    var c = JSON.parse(JSON.stringify(b));
+    function back(to, from, k){ if (from && k in from) to[k] = from[k]; else if (to) delete to[k]; }
+    skipped.forEach(function(x){
+      if (x[0] === 'name') { back(c.name, a.name, x[1]); back(c.tab, a.tab, x[1]); }
+      else if (c.groups) { back(c.groups.names, a.groups.names, x[1]); back(c.groups.own, a.groups.own, x[1]); }
+    });
+    return changes(a, c).length;
+  }
+  function doneText(n){ return n ? '저장했다 ' + n + '건' : '저장한 것이 없다'; }
+  // `emptied` 는 적은 글이 빈 칸뿐일 때다 — 빠진 것은 이름이 아니라 비우기다
+  function lostText(names, emptied){
+    var more = names.length > 1 ? ' 외 ' + (names.length - 1) + '개는' : '';
+    var what = emptied ? (more ? ' 이름 비우기를' : ' 이름 비우기는') : more ? '' : eun(names[0]);
+    return '「' + names[0] + '」' + more + what + ' 저장하지 않았다';
+  }
   window._mymenu = { jo: jo, suggest: suggest, sugCopy: sugCopy, msgIn: msgIn, msgOut: msgOut, msgHome: msgHome, badge: badge,
     failConn: failConn, failReject: failReject, body: body, reason: reason, msgHide: msgHide, msgShow: msgShow, msgGroup: msgGroup,
     msgReset: msgReset, between: between, normName: normName, iga: iga, ro: ro, nameProblem: nameProblem, fitNote: fitNote,
-    shortNote: shortNote, clashList: clashList, fold: fold, autoOn: autoOn, cuts: cuts, changes: changes, statText: statText,
+    shortNote: shortNote, pvTail: pvTail, clashList: clashList, fold: fold, autoOn: autoOn, cuts: cuts, changes: changes, statText: statText,
     nextKey: nextKey, groupClashes: groupClashes, groupClashText: groupClashText, groupProblem: groupProblem, groupCount: groupCount,
     groupWhy: groupWhy, groupEmpty: groupEmpty, groupLoss: groupLoss, groupChanges: groupChanges, orderMoved: orderMoved, toolsBody: toolsBody,
-    restBadge: restBadge, groupCap: groupCap, keepAfter: keepAfter, outTip: outTip, msgGDel: msgGDel, msgGMove: msgGMove };
+    restBadge: restBadge, groupCap: groupCap, keepAfter: keepAfter, outTip: outTip, msgGDel: msgGDel, msgGMove: msgGMove,
+    stand: stand, ownText: ownText, markOf: markOf, nameMenu: nameMenu, keepText: keepText, toolsClashes: toolsClashes, toolsTeamSide: toolsTeamSide,
+    teamHits: teamHits, memberClash: memberClash, teamBand: teamBand, skippedOf: skippedOf, savedCount: savedCount, doneText: doneText, lostText: lostText };
 
   if (typeof document === 'undefined') return;
   var root = document.querySelector('section.mm');
@@ -457,8 +572,29 @@
   function regroup(){ groups = all('.mm-grp > ul.mm-list[data-group]', restCard); }
   function rootJson(name, dflt){ try { return JSON.parse(root.getAttribute(name) || '') || dflt; } catch (_) { return dflt; } }
   var gfac = rootJson('data-gfactory', {}), gkeep = rootJson('data-gkeep', { order: [], names: {}, gone: [] });
+  var gteam = rootJson('data-gteam', {});
   var GMAX = +root.getAttribute('data-group-max'), facKeys = Object.keys(gfac);
   regroup();
+  /* 이름의 초안은 내 이름 `data-own`(행, 묶음 머리)이고 `data-label`(행)·`data-gl`(목록)은 서는 이름이다(이슈 #20622). 이름을 바꾸는 길은 모두 `setOwn` 을
+     거친다 — `stand` 로 서는 이름을 다시 쓴다. 팀에 안 이어진 화면에는 `data-own` 이 없어 여기서 서는 이름으로 채운다 */
+  var TEAM = root.hasAttribute('data-team'), ADMIN = root.hasAttribute('data-team-admin');
+  function ownOf(s){ return s.getAttribute('data-own') || ''; }
+  function tnOf(s){ return s.getAttribute('data-tn') || ''; }
+  function tmOf(s){ return s.getAttribute('data-tmode') || ''; }
+  function isLocked(s){ return tmOf(s) === 'lock'; }
+  function facOf(s){ return named(s) ? fl(s) : gfac[s.getAttribute('data-g')] || ''; }
+  function baseName(s){ return tmOf(s) ? tnOf(s) : facOf(s); }                 // 비우면 설 이름
+  function ulOf(h){ return one('ul[data-group]', h.parentNode); }
+  function setOwn(s, v){
+    s.setAttribute('data-own', v);
+    var x = stand(v, tnOf(s), tmOf(s), facOf(s));
+    if (named(s)) s.setAttribute('data-label', x); else ulOf(s).setAttribute('data-gl', x);
+  }
+  nameRows().concat(groups.map(gHead)).forEach(function(s){
+    if (s.hasAttribute('data-own')) return;
+    var x = named(s) ? s.getAttribute('data-label') : gName(ulOf(s));
+    s.setAttribute('data-own', x === facOf(s) ? '' : x);
+  });
   var hidList = one('ul.mm-list[data-list="hidden"]'), hidCard = one('[data-card="hidden"]');
   var hBadge = hidCard ? one('.mm-hbadge', hidCard) : null, hEmpty = hidCard ? one('.mm-hempty', hidCard) : null;
   var tfoot = one('.mm-tfoot', restCard);
@@ -512,27 +648,29 @@
   function gName(ul){ return ul.getAttribute('data-gl') || ''; }
   function gKeys(){ return groups.map(gKey); }
   function gHead(ul){ return one('.mm-ghead', ul.parentNode); }
-  // 새 상자 — 서버 틀을 복제해 열쇠와 이름만 단다. 글과 읽기 이름은 `drawGroups` 가 textContent·setAttribute 로 쓴다(이름을 HTML 로 넣지 않는다)
-  function makeBox(k, name){
+  // 새 상자 — 서버 틀을 복제해 열쇠와 내 이름(공장 묶음은 빈 글), 열 때 지워져 있던 공장 묶음이면 팀 속성(뿌리 `data-gteam`)을 단다. 글과 읽기 이름은 `drawGroups` 가 textContent·setAttribute 로 쓴다(이름을 HTML 로 넣지 않는다)
+  function makeBox(k, own){
     var b = gtpl.content.firstElementChild.cloneNode(true), ul = one('ul[data-group]', b);
     b.setAttribute('data-group-box', k);
     b.setAttribute('data-gfl', gfac[k] || '');
     one('.mm-ghead', b).setAttribute('data-g', k);
     ul.setAttribute('data-group', k);
-    ul.setAttribute('data-gl', name);
+    var h = one('.mm-ghead', b), t = gteam[k] || {};
+    Object.keys(t).forEach(function(a){ h.setAttribute(a, t[a]); });      // `setOwn` 보다 먼저 — 서는 이름을 팀 속성으로 짓는다
+    setOwn(h, own);
     return b;
   }
-  // 상자를 이 차례·이름으로 세운다(`[[상자, 이름]…]`). 안 든 상자는 걷으니 그 안의 행은 부르는 쪽이 제자리로 옮긴다
+  // 상자를 이 차례·내 이름으로 세운다(`[[상자, 내 이름]…]`). 안 든 상자는 걷으니 그 안의 행은 부르는 쪽이 제자리로 옮긴다
   function setBoxes(list){
     var want = list.map(function(x){ return x[0]; }), now = all('.mm-grp', restCard);
     now.forEach(function(b){ if (want.indexOf(b) < 0) restCard.removeChild(b); });
-    list.forEach(function(x){ one('ul[data-group]', x[0]).setAttribute('data-gl', x[1]); });
+    list.forEach(function(x){ setOwn(one('.mm-ghead', x[0]), x[1]); });
     if (now.length !== want.length || want.some(function(b, i){ return b !== now[i]; })) {
       want.forEach(function(b){ restCard.insertBefore(b, gfoot); });
     }
     regroup();
   }
-  function boxes(){ return all('.mm-grp', restCard).map(function(b){ return [b, gName(one('ul[data-group]', b))]; }); }
+  function boxes(){ return all('.mm-grp', restCard).map(function(b){ return [b, ownOf(one('.mm-ghead', b))]; }); }
   // 이 묶음에 속한 행(내 메뉴·숨긴 화면에 있는 것까지, 자리 차례) — 끄는 중인 행은 뺀다
   function members(ul){
     var k = gKey(ul);
@@ -557,26 +695,43 @@
     regroup();
     return rs;
   }
-  function draftGroups(){ return groups.map(function(ul){ return [gKey(ul), gName(ul), gfac[gKey(ul)] || '']; }); }
-  function screenNames(){ var out = {}; nameRows().forEach(function(r){ out[pOf(r)] = r.getAttribute('data-label'); }); return out; }
-  function groupShape(){
-    var n = {};
-    groups.forEach(function(ul){ n[gKey(ul)] = gName(ul); });
-    return { keys: gKeys(), names: n };
+  // 겹침을 재는 재료 — 화면(`clashList` 의 꼴)과 묶음(`toolsClashes` 의 꼴). 내 이름은 초안이나 저장값을 건네받는다
+  function nameRow(r, own, tab){
+    return { p: pOf(r), fl: fl(r), name: own, tab: tab, tl: r.getAttribute('data-tl') || '', tn: tnOf(r), tmode: tmOf(r) };
   }
-  // 저장 몸에 실을 이름 — 새 묶음과, 공장 이름과 다른 공장 묶음
+  function draftRows(){ return nameRows().map(function(r){ return nameRow(r, ownOf(r), r.getAttribute('data-tab') || ''); }); }
+  function groupRow(h, own){ return { k: h.getAttribute('data-g'), fac: facOf(h), own: own, tn: tnOf(h), tmode: tmOf(h) }; }
+  function draftGroups(){ return groups.map(function(ul){ var h = gHead(ul); return groupRow(h, ownOf(h)); }); }
+  // 「바꾼 것」이 견줄 묶음 꼴 — `list` 는 `[[상자, 내 이름]…]`
+  function groupShape(list){
+    var o = { keys: [], names: {}, own: {}, tn: {} };
+    list.forEach(function(x){
+      var h = one('.mm-ghead', x[0]), k = h.getAttribute('data-g');
+      o.keys.push(k);
+      o.names[k] = stand(x[1], tnOf(h), tmOf(h), facOf(h));
+      o.own[k] = x[1];
+      if (tmOf(h)) o.tn[k] = tnOf(h);
+    });
+    return o;
+  }
+  // 저장 몸에 실을 내 이름인가 — 공장 이름과 다르거나, 팀 값이 있거나(공장 이름을 고른 것이다), 저장된 그대로다
+  function sends(s, savedOwn){ var o = ownOf(s); return !!o && (!!tmOf(s) || o !== facOf(s) || o === savedOwn); }
+  function savedGroup(k){ return snap0.boxes.reduce(function(v, x){ return x[0].getAttribute('data-group-box') === k ? x[1] : v; }, ''); }
+  // 저장 몸에 실을 묶음 이름 — 새 묶음과 이름을 지은 공장 묶음. 서는 팀 이름은 싣지 않는다
   function customNames(){
     var out = {};
-    draftGroups().forEach(function(g){ if (g[1] !== g[2]) out[g[0]] = g[1]; });
+    groups.forEach(function(ul){ var k = gKey(ul), h = gHead(ul); if (sends(h, savedGroup(k))) out[k] = ownOf(h); });
     return out;
   }
-  // 이번 초안이 새로 만든 겹침 — 이미 저장된 겹침(`gHad`)은 서버도 받는다
-  var gHad = {};
-  function groupHits(groupList, screens){ return groupClashes(groupList, screens).filter(function(c){ return !gHad[clashId(c)]; }); }
-  function newHits(){ return groupHits(draftGroups(), screenNames()); }
-  function alreadyText(v){ return '「' + v + '」' + iga(v) + ' 이미 메뉴에 있다 — 다른 이름을 적는다'; }
-  // 묶음 이름은 저장된 그대로인데 화면 이름이 와서 부딪쳤으면 화면 이름을 고치는 말로(서버 `_refuse_group_clash` 와 같다)
-  function hitText(c){ return c[2] === 'screen' && base0.groups.names[c[1]] === c[0] ? alreadyText(c[0]) : groupClashText(c); }
+  // 이번 초안이 새로 만든 겹침 — 이미 저장된 겹침은 서버도 받는다. `gHad` 는 묶음이 든 것, `nHad` 는 화면끼리(팀 이름과의 겹침만 받는다)
+  var gHad = {}, nHad = {};
+  function toolHits(gs, rows){ return toolsClashes(gs, rows).filter(function(c){ return !gHad[clashId(c)]; }); }
+  function newHits(){ return toolHits(draftGroups(), draftRows()); }
+  // 묶음 이름은 저장된 그대로이거나 팀 이름인데 화면 이름이 와서 부딪쳤으면 화면 이름을 고치는 말로(서버 `_refuse_group_clash` 와 같다)
+  function hitText(c){
+    var held = draftGroups().some(function(g){ return g.k === c[1] && teamStands(g); });
+    return c[2] === 'screen' && (held || base0.groups.own[c[1]] === c[0]) ? takenText(c[0]) : groupClashText(c);
+  }
   function flag(el, name, on, value){ if (el) { if (on) el.setAttribute(name, value); else el.removeAttribute(name); } }
   // 빈 묶음의 놓을 자리 줄 — 행이 없으면 목록을 접고 줄을 편다(끄는 동안에도 부른다)
   function drawEmpty(ul){
@@ -590,30 +745,32 @@
   function drawGroups(){
     var fresh = 0, renamed = 0, full = groups.length >= groupCap(GMAX, snap0.boxes.length), total = 0, dr = draft();
     groups.forEach(function(ul, i){
-      var k = gKey(ul), name = gName(ul), known = k in gfac, fac = gfac[k] || '', ren = known && name !== fac, h = gHead(ul);
+      var k = gKey(ul), name = gName(ul), known = k in gfac, fac = gfac[k] || '', h = gHead(ul), mk0 = markOf(ownOf(h), tnOf(h), tmOf(h));
+      var ren = known && name !== fac && !(mk0 && mk0[0] === 'own');              // 내 이름이 이기는 동안 공장 이름은 ⋯ 가 든다
       var rs = members(ul), n = rowsIn(ul).length, m = rs.filter(function(r){ return r.parentNode === mine; }).length;
       var hid = rs.filter(function(r){ return r.parentNode === hidList; }).length, dest = destOf(ul);
       var word = name ? name + ' 묶음' : '새 묶음', tag = ren ? NAME_FAC + fac : known ? '' : '새 묶음', note = facNote(h);
       total += n;
-      if (!known) fresh += 1; else if (ren) renamed += 1;
+      if (!known) fresh += 1; else if (renamedG(h)) renamed += 1;
       ul.setAttribute('aria-label', word);
-      var b = one('button.mm-lb', h), tg = one('.mm-gtag', h), bt = one('.mm-gbt', h), mh = one('.rmenu .mi-head', h);
+      var b = one('button.mm-lb', h), tg = one('.mm-gtag', h), bt = one('.mm-gbt', h), old = one('.mm-tm', h);
       one('.t', b).textContent = name;
-      b.setAttribute('aria-label', word + (ren ? ', ' + NAME_FAC + fac : '') + (note ? ', ' + note : '') + ' — 이름 바꾸기');
+      b.setAttribute('aria-label', word + (mk0 ? ', ' + mk0[2] : '') + (ren ? ', ' + NAME_FAC + fac : '') + (note ? ', ' + note : '') + does(h));
+      drawWhy(h);
+      if (old) old.parentNode.removeChild(old);
+      if (mk0) { old = teamMark(h, mk0); old.hidden = !!(edit && edit.g === ul); tg.parentNode.insertBefore(old, tg); }
+      tg.classList.toggle('mm-ofac', !!mk0 && ren && !note);
       tg.textContent = tag + (tag && note ? ' · ' : '');
       if (h.hasAttribute('data-fbad')) tg.appendChild(facMark(h)); else tg.textContent += note;
       tg.hidden = !(tag || note) || !!(edit && edit.g === ul);
       bt.textContent = groupCount(n, m, hid);
       bt.title = '도구 모두에 서는 칸' + (m || hid ? ' — 그 밖은 이 묶음 화면 가운데 내 메뉴·숨긴 화면 카드에 선 것' : '');
       one('details.rowmenu > summary', h).setAttribute('aria-label', word + ' 메뉴');
-      mh.textContent = NAME_FAC + fac;
-      mh.hidden = !ren;
-      one('[data-act="gunname"]', h).hidden = !ren;
-      facFold(h, nowName(h));
+      drawMenu(h, 'g');
       flag(one('[data-act="gup"]', h), 'aria-disabled', !i, 'true');
       flag(one('[data-act="gdown"]', h), 'aria-disabled', i === groups.length - 1, 'true');
       flag(one('[data-act="gdel"]', h), 'aria-disabled', !dest, 'true');
-      one('.mi-why', h).textContent = groupWhy(labels(rs), dest ? gName(dest) : null);
+      one('[data-act="gdel"]', h).nextElementSibling.textContent = groupWhy(labels(rs), dest ? gName(dest) : null);
       drawEmpty(ul);
       // 행이 든 묶음 이름과 「빼기」의 말은 초안의 지금 이름이다
       rs.forEach(function(r){
@@ -626,10 +783,11 @@
     });
     // 머리 표지는 저장 뒤 생긴 겹침(`gHad`)까지 지금 겹침 모두에 선다 — 저장을 막는 건 새 겹침(`newHits`)뿐이다
     var hits = {}, now = {};
-    groupClashes(draftGroups(), screenNames()).forEach(function(c){
+    toolsClashes(draftGroups(), draftRows()).forEach(function(c){
       hits[c[1]] = 1; now[clashId(c)] = 1;
       if (c[2] === 'group') { hits[c[3]] = 1; now[clashId([c[0], c[3], 'group', c[1]])] = 1; }
     });
+    teamSides('group').forEach(function(k){ hits[k] = 1; });
     groups.forEach(function(ul){ gHead(ul).classList.toggle('mm-dup', !!hits[gKey(ul)]); });
     gbands.forEach(function(x){ x.hidden = !now[x.getAttribute('data-gclash')]; });
     rBadge.textContent = restBadge(total, groups.length);
@@ -698,16 +856,21 @@
   function keepNow(){ return keepAfter(gkeep, greset); }
   function toolsState(){ return JSON.stringify(toolsBody(arrange('data-g', 'data-i'), hiddenPaths(), customNames(), goneKeys(), keepNow())); }
   // 묶음 열쇠 차례와 이름이 공장 꼴이고 화면도 제 기본 자리일 때만 참(서버 `at_default` 와 같은 판정)
+  function renamedG(h){ return tmOf(h) ? !isLocked(h) && !!ownOf(h) : gName(ulOf(h)) !== facOf(h); }     // 잠겨 쉬는 이름은 아니고, 고른 공장 이름은 그렇다
   function atDefault(){
-    return gKeys().join('\n') === facKeys.join('\n') && !Object.keys(customNames()).length
+    return gKeys().join('\n') === facKeys.join('\n') && !groups.some(function(ul){ return renamedG(gHead(ul)); })
       && JSON.stringify(arrange('data-g', 'data-i')) === JSON.stringify(arrange('data-dg', 'data-di'));
   }
   function keepsNone(){ var k = keepNow(); return !k.order.length && !Object.keys(k.names).length && !k.gone.length; }
-  // 저장 몸의 `tools` — 처음 연 값 그대로면 안 싣고, 기본 차례에 숨김이 없으면 빈 글(행을 지운다)
+  // 저장 몸의 `tools` — 처음 연 값 그대로면 안 싣고, 기본 차례에 숨김이 없으면 빈 글(행을 지운다). 팀 콘솔에서 내 묶음 이름이 바뀌었으면
+  // 빈 차례의 몸을 보낸다 — 이름의 `namesSend` 와 같은 까닭이고, 서버에게 빈 차례는 행이 없는 것과 같다
   function toolsSend(){
     var t = toolsState();
     if (t === tools0) return undefined;
-    return atDefault() && !hiddenPaths().length && keepsNone() ? '' : t;
+    if (!(atDefault() && !hiddenPaths().length && keepsNone())) return t;
+    var names = JSON.parse(t).names;
+    if (!TEAM || JSON.stringify(names) === JSON.stringify(JSON.parse(tools0).names)) return '';
+    return JSON.stringify(toolsBody([], [], names || {}, [], keepNow()));
   }
   // ↑·↓ 는 묶음 처음·끝에서 앞·다음 묶음으로 넘어간다 — 빈 묶음도 건너뛰지 않고 들어간다
   function moveRest(r, how){
@@ -728,7 +891,10 @@
     var rs = [], have = {};
     groups.forEach(function(ul){ rs = rs.concat(rowsIn(ul)); });
     boxes().concat(snap0.boxes).forEach(function(x){ have[x[0].getAttribute('data-group-box')] = x[0]; });
-    setBoxes(facKeys.map(function(k){ return [have[k] || makeBox(k, gfac[k]), gfac[k]]; }));
+    setBoxes(facKeys.map(function(k){
+      var b = have[k] || makeBox(k, ''), h = one('.mm-ghead', b);
+      return [b, isLocked(h) ? ownOf(h) : ''];                      // 잠겨 쉬는 내 이름은 여기서 못 고친다
+    }));
     all('.mm-row[data-dg]').concat(rs).forEach(function(r){
       if (!r.hasAttribute('data-dg')) return;
       r.setAttribute('data-g', r.getAttribute('data-dg'));
@@ -784,21 +950,22 @@
   }
 
   /* ── 이름(이슈 #20485 판단 2·4·6·49·52·64·67, 짧은 이름 칸 — 계획 「시안 밖」) ──
-     행의 `data-label`(지금 이름)·`data-tab`(내 짧은 이름)이 이름 초안이다 — 차례 초안이 행 차례 그 자체인 것과 같다. 꺼진 행(`data-fl`
+     행의 `data-own`(내 이름)·`data-tab`(내 짧은 이름)이 이름 초안이다 — 차례 초안이 행 차례 그 자체인 것과 같다. `data-label` 은 서는 이름이다(이슈 #20622). 꺼진 행(`data-fl`
      없음)과 이 화면에 행이 없는 경로의 이름은 저장값(뿌리 `data-names`)을 그대로 든다 — 화면에 안 보인다고 저장에서 떨어뜨리지 않는다.
      고치기는 한 번에 행 하나(`edit`). 하단 탭 칸 행이면 아래 줄에 짧은 이름 칸이 함께 선다 — 두 칸을 한 번 열고 한 번 닫는다. */
   var NAME_MAX = +root.getAttribute('data-name-max'), TAB_MAX = +root.getAttribute('data-tab-max');
   var SEC_P = root.getAttribute('data-sec-p') || '', AUTO_PS = (root.getAttribute('data-auto-p') || '').split(' ').filter(Boolean);
+  var LOCKED = '팀이 잠갔다';                      // 서버 teamnames_view.LOCKED
   // 서버 mymenu_page.NAME_FAC·NAME_SAME·NAME_AUTO·NAME_SEC 와 같은 글(시험이 짝을 잰다)
   var NAME_FAC = '공장 이름 ', NAME_SAME = '공장 이름 그대로', NAME_AUTO = '저절로 · 이슈 뒤', NAME_SEC = '조수 단추는 남는다';
-  var PV_TAIL = '이 폰 하단 탭에서 두 줄로 선다 — 칸 한 줄에는 한글 4자 안팎이 든다. 짧은 이름 칸에 적거나 그대로 저장해도 된다';
   var coarse = window.matchMedia ? window.matchMedia('(pointer:coarse)') : null;
   var savedNames = { name: {}, tab: {} };
   try {
     var sn = JSON.parse(root.getAttribute('data-names') || '{}');
     savedNames = { name: sn && sn.name || {}, tab: sn && sn.tab || {} };
   } catch (_) {}
-  var bands = all('.mm-warn:not([data-gclash])');                 // 저장한 뒤에 생긴 겹침 띠(서버) — 초안 겹침이 풀리면 걷는다
+  var bands = all('.mm-warn:not([data-gclash]):not([data-tclash])');     // 저장한 뒤에 생긴 겹침 띠(서버) — 초안 겹침이 풀리면 걷는다
+  var tbands = all('.mm-warn[data-tclash]');                       // 팀 이름이 든 겹침 띠(이슈 #20622) — 저장을 막지 않는다
   var meas = {};
   all('.mm-meas span[data-k]').forEach(function(m){ meas[m.getAttribute('data-k')] = m; });
   var edit = null;
@@ -812,28 +979,28 @@
     return standing().filter(function(r){ return named(r) && !r.classList.contains('mm-auto') && !r.hasAttribute('data-nofirst'); }).slice(0, TAB);
   }
   // 고치는 동안은 적는 값(정규화 뒤)이 그 행의 이름·짧은 이름이다 — 미리보기와 재기가 따라온다
-  function liveName(r){ return edit && edit.r === r ? normName(edit.inp.value).v || fl(r) : r.getAttribute('data-label'); }
+  function liveName(r){ return edit && edit.r === r ? normName(edit.inp.value).v || baseName(r) : r.getAttribute('data-label'); }
   function liveTab(r){ return edit && edit.r === r && edit.tin ? normName(edit.tin.value).v : r.getAttribute('data-tab') || ''; }
-  // 하단 탭 칸에 설 이름 — 내 짧은 이름 > 내 메뉴 이름 > 공장 짧은 이름 > 공장 이름(ui.tab_name)
+  // 하단 탭 칸에 설 이름 — 내 짧은 이름(잠긴 화면에서는 쉰다) > 내 메뉴 이름 > 공장 짧은 이름 > 공장 이름(ui.tab_name)
   function tabText(r){
     var n = liveName(r);
-    return liveTab(r) || (n !== fl(r) ? n : '') || r.getAttribute('data-tl') || n;
+    return (isLocked(r) ? '' : liveTab(r)) || (n !== fl(r) ? n : '') || r.getAttribute('data-tl') || n;
   }
-  function clashes(){
-    return clashList(nameRows().map(function(r){
-      var l = r.getAttribute('data-label');
-      return { p: pOf(r), fl: fl(r), name: l !== fl(r) ? l : '', tab: r.getAttribute('data-tab') || '', tl: r.getAttribute('data-tl') || '' };
-    }), slotRows().map(pOf));
-  }
-  // 고치는 행 하나가 피할 글 — 다른 서는 행의 지금 이름, 앞 넷에 서는 하단 탭 이름, 「검색」·「메뉴」(`fold` 열쇠)
-  function takenFor(r){
-    var t = {}, slots = slotRows();
+  function clashes(){ return clashList(draftRows(), slotRows().map(pOf)); }
+  // 저장을 막는 화면 이름 겹침 — 팀 이름과의 겹침은 저장된 상태에 이미 있던 것이면 서버도 받는다(이슈 #20622)
+  function isTeamClash(c){ var q = c[2] && seat('name', c[2]); return !!q && fromTeam(nameRow(q, ownOf(q), ''), c[0]); }
+  function blockers(){ return clashes().filter(function(c){ return !(nHad[clashId(c)] && isTeamClash(c)); }); }
+  // 고치는 행 하나가 피할 글 — 다른 서는 행의 지금 이름, 앞 넷에 서는 하단 탭 이름, 「검색」·「메뉴」(`fold` 열쇠). 이미 저장된 팀 이름과의 겹침은 뺀다.
+  // `v` 는 적은 글이다 — 팀 값이 있는 칸에서 공장 이름을 고르면 공장 이름만 서는 화면과는 재지 않는다
+  function takenFor(r, v){
+    var t = {}, slots = slotRows(), chose = tmOf(r) && v && fold(v) === fold(fl(r));
     nameRows().forEach(function(q){
       if (q === r) return;
-      var l = q.getAttribute('data-label');
-      t[fold(l)] = 1;
+      var l = q.getAttribute('data-label'), tab = isLocked(q) ? '' : q.getAttribute('data-tab') || '';
+      if (chose && !tmOf(q) && !ownOf(q) && !tab) return;
+      if (!(nHad[clashId([l, pOf(r), pOf(q)])] && isTeamClash([l, pOf(r), pOf(q)]))) t[fold(l)] = 1;
       if (slots.indexOf(q) < 0) return;
-      var x = q.getAttribute('data-tab') || (l === fl(q) ? q.getAttribute('data-tl') : '');
+      var x = tab || (l === fl(q) ? q.getAttribute('data-tl') : '');
       if (x) t[fold(x)] = 1;
     });
     FIXED.forEach(function(w){ t[w] = 1; });
@@ -843,14 +1010,14 @@
   function namesDraft(){
     var name = {}, tab = {}, seen = {};
     all('.mm-row').forEach(function(r){
-      var p = pOf(r), l = r.getAttribute('data-label'), t = r.getAttribute('data-tab') || '';
+      var p = pOf(r), t = r.getAttribute('data-tab') || '';
       seen[p] = 1;
       if (!named(r)) {
         if (savedNames.name[p]) name[p] = savedNames.name[p];
         if (savedNames.tab[p]) tab[p] = savedNames.tab[p];
         return;
       }
-      if (l !== fl(r)) name[p] = l;
+      if (sends(r, savedNames.name[p])) name[p] = ownOf(r);
       if (t) tab[p] = t;                       // 앞 넷 밖 짧은 이름도 싣는다 — 다시 들면 선다
     });
     Object.keys(savedNames.name).forEach(function(p){ if (!seen[p]) name[p] = savedNames.name[p]; });
@@ -860,25 +1027,26 @@
   function namesKey(n){ return JSON.stringify({ name: sortKeys(n.name), tab: sortKeys(n.tab) }); }
   var names0 = namesKey(savedNames);
   // 저장 몸의 `names` — 이름을 바꿨을 때만 싣는다. 늘 실으면 낡은 탭의 차례 저장이 다른 탭이 바꾼 이름을 말없이 되돌린다. 짧은 이름을 새
-  // 차례로 다시 재는 것은 서버(`mymenu.save`)가 한다. 두 칸이 다 비면 빈 글(행을 지운다)
+  // 차례로 다시 재는 것은 서버(`mymenu.save`)가 한다. 두 칸이 다 비면 빈 글(행을 지운다) — 팀 콘솔은 빈 몸 그대로 보낸다. 빈 글에는 서버가
+  // 그 사이 잠긴 칸을 `skipped` 에 안 적어 말없이 저장된 것처럼 보인다. 빈 몸도 서버는 행을 지운다(이슈 #20622)
   function namesSend(){
     var d = namesDraft();
     if (namesKey(d) === names0) return undefined;
-    return Object.keys(d.name).length || Object.keys(d.tab).length ? JSON.stringify(d) : '';
+    return TEAM || Object.keys(d.name).length || Object.keys(d.tab).length ? JSON.stringify(d) : '';
   }
   // 처음 연 이름(「바꾼 것 버리기」가 돌아갈 곳)
   var nm0 = {};
-  nameRows().forEach(function(r){ nm0[pOf(r)] = [r.getAttribute('data-label'), r.getAttribute('data-tab') || '']; });
+  nameRows().forEach(function(r){ nm0[pOf(r)] = [ownOf(r), r.getAttribute('data-tab') || '']; });
   function restoreNames(){
     nameRows().forEach(function(r){
       var x = nm0[pOf(r)];
-      if (x) { r.setAttribute('data-label', x[0]); r.setAttribute('data-tab', x[1]); }
+      if (x) { setOwn(r, x[0]); r.setAttribute('data-tab', x[1]); }
     });
   }
   function ic(name){ var o = document.createElement('span'); o.className = 'msr'; o.setAttribute('aria-hidden', 'true'); o.textContent = name; return o; }
   function mk(tag, cls, text){ var o = document.createElement(tag); if (cls) o.className = cls; if (text != null) o.textContent = text; return o; }
-  function orig(text, wrap){
-    var o = mk('span', 'mm-orig', text);
+  function orig(text, wrap, more){
+    var o = mk('span', 'mm-orig' + (more || ''), text);
     if (!wrap) return o;
     var w = mk('span', wrap);
     w.appendChild(o);
@@ -905,46 +1073,159 @@
     if (!f) return;
     f.hidden = f.hasAttribute('data-same') && now === f.getAttribute('data-cur');
     f.previousElementSibling.hidden = f.hidden;
+    var me = one('.mm-meh', s);
+    if (me && !ADMIN) me.hidden = f.hidden;                      // 이름 구획 머리는 닿는 곳이 다른 구획이 밑에 설 때만(서버 `_name_mi`)
   }
-  // 행이나 묶음 머리의 지금 이름 — 고치는 중이면 적는 값
-  function nowName(s){
-    if (!named(s)) {
-      var ul = one('ul[data-group]', s.parentNode), k = gKey(ul);
-      return edit && edit.r === s ? normName(edit.inp.value).v || gfac[k] || '' : gName(ul);
+  // 행이나 묶음 머리의 지금 내 이름, 없으면 공장 이름(공장값이 견주는 값 — 팀 이름은 아니다). 고치는 중이면 적는 값
+  function nowName(s){ return (edit && edit.r === s ? ownText(normName(edit.inp.value).v, ownOf(s), baseName(s)) : ownOf(s)) || facOf(s); }
+  /* ── 팀에 건 이름의 그림(이슈 #20622) — 서버 `Seat.mark`·`Seat.section`·`_name_mi` 가 그린 것을 초안대로 다시 세운다 ── */
+  function teamMark(s, m){
+    var o = mk('span', 'mm-tm ' + m[0]);
+    o.title = s.getAttribute('data-tby') || '';
+    o.appendChild(ic(m[1]));
+    o.appendChild(mk('span', '', m[2]));
+    return o;
+  }
+  function does(s){ return isLocked(s) ? ' — 까닭 보기' : ' — 이름 바꾸기'; }
+  function drawMenu(s, pre){
+    var d = one('details.rowmenu', s), m = nameMenu(ownOf(s), tnOf(s), tmOf(s), facOf(s), ADMIN), h = one('.mi-head', d), x;
+    if (!h) return;
+    h.textContent = m.head || NAME_FAC + facOf(s);
+    h.hidden = !m.head;
+    flag(one('[data-act="' + pre + 'rename"]', d), 'aria-disabled', m.locked, 'true');
+    if ((x = one('.mm-lockwhy', d))) x.hidden = !m.locked;
+    if ((x = one('[data-act="' + pre + 'tname"]', d))) x.hidden = !m.tname;
+    one('[data-act="' + pre + 'unname"]', d).hidden = !m.unname;
+    if ((x = one('.tm-mi', d))) {
+      var st = one('.tm-st', x);
+      st.textContent = m.st;
+      st.hidden = !m.st;
+      one('[data-ts="set"]', x).textContent = m.set;
+      one('[data-ts="clear"]', x).hidden = !m.st;
     }
-    return liveName(s);
+    facFold(s, nowName(s));
+  }
+  // 「팀 관리자 X · 때」 — 토막마다 안 꺾이게(`.nb`)
+  function byParts(s, to){
+    (s.getAttribute('data-tby') || '').split(' · ').filter(Boolean).forEach(function(x, i){
+      if (i) to.appendChild(document.createTextNode(' · '));
+      to.appendChild(mk('span', 'nb', x));
+    });
+    return to;
+  }
+  /* 행·묶음 머리 밑 한 줄 — 잠긴 까닭(`why`), 저장하지 않았다, 걸었다·풀었다(`web/teamnames.js`). 한 자리에 하나이고, 행을 옮기면 따라간다 */
+  var lines = [];
+  function lineAt(s){ return lines.filter(function(x){ return x.s === s; })[0] || null; }
+  function drawWhy(s){
+    var x = lineAt(s);
+    flag(nameBtn(s), 'aria-expanded', isLocked(s), String(!!(x && x.why)));
+  }
+  function placeLine(x){
+    var at = edit && edit.r === x.s ? edit.li : x.s;
+    if (at.parentNode && at.nextSibling !== x.el) at.parentNode.insertBefore(x.el, at.nextSibling);
+  }
+  function clearLine(s){
+    var x = lineAt(s);
+    if (!x) return;
+    lines.splice(lines.indexOf(x), 1);
+    if (x.el.parentNode) x.el.parentNode.removeChild(x.el);
+    drawWhy(s);
+  }
+  function setLine(s, node, why){
+    clearLine(s);
+    if (!node) return;
+    var x = { s: s, el: node, why: !!why };
+    if (named(s)) { x.el = mk('li', 'mm-hintli mm-tmli'); x.el.appendChild(node); } else node.classList.add('g');
+    lines.push(x);
+    placeLine(x);
+    drawWhy(s);
+  }
+  // 그 이름을 고치면 걸었다·풀었다·저장하지 않았다 줄은 걷힌다(시안 5절). 보내는 중인 줄은 답이 갈아 끼우니 둔다
+  function dropLine(s){ var x = lineAt(s); if (x && !one('.spin', x.el)) clearLine(s); }
+  function closeLocks(){ lines.filter(function(x){ return x.why; }).forEach(function(x){ clearLine(x.s); }); }
+  function lockNote(head){
+    var n = mk('div', 'mm-hint tmn lock'), t = mk('span', 'txt');
+    t.setAttribute('role', 'status');
+    t.appendChild(mk('b', '', head));
+    n.appendChild(ic('lock'));
+    n.appendChild(t);
+    return n;
+  }
+  // 잠긴 이름을 누르면 칸 대신 까닭 한 줄이 여닫힌다(시안 4절). 초점은 이름 단추에 그대로다
+  function toggleLock(s, open){
+    var had = lineAt(s);
+    closeLocks();
+    if (had && had.why && !open) return;
+    var n = lockNote(LOCKED), t = one('.txt', n), keep = keepText(ownOf(s), tnOf(s), s.getAttribute('data-tab') || '');
+    t.appendChild(document.createTextNode(' · '));
+    byParts(s, t);
+    if (keep) t.appendChild(document.createTextNode(' · ' + keep));
+    if (ADMIN && s.hasAttribute('data-tk')) {
+      var b = mk('button', 'tm-x', '팀 값 바꾸기');
+      b.type = 'button';
+      b.setAttribute('data-ts', 'set');
+      n.appendChild(b);
+    }
+    setLine(s, n, true);
+    reveal(n);
+  }
+  /* 팀 이름이 든 겹침 띠 — 표지는 `[접은 글, 팀 쪽 갈래, 팀 쪽 열쇠, 다른 쪽 갈래, 다른 쪽 열쇠]`. 내 이름과의 겹침은 초안으로 재고, 관리자에게만 서는
+     팀과 공장·팀과 팀의 띠는 팀원이 보는 이름으로 잰다 */
+  function hitId(h){ return JSON.stringify([fold(h[0])].concat(h.slice(1))); }
+  function bandOf(x){ try { return JSON.parse(x.getAttribute('data-tclash')); } catch (_) { return []; } }
+  function mineBand(x){ return !!one('[data-act="tfix"]', x); }
+  function memberSeat(kind, key){ var s = seat(kind, key); return s && { tn: tnOf(s), tmode: tmOf(s), fac: facOf(s) }; }
+  function drawTeamBands(){
+    if (!tbands.length) return;
+    var now = {};
+    teamHits(draftRows(), slotRows().map(pOf), draftGroups()).forEach(function(h){ now[hitId(h)] = 1; });
+    tbands.forEach(function(x){
+      var b = bandOf(x), t, o;
+      if (mineBand(x)) { x.hidden = !now[JSON.stringify(b)]; return; }
+      t = memberSeat(b[1], b[2]); o = memberSeat(b[3], b[4]);
+      x.hidden = !!t && !!o && !memberClash(b[0], t, o);         // 이 화면에 행이 없는 쪽(사이트가 숨긴 화면)은 서버 말을 둔다
+    });
+  }
+  // 띠가 말하는 자리의 열쇠 — 그 행과 머리에도 왼쪽 선이 선다
+  function teamSides(kind){
+    return tbands.filter(function(x){ return !x.hidden; }).reduce(function(l, x){
+      var b = bandOf(x);
+      return l.concat(b[1] === kind ? [b[2]] : [], b[3] === kind ? [b[4]] : []);
+    }, []);
   }
   // 이름 단추·아래 줄·읽기 이름·행 메뉴 이름 칸·겹침 표지를 초안대로(서버 mymenu_page._name_parts·_clash_bands 와 같은 규칙)
   function drawNames(){
     var slots = slotRows(), cl = clashes(), dup = {}, plain = {};
+    drawTeamBands();
     cl.forEach(function(c){ dup[c[1]] = 1; if (c[2]) { dup[c[2]] = 1; plain[c[2]] = 1; } });
+    teamSides('name').forEach(function(p){ dup[p] = 1; });
     nameRows().forEach(function(r){
-      var p = pOf(r), label = r.getAttribute('data-label'), f = fl(r), ren = label !== f, tab = r.getAttribute('data-tab') || '';
-      var parts = [], aria = [label], b = r.querySelector('button.mm-lb');
-      if (ren) { parts.push(orig(NAME_FAC + f)); aria.push(NAME_FAC + f); }
+      var p = pOf(r), label = r.getAttribute('data-label'), f = fl(r), ren = label !== f, tab = isLocked(r) ? '' : r.getAttribute('data-tab') || '';
+      var parts = [], aria = [label], b = r.querySelector('button.mm-lb'), m = markOf(ownOf(r), tnOf(r), tmOf(r)), otab = m ? ' mm-otab' : '';
+      if (m) { parts.push(teamMark(r, m)); aria.push(m[2]); }
+      if (ren && !(m && m[0] === 'own')) { parts.push(orig(NAME_FAC + f, '', m ? ' mm-ofac' : '')); aria.push(NAME_FAC + f); }
       if (facNote(r)) { parts.push(facMark(r)); aria.push(facNote(r)); }
       if (slots.indexOf(r) >= 0) {
         var t = tab || (ren ? label : '') || r.getAttribute('data-tl') || label;
-        if (t !== label) { parts.push(orig('하단 탭 「' + t + '」')); aria.push('하단 탭에서는 ' + t); }
-      } else if (tab) { parts.push(orig('하단 탭에 들면 「' + tab + '」')); aria.push('하단 탭에 들면 ' + tab); }
+        if (t !== label) { parts.push(orig('하단 탭 「' + t + '」', '', otab)); aria.push('하단 탭에서는 ' + t); }
+      } else if (tab) { parts.push(orig('하단 탭에 들면 「' + tab + '」', '', otab)); aria.push('하단 탭에 들면 ' + tab); }
       if (AUTO_PS.indexOf(p) >= 0) parts.push(orig(NAME_AUTO, 'mm-autol'));
       if (r.classList.contains('mm-auto')) aria.push('저절로 이슈 뒤에 선다');
       if (p === SEC_P) parts.push(orig(NAME_SEC, 'mm-secn'));
-      if (plain[p] && !ren) parts.push(orig(NAME_SAME));
+      if (plain[p] && !ren && !m) parts.push(orig(NAME_SAME));
       r.classList.toggle('mm-dup', !!dup[p]);
       if (b) {
         var tt = b.querySelector('.t'), sub = b.querySelector('.sub');
         if (tt) tt.textContent = label;
         if (sub) { sub.textContent = ''; parts.forEach(function(x){ sub.appendChild(x); }); }
-        b.setAttribute('aria-label', aria.join(', ') + ' — 이름 바꾸기');
+        b.setAttribute('aria-label', aria.join(', ') + does(r));
+        drawWhy(r);
       }
-      var h = r.querySelector('.rmenu .mi-head'), u = r.querySelector('.rmenu [data-act="unname"]');
-      if (h) { h.textContent = NAME_FAC + f; h.hidden = !ren; }
-      if (u) u.hidden = !ren;
-      facFold(r, nowName(r));
+      drawMenu(r, '');
       relabel(r, label);
     });
-    bands.forEach(function(x){ x.hidden = !cl.length; });
+    var some = cl.some(function(c){ return !isTeamClash(c); });
+    bands.forEach(function(x){ x.hidden = !some; });
   }
   /* 재기(판단 49·57·64) — 글자 수로 어림하지 않고 제품 칸 CSS 로 그린 칸의 높이를 줄 높이로 나눈다. 하단 탭은 미리보기 칸 `.ntl`,
      시트·레일은 숨은 재기 칸 `.mm-meas`(둘 다 `--uz:1` 틀) */
@@ -982,16 +1263,17 @@
       li.appendChild(mk('span', 'ntl', tabText(r)));
       pvList.insertBefore(li, before);
     });
-    var pw = one('.mm-pvw', pv), wrapped = [];
+    var pw = one('.mm-pvw', pv), wrapped = [], shut = 0;
     all('li[data-pv]', pvList).forEach(function(li){
       var t = li.querySelector('.ntl'), n = linesOf(t);
       li.classList.toggle('wrap', n > 1);
       if (n > 1) wrapped.push('「' + t.textContent + '」' + (n > 2 ? '(두 줄 뒤 말줄임)' : ''));
+      if (n > 1 && isLocked(seat('name', li.getAttribute('data-pv')))) shut++;
     });
     if (!pw) return;
     pw.hidden = !wrapped.length;
     pw.textContent = '';
-    if (wrapped.length) { pw.appendChild(ic('warning')); pw.appendChild(mk('span', '', wrapped.join(' ') + PV_TAIL)); }
+    if (wrapped.length) { pw.appendChild(ic('warning')); pw.appendChild(mk('span', '', wrapped.join(' ') + pvTail(wrapped.length - shut, shut))); }
   }
   // 600 밑 폭에서 이름이 두 줄이 된 행 — 그린 뒤 이름 높이로 단다(판단 64, 글자 수 어림 금지)
   function markTwo(){
@@ -1008,20 +1290,19 @@
 
   /* 고치기(판단 2·4) — 적용은 Enter·두 칸 밖으로 초점이 나감·저장 누름, 취소는 Esc. 잘못이면 칸이 남고 초점을 빼앗지 않는다 */
   function check(){
+    var r = edit.r, n = normName(edit.inp.value), own = ownText(n.v, ownOf(r), baseName(r)), nm = stand(own, tnOf(r), tmOf(r), facOf(r));
     if (edit.g) {
-      var ul = edit.g, k = gKey(ul), own = gfac[k] || '';
-      var q = groupProblem(edit.inp.value, k, own, draftGroups().filter(function(g){ return g[0] !== k; }), screenNames(), gHad, NAME_MAX, touch());
-      return { name: q.v, nm: q.v || own, tab: null, e1: q.err, e2: '' };
+      var k = gKey(edit.g), mine = groupRow(r, own), hits = toolHits(draftGroups().map(function(g){ return g.k === k ? mine : g; }), draftRows());
+      var q = groupProblem(edit.inp.value, k, facOf(r), [], {}, {}, NAME_MAX, touch(), { base: baseName(r), hits: hits, teamed: teamStands(mine) });
+      return { name: q.v, own: own, nm: nm, tab: null, e1: q.err, e2: '' };
     }
-    var r = edit.r, n = normName(edit.inp.value), taken = takenFor(r), nm = n.v || fl(r);
-    var at = {};
-    at[pOf(r)] = nm;                                 // 내가 지은 묶음 이름과도 안 겹친다 — 공장 이름으로 돌아갈 때도 잰다(서버와 같다)
-    var c = { name: n.v, nm: nm, tab: null, e1: n.err || nameProblem(n.v, fl(r), taken, NAME_MAX)
-      || (groupHits(draftGroups(), at).some(function(g){ return g[2] === 'screen'; }) ? alreadyText(nm) : ''), e2: '' };
+    // 내가 지은 묶음 이름과도 안 겹친다 — 공장 이름이나 팀 이름으로 돌아갈 때도 잰다(서버와 같다)
+    var c = { name: n.v, own: own, nm: nm, tab: null, e1: n.err || nameProblem(n.v, !tmOf(r) ? fl(r) : own ? '' : n.v, takenFor(r, n.v), NAME_MAX)
+      || (toolHits(draftGroups(), [nameRow(r, own, '')]).some(function(g){ return g[2] === 'screen'; }) ? takenText(nm) : ''), e2: '' };
     if (edit.tin) {
       var tv = normName(edit.tin.value);
       c.tab = tv.v;
-      c.e2 = tv.err || nameProblem(tv.v, nm, taken, TAB_MAX);
+      c.e2 = tv.err || nameProblem(tv.v, nm, takenFor(r, ''), TAB_MAX);
     }
     return c;
   }
@@ -1036,6 +1317,7 @@
     e.how.textContent = '';
     if (bad1) { e.how.appendChild(ic('report_problem')); e.how.appendChild(document.createTextNode(c.e1)); }
     else e.how.textContent = e.howText;
+    if (e.by) e.by.hidden = bad1;
     if (fresh) reveal(e.h);                          // 거절 까닭이 막 섰다 — 붙은 저장 줄 밑에 숨지 않게
     if (e.g) return;                                 // 묶음 이름은 하단 탭·레일 칸에 안 서니 재지 않는다
     var o = { slot: slot, name: c.nm, short: short };
@@ -1062,9 +1344,10 @@
   function live(){ if (!edit) return; var c = check(); drawPv(); paint(c); facFold(edit.r, nowName(edit.r)); }
   function nameBtn(r){ return r.querySelector('button.mm-lb'); }       // `r` 은 행이나 묶음 머리
   function touch(){ return !!(coarse && coarse.matches); }
-  function nameInput(value, aria){
+  function nameInput(value, aria, base){
     var inp = mk('input', 'mm-in');
     inp.type = 'text'; inp.value = value; inp.maxLength = 40; inp.spellcheck = false;
+    if (base) inp.placeholder = base;                       // 비우면 설 이름
     inp.setAttribute('aria-label', aria);
     inp.setAttribute('enterkeyhint', 'done');
     inp.setAttribute('autocomplete', 'off');
@@ -1078,6 +1361,16 @@
     [how, fit, cnt].forEach(function(x){ h.appendChild(x); });
     return { h: h, how: how, fit: fit, cnt: cnt };
   }
+  // 「비우면 …」과, 팀 값이 있는 칸의 누가·언제
+  function backText(s){ return ' · 비우면 ' + (tmOf(s) ? '팀' : '공장') + ' 이름(' + baseName(s) + ')'; }
+  function byHint(s, hint){
+    if (!tmOf(s)) return null;
+    var o = mk('span', 'tby');
+    o.appendChild(ic('group'));
+    o.appendChild(byParts(s, mk('span')));
+    hint.h.insertBefore(o, hint.fit);
+    return o;
+  }
   function closeMenus(){ all('details.rowmenu[open]').forEach(function(d){ d.removeAttribute('open'); }); }
   function newBlank(){ return !!(edit && edit.g && !gName(edit.g)); }      // 이름을 아직 안 적은 새 묶음을 고치는 중
   // 묶음 이름 칸(이슈 #20514) — 행 이름 칸과 같은 키·정규화·오류 줄. `edit.r` 자리에 머리가, `edit.g` 에 그 목록이 든다
@@ -1089,17 +1382,19 @@
       if (!apply(true)) return;
     }
     closeMenus();
+    if (isLocked(hd)) { toggleLock(hd); return; }
+    dropLine(hd);
     var fac = gfac[gKey(ul)] || '', name = gName(ul), hint = hintBox('mm-hint g'), gh = one('.mm-gh', hd);
-    var inp = nameInput(name, fac ? fac + ' 묶음 이름' : '새 묶음 이름'), sfx = mk('span', 'gsx', '묶음');
+    var inp = nameInput(name, fac ? fac + ' 묶음 이름' : '새 묶음 이름', baseName(hd)), sfx = mk('span', 'gsx', '묶음');
     gh.hidden = true;
     gh.parentNode.insertBefore(inp, gh.nextSibling);
     gh.parentNode.insertBefore(sfx, inp.nextSibling);
     hd.classList.add('editing');
     hd.parentNode.insertBefore(hint.h, hd.nextSibling);
     var howText = (touch() ? '완료하면 적용' : 'Enter 적용 · Esc ' + (name ? '취소' : '는 새 묶음을 걷는다'))
-      + (fac ? ' · 비우면 공장 이름(' + fac + ')' : name ? ' · 새 묶음은 이름이 있어야 한다' : ' · 머리는 「이름 묶음」으로 선다');
+      + (fac ? backText(hd) : name ? ' · 새 묶음은 이름이 있어야 한다' : ' · 머리는 「이름 묶음」으로 선다');
     edit = { r: hd, g: ul, inp: inp, li: hint.h, h: hint.h, how: hint.how, howText: howText, fit: hint.fit, cnt: hint.cnt, tin: null,
-      sfx: sfx, shown: false, bad: false };
+      sfx: sfx, shown: false, bad: false, by: byHint(hd, hint) };
     quiet();
     draw();
     bar();
@@ -1117,16 +1412,19 @@
       if (!apply(true)) return;
     }
     closeMenus();
+    if (isLocked(r)) { toggleLock(r); return; }
+    dropLine(r);
     var b = nameBtn(r), f = fl(r), p = pOf(r), slot = slotRows().indexOf(r) >= 0;
-    var inp = nameInput(r.getAttribute('data-label'), f + ' 메뉴 이름');
+    var inp = nameInput(r.getAttribute('data-label'), f + ' 메뉴 이름', baseName(r));
     b.hidden = true;
     b.parentNode.insertBefore(inp, b.nextSibling);
     r.classList.add('editing');
     var li = mk('li', 'mm-hintli'), hint = hintBox('mm-hint');
-    var howText = (touch() ? '완료하면 적용' : 'Enter 적용 · Esc 취소') + ' · 비우면 공장 이름(' + f + ')'
+    var howText = (touch() ? '완료하면 적용' : 'Enter 적용 · Esc 취소') + backText(r)
       + (p === SEC_P ? ' · 조수 단추·조수 창은 「조수」 그대로' : '');
     li.appendChild(hint.h);
-    edit = { r: r, inp: inp, li: li, h: hint.h, how: hint.how, howText: howText, fit: hint.fit, cnt: hint.cnt, tin: null, shown: false, bad: false };
+    edit = { r: r, inp: inp, li: li, h: hint.h, how: hint.how, howText: howText, fit: hint.fit, cnt: hint.cnt, tin: null, shown: false, bad: false,
+      by: byHint(r, hint) };
     if (slot) {
       var th = mk('div', 'mm-hint mm-tabh'), lab = mk('label', 'tlab', '하단 탭 짧은 이름'), tin = mk('input', 'mm-tin');
       th.id = 'mm-thint';
@@ -1179,7 +1477,7 @@
     }
     if (edit.g) {
       var ge = close(), was = gName(ge.g);
-      ge.g.setAttribute('data-gl', c.nm);
+      setOwn(ge.r, c.own);
       quiet();
       if (was !== c.nm) ge.r.classList.add('mm-just');
       draw();
@@ -1187,10 +1485,11 @@
       if (!soft) backTo(ge);
       return true;
     }
-    var r = edit.r, label = c.nm, tab = c.tab === null ? r.getAttribute('data-tab') || '' : c.tab;
-    if (tab === label) tab = '';                // 제 이름과 같은 짧은 이름은 지운 것(서버도 담지 않는다)
+    var r = edit.r, label = c.nm, had = r.getAttribute('data-tab') || '', tab = c.tab === null ? had : c.tab;
+    // 제 이름과 같은 짧은 이름은 지운 것(서버도 담지 않는다). 팀 이름과 같은 저장된 짧은 이름은 서버가 담아 두니 안 고쳤으면 그대로 둔다
+    if (tab === label && !(tmOf(r) && !c.own && tab === had)) tab = '';
     var e = close();
-    r.setAttribute('data-label', label);
+    setOwn(r, c.own);
     r.setAttribute('data-tab', tab);
     quiet();
     draw();
@@ -1207,27 +1506,30 @@
     if (blank) focusFirst([one('[data-act="gadd"]', gfoot)]); else backTo(e);
   }
   function dropBox(ul){ restCard.removeChild(ul.parentNode); regroup(); }
-  // 묶음 「공장 이름으로」 — 그 이름을 다른 묶음이 쓰고 있으면 저장 줄이 까닭을 말하고 저장을 막는다
-  function unnameGroup(ul){
+  // 묶음 「공장 이름으로」·「팀 이름으로」 — 그 이름을 다른 묶음이 쓰고 있으면 저장 줄이 까닭을 말하고 저장을 막는다
+  function putGroup(ul, own){
     var hd = gHead(ul);
-    if (busy || drag) return;
+    if (busy || drag || isLocked(hd)) return;
     if (edit && edit.g !== ul && !apply(true)) return;
     if (edit) close();
-    ul.setAttribute('data-gl', gfac[gKey(ul)]);
+    setOwn(hd, own);
+    dropLine(hd);
     quiet();
     hd.classList.add('mm-just');
     draw();
     bar();
     focusFirst([nameBtn(hd)]);
   }
-  // 「공장 이름으로」 — 이름을 지우고 적용(짧은 이름은 그대로, 공장 이름과 같아지면 지운 것)
-  function unname(r){
-    if (busy || drag) return;
+  // 「공장 이름으로」 — 내 이름을 지운다(짧은 이름은 그대로, 공장 이름과 같아지면 지운 것). 팀 기본값이 있으면 지우면 팀 이름이 서니 공장 이름을 내
+  // 이름으로 담는다. 「팀 이름으로」는 내 이름을 지운다(이슈 #20622)
+  function facOwn(s){ return tmOf(s) ? facOf(s) : ''; }
+  function putName(r, own){
+    if (busy || drag || isLocked(r)) return;
     if (edit && edit.r !== r && !apply(true)) return;
     if (edit) close();
-    var f = fl(r);
-    r.setAttribute('data-label', f);
-    if (r.getAttribute('data-tab') === f) r.setAttribute('data-tab', '');
+    setOwn(r, own);
+    dropLine(r);
+    if (r.getAttribute('data-tab') === (own || fl(r))) r.setAttribute('data-tab', '');
     quiet();
     draw();
     bar();
@@ -1239,6 +1541,15 @@
       || (!!edit.tin && normName(edit.tin.value).v !== (edit.r.getAttribute('data-tab') || '')));
   }
   root.addEventListener('input', function(e){ if (edit && (e.target === edit.inp || e.target === edit.tin)) { live(); bar(); } });
+  // 잠긴 까닭 줄은 Esc 로 접힌다 — 열린 ⋯ 안의 Esc 는 메뉴 몫이다
+  root.addEventListener('keydown', function(e){
+    if (edit || e.key !== 'Escape' || e.defaultPrevented || e.target.closest('details[open]')) return;
+    var x = lines.filter(function(l){ return l.why && (l.s.contains(e.target) || l.el.contains(e.target)); })[0];
+    if (!x) return;
+    e.preventDefault();
+    clearLine(x.s);
+    focusFirst([nameBtn(x.s)]);
+  });
   root.addEventListener('keydown', function(e){
     if (!edit || (e.target !== edit.inp && e.target !== edit.tin)) return;
     if (e.key === 'Escape') {
@@ -1329,6 +1640,7 @@
   }
   function draw(){
     autoSync();
+    lines.forEach(placeLine);              // 옮긴 행을 따라간다 — 끊는 줄(`drawCuts`)이 그 뒤에 선다
     var rs = mineRows(), on = standing(), none = !rs.length, au = rowsIn(mine).filter(isAuto).length;
     mBadge.textContent = badge(on.length, rs.length - on.length, au);
     if (rs.length > on.length && offTitle) mBadge.setAttribute('title', offTitle); else mBadge.removeAttribute('title');
@@ -1368,13 +1680,15 @@
     if (n) n.textContent = hr ? hr.getAttribute('data-label') : (homeLine.getAttribute('data-home-none') || '');   // 서버 HOME_NONE
     if (t) t.textContent = ' — ' + (hr ? HOME_TAIL_ON : HOME_TAIL_OFF);
   }
+  var lostBar = null, lostDone = '';       // 저장하는 사이 팀이 잠가 빠진 이름을 말하는 줄(이슈 #20622)과 그때의 상태 글
   function setStat(t){ if (stat.textContent !== t) stat.textContent = t; }
   // 「바꾼 것」을 견줄 초안 꼴(`changes` 의 `b`) — 저장값 꼴 `base0` 은 처음 연 값이다(끝의 시작 자리에서 짓는다)
   function shape(){
-    var nd = namesDraft(), label = {};
+    var nd = namesDraft(), label = {}, tn = {};
+    nameRows().forEach(function(r){ if (tmOf(r)) tn[pOf(r)] = tnOf(r); });
     all('.mm-row').forEach(function(r){ label[pOf(r)] = r.getAttribute('data-label'); });
-    return { mine: draft(), home: homeP, name: nd.name, tab: nd.tab, hide: hiddenPaths(), order: arrange('data-g', 'data-i'),
-      groups: groupShape(), gfac: gfac, label: label, fl: fl0, slots: slotRows().map(pOf) };
+    return { mine: draft(), home: homeP, name: nd.name, tab: nd.tab, tn: tn, hide: hiddenPaths(), order: arrange('data-g', 'data-i'),
+      groups: groupShape(boxes()), gfac: gfac, label: label, fl: fl0, slots: slotRows().map(pOf) };
   }
   // 600 밑 폭의 「바꾼 것 n」 펼침 — `list` 가 없으면 접고 감춘다
   function drawChg(list){
@@ -1394,13 +1708,13 @@
      붙은 줄의 높이는 4의 배수로 올려 `--mm-barh` 로 내린다 — 행이 초점을 받아 굴러올 때 줄 밑에 숨지 않는 여백이다 */
   function bar(){
     var ch = changed(), n = narrow(), list = changes(base0, shape());
-    var idle = !ch && !edit && !failed && !busy;
+    var idle = !ch && !edit && !failed && !busy && !lostBar;
     revertB.hidden = !ch;
     if (barEl) { if (idle) barEl.setAttribute('data-idle', ''); else barEl.removeAttribute('data-idle'); }
     var spoken = msg ? (n ? msg.short : msg.long) : '';
     if (say && say.textContent !== spoken) say.textContent = spoken;
     // 고치는 중이면 저장이 적용하고 저장한다(판단 4). 잘못된 칸·초안의 겹침(저장 뒤 생긴 겹침 띠 포함)은 풀릴 때까지 막는다
-    var cl = edit || busy ? [] : clashes().map(function(c){ return alreadyText(c[0]); }).concat(newHits().map(hitText));
+    var cl = edit || busy ? [] : blockers().map(function(c){ return takenText(c[0]); }).concat(newHits().map(hitText));
     var blank = newBlank() && !normName(edit.inp.value).v, blocked = !!(edit && edit.bad) || blank || cl.length > 0;
     var open = n && list.length && !busy && !edit && !cl.length;
     drawChg(open ? list : null);
@@ -1409,7 +1723,7 @@
     else {
       saveB.disabled = blocked || !(ch || failed || edit);
       saveB.textContent = failed ? '다시 저장' : '저장';
-      setStat(cl.length ? cl[0] : statText(list, n, edit ? (edit.bad ? 'bad' : blank ? 'new' : 'edit') : '', touch()));
+      setStat(cl.length ? cl[0] : lostBar && !list.length && !edit && lostDone ? lostDone : statText(list, n, edit ? (edit.bad ? 'bad' : blank ? 'new' : 'edit') : '', touch()));
     }
     root.style.setProperty('--mm-barh', idle || !barEl ? '0px' : Math.ceil(barEl.getBoundingClientRect().height / 4) * 4 + 'px');
     // 하단 탭 높이 — 칸 이름이 두 줄이면(판단 57) 52 를 넘는다. 줄이 그만큼 올라서야 탭에 안 덮인다(offsetHeight 는 숨김 이동을 안 탄다)
@@ -1420,6 +1734,8 @@
     msg = null;
     all('.mm-just').forEach(function(r){ r.classList.remove('mm-just'); });
     all('li.mm-whyli').forEach(closeWhy);
+    closeLocks();
+    if (lostBar) { lostBar.parentNode.removeChild(lostBar); lostBar = null; }
     if (failed) { failed = false; err.hidden = true; }
   }
 
@@ -1648,7 +1964,11 @@
     } else if (a === 'gunname' && gul) {
       e.preventDefault();
       closeMenus();
-      unnameGroup(gul);
+      putGroup(gul, facOwn(gh));
+    } else if (a === 'gtname' && gul) {
+      e.preventDefault();
+      closeMenus();
+      putGroup(gul, '');
     } else if ((a === 'gup' || a === 'gdown') && gul) {
       e.preventDefault();
       if (!act(function(){
@@ -1739,11 +2059,11 @@
     } else if (a === 'rename' && r) {
       e.preventDefault();
       startEdit(r);
-    } else if (a === 'unname' && r && named(r)) {
+    } else if ((a === 'unname' || a === 'tname') && r && named(r)) {
       e.preventDefault();
       var ud = b.closest('details.rowmenu');
       if (ud) ud.removeAttribute('open');
-      unname(r);
+      putName(r, a === 'tname' ? '' : facOwn(r));
     } else if (a === 'revert') {
       if (edit) close();                               // 버리기는 고치던 칸도 버린다
       if (act(function(){ restore(saved); restoreTools(); homeP = savedHome; restoreNames(); })) focusFirst([]);   // 「내 메뉴」 머리로
@@ -1896,14 +2216,141 @@
   mine.addEventListener('lostpointercapture', function(e){ if (drag && e.target === mine) cancel(e); });
   restCard.addEventListener('lostpointercapture', function(e){ if (drag && e.target === restCard) cancel(e); });
 
+  /* ── 팀 이름이 바뀌었다(이슈 #20622) ── */
+  // 행이나 묶음 머리 — 묶음은 처음 연 상자에서 찾는다(초안에서 지운 묶음도 「바꾼 것 버리기」로 돌아온다)
+  function seat(kind, key){
+    var l = kind === 'group' ? snap0.boxes.map(function(x){ return one('.mm-ghead', x[0]); }) : nameRows();
+    return l.filter(function(s){ return s.getAttribute(kind === 'group' ? 'data-g' : 'data-p') === key; })[0] || null;
+  }
+  function savedOwn(kind, key){ return kind === 'group' ? savedGroup(key) : savedNames.name[key] || ''; }
+  function savedHits(){
+    var rows = nameRows().map(function(r){ return nameRow(r, savedNames.name[pOf(r)] || '', savedNames.tab[pOf(r)] || ''); }), by = {};
+    nameRows().forEach(function(r){ by[pOf(r)] = r; });
+    return { rows: rows, slots: saved.filter(function(p){ return by[p] && !by[p].hasAttribute('data-nofirst'); }).slice(0, TAB),
+      groups: snap0.boxes.map(function(x){ return groupRow(one('.mm-ghead', x[0]), x[1]); }) };
+  }
+  // 견줄 바탕을 지금 팀 값으로 다시 잰다 — 저장된 상태에 이미 있는 겹침(서버 `_check_names`·`_refuse_group_clash` 의 `had`)과 묶음의 서던 이름
+  function rebase(){
+    var b = savedHits();
+    nHad = {}; gHad = {};
+    clashList(b.rows, b.slots).forEach(function(c){ nHad[clashId(c)] = 1; });
+    toolsClashes(b.groups, b.rows).forEach(function(c){ gHad[clashId(c)] = 1; });
+    base0.groups = groupShape(snap0.boxes);
+    return b;
+  }
+  // 서버가 그린 띠는 처음 연 때의 것이라, 방금 건 이름이 저장된 내 이름과 겹치면 여기서 세운다(서버 `teamnames_view.bands` 와 같은 꼴)
+  function addTeamBands(b){
+    var have = {};
+    tbands.forEach(function(x){ if (mineBand(x)) have[JSON.stringify(bandOf(x))] = 1; });
+    teamHits(b.rows, b.slots, b.groups).forEach(function(h){
+      if (have[hitId(h)]) return;
+      have[hitId(h)] = 1;
+      var t = seat(h[1], h[2]), m = seat(h[3], h[4]), p = mk('p', 'mm-warn'), a = mk('a', 'mm-fix', '내 이름 바꾸기');
+      if (!t || !m) return;
+      p.setAttribute('role', 'status');
+      p.setAttribute('data-tclash', hitId(h));
+      a.href = h[3] === 'name' ? location.pathname + '?rename=' + encodeURIComponent(h[4]) : '#mm-tools';
+      a.setAttribute('data-act', 'tfix');
+      p.appendChild(ic('warning'));
+      p.appendChild(mk('span', 'txt', teamBand(h[0], [h[1], facOf(t)], [h[3], facOf(m)])));
+      p.appendChild(a);
+      mineCard.parentNode.insertBefore(p, mineCard);
+      tbands.push(p);
+    });
+  }
+  // 서버 답의 `seat` 를 그 자리에 옮긴다 — 다른 행의 초안과 차례는 그대로다. 저장된 내 이름이 없고 저장 전 이름이 건 값과 같으면 걷어 따르게 두고(남기고 저장하면
+  // 관리자만 옛 이름에 묶인다), 잠그면 초안을 저장된 내 이름으로 돌린다(시안 7절 판단 11)
+  function setTeam(kind, key, v){
+    var s = seat(kind, key);
+    if (!s) return;
+    if (edit && edit.r === s && !apply(true)) close();
+    [['data-tn', 'value'], ['data-tmode', 'mode'], ['data-tby', 'by']].forEach(function(x){ flag(s, x[0], !!v, v && v[x[1]]); });
+    var was = savedOwn(kind, key), own = ownOf(s);
+    if (v && v.mode === 'lock') {
+      own = was;
+      if (named(s)) s.setAttribute('data-tab', savedNames.tab[key] || '');
+    } else if (!was && own === (v ? v.value : facOf(s))) own = '';
+    setOwn(s, own);
+    closeLocks();
+    addTeamBands(rebase());
+    draw();
+    bar();
+  }
+  // 하단 탭 칸에서 몇 줄로 서나 — 내 메뉴가 0칸이면 미리보기가 접혀 못 재니 숨은 재기 칸을 따로 둔다. 같은 여섯 칸이라 폭이 같다
+  function fitTab(text){
+    var m = meas.tab;
+    if (!m) {
+      var box = mk('div', 'mm-tabpv'), ol = mk('ol');
+      for (var i = 0; i < 6; i++) { ol.appendChild(mk('li')); }
+      m = meas.tab = mk('span', 'ntl');
+      ol.firstChild.appendChild(m);
+      box.appendChild(ol);
+      one('.mm-meas').appendChild(box);
+    }
+    return Math.min(3, measureText('tab', text));
+  }
+  // 그 자리를 가운데로 굴리고 이름 단추에 초점을
+  function landOn(s){
+    if (!s) return;
+    s.scrollIntoView({ block: 'center' });
+    focusFirst([nameBtn(s)]);
+  }
+  // 띠의 「내 이름 바꾸기」 — 내 쪽 칸을 연다. 저장 줄의 「그 행 보기」 — 빠진 이름의 행으로
+  root.addEventListener('click', function(e){
+    var a = e.target.closest && e.target.closest('a[data-act]'), act = a && a.getAttribute('data-act'), b, s;
+    if (!a || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if (act === 'golost') { e.preventDefault(); landOn(a._seat); return; }
+    if (act !== 'tfix') return;
+    b = bandOf(a.closest('[data-tclash]'));
+    s = seat(b[3], b[4]);
+    if (!s || !nameBtn(s)) return;
+    e.preventDefault();
+    s.scrollIntoView({ block: 'center' });
+    if (b[3] === 'group') startGroupEdit(ulOf(s)); else startEdit(s);
+  });
+  // 다시 연 화면 — 저장하는 사이 팀이 잠가 빠진 이름을 그 행 밑과 저장 줄에 말한다(시안 6절). 나머지는 저장됐으니 붉은 띠가 아니다
+  function tellSkipped(){
+    var got = null, names = [], first = null, emptied = true;
+    try { got = JSON.parse(sessionStorage.getItem(SKIP_KEY)); sessionStorage.removeItem(SKIP_KEY); } catch (_) {}
+    (got && got.skipped || []).forEach(function(x){
+      var s = seat(x[0], x[1]);
+      if (!s) return;
+      var name = x[2] || ownOf(s) || baseName(s), n = lockNote(lostText([name], !x[2])), t = one('.txt', n);
+      t.appendChild(document.createTextNode(' — ' + LOCKED + (s.getAttribute('data-tby') ? ' · ' : '')));
+      byParts(s, t);
+      setLine(s, n);
+      names.push(name);
+      emptied = emptied && !x[2];
+      first = first || s;
+    });
+    if (!first || !barEl) return;
+    var a = mk('a', '', '그 행 보기');
+    a.href = '#';
+    a.setAttribute('data-act', 'golost');
+    a._seat = first;
+    lostBar = mk('div', 'mm-err lk');
+    lostBar.setAttribute('role', 'alert');
+    lostBar.appendChild(ic('lock'));
+    lostBar.appendChild(mk('span', '', lostText(names, emptied) + ' — ' + LOCKED));
+    lostBar.appendChild(a);
+    lostDone = got.n === null ? '' : doneText(got.n);
+    barEl.insertBefore(lostBar, barEl.firstChild);
+    draw();
+    bar();
+    a.focus({ preventScroll: true });
+  }
+
   /* ── 저장(판단 33·49·63·64) ── */
-  // 성공이면 null, 거절이면 이유 한 줄. 콘솔에 닿지 못하면 거부된 약속
+  // `{why, skipped}` — `why` 는 성공이면 null, 거절이면 이유 한 줄. `skipped` 는 팀이 잠가 안 쓴 이름이다(이슈 #20622). 콘솔에 닿지 못하면 거부된 약속
   function post(paths, home, tools, names){
     var tok = form.querySelector('input[name="token"]');
     return fetch(form.action, { method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body(tok ? tok.value : '', paths, home, tools, names) })
       .then(function(r){
-        return r.text().then(function(t){ return reason(r.status, r.headers.get('Content-Type'), t); });
+        return r.text().then(function(t){
+          var sk = skippedOf(r.status, t);
+          return { why: sk ? null : reason(r.status, r.headers.get('Content-Type'), t), skipped: sk || [] };
+        });
       });
   }
   // 같은 주소를 한 번 쓰는 쿼리로 다시 연다 — 0칸에서 처음 고르면 `<html>` 표식과 팀 자산이 새로 붙어야 한다(설계 6.6)
@@ -1911,8 +2358,11 @@
   function tellShells(){
     try { var c = new BroadcastChannel('wd-desk'); c.postMessage({ type: 'menu', base: window.WD_BASE || '' }); c.close(); } catch (_) {}
   }
-  function reopen(q){
+  // `skipped` 가 있으면 저장한 건수 `n`(모르면 null)과 함께 두었다가 다시 연 화면이 말한다. 저장한 것이 하나도 없으면 「저장했다」 토스트가 안 서게 연다
+  function reopen(q, skipped, n){
     leaving = true;
+    try { if (skipped.length) sessionStorage.setItem(SKIP_KEY, JSON.stringify({ skipped: skipped, n: n })); } catch (_) {}
+    if (skipped.length && n === 0) q = '0';
     tellShells();
     try { sessionStorage.setItem(Y_KEY, String(window.scrollY || window.pageYOffset || 0)); } catch (_) {}
     location.replace(location.pathname + '?saved=' + q);
@@ -1931,11 +2381,12 @@
     if (busy || drag) return;
     var refocus = document.activeElement === saveB;
     if (edit && !apply(true)) return;                  // 고치는 중이면 적용하고 저장한다 — 잘못이면 칸이 남고 저장은 쉰다
-    if (clashes().length || newHits().length) { bar(); return; }
+    if (blockers().length || newHits().length) { bar(); return; }
+    var now = shape();
     busy = true;
     bar();
-    post(draft(), homeP, toolsSend(), namesSend()).then(function(why){
-      if (why === null) reopen('1'); else fail(failReject(why), refocus);
+    post(draft(), homeP, toolsSend(), namesSend()).then(function(a){
+      if (a.why === null) reopen('1', a.skipped, savedCount(base0, now, a.skipped)); else fail(failReject(a.why), refocus);
     }, function(){ fail(failConn(), refocus); });
   }, true);
   window.addEventListener('beforeunload', function(e){
@@ -1947,13 +2398,14 @@
 
   /* ── 다시 연 화면 — 한 번 쓰는 쿼리를 지우고 적어 둔 스크롤로 ── */
   // `?rename=<경로>`(판단 52) — 레일 지금 줄·메뉴 시트 「이름 바꾸기」가 연다. 행이 없으면 열지 않고, 둘 다 인자를 지운다
-  var renameP = null;
+  // `?at=<서버 키>`(이슈 #20622) — 팀 포털의 걸린 칸 목록과 띠의 「팀 값 바꾸기」가 연다. 그 행을 가운데로 굴리고 이름 단추에 초점을 준다
+  var renameP = null, atK = null;
   try {
     var u = new URL(location.href);
     renameP = u.searchParams.get('rename');
-    if ((u.searchParams.has('saved') || u.searchParams.has('rename')) && history.replaceState) {
-      u.searchParams.delete('saved');
-      u.searchParams.delete('rename');
+    atK = u.searchParams.get('at');
+    if (['saved', 'rename', 'at'].some(function(k){ return u.searchParams.has(k); }) && history.replaceState) {
+      ['saved', 'rename', 'at'].forEach(function(k){ u.searchParams.delete(k); });
       history.replaceState(history.state, '', u.pathname + u.search + u.hash);
     }
   } catch (_) {}
@@ -2004,8 +2456,8 @@
         var prevTools = toast.getAttribute('data-prev-tools');     // 직전 저장이 「도구 모두」를 바꿨을 때만 있다(빈 글은 행 없음)
         var prevNames = toast.getAttribute('data-prev-names');     // 직전 저장의 이름 행 글(빈 글은 행 없음, 이슈 #20485)
         post(prev, prev.indexOf(prevHome) >= 0 ? prevHome : '', prevTools === null ? undefined : prevTools,
-          prevNames === null ? undefined : prevNames).then(function(why){
-          if (why === null) reopen('undo'); else undoFail(why);
+          prevNames === null ? undefined : prevNames).then(function(a){
+          if (a.why === null) reopen('undo', a.skipped, null); else undoFail(a.why);
         }, function(){ undoFail('콘솔에 닿지 않는다'); });
       });
     }
@@ -2069,18 +2521,14 @@
   var fl0 = {};
   all('.mm-row').forEach(function(r){ fl0[pOf(r)] = r.getAttribute('data-fl') || r.getAttribute('data-label'); });
   var base0 = { mine: saved.slice(), home: savedHome, name: savedNames.name, tab: savedNames.tab, hide: hiddenPaths(),
-    order: arrange('data-g', 'data-i'), groups: groupShape(), label: {}, fl: fl0, slots: [] };
-  newHits().forEach(function(c){ gHad[clashId(c)] = 1; });
+    order: arrange('data-g', 'data-i'), groups: groupShape(boxes()), label: {}, fl: fl0, slots: [] };
+  rebase();
   draw();
   bar();
   /* 공장값 스크립트(`web/factory.js`)가 쓰는 고리 — `seat(갈래, 열쇠)` 는 그 행이나 묶음 머리, `now` 는 그 이름, `redraw(말)` 은 이름 곁 글과 구획을
      다시 그리고 말을 읽어 준다. 초안(차례·이름·고치던 칸)은 행의 속성과 자리 그대로라 다시 그려도 남는다 */
   window.wdMyMenu = {
-    seat: function(kind, key){
-      // 묶음은 처음 연 상자에서 찾는다 — 초안에서 지운 묶음도 「바꾼 것 버리기」로 돌아온다
-      var l = kind === 'group' ? snap0.boxes.map(function(x){ return one('.mm-ghead', x[0]); }) : nameRows();
-      return l.filter(function(s){ return s.getAttribute(kind === 'group' ? 'data-g' : 'data-p') === key; })[0] || null;
-    },
+    seat: seat,
     now: nowName,
     redraw: function(text){
       drawNames();
@@ -2088,14 +2536,35 @@
       markTwo();
       msg = { short: text, long: text };
       bar();
-    }
+    },
+    /* 팀에 거는 스크립트(`web/teamnames.js`, 이슈 #20622)의 몫 — 자리는 갈래(`name`·`group`)와 열쇠(경로·묶음 열쇠)로 말한다. `team` 은 그 자리의 이름들,
+       `setTeam` 은 걸거나 푼 뒤 서버 답의 `seat`(`{value, mode, by}` 나 null)를 그 자리에만 옮기기, `line` 은 그 밑 한 줄(`div.mm-hint.tmn`), `fit` 은 하단 탭 칸에서
+       몇 줄로 서나(1·2·3). `at` 은 그 원소가 든 행·묶음 머리·그 밑 한 줄의 자리 `[갈래, 열쇠]` 나 null, `settle` 은 고치던 칸을 먼저 적용하기(못 하면 false),
+       `focus` 는 이름 단추로 초점 보내기, `tell` 은 위층 껍데기에 메뉴가 바뀌었다고 알리기 */
+    team: function(kind, key){
+      var s = TEAM && seat(kind, key);
+      return s ? { own: ownOf(s), label: stand(ownOf(s), tnOf(s), tmOf(s), facOf(s)), tn: tnOf(s), tmode: tmOf(s), by: s.getAttribute('data-tby') || '',
+        fac: facOf(s), savedOwn: savedOwn(kind, key) } : null;
+    },
+    setTeam: setTeam,
+    line: function(kind, key, node){ var s = seat(kind, key); if (s) setLine(s, node); },
+    at: function(el){
+      var x = lines.filter(function(l){ return l.el.contains(el); })[0], s = x ? x.s : el.closest('li.mm-row,.mm-ghead');
+      return s ? named(s) ? ['name', pOf(s)] : ['group', s.getAttribute('data-g')] : null;
+    },
+    settle: function(){ return !edit || apply(true); },
+    focus: function(kind, key){ var s = seat(kind, key); if (s) focusFirst([nameBtn(s)]); },
+    tell: tellShells,
+    fit: fitTab
   };
   if (renameP) {
-    var rr = null;
-    nameRows().forEach(function(r){ if (pOf(r) === renameP && nameBtn(r)) rr = r; });
+    var rr = nameRows().filter(function(r){ return pOf(r) === renameP && nameBtn(r); })[0];
     if (rr) {
-      if (rr.scrollIntoView) rr.scrollIntoView({ block: 'center' });
+      rr.scrollIntoView({ block: 'center' });
       startEdit(rr);
+      if (isLocked(rr)) focusFirst([nameBtn(rr)]);
     }
   }
+  if (atK) landOn(all('[data-tk]').filter(function(s){ return s.getAttribute('data-tk') === atK; })[0]);
+  tellSkipped();
 })();

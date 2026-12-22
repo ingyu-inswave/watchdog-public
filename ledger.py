@@ -6,7 +6,7 @@
 import re
 from typing import NamedTuple
 
-import claude_run
+import driver
 
 BEGIN = "<!-- 계획원장:시작 -->"
 END = "<!-- 계획원장:끝 -->"
@@ -152,10 +152,9 @@ def parse(text):
             errs.append((n, "파일 영역에 「..」 구간이 있다 — 저장소 안 상대 경로만 받는다: "
                             + ", ".join(up)))
         mm = model.split("·")
-        if (len(mm) != 2 or mm[0] not in claude_run.MODELS
-                or mm[1] not in claude_run.EFFORT_LEVELS):
-            errs.append((n, f"모델 칸은 「모델·effort」({'/'.join(claude_run.MODELS)} · "
-                            f"{'/'.join(claude_run.EFFORT_LEVELS)})다 — 기본은 안 받는다: "
+        if len(mm) != 2 or not driver.model_ok(mm[0]) or not driver.effort_ok(mm[1]):
+            errs.append((n, f"모델 칸은 「모델·effort」({'/'.join(driver.model_names())} · "
+                            f"{'/'.join(driver.effort_names())})다 — 기본은 안 받는다: "
                             f"{model!r}"))
             mm = ["", ""]
         rows.append(Row(frag, issue, summary, deps, areas, mm[0], mm[1], state))

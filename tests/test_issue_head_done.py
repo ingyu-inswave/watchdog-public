@@ -136,7 +136,8 @@ def test_state_undo_never_overwrites_a_newer_state(conn):  # noqa: F811
     undo = _state(a, state="hold", was="open", undo_any="1")[1]["undo"]
     tracker.update(conn, a, state="doing")
     code, got = _state(a, **undo)
-    assert code == 409 and got == {"ok": False, "said": "그새 바뀌었다 — 지금은 「진행」다. 아무것도 바꾸지 않았다."}
+    assert code == 409 and got == {"ok": False, "said": "그새 바뀌었다 — 지금은 「진행」다. 아무것도 바꾸지 않았다.",
+                                  "now": {"vals": {"state": "doing"}, "word": "진행", "same": False}}
     assert tracker.get(conn, a)["state"] == "doing"
 
 

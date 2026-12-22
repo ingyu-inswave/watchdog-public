@@ -57,7 +57,7 @@ def test_faces_switch_live_flag_follows_the_live_session_on_both_faces():
                      rf'<span class="tk-tabslot">', nav)
 
 
-def test_composer_has_two_tabs_with_the_record_first_and_the_talk_line_above():
+def test_composer_has_two_tabs_with_the_record_first_and_the_talk_line_under_the_text():
     conn = tracker.connect()
     iid = sd.issue_with_session(conn)
     conn.commit()
@@ -65,8 +65,8 @@ def test_composer_has_two_tabs_with_the_record_first_and_the_talk_line_above():
     import re
     assert re.findall(rf'<label for="ctab{iid}-\d">([^<]+)</label>', h) == ["댓글·결정 기록", "후속 등록"]
     assert f'id="ctab{iid}-1" checked' in h and '<div class="cpane cp1 cp-log"' in h
-    go = h.index('<p class="tk-go"')
-    assert go < h.index('<div class="composer"')
+    go = h.index('<p class="tk-go"')      # 「대화 열기」는 글 칸 아래(이슈 #20621 답 12)
+    assert h.index('<div class="composer"') < h.index('data-wd-compose') < go < h.index('class="cpane cp2')
     assert f'<p class="tk-go" data-iid="{iid}" data-live="1">' in h
     assert "cp-send" not in h and ".cpane.cp-send" not in h          # 해시 고르기 스크립트도 걷혔다
 

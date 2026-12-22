@@ -248,8 +248,8 @@ def _registry(j):
 
 def _info(j, token, now):
     """판과 시트의 내용(결정 11) — 점검 → 손볼 것 → 열린 이슈와 새 이슈(결정 36) → 되는 일 → 사람 없이 도는 일 → 등록 정보 → 끄기·켜기."""
-    n = j["open_issues"]
-    go = (_link(f"/issues?view=list&tag=repo:{j['key']}", f"<b>열린 이슈 {n}건 보기</b>{ui.icon('chevron_right')}", "rs-go")
+    n = j["open_issues"]      # 수는 글에 안 적는다 — 작업 탭은 사슬을 접어 세어 이 수와 다르다(이슈 #20619)
+    go = (_link(f"/issues?t=work&repo={j['key']}", f"<b>이 저장소의 이슈 보기</b>{ui.icon('chevron_right')}", "rs-go")
           if n else "")
     if j["can_launch"]:
         go += new_link(j["key"], "", f"<b>이 저장소에 새 이슈 맡기기</b>{ui.icon('chevron_right')}", "rs-go")

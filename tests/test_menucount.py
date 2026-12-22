@@ -101,7 +101,7 @@ def test_issue_count_is_the_screen_head(conn, monkeypatch):
     _sessions(monkeypatch, (a, "ask"), (pinned, "ask"))
     conn.execute("UPDATE issue SET pinned=1 WHERE id=?", (pinned,))
     conn.commit()
-    assert _issues_head() == 1 and mc.issue_count(conn).n == 2       # 물음에 선 고정 이슈도 센다(구획 머리는 고정을 안 센다)
+    assert _issues_head() == mc.issue_count(conn).n == 2       # 물음에 선 고정 이슈도 센다 — 내 차례 칸에 선다(이슈 #20619)
     assert _tabs_head()["work"][0] == mc.issue_count(conn).n == 2     # 목록 수가 메뉴 수다
     field = new_issue(conn, "현장 창", tags="기술지원")
     _sessions(monkeypatch, (a, "ask"), (pinned, "ask"), (field, "ask"))
@@ -325,10 +325,10 @@ def test_another_reason_keeps_the_issue_counted(conn, monkeypatch):
     _ask(conn, late)
     tracker.defer_decision(conn, tracker.decisions(conn, late, state="open")[0]["id"], True)
     _sessions(monkeypatch, (late, "decision"))
-    assert mc.issue_count(conn).n == _issues_head() == 1 and mc.decision_count(conn).n == 0
+    assert (mc.issue_count(conn).n, _issues_head(), mc.decision_count(conn).n) == (1, 0, 0)     # 미뤄 둔 답은 기다림 칸에 서고 메뉴는 그대로 센다(이슈 #20619)
     dead = {"iid": late, "bg": "dddddddd", "group": "wait", "kind": "decision", "live": False, "title": "t", "wait_min": 3}
     _sessions(monkeypatch, dict(dead, ended="cut"))
-    assert mc.issue_count(conn).n == _issues_head() == 1             # 끊긴 회차가 결정 뒤에 가렸다
+    assert (mc.issue_count(conn).n, _issues_head()) == (1, 0)        # 끊긴 회차가 결정 뒤에 가렸다 — 앞자리 표지가 시계라 기다림 칸이다
     _sessions(monkeypatch, dict(dead, ended="done"))
     assert mc.issue_count(conn).n == _issues_head() == 0
 
@@ -357,7 +357,7 @@ def test_open_permission_requests_stand_in_the_decision_cell_only(conn, monkeypa
         assert set(re.findall(r'data-nav-item data-key="([^"]+)"', page.split("<b>결정 몫</b>", 1)[1])) == {f"issue-{plain}", "bg-cccccccc"}
         # 요청 행 없이 터미널만 묻는 세션은 결정 칸에 없다 — 이슈 칸이 센다. 고정한 이슈의 물음도 이슈 수에 든다(이슈 #20145 r2 8.2)
         _sessions(m, *(dict(r, perm=None) for r in rows))
-        assert _issues_head() == 2 and mc.issue_count(conn).n == 3
+        assert _issues_head() == mc.issue_count(conn).n == 3
     h = decisions.render_page("T", {})
     assert _decisions_head() == 3 and 'data-fresh="decisions perms"' in h
     for iid, (rid, key) in keys.items():
@@ -452,7 +452,7 @@ def test_issue_rows_follow_the_number_and_the_screen(conn, monkeypatch):
                                 "href": f"/issues/{a}", "repo": ""}       # 목록이 단계를 낸 적 없으면 까닭만(이슈 #20145 r2 16절)
     assert by["bg-aaaaaaaa"]["iid"] is None and by["bg-aaaaaaaa"]["href"] == "/sessions?s=aaaaaaaa"
     page = re.search(r'id="wf-g-me".*?</section>', flow_view.render_page("T"), re.S).group(0)
-    assert re.findall(r'data-nav-item data-key="([^"]+)"', page.split('wf-layer', 1)[0]) == [r["key"] for r in got.rows]
+    assert re.findall(r'data-nav-item data-key="([^"]+)"', page.split('wf-layer', 1)[0]) == [f"issue-{pinned}"] + [r["key"] for r in got.rows]     # 고정은 칸 맨 위
 
 
 def test_top_rows_link_where_the_list_links(conn, monkeypatch):
@@ -633,7 +633,7 @@ def test_issue_count_splits_by_the_row_scope(conn, monkeypatch):
     _sessions(monkeypatch, (a, "ask"), (b, "ask"), (none, "ask"), (plain, "ask"), (pinned, "ask"), (card, "card"), (None, "ask"),
               (field, "ask"))
     got = mc.issue_count(conn)
-    assert _issues_head() == 5 and got.n == _tabs_head()["work"][0] == 6
+    assert _issues_head() == got.n == _tabs_head()["work"][0] == 6
     assert _by_sums(got) == {"aa": 2, "none": 1, "": 1, "-": 1, "pp": 1}
 
 
@@ -1430,7 +1430,7 @@ def test_worker_handles_menu_issues(conn, monkeypatch):
     req = json.dumps({"op": "menu-issues", "repos": config.repos_mark()}).encode()
     got = mc.issue_count(conn)
     assert prebuild_worker.handle(req, "fp") == {"ok": True, "n": 1, "rows": got.rows, "bad": 0, "by": {"": 1}, "bad_by": {},
-                                                 "field_n": 0, "field_bad": 0, "field_by": {}, "fp": "fp", "stale": []}
+                                                 "done_by": {}, "field_n": 0, "field_bad": 0, "field_by": {}, "fp": "fp", "stale": []}
     assert got.by == {"": 1}
 
 

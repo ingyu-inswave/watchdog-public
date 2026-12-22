@@ -1,8 +1,9 @@
-/* 설정 화면의 팀 값(이슈 #20575, 시안 specs/2026-12-21-team-settings-20575-mockups) — 칸의 팀 줄 여닫기, ⋯ 메뉴의 두 동작, 「팀에 걸기」 판,
-   보내기(`POST /settings/team`)와 되돌리기. 마크업은 `teamset_view.py` 가 그리고, 팀에 이어진 콘솔에만 실린다.
+/* 설정 화면의 팀 값(이슈 #20575, 시안 specs/2026-12-21-team-settings-20575-mockups) — 칸의 팀 줄 여닫기, ⋯ 메뉴의 두 동작, 「팀에 걸기」 판의
+   자료, 보내기(`POST /settings/team`)와 되돌리기. 마크업은 `teamset_view.py` 가 그리고, 팀에 이어진 콘솔에만 실린다.
    - 판의 자료는 `#team-specs`(칸 표)와 그 칸 줄의 `data-mine`·`data-tv`·`data-tm` 이다. 처음 값은 팀 값이고, 안 건 칸은 지금 컨트롤의 값이다(저장
      전 값도 — 고쳐 놓고 거는 길이다).
-   - 데스크톱은 오른쪽 440px 판, 폰은 셸 시트(`esqSheet`)다. 단계 껍데기의 데스크톱 칸처럼 시트가 없는 문서는 폭과 상관없이 제 판이다.
+   - 판 자체는 `web/teampanel.js`(`wdTeamPanel`)다 — 팀 관리자 화면에만 실리고 메뉴 이름을 거는 판(`web/teamnames.js`)과 함께 쓴다. 팀원 화면에는 여는
+     단추가 없다.
    - 꼴 검사를 여기 또 두지 않는다 — 서버 400 의 `bad` 를 그 칸 밑에 보인다. 관리자인지도 서버가 가린다.
    - 답의 `row` 로 칸 줄을 갈아 끼우는 것은 앞에 실린 `web/setrow.js`(`wdSetRow.swap`)다 — 폰의 칸 이름 길게 누르기도 거기 있다. 갈린 뒤 오는
      `wd:row` 를 받아 화면 머리를 다시 세운다.
@@ -86,10 +87,6 @@
   function esc(t){return String(t).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
   function ic(n,cls){return '<span class="msr'+(cls||'')+'" aria-hidden="true">'+n+'</span>';}
   function seenOf(row){return row.hasAttribute('data-tv')?{v:row.getAttribute('data-tv'),m:row.getAttribute('data-tm')}:null;}
-  function feel(){return window.esqFeel||null;}
-  function still(){var f=feel();return !!(f&&f.still&&f.still());}
-  function phone(){return !!(window.matchMedia&&window.matchMedia('(max-width:1179px) and (pointer:coarse)').matches);}
-  function drawn(el){return !!el&&el.getClientRects().length>0;}
   function focusTo(el){if(el)el.focus({preventScroll:true});}
 
   /* ── 보내기 ── */
@@ -206,116 +203,30 @@
   }
 
   /* ── 거는 판 ── */
-  var p=null,box=null;                               /* p — 열린 판의 상태, box — 판이 선 원소(제 판이나 셸 시트) */
-  function q(sel){return box?box.querySelector(sel):null;}
   function field(s,v){
     var at=' id="tp-v" aria-label="팀에 걸 값" aria-describedby="tp-vh"';
     if(s.b)return '<input type="number"'+at+' value="'+esc(v)+'" min="'+s.b[0]+'" max="'+s.b[1]+'" inputmode="numeric">';
     if(!s.o)return '<input type="text"'+at+' value="'+esc(v)+'" autocomplete="off">';
     return '<select'+at+'>'+s.o.map(function(o){return '<option value="'+esc(o[0])+'"'+(o[0]===v?' selected':'')+'>'+esc(o[1])+'</option>';}).join('')+'</select>';
   }
-  function opt(v,name,text){
-    return '<label class="opt"><input type="radio" name="tpm" value="'+v+'"'+(p.mode===v?' checked':'')+'><span><b>'+name+'</b> — '+text+'</span></label>';
-  }
-  function html(){
-    var s=p.s;
-    return '<div class="shead tp-head"><h2 id="tp-h" tabindex="-1">'+(p.seen?'팀 값 바꾸기':'팀에 걸기')+' — '+esc(s.l)+'</h2>'
-      +'<button type="button" class="tp-x" data-tp="close" aria-label="닫기" title="닫기">'+ic('close')+'</button></div>'
-      +'<div class="tp-body"><p class="tp-err" role="alert" hidden>'+ic('report_problem')+'<span></span></p>'
-      +'<div class="tp-sec">'+field(s,p.value)+'<p class="set-err" id="tp-ve" role="alert" hidden>'+ic('report_problem')+'<span></span></p>'
-      +'<p class="meta" id="tp-vh">'+esc(facts(s,p.seen,p.mine))+'</p>'
-      +(p.help?'<button type="button" class="tp-hb" data-tp="help" aria-expanded="false" aria-controls="tp-hp">칸 설명'+ic('expand_more')
-        +'</button><div class="meta" id="tp-hp" hidden>'+p.help+'</div>':'')+'</div>'
-      +'<fieldset class="tp-sec"><legend class="srlive">방식</legend>'+opt('default','팀 기본값','팀원이 고른 값이 먼저다')
-      +opt('lock','잠금','나까지 모두 이 값만 쓴다')+'</fieldset>'
-      +(s.r?'<div class="risk"><p>'+ic('warning_amber')+'<span id="tp-rk"></span></p><label><input type="checkbox" id="tp-ack" aria-describedby="tp-rk">'
-        +'<span>확인했다</span></label></div>':'')+'</div>'
-      +'<div class="tp-foot"><button type="button" class="btn ghost" data-tp="close">취소</button><button type="button" class="btn" data-tp="submit"></button></div>';
-  }
-  /* 상태 → 판. 치는 칸은 건드리지 않는다(이어지는 누름을 잃지 않게) */
-  function paint(){
-    if(!p||!box)return;
-    var s=p.s,b=button(s,p),go=q('[data-tp=submit]'),v=q('#tp-v'),err=q('.tp-err'),bad=q('#tp-ve'),ack=q('#tp-ack'),t=effect(s,p.value);
-    if(!go)return;                                   /* 시트에 다른 것이 실렸다 */
-    go.disabled=b.off;
-    go.innerHTML=(p.busy?ic('progress_activity',' spin'):'')+b.text;
-    q('.tp-foot .ghost').hidden=q('.tp-x').disabled=v.disabled=q('fieldset').disabled=p.busy;
-    err.hidden=!p.err;err.querySelector('span:last-child').textContent=p.err?'걸지 못했다 — '+p.err:'';
-    bad.hidden=!p.bad;bad.querySelector('span:last-child').textContent=p.bad;
-    q('#tp-vh').hidden=!!p.bad;
-    if(p.bad)v.setAttribute('aria-invalid','true');else v.removeAttribute('aria-invalid');
-    v.setAttribute('aria-describedby',p.bad?'tp-ve':'tp-vh');
-    if(ack){ack.checked=p.ack;ack.disabled=p.busy;if(t)q('#tp-rk').textContent=t;}
-  }
   function summary(key){var r=rowOf(key);return r&&r.querySelector('.set-tm>summary');}
-  function back(key,layer){
-    var to=summary(key);
-    if(window._kb0)window._kb0.giveBack(layer,to,ctlOf(rowOf(key)||root));else focusTo(to);
-  }
   function open(key){
-    var row=rowOf(key),s=specOf(key),seen,c,h;
-    if(!row||!s||p||busy[key])return;
+    var row=rowOf(key),s=specOf(key),seen,c,h,value;
+    if(!row||!s||busy[key]||!window.wdTeamPanel)return;
     seen=seenOf(row);c=ctlOf(row);h=row.querySelector('.set-h div.meta');
-    p={key:key,s:s,seen:seen,mine:row.getAttribute('data-mine'),value:seen?seen.v:norm(s,c?valOf(c):s.f),mode:seen?seen.m:'default',ack:false,busy:false,
-      err:'',bad:'',help:h?h.innerHTML:''};
-    stand();
-  }
-  function stand(){
-    var st=p,sheet=phone()&&window.esqSheet;
-    if(sheet){
-      window.esqSheet.open(html(),{label:(p.seen?'팀 값 바꾸기':'팀에 걸기')+' — '+p.s.l,from:summary(p.key),onClose:function(){
-        /* 시트는 닫기를 막을 길이 없다 — 보내는 중에 닫혔으면 상태는 남겨 두고(실패하면 다시 연다) 화면만 내려간다 */
-        var layer=box;
-        if(p!==st||!box)return;
-        box=null;if(!st.busy)p=null;
-        back(st.key,layer);
-      }});
-      box=document.getElementById('tp-h').closest('.sheet');
-      paint();focusTo(q('#tp-h'));
-      return;
-    }
-    box=document.createElement('div');
-    box.className='tp-wrap';
-    box.innerHTML='<div class="tp-scrim" data-tp="close"></div><div class="tp" role="dialog" aria-modal="true" aria-labelledby="tp-h">'+html()+'</div>';
-    document.body.appendChild(box);
-    q('.tp-scrim').addEventListener('wheel',function(e){e.preventDefault();},{passive:false});
-    paint();focusTo(q('#tp-v'));
-    if(!still()&&q('.tp').animate)q('.tp').animate([{transform:'translateX(100%)'},{transform:'none'}],{duration:300,easing:'cubic-bezier(0.05,0.7,0.1,1)'});
-  }
-  /* 판을 걷는다. `quiet` 면 초점을 안 돌려준다(건 뒤 — 초점은 되돌리기로 간다) */
-  function close(quiet){
-    if(!p||(p.busy&&!quiet))return;
-    var b=box,key=p.key;
-    p=box=null;
-    if(!b)return;
-    if(b.classList.contains('sheet')){window.esqSheet.close();if(!quiet)back(key,b);return;}
-    if(!quiet)back(key,b);
-    var tp=b.querySelector('.tp');
-    b.className='tp-wrap gone';                      /* 나가는 동안은 눌리지 않고, 글쇠 층도 닫힌 판으로 본다 */
-    tp.removeAttribute('role');tp.removeAttribute('aria-modal');
-    if(still()||!tp.animate){b.remove();return;}
-    tp.animate([{transform:'none'},{transform:'translateX(100%)'}],{duration:180,easing:'cubic-bezier(0.2,0,0,1)'}).onfinish=function(){b.remove();};
-    setTimeout(function(){b.remove();},400);         /* 숨은 창에서는 움직임이 끝나지 않는다 */
-  }
-  function submit(){
-    var st=p,o;
-    if(!st||st.busy||button(st.s,st).off)return;
-    o={act:'set',value:norm(st.s,st.value),mode:st.mode};
-    if(st.s.r)o.confirm='1';
-    st.busy=true;st.err=st.bad='';busy[st.key]=1;
-    paint();focusTo(q('#tp-h'));                     /* 누른 단추가 꺼진다 — 초점이 판 밖으로 빠지지 않게 */
-    send(st.key,o).then(function(r){
-      delete busy[st.key];st.busy=false;
-      if(r.ok){
-        close(true);p=null;
-        landed(st.key,r,overwrote(st.s,st.seen,r.prev),false);
-        if(phone()&&feel()&&feel().buzz)feel().buzz();
-        return;
-      }
-      st.bad=r.bad||'';st.err=r.bad?'':why(r);
-      if(box)paint();else stand();                   /* 보내는 중에 시트를 닫았다 — 오류와 함께 다시 연다 */
-      focusTo(q(st.bad?'#tp-v':'[data-tp=submit]'));
-    });
+    value=seen?seen.v:norm(s,c?valOf(c):s.f);
+    window.wdTeamPanel.open({title:(seen?'팀 값 바꾸기':'팀에 걸기')+' — '+s.l,field:field(s,value),facts:facts(s,seen,row.getAttribute('data-mine')),
+      help:h?h.innerHTML:'',def:'팀원이 고른 값이 먼저다',lock:'나까지 모두 이 값만 쓴다',value:value,mode:seen?seen.m:'default',
+      effect:s.r?function(v){return effect(s,v);}:null,
+      button:function(st){return button(s,{seen:seen,value:st.value,mode:st.mode,ack:st.ack,busy:st.busy});},
+      send:function(st){
+        var o={act:'set',value:norm(s,st.value),mode:st.mode};
+        if(s.r)o.confirm='1';
+        busy[key]=1;
+        return send(key,o).then(function(r){delete busy[key];return r;});
+      },
+      why:why,landed:function(r){landed(key,r,overwrote(s,seen,r.prev),false);},
+      from:function(){return summary(key);},fall:function(){return ctlOf(rowOf(key)||root);}});
   }
 
   var ACT={
@@ -329,39 +240,4 @@
     if(d){d.removeAttribute('open');focusTo(d.querySelector('summary'));}
     f(row.getAttribute('data-at'),b);
   });
-  document.addEventListener('click',function(e){
-    var b=box&&e.target.closest?e.target.closest('[data-tp]'):null,h,on;
-    if(!b||!box.contains(b)||b.disabled)return;
-    if(b.getAttribute('data-tp')==='submit')submit();
-    else if(b.getAttribute('data-tp')==='close')close();
-    else{
-      h=q('#tp-hp');on=h.hidden;h.hidden=!on;
-      b.setAttribute('aria-expanded',on?'true':'false');b.querySelector('.msr').textContent=on?'expand_less':'expand_more';
-    }
-  });
-  /* 값이나 방식을 바꾸면 확인을 다시 받는다 — 문장이 바뀌었을 수 있다 */
-  document.addEventListener('input',function(e){
-    var t=e.target;
-    if(!p||!box||!box.contains(t))return;
-    if(t.id==='tp-ack')p.ack=t.checked;
-    else{
-      p.ack=false;
-      if(t.id==='tp-v'){p.value=t.value;p.bad='';}else if(t.name==='tpm')p.mode=t.value;
-    }
-    paint();
-  });
-  document.addEventListener('keydown',function(e){
-    if(!p||!box)return;
-    if(e.key==='Enter'&&e.target.id==='tp-v'&&e.target.tagName==='INPUT'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();submit();return;}
-    if(e.key!=='Tab'||e.altKey||e.ctrlKey||e.metaKey)return;
-    var l=[].filter.call(box.querySelectorAll('button,input,select'),function(x){return !x.disabled&&drawn(x)&&(x.type!=='radio'||x.checked);}),i=l.indexOf(document.activeElement);
-    if(!l.length){e.preventDefault();return;}
-    if(e.shiftKey?i<=0:i===l.length-1||!box.contains(document.activeElement)){e.preventDefault();l[e.shiftKey?l.length-1:0].focus();}
-  });
-  /* 겹친 층 Esc(docs/dev-standards.md 1절) — 제 판만. 셸 시트의 Esc 는 `web/sheet.js` 가 받는다. 보내는 동안은 먹기만 한다 */
-  window.addEventListener('keydown',function(e){
-    if(!box||e.key!=='Escape'||box.classList.contains('sheet'))return;
-    if(window._kb0&&!window._kb0.takeEsc(e))return;
-    e.stopPropagation();close();
-  },true);
 })();

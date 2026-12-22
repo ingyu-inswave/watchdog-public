@@ -17,7 +17,7 @@ def _row(iid, title="제목", *, size="S", hint="", prio="normal", age=0):
 def _m(**kw):
     base = {"queue": [], "chunks": [], "singles": [], "tidy": [], "other": [], "bundles": [],
             "counts": {"ready": 0, "tidy": 0, "other": 0, "total": 0}, "queue_n": 0, "active_n": 0,
-            "hint_n": 0, "archived_n": 0, "sess": "ok", "note": "", "at": AT}
+            "archived_n": 0, "sess": "ok", "note": "", "at": AT}
     base.update(kw)
     return base
 
@@ -64,6 +64,32 @@ def test_other_row_open_main_and_give_anyway():
     assert 'href="/issues/92?back=/delegate"' in h
 
 
+def _place(stop=False):
+    return {"key": "aa", "picked": True, "to_team": False, "repo": {"name": "AA"}, "why": "x" if stop else ""}
+
+
+def test_tidy_row_keeps_its_main_and_adds_give_anyway(monkeypatch):
+    """정리 묶음(이슈 #20619) — 주 동작은 「정리하러」 그대로이고 줄 하나가 맡기기 폼(`.dlg-give`)이라 10초 되돌리기를 탄다. 세션을 못 띄우는
+    저장소의 이슈에는 그 줄도 띄우기 줄도 안 선다."""
+    monkeypatch.setattr(dv.repo_pick, "blocked", lambda st: st["why"])
+    monkeypatch.setattr(dv.repo_pick, "launch_line", lambda st: "여기서 뜬다")
+    h = dv._acts({**_row(877, size="L"), "place": _place()}, "tidy", "T")
+    form = h[h.index('<form class="dlg-give"'):h.index("</form>")]
+    assert 'action="/delegate/give/877"' in form and "outbox" in form and "그래도 맡기기 — 크기 L · 10초 안에 되돌릴 수 있다" in form
+    assert h.count("정리하러") == 1 and h.index("그래도 맡기기") < h.index("나중에") < h.index("이슈 열기")
+    main = h[h.index("data-rp-main"):] if "data-rp-main" in h else h.split("이슈 열기")[1]
+    assert "정리하러" in main and "dlg-give" not in main
+    assert "여기서 뜬다" in dv._place_info({**_row(877), "place": _place()}, "tidy")
+    stop = {**_row(878), "place": _place(True)}
+    assert "dlg-give" not in dv._acts(stop, "tidy", "T") and dv._place_info(stop, "tidy") == ""
+
+
+def test_proposed_blocker_row_says_why():
+    h = dv.render_list(_m(other=[{**_row(92), "proposed": [7, 8]}, _row(93, size="M")]), token="T")
+    assert h.count(">선행 제안 #7 #8</span>") == 2                    # 데스크톱 표와 폰 목록 두 벌
+    assert "이슈를 열어 선행 제안을 확정하거나 지운다" in h and "먼저 끝낼 이슈가 제안만 된 것" in h
+
+
 def test_later_form_and_hint_none():
     h = dv.render_list(_m(singles=[_row(1222)]), token="T")
     day = issues._archive_default()
@@ -90,11 +116,11 @@ def test_bundle_link_quotes_head():                              # Review Focus 
 
 def test_running_bundle_and_foot_lines():
     m = _m(bundles=[{"id": 1225, "title": f"{H} 6건 묶음", "kind": "run", "left": 6, "at": "2026-10-20T18:42:00"}],
-           queue_n=0, active_n=4, hint_n=57, archived_n=3)
+           queue_n=0, active_n=4, archived_n=3)
     h = dv.render_list(m, token="T")
     assert "묶음 도는 중" in h and "남은 6건" in h and "10-20 18:42 띄움" in h and 'href="/issues/1225/talk"' in h
-    assert "위임 큐 0건" in h and "/issues?owner=claude" in h and "분류 제안만 붙은 이슈 57건" in h
-    assert "보관 중 3건" in h and "/issues?archived=1" in h
+    assert "위임 큐 0건" in h and 'href="/issues?t=work">클로드가 진행 중·보류 4건' in h and "분류 제안만 붙은" not in h
+    assert "보관 중 3건" in h and 'href="/issues?view=made&amp;archived=1"' in h
 
 
 def test_lead_counts_and_page_shell():
@@ -123,9 +149,11 @@ JS = pathlib.Path(__file__).resolve().parent.parent.joinpath("web", "delegate.js
 
 def test_delegate_js_contract():
     s = JS.read_text(encoding="utf-8")
-    for needle in ("data-src", ".dlg-give", ".dlg-later", ".dlg-prow", "closest('.rp-row')", "S.defer(f,",
-                   "dlg-cf", "requestSubmit", "맡김 — 10초 뒤 세션을 띄운다"):
+    for needle in ("data-src", ".dlg-give", ".dlg-later", ".dlg-prow", "closest('.rp-row')", "RA.defer(row,f,",
+                   "dlg-cf", "requestSubmit"):
         assert needle in s, needle
+    # 유예와 글은 다른 목록의 ⋯ 와 함께 쓴다(web/rowacts.js, 이슈 #20619)
+    assert "S.defer(f," in ui.ROWACTS_JS and "맡김 — 10초 뒤 세션을 띄운다" in ui.ROWACTS_JS
     # 맡기기는 바로 보내지 않는다(판단 14) — 옛 제자리 fetch 와 오른쪽 밀기·행 펼침이 없다
     for gone in ("redirect:'manual'", "data-swipe-r", "classList.toggle('open')", "S.detail("):
         assert gone not in s, gone
@@ -137,10 +165,10 @@ def test_page_loads_delegate_js():
 
 
 def test_swipe_js_loads_before_delegate_js():
-    """「방금 처리」 목록·밀기 엔진이 먼저(이슈 #1229 Task 3) — delegate.js 가 읽자마자 `esqRecent`·`esqSwipe` 를 쓴다."""
+    """「방금 처리」 목록·밀기 엔진·행 메뉴가 먼저(이슈 #1229 Task 3, #20619) — delegate.js 가 읽자마자 `esqRecent`·`esqSwipe`·`esqRowActs` 를 쓴다."""
     h = dv.render_page("T", m=_m())
-    assert (f"<script>{ui.RECENT_DONE_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script>"
-            f"<script>{ui.DELEGATE_JS}</script>") in h
+    at = [h.index(f"<script>{js}</script>") for js in (ui.ROWMENU_JS, ui.RECENT_DONE_JS, ui.SWIPE_JS, ui.ROWPANEL_JS, ui.ROWACTS_JS, ui.DELEGATE_JS)]
+    assert at == sorted(at) and h.count("<template data-ra-menu") == 1
 
 
 def test_page_has_hidden_recent_row_outside_list_root():
@@ -156,7 +184,7 @@ def test_page_has_hidden_recent_row_outside_list_root():
 def test_delegate_js_defers_give_and_later_and_draws_recent():
     s = JS.read_text(encoding="utf-8")
     assert "S.bind('.dlg-plist','.dlg-prow[data-swipe-l]'," in s and "if(dir!=='l')return null;" in s
-    assert "S.defer(f," in s and "window.esqRecent.add(iid,kind)" in s      # 그림은 web/recent_done.js(test_swipe_js)
+    assert "RA.defer(row,f,name," in s and "window.esqRecent.add(iid,kind)" in s      # 그림은 web/recent_done.js(test_swipe_js)
 
 
 def test_control_border_token_lives_only_in_theme_blocks():

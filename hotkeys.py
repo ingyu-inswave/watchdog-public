@@ -40,14 +40,15 @@ def screens():
     드로어 전용 화면(`ui.DRAWER_EXTRA`)이 레일에는 서는데 여기 없으면, `/keys`
     의 칸 목록에서 빠지고 `g` 배지가 그 한 줄만 빈다.
 
-    묶음 이름과 차례는 늘 공장 꼴이다(이슈 #20514) — 내 메뉴가 빈 기본 모양이 읽는 표라서다. 접힌 메뉴는 `ui.fold_screens()` 를 읽는다."""
+    묶음 이름과 차례는 늘 공장 꼴이다(이슈 #20514, 팀이 건 묶음 이름만 선다 #20622) — 내 메뉴가 빈 기본 모양이 읽는 표라서다. 접힌 메뉴는 `ui.fold_screens()` 를 읽는다."""
     out = []
     for gpath, glabel, _ic in ui.NAV:
+        label_g = ui.nav_label(gpath, glabel)            # 팀이 건 묶음 이름(이슈 #20622) — 내 묶음 이름은 쉰다
         items = ui.drawer_items(gpath, glabel, _ic)
         if not items:
-            out.append((gpath, ui.screen_name(gpath, glabel), glabel))   # 대표 칸 이름은 메뉴 이름, 꼬리 묶음 이름은 공장(이슈 #20485)
+            out.append((gpath, ui.screen_name(gpath, label_g), label_g))   # 대표 칸 이름은 메뉴 이름(이슈 #20485)
             continue
-        out.extend((p, label, glabel) for p, label, _i in items)
+        out.extend((p, label, label_g) for p, label, _i in items)
     return out
 
 

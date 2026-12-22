@@ -40,6 +40,7 @@ import bgtasks     # 도는 백그라운드 작업(이슈 #20124)
 import mdrender
 import sessionref
 import claude_run
+import driver
 import claudedirs
 import dispatch    # 대화 기본 경로(`post_chat`, 이슈 #1153) — dispatch 는 sessionchat 을 모른다
 import imgcap
@@ -2606,6 +2607,14 @@ NOW_TERM_TEXT = {
     "wait": "세션이 켜져 있는 터미널에서 묻고 있다 — 거기서 답한다",
     "perm_term": "권한 요청을 기다린다 — 세션이 켜져 있는 터미널에서 답한다",
 }
+# 터미널에서 못 붙는 구동기의 세션(`nl["noattach"]`, 이슈 #20632)이 기다리는 글 — `claude attach` 를 권하지 않는다
+NOW_WEB_TEXT = {
+    "held": "승인 대기 — 이 화면에서 답한다",
+    "wait": "무엇을 묻는지 아직 기록에 안 보인다 — 이 화면에서 답한다",
+    "perm_term": "권한 요청을 기다린다 — 이 화면에서 답한다",
+}
+# 세션을 맡은 구동기가 실려 있지 않다(`nl["nodriver"]` 은 그 이름, 이슈 #20632) — 상태도 기록도 그 구동기만 안다
+NOW_NODRIVER = "구동기 「{name}」 가 실리지 않아 상태도 대화 기록도 알 수 없다. 글을 보내도 읽지 못한다 — 플러그인을 켜면 다시 보인다"
 # 계정 한도 지금 줄(이슈 #20290 판단 26) — 글은 판정 하나(`limitcase`)의 `now_text` 다. 관제소 몫은 흐린 `token`, 사람 몫은
 # `warning`(시안 아이콘 표). 판정이 없으면 섰다는 사실만 쓴다 — 하는 코드가 없는 약속(「풀리면 이어 띄운다」 꼴)을 다시 두지 마라.
 LIMIT_NOW_LABEL = {"limit": "계정 한도", "login": "로그인 끊김"}
@@ -2726,10 +2735,15 @@ def _now_html(nl):
         return (f'<div class="now" data-kind="idle" data-rest="{nl["rest"]}"><span class="k idle">{ic}{label}</span>'
                 f'<span class="d"><span class="txt">{text}</span></span></div>')
     tone, ic, label = NOW_KIND.get(kind, NOW_KIND["unknown"])
+    if nl.get("nodriver") and kind in ("new", "unknown"):       # `data-rest` 는 폰에서도 이 줄을 남기라는 표지다 — 까닭이 여기에만 있다
+        return (f'<div class="now" data-kind="{kind}" data-rest="nodriver"><span class="k {tone}">{ic}{label}</span>'
+                f'<span class="d"><span class="txt">{ui.esc(NOW_NODRIVER.format(name=nl["nodriver"]))}</span></span></div>')
     sec, acts = "", []
     text = NOW_TEXT.get(kind, NOW_TEXT["unknown"])
     if nl.get("term"):
         text = NOW_TERM_TEXT.get(kind, text)
+    elif nl.get("noattach"):
+        text = NOW_WEB_TEXT.get(kind, text)
     d = ""
     if kind == "busy":
         t = nl.get("tool")
@@ -2962,11 +2976,14 @@ def _statusline_why(why, d=None):
     return f'<div class="sc-sl off">{"".join(parts)}</div>'
 
 
-def statusline_line(sid, live, handle=False, base=None):
+def statusline_line(sid, live, handle=False, base=None, claude=True):
     """statusline 값 줄 HTML — 산 세션(`live`)이면 값 줄(`_statusline_html`), 값 파일이 없으면 그 까닭 한 줄. 끝난 세션이면
     「세션이 끝났다 — 마지막 값 MM-DD HH:MM」과 지난 값을 흐리게(파일이 없으면 「남은 값이 없다」). 파일은 있는데 값이
-    이상하면 지금처럼 ''(줄을 걷는다)."""
+    이상하면 지금처럼 ''(줄을 걷는다). 값 파일은 Claude 만 쓰므로 다른 구동기의 세션(`claude` 가 거짓, 이슈 #20632)은 파일이 없으면
+    끝났다는 말만 한다."""
     mt = _statusline_mtime(sid, base)
+    if mt is None and not claude:
+        return "" if live or not sid else _statusline_why(SL_GONE)
     if live:
         if mt is None:
             return _statusline_why(SL_NOFILE) if sid else ""
@@ -3109,11 +3126,13 @@ def _perm_html(conn, prow, *, now):
     since = transcript._local_epoch(prow["created_at"])
     due = "" if late or since is None else f'<span class="due">기다린 지 {_up(since * 1000)}</span>'
     path = "" if late else permask.perm_path(conn, prow["id"])
-    note = ('<div class="cq-note"><b>승인 화면이 더 받지 않는다.</b> 세션이 아직 이 명령을 기다리면 터미널 대화상자에 '
-            '남아 있다 — PC 터미널에서 claude attach 로 붙어 답한다.</div>' if late else "")
+    attach = driver.shows(prow.get("session_id") or "", "attach", True)
+    how = "PC 터미널에서 claude attach 로 붙어 답한다" if attach else "이 화면에서 답한다"
+    left = f"세션이 아직 이 명령을 기다리면 터미널 대화상자에 남아 있다 — {how}" if attach else how
+    note = f'<div class="cq-note"><b>승인 화면이 더 받지 않는다.</b> {left}.</div>' if late else ""
     meta = ("이 블록은 세션이 이 기다림을 벗어나면(다음 일로 가거나 꺼지면) 기록의 한 줄로 내려간다." if late
             else "명령 전문을 읽고 승인하거나 거절하는 자리는 승인 화면이다." if path
-            else "승인 화면 주소를 찾지 못했다 — PC 터미널에서 claude attach 로 붙어 답한다.")
+            else f"승인 화면 주소를 찾지 못했다 — {how}.")
     btn = (f'<a class="btn sm" href="{ui.esc(ui.addr(path))}" title="{sl.PERM_TIP}">{ui.icon(sl.PERM_ICON)}{sl.PERM_LABEL}</a>'
            if path else "")
     who = (f'<p class="meta">이 세션이 띄운 서브에이전트({ui.esc(prow["agent_type"])})가 묻는다</p>' if prow.get("agent_type") else "")
@@ -3322,6 +3341,11 @@ def session_view(conn, iid, sid, *, agents, agents_err="", stamp_in="", registry
     nl = _with_limit_case(conn, iid, sid, rows, nl, mine_reg, now)
     if sessguard.in_terminal(mine_reg):
         nl["term"] = "gate" if sessionctl.has_gate(sid) else "nogate"
+    if not driver.shows(sid, "attach", True):
+        nl["noattach"] = True
+    name = driver.name_of(conn, sid)
+    if driver.missing(name):
+        nl["nodriver"] = driver.LABELS.get(name, name)
     # 질문 카드 행은 조작 라우트와 같은 규칙(`permask.card_of`, F8)으로 찾는다 — 열린 카드면 그 행, 아니면 마감 뒤 카드.
     # 꺼진 세션·깨우는 중·끄는 중의 늦은 카드는 `render_mid` 가 내린다(R8)
     late = None
@@ -3407,7 +3431,7 @@ def render_fragment(conn, iid, sid, *, token, agents, agents_err="", stamp_in=""
     on = nl["kind"] != "gone"
     bg = bg_of(path, v["mine_reg"]) if on else None
     subs = bg["subs"] if bg is not None else transcript.subagents(path) if path and on else []
-    sub = render_sub(keys, line=statusline_line(sid, on))
+    sub = render_sub(keys, line=statusline_line(sid, on, claude=driver.name_of(conn, sid) == driver.CLAUDE))
     sent = max((_local_dt(c["created"]).timestamp() for c in chats if _local_dt(c["created"])), default=0.0)
     since = int(now - sent) if sent else 10 ** 6
     # 꺼진 세션의 패널도 기다린다(합격 측정 D3) — 다른 패널·기기가 깨운 행(waking·held·sent·failed)이 지켜보는 패널에 1초 안에

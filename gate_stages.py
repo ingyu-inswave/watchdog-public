@@ -49,7 +49,8 @@ GENERIC_GATE = "게이트"
 DEFAULT_STAGES = {
     # 관제소 작업 레포 게이트(이슈 #2294 판 A 작업 4, spec 3.4) — 훅·laptop-run 레인은 claude-home 게이트로 갔다
     # 짧은 점검이 맨 앞이고 지면 나머지는 돌지 않는다(이슈 #20121)
-    "claude": (PREP, "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report", UPLOAD),
+    "claude": (PREP, "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report",
+               "off-plugins", UPLOAD),
     "claude-quick": (PREP, "짧은점검", UPLOAD),
     # 1단계 꼴 — 옮겨 찍는 claude-test 레인(개인 플러그인은 `--skip`) 뒤에 제 레인이 온다
     "claude-home": (PREP, "pytest", "plugin-edgesquare", "plugin-hooks", "diff-report", "plugin-personal", "hooks",

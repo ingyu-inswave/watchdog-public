@@ -1,31 +1,25 @@
-/* 이슈 상세 머리(이슈 #2309 판 1, 시안 specs/2026-12-03-console-all-screens-mockups/B) — 꼬리 줄 `.id-tail`, 표지 줄 `.id-marks`, 더 보기 `.id-more`.
+/* 이슈 상세 머리(이슈 #2309 판 1, 시안 specs/2026-12-03-console-all-screens-mockups/B) — 꼬리 줄 `.id-tail`, 더 보기 `.id-more`.
+   값 단추와 고르는 판의 꼴은 `web/idvals.css` 다(이슈 #20621).
    `issues.render_issue_detail` 이 그 화면에만 싣는다. 제목 줄의 격자와 단추는 셸 `.id-hrow`, 칩 꼴은 셸 `.ichip` 이다.
    새 색 값 없음. 글자 14·12px, 간격은 4의 배수, 누르는 자리는 마우스 32·터치 44 */
 
-/* 꼬리 줄 — 끝의 「설정」만 설정을 여는 링크다. 두 줄 모두 한 줄 말줄임이고 1000px 이상에서는 한 줄로 이어지며 「설정」이 그 뒤를 따른다 */
-.id-tail{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:32px;margin:4px -4px 0;padding:0 4px;
-  color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.5}
-.id-tail .t{flex:1;min-width:0}
-.id-tail .a,.id-tail .b{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.id-tail .b{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
+/* 꼬리 줄 — 값 단추(`.vals`), 사실(`.facts`), 끝의 「설정」. 끝의 「설정」만 설정을 여는 링크다. 마우스는 좁으면 줄을 바꾸고, 폰은 아래 두 줄
+   격자다(파일 끝) */
+.id-tail{display:flex;flex-wrap:wrap;align-items:center;gap:0 16px;box-sizing:border-box;min-height:32px;margin:4px -8px 0;
+  color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.5;scroll-margin-top:96px}
+.id-tail .vals{display:flex;flex-wrap:wrap;align-items:center;min-width:0;max-width:100%}
+.id-tail .facts{min-width:0;padding:0 8px;font-size:calc(12px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere}
+.id-tail .tph{display:none}
 .id-set{display:inline-flex;flex:none;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;min-width:32px;min-height:32px;
   padding:0 8px;border-radius:8px;color:var(--accent);font-size:calc(12px * var(--uz, 1));text-decoration:none;white-space:nowrap}
 .id-set .msr{font-size:calc(18px * var(--uz, 1));line-height:1}
 @media (hover:hover){.id-set:hover{background:var(--surface-2)}}
 .id-set:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-
-/* 일 둘째 줄(이슈 #20134 판단 26) — 일 알약(일 아직·일 끝남)과 한 문장. 링크가 없다(판단 30). 폰은 두 줄까지 접힌다 */
-.id-wk{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:4px 0 0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);
-  font-variant-numeric:tabular-nums;word-break:keep-all;overflow-wrap:anywhere}
-.id-wk>span:not(.pill){min-width:0}
-
-/* 표지 줄 — 열린 후속 알약과 요건 칩. 요건 카드가 옆에 서는 1000px 이상에서는 칩이 없고, 칩뿐이던 줄도 없다 */
-.id-marks{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:4px}
-@media (min-width:1000px){
-  .id-tail .t{display:flex;flex:0 1 auto;align-items:baseline;gap:12px}
-  .id-tail .b{flex:1 0 auto}
-  .id-marks>.ichip,.id-marks:not(:has(>.pill)){display:none}
-}
+/* 꼬리 줄에 단추가 선 값의 설정 줄(`kvr-dup`, 판을 못 그린 값에는 없다)은 옆 칸에서 겹친다 — 스크립트가 없거나(`scripting` 질의를 모르는 옛 브라우저도) 시트에 옮겨 담았으면 다 선다 */
+@media (scripting:enabled){#iset .kvr-dup{display:none}.sheet>#iset .kvr-dup{display:block}}
+/* 폰의 CSS 시트(셸 시트가 없는 문서)에도 다 선다 — 폰의 꼬리 줄은 프로젝트와 담당 팀원을 못 고친다(`web/idvals.css`, 같은 질의) */
+@media (max-width:1179px) and (pointer:coarse){#iset:target .kvr-dup{display:block}}
 
 /* 더 보기 — 단추 아래 오른쪽에 붙는 뜬 칸 */
 .id-more{position:relative;flex:none}
@@ -62,20 +56,17 @@
 @media (pointer:coarse){
   .id-tail{min-height:44px}
   .id-set{min-width:44px;min-height:44px}
-  /* 상세 안 행의 ⋯(리포트·첨부 지우기, 이슈 #20621) — 셸의 행 ⋯ 는 폭 40px·항목 40px 안팎이라 여기서 올린다 */
-  .id-grid .row>.rowmenu>summary{min-width:44px;min-height:44px}
-  .id-grid .row>.rowmenu .rmenu .mi{box-sizing:border-box;min-height:44px}
+  /* 상세 안 행의 ⋯(리포트 행 `.row`, 첨부 행 `.att` — 이슈 #20621) — 셸의 행 ⋯ 는 폭 40px·항목 40px 안팎이라 여기서 올린다 */
+  .id-grid :is(.row,.att)>.rowmenu>summary{min-width:44px;min-height:44px}
+  .id-grid :is(.row,.att)>.rowmenu .rmenu .mi{box-sizing:border-box;min-height:44px}
   .id-more>summary{min-width:44px;min-height:44px}
   .id-mpanel>.lfold>summary,.id-msum>summary,.id-mnext>.btn.sm{min-height:44px}
   .id-mpanel>.meta a{display:inline-flex;align-items:center;max-width:100%;min-width:44px;min-height:44px}
 }
 
-/* 기록 머리 — 새것이 위라는 한 줄 */
-.tlhead{margin:12px 4px 4px;font-size:calc(12px * var(--uz, 1));line-height:1.5;font-weight:600;color:var(--muted)}
-
-/* 본문 — 한 칸 배치(999px 이하)는 세 줄만 보이고 라벨로 편다(체크 칸은 글보다 앞, 이름은 `issues.render_issue_detail`). 두 칸은 끝까지 편다(이슈 #20621) */
+/* 본문 — 한 칸 배치(내용 폭 959px 이하)는 세 줄만 보이고 라벨로 편다(체크 칸은 글보다 앞, 이름은 `issues.render_issue_detail`). 두 칸과 세 칸은 끝까지 편다(이슈 #20621) */
 .bodytog,.bodylbl{display:none}
-@media (max-width:999px){
+@container iss (max-width:959px){
   .bodytog{display:block;position:absolute;width:1px;height:1px;margin:0;opacity:0}
   .bodylbl{display:flex;align-items:center;box-sizing:border-box;min-height:44px;font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5;
     color:var(--accent);cursor:pointer}
@@ -97,30 +88,33 @@
 .sheet>#iset,.sheet>#iset:target{display:block;position:static;max-height:none;overflow:visible;margin:0;padding:0 16px 96px;border:0;border-radius:0;box-shadow:none;
   font-size:calc(14px * var(--uz, 1));line-height:1.5}
 .sheet>#iset>.isethead{display:none}
-.sheet>#iset form.kvform:has(select)>.btns{display:none}      /* 고르면 저장이다 */
-.sheet>#iset form.kvform[aria-busy=true]{opacity:.6}
 .sheet>#iset .kvform :is(select,input:not([type=checkbox]),.btn){min-height:44px}
 .sheet>#iset .kvform label:has(>[type=checkbox]){display:flex!important;align-items:center;gap:8px;min-height:44px;margin:0!important}
 .sheet>#iset .rk-slim{margin:0 -16px 8px}
 .sheet>.id-mpanel{position:static;width:auto;max-height:none;overflow:visible;padding:0 8px 96px;border:0;border-radius:0;box-shadow:none}
-.sheet>.shead:has(~:is(#iset,.id-mpanel)){padding:0 4px 4px 16px}
-.sheet>.shead:has(~:is(#iset,.id-mpanel))>b{font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5;outline:none}
-.sheet>.shead:has(~:is(#iset,.id-mpanel))>.sclose{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0}
+.sheet>.shead:has(~:is(#iset,.id-mpanel,.ivs)){padding:0 4px 4px 16px}
+.sheet>.shead:has(~:is(#iset,.id-mpanel,.ivs))>b{font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.5;outline:none}
+.sheet>.shead:has(~:is(#iset,.id-mpanel,.ivs))>.sclose{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0}
 .sheet>.shead>.sclose>.msr{font-size:calc(20px * var(--uz, 1));line-height:1}
 .idh-tip{margin:0;padding:0 16px 8px;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted)}
 /* 알림과 「되돌리기」는 그 시트 위에 선다(시트 70). 이 화면의 시트일 때만이다 */
 .sheet.on:has(>:is(#iset,.id-mpanel))~.nx-toast{z-index:71}
 @media (pointer:coarse){.toast.nx-toast:not(.nx-now) button{min-height:44px;min-width:44px;margin:-8px 0}}
 
+/* 폰의 꼬리 줄(결정 32) — 첫 줄은 바로 고치는 값(44px), 둘째 줄은 사실(8px 겹쳐 모두 56px), 오른쪽 끝은 시트를 여는 「설정」.
+   프로젝트와 담당 팀원은 시트에서 고치고 담당 팀원은 사실에 글로 선다. 좁으면 저장소, 그다음 나머지 값이 말줄임이 된다 */
+@media (max-width:1179px) and (pointer:coarse){
+  .id-tail{display:grid;grid-template-columns:minmax(0,1fr) 48px;gap:0}
+  .id-tail .vals{grid-area:1/1;flex-wrap:nowrap}
+  .id-tail .facts{grid-area:2/1;margin-top:-8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
+  .id-tail .tph{display:inline}
+  .id-set{grid-area:1/2/span 2;flex-direction:column;align-self:stretch;gap:0;padding:0}
+  .id-set .msr{font-size:calc(20px * var(--uz, 1))}
+}
+
 /* 폰 — 44px 누르는 줄이 카드 안 여백을 겸한다. 줄 아래에 여백이 또 서면 기록 첫 줄이 하단 탭 밑으로 간다(재는 것은 하네스 `issue-head.mjs`) */
 @media (max-width:1179px) and (pointer:coarse){
-  .issue-docs>.card-head{margin-bottom:0}
-  .issue-docs>.card-head:has(>a.pill){margin-top:-8px}      /* 알약이 44px 라 글 위아래에 이미 여백이 있다 */
-  .issue-docs>.card-head+.rows{margin-top:0}
-  .issue-docs>details.fold-inline{margin-top:0}
-  .issue-docs>.rows+details.fold-inline{margin-top:11px}      /* 행 묶음의 아래 음수 여백을 되돌린 값 — 행과 접힌 줄이 맞닿는다 */
-  .issue-docs>details.fold-inline:last-child:not([open]),.bodycard .bodytog:not(:checked)~.bodylbl{margin-bottom:-11px}
-  .tlhead{margin-top:8px}
+  .bodycard .bodytog:not(:checked)~.bodylbl{margin-bottom:-11px}
 }
 
 /* 안 하고 닫기(이슈 #20442 판단 26·27, next_view.close_slot) — 받은 요청의 머리 줄 단추 칸에 「띄우기」 옆에 서는 접이. 열리면 그 자리에 까닭 칸과 두 단추가 서고
@@ -135,6 +129,7 @@
 .nx-line .go:has(>details.rq-close[open]){flex:1 1 100%;justify-content:stretch}
 .rq-close[open]{flex:1 1 100%;width:100%}
 .nx-line .go>details.rq-close[open]>summary{display:none}
+.pr-close[open]>summary{display:none}      /* 「안 함」 제안 카드의 같은 접이(이슈 #20619, issues._propose_card) */
 .rq-form{display:flex;flex-direction:column;align-items:stretch;gap:8px;margin:0;text-align:left}
 .rq-form .s{display:block;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .rq-form label{font-size:calc(14px * var(--uz, 1));font-weight:600}

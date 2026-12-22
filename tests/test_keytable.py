@@ -20,7 +20,7 @@ OLD_FIXED = (
     (('j', 'k'), '다음·이전 행으로 포커스(목록이 있는 모든 화면)'),
     (('Enter',), '행 열기'),
     (('x',), '그 행 완료·되돌리기(이슈 목록의 완료 버튼)'),
-    (('.',), '그 행의 행 메뉴 열기(상태 전환·다음으로·고정)'),
+    (('.',), '그 행의 ⋯ 를 연다'),
     (('n',), '새 이슈 — 지금 화면 옆에 창을 연다'),
     (('/',), '검색 입력으로, 없으면 검색 화면으로'),
     (('t',), '코드 화면의 트리 필터로(레일이 보이는 폭에서만)'),
@@ -50,7 +50,7 @@ OLD_FIXED = (
     (('Space', 'Enter'), '접기(▶) 열고 닫기 — 커밋·코드 화면의 접힌 파일, 결과 리포트는 Space. 단축키를 꺼도 된다'),
     (('↑', '↓'), 'j / k 와 같다 — 다음·이전 항목(포커스가 본문이나 항목 안일 때. 화면 밖 행으로 점프하지 않는다. 작업 흐름처럼 고른 행이 있으면 그 행 다음부터). 단축키를 켰을 때만'),
     (('←', '→'), '타일 격자에서 옆 칸, 위 하위 탭 줄에 포커스가 있으면 옆 탭'),
-    (('←', '→'), '보기 전환 — 포커스가 본문이면 보기 칩(차례별·상태별, 간트·진단, 최근 활동 기간 등) 앞·뒤 화면으로 바로 간다. 끝에서 감지 않는다. 간트·DB 결과·diff 처럼 가로로 굴리는 상자 안에서는 가로 스크롤이 먼저, 2단 화면의 목록·상세 안에서는 위의 목록과 상세 오가기가 먼저. 단축키를 켰을 때만'),
+    (('←', '→'), '보기 전환 — 포커스가 본문이면 이슈 탭(작업·내가 할 일·끝남·만든 순·스카이라인)이나 보기 칩(간트·진단, 최근 활동 기간 등) 앞·뒤 화면으로 바로 간다. 끝에서 감지 않는다. 간트·DB 결과·diff 처럼 가로로 굴리는 상자 안에서는 가로 스크롤이 먼저, 2단 화면의 목록·상세 안에서는 위의 목록과 상세 오가기가 먼저. 단축키를 켰을 때만'),
     (('b',), '메뉴 접기·펴기(1180px 이상 — 왼쪽 손잡이와 같고 접힘은 기억된다). 코드 화면에서는 위의 줄 blame 띠가 먼저. 단축키를 켰을 때만'),
     (('z',), '집중 보기 켜기·끄기 — 메뉴를 접고 머리 줄·하위 탭을 숨기고 본문을 넓힌다(1180px 이상. 기억하지 않는다 — 다른 화면으로 가거나 새로 열면 풀린다). Esc 로도 푼다. 단축키를 켰을 때만'),
     (('o',), '대화 면의 도구 보기를 묶음 → 줄마다 → 전부 펼침 순으로 바꾼다. 기기마다 기억한다. 단축키를 켰을 때만'),
@@ -67,6 +67,8 @@ OLD_FIXED = (
 
 # 옛 글이 그대로 옮겨지지 않은 줄 — 옛 글의 머리 → 새 줄에 있어야 할 글.
 _REWORDED = {
+    # 이슈 #20619 — 행의 ✓ 단추가 걷히고 `x` 는 행 ⋯ 메뉴의 「완료로」와 같은 일을 한다.
+    "그 행 완료·되돌리기": "그 행을 완료로 닫는다(행 ⋯ 메뉴의 「완료로」와 같다)",
     # 어긋남 9·#1409 — 명령 팔레트 창은 걷혔고 「# 로 시작하면 이슈만, > 는 이 화면만」은 없는 동작이다.
     "명령 팔레트 — ": "검색 창의 「동작」",
     # 시안 d 「편집 펴기」 + 자리 「이슈 상세」 — 같은 말을 `more` 로 되풀이하지 않는다.
@@ -279,7 +281,7 @@ def test_hides_ride_the_overlay_json():
 
 def test_acts_cover_ruling_45():
     sels = [a[0] for a in keytable.ACTS]
-    for s in ("a.ditem[data-hk]", ".dfold", ".topsearch:not([data-nokey])", ".topmark", ".topsend", "form.quickdone button",
+    for s in ("a.ditem[data-hk]", ".dfold", ".topsearch:not([data-nokey])", ".topmark", ".topsend", '[data-ra-k="done"]',
               "details.rowmenu>summary", "form.def button[type=submit]", "form.rev button[type=submit]",
               "button[name=opt]:not(.sq)", "[data-tabs] a.chip", "[data-wd-help]"):
         assert any(s in x for x in sels), s
@@ -338,3 +340,12 @@ def test_row_keys_unique_and_stable():
     assert [r for _k, r, _f in got] == list(keytable.all_rows())
     assert "Esc@화면 마킹 띠" in ks and "Esc@화면 마킹 띠~2" in ks
     assert keytable.row_keys() == got
+
+
+def test_toolbar_menus_carry_no_dot_key():
+    """도구줄의 짜임 단추와 ⋯ 에는 `.` 이 붙지 않는다(이슈 #20619) — `.` 은 목록 커서가 있는 행의 메뉴만 연다(`web/keys.js` menu).
+    키 표는 앞 줄이 먼저 맞으니 도구줄 줄(키가 빈 줄)이 행 메뉴 줄보다 앞이어야 한다. 행 메뉴의 `.` 는 그대로다."""
+    sels = [a[0] for a in keytable.ACTS]
+    bar = sels.index(".wf-bar>details.rowmenu>summary")
+    row = sels.index("details.rowmenu>summary")
+    assert bar < row and keytable.ACTS[bar][1] == "" and keytable.ACTS[row][1] == "."

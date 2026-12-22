@@ -22,14 +22,19 @@
 
   /* ── 펴 둔 것 · 고른 것 ── */
   /* 편 것은 갈래가 바뀌어도 편 채로, 접은 것은 같은 갈래일 때만 접는다 — 새로 어긋난 이슈는 다시 펴져 있어야 한다 */
+  var code=location.hash==='#code';      /* 주소로 온 「코드」 줄 — 사람이 접기 전까지 접은 기억보다 앞선다(이슈 #20621) */
   function fold(root){
-    var d=root.querySelector('details.dg-d'),v=d&&ss('dg:'+idOf(root));if(!v)return;
+    var d=root.querySelector('details.dg-d'),v=d&&ss('dg:'+idOf(root));
+    if(d&&code&&d.querySelector('#code')){d.open=true;return;}
+    if(!v)return;
     if(v==='1')d.open=true;
     else if(v==='0:'+root.getAttribute('data-dgk'))d.open=false;
   }
+  window.addEventListener('hashchange',function(){code=location.hash==='#code';if(code)roots().forEach(fold);});
   document.addEventListener('click',function(e){
     var s=e.target.closest&&e.target.closest('summary.dg-t');if(!s||e.defaultPrevented)return;
     var r=s.closest('[data-dg]');if(!r)return;
+    code=false;
     ss('dg:'+idOf(r),s.parentNode.open?'0:'+r.getAttribute('data-dgk'):'1');      /* 눌러서 바뀌기 전 값이다 */
   });
   /* 고른 방식에 단추 글·「누르면 바뀌는 것」을 맞추고, 고르기 전에는 단추를 잠근다 */
@@ -172,9 +177,9 @@
     return again(n).then(fin,fin);
   }
   /* 이 이슈의 상세 화면이면 상태가 서는 자리 — 꼬리 줄과 설정 칸의 상태 값·고르기 — 를 서버가 다시 그린 것으로 바꾼다(이슈 #20144).
-     머리 「완료」·진단 줄 닫기·보류 풀기·취소가 다 여기를 지난다(일 둘째 줄 `work` 도 함께, 이슈 #20621). 바꾸기는 설정 시트와 같은 `wdParts.redraw`(web/repopick.js)다.
+     머리 「완료」·진단 줄 닫기·보류 풀기·취소가 다 여기를 지난다. 바꾸기는 설정 시트와 같은 `wdParts.redraw`(web/repopick.js)다.
      설정의 다른 줄은 친 글이 있을 수 있어 두고, 진단 줄은 again 이 받는다. 어느 이슈의 상세인지는 상태 줄 폼 주소로 가린다 */
-  var HEAD=['tail','work','state-v','state'];
+  var HEAD=['tail','state-v','state'];
   function head(n,t){
     var f=document.querySelector('#iset form[data-rk-part="state"]'),m=f&&/\/issues\/(\d+)\/set$/.exec(f.getAttribute('action')||'');
     if(!(m&&m[1]===String(n)&&window.wdParts))return false;

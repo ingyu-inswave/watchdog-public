@@ -48,9 +48,12 @@ STYLES = {"CSS": "shell.css",
           "RULES_CSS": "rules.css",             # 이슈 #20293 — 규칙 화면(rules_page 가 인라인)
           "UPDATE_CSS": "update.css",           # 이슈 #20310 — 업데이트 화면(update_page 가 인라인)
           "BATCH_CSS": "batch.css",             # 이슈 #2310 판 2 — 배치 화면(batch.render_page 가 인라인)
+          "TEAMPANEL_CSS": "teampanel.css",     # 이슈 #20622 — 거는 판(설정·내 메뉴 고치기의 팀 관리자 화면이 인라인)
           "SETTINGS_CSS": "settings.css",       # 이슈 #2310 판 2 — 설정 화면(settings_page.render_page 가 인라인)
           "REPOPICK_CSS": "repopick.css",       # 이슈 #20028 판 2 — 저장소 고르기 공용 부품(쓰는 화면이 인라인)
           "IDHEAD_CSS": "idhead.css",           # 이슈 #2309 — 이슈 상세 머리(issues.render_issue_detail 이 인라인)
+          "IDINFO_CSS": "idinfo.css",           # 이슈 #20621 — 이슈 상세 정보 면의 칸(issues.render_issue_detail 이 인라인)
+          "IDVALS_CSS": "idvals.css",           # 이슈 #20621 — 꼬리 줄 값 단추와 고르는 판(issues.render_issue_detail 이 인라인)
           "ASKCARD_CSS": "askcard.css",         # 이슈 #20494 판 2 — 팀원 요청 카드(askcard 가 인라인, 이슈 상세 첫머리)
           "FIELD_CSS": "field.css",             # 이슈 #20028 판 2 — 기술지원 시작(fieldstart 가 인라인)
           "MQ_CSS": "mq.css",                   # 이슈 #2413 — 머지 큐 화면(merge_queue.render_page 가 인라인)
@@ -70,11 +73,20 @@ STYLES = {"CSS": "shell.css",
           "SECRETARY_CSS": "secretary.css",     # 이슈 #20111 판 3 — 조수 머리 단추 표지·대화 고르기(셸 CSS 자산 뒤에 붙는다)
           "SECWIN_CSS": "secwin.css",           # 이슈 #20243 판 2 — 조수 창(셸 CSS 자산에 조수 CSS 뒤로 붙는다)
           "FACTORY_CSS": "factory.css",         # 이슈 #20509 — 공장값 줄·⋯ 구획·「공장값 바꾸기」 카드(설정 화면 인라인)
+          "HERASK_CSS": "herask.css",           # 이슈 #20628 — 여기서 묻기(따로 자산)
+          "HERASK_FLOAT_CSS": "herask_float.css",  # 이슈 #20628 — 그 리포트 열람 몫(ui.ask_float 가 섀도 뿌리에 넣는다)
           "ISSUEWIN_CSS": "issuewin.css",       # 이슈 #20445 판 1 — 이슈 창·따로 창(따로 자산)
           "STAGE_CSS": "stage.css"}             # 이슈 #20200 판 2 — 폰 단계 이동(칸 문서·껍데기만 싣는 자산)
 
 ADDED = (
+    "CLOSEASK_JS",       # 이슈 #20619 — 닫기 전 경고 화면의 「그래도 완료」
+    "ROWACTS_JS",        # 이슈 #20619 — 목록 행의 ⋯ 메뉴와 「맡기기」
+    "TABROW_JS",         # 이슈 #20619 — `flow.js` 를 안 싣는 이슈 화면의 탭 줄 맞춤·← →
+    "BARLIFT_JS",        # 이슈 #20619 — 폰에서 짜임·필터 단추를 보는 저장소 이름표 줄로 올린다
+    "FINDPRESS_JS",      # 이슈 #20619 — 폰 하단 「검색」 칸의 두 단계 누름
     "RETENTION_CLEAN_JS",  # 이슈 #20485 6-2 — 보관 현황 비우기 화면(따로 자산 `RETENTION_CLEAN_JS_URL`)
+    "HERASK_JS",         # 이슈 #20628 — 여기서 묻기(읽는 화면만 싣는 따로 자산)
+    "HERASK_ICONS_JS",   # 이슈 #20628 — 리포트 열람의 인라인 SVG 표(`ask_float`)
     "ISSUEWIN_JS",       # 이슈 #20445 판 1 — 이슈 창·따로 창·폰 넘김 줄(따로 자산)
     "MYLINKS_JS",        # 이슈 #20434 — 설정 「내 링크」·「켤 때 빠진 것」 카드
     "APPQR_JS",          # 이슈 #20594 판 2 — 설정 「폰 앱」 카드의 「폰 잇기」(QR 받기·60초 바꾸기·이은 폰 알아보기, settings_page 가 인라인)
@@ -109,6 +121,8 @@ ADDED = (
          "SETROW_JS",           # 이슈 #20509 — 설정 칸 줄 갈아 끼우기·폰 길게 누르기(모든 관제소, ROWMENU_JS 뒤·TEAMSET_JS 앞 인라인)
          "FACTORY_JS",          # 이슈 #20509 — 공장값 따르기·담기·올리기(모든 관제소, SETROW_JS·TEAMSET_JS 뒤 인라인)
          "TEAMSET_JS",          # 이슈 #20575 — 설정 화면 칸의 팀 줄·거는 판·보내기(팀에 이어진 콘솔만, SETTINGS_JS·ROWMENU_JS 뒤 인라인)
+         "TEAMPANEL_JS",        # 이슈 #20622 — 거는 판(팀 관리자 화면만, TEAMSET_JS·TEAMNAMES_JS 앞 인라인)
+         "TEAMNAMES_JS",        # 이슈 #20622 — 메뉴·묶음 이름을 팀에 걸기·풀기·되돌리기(내 메뉴 고치기의 팀 관리자 화면만)
          "ROWPANEL_JS",         # 이슈 #2308 — 행 → 판 공용 부품(폰 상세 시트 꼴·데스크톱 오른쪽 판·판 키)
          "DECPANEL_JS",         # 이슈 #2349 — 결정 판 클라이언트(주 단추 글·잠금·보낼 답 줄·POST 목록 유예)
          "RECENT_DONE_JS",      # 이슈 #1229 — 「방금 처리」 줄(esqRecent — 같은 탭 목록·그림)
@@ -128,12 +142,14 @@ ADDED = (
          "REPOPICK_JS",         # 이슈 #20028 판 2 — 이슈의 저장소 고르기(누르면 저장·다시 그리기·되돌리기)
          "REPOPANEL_JS",        # 이슈 #20179 판 5 작업 3 — 「안 정함」 정리 칸의 고르는 판(데스크톱 행 아래 판·폰 시트·고르면 다음으로·Ctrl z)
          "IDHEAD_JS",           # 이슈 #2309 — 이슈 상세 설정 시트(고르면 저장·되돌리기)·⋯·본문 펼치기
+         "IDVALS_JS",           # 이슈 #20621 판 2 — 꼬리 줄에서 값 바꾸기(고르는 판·저장·되돌리기·못 바꾼 까닭)
          "FIELD_JS",            # 이슈 #20028 판 2 — 기술지원 시작의 안내 칸과 되말하는 단추
          "INBOX_JS",            # 이슈 #20028 판 2 — 인박스 「띄우기」의 저장소 고르기
          "MQ_JS",               # 이슈 #2413 — 머지 큐 행 펼침·주소 조각(#mq<id>·#lane-<키>)
          "FACETAB_JS",          # 이슈 #2245 — 정보 면 대화 탭 상태 30초 받기
          "TALKZOOM_JS",         # 이슈 #2245 판 2 — 대화 면 흐름 글자 크기(머리 단추·Ctrl+휠·두 손가락·기기 기억)
          "TALKMENU_JS",         # 이슈 #20061 — 대화 ⋮ 메뉴·모델·보기 설정 시트·알림 줄
+         "TALKDRIVER_JS",       # 이슈 #20632 — 구동기 플러그인이 실린 관제소에서만: API 세션이면 ⋮ 의 모델 고르기를 닫는다
          "TALKBODY_JS",         # 이슈 #20420 — 대화 면 본문 팝업·머리 ⋮ 칸 창 API(폰 단계 껍데기가 부른다)
          "TALKRELAY_JS",        # 이슈 #20300 — 새 세션으로 넘어가기(확인 칸·미리 보기·넘기기 POST·강제 이음매 인계문)
          "TALKMINE_JS",         # 이슈 #20071 — 대화 면 내 글 오가기(순수 판단·오가기 줄·가리킴·넓은 창 단추)

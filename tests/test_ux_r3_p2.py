@@ -277,7 +277,7 @@ def test_f4_f_open_is_a_row_button_not_a_detail_line_link():
     detail = re.search(r'<div class="row-detail">(.*?)</div>', html).group(1)
     assert "열기" not in detail
     menu = re.search(r'<details class="rowmenu">.*?</details>', html, re.S).group(0)     # 내려받기는 행의 ⋯ 안(이슈 #20621)
-    assert f'href="/issues/{iid}/report/{rid}?dl=1" download>' in menu and "내려받기</a>" in menu
+    assert f'href="/issues/{iid}/report/{rid}?dl=1" download>' in menu and re.search(r"내려받기 · \d+B</a>", menu)
 
 
 # ── G6-1 · G6-2 저장 리포트 3종 ────────────────────────────────────────────

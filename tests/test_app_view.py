@@ -11,9 +11,11 @@ import applink
 import console
 import config
 import docsections
+import hotkeys
 import settings_page
 import teamapi
 import tracker
+import ui
 from helpers import LiveConsole
 
 NOW = dt.datetime(2026, 12, 21, 18, 0, 0)
@@ -443,7 +445,9 @@ def test_address_only_reason_is_true_for_a_key_that_exists_but_cannot_be_used():
 # ── 쓰면서 확인된 것 ─────────────────────────────────────────────────────────────────────────
 
 MARK_TEXTS = ("알림을 누르면 그 화면이 열린다", "답했거나 본 알림이 폰에서 저절로 사라진다", "하루 뒤에도 로그인이 남아 있다",
-              "QR 로 잇는다", "접힌 알림이 어느 관제소 것인지 말한다")
+              "QR 로 잇는다", "접힌 알림이 어느 관제소 것인지 말한다",
+              "이름 붙인 녹음이 관제소에서 글이 된다", "하룻밤 켜 둔 감시가 새 녹음을 바로 알아챈다", "폰을 다시 켜도 감시가 이어진다")
+LATE_TEXT = "감시가 꺼져 늦게 찾은 녹음이 있었다"
 
 
 def _text(html):
@@ -468,15 +472,15 @@ def test_marks_fold_counts_and_five_lines(conn):
     _mark(conn, pid, "qr", dt.timedelta(minutes=5))
     html = _card(conn)
     box = re.search(r'<details class="app-marks">.*?</details>', html, re.S).group(0)
-    assert _text(re.search(r"<summary[^>]*>.*?</summary>", box, re.S).group(0)) == "쓰면서 확인된 것 3/5"
+    assert _text(re.search(r"<summary[^>]*>.*?</summary>", box, re.S).group(0)) == "쓰면서 확인된 것 3/8"
     lines = [_text(li) for li in re.findall(r"<li.*?</li>", box, re.S)]
-    assert [line.startswith(t) for line, t in zip(lines, MARK_TEXTS)] == [True] * 5 and len(lines) == 5
+    assert [line.startswith(t) for line, t in zip(lines, MARK_TEXTS)] == [True] * 8 and len(lines) == 8
     assert lines[0].endswith("3시간 전") and lines[1].endswith("아직") and lines[4].endswith("아직")
     assert "저절로 적힌다" not in html and " open" not in box.split(">", 1)[0]
 
 
 def test_marks_and_the_door_know_the_same_words_in_the_same_order():
-    assert tuple(k for k, _text in app_view.MARKS) == applink.MARK_KINDS
+    assert tuple(k for k, _text in app_view.MARKS) + ("late",) == applink.MARK_KINDS          # `late` 는 셈 밖의 한 줄이다
 
 
 def test_mark_from_a_fast_phone_clock_reads_as_now(conn):
@@ -498,3 +502,72 @@ def test_marks_are_the_phones_own_and_unlinked_phone_leaves(conn):
     applink.off(conn, a)
     assert [p["id"] for p in applink.phones(conn)] == [b] and "app-marks" not in _card(conn)
     assert conn.execute("SELECT COUNT(*) FROM app_mark").fetchone()[0] == 1          # 행은 남긴다
+
+
+def test_late_is_one_line_outside_the_count_only_when_it_happened(conn):
+    pid = _phone(conn, permit="wdn_a")
+    _mark(conn, pid, "rec", dt.timedelta(hours=1))
+    assert LATE_TEXT not in _card(conn)
+    _mark(conn, pid, "late", dt.timedelta(hours=2))
+    html = _card(conn)
+    box = re.search(r'<details class="app-marks">.*?</details>', html, re.S).group(0)
+    assert _text(re.search(r"<summary[^>]*>.*?</summary>", box, re.S).group(0)) == "쓰면서 확인된 것 1/8"
+    assert len(re.findall(r"<li", box)) == 8 and LATE_TEXT not in "".join(re.findall(r"<li.*?</li>", box, re.S))
+    assert _text(re.search(r'<p class="app-mk-late">.*?</p>', box, re.S).group(0)) == f"{LATE_TEXT} 2시간 전"
+
+
+def test_late_alone_still_shows(conn):
+    pid = _phone(conn, permit="wdn_a")
+    _mark(conn, pid, "late", dt.timedelta(minutes=1))
+    html = _card(conn)
+    assert LATE_TEXT in html and "0/8" in html
+
+
+# ── 「폰 녹음」 화면과 메뉴(판 4 Task 5) — 메뉴 칸은 이은 폰이 하나라도 있는 관제소에만 선다 ──────────────────────────
+
+
+def _rec_links(html):
+    return re.findall(r'<a[^>]*href="/app/rec"[^>]*>', html)
+
+
+def test_rec_page_opens_in_a_browser_with_one_line_and_the_settings_link(live):
+    status, body = live.get("/app/rec")
+    assert status == 200
+    main = body[body.index('class="card apprec"'):]
+    assert "폰 녹음은 관제소 앱에서 연다" in main
+    assert re.search(r'<a[^>]* href="/settings#sec-app"[^>]*>.*?폰 앱.*?</a>', main)
+
+
+def test_menu_has_no_rec_entry_until_a_phone_is_linked(conn):
+    assert _rec_links(ui.drawer("")) == []
+    assert "/app/rec" not in [p for p, _l, _g in hotkeys.screens()]
+    before = ui.menu_ver()
+    pid = _phone(conn)
+    assert len(_rec_links(ui.drawer(""))) == 1
+    assert ("/app/rec", "폰 녹음", "기록") in hotkeys.screens()
+    assert ui.menu_ver() != before                                          # 살려 둔 폰 메뉴 시트가 새 메뉴를 받는다
+    applink.off(conn, pid)
+    assert _rec_links(ui.drawer("")) == [] and ui.menu_ver() == before
+
+
+def test_menu_rec_entry_stays_while_one_phone_is_left(conn):
+    a, _b = _phone(conn, "폰 가"), _phone(conn, "폰 나")
+    applink.off(conn, a)
+    assert len(_rec_links(ui.drawer(""))) == 1
+
+
+def test_menu_rec_entry_comes_back_on_boot(conn, monkeypatch):
+    _phone(conn)
+    monkeypatch.setattr(ui, "_APP_PHONE", False)                              # 새로 뜬 콘솔
+    applink.warm_menu()
+    assert ui.app_phone() is True
+
+
+def test_prebuild_process_follows_the_linked_phone(conn, monkeypatch):
+    _phone(conn)
+    key = ("/issues", None, True, None)
+    ctx = console.target_ctx(key)
+    assert ctx["shell"]["phone"] is True
+    monkeypatch.setattr(ui, "_APP_PHONE", False)                              # 짓기 프로세스는 제 캐시가 비어 있다
+    console.render_target(key, ctx, adopt_shell=True)
+    assert ui.app_phone() is True

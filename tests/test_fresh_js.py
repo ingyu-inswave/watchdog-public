@@ -1062,10 +1062,10 @@ def test_failed_redraw_or_other_boot_releases_the_ticket_to_the_bar():
 
 def test_own_write_wiring_strings():
     """쓰는 쪽 셋이 보내기 전에 표를 받고, 다시 그리기(`wdParts.redraw`)가 받은 쪽을 그 표와 함께 돌려준다."""
-    rp, ih, dg = (open(f"web/{n}.js", encoding="utf-8").read() for n in ("repopick", "idhead", "diag"))
-    assert "swap(document,d,names||OWN);adopt(t,d);" in rp and ".catch(function(){adopt(t,null);" in rp
+    rp, ih, dg = (open(f"web/{n}.js", encoding="utf-8").read() for n in ("repopick", "idvals", "diag"))
+    assert 0 < rp.index("swap(document,d,names||OWN);") < rp.index("'wd:parts'") < rp.index("adopt(t,d);") and ".catch(function(){adopt(t,null);" in rp
     assert rp.count("var t=ticket();") == 2                         # 고르기와 되돌리기
-    assert ih.count("t=ticket();") == 2 and "wdParts.redraw(names,t)" in ih
+    assert ih.count("t=ticket();") == 1 and "wdParts.redraw(names,t)" in ih
     assert "if(on)ticket(n);" in dg and "wdParts.redraw(HEAD,t)" in dg
 
 

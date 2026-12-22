@@ -3,6 +3,7 @@
 
 기준일은 `tracker.today_str` 를 2026-12-09(수)로 둔다(시험마다 바꾸는 것은 그 자리에서 다시 둔다). 이름은 모두 지어낸 것이다."""
 import json
+import re
 from datetime import datetime, timedelta
 
 import pytest
@@ -412,3 +413,38 @@ def test_route_wired(monkeypatch):
     conn = tracker.connect()
     assert tracker.get(conn, a)["due"] == "2026-12-17"
     conn.close()
+
+
+def test_every_list_ends_only_this_turn(conn, monkeypatch):
+    """이슈 #20619 — 매주 하는 일은 내 담당이 아니어도 어느 목록의 ⋯ 에서든 「완료로」(반복까지 닫는다) 대신 「이번 차례 끝」이다. 폰의 바로 맡길 수 있는
+    행은 ⋯ 가 없어 시트의 줄이 그것이고, 어느 목록이 실은 지문이든 서버가 받는다."""
+    import delegate_view
+    import flow_view
+    import made_view
+    a, b = _weekly(conn), new_issue(conn, "매주가 아닌 일", owner="claude")
+    c = new_issue(conn, "주간 점검", due="2026-12-10")            # 담당이 안 정해졌다 — 맡길 거리와 만든 순에 선다
+    d = new_issue(conn, "클로드의 주간 점검", owner="claude", due="2026-12-10")
+    for i in (c, d):
+        tracker.repeat_put(conn, i, days="목")
+    want = {i: _was(conn, i) for i in (a, c, d)}
+
+    def menus(h):
+        return {int(i): (ks.split()[0], (re.search(r'data-wwas="(\w+)"', rest) or [None, None])[1])
+                for ks, i, rest in re.findall(r'<details class="rowmenu ra[^"]*" data-ra="([^"]*)" data-iid="(\d+)"([^>]*)>', h)}
+    work, mine_tab = (menus(flow_view.render_list_fragment("tok", t=t)) for t in ("work", "mine"))
+    made, h = menus(made_view.render_page({})), delegate_view.render_list_fragment("tok")
+    give = menus(h)
+    assert mine_tab[a] == made[a] == ("wend", want[a])
+    assert work[d] == made[d] == ("wend", want[d]) and made[c] == ("wend", want[c])
+    assert work[b][0] == made[b][0] == "done"
+    assert give[c] == ("wend", want[c])
+    sheet = re.findall(rf'<form method="post" action="/issues/{c}/(\w+)" data-pl="(\w+)" data-ra-f="\w+".*?</form>', h)
+    assert sheet and {x for x in sheet if x[1] != "pin"} == {("week", "wend")}
+    assert _post(c, do="end", was=give[c][1])[0] == 200
+
+    # 닫힌 이슈와 팀 이슈(매주 쓰기를 안 받는다)는 지문이 없다
+    tracker.update(conn, d, state="done")
+    rows = [tracker.get(conn, i) for i in (a, c, d)]
+    assert set(mineweekact.was_map(conn, rows)) == {a, c}
+    monkeypatch.setattr(teamrange, "ranges_of", lambda _c: {"issue": (a, a)})
+    assert set(mineweekact.was_map(conn, rows)) == {c}

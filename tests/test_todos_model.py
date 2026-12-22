@@ -1,6 +1,7 @@
 """할 일 한 화면의 재료(이슈 #2145) — 기다린 시간 글·이슈별 묶기·내 차례 이슈·접는 수."""
 import datetime
 
+import delegate_model
 import reserve
 import todos_model
 import tracker
@@ -90,8 +91,7 @@ def test_mine_issues_reasons_and_folds(conn):
     assert out["direct_n"] == 1
     assert set(out["rows"][0]) == {"iid", "title", "why", "say", "updated", "state", "field"}
     assert out["hold_n"] == 1
-    assert out["none_n"] == len(tracker.list_issues(conn, owner="none", state="open"))
-    assert out["none_n"] >= 3   # 미정 2 + 위임대기(owner='') — 접는 줄은 그 링크가 여는 목록과 같은 수다
+    assert "give_n" not in out                              # 맡길 거리 수는 위 조각이 센다(`todos._gather`, 이슈 #20619)
 
 
 def test_mine_issues_excludes_open_decision_even_when_why_is_not_decision_title(conn):
@@ -176,17 +176,15 @@ def test_mine_issues_drops_direct(conn):
     assert not hasattr(todos_model, "is_direct") and callable(todos_model.is_direct_row)
 
 
-def test_undecided_count_leaves_repair_issues_out():
-    """자동 수리 이슈(`auto:repair`, 이슈 #20277)는 사람이 담당을 정할 일이 아니다 — 수와 그 수가 여는 목록에서 함께 빠지고,
-    찾거나 그 태그로 거르면 나온다."""
-    import issues
+def test_give_count_leaves_repair_issues_out():
+    """자동 수리 이슈(`auto:repair`, 이슈 #20277)는 사람이 담당을 정할 일이 아니다 — 수와 그 수가 여는 맡길 거리에서 함께 빠지고,
+    만든 순에서 찾으면 나온다."""
     conn = tracker.connect()
     try:
         mine, fix = _mk(conn, "사람 이슈"), _mk(conn, "빨강 수리", tags=tracker.REPAIR_TAG)
-        ids = lambda **kw: {r["id"] for r in issues.list_rows(conn, owner="none", state="open", **kw)[0]}  # noqa: E731
-        assert todos_model.mine_issues(conn)["none_n"] == 1 and ids() == {mine}
-        assert ids(q="빨강") == {fix} and ids(tag=tracker.REPAIR_TAG) == {fix}
-        assert {r["id"] for r in issues.list_rows(conn, state="open")[0]} == {mine, fix}
+        assert delegate_model.shown_ids(conn) == {mine}
+        assert {r["id"] for r in tracker.made_rows(conn, q="빨강")["rows"]} == {fix}
+        assert {r["id"] for r in tracker.made_rows(conn)["rows"]} == {mine, fix}
     finally:
         conn.close()
 

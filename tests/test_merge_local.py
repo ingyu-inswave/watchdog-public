@@ -295,7 +295,8 @@ def test_local_full_gate_holds_the_mark_and_the_quick_check_does_not(monkeypatch
                         or subprocess.CompletedProcess(argv, 0, stdout="", stderr=""))
     merge_worker._local_gate({"gate": ["bin/t"], "gate_marks": ()}, "/tmp", None, timeout=5)
     merge_worker._local_gate({"gate": ["bin/t"], "gate_marks": (), "late_holds": True}, "/tmp", None, timeout=5)
-    assert seen == [True, False] and not merge_worker.pcrun.gate_on()
+    merge_worker._local_gate({"gate": ["bin/t"], "gate_marks": (), "late_holds": True, "light": True}, "/tmp", None, timeout=5)
+    assert seen == [True, True, False] and not merge_worker.pcrun.gate_on()
 
 
 def test_local_gate_argv_plain_without_prefix(monkeypatch):

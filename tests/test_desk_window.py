@@ -236,7 +236,7 @@ def test_slot_doc_draws_the_bottom_bar_only_in_the_solo_shell(mine):
     solo, tabs = _doc("single", slot=True, mine=mine), _doc("tabs", slot=True, mine=mine)
     assert "<nav" not in tabs
     # 접힌 메뉴의 줄만 다시 누르기 설정을 `data-retap` 으로 단다(이슈 #20564) — 묶음 넷 메뉴의 줄은 그대로다
-    opener = '<nav data-solo data-retap="view">' if mine else "<nav data-solo>"
+    opener = '<nav data-solo data-retap="view" data-find="screen">' if mine else "<nav data-solo>"
     assert solo.count("<nav") == 1 and solo.count(opener) == 1
     bar = _bar(solo, opener)
     assert ('class="nmenu' in bar) is bool(mine)       # 접힌 메뉴만 「메뉴」 칸이 있다 — 머리 단추는 그 메뉴에서 감춘다(`team.css`)
@@ -248,7 +248,7 @@ def test_slot_doc_draws_the_bottom_bar_only_in_the_solo_shell(mine):
 def test_bar_is_the_cells_of_the_plain_pages_bottom_tabs(mine):
     """줄의 칸은 셸 없는 화면의 하단 탭과 같은 글이다 — 여는 태그의 표지 하나만 더 달린다."""
     plain, solo = _doc("single", mine=mine), _doc("single", slot=True, mine=mine)
-    tail = ' data-retap="view">' if mine else ">"             # 접힌 메뉴의 줄만 `data-retap` 이 있다(이슈 #20564)
+    tail = ' data-retap="view" data-find="screen">' if mine else ">"             # 접힌 메뉴의 줄만 `data-retap` 이 있다(이슈 #20564)
     assert _bar(solo, "<nav data-solo" + tail).replace("<nav data-solo", "<nav", 1) == _bar(plain, "<nav" + tail)
 
 

@@ -10,7 +10,7 @@
 | 채우기 | `fill` — `GET /console-settings` 한 번. `teamsync.run_cycle`(`cs_api` 가 빌 때)·`teamsync.join`(첫 받기 앞)·`teamjobs.tick`(10분)이 부른다. 모르는 개체를 건너뛴 옛 콘솔이 올라온 뒤와 새 토큰의 `cs_seen` 을 이 길이 잡는다 |
 | 떠나기 | `forget` — `teamsync.leave` 가 사본과 `cs_api`·`cs_head` 를 지운다(그러면 잠그기 전 내 값으로 돌아온다) |
 | 걸기·풀기 | `set_team`·`clear_team`(관리자만, 서버 먼저 `teamsync.remote_first`)·`can_set`·`rows` — 설정 화면이 읽는다 |
-| 데우기 | `warm`·`warm_if_changed` — 값이 바뀌면 설정 값에 기댄 캐시(`desk`·`phoneslot`·`subbrake`·`findlist`)를 다시 데운다 |
+| 데우기 | `warm`·`warm_if_changed` — 값이 바뀌면 설정 값에 기댄 캐시(`desk`·`phoneslot`·`subbrake`·`findlist`·`mymenu` 의 메뉴 이름)를 다시 데운다 |
 
 받은 순번(`seq`)은 일지 순번이다. 사본보다 작은 일지는 버린다(자기 콘솔이 답으로 사본을 먼저 고치면 받기 커서는 뒤에 있다). 사본은 늘 채우기로
 시작하고 일지는 그 뒤 것만 듣는다(`cs_head`) — 첫 합류와 다시 받기는 일지를 처음부터 다시 읽는데, 그것을 차례로 넣으면 쪽 사이나 끊긴 자리에서
@@ -348,6 +348,7 @@ def warm(conn=None, *, find=False):
     `settings_page` 를 싣는다."""
     import desk
     import findlist
+    import mymenu
     import phoneslot
     import subbrake
     desk.warm_window(conn)                 # 데스크톱 창을 여는 꼴(이슈 #20433) → ui 캐시
@@ -356,6 +357,7 @@ def warm(conn=None, *, find=False):
     if find:
         findlist.mark_stale()              # 검색 창에 싣기(이슈 #20485 6-1)
     subbrake.export(conn)                  # subagent 맥락 다섯 칸(이슈 #20341) → 훅이 읽는 파일
+    mymenu.warm(conn)                      # 팀에 건 메뉴·묶음 이름(이슈 #20622) → ui 캐시
 
 
 def _print(conn):

@@ -31,8 +31,8 @@ def _section(h, key):
 
 
 def _pin_box(h):
-    """진행 구획 안 고정 묶음(`div.wf-pins#wf-g-pin`, 이슈 #20361) — 묶음 머리부터 구획 끝까지(그 뒤는 고정 밖 진행 중 행)."""
-    m = re.search(r'<div class="wf-pins" id="wf-g-pin".*?</section>', h, re.S)
+    """첫 고정 묶음(`div.wf-pins`, 칸마다 하나 — 이슈 #20619) — 묶음 머리부터 그 칸 끝까지(그 뒤는 고정 밖 행)."""
+    m = re.search(r'<div class="wf-pins" data-pinsort.*?</section>', h, re.S)
     return m.group(0) if m else ""
 
 
@@ -197,27 +197,25 @@ def test_pin_order_subset_keeps_hidden_tab():
         conn.close()
 
 
-def test_pin_section_stands_first_in_pin_rank_order_and_rows_leave_their_bucket():
+def test_pins_head_their_own_section_in_pin_rank_order():
     rows = _rows([_issue(1), _pinned(2, 2), _pinned(3, 1), _pinned(4, None),
                   _pinned(5, 3, "done", done_at=TODAY + "T09:00:00")])
     h = fv.render_list(rows, token="TOK")
-    ids = re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', h)
-    assert ids[0] == "run"                                                # 고정 묶음은 진행 구획 안 맨 앞(이슈 #20361 7.2)
-    pin = _pin_box(h)
-    assert "고정 4" in _section(h, "run")
-    assert _keys(pin) == ["issue-4", "issue-3", "issue-2", "issue-5"]     # 옛 고정(NULL)은 앞 — 새 고정은 끝에 붙는다
+    assert re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', h) == ["wait", "unseen"]     # 상태마다 칸(이슈 #20619) — 고정만의 칸은 없다
+    assert _keys(_section(h, "wait")) == ["issue-4", "issue-3", "issue-2", "issue-1"]     # 옛 고정(NULL)은 앞 — 새 고정은 끝에 붙는다
+    assert _keys(_section(h, "unseen")) == ["issue-5"]                    # 고정한 닫힌 이슈도 제 칸에
     assert not hasattr(fv, "_pin_order_key")                              # 자는 상태별 목록과 같은 tracker.pin_key 하나
-    for b in ids[1:]:
-        assert not set(_keys(_section(h, b))) & {"issue-2", "issue-3", "issue-4", "issue-5"}
-    assert _keys(_section(h, "wait")) == ["issue-1"]
-    assert pin.startswith('<div class="wf-pins" id="wf-g-pin" data-pinsort data-token="TOK">') and 'id="wf-g-pin" aria-label' not in h
-    assert 'class="wf-pinc"' in _section(h, "run") and "wf-dot pin" not in h
+    assert _pin_box(h).startswith('<div class="wf-pins" data-pinsort data-token="TOK">') and h.count("data-pinsort") == 2
+    p = fv.render_list(rows, token="TOK", layout="pins")
+    assert re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', p) == ["pin", "wait"] and "wf-dot pin" in p
+    assert _keys(_section(p, "pin")) == ["issue-4", "issue-3", "issue-2", "issue-5"] and _keys(_section(p, "wait")) == ["issue-1"]
 
 
 def test_handle_only_on_pin_section_rows():
     rows = _rows([_issue(1), _pinned(2, 1)])
     h = fv.render_list(rows, token="TOK")
-    pin, wait = _pin_box(h), _section(h, "wait")
+    pin = _section(h, "wait")
+    pin, wait = pin[:pin.index('data-sf="new"')], pin[pin.index('data-sf="new"'):]
     assert pin.count('class="drag-h wf-pin-h"') == 1 and 'data-pin-iid="2"' in pin
     assert "wf-pin-h" not in wait and "data-pin-iid" not in wait
     # 손잡이는 본문 링크 밖(형제) — 링크 안이면 끌기가 누름이 된다. 차례: 펼침 칸(button.wf-xp 또는 span.wf-xs) · a.wf-go · 손잡이(오른쪽 끝, 이슈 #20361 A3)
@@ -237,14 +235,17 @@ def test_no_pin_section_without_pins():
     assert 'id="wf-g-pin"' not in h and "data-pinsort" not in h
 
 
-def test_counts_and_subtitle_move_pins_to_their_own_count():
+def test_pins_count_in_their_own_section():
+    """고정 행은 제 칸에 센다(이슈 #20619). 짜임 `pins` 만 고정 칸으로 옮겨 센다."""
     rows = _rows([_issue(1), _pinned(2, 1), _pinned(3, 2, "done", done_at=TODAY + "T09:00:00")])
     n = fv.bucket_counts(rows)
-    assert n["pin"] == 2 and n["wait"] == 1 and n["done"] == 0
-    assert fv.subtitle(rows).startswith("고정 2 · 내 차례 0")
-    assert not fv.subtitle(_rows([_issue(1)])).startswith("고정")
-    h = fv.render_list(rows, token="TOK")
-    assert 'id="wf-g-done"' not in h                                     # 고정이 다 가져가 빈 구획은 안 그린다
+    assert n["pin"] == 0 and n["wait"] == 2 and n["done"] == 1
+    assert fv.subtitle(rows) == "내 차례 0 · 진행 중 0 · 기다림 0 · 최근 끝남 1 · 대기 2"
+    p = fv.bucket_counts(rows, layout="pins")
+    assert p["pin"] == 2 and p["wait"] == 1 and p["done"] == 0
+    assert fv.subtitle(rows, layout="pins").startswith("고정 2 · 내 차례 0")
+    assert not fv.subtitle(_rows([_issue(1)]), layout="pins").startswith("고정")
+    assert 'id="wf-g-done"' not in fv.render_list(rows, token="TOK")
 
 
 def test_filter_applies_inside_the_pin_section():
@@ -252,7 +253,7 @@ def test_filter_applies_inside_the_pin_section():
     h = fv.render_list(rows, token="TOK", q="사과")
     assert _keys(_pin_box(h)) == ["issue-1"]
     h = fv.render_list(rows, token="TOK", q="없는글")
-    assert 'id="wf-g-pin"' not in h
+    assert "data-pinsort" not in h
 
 
 # ── 시트 줄 ─────────────────────────────────────────────────────────────────

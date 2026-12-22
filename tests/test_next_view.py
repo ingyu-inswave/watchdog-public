@@ -898,7 +898,7 @@ def test_detail_page_places_the_fold_outside_the_line_and_names_rounds(conn, ali
     head = h[h.index('class="card id-head"'):h.index('<div class="id-grid">')]
     ls, fs = head.index('<div class="nx-line'), head.index('<details class="lfold"')
     line = head[ls:fs]
-    assert ls < fs and "lfold" not in line and line.endswith("</div></div>")
+    assert ls < fs and "lfold" not in line and line.endswith('</div><div data-rk-part="rc"></div>')
     assert h.count('id="launch"') == 1 and h.count('<details class="lfold"') == 1
     assert _first(line).startswith("쉬는 중 — 2회차 세션(aaaaaaaa)이")
     assert ">2회차 · lbl<" in h and ">1회차 · 옛 회차<" in h
@@ -1240,3 +1240,20 @@ def test_closed_coordinator_issue_names_how_it_ended(conn, alive, monkeypatch, e
     tracker.add_report(conn, a, "안 본 결과", 10)
     line, _fold = _head(conn, a)
     assert "안 본 결과" in line and f'<p class="also">{word} · ' in line      # 안 본 리포트가 머리를 차지해도 끝난 방식이 선다
+
+
+def test_closed_issue_line_says_the_result_above_what_is_left(conn):
+    """닫힌 이슈의 결과 한 문장(이슈 #20621 결정 16) — 결론 바로 아래, 「남은 일」 줄 위. 쪽과 조각이 같은 줄을 낸다."""
+    import issues
+    a = _mk(conn, "끝난 이슈")
+    left = _mk(conn, "남은 이슈")
+    tracker.add_log(conn, a, "[완료] <작은> 고침을 끝냈다")
+    tracker.update(conn, a, state="done", end_kind="완료")
+    tracker.add_dep(conn, left, a)
+    frag = nv.render_line_for(conn, a, token="T")
+    _, h = issues.render_issue_detail("T", a)
+    row = '<p class="nx-res">&lt;작은&gt; 고침을 끝냈다</p>'
+    assert row in frag and row in h
+    if 'class="nx-left"' in frag:
+        assert frag.index("nx-res") < frag.index("nx-left")
+    assert "nx-res" not in nv.render_line_for(conn, left, token="T")

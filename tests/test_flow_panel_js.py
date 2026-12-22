@@ -116,14 +116,19 @@ try {
     await page.click(PN + ' .dp-opt >> nth=1'); await page.click(PN + ' [data-dp-go]'); await wait(100);
     out.sent = await page.textContent('.nx-toast span');
     await ctx.close(); }
-  /* 키 — . 은 「이 이슈」 묶음 첫 줄, r 은 접힌 기록 칸을 펴고 들어간다. 줄 사이는 j 가 걷는다 */
+  /* 키 — . 은 행의 ⋯ 메뉴 첫 줄(이슈 #20619 — 판은 안 연다)이고 Esc 는 ⋯ 로 돌아온다, r 은 접힌 기록 칸을 펴고 들어간다. 줄 사이는 j 가 걷는다 */
   { const { ctx, page } = await open();
     const row = (id) => page.evaluate((id) => { const r = document.querySelector(`[data-key="issue-${id}"]`); r.tabIndex = -1; r.focus(); }, id);
     const at = () => page.evaluate(() => { const a = document.activeElement; return (a.closest('[data-pl]') || a).getAttribute('data-pl') || a.getAttribute('name') || a.tagName; });
-    await row(P.plain); await page.keyboard.press('.'); await page.waitForSelector(PN); out.dot = await at();
-    await page.keyboard.press('j'); out.dotNext = await at();
+    await row(P.plain); await page.keyboard.press('.'); await page.waitForSelector('.ra[open] .rmenu'); await wait(200);
+    out.dot = await page.evaluate((pn) => [document.activeElement.getAttribute('data-ra-k'), !!document.querySelector(pn)], PN);
+    await page.keyboard.press('Escape');
+    out.dotShut = await page.evaluate(() => [document.activeElement.matches('.ra>summary'), document.querySelectorAll('.ra[open]').length]);
     /* → 는 판이 열려 있을 때 판으로(닫혀 있으면 행 링크로 들어간다 — 이슈 #20252 판 4) — ← 로 행에 돌아와 판을 둔 채 → */
-    await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowRight'); await page.waitForSelector(PN); out.right = await at();
+    await page.click(`[data-key="issue-${P.plain}"] [data-nav-main]`); await page.waitForSelector(PN);
+    await page.keyboard.press('ArrowRight'); out.right = [await at()];
+    for (let i = 0; i < 2; i++) { await page.keyboard.press('j'); out.right.push(await at()); }
+    await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowRight'); out.right.push(await at());
     await page.keyboard.press('Escape'); await page.keyboard.press('r'); await page.waitForSelector(PN);
     out.r = await page.evaluate(() => [document.activeElement.hasAttribute('data-wd-compose'), document.querySelector('[data-wf-fold=log]').open]);
     /* 검색 창의 「이 행」 — 숨은 시트 줄에서 모은다. 고르는 줄은 보기마다 하나다 */
@@ -215,14 +220,16 @@ def test_filled_button_diagnosis_and_folds_in_a_browser(scene):
     assert got["ask"]["pri"] == "answer" and got["ask"]["keys"] == ["talk", *lines] and got["ask"]["foot"] == ["물음 1개 중 0개 골랐다"] == got["askEnd"]["foot"]
     assert got["sent"].startswith(f"#{ids['ask']} 고른 대로 답했다")
     # 키와 검색 창
-    assert (got["dot"], got["dotNext"], got["right"]) == ("pin", "asker", "launch") and got["r"] == [True, True]
+    assert got["dot"] == ["done", False] and got["dotShut"] == [True, 0]
+    assert got["right"] == ["launch", "pin", "asker", "launch"] and got["r"] == [True, True]
     # j 는 「고정」 다음 줄 — 옮기기 줄(판단 9)
-    head = [x.split(" (")[0] for x in got["acts"]][:6]
+    head = [x.split(" (")[0] for x in got["acts"]][:7]
     # 옮기기 줄(판단 9)은 덧글 「아래 접힌 구획」을 이름에 안 붙인다(`.g`)
-    assert head[:4] == ["띄우기", "고정", "세션이 연 이슈로", "다음으로"] and head[4].startswith("다시 챙길 날") and head[5].startswith("보관 — ")   # 다시 챙길 날(#20147)은 보관 바로 위
+    # ⋯ 메뉴의 줄이 메뉴 차례로 맨 앞이고 판의 나머지 줄이 그 뒤다(이슈 #20619)
+    assert head[:6] == ["완료로", "고정", "다시 챙길 날", "띄우기", "세션이 연 이슈로", "다음으로"] and head[6].startswith("보관 — ")
     names = [x.split(" (")[0] for x in got["acts"]]
     assert sum(x.startswith("보관 — ") for x in names) == 5 and [x for x in names if x.startswith("상태 — ")] == ["상태 — 진행", "상태 — 보류"]
-    assert "완료로 — 이슈를 닫는다" in names and "정보 열기" in names and "바꾸기" not in names and "값 고치기" in names
+    assert len([x for x in names if x.startswith(("완료로", "고정", "다시 챙길 날"))]) == 3 and "정보 열기" in names and "바꾸기" not in names and "값 고치기" in names
     assert got["run"] == ["/issues/N/state", "hold"]
     # 폰 시트
     phone = [k for k in rest if k != "log"]

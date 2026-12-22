@@ -334,7 +334,9 @@
       if (land.hidden) { land.hidden = false; apply(api.q()); }
       want = (land.closest('[data-card]') || land).id;                         /* 지금 절은 착지한 칸의 절 — 앞 카드 꼬리가 띠에 걸려도 */
       current(want);
-      if (window.wdLand) window.wdLand.mark(land, ctl(land));
+      var to = ctl(land);
+      if (to.classList.contains('tm-b')) to.classList.add('tipoff');           /* 잠긴 칸 — 착지 초점이 띄운 풍선이 바로 위 값을 덮고 폰에서는 잘린다(#20576). 초점이 떠나면 tip.js 가 뗀다 */
+      if (window.wdLand) window.wdLand.mark(land, to);
     }
   }
   if (/[?&](at|done)=/.test(location.search)) try { history.replaceState(history.state, '', url(api.q())); } catch (_) { /* 주소만 그대로다 */ }

@@ -87,7 +87,7 @@
   var doc = W.document;
   if (!doc || W.WdNewIssue) return;
   var KS = 'wd-new-sending', KL = 'wd-new-last', KW = 'wd-new-where';
-  var cur = null, slot = null, env = null, wired = null, seq = 0, toastT = 0, pend = null;      /* pend — 폼이 서기 전에 놓은 파일 */
+  var cur = null, slot = null, env = null, wired = null, seq = 0, toastT = 0, pend = null, fillText = '';      /* pend — 폼이 서기 전에 놓은 파일 */
 
   function ss(k, v){ try { if (v === undefined) return W.sessionStorage.getItem(k); if (v === null) W.sessionStorage.removeItem(k); else W.sessionStorage.setItem(k, v); } catch (e) {} return null; }
   function ssJson(k){ try { return JSON.parse(ss(k) || 'null'); } catch (e) { return null; } }
@@ -529,6 +529,15 @@
       /* 공장값 창의 글은 채운 것이다 — 손대지 않았으면 빈 칸과 같다. 닫고 더 담거나 값을 바꾼 뒤 다시 열면 새로 채운 글이 선다 */
       state: function(){ return {text: FAC && T.value === T.defaultValue ? '' : T.value, files: files.length, mode: mode, composing: composing}; },
       mode: function(){ return mode; },
+      /* 다른 화면이 채워 온 본문(여기서 묻기, 이슈 #20628) — 첫 줄(제목)은 비우고 커서를 거기 둔다. 쓰던 글이 있으면 그 뒤에 잇는다 */
+      fill: function(t){
+        var had = T.value.trim();
+        T.value = had ? T.value.replace(/\s+$/, '') + '\n\n' + t : '\n\n' + t;
+        T.dispatchEvent(new Event('input', {bubbles: true}));
+        T.focus({preventScroll: true});
+        try { T.setSelectionRange(0, 0); } catch (e) {}
+        T.scrollTop = 0;
+      },
       focus: function(){
         if (mode === 'fail' || mode === 'lfail' || mode === 'net') { var b = bt.querySelector('.pri'); if (b) { b.focus(); return; } }
         try { T.focus({preventScroll: true}); var n = T.value.length; T.setSelectionRange(n, n); } catch (e) {}
@@ -649,9 +658,11 @@
         cur = mount(F, q);
         if (pend) { cur.files(pend); pend = null; }
         if (had || canFocus()) cur.focus();
+        if (fillText) { cur.fill(fillText); fillText = ''; }
       } else {
         if (cur.form.parentNode !== slot) put(cur.form, css);
         cur.refresh(F);
+        if (fillText) { cur.fill(fillText); fillText = ''; }
       }
     }, function(){
       if (my !== seq) return;
@@ -674,6 +685,7 @@
     wireSlot();
     var q = en.q || '';
     if (cur && cur.form.parentNode === slot) cur.focus();
+    if (en.text) fillText = en.text;
     fetchFrag(q);
     if (en.files && en.files.length) { if (cur && cur.form.parentNode === slot) cur.files(en.files); else pend = en.files; }
   }
@@ -681,6 +693,7 @@
     attach: attach,
     isOpen: isOpen,
     focus: function(){ if (cur) cur.focus(); },
+    fill: function(t){ if (cur) cur.fill(t); },
     files: function(fs){
       if (!fs || !fs.length) return;
       if (cur && slot && cur.form.parentNode === slot) { cur.files(fs); if (cur.hover) cur.hover(false); } else pend = fs;

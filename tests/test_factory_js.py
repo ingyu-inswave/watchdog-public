@@ -110,7 +110,7 @@ def conn():
 @pytest.fixture(autouse=True)
 def _plain(monkeypatch, tmp_path):
     monkeypatch.setattr(ui, "_NAMES", {})
-    monkeypatch.setattr(ui, "_TOOLS", ((), frozenset(), {}, frozenset()))
+    monkeypatch.setattr(ui, "_TOOLS", ((), frozenset(), {}, frozenset(), {}))
     monkeypatch.setattr(updateinfo, "publish_dir", lambda: str(tmp_path))
     monkeypatch.setattr(settings_page.teamset, "warm", lambda conn=None, *, find=False: None, raising=False)
 

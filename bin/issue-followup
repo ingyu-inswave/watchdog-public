@@ -110,8 +110,8 @@ import urllib.error
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import claude_run  # noqa: E402 — 발사 옵션 값 목록의 정본(CLI 계약)
 import condwake  # noqa: E402 — 깨울 대상 표지의 정본(이슈 #20348)
+import driver  # noqa: E402 — 발사 옵션 값 검사(이슈 #20632)
 import resvtime  # noqa: E402 — 예약 때 꼴의 정본(이슈 #20485 3-2)
 from config import (CLI_BIN, SRC_MID_HELP, cli_option_shaped, cli_request, cli_token, cli_wants_help,  # noqa: E402
                     split_src_mid)
@@ -243,7 +243,7 @@ def split_launch(argv):
     """(`--model`·`--effort` 를 뗀 argv, model, effort) — 판에 정할 발사 옵션(이슈 #1400). 안 주면 빈 값이다.
 
     `parse_args` 의 10-튜플에 넣지 않고 따로 뗀다 — 그 모양에 테스트가 매여 있다(`issue-new` 의 `split_launch`
-    와 같은 이유). 값 자리는 떼지 않는다. 값은 정본 목록(`claude_run`) 안이거나 `-`(지우기 — 합격선 안
+    와 같은 이유). 값 자리는 떼지 않는다. 값은 실린 구동기의 목록(`driver.model_ok`·`effort_ok`) 안이거나 `-`(지우기 — 합격선 안
     이어붙이기면 같은 이슈의 값을 지운다)여야 하고, 아니면 usage 로 죽는다."""
     rest, got, i = argv[:1], {"--model": "", "--effort": ""}, 1
     while i < len(argv):
@@ -252,9 +252,10 @@ def split_launch(argv):
             if i + 1 >= len(argv):
                 sys.exit(USAGE)
             val = argv[i + 1]
-            allowed = claude_run.MODELS if a == "--model" else claude_run.EFFORT_LEVELS
-            if val != "-" and val not in allowed:
-                sys.exit(f"{a} 는 {'·'.join(allowed)} 중 하나다(지우기는 -): {val}\n{USAGE}")
+            ok, names = ((driver.model_ok, driver.model_names) if a == "--model"
+                         else (driver.effort_ok, driver.effort_names))
+            if val != "-" and not ok(val):
+                sys.exit(f"{a} 는 {'·'.join(names())} 중 하나다(지우기는 -): {val}\n{USAGE}")
             got[a] = val
             i += 2
             continue

@@ -18,15 +18,23 @@ const band = el({attrs: {'data-k': JSON.stringify(cfg.k), 'data-base': JSON.stri
 const foldedLi = cfg.folded ? el({outerHTML: cfg.folded}) : null;     // 서버 `band_html` 이 그린 접어 둠 덩어리
 band.querySelector = s => (s === 'ul' ? ul : s === 'li[data-folded]' ? foldedLi : null);
 const emptyEl = el({hidden: true});
+const tailEl = el({innerHTML: cfg.tail || ''}), footEl = el({innerHTML: '맡길 거리'});      // 빈 화면 문장의 접어 둔 말 · 내 차례 묶음 끝 줄 링크
+emptyEl.querySelector = s => (s === '[data-fold]' ? tailEl : null);
+const giveBtns = (cfg.rows || []).map(iid => {
+  const a = el({attrs: {href: '/issues/' + iid, 'data-give-href': '/delegate?q=' + iid, 'data-give-word': '맡길 거리'}, lastChild: {nodeValue: ' 열기'}});
+  a.closest = s => (s === '.td-row' ? el({attrs: {'data-iid': String(iid)}}) : null);
+  return a;
+});
 const root = el({});
 const secs = {}, rowsByKey = {};
 root.querySelector = s => {
   if (s === '.td-band') return band;
   if (s === '.td-empty') return emptyEl;
+  if (s === '.td-gfoot a[data-give]') return footEl;
   const m = /data-key="([^"]+)"/.exec(s);
   return m ? (rowsByKey[m[1]] || null) : null;
 };
-root.querySelectorAll = () => [];
+root.querySelectorAll = s => (s === 'a[data-give-href]' ? giveBtns : []);
 function mkSec(id) {
   const n = el({id, shown: 2});
   const head = el({textContent: '2'});
@@ -72,8 +80,11 @@ if (cfg.scenario === 'empty') {
   // 골격 접어 둠의 「밀어 둔 결정」 링크를 위 조각의 `data-dfr`(답 기다림 행에 선 이슈의 결정을 뺀 목록)로 줄인다
   const topAttrs = {'data-counts': JSON.stringify(cfg.counts)};
   if (cfg.dfr !== undefined) topAttrs['data-dfr'] = JSON.stringify(cfg.dfr);
+  if (cfg.give) topAttrs['data-give'] = JSON.stringify(cfg.give);
   feed(frag('top', topAttrs));
-  console.log(JSON.stringify({band: ul.innerHTML}));
+  if (cfg.again) feed(frag('top', Object.assign({}, topAttrs, {'data-give': JSON.stringify(cfg.again)})));
+  console.log(JSON.stringify({band: ul.innerHTML, tail: tailEl.innerHTML, foot: footEl.innerHTML,
+    rows: giveBtns.map(a => [a.attrs.href, a.lastChild.nodeValue])}));
 } else if (cfg.scenario === 'undo') {
   // 한 묶음에 행 둘 — 동작 1(X)·동작 2(Y)를 보내 둔 채 다시 끼워진 조각의 X'·Y' 를 차례로 다시 접으면 묶음이 숨고(동작 2 의 secs),
   // 동작 1 을 되돌리면 X' 와 함께 그 묶음이 펴져야 한다.

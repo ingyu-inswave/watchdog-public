@@ -1,6 +1,6 @@
-"""이슈 #20179 판 5 작업 2 수정 1 — 「안 정함」 정리 칸이 `/issues` 의 모든 보기(차례별 · 만든 순 · 상태별)에 선다.
+"""이슈 #20179 판 5 작업 2 수정 1 — 「안 정함」 정리 칸이 `/issues` 의 모든 보기(차례별 · 만든 순)에 선다.
 
-차례별은 `test_flow_view.py` 가 잰다. 여기서는 만든 순(`made_view`)과 상태별(`issues.render_issues_page`)이 같은 머리 글·제안 꼬리·어긋남 절·
+차례별은 `test_flow_view.py` 가 잰다. 여기서는 만든 순(`made_view`)이 같은 머리 글·제안 꼬리·어긋남 절·
 「저장소 없음」 빈 칸·행 표지(`data-repo-iid`·`data-repo-pick`)·머리 링크를 내는지, 그리고 보는 저장소를 안 골랐을 때는 아무것도 안 달리는지 잰다.
 표는 사이트 설정(`WATCHDOG_SITE` + `sitecfg.reset_for_tests()`)으로 세운다 — 운영자 설정에 기대지 않는다."""
 import re
@@ -8,7 +8,6 @@ import re
 import pytest
 
 import flow_view as fv
-import issues
 import made_view as mv
 import repo_suggest
 import repos
@@ -64,10 +63,6 @@ def _marks(html):
 
 def _made(**qs):
     return _marks(mv.render_page({k: [v] for k, v in qs.items()}, today=TODAY, token="T"))
-
-
-def _state(**kw):
-    return _marks(issues.render_issues_page("T", **kw))
 
 
 # ── 만든 순 ─────────────────────────────────────────────────────────────────
@@ -151,56 +146,11 @@ def test_made_view_filters_drop_the_sort_lead_but_keep_the_row_hooks(world):
     assert "data-repo-sort" in _made()                                    # 거르기가 없으면 그대로 선다
 
 
-# ── 상태별 ──────────────────────────────────────────────────────────────────
-
-def test_state_view_sort_list_tails_and_hooks(world):
-    ui.set_scope("", None)
-    h = _state()
-    assert "data-repo-sort" in h and "안 정함 3건" in h and "눌러서 저장소를 고른다" in h
-    a, b, c = (_row(h, world[k]) for k in ("sug", "bare", "none"))
-    assert f'data-repo-iid="{world["sug"]}" data-repo-pick="sort"' in a and 'data-repo-pick="sort"' in c
-    assert '제안 <b class="wf-sug">EdgeSquare</b> · 꼬리표 bug' in a
-    assert '제안 <b class="wf-sug">저장소 없음</b> · 제목 낱말 「문의」' in c
-    assert "wf-sug" not in b
-
-
-def test_state_view_mismatch_section_and_scopes(world):
-    ui.set_scope("", None)
-    h = _state()
-    sec = h[h.index('id="wf-g-mis"'):]
-    assert "저장소와 제목이 어긋나 보이는 것 1건" in sec and "data-repo-mis" in sec[:120]
-    row = _row(sec, world["mis"])
-    assert f'data-repo-iid="{world["mis"]}" data-repo-pick="mis"' in row and "지금 EdgeSquare · 제목은 r1" in row
-    assert f'data-key="issue-{world["ok"]}"' not in sec
-    assert 'id="wf-g-mis"' not in _state(state="open")                    # 거르는 목록에는 절이 없다
-    ui.set_scope("edge", None)
-    e = _state()
-    assert 'id="wf-g-mis"' not in e and "data-repo-sort" not in e
-    assert f'<span class="wf-mis">{ui.icon("difference")}제목은 r1</span>' in _row(e, world["mis"])
-    ui.clear_scope()
-    all_ = _state()
-    assert "data-repo-sort" not in all_ and 'id="wf-g-mis"' not in all_ and "wf-mis" in _row(all_, world["mis"])
-
-
-def test_state_view_no_repo_empty_state_and_head_link(world):
-    ui.set_scope("none", None)
-    h = _state()
-    assert "코드와 무관한 일을 모으는 자리" in h and "안 정함 3건 보기</a>" in h and "#%d" % world["none"] in h
-    assert "<span data-unl-t>전체 안 정함 3 · 어긋남 1</span>" in h
-    ui.clear_scope()
-    assert "<span data-unl-t>안 정함 3 · 어긋남 1</span>" in _state()
-    ui.set_scope("", None)
-    assert "wf-unl" not in _state()
-    # 조각(`frag=True`)도 같은 머리 글을 싣는다 — 거르기 칸이 갈아 끼우는 몸통
-    assert "data-repo-sort" in _state(frag=True)
-
-
 def test_other_views_unchanged_without_repo_context(world, monkeypatch):
     """사실을 못 읽으면(None) 꼬리·절·링크만 빠지고 목록은 선다."""
     monkeypatch.setattr(fv, "repo_ctx", lambda conn: None)
     ui.set_scope("", None)
     assert "data-repo" not in _made() and "wf-unl" not in _made()
-    assert "data-repo" not in _state() and "wf-unl" not in _state()
 
 
 def test_open_scopes_reads_open_issues_only(world):

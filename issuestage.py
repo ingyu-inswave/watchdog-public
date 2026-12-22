@@ -240,7 +240,7 @@ def _lead(x):
       wait_min · relaunch · asked(물음으로 세웠다)·ask_age · answer·dc·deferred(열린 결정, 모두 밀어 뒀나) · lstate(최신 요청)
       fail_word(「머지 실패 · 큐 N 까닭」, 없으면 "") · repair_rid(그 요청의 수리 세션이 일하는 중이면 그 큐 번호) · approved_rid · recv(보낸 사람) · tk·bcode·turn_word·turn_short·turn_min(사슬 갈래와 그
       시각에서 지난 분) · round_text(「띄울 차례 · n회차 끝남」) · round_old(7일 넘어 대기에 섰다) · blockers · tag_word · hold_text ·
-      stopped_text · quiet_resv(조용한 세션 뒤에 걸린 예약의 글) · waits_on(그 예약이 기다리는 대상) · manual · closed_text(「닫힘 n 전」) · layer"""
+      stopped_text · quiet_resv(조용한 세션 뒤에 걸린 예약의 글) · waits_on(그 예약이 기다리는 대상) · pc_wait(그 이슈의 시험이나 머지 게이트가 기다리는 PC 자리의 글, 이슈 #20631) · manual · closed_text(「닫힘 n 전」) · layer"""
     if x.get("pending"):
         return "", x.get("pending_text") or "", []
     problems = _problems(x)
@@ -254,11 +254,13 @@ def _lead(x):
     if x.get("lim") == "console":           # 「계정 한도」 구획 — 까닭은 깨울 때(「00:00 깨움」, 이슈 #20290)
         return "lim", x.get("wait_text") or "", []
     group = x.get("group")
+    if x.get("pc_wait"):                   # 세션은 시험을 기다릴 뿐이라 무엇을 기다리나가 까닭, 하는 일은 덧말이다
+        return "wait", x["pc_wait"], [work_words(x.get("work_text"))] if group == "work" else []
     if group == "work":
         w = x.get("work_text") or ""
         if x.get("quiet_resv"):             # 세션은 조용하고 남은 일은 예약뿐 — 무엇을 기다리나가 까닭, 조용한 시간은 덧말이다(이슈 #20537)
             return "wait", x["quiet_resv"], [w] if w else []
-        return ("quiet" if w.startswith("조용함") else "work"), work_words(w), []
+        return ("quiet" if w.startswith("조용함") or x.get("kind") == "idle" else "work"), work_words(w), []
     if group == "unknown":
         return "", x.get("work_text") or "상태 모름", []
     if x.get("lstate") == "running":
@@ -374,7 +376,7 @@ def finish(row):
     - 닫힌 행의 까닭 앞에 코드 단계의 근거(「관제소 10:58 배포」, 「코드 변경 없음」, 「#N 으로 넘김」)를 붙인다.
     - 코드가 다 나갔는데(쓸 수 있음·내보내기) 열린 이슈에 산 세션이 있으면 「안 닫힘」(판단 43)."""
     st, code = row.get("stage") or {}, row.get("own_code") or {}
-    live = row.get("lead") in ("work", "quiet")
+    live = row.get("lead") in ("work", "quiet") or bool(row.get("lead") == "wait" and row.get("pc_wait"))   # 자리 기다림은 일하는 중의 한 꼴
     worst = code.get("worst") or {}
     shipped = bool(worst) and worst.get("fix") != "merge" and worst.get("k") in ("fail", "run", "wait") \
         and code.get("k") == worst.get("k") and st.get("name") == "내보내기"

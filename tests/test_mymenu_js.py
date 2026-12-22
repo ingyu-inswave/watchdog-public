@@ -35,10 +35,12 @@ def test_parses_and_runs_without_a_document():
     assert _node("console.log(JSON.stringify(Object.keys(M).sort()))") == sorted(
         ["jo", "suggest", "sugCopy", "msgIn", "msgOut", "msgHome", "badge", "failConn", "failReject", "body", "reason",
          "msgHide", "msgShow", "msgGroup", "msgReset", "between",           # 뒤 다섯은 「도구 모두」(이슈 #20252)
-         "normName", "iga", "ro", "nameProblem", "fitNote", "shortNote", "clashList",   # 이름 바꾸기(이슈 #20485)
+         "normName", "iga", "ro", "nameProblem", "fitNote", "shortNote", "pvTail", "clashList",   # 이름 바꾸기(이슈 #20485)
          "fold", "autoOn", "cuts", "changes", "statText",    # 저절로 행·끊는 줄·저장 줄(이슈 #20485 Task 6)
          "nextKey", "groupClashes", "groupClashText", "groupProblem", "groupCount", "groupWhy", "groupEmpty", "groupLoss",
-         "groupChanges", "orderMoved", "toolsBody", "restBadge", "groupCap", "keepAfter", "outTip", "msgGDel", "msgGMove"])   # 묶음 고치기(이슈 #20514)
+         "groupChanges", "orderMoved", "toolsBody", "restBadge", "groupCap", "keepAfter", "outTip", "msgGDel", "msgGMove",   # 묶음 고치기(이슈 #20514)
+         "stand", "ownText", "markOf", "nameMenu", "keepText", "toolsClashes", "toolsTeamSide", "teamHits", "memberClash", "teamBand",
+         "skippedOf", "savedCount", "doneText", "lostText"])   # 팀에 건 이름(이슈 #20622)
 
 
 def test_josa():
@@ -112,6 +114,14 @@ def test_fit_notes():
     assert got[3] == ["", "하단 탭에는 짧은 이름 「머지」가 선다 · 좁은 레일에서 두 줄로 선다 — 다 보인다"]
     assert got[4] == ["", "폰 메뉴 시트에서 두 줄로 선다 — 다 보인다"] and got[5] == ["", ""]
     assert got[6] == ["warn", "폰 하단 탭에서 두 줄로 선다"]
+
+
+def test_preview_tail_skips_short_name_when_locked():
+    """잠긴 이름에는 짧은 이름 칸이 안 열린다 — 따를 수 없는 안내를 하지 않는다(이슈 #20622)."""
+    free, mixed, shut = _node("console.log(JSON.stringify([M.pvTail(1, 0), M.pvTail(1, 1), M.pvTail(0, 1)]))")
+    assert free.endswith("든다. 짧은 이름 칸에 적거나 그대로 저장해도 된다")
+    assert mixed.endswith("잠기지 않은 이름은 짧은 이름 칸에 적거나 그대로 저장해도 된다")
+    assert "짧은 이름" not in shut and shut.endswith("팀이 잠근 이름이라 여기서는 못 줄인다")
 
 
 def test_fit_notes_more():

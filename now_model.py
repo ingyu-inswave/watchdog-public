@@ -152,10 +152,15 @@ def _updated(conn, ids):
     return {r[0]: r[1] for r in conn.execute(f"SELECT id, updated FROM issue_task WHERE id IN ({marks})", ids)}
 
 
+def now_of(rows):
+    """흐름 행의 `{이슈 번호: now}`(빈 값 빼고) — 맡길 거리가 「지금」 갈래에 든 이슈를 거르는 재료다(`delegate_model.BUSY`)."""
+    return {r["iid"]: r["now"] for r in rows if r.get("iid") is not None and r.get("now")}
+
+
 def build(conn, *, now=None, viewer=None):
     """왼쪽 카드 조각의 재료 — `partition` 결과 + `sess`("ok"|"pending"|"failed") + `note`(세션 목록 알림 HTML) +
-    `old`(세션 목록이 낡은 값인가 — 「N분 전 값」 칩과 같은 조건) + `at`(기준 시각). 돌고 있음 행마다 `next`(다음 판 목록).
-    세션 상태를 모르면 카드는 모두 빈 목록이다."""
+    `old`(세션 목록이 낡은 값인가 — 「N분 전 값」 칩과 같은 조건) + `at`(기준 시각) + `now_of`. 돌고 있음 행마다 `next`(다음 판 목록).
+    세션 상태를 모르면 카드는 모두 빈 목록이고 `now_of` 도 비어 있다."""
     got = flow.collect(conn, now=now, viewer=viewer, include_doing=True, branches=False)
     notes, stale = got.pop("notes"), got.pop("stale")
     sess = sl.list_state(stale)
@@ -164,12 +169,12 @@ def build(conn, *, now=None, viewer=None):
     note = ("" if sess == "pending" else (stale or "")) + "".join(ui.alert(*x) for x in notes or ())
     at = now or dt.datetime.now()
     if sess != "ok":
-        return {"ask": [], "stall": [], "run": [], "free": [], "resv": [], "sess": sess, "note": note, "at": at}
+        return {"ask": [], "stall": [], "run": [], "free": [], "resv": [], "sess": sess, "note": note, "at": at, "now_of": {}}
     rows = flow.rows(**got)
     stall_ids = [m for r in rows if r.get("now") == "stall" for m in r.get("member_ids") or ()]
     stall_iids = [r["iid"] for r in rows if r.get("now") == "stall" and r.get("iid") is not None]
     m = partition(rows, now=got["now"], last_sess=last_sessions(conn, stall_ids), updated=_updated(conn, stall_iids))
     for r in m["run"]:
         r["next"] = next_pans(conn, r["iid"]) if r.get("iid") is not None else []
-    m.update(sess=sess, note=note, old=bool(stale), at=at)
+    m.update(sess=sess, note=note, old=bool(stale), at=at, now_of=now_of(rows))
     return m

@@ -3,79 +3,26 @@
   var WDB=window.WD_BASE||'';
   var list=document.querySelector('[data-reorder]');
   if(!list)return;
-  /* 완료 구획 — 「완료」 줄(이슈 #2344 판단 35, 완료 행은 싣지 않는다). 끄는 행이 그 줄 위로 오면 줄 안의 빈 `.rows` 로
-     옮겨 그 자리에 세운다(놓으면 닫고 새로 그린다) */
-  var box=document.querySelector('[data-drop="done"]');
-  var boxrows=box?box.querySelector('.rows'):null;
-  if(!boxrows)box=null;
   function rows(){return Array.prototype.slice.call(
     list.querySelectorAll('.row[data-rid]'))}
   function order(){return rows().map(function(r){return r.dataset.rid}).join(',')}
-  function bucket(r){
-    if(boxrows&&boxrows.contains(r))return 'done';
-    var n=r.previousElementSibling;
-    while(n){
-      if(n.classList&&n.classList.contains('sect'))return n.dataset.sect||'';
-      n=n.previousElementSibling;
-    }
-    return '';
-  }
-  var drag=null,before='',beforeb='',beforeprev=null,pid=null,lastY=0,sc=null;
+  var drag=null,before='',beforeprev=null,pid=null,lastY=0,sc=null;
   /* 취소 복원용 원본 자리 — place() 가 노드를 실제로 옮기므로, 되돌릴 곳을
      (부모, 다음 형제) 쌍으로 잡아 둔다. 드래그 중 움직이는 노드는 이 하나뿐
      이라 그 쌍이 취소 시점에도 유효하다. */
   var beforeparent=null,beforenext=null;
-  /* 대기 구획 상위 N건 접이(#802). 손잡이는 행을 품지 않는 빈 details 이고 뒤 행은 CSS
-     (`rankover`)로 숨는다 — 숨은 행은 좌표가 0 이라 place() 의 행 훑기가 전부 지나친다.
-     그대로 두면 맨 끝(숨은 행 뒤)에 붙어 화면과 저장이 갈렸다(리뷰 Important 1: 56/56).
-     접이가 닫혀 있으면 보이는 행 아래 어디에 놓든 **손잡이 바로 앞**(보이는 마지막
-     자리)에 선다. 끄는 도중에 접이를 펴지 않는다 — 펴면 5,000px 넘게 자라 바로 아래
-     완료 카드(지금은 「완료」 줄)가 화면 밖으로 밀려나 완료 드래그가 대기 20위로 떨어졌다(재리뷰
-     Important 2). 21위 밑으로 놓으려면 접이를 먼저 펴라(보이는 대로 놓인다). */
-  var fold=list.querySelector(':scope>details.rankmore'),foldopen0=false;
-  function refold(){
-    if(!fold)return;
-    var n=parseInt(fold.dataset.after,10)||0;
-    var ws=rows().filter(function(x){return x.parentNode===list&&bucket(x)==='wait';});
-    for(var i=0;i<ws.length;i++)ws[i].classList.toggle('rankover',i>=n);
-    if(ws.length>n&&fold.nextElementSibling!==ws[n])list.insertBefore(fold,ws[n]);
-  }
   function place(y){
     if(!drag)return;
-    if(box){
-      var bb=box.getBoundingClientRect();
-      /* 줄 **안**이 아니라 '줄 위쪽 경계를 지났으면' 완료다. 완료 줄은
-         페이지의 마지막 요소라 그 아래는 여백과 하단 nav 뿐인데, 아래로
-         자동 스크롤을 걸려면 손가락이 바로 그 화면 맨 아래에 있어야 한다 —
-         엄밀히 줄 안일 것을 요구하면 끝까지 스크롤한 뒤 손을 떼는 자리가
-         줄 밖(nav 위)이라 완료가 안 된다(폰 700px 실측). */
-      if(y>=bb.top){
-        if(boxrows.lastChild!==drag)boxrows.appendChild(drag);
-        return;
-      }
-    }
-    /* 예약 구획(이슈 #20018)은 놓는 자리가 아니다 — 머리까지는 진행 맨 끝이고(아래 `resv` 갈래), 행(`data-fixed`)은 건너뛰어
-       대기 맨 위에 선다. */
     var kids=Array.prototype.slice.call(list.children).filter(function(n){
-      return n!==drag&&n.classList&&
-        ((n.classList.contains('row')&&!n.hasAttribute('data-fixed'))||n.classList.contains('sect'));
+      return n!==drag&&n.classList&&n.classList.contains('row');
     });
     for(var i=0;i<kids.length;i++){
       var n=kids[i],b=n.getBoundingClientRect();
       if(y>b.bottom)continue;
-      if(n.dataset.sect==='resv'){
-        if(n.previousSibling!==drag)list.insertBefore(drag,n);
-        return;
-      }
-      if(n.classList.contains('sect')){
-        if(n.nextSibling!==drag)list.insertBefore(drag,n.nextSibling);
-        return;
-      }
       if(y<b.top+b.height/2){if(n!==drag)list.insertBefore(drag,n)}
       else{if(n.nextSibling!==drag)list.insertBefore(drag,n.nextSibling)}
       return;
     }
-    if(fold&&!fold.open){if(fold.previousElementSibling!==drag)list.insertBefore(drag,fold);return;}
     if(list.lastChild!==drag)list.appendChild(drag);
   }
   function stopScroll(){if(sc){clearInterval(sc.t);sc=null}}
@@ -108,13 +55,11 @@
     if(list.closest&&list.closest('[data-wd-filtering]')){say('필터를 지우면 끌 수 있다');return;}
     drag=h.closest('.row');
     if(!drag)return;
-    before=order();beforeb=bucket(drag);beforeprev=drag.previousElementSibling;
+    before=order();beforeprev=drag.previousElementSibling;
     beforeparent=drag.parentNode;beforenext=drag.nextElementSibling;
-    foldopen0=fold?!!fold.open:false;
     pid=e.pointerId;lastY=e.clientY;
     drag.classList.add('dragging');
     list.classList.add('dnd');
-    if(box)box.classList.add('dnd');
     try{list.setPointerCapture(pid)}catch(_){}
     e.preventDefault();
   }
@@ -127,31 +72,21 @@
     edge(lastY);
     place(lastY);
   });
-  /* send() 가 reload 경로(성공 뒤 다시 그리기·409 취소·에러 되돌림)를 타면 선다 —
+  /* send() 가 reload 경로(성공 뒤 다시 그리기·에러 되돌림)를 타면 선다 —
      대기 중인 chain 링크가 이 뒤에도 또 send() 를 부르면 곧 사라질 페이지에 중복
      alert 를 띄우거나, "되돌린다"고 말해 놓고 바로 그 순서를 다시 저장하는 꼴이
      난다(리뷰 Minor 3). move() 의 chain 콜백이 이 값을 본다. */
   var reloading=false;
-  function send(el,ids,to,ok2){
-    var body='token='+encodeURIComponent(list.dataset.token)+'&ids='+ids;
-    if(to)body+='&to='+encodeURIComponent(to)
-      +'&sid='+encodeURIComponent(el.dataset.sid||'');
-    if(ok2)body+='&confirm=1';
-    /* 상태별 목록(`data-pin-carry`)만 고정 구획 차례도 옮기게 한다(이슈 #20011) — `/plan` 예측 큐는 이 표식이 없다 */
-    if(list.hasAttribute('data-pin-carry'))body+='&pin=1';
+  function send(ids){
     return fetch(WDB+'/issues/reorder',{method:'POST',
       headers:{'Content-Type':'application/x-www-form-urlencoded'},
-      body:body
+      body:'token='+encodeURIComponent(list.dataset.token)+'&ids='+ids
     }).then(function(r){
       return r.text().then(function(t){
         t=(t||'').trim();
-        if(r.status===409&&t.indexOf('confirm:')===0){
-          if(window.confirm(t.slice(8)))return send(el,ids,to,1);
-          reloading=true;location.reload();return false;
-        }
         if(!r.ok||t!=='ok')throw new Error(t.slice(0,120)||r.status);
-        /* 구획이 바뀌었거나 저장 뒤 다시 그리는 화면(#780 D11, /plan) */
-        if(to||list.hasAttribute('data-reorder-reload')){reloading=true;location.reload();return false;}
+        /* 저장 뒤 다시 그리는 화면(#780 D11, /plan) */
+        if(list.hasAttribute('data-reorder-reload')){reloading=true;location.reload();return false;}
         return true;
       });
     }).catch(function(err){
@@ -165,19 +100,16 @@
     stopScroll();
     el.classList.remove('dragging');
     list.classList.remove('dnd');
-    if(box)box.classList.remove('dnd');
     return el;
   }
   /* **취소는 저장이 아니다**(이슈 #149). `pointercancel` 은 손을 뗀 게 아니라
      브라우저·OS 가 제스처를 가져갔다는 뜻인데, `drop` 에 묶여 있으면 끌던
-     도중의 자리가 그대로 `/issues/reorder` 로 나간다 — 완료 구획 위를 지나던
-     중이었으면 **취소 한 번이 이슈를 완료로 만든다**. 아무것도 안 보내고
+     도중의 자리가 그대로 `/issues/reorder` 로 나간다. 아무것도 안 보내고
      원래 자리로 되돌린다. */
   function undo(el){
     if(!beforeparent)return;
     if(el.parentNode!==beforeparent||el.nextElementSibling!==beforenext)
       beforeparent.insertBefore(el,beforenext);
-    if(fold&&!foldopen0)fold.open=false;
   }
   function cancel(e){
     if(!drag||e.pointerId!==pid)return;
@@ -191,26 +123,15 @@
   function drop(e){
     if(!drag||e.pointerId!==pid)return;
     var el=finish();
-    var now=order(),nb=bucket(el);
-    var moved=nb!==beforeb;
-    refold();
-    if(now===before&&!moved){
-      if(fold&&!foldopen0)fold.open=false;
-      /* 서버로 보낼 게 없는데 **DOM 은 움직였다** — 예전 완료 접이 카드 안에서만
-         옮긴 경우가 그랬다(그 카드는 rank 컨테이너가 아니라 order() 가 안 셌다 —
-         카드가 「완료」 줄로 접힌 뒤로는 끌 완료 행이 없지만 그물로 남긴다).
+    var now=order();
+    if(now===before){
+      /* 서버로 보낼 게 없는데 **DOM 은 움직였다**(rank 없는 행을 넘은 경우) —
          그냥 두면 화면은 새 순서, DB 는 옛 순서인데 알림도 새로고침도 없다.
          서버 순서를 도로 그린다(조용한 어긋남 금지 — 이 파일의 기존 규칙). */
       if(el.previousElementSibling!==beforeprev)location.reload();
       return;
     }
-    if(moved&&!nb){
-      /* 구획은 바뀌었는데 목표를 못 읽었다 — 오늘은 도달 불가지만(드래그가
-         켜지면 소제목 셋이 항상 그려진다) 그 도달 불가가 렌더 한 줄에만
-         걸려 있다. 순서만 저장하고 조용히 어긋나느니 되그린다. */
-      location.reload();return;
-    }
-    send(el,now,moved?nb:'',0);
+    send(now);
   }
   window.addEventListener('pointerup',drop);
   window.addEventListener('pointercancel',cancel);
@@ -249,14 +170,8 @@
   window.addEventListener('lostpointercapture',function(e){
     if(drag&&e.target===list)cancel(e);
   });
-  /* 키·버튼 옮기기(#780 3d). 구획은 드래그의 drop 판정과 같은 것이라 bucket() 을
-     그대로 쓴다(중복 안 둔다, 리뷰 Minor 1) — move()/sync() 가 받는 행은 늘 list
-     의 직계 자식이라(각 호출부의 parentNode===list 가드) bucket() 의 「완료」 줄
-     (boxrows) 분기는 여기선 안 탄다. */
-  function peers(r){
-    var s=bucket(r);
-    return rows().filter(function(x){return x.parentNode===list&&bucket(x)===s;});
-  }
+  /* 키·버튼 옮기기(#780 3d) — move()/sync() 가 받는 행은 늘 list 의 직계 자식이다(각 호출부의 parentNode===list 가드). */
+  function peers(){return rows().filter(function(x){return x.parentNode===list;});}
   var live=null,chain=Promise.resolve();
   function say(t){
     if(!live){live=document.createElement('div');live.className='srlive';
@@ -270,15 +185,11 @@
   }
   function move(r,dir){
     if(!r||!r.dataset||!r.dataset.rid||r.parentNode!==list)return;
-    var ps=peers(r),i=ps.indexOf(r),n=ps.length,j=i;
+    var ps=peers(),i=ps.indexOf(r),n=ps.length,j=i;
     if(dir==='up')j=i-1;else if(dir==='down')j=i+1;
     else if(dir==='top')j=0;else if(dir==='bottom')j=n-1;
     if(j<0||j>=n||j===i){say(dir==='up'||dir==='top'?'맨 위':'맨 아래');return;}
     list.insertBefore(r,j<i?ps[j]:ps[j].nextSibling);
-    /* 접이 경계를 넘어 내려가면 편다 — 안 펴면 옮긴 행이 손잡이 아래 제자리에 선 채
-       두 번째부터는 눈에 보이는 이동이 없다(리뷰 Minor). */
-    if(fold&&!fold.open&&bucket(r)==='wait'&&j>=(parseInt(fold.dataset.after,10)||0))fold.open=true;
-    refold();
     /* 옮긴 행의 메뉴가 열려 있었으면 닫는다 — 새 자리의 disabled 를 다시 재지
        않으면 옛 자리 기준의 낡은 값이 남는다(리뷰 Minor 2). */
     var od=r.querySelector('details.rowmenu[open]');
@@ -290,13 +201,13 @@
     /* 연타가 순서를 뒤섞지 않게 차례로 보낸다 — 보낼 때의 DOM 순서가 곧 최종 순서다.
        reloading 이 이미 섰으면(앞선 링크가 reload 경로를 탔다) 더 보내지 않는다 —
        곧 사라질 페이지에 중복 alert 나 뒤늦은 저장을 남기지 않는다(리뷰 Minor 3). */
-    chain=chain.then(function(){return reloading?false:send(r,order(),'',0);}).then(function(ok){
-      if(ok)say(n+'개 중 '+(peers(r).indexOf(r)+1)+'번째');
+    chain=chain.then(function(){return reloading?false:send(order());}).then(function(ok){
+      if(ok)say(n+'개 중 '+(peers().indexOf(r)+1)+'번째');
     });
   }
   function sync(d){
     var r=d.closest('.row[data-rid]');if(!r||r.parentNode!==list)return;
-    var ps=peers(r),i=ps.indexOf(r),last=ps.length-1;
+    var ps=peers(),i=ps.indexOf(r),last=ps.length-1;
     d.querySelectorAll('button[data-mv]').forEach(function(b){
       var m=b.dataset.mv;
       b.disabled=((m==='up'||m==='top')&&i<=0)||((m==='down'||m==='bottom')&&i>=last);
@@ -320,7 +231,7 @@
       var fx=/^\d+$/.test(fr)&&list.querySelector('.row[data-rid="'+fr+'"]');
       if(fx){
         focusRow(fx);
-        var ps=peers(fx);
+        var ps=peers();
         say(ps.length+'개 중 '+(ps.indexOf(fx)+1)+'번째');
       }
     }

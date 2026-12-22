@@ -317,6 +317,21 @@ NOTE_JS = """
       box.appendChild(t);
     }
   });
+  /* 설명 칸(`#fnote-<id>`, 이슈 #20621) — 펴지면 ⋯ 를 닫고 초점을 칸에 둔다. Esc 는 접고 그 행으로 돌아간다.
+     펴고 접기 자체는 `:target` 이라 스크립트가 없어도 된다 */
+  window.addEventListener('hashchange',function(){
+    if(!/^#fnote-\\d+$/.test(location.hash))return;
+    var f=document.getElementById(location.hash.slice(1));if(!f)return;
+    var m=document.querySelector('details.rowmenu[open]');if(m)m.removeAttribute('open');
+    var i=f.querySelector('input[type=text]');if(i)i.focus();
+  });
+  document.addEventListener('keydown',function(e){
+    if(e.key!=='Escape'||e.isComposing||!e.target.closest)return;
+    var f=e.target.closest('.att-note');if(!f)return;
+    if(!(window._kb0?_kb0.takeEsc(e):!e.defaultPrevented&&(e.preventDefault(),true)))return;    /* 앞 층이 받은 Esc 는 비킨다 */
+    location.hash='file'+f.id.slice(6);
+    var a=document.querySelector('#file'+f.id.slice(6)+' .att-t');if(a)a.focus();
+  });
 })();
 """
 
@@ -354,40 +369,50 @@ def row_main(r, href, *, evidence=False, note_action="", token=""):
             f'<div class="row-detail">{detail}</div></div>')
 
 
-def render_card(token, iid, rows, *, lock=None):
-    """이슈 상세의 첨부 카드. 리포트 카드와 달리 **폼이 있다** — 첨부는 사람이
-    폰·PC 브라우저에서 올리는 것이라 화면이 입구다. 파일이 없으면 카드는
-    접힌 업로드 폼만 남는다(빈 목록 절을 그리지 않는다).
+FILES_SHOWN = 3     # 새것부터 이만큼 펴고 나머지는 「이전 첨부 N」(이슈 #20621)
 
-    **증적 표식**(이슈 #354) — `evidence=1` 인 행은 이름 옆에 알약을 단다.
-    검증 산출물(테스트·빌드 출력·캡처)과 참고자료를 가르는 유일한 시각
-    표식이라, 회차 상자가 이 알약이 없는 행은 아예 안 보여준다
-    (verdict.round_parts — 이슈 상세 타임라인의 회차 시작 상자).
 
-    `lock` 은 `tracker.team_lock_check` 술어다 — 팀 이슈의 서버에 간 첨부는 지우기가 거절되므로(이슈 #2294
-    판 C 3.3) 지우기 ⋯ 를 그리지 않는다. None 이면 늘 그린다."""
-    def delete(r):
-        if lock and lock("issue_file", r["id"]):
-            return ""
-        # 지우기는 행의 ⋯ 안 글자 단추다(이슈 #20621 결정 6). 잠겨 넣을 것이 없으면 ⋯ 도 없다
-        return ('<details class="rowmenu"><summary aria-label="더 보기"' + ui.tip("더 보기 — 첨부 지우기")
-                + f'>{ui.icon("more_horiz")}</summary><div class="rmenu">'
-                f'<form action="{ui.base()}/issues/{int(iid)}/file/{r["id"]}/delete" '
-                'method="post" onsubmit="return confirm(\'이 첨부를 지울까요? '
-                '되돌릴 수 없습니다\')">'
-                f'{ui.hidden("token", token)}'
-                f'<button type="submit" class="mi danger"{ui.tip("이 첨부 파일을 지운다")}>'
-                f'{ui.icon("delete")} 첨부 지우기</button>'
-                '</form></div></details>')
-    items = "".join(
-        f'<div class="row" id="file{int(r["id"])}">'
-        + row_main(r, f'/issues/{int(iid)}/file/{r["id"]}',
-                   evidence=bool(r.get("evidence")), token=token,
-                   note_action=f'/issues/{int(iid)}/file/{r["id"]}/note')
-        + delete(r) + '</div>' for r in rows)
-    rows_html = f'<div class="rows">{items}</div>' if rows else ""
-    form = ('<details class="fold-inline">'
-            f'<summary>{ui.icon("add")} 파일 올리기</summary>'
+def _card_row(token, iid, r, locked):
+    """이슈 상세 첨부 칸의 한 행(이슈 #20621 결정 11) — 이름이 곧 내려받기 링크이고 둘째 줄은 원본 파일명(설명이 있을 때), 때,
+    크기, 증적 표지다. ⋯ 안은 「설명 고치기」와 「첨부 지우기」(잠긴 팀 첨부는 지우기가 없다). 설명 칸은 행 바로 아래의
+    `#fnote-<fid>` 이고 `:target` 으로 펴져 스크립트가 없어도 된다. 회차 증적 상자와 프로젝트 첨부는 `row_main` 을 쓴다."""
+    iid, fid = int(iid), int(r["id"])
+    note = (r.get("note") or "").strip()
+    meta = ((f'{ui.esc(r["name"])} · ' if note else "")
+            + f'{ui.ts(r["created"])} · {ui.esc(issue_file._size_label(r["bytes"]))}'
+            + (" " + ui.pill("ok", "증적") if r.get("evidence") else ""))
+    delete = "" if locked else (
+        f'<form action="{ui.base()}/issues/{iid}/file/{fid}/delete" method="post" '
+        'onsubmit="return confirm(\'이 첨부를 지울까요? 되돌릴 수 없습니다\')">'
+        f'{ui.hidden("token", token)}'
+        f'<button type="submit" class="mi danger"{ui.tip("이 첨부 파일을 지운다")}>'
+        f'{ui.icon("delete")} 첨부 지우기</button></form>')
+    tip = "더 보기 — 설명 고치기" + ("" if locked else ", 첨부 지우기")
+    menu = (f'<details class="rowmenu"><summary aria-label="더 보기"{ui.tip(tip)}>{ui.icon("more_horiz")}</summary>'
+            f'<div class="rmenu"><a class="mi" href="#fnote-{fid}">{ui.icon("edit_note")} 설명 고치기</a>{delete}</div></details>')
+    return (f'<div class="att" id="file{fid}">{ui.icon("attach_file")}'
+            f'<a class="att-t" href="{ui.url(f"/issues/{iid}/file/{fid}")}" download>'
+            f'<span class="att-n">{ui.esc(note or r["name"])}</span><span class="att-m">{meta}</span></a>{menu}</div>'
+            f'<form class="att-note" id="fnote-{fid}" action="{ui.url(f"/issues/{iid}/file/{fid}/note")}" method="post">'
+            + ui.hidden("token", token)
+            + f'<input type="text" name="note" value="{ui.esc(note)}" maxlength="{tracker.FILE_NOTE_MAX}" '
+            'aria-label="첨부 설명" placeholder="무슨 파일인지 한 줄 — 비우면 파일 이름만 보인다">'
+            + '<button type="submit" class="btn sm"' + ui.tip("이 첨부의 설명을 저장한다") + '>저장</button>'
+            f'<a class="btn sm ghost" href="#file{fid}">닫기</a></form>')
+
+
+def render_card(token, iid, rows, *, lock=None, alert=""):
+    """이슈 상세의 첨부 칸(`#files`, 이슈 #20621 결정 11). 리포트 칸과 달리 **폼이 있다** — 첨부는 사람이 폰·PC 브라우저에서
+    올리는 것이라 화면이 입구다. 머리 오른쪽 「올리기」가 폼을 담은 접이이고, 첨부가 없으면 머리와 「올리기」만 선다. 넷째부터는
+    「이전 첨부 N」. `alert` 는 칸 맨 위의 알림(`?upfail=1`)이다.
+
+    **증적 표식**(이슈 #354) — `evidence=1` 인 행은 둘째 줄에 알약을 단다. 검증 산출물(테스트·빌드 출력·캡처)과 참고자료를
+    가르는 유일한 시각 표식이라, 회차 상자가 이 알약이 없는 행은 아예 안 보여준다(verdict.round_parts).
+
+    `lock` 은 `tracker.team_lock_check` 술어다 — 팀 이슈의 서버에 간 첨부는 지우기가 거절되므로(이슈 #2294 판 C 3.3)
+    지우기를 그리지 않는다. None 이면 늘 그린다."""
+    form = ('<details class="upw">'
+            f'<summary class="btn sm ghost">{ui.icon("add")}올리기</summary>'
             f'<form class="upload-form" action="{ui.base()}/issues/{int(iid)}/file" '
             'method="post" enctype="multipart/form-data">'
             f'{ui.hidden("token", token)}'
@@ -411,8 +436,16 @@ def render_card(token, iid, rows, *, lock=None):
             '<div class="row-detail">여러 개 고를 수 있다 — 파일 하나 '
             f'{issue_file._size_label(issue_file.MAX_FILE_BYTES)}, 한 번에 {issue_file.MAX_UPLOAD_FILES}개·총 '
             f'{issue_file._size_label(issue_file.MAX_UPLOAD_BYTES)}까지</div>'
-            f'</details><script>{UPLOAD_JS}{NOTE_JS}</script>')
-    return ('<div class="card"><div class="card-head">'
-            f'<span class="card-title">{ui.icon("attach_file")} 첨부 파일</span>'
-            + (ui.pill("idle", str(len(rows))) if rows else "")
-            + f'</div>{rows_html}{form}</div>')
+            f'</details>')
+    items = [_card_row(token, iid, r, bool(lock and lock("issue_file", r["id"]))) for r in rows]
+    more = ""
+    if items[FILES_SHOWN:]:
+        # 안에 폼(지우기·설명)이 있어 `data-fresh-ok` 가 없으면 펴 둔 동안 화면이 스스로 바뀌지 않는다 — 치던 설명은 web/fresh.js 의
+        # 고친 값 판정이 붙잡는다. `data-keep-tab` 은 다시 받아도 펴 둔 채이게 한다
+        more = ('<details class="ifo" data-keep-tab="att-more" data-fresh-ok><summary><span class="msr x" aria-hidden="true">expand_more</span>'
+                f'이전 첨부 {len(items) - FILES_SHOWN}</summary>' + "".join(items[FILES_SHOWN:]) + '</details>')
+    return ('<section class="card isec" id="files" aria-labelledby="h-files">' + alert
+            + '<div class="ish"><h2 class="card-title" id="h-files">첨부</h2>'
+            + (f'<span class="c">{len(items)}</span>' if items else "") + '</div>'
+            + form + "".join(items[:FILES_SHOWN]) + more
+            + f'<script>{UPLOAD_JS}{NOTE_JS}</script></section>')

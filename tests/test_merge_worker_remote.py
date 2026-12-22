@@ -680,9 +680,11 @@ def test_local_gate_timeout_reaps_the_process_group(rr, repo, monkeypatch):
     _fake_gate(repo)
     open(config.PCRUN_OFF, "w").close()
     monkeypatch.setattr(merge_worker, "REMOTE_KILL_GRACE_SEC", 1)
+    began = time.monotonic()
     try:
         ok, summary, _gated = merge_worker.run_gate(
             dict(spec_of(), gate_timeout=2), "feature", "develop", 19)
+        assert time.monotonic() - began < 40, "TERM 을 무시하는 자식(60초)이 스스로 끝날 때까지 기다렸다"
         pids = [int((rr / name).read_text()) for name in ("gate-pid", "gate-sleep-pid")]
         assert (ok, summary) == (False, "게이트 타임아웃(2초)")
         assert all(_gone(p) for p in pids), "게이트의 프로세스 그룹이 남아 있다"
@@ -1312,7 +1314,7 @@ def test_pcrun_last_attempt_splits_on_the_last_marker_only():
 def test_quick_copy_drops_remote_and_full_copies_keep_it():
     spec = {**_pr_spec(), "quick": {"cmd": ["bin/claude-test", "--only", "precheck"], "marks": ("m",), "timeout": 60,
                                     "full_paths": ("x",), "full_grep": "X"}}
-    assert "remote" not in merge_worker._gate_copy(spec, ["a"], ("m",), 60, late_holds=True, remote=False)
+    assert "remote" not in merge_worker._gate_copy(spec, ["a"], ("m",), 60, light=True)
     assert merge_worker._gate_copy(spec, ["a"], ("m",), 60)["remote"]["client"] == "bin/pc-run"
 
 

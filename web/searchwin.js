@@ -43,7 +43,8 @@
     return h.charAt(0) === '/' && WDB && h.indexOf(WDB + '/') !== 0 ? WDB + h : h;
   }
   /* 조수(`/secretary`)로 가는 것은 누름 규칙 하나가 받는다(web/secretary.js — 고르기·돌아가기) */
-  function go(h){ if (window.wdSec && window.wdSec.claim(h)) return; location.href = window.__off ? window.__off(h) : h; }
+  /* 관제소 앱 안의 「폰 녹음」은 옮기지 않고 앱에 말한다(web/appbridge.js) — 녹음 화면에서 뒤로 가면 보던 화면이 남는다 */
+  function go(h){ if (window.wdSec && window.wdSec.claim(h)) return; if (window.wdAppRec && window.wdAppRec(h)) return; location.href = window.__off ? window.__off(h) : h; }
   function token(){ var e = document.querySelector('[data-token]'); return e ? e.getAttribute('data-token') : ''; }
   function ss(k, v){ try { if (v === undefined) return JSON.parse(sessionStorage.getItem(k) || 'null'); sessionStorage.setItem(k, JSON.stringify(v)); } catch (_) { return null; } }
   /* 거르기 칸·본문 손잡이 기억(이슈 #1449 — IntelliJ 가 고른 거르기를 기억한다). 이 브라우저에만 남는 편의다 */
@@ -1623,7 +1624,7 @@
     var sw = cur, st = sw.st, last = ss('sw.last') || {};
     var a = document.activeElement, opening = !isOpen();
     if (opening){
-      back = a && a !== document.body ? a : null;
+      back = a && a !== document.body && !(opt && opt.noback) ? a : null;     /* noback — 닫을 때 커서를 돌려보내지 않는다(이슈 #20619) */
       sw.acts = window._palette && window._palette.collect ? window._palette.collect(back) : [];
       /* 화면의 목록 거르기 칸(ui.filter_box, 이슈 #20007 판 3)에 글이 있으면 그 글로 연다 — 거르던 낱말을 그대로 넓게 찾는
          길이다(판단 39). 글을 준 열기(opt.q)처럼 탭은 「전체」(결정 이력 8). 보이는(offsetParent) 칸만 — 숨은 판의 칸은 안 본다 */
@@ -1714,6 +1715,9 @@
     var a = e.target.closest && e.target.closest('[data-swopen], a.ditem');
     if (a && !a.hasAttribute('data-swopen') && a.getAttribute('href') !== WDB + '/search') return;   /* 드로어는 「검색」 칸만 */
     if (!a || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    /* 폰 하단 「검색」 칸은 두 단계 누름이다(이슈 #20619, web/findpress.js) — 「지금 그대로」(데스크톱)면 아래로 간다 */
+    var cell = a.matches('body>nav a.nsearch') ? a.parentNode : null;
+    if (cell && window.wdFind && window.wdFind.press({mode: cell.getAttribute('data-find')})){ e.preventDefault(); return; }
     if (document.querySelector('[data-swpage]')){ var p = live.filter(function(x){ return x.mode === 'page'; })[0]; if (p){ e.preventDefault(); p.inp.focus(); p.inp.select(); return; } }
     e.preventDefault();
     var mt = document.getElementById('mtog'); if (mt && mt.checked) mt.checked = false;

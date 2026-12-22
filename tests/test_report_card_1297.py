@@ -24,18 +24,18 @@ def test_report_card_stays_outside_timeline_fold():
     conn.execute("UPDATE issue_log SET at='2026-10-01T09:01:00' WHERE issue_id=?", (iid,))
     tracker.add_report(conn, iid, "묻히면 안 되는 결과", 10)
     conn.execute("UPDATE issue_report SET created='2026-10-01T10:00:00' WHERE issue_id=?", (iid,))
-    for i in range(timeline.TL_OPEN + 2):
+    for i in range(timeline.TL_OPEN_WIDE):
         tracker.add_log(conn, iid, f"리포트 뒤 기록 {i}")
     conn.execute("UPDATE issue_log SET at='2026-10-01T11:00:00' WHERE issue_id=? "
                  "AND text LIKE '리포트 뒤%'", (iid,))
     conn.commit()
     conn.close()
     html = _detail(iid)
-    assert '<details class="tlmore"' in html, "전제: 타임라인의 앞선 기록이 접혀야 한다"
-    fold = html[html.index('<details class="tlmore"'):html.index("<!--/tlmore-->")]
-    assert "묻히면 안 되는 결과" in fold, "전제: 타임라인의 리포트 상자는 접힌 쪽에 있다"
+    assert '<details class="ifo tlmore"' in html, "전제: 타임라인의 앞선 기록이 접혀야 한다"
+    fold = html[html.index('<details class="ifo tlmore"'):html.index("<!--/tlmore-->")]
+    assert "묻히면 안 되는 결과" in fold, "전제: 타임라인의 리포트 줄은 접힌 쪽에 있다"
     outside = html.replace(fold, "")
-    assert 'id="docs"' in outside and "결과 리포트 1" in outside
+    assert 'id="docs"' in outside and '결과 리포트</h2><span class="c">1</span>' in outside
     assert "묻히면 안 되는 결과" in outside
 
 
@@ -47,7 +47,7 @@ def test_report_card_in_main_column_not_side():
     conn.close()
     html = _detail(iid)
     main = html[html.index('<div class="id-main">'):html.index('<aside class="id-side"')]
-    assert 'id="docs"' in main and "결과 리포트 1" in main
+    assert 'id="docs"' in main and '결과 리포트</h2><span class="c">1</span>' in main
 
 
 def test_no_report_no_card():

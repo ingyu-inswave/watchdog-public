@@ -79,13 +79,15 @@ def mine_issues(conn, *, today=None):
 
     행은 보관되지 않은 안 끝난 이슈 가운데 위임 처분 요약 대기(판정할 차례)이거나, 칩이 「mine」이고 사유가 「보류」가
     아닌 것이다. **열린 결정이 있는 이슈는 뺀다** — 그 이슈는 답 기다림 갈래 몫이고, 사유 글(결정 제목)이 아니라
-    열린 결정 행으로 가른다. 보류는 `hold_n` 으로 접고, 담당이 비어 있는 열린 이슈는 `none_n` 으로 접는다 — 둘 다
-    그 줄이 여는 목록(`issues.list_rows` — 예약을 뺀다, 이슈 #20018)과 같은 조회로 센다. `deferred` 는 밀어 둔 열린 결정이다(밀어 둔 시각 순).
+    열린 결정 행으로 가른다. 보류는 `hold_n` 으로 접는다 — 그 줄이 여는 만든 순 「보류」와 같은 셈이다(이슈 #20619).
+    `deferred` 는 밀어 둔 열린 결정이다(밀어 둔 시각 순). 맡길 거리에 선 이슈는 여기서 재지 않는다 — 작업 흐름을 모아야 알아서
+    첫 화면이 늦는다. 그것은 흐름을 이미 모으는 위 조각이 낸다(`todos._gather`).
 
     사유 「내가 함」이고 기술지원·조수가 아닌 행(`is_direct_row`)은 이슈 목록 몫이라 걷고 그 수를 `direct_n` 으로 낸다(#20152 판 1) —
     묶음 끝 줄 `DIRECT_TAIL` 이 잇는다. 사람이 띄울 판은 이슈 목록의 「내 차례」와 같은 판정(`chain_state.manual_mine`, 선행이 남았으면
     아니다)으로 거르고(이슈 #20579), 남은 것과 판정할 차례·기술지원 「내가 함」은 그대로 선다."""
-    import issues as issues_view        # 함수 안 — issues 가 무겁고 순환을 피한다
+    import flow_view                    # 함수 안 — 무거운 모듈과 순환을 피한다
+    import issues as issues_view        # 같은 까닭
     import chain_state                  # 같은 까닭
     import fieldstart                   # 같은 까닭(fieldstart 가 issues 를 싣는다)
     arch, arch_day = tracker.archive_visible(today)
@@ -111,8 +113,8 @@ def mine_issues(conn, *, today=None):
     rows.sort(key=lambda x: x["updated"] or "", reverse=True)
     rows.sort(key=lambda x: _REASON_ORDER.get(x["why"], 3))
     return {"rows": rows, "direct_n": direct_n,
-            "hold_n": len(issues_view.list_rows(conn, state="hold")[0]),
-            "none_n": len(issues_view.list_rows(conn, owner="none", state="open")[0]),
+            "hold_n": tracker.made_count(conn, state="hold", today=today, resv=issues_view.reserved_turns(conn, state="hold"),
+                                         ids=flow_view._scope_ids(conn)),
             "deferred": deferred_decisions(conn)}
 
 

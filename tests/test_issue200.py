@@ -10,7 +10,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 
-import config
 import tracker
 
 
@@ -159,10 +158,10 @@ def test_set_owner_hint_is_idempotent(conn):
     assert tracker.get(conn, iid)["owner_hint"] == "claude"
 
 
-# ------------------------------------------------- 4·5. claude_queue·hint_count
+# ------------------------------------------------- 4·5. claude_queue
 
 def _seed_owner_rows(conn):
-    """claude_queue 순서·hint_count 공용 픽스처(브리프 §4).
+    """claude_queue 순서 픽스처(브리프 §4).
 
     변이 3종을 각각 잡도록 짠 데이터다:
     - `owner='claude'` 조건이 빠지면 `hint_only`(owner='', hint='claude')가
@@ -194,12 +193,6 @@ def test_claude_queue_order_and_exclusions(conn):
     ids = _seed_owner_rows(conn)
     q = tracker.claude_queue(conn)
     assert [r["id"] for r in q] == [ids["rank1"], ids["rank2"], ids["high"]]
-
-
-def test_hint_count(conn):
-    ids = _seed_owner_rows(conn)
-    assert ids  # 픽스처가 실제로 심겼다
-    assert tracker.hint_count(conn) == 1
 
 
 # ----------------------------------------------------------- 6. 위임 큐
@@ -260,7 +253,6 @@ def test_parse_issue_path_rejects_owner_extra_segment():
 # ═══════════════════════════════ Task 3 ══════════════════════════════════
 # /issues 필터 축·상세 owner·제안 카드·빠른등록·console 분기.
 
-import re  # noqa: E402
 
 import issues  # noqa: E402
 from helpers import LiveConsole  # noqa: E402
@@ -303,32 +295,6 @@ def test_owner_action_wired_after_token_check():
     from helpers import issue_action_dispatch, issue_actions_after_token_check
     assert issue_actions_after_token_check()
     assert issue_action_dispatch("owner") == ["handle_owner"]
-
-
-# ------------------------------------------------------------------ 10. 칩
-
-def test_filter_chips_owner_axis(conn):
-    html = issues._filter_chips(conn, None, None, None, None, owner="claude")
-    # ① owner 칩 3개 존재.
-    assert '>직접</a>' in html
-    assert '>클로드</a>' in html
-    assert '>미정</a>' in html
-    # ② 임의 state 칩(열림) href 에 owner=claude 보존.
-    m = re.search(r'<a class="chip[^"]*" href="([^"]*state=open[^"]*)">',
-                  html)
-    assert m and "owner=claude" in m.group(1)
-    # ③ "전체" 칩 off — owner 가 서 있으니 on 클래스가 없다.
-    m_all = re.search(r'<a class="(chip[^"]*)" href="[^"]*">전체</a>', html)
-    assert m_all and m_all.group(1) == "chip"
-
-
-# --------------------------------------------------------------- 11. 검색폼
-
-def test_filter_keeps_owner_in_the_list_body():
-    # 검색 폼은 도구줄 거르기 칸이 대신한다(이슈 #2344 판단 34) — 칸은 지금 주소의 q 만 바꾸므로 owner 는 주소에 남고,
-    # 몸통 조각의 칩이 owner 를 싣는다
-    body = issues.render_issues_page("tok", owner="claude", q="x", frag=True)
-    assert "owner=claude" in body
 
 
 # ------------------------------------------------------------ 13. handle_owner
@@ -399,30 +365,6 @@ def test_handle_create_dedup_hit_does_not_demote_claude_owner():
     assert rows[0]["owner"] == "claude"
 
 
-# ------------------------------------------------------------- 14. 뱃지/알약
-
-def test_issue_rows_claude_badge_and_hint_pill():
-    conn = tracker.connect()
-    claude_id = _mk(conn, "클로드확정", owner="claude")
-    hint_id = _mk(conn, "제안뿐")
-    assert tracker.set_owner_hint(conn, hint_id, "claude") is None
-    rows = [tracker.get(conn, claude_id), tracker.get(conn, hint_id)]
-    conn.close()
-    html = issues.issue_rows(rows, "tok", "/issues")
-    claude_row = html[html.index(f"#{claude_id} "):html.index(f"#{hint_id} ")]
-    assert "send" in claude_row
-    hint_row = html[html.index(f"#{hint_id} "):]
-    # 알약이 **무엇을** 제안했는지까지 말한다(이슈 #710에서 넓혔다) —
-    # 「안 함」 제안이 생기면서 "제안" 한 단어로는 claude 제안과 drop
-    # 제안을 못 가르게 됐다. 이 줄이 재던 것(제안만 있는 행에 알약이 뜬다)은
-    # 그대로다. **톤은 warn 이 아니라 idle 이다**(이슈 #712 태스크 C 진단 4)
-    # — 제안은 기계의 추측이고 「N일 멈춤」은 시간 사실이라, 둘이 같은 warn
-    # 으로 서면 사람이 추측을 사실로 읽는다. 색이 갈려야 그 둘이 갈린다.
-    assert '<span class="pill idle">제안 클로드</span>' in hint_row
-    assert '<span class="pill warn">제안 클로드</span>' not in hint_row
-    assert "send" not in hint_row.split("row-detail")[1].split("</div>")[0]
-
-
 # ------------------------------------------------------------ 15. 제안 카드
 
 def test_propose_card_renders_only_when_hint_and_no_owner():
@@ -438,9 +380,9 @@ def test_propose_card_renders_only_when_hint_and_no_owner():
     assert '>위임 확정</button>' in html
     assert '>직접 처리</button>' in html
 
-    # 세션 카드 위 — 제안 카드가 세션 카드보다 앞선다.
-    body = html[html.index("</aside>"):]                                  # 드로어 줄 이름(`span.dlb`, 이슈 #20485)의 「세션」 화면은 카드가 아니다
-    assert body.index("Claude 제안") < body.index("세션</span>")
+    # 옆 칸 차례는 관계, 첨부, 세션, 제안 카드, 설정이다(이슈 #20621 판 3) — 제안 카드는 담당을 고치는 설정 바로 앞이다.
+    side = html[html.index('<aside class="id-side"'):]                    # 드로어(앞쪽 `aside`)의 「세션」 줄은 카드가 아니다
+    assert side.index('id="sessions"') < side.index("Claude 제안") < side.index('data-rk-part="owner-v"')
 
     conn = tracker.connect()
     tracker.update(conn, iid, owner="claude")
@@ -479,7 +421,6 @@ import urllib.error  # noqa: E402
 import urllib.parse  # noqa: E402
 import urllib.request  # noqa: E402
 
-import dispatch  # noqa: E402
 
 CLI = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                    "bin", "issue-owner-hint")
@@ -635,133 +576,3 @@ def test_owner_hint_live_done_issue_400(monkeypatch):
     conn = tracker.connect()
     assert tracker.get(conn, iid)["owner_hint"] == ""
     conn.close()
-
-
-# -------------------------------------------------- 21. owner_propose_prompt
-
-def test_owner_propose_prompt_includes_ids_and_cli_path():
-    conn = tracker.connect()
-    a = _mk(conn, "미정 A", kind="urgent", tags="t1", size="S",
-           body="본문 A")
-    b = _mk(conn, "미정 B")
-    rows = tracker.list_issues(conn, state="open", owner="none")
-    conn.close()
-    assert {r["id"] for r in rows} == {a, b}
-    import prompt_pieces   # 세션이 받는 꼴 — 기계 자리표시는 실행기가 채운다(이슈 #1153)
-    p = prompt_pieces.fill_machine(issues.owner_propose_prompt(rows))
-    assert f"#{a} " in p and f"#{b} " in p
-    assert "미정 A" in p and "미정 B" in p
-    assert "본문 A" in p
-    assert f"{config.CLI_BIN}/issue-owner-hint <id>" in p
-    # 알림 줄은 조각 경유(결정 947.23) — 켠 조각이 무엇이든 그 줄이다
-    assert prompt_pieces.fill_machine(prompt_pieces.notify_cmd("위임 제안 N건", alert=True)) in p
-
-
-def test_owner_propose_prompt_caps_at_30_rows():
-    conn = tracker.connect()
-    ids = [_mk(conn, f"미정 {i}") for i in range(35)]
-    rows = tracker.list_issues(conn, state="open", owner="none")
-    conn.close()
-    assert len(rows) == 35
-    p = issues.owner_propose_prompt(rows)
-    shown = [i for i in ids if f"#{i} " in p]
-    assert len(shown) == issues.OWNER_PROPOSE_ROW_LIMIT
-    assert "그 외 5건" in p
-
-
-def test_owner_propose_prompt_truncates_body_at_300_chars():
-    conn = tracker.connect()
-    long_body = "가" * 500
-    iid = _mk(conn, "긴 본문", body=long_body)
-    rows = tracker.list_issues(conn, state="open", owner="none")
-    conn.close()
-    p = issues.owner_propose_prompt(rows)
-    assert ("가" * 300) in p
-    assert ("가" * 301) not in p
-    assert f"#{iid} " in p
-
-
-# -------------------------------------------------- 22. 발사 가드
-
-def _patch_run_claude(monkeypatch, calls, rc=0):
-    def fake(prompt, seq, cwd="~", model=None, once=False, **kw):
-        calls.append({"prompt": prompt, "seq": seq, "cwd": cwd,
-                      "model": model, "once": once})
-        return ("name", rc, "out")
-    monkeypatch.setattr(dispatch, "run_claude", fake)
-
-
-def test_launch_owner_propose_fires_and_sets_guard(monkeypatch):
-    calls = []
-    _patch_run_claude(monkeypatch, calls)
-    conn = tracker.connect()
-    _mk(conn, "미정 이슈")
-    rows = tracker.list_issues(conn, state="open", owner="none")
-    assert issues._launch_owner_propose(conn, rows) is None
-    assert len(calls) == 1
-    assert calls[0]["once"] is True and calls[0]["model"] == "opus"
-    assert tracker.setting_get(conn, "owner_propose_at", "") != ""
-    conn.close()
-
-
-def test_launch_owner_propose_guard_blocks_repeat_within_10min(monkeypatch):
-    calls = []
-    _patch_run_claude(monkeypatch, calls)
-    conn = tracker.connect()
-    _mk(conn, "미정 이슈")
-    rows = tracker.list_issues(conn, state="open", owner="none")
-    assert issues._launch_owner_propose(conn, rows) is None
-    err = issues._launch_owner_propose(conn, rows)
-    assert err and "이미" in err
-    assert len(calls) == 1          # 두 번째 호출은 dispatch 를 안 탔다
-    conn.close()
-
-
-def test_launch_owner_propose_failure_leaves_guard_unset(monkeypatch):
-    """실패는 사유로 돌아오고 가드가 안 남는다 — 남으면 실패한 발사를
-    '진행 중'으로 오인해 10분간 재시도를 막는다(재해석과 같은 관용)."""
-    calls = []
-    _patch_run_claude(monkeypatch, calls, rc=1)
-    conn = tracker.connect()
-    _mk(conn, "미정 이슈")
-    rows = tracker.list_issues(conn, state="open", owner="none")
-    err = issues._launch_owner_propose(conn, rows)
-    assert err and "발사하지 못했다" in err
-    assert tracker.setting_get(conn, "owner_propose_at", "") == ""
-    conn.close()
-
-
-# ---------------------------------------------- 23. handle_owner_propose_launch
-
-def test_handle_owner_propose_launch_alerts_when_zero_rows():
-    code, body, loc = issues.handle_owner_propose_launch({})
-    assert code == 200 and loc == ""
-    assert "제안할 이슈가 없다" in body
-
-
-def test_handle_owner_propose_launch_success_redirects(monkeypatch):
-    calls = []
-    _patch_run_claude(monkeypatch, calls)
-    conn = tracker.connect()
-    _mk(conn, "미정 이슈")
-    conn.close()
-    code, body, loc = issues.handle_owner_propose_launch({})
-    assert loc == "/issues?owner=none"
-    assert len(calls) == 1
-
-
-# -------------------------------------------------------- 24. 발사 UI 카드
-
-def test_owner_propose_launch_card_only_on_owner_none_screen():
-    conn = tracker.connect()
-    _mk(conn, "미정 이슈")
-    conn.close()
-    html_none = issues.render_issues_page("tok", owner="none")
-    assert 'action="/issues/owner-propose-launch"' in html_none
-    assert "클로드 위임 제안 받기" in html_none
-
-    html_claude = issues.render_issues_page("tok", owner="claude")
-    assert 'action="/issues/owner-propose-launch"' not in html_claude
-
-    html_default = issues.render_issues_page("tok")
-    assert 'action="/issues/owner-propose-launch"' not in html_default

@@ -19,6 +19,7 @@ import config
 import gate_stages
 import merge_band
 import merge_worker
+import pcwait
 import statusline_merge
 import ui
 
@@ -263,16 +264,31 @@ def _same_run(last, r):
     return bool(last and r and str(last.get("start") or "")[:16] == str(r.get("start") or "")[:16])
 
 
-def batch_html(lane_ans, now):
+def _holders_html(wait):
+    """「지금 lg 를 쓰는 실행: #20621, …」 — 이슈 없는 실행은 저장소와 종류로 적는다. PC 이름이 없거나 도는 실행이 없으면 빈 글."""
+    seen = []
+    for r in wait.get("holders") or ():
+        n = r.get("issue_id")
+        one = (f'<a href="{ui.base()}/issues/{int(n)}">#{int(n)}</a>' if n
+               else ui.esc(f'{r.get("repo") or ""} {r.get("kind") or ""}'.strip()))
+        if one not in seen:
+            seen.append(one)
+    return f'<p class="meta">지금 {ui.esc(wait["pc"])} 를 쓰는 실행: {", ".join(seen)}</p>' if seen else ""
+
+
+def batch_html(lane_ans, now, wait=None):
     """「<배치 게이트> — push 전 시험」 단계(판단 14, §9-6) — 마지막 회차 판정·레인·겹침 메모·최근 8회·다음 시각.
-    `merge.lane` 답에 `gate` 가 없는 저장소는 빈 글."""
+    `merge.lane` 답에 `gate` 가 없는 저장소는 빈 글. `wait` 는 그 게이트가 기다리는 PC 자리(`pcwait.batch_of`, 이슈 #20631) — 있으면
+    `running_since` 가 비어도(push 회차가 띄운 게이트) 도는 중이다."""
     gate = (lane_ans or {}).get("gate")
     if not gate:
         return ""
     runs = gate.get("runs") or []
     last = gate.get("last") or None
     r = runs[-1] if runs else None
-    if gate.get("running_since"):
+    if wait:
+        kind, value = "run", pcwait.doing(wait)
+    elif gate.get("running_since"):
         kind, value = "run", f"{codestage.when_long(gate['running_since'], now)}부터 도는 중"
     elif r is None:
         kind, value = "", "회차 없음"
@@ -288,7 +304,8 @@ def batch_html(lane_ans, now):
         else:
             kind, value = "", f"{at} 판정 못 함"
     nxt = codestage.when_long(gate.get("next"), now)
-    body = _meta(f"다음 {nxt}" if nxt else "다음 회차 없음 — 잡이나 스케줄이 꺼졌다")
+    body = _holders_html(wait) if wait else ""
+    body += _meta(f"다음 {nxt}" if nxt else "다음 회차 없음 — 잡이나 스케줄이 꺼졌다")
     # 레인 목록·겹침 메모는 `gate.last` 가 마지막 회차(`runs[-1]`)와 같은 회차일 때만 — 다른 회차(건너뜀 등)의 레인을 붙이지 않는다
     lanes = sorted((last or {}).get("lanes") or (), key=lambda x: -(x.get("sec") or -1)) if _same_run(last, r) else []
     if lanes:
@@ -339,11 +356,11 @@ def out_html(key, push_how, pending, push_next, hooks, now, pending_err=""):
 
 
 def steps_html(key, spec, *, normal, band, hosts, lane_ans, pending, push_next, hooks, load, now, pace="",
-               normal_text="", push_how="", pending_err=""):
+               normal_text="", push_how="", pending_err="", batch_wait=None):
     """줄 판 단계 목록 — 장비 · 머지 게이트 · 배치 게이트 · push/머지 뒤."""
     return ('<ol class="mq-steps">' + machine_html(key, hosts, band, load, now, pace=pace)
             + gate_html(key, spec, normal, band, hosts, lane_ans, now, normal_text=normal_text, pace=pace)
-            + batch_html(lane_ans, now) + out_html(key, push_how, pending, push_next, hooks, now, pending_err) + "</ol>")
+            + batch_html(lane_ans, now, batch_wait) + out_html(key, push_how, pending, push_next, hooks, now, pending_err) + "</ol>")
 
 
 def before_html(label, *, halted, band, host, pace, merged_id):

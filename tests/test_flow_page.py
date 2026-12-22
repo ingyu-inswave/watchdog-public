@@ -6,6 +6,7 @@ import re
 import pytest
 from helpers import LiveConsole, css_rule, media_block, new_issue
 
+import auth
 import decisions
 import flow
 import flow_view as fv
@@ -56,12 +57,12 @@ def test_buckets_in_order_empty_bucket_not_drawn_and_mean_is_tooltip():
     hd = fv.render_list(rows, tab="done", token="TOK")                 # 최근 끝남은 셋째 탭 「끝남」에 선다(이슈 #20361)
     ids = re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', h)
     assert ids == ["run", "me"] and re.findall(r'<section class="wf-b" id="wf-g-([a-z]+)"', hd) == ["done"]   # 대기 묶음은 비어 안 그린다
-    for b, name, mean in flow.BUCKETS:
+    for b, name, mean in flow.BUCKETS:                                 # 끝남 탭의 최근 끝남은 `flow.BUCKETS` 의 뜻 그대로다
         if b not in ("lim", "resv", "wait"):
             assert f'<h2 class="wf-g" title="{mean}">' in h + hd and name in h + hd
-    assert h.startswith('<div class="wf-list lite" data-pane="list" aria-label="작업 목록" data-tab="work" '
+    assert h.startswith('<div class="wf-list lite" data-pane="list" aria-label="작업 목록" data-layout="state" data-tab="work" '
                         'data-tabcount=\'{"work":[1,0],"mine":[0,0],"done":[1,0]}\'>')
-    assert f'href="{fv.LIST_HREF}"' not in h                    # 상태별 보기로 가는 길은 목록 밖 보기 칩이다(spec 1113 §4.6)
+    assert "view=list" not in h                                 # 걷은 상태별 목록으로 가는 링크는 없다(이슈 #20619)
 
 
 def test_every_row_is_nav_item_with_key_and_exactly_one_main_action():
@@ -101,11 +102,11 @@ def test_titles_and_status_are_escaped():
 
 def test_row_body_is_one_link_and_the_enter_target():
     """행 본문은 `a.wf-go` 하나가 앞자리 표지·단계 열·제목·꼬리를 감싸고, Enter(`data-nav-main`)는 그 링크다 — 결정 행이라 결정 카드(이슈 #20145).
-    링크 뒤에는 폰 시트의 숨은 재료뿐이다(점 셋은 이슈 #20255 에서 걷었다)."""
+    링크 뒤에는 형제인 ⋯(이슈 #20619)와 폰 시트의 숨은 재료뿐이다."""
     (r,) = _rows([_issue(3, title="긴 제목")], dcounts={3: 1})
     h = fv.row_html(r, token="T")
     go = re.search(r'<a class="wf-go" href="/issues/3/talk#dec" data-nav-main title="#3 긴 제목">(.*?)</a>(.*?)<div class="rp-acts" hidden>', h)
-    assert go and go.group(2) == "", h                   # 링크 바로 뒤가 시트 재료(이슈 #20255)
+    assert go and re.fullmatch(r'<details class="rowmenu ra" data-ra="done pin resv all" data-iid="3"[^>]*><summary .*?</summary></details>', go.group(2)), h
     body = go.group(1)
     assert body.startswith('<span class="wf-ic"><span class="msr wf-mk m-me" role="img" aria-label="내 차례" title="내 차례">person</span></span>'
                            '<span class="wf-sg"></span>')       # 단계 재료 없이 지은 행은 빈 열로 제목 자리만 맞춘다
@@ -174,11 +175,13 @@ def test_deferred_only_when_every_open_decision_is_deferred():
 
 
 def test_no_visible_buttons_in_the_row():
-    """행 안 보이는 단추 0(#2280) — 단추와 폼은 폰 시트의 숨은 재료(`.rp-acts[hidden]`) 안에만 있다. 동작 판을 열던 점 셋(이슈 #20145
-    판단 6)은 이슈 #20255 에서 걷었다 — 데스크톱은 행을 한 번 누르면 판이 열린다(누름은 test_flow_click_js 가 잰다)."""
+    """행에 보이는 누르는 것은 이슈마다 ⋯ 하나다(이슈 #20619) — 단추와 폼은 폰 시트의 숨은 재료(`.rp-acts[hidden]`) 안에만 있다. 이슈 번호 없는
+    세션 행에는 ⋯ 도 없다. 데스크톱은 행을 한 번 누르면 판이 열린다(누름은 test_flow_click_js 가 잰다)."""
     h = fv.render_list(_mixed_rows(), token="T")
     for k, b in _by_key(h).items():
         vis = b.split('<div class="rp-acts" hidden>')[0]
+        vis, n = re.subn(r'<details class="rowmenu ra[^"]*" data-ra=.*?</details>', "", vis)
+        assert n == (1 if k.startswith("issue-") else 0), k
         assert not re.search(r"<(?:button|form|details|summary)\b|class=\"btn\b", vis), k
     assert "data-wf-dots" not in h and not hasattr(fv, "DOTS")
     css = open(CSS, encoding="utf-8").read()
@@ -367,22 +370,41 @@ def test_handle_launch_with_back_flow_returns_to_issues(monkeypatch):
 
 # ── 쪽, 칩, 갈래 ────────────────────────────────────────────────────────────
 
-def test_toolbar_segments_and_active():
-    # 나눔 단추 「차례별 · 만든 순 · 상태별」(이슈 #2344 판단 9, 만든 순은 판 2) — 사슬은 ⋯ 「사슬 보기」, 세션·머지 큐는 단추에 없다
-    h = fv.toolbar("list")
-    seg = h[h.index("wf-seg"):h.index("</div>", h.index("wf-seg"))]
-    assert re.findall(r'href="([^"]+)"', seg) == ["/issues", "/issues?view=made", "/issues?view=list"]
-    assert re.findall(r'>([^<]+)</a>', seg) == ["차례별", "만든 순", "상태별"]       # 켜진 칸의 check 는 span 안
-    assert re.search(r'<a class="chip on" href="/issues\?view=list" data-base="/issues\?view=list"[^>]* aria-current="page">'
-                     r'<span class="msr" aria-hidden="true">check</span>상태별</a>', seg)
-    assert seg.count("chip on") == 1
+def test_toolbar_has_no_view_chips_and_more_sits_left_of_new_issue():
+    """도구 줄에는 보기 칩이 없다(목록을 고르는 자리는 제목 줄 탭, 이슈 #20619 §8). 짜임 · 필터 · ⋯ · 새 이슈 차례라 ⋯ 는 탭마다 같은
+    자리다. 상태별로 가는 길은 ⋯ 에도 「이 화면」에도 없다."""
+    lay = fv.layout_button("TOK", "state")
+    h = fv.toolbar("turn", layout_btn=lay)
+    bar = h[:h.index("<noscript>")]
+    assert "wf-seg" not in bar and "data-viewbar" not in bar
+    at = [bar.index(x) for x in ('class="rowmenu wf-lay"', "data-wf-find", "data-wd-filter", 'class="rowmenu wf-tools"', 'class="ni-new ni-ic"')]
+    assert at == sorted(at)
+    for view in ("turn", "made", "list", "chains"):
+        assert "view=list" not in fv.toolbar(view) and "상태별" not in fv.toolbar(view).split("<script>")[0]
+    # 「이 화면」이 있는 화면의 ⋯ 「맡길 거리」는 폰 판에서 빠진다 — 칸에 이미 있다
+    assert f'href="{ui.addr("/delegate")}" data-in-acts>맡길 거리</a>' in h
+    assert f'href="{ui.addr("/delegate")}">맡길 거리</a>' in fv.toolbar("chains")
+    # 작업 탭은 `flow.js` 가 탭 줄을 맡고 그 밖은 `tabrow.js` 다. 폰 단추 올리기는 어느 쪽이나 싣는다
+    assert f"<script>{ui.BARLIFT_JS}</script>" in h and f"<script>{ui.TABROW_JS}</script>" not in h
+    assert f"<script>{ui.TABROW_JS}</script>" in fv.toolbar("made")
+
+
+def test_view_acts_are_work_made_and_delegate():
+    """「이 화면」 칸 — 작업 · 만든 순 · 맡길 거리 · 더 보기(상태별 칸 자리가 맡길 거리다, 이슈 #20619 §8). 작업 주소는 탭 맞춤이 되돌리지
+    않게 `t=work` 이고, 작업·만든 순은 거르기 글을 싣는다. 하단 「이슈」 칸의 보기는 작업·만든 순 둘이다."""
+    acts = fv.view_acts("made", "결제")
+    assert [a[:2] for a in acts[:3]] == [("turn", "작업"), ("made", "만든 순"), ("delegate", "맡길 거리")]
+    q = "q=%EA%B2%B0%EC%A0%9C"
+    assert [a[3] for a in acts[:3]] == [f"/issues?t=work&{q}", f"/issues?view=made&{q}", "/delegate"]
+    assert acts[3] == fv.MORE_ACT and "상태별" not in [a[1] for a in acts]
+    assert ui.nav_views("/issues") == [("/issues?t=work", "작업"), ("/issues?view=made", "만든 순")]
 
 
 def test_render_page_shell_slots_and_no_meta_refresh(monkeypatch):
     monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (_rows([_issue(1)]), [("알림", "사유", "")], ""))
     h = fv.render_page("TOK")
     assert "<title>관제소 · 이슈</title>" in h
-    assert fv.toolbar("turn") in h and "/merge/strip" not in h and fv.DETAIL_SLOT in h
+    assert fv.toolbar("turn", layout_btn=fv.layout_button("TOK", "state")) in h and "/merge/strip" not in h and fv.DETAIL_SLOT in h
     assert 'data-pane="detail"' in h and 'http-equiv="refresh"' not in h
     assert "대기 1" in h and "알림" in h
 
@@ -396,8 +418,10 @@ def test_turn_view_toasts_added_and_nx(monkeypatch):
         assert 'data-pane="list"' in body and '<div class="toast">실패한 머지 요청을 내렸다</div>' in body
         _s, body = c.get("/issues?nx=evil")
         assert 'data-pane="list"' in body and '<div class="toast">' not in body
-        _s, body = c.get("/issues?view=list&added=3")                          # 상태별 담기는 그대로 상태별이다
-        assert 'data-pane="list"' not in body and "#3 담김" in body
+        # 없앤 상태별의 옛 주소(이슈 #20619) — 담김 표식은 이어 싣고, 없앤 거르기는 고정 글 한 줄로 말한다
+        assert c.get_raw("/issues?view=list&added=3")[:2] == (302, "/issues?t=work&added=3")
+        _s, body = c.get(c.get_raw("/issues?tag=evil")[1])
+        assert '<div class="toast">태그 필터는 없앴다 — 거르지 않은 목록이다</div>' in body and "evil" not in body
     h = fv.render_page("TOK", added=5, nx="retry")                             # 담김이 먼저 — 토스트는 하나
     assert h.count('<div class="toast">') == 1 and "#5 담김" in h
     assert fv.NX_TOAST["retry"] == "머지 큐에 다시 올렸다"
@@ -406,8 +430,8 @@ def test_turn_view_toasts_added_and_nx(monkeypatch):
 def test_issues_t_field_redirects():
     """옛 기술지원 탭 주소(이슈 #20145 판 3)는 그 탭을 걷은 뒤(이슈 #20243 판 3 작업 13) — `t=field` 는 기술지원 창 목록 `/field` 로
     302(거르기 글이 실려도), 탭 이름이 아닌 `t` 는 `t` 만 뺀 차례별 주소로 302. `t=work` 는 작업 탭으로 그린다(이슈 #20152 판 1 — 단계 칸
-    면 줄이 그 주소로 탭 기억을 덮는다). 조각 `/issues/flow?t=field` 는 모르는 값이라 작업 목록 200. 다른 쿼리(`view=list`)가 섞이면
-    종전처럼 상태별이다."""
+    면 줄이 그 주소로 탭 기억을 덮는다). 조각 `/issues/flow?t=field` 는 모르는 값이라 작업 목록 200. 없앤 상태별의
+    옛 주소(`view=list`)가 섞이면 그 표(`oldissues`)가 먼저라 작업 탭이다."""
     with LiveConsole() as c:
         for path in ("/issues?t=field", "/issues?t=field&q=x"):
             st, loc, _b = c.get_raw(path)
@@ -420,8 +444,7 @@ def test_issues_t_field_redirects():
         assert st == 302 and loc.endswith("/issues"), loc
         st, body = c.get("/issues/flow?t=field")
         assert st == 200 and body.startswith('<div class="wf-list lite" data-pane="list"')
-        _s, body = c.get("/issues?t=field&view=list")
-        assert 'data-pane="list"' not in body                                     # 다른 쿼리가 섞이면 지금처럼 상태별
+        assert c.get_raw("/issues?t=field&view=list")[:2] == (302, "/issues?t=work")
 
 
 def test_issues_t_mine_is_turn_view():
@@ -476,7 +499,7 @@ def test_render_page_failure_is_an_alert_with_way_to_list(monkeypatch):
         raise RuntimeError("깨짐")
     monkeypatch.setattr(flow, "build", boom)
     h = fv.render_page("TOK")
-    assert "차례별 보기를 만들 수 없다" in h and "깨짐" in h and f'href="{fv.LIST_HREF}"' in h
+    assert "작업 목록을 만들 수 없다" in h and "깨짐" in h and f'href="{fv.MADE_HREF}">만든 순</a>' in h and "view=list" not in h
 
 
 def test_turn_view_has_no_outside_line(monkeypatch):
@@ -487,9 +510,9 @@ def test_turn_view_has_no_outside_line(monkeypatch):
     assert "data-wf-out" not in fv.render_list(_rows([_issue(1)]), token="TOK")
 
 
-def test_turn_view_drops_team_line_status_list_keeps_it(monkeypatch):
+def test_turn_view_drops_team_line_made_view_keeps_it(monkeypatch):
     """팀 서버 머리 줄(이슈 #2294 판 C 3.8)은 차례별에서 걷는다(설계 1절 — 정상이라는 말이 이슈를 밀었다). 맞춤 시각과 탈은 ⋯ 의
-    「팀 서버」 줄로 `/team` 에 간다(이슈 밖 줄은 이슈 #20256 에서 걷었다). 상태별·만든 순은
+    「팀 서버」 줄로 `/team` 에 간다(이슈 밖 줄은 이슈 #20256 에서 걷었다). 만든 순은
     머리 줄을 그대로 싣고 ⋯ 에 「팀 서버」가 없다."""
     import console
     import team_fixture
@@ -502,12 +525,10 @@ def test_turn_view_drops_team_line_status_list_keeps_it(monkeypatch):
     conn.close()
     with LiveConsole() as c:
         _s, turn = c.get("/issues")
-        _s, listed = c.get("/issues?view=list")
         _s, made = c.get("/issues?view=made")
     item = '<a class="mi" href="/team">팀 서버 — 맞춤 14:02 · 보낼 것 0</a>'
     assert 'class="teamline' not in turn and item in turn and "팀 서버" in fv.toolbar("turn")
-    assert 'class="teamline' in listed and 'class="teamline' in made
-    assert '<a class="mi" href="/team">' not in listed and '<a class="mi" href="/team">' not in made
+    assert 'class="teamline' in made and '<a class="mi" href="/team">' not in made
 
 
 def test_team_menu_item_is_absent_when_not_joined():
@@ -522,9 +543,7 @@ def test_toolbar_only_on_the_issue_views():
     assert "wf-seg" not in sl.render_page("TOK", {}, now=NOW)
     with LiveConsole() as c:
         _s, flow_body = c.get("/issues")
-        _s, list_body = c.get("/issues?view=list")
-    assert fv.toolbar("turn") in flow_body
-    assert fv.toolbar("list") in list_body
+    assert fv.toolbar("turn", layout_btn=fv.layout_button(auth.page_token(), "state")) in flow_body
 
 
 def test_cost_and_elapsed_only_on_desktop():
@@ -535,31 +554,18 @@ def test_cost_and_elapsed_only_on_desktop():
     assert ".wf-cost{display:none}" in media_block(css, "@container wflist (max-width:899px){")
 
 
-def test_bare_issues_is_flow_and_any_query_is_old_list():
+def test_bare_issues_is_flow_and_the_old_list_is_gone():
     with LiveConsole() as c:
         s, body = c.get("/issues")
         assert s == 200 and "<title>관제소 · 이슈</title>" in body and 'data-pane="list"' in body
-        s, body = c.get("/issues?view=list")
-        assert s == 200 and "<title>관제소 · 이슈</title>" in body and 'data-pane="list"' not in body
+        assert c.get_raw("/issues?view=list")[:2] == (302, "/issues?t=work")
 
 
-# ── 리뷰 반영(#1082) — 옛 목록 칩·목록으로·답할 구성원·패널 재개 토글 ────────────
+# ── 리뷰 반영(#1082) — 목록으로·답할 구성원·패널 재개 토글 ────────────
 
-def test_old_list_chips_without_params_stay_on_the_old_list():
-    # 모든 칸이 빈 칩(전체, 보관함 끄기, 병합 모드 끄기, 후속 펼치기 끄기)이 맨 `/issues`(작업 흐름)로 튀지 않는다
-    assert 'href="/issues?view=list"' in issues._chip("전체", {"tag": "", "q": None}, True)
-    assert 'href="/issues?tag=x"' in issues._chip("x", {"tag": "x"}, False)
-    conn = tracker.connect()
-    try:
-        chips = issues._filter_chips(conn, "", "", "", "", archived=True, merge=True, expand=True)
-    finally:
-        conn.close()
-    assert 'href="/issues"' not in chips and 'href="/issues?view=list"' in chips
-
-
-def test_db_fail_back_link_is_the_old_list():
+def test_db_fail_back_link_is_the_list():
     _code, h, _loc = issues._db_fail(RuntimeError("잠김"))
-    assert 'href="/issues?view=list">← 목록으로' in h
+    assert 'href="/issues">← 목록으로' in h
 
 
 def test_answer_links_to_the_member_that_owns_the_open_decision():
@@ -758,15 +764,6 @@ def test_launch_line_of_the_other_rows(make, want):
     assert _launch(r) == want
 
 
-def test_status_view_row_menu_has_no_session_or_branch_lines():
-    """상태별 보기(`?view=list`)의 행 메뉴에는 회차 띄우기도 브랜치 바로가기(이슈 #1119)도 없다 — 흐름의 동작 판 몫이다."""
-    row = {"id": 1, "title": "t", "state": "open", "prio": "normal", "tags": "", "due": "", "size": "",
-           "kind": "normal"}
-    listed = issues.issue_rows([row], "TOK", "/issues")
-    assert issues._row_menu(row, "TOK", "/issues") in listed and 'action="/issues/1/state"' in listed
-    assert "/sessions/launch" not in listed and '<a class="mi"' not in listed
-
-
 # ── 브랜치 바로가기(이슈 #1119, spec 1113 §4.7) ─────────────────────────────
 
 @pytest.fixture
@@ -963,7 +960,7 @@ def test_pill_and_subtitle_count_the_same_rows():
     assert fv.bucket_counts(rows)["done"] == 1                                 # 접이 둘은 빠진다
     h = fv.render_list(rows, tab="done", token="T", sub=fv.subtitle(rows))
     assert re.search(r'최근 끝남 <span class="pill ok">1</span>', h)
-    assert "최근 끝남 1 ·" in fv.subtitle(rows)
+    assert "최근 끝남 1 ·" in fv.subtitle(rows, "done") and "최근 끝남 0 ·" in fv.subtitle(rows)      # 작업 탭에는 안 선다
     # 정지 행은 서되 세지 않는다(이슈 #20141)
     halts = [("edge", "2026-10-14T10:00:00 · 게이트 실패")]
     hh = fv.render_list(rows, token="T", halts=halts, now=NOW)
@@ -1018,13 +1015,13 @@ def test_done_row_css_contract():
 
 
 def test_no_match_shows_one_next_step():
-    """판단 32(계획 어긋난 사실 12) — 차례별 거르기 0건은 묶음 머리 없이 0건 줄(공용 `ui.filter_zero` — 「검색 창에서 「q」 찾기」
+    """판단 32(계획 어긋난 사실 12) — 차례별 거르기 0건은 묶음 머리 없이 0건 줄(공용 `ui.filter_zero` — 「통합 검색에서 「q」 찾기」
     단추, 이슈 #20007 판 3) + 다음 걸음 하나. 만든 순 전체에도 없으면(made_n 0) 「끝난 이슈까지 찾아봤다」 한 줄, 있으면 「끝난
-    이슈까지 만든 순에서 보기 — n건」. 못 셌으면(None) 만든 순 줄. 0건이면 「검색 창에서 더 찾기」 줄은 없다(0건 줄 단추가 같은 일)."""
+    이슈까지 만든 순에서 보기 — n건」. 못 셌으면(None) 만든 순 줄. 0건이면 「통합 검색에서 더 찾기」 줄은 없다(0건 줄 단추가 같은 일)."""
     rows = _rows([_issue(1, title="대화 면 고치기")])
     zero_line = ('<div class="fbox-zero" data-wd-fzero data-subj="이슈가"><p data-wd-fzt>「없는말」에 맞는 이슈가 없다</p>'
                  '<a class="btn ghost" data-sw-q="없는말" href="/search?q=%EC%97%86%EB%8A%94%EB%A7%90" data-search="/search?q=" data-keep-label="next">'
-                 '<span class="msr" aria-hidden="true">search</span><span data-wd-fzb>검색 창에서 「없는말」 찾기</span></a></div>')
+                 '<span class="msr" aria-hidden="true">search</span><span data-wd-fzb>통합 검색에서 「없는말」 찾기</span></a></div>')
     zero = fv.render_list(rows, token="TOK", q="없는말", made_n=0)
     assert zero_line in zero and "끝난 이슈까지 찾아봤다" in zero and "data-made" not in zero
     three = fv.render_list(rows, token="TOK", q="없는말", made_n=3)
@@ -1033,10 +1030,10 @@ def test_no_match_shows_one_next_step():
     unknown = fv.render_list(rows, token="TOK", q="없는말")
     assert zero_line in unknown and "data-made" in unknown
     for h in (zero, three, unknown):
-        assert '<section class="wf-b"' not in h and "검색 창에서 더 찾기" not in h and h.count('data-sw-q=') == 1
+        assert '<section class="wf-b"' not in h and "통합 검색에서 더 찾기" not in h and h.count('data-sw-q=') == 1
     assert three.count('class="wf-guide"') == unknown.count('class="wf-guide"') == 1 and 'class="wf-guide"' not in zero
     hit = fv.render_list(rows, token="TOK", q="대화", made_n=0)        # 0건이 아니면 길잡이 두 줄 그대로
-    assert "data-made" in hit and "검색 창에서 더 찾기" in hit and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in hit
+    assert "data-made" in hit and "통합 검색에서 더 찾기" in hit and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in hit
 
 
 # ── 행 꼴과 제목 줄 수(이슈 #20284 Task 3 — 3절 「구현이 할 일(G)」·2.3절·14절) ─────────────────
@@ -1120,9 +1117,9 @@ def test_row_state_css():
     assert ".wf-row.pin>.wf-pin-h{position:absolute;right:0;left:auto" in desk
     assert ".wf-row[data-pin-iid]>.wf-pin-h{position:absolute;left:0" not in css
     assert re.search(r"\.wf-row\.mb-row\[data-pin-iid\]>\.wf-pin-h\{position:absolute;left:0", css)
-    # 고정 묶음 — 띠 없이 선 하나, 비면 숨김. 칩과 나눔과 접이와 빈 줄
+    # 고정 묶음 — 띠 없이 선 하나, 비면 숨김. 접이와 빈 줄. 고정 칩과 대기|예약 나눔은 걷었다(이슈 #20619)
     assert ".wf-pins{border-bottom:1px solid var(--control-border)}" in css and ".wf-pins:empty{display:none}" in css
-    assert ".wf-pinc{" in css and ".wf-wseg>.chip b{" in css and "p.wf-none{" in css
+    assert ".wf-pinc" not in css and ".wf-wseg" not in css and "p.wf-none{" in css
     sf = css_rule(css, ".wf-sf")
     assert "border-top:1px solid var(--border)" in sf
     assert ".wf-sf[aria-expanded=true] .msr{transform:rotate(180deg)}" in css

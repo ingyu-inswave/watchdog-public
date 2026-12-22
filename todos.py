@@ -133,12 +133,13 @@ NEXT_PATH = "/todos/next"
 _KIND_ICON = {"ask": "contact_support", "fail": "report_problem", "stall": "pause_circle", "acct": "perm_identity",
               "todo": "assignment", "rep": "description", "mine": "notifications"}
 TODO_DESC = "세션 리포트의 「당신이 할 일」 — 끝냈으면 「했다」"
+HOLD_HREF = "/issues?view=made&amp;state=hold"       # 만든 순의 「보류」 칩(이슈 #20619) — 속성에 바로 싣는 꼴
 MINE_DESC = "판정할 차례 → 사람이 띄울 판 → 내가 함 → 보류 풀림 기다림, 안에서는 최근에 바뀐 것 먼저"
 # 내 차례 사유 → 할 것(판단 26) — 펼침과 단추 `title` 에 선다
-_MINE_HOW = {"위임 처분 요약 대기": "위임 처분이 등록만 해 둔 판 — 클로드·내가·안 함 가운데 고른다",
+_MINE_HOW = {"위임 처분 요약 대기": "위임 처분이 등록만 해 둔 판 — 맡길 거리에서 맡기거나, 이슈를 열어 담당을 정하거나 닫는다",
              "사람이 띄울 판": "내가 띄울 때까지 안 뜬다 — 상세의 발사 줄에서 경고를 보고 띄운다",
              "내가 함": "담당이 나다 — 상세에서 이어 한다",
-             # 안내 행(이슈 #20306 결정 2) — 판정 단추도 완료도 없다. 판정 칸은 조각을 거절한다(`issues.handle_row_verdict`)
+             # 안내 행(이슈 #20306 결정 2) — 맡기기도 완료도 없다
              tracker.COORD_HOLD_WORD: "이슈 조정자가 스스로 승인한 하위 이슈 — 위임 처분 요약 뒤 보류가 풀리면 이슈 조정자가 띄운다. "
                                       "할 것은 없다"}
 _FAILED = "failed"     # `band_html` counts 값 — 그 골격 묶음을 못 읽었다(「못 읽음」)
@@ -403,16 +404,13 @@ def _mine_row(m, now, token=""):
     iid = int(m["iid"])
     why = m.get("why") or ""
     how = _MINE_HOW.get(why, "")
-    if why == "위임 처분 요약 대기":
-        # 판정 단추(클로드·내가·안 함)는 목록 행에만 있다 — 번호꼴 검색(`q=<번호>`, id 일치도 건다)으로 그 이슈 행을
-        # 첫 화면에 세운다. 태그만 걸면 위임대기 이슈 여럿과 빠른 등록 아래로 밀린다(독립 확인 1회차)
-        href, label = f"/issues?tag={urllib.parse.quote(tracker.DISPOSE_HOLD_TAG)}&q={iid}", "판정"
-    elif why == "사람이 띄울 판":
-        href, label = f"/issues/{iid}{_ISSUE_BACK}#launch", "열기"
-    else:
-        href, label = f"/issues/{iid}{_ISSUE_BACK}", "열기"
-    main = (f'<a class="{_btn_cls()}" data-nav-main href="{ui.esc(ui.addr(href))}"{ui.tip(how or "이슈 상세를 연다")}>'
-            f'{ui.icon("open_in_new")} {label}</a>')
+    href = f"/issues/{iid}{_ISSUE_BACK}" + ("#launch" if why == "사람이 띄울 판" else "")
+    # 맡기는 자리는 맡길 거리다(이슈 #20619) — 위 조각이 그 화면에 선 이슈라고 하면(`data-give`) `web/todos.js` 가 이 단추를 그 행 하나로 거른
+    # 맡길 거리로 바꾼다. 그 화면에 안 서는 이슈(상위가 열려 있거나 선행이 남았다)와 스크립트가 없을 때는 이슈로 간다
+    give = (f' data-give-href="{ui.esc(ui.addr(f"/delegate?q={iid}"))}" data-give-word="맡길 거리"'
+            if why == "위임 처분 요약 대기" else "")
+    main = (f'<a class="{_btn_cls()}" data-nav-main href="{ui.esc(ui.addr(href))}"{give}{ui.tip(how or "이슈 상세를 연다")}>'
+            f'{ui.icon("open_in_new")} 열기</a>')
     closable = bool(token) and why not in ("위임 처분 요약 대기", tracker.COORD_HOLD_WORD)
     sec = mine_close_form(token, iid, m.get("state"), field=bool(m.get("field"))) if closable else ""
     detail = (f'<dl><dt>사유</dt><dd>{ui.esc(why or "—")}</dd>'
@@ -502,26 +500,24 @@ def _mine_section(mine, now, token=""):
     # 걷은 「내가 함」(이슈 #20152 판 1) — 행이 0 이어도 이 줄이 있으면 묶음이 선다. 0 이면 줄이 없다
     tail = (f'<span><a href="{ui.esc(ui.addr(todos_model.DIRECT_HREF))}">'
             f'{ui.esc(todos_model.DIRECT_TAIL.format(n=direct_n))}</a></span>') if direct_n else ""
-    # 보류·미정은 0 이어도 선다(시안 index.html 접는 줄) — 「없다」도 그 묶음이 답하는 말이다
+    # 보류·맡길 거리는 0 이어도 선다(시안 index.html 접는 줄) — 「없다」도 그 묶음이 답하는 말이다. 맡길 거리 수는 위 조각이 와야 붙는다
     foot_html = (f'<div class="td-gfoot">{tail}<span>보류 <span class="num">{int(mine.get("hold_n") or 0)}</span>건 — '
-                 f'<a href="{ui.base()}/issues?state=hold">이슈에서</a></span>'
-                 f'<span>담당 미정인 열린 이슈 <span class="num">{int(mine.get("none_n") or 0)}</span>건(위 행 일부 포함) — '
-                 f'<a href="{ui.base()}/issues?owner=none&amp;state=open">이슈에서 판정</a></span></div>')
+                 f'<a href="{ui.base()}{HOLD_HREF}">이슈에서</a></span>'
+                 f'<span><a data-give href="{ui.base()}/delegate">맡길 거리</a>(위 행 일부 포함)</span></div>')
     return _section("mine", len(mine["rows"]), MINE_DESC, "".join(_mine_row(m, now, token) for m in mine["rows"]), foot_html)
 
 
 def _folded_links(folded):
-    """접어 둠 링크 — 보류·담당 미정인 열린 이슈·밀어 둔 결정(판단 13). 보류·미정 수는 그 링크가 여는 목록과 같은 조회다.
+    """접어 둠 링크 — 보류·맡길 거리·밀어 둔 결정(판단 13, 이슈 #20619). 앞 둘의 수는 그 링크가 여는 화면과 같은 셈이다. 맡길 거리 수는
+    작업 흐름을 모아야 알아서 링크만 세우고, 위 조각의 `data-give` 로 `web/todos.js` 가 수를 붙이거나 0 이면 링크를 걷는다.
     밀어 둔 결정 수는 답 기다림 행에 선 이슈의 것을 뺀 수라(`data-dfr`) 결정 화면의 「밀어 둔 결정」보다 작을 수 있다."""
     if not folded:
         return []
     out = []
     if folded.get("hold_n"):
-        out.append(f'<a href="{ui.base()}/issues?state=hold" title="이슈 목록 보류 보기 — 같은 수">'
+        out.append(f'<a href="{ui.base()}{HOLD_HREF}" title="만든 순의 보류 — 같은 수">'
                    f'보류 <span class="num">{int(folded["hold_n"])}</span></a>')
-    if folded.get("none_n"):
-        out.append(f'<a href="{ui.base()}/issues?owner=none&amp;state=open" title="담당 미정인 열린 이슈 — 내 차례 행 일부 포함">'
-                   f'미정 <span class="num">{int(folded["none_n"])}</span></a>')
+    out.append(f'<a data-give href="{ui.base()}/delegate" title="맡길 거리 화면 — 같은 수, 내 차례 행 일부 포함">맡길 거리</a>')
     deferred = folded.get("deferred") or []
     if deferred:
         # `data-dfr` — 위 조각이 답 기다림 행에 선 이슈의 결정을 뺀 목록(`data-dfr`)을 실으면 `web/todos.js` 가 이 링크의
@@ -535,7 +531,7 @@ def band_html(counts, folded, find=""):
     """갈래 띠(판단 15·16·17) — `<div class="td-band" role="navigation">`. counts 는 갈래 → 수. 값이 None 이면 「세는 중」(세션 상태를 모름),
     `"failed"` 면 「못 읽음」, 키가 없으면 아직 안 온 갈래라 한 덩어리 「불러오는 중」(`data-pending`). 남은 갈래 칩
     (`href="#td-<갈래>"`)을 `todos_model.KINDS` 순으로 먼저, 0건 갈래는 「0건 …」 한 덩어리, 끝에 접어 둠 링크
-    (folded: `todos_model.mine_issues` 의 `hold_n`·`none_n`·`deferred`, None 이면 없음)."""
+    (folded: `todos_model.mine_issues` 의 `hold_n`·`deferred`, None 이면 없음)."""
     import todos_model
     lead, on, zero = [], [], []
     pending = [k for k in todos_model.KINDS if k not in counts]
@@ -586,7 +582,7 @@ def _empty_block(folded):
     import delegate_view
     import next_view
     fold = _folded_links(folded)
-    tail = f" 접어 둔 것은 남아 있다: {' · '.join(fold)}." if fold else ""
+    tail = f"<span data-fold> 접어 둔 것은 남아 있다: {' · '.join(fold)}.</span>" if fold else ""     # `web/todos.js` 가 띠와 같이 고친다
     return (f'<div class="td-empty" hidden><p>지금 손댈 것이 없다 — 일곱 갈래 모두 0건이다.{tail}</p>'
             + next_view._link(delegate_view.PATH, "맡길 거리 고르기", ui.icon("outbox"),
                               "맡길 거리 화면에서 세션에 맡길 일을 고른다", filled=True)
@@ -665,18 +661,25 @@ def _frag_src(part):
 
 
 def _gather(kw, now):
-    """조각 재료 하나 — `next_action.card` 결과 · 정지 저장소 이름들 · 밀어 둔 결정. 연결 하나로 모은다."""
+    """조각 재료 하나 — `next_action.card` 결과 · 정지 저장소 이름들 · 밀어 둔 결정 · 맡길 거리에 선 이슈(`give`, 못 셌으면 None).
+    연결 하나로 모은다. `give` 의 세션 경계는 방금 모은 흐름의 것이다(이슈 #20619)."""
+    import delegate_model
     import next_action
     import recent
     import todos_model
     conn = tracker.connect()
     try:
-        card = next_action.card(next_action.collect(conn, now=now, **kw))
+        facts = next_action.collect(conn, now=now, **kw)
+        card = next_action.card(facts)
         halted = list(recent.merge_signal(conn)[1])
         deferred = todos_model.deferred_decisions(conn)
+        try:
+            give = sorted(delegate_model.shown_ids(conn, now_of=facts.get("now_of") or {}))
+        except Exception:  # noqa: BLE001 — 수 하나 때문에 다섯 갈래가 죽으면 안 된다
+            give = None
     finally:
         conn.close()
-    return {"card": card, "halted": halted, "deferred": deferred}
+    return {"card": card, "halted": halted, "deferred": deferred, "give": give}
 
 
 def _stamp_at(at):
@@ -889,6 +892,8 @@ def _draw(part, m, token, stale_err=None):
         attrs += f" data-counts='{json.dumps(c['counts'])}'"          # 수와 null 뿐이라 홑따옴표 안에서 안전하다
         # 접어 둠 「밀어 둔 결정」이 남길 결정 id(밀어 둔 순) — 끝 줄과 같은 목록, 정수뿐이라 홑따옴표 안에서 안전하다
         attrs += f" data-dfr='{json.dumps([int(d['id']) for d in _deferred_left(m)])}'"
+        if m.get("give") is not None:
+            attrs += f" data-give='{json.dumps(m['give'])}'"         # 맡길 거리에 선 이슈 — 접어 둠·끝 줄의 수와 판정할 차례 행의 단추
         if m.get("halted"):
             attrs += f' data-halt="{ui.esc(" · ".join(m["halted"]))}"'
         body = _draw_top(m, token, stale_err)

@@ -51,7 +51,7 @@ def test_parse_post_length_rejects_oversize_without_truncation():
     assert console.parse_post_length("abc") == (0, False)
 
 
-def test_hub_tiles_follow_subnav_order_and_keep_ttyd():
+def test_hub_tiles_follow_subnav_order_and_keep_ttyd(monkeypatch):
     """타일과 하단 탭이 같은 목적지를 **두 목록**에 따로 나열하면 순서가 갈려
     손가락 기억이 어긋난다(ESQD-141). 2026-08-11 엔 내부 링크를 아예 뺐고,
     이슈 #240 E3-7 은 `ui.NAV`·`ui.SUBNAV` 를 순회해 만드는 형태로 되살렸다 —
@@ -61,6 +61,7 @@ def test_hub_tiles_follow_subnav_order_and_keep_ttyd():
     하나를 돌므로(이슈 #412) GROUP 의 키와 타일의 링크가 같은 집합이어야 한다.
     한때 `/dev` 가 GROUP 에만 있고 타일엔 없어 이 단언이 빨갰다 — 답은 모집단을
     좁히는 게 아니라 타일이 같은 목록을 돌게 하는 것이었다."""
+    monkeypatch.setattr(ui, "_APP_PHONE", True)  # 「폰 녹음」 칸은 이은 폰이 있을 때만 선다(이슈 #20594) — 전 화면이 다 서는 꼴로 잰다
     tiles = console.all_screens_fold()           # 현황 맨 아래 접힌 「모든 화면」(이슈 #2350)
     assert len(ui.GROUP) > 20                    # 모집단이 비면 이 단언은 공허하다
     for path in ui.GROUP:

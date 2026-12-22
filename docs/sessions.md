@@ -231,6 +231,13 @@ ntfy 길(걷었다) 세 경로의 세션이 자동 정리에서 영구히 빠졌
 화면의 "끝난 세션 N개 정리" 단추는 없습니다(2026-09-08 화면이 접힌 뒤로, #1024 의 세션 목록도 다시 두지 않았습니다).
 남은 `/sessions/cleanup` POST 는 종전대로 전역입니다. 사람이 그 순간 의도해서 부르는 것이라 넓이가 곧 편의입니다.
 
+### 원장의 `driver` 칸(이슈 #20632)
+
+`bg_launch.driver` 는 그 세션을 띄운 구동기다. 빈 값이 Claude 이고, 이 칸이 생기기 전의 행도 빈 값이라 Claude 로 읽는다. 다른
+구동기(`api`)만 이름을 적는다. 발사와 이어 띄우기의 기록 몫(`dispatch._record_bg_id`)이 결과의 `driver` 를 옮겨 적고, 세션 행
+(`issue_session.driver`)은 붙일 때 이 값을 베낀다(`tracker.driver_of_bg`). 그 구동기를 못 실은 관제소는 이 칸을 보고 이 세션이
+끝났는지 모르는 세션인지 가린다([`components.md`](components.md) 「`driver.py`」 절).
+
 ### 정리 대상 판정은 화이트리스트
 
 정리 대상은 `state == "done"` 인 세션만입니다(SOT `claude_run.finished`. 화면 `console._finished` 와 tick

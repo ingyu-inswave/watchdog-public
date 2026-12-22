@@ -107,7 +107,8 @@ def _link(conn, data):
 
 def _push(conn, phone, data):
     """폰의 푸시 길 전부 — 본문이 길을 통째로 바꾼다(빠진 길은 지운다, `{}` 는 모두 지우기). 팀 서버 길은 `server`·`permit` 짝이라 하나만 있으면
-    400 `input`. `null` 은 빠진 것과 같다. 답은 이 관제소가 직접 보낼 키를 가졌나(`own`)."""
+    400 `input`. `null` 은 빠진 것과 같다. 답은 이 관제소가 직접 보낼 키를 가졌나(`own`).
+    `renew: true` 는 「새 폰 주소를 받을 줄 안다」는 앱의 말이다 — 그 앱이 죽었다고 들은 주소를 다시 알리면 답에 `gone: true` 를 더한다(`applink.set_push`)."""
     server, permit, addr = (data.get(k) for k in ("server", "permit", "addr"))
     if (server is None) != (permit is None):
         raise _Bad("input")
@@ -119,8 +120,11 @@ def _push(conn, phone, data):
             raise _Bad("server")
     if addr is not None and (not isinstance(addr, str) or not ADDR_RE.match(addr)):
         raise _Bad("input")
-    applink.set_push(conn, phone["id"], server or "", permit or "", addr or "")
-    return 200, {"own": applink.own_push()}
+    renew = data.get("renew", False)
+    if not isinstance(renew, bool):
+        raise _Bad("input")
+    gone = applink.set_push(conn, phone["id"], server or "", permit or "", addr or "", renew)
+    return 200, {"own": applink.own_push(), **({"gone": True} if gone else {})}
 
 
 def _seen(conn, phone, data):

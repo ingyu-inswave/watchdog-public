@@ -30,8 +30,8 @@ import sys
 import urllib.parse
 
 import acctroom
-import claude_run
 import defaults
+import driver
 import plainchat
 import plainlist
 import plainoutside
@@ -265,9 +265,12 @@ def _model_name(model, effort):
 def _models(conn):
     """(`[(모델, effort)]` — 처음 값이 들어 있다, 처음 값, 그 값의 출처)."""
     o = plainchat._opts(conn, {"launch_model": "", "launch_effort": ""})
-    first = (o["model"], o["effort"])
-    rows = [m for m in MODELS if m[0] in claude_run.MODELS]
+    first = driver.launch_values(o["model"], o["effort"])      # 지금 띄우면 실제로 쓸 값
+    names, claude = driver.model_names(conn), driver.get(driver.CLAUDE).models().names
+    rows = [m for m in MODELS if m[0] in names] + [(n, "") for n in names if n not in claude]     # 다른 구동기의 모델은 effort 없이
     src = "설정 「대화」" if any(defaults.get(conn, k) for k in ("chat.model", "chat.effort")) else "세션 발사 기본값"
+    if first[0] != o["model"]:
+        src = f"「{driver.LABELS[driver.pick()]}」 구동기 기본값"      # 설정의 모델을 그 구동기가 안 받는다
     return (rows if first in rows else [first, *rows]), first, src
 
 

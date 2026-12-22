@@ -13,6 +13,7 @@ import cache
 import changes
 import config
 import console
+import defaults
 import helpers
 import issues
 import menucount as mc
@@ -1254,6 +1255,16 @@ def _acc(name, me=False, p5=10, p7=20, back=60):
 
 def _slot(monkeypatch, rows):
     monkeypatch.setitem(plugin_registry.FRAGMENTS, sb.ACCT_SLOT, [("p", rows if callable(rows) else lambda: rows)])
+
+
+def test_account_cell_is_gone_without_claude(conn, monkeypatch, tmp_path):
+    """구동기를 API 만으로 두면 계정 칸이 없다(이슈 #20632)."""
+    helpers.fake_driver(monkeypatch, tmp_path)
+    _slot(monkeypatch, [_acc("edge01", me=True)])
+    defaults.put(conn, "driver.on", "both")
+    assert sb._acct()
+    defaults.put(conn, "driver.on", "api")
+    assert sb._acct() is None
 
 
 def test_account_slot_is_open_to_plugins():

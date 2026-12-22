@@ -96,6 +96,7 @@ class Tally(typing.NamedTuple):
     field_bad: int = 0
     field_by: typing.Mapping = types.MappingProxyType({})
     fresh: typing.Sequence = ()
+    done_by: typing.Mapping = types.MappingProxyType({})   # 이슈 셈만 — 「끝남」 탭에 서는 행의 범위별 수(이슈 #20619, 만든 순 탭 줄이 읽는다)
 
 
 def _by(scopes):
@@ -193,6 +194,8 @@ def issue_count(conn):
         raise RuntimeError(f"세션 목록이 아직 없다({state})")
     every = flow.rows(**got)
     rows = [r for r in every if flow_view.tab_of(r) == "work"]
+    # 「끝남」 탭 수(이슈 #20619) — 만든 순 탭 줄이 새로 세지 않고 읽는다. 안 본 리포트가 있는 행은 작업 탭에 남으므로 표지를 먼저 단다
+    flow_view._attach_unseen(conn, rows, dt.datetime.now())
     counted = flow_view.counted_rows(rows)      # 작업 행만 남겼으니 `tab_counts(rows)["work"]` 가 센 행 그대로
     # 기술지원은 창 하나에 하나로 센다 — `/field` 목록 위 구획(답 기다림·끊김)에 서는 창 그대로다(`fieldwin.hot`, 리뷰 Minor 1). 이어받은
     # 세대가 둘 다 물어도 창 하나다. 흐름 행은 목록(`fieldstart.render_page`)과 같은 꼴로 건넨다
@@ -207,7 +210,8 @@ def issue_count(conn):
     return Tally(c["n"], top, by=by, bad=c["bad"],
                  bad_by=_by(r.get("repo") for r in counted if r.get("lead") == "bad"),
                  field_n=len(fields), field_bad=sum(w["word"] == fieldwin.CUT[0] for w in fields),
-                 field_by=_by(w["scope"] for w in fields))
+                 field_by=_by(w["scope"] for w in fields),
+                 done_by=_by(r.get("repo") for r in rows if flow_view.list_tab(r) == "done"))
 
 
 def _session_marks():
@@ -431,6 +435,15 @@ class Counter:
             if t is not None and t.field_bad:
                 out["b"][FIELD] = t.field_bad
         return out
+
+    def last(self, path):
+        """그 칸의 마지막으로 센 `Tally` — 세지 않고 「묻는 창」으로도 치지 않는다. 못 셌거나 낡은 실패면 None(이슈 #20619)."""
+        at = self._clock()
+        with self._lock:
+            s = self._slots.get(path)
+            if s is None or (s.since is not None and at - s.since >= STALE_S):
+                return None
+            return s.got
 
     def view(self):
         """경로 → 마지막으로 센 `Tally`, 못 셈은 None. 한 번도 못 센 칸은 첫 실패부터 `STALE_S` 가 될 때까지 빠진다. 결정만 지금 센다 —

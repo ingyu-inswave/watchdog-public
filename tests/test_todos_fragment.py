@@ -237,6 +237,32 @@ def test_fragment_deferred_footer_keeps_decision_of_issue_not_drawn_as_ask(monke
     assert _dfr(h) == [did]
 
 
+def _give(h):
+    m = re.search(r"data-give='([^']*)'", h.split(">", 1)[0])
+    return m and json.loads(m.group(1))
+
+
+def test_fragment_top_carries_the_delegate_ids(monkeypatch, clock, conn):
+    """위 조각의 뿌리가 맡길 거리에 선 이슈를 싣는다(이슈 #20619) — 「지금」 갈래에 든 이슈는 그 화면에 없으니 빠지고, 상위가 열린 하위도 없다.
+    세션 경계는 이 조각이 모은 흐름의 것을 쓴다(흐름을 또 모으지 않는다)."""
+    import flow
+    monkeypatch.setattr(flow, "collect", lambda *a, **k: 1 / 0)
+    a, b = tracker.create(conn, "맡길 것", size="S"), tracker.create(conn, "도는 것", size="S")
+    tracker.create(conn, "하위", size="S", parent_id=a)
+    _feed(monkeypatch, {**_facts(), "now_of": {b: "run"}})
+    assert _give(todos.render_fragment("T", part="top")) == [a]
+    assert _give(todos.render_fragment("T", part="rep")) is None
+
+
+def test_fragment_stands_without_the_delegate_ids(monkeypatch, clock):
+    """맡길 거리를 못 세도 다섯 갈래는 선다 — 뿌리에 목록이 없으면 스크립트는 수 없는 링크를 둔다."""
+    import delegate_model
+    monkeypatch.setattr(delegate_model, "shown_ids", lambda *a, **k: 1 / 0)
+    _feed(monkeypatch, _facts([_ask(1318)]))
+    h = todos.render_fragment("T", part="top")
+    assert _give(h) is None and 'data-key="ask-1318"' in h and "data-refetch" not in h
+
+
 @pytest.fixture
 def real_collect(monkeypatch):
     """진짜 `next_action.collect` 길 — 세션 목록은 빈 채로 다 모았다(ok), 머지 큐 기준 확인은 끈다."""
@@ -256,6 +282,18 @@ def test_fragment_deferred_only_issue_is_a_footer_not_an_ask_row(real_collect, c
     h = todos.render_fragment("T", part="top")
     assert _counts(h)["ask"] == 0 and f'data-key="ask-{iid}"' not in h
     assert _dfr(h) == [did]                       # 다른 답 기다림 행이 있을 때의 끝 줄은 아래 시험이 본다
+
+
+def test_fragment_collects_the_flow_once(real_collect, clock, conn, monkeypatch):
+    """진짜 길 — 조각 하나가 흐름을 한 번만 모으고, 실은 목록은 맡길 거리 화면과 같다(이슈 #20619)."""
+    import delegate_model
+    import flow
+    a = tracker.create(conn, "맡길 것", size="S")
+    tracker.create(conn, "하위", size="S", parent_id=a)
+    real, calls = flow.collect, []
+    monkeypatch.setattr(flow, "collect", lambda *x, **k: calls.append(1) or real(*x, **k))
+    got = _give(todos.render_fragment("T", part="top"))
+    assert len(calls) == 1 and got == sorted(delegate_model.shown_ids(conn)) == [a]
 
 
 def test_fragment_open_plus_deferred_on_one_issue_stays_one_ask_row(real_collect, clock, conn):

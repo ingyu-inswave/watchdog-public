@@ -78,7 +78,7 @@ function fbox(at, kbd){
 }
 function fzero(subj){
   return h('div', {'class': 'fbox-zero', 'data-wd-fzero': '', 'data-subj': subj || '이슈가', hidden: ''},
-           [h('p', {'data-wd-fzt': ''}), h('a', {'class': 'btn ghost', 'data-sw-q': '', href: '/wd/search?q=', 'data-search': '/wd/search?q='}, ['검색 창에서 찾기'])]);
+           [h('p', {'data-wd-fzt': ''}), h('a', {'class': 'btn ghost', 'data-sw-q': '', href: '/wd/search?q=', 'data-search': '/wd/search?q='}, ['통합 검색에서 찾기'])]);
 }
 var W;
 function boot(o){
@@ -250,7 +250,7 @@ def test_count_zero_clear_kbd_and_fhide():
     """)
     assert got["idle"] == ["", True, False, True]
     assert got["typed"] == ["이슈 3건", False, True, True, True, True]
-    assert got["zero"] == ["이슈 0건", False, "「zz」에 맞는 이슈가 없다", "검색 창에서 「zz」 찾기",
+    assert got["zero"] == ["이슈 0건", False, "「zz」에 맞는 이슈가 없다", "통합 검색에서 「zz」 찾기",
                            "/wd/search?q=zz", "zz"]
     assert got["enc"] == "/wd/search?q="                      # 바탕 주소는 처음 것 그대로 남는다
     assert got["cleared"] == ["", True, False, True, False, True]   # 처음부터 숨은 절은 숨은 채

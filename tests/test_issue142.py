@@ -8,6 +8,7 @@
 import batch
 import console
 import issues
+import made_view
 import tracker
 import ui
 from helpers import LiveConsole, inline_assets
@@ -23,56 +24,12 @@ def _mk(conn, title="이슈", **kw):
 
 # ── ① 행 메뉴(⋯) ───────────────────────────────────────────────────────
 
-def test_row_menu_states_next_pin():
-    conn = _conn()
-    iid = _mk(conn, "메뉴대상")
-    conn.close()
-    html = issues.render_issues_page("tok")
-    assert '<details class="rowmenu">' in html
-    assert "more_horiz" in html
-    # 현재 상태(open)는 항목에서 빠지고 나머지 셋 + 다음으로 + 고정이 선다.
-    assert f'action="/issues/{iid}/state"' in html
-    assert 'value="doing"' in html and 'value="hold"' in html
-    assert 'value="done"' in html
-    menu = html[html.index('<details class="rowmenu">'):]
-    menu = menu[:menu.index("</details>")]
-    assert 'value="open"' not in menu
-    assert f'action="/issues/{iid}/next"' in html
-    assert f'action="/issues/{iid}/pin"' in html
-
-
-def test_row_menu_done_row_offers_reopen_not_next():
-    """완료 행 메뉴: 열림·진행·보류는 서고 [다음으로]는 없다(handle_next 가
-    done 을 거절한다 — 거절될 항목은 안 낸다)."""
-    conn = _conn()
-    iid = _mk(conn, "끝난것")
-    tracker.update(conn, iid, state="done")
-    conn.close()
-    # 완료 행은 「완료」 거르기에서 행으로 선다(기본 목록은 「완료」 줄 하나 — 이슈 #2344 판단 35)
-    html = issues.render_issues_page("tok", state="done")
-    menu = html[html.index('<details class="rowmenu">'):]
-    menu = menu[:menu.index("</details>")]
-    assert 'value="open"' in menu and 'value="doing"' in menu
-    assert f'action="/issues/{iid}/next"' not in menu
-
-
-def test_row_menu_absent_in_merge_mode():
-    """병합 모드는 큰 <form> 안이라 메뉴의 <form> 이 중첩되면 HTML 위반 —
-    체크박스만 남고 메뉴는 안 선다(전이 버튼과 같은 이유)."""
-    conn = _conn()
-    _mk(conn, "병합후보")
-    conn.close()
-    html = issues.render_issues_page("tok", merge=True)
-    form_i = html.index('action="/issues/merge-launch"')
-    form_end = html.index("</form>", form_i)
-    assert '<details class="rowmenu">' not in html[form_i:form_end]
-
-
 def test_row_menu_js_and_css_present():
     conn = _conn()
     _mk(conn, "행")
     conn.close()
-    html = inline_assets(issues.render_issues_page("tok"))
+    html = inline_assets(made_view.render_page({"view": ["made"]}))
+    assert '<details class="rowmenu ra"' in html
     assert "window._rowmenu" in html          # 바깥 탭 닫기·하나만 열림
     assert ".rowmenu .rmenu{" in html         # 드롭다운 스타일
 

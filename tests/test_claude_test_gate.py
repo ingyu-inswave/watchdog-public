@@ -274,8 +274,8 @@ def test_lane_lines_come_in_the_declared_order(gate, monkeypatch, capsys):
     out = capsys.readouterr().out
     names = [l.split(" : ")[0].removeprefix("[claude-test] ") for l in out.splitlines() if " : " in l]
     assert names == ["pubgate", "개인점검", "spk", "짧은점검", "pytest", "plugin-" + "-".join(gate.PROJECT_PLUGINS),
-                     "plugin-personal", "plugin-hooks", "diff-report", "판정"]
-    assert gate_stages.gate_plan("claude") == tuple(names[3:9])
+                     "plugin-personal", "plugin-hooks", "diff-report", "off-plugins", "판정"]
+    assert gate_stages.gate_plan("claude") == tuple(names[3:10])
     assert gate_stages.DEFAULT_LANES["claude"] == tuple(names[:3])
 
 
@@ -584,6 +584,89 @@ def test_claude_test_runs_three_lanes(gate, monkeypatch, tmp_path):
     assert e3["WATCHDOG_TEST_PLUGIN_PATH"] == str(personal) and "WATCHDOG_TEST_PLUGINS" not in e3
 
 
+# ── 기본으로 꺼진 플러그인의 레인(#20632) ────────────────────────────
+
+def _tree(tmp_path, monkeypatch, gate, off=()):
+    """팀 플러그인 `team1` 과 표식 든 `off` 들이 든 가짜 관제소 트리를 `gate.WD` 로 건다."""
+    wd = tmp_path / "wd"
+    for name in ("team1", *off):
+        (wd / "plugins" / name / "tests").mkdir(parents=True)
+        (wd / "plugins" / name / "plugin.py").write_text("", encoding="utf-8")
+    for name in off:
+        (wd / "plugins" / name / "OFF_BY_DEFAULT").write_text("", encoding="utf-8")
+    monkeypatch.setattr(gate, "WD", str(wd))
+    return wd
+
+
+def test_marked_plugin_is_left_out_of_the_console_lane(gate, monkeypatch, tmp_path):
+    wd = _tree(tmp_path, monkeypatch, gate, off=("off1",))
+    assert gate.console_plugins() == ["team1"]
+    assert gate.pubgate.off_plugins(str(wd)) == ["off1"]
+    core = next(r for r in gate.pubgate.lane1_runs(str(wd), gate.PROJECT_PLUGINS) if r.name == "core")
+    assert core.env["WATCHDOG_TEST_PLUGINS"] == "team1"
+    assert os.path.join("plugins", "off1", "tests") not in core.targets
+
+
+def test_off_plugin_lane_runs_each_marked_plugin_alone(gate, monkeypatch, tmp_path):
+    """플러그인마다 따로 돌고 합산한다 — 앞의 것이 지고 뒤의 것이 초록이어도 레인은 진다."""
+    wd = _tree(tmp_path, monkeypatch, gate, off=("off1", "off2"))
+    seen = []
+    lost = "FAILED plugins/off1/tests/test_a.py::test_x - boom"
+
+    def spy(argv, *a, **k):
+        seen.append((argv, k.get("cwd"), k.get("env")))
+        if k["env"]["WATCHDOG_TEST_PLUGINS"] == "off1":
+            return _cp(1, lost + "\n1 failed, 2 passed in 1.0s\n")
+        return _cp(0, "3 passed in 1.0s\n")
+    monkeypatch.setattr(gate.subprocess, "run", spy)
+    state, summary, failed, flaky = gate.run_off_plugins()
+    assert state == "실패" and flaky == []
+    assert failed == [lost]
+    assert "off1: rc=1" in summary and "off2: 3 passed" in summary and summary.index("off1:") < summary.index("off2:")
+    firsts = {}
+    for argv, cwd, env in seen:                       # off1 은 재실행까지 두 번이다
+        firsts.setdefault(env["WATCHDOG_TEST_PLUGINS"], (argv, cwd, env))
+    assert sorted(firsts) == ["off1", "off2"]
+    for name, (argv, cwd, env) in firsts.items():
+        assert cwd == str(wd) and argv[3] == os.path.join("plugins", name, "tests") and "tests/" not in argv
+        assert env["WATCHDOG_TEST_PLUGIN_PATH"] == ""
+
+
+def test_rerun_of_off_plugins_turns_on_only_the_plugin_of_the_name(gate, monkeypatch, tmp_path, capfd):
+    """`--rerun off-plugins=` 는 레인처럼 진 플러그인 하나만 켠다 — 둘을 함께 켜면 레인과 다른 것을 잰다(#20632)."""
+    wd = _tree(tmp_path, monkeypatch, gate, off=("off1", "off2"))
+    (wd / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    monkeypatch.setattr(gate, "wrong_tree_warning", lambda cwd=None: None)
+    args = []
+    for name in ("off1", "off2"):
+        (wd / "plugins" / name / "tests" / f"test_{name}.py").write_text(
+            "import os\n\n\ndef test_env():\n"
+            f"    assert os.environ['WATCHDOG_TEST_PLUGINS'] == '{name}'\n", encoding="utf-8")
+        args.append(f"off-plugins=plugins/{name}/tests/test_{name}.py::test_env")
+    args.append("off-plugins=plugins/off2/tests/test_none.py::test_env")
+    assert _again(gate, capfd, *args) == (0, _lines((args[0], "통과"), (args[1], "통과"), (args[2], "없음")))
+
+
+def test_off_plugin_lane_without_marked_plugins_is_skipped_and_keeps_the_verdict(real_off_lane, gate, monkeypatch,
+                                                                                tmp_path, capsys):
+    _all_lanes_green(gate, monkeypatch)
+    _tree(tmp_path, monkeypatch, gate)
+    assert gate.run_off_plugins()[0] == "건너뜀"
+    assert gate.main() == 0
+    out = capsys.readouterr().out
+    assert "[claude-test] off-plugins : 건너뜀 · " in out
+    assert "off-plugins : 실행됨" not in out and out.splitlines()[-1] == "[claude-test] 판정 : 초록"
+
+
+def test_red_off_plugin_lane_is_red(gate, monkeypatch, capsys):
+    _all_lanes_green(gate, monkeypatch)
+    monkeypatch.setattr(gate, "run_off_plugins", lambda: ("실패", "off1: rc=1", ["FAILED x::y"], []))
+    assert gate.main() == 1
+    out = capsys.readouterr().out
+    assert "[claude-test] off-plugins 진 테스트 · FAILED x::y" in out
+    assert out.splitlines()[-1] == "[claude-test] 판정 : RED"
+
+
 def test_plugin_lanes_are_red_without_their_tests(gate, monkeypatch):
     """테스트 디렉터리가 없으면 플러그인 레인은 초록이 아니다 — 경로가 어긋난 것이지 통과가 아니다."""
     monkeypatch.setattr(gate.subprocess, "run", lambda *a, **k: pytest.fail("돌면 안 된다"))
@@ -651,6 +734,9 @@ _REAL_LANE_TESTS = {"test_precheck_lane_runs_the_listed_files_like_the_console_l
                     "test_personal_precheck_drops_a_missing_file_and_says_so",
                     "test_personal_precheck_without_files_is_skipped",
                     "test_rerun_uses_the_cwd_and_env_of_that_lane",
+                    # 기본으로 꺼진 플러그인의 레인 자체 테스트(#20632)
+                    "test_off_plugin_lane_runs_each_marked_plugin_alone",
+                    "test_rerun_of_off_plugins_turns_on_only_the_plugin_of_the_name",
                     # 화자 식별 시험 레인 자체 테스트(이슈 #20520)
                     "test_spk_lane_runs_with_its_own_python_like_the_console_lane",
                     "test_spk_lane_is_skipped_without_the_venv_and_says_so",
@@ -674,6 +760,11 @@ _REAL_LANE_TESTS = {"test_precheck_lane_runs_the_listed_files_like_the_console_l
                     "test_only_pubgate_on_a_customer_name_is_red_with_file_and_line"}     # #2285
 
 
+@pytest.fixture
+def real_off_lane():
+    """이 인자를 받은 시험에서는 `_stub_slow_lanes` 가 `run_off_plugins` 를 대역으로 바꾸지 않는다."""
+
+
 @pytest.fixture(autouse=True)
 def _stub_slow_lanes(request, monkeypatch):
     """`gate.main()` 을 부르는 테스트가 짧은 점검과 진짜 플러그인 레인 셋(프로젝트·개인·플러그인 훅), 발행 게이트를 돌리지 않게
@@ -691,6 +782,8 @@ def _stub_slow_lanes(request, monkeypatch):
     monkeypatch.setattr(g, "run_plugin_project", lambda: (True, "512 passed", [], []))
     monkeypatch.setattr(g, "run_plugin_personal", lambda: (True, "140 passed", [], []))
     monkeypatch.setattr(g, "run_plugin_hooks", lambda: (True, "3/3 파일 rc=0", [], []))
+    if "real_off_lane" not in request.fixturenames:
+        monkeypatch.setattr(g, "run_off_plugins", lambda: ("건너뜀", "표식 든 플러그인이 없다", [], []))
     monkeypatch.setattr(g, "run_pubgate", lambda root=None, names_file=None:
                         ("실행됨", "비밀 0 · 리터럴 0 · 고객사 0 in 30.00s", []))
 
@@ -750,22 +843,53 @@ def test_work_repo_declaration_validates(gate):
     assert {(b - a) % 1440 for a, b in zip(mins, mins[1:] + mins[:1])} == {180}
     assert "remote" not in m["gate"]                                           # 게이트 전체 시험은 타워(판 4 Task 0)
     assert m["gate"]["all_kind"] == "claude-test"
-    # 게이트 시한은 pytest 레인 시한과 앞뒤 레인(앞 약 50초, 뒤 넷 약 150초)을 담아야 걸린 시험이 보류가 아니라 빨강이다.
-    # 요청 하나의 벽시계(전체 시험이 짧은 점검에서 멈춘 꼴 — 게이트와 base 다시 돌기가 두 번씩)는 머지 유닛 상한 90분 안이다(이슈 #20345)
+    # 게이트 시한은 pytest 레인 시한과 앞뒤 레인(앞 약 50초, 뒤 넷 약 150초)을 담아야 끊긴 레인의 돌던 시험이 로그에 남는다(이슈 #20345)
     import merge_worker
     budget = m["gate"]["timeout"]
-    assert gate.PYTEST_TIMEOUT_SEC + 200 <= budget
-    assert (budget + merge_worker.BASE_RERUN_TIMEOUT_SEC) * 2 + merge_worker.DRAIN_WALL_MARGIN_SEC <= merge_worker.DRAIN_WALL_SEC
+    assert gate.PYTEST_TIMEOUT_SEC + 200 <= budget == 2400
     kind = m["pcrun"]["kinds"]["claude-test"]
     assert kind["cmd"] == ["bin/claude-test", "--here"] and set(kind["sync"]) == {"personal_plugins", "pubgate_names", "lib"}
 
 
+def test_one_request_of_this_repo_fits_a_pass(gate, monkeypatch):
+    """이 선언의 요청 하나(짧은 점검에서 멈춘 앞 판, 끝까지 도는 판, base 다시 돌기 둘)와 패스 끝 배포가 유닛 상한 90분 안이다."""
+    import config
+    import merge_worker
+    import repos
+    m, _err = repos.validate_manifest(_work_repo_decl(gate), base="main")
+    monkeypatch.setitem(config.MERGE_REPOS, "wd", {"gate_timeout": m["gate"]["timeout"], "quick": m["gate"]["quick"],
+                                                   "deploy": m["deploy"]})
+    wall = merge_worker.repo_request_wall("wd")
+    assert wall == 600 + 600 + 2400 + 600 == 4200
+    assert wall + merge_worker.pass_end_reserve("wd") <= merge_worker.DRAIN_WALL_SEC
+
+
+def test_main_check_fits_its_job_and_the_push_slots(gate):
+    """3시간 전체 시험(이슈 #20631) — PC 마감이 PC 레인 시한과 나머지 레인을 담고, 작업 시한은 edge 배치 push(07·12·18시) 앞에서 끝난다.
+    그 천장 때문에 PC 마감을 다 쓴 뒤의 타워 판은 게이트 시한을 다 못 받는다 — 남은 몫이 지금 통과하는 판(최대 22분)은 담아야 한다."""
+    import maincheck
+    import merge_worker
+    import repo_jobs
+    import repos
+    m, _err = repos.validate_manifest(_work_repo_decl(gate), base="main")
+    pub = repo_jobs.find(m, "schedule", "public-publish")
+    assert pub.timeout == maincheck.MAINCHECK_WALL_SEC
+    assert gate.PYTEST_TIMEOUT_PC_SEC + 200 <= maincheck.MAINCHECK_PC_DEADLINE_S
+    starts = [int(at[:2]) * 60 + int(at[3:]) for _, at in pub.when]
+    for push in (7 * 60, 12 * 60, 18 * 60):
+        assert max(s for s in starts if s < push) * 60 + pub.timeout <= push * 60
+    late = maincheck.here_timeout(m["gate"]["timeout"], maincheck.MAINCHECK_PC_DEADLINE_S + maincheck.PCRUN_GRACE_S)
+    assert 22 * 60 < late < m["gate"]["timeout"]
+    assert maincheck.here_timeout(m["gate"]["timeout"], 60) == m["gate"]["timeout"]
+    assert maincheck.MAINCHECK_PC_DEADLINE_S + maincheck.PCRUN_GRACE_S + late + merge_worker.BASE_RERUN_TIMEOUT_SEC <= pub.timeout
+
+
 def test_lane_timeout_grows_only_inside_a_pc_run(gate):
-    assert gate.lane_timeout({}) == gate.PYTEST_TIMEOUT_SEC == 1200
-    assert gate.lane_timeout({"WATCHDOG_PCRUN_PC": "1"}) == gate.PYTEST_TIMEOUT_PC_SEC == 1800
+    assert gate.lane_timeout({}) == gate.PYTEST_TIMEOUT_SEC == 2100
+    assert gate.lane_timeout({"WATCHDOG_PCRUN_PC": "1"}) == gate.PYTEST_TIMEOUT_PC_SEC == 2700
     # 되보내기 막이만 있는 실행(타워 자리·부른 자리의 `pcrun.run_local`)은 타워 시한 — 머지 게이트 예산(`[gate] timeout`) 안이다
-    assert gate.lane_timeout({"WATCHDOG_PCRUN_INSIDE": "1"}) == gate.PYTEST_TIMEOUT_SEC == 1200
-    assert gate.lane_timeout({"WATCHDOG_PCRUN_INSIDE": "1", "WATCHDOG_PCRUN_PC": "1"}) == 1800   # `pcagent.run_env` 꼴
+    assert gate.lane_timeout({"WATCHDOG_PCRUN_INSIDE": "1"}) == gate.PYTEST_TIMEOUT_SEC == 2100
+    assert gate.lane_timeout({"WATCHDOG_PCRUN_INSIDE": "1", "WATCHDOG_PCRUN_PC": "1"}) == 2700   # `pcagent.run_env` 꼴
 
 
 def test_work_repo_green_output_carries_every_declared_mark(gate, monkeypatch, capsys):
@@ -804,7 +928,8 @@ def test_work_repo_full_grep_catches_schema_lines(gate):
 # 전체 시험 앞에 선 문이다. 지면 나머지 레인을 돌지 않는다 — 빨강의 대부분이 시험 몇 개가 잡는 것인데 그때마다 전체
 # 시험 8~9분을 다 돌았다.
 
-_FULL_LANES = ("run_pytest", "run_plugin_project", "run_plugin_personal", "run_plugin_hooks", "run_diff_report")
+_FULL_LANES = ("run_pytest", "run_plugin_project", "run_plugin_personal", "run_plugin_hooks", "run_diff_report",
+               "run_off_plugins")
 
 
 def _no_full_lanes(gate, monkeypatch):
@@ -1165,6 +1290,70 @@ def test_no_stop_with_a_green_precheck_prints_what_the_plain_run_prints(gate, mo
     assert gate.main(["--no-stop"]) == 1
 
 
+# ── 시한에만 끊긴 판은 124 다(이슈 #20631) ────────────────────────────
+
+CUT = "pytest 타임아웃(2100초) · 돌던 시험 1개: tests/test_h.py::test_h(29초째)"
+LATE_LINE = "[claude-test] 판정 : RED(시한에 끊김)"
+
+
+@pytest.mark.parametrize("cut", ["run_precheck", "run_precheck_personal", "run_spk", "run_pytest", "run_plugin_project",
+                                 "run_plugin_personal", "run_diff_report"])
+def test_lanes_cut_only_by_their_limit_end_with_124(gate, monkeypatch, capsys, cut):
+    """부하로 느린 것이지 시험이 진 것이 아니다 — 머지 워커가 보류하고 main 점검이 「못 쟀다」로 읽는 값이다. 다른 레인이 하나라도
+    지면(같은 판에서) 빨강이다."""
+    _all_lanes_green(gate, monkeypatch)
+    skippable = cut in ("run_precheck_personal", "run_spk")
+    monkeypatch.setattr(gate, cut, lambda *a: ("실패" if skippable else False, CUT, [], []))
+    assert gate.main(["--no-stop"]) == 124
+    out = capsys.readouterr().out
+    assert out.splitlines()[-1] == LATE_LINE and " : 실패 · pytest 타임아웃(2100초)" in out and "판정 : 초록" not in out
+    monkeypatch.setattr(gate, "run_plugin_hooks", lambda: (False, "2/3 파일 통과 · 실패: test_x.py(타임아웃)", ["test_x.py(타임아웃)"], []))
+    assert gate.main(["--no-stop"]) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == "[claude-test] 판정 : RED"
+
+
+def test_precheck_cut_by_its_limit_stops_with_124(gate, monkeypatch, capsys):
+    _no_full_lanes(gate, monkeypatch)
+    monkeypatch.setattr(gate, "run_precheck", lambda *a: (False, CUT, [], []))
+    for argv in ([], ["--only", "precheck"]):
+        assert gate.main(argv) == 124
+        assert capsys.readouterr().out.splitlines()[-1] == LATE_LINE
+    monkeypatch.setattr(gate, "run_pubgate", lambda *a, **k: ("실패", "고객사 1", ["customer · a:3"]))
+    for argv in ([], ["--only", "precheck"]):
+        assert gate.main(argv) == 1
+        assert capsys.readouterr().out.splitlines()[-1] == "[claude-test] 판정 : RED"
+
+
+def test_two_reds_of_different_kinds_are_red_in_either_order(gate, monkeypatch):
+    _all_lanes_green(gate, monkeypatch)
+    red = (False, "rc=1 · 1 failed, 9 passed", ["FAILED a::b - x"], [])
+    for first, second in (((False, CUT, [], []), red), (red, (False, CUT, [], []))):
+        monkeypatch.setattr(gate, "run_pytest", lambda r=first: r)
+        monkeypatch.setattr(gate, "run_diff_report", lambda r=second: r)
+        assert gate.main() == 1
+
+
+def test_a_real_cut_lane_is_read_as_cut_but_a_cut_retry_is_not(gate, monkeypatch):
+    """레인이 스스로 짓는 요약으로 잰다. 재실행이 시한에 끊긴 것은 처음 판에 진 이름이 있으니 빨강이다."""
+    real = gate.run_pytest
+    _all_lanes_green(gate, monkeypatch)
+    monkeypatch.setattr(gate, "run_pytest", real)
+
+    def cut(*a, **k):
+        raise subprocess.TimeoutExpired(["pytest"], 1)
+    monkeypatch.setattr(gate.subprocess, "run", cut)
+    assert gate.main() == 124
+    calls = []
+
+    def retry_cut(*a, **k):
+        calls.append(1)
+        if len(calls) > 1:
+            raise subprocess.TimeoutExpired(["pytest"], 1)
+        return _cp(1, "FAILED tests/test_a.py::test_x - AssertionError: 졌다\n1 failed, 9 passed in 1.0s\n")
+    monkeypatch.setattr(gate.subprocess, "run", retry_cut)
+    assert gate.main() == 1 and len(calls) == 2
+
+
 # ── `--here` 와 세션 보내기(이슈 #20228 판 3) ────────────────────────
 
 def test_here_is_stripped_everywhere(gate, monkeypatch, capsys):
@@ -1487,7 +1676,8 @@ def test_env():
 """
 
 
-@pytest.mark.parametrize("lane", ["pytest", "짧은점검", "개인점검", "spk", "plugin-proj1", "plugin-personal", "diff-report"])
+@pytest.mark.parametrize("lane", ["pytest", "짧은점검", "개인점검", "spk", "plugin-proj1", "plugin-personal", "diff-report",
+                                  "off-plugins"])
 def test_rerun_uses_the_cwd_and_env_of_that_lane(gate, monkeypatch, tmp_path, capfd, lane):
     """진 시험을 다른 자리·다른 env 로 다시 돌면 다른 것을 잰다 — 같은 시험을 레인이 돌 때와 `--rerun` 이 돌 때 자식이 본
     값을 댄다. 부르는 셸의 값은 어느 쪽도 안 쓴다."""
@@ -1495,10 +1685,14 @@ def test_rerun_uses_the_cwd_and_env_of_that_lane(gate, monkeypatch, tmp_path, ca
     wd, personal = tmp_path / "wd", tmp_path / "personal"
     place = {"pytest": wd / "tests", "짧은점검": wd / "tests", "spk": wd / "plugins" / "meetings" / "spk", "plugin-proj1": wd / "plugins" / "proj1" / "tests",
              "diff-report": wd / "diff-report", "개인점검": personal / "mine" / "tests",
-             "plugin-personal": personal / "mine" / "tests"}
+             "plugin-personal": personal / "mine" / "tests", "off-plugins": wd / "plugins" / "off1" / "tests"}
     for d in {*place.values(), wd / "secret-scrub" / "tests"}:
         d.mkdir(parents=True)
     (wd / "plugins" / "proj1" / "plugin.py").write_text("")
+    for name in ("off1", "off2"):           # 표식 든 것 둘 — 시험이 있는 쪽만 켜야 레인과 같다
+        (wd / "plugins" / name).mkdir(parents=True, exist_ok=True)
+        (wd / "plugins" / name / "plugin.py").write_text("")
+        (wd / "plugins" / name / "OFF_BY_DEFAULT").write_text("")
     (place[lane] / "test_e.py").write_text(_ENV_PROBE, encoding="utf-8")
     monkeypatch.setattr(gate, "WD", str(wd))
     monkeypatch.setattr(gate, "PERSONAL", str(personal))
@@ -1521,7 +1715,7 @@ def test_rerun_uses_the_cwd_and_env_of_that_lane(gate, monkeypatch, tmp_path, ca
             os.path.exists(site)
     run = {"pytest": gate.run_pytest, "짧은점검": gate.run_precheck, "plugin-proj1": gate.run_plugin_project,
            "diff-report": gate.run_diff_report, "개인점검": lambda: gate.run_precheck_personal(60),
-           "spk": lambda: gate.run_spk(60, True),
+           "spk": lambda: gate.run_spk(60, True), "off-plugins": gate.run_off_plugins,
            "plugin-personal": gate.run_plugin_personal}[lane]
     run()
     by_lane = saw()
@@ -1584,7 +1778,8 @@ def test_skip_leaves_out_that_lane_and_its_line(gate, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     names = [l.split(" : ")[0].removeprefix("[claude-test] ") for l in out.splitlines() if " : " in l]
-    assert names == ["pubgate", "개인점검", "spk", "짧은점검", "pytest", "plugin-edgesquare", "plugin-hooks", "diff-report", "판정"]
+    assert names == ["pubgate", "개인점검", "spk", "짧은점검", "pytest", "plugin-edgesquare", "plugin-hooks", "diff-report",
+                     "off-plugins", "판정"]
     assert out.splitlines()[-1] == "[claude-test] 판정 : 초록"
     assert gate.SKIPPABLE == ("plugin-personal",)
 
@@ -1717,6 +1912,24 @@ def test_always_failing_test_stays_red_after_one_rerun(gate, tmp_path):
     assert failed == ["FAILED tests/test_s.py::test_bad - AssertionError: 늘 진다"], \
         "재실행도 지면 원래 진 줄을 그대로 둔다"
     assert "재실행도 빨강" in summary and "1 failed" in summary.split("재실행도 빨강")[1]
+
+
+def test_red_after_rerun_keeps_the_reason_the_short_line_lost(gate, tmp_path, capsys):
+    """이슈 #20621 — 이름이 길면 단문 요약이 사유를 통째로 뺀다. 재실행도 지면 그 사유가 별도 줄로 남고, 진 이름은 전처럼 다 읽힌다."""
+    import gatefail
+    name = "test_" + "long_" * 16 + "name"
+    cwd = _suite(tmp_path, "\n\nimport pytest\n\n\n"
+                           "@pytest.mark.parametrize('k', ['a'])\n"
+                           f"def {name}(k):\n    assert [1] == [2], '판이 줄을 덮는다 타임아웃(5초)'\n")
+    got = gate._pytest_lane(cwd, "tests/")
+    nid = f"tests/test_s.py::{name}[a]"
+    assert got[0] is False and got[2] == [f"FAILED {nid}"]
+    assert [i for i, _w in got[3]] == [nid] and got[3][0][1].startswith("AssertionError: 판이 줄을 덮는다")
+    assert "덮는다" not in got[1]
+    gate._print_pytest_lane("pytest", *got)
+    out = capsys.readouterr().out + "[claude-test] 판정 : RED\n"
+    assert f"[claude-test] pytest 처음 사유 · {nid} · AssertionError: 판이 줄을 덮는다" in out
+    assert gatefail.parse(out) == ([("pytest", nid)], True)
 
 
 def test_more_than_rerun_max_failures_are_not_rerun(gate, tmp_path):

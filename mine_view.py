@@ -226,6 +226,7 @@ def row_html(row, *, token="", today=None, now=None, sec=None, pin=False):
         pin_attr = f' data-pin-iid="{iid}"'
         hdl = (f'<span class="drag-h wf-pin-h" role="button" tabindex="-1" aria-label="차례 바꾸기 — 끌기"'
                f' data-iid="{iid}">{ui.icon("drag_indicator")}</span>')
+    acts = flow_view.acts_cell(row, "mine")
     info = ui.esc(ui.addr(f"/issues/{iid}")) + flow_view._info_mark()
     return (f'<div class="wf-row mb-row{" rc" if it.get("rc") else ""}{" bad" if it.get("draft") == "fail" and not it.get("closed") else ""}"'
             f' data-nav-item data-key="{ui.esc(row["key"])}"'
@@ -236,7 +237,7 @@ def row_html(row, *, token="", today=None, now=None, sec=None, pin=False):
             f'<span class="wf-t" data-lp-t data-wd-name><span class="id">#{iid}</span> {ui.esc(row["title"])}</span>'
             f'<span class="mb-l2"><span class="mb-wt">{when}<span class="mb-tail" data-lp-m>{tail}</span></span>{pj}</span>'
             f'{flow_view.said_html(row.get("said"))}</a>'
-            f'{_last(it, open_)}{_memo(it, token, open_, flow_view._iss_state(row) or "open")}{sheet}</div>')
+            f'{_last(it, open_)}{acts}{_memo(it, token, open_, flow_view._iss_state(row) or "open")}{sheet}</div>')
 
 
 def _dateless_pin(it, today):

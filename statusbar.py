@@ -34,6 +34,7 @@ import codestage
 import config
 import dash_collect
 import deploymark
+import driver
 import issues
 import menucount
 import merge_lane
@@ -250,7 +251,10 @@ def _pct(v):
 
 
 def _acct():
-    """계정 자리의 값 — 등록한 플러그인이 없거나 계정이 없으면 None. 줄 이름(`short`)은 모두 같은 앞말에 번호가 붙었을 때 번호만이다."""
+    """계정 자리의 값 — Claude 를 안 쓰거나 등록한 플러그인이 없거나 계정이 없으면 None. 줄 이름(`short`)은 모두 같은 앞말에 번호가
+    붙었을 때 번호만이다."""
+    if not driver.uses_claude():
+        return None
     fns = [fn for _plugin, fn in plugin_registry.FRAGMENTS.get(ACCT_SLOT) or ()]
     if not fns:
         return None

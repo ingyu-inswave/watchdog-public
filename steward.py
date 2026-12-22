@@ -12,7 +12,6 @@ import hashlib
 import json
 import re
 import time
-import urllib.parse
 
 import config
 import defaults
@@ -21,7 +20,7 @@ import issues
 import notify
 import tracker
 
-TAG_HUMAN = "정리자:사람"        # 사람 몫 — 판정 칸에 권고를 미리 찍었다
+TAG_HUMAN = "정리자:사람"        # 사람 몫 — 권고를 이슈 상세의 「Claude 제안」 카드에 세웠다
 TAG_DEFER = "정리자:미룸"        # 우선순위 메모가 미뤄도 된다고 한 일
 TAG_SUGGEST = "정리자:제안"      # 제안 모드의 판단 — 사람이 보고 판정한다
 JOB_KEY = "issue-steward"        # 배치 카탈로그 키
@@ -590,9 +589,9 @@ def digest(conn, opened, *, expired=False):
     counts = {label: by_head[head] for head, label in SUMMARY_HEADS if head in by_head}
     human, suggested = by_head.get(HEAD_HUMAN, 0), by_head.get(HEAD_SUGGEST, 0)
     if m == "run":
-        title, tag = f"🗂 이슈 정리자 — 사람 몫 {human}건", TAG_HUMAN
+        title = f"🗂 이슈 정리자 — 사람 몫 {human}건"
     else:
-        title, tag = f"🗂 이슈 정리자 제안 — {suggested}건", TAG_SUGGEST
+        title = f"🗂 이슈 정리자 제안 — {suggested}건"
     lines = [f"모드: {MODE_LABEL[m]}",
              "행동: " + (" · ".join(f"{k} {v}" for k, v in counts.items()) or "없음"),
              *items]
@@ -601,7 +600,7 @@ def digest(conn, opened, *, expired=False):
     if expired:
         lines.append("정리 회차가 마무리 없이 끝났다(done 없이 실행권 만료)")
     return {"title": title, "body": "\n".join(lines),
-            "url": f"{config.OPS_SVC_BASE}/issues?tag={urllib.parse.quote(tag)}",
+            "url": f"{config.OPS_SVC_BASE}/delegate",      # 정리할 이슈가 모이는 자리(이슈 #20619)
             "send": expired or m == "suggest" or human > 0,
             "counts": counts, "rejected": rejected}
 
@@ -726,11 +725,11 @@ def _ok(msg, **extra):
 
 
 def _do_launch(conn, args, run):
-    """승인(spec 5.3). 제안 모드는 판정 칸에 「클로드」를 미리 찍고 기록만 남긴다.
+    """승인(spec 5.3). 제안 모드는 이슈 상세의 「Claude 제안」 카드에 「클로드에게 위임」을 세우고 기록만 남긴다.
 
     실행 모드의 쓰기는 파이썬 sqlite3 암묵 트랜잭션 하나다(최종 리뷰 I-2). 첫 쓰기가 담당의 조건부
     쓰기다 — 「담당 빈칸·열림」일 때만 담당 클로드(`--prio high` 면 우선순위도 같은 문장에서)를 쓴다.
-    `check` 와 이 쓰기 사이에 사람이 판정 칸에서 「내가」를 누를 수 있고, 출처 `steward` 는 담당
+    `check` 와 이 쓰기 사이에 사람이 담당을 「내가」로 정할 수 있고, 출처 `steward` 는 담당
     게이트(`tracker.OWNER_GATE_OPEN`)를 지나므로 조건 없이 쓰면 그 판정을 덮고 띄운다. 조건이
     어긋나면 `update` 가 되돌리고 409 「#N 는 지금 후보가 아니다」다. 선행 확정·제거와 승인 줄이 같은
     트랜잭션에 실리고 승인 줄(`add_log`)의 커밋이 묶음을 커밋한다. 그래서 409 나 예외면 선행·우선순위도
@@ -747,7 +746,7 @@ def _do_launch(conn, args, run):
         tracker.set_owner_hint(conn, iid, "claude")
         tracker.add_issue_tag(conn, iid, TAG_SUGGEST)
         tracker.add_log(conn, iid, f"{HEAD_SUGGEST} 승인{extra} — {why}")
-        return _ok(f"제안 — #{iid} 승인(판정 칸에 「클로드」를 미리 찍었다)")
+        return _ok(f"제안 — #{iid} 승인(이슈 상세의 「Claude 제안」 카드에 세웠다)")
     fields = {"owner": "claude"}
     if prio == "high":
         fields["prio"] = "high"
@@ -784,13 +783,13 @@ def _close_label(kind, ref):
 
 
 def _do_close(conn, args, run):
-    """닫기(spec 5.3). 제안 모드는 판정 칸에 「안 함」을 미리 찍고 기록만 남긴다.
+    """닫기(spec 5.3). 제안 모드는 이슈 상세의 「Claude 제안」 카드에 「안 함」을 세우고 기록만 남긴다.
 
     실행 모드는 착수 전 절단으로 닫고 열린 결정을 치운다 — 쓰기는 `_do_launch` 와 같은 꼴의 암묵
     트랜잭션 하나다(최종 리뷰 I-2). 첫 쓰기가 「담당 빈칸·열림」일 때만 닫는 조건부 쓰기라, `check` 뒤에
     사람이 「내가」로 가져간 이슈는 닫지 않고 409 「#N 는 지금 후보가 아니다」다. 결정 치우기(사람이 그새
     답한 결정은 `expect_state` 로 안 덮는다)와 닫음 줄이 같은 트랜잭션에 실리고, 닫음 줄의 커밋이
-    묶음을 커밋한다. 판정 칸 「안 함」(`issues.handle_row_verdict`)은 결정을 먼저 치우지만 여기서는
+    묶음을 커밋한다. 결정을 먼저 치울 수도 있지만 여기서는
     닫기가 먼저다 — 한 트랜잭션이라 순서가 보이지 않고, 닫기(`update`)는 결정을 읽지 않는다."""
     iid, why = _int(args["iid"]), args["why"]
     label = _close_label(args["kind"], args.get("ref", ""))
@@ -798,7 +797,7 @@ def _do_close(conn, args, run):
         tracker.set_owner_hint(conn, iid, "drop")
         tracker.add_issue_tag(conn, iid, TAG_SUGGEST)
         tracker.add_log(conn, iid, f"{HEAD_SUGGEST} 닫기({label}) — {why}")
-        return _ok(f"제안 — #{iid} 닫기({label}, 판정 칸에 「안 함」을 미리 찍었다)")
+        return _ok(f"제안 — #{iid} 닫기({label}, 이슈 상세의 「Claude 제안」 카드에 「안 함」으로 세웠다)")
     try:
         if not tracker.update(conn, iid, state="done", end_kind="절단",
                               expect={"owner": "", "state": "open"}, commit=False):
@@ -858,7 +857,7 @@ def _do_defer(conn, args, run):
 
 
 def _do_human(conn, args, run):
-    """사람 몫(spec 5.3) — 두 모드가 같다. 판정 칸에 권고를 미리 찍고 사람에게 넘긴다."""
+    """사람 몫(spec 5.3) — 두 모드가 같다. 권고를 이슈 상세의 「Claude 제안」 카드에 세우고 사람에게 넘긴다."""
     iid, why, hint = _int(args["iid"]), args["why"], args["hint"]
     tracker.set_owner_hint(conn, iid, hint)
     tracker.add_issue_tag(conn, iid, TAG_HUMAN)

@@ -104,7 +104,7 @@ def test_filter_zero_text_and_search_link():
     a = re.search(r"<a [^>]*>", z).group(0)
     assert 'class="btn ghost"' in a and "data-sw-q" in a
     assert f'href="{ui.url("/search?q=")}"' in a and f'data-search="{ui.url("/search?q=")}"' in a
-    assert "검색 창에서" in z and 'data-keep-label="next"' in a and ui.icon("search") in z     # 빈 목록 다음 동작 — 아이콘+글자(1-8)
+    assert "통합 검색에서" in z and 'data-keep-label="next"' in a and ui.icon("search") in z     # 빈 목록 다음 동작 — 아이콘+글자(1-8)
 
 
 def test_filter_zero_uses_base_prefix(monkeypatch):
@@ -152,7 +152,7 @@ def test_filter_zero_with_q_is_shown_and_filled_like_the_module():
     z = ui.filter_zero("이슈가", q=" a b~ ")
     assert z.startswith('<div class="fbox-zero" data-wd-fzero data-subj="이슈가"><p data-wd-fzt>「a b~」에 맞는 이슈가 없다</p>')
     assert 'data-sw-q="a b~" href="/search?q=a%20b%7E" data-search="/search?q="' in z
-    assert "검색 창에서 「a b~」 찾기" in z and " hidden" not in z
+    assert "통합 검색에서 「a b~」 찾기" in z and " hidden" not in z
     assert "&lt;i&gt;" in ui.filter_zero("대화가", q="<i>") and "<i>" not in ui.filter_zero("대화가", q="<i>")
 
 

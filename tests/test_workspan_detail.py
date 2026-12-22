@@ -53,8 +53,8 @@ def _head(html):
 
 
 def _card(html):
-    """계보 카드(`#lineage`)만 — 다음 카드 앞까지."""
-    start = html.index('<div class="card" id="lineage">')
+    """관계 칸(`#lineage`, 이슈 #20621)만 — 「관계 고치기」의 폼 앞까지."""
+    start = html.index('<section class="card isec rel" id="lineage"')
     return html[start:html.index("부모 이슈 지정", start)]
 
 
@@ -74,15 +74,14 @@ def test_closed_first_says_closed_but_work_pending(conn, pending):
     a, b, c = pending
     html = _detail(a)
     head = _head(html)
-    assert '<span class="pill idle">닫힘</span>' in head and 'class="pill ok">완료' not in head   # 꼬리 줄 상태는 「닫힘」만(이슈 #20621)
+    assert re.search(r'<span class="pill idle">닫힘<span class="msr"', head) and 'class="pill ok">완료' not in head   # 꼬리 줄 상태는 「닫힘」만(이슈 #20621)
     assert workspan.PILL_CLOSED_PENDING not in head.split('class="id-grid"')[0].split('id="launch"')[0]
     assert 'class="id-wk"' not in head                       # 닫힌 이슈의 끝남과 남은 일은 「지금 할 일」 줄이 말한다(이슈 #20621)
     card = _card(html)
-    assert "계보" in card and 'title="이 일의 이슈 3개">3건</span>' in card                 # 판단 32
-    # 맨 위 세 줄(판단 14) — 이 이슈가 처음 이슈라 줄 글만, 일 끝은 「아직 · 막는 것 n건」 + 닫힘 문장
-    assert "<dt>처음 이슈</dt><dd>이 이슈</dd>" in card
-    assert "<dt>일 끝</dt>" in card and '<b class="wk-end">아직</b> · 막는 것 1건' in card
-    assert "에 닫혔지만 일은 아직이다" in card
+    assert '<span class="c">이 일 3건 · 열린 2</span>' in card and "이 일 전체 3건</summary>" in card      # 판단 32
+    assert 'data-rel="처음 이슈"' not in card                    # 이 이슈가 처음 이슈다(이슈 #20621 답 17)
+    # 일의 끝은 진단의 「일」 줄이, 시작은 ⋯ 의 정보 줄이 적는다(이슈 #20621)
+    assert "<dt>일</dt><dd><span>아직 · 막는 것 1건</span>" in head and "에 닫혔지만 일은 아직이다" in head and "일 시작 " in head
     # 막는 것 묶음에 처음 이슈 자신과 띄운 b, 남겨 둔 것 묶음에 c(판단 17·19)
     block = card[card.index('<section class="wk-sec"><div class="wk-h">막는 것'):]
     block = block[:block.index("남겨 둔 것")]
@@ -103,11 +102,10 @@ def test_member_side_shows_work_pill_and_first_link(conn, pending):
     a, b, c = pending
     html = _detail(b)
     head = _head(html)
-    assert '<p class="id-wk"><span class="pill idle">일 아직</span>' in head
-    assert f"처음 이슈 #{a} ·" in head and "막는 것 1건" in head
+    assert 'class="id-wk"' not in head and "<dt>일</dt><dd><span>아직 · 막는 것 1건</span>" in head      # 일 둘째 줄은 걷었다(이슈 #20621)
     card = _card(html)
-    first = re.search(r"<dt>처음 이슈</dt><dd>(.*?)</dd>", card).group(1)
-    assert f'<a class="first" href="/issues/{a}">' in first.replace(ui.base(), "") and "처음 이슈 A" in first
+    first = re.search(r'<a class="rl" data-rel="처음 이슈".*?</a>', card, re.S).group(0)
+    assert f'href="/issues/{a}"' in first.replace(ui.base(), "") and "처음 이슈 A" in first and workspan.PILL_CLOSED_PENDING in first
     tree = card[card.index('<div class="wk-h">전체'):]
     assert f'class="row d1 cur" aria-current="true"' in tree and f'href="/issues/{b}"' not in tree.replace(ui.base(), "")  # 지금 줄은 링크 없음(판단 38)
     assert workspan.PILL_CLOSED_PENDING in tree                                              # 어느 구성원 쪽에서 보든(판단 44)
@@ -125,8 +123,8 @@ def test_ended_work_shows_end_span_and_pill(conn):
     work = workspan.work_of(conn, b)
     assert 'class="id-wk"' not in head and _first(head).startswith("끝남 · ")            # 닫힌 이슈에는 일 줄이 없다(이슈 #20621)
     card = _card(html)
-    assert f'<b class="wk-end">{workspan.span_lines(work)["end"][0]}</b>' in card and "시작부터" in card
-    assert f"마지막으로 닫힌 것 #{b}" in card and "에 닫혔다" in card                        # 처음 이슈가 다른 분에 닫혔다(판단 14)
+    assert f'<dt>일</dt><dd><span>끝남 {workspan.span_lines(work)["end"][0]} · 시작부터' in head
+    assert f"마지막으로 닫힌 것 #{b}" in head and "에 닫혔다" in head                        # 처음 이슈가 다른 분에 닫혔다(판단 14)
     assert "막는 것" not in card.replace("막는 것 n", "")                                      # 끝난 일에는 막는 것 묶음이 없다
 
 
@@ -138,15 +136,15 @@ def test_reopen_line(conn):
     _launch(conn, b, 10)                       # 일이 한 번 끝난 뒤 남겨 둔 것을 띄웠다
     work = workspan.work_of(conn, a)
     assert work["reopen"] and work["reopen"]["by"] == b
-    card = _card(_detail(a))
-    assert f"에 한 번 끝났다가 #{b} 를" in card and "에 띄워 다시 열렸다" in card
+    head = _head(_detail(a))
+    assert f"에 한 번 끝났다가 #{b} 를" in head and "에 띄워 다시 열렸다" in head
 
 
 def test_single_issue_has_no_work_layer(conn):
     a = _issue(conn, "혼자")
     html = _detail(a)
-    assert 'class="id-wk"' not in html and "wk-span" not in html and "wk-sec" not in html     # 판단 21 — 새 층 없음
-    assert "건</span>" not in _card(html).split("부모 이슈 지정")[0]
+    assert 'class="id-wk"' not in html and 'class="wk-' not in html     # 판단 21 — 새 층 없음
+    assert "이 일 " not in _card(html) and "<dt>일</dt>" not in html and "일 시작" not in html
     assert workspan.PILL_CLOSED_PENDING not in html
 
 
@@ -167,17 +165,15 @@ def test_work_error_shows_fail_box_and_keeps_chain_lines(conn, monkeypatch):
     assert f"#{b}" in card and "id-wk" not in _head(html)                                    # 머리 둘째 줄은 지금 그대로(일 층 없이)
 
 
-def test_tree_folds_from_nine_members(conn):
+def test_tree_is_one_fold_whatever_its_size(conn):
     a = _issue(conn, "처음", age=100)
     ids = [a] + [_issue(conn, f"조각 {n}", age=90 - n, came_from=a) for n in range(8)]      # 처음 + 8 = 9건
     for i in ids:
         _launch(conn, i, 50)
     _close(conn, ids[1], 5)
     card = _card(_detail(a))
-    assert '<details class="fold-inline wk-tree"><summary>전체 9건 보기 · 닫힌 1건 포함</summary>' in card
-    two = _issue(conn, "또", age=1, came_from=a)
-    _launch(conn, two, 1)
-    assert "전체 10건 보기 · 닫힌 1건 포함" in _card(_detail(a))
+    assert "이 일 전체 9건</summary>" in card and "wk-tree" not in card and card.count('aria-current="true"') == 1
+    assert card.count('data-rel="막는 것"') == 7 and "막는 것 4건 더</summary>" in card      # 닫힌 하나와 이 이슈는 뺀다. 셋까지 편다
 
 
 def test_blockers_order_first_then_parent_then_from(conn):
@@ -196,7 +192,7 @@ def test_blockers_order_first_then_parent_then_from(conn):
 def test_keytable_has_l_row_and_keys_js_lands():
     rows = [r for r in keytable.ROWS if r.keys == ("l",) and not r.by]   # Git 작업대 Pull(#20292)은 화면 줄(`by`)이라 따로
     assert len(rows) == 1 and rows[0].where == "이슈 상세" and rows[0].when == "#lineage"
-    assert f"계보 카드" in rows[0].d
+    assert "관계 칸" in rows[0].d
     keys_js = open(os.path.join(ROOT, "web", "keys.js"), encoding="utf-8").read()
     # 「내가 할 일」 가로 보기의 옆 칸 옮기기(#20152 판 1, `mineSide`)가 먼저 받고, 아니면 계보 카드로 간다
     assert "case 'l':if(mineSide(1)||(window.lineageLand&&window.lineageLand()))e.preventDefault();" in keys_js
@@ -370,9 +366,9 @@ def test_list_diag_panel_keeps_its_wording(conn, pending):
     assert "이슈 닫힘 — " in h and "이 이슈 몫은" not in h and 'data-kind="pend"' in h and "nx-left" not in h
 
 
-def test_open_issue_keeps_the_work_line(conn, pending):
+def test_open_issue_has_no_work_line_in_the_head(conn, pending):
     a, b, c = pending
-    assert 'class="id-wk"' in _head(_detail(b))
+    assert 'class="id-wk"' not in _head(_detail(b)) and 'data-rk-part="work"' not in _head(_detail(b))
 
 
 def _panel(iid, monkeypatch):

@@ -80,7 +80,7 @@ def test_바꾸고_연_알림은_앞_값으로_되돌린다(w):
     iid = issue(w, "repo:aa")
     repos.pick(w, iid, "bb", where=repo_pick.WHERE_FIELD)
     assert note(w, iid, "aa", "open") == (
-        f'<div hidden data-rk-moved="#{iid} 저장소를 관제소로 바꿨다. 새로 띄우는 세션부터다" data-undo="aa" data-token="T"'
+        f'<div hidden data-rk-moved="#{iid} 저장소를 관제소로 바꿨다. 새로 띄우는 세션부터다" data-undo="aa" data-was="bb" data-token="T"'
         f' data-action="/issues/{iid}/repo"></div>')
     other = issue(w)
     repos.pick(w, other, "bb", where=repo_pick.WHERE_FIELD)
@@ -166,7 +166,7 @@ PARTS = ["edit-tags", "fold", "line", "promote", "row", "row-v", "sheet", "tags"
 def test_설정_칸의_저장소_줄이_값을_말하고_좁은_화면에서도_보인다(w, tag, value):
     """칩이 하던 일(값을 보이고 고르는 자리로 잇기)을 설정 시트의 「저장소」 줄이 맡는다(이슈 #2309)."""
     html = detail(issue(w, tag))
-    row = re.search(r'<details class="kvr rk-row".*?</details>', html[html.index('id="iset"'):], re.S).group(0)
+    row = re.search(r'<details class="kvr rk-row[^"]*".*?</details>', html[html.index('id="iset"'):], re.S).group(0)
     assert text(part(html, "row-v")) == value and text(row).startswith(f"저장소 {value}") and "data-repo-pick" in row
     assert 'href="#iset" data-sheet' in part(html, "tail")                        # 꼬리 줄 끝의 「설정」(이슈 #20621)
     css = re.sub(r"/\*.*?\*/", "", str(ui.REPOPICK_CSS), flags=re.S)
@@ -208,19 +208,21 @@ def test_설정_칸의_저장소_줄은_태그_앞이고_시트와_같은_목록
     assert text(part(detail(iid), "row")).startswith("지금 세션은 옮겨 가지 않는다. 새로 띄우는 세션부터 바뀐다. 이 이슈에서 고른 값이다.")
 
 
-def test_처음_띄우는_줄은_폴더를_말하고_바꾸기를_준다(w):
+def test_처음_띄우는_줄은_폴더를_말하고_바꾸기는_꼬리_줄에_있다(w):
     html = detail(issue(w, "repo:bb"))
-    assert where(html) == "관제소 폴더에서 뜬다 · ~/bb 바꾸기 바꾸기"                  # 좁은 화면과 넓은 화면의 것 — 하나만 보인다
-    assert 'href="#irepo" data-sheet' in part(html, "line") and 'href="#irepo-row">' in part(html, "line")
+    assert where(html) == "관제소 폴더에서 뜬다 · ~/bb"
+    assert "#irepo" not in part(html, "line") and 'data-v-open="repo"' in part(html, "tail")      # 머리 줄에 「바꾸기」가 없다(이슈 #20621 결정 33)
     assert " disabled" not in part(html, "line") + part(html, "fold")
 
 
 @pytest.mark.parametrize("tag,said", [
-    ("repo:nt", "새것 으로 정해져 있다 · ~/nt 바꾸기 바꾸기 세션 못 띄움 · 폴더 신뢰가 없다"),
-    ("repo:ghost", "등록되지 않은 저장소( ghost )로 정해져 있다 바꾸기 바꾸기 세션 못 띄움 · 등록되지 않은 저장소다")])
+    ("repo:nt", "새것 으로 정해져 있다 · ~/nt 세션 못 띄움 · 폴더 신뢰가 없다"),
+    ("repo:ghost", "등록되지 않은 저장소( ghost )로 정해져 있다 세션 못 띄움 · 등록되지 않은 저장소다")])
 def test_못_띄우면_머리_줄과_접이의_띄우기가_잠긴다(w, tag, said):
     html = detail(issue(w, tag))
-    assert where(html) == said and text(part(html, "fold")).startswith("이 옵션으로 띄우기 " + said)
+    fold = part(html, "fold")
+    assert 'href="#irepo" data-sheet' in fold and 'href="#irepo-row">' in fold          # ⋯ 접이의 「바꾸기」는 남는다
+    assert where(html) == said and text(fold).replace(" 바꾸기 바꾸기", "").startswith("이 옵션으로 띄우기 " + said)
     for name in ("line", "fold"):
         assert len(buttons(part(html, name))) == 1 and " disabled" in buttons(part(html, name))[0]
 
@@ -242,8 +244,8 @@ GUIDE = " 지금 세션에 글을 보내면 옛 폴더에서 이어 간다."
     ("repo:bb", "elsewhere", "지금 세션 ~/elsewhere 다음 세션 관제소 ~/bb" + GUIDE
      + " 새 폴더에서 일하게 하려면 「옵션 바꿔 띄우기」로 새로 띄운다.", False),
     ("repo:bb", "", "지금 세션 폴더를 못 읽었다 다음 세션 관제소 ~/bb", False),
-    ("repo:nt", "nt", "지금 세션 새것 ~/nt 다음 세션 새것 ~/nt 세션 못 띄움 · 폴더 신뢰가 없다 바꾸기 바꾸기", True),
-    ("repo:ghost", "aa", "지금 세션 Alpha ~/aa 다음 세션 ghost 세션 못 띄움 · 등록되지 않은 저장소다" + GUIDE + " 바꾸기 바꾸기", True)])
+    ("repo:nt", "nt", "지금 세션 새것 ~/nt 다음 세션 새것 ~/nt 세션 못 띄움 · 폴더 신뢰가 없다", True),
+    ("repo:ghost", "aa", "지금 세션 Alpha ~/aa 다음 세션 ghost 세션 못 띄움 · 등록되지 않은 저장소다" + GUIDE, True)])
 def test_쉬는_세션이_있으면_지금과_다음을_나란히(w, tmp_path, tag, cwd, said, lock):
     iid = issue(w, tag)
     live(w, iid, tmp_path / cwd if cwd else "")
@@ -278,7 +280,7 @@ def test_세션_목록을_짓는_동안의_머리_줄은_다_지을_때까지_�
     assert " data-refetch=" not in next_view.render_line_fragment("T", iid)[1]
     monkeypatch.setattr(sessionlist, "_assembled", lambda more, now, wait=True: (([], [], 0), sessionlist.PENDING))
     frag = next_view.render_line_fragment("T", iid)[1]
-    assert f' data-refetch="/issues/{iid}/todoline?' in frag and where(frag) == "관제소 폴더에서 뜬다 · ~/bb 바꾸기 바꾸기"
+    assert f' data-refetch="/issues/{iid}/todoline?' in frag and where(frag) == "관제소 폴더에서 뜬다 · ~/bb"
 
 
 def test_끝난_이슈와_조정_이슈의_머리_줄은_그대로다(w):

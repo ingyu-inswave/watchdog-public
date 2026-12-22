@@ -78,7 +78,8 @@ bin = "~/.local/bin/claude"
 # wrapper = "~/bin/subexec-claude-run"
 
 [plugins]
-# 켤 플러그인 이름 목록. 키를 지우면 찾은 것 전부다.
+# 켤 플러그인 이름 목록. 키를 지우면 찾은 것을 켜되 OFF_BY_DEFAULT 파일이 든 것은 뺀다.
+# 그것은 이 목록에 적거나 [plugins.<이름>] enabled = true 로 켠다.
 # enabled = ["webpush"]
 # 핵심 plugins/ 밖의 플러그인 루트 목록(각 항목은 ~ 를 푼다).
 path = []

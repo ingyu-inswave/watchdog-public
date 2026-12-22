@@ -273,34 +273,44 @@ def test_calendar_still_shows_completed_work(conn):
 
 # ── ⑩ 사슬 접기가 보관분을 대표로 끌어온다(운영 검증에서 실측) ────
 
-def test_collapsed_chain_does_not_resurrect_an_archived_member(conn):
+def _reps(conn):
+    """사슬을 접은 목록의 대표 제목 — 흐름·메뉴 숫자가 서는 재료."""
+    return [r["title"] for r in tracker.collapse_chains(conn, tracker.list_issues(conn))]
+
+
+def test_collapsed_chain_does_not_resurrect_an_archived_member(conn, monkeypatch):
     """`collapse_chains` 는 `list_issues` 가 거른 목록을 받는 것이 아니라
     사슬을 **새로 읽는다** — 가만두면 목록에서 뺀 행을 대표로 도로 끌어온다.
     실측(2026-09-21 미리보기): 유일한 미완이 보관분인 사슬이 판정 칸과
     「보관 ~」 알약을 단 채 일반 목록에 섰다. 한 층에서만 참인 가림은
     가린 것이 아니다."""
-    import issues
+    import flow_view
+    import made_view
+    import sessionlist
+    monkeypatch.setattr(sessionlist, "_assembled", lambda *a, **k: (([], [], 0), ""))
+    monkeypatch.setattr(sessionlist, "list_state", lambda stale: "ok")
     root = _mk(conn, title="사슬뿌리")
     tail = _mk(conn, title="사슬말단", parent_id=root)
     tracker.update(conn, root, state="done")
     assert tracker.archive(conn, tail, _day(30))
-    html = issues.render_issues_page("tok")
-    assert "사슬말단" not in html
-    assert "사슬뿌리" not in html      # 사슬 전체가 치워졌다
+    got = _reps(conn)
+    assert "사슬말단" not in got
+    assert "사슬뿌리" not in got      # 사슬 전체가 치워졌다
+    # 작업 목록에도 보관분은 제 행으로 안 선다(닫힌 처음 이슈 아래의 관련 줄은 남는다)
+    work = flow_view.render_page("tok")
+    assert f'data-key="issue-{root}"' in work and f'data-key="issue-{tail}"' not in work
     # 보관함에서는 보인다 — 꺼낼 길이 없으면 되돌릴 수 없는 버림이 된다.
-    assert "사슬말단" in issues.render_issues_page("tok", archived=True)
+    assert "사슬말단" in made_view.render_page({"archived": ["1"]})
 
 
 def test_collapsed_chain_still_shows_its_unarchived_member(conn):
     """음성 대조군 — 미완이 둘인데 하나만 보관했으면 사슬은 남은 쪽으로 선다."""
-    import issues
     root = _mk(conn, title="둘뿌리")
     mid = _mk(conn, title="둘가운데", parent_id=root)
     tail = _mk(conn, title="둘말단", parent_id=root)
     tracker.update(conn, root, state="done")
     assert tracker.archive(conn, tail, _day(30))
-    html = issues.render_issues_page("tok")
-    assert "둘가운데" in html
+    assert "둘가운데" in _reps(conn) and "둘말단" not in _reps(conn)
 
 
 # ── ⑪ 화면 안 숫자 정합(3라운드 리뷰 Important 1) ────────────────

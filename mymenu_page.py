@@ -22,7 +22,7 @@
 「X 묶음」, 공장 이름·「새 묶음」 단서, 셈 「n칸 · 그 밖 내 메뉴 m · 숨김 h」, 묶음 메뉴 ⋯)와 목록 `ul[data-group]` 과 놓을 자리 줄 `.mm-gempty` 를 든다.
 빈 묶음도 머리와 줄로 선다(`ul` 만 숨는다). 지운 묶음은 상자가 없고 뿌리 `data-ggone` 이 든다. 뿌리는 저장된 묶음 이름(`data-gnames`)·지운 묶음·공장 묶음
 (`data-gfactory`, 열쇠 → 이름, 공장 차례)·상자가 없는 저장값(`data-gkeep` — 사이트가 숨긴 묶음의 이름·지움·차례, `data-hide-keep` 과 같은 뜻)·상한
-(`data-group-max`)을 싣는다. 새 묶음 상자는 `<template class="mm-gtpl">`(같은 그리는 함수, `{k}` 열쇠·`{n}` 이름 자리표시자)를 화면 스크립트가 복제한다. `at_default`
+(`data-group-max`)을 싣는다. 팀에 이어진 화면은 지운 공장 묶음의 팀 속성(`data-gteam`, 열쇠 → 속성)도 실어 되살린 상자에 단다. 새 묶음 상자는 `<template class="mm-gtpl">`(같은 그리는 함수, `{k}` 열쇠·`{n}` 이름 자리표시자)를 화면 스크립트가 복제한다. `at_default`
 (「기본 차례로」와 「내 묶음은 쉰다」 알림의 조건)는 묶음 열쇠 차례·이름이 공장 꼴이고 화면 자리가 기본일 때만 참이다.
 
 화면 스크립트 쪽(이슈 #20514): 행 메뉴 「다른 묶음으로」는 같은 팝오버 안에서 둘째 층(`.rmenu.mm-l2on`)으로 갈아 끼우고 Esc 는 한 층씩이다. 빈 묶음은 상자 전체가
@@ -37,6 +37,7 @@ import factory_basket
 import factory_view
 import menu_days
 import mymenu
+import teamnames_view
 import tracker
 import ui
 
@@ -65,6 +66,7 @@ NAME_AUTO = "저절로 · 이슈 뒤"
 NAME_SEC = "조수 단추는 남는다"
 RENAME_MI = "이름 바꾸기"
 UNNAME_MI = "공장 이름으로"
+TNAME_MI = "팀 이름으로"
 AUTO_IN = "내 메뉴 끝에 넣기"
 AUTO_HIDE = "숨기기"
 NOFIRST_TITLE = "첫 단(내 메뉴)에 못 넣는다 — 눌러서 까닭 보기"
@@ -135,18 +137,23 @@ def _days_cell(st, p):
 class _Names:
     """한 장을 그리는 동안의 이름 사정(이슈 #20485) — 행마다 다시 셈하지 않는다. `fac` 공장 이름(경로 → 이름), `tabs` 내 짧은 이름,
     `slots` 하단 탭 칸(서는 내 메뉴 앞 넷), `dup` 겹침 띠에 든 행, `plain` 그 가운데 내 이름이 없는 쪽(「공장 이름 그대로」),
-    `keep` 공장값으로 담기 몫(`_keeping`, 경로 → (구획, 이름 곁 글))."""
+    `keep` 공장값으로 담기 몫(`_keeping`, 경로 → (구획, 이름 곁 글)). `team` 은 팀 사정(`teamnames_view.context`), `own` 은 내 이름(경로 → 이름)이다 —
+    행에 서는 이름은 팀 이름일 수 있다(이슈 #20622)."""
 
-    def __init__(self, fac=None, tabs=None, slots=(), dup=(), plain=(), keep=None):
+    def __init__(self, fac=None, tabs=None, slots=(), dup=(), plain=(), keep=None, team=None, own=None):
         self.fac, self.tabs, self.keep = fac or {}, tabs or {}, keep or {}
         self.slots, self.dup, self.plain = set(slots), set(dup), set(plain)
+        self.team, self.own = team, own or {}
+
+    def seat(self, p):
+        return teamnames_view.seat(self.team, "name", p, self.own.get(p, ""))
 
 
 _NO_NAMES = _Names()
 
 
-def _orig(text):
-    return f'<span class="mm-orig">{ui.esc(text)}</span>'
+def _orig(text, more=""):
+    return f'<span class="mm-orig{more}">{ui.esc(text)}</span>'
 
 
 def _keeping(names, groups):
@@ -190,16 +197,48 @@ def _auto_why(nx, path):
             f"접힌 「도구 모두」 안에서는 수와 경고 표지가 안 보여서다({AUTO_NO[path]})")
 
 
+def _does(locked):
+    """이름 단추의 읽기 이름 끝과 닫는 따옴표 — 잠긴 이름은 칸 대신 까닭 줄을 여닫는다."""
+    return '까닭 보기" aria-expanded="false"' if locked else '이름 바꾸기"'
+
+
+def _name_mi(label, f, s, sec, pre="", word=RENAME_MI):
+    """⋯ 의 이름 구획 — 머리, 「공장 이름 X」, 이름 바꾸기, (팀 이름으로), 공장 이름으로. `f` 는 공장 이름(새 묶음은 빈 글), `s` 는 팀 사정
+    (`teamnames_view.Seat`, 팀 밖이면 None), `sec` 는 공장값 구획, `pre` 는 묶음 머리의 `g` 다. 「~ 이름으로」는 누르면 설 이름을 단다 — 팀 이름이 공장
+    이름과 같으면 「팀 이름으로」 하나만 서고, 잠긴 이름은 바꾸기가 꺼지고 까닭이 선다(이슈 #20622). 팀 값이 있거나 관리자인 행은 이 항목들을
+    늘 그리고 `hidden` 으로 가른다 — 걸고 푼 뒤 화면 스크립트가 바꿔 세운다."""
+    ren = bool(f) and label != f
+    locked, wins = s is not None and s.locked, s is not None and s.wins
+    back = ren and not (wins and s.team == f)                  # 「공장 이름」이 「팀 이름」과 다른 말일 때
+    head = me = why = tname = ""
+    if s is not None:
+        lays = [f"팀 이름 {s.team}"] if wins and not s.admin and s.team != label else []
+        head = " · ".join(lays + [NAME_FAC + f] * back)
+        if s.admin or sec:                                     # 닿는 곳이 다른 구획이 밑에 설 때만 — 공장값 구획이 접혀 있으면 머리도 접힌다
+            me = f'<p class="tm-mh mm-meh"{_hidden(not s.admin and " data-same" in sec[:40])}>{teamnames_view.ME}</p>'
+        if s.row or s.admin:
+            why = f'<span class="mi-why mm-lockwhy"{_hidden(not locked)}>{teamnames_view.LOCKED}</span>'
+            tname = f'<button type="button" class="mi" data-act="{pre}tname"{_hidden(not wins)}>{TNAME_MI}</button>'
+    off = ' aria-disabled="true"' if locked else ""
+    return (f'{me}<span class="mi-head"{_hidden(not (head if s is not None else ren))}>{ui.esc(head or NAME_FAC + f)}</span>'
+            f'<button type="button" class="mi" data-act="{pre}rename"{off}>{word}</button>{why}{tname}'
+            f'<button type="button" class="mi" data-act="{pre}unname"{_hidden(locked or not back)}>{UNNAME_MI}</button>')
+
+
 def _name_parts(p, label, nx, auto):
     """이름 단추 한 개와 행 메뉴 끝 이름 칸(이슈 #20485). 아래 줄(`.mm-orig`)은 지금 자리로 정해지는 것만 서고, 기술지원·조수의 줄은
-    늘 그려 두고 CSS 가 저절로 행·숨긴 화면 카드에서만 보인다 — 화면 스크립트가 행을 옮겨도 줄이 따라간다."""
+    늘 그려 두고 CSS 가 저절로 행·숨긴 화면 카드에서만 보인다 — 화면 스크립트가 행을 옮겨도 줄이 따라간다. 팀 값이 있으면 줄 맨 앞에 표지가 서고
+    (이슈 #20622), 내 이름이 이기는 동안 공장 이름은 ⋯ 가 든다."""
     f = nx.fac.get(p) or label
     ren = label != f
     tab = nx.tabs.get(p, "")
     sec, fb = nx.keep.get(p, ("", ""))
-    subs, aria = [], [label]
-    if ren:
-        subs.append(_orig(NAME_FAC + f))
+    s = nx.seat(p)
+    locked = s is not None and s.locked
+    tm, said = s.mark() if s is not None else ("", "")
+    subs, aria = [tm] * bool(tm), [label] + [said] * bool(tm)
+    if ren and not (tm and s.wins):
+        subs.append(_orig(NAME_FAC + f, " mm-ofac" * bool(tm)))
         aria.append(NAME_FAC + f)
     if fb:                                          # 담았다·올렸다(이슈 #20509) — 단추 안이라 링크 없이 글만
         subs.append(f'<span class="mm-orig mm-fb">{ui.esc(fb)}</span>')
@@ -207,10 +246,10 @@ def _name_parts(p, label, nx, auto):
     if p in nx.slots:
         t = ui.tab_name(p, f)
         if t != label:
-            subs.append(_orig(f"하단 탭 「{t}」"))
+            subs.append(_orig(f"하단 탭 「{t}」", " mm-otab" * bool(tm)))
             aria.append(f"하단 탭에서는 {t}")
-    elif tab:                                       # 결정 20485.23 — 앞 넷 밖으로 밀린 짧은 이름은 남아 있다
-        subs.append(_orig(f"하단 탭에 들면 「{tab}」"))
+    elif tab and not locked:                        # 잠긴 화면의 짧은 이름은 쉰다. 결정 20485.23 — 앞 넷 밖으로 밀린 짧은 이름은 남아 있다
+        subs.append(_orig(f"하단 탭에 들면 「{tab}」", " mm-otab" * bool(tm)))
         aria.append(f"하단 탭에 들면 {tab}")
     if p in AUTO_P:
         subs.append(f'<span class="mm-autol">{_orig(NAME_AUTO)}</span>')
@@ -220,13 +259,10 @@ def _name_parts(p, label, nx, auto):
         subs.append(f'<span class="mm-secn">{_orig(NAME_SEC)}</span>')
     if p in nx.plain:
         subs.append(_orig(NAME_SAME))
-    btn = (f'<button type="button" class="mm-lb" data-act="rename" aria-label="{ui.esc(", ".join(aria))} — 이름 바꾸기" data-nav-main>'
+    btn = (f'<button type="button" class="mm-lb" data-act="rename" aria-label="{ui.esc(", ".join(aria))} — {_does(locked)} data-nav-main>'
            f'<span class="t">{ui.esc(label)}</span><span class="pen">{ui.icon("edit")}</span>'
            f'<span class="sub">{"".join(subs)}</span></button>')
-    mi = (f'<hr><span class="mi-head"{_hidden(not ren)}>{ui.esc(NAME_FAC + f)}</span>'
-          f'<button type="button" class="mi" data-act="rename">{RENAME_MI}</button>'
-          f'<button type="button" class="mi" data-act="unname"{_hidden(not ren)}>{UNNAME_MI}</button>{_keep_mi(sec)}')
-    return f, btn, mi
+    return f, btn, "<hr>" + _name_mi(label, f, s, sec) + (s.section() if s is not None else "") + _keep_mi(sec), s.attrs() if s is not None else ""
 
 
 def _row(p, info, st, home_p="", dflt=None, hid=False, nx=_NO_NAMES, auto=False):
@@ -261,8 +297,8 @@ def _row(p, info, st, home_p="", dflt=None, hid=False, nx=_NO_NAMES, auto=False)
     if off:
         name_btn, name_mi = f'<span class="mm-lb">{lb}</span>', ""
     else:
-        f, name_btn, name_mi = _name_parts(p, label, nx, auto)
-        names = f' data-fl="{ui.esc(f)}"' + names + _keep_attr(nx.keep.get(p, ("", ""))[1])
+        f, name_btn, name_mi, tattrs = _name_parts(p, label, nx, auto)
+        names = f' data-fl="{ui.esc(f)}"' + names + _keep_attr(nx.keep.get(p, ("", ""))[1]) + tattrs
     if nofirst:
         names += ' data-nofirst="1"'
     if auto:
@@ -352,7 +388,7 @@ def _mine_card(saved, by_path, st, home_p="", dflt=None, hide=frozenset(), nx=_N
         if top and p == foot[-1]:
             rows.append(f'<li class="mm-cut mm-cut2" aria-hidden="true">{ui.esc(CUT_TOP)}</li>')
     lst = f'<ol class="mm-list" data-list="mine" aria-label="내 메뉴 — 순서대로"{_hidden(empty)}>{"".join(rows)}</ol>'
-    nav = "·".join(label for _p, label, _i in ui.NAV)
+    nav = "·".join(ui.nav_label(g, label) for g, label, _i in ui.NAV)
     blank = (f'<div class="mm-empty"{_hidden(not empty)}>'
              f'<p data-when="fresh"{_hidden(bool(saved))}>아직 고른 화면이 없다. 메뉴는 기본 모양 그대로다.</p>'
              f'<p data-when="cleared"{_hidden(not saved)}>고른 화면이 없다. 이대로 저장하면 메뉴가 기본 모양으로 돌아간다 — '
@@ -367,10 +403,15 @@ def _mine_card(saved, by_path, st, home_p="", dflt=None, hide=frozenset(), nx=_N
 
 class _Groups:
     """한 장을 그리는 동안의 묶음 사정(이슈 #20514) — `fac` 공장 묶음 열쇠 → 공장 이름(`ui.NAV` 차례), `gone` 지운 공장 묶음(상자가 없는 것),
-    `max` 서는 묶음 상한, `keep` 공장값으로 담기 몫(`_keeping`). 공장 열쇠가 아닌 묶음은 새 묶음이다."""
+    `max` 서는 묶음 상한, `keep` 공장값으로 담기 몫(`_keeping`), `ren` 내가 이름을 고친 공장 묶음, `team`·`own` 은 `_Names` 와 같다(묶음 열쇠 → 이름).
+    공장 열쇠가 아닌 묶음은 새 묶음이고 팀 몫이 없다."""
 
-    def __init__(self, fac=None, gone=(), gmax=mymenu.GROUP_MAX, dup=(), keep=None):
+    def __init__(self, fac=None, gone=(), gmax=mymenu.GROUP_MAX, dup=(), keep=None, ren=(), team=None, own=None):
         self.fac, self.gone, self.max, self.dup, self.keep = fac or {}, list(gone), gmax, set(dup), keep or {}
+        self.ren, self.team, self.own = set(ren), team, own or {}
+
+    def seat(self, g):
+        return teamnames_view.seat(self.team, "group", g, self.own.get(g, "")) if g in self.fac else None
 
 
 _NO_GROUPS = _Groups()
@@ -402,32 +443,35 @@ def _gempty(names, in_mine, in_hid):
     return f"든 화면 {'·'.join(f'「{x}」' for x in names)}{mymenu._iga(last, '은', '는')} {place}에 있다 — {GEMPTY_AWAY}."
 
 
-def _group_box(key, name, fac, fresh, rows, count, why, empty, can_up, can_down, can_del, dup=False, keep=("", "")):
+def _group_box(key, name, fac, fresh, rows, count, why, empty, can_up, can_down, can_del, dup=False, keep=("", ""), seat=None):
     """묶음 상자 하나 — 머리(`.mm-ghead`)와 목록(`ul[data-group]`)과 놓을 자리 줄(`.mm-gempty`). 묶음을 옮기고 지우는 단위다. `key` 는 묶음 열쇠
     (공장 묶음은 `NAV` 경로, 새 묶음은 `+n`), `fac` 는 공장 이름(새 묶음은 빈 글), `rows` 는 행 HTML 몫, `empty` 는 행이 없을 때의 줄 글,
-    `keep` 은 공장값으로 담기 몫 `(⋯ 구획, 이름 곁 글)` 이다.
+    `keep` 은 공장값으로 담기 몫 `(⋯ 구획, 이름 곁 글)`, `seat` 는 팀 사정(`_Groups.seat`)이다. 팀 표지는 이름 단추 밖, 공장 이름 앞에 선다.
     제목 구실(`role=heading`)은 이름 단추를 싼 `.mm-gh` 만 든다 — 머리 전체에 달면 읽는 이름에 셈과 메뉴가 함께 붙는다. 묶음 이름의 읽기 이름은 목록이 든다.
     새 묶음 틀(`<template>`)도 이 함수로 그린다 — `key` 에 `{k}`, `name` 에 `{n}` 을 넘기고 화면 스크립트가 바꿔 끼운다."""
     k, n = ui.esc(key), ui.esc(name)
     ren = bool(fac) and name != fac
     sec, fb = keep
+    locked = seat is not None and seat.locked
+    tm, said = seat.mark() if seat is not None else ("", "")
+    ren = ren and not (tm and seat.wins)
     tag = GNEW_TAG if fresh else " · ".join(t for t in (NAME_FAC + fac if ren else "", fb) if t)
-    aria = f"{n} {GROUP_WORD}" + (f", {NAME_FAC}{ui.esc(fac)}" if ren else "") + (f", {ui.esc(fb)}" if fb else "")
+    ofac = " mm-ofac" if tm and ren and not fb else ""          # 폰에서 접히는 줄 — 담았다는 글이 함께 있으면 안 접는다
+    aria = (f"{n} {GROUP_WORD}" + (f", {ui.esc(said)}" if tm else "") + (f", {NAME_FAC}{ui.esc(fac)}" if ren else "")
+            + (f", {ui.esc(fb)}" if fb else ""))
     title = "도구 모두에 서는 칸" + (" — 그 밖은 이 묶음 화면 가운데 내 메뉴·숨긴 화면 카드에 선 것" if "그 밖" in count else "")
 
     def dis(on):
         return "" if on else ' aria-disabled="true"'
-    menu = (f'<span class="mi-head"{_hidden(not ren)}>{ui.esc(NAME_FAC + fac)}</span>'
-            f'<button type="button" class="mi" data-act="grename">{GROUP_MI[0][1]}</button>'
-            f'<button type="button" class="mi" data-act="gunname"{_hidden(not ren)}>{GROUP_MI[1][1]}</button><hr>'
+    menu = (f'{_name_mi(name, fac, seat, sec, "g", GROUP_MI[0][1])}<hr>'
             f'<button type="button" class="mi" data-act="gup"{dis(can_up)}>{GROUP_MI[2][1]}</button>'
             f'<button type="button" class="mi" data-act="gdown"{dis(can_down)}>{GROUP_MI[3][1]}</button><hr>'
             f'<button type="button" class="mi" data-act="gdel"{dis(can_del)}>{GROUP_MI[4][1]}</button>'
-            f'<span class="mi-why">{ui.esc(why)}</span>{_keep_mi(sec)}')
-    head = (f'<div class="mm-ghead{" mm-dup" if dup else ""}" data-g="{k}"{_keep_attr(fb)} data-nav-item><span class="mm-gnm"><span class="mm-gh" role="heading" aria-level="3">'
-            f'<button type="button" class="mm-lb" data-act="grename" aria-label="{aria} — 이름 바꾸기" data-nav-main>'
+            f'<span class="mi-why">{ui.esc(why)}</span>{seat.section() if seat is not None else ""}{_keep_mi(sec)}')
+    head = (f'<div class="mm-ghead{" mm-dup" if dup else ""}" data-g="{k}"{_keep_attr(fb)}{seat.attrs() if seat is not None else ""} data-nav-item><span class="mm-gnm"><span class="mm-gh" role="heading" aria-level="3">'
+            f'<button type="button" class="mm-lb" data-act="grename" aria-label="{aria} — {_does(locked)} data-nav-main>'
             f'<span class="t">{n}</span><span class="gsx">{GROUP_WORD}</span><span class="pen">{ui.icon("edit")}</span></button></span>'
-            f'<span class="mm-orig mm-gtag"{_hidden(not tag)}>{ui.esc(tag)}</span></span>'
+            f'{tm}<span class="mm-orig mm-gtag{ofac}"{_hidden(not tag)}>{ui.esc(tag)}</span></span>'
             f'<span class="badge mm-gbt" title="{title}">{ui.esc(count)}</span>'
             f'<details class="rowmenu"><summary aria-label="{n} {GROUP_WORD} 메뉴"{ui.tip("묶음 이름·차례·지우기")}>{ui.icon("more_horiz")}</summary>'
             f'<div class="rmenu">{menu}</div></details></div>')
@@ -457,9 +501,9 @@ def _rest_card(saved, groups, st, hide=frozenset(), dflt=None, at_default=True, 
             "".join(_row(p, info, st, dflt=dflt.get(p), nx=nx) for p, info in rest),
             _gcount(len(rest), len(mine), len(hid)), _gwhy([lb for _p, lb in every], dest),
             _gempty([lb for p, lb in every], bool(mine), bool(hid)), at > 0, at < len(groups) - 1, dest is not None,
-            gpath in gx.dup, gx.keep.get(gpath, ("", ""))))
+            gpath in gx.dup, gx.keep.get(gpath, ("", "")), gx.seat(gpath)))
     n_new = sum(1 for g, *_ in groups if g not in gx.fac)
-    n_ren = sum(1 for g, lb, *_ in groups if g in gx.fac and lb != gx.fac[g])
+    n_ren = len(gx.ren)
     loss = [f"{w} {c}" for w, c in ((LOSS_NEW, n_new), (LOSS_REN, n_ren), (LOSS_GONE, len(gx.gone))) if c]
     full = len(groups) >= gx.max
     gadd_off = ' aria-disabled="true"' if full else ""
@@ -488,11 +532,14 @@ def _hidden_card(saved, groups, st, hide, dflt, nx=_NO_NAMES):
             + "".join(_row(p, info, st, dflt=dflt.get(p), hid=True, nx=nx) for p, info in rows) + "</ul></div>")
 
 
-def _clash_bands(name, tab, saved):
+def _clash_bands(name, tab, saved, team):
     """저장한 뒤에 생긴 겹침(판단 60) — 업데이트·다시 켠 플러그인·사이트가 되살린 화면으로 내 이름이 다른 화면 이름과 같아졌다.
-    `(띠 HTML, 겹친 행, 내 이름이 없는 쪽 행)`. 같은 두 화면의 같은 글은 띠 하나다."""
+    `(띠 HTML, 겹친 행, 내 이름이 없는 쪽 행)`. 같은 두 화면의 같은 글은 띠 하나다.
+    `name`·`tab` 은 내 이름, `team` 은 화면의 팀 행이다. 상대가 팀 이름이면 저장을 막지 않아 여기 없다(`_team_mine`, 이슈 #20622)."""
     bands, dup, plain, seen = [], set(), set(), set()
-    for v, p, q in mymenu.clashes(name, tab, saved):
+    for v, p, q in mymenu.clashes(name, tab, saved, team):
+        if q and mymenu._from_team((v, p, q), name, team):
+            continue
         key = (v.casefold(), frozenset((p, q)))
         if key in seen:
             continue
@@ -505,7 +552,7 @@ def _clash_bands(name, tab, saved):
             dup.add(q)
             k = v.casefold()
             both = name.get(q, "").casefold() == k or tab.get(q, "").casefold() == k
-            if not name.get(q):
+            if not name.get(q) and q not in team:
                 plain.add(q)
             text = head + ("두 화면에 있다 — 둘 다 내가 지은 이름이다. 한쪽 이름을 바꿔야 저장된다" if both else
                            "두 화면에 있다 — 하나는 내가 지은 이름, 하나는 공장 이름이다. 한쪽 이름을 바꿔야 저장된다")
@@ -513,15 +560,27 @@ def _clash_bands(name, tab, saved):
     return "".join(bands), dup, plain
 
 
-def _group_bands(tshell, name):
+def _team_mine(name, tab, saved, tools, held):
+    """팀 이름과 내가 지은 이름의 겹침 `[(글, 팀 쪽, 내 쪽)]` — 화면끼리 먼저, 묶음이 든 것이 뒤다. 판정은 저장 검사와 같은 함수다."""
+    out = [(v, ("name", q), ("name", p)) for v, p, q in mymenu.clashes(name, tab, saved, held["name"])
+           if q and mymenu._from_team((v, p, q), name, held["name"])]
+    for c in mymenu._tools_clashes(tools, name, held):
+        sides = mymenu._tools_team_side(c, tools[2], name, held)
+        if sides:
+            out.append((c[0], *sides))
+    return out
+
+
+def _group_bands(tools, name, held):
     """저장한 뒤에 생긴 묶음 이름 겹침 띠(수정 파도 4) — 내가 지은 묶음 이름이 서는 다른 묶음이나 화면 이름과 같다(업데이트가 같은 이름의
     화면을 더했다). `(띠 HTML, 겹친 묶음 열쇠 모음)`. 화면 이름 겹침(`_clash_bands`)과 달리 저장을 막지 않는다(승인 계획 1절) — 그래서 따로 센
-    표지 `data-gclash`(겹침 하나의 `clashId`)를 달아 화면 스크립트의 「막는 띠」 걷기와 섞이지 않게 한다. 한 겹침은 띠 하나(두 묶음은 한 띠)."""
-    groups = [(g, lb, fac) for g, lb, _ic, fac in
-              ui.standing_groups([g for g, _ps in tshell["order"]], tshell.get("names", {}), tshell.get("gone", []))]
-    screens = {p: name.get(p) or fac for p, fac in ui.factory_names().items()}
+    표지 `data-gclash`(겹침 하나의 `clashId`)를 달아 화면 스크립트의 「막는 띠」 걷기와 섞이지 않게 한다. 한 겹침은 띠 하나(두 묶음은 한 띠).
+    `tools` 는 `(차례, 숨김, 내 묶음 이름, 지운 묶음)`, `name` 은 내 화면 이름, `held` 는 팀 행이고 팀 이름이 든 겹침은 뺀다(`_team_mine`)."""
     bands, dup, seen = [], set(), set()
-    for v, key, kind, other in mymenu.group_clashes(groups, screens):
+    for c in mymenu._tools_clashes(tools, name, held):
+        if mymenu._tools_team_side(c, tools[2], name, held):
+            continue
+        v, key, kind, other = c
         dup.add(key)
         if kind == "group":
             dup.add(other)
@@ -567,6 +626,14 @@ def _toast(query):
     return ""
 
 
+def _swap(shown, held, part):
+    """듣는 이름 캐시(`shown`) → 내 이름. 팀 행이 있는 칸만 저장된 내 이름(`held` 의 `part`)으로 바꾼다 — 팀 이름이 저장 몸에 새면 다음 저장이 그것을 내
+    이름으로 담는다."""
+    out = {k: v for k, v in shown.items() if k not in held}
+    out.update({k: row[part] for k, row in held.items() if row[part]})
+    return dict(sorted(out.items()))
+
+
 def render_page(token, query, log_path):
     """고치기 화면 한 장. `query` 는 `parse_qs` 꼴. 팀 모드에서는 부르지 않는다(콘솔이 404 로 가른다)."""
     st = menu_days.state(log_path)
@@ -592,39 +659,58 @@ def render_page(token, query, log_path):
     fac = {g: lb for g, lb, _ic in ui.NAV}
     tshell = ui.tools_shell()
     boxes = {g for g, *_ in flat}
+    # 이름은 두 벌이다(이슈 #20622) — 행과 머리에 서는 것은 듣는 이름(`ui` 캐시)이고, 저장 몸과 「내가 고친 꼴인가」는 내 이름으로 잰다
+    held, tn, shell = mymenu.team_seats(), teamnames_view.context(), ui.names_shell()
+    own = {"name": _swap(shell["name"], held["name"], "own"), "tab": _swap(shell["tab"], held["name"], "tab")}
+    gown = _swap(tshell.get("names", {}), held["group"], "own")
+
+    def renamed(g, lb):
+        """내가 이름을 고친 묶음인가 — 잠겨 쉬는 내 이름은 아니고, 팀 기본값 대신 고른 공장 이름은 그렇다(지우면 팀 이름이 선다)."""
+        row = held["group"].get(g)
+        return lb != fac.get(g) if row is None else row["mode"] != "lock" and bool(row["own"])
+    ren = {g for g, lb, *_ in flat if g in fac and renamed(g, lb)}
     at_default = (all(by_path[p][2] == g and by_path[p][4] == i for p, (g, i) in dflt.items() if p in by_path)
-                  and [g for g, *_ in flat] == [g for g, *_ in base] and all(lb == fac.get(g) for g, lb, *_ in flat))
+                  and [g for g, *_ in flat] == [g for g, *_ in base] and not ren and boxes <= set(fac))
     # 상자가 없는 저장값 — 사이트가 숨긴·모르는 묶음의 이름·지움·차례 칸은 다음 저장이 떨어뜨리지 않게 뿌리에 싣는다(`data-hide-keep` 과 같은 뜻).
     # 지운 공장 묶음(`NAV` 에 있고 상자가 없는 것)은 따로 `data-ggone` 이 든다 — 화면이 새로 지운 것과 함께 보낸다
     gone = [g for g in tshell.get("gone", []) if g in fac and g not in boxes]
     gkeep = {"order": [[g, [p for p in ps if p not in by_path]] for g, ps in tshell["order"] if g not in boxes],
-             "names": {g: v for g, v in tshell.get("names", {}).items() if g not in boxes},
+             "names": {g: v for g, v in gown.items() if g not in boxes},
              "gone": [g for g in tshell.get("gone", []) if g not in fac]}
-    gbands, gdup = _group_bands(tshell, ui.names_shell()["name"])
+    tools = (tshell["order"], [], gown, tshell.get("gone", []))
+    gbands, gdup = _group_bands(tools, own["name"], held)
+    tbands, tdup = teamnames_view.bands(tn, _team_mine(own["name"], own["tab"], saved, tools, held),
+                                        {("name", p) for p in by_path} | {("group", g) for g in boxes})
     keep_n, keep_g = _keeping(by_path, [g for g, *_ in flat])
-    gx = _Groups(fac, gone, dup=gdup, keep=keep_g)
+    gx = _Groups(fac, gone, dup=gdup | {k for kind, k in tdup if kind == "group"}, keep=keep_g, ren=ren, team=tn, own=gown)
     # 메뉴 이름(이슈 #20485) — 저장값·하단 탭 칸·저장 뒤 생긴 겹침, 저절로 선 대화·기술지원(판단 63)
-    shell = ui.names_shell()
-    bands, dup, plain = _clash_bands(shell["name"], shell["tab"], saved)
-    nx = _Names(ui.factory_names(), shell["tab"], [p for p in saved if p in by_path][:TAB_SLOTS], dup, plain, keep_n)
+    bands, dup, plain = _clash_bands(own["name"], own["tab"], saved, held["name"])
+    nx = _Names(ui.factory_names(), own["tab"], [p for p in saved if p in by_path][:TAB_SLOTS],
+                dup | {k for kind, k in tdup if kind == "name"}, plain, keep_n, tn, own["name"])
     auto = tuple(pair[1] for pair in ui.AUTO_ROWS if ui.field_auto(saved, saved, hide, pair) and pair[1] in by_path)
-    root = (f'<section class="mm" data-state="{ui.esc(st["state"])}" '
+    team = "" if tn is None else 'data-team="1" ' + 'data-team-admin="1" ' * tn["admin"]
+    # 지운 공장 묶음은 상자가 없어 팀 속성을 실을 머리가 없다 — 「기본 차례로」가 되살릴 때 달게 뿌리에 싣는다(팀에 이어진 화면만)
+    gteam = f'data-gteam="{ui.esc(_j({g: gx.seat(g).data() for g in gone}))}" ' if tn is not None and gone else ""
+    root = (f'<section class="mm" {team}data-state="{ui.esc(st["state"])}" '
             f'data-saved="{ui.esc(json.dumps(saved, ensure_ascii=False))}" data-home="{ui.esc(home_p)}" '
             f'data-sug-min="{SUGGEST_MIN}" data-hide-keep="{ui.esc(json.dumps(keep, ensure_ascii=False))}" '
             f'data-days-url="{ui.base()}{DAYS_PATH}" '
-            f'data-names="{ui.esc(json.dumps(shell, ensure_ascii=False))}" '
+            f'data-names="{ui.esc(json.dumps(own, ensure_ascii=False))}" '
             f'data-auto-after="{ui.esc(ui.FIELD_AFTER[0])}" data-auto-p="{ui.esc(" ".join(AUTO_P))}" '
             f'data-name-max="{mymenu.NAME_MAX}" data-tab-max="{mymenu.TAB_MAX}" data-sec-p="{ui.esc(ui.SECRETARY_PATH)}" '
-            f'data-group-max="{mymenu.GROUP_MAX}" data-gnames="{ui.esc(_j({g: v for g, v in tshell.get("names", {}).items() if g in boxes}))}" '
-            f'data-ggone="{ui.esc(_j(gone))}" data-gfactory="{ui.esc(_j(fac))}" data-gkeep="{ui.esc(_j(gkeep))}">')
+            f'data-group-max="{mymenu.GROUP_MAX}" data-gnames="{ui.esc(_j({g: v for g, v in gown.items() if g in boxes}))}" '
+            f'{gteam}data-ggone="{ui.esc(_j(gone))}" data-gfactory="{ui.esc(_j(fac))}" data-gkeep="{ui.esc(_j(gkeep))}">')
     # 공장값으로 담기의 꾸밈과 스크립트는 그 구획이 선 화면에만 싣는다 — 발행하지 않는 관제소의 화면은 이 몫이 생기기 전과 같다
     fcss, fjs = (f"<style>{ui.FACTORY_CSS}</style>", f"<script>{ui.FACTORY_JS}</script>") if keep_n or keep_g else ("", "")
-    body = (f'<style>{ui.MYMENU_CSS}</style>{fcss}' + root
+    # 이름을 팀에 거는 판과 스크립트(이슈 #20622)는 팀 관리자 화면에만 — 팀원 화면과 팀 밖 화면은 전과 같다
+    pcss, pjs = ((f"<style>{ui.TEAMPANEL_CSS}</style>", f"<script>{ui.TEAMPANEL_JS}</script><script>{ui.TEAMNAMES_JS}</script>")
+                 if tn is not None and tn["admin"] else ("", ""))
+    body = (f'<style>{ui.MYMENU_CSS}</style>{pcss}{fcss}' + root
             + f'<div class="crumbs"><a href="{ui.base()}/settings">{ui.esc(ui.screen_name("/settings", "설정"))}</a></div>'
             f'<p class="mm-lead">{LEAD_NAMES}<span class="mm-long">{LEAD_LONG}</span>{LEAD_SHORT}</p>'
             f'<noscript><p class="mm-nojs">{NOSCRIPT}</p></noscript>'
             + _period(st)
-            + bands + gbands
+            + bands + gbands + tbands
             + _mine_card(saved, by_path, st, home_p, dflt, hide, nx, auto, at_default)
             + _rest_card(saved, flat, st, hide, dflt, at_default, nx, auto, gx)
             + _hidden_card(saved, flat, st, hide, dflt, nx)
@@ -633,8 +719,8 @@ def render_page(token, query, log_path):
             + '<div class="mm-meas" aria-hidden="true"><span data-k="sheet"></span><span data-k="rail"></span></div>'
             + "</section>" + _toast(query)
             # 행 메뉴 스크립트가 먼저 — 화면 스크립트가 그 `window._reorder.sync` 고리를 심는다(토스트 뒤라 토스트도 집는다)
-            # 공장값 스크립트는 맨 뒤 — `window.wdMyMenu`(이름 다시 그리기)를 화면 스크립트가 먼저 낸다
-            + f"<script>{ui.ROWMENU_JS}</script><script>{ui.MYMENU_JS}</script>{fjs}")
+            # 팀 이름·공장값 스크립트는 그 뒤 — `window.wdMyMenu`(이름 다시 그리기)를 화면 스크립트가 먼저 낸다
+            + f"<script>{ui.ROWMENU_JS}</script><script>{ui.MYMENU_JS}</script>{pjs}{fjs}")
     return ui.page("내 메뉴", body, active=PATH if ui.folded() else "/settings")
 
 
@@ -644,7 +730,8 @@ def handle_save(form):
     `home` 은 첫 화면 한 칸(빈 값은 고르지 않음, 이슈 #20010). `tools` 는 「도구 모두」 차례와 숨김 JSON 한 칸(이슈 #20252) — 칸이 없으면
     그대로, 빈 글이면 행을 지워 기본 차례로, 깨진 JSON 은 400. `names` 는 메뉴 이름 JSON 한 칸(이슈 #20485, `{"name", "tab"}`) — 같은 규칙이고
     깨진 JSON 은 400 「이름 꼴이 깨졌다」. 두 탭이 이름을 따로 고치면 나중 저장이 이긴다(결정 20485.24).
-    저장 규칙은 `mymenu.save` 가 쥔다: 거절은 `ValueError`(400 + 이유 한 줄), DB 오류는 500 「DB 오류」."""
+    저장 규칙은 `mymenu.save` 가 쥔다: 거절은 `ValueError`(400 + 이유 한 줄), DB 오류는 500 「DB 오류」.
+    다 썼으면 `"ok"`, 팀이 잠가 안 쓴 이름이 있으면 200 에 `{"skipped": [[갈래, 열쇠, 적은 글]…]}`(이슈 #20622)."""
     p = list(form.get("p") or [])
     n = (form.get("n") or [""])[0]
     home = (form.get("home") or [None])[0]      # 첫 화면(이슈 #20010) — 칸이 없으면 None(지금 첫 화면을 남는 대로 둔다)
@@ -671,17 +758,18 @@ def handle_save(form):
     # 길이 상한 먼저 — 4300 자리를 넘는 숫자 글은 int() 가 ValueError 를 낸다(try 밖이라 500)
     if not n.isascii() or not n.isdigit() or len(n) > 6 or int(n) != len(p):
         return 400, "목록 수가 맞지 않는다"
+    skipped = []
     try:
         conn = tracker.connect()
         try:
-            mymenu.save(conn, p, home, tools, names)
+            mymenu.save(conn, p, home, tools, names, skipped)
         finally:
             conn.close()
     except ValueError as e:
         return 400, str(e)
     except sqlite3.Error:
         return 500, "DB 오류"
-    return 200, "ok"
+    return 200, json.dumps({"skipped": skipped}, ensure_ascii=False) if skipped else "ok"
 
 
 def days_json(log_path):

@@ -331,10 +331,10 @@ def test_auto_launch_folds_an_out_of_list_model_instead_of_raising():
     호출 한 번이 그물 하나보다 크다. 재는 것은 "가드가 effort 앞에 서 있나"다."""
     import inspect, issues
     src = inspect.getsource(issues._auto_launch)
-    assert "if model not in SESSION_MODELS:" in src, \
+    assert 'if not _launch_ok("model", model, conn):' in src, \
         "_auto_launch 가 model 을 허용목록으로 안 접는다"
-    assert (src.index("if model not in SESSION_MODELS:")
-            < src.index("if effort not in SESSION_EFFORTS:")), \
+    assert (src.index('if not _launch_ok("model", model, conn):')
+            < src.index('if not _launch_ok("effort", effort, conn):')), \
         "model 가드가 effort 가드와 같은 자리(둘 다 build_argv 앞)에 서야 한다"
     assert issues.SESSION_MODELS is cr_defaults_models(), "목록 원천이 갈렸다"
 

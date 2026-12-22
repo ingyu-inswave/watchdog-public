@@ -10,11 +10,14 @@
       이름은 폰이 준 글이라 믿지 않는다 — `textContent` 로만 넣고 여덟 자를 넘으면 자른다. 이름표는 누르는 것이 아니다(자리는 아래 「이름표 자리」가 잰다 — 두 글자 폭도 안 남으면 감춘다). `many` 가 참이 아니면
       (없거나 거짓이거나 판 1 앱이면) 둘 다 `hidden` 그대로다. 문서가 뒤로 가기 캐시에서 살아나거나(`pageshow`) 앱이 이미 뜬 문서의 값을 갈아 끼우고
       맨 위 창에 `wdnative` 이벤트를 쏘면 값을 다시 읽어 맞춘다. 앱이 `pageshow` 를 흉내 내지 않는 까닭은 다른 화면의 `pageshow` 듣개(열린 예약 창 닫기 등)까지 깨우기 때문이다.
+   ④ 녹음을 쓰는 앱(`wdNative.rec === true`, 판 4)이면 빠른 액션의 「폰 녹음」 칸(`[data-app-rec]`, 「앱 설정」 앞)을 세워 누르면 `{wd:1, name:"rec"}` 를 보내고, 메뉴·검색·하단 탭의
+      `/app/rec` 링크 누름도 같은 말로 바꾼다. 검색 결과처럼 화면 스크립트가 그 주소로 옮기려는 자리는
+      `window.wdAppRec(href)` 를 먼저 묻는다(web/searchwin.js `go`) — 말했으면 참이고 옮기지 않아 녹음 화면에서 돌아오면 보던 화면이다. 앱인데 `rec` 가 참이 아니면 문서 뿌리에 `wd-norec` 를 달아 그 링크를 모두 감춘다(CSS). 브라우저는 아무것도 안 바꾼다.
    맨 위 문서는 셋이다 — 보통 화면(셸 번들), 폰 단계 껍데기(`stageshell`)와 데스크톱 셸(`desk`)은 이 파일을 따로 싣는다. 껍데기의 빠른 액션은
    칸(iframe) 문서가 그리므로, 칸 문서도 맨 위 창의 `wdNative` 와 다리를 쓴다. 맨 위가 다른 출처면 읽을 때 던지고, 그때는 앱이 아닌 것으로 본다.
    칸이 아직 안 그려졌거나 앱이 주입을 늦게 하면 문서가 다 읽힌 뒤에 한 번 더 본다. */
 (function(){
-  var T=window.top,cell=null,cons=null,nameEl=null;
+  var T=window.top,cell=null,cons=null,rec=null,nameEl=null;
   function app(){try{var n=T.wdNative;return !!n&&n.v===1;}catch(e){return false;}}
   function bridge(){try{var r=T.ReactNativeWebView;return r&&r.postMessage?r:null;}catch(e){return null;}}
   function post(o){
@@ -38,6 +41,46 @@
       },function(){post({name:'code',error:'net'});});
   }
   function many(){try{return T.wdNative.many===true;}catch(e){return false;}}
+  function records(){try{return T.wdNative.rec===true;}catch(e){return false;}}
+  /* 「폰 녹음」 칸과 메뉴 링크를 지금 값에 맞춘다. `inApp` 은 관제소 앱 안인가 */
+  function recording(inApp){
+    var yes=inApp&&records(),root=document.documentElement;
+    if(root&&root.classList)root.classList.toggle('wd-norec',inApp&&!yes);
+    if(rec)rec.hidden=!yes;
+    else if(yes&&(rec=document.querySelector('[data-app-rec]')))arm(rec,'rec');
+  }
+  /* 메뉴·검색·하단 탭의 `/app/rec` 링크. 앱은 이 주소를 가로채지만 폰 단계 껍데기·데스크톱 셸은 링크를 칸(iframe)에 싣고 그 이동은 앱이 못 잡을 수
+     있어, 누름을 여기서 먼저 받는다. 누름은 두 번 듣는다.
+     ① window capture(`claimRec`) — 링크의 이동을 막고 누름에 표 `wdRec` 를 단다. 껍데기의 하단 탭(문서 capture, web/stage.js `onNavClick`)은 표를 보고 비켜선다.
+     ② window bubble(`tapRec`) — 여기까지 온 누름만 녹음 화면을 연다. 손짓이 삼킨 누름(고르개·시트·가장자리 끌기)은 전파가 끊겨 안 온다.
+     길게 눌렀다 뗀 것은 누름이 아니다(`held` — 이동만 막는다). 이미 막혔거나 가운데·보조 글쇠 누름은 건드리지 않는다. */
+  var down=null;
+  function isRec(href){return href===(window.WD_BASE||'')+'/app/rec';}
+  function recLink(e){
+    var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;
+    return a&&isRec(a.getAttribute('href'))?a:null;
+  }
+  function pressRec(e){var a=recLink(e);down=a?{a:a,at:Date.now()}:null;}
+  function claimRec(e){
+    var a=recLink(e),d=down,k=window.esqFeel&&window.esqFeel.K;
+    down=null;
+    if(!a||e.defaultPrevented||e.button>0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||!app()||!records()||!bridge())return;
+    e.preventDefault();
+    e.wdRec=d&&d.a===a&&e.detail!==0&&Date.now()-d.at>=((k&&k.hold)||500)?'held':'tap';      // detail 0 은 자판 누름이다
+  }
+  function tapRec(e){if(e.wdRec==='tap')openRec();}
+  function openRec(){
+    post({name:'rec'});
+    var s=window.esqSheet,m=document.getElementById&&document.getElementById('mtog');      // 녹음 화면에서 돌아오면 메뉴가 닫혀 있어야 한다
+    if(s&&s.isOpen&&s.isOpen())s.close();
+    if(m)m.checked=false;
+  }
+  /* 화면 스크립트가 옮기려는 주소가 녹음 화면이면 앱에 말하고 참 — 부른 쪽은 옮기지 않는다. 값은 부를 때 읽는다 */
+  function takeRec(href){
+    if(!isRec(href)||!app()||!records()||!bridge())return false;
+    openRec();
+    return true;
+  }
   function label(){
     var n=T.wdNative,t=n&&typeof n.name==='string'?n.name.trim():'',a;
     if(!t)t=(nameEl.getAttribute('data-app-host')||'').trim();
@@ -193,9 +236,13 @@
     if(cons)cons.hidden=true;
   }
   function start(){
-    if(!app()){off();return;}
+    if(!app()){recording(false);off();return;}
     if(T===window)window.wdAppLink=link;
-    if(!paged){paged=true;window.addEventListener('pageshow',start);}      // 뒤로 가기 캐시(bfcache)에서 살아난 문서는 앱이 심은 값이 바뀌었을 수 있다
+    window.wdAppRec=takeRec;      // 검색 창은 칸(iframe) 문서에서도 돈다
+    if(!paged){paged=true;
+      window.addEventListener('pageshow',start);      // 뒤로 가기 캐시(bfcache)에서 살아난 문서는 앱이 심은 값이 바뀌었을 수 있다
+      window.addEventListener('pointerdown',pressRec,true);window.addEventListener('click',claimRec,true);window.addEventListener('click',tapRec);}
+    recording(true);
     if(!cell&&(cell=document.querySelector('[data-app-settings]')))arm(cell,'settings');
     on=many();
     if(!on){off();return;}

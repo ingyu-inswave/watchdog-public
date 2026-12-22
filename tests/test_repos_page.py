@@ -127,9 +127,9 @@ def test_등록_정보의_주소_칸은_GitHub_일_때만_GitHub_다():
 
 def test_판_차례_정상():
     html = info(repos_page.row_html(judged(), "tok", now=NOW))
-    order(html, "10:35 점검한 결과", "점검 다시", "세션을 띄워 일을 맡길 수 있다", "열린 이슈 4건 보기", "이 저장소에 새 이슈 맡기기",
+    order(html, "10:35 점검한 결과", "점검 다시", "세션을 띄워 일을 맡길 수 있다", "이 저장소의 이슈 보기", "이 저장소에 새 이슈 맡기기",
           "게이트·내보내기·시점 보기", "되는 일", "~/aa 에서 뜬다", "사람 없이 도는 일 2", "bin/t --all", "등록 정보", "own/aa")
-    assert 'href="/issues?view=list&amp;tag=repo:aa"' in html
+    assert 'href="/issues?t=work&amp;repo=aa"' in html
     assert 'href="/merge#lane-aa"' in html and 'href="/code/aa"' in html
     assert html.count("<details") == 2 and not re.search(r"<details[^>]* open", html)     # 둘 다 접혀 있다
     assert "정상 · 커밋 e74764f<" in html and "개인 저장소" in html and "<dt>프로젝트 기본</dt><dd>없음</dd>" in html
@@ -141,7 +141,7 @@ def test_판_차례_손볼_것이_있으면_상태_줄이_없다():
         fix("fix", "머지가 막혔다", raw="schema 밖 키: a<b", go=("배치 화면 열기", "/batch")),
         fix("wait", "기다리면 된다")])
     html = info(repos_page.row_html(j, "tok", now=NOW))
-    order(html, "점검한 결과", "세션을 못 띄운다", "cd ~/aa &amp;&amp; claude", "머지가 막혔다", "기다리면 된다", "열린 이슈 4건 보기",
+    order(html, "점검한 결과", "세션을 못 띄운다", "cd ~/aa &amp;&amp; claude", "머지가 막혔다", "기다리면 된다", "이 저장소의 이슈 보기",
           "되는 일")
     assert 'class="rs-st"' not in html and "세션을 띄워 일을 맡길 수 있다" not in html
     assert re.findall(r'class="rs-fix rs-f-(\w+)"', html) == ["bad", "fix", "wait"]
@@ -187,7 +187,7 @@ def test_등록_정보의_갈래():
 
 
 def test_열린_이슈가_없으면_그_줄도_없다():
-    assert "열린 이슈" not in repos_page.row_html(judged(open_issues=0), "t", now=NOW)
+    assert "이 저장소의 이슈 보기" not in repos_page.row_html(judged(open_issues=0), "t", now=NOW)
 
 
 def test_이름과_명령을_이스케이프한다():
@@ -376,7 +376,7 @@ def test_사외_접두에서_링크가_접두를_단다(world):
         b = body(repos_page.render_page("tok"))
     finally:
         config.set_request_base(None)
-    assert 'action="/wd/c/abc/repos/check"' in b and 'href="/wd/c/abc/issues?view=list&amp;tag=repo:aa"' in b
+    assert 'action="/wd/c/abc/repos/check"' in b and 'href="/wd/c/abc/issues?t=work&amp;repo=aa"' in b
     assert 'href="/wd/c/abc/merge#lane-aa"' in b and 'href="/wd/c/abc/code/aa"' in b
     assert [u for u in re.findall(r'(?:href|action)="(/[^"]*)"', b) if not u.startswith("/wd/c/abc/")] == []
 

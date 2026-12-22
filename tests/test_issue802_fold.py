@@ -1,4 +1,4 @@
-"""이슈 화면 세로 길이(이슈 #802) — 상세는 최근 것만 펴고, 태그 줄은 한 줄, 목록은 대기 상위 20건.
+"""이슈 화면 세로 길이(이슈 #802) — 상세는 최근 것만 펴고, 태그 줄은 한 줄.
 
 접은 것은 지운 것이 아니다 — 펼치면 종전과 같은 행이 나와야 한다. 그래서 단언은 둘씩이다:
 ① 기본 화면에서 접이 밖에 무엇이 남나 ② 접이 안에 나머지가 전부 있나."""
@@ -13,9 +13,7 @@ import sessionchat
 import sessionchat_data as sd
 import tracker
 import transcript_data as td
-import ui
 import verdict
-from helpers import css_rule as _rule
 
 
 def _mk(title="제목"):
@@ -46,39 +44,30 @@ def _with_logs(n, text=lambda i: f"자유 문장 {i}"):
 
 def _split_log_card(html):
     """시간순 기록(이슈 #1081) → (펴진 것, 접이 안). 접이가 없으면 (전부, "")."""
-    tl = html[html.index('<div class="tl"'):html.index('<div class="composer"')]
-    head, _sep, rest = tl.partition('<details class="tlmore"')
+    at = html.index('<div class="tl"')
+    tl = html[at:html.index('</section>', at)]
+    head, _sep, rest = tl.partition('<details class="ifo tlmore"')
     mid, _sep, tail = rest.partition("</details><!--/tlmore-->")
     assert _log_ids(tail) == []
     return head, mid
 
 
-# ── 기록: 새것 셋 · 접이(이슈 #2309 가 처음 3 · 최근 12 를 바꿨다) ──────
+# ── 기록: 접이(폭마다 펴는 수는 tests/test_timeline.py, 이슈 #20621) ──────
 
-def test_log_keeps_the_newest_three_and_folds_the_rest():
-    """사건 21건(등록 1 + 로그 20) — 새것 셋이 펴져 있고 나머지 18은 접이 안에 새것부터 다 있다."""
+def test_log_folds_the_rest_and_keeps_every_row():
+    """사건 21건(등록 1 + 로그 20) — 새것 열넷이 접이 밖에 있고 나머지 7은 접이 안에 새것부터 다 있다."""
     iid, ids = _with_logs(20)
     head, mid = _split_log_card(_html(iid))
-    assert _log_ids(head) == ids[:-4:-1]
-    assert _log_ids(mid) == ids[-4::-1]                 # 펼치면 나머지 전부
-    assert "이전 기록 18건" in mid
-
-
-def test_log_does_not_fold_a_single_row():
-    """접힐 것이 한 건이면 요약 줄 하나로 바꿔 봐야 줄지 않는다."""
-    iid, ids = _with_logs(3)                            # 사건 4 — 접지 않는다
-    head, mid = _split_log_card(_html(iid))
-    assert mid == "" and len(_log_ids(head)) == 3
-    iid, _ = _with_logs(4)
-    assert "이전 기록 2건" in _html(iid)
+    assert _log_ids(head) == ids[:-15:-1]
+    assert _log_ids(mid) == ids[-15::-1]                # 펼치면 나머지 전부
 
 
 def test_editlog_in_the_fold_opens_it():
-    """`?editlog=` 로 편 폼이 닫힌 접이 안에 숨으면 누른 연필이 아무 일도 안 한 것처럼 보인다."""
+    """`?editlog=` 로 편 폼이 닫힌 접이 안에 숨으면 누른 단추가 아무 일도 안 한 것처럼 보인다."""
     iid, ids = _with_logs(20)
     target = ids[4]
     html = _html(iid, editlog=target)
-    opened = re.compile(r'<details class="tlmore"[^>]* open>')
+    opened = re.compile(r'<details class="ifo tlmore"[^>]* open>')
     assert opened.search(html)
     assert f'/log/{target}/edit' in html
     # 접이 밖의 기록을 고칠 때는 접이를 열지 않는다.
@@ -93,10 +82,12 @@ def _row_of(html, lid):
     return html[start:html.index('class="logedit"', i)]
 
 
-def test_tag_lines_are_one_line_but_decisions_and_free_text_keep_their_shape():
+def test_tag_lines_are_one_line_but_people_and_done_get_two():
+    """기계 줄은 한 줄, 사람이 쓴 글과 결정, `[완료]` 는 두 줄까지다(`.say`, 이슈 #20621 결정 8). 어느 쪽이든 펴면 전문이 있다."""
     iid = _mk()
     conn = tracker.connect()
-    tag = tracker.add_log(conn, iid, "[완료] 판 1 닫음\n둘째 줄 상세")
+    tag = tracker.add_log(conn, iid, "[잔여] 판 1 닫음\n둘째 줄 상세")
+    done = tracker.add_log(conn, iid, "[완료] 끝")
     ask = tracker.add_log(conn, iid, "[결정 필요] 1) A 2) B")
     ans = tracker.add_log(conn, iid, "[결정] 802.1 → 1")
     free = tracker.add_log(conn, iid, "사람이 쓴 자유 문장")
@@ -105,14 +96,14 @@ def test_tag_lines_are_one_line_but_decisions_and_free_text_keep_their_shape():
     conn.close()
     html = _html(iid)
     row = _row_of(html, tag)
-    assert 'class="tli sys logtag"' in row and "<summary" in row
+    assert 'class="tli tlr"' in row and "<summary" in row
     assert "판 1 닫음</span>" in row                 # 요약은 첫 줄
     assert "둘째 줄 상세" in row                      # 펼치면 전문
-    for lid in (ask, ans, free, web):
-        assert "logtag" not in _row_of(html, lid), lid
+    for lid in (done, ask, ans, free, web):
+        assert 'class="tli tlr say"' in _row_of(html, lid), lid
 
 
-def test_continue_body_folds_even_from_a_browser_post():
+def test_continue_body_is_one_line_even_from_a_browser_post():
     """`web` 예외는 인계문 전문에 안 걸린다 — #760 SYS-E 는 출처와 무관하게 접었다(리뷰 Minor)."""
     iid = _mk()
     conn = tracker.connect()
@@ -120,7 +111,7 @@ def test_continue_body_folds_even_from_a_browser_post():
                           src=("web", "POST /issues/1/log"))
     conn.commit()
     conn.close()
-    assert "logtag" in _row_of(_html(iid), lid)
+    assert 'class="tli tlr"' in _row_of(_html(iid), lid)
 
 
 def test_continue_body_still_folds_with_its_markdown_summary():
@@ -131,7 +122,7 @@ def test_continue_body_still_folds_with_its_markdown_summary():
     conn.commit()
     conn.close()
     row = _row_of(_html(iid), lid)
-    assert "logtag" in row and "[잔여 본문] 다음 할 일</span>" in row
+    assert '<span class="mut">잔여 본문</span> 다음 할 일</span>' in row
 
 
 # ── 결과 리포트 · 커밋 ───────────────────────────────────────────────────
@@ -204,26 +195,34 @@ def test_session_list_opens_recent_three_and_keeps_live_old_ones_open():
     rows = _sessions(5)
     out = issues._sessions_list(1, "tok", rows, {}, "t")
     head, fold = out.split("<details", 1)
-    assert head.count("회차 · s") == 3 and "이전 세션 2개" in fold
+    assert head.count('<span class="ses-n"') == 3 and "이전 세션 2" in fold
     assert ">5회차 · s0<" in head and ">1회차 · s4<" in fold       # 회차는 오래된 것이 1(이슈 #1487 결정 21)
     live = {"bg4": {"state": "working", "pid": "1", "sid": "s-4"}}
     head, fold = issues._sessions_list(1, "tok", rows, live, "t").split("<details", 1)
-    assert "s4" in head and "이전 세션 1개" in fold
+    assert "s4" in head and "이전 세션 1<" in fold
+    # 등록부에만 산 것으로 보이는 옛 세션(목록은 60초까지 낡는다)도 편 쪽이다
+    reg = [{"bg": "bg4", "sid": "s-4", "status": "busy"}]
+    head, fold = issues._sessions_list(1, "tok", rows, {}, "t", reg=reg).split("<details", 1)
+    assert ">1회차 · s4<" in head and "이전 세션 1<" in fold
     ended = {"bg4": {"state": "blocked", "pid": "", "sid": "s-4"}}              # 막힌 채 끝난 세션은 접는다(이슈 #20150)
-    assert "이전 세션 2개" in issues._sessions_list(1, "tok", rows, ended, "t")
+    assert "이전 세션 2<" in issues._sessions_list(1, "tok", rows, ended, "t")
     # 목록을 못 물어봤으면 누가 살았는지 모르니 접지 않는다.
     assert "<details" not in issues._sessions_list(1, "tok", rows, None, "t")
+    assert "띄운 적 없다" in issues._sessions_list(1, "tok", [], {}, "t")
 
 
-# ── 빈 카드 합치기 ───────────────────────────────────────────────────────
+# ── 빈 칸 ────────────────────────────────────────────────────────────────
 
-def test_empty_cards_collapse_into_one_line_that_still_holds_the_forms():
+def test_empty_boxes_are_small_and_nothing_is_bundled():
+    """첨부가 없으면 머리와 「올리기」만, 세션이 없으면 「띄운 적 없다」다 — 빈 카드 묶음(#802)은 걷었다(이슈 #20621 결정 11)."""
     html = _html(_mk())
-    card = html[html.index('class="card emptycards"'):]
-    card = card[:card.index("</details></div>") + 16]
-    assert "첨부 0 · 채팅 전달 0 · 선행 없음" in card
-    assert f'action="/issues/' in card and "/file" in card and "/dep" in card
-    assert html.count("선행 이슈</span>") == 1                 # 제자리 카드와 둘이 되지 않는다
+    assert "emptycards" not in html and "펼쳐서 추가" not in html
+    files = html[html.index('id="files"'):]
+    files = files[:files.index("</section>")]
+    assert '<details class="upw">' in files and '/file" method="post"' in files and 'class="att"' not in files
+    ses = html[html.index('id="sessions"'):]
+    assert "띄운 적 없다" in ses[:ses.index("</section>")]
+    assert html.index('id="files"') < html.index('id="sessions"')
 
 
 # ── 세션 대화 ────────────────────────────────────────────────────────────
@@ -296,45 +295,3 @@ def test_redraw_opens_the_fold_when_the_chat_was_on_screen():
       return r;
     """)
     assert got == {"afterShown": True, "first": False, "stillClosed": False}
-
-
-# ── 목록: 대기 상위 20건 ─────────────────────────────────────────────────
-
-def _row(i):
-    return {"id": i, "title": f"이슈 {i}", "state": "open", "prio": "normal", "due": "",
-            "tags": "", "owner": "me", "size": "M", "kind": "normal"}
-
-
-def test_wait_section_folds_after_twenty_but_rows_stay_direct_children():
-    waits = [_row(i) for i in range(1, 26)]
-    html = issues.issue_rows([], "tok", "/issues", reorder=True,
-                             sections=[("doing", "play_circle", "진행", [_row(99)]),
-                                       ("wait", "schedule", "대기", waits)],
-                             fold_after=issues.WAIT_FOLD_AFTER)
-    assert html.count('<details class="fold-inline rankmore"') == 1
-    assert "나머지 5건 — 순위 21~25" in html
-    assert html.count("rankover") == 5
-    assert 'data-after="20"' in html and 'data-keep="rankmore"' in html
-    fold_at = html.index("rankmore")
-    assert html.index("#20 이슈 20") < fold_at < html.index("#21 이슈 21")
-    # 손잡이는 행을 품지 않는다 — reorder.js 의 형제 걷기·parentNode===list 계약.
-    assert re.search(r'rankmore"[^>]*><summary>[^<]*</summary></details>', html)
-    assert "display:none" in _rule(ui.CSS, ".rows>details.rankmore:not([open])~.row.rankover")
-
-
-def test_fold_handle_counts_hidden_decisions_and_live_sessions():
-    """숨긴 행의 「결정 N」·세션 알약이 손잡이에서 사라지면 답할 것을 놓친다(리뷰 Minor)."""
-    waits = [_row(i) for i in range(1, 26)]
-    html = issues.issue_rows([], "tok", "/issues", sections=[("wait", "schedule", "대기", waits)],
-                             fold_after=20, dcounts={3: 1, 22: 2, 24: 1}, live={23: "working"})
-    summary = re.search(r'rankmore"[^>]*><summary>([^<]*)</summary>', html).group(1)
-    assert summary == "나머지 5건 — 순위 21~25 · 결정 3 · 세션 1"
-
-
-def test_no_fold_without_fold_after_or_when_wait_is_short():
-    waits = [_row(i) for i in range(1, 26)]
-    sect = [("wait", "schedule", "대기", waits)]
-    assert "rankmore" not in issues.issue_rows([], "tok", "/issues", sections=sect)
-    sect = [("wait", "schedule", "대기", waits[:20])]
-    assert "rankmore" not in issues.issue_rows([], "tok", "/issues", sections=sect,
-                                               fold_after=20)

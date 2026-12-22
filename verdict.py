@@ -342,7 +342,7 @@ def _orphan_html(token, iid, orphan_reports, orphan_commits, *, lock=None):
 
 
 # 회차 머리의 출처 표기 — 발사분은 빈 문자열이다(기본값에 배지를 달면 그 배지가
-# 신호가 아니라 배경이 된다, `issues._live_by_issue` 의 done 세션과 같은 판단).
+# 신호가 아니라 배경이 된다, 작업 목록의 done 세션과 같은 판단).
 # **`tracker.ORIGINS` 와 짝이다**: 거기 값이 늘었는데 여기가 안 늘면 새 출처가
 # `.get(origin, "")` 에 걸려 발사분과 똑같이 그려진다 — 예외도 로그도 안 난다.
 # 그 조용한 어긋남은 `test_every_origin_has_a_round_card_label` 이 막는다.

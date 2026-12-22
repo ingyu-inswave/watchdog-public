@@ -250,6 +250,16 @@ def test_landing_marks_the_section_of_the_row():
     assert got == ["sec-a"]
 
 
+def test_landing_on_a_locked_row_keeps_the_tip_off_the_value():
+    """잠긴 칸은 값 바로 밑 팀 줄이 초점을 받는다 — 착지에서 풍선이 서면 값을 덮는다(이슈 #20576). 연 칸은 그대로다."""
+    got = _run("""var b0 = build; build = function(t){ var e = b0(t); if (e.at && e.at['data-at'] === 'a.ctx' && !e.hasAttribute('data-set-root')) {
+        e.querySelectorAll('.set-v').forEach(function(v){ v.at['class'] = 'x'; }); var b = new El('button', {'class': 'tm-b'});
+        Object.defineProperty(b, 'classList', {value: {contains: function(c){ return b.at['class'].split(' ').indexOf(c) >= 0; },
+          add: function(c){ b.at['class'] += ' ' + c; }}}); e.add(b); } return e; };
+      start('?at=a.ctx'); return D.querySelectorAll('.tm-b').map(function(b){ return b.classList.contains('tipoff'); });""", at="a.ctx")
+    assert got == [True]
+
+
 def test_plus_button_steps_above_the_save_bar_only_while_they_overlap():
     got = _run("""start(); var lift = [], top = 700, fab = new El('div', {'class': 'fab'}), main = new El('label', {'class': 'fabmain'});
       fab.add(main); D.body.add(fab); D.documentElement = {style: {setProperty: function(k, v){ lift.push(v); }}};

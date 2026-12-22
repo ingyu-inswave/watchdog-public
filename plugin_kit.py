@@ -5,7 +5,9 @@
 이 플러그인을 더한다 — `bin/install` 이 팀 주소를 더하는 방식 그대로, 글을 고친 뒤 `tomllib` 로 다시 읽어 바꾸려던 칸만 달라졌을
 때만 쓴다(600, 임시 파일 뒤 이름 바꾸기). 못 고치면 쓰지 않고 넣을 줄만 보인다.
 
-`enabled` 키가 없는 설정에는 새로 적지 않는다 — 키가 없으면 찾은 플러그인이 전부 켜지는데, 새로 적으면 나머지가 꺼진다.
+`enabled` 키가 없는 설정에는 새로 적지 않는다 — 키가 없으면 찾은 플러그인이 켜지는데, 새로 적으면 나머지가 꺼진다.
+`OFF_BY_DEFAULT` 파일이 든 것은 키가 없으면 안 켜지므로, 그때는 `[plugins.<이름>] enabled = true` 를 적는다(목록이 있으면
+목록에 더하는 것으로 충분하다).
 적기 전에 `plugin_check.run` 으로 실리는지 먼저 본다(핵심 화면과 이름이 겹치면 적고 다시 띄워도 그 플러그인만 꺼진다).
 `enable` 은 이미 만들어 고친 폴더를 같은 길(`_enable` — 줄 보이기, 승인, 실어 보기, 적기, 다시 띄우기)로 켠다(이슈 #20434 판 4).
 `new` 는 이미 있는 폴더를 덮지 않아서, 본보기를 고친 뒤 켜는 길이 따로 있어야 한다."""
@@ -340,6 +342,41 @@ def _edit(text, want):
     return "".join(lines)
 
 
+def _opt_in(text, name):
+    """`[plugins.<이름>]` 절의 `enabled` 를 true 로 만든 글 — 절이 없으면 끝에 새로 단다. 못 바꾸면 None."""
+    lines = text.splitlines(keepends=True)
+    heads = [(i, m) for i, ln in enumerate(lines) if (m := _HEADER.match(ln.rstrip("\r\n")))]
+    head = next((i for i, m in heads if m.group(1) == "[" and m.group(2) == f"plugins.{name}"), None)
+    if head is None:
+        base = text if (text.endswith("\n") or not text) else text + "\n"
+        return base + ("\n" if base.strip() else "") + "\n".join(_opt_lines(name)) + "\n"
+    end = next((i for i, _m in heads if i > head), len(lines))
+    hits = [i for i in range(head + 1, end) if re.match(r"\s*enabled\s*=", lines[i])]
+    if len(hits) > 1:
+        return None
+    if hits:
+        i = hits[0]
+        body = lines[i].rstrip("\r\n")
+        m = re.fullmatch(r"(\s*enabled\s*=\s*)([^\s#]+)(\s*(?:#.*)?)", body)
+        if not m:
+            return None
+        lines[i] = m.group(1) + "true" + m.group(3) + lines[i][len(body):]
+    else:
+        if not lines[head].endswith("\n"):
+            lines[head] += "\n"
+        lines.insert(head + 1, "enabled = true\n")
+    return "".join(lines)
+
+
+def _opt_lines(name):
+    return [f"[plugins.{name}]", "enabled = true"]
+
+
+def _marked(name, parent):
+    """`OFF_BY_DEFAULT` 가 든 폴더인가 — `enabled` 목록이 없는 사이트에서는 제 절이 있어야 실린다."""
+    return os.path.isfile(os.path.join(_norm(parent), name, config.OFF_MARK))
+
+
 def _wanted(plugins, name, parent):
     """(바꿀 칸 {키: 목록}, 보일 줄, 글로는 못 고치는 칸이 있나). 바꿀 것이 없으면 ({}, [], False)."""
     want, shown, stuck = {}, [], False
@@ -374,8 +411,10 @@ def _wanted(plugins, name, parent):
 
 def site_add(text, name, parent):
     """`(새 글 또는 None, 넣을 줄)`. None 이면 고치지 못한 것이고 사람이 줄을 적는다. 고칠 것이 없으면 `(text, [])`.
-    `enabled` 키가 없으면 새로 적지 않는다(적으면 다른 플러그인이 꺼진다)."""
-    fresh = ["[plugins]", "path = " + _toml_list([parent])]
+    `enabled` 키가 없으면 새로 적지 않는다(적으면 다른 플러그인이 꺼진다). 그때 `OFF_BY_DEFAULT` 가 든 폴더는
+    `[plugins.<이름>] enabled = true` 를 적는다."""
+    marked = _marked(name, parent)
+    fresh = ["[plugins]", "path = " + _toml_list([parent])] + (_opt_lines(name) if marked else [])
     if text is None:
         text = ""
     try:
@@ -389,15 +428,23 @@ def site_add(text, name, parent):
     if shown is None:
         return None, fresh
     lines = ["[plugins]"] + shown if shown else []
-    if stuck:
+    own = plugins.get(name, {})
+    opt = marked and "enabled" not in plugins and not (isinstance(own, dict) and own.get("enabled") is True)
+    if opt:
+        lines += _opt_lines(name)
+    if stuck or (opt and not isinstance(own, dict)):
         return None, lines
-    if not want:
+    if not want and not opt:
         return text, []
-    new = _edit(text, want)
+    new = _edit(text, want) if want else text
+    if new is not None and opt:
+        new = _opt_in(new, name)
     if new is None:
         return None, lines
     exp = copy.deepcopy(data)
     exp.setdefault("plugins", {}).update(want)
+    if opt:
+        exp["plugins"].setdefault(name, {})["enabled"] = True
     try:
         if tomllib.loads(new) != exp:               # 바꾸려던 칸 밖이 하나라도 달라지면 쓰지 않는다
             return None, lines
@@ -408,7 +455,8 @@ def site_add(text, name, parent):
 
 def _unlisted_neighbors(text, name, parent):
     """`parent` 를 `[plugins] path` 에 더하면 새로 실릴 다른 플러그인 폴더 이름들. `enabled` 목록이 있으면 목록 밖은 안 실리고,
-    `parent` 가 이미 경로에 있으면 새로 실리는 것이 없다 — 둘 다 빈 목록이다."""
+    `parent` 가 이미 경로에 있으면 새로 실리는 것이 없다 — 둘 다 빈 목록이다. `OFF_BY_DEFAULT` 가 든 이웃은 제 절이
+    `enabled = true` 가 아니면 안 실리니 세지 않는다."""
     try:
         plugins = tomllib.loads(text or "").get("plugins", {})
     except tomllib.TOMLDecodeError:
@@ -423,8 +471,13 @@ def _unlisted_neighbors(text, name, parent):
         names = sorted(os.listdir(parent))
     except OSError:
         return []
+    def stays_off(n):
+        own = plugins.get(n)
+        return (os.path.isfile(os.path.join(parent, n, config.OFF_MARK))
+                and not (isinstance(own, dict) and own.get("enabled") is True))
+
     return [n for n in names if n != name and not n.startswith((".", "_"))
-            and os.path.isfile(os.path.join(parent, n, "plugin.py"))]
+            and os.path.isfile(os.path.join(parent, n, "plugin.py")) and not stays_off(n)]
 
 
 def apply(site, name, parent):
@@ -512,7 +565,7 @@ def _enable(d, name, parent, rep, *, yes):
     others = _unlisted_neighbors(text, name, parent)
     if others:
         print(f"\n켜지 않았다: {parent} 를 `[plugins] path` 에 더하면 켜기로 하지 않은 플러그인 폴더도 함께 실린다"
-              f"(사이트 설정에 `enabled` 목록이 없어 찾은 것이 전부 켜진다) — {', '.join(others)}")
+              f"(사이트 설정에 `enabled` 목록이 없어 `OFF_BY_DEFAULT` 가 없는 것은 모두 켜진다) — {', '.join(others)}")
         print("플러그인 폴더만 따로 둔 부모 폴더로 옮기거나, 사이트 설정에 `enabled` 목록을 먼저 적는다.")
         return 1
     _new, lines = site_add(text, name, parent)

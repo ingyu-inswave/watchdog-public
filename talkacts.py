@@ -16,6 +16,7 @@
 import sqlite3
 
 import claude_run
+import driver
 import sessionchat
 import tracker
 
@@ -54,11 +55,11 @@ def _one(fields, key):
 
 def _valid(model, effort):
     """둘 다 목록 안이다."""
-    return model in claude_run.MODELS and effort in claude_run.EFFORT_LEVELS
+    return driver.model_ok(model) and driver.effort_ok(effort)
 
 
 def _blank_or_listed(model, effort):
-    return model in ("",) + tuple(claude_run.MODELS) and effort in ("",) + tuple(claude_run.EFFORT_LEVELS)
+    return (model == "" or driver.model_ok(model)) and (effort == "" or driver.effort_ok(effort))
 
 
 
@@ -133,7 +134,8 @@ def undo(conn, iid, fields, *, registry):
             session = "live"
         elif "fm" in fields or "fe" in fields:
             # 저장 옵션의 전 값이 목록 밖(CLI 가 쓴 `opus[1m]` 등)이면 세션 옵션만 못 되돌린다 — 이슈 값까지 400 으로 막지 않는다
-            ok = _blank_or_listed(fm, fe) and claude_run.set_respawn_opts(bg, fm or None, fe or None)
+            ok = (_blank_or_listed(fm, fe) and driver.fit(driver.CLAUDE, fm, fe) == (fm, fe)       # Claude 의 저장 옵션이다
+                  and claude_run.set_respawn_opts(bg, fm or None, fe or None))
             session = "restored" if ok else "failed"
     _write(conn, iid, model, effort)
     tracker.add_log(conn, iid, f"{TAG} 되돌림 · {label(model, effort)}")

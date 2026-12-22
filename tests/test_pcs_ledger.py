@@ -31,6 +31,27 @@ def test_begin_move_and_end(conn):
     assert r["started"] and r["ended"] and r["beat"] == int(NOW + 9)
     assert not pcs.run_update(conn, rid + 99, now=NOW, state="done")
 
+def test_run_update_stamps_queued_when_wait_starts(conn):
+    """`queued` 행의 `pc` 는 기다리는 PC 다(이슈 #20631) — 그 PC 를 기다리기 시작한 때를 `queued` 칸에 남긴다."""
+    def queued(rid):
+        return conn.execute("SELECT queued FROM pc_run WHERE id=?", (rid,)).fetchone()[0]
+    rid = _begin(conn)
+    steps = [(60, {"pc": "pc-a", "state": "queued"}, 60), (70, {"pc": "pc-a", "state": "queued"}, 60), (80, {}, 60),
+             (90, {"pc": "pc-b"}, 90), (100, {"pc": ""}, 90), (110, {"pc": "pc-b"}, 110),
+             (120, {"pc": "pc-c", "state": "running"}, 110), (130, {"pc": "", "state": "queued"}, 110)]
+    for at, fields, want in steps:
+        assert pcs.run_update(conn, rid, now=NOW + at, **fields) and queued(rid) == pcs._stamp(NOW + want), at
+
+
+def test_list_carries_the_batch_wait_in_seconds(conn):
+    def wait():
+        return pcs.handle_api("list", {}, "", now=NOW)[1]["batch_wait"]
+    assert wait() == 1800
+    for raw, want in (("0", 0), ("45", 2700), ("46", 1800)):                 # 폭 밖은 공장값
+        tracker.setting_set(conn, "pc.batch_wait", raw)
+        assert wait() == want
+
+
 def test_stale_rows_do_not_hold_slots(conn):
     a, b = _begin(conn), _begin(conn, caller="merge")
     pcs.run_update(conn, a, now=NOW, pc="pc-a", state="running")
@@ -53,6 +74,8 @@ def test_delete_is_refused_while_a_run_is_live(conn):
     pcs.run_update(conn, rid, now=time.time(), pc="pc-a", state="running")
     code, why = pcs._dispatch("delete", {"name": "pc-a"}, "화면", time.time())
     assert code == 400 and "도는 실행이 있다" in why
+    pcs.run_update(conn, rid, now=time.time(), pc="pc-a", state="queued")     # 자리를 기다리는 행은 안 막는다(이슈 #20631)
+    assert pcs._dispatch("delete", {"name": "pc-a"}, "화면", time.time())[0] == 200
 
 def _api(base, action, fields, session=""):
     h = {"X-Watchdog-Token": TOKEN, **({"X-Watchdog-Session": session} if session else {})}

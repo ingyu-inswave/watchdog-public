@@ -17,7 +17,7 @@ document.addEventListener('submit',function(e){
   },0);
 });
 /* 머리 줄을 「N회차를 띄우는 중 — 길면 20초」로(멈추고 띄우기는 「…을 멈추고 N회차를 띄우는 중 — 길면 35초」 —
-   정지 확인 최대 15초 + 띄우기 최대 20초). 다른 단추는 숨기고 잠긴 단추 하나만 둔다. 접이는 숨긴다(상태별 머리 줄 표).
+   정지 확인 최대 15초 + 띄우기 최대 20초). 다른 단추는 숨기고 잠긴 단추 하나만 둔다. 접이는 숨긴다.
    bfcache 로 돌아오면 아래 pageshow 가 줄을 서버에서 다시 받는다 */
 function launchBusy(f,stop){
   var ln=document.getElementById('launch');if(!ln||ln.dataset.busy)return;

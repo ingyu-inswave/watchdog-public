@@ -145,7 +145,7 @@ def _page(lst, *, mine_tab=True):
     scripts = "".join(f"<script>{s}</script>" for s in js)
     bar = fv.toolbar("turn", lead=mine_view.view_toggle() if mine_tab else "") + (mine_view.drag_hint() if mine_tab else "")
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>{ui.CSS}</style>'
-            f'{bar}<div class="wf-cols">{lst}{fv.FOLD_OPEN_JS}{fv.WSEG_JS}{fv.DETAIL_SLOT}</div>{_SHELL}{scripts}')
+            f'{bar}<div class="wf-cols">{lst}{fv.FOLD_OPEN_JS}{fv.DETAIL_SLOT}</div>{_SHELL}{scripts}')
 
 
 def _data(rows=None, **more):

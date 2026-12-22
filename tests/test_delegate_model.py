@@ -55,6 +55,9 @@ def test_classify():
     assert dm.classify(_r(4, hint="me")) == "other"                                      # 판정 ①(결정 63)
     assert dm.classify(_r(5, owner="me")) == "other"
     assert dm.classify(_r(6, size=None)) == "other" and dm.classify(_r(7, size="L")) == "other"
+    # 확정 안 된 선행 제안이 있으면 어느 묶음이든 「그 밖」이다(이슈 #20619)
+    for r in (_r(10), _r(11, size="M", owner="claude"), _r(12, tags="정리자:사람")):
+        assert dm.classify({**r, "proposed": [3]}) == "other" and dm.classify({**r, "proposed": []}) != "other"
     assert dm.classify(_r(8, hint="drop")) == "ready" and dm.classify(_r(9, hint="claude")) == "ready"
 
 
@@ -171,6 +174,34 @@ def test_build_groups_and_counts(conn, monkeypatch):
     assert _ids(m["tidy"]) == [t] and me_hint in _ids(m["other"]) and o2 not in _ids(m["other"]) and o1 not in _ids(m["other"])
     assert m["counts"] == {"ready": 4, "tidy": 1, "other": 1, "total": 6, "direct": 1} and m["sess"] == "ok"
     assert m["queue_n"] == 2 and m["archived_n"] == 0            # 위임 큐 = owner claude 대기 전부(정리 행 t 포함, today 카드와 같은 수)
+
+
+def test_proposed_blocker_goes_to_other_until_it_is_settled(conn, monkeypatch):
+    """확정 안 된 선행 제안이 있는 이슈는 「그 밖」이다(이슈 #20619) — 그 선행이 끝났거나 제안을 지우면 제 묶음으로 돌아온다."""
+    _sessions(monkeypatch)
+    a, b = _mk(conn, "먼저 할 일", size="M"), _mk(conn, "뒤에 할 일")
+    conn.execute("INSERT INTO issue_dep(issue_id, dep_id, created, proposed) VALUES (?,?,?,1)", (b, a, "2026-10-20T00:00:00"))
+    conn.commit()
+    m = dm.build(conn, now=NOW)
+    assert [r["proposed"] for r in m["other"] if r["id"] == b] == [[a]] and b not in _ids(m["singles"])
+    assert dm.shown_ids(conn, now=NOW) == {a, b} and m["counts"]["total"] == 2
+    tracker.confirm_dep(conn, b, a)                              # 확정하면 선행이 막으니 이 화면에서 빠진다
+    assert dm.shown_ids(conn, now=NOW) == {a}
+    conn.execute("UPDATE issue_dep SET proposed=1")
+    tracker.update(conn, a, state="done")
+    assert _ids(dm.build(conn, now=NOW)["singles"]) == [b]
+
+
+def test_shown_ids_follow_the_session_boundary(conn, monkeypatch):
+    """할 일 화면의 수가 이 화면과 같게 — 끊긴 회차는 둘 다 빠지고, 세션 상태를 못 읽으면 경계 없이 센다."""
+    a, b = _mk(conn, "끊긴 회차"), _mk(conn, "멀쩡함")
+    _sessions(monkeypatch, [_sess(a, "wait", "relaunch", bg="abcd1234ffff0000")])
+    assert dm.shown_ids(conn, now=NOW) == {b} and dm.build(conn, now=NOW)["counts"]["total"] == 1
+    now_of = dm.session_state(conn, now=NOW)["now_of"]
+    monkeypatch.setattr(dm, "session_state", lambda *x, **k: 1 / 0)
+    assert dm.shown_ids(conn, now=NOW) == {a, b}
+    # 흐름을 이미 모은 쪽(할 일 조각)은 경계를 건넨다 — 다시 모으지 않는다. 빈 경계도 건넨 것이다
+    assert dm.shown_ids(conn, now_of=now_of) == {b} and dm.shown_ids(conn, now_of={}) == {a, b}
 
 
 def test_other_drops_direct(conn, monkeypatch):                     # #20152 판 1 계획이 정한 것 8

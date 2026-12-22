@@ -1428,8 +1428,7 @@ def test_decisions_registered_in_four_places():
 
 
 # --- Task 8: 이슈 상세 결정 카드 + 목록·홈 배지(브리프 Step 1) ---------------
-# 목록·홈 렌더는 issues.render_issues_page(token, *, state=None, …)·
-# (옛 홈 `today.render_today_page` 는 #2348 판 4 로 걷혔다) — 행마다 쿼리하지 않도록
+# 목록 렌더는 행마다 쿼리하지 않도록
 # tracker.open_decision_counts 한 번으로 이슈 id → 열린 결정 수를 받는다.
 
 def test_issue_detail_shows_decision_card(conn):
@@ -1449,12 +1448,13 @@ def test_decision_card_empty_when_none(conn):
 
 def test_issue_list_row_shows_decision_badge(conn):
     """79개 이슈에 116건이 열려 있는데 목록에 표시가 없었다."""
-    import issues
+    import re
+    import flow_view
     iid = _issue(conn, "배지 대상")
     tracker.add_decision(conn, iid, title="t", body="b")
     tracker.add_decision(conn, iid, title="t2", body="b")
-    html = issues.render_issues_page("tok")
-    assert "결정 2" in html
+    html = flow_view.render_page("tok")
+    assert "결정 2건 답 기다림" in re.sub(r"(?s)<(script|style)\b.*?</\1>", "", html)
 
 
 def test_issue_list_row_shows_no_badge_when_no_open_decisions(conn):
@@ -1462,10 +1462,10 @@ def test_issue_list_row_shows_no_badge_when_no_open_decisions(conn):
     한다(브리프 밖 컨텍스트 4항). SUBNAV 의 `/decisions` 탭 라벨도 글자
     그대로 "결정"이라, 숫자가 붙은 모양(`결정 <n>`)으로만 배지를 잰다."""
     import re
-    import issues
+    import flow_view
     _issue(conn, "결정 없는 이슈")
-    html = issues.render_issues_page("tok")
-    assert not re.search(r"결정 \d", html)
+    html = re.sub(r"(?s)<(script|style)\b.*?</\1>", "", flow_view.render_page("tok"))   # 실린 스크립트 주석의 「결정 27」은 뺀다
+    assert "결정 없는 이슈" in html and not re.search(r"결정 \d", html)
 
 
 def test_open_decision_counts_only_counts_open_state(conn):
@@ -1528,24 +1528,28 @@ def test_issue_detail_route_serves_decision_card_through_http():
     assert "결정 대기" in body and "http 로 보이는 질문" in body
 
 
-def test_render_issues_page_calls_open_decision_counts_once(conn, monkeypatch):
+def test_work_tab_decision_count_calls_do_not_grow_with_issues(conn, monkeypatch):
     """행마다 tracker.decisions 를 부르면 이슈 수만큼 쿼리가 는다(N+1) —
-    몇 건이든 open_decision_counts 는 한 번만 불려야 한다."""
-    import issues
-    for i in range(5):
-        iid = _issue(conn, f"이슈 {i}")
-        tracker.add_decision(conn, iid, title=f"결정 {i}", body="b")
+    open_decision_counts 부름 수는 이슈가 1건이든 6건이든 같아야 한다."""
+    import flow_view
     calls = []
     real = tracker.open_decision_counts
 
-    def _counting(c):
-        calls.append(1)
-        return real(c)
+    def _counting(c, *, pending_only=False):
+        calls.append(pending_only)
+        return real(c, pending_only=pending_only)
 
     monkeypatch.setattr(tracker, "open_decision_counts", _counting)
-    html = issues.render_issues_page("tok")
-    assert len(calls) == 1
-    assert "결정 0" not in html   # 이슈당 결정 1건 — "0" 이 찍히면 부재 계약 위반
+    seen = []
+    for n in (1, 5):
+        for i in range(n):
+            iid = _issue(conn, f"이슈 {n}-{i}")
+            tracker.add_decision(conn, iid, title=f"물음 {i}", body="b")
+        calls.clear()
+        html = flow_view.render_page("tok")
+        seen.append(sorted(calls))
+    assert seen[0] == seen[1] and len(seen[0]) <= 3, seen
+    assert "결정 0건" not in html   # 이슈당 결정 1건 — "0" 이 찍히면 부재 계약 위반
 
 
 def test_revert_filter_shows_revert_zone_only(conn):

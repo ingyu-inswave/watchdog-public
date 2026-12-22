@@ -98,9 +98,15 @@ body.stage-shell.sg-u{--sg-uh:calc(24px * var(--uz, 1))}
 
 #sg-slots{position:fixed;left:0;right:0;top:calc(var(--sg-top) + var(--sg-uh,0px));bottom:calc(56px + env(safe-area-inset-bottom));margin:0;overflow:hidden}
 /* 자판이 떴다(`body.sg-kbd`, 판 3 정한 것 6 — `stage.js` `kbdSync`) — 하단 줄(하단 탭과 조수 단추)을 접고 칸 자리를 바닥까지, 알림 줄은 바닥 16px */
-body.stage-shell.sg-kbd>nav:not(.sg-faces),body.stage-shell.sg-kbd>a.secbtn{display:none}
+body.stage-shell.sg-kbd:not(.findon)>nav:not(.sg-faces),body.stage-shell.sg-kbd>a.secbtn{display:none}
 body.stage-shell.sg-kbd #sg-slots{bottom:0}
+/* 찾기 칸에 커서가 있으면 「검색」 칸만 남은 띠(이슈 #20619, 꼴은 team.css)가 자판 위에 선다 — 칸 자리는 그 위까지(44px 와 위 선) */
+body.stage-shell.sg-kbd.findon #sg-slots{bottom:45px}
 body.stage-shell.sg-kbd #sg-note{bottom:calc(16px + env(safe-area-inset-bottom))}   /* 알림 줄도 하단 줄 없는 자리로 */
+/* 맨 칸에 여기서 묻기 판이 섰다(`body.sg-here`, 이슈 #20628 — `stage.js` `hereSync`) — 자판과 같은 꼴 */
+body.stage-shell.sg-here>nav:not(.sg-faces),body.stage-shell.sg-here>a.secbtn{display:none}
+body.stage-shell.sg-here #sg-slots{bottom:0}
+body.stage-shell.sg-here #sg-note{bottom:calc(16px + env(safe-area-inset-bottom))}
 .sg-slot{position:absolute;inset:0;background:var(--bg)}
 .sg-slot.off{visibility:hidden}
 .sg-slot.lift{box-shadow:var(--edge-shadow)}

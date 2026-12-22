@@ -162,8 +162,9 @@ def test_head_tail_and_panel_head_use_the_list_word(conn, alive, status, word): 
     conn.commit()
     h = issues.render_issue_detail("T", i)
     h = h[1] if isinstance(h, tuple) else h
-    tail = h.split('<div class="id-tail"')[1].split("</div>")[0]
-    assert word in tail.split(" · M 하루")[0].split('class="a"')[1] and "보류" not in tail
+    state = re.search(r'<button[^>]*data-v-open="state".*?</button>', h, re.S).group(0)
+    shown = re.sub(r'<span class="msr[^>]*>[^<]*</span>|<[^>]+>', "", state).strip()      # 보이는 것은 목록의 낱말이고
+    assert shown == word and f'aria-label="상태 {word}, 저장된 상태 보류' in state      # 낭독 이름이 저장된 상태도 말한다
     panel = flow_view.render_panel("T", i)[1]
     # 목록의 까닭(#20145 r2 7절 — 까닭 한 덩이가 표지 색)은 머리 아래 값 표 「지금」 줄에 선다(#20284 이 머리에서 값 표로 옮겼다),
     # 「값 고치기」는 저장된 상태

@@ -27,6 +27,7 @@ import askcard          # 팀원 요청이면 결정 카드 대신 「요청 카
 import decision_panel   # 대화 결정 카드(`talk_card`, 이슈 #2403)
 import decisions        # 답 글 조각·답한 그림 줄(`answer_parts`·`answer_got_html`)
 import defaults         # 발사 설정 `launch.model`·`launch.effort`(⋮ 메뉴 사실, 이슈 #20061)
+import driver
 import forcerelay       # 새 세션으로 넘어가기 단계·받아 둔 글(이슈 #20300) — 읽기만(`stage_of`·`stamp`)
 import issue_file
 import issue_report
@@ -819,6 +820,30 @@ def frelay_now_html(fr):
             f'<span class="d"><span class="txt">{ui.esc(text)}</span></span>{acts}</div>')
 
 
+def _swap_ok(sid):
+    """받는 세션의 모델을 뜬 채 바꿀 수 있나 — 받는 세션이 없으면(다음 회차 값) 참이고, 주인을 못 물으면 메뉴를 안 세운다."""
+    return not sid or driver.shows(sid, "swap_model", False)
+
+
+def _noswap_attr(swap_ok):
+    """조각 뿌리의 `data-noswap`. 조각을 합치는 쪽(`web/sessionchat.js` `paint`)은 빠진 속성을 걷지 않으므로, 다른 구동기를 실은
+    관제소는 바꿀 수 있는 세션에도 "0" 을 낸다. 안 실은 관제소는 아무것도 안 낸다(조각이 글자까지 같다)."""
+    if not swap_ok:
+        return 'data-noswap="1" '
+    try:
+        return 'data-noswap="0" ' if driver.others() else ""
+    except driver.DriverError:
+        return ""
+
+
+def _driver_js():
+    """다른 구동기의 대화를 다루는 조각 — 구동기 플러그인을 실은 관제소만 싣는다(안 실은 관제소의 페이지는 글자까지 같다)."""
+    try:
+        return f"<script>{ui.TALKDRIVER_JS}</script>" if driver.others() else ""
+    except driver.DriverError:
+        return ""
+
+
 def frelay_attr(fr):
     """조각 뿌리 `data-fr` 값 — 단계가 있으면 `FR_KEYS` JSON, 없으면 빈 글(작업 7 JS 가 읽는다)."""
     if not fr:
@@ -858,6 +883,7 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
     (`plain_card`)가 있으면 지금 줄은 그 안내다(`_card_now`)."""
     th = next((t for t in reversed(threads or []) if recv and t.get("sid") == recv), None)
     fr_html = frelay_now_html(frelay) if frelay else ""
+    claude = driver.name_of(conn, recv) == driver.CLAUDE
     swap = _fr_replaces(frelay)
     if view is None or lock in LOCK_NOW:
         head = sessionchat.render_head("", "", keys)
@@ -870,7 +896,7 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
         owait = sessionchat._owait_html(conn, view.get("pairs") or [], recv, view.get("reg_rows"), now)
         head = sessionchat.render_head("", owait, keys)
         mid = _keyed(keys("mid"), "div", "sc-mid", fr_html)
-        sub = sessionchat.render_sub(keys, line=sessionchat.statusline_line(recv, nl["kind"] != "gone", handle=True))
+        sub = sessionchat.render_sub(keys, line=sessionchat.statusline_line(recv, nl["kind"] != "gone", handle=_swap_ok(recv), claude=claude))
         kind = _fr_block(frelay)
     else:
         nl = dict(view["nl"])
@@ -889,7 +915,7 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
         # 쉬는 일반 대화는 「세션이 끝났다」고 하지 않는다 — 꺼진 세션의 값 줄은 비운다(판단 12). 값 파일이 없다는 말도 안 한다.
         # 터미널에 켜져 있는 세션도 값 파일이 없다는 말을 안 한다 — 그 세션의 값 파일은 그 터미널 설정이 쓰는 것이라 없어도 이상이 아니다
         sub = (sessionchat.render_sub(keys) if (nl.get("rest") and not on) or ((nl.get("rest") or (plain and nl.get("term"))) and sessionchat._statusline_mtime(recv) is None) else
-               sessionchat.render_sub(keys, line=sessionchat.statusline_line(recv, on, handle=True)))
+               sessionchat.render_sub(keys, line=sessionchat.statusline_line(recv, on, handle=_swap_ok(recv), claude=claude)))
         kind = nl["kind"]
     who = _who_piece(None if plain and len(threads or []) < 2 else th, keys)
     sheet = _keyed(keys("sheet"), "div", "sc-sheetx", _sheet(view, threads, recv))
@@ -1331,7 +1357,9 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     opts = claude_run.respawn_opts(bg_id) if recv else None
     # 사람 터미널에 켜져 있는 세션(이슈 #20544) — 메뉴에 끄는 줄이 없다. 저장 옵션이 있어도 모델을 바꾸려면 꺼야 하니 없는 것으로 친다
     term = sessguard.in_terminal((view or {}).get("mine_reg"))
-    has_opts = "" if not recv else "1" if opts is not None and not term else "0"
+    # 뜬 채 모델을 못 바꾸는 구동기의 세션(이슈 #20632) — 모델 칸은 값만이고 `data-noswap` 을 `web/talkdriver.js` 가 읽는다
+    swap_ok = _swap_ok(recv)
+    has_opts = "" if not recv or not swap_ok else "1" if opts is not None and not term else "0"
     mlabel = talkacts.ro(talkacts.label(opts["model"] or "", opts["effort"] or "")) if opts and opts["model"] else ""
     relaunch = (talkacts.relaunch_kind(conn, iid, tracker.get(conn, iid), registry=registry,
                                        now=datetime.datetime.fromtimestamp(now)) if block in ("gone", "none", "frelay_fail") else "")
@@ -1365,7 +1393,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
         lock = "closed"
     given = _given_attr(conn, iid) if secretary_ledger.is_secretary(issue) else ""
     decs = open_decs_attr(conn, iid)
-    term_attr = 'data-term="1" ' if term else ""
+    term_attr = ('data-term="1" ' if term else "") + _noswap_attr(swap_ok)
     return 200, (f'<div class="sc-frag" data-stamp="{ui.esc(st)}" data-block="{ui.esc(block)}" data-live="{live}" {mine}{given}{decs}'
                  f'data-lim="{int(lim)}" data-pre="{len(pre)}" '
                  f'data-asked="{asked}" data-wait="{wait}" data-sent="{since}" data-lock="{ui.esc(lock)}" data-ph="{ui.esc(ph)}" data-ph-n="{ui.esc(ph_n)}" '
@@ -1532,13 +1560,13 @@ TALK_GO = "대화 열기"
 
 
 def talk_go(iid, rows, agents):
-    """정보 면 작성칸 위의 한 줄 — 「대화 열기」(`/issues/<id>/talk`). 이 이슈에 세션 행이 없으면 빈 글(판단 26 — 대화 면이
-    「보낼 세션이 없다」로 잠기는 조건과 같다)."""
+    """정보 면 작성칸의 글 칸 아래 한 줄 — 「세션에 말하려면 대화 열기」(`/issues/<id>/talk`, 이슈 #20621 답 12). 이 이슈에 세션 행이
+    없으면 빈 글(판단 26 — 대화 면이 「보낼 세션이 없다」로 잠기는 조건과 같다)."""
     if not rows:
         return ""
     iid = int(iid)
     return (f'<p class="tk-go" data-iid="{iid}" data-live="{face_live(rows, agents)}">'
-            f'<a class="btn sm ghost" href="{ui.base()}/issues/{iid}/talk">{ui.icon("chat")} {TALK_GO}</a></p>')
+            f'<a class="btn sm ghost" href="{ui.base()}/issues/{iid}/talk">{ui.icon("chat")} 세션에 말하려면 {TALK_GO}</a></p>')
 
 
 def live_mark(iid, rows, agents):
@@ -2114,6 +2142,10 @@ def _menu_html(iid, th, *, token, facts, role="", session="", plain=False):
     screen = ('<hr class="tk-mgd" role="separator">'
               f'<button type="button" class="tk-mi tk-mgd" role="menuitem" data-ss-open=".tk-dmore">{ui.icon("screenshot_monitor")}'
               f'<span class="l">{MENU_SCREEN}</span>{"<kbd>p</kbd>" if ui.hotkeys_on() else ""}</button>') if ui.chrome_on() else ""
+    # 여기서 묻기(이슈 #20628) — 폰은 ＋ 서랍 칸이 그 입구라 이 줄을 숨긴다. 누름은 `web/herask.js` 가 문서에서 받는다
+    here = "" if ui.secwin_on() else (
+        f'<button type="button" class="tk-mi tk-mgd" role="menuitem" data-pact="ask" aria-haspopup="dialog">{ui.icon("dictionary")}'
+        f'<span class="l">{HERE_ASK}</span>{"<kbd>q</kbd>" if ui.hotkeys_on() else ""}</button>')
     pc_top, pc_place, pc_num = _plain_menu(iid, facts) if plain else ("", "", "")
     top = pc_top if plain else (
             f'<button type="button" class="tk-mi" role="menuitemcheckbox" aria-checked="{"true" if pinned else "false"}" '
@@ -2147,6 +2179,7 @@ def _menu_html(iid, th, *, token, facts, role="", session="", plain=False):
               f'<span class="l">{MENU_SID}</span><span class="dim tk-mn">{_round_label(th)}</span></button>'
             + f'<button {m2} data-act="viewset">{ui.icon("tune")}<span class="l">{MENU_VIEWSET}</span>'
               f'<span class="dim tk-mvs">{VIEWS[0][1]} · 100%</span></button>'
+            + here
             + _fold_items(iid, session)
             + screen
             + '<hr class="tk-mg3" role="separator" hidden>'
@@ -2168,6 +2201,7 @@ def _dmore_html():
 DRAWER_MENU, DRAWER_LIST, DRAWER_LAST, DRAWER_EDIT = "메뉴", "내 글 목록", "마지막 내 글", "순서 바꾸기"
 DRAWER_FIND = "대화에서 찾기"          # 서랍 칸만 폭 때문에 줄인 이름(#20301 판단 16 — ⋮ 줄·머리 단추는 `MENU_FIND`)
 DRAWER_WAKE = "화면 켜 두기"
+HERE_ASK = "여기서 묻기"             # 읽던 글 묻기(이슈 #20628) — ⋮ 메뉴 줄과 ＋ 서랍 칸
 DRAWER_BAR = "서랍 순서 바꾸기"
 
 
@@ -2211,6 +2245,8 @@ def _drawer_tiles(iid, th, off, mine=1, plain=False):
         "screen": btn("screen", ui.icon("screenshot_monitor"), MENU_SCREEN, ' data-ss-open=".tk-plus"'),
         # 보내는 때(이슈 #20289 판단 5·20) — 서랍 끝 칸. 누르면 서랍을 닫고 「보내는 때」 메뉴를 연다(빈 글 칸이면 안내 줄, 판단 41)
         "when": btn("when", ui.icon("schedule_send"), chatsched_view.DRAWER, ' data-lpo aria-haspopup="menu"'),
+        # 여기서 묻기(이슈 #20628) — 저장해 둔 차례를 안 흔들게 끝에 선다. 조수 창에는 없다
+        "ask": btn("ask", ui.icon("dictionary"), HERE_ASK, ' data-pact="ask" aria-haspopup="dialog"'),
         talkdrawer.EDIT: btn(talkdrawer.EDIT, ui.icon("drag_indicator"), DRAWER_EDIT, ' data-act="drawer-edit"'),
     }
 
@@ -2230,7 +2266,8 @@ def _drawer_html(iid, th, off, *, saved=(), mine=0, role=None, plain=False, roun
     tiles = _drawer_tiles(iid, th, off, mine, plain)
     if plain and rounds < 2:
         tiles["sid"] = tiles["sid"].replace('data-d="sid"', 'data-d="sid" hidden', 1)
-    keys = talkdrawer.order(list(saved), (k for k in talkdrawer.TILES if k != "screen" or ui.chrome_on()))
+    keys = talkdrawer.order(list(saved), (k for k in talkdrawer.TILES
+                                              if (k != "screen" or ui.chrome_on()) and (k != "ask" or not ui.secwin_on())))
     raw = ui.esc(json.dumps(list(saved), ensure_ascii=False))
     dflt = ",".join(talkdrawer.TILES)
     return (f'<div class="tk-drawer" id="tk-drawer-{int(iid)}" role="group" aria-label="{PLUS_LABEL}" '
@@ -2559,12 +2596,12 @@ def _menu_facts(conn, iid, issue):
     import sessionlist      # 함수 안 — 순환을 피한다(`_menu_html` 과 같다)
     chain = tracker.chain_of(conn, tracker.chain_root_id(conn, iid))
     d = defaults.load(conn, "launch")
-    dm, de = d.get("launch.model") or "", d.get("launch.effort") or ""
+    dm, de = driver.launch_values(d.get("launch.model") or "", d.get("launch.effort") or "")     # 새 대화 칸과 같은 값
     return {"pinned": any(m.get("pinned") for m in chain), "coord": tracker.has_coord_tag(issue.get("tags")),
             # 다시 챙길 날 줄의 글(이슈 #20147 규칙 차) — 닫힌 이슈는 빈 글이라 줄이 없다
             "rc": recheck.menu_word(issue, tracker.today_str()),
             "pm": issue.get("launch_model") or "", "pe": issue.get("launch_effort") or "",
-            "dm": dm if dm in claude_run.MODELS else "", "de": de if de in claude_run.EFFORT_LEVELS else "",
+            "dm": dm if dm in driver.model_names(conn) else "", "de": de if de in driver.effort_names(conn) else "",
             "rounds": len(sessionlist.rounds_of(conn, iid))}
 
 
@@ -2641,6 +2678,8 @@ def render_page(token, iid, *, session="", agents, registry):
     tl_js = f"<script>{ui.FILTERBOX_JS}</script><script>{ui.TALKLIST_JS}</script>"
     chip = (f'<div class="tk-chip">{ui.esc(SESSION_CHIP.format(sid8=session))} · '
             f'<a href="{ui.base()}/issues/{iid}/talk">{ALL_FLOW}</a></div>' if session else "")
+    # 여기서 묻기(이슈 #20628) — 읽는 칸 표지는 흐름 상자와 결정 카드 칸에만. 조수 창(폰 조수 시트도 같은 문서다)에는 스크립트째 없다
+    read = "" if ui.secwin_on() else ' data-ask="talk"'
     dock = ('<div class="sc-dockwrap"><button type="button" class="sc-newc" hidden></button>'
             # 알림 줄(이슈 #20061 — 고정·모델 바꿈과 [되돌리기])은 옛 알림 칸 바로 위다. 둘 다 설 수 있다
             '<div class="tk-noteslot" role="status"></div><div class="sc-noteslot"></div><div class="sc-confirmslot"></div>'
@@ -2653,7 +2692,7 @@ def render_page(token, iid, *, session="", agents, registry):
             + f'<div class="tk-subrow"><div class="sc-subslot"></div>{_mined_html(nmine)}</div>'
             + '<button type="button" class="sc-unfold" data-act="unfold" hidden></button>'
             # 결정 카드 자기 칸(이슈 #2403 판단 42) — 질문 카드 칸(`.sc-midslot`)은 조각마다 갈아 끼우니 따로 둔다
-            + f'<div class="sc-decslot">{deccard}</div>'
+            + f'<div class="sc-decslot"{read}>{deccard}</div>'
             # 열린 결정 띠 — 카드 바로 아래·작성 줄 바로 위(이슈 #20252, 펴기·접기 한 자리. 카드가 펴진 동안은 숨고 카드의 접기 줄이 그 자리에 선다, #20562)
             + (askcard.link_line(iid) if ask_issue else _dec_html(iid, ndec, len(drows), len(drows) - ndec))
             # 내 글 오가기(이슈 #20071 결정 7·8) — 경고 줄과 오가기 줄 그릇. 오가는 동안 폰은 작성 줄 자리를, 넓은 창은 모델 줄 자리를
@@ -2690,7 +2729,7 @@ def render_page(token, iid, *, session="", agents, registry):
             + f'data-ph-hold="{ui.esc(chatsched_view.PH_HOLD)}" data-ph-lim="{ui.esc(chatsched_view.PH_LIMIT)}" '
             # 문서는 굴리지 않는다(흐름 상자가 굴린다) — 셸의 당기기 새로고침이 흐름 위로 굴리기를 가로채지 않게 끈다
             + 'data-no-ptr>'
-            f'{head}{foreign}{tl_panel}{chip}{tparts["first"] if tparts else ""}<div class="sc-body"></div><div class="tk-pend"></div>{dock}'
+            f'{head}{foreign}{tl_panel}{chip}{tparts["first"] if tparts else ""}<div class="sc-body"{read}></div><div class="tk-pend"></div>{dock}'
             '<div class="tk-sheetslot"><dialog class="tk-sheet" aria-label="받는 세션"></dialog></div>'
             # 보내기 전 말풍선의 「보내는 때」 메뉴(이슈 #20289 판단 6·11) — 누른 손잡이 곁에 뜬다(`web/talksched.js`)
             + chatsched_view.menu_html("pre", now=datetime.datetime.now(), cls=" tk-lpb") +
@@ -2703,6 +2742,7 @@ def render_page(token, iid, *, session="", agents, registry):
             f'<script>{ui.BUSY_JS}</script><script>{ui.TALKBG_JS}</script><script>{ui.SESSIONCHAT_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script><script>{ui.DECCARD_JS}</script>'
             # ⋮ 메뉴(이슈 #20061) — 묶을 때 `root.scApi`(SESSIONCHAT_JS)·`talkZoom`(TALKZOOM_JS)을 읽으니 둘 뒤다
             f'<script>{ui.TALKMENU_JS}</script>'
+            + _driver_js() +
             # 본문 팝업·머리 ⋮ 칸 창 API(이슈 #20420 ③④) — ⋮ 는 sessionchat.js 가 묶은 머리 단추를 누르니 그 뒤다
             f'<script>{ui.TALKBODY_JS}</script>'
             # 일반 대화(이슈 #20544) — 이름·보관·고정·읽음. `root.scApi` 와 `root.tkMenu` 를 읽으니 ⋮ 메뉴 뒤다
@@ -2724,6 +2764,7 @@ def render_page(token, iid, *, session="", agents, registry):
             # 밀기 엔진(이슈 #20111 판 4 결정 49) — 정보 면으로 넘기기와 면 링크(`nav.faces`·`data-face-go`)의 폰 `location.replace`.
             # 대화 면 스크립트는 엔진을 읽지 않는다(다시 챙길 날 창은 보낼 때 알림 막대로 `esqSwipe.toast` 를 쓴다)
             f'<script>{ui.SWIPE_JS}</script></div>'
+            + (ui.herask_tags("talk", token) if read else "")
             # 이슈 창·따로 창(이슈 #20445 판 1) — 표지 문서이거나 설정이 `page` 가 아닐 때만(따로 자산)
             + flow_view.issuewin_doc_tags())
     # 앱 창은 제목줄에 `document.title` 을 늘 보인다 — 제목 전문은 머리 줄 한 곳에 두고 탭 이름은 번호로 가른다(#2291)

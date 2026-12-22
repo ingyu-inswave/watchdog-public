@@ -28,6 +28,7 @@ from typing import Callable, NamedTuple
 import chain_state
 import coord
 import dispatch
+import driver
 import issue_file
 import issues
 import peersock
@@ -403,6 +404,8 @@ def handle_post(iid, fields, files, *, registry=None, spawn=None, convert=None, 
             return refused
         if moved(sessionchat._one(fields, "confirm_state"), live):
             return 409, {"error": REFUSE["moved"], "code": "moved", "state": server_state(live)}
+        if why := driver.refusal(conn):     # 끄고 나서 거절을 받으면 세션만 잃는다(이슈 #20632)
+            return 409, {"error": why, "code": "driver"}
         text = sessionchat._text_field(fields, "text")
         try:
             reuse = sessionchat._form_fids(conn, iid, fields)       # 고쳐 다시 고른 이 이슈 첨부(보통 보내기와 같은 400)
@@ -861,6 +864,8 @@ def _run(conn, row, deps):
                 brief, _parts = build_brief(gather(conn, iid, old, tail=deps.tail, path_for=deps.path_for,
                                                    git=deps.git), first_msg=bool(d.get("first")))
                 setst(stage[0], brief=brief, brief_len=len(brief))
+            if why := driver.refusal(conn):     # 누른 뒤에 구동기가 깨졌다 — 끄기 앞에서 한 번 더 묻는다(이슈 #20632)
+                raise _Fail("stop", why)
             d["moved"] = []
             for _bg, sid in olds:
                 d["moved"] += _move_old(conn, iid, sid, deps)

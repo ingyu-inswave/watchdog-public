@@ -228,8 +228,7 @@ def _issue_row(title="애매한 요청"):
 
 
 def test_issue_prompt_uses_registered_piece():
-    """재해석 프롬프트의 알림 줄 — 조각을 안 꽂으면 핵심 기본(`bin/notify --url`), 꽂으면 그 조각의 줄이다.
-    병합과 위임 제안 프롬프트도 같은 조각을 거친다(위임 제안은 주소 없는 경보라 `alert=True`)."""
+    """재해석 프롬프트의 알림 줄 — 조각을 안 꽂으면 핵심 기본(`bin/notify --url`), 꽂으면 그 조각의 줄이다."""
     import issues
     from config import OPS_SVC_BASE
     row = _issue_row()
@@ -237,8 +236,6 @@ def test_issue_prompt_uses_registered_piece():
     p = prompt_pieces.fill_machine(issues.reinterpret_prompt(row))   # 세션이 받는 꼴(이슈 #1153)
     assert (f'{config.CLI_BIN}/notify "재해석 등록: #{iid} → #<NEW>" '
             f'--url "{OPS_SVC_BASE}/issues/<NEW>"') in p
-    owner = prompt_pieces.fill_machine(issues.owner_propose_prompt([row]))
-    assert f'{config.CLI_BIN}/notify "위임 제안 N건" --kind alert' in owner
 
     seen = []
 
@@ -250,9 +247,6 @@ def test_issue_prompt_uses_registered_piece():
     p = issues.reinterpret_prompt(row)
     assert f"SAY[{OPS_SVC_BASE}/issues/<NEW>|False] 재해석 등록: #{iid} → #<NEW>" in p
     assert "bin/notify" not in p
-    assert "SAY[|True] 위임 제안 N건" in issues.owner_propose_prompt([row])
-    merged = issues.merge_prompt([row, _issue_row("둘째")])
-    assert f"SAY[{OPS_SVC_BASE}/issues/<NEW>|False] 이슈 병합: " in merged
     # 조각의 재해석은 새 번호가 아니라 조정 이슈를 가리킨다
     import tracker
     conn = tracker.connect()
@@ -262,7 +256,7 @@ def test_issue_prompt_uses_registered_piece():
     conn.close()
     assert (f"SAY[{OPS_SVC_BASE}/issues/{cid}|False] 재해석 발견 등록: #{fid} → 조정 #{cid}"
             in issues.reinterpret_prompt(frag))
-    assert {s[2] for s in seen} == {False, True}
+    assert {s[2] for s in seen} == {False}
 
 
 def test_registry_collects_ops_and_pieces_through_headless(tmp_path, monkeypatch):

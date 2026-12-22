@@ -98,7 +98,9 @@ import sqlite3                                       # noqa: E402
 
 import pytest                                        # noqa: E402
 
+import flow_view                                     # noqa: E402
 import issues                                        # noqa: E402
+import made_view                                     # noqa: E402
 import plan                                          # noqa: E402
 import projects                                      # noqa: E402
 import tracker                                       # noqa: E402
@@ -115,11 +117,14 @@ def _db(tmp_path, monkeypatch):
     monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "t.db"))
 
 
-def test_no_raw_iso_reaches_the_tracker_backed_screens(_db):
+def test_no_raw_iso_reaches_the_tracker_backed_screens(_db, monkeypatch):
     """트래커 DB 를 읽는 화면들. 회의록·메모는 파일 저장소라 여기 없고,
     그쪽 `created` 는 애초에 공백형(`2026-08-18 11:10`)이라 이 그물(=`T` 형)의
     대상이 아니다 — 이름을 '화면 전체'로 부르면 범위를 넓게 읽게 된다
     (독립 리뷰 Minor)."""
+    import sessionlist                                   # 작업 목록이 세션을 모으는 중 자리로 서지 않게
+    monkeypatch.setattr(sessionlist, "_assembled", lambda *a, **k: (([], [], 0), ""))
+    monkeypatch.setattr(sessionlist, "list_state", lambda stale: "ok")
     conn = tracker.connect()
     iid = tracker.create(conn, "시각 확인 이슈", size="M")
     tracker.update(conn, iid, state="doing")
@@ -135,7 +140,8 @@ def test_no_raw_iso_reaches_the_tracker_backed_screens(_db):
     # 나머지는 문자열이다. 옛 판은 문자열에 `[1]` 을 걸어 **글자 한 개**를 검사해
     # `/projects/<key>` 를 통째로 비워 두고 있었다(변이 M17 이 안 걸려 드러났다).
     screens = {
-        "/issues": issues.render_issues_page("TOK"),
+        "/issues": flow_view.render_page("TOK"),
+        "/issues?view=made": made_view.render_page({}, token="TOK"),
         "/issues/<id>": issues.render_issue_detail("TOK", iid)[1],
         "/plan": plan.render_page("TOK"),
         "/projects": projects.render_projects_page("TOK"),

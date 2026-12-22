@@ -432,7 +432,8 @@ OPS_SVC_BASE = os.environ.get("WATCHDOG_OPS") or _site("console.url", None) or _
 # `upgrade_console_url` 로 접는다. 옛 주소가 필요한 테스트도 이 상수에서 짓는다.
 LEGACY_OPS_BASES = tuple(_site_list("console.legacy_urls"))
 
-# 켤 플러그인(이슈 #929). None 이면 plugins/ 와 바깥 경로(`plugin_path`) 아래 전부다.
+# 켤 플러그인(이슈 #929). None 이면 plugins/ 와 바깥 경로(`plugin_path`) 아래 찾은 것을 켜되 `OFF_BY_DEFAULT`(`OFF_MARK`)
+# 파일이 든 것은 뺀다. 그것은 목록에 적거나 `[plugins.<이름>] enabled = true` 로 켠다(`wanted_plugins`, #20632).
 # 환경변수 WATCHDOG_PLUGINS(쉼표 목록)가 있으면 그것이 이긴다 — 읽는 곳은
 # plugin_registry.load_all 이다(호출 시점). 없으면 site.toml `plugins.enabled`(이슈 #1050) —
 # 목록을 주면 빈 목록도 그대로다(「아무것도 안 켠다」, env 의 빈 값과 같은 뜻).
@@ -1306,6 +1307,20 @@ def found_plugin_dirs(env=None, plugins_dir=None):
     return found
 
 
+OFF_MARK = "OFF_BY_DEFAULT"     # 플러그인 디렉터리의 빈 파일 — 사람이 켜기 전에는 싣지 않는다
+
+
+def wanted_plugins(found, raw, configured):
+    """켤 플러그인 이름 — `found` 는 찾은 {이름: 디렉터리}, `raw` 는 환경변수 `WATCHDOG_PLUGINS`, `configured` 는 사이트 목록이다."""
+    if raw is not None:
+        return {s.strip() for s in raw.split(",") if s.strip()}
+    marked = {n for n, d in found.items() if os.path.isfile(os.path.join(d, OFF_MARK))}
+    opted = {n for n in marked if sitecfg.get(f"plugins.{n}.enabled") is True}
+    if configured is None:
+        return (set(found) - marked) | opted
+    return set(configured) | opted
+
+
 def enabled_plugin_dirs(env=None, plugins_dir=None):
     """켤 플러그인 {이름: 디렉터리} — 규칙은 `plugin_registry._find_enabled` 와 같다(같음은
     `test_plugin_slots_d.py::test_config_and_registry_agree_on_enabled_dirs*` 가 잰다 — 이름이
@@ -1313,13 +1328,7 @@ def enabled_plugin_dirs(env=None, plugins_dir=None):
     **표준 라이브러리만 쓴다** — diff-report 가 이 파일을 경로로 싣는다(sys.path 없이)."""
     env = os.environ if env is None else env
     found = found_plugin_dirs(env, plugins_dir)
-    raw = env.get("WATCHDOG_PLUGINS")
-    if raw is not None:
-        want = {s.strip() for s in raw.split(",") if s.strip()}
-    elif PLUGINS_ENABLED is None:
-        want = set(found)
-    else:
-        want = set(PLUGINS_ENABLED)
+    want = wanted_plugins(found, env.get("WATCHDOG_PLUGINS"), PLUGINS_ENABLED)
     return {n: found[n] for n in sorted(want) if n in found}
 
 

@@ -182,12 +182,6 @@ def park_tail(row, today):
     return f"{day(at)} 내 차례로" + (f" · {note}" if note else "") + f" · {_days(row['wait_since'], today)}일째"
 
 
-def park_text(row, today):
-    """상태별 보관함 행 — 다시 챙길 날은 `park_tail` 그대로, 그냥 보관은 뒤에 ` · 보관`."""
-    tail = park_tail(row, today)
-    return tail if not tail or on(row) else f"{tail} · 보관"
-
-
 def menu_word(row, today):
     """대화 ⋮ 메뉴 줄 — 없음 `다시 챙길 날`, 미룸 `12-16(수)에 다시 챙긴다`, 돌아옴 `챙길 차례 8일 지남`, 닫힘 `""`."""
     if _get(row, "state") == "done":

@@ -163,7 +163,7 @@ def test_archive_line_picks_a_day_and_an_archived_issue_gets_one_undo_line():
 
 def test_edit_line_shows_the_stored_values():
     (r,) = _rows([_issue(5, "doing", prio="high", size="M", due="2026-12-20")])
-    assert "<small>진행 · 높음 · 크기 M · 마감 12-20</small>" in _line(r, "edit") and 'href="/issues/5#iset"' in _line(r, "edit")
+    assert "<small>진행 · 높음 · 크기 M · 마감 12-20</small>" in _line(r, "edit") and 'href="/issues/5#ival"' in _line(r, "edit")
     (bare,) = _rows([_issue(5, prio="normal")])
     assert "<small>열림 · 보통 · 크기 미지정</small>" in _line(bare, "edit")
 
@@ -406,9 +406,10 @@ def test_diagnosis_slot_stands_on_stopped_due_and_reserved_rows_only():
     assert [slot in fv.row_html(r, token="T") for r in (stall, resv, close, _run_row(), wait, done)] == [True, True, True, False, False, False]
 
 
-def test_row_carries_no_hidden_action_box_any_more():
+def test_row_carries_one_menu_shell_and_no_hidden_action_box():
+    """행이 싣는 것은 ⋯ 껍데기 하나(이슈 #20619)다 — 줄의 글과 폼은 쪽에 한 벌이라 행에 없다."""
     h = fv.row_html(_run_row(), token="T")
-    assert 'class="wf-a"' not in h and "rowmenu" not in h and h.count("data-nav-main") == 1 and h.count("data-nav-item") == 1
+    assert 'class="wf-a"' not in h and h.count('class="rowmenu ra"') == 1 and 'role="menuitem"' not in h and h.count("data-nav-main") == 1 and h.count("data-nav-item") == 1
 
 
 def test_diagnosis_fragment_returns_to_the_screen_that_opened_it(conn, monkeypatch):

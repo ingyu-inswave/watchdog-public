@@ -771,3 +771,15 @@ def test_lane_today_cells_and_phone_tail():
     gone = _lane(_facts(), "edge")
     assert gone["cells"]["today_merged"] == "—" and gone["cells"]["today_halts"] == "—"
     assert not any(t.startswith("오늘 머지") for t in gone["tail"])
+
+
+def test_lane_batch_cell_says_the_pc_wait():
+    w = {"pc": "lg", "mins": 3, "holders": []}
+
+    def lane(ans, waits):
+        return _lane(_facts(lanex={"lane": {"edge": ans}, "batch_wait": waits}), "edge")
+    for ans in (_ans(), _ans(running_since="2026-12-04T14:20:00")):
+        ln = lane(ans, {"edge": w})
+        assert ln["cells"]["batch"] == "lg 자리 기다림 · 3분" and "배치 게이트 lg 자리 기다림 · 3분" in ln["tail"]
+    assert lane(_ans(), {"claude": w})["cells"]["batch"] == lane(_ans(), {})["cells"]["batch"] == "11:20 통과"
+    assert lane(None, {"edge": w})["cells"]["batch"] == "—"

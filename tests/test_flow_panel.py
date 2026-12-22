@@ -279,7 +279,7 @@ def test_list_fragment_root_is_the_list_with_counts(monkeypatch):
     assert root, h[:80]
     attrs = dict(re.findall(r'([a-z-]+)="([^"]*)"', root.group(1)))
     assert attrs["class"] == "wf-list lite" and attrs["data-pane"] == "list" and attrs["aria-label"] == "작업 목록"
-    assert attrs["data-sub"] == "내 차례 0 · 진행 중 0 · 예약 0 · 최근 끝남 0 · 대기 1"
+    assert attrs["data-sub"] == "내 차례 0 · 진행 중 0 · 기다림 0 · 최근 끝남 0 · 대기 1"
     assert attrs["data-unpicked"] == "0" and attrs["data-mis"] == "0"          # 머리 링크를 고치는 두 수(#20179 판 5 작업 2)
     assert attrs["data-tab"] == "work" and root.group(1).count("data-tabcount='{\"work\":[0,0],\"mine\":[0,0],\"done\":[0,0]}'") == 1
     assert attrs["data-fresh-seq"] == "7" and attrs["data-fresh-boot"] == "bt"   # 제 쓰기 표에 돌려줄 번호(#20326)

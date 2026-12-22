@@ -91,6 +91,16 @@ def test_console_outside_a_team_has_no_team_parts():
     assert ui.TEAMSET_JS not in html
 
 
+def test_panel_assets_only_on_the_admin_screen(team):
+    """거는 판(이슈 #20622 에서 갈랐다)은 여는 단추가 있는 화면에만 — 팀 밖 콘솔과 팀원 화면에는 없다."""
+    assert ui.TEAMPANEL_JS not in _page() and ui.TEAMPANEL_CSS not in _page()
+    team()
+    assert ui.TEAMPANEL_JS not in _page() and ui.TEAMPANEL_CSS not in _page() and ui.TEAMSET_JS in _page()
+    team(admin=True)
+    html = _page()
+    assert ui.TEAMPANEL_CSS in html and html.index(ui.TEAMPANEL_JS) < html.index(ui.TEAMSET_JS) and ui.TEAMNAMES_JS not in html
+
+
 def test_member_without_team_values_sees_nothing_new_in_the_rows(team):
     team()
     html = _page()
@@ -216,8 +226,9 @@ def test_admin_specs_json_carries_what_the_panel_needs(team):
     assert d[CTX]["b"] == [10, 90, 1] and d[CTX]["u"] == "%" and d[CTX]["l"] == "컨텍스트 상한"
     assert d[SIZE]["o"][0][0] == "S" and "r" not in d[SIZE]
     assert d[CHECK]["o"] == [["1", "켬"], ["0", "끔"]]
-    assert set(d) == {s.key for s in defaults.SPECS if s.kind != "secret"}
-    for s in defaults.SPECS:                                # 화면이 채우는 결과 문장이 서버의 `note` 와 글자까지 같다
+    shown = [s for s in defaults.SPECS if s.group != "driver"]     # 구동기가 하나뿐이고 공장값이면 「구동기」 칸은 안 선다(이슈 #20632)
+    assert set(d) == {s.key for s in shown if s.kind != "secret"}
+    for s in shown:                                         # 화면이 채우는 결과 문장이 서버의 `note` 와 글자까지 같다
         if s.kind == "secret" or not teamset_notes.asks(s):
             assert s.kind == "secret" or "r" not in d[s.key]
             continue

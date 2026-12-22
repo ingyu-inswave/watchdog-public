@@ -11,14 +11,15 @@
   「쓸 수 있음」이 아니다(판단 16).
 - **꼬리 낱말**(13절 닫힌 표, R13)은 글자 그대로다. 「줄 정지」 갈래는 이 판에서 그리지 않는다.
 - 시각은 모두 로컬 naive `YYYY-MM-DDTHH:MM:SS`. 지난 일 「21:08 배포」, 앞으로 「월 07:00 push 예정」, 도는 것
-  「18:18 시작」(판단 28) — 경과 「n분째」는 쓰지 않는다(R19, 자동 갱신 없는 조각이라 낡는다).
+  「18:18 시작」(판단 28) — 경과 「n분째」는 쓰지 않는다(R19, 자동 갱신 없는 조각이라 낡는다). 배치 게이트의 PC 자리 기다림만
+  예외로 분을 단다(이슈 #20631 — 기다림이 길어지나를 보는 글이다).
 
 `RepoFacts` 꼴(`codestage_facts.gather` 가 만든다)::
 
     {"key", "label", "base", "steps": tuple, "push_how": "direct"|"batch"|"", "err": str,
      "landed": {sha: iso}, "pre": frozenset, "deploy": None | {"running", "pending", "bad", "logs": {iid: [(at, text)]}},
      "gate": None | {"name", "cover": {sha: {"start", "finish", "ok", "failed_lanes"}}, "running_since",
-                     "last_start", "next", "repair_next"},
+                     "last_start", "next", "repair_next", "waiting": 「lg 자리 기다림 · 3분」 | ""},
      "push_next": iso | "", "progress": {rid: {"stage", "idx", "total", "start_hm", "remote"}}}
 
 `landed` = 끝 단계를 지난 머지 sha(머지 행 글 그대로) → 그 시각(모르면 ""), `pre` = 판정했고 끝 단계 전인 sha. 둘 어디에도
@@ -268,8 +269,10 @@ def _push(req, rf, sha, now):
     running = gate.get("running_since") or ""
     if running and fin < running:
         tail = f" · {when(push_next, now)} push 예정" if push_next else ""
-        return _item(req, rf, "run", f"{gname} 도는 중", f"{L} {hm(running)} 시작{tail}", 1,
-                     [("run", gname, f"{hm(running)} 시작 — 끝나면 이 머지가 이번 회차에 들었는지 갈린다", running),
+        waiting = gate.get("waiting") or ""
+        det = f"{L} {gname}가 {waiting}" if waiting else f"{L} {hm(running)} 시작{tail}"
+        return _item(req, rf, "run", f"{gname} 도는 중", det, 1,
+                     [("run", gname, f"{waiting or hm(running) + ' 시작'} — 끝나면 이 머지가 이번 회차에 들었는지 갈린다", running),
                       ("wait", PUSH, push_desc, "")])
     nxt = gate.get("next") or ""
     if push_next and nxt and push_next < nxt:     # 그 push 는 이 머지를 못 싣는다 — 시험 시각만

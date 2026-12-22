@@ -274,10 +274,10 @@ def test_off_keeps_ctrl_k_and_shift_shift():
 
 def test_off_keeps_row_menu_arrows():
     """판단 28 — 행 메뉴 안 ↓·↑ 는 행 목록이 늘 싣는 rowmenu.js 가 받는다(키 자산과 무관)."""
-    import issues
+    import made_view
     ui.set_hotkeys(ui.HOTKEY_DEFAULTS, False)
     try:
-        assert f"<script>{ui.ROWMENU_JS}</script>" in issues.issue_rows([], "tok", "/issues")
+        assert f"<script>{ui.ROWMENU_JS}</script>" in made_view.render_page({"view": ["made"]})
     finally:
         ui.set_hotkeys(ui.HOTKEY_DEFAULTS, True)
     body = ("function it(n){ return {n: n, tagName: 'BUTTON', disabled: false, closest: function(){ return null; },"
@@ -719,6 +719,22 @@ console.log(JSON.stringify(out));
     assert r["filter"][1] is True and r["filter"][0] == 0
 
 
+def test_f_unfolds_a_folded_filter_field_before_focusing_it():
+    """이슈 #20619 — 폰에서 접힌 필터 칸은 안 보이므로 `focusFind` 가 `window._wfUnfold` 로 편 뒤에 초점을 준다."""
+    r = _run_keys("""
+var out = {};
+var fld = {offsetParent: null, focus: function(){ out.focused = true; }, select: noop,
+           closest: function(){ return null; }, matches: function(){ return false; }};
+W._wfUnfold = function(t){ if (t === fld) fld.offsetParent = 1; };
+document.getElementById = function(){ return null; };
+document.querySelectorAll = function(s){ return s.indexOf('[data-wd-filter]') === 0 ? [fld] : []; };
+var e = key('f', 'KeyF');
+out.done = e.defaultPrevented;
+console.log(JSON.stringify(out));
+""")
+    assert r == {"focused": True, "done": True}
+
+
 # 이슈 #20257 — 화면이 window 잡기 단계에서 다른 글쇠를 삼켜도(stopPropagation) Shift 두 번 판정은 그 글쇠를 본다.
 # 대역은 브라우저 전파 순서(window 잡기 → document 잡기 → document 거품 → window 거품)와 stopPropagation 을 흉내 낸다 —
 # 같은 자리(currentTarget)의 다른 듣개는 stopPropagation 뒤에도 돈다(stopImmediatePropagation 만 막는다).
@@ -857,3 +873,72 @@ T.offsetParent = null; r.push(key('y'), hit.length);
 console.log(JSON.stringify(r));
 """)
     assert got == [True, "win", False, 1]
+
+
+_RA_ROW = """
+var forms = [], layer = null, now = 1000;
+Date.now = function(){ return now; };
+var createElement0 = document.createElement;
+document.createElement = function(t){
+  var f = createElement0(t), at = {}, ks = [];
+  if (t === 'input') return {};
+  if (t !== 'form') return f;
+  return {setAttribute: function(k, x){ at[k] = x; }, appendChild: function(i){ ks.push(i); }, remove: noop,
+    requestSubmit: function(){ var o = {}; ks.forEach(function(i){ o[i.name] = i.value; }); forms.push([this.action, at['data-pl'], at['data-ra-f'], o]); }};
+};
+document.querySelector = function(s){ return s === 'template[data-ra-menu]' ? {content: {querySelector: function(){ return {value: 'T'}; }},
+  getAttribute: function(){ return '/issues?t=work'; }} : null; };
+document.querySelectorAll = function(s){ return layer && /details\\.rowmenu\\[open\\]/.test(s) ? [layer] : []; };
+function row(ra, iid){
+  var d = ra === null ? null : {getAttribute: function(k){ return {'data-ra': ra, 'data-iid': iid, 'data-was': 'open'}[k] || null; }}, r = R0(ra);
+  if (d) d.closest = function(){ return r; };
+  r.querySelector = function(s){ return s === 'details.ra' ? d : null; };
+  return r;
+}
+function R0(k){ var r = {tagName: 'DIV', classList: CL(), matches: function(){ return false; }, appendChild: noop,
+  closest: function(s){ return /^\\.wf-row/.test(s) ? r : null; }, contains: function(a){ return a === r; }}; return r; }
+function on(r){ RS = [{row: r, link: r}]; document.activeElement = r; }
+"""
+
+
+def _run_rowacts(body):
+    with open(os.path.join(os.path.dirname(ui.__file__), "web", "rowacts.js"), encoding="utf-8") as f:
+        src = f.read()
+    return _run_keys(_RA_ROW + "(new Function('window', 'document', 'location', %s))(W, document, location);\n" % json.dumps(src) + body)
+
+
+def test_x_sends_the_row_menus_done_line():
+    """이슈 #20619 — `x` 는 행 ⋯ 메뉴의 「완료로」와 같은 폼을 낸다(길 · 되돌리기 · 초점이 하나). 그 줄이 없는 행(닫힌 이슈, 매주 하는 일)은
+    아무것도 안 하고, ⋯ 가 없는 행에서도 아무것도 안 보낸다."""
+    r = _run_rowacts("""
+var out = {}, A = row('done rep pin resv all', '7');
+on(A); out.prevented = key('x', 'KeyX').defaultPrevented; out.done = forms.slice();
+forms = []; key('x', 'KeyX'); out.twice = forms.length; now += 3100; key('x', 'KeyX'); out.later = forms.length;
+forms = []; on(row('wend pin resv all', '8')); key('x', 'KeyX'); out.weekly = forms.length;
+on(row('reopen rep', '9')); key('x', 'KeyX'); out.closed = forms.length;
+on(row(null, '')); key('x', 'KeyX'); out.bare = forms.length;
+on(row('done pin', '10')); layer = {getClientRects: function(){ return [1]; }}; key('x', 'KeyX'); out.layer = forms.length;
+console.log(JSON.stringify(out));
+""")
+    assert r["prevented"] is True
+    assert r["done"] == [["/issues/7/state", "done", "done", {"state": "done", "token": "T", "back": "/issues?t=work"}]]
+    assert r["twice"] == 0 and r["later"] == 1       # 답이 오기 전에 겹쳐 누른 것은 안 보낸다 — 되돌리기 알림을 덮지 않게
+    assert r["weekly"] == r["closed"] == 0
+    assert r["bare"] == 0
+    assert r["layer"] == 0                           # 메뉴나 창이 떠 있으면 뒤 행을 닫지 않는다
+
+
+def test_give_pressed_again_waits_with_the_first():
+    """이슈 #20619 — 유예 중인 이슈를 또 맡겨도 엔진을 다시 부르지 않는다. 부르면 기다리던 첫 발사가 그 자리에서 나가 되돌릴 틈이 없다. 되돌렸거나
+    답이 왔으면(받음 · 거절) 다시 맡길 수 있고, 다른 이슈와 「나중에」는 막지 않는다."""
+    r = _run_rowacts("""
+var opts = [], D = W.esqRowActs.defer, out = [], o = function(id){ return {id: id, keep: true, refresh: noop}; };
+var F = {querySelector: function(){ return null; }}, A = row('give', '7');
+W.esqSwipe = {defer: function(f, x){ opts.push(x); }, pending: function(){ return false; }, toast: noop};
+function press(id, name){ D(A, F, name || 'give', o(id)); out.push(opts.length); }
+press('7'); press('7'); press('8'); press('7', 'later');
+opts[0].onUndo(); press('7'); press('7');
+opts[3].onSent('timer'); press('7'); opts[4].onFail(); press('7');
+console.log(JSON.stringify(out));
+""")
+    assert r == [1, 1, 2, 3, 4, 4, 5, 6]

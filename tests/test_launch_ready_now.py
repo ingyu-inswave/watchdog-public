@@ -9,6 +9,7 @@ import pytest
 
 import batch
 import coord
+import delegate_view
 import dispatch
 import issues
 import launchgate
@@ -257,67 +258,6 @@ def test_retry_later_is_only_the_transient_coordinator_results(line, want):
     assert coord.retry_later(line) is want
 
 
-def _verdict(iid, v):
-    tracker.set_src("web", f"POST /issues/{iid}/verdict")
-    try:
-        return issues.handle_row_verdict(iid, {"verdict": [v], "back": ["/issues"]})
-    finally:
-        tracker.clear_src()
-
-
-def test_verdict_claude_tries_to_launch_right_away(conn, launches):
-    tracker.set_src("web", "t")
-    iid = tracker.create(conn, "판정 대기", size="S")
-    tracker.clear_src()
-    code, _body, _back = _verdict(iid, "claude")
-    assert code == 200
-    assert tracker.get(conn, iid)["owner"] == "claude"
-    assert [(c[0], c[3]) for c in launches] == [(iid, "판정 칸 「클로드」")]
-
-
-def test_verdict_me_does_not_launch(conn, launches, monkeypatch):
-    tried = []
-    monkeypatch.setattr(issues, "launch_ready_now", lambda *a, **k: tried.append(a))
-    tracker.set_src("web", "t")
-    iid = tracker.create(conn, "판정 대기", size="S")
-    tracker.clear_src()
-    code, _body, _back = _verdict(iid, "me")
-    assert code == 200 and launches == [] and tried == []    # 시도 자체를 안 한다
-
-
-def test_a_launch_error_does_not_turn_the_verdict_into_an_error_page(conn, monkeypatch):
-    """담당 쓰기는 발사 시도보다 앞서 커밋된다 — 시도가 sqlite 오류로 죽어도 사람의 판정이 실패한 것처럼
-    오류 화면을 보이면 안 된다. 시도가 이슈를 잡기 전에 죽었으니 대기열에 남아 있고 tick 이 다시 띄운다 —
-    로그 줄의 뒷말은 이슈를 다시 읽어 그렇게 말한다(`launch_exception_line`)."""
-    def boom(conn, iid, why, **kw):
-        raise sqlite3.OperationalError("database is locked")
-    monkeypatch.setattr(issues, "launch_ready_now", boom)
-    tracker.set_src("web", "t")
-    iid = tracker.create(conn, "판정 대기", size="S")
-    tracker.clear_src()
-    code, body, back = _verdict(iid, "claude")
-    assert (code, body, back) == (200, "", "/issues")
-    assert tracker.get(conn, iid)["owner"] == "claude"
-    assert ("[발사 시도 예외] OperationalError: database is locked — 대기열에 남아 tick 이 다시 띄운다"
-            in [e["text"] for e in tracker.logs(conn, iid)])
-
-
-def test_verdict_claude_with_an_unknown_live_count_leaves_the_issue_in_the_queue(
-        conn, monkeypatch, _isolate_dispatch_run_claude):
-    """판정 칸 「클로드」는 담당을 확정한 뒤 발사를 한 번 시도한다 — 살아 있는 세션 수를 모르면 안 뜨고, 이슈는
-    승인 대기열에 선 채로 남아 조회가 돌아온 tick 이 띄운다(오류 화면도 보류도 아니다)."""
-    monkeypatch.setattr(issues, "_launch_agents", lambda: None)
-    tracker.set_src("web", "t")
-    iid = tracker.create(conn, "판정 대기", size="S")
-    tracker.clear_src()
-    code, _body, _back = _verdict(iid, "claude")
-    assert code == 200
-    row = tracker.get(conn, iid)
-    assert row["owner"] == "claude" and row["state"] == "open"
-    assert _isolate_dispatch_run_claude == []
-    assert iid in [r["id"] for r in tracker.launch_queue(conn, limit=None)]
-
-
 # ── 발사 앞 선점(최종 리뷰 I-1) ──────────────────────────────────────────────
 # `_auto_launch` 는 ssh 발사(길면 20초쯤)가 돌아온 뒤에야 진행 전이와 세션 기록을 남기고, 가드
 # (`sessguard.clear_for_launch`)는 세션 기록으로 판정한다. 선점이 없으면 첫 발사가 도는 동안 같은 이슈가
@@ -360,23 +300,25 @@ def test_a_tick_during_an_in_flight_launch_does_not_launch_the_same_issue_again(
     assert tracker.get(conn, iid)["state"] == "doing"
 
 
-def test_two_verdict_clicks_launch_one_session(conn, monkeypatch):
-    """판정 칸 「클로드」를 두 번 보냈다(두 번 누름·브라우저 재전송) — 요청마다 제 스레드·제 연결로 진짜 임시 DB
-    파일에 들어간다. 첫 요청의 발사가 ssh 를 기다리는 동안 둘째 요청이 끝까지 돈다. 둘째는 진행 행 거절(400)에
-    걸리고 발사는 한 번이다."""
+def test_two_concurrent_gives_launch_one_session(conn, monkeypatch):
+    """「맡기기」를 두 번 보냈다(두 탭·브라우저 재전송) — 요청마다 제 스레드·제 연결로 진짜 임시 DB 파일에 들어간다. 첫 요청의
+    발사가 ssh 를 기다리는 동안 둘째 요청이 끝까지 돈다. 발사는 한 번이어야 한다(걷은 판정 칸 「클로드」가 선점으로 지키던 것,
+    이슈 #20619). 바꾸는 것은 ssh 가장자리뿐이다."""
     calls, first_in_flight, second_done = [], threading.Event(), threading.Event()
 
-    def slow_launch(c, iid, last, auto_next=True, why="", skip_perms_override=None, **kw):
+    def run_claude(prompt, seq, **kw):
         calls.append(threading.current_thread().name)
         if len(calls) == 1:
             first_in_flight.set()
             second_done.wait(timeout=10)           # ssh 발사가 도는 창
-        return f"launched · cafe{len(calls):04d} ({why})"
+        return (seq, 0, f"backgrounded · cafe{len(calls):04d} · {kw.get('display', '')}")
 
-    monkeypatch.setattr(issues, "_auto_launch", slow_launch)
-    monkeypatch.setattr(issues, "_launch_agents", lambda: {})
+    monkeypatch.setattr(dispatch, "run_claude", run_claude)
+    monkeypatch.setattr(dispatch, "agents", lambda: [])
+    monkeypatch.setattr(sessguard, "registry_rows", lambda read_start=None: [])
+    monkeypatch.setattr(preflight, "check_body", lambda body: ([], ""))
     tracker.set_src("web", "t")
-    iid = tracker.create(conn, "판정 대기", size="S")
+    iid = tracker.create(conn, "맡길 일", size="S")
     tracker.clear_src()
     codes = {}
 
@@ -384,7 +326,7 @@ def test_two_verdict_clicks_launch_one_session(conn, monkeypatch):
         try:
             if wait_for is not None:
                 wait_for.wait(timeout=10)
-            codes[name] = _verdict(iid, "claude")[0]
+            codes[name] = delegate_view.handle_give(iid, {})[0]
         except Exception as e:                     # noqa: BLE001 — 스레드 예외는 단언으로 드러낸다
             codes[name] = repr(e)
         finally:
@@ -397,9 +339,132 @@ def test_two_verdict_clicks_launch_one_session(conn, monkeypatch):
     t2.start()
     t1.join(timeout=30)
     t2.join(timeout=30)
-    assert codes == {"click1": 200, "click2": 400}
-    assert calls == ["click1"]
+    assert calls == ["click1"], codes
+    assert codes["click1"] == 200 and codes["click2"] != 200, codes
     assert tracker.get(conn, iid)["state"] == "doing"
+
+
+@pytest.fixture
+def manual(monkeypatch):
+    """사람 손 발사의 ssh 가장자리만 바꾼다. `answer(n)` 이 n 번째 `run_claude` 의 답(예외면 던진다)을 정한다."""
+    class Edge:
+        calls = []
+
+        @staticmethod
+        def answer(n):
+            return (0, f"backgrounded · cafe{n:04d} · x")
+    edge = Edge()
+    edge.calls = []
+
+    def run_claude(prompt, seq, **kw):
+        edge.calls.append(kw["issue_id"])
+        got = edge.answer(len(edge.calls))
+        if isinstance(got, Exception):
+            raise got
+        return (seq, *got)
+    monkeypatch.setattr(dispatch, "run_claude", run_claude)
+    monkeypatch.setattr(dispatch, "agents", lambda: [])
+    monkeypatch.setattr(sessguard, "registry_rows", lambda read_start=None: [])
+    monkeypatch.setattr(preflight, "check_body", lambda body: ([], ""))
+    return edge
+
+
+def _while_in_flight(edge, second):
+    """첫 발사가 ssh 를 기다리는 동안 `second()` 를 끝까지 돌린다 → 둘째의 답(같은 스레드, 제 연결)."""
+    got, plain = [], edge.answer
+
+    def answer(n):
+        if n == 1:
+            got.append(second())
+        return plain(n)
+    edge.answer = answer
+    return got
+
+
+@pytest.mark.parametrize("state", ["open", "doing", "hold", "done"])
+@pytest.mark.parametrize("quick", [True, False])
+def test_manual_launch_from_the_issue_page_is_claimed_too(conn, manual, state, quick):
+    """이슈 화면의 띄우기 — 진행 중인 이슈의 다시 띄우기까지, 겹친 둘째 누름은 409 로 지고 까닭을 말한다."""
+    iid = tracker.create(conn, "손으로 띄울 일", size="S")
+    tracker.update(conn, iid, state=state)
+    form = {"pf_force": ["1"], **({"quick": ["1"]} if quick else {})}
+    got = _while_in_flight(manual, lambda: issues.handle_session_launch(iid, form))
+    code, _html, loc = issues.handle_session_launch(iid, form)
+    assert (code, bool(loc)) == (200, True) and manual.calls == [iid]
+    (code2, html2, loc2), = got
+    assert code2 == 409
+    if quick:
+        assert "look=taken" in loc2
+    else:
+        assert not loc2 and "그 사이 다른 띄우기가 먼저 잡았다" in html2 and "아무것도 띄우지 않았다" in html2
+    assert tracker.get(conn, iid)["state"] == "doing" and len(tracker.sessions_for(conn, iid)) == 1
+    assert not [r for r in tracker.logs(conn, iid) if issues.LAUNCH_FAIL_HEAD in r["text"]]     # 진 누름은 실패 로그를 안 남긴다
+
+
+def test_the_tick_does_not_pick_an_issue_a_person_is_launching(conn, manual, monkeypatch):
+    """콘솔 밖의 tick 은 콘솔 메모리를 못 본다 — 열린 이슈는 발사가 도는 동안 진행이라 대기열에서 빠진다."""
+    monkeypatch.setattr(issues, "_live_claude_active_count", lambda conn: 0)
+    iid = _ready(conn)
+    got = _while_in_flight(manual, lambda: issues.launch_ready_now(conn, iid, "tick"))
+    assert delegate_view.handle_give(iid, {})[0] == 200
+    assert got == ["대기 — 상태 doing"] and manual.calls == [iid]
+
+
+@pytest.mark.parametrize("bad", [(255, "ssh: connect refused"), (0, "id 없는 출력"),
+                                 subprocess.TimeoutExpired("ssh", 20)], ids=["rc", "no-id", "timeout"])
+def test_a_failed_manual_launch_releases_the_claim(conn, manual, bad):
+    """안 뜬 발사는 상태도 첫 착수 시각도 남기지 않고, 바로 다시 띄울 수 있다."""
+    tracker.set_src("web", "t")
+    iid = tracker.create(conn, "맡길 일", size="S")
+    tracker.clear_src()
+    before = tracker.get(conn, iid)
+    plain, manual.answer = manual.answer, lambda n: bad
+    code, _html, loc = delegate_view.handle_give(iid, {})
+    after = tracker.get(conn, iid)
+    assert code >= 400 and not loc and manual.calls == [iid]
+    assert (after["state"], after["started_at"], after["tags"]) == (before["state"], None, before["tags"])
+    manual.answer = plain
+    assert delegate_view.handle_give(iid, {})[0] == 200
+    assert manual.calls == [iid, iid] and tracker.get(conn, iid)["state"] == "doing"
+
+
+@pytest.mark.parametrize("state", ["doing", "hold", "done"])
+def test_a_failed_relaunch_keeps_the_state_and_can_be_retried(conn, manual, state):
+    iid = tracker.create(conn, "다시 띄울 일", size="S")
+    tracker.update(conn, iid, state=state)
+    plain, manual.answer = manual.answer, lambda n: (255, "ssh 실패")
+    form = {"pf_force": ["1"], "quick": ["1"]}
+    assert issues.handle_session_launch(iid, form)[0] == 502
+    assert tracker.get(conn, iid)["state"] == state
+    manual.answer = plain
+    assert issues.handle_session_launch(iid, form)[0] == 200
+    assert issues.handle_session_launch(iid, form)[0] == 200        # 세션이 끝난 뒤의 다시 띄우기(등록부에 산 세션 없음)
+    assert manual.calls == [iid] * 3
+
+
+def test_a_session_that_came_up_unrecorded_keeps_the_issue_in_progress(conn, manual, monkeypatch):
+    """세션은 떴는데 기록만 못 했다 — 열림으로 되돌리면 tick 이 같은 이슈를 또 띄운다."""
+    iid = tracker.create(conn, "기록 못 한 일", size="S")
+
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(tracker, "add_session", boom)
+    assert issues.handle_session_launch(iid, {"pf_force": ["1"], "quick": ["1"]})[0] == 500
+    assert tracker.get(conn, iid)["state"] == "doing" and not issues._LAUNCHING
+
+
+def test_a_refused_place_releases_the_claim(conn, manual, monkeypatch):
+    """발사 앞 거절(띄울 자리 없음)과 뜻밖의 예외 — 이슈는 그대로고 다음 누름이 뜬다."""
+    iid = tracker.create(conn, "자리 없는 일", size="S")
+    form, real = {"pf_force": ["1"], "quick": ["1"]}, issues._place
+    monkeypatch.setattr(issues, "_place", lambda c, i: ("", issues.LaunchResult("refuse", code=409, reason="자리 없음")))
+    assert issues.handle_session_launch(iid, form)[0] == 409
+    monkeypatch.setattr(issues, "_place", lambda c, i: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        issues.handle_session_launch(iid, form)
+    assert tracker.get(conn, iid)["state"] == "open" and not issues._LAUNCHING
+    monkeypatch.setattr(issues, "_place", real)
+    assert issues.handle_session_launch(iid, form)[0] == 200
 
 
 def test_a_lost_claim_does_not_stop_the_tick(conn, monkeypatch):
@@ -723,7 +788,7 @@ def test_the_spawn_judge_reads_the_lines_the_real_launch_writes(conn, monkeypatc
     assert issues._spawn_ruled_out(line) is ruled_out
 
 
-# ── 예외 줄 도우미 — 세 호출자가 같은 줄을, 이슈의 지금 상태로(최종 리뷰 FR5) ─────
+# ── 예외 줄 도우미 — 두 호출자가 같은 줄을, 이슈의 지금 상태로(최종 리뷰 FR5) ─────
 
 NOW = "2026-10-06T09:00:00"
 IN_ROUND = "2026-10-06T09:30:00"
@@ -732,13 +797,7 @@ _CLAIMED = "진행으로 잡혔다 — 세션이 떴는지 시스템 탭에서 �
 
 
 def _attempt(conn, caller):
-    """세 호출자 중 하나로 발사 시도를 부른다 — (이슈 번호, 호출자가 응답·요약에 실은 줄 또는 None)."""
-    if caller == "verdict":
-        tracker.set_src("web", "t")
-        iid = tracker.create(conn, "판정 대기", size="S")
-        tracker.clear_src()
-        assert _verdict(iid, "claude")[:2] == (200, "")
-        return iid, None
+    """두 호출자 중 하나로 발사 시도를 부른다 — (이슈 번호, 호출자가 응답·요약에 실은 줄 또는 None)."""
     if caller == "steward":
         open_round(conn, NOW, "run")
         iid = new_issue(conn, "관리인 후보")
@@ -760,11 +819,11 @@ def _attempt(conn, caller):
     ("after-claim", _QUEUED, "open"),
     ("after-session-row", "지금 상태 doing · 담당 claude · 세션 기록 1건", "doing"),
 ], ids=["before-claim", "after-claim", "after-session-row"])
-@pytest.mark.parametrize("caller", ["verdict", "steward", "tick"])
+@pytest.mark.parametrize("caller", ["steward", "tick"])
 def test_every_caller_writes_the_exception_line_from_the_issues_state(
         conn, monkeypatch, caller, where, sentence, state):
-    """판정 칸·관리인 승인·tick 셋 다 `[발사 시도 예외] <예외> — <지금 상태 문장>` 한 줄을 이슈 로그에 남기고(관리인과
-    tick 은 응답·요약에도 같은 줄), 문장은 이슈를 다시 읽어 만든다. 선점 전에 죽었으면 대기열에 남는다. 선점 뒤에
+    """관리인 승인·tick 둘 다 `[발사 시도 예외] <예외> — <지금 상태 문장>` 한 줄을 이슈 로그에 남기고(응답·요약에도
+    같은 줄), 문장은 이슈를 다시 읽어 만든다. 선점 전에 죽었으면 대기열에 남는다. 선점 뒤에
     죽어도 세션 행이 안 생겼으면 `launch_ready_now` 가 선점을 되돌려 대기열에 남는다(FR6). 세션 행이 생긴 뒤에
     죽었으면 진행이고 줄은 그 상태를 그대로 적는다 — 옛 고정 문구 「대기열에 남아 tick 이 다시 띄운다」는 그때
     거짓이다."""
@@ -782,7 +841,7 @@ def test_every_caller_writes_the_exception_line_from_the_issues_state(
     iid, shown = _attempt(conn, caller)
     want = f"[발사 시도 예외] RuntimeError: 터짐 — {sentence}"
     assert want in [e["text"] for e in tracker.logs(conn, iid)]
-    assert shown == (None if caller == "verdict" else want)      # 판정 칸은 목록으로 돌려보낸다
+    assert shown == want
     row = tracker.get(conn, iid)
     assert (row["state"], row["owner"]) == (state, "claude")
 
@@ -898,8 +957,3 @@ def test_queue_cap_zero_stays_off_at_any_level(conn, launches):
     tracker.setting_set(conn, "launch.queue_cap", "0")
     tracker.setting_set(conn, "launch.pace", "high")
     assert issues.launch_ready_now(conn, _ready(conn), "t", human=True) == "대기 — 자동 발사 꺼짐(동시 상한 0)"
-
-
-def test_verdict_cell_launch_is_a_human_path():
-    src = open(issues.__file__, encoding="utf-8").read()
-    assert 'launch_ready_now(conn, iid, "판정 칸 「클로드」", human=True)' in src

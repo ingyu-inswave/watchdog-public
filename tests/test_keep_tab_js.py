@@ -123,9 +123,9 @@ def test_body_shows_three_lines_on_one_column_only(tmp_path, monkeypatch):
         assert shut["lines"] == 3 and shut["label"].endswith("본문 모두 보기") and shut["edit"], got
         assert opened["lines"] > 10 and opened["label"].endswith("본문 접기") and opened["edit"], got
         assert shut["h"] >= 44 and shut["over"] == opened["over"] == 0, got
-    for name in ("tablet", "desk"):            # 두 칸이면 터치 창도 끝까지 편다(이슈 #20621 결정 1)
-        shut = got[name]["shut"]
-        assert shut["lines"] > 10 and shut["label"] == "" and shut["edit"], got
+    assert got["tablet"]["shut"]["lines"] == 3, got            # 1180px 아래 창은 읽기 폭이 772px 라 한 칸이다(이슈 #20621 결정 7)
+    shut = got["desk"]["shut"]                                 # 두 칸이면 끝까지 편다(결정 1)
+    assert shut["lines"] > 10 and shut["label"] == "" and shut["edit"], got
 
 
 _SWAP_JS = r"""

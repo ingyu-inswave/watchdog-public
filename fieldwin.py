@@ -45,7 +45,7 @@ def word(frow, closed_at, *, known):
         return CUT
     if not closed and r.get("asks"):
         return WAIT
-    if lead in ("work", "quiet"):
+    if lead in ("work", "quiet") or (lead == "wait" and r.get("pc_wait")):      # 시험이 PC 자리를 기다린다 — 세션은 일하는 중
         return BUSY
     if not closed:
         return IDLE

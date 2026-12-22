@@ -91,7 +91,7 @@ LOG_MAX_BYTES = 1_000_000
 
 # 핵심 자리 키 — 플러그인은 이 키를 못 쓴다(`plugin_registry._retention_check`). 머지 큐 스윕은 저장소마다 한 줄이라
 # 접두로 막는다.
-CORE_KEYS = frozenset({"retention-record", "state-backup", "worktree-archive", "tmp"})
+CORE_KEYS = frozenset({"retention-record", "state-backup", "worktree-archive", "tmp", "here-ask"})
 CORE_KEY_PREFIXES = ("merge-leftover-",)
 
 # 판정 상태 → (알약 종류, 사람 말).
@@ -279,6 +279,7 @@ def core_places():
 
     머지 큐의 남은 워크트리 스윕(`merge_worker.sweep_leftover_worktrees`)은 저장소마다 `.claude/worktrees` 뿌리
     하나라 등록 저장소(`config.MERGE_REPOS`)마다 한 줄을 세운다."""
+    import herask_db
     import merge_worker
     import state_backup
     import tmpsweep
@@ -319,6 +320,13 @@ def core_places():
         "note": "지우는 나이는 설정 화면 「임시 폴더 정리」가 정한다" if swept else "정리 잡이 꺼져 있다 — 배치 화면에서 켠다",
         "clean": {"plan": tmpsweep.clean_plan, "apply": tmpsweep.clean_apply, "lock": lambda: config.TMP_SWEEP_LOCK} if swept else None,
         "clean_off": not swept},
+        source="core"))
+    # 정리는 새로 물을 때 돈다(`herask_db.sweep`) — 배치 잡이 없고, 오래 안 물으면 파일이 남으므로 나이 상한도 안 적는다
+    out.append(make_place("here-ask", {
+        "label": "여기서 묻기 기록", "path": herask_db.transcript_dir(), "owner": "herask_db", "disposal": "비우기",
+        "note": "지우는 나이는 설정 「여기서 묻기 — 물은 것 두는 날」이 정한다",
+        "clean_why": {"short": "새로 물을 때 지움",
+                      "long": "하루 한 번, 새로 물을 때 두는 날이 지난 물음과 그 기록 파일을 지운다"}},
         source="core"))
     for rkey, spec in list(config.MERGE_REPOS.items()):
         root = (spec or {}).get("path")

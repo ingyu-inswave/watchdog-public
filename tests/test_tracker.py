@@ -113,14 +113,6 @@ def test_by_source_prefix(tmp_path):
     assert tracker.by_source_prefix(c, "meeting:M1#") == {"meeting:M1#0": a}
 
 
-def test_all_tags(tmp_path):
-    c = _conn(tmp_path)
-    tracker.create(c, "1", tags="회의,알파", size="M")
-    tracker.create(c, "2", tags="알파", size="M")
-    tracker.create(c, "3", size="M")
-    assert tracker.all_tags(c) == ["알파", "회의"]
-
-
 def test_delete(tmp_path):
     c = _conn(tmp_path)
     iid = tracker.create(c, "x", size="M")
@@ -781,3 +773,41 @@ def test_issue_titles_batch(tmp_path):
     b = tracker.create(c, "나", size="M")
     assert tracker.issue_titles(c, [a, b, 99999]) == {a: "가", b: "나"}
     assert tracker.issue_titles(c, []) == {}
+
+
+# ── 구동기 칸(이슈 #20632) ──────────────────────────────────────────────
+
+def test_session_row_copies_driver_from_launch_ledger(tmp_path):
+    c = tracker.connect(str(tmp_path / "drv.db"))
+    iid = tracker.create(c, "구동기", size="M")
+    assert tracker.bg_launch_add(c, "aaaaaaaa", via="x", driver="api")
+    assert tracker.bg_launch_add(c, "bbbbbbbb", via="x")
+    assert tracker.driver_of_bg(c, "aaaaaaaa") == "api" and tracker.driver_of_bg(c, "bbbbbbbb") == ""
+    assert tracker.driver_of_bg(c, "cccccccc") == "" and tracker.driver_of_bg(c, "") == ""
+    for bg in ("aaaaaaaa", "bbbbbbbb", "cccccccc", ""):
+        tracker.add_session(c, iid, "라벨", bg_id=bg)
+    other = tracker.create(c, "손 붙이기", size="M")
+    for bg in ("aaaaaaaa", "dddddddd"):
+        tracker.attach_session(c, other, bg, {})
+    assert {r["bg_id"]: r["driver"] for r in tracker.sessions_for(c, iid)} == {
+        "aaaaaaaa": "api", "bbbbbbbb": "", "cccccccc": "", "": ""}
+    assert {r["bg_id"]: r["driver"] for r in tracker.sessions_for(c, other)} == {"aaaaaaaa": "api", "dddddddd": ""}
+    c.close()
+
+
+def test_old_db_gets_driver_columns(tmp_path):
+    """구동기 칸이 없는 옛 표(`issue_session`·`bg_launch`)를 열면 두 칸이 생기고 옛 행은 ''."""
+    import sqlite3 as s
+    p = str(tmp_path / "old-driver.db")
+    raw = s.connect(p)
+    raw.executescript(OLD_SCHEMA)
+    raw.executescript("CREATE TABLE bg_launch (bg_id TEXT PRIMARY KEY, at TEXT NOT NULL, via TEXT NOT NULL DEFAULT '');")
+    raw.execute("INSERT INTO issue(title,created,updated) VALUES('기존','x','x')")
+    raw.execute("INSERT INTO issue_session(issue_id,tmux,claude_sid,created) VALUES(1,'t','u','2020-01-01T00:00:00')")
+    raw.execute("INSERT INTO bg_launch(bg_id,at) VALUES('0a1b2c3d','2020-01-01T00:00:00')")
+    raw.commit(); raw.close()
+    c = tracker.connect(p)
+    assert tracker.sessions_for(c, 1)[0]["driver"] == ""
+    assert c.execute("SELECT driver FROM bg_launch").fetchone()[0] == ""
+    assert tracker.driver_of_bg(c, "0a1b2c3d") == ""
+    c.close()

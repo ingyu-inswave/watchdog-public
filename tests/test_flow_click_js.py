@@ -89,11 +89,11 @@ _CLICK_JS = r"""
   /* 행 본문 링크 높이(이슈 행만) — 판단 30 의 세 높이. 두 줄 꼴은 grid 라 flex 꼴의 gap 이 줄 사이로 새지 않아야 한다 */
   const heights = (page) => page.evaluate(() => [...new Set([...document.querySelectorAll('[data-key^="issue-"] > [data-nav-main]')]
     .map((a) => a.getBoundingClientRect().height))]);
-  /* 행 안 보이는 누름 자리(판단 31 — 행 안 단추 0) — 행 본문 링크 밖에서 그려진(크기 있는) a·button·summary */
+  /* 행 안 보이는 누름 자리 — 행 본문 링크 밖에서 그려진(크기 있는) a·button·summary. 이슈 #20619 부터 ⋯ 하나다(판단 31 의 「행 안 단추 0」을 바꿨다) */
   const shownCtl = (page) => page.evaluate(() => [...document.querySelectorAll('[data-pane=list] [data-key^="issue-"]')]
     .flatMap((r) => [...r.querySelectorAll('a,button,summary')].filter((x) => !x.closest('[data-nav-main]')
       && x.getClientRects().length && x.getBoundingClientRect().width > 0)
-      .map((x) => r.getAttribute('data-key') + ' ' + x.textContent.trim())));
+      .map((x) => r.getAttribute('data-key') + ' ' + x.querySelector('.ra-n')?.textContent)));
   /* 열면 판도 고른 행도 없다 */
   { const { ctx, page, gets } = await open(1280);
     await page.waitForTimeout(250);
@@ -173,8 +173,9 @@ def test_desktop_click_opens_the_panel_and_double_click_enters(tmp_path):
     # 820px 라 목록이 늘 900 밑이다) · 폰 두 줄 48(A3, 이슈 #20361 — 옛 64). 두 줄 꼴(grid)에 틈이 줄 사이로 새면 59·67 이 된다(사본 콘솔 live 실측, 이슈 #2344 판 4).
     # 꼬리 앞 둘째 표지(.wf-mk2)가 꼬리 줄을 부풀리면 48 밖 값(49.4 등)이 선다(이슈 #20284)
     assert got["h1280"] == [48] and got["h1000"] == [48] and got["h800"] == [48] and got["h390"] == [48], got
-    # 숨은 시트 재료의 단추와 링크가 행 위에 서면 안 된다
-    assert got["ctl1280"] == [] and got["ctl1000"] == [] and got["ctl800"] == [] and got["ctl390"] == [], got
+    # 행마다 ⋯ 하나뿐이다 — 숨은 시트 재료의 단추와 링크가 행 위에 서면 안 된다
+    for w in (1280, 1000, 800, 390):
+        assert got[f"ctl{w}"] == [f"issue-{n} #{n} 동작" for n in (7, 8, 9)], (w, got)
 
 
 _TWICE_JS = r"""
@@ -260,10 +261,10 @@ _PANEL_JS = r"""
     r.panels = panels(gets);
     r.dots = await page.$$('[data-wf-dots]').then((x) => x.length);
     await ctx.close(); }
-  /* 판이 둘째 누름 자리를 덮어도 두 번 누름은 들어간다 — 행 오른쪽 끝(판 360px 밑)을 두 번 누른다. 첫 누름 뒤 판이 서기를 기다린다 */
+  /* 판이 둘째 누름 자리를 덮어도 두 번 누름은 들어간다 — 행 오른쪽(판 360px 밑, ⋯ 왼쪽)을 두 번 누른다. 첫 누름 뒤 판이 서기를 기다린다 */
   for (const width of [1280, 1000]) {
     const { ctx, page } = await open(width);
-    const bb = await page.locator(go('issue-8')).boundingBox(), x = bb.x + bb.width - 30, y = bb.y + bb.height / 2;
+    const bb = await page.locator(go('issue-8')).boundingBox(), x = bb.x + bb.width - 70, y = bb.y + bb.height / 2;
     await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.up(); await stood(page, 8);
     const under = await page.evaluate(([x, y]) => { const p = document.querySelector('[data-pane=detail]'), b = p.getBoundingClientRect();
       return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom; }, [x, y]);
@@ -698,7 +699,7 @@ def _tab_page(rows, tab, *, q="", head="", mines=None, base=""):
     nav = fv.tabs_html(fv.tab_counts(rows), tab, mines=fv.mine_ids(rows) if mines is None else mines, dones=fv.done_ids(rows))
     scripts = (f"<script>{ui.FLOW_JS.based(base)}</script>" + "".join(f"<script>{s}</script>" for s in (ui.KBDBASE_JS, ui.KEYS_JS)))
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">{head}<style>{ui.CSS}</style>'
-            f'{nav}{fv.tab_fit()}<div class="wf-cols">{fv.render_list(rows, token="T", now=NOW, tab=tab, q=q)}{fv.FOLD_OPEN_JS}{fv.WSEG_JS}{fv.DETAIL_SLOT}</div>'
+            f'{nav}{fv.tab_fit()}<div class="wf-cols">{fv.render_list(rows, token="T", now=NOW, tab=tab, q=q)}{fv.FOLD_OPEN_JS}{fv.DETAIL_SLOT}</div>'
             f'<div style="height:3000px"></div>{scripts}')
 
 

@@ -25,13 +25,14 @@ function NameEl(){ El.call(this); this.textContent = ''; this.clientWidth = 85; 
 NameEl.prototype = Object.create(El.prototype);
 function boot(opts){
   opts = opts || {};
-  var W = {posted: [], calls: [], loads: [], cell: new El(), cons: new El(), nm: new NameEl(), tok: new El(), ro: [], mo: []};
+  var W = {posted: [], calls: [], loads: [], cell: new El(), cons: new El(), rec: new El(), nm: new NameEl(), tok: new El(), ro: [], mo: []};
   W.tok.attrs['data-token'] = opts.token === undefined ? 'tk-1' : opts.token;
   var doc = {readyState: opts.ready || 'complete', listeners: {},
     querySelector: function(s){
       if (s === '[data-token]') return opts.noToken ? null : W.tok;
       if (s === '[data-app-settings]') return opts.noCell ? null : W.cell;
       if (s === '[data-app-consoles]') return opts.noCons ? null : W.cons;
+      if (s === '[data-app-rec]') return opts.noRec ? null : W.rec;
       if (s === '[data-app-name]') return opts.noName ? null : W.nm;
       if (opts.lay && opts.lay.stage) { var g = lay.stage;
         if (s === 'nav.sg-faces') return g.faces || null;
@@ -39,8 +40,8 @@ function boot(opts){
       if (opts.lay && opts.lay.top && s === '.top') return opts.lay.top;
       if (opts.lay && opts.lay.row && s === '[data-app-name-room]') return opts.lay.row;
       return null; },
-    getElementById: function(i){ var g = opts.lay && opts.lay.stage; if (!g) return null; return i === 'sg-head' ? g.head : i === 'sg-sum' ? g.sum : null; },
-    documentElement: {clientWidth: opts.vw || 390},
+    getElementById: function(i){ if (i === 'mtog' && opts.drawer) return W.mtog; var g = opts.lay && opts.lay.stage; if (!g) return null; return i === 'sg-head' ? g.head : i === 'sg-sum' ? g.sum : null; },
+    documentElement: {clientWidth: opts.vw || 390, classList: {s: {}, contains: function(c){ return !!this.s[c]; }, toggle: function(c, v){ this.s[c] = v; }}},
     body: {classList: {s: {}, contains: function(c){ return !!this.s[c]; }, toggle: function(c, v){ this.s[c] = v; }}},
     createRange: function(){ return {selectNodeContents: function(e){ this.e = e; }, getClientRects: function(){ return this.e.lines || []; }}; },
     addEventListener: function(t, f){ (this.listeners[t] = this.listeners[t] || []).push(f); }};
@@ -58,7 +59,7 @@ function boot(opts){
   if (opts.shell || opts.cell) { var sh = opts.shell || {}; top.document = {getElementById: function(){ return sh.head || null; }, querySelector: function(){ return sh.label || null; }}; }
   if (opts.room !== undefined) W.nm.clientWidth = opts.room;
   if (opts.unrendered) W.nm.getClientRects = function(){ return []; };
-  win.addEventListener = function(t, f){ W.loads.push([t, f]); };
+  win.addEventListener = function(t, f, c){ W.loads.push([t, f, c === true]); };
   W.fetch = function(url, o){
     W.calls.push({url: url, o: o});
     if (opts.netfail) return Promise.reject(new TypeError('Failed to fetch'));
@@ -66,7 +67,7 @@ function boot(opts){
     return Promise.resolve({ok: st >= 200 && st < 300, status: st,
       json: function(){ return opts.badjson ? Promise.reject(new Error('x')) : Promise.resolve(opts.body || {code: 'ABCD2345', ttl: 60}); }});
   };
-  W.win = win; W.doc = doc;
+  W.mtog = {checked: true}; W.win = win; W.doc = doc;
   W.before = Object.keys(win).slice();
   new Function('window', 'document', 'fetch', SRC)(win, doc, W.fetch);
   return W;
@@ -559,3 +560,184 @@ def test_a_cell_page_name_is_hidden_again_on_pageshow_when_many_goes_false():
                "var a = W.nm.hidden; W.top.wdNative = {v: 1, many: false}; W.loads.filter(function(l){ return l[0] === 'pageshow'; }).forEach(function(l){ l[1]({persisted: true}); });"
                "console.log(JSON.stringify({a: a, b: W.nm.hidden}));")
     assert out == {"a": False, "b": True}
+
+
+# ── 폰 녹음으로 가는 길(이슈 #20594 판 4 Task 5) — `rec` 가 참(true)일 때만 칸이 서고, 앱 안에서 참이 아니면 메뉴의 길도 빠진다 ──────
+
+_REC = "console.log(JSON.stringify({hidden: W.rec.hidden, off: !!W.doc.documentElement.classList.s['wd-norec'], clicks: (W.rec.listeners.click || []).length}));"
+
+
+def test_rec_true_stands_the_cell_and_keeps_the_menu_links():
+    assert _run("var W = boot({native: {v: 1, rec: true}});" + _REC) == {"hidden": False, "off": False, "clicks": 1}
+
+
+@pytest.mark.parametrize("native", ["{v: 1}", "{v: 1, rec: false}", "{v: 1, rec: 'true'}", "{v: 1, rec: 1}"])
+def test_in_an_app_without_rec_the_cell_stays_hidden_and_the_menu_links_drop(native):
+    assert _run("var W = boot({native: %s});" % native + _REC) == {"hidden": True, "off": True, "clicks": 0}
+
+
+def test_a_browser_keeps_the_menu_link_and_never_stands_the_cell():
+    assert _run("var W = boot({});" + _REC) == {"hidden": True, "off": False, "clicks": 0}
+
+
+def test_press_on_the_rec_cell_posts_rec_and_nothing_else():
+    out = _run("var W = boot({native: {v: 1, rec: true}}); var e = W.rec.click(); console.log(JSON.stringify({posted: W.posted, prevented: e.prevented}));")
+    assert out == {"posted": [{"wd": 1, "name": "rec"}], "prevented": True}
+    out = _run("var W = boot({native: {v: 1, rec: true}}); W.rec.click(); console.log(JSON.stringify({raw: Object.keys(W.posted[0]).sort()}));")
+    assert out == {"raw": ["name", "wd"]}                                   # 인자 없는 말이다
+
+
+def test_the_rec_cell_follows_a_value_the_app_swaps_in():
+    out = _run("var W = boot({native: {v: 1, rec: true}}), log = [];"
+               "function snap(){ log.push([W.rec.hidden, !!W.doc.documentElement.classList.s['wd-norec']]); }"
+               "function fire(){ W.loads.filter(function(x){ return x[0] === 'wdnative'; }).forEach(function(x){ x[1](); }); snap(); }"
+               "snap(); W.top.wdNative = {v: 1, rec: false}; fire(); W.top.wdNative = {v: 1, rec: true}; fire(); W.top.wdNative = undefined; fire();"
+               "console.log(JSON.stringify({log: log, clicks: W.rec.listeners.click.length}));")
+    assert out == {"log": [[False, False], [True, True], [False, False], [True, False]], "clicks": 1}
+
+
+# 메뉴·검색·하단 탭의 `/app/rec` 링크 — 폰 단계 껍데기는 링크를 칸(iframe)에 싣는데 앱이 그 이동을 늘 가로채는 것은 아니라, 다리가 누름을 먼저 받는다.
+# window capture 에서 이동을 막고 표를 달고, window bubble 까지 온 누름만 녹음 화면을 연다(그 사이의 손짓이 삼키면 안 온다)
+_PRESS = (r"""
+var NOW = 1000; Date.now = function(){ return NOW; };
+function link(href){ return {getAttribute: function(){ return href; }}; }
+function ev(a, o){ return Object.assign({defaultPrevented: false, stopped: false, button: 0, detail: 1,
+  preventDefault: function(){ this.defaultPrevented = true; }, stopPropagation: function(){ this.stopped = true; },
+  target: {closest: function(s){ return s === 'a[href]' ? a : null; }}}, o || {}); }
+function fire(W, type, capture, e){ W.loads.filter(function(x){ return x[0] === type && x[2] === capture; }).forEach(function(x){ x[1](e); }); }
+function down(W, a){ fire(W, 'pointerdown', true, ev(a)); }
+/* `swallow` 는 window capture 와 bubble 사이(문서의 손짓)가 누름을 삼킨 것 */
+function press(W, href, o){
+  o = o || {};
+  var a = o.a || (href === null ? null : link(href)), e = ev(a, o.e);
+  fire(W, 'click', true, e);
+  if (o.swallow) { e.preventDefault(); e.stopPropagation(); }
+  if (!e.stopped) fire(W, 'click', false, e);
+  return [e.defaultPrevented, e.stopped, e.wdRec || ''];
+}
+""")
+
+
+def test_a_menu_link_to_rec_posts_rec_and_does_not_navigate():
+    out = _run(_PRESS + "var W = boot({native: {v: 1, rec: true}}); var r = press(W, '/app/rec'); console.log(JSON.stringify({r: r, posted: W.posted}));")
+    assert out == {"r": [True, False, "tap"], "posted": [{"wd": 1, "name": "rec"}]}          # 전파는 안 끊는다 — 화면의 뒤 손잡이가 돈다
+    out = _run(_PRESS + "var W = boot({native: {v: 1, rec: true}, base: '/c/kim'}); var a = press(W, '/app/rec'), b = press(W, '/c/kim/app/rec');"
+               "console.log(JSON.stringify({a: a, b: b, n: W.posted.length}));")
+    assert out == {"a": [False, False, ""], "b": [True, False, "tap"], "n": 1}
+
+
+@pytest.mark.parametrize("native,href", [("{v: 1, rec: true}", "'/issues'"), ("{v: 1, rec: true}", "'/app/rec2'"), ("{v: 1, rec: true}", "null"),
+                                         ("{v: 1, rec: false}", "'/app/rec'"), ("{v: 1}", "'/app/rec'")])
+def test_other_links_and_apps_without_rec_are_left_alone(native, href):
+    out = _run(_PRESS + "var W = boot({native: %s}); var r = press(W, %s); console.log(JSON.stringify({r: r, posted: W.posted}));" % (native, href))
+    assert out == {"r": [False, False, ""], "posted": []}
+
+
+@pytest.mark.parametrize("e", ["{defaultPrevented: true}", "{button: 1}", "{ctrlKey: true}", "{metaKey: true}", "{shiftKey: true}", "{altKey: true}"])
+def test_a_swallowed_or_modified_press_is_left_alone(e):
+    out = _run(_PRESS + "var W = boot({native: {v: 1, rec: true}}); var r = press(W, '/app/rec', {e: %s});" % e +
+               "console.log(JSON.stringify({mark: r[2], posted: W.posted}));")
+    assert out == {"mark": "", "posted": []}
+
+
+def test_a_press_the_page_swallows_on_the_way_opens_nothing():
+    """길게 누르기 고르개·시트의 뒤따르는 click 먹기·가장자리 끌기는 전파를 끊는다 — bubble 까지 안 온다."""
+    out = _run(_PRESS + "var W = boot({native: {v: 1, rec: true}, drawer: true}); W.win.esqSheet = {isOpen: function(){ return true; }, close: function(){ throw new Error('닫았다'); }};"
+               "press(W, '/app/rec', {swallow: true}); console.log(JSON.stringify({posted: W.posted, mtog: W.mtog.checked}));")
+    assert out == {"posted": [], "mtog": True}
+
+
+def test_long_press_then_release_opens_nothing_and_a_short_press_opens():
+    out = _run(_PRESS + "var W = boot({native: {v: 1, rec: true}}), log = [], a = link('/app/rec');"
+               "function go(ms, e){ down(W, a); NOW += ms; var r = press(W, '/app/rec', {a: a, e: e}); log.push([r[0], r[2], W.posted.length]); }"
+               "go(500); go(2000); go(499); go(2000, {detail: 0});"
+               "W.win.esqFeel = {K: {hold: 100}}; go(120); console.log(JSON.stringify(log));")
+    # 길게 누른 것도 이동은 막고 표를 단다(껍데기가 탭을 안 옮긴다). 자판 누름(detail 0)은 누른 시간과 무관하다
+    assert out == [[True, "held", 0], [True, "held", 0], [True, "tap", 1], [True, "tap", 2], [True, "held", 2]]
+
+
+def test_opening_the_recorder_closes_the_menu_sheet_and_the_drawer():
+    out = _run(_PRESS + "var W = boot({native: {v: 1, rec: true}, drawer: true}), closed = 0; W.win.esqSheet = {isOpen: function(){ return true; }, close: function(){ closed++; }};"
+               "press(W, '/app/rec'); console.log(JSON.stringify({closed: closed, mtog: W.mtog.checked, n: W.posted.length}));")
+    assert out == {"closed": 1, "mtog": False, "n": 1}
+
+
+def test_the_stage_tab_bar_steps_aside_for_a_press_the_bridge_claimed():
+    """껍데기의 하단 탭은 문서 capture 에서 누름을 먹고 칸을 옮긴다 — 다리가 표를 단 누름은 건드리지 않는다."""
+    body = ui.STAGE_JS[ui.STAGE_JS.index("function onNavClick(ev){"):]
+    assert body.index("if(ev.wdRec)return;") < body.index("ev.preventDefault();")
+
+
+def test_the_hiding_rule_is_in_the_shell_css_and_the_cell_stands_before_app_settings():
+    assert re.search(r'html\.wd-norec a\[href\$="/app/rec"\]\{display:none !important\}', ui.CSS)
+    out = _plain()
+    assert re.search(r'<button type="button" class="fabact fabapp" data-app-rec hidden>[^<]*<[^>]*>graphic_eq</[^>]*><span class="fabn">폰 녹음</span></button>', out)
+    assert out.index("data-app-rec") < out.index("data-app-settings") < out.index("data-app-consoles")
+
+
+# 검색 결과의 「폰 녹음」(작업 7c) — 검색 창은 고른 결과를 누름이 아니라 스크립트(`go`)로 옮긴다. 앱이 녹음 화면을 띄운 뒤 뒤로 가도
+# 보던 화면이 남게, 그 주소는 옮기지 않고 메뉴 누름과 같은 말(`rec`)을 보낸다. 창과 `/search` 페이지가 같은 `go` 를 지난다
+def _cut(start, end="\n  };\n"):
+    src = ui.SEARCHWIN_JS
+    a = src.index(start)
+    return src[a:src.index(end, a) + len(end)]
+
+
+def _pick(native, act, base="", href="/app/rec"):
+    """다리를 띄운 창에서 검색 창의 `key`·`activate`·`leave`·`go` 원문을 그대로 돌린다. `act` 는 고르는 길."""
+    fns = (_cut("  function app(h){", "\n  }\n") + _cut("  function go(h){", "\n") +
+           _cut("  P.leave = function") + _cut("  P.activate = function") + _cut("  P.key = function"))
+    return _run(
+        "var S0 = {}; (new Function('window', %s))(S0);\n" % json.dumps(ui.SEARCH_JS)
+        + "var W = boot({native: %s, base: %s});\n" % (native or "undefined", json.dumps(base))
+        + "var loc = {href: 'HERE', origin: 'o'}, opened = [], closed = 0, row = {kind: 'jump', key: 'jump:x', title: '폰 녹음', href: %s};\n" % json.dumps(href)
+        + "W.win.open = function(u){ opened.push(u); };\n"
+        + "var P = (new Function('window', 'location', 'WDB', 'S', 'navigator', 'isPf', 'beacon', 'var recentQ = [];\\n' + %s"
+          " + '\\nreturn P;'))(W.win, loc, %s, S0._srch, {}, function(){ return false; }, function(){});\n" % (json.dumps("var P = {};\n" + fns), json.dumps(base))
+        + "var me = Object.assign(Object.create(P), {flat: [row], st: {sel: 0, q: ''}, toast: function(){}, close: function(r, then){ closed++; if (then) then(); }});\n"
+        + act + "\nconsole.log(JSON.stringify({posted: W.posted, href: loc.href, opened: opened, closed: closed}));")
+
+
+_OPEN = "me.activate('open');"
+_ENTER = "me.key({key: 'Enter', preventDefault: function(){}});"
+_LEAVE = "me.leave(row.href, false);"
+_REC_SAID = [{"wd": 1, "name": "rec"}]
+
+
+@pytest.mark.parametrize("act", [_OPEN, _ENTER, _LEAVE])
+def test_picking_the_recorder_in_search_tells_the_app_and_stays_on_the_screen(act):
+    assert _pick("{v: 1, rec: true}", act) == {"posted": _REC_SAID, "href": "HERE", "opened": [], "closed": 1}
+
+
+def test_picking_the_recorder_under_a_base_path():
+    assert _pick("{v: 1, rec: true}", _OPEN, base="/c/kim") == {"posted": _REC_SAID, "href": "HERE", "opened": [], "closed": 1}
+
+
+@pytest.mark.parametrize("native", [None, "{v: 1}", "{v: 1, rec: false}", "{v: 2, rec: true}"])
+@pytest.mark.parametrize("act", [_OPEN, _ENTER])
+def test_outside_an_app_that_records_search_navigates_as_before(native, act):
+    assert _pick(native, act) == {"posted": [], "href": "/app/rec", "opened": [], "closed": 1}
+
+
+@pytest.mark.parametrize("href", ["/issues", "/app/rec2"])
+def test_other_search_results_navigate_in_the_app_too(href):
+    assert _pick("{v: 1, rec: true}", _OPEN, href=href) == {"posted": [], "href": href, "opened": [], "closed": 1}
+
+
+def test_opening_the_recorder_result_in_a_new_tab_is_unchanged():
+    assert _pick("{v: 1, rec: true}", "me.activate('newtab');") == {"posted": [], "href": "HERE", "opened": ["/app/rec"], "closed": 0}
+
+
+def test_the_app_value_is_read_when_the_result_is_picked():
+    """앱이 떠 있는 문서의 값을 갈아 끼울 수 있다 — 다리를 실을 때가 아니라 고를 때의 값을 본다."""
+    out = _pick("{v: 1, rec: true}", "W.top.wdNative = {v: 1, rec: false}; " + _OPEN)
+    assert out == {"posted": [], "href": "/app/rec", "opened": [], "closed": 1}
+
+
+def test_a_stage_cell_document_tells_the_app_too():
+    out = _run("var W = boot({native: {v: 1, rec: true}, framed: true}); console.log(JSON.stringify({took: W.win.wdAppRec('/app/rec'), posted: W.posted}));")
+    assert out == {"took": True, "posted": _REC_SAID}
+
+
+def test_a_browser_makes_no_recorder_global():
+    assert _run("var W = boot({}); console.log(JSON.stringify(Object.keys(W.win).filter(function(k){ return W.before.indexOf(k) < 0; })));") == []

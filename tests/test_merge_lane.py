@@ -209,3 +209,19 @@ def test_hosts_of_pcrun_gate_names_the_pc(monkeypatch):
     pcs.write_state(config.PCS_STATE_PATH, [{"name": "tw", "ssh": "local"}, {"name": "pc-b", "ssh": "u@h"}], 1)
     h = merge_lane.hosts_of("a")
     assert h["short"] == "pc-b" and h["fallback"] == "원격이 안 되면 hp 로컬 한 번"
+
+
+def test_batch_step_says_the_wait_and_who_holds_the_pc():
+    """기다림은 `running_since` 가 없어도 선다 — push 회차가 띄운 게이트에는 그 값이 없다(이슈 #20631)."""
+    now = dt.datetime(2026, 12, 5, 9, 0)
+    w = {"pc": "lg", "mins": 3, "holders": [{"issue_id": 20621, "repo": "watchdog", "kind": "claude-test"},
+                                          {"issue_id": 20621, "repo": "watchdog", "kind": "precheck"},
+                                          {"issue_id": None, "repo": "edge", "kind": "esq-test"}]}
+    for since in (None, "2026-12-05T06:20:00"):
+        ans = _gate_ans(running_since=since)
+        h = merge_lane.batch_html(ans, now, w)
+        assert '<span class="num">lg 자리 기다리는 중 · 3분</span>' in h and "k-run" in h
+        assert '지금 lg 를 쓰는 실행: <a href="/issues/20621">#20621</a>, edge esq-test</p>' in h
+        assert "쓰는 실행" not in merge_lane.batch_html(ans, now, dict(w, holders=[]))
+        assert "기다리는 중" not in merge_lane.batch_html(ans, now)
+    assert merge_lane.batch_html({"push": {}}, now, w) == ""

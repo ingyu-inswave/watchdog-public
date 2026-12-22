@@ -65,6 +65,7 @@ def test_k_values_are_the_spec_values():
                  "shot": 5000, "leave": 160, "findWait": 200, "findLand": 0.33,
                  "skyFly": 700, "skyGrow": 300, "skyPulse": 600, "skyLoop": 900,   # 이슈 스카이라인(#20328 판 2·3, 시안 R4.8)
                  "skyPeek": 5000, "skyShift": 60000, "mkMin": 8, "mkStep": 8, "noteAct": 10000,
+                 "askSettle": 250, "askGap": 36, "askLate": 4000, "askMark": 1500, "askFling": 0.28,   # 여기서 묻기(#20628 시안 11절)
                  "spring": {"stiffness": 420, "ratio": 0.92, "restDelta": 0.5, "restSpeed": 4},
                  "sheet": {"stiffness": 380, "ratio": 0.92}, "pop": {"stiffness": 520, "damping": 30}}
 

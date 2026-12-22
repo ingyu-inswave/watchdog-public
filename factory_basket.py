@@ -43,7 +43,7 @@ WHY = (
     ("지우기", "담지 못한다 — 남의 PC 에서 파일을 지운다", frozenset((
         "tmpsweep.pytest_hours", "tmpsweep.days", "tmpsweep.pressure_pct", "tmpsweep.pressure_days"))),
     ("바깥에 보냄", "담지 못한다 — 자료가 어디까지 나가는지 정한다", frozenset((
-        "usage.team_share", "mark.to", "mark.shot"))),
+        "usage.team_share", "mark.to", "mark.shot", "driver.on", "driver.default"))),
     ("사람 고유 글", "담지 못한다 — 나만의 글이나 사람 이름이다", frozenset((
         "steward.focus", "issue.tags", "issue.channel", "ask.draft_from"))),
 )
@@ -119,6 +119,11 @@ def current_of(conn, kind, key):
         return None if s is None else canon(s, defaults.resolve_spec(conn, s).raw)
     import ui
     fac = factory_of(kind, key)
+    if kind in ("name", "group") and fac is not None:
+        import mymenu
+        seat = mymenu.team_seats()[kind].get(key)      # 팀 이름이 걸린 칸의 ui 캐시는 팀 이름일 수 있다 — 담는 것은 내 이름이다(#20622)
+        if seat is not None:
+            return seat["own"] or fac
     if kind == "name":
         return None if fac is None else ui.screen_name(key, fac)
     if kind != "group":

@@ -19,7 +19,7 @@ BACK = "/settings#sec-app"
 # `push_err` 낱말(`applink.push_results` 가 적는다 — `apppush._word` 가 정한다) → 알림이 안 오는 까닭.
 # 못 간 알림은 다시 보내지 않는다 — 다음 알림이 그 폰에 다시 해 볼 뿐이고, `gone` 은 그것도 안 한다. 글이 재전송을 약속하지 않게 한다
 WHY = {
-    "gone": "폰의 알림 주소가 없어졌다. 앱을 지웠거나 앱 데이터를 지운 때다. 앱을 열어 다시 로그인하거나 다시 이으면 돌아온다",
+    "gone": "폰의 알림 주소가 없어졌다. 폰에서 앱을 열면 새 주소를 받아 다시 온다. 앱을 지웠거나 앱 데이터를 지운 때면 다시 잇는다",
     "permit": "폰의 알림 허가가 맞지 않는다. 앱을 열어 다시 로그인한다",
     "old_server": "팀 서버가 옛 판이라 앱 알림을 못 받는다. 팀 서버를 올린다",
     "no_key": "팀 서버에 알림 서비스 키가 없다. 서버 쪽에서 키를 둬야 한다",
@@ -59,7 +59,12 @@ MARKS = (("open", "알림을 누르면 그 화면이 열린다"),
          ("drop", "답했거나 본 알림이 폰에서 저절로 사라진다"),
          ("stay", "하루 뒤에도 로그인이 남아 있다"),
          ("qr", "QR 로 잇는다"),
-         ("names", "접힌 알림이 어느 관제소 것인지 말한다"))
+         ("names", "접힌 알림이 어느 관제소 것인지 말한다"),
+         ("rec", "이름 붙인 녹음이 관제소에서 글이 된다"),
+         ("night", "하룻밤 켜 둔 감시가 새 녹음을 바로 알아챈다"),
+         ("boot", "폰을 다시 켜도 감시가 이어진다"))
+# `late` 는 확인 수에 안 드는 낱말이다 — 있었던 때만 목록 아래 한 줄로 말한다
+LATE_TEXT = "감시가 꺼져 늦게 찾은 녹음이 있었다"
 MARKS_NONE = "쓰면서 확인된 것 — 앱 0.3.1 부터 저절로 적힌다"
 
 
@@ -70,17 +75,26 @@ def _past(raw, now):
 
 
 def _marks_html(phone, now):
-    """폰 줄의 「쓰면서 확인된 것」 — 적은 것이 있으면 접은 줄 하나(펴면 다섯 줄), 하나도 없으면 한 줄."""
+    """폰 줄의 「쓰면서 확인된 것」 — 적은 것이 있으면 접은 줄 하나(펴면 여덟 줄, `late` 가 있으면 셈 밖의 한 줄 더), 하나도 없으면 한 줄."""
     got = phone.get("marks") or {}
     done = sum(1 for k, _ in MARKS if k in got)
-    if not done:
+    if not done and "late" not in got:
         return f'<span class="app-mk-none">{MARKS_NONE}</span>'
     lines = "".join(
         f'<li class="{"ok" if k in got else "no"}"><span>{ui.esc(text)}</span>'
         f'<span class="app-mk-at num">{ui.esc(_past(got[k]["last"], now)) if k in got else "아직"}</span></li>'
         for k, text in MARKS)
+    late = (f'<p class="app-mk-late"><span>{ui.esc(LATE_TEXT)}</span><span class="app-mk-at num">{ui.esc(_past(got["late"]["last"], now))}</span></p>'
+            if "late" in got else "")
     return (f'<details class="app-marks"><summary class="num">쓰면서 확인된 것 {done}/{len(MARKS)}</summary>'
-            f'<ul>{lines}</ul></details>')
+            f'<ul>{lines}</ul>{late}</details>')
+
+
+def rec_page():
+    """`/app/rec`(이슈 #20594 판 4) — 관제소 앱은 이 주소를 가로채 녹음 화면을 연다. 여기까지 온 것은 브라우저라 어디서 여는지만 말한다."""
+    body = ('<div class="card apprec"><p class="empty">폰 녹음은 관제소 앱에서 연다</p>'
+            f'{ui.empty_act(ui.next_link("build", "폰 앱 설정", BACK))}</div>')
+    return ui.page("폰 녹음", body, active=ui.APP_REC)
 
 
 def push_text(phone):

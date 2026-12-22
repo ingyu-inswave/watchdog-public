@@ -5,11 +5,13 @@
 1. 조립기 — 사건이 시각 오름차순이고, 같은 시각이면 계획서의 차례(등록 → 회차 시작 → 로그 → 결정 → 커밋 →
    리포트 → 머지 → 후속 → 회차 끝)다. 묶기: 같은 분의 결정 물음 한 상자, 물음을 만든 로그는 따로 안 냄,
    같은 회차의 연속 커밋 넷 이상은 한 사건.
-2. 렌더 — 세로선 구조(`.tl`·`.tli`·`.tcard`), 상세는 새것이 위이고 셋만 편다(이슈 #2309, `?editlog=` 가 접힌 것이면 열림).
-   `newest` 를 안 주면 시간 순이고 접지 않는다(작업 흐름 패널).
+2. 렌더 — 상세는 새것부터 한 줄씩이고 뒷정리는 앞줄 밑에, 열다섯째부터는 접이 안이다(이슈 #20621 작업 3, `?editlog=` 가 접힌 것이면 열림).
+   `newest` 를 안 주면 시간 순 세로선이고 접지 않는다(작업 흐름의 동작 판 — 떠 둔 HTML 과 글자까지 같다).
 3. 절별 대조표(태스크 5) — #1049 꼴 픽스처에서 **옛 절이 보이던 글**(리포트 제목, 커밋 sha, 로그 본문, 회차
    대화 링크, 판정, 머지 큐 번호)이 새 상세 html 에 모두 있고, 사건이 새것부터 선다."""
+import os
 import re
+import types
 
 import pytest
 
@@ -236,28 +238,32 @@ def _html(iid, **kw):
 
 
 def _tl(h):
-    return h[h.index('<div class="tl"'):h.index('<div class="composer"')]
+    at = h.index('<div class="tl"')
+    return h[at:h.index('</section>', at)]      # 쓰기 칸은 기록 머리 아래라 줄 앞이다(이슈 #20621 결정 10) — 칸의 끝까지
 
 
-def test_render_structure_and_boxes():
+def test_render_structure():
     f = _issue_1049_like()
     h = _html(f["iid"], agents={})
     tl = _tl(h)
-    assert 'role="group"' in tl and tl.count('class="tli') >= 15
-    assert 'data-kind="round"' in tl and "1회차 시작" in tl and "2회차 시작" in tl
-    # 회차 1(범위 diff·판정), 결정 물음, 리포트 — 곁가지가 없는 회차 2 는 한 줄이다
-    assert tl.count('class="tcard"') == 3
-    box = tl[tl.index('data-kind="dec_q"'):]
-    box = box[:box.index('data-kind=', 20)]
+    assert 'role="group"' in tl and tl.count('class="tli') >= 13 and "tcard" not in tl
+    assert "1회차 시작" in tl and "2회차 시작" in tl
+    # 답한 결정 셋은 한 줄로 모이고, 물음 로그의 원문·딥링크 자리·고치기는 그 줄 안에 있다
+    row = _line(tl, "dec_q")
+    assert '결정 물음 3건 <span class="mut">3단계 트랙 합격선</span>' in row
     for lid in f["asks"]:
-        assert f'id="log{lid}"' in box       # 딥링크 자리는 상자 안 물음 줄이 진다
-        assert f"editlog={lid}#log{lid}" in box
-    assert "다른 길 1" in box                 # 물음 로그의 선택지 원문
-    # 답 글이 같은 번호로 시작하면 동그라미와 겹치므로 걷는다
-    assert '<span class="opt">1</span>기본값 0' in box
-    # 작성칸은 타임라인 바로 아래다
-    sec = h[h.index('<section class="tlsec"'):]
-    assert sec.index('<div class="tl"') < sec.index('<div class="composer"') < sec.index("</section>")
+        assert row.count(f'id="log{lid}"') == 1 and f"editlog={lid}#log{lid}" in row
+    assert "다른 길 1" in row and "세션이 남긴 원문" in row
+    assert '<span class="opt">1</span>기본값 0' in row      # 답 글이 같은 번호로 시작하면 동그라미와 겹치므로 걷는다
+    sec = h[h.index('<section class="card isec tlsec"'):]
+    assert sec.index('<div class="ish"><h2 class="card-title">기록</h2>') < sec.index('<div class="composer"') < sec.index('<div class="tl"')
+
+
+def _line(tl, kind, n=0):
+    """그 종류의 n 번째 줄(`.tli`) html."""
+    at = [m.start() for m in re.finditer(rf'<div class="tli[^>]*data-kind="{kind}"', tl)][n]
+    nxt = re.compile(r'<div class="tl[iu][ "]|<details class="tlg"|<details class="ifo tlmore"').search(tl, at + 5)
+    return tl[at:nxt.start() if nxt else None]
 
 
 def _n(fragment):
@@ -266,7 +272,7 @@ def _n(fragment):
 
 def _split(h):
     """→ (펴진 것, 접이 안). 접이가 없으면 뒤가 빈 글."""
-    head, _sep, rest = _tl(h).partition('<details class="tlmore"')
+    head, _sep, rest = _tl(h).partition('<details class="ifo tlmore"')
     mid, _sep, tail = rest.partition("</details><!--/tlmore-->")
     assert _n(tail) == 0
     return head, mid
@@ -290,43 +296,230 @@ def _logs(fragment):
     return [int(x) for x in re.findall(r'id="log(\d+)"', fragment)]
 
 
-def test_newest_three_are_open_and_the_rest_fold():
-    iid, ids = _with_events(5)
+def _marks(fragment):
+    """줄 단위마다 폭 표지 — 3·6 은 넷째부터·일곱째부터."""
+    return [("tl-w3" in c) + ("tl-w6" in c) for c in re.findall(r'<div class="(tlu[^"]*)"', fragment)]
+
+
+def _left(h):
+    """접이가 말하는 수 — {폰 3, 두 칸 6, 세 칸 14: 안 보이는 사건 수}."""
+    return {int(w): int(n) for w, n in re.findall(r'class="tlr-n" data-w="(\d+)">(\d+)<', h)}
+
+
+def test_fourteen_are_drawn_outside_the_fold_and_marked_by_width():
+    iid, ids = _with_events(20)
     h = _html(iid, agents={})
     head, mid = _split(h)
-    assert _logs(head) == ids[:0:-1] and _n(head) == 3               # 새것부터 셋
-    assert _logs(mid) == ids[:1] and _n(mid) == 2                    # 가장 이른 로그와 등록
-    assert "이전 기록 2건" in mid and "기록 1" in mid and "10-13 09:00~09:01" in mid
-    tag = re.search(r'<details class="tlmore"[^>]*>', h).group(0)
-    assert 'data-keep-tab="tlmore"' in tag and " open" not in tag    # 기본은 닫힘
+    assert _logs(head) == ids[:-15:-1] and _marks(head) == [0] * 3 + [1] * 3 + [2] * 8
+    assert _logs(mid) == ids[-15::-1] and _marks(mid) == [0] * 6                       # 접이 안에는 표지가 없다
+    assert _left(h) == {3: 17, 6: 14, 14: 6} and "건 · 10-13 09:00 부터" in mid
+    tag = re.search(r'<details class="ifo tlmore"[^>]*>', h).group(0)
+    assert 'data-keep-tab="tlmore"' in tag and " open" not in tag and 'data-none=""' in tag
     assert 'data-keep="tlmore"' in tag and "data-fresh-ok" in tag    # 폼 제출 뒤 자리, 펴 둔 채 자동 갱신
-    sec = h[h.index('<section class="tlsec"'):h.index('<div class="tl"')]
-    assert "기록 5 · 새것이 위" in sec
+    assert '<h2 class="card-title">기록</h2><span class="c">20 · 새것이 위</span>' in h
 
 
-def test_a_single_leftover_is_not_folded():
-    """접힐 것이 한 건이면 요약 줄 하나로 바꿔 봐야 줄지 않는다."""
+def test_fold_stands_from_the_fourth_line_and_names_the_widths_without_leftovers():
+    """접히는 수가 폭마다 달라 한 건이라도 접이가 선다. 접을 것이 없는 폭은 `data-none` 이 말하고 CSS 가 감춘다."""
+    iid, _ids = _with_events(3)
+    assert "tlmore" not in _tl(_html(iid, agents={}))
     iid, _ids = _with_events(4)
-    head, mid = _split(_html(iid, agents={}))
-    assert _n(head) == 4 and mid == ""
+    h = _html(iid, agents={})
+    assert _left(h) == {3: 1, 6: 0, 14: 0} and 'data-none="6 14"' in h
+    iid, _ids = _with_events(9)
+    h = _html(iid, agents={})
+    assert _left(h) == {3: 6, 6: 3, 14: 0} and 'data-none="14"' in h
 
 
-def test_editing_a_folded_log_opens_the_fold():
-    iid, ids = _with_events(6)
-    opened = re.compile(r'<details class="tlmore"[^>]* open>')
-    assert opened.search(_html(iid, agents={}, editlog=ids[0]))
-    assert not opened.search(_html(iid, agents={}, editlog=ids[-1]))
-    # 결정 물음 상자 안의 로그도 같다
+def _says(*texts):
+    """로그를 심고 접이가 말하는 실패 수 — {폭: 수}."""
+    iid, _ids = _logged(*texts)
+    h = _tl(_html(iid, agents={}))
+    return {int(w): int(n) for w, n in re.findall(r'class="tlr-n warn" data-w="(\d+)"> · <span class="msr"[^>]*>warning</span> 실패 (\d+)<', h)}
+
+
+def test_fold_says_how_many_failures_it_hides_at_each_width():
+    """접이 속의 실패는 접이의 줄이 말한다 — 폭마다 감추는 것이 달라 수도 따로고, 그 폭에서 보이는 실패는 세지 않는다."""
+    plain = [f"기록 글 {i}" for i in range(20)]
+    assert _says(*plain) == {}                                       # 실패가 없으면 말도 없다
+    assert _says("[발사 실패] 옛것", *plain) == {3: 1, 6: 1, 14: 1}
+    assert _says(*plain, "[발사 실패] 새것") == {}                   # 맨 앞줄은 어느 폭에서도 보인다
+    assert _says(*plain[:4], "[발사 실패] 넷째", *plain[:3]) == {3: 1}
+    assert _says("[완료] 끝", "[배포] a — rc=2", *plain[:7]) == {3: 1, 6: 1}      # 뒷정리 묶음 속의 실패
+
+
+def _logged(*texts, src=("cli", "x", "")):
+    """등록 하나와 그 글들의 로그 — 1분씩 벌린다. (이슈, 로그 번호들)"""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "기록 줄", size="S", src=("web", "시험"))
+    _at(conn, "issue", iid, "created", T + "09:00:00")
+    ids = [tracker.add_log(conn, iid, t, src=src) for t in texts]
+    for n, lid in enumerate(ids, 1):
+        _at(conn, "issue_log", lid, "at", T + f"09:{n:02d}:00")
+    conn.commit()
+    conn.close()
+    return iid, ids
+
+
+def _groups(tl):
+    return [(int(bad), re.sub(r"<[^>]+>", "", re.sub(r'<span class="msr.*?</span>', "", s)))
+            for bad, s in re.findall(r'<details class="tlg" data-fail="(\d+)"[^>]*><summary>(.*?)</summary>', tl)]
+
+
+def test_cleanup_hangs_under_the_line_and_says_what_is_inside():
+    iid, ids = _logged("[완료] 끝냈다", "[push] a → origin/main — rc=0 · x", "[배포] a — rc=0 · 배포 완료", "[인계 잠금] 닫음",
+                       "[잔여] 다음", "[배포] a — rc=2 · 죽음", "[워크트리 보관] w — 제거 실패: busy")
+    tl = _tl(_html(iid, agents={}))
+    assert _groups(tl) == [(2, "뒤이어 뒷정리 2줄 · 배포 · 실패 2"), (0, "뒤이어 뒷정리 3줄 · 배포 · push")]
+    assert re.findall(r'<div class="tli[^>]*id="log(\d+)"', tl) == [str(ids[i]) for i in (4, 6, 5, 0, 3, 2, 1)]     # 묶음 안도 새것부터
+    first = tl[tl.index("<details class=\"tlg\""):]
+    assert ">warning<" in first[:first.index("</summary>")]
+    # 폰은 실패 없는 묶음을 감추니 그 석 줄도 접이의 수에 든다 — 줄 단위가 셋뿐이어도 접이가 선다
+    assert _left(tl) == {3: 3, 6: 0, 14: 0}
+
+
+def test_round_start_goes_into_the_group_with_its_box():
     f = _issue_1049_like()
-    h = _html(f["iid"], agents={})
-    assert f'id="log{f["asks"][0]}"' in _split(h)[1]
-    assert opened.search(_html(f["iid"], agents={}, editlog=f["asks"][0]))
+    tl = _tl(_html(f["iid"], agents={}))
+    texts = [t for _b, t in _groups(tl)]
+    assert any("1회차 시작" in t for t in texts) and any("2회차 시작" in t for t in texts)
+    s1 = f["sessions"][0]
+    row = tl[tl.index(f'id="round{s1}"'):]
+    assert "판정: 됐다 — 계획서대로" in row[:row.index("</details>")] and row.index("26de7d30") < row.index("</details>")
+
+
+def test_open_setting_has_no_groups_and_counts_every_line():
+    conn = tracker.connect()
+    tracker.setting_set(conn, "issues.log_fold", "open")
+    conn.close()
+    iid, ids = _logged("[완료] 끝냈다", "[push] a → origin/main — rc=0", "[배포] a — rc=0", "[배포] a — rc=1")
+    tl = _tl(_html(iid, agents={}))
+    assert "tlg" not in tl and _marks(tl) == [0, 0, 0, 1, 1] and _logs(tl) == ids[::-1]
+    assert _left(tl) == {3: 2, 6: 0, 14: 0}
+
+
+def test_log_line_words_marks_and_icon():
+    iid, ids = _logged("[완료] **굵게** 끝", "[잔여 본문]\n## 할 일 `x`\n둘째", "머리표 없는 글", "[처음 보는 표] y", "[push 실패] rc=1",
+                       "[push] watchdog → origin/main — rc=0 · 1..2 main -> main")
+    tl = _tl(_html(iid, agents={}))
+
+    def row(n):
+        at = tl.rindex("<div", 0, tl.index(f'id="log{ids[n]}"'))
+        r = tl[at:]
+        r = r[:r.index("</details>")]
+        s = r[:r.index("</summary>")]
+        return r, re.search(r'aria-hidden="true">(\w+)<', s).group(1), re.sub(r"<[^>]+>", "", s[s.index('class="tx">') + 11:s.index("</span><span class=\"tlr-s")])
+
+    r, icon, tx = row(0)
+    assert (icon, tx) == ("check_circle", "완료 굵게 끝") and ' say"' in r and 'tlr-i ok' in r
+    assert "[완료]" not in r and "기록 고치기</a>" in r and f"editlog={ids[0]}#log{ids[0]}" in r      # 같은 글을 되풀이하지 않는다
+    r, icon, tx = row(1)
+    assert (icon, tx) == ("forward", "잔여 본문 할 일 x") and "<br>둘째" in r and " say" not in r[:60]
+    assert row(2)[1:] == ("edit_note", "머리표 없는 글") and row(3)[1:] == ("label_outline", "처음 보는 표 y")
+    assert row(4)[1:] == ("warning", "push 실패 rc=1")
+    r, icon, tx = row(5)
+    assert tx == "push watchdog 저장소를 origin/main 에 올렸다" and "1..2 main -&gt; main" in r             # 펴면 원문
+
+
+def test_log_line_lists_links_instead_of_repeating_the_text():
+    iid, (lid,) = _logged("[진행] 자료는 https://example.com/a 에 있다")
+    tl = _tl(_html(iid, agents={}))
+    r = tl[tl.index(f'id="log{lid}"'):]
+    summ, full = r[:r.index("</summary>")], r[r.index("</summary>"):r.index("</details>")]
+    assert "<a " not in summ and '<p class="tlr-lk"><a ' in full and "자료는" not in full
+
+
+def test_source_is_the_round_number_when_the_session_is_ours():
+    f = _issue_1049_like()
+    tl = _tl(_html(f["iid"], agents={}))
+    r = tl[tl.index(f'id="log{f["logs"]["done"]}"'):]
+    r = r[:r.index("</summary>")]
+    assert ">2회차</span>" in r and "CLI eba85a2d · issue-close" in r
+
+
+def test_report_and_answered_lines():
+    f = _issue_1049_like()
+    tl = _tl(_html(f["iid"], agents={}))
+    r = _line(tl, "report")
+    assert '<b>결과 리포트</b> <span class="mut">계획서 승인 반영·판 사슬 등록</span>' in r and "<details" not in r
+    assert re.search(rf'href="/issues/{f["iid"]}/report/{f["report"]}" target="_blank"[^>]*>열기</a>', r)
+
+
+def test_open_decision_line_jumps_to_the_card_and_keeps_the_source():
+    iid, did, done, evs = _one_open_one_answered()
+    html = timeline.render("TOK", iid, evs, log_item=lambda r: "", dec_log=lambda lid: "원문 글", newest=True,
+                           keep=(("back", "issue"), ("iback", "/decisions")))
+    asked, answered = _line(html, "dec_q"), _line(html, "dec_q", 1)
+    assert '결정 물음 <span class="mut">열린 물음</span>' in asked and 'id="log' in asked and "원문 글" in asked
+    assert asked.endswith(f'<a class="jump" href="#d{did}" data-jump="{did}">답하기</a></div>') and "답 대기 · 제안 2) 나" in asked
+    assert "<form" not in asked and f'/decisions/{did}/' not in asked
+    assert f'action="/decisions/{done}/reopen"' in answered and 'name="iback" value="/decisions"' in answered
+    assert answered.index("</summary>") < answered.index("다시 열기</button>") and '<span class="opt">1</span>다' in answered
+
+
+def test_locked_team_log_has_no_edit():
+    e = {"id": 7, "text": "[완료] 끝", "at": T + "09:00:00", "src_kind": "", "src_session": "", "src_detail": ""}
+    h = issues._log_row("tok", 1, "/issues", "/issues/1", e, 7, locked=True)
+    assert "editlog=" not in h and "<form" not in h and "<details" in h
+
+
+def test_editing_a_folded_log_opens_what_holds_it():
+    opened = re.compile(r'<details class="ifo tlmore"[^>]* open>')
+    iid, ids = _with_events(20)
+    h = _html(iid, agents={}, editlog=ids[0])
+    assert opened.search(h) and "data-all" not in _tl(h)
+    # 접이 밖이지만 좁은 폭이 감추는 줄 — 서버는 폭을 모르니 다 보이라는 표식을 단다
+    h = _html(iid, agents={}, editlog=ids[-5])
+    assert not opened.search(h) and 'aria-label="시간순 기록" data-all>' in h
+    h = _html(iid, agents={}, editlog=ids[-1])
+    assert not opened.search(h) and "data-all" not in _tl(h)
+    # 뒷정리 묶음 안의 줄이면 묶음도 편다
+    iid, ids = _logged("[완료] 끝", "[push] a — rc=0", *(f"[진행] {n}" for n in range(16)))
+    h = _html(iid, agents={}, editlog=ids[1])
+    assert opened.search(h) and re.search(r'<details class="tlg"[^>]* open>', h) and f"/log/{ids[1]}/edit" in h
+    # 결정 물음 상자 안의 로그도 같다 — 그 로그가 제 줄로 서고 폼이 열린다
+    f = _issue_1049_like()
+    h = _html(f["iid"], agents={}, editlog=f["asks"][0])
+    assert f'/log/{f["asks"][0]}/edit' in h and ("data-all" in _tl(h) or opened.search(h))
 
 
 def test_render_keeps_time_order_without_folding_by_default():
     iid, ids = _with_events(20)
     h = timeline.render("TOK", iid, _events(iid), log_item=lambda r: f'<div class="tli" id="log{r["id"]}"></div>')
     assert _logs(h) == ids and "tlmore" not in h and "새것이 위" not in h
+
+
+PANEL_GOLDEN = os.path.join(os.path.dirname(__file__), "fixtures", "timeline_panel_golden.html")
+
+
+def _panel_html(monkeypatch):
+    """작업 흐름 동작 판이 부르는 꼴(`flow_view._recent_events`)로 #1049 꼴 전부를 그린다 — 오늘 날짜는 못 박는다."""
+    import datetime
+
+    import decisions
+    monkeypatch.setattr(timeline, "_dt", types.SimpleNamespace(date=types.SimpleNamespace(today=lambda: datetime.date(2026, 10, 14))))
+    monkeypatch.setattr(decisions, "_cutoff_iso", lambda days: "2026-10-01")
+    real_ts, at = ui.ts, datetime.datetime(2026, 12, 1)      # 리포트 행의 시각 글은 `ui.ts` 가 지금에 맞춰 짓는다
+    monkeypatch.setattr(ui, "ts", lambda raw, **kw: real_ts(raw, **{**kw, "now": at}))
+    f = _issue_1049_like()
+    conn = tracker.connect()
+    logs = {e["id"]: e for e in tracker.logs(conn, f["iid"])}
+    evs = timeline.events(conn, f["iid"], ends={f["sessions"][0]: T + "14:43:00"})
+    conn.close()
+    url = f'/issues/{f["iid"]}'
+    return timeline.render("tok", f["iid"], evs, lock=lambda *_a: True,
+                           log_item=lambda e: issues._log_item("tok", f["iid"], "/issues", url, e, 0, locked=True),
+                           dec_log=lambda lid: issues._log_body(logs[lid], url, locked=True) if lid in logs else "")
+
+
+def test_panel_html_is_untouched_by_the_detail_shape(monkeypatch):
+    """새 꼴(이슈 #20621 작업 3)은 상세에만 걸린다 — 동작 판의 HTML 은 그 앞에 떠 둔 것과 글자까지 같다. 판의 꼴을 일부러 바꿨을 때만 다시 뜬다."""
+    got = _panel_html(monkeypatch)
+    if os.environ.get("PANEL_GOLDEN_WRITE"):
+        with open(PANEL_GOLDEN, "w", encoding="utf-8") as fh:
+            fh.write(got + "\n")
+    with open(PANEL_GOLDEN, encoding="utf-8") as fh:
+        assert got + "\n" == fh.read()
 
 
 def test_scan_note_reaches_the_timeline(monkeypatch):
@@ -354,7 +547,7 @@ def test_every_piece_the_old_sections_showed_is_in_the_new_detail():
     want += [("리포트 제목", ui.esc(r["title"])) for r in reports]
     want += [("리포트 열기", f'/issues/{f["iid"]}/report/{r["id"]}"') for r in reports]
     want += [("커밋 sha", sha[:commits.SHA_SHOW]) for sha in f["shas"]]
-    want += [("로그 본문", ui.esc(e["text"]).replace("\n", "<br>")) for e in logs]
+    want += [("로그 본문", ui.esc(re.sub(r"^\[[^\]]+\] ", "", e["text"])).replace("\n", "<br>")) for e in logs]      # 머리표는 대괄호 없이 선다
     want += [("로그 고치기", f'editlog={e["id"]}#log{e["id"]}') for e in logs]
     want += [("로그 앵커", f'id="log{e["id"]}"') for e in logs]
     want += [("회차 대화", ui.esc(sessionref.get().href(s["claude_sid"]))) for s in sess]
@@ -370,8 +563,8 @@ def test_every_piece_the_old_sections_showed_is_in_the_new_detail():
 def test_events_appear_newest_first_in_the_html():
     f = _issue_1049_like()
     tl = _tl(_html(f["iid"], agents={}))
-    ats = re.findall(r'data-at="([^"]*)"', tl)
-    assert len(ats) >= 15 and ats == sorted(ats, reverse=True)
+    ats = re.findall(r'data-at="([^"]*)"', re.sub(r'<details class="tlg".*?</div></details>(?=</div>)', "", tl, flags=re.S))      # 묶음은 앞줄 밑이다
+    assert len(ats) >= 12 and ats == sorted(ats, reverse=True)
     # 줄 끝 시각은 HH:MM, 날짜는 띠 한 줄 — 같은 날이면 띠가 하나다
     assert tl.count('class="tlday"') == 1 and "10-13 (화)" in tl
     assert ">14:17</span>" in tl
@@ -459,3 +652,111 @@ def test_detail_decision_card_answers_return_to_the_detail():
     assert 'name="back" value="issue"' in card and 'name="iback" value="/decisions"' in card
 
 
+
+
+# ── 뒷정리 가르기(이슈 #20621 작업 2) ──────────────────────────────────────
+
+CLEANUP = ("[워크트리 정리]", "[워크트리 보관]", "[워크트리 프로세스]", "[push]", "[배포]", "[커밋 기록]", "[머지 대기]",
+           "[머지 완료]", "[머지 재개]", "[머지 큐 정지 자동 해제]", "[인계 잠금]", "[발사 옵션]", "[결정 재개]",
+           "[결정 재개 표식]", "[위임 풀림]", "[리포트 생략]", "[합격선 종료]")
+
+
+def _lg(text, at="2026-12-17T10:00:00"):
+    return {"kind": "log", "at": at, "round": None, "row": {"text": text}, "rows": []}
+
+
+def _rd(kind, at="2026-12-17T10:00:00"):
+    return {"kind": kind, "at": at, "round": 1, "row": {}, "rows": []}
+
+
+def test_cleanup_tags_are_the_seventeen_and_each_folds():
+    assert timeline.CLEANUP_TAGS == CLEANUP and timeline.CLEANUP_KINDS == ("round", "round_end")
+    for tag in CLEANUP:
+        assert timeline.is_cleanup(_lg(f"{tag} 본문")), tag
+    assert timeline.is_cleanup(_rd("round")) and timeline.is_cleanup(_rd("round_end"))
+
+
+@pytest.mark.parametrize("text", [
+    "[완료] 끝", "[잔여] 남음", "[새 머리표] x", "머리표 없는 글", "앞말 [push] 뒤", "", None,
+    "[push 실패] rc=1", "[머지 훅 실패] x", "[배포 되돌림] ezk — rc=1", "[머지 재개 실패] x", "[배포 실패] x"])
+def test_other_heads_stay_open(text):
+    assert not timeline.is_cleanup(_lg(text))
+
+
+@pytest.mark.parametrize("kind", ["create", "dec_q", "dec_a", "commit", "commits", "report", "merge", "merged", "child"])
+def test_other_event_kinds_stay_open(kind):
+    assert not timeline.is_cleanup(_rd(kind)) and not timeline.cleanup_failed(_rd(kind))
+
+
+def test_alarm_is_a_head_with_fail_or_rollback():
+    for t in ("[push 실패] a", "[머지 훅 실패] a", "[배포 되돌림] a"):
+        assert timeline.is_alarm(_lg(t))
+    assert not timeline.is_alarm(_lg("[워크트리 보관] x — 제거 실패: y"))      # 머리표가 아니라 글이 말한다
+    assert not timeline.is_alarm(_rd("round"))
+
+
+@pytest.mark.parametrize("text, want", [
+    ("[push] ezk — rc=0", False), ("[배포] ezk — rc=0이다", False), ("[push] ezk — rc=1", True),
+    ("[배포] ezk — rc=-9", True), ("[배포] ezk — rc=127", True), ("[배포] a rc=0, b rc=2", True),
+    ("[워크트리 보관] w — 제거 실패: busy", True), ("[워크트리 보관] w — 제거는 건너뛴다", False),
+    ("[머지 재개] 같은 이슈 — 산 세션 ab12 전달 실패: busy", True), ("[머지 재개] a 머지 완료(1234567) — 세션 자동 발사", False),
+    ("[완료] 지난번 rc=1 을 고쳤다", False)])                                # 접는 머리표가 아니면 실패 셈에 안 든다
+def test_cleanup_failed_reads_the_body(text, want):
+    assert timeline.cleanup_failed(_lg(text)) is want
+
+
+def _mains(units):
+    return [(u["main"]["row"]["text"] if u["main"] else None, [g["row"].get("text", g["kind"]) for g in u["group"]])
+            for u in units]
+
+
+def test_units_attach_cleanup_to_the_earlier_line_newest_first():
+    evs = [_lg("[완료] 첫", "2026-12-17T10:00:00"), _lg("[push] p", "2026-12-17T10:01:00"),
+           _lg("[배포] d", "2026-12-17T10:02:00"), _lg("[잔여] 둘", "2026-12-17T11:00:00"),
+           _lg("[머지 완료] m", "2026-12-17T11:01:00")]
+    assert _mains(timeline.units(evs)) == [("[잔여] 둘", ["[머지 완료] m"]), ("[완료] 첫", ["[배포] d", "[push] p"])]
+    assert [e["row"]["text"] for e in evs][0] == "[완료] 첫"                  # 받은 목록은 안 뒤집는다
+
+
+def test_units_leading_cleanup_has_no_main():
+    evs = [_rd("round"), _lg("[발사 옵션] o"), _lg("[진행] 일"), _rd("round_end")]
+    assert _mains(timeline.units(evs)) == [("[진행] 일", ["round_end"]), (None, ["[발사 옵션] o", "round"])]
+    assert timeline.units([]) == []
+    assert _mains(timeline.units([_rd("round")])) == [(None, ["round"])]
+
+
+def test_units_same_time_follows_list_order():
+    """같은 시각이면 `events` 의 차례(RANK) 그대로다 — 목록에서 앞선 뜻 있는 줄에 딸린다."""
+    at = "2026-12-17T10:00:00"
+    evs = [_lg("[진행] a", at), _rd("round", at), _lg("[진행] b", at), _lg("[push] p", at)]
+    assert _mains(timeline.units(evs)) == [("[진행] b", ["[push] p"]), ("[진행] a", ["round"])]
+
+
+def test_units_without_folding_is_one_per_event_and_keeps_every_event():
+    evs = [_rd("round"), _lg("[진행] a"), _lg("[push] p"), _lg("[push 실패] f"), _rd("round_end")]
+    flat = timeline.units(evs, fold=False)
+    assert [u["main"] for u in flat] == list(reversed(evs)) and all(u["group"] == [] for u in flat)
+    folded = timeline.units(evs)
+    assert sum(len(u["group"]) + bool(u["main"]) for u in folded) == len(evs)
+    assert [u["main"]["row"]["text"] for u in folded if u["main"]] == ["[push 실패] f", "[진행] a"]
+
+
+def test_log_fold_setting_default_and_choices():
+    import defaults
+    import people
+    conn = tracker.connect()
+    s = defaults.spec("issues.log_fold")
+    assert (s.group, s.kind, s.options, s.default, s.scope) == (
+        "ui", "select", (("fold", "접기"), ("open", "모두 펴기")), "fold", "person")
+    assert "issues.log_fold" in people.PERSON_KEYS
+    assert timeline.log_fold(conn) is True
+    tracker.setting_set(conn, "issues.log_fold", "open")
+    assert timeline.log_fold(conn) is False
+    tracker.setting_set(conn, "issues.log_fold", "bogus")                    # 선택지 밖은 공장값
+    assert timeline.log_fold(conn) is True
+    conn.close()
+
+    class Broken:
+        def execute(self, *a, **k):
+            raise RuntimeError("깨짐")
+    assert timeline.log_fold(Broken()) is True

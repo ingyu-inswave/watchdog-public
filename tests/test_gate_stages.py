@@ -72,7 +72,7 @@ def test_claude_home_gate_parses_relayed_and_own_lane_lines():
 
 def test_default_plans_follow_decision_6():
     assert gs.DEFAULT_STAGES["claude"] == ("준비", "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal",
-                                          "plugin-hooks", "diff-report", "올리기")
+                                          "plugin-hooks", "diff-report", "off-plugins", "올리기")
     assert gs.DEFAULT_LANES["claude"] == ("pubgate", "개인점검", "spk")
     assert gs.DEFAULT_STAGES["claude-quick"] == ("준비", "짧은점검", "올리기")
     assert gs.DEFAULT_LANES["claude-quick"] == ("pubgate", "개인점검", "spk")
@@ -86,7 +86,8 @@ def test_claude_lines_close_stage_and_open_next_at_receive_time():
     p = _feed_all("claude", text, t=lambda i: 1000.0 + i * 30)
     st = p.stages
     names = [s["name"] for s in p.ordered() if not s["lane"]]
-    assert names == ["pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report"]
+    # 이 녹화 로그에는 `off-plugins` 줄이 없어(#20632 앞 꼴), diff-report 줄 뒤에 미리 연 칸이 남는다
+    assert names == ["pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report", "off-plugins"]
     assert st["pytest"]["started"] == 1000.0, "첫 번호 단계는 게이트 명령 시작에 연다"
     assert st["pytest"]["ended"] == 1030.0 and st["pytest"]["result"] == "done"
     # pytest 줄 다음 줄은 flaky 줄 — plugin-edgesquare 는 pytest 줄을 받은 때 시작한다

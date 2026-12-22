@@ -1,11 +1,9 @@
-"""「닫힘 · 일 아직」 칩(이슈 #20270) — 닫혔는데 이어 생긴 이슈가 열려 일이 안 끝난 처음 이슈를 만든 순 「끝남」·상태별 「완료」에서 빼고
+"""「닫힘 · 일 아직」 칩(이슈 #20270) — 닫혔는데 이어 생긴 이슈가 열려 일이 안 끝난 처음 이슈를 만든 순 「끝남」에서 빼고
 제 칩으로 센다. 저장된 상태는 `done` 그대로다. 칩 수, 칩을 눌러 서는 행, 행 글자가 같은 판정(`workspan.pill_word`)이어야 한다."""
-import html
 import re
 
 import pytest
 
-import issues
 import made_view as mv
 import tracker
 import workspan
@@ -52,10 +50,6 @@ def _chip_n(h):
     return dict(re.findall(r'([^<>]+) <span class="mv-n">([\d,]+)</span>', h))
 
 
-def _list_ids(h):
-    return {int(x) for x in re.findall(r'data-key="issue-(\d+)"', h)}
-
-
 @pytest.mark.parametrize("order", ["", "done"])
 def test_made_chips_split_and_add_up(ids, order):
     if order:
@@ -87,29 +81,10 @@ def test_chip_moves_to_done_when_the_work_ends(ids):
     assert _chip_n(_made())[PEND] == "0" and ids["first"] in _made_ids(_made(state="done"))
 
 
-def test_by_state_list_splits_the_same_way(ids):
-    done, pend = issues.render_issues_page("T", state="done"), issues.render_issues_page("T", state="pend")
-    assert _list_ids(done) == {ids["whole"], ids["whole2"], ids["lone"]} and _list_ids(pend) == {ids["first"]}
-    detail = re.sub(r"<[^>]+>", " ", pend.split('class="row-detail"')[1].split("</div>")[0])
-    assert PEND in detail and "완료" not in detail
-    assert re.search(r'<a class="chip on"[^>]*href="/issues\?state=pend"', pend)
-
-
-def test_by_state_pending_is_not_cut_by_the_list_limit(ids, monkeypatch):
-    monkeypatch.setattr(issues, "LIST_LIMIT", 1)
-    assert _list_ids(issues.render_issues_page("T", state="pend")) == {ids["first"]}
-
-
-def test_by_state_default_gives_pending_its_own_line(ids):
-    h = issues.render_issues_page("T", q="처음")
-    assert "완료 <b>1</b> — " in h and f"{PEND} <b>1</b> — " in h
-    assert "/issues?view=made&state=pend&q=" in html.unescape(h)
-    only = issues.render_issues_page("T", q=f"#{ids['first']}", owner="none")      # 수를 못 싣는 거르기 — 줄은 선다
-    assert f"{PEND} — " in only
-
-
-def test_empty_pending_list_explains_itself():
-    assert issues.PEND_EMPTY[0] in issues.render_issues_page("T", state="pend")
+def test_pending_is_not_cut_by_the_page_size(ids, monkeypatch):
+    """「닫힘 · 일 아직」은 조회에서 먼저 거른 뒤 쪽을 자른다 — 첫 쪽이 다른 닫힌 이슈로 차서 0건이 되면 안 된다."""
+    monkeypatch.setattr(mv, "PAGE", 1)
+    assert _made_ids(_made(state="pend")) == {ids["first"]}
 
 
 def test_without_the_work_layer_closed_issues_stay_done(ids, monkeypatch):
@@ -118,4 +93,4 @@ def test_without_the_work_layer_closed_issues_stay_done(ids, monkeypatch):
     monkeypatch.setattr(workspan, "index", boom)
     n = _chip_n(_made())
     assert (n["끝남"], n[PEND]) == ("4", "0")
-    assert ids["first"] in _list_ids(issues.render_issues_page("T", state="done"))
+    assert ids["first"] in _made_ids(_made(state="done"))

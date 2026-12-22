@@ -75,6 +75,9 @@ if args != ["--only", "precheck"]:
         say("멈춤 · 짧은 점검이 져서 나머지 시험은 돌지 않았다")
     else:
         ok = lane("pytest") and ok
+if os.path.exists("cut"):
+    say("판정 : RED(시한에 끊김)")
+    sys.exit(124)
 say("판정 : " + ("초록" if ok else "RED"))
 sys.exit(0 if ok else 1)
 '''
@@ -292,22 +295,44 @@ def test_quick_check_timeout_is_held_and_third_is_contention(conn, quick, seen, 
         got.append(merge_worker.process(rid)[2])
         assert tracker.merge_req(conn, rid)["state"] == ("approved" if got[-1] == "held" else "failed")
     assert got == ["held", "held", "contention"]
-    assert "짧은 점검 타임아웃(30초)" in tracker.merge_req(conn, rid)["detail"]
+    assert "짧은 점검이 워커 시한에 끊겼다" in tracker.merge_req(conn, rid)["detail"]
     assert seen["repair"] == [] and _no_halt(conn)
 
 
-def test_full_test_timeout_is_this_requests_red(conn, quick, seen, monkeypatch):    # noqa: F811
-    """전체 시험의 시한은 전체 게이트 선언 그대로다(다시 돌기 몫이 얹히지 않는다). 시한 초과는 진 이름이 없어 이 요청 탓이다."""
+def test_full_test_timeout_is_held_and_third_fails(conn, quick, seen, monkeypatch):    # noqa: F811
+    """전체 시험의 시한은 전체 게이트 선언 그대로다(다시 돌기 몫이 얹히지 않는다). 시한 초과는 바쁜 날 느린 것이라 보류하고(이슈 #20631),
+    세 번 이어지면 내린다. 도는 동안 표지 잠금은 그대로 쥔다 — 놓으면 main 점검이 타워에서 겹쳐 돈다. 보류 글에 초가 있으면
+    남은 예산이 달라질 때마다 다시 알린다."""
     _commit(quick, "feature", {"core.py": "x = 1\n"})
+    marked = []
 
     def late(argv, cwd, env, timeout):
         assert timeout == 60
+        marked.append(merge_worker.pcrun.gate_on())
         raise subprocess.TimeoutExpired(argv, timeout)
     monkeypatch.setattr(merge_worker, "_run_gate_cmd", late)
     _iid, rid = _row(conn)
-    assert merge_worker.process(rid)[2] == "failed"
-    detail = tracker.merge_req(conn, rid)["detail"]
-    assert detail.startswith("게이트 타임아웃(60초)") and "core.py" in detail and detail.endswith(TAIL)
+    got = []
+    for _ in range(3):
+        got.append(merge_worker.process(rid)[2])
+        row = tracker.merge_req(conn, rid)
+        assert row["state"] == ("approved" if got[-1] == "held" else "failed")
+        assert "전체 시험이 워커 시한에 끊겼다" in row["detail"] and "초" not in row["detail"]
+    assert got == ["held", "held", "contention"] and marked == [True] * 3
+    assert [title for title, _m in seen["notes"]] == ["머지 보류", "머지 경합"], "같은 까닭의 보류는 한 번만 알린다"
+    assert seen["repair"] == [] and _no_halt(conn)
+
+
+@pytest.mark.parametrize("files", [{}, {"core.py": "x = 1\n"}])
+def test_gate_that_says_it_was_cut_is_held_and_not_compared(conn, quick, seen, files):       # noqa: F811
+    """게이트가 124 로 끝났다(레인이 시한에만 끊겼다) — 짧은 점검이든 전체 시험이든 base 와 견주지 않고 보류한다."""
+    _commit(quick, "develop", {"late": "x\n", "cut": "x\n"})
+    if files:
+        _commit(quick, "feature", files)
+    _iid, rid = _row(conn)
+    assert merge_worker.process(rid)[2] == "held"
+    assert tracker.merge_req(conn, rid)["detail"].endswith(merge_worker.GATE_LATE_HOLD.removeprefix("보류: "))
+    assert len(_calls()) == 1 and seen["repair"] == [] and _no_halt(conn)
 
 
 # ── 빨강 — base 와 견준다 ──────────────────────────────────────────────
@@ -432,6 +457,33 @@ def test_stopped_full_test_runs_to_the_end(conn, quick, seen, extra, state, agai
     assert (again["gate_ok"], again["gate_end_at"]) == (None, None), "둘째 게이트가 도는 동안 앞 게이트의 빨강이 남지 않는다"
     assert again["picked_at"] == first["picked_at"]
     assert _no_halt(conn) and _clean(quick)
+
+
+@pytest.mark.parametrize("took,verdict", [(30, "merged"), (31, "held")])
+def test_second_full_run_starts_only_after_a_short_first_one(conn, quick, seen, monkeypatch, took, verdict):      # noqa: F811
+    """벽시계 셈(`repo_request_wall`)은 앞 판을 짧은 점검 하나로 센다 — 앞 판이 그보다 길었으면 둘째 판이 유닛 상한을 넘길 수 있어
+    보류한다(이슈 #20631)."""
+    _commit(quick, "develop", {"t/a": A + "\nred\n"})
+    _commit(quick, "feature", {"core.py": "x = 1\n"})
+    now = [0.0]
+    monkeypatch.setattr(merge_worker, "_clock", lambda: now[0])
+    real = merge_worker._run_gate_cmd
+
+    def run(argv, cwd, env, timeout):
+        got = real(argv, cwd=cwd, env=env, timeout=timeout)
+        if "--rerun" not in argv:
+            now[0] += took
+        else:
+            now[0] += 500                               # base 와 견준 시간은 앞 판의 길이가 아니다
+        return got
+    monkeypatch.setattr(merge_worker, "_run_gate_cmd", run)
+    _iid, rid = _row(conn)
+    merge_worker.process(rid)
+    row = tracker.merge_req(conn, rid)
+    assert row["state"] == ("merged" if verdict == "merged" else "approved"), row["detail"]
+    assert ("--no-stop" in _calls()) == (verdict == "merged")
+    if verdict == "held":
+        assert "앞 판이 오래 걸려" in row["detail"] and seen["repair"] == []
 
 
 def test_stopped_full_test_that_turns_green_is_merged_as_green(conn, quick, seen):  # noqa: F811
@@ -627,11 +679,11 @@ def test_gate_budget_covers_the_comparison(quick):
 
 
 def test_pass_takes_the_next_row_only_when_two_gates_fit(conn, quick, seen, monkeypatch):         # noqa: F811
-    """끝까지 다시 도는 요청은 게이트와 다시 돌기가 두 번씩이다 — 그 시간이 안 남았으면 유닛 상한이 도는 요청을 끊기 전에 다음 tick 에
+    """끝까지 다시 도는 요청은 짧은 점검에서 멈춘 앞 판과 전체 시험, 그 뒤마다 다시 돌기다 — 그 시간이 안 남았으면 유닛 상한이 도는 요청을 끊기 전에 다음 tick 에
     넘긴다. 첫 행은 늘 집으니 같은 요청이 계속 밀리지 않는다."""
     monkeypatch.setitem(config.MERGE_REPOS["edge"], "gate_timeout", 1200)
     wall = merge_worker.repo_request_wall("edge")
-    assert wall == 2 * (1200 + merge_worker.BASE_RERUN_TIMEOUT_SEC) == 3600
+    assert wall == 30 + 1200 + 2 * merge_worker.BASE_RERUN_TIMEOUT_SEC == 2430
     assert merge_worker.merge_local_lease_sec("edge") == wall + 600
     _commit(quick, "develop", {"d.txt": "d\n"})
     _sh(quick, "branch", "other", "develop")
@@ -689,4 +741,4 @@ def test_screen_tells_the_full_limit_for_a_full_first_request(conn, quick, seen,
     monkeypatch.setitem(config.MERGE_REPOS["edge"], "gate_timeout", 1200)
     _commit(quick, "feature", {"core.py": "x = 1\n"})
     html, timeout = _limit_seen_while_running(conn, quick, monkeypatch)
-    assert timeout == 1200 and "20분 시한 — 넘기면 실패로 끊긴다" in html
+    assert timeout == 1200 and "20분 시한 — 넘기면 끊고 보류한다" in html

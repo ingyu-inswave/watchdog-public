@@ -121,12 +121,12 @@ def test_linkify_issue_number_with_particle():
 
 
 def test_mine_fold_line_shows_zero_counts(conn):
-    """접는 줄은 보류·미정이 0 이어도 둘 다 선다(시안 index.html 의 내 차례 묶음 끝 줄)."""
+    """접는 줄은 보류·맡길 거리가 0 이어도 둘 다 선다(시안 index.html 의 내 차례 묶음 끝 줄). 맡길 거리 수는 위 조각이 와야 선다(이슈 #20619)."""
     _mk(conn, "내가 할 이슈", owner="me")
     page = todos.render_page("tok")
     foot = page[page.index('id="td-mine"'):]
     foot = foot[foot.index('class="td-gfoot"'):]
-    assert '보류 <span class="num">0</span>건' in foot and '담당 미정인 열린 이슈 <span class="num">0</span>건' in foot
+    assert '보류 <span class="num">0</span>건' in foot and '<a data-give href="/delegate">맡길 거리</a>' in foot
 
 
 def test_linkify_trailing_punct_and_quotes():
@@ -145,20 +145,32 @@ def test_mine_rows_buttons(conn):
     me = _mk(conn, "내가 할 이슈", owner="me", tags="기술지원")    # 기술지원 아닌 「내가 함」은 걷힌다(#20152)
     page = todos.render_page("tok")
     row = _row_html(page, f"mine-{dispose}")
-    assert "<b>판정할 차례</b>" in row and "판정" in row
-    assert f'href="/issues?tag=%EC%9C%84%EC%9E%84%EB%8C%80%EA%B8%B0&amp;q={dispose}"' in row   # 그 이슈 행 하나로 간다
+    # 이슈로 가는 「열기」로 서고, 위 조각이 맡길 거리에 선 이슈라고 하면 스크립트가 맡길 거리의 그 행 하나로 바꾼다(이슈 #20619)
+    assert "<b>판정할 차례</b>" in row and f'data-nav-main href="/issues/{dispose}?back=/todos"' in row and " 열기</a>" in row
+    assert f'data-give-href="/delegate?q={dispose}" data-give-word="맡길 거리"' in row
     assert "위임 처분 요약 대기" in row                       # 펼침에 사유 원문
     row = _row_html(page, f"mine-{nolaunch}")
-    assert f'href="/issues/{nolaunch}?back=/todos#launch"' in row
+    assert f'href="/issues/{nolaunch}?back=/todos#launch"' in row and "data-give-href" not in row
     row = _row_html(page, f"mine-{me}")
     assert f'data-nav-main href="/issues/{me}?back=/todos"' in row and "#launch" not in row     # 이슈 칸과 같은 돌아올 자리
     keys = [re.search(r'data-key="([^"]+)"', r).group(1) for r in _rows(page) if 'data-kind="mine"' in r]
     assert keys == [f"mine-{dispose}", f"mine-{nolaunch}", f"mine-{me}"]
 
 
+def test_the_page_never_collects_the_flow(conn, monkeypatch):
+    """골격은 작업 흐름을 모으지 않는다(이슈 #20619) — 부하가 높을 때 첫 화면이 1초 가까이 늦었다. 흐름이 있어야 아는 것은 위 조각이 낸다."""
+    import flow
+    calls = []
+    monkeypatch.setattr(flow, "collect", lambda *a, **k: calls.append(1) or 1 / 0)
+    _mk(conn, "위임 대기", tags=tracker.DISPOSE_HOLD_TAG)
+    _mk(conn, "맡길 것", owner="claude")
+    page = todos.render_page("tok")
+    assert calls == [] and 'id="td-mine"' in page and "&quot;failed&quot;" not in page
+
+
 def test_band_zero_and_folded():
     counts = {"ask": 1, "fail": 0, "stall": 0, "acct": 0, "todo": 2, "rep": 3, "mine": 0}
-    folded = {"hold_n": 6, "none_n": 32, "deferred": [{"id": 77, "iid": 1745, "title": "1단계 분류 검토"}]}
+    folded = {"hold_n": 6, "deferred": [{"id": 77, "iid": 1745, "title": "1단계 분류 검토"}]}
     band = todos.band_html(counts, folded)
     assert band.startswith('<div class="td-band" role="navigation" aria-label="갈래" data-k=')
     assert "<nav" not in band        # 셸의 `nav` 규칙(하단 탭)과 sheet.js 의 하단 탭 잡기를 피한다
@@ -169,17 +181,18 @@ def test_band_zero_and_folded():
     for name in ("머지 실패", "멈춤", "계정", "내 차례 이슈"):
         assert name in zero
     assert "답 기다림" not in zero
-    assert 'href="/issues?state=hold"' in band
-    assert 'href="/issues?owner=none&amp;state=open"' in band
+    assert 'href="/issues?view=made&amp;state=hold"' in band
+    assert re.search(r'<a data-give href="/delegate"[^>]*>맡길 거리</a>', band) and "미정" not in band     # 수는 위 조각이 채운다
     assert 'href="/decisions?d=77"' in band
     assert "data-pending" not in band
 
 
 def test_band_unknown_and_pending():
-    band = todos.band_html({"todo": 0, "mine": 2, "ask": None}, {"hold_n": 0, "none_n": 0, "deferred": []})
+    band = todos.band_html({"todo": 0, "mine": 2, "ask": None}, {"hold_n": 0, "deferred": []})
     assert "답 기다림 세는 중" in band
     assert "data-pending" in band and "불러오는 중" in band       # 아직 안 온 넷(머지 실패·멈춤·계정·안 본 리포트)
-    assert "접어 둠" not in band                                   # 접어 둔 것이 없으면 덩어리도 없다
+    assert '접어 둠 <a data-give' in band                          # 맡길 거리 수를 모르니 링크만 선다 — 0 이면 스크립트가 걷는다
+    assert "접어 둠" not in todos.band_html({"todo": 0, "mine": todos._FAILED}, None)
 
 
 def test_done_section_has_undone(conn):

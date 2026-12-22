@@ -9,7 +9,7 @@
   var MQ = window.matchMedia('(max-width:1179px) and (pointer:coarse)');
   function phone(){ return MQ.matches; }
   /* 떠 있는 층 — 판정은 `web/keys.js` 의 `layered`(`_kb0.layered`) 하나다. 없을 때만 그 선택자(keys.js `LAYERED`)를 베껴 쓴다 */
-  var LAYERED = 'dialog[open], details.rowmenu[open], html.sw-open, .sheet.on, [role=menu]:not([hidden]), [role=dialog]:not([hidden]):not(dialog)';
+  var LAYERED = 'dialog[open], details.rowmenu[open], html.sw-open, .sheet.on, [role=menu]:not([hidden]):not(details:not([open]) *), [role=dialog]:not([hidden]):not(dialog)';
   function layered(){
     var kb = window._kb0;
     if (kb && kb.layered) return kb.layered();

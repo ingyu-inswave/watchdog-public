@@ -207,16 +207,14 @@ def test_pending_word_logs_and_falls_back(conn, works, monkeypatch, capsys):
 
 
 def test_list_views_log_once_and_still_draw_without_the_work(conn, works, monkeypatch, capsys):
-    """만든 순·상태별·이름 색인·검색 미리보기 — 일 색인이 터져도 그리고, 어디서 터졌는지 한 줄씩 남는다."""
-    import issues
+    """만든 순·이름 색인·검색 미리보기 — 일 색인이 터져도 그리고, 어디서 터졌는지 한 줄씩 남는다."""
     import namesrc
     import searchpreview
     monkeypatch.setattr(workspan, "index", _boom)
     monkeypatch.setattr(workspan, "work_of", _boom)
     assert "data-pane=\"made\"" in mv.render_rows({"q": ["감사표밖"]})[1]
-    assert issues.render_issues_page("T", q="감사표밖")
     assert {it.key for it in namesrc.issue_items(conn)} >= {f"i:{works['pend']}"}
     assert searchpreview._issue_meta(conn, tracker.get(conn, works["pend"])) == "완료"
     err = capsys.readouterr().err
-    for where in ("made_view.fetch", "issues.render_issues_page", "namesrc.issue_items", f"searchpreview #{works['pend']}"):
+    for where in ("made_view.fetch", "namesrc.issue_items", f"searchpreview #{works['pend']}"):
         assert f"[workspan] {where}" in err, where

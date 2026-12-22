@@ -208,12 +208,99 @@ def test_undo_never_overwrites_what_someone_else_wrote(conn):
     tracker.update(conn, iid, prio="low")
     before = tracker.get(conn, iid)
     code, got = _undo(iid, undo)
-    assert code == 409 and got == {"ok": False, "said": "그새 바뀌었다 — 지금은 우선순위 「낮음」이다. 아무것도 바꾸지 않았다."}
+    assert code == 409 and got == {"ok": False, "said": "그새 바뀌었다 — 지금은 우선순위 「낮음」이다. 아무것도 바꾸지 않았다.",
+                                  "now": {"vals": {"prio": "low"}, "word": "낮음", "same": False}}
     assert tracker.get(conn, iid) == before
     undo = _pick(iid, ["prio"], prio="high")[1]["undo"]
     tracker.update(conn, iid, size="L")
     assert _undo(iid, undo)[0] == 200
     assert (tracker.get(conn, iid)["prio"], tracker.get(conn, iid)["size"]) == ("low", "L")
+
+
+def _seen(iid, names, seen, **kv):
+    """`seen` 을 실은 첫 저장 — 화면이 그릴 때의 값(이름별 JSON 글)이다."""
+    return _pick(iid, names, seen=json.dumps(seen, ensure_ascii=False), **kv)
+
+
+def test_seen_that_still_holds_saves_and_offers_undo(conn):
+    iid = _issue(conn)
+    code, got = _seen(iid, ["prio"], {"prio": "normal"}, prio="high")
+    assert code == 200 and got["undo"] == {"set": "prio", "prio": "normal", "was": '{"prio": "high"}'}
+    assert tracker.get(conn, iid)["prio"] == "high"
+
+
+@pytest.mark.parametrize("theirs,word,same", [("low", "낮음", False), ("high", "높음", True)])
+def test_seen_that_no_longer_holds_writes_nothing(conn, theirs, word, same):
+    """그새 남이 바꿨으면 안 덮는다. 남이 고른 값이 내가 고른 값이면 `same` 이다."""
+    iid = _issue(conn)
+    tracker.update(conn, iid, prio=theirs)
+    before = tracker.get(conn, iid)
+    code, got = _seen(iid, ["prio"], {"prio": "normal"}, prio="high")
+    assert code == 409 and got["ok"] is False and "undo" not in got
+    assert got["said"] == f"그새 바뀌었다 — 지금은 우선순위 「{word}」이다. 아무것도 바꾸지 않았다."
+    assert got["now"] == {"vals": {"prio": theirs}, "word": word, "same": same}
+    assert tracker.get(conn, iid) == before
+
+
+def test_seen_compares_projects(conn):
+    iid = _issue(conn)
+    a, b = (tracker.project_create(conn, k, k) for k in ("pa", "pb"))
+    assert tracker.set_issue_projects(conn, iid, [a])
+    code, got = _seen(iid, ["projects"], {"projects": ""}, project_ids=[str(b)])
+    assert code == 409 and got["now"] == {"vals": {"projects": str(a)}, "word": "pa", "same": False}
+    code, got = _seen(iid, ["projects"], {"projects": ""}, project_ids=[str(a)])
+    assert code == 409 and got["now"]["same"] is True
+    assert _seen(iid, ["projects"], {"projects": str(a)}, project_ids=[f"{b},{a}"])[0] == 200
+    assert {p["id"] for p in tracker.projects_of_issue(conn, iid)} == {a, b}
+
+
+@pytest.mark.parametrize("theirs,mine,word", [
+    ({"kind": "urgent"}, {"kind": "dated"}, "긴급"), ({"maint": 1}, {"kind": "urgent"}, "일반 · 유지보수"),
+    ({"kind": "urgent", "maint": 1}, {"kind": "dated"}, "긴급 · 유지보수")])
+def test_seen_of_kind_reads_like_the_row(conn, theirs, mine, word):
+    """부류와 유지보수 표기를 함께 견주지만 글은 화면의 부류 값 그대로다 — 「일반 · 일반」처럼 두 값이 안 갈리면 안 된다."""
+    iid = _issue(conn)
+    tracker.update(conn, iid, **theirs)
+    code, got = _seen(iid, list(mine), {"kind": "normal", "maint": "0"}, **mine)
+    assert code == 409 and got["now"]["word"] == word
+
+
+def test_undo_of_the_maint_mark_names_the_whole_kind(conn):
+    """표기만 되돌리다 막혀도 부류 칸에 설 글을 준다."""
+    iid = _issue(conn)
+    tracker.update(conn, iid, kind="urgent")
+    undo = _pick(iid, ["maint"], maint="1")[1]["undo"]
+    tracker.update(conn, iid, maint=0)
+    assert _undo(iid, undo)[1]["now"]["word"] == "긴급"
+
+
+def test_seen_compares_both_dates(conn):
+    iid = _issue(conn)
+    old = {"due": "2026-11-01", "promised": "2026-11-05"}
+    tracker.update(conn, iid, promised="2026-11-09")
+    code, got = _seen(iid, ["due", "promised"], old, due="2026-11-02", promised="2026-11-05")
+    now = {"due": "2026-11-01", "promised": "2026-11-09"}
+    assert code == 409 and got["now"] == {"vals": now, "word": "마감 2026-11-01 · 약속일 2026-11-09", "same": False}
+    assert _seen(iid, ["due", "promised"], old, **now)[1]["now"]["same"] is True
+    assert tracker.get(conn, iid)["due"] == "2026-11-01"
+    assert _seen(iid, ["due", "promised"], now, due="2026-11-02", promised="")[0] == 200
+
+
+@pytest.mark.parametrize("pairs", [
+    [("seen", "x")], [("seen", "[]")], [("seen", "{}")], [("seen", '{"title": "제목 그대로"}')],
+    [("seen", '{"state": "open"}')], [("seen", '{"prio": 1}')],
+    [("seen", '{"prio": "normal"}'), ("was", '{"prio": "normal"}')]])
+def test_a_broken_seen_is_refused(conn, pairs):
+    iid = _issue(conn)
+    code, got = _post(iid, [("set", "prio"), ("prio", "high"), *pairs])
+    assert code == 400 and got["ok"] is False and "now" not in got
+    assert tracker.get(conn, iid)["prio"] == "normal"
+
+
+def test_the_plain_form_does_not_read_seen(conn):
+    iid = _issue(conn)
+    code, _, loc = _set(iid, ["prio"], prio="high", seen='{"prio": "low"}')
+    assert code == 200 and loc and tracker.get(conn, iid)["prio"] == "high"
 
 
 def test_undo_with_a_broken_guard_is_refused(conn):
@@ -292,7 +379,8 @@ def test_json_close_asks_for_the_warning_page(conn):
     iid = _issue(conn)
     ask = "[결정 필요] [판 밖 등록] 다른 화면도 깨졌다 — 1) 지금 등록 2) 기록만 남긴다 · 기본값(답 없으면): 2"
     issues.decision_from_log(conn, iid, tracker.add_log(conn, iid, ask), ask)
-    assert _pick(iid, ["state"], state="done") == (200, {"ok": False, "page": True})
+    assert _pick(iid, ["state"], state="done") == (200, {
+        "ok": False, "page": True, "asks": {"n": 1, "title": "[판 밖 등록] 다른 화면도 깨졌다"}})
     assert tracker.get(conn, iid)["state"] == "open"
 
 

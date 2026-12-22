@@ -90,17 +90,17 @@ def _doc(path, at="2026-10-27T10:00:00+09:00", kind="문서", sha=SHA_A, new=Tru
     return row
 
 
-def _card(docs=(), reports=(), note="", sessions=(), merge_reqs=(), **kw):
-    return issue_docs.render_card("TOK", 9, list(reports), list(docs), note,
-                                  list(sessions), list(merge_reqs), **kw)
+def _card(docs=(), reports=(), note="", sessions=(), **kw):
+    return issue_docs.render_card("TOK", 9, list(reports), list(docs), note, list(sessions), **kw)
 
 
-FOLD = '<details class="fold-inline"'          # 접이 — 행의 ⋯ 와 가른다(이슈 #20621)
+FOLD = '<details class="ifo"'                  # 접이 — 행의 ⋯ 와 가른다(이슈 #20621)
 
 
 def _sums(html):
-    """접이 머리 글들 — 바깥 접이가 첫째다."""
-    return [re.sub(r"<[^>]+>", "", x) for x in re.findall(r"<summary>(.*?)</summary>", html, flags=re.S)]
+    """접이 머리 글들 — 바깥 접이가 첫째다(펼침 화살표 아이콘은 뺀다)."""
+    return [re.sub(r"<[^>]+>", "", re.sub(r'<span class="msr[^>]*>[a-z_]+</span>', "", x))
+            for x in re.findall(r"<summary>(.*?)</summary>", html, flags=re.S)]
 
 
 def _fold(html):
@@ -387,25 +387,11 @@ def test_round_uses_timeline_normalization_for_utc_times(monkeypatch):
         time.tzset()
 
 
-@pytest.mark.parametrize("state,href,word,ic", [
-    ("waiting", "/merge#mq5", "승인 대기", "schedule"),
-    ("running", "/merge#mq5", "진행 중", "progress_activity"),
-    ("failed", "/merge#mq5", "실패", "warning"),
-    ("merged", "/merge?all=1&at=5#mq5", "머지됨", "check_circle"),
-    ("canceled", "/merge?all=1&at=5#mq5", "취소", "close"),
-])
-def test_merge_queue_entrance_links_by_state(state, href, word, ic):
-    reqs = [{"id": 3, "repo": "edge", "state": "failed"}, {"id": 5, "repo": "edge", "state": state}]
-    html = _card([_doc("docs/notes/a.md")], merge_reqs=reqs)
-    head = html[:html.index("</div>")]
-    assert f'href="{href}"' in head and f"머지 큐 5 {word}" in head and ic in head
-    assert "mq3" not in html, "저장소마다 가장 최근 요청 하나"
-
-
-def test_merge_queue_entrance_without_request():
+def test_head_has_no_merge_queue_pill():
+    """머지 큐로 가는 길은 진단의 「코드」 줄이다(이슈 #20621 결정 13) — 여기 두면 리포트의 판정으로 읽힌다."""
     html = _card([_doc("docs/notes/a.md")])
     head = html[:html.index("</div>")]
-    assert "머지 큐에 없음" in head and "/merge" not in head
+    assert "머지 큐" not in head and "/merge" not in head and "pill" not in head
 
 
 def test_merge_fragment_per_repo_and_mixed_marks_rows():
@@ -441,7 +427,7 @@ _SEEN = "2026-10-28T00:00:00"                # 리포트가 다 나온 뒤에 �
 def test_only_the_latest_report_is_open():
     docs = [_doc(f"docs/notes/d{i}.md") for i in range(6)]
     html = _card(docs, reports=_REPORTS[:2], seen=_SEEN)
-    assert "결과 리포트 2</span>" in html[:html.index("</div>")] and "이 판의 문서" not in html
+    assert '>결과 리포트</h2><span class="c">2</span>' in html[:html.index("</div>")] and "이 판의 문서" not in html
     first = html[:html.index(FOLD)]
     assert "셋째" in first and "/issues/9/report/3" in first and first.count('class="row"') == 1
     assert _sums(html)[0] == "이전 리포트 1 · 커밋된 문서 6"
@@ -454,13 +440,13 @@ def test_only_the_latest_report_is_open():
 
 def test_one_report_without_documents_has_no_fold():
     html = _card(reports=_REPORTS[:1])
-    assert "결과 리포트 1</span>" in html and "커밋된 문서" not in html
+    assert '>결과 리포트</h2><span class="c">1</span>' in html and "커밋된 문서" not in html
     assert html.count("<details") == html.count('<details class="rowmenu"') == 1      # 접이는 없고 행의 ⋯ 만(이슈 #20621)
 
 
 def test_documents_only_names_the_card_and_the_fold():
     html = _card([_doc("docs/notes/a.md"), _doc("docs/notes/b.md")])
-    assert "이 판의 문서</span>" in html and "결과 리포트" not in html
+    assert '>이 판의 문서</h2><span class="c">2</span>' in html and "결과 리포트" not in html
     assert _sums(html) == ["커밋된 문서 2"]
 
 
@@ -496,7 +482,7 @@ def test_issue_detail_puts_the_card_above_the_body_and_absorbs_reports(monkeypat
     assert code == 200
     assert html.index('id="docs"') < html.index('class="card bodycard"')
     card = html[html.index('id="docs"'):html.index('class="card bodycard"')]
-    assert "흡수된 결과" in card and "결과 리포트 1" in card
+    assert "흡수된 결과" in card and '>결과 리포트</h2><span class="c">1</span>' in card
     assert "결과 리포트</span>" not in html, "옛 단독 카드는 없다"
 
 
@@ -521,14 +507,6 @@ def test_issue_detail_counts_unseen_from_before_this_view(monkeypatch):
     next_action.record_view(conn, iid)
     assert line() == "이전 리포트 2"
     conn.close()
-
-
-def test_fold_heads_in_this_card_use_the_link_color():
-    """결정 24 — 이 칸 안 접이 머리만 링크 색이다(셸 규칙은 회색). 크기·여백은 셸 그대로."""
-    import ui
-    from helpers import css_rule
-    rule = css_rule(ui.CSS, ".issue-docs details.fold-inline>summary")
-    assert "var(--accent)" in rule and "font-size" not in rule and "padding" not in rule
 
 
 def test_only_hex_shas_reach_git(repo, monkeypatch):

@@ -6,7 +6,8 @@
 부르는 쪽에서 가를 수 없다(`link` 가 모두 None).
 
 `app.push` 설정은 「보낼 폰이 하나라도 있나」의 스위치라 폰이 바뀌는 자리(`set_push`·`off`·`push_results`)마다 같은 트랜잭션에서 맞춘다. 보내기 실패로
-죽은 폰(`push_err == "gone"`)은 보낼 대상(`push_targets`)에서 빠지고 `set_push` 가 다시 쓰면 살아난다. `set_push` 는 콘솔 표지 파일(DB 밖, `marker_path`)도 쓴다 —
+죽은 폰(`push_err == "gone"`)은 보낼 대상(`push_targets`)에서 빠지고 `set_push` 가 다시 쓰면 살아난다. 직접 길로 죽었다고 들은 폰 주소는 `addr` 칸에
+죽은 표지(`fcm.dead_mark`)로 남고 그 길로는 안 보낸다. `renew` 를 실은 앱이 같은 주소를 다시 알리면 `set_push` 가 참을 내 앱이 새 주소를 받게 한다(판 4). `set_push` 는 콘솔 표지 파일(DB 밖, `marker_path`)도 쓴다 —
 `apppush` 는 그 파일이 DB 의 이름표와 같을 때만 사외 서버로 보낸다. 이 모듈은 `console` 을 싣지 않는다.
 
 판 2: 폰의 알림 길이 둘이다(팀 서버 허가증, 직접 보낼 폰 주소 `addr`). 폰을 QR 로도 잇는다 — `qr_answer` 가 코드와 그림을 한 벌로 낸다. 폰 주소·허가증·QR 글·코드는 비밀이라
@@ -19,6 +20,7 @@ import os
 import re
 import secrets
 import socket
+import sqlite3
 import threading
 import time
 import urllib.parse
@@ -47,11 +49,11 @@ SEEN_KEEP_DAYS = 14      # 치운 알림 기록을 두는 날수 — 웹 푸시�
 SEEN_TAG_RE = re.compile(r"^(?:[ni][0-9]{1,12}|wd\.(?:dec|talk|chat)\.[0-9]{1,12}|wd\.acct)\Z")
 SEEN_HOW = ("click", "close")
 # 앱이 쓰이면서 확인하는 낱말 — 카드의 글은 `app_view.MARKS`
-MARK_KINDS = ("open", "drop", "stay", "qr", "names")
+MARK_KINDS = ("open", "drop", "stay", "qr", "names", "rec", "night", "boot", "late")      # `late` 는 카드의 확인 수에 안 든다
 
 # 보낼 폰의 조건 — `push_targets` 와 스위치(`_SWITCH_SQL`)가 이 한 글을 같이 쓴다(갈라지면 스위치가 거짓말을 한다).
-# 길은 둘이다 — 팀 서버 허가증(`permit`)이나 직접 보낼 폰 주소(`addr`) 중 하나라도 있으면 된다(이슈 #20594 판 2)
-TARGET_WHERE = "off_at='' AND (permit<>'' OR addr<>'') AND push_err<>'gone'"
+# 길은 둘이다 — 팀 서버 허가증(`permit`)이나 직접 보낼 산 폰 주소(`addr`) 중 하나라도 있으면 된다(이슈 #20594 판 2)
+TARGET_WHERE = f"off_at='' AND (permit<>'' OR (addr<>'' AND substr(addr, 1, 1)<>'{fcm.DEAD}')) AND push_err<>'gone'"
 QR_HEAD = "WDAPP1"       # QR 글의 머리 — 앱이 이 머리를 모르면 「앱을 업데이트한다」로 말한다
 QR_FIXED = len(f"{QR_HEAD}    ") + CODE_LEN + 43 + 16      # 주소 말고 QR 글에 드는 바이트 — 머리, 빈칸 넷, 코드 8, 지문 43, console_id 16
 _WHY = {"loopback": "관제소 주소가 이 PC 안에서만 닿는 주소(루프백)라 폰이 찾아오지 못한다. 폰이 닿는 https 주소를 관제소 주소로 정해야 한다",
@@ -229,6 +231,7 @@ def link(conn, code, label, now=None):
     except BaseException:
         _put_back(*taken)
         raise
+    _menu_phone(True)
     return {"v": 1, "token": token, "key": key, "console_id": cid, "name": name, "webpush": webpush}
 
 
@@ -246,8 +249,10 @@ def who(conn, raw):
     return row
 
 
-def set_push(conn, phone_id, server="", permit="", addr=""):
+def set_push(conn, phone_id, server="", permit="", addr="", renew=False):
     """폰의 푸시 길(팀 서버 주소·허가증, 직접 보낼 폰 주소)을 적고 보내기 실패 표시를 지운다 — 셋을 함께 적고 빈 값은 지운다(빠진 길은 없는 길이다).
+    `renew`(앱이 새 주소를 받을 줄 안다)인데 `addr` 가 죽었다고 들은 그 주소면 죽은 표지를 그대로 두고 참을 낸다 — 허가증은 적고, 허가증도 없으면 폰은 죽은
+    채다. `renew` 가 없는 옛 앱의 주소는 그대로 받는다(한 번 더 보내 본다). 앞 판은 `push_err='gone'` 만 적고 주소를 글자 그대로 남겼다 — 그 주소도 죽은 것으로 보고 표지로 바꾼다.
     끊은 폰이면 아무것도 안 한다. 값 검사는 부르는 쪽 몫이다. 행 고침과 스위치는 한 트랜잭션이다 — 잠긴 DB 가 행만 고치고 스위치를 못 쓴 채 끝나지 않는다.
 
     산 폰이면 DB 를 고친 **뒤에** 콘솔 표지 파일(`marker_path`)을 이 DB 의 이름표로 다시 쓴다 — 앱이 이 관제소에 다시 닿았다는 뜻이라,
@@ -267,22 +272,30 @@ def set_push(conn, phone_id, server="", permit="", addr=""):
     with tx(conn):
         if fresh:
             conn.execute(f"UPDATE app_phone SET push_err='held' WHERE id<>? AND {TARGET_WHERE}", (phone_id,))
-        conn.execute("UPDATE app_phone SET server=?, permit=?, addr=?, push_at=?, push_err='' WHERE id=? AND off_at=''",
-                     (server, permit, addr, _now(), phone_id))
+        mark = fcm.dead_mark(addr) if renew and addr else ""
+        gone = bool(mark) and conn.execute("SELECT 1 FROM app_phone WHERE id=? AND off_at='' AND (addr=? OR (addr=? AND push_err='gone'))",
+                                           (phone_id, mark, addr)).fetchone() is not None
+        conn.execute("UPDATE app_phone SET server=?, permit=?, addr=?, push_at=?, push_err=? WHERE id=? AND off_at=''",
+                     (server, permit, mark if gone else addr, _now(), "gone" if gone and not permit else "", phone_id))
         _write_switch(conn)
     if live:
         _write_marker(cid)
+    return gone
 
 
 def push_results(conn, results):
-    """보낸 결과를 폰 행에 적는다 — `(폰 번호, 보낼 때 쓴 허가증, 보낼 때 쓴 폰 주소, 오류 낱말)` 묶음, 빈 낱말이 성공이다(길이 허가증뿐이면 주소는 빈 글).
+    """보낸 결과를 폰 행에 적는다 — `(폰 번호, 보낼 때 쓴 허가증, 보낼 때 쓴 폰 주소, 오류 낱말[, 직접 길이 그 주소가 죽었다고 들었나])` 묶음, 빈 낱말이
+    성공이다(길이 허가증뿐이면 주소는 빈 글). 죽었다고 들은 주소는 낱말과 상관없이 죽은 표지로 바꾼다 — 허가증 길이 되거나 다른 까닭으로 졌어도 그 주소는 죽었다.
     성공은 `push_err` 를 지우고 `push_at` 을 적는다. 죽은 폰(`gone`)이 있으면 스위치도 같은 트랜잭션에서 맞춘다. 그 사이 길(허가증·주소 짝)이
     바뀌었거나 끊겼거나 이미 죽은 폰, 붙든 폰(`held` — `set_push` 가 푸는 것이라 늦은 답이 덮지 않는다)은 건드리지 않는다 — 옛 길에 온 답이 새로 이은 폰을 죽이거나, 늦은 답이 죽은 폰을 스위치 모르게 살리지
     않는다. 커밋은 부르는 쪽(`tx`)."""
-    for phone_id, permit, addr, word in results:
+    for phone_id, permit, addr, word, *dead in results:
         conn.execute("UPDATE app_phone SET push_err=?, push_at=CASE WHEN ?='' THEN ? ELSE push_at END "
                      f"WHERE id=? AND permit=? AND addr=? AND {TARGET_WHERE} AND push_err<>'held'",
                      (word, word, _now(), phone_id, permit, addr))
+        if any(dead):
+            conn.execute("UPDATE app_phone SET addr=? WHERE id=? AND permit=? AND addr=? AND off_at='' AND push_err<>'held'",
+                         (fcm.dead_mark(addr), phone_id, permit, addr))
     if any(r[3] == "gone" for r in results):
         _write_switch(conn)
 
@@ -292,13 +305,36 @@ def off(conn, phone_id):
     with tx(conn):
         cur = conn.execute("UPDATE app_phone SET off_at=?, permit='', addr='', seal_key='' WHERE id=? AND off_at=''", (_now(), phone_id))
         _write_switch(conn)
+    _menu_sync(conn)
     return cur.rowcount == 1
+
+
+def _menu_phone(on):
+    """이은 폰이 있나를 메뉴에 알린다 — 「폰 녹음」 칸(`ui.APP_REC`)은 하나라도 있을 때만 선다(이슈 #20594 판 4)."""
+    import ui      # 지연 — 알림을 보내는 배치 프로세스가 이 모듈을 실을 때 화면 모듈까지 싣지 않는다
+    ui.set_app_phone(on)
+
+
+def _menu_sync(conn):
+    _menu_phone(conn.execute("SELECT 1 FROM app_phone WHERE off_at='' LIMIT 1").fetchone() is not None)
+
+
+def warm_menu():
+    """콘솔 기동(과 미리 짓기)이 내 메뉴를 읽기 전에 한 번 — 모집단이 먼저 서야 한다. 못 읽으면 칸이 없는 채로 뜬다."""
+    try:
+        conn = tracker.connect()
+        try:
+            _menu_sync(conn)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
 
 
 def phones(conn):
     """산 폰 목록(설정 화면용) — 토큰 해시·허가증·폰 주소·잠그는 열쇠는 안 낸다. `push` 는 `on`(보냄: 허가증이 있거나, 폰 주소가 있고 이 관제소에 키가 있다)·`none`(보낼 길 없음)·`dead`(폰 주소가 죽음),
     `marks` 는 앱이 쓰면서 확인한 것(`{낱말: {"first", "last"}}`),
-    `push_err` 는 마지막 보내기 실패 낱말(비면 정상)이라 화면이 까닭을 말할 수 있다. `has_addr` 는 폰 주소를 알렸나(주소 자체는 안 낸다) — 주소만 있고
+    `push_err` 는 마지막 보내기 실패 낱말(비면 정상)이라 화면이 까닭을 말할 수 있다. `has_addr` 는 산 폰 주소를 알렸나(주소 자체는 안 낸다) — 주소만 있고
     이 관제소에 키가 없는 폰은 `push` 가 `none` 이고 아직 한 번도 안 보냈으면 `push_err` 도 비어, 이것이 없으면 「주소를 안 알렸다」와 가를 수 없다. `way` 는 알림이 갈 길 — `own`(이 관제소가 직접: 키가 있고 폰 주소가
     있다), `server`(팀 서버 허가증), 둘 다 아니면 빈 글."""
     own = own_push()
@@ -308,10 +344,11 @@ def phones(conn):
     out = []
     for r in conn.execute("SELECT id,label,created,last_at,permit,addr,push_at,push_err FROM app_phone WHERE off_at='' ORDER BY id"):
         # 주소만 있는 폰은 이 관제소에 키가 있어야 보낼 길이 있다 — 키가 없으면 길 없는 폰과 같은 낱말이다
-        push = "dead" if r["push_err"] == "gone" else ("on" if r["permit"] or (r["addr"] and own) else "none")
-        way = "own" if own and r["addr"] else ("server" if r["permit"] else "")
+        addr = bool(r["addr"]) and not fcm.is_dead(r["addr"])
+        push = "dead" if r["push_err"] == "gone" else ("on" if r["permit"] or (addr and own) else "none")
+        way = "own" if own and addr else ("server" if r["permit"] else "")
         out.append({"id": r["id"], "label": r["label"], "created": r["created"], "last_at": r["last_at"],
-                    "push": push, "way": way, "has_addr": bool(r["addr"]), "push_at": r["push_at"], "push_err": r["push_err"],
+                    "push": push, "way": way, "has_addr": addr, "push_at": r["push_at"], "push_err": r["push_err"],
                     "marks": got.get(r["id"], {})})
     return out
 

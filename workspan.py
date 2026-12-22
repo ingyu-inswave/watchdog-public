@@ -614,8 +614,9 @@ def span_lines(work, *, drop_closed=False, drop_block=False):
 
 
 def head_work(work, row_id):
-    """상세 머리 둘째 줄(판단 26) — `(알약 갈래, 알약 글, 글)` 이나 None. 이슈 하나뿐인 일(판단 21)·읽기 실패는 None.
-    일 알약(「일 아직」·「일 끝남」) + 「처음 이슈 #N · …」. 닫힌 이슈의 머리에는 이 줄이 안 선다(`issues._work_head_line`, 이슈 #20621)."""
+    """일 한 줄 `(알약 갈래, 알약 글, 글)` 이나 None. 이슈 하나뿐인 일(판단 21)·읽기 실패는 None.
+    일 알약(「일 아직」·「일 끝남」) + 「처음 이슈 #N · …」. 상세 머리에는 이 줄이 없다(이슈 #20621) — 남은 부르는 곳은
+    `flow_view._work_info` 하나이고, None 인지로 판·시트에 일 두 줄을 낼지만 가른다."""
     if not work or "error" in work or work["size"] < 2:
         return None
     first, _state, _closed, end, blocking, _left, size, start = _view(work)

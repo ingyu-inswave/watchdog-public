@@ -128,7 +128,8 @@ details:not([open])>.dh-gh .dh-ch{display:none}
 .dh-btn:hover{background:var(--surface-2)}
 
 /* ── md 문서 화면: 돌아가는 줄과 절 목록(결정 25·28) ── */
-.dm-meta{display:flex;flex-wrap:wrap;align-items:center;gap:0 16px;margin:0 0 8px;font-size:calc(12px * var(--uz, 1));line-height:1.5}
+.dm-top{display:flex;align-items:flex-start;gap:16px;margin:0 0 8px}
+.dm-meta{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:0 16px;font-size:calc(12px * var(--uz, 1));line-height:1.5}
 .dm-meta a{display:inline-flex;align-items:center;gap:4px;min-height:32px}
 .dm-meta .dm-from{font-weight:600}
 .dm-meta .msr{font-size:calc(16px * var(--uz, 1));vertical-align:middle}

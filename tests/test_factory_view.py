@@ -41,7 +41,7 @@ def conn():
 def _plain(monkeypatch):
     """발행하지 않는 관제소, 고친 메뉴 이름 없음, 캐시 데우기는 적기만 한다."""
     monkeypatch.setattr(ui, "_NAMES", {})
-    monkeypatch.setattr(ui, "_TOOLS", ((), frozenset(), {}, frozenset()))
+    monkeypatch.setattr(ui, "_TOOLS", ((), frozenset(), {}, frozenset(), {}))
     monkeypatch.setattr(updateinfo, "publish_dir", lambda: "")
     monkeypatch.setattr(teamset_view, "_year", lambda: "2026")
 
@@ -311,7 +311,7 @@ def test_section_hooks_and_states(conn, pub):
 
 def test_every_asked_cell_is_off_with_its_reason(conn, pub):
     ctx = fv.context(conn)
-    assert len(teamset_notes.ASK) == 43
+    assert len(teamset_notes.ASK) == 45
     for key in teamset_notes.ASK:
         sec = fv.section(ctx, conn, "spec", key, force=True)
         btn = re.search(r'<button[^>]*data-fa="put"[^>]*>', sec).group(0)

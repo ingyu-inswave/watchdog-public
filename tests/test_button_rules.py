@@ -164,9 +164,9 @@ _Q = selector("button, a.btn, a.ob, a.ni-new, a.dh-body, a.db-rf, a.mt-up, a.top
 _OUT = selector(".rchip, .wf-unl, .dh-tgl, .dh-gh, .dh-row, .row, .tk-title, .id-mpanel *, [popover] *, .menu *, .rmenu *, "
                 ".band *, dialog *, .tk-thm *")      # `.tk-thm` — 좁은 꼴 더 보기 메뉴 안의 「보기 설정」 줄(메뉴 항목)
 # 값 고르기(1-2)·화면 이동·단계 뒤로 — 단추 규칙 밖. `.ztools .zv` — 일정·간트 크기 무리의 가운데 값 단추(「100%」, 누르면 기본 — 2.7절)는
-# 값이다. `.fchip` 은 켜진 필터 칩(`ui.filter_box(menu=)`, 이슈 #20485 판단 90)이라 `.chip` 과 같은 값 고르기다. 그 양옆 작게·크게(`remove`·`add`)는 아이콘만 단추라 그물 ①⑤ 가 「<이름표> 작게/크게」 이름을 잰다(이슈 #20279 판 2, 어긋남 19·20)
+# 값이다. `.wf-lay-sum` 은 이슈 목록 짜임 고르기(이슈 #20619)다 — `.topscope` 처럼 아이콘과 지금 값이고 폰은 아이콘만이다. `.fchip` 은 켜진 필터 칩(`ui.filter_box(menu=)`, 이슈 #20485 판단 90)이라 `.chip` 과 같은 값 고르기다. 그 양옆 작게·크게(`remove`·`add`)는 아이콘만 단추라 그물 ①⑤ 가 「<이름표> 작게/크게」 이름을 잰다(이슈 #20279 판 2, 어긋남 19·20)
 _VALUE_SELF = selector("[role=radio], [role=tab], [role=option], [role=menuitem], [role=menuitemradio], [aria-checked], "
-                       ".chip, .fchip, a.stg-back, .topmenu, .topscope, .topother, .tk-fz1, .ztools .zv")
+                       ".chip, .fchip, a.stg-back, .topmenu, .topscope, .topother, .tk-fz1, .ztools .zv, .wf-lay-sum")
 # `.tk-fz` — 대화 글자 크기 무리(작게·100%·크게)는 크기를 고르는 값 무리다(1-2·2.7절 「지금 그대로」). `.tk-fz1` 은 좁은 꼴의 같은 무리 한 단추다
 _VALUE_UP = selector("[role=radiogroup], [role=tablist], [role=listbox], nav, .seg, .faces, .sbar, .vseg, .tk-fz, .nmore-list")      # `.nmore-list` — 「종류 더」 폼: 종류 고르기 칸과 그 제출 단추(값 고르기의 끝)
 _NOT_TEXT = selector(".msr, kbd, .cnt, .dot, .sr, .n")
@@ -261,7 +261,7 @@ _SCREENS = {}                  # {이름: HTML} — 처음 시험이 한 번 짓
 
 # 그물이 보는 화면 — 결정서 2.4절의 목록(`/decisions`·`/merge`·`/batch` 는 지금 「든다」 줄의 단추가 없어도 단추가 서면 잡히게 남긴다).
 # 열쇠는 요청 경로다(이슈 번호는 N). 뒤 둘은 라우트를 안 지나는 렌더다.
-SCREENS = ["/issues", "/issues?view=list", "/issues?view=made", "/issues/N", "/issues/N/talk", "/secretary", "/decisions", "/talk",
+SCREENS = ["/issues", "/issues?view=made", "/issues/N", "/issues/N/talk", "/secretary", "/decisions", "/talk",
            "/merge", "/code", "/plan", "/plan?view=gantt", "/delegate", "/notifications", "/dashboard", "/batch", "/sessions", "/keys",
            "/search?q=tip", "/docs", "/meetings", "/dbbench", "/gitbench", "/infra",
            "/dashboard?chrome=0", "/issues/N/talk?chrome=0",       # 따로 창 문서 — 머리의 「다시 붙이기」(`.topdock`·`.tk-dock`)가 선다
@@ -342,9 +342,8 @@ def test_net_sees_the_known_lines(screens):
 _EMPTY = {}
 
 # 빈 자료로 라우트를 지나는 화면(트래커에 이슈 0건, 거르기 글 「zzz」 는 아무것에도 안 맞는다)
-EMPTY_PATHS = ["/issues", "/issues?view=list", "/issues?view=list&q=zzz", "/issues?view=made",
-               "/issues?view=list&tag=zz", "/issues?view=list&req=1", "/issues?view=list&req=1&q=zzz",
-               "/issues?asked=1", "/issues?view=made&asked=1", "/issues?view=list&asked=1",
+EMPTY_PATHS = ["/issues", "/issues?q=zzz", "/issues?view=made", "/issues?asked=1", "/issues?view=made&asked=1",
+               "/issues?view=made&state=hold", "/issues?view=made&asked=1&report=1",
                "/notifications?q=zzz", "/keys", "/batch", "/docs?q=zzz", "/code", "/delegate", "/dashboard", "/merge",
                "/decisions", "/plan", "/plan?view=gantt", "/sessions", "/meetings", "/dbbench", "/gitbench", "/infra"]
 
@@ -352,17 +351,12 @@ EMPTY_PATHS = ["/issues", "/issues?view=list", "/issues?view=list&q=zzz", "/issu
 # 자리마다 서야 하는 단추(이슈 #20506 판단표 — 서버가 그리는 자리). 이름만 모아 재면(아래 「known_spots」) 한 자리에서 단추가 사라져도
 # 다른 자리의 같은 글이 가린다. 조각 이름은 `_failed_spots` 가 만든다
 SPOT_NEXT = {
-    "/issues?view=list": ("새 이슈", "note_add"),
-    "/issues?view=list&tag=zz": ("필터 지우기", "filter_list_off"),
-    "/issues?view=list&req=1": ("요건 필터 끄기", "filter_list_off"),
-    "/issues?view=list&req=1&q=zzz": ("검색어 지우기", "filter_list_off"),
     "/issues?asked=1": ("내 요청 필터 끄기", "filter_list_off"),
     "/issues?view=made&asked=1": ("내 요청 필터 끄기", "filter_list_off"),
-    "/issues?view=list&asked=1": ("내 요청 필터 끄기", "filter_list_off"),
+    "/issues?view=made&state=hold": ("필터 지우기", "filter_list_off"),
+    "/issues?view=made&asked=1&report=1": ("필터 지우기", "filter_list_off"),
     "/plan?view=gantt": ("새 이슈", "note_add"),
     "/delegate": ("새 이슈", "note_add"),
-    "상태별 — 끝난 것만 있다": ("새 이슈", "note_add"),
-    "상태별 — 세션 상태 못 물어봄": ("다시 읽기", "refresh"),
     "이슈 상세 — 세션 상태 못 물어봄": ("다시 읽기", "refresh"),
     "내 요청 못 읽음": ("다시 읽기", "refresh"),
     "코드 — 브랜치 목록 실패": ("다시 읽기", "refresh"),
@@ -397,9 +391,7 @@ def _failed_spots(monkeypatch):
     iid = tracker.create(conn, "끝난 일", size="S")
     tracker.update(conn, iid, state="done")
     conn.close()
-    out = {"상태별 — 끝난 것만 있다": issues.render_issues_page(TOKEN),
-           "상태별 — 세션 상태 못 물어봄": issues.render_issues_page(TOKEN, agents_error="응답 없음"),
-           "이슈 상세 — 세션 상태 못 물어봄": issues.render_issue_detail(TOKEN, iid, agents_error="응답 없음")[1],
+    out = {"이슈 상세 — 세션 상태 못 물어봄": issues.render_issue_detail(TOKEN, iid, agents_error="응답 없음")[1],
            "내 요청 못 읽음": flow_view.asked_line(flow_view.Asked({}, False), "/issues"),
            "일정 — 보기 하나 조회 실패": plan.render_page(TOKEN, view_raw="week", views=(
                types.SimpleNamespace(key="week", label="주", icon="calendar_view_week", render=boom(RuntimeError("깨짐"))),))}
@@ -508,7 +500,7 @@ def test_net6_each_spot_has_its_next_action(empty_screens, name):
 def test_net6_sees_the_known_spots(empty_screens):
     """그물이 빈손이 아니다 — 서버가 그리는 빈·오류 자리의 다음 동작을 모두 본다(`docs/icons.md` 「빈·오류 자리 다음 동작」 표)."""
     seen = {t for m in empty_screens.values() for t, _i in next_marks(m)}
-    want = {"새 이슈", "검색 창에서 「zzz」 찾기", "본문에서 「zzz」 찾기", "다시 읽기", "배치 열기", "저장소의 docs 폴더 보기(코드 화면)",
+    want = {"새 이슈", "통합 검색에서 「zzz」 찾기", "본문에서 「zzz」 찾기", "다시 읽기", "배치 열기", "저장소의 docs 폴더 보기(코드 화면)",
             "#7 정리하러", "안 정함 3건 보기", "머지 큐 보기", "전체 줄 보기", "저장소 고르기"}
     assert want <= seen, sorted(want - seen)
 
@@ -664,24 +656,24 @@ ONE_MEANING = {
     "call_split": ("결정", ["<상수 테이블>", "decision_panel.py", "next_view.py", "statusbar.py", "talkview.py", "web/keys.js"]),
     "account_tree": ("머지 큐", ["<상수 테이블>", "codestage_view.py", "flow_view.py", "merge_queue.py", "next_view.py", "sessionchat.py", "statusbar.py"]),
     "tag": ("이슈 번호(#)", ["<상수 테이블>"]),
-    "sync": ("맞추기(갱신·끊김·불러오는 중)", ["issues.py", "merge_band.py", "merge_rows_view.py", "next_view.py", "sessionchat.py", "statusbar.py",
+    "sync": ("맞추기(갱신·끊김·불러오는 중)", ["issues.py", "merge_band.py", "merge_rows_view.py", "sessionchat.py", "statusbar.py",
                                               "team_page.py", "web/sessionchat.js", "web/talkbg.js"]),
     "vertical_align_top": ("화면 맨 위로", ["ui.py"]),
     "update": ("업데이트 확인", ["<상수 테이블>", "batch.py", "update_page.py"]),
     "arrow_back": ("돌아가기", ["<상수 테이블>", "console.py", "docs_page.py", "merge_gate_view.py", "repos_steps.py", "retention_clean_page.py",
-                               "talkview.py", "web/searchwin.js", "web/sessionchat.js"]),
+                               "talkview.py", "web/idvals.js", "web/searchwin.js", "web/sessionchat.js"]),
     "arrow_downward": ("아래로(찾은 곳·내 글 사이 내리기)", ["web/sessionchat.js", "web/talkfind.js", "web/talkmine.js"]),
-    "hourglass_top": ("기다리는 중·하는 중", ["<상수 테이블>", "batch.py", "issue_summary.py", "issues.py", "next_view.py", "plugins/dbbench/web/dbbench.js",
+    "hourglass_top": ("기다리는 중·하는 중", ["<상수 테이블>", "batch.py", "issue_summary.py", "next_view.py", "plugins/dbbench/web/dbbench.js",
                                             "plugins/gitbench/web/gitbench.js", "plugins/meetings/meetings.py", "plugins/meetings/memos.py",
                                             "retention_clean_page.py", "talklist.py", "update_page.py", "usage_page.py", "web/mark.js",
                                             "web/screensend.js", "web/talkbg.js"]),
-    "flag": ("내 차례·챙길 차례", ["<상수 테이블>", "recheck_view.py", "statusbar.py", "talkview.py"]),
-    "inventory_2": ("보관", ["codepick.py", "flow_view.py", "issues.py", "next_view.py", "now_view.py", "plainpage.py", "recheck_view.py",
+    "flag": ("내 차례·챙길 차례", ["<상수 테이블>", "issue_report_view.py", "recheck_view.py", "statusbar.py", "talkview.py"]),
+    "inventory_2": ("보관", ["codepick.py", "flow_view.py", "issues.py", "next_view.py", "now_view.py", "plainpage.py",
                              "remoteview.py", "talkview.py"]),
     "lock_open": ("권한 승인", ["statusbar.py"]),
     "label": ("저장소 안 정함(이름표)", ["flow_view.py"]),
     "build": ("도구·셸 작업", ["sessionchat.py", "talkview.py", "web/talkbg.js", "web/talkfind.js"]),
-    "replay": ("다시 하기(재시도·다시 보내기)", ["flow_view.py", "merge_band.py", "next_view.py", "team_page.py"]),
+    "replay": ("다시 하기(재시도·다시 보내기)", ["flow_view.py", "merge_band.py", "next_view.py", "team_page.py", "web/herask.js"]),
     "format_list_bulleted": ("목록으로·목록 보기", ["flow_view.py", "plugins/google/chat.py", "projects.py"]),
 }
 

@@ -145,7 +145,8 @@ def test_attachment_delete_is_a_text_button_in_the_row_menu(conn):  # noqa: F811
     assert re.search(r'<summary aria-label="더 보기"', menu) and "첨부 지우기</button>" in menu and "confirm(" in menu
     assert "btn sm danger" not in card and f"/issues/{a}/file/3/delete" in menu
     locked = issue_file_view.render_card("tok", a, [f], lock=lambda table, rid: True)
-    assert "rowmenu" not in locked and "/delete" not in locked                    # 넣을 항목이 없으면 ⋯ 도 없다
+    assert "/delete" not in locked and "첨부 지우기" not in locked                  # 잠긴 팀 첨부는 지우기가 없다
+    assert "설명 고치기" in _menu(locked)
 
 
 def test_detail_page_carries_the_row_menu_script(conn):  # noqa: F811
@@ -211,7 +212,7 @@ def test_line_fragment_carries_the_go_mark(conn):  # noqa: F811
 
 def test_phone_top_rows_for_issue_detail_after_pan4():
     rows = {sel: why for sel, _n, why in ui.PHONE_TOP["/issues/<n>"]}
-    assert set(rows) == {"nav.faces > a", "a.id-set"}
+    assert set(rows) == {"nav.faces > a", "a.id-set", "button.ivb"}
     for why in rows.values():
         assert "판 4 가" not in why and "「이 화면」에도 있다" in why
 

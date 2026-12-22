@@ -161,7 +161,8 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
     fab = _fab(html)
     any_ = _sec(fab, "fabany")
     assert any_[:2] == ("어디서나", "어디서나")
-    assert _names(any_[2]) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "앱 설정", "관제소 바꾸기"]
+    assert _names(any_[2]) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "폰 녹음", "앱 설정", "관제소 바꾸기"]
+    assert 'data-app-rec hidden>' in any_[2]                            # 앱이 녹음을 쓸 때만 서는 칸(판 4) — 처음엔 감춰 둔다
     assert 'data-app-settings hidden>' in any_[2]                       # 앱 안에서만 서는 칸(이슈 #20594) — 처음엔 감춰 둔다
     assert 'data-app-consoles hidden>' in any_[2]                       # 이은 관제소가 둘 이상일 때만 서는 칸(판 2) — 처음엔 감춰 둔다
     assert '<p class="fabhint" hidden>누른 채 밀어서 떼도 된다</p>' in fab
@@ -191,7 +192,7 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
 def test_unfolded_console_gets_search_cell(monkeypatch):
     monkeypatch.setattr(ui, "folded", lambda: False)
     cells = _sec(_fab(ui.page("t", "")), "fabany")[2]
-    assert _names(cells) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "검색", "앱 설정", "관제소 바꾸기"]
+    assert _names(cells) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "통합 검색", "폰 녹음", "앱 설정", "관제소 바꾸기"]
     assert f'<a class="fabact fabsrch" href="/search" data-swopen>{ui.icon("search")}' in cells
     monkeypatch.setattr(ui, "folded", lambda: True)
     assert "fabsrch" not in ui.page("t", "")
@@ -236,7 +237,7 @@ def test_file_head_acts_and_noscript(repo):
     here = _sec(_fab(body), "fabhere")
     keys = re.findall(r'data-fab-pact="([^"]+)"', here[2])
     names = dict(zip(keys, _names(here[2])))
-    assert names == {"log": "기록", "pick": "문자열 기록", "diff": "직전 diff", "raw": "원문", "dir": "이 폴더 검색", "edit": "편집"}
+    assert names == {"ask": "여기서 묻기", "log": "기록", "pick": "문자열 기록", "diff": "직전 diff", "raw": "원문", "dir": "이 폴더 검색", "edit": "편집"}
     for k in keys:                                                      # 칸마다 본문에 대신 누를 것이 하나
         assert body.count(f'data-pact="{k}"') == 1, k
     assert "data-more-src" not in body and "topmore" not in body
@@ -251,7 +252,7 @@ def test_file_head_acts_and_noscript(repo):
 
 @pytestmark_code
 def test_file_acts_are_one_table():
-    assert [k for k, _n, _i in codeview.FILE_ACTS] == ["log", "pick", "diff", "raw", "dir", "edit", "rv"]
+    assert [k for k, _n, _i in codeview.FILE_ACTS] == ["ask", "log", "pick", "diff", "raw", "dir", "edit", "rv"]
     html = '<a data-pact="raw">원문</a><a data-pact="log">기록</a><a data-pact="nope">x</a>'
     assert codeview.file_acts(html) == (("log", "기록", "history", "log"), ("raw", "원문", "description", "raw"))
 
@@ -261,31 +262,29 @@ def test_file_acts_are_one_table():
 def _issue_pages(monkeypatch):
     import flow
     import flow_view as fv
-    import issues
     import made_view as mv
     from test_flow_page import _issue, _rows
     monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (_rows([_issue(1)]), [], ""))
-    return {"turn": fv.render_page("TOK", q="대화"), "made": mv.render_page({"view": ["made"], "q": ["대화"]}),
-            "list": issues.render_issues_page("TOK", q="대화")}
+    return {"turn": fv.render_page("TOK", q="대화"), "made": mv.render_page({"view": ["made"], "q": ["대화"]})}
 
 
 def test_issue_list_views_get_view_cells_and_more(monkeypatch):
-    """세 보기 쪽은 「이 화면」에 차례별·만든 순·상태별·더 보기 — 보기 칸 주소는 도구줄 칩과 같고(거르기 글을 싣는다) 지금 보기
-    칸이 켜진다. 「더 보기」는 도구줄 ⋯ 를 대신 누르고 ⋯ 는 폰에서 걷는다. 스크립트가 없으면 ⋯ 가 위에 되살아난다."""
+    """이슈 화면 쪽은 「이 화면」에 작업·만든 순·맡길 거리·더 보기 — 작업·만든 순 칸 주소는 거르기 글을 싣고 지금 보기 칸이 켜진다. 「더 보기」는 도구줄 ⋯ 를 대신 누르고 ⋯ 는 폰에서 걷는다. 스크립트가 없으면 ⋯ 가 위에 되살아난다."""
     import flow_view as fv
     import icon_scan
     q = "q=%EB%8C%80%ED%99%94"
-    hrefs = {"turn": "/issues?" + q, "made": "/issues?view=made&amp;" + q, "list": "/issues?view=list&amp;" + q}
+    hrefs = {"turn": "/issues?t=work&amp;" + q, "made": "/issues?view=made&amp;" + q, "delegate": "/delegate"}
+    lit = {"turn": ["turn"], "made": ["made"]}
     for view, html in _issue_pages(monkeypatch).items():
         here = _sec(_fab(html), "fabhere")
-        # 「보는 저장소」 칸(이슈 #20179 판 4 판단 58)은 「어디서나」 맨 앞 칸으로 옮겼다(이슈 #20420 ①) — 「이 화면」은 보기 셋과 더 보기 넷 한 줄이다
-        assert here and _names(here[2]) == ["차례별", "만든 순", "상태별", "더 보기"], view
+        # 「보는 저장소」 칸(이슈 #20179 판 4 판단 58)은 「어디서나」 맨 앞 칸으로 옮겼다(이슈 #20420 ①) — 「이 화면」은 셋과 더 보기 넷 한 줄이다
+        assert here and _names(here[2]) == ["작업", "만든 순", "맡길 거리", "더 보기"], view
         assert 'data-fk="scope"' not in here[2]
         assert html.count('data-pact="scope"') == 1                      # 폰 머리 이름표 하나를 대신 누른다
         cells = re.findall(r'<(a|button) (?:type="button" )?class="fabact"([^>]*)>', here[2])
         on = [re.search(r'data-fk="([^"]+)"', a).group(1) for _t, a in cells if 'aria-current="page"' in a]
-        assert on == [view], (view, on)
-        for key, ic in (("turn", "flag"), ("made", "format_list_numbered"), ("list", "view_kanban")):
+        assert on == lit[view], (view, on)
+        for key, ic in (("turn", "flag"), ("made", "format_list_numbered"), ("delegate", "outbox")):
             assert f'<a class="fabact" href="{hrefs[key]}" data-fk="{key}"' in here[2], (view, key)
             assert ui.icon(ic) in here[2]
         assert f'data-fab-pact="viewmore" data-fk="more">{ui.icon("more_horiz")}' in here[2]
@@ -293,7 +292,7 @@ def test_issue_list_views_get_view_cells_and_more(monkeypatch):
         assert ' data-pc data-pact="viewmore"' in summ and html.count('data-pact="viewmore"') == 1
         ns = [x for x in re.findall(r"<noscript>.*?</noscript>", html, re.S) if "wf-tools" in x]
         assert len(ns) == 1 and PHONE_TOUCH in ns[0] and ".fabhere{display:none" in ns[0]
-        assert re.search(r'<a class="chip on" href="[^"]*"[^>]*aria-current="page">', html)     # 보기 칩은 위에 남는다
+        assert 'class="chips wf-seg"' not in html          # 보기 칩 줄은 걷었다 — 보기는 제목 줄 탭이 고른다
     # 사슬 보기는 이 판 밖 — ⋯ 를 위에 그대로 둔다
     assert "data-pc" not in fv.toolbar("chains") and "<noscript>" not in fv.toolbar("chains")
     assert set(fv.VIEW_ICONS.values()) | {fv.MORE_ACT[2]} <= icon_scan._constant_icons()
@@ -309,7 +308,7 @@ def test_mine_tab_acts_lead_with_oneline():
     assert len(ui._check_acts(acts)) == 6
     rows = ui.seat(acts)
     assert rows[-1][-1] == fv.ONELINE_ACT
-    assert [a[1] for a in rows[-1]] == ["상태별", "만든 순", "차례별", "할 일 담기"]
+    assert [a[1] for a in rows[-1]] == ["맡길 거리", "만든 순", "작업", "할 일 담기"]
     assert [a[1] if a else None for a in rows[0]] == [None, None, "보는 저장소", "더 보기"]
     assert fv.ONELINE_ACT[2] in icon_scan._constant_icons()
 
@@ -326,7 +325,8 @@ def test_act_on_names_a_cell():
 def test_issue_list_table_rows_after_pan4():
     rows = {sel: why for sel, _n, why in ui._ISSUES_TOP}
     assert ".wf-tools > summary" not in rows
-    assert "판 4 가" not in rows[".wf-seg > a.chip"] and "「이 화면」에도 있다" in rows[".wf-seg > a.chip"]
+    assert ".wf-seg > a.chip" not in rows          # 보기 칩 줄은 걷었다(이슈 #20619) — 남는 것은 제목 줄 탭이다
+    assert "만든 순" in rows[".wf-tabs a"] and "판 4 가" not in rows[".wf-tabs a"]
 
 
 def test_phone_hides_body_handles_and_lifts_the_hidden_menu():

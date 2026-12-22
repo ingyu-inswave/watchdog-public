@@ -153,9 +153,12 @@ def _tree(repo, sha):
 
 
 PCRUN_INFRA_RC = 69        # `bin/pc-run` 의 종료코드: 69 는 PC 에서 못 돌렸다(인프라), 그 밖은 명령 자신의 결과
-# PC 로 보낸 전체 시험의 마감(초, 안전 상수). 보낸 명령의 시한은 이것 + 60, 69 뒤 여기서 한 번은 `gate.timeout` 이다 —
-# 합 3060 + 1200 = 4260 이 작업 시한 5400(`.watchdog/repo.toml` `public-publish`) 안에 든다(이슈 #20228 판 4).
+# PC 로 보낸 전체 시험의 마감(초, 안전 상수) — PC 의 pytest 레인 시한 2700(`bin/claude-test` `PYTEST_TIMEOUT_PC_SEC`)과 나머지 레인
+# 약 200초를 담는다. 보낸 명령의 시한은 이것 + `PCRUN_GRACE_S` 다.
 MAINCHECK_PC_DEADLINE_S = 3000
+PCRUN_GRACE_S = 60
+# 이 작업의 시한(초) — 선언 `public-publish` 의 `timeout` 과 같다. 더 올리면 10:30·16:30 회차가 12시·18시 배치 push 와 겹친다.
+MAINCHECK_WALL_SEC = 5400
 
 
 def _pcrun_argv(gate, sha):
@@ -169,6 +172,13 @@ def _pcrun_argv(gate, sha):
             "--label", f"main-check {sha[:8]}", "--", *gate["all"][1:]]
 
 
+def here_timeout(timeout, spent):
+    """PC 에 못 보내 여기서 도는 판의 시한(초). `spent` 는 이 차례가 이미 쓴 시간이다. PC 마감을 다 쓴 뒤에 게이트 시한을 그대로 주면
+    작업 시한을 넘긴다(3060 + 2400 > 5400) — 그 시한은 SIGKILL 이라 못 쟀다는 기록도 안 남으니, 진 시험을 다시 잴 몫까지 빼고 남은
+    만큼만 준다. 마감을 다 썼어도 1740초라 지금 통과하는 판(최대 22분)은 담는다(이슈 #20631)."""
+    return min(timeout, max(1, int(MAINCHECK_WALL_SEC - merge_worker.BASE_RERUN_TIMEOUT_SEC - spent)))
+
+
 def _arg(name):
     return f"{name[0]}={name[1]}"
 
@@ -177,6 +187,7 @@ class Turn:
     def __init__(self, repo, state_path, sha, gate, *, publish, fix):
         self.repo, self.state_path, self.sha, self.gate = repo, state_path, sha, gate
         self.publish, self.fix = publish, fix
+        self.t0 = _clock()
         self.log = os.path.join(os.path.dirname(state_path), "main-check", f"{sha[:12]}.log")
 
     def say(self, line):
@@ -251,10 +262,10 @@ class Turn:
             try:
                 cwd, p, sent = os.path.join(temp, self.gate["cwd"]), None, self._pcrun_argv()
                 if sent:
-                    p = self.command(sent, cwd, MAINCHECK_PC_DEADLINE_S + 60)
+                    p = self.command(sent, cwd, MAINCHECK_PC_DEADLINE_S + PCRUN_GRACE_S)
                     if p.returncode == PCRUN_INFRA_RC:       # PC 에 못 보냈다 — 빨강이 아니다. 여기서 한 번 더 잰다
                         self.note("PC 로 못 보냈다 — 여기서 잰다")
-                        p = None
+                        p, timeout = None, here_timeout(timeout, _clock() - self.t0)
                 if p is None:
                     short = tmpsweep.room_for_full()     # PC 로 보낸 갈래는 이 머신의 자리를 안 쓴다
                     if short:
@@ -266,6 +277,8 @@ class Turn:
             except OSError as e:
                 raise Unsure(f"게이트 명령을 못 돌렸다({type(e).__name__}: {e})") from e
         self.keep(text, "w")
+        if rc == merge_worker.GATE_LATE_RC:              # 진 레인이 모두 시한에 끊겼다. 진 시험이 섞였으면 게이트가 1 로 끝낸다
+            raise Unsure(f"게이트가 제 시한에 끊겼다(종료코드 {rc})")
         if rc == 0:
             ok, why = merge_worker.gate_verdict({"gate_marks": self.gate["marks"]}, text, rc)
             return [], {} if ok else {"게이트": why}, {}

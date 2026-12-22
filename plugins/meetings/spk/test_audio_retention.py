@@ -9,6 +9,8 @@ import json
 import os
 import time
 
+import pytest
+
 from spk import audio_ingest as ai
 
 DAY = 86400
@@ -437,3 +439,96 @@ def test_retention_days_bad_site_value_falls_back(monkeypatch):
     assert ai._retention_days() == 7.0
     monkeypatch.setenv("SPK_AUDIO_RETENTION_DAYS", "3")
     assert ai._retention_days() == 3.0
+
+
+@pytest.mark.parametrize("state,size,kept", [("receiving", 1, True), ("receiving", 900_000, False), ("receiving", None, True),
+                                             ("queued", 1, False), ("done", 1, False)])
+def test_phone_original_stays_while_the_app_is_still_receiving_the_same_recording(tmp_path, state, size, kept):
+    """앱이 같은 녹음(이름 속 시각과 크기)을 받는 중이면 폰 원본을 안 지운다 — 그 파일을 앱이 읽어 보내는 중이다. 짝 있는 길과 없는 길 둘 다."""
+    _meeting(tmp_path / "meetings", MID, ORIG)
+    paired = "음성 261101_095000_주간회의 ✅.m4a"
+    voice = tmp_path / "voice"
+    voice.mkdir()
+    (voice / paired).write_bytes(b"x")
+    (voice / "음성 261101_095000_외톨이 ✅.m4a").write_bytes(b"x")
+    listing = [(paired, _ts(MID), str(voice)), ("음성 261101_095000_외톨이 ✅.m4a", _ts(MID), str(voice))]
+    idx, meetings, _broken = ai.meeting_index(str(tmp_path / "meetings"))
+    recs = [{"state": state, "src": "voice", "at": "261101_095000", "size": size}]
+    stems = {ai.identify._stem(n) for n, _t, _d in listing}
+    now = _ts(MID) + 365 * DAY
+    plan = ai.plan_phone_prune(listing, idx, meetings, {}, stems, now, days=7, unpaired=True, recs=recs)
+    assert [n for n, _d, _r in plan] == ([] if kept else [n for n, _t, _d in listing])
+
+
+LONG = "회의" * 40          # 앱 녹음의 이름은 200바이트에서 잘린다(`apprec.NAME_MAX_BYTES`)
+
+
+@pytest.mark.parametrize("phone,app_name,src,size,kept", [
+    ("음성 주간회의 ✅.m4a", "음성 주간회의.m4a", "voice", 1, True),        # 이름에 시각이 없는 녹음 — 이름으로 찾는다
+    ("음성 주간회의 ✅.m4a", "음성 주간회의 ✅.m4a", "voice", None, True),   # 크기를 모르면 남긴다
+    ("주간회의 ✅.m4a", "주간회의.m4a", "share", 1, True),                  # 공유받아 보내는 중
+    (f"{LONG} ✅.m4a", None, "voice", 1, True),                             # 잘린 이름
+    ("음성 주간회의 ✅.m4a", "음성 다른 회의.m4a", "voice", 1, False),
+    ("음성 주간회의 ✅.m4a", "음성 주간회의.m4a", "voice", 900_000, False),   # 같은 이름의 다른 녹음
+])
+def test_a_receiving_recording_without_a_time_is_matched_by_its_file_name(tmp_path, phone, app_name, src, size, kept):
+    voice = tmp_path / "voice"
+    voice.mkdir()
+    (voice / phone).write_bytes(b"x")
+    (tmp_path / "meetings").mkdir()
+    listing = [(phone, 0, str(voice))]
+    name = app_name or ai.apprec._clean_name(f"{LONG}.m4a")
+    recs = [{"state": "receiving", "src": src, "at": "", "size": size, "name": name}]
+    plan = ai.plan_phone_prune(listing, {}, {}, {}, {ai.identify._stem(phone)}, 2e9, days=7, unpaired=True, recs=recs)
+    assert bool(plan) is not kept
+
+
+def _expired_original(tmp_path, monkeypatch):
+    monkeypatch.setattr(ai, "MEETINGS_DIR", str(tmp_path / "meetings"))
+    monkeypatch.setattr(ai, "RETENTION_DAYS", 7)
+    _meeting(tmp_path / "meetings", MID, ORIG)
+    voice, _call = _folders(tmp_path)
+    target = _touch(voice / "음성 261101_095000_주간회의 ✅.m4a")
+    return target, [(target.name, 0, str(voice))], _ts(MID) + 8 * DAY
+
+
+def _skips(listing, now, target):
+    for _ in range(3):
+        assert ai.prune_folder(listing, now=now) == 0
+    assert target.exists()
+    log = open(ai.LOG, encoding="utf-8").read()
+    assert log.count("폰 보존 정리 건너뜀") == 1
+    line = next(ln for ln in log.splitlines() if "폰 보존 정리 건너뜀" in ln)
+    assert "주간회의" not in line and "a" * 32 not in line             # 이름도 녹음 번호도 안 싣는다
+
+
+def test_phone_prune_skips_the_cycle_when_the_app_recordings_cannot_be_listed(tmp_path, monkeypatch):
+    """못 읽은 것은 「받는 중인 것이 없다」가 아니다 — 지우기는 못 되돌린다."""
+    target, listing, now = _expired_original(tmp_path, monkeypatch)
+    with monkeypatch.context() as m:
+        def boom(**_kw):
+            raise PermissionError("x")
+        m.setattr(ai.apprec, "all_recs", boom)
+        _skips(listing, now, target)
+    assert ai.prune_folder(listing, now=now) == 1 and not target.exists()
+
+
+@pytest.mark.parametrize("how", ["깨짐", "안 읽힘"])
+def test_one_broken_record_holds_the_phone_prune_only_until_it_is_old(tmp_path, monkeypatch, how):
+    """`rec.json` 하나가 깨졌거나 안 읽히면 그 주기를 거른다. `apprec.prune` 은 못 읽는 것을 안 치우므로(받은 소리를 말없이
+    지우지 않는다) 나이로 푼다 — `RECEIVING_DAYS` 넘게 안 바뀐 것은 받는 중이었어도 버려졌을 것이다."""
+    target, listing, now = _expired_original(tmp_path, monkeypatch)
+    rec = tmp_path / "app-rec" / ("a" * 32) / "rec.json"
+    rec.parent.mkdir(parents=True)
+    rec.write_text("{" if how == "깨짐" else "{}", encoding="utf-8")
+    os.utime(rec, (now - 60, now - 60))
+    if how == "안 읽힘":
+        def denied(_rid):
+            raise PermissionError("x")
+        monkeypatch.setattr(ai.apprec, "_read", denied)
+    _skips(listing, now, target)
+    old = now - (ai.apprec.RECEIVING_DAYS + 1) * DAY
+    os.utime(rec, (old, old))
+    ai.apprec.prune(now)
+    assert rec.exists()                                               # 나이가 차도 그 자리는 남는다
+    assert ai.prune_folder(listing, now=now) == 1 and not target.exists()

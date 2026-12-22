@@ -146,6 +146,35 @@ def test_config_and_registry_agree_on_enabled_dirs_with_uppercase_dir(tmp_path, 
     assert got == {n: found[n] for n in want if n in found} == {"ok": str(root / "ok")}
 
 
+@pytest.mark.parametrize("raw, enabled, section, want", [
+    (None, None, False, ["a"]),            # 목록이 없으면 표식 든 것만 빠진다
+    (None, None, True, ["a", "off"]),      # 제 절의 enabled = true
+    (None, ["a"], False, ["a"]),
+    (None, ["a", "off"], False, ["a", "off"]),
+    (None, ["a"], True, ["a", "off"]),     # 목록에 없어도 제 절이 켠다
+    ("off", None, False, ["off"]),         # 환경변수가 있으면 그것만 본다
+    ("", None, True, []),
+])
+def test_marked_plugin_stays_off_until_asked(tmp_path, monkeypatch, raw, enabled, section, want):
+    """`OFF_BY_DEFAULT` 파일이 든 플러그인은 사람이 켜기 전에는 안 실린다(#20632) — 두 쪽(`config`·등록부)이 같다."""
+    root = tmp_path / "ext"
+    for name in ("a", "off"):
+        (root / name).mkdir(parents=True)
+        (root / name / "plugin.py").write_text("def register(reg):\n    pass\n", encoding="utf-8")
+    (root / "off" / config.OFF_MARK).write_text("", encoding="utf-8")
+    site = tmp_path / "site.toml"
+    site.write_text("[plugins.off]\nenabled = true\n" if section else "", encoding="utf-8")
+    monkeypatch.setenv("WATCHDOG_SITE", str(site))
+    monkeypatch.setattr(config, "PLUGINS_ENABLED", enabled)
+    env = {"WATCHDOG_PLUGIN_PATH": str(root)}
+    if raw is not None:
+        env["WATCHDOG_PLUGINS"] = raw
+    empty = str(tmp_path / "none")
+    found, names = plugin_registry._find_enabled(env, empty, ..., [])
+    assert [n for n in names if n in found] == want
+    assert list(config.enabled_plugin_dirs(env, empty)) == want
+
+
 def test_headless_skips_plugin_that_failed_in_load_all(tmp_path, clean_tables):
     """콘솔 `load_all` 이 끈 플러그인이 같은 프로세스의 지연 등록(`load_headless`)으로 다시 들어와
     반쪽 등록되지 않는다(판 D 미룬 지적 ③) — 메뉴 검사에서 꺼진 플러그인의 tick 이 표에 안 든다."""

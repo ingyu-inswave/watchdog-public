@@ -191,11 +191,12 @@ def test_rendered_pages_use_only_font_backed_icon_names(monkeypatch, tmp_path):
         conn.close()
 
     import keys_page
+    import made_view
     import delegate_view
     import dashboard_page
     import repos_page
     import showpage
-    pages = [issues.render_issues_page("tok"),
+    pages = [made_view.render_page({"view": ["made"]}, token="tok"),
              issues.render_issue_detail("tok", child)[1],
              flow_view.render_page("tok", added=1),     # 차례별 쪽 — 옛 「지금」의 담김 토스트가 옮겨 왔다(#20145 판 2)
              console.all_screens_fold(),
@@ -282,7 +283,8 @@ def test_issues_today_pages_have_no_emoji(monkeypatch, tmp_path):
     finally:
         conn.close()
     import keys_page
-    pages = [issues.render_issues_page("tok"),
+    import made_view
+    pages = [made_view.render_page({"view": ["made"]}, token="tok"),
              flow_view.render_page("tok", added=1),
              keys_page.render_page("t")]
     for html in pages:

@@ -5,11 +5,8 @@ SYS-E · G2-1·5·6·9·10·12·18·22 · G3-1·5·7·8·9·10·11·12·13·14·
 렌더 문자열·CSS 규칙·(node 가 있으면) 인라인 스크립트의 **실제 동작**이고, 픽셀은
 라이브 A/B 스윕이 잰다 — pytest 는 브라우저가 아니다."""
 import html as _html
-import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 
 import pytest
@@ -30,24 +27,13 @@ import verdict             # noqa: E402
 from helpers import clocks_in, css_rule, media_block  # noqa: E402
 
 
-def _node(js):
-    """node 로 JS 한 토막을 돌려 마지막 `console.log` 의 JSON 을 돌려준다."""
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node 없음 — 인라인 스크립트 동작 검사를 건너뛴다")
-    p = subprocess.run([node, "-e", js], capture_output=True, text=True,
-                       timeout=30)
-    assert p.returncode == 0, p.stderr
-    return json.loads(p.stdout.strip().splitlines()[-1])
-
-
 # ── SYS-E 이슈 로그의 [잔여 본문] 줄 ─────────────────────────────────────
 
 def _log_row(html, lid):
-    # 로그 행은 타임라인 항목 `.tli` 다(이슈 #1081, 태그 줄은 `tli sys logtag`) — 항목 머리를 id 로 찾고
+    # 로그 행은 타임라인 항목 `.tli` 다(이슈 #1081) — 항목 머리를 id 로 찾고
     # 클래스는 묻지 않는다.
     i = html.rindex('<div class="tli', 0, html.index(f'id="log{lid}"'))
-    j = html.index("</a></div>", i) + len("</a></div>")
+    j = html.index("</a></div></details></div>", i) + len("</a></div></details></div>")
     return html[i:j]
 
 
@@ -67,17 +53,16 @@ def test_sys_e_continue_body_log_folds_to_one_line_summary():
     code, html = issues.render_issue_detail("tok", iid)
     assert code == 200
     row = _log_row(html, lid)
-    assert '<details class="fold-inline' in row
+    assert '<details class="tld"' in row and 'class="tli tlr"' in row
     summ = re.search(r"<summary[^>]*>(.*?)</summary>", row, re.S).group(1)
     text = _html.unescape(re.sub(r"<[^>]+>", "", summ))
-    assert "[잔여 본문] 판 1 — 눈 게이트 재검토 12차 뒤 마무리" in text
+    assert "잔여 본문 판 1 — 눈 게이트 재검토 12차 뒤 마무리" in text
     for mark in ("**", "`", "# ", "HANDOFF", "첫 액션"):
         assert mark not in text, (mark, text)
     assert "<br>" not in summ
-    # 한 줄 — 넘치면 말줄임(글이 길어도 줄이 안 는다). 인라인 style 이 아니라 `.tsum` 규칙이 진다(#1081).
-    assert 'class="tsum"' in summ
-    with open(os.path.join(os.path.dirname(issues.__file__), "web", "shell.css"), encoding="utf-8") as f:
-        rule = css_rule(f.read(), ".tli.logtag details.fold-inline>summary .tsum")
+    # 한 줄 — 넘치면 말줄임(글이 길어도 줄이 안 는다). 인라인 style 이 아니라 web/idinfo.css 가 진다(#20621).
+    assert 'class="tx"' in summ
+    rule = css_rule(str(ui.IDINFO_CSS), ".tld:not([open])>summary>.tx,.tlg>summary>.tx")
     assert "white-space:nowrap" in rule and "text-overflow:ellipsis" in rule
     # 펼치면 오늘과 같은 전문
     full = ui.esc(body).replace("\n", "<br>")
@@ -85,66 +70,26 @@ def test_sys_e_continue_body_log_folds_to_one_line_summary():
     # 편집 링크·출처 배지는 그대로
     assert f"editlog={lid}#log{lid}" in row
     assert 'class="logsrc"' in row and "fd065f19" in row
-    # 평범한 로그 줄은 종전 그대로
+    # 짧은 줄은 같은 글을 되풀이하지 않는다 — 펴면 고치기만 있다
     prow = _log_row(html, plain)
-    assert "<details" not in prow
-    assert "평범한 댓글 **굵게**" in prow
+    assert prow.count("평범한 댓글 굵게") == 1 and "**" not in prow
 
 
-# ── G2-1 판정 칸 「안 함」 확인 ─────────────────────────────────────────
+# ── G2-1 「안 함」 확인 — 상태별의 판정 칸에서 상세의 「안 하고 닫기」로 옮겼다(이슈 #20619) ──
 
-def _vform_tag(html, iid):
-    i = html.index(f'action="/issues/{iid}/verdict">')
-    return html[html.rindex("<form", 0, i):i]
-
-
-def _untriaged_row():
+def test_g2_1_drop_close_is_two_step_and_says_cut_and_dropped_decisions():
+    """닫기 전에 「절단」이라는 것과 답 안 한 결정도 거둔다는 것을 말하고, 접이를 펴야 제출 단추가 나온다."""
     conn = tracker.connect()
     iid = tracker.create(conn, "판정 대상", size="M")
-    row = dict(tracker.get(conn, iid))
+    assert tracker.set_owner_hint(conn, iid, "drop") is None
+    tracker.add_decision(conn, iid, title="열린 결정", body="b")
     conn.close()
-    return iid, row
-
-
-def _onsubmit(tag):
-    m = re.search(r'onsubmit="([^"]*)"', tag)
-    assert m, f"판정 폼에 onsubmit 이 없다: {tag}"
-    return _html.unescape(m.group(1))
-
-
-def test_g2_1_drop_confirm_says_cut_and_open_decision_count():
-    iid, row = _untriaged_row()
-    html = issues.issue_rows([row], "tok", "/issues",
-                             decisions={iid: [{"title": "가"}, {"title": "나"}]})
-    js = _onsubmit(_vform_tag(html, iid))
-    assert "confirm(" in js and '"drop"' in js
-    assert "절단" in js and "미응답 결정 2건" in js
-
-
-def test_g2_1_no_open_decisions_still_confirms_the_cut():
-    iid, row = _untriaged_row()
-    js = _onsubmit(_vform_tag(issues.issue_rows([row], "tok", "/issues"), iid))
-    assert "절단" in js and "미응답 결정" not in js
-
-
-def test_g2_1_confirm_fires_only_for_drop():
-    """실제로 돌려 본다 — 클로드·내가는 확인 없이 지나가고, 안 함만 묻는다.
-    확인에서 취소하면 제출이 멈춘다(onsubmit 이 false)."""
-    iid, row = _untriaged_row()
-    html = issues.issue_rows([row], "tok", "/issues",
-                             decisions={iid: [{"title": "가"}]})
-    js = _onsubmit(_vform_tag(html, iid))
-    got = _node(
-        "var asked=[];function confirm(m){asked.push(m);return false}"
-        f"var h=new Function('confirm',{json.dumps('return function(){' + js + '}')})(confirm);"
-        "var out={};"
-        "['claude','me','','drop'].forEach(function(v){"
-        "  out[v]=h.call({elements:{verdict:{value:v}}})});"
-        "console.log(JSON.stringify({out:out,asked:asked}))")
-    assert got["out"]["claude"] is True and got["out"]["me"] is True
-    assert got["out"][""] is True          # 아무것도 안 골랐으면 서버가 거절한다
-    assert got["out"]["drop"] is False     # 확인에서 취소 → 제출 안 함
-    assert len(got["asked"]) == 1 and "미응답 결정 1건" in got["asked"][0]
+    _code, html = issues.render_issue_detail("tok", iid)
+    box = html[html.index('<details class="rq-close pr-close"'):]
+    box = box[:box.index("</details>")]
+    summary = box[:box.index("</summary>")]
+    assert "절단" in summary and "답 안 한 결정도 함께 거둔" in summary
+    assert box.index("</summary>") < box.index('type="submit"')
 
 
 def test_g2_18_detail_head_title_carries_wrap_class():
@@ -155,91 +100,6 @@ def test_g2_18_detail_head_title_carries_wrap_class():
     assert re.search(rf'<span class="card-title wrap">#{iid} 아주 긴 제목', html)
     # 다른 카드 머리(계보 카드 등)는 그대로 한 줄 말줄임이다 — 줄바꿈은 상세 머리 하나뿐
     assert '<span class="card-title">' in html and html.count('card-title wrap') == 1
-
-
-# ── G2-22 빈 목록 문구 ──────────────────────────────────────────────────
-
-def _empty_card(html):
-    i = html.index('<p class="empty">')
-    return html[html.rindex('<div class="card">', 0, i):html.index("</div>", i)]
-
-
-def test_g2_22_empty_db_offers_a_new_issue():
-    card = _empty_card(issues.render_issues_page("TOK"))
-    assert "아직 이슈가 없다" in card and newissue.button(empty=True) in card and "빠른등록" not in card
-
-
-def test_g2_22_empty_archive_says_what_archive_is():
-    conn = tracker.connect()
-    tracker.create(conn, "열린 일", size="M")
-    conn.close()
-    html = issues.render_issues_page("TOK", archived=True)
-    card = _empty_card(html)
-    assert "보관 중인 이슈가 없다" in card and "「보관」" in card
-    assert "아직 이슈가 없다" not in html
-
-
-def test_g2_22_filter_or_search_miss_offers_a_way_out():
-    conn = tracker.connect()
-    tracker.create(conn, "열린 일", size="M", tags="a")
-    conn.close()
-    html = issues.render_issues_page("TOK", tag="없는태그")
-    card = _empty_card(html)
-    assert "조건에 맞는 이슈가 없다" in card
-    assert 'href="/issues?view=list"' in card
-    assert "아직 이슈가 없다" not in html
-    # 거르기 글만의 0건은 공용 0건 줄이 말한다(이슈 #20007 판 3, 판단 29) — 푸는 길은 칸의 지우기 단추
-    html = issues.render_issues_page("TOK", q="zzz-없음")
-    assert "「zzz-없음」에 맞는 이슈가 없다" in html and '<p class="empty">' not in html
-    assert "아직 이슈가 없다" not in html
-
-
-def test_g2_22_chip_plus_text_miss_keeps_the_card_not_the_zero_row():
-    """칩(태그)과 글이 함께 걸린 0건 — 공용 0건 줄은 글만 탓하고 「필터 지우기」 한 번에 다 푸는 길을 잃는다.
-    카드가 말하고 뿌리에 `data-wd-nozero` 가 서서 엔진도 0건 줄을 켜지 않는다(이슈 #20007 판 3 리뷰). 글만의 0건은 그대로 0건 줄."""
-    conn = tracker.connect()
-    tracker.create(conn, "열린 일", size="M", tags="a")
-    conn.close()
-    html = issues.render_issues_page("TOK", tag="a", q="zzz-없음")
-    card = _empty_card(html)
-    assert "조건에 맞는 이슈가 없다" in card and 'href="/issues?view=list"' in card and "필터 지우기</a>" in card
-    root = re.search(r'<div class="iss-list"[^>]*>', html).group(0)
-    assert "data-wd-nozero" in root
-    assert "「zzz-없음」에 맞는 이슈가 없다" not in html          # 0건 줄은 숨은 빈 틀(글 없음)
-    assert re.search(r'<div class="fbox-zero" data-wd-fzero[^>]*hidden>', html)
-    # 반대 상태 — 글만의 0건은 공용 0건 줄이 보이고 카드·nozero 가 없다
-    html = issues.render_issues_page("TOK", q="zzz-없음")
-    root = re.search(r'<div class="iss-list"[^>]*>', html).group(0)
-    assert "「zzz-없음」에 맞는 이슈가 없다" in html and '<p class="empty">' not in html
-    assert "data-wd-nozero" not in root
-
-
-def test_capped_list_drops_server_total_so_the_count_reads_plus(monkeypatch):
-    """조회 상한에 닿은 목록 — 센 수가 전체가 아니라 `data-wd-total` 을 빼서 엔진이 「n건+」로 말한다. 상한 아래면 수를 싣는다."""
-    conn = tracker.connect()
-    for i in range(3):
-        tracker.create(conn, f"상한 일 {i}", size="M")
-    conn.close()
-    root = lambda h: re.search(r'<div class="iss-list"[^>]*>', h).group(0)   # noqa: E731
-    assert 'data-wd-total="3"' in root(issues.render_issues_page("TOK", q="상한"))
-    monkeypatch.setattr(issues, "LIST_LIMIT", 3)
-    r = root(issues.render_issues_page("TOK", q="상한"))
-    assert 'data-q="상한"' in r and "data-wd-total" not in r
-
-
-def test_g2_22_filter_that_only_matches_done_says_so():
-    """완료만 걸린 필터 — 바로 아래 「완료」 줄이 그 건을 가리키는데 「없다」만
-    말하면 화면이 두 말을 한다."""
-    conn = tracker.connect()
-    iid = tracker.create(conn, "끝난 일", size="M", tags="t1")
-    tracker.update(conn, iid, state="done")
-    conn.close()
-    # 태그 거르기 — 「완료」 줄 링크(만든 순 「끝남」)가 태그를 못 싣으니 수를 빼고 글만 둔다(#2344 판 2 결정)
-    card = _empty_card(issues.render_issues_page("TOK", tag="t1"))
-    assert "조건에 맞는 미결 이슈가 없다" in card and "완료는 아래 「완료」 줄" in card
-    # 검색어만 — 링크가 q 를 실으니 가는 곳에서 보이는 수를 적는다
-    card = _empty_card(issues.render_issues_page("TOK", q="끝난"))
-    assert "조건에 맞는 미결 이슈가 없다" in card and "완료 1건" in card
 
 
 # ── G2-5 「리포트가 말한 파일」 ─────────────────────────────────────────
@@ -567,6 +427,11 @@ def test_g3_10_label_column_widens_from_768():
     rule = "@media (min-width:768px){.glabel{width:220px}}"
     assert rule in css
     assert css.index(rule) < css.index("@media (min-width:1180px){.glabel{")
+
+
+def _empty_card(html):
+    i = html.index('<p class="empty">')
+    return html[html.rindex('<div class="card">', 0, i):html.index("</div>", i)]
 
 
 def test_g3_11_all_zero_plan_shows_empty_state_not_an_empty_gantt():

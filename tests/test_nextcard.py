@@ -121,16 +121,19 @@ def test_launch_word_follows_the_row_rule():
     assert fv.launch_word(_w(61)) == "띄우기"
 
 
+def _ask(iid, **kw):
+    r = _tpl(iid, "me", **kw)
+    r["action"] = dict(r["action"], kind="answer")
+    return r
+
+
 def test_ask_count_matches_my_turn_section():
-    """안내 줄의 수는 「내 차례」 구획 수와 같은 규칙 — 결정 몫 행(`other`)·고정 행은 내 차례 수에 안 드니 안 센다(리뷰 반영 6)."""
-    def ask(iid, **kw):
-        r = _tpl(iid, "me", **kw)
-        r["action"] = dict(r["action"], kind="answer")
-        return r
+    """안내 줄의 수는 「내 차례」 구획 수와 같은 규칙 — 결정 몫 행(`other`)은 내 차례 수에 안 드니 안 센다(리뷰 반영 6). 고정 행은 내 차례 칸에 서니 센다(이슈 #20619)."""
+    ask = _ask
     rows = [ask(70), ask(71, other="dec"), ask(72, pin=True)]
-    assert nextcard.asks(rows) == 1
+    assert nextcard.asks(rows) == 2
     h = nextcard.render(rows + [_w(73)], flow.WAIT_DEFAULT, token="T")
-    assert "답할 결정 1건은 내 차례에" in h
+    assert "답할 결정 2건은 내 차례에" in h
     assert "건은 내 차례에" not in nextcard.render([ask(71, other="dec"), _w(73)], flow.WAIT_DEFAULT, token="T")
 
 
@@ -138,3 +141,21 @@ def test_title_and_reason_are_one_link():
     """제목과 까닭이 한 링크 — 왼쪽 칸 전체가 누르는 자리다(리뷰 반영 3, dev-standards §2)."""
     h = nextcard.render([_w(9, title="제목", dg="tidy")], flow.WAIT_DEFAULT, token="T")
     assert '<a class="wf-nx-t" href="/issues/9"><span class="wf-nx-ti">#9 제목</span><span class="wf-nx-why">' in h
+
+
+def test_ask_count_follows_the_layout():
+    """「고정 칸 따로」(`pins`) 짜임의 고정 행은 「고정」 칸에 서니 내 차례 안내 수에 안 든다. 다른 두 짜임은 내 차례 칸에 서니 든다(이슈 #20619)."""
+    rows = [_ask(70), _ask(72, pin=True)]
+    assert nextcard.asks(rows) == nextcard.asks(rows, "state") == nextcard.asks(rows, "under") == 2
+    assert nextcard.asks(rows, "pins") == 1
+    h = nextcard.render(rows + [_w(73)], flow.WAIT_DEFAULT, token="T", layout="pins")
+    assert "답할 결정 1건은 내 차례에" in h and "답할 결정 2건" not in h
+
+
+def test_top_card_carries_the_folded_mark():
+    """`next_at == "top"` 이면 데스크톱도 접은 한 줄이라 표지 클래스를 단다. 대기 앞(공장값)과 열쇠가 없는 값은 지금 꼴 그대로다(이슈 #20619)."""
+    rows = [_w(1)]
+    mark = 'class="wf-b wf-next wf-nx-top" id="wf-g-next"'
+    assert mark in nextcard.render(rows, dict(flow.WAIT_DEFAULT, next_at="top"), token="T")
+    for prefs in (flow.WAIT_DEFAULT, {k: v for k, v in flow.WAIT_DEFAULT.items() if k != "next_at"}):
+        assert "wf-nx-top" not in nextcard.render(rows, prefs, token="T")

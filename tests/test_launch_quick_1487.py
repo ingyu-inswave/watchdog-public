@@ -221,8 +221,8 @@ def test_quick_success_redirects_with_the_new_bg_and_records_a_human_launch(conn
 
 def test_quick_keeps_the_back_param(conn, alive, launches):
     iid = tracker.create(conn, "목록에서", size="M")
-    _c, _b, loc = issues.handle_session_launch(iid, _qform(back="/issues?view=list"))
-    assert loc == f"/issues/{iid}?back=/issues%3Fview%3Dlist&launched={NEW_BG}"
+    _c, _b, loc = issues.handle_session_launch(iid, _qform(back="/issues?view=made"))
+    assert loc == f"/issues/{iid}?back=/issues%3Fview%3Dmade&launched={NEW_BG}"
 
 
 def test_quick_from_the_now_panel_stays_on_the_now_page(conn, alive, launches):

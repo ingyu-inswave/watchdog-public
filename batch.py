@@ -41,6 +41,7 @@ import config
 import coord      # 조정 이슈 결정 재개(이슈 #841) — coord 는 batch 를 모른다
 import defaults
 import dispatch
+import driver
 import disposition  # 위임 처분 요약(이슈 #1963) — disposition 은 batch 를 모른다
 import hold_review  # 보류 재고(이슈 #1325) — hold_review 는 batch 를 모른다
 import stalesweep   # 묵은 이슈 정리 카드(이슈 #20259) — stalesweep 은 batch 를 모른다
@@ -473,7 +474,11 @@ def push_session_idle(manual=False, *, job=None):
 def stop_limit_stopped(bg, name):
     """한도 글로 선 배치 세션 `bg` 를 `claude stop` 으로 끈다(이슈 #20307). `(띄울까, 사유[, 기록할 줄])` — 게이트가 그대로
     돌려준다. 끄면 통과·셋째 값·통지 알림, 못 끄면(출력 판정 — 없는 id 에도 rc 0) 접고 요구 알림이다. edge-push 게이트와
-    게이트 수리 잡(`ci_check.push_gate_failed`)이 같이 쓴다."""
+    게이트 수리 잡(`ci_check.push_gate_failed`)이 같이 쓴다. 고른 구동기가 새 발사를 거절하면 끄지 않고 접는다
+    (`driver.refusal`, 이슈 #20632) — 끈 뒤에 거절을 받으면 그 세션만 잃는다."""
+    if refused := driver.refusal():
+        issues.driver_alert(refused, f"한도로 선 {name} 세션의 새 회차")
+        return False, f"한도로 선 {name} 세션 {bg} 을 끄지 않았다({refused}) — 새 회차를 접는다"
     try:
         ok, out = dispatch.stop_session(bg)
     except Exception as e:                                  # noqa: BLE001
@@ -1458,10 +1463,11 @@ def _launch_session(job, item, payload, cwd, model, effort):
     # `bin/esq-test` 같은 일상 명령까지 막고(2026-09-02 실측, 이슈 #267),
     # 막힌 세션은 push 를 사람에게 떠넘기거나 조용히 서 있다.
     try:
-        _label, rc, out = dispatch.run_claude(
+        res = dispatch.run_claude(
             payload, seq=job["id"], cwd=cwd,
             display=f'batch-{job["key"]}', skip_perms=True,
             model=model, effort=effort, kind="session")
+        _label, rc, out = res
     except subprocess.TimeoutExpired:
         # **여기서도 표식을 찍는다**(리뷰 I2). 타임아웃은 rc 를 아예 못 받는 제3의
         # 상태라 "세션이 떴을 수도 안 떴을 수도" 인데, 슬롯이 여럿이 된 지금 안 찍으면
@@ -1486,9 +1492,10 @@ def _launch_session(job, item, payload, cwd, model, effort):
     # `tracker._LAUNCH_DETAIL_RE` 가 줄 전체를 앵커(`^…$`)하므로 매치가 깨져
     # `owned_bg_ids` 가 배치 세션을 못 알아본다 — 그 증상은 "아무것도 안
     # 정리된다" 라 눈에 안 띈다. 옵션이 없으면 종전과 바이트 동일한 한 줄이다.
-    opts = opts_summary(model, effort)
+    used, swap_note = dispatch.replaced(res)
+    opts = opts_summary(used.get("model", model), used.get("effort", effort))
     return True, ((tracker.LAUNCH_DETAIL_FMT.format(bg=bg) if bg
-                   else "발사(id 못 읽음)") + (f"\n{opts}" if opts else "")), True
+                   else "발사(id 못 읽음)") + (f"\n{opts}" if opts else "") + (f"\n{swap_note}" if swap_note else "")), True
 
 
 # ── 저장소 작업(팀 콘솔 P2, 이슈 #1155 — 하위 설계 3 의 8절) ──────────────────────────────────
@@ -3687,12 +3694,17 @@ def resume_on_slot(now=None):
     그 조회를 하면 아무 일도 안 하는 tick 에 헛돈이 나간다.
 
     **계정 여유가 없으면 그 조회 앞에서 접는다**(이슈 #20259, 길 `event`) — 떼고 띄우면 `_spawn_fire` 가 막혀
-    표식을 되달 뿐이라, 10분마다 떼기·되달기와 `claude agents` 조회만 돈다. 여유가 돌아온 tick 이 띄운다."""
+    표식을 되달 뿐이라, 10분마다 떼기·되달기와 `claude agents` 조회만 돈다. 여유가 돌아온 tick 이 띄운다.
+    **고른 구동기가 새 발사를 거절해도 같은 자리에서 접는다**(`driver.refusal`, 이슈 #20632) — 떼고 띄우면 되달 길이 없어
+    대기를 잃는다. 표식을 두고 사람에게는 하루 한 번 알린다."""
     del now
     launched, lines = 0, []
     conn = tracker.connect()
     try:
-        if not slot_waiters(conn):
+        if not (held := slot_waiters(conn)):
+            return 0, ""
+        if refused := driver.refusal(conn):
+            issues.driver_alert(refused, f"판 밖 발사 대기 {len(held)}건")
             return 0, ""
         if launchgate.acct_block(conn, "event"):
             return 0, ""                   # 계정 여유가 없다(이슈 #20259) — 세지도 띄우지도 않고 표식을 둔다
@@ -3790,6 +3802,8 @@ def limit_wake(now=None):
     레지스트리를 못 읽어 던지면 그대로 올라간다(호출한 tick 블록이 접는다) — 사람 터미널 세션을 못 가린 채 깨우면 안 된다.
     `skip_jobs` 는 잡 행 표지(`limit_wake: False`)에서 읽는다 — 이 파일은 잡 이름을 모른다.
     now 는 epoch 초이고, 안 주거나 tick 인자(날짜 글)면 지금이다."""
+    if not driver.uses_claude():                    # 계정 한도는 Claude 의 것이다(이슈 #20632)
+        return 0, ""
     ts = float(now) if isinstance(now, (int, float)) else time.time()
     conn = tracker.connect()
     try:
@@ -3810,6 +3824,8 @@ def limit_wake(now=None):
 def limit_card(now=None):
     """한도 알림 카드의 판 진행(이슈 #20290, 설계서 4.1 차례 1·1′·1″·판 닫기) — 세션 목록 행을 읽어 `limitcard.tick` 에 넘긴다.
     깨우기(`limit_wake`) 뒤에 돌아 같은 tick 에 깨운 판의 차례 2 카드를 1 로 되돌리지 않는다. now 는 epoch 초, 아니면 지금."""
+    if not driver.uses_claude():
+        return {}
     ts = float(now) if isinstance(now, (int, float)) else time.time()
     conn = tracker.connect()
     try:
@@ -3834,6 +3850,9 @@ def resume_on_acct(now=None):
     사람·세션이 건 「계정 여유가 돌아오면」 예약(`wake.room`, 이슈 #20485 3-2)은 `_room_wake` 가 판 깨우기 길로 띄운다. 계정 여유 예약은
     사용량을 못 읽으면 건너뛴다 — 정한 때를 맡긴 것은 지금처럼 띄운다(사용자 답 3). 판정은 `launchgate.room_state` 하나다.
 
+    고른 구동기가 새 발사를 거절하면(`driver.refusal`, 이슈 #20632) 아무것도 집기 전에 돌아간다. 집어도 `_auto_launch` 가
+    `launch-blocked` 를 주어 표식은 남지만, tick 마다 모든 대기의 표식을 떼고 달며 예약에는 `[잔여 본문]` 이 쌓인다.
+
     못 띄운 줄은 셋으로 가른다. 계정 까닭으로 다시 막히면 표식만 되단다 — `_auto_launch` 는 `acct_park=False` 로 불러 새
     로그·사건을 안 남기니 처음 맡긴 사건이 줄의 제자리를 지킨다. `launch-blocked`(산 세션·인계 잠금·프리플라이트처럼 막은 것이
     풀리면 지나가는 막힘)도 같이 표식만 되달고 `[계정 여유 재개 보류]` 를 이슈마다 하루 한 줄 남긴다 — 이 건은 한 tick 의 몫을
@@ -3845,8 +3864,14 @@ def resume_on_acct(now=None):
     conn = tracker.connect()
     try:
         waiters = acct_waiters(conn)
-        state = launchgate.room_state(conn).state if waiters else "full"
-        if not waiters or state == "full":
+        if not waiters:
+            return 0, ""
+        if refused := driver.refusal(conn):             # 계정 여유보다 앞 — 거절은 여유와 상관없다
+            held = f"계정 여유 대기 {len(waiters)}건"
+            issues.driver_alert(refused, held)
+            return 0, f"{held} 보류 — {refused}"
+        state = launchgate.room_state(conn).state
+        if state == "full":
             return 0, ""
         left = ACCT_RESUME_MAX
         for row, d, _eid, at in waiters:
@@ -4001,7 +4026,10 @@ def fill_launch_queue(now=None):
     시그니처 통일용(안 쓴다).
 
     **계정 여유가 없으면 대기열을 보지도 않는다**(이슈 #20259, 길 `queue`) — 보면 건마다 선점했다 되돌려 10분마다
-    `updated`·`started_at` 이 밀리고 `claude agents` 조회가 돈다. 여유가 돌아온 tick 이 그대로 채운다."""
+    `updated`·`started_at` 이 밀리고 `claude agents` 조회가 돈다. 여유가 돌아온 tick 이 그대로 채운다.
+
+    **고른 구동기가 새 발사를 거절하면 아무것도 집지 않는다**(`driver.refusal`, 이슈 #20632) — 집으면 `launch_ready_now` 가 그
+    이슈에 「사람이 띄울 판」을 단다. 대기열이 비어 있지 않을 때만 묻고, 사람에게는 하루 한 번 알린다."""
     del now
     launched, lines = 0, []
     conn = tracker.connect()
@@ -4014,6 +4042,9 @@ def fill_launch_queue(now=None):
             return 0, ""
         queue = tracker.launch_queue(conn, limit=cap)
         if not queue:
+            return 0, ""
+        if refused := driver.refusal(conn):
+            issues.driver_alert(refused, "승인 대기열")
             return 0, ""
         agents = issues._launch_agents()
         if agents is None:

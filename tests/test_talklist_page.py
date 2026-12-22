@@ -167,8 +167,8 @@ def test_filter_narrows(fake_rows):
 
 def test_empty_filter_echoes_value(fake_rows):      # 판단 77
     html = talklist.render_list({"q": ["9999"]}, now=NOW)
-    # 공용 0건 줄(`ui.filter_zero`, 이슈 #20007 판 3) — 「거르기 지우기」 대신 「검색 창에서 「q」 찾기」(지우기는 칸 안 단추·Esc)
-    assert "「9999」에 맞는 대화가 없다" in _text(html) and "검색 창에서 「9999」 찾기" in html and 'data-sw-q="9999"' in html
+    # 공용 0건 줄(`ui.filter_zero`, 이슈 #20007 판 3) — 「거르기 지우기」 대신 「통합 검색에서 「q」 찾기」(지우기는 칸 안 단추·Esc)
+    assert "「9999」에 맞는 대화가 없다" in _text(html) and "통합 검색에서 「9999」 찾기" in html and 'data-sw-q="9999"' in html
     assert "data-tl-clear" not in html and "거르기 지우기" not in html
     assert "view=talk" not in html                                                   # 옛 대화 보기 주소를 걷었다(#2417)
     assert html.startswith('<i hidden data-wd-total="0" data-q="9999"></i>')       # 칸 안 「대화 0건」 표지

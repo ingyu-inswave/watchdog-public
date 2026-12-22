@@ -690,9 +690,12 @@ def test_route_matrix(conn, team, own, way, permit):
     assert _tags(conn) == ({"i5": 0} if word in ("", "net") else {})
     assert (tracker.setting_get(conn, "app.push") == "") == (word == "gone")
     if word != "gone":                                                         # 다음 알림도 이 폰에 나간다
-        before = len(own.got)
+        before, by_team = len(own.got), len(team.got)
         apppush.send_note(_n(seq="n6", slot="i6"))
-        assert len(own.got) == before + 1
+        assert len(own.got) == before + (way != "gone")                         # 죽었다고 들은 주소로는 다시 안 건다
+        assert way != "gone" or len(team.got) == by_team + 1
+    addr = conn.execute("SELECT addr FROM app_phone").fetchone()[0]
+    assert addr == (fcm.dead_mark("addr-a") if way == "gone" else "addr-a")     # 직접 길의 `gone` 은 허가증 길의 답과 상관없이 남는다
 
 
 def test_direct_gone_permit_alive_delivers_by_permit(conn, team, own, capfd):
@@ -907,6 +910,17 @@ def test_late_direct_gone_does_not_kill_a_renewed_phone(conn, own):
     own.answers["addr-old"] = renew
     assert apppush.send_note(_n()) is False
     assert _err(conn, pid) == "" and tracker.setting_get(conn, "app.push") == "1"
+    assert conn.execute("SELECT addr FROM app_phone").fetchone()[0] == "addr-new"
+
+
+def test_dead_direct_addr_is_told_even_when_the_permit_road_broke(conn, team, own):
+    """직접 길이 `gone`, 허가증 길은 다른 까닭으로 졌다 — 폰 행의 낱말은 그 까닭이어도 앱은 주소가 죽었다고 듣고, 새 주소를 알리면 온다."""
+    pid, _ = _phone(conn, team.url, "wdn_a", "addr-a")
+    own.answers["addr-a"], team.answers["wdn_a"] = "gone", (503, {"error": "no_key"})
+    assert apppush.send_note(_n()) is False and _err(conn, pid) == "no_key"
+    assert applink.set_push(conn, pid, team.url, "wdn_a", "addr-a", renew=True) is True
+    assert applink.set_push(conn, pid, team.url, "wdn_a", "addr-b", renew=True) is False
+    assert apppush.send_note(_n(seq="n6", slot="i6")) is True and own.got[-1][0] == "addr-b"
 
 
 def test_no_phone_is_false(conn):

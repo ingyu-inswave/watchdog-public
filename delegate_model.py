@@ -71,7 +71,10 @@ def queue_key(row):
 
 
 def classify(row):
-    """`"tidy" | "queue" | "ready" | "other"` — 결정 1·40·41·42·63."""
+    """`"tidy" | "queue" | "ready" | "other"` — 결정 1·40·41·42·63. 확정 안 된 선행 제안(`proposed`, `split_population` 이 싣는다)이 있으면 어느
+    묶음에 들 이슈든 「그 밖」이다(이슈 #20619) — 확정하면 그 선행이 끝날 때까지 기다릴 이슈라 바로 맡길 것으로 세우지 않는다."""
+    if row.get("proposed"):
+        return "other"
     if TAG_HUMAN in tags_of(row):
         return "tidy"
     if row.get("owner") == "claude":
@@ -171,13 +174,14 @@ def delegable(issue, *, blockers=(), parent_open=False):
 
 def population(conn, *, busy=frozenset(), archived=False):
     """다른 일에 묶이지 않은 대기 이슈(결정 11·12·13·46, 판정 ③) — 열림 · 보관 아님 · `wait:` 꼬리표 없음 · 묶음
-    이슈 아님 · 상위가 없거나 끝났음 · 안 닫힌 확정 선행 없음 · 옛 「지금」 카드 갈래에 안 듦(`busy`). 행마다 `age` 를 단다.
+    이슈 아님 · 조정 이슈 트리 아님(이슈 #20619) · 상위가 없거나 끝났음 · 안 닫힌 확정 선행 없음 · 옛 「지금」 카드 갈래에 안 듦(`busy`). 행마다 `age` 를 단다.
 
     `archived=True` 는 보관 절만 뒤집는다 — 보관 중이고 기한이 지나 돌아오면 이 화면에 설 이슈(끝 줄 「보관 중 N건」, D17)."""
     arch, day = tracker.archive_visible()
     if archived:
         arch = " AND archived_until IS NOT NULL AND archived_until>?"
-    rows = [dict(r) for r in conn.execute("SELECT * FROM issue_task WHERE state='open' AND is_req=0" + arch, (day,))]
+    tree, targs = tracker.without_coord_clause(coords=True)      # 조정 이슈와 그 하위 이슈는 조정자가 원장으로 띄운다 — 여기서 맡기면 관문(`coord.launch_gate`)을 건너뛴다
+    rows = [dict(r) for r in conn.execute("SELECT * FROM issue_task WHERE state='open' AND is_req=0" + arch + tree, (day, *targs))]
     rows = [r for r in rows if r["id"] not in busy and delegable(r)]
     pids = sorted({r["parent_id"] for r in rows if r.get("parent_id")})
     pstate = {}
@@ -191,6 +195,46 @@ def population(conn, *, busy=frozenset(), archived=False):
     for r in rows:
         r["age"] = age_days(r.get("created"), today)
     return rows
+
+
+def open_proposed(conn, ids):
+    """{이슈: [확정 안 된 선행 제안 가운데 안 끝난 것]} — 끝난 선행의 제안은 막을 것이 없어 뺀다."""
+    got = tracker.proposed_deps_map(conn, ids)
+    deps = sorted({d for ds in got.values() for d in ds})
+    if not deps:
+        return {}
+    live = {x[0] for x in conn.execute(f"SELECT id FROM issue_task WHERE state<>'done' AND id IN ({','.join('?' * len(deps))})", deps)}
+    return {i: keep for i, ds in got.items() if (keep := [d for d in ds if d in live])}
+
+
+def split_population(conn, *, busy=frozenset()):
+    """모집단을 네 갈래로 가른 것과 걷은 담당 직접 수 — `({"tidy", "queue", "ready", "other"}, direct_n)`. 화면(`build`)과 할 일 화면의
+    「맡길 거리 n건」(`shown_ids`)이 같은 갈래를 센다. 행마다 확정 안 된 선행 제안을 `proposed` 로 단다."""
+    import todos_model                  # 함수 안 — 끝 줄 글과 같은 잣대를 한 곳에 둔다
+    rows = population(conn, busy=busy)
+    asked = open_proposed(conn, [r["id"] for r in rows])
+    parts, direct_n = {"tidy": [], "queue": [], "ready": [], "other": []}, 0
+    for r in rows:
+        r["proposed"] = asked.get(r["id"], [])
+        kind = classify(r)
+        if kind == "other" and todos_model.is_direct_row(r):
+            direct_n += 1
+            continue
+        parts[kind].append(r)
+    return parts, direct_n
+
+
+def shown_ids(conn, *, now=None, viewer=None, now_of=None):
+    """맡길 거리 화면에 지금 서는 이슈 번호 집합(이슈 #20619) — 할 일 화면의 수와 링크가 이 화면과 어긋나지 않게 세션 경계까지 같은
+    길로 잰다. 세션 상태를 못 읽으면 그 경계 없이 센다(이 화면의 「모으는 중」과 같다). 흐름을 이미 모은 쪽은 그 경계(`now_model.now_of`)를
+    `now_of` 로 건넨다 — 흐름 모으기는 부하가 높으면 1초 가까이 걸려 한 요청에 두 번 하지 않는다."""
+    if now_of is None:
+        try:
+            now_of = session_state(conn, now=now, viewer=viewer)["now_of"]
+        except Exception:  # noqa: BLE001 — 수 하나 때문에 부르는 화면의 묶음이 죽으면 안 된다
+            now_of = {}
+    parts, _n = split_population(conn, busy={i for i, k in now_of.items() if k in BUSY})
+    return {r["id"] for rs in parts.values() for r in rs}
 
 
 def place(conn, rows):
@@ -211,12 +255,7 @@ def session_state(conn, *, now=None, viewer=None):
     notes, stale = got.pop("notes"), got.pop("stale")
     sess = sl.list_state(stale)
     note = ("" if sess == "pending" else (stale or "")) + "".join(ui.alert(*x) for x in notes or ())
-    now_of = {}
-    if sess == "ok":
-        for r in flow.rows(**got):
-            if r.get("iid") is not None and r.get("now"):
-                now_of[r["iid"]] = r["now"]
-    return {"sess": sess, "note": note, "now_of": now_of}
+    return {"sess": sess, "note": note, "now_of": now_model.now_of(flow.rows(**got)) if sess == "ok" else {}}
 
 
 def running_bundles(conn, now_of, sess):
@@ -237,22 +276,14 @@ def running_bundles(conn, now_of, sess):
 
 
 def build(conn, *, now=None, viewer=None):
-    """화면 재료 — `queue`·`chunks`·`singles`·`tidy`·`other`·`bundles`·`counts`·`queue_n`·`active_n`·`hint_n`·
+    """화면 재료 — `queue`·`chunks`·`singles`·`tidy`·`other`·`bundles`·`counts`·`queue_n`·`active_n`·
     `archived_n`·`sess`·`note`·`at`.
 
     「그 밖」에서 담당 직접(`todos_model.is_direct_row` — `owner == "me"` 이고 기술지원·조수 아님) 행은 이슈 목록 몫이라 걷고
     `counts["direct"]` 로 센다(#20152 판 1). `counts["total"]` 은 걷은 뒤 세 묶음의 합이다(`direct` 는 안 든다)."""
-    import todos_model                  # 함수 안 — 끝 줄 글과 같은 잣대를 한 곳에 둔다
     st = session_state(conn, now=now, viewer=viewer)
     busy = {i for i, k in st["now_of"].items() if k in BUSY}
-    parts = {"tidy": [], "queue": [], "ready": [], "other": []}
-    direct_n = 0
-    for r in population(conn, busy=busy):
-        kind = classify(r)
-        if kind == "other" and todos_model.is_direct_row(r):
-            direct_n += 1
-            continue
-        parts[kind].append(r)
+    parts, direct_n = split_population(conn, busy=busy)
     chunks, singles = group_ready(parts["ready"])
     queue = sorted(parts["queue"], key=queue_key)
     ready_n = len(queue) + len(parts["ready"])
@@ -264,7 +295,7 @@ def build(conn, *, now=None, viewer=None):
             "other": sorted(parts["other"], key=queue_key),
             "bundles": running_bundles(conn, st["now_of"], st["sess"]), "counts": counts,
             "queue_n": len(tracker.claude_queue(conn)), "active_n": tracker.claude_active_count(conn),
-            "hint_n": tracker.hint_count(conn), "archived_n": archived_n,
+            "archived_n": archived_n,
             "sess": st["sess"], "note": st["note"], "at": now or dt.datetime.now()}
 
 

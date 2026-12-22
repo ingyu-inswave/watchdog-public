@@ -201,7 +201,7 @@ def test_full_page_has_no_decision_queue_jump_on_an_ask(sent, monkeypatch):
     monkeypatch.setattr(console_mod, "_read_token", lambda: "tok")
     with LiveConsole() as h:
         code, page = h.get(f"/issues/{ASK}")
-        assert code == 200 and "결정 필요 2건" in page
-        assert ">결정 대기에서 답하기</a>" not in page and 'class="jump" data-jump' not in page   # 셸 스크립트 주석의 같은 낱말은 뺀다
+        assert code == 200 and page.count("결정 물음 <span") == 2
+        assert ">답하기</a>" not in page and 'class="jump" data-jump' not in page   # 셸 스크립트 주석의 같은 낱말은 뺀다
         assert page.count(f'<a class="jump" href="{CARD}">요청 카드에서 답하기</a>') == 2
     c.close()

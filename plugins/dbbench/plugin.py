@@ -2,7 +2,8 @@
 
 - 이름은 `dbbench`, 화면 이름은 「DB」다. 꺼짐은 사이트 설정에 `[plugins] enabled` 목록이 있는 사이트에서만이다(설치 초안 `enabled = []`)
   — 그런 사이트는 그 목록에 `"dbbench"` 를 더해 켠다. `enabled` 키가 없는 사이트는(바깥 `plugins.path` 를 준 사이트도) 찾은 플러그인을
-  전부 켜므로 이것도 켜진다(설계 3.2, `plugin_registry.enabled_names`).
+  켜되 `OFF_BY_DEFAULT` 파일이 든 것은 빼는데(그것은 목록에 적거나 `[plugins.<이름>] enabled = true` 로 켠다), 이 플러그인에는
+  그 파일이 없어 켜진다(설계 3.2, `config.wanted_plugins`).
   JDK 17 이상과 JDBC 드라이버는 `<관제소>/plugins/dbbench/bin/dbbench-deps` 가 깐다(설정 값은 `[plugins.dbbench]`).
 - 연결과 비밀번호는 `~/.watchdog/dbbench/`(env `WATCHDOG_DBBENCH_DIR`)에만 산다. 화면·응답·로그에는 「있음」 표지만 나간다.
 - **등록(`register`)은 부작용이 없다** — 파일·폴더·프로세스·네트워크는 첫 API 요청 때만 손댄다. 이 모듈의 모든 모듈 이름은 `dbb_` 로 시작한다.

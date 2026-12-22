@@ -11,7 +11,6 @@ import re
 import pytest
 
 import flow_view as fv
-import issues
 import made_view as mv
 import tracker
 import workspan
@@ -183,18 +182,6 @@ def test_made_view_line_stands_when_the_state_chip_hides_every_row(conn, works):
     assert _wline(h).startswith(f"#{c['e']} · 일 끝남 ") and _wline(h).endswith("이 일 2건 가운데 목록에 0건")
 
 
-def test_state_list_filters_the_whole_work_and_stands_the_line(conn, cold, works):
-    c = works
-    idx = workspan.index(conn)
-    h = issues.render_issues_page("T", q=str(c["a"]))
-    keys = set(map(int, re.findall(r'data-key="issue-(\d+)"', h)))
-    assert {c["b"], c["l"]} <= keys and c["z"] not in keys          # 열린 구성원은 처음 번호 하나로 모두 선다(a 는 닫혀 「완료」 줄 몫)
-    assert _data_first(h, c["b"]) == c["a"]
-    live = [k for k in keys if k in idx and idx[k]["first"] == c["a"]]
-    assert live and _wline(h) == workspan.filter_line(idx[c["a"]], len(live))
-    assert _wline(issues.render_issues_page("T", q=str(c["z"]))) == ""
-
-
 # ── 머지 전 리뷰 고침(final-review.md) ────────────────────────────────────────
 
 @pytest.fixture
@@ -212,7 +199,7 @@ def builds(monkeypatch):
 
 
 def test_number_query_builds_the_work_index_once_per_view(conn, cold, works, builds):
-    """차례별(조각·쪽)·만든 순·상태별 — 처음 이슈 번호를 쳐도 한 요청에 일 색인은 한 번만 짓는다. 거른 결과는 그대로다."""
+    """차례별(조각·쪽)·만든 순 — 처음 이슈 번호를 쳐도 한 요청에 일 색인은 한 번만 짓는다. 거른 결과는 그대로다."""
     c = works
     q = str(c["a"])
     h = fv.render_list_fragment("T", q=q)
@@ -226,9 +213,6 @@ def test_number_query_builds_the_work_index_once_per_view(conn, cold, works, bui
     builds["n"] = 0
     mv.render_page({"q": [q]})
     assert builds["n"] == 1
-    builds["n"] = 0
-    h = issues.render_issues_page("T", q=q)
-    assert builds["n"] == 1 and _data_first(h, c["b"]) == c["a"]
 
 
 def test_turn_line_for_a_work_off_the_list_reuses_the_same_index(conn, cold, capped, works, builds):

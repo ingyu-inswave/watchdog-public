@@ -18,7 +18,6 @@ import random
 import re
 import sqlite3
 import sys
-import urllib.parse
 
 import config
 import defaults
@@ -38,7 +37,7 @@ HOLD_TAG = tracker.DISPOSE_HOLD_TAG   # "위임대기" — 글자는 tracker 에
 HEAD = "[위임 처분]"
 ORIGIN_HEAD = "[위임 등록]"
 REJECT_HEAD = "[위임 거절]"
-# 되돌림 줄 — 「위임대기」 판을 사람(web)이 손으로 띄우거나 판정 칸에서 「클로드」를 고르면 남는다(`release_by_hand`).
+# 되돌림 줄 — 「위임대기」 판을 사람(web)이 손으로 띄우거나 띄울 날짜를 잡으면 남는다(`release_by_hand`).
 # 위임 처분 요약이 「사람이 되돌린 위임 이슈」로 센다. 그 이슈 자신에 쓰므로 효과 줄(`HEAD`) 상한에 안 든다.
 REVERT_HEAD = "[위임 되돌림]"
 REVERT_LINE = f"{REVERT_HEAD} 보류 중에 사람이 손으로 띄웠다"
@@ -111,7 +110,7 @@ SESSION_REFUSAL_HINT = "사람이 이슈 화면에서 띄우면 풀린다"
 def release_by_hand(conn, iid, *, commit=True):
     """띄우는 길이 부른다 — `HOLD_TAG` 를 떼고, 뗐고 사람 손이면 `REVERT_LINE` 을 그 이슈에 남긴다. 뗐으면 True.
 
-    떼기는 조건부 UPDATE(`tracker.claim_issue_tag`)라 판정 칸 「클로드」와 뒤이은 발사(`issues._mark_doing`)가
+    떼기는 조건부 UPDATE(`tracker.claim_issue_tag`)라 날짜 잡기(`resvact`)와 뒤이은 발사(`issues._mark_doing`)가
     둘 다 불러도 줄은 하나다. 사람 손이 아닌 발사(배치 tick·결정 답 재개)는 표식만 떼고 되돌림으로 세지 않는다
     — 그 발사의 방아쇠(판정·답)는 이미 사람 손에서 지나갔다. 날짜를 잡은 것도 띄우기로 친다(`resvact`, `commit=False`)."""
     if not tracker.claim_issue_tag(conn, iid, HOLD_TAG, commit=commit):
@@ -813,7 +812,7 @@ def digest(conn, since, now):
         lines.append(f"(외 {len(items) - DIGEST_MAX_ITEMS}건 — 목록 링크)")
     return {"title": f"위임 처분 요약 — 처분 {sum(counts.values())}건 · 거절 {n_rej}건",
             "body": "\n".join(lines),
-            "url": f"{config.OPS_SVC_BASE}/issues?tag={urllib.parse.quote(HOLD_TAG)}",
+            "url": f"{config.OPS_SVC_BASE}/delegate",      # 「등록만」 판을 맡기는 자리(이슈 #20619)
             "counts": counts, "rejected": rejected, "reversed": rev, "released": released,
             "items": len(items), "held_unreported": _held_unreported(conn), "sample": score}
 

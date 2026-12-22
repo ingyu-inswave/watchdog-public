@@ -3,10 +3,13 @@ import json
 import os
 import re
 import sys
+from html.parser import HTMLParser
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import defaults  # noqa: E402
+import findlist  # noqa: E402
+import helpers  # noqa: E402
 import pace  # noqa: E402
 import settings_page  # noqa: E402
 import tracker  # noqa: E402
@@ -14,6 +17,7 @@ import ui  # noqa: E402
 
 
 MARK_GROUP = "mark"
+HIDDEN = (MARK_GROUP, "driver")                      # 이 시험 콘솔(팀 밖, 구동기 하나)에 안 서는 카드
 
 
 def _f(**kw):
@@ -46,7 +50,8 @@ def test_서브탭과_라우트가_배선돼_있다():
 def test_모든_키에_입력이_있고_폼은_하나다():
     import defaults
     html = settings_page.render_page("T")
-    for k in (s.key for s in defaults.SPECS if s.group != MARK_GROUP):          # 「화면 마킹」은 팀에 든 콘솔에만 선다(이슈 #20442)
+    # 「화면 마킹」은 팀에 든 콘솔에만(이슈 #20442), 「구동기」는 구동기가 둘이거나 공장값이 아닐 때만 선다(이슈 #20632)
+    for k in (s.key for s in defaults.SPECS if s.group not in HIDDEN):
         assert f'name="{defaults.form_name(k)}"' in html, k
     # 폼이 하나 — 카드별로 쪼개면 bool "항상 쓴다" 규칙이 다른 카드를 "0" 으로 덮는다
     assert html.count('action="/settings/save"') == 1
@@ -138,6 +143,97 @@ def test_부분_POST_의_bool_은_명시값으로만_바뀐다():
     assert _vals("merge.auto") == ("1",)
 
 
+
+
+# ── Claude 를 안 쓰면 Claude 전용 칸은 감춘 줄이다(이슈 #20632) ──
+
+class _Form(HTMLParser):
+    """설정 저장 폼(`set-form`)이 그대로 보낼 값 — 숨긴 줄의 칸도 실린다."""
+
+    def __init__(self):
+        super().__init__()
+        self.on, self.sel, self.first, self.got = False, None, None, {}
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "form":
+            self.on = "set-form" in (a.get("class") or "")
+        if not self.on:
+            return
+        if tag == "input" and a.get("name") and a.get("type") not in ("submit", "button", "file"):
+            if a.get("type") != "checkbox" or "checked" in a:
+                self.got[a["name"]] = [a.get("value", "")]
+        elif tag == "select":
+            self.sel, self.first = a.get("name"), None
+        elif tag == "option" and self.sel:
+            if self.first is None:
+                self.first = a.get("value", "")
+            if "selected" in a:
+                self.got[self.sel] = [a.get("value", "")]
+
+    def handle_endtag(self, tag):
+        if tag == "select" and self.sel:
+            self.got.setdefault(self.sel, [self.first])
+            self.sel = None
+        elif tag == "form":
+            self.on = False
+
+
+def _row(html, key):
+    """칸 `key` 의 줄 여는 태그."""
+    at = html.index(f'name="{defaults.form_name(key)}"')
+    return re.findall(r'<div class="field set-row[^>]*>', html[:at])[-1]
+
+
+def test_claude_keys():
+    assert defaults.CLAUDE_KEYS == {
+        "launch.acct_floor", "launch.limit_wake", "launch.limit_wake_batch", "launch.pace_room", "launch.model",
+        "launch.next_model", "launch.resume_model", "launch.spawn_model", "chat.model", "ask.draft_model",
+        "subagent.model_default", "subagent.model_review", "subagent.model_check", "subagent.model_recipient",
+        "subagent.model_uiux", "subagent.model_qa"}
+
+
+def test_claude_rows_are_hidden_and_out_of_search_without_claude(monkeypatch, tmp_path):
+    helpers.fake_driver(monkeypatch, tmp_path)
+    _seed(**{"driver.on": "both"})
+    seen = settings_page.render_page("T")
+    _seed(**{"driver.on": "api"})
+    html = settings_page.render_page("T")
+    for key in defaults.CLAUDE_KEYS:
+        if f'name="{defaults.form_name(key)}"' not in seen:
+            continue                                   # 팀 밖 콘솔에 안 서는 칸
+        assert "data-at=" in _row(seen, key) and " hidden" not in _row(seen, key), key
+        row = _row(html, key)
+        assert " hidden" in row and "data-fk=" not in row and "data-at=" not in row and " data-fd" not in row, key
+    assert "data-at=" in _row(html, "launch.effort") and " hidden" not in _row(html, "launch.effort")
+    assert re.search(r'<div class="card set-sec" id="sec-g-subagent"[^>]* hidden>', html)      # 감춘 칸만 남은 카드
+    assert 'data-toc="sec-g-subagent"' not in html and 'data-toc="sec-g-subagent"' in seen
+    conn = tracker.connect()
+    try:
+        listed = {e.at for e in findlist.SOURCES["settings"].items(conn)}
+        version = findlist.SOURCES["settings"].version(conn)
+        defaults.put(conn, "driver.on", "both")
+        both = {e.at for e in findlist.SOURCES["settings"].items(conn)}
+        assert findlist.SOURCES["settings"].version(conn) != version
+    finally:
+        conn.close()
+    assert both - listed == {k for k in defaults.CLAUDE_KEYS if k in both} and "launch.model" in both
+
+
+def test_saving_settings_keeps_hidden_claude_values(monkeypatch, tmp_path):
+    helpers.fake_driver(monkeypatch, tmp_path)
+    _seed(**{"launch.limit_wake": "after_switch", "launch.limit_wake_batch": "0", "launch.model": "sonnet",
+             "launch.acct_floor": "70", "subagent.model_review": "haiku", "driver.on": "api"})
+    keys = sorted(defaults.CLAUDE_KEYS)
+    before = _vals(*keys)
+    parsed = _Form()
+    parsed.feed(settings_page.render_page("T"))
+    assert parsed.got["launch_model"] == ["sonnet"] and parsed.got["launch_limit_wake"] == ["after_switch"]
+    code, _body, loc = settings_page.handle_save(parsed.got)
+    assert code == 200 and "bad=" not in loc, loc
+    assert _vals(*keys) == before
+
+
 def test_전체_폼은_표식이_있어야_하고_안_실린_bool_을_0_으로_쓴다():
     _seed(**{"merge.auto": "1", "launch.skip_perms": "1"})
     settings_page.handle_save(_f(token="T", _form="settings", merge_auto="1"))
@@ -178,7 +274,7 @@ def test_field_labels_are_wired_to_their_controls():
     live = settings_page.LIVE_GROUP
     desk = html[html.index('id="sec-desk"'):html.index('id="sec-g-view"')]          # 「데스크톱 창」 카드(이슈 #20433)
     # 저장 폼과 폼 밖 「보기」 카드(이슈 #20317) — 둘 다 같은 배선이다
-    for part, shown in ((form, [s for s in defaults.SPECS if s.group not in settings_page.LIVE_GROUPS and s.group != MARK_GROUP]),
+    for part, shown in ((form, [s for s in defaults.SPECS if s.group not in settings_page.LIVE_GROUPS and s.group not in HIDDEN]),
                         (desk, [s for s in defaults.SPECS if s.group == settings_page.DESK_GROUP]),
                         (_view_card(html), [s for s in defaults.SPECS if s.group == live])):
         fors = re.findall(r'<label class="flabel" for="([^"]+)"', part)
@@ -643,3 +739,32 @@ def test_saving_the_pace_in_settings_leaves_a_hand_line(conn, monkeypatch):
     settings_page.handle_save({"launch_pace": ["low"]})
     assert len(pace.read_changes()) == 1                                     # 같은 값은 줄을 안 남긴다(D6)
     assert "지금 낮음(손)" in settings_page.render_page("T")
+
+
+# ── 「구동기」 카드(이슈 #20632) — 구동기가 하나이고 공장값이면 화면에도 찾기에도 없다 ────────
+
+def _driver_card():
+    conn = tracker.connect()
+    try:
+        listed = {e.at for e in findlist.SOURCES["settings"].items(conn)}
+        version = findlist.SOURCES["settings"].version(conn)
+    finally:
+        conn.close()
+    html = settings_page.render_page("T")
+    shown = 'id="sec-g-driver"' in html
+    assert shown == ('name="driver_on"' in html) == ("driver.on" in html)
+    assert shown == ("driver.on" in listed) == ("driver.default" in listed)
+    return shown, version
+
+
+def test_driver_card_visibility(monkeypatch, tmp_path):
+    shown, factory = _driver_card()
+    assert not shown
+    _seed(**{"driver.on": "claude", "driver.default": "claude"})
+    assert _driver_card() == (False, factory)
+    _seed(**{"driver.on": "both"})                      # 하나만 실려도 공장값이 아니면 선다 — 되돌릴 자리
+    shown, changed = _driver_card()
+    assert shown and changed != factory
+    _seed(**{"driver.on": "claude"})
+    helpers.fake_driver(monkeypatch, tmp_path)           # 둘이 실리면 공장값이어도 선다
+    assert _driver_card()[0]

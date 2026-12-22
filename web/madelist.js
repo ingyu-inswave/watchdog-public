@@ -10,6 +10,8 @@
    - `window._mvMore()` — 가벼운 판(made.js)이 받은 끝을 넘을 때 부르는 「다음 100건」. 덧붙였으면 true 로 풀리는 약속.
    - `window._mvRefresh()` — 거르기 칸(`issuefind.js`)이 치는 대로 부르는 서버 맞춤. `offset` 없는 조각(몸통 뿌리째)을 받아 갈아
      낀다(갈아 낀 뒤 `mv:rows` 사건 — 가벼운 판이 고른 행을 다시 찾는다). 늦게 온 옛 응답은 버린다. 실패하면 옛 목록을 그대로 두고 머리 줄 아래 「못 받음」 줄(받은 시각 + 「다시 받기」).
+   - `window._mvAgain()` — 행 하나를 바꾼 뒤(web/rowacts.js)의 다시 받기. 「다음 100건」으로 편 끝까지(`upto`) 한 번에 받아 갈아 껴 목록이 줄지 않고
+     스크롤이 그대로다. 받는 사이에 100건을 더 폈으면 그 끝까지 다시 받는다. 초점은 부른 쪽이 돌린다.
    주소는 지금 쪽 주소(`location`)와 뿌리의 `data-mv-src` 에서 만든다 — 경로 접두가 있는 배포 사본에서도 맞다. */
 (function(){
   if (window._mvl) return;
@@ -93,26 +95,43 @@
 
   /* 거르기 칸의 서버 맞춤 — 몸통 뿌리째 갈아 낀다. q: 주소의 글 대신 실을 글(칸에 번호 주소 꼴이 있으면 빈 글) */
   function refresh(q){
+    return swap(rowsUrl(0, q), refresh);
+  }
+  /* 지금 편 목록이 끝나는 자리 — 「다음 100건」이 남았으면 그 줄의 값, 다 폈으면 첫 자리 + 행 수 */
+  function from(){ return parseInt(new URLSearchParams(location.search).get('offset'), 10) || 0; }
+  function end(){
+    var p = pane(), a = p && p.querySelector('a[data-mv-more]');
+    return a ? parseInt(a.getAttribute('data-mv-more'), 10) || 0 : from() + (p ? p.querySelectorAll('[data-mv-rows] a.mv-row').length : 0);
+  }
+  function again(){
+    var to = end();
+    return swap(setParam(rowsUrl(from()), 'upto', String(to)), again, function(){ return end() > to; });
+  }
+  /* url 의 몸통 뿌리로 갈아 낀다. retry: 못 받았을 때 「다시 받기」. grew: 받는 사이에 목록이 더 펴졌나 — 그러면 버리고 다시 받는다 */
+  function swap(url, retry, grew){
     var n = ++seq, old = pane();
     if (!old) return Promise.resolve();
     clearFail(old);
-    var t = setTimeout(function(){ if (n === seq) busy(true); }, 300);   /* 금방 오면 「받는 중」을 안 띄운다 */
-    return get(rowsUrl(0, q)).then(function(h){
+    var t = grew ? 0 : setTimeout(function(){ if (n === seq) busy(true); }, 300);   /* 금방 오면 「받는 중」을 안 띄운다. 행 동작 뒤에는 늘 안 띄운다 — 머리에 줄이 서면 보던 자리가 밀리고, 알림이 이미 말했다 */
+    return get(url).then(function(h){
       if (n !== seq) return;
+      if (grew && grew()) return retry();
       var node = nodeOf(h), cur = pane();
       if (!node || !cur || !node.matches('[data-pane=made]')) throw new Error('shape');
       if (cur.getAttribute('data-sel')) node.setAttribute('data-sel', cur.getAttribute('data-sel'));
       cur.replaceWith(node);
       orderItems(node);
+      if (grew && window._wfindApply) window._wfindApply();       /* 화면 거르기가 서 있으면 새 행에도 건다 */
       document.dispatchEvent(new CustomEvent('mv:rows'));      /* 가벼운 판(made.js)이 고른 행 표시를 새 행에 다시 단다 */
     }).catch(function(){
       if (n !== seq) return;
       busy(false);
       var cur = pane(), head = cur && cur.querySelector('.mv-head');
-      if (head) head.after(failLine(refresh));
+      if (head) head.after(failLine(retry));
     }).then(function(){ clearTimeout(t); if (n === seq) busy(false); });
   }
   window._mvRefresh = refresh;
+  window._mvAgain = again;
   window._mvParam = setParam;            /* 가벼운 판(made.js)이 주소의 `sel` 만 고친다 — 같은 인코딩(`%20`)으로 */
 
   /* 다음 100건 — 덧붙인다. 받기 약속(덧붙였으면 true, 못 받았으면 false)을 돌려준다 — 받는 중에 다시 부르면 같은 약속 */

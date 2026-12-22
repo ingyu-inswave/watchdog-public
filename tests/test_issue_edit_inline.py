@@ -34,12 +34,17 @@ def test_edit_form_lives_in_the_body_card():
     assert "본문 한 줄" in card
 
 
-def test_body_card_is_the_first_card_when_there_is_nothing_to_read():
-    """본문 위에 서는 카드는 「이 판의 문서」 칸 하나뿐이고(이슈 #1331 결정 2), 그 칸은 리포트·문서가
-    없으면 그리지 않는다 — 그때 본문 카드가 본문 열의 첫 카드다."""
-    html = _html(_mk())
-    main = html[html.index('<div class="id-main">'):]
-    assert main.index('class="card') == main.index('class="card bodycard"')
+def test_body_card_follows_the_log_when_there_is_nothing_to_read():
+    """본문 열은 결정(`.ig-top`), 리포트(`.ig-rep`), 기록(`.ig-log`), 본문(`.ig-body`)의 차례다(이슈 #20621 판 3) —
+    읽을 것이 없는 이슈도 기록이 본문보다 먼저고, 편집 중에는 본문이 기록 앞에 선다. 앞의 두 칸은 비어 카드가 없다."""
+    iid = _mk()
+    for edit, order in ((False, ("log", "body")), (True, ("body", "log"))):
+        html = _html(iid, edit=edit)
+        main = html[html.index('<div class="id-main">'):html.index('<aside class="id-side"')]
+        at = [main.index(f'<div class="ig-{n}">') for n in ("top", "rep") + order]
+        assert at == sorted(at), (edit, at)
+        assert 'class="card' not in main[:at[1]]                           # 비어 있는 결정·리포트 자리
+        assert main.index('class="card bodycard"') > main.index('<div class="ig-body">')
 
 
 def test_no_separate_edit_details_card_remains():

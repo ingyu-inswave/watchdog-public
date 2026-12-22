@@ -31,10 +31,12 @@ SUBNAV = {
 }
 
 # 「지금」(`/`)의 `h` 는 놓은 글자다(`ui.HOTKEY_RETIRED`, #20145 판 2 판단 22).
-HOTKEY_DEFAULTS = {'/delegate': '2', '/issues': 'i', '/plan': 'p', '/field': '', '/talk': '', '/decisions': 'u', '/asks': '', '/secretary': '9', '/merge': 'm', '/code': 'v', '/live': 'w', '/dbbench': 'e', '/sessions': '.', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/infra': 'f', '/batch': 'b', '/retention': '4', '/dashboard': '5', '/repos': '6', '/rules': '', '/update': '', '/gitbench': 'x', '/show': '0', '/settings': ',', '/keys': 'y'}
+HOTKEY_DEFAULTS = {'/app/rec': '', '/delegate': '2', '/issues': 'i', '/plan': 'p', '/field': '', '/talk': '', '/decisions': 'u', '/asks': '', '/secretary': '9', '/merge': 'm', '/code': 'v', '/live': 'w', '/dbbench': 'e', '/sessions': '.', '/meetings': 't', '/docs': 'd', '/inbox': 'n', '/notifications': 'l', '/todos': '3', '/assist': 's', '/infra': 'f', '/batch': 'b', '/retention': '4', '/dashboard': '5', '/repos': '6', '/rules': '', '/update': '', '/gitbench': 'x', '/show': '0', '/settings': ',', '/keys': 'y'}
 # code-server 바로가기는 사용자 site.toml `[[links]]` 줄이다(이슈 #1051) — 자식의 사이트 설정에 그 줄을 둔다.
 # 세션은 서브탭 칸이 없다(이슈 #2417 판단 3·28) — 이 꼬리 세 줄이 「도구 모두」의 「조수」(이슈 #20111 판 3)·「세션」·「보여 주는 화면」(이슈 #20059)으로 선다.
-DRAWER_EXTRA = {'/issues': (('/secretary', '조수', 'room_service'), ('/sessions', '세션', 'hourglass_top'), ('/show', '보여 주는 화면', 'image'))}
+# 「폰 녹음」(이슈 #20594 판 4)은 「기록」 묶음의 드로어 전용 칸이다 — 이은 폰이 있을 때만 서지만 경로·묶음·글자 표에는 늘 있다.
+DRAWER_EXTRA = {'/issues': (('/secretary', '조수', 'room_service'), ('/sessions', '세션', 'hourglass_top'), ('/show', '보여 주는 화면', 'image')),
+                '/docs': (('/app/rec', '폰 녹음', 'graphic_eq'),)}
 EXT_HOTKEY_DEFAULTS = {'ext:code': 'k'}
 # 글자 없이 서는 바로가기 칸 — 웹 푸시 플러그인의 `/webpush` 바로가기(이슈 #2406 W2, `reg.link`). `/keys` 에 미배정 칸으로 선다.
 EXT_UNASSIGNED = {'ext:webpush': ''}
@@ -76,7 +78,8 @@ def test_subnav_is_unchanged(menus):
 def test_hotkey_defaults_are_unchanged(menus):
     assert menus["hotkeys"] == HOTKEY_DEFAULTS
     assert menus["ext"] == EXT_HOTKEY_DEFAULTS
-    assert menus["factory"] == {**HOTKEY_DEFAULTS, **EXT_HOTKEY_DEFAULTS, **EXT_UNASSIGNED}
+    # 글자 칸(`factory`)은 지금 서는 화면이다 — 이은 폰이 없는 콘솔에는 「폰 녹음」이 안 선다(이슈 #20594)
+    assert menus["factory"] == {**{p: v for p, v in HOTKEY_DEFAULTS.items() if p != "/app/rec"}, **EXT_HOTKEY_DEFAULTS, **EXT_UNASSIGNED}
 
 
 def test_group_is_nav_plus_subnav(menus):

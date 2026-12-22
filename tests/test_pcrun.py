@@ -109,7 +109,7 @@ class World:
     def __init__(self, board, runs=()):
         self.board, self.runs, self.calls, self.ledger = board, list(runs), [], {}
         self.answers, self.polls, self.seeds, self.local_rc = {}, {}, {}, 0
-        self.t, self.merge_soon = 0.0, False
+        self.t, self.merge_soon, self.batch_wait, self.lid = 0.0, False, None, 1
 
     def clock(self):
         return self.t
@@ -120,10 +120,11 @@ class World:
     def api(self, action, form):
         self.calls.append(("api", action, dict(form)))
         if action == "list":
-            return {"pcs": self.board, "runs": self.runs, "repo": "demo", "merge_soon": self.merge_soon}
+            return {"pcs": self.board, "runs": self.runs, "repo": "demo", "merge_soon": self.merge_soon,
+                    **({} if self.batch_wait is None else {"batch_wait": self.batch_wait})}
         if action == "run-begin":
-            self.ledger = {"id": 1}
-            return {"id": 1, "repo": "demo"}
+            self.ledger = {"id": self.lid}
+            return {"id": self.lid, "repo": "demo"}
         self.ledger.update({k: v for k, v in form.items() if k != "id"})
         return {"ok": True}
 
@@ -831,6 +832,195 @@ def test_tower_false_still_picks_a_registered_pc(repo):
     w = World([_pc("tower", ssh="local", slots=3, rank=1), _pc("pc-b", rank=2)])
     assert _go(w, repo, "batch", deadline=600)[0] == 0
     assert [c for c in w.calls if c[0] == "ssh" and c[2] == "submit"] and not [c for c in w.calls if c[0] == "local"]
+
+# ── 배치가 PC 자리를 기다린다(이슈 #20631) ──
+
+def _busy_with(pc="pc-b", id=7, caller="session"):
+    return {"id": id, "pc": pc, "state": "running", "caller": caller}
+
+def _batch_world(repo, board=None, runs=None, wait=1800, extra=""):
+    """타워를 못 쓰는 종류를 부르는 배치의 세계 — 기본은 받는 PC 한 대에 남의 시험이 돈다."""
+    _tower_toml(repo, "tower = false\n" + extra)
+    w = World([_pc("pc-b")] if board is None else board, [_busy_with()] if runs is None else runs)
+    w.batch_wait = wait
+    return w
+
+def _when(w, change):
+    """등록부를 읽을 때마다 `change()` 를 먼저 부른다 — 그 시각의 세계로 바꾼다."""
+    real = w.api
+    w.api = lambda a, f: (change() if a == "list" else None) or real(a, f)
+
+def _updates(w):
+    return [c[2] for c in w.calls if c[0] == "api" and c[1] == "run-update"]
+
+def _sent(w):
+    return [c[1] for c in w.calls if c[0] == "ssh" and c[2] == "submit"]
+
+def test_batch_waits_and_takes_the_seat_when_it_frees(repo):
+    w = _batch_world(repo)
+    w.polls = {"pc-b": [{"state": "done", "rc": 1}]}
+    _when(w, lambda: setattr(w, "runs", []) if w.t >= 2 * pcrun.POLL_S else None)
+    rc, out = _go(w, repo, "batch", deadline=3600)
+    assert rc == 1 and _sent(w) == ["pc-b"] and out.count("PC-RUN pc-b 자리를 기다린다 — 30분까지") == 1
+    marks = [u for u in _updates(w) if u.get("state") == "queued"]
+    assert len(marks) >= 2 and all(u["pc"] == "pc-b" for u in marks)      # 매번 다시 적는다
+    assert not [u for u in _updates(w) if u.get("pc") == ""] and w.ledger["state"] == "done"
+
+def test_batch_wait_runs_out_is_69(repo):
+    w = _batch_world(repo, wait=600)
+    rc, out = _go(w, repo, "batch", deadline=5400)
+    assert rc == 69 and 600 <= w.t <= 600 + pcrun.POLL_S and not _sent(w)
+    assert "PC-RUN 인프라 실패 — PC 자리 없음 — 10분 기다렸다, 빈 자리가 없다" in out
+    assert w.ledger["state"] == "failed" and w.ledger["pc"] == ""
+
+@pytest.mark.parametrize("wait", [0, None])                               # 끔, 이 칸을 모르는 옛 콘솔
+def test_batch_wait_zero_is_69_at_once(repo, wait):
+    w = _batch_world(repo, wait=wait)
+    rc, out = _go(w, repo, "batch", deadline=5400)
+    assert rc == 69 and w.t == 0 and "기다" not in out and not [u for u in _updates(w) if u.get("pc")]
+
+@pytest.mark.parametrize("why", ["down", "off", "unseen", "remote_off", "site"])
+def test_batch_no_pc_can_take_is_69_at_once(repo, monkeypatch, tmp_path, why):
+    w = _batch_world(repo, extra='env = { WD_HOME = "site:home" }\n' if why == "site" else "",
+                     board=[_pc("pc-b", takes=why in ("remote_off", "site"), codes=() if why in ("remote_off", "site") else (why,))])
+    if why == "remote_off":
+        (tmp_path / "off").write_text("")
+        monkeypatch.setattr(config, "PCRUN_OFF", str(tmp_path / "off"))
+    site = _env_site({"home": "/h", "pc-b": {"home": ""}})
+    rc, out = _go(w, repo, "batch", deadline=5400, site=site)
+    assert rc == 69 and w.t == 0 and "자리를 기다린다" not in out and not _sent(w)
+
+def test_batch_waits_for_the_pc_that_has_the_site_values(repo):
+    """값이 없는 PC 는 자리가 나도 못 간다 — 차례가 앞이어도 그 이름으로 기다리지 않는다."""
+    w = _batch_world(repo, extra='env = { WD_HOME = "site:home" }\n', board=[_pc("pc-b", rank=1), _pc("pc-c", rank=2)],
+                     runs=[_busy_with("pc-b"), _busy_with("pc-c", 8)])
+    _when(w, lambda: setattr(w, "runs", [_busy_with("pc-b")]) if w.t >= 30 else None)
+    assert _go(w, repo, "batch", deadline=5400, site=_env_site({"home": "/h", "pc-b": {"home": ""}}))[0] == 0
+    assert _sent(w) == ["pc-c"] and {u["pc"] for u in _updates(w) if u.get("state") == "queued"} == {"pc-c"}
+
+def test_batch_marks_the_picked_pc_then_the_first_in_order(repo):
+    for pick, want in (("pc-c", "pc-c"), ("", "pc-b")):
+        w = _batch_world(repo, board=[_pc("pc-c", rank=2), _pc("pc-b", rank=1)], runs=[_busy_with("pc-b"), _busy_with("pc-c", 8)], wait=30)
+        assert _go(w, repo, "batch", deadline=5400, pick=pick)[0] == 69
+        assert {u["pc"] for u in _updates(w) if u.get("state") == "queued"} == {want}
+
+@pytest.mark.parametrize("board,late", [([_pc("pc-b", takes=False, codes=("down",))], pcrun.DOWN_GRACE_S),
+                                        ([_pc("pc-b", takes=False, codes=("busy", "off"))], 0), ([], 0)])
+def test_batch_waiting_pc_goes_away_ends_early(repo, board, late):
+    w = _batch_world(repo)
+    _when(w, lambda: setattr(w, "board", board) if w.t >= 120 else None)
+    rc, out = _go(w, repo, "batch", deadline=5400)
+    assert rc == 69 and w.t == 120 + late and w.ledger["pc"] == "" and f"{(120 + late) // 60}분 기다렸다, 받는 PC 가 없다" in out
+
+@pytest.mark.parametrize("code", ["unseen", "busy", "down"])
+def test_batch_wait_rides_out_a_passing_state(repo, code):
+    """콘솔이 막 다시 떠 아직 안 쟀거나 지금 도는 시험이 과부하를 냈다 — 기다리던 PC 가 없어진 것이 아니다."""
+    w = _batch_world(repo)
+
+    def change():
+        w.board = [_pc("pc-b", takes=False, codes=(code,))] if 30 <= w.t < 90 else [_pc("pc-b")]
+        w.runs = [_busy_with()] if w.t < 90 else []
+    _when(w, change)
+    assert _go(w, repo, "batch", deadline=5400)[0] == 0 and w.t >= 90 and _sent(w) == ["pc-b"]
+
+def test_batch_starts_waiting_for_an_overloaded_pc(repo):
+    """부른 때 이미 과부하다 — 도는 시험이 낸 부하라 기다린다. 붐비는 날 바로 접으면 기다림이 쓸모없다."""
+    w = _batch_world(repo, board=[_pc("pc-b", takes=False, codes=("busy",))])
+
+    def change():
+        if w.t >= 300:
+            w.board, w.runs = [_pc("pc-b")], []
+    _when(w, change)
+    rc, out = _go(w, repo, "batch", deadline=5400)
+    assert rc == 0 and w.t >= 300 and _sent(w) == ["pc-b"], out
+
+def test_batch_wait_survives_console_down(repo):
+    w = _batch_world(repo)
+    real = w.api
+
+    def api(action, form):
+        if 20 <= w.t < 200:
+            raise pcrun.ApiDown("다시 뜨는 중")
+        if w.t >= 260:
+            w.runs = []
+        return real(action, form)
+    w.api = api
+    assert _go(w, repo, "batch", deadline=5400)[0] == 0 and w.t >= 260 and _sent(w) == ["pc-b"]
+    assert [u for u in _updates(w) if u.get("state") == "queued" and u["pc"] == "pc-b"]
+
+def test_batch_memory_refusal_waits_and_retries_after_run_ends(repo):
+    w = _batch_world(repo, board=[_pc("pc-b", slots=4)])
+    w.answers = {"pc-b": [MEM, {"ok": True, "state": "running"}]}
+    _when(w, lambda: setattr(w, "runs", []) if w.t >= 30 else None)
+    rc, out = _go(w, repo, "batch", deadline=5400)
+    assert rc == 0 and w.t < pcrun.TIGHT_RETRY_S and _sent(w) == ["pc-b"] * 2 and w.ledger["pc"] == "pc-b"
+
+def test_batch_refused_pc_is_tried_again_after_two_minutes_and_a_closed_one_is_not(repo):
+    w = _batch_world(repo, runs=[])
+    w.answers = {"pc-b": [{"ok": False, "code": "busy", "reason": "빈 자리가 없다"}, {"ok": False, "code": "closed", "reason": "닫힘"}]}
+    rc, out = _go(w, repo, "batch", deadline=5400)
+    assert rc == 69 and _sent(w) == ["pc-b"] * 2 and pcrun.TIGHT_RETRY_S <= w.t <= pcrun.TIGHT_RETRY_S + pcrun.POLL_S
+    assert "2분 기다렸다, pc-b busy, pc-b closed" in out
+
+def test_batch_wait_budget_is_one_for_the_whole_run(repo):
+    w = _batch_world(repo, runs=[], wait=600)
+    w.answers = {"pc-b": [MEM] * 20}
+    rc, out = _go(w, repo, "batch", deadline=5400)
+    assert rc == 69 and 600 <= w.t <= 600 + pcrun.POLL_S and out.count("자리를 기다린다") == 1
+
+def test_wait_does_not_eat_deadline(repo):
+    w = _batch_world(repo)
+    sent = _submits(w)
+    _when(w, lambda: setattr(w, "runs", []) if w.t >= 1000 else None)
+    assert _go(w, repo, "batch", deadline=5400)[0] == 0 and w.t >= 1000
+    assert [s["deadline_s"] for s in sent] == [5400]
+
+def test_time_spent_marking_the_wait_does_not_eat_deadline(repo):
+    """콘솔이 매달려 표지 한 번에 30초가 들어도 기다린 시간이다."""
+    w = _batch_world(repo)
+    sent, real = _submits(w), w.api
+
+    def api(action, form):
+        if form.get("state") == "queued":
+            w.t += 30
+        return real(action, form)
+    w.api = api
+    _when(w, lambda: setattr(w, "runs", []) if w.t >= 1000 else None)
+    assert _go(w, repo, "batch", deadline=5400)[0] == 0 and w.t >= 1000
+    assert [s["deadline_s"] for s in sent] == [5400]
+
+def test_later_session_does_not_jump_waiting_batch(repo):
+    row = {"id": 5, "pc": "pc-b", "state": "queued", "caller": "batch"}
+    b = [_pc("pc-b", rank=1), _pc("pc-c", rank=2)]
+
+    def names(priority, runs=(row,), **kw):
+        return [p["name"] for p in pcrun.candidates(b, list(runs), priority, **kw)]
+    assert names("session", lid=6) == names("batch", lid=6) == names("session") == ["pc-c"]
+    assert names("session", [{**row, "caller": "session"}], lid=6) == ["pc-b", "pc-c"]      # 배치만 막는다
+    assert names("session", [{**row, "pc": ""}], lid=6) == ["pc-b", "pc-c"]
+    w = World(b, [row])
+    w.lid = 6
+    assert _go(w, repo, "session")[0] == 0 and _sent(w) == ["pc-c"]
+
+def test_earlier_session_and_merge_are_not_blocked(repo):
+    row = {"id": 5, "pc": "pc-b", "state": "queued", "caller": "batch"}
+    b = [_pc("pc-b")]
+    assert pcrun.candidates(b, [row], "session", lid=4) == b and pcrun.candidates(b, [row], "merge", lid=6) == b
+    assert pcrun.candidates(b, [row], "merge") == b
+    assert pcrun.reserved([_pc("pc-b"), _pc("pc-c")], [row]) == set()      # 머지 몫 셈도 머지 행만 본다
+
+def test_a_waiting_batch_or_session_row_does_not_push_a_run_out(repo):
+    """메모리로 거절된 머지의 표지와 같은 꼴이다 — 비켜 주는 것은 머지 행에만이다."""
+    for caller in ("batch", "session"):
+        w = World([_pc("pc-b")], [{"id": 9, "pc": "pc-b", "state": "queued", "caller": caller}])
+        w.polls = {"pc-b": [{"state": "running"}] * 5 + [{"state": "done", "rc": 0}]}
+        assert _go(w, repo, "session")[0] == 0 and not [c for c in w.calls if c[0] == "ssh" and c[2] == "cancel"]
+
+def test_session_waiting_marks_the_pc_and_lets_go(repo):
+    w = World([_pc("pc-b")], [_busy_with()])
+    assert _go(w, repo, "session")[0] == 0
+    marks = [(u.get("state"), u["pc"]) for u in _updates(w) if "pc" in u]
+    assert marks[0] == ("queued", "pc-b") and marks[-2:] == [(None, ""), ("running", "")] and w.ledger["pc"] == ""
 
 def test_tower_default_true_keeps_the_tower_slot(repo):
     _tower_toml(repo, "tower = true\n")

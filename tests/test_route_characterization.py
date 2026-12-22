@@ -197,10 +197,13 @@ for _p in ("resv", "resv/"):
 # ── 이슈 #1180: 「이 이슈로 돌아가기」가 카드 속 전폭 단추에서 글 링크(`<p class="meta">`)로 — 오류 화면에
 # 첫 `<div class="card">` 가 없어져 표식이 제목만 남는다. 상태·형식은 그대로다 ──
 for _k, _t, _st in (("archive", "이슈", 400), ("archive/", "이슈", 400), ("attach-form", "이슈", 404),
-                    ("dep", "선행 지정", 400), ("dep/", "선행 지정", 400), ("owner", "이슈", 400),
-                    ("verdict", "이슈", 400), ("verdict/", "이슈", 400)):
+                    ("dep", "선행 지정", 400), ("dep/", "선행 지정", 400), ("owner", "이슈", 400)):
     ALLOW[f"POST /issues/{{id}}/{_k} [token]"] = (
         "#1180 — 돌아가기는 글 링크", {"status": _st, "ctype": "text/html", "marker": f"관제소 · {_t}"})
+
+# ── 이슈 #20619: 옛 「상태별」 목록의 쓰기 주소 셋 — 화면을 걷어 아무것도 바꾸지 않고 410 을 낸다(`oldissues.py`) ──
+for _k in ("/issues/merge-launch", "/issues/owner-propose-launch", "/issues/{id}/verdict", "/issues/{id}/verdict/"):
+    ALLOW[f"POST {_k} [token]"] = ("#20619 — 걷은 화면의 쓰기 주소는 410", {"status": 410, "ctype": "text/html"})
 
 
 # ── 경로 목록 ───────────────────────────────────────────────────────────────
@@ -517,24 +520,6 @@ def _fresh_project(conn):
     return key
 
 
-def _open_unowned_issue():
-    conn = tracker.connect()
-    try:
-        assert tracker.create(conn, "골든 미정 이슈", state="open", size="S")
-    finally:
-        conn.close()
-
-
-# 케이스 직전에 세우는 전제 — 앞 케이스의 **부작용**에 기대던 칸을 끊는다.
-# owner-propose-launch 는 "미정 open 이슈" 가 있어야 302 인데, 골든을 뜰 때는
-# 그 이슈를 `/issues/<id>/decided/` 가 handle_update 로 새며 우연히 만들어 줬다
-# (발견 5 결함 그 자체). 결함을 고치자 무관한 이 칸이 200 으로 섰다 — 골든은
-# 그대로 두고 전제를 여기서 명시한다(옛 코드로도 결과는 같은 302 다).
-PRECONDITIONS = {
-    "POST /issues/owner-propose-launch [token]": _open_unowned_issue,
-}
-
-
 def replay(lc, seed_id, case_list=None):
     """전 케이스(`case_list`, 기본은 이 파일의 `cases()`)를 찔러 {키: 기록} 을 낸다."""
     css = sorted(n for n in ui._ASSETS if n.endswith(".css"))
@@ -555,8 +540,6 @@ def replay(lc, seed_id, case_list=None):
                 conn.close()
         path = (tmpl.replace("{id}", str(iid)).replace("{pk}", pk)
                 .replace("{css}", css[0] if css else "none.css"))
-        if key in PRECONDITIONS:
-            PRECONDITIONS[key]()
         headers, body = _request_parts(method, path, mode)
         status, rh, text = lc.request(method, path, headers, body)
         out[key] = _record(status, rh, text, ids, keys)

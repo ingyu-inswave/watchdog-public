@@ -17,6 +17,7 @@ import datetime
 
 import pytest
 
+import delegate_model
 import tracker
 
 
@@ -41,16 +42,6 @@ def _force_archive(conn, iid, until):
     """검증을 건너뛰고 칸에 직접 박는다 — 경계(오늘·과거)는 `archive()` 가
     정당하게 거절하므로 '이미 돌아온 행'을 만들 다른 길이 없다."""
     conn.execute("UPDATE issue SET archived_until=? WHERE id=?", (until, iid))
-    conn.commit()
-
-
-def _age(conn, iid, days):
-    """created·updated 를 days 일 전으로 민다 — 멈춤 시계를 재려면 필요하다.
-    `tracker.create` 는 늘 `_now()` 를 박아 과거를 만들 수 없다."""
-    at = (datetime.datetime.fromisoformat(tracker._now()[:19])
-          - datetime.timedelta(days=days)).isoformat(timespec="seconds")
-    conn.execute("UPDATE issue SET created=?, updated=? WHERE id=?",
-                 (at, at, iid))
     conn.commit()
 
 
@@ -158,12 +149,13 @@ def test_archived_issue_is_not_in_the_launch_queue(conn):
     assert iid not in [r["id"] for r in tracker.launch_queue(conn, limit=5)]
 
 
-def test_hidden_from_hint_count(conn):
+def test_hidden_from_delegate_population(conn):
+    """보관 중이면 맡길 거리(분류를 기다리는 자리)에도 안 선다."""
     iid = _mk(conn, title="제안만 붙음")
     assert tracker.set_owner_hint(conn, iid, "claude") is None
-    assert tracker.hint_count(conn) == 1
+    assert iid in [r["id"] for r in delegate_model.population(conn)]
     tracker.archive(conn, iid, _day(30))
-    assert tracker.hint_count(conn) == 0
+    assert iid not in [r["id"] for r in delegate_model.population(conn)]
 
 
 def test_hidden_from_plan_queue_and_not_moved_to_off(conn):
@@ -269,65 +261,6 @@ def test_column_survives_expiry_so_return_is_derivable(conn):
     assert tracker.get(conn, iid)["archived_until"] == _day(-3)
 
 
-# ── 7. 멈춤 시계 — 보관이 「안 함」으로 굳지 않는다 ──────────────────────
-
-def test_returning_today_has_zero_idle_and_no_drop(conn):
-    """어떤 보관 기간도 `IDLE_DROP_DAYS` 보다 길다. 이 축이 없으면 보관에서
-    **돌아오는 모든 이슈**가 돌아오는 그 순간 「안 함」으로 미리 찍힌다 —
-    사용자가 거절한 '아카이브 = 느린 안 함' 그 자체다."""
-    iid = _mk(conn, title="돌아온 것")
-    _age(conn, iid, 30)
-    _force_archive(conn, iid, tracker.today_str())
-    idle = tracker.idle_days_map(conn, [iid])[iid]
-    assert idle == 0, idle
-    row = conn.execute("SELECT * FROM issue WHERE id=?", (iid,)).fetchone()
-    assert tracker.verdict_preselect(row, idle) != "drop"
-
-
-def test_untouched_old_issue_still_drops(conn):
-    """음성 대조군 — 축이 생겼다고 「안 함」 자체가 멎으면 안 된다."""
-    iid = _mk(conn, title="그냥 오래된 것")
-    _age(conn, iid, 30)
-    idle = tracker.idle_days_map(conn, [iid])[iid]
-    assert idle >= tracker.IDLE_DROP_DAYS
-    row = conn.execute("SELECT * FROM issue WHERE id=?", (iid,)).fetchone()
-    assert tracker.verdict_preselect(row, idle) == "drop"
-
-
-def test_clock_restarts_at_return_not_at_archive(conn):
-    """돌아온 뒤로 문턱을 넘도록 방치하면 다시 「안 함」이다 — 보관이
-    「안 함」을 영구히 막는 면죄부가 아니라 시계를 되감을 뿐임을 잰다."""
-    iid = _mk(conn, title="돌아왔지만 또 방치")
-    _age(conn, iid, 60)
-    _force_archive(conn, iid, _day(-(tracker.IDLE_DROP_DAYS + 1)))
-    idle = tracker.idle_days_map(conn, [iid])[iid]
-    assert idle == tracker.IDLE_DROP_DAYS + 1, idle
-    row = conn.execute("SELECT * FROM issue WHERE id=?", (iid,)).fetchone()
-    assert tracker.verdict_preselect(row, idle) == "drop"
-
-
-def test_future_archive_does_not_freshen_the_clock(conn):
-    """아직 안 돌아온 행의 미래 날짜는 축에 안 든다 — 들면 보관하는 것만으로
-    멈춤이 0 이 되어, 돌아온 뒤에도 문턱이 한참 뒤로 밀린다.
-
-    칸을 직접 박는 이유는 `archive()` 가 로그를 한 줄 남기기 때문이다 — 그
-    줄은 **사람이 방금 손댄 사실**이라 로그 축이 정당하게 멈춤을 0 으로
-    만든다. 그러면 이 축만 따로 잴 수 없다."""
-    iid = _mk(conn, title="보관 중")
-    _age(conn, iid, 30)
-    _force_archive(conn, iid, _day(30))
-    assert tracker.idle_days_map(conn, [iid])[iid] == 30
-
-
-def test_archive_log_is_normal_human_activity(conn):
-    """보관 로그는 사람이 남긴 줄이라 `IDLE_BLIND_PREFIX` 에 안 들어간다."""
-    iid = _mk(conn, title="보관분")
-    tracker.archive(conn, iid, _day(30))
-    for p in tracker.IDLE_BLIND_PREFIX:
-        assert not any(r["text"].startswith(p)
-                       for r in tracker.logs(conn, iid))
-
-
 # ── 8. 보통의 편집이 보관을 풀지 않는다(비대칭) ─────────────────────────
 
 def test_update_inside_the_window_keeps_the_archive(conn):
@@ -357,10 +290,9 @@ def test_rejected_update_does_not_clear_the_column(conn):
     assert tracker.get(conn, iid)["archived_until"] == _day(-3)
 
 
-def test_returned_issue_is_counted_again_by_hint_count(conn):
-    """분류 대기 카드도 돌아오는 날 되살아난다 — 가리는 절과 되돌아오는 절이
-    같은 경계(`<= 오늘`)를 쓰는지 카운트 쪽에서도 한 번 잰다."""
+def test_returned_issue_is_back_in_delegate_population(conn):
+    """돌아오는 날 되살아난다 — 가리는 절과 되돌아오는 절이 같은 경계(`<= 오늘`)를 쓰는지 잰다."""
     iid = _mk(conn, title="돌아온 미분류")
     assert tracker.set_owner_hint(conn, iid, "claude") is None
     _force_archive(conn, iid, tracker.today_str())
-    assert tracker.hint_count(conn) == 1
+    assert iid in [r["id"] for r in delegate_model.population(conn)]

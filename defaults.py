@@ -54,6 +54,7 @@ GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`
           ("search", "검색 창에 싣기"),   # 독자는 `findlist.enabled`(이슈 #20485 6-1)
           ("view", "보기"),
           ("launch", "세션 발사 기본값"),
+          ("driver", "구동기"),          # 구동기가 하나이고 공장값이면 카드를 감춘다(`driver.visible`, 이슈 #20632)
           ("chat", "대화"),             # 이슈 없이 여는 대화 `/talk`(이슈 #20544)
           ("secretary", "조수"),        # 낮 교체 둘 — 독자는 `secretary.swap_pass`(이슈 #20568 판 2)
           ("image", "첨부 그림"),        # 줄인 사본의 상한 — 독자는 `imgcap.cap`(이슈 #20568 판 3)
@@ -206,6 +207,8 @@ UPDATE_EVERY_RANGE = range(10, 1441)
 # 바쁜 PC 로 볼 부하(이슈 #20545) — 코어당 %. 0 은 끔. 위 끝은 과부하 문턱(`pcs.LOAD15_PER_CORE_MAX` 1.5)이다 — 그 위는 어차피 안 받는다.
 PC_BUSY_LOAD_CHOICES = (0, 20, 30, 50, 75, 100)
 PC_BUSY_LOAD_RANGE = range(0, 151)
+PC_BATCH_WAIT_CHOICES = (0, 10, 20, 30, 45)      # 배치 게이트가 PC 자리를 기다리는 분(이슈 #20631) — 0 은 안 기다림
+PC_BATCH_WAIT_RANGE = range(0, 46)
 # 저절로 보내기까지의 분(이슈 #20442). 1분 밑은 안 된다 — 메모 상자의 「쓰는 중」 신호가 20초마다라, 그보다 짧으면 쓰는 사이에 간다.
 MARK_QUIET_RANGE = range(1, 61)
 # 임시 폴더 정리(이슈 #20354) — 지우는 나이와 급한 기준. 아래 끝이 1 인 까닭은 0 이면 방금 만든 것도 지워서다.
@@ -311,6 +314,19 @@ SPECS = (
          "목록 행을 두 번 누르거나 Enter 로 열 때. 「이슈 창」은 목록 오른쪽에 얹고, 「따로 창」은 브라우저 창 하나를 다시 쓴다. "
          "둘 다 j·k 로 다음 이슈로 넘긴다. 「탭으로」 창에서는 지금처럼 탭으로 연다",
          "select", (("pane", "이슈 창"), ("window", "따로 창"), ("page", "화면째 (지금)")), "pane", None, "person"),
+    # 이슈 목록 짜임(이슈 #20619) — 독자는 `flow_view.layout_of`(→ `render_list(layout=)`·부제·도구 줄의 짜임 단추)
+    Spec("issues.layout", "ui", "이슈 목록 짜임",
+         "이슈 목록 작업 탭의 칸을 어떻게 짤지. 화면의 짜임 단추와 같은 값이다",
+         "select", (("state", "상태마다 칸"), ("under", "막는 이슈 밑에"), ("pins", "고정 칸 따로")), "state", None, "person"),
+    # 독자는 `flow.wait_prefs` → `nextcard`
+    Spec("issues.next_at", "ui", "다음 처리 카드 자리",
+         "「다음 처리」 카드를 대기 칸 앞에 둘지 맨 위 한 줄로 둘지",
+         "select", (("wait", "대기 칸 앞"), ("top", "맨 위 한 줄")), "wait", None, "person"),
+    # 독자는 `timeline.log_fold`(→ `timeline.units`, 이슈 #20621 결정 8). 접는 머리표 목록은 코드 상수 `timeline.CLEANUP_TAGS`
+    Spec("issues.log_fold", "ui", "이슈 기록 — 뒷정리 줄",
+         "워크트리 정리, push, 배포, 회차 시작 같은 뒷정리 줄을 이슈 기록에서 바로 앞 줄 밑에 접을지. "
+         "「모두 펴기」면 제 시각에 따로 서고 처음에 펴는 줄 수에도 든다. 실패·되돌림 줄은 접지 않는다",
+         "select", (("fold", "접기"), ("open", "모두 펴기")), "fold", None, "person"),
     # 새 이슈 창(이슈 #20485 판 2 3-1) — 독자는 `newissue.frag`(→ 폼 `data-ni-primary`·`data-ni-after`·보던 화면 체크) → `web/newissue.js`
     Spec("newissue.primary", "ui", "새 이슈 창 — 채운 단추",
          "새 이슈 창에서 채운 단추와 Ctrl+Enter 가 무엇을 할지. 담기만이면 세션은 이슈에서 따로 띄운다",
@@ -337,6 +353,24 @@ SPECS = (
     Spec("repo.pick_advance", "ui", "고르면 다음 이슈로",
          "「안 정함」 정리 칸의 고르는 판에서 저장소를 고르면 같은 판에 다음 이슈가 바로 들어온다. 끄면 고른 뒤 판이 닫힌다",
          "bool", (), "1", _is_one, "person"),
+    # ---- 여기서 묻기(이슈 #20628) ----
+    # 독자는 덮개 스크립트 — 끄면 단추만 안 뜨고 키와 머리 단추로는 묻는다
+    Spec("here.chip", "ui", "여기서 묻기 — 글을 고르면 묻기 단추",
+         "코드·문서·대화 화면에서 글을 고르면 그 옆에 묻기 단추를 띄운다",
+         "select", (("on", "띄운다"), ("off", "안 띄운다")), "on", None, "person"),
+    Spec("here.model", "ui", "여기서 묻기 — 답하는 모델",
+         "물음에 답하는 모델. 일하는 세션과 따로 부른다",
+         "select", (("haiku", "haiku"), ("sonnet", "sonnet"), ("opus", "opus")), "sonnet", None, "person"),
+    Spec("here.scope", "ui", "여기서 묻기 — 함께 읽는 글",
+         "답할 때 읽던 글을 얼마나 함께 보낼지",
+         "select", (("all", "글 전체"), ("near", "고른 글 둘레만")), "all", None, "person"),
+    Spec("here.web", "ui", "여기서 묻기 — 웹에서 찾아보기",
+         "답 아래에 웹에서 찾아보는 단추를 둘지. 나가는 것은 확인한 검색어뿐이다",
+         "select", (("click", "누를 때만"), ("off", "단추 없음")), "click", None, "person"),
+    # 독자는 `herask_db.sweep`
+    Spec("here.keep", "ui", "여기서 묻기 — 물은 것 두는 날",
+         "이 날이 지난 물음과 답은 그 기록 파일과 함께 지운다. 마지막으로 이어 물은 때부터 센다",
+         "select", (("7", "7일"), ("30", "30일"), ("90", "90일")), "30", None, "person"),
     # ---- 보기(이슈 #20317) ---- 독자는 `view.state` — 문서 뿌리 값과 머리 인라인(`view.root_attrs`·`view.boot_script`)
     # 이름·설명은 시안 설정 화면 「보기」 카드 글 그대로다(`specs/2026-12-11-global-view-mockups/work/gen.py` `settings_main`)
     Spec("view.fz_desk", "view", "글자 크기 — 데스크톱",
@@ -363,6 +397,11 @@ SPECS = (
          "select", (("inbox", "알림함에만"), ("phone", "폰으로도 보낸다")), "inbox", None, "person"),
     # 폰 하단 켜진 탭을 다시 누를 때(이슈 #20564) — 독자는 `phoneslot.warm` → `ui.set_nav_retap` 캐시 → `ui._team_nav` 의 `data-retap`.
     # 폰이 읽는 값이라 데스크톱은 보지 않는다. 결정 20564.18
+    # 폰 하단 「검색」 칸(이슈 #20619) — 독자는 `phoneslot.warm` → `ui.set_nav_find` 캐시 → `ui._team_nav` 의 `data-find` → web/findpress.js
+    Spec("nav.find", "ui", "하단 검색 칸을 누르면",
+         "폰에서 하단 「검색」 칸을 누를 때. 화면 필터 먼저는 이 화면의 필터에 커서를 주고 한 번 더 누르면 통합 검색이다. "
+         "필터가 없는 화면은 바로 통합 검색이다",
+         "select", (("screen", "화면 필터 먼저"), ("all", "바로 통합 검색")), "screen", None, "person"),
     Spec("nav.retap", "ui", "켜진 하단 탭을 다시 누르면",
          "폰에서 켜진 하단 탭을 다시 누를 때. 목록을 내린 동안에는 어느 쪽이든 맨 위로 간다",
          "select", (("view", "화면 안 보기 바꾸기"), ("top", "맨 위로만")), "view", None, "person"),
@@ -452,7 +491,7 @@ SPECS = (
     # 승인 대기열(이슈 #914) — 옛 「하루 한 번 2건」 자동 발사를 대신한다. 독자는 `issues.launch_ready_now`.
     Spec("launch.queue_cap", "launch", "자동 발사 동시 상한",
          "승인된 이슈(담당 클로드·칩 바로가능)를 살아 있는 세션이 이 수에 닿을 때까지 10분 "
-         "tick 마다 위 「모델」·「effort」 값으로 띄운다. 0 이면 자동 발사를 끈다(판정 칸·이슈 정리자 승인도 대기열에만 선다). 처리량 단계가 이 값을 기준으로 늘이고 줄인다",
+         "tick 마다 위 「모델」·「effort」 값으로 띄운다. 0 이면 자동 발사를 끈다(담당을 클로드로 정한 이슈와 이슈 정리자 승인도 대기열에만 선다). 처리량 단계가 이 값을 기준으로 늘이고 줄인다",
          "int", tuple((n, "0 (끔)" if n == 0 else f"{n}개") for n in QUEUE_CAP_CHOICES),
          3, QUEUE_CAP_RANGE),
     # 처리량 단계(이슈 #20511 판 2, 설계 3·5절) — 독자는 `pace.level`·`pace.tick`·`pace.choose`. 공장값 auto 는 「공장값 = 오늘 동작」의
@@ -460,7 +499,7 @@ SPECS = (
     Spec("launch.pace", "launch", "처리량 단계",
          "위 두 동시 상한을 이 단계로 늘이고 줄인다 — 멈춤 0, 보통 그대로, 낮음과 높음은 아래 칸에서 정한 수(안 정하면 낮음 절반, 높음 두 배에 6까지). 자동이면 10분마다 계정 "
          "사용 속도를 보고 빠듯하면 낮음, 넉넉하면 높음으로 오르내린다(올릴 때는 앞 변경에서 30분 뒤). 손으로 고르면 「자동」을 고를 "
-         "때까지 그대로다. 판정 칸 「클로드」와 조수가 부탁받아 바로 띄운 일은 기준값 밑으로 내려가지 않고(높음은 받는다), "
+         "때까지 그대로다. 조수가 부탁받아 바로 띄운 일은 기준값 밑으로 내려가지 않고(높음은 받는다), "
          "사람이 누른 띄우기는 이 단계를 타지 않는다",
          "select", (("auto", "자동 — 여유를 보고 오르내린다"), ("stop", "멈춤"), ("low", "낮음"), ("mid", "보통"), ("high", "높음")),
          "auto", None, "person"),
@@ -521,6 +560,13 @@ SPECS = (
     Spec("launch.limit_wake_batch", "launch", "한도로 선 배치 세션",
          "배치가 띄운 세션도 깨울까. 잡이 빼 달라고 한 세션(EdgeSquare push 처럼 사람이 미루는 것)은 어느 쪽이든 깨우지 않는다",
          "select", (("1", "깨운다"), ("0", "깨우지 않는다")), "1", None),
+    # ---- 구동기(이슈 #20632) ---- 독자는 `driver.enabled`·`driver.pick`·`driver.visible`.
+    Spec("driver.on", "driver", "쓸 구동기",
+         "세션을 실제로 돌리는 프로그램. API 만 고르면 새 세션이 모두 API 모델로 뜬다. 이미 뜬 세션은 바뀌지 않는다",
+         "select", (("claude", "Claude 만"), ("api", "API 만"), ("both", "둘 다")), "claude", None),
+    Spec("driver.default", "driver", "새 세션의 기본 구동기",
+         "「둘 다」일 때만 쓴다. 하나만 켰으면 켠 것을 쓴다",
+         "select", (("claude", "Claude"), ("api", "API")), "claude", None),
     # ---- 대화(이슈 #20544) ---- 독자는 `plainchat`. 권한 모드와 컨텍스트 상한은 위 「세션 발사 기본값」을 그대로 잇는다.
     # 「0」도 참인 글이다 — 켬·끔 둘은 `plainchat.promote_hint`·`answer_push` 로 읽는다.
     Spec("chat.start_dir", "chat", "새 대화의 폴더",
@@ -750,6 +796,10 @@ SPECS = (
          "게이트를 PC 로 보내는 저장소의 머지 요청이 큐에 있으면, 이 머신에서도 돌 수 있는 실행(전체 시험 등)은 다른 PC "
          "한 대를 비워 둔 채로만 보낸다. 받는 다른 PC 가 한 대면 보내지 않는다. 이미 다른 PC 에서 도는 것은 게이트가 메모리가 모자라 못 들어올 때 멈추고 이 머신에서 처음부터 다시 돈다",
          "bool", (), "1", _is_one),
+    Spec("pc.batch_wait", "pcpick", "배치 게이트가 PC 자리를 기다리는 시간",
+         "배치 push 의 게이트처럼 이 머신에서 못 도는 배치 실행은, 받는 PC 에 자리나 메모리가 없으면 이만큼 기다렸다가 간다. 그동안 나중에 온 세션 시험은 "
+         "그 PC 로 가지 않고, 머지 게이트는 그대로 먼저 간다. 시간을 넘기거나 받는 PC 가 하나도 없으면 물러나고, 부른 쪽이 이 머신에서 돌린다",
+         "int", tuple((n, "안 기다림" if n == 0 else f"{n}분") for n in PC_BATCH_WAIT_CHOICES), 30, PC_BATCH_WAIT_RANGE),
     # ---- 다른 PC 의 성능(이슈 #20559, 시안 판단 33) ---- 독자는 `perf_view.answer`. 재는 간격은 설정이 아니다(`pcs.FAST_S` 줄의 까닭).
     Spec("pc.procs", "pcperf", "다른 PC 의 프로세스",
          "성능 탭에서 다른 PC 를 고르면 그 PC 의 프로세스를 이 머신과 같은 표로 본다. 명령줄에서 비밀값 꼴인 글은 이 머신과 같은 규칙으로 가린다. "
@@ -783,6 +833,12 @@ SPECS = (
          "답 초안 세션이 쓰는 모델",
          "select", (("sonnet", "sonnet"), ("opus", "opus")), "sonnet", None, "person"),
 )
+
+# Claude 를 안 쓰는 관제소(`driver.uses_claude`)에서 설정 화면이 감춘 줄로 그리고 찾기에서 빼는 칸(이슈 #20632)
+CLAUDE_KEYS = frozenset((
+    "launch.acct_floor", "launch.limit_wake", "launch.limit_wake_batch", "launch.pace_room", "launch.model",
+    "launch.next_model", "launch.resume_model", "launch.spawn_model", "chat.model", "ask.draft_model",
+    *(s.key for s in SPECS if s.key.startswith("subagent.model_"))))
 
 _BY_KEY = {s.key: s for s in SPECS}
 assert len(_BY_KEY) == len(SPECS), "설정 키 중복"

@@ -1,6 +1,6 @@
 """대화 때의 결정은 어느 길로도 팀에 안 간다(이슈 #20544 판 1 Task 12 수리 1).
 
-올리기가 아닌 길 — 후속 이슈로 넘긴 결정 — 을 잰다. 자식이 팀 이슈이거나 곧 올라갈 이슈면 닫기와 끌어 옮기기가 먼저 말하고,
+올리기가 아닌 길 — 후속 이슈로 넘긴 결정 — 을 잰다. 자식이 팀 이슈이거나 곧 올라갈 이슈면 닫기가 먼저 말하고,
 개인 자식에게 넘긴 것은 그 자식을 올릴 때 빠진다."""
 import datetime as dt
 import json
@@ -101,22 +101,6 @@ def test_child_waiting_to_go_up_counts_as_team(team):  # noqa: F811
     assert issues.handle_close_api(iid, "끝", no_report="시험", end="완료")[0] == 409
     assert issues._carry_decisions(c, iid, kid, tracker.unanswered_decisions(c, iid)) == 0    # 문턱을 안 지난 부름도
     assert tracker.get_decision(c, did)["state"] == "open" and not tracker.unanswered_decisions(c, kid)
-
-
-def test_drag_to_done_asks_before_dropping_it(team):  # noqa: F811
-    c = team.conn
-    iid = _chat(c)
-    old = _ask(c, iid)
-    _ready(c, iid)
-    new = _ask(c, iid, "새글자", AFTER)
-    kid = _followup(c, iid)
-    code, text = issues._bucket_gate(c, iid, "done", False)
-    assert code == 409 and text.startswith("confirm:") and "팀" in text
-    code, plan = issues._bucket_gate(c, iid, "done", True)
-    assert code == 200 and issues._bucket_commit(c, iid, plan)[0] == 200
-    assert tracker.get_decision(c, old)["state"] == "dropped" and tracker.get_decision(c, new)["state"] == "carried"
-    assert [d["title"] for d in tracker.unanswered_decisions(c, kid)] == ["물음새글자"]
-    assert _unsent(c, team.sent)
 
 
 def test_followup_form_refuses_before_making_the_child(team):  # noqa: F811

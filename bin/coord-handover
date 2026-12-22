@@ -37,16 +37,20 @@ import urllib.error
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from claude_run import EFFORT_LEVELS, MODELS  # noqa: E402
+import driver  # noqa: E402
 from config import cli_request, cli_token  # noqa: E402
 
 # 허용값은 관제소와 같은 목록이다 — 관제소는 목록 밖 값을 말없이 물려받기로 떨어뜨리므로 여기서 거절한다.
-ALLOWED = {"--model": MODELS, "--effort": EFFORT_LEVELS}
-USAGE = (f"usage: coord-handover [--model {'|'.join(MODELS)}] "
-         f"[--effort {'|'.join(EFFORT_LEVELS)}]")
+ALLOWED = {"--model": driver.model_ok, "--effort": driver.effort_ok}
 # 관제소는 조정자 잠금(`coord._LOCK` — 다른 호출의 이어 깨우기 ~20초)을 기다린 뒤 원격에 새 세대를 띄우고
 # 답한다(`coord.CALL_VIA_CONSOLE_TIMEOUT_S` 와 같은 이유).
 TIMEOUT_SEC = 90
+
+
+def usage():
+    """틀린 인자를 받았을 때만 만든다 — 목록을 내려면 구동기 플러그인을 살펴야 한다."""
+    return (f"usage: coord-handover [--model {'|'.join(driver.model_names())}] "
+            f"[--effort {'|'.join(driver.effort_names())}]")
 
 
 def parse_args(argv):
@@ -54,7 +58,7 @@ def parse_args(argv):
     옵션, 허용값 밖 값, 같은 옵션 두 번."""
     args, out = argv[1:], {"model": "", "effort": ""}
     while args:
-        if len(args) < 2 or args[0] not in ALLOWED or args[1] not in ALLOWED[args[0]]:
+        if len(args) < 2 or args[0] not in ALLOWED or not ALLOWED[args[0]](args[1]):
             return None
         key = args[0][2:]
         if out[key]:
@@ -72,7 +76,7 @@ def cannot_ask(why):
 def main(argv):
     query = parse_args(argv)
     if query is None:
-        return cannot_ask(USAGE)
+        return cannot_ask(usage())
     token, base = cli_token()
     if not token:
         return cannot_ask("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")

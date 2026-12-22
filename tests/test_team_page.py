@@ -304,31 +304,6 @@ def test_issues_head_line_on_both_views(conn):
     assert "팀 서버 — 맞춤 14:02" in listed
 
 
-def test_list_team_filter(conn):
-    own = _personal(conn)
-    with LiveConsole() as c:
-        _code, mine = c.get("/issues?team=mine")
-        _code, none = c.get("/issues?team=none")
-        _code, others = c.get("/issues?team=others")
-        _code, plain_list = c.get("/issues?view=list")
-    assert f"팀 일 {MINE}" in mine and f"팀 일 {BOB}" not in mine and "개인 일" not in mine
-    assert f"팀 일 {NOBODY}" in none and f"팀 일 {MINE}" not in none
-    assert f"팀 일 {BOB}" in others and f"팀 일 {CAROL}" in others and f"팀 일 {MINE}" not in others
-    assert f"팀 일 {NOBODY}" not in others and "개인 일" not in others
-    assert "개인 일" in plain_list and own
-    assert "team=mine" in plain_list and "내 담당" in plain_list and "남의 담당" in plain_list
-
-
-def test_list_team_filter_does_not_fold_to_others_tail(conn):
-    """「팀」 거르기는 사슬을 접지 않는다(최종 리뷰 Q4b) — 접으면 대표 행이 사슬의 말단(남의 담당 후속)이라 「내 담당」에 남의
-    행이 뜬다. 「요건」 거르기와 같은 이유다."""
-    team_fixture.team_issue(conn, 160, title="내가 끝낸 일", size="S", assignee="alice", state="done")
-    team_fixture.team_issue(conn, 161, title="남의 후속 일", size="S", assignee="bob", parent_id=160)
-    with LiveConsole() as c:
-        _code, mine = c.get("/issues?team=mine")
-    assert f"팀 일 {MINE}" in mine and "남의 후속 일" not in mine
-
-
 # ── 이슈 상세 ─────────────────────────────────────────────────────────
 
 def test_detail_marks(conn):

@@ -105,6 +105,7 @@ CACHE_DIR = os.path.join(_WD_HOME, "spk-cache")
 AUDIO_TMP, TEXT_TMP = ".audio.tmp", ".text.tmp"     # inbox 에 다 쓴 뒤 이름을 바꾸는 임시 파일
 DONE_STATUS = "완료"
 TEXT_MAX = 2 * 1024 * 1024      # 콘솔이 받는 글의 상한(`meetings.UPLOAD_MAX_BYTES`)
+PROBE_BYTES = 64 * 1024         # 전사 전에 정말 적어 보는 크기 — 긴 회의의 전사가 이 안팎이다
 # 녹음기·통화 녹음이 파일명에 박는 자동 생성 시각. 앞뒤 숫자 경계(lookaround)가
 # 없으면 전화번호 꼬리를 시각으로 오인한다 — 예(번호는 가짜) `통화 녹음 01000000000_260528_100622`
 # 는 경계 없이는 `000000_260528` 을 집어 남은 `_100622` 를 '사용자 접미사'로 착각한다.
@@ -662,8 +663,30 @@ def _same_recording(name, rec_dir, texts, meetings):
     return [(mid, *meetings.get(mid, (False, None))) for mid in sorted(mids)]
 
 
-def plan_phone_prune(listing, index, meetings, texts, seen, now, days=None, unpaired=False):
-    """지울 폰 ✅ 원본 [(파일명, 폴더, 사유)] — 판정만. listing 은 folder_listing 의 [(이름, mtime, 폴더)], texts 는 `_text_rows`.
+def _file_stems(name):
+    """폰의 파일 이름을 앱 녹음의 이름과 견줄 열쇠들 — 앱 녹음의 이름은 ✅ 없이 왔을 수 있고 긴 것은 잘려 있다(`apprec._clean_name`)."""
+    plain = name.replace(" " + identify.PULL_MARK, "")
+    return {identify._stem(n) for n in (name, apprec._clean_name(name), apprec._clean_name(plain))}
+
+
+def _receiving(name, rec_dir, recs):
+    """폰 앱이 같은 녹음을 받는 중인가 — 그 파일을 앱이 읽어 보내는 중이라 지우면 안 된다. 이름 속 시각과 크기로 찾고, 시각이 없는
+    녹음(이름을 바꾼 것, 공유받은 것)은 파일 이름과 크기로 찾는다. 크기를 모르면 같은 녹음으로 친다(지우기는 못 되돌린다)."""
+    at, stems = apprec.at_of(name), _file_stems(name)
+    sizes = [r["size"] for r in recs if r["state"] == "receiving"
+             and (r["at"] == at if apprec.rec_key(r["src"], r["at"]) else identify._stem(r["name"]) in stems)]
+    if not sizes:
+        return False
+    try:
+        size = os.path.getsize(os.path.join(rec_dir, name))
+    except OSError:
+        return True
+    return None in sizes or apprec.same_size(size, sizes)
+
+
+def plan_phone_prune(listing, index, meetings, texts, seen, now, days=None, unpaired=False, recs=()):
+    """지울 폰 ✅ 원본 [(파일명, 폴더, 사유)] — 판정만. listing 은 folder_listing 의 [(이름, mtime, 폴더)], texts 는 `_text_rows`,
+    recs 는 앱 녹음 목록(받는 중인 녹음과 같은 원본은 남긴다).
     짝 없는 ✅ 파일은 unpaired=True 일 때만 판정한다(기본 False — plan_local_prune 과 같은 이유)."""
     days = RETENTION_DAYS if days is None else days
     if days <= 0 or index is None or not identify.PULL_MARK:
@@ -671,6 +694,8 @@ def plan_phone_prune(listing, index, meetings, texts, seen, now, days=None, unpa
     out = []
     for name, mtime, rec_dir in listing:
         if identify.PULL_MARK not in name or not name.lower().endswith(identify.AUDIO_EXTS):
+            continue
+        if _receiving(name, rec_dir, recs):
             continue
         stem = identify._stem(name)
         rows = index.get(stem)
@@ -731,8 +756,11 @@ def prune_folder(listing, now=None):
     if index is None:
         return 0
     n = 0
-    for name, rec_dir, reason in plan_phone_prune(listing, index, meetings, _text_rows(_app_recs()), seen, now,
-                                                  unpaired=unpaired):
+    recs = _app_recs_all(now)
+    if recs is None:
+        return 0
+    for name, rec_dir, reason in plan_phone_prune(listing, index, meetings, _text_rows(recs), seen, now,
+                                                  unpaired=unpaired, recs=recs):
         try:
             os.remove(os.path.join(rec_dir, name))
         except OSError as e:
@@ -748,6 +776,17 @@ def prune_folder(listing, now=None):
 # 상태는 `apprec` 의 `rec.json` 이 든다: queued → text(시도 수를 먼저 올린다) → 콘솔이 글을 만들며 done.
 # 어디서 죽어도 다음 주기가 잇는다 — `text` 로 남은 것은 다시 집고, 전사는 inbox 의 `.txt` 가 들고 있고,
 # `done` 을 적은 뒤에 죽은 것은 `tidy_app` 이 마저 치운다.
+
+
+def _app_recs_all(now):
+    """지우는 쪽이 읽는 앱 녹음 — 다 못 읽었으면 None 이다. 못 읽은 것을 「받는 중인 것이 없다」로 치면 보내는 중인 원본을 지운다."""
+    try:
+        recs, unread = apprec.all_recs(deleted=True), apprec.unread(now)
+    except OSError:
+        unread = True
+    _log_on_change("prune:app-recs", "unreadable" if unread else "ok",
+                   "폰 보존 정리 건너뜀 — 앱 녹음을 다 못 읽었다" if unread else "폰 보존 정리 — 앱 녹음을 다시 읽는다")
+    return None if unread else recs
 
 
 def _app_recs():
@@ -845,6 +884,20 @@ def _app_fail(rid, name, tries):
         _notify(f"폰에서 받은 녹음을 {apprec.TRY_MAX}번 해도 글로 못 옮겼다: {identify._stem(name)} — 로그 확인")
 
 
+def _probe_text_room():
+    """전사를 적을 수 있나를 작은 파일을 정말 적어 봐서 안다(못 적으면 OSError). 할당량(`EDQUOT`)은 남은 자리에 안 보인다.
+    압축·지연 할당이 가리지 않게 난수를 적고 디스크까지 내린다. 어떻게 지든 적던 파일은 치운다."""
+    tmp = os.path.join(INBOX_DIR, TEXT_TMP)
+    try:
+        with open(tmp, "wb") as f:
+            f.write(os.urandom(PROBE_BYTES))
+            f.flush()
+            os.fsync(f.fileno())
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(tmp)
+
+
 def _app_no_space(rid, name, tries):
     """디스크가 찼다 — 녹음 탓이 아니니 시도 수로 세지 않고, 자리가 나면 다음 주기가 잇는다. inbox 의 것을 먼저 치운다:
     반쪽 사본이 남은 자리를 다 쓰고 있으면 시도 수를 되돌려 적지도 못한다."""
@@ -913,6 +966,7 @@ def _app_one(rec):
             # 전사를 적을 자리부터 본다 — 없으면 주기마다 몇 시간씩 헛돈다(세지 않으니 다섯 번에 멈추지도 않는다).
             if shutil.disk_usage(INBOX_DIR).free < 2 * TEXT_MAX:
                 raise OSError(errno.ENOSPC, "전사를 적을 자리가 없다")
+            _probe_text_room()
             from spk import transcribe
             _log(f"앱 녹음 전사 시작(시도 {tries}회째): {name}")
             t0 = time.time()

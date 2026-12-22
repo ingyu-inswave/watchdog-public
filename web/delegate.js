@@ -4,7 +4,8 @@
    web/rowpanel.js, 이 파일보다 먼저 실린다) 거기서 맡기기·정리하러·나중에·이슈 열기를 누른다. 판은 행의 원래 폼을 누르므로
    제출 처리는 여기 하나다.
    맡기기(판단 14) — 확인 창 없이 행을 접고 「#N 맡김 — 10초 뒤 세션을 띄운다」 + 되돌리기, 10초 뒤에 보낸다. 지연·되돌리기·
-   화면을 떠나면 바로 보내기(sendBeacon)·다음 동작이 오면 앞 것을 바로 보내기는 공통 엔진 `esqSwipe.defer`(web/swipe.js) 몫이다.
+   화면을 떠나면 바로 보내기(sendBeacon)·다음 동작이 오면 앞 것을 바로 보내기는 공통 엔진 `esqSwipe.defer`(web/swipe.js) 몫이고,
+   글과 이은 갱신은 `esqRowActs.defer`(web/rowacts.js) 하나다(이슈 #20619 — 다른 목록의 ⋯ 「맡기기」도 같은 것을 탄다).
    폰 왼쪽 밀기(판단 13) — 세 묶음 모두 「나중에」(10초 유예). 오른쪽 밀기는 없다(맡기기는 세션을 띄우는 바깥 영향).
    서버가 맡기기를 거절하면(세션을 못 띄우는 저장소 등, 이슈 #20028) 그 화면의 까닭을 알림으로 말하고 목록을 다시 받는다.
    보낸 것은 화면 위 「방금 처리」 줄에 남긴다. 자동 갱신은 없다. 엔진이 없으면(스크립트 일부만 실렸다) 폼은 평범한 POST 로 간다. */
@@ -33,17 +34,14 @@
     return [t,a.textContent.trim()].filter(Boolean).join(' — ');
   }
 
-  var ACT={give:{label:'맡기기',icon:'outbox',cls:'go'},later:{label:'나중에',icon:'snooze',cls:'put'}};
+  var RA=window.esqRowActs||{},ACT=RA.ACT||{};   /* 유예와 이름은 다른 목록과 함께 쓴다(web/rowacts.js, 이슈 #20619) */
   /* 폼 하나를 10초 유예로 — 행(데스크톱 표 행·폰 줄 어느 쪽이든 폼을 품은 `.rp-row`)을 접는다 */
   function deferForm(row,f,name){
-    var id=row.getAttribute('data-id')||f.getAttribute('data-id')||'',sec=row.closest('.dlg-sec'),u=f.querySelector('input[name=until]');
-    var text=name==='give'?'#'+id+' 맡김 — 10초 뒤 세션을 띄운다':'#'+id+' 나중에 — '+(u?u.value.slice(5):'')+' 까지 보관';
-    S.defer(f,{row:row,text:text,sentText:'#'+id+' '+ACT[name].label+' — 이미 보냈다',nums:[sec&&sec.querySelector('h2 .cnt')],
-      card:null,why:function(h){var t=why(h);return t&&'#'+id+' '+t;},onFail:function(){if(!S.pending())refresh();},onSent:function(how){
-        recentAdd(id,name);
-        if(how!=='beacon'&&!S.pending())refresh();   /* 서버 값으로 맞춘다 — 기다리는 것이 없을 때만(있으면 접힌 줄이 되살아난다) */
-      }});
+    var id=row.getAttribute('data-id')||f.getAttribute('data-id')||'',sec=row.closest('.dlg-sec');
+    RA.defer(row,f,name,{id:id,nums:[sec&&sec.querySelector('h2 .cnt')],refresh:refresh,
+      why:function(h){var t=why(h);return t&&'#'+id+' '+t;},onSent:function(){recentAdd(id,name);}});
   }
+  window.esqDelegate={refresh:refresh};
   document.addEventListener('submit',function(e){
     var f=e.target;
     if(!S||e.defaultPrevented||!f.matches||!f.matches('.dlg form.dlg-give, .dlg form.dlg-later'))return;

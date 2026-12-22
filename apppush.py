@@ -325,7 +325,7 @@ def _one(phone, sender, cid, plain, high, start):
 
     돌려주는 낱말(빈 글이 성공)은 이렇게 정한다. ① 어느 길이든 닿으면 빈 글. ② 폰이 죽었다(`gone`)는 **갈 수 있는 길이 모두** 그렇게 답했을 때만이다 —
     길이 하나뿐인 폰은 그 길의 답 그대로다. ③ 직접 길이 `gone` 이었으면 허가증 길의 결과가 남고, 직접 길이 다른 까닭으로 졌으면 허가증 길이 `gone` 이어도
-    직접 길의 낱말이 남는다(이 관제소의 길이라 고칠 곳도 여기다). ④ 어느 길이든 「받았을 수 있다」면 `net` 이다 — 부르는 쪽이 선 장을 적어야 거둘 수 있다."""
+    직접 길의 낱말이 남는다(이 관제소의 길이라 고칠 곳도 여기다). 직접 길의 `gone` 은 낱말과 따로 `phone["dead"]` 에 남긴다(그 주소로는 다시 안 걸고, 앱이 새로 받는다). ④ 어느 길이든 「받았을 수 있다」면 `net` 이다 — 부르는 쪽이 선 장을 적어야 거둘 수 있다."""
     try:
         sealed = seal(phone["seal_key"], plain)
     except Exception:  # noqa: BLE001 — 잠그지 못하면 보내지 않는다(잠그지 않은 글을 대신 보내는 길은 없다)
@@ -335,6 +335,7 @@ def _one(phone, sender, cid, plain, high, start):
         left = (start + SEND_SEC * OWN_SHARE if phone["team"] else end) - time.monotonic()
         if left > 0:
             word, maybe = _direct(sender, phone["addr"], {"c": cid, "s": sealed}, high, left)
+            phone["dead"] = word == "gone"
             if not word or (word == "gone" and not phone["team"]):
                 return word
             if phone["team"]:
@@ -389,7 +390,7 @@ def _routes(conn, sender):
         sure = marked and p["push_err"] != "held"                  # 붙든 폰(`applink.set_push` 가 건 것)은 표지가 맞아도 제 `set_push` 가 풀 때까지 붙든다
         if p["permit"] and not teamapi.is_copy(tracker.DB_PATH, p["server"]):
             team = "" if sure or _loopback(p["server"]) else "relink"
-        if p["addr"]:
+        if p["addr"] and not fcm.is_dead(p["addr"]):
             mine = own if sure or own == "skip" else "relink"
         p["team"], p["own"] = team == "", mine == "" and (ready or team != "")
         if p["team"] or p["own"]:
@@ -400,7 +401,7 @@ def _routes(conn, sender):
 
 
 def _deliver(doc, high):
-    """보낼 폰 모두에 한 건씩 함께 보내고 `[(폰 번호, 허가증, 폰 주소, 낱말)]`(빈 글이 성공)을 돌려준다. DB 에 적기는 부르는 쪽 몫이다(`_record`).
+    """보낼 폰 모두에 한 건씩 함께 보내고 `[(폰 번호, 허가증, 폰 주소, 낱말, 직접 길로 주소가 죽었다고 들었나)]`(빈 낱말이 성공)을 돌려준다. DB 에 적기는 부르는 쪽 몫이다(`_record`).
     보낼 폰이 없으면 빈 목록.
 
     막이 둘이다. ① 사본 DB(`teamapi.is_copy`)는 루프백이 아닌 서버로도, 폰에 직접으로도 보내지 않는다 — 운영 폰에 산 콘솔 행세를 하게 된다(말없이 건너뛴다).
@@ -414,7 +415,7 @@ def _deliver(doc, high):
         cid = applink.console_id(conn) if phones else ""
     finally:
         conn.close()
-    held = [(p["id"], p["permit"], p["addr"], "relink") for p in stuck]
+    held = [(p["id"], p["permit"], p["addr"], "relink", False) for p in stuck]
     if not phones:
         return _held(held)
     plain, start, done = _plain(doc), time.monotonic(), {}
@@ -428,8 +429,8 @@ def _deliver(doc, high):
         t.start()
     for t in threads:
         t.join(max(0, end - time.monotonic()))
-    got = [(p["id"], p["permit"], p["addr"], done.get(p["id"], "net")) for p in phones]      # 시한 뒤에 늦게 온 답은 안 읽는다
-    for pid, _, _, word in got:
+    got = [(p["id"], p["permit"], p["addr"], done.get(p["id"], "net"), p.get("dead", False)) for p in phones]      # 시한 뒤에 늦게 온 답은 안 읽는다
+    for pid, _, _, word, _ in got:
         if word:
             print(f"[app] 폰 {pid}: {word}", file=sys.stderr)
     return got + _held(held)
@@ -437,7 +438,7 @@ def _deliver(doc, high):
 
 def _held(held):
     """표지가 없어 안 보낸 폰의 결과(`relink`) — 한 줄만 남긴다."""
-    for pid, _, _, word in held:
+    for pid, _, _, word, _ in held:
         print(f"[app] 폰 {pid}: {word}", file=sys.stderr)
     return held
 
@@ -459,7 +460,7 @@ def _db(what, fn):
 
 def _record(results, fn):
     """폰마다 결과와 선 장(`fn(conn)`)을 한 트랜잭션에 적는다 — 잠긴 DB 를 두 번 기다리지 않는다."""
-    shown = [(i, p, a, "net" if w == "unreached" else w) for i, p, a, w in results]       # 안쪽 낱말은 사람 눈에 가지 않는다
+    shown = [(i, p, a, "net" if w == "unreached" else w, d) for i, p, a, w, d in results]       # 안쪽 낱말은 사람 눈에 가지 않는다
 
     def write(conn):
         applink.push_results(conn, shown)
@@ -487,7 +488,7 @@ def send_note(note):
     안 적으면 폰에 뜬 그 장을 아무도 안 거둔다."""
     doc = compose(note)
     results = _deliver(doc, doc["ring"])
-    words = {word for *_, word in results}
+    words = {r[3] for r in results}
 
     def write(conn):
         if words & {"", "net"}:                              # `unreached` 뿐이면 폰에 갔을 리 없어 선 장도 울린 때도 적지 않는다
@@ -546,7 +547,7 @@ def flush():
     if not rows:
         return
     results = _deliver(doc(), False)
-    gone = rows if any(not word for *_, word in results) else ()
+    gone = rows if any(not r[3] for r in results) else ()
     gap = _ago(minutes=pushrules.RING_GAP_MIN)
 
     def write(c):

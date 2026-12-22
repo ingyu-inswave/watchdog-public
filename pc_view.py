@@ -225,19 +225,22 @@ _RUNS_SHOWN = 3
 
 
 def _pruns(p, now):
-    """도는 실행 줄(이슈 #20228 판 3) — 오래 돈 순 셋까지 `<저장소> <종류> · #<이슈> · <n>분째`, 넘으면 `… 그리고 n건`. 없으면 빈 글."""
+    """도는 실행 줄(이슈 #20228 판 3) — 오래 돈 순 셋까지 `<저장소> <종류> · #<이슈> · <n>분째`, 넘으면 `… 그리고 n건`. 그 아래 이 PC 의
+    자리를 기다리는 실행 셋까지 `기다림 · <저장소> <종류> · #<이슈> · <n>분`(이슈 #20631). 둘 다 없으면 빈 글."""
     runs = sorted(p.get("runs") or [], key=lambda r: pcs.run_started(r, now))
-    if not runs:
+    waits = sorted(p.get("waits") or [], key=lambda w: -w["mins"])
+    if not runs and not waits:
         return ""
-    lis = []
-    for r in runs[:_RUNS_SHOWN]:
-        bits = [f'{r.get("repo") or ""} {r.get("kind") or ""}'.strip()]
-        if r.get("issue_id"):
-            bits.append(f'#{r["issue_id"]}')
-        bits.append(f"{pcs.run_mins(r, now)}분째")
-        lis.append(f'<li>{ui.esc(" · ".join(bits))}</li>')
+
+    def line(r, tail, head=""):
+        bits = [head, f'{r.get("repo") or ""} {r.get("kind") or ""}'.strip(), f'#{r["issue_id"]}' if r.get("issue_id") else "", tail]
+        return f'<li>{ui.esc(" · ".join(b for b in bits if b))}</li>'
+    lis = [line(r, f"{pcs.run_mins(r, now)}분째") for r in runs[:_RUNS_SHOWN]]
     if len(runs) > _RUNS_SHOWN:
         lis.append(f"<li>… 그리고 {len(runs) - _RUNS_SHOWN}건</li>")
+    lis += [line(w, f'{w["mins"]}분' if w["mins"] else "", "기다림") for w in waits[:_RUNS_SHOWN]]
+    if len(waits) > _RUNS_SHOWN:
+        lis.append(f"<li>… 그리고 기다림 {len(waits) - _RUNS_SHOWN}건</li>")
     return '<ul class="pruns">' + "".join(lis) + "</ul>"
 
 

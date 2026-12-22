@@ -11,8 +11,11 @@
 - **허가증**은 `conntoken` 처럼 sha256 만 둔다. 사람이 꺼졌거나 지워졌으면(`user` 와 맞붙여 잰다) 곧바로 401 `permit` 이다.
   사람마다 산 허가증 10개, 넘으면 가장 오래된 것부터 끈다.
 - **한도**는 Firebase 를 부르기 **앞**에서 잰다 — 허가증마다 1분 60건(메모리)과 하루 2,000건(`tooltoken.take` 처럼 UPDATE 한 줄).
-  Firebase 가 `gone` 을 알리면 그 허가증의 `addr` 을 빈 글로 바꾼다. 빈 `addr` 은 새 주소가 `permit/addr` 로 올 때까지 Firebase 를
-  부르지 않고 410 이다.
+  Firebase 가 `gone` 을 알리면 그 허가증의 `addr` 을 죽은 표지(`fcm.dead_mark`, 앞 판은 빈 글)로 바꾼다. 새 주소가 `permit/addr` 로 올
+  때까지 Firebase 를 부르지 않고 410 이다.
+- **죽은 주소를 다시 들고 온 앱**(판 4) — 폰의 Firebase 는 죽은 주소를 산 것으로 들고 있어 앱이 같은 주소를 또 알린다. `permit/addr` 의
+  `renew: true` 는 「새 주소를 받을 줄 안다」는 앱의 말이다. 그 앱이 표지와 같은 주소를 알리면 200 `{"gone": true}` 로 답하고 죽은 채로 둔다.
+  `renew` 가 없는 옛 앱의 주소는 전처럼 그대로 받는다(거절하면 한때의 `gone` 이 영영 남는다).
 - `fcm.Sender` 는 프로세스에 하나(`SENDER`, 접근 토큰 캐시) — 처음 쓸 때 `conf.firebase_key_file()` 로 짓는다. Firebase 를 부르는 동안
   DB 연결은 닫혀 있다.
 
@@ -179,9 +182,9 @@ def _issue(conn, user_id, addr, label):
         conn.execute("DELETE FROM app_permit WHERE off_at<>'' AND off_at<?", (cutoff,))     # 끈 지 오래된 행은 치운다
         while conn.execute("SELECT COUNT(*) FROM app_permit WHERE user_id=? AND off_at=''",
                            (user_id,)).fetchone()[0] >= PERMIT_MAX:
-            # 폰 주소가 죽은 행(addr='')부터, 없으면 가장 오래된 산 행 — 쓸 수 없는 행이 쓸 수 있는 행보다 먼저 자리를 내놓는다
-            old = conn.execute("SELECT id FROM app_permit WHERE user_id=? AND off_at='' ORDER BY addr<>'', id LIMIT 1",
-                               (user_id,)).fetchone()[0]
+            # 폰 주소가 죽은 행(빈 글이나 죽은 표지)부터, 없으면 가장 오래된 산 행 — 쓸 수 없는 행이 쓸 수 있는 행보다 먼저 자리를 내놓는다
+            old = conn.execute("SELECT id FROM app_permit WHERE user_id=? AND off_at='' ORDER BY addr<>'' AND substr(addr, 1, 1)<>?, id LIMIT 1",
+                               (user_id, fcm.DEAD)).fetchone()[0]
             conn.execute("UPDATE app_permit SET off_at=?, addr='' WHERE id=?", (now, old))
             dropped.append(old)
         conn.execute("INSERT INTO app_permit(user_id, hash, addr, label, created) VALUES (?, ?, ?, ?, ?)",
@@ -253,19 +256,25 @@ def post_permit(req):
 
 
 def post_permit_addr(req):
-    """`POST /api/app/permit/addr` — 폰의 Firebase 주소가 바뀌었다. 죽은 표지(빈 `addr`)도 여기서 풀린다."""
+    """`POST /api/app/permit/addr` — 폰의 Firebase 주소가 바뀌었다. 죽은 표지도 여기서 풀린다. `renew` 를 실은 앱이 죽은 그 주소를 다시
+    알리면 아무것도 안 고치고 `{"gone": true}` 다 — 앱이 새 주소를 받아 다시 부른다."""
     obj = _body(req)
-    permit, addr = _permit_text(obj), _text(obj, "addr", ADDR_RE)
+    permit, addr, renew = _permit_text(obj), _text(obj, "addr", ADDR_RE), obj.get("renew", False)
+    if not isinstance(renew, bool):
+        raise _fail(400, "bad_request", "renew 는 true/false 다")
     conn = db.connect()
     try:
         row = _lookup(conn, permit)
         if row is None:
             raise _fail(401, "permit", "허가증이 맞지 않는다")
         with db.tx(conn):
-            conn.execute("UPDATE app_permit SET addr=? WHERE id=? AND off_at=''", (addr, row["id"]))
+            gone = renew and conn.execute("SELECT 1 FROM app_permit WHERE id=? AND addr=?",
+                                          (row["id"], fcm.dead_mark(addr))).fetchone() is not None
+            if not gone:
+                conn.execute("UPDATE app_permit SET addr=? WHERE id=? AND off_at=''", (addr, row["id"]))
     finally:
         conn.close()
-    return _ok()
+    return app.json_response(200, {"gone": True}, NO_STORE) if gone else _ok()
 
 
 def post_permit_off(req):
@@ -304,7 +313,7 @@ def post_send(req):
         row = _lookup(conn, permit)
         if row is None:
             raise _fail(401, "permit", "허가증이 맞지 않는다")
-        if not row["addr"]:
+        if not row["addr"] or fcm.is_dead(row["addr"]):
             raise _fail(410, "gone", "폰 푸시 주소가 죽었다 — 앱을 열어 새 주소를 보내야 한다")
         if not _take_minute(row["id"]) or not _take_day(conn, row["id"]):
             raise _fail(429, "limit", "보내기 한도를 넘었다", headers=(("Retry-After", str(MINUTE_SEC)),))
@@ -327,11 +336,11 @@ def post_send(req):
 
 
 def _mark_gone(permit_id, addr):
-    """그 주소가 아직 그대로일 때만 죽은 표지(빈 `addr`)를 박는다 — 그 사이 새 주소가 왔으면 건드리지 않는다."""
+    """그 주소가 아직 그대로일 때만 죽은 표지를 박는다 — 그 사이 새 주소가 왔으면 건드리지 않는다."""
     conn = db.connect()
     try:
         with db.tx(conn):
-            conn.execute("UPDATE app_permit SET addr='' WHERE id=? AND addr=?", (permit_id, addr))
+            conn.execute("UPDATE app_permit SET addr=? WHERE id=? AND addr=?", (fcm.dead_mark(addr), permit_id, addr))
     finally:
         conn.close()
 

@@ -187,7 +187,7 @@ def test_zero_line_stands_in_the_list_and_chips_stay():
     _put(("decision", "결정 하나"))
     html = notifications.render_page("tok", q="없는 글")
     root = html[html.index("<div data-wd-nlist>"):html.index("<div data-wd-fhide>")]
-    assert '<p data-wd-fzt>「없는 글」에 맞는 알림이 없다</p>' in root and "검색 창에서 「없는 글」 찾기" in root
+    assert '<p data-wd-fzt>「없는 글」에 맞는 알림이 없다</p>' in root and "통합 검색에서 「없는 글」 찾기" in root
     assert "data-rows" not in root and notifications.EMPTY_ALL not in root and _mark(root) == ("0", "없는 글")
     assert '<div class="chips nchips">' in html and "답 필요·이상 1건" in html        # 머리 수는 거르기와 상관없다(판단 40)
 

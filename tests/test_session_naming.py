@@ -4,6 +4,7 @@
 있으면 이름은 `#N 판k/n K회 <판 제목>` 이고, 없으면 옛 꼴 `#N [R-k/n ]K회 <이슈 제목>` 이다.
 DB 는 루트 conftest 가 돌린 임시 파일이다(라이브 `~/.watchdog/tracker.db` 를 열지 않는다)."""
 import json
+import re
 import os
 import sys
 
@@ -106,7 +107,7 @@ def test_relay_facts_carries_next_name_and_pan(conn):
 def _row_name(label, n):
     r = {"tmux": label, "bg_id": "", "created": "2026-11-23T10:00:00"}
     html = issues._session_row(1989, "tok", r, None, "제목", n=n)
-    return html.split('<div class="row-name">', 1)[1].split("</div>", 1)[0]
+    return re.search(r'<span class="ses-n" title="[^"]*">(.*?)</span>', html).group(1)
 
 
 def test_session_row_skips_round_prefix_when_the_name_has_k_hoe():

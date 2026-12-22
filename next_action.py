@@ -305,7 +305,7 @@ def report_hits(conn, now, user_id, *, iid=None, seen_override=None):
 
 
 def collect(conn, *, now=None, viewer=None, user=None):
-    """「지금」 카드의 재료 — `{"hits": {iid: [후보]}, "loose": [이슈 없는 후보], "sess", "at", "note"}`.
+    """「지금」 카드의 재료 — `{"hits": {iid: [후보]}, "loose": [이슈 없는 후보], "sess", "at", "note", "now_of"}`.
     `sess` 가 "ok" 가 아니면 답 기다림·멈춤 후보는 없다(세션 상태를 모른다 — 카드가 「세는 중」으로 그린다)."""
     m = now_model.build(conn, now=now, viewer=viewer)
     at = m["at"]
@@ -324,7 +324,8 @@ def collect(conn, *, now=None, viewer=None, user=None):
         hits.setdefault(h["iid"], []).append(h)
     # 계정은 다시 로그인할 것만 — 한도 문턱(`limit`)은 고장도 할 일도 아니다(기다리면 풀린다, 이슈 #20256). 한도는 상태 표시줄 몫이다
     loose += [a for a in account_hits() if a["why"] != "limit"]
-    return {"hits": hits, "loose": loose, "sess": m.get("sess") or "ok", "at": at, "note": m.get("note") or ""}
+    return {"hits": hits, "loose": loose, "sess": m.get("sess") or "ok", "at": at, "note": m.get("note") or "",
+            "now_of": m.get("now_of") or {}}
 
 
 def _sort(k, entries):

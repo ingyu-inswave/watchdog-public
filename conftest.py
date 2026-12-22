@@ -44,7 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # **물려받은 값은 쓰지 않는다.** 배포 뒤 콘솔은 개인 플러그인의 배포 사본(tests/ 가 없다)을
 # 갖고, 머지 워커와 게이트가 그 값을 물려받는다 — 존중하면 격리 훅(`_plugin_isolation`)이
 # isolate.py 를 못 찾아 빈손이 되고, mangru 테스트가 브랜치 대신 배포본을 잰다(판 B 머지 전 리뷰).
-# 켤 목록(`WATCHDOG_PLUGINS`)도 같은 이유로 지운다 — 스위트는 기본값(찾은 것 전부)을 전제한다.
+# 켤 목록(`WATCHDOG_PLUGINS`)도 같은 이유로 지운다 — 스위트는 기본값(찾은 것 가운데 `OFF_BY_DEFAULT` 표식이 없는 것)을 전제한다.
 # 다른 값으로 돌릴 때만 이름이 다른 변수로 명시한다: `WATCHDOG_TEST_PLUGIN_PATH`(빈 값이면 바깥
 # 경로 없음)·`WATCHDOG_TEST_PLUGINS`. 자식 프로세스는 고정된 값을 물려받는다.
 os.environ["WATCHDOG_PLUGIN_PATH"] = os.environ.get("WATCHDOG_TEST_PLUGIN_PATH", "")
@@ -1233,6 +1233,20 @@ def _plugin_isolation(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_drivers(monkeypatch):
+    """구동기 표(`driver._TABLE`, 이슈 #20632)를 테스트마다 비우고 콘솔 밖 싣기는 「이미 했다」로 둔다 — 구동기가 필요한 테스트는
+    스스로 넣는다(`helpers.fake_driver`). 가짜 구동기가 이 프로세스에서 띄운 `sleep` 은 테스트가 져도 여기서 거둔다."""
+    import driver
+    monkeypatch.setattr(driver, "_TABLE", {})
+    monkeypatch.setattr(driver, "_OWNER", {})
+    monkeypatch.setattr(driver, "_ready", True)
+    yield
+    core = sys.modules.get("fakedrv_core")
+    if core is not None:
+        core.reap()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_merge_push_probes(monkeypatch):
     """「지금 push」 카드(이슈 #240 B2)가 `/merge` 렌더마다 두 subprocess 를
     탄다 — `git fetch origin`(실 저장소·네트워크)과 `holiday_guard.py`(휴일
@@ -1522,8 +1536,10 @@ def _menu_caches(monkeypatch):
     재야 하고, 캐시가 새는 길(기동, `mymenu.save`·`warm` 직접 호출)은 이 되돌림이 다 덮는다. 숨긴 화면(`NAV`·`SUBNAV`·
     `HIDDEN`)은 되돌리지 않는다 — `[menu] hide` 를 싣는 시험이 스스로 되돌린다(`tests/test_site_menu.py`)."""
     import ui
-    for name in ("_MINE", "_HOME", "_NAMES", "_TABS", "_TOOLS", "MANIFEST", "MANIFEST_URL"):
+    for name in ("_MINE", "_HOME", "_NAMES", "_TABS", "_TOOLS", "_APP_PHONE", "MANIFEST", "MANIFEST_URL"):
         monkeypatch.setattr(ui, name, getattr(ui, name))
+    import mymenu
+    monkeypatch.setattr(mymenu, "_TEAM", mymenu._TEAM)      # 팀 이름 자리(이슈 #20622) — `warm`·`save` 가 갈아 끼운다
     # 내 링크(이슈 #20434) — 목록은 제자리에서 바뀌므로 사본을 물린다. 콘솔을 먼저 싣는다(플러그인 링크가 사본에만 들어가지 않게)
     import console  # noqa: F401
     monkeypatch.setattr(ui, "EXT_LINKS", list(ui.EXT_LINKS))

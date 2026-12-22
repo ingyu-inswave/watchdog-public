@@ -205,8 +205,8 @@ def render_page(token="", q=None, conn=None):
             f'<button type="button" hidden data-sk-retry data-pact="{ACT_RECOUNT[3]}">다시 세기</button></nav></div>'
             f'<div class="sk-rows" id="sk-rows" aria-hidden="true"></div>'
             f'<script type="application/json" id="sk-last">{blob}</script>'
-            f"<script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.SKYLINE_JS}</script>")
+            f"<script>{ui.TABROW_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.ROWPANEL_JS}</script><script>{ui.SKYLINE_JS}</script>")
     # 이슈 화면의 셋째 탭이다(#20328 판 2 눈 점검 — 사용자 답 「이슈 화면 안에 탭으로」). 제목은 「이슈」, 제목 줄 탭은 이슈 목록과 같은
-    # 「작업 · 내가 할 일 · 스카이라인」에 이 탭이 켜진다. 메뉴 칸은 없고 레일·서브탭은 이슈 자리가 켜진다(`active="/issues"`)
+    # 「작업 · 내가 할 일 · 끝남 · 만든 순 · 스카이라인」에 이 탭이 켜진다. 메뉴 칸은 없고 레일·서브탭은 이슈 자리가 켜진다(`active="/issues"`)
     return ui.page("이슈", body, active="/issues", acts=(ACT_WALL, ACT_RECOUNT),
                    head_tabs=flow_view.tabs_html({}, flow_view.SKY))

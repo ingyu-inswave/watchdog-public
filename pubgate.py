@@ -384,7 +384,8 @@ def team_plugin_names(wd=HERE):
 def plugin_dirs_outside_team(root, team=None):
     """발행 트리 `root` 의 `plugins/*` 디렉터리 가운데 팀 허용 목록 밖 이름(이름 순). `plugins/` 가 없으면 빈 목록.
     캐시 디렉터리(`SKIP_NAMES`)와 디렉터리가 아닌 것은 플러그인이 아니라 뺀다. 발행을 막는 데 쓰지 않는다 — 개인
-    콘솔을 쓰는 팀원 몫의 일반 플러그인도 발행 트리에 실리고, 팀 모드는 `plugin_registry.enabled_names` 가 거절한다."""
+    콘솔을 쓰는 팀원 몫의 일반 플러그인도 발행 트리에 실린다. 무엇을 켤지는 각 관제소의 `config.wanted_plugins` 가 정하고
+    이 목록으로는 거르지 않는다."""
     team = set(team_plugin_names() if team is None else team)
     pdir = os.path.join(root, "plugins")
     try:
@@ -566,15 +567,25 @@ def team_plugins(wd):
     return [n for n in names if os.path.isfile(os.path.join(root, n, "plugin.py"))]
 
 
+def off_plugins(wd, project=PROJECT_PLUGINS):
+    """기본으로 꺼진 팀 플러그인 이름(이름 순) — `OFF_BY_DEFAULT` 파일이 든 것(프로젝트 플러그인 제외, #20632)."""
+    import config                     # 표식 이름의 정본(`config.OFF_MARK`)
+    return [n for n in team_plugins(wd)
+            if n not in project and os.path.isfile(os.path.join(wd, "plugins", n, config.OFF_MARK))]
+
+
 def console_plugins(wd, project=PROJECT_PLUGINS):
-    """관제소 레인이 켜는 플러그인 — 찾은 팀 플러그인에서 프로젝트 플러그인을 뺀 것."""
-    return [n for n in team_plugins(wd) if n not in project]
+    """관제소 레인이 켜는 플러그인 — 찾은 팀 플러그인에서 프로젝트 플러그인과 기본으로 꺼진 것을 뺀 것. 평소 관제소의
+    상태를 재야 해서다."""
+    off = set(off_plugins(wd, project))
+    return [n for n in team_plugins(wd) if n not in project and n not in off]
 
 
 def lane1_runs(wd, project=PROJECT_PLUGINS):
     """[Run] — 레인 (1) 관제소(`tests/`, `secret-scrub/tests/`, 일반 팀 플러그인 테스트)와 diff-report
     (제 `pytest.ini` 가 rootdir). `env` 는 물려받은 env 위에 덮어쓸 값이다 — 바깥 플러그인 경로 없음,
-    켤 목록은 관제소 레인의 것, diff-report 는 없는 site.toml 까지(`bin/claude-test` 머리말)."""
+    켤 목록은 관제소 레인의 것, diff-report 는 없는 site.toml 까지(`bin/claude-test` 머리말). 뒤에 기본으로 꺼진
+    플러그인마다 그것만 켠 `off-<이름>` 묶음이 붙는다(시험 디렉터리가 있을 때)."""
     plugins = console_plugins(wd, project)
     tests = [os.path.join("plugins", n, "tests") for n in plugins
              if os.path.isdir(os.path.join(wd, "plugins", n, "tests"))]
@@ -584,6 +595,9 @@ def lane1_runs(wd, project=PROJECT_PLUGINS):
             {"WATCHDOG_TEST_PLUGIN_PATH": "", "WATCHDOG_TEST_PLUGINS": ",".join(plugins)}),
         Run("diff-report", os.path.join(wd, "diff-report"), ["."],
             {"WATCHDOG_PLUGIN_PATH": "", "WATCHDOG_PLUGINS": ",".join(plugins), "WATCHDOG_SITE": nosite}),
+        *(Run(f"off-{n}", wd, [os.path.join("plugins", n, "tests")],
+              {"WATCHDOG_TEST_PLUGIN_PATH": "", "WATCHDOG_TEST_PLUGINS": n})
+          for n in off_plugins(wd, project) if os.path.isdir(os.path.join(wd, "plugins", n, "tests"))),
     ]
 
 

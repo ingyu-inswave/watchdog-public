@@ -25,8 +25,6 @@ LAUNCHERS = {"launch_cwd": 1, "launch_place": 1, "launch_cwd_open": 0, "launch_p
 # 이슈도 `repo=` 도 없이 불러 중립 작업 폴더로 가는 자리 — (관제소 루트 상대 파일, 둘러싼 함수 이름).
 NEUTRAL_OK = {
     ("console.py", "handle_claude_run"),            # /claude-run — 사람이 친 1회성 지시, 어느 저장소의 일도 아니다
-    ("issues.py", "_launch_merge"),                 # 이슈 병합 제안(1회성)
-    ("issues.py", "_launch_owner_propose"),         # 담당 제안(1회성)
     ("plugins/meetings/meetings.py", "launch"),     # 회의록 정리
     ("plugins/meetings/memos.py", "launch"),        # 메모 정리
 }

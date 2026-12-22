@@ -4394,3 +4394,19 @@ def test_failure_alert_keeps_the_end_of_the_tail_within_the_body_cap():
     assert len(msg) <= merge_worker.NOTIFY_BODY_MAX
     assert msg.endswith("고치기: cp x ~/bin/subexec-claude-run")
     assert "#715 외 3건" in msg
+
+
+@pytest.mark.parametrize("state", ["broken", "off"])
+def test_unseen_api_session_keeps_worktree(conn, request, tmp_path, monkeypatch, state):
+    """켠 구동기가 깨져 있으면 그 이슈의 API 세션이 살았는지 모른다 — 지우지 않는다(이슈 #20632). 빼거나 끈 관제소는 종전대로."""
+    iid, row, wt = _landed_worktree(conn, tmp_path, monkeypatch)
+    conn.execute("UPDATE issue_session SET driver='api' WHERE issue_id=?", (iid,))
+    conn.commit()
+    _registry(monkeypatch, [])
+    if state == "off":
+        assert merge_worker.archive_after_merge(conn, row, "abc1234") == "removed"
+        return
+    helpers.broken_driver(monkeypatch, tmp_path)
+    assert merge_worker.archive_after_merge(conn, row, "abc1234") == "kept: 세션 확인 실패"
+    assert wt.exists()
+    assert any("세션 확인 실패" in l["text"] and "부서짐" in l["text"] for l in tracker.logs(conn, iid))

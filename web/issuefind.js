@@ -1,4 +1,4 @@
-/* 이슈 화면 거르기 엔진(이슈 #2344 판단 4·5·31·33·41, r1 점검 문항 15·17 → 이슈 #20007 판 3) — 차례별·만든 순·상태별이 같이 쓴다.
+/* 이슈 화면 거르기 엔진(이슈 #2344 판단 4·5·31·33·41, r1 점검 문항 15·17 → 이슈 #20007 판 3) — 차례별·만든 순이 같이 쓴다.
    칸(`[data-wd-filter]`, `ui.filter_box`)은 `flow_view.toolbar` 가 그리고, 칸 일(수·지우기·Esc·주소 `q`·`data-keepq`·0건 줄·Enter
    의 검색 창 넘김)은 공용 모듈 `window.wdFilter`(web/filterbox.js — 이 스크립트 **앞**에 실린다)가 한다. 여기는 「무엇을 거르나」만
    넘긴다(`wdFilter.mount(input, eng)`). 규칙은 번호 앞자리·제목 낱말 모두(대소문자 무시, `wdFilter.match`)이고, 치는 동안 본문은 안 본다(본문은 서버 끝 층).
@@ -9,20 +9,18 @@
      순에서 보기 — n건」(판단 7·41)은 n 을 서버만 센다 — 글이 바뀌면 n 자리(`data-mn`, 그 수의 글 `data-mq`)를 숨겼다가 서버
      맞춤이 새 n 으로 채운다. 차례별 대기는 앞 `issues.WAIT_FOLD_AFTER` 건 뒤를 숨긴 채(`data-wover`) 싣고 「대기 n건 모두」 줄
      (`data-wmore`, 판단 40)로 넘긴다 — 거를 때만 그 뒤 행에서 맞는 것을 켜고 줄은 숨긴다. 만든 순은 행이 빈 만든 날 머리
-     (`data-mv-day`)와 표(`data-mv-tbl`)도 숨긴다. 0건이면 길잡이의 「검색 창에서 더 찾기」 줄은 숨는다(0건 줄 단추가 같은 일).
+     (`data-mv-day`)와 표(`data-mv-tbl`)도 숨긴다. 0건이면 길잡이의 「통합 검색에서 더 찾기」 줄은 숨는다(0건 줄 단추가 같은 일).
    - 번호 주소 꼴 가운데 `#N` 이 목록 행의 `data-first` 와 같으면(`firstJump`, 판단 46 — 앞 `#` 있어도) 화면이 그 일을 거르고 한 줄을 낸다. 서버 조각·주소 싣기·
      Enter 는 그대로 번호 바로 가기다.
    - 칸 아래 일 상태 한 줄(판단 46·56): 칸 글이 이슈 둘 이상인 일의 처음 이슈 번호면 뿌리의 `[data-wline]` 자리에 「#N · 일 아직 — 막는 것 … ·
      이 일 S건 가운데 목록에 k건」을 낸다 — 앞부분과 S 는 뿌리 `data-works`(서버가 싣는다), k 는 보이는 행에서 센다(`wdFilter.workLine`).
-   - 수(판단 45): 차례별은 화면에 서는 행 수. 만든 순·상태별(더 받는 목록)은 서버 몸통 뿌리의 `data-wd-total`(그 `q` 로 센 전체
+   - 수(판단 45): 차례별은 화면에 서는 행 수. 만든 순(더 받는 목록)은 서버 몸통 뿌리의 `data-wd-total`(그 `q` 로 센 전체
      수)을 그 뿌리의 `data-q` 가 지금 글과 같을 때만 쓰고, 아니면 화면 수 + 「+」(조회 상한에 닿은 몸통은 수 표지가 없다).
-     0건 줄(`ui.filter_zero`)은 몸통 안에 있어 몸통과 함께 갈린다. 상태별에서 칩이 걸렸거나 완료만 걸렸거나 요건 거르기인
-     0건은 뿌리에 `data-wd-nozero` 가 서고 서버 빈 카드가 말한다.
+     0건 줄(`ui.filter_zero`)은 몸통 안에 있어 몸통과 함께 갈린다. 「내 요청」 칩을 못 읽은 몸통은 뿌리에 `data-wd-nozero` 가 서서
+     0건 줄을 켜지 않는다.
    - server(150ms 쉰 뒤, 모듈이 주소를 고친 다음): 차례별은 flow.js 의 조각 갱신(`window._wfRefresh`, 30초 갱신과 같은 길
      `/issues/flow?q=`)을, 만든 순은 madelist.js 의 몸통 맞춤(`window._mvRefresh` — `/issues/made/rows?<지금 쿼리>`, 뿌리
-     `[data-pane=made]`)을, 상태별은 목록 몸통 조각(`…&frag=rows`, 뿌리 `[data-pane=ilist]`)을 받아 갈아 낀다(화면에 없던 행도
-     온다). 서버가 거른 목록은 뿌리에 `data-q` 가 선다. 칸은 갈지 않으니 포커스가 남는다. 몸통 밖 빠른 등록 폼의 돌아올 자리
-     (`input[name=back]`)도 지금 글로 고친다.
+     `[data-pane=made]`)을 받아 갈아 낀다(화면에 없던 행도 온다). 서버가 거른 목록은 뿌리에 `data-q` 가 선다. 칸은 갈지 않으니 포커스가 남는다. 몸통 밖 폼의 돌아올 자리(`input[name=back]`)도 지금 글로 고친다.
    - 목록 밖 층(이슈 #20145 판 3 16절 → #20243 판 3 → #20525) — 글로 거른 서버 조각은 앞에 「번호가 같은 이슈」(`data-same`)와 끝에 「조수·기술지원에서 n」
      (`data-xtab`)·「본문·대화·결정에서 맞은 이슈 n건」(`data-xbody`) 층을 싣는다. 치는 순간 거르기·수는 목록(작업) 행만 본다: 그 층은 뿌리
      `data-q` 가 지금 글일 때만 서고(서버가 맞춘 행이라 다시 안 거르고 수에도 안 든다 — 어느 보기에서든 `beside`), 글이 바뀌면 새 조각이
@@ -41,10 +39,8 @@
      받는다(쪽을 새로 열지 않는다). 받는 동안 뿌리에 `aria-busy`. 다 받았는데 뿌리 `data-asked` 가 바란 상태가 아니면 칩·주소·링크를 되돌리고
      알린다(`settled`). 칩이 켜진 목록은 글이 비어도 거르는 중이다(`on`) — 목록 밖 층이 서고 칸 안에 수가 선다. 보내기 전 묶음
      (`[data-unsent-box]`)은 글이 비었을 때만 선다. 「내 요청 필터 끄기」(`a[data-asked-off]`)는 칩을 누른 것과 같다.
-   - 길잡이 「검색 창에서 더 찾기 — 「q」」 줄(`[data-guides] a[data-sw-q]`)은 그 자리에서 검색 창(`window._sw`)을 연다. 창이 없으면 링크대로 간다.
+   - 길잡이 「통합 검색에서 더 찾기 — 「q」」 줄(`[data-guides] a[data-sw-q]`)은 그 자리에서 검색 창(`window._sw`)을 연다. 창이 없으면 링크대로 간다.
      0건 줄의 단추는 모듈 몫이다.
-   - 상태별에서 받은 몸통이 끌기 목록(뿌리 `data-drag` — 거르기가 풀린 기본 목록)이면 갈아 끼우지 않고 쪽을 새로 연다 —
-     끌기 스크립트(reorder.js)는 처음 연 목록에만 붙는다. 새 쪽에서 칸에 포커스를 되돌린다.
    자리는 data 속성(data-wd-filter, data-pane, data-guides, data-sw-q, data-wd-fzero)으로 찾는다 — 클래스 이름에 기대지 않는다.
    주소는 모두 지금 쪽 주소(`location.pathname`)에서 만든다 — 경로 접두가 있는 배포 사본에서도 그대로 맞다. */
 (function(){
@@ -57,12 +53,29 @@
   var view = inp.getAttribute('data-view');
   var JUMP = null;
   try { JUMP = new RegExp(inp.getAttribute('data-jump') || '(?!)', 'i'); } catch (_) { JUMP = /(?!)/; }
-  var seq = 0, FOCUS_KEY = 'wd.wfind', api = null, ready = false, aside = 0;
+  var api = null, ready = false, aside = 0;
 
   function val(){ return inp.value.trim(); }
+  /* 폰의 필터 접기(이슈 #20619 §4) — 단추의 `aria-expanded` 가 false 면 CSS 가 뒤의 칸을 감춘다. 쓰는 필터(글·「내 요청」)가 있으면
+     접지 않는다 — 걸린 필터가 안 보이면 안 된다 */
+  var fold = document.querySelector('[data-wf-find]');
+  function setFold(open){ if (fold) fold.setAttribute('aria-expanded', open ? 'true' : 'false'); }
   function here(q){ return F.withQ(location.pathname + location.search, q); }
-  function root(){ return document.querySelector('[data-pane=list],[data-pane=ilist],[data-pane=made]'); }
+  function root(){ return document.querySelector('[data-pane=list],[data-pane=made]'); }
   function each(list, f){ Array.prototype.forEach.call(list || [], f); }
+  /* 단계 칸의 면 줄(`data-faces`) — 만든 순 면은 늘, 작업 면은 탭 밖 보기(만든 순)에서 지금 글을 싣는다(제목 줄 탭의
+     `data-keepq` 와 같은 일, 이슈 #20619). 바뀐 때만 써서 껍데기가 머리를 다시 그린다 */
+  function faceQ(q){
+    var b = document.body, f = b && b.getAttribute ? b.getAttribute('data-faces') : null, out, away;
+    if (!f) return;
+    away = /[?&]view=/.test(location.search || '');
+    try {
+      out = JSON.stringify(JSON.parse(f).map(function(x){
+        return /^\/issues\?view=made/.test(x[1]) || (away && /^\/issues\?t=work/.test(x[1])) ? [x[0], F.withQ(x[1], q)].concat(x.slice(2)) : x;
+      }));
+    } catch (_) { return; }
+    if (out !== f) b.setAttribute('data-faces', out);
+  }
   function chipped(r){ return !!r && r.getAttribute('data-asked') === '1'; }      /* 「내 요청」 칩을 켠 채 서버가 거른 목록인가 */
   /* 번호 주소 꼴 가운데 `#N` 이 지금 목록의 어느 행 `data-first`(그 행이 든 일의 처음 이슈 번호)와 **같으면**(이슈 #20134 판단 46) 화면은 그 일을
      거르고 한 줄을 낸다 — 그 밖의 번호 주소 꼴은 그대로 바로 가기다. 서버 맞춤·주소 싣기·Enter 는 그대로 번호 바로 가기(아래 `server`·`url`·`top`) */
@@ -81,12 +94,12 @@
     a.hidden = x.hidden || c.getAttribute('aria-expanded') !== 'true';
   }
   function guideLink(r){ var g = r && r.querySelector('[data-guides]'); return g ? g.querySelector('a[data-sw-q]') : null; }
-  /* 대기 칸 접이 상자(`[data-sfbox]`)·대기|예약 나눔 두 칸(`[role=tabpanel]`)은 거르는 동안 다 펴서 맞는 행이 어디에 있든 보이게 하고(기억은 안
-     바꾼다 — 처음 `hidden` 은 `data-sf0` 에 둔다), 접이 단추(`[data-sf]`)와 나눔 단추 줄(`[data-wsegs]`)은 숨긴다. 글을 지우면 처음 값으로 돌리고
+  /* 막힘·대기 칸 접이 상자(`[data-sfbox]`)는 거르는 동안 다 펴서 맞는 행이 어디에 있든 보이게 하고(기억은 안
+     바꾼다 — 처음 `hidden` 은 `data-sf0` 에 둔다), 접이 단추(`[data-sf]`)는 숨긴다. 글을 지우면 처음 값으로 돌리고
      서버가 편 채 그린 표지(`data-sfq`)를 떼어 `_wfFolds` 가 그 기기 기억을 다시 입힌다(표지가 남으면 기억을 건너뛴다) — 이슈 #20361 설계 7.3 */
   function foldsWhileFiltering(r, on){
-    each(r.querySelectorAll('[data-sfbox],[role=tabpanel],[data-sf],[data-wsegs]'), function(x){
-      var open = x.hasAttribute('data-sfbox') || x.getAttribute('role') === 'tabpanel';
+    each(r.querySelectorAll('[data-sfbox],[data-sf]'), function(x){
+      var open = x.hasAttribute('data-sfbox');
       if (on) {
         if (!x.hasAttribute('data-sf0')) x.setAttribute('data-sf0', x.hidden ? '1' : '0');
         x.hidden = !open;
@@ -108,6 +121,9 @@
     /* 거르는 중(`on`) — 글이 있거나 「내 요청」 칩을 켠 목록이다 */
     var hit = 0, shownRows = [], on = !!q || chipped(r), fresh = on && (r.getAttribute('data-q') || '') === q;
     each(r.querySelectorAll('[data-unsent-box]'), function(x){ x.hidden = !!q; });
+    /* 「바로 가기」 카드(`flow_view.jump_card`) — 서버가 그 글로 지은 후보라 글이 바뀌면 새 조각이 올 때까지 숨긴다 */
+    var jc = r.querySelector('#jump');
+    if (jc) jc.hidden = !fresh;
     each(r.querySelectorAll('[data-title]'), function(x){
       /* 목록 밖 서버 층(「번호가 같은 이슈」 `data-same`·「조수·기술지원에서 n」 `data-xtab`, 판단 28·16절) — 그 글로 서버가 거른
          조각일 때만 서 있고(서버가 이미 맞춘 행이라 다시 안 거른다), 글이 바뀌면 새 조각이 올 때까지 숨긴다. 단 「번호가 같은 이슈」
@@ -147,10 +163,10 @@
     /* 묶음(차례별 뿌리 바로 아래 section) — 보이는 행이 없으면 숨기고, 개수 알약은 보이는 행 수(비우면 처음 값) */
     each(r.children, function(sec){
       if (sec.tagName !== 'SECTION' || sec.hasAttribute('data-same') || sec.hasAttribute('data-xtab') || sec.hasAttribute('data-xbody')) return;
-      var n = 0, seen = 0;                                   /* 결정·머지 큐 칸이 세는 행(data-other)은 보여도 안 센다 — flow_view.bucket_counts 와 같은 셈 */
-      /* 「일 아직」 행(data-wwait, 이슈 #20134 판단 45)도 안 센다 — 그 일은 막는 것 행이 센다. 고정 행(data-pin-iid)도 안 센다 — 진행 알약은 고정 밖 진행 중만(이슈 #20361) */
+      /* 결정·머지 큐 칸이 세는 행(data-other)과 막는 이슈 밑 줄(data-under, 이슈 #20619)은 보여도 안 센다 — flow_view.bucket_counts 와 같은 셈 */
+      var n = 0, seen = 0;
       each(sec.querySelectorAll('[data-title]'), function(x){ if (x.hidden) return; seen++;
-        if (!x.hasAttribute('data-other') && !x.hasAttribute('data-wwait') && !x.hasAttribute('data-pin-iid')) n++; });
+        if (!x.hasAttribute('data-other') && !x.hasAttribute('data-under')) n++; });
       sec.hidden = on && !seen;
       /* 층 머리 — 그 아래(다음 머리 전까지) 보이는 행이 없으면 숨긴다 */
       each(sec.querySelectorAll('[aria-level="3"]'), function(h){
@@ -168,7 +184,7 @@
       var day = null, seen = false;
       each(r.querySelectorAll('[data-mv-rows] > *'), function(x){
         if (x.hasAttribute('data-mv-day')) { if (day) day.hidden = !!q && !seen; day = x; seen = false; }
-        else if (!x.hidden) seen = true;
+        else if (!(x.querySelector && x.querySelector('.mv-row') || x).hidden) seen = true;      /* 행은 감싸는 칸(`.mv-line`) 안의 링크다 */
       });
       if (day) day.hidden = !!q && !seen;
       var tbl = r.querySelector('[data-mv-tbl]');
@@ -180,6 +196,8 @@
     var mn = r.querySelector('[data-mn]');
     if (mn) mn.hidden = mn.getAttribute('data-mq') !== q || chipped(r) !== want;
     each(r.querySelectorAll('[data-wmore]'), function(x){ x.hidden = on; });
+    /* 막힘 칸 덧말 「막는 이슈 밑에 n건 더」의 n 은 서버가 센 수라 치는 동안은 숨긴다 */
+    each(r.querySelectorAll('[data-under-n]'), function(x){ x.hidden = on && !fresh; });
     if (a) {
       /* 0건이면 0건 줄 단추가 같은 일이다(층 행만 서면 0건 줄이 없다). 칩만 켜졌으면 찾을 글이 없다 */
       a.hidden = q ? !hit && !aside : on;
@@ -187,7 +205,7 @@
         a.setAttribute('data-sw-q', q);
         a.setAttribute('href', (a.getAttribute('data-search') || '') + F.enc(q));
         var sp = a.querySelector('[data-gt]');             /* 글 자리 — 맨 span 은 앞의 아이콘(글꼴 리거처)이다 */
-        if (sp) sp.textContent = '검색 창에서 더 찾기 — 「' + q + '」';
+        if (sp) sp.textContent = '통합 검색에서 더 찾기 — 「' + q + '」';
       }
     }
     /* 길잡이 상자 — 거를 때만, 보이는 줄이 하나라도 있을 때만(빈 상자를 세우지 않는다) */
@@ -227,8 +245,8 @@
     if (v) ps.push(k + '=' + v);
     return path + (ps.length ? '?' + ps.join('&') : '') + hash;
   }
-  /* want: 사람이 바란 칩 상태(주소와 같다). back: 되돌릴 자리 — 첫 누름 때의 목록 뿌리와 그 상태·주소. leaving: 쪽을 새로 여는 중 */
-  var want = get(location.search || '', 'asked') === '1', back = null, leaving = false, pulls = 0;
+  /* want: 사람이 바란 칩 상태(주소와 같다). back: 되돌릴 자리 — 첫 누름 때의 목록 뿌리와 그 상태·주소 */
+  var want = get(location.search || '', 'asked') === '1', back = null, pulls = 0;
   /* 주소와 링크의 `asked` 를 on 으로. k 는 되돌릴 자리(없으면 새로 켜거나 끈다). 만든 순은 차례를 안 적은 주소면 날 축이 만든 날 ↔ 보낸 날로
      바뀌니 `from` 을 빼고, 덧붙임 자리 `offset` 은 늘 뺀다. 번호 주소 꼴 글이 칸에 있으면 목록을 글 없이 받으니 주소의 `q` 도 뺀다 */
   function setAsked(on, k){
@@ -243,7 +261,7 @@
     var b = document.body, f = b && b.getAttribute ? b.getAttribute('data-faces') : null;
     if (f) try {
       b.setAttribute('data-faces', JSON.stringify(JSON.parse(f).map(function(x){
-        return /^\/issues\?t=/.test(x[1]) ? [x[0], param(x[1], 'asked', v)].concat(x.slice(2)) : x;
+        return /^\/issues\?(t=|view=made)/.test(x[1]) ? [x[0], param(x[1], 'asked', v)].concat(x.slice(2)) : x;
       })));
     } catch (_) {}
     try { history.replaceState(history.state, '', u + (location.hash || '')); } catch (_) {}
@@ -257,6 +275,7 @@
     });
   }
   function toggle(on){
+    if (on) setFold(true);
     var r = root();
     /* 그새 다른 받기가 칩 목록을 세웠으면 그 목록이 되돌릴 자리다 — 첫 누름 때를 들고 있으면 못 받았을 때 걸러진 목록 위에 꺼진 칩이 남는다 */
     if (!back || back.root !== r) back = {root: r, on: chipped(r), href: location.pathname + (location.search || '')};
@@ -269,7 +288,7 @@
   /* 목록 받기가 끝났고 더 새 받기가 없다 — 바란 목록이 섰나 본다. 안 섰으면 첫 누름 앞으로 되돌린다 */
   function settled(){
     var k = back, r = root();
-    if (!k || leaving) return;
+    if (!k) return;
     back = null;
     if (r) r.removeAttribute('aria-busy');
     if (r !== k.root && chipped(r) === want) return;
@@ -280,32 +299,8 @@
   }
   /* 그 보기의 목록 받기 — 약속은 목록이 갈렸거나 못 받은 뒤에 풀린다 */
   function pull(q){
-    var n = ++pulls, p = view === 'list' ? swapList(q) : view === 'made' ? window._mvRefresh && window._mvRefresh(q)
-      : window._wfRefresh && window._wfRefresh(q);
+    var n = ++pulls, p = view === 'made' ? window._mvRefresh && window._mvRefresh(q) : window._wfRefresh && window._wfRefresh(q);
     return Promise.resolve(p).then(function(){ if (n === pulls) settled(); });
-  }
-  /* 상태별 — 목록 몸통 조각을 받아 갈아 낀다. 늦게 온 옛 응답은 버린다 */
-  function swapList(q){
-    var n = ++seq, url = here(q);
-    url += (url.indexOf('?') < 0 ? '?' : '&') + 'frag=rows';
-    return fetch(url, {credentials: 'same-origin'}).then(function(res){
-      if (!res.ok) throw new Error(res.status);
-      return res.text();
-    }).then(function(h){
-      if (n !== seq) return;
-      var t = document.createElement('template');
-      t.innerHTML = h;
-      var node = t.content.firstElementChild, old = document.querySelector('[data-pane=ilist]');
-      if (!node || !old || !node.matches('[data-pane=ilist]')) return;
-      if (node.hasAttribute('data-drag')) { reopen(q); return; }
-      old.replaceWith(node);
-      if (window.WDTalkSched && window.WDTalkSched.bindBox) window.WDTalkSched.bindBox();      /* 새로 온 보내기 전 묶음 */
-    }).catch(function(){});
-  }
-  function reopen(q){
-    leaving = true;
-    try { sessionStorage.setItem(FOCUS_KEY, '1'); } catch (_) {}
-    location.replace(here(q) + location.hash);
   }
   function server(q){
     if (JUMP.test(q)) return null;                       /* 번호 주소 꼴 — Enter 만 서버에 맡긴다(머리말) */
@@ -316,8 +311,7 @@
     return pull(q);
   }
   /* 맨 위 행의 이슈 상세 — 번호를 그대로 친 이슈가 목록에 있으면 그 행(판단 39), 아니면 보이는 행이 먼저, 없으면 접힌
-     자리(접힌 「오래 끊긴 회차」 등)의 첫 행. 행은 차례별 `[data-nav-item]`·상태별 `.row` 이고 열쇠(`data-key`)가 있는 것만 — 상태별의
-     번호 후보 카드(`#jump`)는 행이 아니다. 차례별 행은 본문 링크(`data-nav-main`)의 주소를 그대로 쓴다 — 대화(`/talk`)나
+     자리(접힌 「오래 끊긴 회차」 등)의 첫 행. 행은 차례별 `[data-nav-item]`·그 밖 `.row` 이고 열쇠(`data-key`)가 있는 것만. 차례별 행은 본문 링크(`data-nav-main`)의 주소를 그대로 쓴다 — 대화(`/talk`)나
      다른 이슈의 결정 카드(`/talk#dec`)일 수 있어 상세 꼴로만 찾으면 숨은 행 동작(`#launch`·다른 이슈의 `#idec`)이 잡힌다(이슈 #20027 →
      #20145). 이슈로 안 가는 본문 링크(세션 목록·머지 큐)는 고르지 않는다 */
   function topIssue(q){
@@ -363,6 +357,7 @@
 
   api = F.mount(inp, {
     apply: function(q){
+      if (q) setFold(true);                                  /* 걸린 필터는 접지 않는다 */
       if (JUMP.test(q) && !firstJump(q)) return {n: null};   /* 번호 주소 꼴은 목록을 그대로 둔다(처음 이슈 번호 `#N` 만 화면이 거른다) */
       var hit = localFilter(q);
       /* 동작 판을 연 행을 숨겼으면 판을 닫는다(flow.js, 이슈 #20145) — 주소 q 로 그린 쪽을 처음 붙일 때는 안 부른다 */
@@ -371,8 +366,8 @@
     },
     server: server,
     top: top,
-    url: function(q){ return !JUMP.test(q); },
-    /* 칠할 이름 — 보이는(걸린) 행 안 `data-wd-name`(차례별 제목 칸·만든 순 첫 줄·상태별 이름 링크와 └ 줄). 걸린 낱말을
+    url: function(q){ if (JUMP.test(q)) return false; faceQ(q); return true; },
+    /* 칠할 이름 — 보이는(걸린) 행 안 `data-wd-name`(차례별 제목 칸·만든 순 첫 줄). 걸린 낱말을
        모듈이 `wd-filter`(--mark-bg)로 칠한다. 서버 조각이 갈려도 모듈이 apply 뒤 다시 부른다.
        칸의 번호 낱말이 그 행이 든 일의 처음 이슈 번호(`data-first`, 글자 그대로 같을 때만)면 구성원 행의 꼬리 값 「처음 이슈 #N」
        (`.wf-v[data-v="first"]`, 이슈 #20284)도 칠한다 — 제목·번호에 그 글자가 없는 행이 왜 걸렸는지 줄마다 보이게(이슈 #20134 판단 46·58). 처음 이슈 행 제 번호는 제목 칸이 칠한다 */
@@ -388,12 +383,21 @@
       });
       return out;
     },
-    /* 0건 줄은 몸통 안에 있다(몸통과 함께 갈린다). 상태별에서 칩·완료만·요건 거르기가 걸린 0건(뿌리 `data-wd-nozero`)은
-       서버 빈 카드 몫이라 켜지 않는다 */
+    /* 0건 줄은 몸통 안에 있다(몸통과 함께 갈린다). 뿌리 `data-wd-nozero`(「내 요청」 칩을 못 읽은 몸통)면 켜지 않는다 */
     zero: function(){ var r = root(); return !r || r.hasAttribute('data-wd-nozero') ? null : r.querySelector('[data-wd-fzero]'); }
   });
   if (want && !val()) api.redraw();                        /* 주소 `asked=1` 로 연 쪽 — 모듈은 글이 있을 때만 처음 수를 낸다 */
   ready = true;
+  if (val() || want) setFold(true);                       /* 브라우저가 되살린 글 — 서버는 빈 칸으로 그렸다 */
+  window._wfUnfold = function(t){ if (t === inp) setFold(true); };      /* `f`(web/keys.js focusFind)가 접힌 칸을 편 뒤 초점을 준다 */
+  window._wfFold = function(t){ if (t === inp && !val() && !want) setFold(false); };   /* 빈 채 끝난 찾기가 되접는다(web/findpress.js) */
+  document.addEventListener('click', function(e){
+    var b = e.target && e.target.closest ? e.target.closest('[data-wf-find]') : null;
+    if (!b) return;
+    var open = b.getAttribute('aria-expanded') !== 'true' || !!val() || want;
+    setFold(open);
+    if (open) inp.focus();                                 /* 누른 손짓 안에서 줘야 폰 자판이 뜬다 */
+  });
   /* 덧붙인 행·갈아 낀 뿌리에도 지금 글로 화면 거르기를 건다(madelist.js 「다음 100건」, flow.js 조각 갱신). 글이 비어도 돈다 —
      앞 글의 서버 층(`data-same`·`data-xtab`)을 숨겨야 한다 */
   window._wfindApply = function(){ if (!JUMP.test(val()) || firstJump(val())) localFilter(val()); };
@@ -408,19 +412,11 @@
     e.preventDefault();
     c.click();
   });
-  /* 길잡이 「검색 창에서 더 찾기」 줄 — 그 자리에서 검색 창(0건 줄 단추는 모듈이 한다) */
+  /* 길잡이 「통합 검색에서 더 찾기」 줄 — 그 자리에서 검색 창(0건 줄 단추는 모듈이 한다) */
   document.addEventListener('click', function(e){
     var a = e.target && e.target.closest ? e.target.closest('[data-guides] a[data-sw-q]') : null;
     if (!a || e.defaultPrevented || !window._sw || e.button || e.ctrlKey || e.metaKey || e.shiftKey) return;
     e.preventDefault();
     window._sw.open(null, {q: a.getAttribute('data-sw-q')});
   });
-  try {
-    if (sessionStorage.getItem(FOCUS_KEY)) {
-      sessionStorage.removeItem(FOCUS_KEY);
-      inp.focus();
-      var n = inp.value.length;
-      inp.setSelectionRange(n, n);
-    }
-  } catch (_) {}
 })();

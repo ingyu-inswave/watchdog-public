@@ -95,7 +95,7 @@ def test_menu_ver_follows_stored_tools_only(named):
     import hashlib
     named()
     bare = ui.menu_ver()
-    assert bare == hashlib.sha256(("\n".join(ui.first_tier()) + "\nretap=" + ui._NAV_RETAP).encode()).hexdigest()[:8]
+    assert bare == hashlib.sha256(("\n".join(ui.first_tier()) + "\nretap=" + ui._NAV_RETAP + "\nfind=" + ui._NAV_FIND).encode()).hexdigest()[:8]
     seen = {bare}
     for args in (((("/issues", ("/repos",)),), ()), ((), ("/live",)), ((), (), {"/issues": "일"}), ((), (), {}, ("/inbox",))):
         ui.set_tools(*args)

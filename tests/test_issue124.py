@@ -8,10 +8,6 @@ import projects
 import tracker
 import ui
 
-# 「완료」 줄의 여는 마커(이슈 #2344 판단 35 — 완료 접이 카드를 갈음했다).
-# class 까지 잡아야 미결 카드가 아닌 그 줄 하나만 문다.
-_DONE_CARD = '<div class="card iss-done"'
-
 
 def _conn():
     return tracker.connect()
@@ -107,98 +103,7 @@ def test_session_prompt_empty_branch_no_line():
     assert "브랜치" not in issues.session_prompt(row)
 
 
-# ── 5항: 기본 목록 진행/대기 구획 ───────────────────────────────────────
-
-def _live_card(html):
-    """미결 카드 부분만 — 「완료」 줄은 뒤에 선다(#70 1항 계약)."""
-    return html[:html.index(_DONE_CARD)] if _DONE_CARD in html else html
-
-
-def test_default_list_splits_doing_and_waiting():
-    conn = _conn()
-    o = tracker.create(conn, "열린일", size="M")
-    d = tracker.create(conn, "진행중일", size="M")
-    h = tracker.create(conn, "보류일", size="M")
-    tracker.update(conn, d, state="doing")
-    tracker.update(conn, h, state="hold")
-    conn.close()
-    live = _live_card(issues.render_issues_page("tok"))
-    # 구획 소제목 2개(진행·대기) — doing 행은 진행 아래, open·hold 는 대기 아래.
-    assert 'data-sect="doing"' in live and 'data-sect="wait"' in live
-    i_doing = live.index('data-sect="doing"')
-    i_wait = live.index('data-sect="wait"')
-    assert i_doing < live.index("진행중일") < i_wait
-    assert i_wait < live.index("열린일")
-    assert i_wait < live.index("보류일")
-
-
-def test_sections_empty_group_omitted_when_drag_off():
-    """빈 구획은 소제목도 안 낸다 — 빈 제목만 있는 절 금지(_project_checks
-    와 같은 논거). **드래그가 꺼진 화면에 한한다**(이슈 #138 이후): 켜진
-    화면에선 빈 소제목이 착지 지점이라 자리를 번다(아래 테스트)."""
-    conn = _conn()
-    tracker.create(conn, "열린일", tags="t1", size="M")
-    conn.close()
-    live = _live_card(issues.render_issues_page("tok", tag="t1"))
-    assert 'data-sect="doing"' not in live
-    assert 'data-sect="wait"' in live
-
-
-def test_pin_section_stays_topmost():
-    """PIN 최상위(#70 8항) 유지 — 핀 행은 상태 무관 '고정' 구획으로 진행
-    구획보다 위에 선다."""
-    conn = _conn()
-    tracker.create(conn, "진행중일", size="M")
-    d = tracker.create(conn, "진행중일", size="M")
-    tracker.update(conn, d, state="doing")
-    p = tracker.create(conn, "핀열린일", size="M")
-    tracker.set_pinned(conn, p, 1)
-    conn.close()
-    live = _live_card(issues.render_issues_page("tok"))
-    assert live.index('data-sect="pin"') < live.index("핀열린일") \
-        < live.index('data-sect="doing"')
-
-
-def test_sections_share_single_reorder_container():
-    """드래그 계약 — REORDER_JS 는 첫 [data-reorder] 하나만 발화한다. 구획을
-    카드로 쪼개면 두 번째 구획의 드래그가 죽는다: 컨테이너는 하나여야 한다."""
-    conn = _conn()
-    o = tracker.create(conn, "열린일", size="M")
-    d = tracker.create(conn, "진행중일", size="M")
-    tracker.update(conn, d, state="doing")
-    conn.close()
-    html = issues.render_issues_page("tok")
-    # 속성 형태로 센다 — REORDER_JS 본문의 '[data-reorder]' 셀렉터 문자열은
-    # 컨테이너가 아니다.
-    assert html.count('data-reorder="1"') == 1
-    live = _live_card(html)
-    # 두 구획 행 모두 손잡이(data-rid)를 가진다 — 전 구간 드래그 유지.
-    # (속성 형태로 센다 — JS 본문의 '.row[data-rid]' 셀렉터는 행이 아니다.)
-    assert live.count('data-rid="') == 2
-
-
-def test_sections_apply_to_stateless_filtered_views_too():
-    """구획 적용 범위는 완료 접이(#70 1항)와 같다 — state 없는 **모든** 보기
-    (태그·검색·펼침·병합 포함). '기본 화면만'으로 좁히면 같은 미결 카드가
-    화면마다 다른 꼴이 된다(독립 리뷰 Important — 의도를 테스트로 고정)."""
-    conn = _conn()
-    d = tracker.create(conn, "진행중일", tags="t1", size="M")
-    tracker.update(conn, d, state="doing")
-    tracker.create(conn, "열린일", tags="t1", size="M")
-    conn.close()
-    html = issues.render_issues_page("tok", tag="t1")
-    assert 'data-sect="doing"' in html and 'data-sect="wait"' in html
-
-
-def test_state_filter_view_has_no_sections():
-    """상태 필터 보기는 구성원이 각자 상태로 나오는 평면 목록 — 구획을 얹으면
-    '진행 필터에 대기 소제목' 같은 헛말이 선다."""
-    conn = _conn()
-    o = tracker.create(conn, "열린일", size="M")
-    conn.close()
-    html = issues.render_issues_page("tok", state="open")
-    assert 'class="sect"' not in html
-
+# ── 5항: 구획 소제목 꼴 ─────────────────────────────────────────────────
 
 def test_sections_css_rule_exists():
     """소제목 스타일 — 폰트에 없는 이름은 글자로 노출(#34)이라 아이콘은

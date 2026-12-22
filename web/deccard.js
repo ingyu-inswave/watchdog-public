@@ -1670,6 +1670,7 @@
       e.preventDefault();
       var ak = !card && root.querySelector('a.tk-ask');   /* 팀원 요청의 물음은 요청 카드에서 답한다(이슈 #20494 판 2 Task 6) */
       if (ak) { location.href = ak.href; return; }
+      if (window.wdHere && window.wdHere.isOpen()) window.wdHere.close();      /* 카드가 설 자리를 덮고 있다 */
       openCard(b.getAttribute('data-dec') || '', true);
       return;
     }
@@ -1745,8 +1746,10 @@
     if (!cd.getData('text/plain')) e.preventDefault();
   });
   /* Ctrl+Enter 보내기(여럿이면 장에서 「다음」, 보낼 답에서 보내기 — 글 칸 밖에서도, 이슈 #20056 판단 29) · Esc 접기(서랍이 열려 있으면 서랍 먼저). 잡기 단계 — 셸 키(keys.js·kbdbase.js)보다 먼저 */
+  /* 여기서 묻기 판(web/herask.js)이 카드 자리를 덮은 동안 카드 밖에서 친 글자·Enter 로는 답하지 않는다 — 안 보이는 답이 나간다 */
+  function covered(t){ return !!(window.wdHere && window.wdHere.isOpen()) && !(card && card.contains(t)); }
   document.addEventListener('keydown', function(e){
-    if (!open || !card || e.isComposing) return;
+    if (!open || !card || e.isComposing || covered(e.target)) return;
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target && e.target.matches) {
       var many = rev || gated(cur());
       if (e.target.matches('[data-dc-text]') || (many && (card.contains(e.target) || e.target === document.body) && !document.querySelector('dialog[open]'))) {
@@ -1767,7 +1770,7 @@
      일도 하지 않되 셸 키로도 흘리지 않는다. 단축키를 끈 화면(keys.js 가 안 실려 `window._keyActs` 가 없다)에서는 받지 않는다 — 정보 면 숫자
      키와 같은 켬·끔. 상한을 넘은 결정은 답하지 않고 막는 줄로 초점. 잡기 단계라 셸 키(keys.js 의 숫자 키 `answerRow`)는 같이 돌지 않는다 */
   document.addEventListener('keydown', function(e){
-    if (!window._keyActs || e.isComposing || e.defaultPrevented) return;
+    if (!window._keyActs || e.isComposing || e.defaultPrevented || covered(e.target)) return;
     /* `g` 다음 글자는 화면 이동 몫이다(body.hk-g, 이슈 #20292 가3) — 여기서 먹으면 `g 9`·`g j` 같은 이동이 깨진다 */
     if (document.body && document.body.classList.contains('hk-g')) return;
     var K0 = window._kb0, t = e.target, a = cur(), d = a && isOpen(a) ? st(curDid) : null;
@@ -1806,6 +1809,7 @@
   document.addEventListener('keydown', function(e){
     if (!window._keyActs || e.isComposing || e.defaultPrevented || e.repeat) return;
     if (document.body && document.body.classList.contains('hk-g')) return;   /* g 다음 글자는 화면 이동 몫(위와 같다) */
+    if (window.wdHere && window.wdHere.isOpen()) return;      /* 묻기 판이 카드 자리를 덮고 있다 */
     var K0 = window._kb0, t = e.target, b = root.querySelector('a.tk-dec');
     var act = foldKeyOf({ch: K0 && K0.ch ? K0.ch(e) : String(e.key || '').toLowerCase(), mod: e.ctrlKey || e.metaKey || e.altKey,
                          typing: K0 && K0.isEdit ? K0.isEdit(t)
@@ -1875,7 +1879,7 @@
   /* 겹창 — `dialog[open]`, 검색 창처럼 `aria-modal` 을 단 층(web/searchwin.js — 닫혀도 hidden 으로 DOM 에 남으니 보이는 것만 센다,
      web/made.js `modal` 과 같은 잣대), 시트가 열린 셸(`sw-open`), popover */
   function overlaid(){
-    if (document.documentElement.classList.contains('sw-open')) return true;
+    if (document.documentElement.matches('.sw-open,.here-on')) return true;      /* `here-on` — 여기서 묻기 판(web/herask.js). 읽던 자리를 카드가 밀지 않게 띠로만 둔다 */
     if ([].some.call(document.querySelectorAll('dialog[open],[aria-modal=true]'), function(el){
       return (!card || !card.contains(el)) && el.getClientRects().length > 0;
     })) return true;

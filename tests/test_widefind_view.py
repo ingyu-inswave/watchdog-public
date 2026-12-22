@@ -7,7 +7,6 @@ import re
 import pytest
 
 import flow_view as fv
-import issues
 import made_view as mv
 import myreq_data as d
 import tracker
@@ -69,7 +68,7 @@ def test_turn_zero_list_with_body_rows_has_no_zero_line_and_off_note_goes_to_gui
     assert '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in h and 'id="wf-g-xbody"' in h
     off = _turn("없는말", body=widefind.Body((), False, "off"))
     assert "본문 색인을 못 읽어 본문·대화·결정에서는 못 찾았다" in off and "data-bodyoff" in off
-    assert "검색 창에서 더 찾기 — 「필터」" in _turn("필터")
+    assert "통합 검색에서 더 찾기 — 「필터」" in _turn("필터")
 
 
 def test_body_section_drops_shown_and_is_empty_without_rows():
@@ -105,22 +104,12 @@ def test_made_view_said_line_and_body_layer(conn):
     assert "wf-g-xbody" not in frag                                             # 덧붙임 덩이에는 층이 없다
 
 
-def test_list_view_said_line_body_layer_and_zero(conn):
-    a, b = _seed_views(conn)
-    f = issues.render_issues_page("TOK", q="잘린다", frag=True)
-    assert f'data-key="issue-{a}"' in f and "data-said-line" in f and f'data-key="xbody-{b}"' in f
-    only = issues.render_issues_page("TOK", q="너구리", frag=True)                # 목록 0, 층만
-    assert f'data-key="xbody-{b}"' in only and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in only
-    assert "data-wd-nozero" not in only                                          # 0건 줄 판단은 엔진의 beside 가 한다
-
-
-def test_made_and_list_views_say_so_when_the_index_cannot_be_read(conn, monkeypatch):
-    a, _b = _seed_views(conn)
+def test_made_view_says_so_when_the_index_cannot_be_read(conn, monkeypatch):
+    _seed_views(conn)
     def boom(*x, **k):
         raise OSError("색인 없음")
     monkeypatch.setattr(widefind, "body_hits", boom)
     assert 'data-bodyoff' in mv.render_page({"view": ["made"], "q": ["잘린다"]})
-    assert 'data-bodyoff' in issues.render_issues_page("TOK", q="잘린다", frag=True)
 
 
 def test_made_view_layer_only_keeps_zero_line_hidden_and_layer_never_repeats_a_row(conn):
@@ -131,17 +120,17 @@ def test_made_view_layer_only_keeps_zero_line_hidden_and_layer_never_repeats_a_r
     assert f'data-key="xbody-{a}"' not in both                                     # 목록에 선 이슈는 층에 안 나온다
 
 
-def test_done_line_count_includes_my_message_matches(conn):
+def test_done_chip_count_includes_my_message_matches(conn):
     a = new_issue(conn, "끝난 일")
     d.chat(conn, a, d.stamp(NOW, 30), d.SID, "c0000b6b6", "코끼리 그림이 잘린다")
     conn.execute("UPDATE issue SET state='done' WHERE id=?", (a,)); conn.commit()
-    f = issues.render_issues_page("TOK", q="코끼리", frag=True)
-    assert "완료 <b>1</b>" in f
+    h = mv.render_page({"view": ["made"], "q": ["코끼리"]})
+    assert f'data-key="issue-{a}"' in h and '>끝남 <span class="mv-n">1</span></a>' in h
 
 
 def test_made_view_chip_filter_drops_the_body_layer_and_keeps_zero_line(conn):
     a, b = _seed_views(conn)
-    for extra in ({"state": ["done"]}, {"report": ["1"]}, {"from": ["2026-01-01"]}):
+    for extra in ({"state": ["done"]}, {"state": ["doing"]}, {"archived": ["1"]}, {"report": ["1"]}, {"from": ["2026-01-01"]}):
         h = mv.render_page({"view": ["made"], "q": ["너구리"], **extra})
         assert "wf-g-xbody" not in h and f'data-key="xbody-{b}"' not in h
         assert '<p data-wd-fzt>「너구리」에 맞는 이슈가 없다</p>' in h        # 0건 줄이 층에 가려지지 않고 선다
@@ -151,10 +140,3 @@ def test_made_view_done_order_drops_the_body_layer_too(conn):
     a, b = _seed_views(conn)
     h = mv.render_page({"view": ["made"], "q": ["너구리"], "order": ["done"]})   # 처리된 순은 처리 사건 있는 이슈로 좁아진다
     assert "wf-g-xbody" not in h and f'data-key="xbody-{b}"' not in h
-
-
-def test_list_view_chip_filter_drops_the_body_layer_and_keeps_zero_line(conn):
-    a, b = _seed_views(conn)
-    for kw in ({"state": "doing"}, {"tag": "없는태그"}, {"owner": "claude"}, {"archived": True}, {"req_only": True}):
-        f = issues.render_issues_page("TOK", q="너구리", frag=True, **kw)
-        assert "wf-g-xbody" not in f and f'data-key="xbody-{b}"' not in f

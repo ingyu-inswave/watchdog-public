@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import console  # noqa: E402
 import dispatch  # noqa: E402
+import issue_rel  # noqa: E402
 import issues  # noqa: E402
 import tracker  # noqa: E402
 
@@ -344,27 +345,27 @@ def test_handle_parent_rejects_cycle_and_garbage():
 # ---------------------------------------------------------------- 렌더·라우팅
 
 
-def test_lineage_card_renders_parent_and_reinterpret():
+def test_relation_box_renders_parent_and_reinterpret():
     conn = tracker.connect()
     a = _mk(conn, "부모 후보")
     b = _mk(conn, "현재 이슈")
     row = tracker.get(conn, b)
     cands = tracker.parent_candidates(conn, b)
     conn.close()
-    html = issues._lineage_card("tok", row, [row], cands)
+    html = issue_rel.render("tok", row, "/issues", chain=[row], pcands=cands)
     assert f'action="/issues/{b}/parent"' in html
     assert f'value="{a}"' in html and "(부모 없음)" in html
     assert f'action="/issues/{b}/reinterpret"' in html
     assert "재해석 등록" in html
 
 
-def test_lineage_card_hides_reinterpret_for_done():
+def test_relation_box_hides_reinterpret_for_done():
     conn = tracker.connect()
     b = _mk(conn, "끝난 이슈")
     tracker.update(conn, b, state="done")
     row = tracker.get(conn, b)
     conn.close()
-    html = issues._lineage_card("tok", row, [row], [])
+    html = issue_rel.render("tok", row, "/issues", chain=[row])
     assert "/reinterpret" not in html
     assert "/parent" in html     # 부모 지정은 완료 이슈에도 허용
 

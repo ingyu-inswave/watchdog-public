@@ -38,7 +38,7 @@ def _at(main, *marks):
 
 
 BODY = 'class="card bodycard"'
-RECORD = 'class="tlsec"'
+RECORD = 'class="card isec tlsec"'
 DOCS = "issue-docs"
 
 
@@ -52,7 +52,8 @@ def test_log_before_body():
     conn.commit()
     conn.close()
     main = _main(iid)
-    at = _at(main, 'id="idec"', DOCS, RECORD, BODY, f'{ui.icon("join")} 병합</span>')
+    assert "병합 원본" not in main                   # 병합 원본은 옆 칸 「관계」의 접이다(이슈 #20621)
+    at = _at(main, 'id="idec"', DOCS, RECORD, BODY)
     assert at == sorted(at), at
     assert main.count(BODY) == 1
 
@@ -140,8 +141,8 @@ def test_row_menu_targets_44_on_touch():
     """상세 안 행의 ⋯(리포트·첨부 지우기)는 손가락에 44px — 셸의 행 ⋯ 기본 폭은 40px 다."""
     css = re.sub(r"/\*.*?\*/", "", str(ui.IDHEAD_CSS), flags=re.S)
     coarse = css[css.index("@media (pointer:coarse)"):]
-    assert re.search(r"\.id-grid \.row>\.rowmenu>summary\{[^}]*min-width:44px;min-height:44px", coarse), coarse[:600]
-    assert re.search(r"\.id-grid \.row>\.rowmenu \.rmenu \.mi\{[^}]*min-height:44px", coarse), coarse[:600]
+    assert re.search(r"\.id-grid :is\(\.row,\.att\)>\.rowmenu>summary\{[^}]*min-width:44px;min-height:44px", coarse), coarse[:600]
+    assert re.search(r"\.id-grid :is\(\.row,\.att\)>\.rowmenu \.rmenu \.mi\{[^}]*min-height:44px", coarse), coarse[:600]
 
 
 def test_phone_head_rows_stay_tight():

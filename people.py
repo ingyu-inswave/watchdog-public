@@ -43,6 +43,8 @@ PERSON_KEYS = (
     "issues.order_stall", "issues.order_urgent", "issues.order_human", "issues.order_age",   # 대기 칸 차례(#20421)
     "issues.next_n",                                          # 다음 처리 카드 건수(#20421)
     "issues.open_in",                                         # 이슈 목록에서 열기(#20445)
+    "issues.layout", "issues.next_at",                        # 이슈 목록 짜임·다음 처리 카드 자리(#20619)
+    "issues.log_fold",                                        # 이슈 기록의 뒷정리 줄(#20621)
     "repo.pick_advance",                                      # 정리 칸 고르는 판의 「고르면 다음 이슈로」(#20179 판 5)
     "view.theme", "view.fz_desk", "view.fz_phone",           # 보기 — 테마·글자 크기 데스크톱·폰(#20317)
     "mine.proj_order",                                        # 한 줄 담기 프로젝트 단추 차례(#20152 판 2)
@@ -52,7 +54,9 @@ PERSON_KEYS = (
     "newissue.primary", "newissue.after_launch", "newissue.where",   # 새 이슈 창(#20485 판 2)
     "chat.phone_slot",                                        # 폰 하단 오른쪽 끝 단추(#20544)
     "nav.retap",                                              # 켜진 하단 탭을 다시 누르면(#20564)
+    "nav.find",                                               # 하단 「검색」 칸을 누르면(#20619)
     "launch.pace", "launch.pace_room",                      # 처리량 단계·자동 높임 문턱(#20511)
+    "here.chip", "here.model", "here.scope", "here.web", "here.keep",   # 여기서 묻기(#20628)
 )
 
 # ── 사람 ────────────────────────────────────────────────────────────────────

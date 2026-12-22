@@ -22,7 +22,7 @@
   }
   function label(el){
     var c=el.cloneNode(true);
-    Array.prototype.forEach.call(c.querySelectorAll('.msr'),function(x){x.remove();});
+    Array.prototype.forEach.call(c.querySelectorAll('.msr,.ra-dg'),function(x){x.remove();});
     var t=(c.textContent||'').replace(/\s+/g,' ').trim();
     if(!t&&el.tagName==='INPUT')t=(el.value||'').trim();
     if(!t)t=el.getAttribute('aria-label')||el.getAttribute('title')||el.getAttribute('data-tip')||'';
@@ -43,6 +43,8 @@
     var k=ka.keyFor&&ka.keyFor(el);
     return k&&k.key||'';
   }
+  /* 행의 테두리 — ⋯ 가 선 목록(web/rowacts.js)은 그 행 칸이다. 만든 순은 행이 링크라 ⋯ 가 형제고, 링크만 행으로 보면 ⋯ 가 「이 화면」으로 샌다 */
+  function rowOf(el){var R=window.esqRowActs;return R&&R.rowOf(el)||ka.rowOf(el);}
   function inClosedMenu(el){
     var d=el.closest('details.rowmenu');
     return !!d&&!d.open&&!!el.closest('.rmenu');
@@ -57,11 +59,12 @@
   /* 창을 여는 순간 포커스가 있던 요소(back)의 행 동작이 먼저, 그다음 문서의 버튼 — 같은 이름·같은 목적지는 한 번(앞의 것).
      행은 창의 행 꼴(kind 'act', `_act` 에 요소, `_grp` 에 「이 행」·「이 화면」)이다. */
   function collect(back){
-    var out=[],seen={},backRow=back?ka.rowOf(back):null;
+    var out=[],seen={},R=window.esqRowActs,backRow=back?rowOf(back):null;
     /* 작업 흐름의 동작 판 안이면 그 판을 부른 행이다(이슈 #20145) — 판의 줄은 저마다 항목이라 줄을 행으로 잡으면 나머지 줄이 빠진다 */
     if(back&&back.closest&&back.closest('[data-pane=detail]'))backRow=document.querySelector('[data-pane=list] .sel[data-key]')||backRow;
     function add(el,ctx,grp,name){
       var n=name||label(el);if(!n)return;
+      if(ctx&&n.indexOf(ctx+' ')===0)n=n.slice(ctx.length+1);      /* 「#N 동작」 — 번호는 뒤에 붙는다 */
       var k=n+'\n'+dest(el);if(seen[k])return;seen[k]=1;
       var hint=keyOf(el);
       out.push({kind:'act',key:'p:'+location.pathname+'\n'+n,title:ctx?n+' ('+ctx+')':n,_act:el,_grp:grp,
@@ -71,17 +74,19 @@
       var ctx=rowCtx(backRow);
       /* 옮기기 버튼의 구획 경계 disabled 는 메뉴가 열릴 때 rowmenu.js 가 맞춘다 — 닫힌 메뉴를 모으기 전에 같은 계산을
          부른다(spec 3b: disabled 는 뺀다). */
-      var rm=backRow.querySelector('details.rowmenu');
+      /* ⋯ 메뉴의 줄이 메뉴 차례 그대로 맨 앞이다(`rowacts.LINES`, 이슈 #20619) — 판의 줄은 그 뒤고, 같은 일을 하는 줄은 뺀다 */
+      if(R)R.lines(backRow).forEach(function(b){add(b,ctx,'이 행',b.querySelector('.g').textContent);});
+      var rm=backRow.querySelector('details.rowmenu:not(.ra)');
       if(rm&&!rm.open&&window._reorder&&window._reorder.sync)window._reorder.sync(rm);
       /* 작업 흐름 행의 동작은 행에 숨겨 싣는 폰 시트의 줄이다(flow_view._sheet) — 판은 닫힌 동안 비어 있다. 고르는 줄은 보기마다 동작 하나고,
          결정의 「답하기」는 고른 것이 있어야 하니 뺀다 */
       if(backRow.matches('[data-lp]'))Array.prototype.forEach.call(backRow.querySelectorAll('.rp-acts a, .rp-acts button, .rp-acts option'),function(el){
-        if(el.disabled||el.matches('[data-dp-go], [data-wf-alt], select~button'))return;
+        if(el.disabled||el.matches('[data-dp-go], [data-wf-alt], select~button')||(R&&R.twin(backRow,el)))return;
         var g=el.querySelector('.g');      /* 줄 이름만 — 오른쪽 덧글은 뺀다 */
         add(el,ctx,'이 행',el.tagName==='OPTION'?el.closest('form').getAttribute('aria-label')+' — '+el.textContent:g?g.textContent:'');
       });
       else Array.prototype.forEach.call(backRow.querySelectorAll(ACT),function(el){
-        if(el.disabled)return;
+        if(el.disabled||el.matches('[data-ra-k]'))return;
         if(!visible(el)&&!inClosedMenu(el))return;
         add(el,ctx,'이 행');
       });
@@ -89,7 +94,7 @@
     Array.prototype.forEach.call(document.querySelectorAll(ACT),function(el){
       if(el.disabled||!(visible(el)||el.matches('.topmark')))return;   /* 화면 마킹 토글은 감춰 두었지만(#20110) 이름으로 찾아 켠다 */
       if(el.closest('nav,.drawer,.sw-layer,.sw-sheet,[data-swpage]'))return;
-      if(ka.rowOf(el))return;
+      if(rowOf(el))return;
       add(el,'','이 화면');
     });
     return out;
@@ -98,6 +103,7 @@
      실행). 닫힌 행 메뉴 몸통 안 요소면 메뉴를 먼저 연다. 접기·행 메뉴의 summary 는 열지 않는다(곧이은 click 이 기본 동작으로
      다시 닫는다) — 포커스를 준 채 눌러야 행 메뉴 스크립트가 열림에서 첫 활성 항목으로 포커스를 옮긴다(spec 3i, 판정 T12-a). */
   function run(el){
+    if(el&&el._ra)el=window.esqRowActs.real(el);      /* ⋯ 메뉴의 줄 — 이제 그 행에 채운다 */
     if(!el||!document.contains(el))return;
     if(el.tagName==='OPTION'){el.parentNode.value=el.value;el.closest('form').requestSubmit();return;}
     var d=el.closest('.rmenu')&&el.closest('details.rowmenu');

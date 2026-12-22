@@ -31,6 +31,7 @@ import boxstat
 import config
 import pcagent
 import pcperf
+import pcwait
 
 JOBS = ("run", "session")
 ON_MODES = ("always", "sometimes")
@@ -195,8 +196,9 @@ def run_begin(conn, *, repo, kind, caller, label, sha, issue_id, now):
 
 
 def run_update(conn, rid, *, now, pc=None, run_id=None, state=None, rc=None, note=None):
-    """준 칸만 고친다 → 행이 있으면 True. `note` 는 앞 글 뒤에 ` · ` 로 잇는다(앞 글이 비면 그대로). `beat` 는 늘 `now` 로 — 부른 쪽이 살아 있다는 표지."""
-    row = conn.execute("SELECT state, started, note FROM pc_run WHERE id=?", (rid,)).fetchone()
+    """준 칸만 고친다 → 행이 있으면 True. `note` 는 앞 글 뒤에 ` · ` 로 잇는다(앞 글이 비면 그대로). `beat` 는 늘 `now` 로 — 부른 쪽이 살아 있다는 표지.
+    `queued` 인 행의 `pc` 는 자리를 기다리는 PC 다 — 다른 PC 로 바뀔 때만 `queued` 칸을 그때로 고친다(기다리기 시작한 시각, 이슈 #20631)."""
+    row = conn.execute("SELECT pc, state, started, note FROM pc_run WHERE id=?", (rid,)).fetchone()
     if row is None:
         return False
     sets = {"beat": int(now)}
@@ -214,6 +216,8 @@ def run_update(conn, rid, *, now, pc=None, run_id=None, state=None, rc=None, not
             sets["started"] = _stamp(now)
         elif state in ("done", "failed", "cancelled"):
             sets["ended"] = _stamp(now)
+    if pc and pc != row["pc"] and (state or row["state"]) == "queued":
+        sets["queued"] = _stamp(now)
     conn.execute(f"UPDATE pc_run SET {', '.join(k + '=?' for k in sets)} WHERE id=?", (*sets.values(), rid))
     conn.commit()
     return True
@@ -224,6 +228,11 @@ def live_runs(conn, now):
     marks = ",".join("?" * len(RUN_LIVE))
     return [dict(r) for r in conn.execute(
         f"SELECT * FROM pc_run WHERE state IN ({marks}) AND beat >= ? ORDER BY id", (*RUN_LIVE, int(now) - RUN_STALE_S))]
+
+
+def live_waits(conn, now):
+    """지금 PC 자리를 기다리는 실행(`pcwait.waits`) — `now` 는 epoch 초."""
+    return pcwait.waits(live_runs(conn, now), now)
 
 
 def runs_from_db(now):
@@ -279,7 +288,8 @@ def _write(op, flat, conn, by, now):
         return 404, f"그런 PC 가 없다 — {name}"
     if op == "delete":
         # 도는 원격 실행이 있으면 거절한다(`pc_run` 원장). PC 위 세션(판 5)은 그 원천이 아직 없다 — 생기면 여기서 같이 막는다.
-        if any(r["pc"] == name for r in live_runs(conn, now)):
+        # 자리를 기다리는 행(`queued`)은 안 막는다 — 그 PC 가 사라지면 기다림을 스스로 접는다.
+        if any(r["pc"] == name and r["state"] == "running" for r in live_runs(conn, now)):
             raise Refused("도는 실행이 있다 — 끝난 뒤 지운다")
         delete(conn, name)
         return 200, None
@@ -425,7 +435,7 @@ def _api_run_update(flat, now):
 
 
 def handle_api(action, form, session, *, now):
-    """`POST /api/pcs/<동작>` → `(코드, 사전)`. `list`(`root` 를 주면 그 저장소 키도, `merge_soon` 은 머지 몫으로 비워 둘 때인가, 실행마다 `yields` 는 머지 게이트에 비켜 줄 실행인가) · `off`(`name`·`for`) · `on`(`name`) ·
+    """`POST /api/pcs/<동작>` → `(코드, 사전)`. `list`(`root` 를 주면 그 저장소 키도, `merge_soon` 은 머지 몫으로 비워 둘 때인가, `batch_wait` 는 배치가 자리를 기다리는 초, 실행마다 `yields` 는 머지 게이트에 비켜 줄 실행인가) · `off`(`name`·`for`) · `on`(`name`) ·
     `run-begin`(`repo`|`root`·`kind`·`caller`·`label`·`sha`·`issue`) · `run-update`(`id`·고칠 칸). 거절 400·없는 이름·행 404·모르는 동작 404.
 
     빼 둔 이를 남기는 `by` 는 `cli:<세션>` 이다(세션 머리가 비면 `cli`)."""
@@ -438,11 +448,12 @@ def handle_api(action, form, session, *, now):
         try:
             runs = live_runs(conn, now)
             keep = bool(defaults.get(conn, "pc.keep_for_merge")) and merge_soon(conn)
+            wait = defaults.get(conn, "pc.batch_wait") * 60
         finally:
             conn.close()
         for r in runs:
             r["yields"] = keep and r["caller"] != "merge" and can_use_tower(r["repo"], r["kind"])
-        return 200, {"ts": int(now), "pcs": current_board(now), "runs": runs, "merge_soon": keep,
+        return 200, {"ts": int(now), "pcs": current_board(now), "runs": runs, "merge_soon": keep, "batch_wait": wait,
                      "repo": repo_key_at(root) if isinstance(root, str) else ""}
     if action in ("run-begin", "run-update"):
         flat = _flat(form)
@@ -747,9 +758,11 @@ def board(rows, states, now, busy=None, runs=None, busy_load=0):
     """등록 행마다 판정을 붙인 목록(차례는 `rows` 그대로) — 화면·알림·발사 고르기가 같이 읽는다.
     `runs`(`live_runs` 행들)를 주면 `busy` 는 그 PC 의 `state == "running"` 행 수이고 항목에 `"runs"`(그 도는 행들)가 붙는다 —
     `queued` 는 아직 PC 에 안 올라가 자리를 안 쓴다. 안 주면 `busy` 는 `{이름: 지금 도는 일 수}` 그대로(없으면 0)이고 `"runs"` 는 빈 목록.
+    `"waits"` 는 그 PC 의 자리를 기다리는 행들(`pcwait.waits`, 이슈 #20631)이다.
     `crowded` 는 바쁜 PC 인가다(`crowded`, 문턱 `busy_load` % — 안 주면 늘 거짓).
     `at` 은 그 PC 를 마지막으로 부른 벽시계 시각(안 쟀으면 None) — 닿지 않은 PC 도 언제 쟀는지 화면이 말한다(K1)."""
     out = []
+    waiting = [{k: v for k, v in w.items() if k != "holders"} for w in pcwait.waits(runs or (), now)]
     for row in rows:
         st = states.get(row["name"])
         why = reasons(row, st, now)
@@ -759,7 +772,7 @@ def board(rows, states, now, busy=None, runs=None, busy_load=0):
                     "kind": st["kind"] if st else None, "err": st["err"] if st else "", "at": st.get("at") if st else None,
                     "last_ok_at": st.get("last_ok_at") if st else None, "sample": st.get("sample") if st else None,
                     "crowded": crowded(st.get("sample") if st else None, busy_load),
-                    "busy": taken, "runs": running, "free": 0 if why else max(0, row["slots"] - taken)})
+                    "busy": taken, "runs": running, "waits": [w for w in waiting if w["pc"] == row["name"]], "free": 0 if why else max(0, row["slots"] - taken)})
     return out
 
 

@@ -1152,14 +1152,14 @@ def test_cause_rank_picks_most_urgent():
     sess = [_sess(2, "work", "working", bg="aaaaaaaa11112222")]
     merges = [_req(12, 3, "failed")]
     r = _by(_rows(issues, sess, merges, works={1: _brief(1, [2, 3, 4])}, block_sess={4: (2, "")}), 1)
-    assert r["cause"] == {"id": 3, "word": "머지 실패", "rank": 0, "n": 3}
+    assert r["cause"] == {"id": 3, "word": "머지 실패", "rank": 0, "n": 3, "title": "이슈 3"}
     # 목록에 없는 번호 하나 — 세션이 있으면 멈춤(3), 없으면 안 띄움(6). 막는 번호가 자기뿐이면 None
     one = lambda **kw: _by(_rows([_closed(1)], works={1: _brief(1, [4])}, **kw), 1)["cause"]
-    assert one(block_sess={4: (2, "")}) == {"id": 4, "word": "멈춤", "rank": 3, "n": 1}
-    assert one() == {"id": 4, "word": "안 띄움", "rank": 6, "n": 1}
+    assert one(block_sess={4: (2, "")}) == {"id": 4, "word": "멈춤", "rank": 3, "n": 1, "title": ""}
+    assert one() == {"id": 4, "word": "안 띄움", "rank": 6, "n": 1, "title": ""}
     assert _by(_rows([_closed(1)], works={1: _brief(1, [1])}), 1)["cause"] is None
     # 같은 차례면 작은 번호, 나머지는 n
-    assert _by(_rows([_closed(1)], works={1: _brief(1, [9, 4])}), 1)["cause"] == {"id": 4, "word": "안 띄움", "rank": 6, "n": 2}
+    assert _by(_rows([_closed(1)], works={1: _brief(1, [9, 4])}), 1)["cause"] == {"id": 4, "word": "안 띄움", "rank": 6, "n": 2, "title": ""}
 
 
 def test_cause_word_by_holder_lead():
@@ -1256,14 +1256,15 @@ def test_wait_prefs_factory_and_out_of_list_values():
     import defaults
     import people
     conn = tracker.connect()
-    assert flow.wait_prefs(conn) == flow.WAIT_DEFAULT == {"stall": "stall", "urgent": True, "human": True, "age": "old", "next_n": 3}
+    assert flow.wait_prefs(conn) == flow.WAIT_DEFAULT == {"stall": "stall", "urgent": True, "human": True, "age": "old", "next_n": 3,
+                                                          "next_at": "wait"}
     assert {k: v for k, v in defaults.factory("ui").items() if k.startswith("issues.order_") or k == "issues.next_n"} == {
         "issues.order_stall": "stall", "issues.order_urgent": True, "issues.order_human": True,
         "issues.order_age": "old", "issues.next_n": 3}
     for k, v in (("issues.order_stall", "fresh"), ("issues.order_urgent", "0"), ("issues.order_human", "0"),
                  ("issues.order_age", "new"), ("issues.next_n", "5")):
         tracker.setting_set(conn, k, v)
-    assert flow.wait_prefs(conn) == {"stall": "fresh", "urgent": False, "human": False, "age": "new", "next_n": 5}
+    assert flow.wait_prefs(conn) == {"stall": "fresh", "urgent": False, "human": False, "age": "new", "next_n": 5, "next_at": "wait"}
     tracker.setting_set(conn, "issues.order_age", "foo")
     tracker.setting_set(conn, "issues.next_n", "7")
     got = flow.wait_prefs(conn)
@@ -1279,7 +1280,8 @@ def test_wait_prefs_factory_and_out_of_list_values():
         "ui", "int", ((0, "끔"), (1, "1건"), (3, "3건"), (5, "5건")), 3, "person")
     assert [k for k in defaults.keys("ui") if k.startswith("issues.")] == [
         "issues.row_title_lines", "issues.order_stall", "issues.order_urgent", "issues.order_human",
-        "issues.order_age", "issues.next_n", "issues.open_in"]
+        "issues.order_age", "issues.next_n", "issues.open_in", "issues.layout", "issues.next_at",
+        "issues.log_fold"]
     assert {"issues.order_stall", "issues.order_urgent", "issues.order_human", "issues.order_age",
             "issues.next_n"} <= set(people.PERSON_KEYS)
 

@@ -31,7 +31,7 @@ NUMBER_KEYS = {"launch.ctx_max", "launch.spawn_ctx_max", "launch.spawn_cap", "la
                "update.check_every",                 # 새 버전 확인 간격(이슈 #20310)
                "stagemap.base_days", "stagemap.base_pct",   # 이슈 스카이라인 기준선(이슈 #20328 판 2)
                "stagemap.window_h", "stagemap.replay_s", "stagemap.age_step_min",      # 다시 보기·전광판 순환(판 3)
-               "stagemap.wall_now_s", "stagemap.wall_replay_s", "mark.quiet", "pc.busy_load",
+               "stagemap.wall_now_s", "stagemap.wall_replay_s", "mark.quiet", "pc.busy_load", "pc.batch_wait",
                "issues.next_n",                      # 다음 처리 카드 건수(이슈 #20421)
                "secretary.swap_idle"}                # 조수 낮 교체 조용한 시간(이슈 #20568 판 2)
 

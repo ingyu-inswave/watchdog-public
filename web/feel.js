@@ -31,6 +31,8 @@
          skyFly:700,skyGrow:300,skyPulse:600,skyLoop:900,skyPeek:5000,skyShift:60000,
          /* 화면 마킹 가장 작은 넓이·손잡이 방향키 한 칸(px, 이슈 #20485 판 2) */
          mkMin:8,mkStep:8,
+         /* 여기서 묻기(이슈 #20628 시안 11절) — 고르기 멎음(ms), 고른 말과 단추 사이(터치 px), 늦음 알림·닫은 뒤 말 표시(ms), 튕겨 닫기(px/ms) */
+         askSettle:250,askGap:36,askLate:4000,askMark:1500,askFling:0.28,
          spring:{stiffness:420,ratio:0.92,restDelta:0.5,restSpeed:4},sheet:{stiffness:380,ratio:0.92},pop:{stiffness:520,damping:30}};
   var EASE='cubic-bezier(0.2,0,0,1)';
   /* 진행(0~1)을 되감는 스프링의 멈춤 문턱 — `K.spring` 의 0.5·4 는 px 눈금이라 0~1 값에는 첫 프레임에 멈춘다 */

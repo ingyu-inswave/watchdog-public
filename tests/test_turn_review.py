@@ -1,18 +1,17 @@
-"""예약 판정 리뷰에서 나온 구멍(이슈 #20018 판 1) — 묵은 세션 목록, 사슬의 다른 구성원, 목록과 수의 짝.
+"""예약 판정 리뷰에서 나온 구멍(이슈 #20018 판 1) — 묵은 세션 목록, 사슬의 다른 구성원, 만든 순과 수의 짝.
 
 고칠 때마다 반대 상태도 잰다 — 진짜 지난 예약과 끊김은 그대로 서고, 혼자 예약인 사슬은 예약에 남는다."""
 import datetime as dt
 import json
 import os
-import re
 import time
 
 import pytest
 
 import cache
 import chain_words
+import delegate_model
 import flow
-import issues
 import made_view
 import now_model
 import pan_ledger
@@ -82,8 +81,7 @@ def test_session_newer_than_the_cached_list_is_not_a_past_reservation(conn, cach
     for r in (_by(_rows(conn, include_doing=True), i), flow.one(conn, i)):
         assert (r["bucket"], r["status"], r["now"], r["turn"]) == ("run", flow.SESS_PENDING_TEXT, "", None)
     assert _by(_rows(conn), other)["turn"]["kind"] == "close"           # 목록째 「모른다」로 두지 않는다
-    assert i not in [r["id"] for r in issues.list_rows(conn, state=issues.RESV_STATE)[0]]
-    _same_as_made_view(conn)
+    assert i not in _made("resv") and i in _made("doing")
 
 
 def test_old_round_in_the_cached_list_does_not_call_for_a_relaunch(conn, cached):
@@ -100,7 +98,7 @@ def test_reserved_issue_launched_after_the_cached_list_reads_as_running(conn, ca
     _session(conn, i, ago_min=2)
     cached([], age_s=3600)
     assert _by(_rows(conn), i)["bucket"] == "run"
-    _same_as_made_view(conn)
+    assert _made("resv") == {i} and _made("doing") == set()        # 만든 순은 저장한 예약 날짜로 선다(세션 목록을 안 기다린다)
 
 
 def test_genuinely_past_reservation_still_shows(conn, cached):
@@ -119,19 +117,9 @@ def _parent_and_child(conn):
     return a, b
 
 
-def _same_as_made_view(conn):
-    """만든 순의 상태 칸도 상태로 거른 목록과 같은 이슈를 싣는다."""
-    for st in ("open", "doing", "hold", issues.RESV_STATE):
-        made = made_view.fetch(made_view.params({"state": [st]}))["rows"]
-        assert {r["id"] for r in made} == {r["id"] for r in issues.list_rows(conn, state=st)[0]}, st
-
-
-def _sect_ids(html):
-    out = {}
-    for part in re.split(r'(?=<div class="sect" data-sect=)', html)[1:]:
-        key = re.match(r'<div class="sect" data-sect="(\w+)"', part).group(1)
-        out[key] = [int(x) for x in re.findall(r'data-key="issue-(\d+)"', part)]
-    return out
+def _made(st):
+    """만든 순의 상태 칸이 싣는 이슈 번호(이슈마다 한 줄 — 사슬을 안 접는다)."""
+    return {r["id"] for r in made_view.fetch(made_view.params({"state": [st]}))["rows"]}
 
 
 @pytest.mark.parametrize("how", ["session", "merge"])
@@ -148,20 +136,16 @@ def test_reserved_parent_with_a_busy_child_is_not_reserved_when_folded(conn, cac
         rid = tracker.merge_req_create(conn, b, f"i{b}-x", "초록")
         tracker.merge_req_mark(conn, rid, "running")
     assert _by(_rows(conn), a)["bucket"] == "run"
-    sects = _sect_ids(issues.render_issues_page("T"))
-    assert "resv" not in sects and a in sects["doing" if state == "doing" else "wait"]
-    # 상태로 거른 목록은 이슈마다 한 줄이라 부모 자신의 갈래로 선다 — 「보류」나 「진행」 목록에 예약 이슈가 서지 않는다
-    assert [r["id"] for r in issues.list_rows(conn, state=issues.RESV_STATE)[0]] == [a]
-    assert a not in [r["id"] for r in issues.list_rows(conn, state=state)[0]]
-    _same_as_made_view(conn)
+    # 상태로 거른 목록(만든 순)은 이슈마다 한 줄이라 부모 자신의 갈래로 선다 — 「보류」나 「진행」 목록에 예약 이슈가 서지 않는다
+    assert _made("resv") == {a}
+    assert a not in _made(state)
 
 
 def test_quiet_reserved_chain_stays_reserved(conn, cached):
     a, b = _parent_and_child(conn)
     tracker.update(conn, b, state="open")
     assert _by(_rows(conn), a)["bucket"] == "resv"
-    assert _sect_ids(issues.render_issues_page("T"))["resv"] == [a]
-    assert [r["id"] for r in issues.list_rows(conn, state=issues.RESV_STATE)[0]] == [a]
+    assert _made("resv") == {a}
 
 
 # ── 5. 할 일 화면의 수와 그 링크가 여는 목록 ─────────────────────────────────────
@@ -177,11 +161,10 @@ def test_folded_counts_match_the_lists_they_open(conn, cached):
     tracker.create(conn, "열린 예약", size="M", body=wait)
     tracker.create(conn, "그냥 열림", size="M")
     m = todos_model.mine_issues(conn)
-
-    def shown(**kw):
-        return len(re.findall(r'data-key="issue-\d+"', issues.render_issues_page("T", **kw)))
-    assert (m["hold_n"], m["none_n"]) == (1, 1)
-    assert (shown(state="hold"), shown(state="open", owner="none")) == (1, 1)
+    # 링크가 여는 화면은 만든 순 「보류」와 맡길 거리다(이슈 #20619)
+    made = made_view.fetch(made_view.params({"state": ["hold"]}))
+    assert m["hold_n"] == made["total"] == made["chips"]["hold"] == len(made["rows"]) == 1
+    assert len(delegate_model.shown_ids(conn)) == delegate_model.build(conn)["counts"]["total"]
 
 
 # ── 6. 표시 이슈 뒤에 숨은 구성원의 차례 ────────────────────────────────────────

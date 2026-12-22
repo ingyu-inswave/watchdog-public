@@ -11,15 +11,11 @@ import issue_file_view
 import issues
 import search
 import tracker
-import workspan
 import ui
 from helpers import LiveConsole, css_rule as _rule, sync_index
 
 # 「완료」 줄의 여는 마커(이슈 #2344 판단 35 — 완료 접이 카드를 갈음했다).
 # class 까지 잡아야 미결 카드가 아닌 그 줄 하나만 문다.
-_DONE_CARD = '<div class="card iss-done"'
-
-
 def _conn():
     return tracker.connect()
 
@@ -66,21 +62,6 @@ def test_set_pinned_roundtrip_and_stale_untouched():
     assert row["updated"] == before      # 핀만 꽂았는데 정체 판정 리셋 금지
 
 
-def test_pinned_issue_floats_above_everything_even_done():
-    """"상태에 구분없이 최상위" — done 이어도 핀이면 미결 카드 맨 위다."""
-    conn = _conn()
-    top = _mk(conn, "핀완료")
-    tracker.update(conn, top, state="done")
-    tracker.set_pinned(conn, top, 1)
-    other = _mk(conn, "보통이슈", prio="high")
-    conn.close()
-    html = issues.render_issues_page("tok")
-    live_card = html[:html.index(_DONE_CARD)] if _DONE_CARD in html else html
-    # '#N' 원시 대조 금지 — CSS 색상 hex(#14171a 등)에 걸린다(작성 중 실측).
-    assert "핀완료" in live_card
-    assert live_card.index("핀완료") < live_card.index("보통이슈")
-
-
 def test_chain_pin_marks_collapsed_row():
     """숨은 구성원의 핀이 접힌 대표 행에 안 보이면 '핀 꽂았는데 사라졌다'."""
     conn = _conn()
@@ -112,96 +93,6 @@ def test_pin_route_toggles(monkeypatch):
     assert row["title"] == "이슈" and row["state"] == "open"
 
 
-# ── 항목 1·7: 완료 별도 목록 · 최근 완료가 위 ───────────────────────────
-
-def test_done_issues_are_one_line_to_the_made_view():
-    """완료는 미결 카드와 갈라 서되, 행을 싣지 않고 수와 만든 순 「끝남」 링크 한 줄이다(이슈 #2344 판단 35 —
-    접이 카드가 2천 행을 한 덩이로 펼쳤다)."""
-    conn = _conn()
-    live = _mk(conn, "미결")
-    done = _mk(conn, "끝난것")
-    tracker.update(conn, done, state="done")
-    conn.close()
-    html = issues.render_issues_page("tok")
-    assert _DONE_CARD in html
-    live_card = html[:html.index(_DONE_CARD)]
-    done_card = html[html.index(_DONE_CARD):]
-    assert "미결" in live_card and "끝난것" not in live_card
-    assert "끝난것" not in done_card
-    assert "완료 <b>1</b> — 만든 순 「끝남」에서 만든 날로 묶어 본다" in done_card
-    assert 'href="/issues?view=made&amp;state=done" data-keepq' in done_card
-    assert live is not None and done is not None
-
-
-def test_done_line_carries_the_filter_word_and_counts_the_matching_done():
-    """거르기 글(`q`)이 있으면 수는 그 글에 맞는 완료 수고, 링크도 그 글을 싣는다."""
-    conn = _conn()
-    a = _mk(conn, "사과 끝")
-    b = _mk(conn, "배 끝")
-    _mk(conn, "사과 남음")
-    tracker.update(conn, a, state="done")
-    tracker.update(conn, b, state="done")
-    conn.close()
-    html = issues.render_issues_page("tok", q="사과")
-    done_card = html[html.index(_DONE_CARD):]
-    assert "완료 <b>1</b>" in done_card
-    assert 'href="/issues?view=made&amp;state=done&amp;q=%EC%82%AC%EA%B3%BC"' in done_card
-
-
-def test_done_line_number_is_the_made_view_done_total():
-    """「완료」 줄의 수는 링크가 닿는 만든 순 「끝남」의 수다 — 상태별이 사슬을 접어 센 수가 아니다. 사슬 시작점이 닫히고
-    후속이 열려 있으면 그 시작점은 일이 안 끝나 「끝남」이 아니라 「닫힘 · 일 아직」 칸과 제 줄이 센다(이슈 #20270)."""
-    conn = _conn()
-    a = _mk(conn, "사과 시작")
-    _mk(conn, "사과 후속", parent_id=a)
-    b = _mk(conn, "사과 끝")
-    c = _mk(conn, "배 끝")
-    for i in (a, b, c):
-        tracker.update(conn, i, state="done")
-    pend = workspan.pending_ids(workspan.index(conn))
-    want_all = tracker.made_rows(conn, state="done", pend=pend)["total"]
-    want_q = tracker.made_rows(conn, state="done", q="사과", pend=pend)["total"]
-    assert tracker.made_count(conn, state="done", pend=pend) == want_all
-    assert tracker.made_count(conn, "사과", state="done", pend=pend) == want_q
-    assert tracker.made_count(conn, "사과", state="pend", pend=pend) == 1
-    conn.close()
-    assert pend == {a} and (want_all, want_q) == (2, 1)
-    for q, want in (("", want_all), ("사과", want_q)):
-        done_card = (h := issues.render_issues_page("tok", q=q or None))[h.index(_DONE_CARD):]
-        assert f"완료 <b>{want:,}</b> — 만든 순 「끝남」에서 만든 날로 묶어 본다" in done_card
-        assert "닫힘 · 일 아직 <b>1</b> — " in done_card and "view=made&amp;state=pend" in done_card
-
-
-def test_done_line_drops_the_number_under_a_filter_the_link_cannot_carry():
-    """링크는 거르기 글만 싣는다 — 태그 거르기가 서 있으면 줄의 수와 누른 뒤 수가 갈라지므로 수 없이 낱말만 낸다."""
-    conn = _conn()
-    a = _mk(conn, "끝 태그", tags="x")
-    _mk(conn, "남음 태그", tags="x")
-    _mk(conn, "끝 맨")
-    tracker.update(conn, a, state="done")
-    conn.close()
-    html = issues.render_issues_page("tok", tag="x")
-    done_card = html[html.index(_DONE_CARD):]
-    assert "<span>완료 — 만든 순 「끝남」에서 만든 날로 묶어 본다</span>" in done_card
-    assert "완료 <b>" not in done_card
-    assert 'href="/issues?view=made&amp;state=done" data-keepq' in done_card
-
-
-def test_done_state_filter_also_newest_first():
-    conn = _conn()
-    a = _mk(conn, "먼저끝")
-    b = _mk(conn, "나중끝")
-    for i in (a, b):
-        tracker.update(conn, i, state="done")
-    conn.execute("UPDATE issue SET done_at='2026-08-01T09:00:00' WHERE id=?", (a,))
-    conn.execute("UPDATE issue SET done_at='2026-08-18T09:00:00' WHERE id=?", (b,))
-    conn.commit()
-    conn.close()
-    html = issues.render_issues_page("tok", state="done")
-    assert html.index("나중끝") < html.index("먼저끝")
-    assert a is not None and b is not None
-
-
 # ── 항목 2: 세션 행 발사 옵션 표기 ──────────────────────────────────────
 
 def test_session_row_shows_stamped_options():
@@ -212,8 +103,8 @@ def test_session_row_shows_stamped_options():
                         skip_perms=1, notify=1)
     conn.close()
     _code, html = issues.render_issue_detail("tok", iid)
-    assert "opus" in html and "effort high" in html and "ctx 60%" in html
-    assert "알림" in html and '· <b class="danger">권한 확인 생략</b>' in html and "⚠권한생략" not in html
+    assert "opus" in html and "effort high" in html and "맥락 60%" in html
+    assert "알림" in html and '· <b class="danger">권한 확인 생략</b></span>' in html and "⚠권한생략" not in html
     # 「이어발사」 표시는 걷었다 — 넘기는 세 길이 그 값을 안 본다(이슈 #1481)
     assert "이어발사" not in html
 
@@ -326,55 +217,27 @@ def test_merge_api_route_header_token(monkeypatch):
         assert code == 403
 
 
-def test_merge_launch_route_fires_once_session(monkeypatch):
+def test_old_merge_launch_address_is_410_and_never_launches(monkeypatch):
+    """고른 것 합치기 화면은 걷었다(이슈 #20619). 켜 둔 옛 탭의 폼은 세션을 띄우지 않고 아무것도 안 바꾼다."""
     import console
     import dispatch
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
     calls = []
     monkeypatch.setattr(dispatch, "run_claude",
-                        lambda prompt, seq, **kw: (calls.append((prompt, kw))
+                        lambda prompt, seq, **kw: (calls.append(prompt)
                                                    or ("lbl", 0, "ok")))
     conn = _conn()
     a, b = _two(conn)
+    before = [dict(tracker.get(conn, i)) for i in (a, b)]
     conn.close()
     with LiveConsole() as c:
-        code, loc, _ = c.post("/issues/merge-launch",
-                              {"merge_ids": [str(a), str(b)]}, token="tok")
-    assert code == 302 and loc == "/issues"
-    assert len(calls) == 1 and calls[0][1].get("once") is True
-    prompt = calls[0][0]
-    assert f"#{a}" in prompt and "이슈B" in prompt and "issue-merge" in prompt
-    # 발사 로그(연타 가드 근거)가 남는다 — 가드는 "[병합 발사]" prefix 만
-    # 잡는다(merge_register 의 "[병합] … 생성" 로그와 구분).
+        code, _loc, _body = c.post("/issues/merge-launch",
+                                   {"merge_ids": [str(a), str(b)]}, token="tok")
+    assert code == 410 and calls == []
     conn = _conn()
-    assert any(e["text"].startswith("[병합 발사]")
-               for e in tracker.logs(conn, a))
+    assert [dict(tracker.get(conn, i)) for i in (a, b)] == before
+    assert not any("[병합 발사]" in e["text"] for e in tracker.logs(conn, a))
     conn.close()
-
-
-def test_merge_launch_needs_two(monkeypatch):
-    import console
-    monkeypatch.setattr(console, "_read_token", lambda: "tok")
-    conn = _conn()
-    a = _mk(conn)
-    conn.close()
-    with LiveConsole() as c:
-        code, _loc, body = c.post("/issues/merge-launch",
-                                  {"merge_ids": [str(a)]}, token="tok")
-    assert code == 200 and "2건부터" in body
-
-
-def test_merge_guard_blocks_relaunch(monkeypatch):
-    import dispatch
-    monkeypatch.setattr(dispatch, "run_claude",
-                        lambda *a, **kw: ("lbl", 0, "ok"))
-    conn = _conn()
-    a, b = _two(conn)
-    rows = [tracker.get(conn, a), tracker.get(conn, b)]
-    assert issues._launch_merge(conn, rows) is None
-    got = issues._launch_merge(conn, rows)
-    conn.close()
-    assert got and "이미 발사" in got
 
 
 def test_merged_issue_detail_offers_rollback():
@@ -405,23 +268,6 @@ def test_merge_rollback_route(monkeypatch):
     assert tracker.get(conn, new_id) is None
     assert tracker.get(conn, a)["state"] == "doing"
     conn.close()
-
-
-def test_merge_mode_renders_checkboxes_without_nested_forms():
-    conn = _conn()
-    a, b = _two(conn)
-    done = _mk(conn, "끝난것")
-    tracker.update(conn, done, state="done")
-    conn.close()
-    html = issues.render_issues_page("tok", merge=True)
-    form_i = html.index("/issues/merge-launch")
-    form_end = html.index("</form>", form_i)
-    inner = html[form_i:form_end]
-    assert 'name="merge_ids"' in inner
-    assert "<form" not in inner          # 폼 중첩(HTML 위반) 금지
-    # 완료 행(별도 카드)엔 체크박스가 없다
-    done_card = html[html.index(_DONE_CARD):]
-    assert 'name="merge_ids"' not in done_card
 
 
 # ── 항목 4: 파일 첨부 ───────────────────────────────────────────────────
@@ -643,39 +489,6 @@ def test_rollback_reports_partial_when_delete_fails(monkeypatch):
     restored2, err2 = tracker.merge_rollback(conn, new_id)
     conn.close()
     assert err2 is None and tracker.get(_conn(), new_id) is None
-
-
-def test_merge_register_log_does_not_trip_launch_guard(monkeypatch):
-    """가드 prefix 는 발사 로그만 — merge_register 의 '[병합] … 생성' 로그가
-    갓 만든 병합 이슈의 재병합을 '이미 발사됐다'로 오도 거절하면 안 된다."""
-    import dispatch
-    monkeypatch.setattr(dispatch, "run_claude",
-                        lambda *a, **kw: ("lbl", 0, "ok"))
-    conn = _conn()
-    a, b = _two(conn)
-    new_id, _ = tracker.merge_register(conn, [a, b], "병합본", "")
-    c = _mk(conn, "이슈C")
-    rows = [tracker.get(conn, new_id), tracker.get(conn, c)]
-    got = issues._launch_merge(conn, rows)
-    conn.close()
-    assert got is None
-
-
-def test_merge_launch_precheck_blocks_merge_source(monkeypatch):
-    """등록 단계 400 은 세션만 본다 — 화면에서 셀 수 있는 거절(이미 다른
-    병합의 원본)은 발사 전에 잘라야 사용자가 이유를 본다."""
-    import console
-    monkeypatch.setattr(console, "_read_token", lambda: "tok")
-    conn = _conn()
-    a, b = _two(conn)
-    tracker.merge_register(conn, [a, b], "병합본", "")
-    tracker.update(conn, a, state="open")       # 수동 재열림(원본 박제는 남음)
-    c = _mk(conn, "이슈C")
-    conn.close()
-    with LiveConsole() as c2:
-        code, _loc, body = c2.post("/issues/merge-launch",
-                                   {"merge_ids": [str(a), str(c)]}, token="tok")
-    assert code == 200 and "이미 다른 병합의 원본" in body
 
 
 def test_upload_partial_save_is_reported_honestly(monkeypatch):

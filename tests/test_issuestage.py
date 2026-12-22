@@ -362,3 +362,42 @@ def test_marks_block_and_work_names():
     까닭 글 「일하는 중」(`WORKING`)은 판정 글이라 그대로다."""
     assert issuestage.MARKS["block"] == ("block", "막힘", "text")
     assert issuestage.MARKS["work"][1] == "진행 중" and issuestage.WORKING == "일하는 중"
+
+
+# ── PC 자리 기다림(이슈 #20631) ───────────────────────────────────────────────
+
+_PCW = {"id": 3, "pc": "lg", "mins": 3, "issue_id": 1, "caller": "session", "kind": "esq-test", "repo": "edge", "holders": []}
+
+
+def _pcw(*a, **kw):
+    return _one(*a, pc_waits={1: _PCW}, **kw)
+
+
+def test_pc_wait_beats_working_and_gate_running():
+    r = _pcw([_issue(1, "doing")], [_sess(1, "work", "working", status="시험을 돌리는 중")])
+    assert L(r) == ("wait", "lg 자리 기다림 · 3분", ["시험을 돌리는 중"])
+    r = _pcw([_issue(1, "doing")], [_sess(1, "work", "quiet", status="조용함 28분")])
+    assert L(r) == ("wait", "lg 자리 기다림 · 3분", ["조용함 28분"])
+    assert L(_pcw([_issue(1, "doing")], [], [_req(5, 1, "running")])) == ("wait", "lg 자리 기다림 · 3분", [])
+    assert L(_one([_issue(1, "doing")], [_sess(1, "work", "working", status="시험을 돌리는 중")], pc_waits={2: _PCW}))[0] == "work"
+
+
+@pytest.mark.parametrize("make,lead,why", [
+    (lambda: _pcw([_issue(1, "doing")], [_sess(1, "wait", "ask", wait_min=17)]), "me", "물음 17분"),
+    (lambda: _pcw([_issue(1, "doing")], [], [], {1: 2}), "me", "결정 2건 답 기다림"),
+    (lambda: _pcw([_issue(1, "doing")], [_sess(1, "work", "working")], [_req(5, 1, "failed")]), "bad", "머지 실패 · "),
+    (lambda: _pcw([_issue(1, "doing")], [_sess(1, "wait", "limit", wait_min=3)]), "bad", "계정 한도"),
+])
+def test_pc_wait_yields_to_people_and_problems(make, lead, why):
+    r = make()
+    assert r["lead"] == lead and r["why"].startswith(why), L(r)
+
+
+def test_pc_wait_of_a_live_session_is_not_replaced_by_the_shipped_code():
+    """앞 판이 push 를 기다려도 지금 회차가 기다리는 것이 까닭이다 — 일하는 중과 같은 규칙."""
+    code = {"k": "run", "word": "배치 게이트 도는 중", "det": "EdgeSquare 17:20 시작", "none": False,
+            "worst": {"k": "run", "fix": ""}}
+    row = {"lead": "wait", "why": "lg 자리 기다림 · 3분", "note": [], "pc_wait": "lg 자리 기다림 · 3분", "closed": False,
+           "closed_text": "", "stage": {"name": "내보내기"}, "own_code": code}
+    assert issuestage.finish(dict(row))["why"] == "lg 자리 기다림 · 3분"
+    assert issuestage.finish(dict(row, pc_wait="", why="선행 #7 기다림"))["why"] == "EdgeSquare 17:20 시작"

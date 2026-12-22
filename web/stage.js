@@ -22,14 +22,14 @@
          dur:kv('dur', 300), spring:kv('spring', {stiffness:420, ratio:0.92, restDelta:0.5, restSpeed:4}), eat:kv('eat', 450)};
   S.T=T;
 
-  var OVERLAY_KEYS=['esqSheet','fab','sw','tm','rsv','ss','sheet','pick','iw','np'];   /* 제 이력 칸을 쌓는 겹침(판단 52) — noteover.js 는 칸 안에서 안 쌓는다 */
+  var OVERLAY_KEYS=['esqSheet','fab','sw','tm','rsv','ss','sheet','pick','iw','np','ask'];   /* 제 이력 칸을 쌓는 겹침(판단 52) — noteover.js 는 칸 안에서 안 쌓는다 */
   /* 겹침별 「지금 열려 있다」 표지(판 3 정한 것 1) — 각 파일이 제 popstate·닫기에서 보는 표지 그대로. 시트는 상세 시트만 제 칸을 쌓는다
      (`det && isOpen()`, 메뉴 시트는 `sdet` 이 없다) · ＋ 는 체크박스 · 검색 창은 층의 hidden · 그림 덮개는 dialog open · 예약은 `open` 과
      함께 붙는 `on` · 화면 보내기는 `S.open` 과 함께 붙는 뿌리의 `ss-open` · 조수 창 아래 시트(web/secwin.js, #20243 판 2 — 기록 칸
      `{sheet:1}`)는 열 때 붙고 닫을 때 바로 떼는 `body.secsheet`, 그 저장소 고르개(`{pick:1}`)는 `body.secpicking` · 이슈 창(web/issuewin.js, #20445 — 기록 칸 `{iw:1}`)은 열 때 붙고 닫을 때 떼는 뿌리의 `iw-open` · 하단 줄 고르개(web/navpick.js, #20564 — 기록 칸
-     `{np:1}`)는 서 있는 동안만 있는 `.navpick`. 그 고르개는 껍데기 문서에 서고, 그때의 기록 칸은 껍데기 칸 번호를 함께 싣는다 */
+     `{np:1}`)는 서 있는 동안만 있는 `.navpick`. 그 고르개는 껍데기 문서에 서고, 그때의 기록 칸은 껍데기 칸 번호를 함께 싣는다 · 여기서 묻기 판(web/herask.js, #20628)은 판이 선 동안 뿌리의 `here-on` */
   var OPEN_SEL={esqSheet:'.sheet.sdet.on', fab:'#fabtog:checked', sw:'.sw-layer:not([hidden])', tm:'dialog.tm-ov[open]',
-                rsv:'dialog.rsv.on', ss:'html.ss-open', sheet:'body.secsheet', pick:'body.secpicking', iw:'html.iw-open', np:'.navpick'};
+                rsv:'dialog.rsv.on', ss:'html.ss-open', sheet:'body.secsheet', pick:'body.secpicking', iw:'html.iw-open', np:'.navpick', ask:'html.here-on'};
 
   /* ── 작은 도우미 ── */
   function urlOf(x){ return typeof x==='string'?x:(x&&x.url)||''; }
@@ -553,6 +553,11 @@
   var kbdOf=function(){ return false; };
   S.kbd=function(){ try{ return !!kbdOf(); }catch(x){ return false; } };
   window.wdStage.kbd=S.kbd;
+  /* 여기서 묻기 판(이슈 #20628) — 칸 문서(`herask.js`)가 판을 여닫을 때마다 `parent.wdStage.here()` 로 알린다. 켬·끔을 받지 않고 `hereSync` 가 맨
+     칸을 다시 읽는다 — 판이 열린 채 칸이 걷히거나 다른 문서로 바뀌면 끔을 알릴 문서가 없다 */
+  var hereOf=function(){};
+  S.here=function(){ try{ hereOf(); }catch(x){} };
+  window.wdStage.here=S.here;
 
   if(typeof document==='undefined')return;
 
@@ -999,6 +1004,7 @@
     if(!e||w.__wdStageAdopted)return;
     hook(e, w);
     e.loading=true;
+    hereSync();
     e.paint=null;                                  /* 새 문서 — 첫 그림은 아직 */
     if(e.el)e.el.classList.add('loading');
   };
@@ -1195,6 +1201,7 @@
   /* ── 머리·하단 탭·알림 줄·초점 ── */
   /* 단계 1 은 머리 없이 면 줄만, 2 이상은 뒤로 단추(아래 칸 이름 — 뿌리는 탭 이름, 「메뉴」 칸은 그 화면 이름)·제목·둘째 줄·면 줄 */
   function drawHead(){
+    hereSync();
     var s=st(), d=s.length, top=s[d-1], h=(top&&top.head)||{}, faces=h.faces||[], below, name, i, a;
     body.classList.toggle('sg-h', d>1);
     if(d>1){
@@ -1351,6 +1358,7 @@
     drawHead();
     drawTabs();
     menuRetry(w);
+    findPaint();
     save();
   }
   /* 더미를 sessionStorage 에 — 다시 읽으면 `revive` 가 맨 칸 주소가 같을 때 되살린다(판단 39). 칸마다 {url, hash, name, anchor} —
@@ -1393,6 +1401,7 @@
   function watch(e){
     unwatch(e);
     unbox(e);
+    hereSync();
     e.t0=Date.now();
     e.slowT=setTimeout(function(){ e.slowT=0; if(e.loading&&!e.fail&&!e.dropped)box(e, 'slow'); }, T.slow);
     e.lostT=setTimeout(function(){ e.lostT=0; if(e.loading&&!e.fail&&!e.dropped)fail(e, 'lost'); }, T.lost);
@@ -1431,6 +1440,7 @@
     unDrag(e);
     unwatch(e);
     e.fail=true; e.loading=false; e.after=null;
+    hereSync();
     if(pv&&pv.e===e)pv=null;
     if(e.el)e.el.classList.remove('loading');
     box(e, 'fail', why);
@@ -1900,6 +1910,7 @@
     HOME=homeOf(b.getAttribute('data-stage-home'));
     menuSlots(dr, src);
     drawTabs();                                        /* 갈아 끼운 탭에 지금 불빛(「검색」·「메뉴」 포함)을 다시 칠한다 */
+    findPaint();
     cntSync();
     run(function(){ var from=topOf(cur); return arrive(P.retab({cur:cur, stacks:stacks}, TABS, HOME, keepsDraft), from).then(sync); });
     return true;
@@ -1911,10 +1922,13 @@
   function onNavClick(ev){
     var c=ev.target&&ev.target.closest?ev.target.closest('a[href], .nmenu'):null, top, w, tab;
     if(!c||!navEl||!navEl.contains(c))return;
+    if(ev.wdRec)return;                              /* 앱의 「폰 녹음」 누름 — 앱 다리(web/appbridge.js)가 이동을 막고 녹음 화면을 연다 */
     ev.preventDefault();
     top=topOf(cur);
     w=win(top);
     if(c.hasAttribute('data-swopen')){
+      /* 폰의 두 단계 누름(이슈 #20619, web/findpress.js) — 같은 손짓 안에서 맨 칸의 함수를 바로 불러야 자판이 뜬다 */
+      if(w&&w.wdFind&&w.wdFind.press({mode:navEl.getAttribute('data-find'), mod:ev.button>0||ev.ctrlKey||ev.metaKey||ev.shiftKey||ev.altKey}))return;
       if(w&&w._sw&&w._sw.open)w._sw.open();
       else if(top&&!inflight)navFrom(top, c.getAttribute('href'), clockOf(window, ev.timeStamp));
       return;
@@ -2023,14 +2037,34 @@
      답). 표지를 달고 떼면 칸 iframe 높이가 바뀌어 맨 칸에 resize 가 자연히 가므로 칸에 따로 알리지 않는다 */
   var kbdSt=null;
   function kbdSync(){
-    var h=window.innerHeight||0, open;
+    var h=window.innerHeight||0, open, wid, w;
     if(!body||!h)return false;
+    wid=kbdSt&&kbdSt.w;
     kbdSt=P.kbdMax(kbdSt, window.innerWidth||0, h);
     open=P.kbdOpen(h, kbdSt.max);
-    if(body.classList.contains('sg-kbd')!==open)body.classList.toggle('sg-kbd', open);
+    if(body.classList.contains('sg-kbd')!==open){
+      body.classList.toggle('sg-kbd', open);
+      /* 자판이 내려갔다(폭이 같을 때만 — 화면 돌리기는 아니다) — 맨 칸의 찾기를 끝낸다(이슈 #20619) */
+      if(!open&&wid===kbdSt.w){ w=win(topOf(cur)); if(w&&w.wdFind)w.wdFind.done(); }
+    }
     return open;
   }
   kbdOf=kbdSync;
+  /* 하단 「검색」 칸의 꼴(이슈 #20619) — 맨 칸의 커서가 찾기 칸에 있는지로 칠한다. 칸 문서는 `wdStage.find()` 로 알린다 */
+  function findPaint(){
+    var w=win(topOf(cur));
+    if(window.wdFind)window.wdFind.paint(w&&w.wdFind?w.wdFind.state():null);
+  }
+  window.wdStage.find=findPaint;
+  /* 맨 칸에 여기서 묻기 판이 서 있나 → `body.sg-here`(하단 줄 감춤, 꼴은 자판과 같다). 자판 표지와 따로라 어느 쪽을 떼도 다른 쪽은 남는다.
+     부르는 때 — 판을 여닫음(`wdStage.here`)·맨 칸이 바뀜(drawHead)·칸이 새 문서를 싣기 시작함(watch·adopt)·못 불러옴(fail) */
+  function hereSync(){
+    var t=topOf(cur), w=win(t), open=false;
+    if(!body)return;
+    try{ open=!!w&&!t.loading&&!t.fail&&!t.dropped&&w.document.documentElement.classList.contains('here-on'); }catch(x){}
+    if(body.classList.contains('sg-here')!==open)body.classList.toggle('sg-here', open);
+  }
+  hereOf=hereSync;
   /* 머리 면 줄 누름 — 맨 칸에서 난 이동처럼 route() 로(같은 이슈 형제 면은 칸 안 replace). t0 은 재는 줄의 누름 시각 */
   function navFrom(e, href, t0){
     var app=P.canon(href)+P.hashOf(href), r=P.route({url:e.url}, {url:app}, 'push', info);

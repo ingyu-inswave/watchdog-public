@@ -2,7 +2,7 @@
 
 판정은 `codestage`(순수 셈)와 `codestage_facts`(재료)가 하고, 이 모듈은 그 dict(`Item`·`Stage`·`RepoStage`)를 HTML 로만
 옮긴다 — DB·git·파일을 열지 않는다. 지금(`/`) 오늘 끝남·「전에 끝남 · 아직 못 씀」·「머지·내보내기」, 이슈 화면 최근 끝남,
-이슈 상세 카드가 모두 이 조각을 부른다. 화면 결정의 정본은 `specs/2026-12-05-done-stages-mockups/decisions.md`(시안 r1).
+이슈 상세의 코드 줄과 진단이 모두 이 조각을 부른다. 화면 결정의 정본은 `specs/2026-12-05-done-stages-mockups/decisions.md`(시안 r1).
 
 - 상태 여섯(R12)의 아이콘은 **글자 그대로** 부른다(`state_icon`) — 사전 값을 변수로 넘기면 `icon_scan` 이 못 줍고 폰트
   재생성 때 빠진다(`docs/icons.md`). 색은 `.st-*`(`codestage.TONE`), 낱말 굵기는 `.nw-k`.
@@ -87,22 +87,22 @@ def _line(href, icon_html, label):
     return f'<a class="mi" href="{ui.addr(href)}">{icon_html} {ui.esc(label)}</a>'
 
 
-def fix_lines(items, now):
-    """다음 걸음 링크 줄(판단 21) — 실패·내 차례·도는 머지 게이트·push 기다림일 때 그 일을 볼 자리로. 같은 줄은 한 번만."""
+def _fixes(items, now):
+    """다음 걸음 — [(주소, 아이콘, 글, 짧은 이름 또는 "")]. 실패·내 차례·도는 머지 게이트·push 기다림일 때 그 일을 볼 자리다. 같은 줄은 한 번만."""
     out, seen = [], set()
 
-    def add(href, icon_html, label):
+    def add(href, icon_html, label, short=""):
         if (href, label) not in seen:
             seen.add((href, label))
-            out.append(_line(href, icon_html, label))
+            out.append((href, icon_html, label, short))
 
     for it in items or ():
         key, name, rid = it.get("repo") or "", it.get("label") or "", int(it.get("rid") or 0)
         lane = f"/merge#lane-{key}"
         fix = it.get("fix") or ""
         if fix == "merge":
-            add(merge_progress.gate_path(rid), ui.icon("history"), f"게이트 로그 — 큐 {rid}")
-            add(lane, ui.icon("account_tree"), f"머지 큐 {name} 줄 — 다시 올리기는 거기서")
+            add(merge_progress.gate_path(rid), ui.icon("history"), f"게이트 로그 — 큐 {rid}", "게이트 로그 열기")
+            add(lane, ui.icon("account_tree"), f"머지 큐 {name} 줄 — 다시 올리기는 거기서", "머지 큐에서 다시 올리기")
         elif fix == "gate":
             at = cs.when_long(it.get("fix_at") or "", now)
             # 자동 수리는 push 를 따라가는 저장소 작업이라 지난 실행은 머지 큐 카드에 있다(이슈 #20168)
@@ -120,7 +120,12 @@ def fix_lines(items, now):
         elif (it.get("k") == "wait" and int(it.get("done") or 0) >= 1
               and any(s[1] == cs.PUSH for s in it.get("steps") or ())):
             add(lane, ui.icon("account_tree"), f"머지 큐 {name} 줄 — 지금 push 는 거기서")
-    return "".join(out)
+    return out
+
+
+def fix_lines(items, now):
+    """다음 걸음 링크 줄(판단 21) — `_fixes` 를 판의 줄로 그린다."""
+    return "".join(_line(href, icon_html, label) for href, icon_html, label, _short in _fixes(items, now))
 
 
 # ── 시트 덧줄 몸통 ──
@@ -148,29 +153,50 @@ def issue_info(stage, meta, now, events=()):
     return "".join(out)
 
 
-CARD_TITLE = "코드가 쓸 수 있기까지"
+# ── 이슈 상세의 코드(이슈 #20621 결정 13) ──
+# 값은 `issue_face.code_state` 가 낸다 — `line` 은 「지금 할 일」 줄 아래, `facts` 는 진단의 근거다.
+
+def _face_link(href, icon_html, label):
+    return f'<a class="nx-cg" href="{ui.addr(ui.esc(href))}">{icon_html} {ui.esc(label)}</a>'
 
 
-def issue_card(stage, now):
-    """이슈 상세 「코드가 쓸 수 있기까지」 카드(시안 판단 25, 상세 본문 열 맨 앞) — 머리 「아이콘 코드가 쓸 수 있기까지 · 낱말」 한 줄인
-    접이다(이슈 #2309). 저장소 줄 가운데 실패나 내 차례가 있을 때만 펴서 낸다 — 사람이 손댈 것이 없으면 머리의 낱말로 족하다.
-    안은 저장소마다 단계 목록, 요청 없음 안내(셀 단계 없음 갈래), 다음 걸음 링크 줄(`.cd-lines`, 없으면 안 그림)이다. 펼침 기억
-    (`data-keep-tab`)의 이름에 상태를 넣는다 — 「쓸 수 있음」일 때 접어 둔 기억이 실패를 덮지 않게. 끝 표지
-    `<!--/cd-card-->` 는 시험이 카드 끝을 찾는 자리다."""
-    k = stage.get("k") or "none"
-    head = (f'<summary><span class="card-title">{state_icon(k)} {CARD_TITLE} · '
-            f'{word_html(k, stage.get("word") or "")}</span></summary>')
-    opened = " open" if any(it.get("k") in ("fail", "me") for it in stage.get("items") or ()) else ""
-    body = "".join(pipe_html(it, now) for it in stage.get("items") or ())
-    if stage.get("none"):
-        det = stage.get("det") or ""
-        body += (f'<p class="cd-note">{ui.esc(stage.get("word") or "")}{" — " + ui.esc(det) if det else ""}.'
-                 ' 이 이슈에는 머지 요청이 없다.</p>')
-    lines = fix_lines(stage.get("items"), now)
-    if lines:
-        body += f'<div class="cd-lines">{lines}</div>'
-    return (f'<details class="card cd-card" id="code" data-keep-tab="code-{ui.esc(k)}"{opened}>{head}{body}'
-            '</details><!--/cd-card-->')
+def _queue_link(row):
+    return _face_link(row["queue"], ui.icon("account_tree"), f"머지 큐 {int(row['rid'])} 열기")
+
+
+def _line_links(row, now):
+    """코드 줄의 링크 — 다음 걸음(`_fixes`)이고, 없으면 머지 큐의 그 요청이다. 배포 기록은 이 쪽의 그 줄로 간다."""
+    out = ""
+    for href, icon_html, label, short in _fixes([row], now):
+        here = row.get("log") and href == f"/issues/{int(row['iid'])}"
+        out += (f'<a class="nx-cg" href="#log{int(row["log"])}">{icon_html} {ui.esc(label)}</a>' if here
+                else _face_link(href, icon_html, short or label))
+    return out or _queue_link(row)
+
+
+def now_line(state):
+    """안 끝났거나 실패한 코드 — 저장소마다 「코드 · 단계 이름, 까닭 · 시각」 한 줄과 갈 곳. 없으면 빈 글."""
+    if not state or not state["line"]:
+        return ""
+    rows = ""
+    for r in state["line"]:
+        when = f' · <span class="num">{ui.esc(r["when"])}</span>' if r["when"] else ""
+        rows += (f'<div class="nx-cl{" bad" if r["k"] == "fail" else ""}">{state_icon(r["k"])}<span class="t"><b>코드 · {ui.esc(r["word"])}</b>, '
+                 f'{ui.esc(r["det"])}{when}</span><span class="nx-cgs">{_line_links(r, state["now"])}</span></div>')
+    return f'<div class="nx-code" id="code">{rows}</div>'
+
+
+def diag_rows(state):
+    """진단 근거의 「코드」 줄(`<dt>`·`<dd>`) — 한 줄, 단계마다 한 줄, 「머지 큐 N 열기」. 주소 `#code` 는 코드 줄이 없을 때 첫 줄이 든다."""
+    out = ""
+    for i, r in enumerate(state["facts"] if state else ()):
+        here = "" if i or state["line"] else ' id="code"'
+        steps = "".join(
+            f'<li>{state_icon(k)}<span>{ui.esc(name)}{" — " + ui.esc(desc) if desc else ""}</span>'
+            f'<span class="num">{ui.esc(cs.when_long(at, state["now"])) if at else ""}</span></li>' for k, name, desc, at in r["steps"])
+        out += (f'<dt>코드</dt><dd{here}><span>{ui.esc(r["text"])}</span>'
+                + (f'<ul class="nx-cs">{steps}</ul>' if steps else "") + _queue_link(r) + "</dd>")
+    return out
 
 
 def _merged_at(item):

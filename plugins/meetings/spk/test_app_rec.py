@@ -1153,6 +1153,53 @@ def test_full_disk_does_not_use_up_the_tries(env, monkeypatch, where):
     assert apprec.load(rid)["state"] == "done" and len(docs()) == 1
 
 
+@pytest.mark.parametrize("no", [errno.EDQUOT, errno.ENOSPC])
+def test_a_quota_that_disk_usage_cannot_see_is_probed_by_writing_before_the_transcription(env, monkeypatch, no):
+    """할당량은 남은 자리(`disk_usage`)에 안 보인다 — 작은 파일을 정말 적어 보고 못 적으면 몇 시간짜리 전사를 시작하지 않는다."""
+    rid = send(b"abc")
+    real = ai.os.fsync
+    with monkeypatch.context() as m:
+        def full(fd):
+            if os.readlink(f"/proc/self/fd/{fd}").endswith(ai.TEXT_TMP):
+                raise OSError(no, "Disk quota exceeded")
+            return real(fd)
+        m.setattr(ai.os, "fsync", full)
+        for _ in range(8):
+            assert ai.run() == 0
+        rec = apprec.load(rid)
+        assert env.heard == [] and (rec["state"], rec["tries"]) == ("queued", 0) and apprec.audio_path(rec)
+        assert inbox() == [] and env.notes == [] and log().count("디스크에 자리가 없어") == 1
+    ai.run()                                        # 자리가 났다
+    assert apprec.load(rid)["state"] == "done" and len(docs()) == 1 and ai.TEXT_TMP not in inbox()
+
+
+@pytest.mark.parametrize("no", [errno.EIO, errno.EACCES, errno.EDQUOT])
+def test_the_room_probe_leaves_no_file_behind_whatever_fails(env, monkeypatch, no):
+    os.makedirs(ai.INBOX_DIR, exist_ok=True)
+
+    def fail(_fd):
+        raise OSError(no, "x")
+    monkeypatch.setattr(ai.os, "fsync", fail)
+    with pytest.raises(OSError):
+        ai._probe_text_room()
+    assert inbox() == []
+
+
+def test_the_phone_original_is_not_pruned_while_the_app_sends_it(env, monkeypatch):
+    """`prune_folder` 가 앱 녹음 목록을 넘긴다 — 받는 중인 녹음과 같은 ✅ 원본은 남는다."""
+    seen = {}
+
+    def plan(listing, index, meetings, texts, marked, now, **kw):
+        seen.update(kw)
+        return []
+    monkeypatch.setattr(ai, "plan_phone_prune", plan)
+    os.makedirs(meetings.MEETINGS_DIR, exist_ok=True)
+    apprec.new({"sha256": "a" * 64, "size": 3, "name": "음성 261101_095000.m4a", "title": "", "kind": "memo",
+                "src": "voice", "at": "261101_095000"}, "phone-1", now=NOW)
+    ai.prune_folder([], now=NOW)
+    assert [(r["state"], r["at"]) for r in seen["recs"]] == [("receiving", "261101_095000")]
+
+
 def test_half_copied_sound_is_removed_before_the_record_is_written(env, monkeypatch):
     """잇지 못해 복사하다 디스크가 찼다. 반쪽 사본을 먼저 치워야 시도 수를 되돌려 적을 자리가 난다."""
     def half(src, dst):

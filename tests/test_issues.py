@@ -1,10 +1,10 @@
-import os, re, subprocess, sys, urllib.parse
+import os, re, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 import tracker
 import issues
-import ui
-from helpers import fake_sessions, inline_assets, launch_from_registry
+import made_view
+from helpers import fake_sessions, launch_from_registry
 
 
 @pytest.fixture(autouse=True)
@@ -39,12 +39,16 @@ def test_safe_back_calendar_query_keeps_window():
     assert issues.safe_back("/plan?back=//evil.example") == "/issues"
 
 
+def _made():
+    """만든 순 화면 — 이슈가 모두 서는 목록(상태별을 걷은 뒤 #20619)."""
+    return made_view.render_page({"view": ["made"]}, token="TOK")
+
+
 def test_create_then_listed():
     code, _body, loc = issues.handle_create({"title": ["새 일"], "back": ["/"]})
     # 302 에 방금 담긴 id 를 싣는다 — 화면이 토스트로 '담겼다'를 말할 재료.
     assert (code, loc) == (200, "/?added=1")
-    html = issues.render_issues_page("TOK")
-    assert "새 일" in html
+    assert "새 일" in _made()
 
 
 def test_create_double_tap_within_window_yields_one_row():
@@ -83,32 +87,29 @@ def test_create_same_title_after_window_makes_new_row(monkeypatch):
     assert len(rows) == 2
 
 
-def test_issues_page_added_renders_toast():
-    issues.handle_create({"title": ["토스트 확인"], "back": ["/issues"]})
-    html = issues.render_issues_page("TOK", added=1)
-    assert 'class="toast"' in html and 'href="/issues/1"' in html
-    assert 'class="toast"' not in issues.render_issues_page("TOK")
-
-
 def test_create_blank_title_no_row():
     issues.handle_create({"title": ["   "], "back": ["/issues"]})
-    assert "아직 이슈가 없다" in issues.render_issues_page("TOK")
+    conn = tracker.connect()
+    assert conn.execute("SELECT COUNT(*) FROM issue").fetchone()[0] == 0
+    conn.close()
 
 
 def test_title_is_escaped():
     """회의록 STT 를 거쳐 외부 발언이 제목에 들어온다 — 이스케이프가 토큰 방어선."""
     issues.handle_create({"title": ["<script>alert(1)</script>"],
                           "back": ["/issues"]})
-    html = issues.render_issues_page("TOK")
+    html = _made()
     assert "<script>alert(1)</script>" not in html
-    assert "&lt;script&gt;" in html
+    assert "&lt;script&gt;alert(1)" in html
 
 
-def test_tag_chip_is_escaped():
+def test_tag_is_escaped():
+    """태그는 이슈 상세에 선다(목록의 태그 칩은 #20619 에서 걷었다)."""
     issues.handle_create({"title": ["x"], "tags": ["<img src=x onerror=1>"],
                           "back": ["/issues"]})
-    html = issues.render_issues_page("TOK")
+    _code, html = issues.render_issue_detail("TOK", 1)
     assert "<img src=x" not in html
+    assert "&lt;img src=x" in html
 
 
 def test_detail_escapes_and_renders_body():
@@ -179,32 +180,6 @@ def test_delete():
     conn.close()
 
 
-def test_filter_chips_reflect_selection():
-    conn = tracker.connect()
-    tracker.create(conn, "열린 것", size="M")
-    tracker.create(conn, "진행 것", state="doing", size="M")
-    conn.close()
-    html = issues.render_issues_page("TOK", state="doing")
-    assert "진행 것" in html
-    assert "열린 것" not in html
-
-
-def test_rows_carry_token_and_back():
-    conn = tracker.connect()
-    tracker.create(conn, "x", size="M")
-    conn.close()
-    html = issues.render_issues_page("TOK")
-    assert 'value="TOK"' in html          # 상태 변경 폼에 서버 주입 토큰
-    assert 'name="back" value="/issues?view=list"' in html   # 맨 /issues 는 작업 흐름(#1082)
-
-
-def test_no_meta_refresh_on_list():
-    conn = tracker.connect()
-    tracker.create(conn, "x", size="M")
-    conn.close()
-    assert 'http-equiv="refresh"' not in issues.render_issues_page("TOK")
-
-
 def test_blank_title_update_warns_instead_of_silent_302():
     """조용히 302 하면 사용자는 '고쳐졌다'고 믿는다 — 제목이 안 바뀐 걸 말해야 한다."""
     conn = tracker.connect()
@@ -220,17 +195,6 @@ def test_blank_title_update_warns_instead_of_silent_302():
     conn.close()
     assert got["title"] == "원래 제목"
     assert got["body"] == "새 본문"       # 나머지는 저장됐다
-
-
-def test_rows_carry_token_and_back_in_state_form():
-    """이전 판의 이 테스트는 quick_form 만으로 충족돼, 상태변경 폼에서 토큰·back 을
-    통째로 빼도 초록이었다(리뷰 I4 변이로 실증). 행 렌더만 따로 검사한다."""
-    rows = [{"id": 7, "title": "x", "state": "open", "prio": "normal",
-             "tags": "", "due": None}]
-    html = issues.issue_rows(rows, "TOK", "/")
-    assert 'action="/issues/7/state"' in html
-    assert 'name="token" value="TOK"' in html
-    assert 'name="back" value="/"' in html
 
 
 def test_detail_form_escapes_attribute_context():
@@ -257,15 +221,6 @@ def test_detail_escapes_source_url_context():
     _code, html = issues.render_issue_detail("TOK", iid)
     assert 'href="/m&quot; onclick=alert(2) z=&quot;"' in html
     assert '<a href="/m" onclick=' not in html
-
-
-def test_filter_chip_urlencodes_tag():
-    """태그에 & 나 # 이 있으면 날 문자열 링크는 끊긴다."""
-    conn = tracker.connect()
-    tracker.create(conn, "x", tags="a&b", size="M")
-    conn.close()
-    html = issues.render_issues_page("TOK")
-    assert "tag=a%26b" in html
 
 
 def _lock_db(monkeypatch):
@@ -386,29 +341,6 @@ def test_handle_log_appends_and_redirects():
     # 리뷰 지적: loc 만 보면 빈 텍스트가 진짜 DB 를 안 건드렸는지는 증명 못 한다.
     logs = tracker.logs(conn, iid)
     assert len(logs) == 1 and logs[0]["text"] == "팀장 확인"
-
-
-def test_kind_chip_filter_passthrough():
-    conn = tracker.connect()
-    tracker.create(conn, "급한", kind="urgent", size="M")
-    tracker.create(conn, "보통", size="M")
-    html = issues.render_issues_page("tok", kind="urgent")
-    assert "급한" in html and "보통" not in html
-
-
-def test_all_chip_not_active_when_kind_filter_set():
-    """kind 필터가 걸리면 "전체" 칩은 꺼져야 한다 — 리뷰 지적(Important):
-    `not state and not tag`만으로는 kind="urgent" 에서 "전체"와 "긴급"이
-    동시에 `chip on`으로 뜬다. class 속성을 각 앵커별로 따로 떼어 확인한다
-    (부분일치로는 긴급 칩의 'on'이 전체 칩 검사에도 우연히 걸릴 수 있다)."""
-    conn = tracker.connect()
-    tracker.create(conn, "급한", kind="urgent", size="M")
-    html = issues.render_issues_page("tok", kind="urgent")
-    all_chip = re.search(r'<a class="([^"]*)"[^>]*>(?:<span class="msr" aria-hidden="true">check</span>)?전체</a>', html)
-    urgent_chip = re.search(r'<a class="([^"]*)"[^>]*>(?:<span class="msr" aria-hidden="true">check</span>)?긴급</a>', html)
-    assert all_chip is not None and urgent_chip is not None
-    assert "on" not in all_chip.group(1).split()
-    assert "on" in urgent_chip.group(1).split()
 
 
 # ── Task 7: 세션 발사(빌더·wrapper·카드·핸들러) ────────────────────────────
@@ -537,14 +469,14 @@ def test_detail_session_row_marks_skip_perms():
     conn.close()
     _code, html = issues.render_issue_detail("tok", iid)
     # 세션 칸 행만 본다 — 머리 줄 옵션 줄·접이도 같은 낱말을 쓴다(이슈 #1487 결정 23)
-    details = re.findall(r'<div class="row-detail">.*?</div>', html)
+    details = re.findall(r'<span class="ses-m">.*?</a>', html)
     assert details and not any("권한 확인 생략" in d for d in details)
     conn = tracker.connect()
     tracker.add_session(conn, iid, "subexec-i1x2-b", bg_id="deadbee2",
                         skip_perms=1)
     conn.close()
     _code, html = issues.render_issue_detail("tok", iid)
-    details = re.findall(r'<div class="row-detail">.*?</div>', html)
+    details = re.findall(r'<span class="ses-m">.*?</a>', html)
     assert any('<b class="danger">권한 확인 생략</b>' in d for d in details) and "⚠" not in "".join(details)
 
 
@@ -553,7 +485,7 @@ def test_detail_launch_card_empty_sessions_shows_placeholder():
     iid = tracker.create(conn, "제목", size="M")
     conn.close()
     _code, html = issues.render_issue_detail("tok", iid)
-    assert "아직 띄운 세션이 없다" in html
+    assert "띄운 적 없다" in html
 
 
 def test_handle_session_launch_missing_issue_404():
@@ -1030,11 +962,11 @@ def test_detail_badge_reflects_agent_state():
     # 이름으로 찾아 순서 의존 없이 확인한다.
     # 행 경계는 정규식으로 자른다 — `class="row rowform"` 처럼 토큰이 더
     # 붙는 행이 있어 리터럴 `'<div class="row">'` 로는 안 갈린다(이슈 #707).
-    parts = re.split(r'<div class="row[ "]', html)
+    parts = html.split('<div class="ses">')
     live_part = next(p for p in parts if "subexec-i1x1-live" in p)
     dead_part = next(p for p in parts if "subexec-i1x2-dead" in p)
     assert "실행중" in live_part
-    assert "종료됨" in dead_part
+    assert ">끝남</span>" in dead_part
 
 
 def test_detail_blocked_state_is_not_shown_as_running():
@@ -1056,9 +988,9 @@ def test_detail_badge_omitted_when_agents_none():
     conn.close()
     _code, html = issues.render_issue_detail("tok", iid)   # agents 기본값 None
     # 세션 칸의 뱃지만 잰다 — 머리 면 전환의 대화 탭 상태(이슈 #2245)는 대화 면과 같은 판단(기록이 없는 회차는 「종료됨」)이다
-    card = html[html.index('<div class="card" id="sessions">'):]
+    card = html[html.index('id="sessions"'):]
     card = card[:card.index('<form ')]
-    assert "subexec-i1x1-a" in card and "실행중" not in card and "종료됨" not in card
+    assert "subexec-i1x1-a" in card and "실행중" not in card and "끝남" not in card
 
 
 def test_detail_session_row_has_no_terminal_link():
@@ -1068,7 +1000,7 @@ def test_detail_session_row_has_no_terminal_link():
     tracker.add_session(conn, iid, "subexec-i1x1-a", "u", "0a1b2c3d")
     conn.close()
     _code, html = issues.render_issue_detail("tok", iid, agents=_agents(("0a1b2c3d", "blocked")))
-    card = html[html.index('<div class="card" id="sessions">'):]
+    card = html[html.index('id="sessions"'):]
     card = card[:card.index('<form ')]
     assert "subexec-i1x1-a" in card and "terminal</span>" not in card and ":8098" not in card
 
@@ -1145,41 +1077,7 @@ def test_edit_form_is_not_a_second_copy_of_the_body():
     assert "<summary>" not in html[i_card:i_form]
 
 
-def test_issue_list_marks_running_session(monkeypatch):
-    """목록에서 세션이 도는 건을 알아볼 수 있어야 한다(이슈 #25 5항).
-    done 세션은 표식하지 않는다 — 늘 붙어 있으면 신호가 아니라 배경이 된다."""
-    conn = tracker.connect()
-    a = tracker.create(conn, "도는 건", size="M")
-    b = tracker.create(conn, "끝난 건", size="M")
-    c = tracker.create(conn, "세션 없는 건", size="M")
-    tracker.add_session(conn, a, "l1", "u", "11111111")
-    tracker.add_session(conn, b, "l2", "u", "22222222")
-    conn.close()
-    html = issues.render_issues_page(
-        "tok", agents=_agents(("11111111", "working"), ("22222222", "done")))
-    rows = {}
-    for part in re.split(r'<div class="row[ "]', html)[1:]:
-        for iid in (a, b, c):
-            if f'/issues/{iid}" data-wd-name>#{iid} ' in part:
-                rows[iid] = part
-    assert "세션 실행중" in rows[a]
-    assert "세션" not in rows[b].split("</div>")[3]
-    assert "세션 실행중" not in rows[c]
-
-
-def test_issue_list_prefers_blocked_over_working():
-    """한 이슈에 세션이 여럿이면 '내 차례'인 쪽을 보여 준다."""
-    conn = tracker.connect()
-    iid = tracker.create(conn, "두 세션", size="M")
-    tracker.add_session(conn, iid, "l1", "u", "11111111")
-    tracker.add_session(conn, iid, "l2", "u", "22222222")
-    conn.close()
-    html = issues.render_issues_page(
-        "tok", agents=_agents(("11111111", "working"), ("22222222", "blocked")))
-    assert "세션 입력 대기" in html and "세션 실행중" not in html
-
-
-def test_issue_list_ignores_sessions_that_ended_blocked():
+def test_live_sessions_ignore_those_that_ended_blocked():
     """`claude agents` 는 막힌 채 끝난 세션도 `pid` 없이 `blocked` 로 준다(이슈 #20150) — 옛 회차의 그 행이 지금 일하는
     회차를 가리지 않고, 그 행만 있는 이슈에는 표식이 없고 산 세션으로도 안 세인다."""
     conn = tracker.connect()
@@ -1190,37 +1088,9 @@ def test_issue_list_ignores_sessions_that_ended_blocked():
     tracker.add_session(conn, b, "l3", "u", "33333333")
     ag = _agents(("11111111", "blocked"), ("22222222", "working"), ("33333333", "blocked"))
     ag["11111111"]["pid"] = ag["33333333"]["pid"] = ""          # `claude_run.parse_agents` 가 빈 pid 를 싣는 꼴
-    assert issues._live_by_issue(conn, ag) == {a: "working"}
     assert issues.live_sessions_of(conn, a, ag) == [("22222222", "working")]
     assert issues.live_sessions_of(conn, b, ag) == []
     conn.close()
-    html = issues.render_issues_page("tok", agents=ag)
-    assert "세션 실행중" in html and "세션 입력 대기" not in html
-
-
-def test_issue_list_closed_issue_has_no_session_mark():
-    """닫힌 이슈의 지난 회차를 사람이 fleet 화면에서 열어 pid 가 섰다(이슈 #20158) — 닫힌 행에 세션 알약이 없고 세지도
-    않는다. 같은 세션이 열린 이슈에도 걸렸으면 그 행은 그대로 선다."""
-    conn = tracker.connect()
-    done = tracker.create(conn, "닫힌 이슈", size="M")
-    opn = tracker.create(conn, "열린 이슈", size="M")
-    tracker.add_session(conn, done, "l1", "u", "11111111")
-    tracker.add_session(conn, opn, "l2", "u", "22222222")
-    conn.execute("UPDATE issue SET state='done' WHERE id=?", (done,))
-    conn.commit()
-    ag = _agents(("11111111", "blocked"), ("22222222", "working"))
-    assert issues._live_by_issue(conn, ag) == {opn: "working"}
-    conn.close()
-    html = issues.render_issues_page("tok", state="done", agents=ag)
-    assert f"#{done} " in html and "세션 입력 대기" not in html and "세션 실행중" not in html
-
-
-def test_issue_list_without_agents_has_no_session_mark():
-    conn = tracker.connect()
-    iid = tracker.create(conn, "x", size="M")
-    tracker.add_session(conn, iid, "l1", "u", "11111111")
-    conn.close()
-    assert "세션 실행중" not in issues.render_issues_page("tok")
 
 
 def test_session_prompt_tells_how_to_close_the_issue():
@@ -1253,65 +1123,6 @@ def test_reorder_endpoint_contract():
     assert ids == [2, 1]
     assert issues.handle_reorder({"ids": ["2,x"]}) == (400, "bad ids", "")
     assert issues.handle_reorder({"ids": [""]}) == (400, "bad ids", "")
-
-
-def test_default_issues_page_has_drag_handles():
-    """필터 없는 /issues 만 드래그가 열린다 — 컨테이너 표식 + 행 data-rid."""
-    issues.handle_create({"title": ["a"], "back": ["/"]})
-    html = issues.render_issues_page("TOK")
-    assert 'data-reorder="1"' in html
-    assert 'data-rid="1"' in html
-    # 'drag-h' 부분 문자열은 전 페이지의 CSS·JS 에도 있어 가짜 통과가 된다 —
-    # 손잡이 마크업 그 자체로 단언한다.
-    assert '<span class="drag-h">' in html
-    # page() 가 드래그 JS 를 실제로 싣는지도 고정 — 이 한 줄이 빠지면 손잡이가
-    # 죽은 채 렌더돼도 위 단언들은 전부 초록이다(리뷰 Minor).
-    assert ui.REORDER_JS in inline_assets(html)
-
-
-def test_filtered_issues_page_has_no_drag():
-    """일부만 보이는 목록의 재정렬은 안 보이는 이슈와 순번이 꼬인다 — 필터·검색
-    중엔 컨테이너 표식 자체를 빼서 JS 가 발화하지 않는다."""
-    issues.handle_create({"title": ["a"], "tags": ["t1"], "back": ["/"]})
-    for kwargs in ({"state": "open"}, {"q": "a"}, {"kind": "normal"},
-                   {"tag": "t1"}):
-        html = issues.render_issues_page("TOK", **kwargs)
-        # 'data-reorder' 부분 문자열은 모든 페이지의 REORDER_JS 본문에도 있다 —
-        # 컨테이너 속성 형태와 행 표식으로만 단언해야 진짜를 잰다. 행 표식
-        # 부재 단언이 헛돌지 않게 이슈엔 t1 태그를 달아 네 축 전부에서 행이
-        # 실제로 그려지는 상태로 잰다.
-        assert 'data-reorder="1"' not in html, kwargs
-        assert 'data-rid=' not in html, kwargs
-        assert 'row-name' in html, kwargs      # 행이 실제로 있다(공허 통과 방지)
-
-
-def test_done_row_is_not_listed_and_never_gets_a_rank():
-    """완료 행은 상태별에 싣지 않는다 — 「완료」 줄이 수와 만든 순 「끝남」 링크만 낸다(이슈 #2344 판단 35).
-    그래서 완료 이슈는 rank 제출 목록(ids)에도, 끌 손잡이(data-sid)에도 없다 — rid 가 붙으면 재열림 때 낡은
-    손순서로 부활한다(tracker.update 리뷰 I1). 고정 구획에 선 완료 행의 계약은 test_issue138 이 잰다."""
-    issues.handle_create({"title": ["살아있음"], "back": ["/"]})
-    issues.handle_create({"title": ["끝난 일"], "back": ["/"]})
-    issues.handle_state(2, {"state": ["done"], "back": ["/issues"]})
-    html = issues.render_issues_page("TOK")
-    assert 'data-rid="1"' in html and 'data-sid="1"' in html
-    assert 'data-sid="2"' not in html and 'data-rid="2"' not in html
-    # rank 컨테이너는 하나뿐 — 「완료」 줄은 data-drop 으로만 표식된다.
-    assert html.count('data-reorder="1"') == 1
-    done_card = html[html.index('<div class="card iss-done" data-drop="done"'):]
-    assert "완료 <b>1</b>" in done_card and "끝난 일" not in done_card
-
-
-def test_filtered_done_card_has_no_handles_or_drop_mark():
-    """드래그가 꺼진 화면(필터)에선 「완료」 줄도 조작판이 아니다 — 표식·빈 착지 칸 둘 다 없어야 JS 가 반쪽으로
-    붙지 않는다."""
-    issues.handle_create({"title": ["끝난 일"], "tags": ["t1"], "back": ["/"]})
-    issues.handle_state(1, {"state": ["done"], "back": ["/issues"]})
-    html = issues.render_issues_page("TOK", tag="t1")
-    # 'data-drop="done"' 부분 문자열은 REORDER_JS 의 셀렉터에도 있다 —
-    # 태그 형태로 센다(같은 파일 다른 테스트들이 쓰는 가짜 통과 방어).
-    assert '<div class="card iss-done"><a ' in html       # 줄은 있다(공허 통과 방지)
-    assert '<div class="card iss-done" data-drop="done"' not in html
-    assert 'data-rid=' not in html and 'data-sid=' not in html
 
 
 # ── 저장 뒤 어디로 (이슈 #64 1항) ────────────────────────────────────────

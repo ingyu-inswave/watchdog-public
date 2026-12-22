@@ -478,7 +478,7 @@ def scale(lv, base, picked=None):
 
 def cap(conn, kind, base=None, human=False, lv=None):
     """동시 상한 — `kind` 는 "queue"(승인 대기열)·"spawn"(바로 띄우기), `base` 를 안 주면 그 설정 값(D9). `lv` 는 이미 읽은 단계(안 주면 읽는다).
-    사람 손 길(`human` — 판정 칸 「클로드」, 조수가 부탁받은 일)은 기준값 밑으로 내려가지 않고, 단계가 기준값보다 높으면 그 값을
+    사람 손 길(`human` — 조수가 부탁받은 일)은 기준값 밑으로 내려가지 않고, 단계가 기준값보다 높으면 그 값을
     받는다(설계 3.1) — 높음에서 사람 손이 기계 길보다 좁으면 사람이 「자리 없음」을 받은 이슈를 다음 tick 이 띄운다(최종 리뷰 I1)."""
     if base is None:
         base = defaults.get(conn, KINDS[kind])

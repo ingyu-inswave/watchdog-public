@@ -1,4 +1,4 @@
-"""출처 화면(이슈 #619 단계 3) — 상세 머리 카드 한 줄과 목록 사각 표식.
+"""출처 화면(이슈 #619 단계 3) — 상세 머리 카드 한 줄과 로그 줄의 사각 표식.
 
 단계 1·2 가 값을 남겼어도 화면이 안 읽으면 「디버그」 사고는 그대로 안 보인다.
 여기서 재는 것은 셋이다: ① 출처가 **등록·수정과 같은 줄**에 서고 옛 `source_url`
@@ -131,31 +131,7 @@ def test_session_badge_without_provider_has_no_link(monkeypatch):
     assert "9b8aebbc" in html
 
 
-# ── 목록 사각 점 ────────────────────────────────────────────────────────
-
-@pytest.mark.parametrize("kind,dot", [
-    ("session", True), ("direct", True),
-    ("web", False), ("cli", False), ("batch", False),
-    ("ingest", False), ("child", False),
-])
-def test_list_marks_only_http_less_paths(kind, dot):
-    conn = tracker.connect()
-    tracker.create(conn, title=f"행 {kind}", src=(kind, "d", ""), size="M")
-    conn.close()
-    html = issues.render_issues_page("tok")
-    assert ('class="srcdot"' in html) is dot
-
-
-def test_list_does_not_mark_old_rows():
-    """옛 행은 사각이 아니라 **모르는 것**이다 — 점을 찍으면 554건이 전부
-    경고로 보여 진짜 사각이 묻힌다."""
-    conn = tracker.connect()
-    iid = tracker.create(conn, title="옛 행", src=("web", "", ""), size="M")
-    conn.execute("UPDATE issue SET src_kind='' WHERE id=?", (iid,))
-    conn.commit()
-    conn.close()
-    assert 'class="srcdot"' not in issues.render_issues_page("tok")
-
+# ── 사각 갈래 ────────────────────────────────────────────────────────────
 
 def test_blind_set_matches_the_comment():
     """`SRC_BLIND` 는 SRC_KINDS 의 부분집합이고 정상 경로를 안 담는다."""

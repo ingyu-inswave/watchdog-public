@@ -10,7 +10,7 @@ halts 저장소→사유 · halt_meta 저장소→dict 또는 None · repairs �
 저장소→보통 · briefs 요청 id→(stage, kind) 사전 · titles 이슈 id→제목 · alive 저장소→True·False·None · owned 저장소
 모음 또는 None · deploying bool · pending 저장소→(수 또는 None, 오류 글) · marks 저장소→deploy_marks 값 · auto bool · uncertain 요청 id→확인 불가 시각(판 2) ·
 lanex 줄 곁 값(판 3 — lane 저장소→merge.lane 답, push_next 저장소→다음 push ISO, hooks 저장소→머지 뒤 훅 목록, hosts
-저장소→장비 이름. 화면 길이 재고 조각은 남긴 값을 다시 쓴다 — `merge_queue._lane_extras_for`) · halts_today 오늘 정지
+저장소→장비 이름, batch_wait 저장소→배치 게이트의 PC 자리 기다림. 화면 길이 재고 조각은 남긴 값을 다시 쓴다 — `merge_queue._lane_extras_for`) · halts_today 오늘 정지
 요약(`merge_halts.today_halts`, 셈 실패면 None) · today 저장소→오늘 머지·정지 수·분(이슈 #20179 판 3, 셈 실패면 빈 값).
 (사전 글자 꼴로 적지 않는다 — `tests/test_css_hygiene.py` 가 docstring 의 중괄호를 CSS 규칙으로 읽는다.)
 
@@ -27,6 +27,7 @@ import merge_band
 import merge_progress
 import merge_queue
 import merge_worker
+import pcwait
 import tracker
 import ui
 
@@ -678,12 +679,14 @@ def _queue_lane(facts, key, queued):
             (int(plain["id"]) if can else None), can)
 
 
-def batch_word(ans, now):
+def batch_word(ans, now, wait=None):
     """배치 게이트 짧은 글(판 3 — 줄 칸·꼬리) — 「14:20부터 도는 중」·「11:20 통과」·「11:20 실패」·「11:20 판정 못 함」·
-    「회차 없음」. `merge.lane` 답이 없거나 `gate` 가 없으면 None."""
+    「회차 없음」, PC 자리를 기다리면(`wait`, 이슈 #20631) 「lg 자리 기다림 · 3분」. `merge.lane` 답이 없거나 `gate` 가 없으면 None."""
     gate = (ans or {}).get("gate")
     if not gate:
         return None
+    if wait:
+        return pcwait.words(wait)
     if gate.get("running_since"):
         return f"{codestage.when(gate['running_since'], now)}부터 도는 중"
     runs = gate.get("runs") or []
@@ -750,7 +753,7 @@ def lane_rows(facts):
     only = facts.get("only")          # 보는 저장소의 줄 하나(이슈 #20179 판 4 — `merge_queue.queue_facts`), None 이면 등록 표 전부
     for key in (k for k in config.MERGE_REPOS if only is None or k == only):
         host = ((lx.get("hosts") or {}).get(key) or {}).get("short") or ""
-        bw = batch_word((lx.get("lane") or {}).get(key), facts["now"])
+        bw = batch_word((lx.get("lane") or {}).get(key), facts["now"], (lx.get("batch_wait") or {}).get(key))
         queued = sorted((r for r in facts["rows"] if r["state"] == "approved" and _repo(r) == key),
                         key=tracker.merge_lane_key)
         running = _running_in(facts, key)

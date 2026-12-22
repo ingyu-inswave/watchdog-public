@@ -6,11 +6,11 @@
 import datetime
 import json
 import re
-import urllib.parse
 
 import pytest
 
 import batch
+import config
 import disposition
 import notifications
 import notify
@@ -292,9 +292,9 @@ def test_dispose_digest_still_reports_under_factory(conn, origin_bound, monkeypa
     assert _reports(conn, new) == [(new, f"[위임 보고] {_t()[:10]} 위임 처분 요약에 실었다")]
 
 
-def test_url_filters_the_hold_tag(conn):
+def test_url_opens_the_delegate_screen(conn):
     d = disposition.digest(conn, _t(minutes=-1), _t())
-    assert d["url"].endswith("/issues?tag=" + urllib.parse.quote("위임대기"))
+    assert d["url"] == config.OPS_SVC_BASE + "/delegate"      # 상태별을 없앴다(이슈 #20619)
 
 
 def test_body_caps_effect_lines(conn, origin_bound):

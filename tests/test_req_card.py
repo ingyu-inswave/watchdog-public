@@ -1,4 +1,4 @@
-"""요건 카드(이슈 #1556, Task 14 1부) — 이슈 상세의 요건 카드·달린 이슈 카드·지정 제안 줄·계보 카드 입구·칩, 그리고
+"""요건 카드(이슈 #1556, Task 14 1부) — 이슈 상세 「관계」 칸의 요건 접이·요건 줄·지정 제안 줄·지정과 달기 폼, 그리고
 `POST /issues/<id>/req` 의 `fmt=json`·PRG·`op=demote`.
 
 모양의 계약은 승인된 시안 r2(`specs/2026-11-08-requirement-card-mockups/decisions.md`)다. 화면 이름은 사용자가 정한
@@ -46,9 +46,20 @@ def _side(html):
 
 
 def _card(html):
+    """요건 이슈의 요건 접이(`#req`, 이슈 #20621 — 관계 칸의 요건 줄을 펴면 선다)."""
     side = _side(html)
-    assert '<div class="card rq" id="req">' in side
-    return side.split('<div class="card rq" id="req">', 1)[1].split('<section class="sblk kv"', 1)[0]
+    assert '<details class="ifo rl-req" id="req" ' in side
+    return side.split('<details class="ifo rl-req" id="req" ', 1)[1].split('<details class="ifo', 1)[0].split('<details class="ifo rl-ed"', 1)[0]
+
+
+def _row(html):
+    """달린 이슈의 요건 줄(`#req`)."""
+    return re.search(r'<a class="rl" id="req" .*?</a>', _side(html), re.S).group(0)
+
+
+def _edit(html):
+    """「관계 고치기」(관계가 없으면 「관계 만들기」) 접이."""
+    return _side(html).split('<details class="ifo rl-ed"', 1)[1].split("</section><!--/rel-->", 1)[0]
 
 
 def _post(iid, **form):
@@ -171,7 +182,7 @@ def test_requirement_card_broken_check(conn):
     assert 'title="리포트 묶음의 점검 결과 파일(recipient-check.json)을 읽지 못했다"' in card
     assert f">#{a} 열기</a>" in card and f'href="/issues/{a}/report/{rid}"' in card
     assert "옛 물음" not in card                                         # 옛 회차로 내려가지 않는다
-    assert "요건</span> 물음 못 읽음" in html
+    assert '<span class="w bad">물음 못 읽음</span>' in card
 
 
 def test_attached_issues_order_and_done_fold(conn):
@@ -192,48 +203,49 @@ def test_attached_issues_order_and_done_fold(conn):
     assert "완료 <span" not in card                                      # 3건 이하는 펼친 채
 
 
-def test_requirement_chip_texts(conn):
+def test_requirement_row_texts(conn):
     r = _req(conn)
-    html = _detail(r)
-    marks = html.split('<div class="id-marks">', 1)[1].split("</div>", 1)[0]
-    assert 'class="ichip rq-chip" href="#req"' in marks and html.index('class="id-tail"') < html.index('class="id-marks"')
-    assert "요건</span> 이슈 0" in marks
+    row = _card(_detail(r)).split("</summary>", 1)[0]
+    assert "이 이슈가 요건이다 · 단 이슈 0건" in row and ">점검 전</span>" in row
     a = _new(conn, "달림", req_id=r)
     _report(conn, a, "회차", {requirement.CHECK_FILE: _check(("q", "기능", "e"), ("p", "문서", "e"))})
-    assert "요건</span> 물음 2" in _detail(r)
-    assert f"요건</span> #{r}" in _detail(a)
-    assert "rq-chip" not in _detail(_new(conn, "외톨이"))
+    row = _card(_detail(r)).split("</summary>", 1)[0]
+    assert "단 이슈 1건" in row and ">물음 2</span>" in row
+    assert ">물음 2</span>" in _row(_detail(a))
+    lone = _detail(_new(conn, "외톨이"))
+    assert 'data-rel="요건"' not in lone and "rq-chip" not in lone and "id-marks" not in lone
 
 
-# ── 화면: 달린 이슈 카드·제안 줄·계보 입구 ─────────────────────────────────────────────
+# ── 화면: 달린 이슈의 요건 줄·제안 줄·지정과 달기 ─────────────────────────────────────────────
 
-def test_attached_card(conn):
+def test_attached_row_and_forms(conn):
     r = _req(conn)
     a = _new(conn, "달림", req_id=r)
     other = _new(conn, "다른 열린 요건", is_req=1)
     html = _detail(a)
     side = _side(html)
-    assert side.index('id="req"') < side.index('id="iset"')
-    card = _card(html)
-    assert f'href="/issues/{r}#req"><span class="no">#{r}</span>' in card and "디바이스 공유 요건" in card
-    assert "이슈 1 · 열린 1" in card and "받는 사람 점검 아직 없음" in card
-    assert "요건 해제 · 요건 변경" in card and "요건 변경</button>" in card and "요건 해제</button>" in card
-    assert "이미 달린 후속은 지금 요건에 남는다" in card
-    dl = card.split(f'<datalist id="rq-open-{a}">', 1)[1].split("</datalist>", 1)[0]
+    assert side.index('id="req"') < side.index('id="iset"') and side.count('id="req"') == 1
+    row, edit = _row(html), _edit(html)
+    assert f'href="/issues/{r}#req"' in row and f'<span class="no">#{r}</span> 디바이스 공유 요건' in row
+    assert "요청자 백운학 · 받는 사람 KB WGear 담당 개발자 · 단 이슈 1 · 열린 1 · 받는 사람 점검 아직 없음" in row
+    assert "요건 변경 · 해제</span>" in edit and "요건 변경</button>" in edit and "요건 해제</button>" in edit
+    assert "이미 달린 후속은 지금 요건에 남는다" in edit
+    dl = edit.split(f'<datalist id="rq-open-{a}">', 1)[1].split("</datalist>", 1)[0]
     assert f'value="{other}"' in dl and f'value="{r}"' not in dl         # 지금 요건은 뺀다
-    assert 'name="op" value="detach"' in card and 'name="op" value="attach"' in card
-    assert "요건으로 지정 · 요건에 달기" not in html                       # 카드가 있으면 계보 입구 없음
+    assert 'name="op" value="detach"' in edit and 'name="op" value="attach"' in edit
+    assert "요건으로 지정" not in html                                    # 달린 이슈에는 지정·달기가 없다
     for old in _OLD_NAMES:
-        assert old not in card, old
+        assert old not in row + edit, old
 
 
-def test_attached_card_question_lines(conn):
+def test_attached_row_question_words(conn):
     r = _req(conn)
     a = _new(conn, "달림", req_id=r)
     _report(conn, a, "회차", {requirement.CHECK_FILE: _check(("q", "기능", "e"))})
-    assert f'받는 사람 물음 <a href="/issues/{r}#req">1개</a> · 회차 끝 점검' in _card(_detail(a))
+    row = _row(_detail(a))
+    assert ">물음 1</span>" in row and "회차 끝 점검 " in row
     _report(conn, a, "깨짐", {requirement.CHECK_FILE: b"x"})
-    assert "받는 사람 물음을 읽지 못했다 — " in _card(_detail(a))
+    assert '<span class="w bad">물음 못 읽음</span>' in _row(_detail(a))
 
 
 # ── 화면: 점검 기록(이슈 첨부)에서 온 물음(이슈 #1975, 결정 표 specs/2026-11-20-req-card-1975-mockups) ──────────
@@ -303,7 +315,7 @@ def test_card_zero_question_record(conn):
     assert sec.index('class="rq-basis"') < sec.index(empty) < sec.index(f'/issues/{a}/file/{fid}"')
     assert f'{empty}<div class="rq-btns"><a class="rq-lk" href="/issues/{a}/file/{fid}" download>' in sec
     assert "rq-kind" not in sec and "rq-all" not in sec and "rq-fold" not in sec
-    assert '<a href="#req-q">물음 0</a>' in html and "요건</span> 물음 0" in html     # 판단 59 — 그대로
+    assert '<a href="#req-q">물음 0</a>' in html and ">물음 0</span>" in html     # 판단 59 — 그대로
 
 
 def test_card_broken_record(conn):
@@ -340,22 +352,18 @@ def test_report_source_label_tip(conn):
     assert f'<span class="lab" data-tip="{tip}" title="{tip}">회차 끝 점검</span>' in _card(_detail(r))
 
 
-def test_attached_card_question_line_from_record(conn):
+def test_attached_row_names_the_check_that_asked(conn):
     r = _req(conn)
     a = _new(conn, "달림", req_id=r)
     b = _new(conn, "다른 달림", req_id=r)
     fid = _record(conn, b, _check(("q", "기능", "e"), ("p", "문서", "e")))
     at = ui.esc(ui.fmt_dt(tracker.get_file(conn, b, fid)["created"]))
-    mine = _card(_detail(b))
-    line = f'받는 사람 물음 <a href="/issues/{r}#req">2개</a> · 합격선 전 점검 {at}</p>'
-    assert line in mine                                                          # 제 점검이면 번호를 안 붙인다
-    other = _card(_detail(a))
-    assert (f'받는 사람 물음 <a href="/issues/{r}#req">2개</a> · 합격선 전 점검 {at}'
-            f' · <a href="/issues/{b}">#{b}</a></p>') in other
+    for iid in (a, b):
+        row = _row(_detail(iid))
+        assert ">물음 2</span>" in row and f"합격선 전 점검 {at} #{b}" in row
     _record(conn, b, b'{"questions": []}', requirement.CHECK_NOTE_AFTER)
-    other = _card(_detail(a))
-    assert f'<a href="/issues/{r}#req">새 받는 사람 물음 없음</a> · 합격선 뒤 점검 ' in other
-    assert f' · <a href="/issues/{b}">#{b}</a></p>' in other
+    row = _row(_detail(a))
+    assert ">물음 0</span>" in row and "합격선 뒤 점검 " in row
 
 
 def test_suggest_line(conn):
@@ -375,31 +383,30 @@ def test_suggest_line(conn):
     assert "다른 데 달린 자식" not in line and "다른 요건에 달린 1건은 그대로 둔다" in line
     assert "confirm(" not in line and "닫기" not in line
     assert "요건으로 지정 · 요건에 달기" not in html
-    # 알림 밖 복구 길(판단 14·17) — 제안 줄이 선 뿌리도 계보 카드에 달기 입구가 있다. 지정 단추는 제안 줄 한 벌뿐이다
-    lineage = html.split("계보</span>", 1)[1].split('<div class="card', 1)[0]
-    entry = lineage.split('<details class="fold-inline rq-entry">', 1)[1].split("</details>", 1)[0]
-    assert f'{_icon()} 요건에 달기</summary>' in entry
+    # 알림 밖 복구 길(판단 14·17) — 제안 줄이 선 뿌리도 「관계 고치기」에 달기가 있다. 지정 단추는 제안 줄 한 벌뿐이다
+    entry = _edit(html).split('<details class="rle rq-entry">', 1)[1].split("</details>", 1)[0]
+    assert f'{_icon()}<span class="t">요건에 달기</span>' in entry
     assert 'name="op" value="attach"' in entry and 'name="op" value="promote"' not in entry
     assert f'<datalist id="rq-open-l{top}">' in entry and f'<option value="{other}">#{other} 다른 요건</option>' in entry
     assert html.count("요건으로 지정</button>") == 1 and html.count('name="op" value="promote"') == 1
 
 
-def test_lineage_entry_only_without_card(conn):
+def test_entry_forms_only_without_requirement(conn):
     root = _new(conn, "뿌리")
     mid = _new(conn, "가운데", parent_id=root)
     _new(conn, "손1", parent_id=mid)
     _new(conn, "손2", parent_id=mid)
     req = _new(conn, "열린 요건", is_req=1)
     html = _detail(mid)                                                  # 부모가 있어 제안이 안 뜬다
-    assert 'class="rq-line"' not in html and 'id="req"' not in html
-    lineage = html.split("계보</span>", 1)[1].split('<div class="card', 1)[0]
+    assert 'class="rq-line"' not in html and '<details class="ifo rl-ed" id="req">' in html     # `#req` 는 「관계 고치기」로 간다(#20621 답 18)
+    lineage = _edit(html)
     assert "요건으로 지정 · 요건에 달기" in lineage
     assert 'name="op" value="promote"' in lineage and 'name="op" value="attach"' in lineage
     assert f'<option value="{req}">#{req} 열린 요건</option>' in lineage
 
 
 def test_card_links_are_plain_gets(conn):
-    """판단 U5 — 카드의 링크는 인자 없는 GET. 열람 기록 인자·비콘이 없다. 요건 카드·달린 이슈 카드·제안 줄·계보 입구·칩."""
+    """판단 U5 — 카드의 링크는 인자 없는 GET. 열람 기록 인자·비콘이 없다. 요건 접이·요건 줄·제안 줄·지정과 달기."""
     r = _req(conn)
     a = _new(conn, "달림", req_id=r)
     _report(conn, a, "회차", {requirement.CHECK_FILE: _check(("q", "기능", "e")),
@@ -410,11 +417,10 @@ def test_card_links_are_plain_gets(conn):
     loner = _new(conn, "외톨이")
     top_html, r_html, a_html = _detail(top), _detail(r), _detail(a)
     line = _side(top_html).split('class="rq-line"', 1)[1].split("</form>", 1)[0]
-    entries = [h.split('<details class="fold-inline rq-entry">', 1)[1].split("</details>", 1)[0]
+    entries = [h.split('<details class="rle rq-entry">', 1)[1].split("</details>", 1)[0]
                for h in (top_html, _detail(loner))]
-    chips = [h.split('<div class="id-marks">', 1)[1].split("</div>", 1)[0] for h in (r_html, a_html)]
-    assert all("rq-chip" in c for c in chips) and 'href="/issues/' in line
-    for html in (_card(r_html), _card(a_html), line, *entries, *chips):
+    assert 'href="/issues/' in line
+    for html in (_card(r_html), _row(a_html), line, *entries):
         for href in re.findall(r'href="([^"]+)"', html):
             assert "?" not in href, href
         assert "sendBeacon" not in html and "onclick" not in html
@@ -463,21 +469,22 @@ def test_requester_address_and_plain_branches_escape(conn):
     assert f'<span class="v">{ui.esc(plain)}</span>' in card
 
 
-def test_attached_card_escapes_outside_values(conn):
+def test_attached_row_escapes_outside_values(conn):
     plain = '"><img src=x onerror=alert(1) x="'                         # 끝이 `>` 가 아니라 날 글 갈래로 간다
     r = _new(conn, f"요건 {_SCR}", is_req=1, requester=plain, recipient=f"받는 {_SCR}")
     other = _new(conn, f"다른 요건 {_IMG}", is_req=1)
     a = _new(conn, "달림", req_id=r)
-    card = _card(_detail(a))
-    _no_raw(card)
-    assert f'<span class="tx">요건 {ui.esc(_SCR)}</span>' in card                       # 요건 제목
-    assert f'요청자 {ui.esc(plain)} · 받는 사람 받는 {ui.esc(_SCR)}</p>' in card          # 요청자(날 글 갈래)·받는 사람
-    assert f'<option value="{other}">#{other} 다른 요건 {ui.esc(_IMG)}</option>' in card  # 변경 칸 제안 목록
+    html = _detail(a)
+    row, edit = _row(html), _edit(html)
+    _no_raw(row)
+    _no_raw(edit)
+    assert f'</span> 요건 {ui.esc(_SCR)}</span>' in row                                  # 요건 제목
+    assert f'요청자 {ui.esc(plain)} · 받는 사람 받는 {ui.esc(_SCR)} · ' in row               # 요청자(날 글 갈래)·받는 사람
+    assert f'<option value="{other}">#{other} 다른 요건 {ui.esc(_IMG)}</option>' in edit    # 변경 칸 제안 목록
     r3 = _new(conn, "요건3", is_req=1, requester=f"{_SCR} <a@b.c>")
-    b = _new(conn, "달림3", req_id=r3)
-    card = _card(_detail(b))
-    _no_raw(card)
-    assert f'<span title="a@b.c">{ui.esc(_SCR)}</span>' in card
+    row = _row(_detail(_new(conn, "달림3", req_id=r3)))
+    _no_raw(row)
+    assert f"요청자 {ui.esc(_SCR)} · " in row and "a@b.c" not in row
 
 
 def test_suggest_line_and_entry_escape_titles(conn):
@@ -487,7 +494,7 @@ def test_suggest_line_and_entry_escape_titles(conn):
     _new(conn, f"자식 {_SCR}", parent_id=top)
     html = _detail(top)
     line = _side(html).split('class="rq-line"', 1)[1].split("</form>", 1)[0]
-    entry = html.split('<details class="fold-inline rq-entry">', 1)[1].split("</details>", 1)[0]
+    entry = html.split('<details class="rle rq-entry">', 1)[1].split("</details>", 1)[0]
     _no_raw(line)
     _no_raw(entry)
     assert f">자식 {ui.esc(_IMG)}</span></li>" in line and f">자식 {ui.esc(_SCR)}</span></li>" in line

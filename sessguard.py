@@ -24,6 +24,7 @@ from typing import NamedTuple
 
 import claudedirs
 import dispatch
+import driver
 import notify
 import tracker
 from config import OPS_SVC_BASE
@@ -85,7 +86,10 @@ def proc_start(pid):
 
 
 def registry_rows(read_start=None, broken=None):
-    """레지스트리의 **산** 세션 — [{sid, bg, pid, proc_start, status, status_at, started_at, waiting_for, sock, cwd, kind, spare}].
+    """모든 구동기의 **산** 세션 — Claude 는 등록부에서, 다른 구동기의 것은 `driver.live_rows` 에서 같은 칸으로 읽는다(이슈 #20632).
+    다른 구동기에 못 물었으면 RegistryError 다. 아래는 Claude 등록부의 계약이다.
+
+    레지스트리의 **산** 세션 — [{sid, bg, pid, proc_start, status, status_at, started_at, waiting_for, sock, cwd, kind, spare}].
     폴더가 없으면 빈 목록, 있는데 못 읽으면 RegistryError.
 
     `proc_start` 는 읽을 때 잰 `/proc` 시작 시각 글이고 못 읽었으면 빈 글이다 — 프로세스를 끝내는 쪽(이슈 #20300)이 죽이기
@@ -105,6 +109,16 @@ def registry_rows(read_start=None, broken=None):
     깨진 파일(쓰는 중·사라짐)은 건너뛴다 — 다음 조회가 본다. `.key` 파일이 섞여 있다.
     `broken` 에 목록을 주면 건너뛴 깨진 파일 이름을 거기 담는다(「없다」와 「못 읽었다」를 가르려는
     쪽 — 실행기 맥박의 끝남 판정, 이슈 #1159)."""
+    rows = _claude_rows(read_start, broken)          # 등록부 폴더가 없어 빈 목록이어도 다른 구동기의 행은 더한다
+    try:
+        others = driver.live_rows()
+    except driver.DriverError as e:
+        raise RegistryError(str(e)) from e
+    return rows + [{k: v for k, v in r.items() if k != "state"} for r in others]
+
+
+def _claude_rows(read_start=None, broken=None):
+    """`registry_rows` 의 Claude 몫 — Claude Code 등록부 폴더만 읽는다(이슈 #20632)."""
     read_start = read_start or proc_start
     d = root()
     try:
@@ -197,6 +211,63 @@ def describe(live):
     return ", ".join(f'{s["bg"]}({"일하는 중" if s["busy"] else "쉬는 중"})' for s in live)
 
 
+def _broken_driver_hold(conn, iid, skip):
+    """켰는데 못 실은 구동기의 API 회차가 걸린 이슈면 거절 사유, 아니면 빈 글(이슈 #20632). 그 구동기의 산 세션은 `registry_rows`
+    에 안 실려 「없다」로 읽힌다(던지면 Claude 발사와 끄기까지 막힌다). DB 에는 세션이 끝났다는 표시가 없어 인계로 넘긴 옛 세대만
+    뺀다. 플러그인을 빼거나 끈 관제소는 실패 기록이 없어 막지 않는다."""
+    held = [s["bg_id"] for s in _bound(conn, iid) if s.get("driver") == driver.API and s["bg_id"] not in skip]
+    held = [bg for bg in held if bg not in tracker.lease_handed_off(conn, iid)] if held else []
+    return _broken_why(f"이 이슈의 세션({', '.join(held)})이") if held else ""
+
+
+def _broken_why(what):
+    """켠 API 구동기를 못 실었으면 `what` 이 살았는지 모른다는 사유, 아니면 빈 글. 실렸거나 실패 기록이 없으면(플러그인을 빼거나
+    끈 관제소) 빈 글이다."""
+    try:
+        if driver.API in driver.loaded():
+            return ""
+    except driver.DriverError as e:
+        return str(e)
+    import plugin_registry
+    why = plugin_registry.driver_failures()
+    return f"구동기 「{driver.LABELS[driver.API]}」 가 실리지 못해 {what} 살았는지 모른다 — {why}" if why else ""
+
+
+def api_sessions_unseen():
+    """켠 API 구동기를 못 실었고 원장에 API 발사가 있으면 참 — 그 세션의 흔적을 「끝났다」로 지우지 않는다. 원장을 못 읽어도 참이다."""
+    if not _broken_why("API 세션이"):
+        return False
+    try:
+        conn = tracker.connect()
+        try:
+            return tracker.has_driver_launch(conn, driver.API)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _unseen_why(conn, bg):
+    """등록부에 없는 `bg` 를 「끝났다」로 읽으면 안 되는 사유 — 발사 원장의 구동기가 API 이고 그 구동기를 못 실었을 때만이다."""
+    if tracker.driver_of_bg(conn, bg) != driver.API:
+        return ""
+    return _broken_why(f"세션 {bg} 이")
+
+
+def _stop_unseen_why(bg):
+    """`stop_confirm` 의 `_unseen_why` — 쥔 DB 접속이 없어 깨졌을 때만 연다. 원장을 못 읽으면 「API 가 아니다」로 접지 않는다."""
+    try:
+        conn = tracker.connect()
+        try:
+            if tracker.driver_of_bg(conn, bg) != driver.API:
+                return ""       # Claude 세션은 플러그인 상태를 안 본다
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        pass
+    return _broken_why(f"세션 {bg} 이")
+
+
 def check_start(conn, iid, caller="", *, wake=False, registry=None, now=None, stop=None, alert=None, relay_ok=False):
     """이 이슈에 세션을 시작하거나 깨워도 되나 — Verdict.
 
@@ -234,12 +305,17 @@ def check_start(conn, iid, caller="", *, wake=False, registry=None, now=None, st
     if lease and not (wake and caller and caller == lease["new_bg"]):
         new = lease["new_bg"]
         only = f"새 세대 {new} 를 깨우는 것 말고는 거절한다" if new else "새 세대가 기록되지 않아 모두 거절한다"
-        return Verdict(False, f'인계 중(옛 세대 {lease["old_bg"]} 정지 확인 전) — {only}', lease=lease)
+        unseen = _unseen_why(conn, lease["old_bg"]) or _unseen_why(conn, new)       # 깨진 구동기 때문에 안 풀리는 잠금
+        return Verdict(False, f'인계 중(옛 세대 {lease["old_bg"]} 정지 확인 전) — {only}' + (f". {unseen}" if unseen else ""),
+                       lease=lease)
     skip = {caller} | ({lease["old_bg"]} if lease else set())
     live = tuple(s for s in live_bound(conn, iid, rows) if s["bg"] not in skip)
     if live:
         return Verdict(False, f"이 이슈에 산 세션이 있다 — {describe(live)}",
                        live=live, lease=lease)
+    why = _broken_driver_hold(conn, iid, skip)
+    if why:
+        return Verdict(False, why, lease=lease)
     return Verdict(True, lease=lease)
 
 
@@ -272,7 +348,8 @@ def stop_confirm(bg, *, stop=None, registry=None, wait_s=None, sleep=None, clock
         except RegistryError as e:
             return False, f"정지 확인 중 레지스트리를 못 읽었다 — {e}"
         if not alive:
-            return True, "정지 확인"
+            why = _stop_unseen_why(bg)         # 못 실은 구동기의 세션은 살아 있어도 등록부에 없다
+            return (False, f"정지를 확인하지 못했다 — {why}") if why else (True, "정지 확인")
         if not said_ok:
             return False, f"claude stop 이 멈췄다고 하지 않았다 — {(out or '')[:120]}"
         if clock() >= deadline:
@@ -368,6 +445,8 @@ def resolve_leases(conn, *, iid=None, registry=None, stop=None, alert=None, now=
     for L in leases:
         old, new = L["old_bg"], L["new_bg"]
         if old not in alive:
+            if _unseen_why(conn, old):      # 못 실은 구동기의 세션 — 끝났는지 모르니 잠금을 둔다
+                continue
             # 동시에 닫은 쪽이 있으면 건너뛴다
             if tracker.lease_mark(conn, L["id"], "closed_at", at=now):
                 tracker.add_log(conn, L["issue_id"],
@@ -376,6 +455,8 @@ def resolve_leases(conn, *, iid=None, registry=None, stop=None, alert=None, now=
             continue
         age = _age_s(L["started"], now)
         if age >= LEASE_STOP_S and new not in alive:
+            if _unseen_why(conn, new):      # 새 세대가 살았는지 모른다 — 잠금을 두고 옛 세대도 안 끈다
+                continue
             if tracker.lease_mark(conn, L["id"], "closed_at", at=now):
                 tracker.add_log(conn, L["issue_id"],
                                 "[인계 잠금] 새 세대가 살아 있지 않아 잠금을 닫는다 — 옛 세대는 그대로"
@@ -401,6 +482,12 @@ def resolve_leases(conn, *, iid=None, registry=None, stop=None, alert=None, now=
                 pass
             done.append(f"#{L['issue_id']} 옛 세대 {old} 정지 보냄")
     return done
+
+
+def in_the_way(live, owned, gone=None):
+    """산 세션 `live`(`live_bound`)가 자동 발사를 막나 — 모두 쉬는 관제소 세션(`owned`, `tracker.owned_bg_ids`)이면 멈추고 띄우므로
+    막지 않는다. `gone` 을 주면(인계) 넘겨준 옛 세대이기도 해야 한다."""
+    return any(s["busy"] or s["bg"] not in owned or (gone is not None and s["bg"] not in gone) for s in live)
 
 
 def clear_for_launch(conn, iid, caller="", *, owned=None, registry=None, stop=None, now=None,
@@ -436,7 +523,7 @@ def clear_for_launch(conn, iid, caller="", *, owned=None, registry=None, stop=No
         return False, v.reason
     owned = tracker.owned_bg_ids(conn) if owned is None else owned
     gone = tracker.lease_handed_off(conn, iid) if caller else None
-    if any(s["busy"] or s["bg"] not in owned or (caller and s["bg"] not in gone) for s in v.live):
+    if in_the_way(v.live, owned, gone):
         return False, v.reason
     clock = clock or time.monotonic
     t0 = clock()

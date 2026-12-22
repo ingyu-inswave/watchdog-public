@@ -313,7 +313,7 @@ def _scene():
     shift = head + '<div style="height:120px" data-probe-fill></div>' + base[len(head):]
     other = shift.replace('data-key="', 'data-key="o')              # 같은 높이, 겹치는 열쇠 없음
     # 대기 행은 접이 안(기본 접힘)이라 기기 기억으로 펴 둔다 — 목록 바꿔치기가 첫 그림 스크립트도 지우니 목록 뒤에 다시 싣는다(이슈 #20361 작업 5)
-    page = re.sub(r'<div class="wf-list lite".*?(?=<aside class="wf-detail")', lambda _m: base + fv.FOLD_OPEN_JS + fv.WSEG_JS,
+    page = re.sub(r'<div class="wf-list lite".*?(?=<aside class="wf-detail")', lambda _m: base + fv.FOLD_OPEN_JS,
                   inline_assets(fv.render_page("T", now=NOW)), count=1, flags=re.S)
     assert base in page, "목록 자리를 못 찾았다"
 

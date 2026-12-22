@@ -272,6 +272,64 @@ def test_gone_marks_dead(run):
     assert run.send(permit)[0] == 200 and run.fake.calls[-1][0] == "fresh-addr"
 
 
+def _dead(run):
+    """주소가 죽은 허가증 하나 — Firebase 가 `gone` 을 알린 뒤다."""
+    permit = run.permit()
+    run.fake.fail = "gone"
+    assert run.send(permit)[0] == 410
+    run.fake.fail = None
+    return permit
+
+
+def _addr(run, permit, addr, **kw):
+    return run.req("POST", "/api/app/permit/addr", {"permit": permit, "addr": addr, **kw})
+
+
+def test_dead_addr_offered_again_is_told_and_stays_dead(run):
+    """새 주소를 받을 줄 아는 앱(`renew`)이 방금 죽은 그 주소를 다시 알리면 그렇다고 답하고 살리지 않는다. 다른 주소는 받는다."""
+    permit = _dead(run)
+    assert _addr(run, permit, ADDR, renew=True) == (200, {"gone": True})
+    assert _addr(run, permit, ADDR, renew=True) == (200, {"gone": True})             # 앱이 새 주소를 못 받았으면 다음에 또 듣는다
+    n = len(run.fake.calls)
+    assert run.send(permit)[0] == 410 and len(run.fake.calls) == n
+    assert _addr(run, permit, "fresh-addr", renew=True) == (200, {})
+    assert run.send(permit)[0] == 200 and run.fake.calls[-1][0] == "fresh-addr"
+
+
+def test_dead_addr_from_an_app_that_cannot_renew_is_taken_as_before(run):
+    """옛 앱은 `renew` 를 안 싣는다 — 답을 못 알아듣는 앱의 주소를 거절하면 한때의 `gone` 이 영영 남는다. 한 번 더 보내 보는 지금 그대로다."""
+    permit = _dead(run)
+    assert _addr(run, permit, ADDR) == (200, {})
+    assert run.send(permit)[0] == 200 and run.fake.calls[-1][0] == ADDR
+    assert _addr(run, permit, ADDR, renew=True) == (200, {})                         # 산 주소는 `renew` 여도 산 주소다
+    assert _addr(run, permit, ADDR, renew="yes")[0] == 400
+
+
+def test_dead_addr_is_kept_only_as_a_hash(run):
+    _dead(run)
+    _assert_no_text_in_any_table(run.conn, ADDR)
+    got = run.rows()[0]["addr"]
+    assert got == fcm.dead_mark(ADDR) and fcm.is_dead(got) and not appapi.ADDR_RE.fullmatch(got)      # 산 주소와 섞일 수 없는 꼴
+
+
+def test_a_row_dead_before_the_mark_takes_any_addr(run):
+    """앞 판이 빈 글로 죽여 둔 행 — 어느 주소였는지 모르니 받는다."""
+    permit = run.permit()
+    run.conn.execute("UPDATE app_permit SET addr=''")
+    run.conn.commit()
+    assert run.send(permit)[0] == 410 and _addr(run, permit, ADDR, renew=True) == (200, {}) and run.send(permit)[0] == 200
+
+
+@pytest.mark.parametrize("word", ["push", "key", "no_key", "limit"])
+def test_other_failures_never_mark_the_addr_dead(run, word):
+    """다른 프로젝트의 키(403)·한때의 오류는 `gone` 이 아니다 — 산 주소를 버리지 않는다."""
+    permit = run.permit()
+    run.fake.fail = word
+    run.send(permit)
+    run.fake.fail = None
+    assert _addr(run, permit, ADDR, renew=True) == (200, {}) and run.rows()[0]["addr"] == ADDR
+
+
 def test_gone_does_not_clobber_a_newer_addr(run):
     run.permit()
     appapi._mark_gone(run.rows()[0]["id"], "an-older-addr")

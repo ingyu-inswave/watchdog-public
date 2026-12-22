@@ -94,7 +94,7 @@ def test_the_name_stands_in_the_marked_row_of_the_decisions_and_merge_queue_cell
                 assert c["label"]["nm"] == "ab" and c["over"] == [], (key, w, tag, c["over"])      # 표지 줄의 것을 안 덮는다
                 assert (c["rowH"], c["docH"]) == (one["rowH"], one["docH"]), (key, w, tag, c, one)   # 줄·문서 높이가 안 는다
                 assert c["scroll"][0] == c["scroll"][1]
-                assert r["shell"]["label"] is False                                      # 껍데기와 둘이 보이지 않는다
+                assert r["shell"]["label"] is None                                       # 껍데기와 둘이 보이지 않는다
                 if tag == "short":
                     assert c["label"]["text"] == "집"
                 else:
@@ -105,14 +105,14 @@ def test_the_name_stands_in_the_marked_row_of_the_decisions_and_merge_queue_cell
 @needs_browser
 @needs_js
 def test_the_name_stands_in_the_count_line_of_the_made_view(live, tmp_path):
-    """이슈 화면 「만든 순」의 첫 단계에는 면 줄이 없다 — 칸 문서가 목록 머리 줄(「n건 · 최신 번호부터 …」) 오른쪽에 이름을 놓는다. 차례별에서 눌러 넘어와도,
+    """이슈 화면 「만든 순」의 첫 단계는 면 줄(제목 탭 다섯)이 폭을 다 써 이름이 설 자리가 없다 — 칸 문서가 목록 머리 줄(「n건 · 최신 번호부터 …」) 오른쪽에 이름을 놓는다. 작업 탭에서 눌러 넘어와도,
     다시 돌아가도 이름은 하나만 선다(껍데기의 이름표가 늦게 감춰져도 칸이 다시 잰다)."""
     runs = []
     for w in (390, 360):
         runs += [dict(name=f"made-{w}-{tag}", w=w, path="/issues?view=made", stage=1, many=True, native_name=nm, cell=1) for tag, nm in (("long", LONG), ("short", SHORT))]
         runs += [dict(name=f"made-{w}-one", w=w, path="/issues?view=made", stage=1, many=False, native_name="A", cell=1),
                  dict(name=f"tap-{w}", w=w, path="/issues", stage=1, many=True, native_name=SHORT, cell=1, taps=["만든 순"]),
-                 dict(name=f"back-{w}", w=w, path="/issues", stage=1, many=True, native_name=SHORT, cell=1, taps=["만든 순", "차례별"])]
+                 dict(name=f"back-{w}", w=w, path="/issues", stage=1, many=True, native_name=SHORT, cell=1, taps=["만든 순", "작업"])]
     got = _runs(live, tmp_path, runs)
     for w in (390, 360):
         one = got[f"made-{w}-one"]["cell"]
@@ -122,6 +122,6 @@ def test_the_name_stands_in_the_count_line_of_the_made_view(live, tmp_path):
             c = r["cell"]
             assert c["label"] and c["label"]["nm"] == "ab" and c["over"] == [], (w, tag, r)
             assert (c["rowH"], c["docH"]) == (one["rowH"], one["docH"]) and c["scroll"][0] == c["scroll"][1]
-            assert r["shell"]["label"] is False
-        assert got[f"tap-{w}"]["cell"]["label"] and got[f"tap-{w}"]["shell"]["label"] is False, got[f"tap-{w}"]
-        assert got[f"back-{w}"]["cell"]["label"] is None and got[f"back-{w}"]["shell"]["label"] is True, got[f"back-{w}"]
+            assert r["shell"]["label"] is None
+        assert got[f"tap-{w}"]["cell"]["label"] and got[f"tap-{w}"]["shell"]["label"] is None, got[f"tap-{w}"]
+        assert got[f"back-{w}"]["cell"]["label"] is None and got[f"back-{w}"]["shell"]["label"] and got[f"back-{w}"]["shell"]["over"] == [], got[f"back-{w}"]

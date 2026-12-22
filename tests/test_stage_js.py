@@ -293,8 +293,10 @@ def test_open_layer_ignores_closed_sheet_entry():
                  "P.layerOpen({sheet:1}, function(){ return false; })",
                  "P.layerOpen({pick:1}, function(s){ return s===P.OPEN_SEL.pick; })",
                  "P.layerOpen({iw:1}, function(s){ return s===P.OPEN_SEL.iw; })",
-                 "P.layerOpen({iw:1}, function(){ return false; })"])
-    assert got == [False, True, True, False, False, True, False, False, True, False, True, True, False]
+                 "P.layerOpen({iw:1}, function(){ return false; })",
+                 "P.layerOpen({ask:1}, function(s){ return s===P.OPEN_SEL.ask; })",
+                 "P.layerOpen({ask:1}, function(){ return false; })"])
+    assert got == [False, True, True, False, False, True, False, False, True, False, True, True, False, True, False]
 
 
 def test_open_sel_covers_every_overlay():
@@ -945,7 +947,21 @@ def test_shell_wires_changes_and_marks():
 # 가짜 위층 기록: 첫 go(n) 을 ① 바로(5ms) ② 늦게(GO_WAIT 700ms 의 1.5초 비율 — wait 50ms 에 110ms) ③ 버림(안 옮김), 그 뒤 go 는 바로. 옮겨지면 popstate 처럼 pop() 을
 # 부르고, 껍데기 몫이 아니면(pop() 거짓) 위층 onPop 이 사용자 OS 뒤로로 치는 자리라 `backs` 를 센다. 0 아래로 가면 앱 밖(`left`).
 # 끝에 위층 번호가 껍데기 hist 와 같고 사용자 뒤로로 친 popstate 가 0번이어야 한다. adopt 는 집 첫 단계 지킴 칸 받아들이기(DOM 부분 몫 흉내).
-_TRAIL = r"""
+# 때는 가상 시계로 잰다 — 진짜 시계로는 늦은 go(110·120ms)와 다시 낸 go(100ms 남짓)의 사이가 10~20ms 라, 바쁜 기계에서 차례가 바뀌어 졌다.
+# 예약을 때 순서로 하나씩 돌리고 사이마다 진짜 `setImmediate` 로 Promise 이음을 비운다. `Date.now` 도 같은 시계다.
+_CLOCK = r"""
+var setTimeout=(function(real){
+  var now=0, n=0, q=[], on=false;
+  Date.now=function(){ return now; };
+  function turn(){
+    if(!q.length){ on=false; return; }
+    q.sort(function(a, b){ return a.at-b.at||a.n-b.n; });
+    var t=q.shift(); now=t.at; t.f(); real(turn);
+  }
+  return function(f, ms){ q.push({at:now+(ms||0), n:n++, f:f}); if(!on){ on=true; real(turn); } };
+})(setImmediate);
+"""
+_TRAIL = _CLOCK + r"""
 function world(kind, top0, adoptable){
   var w={top:top0, backs:0, left:false, hist:null, gos:0};
   var H={top:function(){ return w.top; }, later:function(f, ms){ setTimeout(f, ms); },
@@ -979,7 +995,7 @@ def test_trail_go_lands_on_hist_without_user_back(kind):
 def test_trail_pane_only_go_leaves_no_expected_popstate():
     """칸 몫 기록 칸만 넘는 go(위층 번호가 그대로 — 숨은 탭 popTo·쉬는 칸의 걷은 몫, `settle(k, t, t)`)는 위층 popstate 를 낳지 않는다.
     그 뒤 받을 몫(GO_LATE) 안에 사용자가 OS 뒤로를 내면 그것은 사용자 뒤로다 — 먹히거나 앞으로 되돌려지면 안 된다(재리뷰 1회차 Important)."""
-    got = _run(r"""
+    got = _run(_CLOCK + r"""
 var w={top:1, backs:0}, gos=0;
 var tr=P.trail({top:function(){ return w.top; }, later:function(f, ms){ setTimeout(f, ms); },
                 go:function(n){ gos++; }}, 50, 400);                 /* 칸 iframe 기록만 넘는다 — 위층은 안 움직이고 popstate 없음 */
@@ -1064,7 +1080,27 @@ out(seq);
     part = js[i:js.index("\n  }\n", i)]
     for bit in ("P.kbdMax(", "P.kbdOpen(", "'sg-kbd'"):
         assert bit in part, bit
+    assert "if(!open&&wid===kbdSt.w)" in part and "wdFind.done()" in part     # 폭이 같을 때 내려간 것만 찾기를 끝낸다(이슈 #20619)
     assert "window.addEventListener('resize', kbdSync)" in js
+
+
+def test_here_panel_is_read_from_the_top_pane():
+    """여기서 묻기 판(이슈 #20628) — 칸 문서는 `wdStage.here()` 로 알리기만 하고 껍데기가 맨 칸 문서의 표지(`html.here-on`)를 다시 읽는다. 알림에
+    켬·끔을 실으면 판이 열린 채 칸이 걷히거나 바뀔 때 끔이 오지 않아 하단 줄이 안 돌아온다. 자판 표지는 건드리지 않는다. 실측은 `herask.mjs`."""
+    got = _many(["typeof S.here", "window.wdStage.here===S.here", "S.here()===undefined"])
+    assert got == ["function", True, True], got
+    js = str(ui.STAGE_JS)
+
+    def part(name):
+        i = js.index(f"function {name}(")
+        return js[i:js.index("\n  }\n", i)]
+    body = part("hereSync")
+    assert "topOf(cur)" in body and "'here-on'" in body and "'sg-here'" in body and "sg-kbd" not in body, body
+    assert "sg-here" not in part("kbdSync")
+    for name in ("drawHead", "watch", "fail"):          # 맨 칸이 바뀜 · 새 문서를 싣기 시작함 · 못 불러옴
+        assert "hereSync()" in part(name), name
+    i = js.index("S.adopt=function(")
+    assert "hereSync()" in js[i:js.index("\n  };\n", i)]
 
 
 def test_stale_leave_waits_for_clean():
@@ -1135,7 +1171,7 @@ def test_trail_keeps_want_until_reached():
     """위층 go 맞추기의 바란 번호(`want`)는 위층이 거기 닿을 때까지 둔다(판 2 남은 Minor) — 늦은 첫 go 와 다시 낸 go 가 둘 다 와서 넘친 만큼
     앞으로 바로잡는 go 가 다시 버려지면, 받을 몫이 먹은 다음 popstate 뒤에 한 번 더 바로잡는다. 닿으면 비운다(뒤의 popstate 를 앞으로
     되돌리지 않는다)."""
-    got = _run(r"""
+    got = _run(_CLOCK + r"""
 var w={top:3, backs:0, gos:[]}, n=0;
 var tr=P.trail({top:function(){ return w.top; }, later:function(f, ms){ setTimeout(f, ms); },
                 go:function(k){ n++; w.gos.push(k);

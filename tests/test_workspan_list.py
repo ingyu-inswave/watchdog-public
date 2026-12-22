@@ -151,31 +151,31 @@ def test_closed_first_stands_right_above_its_blocker_not_in_recent_done(conn, co
     assert _frag(a2).startswith(f"일 아직 · 막는 것 #{c['b2']} · 이슈 닫힘 ")
 
 
-def test_waiting_row_is_not_counted_in_bucket_or_menu(conn, cold, five):
+def test_waiting_row_is_counted_in_its_own_section_and_not_in_the_menu(conn, cold, five):
     c, rows = five, _build(conn)
     a2 = _row(rows, c["a2"])
     without = [r for r in rows if r is not a2]
-    assert fv.bucket_counts(rows) == fv.bucket_counts(without)
-    assert fv.count_slot(a2) is None and a2 not in fv.counted_rows(rows)
-    assert fv.tab_counts(rows) == fv.tab_counts(without)
+    n, m = fv.bucket_counts(rows), fv.bucket_counts(without)
+    assert fv.count_slot(a2) == "block" and n["block"] == m["block"] + 1 and dict(n, block=0) == dict(m, block=0)     # 막힘 칸만 센다(이슈 #20619)
+    assert a2 not in fv.counted_rows(rows) and fv.tab_counts(rows) == fv.tab_counts(without)
     assert a2 not in fv.counted_rows([dict(a2, bucket="me")])     # 「내 차례」 묶음에 서도 메뉴 수(탭 셈)에 안 든다
 
 
 def test_waiting_row_html_stage_mark_title_and_filter_hook(conn, cold, five):
-    """단계 열 「닫힘」(흐리지 않음), 앞자리 막힘 표지 「막힘」, 꼬리 `title` 에 막는 것 번호(판단 57), 거르기 재셈 표식 `data-wwait`."""
+    """단계 열 「닫힘」(흐리지 않음), 앞자리 막힘 표지 「막힘」, 꼬리 `title` 에 막는 것 번호(판단 57)."""
     c, rows = five, _build(conn)
     a2 = _row(rows, c["a2"])
     html = fv.row_html(a2)
     assert a2.get("stage") and '<b class="wf-sw blk">막힘</b>' in html and fv.WAIT_STAGE == "닫힘"
     assert 'aria-label="막힘" title="막힘">block</span>' in html
-    assert " data-wwait" in html and "wf-row wwait" in html and "wf-row done" not in html
+    assert "wf-row wwait" in html and "wf-row done" not in html
     assert f"\n막는 것: #{c['b2']}" in fv.st_title(a2) and f"막는 것: #{c['b2']}" in html
     # 처음 이슈가 열린 행(경우 1) title 에도 막는 것 번호 전부, 남겨 둔 것은 띄우기 전 문장과 함께
     assert fv.st_title(_row(rows, c["a1"])).endswith(f"\n막는 것: #{c['a1']} · #{c['b1']}")
     assert fv.st_title(_row(rows, c["a1b"])).endswith(f"남겨 둔 것: #{c['l1b']}{workspan.LEFT_TITLE_TAIL}")
-    # 다른 행은 표식이 없고, 닫힌 행 단계 낱말은 흐린 그대로
+    # 닫힌 행 단계 낱말은 흐린 그대로
     a3 = fv.row_html(_row(rows, c["a3"]))
-    assert " data-wwait" not in a3 and fv.WAIT_STAGE not in a3.split('class="wf-t"')[0]
+    assert fv.WAIT_STAGE not in a3.split('class="wf-t"')[0]
     whole = fv.render_list(rows)
     sec = whole[whole.index('id="wf-g-wait"'):]
     pill = sec[sec.index('<h2'):sec.index('</h2>')]
@@ -283,10 +283,12 @@ def test_waiting_row_above_a_reserved_blocker_does_not_break_the_list(conn, cold
     assert rb["bucket"] == "resv" and ra["work_wait"] and ra["bucket"] == "resv" and ra["turn"] is None
     assert rows.index(ra) + 1 == rows.index(rb)
     html = fv.render_list(rows)
-    # 막힌 행(a)은 대기 칸의 막힘 층에, 막는 것(b)은 예약 칸에 선다(이슈 #20361 7.2) — 한 쪽이 다른 쪽을 끌고 가지 않는다
-    wait, resv = html[html.index('id="wf-p-wait"'):html.index('id="wf-g-resv"')], html[html.index('id="wf-g-resv"'):]
-    assert f'data-key="issue-{a}"' in wait and f'data-key="issue-{b}"' not in wait
+    # 막힌 행(a)은 막힘 칸에, 막는 것(b)은 기다림 칸에 선다(이슈 #20619). 짜임 `under` 면 막는 것 바로 밑이다
+    resv, block = html[html.index('id="wf-g-resv"'):html.index('id="wf-g-block"')], html[html.index('id="wf-g-block"'):]
+    assert f'data-key="issue-{a}"' in block and f'data-key="issue-{b}"' not in block
     assert f'data-key="issue-{b}"' in resv and f'data-key="issue-{a}"' not in resv
+    under = fv.render_list(rows, layout="under")
+    assert 'id="wf-g-block"' not in under and under.index(f'data-key="issue-{b}"') < under.index(f'data-key="issue-{a}" data-under')
 
 
 def test_handed_off_first_issue_with_only_left_followups_is_not_missing(conn, cold, five):

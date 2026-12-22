@@ -5,7 +5,7 @@
 2. `text` 가르기(첫 줄 제목), 빈 제목 400(아무것도 안 만든다), 같은 제목 10초 가드는 같은 번호에 첨부를 붙인다.
 3. urlencoded 종전 길(빠른등록·CLI 꼴 그대로)과 그 413 상한(넓어지지 않는다).
 4. `/issues/<N>/file`·`/issues/<N>/session` 의 `fmt=json` 이어 하기, 다듬어 담기는 첨부 뒤에 띄운다, 클로드에게는 owner.
-5. 세 보기가 판 폼·「새 이슈」 단추·스크립트를 싣고 상태별 쪽의 접힌 빠른등록은 없다. 키 층·FAB 가 판을 연다.
+5. 작업·만든 순 보기가 판 폼·「새 이슈」 단추·스크립트를 싣고 접힌 빠른등록은 없다. 키 층·FAB 가 판을 연다.
 6. 저장소 화면에서 여는 판(이슈 #20028 판 4) — 채운 글과 저장소 줄, `repo` 칸의 태그와 거절, 돌아갈 주소.
 7. `web/newissue.js` 의 DOM 없는 조각(가운데 줄임·크기 글자·한도·첫 줄 제목) — node 위에서.
 
@@ -181,7 +181,7 @@ def test_no_js_destinations(token, conn, launches):
     assert st2 == 302 and h2["location"].startswith("/issues?view=made&added=")
     assert st3 == 302 and h3["location"] == f"/issues/{n3}?upfail=1#files"
     assert len(launches) == 1                                     # 실패한 쪽은 안 띄웠다
-    assert st4 == 200 and '<div id="files">' in detail
+    assert st4 == 200 and 'id="files"' in detail
     assert "올리지 못한 파일 1개" in detail and "z.txt: 0 바이트" in detail
 
 
@@ -240,13 +240,13 @@ def test_to_claude_sets_owner(token, conn):
 
 def test_urlencoded_quick_form_path_unchanged(token, conn):
     with LiveConsole() as c:
-        st, loc, _b = c.post("/issues/new", {"title": "빠른등록 그대로", "back": "/issues?view=list"}, token="tok")
+        st, loc, _b = c.post("/issues/new", {"title": "빠른등록 그대로", "back": "/issues?view=made"}, token="tok")
         st_cli, h, _ = c.request("POST", "/issues/new",
                                  {"Content-Type": "application/x-www-form-urlencoded",
                                   "X-Watchdog-Src": "cli:issue-new"},
                                  b"token=tok&title=cli+%EA%B8%B8&size=S&req=none")
         bad, _l, body = c.post("/issues/new", {"title": "x"}, token="nope")
-    assert st == 302 and loc.startswith("/issues?view=list&added=")
+    assert st == 302 and loc.startswith("/issues?view=made&added=")
     iid = int(loc.rsplit("=", 1)[1])
     assert (tracker.get(conn, iid)["src_kind"], tracker.get(conn, iid)["src_detail"]) == ("web", "빠른등록 폼")
     assert st_cli == 302 and "added=" in h["location"]
@@ -308,11 +308,10 @@ def test_session_json_refuses_idea(token, conn, no_launch):
 def _views(conn):
     tracker.create(conn, "보이는 이슈", size="M")
     return {"turn": flow_view.render_page("TOK"),
-            "made": made_view.render_page({"view": ["made"]}, token="TOK"),
-            "list": issues.render_issues_page("TOK")}
+            "made": made_view.render_page({"view": ["made"]}, token="TOK")}
 
 
-def test_three_views_carry_sheet_button_and_script(conn):
+def test_issue_views_carry_sheet_button_and_script(conn):
     for name, html in _views(conn).items():
         assert html.count('<form id="new" class="ni"') == 1, name
         assert 'enctype="multipart/form-data"' in html, name
@@ -547,8 +546,8 @@ def test_이슈_화면_판은_접이_재료가_터져도_접이_없이_선다(co
     monkeypatch.setattr(repo_pick, "light_judged", broken)
     html = newissue.block("TOK", "/issues")
     assert 'name="text"' in html and '<details class="rk-fold"' not in html and ui.REPOPICK_CSS_URL not in html
-    page = issues.render_issues_page("tok")
-    assert '<form id="new"' in page and '<details class="rk-fold"' not in page
+    for page in (flow_view.render_page("tok"), made_view.render_page({}, token="tok")):
+        assert '<form id="new"' in page and '<details class="rk-fold"' not in page
     assert "[newissue] 저장소 접이를 못 지었다" in capsys.readouterr().err
 
 

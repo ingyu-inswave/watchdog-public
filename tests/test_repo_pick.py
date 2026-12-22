@@ -677,11 +677,13 @@ def post(c, iid, data, accept="application/json"):
 def test_길이_바꾸고_되돌린다(w):
     iid = issue(w, "x")
     with LiveConsole() as c:
+        said = f"#{iid} 저장소를 관제소로 바꿨다. 새로 띄우는 세션부터다"
         assert post(c, iid, {"key": "bb"})[:2] == (200, {
-            "ok": True, "changed": True, "prev": "", "key": "bb", "toast": f"#{iid} 저장소를 관제소로 바꿨다. 새로 띄우는 세션부터다"})
+            "ok": True, "changed": True, "prev": "", "key": "bb", "toast": said, "said": said,
+            "undo": {"key": "", "undo": "1", "was": "bb"}})
         assert post(c, iid, {"key": "aa"})[1]["toast"] == f"#{iid} 저장소를 Alpha 로 바꿨다. 새로 띄우는 세션부터다"
         assert post(c, iid, {"key": "bb", "undo": "1"})[1]["toast"] == f"#{iid} 저장소를 관제소로 되돌렸다"
-        assert post(c, iid, {"key": "bb"})[1] == {"ok": True, "changed": False, "prev": "bb", "key": "bb", "toast": ""}
+        assert post(c, iid, {"key": "bb"})[1] == {"ok": True, "changed": False, "prev": "bb", "key": "bb", "toast": "", "said": ""}
         assert post(c, iid, {"key": ""})[1]["toast"] == f"#{iid} 저장소를 안 정함으로 되돌렸다"      # 프로젝트 기본도 없다(#20179 판 2)
         in_project(w, base := issue(w, "repo:bb"), "aa")
         assert post(c, base, {"key": ""})[1]["toast"] == f"#{base} 저장소를 안 고름으로 되돌렸다"   # 프로젝트 기본(aa)으로 풀린다
@@ -718,7 +720,7 @@ def test_길의_규칙_거절은_그_까닭을_그대로_말한다(w):
     iid = issue(w, "repo:aa")
     queued(w, iid)
     assert repo_pick.handle_post(iid, {"key": ["bb"]}) == (409, {
-        "ok": False, "toast": f"{MERGE_WAITING}. 아무것도 바꾸지 않았다"})
+        "ok": False, "toast": f"{MERGE_WAITING}. 아무것도 바꾸지 않았다", "said": f"{MERGE_WAITING}. 아무것도 바꾸지 않았다"})
     assert tags(w, iid) == "repo:aa"
 
 
@@ -732,6 +734,53 @@ def test_산_세션이_있어도_바꾸고_지금_폴더에서_계속_돈다고_
     assert repo_pick.handle_post(iid, {"key": ["aa"], "undo": ["1"]})[1]["toast"] == f"#{iid} 저장소를 Alpha 로 되돌렸다. {live}"
     assert repo_pick.handle_post(iid, {"key": ["aa"]})[1]["toast"] == ""                        # 안 바뀌었으면 말할 것이 없다
     assert tags(w, iid) == "repo:aa"
+
+
+@pytest.mark.parametrize("tag,was", [("repo:aa", "aa"), ("", ""), ("repo:aa", None)])
+def test_길의_was_가_지금_키와_같거나_없으면_쓴다(w, tag, was):
+    iid = issue(w, tag)
+    code, got = repo_pick.handle_post(iid, {"key": ["bb"], **({} if was is None else {"was": [was]})})
+    assert (code, got["changed"], tags(w, iid)) == (200, True, "repo:bb")
+    assert got["said"] == got["toast"] and got["undo"] == {"key": got["prev"], "undo": "1", "was": "bb"}
+
+
+@pytest.mark.parametrize("tag,was,key,now", [
+    ("repo:aa", "bb", "off", {"vals": {"key": "aa"}, "word": "Alpha", "same": False}),
+    ("repo:bb", "aa", "bb", {"vals": {"key": "bb"}, "word": "관제소", "same": True}),
+    ("repo:aa", "", "bb", {"vals": {"key": "aa"}, "word": "Alpha", "same": False}),
+    ("", "aa", "bb", {"vals": {"key": ""}, "word": "안 정함", "same": False})])
+def test_길의_was_가_지금_키와_다르면_안_쓴다(w, tag, was, key, now):
+    iid = issue(w, tag)
+    code, got = repo_pick.handle_post(iid, {"key": [key], "was": [was]})
+    said = f"그새 바뀌었다 — 지금은 저장소 「{now['word']}」이다. 아무것도 바꾸지 않았다."
+    assert (code, got) == (409, {"ok": False, "toast": said, "said": said, "now": now})
+    assert tags(w, iid) == tag and not picked_logs(w, iid)
+
+
+@pytest.mark.parametrize("tag", ["repo:aa", ""])
+def test_길의_undo_를_되보내면_앞_저장소로_돌아온다(w, tag):
+    iid = issue(w, tag)
+    undo = repo_pick.handle_post(iid, {"key": ["bb"]})[1]["undo"]
+    code, got = repo_pick.handle_post(iid, {k: [v] for k, v in undo.items()})
+    assert code == 200 and got["changed"] and "undo" not in got and tags(w, iid) == tag
+    assert "undo" not in repo_pick.handle_post(iid, {"key": [undo["key"]]})[1]          # 안 바뀐 저장에도 없다
+
+
+@pytest.mark.parametrize("tag,key", [("repo:aa", "bb"), ("repo:aa", ""), ("", "bb")])
+def test_되돌리기도_그새_바뀐_저장소를_안_덮는다(w, tag, key):
+    iid = issue(w, tag)
+    undo = repo_pick.handle_post(iid, {"key": [key]})[1]["undo"]
+    assert undo["was"] == key
+    repo_pick.handle_post(iid, {"key": ["aa-fork"]})
+    code, got = repo_pick.handle_post(iid, {k: [v] for k, v in undo.items()})
+    assert code == 409 and got["now"] == {"vals": {"key": "aa-fork"}, "word": "Alpha-fork", "same": False} and tags(w, iid) == "repo:aa-fork"
+
+
+def test_안_정함으로_바꾼_것도_되돌린다(w):
+    iid = issue(w, "repo:aa")
+    undo = repo_pick.handle_post(iid, {"key": [""]})[1]["undo"]
+    code, got = repo_pick.handle_post(iid, {k: [v] for k, v in undo.items()})
+    assert code == 200 and got["changed"] and tags(w, iid) == "repo:aa"
 
 
 def test_세션_등록부를_못_읽어도_바꾼다(w, monkeypatch):
@@ -861,7 +910,8 @@ def test_어긋남_줄은_어긋나지_않으면_없다(w):
 def test_맞다로_닫으면_줄이_사라지고_꼬리표가_바뀌면_다시_선다(w):
     iid = titled(w, "관제소 화면 고치기", "repo:aa")
     assert repo_pick.handle_post(iid, {"token": ["T"], "confirm": ["1"]}) == (200, {
-        "ok": True, "toast": "제목은 다르지만 꼬리표 Alpha 가 맞다고 적었다", "confirmed": True, "changed": False, "key": "aa", "prev": "aa"})
+        "ok": True, "toast": "제목은 다르지만 꼬리표 Alpha 가 맞다고 적었다", "said": "제목은 다르지만 꼬리표 Alpha 가 맞다고 적었다",
+        "confirmed": True, "changed": False, "key": "aa", "prev": "aa"})
     assert tags(w, iid) == "repo:aa"
     assert [r["text"] for r in tracker.logs(w, iid) if r["text"].startswith(repo_suggest.CONFIRM_PREFIX)] == ["[저장소 확인] aa 맞다"]
     judged = repo_state.judge_all(w)

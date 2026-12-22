@@ -581,7 +581,7 @@
      기존 드래그(정렬 손잡이·달력·간트)가 잡은 자리에서 시작하면
      즉시 포기한다 — 겹쳐 잡으면 그쪽 계약이 깨진다. 두 손가락·보조 버튼도
      브라우저 몫으로 남긴다. */
-  var OWNED = '.drag-h,[data-drag],[data-duedrag],.gmark,[data-slot],' +
+  var OWNED = '.drag-h,[data-pinsort] .ra-d,[data-drag],[data-duedrag],.gmark,[data-slot],' +
               '[data-slotcell],[data-caldrag],[data-day],.hnd,' +
               'input,textarea,select,[contenteditable]';
   function owned(t){ return !!(t && t.closest && t.closest(OWNED)); }

@@ -11,13 +11,12 @@ import re
 import pytest
 
 import chain_view
-import issues
+import flow_view
 import made_view
 import repos
 import scope
 import tracker
 import ui
-import workspan
 
 
 @pytest.fixture(autouse=True)
@@ -74,79 +73,150 @@ def test_made_page_and_rows_fragment_are_filtered(db):
         assert f'/issues/{i["b"]}' in h and f'/issues/{i["a"]}"' not in h and f'/issues/{i["c"]}"' not in h
 
 
-def _list_ids(html):
-    return {int(n) for n in re.findall(r'data-key="issue-(\d+)"', html)}
+def _list_ids():
+    """작업 탭이 싣는 이슈 — 행의 번호와 사슬 구성원 번호(`data-ids`)."""
+    html = flow_view.render_page("tok")
+    return {int(n) for ids in re.findall(r'data-key="issue-\d+" data-ids="([\d ]*)"', html) for n in ids.split()}
 
 
-def test_state_view_follows_shown_scope(db):
-    """상태별 기본 화면 — 범위가 서면 그 범위의 이슈만 선다. 사슬 후속(r2)이 시작점(r1) 범위로 끌려오지 않는다(사슬을 새로 읽는 접기를
-    범위에서는 안 한다)."""
+def test_work_tab_follows_shown_scope(db):
+    """작업 탭 — 범위가 서면 그 범위의 이슈만 선다. 사슬 후속(r2)이 시작점(r1) 범위로 끌려오지 않는다."""
     _conn, i = db
-    assert {i["a"], i["b"], i["c"], i["tail"]} <= _list_ids(issues.render_issues_page("tok"))
+    assert {i["a"], i["b"], i["c"], i["tail"]} <= _list_ids()
     ui.set_scope("r1", None)
-    got = _list_ids(issues.render_issues_page("tok"))
+    got = _list_ids()
     assert i["a"] in got and not got & {i["b"], i["c"], i["tail"]}
     ui.set_scope("r1", "r2")
-    got = _list_ids(issues.render_issues_page("tok"))
+    got = _list_ids()
     assert {i["b"], i["tail"]} <= got and not got & {i["a"], i["c"]}
     ui.set_scope(None, None)
-    assert {i["a"], i["b"], i["c"], i["tail"]} <= _list_ids(issues.render_issues_page("tok"))
+    assert {i["a"], i["b"], i["c"], i["tail"]} <= _list_ids()
 
 
-def test_scoped_state_view_keeps_an_open_follow_up_whose_head_is_out_of_scope(db):
-    """사슬 A(r1, 열림) → 후속 B(r2, 열림). 접으면 대표 행은 미완 가운데 작은 번호 A 라, 접은 뒤 범위로 거르면 r2 에서 B 까지 사라진다 —
-    범위가 서면 팀·요건 거르기처럼 사슬을 접지 않는다. 범위가 없으면 종전대로 접혀 A 한 줄이다."""
+def test_scoped_work_tab_keeps_an_open_follow_up_whose_head_is_out_of_scope(db):
+    """사슬 A(r1, 열림) → 후속 B(r2, 열림). 접은 뒤 범위로 거르다 r2 에서 B 까지 사라지면 안 된다(걷은 상태별이 범위에서 접지 않아
+    지키던 것, ce84ef5c — 저장소 화면의 「이 저장소의 이슈 보기」가 이제 작업 탭으로 온다, 이슈 #20619)."""
     conn, _i = db
     a = tracker.create(conn, "사슬 앞 열림", size="S", tags="repo:r1")
     b = tracker.create(conn, "사슬 뒤 열림", size="S", tags="repo:r2")
     conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (a, b))
     conn.commit()
-    got = _list_ids(issues.render_issues_page("tok"))
-    assert a in got and b not in got                                       # 전체 — 접혀 대표 A 한 줄
+    assert {a, b} <= _list_ids()
     ui.set_scope("r2", None)
-    got = _list_ids(issues.render_issues_page("tok"))
-    assert b in got and a not in got
+    assert b in _list_ids()
     ui.set_scope(None, "r1")
-    got = _list_ids(issues.render_issues_page("tok"))
-    assert a in got and b not in got
+    assert a in _list_ids()
 
 
-def test_state_view_filters_state_lists_and_fragment(db):
-    _conn, i = db
-    ui.set_scope("r2", None)
-    done = _list_ids(issues.render_issues_page("tok", state="done"))
-    assert i["root"] not in done
-    frag = issues.render_issues_page("tok", frag=True)
-    assert i["b"] in _list_ids(frag) and i["a"] not in _list_ids(frag)
+def _chain(conn, *tags, **kw):
+    """앞 이슈를 부모로 잇는 사슬 — 꼬리표마다 이슈 하나."""
+    ids = []
+    for n, t in enumerate(tags):
+        ids.append(tracker.create(conn, f"사슬 {n}", size="S", tags=t, **kw))
+        if n:
+            conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (ids[-2], ids[-1]))
+    conn.commit()
+    return ids
 
 
-def test_scoped_state_view_does_not_reorder(db):
-    """드래그 차례 바꾸기는 필터 없는 기본 화면에서만 연다 — 범위로 거른 목록은 일부만 보여, 다시 매기면 안 보이는 이슈와 순번이 꼬인다."""
-    assert " data-drag" in issues.render_issues_page("tok")
+def _rows():
+    """목록이 그리는 행 — 보는 저장소로 거른 것."""
+    return flow_view.scoped(flow_view._build(None)[0])
+
+
+def _of(rows, *ids):
+    return {r["iid"]: set(r["member_ids"]) for r in rows if r["iid"] in ids}
+
+
+def test_a_chain_folds_inside_one_repository_only(db):
+    """저장소가 갈린 사슬은 저장소마다 한 행이다 — 그 저장소만 볼 때 서는 행은 그 저장소의 이슈 자신이고, 다른 저장소의 이슈는 끼지 않는다."""
+    conn, _i = db
+    a, b, c, d = _chain(conn, "repo:r1", "repo:r2", "repo:r1", "repo:r2")
+    want = {a: {a, c}, b: {b, d}}
+    assert _of(_rows(), a, b, c, d) == want                                # 「전체」 — 한 일이 두 행에 겹쳐 들지 않는다
     ui.set_scope("r1", None)
-    assert " data-drag" not in issues.render_issues_page("tok")
-
-
-def test_state_view_done_count_follows_the_scope_and_link_carries_the_peek(db):
-    """「완료」 줄의 수는 누르면 서는 만든 순 「끝남」의 수다 — 같은 범위로 센다. 기억한 범위는 그 화면도 따르고(쿠키), 잠시 보기는
-    링크가 `repo=` 를 잇는다."""
-    conn, i = db
-    for extra in ("r2 끝 하나", "r2 끝 둘"):
-        tracker.update(conn, tracker.create(conn, extra, size="S", tags="repo:r2"), state="done")
-    pend = workspan.pending_ids(workspan.index(conn))
-    every = tracker.made_count(conn, state="done", pend=pend)
-    assert (every, len(pend)) == (2, 1) and tracker.made_count(conn, state="done", pend=pend, ids=repos.scope_ids(conn, "r2")) == 2
-    assert "완료 <b>2</b> — " in _done_card(issues.render_issues_page("tok"))
+    assert _of(_rows(), a, b, c, d) == {a: want[a]}
     ui.set_scope("r2", None)
-    assert "완료 <b>2</b> — " in _done_card(issues.render_issues_page("tok"))
-    assert 'href="/issues?view=made&amp;state=done"' in _done_card(issues.render_issues_page("tok"))
-    ui.set_scope(None, "r2")
-    card = _done_card(issues.render_issues_page("tok"))
-    assert "완료 <b>2</b> — " in card and 'href="/issues?view=made&amp;state=done&amp;repo=r2"' in card
+    assert _of(_rows(), a, b, c, d) == {b: want[b]}
+    ui.set_scope("", None)
+    assert not _of(_rows(), a, b, c, d)
 
 
-def _done_card(html):
-    return html[html.index('<div class="card iss-done"'):]
+def test_a_chain_in_one_repository_stays_one_row(db):
+    conn, _i = db
+    a, b = _chain(conn, "repo:r2", "repo:r2")
+    assert _of(_rows(), a, b) == {a: {a, b}}
+    ui.set_scope("r2", None)
+    assert _of(_rows(), a, b) == {a: {a, b}}
+
+
+def test_an_archived_follow_up_does_not_come_back_through_the_split(db):
+    conn, _i = db
+    a, b = _chain(conn, "repo:r1", "repo:r2")
+    conn.execute("UPDATE issue SET archived_until='2999-01-01' WHERE id=?", (b,))
+    conn.commit()
+    ui.set_scope("r2", None)
+    assert not _of(_rows(), a, b)
+
+
+def test_mine_tab_keeps_the_follow_up_of_the_scoped_repository(db):
+    """「내가 할 일」(직접 이슈)도 같은 행에서 갈린다."""
+    conn, _i = db
+    tracker.set_src("web", "t")
+    try:
+        a, b = _chain(conn, "repo:r1", "repo:r2", owner="me")
+    finally:
+        tracker.clear_src()
+    for key, iid in (("r1", a), ("r2", b)):
+        ui.set_scope(key, None)
+        assert {r["iid"]: flow_view.list_tab(r) for r in _rows() if r["iid"] in (a, b)} == {iid: "mine"}
+
+
+def test_closed_members_of_a_split_chain_stand_as_before(db):
+    """갈리는 것은 열린 구성원뿐이다. 열린 후속이 남은 닫힌 이슈는 갈리기 전처럼 제 행 하나로 「끝남」에 서고(접기 예외), 다 닫힌 사슬은
+    시작점 한 행이다."""
+    conn, _i = db
+    a, b, c = _chain(conn, "repo:r1", "repo:r2", "repo:r2")
+    tracker.update(conn, b, state="done", end_kind="완료")
+    rows = [r for r in _rows() if r["iid"] in (a, b, c)]
+    assert sorted((r["iid"], flow_view.list_tab(r)) for r in rows) == [(a, "work"), (b, "done"), (c, "work")]
+    ui.set_scope("r2", None)
+    assert {r["iid"] for r in _rows() if r["iid"] in (a, b, c)} == {b, c}
+    ui.set_scope(None, None)
+    for iid in (a, c):
+        tracker.update(conn, iid, state="done", end_kind="완료")
+    rows = [r for r in _rows() if r["iid"] in (a, b, c)]
+    assert [(r["iid"], set(r["member_ids"]), flow_view.list_tab(r)) for r in rows] == [(a, {a, b, c}, "done")]
+
+
+def test_counts_agree_with_the_rows_of_each_repository(db, monkeypatch):
+    """탭 수·메뉴 셈(아래 띠와 첫 화면 배지가 읽는 `by`)·그려진 행이 저장소마다 같다 — 후속의 내 차례는 후속의 저장소에서만 센다."""
+    import menucount
+    import sessionlist
+    conn, _i = db
+    a, b = _chain(conn, "repo:r1", "repo:r2")
+    tracker.add_issue_tag(conn, b, tracker.NO_LAUNCH_TAG)                  # 후속만 내 차례다(사람이 띄울 판)
+    monkeypatch.setattr(sessionlist, "list_state", lambda stale: "ok")
+    tally = menucount.issue_count(conn)
+    assert sum(tally.by.values()) == tally.n
+    seen = {}
+    for key in ("r1", "r2", ""):
+        ui.set_scope(key, None)
+        rows = _rows()
+        seen[key] = [r["iid"] for r in flow_view.counted_rows(rows)]
+        assert flow_view.tab_counts(rows)["work"]["n"] == len(seen[key]) == tally.by.get(key, 0)
+        assert flow_view.tab_counts(rows)["done"]["n"] == tally.done_by.get(key, 0)
+    assert b in seen["r2"] and not {a, b} & set(seen["r1"])
+
+
+def test_the_panel_of_a_split_follow_up_is_its_own(db):
+    import flow
+    conn, _i = db
+    a, b = _chain(conn, "repo:r1", "repo:r2")
+    for iid in (a, b):
+        for exc in (True, False):
+            row = flow.one(conn, iid, exc=exc)
+            assert (row["iid"], set(row["member_ids"])) == (iid, {iid})
 
 
 NOW = dt.datetime(2026, 12, 11, 9, 0)

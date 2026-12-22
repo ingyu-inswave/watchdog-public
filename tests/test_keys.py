@@ -348,7 +348,7 @@ def test_kbdbase_rides_the_shell_bundle_even_when_keys_are_off():
 def test_keys_js_contract_strings():
     js = ui.KEYS_JS
     for needle in ("isComposing", "requestSubmit",
-                   "form.quickdone", "details.rowmenu", "#new", "'/search'",
+                   "window.esqRowActs.done(r.row)", "details.rowmenu", "#new", "'/search'",
                    # ? 는 /keys 로 바로 가지 않고 이 화면의 키 겹침을 띄운다(#1077) —
                    # 전체 목록으로 가는 길은 그 겹침 안 링크다.
                    'href="\'+WDB+\'/keys"', "showHelp", "hk-g", "preventScroll", "input.edittog",
@@ -869,7 +869,7 @@ def _compose_renders(token="T"):
     import flow_view
     import issues
     import talkview
-    row = {"id": 1, "size": "M", "title": "t", "project": "", "kind": ""}
+    row = {"id": 1, "size": "M", "title": "t", "project": "", "kind": "", "state": "open"}
     return (("flow_view", flow_view._log_line(token, 1, False, "")),
             ("issues", issues._composer(token, row, "/issues")),
             ("talkview", talkview._form_html(token, 1, "s", "")))
@@ -900,7 +900,7 @@ def test_compose_markers_exactly_three():
             assert html.index("data-wd-compose") < html.index('class="cmphint"') < html.index("</form>"), mode
         hint = dict(_compose_renders())
         assert "<kbd>Ctrl</kbd><kbd>Enter</kbd> 기록 · <kbd>Esc</kbd> 칸에서 나가기" in hint["flow_view"]
-        assert "<kbd>Ctrl</kbd><kbd>Enter</kbd> 기록 · <kbd>Esc</kbd> 칸에서 나가기" in hint["issues"]
+        assert "<kbd>Ctrl</kbd><kbd>Enter</kbd> 기록 · <kbd>Esc</kbd> 접기" in hint["issues"]      # 상세의 Esc 는 「기록 쓰기」를 접는다(이슈 #20621)
         # 대화 면은 보내는 때·임시저장 키가 그 사이에 선다(이슈 #20289 판단 18)
         assert ("<kbd>Ctrl</kbd><kbd>Enter</kbd> 보내기 · <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Enter</kbd> 보내는 때 · "
                 "<kbd>Ctrl</kbd><kbd>S</kbd> 임시저장 · <kbd>Esc</kbd> 칸에서 나가기") in hint["talkview"]
@@ -913,7 +913,7 @@ def test_compose_markers_exactly_three():
         # 끔 — Ctrl Enter 는 키 자산 몫이라 작업 흐름·이슈 상세는 Esc 만 적는다. 대화 면은 sessionchat.js 가 받아 그대로(#2345 리뷰)
         hint = dict(_compose_renders())
         assert '<span class="ch-in"><kbd>Esc</kbd> 칸에서 나가기</span>' in hint["flow_view"]
-        assert '<span class="ch-in"><kbd>Esc</kbd> 칸에서 나가기</span>' in hint["issues"]
+        assert '<span class="ch-in"><kbd>Esc</kbd> 접기</span>' in hint["issues"]
         # 대화 면은 보내는 때·임시저장 키가 그 사이에 선다(이슈 #20289 판단 18)
         assert ("<kbd>Ctrl</kbd><kbd>Enter</kbd> 보내기 · <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Enter</kbd> 보내는 때 · "
                 "<kbd>Ctrl</kbd><kbd>S</kbd> 임시저장 · <kbd>Esc</kbd> 칸에서 나가기") in hint["talkview"]

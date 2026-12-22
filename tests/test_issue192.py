@@ -1,6 +1,8 @@
 """이슈 #192 — 선행 관계(issue_dep). spec: specs/2026-08-27-issue-deps-design.md"""
 import pytest
 
+import flow_view
+import sessionlist
 import tracker
 
 
@@ -161,23 +163,21 @@ def test_handle_dep_add_del_and_reject():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Task 3 — 화면: 상세 카드 + 목록·오늘 대기 알약
+# Task 3 — 화면: 상세 카드 + 목록·오늘 대기 글
 
 
-def test_issue_rows_blocked_pill_only_when_open_blockers():
+def test_work_tab_row_names_the_open_blocker_only(monkeypatch):
+    monkeypatch.setattr(sessionlist, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
     conn = tracker.connect()
     a = tracker.create(conn, "선행", size="M")
     b = tracker.create(conn, "후행", size="M")
     tracker.add_dep(conn, b, a)
-    rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM issue ORDER BY id")]
-    blockers = tracker.open_blockers_map(conn, [r["id"] for r in rows])
     conn.close()
-    html = issues.issue_rows(rows, "tok", "/issues", blockers=blockers)
-    assert f"대기 #{a}" in html
-    assert "hourglass_top" in html
-    html2 = issues.issue_rows(rows, "tok", "/issues")   # 미전달 → 알약 없음
-    assert "대기 #" not in html2
+    assert f"선행 #{a} 기다림" in flow_view.render_page("tok")
+    conn = tracker.connect()
+    tracker.update(conn, a, state="done")        # 선행이 닫히면 말하지 않는다
+    conn.close()
+    assert f"선행 #{a} 기다림" not in flow_view.render_page("tok")
 
 
 def test_detail_has_dep_card_with_candidates():

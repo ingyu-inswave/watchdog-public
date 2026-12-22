@@ -2,10 +2,10 @@
 정지 행.
 
 - 거르기 규칙(판단 5·39): 번호 앞자리와 제목 낱말(모두 들어야), 본문은 안 본다 — `tracker.filter_match` 와 `list_issues(q=)`.
-- 차례별 거르기(판단 7·41·33): 묶음 안에서 거르고 빈 묶음은 숨고, 대기 접이는 펴고, 맨 앞에 「검색 창에서 더 찾기」 줄.
+- 차례별 거르기(판단 7·41·33): 묶음 안에서 거르고 빈 묶음은 숨고, 대기 접이는 펴고, 맨 앞에 「통합 검색에서 더 찾기」 줄.
 - 정지 행(판단 48): 「내 차례」 끝 「머지 큐 몫」 층의 첫 행(세지 않는다, 이슈 #20141), 거르는 동안 숨는다.
 - 도구줄(#2280 판단 10·48·88, 판단 9·10·47): 나눔 단추 둘 + ⋯ + 거르기 칸.
-- 주소: `/issues?q=` 는 차례별, 다른 쿼리는 종전 그대로. 상태별의 목록 몸통 조각 `frag=rows`.
+- 주소: `/issues?q=` 는 차례별. 만든 순의 목록 몸통 조각은 `/issues/made/rows`.
 """
 import html
 import re
@@ -16,10 +16,21 @@ from helpers import LiveConsole, new_issue
 import flow
 import flow_view as fv
 import issues
+import made_view
 import merge_queue
 import tracker
 import ui
-from test_flow_page import NOW, TODAY, _issue, _req, _row_blocks, _rows, _sess
+from test_flow_page import NOW, TODAY, _issue, _row_blocks, _rows, _sess
+
+
+def _made_page(**qs):
+    return made_view.render_page({k: [v] for k, v in {"view": "made", **qs}.items()}, token="TOK")
+
+
+def _made_body(q):
+    code, body = made_view.render_rows({"q": [q]})
+    assert code == 200
+    return body
 
 
 # ── 거르기 규칙 ──────────────────────────────────────────────────────────────
@@ -71,7 +82,7 @@ def test_turn_filter_guide_line_is_first_and_opens_search_window():
     h = _filtered("대화 면")
     guide = '<a class="wf-guide" href="/search?q=%EB%8C%80%ED%99%94%20%EB%A9%B4" data-sw-q="대화 면" data-search="/search?q=">'
     assert guide in h and h.index(guide) < h.index('<section class="wf-b"')
-    assert "검색 창에서 더 찾기 — 「대화 면」" in h
+    assert "통합 검색에서 더 찾기 — 「대화 면」" in h
     # 거르지 않을 때도 길잡이·0건 줄(공용 `ui.filter_zero`, 이슈 #20007 판 3)은 숨긴 채 선다 — 화면 거르기가 서버 조각 전에 켠다
     plain = _filtered("")
     assert '<div class="wf-guides" data-guides hidden>' in plain and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in plain
@@ -86,7 +97,7 @@ def test_turn_filter_guide_leads_with_the_made_view_line_and_its_count():
     assert made and made.group(1) == "/issues?view=made&amp;q=%EB%8C%80%ED%99%94%20%EB%A9%B4"
     assert '끝난 이슈까지 만든 순에서 보기<span data-mn data-mq="대화 면"> — 1,234건</span>' in made.group(2)
     assert "format_list_bulleted" in made.group(2)
-    assert made.start() < h.index('data-sw-q="대화 면"') < h.index('<section class="wf-b"')      # 맨 앞, 「검색 창에서 더 찾기」 앞
+    assert made.start() < h.index('data-sw-q="대화 면"') < h.index('<section class="wf-b"')      # 맨 앞, 「통합 검색에서 더 찾기」 앞
     assert "data-mn" not in _filtered("대화 면")                         # 못 셈 — 수 없이 줄만
     assert "끝난 이슈까지 만든 순에서 보기</span>" in _filtered("대화 면")
     assert "data-made" in _filtered("")                                  # 숨은 길잡이 상자 안에 서 있다(스크립트가 켠다)
@@ -155,7 +166,7 @@ def test_wait_more_line_counts_the_made_open_view_not_the_bucket(monkeypatch):
 def test_turn_filter_no_match_is_one_line_plus_guide():
     h = _filtered("없는말")
     assert '<p data-wd-fzt>「없는말」에 맞는 이슈가 없다</p>' in h and "data-guides>" in h
-    assert "검색 창에서 「없는말」 찾기" in h and "검색 창에서 더 찾기" not in h        # 0건 줄 단추가 「검색 창에서 더 찾기」 일을 한다
+    assert "통합 검색에서 「없는말」 찾기" in h and "통합 검색에서 더 찾기" not in h        # 0건 줄 단추가 「통합 검색에서 더 찾기」 일을 한다
     assert '<section class="wf-b"' not in h and fv.EMPTY not in h
 
 
@@ -225,24 +236,16 @@ def test_issue_page_has_no_merge_strip(monkeypatch):
 
 # ── 도구줄 ────────────────────────────────────────────────────────────────
 
-def _segs(h):
-    seg = h[h.index('wf-seg'):h.index("</div>", h.index('wf-seg'))]
-    return re.findall(r'<a class="chip( on)?" href="([^"]+)" data-base="([^"]+)"([^>]*)>(?:<span class="msr" aria-hidden="true">check</span>)?([^<]+)</a>', seg)
-
-
-def test_toolbar_segments_three_with_grouping_tooltips_and_q():
-    # 판 2 가 가운데에 「만든 순」을 넣었다(판단 9·10)
+def test_toolbar_has_no_view_cells_and_the_title_tabs_carry_q():
+    """보기 칩 줄은 걷었다(이슈 #20619) — 도구줄은 거르기 칸만 들고(`data-view`), 거르기 글은 제목 줄 탭이 싣는다."""
     h = fv.toolbar("turn", q="대화 면")
-    segs = _segs(h)
-    assert [s[4] for s in segs] == ["차례별", "만든 순", "상태별"]
-    assert [s[1] for s in segs] == ["/issues?q=%EB%8C%80%ED%99%94%20%EB%A9%B4",
-                                    "/issues?view=made&amp;q=%EB%8C%80%ED%99%94%20%EB%A9%B4",
-                                    "/issues?view=list&amp;q=%EB%8C%80%ED%99%94%20%EB%A9%B4"]
-    assert [s[2] for s in segs] == ["/issues", "/issues?view=made", "/issues?view=list"]
-    assert segs[0][0] == " on" and segs[1][0] == segs[2][0] == "" and 'aria-current="page"' in segs[0][3]
-    assert "다음에 누가 움직이나로 묶음" in segs[0][3] and "저장된 상태로 묶음" in segs[2][3]
-    assert "이슈 번호(만든 차례)대로" in segs[1][3]
-    assert "data-tabs" in h                                               # ← → 보기 전환(keys.js viewTab)
+    assert "wf-seg" not in h and "data-tabs" not in h and 'data-view="turn"' in h
+    for gone in ("차례별", "상태별"):
+        assert gone not in h.split("<script", 1)[0]
+    tabs = fv.tabs_html({}, "work", q="대화 면")
+    hrefs = dict((name, href) for href, name in re.findall(r'<a role="tab" aria-selected="\w+" href="([^"]+)"[^>]*>([^<]+?)(?: <[^>]*>.*?)?</a>', tabs))
+    assert hrefs["작업"] == "/issues" and hrefs["만든 순"] == "/issues?view=made&amp;q=%EB%8C%80%ED%99%94%20%EB%A9%B4"
+    assert not any("view=list" in v for v in hrefs.values())
 
 
 def test_toolbar_menu_items():
@@ -260,7 +263,7 @@ def test_toolbar_menu_items():
     assert re.findall(r"<p>(.*?)</p>", legend) == [
         fv.LEGEND, fv.LEGEND_CELLS,
         "<kbd>n</kbd> 새 이슈 · <kbd>f</kbd> 필터 칸 · <kbd>j</kbd>/<kbd>k</kbd> 행 이동 · <kbd>Enter</kbd> 들어가기 · "
-        "<kbd>→</kbd> 동작 판 · <kbd>.</kbd> 판의 고정 · <kbd>r</kbd> 판의 기록 쓰기",
+        "<kbd>→</kbd> 동작 판 · <kbd>.</kbd> 행 메뉴 · <kbd>r</kbd> 판의 기록 쓰기",
         fv.LEGEND_TOUCH, fv.LEGEND_DESK]     # 한 번 누름=판(이슈 #20255), 숨은 값·관련 이슈 펼침(이슈 #20284, test_flow_page)
     for v in ("list", "chains", "made"):
         other = fv.toolbar(v)
@@ -281,15 +284,16 @@ def test_toolbar_filter_field_contract():
     assert rx.search("#12") and rx.search("1.2") and not rx.search("12") and not rx.search("대화")
 
 
-def test_chains_toolbar_has_no_pressed_segment_and_no_filter():
-    h = fv.toolbar("chains", q="x")
-    assert "chip on" not in h and "data-wd-filter" not in h
-    assert [s[1] for s in _segs(h)] == ["/issues", "/issues?view=made", "/issues?view=list"]
+def test_chains_toolbar_has_no_filter_and_the_chains_tab_is_the_lit_one():
+    h = fv.toolbar("chains", q="x").split("<script", 1)[0]
+    assert "wf-seg" not in h and "data-wd-filter" not in h and "wf-lay" not in h
+    tabs = fv.tabs_html({}, fv.CHAINS_TAB)
+    assert re.findall(r'<a role="tab" aria-selected="true" href="([^"]+)"', tabs) == ["/issues?view=chains"]
 
 
 def test_old_head_link_and_view_chips_are_gone(monkeypatch):
     monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (_rows([_issue(1)]), [], ""))
-    for h in (fv.render_page("TOK"), issues.render_issues_page("TOK")):
+    for h in (fv.render_page("TOK"), _made_page()):
         # /field 는 화면 메뉴 한 줄 — 서랍 칸·서브탭 칩(이슈 #20243 판 3 「기술지원」 칸)은 메뉴라 따로 센다
         assert "wf-views" not in h and h.count('class="mi" href="/field"') == 1 and "btns end" not in h
         assert h.count('href="/field"') == 1 + h.count('class="ditem sub" href="/field"') + h.count('class="chip" href="/field"')
@@ -297,33 +301,25 @@ def test_old_head_link_and_view_chips_are_gone(monkeypatch):
         assert h.index(ui.FILTERBOX_JS) < h.index(ui.ISSUEFIND_JS)          # 공용 거르기 모듈이 이슈 엔진 앞에
 
 
-# ── 상태별: 같은 칸, 목록 몸통 조각 ─────────────────────────────────────────
+# ── 만든 순: 같은 칸, 몸통 조각 ─────────────────────────────────────────
 
-def test_list_view_uses_filter_field_not_search_form():
-    h = issues.render_issues_page("TOK", q="ab")
+def test_made_view_uses_filter_field_not_search_form():
+    h = _made_page(q="ab")
     assert 'class="searchbar"' not in h and ">찾기</button>" not in h
-    assert 'data-wd-filter' in h and 'data-view="list"' in h
-    assert '<div class="iss-list" data-pane="ilist"' in h
+    assert 'data-wd-filter' in h and 'data-view="made"' in h
+    assert 'data-pane="made"' in h
 
 
-def test_list_rows_fragment_is_the_list_body_only():
+def test_made_rows_fragment_is_the_list_body_only():
     conn = tracker.connect()
     a = new_issue(conn, "가나다 하나")
     new_issue(conn, "라마바 둘")
     conn.close()
-    f = issues.render_issues_page("TOK", q="가나다", frag=True)
-    assert f.startswith('<div class="iss-list" data-pane="ilist" data-q="가나다"')
+    f = _made_body("가나다")
+    assert f.startswith('<div class="mv" data-pane="made" data-q="가나다"')
     assert "<html" not in f and "data-wd-filter" not in f
-    assert f'/issues/{a}"' in f and "라마바" not in f
-    assert 'class="chips scrollx"' in f                                   # 칩은 몸통과 함께 갈린다(q 를 싣는다)
-
-
-def test_list_back_and_chips_never_emit_a_q_only_issues_url():
-    assert issues.list_back(q="foo bar") == "/issues?view=list&q=foo%20bar"
-    assert issues.list_back(q="x", state="open") == "/issues?state=open&q=x"
-    assert issues.list_back() == "/issues?view=list"
-    chip = issues._chip("전체", {"q": "x"}, True)
-    assert 'href="/issues?view=list&amp;q=x"' in chip
+    assert f'href="/issues/{a}"' in f and "라마바" not in f
+    assert 'class="mv-chips"' in f                                        # 칩은 몸통과 함께 갈린다(q 를 싣는다)
 
 
 # ── 주소 ────────────────────────────────────────────────────────────────
@@ -338,12 +334,11 @@ def test_routes_q_only_is_turn_view_other_queries_unchanged():
         assert s == 200 and 'data-pane="list"' in body and 'data-q="가나다"' in body
         s, body = c.get("/issues?q=")
         assert s == 200 and 'data-pane="list"' in body
-        s, body = c.get("/issues?view=list&q=" + urllib.parse.quote("가나다"))
-        assert s == 200 and 'data-pane="ilist"' in body and 'data-pane="list"' not in body
-        s, body = c.get("/issues?state=open")
-        assert s == 200 and 'data-pane="ilist"' in body
-        s, body = c.get("/issues?view=list&frag=rows&q=" + urllib.parse.quote("가나다"))
-        assert s == 200 and body.startswith('<div class="iss-list" data-pane="ilist"') and "라마바" not in body
+        # 그 밖의 질의는 없앤 상태별의 옛 주소다(이슈 #20619) — 거르기 글을 실은 채 새 자리로 302
+        gq = urllib.parse.quote("가나다")
+        assert c.get_raw("/issues?view=list&q=" + gq)[:2] == (302, "/issues?t=work&q=" + gq)
+        assert c.get_raw("/issues?state=open")[:2] == (302, "/issues?view=made&state=open")
+        assert c.get_raw("/issues?view=list&frag=rows&q=" + gq)[:2] == (302, "/issues?t=work&q=" + gq)
         s, body = c.get("/issues/flow?q=" + urllib.parse.quote("라마바"))
         assert s == 200 and 'data-q="라마바"' in body and f'data-key="issue-{a}"' not in body
         assert c.get_raw(f"/issues?q=%23{a}")[:2] == (302, f"/issues/{a}")   # 명시 번호는 그대로 간다
@@ -368,7 +363,7 @@ def test_issuefind_js_has_no_console_path_literals_and_core_pieces():
     js = ui.ISSUEFIND_JS
     assert "fetch('/" not in js and "'/issues" not in js and "'/search" not in js
     # 주소·쉬는 시간·지우기는 공용 모듈(web/filterbox.js) 몫이다 — 엔진은 그 모듈에 붙는다(이슈 #20007 판 3)
-    for needle in ("window.wdFilter", "F.mount(inp", "frag=rows", "window._sw.open(null, {q:", "data-drag", "window._wfRefresh",
+    for needle in ("window.wdFilter", "F.mount(inp", "window._sw.open(null, {q:", "window._mvRefresh", "window._wfRefresh",
                    "data-sw-q", "data-wd-total", "api.flush()"):
         assert needle in js, needle
     # 주소의 글 `q` 는 모듈이 고친다. 엔진이 주소를 고치는 자리는 「내 요청」 칩(`asked`, 이슈 #20525 판 2) 하나다
@@ -378,14 +373,13 @@ def test_issuefind_js_has_no_console_path_literals_and_core_pieces():
 
 
 def test_list_body_fragment_never_follows_the_number_jump():
-    """몸통 조각(`frag=rows`)은 번호 주소 꼴 `q` 에도 302 하지 않는다 — 따라가면 조각 자리에 상세 쪽이 끼었다(리뷰 Important 3).
-    쪽 주소(조각 아님)의 바로 가기는 그대로다."""
+    """켜 둔 옛 탭의 몸통 조각(`frag=rows`)은 번호 주소 꼴 `q` 여도 이슈로 바로 가지 않고 작업 목록으로 302 한다(이슈 #20619) — 받은 몸통이
+    옛 목록이 아니라 `issuefind.js` 가 갈아 끼우지 않는다. 쪽 주소(조각 아님)의 바로 가기는 그대로다."""
     conn = tracker.connect()
     a = new_issue(conn, "가나다 하나")
     conn.close()
     with LiveConsole() as c:
-        s, loc, body = c.get_raw(f"/issues?view=list&frag=rows&q=%23{a}")
-        assert (s, loc) == (200, "") and body.startswith('<div class="iss-list" data-pane="ilist"')
+        assert c.get_raw(f"/issues?view=list&frag=rows&q=%23{a}")[:2] == (302, f"/issues?t=work&q=%23{a}")
         assert c.get_raw(f"/issues?view=list&q=%23{a}")[:2] == (302, f"/issues/{a}")
 
 
@@ -414,12 +408,12 @@ def test_page_fallback_has_no_dead_filter_field(monkeypatch):
         raise RuntimeError("깨짐")
     monkeypatch.setattr(flow, "build", boom)
     h = fv.render_page("TOK", q="ab")
-    assert "차례별 보기를 만들 수 없다" in h and "data-wd-filter" not in h and "wf-seg" in h
+    assert "작업 목록을 만들 수 없다" in h and "data-wd-filter" not in h and "wf-bar" in h
 
 
 def test_rows_carry_ids_and_title_for_the_on_screen_filter():
     """화면 거르기(issuefind.js)의 재료 — 차례별 행은 번호와 사슬 구성원 번호(서버 `render_list(q=)` 가 보는 번호와 같다)·제목,
-    이슈 없는 행은 제목만, 상태별 행은 번호(접힌 사슬은 시작점까지)·제목. 본문은 싣지 않는다."""
+    이슈 없는 행은 제목만, 만든 순 행은 번호·제목. 본문은 싣지 않는다."""
     rep = _issue(11, title="대표 <제목>", _members=[{"id": 10, "state": "done", "done_at": "2026-10-13T18:00:00"},
                                                  {"id": 11, "state": "open", "done_at": None}])
     rows = _rows([rep]) + _rows([], sess=[_sess(None, "work", "working", bg="dddddddd")])
@@ -427,39 +421,31 @@ def test_rows_carry_ids_and_title_for_the_on_screen_filter():
     assert 'data-key="issue-11" data-ids="11 10" data-title="대표 &lt;제목&gt;" data-lp data-rp-full>' in h
     assert re.search(r'data-key="bg-dddddddd" data-ids="" data-title="[^"]+" data-lp>', h)
     conn = tracker.connect()
-    a = new_issue(conn, "상태별 행", body="본문 낱말 코끼리")
+    a = new_issue(conn, "만든 순 행", body="본문 낱말 코끼리")
     conn.close()
-    lst = issues.render_issues_page("TOK", frag=True)
-    assert f'data-key="issue-{a}" data-ids="{a}" data-title="상태별 행"' in lst and "코끼리" not in lst
+    lst = _made_body("")
+    assert f'data-key="issue-{a}" data-id="{a}" data-ids="{a}" data-title="만든 순 행"' in lst and "코끼리" not in lst
     assert '<div class="wf-guides" data-guides hidden>' in lst and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in lst
 
 
-def test_list_body_shows_the_guide_line_when_filtered():
+def test_made_body_shows_the_guide_line_when_filtered():
     conn = tracker.connect()
     new_issue(conn, "가나다 하나")
     conn.close()
-    f = issues.render_issues_page("TOK", q="가나다", frag=True)
+    f = _made_body("가나다")
     assert '<div class="wf-guides" data-guides>' in f and 'data-sw-q="가나다"' in f
     assert '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in f                                                   # 걸린 행이 있으면 숨은 채
-    assert 'data-q="가나다" data-wd-total="1"' in f                      # 이 글로 센 미결 행 수(판단 45)
+    assert 'data-q="가나다" data-wd-total="1"' in f                      # 이 글로 센 전체 수(판단 45)
 
 
-def test_list_body_zero_for_the_filter_text_is_the_shared_zero_line():
-    """상태별도 거르기 글이 0건이면 공용 0건 줄(판단 29) — 서버 빈 카드는 안 선다. 완료만 걸렸거나 요건 거르기면 카드가
-    말하고 뿌리에 `data-wd-nozero`(이슈 엔진이 0건 줄을 안 켠다). 칩만 걸린 빈 목록은 카드 그대로."""
+def test_made_body_zero_for_the_filter_text_is_the_shared_zero_line():
+    """거르기 글이 0건이면 공용 0건 줄(판단 29) — 서버 빈 카드는 안 선다."""
     conn = tracker.connect()
-    new_issue(conn, "가나다 하나", tags="t1")
-    d = new_issue(conn, "끝난 일")
-    tracker.update(conn, d, state="done")
+    new_issue(conn, "가나다 하나")
     conn.close()
-    f = issues.render_issues_page("TOK", q="zzz없음", frag=True)
+    f = _made_body("zzz없음")
     assert '<div class="fbox-zero" data-wd-fzero data-subj="이슈가"><p data-wd-fzt>「zzz없음」에 맞는 이슈가 없다</p>' in f
     assert '<p class="empty">' not in f and "data-wd-nozero" not in f and 'data-wd-total="0"' in f
-    done = issues.render_issues_page("TOK", q="끝난", frag=True)
-    assert "data-wd-nozero" in done and "조건에 맞는 미결 이슈가 없다" in done
-    assert '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in done
-    chip = issues.render_issues_page("TOK", tag="없는태그", frag=True)
-    assert "조건에 맞는 이슈가 없다" in chip and "data-wd-nozero" not in chip
 
 
 def test_guide_line_has_one_text_span_marked_for_the_script():

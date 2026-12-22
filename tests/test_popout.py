@@ -304,8 +304,8 @@ def test_button_drawn_on_chrome_and_slot_only(live):
 
 
 def test_button_keeps_query(live):
-    _s, body = live.get("/issues?view=list")
-    assert 'href="/issues?view=list&amp;chrome=0" target="wd-pop-issues" data-popout' in body
+    _s, body = live.get("/issues?view=made")
+    assert 'href="/issues?view=made&amp;chrome=0" target="wd-pop-issues" data-popout' in body
 
 
 def test_popout_js_on_every_page_and_shell(live):
@@ -348,8 +348,8 @@ def test_keys_chord_moves_through_go():
 
 
 def test_issues_flow_view_ignores_chrome_query(live):
-    # 보기 줄(`ui.view_bar`)의 켜진 칸이 둘 다 「차례별」이다 — 지금은 `chrome=0` 이 상태별로 떨어진다(before/3-chrome0.png)
-    on = re.compile(r'aria-current="page">(?:<span class="msr"[^>]*>check</span>)?차례별')
+    # 제목 줄 탭의 켜진 칸이 둘 다 「작업」이다 — `chrome=0` 이 상태별(켜진 탭 없음)로 떨어지던 것(before/3-chrome0.png)
+    on = re.compile(r'role="tab" aria-selected="true"[^>]*data-wtab="work"')
     _s, plain = live.get("/issues")
     _s, pop = live.get("/issues?chrome=0")
     assert on.search(plain) and on.search(pop)

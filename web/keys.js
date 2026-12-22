@@ -17,7 +17,8 @@
   var ch=K0.ch;
   function inEdit(e){return K0.isEdit(e.target);}
   function cur(rs){
-    var a=document.activeElement;
+    var a=document.activeElement,l=a&&a.closest?a.closest('.mv-line'):null;
+    if(l)a=l.querySelector('.mv-row')||a;      /* 만든 순은 행이 링크라 ⋯ 가 형제다(이슈 #20619) — ⋯ 에 선 초점도 그 행이다 */
     for(var i=0;i<rs.length;i++)if(rs[i].row.contains(a))return i;
     return -1;
   }
@@ -108,11 +109,12 @@
   }
   function rowOf(){var rs=rows(),i=cur(rs);return i<0?null:rs[i];}
   /* 떠 있는 층 — 대화 상자·행 메뉴·폰 시트·검색 창, 대화 면의 ⋮ 메뉴·뜬 칸(펴진 role=menu·dialog). 층이 떠 있는 동안 t·대화 면 ← 는 손대지
-     않는다(층의 키가 먼저다) */
-  var LAYERED='dialog[open], details.rowmenu[open], html.sw-open, .sheet.on, [role=menu]:not([hidden]), [role=dialog]:not([hidden]):not(dialog)';
-  function layered(){
+     않는다(층의 키가 먼저다). 닫힌 `details` 안의 메뉴는 뺀다 — 안 보여도 `getClientRects` 가 잡혀, 짜임 단추(이슈 #20619)가 있는 목록에서 t 가
+     늘 막혔다 */
+  var LAYERED='dialog[open], details.rowmenu[open], html.sw-open, .sheet.on, [role=menu]:not([hidden]):not(details:not([open]) *), [role=dialog]:not([hidden]):not(dialog)';
+  function layered(skip){      /* skip — 묻는 쪽 자신의 판(`web/herask.js`). 그 안의 것도 뺀다 */
     var ls=document.querySelectorAll(LAYERED);
-    for(var i=0;i<ls.length;i++)if(ls[i].getClientRects().length)return true;
+    for(var i=0;i<ls.length;i++)if(!(skip&&skip.contains(ls[i]))&&ls[i].getClientRects().length)return true;
     return false;
   }
   K0.layered=layered;      /* 화면 스크립트의 키(`web/pace.js` 의 t)도 같은 층 판정을 쓴다 — 한 곳에 둔다 */
@@ -176,17 +178,17 @@
     go(b.href);return true;
   }
   function quickdone(){
-    var r=rowOf();if(!r)return;
-    var f=r.row.querySelector('form.quickdone');
-    if(f&&f.requestSubmit)f.requestSubmit();
+    var r=rowOf();if(!r||layered())return;
+    if(window.esqRowActs)window.esqRowActs.done(r.row);              /* 목록 행 ⋯ 의 「완료로」(이슈 #20619) */
   }
   function menu(){
     if(window.wdPlainRow&&window.wdPlainRow.menu){if(!layered())window.wdPlainRow.menu();return;}   /* 대화 목록(이슈 #20544) */
     var r=rowOf();if(!r)return;
-    /* 행 → 판 행(이슈 #2308)의 동작은 숨은 묶음 안이다 — `.` 는 숨은 ⋯ 를 열지 않고 판을 연다(판이 없는 화면이면 아무것도) */
+    /* 목록 행의 ⋯(이슈 #20619) — 작업 · 내가 할 일 · 끝남 · 만든 순 · 맡길 거리 모두 같은 메뉴다. 판은 작업에서 `r`, 맡길 거리에서 Enter 다 */
+    if(window.esqRowActs&&window.esqRowActs.show(r.row))return;
+    /* 행 → 판 행(이슈 #2308)의 동작은 숨은 묶음 안이다 — ⋯ 가 없는 화면의 `.` 는 판을 연다(판이 없는 화면이면 아무것도) */
     if(r.row.matches('.rp-row:not(a)')){if(window.esqRowPanel)window.esqRowPanel.open(r.row);return;}
-    /* 작업 흐름 행 — 동작 판의 「이 이슈」 묶음 첫 줄(고정)로. 옛 행 메뉴의 항목이 그 묶음의 줄이다. 「내가 할 일」 행은 「옮기기」 줄의
-       지금 칸 단추로(이슈 #20152 r2 판단 20) */
+    /* ⋯ 가 없는 흐름 행(이슈 번호 없는 세션, 펼친 자식 행) — 동작 판으로. 「내가 할 일」 행이면 「옮기기」 줄의 지금 칸, 그 밖은 「고정」 줄이다 */
     if(intoPanel(r.row,function(p){panelItem(p,p.querySelector('[data-mine-to][aria-pressed="true"]')||p.querySelector('[data-pl="pin"] button'));}))return;
     /* 안 그린 ⋯ 는 열지 않고 안 그린 항목은 건너뛴다(이슈 #20591) — 내 메뉴 고치기는 목록마다 ⋯ 와 항목 몫을 CSS 로 감춘다. 감춘 메뉴를 열면
        화면에는 아무 일도 없는데 `details[open]` 이 남아 방향키가 멈추고, 감춘 항목은 초점을 못 받아 초점이 행에 남는다 */
@@ -197,7 +199,7 @@
   }
   function slow(b){return b.name==='opt'||!!(b.form&&b.form.getAttribute('data-src')==='rec');}
   function answerRow(sel){
-    /* 결정 행(이슈 #404 R14)은 .quickdone 처럼 폼이 하나가 아니라 선택지
+    /* 결정 행(이슈 #404 R14)은 폼이 하나가 아니라 선택지
        수만큼 + 기본값 + 되돌림이 각각 딴 폼이다 — 눌린 키에 맞는 셀렉터로
        그 폼의 버튼만 골라 submitForm 에 넘긴다(가드·confirm 우회 금지는
        그 함수와 같은 이유, 스펙 3g). */
@@ -220,7 +222,7 @@
      포커스가 본문이나 항목·탭 줄 안일 때만 걷는다. 메뉴가 열렸거나 방향키를 제 것으로 쓰는 부품이
      있는 화면에선 손대지 않는다. */
   function gridOf(el){var g=el&&el.parentElement;return g&&g.classList&&g.classList.contains('tilegrid')?g:null;}
-  /* ← → 보기 전환(이슈 #1179) — 화면을 가르는 보기 칩 줄([data-tabs]: 차례별·상태별, 간트·진단 …)의 켜진 칩 앞·뒤 주소로
+  /* ← → 보기 전환(이슈 #1179) — 화면을 가르는 보기 칩 줄([data-tabs]: 간트·진단 …)이나 이슈 화면의 제목 탭 줄(`nav.wf-tabs`)에서 켜진 칸 앞·뒤 주소로
      바로 간다. 끝에서 감지 않는다(돌아 나가면 어느 쪽 끝인지 잃는다). 필터 칩은 data-tabs 를 안 단다. */
   /* 가로로 굴릴 수 있는 상자(간트 .gwrap, DB 결과 그리드, 관전 diff) 안에서는 ← → 가 브라우저 몫이다 — 가로채면
      옆을 보려던 키가 화면을 떠나고 /db 는 POST 질의 결과까지 잃는다(리뷰 I1). 본문 포커스면 마지막으로 누른 자리에서 잰다. */
@@ -236,15 +238,18 @@
   }
   function viewTab(k){
     if(inHScroll())return false;
-    var bs=document.querySelectorAll('[data-tabs]'),bar=null;
+    var bs=document.querySelectorAll('[data-tabs], nav.wf-tabs'),bar=null;
     for(var i=0;i<bs.length&&!bar;i++)if(shown(bs[i]))bar=bs[i];
     if(!bar)return false;
-    var cs=Array.prototype.filter.call(bar.querySelectorAll('a.chip[href]'),shown),on=-1;
-    for(var j=0;j<cs.length;j++)if(cs[j].classList.contains('on'))on=j;
+    /* 이슈 화면의 탭 줄(#20619)은 옆으로 밀려 화면 밖인 탭도 센다 — 누르는 것으로 옮겨야 탭 기억(`flow_view.tab_fit`)이 따라온다 */
+    var tabs=bar.matches('nav.wf-tabs'),
+        cs=Array.prototype.filter.call(bar.querySelectorAll(tabs?'a[role=tab]':'a.chip[href]'),shown),on=-1;
+    for(var j=0;j<cs.length;j++)if(tabs?cs[j].getAttribute('aria-selected')==='true':cs[j].classList.contains('on'))on=j;
     if(on<0)return false;
     var n=cs[on+(k==='ArrowRight'?1:-1)];
     if(!n)return false;   /* 끝 칩 — 키를 먹지 않고 브라우저에 흘린다 */
-    go(n.getAttribute('href'));return true;
+    if(tabs)n.click();else go(n.getAttribute('href'));
+    return true;
   }
   /* 목록 ↔ 보기 칩 ↔ 위 탭 줄(이슈 #20485) — 첫 행에서 ↑ 는 보기 칩(`[data-tabs]`)의 켜진 칩, 칩에서 ↑ 는 위 탭 줄(이슈 화면 `.wf-tabs`, 다른
      화면은 하위 탭)의 켜진 탭이고 ↓ 로 되돌아온다. 한쪽이 없는 화면은 있는 쪽으로 간다. 보기 칩이 없고 거르기 칩만 있는 화면(결정)은 그 칩 줄이 칩
@@ -260,7 +265,8 @@
     var pick=function(q,not){
       var l=document.querySelectorAll(q);
       for(var i=0;i<l.length;i++){
-        var on=!(not&&l[i].matches(not))&&shown(l[i])&&l[i].querySelector('.chip.on, [role=tab][aria-selected="true"]');
+        var on=!(not&&l[i].matches(not))&&shown(l[i])&&(l[i].querySelector('.chip.on, [role=tab][aria-selected="true"]')||
+               (l[i].matches('.wf-tabs')&&l[i].querySelector('[role=tab]')));   /* 켜진 탭이 없는 화면도 첫 탭으로 닿는다 */
         if(on&&shown(on))return {el:l[i],on:on};
       }
       return null;
@@ -693,6 +699,7 @@
     var qs=[document.querySelectorAll('[data-wd-filter]:not([data-wd-nokey])'),[document.getElementById('codef')],document.querySelectorAll('[data-wd-find]')];
     for(var i=0;i<qs.length;i++)for(var j=0;j<qs[i].length;j++){
       var t=qs[i][j];
+      if(!vis(t)&&window._wfUnfold)window._wfUnfold(t);   /* 폰에서 접힌 이슈 필터 칸은 편 뒤 본다(이슈 #20619) */
       if(vis(t)){t.focus();if(t.select)t.select();return true;}
     }
     return false;
@@ -731,7 +738,10 @@
       /* 동작 판의 기록 칸은 접힌 줄(「기록 쓰기」) 안이다 — 펴고 들어간다 */
       var f=cs[i].closest('details[data-wf-fold]');
       if(f&&!f.open&&shown(f))f.open=true;
-      if(!cs[i].disabled&&shown(cs[i])){cs[i].focus();return true;}
+      var to=cs[i];
+      /* 「기록 쓰기」에서 다른 탭을 고른 채면 그 탭의 칸으로 — 쓰던 글 그대로(이슈 #20621) */
+      if(f&&f.open&&!shown(to))to=[].filter.call(f.querySelectorAll('textarea,input[type=text]'),shown)[0]||to;
+      if(!to.disabled&&shown(to)){to.focus();return true;}
     }
     status(rText(!!document.querySelector('[data-pane=list]')&&!shown(document.querySelector('[data-pane=detail]'))));
     return false;
@@ -1040,7 +1050,7 @@
      글자가 내용(결정 수 등)에 밀리지 않게(판단 12, 시안 확인 30) — 채운 단추는 결정이 있으면 결정마다 서므로 글 칸 뒤다(이슈 #20145).
      스크롤·창 크기·클릭이면 거둔다. */
   var HINT_CHARS='sadfjklewcmpgh',HINT_SLOTS=40,
-      HINT_MORE='input[type=search], input[type=text], textarea, a.ditem, a.drfoot, a.chip, .ib, a.topsearch, label.topmenu, a[data-pl], nav.faces a';
+      HINT_MORE='input[type=search], input[type=text], textarea, a.ditem, a.drfoot, a.chip, .ib, a.topsearch, label.topmenu, a[data-pl], nav.faces a, nav.wf-tabs a';
   /* 글자는 대상 수와 무관하다(판단 12) — 40칸 기준으로 지은 (길이, 글자) 차례의 앞 39칸이 그대로 앞 대상의 글자이고, 40칸째의
      글자는 표지로 쓰지 않고 앞자리로 남겨 그 뒤 대상을 한 글자 더 긴 글자로 잇는다(그 띠의 마지막도 다시 앞자리). 옛 꼴은 40칸을
      넘으면 대상 수로 다시 지어 띠(41~53·54~66)를 건널 때마다 모든 글자가 바뀌었다. */

@@ -28,6 +28,7 @@ import claude_run
 import config
 import defaults
 import dispatch
+import driver
 import launchgate
 import ledger
 import notify
@@ -309,8 +310,8 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
     파일이 없다 — deploy-console 의 rm·cp 사이 등) 예외가 아니라 `launch-failed:` 줄이다."""
     try:
         d = defaults.load(conn, "launch")
-        model = model if model in claude_run.MODELS else d["launch.model"]
-        effort = effort if effort in claude_run.EFFORT_LEVELS else d["launch.effort"]
+        model = model if driver.model_ok(model) else d["launch.model"]
+        effort = effort if driver.effort_ok(effort) else d["launch.effort"]
         row = tracker.get(conn, iid)
         pending = tracker.coord_events_pending(conn)
         lead = "\n\n".join(x for x in (lead_extra,
@@ -336,15 +337,19 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
         # 호출 자리만 훑으므로 별칭 발사는 그물 밖이다. 진짜 발사는 직접 불러 권한을 리터럴로
         # 말하고, 주입(`run`)은 같은 인자를 받는다.
         if run is None:
-            name, rc, out = dispatch.run_claude(prompt, f"coord{gen}", skip_perms=True,
-                                                **opts)
+            res = dispatch.run_claude(prompt, f"coord{gen}", skip_perms=True,
+                                      **opts)
         else:
-            name, rc, out = run(prompt, f"coord{gen}", skip_perms=True, **opts)
+            res = run(prompt, f"coord{gen}", skip_perms=True, **opts)
+        name, rc, out = res
     except Exception as e:  # noqa: BLE001 — 떴는지 모르는 상태를 그대로 말한다
         return False, (f"launch-failed: {_err(e)} — 이슈 조정 세션이 떴는지 시스템 탭에서 확인해라")
     bg = claude_run.parse_bg_id(out) if rc == 0 else ""
     if not bg:
         return False, f"launch-failed: rc={rc} {(out or '').strip()[:120]}"
+    used, swap_note = dispatch.replaced(res)
+    if swap_note:       # 바꿔 띄웠으면 원장과 줄에는 실제 값을 적는다
+        model, effort = used.get("model", model), used.get("effort", effort) or "-"
     sid = _sid_of(bg, registry)
     tracker.coord_slot_set(conn, sid, bg, gen)
     tracker.add_session(conn, iid, name, sid, bg, model=model, effort=effort,
@@ -355,6 +360,8 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
     tracker.coord_event_done(conn, [e["id"] for e in pending])
     tracker.add_log(conn, iid, f"{CALL_LOG_TAG} {gen}세대 이슈 조정 세션 {bg} 발사({model}·"
                                f"{effort}, {who}) — {why}")
+    if swap_note:
+        tracker.add_log(conn, iid, f"[발사 옵션] {swap_note}")
     return True, f"launched · {bg} ({gen}세대 이슈 조정 세션 — 새로 띄움)"
 
 
@@ -886,8 +893,8 @@ def handover(conn, caller, *, model="", effort="", run=None, registry=None):
             if ev and (not led or led <= ev):
                 return 409, f"원장부터 갱신하라(#{r['id']}) — 받은 사건이 원장에 아직 없다"
         last = tracker.launch_row_of(conn, slot["bg_id"])                  # 3. 새 세대
-        model = model if model in claude_run.MODELS else (last.get("model") or "")
-        effort = effort if effort in claude_run.EFFORT_LEVELS else (last.get("effort") or "")
+        model = model if driver.model_ok(model) else (last.get("model") or "")
+        effort = effort if driver.effort_ok(effort) else (last.get("effort") or "")
         old_bg, gen = slot["bg_id"], slot["gen"] + 1
         ok, line = _launch_new(conn, _launchable(conn, [o["id"] for o in opens]), who="세대 교체", text="", model=model,
                                effort=effort, gen=gen, why=f"{gen - 1}세대 {old_bg} 가 넘김",

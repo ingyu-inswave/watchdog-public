@@ -38,8 +38,10 @@ SCOPES = {
     "launch.pace": "person", "launch.pace_room": "person",            # 처리량 단계·자동 높임 문턱(이슈 #20511 판 2)
     "launch.queue_low": "team", "launch.queue_high": "team", "launch.spawn_low": "team", "launch.spawn_high": "team", "launch.high_open": "team",   # 단계마다의 수(이슈 #20610)
     "launch.acct_floor": "team", "launch.team_auto": "team", "launch.limit_wake": "team", "launch.limit_wake_batch": "team",
+    "driver.on": "team", "driver.default": "team",                        # 구동기(이슈 #20632)
     "chat.start_dir": "team", "chat.model": "team", "chat.effort": "team",   # 대화(이슈 #20544)
     "chat.outside": "team", "chat.promote_hint": "team", "chat.answer_push": "team", "chat.phone_slot": "person",
+    "nav.find": "person",                                            # 하단 「검색」 칸을 누르면(이슈 #20619)
     "nav.retap": "person",                                           # 켜진 하단 탭을 다시 누르면(이슈 #20564)
     "subagent.model_default": "team", "subagent.model_review": "team", "subagent.model_check": "team",   # 이슈 #20339
     "subagent.model_recipient": "team", "subagent.model_uiux": "team", "subagent.model_qa": "team",
@@ -57,15 +59,19 @@ SCOPES = {
     "image.cap": "team",                                        # 첨부 그림 한 장의 크기(이슈 #20568 판 3)
     "usage.team_share": "team",                                 # 사용량 팀에 보내기(이슈 #20436 판 4)
     "usage.period": "person",                                   # 사용량 화면 첫 기간(이슈 #20436)
-    "sessions.cost_view": "person", "issues.row_title_lines": "person",
+    "sessions.cost_view": "person", "issues.row_title_lines": "person", "issues.log_fold": "person",
     "issues.order_stall": "person", "issues.order_urgent": "person", "issues.order_human": "person",
     "issues.open_in": "person",
+    "issues.layout": "person",
+    "issues.next_at": "person",
     "newissue.primary": "person", "newissue.after_launch": "person", "newissue.where": "person",   # 새 이슈 창(#20485 판 2)
     "issues.order_age": "person", "issues.next_n": "person",          # 대기 칸 차례·다음 처리(이슈 #20421)
     "desk.popout_btn": "team", "desk.popout_size": "team",      # 따로 창(이슈 #20297)
     "desk.code_open": "team",                                   # 파일 링크 열기(이슈 #20581)
     "desk.window": "team",                                      # 데스크톱 창을 여는 꼴(이슈 #20433)
     "repo.pick_advance": "person",
+    "here.chip": "person", "here.model": "person", "here.scope": "person",   # 여기서 묻기(이슈 #20628)
+    "here.web": "person", "here.keep": "person",
     "view.fz_desk": "person", "view.fz_phone": "person", "view.theme": "person",
     "mine.proj_order": "person",
     "mine.week_lead": "person",
@@ -75,7 +81,7 @@ SCOPES = {
     "stagemap.window_h": "team", "stagemap.replay_s": "team", "stagemap.skip_lead": "team",     # 다시 보기·전광판 순환(판 3)
     "stagemap.age_step_min": "team", "stagemap.wall_cycle": "team", "stagemap.wall_now_s": "team",
     "stagemap.wall_replay_s": "team", "mark.to": "team", "mark.quiet": "team",
-    "mark.portal": "team", "pc.busy_load": "team", "pc.keep_for_merge": "team", "pc.procs": "team",
+    "mark.portal": "team", "pc.busy_load": "team", "pc.keep_for_merge": "team", "pc.batch_wait": "team", "pc.procs": "team",
     "ask.draft_mode": "person", "ask.draft_from": "person", "ask.draft_model": "person",   # 답 초안 세션(#20494 판 3)
     "mark.shot": "team",                                        # 마킹 자리의 그림(이슈 #20485 판 2)
     "resv.default_time": "team", "resv.first_pick": "team",     # 예약 시각·처음 고를 줄(이슈 #20485 3-2, 계정 여유 기준과 같은 묶음)
