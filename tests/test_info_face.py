@@ -16,7 +16,7 @@ def test_info_face_has_no_send_tab_and_points_to_the_talk_face():
     iid = sd.issue_with_session(conn)
     h = _detail(iid, agents=sd.live())
     assert "세션에 보내기" not in h and 'id="sessionchat"' not in h
-    assert f'href="/issues/{iid}/talk"' in h and "대화 면에서 보내기" in h
+    assert f'href="/issues/{iid}/talk"' in h and "대화 열기" in h
     assert f'data-state="/issues/{iid}/talk/state"' in h and 'aria-current="page"' in h
     assert f'/issues/{iid}/talk#s-{sd.BG}' in h and "/ai/s/" not in h
 
@@ -25,7 +25,7 @@ def test_no_session_no_talk_line():
     conn = tracker.connect()
     iid = tracker.create(conn, "세션 없음", size="S")
     h = _detail(iid)
-    assert "대화 면에서 보내기" not in h
+    assert '<p class="tk-go"' not in h
 
 
 def test_old_hash_redirect_script_is_on_the_info_face():

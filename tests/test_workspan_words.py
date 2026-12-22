@@ -1,11 +1,11 @@
-"""#20134 판 C Task 9 — 일 조각 글 순수 함수(`workspan.list_frag`·`list_title`·`filter_line`·`head_line`·`pill_word`).
+"""#20134 판 C Task 9 — 일 조각 글 순수 함수(`workspan.list_frag`·`list_title`·`filter_line`·`pill_word`).
 
 글은 `specs/2026-12-10-work-span-mockups/decisions.md` 2.3 절 표 그대로다. 요약 dict(Brief)는 손으로 짓고, 시각 글은 함수에
 넣는 값이지 DB 픽스처가 아니다(DB 를 열지 않는다)."""
 import json
 
 import workspan
-from workspan import filter_line, head_line, list_frag, list_title, pill_word
+from workspan import filter_line, list_frag, list_title, pill_word
 
 
 def brief(first, *, state="open", closed=None, end=None, blocking=(), left=(), size=2, start="2026-12-08T04:48:00", ids=()):
@@ -157,15 +157,7 @@ def test_list_title_first_row_only():
     assert list_title(b, 6) == ""
 
 
-# ── 상세 머리 둘째 줄·알약 낱말 ────────────────────────────────────────────────────────────────────────────────────
-
-def test_head_line_only_when_closed_first_work_pending():
-    w = work(20059, state="done", closed="2026-12-09T08:50:00", blocking=[20134], size=6, start="2026-12-08T04:48:00")
-    assert head_line(w) == "이슈는 12-09 08:50 에 닫혔고 일은 아직이다 — 막는 것 #20134 · 이 일 6건 · 12-08 04:48 시작"
-    assert head_line(brief(20059, state="done", closed="2026-12-09T08:50:00", blocking=[20134], size=6)) == head_line(w)
-    assert head_line(work(1, blocking=[1])) == ""                                                  # 열림
-    assert head_line(work(1, state="done", closed="2026-12-09T08:50:00", end="2026-12-09T09:00:00")) == ""   # 끝남
-
+# ── 알약 낱말 ────────────────────────────────────────────────────────────────────────────────────
 
 def test_pill_word_pair():
     w = work(20059, state="done", closed="2026-12-09T08:50:00", blocking=[20134], size=6)

@@ -2,7 +2,7 @@
 
 산 세션 판단(`sessionchat.live_sid` — 살아 있는 목록 행에 pid)은 그대로 산다. 세션에 보내기는 대화 면
 (`/issues/<id>/talk`, 이슈 #2245)으로 옮겨, 정보 면 작성칸은 기록이 늘 첫 탭이고 흐름 패널은 기록 칸 하나다. 세션
-행이 있으면 둘 다 그 위에 「대화 면에서 보내기」 한 줄이 선다."""
+행이 있으면 둘 다 그 위에 「대화 열기」 한 줄이 선다."""
 import re
 
 import pytest
@@ -79,14 +79,14 @@ def test_record_is_always_the_first_tab_on_both_places(no_sessions, agents):
 
 
 def test_a_session_puts_the_talk_face_line_above_the_record(no_sessions):
-    """세션 행이 있으면 정보 면 작성칸 위에 「대화 면에서 보내기」 한 줄, 흐름 동작 판에는 같은 표지가 숨어 선다(줄은 「대화 열기」가 맡는다,
+    """세션 행이 있으면 정보 면 작성칸 위에 「대화 열기」 한 줄, 흐름 동작 판에는 같은 표지가 숨어 선다(줄은 「대화 열기」가 맡는다,
     이슈 #20145) — `data-live` 는 산 세션 판단(`talkview.face_live`)이고 화면 마킹이 읽는다. 세션 행이 없으면 둘 다 없다(판단 26)."""
     iid = _issue()
     go = f'<p class="tk-go" data-iid="{iid}" data-live='
     link = f'href="/issues/{iid}/talk">'
     h, comp = _detail(iid, sd.live()), '<div class="composer"'
     at = h.index(go + '"1">')
-    assert at < h.index(link, at) < h.index(comp, at) and "대화 면에서 보내기" in h[at:h.index(comp, at)]
+    assert at < h.index(link, at) < h.index(comp, at) and "대화 열기" in h[at:h.index(comp, at)]
     mark = f'<span class="tk-go" data-iid="{iid}" data-live="%d" hidden></span>'
     assert go + '"0">' in _detail(iid, {}) and mark % 1 in _panel(iid, sd.live()) and mark % 0 in _panel(iid, {})
     conn = tracker.connect()

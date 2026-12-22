@@ -143,7 +143,8 @@ def test_report_card_opens_only_the_newest():
     head, fold = card.split("<details", 1)
     assert "리포트 3" in head and "리포트 2" not in head
     assert "이전 결과 리포트 2" in fold and "리포트 2" in fold and "리포트 1" in fold
-    assert "<details" not in issue_report_view.render_card("tok", 1, rows[:1])
+    one = issue_report_view.render_card("tok", 1, rows[:1])
+    assert one.count("<details") == one.count('<details class="rowmenu"') == 1      # 접이는 없고 행의 ⋯ 만(이슈 #20621)
 
 
 def test_commit_card_folds_after_five_rows():

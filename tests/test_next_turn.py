@@ -149,8 +149,8 @@ def test_closed_member_page_is_not_handed_the_open_members_turn(conn, alive):   
     tracker.add_log(conn, kid, "[발사 실패] launch-blocked: 프리플라이트 실패 — x")
     tracker.update(conn, root, state="done")
     line, _f = _head(conn, root)
-    # 시작 이슈는 닫혔고 열린 후속이 그 일을 막는다 — 처음 이슈의 닫힘은 「끝났다」가 아니라 「이슈 닫힘」이다(#20134 판단 44)
-    assert _txt(line)[0].startswith("이슈 닫힘 — ") and not _launch_forms(line)
+    # 시작 이슈는 닫혔고 열린 후속이 그 일을 막는다 — 처음 이슈의 닫힘은 「끝남」이 아니라 「이 이슈 몫은 끝남」이다(#20134 판단 44, #20621)
+    assert _txt(line)[0].startswith("이 이슈 몫은 끝남 · ") and not _launch_forms(line)
 
 
 # ── 머리 알약과 칩 ────────────────────────────────────────────────────────────
@@ -162,7 +162,7 @@ def test_head_tail_and_panel_head_use_the_list_word(conn, alive, status, word): 
     conn.commit()
     h = issues.render_issue_detail("T", i)
     h = h[1] if isinstance(h, tuple) else h
-    tail = h.split('<a class="id-tail"')[1].split("</a>")[0]
+    tail = h.split('<div class="id-tail"')[1].split("</div>")[0]
     assert word in tail.split(" · M 하루")[0].split('class="a"')[1] and "보류" not in tail
     panel = flow_view.render_panel("T", i)[1]
     # 목록의 까닭(#20145 r2 7절 — 까닭 한 덩이가 표지 색)은 머리 아래 값 표 「지금」 줄에 선다(#20284 이 머리에서 값 표로 옮겼다),

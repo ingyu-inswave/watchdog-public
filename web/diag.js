@@ -172,9 +172,9 @@
     return again(n).then(fin,fin);
   }
   /* 이 이슈의 상세 화면이면 상태가 서는 자리 — 꼬리 줄과 설정 칸의 상태 값·고르기 — 를 서버가 다시 그린 것으로 바꾼다(이슈 #20144).
-     머리 「완료」·진단 줄 닫기·보류 풀기·취소가 다 여기를 지난다. 바꾸기는 설정 시트와 같은 `wdParts.redraw`(web/repopick.js)다.
+     머리 「완료」·진단 줄 닫기·보류 풀기·취소가 다 여기를 지난다(일 둘째 줄 `work` 도 함께, 이슈 #20621). 바꾸기는 설정 시트와 같은 `wdParts.redraw`(web/repopick.js)다.
      설정의 다른 줄은 친 글이 있을 수 있어 두고, 진단 줄은 again 이 받는다. 어느 이슈의 상세인지는 상태 줄 폼 주소로 가린다 */
-  var HEAD=['tail','state-v','state'];
+  var HEAD=['tail','work','state-v','state'];
   function head(n,t){
     var f=document.querySelector('#iset form[data-rk-part="state"]'),m=f&&/\/issues\/(\d+)\/set$/.exec(f.getAttribute('action')||'');
     if(!(m&&m[1]===String(n)&&window.wdParts))return false;

@@ -63,7 +63,7 @@ def _head(h):
 
 
 def _tail(h):
-    return _block(h, '<a class="id-tail"')
+    return _block(h, '<div class="id-tail" data-rk-part="tail">')
 
 
 def _panel(h):
@@ -78,14 +78,15 @@ def test_head_order(conn):  # noqa: F811
     assert (row.index("card-title") < row.index('<nav class="faces"') < row.index('class="id-hacts"')
             < row.index('<details class="id-more" id="imore">'))
     assert "id-chiprow" not in h
+    # 줄 전체가 아니라 끝의 「설정」만 링크다(이슈 #20621 결정 5)
     assert re.findall(r'<a [^>]*href="#iset"[^>]*>', h) == [
-        '<a class="id-tail" href="#iset" data-sheet data-rk-part="tail" data-pact="id-set" aria-label="설정 고치기 — 상태 · 크기 · 우선순위 · 담당">']
+        '<a class="id-set" href="#iset" data-sheet data-pact="id-set" aria-label="설정 고치기 — 상태 · 크기 · 우선순위 · 담당">']
 
 
 def test_head_buttons_are_done_edit_pin(conn):  # noqa: F811
     acts = _block(_detail(_mk(conn, "열린 것")), '<span class="id-hacts"')
     # 완료는 글자를 남기고, 편집·고정은 아이콘만이다(단추 규칙 #20278 어긋남 40) — 순서는 aria-label 로 센다
-    assert re.findall(r"(완료)</|aria-label=\"(편집|고정)\"", acts) == [("완료", ""), ("", "편집"), ("", "고정")]
+    assert re.findall(r"(완료로 닫기)</|aria-label=\"(편집|고정)\"", acts) == [("완료로 닫기", ""), ("", "편집"), ("", "고정")]
 
 
 def test_tail_words(conn):  # noqa: F811
@@ -93,8 +94,37 @@ def test_tail_words(conn):  # noqa: F811
     t = _tail(_detail(iid))
     a, b = (_txt(_block(t, f'<span class="{c}">')) for c in "ab")
     assert a == "열림 · M 하루 · 보통 · 담당 미정"
-    assert re.fullmatch(r"수정 \d\d-\d\d \d\d:\d\d · 회차 0 · 기록 1", b), b
-    assert ">edit</span></a>" in t
+    assert re.fullmatch(r"마지막 기록 \d\d-\d\d \d\d:\d\d · 회차 0 · 기록 1", b), b
+    link = _block(t, '<a class="id-set"')
+    assert ">tune</span>" in link and _txt(link) == "설정" and ">edit<" not in t
+
+
+def test_tail_of_a_closed_issue_has_no_time_and_says_closed(conn):  # noqa: F811
+    iid = _mk(conn, "닫은 것", state="done")
+    t = _tail(_detail(iid))
+    a, b = (_txt(_block(t, f'<span class="{c}">')) for c in "ab")
+    assert a.startswith("닫힘 · ") and "완료" not in a
+    assert b.startswith("회차 0 · ") and "마지막" not in b and "수정" not in b
+
+
+def test_tail_last_record_is_the_latest_log_and_falls_back_to_updated(conn):  # noqa: F811
+    iid = _mk(conn, "마지막 기록")
+    conn.execute("DELETE FROM issue_log WHERE issue_id=?", (iid,))
+    conn.execute("UPDATE issue SET updated='2001-02-03T04:05:00' WHERE id=?", (iid,))
+    conn.commit()
+    assert "마지막 기록 02-03 04:05" in _txt(_tail(_detail(iid))) or "마지막 기록 2001-02-03 04:05" in _txt(_tail(_detail(iid)))
+    for n, at in enumerate(("2001-03-04T05:06:00", "2001-04-05T06:07:00", "2001-03-09T00:00:00")):
+        tracker.add_log(conn, iid, f"글 {n}")
+        conn.execute("UPDATE issue_log SET at=? WHERE id=(SELECT MAX(id) FROM issue_log)", (at,))
+    conn.commit()
+    assert "04-05 06:07" in _txt(_tail(_detail(iid)))
+
+
+def test_settings_rows_end_with_the_fold_mark(conn):  # noqa: F811
+    h = _detail(_mk(conn, "설정 줄"))
+    side = _block(h, '<section class="sblk kv" id="iset"')
+    gears = re.findall(r'<span class="gear"[^>]*>(.*?)</span></summary>', side, re.S)
+    assert gears and all(">expand_more<" in g for g in gears), gears
 
 
 def test_tail_without_size_and_with_maint(conn):  # noqa: F811
@@ -103,7 +133,7 @@ def test_tail_without_size_and_with_maint(conn):  # noqa: F811
     conn.execute("UPDATE issue SET size=NULL WHERE id=?", (iid,))
     conn.commit()
     t = _tail(_detail(iid))
-    assert "크기 미지정 · 보통 · 담당 클로드" in _txt(t) and _txt(t).endswith("· 기록 1 · 유지보수")
+    assert "크기 미지정 · 보통 · 담당 클로드" in _txt(t) and _txt(t).endswith("· 기록 1 · 유지보수 설정")
 
 
 def test_tail_records_match_timeline(conn):  # noqa: F811
@@ -120,7 +150,7 @@ def test_tail_team_issue_shows_one_assignee(conn):  # noqa: F811
     t = issues._tail_row(row, team={"mark": "팀 · 담당 abc", "kind": "ok", "people": ["abc"]}, **kw)
     assert 'data-teammark="팀 · 담당 abc"' in t and _txt(t).count("담당") == 1 and "담당 미정" not in _txt(t)
     t = issues._tail_row(row, team={"mark": "개인", "kind": "idle", "people": None}, **kw)
-    assert 'data-teammark="개인"' in t and "담당 미정" in _txt(t) and _txt(t).endswith("· 기록 1 · 개인")
+    assert 'data-teammark="개인"' in t and "담당 미정" in _txt(t) and _txt(t).endswith("· 기록 1 · 개인 설정")
     assert "data-teammark" not in issues._tail_row(row, **kw)                # 합류하지 않은 콘솔
 
 

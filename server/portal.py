@@ -282,7 +282,7 @@ transform:rotate(-45deg);flex:none;margin:0 4px 0 0}
 .inst .trouble{margin:8px 0 0}.inst .trouble dt{font-weight:600;margin:12px 0 0}.inst .trouble dd{margin:4px 0 0}
 @media (pointer:coarse){.inst button,.inst a.btn,.inst details>summary,.inst .make input,.inst select{min-height:var(--tap)}.inst input,.inst select{font-size:16px}}
 @media (max-width:640px){.inst .need{grid-template-columns:1fr;gap:0}.inst .need dd{margin:0 0 12px}.inst .make .field{flex:1 1 100%}.inst .make>button{margin-top:0}}
-html:has(.inst[data-s="shown"]){overscroll-behavior-y:contain}
+html:has(.inst[data-s="shown"]),html:has(.inst[data-s="shown"]) body{overscroll-behavior-y:contain}
 """
 
 

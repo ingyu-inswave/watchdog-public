@@ -11,7 +11,11 @@ import subprocess
 import pytest
 
 import icon_scan
+import issue_file_view
+import issue_report_view
 import issues
+import links
+import talkview
 import next_view as nv
 import tracker
 import ui
@@ -53,10 +57,10 @@ def test_open_issue_gets_seven_cells_in_seat_order(conn):  # noqa: F811
     tracker.add_decision(conn, a, title="고를 것", body="b", options=("가", "나"))
     _, html = issues.render_issue_detail("tok", a)
     cells = _cells(_here(html))
-    assert cells == [None, ("done", "완료", "check_circle", "id-done"), ("set", "이슈 설정", "tune", "id-set"),
+    assert cells == [None, ("done", "완료로 닫기", "check_circle", "id-done"), ("set", "이슈 설정", "tune", "id-set"),
                      ("more", "더 보기", "more_horiz", "id-more"),
                      ("edit", "편집", "edit", "id-edit"), ("go", "답하기", "call_split", "id-go"),
-                     ("pin", "고정", "push_pin", "id-pin"), ("talk", "대화", "forum", "id-talk")]
+                     ("pin", "고정", "push_pin", "id-pin"), ("talk", "대화", "chat", "id-talk")]
     # 칸마다 본문에 대신 누를 것이 하나 — 대화는 면 탭(폰에서 `location.replace`, 판 4 결정 49 · tests/test_face_swipe.py)
     for key in ("done", "set", "more", "edit", "go", "pin", "talk"):
         assert html.count(f'data-pact="id-{key}"') == 1, key
@@ -89,14 +93,65 @@ def test_head_handles_are_walked_on_phone_and_come_back_without_script(conn):  #
     assert re.search(r'<label class="btn ghost sm icon" for="edittog\d+" data-pc data-pact="id-edit" aria-label="편집"', head)
     assert re.search(r'<button type="submit" class="btn sm icon ghost" data-pc data-pact="id-pin" data-on="0" aria-label="고정" aria-pressed="false"', head)
     assert re.search(r'<details class="id-more" id="imore"><summary aria-label="더 보기" data-pc data-pact="id-more"', head)
-    assert re.search(r'<a class="id-tail" href="#iset" data-sheet data-rk-part="tail" data-pact="id-set"', head)
+    assert re.search(r'<a class="id-set" href="#iset" data-sheet data-pact="id-set"', head)
     assert "data-pc" not in re.search(r"<nav class=\"faces\".*?</nav>", head, re.S).group(0)
-    assert "data-pc" not in re.search(r'<a class="id-tail"[^>]*>', head).group(0)
+    assert "data-pc" not in re.search(r'<a class="id-set"[^>]*>', head).group(0)
     ns = [x for x in re.findall(r"<noscript>.*?</noscript>", html, re.S) if "id-hacts" in x]
     assert len(ns) == 1 and PHONE_TOUCH in ns[0] and ".fabhere{display:none" in ns[0]
     assert ".id-hacts .btn[data-pc]{display:inline-flex}" in ns[0] and ".id-more>summary[data-pc]{display:flex}" in ns[0]
     # 본문의 걷은 손잡이를 감추는 폰 규칙은 판 4 의 것 하나 그대로다
     assert "body:not(.nochrome,.slot) [data-pc]{display:none}" in ui.CSS
+
+
+# ── 이름·아이콘·지우기 단추(이슈 #20621 결정 6·20) ──────────────────────────────
+
+
+def test_talk_and_session_buttons_say_what_they_do(conn):  # noqa: F811
+    a = _mk(conn, "세션 있는 것")
+    tracker.add_session(conn, a, "t", bg_id="abc12345")
+    assert "대화 열기</a>" in nv._talk(a) and ">chat<" in nv._talk(a) and "forum" not in nv._talk(a)
+    assert talkview.TALK_GO == "대화 열기"
+    row = tracker.sessions_for(conn, a)[0]
+    kill = re.search(r'<form action="[^"]*/session/kill".*?</form>', issues._session_row(a, "T", row, None, "t"), re.S).group(0)
+    assert "세션 끝내기</button>" in kill and "종료" not in kill and "이 세션을 끝낼까요?" in kill
+
+
+def test_code_server_shortcut_opens_elsewhere():
+    assert links.ICON[links.EDIT_LABEL] == "open_in_new"
+
+
+def _menu(row):
+    m = re.search(r'<details class="rowmenu">.*?</details>', row, re.S)
+    return m.group(0) if m else ""
+
+
+def test_report_delete_and_download_live_in_the_row_menu(conn):  # noqa: F811
+    a = _mk(conn, "리포트")
+    rep = {"id": 9, "title": "판 1", "created": "2026-01-02T03:04:00", "bytes": 10}
+    row = issue_report_view.render_row("tok", a, rep)
+    menu = _menu(row)
+    assert re.search(r'<summary aria-label="더 보기"[^>]*data-tip=|<summary aria-label="더 보기"[^>]*title=', menu)
+    assert f'/issues/{a}/report/9?dl=1' in menu and "리포트 지우기</button>" in menu and "confirm(" in menu
+    assert row.count("?dl=1") == 1 and "내려받기" not in row.replace(menu, "") and "btn sm danger" not in row
+    locked = issue_report_view.render_row("tok", a, rep, lock=lambda table, rid: True)
+    assert "?dl=1" in _menu(locked) and "/delete" not in locked and "리포트 지우기" not in locked
+
+
+def test_attachment_delete_is_a_text_button_in_the_row_menu(conn):  # noqa: F811
+    a = _mk(conn, "첨부")
+    f = {"id": 3, "name": "a.txt", "note": "", "created": "2026-01-02T03:04:00", "bytes": 1, "evidence": 0}
+    card = issue_file_view.render_card("tok", a, [f])
+    menu = _menu(card)
+    assert re.search(r'<summary aria-label="더 보기"', menu) and "첨부 지우기</button>" in menu and "confirm(" in menu
+    assert "btn sm danger" not in card and f"/issues/{a}/file/3/delete" in menu
+    locked = issue_file_view.render_card("tok", a, [f], lock=lambda table, rid: True)
+    assert "rowmenu" not in locked and "/delete" not in locked                    # 넣을 항목이 없으면 ⋯ 도 없다
+
+
+def test_detail_page_carries_the_row_menu_script(conn):  # noqa: F811
+    a = _mk(conn, "스크립트")
+    _, html = issues.render_issue_detail("tok", a)
+    assert "window._rowmenu" in html
 
 
 def test_detail_act_icons_are_in_the_icon_table():
@@ -113,12 +168,12 @@ def _line(go):
 
 
 def test_go_marks_the_main_button_of_the_line():
-    talk = f'<a class="btn sm ghost nx-b sec" href="/issues/5/talk">{ui.icon("forum")} 대화 보기</a>'
+    talk = f'<a class="btn sm ghost nx-b sec" href="/issues/5/talk">{ui.icon("chat")} 대화 열기</a>'
     main = (f'<form class="nw-f" action="/issues/5/session" method="post"><button type="submit" class="btn sm ghost nx-b risk" '
             f'data-nav-main title="t">{ui.icon("restart_alt")} 멈추고 다시 띄우기</button></form>')
     out = nv.mark_go(_line(talk + main))
     assert out.count('data-pact="id-go"') == 1
-    # 주 동작(`data-nav-main`)이 대상 — 「대화 보기」는 대화 칸과 같은 일이다. 이름은 여덟 자에 맞춰 앞 낱말을 뗀다
+    # 주 동작(`data-nav-main`)이 대상 — 「대화 열기」는 대화 칸과 같은 일이다. 이름은 여덟 자에 맞춰 앞 낱말을 뗀다
     assert ('data-nav-main title="t" data-pact="id-go" data-pact-name="다시 띄우기" data-pact-icon="restart_alt">' in out)
     assert nv.go_act(out) == ("다시 띄우기", "restart_alt")
     # 고치기 단추(진단 근거 안)는 대상이 아니다
@@ -130,10 +185,13 @@ def test_go_falls_back_to_first_button_and_flag():
     out = nv.mark_go(_line(again))
     assert nv.go_act(out) == ("다시 확인", "sync")
     # 아이콘이 다른 칸과 겹치거나 없으면 flag
-    talk_only = f'<a class="btn sm ghost nx-b sec" href="/issues/5/talk">{ui.icon("forum")} 대화 보기</a>'
+    talk_only = f'<a class="btn sm ghost nx-b sec" href="/issues/5/talk">{ui.icon("chat")} 대화 열기</a>'
     assert nv.go_act(nv.mark_go(_line(talk_only))) is None                     # 대화로 가는 것뿐이면 칸이 없다
     clash = f'<a class="btn sm" data-nav-main href="/x">{ui.icon("edit")} 리포트 열기</a>'
     assert nv.go_act(nv.mark_go(_line(clash))) == ("리포트 열기", "flag")
+    # 팀원 요청 단추의 forum 은 대화 칸이 chat 으로 바뀐 뒤에도 flag 다(이슈 #20621)
+    ask = f'<a class="btn sm" data-nav-main href="/x#ask">{ui.icon("forum")} 답하러 가기</a>'
+    assert nv.go_act(nv.mark_go(_line(ask))) == ("답하러 가기", "flag")
     bare = '<a class="btn sm ghost nx-b sec" href="/x" data-remeasure="/y">다시 재기</a>'
     assert nv.go_act(nv.mark_go(_line(bare))) == ("다시 재기", "flag")
     locked = f'<form><button type="submit" class="btn sm rk-lock" disabled title="t">{ui.icon("play_arrow")} 띄우기</button></form>'
@@ -153,7 +211,7 @@ def test_line_fragment_carries_the_go_mark(conn):  # noqa: F811
 
 def test_phone_top_rows_for_issue_detail_after_pan4():
     rows = {sel: why for sel, _n, why in ui.PHONE_TOP["/issues/<n>"]}
-    assert set(rows) == {"nav.faces > a", "a.id-tail"}
+    assert set(rows) == {"nav.faces > a", "a.id-set"}
     for why in rows.values():
         assert "판 4 가" not in why and "「이 화면」에도 있다" in why
 
@@ -254,16 +312,16 @@ def test_cells_follow_the_line_and_undo_toast_in_a_real_browser(conn, tmp_path):
     assert p.returncode == 0, p.stderr[-3000:]
     got = json.loads(p.stdout.strip().splitlines()[-1])
     assert not got["errs"], got["errs"]
-    seven = [None, ["done", "완료", "check_circle", False], ["set", "이슈 설정", "tune", False], ["more", "더 보기", "more_horiz", False],
+    seven = [None, ["done", "완료로 닫기", "check_circle", False], ["set", "이슈 설정", "tune", False], ["more", "더 보기", "more_horiz", False],
              ["edit", "편집", "edit", False], ["go", "답하기", "call_split", False], ["pin", "고정", "push_pin", False],
-             ["talk", "대화", "forum", False]]
+             ["talk", "대화", "chat", False]]
     assert got["start"] == seven
     assert got["same"] is True                                      # 칸과 무관한 바뀜에 격자를 다시 짓지 않는다
     # 줄이 바뀌면 칸 이름·아이콘이 따라가고, 단추가 없어지면 칸이 빠져 자리를 다시 앉힌다(대화는 늘 아랫줄 오른쪽 끝)
     assert got["other"][5] == ["go", "리포트 열기", "description", False]
-    assert got["none"] == [None, None, ["done", "완료", "check_circle", False], ["set", "이슈 설정", "tune", False],
+    assert got["none"] == [None, None, ["done", "완료로 닫기", "check_circle", False], ["set", "이슈 설정", "tune", False],
                            ["more", "더 보기", "more_horiz", False], ["edit", "편집", "edit", False],
-                           ["pin", "고정", "push_pin", False], ["talk", "대화", "forum", False]]
+                           ["pin", "고정", "push_pin", False], ["talk", "대화", "chat", False]]
     assert got["back"] == seven
     # 고정 — 같은 폼 POST, 칸 이름 「고정 해제」와 켜진 바탕, 제목 앞 핀. 되돌리기는 반대 뜻의 같은 POST
     assert got["pinned"]["toast"] == ["고정했다", True]

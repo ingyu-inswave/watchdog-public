@@ -501,15 +501,6 @@ def safe_index(conn, where="index"):
         return {}
 
 
-def head_line(work):
-    """상세 머리 둘째 줄·행 시트 첫 줄(판단 26·36) — 처음 이슈가 닫혔고 일이 아직일 때만, 그 밖은 ''."""
-    first, state, closed, end, blocking, _left, size, start = _view(work)
-    if state != "done" or end:
-        return ""
-    return (f"이슈는 {chain_words.clock_text(closed)} 에 닫혔고 일은 아직이다 — 막는 것 {_more(blocking[:1])}"
-            f" · 이 일 {size}건 · {chain_words.clock_text(start)} 시작")
-
-
 def pill_word(work_or_brief, row_id):
     """처음 이슈 행의 상태 낱말 — 닫혔는데 일이 안 끝났으면 「닫힘 · 일 아직」, 아니면 None(부르는 쪽이 지금 낱말을 쓴다)."""
     first, state, _closed, end, _blocking, _left, _size, _start = _view(work_or_brief)
@@ -624,12 +615,10 @@ def span_lines(work, *, drop_closed=False, drop_block=False):
 
 def head_work(work, row_id):
     """상세 머리 둘째 줄(판단 26) — `(알약 갈래, 알약 글, 글)` 이나 None. 이슈 하나뿐인 일(판단 21)·읽기 실패는 None.
-    처음 이슈가 닫혔고 일이 아직이면 알약 없이 문장 하나(`head_line`), 그 밖은 일 알약(「일 아직」·「일 끝남」) + 「처음 이슈 #N · …」."""
+    일 알약(「일 아직」·「일 끝남」) + 「처음 이슈 #N · …」. 닫힌 이슈의 머리에는 이 줄이 안 선다(`issues._work_head_line`, 이슈 #20621)."""
     if not work or "error" in work or work["size"] < 2:
         return None
     first, _state, _closed, end, blocking, _left, size, start = _view(work)
-    if row_id == first and pill_word(work, row_id):
-        return ("", "", head_line(work))
     clock = chain_words.clock_text
     who = f"처음 이슈 · 이 일 {size}건" if row_id == first else f"처음 이슈 #{first}"
     if end:

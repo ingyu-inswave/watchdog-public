@@ -326,7 +326,7 @@ def test_issue_detail_cells_reach_the_walked_head(live, tmp_path):
     assert p.returncode == 0, p.stderr[-3000:]
     got = json.loads(p.stdout.strip().splitlines()[-1])
     assert not got.get("fail") and not got["errs"], (got.get("fail"), got["errs"])
-    assert got["cells"] == [None, ["done", "완료", False], ["set", "이슈 설정", False], ["more", "더 보기", False],
+    assert got["cells"] == [None, ["done", "완료로 닫기", False], ["set", "이슈 설정", False], ["more", "더 보기", False],
                             ["edit", "편집", False], ["go", "답하기", False], ["pin", "고정", False], ["talk", "대화", False]]
     assert got["walked"] == [False, False, False, False, True, True]
     for k, label, panel in (("more", "더 보기", "panel"), ("set", "설정", "set")):

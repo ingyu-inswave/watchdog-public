@@ -1,4 +1,4 @@
-/* 이슈 상세 머리의 동작(이슈 #2309 판 1) — 설정 시트, 더 보기(⋯), 본문 「펼치기」. `issues.render_issue_detail` 이 그 화면에만 싣는다.
+/* 이슈 상세 머리의 동작(이슈 #2309 판 1) — 설정 시트, 더 보기(⋯), 본문 「모두 보기」. `issues.render_issue_detail` 이 그 화면에만 싣는다.
    스크립트가 없으면 설정은 `#iset`(CSS `:target`), ⋯ 는 `details`, 저장은 줄마다의 폼 그대로다.
    - 폰은 살아 있는 노드(`#iset`·`.id-mpanel`)를 셸 시트(web/sheet.js `esqSheet`)에 옮겨 담고 닫히면 제자리로 돌린다. 끌어 닫기, 뒤 막, 뒤로
      가기, Esc 는 그 시트 것이다. 열린 동안 화면이 스스로 다시 받지 않게 노드에 `data-fresh-hold` 를 단다(web/fresh.js).
@@ -48,7 +48,7 @@
     if(shown(document.getElementById('iset')))return true;
     home();
     var s=document.getElementById('iset');if(!s)return false;
-    lift(s,'설정',{full:true,tip:TIP,from:'.id-tail',fits:narrow});
+    lift(s,'설정',{full:true,tip:TIP,from:'.id-set',fits:narrow});
     return true;
   }
   function openMore(full){
@@ -190,7 +190,7 @@
     });
   }
   function redraw(key,form,t){
-    var names=['tail','line','acts',key+'-v'].concat(form?[key]:[]);
+    var names=['tail','work','line','acts',key+'-v'].concat(form?[key]:[]);
     if(key==='owner')names.push('assignee-v','assignee');      /* 담당을 정하면 비어 있던 assignee 가 함께 채워진다 */
     if(key==='proj')names.push('edit-ms');
     if(key==='tags')names=names.concat(wdParts.own);           /* 저장소 태그를 손으로 고쳤을 수 있다 */
@@ -241,7 +241,7 @@
     e.preventDefault();save(e.target);
   },true);
 
-  /* ── 본문 「펼치기」 — 세 줄을 넘지 않으면 라벨이 없다 ── */
+  /* ── 본문 「모두 보기」·「접기」 — 세 줄을 넘지 않으면 라벨이 없다 ── */
   var tog=one('.pane.view>.bodytog'),clip=one('.pane.view>.id-clip');
   function fit(){
     var on=tog.checked;
@@ -254,6 +254,13 @@
     fit();
     if(window.ResizeObserver)new ResizeObserver(fit).observe(clip.firstElementChild||clip);else window.addEventListener('resize',fit);
   }
+  /* ── 편집을 켜면 폼으로 간다(이슈 #20621) ── 본문 카드가 기록 아래라 머리의 「편집」을 누르면 폼이 화면 밖에서 열린다. 초점은 체크 칸에 두어
+     (폰 자판이 바로 안 올라온다) Tab 한 번이면 첫 칸이다. */
+  document.addEventListener('change',function(e){
+    var t=e.target;if(!t||!t.matches||!t.matches('input.edittog')||!t.checked)return;
+    var c=t.closest('.bodycard'),r=c&&c.getBoundingClientRect();
+    if(r&&(r.top<0||r.top>120))c.scrollIntoView({block:'start'});
+  });
   /* ── 안 하고 닫기(이슈 #20442) ── 받은 요청의 머리 줄 접이(`details.rq-close`, `next_view.close_slot`). 열려 있는 동안은 화면이 스스로 다시 읽지 않는다 —
      읽으면 쓰던 까닭이 사라진다(`data-fresh-hold`, web/fresh.js). 열면 까닭 칸으로, 「취소」는 접이를 닫고 단추로 돌아간다. */
   document.addEventListener('toggle',function(e){

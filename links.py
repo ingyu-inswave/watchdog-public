@@ -99,7 +99,7 @@ CHANGES_LABEL = "코드"
 EDIT_LABEL = "code-server"
 WATCH_LABEL = "관전"
 ICON = {CHANGES_LABEL: "difference",       # 브랜치 diff(머지 전 범위 · 머지 뒤 머지 커밋)
-        EDIT_LABEL: "edit",                # `/code` 의 「편집↗」과 같은 아이콘
+        EDIT_LABEL: "open_in_new",         # 따로 열기 — 연필은 본문 편집 하나로 남긴다(이슈 #20621)
         WATCH_LABEL: "remove_red_eye"}
 
 
@@ -125,7 +125,7 @@ def branch_entries(repo, branch, base=None, *, state="", merge_sha="",
     - 「코드」(`difference`) — 머지 전엔 `/code/<repo>/<ref>/changes[?base=]`(base 가 없거나 형식 밖이면 `?base=`
       없이 — 화면이 그 저장소 기본 base 로 연다). 머지 뒤(`state == "merged"`)엔 `base..branch` 가 비어 빈 화면이라
       머지 커밋 `/git/<repo>/<merge_sha>`(브랜치 전체 diff)로 간다. 머지됐는데 sha 를 모르면 없다.
-    - 「code-server」(`edit`) — `/o/<슬러그>`. 그 브랜치를 이 저장소 워크트리가 정확히 하나 잡고 있고 code-server
+    - 「code-server」(`open_in_new`) — `/o/<슬러그>`. 그 브랜치를 이 저장소 워크트리가 정확히 하나 잡고 있고 code-server
       주소(`config.CODE_SERVER_BASE`)가 있을 때만. 주소가 비면 `/o/` 가 404 다(이슈 #1050).
     - 「관전」(`remove_red_eye`) — `/live/<슬러그>`. 같은 워크트리 조건.
 

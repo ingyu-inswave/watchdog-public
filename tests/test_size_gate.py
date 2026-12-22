@@ -100,13 +100,18 @@ def _legacy_sizeless(conn, title="레거시"):
     return iid
 
 
+def _edit_size(html):
+    """편집 폼의 크기 고르개만 — 「후속 등록」 탭의 크기 칸이 DOM 에서 앞에 선다(이슈 #20621, 기록이 본문 앞)."""
+    return html.split('<div class="pane edit">')[1].split('name="size"')[1].split("</select>")[0]
+
+
 def test_legacy_row_edit_form_shows_blank_size_selected(conn):
     """size 없는 판정 큐 행을 열면 크기 select 에 미지정이 뜨고 그게
     선택돼 있다 — 라운드 2 가 이걸 빼고 'M' 을 미리 골라 버렸었다(독립
     리뷰, 라운드 3)."""
     iid = _legacy_sizeless(conn)
     _code, html = issues.render_issue_detail("tok", iid)
-    block = html.split('name="size"')[1].split("</select>")[0]
+    block = _edit_size(html)
     assert '<option value="" selected>' in block
     assert '<option value="M" selected>' not in block
 
@@ -116,7 +121,7 @@ def test_triaged_row_edit_form_has_no_blank_size_option(conn):
     "판정 지우기"가 라운드 3 으로 되살아나면 안 된다."""
     iid = tracker.create(conn, "판정됨", size="S")
     _code, html = issues.render_issue_detail("tok", iid)
-    block = html.split('name="size"')[1].split("</select>")[0]
+    block = _edit_size(html)
     assert '<option value=""' not in block
 
 
@@ -133,7 +138,7 @@ def test_legacy_row_survives_unrelated_edit_with_size_untouched(conn):
     수정 전에도 GREEN 이 됐다 — 실측으로 확인)."""
     iid = _legacy_sizeless(conn)
     _code, html = issues.render_issue_detail("tok", iid)
-    block = html.split('name="size"')[1].split("</select>")[0]
+    block = _edit_size(html)
     m = re.search(r'<option value="([^"]*)" selected', block)
     preselected_size = m.group(1) if m else ""
     code, _body, _loc = issues.handle_update(

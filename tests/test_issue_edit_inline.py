@@ -132,7 +132,7 @@ def _view(iid):
 
 
 def test_reading_pane_has_a_phone_clip():
-    """폰은 본문을 세 줄만 보이고 「펼치기」로 편다(이슈 #2309) — 스크립트 없이 체크 칸이 가르고, 펼친 기억은 탭에 남는다."""
+    """폰과 한 칸 배치는 본문을 세 줄만 보이고 「본문 모두 보기」로 편다(이슈 #2309) — 스크립트 없이 체크 칸이 가르고, 펼친 기억은 탭에 남는다."""
     iid = _mk("첫 줄\n\n둘째 줄")
     view = _view(iid)
     tog = re.search(r'<input type="checkbox" class="bodytog"[^>]*>', view).group(0)
@@ -140,7 +140,7 @@ def test_reading_pane_has_a_phone_clip():
     assert view.index('class="bodytog"') < view.index('<div class="id-clip">') < view.index(f'<label class="bodylbl" for="bodytog{iid}"')
     clip = view[view.index('<div class="id-clip">'):view.index('<label class="bodylbl"')]
     assert "둘째 줄" in clip and "편집" not in clip
-    assert "펼치기" in view and "접기" in view
+    assert "본문 모두 보기" in view and "본문 접기" in view
 
 
 def test_empty_body_has_nothing_to_unfold():

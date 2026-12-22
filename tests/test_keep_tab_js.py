@@ -89,7 +89,8 @@ import fs from 'fs';
 const A = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const b = await chromium.launch();
 const out = {};
-for (const [name, vp, touch] of [['phone', { width: 390, height: 844 }, true], ['tablet', { width: 1100, height: 800 }, true], ['desk', { width: 1280, height: 800 }, false]]) {
+for (const [name, vp, touch] of [['phone', { width: 390, height: 844 }, true], ['tablet', { width: 1100, height: 800 }, true], ['narrow', { width: 900, height: 800 }, false],
+    ['desk', { width: 1280, height: 800 }, false]]) {
   const ctx = await b.newContext({ viewport: vp, hasTouch: touch, isMobile: touch });
   const page = await ctx.newPage();
   await page.route('**/*', r => r.request().url().endsWith('/issues/7') ? r.fulfill({ status: 200, contentType: 'text/html', body: A.html }) : r.fulfill({ status: 204, body: '' }));
@@ -99,9 +100,9 @@ for (const [name, vp, touch] of [['phone', { width: 390, height: 844 }, true], [
   const st = () => page.evaluate(() => { const q = s => document.querySelector('.pane.view ' + s), c = q('.id-clip'), l = q('.bodylbl'),
     vis = e => !!e && e.getClientRects().length > 0, lh = parseFloat(getComputedStyle(c.querySelector('.md')).lineHeight);
     return { lines: Math.round(c.getBoundingClientRect().height / lh * 10) / 10, label: vis(l) ? l.innerText.replace(/\s+/g, ' ').trim() : '', h: vis(l) ? l.getBoundingClientRect().height : 0,
-      edit: vis(q('.btns label')), over: document.documentElement.scrollWidth - innerWidth }; });
+      edit: vis(q('.bodyhead label')), over: document.documentElement.scrollWidth - innerWidth }; });
   out[name] = { shut: await st() };
-  if (touch) { await page.tap('.bodylbl'); out[name].open = await st(); }
+  if (name === 'phone' || name === 'narrow') { await (touch ? page.tap('.bodylbl') : page.click('.bodylbl')); out[name].open = await st(); }
   await ctx.close();
 }
 console.log(JSON.stringify(out));
@@ -110,19 +111,21 @@ await b.close();
 
 
 @needs_browser
-def test_body_shows_three_lines_on_phones_only(tmp_path, monkeypatch):
+def test_body_shows_three_lines_on_one_column_only(tmp_path, monkeypatch):
     monkeypatch.setattr(commits, "discover", lambda iid: ([], ""))
     conn = tracker.connect()
     iid = tracker.create(conn, "본문이 긴 이슈", size="M", body="\n\n".join(f"{i}째 문단이다." for i in range(12)))
     conn.close()
     html = issues.render_issue_detail("T", iid, agents={})[1]
     got = _run(_BODY_JS, {"html": html, "css": str(ui.CSS), "own": str(ui.IDHEAD_CSS)}, tmp_path)
-    for name in ("phone", "tablet"):
+    for name in ("phone", "narrow"):
         shut, opened = got[name]["shut"], got[name]["open"]
-        assert shut["lines"] == 3 and "펼치기" in shut["label"] and "접기" not in shut["label"] and not shut["edit"], got
-        assert opened["lines"] > 10 and "접기" in opened["label"] and "펼치기" not in opened["label"] and opened["edit"], got
+        assert shut["lines"] == 3 and shut["label"].endswith("본문 모두 보기") and shut["edit"], got
+        assert opened["lines"] > 10 and opened["label"].endswith("본문 접기") and opened["edit"], got
         assert shut["h"] >= 44 and shut["over"] == opened["over"] == 0, got
-    assert got["desk"]["shut"]["lines"] > 10 and got["desk"]["shut"]["label"] == "" and got["desk"]["shut"]["edit"], got
+    for name in ("tablet", "desk"):            # 두 칸이면 터치 창도 끝까지 편다(이슈 #20621 결정 1)
+        shut = got[name]["shut"]
+        assert shut["lines"] > 10 and shut["label"] == "" and shut["edit"], got
 
 
 _SWAP_JS = r"""

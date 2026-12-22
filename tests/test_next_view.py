@@ -730,14 +730,14 @@ def test_doing_with_a_resume_wait_tag_says_it_comes_back_by_itself(conn, alive):
 
 
 def test_idle_live_session_line_stop_button_and_stop_fold(conn, alive):
-    """쉬는 중(물음 없음) — 「쉬는 중 — N회차 세션(bg)이 턴을 끝내고 기다린다」와 마지막 움직임 + 「다시 띄우면 N+1회차: …」, 「대화 보기」와
+    """쉬는 중(물음 없음) — 「쉬는 중 — N회차 세션(bg)이 턴을 끝내고 기다린다」와 마지막 움직임 + 「다시 띄우면 N+1회차: …」, 「대화 열기」와
     테두리 빨강 「멈추고 다시 띄우기」(`stop_first=1`), 접이는 「멈추고 이 옵션으로 띄우기」(결정 7)."""
     a = tracker.create(conn, "쉬는 세션", size="M")
     _live(conn, alive, a, status="idle", mins=12)
     line, fold = _head(conn, a)
     assert _first(line) == "쉬는 중 — 1회차 세션(aaaaaaaa)이 턴을 끝내고 기다린다" and _second(line) == "마지막 움직임 12분 전"
     assert 'data-kind="run"' in line
-    assert '<span class="when-closed">다시 띄우면 2회차: ' in line and "대화 보기" in line
+    assert '<span class="when-closed">다시 띄우면 2회차: ' in line and "대화 열기" in line
     (action, attrs, body), = _launch_forms(line)
     assert _hidden(body)["stop_first"] == "1" and _hidden(body)["quick"] == "1"
     assert 'data-stop-first="1"' in attrs and 'data-bg8="aaaaaaaa"' in attrs and 'data-cur-round="1"' in attrs
@@ -767,7 +767,7 @@ def test_busy_live_session_line_has_only_the_talk_button_and_no_fold(conn, alive
     a = tracker.create(conn, "일하는 세션", size="M")
     _live(conn, alive, a, status="busy", mins=1)
     line, fold = _head(conn, a)
-    assert _first(line) == "도는 중 — 1회차 세션(aaaaaaaa)이 일한다" and _second(line) == "마지막 움직임 1분 전" and "대화 보기" in line
+    assert _first(line) == "도는 중 — 1회차 세션(aaaaaaaa)이 일한다" and _second(line) == "마지막 움직임 1분 전" and "대화 열기" in line
     assert "<form" not in line and fold == "" and "세션이 돌고 있다" not in line
     # `shell`·`waiting` 도 일하는 중이다(계획 빈칸 2)
     for st in ("shell", "waiting", ""):
@@ -854,7 +854,7 @@ def test_look_pf_draws_warnings_even_under_another_branch(conn, alive):
     tracker.add_dep(conn, a, b)
     tracker.update(conn, a, state="done")
     line, fold = _head(conn, a)
-    assert _first(line).startswith("끝났다 — ") and "warnrow" not in line and 'name="pf_seen" value=""' in fold
+    assert _first(line).startswith("끝남 · ") and "warnrow" not in line and 'name="pf_seen" value=""' in fold
     line, fold = _head(conn, a, look="pf")
     assert "warnrow" in line and 'name="pf_seen" value="blocked"' in fold
 
@@ -863,7 +863,7 @@ def test_closed_issue_has_the_fold_only(conn, alive):
     a = tracker.create(conn, "닫힘", size="M")
     tracker.update(conn, a, state="done")
     line, fold = _head(conn, a)
-    assert _first(line).startswith("끝났다 — ") and "<form" not in line and "이 옵션으로 띄우기" in fold
+    assert _first(line).startswith("끝남 · ") and "<form" not in line and "이 옵션으로 띄우기" in fold
 
 
 def test_coordinator_issue_has_no_launch_and_its_form_in_the_fold(conn, alive):
@@ -904,7 +904,7 @@ def test_detail_page_places_the_fold_outside_the_line_and_names_rounds(conn, ali
     assert ">2회차 · lbl<" in h and ">1회차 · 옛 회차<" in h
     assert '<span class="pill idle">쉬는 중</span>' in h
     assert '· <b class="danger">권한 확인 생략</b>' in h and "⚠권한생략" not in h
-    assert "새 세션 발사" not in h and "산 세션이 없다 — 위 「띄우기」" not in h and "대화 면에서 보내기" in h
+    assert "새 세션 발사" not in h and "산 세션이 없다 — 위 「띄우기」" not in h and "대화 열기" in h
 
 
 def test_detail_page_look_query_is_drawn_once(conn, alive):
@@ -1226,3 +1226,17 @@ def test_answer_on_a_request_goes_to_the_ask_card():
     assert 'href="/issues/5001#ask-card"' in h and "요청 카드에서 답하기" in h and "#idec" not in h
     h = _rows_html({"ask": [_d(_ask(1318, ask_card=False))]}, token="T")
     assert 'href="/issues/1318#idec"' in h and "요청 카드" not in h
+
+
+@pytest.mark.parametrize("end,word", [("절단", "절단"), ("", "닫힘")])
+def test_closed_coordinator_issue_names_how_it_ended(conn, alive, monkeypatch, end, word):
+    """이슈 #20621 — 절단으로 닫은 조정 이슈를 「완료」라고 말하지 않는다."""
+    monkeypatch.setattr(sessionlist, "list_state", lambda stale: "ok")
+    monkeypatch.setattr(issues, "_registry_once", lambda: ([], ""))
+    a = tracker.create(conn, "조정", size="M", tags=tracker.COORD_TAG)
+    tracker.update(conn, a, state="done", end_kind=end)
+    line, _fold = _head(conn, a)
+    assert f"지금 할 일 없음 — {word} · " in line and "— 완료" not in line
+    tracker.add_report(conn, a, "안 본 결과", 10)
+    line, _fold = _head(conn, a)
+    assert "안 본 결과" in line and f'<p class="also">{word} · ' in line      # 안 본 리포트가 머리를 차지해도 끝난 방식이 선다

@@ -494,6 +494,7 @@ label.row{cursor:pointer}
 .rowmenu .rmenu form+a.mi{margin-top:4px;border-top:1px solid var(--border);border-radius:0 0 8px 8px}
 /* 옮기기 버튼이 구획 끝에서 disabled 일 때(#780) */
 .rowmenu .rmenu button.mi:disabled{color:var(--muted);cursor:default;opacity:.55}
+.rowmenu .rmenu button.mi.danger{color:var(--danger)}
 /* 순서 알림 영역(#780 3d) — 화면에는 안 보이고 스크린리더가 읽는다 */
 .srlive{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 /* 보관 항목(이슈 #712 태스크 B) — 「돌아올 날」 라벨 + 기간 고르기 +
@@ -1528,9 +1529,14 @@ button.fabact{cursor:pointer}
 .edittog:checked~.pane.view{display:none}
 /* 브리프·본문은 길이가 사람 마음이라 상한을 둔다 — 4000자 브리프가 펼쳐지면
    그 아래 카드(일정·담당·이력)가 화면 밖으로 밀려 존재를 잃는다.
-   **이슈 본문 읽기 pane 에도 같이 걸린다**(둘 다 md_html → .md): 긴 본문 안에서
-   중첩 스크롤이 되는데, 그 아래 리포트·계보 카드를 못 찾는 것보다 낫다는 판단. */
+   이슈 본문은 상한을 걷는다(이슈 #20621 결정 2) — 기록이 본문보다 앞에 서서 긴 본문이 밀어 내는 카드가 없고, 상자 안
+   스크롤은 본문을 구멍으로 읽게 했다. */
 .pane.view .md{max-height:46vh;overflow:auto}
+.bodycard .pane.view .md{max-height:none;overflow:visible}
+/* 본문 카드 머리 — 「본문」, 등록 시각, 편집(결정 14). 제목이 남는 폭을 다 갖는 기본 머리와 달리 시각이 제목 곁에 선다 */
+.card-head.bodyhead{flex-wrap:nowrap}
+.bodyhead>.card-title{flex:none;min-width:0}
+.bodyhead>.ctail{flex:0 1 auto;max-width:none;margin-right:auto}
 /* 속성 선택자는 type 이 **명시된** 것만 잡는다 — <input name=x> 처럼 type 을
    빼면 이 규칙이 통째로 안 먹어 폰에서 글자가 작아진다. 새 폼도 type 을 쓴다
    (그물: tests/test_issue240_ux_alpha.py 가 렌더에서 type 없는 input 을 센다).
@@ -3581,8 +3587,6 @@ dialog.keyhelp a:hover{text-decoration:underline}
 .issue-docs details.fold-inline>summary{color:var(--accent)}
 @media (min-width:1000px){
   .id-grid{display:grid;grid-template-columns:minmax(0,7fr) minmax(280px,3fr);gap:16px;align-items:start}
-  /* 사이드바는 따라 내려온다 — 길면 제 안에서 스크롤한다 */
-  .id-side{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;padding-bottom:6px}
 }
 /* 설정 블록 — 값 한 줄이 접이 하나다. 펴면 그 칸 하나짜리 폼(`/issues/<id>/set`)이 나온다. */
 .sblk.kv{background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:4px 12px 6px;
@@ -3601,6 +3605,7 @@ details.kvr .none{color:var(--muted)}
 details.kvr .gear{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:6px;color:var(--muted)}
 details.kvr .gear .msr{font-size:calc(16px * var(--uz, 1))}
 details.kvr[open] .gear,details.kvr>summary:hover .gear{background:var(--surface-2);color:var(--text)}
+details.kvr[open]>summary>.gear .msr{transform:rotate(180deg)}
 /* 설정 칸의 다시 챙길 날 입구 줄(이슈 #20485 5-2) — 값 줄과 같은 칸 나눔에 단추 하나. 날짜가 걸리면 이 줄 대신 머리 카드 줄이 선다 */
 .kvr.rc-krow{display:grid;grid-template-columns:76px minmax(0,1fr) auto;align-items:center;column-gap:6px;min-height:30px;padding:2px 0;
   border-top:1px dashed var(--border)}
@@ -4142,7 +4147,7 @@ nav.faces .tk-tabslot .st.warn .dot{background:var(--warn)}
   border-radius:999px;background:var(--surface);font-size:calc(12px * var(--uz, 1));color:var(--text);text-decoration:none;white-space:nowrap}
 .id-marks>.ichip .k{color:var(--muted)}
 @media (pointer:coarse){.id-marks>.ichip{min-height:44px}}
-/* 폰 — 머리는 두 줄이다: 제목과 ⋯, 면 전환과 오른쪽 끝의 단추들(#2309). 설정 블록은 평소 숨었다가 꼬리 줄을 누르면(`#iset:target`) 아래 시트로 뜬다. 닫기는 다른 앵커로 간다. */
+/* 폰 — 머리는 두 줄이다: 제목과 ⋯, 면 전환과 오른쪽 끝의 단추들(#2309). 설정 블록은 평소 숨었다가 꼬리 줄 끝의 「설정」을 누르면(`#iset:target`) 아래 시트로 뜬다. 닫기는 다른 앵커로 간다. */
 @media (max-width:700px){
   .id-hrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 8px;align-items:center}
   .id-hrow>.card-title{grid-area:1/1/2/3}
@@ -6041,6 +6046,15 @@ html[data-mb-wrote] .fr-bar{display:none}
 .nx-line .what{margin:0;min-width:0}
 .nx-line .what>p{margin:0}
 .nx-line .also{font-size:calc(13px * var(--uz, 1));color:var(--muted)}
+/* 상세 머리의 닫힌 이슈(이슈 #20621) — 초록 체크는 일이 모두 끝났을 때만이고, 남은 일이 있으면(`k-left`) 회색에 「남은 일」 줄이 선다 */
+.nx-line .k-done{color:var(--ok)}
+.nx-line .what>p.nx-left{display:flex;align-items:center;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border);
+  font-size:calc(14px * var(--uz, 1))}
+.nx-left>.msr{flex:none;font-size:calc(18px * var(--uz, 1));color:var(--accent)}
+.nx-left>span{min-width:0}
+.nx-left a{font-weight:600}
+/* 누름 자리는 44px 이되 음수 여백으로 줄 높이(18px)를 벌리지 않는다 — 두 줄로 접힌 「남은 일」이 성기게 서지 않는다 */
+@media (pointer:coarse){.nx-left a{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;margin:-13px 0}}
 .nx-line .go{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
 .nx-line.none{grid-template-columns:auto minmax(0,1fr) auto}
 .nx-line.none .what{color:var(--muted)}

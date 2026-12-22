@@ -74,11 +74,9 @@ def test_closed_first_says_closed_but_work_pending(conn, pending):
     a, b, c = pending
     html = _detail(a)
     head = _head(html)
-    assert f'<span class="pill idle">{workspan.PILL_CLOSED_PENDING}</span>' in head       # 판단 26 — 초록 「완료」 대신
-    assert 'class="pill ok">완료' not in head
-    work = workspan.work_of(conn, a)
-    assert f'<p class="id-wk"><span>{workspan.head_line(work)}</span></p>' in head          # 둘째 줄은 같은 함수의 글(판단 27), 링크 없음
-    assert "<a" not in re.search(r'<p class="id-wk">.*?</p>', head).group(0)
+    assert '<span class="pill idle">닫힘</span>' in head and 'class="pill ok">완료' not in head   # 꼬리 줄 상태는 「닫힘」만(이슈 #20621)
+    assert workspan.PILL_CLOSED_PENDING not in head.split('class="id-grid"')[0].split('id="launch"')[0]
+    assert 'class="id-wk"' not in head                       # 닫힌 이슈의 끝남과 남은 일은 「지금 할 일」 줄이 말한다(이슈 #20621)
     card = _card(html)
     assert "계보" in card and 'title="이 일의 이슈 3개">3건</span>' in card                 # 판단 32
     # 맨 위 세 줄(판단 14) — 이 이슈가 처음 이슈라 줄 글만, 일 끝은 「아직 · 막는 것 n건」 + 닫힘 문장
@@ -125,8 +123,7 @@ def test_ended_work_shows_end_span_and_pill(conn):
     html = _detail(b)
     head = _head(html)
     work = workspan.work_of(conn, b)
-    assert f'<span class="pill ok">일 끝남</span>' in head
-    assert workspan.span_words(work["start"], work["end"]) in head
+    assert 'class="id-wk"' not in head and _first(head).startswith("끝남 · ")            # 닫힌 이슈에는 일 줄이 없다(이슈 #20621)
     card = _card(html)
     assert f'<b class="wk-end">{workspan.span_lines(work)["end"][0]}</b>' in card and "시작부터" in card
     assert f"마지막으로 닫힌 것 #{b}" in card and "에 닫혔다" in card                        # 처음 이슈가 다른 분에 닫혔다(판단 14)
@@ -258,25 +255,124 @@ def test_lone_closed_issue_settings_state_unchanged(conn):
     assert '<span class="pill ok">완료</span>' in v and workspan.PILL_CLOSED_PENDING not in v
 
 
-def test_pending_first_issue_diag_band_says_issue_closed(conn, pending):
+def _line(head):
+    """머리 줄(`#launch`) — 머리 카드(`_head`) 안에서 그 뒤."""
+    return head[head.index('id="launch"'):]
+
+
+def _first(head):
+    """머리 줄의 첫 글(`.dg-f`)."""
+    return re.sub(r"<[^>]+>", "", re.search(r'<span class="dg-f">(.*?)</span>', _line(head), re.S).group(1))
+
+
+def _left(html):
+    """「남은 일」 줄의 보이는 글, 없으면 ""."""
+    m = re.search(r'<p class="nx-left">(.*?)</p>', html, re.S)
+    if not m:
+        return ""
+    t = re.sub(r'<span class="msr[^>]*>[^<]*</span>', "", m.group(1))
+    return " ".join(re.sub(r"<[^>]+>", "", t).split())
+
+
+def test_pending_first_issue_line_says_this_issue_is_done_and_what_is_left(conn, pending):
     a, b, c = pending
     html = _head(_detail(a))
-    assert "이슈 닫힘 — " in html and "끝났다 — " not in html
-    assert 'data-kind="pend"' in html and ">schedule<" in html.split('data-kind="pend"')[1][:600]   # 체크 아이콘 대신 기다림 시계
+    assert _first(html).startswith("이 이슈 몫은 끝남 · ") and "끝났다" not in html and "이슈 닫힘 — " not in html
+    left = _left(html)
+    assert left.startswith(f"남은 일 #{b} 띄운 이슈 B · ") and "외 " not in left and len(left.split(" · ")[-1]) > 0, left
+    assert re.search(rf'<p class="nx-left">.*?<a href="[^"]*/issues/{b}">#{b}</a>', html, re.S)
+    assert 'data-kind="left"' in html and ">check_circle<" in html.split('data-kind="left"')[1][:600]      # 같은 아이콘, 회색(k-left)
+    assert 'class="id-wk"' not in html and "막는 것" not in _line(html).split('class="dg-ev"')[0]
 
 
-def test_lone_closed_issue_diag_band_unchanged(conn):
+def test_two_blockers_are_counted_at_the_end(conn, pending):
+    a, b, c = pending
+    d = _issue(conn, "띄운 이슈 D", age=18, came_from=a)
+    _launch(conn, d, 12)
+    assert _left(_head(_detail(a))).endswith(" · 외 1건")
+
+
+def test_closed_member_with_work_left_says_the_same(conn, pending):
+    a, b, c = pending
+    d = _issue(conn, "띄운 이슈 D", age=18, came_from=a)
+    _launch(conn, d, 12)
+    _close(conn, b, 1)
+    html = _head(_detail(b))
+    assert _first(html).startswith("이 이슈 몫은 끝남 · ") and _left(html).startswith(f"남은 일 #{d} ") and 'class="id-wk"' not in html
+
+
+@pytest.mark.parametrize("kind", ["절단", "인계"])
+def test_end_kind_other_than_done_is_said(conn, pending, kind):
+    a, b, c = pending
+    lone = _issue(conn, "혼자", age=20)
+    _close(conn, lone, 5)
+    conn.execute("UPDATE issue SET end_kind=? WHERE id IN (?, ?)", (kind, a, lone))
+    conn.commit()
+    assert _first(_head(_detail(a))).startswith(f"이 이슈 몫은 끝남({kind}) · ")
+    assert _first(_head(_detail(lone))).startswith(f"끝남({kind}) · ")
+
+
+def test_lone_closed_issue_line_says_done_and_has_no_left_row(conn):
     a = _issue(conn, "혼자", age=20)
     _close(conn, a, 5)
+    conn.execute("UPDATE issue SET end_kind='완료' WHERE id=?", (a,))
+    conn.commit()
     html = _head(_detail(a))
-    assert "끝났다 — " in html and "이슈 닫힘 — " not in html and 'data-kind="pend"' not in html
+    assert re.fullmatch(r"끝남 · (\d\d-\d\d )?\d\d:\d\d", _first(html)), _first(html)
+    assert 'data-kind="done"' in html and _left(html) == ""
 
 
-def test_closed_member_that_is_not_first_keeps_diag_band(conn, pending):
+def test_work_all_closed_is_plain_done(conn, pending):
     a, b, c = pending
-    _close(conn, b, 1)                         # 막는 것 하나가 닫혔지만 c 는 남겨 둔 것이라 처음 이슈 a 의 일이 끝났다
+    _close(conn, b, 1)                         # 막는 것이 닫혔고 c 는 남겨 둔 것이라 일이 끝났다
     html = _head(_detail(b))
-    assert "끝났다 — " in html and "이슈 닫힘 — " not in html
+    assert _first(html).startswith("끝남 · ") and _left(html) == "" and 'data-kind="done"' in html
+
+
+@pytest.mark.parametrize("broken", ["work", "chain", "work_rows"])
+def test_closed_issue_with_unreadable_work_is_not_green(conn, pending, monkeypatch, broken):
+    """일 상태를 못 읽었으면 「끝남」은 그대로 적되 초록(`data-kind="done"`)으로 말하지 않는다 — 초록은 다 끝난 것을 안다는 뜻이다."""
+    import chain_state
+    import next_view
+    a, b, c = pending
+    real = chain_state.build
+
+    def boom(*args, **kw):
+        raise RuntimeError("못 읽음")
+
+    if broken == "work":                                # `work` 가 {"error": …} 로 온다
+        monkeypatch.setattr(chain_state.workspan, "work_of", boom)
+    elif broken == "work_rows":                         # 일 층의 행 읽기가 터진다
+        monkeypatch.setattr(chain_state, "_open_row", boom)
+    else:                                               # 상태 읽기가 통째로 터진다
+        monkeypatch.setattr(chain_state, "build", lambda *x, **kw: boom() if kw.get("work") else real(*x, **kw))
+    conn2 = tracker.connect()
+    try:
+        head = next_view.render_head_for(conn2, a, token="T", registry=((), ""))[0]
+    finally:
+        conn2.close()
+    assert _first(head).startswith("끝남 · ") and _left(head) == ""
+    assert 'data-kind="left"' in head and "k-done" not in head
+
+
+def test_line_fragment_draws_the_same_left_row(conn, pending, monkeypatch):
+    import next_view
+    a, b, c = pending
+    monkeypatch.setattr(issues, "repo_facts", lambda conn, row, rows=None: (None, []))
+    frag = next_view.render_line_for(conn, a, token="T", registry=((), ""))
+    assert "이 이슈 몫은 끝남 · " in frag and _left(frag).startswith(f"남은 일 #{b} ")
+
+
+def test_list_diag_panel_keeps_its_wording(conn, pending):
+    import next_view
+    a, b, c = pending
+    h = next_view.render_diag_for(conn, a, token="T", registry=((), ""))
+    assert "이슈 닫힘 — " in h and "이 이슈 몫은" not in h and 'data-kind="pend"' in h and "nx-left" not in h
+
+
+def test_open_issue_keeps_the_work_line(conn, pending):
+    a, b, c = pending
+    assert 'class="id-wk"' in _head(_detail(b))
 
 
 def _panel(iid, monkeypatch):

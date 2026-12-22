@@ -745,13 +745,14 @@ def _mount_of(path):
 
 
 MOUNTS_PATH = "/proc/mounts"
-# 디스크 행으로 세우지 않는 마운트 — 부팅 파티션(작고 손댈 일이 없다)과 snap 이미지(읽기 전용 squashfs 수십 개).
-_SKIP_MOUNT_PREFIX = ("/boot", "/snap")
+# 디스크 행으로 세우지 않는 마운트 — 부팅 파티션(작고 손댈 일이 없다), snap 이미지(읽기 전용 squashfs 수십 개), WSL2 가
+# `/usr/src/linux-headers-…` 에 붙이는 커널 헤더 볼륨(97MB 읽기 전용이라 늘 100% — 빈 관제소가 디스크 빨강으로 섰다, 이슈 #20576).
+_SKIP_MOUNT_PREFIX = ("/boot", "/snap", "/usr/src")
 _SKIP_FSTYPE = {"squashfs", "vfat", "iso9660"}
 
 
 def disk_mounts(path=None):
-    """이 머신에 붙은 디스크의 마운트 지점 — `/proc/mounts` 에서 `/dev/` 블록 장치(loop 제외)만, 부팅·snap 은 뺀다.
+    """이 머신에 붙은 디스크의 마운트 지점 — `/proc/mounts` 에서 `/dev/` 블록 장치(loop 제외)만, 부팅·snap·커널 헤더는 뺀다.
 
     측정이 걸친 파일 시스템만 그리면 측정 자리가 없는 디스크(타워의 `/mnt/hparchive`)가 빠졌다(이슈 #2350 독립 확인
     1회차). 현황 「디스크」 절과 상태 표시줄 타워 판이 같이 읽는다(이슈 #20163). 못 읽으면 빈 목록이다."""

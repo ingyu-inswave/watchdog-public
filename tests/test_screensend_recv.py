@@ -384,9 +384,15 @@ def test_only_a_request_waiting_for_me_is_shown_as_written(desk, who, body):
 
 def _plain_body(iid, body):
     """보통 이슈의 본문 자리 머리 — 폰에서 접는 칸(이슈 #2309)이 곧바로 서고 그 앞에 카드가 없다."""
-    return (f'<div class="card bodycard"><input type="checkbox" class="edittog" id="edittog{iid}"><div class="pane view">'
+    conn = tracker.connect()
+    created = tracker.get(conn, iid)["created"]
+    conn.close()
+    head = ('<div class="card-head bodyhead"><span class="card-title">본문</span>'
+            f'<span class="ctail">{ui.fmt_dt(created)} 등록할 때 쓴 글</span><label class="btn sm ghost" for="edittog{iid}"'
+            + ui.tip("제목·본문과 분류·날짜·연결을 이 자리에서 고친다") + f'>{ui.icon("edit")} 편집</label></div>')
+    return (f'<div class="card bodycard"><input type="checkbox" class="edittog" id="edittog{iid}"><div class="pane view">{head}'
             f'<input type="checkbox" class="bodytog" id="bodytog{iid}" data-keep-tab="body" data-fresh-ignore autocomplete="off" '
-            f'aria-label="본문 펼치기"><div class="id-clip">{issues.md_html(body)}</div>')
+            f'aria-label="본문 모두 보기"><div class="id-clip">{issues.md_html(body)}</div>')
 
 
 def test_a_waiting_request_is_never_clipped(desk):

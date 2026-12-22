@@ -269,6 +269,13 @@ def test_disk_mounts_lists_real_disks_only(tmp_path):
     assert console.disk_mounts(str(tmp_path / "없음")) == []
 
 
+def test_disk_mounts_skip_wsl2_kernel_headers():
+    """WSL2 의 `/proc/mounts` 실물(이슈 #20576) — 커널 헤더 볼륨은 늘 100% 라 디스크로 세지 않는다. `/usr` 를 따로 나눈 디스크는 센다."""
+    text = ("/dev/sdb /usr/src/linux-headers-6.18.58.1-microsoft-standard-WSL2 ext4 ro,relatime 0 0\n"
+            "/dev/sdd / ext4 rw,relatime,discard 0 0\nC:\\134 /mnt/c 9p rw 0 0\n/dev/sde /usr ext4 rw 0 0\n")
+    assert retention.mounts_in(text) == ["/", "/usr"]
+
+
 def test_disk_section_includes_every_mounted_disk(monkeypatch):
     seen = []
     monkeypatch.setattr(console, "disk_mounts", lambda: ["/", "/mnt/archive"])

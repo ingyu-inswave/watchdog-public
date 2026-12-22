@@ -266,8 +266,20 @@ WSL2 는 기본으로 systemd 를 띄우지 않는다. `bin/install` 은 `system
 2. Windows 쪽 PowerShell 에서 `wsl --shutdown` 을 친 뒤 WSL2 를 다시 연다.
 3. `systemctl --user is-system-running` 이 `running` 이나 `degraded` 를 찍으면 `bin/install` 을 다시 돌린다.
 
-Windows 브라우저에서 WSL2 안의 관제소 주소(`watchdog url`)가 바로 열리는지는 아직 재지 않았다(미확인).
-파일럿에서 재고 이 절을 고친다.
+Windows 브라우저에서 `watchdog url` 이 찍는 주소(`http://127.0.0.1:8097`)를 그대로 연다. `http://localhost:8097` 도 열린다.
+WSL2 의 기본 네트워크(NAT)에서 쟀다(Windows 11, WSL 3.0.5, Ubuntu 24.04).
+
+WSL2 창을 모두 닫으면 십몇 초 뒤 WSL2 가 배포판을 끄고 관제소도 함께 선다. `loginctl enable-linger` 를 켜도 같다.
+창을 닫아도 돌게 하려면 Windows 의 `%UserProfile%\.wslconfig` 에 아래를 넣고 PowerShell 에서 `wsl --shutdown` 을 친 뒤
+WSL2 를 한 번 연다. Windows 를 다시 켠 뒤에도 한 번은 열어야 한다.
+
+```ini
+[general]
+instanceIdleTimeout=-1
+
+[wsl2]
+vmIdleTimeout=-1
+```
 
 ## Discord 웹훅 만들기
 

@@ -52,7 +52,7 @@ const undo = { undo: '1', state: 'doing', tags: 'hold:no-launch', rank: '', clos
   await x.page.click('input[value=절단]');
   out.picked = await st(x.page);
   await x.page.click('[data-dg-go]'); await x.page.waitForSelector('[data-dg-undo]');
-  await x.page.waitForFunction(() => /끝났다/.test(document.querySelector('.dg-f').textContent));
+  await x.page.waitForFunction(() => /끝남/.test(document.querySelector('.dg-f').textContent));
   out.closed = await st(x.page);
   out.focusUndo = await x.page.evaluate(() => document.activeElement.hasAttribute('data-dg-undo'));
   x.s.line = () => A.close;

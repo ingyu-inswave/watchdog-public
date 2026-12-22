@@ -499,7 +499,7 @@ def head_done(row, token, back="/issues"):
            f'{ui.hidden("was", row["state"])}{ui.hidden("back", back)}'
            f'<button type="submit" class="btn ghost sm" data-pc data-pact="id-done" data-keep-label="risk"'
            + ui.tip(todos.FIELD_CLOSE_WARN if field else "이 이슈를 완료로 닫는다 — 닫은 자리에서 취소할 수 있다")
-           + f'>{ui.icon("check_circle")} 완료</button></form></span>')
+           + f'>{ui.icon("check_circle")} 완료로 닫기</button></form></span>')
     warn = f'<p class="meta id-done-w">{ui.icon("warning")} {ui.esc(todos.FIELD_CLOSE_WARN)}</p>' if field else ""
     return btn, warn
 
@@ -3770,7 +3770,7 @@ def _session_row(iid, token, r, agents, issue_title, n=None, reg=None):
         # 실제로 나면 세션 목록 자체가 통째로 비어 눈에 띄고, `claude stop`
         # 은 ssh 로 남는다 — 그 값을 치르기로 한 판단이다(#106 결정 로그).
         # 목록에 없어도 이 기기 등록부에 산 세션이면 안 끝났다 — 목록은 60초까지 낡은 것일 수 있어(`console._agents_shown`,
-        # 이슈 #20027) 배치가 방금 띄운 세션이 아직 없다. 그때 알약만 「일하는 중」이고 「종료」가 없는 줄을 만들지 않는다.
+        # 이슈 #20027) 배치가 방금 띄운 세션이 아직 없다. 그때 알약만 「일하는 중」이고 「세션 끝내기」가 없는 줄을 만들지 않는다.
         finished = live is None if row is None else row.get("state") == claude_run.DONE_STATE
     if live is not None:
         # 권한 요청(이슈 #20020) — `perm` 은 열린 요청이 있는 세션의 행에 상세가 단다(`with_perm_asks`)
@@ -3801,7 +3801,7 @@ def _session_row(iid, token, r, agents, issue_title, n=None, reg=None):
                 f'{ui.hidden("token", token)}{ui.hidden("bg_id", bg_id)}'
                 '<div class="btns end"><button type="submit" class="btn sm danger"'
                 + ui.tip("도는 세션을 끝낸다 — 대화 기록은 남는다")
-                + f'>{ui.icon("stop_circle")} 종료</button></div></form>')
+                + f'>{ui.icon("stop_circle")} 세션 끝내기</button></div></form>')
     # 발사 옵션 박제값을 행에 그대로 낸다(이슈 #70 2항) — "그때 effort 뭐로
     # 띄웠지"를 DB 를 열지 않고 화면에서 본다. 없는 값(옛 행의 빈 model 등)은
     # 생략한다. 위험 플래그(skip_perms)는 종전 표기(#45 리뷰 Minor) 유지.
@@ -4360,8 +4360,8 @@ def _turn_of(state, row):
 
 
 def _pending_word(state, row):
-    """닫혔는데 일이 안 끝난 처음 이슈면 「닫힘 · 일 아직」, 아니면 None — 상세의 머리 알약·설정 카드 상태·진단 띠가 이 판정 하나를 따른다
-    (이슈 #20134 판단 26·44). 저장된 상태는 바꾸지 않는다."""
+    """닫혔는데 일이 안 끝난 처음 이슈면 「닫힘 · 일 아직」, 아니면 None — 설정 카드 상태가 따른다(이슈 #20134 판단 26·44). 저장된 상태는
+    바꾸지 않는다."""
     work = _work_of(state)
     word = workspan.pill_word(work, row["id"]) if work else None
     return word if word and row["state"] == "done" else None
@@ -4369,10 +4369,9 @@ def _pending_word(state, row):
 
 def _head_pill(state, row):
     """상세 머리의 상태 알약 — 목록과 같은 낱말(「예약 12-13」·「띄울 차례」·「닫을 차례」), 그 밖은 저장된 상태.
-    닫혔는데 일이 안 끝난 처음 이슈는 초록 「완료」 대신 회색 「닫힘 · 일 아직」이다(이슈 #20134 판단 26) — 저장된 상태는 그대로다."""
-    word = _pending_word(state, row)
-    if word:
-        return ui.pill("idle", word)
+    닫힌 이슈는 「닫힘」만 말한다 — 어떻게 끝났고 무엇이 남았나는 「지금 할 일」 줄이 말한다(이슈 #20621 결정 4)."""
+    if row["state"] == "done":
+        return ui.pill("idle", "닫힘")
     o = _turn_of(state, row)
     if o is None:
         return _pill_for(row)
@@ -4415,12 +4414,15 @@ def _work_of(state):
 
 
 def _work_head_line(state, row):
-    """상세 머리 둘째 줄(판단 26) — 글은 `workspan.head_work`. 링크가 없다(판단 30). 이슈 하나뿐이거나 읽기 실패면 ''."""
-    got = workspan.head_work((state or {}).get("work"), row["id"])
-    if not got:
-        return ""
-    kind, word, text = got
-    return f'<p class="id-wk">{ui.pill(kind, word) if word else ""}<span>{ui.esc(text)}</span></p>'
+    """상세 머리 둘째 줄(판단 26) — 글은 `workspan.head_work`. 링크가 없다(판단 30). 이슈 하나뿐이거나 읽기 실패면 빈 자리다.
+    닫힌 이슈에는 서지 않는다 — 끝남과 남은 일은 「지금 할 일」 줄이 말한다(이슈 #20621). 감싼 자리는 늘 둔다: 화면에서 닫고 취소할 때
+    다시 그리기(`data-rk-part="work"`)가 이 줄을 걷고 세운다."""
+    got = None if row["state"] == "done" else workspan.head_work((state or {}).get("work"), row["id"])
+    line = ""
+    if got:
+        kind, word, text = got
+        line = f'<p class="id-wk">{ui.pill(kind, word)}<span>{ui.esc(text)}</span></p>'
+    return f'<div data-rk-part="work">{line}</div>'
 
 
 def _work_span(work, iid, *, skip_first=False):
@@ -4835,22 +4837,25 @@ def _team_side(conn, row):
     return {"mark": mark, "kind": kind, "people": people}
 
 
-def _tail_row(row, *, word_html, rounds, records, team=None):
-    """상세 머리의 꼬리 줄(이슈 #2309 판단 2·16) — 줄 전체가 설정(`#iset`)을 여는 링크 하나다. 첫 줄은 상태·크기·우선순위·담당, 둘째 줄은
-    수정 시각과 회차·기록 수다. 담당은 비어도 「미정」이라고 적는다.
+def _tail_row(row, *, word_html, rounds, records, team=None, last=""):
+    """상세 머리의 꼬리 줄(이슈 #2309 판단 2·16) — 첫 줄은 상태·크기·우선순위·담당, 둘째 줄은 마지막 기록 때와 회차·기록 수이고, 설정(`#iset`)은
+    끝의 「설정」만 연다(이슈 #20621 결정 5). 담당은 비어도 「미정」이라고 적는다. 닫힌 이슈는 때를 적지 않는다 — 닫은 때는 바로 아래 「지금
+    할 일」 줄이 말한다.
 
-    word_html: 상태 알약(`_head_pill`). rounds·records: 회차 수와 기록 수. team: `_team_side` — 팀 이슈면 「담당 …」 대신 팀 담당 표지 하나만
-    말하고, 합류한 콘솔의 개인 이슈면 둘째 줄 끝에 「개인」을 단다. 저장소를 고치면 쪽을 다시 열지 않고 이 줄만 다시 그린다(`data-rk-part`)."""
+    word_html: 상태 알약(`_head_pill`). rounds·records: 회차 수와 기록 수. last: 이슈 로그의 가장 늦은 시각(없으면 고친 때). team:
+    `_team_side` — 팀 이슈면 「담당 …」 대신 팀 담당 표지 하나만 말하고, 합류한 콘솔의 개인 이슈면 둘째 줄 끝에 「개인」을 단다. 저장소를
+    고치면 쪽을 다시 열지 않고 이 줄만 다시 그린다(`data-rk-part`)."""
     mark = f'<span data-teammark="{ui.esc(team["mark"])}">{ui.esc(team["mark"])}</span>' if team else ""
     on_team = bool(team) and team["people"] is not None
     size = (ui.esc(f'{row["size"]} {tracker.SIZE_LABEL.get(row["size"], "?")}') if row.get("size") else "크기 미지정")
     a = [word_html, size, ui.esc(tracker.PRIO_LABEL.get(row["prio"], row["prio"])),
          mark if on_team else "담당 " + ui.esc(tracker.OWNER_LABEL.get(row["owner"] or "", "미정"))]
-    b = [f'수정 {ui.esc(ui.fmt_dt(row["updated"]))}', f"회차 {int(rounds)}", f"기록 {int(records)}",
-         mark if not on_team else "", "유지보수" if row.get("maint") else ""]
-    return ('<a class="id-tail" href="#iset" data-sheet data-rk-part="tail" data-pact="id-set" aria-label="설정 고치기 — 상태 · 크기 · 우선순위 · 담당">'
+    when = "" if row["state"] == "done" else f'마지막 기록 {ui.esc(ui.fmt_dt(last or row["updated"]))}'
+    b = [when, f"회차 {int(rounds)}", f"기록 {int(records)}", mark if not on_team else "", "유지보수" if row.get("maint") else ""]
+    return ('<div class="id-tail" data-rk-part="tail">'
             f'<span class="t"><span class="a">{" · ".join(a)}</span><span class="b">{" · ".join(x for x in b if x)}</span></span>'
-            f'{ui.icon("edit")}</a>')
+            '<a class="id-set" href="#iset" data-sheet data-pact="id-set" aria-label="설정 고치기 — 상태 · 크기 · 우선순위 · 담당">'
+            f'{ui.icon("tune")} 설정</a></div>')
 
 
 def _usage_line(iid):
@@ -4872,9 +4877,9 @@ def _head_more(*, fold, summary, metas, next_btn, asker=""):
 # 로 가고(뒤로 한 번이면 이슈에 들어오기 전 화면, 판 4 결정 49 — 주소 칸이면 `{fab:2}` 기록 칸이 남는다), 완료·편집·고정·⋯ 는 폰에서 걷고
 # (`data-pc`), 설정 줄은 값을 보이므로 남는다. 「지금 할 일」의 이름·아이콘은 머리 줄의 주 동작 단추에서 온다(`next_view.mark_go`) — 여기
 # 이름과 아이콘은 표의 자리다. 아이콘 열은 `icon_scan._constant_icons` 가 이 표를 읽는다. 칸 차례·켜짐은 web/idacts.js 도 안다.
-DETAIL_ACTS = (("talk", "대화", "forum"), ("pin", "고정", "push_pin"), ("go", "지금 할 일", "flag"),
+DETAIL_ACTS = (("talk", "대화", "chat"), ("pin", "고정", "push_pin"), ("go", "지금 할 일", "flag"),
                ("close", "안 하고 닫기", "do_not_disturb_alt"), ("edit", "편집", "edit"), ("more", "더 보기", "more_horiz"), ("set", "이슈 설정", "tune"),
-               ("done", "완료", "check_circle"))
+               ("done", "완료로 닫기", "check_circle"))
 PIN_OFF = "고정 해제"
 # 상세 머리의 아이콘만 단추(단추 규칙 #20278 어긋남 40) — 글 이름은 뜻 사전의 것이고, 고정됨은 이름이 아니라 `aria-pressed`·FILL 이 말한다.
 # 폰의 칸(위 `PIN_OFF`)은 글자 항목이라 「고정 해제」로 바꿔 부른다. `web/idacts.js` 의 `put` 이 같은 글을 쓴다(그물 `tests/test_issue_acts.py`)
@@ -4946,7 +4951,7 @@ def _repo_row(token, st, judged):
     live = '<p class="rk-tail rk-from">지금 세션은 옮겨 가지 않는다. 새로 띄우는 세션부터 바뀐다.</p>' if st["live"] else ""
     return ('<details class="kvr rk-row" data-keep="iset-repo"><summary><span class="k">저장소</span>'
             f'<span class="v" data-rk-part="row-v"><span>{repo_pick.value(st)}</span></span>'
-            f'<span class="gear" aria-hidden="true">{ui.icon("edit")}</span></summary>'
+            f'<span class="gear" aria-hidden="true">{ui.icon("expand_more")}</span></summary>'
             f'<div class="rk-slim" id="irepo-row" data-rk-part="row">{live}'
             f'<p class="rk-tail rk-from">{ui.esc(repo_pick.origin_text(st))}</p>{repo_pick.form(st, judged, token)}</div></details>')
 
@@ -4966,7 +4971,7 @@ def _side_settings(token, row, back, projs, linked, team=None, repo_row="", stat
         # 칸 자신의 키로 「실렸다」를 가르면 비운 마감·태그·담당이 「안 실림」이 되어 못 지운다(최종 리뷰 I-1).
         return (f'<details class="kvr" data-keep="iset-{key}"><summary>'
                 f'<span class="k">{label}</span><span class="v" data-rk-part="{key}-v">{value}</span>'
-                f'<span class="gear" aria-hidden="true">{ui.icon("edit")}</span></summary>'
+                f'<span class="gear" aria-hidden="true">{ui.icon("expand_more")}</span></summary>'
                 f'<form class="kvform" action="{ui.base()}/issues/{iid}/set" method="post" data-stay data-rk-part="{key}">'
                 + ui.hidden("token", token) + ui.hidden("back", back)
                 + "".join(ui.hidden("set", n) for n in names) + fields
@@ -5668,27 +5673,29 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # 편집 접기가 리포트·계보 카드 뒤에 따로 있어 한 줄 고치는 데 화면 두
     # 판을 지나야 했다. 두 pane 을 토글로 갈라 두면 제목·본문이 두 번 나오는
     # 일(이슈 #25 6항이 편집을 접어 둔 이유)도 그대로 막힌다.
-    # 폰은 본문 세 줄과 「펼치기」다(이슈 #2309, 꼴은 `web/idhead.css`) — 체크 칸이 글과 라벨보다 **앞**이라야 CSS 의 `~` 가 닿는다.
+    # 한 칸 배치(999px 이하)는 본문 세 줄과 「본문 모두 보기」다(이슈 #2309·#20621, 꼴은 `web/idhead.css`) — 체크 칸이 글과 라벨보다 **앞**이라야 CSS 의 `~` 가 닿는다.
     # `autocomplete=off` 는 브라우저가 새로 고칠 때 옛 체크를 되살려 탭 기억(`data-keep-tab`)과 다투지 않게 한다.
     # 받은 요청(이슈 #20110)은 카드가 본문을 쓰인 그대로 다 보인다 — 접으면 띄우기 전에 못 본 글이 세션에 간다.
     if waiting:
         body_html = ""
     elif row["body"]:
         body_html = (f'<input type="checkbox" class="bodytog" id="bodytog{row["id"]}" data-keep-tab="body" data-fresh-ignore '
-                     'autocomplete="off" aria-label="본문 펼치기">'
+                     'autocomplete="off" aria-label="본문 모두 보기">'
                      f'<div class="id-clip">{md_html(row["body"])}</div>'
-                     f'<label class="bodylbl" for="bodytog{row["id"]}"><span class="more">{ui.icon("expand_more")} 펼치기</span>'
-                     f'<span class="less">{ui.icon("expand_less")} 접기</span></label>')
+                     f'<label class="bodylbl" for="bodytog{row["id"]}"><span class="more">{ui.icon("expand_more")} 본문 모두 보기</span>'
+                     f'<span class="less">{ui.icon("expand_less")} 본문 접기</span></label>')
     else:
         body_html = ui.empty("본문이 없다 — 편집으로 채운다")
-    view_pane = ('<div class="pane view">'
-                 + (_sent_card(row, sent_by, waiting, files, log_entries, sessions) if recv_kind == "screen"
-                    else _mark_card(row, sent_by, waiting, files, log_entries, sessions) if recv_kind else "") + body_html
-                 + '<div class="btns">'
-                 + f'<label class="btn ghost" for="edittog{row["id"]}"'
+    # 머리에 편집을 둔다(이슈 #20621 결정 14) — 기록 아래로 내려간 긴 본문의 끝이 아니라 첫 줄에서 고친다.
+    # 고친 때를 따로 적어 두지 않아, 편집으로 바뀐 본문도 「등록할 때 쓴 글」이다
+    body_head = ('<div class="card-head bodyhead"><span class="card-title">본문</span>'
+                 f'<span class="ctail">{ui.esc(ui.fmt_dt(row["created"]))} 등록할 때 쓴 글</span>'
+                 f'<label class="btn sm ghost" for="edittog{row["id"]}"'
                  + ui.tip("제목·본문과 분류·날짜·연결을 이 자리에서 고친다")
-                 + f'>{ui.icon("edit")} 편집</label>'
-                 + '</div></div>')
+                 + f'>{ui.icon("edit")} 편집</label></div>')
+    view_pane = ('<div class="pane view">' + body_head
+                 + (_sent_card(row, sent_by, waiting, files, log_entries, sessions) if recv_kind == "screen"
+                    else _mark_card(row, sent_by, waiting, files, log_entries, sessions) if recv_kind else "") + body_html + '</div>')
     req_opts = "".join(f'<option value="{ui.esc(n)}">' for n in req_names)
     # 편집 폼은 접어 둔다(이슈 #25 6항) — 펴 두면 제목·본문이 화면에 두 번
     # (읽기 카드 + 입력칸) 나와 폰에서 페이지가 두 배로 길어졌다. `<details>`
@@ -5855,11 +5862,11 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
         e = log_by_id.get(lid)
         return (_log_body(e, detail_url, locked=lock("issue_log", lid))
                 if e is not None and lid != editlog else "")
-    # 결정 카드(이슈 #404 Task 8) — 로그 카드 **바로 위**. 결정은 답을
-    # 기다리는 것이고 로그는 읽는 것이라, 답할 것이 먼저 보여야 한다.
+    # 결정 카드(이슈 #404 Task 8) — 본문 열의 **맨 앞 읽을 칸**(리포트보다 앞, 이슈 #20621 결정 14). 결정은 답을
+    # 기다리는 것이고 리포트·로그는 읽는 것이라, 답할 것이 먼저 보여야 한다.
     dec_card = decision_card(token, row["id"], back)
     # 작성칸(이슈 #1080)은 타임라인 바로 아래다 — 댓글·결정 기록 / 후속 등록 탭 둘, 기록이 기본. 세션이 있으면 그 위에
-    # 「대화 면에서 보내기」 한 줄(이슈 #2245 — 세션에 보내기는 대화 면이 맡는다).
+    # 「대화 열기」 한 줄(이슈 #2245 — 세션에 보내기는 대화 면이 맡는다).
     found, found_note = commits.discover(row["id"])     # 화면 한 장에 한 번 — 타임라인과 문서 칸이 같이 쓴다
     tl_html, n_records = timeline.section(token, row["id"], log_item=log_item, dec_log=dec_log, found=(found, found_note),
                                           src_frag=_src_frag(row), editlog=editlog, agents=agents,
@@ -5880,7 +5887,8 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
             + _head_more(fold="" if fold_out else lfold, summary=summary_fold, metas=metas, next_btn=next_btn,
                          asker=_asker_slot(token, row, back, team_side, chain=chain))
             + f'</div>{field_warn}'
-            + _tail_row(row, word_html=_head_pill(chain_st, row), rounds=len(sessions), records=n_records, team=team_side)
+            + _tail_row(row, word_html=_head_pill(chain_st, row), rounds=len(sessions), records=n_records, team=team_side,
+                        last=max((e["at"] for e in log_entries), key=timeline.norm, default=""))
             + _work_head_line(chain_st, row)
             + (f'<div class="id-marks">{marks}</div>' if marks else "")
             + next_line + _recheck_line(row, token) + (lfold if fold_out else "") + merge_slot + '</div>')
@@ -5892,9 +5900,9 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     if agents_error:
         session_card = ui.alert("세션 상태를 못 물어봤다", agents_error,
                                 "뱃지가 없는 것이 '끝났다'가 아니다", act=ui.reread()) + session_card
-    # 병합 카드(이슈 #70 3항) — 이 이슈가 병합 결과일 때만. 리포트보다 위:
+    # 병합 카드(이슈 #70 3항) — 이 이슈가 병합 결과일 때만.
     # "이게 왜 생겼지/마음에 안 든다"가 병합 직후의 첫 물음이라 롤백 입구가
-    # 본문 바로 아래 있어야 한다.
+    # 본문 바로 아래 있어야 한다(받은 요청·편집 중이 아니면 본문은 기록 아래다).
     merge_card = _merge_card(token, row["id"], minfo, locked=lock())
     # 첨부 카드(이슈 #70 4항) — 참고자료는 리포트(결과) 다음. 회차 카드 유무와
     # 무관하게 늘 그린다 — 첨부는 회차 소속이 아니라 이슈 전체의 참고자료라
@@ -5954,19 +5962,27 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     # 시간순 기록과 작성칸), 오른쪽은 설정과 관계(설정 블록, 담당 제안, 계보, 선행, 첨부, 세션 목록)다.
     # 1000px 아래는 한 줄로 서고 본문 쪽이 먼저다. 남는 카드 넷과 결정 대기는 시각이 있는 사건이 아니거나
     # 답할 자리라 타임라인에 접지 않는다(계획서 §5.3).
-    # 결과 리포트·문서 칸(이슈 #1331)이 본문보다 위다 — 결과 리포트 카드(#1297)를 흡수했다. 리포트는 타임라인
+    # 결과 리포트·문서 칸(이슈 #1331)은 답할 결정 바로 뒤다 — 결과 리포트 카드(#1297)를 흡수했다. 리포트는 타임라인
     # 사건만으로는 뒤에 사건이 몇 건 붙으면 「이전 기록」 접기에 묻혔고(#1290), 본문 아래에 두면 긴
     # 본문(#1316, 3589자)에서 첫 화면 밖이었다. 사이드가 아니라 본문 열인 이유: 1000px 아래에서 사이드는 타임라인
     # 밑으로 내려간다. 발견 스캔(`commits.discover`)은 위 타임라인이 쓴 것을 그대로 쓴다.
+    #
+    # 본문 열의 차례는 답할 결정 → 리포트 → 기록 → 본문이다(이슈 #20621 결정 14). 본문은 등록할 때 쓴 글이고 기록이
+    # 지금이라 기록이 앞에 선다. 둘만 본문이 앞이다 — 받은 요청은 본문 카드가 요청 그 자체고, 편집 중(`?edit=1`)이면
+    # 폼이 기록 밑에 묻혀 저장 칸을 못 찾는다.
     docs, docs_note = issue_docs.collect(row["id"], recorded, found, found_note)
     docs_card = issue_docs.render_card(token, row["id"], reports, docs, docs_note, sessions, merge_reqs, lock=lock, seen=seen)
     # 「팀으로 올리기」는 저장소를 바꾸면 서거나 사라진다(#20028 결정 65) — 자리를 늘 두고 고른 뒤 다시 그린다
     # 정보 면에는 단계 카드를 두지 않는다 — 같은 단계를 목록 행과 동작 판이 보인다(#20283, 화면 마킹 #20282, 옛 카드는 #20145 판 2 작업 9)
     # 요청 카드는 맨 앞이다(설계서 7.1) — 폰에서는 이슈 화면 첫머리, 데스크톱에서도 본문보다 위다.
+    body_first = body_card if waiting or edit else ""
     main = ((askcard.placeholder(row["id"], back) if ask_issue else "")
-            + code_card + f'<div data-rk-part="promote">{promote_card}</div>' + docs_card + body_card
-            + merge_card + chat_card + dec_card + tl_sec
-            + (f'<script>{ui.DECIDE_JS}</script>' if has_decisions else ""))
+            + code_card + f'<div data-rk-part="promote">{promote_card}</div>' + dec_card + docs_card + body_first
+            + tl_sec + ("" if body_first else body_card)
+            + merge_card + chat_card
+            + (f'<script>{ui.DECIDE_JS}</script>' if has_decisions else "")
+            # 리포트·첨부 행의 ⋯ — Esc 로 닫고 초점이 돌아온다(`window._rowmenu` 가 한 번만 돈다)
+            + f'<script>{ui.ROWMENU_JS}</script>')
     # 요건 카드·달린 이슈 카드·지정 제안 줄은 사이드 맨 위(시안 판단 1) — 회차 끝에 가장 먼저 볼 것이다.
     side = (req_card.side_top(token, row["id"], req_data, back, req_open)
             + _side_settings(token, row, back, projs, linked, team=team_side,

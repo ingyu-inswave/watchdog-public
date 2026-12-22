@@ -95,14 +95,17 @@ def _card(docs=(), reports=(), note="", sessions=(), merge_reqs=(), **kw):
                                   list(sessions), list(merge_reqs), **kw)
 
 
+FOLD = '<details class="fold-inline"'          # 접이 — 행의 ⋯ 와 가른다(이슈 #20621)
+
+
 def _sums(html):
     """접이 머리 글들 — 바깥 접이가 첫째다."""
     return [re.sub(r"<[^>]+>", "", x) for x in re.findall(r"<summary>(.*?)</summary>", html, flags=re.S)]
 
 
 def _fold(html):
-    """바깥 접이의 안쪽."""
-    return html[html.index("</summary>"):html.rindex("</details>")]
+    """바깥 접이의 안쪽 — 리포트 행의 ⋯(`details.rowmenu`)는 접이가 아니다."""
+    return html[html.index("</summary>", html.index(FOLD)):html.rindex("</details>")]
 
 
 # ── ① 경로 규칙(시험 11) ─────────────────────────────────────────────────
@@ -439,11 +442,11 @@ def test_only_the_latest_report_is_open():
     docs = [_doc(f"docs/notes/d{i}.md") for i in range(6)]
     html = _card(docs, reports=_REPORTS[:2], seen=_SEEN)
     assert "결과 리포트 2</span>" in html[:html.index("</div>")] and "이 판의 문서" not in html
-    first = html[:html.index("<details")]
+    first = html[:html.index(FOLD)]
     assert "셋째" in first and "/issues/9/report/3" in first and first.count('class="row"') == 1
     assert _sums(html)[0] == "이전 리포트 1 · 커밋된 문서 6"
     fold = _fold(html)
-    tag = re.search(r"<details[^>]*>", html).group(0)
+    tag = re.search(FOLD + r"[^>]*>", html).group(0)
     assert 'data-keep-tab="docs"' in tag and " open" not in tag
     assert "data-fresh-ok" in tag, "지우기 폼이 든 접이를 펴 두어도 화면은 스스로 다시 받는다(web/fresh.js)"
     assert fold.index("둘째") < fold.index("커밋된 문서 6</div>") < fold.index("d0.md")      # 이전 리포트, 소제목, 문서 차례
@@ -451,7 +454,8 @@ def test_only_the_latest_report_is_open():
 
 def test_one_report_without_documents_has_no_fold():
     html = _card(reports=_REPORTS[:1])
-    assert "결과 리포트 1</span>" in html and "<details" not in html and "커밋된 문서" not in html
+    assert "결과 리포트 1</span>" in html and "커밋된 문서" not in html
+    assert html.count("<details") == html.count('<details class="rowmenu"') == 1      # 접이는 없고 행의 ⋯ 만(이슈 #20621)
 
 
 def test_documents_only_names_the_card_and_the_fold():

@@ -168,7 +168,7 @@ def test_설정_칸의_저장소_줄이_값을_말하고_좁은_화면에서도_
     html = detail(issue(w, tag))
     row = re.search(r'<details class="kvr rk-row".*?</details>', html[html.index('id="iset"'):], re.S).group(0)
     assert text(part(html, "row-v")) == value and text(row).startswith(f"저장소 {value}") and "data-repo-pick" in row
-    assert 'href="#iset" data-sheet' in re.search(r'<a [^>]*data-rk-part="tail"[^>]*>', html).group(0)
+    assert 'href="#iset" data-sheet' in part(html, "tail")                        # 꼬리 줄 끝의 「설정」(이슈 #20621)
     css = re.sub(r"/\*.*?\*/", "", str(ui.REPOPICK_CSS), flags=re.S)
     assert not re.search(r"\.rk-row\b[^{}]*\{[^}]*display:none", css)
 

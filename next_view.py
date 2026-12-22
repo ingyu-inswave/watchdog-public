@@ -73,8 +73,8 @@ def _ic(kind, lit=True):
         ic = ui.icon("event")           # 예약과 지난 예약 — 색으로 가른다(이슈 #20018 시안 9절)
     elif kind == "evt":
         ic = ui.icon("account_tree")    # 머지를 기다리는 예약
-    elif kind in ("close", "done"):
-        ic = ui.icon("check_circle")
+    elif kind in ("close", "done", "left"):
+        ic = ui.icon("check_circle")    # `left` 는 남은 일이 있거나 못 읽은 닫힌 이슈 — 같은 아이콘에 색만 회색이다(이슈 #20621)
     elif kind == "pend":
         ic = ui.icon("schedule")        # 닫혔는데 일이 안 끝난 처음 이슈(이슈 #20134) — 끝남의 체크 대신 기다림 시계
     elif kind == "run":
@@ -778,7 +778,7 @@ def _remeasure(ctx):
 
 def _talk(iid):
     return (f'<a class="btn sm ghost nx-b sec" href="{ui.addr(f"/issues/{int(iid)}/talk")}"'
-            + ui.tip("세션과 주고받은 대화를 본다") + f'>{ui.icon("forum")} 대화 보기</a>')
+            + ui.tip("세션과 주고받은 대화를 본다") + f'>{ui.icon("chat")} 대화 열기</a>')
 
 
 def stop_bits(ctx, rnd, line):
@@ -995,6 +995,8 @@ def _dg_kind(ctx):
     k, ran = ctx["diag"].kind, bool(ctx["rounds"])
     if k == diagnose.ASK_KIND:          # 팀원 요청 — 내 차례면 답 기다림 색, 남의 차례면 기다림
         return "ask" if (ctx.get("ask") or {}).get("mine") else "dep"
+    if k == "done" and (ctx["diag"].left or ctx["diag"].unread):
+        return "left"      # 남은 일이 있거나 못 읽었다 — 초록은 다 끝난 것을 알 때만이다(이슈 #20621)
     if k == "done" and ctx["diag"].pending:
         return "pend"
     if k == "wait":
@@ -1161,12 +1163,24 @@ def _dg_fixes(ctx, d, token, *, filled=True, back=("/issues", ""), foot=False):
     return body, go
 
 
+def _left_row(ctx):
+    """닫힌 이슈의 「남은 일 #번호 제목 · 상태」 줄(이슈 #20621 결정 4) — 막는 것의 첫 줄만 적고 나머지는 수로 센다. 없으면 빈 글."""
+    left = ctx["diag"].left
+    if not left:
+        return ""
+    o = left[0]
+    iid = int(o["id"])
+    more = f" · 외 {len(left) - 1}건" if len(left) > 1 else ""
+    return (f'<p class="nx-left">{ui.icon("subdirectory_arrow_right")}<span>남은 일 '
+            f'<a href="{ui.addr(f"/issues/{iid}")}">#{iid}</a> {ui.esc(o["title"])} · {ui.esc(o["word"])}{more}</span></p>')
+
+
 def _own_head(ctx, *, token, fr):
     """결론이 머리인 줄 — 사슬 판정·산 세션·닫힘·모름. 결론 글은 `diagnose`, 단추는 고치는 동작과 산 세션이 정한다."""
     d, br, o = ctx["diag"], ctx["branch"], ctx.get("opts") or {}
     k = d.kind
     body, go = _dg_fixes(ctx, d, token)
-    what = _dg_reason(ctx, d)
+    what = _left_row(ctx) + _dg_reason(ctx, d)
     if br == "sess" and k not in _INLINE:
         what += '<p class="also">세션 물음은 확인 중</p>'
     if br == "design":
@@ -1220,7 +1234,12 @@ def _taken_head(got, ctx, kind, what, sub, go, *, token, fr, fixable=True):
         fix = _dg_record(d) + body + (f'<div class="dg-go">{btn}</div>' if btn else "")
     inner = (f'<div class="dg-in"><p class="dg-c"><span class="dg-f">{_dg_first(d)}</span>{_dg_second(d.second)}</p>'
              + (f'<div class="dg-b">{fix}</div>' if fix else "") + _dg_ev(d) + "</div>")
-    return _root(ctx, kind, f'<span class="dg-c">{what}</span>', inner, sub, go, fr, cls="dg-tk", lab=True,
+    # 닫힌 이슈는 언제 어떻게 끝났는지가 결론 글에만 있다 — 접힌 근거 밖에 한 줄 적는다(이슈 #20621)
+    end = f'<p class="also">{_dg_first(d)}</p>' if d.kind == "done" else ""
+    iss = got["issue"]
+    if d.kind == "coord" and kind != "coord" and iss.get("state") == "done":      # 조정 이슈의 결론 글은 끝난 때를 말하지 않는다
+        end = f'<p class="also">{ui.esc(iss.get("end_kind") or "닫힘")} · {_hm(iss.get("done_at") or iss.get("updated"))}</p>'
+    return _root(ctx, kind, f'<span class="dg-c">{what}</span>', inner, end + _left_row(ctx) + sub, go, fr, cls="dg-tk", lab=True,
                  opened=d.open and fixable and got["sess"] == "ok")
 
 
@@ -1251,7 +1270,7 @@ def _coord_head(got, ctx, *, token, fr):
             what = f"지금 할 일 없음 — {n}세션이 돌고 있다" + (f' · {r["run"]}' if r.get("run") else "")
             go = _talk(issue["id"])
         elif issue.get("state") == "done":
-            what = f"지금 할 일 없음 — 완료 · {_hm(issue.get('done_at') or issue.get('updated'))}"
+            what = f"지금 할 일 없음 — {issue.get('end_kind') or '닫힘'} · {_hm(issue.get('done_at') or issue.get('updated'))}"
         else:
             what = "지금 할 일 없음"
         return _taken_head(got, ctx, "coord", ui.esc(what), "", go, token=token, fr=fr, fixable=False)
@@ -1335,7 +1354,7 @@ def _go_name(text):
 
 def mark_go(html):
     """머리 줄의 단추 칸(`.go`)에서 칸이 대신 누를 단추 하나에 표식을 단다. 주 동작(`data-nav-main`)이 먼저고, 없으면 처음 서는 단추다.
-    잠긴 단추와 대화 면으로 가는 링크(「대화 보기」 — 대화 칸과 같은 일)는 대상이 아니다. 대상이 없으면 글자 그대로."""
+    잠긴 단추와 대화 면으로 가는 링크(「대화 열기」 — 대화 칸과 같은 일)는 대상이 아니다. 대상이 없으면 글자 그대로."""
     i = html.find(_GO_START)
     if i < 0:
         return html
@@ -1355,7 +1374,8 @@ def mark_go(html):
     name = _go_name(_plain(inner))
     if not name:
         return html
-    taken = {a[2] for a in issues.DETAIL_ACTS if a[0] != "go"}
+    # `forum` 은 대화 칸이 `chat` 으로 바뀌기 전의 아이콘이다 — 팀원 요청 단추의 칸은 그대로 flag 다(이슈 #20621)
+    taken = {a[2] for a in issues.DETAIL_ACTS if a[0] != "go"} | {"forum"}
     icon = ic.group(1) if ic and ic.group(1) not in taken else GO_ICON
     tag = (f'<{m.group(1)}{m.group(2)} data-pact="{GO_PACT}" data-pact-name="{ui.esc(name)}"'
            f' data-pact-icon="{ui.esc(icon)}">')
@@ -1476,7 +1496,7 @@ def line_frag_path(iid, seen, *, fresh=False, look=""):
 
 
 def _prep(conn, iid, *, now=None, seen_override=None, look="", fresh=False, measure=False, registry=None,
-          force_pf=False, probe=None, repo=None, diag=True):
+          force_pf=False, probe=None, repo=None, diag=True, head=True):
     kw = flow_viewer()
     got = na.for_issue(conn, iid, now=now, seen_override=seen_override, probe=probe, **kw)
     if got is None:
@@ -1492,7 +1512,7 @@ def _prep(conn, iid, *, now=None, seen_override=None, look="", fresh=False, meas
                                force_pf=force_pf, repo=repo)
     if diag:
         try:
-            got["launch"]["diag"] = diagnose.of(conn, got["issue"], got["launch"])
+            got["launch"]["diag"] = diagnose.of(conn, got["issue"], got["launch"], head=head)
         except Exception as e:                              # noqa: BLE001 — 진단 하나가 머리 줄과 띄우기를 죽이면 안 된다
             print(f"[next_view] 진단 실패(#{iid}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             got["launch"]["diag_err"] = type(e).__name__
@@ -1569,7 +1589,7 @@ def render_diag_for(conn, iid, *, token, measure=False, registry=None, on="flow"
     누른 자리에서 바로 서야 하므로 본문 자원을 안 재고 답한 뒤, 잴 것이 있으면 `data-frag`(`&measure=1`)로 이어 받게 한다.
     on: 조각을 연 화면(`DIAG_ON`) — 단추를 누른 뒤 그 화면으로 돌아온다. 모르는 값은 `flow`(이슈 목록)다."""
     on = on if on in DIAG_ON else "flow"
-    got, _frag = _prep(conn, iid, measure=measure, registry=registry)
+    got, _frag = _prep(conn, iid, measure=measure, registry=registry, head=False)
     if got is None:
         return ""
     ctx = got["launch"]

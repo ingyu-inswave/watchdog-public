@@ -409,29 +409,33 @@ def _size_label(n):
 
 
 def render_row(token, iid, r, *, lock=None):
-    """리포트 한 행(제목, 시각, 크기, 내려받기, 열기, 지우기) — 카드와 이슈 상세 타임라인의 리포트 상자
+    """리포트 한 행(제목, 시각, 크기, 열기, ⋯ 안의 내려받기·지우기) — 카드와 이슈 상세 타임라인의 리포트 상자
     (`timeline.py`, 이슈 #1081)가 같은 행을 쓴다. `lock` 은 `tracker.team_lock_check` 술어다 — 팀 이슈의 서버에
-    간 리포트는 지우기가 거절되므로(이슈 #2294 판 C 3.3) 지우기 단추를 그리지 않는다. None 이면 늘 그린다."""
+    간 리포트는 지우기가 거절되므로(이슈 #2294 판 C 3.3) 지우기 항목을 그리지 않는다. None 이면 늘 그린다."""
     delete = "" if lock and lock("issue_report", r["id"]) else (
         f'<form action="{ui.base()}/issues/{int(iid)}/report/{r["id"]}/delete" '
         'method="post" onsubmit="return confirm(\'이 리포트를 지울까요? '
         '되돌릴 수 없습니다\')">'
         f'{ui.hidden("token", token)}'
-        f'<button type="submit" class="btn sm danger" aria-label="리포트 지우기"{ui.tip("이 리포트를 지운다")}>'
-        f'{ui.icon("delete")}</button>'
+        f'<button type="submit" class="mi danger"{ui.tip("이 리포트를 지운다")}>'
+        f'{ui.icon("delete")} 리포트 지우기</button>'
         '</form>')
+    # 내려받기와 지우기는 행의 ⋯ 안이다(이슈 #20621 결정 6) — `details` 라 스크립트가 없어도 열린다
+    more = ('<details class="rowmenu"><summary aria-label="더 보기"'
+            + ui.tip("더 보기 — 내려받기 · 리포트 지우기" if delete else "더 보기 — 내려받기")
+            + f'>{ui.icon("more_horiz")}</summary><div class="rmenu">'
+            f'<a class="mi" href="{ui.base()}/issues/{int(iid)}/report/{r["id"]}?dl=1" download>'
+            f'{ui.icon("download")} 내려받기</a>{delete}</div></details>')
     return (
         '<div class="row"><div class="row-main"><div class="row-name">'
         f'{ui.icon("description")} {ui.esc(r["title"])}</div>'
         f'<div class="row-detail">'
         f'{ui.ts(r["created"])} · '
-        f'{ui.esc(_size_label(r["bytes"]))} · '
-        f'<a href="{ui.base()}/issues/{int(iid)}/report/{r["id"]}?dl=1" download>'
-        f'{ui.icon("download")} 내려받기</a></div></div>'
+        f'{ui.esc(_size_label(r["bytes"]))}</div></div>'
         f'<a class="btn ghost" href="{ui.base()}/issues/{int(iid)}/report/{r["id"]}" '
         'target="_blank" rel="noopener" style="flex:none">'
         f'{ui.icon("visibility")} 열기</a>'
-        + delete + '</div>')
+        + more + '</div>')
 
 
 def render_card(token, iid, rows, *, lock=None):

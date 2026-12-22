@@ -795,7 +795,7 @@ def test_panel_carries_the_three_shortcuts(held_branch):
     got = re.findall(r'<a data-pl="code"( target="_blank" rel="noopener")?[^>]* href="([^"]+)"><span class="msr" aria-hidden="true">([a-z_]+)</span> <span class="g">([^<]+)</span></a>',
                      dict(fv.panel_lines(r))["code"])
     assert [g[1:] for g in got] == [("/code/edge/feat-x/changes?base=develop", "difference", "브랜치 코드"),
-                                    ("/o/i1-feat", "edit", "code-server"), ("/live/i1-feat", "remove_red_eye", "관전")]
+                                    ("/o/i1-feat", "open_in_new", "code-server"), ("/live/i1-feat", "remove_red_eye", "관전")]
     assert [bool(g[0]) for g in got] == [False, True, False]
 
 

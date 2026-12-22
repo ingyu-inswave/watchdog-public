@@ -1528,11 +1528,11 @@ def faces_nav(iid, rows, agents, *, current, tab="", state=False):
             f'<span class="tk-tabslot">{tab}</span></a></nav>' + (INFO_GO_JS if current == "info" else ""))
 
 
-TALK_GO = "대화 면에서 보내기"
+TALK_GO = "대화 열기"
 
 
 def talk_go(iid, rows, agents):
-    """정보 면 작성칸 위의 한 줄 — 「대화 면에서 보내기」(`/issues/<id>/talk`). 이 이슈에 세션 행이 없으면 빈 글(판단 26 — 대화 면이
+    """정보 면 작성칸 위의 한 줄 — 「대화 열기」(`/issues/<id>/talk`). 이 이슈에 세션 행이 없으면 빈 글(판단 26 — 대화 면이
     「보낼 세션이 없다」로 잠기는 조건과 같다)."""
     if not rows:
         return ""

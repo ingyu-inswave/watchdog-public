@@ -1202,7 +1202,7 @@ def test_merged_row_keeps_the_commit_link_and_drops_the_change_view(
 
 
 def test_card_code_server_row_has_the_edit_icon(conn, edge_root, monkeypatch, code_server_base):
-    """카드의 code-server 줄 아이콘은 `edit` 다(spec 1113 §7 판 4) — 아이콘은 묶음(`links.ICON`)이 낸다. 옛 라벨→
+    """카드의 code-server 줄 아이콘은 `open_in_new` 다(spec 1113 §7 판 4, 연필은 본문 편집 몫 — 이슈 #20621) — 아이콘은 묶음(`links.ICON`)이 낸다. 옛 라벨→
     아이콘 표였다면 표에 없는 이 줄은 문서 아이콘(`description`)으로 섰다. 관전은 메뉴와 같은 `remove_red_eye`."""
     iid = tracker.create(conn, "이슈", size="M")
     tracker.merge_req_create(conn, iid, "i715-work", "초록")
@@ -1211,7 +1211,7 @@ def test_card_code_server_row_has_the_edit_icon(conn, edge_root, monkeypatch, co
     _hold(monkeypatch, "i715-work", wt)
     html = merge_queue.render_page("T")
     assert ('<a href="/o/i715-work" target="_blank" rel="noopener">'
-            '<span class="msr" aria-hidden="true">edit</span> code-server</a>') in html
+            '<span class="msr" aria-hidden="true">open_in_new</span> code-server</a>') in html
     assert ('<a href="/live/i715-work"><span class="msr" aria-hidden="true">remove_red_eye</span>'
             ' 관전</a>') in html
     assert "visibility</span> 관전" not in html

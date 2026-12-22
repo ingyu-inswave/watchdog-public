@@ -365,17 +365,20 @@ def render_card(token, iid, rows, *, lock=None):
     (verdict.round_parts — 이슈 상세 타임라인의 회차 시작 상자).
 
     `lock` 은 `tracker.team_lock_check` 술어다 — 팀 이슈의 서버에 간 첨부는 지우기가 거절되므로(이슈 #2294
-    판 C 3.3) 지우기 단추를 그리지 않는다. None 이면 늘 그린다."""
+    판 C 3.3) 지우기 ⋯ 를 그리지 않는다. None 이면 늘 그린다."""
     def delete(r):
         if lock and lock("issue_file", r["id"]):
             return ""
-        return (f'<form action="{ui.base()}/issues/{int(iid)}/file/{r["id"]}/delete" '
+        # 지우기는 행의 ⋯ 안 글자 단추다(이슈 #20621 결정 6). 잠겨 넣을 것이 없으면 ⋯ 도 없다
+        return ('<details class="rowmenu"><summary aria-label="더 보기"' + ui.tip("더 보기 — 첨부 지우기")
+                + f'>{ui.icon("more_horiz")}</summary><div class="rmenu">'
+                f'<form action="{ui.base()}/issues/{int(iid)}/file/{r["id"]}/delete" '
                 'method="post" onsubmit="return confirm(\'이 첨부를 지울까요? '
                 '되돌릴 수 없습니다\')">'
                 f'{ui.hidden("token", token)}'
-                f'<button type="submit" class="btn sm danger" aria-label="첨부 지우기"{ui.tip("이 첨부 파일을 지운다")}>'
-                f'{ui.icon("delete")}</button>'
-                '</form>')
+                f'<button type="submit" class="mi danger"{ui.tip("이 첨부 파일을 지운다")}>'
+                f'{ui.icon("delete")} 첨부 지우기</button>'
+                '</form></div></details>')
     items = "".join(
         f'<div class="row" id="file{int(r["id"])}">'
         + row_main(r, f'/issues/{int(iid)}/file/{r["id"]}',

@@ -76,6 +76,8 @@ class Diag(NamedTuple):
     code: str = ""     # 끊김 코드(kind 가 broken 일 때만)
     refs: tuple = ()   # 글이 가리키는 이슈 번호 — 그리는 쪽이 이 번호만 링크한다(`chain_state.ref_ids`, #20094)
     pending: bool = False   # 닫혔는데 일이 안 끝난 처음 이슈(이슈 #20134 판단 44) — 결론이 「끝났다」 대신 「이슈 닫힘」이다
+    left: tuple = ()        # 머리 줄(`of(head=True)`)만: 닫힌 이슈의 남은 일 — 아직 열린 막는 것의 `chain_state` `open` 원소(이슈 #20621)
+    unread: bool = False    # 머리 줄(`of(head=True)`)만: 닫힌 이슈의 남은 일을 못 읽었다 — 「끝남」은 적되 초록으로 말하지 않는다
 
 
 class _C(NamedTuple):
@@ -96,19 +98,24 @@ class _C(NamedTuple):
     wake: str          # 배치 「판 깨우기」가 안 돌면 `WAKE_OFF`, 돌면 ""
 
 
-def of(conn, row, ctx, *, today=None, now=None):
+def of(conn, row, ctx, *, today=None, now=None, head=False):
     """이슈 행(dict)과 `next_view.launch_ctx` 재료 → `Diag`. `now`(datetime)와 `today`(YYYY-MM-DD)는 시험이 준다.
+
+    `head` 는 상세의 「지금 할 일」 줄이다(이슈 #20621 결정 4) — 닫힌 이슈의 결론이 「끝남」·「이 이슈 몫은 끝남」이고 남은 일(`left`)을
+    싣는다. 목록의 시트와 판은 끄고 부른다(결론 글이 그대로다).
 
     예약 줄의 「떠도 막힌다」는 본문 자원을 쟀을 때만 안다(`ctx["pf"]["unreach"]`) — 안 쟀으면 막는 것이 없다고 장담하지 않는다."""
     c = _collect(conn, row, ctx, today, now)
     kind = c.kind
-    pending = kind == "done" and _work_pending(conn, row)
-    first, second = _conclude(c, pending=pending)
+    found = _left_work(conn, row) if head and kind == "done" else ()
+    left, unread = found or (), found is None
+    pending = kind == "done" and not head and _work_pending(conn, row)
+    first, second = _conclude(c, pending=pending, left=left if head else None)
     ev = tuple(Ev(name, *got) for name, got in zip(EV_NAMES, (
         _ev_pans(c), _ev_state(c), _ev_session(c), _ev_decision(c), _ev_merge(c), _ev_resv(c))))
     off = any(e.off for e in ev)
     return Diag(first, second, off or kind == "unknown", ev, _record(c), _fixes(c), "" if off else _ok(c),
-                kind, c.code, tuple(chain_state.ref_ids(c.turn)), pending)
+                kind, c.code, tuple(chain_state.ref_ids(c.turn)), pending, left, unread)
 
 
 # 닫아도 일이 안 끝나는 처음 이슈가 목록에서 서는 자리(이슈 #20134 판단 45) — 최근 끝남이 아니라 막는 것 줄 바로 위 「일 아직」 행
@@ -133,6 +140,20 @@ def _work_pending(conn, row):
         return bool(work and workspan.pill_word(work, row["id"]))
     except Exception:  # noqa: BLE001 — 일 층 하나가 진단을 죽이면 안 된다
         return False
+
+
+def _left_work(conn, row):
+    """이 닫힌 이슈가 든 일에 아직 열린 막는 것 — 계보 카드 「막는 것」 묶음과 같은 원소·같은 차례·같은 낱말이다. 없으면 빈 튜플, 못 읽으면 None."""
+    try:
+        state = chain_state.build(conn, row["id"], work=True)
+        if "error" in (state["work"] or {}):        # 일 층만 터지면 예외 대신 실패 표지가 온다
+            return None
+        work = issues._work_of(state)
+        if not work:
+            return ()
+        return tuple(o for o in issues._work_blockers(state, work) if o["id"] != row["id"])
+    except Exception:  # noqa: BLE001 — 일 층 하나가 진단을 죽이면 안 된다
+        return None
 
 
 def _collect(conn, row, ctx, today, now):
@@ -214,7 +235,9 @@ def _sess(r):
 
 # ── 결론 두 문장 ────────────────────────────────────────────────────────────
 
-def _conclude(c, pending=False):
+def _conclude(c, pending=False, left=None):
+    """결론 두 문장. `left` 가 None 이 아니면 상세 머리 줄이다 — 닫힌 이슈는 「끝남」(남은 일이 있으면 「이 이슈 몫은 끝남」)으로 말하고
+    끝난 방식은 「완료」가 아닐 때만 붙인다(이슈 #20621)."""
     import next_view as nv
     k, t, ctx, ran = c.kind, c.turn, c.ctx, len(c.ctx["rounds"])
     if k == "unknown":
@@ -226,8 +249,13 @@ def _conclude(c, pending=False):
     if k == "done":
         at = _hm(c.row.get("done_at") or c.row.get("updated"), c.today)
         lv = ctx.get("live")
-        return (("이슈 닫힘 — " if pending else "끝났다 — ") + " · ".join(x for x in (c.row.get("end_kind"), at) if x),
-                f"{nv.sess_name(lv['n'], lv['bg8'])}이 아직 떠 있다" if lv else "")
+        end = c.row.get("end_kind")
+        if left is None:
+            first = ("이슈 닫힘 — " if pending else "끝났다 — ") + " · ".join(x for x in (end, at) if x)
+        else:
+            word = ("이 이슈 몫은 끝남" if left else "끝남") + (f"({end})" if end and end != "완료" else "")
+            first = " · ".join(x for x in (word, at) if x)
+        return first, f"{nv.sess_name(lv['n'], lv['bg8'])}이 아직 떠 있다" if lv else ""
     if recheck.on(c.row):           # 다시 챙길 날(이슈 #20147 4.2 「이슈 진단」) — 세션은 저절로 안 뜬다
         first, second = _recheck_text(c.row, c.today)
         if k == "run":              # 산 세션이 있으면 「저절로 안 뜬다」 대신 그 세션이 뭘 하는지 말한다

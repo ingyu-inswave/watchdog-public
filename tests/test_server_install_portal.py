@@ -624,7 +624,8 @@ def test_inst_css_does_not_leak_outside_inst_and_phone_is_a_media_query():
             one = one.strip()
             assert one.startswith((".inst", "html:has(.inst")), one
     assert "@media (max-width:1179px) and (pointer:coarse)" in css and "body.phone" not in css and ".mk" not in tail
-    assert 'html:has(.inst[data-s="shown"])' in css and "overscroll-behavior-y:contain" in css
+    # 안드로이드 Chrome 은 당겨 새로고침을 body 의 값으로 정한다 — html 에만 걸면 명령이 사라진다(이슈 #20576 실측)
+    assert 'html:has(.inst[data-s="shown"]),html:has(.inst[data-s="shown"]) body{overscroll-behavior-y:contain}' in css
     assert "header .brand,header nav a:not(.on){text-decoration:none}" in css
 
 

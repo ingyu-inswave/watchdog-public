@@ -5,6 +5,7 @@ import re
 
 import pytest
 
+import diagnose
 import issues
 import next_view as nv
 import preflight
@@ -134,7 +135,7 @@ def test_conclusion_stands_while_the_session_list_is_still_gathered(conn, monkey
     assert "다 끝났는데 안 닫혔다" in h and "세션 물음은 확인 중" in h and "data-frag" in h and "<form" not in h
     tracker.update(conn, iid, state="done", end_kind="완료")
     h = _line(conn, iid)
-    assert "끝났다 — 완료 · " in h and "data-frag" not in h and "확인 중" not in h
+    assert "끝남 · " in h and "data-frag" not in h and "확인 중" not in h
 
 
 # ── 시트 조각 ───────────────────────────────────────────────────────────────
@@ -184,3 +185,23 @@ def test_sheet_fragment_route(lc, conn):      # noqa: F811
     assert code == 200 and 'class="dgn"' in body
     assert lc.get("/issues/999999/diag?on=flow")[0] == 404
     assert lc.post(f"/issues/{iid}/diag", {}, token=TOKEN)[0] == 404
+
+
+def test_closed_issue_with_an_unread_report_still_says_when_and_how_it_ended(conn):
+    """이슈 #20621 — 안 본 리포트가 머리 줄을 차지해도 끝난 때와 방식은 보인다(접힌 근거 밖). 쪽과 조각이 같다."""
+    iid = _issue(conn, state="doing", rounds=1)
+    tracker.add_report(conn, iid, "1차", 10)
+    tracker.update(conn, iid, state="done", end_kind="인계")
+    for h in (_line(conn, iid), nv.render_line_for(conn, iid, token="T", registry=((), ""))):
+        assert 'class="nx-line dg-tk"' in h and "안 본 리포트" in h
+        shown = h[h.index('<div class="what">'):]
+        assert re.search(r'<p class="also">끝남\(인계\) · [^<]+</p>', shown), shown
+
+
+def test_closed_issue_with_unread_report_and_unread_work_still_says_it_ended(conn, monkeypatch):
+    iid = _issue(conn, state="doing", rounds=1)
+    tracker.add_report(conn, iid, "1차", 10)
+    tracker.update(conn, iid, state="done", end_kind="완료")
+    monkeypatch.setattr(diagnose, "_left_work", lambda conn, row: None)
+    h = _line(conn, iid)
+    assert re.search(r'<p class="also">끝남 · [^<]+</p>', h[h.index('<div class="what">'):])

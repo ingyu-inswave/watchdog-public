@@ -346,7 +346,7 @@ def test_bundle_carries_label_href_and_icon_before_merge(edge, monkeypatch, code
     entries = links.branch_entries("edge", "i715-work", "develop",
                                    branch_map={"i715-work": [str(wt)]})
     assert entries == [("코드", "/code/edge/i715-work/changes?base=develop", "difference"),
-                       ("code-server", "/o/i715-work", "edit"),
+                       ("code-server", "/o/i715-work", "open_in_new"),
                        ("관전", "/live/i715-work", "remove_red_eye")]
     assert {lab: ic for lab, _h, ic in entries} == links.ICON
 

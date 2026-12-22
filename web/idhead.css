@@ -2,15 +2,17 @@
    `issues.render_issue_detail` 이 그 화면에만 싣는다. 제목 줄의 격자와 단추는 셸 `.id-hrow`, 칩 꼴은 셸 `.ichip` 이다.
    새 색 값 없음. 글자 14·12px, 간격은 4의 배수, 누르는 자리는 마우스 32·터치 44 */
 
-/* 꼬리 줄 — 줄 전체가 설정을 여는 링크 하나다. 두 줄 모두 한 줄 말줄임이고 1000px 이상에서는 한 줄로 이어진다 */
-.id-tail{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:32px;margin:4px -4px 0;padding:4px;border-radius:8px;
-  color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.5;text-decoration:none}
+/* 꼬리 줄 — 끝의 「설정」만 설정을 여는 링크다. 두 줄 모두 한 줄 말줄임이고 1000px 이상에서는 한 줄로 이어지며 「설정」이 그 뒤를 따른다 */
+.id-tail{display:flex;align-items:center;gap:8px;box-sizing:border-box;min-height:32px;margin:4px -4px 0;padding:0 4px;
+  color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.5}
 .id-tail .t{flex:1;min-width:0}
 .id-tail .a,.id-tail .b{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .id-tail .b{font-size:calc(12px * var(--uz, 1));color:var(--muted);font-variant-numeric:tabular-nums}
-.id-tail>.msr{flex:none;font-size:calc(20px * var(--uz, 1));line-height:1;color:var(--muted)}
-@media (hover:hover){.id-tail:hover{background:var(--surface-2)}}
-.id-tail:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.id-set{display:inline-flex;flex:none;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;min-width:32px;min-height:32px;
+  padding:0 8px;border-radius:8px;color:var(--accent);font-size:calc(12px * var(--uz, 1));text-decoration:none;white-space:nowrap}
+.id-set .msr{font-size:calc(18px * var(--uz, 1));line-height:1}
+@media (hover:hover){.id-set:hover{background:var(--surface-2)}}
+.id-set:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 
 /* 일 둘째 줄(이슈 #20134 판단 26) — 일 알약(일 아직·일 끝남)과 한 문장. 링크가 없다(판단 30). 폰은 두 줄까지 접힌다 */
 .id-wk{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:4px 0 0;font-size:calc(12px * var(--uz, 1));line-height:1.5;color:var(--muted);
@@ -20,7 +22,7 @@
 /* 표지 줄 — 열린 후속 알약과 요건 칩. 요건 카드가 옆에 서는 1000px 이상에서는 칩이 없고, 칩뿐이던 줄도 없다 */
 .id-marks{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:4px}
 @media (min-width:1000px){
-  .id-tail .t{display:flex;align-items:baseline;gap:12px}
+  .id-tail .t{display:flex;flex:0 1 auto;align-items:baseline;gap:12px}
   .id-tail .b{flex:1 0 auto}
   .id-marks>.ichip,.id-marks:not(:has(>.pill)){display:none}
 }
@@ -59,6 +61,10 @@
 
 @media (pointer:coarse){
   .id-tail{min-height:44px}
+  .id-set{min-width:44px;min-height:44px}
+  /* 상세 안 행의 ⋯(리포트·첨부 지우기, 이슈 #20621) — 셸의 행 ⋯ 는 폭 40px·항목 40px 안팎이라 여기서 올린다 */
+  .id-grid .row>.rowmenu>summary{min-width:44px;min-height:44px}
+  .id-grid .row>.rowmenu .rmenu .mi{box-sizing:border-box;min-height:44px}
   .id-more>summary{min-width:44px;min-height:44px}
   .id-mpanel>.lfold>summary,.id-msum>summary,.id-mnext>.btn.sm{min-height:44px}
   .id-mpanel>.meta a{display:inline-flex;align-items:center;max-width:100%;min-width:44px;min-height:44px}
@@ -67,9 +73,9 @@
 /* 기록 머리 — 새것이 위라는 한 줄 */
 .tlhead{margin:12px 4px 4px;font-size:calc(12px * var(--uz, 1));line-height:1.5;font-weight:600;color:var(--muted)}
 
-/* 본문 — 폰은 세 줄만 보이고 라벨로 편다(체크 칸은 글보다 앞, 이름은 `issues.render_issue_detail`). 그 밖의 폭은 지금 그대로다 */
+/* 본문 — 한 칸 배치(999px 이하)는 세 줄만 보이고 라벨로 편다(체크 칸은 글보다 앞, 이름은 `issues.render_issue_detail`). 두 칸은 끝까지 편다(이슈 #20621) */
 .bodytog,.bodylbl{display:none}
-@media (max-width:1179px) and (pointer:coarse){
+@media (max-width:999px){
   .bodytog{display:block;position:absolute;width:1px;height:1px;margin:0;opacity:0}
   .bodylbl{display:flex;align-items:center;box-sizing:border-box;min-height:44px;font-size:calc(14px * var(--uz, 1));font-weight:600;line-height:1.5;
     color:var(--accent);cursor:pointer}
@@ -84,7 +90,6 @@
   .bodytog:not(:checked)~.id-clip>.md{max-height:none;overflow:visible}
   /* 접힌 동안은 문단 사이를 붙이고 글 크기를 하나로 — 세 줄 높이가 글줄 가운데를 자르지 않게 */
   .bodytog:not(:checked)~.id-clip>.md :is(h1,h2,h3,h4,h5,h6,p,ul,ol,li,blockquote,pre){margin-top:0;margin-bottom:0;font-size:inherit;line-height:inherit}
-  .bodytog:not(:checked)~.btns{display:none}      /* 머리에 같은 단추가 있다 */
 }
 .idh-fit>:is(.bodytog,.bodylbl){display:none}      /* 세 줄 안이면 펼칠 것이 없다(web/idhead.js) */
 

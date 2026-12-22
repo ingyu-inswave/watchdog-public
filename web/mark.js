@@ -114,7 +114,7 @@
 
   /* 이 화면이 산 세션이 붙은 이슈인가(이슈 #1181) → 이슈 번호, 아니면 ''. 이슈의 두 면(`/issues/<id>`·`/issues/<id>/talk`,
      이슈 #2245)은 대화 면 뿌리(id `sessionchat`) 또는 머리 면 전환(`nav.faces[data-iid]`), `/issues`(차례별)에서 열린 상세
-     패널(`[data-pane=detail] [data-panel]`)은 그 안 「대화 면에서 보내기」 줄(`.tk-go[data-iid]`)을 뿌리로 본다. 뿌리의
+     패널(`[data-pane=detail] [data-panel]`)은 그 안 「대화 열기」 줄(`.tk-go[data-iid]`)을 뿌리로 본다. 뿌리의
      data-live 는 서버가 그릴 때의 산 세션 판단(`talkview.face_live`)이다 — 새 요청 없이 화면에 있는 것만 읽는다.
      뿌리의 data-iid 가 그 화면의 이슈와 다르면 내지 않는다. */
   function liveIssue(){

@@ -124,7 +124,7 @@ def test_closed_ask_issue_keeps_the_done_head(bob_db, sent):
     bob_db.execute("UPDATE issue SET state='done', done_at=? WHERE id=?", (at(0), ASK))
     bob_db.commit()
     line, _fold, _out = head(bob_db, ASK)
-    assert "끝났다" in text(line) and "내가 답할 차례" not in text(line)
+    assert "끝남 · " in text(line) and "내가 답할 차례" not in text(line)
 
 
 def test_plain_issue_head_unchanged(alice_db, sent):

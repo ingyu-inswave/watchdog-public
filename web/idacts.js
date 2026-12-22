@@ -11,7 +11,7 @@
    스크립트가 없으면 걷은 머리 단추가 `noscript` 로 되살아나 폼이 보통으로 나간다. */
 (function(){
   if(window._idacts)return;window._idacts=1;
-  var KEYS=['talk','pin','go','close','edit','more','set','done'],MADE={done:['완료','check_circle'],close:['안 하고 닫기','do_not_disturb_alt']};
+  var KEYS=['talk','pin','go','close','edit','more','set','done'],MADE={done:['완료로 닫기','check_circle'],close:['안 하고 닫기','do_not_disturb_alt']};
   var PIN=['고정','고정 해제'],PINTIP=['고정 — 상태와 무관하게 목록 맨 위에 고정한다 — 미뤄도 까먹지 않는다','고정 — 고정돼 있다. 누르면 풀려 목록 정렬이 원래대로 돌아간다'],UNDO_MS=10000,SAY_MS=4000,WAIT_MS=30000;
   var cells=document.querySelector('.fabhere .fabcells');
   if(!cells)return;
