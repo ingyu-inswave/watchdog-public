@@ -38,18 +38,17 @@ LITERALS = {
     "peersock.py": {".claude/sessions"},                      # 세션 수신 소켓(머리말)
     "sessguard.py": {".claude/sessions", "claude stop"},      # Claude 등록부와 그 정지 확인
     "transcript.py": {".claude/projects"},                    # Claude 의 기록 파일
-    # 사람이나 세션에게 보이는 글. `claude attach` 를 말하는 화면 셋(`console`·`permask`·`sessionchat`)은 `driver.shows` 로 가린다
+    # 사람이나 세션에게 보이는 글. `claude attach` 를 말하는 화면 셋(`console`·`permask`·`sessionchat`)은 `driver.shows` 로, CLI 둘은
+    # 서버가 말한 구동기(`config.cli_driver`)로 가린다. 목록 이름 「claude agents」 는 `driver.agents_word` 가 낸다
     "batch.py": {".claude/projects", "claude agents", "claude stop"},   # 배치 지시문과 결과 줄
     "bin/issue-close": {"claude attach", "claude stop"},      # 정리 예약 안내
     "bin/issue-wait-decision": {"claude agents"},             # 세션에게 하는 안내
-    "codesend.py": {"claude agents"},                         # 못 보낸 사유
     "console.py": {"claude attach"},                          # 「끄기」 확인 글
-    "coord.py": {"claude agents"},                            # 멈춤 판정 사유
+    "driver.py": {"claude agents"},                           # 목록을 못 읽은 사유(`agents_word`)
     "defaults.py": {"claude agents"},                         # 설정 칸 도움말
-    "issues.py": {".claude/jobs", "claude agents"},           # 못 찾은 사유
-    "livediff.py": {"claude agents"},                         # 조회 실패 사유
+    "issues.py": {".claude/jobs"},                            # 못 찾은 사유
     "permask.py": {"claude attach"},                          # 권한 마감 알림
-    "sessionchat.py": {"claude agents", "claude attach"},     # 대화 면의 지금 줄과 거절 사유
+    "sessionchat.py": {"claude attach"},                      # 대화 면의 지금 줄
     # 보이는 글이 아니다 — 스키마 글 안의 SQL 주석
     "tracker.py": {"claude --bg"},
     # Claude 의 기록만 다루는 도구

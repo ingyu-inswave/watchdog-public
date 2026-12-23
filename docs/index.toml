@@ -15,8 +15,9 @@ label = "관제소 쓰는 법"
 reader = "관제소를 쓰는 사람이 읽는다"
 word = "안내서"
 docs = ["console-guide-1-start.html", "console-guide-2-issues.html", "console-guide-3-merge.html",
-        "console-guide-4-watch.html", "console-guide-5-requirements.html", "coordinator-guide.html"]
-band = ["1 처음 쓰기", "2 이슈 맡기고 받기", "3 머지 큐", "4 알림과 상태", "5 요건", "이슈 조정자"]
+        "console-guide-4-watch.html", "console-guide-5-requirements.html", "console-guide-6-phone.html",
+        "coordinator-guide.html"]
+band = ["1 처음 쓰기", "2 이슈 맡기고 받기", "3 머지 큐", "4 알림과 상태", "5 요건", "6 폰 앱", "이슈 조정자"]
 
 [[group]]
 key = "ops"

@@ -404,7 +404,7 @@ def handle_post(iid, fields, files, *, registry=None, spawn=None, convert=None, 
             return refused
         if moved(sessionchat._one(fields, "confirm_state"), live):
             return 409, {"error": REFUSE["moved"], "code": "moved", "state": server_state(live)}
-        if why := driver.refusal(conn):     # 끄고 나서 거절을 받으면 세션만 잃는다(이슈 #20632)
+        if why := driver.refusal(conn, iid):     # 끄고 나서 거절을 받으면 세션만 잃는다(이슈 #20632)
             return 409, {"error": why, "code": "driver"}
         text = sessionchat._text_field(fields, "text")
         try:
@@ -616,7 +616,7 @@ def deliver(conn, iid, *, sid, sock, post, n_new):
         try:
             post(sock, sessionchat.body_of(conn, iid, r))
         except (peersock.PeerError, OSError) as e:
-            tracker.set_session_chat_state(conn, r["id"], "failed", reason=f"{sessionchat.SOCKET_FAIL}: {e}",
+            tracker.set_session_chat_state(conn, r["id"], "failed", reason=sessionchat.post_why(e),
                                            only_from="sent", sid=sid)
             continue
         info = sessionchat.chat_files(conn, iid, [r])
@@ -864,7 +864,7 @@ def _run(conn, row, deps):
                 brief, _parts = build_brief(gather(conn, iid, old, tail=deps.tail, path_for=deps.path_for,
                                                    git=deps.git), first_msg=bool(d.get("first")))
                 setst(stage[0], brief=brief, brief_len=len(brief))
-            if why := driver.refusal(conn):     # 누른 뒤에 구동기가 깨졌다 — 끄기 앞에서 한 번 더 묻는다(이슈 #20632)
+            if why := driver.refusal(conn, iid):     # 누른 뒤에 구동기가 깨졌다 — 끄기 앞에서 한 번 더 묻는다(이슈 #20632)
                 raise _Fail("stop", why)
             d["moved"] = []
             for _bg, sid in olds:
@@ -1084,10 +1084,10 @@ def preview(conn, iid, *, registry=None, deps=None):
     sec = secretary_ledger.is_secretary(issue)
     opts = secretary.LAUNCH_OPTS if sec else issues.manual_launch_opts(conn, iid, issue, carry=True)
     state = server_state(live)
-    eff = opts.get("effort")                # `-` 는 「effort 기본」 자리 값이다(tracker·coord 와 같이 빈 값으로)
+    model, eff = driver.launch_values(opts.get("model"), opts.get("effort"))     # `-` 는 「effort 기본」 자리 값이다(tracker·coord 와 같이 빈 값으로)
     return 200, {"ok": 1, "n_old": f["n"], "n_new": len(tracker.sessions_for(conn, iid)) + 1,
                  "busy": state == "busy", "state": state, "sec": sec, "cwd": old.get("cwd") or "",
-                 "dirty": len(f["dirty"]), "model": talkacts.label(opts.get("model"), None if eff in ("", "-") else eff),
+                 "dirty": len(f["dirty"]), "model": talkacts.label(model, None if eff in ("", "-") else eff),
                  "parts": [list(p) for p in parts], "len": len(text), "text": text}
 
 

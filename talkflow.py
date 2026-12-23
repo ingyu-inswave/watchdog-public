@@ -9,6 +9,7 @@ import re
 import threading
 import time
 
+import chain_state
 import commits
 import decisions
 import plainchat       # 일반 대화의 첫 글(이슈 #20544)
@@ -603,6 +604,15 @@ def _hm(ms):
     return time.strftime("%H:%M", time.localtime(ms / 1000))
 
 
+def _handoff_place(iid, issue, last):
+    """`[잔여 본문]` 로그 없는 인계 이음매가 가리킬 것(이슈 #20640) — `last` 는 이 이슈의 마지막 인계인가(지금 있는 파일·원장이 그 인계의 것이다).
+    조수는 `ledger`(원장 자리로 가는 링크) 또는 `told`(원장으로 넘겼다는 글), 그 밖은 `file`(HANDOFF.md 가 지금 있다) 또는 `gone`. 파일은
+    읽기 화면(`issues.render_handoff`)과 같은 `chain_state.find_handoff` 로 찾는다 — 링크가 섰는데 화면이 404 인 일이 없게."""
+    if secretary_ledger.is_secretary(issue):
+        return "ledger" if last and secretary_ledger.section(issue["body"]) else "told"
+    return "file" if last and chain_state.find_handoff(iid) else "gone"
+
+
 def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, registry=(), now=None,
           path_for=transcript.path_for, relay=None, compact=False):
     """대화 면 흐름 데이터(설계 6.2~6.4) → `{"items", "threads", "window", "cuts", "relay", "views", "pre", "parked"}`. **아무것도 쓰지 않는다**
@@ -614,7 +624,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     `KeyError`(`window`).
 
     항목(`items`)은 `{"key", "ms", "kind", …}` — `older`(맨 앞, `next`·`first`) · `fold`(창 앞 보관 지난 실들, `threads`) ·
-    `hist`(`ev`) · `attach`(`row`) · `seam`(`th`·`sub`·`text_log`·`cut`·`last_handoff`·`fold`) · `line`(`line`·`sid8`·`fold`) ·
+    `hist`(`ev`) · `attach`(`row`) · `seam`(`th`·`sub`·`text_log`·`cut`·`ho`·`fold`) · `line`(`line`·`sid8`·`fold`) ·
     `bundle`(`lines`·`sid8`·`fold`). 차례는 `_order`. 같은 sid 가 여러 회차 행에 붙었으면 대화는 처음 실 한 번만 그리고
     이음매는 회차마다 선다. 남과 나눈 실은 `?session=` 꼴일 때만 대화를 싣는다(6.3).
     `relay` 는 인계 중 값(`talkview.relay_of`, 없으면 None) — 결과 `relay` 칸에 그대로 싣고, 새 세대 실의 줄은 받은 글 뜻 줄이
@@ -664,6 +674,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     paired = pair({"logs": logs, "events": evs, "chats": chats, "threads": ths, "leases": tracker.leases_of(conn, iid),
                    "decisions": tracker.decisions(conn, iid),
                    "field": field_issue(issue)})
+    round_ends = []                # (차례, 항목) — 실의 줄을 읽은 뒤에 자리를 정한다
     entries, by_mid = [], []           # by_mid — 말풍선이 그려졌을 때만 빠지는 로그 (mid, 항목), 실을 다 돈 뒤 가른다
     me = None                      # 이 콘솔의 사람 — 사람이 쓴 결정 답이 처음 나올 때 한 번 읽는다(이슈 #20260)
     for i, ev in enumerate(evs):
@@ -701,6 +712,8 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         ent = (_order(ms, timeline.RANK[ev["kind"]], -1, i), {"key": keys(_hist_key(ev)), "ms": ms, "kind": "hist", "ev": ev})
         if ev["kind"] == "log" and ev["row"]["id"] in paired["drop_logs"]:
             by_mid.append((paired["log_mid"][ev["row"]["id"]], ent))
+        elif ev["kind"] == "round_end":
+            round_ends.append((i, ent[1]))
         else:
             entries.append(ent)
     sent = {int(f) for c in allc for f in (c.get("fids") or "").split(",") if f.isdecimal()}
@@ -719,6 +732,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     logs_by_id = {lg["id"]: lg for lg in logs}
     last_handoff = next((t for t in reversed(ths) if t["seam"] == "handoff"), None)
     views, cuts, drawn, seams, last_line, shown = {}, {}, set(), [], {}, set()
+    last_ms = {}                   # sid → 그 기록에서 그린 마지막 줄의 때(epoch ms). 보낸 글은 뺀다 — 끝난 세션에도 보낼 수 있다
     forced = None                  # 강제 이어달리기로 뜬 실의 끝난 relay 행(new_bg → detail) — 그런 실이 있을 때 한 번 읽는다
 
     def mine_who(c):
@@ -780,6 +794,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
                         ask_term=bool(nl.get("ask_term")))
                     lines = sessionchat.session_lines(v["rows"], ctx)
                     shown |= ctx.drawn
+                    last_ms[sid] = max((ln.ms for ln in lines if ln.ms is not None and ln.kind != "mine"), default=None)
                     wt = plaindiff.worktree_event(conn, iid, v["rows"], chat=chat) if born and not started else None
                     if wt is not None:
                         started = True
@@ -790,12 +805,14 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
             cuts[t["sid8"]] = cut
         seam = {"key": keys("s:" + t["sid8"]), "ms": t["ms"] or None, "kind": "seam", "th": t, "sub": "",
                 "text_log": logs_by_id.get(paired["seam_text"].get(t["bg"])) if t["bg"] else None, "cut": cut,
-                "last_handoff": t is last_handoff, "fold": fold}
+                "ho": "", "fold": fold}
         if (t.get("lease") or {}).get("kind") == "force":       # 강제 이어달리기(이슈 #20300) — 이음매가 인계문 길이를 읽는다
             if forced is None:
                 forced = {r["d"].get("new_bg"): r["d"] for r in tracker.relay_done_rows(conn, iid) if r["d"].get("new_bg")}
             d = forced.get(t["bg"]) or {}
             seam["force"] = {"len": int(d.get("brief_len") or len(d.get("brief") or "")), "sec": bool(d.get("sec"))}
+        elif t["seam"] == "handoff" and seam["text_log"] is None:
+            seam["ho"] = _handoff_place(iid, issue, t is last_handoff)
         seams.append(seam)
         entries.append((_order(seam["ms"], SEAM_RANK, t["n"], -1), seam))
         for k, ln in enumerate(lines):
@@ -804,6 +821,13 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         got = [ln.ms for ln in lines if ln.ms is not None]
         if got:
             last_line[t["n"]] = max(got)
+
+    # 회차 끝은 그 세션의 마지막 줄 뒤다 — `timeline.round_ends` 의 때는 초까지라 같은 초의 답보다 앞서고, 세션 제공자의 집계는 기록보다 늦을 수 있다
+    for i, it in round_ends:
+        ms = last_ms.get(it["ev"]["row"].get("claude_sid"))
+        if ms is not None and (it["ms"] is None or ms > it["ms"]):
+            it.update(ms=ms, ev=dict(it["ev"], at=time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(ms / 1000))))
+        entries.append((_order(it["ms"], timeline.RANK["round_end"], -1, i), it))
 
     # 기록이 아직 없는 대화(띄우는 중이거나 못 띄웠다) — 글은 행의 본문에서 세운다(계획 D3)
     # 관제소 밖에서 연 대화는 첫 글이 세션 기록에 「터미널에서 친 글」로 이미 있다

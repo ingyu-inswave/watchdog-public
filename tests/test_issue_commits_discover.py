@@ -154,6 +154,40 @@ def test_unmerged_branch_name_prefers_heads_over_tags(repo):
     assert rows[shas["unmerged"]]["branch"] == "i477-live"
 
 
+def _box(r, name="api/0a1b2c3d/feat/one"):
+    """API 구동기 상자에서 가져온 브랜치 하나 — 제목은 상자 안의 모델이 지은 것이다."""
+    _sh(r, "checkout", "-q", "-b", name)
+    sha = _commit(r, "[#477] 상자가 지은 제목", 70)
+    _sh(r, "checkout", "-q", "develop")
+    return sha
+
+
+def test_commits_only_on_a_box_branch_are_not_listed(repo):
+    r, shas = repo
+    sha = _box(r)
+    rows = {x["sha"]: x for x in commits.discover(477)[0]}
+    assert sha not in rows
+    assert shas["unmerged"] in rows, "사람의 브랜치는 그대로 나온다"
+
+
+@pytest.mark.parametrize("into, unmerged, branch", [
+    ("develop", False, ""), ("i477-live", True, "i477-live")])
+def test_box_branch_merged_into_a_normal_branch_is_listed(repo, into, unmerged, branch):
+    r, _shas = repo
+    sha = _box(r)
+    _sh(r, "checkout", "-q", into)
+    _sh(r, "merge", "-q", "--ff-only" if into == "develop" else "--no-ff", "--no-edit", "api/0a1b2c3d/feat/one")
+    _sh(r, "checkout", "-q", "develop")
+    row = {x["sha"]: x for x in commits.discover(477)[0]}[sha]
+    assert (row["unmerged"], row["branch"]) == (unmerged, branch)
+
+
+def test_a_persons_api_branch_is_not_a_box_branch(repo):
+    r, _shas = repo
+    sha = _box(r, "api/login")
+    assert {x["sha"]: x for x in commits.discover(477)[0]}[sha]["branch"] == "api/login"
+
+
 def test_discovered_row_links_back_to_the_console_commit_view(repo):
     """`gh_repo` 는 `gitlog.GH_TO_KEY` 로 되접혀야 `/git/<repo>/<sha>` 가 산다."""
     rows, _n = commits.discover(477)

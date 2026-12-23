@@ -707,6 +707,27 @@ def test_phone_issue_doc_hides_bar_while_typing_and_asks_before_losing_text():
     assert r == [[False, 0, "글을 버리고 목록으로"], ["/issues?q=x"]]
 
 
+def test_phone_bar_comes_back_only_after_the_press_that_took_focus():
+    """이슈 #20635 — 누름이 글 칸 초점을 가져가는 순간 줄이 돌아오면 「보내기」가 52px 올라가 떼는 자리의 click 이 빗나간다. 줄은 그 누름의
+    click 이 지난 뒤(mouseup 다음 할 일)에 돌아온다. 누름 없이 떠난 초점은 바로 돌아온다."""
+    ev = "function ev(k){ (DL[k] || []).concat(WL[k] || []).forEach(function(f){ f({type: k, target: document}); }); }"
+    kb = "document.documentElement.classList.contains('iw-kb')"
+    pre = "(function(){ var Q = [], out = []; setTimeout = function(f){ Q.push(f); return Q.length; }; " + ev + \
+          " function run(){ Q.splice(0).forEach(function(f){ f(); }); } function see(){ out.push(" + kb + "); } "
+    # 누름(mousedown → 초점 빠짐 → mouseup → click)
+    r = _phonedoc("/issues/12/talk", pre + "focus(true); ev('mousedown'); blur(); see(); focus(false); see(); ev('mouseup'); see(); run(); see(); return out; })()",
+                  ss=_PHONE_ORDER)
+    assert r == [True, True, True, False]
+    # 그 누름 끝에 글 칸이 초점을 되찾았으면 줄은 숨은 채다
+    r = _phonedoc("/issues/12/talk", pre + "focus(true); ev('mousedown'); blur(); ev('mouseup');"
+                  " document.activeElement = {matches: function(){ return true; }}; run(); see(); return out; })()", ss=_PHONE_ORDER)
+    assert r == [True]
+    # 끌기로 끝난 누름은 mouseup 이 없다 — dragend 가 대신한다. 누름이 끝난 뒤의 초점 이동은 다시 바로다
+    r = _phonedoc("/issues/12/talk", pre + "focus(true); ev('mousedown'); blur(); ev('dragend'); run(); see(); focus(true); see(); blur(); see(); return out; })()",
+                  ss=_PHONE_ORDER)
+    assert r == [False, True, False]
+
+
 def test_phone_bar_only_on_phone_issue_docs():
     # 폰이 아니면 줄이 없다. 칸 문서(「탭으로」)·표지 문서에도 없다
     assert _phonedoc("/issues/12#info", "APP.length", ss=_PHONE_ORDER, phone=False) == 0

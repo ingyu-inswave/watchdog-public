@@ -502,3 +502,17 @@ def test_kill_data_lists_unread_queue_and_held_rows_inside_the_mid_fingerprint(c
     assert _killdata(again)[2] == "1" and _hash_of(again, "mid") != _hash_of(html, "mid")
 
 
+
+
+@pytest.mark.parametrize("status", ["idle", None])
+def test_driver_note_stands_alone_after_the_turn_end(conn, tmp_path, monkeypatch, status):
+    """끝난 턴 뒤 구동기의 말(이슈 #20637)은 제 줄만 선다. 끝 줄을 더 내지 않고, 내려간 세션에서도 끊긴 턴이 아니다."""
+    iid = sd.issue_with_session(conn)
+    turn = [td.turn_user("발사", "p1", ts=T(0)), td.answer("답이다", ts=T(1)), td.turn_end(ts=T(2), ms=2000)]
+    sd.rows_file(tmp_path, monkeypatch, [*turn, td.driver_note("돌던 명령을 끝냈다", T(5))])
+    html = _frag(conn, iid, status)
+    assert html.count("턴 끝 · ") == 1 and "턴이 끊겼다" not in html
+    assert html.index("답이다") < html.index("턴 끝 · ") < html.index("돌던 명령을 끝냈다")
+    sd.rows_file(tmp_path, monkeypatch, [td.driver_note("돌던 명령을 끝냈다", T(5))])
+    html = _frag(conn, iid, status)
+    assert "돌던 명령을 끝냈다" in html and "턴 끝 · " not in html and "턴이 끊겼다" not in html

@@ -521,7 +521,7 @@ def _telling(iid):
 
 def tell(conn, iid, *, now=None):
     """이슈가 된 지 10초가 지난 대화의 산 세션에 이슈 글을 한 번 넣는다 → 넣었나. 사람이 누른 「이슈로 바꾸기」의 뒷일이다. 산 세션이 없거나
-    못 넣었으면 적지 않는다 — 다음 점검이 다시 보고, 멈춘 세션은 깨울 때 받는다(`wake_note`). 닫힌 이슈에는 넣지 않는다. 그새 팀으로
+    못 넣었으면 적지 않는다(들어갔는지 모르면 적는다 — 두 번 넣지 않게 사람에게 알리고 끝낸다) — 다음 점검이 다시 보고, 멈춘 세션은 깨울 때 받는다(`wake_note`). 닫힌 이슈에는 넣지 않는다. 그새 팀으로
     올렸으면 새 번호로 말한다."""
     import batch        # 함수 안 — 무거운 모듈이고 순환을 피한다
     import peersock
@@ -544,7 +544,8 @@ def tell(conn, iid, *, now=None):
             return False
         promote_mark_told(conn, iid)
     if n == int(iid):
-        line = f"[이슈로 바꿈] 세션 {live['bg']} 에 합격선과 리포트 절차를 알렸다" + (" — 받는 세션의 승인을 기다린다" if held else "")
+        line = f"[이슈로 바꿈] 세션 {live['bg']} 에 합격선과 리포트 절차를 " + (
+            f"보냈지만 {batch.UNSURE_NOTE}" if held == batch.UNSURE else "알렸다" + (" — 받는 세션의 승인을 기다린다" if held else ""))
         tracker.add_log(conn, iid, line)
         if held:
             batch._held_notify(conn, iid, line)
@@ -1345,7 +1346,7 @@ def place(conn, iid, repo):
             raise Refused("시작한 대화의 폴더는 바꿀 수 없다")
         if not _usable(conn, repo):
             raise Refused("그 폴더에서는 지금 세션이 안 뜬다 — 다른 폴더를 고른다")
-        if row["fail_kind"] and (why := driver.refusal(conn)):      # 끄기 앞이다 — 뒤에서 거절하면 그 세션만 잃는다
+        if row["fail_kind"] and (why := driver.refusal(conn, iid)):      # 끄기 앞이다 — 뒤에서 거절하면 그 세션만 잃는다
             raise Refused(f"{why} — 폴더는 그대로다")
         olds = _stop_old(conn, iid, row) if row["fail_kind"] else []
         _retag(conn, iid, row, repo)

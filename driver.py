@@ -7,14 +7,21 @@
 구동기 객체는 `NAME`, `FEATURES`(frozenset — 그 구동기에만 있는 기능 이름)와 아래 메서드(`METHODS`)를 갖는다.
 
 걸리는 시간의 약속: `live`·`session_row`·`owns`·`rows`·`row_names`·`models` 는 이 머신의 파일만 읽고 곧바로 돌아온다(화면이 그릴
-때마다 부른다). `send`·`stop`·`answer` 는 제 시간 제한을 갖는다. 지금 핵심은 이 약속을 코드로 막지 않는다.
+때마다 부른다). `send`·`stop`·`interrupt`·`answer` 는 30초보다 짧은 제 시간 제한을 갖고, 그것을 넘기면 나중에라도 하지 않는다 —
+핵심은 넘긴 부름을 못 한 것으로 적는다(늦게 전한 권한 답은 다시 `pending` 이 된 행과 어긋난다). 핵심은 읽기 2초, 나머지 30초에서
+기다리기를 그만두고 `DriverError` 를 낸다(`_Timed`). 그래서 이 열 메서드는 **부를 때마다 다른 스레드**에서 돈다 — sqlite 연결과
+스레드 지역 값을 부름 사이에 들고 있지 않는다. `start`·`resume` 은 부른 스레드에서 돌고 시한이 없다.
 
 - `start(prompt, seq, *, cwd, model, once, display, effort, skip_perms, perm_mode) -> Started` — 실패는 던지지 않고 `rc != 0` 과
   `out` 으로 말한다. Claude 만 몸통(`dispatch._launch_now`)의 예외를 그대로 올린다 — 지금 부르는 쪽이 그 예외를 읽는다.
   `once=True` 는 한 턴을 돌고 끝나는 발사라 `id8` 이 빈 글이다. 그 밖에 `rc` 0 이면 `id8` 을 반드시 준다.
-- `send(sock, text, *, timeout)` — 못 넣으면 `DriverError`.
+- `send(sock, text, *, timeout)` — 못 넣으면 `DriverError`. 글이 떠났는데 들어갔는지 모르면 `Unsure` 다. 위 약속의 예외다: 멎은
+  세션이 풀리면 그 글이 나중에 들어간다. 그래서 핵심은 `Unsure` 를 받으면 저절로 다시 보내지 않고, 사람에게 모른다고 말한다.
 - `resume(sid, prompt, cwd) -> Resumed`
-- `stop(id8) -> (멈췄나, 글)`
+- `stop(id8) -> (멈췄나, 글)` — 세션을 끝낸다.
+- `interrupt(id8) -> (멈췄나, 글)` — 도는 턴만 끊고 세션은 살려 둔다(글을 이어 받는다). 참이면 돌아온 뒤 도는 턴이 없다(원래 없었어도
+  참) — 행은 `idle` 이고 기록에는 「사람이 끊은 턴」 줄이 선다. 기다리던 권한 요청은 닫는다. 산 세션이 아니거나 못 끊으면 거짓과 까닭이다.
+  Claude 만 다르다: 참은 멈춤 표식을 걸었다는 뜻이고 턴은 다음 도구 앞에서 선다(`sessionctl`).
 - `live(ended=False) -> [행]` — `sessguard.registry_rows` 의 칸에 `state`(`working`·`blocked`·`done`)를 더한다. 이 머신의 파일만
   읽고 네트워크에 나가지 않는다. 못 읽으면 던진다 — 빈 목록이 아니다. `ended=True` 면 끝난 세션도 싣고(`owns` 가 제 것이라고 하는
   것 모두) 그 행의 `pid` 는 0 이다. 끝난 행의 `state` 는 끝난 모양이다(`sessionlist.ended_shape`): `done` 은 턴을 마치고 끝남(쉬는
@@ -46,6 +53,8 @@
   `tool_use_id` 가 같은 `tool_result` 블록을 단 `user` 줄이다 — 결과 줄이 없으면 도는 도구로 보인다.
 - 턴의 끝: `type` 이 `system`, `subtype` 이 `turn_duration`, `durationMs`. 턴마다 마지막에 하나를 쓴다. 없으면 다음 글이 올 때 그 턴이
   「턴이 끊겼다」로 서고 보낸 글이 「답함」이 되지 않는다. 권한 답을 기다리는 동안에는 아직 쓰지 않는다.
+- 턴이 끝난 뒤에 구동기가 하는 말: `type` 이 `system`, `subtype` 이 `transcript.DRIVER_NOTE`, `content` 는 글. 끝 줄을 따로 쓰지 않는다 —
+  화면에 그 줄만 서고 앞 턴의 끝과 답은 그대로다. 턴이 도는 중의 말은 「답」 줄로 적는다.
 - 사람이 끊은 턴: 끝 줄 대신 `origin` 없는 `user` 줄이고 글이 `transcript.INTERRUPT_HEAD` 로 시작한다.
 
 모든 세션 id 는 소문자 UUID 이고 여덟 글자 id 는 `sid[:8]` 이다. API 쪽 id 는 관제소가 짓는다(`new_sid`).
@@ -55,9 +64,13 @@
 
 `tracker` 처럼 아래층 모듈이 이 모듈을 싣으므로 최상위 import 는 표준 라이브러리와 `claude_run` 뿐이다. 나머지는 함수 안에서 싣는다.
 """
+import contextlib
+import contextvars
 import datetime
+import functools
 import os
 import sys
+import threading
 import time
 import uuid
 from collections import namedtuple
@@ -67,7 +80,11 @@ import claude_run
 CLAUDE, API = "claude", "api"
 NAMES = (CLAUDE, API)
 LABELS = {CLAUDE: "Claude", API: "API"}
-METHODS = ("start", "send", "resume", "stop", "live", "session_row", "rows", "answer", "models", "owns", "row_names")
+METHODS = ("start", "send", "resume", "stop", "interrupt", "live", "session_row", "rows", "answer", "models", "owns",
+           "row_names")
+READS = ("live", "session_row", "owns", "rows", "row_names", "models")
+ACTS = ("send", "stop", "interrupt", "answer")
+READ_SEC, ACT_SEC = 2, 30       # 다른 구동기를 기다리는 시한(`_Timed`) — `READS` 와 `ACTS`
 Started = namedtuple("Started", "label rc out id8")
 Resumed = namedtuple("Resumed", "ok out id8 stray")
 Models = namedtuple("Models", "names efforts default")     # default 는 names 가운데 하나
@@ -90,6 +107,10 @@ def say(line):
 
 class DriverError(Exception):
     """구동기가 일을 못 했다. 글이 곧 사유다."""
+
+
+class Unsure(DriverError):
+    """시킨 일이 됐는지 모른다. 됐을 수 있으므로 저절로 다시 하지 않는다."""
 
 
 class Refused(Exception):
@@ -128,6 +149,10 @@ class ClaudeDriver:
         import dispatch
         return dispatch._stop_now(id8)
 
+    def interrupt(self, id8):
+        import sessionctl
+        return sessionctl._interrupt_now(id8)
+
     def live(self, ended=False):
         """등록부의 산 세션. 끝난 세션은 등록부에 없어 `ended` 여도 더 싣지 않는다 — 그 목록은 `dispatch.agents_all` 이 낸다.
         쉬는 세션(`idle`)도 `working` 이다 — CLI 의 `state` 처럼 산 세션을 `done` 으로 적지 않는다."""
@@ -156,6 +181,77 @@ class ClaudeDriver:
 
 
 _CLAUDE = ClaudeDriver()
+
+_INSIDE = threading.local()     # .on — 시한을 재는 스레드 안이다. 구동기가 제 일 도중 다시 물은 것은 바깥 시한이 덮는다
+
+
+class _Timed:
+    """플러그인 구동기를 감싸 `start`·`resume` 밖의 부름에 시한을 둔다. 실린 구동기는 모두 이 꼴로 나간다(`others`·`get`).
+
+    부를 때마다 데몬 스레드 하나를 쓴다. 스레드를 돌려쓰면 막힌 부름 하나가 뒤의 부름을 줄 세우고, `ThreadPoolExecutor` 는 막힌
+    스레드가 있으면 프로세스가 안 끝난다. 시한을 넘긴 스레드는 끊을 길이 없어 남는다. 넘긴 것이 읽기면 그것이 끝날 때까지 읽기가,
+    `ACTS` 면 `ACTS` 가 기다리지 않고 바로 진다 — 남는 스레드가 쌓이지 않는다. 두 갈래는 서로 막지 않는다: `owns`·`live` 는 Claude
+    세션을 다루는 길도 거치므로 막힌 `send` 하나가 세우면 안 되고, 읽기가 막힌 세션도 사람이 멈춰 볼 수 있어야 한다."""
+
+    def __init__(self, obj):
+        self._obj, self._late, self._lock = obj, [], threading.Lock()       # _late — 시한을 넘기고 도는 (메서드, 끝남)
+
+    def __getattr__(self, name):
+        value = getattr(self._obj, name)
+        if name in READS or name in ACTS:
+            return functools.partial(self._call, name, value)
+        return value
+
+    def __eq__(self, other):
+        return self._obj is (other._obj if isinstance(other, _Timed) else other)
+
+    def __hash__(self):
+        return id(self._obj)
+
+    def _call(self, name, fn, /, *args, **kw):
+        if getattr(_INSIDE, "on", False):
+            return fn(*args, **kw)
+        read = name in READS
+        with self._lock:
+            self._late = [x for x in self._late if not x[1].is_set()]
+            stuck = next((m for m, _done in self._late if (m in READS) == read), "")
+        if stuck:
+            raise DriverError(f"{_label(self)}: 앞서 부른 「{stuck}」 이 아직 안 끝나 「{name}」 을 부르지 않았다")
+        got, done, ctx = [], threading.Event(), contextvars.copy_context()
+
+        def run():
+            _INSIDE.on = True
+            try:
+                value = ctx.run(fn, *args, **kw)
+                got.append((list(value) if name == "live" else value, None))     # 늦게 도는 생성기도 시한 안에서 다 읽는다
+            except BaseException as e:  # noqa: BLE001 — 부른 스레드에서 그대로 다시 던진다
+                got.append((None, e))
+            finally:
+                done.set()
+        try:
+            threading.Thread(target=run, name=f"driver-{name}", daemon=True).start()
+        except RuntimeError as e:
+            raise DriverError(f"{_label(self)}: 「{name}」 을 부를 스레드를 못 띄웠다 — {e}") from e
+        limit = READ_SEC if read else ACT_SEC
+        if not done.wait(limit):
+            with self._lock:
+                self._late.append((name, done))
+            late = f"{_label(self)}: 「{name}」 이 {limit}초 안에 안 끝났다"
+            raise DriverError(late) if read else Unsure(f"{late}. 됐는지 모른다")
+        value, err = got[0]
+        if err is not None:
+            raise err
+        return value
+
+
+_TIMED = {}                     # 이름 → 감싼 것. 막힌 부름을 기억해야 해서 부를 때마다 새로 감싸지 않는다
+
+
+def _timed(obj):
+    t = _TIMED.get(obj.NAME)
+    if t is None or t._obj is not obj:
+        t = _TIMED[obj.NAME] = _Timed(obj)
+    return t
 
 
 def check(entries):
@@ -234,7 +330,7 @@ def _raise_recent():
 def others():
     """claude 밖의 실린 구동기 객체들."""
     _ensure()
-    return tuple(_TABLE[n] for n in NAMES if n in _TABLE)
+    return tuple(_timed(_TABLE[n]) for n in NAMES if n in _TABLE)
 
 
 def loaded():
@@ -248,7 +344,7 @@ def get(name):
         return _CLAUDE
     _ensure()
     if name in _TABLE:
-        return _TABLE[name]
+        return _timed(_TABLE[name])
     label = LABELS.get(name)
     if label is None:
         raise Refused(f"구동기 「{name}」 은 모르는 이름이다")
@@ -290,6 +386,24 @@ def name_of(conn, sid):
     return tracker.driver_of_bg(conn, str(sid or "")[:8]) or CLAUDE
 
 
+def _ledger(x, conn=None):
+    """발사 원장이 적은 그 세션의 구동기 이름(플러그인이 빠져도 남는다). 원장에 없거나 Claude 이거나 못 읽으면 빈 글이다."""
+    if not x:
+        return ""
+    try:
+        import tracker
+        if conn is not None:
+            return tracker.driver_of_bg(conn, str(x)[:8])
+        conn = tracker.connect()
+        try:
+            return tracker.driver_of_bg(conn, str(x)[:8])
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        say(f"[driver] 발사 원장을 못 읽어 구동기를 Claude 로 본다 — {e!r}")
+        return ""
+
+
 def missing(name):
     """그 이름의 구동기가 실려 있지 않나 — 못 실은 것도 참이다."""
     try:
@@ -302,16 +416,26 @@ def missing(name):
 # 세션마다 가리는 것은 그 세션의 구동기를 따르고(`can`·`shows`) 설정을 안 본다 — API 로 돌려도 도는 Claude 세션은 그대로다.
 # 관제소 전체에서 가리는 것(계정·한도·Claude 전용 설정 칸)은 설정 「구동기」를 따른다(`uses_claude`).
 
-def can(x, feature):
+def can(x, feature, conn=None):
     """sid·id8 의 세션에 그 기능이 있나 — `swap_model`(뜬 세션의 모델 바꾸기)·`rename`(세션 이름 고치기)·`attach`(터미널에서 붙기).
-    주인을 못 물으면 `DriverError` 다."""
-    return feature in (owner(x) or _CLAUDE).FEATURES
-
-
-def shows(x, feature, fallback):
-    """화면이 쓰는 `can` — 주인을 못 물으면 사유를 남기고 `fallback` 이다."""
+    주인이 없거나 주인을 못 물으면 발사 원장을 본다 — 플러그인이 빠지거나 깨진 API 세션을 Claude 로 보지 않는다. 원장도 모르면
+    못 물은 것은 `DriverError`, 주인이 없는 것은 Claude 다. `conn` 을 주면 원장을 그 연결로 읽는다."""
+    err = None
     try:
-        return can(x, feature)
+        d = owner(x)
+    except DriverError as e:
+        d, err = None, e
+    if d is None and (name := _ledger(x, conn)) not in ("", CLAUDE):
+        return name in _TABLE and feature in _TABLE[name].FEATURES
+    if err is not None:
+        raise err
+    return feature in (d or _CLAUDE).FEATURES
+
+
+def shows(x, feature, fallback, conn=None):
+    """화면이 쓰는 `can` — 답을 못 얻으면 사유를 남기고 `fallback` 이다."""
+    try:
+        return can(x, feature, conn)
     except DriverError as e:
         say(f"[driver] {e} — 「{feature}」 는 {'있는' if fallback else '없는'} 것으로 그린다")
         return fallback
@@ -326,6 +450,21 @@ def uses_claude(conn=None):
     except DriverError:
         return True
     return CLAUDE in enabled(conn)
+
+
+def agents_word(more=""):
+    """세션 목록을 못 읽었거나 거기 없다는 사유에 적을 목록의 이름 — Claude 를 쓰는 관제소는 치던 명령 그대로다."""
+    return f"claude agents{more}" if uses_claude() else "세션 목록"
+
+
+REPLY_HEAD = "driver: "         # 세션이 부른 `issue-*` 의 응답에 덧붙는 줄 — `config.cli_driver` 가 읽는다
+
+
+def reply_line(conn, id8):
+    """그 세션의 구동기를 CLI 에 알리는 응답 한 줄, Claude 세션이거나 세션을 모르면 빈 글. CLI 는 DB 도 플러그인도 못 보는 상자 안에서
+    돌 수 있어 서버가 말한다."""
+    name = name_of(conn, id8) if id8 else CLAUDE
+    return "" if name == CLAUDE else REPLY_HEAD + name
 
 
 ENDED_STATES = ("done", "stopped", "working")     # 끝난 행의 `state` — 뜻은 머리말
@@ -389,6 +528,115 @@ def new_sid():
 
 # ── 고르는 규칙 — 설정 「구동기」 둘(`driver.on`·`driver.default`) ──────────────
 
+REQUIRE_HEADER = "X-Watchdog-Require-Driver"
+_REQUIRED = contextvars.ContextVar("driver_required", default="")
+_MAY_PIN = contextvars.ContextVar("driver_may_pin", default=True)
+
+
+def require(name, *, may_pin=True):
+    """이 요청(스레드) 안의 발사를 그 구동기로만 하게 한다. 빈 값이면 푼다. 콘솔이 요청마다 머리말 `REQUIRE_HEADER` 로 부른다.
+    `may_pin` 이 거짓이면 발사만 묶고 이슈에 표식(`pin`)은 안 단다 — 머리말은 누구나 달 수 있어, 머리 토큰이 맞는 요청만 표식을 단다.
+
+    API 세션의 상자가 보낸 발사 요청이 이 머리말을 달고 온다. 중계가 구동기를 물어본 뒤 콘솔이 띄우기 전에 사람이 설정을 바꾸면 상자
+    안의 글이 상자 밖 세션의 지시문이 되므로, 띄울 구동기를 정하는 자리(`pick`·`for_resume`)가 거절한다. 모르는 이름이면 모두 거절이다."""
+    _REQUIRED.set(name or "")
+    _MAY_PIN.set(bool(may_pin))
+
+
+def required():
+    """지금 요청이 못 박은 구동기 이름, 없으면 빈 글."""
+    return _REQUIRED.get()
+
+
+@contextlib.contextmanager
+def requiring(name):
+    """이 안의 발사를 그 구동기로만 하게 한다. 빈 값이면 요청이 못 박은 것을 그대로 둔다."""
+    token = _REQUIRED.set(name or _REQUIRED.get())
+    try:
+        yield
+    finally:
+        _REQUIRED.reset(token)
+
+
+# 요청이 끝난 뒤의 발사(tick, 다른 스레드, 다른 프로세스)는 이 문맥을 못 받는다. 그래서 상자가 글을 쓴 이슈와 상자가 시킨 발사의 이슈에
+# 표식 `driver:<이름>` 을 달고, 사람이 안 누른 발사가 지나는 문(`launchgate`)이 그 표식을 읽는다. 어떤 까닭으로 맡긴 발사든(자리, 계정
+# 여유, 머지, 날짜, 결정) 표식 하나로 막힌다. 표식은 사람이 Claude 로 띄우거나 Claude 세션을 붙이면 떨어진다(`tracker.add_session`).
+
+def pins():
+    """이 요청이 이슈에 달 표식의 구동기 이름, 안 다는 요청이면 빈 글. 이름은 태그 글에 그대로 붙으므로 아는 것만 받는다."""
+    want = _REQUIRED.get()
+    return want if want in NAMES and _MAY_PIN.get() else ""
+
+
+def pin(conn, iid):
+    """이 요청이 구동기를 못 박았으면(`pins`) 그 이슈에 표식을 단다. 아니면 아무것도 안 한다."""
+    want = pins()
+    if want:
+        import tracker
+        tracker.pin_driver(conn, int(iid), want)
+
+
+def pin_launch(conn, iid):
+    """상자가 시킨 발사의 이슈에 표식을 단다 — Claude 로만 뜨는 이슈(`issue_refusal`)는 뺀다. 그 발사는 요청 안에서 거절되고, 표식까지
+    달면 상자와 상관없는 다음 발사가 막힌다."""
+    want = pins()
+    if want and not issue_refusal(want, conn, iid):
+        pin(conn, iid)
+
+
+def pinned(row):
+    """이슈 행의 표식이 가리키는 구동기 이름, 없으면 빈 글."""
+    import tracker
+    return next((t[len(tracker.DRIVER_TAG_PREFIX):] for t in ((row["tags"] if row else "") or "").split(",")
+                 if t.startswith(tracker.DRIVER_TAG_PREFIX)), "")
+
+
+def pin_refusal(conn, row):
+    """표식이 못 박은 구동기가 지금 고른 것과 달라 스스로 띄우지 않는 까닭, 없으면 빈 글. 구동기를 못 고르는 것은 `refusal` 이 말한다."""
+    want = pinned(row)
+    if not want:
+        return ""
+    try:
+        name = _choose(conn)
+    except (DriverError, Refused):
+        return ""
+    if name == want:
+        return ""
+    return (f"{PIN_HEAD}「{LABELS.get(want, want)}」 로만 스스로 띄운다. 지금 설정은 「{LABELS[name]}」 다 — "
+            "읽어 보고 사람이 띄운다")
+
+
+PIN_HEAD = "상자 안에서 쓴 글이 있어 구동기 "
+
+
+def _required(name):
+    want = _REQUIRED.get()
+    if want and want != name:
+        raise Refused(f"이 요청은 구동기 「{LABELS.get(want, want)}」 로만 띄울 수 있는데 지금은 「{LABELS[name]}」 로 뜬다")
+    return name
+
+
+def issue_refusal(name, conn, iid):
+    """그 구동기로 그 이슈의 세션을 띄우지 않는 까닭, 띄워도 되면 빈 글(이슈 #20637). 조정 이슈, 조정 하위 이슈, 조수 이슈는 Claude 로만
+    띄운다 — 상자 안의 세션은 다른 이슈와 다른 세션에 닿지 못해 조정과 조수의 일을 못 하고, 하위 이슈의 글은 상자 밖의 조정자에게 간다."""
+    if name == CLAUDE or iid is None:
+        return ""
+    import coord
+    import secretary_ledger
+    import tracker
+    own = conn is None
+    if own:
+        conn = tracker.connect()
+    try:
+        row = tracker.get(conn, int(iid))
+        what = ("조정 이슈" if coord.is_coord(row) else "조수 이슈" if row and secretary_ledger.is_any(row) else
+                "조정 하위 이슈" if row and coord.parent_coord(conn, int(iid), row) else "")
+    finally:
+        if own:
+            conn.close()
+    return f"{what} #{int(iid)} 은 구동기 「{LABELS[name]}」 로 띄우지 않는다. 설정 「구동기」 를 {LABELS[CLAUDE]} 로 두고 띄운다" if what else ""
+
+
 def _settings(conn, *keys):
     """설정 값들. `conn` 이 None 이면 여기서 열고 닫는다. 못 읽으면 던진다."""
     import defaults
@@ -414,7 +662,12 @@ def enabled(conn=None):
 def pick(conn=None):
     """새 세션을 띄울 구동기 이름. 고른 것이 실려 있지 않으면 `Refused` — Claude 로 넘기지 않는다.
     `driver.on` 이 claude 면 무엇이 실렸는지 묻지 않는다 — 깨진 구동기 플러그인이 Claude 발사를 막지 않는다.
-    설정을 못 읽으면 실린 것이 claude 하나이고 못 실은 구동기도 없을 때만 claude 이고, 아니면 `Refused` 다."""
+    설정을 못 읽으면 실린 것이 claude 하나이고 못 실은 구동기도 없을 때만 claude 이고, 아니면 `Refused` 다.
+    이 요청이 구동기를 못 박았으면(`require`) 다른 것은 `Refused` 다."""
+    return _required(_choose(conn))
+
+
+def _choose(conn):
     try:
         on, default = _settings(conn, "driver.on", "driver.default")
     except Exception as e:  # noqa: BLE001
@@ -430,13 +683,14 @@ def pick(conn=None):
     return name
 
 
-def refusal(conn=None):
+def refusal(conn=None, iid=None):
     """지금 새 세션을 띄우면 `dispatch.run_claude` 가 낼 구동기의 거절 까닭, 띄울 수 있으면 빈 글 — 쉬는 세션을 멈추고 띄우는 길이
-    멈추기 앞에서 묻는다(뒤에서 거절하면 세션만 잃는다)."""
+    멈추기 앞에서 묻는다(뒤에서 거절하면 세션만 잃는다). 이슈의 세션이면 `iid` 를 준다(`issue_refusal`)."""
     try:
         name = pick(conn)
         if name != CLAUDE:
             fit(name, None, None)       # 모델 목록을 못 물으면 여기서도 거절이다
+            return issue_refusal(name, conn, iid)
     except (DriverError, Refused) as e:
         return str(e)
     return ""
@@ -515,6 +769,23 @@ def _claude_instead(own):
     return value if value in own.names else own.default
 
 
+def chosen(key, value, issue_id=None):
+    """`value`(발사의 `model`·`effort`)가 사람이나 이슈가 고른 값인가 — 설정 기본 `launch.<key>` 와 같으면 아무도 안 고른
+    값이다. 그 이슈의 판에 그 값을 정했으면 같아도 고른 것이다. 못 읽으면 고른 것으로 본다(바꿨다고 말하는 쪽)."""
+    import tracker
+    try:
+        conn = tracker.connect()
+        try:
+            if value != _settings(conn, f"launch.{key}")[0]:
+                return True
+            row = tracker.get(conn, issue_id) if issue_id is not None else None
+            return bool(row) and row.get(f"launch_{key}") == value
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def fit(name, model, effort):
     """그 구동기가 받는 (model, effort). 모르는 모델은 기본 모델로, 모르는 노력은 None 으로 — 부르는 쪽의 값은 Claude 의
     목록에서 골라 온다. 목록을 못 물으면 `Refused` 다. claude 는 **다른 구동기의 값**만 갈아 끼우고(API 로 정해 둔 이슈를
@@ -552,17 +823,9 @@ def for_resume(sid):
     `Refused`, 주인을 못 물으면 `DriverError` 다. 원장(DB)을 못 읽으면 claude 로 본다."""
     d = owner(sid)
     if d is not None:
-        return d.NAME
-    try:
-        import tracker
-        conn = tracker.connect()
-        try:
-            name = tracker.driver_of_bg(conn, str(sid or "")[:8])
-        finally:
-            conn.close()
-    except Exception:  # noqa: BLE001
-        return CLAUDE
-    return get(name).NAME if name else CLAUDE
+        return _required(d.NAME)
+    name = _ledger(sid)
+    return _required(get(name).NAME if name else CLAUDE)
 
 
 def visible(conn):

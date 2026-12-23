@@ -14,6 +14,7 @@ import urllib.parse
 
 import commits
 import config
+import driver
 import gitlog
 import livediff
 import plainchat
@@ -374,7 +375,9 @@ def delete_panel(conn, iid):
                   else "떠 있는 세션은 꺼진다")
     if tracker.commits_for(conn, iid) or tracker.merge_reqs_for(conn, iid):
         points.append(f"고친 코드와 머지는 그대로다. 거기 적힌 번호 #{int(iid)} 로는 이 대화를 다시 못 연다")
-    points.append("Claude 가 따로 남긴 세션 기록 파일은 지우지 않아 검색에는 나올 수 있다")
+    ids = [r["bg_id"] for r in tracker.sessions_for(conn, iid) if r["bg_id"]]
+    who = "세션이" if ids and all(driver.name_of(conn, b) != driver.CLAUDE for b in ids) else "Claude 가"
+    points.append(f"{who} 따로 남긴 세션 기록 파일은 지우지 않아 검색에는 나올 수 있다")
     return 200, _panel(
         "대화 지우기", f"「{ui.esc(row['title'])}」 — 지우면 되돌릴 수 없다.",
         f'<form class="po-df" novalidate><ul class="po-pts">{"".join(f"<li>{p}</li>" for p in points)}</ul><p class="po-err" role="alert" hidden></p>'

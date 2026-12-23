@@ -13,7 +13,7 @@ init(1)·사용자 systemd 로 넘어간 고아였고, 지워진 파일을 서�
 
 1. 주인이 없다 — 부모가 init(1)이나 `systemd`(사용자 매니저, 고아를 받는 서브리퍼)다.
    주인이 거둔 고아의 자손도 함께 거둔다(루프 셸이 띄운 `sleep` 등).
-2. Claude 세션 자체가 아니다 — 세션은 systemd-run 으로 떠서 부모가 `systemd` 다. 머지 큐가
+2. 세션 자체가 아니다(`KEEP_COMMS`) — 세션은 systemd-run 으로 떠서 부모가 `systemd` 다. 머지 큐가
    세션이 아직 도는 워크트리를 지우는 일이 있어(머지 큐가 워크트리를 지운다), 이 조건이
    없으면 살아 있는 세션을 죽인다.
 3. 명령줄이 가리키는 **바깥 디렉터리**가 없다 — `watchdog serve` 가 띄운
@@ -40,8 +40,8 @@ DELETED = " (deleted)"
 WORKTREE_SEGMENTS = ("/.worktrees/", "/worktrees/")
 # 고아를 받는 부모 — init 과 사용자 systemd(서브리퍼). 이 둘 밑이면 주인이 없다.
 REAPER_COMMS = ("systemd", "init")
-# 거두지 않는 프로세스 이름 — 살아 있는 세션.
-KEEP_COMMS = ("claude",)
+# 거두지 않는 프로세스 이름 — 살아 있는 세션. 뒤의 둘은 `api` 구동기(`plugins/apirun`)의 상자와 그 안의 에이전트다.
+KEEP_COMMS = ("claude", "bwrap", "opencode")
 # 바깥 디렉터리로 치지 않는 자리 — 인터프리터·라이브러리 자리는 쓸모의 증거가 아니다.
 SYSTEM_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/lib", "/etc/", "/opt/", "/proc/",
                    "/sys/", "/dev/", "/snap/", "/var/lib/")
@@ -206,7 +206,7 @@ def classify(procs):
         if p["pid"] in verdict:
             return verdict[p["pid"]]
         if p["comm"] in KEEP_COMMS:
-            r = "Claude 세션이다"
+            r = "Claude 세션이다" if p["comm"] == "claude" else "API 구동기의 세션이다"
         elif (outside := _outside_dirs(p["argv"])) and not runs_worktree_code(p):
             r = f"바깥 디렉터리를 쓴다({outside[0]})"
         elif outside and p["worktree"] in with_session:

@@ -35,7 +35,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import PREFLIGHT_ADVICE, SRC_MID_HELP, cli_request, cli_token, split_src_mid  # noqa: E402
+from config import PREFLIGHT_ADVICE, SRC_MID_HELP, cli_link, cli_request, cli_token, split_src_mid  # noqa: E402
 
 USAGE = ("usage: issue-launch <이슈번호> [--model opus] [--effort high] [--force] "
          "[--no-skip-perms] [--no-notify] [--dry-run] " + SRC_MID_HELP)
@@ -145,6 +145,7 @@ def launch(iid, fields, force, src, err=None, src_mid=""):
     프리플라이트는 발사 앞이다)."""
     err = err or sys.stderr
     base = src[1].rstrip("/")
+    link = cli_link(base)
     first = dict(fields, pf_force="1") if force else fields
     try:
         status, body = post(iid, first, src, src_mid)
@@ -159,10 +160,10 @@ def launch(iid, fields, force, src, err=None, src_mid=""):
         return 1
     except Exception as e:  # noqa: BLE001 — 보낸 뒤 끊김: 서버가 무엇을 했는지 모른다
         print(f"응답을 못 받았다({e.__class__.__name__}: {e}) — 세션이 떴을 수 있다, 다시 보내지 말고 "
-              f"{base}/issues/{iid} 에서 확인해라", file=err)
+              f"{link}/issues/{iid} 에서 확인해라", file=err)
         return 1
     if status in (301, 302, 303):
-        print(f"launched #{iid} {base}/issues/{iid}")
+        print(f"launched #{iid} {link}/issues/{iid}")
         return 0
     if status == 200:
         print(f"안 떴다 — 발사 전 확인에 멈췄다: {page_reason(body)}", file=err)
@@ -171,7 +172,7 @@ def launch(iid, fields, force, src, err=None, src_mid=""):
     reason = page_reason(body) or body.strip()[:300]
     if status == 500:
         print(f"발사를 확정하지 못했다(500): {reason} — 세션이 떴을 수 있다, 다시 보내지 말고 "
-              f"{base}/issues/{iid} 에서 확인해라", file=err)
+              f"{link}/issues/{iid} 에서 확인해라", file=err)
     else:
         print(f"발사하지 못했다({status}): {reason}", file=err)
     return 1

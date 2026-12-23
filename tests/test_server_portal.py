@@ -1,4 +1,4 @@
-"""포털 여덟 화면과 팀 설정(이슈 #2294 판 B 작업 6, 3.8·3.9).
+"""포털 아홉 화면과 팀 설정(이슈 #2294 판 B 작업 6, 3.8·3.9).
 
 화면마다 GET 200 과 폼 POST, CSRF 없는 POST 403, 쓰기마다 일지 한 행(토큰은 0), 사람 목록에 씨앗 행이 안 보이는지,
 `team.version_lag` 의 0~20 밖 값 거절, 가짜 GitHub 로그인으로 들어가는 길을 루프백 빈 포트의 서버에 대고 잰다.
@@ -86,7 +86,7 @@ def run():
     r.close()
 
 
-SCREENS = ("/", "/asks", "/repos", "/projects", "/settings", "/people", "/install", "/token", "/share")
+SCREENS = ("/", "/asks", "/repos", "/projects", "/settings", "/people", "/install", "/app", "/token", "/share")
 
 
 @pytest.mark.parametrize("path", SCREENS)
@@ -96,8 +96,8 @@ def test_each_screen_renders_for_a_logged_in_person(run, path):
     assert r.getheader("Content-Type").startswith("text/html")
     assert r.getheader("Cache-Control") == "no-store"
     assert "alice" in text and "로그아웃" in text
-    for p in ("/asks", "/repos", "/projects", "/settings", "/people", "/install", "/token", "/share"):
-        assert f'href="{p}"' in text                      # 머리의 여덟 화면
+    for p in ("/asks", "/repos", "/projects", "/settings", "/people", "/install", "/app", "/token", "/share"):
+        assert f'href="{p}"' in text                      # 머리의 아홉 화면
 
 
 def test_portal_responses_refuse_framing(run):
@@ -139,6 +139,8 @@ POSTS = (
     ("/people/delete", {"id": "3"}),
     ("/asks/new", {"op_id": "op-1"}),
     ("/install/new", {"label": "타워"}),
+    ("/app/link", {"label": "외주"}),
+    ("/app/link/off", {"id": "1"}),
     ("/token/new", {"label": "타워"}),
     ("/token/revoke", {"id": "1"}),
     ("/share/add", {"key": "ab" * 16, "path": "", "name": "표", "to": "team", "days": "7"}),
@@ -158,7 +160,7 @@ def test_post_without_csrf_is_403_and_writes_nothing(run, path, form):
     code, _, _ = run.anon().post(path, {**form, "token": me.csrf}, csrf=False)   # 쿠키 없는 같은 값
     assert code == 403
     assert len(run.journal()) == before
-    for table in ("conn_token", "relay_share"):
+    for table in ("conn_token", "relay_share", "app_link"):
         assert run.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
 
 
@@ -849,7 +851,7 @@ def test_login_round_trip_keeps_root_and_admin_home_apart(run):
 # ── 관리자만(이슈 #20049) ─────────────────────────────────────────────
 
 ADMIN_SCREENS = ("/repos", "/projects", "/settings", "/people")
-ADMIN_POSTS = tuple((p, f) for p, f in POSTS if not p.startswith(("/asks", "/install", "/token", "/share", "/logout"))) + (
+ADMIN_POSTS = tuple((p, f) for p, f in POSTS if not p.startswith(("/asks", "/install", "/app", "/token", "/share", "/logout"))) + (
     ("/people/admin", {"id": "4", "on": "1"}),)                 # 4 = bob — 팀원이 스스로를 올리는 길
 
 
@@ -872,12 +874,12 @@ def test_member_sees_only_the_open_screens(run):
     bob = run.login(run.bob)
     for path in ("/", "/?admin=1", "/token"):
         code, _, text = bob.get(path)
-        assert code == 200 and all(f'href="{p}"' in text for p in ("/asks", "/install", "/token", "/share")), path
+        assert code == 200 and all(f'href="{p}"' in text for p in ("/asks", "/install", "/app", "/token", "/share")), path
         for p in ADMIN_SCREENS:
             assert f'href="{p}"' not in text, (path, p)
     assert "관리자(alice)" in bob.get("/")[2]
     alice = run.login(run.alice).get("/")[2]
-    assert all(f'href="{p}"' in alice for p in ADMIN_SCREENS + ("/install", "/token", "/share")) and "관리자가 없어" not in alice
+    assert all(f'href="{p}"' in alice for p in ADMIN_SCREENS + ("/install", "/app", "/token", "/share")) and "관리자가 없어" not in alice
 
 
 @pytest.mark.parametrize("path", ADMIN_SCREENS)

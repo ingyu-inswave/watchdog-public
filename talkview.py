@@ -72,6 +72,9 @@ FOLD_TEXT = "{span}회차 · 보관 기간이 지나 대화가 없다 · {n}개"
 EXPIRED_TAIL = "이 회차 대화는 보관 기간이 지나 없다"
 HANDOFF_VIEW = "HANDOFF 보기"
 HANDOFF_GONE = "인계문은 그 워크트리에 있었다 — 지금 찾을 수 없다"
+# 조수는 HANDOFF.md 를 쓰지 않고 자기 이슈 본문의 원장으로 넘긴다(이슈 #20640)
+LEDGER_VIEW = f"{secretary_ledger.NAME} 원장 보기"
+LEDGER_TOLD = f"{secretary_ledger.NAME} 원장으로 넘겼다"
 # 강제 이어달리기 이음매(이슈 #20300 판단 10) — 「n회차 · 강제 이어달리기 · HH:MM 시작」과 인계문 펼치기(전문은 펼 때 JS 가 받는다)
 FORCE_ORIGIN = "강제 이어달리기 · {hm} 시작"
 FORCE_BRIEF = "인계문 {n}자 보기"
@@ -462,9 +465,13 @@ def _seam(iid, it, key, items):
     elif log:
         extra = (f'<details class="ho" data-k="{ui.esc(key)}:ho"><summary>{ui.icon("article")}{HANDOFF_VIEW}</summary>'
                  f'<div class="full">{textlinks.esc(log.get("text") or "")}</div></details>')
-    elif seam == "handoff" and it.get("last_handoff"):
+    elif it.get("ho") == "ledger":
+        body += " · " + _a(f"/issues/{int(iid)}#{secretary_ledger.ANCHOR}", LEDGER_VIEW)
+    elif it.get("ho") == "told":
+        body += f' · <span class="gone">{LEDGER_TOLD}</span>'
+    elif it.get("ho") == "file":
         body += " · " + _a(f"/issues/{int(iid)}/handoff", HANDOFF_VIEW)
-    elif seam == "handoff":
+    elif it.get("ho") == "gone":
         body += f' · <span class="gone">{HANDOFF_GONE}</span>'
     return _keyed(key, "div", "seam", f'<div class="in"><span class="t">{body}</span></div>{extra}'
                   + _seam_tail(it, sid8), attrs)
@@ -820,9 +827,9 @@ def frelay_now_html(fr):
             f'<span class="d"><span class="txt">{ui.esc(text)}</span></span>{acts}</div>')
 
 
-def _swap_ok(sid):
+def _swap_ok(conn, sid):
     """받는 세션의 모델을 뜬 채 바꿀 수 있나 — 받는 세션이 없으면(다음 회차 값) 참이고, 주인을 못 물으면 메뉴를 안 세운다."""
-    return not sid or driver.shows(sid, "swap_model", False)
+    return not sid or driver.shows(sid, "swap_model", False, conn)
 
 
 def _noswap_attr(swap_ok):
@@ -896,7 +903,7 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
         owait = sessionchat._owait_html(conn, view.get("pairs") or [], recv, view.get("reg_rows"), now)
         head = sessionchat.render_head("", owait, keys)
         mid = _keyed(keys("mid"), "div", "sc-mid", fr_html)
-        sub = sessionchat.render_sub(keys, line=sessionchat.statusline_line(recv, nl["kind"] != "gone", handle=_swap_ok(recv), claude=claude))
+        sub = sessionchat.render_sub(keys, line=sessionchat.statusline_line(recv, nl["kind"] != "gone", handle=_swap_ok(conn, recv), claude=claude))
         kind = _fr_block(frelay)
     else:
         nl = dict(view["nl"])
@@ -909,13 +916,13 @@ def render_dock_pieces(conn, view, *, iid, threads, recv, lock, relay, now, keys
         mid = sessionchat.render_mid(
             conn, nl, prow=view.get("prow"), now=now, keys=keys,
             killdata=sessionchat.kill_data(view.get("rows") or [], view.get("chats") or [], nl,
-                                           sessionctl.has_gate(recv)),
+                                           sessionctl.stoppable(conn, recv)),
             late=view.get("late"), extra=fr_html)
         on = nl["kind"] != "gone"
         # 쉬는 일반 대화는 「세션이 끝났다」고 하지 않는다 — 꺼진 세션의 값 줄은 비운다(판단 12). 값 파일이 없다는 말도 안 한다.
         # 터미널에 켜져 있는 세션도 값 파일이 없다는 말을 안 한다 — 그 세션의 값 파일은 그 터미널 설정이 쓰는 것이라 없어도 이상이 아니다
         sub = (sessionchat.render_sub(keys) if (nl.get("rest") and not on) or ((nl.get("rest") or (plain and nl.get("term"))) and sessionchat._statusline_mtime(recv) is None) else
-               sessionchat.render_sub(keys, line=sessionchat.statusline_line(recv, on, handle=_swap_ok(recv), claude=claude)))
+               sessionchat.render_sub(keys, line=sessionchat.statusline_line(recv, on, handle=_swap_ok(conn, recv), claude=claude)))
         kind = nl["kind"]
     who = _who_piece(None if plain and len(threads or []) < 2 else th, keys)
     sheet = _keyed(keys("sheet"), "div", "sc-sheetx", _sheet(view, threads, recv))
@@ -1165,7 +1172,10 @@ def flow_stamp(conn, iid, *, sid, frm, before, session, registry, agents, memo, 
              # 맨 끝에 둔다 — 창 모드 `steady` 가 앞 칸을 번호로 집는다
              limitcase.files_key() if _limit_shown(files, paths) else None,
              # 찾아 둔 커밋 — 대화가 커밋하면 배경 훑기(`commits.rescan`, 이슈 #20544)가 턴 중에도 채운다. 커밋 줄이 그때 선다
-             tuple(r["sha"] for r in commits.remembered(iid)))
+             tuple(r["sha"] for r in commits.remembered(iid)),
+             # 회차마다 세션 목록이 뭐라 하나 — 끈 직후에는 목록 캐시가 비어(모름) 「n회차 끝남」이 못 서고(`timeline.round_ends`), 채워지면
+             # 선다. 모름과 없음을 가르지 않으면 도장이 그대로라 그 줄이 새로 열 때까지 안 선다
+             None if agents is None else [str((agents.get(t["bg"]) or {}).get("state") or "") for t in ths if t["bg"]])
     if is_plain(tracker.get(conn, iid)):           # 이슈 없는 대화 — 못 띄움·여유 기다림·거둠(이슈 #20544)
         parts += (_card_stamp(conn, iid, memo),)
     if compact:
@@ -1358,7 +1368,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
     # 사람 터미널에 켜져 있는 세션(이슈 #20544) — 메뉴에 끄는 줄이 없다. 저장 옵션이 있어도 모델을 바꾸려면 꺼야 하니 없는 것으로 친다
     term = sessguard.in_terminal((view or {}).get("mine_reg"))
     # 뜬 채 모델을 못 바꾸는 구동기의 세션(이슈 #20632) — 모델 칸은 값만이고 `data-noswap` 을 `web/talkdriver.js` 가 읽는다
-    swap_ok = _swap_ok(recv)
+    swap_ok = _swap_ok(conn, recv)
     has_opts = "" if not recv or not swap_ok else "1" if opts is not None and not term else "0"
     mlabel = talkacts.ro(talkacts.label(opts["model"] or "", opts["effort"] or "")) if opts and opts["model"] else ""
     relaunch = (talkacts.relaunch_kind(conn, iid, tracker.get(conn, iid), registry=registry,

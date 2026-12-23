@@ -112,8 +112,9 @@ _CARD = {cid: (title, lead) for cid, title, lead in CARDS}
 
 
 def card_lead(cid):
-    """폼 밖 카드의 머리 글(`CARDS`) — HTML 로 escape 한 글."""
-    return ui.esc(_CARD[cid][1])
+    """폼 밖 카드의 머리 글(`CARDS`) — HTML 로 escape 한 글. Claude 를 끈 관제소에서는 「Claude 세션」 이 「세션」 이다."""
+    lead = _CARD[cid][1]
+    return ui.esc(lead if driver.uses_claude() else lead.replace("Claude 세션", "세션"))
 
 
 def _jumps(*cids):
@@ -706,6 +707,7 @@ def _app_card(token):
     try:
         import app_view                                         # 함수 안 — 설정 화면을 열 때만 싣는다
         import applink
+        import teamapi
         import tracker
         conn = tracker.connect()
         try:
@@ -713,7 +715,7 @@ def _app_card(token):
         finally:
             conn.close()
         return _mark_card(app_view.settings_card(token, phones, head_tail=LIVE_TAG + HEAD_N,
-                                                 join=applink.join_info(), own=applink.own_push()), "sec-app")
+                                                 join=applink.join_info(), own=applink.own_push(), team=teamapi.url()), "sec-app")
     except Exception as e:  # noqa: BLE001
         return ('<div class="card" id="sec-app"><div class="card-head"><span class="card-title">폰 앱</span></div>'
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')

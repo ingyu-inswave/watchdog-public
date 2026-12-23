@@ -9,7 +9,7 @@
 리포트만 판 C 의 200,000 에서 2,000,000 으로 올렸다(다섯 사람이 모든 리포트를 팀 이슈에 올려도 35년, 판 B 3.5).
 
 맨 위에서는 표준 라이브러리만 싣는다 — 서버(`server/`)와 콘솔이 함께 싣기 때문이다. 합류(판 C 작업 1)가 더한 함수는
-받은 연결에 날 SQL 로만 묻고, `reserve` 만 함수 안에서 `tracker` 를 싣는다(서버는 `reserve` 를 부르지 않는다).
+받은 연결에 날 SQL 로만 묻고, `reserve` 와 `issue_start` 만 함수 안에서 `tracker` 와 `sitecfg` 를 싣는다(서버는 둘을 부르지 않는다).
 """
 import json
 
@@ -95,13 +95,30 @@ def personal_first(table):
     return CEILINGS[table] + 1
 
 
+def issue_start():
+    """이 콘솔의 새 이슈가 시작할 번호 — 사이트 설정 `[instance] issue_start`, 없으면 `personal_first("issue")`(이슈 #20637).
+
+    한 사람이 관제소를 여러 벌 쓸 때 이슈 번호만 보고 어느 벌의 것인지 가리려고 벌린다. 개인 번호대보다 작으면 서버
+    번호대와 겹치므로 ValueError 다. `personal_first` 는 개인 번호대의 경계라 이 값을 따르지 않는다."""
+    import sitecfg  # 서버는 부르지 않는다 — 함수 안에서만 싣는다
+    first = personal_first("issue")
+    v = sitecfg.get("instance.issue_start")
+    if v is None:
+        return first
+    if isinstance(v, bool) or not isinstance(v, int) or v < first:
+        raise ValueError(f"site.toml 의 [instance] issue_start 는 {first} 이상의 정수여야 한다({first - 1} 까지는 팀 서버의 번호다)"
+                         f" — {sitecfg.site_path()}: {v!r}")
+    return v
+
+
 def reserve(conn, *, commit=True):
-    """일곱 표의 다음 번호를 각 상한 + 1 로 올린다(`tracker.bump_next_id` — 내려가지 않으니 두 번 불러도 같다).
+    """일곱 표의 다음 번호를 각 상한 + 1 로, 이슈는 `issue_start()` 로 올린다(`tracker.bump_next_id` — 내려가지 않으니 두 번 불러도 같다).
     한 번에 커밋한다(`commit=False` 면 호출자가). 표마다 다음 번호를 돌려준다. 합류 전에 반드시 부른다 — 이 뒤로 이
     콘솔이 만드는 행은 서버 번호대 위에 선다."""
     import tracker  # 서버는 부르지 않는다 — 함수 안에서만 싣는다
-    for table in TABLES:
-        tracker.bump_next_id(conn, table, personal_first(table), commit=False)
+    firsts = {t: personal_first(t) for t in TABLES} | {"issue": issue_start()}  # 틀린 설정은 쓰기 전에 거절한다
+    for table, first in firsts.items():
+        tracker.bump_next_id(conn, table, first, commit=False)
     if commit:
         conn.commit()
     return {t: _next_number(conn, t) for t in TABLES}

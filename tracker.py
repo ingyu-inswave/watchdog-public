@@ -173,6 +173,9 @@ ASKER_HAND_LINE = "[내 목록으로] 사람이 손으로 띄웠다"
 # (`issues._mark_doing`). 자식은 물려받지 않는다(`issues._strip_wait`). `_auto_launch` 를 지나면서도 사람 손이 방아쇠라
 # 이 표식을 안 보는 길은 둘이다 — 결정 답 재개(`by="answer"`)와 코드 코멘트 발사(`by="hand"`).
 NO_LAUNCH_TAG = "hold:no-launch"
+# 스스로 띄울 때의 구동기를 못 박는 표식(이슈 #20637) — `driver:api` 면 API 세션의 상자가 글을 쓴 이슈다. 사람이 안 누른 발사는 그 구동기로만
+# 뜬다(`driver.pin_refusal` 을 `launchgate` 가 묻는다). 자식 판도 물려받는다 — 상자의 글이 그 판의 지시문에 든다.
+DRIVER_TAG_PREFIX = "driver:"
 # 위임 처분 「등록만」으로 만든 이슈의 표식(이슈 #1963, 설계 6.3) — `NO_LAUNCH_TAG` 와 함께 붙고 다음 위임 처분 요약
 # 뒤에 풀린다. 이름의 정본은 `disposition.HOLD_TAG` 이고 값은 여기 하나다 — `triage_chip` 이 이 글자를 보는데
 # tracker 는 disposition 을 import 할 수 없다(disposition 이 tracker 를 읽는다).
@@ -1019,7 +1022,8 @@ CREATE TABLE IF NOT EXISTS perm_ask (
 -- seen_at(이슈 #20020) — 이 요청을 기다리는 훅이 마지막으로 물은 시각(맥박, 권한 요청만). 아직 안 물었으면 NULL 이고 created_at 으로 읽는다.
 -- late_why(이슈 #20020) — 사람 답(allow·deny)이 닿기 전에 요청이 끝난 까닭(`permask.CLOSE_REASONS` 의 글). 비었으면 늦지 않았다.
 -- session_ctl: 세션 대화 패널의 멈춤·끄기 요청 기록(이슈 #2112 설계 5.7, `sessionctl`). kind stop|kill, state
---   asked → cleared(풀림 1, 사람 행동 라우트) | cancelled(멈춤 취소) | failed(끄기 요청이 안 닿음). 문이 지운 풀림 2 와
+--   asked → cleared(풀림 1, 사람 행동 라우트) | cancelled(멈춤 취소) | failed(끄기 요청이 안 닿음) | done(stop 만 — 다른
+--   구동기가 그 자리에서 턴을 끊었다, 이슈 #20637). 문이 지운 풀림 2 와
 --   세션 끝은 행을 안 고친다 — 멈춤이 걸려 있는지의 정본은 표식 파일이다. turn_prompt_id 는 그때 열린 턴의 key(없으면
 --   빈 값), detail 은 kill 이면 {"pid", "unread"} JSON. 시각은 `_now()` 꼴(로컬).
 --   kind relay(이슈 #20300 새 세션으로 넘어가기)는 이슈 단위 행이다 — sid '', state asked → stopping → killing → launching →
@@ -2489,6 +2493,7 @@ def create(conn, title, *, body="", state="open", prio="normal", tags="",
             created, team_plan, new_id = False, None, None
         elif conn.execute("SELECT 1 FROM issue WHERE id=?", (new_id,)).fetchone() is not None:
             cols = None      # 받기가 그 서버 행을 먼저 넣었다 — 다시 넣지 않고 아래 넣기로 맞춘다
+            conn.execute("UPDATE issue SET tags=? WHERE id=?", (norm_tags(tags), new_id))      # 서버가 모르는 구동기 표식까지
         else:
             cols, vals = "id," + cols, (new_id,) + vals
     try:
@@ -3373,6 +3378,30 @@ def claim_issue_tag(conn, iid, tag, *, commit=True):
     return cur.rowcount > 0
 
 
+def split_driver_tag(tags):
+    """태그 글 → (팀이 함께 쓰는 태그, 구동기 표식). 표식은 이 관제소의 상자가 글을 쓴 이슈라는 뜻이라 팀 서버와 주고받지 않는다 — 가면
+    Claude 만 쓰는 동료의 관제소에서 그 이슈의 자동 발사가 선다. 보내는 자리와 받는 자리(`teamapply.apply_issue_row`)가 이것을 지난다."""
+    parts = norm_tags(tags).split(",")
+    mine = [t for t in parts if t.startswith(DRIVER_TAG_PREFIX)]
+    return ",".join(t for t in parts if t not in mine), ",".join(mine)
+
+
+def pin_driver(conn, iid, name):
+    """표식 `driver:<이름>` 을 단다(이슈 #20637). `add_issue_tag` 와 달리 닫힌 이슈에도 단다 — 닫힌 뒤 쓴 글도 다시 열리면 다음 회차의
+    지시문이 된다."""
+    tag = DRIVER_TAG_PREFIX + name
+    conn.execute("UPDATE issue SET tags = CASE WHEN COALESCE(tags,'') = '' THEN ? ELSE tags || ',' || ? END"
+                 " WHERE id = ? AND instr(',' || COALESCE(tags,'') || ',', ',' || ? || ',') = 0", (tag, tag, iid, tag))
+    conn.commit()
+
+
+def unpin_driver(conn, iid, *, commit=True):
+    """구동기 표식을 뗀다 — 뗐으면 True. 사람이 그 이슈를 다른 구동기로 띄웠다."""
+    row = conn.execute("SELECT tags FROM issue WHERE id=?", (iid,)).fetchone()
+    return any([claim_issue_tag(conn, iid, t, commit=commit) for t in ((row["tags"] if row else "") or "").split(",")
+                if t.startswith(DRIVER_TAG_PREFIX)])
+
+
 def rename_issue_tag(conn, old, new):
     """모든 이슈(닫힌 것 포함)에서 태그 `old` 를 `new` 로 바꾼다 — 바꾼 행 수(이슈 #939 이름 바꾸기).
 
@@ -4055,7 +4084,7 @@ _QUEUE_ORDER = (" ORDER BY CASE prio WHEN 'high' THEN 0 WHEN 'normal' THEN 1"
                 " ELSE 2 END, (due IS NULL) ASC, due ASC, created ASC, id ASC")
 
 
-def launch_queue(conn, limit=2, as_claude=None):
+def launch_queue(conn, limit=2, as_claude=None, pinned=None):
     """자동 발사 후보. 칩이 🟢 인 것을 `_QUEUE_ORDER`(우선순위 → 기한 → 오래된 것)
     순으로 limit 건. `limit=None` 이면 상한 없이 전부다(이슈 #914 — 대기열 순번을
     세는 `issues.launch_ready_now` 용).
@@ -4066,7 +4095,10 @@ def launch_queue(conn, limit=2, as_claude=None):
     같은 것**이 이 설계의 요점이다.
 
     `as_claude` 에 번호를 주면 그 이슈 하나만, 담당이 클로드라고 치고 같은 조건으로
-    거른다(이슈 #20621 — 담당을 고르기 전에 「뜨나」를 묻는다). 아무것도 쓰지 않는다."""
+    거른다(이슈 #20621 — 담당을 고르기 전에 「뜨나」를 묻는다). 아무것도 쓰지 않는다.
+
+    구동기 표식(`driver.pin_refusal`, 이슈 #20637)에 막힌 것은 빼고, 목록 `pinned` 를 주면 거기에 (행, 까닭)으로 담는다 — 고른 뒤 막히면
+    tick 마다 선점했다 되돌린다."""
     # 보관분은 이 큐에 안 든다(이슈 #712). **여기가 유일한 자리는 아니다** —
     # 저장소에서 `issues._auto_launch` 를 부르는 자리는 열셋이다(호출문 기준).
     # 자리마다 자동 발사 문(`launchgate.block`, 이슈 #20018)에 댈 길 `by` 가 다르다. 문이 길마다 무엇을
@@ -4149,6 +4181,12 @@ def launch_queue(conn, limit=2, as_claude=None):
             continue
         if not team_auto_here(conn, row["id"]):
             continue           # 다른 PC 가 띄울 팀 이슈(이슈 #20524) — 거른 행이 `limit` 도 순번도 먹지 않는다
+        if DRIVER_TAG_PREFIX in (row["tags"] or ""):
+            import driver      # 함수 안 — driver 가 이 모듈을 부른다
+            if why := driver.pin_refusal(conn, row):
+                if pinned is not None:
+                    pinned.append((dict(row), why))
+                continue
         out.append(row)
         if limit is not None and len(out) >= int(limit):
             break
@@ -7105,6 +7143,8 @@ def add_session(conn, iid, tmux, claude_sid="", bg_id="", auto_next=0,
          1 if notify else 0, "" if perm_mode == "-" else (perm_mode or ""),
          origin, who, "", launch_by or "", driver_of_bg(conn, bg_id)))
     _event(conn, "auto_launch" if auto else "launch", iid, bg_id or "", tmux)
+    if origin == "launch" and (not auto or launch_by == "hand") and not driver_of_bg(conn, bg_id):
+        unpin_driver(conn, iid, commit=False)       # 사람이 Claude 로 띄웠다 — 상자의 글을 넘기기로 한 것이다(이슈 #20637)
     conn.commit()
     return cur.lastrowid
 
@@ -7178,6 +7218,8 @@ def attach_session(conn, iid, bg_id, meta, origin="attach"):
             raise           # 그 쌍이 없다 = 다른 제약이다. 삼키면 안 된다
         return int(row["id"])
     _event(conn, "attach", int(iid), bg_id, origin)
+    if origin == "attach" and not driver_of_bg(conn, bg_id):
+        unpin_driver(conn, int(iid), commit=False)
     conn.commit()
     return cur.lastrowid
 

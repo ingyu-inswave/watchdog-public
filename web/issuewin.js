@@ -868,6 +868,8 @@
     relabel(f.iid, b.n > 0);
     D.addEventListener('focusin', function(e){ typing(e.target); });
     D.addEventListener('focusout', function(e){ typing(e.relatedTarget); });
+    W.addEventListener('mousedown', function(){ S.held = true; }, true);
+    ['mouseup', 'dragend'].forEach(function(k){ W.addEventListener(k, letGo, true); });      /* 끌기로 끝난 누름은 mouseup 이 없다 */
   }
   /* 넘김 줄로 넘어온 문서의 머리 뒤로 단추 — 이름은 목록이 적어 둔 화면 이름(`wd.stage.names`, 접두 뗀 앱 주소 열쇠), 없으면 「목록」 */
   function relabel(iid, inOrder){
@@ -884,7 +886,13 @@
       a.setAttribute('href', S.bar.list);
     });
   }
-  function typing(el){ if (el && el.matches && el.matches(TYPE_Q)) root().classList.add('iw-kb'); else root().classList.remove('iw-kb'); }
+  /* 누름이 초점을 가져가는 동안(mousedown ~ click)은 줄을 돌려놓지 않는다 — 그 자리에서 돌아오면 대화 면 「보내기」가 줄 높이만큼 올라가 떼는
+     자리의 click 이 빗나간다(이슈 #20635). 터치도 손을 뗀 뒤 mousedown·mouseup·click 이 한 할 일로 오니 mouseup 다음 할 일에 다시 잰다 */
+  function typing(el){
+    if (el && el.matches && el.matches(TYPE_Q)) root().classList.add('iw-kb');
+    else if (!S.held) root().classList.remove('iw-kb');
+  }
+  function letGo(){ if (S.held) setTimeout(function(){ S.held = false; typing(D.activeElement); }, 0); }
   function onBar(e){
     var b = e.target && e.target.closest ? e.target.closest('[data-iw]') : null, k = b && b.getAttribute('data-iw'), to;
     if (k === 'list') before('list', function(){ location.assign(S.bar.list); });

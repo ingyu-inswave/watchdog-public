@@ -80,6 +80,7 @@
     if(h==='#iset')openSet();
     else if(h==='#summary'){if(!(cur&&cur.node.contains(document.getElementById('summary'))))openSummary();}
     else if((d=h.match(/^#((?:log|round)\d+)$/))&&(d=document.getElementById(d[1])))reveal(d);
+    else if(h==='#ledger'&&(d=document.getElementById('ledger'))){var bt=(d.closest('.pane.view')||d).querySelector('.bodytog');if(bt)bt.checked=true;d.scrollIntoView();}      /* 조수 원장(대화 면 인계 이음매가 보낸다) — 좁은 화면은 본문이 세 줄로 접혀 있다 */
     else if(h==='#docs'&&(d=one('#docs details[data-keep-tab]')))d.open=true;      /* 「리포트 N개 모두」가 여기로 온다 — 이전 리포트는 그 접이 안이다 */
   }
   window.addEventListener('hashchange',arrive);

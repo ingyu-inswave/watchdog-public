@@ -5,6 +5,7 @@ import shutil
 
 import console
 import dispatch
+import driver
 import sessguard
 import sessionchat
 import sessionchat_data as sd
@@ -140,6 +141,34 @@ def test_stop_twice_keeps_one_row_and_closed_turn_writes_dash(conn):
     assert (sessionctl.marker(sd.SID)["turn"], sessionctl.marker(sd.SID)["offset"]) == ("-", 0)
     tail = [td.answer("꼬리", ts=T(0))]                                  # 꼬리 턴도 빈 칸
     assert sessionctl._turn_now(tail) == ""
+
+
+def test_claude_interrupt_is_the_stop_button(conn, monkeypatch):
+    """Claude 구동기의 `interrupt` 는 멈춤 단추와 같은 표식과 요청 행을 남긴다. 표식을 못 거는 때는 거짓과 까닭이다."""
+    iid = sd.issue_with_session(conn)
+    reg = {}
+    monkeypatch.setattr(sessguard, "_claude_rows", lambda: [reg] if reg else [])
+    stop = driver.get("claude").interrupt
+    assert stop(sd.BG) == (False, f"산 세션이 아니다: {sd.BG}")
+    reg.update(sd.reg(status="busy"), bg=sd.BG)
+    assert stop(sd.BG) == (False, "이 세션은 멈춤 문이 없다")
+    _cap()
+    for status, want in (("idle", (True, "이미 쉬고 있다")), ("waiting", (False, "세션이 답을 기다린다"))):
+        reg["status"] = status
+        assert stop(sd.BG) == want and sessionctl.marker(sd.SID) is None
+    reg["status"] = "busy"
+    assert stop(sd.BG) == (True, "멈춤을 걸었다 — 다음 도구 앞에서 선다")
+    ctl, = tracker.session_ctls(conn, sd.SID)
+    assert (ctl["issue_id"], ctl["kind"], ctl["state"]) == (iid, "stop", "asked") and sessionctl.marker(sd.SID)["id"] == ctl["id"]
+
+
+def test_gated_session_is_stopped_without_asking_drivers(conn, monkeypatch):
+    """문이 있는 세션은 Claude 의 것이다 — 깨진 구동기가 그 멈춤을 막지 않는다."""
+    iid = sd.issue_with_session(conn)
+    _cap()
+    monkeypatch.setattr(driver, "owner", lambda x: (_ for _ in ()).throw(driver.DriverError("깨졌다")))
+    assert sessionctl.stop(conn, iid, sd.SID, reg_row=sd.reg(status="busy"), rows=[], path="")[1]["ok"] is True
+    assert sessionctl.stoppable(conn, sd.SID)
 
 
 def test_marker_file_is_the_gate_format_and_reads_are_pure(conn):

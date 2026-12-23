@@ -67,6 +67,14 @@ def test_classify_reaps_orphans_and_keeps_owned_sessions_and_outside_dirs(tmp_pa
     assert reasons[107] == "부모(102)를 남긴다"
 
 
+def test_api_session_is_kept_like_a_claude_one(tmp_path):
+    root = _tree(tmp_path)
+    _proc(root, 100, cwd=f"{WT}/i4 (deleted)", ppid=1, comm="bwrap", argv=("bwrap", "--unshare-net", "python3"))
+    _proc(root, 101, cwd=f"{WT}/i4 (deleted)", ppid=100, comm="opencode", argv=("opencode", "serve"))
+    reap, keep = wp.classify(wp.scan(str(root)))
+    assert reap == [] and [(p["pid"], p["reason"]) for p in keep] == [(n, "API 구동기의 세션이다") for n in (100, 101)]
+
+
 def test_copy_console_from_deleted_worktree_is_reaped_despite_outside_dirs(tmp_path):
     """이슈 #20264 — 사본 콘솔의 바깥 디렉터리(잡 임시 폴더·증거판 캐시)는 살려 둘 까닭이 아니다.
 

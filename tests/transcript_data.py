@@ -89,6 +89,11 @@ def cost_state(cost=0.1):
     return {"type": "cost-state", "sessionId": "s", "totalCostUSD": cost, "startTime": 1795715247469}
 
 
+def driver_note(text, ts=T(0), uuid=""):
+    """구동기가 턴 밖에서 한 말(이슈 #20637) — Claude 의 기록에는 없는 줄이다."""
+    return {"type": "system", "subtype": "driver_note", "content": text, "timestamp": ts, "uuid": uuid or f"n-{ts}"}
+
+
 def turn_user(text, pid, ti=1, pi=1, kind="human", ts=T(0), uuid="", meta=False, origin=None):
     """한 턴의 첫 user 행 — 턴 표지(`promptId`·`turnPromptId`·`turnPosition`)와 출처(`origin`)를 싣는다."""
     r = {"type": "user", "timestamp": ts, "uuid": uuid or f"u-{pid}-{ti}", "promptId": pid, "turnPromptId": pid,

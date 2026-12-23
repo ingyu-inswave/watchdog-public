@@ -17,6 +17,7 @@ CLAUDE.md 에 있는 낱말 하나(`합격선`)가 2,449 파일에 걸리고 그
 
     ~/.watchdog/talk/<프로젝트 슬러그>/<세션id>.txt
     ~/.watchdog/talk/<프로젝트 슬러그>/<부모 세션id>/<agent-….txt>   ← 부속 세션
+    ~/.watchdog/talk/api/<세션id>.txt                                ← 다른 구동기의 세션(이슈 #20637)
     <ISO 시각>\\t<user|assistant|sub-user|sub-assistant>\\t<줄로 접은 발화>
 
 **부모 세션을 경로에 담는 이유**: 서브에이전트가 누구 밑에서 돌았는지는 전사
@@ -60,6 +61,10 @@ SCAN_DB = ".scan.db"          # 캐시 디렉터리 안 — 위 머리말의 "�
 LOCK_NAME = ".lock"
 BUSY_TIMEOUT_SEC = 15
 COMMIT_EVERY = 100            # 파일 몇 개마다 커밋하나 — 죽어도 다시 읽는 양의 상한
+
+# 다른 구동기의 기록(`driver` 계약의 `rows`)이 담기는 슬러그. Claude 의 슬러그는 절대경로에서 와 `-` 로 시작하므로 안 겹친다.
+DRIVER_SLUG = "api"
+_SID_FILE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl")
 
 # 담는 행. `type=="user"|"assistant"` 의 `message.content` 중 `type=="text"`
 # 블록(content 가 문자열이면 그 자체)만이다. `tool_result`·`tool_use`·
@@ -202,7 +207,9 @@ def cache_rel(src):
     `<슬러그>/<부모 sid>/subagents/agent-….jsonl`  → `<슬러그>/<부모 sid>/agent-….txt`
     `<슬러그>/<부모 sid>/subagents/workflows/<wf>/agent-….jsonl`
                                        → `<슬러그>/<부모 sid>/workflows/<wf>/agent-….txt`
+    `PROJECTS_DIR` 밖의 `<세션 UUID>.jsonl`(다른 구동기의 기록)   → `api/<세션id>.txt`
 
+    마지막 꼴도 경로만 보고 정한다 — 대화 목록 찾기(`plainlist`)가 행마다 부르는데 구동기에 물으면 그만큼 늦는다.
     부모를 경로에 담으므로 검색 히트 하나만 있으면 계보가 나온다 — 표를 한 번
     더 물을 필요가 없다(검색 경로는 DB 를 안 여는 쪽이 싸다).
 
@@ -215,6 +222,8 @@ def cache_rel(src):
     except ValueError:
         return None
     parts = rel.split(os.sep)
+    if parts[0] == ".." and _SID_FILE.fullmatch(parts[-1]):
+        return os.path.join(DRIVER_SLUG, parts[-1][:-len(".jsonl")] + ".txt")
     if ".." in parts or not parts[-1].endswith(".jsonl"):
         return None
     stem = parts[-1][:-len(".jsonl")]
@@ -270,7 +279,19 @@ def sources():
             p = os.path.join(root, name)
             if cache_rel(p):
                 out.append(p)
-    return sorted(out)
+    return sorted(out + _driver_sources())
+
+
+def _driver_sources():
+    """다른 구동기의 기록 파일. 못 물으면 사유를 남기고 뺀다 — 담아 둔 캐시와 스캔 행은 그대로라 다음 회차가 잇는다."""
+    import driver                                       # 늦게 — 검색 경로가 이 모듈을 싣는다
+    out = []
+    try:
+        for d in driver.others():
+            out += [p for sid in d.row_names() if (p := d.rows(sid)) and cache_rel(p)]
+    except Exception as e:  # noqa: BLE001
+        driver.say(f"[talk] 구동기에 기록 목록을 못 물어 이번에는 뺀다: {e}")
+    return out
 
 
 # ── 갱신 ────────────────────────────────────────────────────────────────

@@ -379,6 +379,12 @@ else
         die "초안의 배포 자리($DST)가 $why — 클론을 홈 아래 다른 자리로 옮긴 뒤 다시 돌려라. 아무것도 쓰지 않았다"
     fi
 fi
+# 새 이슈가 시작할 번호(`[instance] issue_start`, 4-3 이 쓴다) — 틀린 값은 여기서 까닭만 말하고 멈춘다.
+ISSUE_START="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import teamrange
+try:
+    print(teamrange.issue_start())
+except ValueError as e:
+    sys.exit(str(e))' "$SRC")" || die "이슈 번호의 시작을 못 정했다(위 사유). 아무것도 쓰지 않았다"
 # 이름 있는 벌 — 뿌리·배포 자리·포트·유닛 이름이 다른 벌(기본 벌 포함)과 겹치면 아무것도 쓰기 전에 거절한다(rc 2, 사유는 그대로 보인다).
 if [ -n "$WD_INST" ]; then
     python3 "$SRC/instances.py" check --name "$WD_INST" --root "$WD_HOME" --deploy-dir "$DST" --port "$WD_PORT" \
@@ -779,7 +785,7 @@ fi
 # 같다). 옛 행은 그대로다. 팀 서버를 쓰지 않아도 올린다 — 나중에 합류할 때 번호가 서버 번호대와 겹치지 않게.
 say "4-3 개인 번호대"
 if [ "$DRY" -eq 1 ]; then
-    plan "개인 번호대를 올린다(teamrange.reserve — 다음 이슈 번호 20001, 몇 번 돌려도 같다)"
+    plan "개인 번호대를 올린다(teamrange.reserve — 다음 이슈 번호 $ISSUE_START, 몇 번 돌려도 같다)"
 else
     python3 - "$SRC" <<'PY' || die "개인 번호대를 못 올렸다(위 사유) — 관제소 DB 를 확인하고 다시 돌려라"
 import sys

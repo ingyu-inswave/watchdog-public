@@ -16,6 +16,7 @@ TEMP_TAG = "임시조수"               # 임시 조수 이슈(조수 이슈의 
 BEGIN = "<!-- 조수원장:시작 -->"
 END = "<!-- 조수원장:끝 -->"
 HEAD = "## 조수 원장"
+ANCHOR = "ledger"                   # 이슈 상세에서 원장 머리글의 닻(`/issues/<N>#ledger`, 이슈 #20640) — web/idhead.js 가 접힌 본문을 편다
 LOG_HEAD = "[조수 원장]"
 DAY_HEAD = "[조수 하루]"
 COLUMNS = ("받은 때", "요청", "상태", "걸린 것", "다음")
@@ -167,6 +168,12 @@ def section(body):
     if begin is None or not markers_ok(body):
         return ""
     return table_text(body[begin.end():_END_RE.search(body).start()])
+
+
+def anchored(html):
+    """그린 본문 HTML 의 원장 머리글에 닻(`ANCHOR`)을 단다 — 대화 면 인계 이음매의 「조수 원장 보기」가 여기로 온다."""
+    title = HEAD.removeprefix("## ")
+    return re.sub(rf"<(h[1-6])>{re.escape(title)}</\1>", rf'<\1 id="{ANCHOR}">{title}</\1>', html, count=1)
 
 
 def open_count(rows):

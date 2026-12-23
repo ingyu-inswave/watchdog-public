@@ -60,7 +60,7 @@ def test_short_one_line_log_has_no_fold_and_carries_kind_and_epoch():
 
 def test_seams_by_kind():
     items = [{"kind": "seam", "key": f"s:{n:08x}", "ms": tk.ms(n), "th": _th(n, k), "sub": "", "text_log": None,
-              "cut": None, "last_handoff": k == "handoff"} for n, k in ((1, "launch"), (2, "handoff"), (3, "shared"))]
+              "cut": None, "ho": "file" if k == "handoff" else ""} for n, k in ((1, "launch"), (2, "handoff"), (3, "shared"))]
     h = "".join(talkview.render_items(9, _f(items), token="t"))
     assert "1회차 · " in h and "새로 띄움 · opus" in h and 'id="s-00000001"' in h
     assert "2회차 · 1회차에서 인계" in h and 'href="/issues/9/handoff"' in h
@@ -70,19 +70,30 @@ def test_seams_by_kind():
 def test_handoff_seam_prefers_paired_remainder_log_then_says_it_is_gone():
     log = {"id": 31713, "text": "[잔여 본문] 다음 회차는 이것을 한다", "at": tk.loc(1)}
     a = {"kind": "seam", "key": "s:00000002", "ms": tk.ms(120), "th": _th(2, "handoff"), "sub": "", "text_log": log,
-         "cut": None, "last_handoff": True}
+         "cut": None, "ho": "file"}
     b = {"kind": "seam", "key": "s:00000003", "ms": tk.ms(180), "th": _th(3, "handoff", from_n=None), "sub": "",
-         "text_log": None, "cut": None, "last_handoff": False}
+         "text_log": None, "cut": None, "ho": "gone"}
     h = _render([a, b])
     assert "<details" in h and "다음 회차는 이것을 한다" in h and "/handoff" not in h
     assert "인계문은 그 워크트리에 있었다 — 지금 찾을 수 없다" in h
     assert "3회차 · " in h and "None" not in h                       # 앞 회차를 모르는 인계(from_n None)도 선다
 
 
+def test_ledger_seam_points_at_the_ledger_and_never_at_a_handoff_file():
+    """조수는 HANDOFF.md 를 안 쓴다(이슈 #20640) — 이음매는 원장을 말하고, 마지막 것만 원장 자리로 간다."""
+    a, b = ({"kind": "seam", "key": f"s:{n:08x}", "ms": tk.ms(n * 60), "th": _th(n, "handoff"), "sub": "", "text_log": None,
+             "cut": None, "ho": ho} for n, ho in ((2, "told"), (3, "ledger")))
+    told, led = _render([a]), _render([b])
+    assert "조수 원장으로 넘겼다" in told and "<a " not in told
+    assert '<a href="/issues/9#ledger">조수 원장 보기</a>' in led
+    for h in (told, led):
+        assert "/handoff" not in h and "HANDOFF" not in h and "워크트리" not in h
+
+
 def test_cut_seam_offers_loading_the_front_part():
     cut = {"offset": 4096, "first_ms": tk.ms(400)}
     s = {"kind": "seam", "key": "s:00000001", "ms": tk.ms(60), "th": _th(1, "launch"), "sub": "겹친 줄", "text_log": None,
-         "cut": cut, "last_handoff": False}
+         "cut": cut, "ho": ""}
     h = _render([s])
     assert f"이 회차 앞부분({tk.loc(60)[11:16]}~{tk.loc(400)[11:16]})은 길어 접었다" in h
     assert 'data-before="00000001:4096"' in h and "앞부분 불러오기" in h and "겹친 줄" in h
@@ -91,7 +102,7 @@ def test_cut_seam_offers_loading_the_front_part():
 def test_batch_seam_folds_and_its_lines_carry_data_fold():
     th = _th(4, "commit", batch=True, row={"tmux": "batch-edge-push", "model": "", "id": 4})
     s = {"kind": "seam", "key": "s:00000004", "ms": tk.ms(240), "th": th, "sub": "", "text_log": None, "cut": None,
-         "last_handoff": False, "fold": "00000004"}
+         "ho": "", "fold": "00000004"}
     ln = {"kind": "line", "key": "t:t1", "ms": tk.ms(250), "line": _line(_tool(1, 250, 251)), "sid8": "00000004",
           "fold": "00000004"}
     h = _render([s, ln])
@@ -329,7 +340,7 @@ def test_inner_folds_carry_a_key_from_their_line():
     assert '<details class="more" data-k="h:log:3:more"><summary>전문 펼치기</summary>' in h
     log = {"id": 31713, "text": "다음 회차는 이것을 한다", "at": tk.loc(1)}
     s = _render([{"kind": "seam", "key": "s:00000002", "ms": tk.ms(120), "th": _th(2, "handoff"), "sub": "",
-                  "text_log": log, "cut": None, "last_handoff": True}])
+                  "text_log": log, "cut": None, "ho": "file"}])
     assert '<details class="ho" data-k="s:00000002:ho">' in s
 
 
@@ -1610,6 +1621,20 @@ def test_flow_root_carries_open_decision_ids_and_moves_when_one_is_answered():
     conn.commit()
     _code, h = talkview.render_flow(conn, iid, sid="", token="t", agents={}, registry=[])
     assert stamp() != st0 and f'data-decs="{dids[1]}" ' in h
+
+
+def test_stamp_tells_an_unread_session_list_from_a_gone_session():
+    """끈 직후에는 세션 목록 캐시가 비어 「n회차 끝남」 이 못 선다. 목록이 채워져 그 세션이 없다고 알게 되면 도장이 바뀌어야
+    그 줄이 열린 화면에도 선다(이슈 #20637 독립 확인)."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "끌 회차", size="S")
+    tracker.add_session(conn, iid, "회차", "aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa")
+
+    def stamp(agents):
+        return talkview.flow_stamp(conn, iid, sid="", frm="", before="", session="", registry=[], agents=agents, memo={}, now=1.0)
+    unread, gone, live = stamp(None), stamp({}), stamp({"aaaaaaaa": {"id": "aaaaaaaa", "state": "working"}})
+    assert len({unread, gone, live}) == 3
+    assert stamp({}) == gone and stamp({"bbbbbbbb": {"id": "bbbbbbbb", "state": "working"}}) == gone
 
 
 # ── 이 대화에서 찾기(이슈 #20301) ──────────────────────────────────────────────────────────────────────────────

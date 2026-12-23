@@ -130,7 +130,10 @@ def build_request(conn, entity, row, *, op_id, at=None):
     iid = int(row["issue_id"])
     base = f"/issues/{iid}"
     if entity == "issue":
-        return _json(base, op_id, {"fields": row["fields"]})
+        fields = dict(row["fields"])
+        if "tags" in fields:
+            fields["tags"] = tracker.split_driver_tag(fields["tags"])[0]
+        return _json(base, op_id, {"fields": fields})
     if entity == "log":
         return _json(f"{base}/logs", op_id, {"text": row["text"], "at": at or row.get("at")},
                      src=teamsync.wire_src(row.get("src_kind"), row.get("src_detail")))

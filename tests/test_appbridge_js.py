@@ -25,12 +25,13 @@ function NameEl(){ El.call(this); this.textContent = ''; this.clientWidth = 85; 
 NameEl.prototype = Object.create(El.prototype);
 function boot(opts){
   opts = opts || {};
-  var W = {posted: [], calls: [], loads: [], cell: new El(), cons: new El(), rec: new El(), nm: new NameEl(), tok: new El(), ro: [], mo: []};
+  var W = {posted: [], calls: [], loads: [], cell: new El(), cons: new El(), rec: new El(), news: new El(), nm: new NameEl(), tok: new El(), ro: [], mo: []};
   W.tok.attrs['data-token'] = opts.token === undefined ? 'tk-1' : opts.token;
   var doc = {readyState: opts.ready || 'complete', listeners: {},
     querySelector: function(s){
       if (s === '[data-token]') return opts.noToken ? null : W.tok;
       if (s === '[data-app-settings]') return opts.noCell ? null : W.cell;
+      if (s === '[data-app-news]') return opts.noNews ? null : W.news;
       if (s === '[data-app-consoles]') return opts.noCons ? null : W.cons;
       if (s === '[data-app-rec]') return opts.noRec ? null : W.rec;
       if (s === '[data-app-name]') return opts.noName ? null : W.nm;
@@ -116,6 +117,32 @@ def test_with_wdnative_the_cell_stands_and_press_posts_settings():
     out = _run("var W = boot({native: {v: 1}}); var e = W.cell.click();"
                "console.log(JSON.stringify({hidden: W.cell.hidden, posted: W.posted, prevented: e.prevented}));")
     assert out == {"hidden": False, "posted": [{"wd": 1, "name": "settings"}], "prevented": True}
+
+
+@pytest.mark.parametrize("native,hidden", [
+    ("{v: 1}", True), ("{v: 1, news: false}", True), ("{v: 1, news: true}", False), ("{v: 1, news: 'true'}", True), ("{v: 1, news: 1}", True),
+    ("{v: 2, news: true}", True), ("null", True), ("{v: 1, news: true, many: true, name: '집'}", False)])
+def test_new_version_word_needs_the_app_to_say_so(native, hidden):
+    """「앱 설정」 칸의 「새 버전」(판 5) — `news` 가 참일 때만 선다. 옛 앱은 이 값을 안 심는다."""
+    out = _run(f"var W = boot({{native: {native}}}); console.log(JSON.stringify({{hidden: W.news.hidden}}));")
+    assert out == {"hidden": hidden}
+
+
+def test_new_version_word_follows_the_app_and_an_old_page_is_fine():
+    """앱이 값을 갈아 끼우면 다시 읽는다 — 목록에서 치우면 사라지고, 다음 버전이 나오면 선다. 칸 단추의 듣개는 늘지 않는다."""
+    out = _run("var W = boot({native: {v: 1}}), seen = [W.news.hidden];"
+               "[true, false, true, undefined].forEach(function(n){ W.top.wdNative = {v: 1, news: n};"
+               "  W.loads.forEach(function(l){ if (l[0] === 'wdnative') l[1](); }); seen.push(W.news.hidden); });"
+               "W.top.wdNative = {v: 1, news: true}; W.loads.forEach(function(l){ if (l[0] === 'wdnative') l[1](); });"
+               "delete W.top.wdNative; W.loads.forEach(function(l){ if (l[0] === 'pageshow') l[1](); }); seen.push(W.news.hidden);"
+               "var O = boot({native: {v: 1, news: true}, noNews: true});"
+               "console.log(JSON.stringify({seen: seen, clicks: W.cell.listeners.click.length, old: O.cell.hidden}));")
+    assert out == {"seen": [True, False, True, False, True, True], "clicks": 1, "old": False}
+
+
+def test_new_version_word_in_a_framed_cell_reads_the_top_window():
+    out = _run("var W = boot({native: {v: 1, news: true}, framed: true}); console.log(JSON.stringify({hidden: W.news.hidden}));")
+    assert out == {"hidden": False}
 
 
 def test_wrong_version_is_not_an_app_we_know():
@@ -312,6 +339,7 @@ def test_the_plain_page_head_carries_a_hidden_name_label_and_the_switch_cell(mon
     assert len(label) == 1 and " hidden>" in label[0] and 'data-app-host="pc-&lt;1&gt;"' in label[0]
     assert out.index('<div class="top"') < out.index("data-app-name") < out.index("</h1>") + 400          # 머리 줄 안, 제목 뒤다
     assert re.search(r'<button type="button" class="fabact fabapp" data-app-consoles hidden>[^<]*<[^>]*>dns</[^>]*><span class="fabn">관제소 바꾸기</span></button>', out)
+    assert re.search(r'data-app-settings hidden>[^<]*<[^>]*>settings</[^>]*><span class="fabn">앱 설정</span><span class="fabnew" data-app-news hidden>새 버전</span></button>', out)
 
 
 def test_the_stage_shell_carries_the_label_outside_the_head_as_a_direct_child_of_the_body():

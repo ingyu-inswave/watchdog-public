@@ -1,7 +1,7 @@
-"""관제소 포털 — 여덟 화면과 로그인(이슈 #2294 판 B 3.8, #20059, #20494, #20572).
+"""관제소 포털 — 아홉 화면과 로그인(이슈 #2294 판 B 3.8, #20059, #20494, #20572, #20594).
 
 포털은 관리 일만 한다(설계자 판단 8) — 이슈 화면은 없다. 예외는 팀원 요청 하나다(이슈 #20494): 관제소가 없는 팀원도 폰에서 읽고
-답해야 해서 여기 두되, 요청이 아닌 이슈 번호에는 404 를 내고 이슈 목록·로그·세션은 보이지 않는다. 화면은 여덟이고 첫 화면(`ADMIN_HOME`)이 그리로 가는 목록과 서버 판·
+답해야 해서 여기 두되, 요청이 아닌 이슈 번호에는 404 를 내고 이슈 목록·로그·세션은 보이지 않는다. 화면은 아홉이고 첫 화면(`ADMIN_HOME`)이 그리로 가는 목록과 서버 판·
 세대·순번을 보인다. 맨 뿌리 `/` 는 내 콘솔이 이어져 있으면 `/c/<아이디>/` 로 보내고, 아니면 첫 화면을 그대로 낸다(이슈 #20046).
 
 | 화면 | 하는 일 | 일지 |
@@ -12,12 +12,13 @@
 | 팀 설정 `/settings` | `server/settings.py` 의 키(3.9) | `setting` `upsert` |
 | 사람 `/people` | 목록(아이디 있는 사람만), 아이디 넣기, 이름 고치기, 끄고 켜기, 관리자 정하고 내리기, 잘못 넣은 사람 지우기(확인 화면 한 번 — 이슈 #20104). 마지막 사람·마지막 관리자·나 자신 보호 | `person` `upsert` · `delete` |
 | 관제소 설치 `/install` | 새 PC 에 붙일 설치 명령(30분짜리 일회용 코드가 든 두 줄)을 만들고, 그 명령이 어디까지 갔는지 화면이 스스로 알린다 — 화면과 폼은 `server/install_portal.py` 가, 코드와 상태는 `server/install_srv.py` 가 든다(이슈 #20572) | 없음 |
+| 모바일 앱 `/app` | 안드로이드 앱 받기(폰은 단추, PC 는 QR), 까는 차례, 로그인하지 않는 사람에게 건넬 7일짜리 받는 링크 만들고 끄기 — 화면과 폼은 `server/app_portal.py` 가, 앱 파일과 링크는 `server/appfile.py`·`server/applink_srv.py` 가 든다(이슈 #20594) | 없음 |
 | 내 연결 토큰 `/token` | 발급(갈래 「연결 토큰」·「요청 토큰」 — 요청 토큰은 `team_ask.py login` 두 줄, 평문은 그 응답에 한 번, 이슈 #20494), 목록(해시 없음, 요청 토큰은 알약), 거두기. 관리자에게는 「기계 토큰」 절이 더 선다(이슈 #20223) | 없음 |
 | 보여 주는 중 `/share` | 내 콘솔의 미리보기 하나를 팀원·팀·링크에 허용(확인 화면), 허용한 것의 목록, 끄기 | 없음 |
 
 - **문지기.** 모든 화면은 쿠키 세션(`server/webauth.py`)을 거친다 — 없으면 GET 은 `/login?next=` 로 302, POST 는 403.
   POST 는 폼의 `token` 칸이 그 세션의 CSRF 와 같아야 한다(`webauth.form_ok`, 콘솔 `auth.form_ok` 꼴) — 아니면 403.
-- **관리자만(이슈 #20049).** 팀 레포·팀 프로젝트·팀 설정·사람 네 화면은 관리자만 쓴다(`people_srv.can_admin`). 팀원에게는 「팀원 요청」·「관제소 설치」·「내 연결 토큰」·「보여 주는 중」만 메뉴와 첫 화면
+- **관리자만(이슈 #20049).** 팀 레포·팀 프로젝트·팀 설정·사람 네 화면은 관리자만 쓴다(`people_srv.can_admin`). 팀원에게는 「팀원 요청」·「관제소 설치」·「모바일 앱」·「내 연결 토큰」·「보여 주는 중」만 메뉴와 첫 화면
   목록에 서고, 나머지는 GET 이든 POST 든 403 과 까닭 한 장이다. 모두에게 여는 화면은 `OPEN_SCREENS` 하나에 적는다 — 새 화면은
   적지 않으면 관리자만이다. 관리자가 아직 없으면 켜진 사람 모두가 쓰고 그렇다고 화면에 적는다.
 - **쓰기 한 번 = 한 트랜잭션 = 일지 한 행.** 폼 하나는 개체 하나를 바꾸고, 행 쓰기와 일지 행(`via` 는 `web`)을 같은
@@ -45,7 +46,7 @@ import people
 import repos
 import tracker
 
-from server import app, askfile, asks_portal, conf, conntoken, console_settings, db, install_portal, journal, people_srv, relay, settings, share, version_gate, webauth
+from server import app, app_portal, askfile, asks_portal, conf, conntoken, console_settings, db, install_portal, journal, people_srv, relay, settings, share, version_gate, webauth
 from server.app import Response, Route
 
 CSRF_FIELD = "token"
@@ -64,11 +65,12 @@ SCREENS = (
     ("/settings", "팀 설정", "팀원 관제소에 건 설정, 팀 이름표, 콘솔 판 허용 폭, 관제소 담당자, 「도메인으로 열기」 스위치"),
     ("/people", "사람", "포털과 서버를 쓰는 사람 — 아이디 넣기, 이름 고치기, 끄고 켜기, 지우기, 관리자 정하기"),
     ("/install", "관제소 설치", "새 PC 에 관제소를 까는 명령 — 만들기, 복사, 이어졌는지 보기"),
+    ("/app", "모바일 앱", "안드로이드 폰에 까는 관제소 앱 — 받기, 까는 차례, 받는 링크"),
     ("/token", "내 연결 토큰", "내 PC 의 콘솔이 서버를 부를 때 쓰는 토큰 — 발급, 거두기"),
     ("/share", "보여 주는 중", "내가 남에게 허용한 화면 — 받는 사람, 기한, 끄기"),
 )
 
-OPEN_SCREENS = frozenset(("/asks", "/install", "/token", "/share"))     # 관리자가 아니어도 쓰는 화면 — 나머지는 모두 관리자만이다
+OPEN_SCREENS = frozenset(("/asks", "/install", "/app", "/token", "/share"))     # 관리자가 아니어도 쓰는 화면 — 나머지는 모두 관리자만이다
 
 LOGIN_ERROR_TEXT = {
     "not-allowed": "이 GitHub 계정은 사람 목록에 없다 — 관리자에게 아이디를 넣어 달라고 하라"
@@ -282,6 +284,20 @@ transform:rotate(-45deg);flex:none;margin:0 4px 0 0}
 .inst .trouble{margin:8px 0 0}.inst .trouble dt{font-weight:600;margin:12px 0 0}.inst .trouble dd{margin:4px 0 0}
 @media (pointer:coarse){.inst button,.inst a.btn,.inst details>summary,.inst .make input,.inst select{min-height:var(--tap)}.inst input,.inst select{font-size:16px}}
 @media (max-width:640px){.inst .need{grid-template-columns:1fr;gap:0}.inst .need dd{margin:0 0 12px}.inst .make .field{flex:1 1 100%}.inst .make>button{margin-top:0}}
+/* 모바일 앱 /app 과 받는 링크 /app/l/…(이슈 #20594 판 5) — `.inst` 를 함께 쓰고 아래만 더한다. 새 색과 새 글자 크기는 없다 */
+.inst h3{font-size:15px;font-weight:600;margin:16px 0 0}
+.inst .get{font-weight:600}
+.inst .steps{margin:4px 0 8px}.inst .steps li::marker{font-variant-numeric:tabular-nums}
+.inst .more{border-top:1px solid var(--line);margin:8px 0 0;padding:8px 0 0}
+.inst .qrow{display:flex;gap:16px 24px;align-items:center;margin:16px 0 0}
+.inst .qr{flex:none;width:184px;border:1px solid var(--line);border-radius:6px;overflow:hidden}.inst .qr svg{display:block;width:100%}
+.inst .links{margin:16px 0 0;border-top:1px solid var(--line)}
+.inst .lrow{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 0}
+.inst .lrow>div{min-width:0}.inst .lrow .meta{margin:0}.inst .lrow form{flex:none;margin:0}
+.inst[data-s="app"] .tennote{font-weight:600}
+.inst[data-s="app"] button:not(.primary),.inst[data-s="app"] a.btn:not(.primary){border-color:var(--muted)}
+@media (max-width:1179px) and (pointer:coarse){.inst[data-s="app"] .acts>.noph{border-color:var(--muted)}}
+@media (max-width:640px){.inst .acts>.get{flex:1 1 100%}.inst .acts>.primary.ph{flex:1 1 0}.inst[data-s="app"] .make>button{flex:1 1 100%}}
 html:has(.inst[data-s="shown"]),html:has(.inst[data-s="shown"]) body{overscroll-behavior-y:contain}
 """
 
@@ -301,10 +317,12 @@ def _nav_count(conn, sess, path):
     return f' <b class="cnt" title="내 차례">{n}</b>' if n else ""
 
 
-def page(conn, title, body, *, sess=None, active="", wide=False):
-    """한 화면의 HTML — 머리(팀 이름표·쓸 수 있는 화면·로그인한 사람과 로그아웃)와 본문. `wide` 면 본문 폭이 넓다(두 칸짜리 화면)."""
+def page(conn, title, body, *, sess=None, active="", wide=False, bare=False):
+    """한 화면의 HTML — 머리(팀 이름표·쓸 수 있는 화면·로그인한 사람과 로그아웃)와 본문. `wide` 면 본문 폭이 넓다(두 칸짜리 화면). `bare` 면 머리가
+    팀 이름표 글뿐이다 — 팀 밖 사람이 여는 화면(받는 링크)이라 포털로 가는 길을 안 보인다."""
     label = settings.get(conn, "team.label")
-    head = f'<a class="brand" href="{esc(href(ADMIN_HOME))}">{esc(label)} 관제소 서버</a>'
+    head = (f'<span class="brand">{esc(label)} 관제소</span>' if bare
+            else f'<a class="brand" href="{esc(href(ADMIN_HOME))}">{esc(label)} 관제소 서버</a>')
     if sess is not None:
         nav = "".join(f'<a href="{esc(href(p))}"{NAV_ON if p == active else ""}>{esc(n)}{_nav_count(conn, sess, p)}</a>'
                       for p, n, _d in screens_for(conn, sess))
@@ -404,7 +422,7 @@ def screen(render, active):
 
 def action(work, render, active, *, back):
     """POST 폼 — 세션과 CSRF, 관리자만 쓰는 화면이면 역할까지 대조한 뒤 `work(conn, sess, form)` 을 부른다. 그것이 `Response` 를 내면 그대로,
-    None 이면 `back` 화면으로 303. `Refused` 는 그 화면을 오류와 함께 다시 그린다."""
+    화면 함수(`render` 꼴)를 내면 그것을 그리고(한 번만 보이는 값이 든 화면), None 이면 `back` 화면으로 303. `Refused` 는 그 화면을 오류와 함께 다시 그린다."""
     def handler(req):
         conn = db.connect()
         try:
@@ -421,6 +439,9 @@ def action(work, render, active, *, back):
             except Refused as e:
                 body, title = render(conn, sess, req, e.message)
                 return html_response(e.code, page(conn, title, body, sess=sess, active=active))
+            if callable(out):
+                body, title = out(conn, sess, req, "")
+                return html_response(200, page(conn, title, body, sess=sess, active=active))
             return out if isinstance(out, Response) else redirect(back)
         finally:
             conn.close()
@@ -1447,6 +1468,7 @@ def routes():
         *pair("/share", render_share, (("/add", share_add), ("/off", share_off))),
         *pair("/asks", asks_portal.render_list, (("/new", asks_portal.new_draft),)),
         *pair("/install", install_portal.render, (("/new", install_portal.new),)),
+        *pair("/app", app_portal.render, (("/link", app_portal.new), ("/link/off", app_portal.off))),
         Route("GET", "/install/state", install_portal.state_route, name="portal-install-state"),
         Route("GET", "/ask/", asks_portal.get, prefix=True, name="portal-ask"),
         Route("POST", "/ask/", asks_portal.post, prefix=True, max_bytes=askfile.MAX_BYTES, name="portal-ask-write"),

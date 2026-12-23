@@ -311,13 +311,15 @@ def check_perm_asks(conn, now=None):
 
     보낼 수 없는 때(조용시간·음소거 등)에는 시도하지 않는다 — 시도마다 원장에 막힌 행이 하나씩 남아 밤새 쌓이고, 막힌 시도는 보낸
     것도 아니다. 발송이 실패하면 `permask.AGAIN_SEC` 뒤에 다시 한다(발송처가 없는 자리에서 3일 동안 5분마다 행이 쌓이지 않게).
-    갓 만든 요청은 첫 알림이 아직 나가는 중일 수 있어 1분은 기다린다."""
+    갓 만든 요청은 첫 알림이 아직 나가는 중일 수 있어 1분은 기다린다.
+
+    그 앞에서, 사람 답을 못 전한 채 닫힌 요청을 마감 알림으로 알린다(`permask.sweep_unsent`, 이슈 #20637)."""
     import permask
     at = now or datetime.datetime.now().isoformat(timespec="seconds")
     here = datetime.datetime.fromisoformat(at[:19])
     due = (here - datetime.timedelta(seconds=permask.AGAIN_SEC)).isoformat(timespec="seconds")
     fresh = (here - datetime.timedelta(seconds=60)).isoformat(timespec="seconds")
-    out = []
+    out = [f"권한 요청 {rid} 마감 알림: 답을 못 전한 채 닫혔다" for rid in permask.sweep_unsent(conn, now=here)]
     for row in _perm_asks_to_phone(conn, notify.load_pref(conn), at):
         if row["created_at"] > fresh:
             continue

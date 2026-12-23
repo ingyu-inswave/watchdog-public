@@ -542,6 +542,8 @@
 .app-bad{margin:8px 0 0;color:var(--warn)}
 .app-bad .msr,.app-done .msr{flex:none;margin-top:1px}
 .app-bad b{font-weight:600}
+.app-get{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-height:32px;margin:0 0 12px}      /* 「앱 받기」 줄(판 5) */
+a.app-btn{text-decoration:none}
 .app-join{margin:0 0 12px}                                /* 줄은 아래 폰 목록의 윗줄이 긋는다 — 구획 사이에 줄은 하나 */
 .app-jrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px}
 .app-k{display:inline-block;min-width:72px}

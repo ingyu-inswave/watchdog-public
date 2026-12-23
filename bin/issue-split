@@ -27,7 +27,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import cli_request, cli_token  # noqa: E402
+from config import cli_link, cli_request, cli_token  # noqa: E402
 
 USAGE = "usage: issue-split <이슈번호>  (새 분할은 거절된다 — 판 장부: issue-milestone · issue-pan)"
 REFUSAL_HEAD = "분할을 실행할 수 없다"     # 서버 `issues._split_error` 의 화면 제목
@@ -56,7 +56,7 @@ def post_split(base, iid, src):
         if e.code in (302, 303):
             loc = e.headers.get("Location", "") if e.headers else ""
             sys.exit(f"분할 요청에 관제소가 거절 대신 {e.code}(Location: {loc})로 답했다 — 거절을 모르는 옛 "
-                     f"관제소면 분할이 실행됐을 수 있다. {base}/issues/{iid} 에서 확인해라")
+                     f"관제소면 분할이 실행됐을 수 있다. {cli_link(base)}/issues/{iid} 에서 확인해라")
         sys.exit(f"분할 요청이 실패했다 {e.code}: "
                  f'{_page_text((e.read() or b"").decode("utf-8", "replace"))[:300]}')
     except (urllib.error.URLError, OSError) as e:

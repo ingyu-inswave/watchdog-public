@@ -8,7 +8,7 @@ import re
 import subprocess
 
 import pytest
-from helpers import inline_assets, new_issue
+from helpers import inline_assets, new_issue, swap_js
 
 import flow
 import flow_view as fv
@@ -247,8 +247,10 @@ import fs from 'fs';
 const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), ORIGIN = 'https://wd.test', out = {}, ID = P.iid;
 const b = await chromium.launch();
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/*__SWAP__*/
 async function open(o = {}){
   const ctx = await b.newContext(o.phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width: 1280, height: 700 } });
+  await swapWatch(ctx);
   const st = { s: o.state || 'before', posts: [] }, D = o.D || P;           /* D — 장면(홑 이슈 P, 사슬 P.chain) */
   await ctx.route('**/*', async (route) => {
     const q = route.request(), u = new URL(q.url());
@@ -323,10 +325,11 @@ try {
       await page.evaluate(([id, to]) => sessionStorage.setItem('wd:seen:' + id, JSON.stringify({ prev: '2026-10-14T09:30:00', to })), [ID, to]);
       await panel(page); await shownUnseen(page);
       const seen = await lines(page, PN), n = st.posts.length;
-      await page.click(PN + ' form[data-pl=unseen] button'); await saidUndone(page);
+      /* 되돌리기가 목록을 다시 받는다 — 갈린 뒤에 다음 바퀴의 행을 누른다 */
+      await afterSwap(page, async () => { await page.click(PN + ' form[data-pl=unseen] button'); await saidUndone(page); });
       out.badTo.push({ action: seen.unseen.action, post: st.posts[n] });
       await page.evaluate(() => document.querySelector('.nx-toast').remove());
-      await page.keyboard.press('Escape'); await page.mouse.move(5, 5); await wait(500);
+      await page.keyboard.press('Escape'); await page.mouse.move(5, 5);
       st.s = 'after';
     }
     out.badErrs = errs; await ctx.close(); }
@@ -398,7 +401,7 @@ def seen_scene(monkeypatch, tmp_path):
 def test_seen_then_tab_shows_unseen_line(seen_scene):
     iid, prev, tmp, (ca, cb) = seen_scene
     js = tmp / "seen.mjs"
-    js.write_text(_SEEN_JS.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    js.write_text(_SEEN_JS.replace("__PW__", os.path.join(PW, "index.mjs")).replace("/*__SWAP__*/", swap_js()), encoding="utf-8")
     p = subprocess.run(["node", str(js), str(tmp / "p.json")], capture_output=True, text=True, timeout=180)
     assert p.returncode == 0, p.stderr
     got = json.loads(p.stdout.strip().splitlines()[-1])

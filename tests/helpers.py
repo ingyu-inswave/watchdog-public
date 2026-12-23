@@ -229,6 +229,17 @@ class LiveConsole:
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode("utf-8", "replace")
 
+    def ready_list(self, timeout=60.0):
+        """세션 목록을 다 모을 때까지 기다린다 — 브라우저를 열기 전에 부른다(이슈 #20641).
+
+        갓 뜬 콘솔의 첫 이슈 목록에는 「모으는 중」 표식(`data-pending`)이 있고, 화면은 그것을 보고 5초 뒤 목록을 스스로 한 번
+        더 간다(web/flow.js `chase`). 그 갈기가 느린 기계에서 시험의 누름과 겹치면 누름이 먹히거나 편 줄이 접힌다."""
+        import time
+        end = time.monotonic() + timeout
+        while "data-pending" in self.get("/issues/flow")[1]:
+            assert time.monotonic() < end, "세션 목록을 못 모았다"
+            time.sleep(0.05)
+
     def get_raw(self, path, headers=None):
         """(status, Location, 본문) — **302 를 따라가지 않는다.**
 
@@ -1650,6 +1661,25 @@ def pw_stage_off(pw):
     from urllib.parse import quote
     here = pathlib.Path(__file__).resolve().with_name("pw_stage_off.mjs")
     return f"{here}?pw={quote(pw, safe='/')}"
+
+
+def swap_js():
+    """목록이 갈리기를 기다리는 시험용 JS — `swapWatch(ctx)`·`afterSwap(page, act)`(이슈 #20641).
+
+    web/flow.js 는 목록을 간 뒤 `EAT_MS` 동안 목록의 누름을 일부러 먹는다(막 바뀐 차례의 다른 이슈가 열리지 않게). 목록을 가는
+    동작 뒤에 고정 시간만 쉬고 목록을 누르면, 느린 기계에서는 그 누름이 먹히거나 늦게 온 목록이 편 줄을 접어 시험이 30초를
+    기다리다 진다. `afterSwap` 은 `act` 를 부르고, 그 뒤로 목록이 한 번 갈리고 먹는 시간이 지날 때까지 기다린다. 창은 `swapWatch` 를
+    건 뒤에 연다. 갈기를 부르는 동작마다 하나씩 감싼다 — 안 감싼 동작이 부른 늦은 갈기를 다음 것이 제 것으로 센다. 진짜 콘솔에
+    붙는 시험은 `LiveConsole.ready_list()` 를 먼저 부른다 — 갓 뜬 콘솔의 화면은 5초 뒤 스스로 한 번 더 간다."""
+    src = (pathlib.Path(__file__).resolve().parent.parent / "web" / "flow.js").read_text(encoding="utf-8")
+    eat = int(re.search(r"var EAT_MS = (\d+)", src).group(1))
+    return r"""
+const swapWatch = (ctx) => ctx.addInitScript(() => { const s = window.__swap = { n: 0, at: 0 };
+  for (const n of ['wf:swapped', 'mv:rows']) document.addEventListener(n, () => { s.n++; s.at = Date.now(); }); });
+const afterSwap = async (page, act) => { const n = await page.evaluate(() => window.__swap.n);
+  await act();
+  await page.waitForFunction(([n, eat]) => window.__swap.n > n && Date.now() - window.__swap.at > eat, [n, __EAT__]); };
+""".replace("__EAT__", str(eat + 20))
 
 
 FAKE_DRIVER_ROOT = pathlib.Path(__file__).resolve().parent / "fake_driver"

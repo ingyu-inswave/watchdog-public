@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import cli_request, cli_token  # noqa: E402
+from config import cli_link, cli_request, cli_token  # noqa: E402
 
 USAGE = ("usage: issue-req promote <이슈> [--requester 이름] [--recipient 이름]\n"
          "       issue-req attach <이슈> <요건>\n"
@@ -151,7 +151,7 @@ def main(argv):
             "detach": "요건에서 해제했다", "set": "요청자·받는 사람을 고쳤다"}[cmd]
     if cmd == "attach" and "rq=same." in loc:    # 이미 그 요건에 달려 있었다 — 옛 서버는 이 표지를 안 줘 종전 글이 나간다
         done = "이미 그 요건에 달려 있다 — 바뀐 것이 없다:"
-    print(f"{done} #{nums[0]}  {base}/issues/{nums[0]}")
+    print(f"{done} #{nums[0]}  {cli_link(base)}/issues/{nums[0]}")
     return 0
 
 

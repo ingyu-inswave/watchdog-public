@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""OpenCode 실행 파일 받기(이슈 #20637) — npm 등록부에서 이 머신에 맞는 꾸러미를 받아 상태 자리의 `opencode/<판>/` 에 둔다.
+
+    apirun-opencode install [--version X] [--no-probe]   받고, 실물 점검이 초록이면 쓰는 판을 바꾼다
+    apirun-opencode status                               쓰는 판과 받아 둔 판(쓰는 판이 없으면 rc 1)
+
+등록부가 적은 sha512(`integrity`)와 맞는 것만 풀고, 꾸러미에서 실행 파일 하나만 꺼낸다. 받은 것은 이 머신에서 바로 실행하지 않는다 —
+처음 도는 자리는 점검(`probe.py`)이 띄우는 상자 안이다. 점검이 지면 받은 판은 남고 쓰는 판(`current`)은 그대로다.
+도는 세션은 뜬 판으로 끝까지 간다. 묵은 판은 지우지 않는다.
+"""
+import argparse
+import base64
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+
+PLUGIN = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, PLUGIN)
+
+import ar_conf  # noqa: E402
+
+REGISTRY = "https://registry.npmjs.org"
+PROBE = os.path.join(PLUGIN, "probe.py")
+MEMBER = "package/bin/opencode"
+META_MAX, TGZ_MAX, BIN_MAX = 4 << 20, 500 << 20, 1 << 30
+TIMEOUT = 60                # 한 번 읽기가 멎어 있는 시간
+PROBE_SEC = 120
+PROBE_STOP_SEC = 20          # 끊긴 점검이 띄운 것을 치우는 시간
+_VER_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
+
+
+class Fail(Exception):
+    """받지 못했다. 글이 곧 까닭이다."""
+
+
+def package(machine=None, cpuinfo="/proc/cpuinfo", libc=None):
+    """이 머신의 꾸러미 이름."""
+    arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get((machine or platform.machine()).lower())
+    if not arch:
+        raise Fail(f"이 머신({machine or platform.machine()})의 OpenCode 는 없다")
+    name = f"@opencode/cli-linux-{arch}"
+    if arch == "x64":
+        try:
+            with open(cpuinfo, encoding="utf-8", errors="replace") as f:
+                flags = next((ln for ln in f if ln.startswith("flags")), "")
+        except OSError:
+            flags = ""
+        if "avx2" not in flags.split():
+            name += "-baseline"
+    if (libc if libc is not None else platform.libc_ver()[0]) != "glibc":
+        name += "-musl"
+    return name
+
+
+def _safe(url):
+    """https 이거나 이 머신 안의 주소인가."""
+    u = urllib.parse.urlsplit(url)
+    return u.scheme == "https" and bool(u.hostname) or u.scheme == "http" and u.hostname in ("127.0.0.1", "::1", "localhost")
+
+
+class _Follow(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _safe(newurl):
+            raise Fail(f"안전하지 않은 주소로 넘긴다 — {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(url):
+    if not _safe(url):
+        raise Fail(f"https 주소가 아니다 — {url}")
+    try:
+        return urllib.request.build_opener(_Follow).open(url, timeout=TIMEOUT)
+    except urllib.error.HTTPError as e:
+        raise Fail(f"등록부가 {e.code} 로 답했다 — {url}") from None
+    except (OSError, ValueError) as e:
+        raise Fail(f"못 닿았다 — {url} ({getattr(e, 'reason', e)})") from None
+
+
+def meta(registry, name, version):
+    """(판, 꾸러미 주소, sha512)."""
+    with _open(f"{registry.rstrip('/')}/{name.replace('/', '%2f')}/{version}") as r:
+        raw = r.read(META_MAX + 1)
+    try:
+        d = json.loads(raw)
+        ver, tar, integ = d["version"], d["dist"]["tarball"], d["dist"]["integrity"]
+        # 한 줄에 여러 갈래가 올 수 있다. sha512 만 받는다.
+        digest = next(base64.b64decode(x[7:].partition("?")[0], validate=True) for x in integ.split() if x.startswith("sha512-"))
+    except (ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        raise Fail(f"등록부의 답에 판, 주소, sha512 가 없다 — {name}") from None
+    if not isinstance(ver, str) or not _VER_RE.fullmatch(ver) or len(digest) != 64 or not isinstance(tar, str):
+        raise Fail(f"등록부의 답이 이상하다 — {name}")
+    if version != "latest" and ver != version:
+        raise Fail(f"{version} 을 달라고 했는데 {ver} 이 왔다")
+    return ver, tar, digest
+
+
+def download(url, digest, path):
+    h, n = hashlib.sha512(), 0
+    try:
+        with _open(url) as r, open(path, "xb") as f:
+            while b := r.read(1 << 20):
+                n += len(b)
+                if n > TGZ_MAX:
+                    raise Fail("꾸러미가 너무 크다")
+                h.update(b)
+                f.write(b)
+    except OSError as e:
+        raise Fail(f"받다가 끊겼다 — {e}") from None
+    if h.digest() != digest:
+        raise Fail("받은 꾸러미가 등록부의 sha512 와 다르다. 버린다")
+
+
+def unpack(tgz, path):
+    """실행 파일 하나만 꺼낸다. 꾸러미에 적힌 경로와 권한은 쓰지 않는다."""
+    try:
+        with tarfile.open(tgz, "r:gz") as t:
+            for m in t:
+                if m.name != MEMBER:
+                    continue
+                if not m.isreg() or not 0 < m.size <= BIN_MAX:
+                    break
+                with t.extractfile(m) as src, open(path, "xb") as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+                os.chmod(path, 0o755)
+                return
+    except (tarfile.TarError, OSError, EOFError) as e:
+        raise Fail(f"꾸러미를 못 풀었다 — {type(e).__name__}") from None
+    raise Fail(f"꾸러미에 {MEMBER} 가 없다")
+
+
+@contextlib.contextmanager
+def _locked(top):
+    for p in (ar_conf.root(), top):
+        os.makedirs(p, 0o700, exist_ok=True)
+        os.chmod(p, 0o700)
+    with open(os.path.join(top, ".lock"), "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Fail("다른 받기가 돌고 있다") from None
+        yield
+
+
+def fetch(top, registry, version):
+    """받아서 `<top>/<판>/opencode` 에 둔다. 이미 있으면 다시 받지 않는다. 판을 준다."""
+    name = package()
+    ver, url, digest = meta(registry, name, version)
+    if os.path.isfile(os.path.join(top, ver, "opencode")):
+        print(f"{ver} 은 이미 받았다")
+        return ver
+    print(f"{name} {ver} 을 받는다", flush=True)
+    tmp = tempfile.mkdtemp(prefix=".new-", dir=top)
+    try:
+        tgz = os.path.join(tmp, "p.tgz")
+        download(url, digest, tgz)
+        os.mkdir(os.path.join(tmp, "d"), 0o755)
+        unpack(tgz, os.path.join(tmp, "d", "opencode"))
+        os.rename(os.path.join(tmp, "d"), os.path.join(top, ver))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return ver
+
+
+def _stop(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def probe(binary):
+    """실물 점검의 종료 코드. 점검 글은 그대로 보인다. 시한을 넘기거나 이 받기가 끊기면 점검에 SIGTERM 을 보내 띄운 것을 치울 틈을 준다."""
+    p = subprocess.Popen([sys.executable, PROBE, "--opencode", binary])
+    old = None
+    with contextlib.suppress(ValueError):               # 주 스레드가 아니면 처리기를 못 단다
+        old = signal.signal(signal.SIGTERM, _stop)
+    try:
+        return p.wait(PROBE_SEC)
+    except subprocess.TimeoutExpired:
+        print(f"점검이 {PROBE_SEC}초 안에 끝나지 않았다", file=sys.stderr)
+        return 1
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(PROBE_STOP_SEC)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        if old is not None:
+            signal.signal(signal.SIGTERM, old)
+
+
+def current(top):
+    try:
+        return os.path.basename(os.readlink(os.path.join(top, "current")))
+    except OSError:
+        return ""
+
+
+def install(a):
+    top = ar_conf.root("opencode")
+    if a.version != "latest" and not _VER_RE.fullmatch(a.version):
+        raise Fail(f"판 꼴이 아니다 — {a.version}")
+    if not a.no_probe and not os.path.isfile(PROBE):
+        raise Fail(f"실물 점검이 없어 쓰는 판을 바꾸지 않는다 — {PROBE}. 점검 없이 바꾸려면 --no-probe")
+    with _locked(top):
+        ver = fetch(top, a.registry, a.version)
+        if not a.no_probe and (rc := probe(os.path.join(top, ver, "opencode"))):
+            raise Fail(f"{ver} 이 점검에서 졌다(rc={rc}). 쓰는 판은 그대로다({current(top) or '없음'})")
+        tmp = os.path.join(top, ".current-new")
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        os.symlink(ver, tmp)
+        os.replace(tmp, os.path.join(top, "current"))
+    print(f"이제 {ver} 을 쓴다. 새로 띄우는 세션부터다")
+    return 0
+
+
+def status(_a):
+    top = ar_conf.root("opencode")
+    cur = current(top)
+    try:
+        have = sorted(n for n in os.listdir(top) if _VER_RE.fullmatch(n))
+    except FileNotFoundError:
+        have = []
+    try:
+        print(f"쓰는 판: {cur} ({ar_conf.opencode_bin()})")
+        rc = 0
+    except ar_conf.ConfError as e:
+        print(e)
+        rc = 1
+    print(f"받아 둔 판: {', '.join(have) or '없음'}")
+    return rc
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="apirun-opencode", description="OpenCode 실행 파일을 받고 쓰는 판을 바꾼다")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("install", help="받고, 점검이 초록이면 쓰는 판을 바꾼다")
+    p.add_argument("--version", default="latest", help="받을 판(기본은 가장 새 판)")
+    p.add_argument("--no-probe", action="store_true", help="실물 점검 없이 바꾼다")
+    p.add_argument("--registry", default=REGISTRY, help="npm 등록부 주소")
+    p.set_defaults(run=install)
+    sub.add_parser("status", help="쓰는 판과 받아 둔 판").set_defaults(run=status)
+    a = ap.parse_args(argv)
+    try:
+        return a.run(a)
+    except Fail as e:
+        print(f"apirun-opencode: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

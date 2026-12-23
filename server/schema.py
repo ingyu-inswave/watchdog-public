@@ -22,6 +22,8 @@
 폰 앱 알림(이슈 #20594) — `app_permit` 은 사람이 폰마다 받은 허가증이다. 허가증은 sha256 만 두고(`conn_token` 과 같다) `addr` 은 폰의
 Firebase 등록 주소다. 폰 주소가 죽었다고 Firebase 가 알리면(`gone`) `addr` 을 `!` 로 시작하는 해시(`fcm.dead_mark`, 앞 판은 빈 글)로 바꿔 두고 폰이 새 주소를
 보낼 때까지 Firebase 를 부르지 않는다. `day`·`n` 은 오늘 보낸 수다. 일지에 싣지 않는다(`server/appapi.py`).
+앱 받는 링크(이슈 #20594 판 5) — `app_link` 는 로그인하지 않는 사람에게 앱 파일을 건네는 7일짜리 링크다. 열쇠는 sha256 만 두고 시각은
+`tracker._now()` 글이다. `off_at` 은 끈 때, `n`·`last_at` 은 앱 파일을 처음부터 내려받은 수와 마지막 때다. 일지에 싣지 않는다(`server/applink_srv.py`).
 `relay_grant` 는 이 판에서 빈 채로 만들고 판 F 가 쓴다(나중에 표를 더하는 이전을 피한다).
 스키마는 칸 더하기만 한다 — 표나 칸을 지우지 않는다."""
 import sqlite3
@@ -107,6 +109,11 @@ CREATE TABLE IF NOT EXISTS app_permit (                -- 폰 앱 알림 허가�
   label TEXT NOT NULL DEFAULT '', created TEXT NOT NULL, last_at TEXT NOT NULL DEFAULT '', off_at TEXT NOT NULL DEFAULT '',
   day TEXT NOT NULL DEFAULT '', n INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_ap_user ON app_permit(user_id);
+CREATE TABLE IF NOT EXISTS app_link (                  -- 앱 받는 링크. 평문은 두지 않는다
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, hash TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL DEFAULT '', created TEXT NOT NULL, expires TEXT NOT NULL, off_at TEXT NOT NULL DEFAULT '',
+  last_at TEXT NOT NULL DEFAULT '', n INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_al_user ON app_link(user_id);
 """
 
 # 있던 표에 나중에 더한 칸 — 새 DB 는 위 `CREATE` 가 들고, 옛 DB 는 `ensure` 가 `ALTER TABLE ADD COLUMN` 으로 더한다
@@ -119,11 +126,11 @@ ADDED_COLS = {
 
 TABLES = ("team_change", "conn_token", "op_seen", "relay_grant", "relay_share", "login_code",
           "tjob", "tjob_sched", "tjob_run", "usage_day", "ask", "ask_draft", "ask_file",
-          "install_code", "app_permit", "console_setting")
+          "install_code", "app_permit", "app_link", "console_setting")
 
 
 def ensure(conn):
-    """열 표를 만들고(있으면 그대로) 옛 표에 빠진 칸(`ADDED_COLS`)을 더한다. `executescript` 는 열린 트랜잭션을 먼저
+    """서버 표(`TABLES`)를 만들고(있으면 그대로) 옛 표에 빠진 칸(`ADDED_COLS`)을 더한다. `executescript` 는 열린 트랜잭션을 먼저
     커밋하므로 `tx()` 밖에서 부른다. 두 접속이 같은 칸을 동시에 더하면 늦은 쪽의 `duplicate column` 은 넘긴다."""
     conn.executescript(SCHEMA)
     for table, cols in ADDED_COLS.items():

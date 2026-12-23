@@ -92,7 +92,7 @@ def slot_state(slot, *, registry=None, agents_all=None):
     claude_run.unarchive(slot["bg_id"])
     a = next((x for x in agents_all() if x.get("id") == slot["bg_id"]), None)
     if a is None:
-        return "gone", "claude agents --all 에 없다"
+        return "gone", f"{driver.agents_word(' --all')} 에 없다"
     asid, cwd = a.get("sid") or "", a.get("cwd") or ""
     if not claude_run.RESUME_SID_RE.match(asid):
         return "gone", "세션 UUID 를 모른다"
@@ -328,6 +328,8 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
             # (결정 재개·사건 배달·발사 큐)은 이 줄에 실패 글·알림을 내지 않는다. 답하면 결정 재개가 다시 부른다.
             return False, f"{launchgate.HELD_HEAD} {e}"
         return False, f"launch-failed: {e}"
+    if why_not := driver.refusal(conn, iid):
+        return False, f"launch-failed: {why_not}"
     opts = dict(cwd=cwd,
                 model=None if model in ("", "-") else model,
                 once=False, display=f"{gen}세대 이슈 조정 세션",
@@ -348,7 +350,7 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
     if not bg:
         return False, f"launch-failed: rc={rc} {(out or '').strip()[:120]}"
     used, swap_note = dispatch.replaced(res)
-    if swap_note:       # 바꿔 띄웠으면 원장과 줄에는 실제 값을 적는다
+    if used:            # 바꿔 띄웠으면 원장과 줄에는 실제 값을 적는다
         model, effort = used.get("model", model), used.get("effort", effort) or "-"
     sid = _sid_of(bg, registry)
     tracker.coord_slot_set(conn, sid, bg, gen)
@@ -416,6 +418,13 @@ def record_event(conn, frag_iid, kind, text):
     (`_logs_block` 이 발사문 로그 창에서 뺀다 — 사람의 결정 행이 밀려나면 안 된다)."""
     cid = parent_coord(conn, frag_iid)
     if cid is None:
+        return None
+    if driver.required() not in ("", driver.CLAUDE):
+        # 조정자는 늘 Claude 다 — 상자의 글이 우편으로 상자 밖 세션의 지시문이 된다. 우편은 배달 스레드·5분 점검·다음 세대의 발사문이
+        # 읽어 이 요청이 못 박은 구동기를 모르므로 넣지 않는다.
+        what = EVENT_LABEL.get(kind, kind)
+        tracker.add_log(conn, frag_iid, f"{EVENT_LOG_TAG} {what} — 이슈 조정자에게 안 보냈다. 상자 안의 세션이 낸 일이다 — 사람이 전한다")
+        tracker.add_log(conn, cid, f"{EVENT_LOG_TAG} 하위 이슈 #{frag_iid} {what} — 상자 안의 세션이 낸 일이라 이슈 조정자에게 안 보냈다")
         return None
     eid = tracker.coord_event_add(conn, cid, frag_iid, kind, (text or "")[:600])
     tracker.add_log(conn, cid, f"{EVENT_LOG_TAG} 하위 이슈 #{frag_iid} "

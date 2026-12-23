@@ -1,0 +1,427 @@
+"""감독과 구동기(`ar_super`·`ar_driver`·`ar_state`, 이슈 #20637) — 진짜 감독 프로세스에 가짜 OpenCode 를 물려 잰다.
+
+계약의 성질(핵심이 기대는 것)은 핵심의 `tests/test_driver_contract.py` 가 잰다. 여기는 이 구동기만의 것이다."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.dirname(HERE)]
+
+import ar_helpers  # noqa: E402
+from ar_helpers import until  # noqa: E402
+
+import claude_run  # noqa: E402
+import driver  # noqa: E402
+import permask  # noqa: E402
+import tracker  # noqa: E402
+import transcript  # noqa: E402
+
+import ar_box  # noqa: E402
+import ar_conf  # noqa: E402
+import ar_driver  # noqa: E402
+import ar_state  # noqa: E402
+import ar_super  # noqa: E402
+
+
+@pytest.fixture
+def api(monkeypatch, tmp_path):
+    monkeypatch.setattr(permask, "_notify_ask", lambda conn, rid, key: (True, ""))
+    yield ar_helpers.api_driver(monkeypatch, tmp_path)
+    ar_helpers.reap()
+
+
+def start(d, text="안녕", **kw):
+    got = d.start(text, "i1x1", **{"cwd": "/tmp", "skip_perms": True, **kw})
+    assert got.rc == 0, got.out
+    return got.id8, ar_state.sid_of(got.id8)
+
+
+def rest(d, id8, status="idle"):
+    return until(lambda: (r := d.session_row(id8)) and r["status"] == status and r, why=status)
+
+
+def says(d, sid):
+    return [t["last_say"] for t in transcript.turns(transcript.tail_rows(d.rows(sid)))]
+
+
+def asks():
+    conn = tracker.connect()
+    try:
+        return [dict(r) for r in conn.execute("SELECT * FROM perm_ask ORDER BY id")]
+    finally:
+        conn.close()
+
+
+def set_state(rid, state):
+    conn = tracker.connect()
+    conn.execute("UPDATE perm_ask SET state=? WHERE id=?", (state, rid))
+    conn.commit()
+    conn.close()
+
+
+def dead(pid):
+    return not ar_state.proc_start(pid)
+
+
+# ------------------------------------------------- 쉼 끄기와 이어 띄우기
+
+def test_idle_session_goes_down_and_resumes_from_the_same_store(api, monkeypatch):
+    ar_helpers.set_knobs(monkeypatch, idle=0.3)
+    id8, sid = start(api)
+    pid = ar_state.read(sid)["pid"]
+    row = until(lambda: (r := api.session_row(id8)) and r["pid"] == 0 and r)
+    until(lambda: dead(pid))
+    assert row["state"] == "done" and not os.path.exists(ar_state.sock_path(sid)) and api.live() == []
+    ar_helpers.set_knobs(monkeypatch)
+    got = api.resume(sid, "둘째", "/tmp")
+    assert got == (True, "이어 띄웠다", id8, "")
+    rest(api, id8)
+    assert len(says(api, sid)) == 2
+    again = api.session_row(id8)
+    assert again["pid"] not in (0, pid) and again["started_at"] >= row["started_at"]
+
+
+def test_once_runs_one_turn_and_ends(api):
+    got = api.start("안녕", "i1x1", cwd="/tmp", once=True)
+    assert got.rc == 0 and got.id8 == ""
+    sid, = until(ar_state.recorded)
+    row = until(lambda: (r := api.session_row(sid[:8])) and r["pid"] == 0 and r)
+    assert row["state"] == "done" and len(says(api, sid)) == 1
+
+
+def test_a_text_that_arrives_while_resting_keeps_it_up(api, monkeypatch):
+    ar_helpers.set_knobs(monkeypatch, idle=1.0)
+    id8, sid = start(api)
+    for i in range(4):
+        rest(api, id8)
+        time.sleep(0.4)
+        api.send(ar_state.sock_path(sid), f"글 {i}")
+    rest(api, id8)
+    assert len(says(api, sid)) == 5
+
+
+# ------------------------------------------------- 끝내기와 죽기
+
+def test_stop_cuts_the_turn_and_takes_everything_down(api):
+    id8, sid = start(api, "SLOW")
+    rest(api, id8, "busy")
+    pid = ar_state.read(sid)["pid"]
+    box = until(lambda: subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split())
+    t0 = time.monotonic()
+    assert api.stop(id8) == (True, f"멈췄다: {id8}")
+    assert time.monotonic() - t0 < 10 and dead(pid) and all(dead(p) for p in box)
+    row = api.session_row(id8)
+    assert (row["pid"], row["state"], row["sock"]) == (0, "stopped", "")
+    turn, = transcript.turns(transcript.tail_rows(api.rows(sid)))
+    assert turn["end"]["why"] == "interrupt"
+    assert api.stop(id8)[0] is True and api.session_row(id8)["state"] == "stopped"
+
+
+def test_killed_supervisor_takes_the_box_and_reads_as_cut_off(api):
+    id8, sid = start(api, "SLOW")
+    rest(api, id8, "busy")
+    pid = ar_state.read(sid)["pid"]
+    box = until(lambda: subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split())
+    os.kill(pid, signal.SIGKILL)
+    until(lambda: dead(pid) and all(dead(p) for p in box))
+    assert api.live() == [] and not os.path.exists(ar_state.sock_path(sid))
+    row = api.session_row(id8)
+    assert (row["pid"], row["state"]) == (0, "working")
+    with pytest.raises(driver.DriverError, match="끝났다"):
+        api.send(ar_state.sock_path(sid), "글")
+    assert api.resume(sid, "이어서", "/tmp").ok
+    rest(api, id8)
+    got = transcript.turns(transcript.tail_rows(api.rows(sid)))
+    assert len(got) == 2 and got[0]["superseded"] and got[1]["end"]
+
+
+def test_stop_on_a_cut_off_session_closes_it(api):
+    id8, sid = start(api, "ASK", skip_perms=False)
+    rest(api, id8, "waiting")
+    os.kill(ar_state.read(sid)["pid"], signal.SIGKILL)
+    until(lambda: api.live() == [])
+    assert api.stop(id8)[0] is True
+    assert api.session_row(id8)["state"] == "stopped" and [a["state"] for a in asks()] == ["expired"]
+
+
+def test_supervisor_that_does_not_answer_is_killed(api, monkeypatch):
+    id8, sid = start(api)
+    rest(api, id8)
+    pid = ar_state.read(sid)["pid"]
+    os.kill(pid, signal.SIGSTOP)
+    monkeypatch.setattr(ar_driver, "STOP_SEC", 0.3)
+    monkeypatch.setattr(ar_driver, "KILL_SEC", 5)
+    try:
+        assert api.stop(id8)[0] is True and dead(pid) and api.session_row(id8)["state"] == "stopped"
+    finally:
+        if not dead(pid):
+            os.kill(pid, signal.SIGCONT)
+
+
+def test_box_that_dies_alone_ends_the_session(api):
+    id8, sid = start(api, "SLOW")
+    rest(api, id8, "busy")
+    kid, = subprocess.run(["pgrep", "-P", str(ar_state.read(sid)["pid"])], capture_output=True, text=True).stdout.split()
+    os.kill(int(kid), signal.SIGKILL)
+    until(lambda: api.live() == [])
+    assert api.session_row(id8)["state"] == "working"
+    assert "상자가 스스로 끝났다" in open(ar_state.path(sid, ".log")).read()
+
+
+def test_only_one_supervisor_per_store(api):
+    """동시에 이어 띄우면 하나만 서고, 진 쪽의 글도 잃지 않거나 못 넣었다고 말한다."""
+    id8, sid = start(api)
+    rest(api, id8)
+    api.stop(id8)
+    got = []
+    ts = [threading.Thread(target=lambda i=i: got.append((i, api.resume(sid, f"동시 {i}", "/tmp")))) for i in range(3)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    rest(api, id8)
+    assert len(subprocess.run(["pgrep", "-f", f"fake_super.py {sid}"], capture_output=True, text=True).stdout.split()) == 1
+    rows = [r["message"]["content"] for r in transcript.tail_rows(api.rows(sid)) if r["type"] == "user"]
+    assert sorted(rows[1:]) == sorted(f"동시 {i}" for i, r in got if r.ok) and any(r.ok for _i, r in got)
+
+
+# ------------------------------------------------- 띄우기 실패
+
+def test_failed_boot_leaves_nothing(api, monkeypatch):
+    ar_helpers.set_knobs(monkeypatch, boot_fail=True)
+    got = api.start("안녕", "i1x1", cwd="/tmp")
+    assert got.rc == 1 and got.id8 == "" and "가짜 상자가 뜨다 죽는다" in got.out
+    assert api.live(ended=True) == [] and os.listdir(ar_state.folder()) == [".lock"]
+    assert os.listdir(ar_box.ar_conf.root("box")) == []
+
+
+def test_failed_resume_keeps_how_it_ended(api, monkeypatch):
+    id8, sid = start(api)
+    rest(api, id8)
+    os.kill(ar_state.read(sid)["pid"], signal.SIGKILL)
+    until(lambda: api.live() == [])
+    ar_helpers.set_knobs(monkeypatch, boot_fail=True)
+    got = api.resume(sid, "이어서", "/tmp")
+    assert not got.ok and "뜨다 죽는다" in got.out and api.session_row(id8)["state"] == "working"
+
+
+def test_places_that_are_off_say_why(api, monkeypatch, tmp_path):
+    site = tmp_path / "off.toml"
+    site.write_text(ar_helpers.SITE + 'key_file = "/nowhere/key"\n')
+    monkeypatch.setenv("WATCHDOG_SITE", str(site))
+    assert api.models() == ((), (), "")
+    got = api.start("안녕", "i1x1", cwd="/tmp")
+    assert got.rc == 1 and "키 파일이 없다" in got.out
+
+
+def test_start_says_why_the_machine_cannot(api, monkeypatch):
+    monkeypatch.setattr(ar_driver, "why_not", lambda: "bwrap 이 없다")
+    assert "bwrap 이 없다" in api.start("안녕", "i1x1").out and ar_state.sids() == []
+
+
+def test_start_tells_what_the_box_lacks(api, tmp_path):
+    got = api.start("안녕", "i1x1", cwd=str(tmp_path))
+    assert "git 저장소가 아니다" in got.out
+
+
+def test_model_and_effort_reach_the_supervisor(api):
+    _id8, sid = start(api, model="lab/big", effort="high")
+    s = ar_state.read(sid)
+    assert (s["model"], s["effort"], s["cwd"]) == ("lab/big", "high", "/tmp")
+    assert api.models() == (("lab/small", "lab/big"), ("low", "high"), "lab/small")
+
+
+# ------------------------------------------------- 권한
+
+def test_asks_only_when_a_person_is_present(api):
+    for kw in ({"skip_perms": True}, {"skip_perms": False, "once": True}, {"skip_perms": False, "perm_mode": "bypassPermissions"}):
+        assert ar_super.rules({"once": False, "perm_mode": None, **kw}) == []
+    talk = {"once": False, "skip_perms": False}
+    assert [r["action"] for r in ar_super.rules({**talk, "perm_mode": None})] == ["shell", "edit"]
+    assert [r["action"] for r in ar_super.rules({**talk, "perm_mode": "acceptEdits"})] == ["shell"]
+    id8, sid = start(api, "SHELL")
+    rest(api, id8)
+    assert asks() == []
+    assert api.stop(id8)[0] and start(api, "SHELL", skip_perms=False)
+    until(asks)
+
+
+@pytest.mark.parametrize("decision, reason", [("allow", ""), ("deny", "그건 하지 마라"), ("deny", "")])
+def test_answer_reaches_opencode(api, decision, reason):
+    id8, sid = start(api, "SHELL", skip_perms=False)
+    row = rest(api, id8, "waiting")
+    assert (row["state"], row["waiting_for"]) == ("blocked", "permission prompt")
+    ask, = asks()
+    assert ask["session_id"] == sid and ask["tool_name"] == "Bash" and ask["command"]
+    assert api.answer(sid, ask["id"], decision, reason, None) is True
+    rest(api, id8)
+    result = next(b for r in transcript.tail_rows(api.rows(sid)) if r["type"] == "user" and isinstance(r["message"]["content"], list)
+                  for b in r["message"]["content"] if b.get("type") == "tool_result")
+    assert result["is_error"] is (decision == "deny")
+    if decision == "deny":
+        assert (reason or ar_super.DENY_WHY) in result["content"]
+    turn, = transcript.turns(transcript.tail_rows(api.rows(sid)))
+    assert turn["end"].get("why") != "interrupt"            # 까닭 없는 거절은 턴을 끊는다
+    assert api.answer(sid, ask["id"], decision, "", None) is True       # 같은 답을 또 전해도 됐다고 한다
+    with pytest.raises(driver.DriverError):
+        api.answer(sid, 999, "allow", "", None)
+
+
+def test_auto_approval_does_not_wait(api):
+    import defaults
+    conn = tracker.connect()
+    defaults.put(conn, "launch.perm_answer", "auto")
+    conn.close()
+    id8, sid = start(api, "SHELL", skip_perms=False)
+    rest(api, id8)
+    assert [a["state"] for a in asks()] == ["allow"]
+
+
+def test_subagent_asks_through_the_same_door(api):
+    id8, sid = start(api, "SUB ASK", skip_perms=False)
+    rest(api, id8, "waiting")
+    ask, = asks()
+    assert ask["agent_type"] == "subagent" and api.answer(sid, ask["id"], "allow", "", None)
+    rest(api, id8)
+
+
+def test_expired_request_is_answered_and_lost_answer_is_found(api, monkeypatch):
+    """표가 스스로 닫히면 턴이 이어지고, 콘솔이 답을 적은 뒤 죽었으면 감독이 찾아 전한다."""
+    ar_helpers.set_knobs(monkeypatch, HEART_SEC=0.1, ORPHAN_SEC=0.5)
+    id8, sid = start(api, "SHELL", skip_perms=False)
+    rest(api, id8, "waiting")
+    set_state(asks()[0]["id"], "expired")
+    rest(api, id8)
+    api.send(ar_state.sock_path(sid), "SHELL")
+    rest(api, id8, "waiting")
+    t0 = time.monotonic()
+    set_state(asks()[1]["id"], "allow")
+    rest(api, id8)
+    assert time.monotonic() - t0 > 0.4                  # 전하는 중인 콘솔을 앞지르지 않는다
+
+
+def test_interrupt_closes_the_request(api):
+    id8, sid = start(api, "SHELL", skip_perms=False)
+    rest(api, id8, "waiting")
+    assert api.interrupt(id8)[0] is True
+    row = api.session_row(id8)
+    assert (row["status"], row["state"]) == ("idle", "working") and [a["state"] for a in asks()] == ["expired"]
+
+
+# ------------------------------------------------- 늦은 부탁, 긴 경로, 치우기
+
+def test_late_requests_are_not_done(api):
+    id8, sid = start(api)
+    rest(api, id8)
+    with ar_state.dial(ar_state.sock_path(sid)) as s:
+        s.sendall(json.dumps({"op": "send", "text": "늦은 글", "until": time.monotonic() - 1}).encode() + b"\n")
+        got = json.loads(s.recv(4096))
+    assert got["ok"] is False
+    time.sleep(0.2)
+    assert len(says(api, sid)) == 1
+
+
+def test_deep_state_folder(api, monkeypatch, tmp_path):
+    """유닉스 소켓 경로의 107바이트를 넘는 상태 뿌리."""
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / ("깊" * 40) / ("d" * 60)))
+    id8, sid = start(api)
+    row = rest(api, id8)
+    assert len(row["sock"].encode()) > 107
+    api.send(row["sock"], "둘째")
+    until(lambda: len(says(api, sid)) == 2)
+    api.stop(id8)
+
+
+def test_sweep_keeps_what_would_be_lost(api, monkeypatch, capsys):
+    made = {}
+    live8, live = start(api)         # 감독은 뜰 때 스스로 한 번 치운다. 묵은 것을 만들기 앞에 띄운다
+    rest(api, live8)
+    with ar_state.edit(live) as s:
+        s["status_at"] -= 4 * 86400 * 1000
+    for name in ("young", "clean", "dirty"):
+        id8, sid = start(api, name)
+        rest(api, id8)
+        api.stop(id8)
+        made[name] = sid
+    for name in ("clean", "dirty"):
+        with ar_state.edit(made[name]) as s:
+            s["status_at"] -= 4 * 86400 * 1000
+    monkeypatch.setattr(ar_box, "fetch_back", lambda b: [])
+    monkeypatch.setattr(ar_box, "leftover", lambda b: "커밋하지 않은 것이 1개 있다" if b.sid == made["dirty"] else "")
+    ar_super.sweep()
+    assert {n: ar_box.exists(s) for n, s in made.items()} == {"clean": False, "dirty": True, "young": True} and ar_box.exists(live)
+    assert "커밋하지 않은" in ar_state.read(made["dirty"])["kept"] and "두었다" in capsys.readouterr().err
+    assert api.rows(made["clean"]) and api.owns(made["clean"])          # 기록은 남는다
+    half = os.path.dirname(ar_box.load(made["dirty"]).work)
+    os.unlink(os.path.join(half, "box.json"))                           # 지우다 죽은 꼴
+    ar_super.sweep()
+    assert not os.path.exists(half)
+    got = api.resume(made["clean"], "이어서", "/tmp")
+    assert not got.ok and "치운 세션" in got.out
+
+
+FAKE_GIT = """#!/bin/sh
+case " $* " in *" clone "*) ;; *) exec /usr/bin/git "$@";; esac
+cat /proc/self/cgroup > "$OUT/cgroup"; env > "$OUT/env"
+sleep 300 & echo "$$ $!" > "$OUT/pids.new"; mv "$OUT/pids.new" "$OUT/pids"; wait
+"""
+LAUNCH = """import sys
+sys.path[:0] = {path!r}
+import ar_driver, ar_box, claude_run
+ar_driver.why_not = lambda: ""
+if not {own}:
+    claude_run.systemd_user_ok = lambda: False
+ar_driver.ApiDriver().start("안녕", "i1x1", cwd={repo!r}, display="클론하다 죽는다")
+"""
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["unit", "no-systemd"])
+def test_clone_runs_apart_and_dies_with_the_launcher(api, tmp_path, monkeypatch, own):
+    """클론은 부른 쪽의 cgroup 밖에서 돌고, 부른 쪽이 죽으면 함께 죽는다. 만들다 만 상자는 다음 감독이 치운다."""
+    if own and not claude_run.systemd_user_ok():
+        pytest.skip("사용자 systemd 가 없다")
+    repo, bin_ = tmp_path / "proj", tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "git").write_text(FAKE_GIT.replace("$OUT", str(tmp_path)))
+    (bin_ / "git").chmod(0o755)
+    subprocess.run(["/usr/bin/git", "init", "-q", str(repo)], check=True)
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    monkeypatch.setenv("LEAK", "부른 쪽의 비밀")
+    code = LAUNCH.format(path=[os.path.dirname(ar_driver.__file__), os.path.dirname(claude_run.__file__)], own=own, repo=str(repo))
+    p = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+    try:
+        until(lambda: (tmp_path / "pids").exists(), 20)
+        pids = [int(x) for x in (tmp_path / "pids").read_text().split()]
+        sid, = ar_state.sids()
+        cg = (tmp_path / "cgroup").read_text()
+        assert (f"watchdog-api-{sid[:8]}-clone-" in cg) is own
+        assert "LEAK" not in (tmp_path / "env").read_text() and "XDG_RUNTIME_DIR" not in (tmp_path / "env").read_text()
+        ar_super.sweep()
+        assert ar_state.read(sid) and os.path.isdir(ar_conf.root("box", sid))       # 아직 만드는 중이다
+    finally:
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+    until(lambda: not any(ar_state.proc_start(x) for x in pids), 10)
+    assert os.path.isdir(ar_conf.root("box", sid)) and ar_state.abandoned(ar_state.read(sid))
+    assert api.live(ended=True) == []
+    ar_super.sweep()
+    assert ar_state.read(sid) is None and not os.path.exists(ar_conf.root("box", sid))
+
+
+def test_running_while_a_session_boots_shows_nothing(api):
+    ar_state.create({"sid": "0a1b2c3d-0000-4000-8000-000000000000", "phase": "boot", "pid": 0})
+    assert api.live(ended=True) == [] and not api.owns("0a1b2c3d") and api.session_row("0a1b2c3d") is None
+
+
+def test_scope_detaches_only_where_there_is_a_user_manager(monkeypatch):
+    import claude_run
+    monkeypatch.setattr(claude_run, "systemd_user_ok", lambda: False)
+    assert ar_driver.scope("0a1b2c3d-0000") == []
+    monkeypatch.setattr(claude_run, "systemd_user_ok", lambda: True)
+    got = ar_driver.scope("0a1b2c3d-0000")
+    assert got[:3] == ["systemd-run", "--user", "--scope"] and "--property=MemoryMax=8G" in got and got[-1] == "--"

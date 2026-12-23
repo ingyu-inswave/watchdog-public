@@ -219,7 +219,7 @@ class Signals(NamedTuple):
     limit_resets: str = ""   # 마지막 assistant 줄이 계정 한도 글이면 그 재설정 글(그대로), 아니면 "" — 끝난 세션도 싣는다
     turn: str = ""           # 예약·지난 예약·닫을 차례 낱말(`next_turn`, 이슈 #20018), 아니면 ""
     sub_min: object = None   # 하위 작업을 기다리는 세션의 마지막 신호 뒤 분(`_sub_min`), 안 쟀거나 모르면 None
-    rest: bool = False       # 이슈 없는 산 세션이 일을 마치고 쉰다(잡 `done`, 등록부 `idle`, 이슈 #20052)
+    rest: bool = False       # 이슈 없는 산 세션이 일을 마치고 쉰다(잡 `done`, 등록부 `idle`, 이슈 #20052. 다른 구동기는 `idle` 만)
     machine: object = None   # 막혀 쉬는 산 세션의 이슈가 기다리는 기계 일(`machinewait.Wait`, 이슈 #20142), 사람 몫이면 None
     stop: bool = False       # 화면에서 끌 수 있다 — 이슈 없는 산 백그라운드 세션(대화형은 사람이 터미널에서 쓰는 것이라 아니다)
     closed: bool = False     # 회차의 이슈가 닫혔다(`done`, 이슈 #20158) — 사람이 지난 회차를 열어 살아 있어도 기다림·일함이 아니다
@@ -416,9 +416,10 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
     free = bool(live) and rnd.iid is None
     # 「마치고 쉰다」는 누구 세션이든 참이다 — 다른 벌 세션을 「일하는 중」으로 바꿔 읽지 않게 단추(`stop`)에서만 가른다
     ours = mine is None or mine(rnd.bg)
-    rest = (free and jst == "done" and reg["status"] == "idle" and not (job.get("inFlight") or {}).get("tasks")
-            and not (job.get("inFlight") or {}).get("queued"))
     idle = bool(live) and reg.get("status") == "idle" and driver.name_of(conn, rnd.sid or rnd.bg) != driver.CLAUDE
+    # 다른 구동기의 행은 쉬어도 `state` 가 `working` 이고(`driver` 계약) 백그라운드 작업 칸이 없다 — `idle` 이 곧 턴을 마친 것이다
+    rest = free and (idle or (jst == "done" and reg["status"] == "idle" and not (job.get("inFlight") or {}).get("tasks")
+                              and not (job.get("inFlight") or {}).get("queued")))
     limit = _limit_info(rnd.sid) if (block == "limit" or live is False) else ("", "", "", "")
     return Signals(live, open_dec, block, block_min, tempo, detail, relaunch, sub, quiet, machine,
                    ended, t_state, jst, job_at, utc_to_kst(t_at) if t_at else None,

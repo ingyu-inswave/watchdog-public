@@ -453,7 +453,7 @@ COMMON_JS = r"""(()=>{
 const PHONE_Q=matchMedia('(max-width:1179px) and (pointer:coarse)');
 const all=q=>[...document.querySelectorAll(q)];
 const textOf=el=>{const c=el.querySelectorAll('code');return c.length?[...c].map(x=>x.textContent).join('\n'):el.textContent};
-if(!navigator.share)for(const b of all('[data-share]')){b.style.display='none';if(b.classList.contains('primary'))b.nextElementSibling.classList.add('primary')}
+if(!navigator.share)for(const b of all('[data-share]')){const n=b.nextElementSibling;b.style.display='none';if(b.classList.contains('primary')){n.classList.add('primary');n.classList.remove('noph')}}
 document.addEventListener('click',e=>{const x=e.target.closest('[data-copyfrom],[data-share]');if(!x)return;
   const src=document.getElementById(x.dataset.copyfrom||x.dataset.share),text=textOf(src),said=x.parentElement.querySelector('.said');
   const fail=()=>{const r=document.createRange();r.selectNodeContents(src);const s=getSelection();s.removeAllRanges();s.addRange(r);
@@ -494,13 +494,18 @@ def script(js):
     return f"<script>{js}</script>"
 
 
+def replace_url(path):
+    """폼의 응답이 제 주소를 그 화면의 것으로 바꿔 적는 스크립트 — 새로고침이 폼을 다시 보내지 않게 한다."""
+    where = json.dumps(href(path)).replace("</", "<\\/")
+    return script(f'history.replaceState(null, "", {where});')
+
+
 def wrap(v, inner, st, *, replace=False):
     """본문 바깥 — `.inst` 와 머리 글, 도움말, 스크립트."""
     poll = f' data-poll="{esc(href(STATE_PATH))}"' if st in POLL or st == "shown" else ""
     scripts = script(COMMON_JS) + (script(POLL_JS) if poll else "")
     if replace:                                    # 새로고침이 새 명령을 만들지 않게 주소를 `/install` 로 바꿔 적는다(판단 13)
-        where = json.dumps(href("/install")).replace("</", "<\\/")
-        scripts += script(f'history.replaceState(null, "", {where});')
+        scripts += replace_url("/install")
     return (f'<div class="inst" data-s="{st}"{poll} data-home="{esc(href("/install"))}">'
             '<div id="top"><h1>관제소 설치</h1>'
             '<p class="lead">팀 서버를 거쳐 깐 관제소에는 팀 이슈가 보인다. PC 마다 한 번, 그 PC 의 터미널에서 명령을 돌린다.</p></div>'

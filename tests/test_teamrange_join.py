@@ -8,6 +8,7 @@ import pathlib
 import pytest
 
 import migrate
+import sitecfg
 import teamrange
 import tracker
 from team_fixture import RANGES
@@ -82,6 +83,43 @@ def test_reserve_commit_false_leaves_the_transaction_to_the_caller(conn):
     assert _next(conn, "issue") == 1
 
 
+@pytest.fixture
+def issue_start(tmp_path, monkeypatch):
+    """사이트 설정 한 줄 `[instance] issue_start = <글>` 을 깔고 캐시를 비운다."""
+    def put(raw):
+        p = tmp_path / "site.toml"
+        p.write_text(f"[instance]\nissue_start = {raw}\n", encoding="utf-8")
+        monkeypatch.setenv("WATCHDOG_SITE", str(p))
+        sitecfg.reset_for_tests()
+    return put
+
+
+def test_reserve_follows_the_site_issue_start(conn, issue_start):
+    """시험 관제소의 이슈 번호는 40001 부터다(이슈 #20637) — 나머지 여섯 표는 그대로다."""
+    issue_start("40001")
+    got = teamrange.reserve(conn)
+    assert got == {**{t: c + 1 for t, c in teamrange.CEILINGS.items()}, "issue": 40_001}
+    assert tracker.create(conn, "첫 이슈", size="S") == 40_001
+    assert teamrange.reserve(conn)["issue"] == 40_002                  # 다시 깔아도 내려가지 않는다
+    assert teamrange.check_join(conn, RANGES) == []
+
+
+def test_issue_start_accepts_the_floor(conn, issue_start):
+    issue_start("20001")
+    assert teamrange.reserve(conn)["issue"] == 20_001
+
+
+@pytest.mark.parametrize("raw", ["20000", "1", "0", "-5", "true", '"40001"', '""', "40001.0", "[40001]"])
+def test_issue_start_below_the_personal_range_is_refused_before_any_write(conn, issue_start, raw):
+    issue_start(raw)
+    with pytest.raises(ValueError) as e:
+        teamrange.reserve(conn)
+    msg = str(e.value)
+    assert "[instance] issue_start" in msg and "20001 이상의 정수" in msg and sitecfg.site_path() in msg
+    assert "\n" not in msg
+    assert not conn.in_transaction and {_next(conn, t) for t in teamrange.TABLES} == {1}
+
+
 def test_check_join_names_table_and_ids(conn):
     _put(conn, "issue", 150)
     conn.commit()
@@ -143,7 +181,7 @@ def test_in_range_is_pure():
 
 
 def test_teamrange_has_no_top_level_project_imports():
-    """맨 위 import 는 표준 라이브러리뿐 — 서버가 싣는 모듈이라 `tracker` 는 `reserve` 안에서만 싣는다."""
+    """맨 위 import 는 표준 라이브러리뿐 — 서버가 싣는 모듈이라 `tracker`(`reserve`)와 `sitecfg`(`issue_start`)는 함수 안에서만 싣는다."""
     path = pathlib.Path(teamrange.__file__)
     tree = ast.parse(path.read_text(encoding="utf-8"))
     tops = set()
@@ -156,4 +194,4 @@ def test_teamrange_has_no_top_level_project_imports():
     assert tops <= stdlib, sorted(tops - stdlib)
     inner = [n for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef) for n in ast.walk(fn)
              if isinstance(n, ast.Import)]
-    assert [a.name for n in inner for a in n.names] == ["tracker"]
+    assert [a.name for n in inner for a in n.names] == ["sitecfg", "tracker"]

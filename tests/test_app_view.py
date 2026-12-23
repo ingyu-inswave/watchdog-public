@@ -399,6 +399,45 @@ def test_disconnect_button_has_the_link_off_icon(conn):
     assert ">link_off<" in _join(conn)
 
 
+# ── 앱 받기(판 5) ─────────────────────────────────────────────────────
+
+TEAM = "https://team.example/watchdog"
+
+
+def _get_row(html):
+    return re.search(r'<div class="app-get" data-app-get>.*?</div>', html, re.S)[0]
+
+
+def test_get_row_with_a_team_server(conn):
+    html = _card(conn, team=TEAM)
+    row = _get_row(html)
+    assert f'<a class="app-btn" href="{TEAM}/app" target="_blank" rel="noopener">' in row and "받는 화면 열기</a>" in row and "open_in_new" in row
+    assert "팀 서버의 「모바일 앱」 화면이다. PC 에서 열면 폰으로 찍을 그림이 나온다" in row
+    assert html.index("data-app-get") < html.index("폰 잇기") and "부탁한다" not in row                # 깔아야 잇는다
+
+
+@pytest.mark.parametrize("team", ["", "team.example", "javascript:alert(1)"])
+def test_get_row_without_a_team_server(conn, team):
+    row = _get_row(_card(conn, team=team))
+    assert "앱을 준 사람에게 받는 링크를 부탁한다. 링크는 만든 날부터 7일 동안 열린다" in row and "<a" not in row and "javascript" not in row
+
+
+def test_get_row_escapes_the_address(conn):
+    row = _get_row(_card(conn, team='https://a"><script>'))
+    assert "<script>" not in row and "&quot;&gt;&lt;script&gt;/app" in row
+
+
+def test_get_row_says_the_same_days_as_the_server():
+    from server import applink_srv
+    assert f"{applink_srv.LIFE_DAYS}일 동안 열린다" in app_view.GET_NONE
+
+
+def test_settings_page_passes_the_team_server(conn, monkeypatch):
+    assert "받는 화면 열기" not in settings_page._app_card(TOKEN)
+    monkeypatch.setattr(teamapi, "url", lambda: TEAM)
+    assert f'href="{TEAM}/app"' in settings_page._app_card(TOKEN)
+
+
 def test_settings_page_passes_the_join_state_and_the_key(conn, monkeypatch):
     monkeypatch.setattr(applink, "join_info", lambda: {"why": "http"})
     monkeypatch.setattr(applink, "own_push", lambda: True)

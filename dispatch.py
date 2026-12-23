@@ -195,28 +195,36 @@ def _take_over(take):
 
 
 class Launched(tuple):
-    """고른 모델이나 effort 를 구동기가 안 받아 바꿔 띄운 발사의 `run_claude` 결과. 모양은 `(이름, rc, 출력)` 그대로고, `used` 는
-    바뀐 칸의 실제 값(`model`·`effort`, effort 없이 띄웠으면 ''), `note` 는 사람에게 보일 한 줄이다. 읽는 곳은 `replaced`."""
+    """받은 모델이나 effort 를 구동기가 안 받아 바꿔 띄운 발사의 `run_claude` 결과. 모양은 `(이름, rc, 출력)` 그대로고, `used` 는
+    바뀐 칸의 실제 값(`model`·`effort`, effort 없이 띄웠으면 ''), `note` 는 사람에게 보일 한 줄이다 — 아무도 안 고른 값
+    (`driver.chosen`)만 바꿨으면 ''다. 읽는 곳은 `replaced`."""
     used, note = {}, ""
 
 
 def replaced(res):
-    """`run_claude` 결과 → `(실제로 쓴 값, 한 줄)`. 바꾼 것이 없으면 `({}, "")`."""
+    """`run_claude` 결과 → `(실제로 쓴 값, 한 줄)`. 바꾼 것이 없으면 `({}, "")`. 적는 자리는 한 줄이 아니라 `used` 를 본다."""
     return getattr(res, "used", {}), getattr(res, "note", "")
 
 
-def swapped(name, asked, fitted):
-    """구동기 `name` 이 고른 값 `asked` 대신 `fitted`(둘 다 (model, effort))를 쓴다 → `(바뀐 칸의 실제 값, 한 줄)`. 안 고른 칸을
-    구동기가 채운 것은 바꾼 것이 아니다."""
+def swapped(name, asked, fitted, issue_id=None):
+    """구동기 `name` 이 받은 값 `asked` 대신 `fitted`(둘 다 (model, effort))를 쓴다 → `(바뀐 칸의 실제 값, 한 줄)`. 빈 칸을
+    구동기가 채운 것은 바꾼 것이 아니다. 한 줄은 사람이나 이슈가 고른 값을 바꿨을 때만 선다(`driver.chosen`)."""
     (model, effort), (got_model, got_effort) = asked, fitted
     used, notes = {}, []
     if model and got_model != model:
         used["model"] = got_model
-        notes.append(f"{driver.LABELS[name]} 구동기에 없는 모델이라 {got_model} 모델로 띄웠다(고른 값 {model})")
+        if driver.chosen("model", model, issue_id):
+            notes.append(f"{driver.LABELS[name]} 구동기에 없는 모델이라 {got_model} 모델로 띄웠다(고른 값 {model})")
     if effort and got_effort != effort:
         used["effort"] = got_effort or ""
-        notes.append(f"{driver.LABELS[name]} 구동기에 없는 effort 라 effort 지정 없이 띄웠다(고른 값 {effort})")
+        if driver.chosen("effort", effort, issue_id):
+            notes.append(f"{driver.LABELS[name]} 구동기에 없는 effort 라 effort 지정 없이 띄웠다(고른 값 {effort})")
     return used, " · ".join(notes)
+
+
+def _lease(name):
+    """Claude 밖의 구동기는 띄우기 전에 저장소를 떠 온다. 기본 임대(60초)를 넘기면 도는 발사가 `uncertain` 으로 적힌다."""
+    return {} if name == driver.CLAUDE else {"lease_sec": 900}
 
 
 def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
@@ -247,18 +255,20 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
                "perm_mode": perm_mode}
     try:
         name = driver.pick()
+        if no := driver.issue_refusal(name, None, iid):
+            raise driver.Refused(no)
         payload["model"], payload["effort"] = driver.fit(name, model, effort)
         if name != driver.CLAUDE:
             payload["driver"] = name
-        res = work.run(kind, payload, issue_id=iid)
+        res = work.run(kind, payload, issue_id=iid, **_lease(name))
     except (driver.Refused, work.Refused) as e:
         # 거절(채우지 않은 자리표시 따위)은 지금 있는 실패 꼴로 접는다 — 발사는 일어나지 않았다.
         # 이름은 발사가 됐다면 붙었을 `claude --name`(display, 비면 wrapper 라벨 — `build_argv` 와 같다, 이슈 #1994).
         return (display or claude_run.session_name(seq, prompt), 2, f"refused: {e}")
     if res[1] == 0:
         _take_over(take)
-        used, note = swapped(name, (model, effort), (payload["model"], payload["effort"]))
-        if note:
+        used, note = swapped(name, (model, effort), (payload["model"], payload["effort"]), iid)
+        if used:
             res = Launched(res)
             res.used, res.note = used, note
     return res
@@ -324,7 +334,7 @@ def resume_claude(session_id, prompt, cwd, *, issue_id=None):
         name = driver.for_resume(session_id)
         if name != driver.CLAUDE:
             payload["driver"] = name
-        res = work.run("resume", payload)
+        res = work.run("resume", payload, **_lease(name))
     except (driver.Refused, driver.DriverError, work.Refused) as e:
         return (False, f"refused: {e}")
     if res[0]:
@@ -448,7 +458,7 @@ def _record_bg_id(bg, via, driver=""):
 def post_chat(sock, text, *, timeout=peersock.TIMEOUT_S):
     """산 세션 소켓에 글 한 줄(`peersock.post` 와 같은 반환·같은 예외). 일 종류 `chat` 으로 `work` 를
     지난다(이슈 #1153). 처리기가 거절하면(`work.Refused`) `peersock.PeerError("refused: <사유>")` 로
-    접는다 — 부르는 쪽은 지금 있는 소켓 실패 갈래를 그대로 탄다. 소켓 주인이 다른 구동기면 그 `send` 로 간다(`_h_chat`)."""
+    접는다 — 부르는 쪽은 지금 있는 소켓 실패 갈래를 그대로 탄다. 들어갔는지 모르면 `peersock.Unsure` 다. 소켓 주인이 다른 구동기면 그 `send` 로 간다(`_h_chat`)."""
     try:
         return work.run("chat", {"sock": sock, "text": text, "timeout": timeout})
     except work.Refused as e:
@@ -640,6 +650,8 @@ def _h_chat(p):
         d = driver.owner(p["sock"])
         if d is not None:
             return d.send(p["sock"], text, **kw), "done", {}
+    except driver.Unsure as e:
+        raise peersock.Unsure(str(e)) from e
     except driver.DriverError as e:
         raise peersock.PeerError(str(e)) from e
     return peersock.post(p["sock"], text, **kw), "done", {}

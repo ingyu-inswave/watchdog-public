@@ -56,7 +56,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import cli_request, cli_token  # noqa: E402
+from config import cli_link, cli_request, cli_token  # noqa: E402
 
 
 def call(method, path, *, body=None, src=None):
@@ -95,6 +95,7 @@ PROMOTE_NEEDS_YES = ("확인(--yes)이 없다 — 팀으로 올리기는 되돌�
 def promote(iid, src):
     """`POST /issues/<번호>/promote`(폼 토큰 + `confirm=1`) — 돌아오면 올린 것이다. 실패는 끝낸다."""
     base = src[1].rstrip("/")
+    link = cli_link(base)
     try:
         with cli_request("issue", f"/issues/{iid}/promote", data={"token": src[0], "confirm": "1"},
                          method="POST", opener=_NoRedirect, resolved=src, timeout=300) as r:
@@ -105,10 +106,10 @@ def promote(iid, src):
             m = re.search(r"/issues/(\d+)", loc)
             new_id = int(m.group(1)) if m else None
             if new_id is None:
-                sys.exit(f"올리기 응답의 Location 을 못 읽었다({loc!r}) — {base}/issues/{iid} 에서 확인해라")
+                sys.exit(f"올리기 응답의 Location 을 못 읽었다({loc!r}) — {link}/issues/{iid} 에서 확인해라")
             if new_id == iid:
-                sys.exit(f"#{iid} 올리기가 도중에 끊겼다 — 서버에 닿으면 이어서 올라간다({base}/issues/{iid})")
-            print(f"promoted #{iid} → 팀 이슈 #{new_id} {base}/issues/{new_id}")
+                sys.exit(f"#{iid} 올리기가 도중에 끊겼다 — 서버에 닿으면 이어서 올라간다({link}/issues/{iid})")
+            print(f"promoted #{iid} → 팀 이슈 #{new_id} {link}/issues/{new_id}")
             return
         sys.exit(f"올리지 않았다 {e.code}: {_page_text((e.read() or b'').decode('utf-8', 'replace'))[:300]}")
     except (urllib.error.URLError, OSError) as e:

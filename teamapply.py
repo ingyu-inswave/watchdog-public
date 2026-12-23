@@ -108,6 +108,11 @@ def apply_issue_row(conn, row, *, fields=None, ctx, create=False):
         local = before["parent_id"]
         if local is not None and not teamrange.in_range(ctx.ranges, "issue", local):
             cols.remove("parent_id")
+    if "tags" in cols:
+        import tracker  # 함수 안 — 맨 위는 가볍게 둔다
+        # 구동기 표식은 이 관제소 몫이다. 서버 값에 딸려 와도 안 받고, 내 것은 지킨다
+        mine = tracker.split_driver_tag(before["tags"] if before is not None else "")[1]
+        row = {**row, "tags": tracker.norm_tags(f"{tracker.split_driver_tag(row['tags'])[0]},{mine}")}
     server = [c for c in _ISSUE_SERVER_COLS if c in row]
     if create:
         server += [c for c in _ISSUE_CREATE_COLS if c in row]

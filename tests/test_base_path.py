@@ -403,6 +403,7 @@ ADDR_EXPR_OK = {
     ("href", "offsite_abs"),                                              # 사내 망 전용 링크 안내의 원래 주소(바깥 절대 주소, 이슈 #20105)
     ("href", "esc(dom_href)"),                                            # 도메인 주소(팀 서버의 바깥 절대 주소, 이슈 #20149)
     ("href", "ui.esc(dom_href)"),
+    ("href", "ui.esc(get_href)"),                                         # 설정 「폰 앱」 카드 「받는 화면 열기」 — 팀 서버 포털의 바깥 절대 주소(이슈 #20594)
     ("href", "ui.esc(auto_href)"),                                        # 설정 머지 큐 절 — 같은 쪽 조각(`#set-…`, 이슈 #20168)
     ("href", "_merge_settings_href(repo)"),                               # 머지 큐 화면 → 설정 머지 큐 카드 — 도우미가 `ui.url` 로 접두를 붙인다(이슈 #20168)
     ("href", "_merge_settings_href(key)"),

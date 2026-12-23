@@ -93,7 +93,7 @@ def _ctx(conn):
 def _norm(name, value):
     """칸 값의 견줄 꼴 — 만들기 본문(`tracker.create` 의 팀 길이 지은 것 포함)과 지금 행을 같은 꼴로."""
     if name == "tags":
-        return tracker.norm_tags(value or "")
+        return tracker.split_driver_tag(value)[0]
     if name in ("due", "size"):
         return value or None
     if name == "parent_id":
@@ -190,6 +190,8 @@ def _send_create(conn, iid, op, body):
         _refuse_if_left(conn)
         teamapply.apply_issue_row(conn, row, ctx=_ctx(conn))
         conn.execute("UPDATE issue SET rank=? WHERE id=? AND rank IS NULL", (old.get("rank"), new_id))
+        if pin := tracker.split_driver_tag(old.get("tags"))[1]:         # 구동기 표식(이슈 #20637)도 서버로 안 간다
+            conn.execute("UPDATE issue SET tags=? WHERE id=?", (tracker.norm_tags(f"{row.get('tags') or ''},{pin}"), new_id))
         # from_id(이슈 #20134)도 내 관제소 칸이다 — 옛 이슈의 처음 쪽은 새 행이 물려받고,
         # 옛 이슈를 처음 쪽으로 둔 이슈는 새 번호를 가리킨다
         conn.execute("UPDATE issue SET from_id=? WHERE id=? AND from_id IS NULL", (old.get("from_id"), new_id))
@@ -685,7 +687,7 @@ def announce_live(conn, old, new, registry_rows):
         except Exception as e:                          # noqa: BLE001 — 소켓 실패는 결과 글로 남긴다
             out.append(f"{live['bg']} 소켓 실패: {e}")
             continue
-        out.append(f"{live['bg']} 승인 창에 걸렸다" if held else f"{live['bg']} 전했다")
+        out.append(f"{live['bg']} " + ("들어갔는지 모른다" if held == batch.UNSURE else "승인 창에 걸렸다" if held else "전했다"))
     if out:
         tracker.add_log(conn, new, f"[팀으로 올림] 옛 #{old} 의 세션에 새 번호를 알렸다 — {', '.join(out)}")
     return out

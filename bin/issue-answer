@@ -37,7 +37,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import decisions  # noqa: E402 — parse_addr 는 순수 함수라 DB 연결 없이 재사용
-from config import cli_option_shaped, cli_request, cli_token, cli_wants_help  # noqa: E402
+from config import cli_option_shaped, cli_link, cli_request, cli_token, cli_wants_help  # noqa: E402
 
 USAGE = ("usage: issue-answer <이슈>.<번호> <선택지번호|자유서술> "
         "[--via-session TEXT] [--session-default] [--reopen]\n"
@@ -97,6 +97,10 @@ def parse_args(args):
 
 def _base(src=None):
     return (src or cli_token())[1].rstrip("/")
+
+
+def _link(src):
+    return cli_link(_base(src))
 
 
 def _get_json(path, src=None):
@@ -203,7 +207,7 @@ def _run_all_default(iid, src):
         else:
             failed += 1
             print(f'실패 {iid}.{r["seq"]}: {err}', file=sys.stderr)
-    print(f"{n}건 기본값으로 확정 — {_base(src)}/decisions")
+    print(f"{n}건 기본값으로 확정 — {_link(src)}/decisions")
     return failed
 
 
@@ -258,7 +262,7 @@ def main(argv):
         ok, err = _post_form(f"/decisions/{did}/reopen", src, {})
         if not ok:
             sys.exit(f"되돌리지 못했다: {err}")
-        print(f"reopened {iid}.{seq} — {_base(src)}/decisions?d={did}")
+        print(f"reopened {iid}.{seq} — {_link(src)}/decisions?d={did}")
         return
 
     if args.session_default:
@@ -271,7 +275,7 @@ def main(argv):
         ok, err = _post_form(f"/decisions/{did}/answer", src, fields)
         if not ok:
             sys.exit(f"답하지 못했다: {err}")
-        print(f"session-default 로 확정 {iid}.{seq} — {_base(src)}/decisions?d={did}")
+        print(f"session-default 로 확정 {iid}.{seq} — {_link(src)}/decisions?d={did}")
         return
 
     # 일반 답(+ --via-session).
@@ -289,7 +293,7 @@ def main(argv):
     ok, err = _post_form(f"/decisions/{did}/answer", src, fields)
     if not ok:
         sys.exit(f"답하지 못했다: {err}")
-    print(f"answered {iid}.{seq} — {_base(src)}/decisions?d={did}")
+    print(f"answered {iid}.{seq} — {_link(src)}/decisions?d={did}")
 
 
 if __name__ == "__main__":

@@ -16,6 +16,8 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import driver  # noqa: E402
+import helpers  # noqa: E402
 import talk  # noqa: E402
 
 
@@ -400,6 +402,35 @@ def test_search_read_path_never_opens_a_tracker_write_connection():
         src = open(os.path.join(here, name), encoding="utf-8").read()
         assert "tracker.connect(" not in src, name
         assert "tracker.connect(" in src + "\nconn = tracker.connect()\n"
+
+
+def test_other_drivers_records_are_cached_and_resumed(monkeypatch, tmp_path):
+    """다른 구동기의 기록(이슈 #20637)도 같은 증분으로 담긴다 — 캐시 자리는 경로만으로 나온다(찾기가 구동기에 안 묻는다)."""
+    fake = helpers.fake_driver(monkeypatch, tmp_path)
+    _write(_session(), [_say("user", "클로드 글")])
+    monkeypatch.setattr(fake, "_ask", lambda *a: None)
+    got = fake.start("남색고래 이야기", "i1x1", cwd="/tmp", once=True)
+    assert got.rc == 0, got.out
+    sid, = fake.row_names()
+    rel = os.path.join("api", sid + ".txt")
+    assert talk.cache_rel(fake.rows(sid)) == rel and talk.parse_cache_rel(rel) == ("api", sid, None)
+    assert talk.refresh()[:2] == (2, 2)
+    assert [r[1:] for r in _cache_lines(rel)] == [["user", "남색고래 이야기"], ["assistant", "받았다: 남색고래 이야기"]]
+    assert talk.refresh() == (2, 0, 0)
+    assert talk.cache_rel(str(tmp_path / "밖" / "notes.jsonl")) is None
+
+
+def test_unreadable_driver_leaves_claude_records_and_the_old_cache(monkeypatch, tmp_path, capsys):
+    fake = helpers.fake_driver(monkeypatch, tmp_path)
+    monkeypatch.setattr(driver, "_SAID", set())
+    fake.start("먼저", "i1x1", cwd="/tmp", once=True)
+    sid, = fake.row_names()
+    talk.refresh()
+    monkeypatch.setattr(fake, "row_names", lambda: (_ for _ in ()).throw(OSError("디스크")))
+    _write(_session(), [_say("user", "클로드 글")])
+    assert talk.refresh() == (1, 1, 1)
+    assert len(_cache_lines(os.path.join("api", sid + ".txt"))) == 2
+    assert "구동기에 기록 목록을 못 물어" in capsys.readouterr().err
 
 
 def test_stats_on_an_empty_cache_is_zero_not_an_error():

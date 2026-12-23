@@ -15,6 +15,9 @@ email = ""
 # 영소문자·숫자·-, 16자 이하, 앞뒤는 - 가 아니다. 유닛·watchdog-<이름> 명령의 접미가 된다.
 # 바꾸지 않는다 — 바꾸면 깔린 유닛이 남는다.
 name = ""
+# 새 이슈가 시작할 번호(이슈 #20637). 벌마다 달리 적으면 번호만 보고 어느 벌의 이슈인지 안다. 20001 이상의 정수이고
+# 그보다 작으면 설치가 멈춘다(20000 까지는 팀 서버의 번호다). 설치(bin/install)가 적용하고, 이미 그 위로 간 번호는 내리지 않는다.
+issue_start = 20001
 
 [console]
 # 바인드 주소와 포트. 루프백(127.0.0.1, ::1, localhost)이면 인증서 없이 평문으로 뜬다.
@@ -118,6 +121,21 @@ path = []
 # # Git 작업대가 작업 폴더로 여는 폴더들. 각 폴더 바로 아래에서 `.git` 이 있는 폴더가 `w:<이름>` 으로 선다.
 # # 관제소에 등록한 저장소(`bin/repo add`, `/repos`)는 이 키 없이도 `r:<키>` 로 선다. 비워 두면 등록 저장소만 보인다.
 # roots = ["~/project/git"]
+#
+# [plugins.apirun]
+# # API 모델 구동기(기본 꺼짐). 켠 뒤 `plugins/apirun/bin/apirun-opencode install` 로 OpenCode 를 받고 설정 「쓸 구동기」에서 API 를 고른다.
+# # 리눅스의 bubblewrap 이 있어야 한다. docs/plugins.md 「apirun 켜기」.
+# enabled = true
+#
+# # 곳(추론 서버)은 한 절씩 적는다. 세션의 모델 이름은 "<곳>/<모델>" 이다. 잘못 적은 곳은 꺼진 채 까닭을 말한다.
+# [plugins.apirun.places.lab]
+# base_url = "https://<서버>/v1"          # 끝에 /chat/completions 를 붙이면 부를 수 있는 앞부분. 주소에 계정을 적지 않는다
+# models = ["<모델 이름>"]
+# key_file = "~/.watchdog/apirun-lab-key"  # 권한 600. 키를 안 받는 서버면 칸을 지운다
+# context = 200000                         # 모델의 문맥 창(토큰 수)
+# price = { in = 0.0, out = 0.0, cached = 0.0 }
+# efforts = ["low", "high"]                # 모델이 받는 effort 값
+# extra = {}                               # 요청마다 덧붙일 값
 #
 # [plugins.google]
 # # 메일 도구(gmail.py send·reply)가 본문 끝에 붙이는 서명. 비우면 붙이지 않는다. 본문 끝에 이미 있으면 건너뛰고,

@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import cli_option_shaped, cli_request, cli_token, cli_wants_help  # noqa: E402
+from config import cli_option_shaped, cli_link, cli_request, cli_token, cli_wants_help  # noqa: E402
 from tracker import STEPS  # noqa: E402 — tracker import 는 DB 를 열지 않는다
 
 USAGE = ('usage: issue-decided <이슈> "<갈림길>" --chose "<고른 길>" '
@@ -105,7 +105,7 @@ def main(argv):
     except urllib.error.URLError as e:
         print(f"관제소에 못 닿았다: {e}", file=sys.stderr)
         return 1
-    print(f"기록했다 #{a.iid} — {a.title} → {a.chose}  {base}/issues/{a.iid}")
+    print(f"기록했다 #{a.iid} — {a.title} → {a.chose}  {cli_link(base)}/issues/{a.iid}")
     return 0
 
 

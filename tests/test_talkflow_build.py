@@ -2,8 +2,12 @@
 묶음·배치 접힘. 조립은 아무것도 쓰지 않고 `commits.discover` 를 부르지 않는다."""
 import os
 
+import chain_state
 import commits
+import config
 import fieldstart
+import issues
+import secretary_ledger
 import talkflow
 import talk_data as tk
 import timeline
@@ -43,6 +47,42 @@ def test_same_second_order_is_stable(tmp_path, monkeypatch):
     a = _kinds(talkflow.build(conn, iid))
     assert a == _kinds(talkflow.build(conn, iid))
     assert [k for k, _ in a].index("hist") < [k for k, _ in a].index("line")
+
+
+def _tail_kinds(f):
+    """항목의 종류 — 등록 줄은 뺀다(이슈를 지금 만들어 늘 맨 끝이다)."""
+    got = [it["ev"]["kind"] if it["kind"] == "hist" else it["line"].kind if it["kind"] == "line" else it["kind"] for it in f["items"]]
+    return [k for k in got if k != "create"]
+
+
+def test_round_end_stands_after_the_last_line_of_its_session(tmp_path, monkeypatch):
+    """회차 끝 시각은 초까지라, 같은 초에 쓴 답과 턴 끝 줄보다 앞에 섰다(이슈 #20637). 뒤에 온 이력은 그대로 뒤다."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "회차 끝", size="S")
+    s1, _ = tk.session(conn, iid, 0, n=1)
+    tk.log(conn, iid, 30, "[진행] 끝난 뒤의 기록")
+    at = tk.z(20).replace(".000Z", ".850Z")
+    tk.transcript(tmp_path, monkeypatch, s1, [td.turn_user("일", "p1", ts=tk.z(19)), td.answer("답", ts=at), td.turn_end(ts=at)])
+    f = talkflow.build(conn, iid, agents={})
+    assert _tail_kinds(f)[-4:] == ["say", "end", "round_end", "log"]
+    end = next(it for it in f["items"] if it["kind"] == "hist" and it["ev"]["kind"] == "round_end")
+    assert end["ev"]["at"] == tk.loc(20) and end["ms"] == tk.ms(20) + 850
+
+
+def test_round_end_follows_the_record_when_the_provider_is_stale(tmp_path, monkeypatch):
+    """세션 제공자가 센 마지막 활동이 기록보다 이르면(집계가 늦다) 기록의 마지막 줄이 끝이다 — 화면의 시각도 그것이다. 끝난 세션에
+    나중에 보낸 글은 끝을 미루지 않는다."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "늦은 집계", size="S")
+    s1, _ = tk.session(conn, iid, 0, n=1)
+    tk.chat(conn, iid, 90, s1, "late0001", "끝난 뒤 보낸 글")
+    monkeypatch.setattr(timeline.sessionref, "get", lambda: type("P", (), {
+        "by_id": staticmethod(lambda sids: {s1: {"last_activity_at": tk.z(10)}})}))
+    tk.transcript(tmp_path, monkeypatch, s1, [td.turn_user("일", "p1", ts=tk.z(5)), td.answer("답", ts=tk.z(40)), td.turn_end(ts=tk.z(41))])
+    f = talkflow.build(conn, iid, agents={})
+    kinds = _tail_kinds(f)
+    assert kinds.index("end") < kinds.index("round_end") < kinds.index("mine")
+    assert next(it for it in f["items"] if it["kind"] == "hist" and it["ev"]["kind"] == "round_end")["ev"]["at"] == tk.loc(41)
 
 
 def test_bundles_cut_at_say_error_and_running(tmp_path, monkeypatch):
@@ -150,9 +190,55 @@ def test_merge_wait_and_remainder_pairs_disappear_from_items(tmp_path, monkeypat
     assert _hist_logs(f) & {wait, plain, rest} == {plain}
     assert any(it["kind"] == "hist" and it["ev"]["kind"] == "merge" for it in f["items"])
     seam2 = next(it for it in f["items"] if it["kind"] == "seam" and it["th"]["n"] == 2)
-    assert seam2["text_log"]["id"] == rest and seam2["last_handoff"] is True
+    assert seam2["text_log"]["id"] == rest and seam2["ho"] == ""
     seam1 = next(it for it in f["items"] if it["kind"] == "seam" and it["th"]["n"] == 1)
-    assert seam1["text_log"] is None and seam1["last_handoff"] is False
+    assert seam1["text_log"] is None and seam1["ho"] == ""
+
+
+def _handoffs(tmp_path, monkeypatch, conn, iid):
+    """인계로 이은 세 회차 → `build` 의 인계 이음매 `ho` 를 회차 차례로."""
+    s = [tk.session(conn, iid, 100 * (n - 1), n=n, **({"origin": "inherit"} if n > 1 else {})) for n in (1, 2, 3)]
+    for n, (sid, _bg) in enumerate(s):
+        tk.transcript(tmp_path, monkeypatch, sid, [td.answer("일", ts=tk.z(100 * n + 10))])
+    f = talkflow.build(conn, iid, frm=tk.loc(0))
+    return [it["ho"] for it in f["items"] if it["kind"] == "seam" and it["th"]["seam"] == "handoff"]
+
+
+def test_handoff_seam_links_only_while_the_file_is_there(tmp_path, monkeypatch):
+    """링크는 읽기 화면이 열리는 동안만 선다(이슈 #20640) — 워크트리가 지워지면 「지금 찾을 수 없다」다."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "보통", size="S")
+    repo = tmp_path / "repo"
+    path = repo / ".claude" / "worktrees" / f"i{iid}-x" / "HANDOFF.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("넘길 것")
+    monkeypatch.setattr(config, "MERGE_REPOS", {"t": {"path": str(repo)}})
+    assert _handoffs(tmp_path, monkeypatch, conn, iid) == ["gone", "file"]
+    assert issues.render_handoff(iid)[0] == 200
+    path.unlink()
+    f = talkflow.build(conn, iid, frm=tk.loc(0))
+    assert [it["ho"] for it in f["items"] if it["kind"] == "seam" and it["th"]["n"] == 3] == ["gone"]
+    assert issues.render_handoff(iid)[0] == 404
+
+
+def test_secretary_handoff_seams_name_the_ledger(tmp_path, monkeypatch):
+    """조수는 원장으로 넘긴다(이슈 #20640) — HANDOFF.md 를 찾지도 않고, 원장 구획이 깨졌으면 링크 없이 말만 한다."""
+    monkeypatch.setattr(chain_state, "find_handoff", lambda iid: (_ for _ in ()).throw(AssertionError("find_handoff")))
+    conn = tracker.connect()
+    body = "\n".join((secretary_ledger.BEGIN, secretary_ledger.HEAD, "", secretary_ledger.EMPTY, secretary_ledger.END))
+    iid = tracker.create(conn, "[조수] 관제소", size="S", tags=secretary_ledger.TAG, body=body)
+    assert _handoffs(tmp_path, monkeypatch, conn, iid) == ["told", "ledger"]
+    tracker.update(conn, iid, body="원장 없음")
+    f = talkflow.build(conn, iid, frm=tk.loc(0))
+    assert {it["ho"] for it in f["items"] if it["kind"] == "seam" and it["th"]["seam"] == "handoff"} == {"told"}
+
+
+def test_temp_secretary_without_a_file_has_no_link(tmp_path, monkeypatch):
+    """임시 조수는 원장도 없다 — 파일이 없으면 링크도 없다."""
+    monkeypatch.setattr(config, "MERGE_REPOS", {})
+    conn = tracker.connect()
+    iid = tracker.create(conn, "[임시 조수] 일", size="S", tags=secretary_ledger.TEMP_TAG)
+    assert _handoffs(tmp_path, monkeypatch, conn, iid) == ["gone", "gone"]
 
 
 def test_field_issue_merges_the_forwarded_log_into_the_bubble(tmp_path, monkeypatch):

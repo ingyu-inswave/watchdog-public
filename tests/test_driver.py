@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import types
 
 import pytest
@@ -14,6 +15,7 @@ import claude_run
 import defaults
 import dispatch
 import driver
+import driver_contract
 import helpers
 import peersock
 import permask
@@ -173,6 +175,135 @@ def test_unanswered_is_not_empty(monkeypatch):
         driver.owner("a" * 8)
 
 
+# ── 시한 ──
+
+class Slow(Stub):
+    """`stuck` 에 든 메서드는 `go` 가 설 때까지 안 돌아온다."""
+    def __init__(self, *stuck):
+        super().__init__()
+        self.stuck, self.go, self.calls = set(stuck), threading.Event(), []
+
+    def _do(self, name, value):
+        self.calls.append((name, threading.get_ident()))
+        if name in self.stuck:
+            assert self.go.wait(10)
+        return value
+
+    def owns(self, x):
+        return self._do("owns", True)
+
+    def rows(self, sid):
+        return self._do("rows", "/x")
+
+    def live(self, ended=False):
+        yield from self._do("live", ())             # 생성기 — 읽는 동안 막히는 것도 시한 안이어야 한다
+
+    def send(self, sock, text, *, timeout=None):
+        return self._do("send", None)
+
+    def stop(self, id8):
+        return self._do("stop", (True, ""))
+
+
+@pytest.fixture
+def slow(monkeypatch):
+    monkeypatch.setattr(driver, "READ_SEC", 0.05)
+    monkeypatch.setattr(driver, "ACT_SEC", 0.1)
+    made = []
+
+    def make(*stuck):
+        made.append(Slow(*stuck))
+        driver.add([("p", made[-1])])
+        return made[-1], driver.get("api")
+    yield make
+    for d in made:
+        d.go.set()
+
+
+def _until(ok):
+    end = time.monotonic() + 5
+    while not ok() and time.monotonic() < end:
+        time.sleep(0.005)
+    assert ok()
+
+
+def test_limits_cover_the_contract():
+    """새 메서드는 시한을 두거나(`READS`·`ACTS`) 제 몫이 있는 둘(`start`·`resume`)이어야 한다."""
+    assert (driver.READ_SEC, driver.ACT_SEC) == (2, 30)
+    assert sorted([*driver.READS, *driver.ACTS, "start", "resume"]) == sorted(driver.METHODS)
+
+
+@pytest.mark.parametrize("ask, name", [(lambda: driver.owner("a" * 8), "owns"), (lambda: driver.live_rows(), "live")])
+def test_stuck_read_is_told_once_and_not_waited_again(slow, ask, name):
+    d, _t = slow(name)
+    with pytest.raises(driver.DriverError, match=f"API.*「{name}」 이 0.05초 안에 안 끝났다"):
+        ask()
+    threads = threading.active_count()
+    for again in (ask, lambda: driver.others()[0].rows("s")):        # 다른 읽기도 기다리지 않는다
+        with pytest.raises(driver.DriverError, match="아직 안 끝나"):
+            again()
+    assert [n for n, _ in d.calls] == [name] and threading.active_count() == threads
+    d.stuck.clear()
+    d.go.set()
+    _until(lambda: threading.active_count() < threads)
+    ask()                                                             # 끝나면 다시 묻는다
+
+
+def test_stuck_act_fails_every_act_but_no_read(slow):
+    """막힌 `send` 가 `owns`·`live` 를 세우면 그 길을 거치는 Claude 세션까지 멈춘다. 쓰기는 쌓이지 않게 모두 바로 진다."""
+    d, t = slow("send")
+    with pytest.raises(driver.DriverError, match="「send」 이 0.1초 안에 안 끝났다. 됐는지 모른다"):
+        t.send("/s", "글")
+    threads = threading.active_count()
+    for call in (lambda: t.send("/s", "또"), lambda: t.stop("a" * 8), lambda: t.interrupt("a" * 8),
+                 lambda: t.answer("s", 1, "allow", "", None)):
+        with pytest.raises(driver.DriverError, match="앞서 부른 「send」"):
+            call()
+    assert [n for n, _ in d.calls] == ["send"] and threading.active_count() == threads
+    t.owns("a"), t.live()
+    assert [n for n, _ in d.calls] == ["send", "owns", "live"]
+
+
+def test_stuck_read_does_not_block_a_stop(slow):
+    d, t = slow("live")
+    with pytest.raises(driver.DriverError):
+        t.live()
+    assert t.stop("a" * 8) == (True, "")
+
+
+def test_stuck_driver_is_an_unreadable_registry_not_an_empty_one(slow):
+    slow("live")
+    with pytest.raises(sessguard.RegistryError):
+        sessguard.registry_rows()
+
+
+def test_start_runs_on_the_callers_thread_and_nested_calls_on_one(slow, monkeypatch):
+    """`start`·`resume` 은 시한이 없다. 시한 안에서 구동기가 `driver` 에 다시 물어도 스레드를 더 쓰지 않는다."""
+    d, t = slow()
+    seen = []
+    monkeypatch.setattr(d, "start", lambda *a, **k: seen.append(threading.get_ident()), raising=False)
+    t.start("글", "i1x1")
+    assert seen == [threading.get_ident()]
+    monkeypatch.setattr(d, "stop", lambda b: d._do("stop", (driver.owner(b) == d, "")))
+    assert t.stop("a" * 8) == (True, "")
+    (_s, a), (_o, b) = d.calls
+    assert a == b != threading.get_ident()
+
+
+def test_errors_of_the_driver_come_back_as_they_are(slow, monkeypatch):
+    d, t = slow()
+    monkeypatch.setattr(d, "rows", lambda sid: (_ for _ in ()).throw(KeyError("칸")))
+    with pytest.raises(KeyError, match="칸"):
+        t.rows("s")
+
+
+def test_no_thread_without_a_plugin(monkeypatch):
+    monkeypatch.setattr(driver.threading, "Thread", lambda *a, **k: pytest.fail("스레드를 띄웠다"))
+    assert driver.owner("a" * 8) is None and driver.live_rows() == [] and driver.model_ok("opus")
+    assert transcript.path_for(driver.new_sid()) is None and driver.can("a" * 8, "attach")
+    assert type(driver.get("claude")) is driver.ClaudeDriver
+
+
 def test_claude_driver_reaches_bodies(monkeypatch):
     """Claude 구동기는 몸통을 부를 때 이름으로 찾고 공개 함수로 돌아가지 않는다."""
     def no(*a, **k):
@@ -206,55 +337,22 @@ def test_claude_driver_reaches_bodies(monkeypatch):
         c.send("/s", "글", timeout=1)
 
 
-def test_agent_row_matches_cli_shape(fake):
-    got, row = _start(fake)
-    a = driver.agent_row(row)
-    cli = claude_run.parse_agents(json.dumps([{"id": got.id8, "sessionId": row["sid"], "name": row["name"],
-                                               "kind": "background", "cwd": "/tmp", "state": "working", "status": "idle",
-                                               "pid": row["pid"], "startedAt": row["started_at"]}]))[0]
-    assert a == cli
-    fake.stop(got.id8)
-    done = driver.agent_row(driver.live_rows(ended=True)[0])
-    assert done["pid"] == "" and claude_run.finished([done]) == [done]
+# ------------------------------------------------- 가짜 구동기 — 계약의 성질은 `driver_contract` 가 재고 여기는 가짜만의 것이다
 
+class TestFakeContract(driver_contract.Contract):
+    ASK, BUSY = "권한 좀", "바쁘게"
 
-# ------------------------------------------------- 가짜 구동기
+    @pytest.fixture
+    def d(self, fake):
+        return fake
 
-def test_fake_round_trip(fake):
-    got, row = _start(fake, model="fake-big", effort="high")
-    sid = row["sid"]
-    assert got.id8 == sid[:8] and row["kind"] == "bg" and os.path.isfile(row["sock"])
-    assert sessguard.proc_start(row["pid"]) == row["proc_start"]
-    assert claude_run.RESUME_SID_RE.match(sid)
-    assert driver.live_rows() == [row]
-    fake.send(row["sock"], "둘째", timeout=1)
-    rows = transcript.tail_rows(fake.rows(sid))
-    assert [r["type"] for r in rows[-3:]] == ["user", "assistant", "system"] and rows[-1]["subtype"] == "turn_duration"
-    assert [t["last_say"] for t in transcript.turns(rows)] == ["받았다: 안녕", "받았다: 둘째"]
-    assert fake.row_names() == {sid}
-    for x in (sid, got.id8, row["sock"]):
-        assert driver.owner(x) is fake
-    assert not fake.owns(driver.new_sid()) and not fake.owns("../../etc") and not fake.owns("/x/%s.sock" % got.id8)
-    assert fake.stop(got.id8)[0] is True
-    assert fake.live() == [] and sessguard.proc_start(row["pid"]) is None and not os.path.exists(row["sock"])
-    ended = driver.live_rows(ended=True)
-    assert [(r["sid"], r["pid"], r["state"]) for r in ended] == [(sid, 0, "done")]
-    assert fake.owns(sid) and fake.owns(got.id8) and fake.owns(row["sock"])
-    with pytest.raises(driver.DriverError, match="끝났다"):
-        fake.send(row["sock"], "셋째", timeout=1)
-    assert fake.resume(sid, "다시", "/tmp") == (True, "가짜 구동기가 이어 띄웠다", got.id8, "")
-    assert [r["sid"] for r in driver.live_rows()] == [sid]
+    @pytest.fixture
+    def no_boot(self, fake, monkeypatch):
+        monkeypatch.setattr(sys.modules["fakedrv_core"], "_spawn", lambda: (_ for _ in ()).throw(OSError("못 띄움")))
+        return "못 띄움"
 
-
-def test_fake_row_has_registry_columns(fake, tmp_path, monkeypatch):
-    """가짜 행은 Claude 등록부 행과 칸이 같고 `state` 만 더 있다."""
-    reg = tmp_path / "claude-sessions"
-    reg.mkdir()
-    (reg / "1.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": driver.new_sid()}))
-    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(reg))
-    _got, row = _start(fake)
-    assert set(row) - {"state"} == set(sessguard.registry_rows()[0])
-    assert set(driver.get("claude").live()[0]) == set(row)
+    def child_env(self):
+        return {"WATCHDOG_PLUGIN_PATH": str(helpers.FAKE_DRIVER_ROOT), "WATCHDOG_PLUGINS": "fakedrv"}
 
 
 def test_fake_permission(fake, monkeypatch):
@@ -283,46 +381,6 @@ def test_fake_permission(fake, monkeypatch):
     fake.stop(sid[:8])
     with tracker.connect() as conn:                     # 끝낸 세션의 요청은 닫힌다
         assert permask.get(conn, max(r[0] for r in conn.execute("SELECT id FROM perm_ask")))["state"] == "expired"
-
-
-def test_fake_closes_every_finished_turn(fake):
-    """끝난 턴에는 끝 줄이 있고, 권한 답을 기다리거나 바쁜 턴은 열려 있다 — 화면이 끝 줄 없는 턴을 끊긴 것으로 읽는다."""
-    got, row = _start(fake)
-    path = fake.rows(row["sid"])
-
-    def closed():
-        return [t["end"] is not None and not t["superseded"] for t in transcript.turns(transcript.tail_rows(path))]
-    assert closed() == [True]
-    fake.send(row["sock"], "권한 하나")
-    assert closed() == [True, False]
-    rid = sys.modules["fakedrv_core"].session(row["sid"])["asks"][0]
-    fake.answer(row["sid"], rid, "allow", "", None)
-    assert closed() == [True, True]
-    fake.send(row["sock"], "바쁘게")
-    assert closed() == [True, True, False]
-    fake.send(row["sock"], "다음")
-    assert closed() == [True] * 4
-
-
-def test_fake_killed_from_outside(fake):
-    """밖에서 죽은 세션은 소켓을 남기지 않고, 이어 띄우면 옛 권한 요청에 막혀 있지 않다."""
-    got, row = _start(fake, "권한 하나")
-    assert row["state"] == "blocked"
-    assert sys.modules["fakedrv_core"]._kill(row["pid"], row["proc_start"])
-    assert fake.live() == []
-    assert not os.path.exists(row["sock"])
-    assert fake.resume(row["sid"], "이어서", "/tmp").ok
-    back, = fake.live()
-    assert back["state"] == "working" and os.path.exists(back["sock"])
-    with tracker.connect() as conn:
-        assert not [r for r in permask.open_rows(conn) if r["session_id"] == row["sid"]]
-
-
-def test_fake_start_failure_is_told(fake, monkeypatch):
-    monkeypatch.setattr(sys.modules["fakedrv_core"], "_spawn", lambda: (_ for _ in ()).throw(OSError("못 띄움")))
-    got = fake.start("안녕", "i1x1")
-    assert got.rc != 0 and "못 띄움" in got.out and got.id8 == ""
-    assert fake.live(ended=True) == []
 
 
 def test_fake_refuses_live_root(fake, monkeypatch):

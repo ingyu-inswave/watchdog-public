@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="guide-reviewed" content="2026-12-23 476813db">
+<meta name="guide-watch" content="app_view.py applink.py apppush.py web/appbridge.js web/appqr.js server/app_portal.py server/appget.py">
+<meta name="guide-screens" content="/settings">
+<title>폰 앱 깔고 쓰기</title>
+</head>
+<body>
+<main>
+<article>
+<h1>폰 앱 깔고 쓰기</h1>
+<p class="lede">안드로이드 폰에 관제소 앱을 깔면 폰에서 관제소가 열리고, 결정 알림이 폰으로 오고, 통화 녹음에 이름을 붙여 회의록이나 메모로 보낼 수 있습니다. 이 문서는 앱을 받아 깔고, 관제소를 잇고, 녹음을 보내고, 새 버전으로 올리기까지를 다룹니다.</p>
+<p class="meta">2026-12-23 포털과 관제소 설정 화면, 그리고 안드로이드 16 에뮬레이터에 깐 앱으로 확인했습니다. 갤럭시의 메뉴 이름은 One UI 버전마다 조금씩 다릅니다. 캡처의 버전, 사람, 녹음 이름은 모두 예시입니다.</p>
+
+<div class="tbl"><table class="paths">
+<thead><tr><th>독자</th><th>하려는 일</th><th>읽을 곳</th></tr></thead>
+<tbody>
+<tr><td>팀 포털에 로그인하는 팀원</td><td>앱을 처음 깔고 내 관제소를 연다</td><td><a href="#get">받아서 깔기</a>, <a href="#join">관제소 잇기</a>, <a href="#rights">권한 켜기</a></td></tr>
+<tr><td>팀 포털에 로그인하지 않는 사람</td><td>받은 링크로 앱을 깔고 PC 의 QR 로 잇는다</td><td><a href="#get">받아서 깔기</a>, <a href="#join-qr">PC 의 QR 로 잇기</a>, <a href="#rights">권한 켜기</a></td></tr>
+<tr><td>통화나 회의를 녹음하는 사람</td><td>녹음을 회의록이나 메모로 만든다</td><td><a href="#rec">녹음 보내기</a></td></tr>
+<tr><td>앱을 이미 쓰는 사람</td><td>새 버전으로 올린다</td><td><a href="#update">새 버전 받기</a></td></tr>
+<tr><td>앱을 나눠 주는 팀원</td><td>로그인하지 않는 사람에게 받는 링크를 건넨다</td><td><a href="#link">받는 링크 건네기</a></td></tr>
+<tr><td>설치나 연결이 막힌 사람</td><td>막힌 까닭을 찾아 푼다</td><td><a href="#trouble">안 될 때</a></td></tr>
+</tbody></table></div>
+
+<h2 id="before">시작하기 전에</h2>
+<ul class="checks">
+<li>안드로이드 10 이상인 폰이 있습니다. 녹음 기능은 안드로이드 11 부터 됩니다. 아이폰용 앱은 없습니다.</li>
+<li>내 PC 에 관제소가 깔려 있고 켜져 있습니다. 아직이면 <a href="console-guide-1-start.html">처음 쓰기</a> 를 먼저 봅니다.</li>
+<li>팀 포털에 GitHub 로 로그인할 수 있거나, 앱을 준 사람에게 받는 링크를 받았습니다. 팀 포털은 팀 서버의 웹 화면이고 주소는 팀 서버를 맡은 사람이 압니다. 받는 링크는 로그인하지 않고 앱만 받는 주소입니다.</li>
+<li>녹음을 글로 만들려면 그 관제소에 회의록 기능과 글로 옮기는 도구가 있어야 합니다. 도구가 없는 관제소는 녹음만 받아 둡니다. 통화를 녹음하는 일은 폰의 전화 앱이 하니, 통화 녹음을 전화 앱 설정에서 켜 둡니다.</li>
+</ul>
+
+<h2 id="get">받아서 깔기</h2>
+<p>앱은 스토어에 없고 팀 포털에서 받습니다. 그래서 처음 깔 때 폰이 몇 가지를 더 묻습니다.</p>
+<ol class="steps">
+<li><p>폰 브라우저로 팀 포털에 로그인해 <code class="ui">모바일 앱</code> 을 엽니다. 받는 링크를 받은 사람은 로그인하지 않고 그 링크를 엽니다.</p>
+<figure class="shot phone"><img alt="폰에서 연 포털의 모바일 앱 화면. 버전과 올린 날, 바뀐 것, 앱 받기 단추, 까는 차례 세 줄" src="guide-img/console-guide-6-phone/get-1.webp" width="390" height="590"><figcaption>바뀐 것과 까는 차례가 한 화면에 있습니다.</figcaption></figure>
+<p>PC 에서 보고 있으면 같은 화면에 폰으로 찍을 QR 이 나옵니다. 폰 카메라로 비추면 폰 브라우저에서 이 화면이 열리고, 폰에서 로그인한 적이 없으면 로그인부터 합니다. 팀 서버를 쓰는 관제소라면 내 관제소의 설정 화면 <code class="ui">폰 앱</code> 카드에 있는 <code class="ui">받는 화면 열기</code> 도 같은 화면으로 갑니다.</p>
+<figure class="shot"><img alt="PC 에서 연 포털의 모바일 앱 화면. 폰으로 찍을 QR 과 파일로 받기 단추" src="guide-img/console-guide-6-phone/get-2.webp" width="1000" height="620"><figcaption>PC 화면입니다. 폰 카메라로 왼쪽 그림을 비춥니다.</figcaption></figure></li>
+<li><p><code class="ui">앱 받기</code> 를 누릅니다. 파일이 해로울 수 있다는 물음이 나오면 그대로 받습니다. 스토어 밖에서 받는 앱에는 늘 나오는 물음입니다.</p></li>
+<li><p>다 받았다는 알림을 눌러 파일을 엽니다. 알림을 놓쳤으면 폰의 내 파일 앱에서 다운로드 폴더를 엽니다.</p></li>
+<li><p>출처를 알 수 없는 앱이라고 막으면 그 창의 설정을 눌러 파일을 연 앱(브라우저나 내 파일)을 허용하고 뒤로 돌아갑니다. 앱마다 처음 한 번만 묻습니다. 설치 창이 다시 안 뜨면 받은 파일을 한 번 더 누릅니다. 갤럭시가 「보안 위험 자동 차단」으로 막으면 <a href="#trouble">안 될 때</a> 의 첫 줄을 봅니다.</p></li>
+<li><p>설치를 누릅니다. 다 깔리면 앱 목록에 「관제소」가 생깁니다.</p></li>
+</ol>
+<h3 class="confirm">적용 확인</h3>
+<p>「관제소」 앱을 열었을 때 <code class="ui" data-example>관제소를 잇는다</code> 는 화면이 나오면 깔린 것입니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>폰에서 앱을 지우면 됩니다. 이어 둔 관제소와 앱 설정이 함께 사라지고, 폰의 통화 녹음과 음성 녹음 파일은 그대로 남습니다. 다른 앱에서 공유해 넣고 아직 보내지 않은 녹음은 앱 안에만 있어 함께 없어지고, 기다리던 보내기도 멈춥니다.</p>
+
+<h2 id="join">관제소 잇기</h2>
+<p>잇는 길은 둘입니다. 팀 포털의 안내대로 깐 관제소는 팀 서버에 이어져 있으니 로그인으로 잇습니다. 팀 서버 없이 내 PC 에서만 쓰는 관제소는 QR 로 잇습니다. 앱 하나에 관제소를 넷까지 이을 수 있습니다.</p>
+<figure class="shot phone"><img alt="앱의 처음 화면. 관제소를 잇는다는 제목 아래 설명 두 줄, 맨 아래에 PC 의 QR 찍기와 GitHub 로 로그인 단추" src="guide-img/console-guide-6-phone/join-1.webp" width="390" height="802"><figcaption>앱을 처음 열면 나오는 화면입니다. 잇는 길마다 단추가 하나씩 있습니다.</figcaption></figure>
+<h3 id="join-team">팀 로그인으로 잇기</h3>
+<ol class="steps">
+<li><p><code class="ui" data-example>GitHub 로 로그인</code> 을 누르고 팀 포털과 같은 계정으로 로그인합니다.</p></li>
+<li><p>앱이 내 관제소를 찾아 잇고, 이어서 권한을 켜는 화면으로 넘어갑니다. <code class="ui" data-example>이어진 관제소가 없다</code> 고 하면 팀 서버에 이은 내 관제소가 없는 것입니다. PC 에 관제소를 깔거나 켠 뒤 <code class="ui" data-example>다시 찾기</code> 를 누릅니다.</p></li>
+</ol>
+<h3 id="join-qr">PC 의 QR 로 잇기</h3>
+<ol class="steps">
+<li><p>PC 에서 관제소의 설정 화면을 열고 <code class="ui">폰 앱</code> 카드의 <code class="ui">QR 띄우기</code> 를 누릅니다. <code class="ui">QR 을 띄울 수 없다</code> 는 글이 있으면 폰이 닿는 https 주소가 관제소에 정해져 있지 않은 것입니다. 그 줄의 <code class="ui">고치는 법</code> 을 따라 주소를 먼저 정합니다.</p>
+<figure class="shot"><img alt="폰 앱 카드의 폰 잇기 줄. QR 띄우기 단추 아래에 QR 그림과 남은 초, 주소, 코드, 확인 글자" src="guide-img/console-guide-6-phone/join-2.webp" width="734" height="309"><figcaption>왼쪽 그림을 폰 앱으로 찍습니다. 오른쪽 주소와 코드, 확인 글자는 카메라를 못 쓸 때 씁니다.</figcaption></figure></li>
+<li><p>폰 앱에서 <code class="ui" data-example>PC 의 QR 찍기</code> 를 누르고 카메라를 허용한 뒤 그림을 네모 안에 맞춥니다. 그림은 1분마다 바뀌니 화면에 지금 떠 있는 것을 찍습니다. 폰은 PC 와 같은 망이나 VPN 에 붙어 있어야 합니다.</p></li>
+<li><p>카메라를 못 쓰면 앱의 찍기 화면 아래에서 <code class="ui" data-example>주소와 코드 적기</code> 를 누르고 PC 화면의 <code class="ui">주소</code> 와 <code class="ui">코드</code> 를 적습니다. 이때는 앱이 보기 셋을 내고, 그 가운데 PC 의 <code class="ui">확인 글자</code> 와 똑같은 것을 고르는 단계가 하나 더 있습니다.</p></li>
+</ol>
+<p>관제소를 더 이으려면 앱에서 관제소 화면 오른쪽 아래의 ＋ 단추를 눌러 <code class="ui">앱 설정</code> 을 열고 <code class="ui" data-example>관제소 더 잇기</code> 를 누릅니다.</p>
+<h3 class="confirm">적용 확인</h3>
+<p>PC 의 관제소 설정 화면 <code class="ui">폰 앱</code> 카드에 이 폰이 한 줄로 서고, 폰에서는 앱을 열 때 그 관제소 화면이 바로 나옵니다. 같은 카드의 <code class="ui">폰 알림</code> 줄이 <code class="ui">알림이 온다</code> 이면 결정 알림도 폰으로 옵니다. <code class="ui">알림이 안 온다</code> 이면 앱에서 팀 서버에 한 번 로그인합니다. 팀 서버에 로그인할 수 없는 사람에게는 결정 알림이 오지 않으니 앱을 열어 봅니다. 새 녹음 알림은 폰이 스스로 띄워 로그인과 상관없이 옵니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>앱 설정에서 그 관제소의 <code class="ui" data-example>관제소 떼기</code> 를 누르거나, PC 의 <code class="ui">폰 앱</code> 카드에서 그 폰의 <code class="ui">끊기</code> 를 누릅니다. 폰을 잃어버렸으면 PC 에서 끊습니다. 앱에서 뗀 것은 10초 안에 되돌릴 수 있고, PC 에서 끊은 폰은 다시 이어야 합니다. 이미 보낸 회의록과 메모는 관제소에 남습니다.</p>
+
+<h2 id="rights">권한 켜기</h2>
+<p>관제소를 이으면 앱이 세 가지를 차례로 켜 달라고 합니다. 아래쪽 단추를 누르면 폰이 하나씩 묻고, 켜고 돌아오면 다음 것으로 넘어갑니다. 알림은 결정 요청과 새 녹음을 알리는 데, 나머지 둘은 새 녹음을 알아채는 데 쓰입니다. 녹음 기능을 쓰지 않을 거면 알림을 켠 뒤 화면 아래의 <code class="ui" data-example>폰 녹음은 안 쓴다</code> 를 누릅니다. 그러면 관제소 화면과 결정 알림만 씁니다.</p>
+<figure class="shot phone"><img alt="셋을 켠다는 제목 아래 알림, 모든 파일 접근, 배터리 제한 풀기 세 줄과 까닭" src="guide-img/console-guide-6-phone/rights-1.webp" width="390" height="264"><figcaption>줄마다 켜는 까닭이 적혀 있고, 켠 것은 「켜짐」으로 바뀝니다.</figcaption></figure>
+<div class="tbl"><table>
+<thead><tr><th>권한</th><th>켜는 까닭</th><th>안 켜면</th></tr></thead>
+<tbody>
+<tr><td>알림</td><td>결정 요청과 새 녹음을 알립니다</td><td>앱을 열어 봐야 압니다</td></tr>
+<tr><td>모든 파일 접근</td><td>통화 녹음과 음성 녹음은 다른 앱이 만든 파일이라, 읽고 이름을 바꾸고 지우려면 이 권한이 있어야 합니다</td><td>폰 녹음 목록에 녹음 대신 파일 접근을 켜라는 글이 나옵니다</td></tr>
+<tr><td>배터리 제한 풀기</td><td>화면이 꺼져 있어도 녹음 폴더를 계속 지켜봅니다</td><td>새 녹음을 늦게 알 수 있습니다</td></tr>
+</tbody></table></div>
+<p>고른 녹음만 관제소로 갑니다. 팀 로그인으로 이은 관제소로 보낸 음성은 팀 서버를 지나가고 거기에 남지 않습니다. 카메라는 QR 을 찍을 때만 묻습니다.</p>
+<h3 class="confirm">적용 확인</h3>
+<p>세 줄이 모두 「켜짐」이면 됩니다. 폰 알림 칸에 <code class="ui" data-example>새 녹음을 기다린다</code> 는 줄이 조용히 떠 있으면 녹음을 지켜보고 있는 것입니다. 폰을 다시 켜도 이어집니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>앱 설정의 <code class="ui" data-example>폰 녹음</code> 줄을 눌러 「씀」을 「안 씀」으로 바꾸면 더 지켜보지 않습니다. 권한 자체는 폰의 설정에서 이 앱을 찾아 끕니다.</p>
+
+<h2 id="rec">녹음 보내기</h2>
+<p>30초 이상인 통화나 음성 녹음이 끝나면 잠시 뒤 폰에 알림이 뜹니다. 더 짧은 것은 알림 없이 목록에만 섭니다. 거기서 바로 보낼 수도 있고, 나중에 목록에서 보낼 수도 있습니다.</p>
+<h3 id="rec-card">알림에서 보내기</h3>
+<ol class="steps">
+<li><p>알림의 <code class="ui" data-example>회의록으로</code> 나 <code class="ui" data-example>메모로</code> 를 누릅니다.</p>
+<figure class="shot phone"><img alt="김대리와 통화 34초라는 새 녹음 알림과 회의록으로, 메모로 단추" src="guide-img/console-guide-6-phone/rec-1.webp" width="390" height="114"><figcaption>통화 상대와 길이가 보입니다. 알림을 펼치면 보낼 관제소를 바꿀 수 있습니다.</figcaption></figure></li>
+<li><p>녹음의 이름을 적고 보냅니다. 폰에 있는 파일 이름도 이 이름으로 바뀝니다.</p></li>
+<li><p>보내기는 10초 뒤에 시작합니다. 잘못 눌렀으면 그 사이에 알림의 <code class="ui" data-example>되돌리기</code> 를 누릅니다. 바뀐 파일 이름도 돌아옵니다.</p></li>
+</ol>
+<h3 id="rec-list">목록에서 보내기</h3>
+<ol class="steps">
+<li><p>관제소 화면의 ＋ 단추에서 <code class="ui">폰 녹음</code> 을 엽니다. 폰에 있는 통화와 음성 녹음이 날짜순으로 나옵니다.</p></li>
+<li><p>아직 안 보낸 녹음을 누르면 아래에서 시트가 올라옵니다. 들어 보고 이름을 적은 뒤 <code class="ui" data-example>회의록으로 보내기</code> 나 <code class="ui" data-example>메모로 보내기</code> 를 누릅니다. 여기서도 10초 동안 화면 아래에 <code class="ui" data-example>되돌리기</code> 가 떠 있습니다. 이 시트에서 이름만 바꾸거나 폰에서 지울 수도 있습니다.</p>
+<figure class="shot phone"><img alt="주간회의 녹음의 시트. 듣기 막대, 이름 칸, 회의록으로 보내기와 메모로 보내기, 이름만 바꾸기, 폰에서 지우기" src="guide-img/console-guide-6-phone/rec-2.webp" width="390" height="379"><figcaption>녹음 하나의 시트입니다. 관제소를 둘 이상 이었으면 보낼 곳도 여기서 고릅니다.</figcaption></figure></li>
+</ol>
+<p>카카오톡이나 파일 앱에 있는 소리 파일은 그 앱의 공유에서 「관제소」를 고릅니다. 같은 시트가 떠서 이름을 적고 회의록이나 메모로 보냅니다. 연결이 끊긴 때 보낸 녹음은 폰이 가지고 있다가 다시 닿으면 저절로 이어서 보냅니다. 데이터를 아끼려면 앱 설정의 <code class="ui" data-example>Wi-Fi 에서만 보내기</code> 를 켭니다.</p>
+<h3 class="confirm">적용 확인</h3>
+<p>목록의 그 줄에 「회의록」이나 「메모」가 붙으면 글이 된 것이고, 줄을 누르면 관제소의 그 글이 열립니다. 글로 옮기는 데는 시간이 걸리니 그 전에는 「글로 옮기는 중」으로 보입니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>보내기를 누른 뒤 10초가 지났어도 아직 가는 중이거나 기다리는 녹음은 목록에서 그 줄을 눌러 <code class="ui" data-example>보내기 그만두기</code> 를 누릅니다. 이미 글이 된 것은 관제소의 회의록이나 메모 화면에서 지웁니다. 회의록과 메모를 바꿔 보냈으면 같은 줄의 시트에서 다른 쪽으로 바꿉니다.</p>
+<p>폰에서 지운 녹음은 7일 동안 폰 녹음 화면 아래쪽 <code class="ui" data-example>정리</code> 탭의 「지운 것」에 있어 되살릴 수 있고, 7일이 지나면 폰에서 완전히 없어집니다. 사람이 지우지 않은 녹음을 앱이 지우는 일은 없습니다. 30일이 넘은 녹음은 같은 탭에 모이고, 사람이 골라 지웁니다.</p>
+
+<h2 id="update">새 버전 받기</h2>
+<p>앱이 여섯 시간마다 새 버전이 있는지 묻습니다. 새 버전이 나오면 앱 설정과 폰 녹음 목록 위에 한 줄이 서고, 관제소 화면의 ＋ 단추를 누르면 <code class="ui">앱 설정</code> 아래에 <code class="ui">새 버전</code> 이라고 적힙니다. 앱이 스스로 내려받아 깔지는 않습니다.</p>
+<ol class="steps">
+<li><p>그 줄의 <code class="ui" data-example>받기</code> 를 누릅니다. 브라우저로 포털의 <code class="ui">모바일 앱</code> 화면이 열립니다. QR 로만 이은 사람에게는 <code class="ui" data-example>부탁하기</code> 가 보입니다. 누르면 앱을 준 사람에게 보낼 부탁 글이 만들어지니 메신저로 보내고, 받은 링크를 엽니다.</p>
+<figure class="shot phone"><img alt="앱 설정 맨 위의 새 버전이 나왔다 0.5.1 줄과 부탁하기 단추" src="guide-img/console-guide-6-phone/update-1.webp" width="390" height="130"><figcaption>QR 로만 이은 폰의 줄입니다. 팀 로그인으로 이었으면 단추가 「받기」입니다.</figcaption></figure></li>
+<li><p>처음 깔 때처럼 <code class="ui">앱 받기</code> 를 누르고 받은 파일을 엽니다. 다 받았다는 알림이 안 뜨면 내 파일 앱의 다운로드 폴더에서 엽니다.</p></li>
+<li><p>업데이트를 누릅니다. 앱을 먼저 지우지 않습니다. 지우면 관제소를 다시 이어야 합니다.</p></li>
+</ol>
+<h3 class="confirm">적용 확인</h3>
+<p>앱을 열면 새 버전 줄이 없어지고, 앱 설정 맨 아래의 버전이 새 번호입니다. 이어 둔 관제소와 설정은 그대로입니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>안드로이드는 낮은 버전을 덮어 깔지 못합니다. 앞 버전으로 돌아가려면 앱을 올린 사람에게 앞 버전 파일을 부탁하고, 앱을 지우고 그 파일을 새로 깐 뒤 관제소를 다시 이어야 합니다.</p>
+
+<h2 id="link">받는 링크 건네기</h2>
+<p>팀 포털에 로그인하지 않는 사람에게는 받는 링크를 만들어 건넵니다. 링크로는 앱 파일만 받을 수 있고 관제소와 포털은 열리지 않습니다. 다만 링크를 아는 사람은 누구나 받을 수 있으니 건넬 사람에게만 보냅니다.</p>
+<ol class="steps">
+<li><p>포털의 <code class="ui">모바일 앱</code> 화면 아래쪽 <code class="ui">받는 링크</code> 카드에 누구에게 줄지 적습니다. 비워 두어도 됩니다.</p>
+<figure class="shot phone"><img alt="받는 링크 카드. 누구에게 칸, 받는 링크 만들기 단추, 만든 링크 세 줄과 끄기 단추" src="guide-img/console-guide-6-phone/link-1.webp" width="390" height="485"><figcaption>만든 링크마다 받아 갔는지와 언제까지 열리는지가 보입니다.</figcaption></figure></li>
+<li><p><code class="ui">받는 링크 만들기</code> 를 누릅니다. 화면 맨 위에 뜬 주소를 복사하거나 보냅니다. 주소는 만든 직후에만 보이니 잃어버리면 새로 만듭니다.</p></li>
+</ol>
+<h3 class="confirm">적용 확인</h3>
+<p>받는 사람이 받으면 그 줄의 <code class="ui">아직 안 받음</code> 이 받은 때로 바뀝니다. 여러 번 받았으면 몇 번인지도 적힙니다.</p>
+<h3 class="undo">되돌리기</h3>
+<p>그 줄의 <code class="ui">끄기</code> 를 누르면 링크가 바로 닫힙니다. 끄지 않아도 7일 뒤에 닫힙니다. 이미 깐 앱은 그대로 쓸 수 있습니다. 한 사람이 살아 있는 링크를 10개까지 가질 수 있습니다.</p>
+
+<h2 id="trouble">안 될 때</h2>
+<div class="tbl"><table>
+<thead><tr><th>보이는 것</th><th>까닭</th><th>할 일</th></tr></thead>
+<tbody>
+<tr><td>보안 위험 자동 차단이 설치를 막는다</td><td>새 갤럭시는 이 기능이 처음부터 켜져 있습니다</td><td>처음 깔 때도, 새 버전을 깔 때도 막을 수 있습니다. 폰 설정의 「보안 및 개인정보 보호」에서 「보안 위험 자동 차단」을 끄고 깝니다. 다 깔면 다시 켭니다. 메뉴가 안 보이면 설정 위쪽 돋보기로 「자동 차단」을 찾습니다</td></tr>
+<tr><td><code class="ui">앱 받기</code> 를 눌러도 아무 일이 없다</td><td>메신저 안에서 열린 화면일 수 있습니다</td><td>메신저의 메뉴에서 다른 브라우저로 엽니다</td></tr>
+<tr><td><code class="ui">이 링크는 더 열리지 않는다</code></td><td>7일이 지났거나 준 사람이 껐습니다</td><td>앱을 준 사람에게 새 링크를 부탁합니다</td></tr>
+<tr><td>관제소에 안 닿는다</td><td>PC 가 꺼져 있거나, QR 로 이은 관제소인데 폰이 PC 와 같은 망이나 VPN 에 없습니다</td><td>PC 의 관제소가 켜져 있는지 보고 폰의 망을 확인합니다. 팀 로그인으로 이은 관제소는 팀 서버를 거치니 같은 망이 아니어도 됩니다. 닿으면 화면이 저절로 열립니다</td></tr>
+<tr><td>관제소가 이 폰을 모른다</td><td>PC 에서 끊었거나 관제소를 다시 깔았습니다</td><td><code class="ui" data-example>다시 잇기</code> 를 눌러 다시 잇습니다. 기다리던 녹음은 이은 뒤 저절로 갑니다</td></tr>
+<tr><td>결정 알림이 안 온다</td><td>팀 서버에 로그인한 적이 없거나 폰의 알림 권한이 꺼져 있습니다</td><td>앱 설정에서 그 관제소의 알림 줄에 적힌 까닭을 읽습니다. 대부분 앱에서 팀 서버에 한 번 로그인하면 옵니다</td></tr>
+<tr><td>통화가 끝나도 새 녹음 알림이 안 뜬다</td><td>파일 접근이 꺼졌거나 배터리 제한이 다시 걸렸거나, 30초보다 짧은 녹음입니다</td><td>폰 녹음 목록 위에 켜라는 줄이 있으면 누릅니다. 짧은 녹음은 목록에만 서고, 그 기준은 앱 설정의 <code class="ui" data-example>짧은 녹음은 알리지 않는다</code> 에서 바꿉니다. 통화 녹음 자체는 폰의 전화 앱 설정에서 켜야 합니다</td></tr>
+<tr><td><code class="ui" data-example>녹음만 보내기</code> 하나만 보인다</td><td>그 관제소에 글로 옮기는 도구가 없습니다</td><td>녹음만 보내 두면 도구를 깐 뒤에 회의록이 됩니다. 다른 관제소로 보내도 됩니다</td></tr>
+</tbody></table></div>
+
+<h2 id="more">더 읽을 거리</h2>
+<p>알림과 상태를 PC 에서 보는 법은 <a href="console-guide-4-watch.html">알림과 상태 보기</a> 에 있습니다. 폰 앱의 Firebase 프로젝트를 만든 사람이 자기 PC 에서 폰으로 알림을 직접 보내게 하는 법은 <a href="phone-app-key.md">폰 앱 알림 키 놓기</a> 에 있습니다. 앱이 아니라 브라우저의 관제소를 폰 첫 화면에 두는 법은 <a href="install-app.md">설치형 앱</a> 에 있습니다.</p>
+</article>
+</main>
+</body>
+</html>

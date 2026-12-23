@@ -463,7 +463,7 @@ def _auto(r, facts):
     if spec.get("skip_check"):
         add("시험을 건너뛴 머지에서", "짧은 점검", " ".join(spec["skip_check"]["cmd"]))
     add(("시험이 실패하거나 충돌하면" if gate else "충돌하면") + " · 그 브랜치 폴더에서 권한 확인 없이 뜬다",
-        "고치는 Claude 세션", "")
+        "고치는 Claude 세션" if driver.uses_claude() else "고치는 세션", "")
     if spec.get("deploy"):
         add("머지 뒤", "배포", " ".join(spec["deploy"]["cmd"]))
     job, j, foreign = _push_job(r, facts)

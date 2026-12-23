@@ -35,14 +35,16 @@ _ACCT_CALL_AGAIN_TAIL = " (맡기지 않았다 — 여유가 돌아온 뒤 다�
 #   answer  사람의 답이 방아쇠라 사람이 띄울 판도 지나간다. 조수면 남은 결정의 차단도 지나간다(`_why` 의 dblock)
 #   daily   조수의 새벽 교체다(이슈 #20111). 조수의 카드와 원장은 서로 다른 부탁이라 사람이 세운 것만 본다
 #   hand    사람이 누른 띄우기다
+# 구동기 표식(`pin`, 이슈 #20637)은 사람이 누른 띄우기(`hand`)만 지나간다. 사람의 답은 답이지 띄우기가 아니라서 `answer` 도 본다 — 물음과
+# 보기를 상자가 썼다.
 #   askdraft  팀원 요청의 답 초안 세션이다(#20494 판 3). 이슈 세션이 아니라 이 표의 이슈 까닭은 안 보고 계정 여유만 본다 — 누를 때도 막는다
 _SEES = {
-    "queue": ("hold", "arch", "manual", "ask", "dblock", "dep", "resv"),
-    "date": ("hold", "arch", "manual", "ask", "dblock", "dep"),
-    "event": ("hold", "arch", "manual", "dblock", "resv"),
-    "own": ("hold", "arch", "manual", "dblock"),
-    "answer": ("hold", "arch", "dblock"),
-    "daily": ("hold", "arch", "manual"),
+    "queue": ("hold", "arch", "manual", "ask", "dblock", "dep", "resv", "pin"),
+    "date": ("hold", "arch", "manual", "ask", "dblock", "dep", "pin"),
+    "event": ("hold", "arch", "manual", "dblock", "resv", "pin"),
+    "own": ("hold", "arch", "manual", "dblock", "pin"),
+    "answer": ("hold", "arch", "dblock", "pin"),
+    "daily": ("hold", "arch", "manual", "pin"),
     "hand": (),
 }
 
@@ -83,6 +85,8 @@ def _why(key, conn, row, by, today):
         if by == "answer" and secretary_ledger.is_secretary(row):       # 조수의 카드는 서로 다른 부탁이다(이슈 #20111)
             return ""
         return "기한 넘긴 결정이 발사를 막고 있다" if decision_blocked(conn, row) else ""
+    if key == "pin":
+        return driver.pin_refusal(conn, row)
     if key == "dep":
         deps = tracker.open_blockers_map(conn, [iid]).get(iid)
         return f"선행 {', '.join(f'#{d}' for d in deps)} 가 안 끝났다" if deps else ""
@@ -95,7 +99,7 @@ def _why(key, conn, row, by, today):
 # 새 세션만 막는 까닭(이슈 #20419) — 산 세션에 깨우기 글을 넣는 것은 띄우기가 아니라서 이것들은 그 전달을 막지 않는다. 착지
 # 깨우기(`batch._resume_self` → `_wake_same_issue`)가 먼저 쓰던 선이다. 사람 보류와 예약은 그 세션에게도 지금 할 일이 없다는
 # 뜻이라 전달까지 막는다. 「사람이 띄울 판」(`hold:no-launch`)을 여기서 빼면 `--wait` 를 건 산 세션이 착지 글을 못 받고 선다(#20223).
-NEW_ONLY = ("arch", "manual", "dblock")
+NEW_ONLY = ("arch", "manual", "dblock", "pin")
 
 
 def block(conn, row, *, by, today=None, skip=()) -> str | None:
@@ -167,6 +171,11 @@ def room_state(conn, *, now=None) -> Room:
 def is_acct(why: str | None) -> bool:
     """까닭이 계정 여유 브레이크의 것인가."""
     return bool(why) and why.startswith(ACCT_HEAD)
+
+
+def is_pin(why: str | None) -> bool:
+    """까닭이 구동기 표식의 것인가(`driver.pin_refusal`)."""
+    return bool(why) and why.startswith(driver.PIN_HEAD)
 
 
 def held_line(why: str, *, requeued: bool = True) -> str:

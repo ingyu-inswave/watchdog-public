@@ -183,7 +183,7 @@ class Router:
 # ── 기본 행 ───────────────────────────────────────────────────────────
 
 def health(req):
-    """`GET /api/v1/health` — 인증 없이 받는 끝점(2.3). 둘째는 `POST /install-code`(이슈 #20572, `server/api.py`)다."""
+    """`GET /api/v1/health` — 인증 없이 받는 끝점(2.3, 나머지는 `default_routes`). 둘째는 `POST /install-code`(이슈 #20572, `server/api.py`)다."""
     conn = db.connect()
     try:
         ep = db.epoch(conn)
@@ -194,15 +194,16 @@ def health(req):
 
 
 def default_routes():
-    """서버의 라우트 표 — `health`(로그인·연결 토큰 없이 받는 끝점 다섯의 하나 — 나머지 넷은 `api.routes` 의 `install-code`(설치 코드가 문이다)와 `appapi` 의 `send`·`permit/addr`·`permit/off`(허가증이 문이다)다), 이슈 API(`server/api.py`, 리포트·첨부는 `server/blobs.py`), 폰 앱 끝점(`server/appapi.py`), 포털 여덟 화면과
+    """서버의 라우트 표 — `health`(로그인·연결 토큰 없이 받는 끝점 일곱의 하나 — 나머지 여섯은 `api.routes` 의 `install-code`(설치 코드가 문이다)와 `appapi` 의 `send`·`permit/addr`·`permit/off`(허가증이 문이다), `appget` 의 `/api/app/latest`(버전만 답한다)와 `/app/l/`(받는 링크의 열쇠가 문이다)다), 이슈 API(`server/api.py`, 리포트·첨부는 `server/blobs.py`), 폰 앱 끝점(`server/appapi.py`)과 앱 받기(`server/appget.py`), 포털 아홉 화면과
     로그인(`server/portal.py`). 둘이 이 모듈의 `Route`·`ApiError` 를 쓰므로 여기서 늦게 싣는다."""
-    from server import api, appapi, portal, relay
+    from server import api, appapi, appget, portal, relay
     return Router([
         Route("GET", "/api/v1/health", health, name="health"),
         *api.routes(),
         *portal.routes(),
         *relay.routes(),
         *appapi.routes(),
+        *appget.routes(),
     ])
 
 
@@ -216,6 +217,7 @@ def app_path(path, base):
 
 
 _LOG_KEY_RE = re.compile(r"(/|%2[fF])~?[0-9a-fA-F]{32}(?![0-9a-fA-F])")
+_LOG_LINK_RE = re.compile(r"wdl(?:_|%5[fF])[A-Za-z0-9_%-]*")          # 앱 받는 링크의 열쇠(`applink_srv.PREFIX`)
 
 
 def log_path(path, base=""):
@@ -225,11 +227,14 @@ def log_path(path, base=""):
     로그인 없는 링크(`/s/<공유 열쇠>`)는 열쇠가 곧 여는 힘이라 `/s/~` 만 적는다. 나머지 경로도 32자리 16진수 마디는 `~` 로 지운다 —
     `//s/<열쇠>/`·`/%73/<열쇠>/`·`/S/<열쇠>/` 처럼 어긋난 주소는 404 지만 그 줄에 산 열쇠가 남는다.
     앞이나 접두 뒤의 빗금이 겹친 `/c/` 주소도 404 지만 승인 키는 16진수가 아니라 그 거르기에 안 걸린다 — 빗금을 하나로 모아 `/c/`
-    규칙을 걸고, 적는 글에는 온 빗금을 그대로 둔다(이슈 #20127)."""
+    규칙을 걸고, 적는 글에는 온 빗금을 그대로 둔다(이슈 #20127).
+    앱 받는 링크(`/app/l/<열쇠>`·`…/get`)도 열쇠가 여는 힘이라 `/app/l/~` 만 적고, 어긋난 주소에 든 열쇠(`wdl_…`)도 `~` 로 지운다(이슈 #20594)."""
     p = app_path(path, base)
     if p.startswith("/s/"):
         return path[:len(path) - len(p)] + "/s/~"
     one = "/" + app_path("/" + path.lstrip("/"), base).lstrip("/")      # `/c/` 로 시작하면 늘 `path` 의 꼬리다
+    if one.startswith("/app/l/"):
+        return path[:max(0, len(path) - len(one))] + "/app/l/~"      # 앞 빗금 없는 요청줄은 `one` 이 한 자 더 길다
     if one.startswith("/c/"):
         parts = one.split("/", 5)
         head = path[:len(path) - len(one)]
@@ -237,7 +242,7 @@ def log_path(path, base=""):
             return head + "/".join(parts[:4])
         if one == p:                # 빗금이 겹친 표 주소는 아래 거르기가 표와 열쇠를 지운다(표로는 승인 화면이 열리지 않는다)
             return head + "/".join(parts[:3] + ["~"] + parts[4:5])
-    return _LOG_KEY_RE.sub(r"\1~", path)
+    return _LOG_LINK_RE.sub("~", _LOG_KEY_RE.sub(r"\1~", path))
 
 
 def _log(method, path, code):

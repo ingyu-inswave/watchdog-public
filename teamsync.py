@@ -370,6 +370,8 @@ def create_body(conn, fields, project_ids, src, *, op_id):
     """팀 이슈 만들기 `POST /issues` 의 본문 바이트. 부모가 개인 번호면 `parent_id` 는 `null`(작성자 판단 9 — 서버는
     팀 번호만 받는다), 프로젝트는 팀 프로젝트의 키만 싣는다(개인 프로젝트 연결은 로컬에만 둔다). 출처는 `wire_src`."""
     fields = dict(fields)
+    if fields.get("tags"):
+        fields["tags"] = tracker.split_driver_tag(fields["tags"])[0]
     if fields.get("parent_id") is not None and not _team_parent(conn, fields["parent_id"]):
         fields["parent_id"] = None
     keys = [conn.execute("SELECT key FROM project WHERE id=?", (pid,)).fetchone()[0]
@@ -1006,6 +1008,8 @@ def _digest_value(table, col, value):
     결정 선택지는 JSON 글이 아니라 목록으로 견준다(서버와 콘솔이 JSON 을 다른 사이띄기로 적을 수 있다)."""
     if table == "issue_decision" and col == "options":
         return tracker.decision_options({"options": value})
+    if table == "issue" and col == "tags":
+        return tracker.split_driver_tag(value)[0]         # 구동기 표식은 이 관제소 몫이라 서버에 없다
     return "" if value is None else value
 
 

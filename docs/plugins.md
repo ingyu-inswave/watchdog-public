@@ -203,7 +203,8 @@ systemctl --user restart console
 ### 구동기 플러그인
 
 세션을 실제로 돌리는 둘째 프로그램(`api`)은 플러그인이 넣는다(이슈 #20632). 계약은 `driver.py` 머리말과
-[`components.md`](components.md) 「`driver.py`」 절에 있다. 관제소와 함께 오는 플러그인 가운데 구동기를 넣는 것은 아직 없다.
+[`components.md`](components.md) 「`driver.py`」 절에 있다. 관제소와 함께 오는 플러그인 가운데 구동기를 넣는 것은 `apirun` 하나이고
+기본은 꺼짐이다(아래 「`apirun` 켜기」).
 등록 자리는 하나다.
 
 ```python
@@ -227,6 +228,44 @@ reg.driver(obj)      # obj.NAME 은 "api"
 
 켜도 저절로 쓰이지 않는다. 설정 「쓸 구동기」(`driver.on`)의 공장값은 Claude 만이다. API 에 맡긴 일인데 플러그인이 꺼졌거나
 실리지 못했으면 발사를 거절하고 사유를 돌려주며, Claude 로 넘기지 않는다.
+
+### `apirun` 켜기
+
+`plugins/apirun` 은 OpenAI 꼴의 추론 서버에 붙는 OpenCode 를 bubblewrap 상자에 넣어 세션으로 돌린다(이슈 #20637). 상자가 무엇에
+닿고 무엇에 못 닿는지, 세션이 언제 내려가고 지워지는지는 [`components.md`](components.md) 「`plugins/apirun/`」 절에 있다. 리눅스에서만
+되고 `bwrap`(bubblewrap 꾸러미)과 `/usr/bin/python3` 가 있어야 한다.
+
+1. 추론 서버의 키를 파일 하나에 적고 권한을 600 으로 둔다. 키를 안 받는 서버면 이 걸음을 건너뛰고 `key_file` 칸을 적지 않는다.
+2. 사이트 설정에 플러그인을 켜고 곳(추론 서버)을 한 절씩 적는다.
+
+       [plugins.apirun]
+       enabled = true
+
+       [plugins.apirun.places.lab]                   # lab 은 곳 이름이다(소문자, 숫자, -, _)
+       base_url = "https://<서버>/v1"                # 끝에 /chat/completions 를 붙이면 부를 수 있는 앞부분
+       models = ["<모델 이름>"]
+       key_file = "~/.watchdog/apirun-lab-key"
+       context = 200000                             # 모델의 문맥 창(토큰 수)
+       # price = { in = 0.0, out = 0.0, cached = 0.0 }
+       # efforts = ["low", "high"]
+       # extra = {}                                 # 요청마다 덧붙일 값
+
+   세션의 모델 이름은 `<곳>/<모델>` 이다. 잘못 적은 곳은 목록에서 빠지지 않고 꺼진 채 까닭을 말한다.
+3. 콘솔을 다시 띄운다.
+4. OpenCode 를 받는다. 관제소 디렉터리에서 `plugins/apirun/bin/apirun-opencode install` 을 친다. npm 등록부에서 이 머신에 맞는 판을
+   받아 sha512 를 맞춰 보고, 상자 안에서 실물 점검(`plugins/apirun/probe.py`)이 모두 통과해야 쓰는 판을 바꾼다. 점검이 지면 받은
+   판은 남고 쓰는 판은 그대로다. `--version` 으로 판을 고를 수 있고 `status` 가 지금 쓰는 판을 보여 준다. 밤마다 새 판을 따라가는 일은
+   아직 없어, 올리려면 이 명령을 다시 친다.
+5. 설정 화면의 「쓸 구동기」에서 「API 만」이나 「둘 다」를 고른다. 이미 뜬 세션은 바뀌지 않는다.
+
+세션이 한 일은 원래 저장소의 `api/<세션 id 앞 8자>/<브랜치>` 에 있다. 그 브랜치에 직접 커밋하면 관제소는 덮지 않고, 상자의 새 커밋은
+상자에만 남는다. 대화 기록에 까닭과 푸는 법이 한 줄 선다. 세션은 10분 쉬면 내려간다. 모델이 뒤로 보낸 명령은 2시간까지 기다리지만
+`cmd &` 와 `nohup` 은 기다리지 않으며, 끝낸 명령은 대화 기록에 남는다. 가져오지 못한 일이 든 상자는 3일이 지나도 지우지 않는다. 그
+까닭은 화면이 아니라 세션 파일(`WATCHDOG_HOME` 아래 `apirun/sessions/`)의 `kept` 에 있다.
+
+끄려면 「쓸 구동기」를 「Claude 만」으로 되돌리고, 플러그인까지 빼려면 `enabled = true` 줄을 지운 뒤 콘솔을 다시 띄운다. 상태와 받은
+OpenCode 는 `WATCHDOG_HOME` 아래 `apirun/` 에 남는다. 상자 안에서 글이 적힌 이슈는 설정을 되돌린 뒤 저절로 뜨지 않는다
+([`components.md`](components.md) 「`driver:api` 표식」).
 
 ## 세션 쪽 플러그인 `watchdog`
 

@@ -262,7 +262,7 @@ def _talk_lines(rows, chats):
     표지만 있는 글은 `chats`(그 세션에 보낸 글 행)에서 찾고, 못 찾으면 화면처럼 뺀다."""
     by_mid, out = {c["mid"]: c for c in chats}, []
     for tn in transcript.turns(rows):
-        for e in tn["entries"]:
+        for e in tn["entries"] + tn["notes"]:
             if e["t"] == "mine":
                 c = by_mid.pop(e["mid"], None)
                 if c is not None:

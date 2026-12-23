@@ -30,6 +30,10 @@ class PeerError(Exception):
     """소켓 연결·전송 실패."""
 
 
+class Unsure(PeerError):
+    """글이 떠났는데 세션에 들어갔는지 모른다(`driver.Unsure`). 받는 쪽은 저절로 다시 보내지 않는다 — 두 번 들어갈 수 있다."""
+
+
 def root():
     return os.path.expanduser(os.environ.get("WATCHDOG_CLAUDE_SESSIONS")
                               or claudedirs.sub("sessions") or DEFAULT_ROOT)

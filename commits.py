@@ -202,6 +202,9 @@ SCAN_TIMEOUT_SEC = 20
 # 머지 큐의 `PUSH_PENDING_TTL`(60초)이 같은 종류(git 파생 값)의 선례고,
 # 기본 180 초는 네트워크 왕복(IMAP·구글)용이라 여기 맞지 않는다.
 SCAN_TTL = 120
+# API 구동기(#20637)가 상자에서 가져온 브랜치 `api/<세션 id 앞 8자>/…`. 제목은 상자 안의 모델이 지은 글이라
+# `[#N]` 을 믿지 않는다. 사람이 다른 브랜치로 머지하면 그 브랜치에서 잡힌다. 사람이 만든 `api/login` 은 안 걸린다.
+BOX_REFS = "api/" + "[0-9a-f]" * 8 + "/*"
 
 
 def _err_line(rc, err):
@@ -223,7 +226,8 @@ def _branch_map(path, base):
     사실이 아니다. 미머지라는 판정 자체는 아래 `rev-list` 가 따로 낸다 —
     이름이 비는 것과 "안 머지됐다"를 못 말하는 것은 무게가 다르다."""
     try:
-        rc, out, _err = gitlog._run(path, "log", "--branches", "--no-color",
+        rc, out, _err = gitlog._run(path, "log", f"--exclude={BOX_REFS}",
+                                    "--branches", "--no-color",
                                     "--source", "--not", base,
                                     f"--format=%H{SEP}%S",
                                     timeout=SCAN_TIMEOUT_SEC)
@@ -269,15 +273,16 @@ def _repo_rows(key, spec):
         # subprocess 를 띄우기 전에 접는다 — 없는 경로면 git 도 어차피 실패하고,
         # 이 검사 한 번이 렌더 길목의 프로세스 두 번을 아낀다.
         return [], "저장소 경로가 없다"
+    hide = f"--exclude=refs/heads/{BOX_REFS}"
     try:
-        rc, out, err = gitlog._run(path, "log", "--all", "--no-color",
+        rc, out, err = gitlog._run(path, "log", hide, "--all", "--no-color",
                                    f"--since={SCAN_SINCE}", "-n", str(SCAN_MAX),
                                    f"--format={LOG_FORMAT}",
                                    timeout=SCAN_TIMEOUT_SEC)
         if rc != 0:
             return [], _err_line(rc, err)
-        rc2, unm, err2 = gitlog._run(path, "rev-list", "--all", "--not", base,
-                                     "--", timeout=SCAN_TIMEOUT_SEC)
+        rc2, unm, err2 = gitlog._run(path, "rev-list", hide, "--all", "--not",
+                                     base, "--", timeout=SCAN_TIMEOUT_SEC)
         if rc2 != 0:
             return [], _err_line(rc2, err2)
     except gitlog.GitError as e:

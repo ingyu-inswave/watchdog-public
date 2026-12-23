@@ -46,7 +46,7 @@ def _personal_layer(src, strict):
 def _personal():
     return _personal_layer(config.PERSONAL_SRC, in_work_checkout())
 
-TEAM = ("edgesquare", "meetings", "google", "webpush", "gitbench", "dbbench")
+TEAM = ("edgesquare", "meetings", "google", "webpush", "gitbench", "dbbench", "apirun")
 # 개인 묶음(spec 3절)의 디렉터리 이름 — 홈 인프라와 폰 명령, Claude 계정, mangru, 주간 회고(이슈 #1476), 끝난 잡 tmp 비우기(이슈 #1502),
 # 대화 기록 압축 보관(이슈 #20100).
 PERSONAL_BUNDLES = ("home", "claude_accounts", "mangru", "weekly_retro", "jobs_sweep", "transcripts")

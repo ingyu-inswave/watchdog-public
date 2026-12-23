@@ -107,6 +107,8 @@ STAMP = "%Y-%m-%dT%H:%M:%S"
 # `closed_text` 는 `_LATE_NOTE` 의 까닭만 읽어 이 표지를 지나친다.
 DELIVERING = "delivering"
 DEADLINE_CAME = "deadline"
+# 사람이 답했는데 못 전해 다시 열린 행의 표지 — 그대로 닫히면 사람은 답한 줄 알고 있으므로 `sweep_unsent` 가 한 번 알린다. 다음 답이 덮는다.
+UNSENT = "unsent"
 
 
 def _now():
@@ -392,7 +394,7 @@ def _closed_why(state, reason, card):
 
 def _owner_or_why(conn, row, at):
     """답할 행의 주인 구동기를 적기 **앞**에서 묻는다 → `(구동기 또는 None, 거절 사유)`. 못 물었으면 Claude 로 접지 않고
-    거절한다 — 아직 아무것도 안 적었으므로 행은 그대로다(열린 행이면 `undelivered`, 아니면 닫힌 사유). 아무도 제 것이라 하지 않아도
+    거절한다 — 답을 안 적었으므로 열린 행은 열린 채다(`undelivered`, 표지 `UNSENT` 만 단다. 아니면 닫힌 사유). 아무도 제 것이라 하지 않아도
     발사 원장에 구동기가 적혀 있으면 그 구동기다 — 못 실었으면 `driver.get` 이 거절한다."""
     try:
         d = driver.owner(row["session_id"])
@@ -404,28 +406,34 @@ def _owner_or_why(conn, row, at):
         print(f"[permask] 세션 주인을 못 물어 답을 적지 않았다(요청 {row['id']}): {e}", file=sys.stderr, flush=True)
         now = _effective(dict(row), at)
         if now["state"] == "pending":
+            conn.execute("UPDATE perm_ask SET late_why=? WHERE id=? AND state='pending'", (UNSENT, row["id"]))
+            conn.commit()
             return None, "undelivered"
         return None, _closed_why(now["state"], now["reason"], now["can_answer"])
 
 
 def _deliver(conn, d, row, decision, reason, answers, at):
     """방금 적은 답을 그 세션의 구동기 `d` 에 전한다 → `answer` 꼴 `(바꿨나, 사유)`. `d` 가 None 이면(Claude) 훅이 표를 읽어 간다.
-    못 전하면 그 답(`answered_at` 이 `at`)만 거둔다 — 전하는 동안 닫히지 않았으면 `pending`(사람이 다시 누를 수 있다), 닫혔으면
-    그 까닭의 `expired`(마감이면 까닭이 빈 글)다."""
+    못 전하면 그 답(`answered_at` 이 `at`)만 거둔다 — 전하는 동안 닫히지 않았으면 `pending`(사람이 다시 누를 수 있다, 표지 `UNSENT`),
+    닫혔으면 그 까닭의 `expired`(마감이면 까닭이 빈 글)다. 마감이 그사이 왔으면 `expire` 가 답이 있다고 보고 알리지 않았으므로 여기서
+    알린다."""
     if d is None:
         return True, ""
     try:
         d.answer(row["session_id"], row["id"], decision, reason, answers)
     except Exception as e:  # noqa: BLE001 — 못 전한 답을 답한 것으로 남기지 않는다
         print(f"[permask] 권한 답을 세션에 못 전했다(요청 {row['id']}): {e}", file=sys.stderr, flush=True)
-        conn.execute(
+        back = conn.execute(
             "UPDATE perm_ask SET state=CASE WHEN late_why=:mark THEN 'pending' ELSE 'expired' END,"
             " reason=CASE WHEN late_why IN (:mark, :due) THEN '' ELSE late_why END,"
             " answered_at=CASE WHEN late_why=:mark THEN NULL ELSE answered_at END,"
-            " answers='', answered_ua='', late_why='' WHERE id=:id AND answered_at=:at",
-            {"mark": DELIVERING, "due": DEADLINE_CAME, "id": row["id"], "at": at})
+            " answers='', answered_ua='', late_why=CASE WHEN late_why=:mark THEN :unsent ELSE '' END"
+            " WHERE id=:id AND answered_at=:at RETURNING state, reason",
+            {"mark": DELIVERING, "due": DEADLINE_CAME, "unsent": UNSENT, "id": row["id"], "at": at}).fetchall()
         conn.commit()
-        left = _row(conn, "SELECT state, reason, can_answer FROM perm_ask WHERE id=?", (row["id"],))
+        left = _row(conn, "SELECT * FROM perm_ask WHERE id=?", (row["id"],))
+        if back and back[0]["state"] == "expired" and not back[0]["reason"]:       # 까닭이 빈 닫힘은 마감뿐이다
+            _tell_expired(conn, left)
         if left["state"] == "pending":
             return False, "undelivered"
         return False, _closed_why(left["state"], left["reason"], left["can_answer"])
@@ -468,26 +476,42 @@ def answer(conn, key, decision, reason="", ua="", *, now=None):
 
 
 def expire(conn, rid, *, now=None):
-    """마감에 훅이 부른다 — `pending` 이면 `expired` 로 바꾸고 두 번째 알림을 낸다. 이미 답이 있으면 그 답을 그대로
+    """마감에 기다리는 쪽(훅, 구동기)이 부른다 — `pending` 이면 `expired` 로 바꾸고 두 번째 알림을 낸다. 이미 답이 있으면 그 답을 그대로
     둔다(마감 직전에 들어온 답이 이긴다). 그 답이 구동기에 가는 중이면 마감이 왔다고 적어 둔다 — 못 전하면 `expired` 가 된다
     (`_deliver`). → `(state, reason)`, 없는 id 면 None."""
     at = _stamp(now or _now())
-    cur = conn.execute("UPDATE perm_ask SET state='expired', answered_at=? WHERE id=? AND state='pending'",
+    cur = conn.execute("UPDATE perm_ask SET state='expired', answered_at=?, late_why='' WHERE id=? AND state='pending'",
                        (at, int(rid)))
     conn.commit()
     row = _row(conn, "SELECT * FROM perm_ask WHERE id=?", (int(rid),))
     if row is None:
         return None
     if cur.rowcount == 1:
-        iid = issue_card(conn, row)
-        if iid is None:
-            _notify_expired(conn, row)
-        else:
-            _notify_card_expired(conn, row, iid)
+        _tell_expired(conn, row)
     elif row["late_why"] == DELIVERING:
         conn.execute("UPDATE perm_ask SET late_why=? WHERE id=? AND late_why=?", (DEADLINE_CAME, int(rid), DELIVERING))
         conn.commit()
     return row["state"], row["reason"]
+
+
+def _tell_expired(conn, row):
+    iid = issue_card(conn, row)
+    if iid is None:
+        _notify_expired(conn, row)
+    else:
+        _notify_card_expired(conn, row, iid)
+
+
+def sweep_unsent(conn, *, now=None):
+    """사람 답을 못 전한 채(`UNSENT`) 마감이 지났거나 기다리는 쪽의 맥박이 끊긴 요청을 닫고 알린다 → 닫은 요청 번호들. 구동기가 죽었거나
+    빠졌으면 `expire` 를 부를 쪽이 없어 여기 말고는 알릴 자리가 없다. 닫는 것이 `expire` 라 알림은 요청마다 한 번이다. 맥박의 문턱은
+    폰 알림을 거두는 것과 같다(`SEEN_GONE_SEC`)."""
+    at, out = now or _now(), []
+    for row in conn.execute("SELECT * FROM perm_ask WHERE state='pending' AND late_why=?", (UNSENT,)).fetchall():
+        if _effective(dict(row), at, SEEN_GONE_SEC)["state"] != "pending":
+            expire(conn, row["id"], now=at)
+            out.append(row["id"])
+    return out
 
 
 # ── 질문 카드(이슈 #2112 설계 5.6) ─────────────────────────────────────────────
@@ -531,7 +555,7 @@ def close_terminal(conn, rid, why="answered", *, now=None):
     답). 알림은 없다. 이미 답이 있으면 그 답과 거절 사유를 둔다. 다만 권한 요청이면 칸 `late_why` 에 까닭을 적는다 — 승인이든
     거절이든 닿기 전에 끝나 쓰이지 않았다(화면이 `closed_text` 로 말한다). 훅은 제가 세션에 낸 답에는 이 길을 부르지 않는다. → 지금 `(state, reason)`, 없는 id 면 None."""
     reason = CLOSE_REASONS.get(why, TERMINAL_REASON) if isinstance(why, str) else TERMINAL_REASON
-    conn.execute("UPDATE perm_ask SET state='expired', reason=?, answered_at=? WHERE id=? AND state='pending'",
+    conn.execute("UPDATE perm_ask SET state='expired', reason=?, answered_at=?, late_why='' WHERE id=? AND state='pending'",
                  (reason, _stamp(now or _now()), int(rid)))
     conn.execute("UPDATE perm_ask SET late_why=? WHERE id=? AND state IN ('allow','deny')"
                  " AND ((can_answer=0 AND late_why='') OR late_why IN (?,?))",       # 뒤는 구동기에 전하는 중인 답
@@ -761,7 +785,7 @@ def _notify_expired(conn, row):
     """마감 알림 — 훅이 더 듣지 않아 이제 터미널에서만 답한다. 터미널에서 못 붙는 구동기의 세션은 「이 화면에서 답한다」다.
     그 세션을 보는 자리를 연다."""
     id8 = (row.get("session_id") or "")[:8]
-    if driver.shows(row.get("session_id") or "", "attach", True):
+    if driver.shows(row.get("session_id") or "", "attach", True, conn):
         gist = "이제 터미널에서만 답한다"
         body = gist + (f" — claude attach {id8}" if id8 else "")
     else:

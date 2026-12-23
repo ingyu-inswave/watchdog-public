@@ -158,3 +158,23 @@ def test_say_ctx_uses_the_last_message_iteration_like_ctx_py():
     says = [e for tn in transcript.turns([td.turn_user("a", "p1", ts=T(0)), td.answer("x", ts=T(1), usage=u)])
             for e in tn["entries"] if e["t"] == "say"]
     assert says[0]["ctx"] == 503
+
+
+def test_driver_note_after_a_turn_leaves_the_turn_as_it_was():
+    """턴이 끝난 뒤 구동기가 한 말(이슈 #20637)은 새 턴이 아니다 — 앞 턴의 끝과 마지막 답이 그대로고 쉬는 줄의 시각도 안 움직인다."""
+    done = [td.turn_user("일", "p1", ts=T(0)), td.answer("답", ts=T(1)), td.turn_end(ts=T(2), uuid="e1")]
+    noted = [*done, td.driver_note("명령을 끝냈다", T(5)), td.driver_note(" ", T(6))]
+    was, now = transcript.turns(done), transcript.turns(noted)
+    assert [(e["text"], e["ts"]) for e in now[-1].pop("notes")] == [("명령을 끝냈다", T(5))]
+    assert was[-1].pop("notes") == [] and now == was
+    for reg in ({"status": "idle"}, {"status": "busy"}):
+        assert transcript.now_line(noted, reg=reg) == transcript.now_line(done, reg=reg)
+    after = transcript.turns([*noted, td.turn_user("다음", "p2", ts=T(9))])
+    assert [t["key"] for t in after] == ["p1", "p2"] and after[0]["notes"] and not after[1]["end"]
+
+
+def test_driver_note_in_an_open_turn_or_at_the_head_of_a_window():
+    opened = transcript.turns([td.turn_user("일", "p1", ts=T(0)), td.driver_note("말", T(1))])
+    assert [e["t"] for e in opened[0]["entries"]] == ["prompt", "say"] and opened[0]["end"] is None and opened[0]["notes"] == []
+    cut, = transcript.turns([td.driver_note("말", T(1))])
+    assert cut["entries"] == [] and [e["text"] for e in cut["notes"]] == ["말"] and cut["end"]["note"] is True

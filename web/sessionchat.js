@@ -237,7 +237,6 @@ if (typeof window !== 'undefined') window.scSec = {join: draftJoin, take: draftT
 var NOTE_UNSTOPPED = '멈춤을 풀고 이 글을 지금 턴에 넣었다 — 세션이 다음 도구 전에 읽는다';
 var WD_LATE = '거두지 못했다 — 이미 세션에 넘어갔다({at}). ';
 var NOHOOK_STOP = '이 세션은 「다음 도구 전 멈춤」을 못 받는다(관제소 밖에서 띄웠거나 이 기능 전에 떴다) — 끄는 길만 있다.';
-var NOHOOK_API = 'API 구동기의 세션은 「다음 도구 전 멈춤」을 못 받는다 — 끄는 길만 있다.';      /* 관제소가 띄웠어도 멈춤 문이 없다(이슈 #20632) */
 var SEEN_NOTE = '(지금 보이는 것 기준)';      /* 확인 칸의 안 읽은 글은 조각이 읽은 기록 꼬리에서 센다 — 끄기는 기록 전체를 본다 */
 /* 목적격 조사 — 끝 글자에 받침이 있으면 「을」 */
 function obj(w){ var c = String(w).charCodeAt(w.length - 1) - 0xAC00; return c >= 0 && c < 11172 && c % 28 ? '을' : '를'; }
@@ -268,7 +267,7 @@ function recName(l){
 function qDone(p, other){ return p.length > 0 && (p.indexOf('__other') < 0 || String(other || '').trim().length > 0); }
 function confirmHtml(c, kd){
   var q = kd.unread, li = [];
-  if (c.nohookStop) li.push(kd.api ? NOHOOK_API : NOHOOK_STOP);
+  if (c.nohookStop) li.push(NOHOOK_STOP);
   if (c.card) li.push('질문 카드는 답 없이 닫힌다. 고른 답 「' + esc(c.answer) + '」 는 세션을 이어 띄워 새 글로 넣는다(뜬 뒤 30초쯤).');
   else if (kd.tool) li.push('지금 도는 ' + esc(kd.tool) + ' 은 결과 없이 끊긴다.');
   li.push(q.length ? '아직 안 읽은 글 ' + q.length + '건이 사라진다: ' + q.map(function(m){
@@ -1421,7 +1420,7 @@ function bind(root){
         + (bad ? '' : '<span class="bar"><i style="width:' + fl[i] + '%"></i></span>') + '</span>';
     }).join('');
     var tail = bad
-      ? '<div class="lad2 bad" role="status"><span class="k">' + icon('report_problem') + '전달 안 됨 · <span class="why">'
+      ? '<div class="lad2 bad" role="status"><span class="k">' + icon('report_problem') + (p.unsure ? '들어갔는지 모름' : '전달 안 됨') + ' · <span class="why">'
         + esc(p.why) + '</span></span><span class="acts">'
         + '<button class="btn ghost" type="button" data-act="pend-resend" data-p="' + p.n + '">' + icon('send') + '다시 보내기</button>'
         + '<button class="btn ghost" type="button" data-act="pend-withdraw" data-p="' + p.n + '">' + icon('undo') + '거두기</button>'
@@ -1473,6 +1472,7 @@ function bind(root){
      서버 줄이 영영 안 선다. mid 없이 실패면 그 자리에서 「전달 안 됨」. `retarget` 이면 받는 세션을 그 세션으로 바꾼다(설계 6.7) */
   function landed(p, status, j){
     p.xhr = null;
+    p.unsure = !!j.unsure;                             /* 세션이 답하지 않아 들어갔는지 모른다 */
     /* 그새 닫힌 임시 조수다(409 `closed`, 결정 35) — 보내지 않았다. 그 글과 사진은 조수 글 칸으로 옮기고 끝난 대화 꼴이 된다 */
     if (j.closed && role === 'temp') { pendDrop(p); dsentDrop(p.text); closeMove({text: p.text, files: p.files}); closedSet(true); refresh(); return; }
     if (j.mid) dsentDone(p.text);                      /* 받아졌다 — 남겨 둔 쓰던 글을 걷는다(이슈 #20252 리뷰) */
@@ -1912,10 +1912,10 @@ function bind(root){
 
   /* 끄기 확인 칸(결정 21·42) — 자료는 지금 줄 조각의 숨은 칸 `.sc-killdata`(안 읽은 글·도는 도구·멈춤 문) */
   function killData(){
-    var el = midslot ? midslot.querySelector('.sc-killdata') : null, unread = [], fr = root.querySelector('.sc-frag');
+    var el = midslot ? midslot.querySelector('.sc-killdata') : null, unread = [];
     if (el) { try { unread = JSON.parse(el.getAttribute('data-unread') || '[]'); } catch (x) { unread = []; } }
     return {unread: Array.isArray(unread) ? unread : [], tool: el ? el.getAttribute('data-tool') || '' : '',
-            gate: el ? el.getAttribute('data-gate') : null, api: !!fr && fr.getAttribute('data-noswap') === '1'};
+            gate: el ? el.getAttribute('data-gate') : null};
   }
   function drawConfirm(){
     if (!confirmslot) return;

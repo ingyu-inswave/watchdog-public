@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import cli_request, cli_token  # noqa: E402
+from config import cli_driver, cli_link, cli_request, cli_token  # noqa: E402
 
 USAGE = "usage: issue-wait-decision <이슈> [--off]"
 
@@ -89,19 +89,21 @@ def main(argv):
         print(f"실패: {code} {text.strip()[:300]}", file=sys.stderr)
         return 1
     if a.off:
-        print(f"표식을 뗐다 #{a.iid}  {base}/issues/{a.iid}")
+        print(f"표식을 뗐다 #{a.iid}  {cli_link(base)}/issues/{a.iid}")
     else:
         print(f"표식을 달았다 #{a.iid} — 사람이 마지막 결정에 답하면 관제소가 "
-              f"이 이슈에 세션을 띄운다  {base}/issues/{a.iid}")
-        # 302 본문은 경고 한 줄이거나 빈 글이다 — 열린 결정이 전부 숫자 기본값이면 서버가 싣는다(이슈 #2006 판 2,
+              f"이 이슈에 세션을 띄운다  {cli_link(base)}/issues/{a.iid}")
+        # 302 본문은 경고 한 줄과 구동기 줄(`cli_driver`) 가운데 있는 것이다 — 열린 결정이 전부 숫자 기본값이면 서버가 싣는다(이슈 #2006 판 2,
         # `decisions.all_default_warning`). 자동 확정은 세션을 다시 안 띄우니 멈추기 전에 읽혀야 한다.
+        name, text = cli_driver(text)
         warn = text.strip()
         if warn:
             print(warn)
-        # 턴 끝 분류기는 마지막 메시지 꼬리를 읽는다 — 단독 `blocked:` 줄이 그 판정의 정답 표식이다(이슈 #1426).
+        # Claude 의 턴 끝 분류기는 마지막 메시지 꼬리를 읽는다 — 단독 `blocked:` 줄이 그 판정의 정답 표식이다(이슈 #1426).
         print(("그래도 멈춘다면 " if warn else "")
-              + f"이 응답의 마지막 줄을 단독으로 `blocked: 관제소 결정 답 대기 — {base}/issues/{a.iid}` 로 "
-              "끝내라 — claude agents 가 awaiting input 으로 세운다. `result:` 줄로 끝내지 마라")
+              + f"이 응답의 마지막 줄을 단독으로 `blocked: 관제소 결정 답 대기 — {cli_link(base)}/issues/{a.iid}` 로 "
+              + ("끝내라 — claude agents 가 awaiting input 으로 세운다. " if name == "claude" else "끝내라. ")
+              + "`result:` 줄로 끝내지 마라")
     return 0
 
 

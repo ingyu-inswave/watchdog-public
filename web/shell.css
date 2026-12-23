@@ -3,7 +3,7 @@
    font-display:block — lazy fetch 완료 전 ligature 텍스트("delete" 등) 노출 회피. */
 @font-face{
   font-family:'Material Symbols Rounded';font-style:normal;font-weight:100 700;
-  src:url(/assets/msr.woff2?v=f60898deab) format('woff2');font-display:block;
+  src:url(/assets/msr.woff2?v=428a50109d) format('woff2');font-display:block;
 }
 .msr{
   font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;
@@ -1300,6 +1300,7 @@ button.fabact{cursor:pointer}
 .fabhere,.fabsech,.fabsrch,.secbtn{display:none}
 /* 「앱 설정」 칸(이슈 #20594) — 관제소 앱 안에서만 선다(web/appbridge.js 가 `hidden` 을 푼다). `.fabact` 의 flex 가 `hidden` 을 이기지 않게 한다 */
 .fabapp[hidden]{display:none}
+.fabnew{color:var(--accent);font-weight:600}                       /* 칸 이름 뒤의 「새 버전」(판 5) — 폰 판에서는 아랫줄에 선다 */
 /* 「폰 녹음」(이슈 #20594 판 4) — 관제소 앱 안인데 녹음을 안 쓰면(`html.wd-norec`, web/appbridge.js) 메뉴·메뉴 시트·검색·하단 탭의 길을 모두 뺀다 */
 html.wd-norec a[href$="/app/rec"]{display:none !important}
 /* 어느 관제소인가(이슈 #20594 판 2) — 관제소 앱이 이은 곳이 둘 이상일 때만 머리 첫 줄 오른쪽 끝에 서는 이름표(web/appbridge.js 가 `hidden` 을 푼다).
@@ -3190,6 +3191,7 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
   /* 칸 이름은 띄어쓰기 자리에서 꺾는다(keep-all) — 칸(75px)보다 긴 낱말만 anywhere 로 글자 사이에서 꺾인다(「인박스에 던지 / 기」, #20206) */
   .fabact .fabn{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;max-width:100%;padding:0 2px;overflow:hidden;
     word-break:keep-all;overflow-wrap:anywhere}
+  .fabnew{margin-top:-4px}                                     /* 이름 바로 아랫줄 — 칸의 사이(gap) 4px 를 지운다 */
   .fabsrch{display:flex}
   .fabgap{display:block}
   .fabacts .hov{outline:2px solid var(--accent);outline-offset:-2px;background:var(--sel-bg)}

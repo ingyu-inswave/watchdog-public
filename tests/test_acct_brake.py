@@ -132,7 +132,7 @@ def test_queue_launch_gives_back_the_claim_and_waits(conn, fired, monkeypatch):
         iid = tracker.create(conn, "승인됨", size="S", owner="claude")
     finally:
         tracker.clear_src()
-    monkeypatch.setattr(tracker, "launch_queue", lambda c, limit=None: [{"id": iid}])
+    monkeypatch.setattr(tracker, "launch_queue", lambda *a, **k: [{"id": iid}])
     line = issues.launch_ready_now(conn, iid, "시험", live=0)
     assert line == "대기 — 계정 여유가 없다(a1 주간 95%, 기준 90%)"
     assert tracker.get(conn, iid)["state"] == "open" and _events(conn, iid) == []
@@ -141,7 +141,7 @@ def test_queue_launch_gives_back_the_claim_and_waits(conn, fired, monkeypatch):
 def test_queue_tick_does_not_even_look_while_blocked(conn, monkeypatch):
     _room(95)
     asked = []
-    monkeypatch.setattr(tracker, "launch_queue", lambda c, limit=None: asked.append(1) or [])
+    monkeypatch.setattr(tracker, "launch_queue", lambda *a, **k: asked.append(1) or [])
     assert batch.fill_launch_queue() == (0, "") and asked == []
     _room(50)
     batch.fill_launch_queue()
@@ -150,7 +150,7 @@ def test_queue_tick_does_not_even_look_while_blocked(conn, monkeypatch):
 
 def test_slot_tick_does_not_count_sessions_while_blocked(conn, monkeypatch):
     _room(95)
-    monkeypatch.setattr(batch, "slot_waiters", lambda c: [{"id": 1}])
+    monkeypatch.setattr(batch, "slot_waiters", lambda *a, **k: [{"id": 1}])
     monkeypatch.setattr(issues, "_spawn_cap", lambda c: (_ for _ in ()).throw(AssertionError("세지 마라")))
     assert batch.resume_on_slot() == (0, "")
 

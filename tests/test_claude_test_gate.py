@@ -987,7 +987,7 @@ def test_precheck_lane_runs_the_listed_files_like_the_console_lane(gate, monkeyp
         return _cp(0, "307 passed in 30.00s\n")
     monkeypatch.setattr(gate.subprocess, "run", spy)
     assert gate.run_precheck()[0] is True
-    assert [a for a in seen["argv"] if a.startswith("tests/")] == list(gate.PRECHECK)
+    assert [a for a in seen["argv"] if a.startswith(("tests/", "plugins/"))] == list(gate.PRECHECK)
     assert seen["cwd"] == gate.WD and seen["timeout"] == gate.PRECHECK_TIMEOUT_SEC < gate.PYTEST_TIMEOUT_SEC
     core = gate._core_env(gate._lane1("core").env)
     assert {k: seen["env"].get(k) for k in ("WATCHDOG_TEST_PLUGINS", "WATCHDOG_TEST_PLUGIN_PATH", "WATCHDOG_PERSONAL_SRC")} \

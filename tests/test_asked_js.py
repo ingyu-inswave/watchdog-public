@@ -12,7 +12,7 @@ import subprocess
 import pytest
 
 import ui
-from helpers import LiveConsole, pw_stage_off
+from helpers import LiveConsole, pw_stage_off, swap_js
 from test_asked_view import NOW, _unsent, seed  # noqa: F401 — seed 는 픽스처다
 from test_decpanel_js import PW, needs_browser
 
@@ -32,6 +32,7 @@ const isFrag = (u) => u.pathname === '/issues/flow' || u.pathname === '/issues/m
 /* net.frags: 나간 조각 주소 · net.plan: 조각마다 할 일 차례로({ms} 늦춤 · {fail} 500) · net.posts: 받은 POST */
 async function open(path, width, extra){
   const ctx = await b.newContext({ viewport: { width: width || 1280, height: 800 }, ...(extra || {}) });
+  await swapWatch(ctx);
   const net = { frags: [], plan: [], posts: [], docs: 0 };
   await ctx.route('**/*', async (route) => {
     const req = route.request(), u = new URL(req.url());
@@ -75,9 +76,10 @@ COUNT = {"turn": "이슈 3건", "made": "이슈 4건"}
 
 def _browse(tmp_path, scene, ids=None):
     js = tmp_path / "scene.mjs"
-    js.write_text(_LIB.replace("__PW__", pw_stage_off(PW)) + "try {\n" + scene
+    js.write_text(_LIB.replace("__PW__", pw_stage_off(PW)) + swap_js() + "try {\n" + scene
                   + "\n} finally { await b.close(); }\nconsole.log(JSON.stringify(out));\n", encoding="utf-8")
     with LiveConsole() as c:
+        c.ready_list()
         p = subprocess.run(["node", str(js), c.base, json.dumps(ids or {})], capture_output=True, text=True, timeout=240)
     assert p.returncode == 0, p.stderr[-3000:]
     out = json.loads(p.stdout.strip().splitlines()[-1])
@@ -307,7 +309,7 @@ def test_bundle_row_opens_in_place_and_binds_again_after_a_swap(view, tmp_path, 
         const hit = (s) => x.hasTouch ? page.tap(s) : page.click(s);
         r.first = await row(page); await hit('.rq-pre'); r.open = await row(page); await hit('.rq-pre'); r.shut = await row(page);
         /* 조각으로 두 번 갈린 뒤 — 새 묶음에 한 벌만 붙는다 */
-        await page.fill('[data-wd-filter]', '가나'); await wait(500); await page.fill('[data-wd-filter]', ''); await wait(700);
+        await afterSwap(page, () => page.fill('[data-wd-filter]', '가나')); await afterSwap(page, () => page.fill('[data-wd-filter]', ''));
         await hit('.rq-pre'); r.again = await row(page);
         await hit('.rq-predet [data-pact=when]'); await wait(300); r.menu = await menus(page);
         /* 넓은 창의 메뉴는 손잡이 왼쪽 끝에서 펴진다 — 본문 왼쪽 레일 밑으로 들어가면 끝 줄이 가린다 */

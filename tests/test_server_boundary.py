@@ -1,7 +1,7 @@
 """서버 모듈의 import 경계(이슈 #2294 판 B 3.1) — 서버는 콘솔 모듈과 플러그인을 건너서도 싣지 않는다.
 
 서버(`server/`)는 뿌리 모듈(`tracker`·`people`·`issue_report`·`issue_file`·`repos`·`sitecfg`·`config`·`defaults`·
-`teamrange` 등)만 import 한다. 콘솔 모듈(`console`·`issues`·`ui`·`codeview`·`plugin_registry`)이 건너 import 로라도
+`teamrange` 등과, 표준 라이브러리만 쓰고 아무것도 import 하지 않는 그림 모듈 `qr`)만 import 한다. 콘솔 모듈(`console`·`issues`·`ui`·`codeview`·`plugin_registry`)이 건너 import 로라도
 딸려 오면 서버가 화면·플러그인 등록부를 싣고, 콘솔을 고치는 커밋이 서버를 깨뜨린다. 그래서 두 겹으로 잰다.
 
 1. **정적 그래프** — `server/*.py` 에서 시작해 모듈 맨 위(import 때 도는) import 를 끝까지 따라간 닫힘에 금지 모듈이

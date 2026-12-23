@@ -58,6 +58,7 @@ LATE = "예약 시각을 6시간 넘겨 지났다 — 콘솔이 그동안 꺼져
 LIMIT_HELD = "계정 한도로 미룸 — 계정 여유가 생기면 보낸다"
 RELAY_WAIT = "인계 중이다 — 다음 회차가 뜨면 보낸다"
 FAIL_TITLE = "예약 발송 못 함 — #{iid}"
+UNSURE_TITLE = "예약한 글이 들어갔는지 모름 — #{iid}"
 NOTIFY_KIND = "sched_fail"
 
 Deps = collections.namedtuple("Deps", "agents agents_err agents_all registry resume lookup post sock_exists guard on_woke spawn")
@@ -250,6 +251,7 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
       (`sessionwake.hold`, 리뷰 I1). 일이 막 내려갔으면 잡기를 되돌리고 보통 길로 간다.
     - 인계 중인데 다음 회차 소켓이 없거나 깨우기 자리가 잡혀 있으면 409 + `wait` — 일(`run_sched`)은 실패로 세지 않고 다시 본다.
     - 소켓 실패는 `keep_on_fail` 이면 잡기를 통째로 되돌리고(`tracker.unclaim_session_chat` — 다음 시도가 있다), 아니면 `failed`.
+      들어갔는지 모르면(`peersock.Unsure`) 늘 `failed` 이고 응답에 `unsure` 가 선다.
     - 이어 띄우기는 `sessionwake.start` 에 이 행 id 를 넘겨 결과를 이 행에 적는다. `via` 가 있으면 일의 `on_done` 이 행을 다시 읽어
       `failed` 면 `notify` 로 알림 한 통을 낸다(리뷰 I2). 일을 못 띄워도 행 `failed` + 알림 한 통이다.
     로그 꼬리는 `via` 가 있으면 「예약 발송」, 없으면 보통 보내기와 같은 `socket`·`resume`·`held` 다. 사람이 지금 보낸 글(`via=""`)만
@@ -322,12 +324,13 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
             try:
                 d.post(x, body)
             except peersock.PeerError as e:
-                why = f"{sessionchat.SOCKET_FAIL}: {e}"
-                if keep_on_fail:
+                why, unsure = sessionchat.post_why(e), sessionchat.unsure_mark(e)
+                if keep_on_fail and not unsure:
                     tracker.unclaim_session_chat(conn, row["id"], row, only_from="sent")
                 else:
                     tracker.set_session_chat_state(conn, row["id"], "failed", reason=why, only_from="sent")
-                return 502, {"error": why, "mid": row["mid"], "state": row["state"] if keep_on_fail else "failed"}
+                return 502, {"error": why, "mid": row["mid"], "state": row["state"] if keep_on_fail and not unsure else "failed",
+                             **unsure}
             tracker.add_log(conn, iid, line)
             return ok({"ok": True, "state": "sent", "mode": "socket", "mid": row["mid"], "chat_id": row["id"]})
         tracker.add_log(conn, iid, line)
@@ -366,10 +369,11 @@ def _notify_fail(iid, row, why):
     import config                  # 늦은 import — 알림 자리에서만
     import notify
     head = " ".join((row.get("text") or "").split())[:40]
+    unsure = why.startswith(sessionchat.UNSURE_FAIL)
     try:
-        notify.emit(NOTIFY_KIND, FAIL_TITLE.format(iid=int(iid)), body=f"{why} · 「{head}」", issue_id=int(iid),
+        notify.emit(NOTIFY_KIND, (UNSURE_TITLE if unsure else FAIL_TITLE).format(iid=int(iid)), body=f"{why} · 「{head}」", issue_id=int(iid),
                     url=f"{config.OPS_SVC_BASE}/issues/{int(iid)}/talk#m-{row.get('mid') or ''}",
-                    about="", gist=f"예약한 글을 못 보냈다 — {why}")
+                    about="", gist=why if unsure else f"예약한 글을 못 보냈다 — {why}")
     except Exception as e:  # noqa: BLE001
         print(f"[chat_sched] #{iid} 실패 알림을 못 냈다 — {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
@@ -455,7 +459,7 @@ def run_sched(p, *, connect=None, deps=None, limit=None, notify_fail=None, now=N
         why = str(obj.get("error") or f"HTTP {code}")
         if obj.get("wait"):                         # 인계 중·깨우기 자리 잡힘 — 실패가 아니다, 셈 없이 다시 본다(리뷰 I1)
             return (False, why), "held", {"retry_sec": RETRY_SEC, "reason": why}
-        if attempt < 2:
+        if attempt < 2 and not obj.get("unsure"):    # 들어갔을 수 있는 글은 저절로 다시 보내지 않는다
             try:
                 enqueue(db, iid, cid, row["due"], not_before=_iso(now + RETRY_SEC), attempt=2)
             except (sqlite3.Error, work.Refused) as e:     # 다시 볼 일이 없으면 행을 sched 로 버려 두지 않는다(리뷰 M1)

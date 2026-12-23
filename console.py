@@ -8931,6 +8931,33 @@ class Handler(BaseHTTPRequestHandler):
         _log("POST", self.path, True, code)
         self._send_plain(code, text)
 
+    def _pin_driver(self):
+        """API 세션의 상자가 보낸 쓰기면 그 이슈에 구동기 표식을 단다(`driver.pin`, 이슈 #20637) → 이어 가도 되나. 쓰기보다 먼저 단다 —
+        뒤에 달면 그 틈에 돈 tick 이 상자의 글로 Claude 를 띄운다. 못 달면 쓰지 않는다.
+
+        토큰을 재는 곳(`_do_post`)보다 앞이라 여기서 쓰는 것은 머리 토큰이 맞은 요청뿐이다(`do_POST` 의 `may_pin`). 중계는 POST 마다 머리
+        토큰을 싣는다. 봉한 번호를 넘긴 뒤에 부른다 — 표식은 글이 실제로 가는 이슈에 붙어야 한다."""
+        if not driver.pins():
+            return True
+        m = re.match(r"/(?:api/)?(issues|decisions)/([0-9]{1,12})(?:[/?]|$)", self.path)
+        if not m:
+            return True
+        try:
+            conn = tracker.connect()
+            try:
+                iid = int(m.group(2))
+                if m.group(1) == "decisions":
+                    row = tracker.get_decision(conn, iid)
+                    iid = row["issue_id"] if row else 0
+                driver.pin(conn, iid)
+            finally:
+                conn.close()
+            return True
+        except sqlite3.Error as e:
+            _log("POST", self.path, True, 503)
+            self._send_plain(503, f"구동기 표식을 못 달아 적지 않았다: {e}")
+            return False
+
     def do_POST(self):
         """POST 라우트. 본체는 `_do_post` — 여기는 **이슈 출처 심기**의 짝만
         맡는다(이슈 #619): 진입에서 심고 `finally` 로 지운다.
@@ -8945,6 +8972,7 @@ class Handler(BaseHTTPRequestHandler):
         _REQ.timer = ""
         _REQ.tjob = ""
         auth.bind_request(self.headers)
+        driver.require(self.headers.get(driver.REQUIRE_HEADER), may_pin=auth.header_ok(self.headers))
         self._bind_relay_base()
         self._bind_scope()
         ui.bind_request_view(_view_read)     # do_GET 과 같다 — POST 가 그리는 화면도 같은 뿌리 값
@@ -8953,7 +8981,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not self._guest_refused("POST"):
                 self._forward_sealed()
-                self._do_post()
+                if self._pin_driver():
+                    self._do_post()
         except Exception as e:
             dbguard.alarm(e)            # do_GET 과 같다(이슈 #1837)
             raise
@@ -8963,6 +8992,7 @@ class Handler(BaseHTTPRequestHandler):
             _REQ.timer = ""
             _REQ.tjob = ""
             _REQ.forwarded = ""
+            driver.require("")
             auth.clear()
             tracker.clear_src()
             ui.set_request_path(None)

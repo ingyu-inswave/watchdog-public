@@ -77,7 +77,7 @@ import sys
 import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import cli_request, cli_token, cli_wants_help  # noqa: E402
+from config import cli_link, cli_request, cli_token, cli_wants_help  # noqa: E402
 
 
 class _Parser(argparse.ArgumentParser):
@@ -347,7 +347,7 @@ def main(argv):
         sys.exit(body if e.code == 422 else f"남기지 못했다 {e.code}: {body[:300]}")
     except (urllib.error.URLError, OSError) as e:
         sys.exit(f"관제소에 닿지 못했다({base}): {e}")
-    print(f"asked #{a.issue} — {base}/issues/{a.issue}")
+    print(f"asked #{a.issue} — {cli_link(base)}/issues/{a.issue}")
 
 
 if __name__ == "__main__":

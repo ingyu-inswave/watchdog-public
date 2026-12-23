@@ -5,6 +5,8 @@
       referrer 도 credentials 도 안 건드린다 — 팀 서버 중계(`/c/<login>/`)가 Referer 없는 같은 출처 POST 를 거절한다.
       앱은 맨 위 창만 부르므로 맨 위 문서에만 선다.
    ② 빠른 액션 「어디서나」 끝의 「앱 설정」 칸(`[data-app-settings]`, 처음엔 `hidden`)을 세우고, 누르면 `{wd:1, name:"settings"}` 를 보낸다.
+      앱의 새 버전이 나왔고 사람이 그 버전을 안 치웠으면(`wdNative.news === true`, 판 5) 그 칸의 이름 아래 「새 버전」(`[data-app-news]`)을 푼다. 누르면 하는
+      일은 같다. 값이 없는 옛 앱이면 `hidden` 그대로다.
    ③ 앱이 이은 관제소가 둘 이상이면(`wdNative.many === true`, 판 2) 머리 오른쪽 이름표(`[data-app-name]`)에 이 폰에서 부르는 이름(`wdNative.name`,
       없으면 PC 이름 `data-app-host`)을 적어 세우고, 「관제소 바꾸기」 칸(`[data-app-consoles]`)을 세워 누르면 `{wd:1, name:"consoles"}` 를 보낸다.
       이름은 폰이 준 글이라 믿지 않는다 — `textContent` 로만 넣고 여덟 자를 넘으면 자른다. 이름표는 누르는 것이 아니다(자리는 아래 「이름표 자리」가 잰다 — 두 글자 폭도 안 남으면 감춘다). `many` 가 참이 아니면
@@ -235,7 +237,15 @@
     if(nameEl){nameEl.hidden=true;headMark(false);}
     if(cons)cons.hidden=true;
   }
+  /* 「앱 설정」 칸의 「새 버전」 — 치우거나 새 버전을 깔면 앱이 값을 갈아 끼우므로 부를 때마다 다시 맞춘다 */
+  function news(){
+    var el=document.querySelector('[data-app-news]'),v=false;
+    if(!el)return;
+    try{v=app()&&T.wdNative.news===true;}catch(e){}
+    el.hidden=!v;
+  }
   function start(){
+    news();
     if(!app()){recording(false);off();return;}
     if(T===window)window.wdAppLink=link;
     window.wdAppRec=takeRec;      // 검색 창은 칸(iframe) 문서에서도 돈다

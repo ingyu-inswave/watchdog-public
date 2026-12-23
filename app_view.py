@@ -6,6 +6,7 @@
 - 끊기는 제 폼으로 `POST /settings/app/off` 를 쏜다(토큰은 본문 필드, 처리는 `console._post_app_off`) — 이미 끊긴 폰이어도 같은 데로 돌아온다.
 - 「폰 잇기」(판 2, 장면 12): 단추 하나와 닫힌 칸을 그린다. QR·코드·남은 초는 `web/appqr.js` 가 펼칠 때 `POST /api/app/qr` 로 받아 채운다 —
   카드를 그릴 때는 그림도 코드도 싣지 않는다. 주소가 못 잇는 꼴이면(`applink.join_info` 의 `why`) 단추 대신 까닭과 고치는 길을 서버가 그린다.
+- 「앱 받기」 줄(판 5)은 「폰 잇기」 앞에 선다 — 깔아야 잇는다. 팀 서버가 있으면 그 포털의 「모바일 앱」 화면으로 가고, 없으면 받는 링크를 부탁하라고 한다.
 - 「폰 알림」 줄은 이 관제소의 길을 말한다(키가 있으면 직접, 없고 허가증 폰이 있으면 팀 서버, 둘 다 없으면 안 온다). 키의 내용·프로젝트·계정은 안 싣는다.
 - 이 모듈은 `console` 을 import 하지 않는다(콘솔은 `__main__` 이라 두 벌이 실린다).
 """
@@ -174,6 +175,21 @@ def _push_html(phones, own):
             f'<p class="app-note">{ui.esc(note)}{" " + _key_link() if link else ""}</p></div>')
 
 
+GET_PATH = "/app"                                                                # 팀 서버 포털의 「모바일 앱」 화면
+GET_TEAM = "팀 서버의 「모바일 앱」 화면이다. PC 에서 열면 폰으로 찍을 그림이 나온다"
+GET_NONE = "앱을 준 사람에게 받는 링크를 부탁한다. 링크는 만든 날부터 7일 동안 열린다"
+
+
+def _get_html(team):
+    """「앱 받기」 줄 — `team` 은 팀 서버 주소(`teamapi.url()`)다. 없거나 웹 주소가 아니면 단추 없이 부탁할 사람을 말한다."""
+    if not team.startswith(("http://", "https://")):
+        return f'<div class="app-get" data-app-get><b class="app-k">앱 받기</b><p class="app-note">{GET_NONE}</p></div>'
+    get_href = team + GET_PATH
+    return ('<div class="app-get" data-app-get><b class="app-k">앱 받기</b>'
+            f'<a class="app-btn" href="{ui.esc(get_href)}" target="_blank" rel="noopener">{ui.icon("open_in_new")}받는 화면 열기</a>'
+            f'<p class="app-note">{GET_TEAM}</p></div>')
+
+
 def _join_html(token, join):
     """「폰 잇기」 줄 — 못 잇는 꼴이면 까닭과 고치는 길, 아니면 단추와 닫힌 칸(`web/appqr.js` 가 펼칠 때 채운다). `join` 은 `applink.join_info()` 의 값이고
     `None` 이면(부르는 쪽이 못 쟀다) 잇는 꼴로 그리고 서버의 답(409)이 가른다."""
@@ -204,10 +220,10 @@ def _join_html(token, join):
             '</div></div></div>')
 
 
-def settings_card(token, phones, now=None, head_tail="", join=None, own=False):
+def settings_card(token, phones, now=None, head_tail="", join=None, own=False, team=""):
     """설정 화면 「폰 앱」 카드(`settings_page._app_card` 가 「PC」 카드 뒤에 싣는다) — `<div class="card" id="sec-app">` 로 시작한다
     (절 이동 칩 시험이 그 꼴만 센다). `head_tail` 은 머리 제목 뒤에 붙는 조각(이미 이스케이프한 것). `join` 은 `applink.join_info()` 의 값,
-    `own` 은 이 관제소가 직접 보낼 키를 가졌나(`applink.own_push()`)."""
+    `own` 은 이 관제소가 직접 보낼 키를 가졌나(`applink.own_push()`), `team` 은 팀 서버 주소(`teamapi.url()`)."""
     head = f'<div class="card" id="sec-app"><div class="card-head"><span class="card-title">폰 앱</span>{head_tail}</div>'
     import settings_page                                     # 함수 안 — 설정 화면이 이 모듈을 부른다
     lead = f'<p class="app-lead">{settings_page.card_lead("sec-app")}</p>'
@@ -217,5 +233,5 @@ def settings_card(token, phones, now=None, head_tail="", join=None, own=False):
     else:
         body = '<ul class="app-list">' + "".join(_row(token, p, now) for p in phones) + "</ul>"
     done = f'<p class="app-done" role="status" data-app-done hidden>{ui.icon("check_circle")}<span data-app-done-text></span></p>'
-    return (head + lead + f'<div class="appset">{done}{_join_html(token, join)}'
+    return (head + lead + f'<div class="appset">{done}{_get_html(team)}{_join_html(token, join)}'
             f'<div class="app-phones" data-app-phones>{body}</div>{_push_html(phones, own)}</div></div>')

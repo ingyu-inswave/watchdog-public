@@ -432,7 +432,7 @@ mkdir -p ~/.watchdog/no-repo && cd ~/.watchdog/no-repo && claude    # 폴더를 
 
 ## 서버 모듈(`watchdog-server`, 이슈 #2294)
 
-팀 이슈의 원본을 드는 서버입니다. 이슈 API(`/api/v1/`), 변경 일지, 리포트·첨부 올리기, 관제소 포털 여덟 화면, 연결 토큰, 설치 코드, 팀원 요청을
+팀 이슈의 원본을 드는 서버입니다. 이슈 API(`/api/v1/`), 변경 일지, 리포트·첨부 올리기, 관제소 포털 아홉 화면, 연결 토큰, 설치 코드, 팀원 요청을
 듭니다. 세션은 띄우지 않고 알림도 보내지 않습니다. 세션은 각자 PC 의 개인 콘솔이 띄웁니다. 코드는 관제소 디렉터리의
 `server/` 와 `bin/watchdog-server` 이고, 콘솔 모듈(`console`, `issues`, `ui`, `codeview`, `plugin_registry`)과 플러그인을
 import 하지 않습니다(`tests/test_server_boundary.py`). API 계약과 DB 의 정본은 설계 `specs/2026-12-03-team-shape-pan-b-server-module.md`
@@ -490,10 +490,11 @@ systemctl --user enable --now watchdog-server.service
 <관제소>/bin/watchdog-server status                # 읽기만 — 서버 판·세대·마지막 순번·표마다 다음 번호와 번호대·사람 행
 ```
 
-`serve` 는 유닛이 부르는 길이고, 손으로 띄울 때도 같은 명령입니다. 로그인이나 연결 토큰 없이 받는 끝점은 다섯입니다. 상태 확인
+`serve` 는 유닛이 부르는 길이고, 손으로 띄울 때도 같은 명령입니다. 로그인이나 연결 토큰 없이 받는 끝점은 일곱입니다. 상태 확인
 `GET <서버 주소>/api/v1/health` 와, 새 PC 의 설치가 설치 코드를 연결 토큰으로 바꾸는 `POST <서버 주소>/api/v1/install-code`,
-그리고 폰 앱 알림의 허가증 끝점 셋(`POST <서버 주소>/api/app/send`·`permit/addr`·`permit/off`)입니다. 이 셋은 로그인 대신 폰이 받은
-허가증(`wdn_…`)이 문이고, 허가증이 틀리면 401 `permit` 입니다(`permit/off` 는 없는 허가증도 200).
+폰 앱 알림의 허가증 끝점 셋(`POST <서버 주소>/api/app/send`·`permit/addr`·`permit/off`), 그리고 앱 받기 둘(`GET <서버 주소>/api/app/latest`·
+`GET <서버 주소>/app/l/<열쇠>`)입니다. 허가증 끝점은 로그인 대신 폰이 받은 허가증(`wdn_…`)이 문이고, 허가증이 틀리면 401 `permit` 입니다
+(`permit/off` 는 없는 허가증도 200). `latest` 는 앱의 버전과 바뀐 것 한 줄만 답하고, 받는 링크는 열쇠(`wdl_…`)가 문이며 앱 파일 하나만 엽니다.
 
 ### 서버 사이트 키
 
@@ -529,6 +530,33 @@ systemctl --user enable --now watchdog-server.service
 허가증 표(`app_permit`)는 남아도 해가 없고, 키를 되돌려 놓으면 같은 허가증으로 곧 다시 갑니다. 서버를 앱 끝점이 없는 옛 판으로 내려도 표는 읽히지 않을 뿐 스키마
 판은 그대로입니다(앱은 404 를 받아 「이 팀 서버가 아직 앱을 모른다」를 말합니다).
 
+### 폰 앱 파일 올리기(이슈 #20594)
+
+팀원이 받는 안드로이드 앱은 팀 서버의 `~/.watchdog-server/app/`(DB 옆, 폴더 700·파일 600)에 있습니다. 앱 파일은 `<번호>.apk` 이고, 지금 주는
+판과 앞 판, 여태 올린 가장 큰 번호는 `release.json` 이 듭니다. 서버는 요청마다 이 파일을 읽으므로 **올린 뒤 서버를 다시 띄우지 않습니다**. 서버
+백업에는 들지 않습니다. 잃으면 앱 저장소의 `tools/out/` 에 있는 파일을 다시 올립니다.
+
+올리는 길은 서버 머신의 셸뿐이고 웹 화면에는 없습니다. 평소에는 앱 저장소의 `tools/release.sh` 가 서명과 버전을 확인한 뒤 첫 명령을 부릅니다.
+
+```bash
+<관제소>/bin/watchdog-server app put --version 0.4.1 --code 6 --sha256 <16진수 64자> --note "바뀐 것 한 줄" < 앱.apk
+<관제소>/bin/watchdog-server app show      # 지금 주는 판, 앞 판, 다음에 올릴 번호
+<관제소>/bin/watchdog-server app back      # 앞 판을 다시 줍니다
+```
+
+- `put` 은 번호가 여태 올린 가장 큰 번호보다 크지 않거나, sha256 이 다르거나, 앱 파일이 아니거나, 200MB 를 넘으면 거절하고 지금 판을 그대로 둡니다.
+  앞 판은 하나만 남깁니다.
+- `back` 은 거둔 판의 파일을 지웁니다. 그래서 두 번 치면 둘째는 「되돌릴 앞 판이 없다」로 끝납니다. 이미 새 판을 깐 폰은 그대로이고, 고친 판은 거둔
+  판보다 큰 번호로 올려야 합니다. 안드로이드가 낮거나 같은 번호로는 덮어 깔지 않기 때문입니다.
+- 두 명령이 겹치면 늦은 쪽이 「다른 올리기나 되돌리기가 돌고 있다」로 끝납니다.
+- `show` 가 「줄 수 있는 앱이 없다」로 실패하면 `release.json` 이 깨졌거나 앱 파일이 사라진 것입니다. 더 큰 번호를 올리거나, 같은 번호를 다시 올려야
+  하면 `release.json` 을 지운 뒤 올립니다. 지우면 가장 큰 번호의 기억도 사라지니 앞서 거둔 판이 있었는지 먼저 봅니다.
+
+**받는 링크.** 팀원은 포털 「모바일 앱」(`/app`)에서 로그인해 받습니다. 로그인하지 않는 사람에게는 그 화면의 「받는 링크 만들기」가 낸 주소
+`<서버 주소>/app/l/<열쇠>` 를 건넵니다. 링크는 7일 동안 열리고, 여는 것은 지금 주는 앱 파일 하나뿐입니다. 한 사람이 산 링크를 10개까지 가지며, 주소는
+만든 화면에 한 번만 보이고 서버에는 해시만 남습니다. 만든 사람이 같은 화면에서 끄고, 그 사람을 끄면 링크도 함께 꺼집니다. 링크를 만들려면 사이트
+설정에 공개 주소(`[console] url`)가 있어야 합니다. 없으면 화면이 관리자에게 알리라고 말합니다.
+
 ### 포털
 
 포털은 관리 일을 하고, 예외로 팀원 요청 하나를 받아 답하게 합니다(관제소가 없는 팀원도 폰에서 읽고 답해야 해서입니다). 이슈 화면은 없고, 이슈는 각자 콘솔에서 봅니다 — 요청이 아닌 이슈 번호를 주소로 열면 404 입니다. 모든 화면은 쿠키 세션과 폼 CSRF 를 거칩니다.
@@ -536,13 +564,14 @@ systemctl --user enable --now watchdog-server.service
 | 화면 | 하는 일 |
 |---|---|
 | `/` | 내 콘솔이 서버에 이어져 있으면 `/c/<아이디>/` 로 보냅니다. 아니면 아래 첫 화면을 내고 「내 콘솔」 줄에 까닭(서버 스위치 꺼짐, 허용 안 함, 콘솔이 켜지 않음)을 적습니다 |
-| `/?admin=1` | 관리 첫 화면. 쓸 수 있는 화면으로 가는 목록(관리자는 여덟, 팀원은 「팀원 요청」·「관제소 설치」·「내 연결 토큰」·「보여 주는 중」), 서버 판·세대·순번. 콘솔로 보내지 않습니다 |
+| `/?admin=1` | 관리 첫 화면. 쓸 수 있는 화면으로 가는 목록(관리자는 아홉, 팀원은 「팀원 요청」·「관제소 설치」·「모바일 앱」·「내 연결 토큰」·「보여 주는 중」), 서버 판·세대·순번. 콘솔로 보내지 않습니다 |
 | `/asks`·`/ask/…` | 팀원 요청 — 목록(내 차례·보내기 전·받은 것·보낸 것·끝난 것), 초안 고치기·파일 올리기·보내기, 요청 하나 읽고 답하기·되묻기·다시 묻기·끝내기. 파일은 `/ask/<번호>/file/<파일>` 로 열립니다(HTML 은 스크립트가 막힌 채 보입니다). 폰과 데스크톱 둘 다 쓰고 팀원 모두에게 열립니다 |
 | `/repos` | 팀 레포 목록·더하기·켜고 끄기 |
 | `/projects` | 팀 프로젝트 목록·더하기·이름·상태·브리프 고치기(지우지 않고 상태 `done` 으로 둡니다) |
 | `/settings` | 팀 설정 `team.label`·`team.version_lag`·`team.console_keeper`·`relay.enabled`·`usage.visibility`·`install.release`(팀원에게 먼저 열 판, 정수 0~100000, 공장값 0 — 0 이거나 서버보다 낮으면 서버와 같은 판입니다. 공개 저장소에 없는 번호를 적으면 팀원의 설치가 멈춥니다) |
 | `/people` | 사람 넣기, 이름 고치기, 끄고 켜기, 관리자 정하고 내리기(마지막 사람은 끄지 못하고 마지막 관리자는 내리거나 끄지 못합니다). 잘못 넣은 사람은 확인 화면을 한 번 거쳐 지웁니다 — 한 번도 로그인하지 않았고 연결 토큰도 기록도 없는 사람만 지워지고, 기록이 붙은 사람은 확인 화면이 까닭을 적고 「대신 끄기」를 냅니다(이슈 #20104). 아이디 오타는 지우고 다시 넣습니다. 지우기는 변경 일지 `person` `delete` 로 콘솔들의 사람 목록에서도 빠집니다 |
 | `/install` | 관제소 설치 — 새 PC 에 붙일 설치 명령(30분짜리 일회용 코드 `wdi_…` 가 든 두 줄)을 만들어 복사하게 하고, 그 명령이 설치 중인지·팀에 이어졌는지를 화면이 5초마다 물어 스스로 바꿉니다. 살아 있는 연결 토큰이 이미 열 개면 명령이 만들어지지 않아, 하나를 폐기해야 합니다. 평문 코드는 만든 응답에 한 번만 보이고 서버에는 해시만 남습니다. 팀원 모두에게 열립니다 |
+| `/app` | 모바일 앱 — 지금 주는 안드로이드 앱의 버전과 바뀐 것, 받기(폰은 단추, PC 는 폰으로 찍을 QR), 까는 차례, 로그인하지 않는 사람에게 건넬 받는 링크를 만들고 끕니다. 위 「폰 앱 파일 올리기」. 팀원 모두에게 열립니다 |
 | `/token` | 내 연결 토큰 — 갈래가 둘입니다. 콘솔이 서버에 닿을 때 싣는 연결 토큰(`wdc_` 글)과, 팀원 요청 전용 요청 토큰(`wda_` 글, 이슈 #20494 — 화면이 에이전트용 로그인 명령 두 줄을 보입니다). 같은 열 개에 들고 평문은 발급 때 한 번만 보입니다 |
 | `/share` | 보여 주는 중 — 내 콘솔의 「보여 주는 화면」 하나를 팀원·팀·로그인 없는 링크에 허용하는 확인 화면(콘솔이 `?key=` 를 붙여 보냅니다), 허용한 것의 목록과 주소 복사, 끄기. 아래 「도메인으로 열기」의 「남에게 보여 주기」 |
 
@@ -771,7 +800,7 @@ location /watchdog/relay/ {
   둔 화면은 새로고침해도 404 입니다. 링크를 다시 열면 됩니다. 로그인한 팀원은 새로고침하면 새 표를 받고, 안 되면 공유 주소를 다시 엽니다.
 
 **남는 틈 — 공유 주소와 사내 주소.** 서버의 stderr 와 `relay.log` 에는 공유 열쇠와 표를 남기지 않지만, 143 nginx 접근 로그에는 요청 주소가
-그대로 적혀 `/s/<공유 열쇠>/` 와 표 주소(`/c/<아이디>/~<표>/…`)가 남습니다. 그 로그는 root 만 읽고, 링크와 링크로 받은 표는 길어야 7일
+그대로 적혀 `/s/<공유 열쇠>/`, 표 주소(`/c/<아이디>/~<표>/…`), 앱 받는 링크(`/app/l/<열쇠>`)가 남습니다. 그 로그는 root 만 읽고, 링크와 링크로 받은 표는 길어야 7일
 뒤 죽습니다. 또 등록한 것이 서버(포트)면 손님이 받는 화면의 `window.__SHOW__.origin` 에 그 서버의 사내 주소와 포트가 보입니다. 주소
 바꾸기가 원래 출처를 알아야 해서 남겼고, 사내 망 밖에서 그 주소로 바로 닿지는 못합니다.
 
@@ -1157,6 +1186,132 @@ WATCHDOG_HOME=~/.watchdog-pub bin/uninstall
 | 걷기 | 원본 클론에서 `WATCHDOG_HOME=~/.watchdog-pub bin/uninstall`(배포 사본에는 이 명령이 없다) rc 0. `-pub` 유닛 13개·`watchdog-pub` 명령·배포 사본·벌 목록 줄을 걷고, 뿌리는 물음에 y 로 지웠다. 기본 벌 유닛은 목록에도 들지 않았다. 걷은 뒤 상태는 깔기 전과 벌 목록 파일 하나만 다르다 — 머리 주석만 남은 빈 목록으로 남는다 |
 
 증거 묶음은 이슈 #20204 의 결과 리포트에 붙어 있습니다.
+
+## API 구동기 시험 관제소(`~/.watchdog-api`, 이슈 #20637)
+
+`apirun` 플러그인([`components.md`](components.md) 「`plugins/apirun/`」)을 운영 관제소와 섞지 않고 써 보는 둘째 벌이다. 모델은 가짜라
+진짜 키가 들지 않는다. 벌을 가르는 방식은 위 「한 계정에 관제소 여러 벌」과 같다. 유닛을 만들고 켜는 걸음은 `systemctl --user` 를
+쓰므로 사람이 친다. 타워에서 이 절차대로 깔았다. 걷기는 컨테이너에서만 예행했다.
+
+루프백 포트 셋을 쓴다. 콘솔 8110, 미리보기 서버 8100(코드의 상수라 설정으로 못 바꾼다), 가짜 모델 8111 이다. 배포 사본은 벌의
+데이터 뿌리 밖에 둔다(`bin/install` 이 뿌리 안을 거절한다). 콘솔은 이 머신의 `http://127.0.0.1:8110` 에서만 열리고, 다른 기기에서는
+`ssh -L 8110:127.0.0.1:8110 <타워>` 로 본다.
+
+### 깔기
+
+    # 0 전 상태(읽기만). 마지막 줄의 ss 는 비어 있어야 한다
+    S=~/.cache/apirun-tower; mkdir -p $S
+    snap() { systemctl --user show console.service -p ExecMainPID,ExecMainStartTimestamp
+      (cd ~/.config/systemd/user && find . -type f ! -name '*-api.*' ! -path '*-api.service.d/*' ! -name 'apirun-fake-model.service' -print0 | sort -z | xargs -0 sha256sum)
+      stat -c '%n %s %Y' ~/.watchdog/site.toml ~/.watchdog/token ~/.watchdog/install.json 2>/dev/null; readlink ~/.local/bin/watchdog; }
+    snap > $S/before.txt; ss -ltnH | grep -E '127\.0\.0\.1:8100 |:(8110|8111) '
+    unset WATCHDOG_SITE WATCHDOG_PERSONAL_SRC WATCHDOG_TREE WATCHDOG_TRACKER_DB WATCHDOG_OPS WATCHDOG_TOKEN
+    export WATCHDOG_HOME=~/.watchdog-api
+
+    # 1 소스(뿌리 밖). <원본> 은 이 저장소의 체크아웃이다
+    git clone --branch main <원본> ~/.local/share/watchdog-api-src
+
+    # 2 뿌리와 설정. 키는 아무 글자다. 진짜 키를 넣지 않는다
+    ( umask 077; mkdir ~/.watchdog-api; echo http://127.0.0.1:8111/hook > ~/.watchdog-api/discord-webhook
+      echo fake-not-a-key > ~/.watchdog-api/token-fake
+      cat > ~/.watchdog-api/site.toml <<'T'
+    [me]
+    name = "시험 관제소"
+    [instance]
+    name = "api"
+    issue_start = 40001
+    [console]
+    port = 8110
+    [claude]
+    bin = "~/.watchdog-api/no-claude"
+    [paths]
+    deploy_dir = "~/.local/share/watchdog-api"
+    [plugins]
+    enabled = []
+    [plugins.apirun]
+    enabled = true
+    [plugins.apirun.places.fake]
+    base_url = "http://127.0.0.1:8111/v1"
+    models = ["fake-1"]
+    key_file = "~/.watchdog-api/token-fake"
+    context = 100000
+    [notify]
+    sinks = ["discord"]
+    T
+    )
+
+    # 3 가짜 모델(systemd 유닛 하나)
+    cat > ~/.config/systemd/user/apirun-fake-model.service <<'T'
+    [Unit]
+    Description=API 구동기 시험용 가짜 모델(이슈 #20637)
+    [Service]
+    ExecStart=/usr/bin/python3 %h/.local/share/watchdog-api-src/tests/live/apirun-e2e-model.py 8111 /dev/null
+    Restart=on-failure
+    [Install]
+    WantedBy=default.target
+    T
+    systemctl --user daemon-reload && systemctl --user enable --now apirun-fake-model.service
+
+    # 4 깔기. 먼저 --dry-run 을 붙여 본다(아무것도 안 쓴다)
+    cd ~/.local/share/watchdog-api-src && bin/install --instance api --no-claude-plugin --yes
+    #   깔 때마다 끈다(다시 깔면 켜진다)
+    systemctl --user disable --now merge-worker-api.timer talk-index-api.timer
+    #   운영의 Claude 폴더를 읽지 않게 빈 폴더를 보게 한다(한 번만 하면 된다, 다시 깔아도 남는다)
+    mkdir -p ~/.watchdog-api/claude-none/sessions ~/.watchdog-api/claude-none/projects ~/.watchdog-api/claude-none/jobs
+    for u in console batch watchdog issue-remind; do
+      mkdir -p ~/.config/systemd/user/$u-api.service.d
+      cat > ~/.config/systemd/user/$u-api.service.d/no-claude.conf <<'T'
+    [Service]
+    Environment=WATCHDOG_CLAUDE_HOME=%h/.watchdog-api/claude-none
+    Environment=WATCHDOG_CLAUDE_SESSIONS=%h/.watchdog-api/claude-none/sessions
+    Environment=WATCHDOG_CLAUDE_PROJECTS=%h/.watchdog-api/claude-none/projects
+    Environment=WATCHDOG_CLAUDE_JOBS=%h/.watchdog-api/claude-none/jobs
+    T
+    done
+    systemctl --user daemon-reload && systemctl --user restart console-api.service
+
+    # 5 OpenCode(뿌리 안에 받고 점검까지 돌린다)와 구동기 켜기. 마지막 줄은 302 가 나와야 한다
+    ~/.local/share/watchdog-api/plugins/apirun/bin/apirun-opencode install
+    curl -s -o /dev/null -w '%{http_code}\n' --data-urlencode "token=$(cat ~/.watchdog-api/token)" -d driver_on=api \
+      http://127.0.0.1:8110/settings/save
+
+    # 6 확인
+    watchdog-api issue-new "시험 관제소 첫 이슈" --size S --repo none --req none --body "E2E-RUN issue-log 40001 '상자에서 쓴 줄'"   # #40001
+    watchdog-api issue-launch 40001      # 세션마다 watchdog-api-<id8>-<난수>.scope 가 뜬다
+    unset WATCHDOG_HOME
+
+깔면 배포 사본 `~/.local/share/watchdog-api`, 명령 `~/.local/bin/watchdog-api`, 벌 목록 `~/.config/watchdog/instances.toml` 의 `[api]`
+절, 이름이 `-api` 로 끝나는 유닛 묶음이 생긴다. 타이머 둘을 끄는 까닭은 이렇다. `merge-worker-api.timer` 는 큐가 비어도 5분마다 운영
+뿌리의 배포 락을 잠깐 잡는다(머지 워커의 락은 머신 전체 몫이다). `talk-index-api.timer` 는 10분마다 `~/.claude/projects` 를 읽어 색인
+사본을 시험 뿌리에 하나 더 만든다. 덧붙임 파일 `no-claude.conf` 가 없으면 시험 관제소의 세션 목록에 운영의 Claude 세션도 보인다
+(`~/.claude` 를 함께 쓴다). 그때도 다른 벌의 세션은 여기서 끄지 못한다. 사이트 설정의 `[claude] bin` 을 없는 경로로 적으면 이 벌은 Claude 를
+부를 수 없는데, 덧붙임 파일 없이 그것만 적으면 산 운영 세션이 있을 때 화면마다 「세션 상태를 못 물어봤다」가 선다.
+
+### 걷기
+
+    export WATCHDOG_HOME=~/.watchdog-api
+    # 1 도는 세션부터 끝낸다(bin/uninstall 은 세션의 scope 를 멈추지 않는다). 글자를 이렇게 좁혀 적는다:
+    #   'watchdog-api*' 는 감시 유닛 watchdog-api.service 도 집는다
+    systemctl --user stop 'watchdog-api-*.scope'
+    # 2 걷기. 먼저 --dry-run 목록에 -api 유닛만 있는지 본다
+    cd ~/.local/share/watchdog-api-src && bin/uninstall --dry-run
+    bin/uninstall --yes
+    # 3 가짜 모델
+    systemctl --user disable --now apirun-fake-model.service; rm ~/.config/systemd/user/apirun-fake-model.service
+    rm -r ~/.config/systemd/user/{console,batch,watchdog,issue-remind}-api.service.d
+    systemctl --user daemon-reload
+    # 4 데이터와 소스. 상자에 지울 수 없는 폴더가 남았을 수 있어 권한을 먼저 푼다
+    unset WATCHDOG_HOME; cd ~; chmod -R u+rwX ~/.watchdog-api; rm -rf ~/.watchdog-api ~/.local/share/watchdog-api-src
+    # 5 모두 빈 결과여야 한다
+    systemctl --user list-units --all '*-api.*' 'watchdog-api-*' 'apirun-fake*' --no-legend
+    ls -d ~/.watchdog-api ~/.local/share/watchdog-api* ~/.local/bin/watchdog-api; ss -ltnH | grep -E '127\.0\.0\.1:8100 |:(8110|8111) '
+
+4 는 치우지 않고 둔 상자까지 지운다. 가져오지 못한 브랜치나 커밋하지 않은 것이 거기에만 있을 수 있으니, 남길 일이 있으면 4 앞에서
+`grep -H '"kept": "[^"]' ~/.watchdog-api/apirun/sessions/*.json` 으로 본다. 끝난 지 3일이 안 된 상자는 아직 살피지 않아 여기 나오지
+않는다. 1 로 끝낸 세션이 돌리던 명령은 함께 끝난다.
+
+벌 목록 파일은 머리말만 남는다. 운영 관제소를 안 건드렸는지는 깐 뒤와 걷은 뒤에 `snap | diff $S/before.txt -` 로 본다. 비어 있어야
+한다. `ExecMainPID` 만 다르면 그사이 머지 큐가 운영 콘솔을 다시 띄웠을 수 있으니 `journalctl --user -u console.service` 로 가른다.
 
 ## launcher 설치(`~/bin/`)
 

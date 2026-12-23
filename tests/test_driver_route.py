@@ -1,8 +1,11 @@
 """발사, 이어 띄우기, 끝내기, 글 넣기, 권한 답이 그 세션의 구동기로 가는지(이슈 #20632)."""
 import datetime as dt
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import time
 
@@ -14,6 +17,7 @@ import console
 import defaults
 import dispatch
 import driver
+import forcerelay
 import helpers
 import issues
 import launchgate
@@ -23,6 +27,7 @@ import notify
 import peersock
 import permask
 import plainchat
+import plaindiff
 import plainpage
 import plugin_registry
 import repo_state
@@ -166,6 +171,19 @@ def test_resume_goes_to_the_owner(fake):
     ok, out = dispatch.resume_claude(sid, "이어서", "/tmp")
     assert ok, out
     assert [r["sid"] for r in fake.live()] == [sid]
+
+
+def test_session_id_is_found_while_the_claude_list_is_down(fake, monkeypatch):
+    """Claude 목록을 못 읽어도 다른 구동기의 회차에 세션 id 가 선다 — 비면 끝난 뒤 대화 화면이 기록을 못 찾는다."""
+    _put("api")
+    _launch()
+    bg = fake.live()[0]["bg"]
+
+    def down():
+        raise RuntimeError("agents 조회 실패")
+    monkeypatch.setattr(dispatch, "agents", down)
+    assert issues._resolve_sid(bg) == fake.live()[0]["sid"]
+    assert issues._resolve_sid("00000000") == ""
 
 
 def test_resume_records_the_driver_when_the_ledger_has_no_row(fake):
@@ -376,9 +394,9 @@ def test_owner_is_asked_before_the_answer_is_written(fake, conn, monkeypatch, ca
             other.close()
         raise OSError("디스크")
     monkeypatch.setattr(fake, "owns", broken)
-    before = conn.total_changes
     assert press() == (False, "undelivered")
-    assert seen == ["pending"] and conn.total_changes == before and _row_of(conn, rid)["state"] == "pending"
+    assert seen == ["pending"] and _row_of(conn, rid) == {"state": "pending", "reason": "", "answers": "",
+                                                          "answered_ua": "", "late_why": permask.UNSENT}
     permask.close_terminal(conn, rid)
     assert press() == (False, "terminal" if card else "expired")      # 닫힌 요청은 「다시 누른다」가 아니다
 
@@ -392,6 +410,126 @@ def test_auto_approval_is_read_at_open(fake, conn):
     s = _core().session(row["sid"])
     assert [(a["decision"], a["reason"]) for a in s["answers"]] == [("allow", "")] and s["asks"] == []
     assert row["state"] == "working"
+
+
+# ── 못 전한 채 닫힌 요청은 한 번 알린다(이슈 #20637) ──
+
+@pytest.fixture
+def told(monkeypatch):
+    """나간 마감 알림의 열쇠들."""
+    out = []
+    monkeypatch.setattr(notify, "emit_detail", lambda kind, title, **k: out.append(k["dedup"]) or (True, ""))
+    return out
+
+
+@pytest.mark.parametrize("card", [False, True])
+@pytest.mark.parametrize("act, n", [("expire", 1), ("close", 0)])
+def test_deadline_during_a_failed_delivery_is_told_once(fake, conn, monkeypatch, told, card, act, n):
+    """전하는 사이 마감이 왔는데 못 전했다 — 기다리는 쪽은 답이 있다고 듣고 돌아가 다시 안 부른다. 세션이 스스로 닫은 것은 안 알린다."""
+    sid = _api_sid(fake)
+    rid, key = (_card(conn, sid), None) if card else _ask(conn, sid)
+    _during(monkeypatch, fake, permask.expire if act == "expire" else permask.close_terminal)
+    got = permask.answer_card(conn, rid, {"A?": "a"}) if card else permask.answer(conn, key, "allow")
+    assert got[0] is False and got[1] != "undelivered"
+    permask.expire(conn, rid)
+    assert permask.sweep_unsent(conn, now=permask._now() + dt.timedelta(days=4)) == []
+    assert told == [f"perm_ask_expired:{rid}"] * n
+
+
+def test_delivered_answer_at_the_deadline_is_not_told(fake, conn, monkeypatch, told):
+    rid, key = _ask(conn, _api_sid(fake))
+    _during(monkeypatch, fake, permask.expire, fail=False)
+    assert permask.answer(conn, key, "allow") == (True, "") and told == []
+
+
+@pytest.mark.parametrize("how", ["answer", "owns", "gone"])
+def test_unsent_answer_of_a_dead_driver_is_told_once_by_the_tick(fake, conn, monkeypatch, told, how):
+    """답을 못 전했고 `expire` 를 부를 쪽도 없다(구동기가 죽었거나 빠졌다). 맥박이 도는 동안은 다시 누를 수 있으니 안 알린다."""
+    import tick
+    rid, key = _ask(conn, _api_sid(fake))
+    other, _key = _ask(conn, _api_sid(fake))                 # 사람이 답한 적 없는 요청 — 지금처럼 말없이 닫힌다
+    if how == "gone":
+        monkeypatch.setattr(driver, "_TABLE", {})
+    else:
+        monkeypatch.setattr(fake, how, lambda *a: (_ for _ in ()).throw(OSError("죽었다")))
+    assert permask.answer(conn, key, "allow") == (False, "undelivered")
+    now = permask._now()
+    assert tick.check_perm_asks(conn, (now + dt.timedelta(seconds=30)).isoformat()) == [] and told == []
+    late = (now + dt.timedelta(seconds=permask.SEEN_GONE_SEC + 5)).isoformat()
+    assert tick.check_perm_asks(conn, late) == [f"권한 요청 {rid} 마감 알림: 답을 못 전한 채 닫혔다"]
+    assert tick.check_perm_asks(conn, late) == [] and permask.expire(conn, rid) == ("expired", "")
+    assert told == [f"perm_ask_expired:{rid}"]
+    assert (_row_of(conn, rid)["late_why"], _row_of(conn, other)["state"]) == ("", "pending")
+
+
+def test_answer_after_an_unsent_one_clears_the_mark(fake, conn, monkeypatch, told):
+    rid, key = _ask(conn, _api_sid(fake))
+    monkeypatch.setenv("FAKEDRV_FAIL", "answer")
+    assert permask.answer(conn, key, "allow") == (False, "undelivered") and _row_of(conn, rid)["late_why"] == permask.UNSENT
+    monkeypatch.delenv("FAKEDRV_FAIL")
+    assert permask.answer(conn, key, "allow") == (True, "") and _row_of(conn, rid)["late_why"] == ""
+    assert permask.sweep_unsent(conn, now=permask._now() + dt.timedelta(days=4)) == [] and told == []
+
+
+# ── 멈춤 단추 ──
+
+def _stop_button(conn, iid, sid):
+    return sessionacts.act(conn, iid, "stop", {"sid": [sid]}, agents={}, agents_err="", agents_all=dict,
+                           registry=sessguard.registry_rows(), resume=None)
+
+
+def test_stop_button_cuts_the_turn_of_an_api_session(fake, conn):
+    iid, sid = _api_issue_session(conn, fake)
+    dispatch.post_chat(fake.live()[0]["sock"], "바쁘게")
+    code, obj = _stop_button(conn, iid, sid)
+    assert code == 200 and obj["ok"] is True and "nogate" not in obj
+    row, = fake.live()
+    assert row["status"] == "idle" and sessionctl.marker(sid) is None
+    ctl, = tracker.session_ctls(conn, sid)
+    assert (ctl["id"], ctl["kind"], ctl["state"]) == (obj["id"], "stop", "done")
+    assert _stop_button(conn, iid, sid) == (200, {"late": "idle", "at": row["status_at"]})
+    assert 'data-gate="1"' in _dock(conn, iid, sid)          # 끄기 확인 칸이 「멈춤을 못 받는다」고 하지 않는다
+
+
+def test_stopped_turn_of_an_api_session_reads_like_a_claude_one(fake, conn):
+    """멈춤 단추로 끊은 턴은 「턴 멈춤」이다 — 훅이 세운 Claude 의 턴과 같은 낱말. 단추를 거치지 않고 끊긴 턴은 「턴이 끊겼다」다."""
+    iid, sid = _api_issue_session(conn, fake)
+    mid = "cabcd1234"
+    dispatch.post_chat(fake.live()[0]["sock"], f"[관제소 이슈 #{iid} 대화 {mid} 12:00:00]\n바쁘게")
+    tracker.add_session_chat(conn, iid, sid, mid, "socket", "바쁘게", ())
+    assert _stop_button(conn, iid, sid)[0] == 200
+    html = _dock(conn, iid, sid)
+    assert re.search(r"턴 멈춤 · [\d.]+초 · 도구 0회", html), html[-3000:]
+    assert "턴이 끊겼다" not in html and "턴을 멈췄다 — " in html
+
+    dispatch.post_chat(fake.live()[0]["sock"], "바쁘게 또")
+    assert fake.interrupt(sid[:8])[0] is True
+    html = _dock(conn, iid, sid)
+    assert html.count("턴 멈춤 · ") == 1 and html.count("턴이 끊겼다 · 도구 0회") == 1
+
+
+def test_round_end_stands_below_the_last_answer_of_a_stopped_api_session(fake, conn):
+    iid, sid = _api_issue_session(conn, fake)
+    assert fake.stop(sid[:8])[0] is True
+    code, html = talkview.render_flow(conn, iid, sid=sid, token="t", agents={}, registry=[])
+    assert code == 200 and html.index("받았다: ") < html.index("턴 끝") < html.index("1회차 끝남")
+
+
+@pytest.mark.parametrize("why", ["interrupt", "owns"])
+def test_stop_button_says_why_it_could_not_cut(fake, conn, monkeypatch, why):
+    iid, sid = _api_issue_session(conn, fake)
+    dispatch.post_chat(fake.live()[0]["sock"], "바쁘게")
+    if why == "interrupt":
+        monkeypatch.setenv("FAKEDRV_FAIL", "interrupt")
+        code, obj = _stop_button(conn, iid, sid)
+        assert "턴을 못 끊었다 — FAKEDRV_FAIL=interrupt" == obj["error"]
+        assert [r["state"] for r in tracker.session_ctls(conn, sid)] == ["failed"]
+    else:
+        registry = sessguard.registry_rows()
+        monkeypatch.setattr(fake, "owns", lambda x: (_ for _ in ()).throw(OSError("디스크")))
+        code, obj = sessionctl.stop(conn, iid, sid, reg_row=registry[0], rows=[], path="")
+        assert "세션 주인을 못 물었다" in obj["error"] and tracker.session_ctls(conn, sid) == []
+    assert code == 502 and fake.live()[0]["status"] == "busy"
 
 
 # ── 코드 우편과 고아 세션 ──────────────────────────────────────────────
@@ -972,10 +1110,10 @@ def test_claude_replacement_is_the_setting_model(fake, conn, setting, got):
 
 
 def test_result_says_what_was_replaced_only_when_it_was(fake):
-    res = dispatch.run_claude("안녕", "i1x1", issue_id=None, model="opus", effort="max")
+    res = dispatch.run_claude("안녕", "i1x1", issue_id=None, model="sonnet", effort="max")
     used, note = dispatch.replaced(res)
     assert res[1] == 0 and used == {"model": "fake-small", "effort": ""}
-    assert note == ("API 구동기에 없는 모델이라 fake-small 모델로 띄웠다(고른 값 opus) · "
+    assert note == ("API 구동기에 없는 모델이라 fake-small 모델로 띄웠다(고른 값 sonnet) · "
                     "API 구동기에 없는 effort 라 effort 지정 없이 띄웠다(고른 값 max)")
     for kw in ({"model": "fake-big", "effort": "high"}, {}):
         res = dispatch.run_claude("안녕", "i1x1", issue_id=None, **kw)
@@ -1003,6 +1141,40 @@ def test_issue_launch_records_the_api_model_used(fake, conn, path):
     assert not [r for r in tracker.logs(conn, iid) if "판에 정한 값으로 띄웠다" in r["text"]]
 
 
+def test_default_nobody_chose_is_replaced_silently(fake):
+    """설정 기본과 같은 값은 아무도 안 고른 값이다 — 실제 값은 돌려주되 말하지 않는다(이슈 #20637)."""
+    res = dispatch.run_claude("안녕", "i1x1", issue_id=None, model="opus")
+    assert dispatch.replaced(res) == ({"model": "fake-small"}, "")
+
+
+@pytest.mark.parametrize("path", ["auto", "hand"])
+def test_issue_launch_with_default_records_the_used_model_silently(fake, conn, path):
+    iid = _preset_issue(conn, "", "")
+    if path == "auto":
+        got = issues._auto_launch(conn, iid, None, auto_next=False, by="answer")
+        assert got.startswith("launched") and "고른 값" not in got and "opus" not in got, got
+    else:
+        code, body, _loc = issues.handle_session_launch(iid, {"model": ["opus"], "pf_force": ["1"]})
+        assert code in (200, 302, 303), body
+    assert _rows(conn, iid)[0][0] == "fake-small"
+    assert _swaps(conn, iid) == [] and not any("opus" in r["text"] for r in tracker.logs(conn, iid))
+
+
+def test_coordinator_with_default_records_the_used_model_silently(fake, conn, monkeypatch):
+    """설정 기본이 API 의 모델인데 Claude 로 뜨면, 원장과 로그에는 실제 모델이 서고 바꿨다는 말은 없다."""
+    import coord
+    _claude_default(fake)
+    _setting("launch.model", "fake-big")
+    _claude_launches(monkeypatch)
+    monkeypatch.setattr(dispatch, "launch_place", lambda *a, **k: ("/tmp", ""))
+    iid = tracker.create(conn, "조정 이슈", size="M", tags="조정")
+    ok, line = coord._launch_new(conn, iid, who="사람", text="", model="", effort="", gen=1, why="시험", run=None,
+                                 registry=lambda: [])
+    assert ok, line
+    assert [m for m, _e in _rows(conn, iid)] == [claude_run.MODELS[0]]
+    assert not any("fake-big" in r["text"] or "고른 값" in r["text"] for r in tracker.logs(conn, iid))
+
+
 @pytest.mark.parametrize("path", ["auto", "hand"])
 def test_issue_launch_records_the_claude_model_used(fake, conn, monkeypatch, path):
     _claude_default(fake)
@@ -1028,13 +1200,12 @@ def test_nothing_replaced_leaves_no_line(fake, conn, path):
     assert _rows(conn, iid)[0][0] == "fake-big" and _swaps(conn, iid) == []
 
 
-@pytest.mark.parametrize("on, asked, used", [("api", "opus", "fake-small"), ("claude", "fake-big", "sonnet")])
-def test_coordinator_records_the_model_used(fake, conn, monkeypatch, on, asked, used):
+def test_coordinator_records_the_model_used(fake, conn, monkeypatch):
     import coord
-    if on == "claude":
-        _claude_default(fake)
-        _setting("launch.model", "sonnet")
-        _claude_launches(monkeypatch)
+    asked, used = "fake-big", "sonnet"
+    _claude_default(fake)
+    _setting("launch.model", "sonnet")
+    _claude_launches(monkeypatch)
     monkeypatch.setattr(dispatch, "launch_place", lambda *a, **k: ("/tmp", ""))
     iid = tracker.create(conn, "조정 이슈", size="M", tags="조정")
     ok, line = coord._launch_new(conn, iid, who="사람", text="", model=asked, effort="", gen=1, why="시험", run=None,
@@ -1046,7 +1217,7 @@ def test_coordinator_records_the_model_used(fake, conn, monkeypatch, on, asked, 
     assert len(_swaps(conn, iid)) == 1 and f"고른 값 {asked}" in _swaps(conn, iid)[0]
 
 
-@pytest.mark.parametrize("on, asked, used", [("api", "opus", "fake-small"), ("claude", "fake-big", "sonnet")])
+@pytest.mark.parametrize("on, asked, used", [("api", "sonnet", "fake-small"), ("claude", "fake-big", "sonnet")])
 def test_batch_records_the_model_used(fake, monkeypatch, on, asked, used):
     import batch
     if on == "claude":
@@ -1060,7 +1231,7 @@ def test_batch_records_the_model_used(fake, monkeypatch, on, asked, used):
     assert tracker._LAUNCH_DETAIL_RE.match(first)
 
 
-@pytest.mark.parametrize("on, asked, used", [("api", "opus", "fake-small"), ("claude", "fake-big", "sonnet")])
+@pytest.mark.parametrize("on, asked, used", [("api", "sonnet", "fake-small"), ("claude", "fake-big", "sonnet")])
 def test_chat_record_of_a_found_session_uses_that_drivers_model(fake, conn, on, asked, used):
     if on == "claude":
         _claude_default(fake)
@@ -1141,6 +1312,28 @@ def test_unanswered_owner_keeps_the_given_fallback(fake, monkeypatch, capsys):
     assert "세션 주인을 못 물었다" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("state", ["gone", "broken", "deaf"])
+def test_ledger_tells_an_api_session_when_the_driver_cannot(fake, conn, monkeypatch, capsys, state):
+    """플러그인이 빠졌거나 깨졌거나 답을 안 해도 API 로 띄운 세션에 Claude 의 기능을 보이지 않는다. Claude 로 띄운 세션은 그대로다."""
+    sid = _api_sid(fake)
+    conn.execute("INSERT INTO bg_launch(bg_id, at) VALUES('abcd1234', '2026-12-23T10:00:00')")
+    conn.commit()
+    if state == "deaf":
+        monkeypatch.setattr(fake, "owns", lambda x: (_ for _ in ()).throw(RuntimeError("곳이 안 답한다")))
+    else:
+        monkeypatch.setattr(driver, "_TABLE", {})
+        if state == "broken":
+            monkeypatch.setattr(plugin_registry, "driver_failures", lambda *a, **k: "apirun: 부서짐")
+    for x in (sid, sid[:8]):
+        for feature in ("swap_model", "rename", "attach"):
+            assert driver.can(x, feature) is driver.can(x, feature, conn) is False
+            assert driver.shows(x, feature, True) is False
+    assert driver.shows("abcd1234", "attach", True, conn) is True
+    monkeypatch.setattr(tracker, "driver_of_bg", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+    assert driver.shows(sid, "attach", True) is True             # 원장도 못 읽으면 지금처럼 본다
+    assert "발사 원장을 못 읽어" in capsys.readouterr().err
+
+
 def _api_issue_session(conn, fake):
     sid = _api_sid(fake)
     iid = tracker.create(conn, "API 세션", size="M")
@@ -1165,15 +1358,21 @@ def test_model_swap_of_an_api_session_is_refused_before_the_kill(fake, conn, mon
     assert tracker.get(conn, iid)["launch_model"] == ""
 
 
-def test_model_swap_with_an_unanswered_owner_says_why(fake, conn, monkeypatch):
+@pytest.mark.parametrize("ledger, want", [(True, 409), (False, 502)])
+def test_model_swap_with_an_unanswered_owner_says_why(fake, conn, monkeypatch, ledger, want):
+    """원장이 API 라고 하면 못 바꾸는 세션이고, 원장도 모르면 못 물은 까닭을 말한다."""
     iid, sid = _api_issue_session(conn, fake)
+    if not ledger:
+        conn.execute("DELETE FROM bg_launch")
+        conn.commit()
     registry = sessguard.registry_rows()
     monkeypatch.setattr(fake, "owns", lambda x: (_ for _ in ()).throw(RuntimeError("곳이 안 답한다")))
     stops = []
     code, obj = sessionacts.act(conn, iid, "model", {"sid": [sid], "how": ["swap"], "model": ["opus"], "effort": ["high"]},
                                 agents={}, agents_err="", agents_all=dict, registry=registry, resume=None,
                                 stop_session=lambda bg: stops.append(bg) or (True, ""))
-    assert code == 502 and "세션 주인을 못 물었다" in obj["error"] and stops == []
+    assert code == want and stops == []
+    assert obj["error"] == sessionacts.NO_SWAP if ledger else "세션 주인을 못 물었다" in obj["error"]
 
 
 def _dock(conn, iid, sid):
@@ -1243,6 +1442,40 @@ def test_resting_api_session_reads_resting_on_the_session_list(fake, conn, monke
     fake.send(fake.live()[0]["sock"], "바쁘게")
     r = row()
     assert (r["status"], r["kind"], r["group"]) == ("일하는 중", "working", "work")
+
+
+@pytest.mark.parametrize("bound, group", [(True, "work"), (False, "ended")])
+def test_resting_api_and_claude_sessions_stand_in_the_same_group(fake, conn, monkeypatch, bound, group):
+    """쉬는 Claude 세션은 잡이 `done` 이고 등록부가 `idle` 이다 — 이슈에 붙었으면 「일하는 중」, 아니면 「끝난 세션」 에 선다."""
+    sid, claude = _api_sid(fake), driver.new_sid()
+    row = dict(fake.live()[0], sid=claude, bg=claude[:8], sock="", name="claude")
+    monkeypatch.setattr(sessguard, "_claude_rows", lambda *a, **k: [row])
+    real = sessionlist.job_state
+    monkeypatch.setattr(sessionlist, "job_state", lambda bg: {"state": "done", "tempo": "idle", "updatedAt": "2026-12-23T00:00:00.000Z"}
+                        if bg == claude[:8] else real(bg))
+    monkeypatch.setattr(sessionlist, "_block_of", lambda *a, **k: ("idle", 0))
+    issue = tracker.get(conn, tracker.create(conn, "쉼", size="M")) if bound else None
+    got = {}
+    for s in (sid, claude):
+        rnd = sessionlist.Round(**{**dict.fromkeys(sessionlist.Round._fields, ""), "iid": issue["id"] if bound else None, "sid": s, "bg": s[:8]})
+        got[s] = sessionlist.verdict(sessionlist.collect(conn, rnd, registry=sessguard.registry_rows(), now=dt.datetime.now(),
+                                                         issue=issue, issue_live=True, latest=True)).group
+    assert got == {sid: group, claude: group}
+
+
+def test_resting_session_without_an_issue_stands_with_the_ended_ones(fake, conn, monkeypatch):
+    """이슈 없는 쉬는 Claude 세션(잡 `done`, 등록부 `idle`)이 서는 묶음과 같다 — 끄기 단추도 같은 말로 선다. 행의 `state` 는 그대로
+    `working` 이다(자동 정리가 쓸어 가지 않게)."""
+    _launch()
+    _rid, bg = _launch("바쁘게")
+    monkeypatch.setattr(subprocess, "run", lambda argv, *a, **k: subprocess.CompletedProcess(argv, 128, "", ""))
+    rows = {r["bg"]: r for r in sessionlist._assembled(False, dt.datetime.now())[0][0]}
+    busy = rows.pop(bg)
+    (rest,) = rows.values()
+    assert (rest["group"], rest["kind"], rest["live"], rest["stop"]) == ("ended", "rest", True, True)
+    assert (busy["group"], busy["kind"], busy["stop"]) == ("work", "working", True)
+    assert "일을 마친 세션이다" in sessionlist.stop_ask(rest) and sessionlist.is_resting(rest["bg"]) and not sessionlist.is_resting(bg)
+    assert {r["state"] for r in fake.live()} == {"working"}
 
 
 # ── 폴더 신뢰는 Claude 로 갈 발사에만 묻는다 ──
@@ -1850,3 +2083,149 @@ def test_plain_model_tag_under_api_names_the_driver(fake, conn):
     tracker.setting_set(conn, "launch.model", "opus")
     _rows, got, said = plainpage._models(conn)
     assert (got[0], said) == ("fake-small", "「API」 구동기 기본값")
+
+
+# ── 남은 Claude 말 ──
+
+def _cli(name):
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_") + "_drv", os.path.join(os.path.dirname(driver.__file__), "bin", name))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def _run_cli(monkeypatch, capsys, name, me, *argv):
+    """CLI 를 살아 있는 사본 콘솔에 붙여 부른다 → 표준 출력. `me` 는 부르는 세션이다."""
+    monkeypatch.setattr(console, "_read_token", lambda: "tok")
+    monkeypatch.setenv("WATCHDOG_TOKEN", "tok")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", me)
+    with helpers.LiveConsole() as c:
+        monkeypatch.setenv("WATCHDOG_OPS", c.base)
+        capsys.readouterr()
+        got = _cli(name).main([*(["issue-close"] if name == "issue-close" else []), *argv])
+    assert not got
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("api, own", [(True, True), (True, False), (False, True), (False, False)])
+def test_issue_close_speaks_of_the_calling_sessions_driver(fake, conn, monkeypatch, capsys, api, own):
+    """안내는 부른 세션의 구동기를 따른다. CLI 는 DB 를 안 읽고 응답의 `driver:` 줄만 본다 — 그 줄은 화면에 안 찍는다."""
+    iid, sid = _api_issue_session(conn, fake)
+    me = sid if api else driver.new_sid()
+    if not own:
+        iid = tracker.create(conn, "남의 이슈", size="S")
+    elif not api:
+        tracker.add_session(conn, iid, f"i{iid}x2", claude_sid=me, bg_id=me[:8])
+    out = _run_cli(monkeypatch, capsys, "issue-close", me, str(iid), "끝", "--no-report", "시험", "--end", "완료")
+    assert "driver:" not in out and ("claude" in out) is not api
+    want = {(True, True): "관제소의 그 대화 화면에서 다시 볼 수 있다", (True, False): "정말 멈추려면 관제소의 그 대화 화면에서 끈다",
+            (False, True): "claude attach 로 다시 열 수 있다", (False, False): f"`claude stop {me[:8]}`"}
+    assert want[api, own] in out
+
+
+@pytest.mark.parametrize("api", [True, False])
+@pytest.mark.parametrize("default", ["", "1"])
+def test_wait_decision_speaks_of_the_calling_sessions_driver(fake, conn, monkeypatch, capsys, api, default):
+    iid, sid = _api_issue_session(conn, fake)
+    tracker.add_decision(conn, iid, title="t", body="b", options=["가", "나"], default_opt=default)
+    out = _run_cli(monkeypatch, capsys, "issue-wait-decision", sid if api else driver.new_sid(), str(iid))
+    assert "driver:" not in out and ("claude agents" in out) is not api
+    assert "`blocked: 관제소 결정 답 대기" in out and "끝내라" in out and "`result:` 줄로 끝내지 마라" in out
+    assert ("warn: 열린 결정" in out) is ("그래도 멈춘다면" in out) is bool(default)
+
+
+def test_relay_confirmation_names_the_model_it_will_launch(fake, conn, monkeypatch):
+    iid, _sid = _api_issue_session(conn, fake)
+    tracker.update(conn, iid, launch_model="opus", launch_effort="high")
+    monkeypatch.setattr(subprocess, "run", lambda argv, *a, **k: subprocess.CompletedProcess(argv, 128, "", ""))
+    assert forcerelay.preview(conn, iid)[1]["model"] == "fake-small high"
+    _put("claude")
+    assert forcerelay.preview(conn, iid)[1]["model"] == "Opus high"
+
+
+@pytest.mark.parametrize("on, word", [("api", "세션 목록"), ("claude", "claude agents")])
+def test_console_words_follow_the_driver_setting(fake, conn, on, word):
+    _put(on)
+    assert driver.agents_word() == word and word in issues.live_unknown()
+    assert ("Claude 세션" in settings_page.card_lead("sec-connect")) is (on == "claude")
+
+
+def test_chat_delete_panel_names_who_keeps_the_record(fake, conn, monkeypatch):
+    iid, _sid = _api_issue_session(conn, fake)
+    monkeypatch.setattr(plainchat, "get", lambda *a: {"title": "대화", "nonce": "x"})
+    monkeypatch.setattr(plainchat, "delete_refusal", lambda *a: "")
+    assert "세션이 따로 남긴 세션 기록 파일" in plaindiff.delete_panel(conn, iid)[1]
+    claude = driver.new_sid()
+    tracker.add_session(conn, iid, f"i{iid}x2", claude_sid=claude, bg_id=claude[:8])
+    assert "Claude 가 따로 남긴 세션 기록 파일" in plaindiff.delete_panel(conn, iid)[1]
+
+
+# ------------------------------------------------- 상자가 시킨 발사와 조정·조수 이슈(이슈 #20637)
+
+def test_required_driver_is_checked_right_before_the_launch(fake):
+    """중계가 구동기를 물어본 뒤 사람이 설정을 바꿔도 상자의 요청으로 Claude 세션이 뜨지 않는다."""
+    driver.require("api")
+    try:
+        _label, bg = _launch()
+        sid = fake.live()[0]["sid"]
+        fake.stop(bg)
+        assert dispatch.resume_claude(sid, "이어서", "/tmp")[0] is True
+        _put("claude")
+        _label, rc, out = dispatch.run_claude("안녕", "i1x1", cwd="/tmp", issue_id=None)
+        assert rc == 2 and out.startswith("refused: ") and "「API」" in out
+        ok, out = dispatch.resume_claude(driver.new_sid(), "이어서", "/tmp")
+        assert ok is False and out.startswith("refused: ")
+        assert "「API」" in driver.refusal() and driver.launches_claude() is False
+        driver.require("nope")
+        assert "nope" in driver.refusal()
+    finally:
+        driver.require("")
+    assert driver.refusal() == ""
+
+
+def test_console_binds_the_required_driver_per_request(monkeypatch):
+    import io
+    import console
+    seen = []
+    h = console.Handler.__new__(console.Handler)
+    h.path, h.command, h.client_address, h.wfile = "/x", "POST", ("127.0.0.1", 1), io.BytesIO()
+    monkeypatch.setattr(h, "_guest_refused", lambda m: False, raising=False)
+    monkeypatch.setattr(h, "_forward_sealed", lambda: None, raising=False)
+    monkeypatch.setattr(h, "_do_post", lambda: seen.append(driver._REQUIRED.get()), raising=False)
+    for head in ({driver.REQUIRE_HEADER: "api"}, {}):
+        h.headers = head
+        h.do_POST()
+    assert seen == ["api", ""] and driver._REQUIRED.get() == ""
+
+
+def _tagged(conn, tag, **kw):
+    iid = tracker.create(conn, "이슈", size="M", **kw)
+    if tag:
+        tracker.add_issue_tag(conn, iid, tag)
+    return iid
+
+
+def test_coordinator_and_secretary_issues_do_not_go_to_api(fake, conn, monkeypatch):
+    import secretary_ledger
+    coord_iid = _tagged(conn, tracker.COORD_TAG)
+    child = _tagged(conn, "")
+    conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (coord_iid, child))
+    conn.commit()
+    others = [_tagged(conn, secretary_ledger.TAG), _tagged(conn, secretary_ledger.TEMP_TAG)]
+    plain = _tagged(conn, "")
+    for iid in (coord_iid, child, *others):
+        _label, rc, out = dispatch.run_claude("안녕", f"i{iid}x1", cwd="/tmp", issue_id=iid)
+        assert rc == 2 and f"#{iid}" in out, out
+        assert f"#{iid}" in driver.refusal(conn, iid)
+    assert fake.live() == []
+    assert driver.refusal(conn, plain) == "" and dispatch.run_claude("안녕", "s", cwd="/tmp", issue_id=plain)[1] == 0
+    assert driver.issue_refusal("claude", conn, coord_iid) == ""
+
+
+def test_coordinator_launch_asks_before_it_runs(fake, conn, monkeypatch):
+    import coord
+    monkeypatch.setattr(dispatch, "launch_place", lambda *a, **k: ("/tmp", ""))
+    iid = _tagged(conn, tracker.COORD_TAG)
+    ok, line = coord._launch_new(conn, iid, who="사람", text="", model="", effort="", gen=1, why="시험", registry=None,
+                                 run=lambda *a, **k: pytest.fail("띄우려 했다"))
+    assert ok is False and "조정 이슈" in line

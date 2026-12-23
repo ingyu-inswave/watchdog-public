@@ -249,7 +249,7 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
         if not (driver.model_ok(model) and driver.effort_ok(effort)):
             return 400, {"error": talkacts.BAD_MODEL}
         try:
-            if not driver.can(sid, "swap_model"):
+            if not driver.can(sid, "swap_model", conn):
                 return 409, {"error": NO_SWAP}                  # 끄기 전에 거절한다
             foreign = driver.fit(driver.CLAUDE, model, effort) != (model, effort) and driver.owner(sid) is None
         except driver.DriverError as e:

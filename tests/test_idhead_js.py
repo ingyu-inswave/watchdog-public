@@ -14,6 +14,7 @@ import batch
 import commits
 import console
 import issues
+import secretary_ledger
 import sessionlist
 import tracker
 import helpers  # noqa: E402
@@ -204,6 +205,18 @@ const S = {
     await p.keyboard.press('Escape'); await more(p, false); out.hashGone = await p.evaluate(() => location.href.endsWith(location.pathname));
     p = await open('#docs', true); await p.waitForFunction(() => document.querySelector('#docs details[data-keep-tab]').open, null, { timeout: 20000 }).catch(() => {});
     out.docs = await p.evaluate(() => document.querySelector('#docs details[data-keep-tab]').open);
+    return out;
+  },
+  /* 조수 원장 닻 — 폰은 세 줄로 접힌 본문을 펴고, 넓은 화면은 그대로 원장 머리글이 보인다(이슈 #20640) */
+  async ledger() {
+    const out = {};
+    for (const desk of [false, true]) {
+      const p = await open('#ledger', desk);
+      await p.waitForFunction(() => { const r = document.getElementById('ledger').getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; }, null, { timeout: 10000 }).catch(() => {});
+      out[desk ? 'desk' : 'phone'] = await p.evaluate(() => { const h = document.getElementById('ledger'), r = h.getBoundingClientRect(), c = document.querySelector('.pane.view>.id-clip'), t = h.nextElementSibling.getBoundingClientRect();
+        return [h.textContent, r.top >= 0 && r.bottom <= innerHeight, c.scrollHeight <= c.clientHeight + 1, t.top < innerHeight]; });
+      await snap(p, 'ledger-' + (desk ? 'desk' : 'phone'));
+    }
     return out;
   },
   /* 옛 링크 — `#iset` 은 시트로 열리고 주소에서 빠지며 닫아도 떠 있지 않는다. `#irepo` 는 저장소 판의 시트다 */
@@ -421,6 +434,16 @@ def test_more_floats_on_wide_screens_and_closes_by_esc_and_outside(live, conn, t
     assert got["open"] == [True, "absolute", True, False] and got["inside"] == [True, True]
     assert got["esc"] == [False, True, False] and got["outside"] == [False, True, False] and got["other"] == [False, True]
     assert got["hash"] == [True, True] and got["hashGone"] and got["docs"] is True
+
+
+def test_ledger_link_opens_the_folded_body_at_the_ledger(live, conn, tmp_path):
+    rows = "\n".join(f"| 12-0{n} 10:00 | 부탁 {n} | 진행 | — | 다음 {n} |" for n in range(1, 8))
+    body = "\n".join(("조수가 사는 이슈다.", "", secretary_ledger.BEGIN, secretary_ledger.HEAD, "", secretary_ledger.EMPTY, rows, secretary_ledger.END))
+    iid = tracker.create(conn, "[조수] 관제소", size="S", tags=secretary_ledger.TAG, body=body)
+    for n in range(40):
+        tracker.add_log(conn, iid, f"기록 {n}")
+    got = _run(live, "ledger", iid, tmp_path)
+    assert got["phone"] == got["desk"] == ["조수 원장", True, True, True]
 
 
 def test_old_links_never_land_on_hidden_content(live, w, tmp_path):  # noqa: F811

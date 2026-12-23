@@ -4424,9 +4424,12 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     if waiting:
         body_html = ""
     elif row["body"]:
+        text = md_html(row["body"])
+        if secretary_ledger.is_secretary(row):
+            text = secretary_ledger.anchored(text)
         body_html = (f'<input type="checkbox" class="bodytog" id="bodytog{row["id"]}" data-keep-tab="body" data-fresh-ignore '
                      'autocomplete="off" aria-label="본문 모두 보기">'
-                     f'<div class="id-clip">{md_html(row["body"])}</div>'
+                     f'<div class="id-clip">{text}</div>'
                      f'<label class="bodylbl" for="bodytog{row["id"]}"><span class="more">{ui.icon("expand_more")} 본문 모두 보기</span>'
                      f'<span class="less">{ui.icon("expand_less")} 본문 접기</span></label>')
     else:
@@ -5003,6 +5006,7 @@ def _carry_decisions(conn, iid, kid_id, pending):
     나가고 되돌릴 수 없다. 말은 부르는 쪽의 문턱이 먼저 하고, 여기는 어느 길로 와도 건너뛰는 마지막 막이다."""
     import plainchat    # 함수 안 — plainchat 이 이 모듈을 부른다
     held = {e["id"] for e in plainchat.kept_from(conn, kid_id, pending)}
+    driver.pin(conn, kid_id)        # 상자가 쓴 물음이 그 판으로 간다(이슈 #20637)
     carried_ids = []
     for e in pending:
         if e["id"] in held:
@@ -6183,6 +6187,7 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
         decisions-carried: <n>건 → #<kid>   (이월이 있었을 때만)
         warn: 저절로는 착지하지 않을 머지 요청 …  (failed·보류 approved 머지 요청이 있을 때만, `unlanded_merge_warning`)
         bg: <id8> <id8> …          (없으면 이 줄 자체가 없다)
+        driver: <이름>              (`stop` 의 세션이 Claude 가 아닐 때만, `driver.reply_line`)
     두 번째 줄은 그 이슈에 기록된 세션 id 들이다 — 호출자가 자기 자신을 정리할
     때 쓴다. 서버가 대신 죽이지 않는 것은 **부르는 쪽이 곧 그 세션**이라, 응답을
     받기 전에 끊기면 성공했는지도 모르게 되기 때문이다.
@@ -6532,6 +6537,7 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                     stop_line = f"\nstop-work: #{dispatch.schedule_stop(conn, stop, issue_id=iid)} {stop}"
                 except LookupError as e:
                     stop_line = f"\nstop-failed: {stop} {e}"
+            drv_line = driver.reply_line(conn, stop) if claude_run.is_bg_id(stop) else ""
             # 착지 안 한 머지 요청(이슈 #2006 판 2) — 닫힌 뒤에 되비추는 경고다. 거절 갈래는 위에서 이미 끝났다.
             # 이미 닫혔으니 경고를 못 만들어도 닫힘 응답(200)을 깨지 않는다 — 바깥 `except` 의 500 은 「저장 못 했다」다.
             try:
@@ -6565,6 +6571,8 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
             # **뒤**에 조회한다. 앞이면 iid 자신이 아직 열린 것으로 잡혀
             # unblocked_by_done 이 영영 빈 목록을 낸다.
             unblocked = tracker.done_facts(conn, iid).unblocked
+            for uid, _t in unblocked:       # 상자가 닫아 풀린 이슈 — 대기열이나 머지 대기가 나중에 띄운다(이슈 #20637)
+                driver.pin_launch(conn, uid)
             # 분할 사슬 진행(이슈 #115 D1 — close 연결): 첫 닫기에서 같은
             # 사슬에 열린 다음 판이 있으면 응답·폰 알림에 안내를 싣고 그 판을
             # 이어발사한다 — 닫는 이슈 발사분의 auto_next 는 안 본다(이슈 #1481).
@@ -6575,6 +6583,7 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
             if row["state"] != "done" and not done_chain and not temp:
                 nxt = _next_open_pan(conn, iid)
                 if nxt is not None:
+                    driver.pin_launch(conn, nxt["id"])      # 여기서 안 떠도 그 대기를 푸는 tick 이 띄운다
                     nxt_has_sess = bool(tracker.sessions_for(conn, nxt["id"]))
                     nxt_wait = _wait_kind(nxt["tags"])   # 'push'|'merge'|''
                     launched = ""
@@ -6735,6 +6744,8 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
     out += moved_line
     if bgs:
         out += "\nbg: " + " ".join(bgs)
+    if drv_line:
+        out += "\n" + drv_line
     return 200, out
 
 
@@ -8503,6 +8514,8 @@ def _continue_round(conn, iid, bg, kind=None):
     # 문(`launchgate`)이 맨 앞이다 — 보류나 보관 위로 띄우면 화면은 멈췄다고 하는데 세션은 돈다(`_mark_doing(auto=True)` 는
     # 보류를 안 덮는다). 회차 백스톱보다 앞인 것은 막힌 이슈에 백스톱 로그·알림(`backstop_skip`)을 남기지 않으려는 것이다.
     if held := launchgate.block(conn, row, by="own"):
+        if launchgate.is_pin(held):
+            tell_pin(conn, iid, held)
         line = f"미발사 — {held}(발사는 관제소에서)"
     elif (rounds := rounds_since_landing(conn, iid)) >= MAX_AUTO_CHAIN:
         # 회차는 마지막 머지 착지 뒤만 센다(이슈 #1779 D5, `rounds_since_landing`).
@@ -9114,6 +9127,7 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
                                     src_mid=tracker.src_mid_now())
             if new_id is None:
                 return 500, "후속 이슈를 만들지 못했다"
+            driver.pin(conn, new_id)        # 본문이 상자의 글이다(이슈 #20637)
             out = [f"followup #{new_id} — {OPS_SVC_BASE}/issues/{new_id}"]
             # create commit 이후의 실패는 500("저장하지 못했다")으로 접지
             # 않는다 — 등록은 이미 사실이고, 그 거짓말을 믿은 재시도가 중복
@@ -9368,6 +9382,26 @@ def _driver_blocked(conn, iid, why):
     return f"launch-blocked: {why[:160]} (까닭을 고친 뒤 발사는 관제소에서)"
 
 
+def tell_pin(conn, iid, why):
+    """구동기 표식에 막힌 자동 발사(`driver.pin_refusal`, 이슈 #20637)를 사람에게 알린다 — 이슈 로그 한 줄과 알림 한 통. 그 이슈에 세션이 새로
+    뜨기 전에는 다시 안 알린다. 막힌 길은 tick 마다 다시 묻고, 구동기 설정이 돌아오면 그 길이 띄운다."""
+    try:
+        if conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND text LIKE ? AND at>="
+                        " COALESCE((SELECT MAX(created) FROM issue_session WHERE issue_id=? AND origin='launch'), '') LIMIT 1",
+                        (iid, f"{DRIVER_REFUSED_HEAD} {driver.PIN_HEAD}%", iid)).fetchone():
+            return
+        tracker.add_log(conn, iid, f"{DRIVER_REFUSED_HEAD} {why}")
+        row = tracker.get(conn, iid)
+    except sqlite3.Error:
+        return
+    try:
+        notify.emit("launch_blocked", f"⛔ 사람이 띄울 판: #{iid} {row['title'] if row else ''}", body=why,
+                    url=f"{OPS_SVC_BASE}/issues/{iid}", prio=4, issue_id=iid, tags=["no_entry"],
+                    about="", gist=f"#{iid} 자동 발사가 막혔다 — 상자 안에서 쓴 글이 있어 사람이 띄운다")
+    except Exception:  # noqa: BLE001 — 알림이 발사 결과를 바꾸면 안 된다
+        pass
+
+
 def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
                  prompt_override="", perm_mode="", caller="", lease_kind="",
                  skip_perms_override=None, use_preset=True, by="event",
@@ -9475,6 +9509,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
 
     **조각(부모가 조정 이슈)은 사슬 백스톱만 건너뛴다**(이슈 #841) — 나머지 가드는 그대로
     타고, 발사문에는 조각 갈래가 실린다(`followup_block(fragment_of=)`)."""
+    driver.pin_launch(conn, new_id)     # 상자가 시킨 발사면 표식부터 — 아래 어느 까닭으로 맡겨져도 나중의 발사가 읽는다(이슈 #20637)
     new_row = tracker.get(conn, new_id)
     # 팀 콘솔로 옮기는 중인 이슈는 어느 발사 길로도 띄우지 않는다(이슈 #1165 A8) — 조정 갈래보다도 앞이다.
     # 로그·알림은 남기지 않는다: 재개 루프가 tick 마다 다시 시도해도 태그를 뗄 때까지 같은 답이다.
@@ -9482,7 +9517,11 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     if held:
         return held
     if held := launchgate.block(conn, new_row, by=by):
+        if launchgate.is_pin(held):
+            tell_pin(conn, new_id, held)
         return launchgate.held_line(held)
+    if driver.required() and coord.is_coord(new_row):       # 조정자는 Claude 다. 살아 있으면 띄우지 않고 글을 넣으므로 여기서 막는다
+        return launchgate.held_line("상자가 시킨 일로 이슈 조정자를 부르지 않는다")
     if held := launchgate.acct_block(conn, by):
         if acct_park:
             _park_acct(conn, new_id, held, {
@@ -9542,7 +9581,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     except Exception as e:  # noqa: BLE001 — 이 함수는 예외를 올리지 않는다(아래 run_claude 갈래와 같은 계약)
         return f"launch-failed: 발사 자리를 못 읽었다 — {e}"
     # 구동기의 거절도 같은 까닭으로 가드 앞이다(이슈 #20632) — 플러그인이 돌아오면 풀리는 막힘이다.
-    if refused := driver.refusal(conn):
+    if refused := driver.refusal(conn, new_id):
         return _driver_blocked(conn, new_id, refused)
     # 재발사 차단 — 이슈 #106 4항의 **자동 갈래**(독립 리뷰 I-5)를 #841 에서 「한 이슈에
     # 산 세션은 하나」로 넓혔다. 자동엔 볼 사람이 없으니 경고가 아니라 접는다. 실제
@@ -9690,7 +9729,8 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     except sqlite3.Error as e:
         return f"launch-failed: 세션 이름을 못 지었다 — {e} (발사 안 함)"
     try:
-        with tracker.src_user_scope(prev_user):
+        # 표식을 다시 건다 — 문을 지난 뒤 사람이 구동기를 바꿔도 다른 구동기로 안 뜬다. 사람이 누른 띄우기는 표식을 안 본다
+        with tracker.src_user_scope(prev_user), driver.requiring("" if by == "hand" else driver.pinned(new_row)):
             res = dispatch.run_claude(
                 prompt, seq,
                 cwd=launch_dir,
@@ -9707,9 +9747,9 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
         return (f"launch-failed: rc={rc} {(launch_out or '').strip()}"
                 " — 후속 이슈는 등록됐다, 발사는 관제소에서")
     used, swap_note = dispatch.replaced(res)
-    if swap_note:      # 바꿔 띄웠으면 아래의 기록과 줄은 실제 값이다 — 고른 값으로 띄웠다는 꼬리는 뺀다
+    if used:      # 바꿔 띄웠으면 아래의 기록과 줄은 실제 값이다 — 고른 값으로 띄웠다는 꼬리는 뺀다
         model, effort = used.get("model", model), used.get("effort", effort) or "-"
-        ptail = f" ({swap_note})" + (f" ({_cap_text(eff)})" if eff.get("capped") else "")
+        ptail = (f" ({swap_note})" if swap_note else "") + (f" ({_cap_text(eff)})" if eff.get("capped") else "")
     _record_mode(conn, new_id, record_mode)
     # 이슈 #130 3항 — 수동 발사와 같은 자리. auto=True 라 hold 는 안 덮는다.
     _mark_doing(conn, new_id, new_row, auto=True)
@@ -10221,6 +10261,8 @@ def _not_ready_reason(conn, row):
         tracker.open_blockers_map(conn, [iid]).get(iid, []))
     if chip != "ready":
         return tracker.CHIP_LABEL[chip] + (f"({reason})" if reason else "")
+    if why := driver.pin_refusal(conn, row):
+        return why
     return "보관 중이거나 조정 하위 이슈다"
 
 
@@ -10321,13 +10363,15 @@ def launch_ready_now(conn, iid, why, *, live=None, human=False):
     row = tracker.get(conn, iid)
     if row is None:
         return "대기 — 없는 이슈"
+    if human and driver.pin_refusal(conn, row) and tracker.unpin_driver(conn, iid):     # 사람이 이 이슈를 지금 구동기에 맡겼다
+        tracker.add_log(conn, iid, "[구동기 표식 뗌] 사람이 이 이슈를 맡겼다 — 지금 설정의 구동기로 뜬다")
     queue = [r["id"] for r in tracker.launch_queue(conn, limit=None)]
     if iid not in queue:
         return "대기 — " + _not_ready_reason(conn, row)
     if live is None:
         live = _live_claude_active_count(conn)
         if live is None:
-            return "대기 — " + LIVE_UNKNOWN
+            return "대기 — " + live_unknown()
     room = cap - live
     if room <= 0:
         return shrunk if cap < base else "대기 — 자리 없음"
@@ -11134,7 +11178,16 @@ def handle_delete(iid, form):
 def _resolve_sid(bg_id):
     """발사 직후 bg id → 세션 전체 uuid(`/ai` 대화 딥링크용). 못 구하면 빈
     문자열 — 발사 자체는 이미 성공이라 여기서 실패를 화면에 올리지 않는다
-    (링크만 빠진다). id 8자가 uuid 앞 8자라 대조는 id 로 한다."""
+    (링크만 빠진다). id 8자가 uuid 앞 8자라 대조는 id 로 한다.
+
+    다른 구동기의 세션은 그 구동기에 먼저 묻는다 — `agents()` 는 Claude 목록을 못 읽으면 통째로 지고, 그때 빈 값으로 남으면 세션이
+    끝난 뒤 대화 화면이 기록을 못 찾는다."""
+    try:
+        for r in driver.live_rows():
+            if r["bg"] == bg_id:
+                return r["sid"]
+    except driver.DriverError:
+        pass
     try:
         for a in dispatch.agents():
             if a["id"] == bg_id:
@@ -11205,9 +11258,11 @@ def live_sessions_of(conn, iid, agents):
 
 # `_live_claude_active_count` 의 `agents` 자리 — 안 넘겼다(여기서 묻는다)와 None(조회가 이미 실패했다)을 가른다.
 _UNSET = object()
-# 조회가 실패해 살아 있는 세션 수를 모를 때의 이유. `launch_ready_now` 의 「대기」 줄과 `batch.fill_launch_queue`
-# 의 요약이 한 글을 쓴다.
-LIVE_UNKNOWN = "살아 있는 세션 수를 모른다(claude agents 조회 실패)"
+
+
+def live_unknown():
+    """조회가 실패해 살아 있는 세션 수를 모를 때의 이유. `launch_ready_now` 의 「대기」 줄과 `batch.fill_launch_queue` 의 요약이 한 글을 쓴다."""
+    return f"살아 있는 세션 수를 모른다({driver.agents_word()} 조회 실패)"
 
 
 def _live_claude_active_count(conn, agents=_UNSET):
@@ -11586,7 +11641,7 @@ def _before_stop(conn, iid):
     refused = _place(conn, iid)[1]
     if refused is not None:
         return refused
-    why = driver.refusal(conn)
+    why = driver.refusal(conn, iid)
     if not why:
         return None
     return LaunchResult("fail", code=502, reason=f"띄우지 못했다 — {_one_line(why)}",

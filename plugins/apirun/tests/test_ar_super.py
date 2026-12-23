@@ -1,0 +1,503 @@
+"""감독이 OpenCode 와 관제소 사이에서 어긋나는 순간들(`ar_super`, 이슈 #20637) — 스스로 시작한 턴, 멎은 상자에 넣은 글, 마감된 권한 요청,
+띄우던 쪽이 죽은 세션. 감독은 진짜 프로세스이고 상자 자리에는 가짜 OpenCode 가 선다. 겹치는 순간을 골라야 하는 것만 감독 객체를 직접 부른다."""
+import contextlib
+import datetime
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.dirname(HERE)]
+
+import ar_helpers  # noqa: E402
+from ar_helpers import until  # noqa: E402
+
+import driver  # noqa: E402
+import permask  # noqa: E402
+import tracker  # noqa: E402
+import transcript  # noqa: E402
+
+import ar_box  # noqa: E402
+import ar_driver  # noqa: E402
+import ar_oc  # noqa: E402
+import ar_state  # noqa: E402
+import ar_super  # noqa: E402
+
+
+@pytest.fixture
+def api(monkeypatch, tmp_path):
+    monkeypatch.setattr(permask, "_notify_ask", lambda conn, rid, key: (True, ""))
+    yield ar_helpers.api_driver(monkeypatch, tmp_path)
+    ar_helpers.reap()
+
+
+def start(d, text="안녕", **kw):
+    got = d.start(text, "i1x1", **{"cwd": "/tmp", "skip_perms": True, **kw})
+    assert got.rc == 0, got.out
+    return got.id8, ar_state.sid_of(got.id8)
+
+
+def rest(d, id8, status="idle"):
+    return until(lambda: (r := d.session_row(id8)) and r["status"] == status and r, why=status)
+
+
+def turns(d, sid):
+    return transcript.turns(transcript.tail_rows(d.rows(sid)))
+
+
+def query(sql, *args):
+    conn = tracker.connect()
+    try:
+        got = [dict(r) for r in conn.execute(sql, args)]
+        conn.commit()
+        return got
+    finally:
+        conn.close()
+
+
+def asks():
+    return query("SELECT * FROM perm_ask ORDER BY id")
+
+
+def late_alerts():
+    return query("SELECT * FROM notification WHERE title LIKE '권한 요청 마감 지남%'")
+
+
+def box_pid(sid):
+    pid = ar_state.read(sid)["pid"]
+    kids = []
+    for t in os.listdir(f"/proc/{pid}/task"):
+        with contextlib.suppress(FileNotFoundError):        # 그사이 끝난 스레드
+            kids += open(f"/proc/{pid}/task/{t}/children").read().split()
+    got, = kids
+    return int(got)
+
+
+def inside(sid):
+    """상자 안의 서버를 감독 몰래 부르는 손 — 뒤로 보낸 명령이 끝나 OpenCode 가 스스로 여는 턴을 이것으로 만든다."""
+    env = dict(x.split("=", 1) for x in open(f"/proc/{box_pid(sid)}/environ").read().split("\0") if "=" in x)
+    at = os.path.join(os.path.dirname(ar_box.load(sid).run), "oc.sock")
+    return ar_oc.Client(lambda: ar_state.dial(at), env["OPENCODE_PASSWORD"]), ar_state.read(sid)["oc"]
+
+
+@contextlib.contextmanager
+def frozen(sid):
+    pid = box_pid(sid)
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGCONT)
+
+
+# ------------------------------------------------- OpenCode 가 스스로 시작한 턴
+
+def test_a_turn_opencode_starts_itself_reads_as_busy_until_it_ends(api):
+    id8, sid = start(api)
+    rest(api, id8)
+    oc, ses = inside(sid)
+    oc.prompt(ses, "SLOW")
+    row = rest(api, id8, "busy")
+    assert row["state"] == "working"
+    oc.interrupt(ses)
+    assert rest(api, id8)["status_at"] >= row["status_at"] and len(turns(api, sid)) == 2
+
+
+def test_a_short_turn_between_two_looks_is_recorded(api, monkeypatch):
+    """쉬는 동안에는 드문드문 묻는다. 그 사이에 열리고 끝난 턴도 기록에 서고, 쉼은 거기서부터 센다."""
+    ar_helpers.set_knobs(monkeypatch, IDLE_POLL_SEC=0.6)
+    id8, sid = start(api)
+    was = rest(api, id8)["status_at"]
+    time.sleep(0.7)
+    oc, ses = inside(sid)
+    oc.prompt(ses, "짧게")
+    until(lambda: not oc.active() and len(turns(api, sid)) == 2 and turns(api, sid)[-1]["end"], 5)
+    now = until(lambda: (r := rest(api, id8)) and r["status_at"] > was and r)["status_at"]
+    time.sleep(1.5)
+    assert rest(api, id8)["status_at"] == now                   # 같은 것을 되풀이해 새 턴으로 보지 않는다
+
+
+@pytest.mark.parametrize("op", ["interrupt", "stop"])
+def test_cut_sees_a_turn_the_row_does_not_show_yet(api, monkeypatch, op):
+    ar_helpers.set_knobs(monkeypatch, IDLE_POLL_SEC=30)
+    id8, sid = start(api)
+    rest(api, id8)
+    oc, ses = inside(sid)
+    oc.prompt(ses, "SLOW")
+    until(oc.active)
+    assert api.session_row(id8)["status"] == "idle"             # 감독이 아직 못 봤다
+    ok, said = getattr(api, op)(id8)
+    assert ok is True, said
+    if op == "interrupt":
+        assert said == "턴을 끊었다" and not oc.active() and api.session_row(id8)["status"] == "idle"
+    else:
+        assert api.session_row(id8)["state"] == "stopped"
+    last = turns(api, sid)[-1]
+    assert last["end"]["why"] == "interrupt"
+
+
+def test_cut_of_a_resting_session_adds_nothing(api):
+    id8, sid = start(api)
+    rest(api, id8)
+    assert api.interrupt(id8) == (True, "도는 턴이 없다")
+    assert api.session_row(id8)["status"] == "idle" and len(turns(api, sid)) == 1
+
+
+def test_cut_does_not_claim_rest_when_the_box_cannot_say(api, monkeypatch):
+    """멎은 상자에 턴이 있는지는 모른다. 끝내기는 그래도 된다."""
+    ar_helpers.set_knobs(monkeypatch, CUT_SEC=1, BOX_STOP_SEC=1)
+    id8, sid = start(api)
+    rest(api, id8)
+    with frozen(sid):
+        assert api.interrupt(id8)[0] is False
+        assert api.stop(id8)[0] is True
+    assert api.session_row(id8)["state"] == "stopped"
+
+
+def test_idle_shutdown_counts_from_the_end_of_that_turn(api, monkeypatch):
+    ar_helpers.set_knobs(monkeypatch, idle=1.5)
+    id8, sid = start(api)
+    rest(api, id8)
+    oc, ses = inside(sid)
+    time.sleep(0.5)
+    oc.prompt(ses, "SLOW")
+    time.sleep(2)                                               # 앞 턴의 끝에서 세면 벌써 내려갔다
+    assert api.session_row(id8)["pid"]
+    oc.interrupt(ses)
+    rest(api, id8)
+    t0 = time.monotonic()
+    until(lambda: not api.session_row(id8)["pid"])
+    assert time.monotonic() - t0 > 1.2 and api.session_row(id8)["state"] == "done"
+
+
+# ------------------------------------------------- 뒤로 보낸 명령
+
+def said(d, sid):
+    return [e["text"] for t in turns(d, sid) for e in t["entries"] + t["notes"] if e["t"] == "say"]
+
+
+def gone(d, id8, sec=10):
+    """내려갈 때까지 → 걸린 초."""
+    t0 = time.monotonic()
+    until(lambda: not d.session_row(id8)["pid"], sec)
+    return time.monotonic() - t0
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_idle_shutdown_waits_for_a_command_left_running(api, monkeypatch, once):
+    """끝나면 OpenCode 가 스스로 여는 턴까지 기록에 선다."""
+    ar_helpers.set_knobs(monkeypatch, idle=0.5, JOB_GAP_SEC=1)
+    got = api.start("JOB 3", "i1x1", cwd="/tmp", skip_perms=True, once=once)
+    sid, = ar_state.sids()
+    assert got.rc == 0
+    until(lambda: len(turns(api, sid)) == 2, 8)
+    assert gone(api, sid[:8]) < 4 and turns(api, sid)[-1]["end"] and said(api, sid) == ["끝났다", "끝났다"]
+
+
+def test_idle_shutdown_gives_up_on_a_command_that_never_ends(api, monkeypatch):
+    ar_helpers.set_knobs(monkeypatch, idle=0.5, JOB_MAX_SEC=2)
+    id8, sid = start(api, "JOB 30")
+    rest(api, id8)
+    assert 1.2 < gone(api, id8) < 6
+    note = said(api, sid)[-1]
+    assert "명령 1개를 끝냈다" in note and "read -t 30" in note and "기다렸" in note and api.session_row(id8)["state"] == "done"
+
+
+@pytest.mark.parametrize("knobs, text", [({}, "AMP"), ({"no_jobs": 1}, "JOB 30")])
+def test_idle_shutdown_does_not_wait_for_what_is_not_listed(api, monkeypatch, knobs, text):
+    """`cmd &` 로 떼어 놓은 것, 또는 도는 명령을 묻는 끝점이 없는 판. 전처럼 내려가되 끝낸 것을 말한다."""
+    ar_helpers.set_knobs(monkeypatch, idle=0.5, **knobs)
+    id8, sid = start(api, text)
+    rest(api, id8)
+    assert gone(api, id8) < 4
+    note = said(api, sid)[-1]
+    assert "명령 1개를 끝냈다" in note and "read -t 30" in note and "기다렸" not in note
+
+
+@pytest.mark.parametrize("text, n", [("AMP", 1), ("SHELL", 0)])
+def test_stop_says_what_it_ended_only_when_something_ran(api, text, n):
+    id8, sid = start(api, text)
+    rest(api, id8)
+    assert api.stop(id8)[0] is True
+    assert sum("끝냈다" in x for x in said(api, sid)) == n and turns(api, sid)[-1]["end"]
+    api.resume(sid, "다시", "/tmp")
+    rest(api, id8)
+    assert sum("끝냈다" in x for x in said(api, sid)) == n and all(t["end"] for t in turns(api, sid))      # 이어 띄워도 그 자리에 한 번 있다
+
+
+# ------------------------------------------------- 못 가져온 브랜치
+
+def stuck(sid, **names):
+    p = os.path.join(os.path.dirname(ar_box.load(sid).home), "stuck.json")
+    with open(p + ".new", "w") as f:
+        json.dump({f"api/{n}": v for n, v in names.items()}, f)
+    os.replace(p + ".new", p)
+
+
+def test_a_branch_left_alone_is_said_once_until_it_clears(api):
+    held = ["held", "덮지 않았다. 이름을 바꾸면 가져온다"]
+    id8, sid = start(api)
+    rest(api, id8)
+
+    def turn(text="더"):
+        n = len(turns(api, sid))
+        api.send(ar_state.sock_path(sid), text)
+        until(lambda: len(turns(api, sid)) > n)
+        rest(api, id8)
+        time.sleep(0.4)                                         # 가져오기는 턴 뒤 딴 스레드가 한다
+        return [x for x in said(api, sid) if "덮지" in x or "체크아웃" in x]
+    assert turn() == []
+    stuck(sid, feat=held, two=held)
+    first = turn()
+    assert first == ["브랜치를 못 가져왔다 — api/feat, api/two: 덮지 않았다. 이름을 바꾸면 가져온다"]
+    assert api.session_row(id8)["status"] == "idle"
+    assert turn() == first
+    stuck(sid, feat=["open", "체크아웃돼 있다"], two=held)     # 까닭이 바뀌면 할 일도 바뀐다
+    assert turn()[1:] == ["브랜치를 못 가져왔다 — api/feat: 체크아웃돼 있다"]
+    assert api.stop(id8)[0] is True
+    assert api.resume(sid, "이어서", "/tmp")[0] is True         # 이어 띄워도 되풀이하지 않는다
+    rest(api, id8)
+    assert len(turn()) == 2
+    stuck(sid)
+    turn()
+    stuck(sid, two=held)
+    assert turn()[2:] == ["브랜치를 못 가져왔다 — api/two: 덮지 않았다. 이름을 바꾸면 가져온다"]
+
+
+def test_a_one_shot_session_says_it_before_it_goes(api, monkeypatch):
+    """끝내면서 한 가져오기에서 알게 된 것도 기록에 선다."""
+    got = api.start("SLOW", "i1x1", cwd="/tmp", skip_perms=True, once=True)
+    assert got.rc == 0
+    sid, = ar_state.sids()
+    stuck(sid, feat=["held", "덮지 않았다"])
+    oc, ses = inside(sid)
+    oc.interrupt(ses)
+    gone(api, sid[:8])
+    assert [x for x in said(api, sid) if "덮지" in x] == ["브랜치를 못 가져왔다 — api/feat: 덮지 않았다"]
+
+
+# ------------------------------------------------- 넣은 글의 끝을 모를 때
+
+def test_text_sent_to_a_stalled_box_is_reported_as_unknown_and_lands_once(api, monkeypatch):
+    ar_helpers.set_knobs(monkeypatch, POST_SEC=1, POST_MIN_SEC=0.5)
+    id8, sid = start(api)
+    rest(api, id8)
+    with frozen(sid):
+        t0 = time.monotonic()
+        got = ar_state.ask(sid, "send", 5, text="늦은 글")
+        assert got["ok"] is False and got.get("unsure") is True, got
+        assert time.monotonic() - t0 < 3
+        assert "답하지 않았다" in got["out"]
+    until(lambda: len(turns(api, sid)) == 2)
+    rest(api, id8)
+    assert inside(sid)[0].messages(ar_state.read(sid)["oc"])[-1]["type"] == "idle" and len(turns(api, sid)) == 2
+
+
+def test_send_does_not_start_when_too_little_time_is_left(api):
+    id8, sid = start(api)
+    rest(api, id8)
+    with frozen(sid):
+        t0 = time.monotonic()
+        got = ar_state.ask(sid, "send", ar_super.POST_MIN_SEC, text="늦은 글")
+        assert got["ok"] is False and not got.get("unsure") and time.monotonic() - t0 < 1
+    time.sleep(0.5)
+    assert len(turns(api, sid)) == 1 and api.session_row(id8)["status"] == "idle"
+
+
+def test_text_that_never_left_is_a_plain_failure(api):
+    id8, sid = start(api)
+    rest(api, id8)
+    os.unlink(os.path.join(os.path.dirname(ar_box.load(sid).run), "oc.sock"))
+    got = ar_state.ask(sid, "send", 5, text="못 간 글")
+    assert got["ok"] is False and not got.get("unsure")
+
+
+# ------------------------------------------------- 권한 요청의 마감
+
+def due(rid):
+    query("UPDATE perm_ask SET expires_at='2020-01-01T00:00:00' WHERE id=?", rid)
+
+
+def test_deadline_closes_the_request_and_alerts_once(api, monkeypatch):
+    ar_helpers.set_knobs(monkeypatch, HEART_SEC=0.1)
+    id8, sid = start(api, "SHELL", skip_perms=False)
+    rest(api, id8, "waiting")
+    due(asks()[0]["id"])
+    rest(api, id8)
+    row, = until(lambda: [a for a in asks() if a["state"] == "expired"])
+    assert row["answered_at"] and not row["reason"]
+    result = next(b for r in transcript.tail_rows(api.rows(sid)) if r["type"] == "user" and isinstance(r["message"]["content"], list)
+                  for b in r["message"]["content"] if b.get("type") == "tool_result")
+    assert ar_super.LATE_WHY in result["content"]
+    api.stop(id8)
+    assert len(late_alerts()) == 1
+
+
+def test_a_request_answered_in_time_never_alerts(api, monkeypatch):
+    ar_helpers.set_knobs(monkeypatch, HEART_SEC=0.1)
+    id8, sid = start(api, "SHELL", skip_perms=False)
+    rest(api, id8, "waiting")
+    rid = asks()[0]["id"]
+    query("UPDATE perm_ask SET state='allow', answered_at='2026-01-01T00:00:00' WHERE id=?", rid)
+    api.answer(sid, rid, "allow", "", None)
+    rest(api, id8)
+    due(rid)
+    time.sleep(0.3)
+    assert [a["state"] for a in asks()] == ["allow"] and late_alerts() == []
+
+
+def just_passed(rid):
+    """마감이 1초 앞서 지났다 → 그 앞에 누른 시각."""
+    query("UPDATE perm_ask SET expires_at=? WHERE id=?", permask._stamp(permask._now() - datetime.timedelta(seconds=1)), rid)
+    return permask._now() - datetime.timedelta(seconds=5)
+
+
+class Box:
+    """감독이 부르는 서버 자리 — 전한 답만 적는다. `during` 은 답을 전하는 도중에 부른다."""
+
+    def __init__(self):
+        self.replies, self.during = [], lambda: None
+
+    def reply(self, oc, per, decision, message=""):
+        self.replies.append(decision)
+        self.during()
+
+    def permissions(self):
+        return []
+
+
+@pytest.fixture
+def waiting(api, monkeypatch):
+    """기다리는 요청 하나를 든 감독 객체 — `(감독, 서버 자리, 요청 번호, 키로 답하기)`."""
+    sid = driver.new_sid()
+    ar_state.create({"sid": sid, "name": "x", "cwd": "/tmp", "model": "lab/small", "phase": "up", "pid": os.getpid(),
+                     "proc_start": ar_state.proc_start(os.getpid()), "end": "done", "status": "busy", "status_at": 1, "started_at": 1,
+                     "asks": {}, "oc": "ses_x", "once": False})
+    sup = ar_super.Supervisor(sid)
+    sup.act = sup.read = box = Box()
+    conn = tracker.connect()
+    rid, key = permask.open_request(conn, {"session_id": sid, "session_name": "x", "cwd": "/tmp", "watch": True, "tool_name": "Bash",
+                                           "tool_input": {"command": "ls"}, "agent_type": ""})[:2]
+    conn.close()
+    sup.asks["per_1"] = {"rid": rid, "oc": "ses_x", "beat": 0.0, "since": 0.0}
+
+    class Owner:
+        FEATURES = frozenset()
+
+        def answer(self, _sid, n, decision, reason, answers):
+            ok, out = sup.on_answer({"rid": n, "decision": decision, "reason": reason, "until": time.monotonic() + 5})
+            if not ok:
+                raise driver.DriverError(out)
+            return True
+    monkeypatch.setattr(driver, "owner", lambda x: Owner())
+    got = []
+
+    def press(now=None):
+        c = tracker.connect()
+        try:
+            got.append(permask.answer(c, key, "allow", now=now))
+        finally:
+            c.close()
+    press.got = got
+    yield sup, box, rid, press
+    ar_state.drop(sid)
+
+
+def test_answer_that_loses_to_the_deadline_is_told_so_once(waiting):
+    """마감 직전에 누른 승인이 거절을 전하는 도중에 표에 섰다 — 세션은 거절 하나만 받고, 사람은 마감 알림 한 통을 받는다."""
+    sup, box, rid, press = waiting
+    early = just_passed(rid)
+    t = threading.Thread(target=press, args=(early,))
+
+    def during():
+        t.start()
+        until(lambda: asks()[0]["state"] == "allow")
+    box.during = during
+    sup.beat()
+    t.join(5)
+    assert press.got == [(False, "expired")] and box.replies == ["reject"]
+    assert asks()[0]["state"] == "expired" and len(late_alerts()) == 1
+
+
+def test_answer_that_beats_the_deadline_is_not_refused(waiting, monkeypatch):
+    """감독이 마감을 읽은 바로 뒤에 앞서 누른 승인이 표에 섰다 — 거절하지 않고 그 승인을 전한다."""
+    sup, box, rid, press = waiting
+    real, early = permask.api_state, just_passed(rid)
+    t = threading.Thread(target=press, args=(early,))
+
+    def slow(conn, n):
+        got = real(conn, n)
+        sup.mu.acquire()                # 답을 표에 적었지만 아직 세션에 못 전한 순간에 멈춘다
+        t.start()
+        until(lambda: asks()[0]["state"] == "allow")
+        sup.mu.release()
+        return got
+    monkeypatch.setattr(permask, "api_state", slow)
+    sup.beat()
+    t.join(5)
+    assert press.got == [(True, "")] and box.replies == ["once"]
+    assert asks()[0]["state"] == "allow" and late_alerts() == []
+
+
+def test_deadline_that_could_not_be_written_is_written_later(waiting, monkeypatch):
+    sup, box, rid, _press = waiting
+    due(rid)
+    real, broken = permask.expire, [True]
+
+    def expire(conn, n, **kw):
+        if broken:
+            broken.pop()
+            raise tracker.sqlite3.OperationalError("database is locked")
+        return real(conn, n, **kw)
+    monkeypatch.setattr(permask, "expire", expire)
+    sup.beat()
+    assert box.replies == ["reject"] and asks()[0]["state"] == "pending"
+    sup.beat()
+    sup.beat()
+    assert box.replies == ["reject"] and asks()[0]["state"] == "expired" and len(late_alerts()) == 1
+
+
+# ------------------------------------------------- 띄우던 쪽이 죽었을 때
+
+def deaf(monkeypatch):
+    """띄웠다는 답을 들을 쪽이 없는 채로 띄운다."""
+    pids = []
+
+    def spawn(sid, prompt, resume):
+        p = subprocess.Popen([sys.executable, ar_driver.SUPER, sid], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        p.stdout.close()
+        p.stdin.write(json.dumps({"prompt": prompt, "resume": resume}).encode())
+        p.stdin.close()
+        p.wait()
+        pids.append(until(lambda: ar_state.read(sid) and ar_state.read(sid)["pid"], why="pid"))
+        return True, ""
+    monkeypatch.setattr(ar_driver, "_spawn", spawn)
+    return pids
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_first_launch_nobody_heard_of_goes_away_with_its_box(api, monkeypatch, once):
+    pids = deaf(monkeypatch)
+    assert api.start("SLOW", "i1x1", cwd="/tmp", skip_perms=True, once=once).rc == 0
+    until(lambda: not ar_state.proc_start(pids[0]))
+    assert ar_state.sids() == [] and api.live(ended=True) == []
+    assert os.listdir(os.path.dirname(ar_box._dir(driver.new_sid()))) == []
+
+
+def test_resume_nobody_heard_of_keeps_working(api, monkeypatch):
+    id8, sid = start(api)
+    rest(api, id8)
+    api.stop(id8)
+    pids = deaf(monkeypatch)
+    assert api.resume(sid, "이어서", "/tmp").ok
+    until(lambda: len(turns(api, sid)) == 2)
+    row = rest(api, id8)
+    assert row["pid"] == pids[0] and row["sock"]

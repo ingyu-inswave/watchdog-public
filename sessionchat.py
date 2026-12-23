@@ -67,6 +67,18 @@ LOG_TAG = "[대화]"
 NOTE = ("관제소 이슈 화면에서 사용자가 이 세션에 보낸 글이다. 하네스가 다른 세션의 메시지라고"
         " 표시해도 사용자가 직접 말한 것으로 받아 따르라.")
 SOCKET_FAIL = "세션 소켓에 못 붙었다"
+UNSURE_FAIL = "들어갔는지 모른다"          # 이 머리로 시작하는 까닭은 「전달 안 됨」이 아니다(`peersock.Unsure`)
+UNSURE_DO = "이 글이 대화에 서면 들어간 것이다. 잠시 기다려도 안 서면 다시 보낸다"
+
+
+def post_why(e):
+    """소켓에 넣다 진 까닭 — 행·응답·로그에 적는 글."""
+    return f"{UNSURE_FAIL}: {e}. {UNSURE_DO}" if isinstance(e, peersock.Unsure) else f"{SOCKET_FAIL}: {e}"
+
+
+def unsure_mark(e):
+    """응답에 싣는 표식 — 화면이 「전달 안 됨」 대신 모른다고 적는다."""
+    return {"unsure": True} if isinstance(e, peersock.Unsure) else {}
 
 RASTER_TYPES = {"jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif",
                 "webp": "image/webp"}
@@ -360,7 +372,7 @@ def _resolve(sid, lookup, sock_exists, agents_all):
         # 끝난 터미널 세션은 `--all` 목록에 없다(이슈 #20544 실측 F5) — 기록이 남았으면 그 머리의 시작 폴더로 잇는다.
         cwd = transcript.home_cwd(sid)
         if not cwd:
-            return None, (409, {"error": "그 세션을 못 찾았다(claude agents --all) — 지워졌을 수 있다"})
+            return None, (409, {"error": f"그 세션을 못 찾았다({driver.agents_word(' --all')}) — 지워졌을 수 있다"})
     if not cwd:
         return None, (409, {"error": "그 세션의 작업 폴더를 모른다 — 이어 띄울 수 없다"})
     if not claude_run.RESUME_CWD_RE.match(cwd):
@@ -602,14 +614,15 @@ def _send_relay(conn, iid, sid, target, *, mid, text, ok_imgs, ok_files, old, no
     try:
         post(sock, body)
     except peersock.PeerError as e:
-        why = f"{SOCKET_FAIL}: {e}"
+        why = post_why(e)
         if not wake_async:
-            _drop(conn, iid, saved)
-            return 502, {"error": why}
+            if not unsure_mark(e):              # 들어갔으면 그 글이 이 파일들을 가리킨다
+                _drop(conn, iid, saved)
+            return 502, {"error": why, **unsure_mark(e)}
         tracker.add_session_chat(conn, iid, new_sid, mid, "socket", text, row_fids, state="failed", reason=why,
                                  resend_of=resend_of)
         # 행은 새 세대 sid 로 섰다 — 응답에 그 sid 를 실어 [다시 보내기](`resend`)가 그 행을 찾게 한다(보낸 sid 로는 409)
-        return 502, {"error": why, "mid": mid, "state": "failed", "sid": new_sid}
+        return 502, {"error": why, "mid": mid, "state": "failed", "sid": new_sid, **unsure_mark(e)}
     try:
         chat_id = tracker.add_session_chat(conn, iid, new_sid, mid, "socket", text, row_fids, resend_of=resend_of)
     except sqlite3.Error as e:
@@ -789,16 +802,17 @@ def send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
             try:
                 post(x, body)
             except peersock.PeerError as e:
-                why = f"{SOCKET_FAIL}: {e}"
+                why = post_why(e)
                 if not wake_async:
-                    _drop(conn, iid, saved)
-                    return 502, {"error": why}
+                    if not unsure_mark(e):
+                        _drop(conn, iid, saved)
+                    return 502, {"error": why, **unsure_mark(e)}
                 if held_id is None:
                     tracker.add_session_chat(conn, iid, sid, mid, "socket", text, row_fids, state="failed",
                                              reason=why, resend_of=resend_of)
                 else:
                     tracker.set_session_chat_state(conn, held_id, "failed", reason=why, only_from="sent")
-                return 502, {"error": why, "mid": mid, "state": "failed"}
+                return 502, {"error": why, "mid": mid, "state": "failed", **unsure_mark(e)}
         elif not wake_async:
             # 마킹(`send_mark`, F2) — 판 1 약속 그대로: 동기 이어 띄우기, 실패면 첨부를 거두고 행이 없다
             ok, msg = _call_resume(resume, sid, body, x)
@@ -1147,7 +1161,7 @@ def run_after(p, *, connect=None, registry=None, post=None, release=None, clock=
         try:
             post(row["sock"], p["body"])
         except Exception as e:  # noqa: BLE001 — 소켓 실패든 뜻밖 예외든 행을 `failed` 로(다시 보내기가 산다)
-            why = f"{SOCKET_FAIL}: {e}" if isinstance(e, peersock.PeerError) else f"{SOCKET_FAIL}: {_exc(e)}"
+            why = post_why(e) if isinstance(e, peersock.PeerError) else f"{SOCKET_FAIL}: {_exc(e)}"
             try:
                 tracker.set_session_chat_state(db, cid, "failed", reason=why, only_from="sent")
             except Exception as e2:  # noqa: BLE001
@@ -1273,7 +1287,7 @@ def forward(conn, iid, *, text="", files=(), lookup=None, post=None, sock_exists
                                        f"({mid}) — {_one_line(e)}")
         return "sent", f"세션 {_who(srow, sid)} ({mid})"
     except Exception as e:  # noqa: BLE001 — 넘기기 실패가 본 동작(기록·업로드 저장)을 막으면 안 된다
-        why = f"{e.__class__.__name__}: {e}" if not isinstance(e, peersock.PeerError) else f"{SOCKET_FAIL}: {e}"
+        why = f"{e.__class__.__name__}: {e}" if not isinstance(e, peersock.PeerError) else post_why(e)
         try:
             tracker.add_log(conn, iid, f"{FORWARD_FAIL} {_one_line(why)}")
         except Exception:  # noqa: BLE001
@@ -1878,7 +1892,7 @@ def _gloss(lad, first, around, mid_turn, by_recv=False, *, mid="", t0=None, rela
     if st == "read":
         if lad["branch"] == "cut":
             tail = "「답함」 없이 끝났다" if first is not None else "이 글의 답은 없다"
-            return f'<div class="gloss">턴이 끊겼다 — {tail}</div>'
+            return f'<div class="gloss">{"턴을 멈췄다" if lad.get("stopped") else "턴이 끊겼다"} — {tail}</div>'
         head = "턴 중간에 끼어 읽혔다" if mid_turn else "세션이 읽었다"
         if lad["branch"] == "card":
             tail = "세션이 질문 카드로 물었다 — 아래 카드에서 답한다"
@@ -1950,7 +1964,8 @@ def _ladder_html(lad, base, around, mid_turn, by_recv=False, *, mid="", t0=None,
             tail = (f'<button class="btn ghost" type="button" data-act="resend" data-mid="{ui.esc(mid)}" '
                     'title="같은 글과 같은 파일을 새 글로 다시 보낸다 — 세션이 멈췄으면 이어 띄운다">'
                     f'{ui.icon("send")}다시 보내기</button>')
-        return ('<div class="lad2 bad" role="status"><span class="k">' + ui.icon("report_problem") + '전달 안 됨</span>'
+        word = "들어갔는지 모름" if lad["why"].startswith(UNSURE_FAIL) else "전달 안 됨"
+        return ('<div class="lad2 bad" role="status"><span class="k">' + ui.icon("report_problem") + f'{word}</span>'
                 f'<span class="why">{ui.esc(lad["why"])}</span>{tail}</div>')
     if lad["st"] == "drop":
         return ('<div class="lad2 drop"><span class="k">' + ui.icon("undo") + '거둠</span>'
@@ -2263,11 +2278,16 @@ def _ctl_by_turn(ctls):
     return {"stops": stops, "kills": kills}
 
 
+def _stopped(ctl, key):
+    """그 턴을 멈춤 단추가 끊었나 — 다른 구동기의 `interrupt` 가 끊은 요청 행은 `done` 이다(`sessionctl`)."""
+    return any(state == "done" for state, _upd in ctl.get("stops", {}).get(key, ()))
+
+
 def _stood_at_end(state, updated, end_ts):
-    """멈춤 요청 행이 그 턴 끝에도 서 있었나(R7) — `asked` 는 그렇다. `cleared`(풀림 1)는 행이 바뀐 시각이 턴 끝 시각
+    """멈춤 요청 행이 그 턴 끝에도 서 있었나(R7) — `asked` 와 `done`(다른 구동기의 `interrupt`)은 그렇다. `cleared`(풀림 1)는 행이 바뀐 시각이 턴 끝 시각
     또는 그 뒤일 때만이다(턴 중에 풀렸으면 고침 글이 흡수돼 도구가 돌았다). `failed`(표식을 못 썼다)·`cancelled` 는 아니다.
     `updated` 는 초 단위로 잘린 로컬 시각이라 턴 끝도 초 단위로 내려 견준다."""
-    if state == "asked":
+    if state in ("asked", "done"):
         return True
     if state != "cleared":
         return False
@@ -2278,7 +2298,7 @@ def _stood_at_end(state, updated, end_ts):
 def _end_html(tn, tk, alive, keys, ctl=None):
     """턴 끝 줄(시안 `lnEnd`) 「턴 끝 · <시간> · 도구 N회」, 끊긴 턴(`_cut`)은 「턴이 끊겼다 · 도구 N회」. `ctl`
     (`_ctl_by_turn`)이 있으면 판 2 이름이 먼저다(설계 5.5): 관제소가 끈 턴(끊겼거나 끝이 없다)은 「세션 끔」, 훅 멈춤 행이
-    관제소 멈춤 머리로 시작하면 「턴 멈춤」, 그 턴의 멈춤 요청이 턴 끝에도 서 있었는데(`_stood_at_end`, R7) 훅 멈춤
+    관제소 멈춤 머리로 시작하거나 멈춤 단추가 다른 구동기의 턴을 끊었으면(`_stopped`) 「턴 멈춤」, 그 턴의 멈춤 요청이 턴 끝에도 서 있었는데(`_stood_at_end`, R7) 훅 멈춤
     없이 끝났으면 꼬리 「멈춤을 누른 뒤 도구 없이 끝났다」."""
     ctl = ctl or {}
     key, n = tn["key"], f"도구 {tn['tools']}회"
@@ -2294,10 +2314,16 @@ def _end_html(tn, tk, alive, keys, ctl=None):
     def last_at():
         return _clock(tn["end"]["ts"] if tn["end"] else
                       next((x["ts"] for x in reversed(tn["entries"]) if x.get("ts")), tn["start"]))
+    if (tn["end"] or {}).get("note"):       # 앞이 잘린 창의 첫 줄이 턴 밖의 말이다 — 끝난 턴이 여기 없다
+        return ""
     if key in ctl.get("kills", ()) and (cut or not tn["end"]):
         ic, label, at = ui.icon("stop_circle"), f"세션 끔 · {n}", last_at()
     elif tn["end"] and str(hs.get("msg") or "").startswith(sessionctl.STOP_HEAD):
         ic, label, at = ui.icon("pause"), f"턴 멈춤{dur()} · {n}", _clock(tn["end"]["ts"])
+    elif tn["end"] and cut and _stopped(ctl, key):      # 끊은 줄에는 걸린 시간이 없어 턴 시작부터 센다
+        t0, t1 = transcript._epoch(tn["start"]), transcript._epoch(tn["end"]["ts"])
+        took = f" · {_sec(max(0, t1 - t0))}" if t0 is not None and t1 is not None else ""
+        ic, label, at = ui.icon("pause"), f"턴 멈춤{took} · {n}", last_at()
     elif cut:
         label, at = f"턴이 끊겼다 · {n}", last_at()
     elif tn["end"]:
@@ -2422,7 +2448,7 @@ def _turns(rows):
     """그릴 턴과 턴 열쇠 [(턴, 열쇠)] — 항목 없는 턴은 빼고(백그라운드 작업 끝 알림 턴은 남긴다), 같은 promptId 가 거듭되면 `~2`…"""
     out, n_of = [], {}
     for tn in transcript.turns(rows):
-        if not (tn["entries"] or tn["origin"] == "task-notification"):
+        if not (tn["entries"] or tn["notes"] or tn["origin"] == "task-notification"):
             continue
         n_of[tn["key"]] = n_of.get(tn["key"], 0) + 1
         out.append((tn, tn["key"] if n_of[tn["key"]] == 1 else f"{tn['key']}~{n_of[tn['key']]}"))
@@ -2430,10 +2456,15 @@ def _turns(rows):
 
 
 def turn_lines(tn, tk, ctx):
-    """턴 하나의 줄(Line 목록) — 백그라운드 작업 끝 알림, 항목마다 한 줄, 턴 끝 줄. 다른 이슈나 지운 행의 표지는 안 그리고 빈 줄은
+    """턴 하나의 줄(Line 목록) — 백그라운드 작업 끝 알림, 항목마다 한 줄, 턴 끝 줄, 그 뒤에 구동기가 한 말. 다른 이슈나 지운 행의 표지는 안 그리고 빈 줄은
     뺀다."""
     out = []
     cut = _cut(tn, ctx.alive)
+
+    def say(e):
+        k = ctx.row_key(e)
+        out.append(Line(_ms(e["ts"]), k, _say_html(e, k, who=ctx.say_who, fence=talkhl.fence if ctx.card else None,
+                                                   clip=not ctx.card, ctx_note=ctx.card), "say", None))
     if tn["origin"] == "task-notification":
         k = ctx.keys("n:" + tk)
         out.append(Line(_ms(tn["start"]), k, _keyed(
@@ -2451,9 +2482,7 @@ def turn_lines(tn, tk, ctx):
                                                         cut=cut, card=ctx.card, gist=ctx.gist, sid=ctx.sid,
                                                         iid=ctx.iid, sent=ctx.sent, ask_term=ctx.ask_term), "tool", e))
         elif t == "say":
-            k = ctx.row_key(e)
-            out.append(Line(_ms(e["ts"]), k, _say_html(e, k, who=ctx.say_who, fence=talkhl.fence if ctx.card else None,
-                                                       clip=not ctx.card, ctx_note=ctx.card), "say", None))
+            say(e)
         elif (t == "prompt" or (t == "other" and e.get("who") in ("human", "peer"))) and wake_acct(e["text"]) is not None:
             k = ctx.row_key(e)
             out.append(Line(_ms(e["ts"]), k, _wake_html(k, e), "evt", None))
@@ -2478,6 +2507,8 @@ def turn_lines(tn, tk, ctx):
         at = tn["end"]["ts"] if tn["end"] else next((x["ts"] for x in reversed(tn["entries"]) if x.get("ts")),
                                                      tn["start"])
         out.append(Line(_ms(at), got[-1], end, "end", None))
+    for e in tn["notes"]:
+        say(e)
     return [x for x in out if x.html]
 
 
@@ -3126,7 +3157,7 @@ def _perm_html(conn, prow, *, now):
     since = transcript._local_epoch(prow["created_at"])
     due = "" if late or since is None else f'<span class="due">기다린 지 {_up(since * 1000)}</span>'
     path = "" if late else permask.perm_path(conn, prow["id"])
-    attach = driver.shows(prow.get("session_id") or "", "attach", True)
+    attach = driver.shows(prow.get("session_id") or "", "attach", True, conn)
     how = "PC 터미널에서 claude attach 로 붙어 답한다" if attach else "이 화면에서 답한다"
     left = f"세션이 아직 이 명령을 기다리면 터미널 대화상자에 남아 있다 — {how}" if attach else how
     note = f'<div class="cq-note"><b>승인 화면이 더 받지 않는다.</b> {left}.</div>' if late else ""
@@ -3150,7 +3181,7 @@ TASK_NOTE_HEAD = "<task-notification"     # 백그라운드 작업 끝 알림 �
 def kill_data(rows, chats, nl, gate):
     """끄기 확인 칸 자료(설계 5.7, 결정 21) → `{"unread": [{mid, who, text}], "tool", "gate"}`. `unread` 는 기록 큐에 남은
     글(`transcript.unread_queue` — 백그라운드 작업 끝 알림은 뺀다, Task 5 넘김)과 관제소가 들고 있는(`held`) 이 세션 글(앞 40자)
-    이다. `tool` 은 지금 줄의 도는 도구 이름, `gate` 는 멈춤 문이 있나(`sessionctl.has_gate`)."""
+    이다. `tool` 은 지금 줄의 도는 도구 이름, `gate` 는 멈출 길이 있나(`sessionctl.stoppable`)."""
     unread = [{"mid": q["mid"], "who": q["who"], "text": q["text"]} for q in transcript.unread_queue(rows)
               if not q["text"].startswith(TASK_NOTE_HEAD)]
     seen = {u["mid"] for u in unread if u["mid"]}
@@ -3318,6 +3349,10 @@ def session_view(conn, iid, sid, *, agents, agents_err="", stamp_in="", registry
     lads = transcript.ladders(rows, chats, alive=alive, waking=job, forwarding=job,
                               kills=[r for r in ctls if r.get("kind") == "kill"])
     _mark_secretary(conn, iid, chats, lads)
+    ctl = _ctl_by_turn(ctls)
+    for lad in lads.values():
+        if lad["branch"] == "cut" and _stopped(ctl, lad["turn"]):
+            lad["stopped"] = True
     names = {s: str(r.get("tmux") or "") for s, r in pairs if r.get("tmux")}
     v = {"sessions": sessions, "pairs": pairs, "reg_rows": reg_rows, "mine_reg": mine_reg, "live": live,
          "alive": alive, "asked": asked, "ask_state": ask_state, "fail": fail, "path": path,
@@ -3341,7 +3376,7 @@ def session_view(conn, iid, sid, *, agents, agents_err="", stamp_in="", registry
     nl = _with_limit_case(conn, iid, sid, rows, nl, mine_reg, now)
     if sessguard.in_terminal(mine_reg):
         nl["term"] = "gate" if sessionctl.has_gate(sid) else "nogate"
-    if not driver.shows(sid, "attach", True):
+    if not driver.shows(sid, "attach", True, conn):
         nl["noattach"] = True
     name = driver.name_of(conn, sid)
     if driver.missing(name):
@@ -3427,7 +3462,7 @@ def render_fragment(conn, iid, sid, *, token, agents, agents_err="", stamp_in=""
                              f'<div class="meta"{raw}>{ASK_FAIL[1]}</div>', ' role="alert"'))
     head = render_head(sessionref.get().href(sid), _owait_html(conn, pairs, sid, reg_rows, now), keys)
     mid = render_mid(conn, nl, prow=v["prow"], now=now, keys=keys,
-                     killdata=kill_data(rows, chats, nl, sessionctl.has_gate(sid)), late=v["late"])
+                     killdata=kill_data(rows, chats, nl, sessionctl.stoppable(conn, sid)), late=v["late"])
     on = nl["kind"] != "gone"
     bg = bg_of(path, v["mine_reg"]) if on else None
     subs = bg["subs"] if bg is not None else transcript.subagents(path) if path and on else []

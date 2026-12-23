@@ -8,8 +8,8 @@
 남아 산 것으로 보인다. 끄는 것을 잊어도 `SLEEP_S` 뒤에는 스스로 끝난다.
 
 글에 `권한` 이 들면 권한 요청을 하나 열고 답이 올 때까지 `blocked` 로 선다. 글에 `바쁘게` 가 들면 다음 글이 올 때까지 일하는 중
-(`status` 가 `busy`)으로 남는다. `once` 발사는 한 턴을 적고 곧바로 끝난 세션이다. 환경변수 `FAKEDRV_FAIL`(쉼표 목록)에 `live`·`answer` 가
-들면 그 메서드가 던진다. 운영 상태 뿌리에서는 돌지 않는다.
+(`status` 가 `busy`)으로 남는다. `once` 발사는 한 턴을 적고 곧바로 끝난 세션이다. 환경변수 `FAKEDRV_FAIL`(쉼표 목록)에 `live`·`answer`·
+`interrupt` 가 들면 그 메서드가 던진다. 운영 상태 뿌리에서는 돌지 않는다.
 """
 import contextlib
 import datetime
@@ -103,13 +103,16 @@ def _sid_of(x):
 
 
 def _append(s, *rows):
-    """대화 기록에 줄을 덧붙인다 — `(종류, 글)`. 답 줄의 모델은 받은 값, 없으면 기본 모델이다. 종류 `system` 은 턴의 끝이다."""
+    """대화 기록에 줄을 덧붙인다 — `(종류, 글)`. 답 줄의 모델은 받은 값, 없으면 기본 모델이다. 종류 `system` 은 턴의 끝,
+    `cut` 은 사람이 끊은 턴이다."""
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     prompt, out = str(uuid.uuid4()), ""
     for kind, text in rows:
         r = {"type": kind, "uuid": str(uuid.uuid4()), "timestamp": now, "sessionId": s["sid"], "cwd": s["cwd"],
              "turnPromptId": prompt}
-        if kind == "user":
+        if kind == "cut":
+            r.update(type="user", message={"role": "user", "content": [{"type": "text", "text": text}]})
+        elif kind == "user":
             r.update(promptId=prompt, origin={"kind": "human"}, message={"role": "user", "content": text})
         elif kind == "system":
             r.update(subtype="turn_duration", durationMs=100)
@@ -123,6 +126,7 @@ def _append(s, *rows):
 
 
 END = ("system", "")            # 턴의 끝 줄
+CUT = ("cut", "[Request interrupted by user]")
 
 
 def _ended(sid):
@@ -344,6 +348,24 @@ class FakeDriver:
                 os.unlink(_sock(sid))
         _close_asks(asks)
         return True, f"멈췄다: {id8}"
+
+    def interrupt(self, id8):
+        _failing("interrupt")
+        sid = _sid_of(id8)
+        if not sid:
+            return False, f"모르는 세션이다: {id8}"
+        with _locked():
+            s = _read(sid)
+            if not _alive(s):
+                return False, f"세션 {id8} 은 끝났다"
+            asks = s["asks"]
+            if not (s["busy"] or asks):
+                return True, "도는 턴이 없다"
+            _append(s, CUT)
+            s.update(asks=[], busy=False, status_at=_ms())
+            _write(s)
+        _close_asks(asks)
+        return True, f"턴을 끊었다: {id8}"
 
     def live(self, ended=False):
         _failing("live")

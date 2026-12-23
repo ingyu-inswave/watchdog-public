@@ -426,7 +426,8 @@ def _default_base():
 # 관제소 주소 — 링크·알림·세션 CLI 가 이 값으로 콘솔을 부른다. env `WATCHDOG_OPS` → site.toml
 # `console.url` → 바인드에서 짓기. **https 가 원칙이다**(이슈 #732) — 폰 Chrome 이 발급한 설치형
 # 앱(WebAPK)은 범위를 https 로 받아 http 링크를 못 잡는다. 루프백 평문은 혼자 쓰는 기본값이다.
-OPS_SVC_BASE = os.environ.get("WATCHDOG_OPS") or _site("console.url", None) or _default_base()
+# 부르는 주소와 보일 주소가 다른 자리(API 세션의 상자는 중계를 부른다, 이슈 #20637)는 보일 주소를 env `WATCHDOG_LINK` 로 준다.
+OPS_SVC_BASE = os.environ.get("WATCHDOG_LINK") or os.environ.get("WATCHDOG_OPS") or _site("console.url", None) or _default_base()
 # 옮기기 전 관제소 origin(site.toml `console.legacy_urls`) — DB·알림·브리핑에 쌓인 URL 이 이 모양으로
 # 남는다. 허용목록(`notifications._safe_loc`·`briefing._clip_suggestions`)이 판정 전에
 # `upgrade_console_url` 로 접는다. 옛 주소가 필요한 테스트도 이 상수에서 짓는다.
@@ -1000,6 +1001,12 @@ SESSION_TOKEN_DIR = wdhome.path("executor", "session-tokens")
 def _ops_base():
     """개인 콘솔 주소 — env `WATCHDOG_OPS` 를 부를 때 다시 본다(지금 세션 CLI 들의 관례)."""
     return os.environ.get("WATCHDOG_OPS") or OPS_SVC_BASE
+
+
+def cli_link(base):
+    """세션 CLI 가 찍는 링크의 앞부분(끝 `/` 없음). `base` 는 `cli_token` 이 준 부르는 주소다. env `WATCHDOG_LINK` 가 있으면 그것이고
+    없으면 `base` 그대로다. 요청과 「닿지 못했다」 오류는 `base` 를 쓴다."""
+    return (os.environ.get("WATCHDOG_LINK") or base).rstrip("/")
 
 
 cli_base = _ops_base   # 공개 이름 — 바깥 도구 문 명령(`bin/tool`)이 공유 토큰 없이 주소만 읽는다
@@ -1838,6 +1845,18 @@ PREFLIGHT_UNREACHABLE = "도달성 검사 실패"
 # 이름이 `--req` 가 아닌 까닭: `issue-new --req` 는 이미 요건 번호다(`REQ_FIELDS`) — 출처 칸 가족(`src_*`)으로 둔다.
 SRC_MID_RE = re.compile(r"^(c[0-9a-f]{8}|dec-[0-9]{1,9})$")
 SRC_MID_HEADER = "X-Watchdog-Src-Mid"
+
+
+def cli_driver(text):
+    """응답 글 → (부른 세션의 구동기 이름, 그 줄을 뺀 글). `driver: <이름>` 줄(`driver.reply_line`)이 없으면 「claude」 다 — 옛 콘솔과
+    Claude 세션이 그렇다. CLI 가 세션에 하는 안내(끄는 법, 다시 여는 법)가 이것으로 갈린다."""
+    name, rest = "claude", []
+    for ln in (text or "").splitlines():
+        if ln.startswith("driver: "):
+            name = ln[len("driver: "):].strip() or name
+        else:
+            rest.append(ln)
+    return name, "\n".join(rest)
 
 
 def cli_src_headers(name, src_mid=""):

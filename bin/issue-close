@@ -55,7 +55,7 @@
 이슈 #1159) — 닫기 요청에 `stop=<자기 id8>` 을 실으면 콘솔이 `stop` 일을 120초 뒤
 (`not_before`)로 넣고 응답에 `stop-work: #<일> <id8>` 을 싣는다. 이 명령은 `setsid`
 셸을 띄우지 않는다(콘솔이 꺼져 있으면 닫기도 정리 예약도 안 된다). 정리해도 대화는
-남아 `claude attach <id>` 로 다시 열 수 있다 — 되돌릴 수 없는 행동이 아니다.
+남아 `claude attach <id>`(다른 구동기의 세션이면 관제소 대화 화면)로 다시 열 수 있다 — 되돌릴 수 없는 행동이 아니다.
 
 `--keep-session` 은 정리를 아예 안 한다(사람이 이어서 말을 걸 참이면 그걸 써라) —
 닫은 뒤 `POST /api/issues/<번호>/keep-session?bg=<id8>` 로 그 세션 행의 살려 둠 칸
@@ -79,7 +79,7 @@ import urllib.error
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import SWEEP_KEEP_DIR, cli_option_shaped, cli_request, cli_token, cli_wants_help  # noqa: E402
+from config import SWEEP_KEEP_DIR, cli_driver, cli_option_shaped, cli_request, cli_token, cli_wants_help  # noqa: E402
 
 USAGE = ('usage: issue-close <이슈번호> ["한 줄 요약"] '
          '[--keep-session] [--no-report "<사유>"] [--drop-decisions "<사유>"] '
@@ -288,6 +288,9 @@ def main(argv):
         sys.exit(f"닫지 못했다 {e.code}: {body[:MAX_ERR_CHARS]}")
     except (urllib.error.URLError, OSError) as e:
         sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+    name, text = cli_driver(text)
+    stop_how = f"`claude stop {me}`" if name == "claude" else "관제소의 그 대화 화면에서 끈다"
+    again = "claude attach 로 다시 열 수 있다" if name == "claude" else "관제소의 그 대화 화면에서 다시 볼 수 있다"
     # bg:·stop-work: 줄은 내부 계약(자기 세션 정리용)이라 감추고, 나머지(closed·
     # decisions-carried 등)는 다 보인다 — 이월 사실이 안 보이면 세션 보고에서
     # 결정 행방이 또 사라진다(이슈 #107 2항).
@@ -321,15 +324,14 @@ def main(argv):
         # 이슈를 닫았다고 자기를 죽이면 **진짜 자기 작업이 끊긴다**. 콘솔도 같은
         # 판정으로 일을 넣지 않는다(실측: 시험 이슈 #491~#493, 2026-09-10).
         print(f"이 세션({me})은 이 이슈에 기록돼 있지 않다 — 정리 예약은 걸지 "
-              "않는다(대리·시험 닫기로 본다). 정말 멈추려면 "
-              f"`claude stop {me}`")
+              f"않는다(대리·시험 닫기로 본다). 정말 멈추려면 {stop_how}")
         return
     got = parse_stop_work(text)
     if got is None or got[1] != me:
         fail = next((ln for ln in text.splitlines() if ln.startswith("stop-failed:")), "")
         print("정리 예약을 콘솔이 받지 않았다 — 아무것도 멈추지 않았다"
               f"{(' (' + fail[len('stop-failed:'):].strip() + ')') if fail else ''}"
-              f". 정말 멈추려면 `claude stop {me}`")
+              f". 정말 멈추려면 {stop_how}")
         return
     # **옛 "살려 둬" 표식을 걷는다** — 자동 정리가 한 판 동안 옛 표식도 읽으므로
     # 안 걷으면 이 세션이 계속 비켜 간다(칸은 콘솔이 이미 껐다). 걷어낸 사실은
@@ -340,7 +342,7 @@ def main(argv):
     # "정리했다"가 아니라 "정리를 예약했다"라고 말한다 — 실제 종료는 콘솔이 그 일을
     # 실행기에 내줄 때(이 프로세스가 끝난 한참 뒤)고, 그 결과는 일 장부가 갖는다.
     print(f"{STOP_DELAY_SEC}초 뒤 이 세션({me}) 정리 예약(일 #{got[0]}) "
-          "— 대화는 남는다(claude attach 로 다시 열 수 있다). "
+          f"— 대화는 남는다({again}). "
           "형제 세션은 건드리지 않는다")
 
 

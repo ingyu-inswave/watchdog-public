@@ -177,7 +177,7 @@ def _forward(db, sid, items, lookup, post):
                 raise peersock.PeerError("레지스트리에 그 세션이 없다")
             post(row["sock"], body)
         except Exception as e:  # noqa: BLE001 — 한 글의 실패를 행에 남기고 다음 글로 간다
-            if tracker.set_session_chat_state(db, cid, "failed", reason=f"{sessionchat.SOCKET_FAIL}: {e}",
+            if tracker.set_session_chat_state(db, cid, "failed", reason=sessionchat.post_why(e),
                                               only_from="sent") == 1:
                 _sched_failed(db, cid)
 

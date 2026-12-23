@@ -332,6 +332,9 @@ def _recorded_only(row):
     return kind == "task-notification" or (not kind and bool(row.get("isMeta")))
 
 
+DRIVER_NOTE = "driver_note"       # `system` 줄의 `subtype` — Claude 는 쓰지 않는다(`driver.py` 「기록의 줄」)
+
+
 def _wanted(row):
     return isinstance(row, dict) and not row.get("isSidechain") and row.get("type") in (
         "user", "assistant", "attachment", "system") and not _recorded_only(row)
@@ -620,7 +623,7 @@ def _kind_of(row, key="origin"):
 
 
 def turns(rows):
-    """파일 순서 한 번 훑기로 턴 묶음 → `[{key, start, origin, entries, end, tools, last_say, superseded, hook_stop}]`.
+    """파일 순서 한 번 훑기로 턴 묶음 → `[{key, start, origin, entries, end, tools, last_say, superseded, hook_stop, notes}]`.
     `hook_stop` 은 그 턴 안 `hook_stopped_continuation` 첨부 `{msg, ts}`(`hook_stops` 와 같은 행, 없으면 None) — 턴 끝 줄의
     「턴 멈춤」이 읽는다(설계 5.5).
     새 턴은 도구 결과가 아닌 `user` 행이 열고(턴이 없거나 닫혔거나 그 행 `turnPromptId` 가 있고 지금 key 와 다를 때 — 필드
@@ -630,6 +633,8 @@ def turns(rows):
     새 턴을 열면 — 새 턴을 연 행과 지금 턴을 연 행이 둘 다 `promptId` 를 달고 그 값이 다르면 — 앞 턴에 `superseded` 를
     단다(R31). CLI 는 세션마다 한 프롬프트씩 돌아 다른 프롬프트가 열렸다는 것이 앞 턴이 끝났다는 사건이다. 같은
     `promptId` 로 갈린 두 턴(`!` 명령의 `<bash-input>`·`<bash-stdout>`, isMeta 머리 행)과 어느 한쪽에 값이 없는 턴은 아니다.
+    구동기가 턴 밖에서 한 말(`DRIVER_NOTE`, 이슈 #20637)은 턴을 열지 않는다 — 앞의 닫힌 턴의 `notes` 에 담고, 그 턴의 끝과 마지막 답은
+    그대로다. 읽은 창이 그 줄에서 시작해 앞 턴이 없으면 항목 없는 닫힌 꼬리 턴(`end` 에 `note`)이 든다.
     항목 꼴과 글 가르기는 이슈 #2112 설계 5.4·5.5. `queue-operation` 은 `_wanted` 를 거치지 않고 `absorbed_mid_turn` 제거
     한 가지만 `mine` 으로 읽는다(그 밖의 큐 행은 항목도 턴도 만들지 않는다)."""
     out, seen, by_id, dead = [], set(), {}, set()
@@ -641,7 +646,7 @@ def turns(rows):
         if cur is not None and cur["end"] is None and cur_prompt and prompt and prompt != cur_prompt:
             cur["superseded"] = True
         cur, cur_prompt = {"key": key, "start": start, "origin": origin, "entries": [], "end": None, "tools": 0,
-                           "last_say": "", "superseded": False, "hook_stop": None, "proc_end": False}, prompt
+                           "last_say": "", "superseded": False, "hook_stop": None, "proc_end": False, "notes": []}, prompt
         out.append(cur)
         return cur
 
@@ -675,7 +680,12 @@ def turns(rows):
         uid = str(r.get("uuid") or "")
         t = r.get("type")
         if t == "system":
-            if r.get("subtype") == "turn_duration" and cur is not None and cur["end"] is None:
+            if r.get("subtype") == DRIVER_NOTE and str(r.get("content") or "").strip():
+                e = {"t": "say", "text": str(r["content"]).strip(), "ts": ts, "uuid": uid}
+                if cur is None:
+                    open_turn("tail", ts, "")["end"] = {"ts": ts, "ms": None, "uuid": uid, "note": True}
+                (cur["entries"] if cur["end"] is None else cur["notes"]).append(e)
+            elif r.get("subtype") == "turn_duration" and cur is not None and cur["end"] is None:
                 cur["end"] = {"ts": ts, "ms": r.get("durationMs"), "uuid": uid}
         elif t == "attachment":
             a = r.get("attachment") or {}
@@ -840,7 +850,7 @@ def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
     `ctx` 는 보냄에 붙는 까닭(`waking` 깨우는 중 · `held` 받아 둠 · `after` 턴 끝을 기다림(#2395, `why` 에 행 reason) · `temp` 임시
     조수를 띄우는 중 · `unsure` 임시 조수가 떴는지 모름(`child`) · ""), `resent` 는 다른 글의 `resend_of` 가 이 행 id 다(「아래에 다시 보냈다」).
     꼬리 첫 행보다 먼저 만든 withdrawn·failed·held(일 없음) 행은 다른 글처럼 `old` 다 — 도는 일의 held·waking 은 아니다.
-    행 상태가 읽음 판정보다 먼저다(설계 5.8): withdrawn → drop · failed → lost(행 reason) · held 는 넘기기 일이 있으면 받아 둠,
+    행 상태가 읽음 판정보다 먼저다(설계 5.8): withdrawn → drop · 기록에 읽힌 적 없는 failed → lost(행 reason) · held 는 넘기기 일이 있으면 받아 둠,
     없으면 lost(콘솔이 다시 떴다 — 메모리 사건이라 `alive` 를 보지 않는다) · waking 은 일이 있을 때만 깨우는 중이고, 일이
     없는 waking 은 판 1 판정으로 떨어진다.
     받음은 첫 `enqueue`(깨우기 글은 행 시각), 읽음은 `turns` 의 첫 `mine` 이다 — `popAll`·`delivered_to_agent` 는 읽음이 아니다.
@@ -881,7 +891,7 @@ def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
             lad["st"] = "old"                   # 꼬리 밖 행 상태 글도 개수로 접는다 — 끝 턴 뒤에 영영 남지 않게(9a 리뷰 I2)
         elif state == "withdrawn":
             lad["st"], lad["recv"] = "drop", None
-        elif state == "failed":
+        elif state == "failed" and mid not in reads:       # 못 넣었다고 적었어도 읽힌 글은 읽힌 것이다
             lad["st"], lad["recv"], lad["why"] = "lost", None, str(c.get("reason") or "")
         elif state == "held":
             if forwarding:

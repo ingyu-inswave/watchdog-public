@@ -1057,6 +1057,12 @@ def all_default_warning(conn, iid, rows=None):
             f"`{bin_}/issue-wait-decision {iid} --off` 로 떼라")
 
 
+def _wait_reply(conn, iid, rows=None):
+    """표식을 켠 응답 본문 — 경고 한 줄(`all_default_warning`)과 부른 세션의 구동기 줄(`driver.reply_line`) 가운데 있는 것."""
+    import driver
+    return "\n".join(x for x in (all_default_warning(conn, iid, rows), driver.reply_line(conn, tracker.src_planted()[2])) if x)
+
+
 def handle_wait_decision(iid, form):
     """POST /issues/<id>/wait-decision — 결정 재개 표식 켜기·끄기(이슈 #580).
 
@@ -1095,15 +1101,15 @@ def handle_wait_decision(iid, form):
                          f"{config.CLI_BIN}/issue-decisions {iid} 로 답을 읽고 이어가라"
                          "(--pending 은 답한 결정을 숨긴다). 방금 올린 [결정 필요] 가 거절됐으면(issue-log 종료코드 1) "
                          "결정이 아예 안 올라간 것이다 — 거절 문구대로 고쳐 다시 올린 뒤 표식을 달아라"), None
-        # 켬이 성공한 세 갈래는 본문에 경고 한 줄을 싣는다(`all_default_warning`, 이슈 #2006 판 2) — 콘솔이 302 본문으로
+        # 켬이 성공한 세 갈래는 본문에 경고 한 줄을 싣는다(`_wait_reply`, 이슈 #2006 판 2) — 콘솔이 302 본문으로
         # 내고 CLI 가 찍는다. 화면 토글은 302 를 따라가 본문을 안 본다.
         if tag in (row["tags"] or "").split(","):
-            return 200, all_default_warning(conn, iid), back   # 이미 달려 있다 — 로그를 안 늘린다
+            return 200, _wait_reply(conn, iid), back   # 이미 달려 있다 — 로그를 안 늘린다
         if not tracker.add_issue_tag(conn, iid, tag):
             now = tracker.get(conn, iid)
             if now is None or now["state"] == "done":
                 return 409, closed, None
-            return 200, all_default_warning(conn, iid), back   # 다른 요청이 먼저 달았다
+            return 200, _wait_reply(conn, iid), back   # 다른 요청이 먼저 달았다
         left = tracker.unanswered_decisions(conn, iid)
         if not left:
             tracker.claim_issue_tag(conn, iid, tag)
@@ -1111,7 +1117,7 @@ def handle_wait_decision(iid, form):
                          "읽고 이어가라"), None
         tracker.add_log(conn, iid, f"[결정 재개 표식] {who}켰다 — 사람이 마지막 "
                                    "결정에 답하면 이 이슈 세션을 이어 발사한다")
-        return 200, all_default_warning(conn, iid, left), back
+        return 200, _wait_reply(conn, iid, left), back
     finally:
         conn.close()
 

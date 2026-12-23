@@ -230,9 +230,9 @@ def head_of(text):
 
 # ── 메뉴와 열림 ───────────────────────────────────────────────────────
 
-def test_install_is_an_open_screen_just_before_token():
+def test_install_is_an_open_screen_before_app_and_token():
     names = [p for p, _n, _d in portal.SCREENS]
-    assert names.index("/install") == names.index("/token") - 1 and "/install" in portal.OPEN_SCREENS
+    assert names.index("/install") == names.index("/token") - 2 and "/install" in portal.OPEN_SCREENS
 
 
 def test_member_and_admin_see_the_menu_in_order_and_the_current_one_is_marked(run):
@@ -241,8 +241,8 @@ def test_member_and_admin_see_the_menu_in_order_and_the_current_one_is_marked(ru
         assert code == 200
         nav = re.search(r"<nav>(.*?)</nav>", text, re.S).group(1)
         hrefs = re.findall(r'<a href="([^"]+)"', nav)
-        assert hrefs[-4:] == ["/asks", "/install", "/token", "/share"] or hrefs[-3:-1] == ["/install", "/token"]
-        assert hrefs.index("/install") == hrefs.index("/token") - 1
+        assert hrefs[-5:] == ["/asks", "/install", "/app", "/token", "/share"] or hrefs[-4:-1] == ["/install", "/app", "/token"]
+        assert hrefs.index("/install") == hrefs.index("/token") - 2
         assert nav.count("aria-current") == 1
         assert '<a href="/install" class=on aria-current="page">관제소 설치</a>' in nav
 

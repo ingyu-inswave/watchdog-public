@@ -8,7 +8,10 @@
 ④ 세션 끝(`kill` 성공·세션 정리의 `sweep`). Stop 훅으로는 지우지 않는다. 끄기는 `dispatch.stop_session`(`claude stop`)
 하나다 — SIGINT 는 쓰지 않는다(bg 세션이 죽는다).
 
-GET 경로에서 부르는 것은 `marker`·`has_gate`·`stamp`·`killing` 뿐이고 이 넷은 아무것도 쓰지 않는다. 표식 뿌리 찾기는
+다른 구동기의 세션(이슈 #20637)에는 문이 없다 — 멈춤은 그 구동기의 `interrupt` 가 그 자리에서 턴을 끊는다. 표식을 안 두므로 풀림도
+멈춤 취소도 없고, 끊은 요청 행은 `done` 이다(대화 면이 그 턴을 「턴 멈춤」으로 그린다).
+
+GET 경로에서 부르는 것은 `marker`·`has_gate`·`stoppable`·`stamp`·`killing` 뿐이고 이 다섯은 아무것도 쓰지 않는다. 표식 뿌리 찾기는
 관제소 쪽에서 `root()` 하나다(플러그인 쪽 셋은 콘솔 코드를 못 가져와 따로 읽는다 — 같은 env·같은 기본값)."""
 import json
 import os
@@ -16,6 +19,7 @@ import shutil
 import time
 
 import dispatch
+import driver
 import peersock
 import sessguard
 import tracker
@@ -26,6 +30,7 @@ GATE_VERSION = "1"            # 이 관제소가 아는 문 판 — cap 이 이 
 STOP_HEAD = "[관제소 멈춤 "     # 문이 내는 stopReason 머리(`session-stop.py` STOP_HEAD 와 같은 글)
 KILL_FAIL = "끄기 요청이 닿지 못했다 — 세션은 하던 대로 일한다"
 MARKER_FAIL = "멈춤 표식을 못 썼다 — 세션은 하던 대로 일한다"
+INTERRUPT_FAIL = "턴을 못 끊었다"
 REG_FAIL = "세션 목록을 못 읽었다"
 TERMINAL_NOSTOP = "터미널에서 연 세션이라 여기서 멈추지 못한다 — 그 터미널에서 Esc 로 멈춘다"
 # 관제소가 들고 있는 글 상태 — 받아 둔 글(`held`)과 끝난 뒤 보내기(`after`, 이슈 #2395). 끄면 둘 다 거둔다(`kill`)
@@ -71,6 +76,11 @@ def has_gate(sid):
     except (OSError, ValueError):
         return False
     return v.isdigit() and int(v) >= int(GATE_VERSION)
+
+
+def stoppable(conn, sid):
+    """멈춤 단추가 듣나 — 문이 있는 Claude 세션이거나 다른 구동기의 세션이다. 문이 있으면 구동기에 안 묻는다."""
+    return has_gate(sid) or driver.name_of(conn, sid) != driver.CLAUDE
 
 
 def stamp(sid):
@@ -133,7 +143,7 @@ def _hms(ts):
 def stop(conn, iid, sid, *, reg_row, rows, path):
     """멈춤 → (코드, 응답). `reg_row` 는 등록부의 그 세션 행 — `{}` 면 없는 세션, None 이면 등록부를 못 읽은 것(판정
     안 함 → 502). 작업 중(busy)에만 표식을 둔다: idle·waiting·문 없음(결정 42)은 늦음·nogate 로 답한다. 이미 표식이
-    있으면 새 행 없이 그 id."""
+    있으면 새 행 없이 그 id. 다른 구동기의 세션이면 표식 대신 `interrupt` 다(`_interrupt`)."""
     if reg_row is None:
         return 502, {"error": REG_FAIL}
     if reg_row == {}:
@@ -144,6 +154,12 @@ def stop(conn, iid, sid, *, reg_row, rows, path):
     if status == "waiting":
         return 200, {"late": "waiting"}
     if not has_gate(sid):
+        try:
+            d = driver.owner(sid)
+        except driver.DriverError as e:
+            return 502, {"error": str(e)}
+        if d is not None:
+            return _interrupt(conn, iid, sid, d, reg_row.get("bg") or sid[:8], _turn_now(rows))
         if sessguard.in_terminal(reg_row):       # 문이 없을 때의 다음 길은 끄기 확인인데, 터미널 세션은 끄지 않는다(이슈 #20544)
             return 409, {"error": TERMINAL_NOSTOP}
         return 200, {"ok": False, "nogate": True}
@@ -162,6 +178,44 @@ def stop(conn, iid, sid, *, reg_row, rows, path):
         tracker.set_session_ctl(conn, rid, "failed", detail=str(e))
         return 502, {"error": MARKER_FAIL}
     return 200, {"ok": True, "id": rid}
+
+
+def _interrupt(conn, iid, sid, d, bg, turn):
+    """다른 구동기 `d` 의 세션을 멈춘다 → `stop` 의 (코드, 응답). 요청 행을 먼저 쓴다."""
+    rid = tracker.add_session_ctl(conn, iid, sid, "stop", turn)
+    try:
+        ok, out = d.interrupt(bg)
+    except Exception as e:  # noqa: BLE001 — 못 끊은 것은 행과 응답으로 말한다
+        ok, out = False, (str(e) or e.__class__.__name__)
+    if not ok:
+        tracker.set_session_ctl(conn, rid, "failed", detail=out)
+        return 502, {"error": f"{INTERRUPT_FAIL} — {out}"}
+    tracker.set_session_ctl(conn, rid, "done")
+    return 200, {"ok": True, "id": rid}
+
+
+def _interrupt_now(id8):
+    """Claude 구동기의 `interrupt`(`driver` 계약) — 멈춤 단추와 같은 `stop` 을 id8 만으로 부른다 → (멈췄나, 글). 표식을 걸 뿐이라
+    턴은 다음 도구 앞에서 선다. 이슈에 안 붙은 세션의 요청 행은 이슈 번호가 0 이다."""
+    try:
+        row = next((r for r in sessguard._claude_rows() if r["bg"] == id8), None)
+    except sessguard.RegistryError as e:
+        return False, f"{REG_FAIL} — {e}"
+    if row is None:
+        return False, f"산 세션이 아니다: {id8}"
+    sid = row["sid"]
+    path = transcript.path_for(sid) or ""
+    conn = tracker.connect()
+    try:
+        _code, got = stop(conn, tracker.issue_of_sid(conn, sid) or 0, sid, reg_row=row,
+                          rows=transcript.tail_rows(path) if path else [], path=path)
+    finally:
+        conn.close()
+    if got.get("ok"):
+        return True, "멈춤을 걸었다 — 다음 도구 앞에서 선다"
+    if got.get("late") == "idle":
+        return True, "이미 쉬고 있다"
+    return False, got.get("error") or ("이 세션은 멈춤 문이 없다" if got.get("nogate") else "세션이 답을 기다린다")
 
 
 def cancel(conn, iid, sid, *, rows):

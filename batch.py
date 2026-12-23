@@ -3648,7 +3648,7 @@ def push_waiters(conn):
     return waiting, held
 
 
-def slot_waiters(conn):
+def slot_waiters(conn, pinned=None):
     """바로 띄우기 자리 대기 이슈(id 순, 이슈 #768 spec §7-2, 컨트롤러 룰링 F1a) —
     `판밖발사`·`요청발사` 중 하나와 `wait:slot` 을 달고, state 가 open 이고, size 가 S 이고,
     owner 가 비어 있고, 세션이 한 번도 안 붙은 것.
@@ -3660,18 +3660,25 @@ def slot_waiters(conn):
     분할(크기를 바꾸며 태그는 남긴다)·수동 태그 편집이 두 표식을 비 S·담당
     있는 이슈에 남길 수 있는데, 태그만 보면 그 판정·크기를 기계가 건너뛴다.
     자동 발사 문(`launchgate`)에 막힌 것도 같다 — tick 이 10분마다 다시 보므로
-    로그 없이 뺀다. 일반 대화는 자리를 기다리지 않아 `issue_task` 그대로다."""
+    로그 없이 뺀다. 일반 대화는 자리를 기다리지 않아 `issue_task` 그대로다. 구동기 표식에 막힌 것은 목록 `pinned` 를 주면
+    (행, 까닭)으로 담는다(`tracker.launch_queue` 와 같다)."""
     arch, arch_day = tracker.archive_visible()
     mine = " AND " + tracker.mine_clause(conn, "issue_task.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
     rows = [dict(r) for r in conn.execute(
         "SELECT * FROM issue_task WHERE state='open' AND is_req=0" + arch + mine + " ORDER BY id",
         (arch_day,))]
+    def free(r):
+        why = launchgate.block(conn, r, by="event")
+        if pinned is not None and launchgate.is_pin(why):
+            pinned.append((r, why))
+        return not why
+
     return [r for r in rows
             if tracker.WAIT_SLOT_TAG in (r["tags"] or "").split(",") and issues._is_spawned(r)
             and r["size"] == "S" and not (r["owner"] or "")
             and not tracker.sessions_for(conn, r["id"])
             and tracker.team_auto_here(conn, r["id"])        # 다른 PC 가 띄울 팀 이슈는 조용히 둔다(이슈 #20524)
-            and not launchgate.block(conn, r, by="event")]
+            and free(r)]
 
 
 def resume_on_slot(now=None):
@@ -3701,7 +3708,10 @@ def resume_on_slot(now=None):
     launched, lines = 0, []
     conn = tracker.connect()
     try:
-        if not (held := slot_waiters(conn)):
+        held = slot_waiters(conn, pinned := [])
+        for row, why in pinned:
+            issues.tell_pin(conn, row["id"], why)
+        if not held:
             return 0, ""
         if refused := driver.refusal(conn):
             issues.driver_alert(refused, f"판 밖 발사 대기 {len(held)}건")
@@ -4040,7 +4050,9 @@ def fill_launch_queue(now=None):
             return 0, ""
         if launchgate.acct_block(conn, "queue"):
             return 0, ""
-        queue = tracker.launch_queue(conn, limit=cap)
+        queue = tracker.launch_queue(conn, limit=cap, pinned=(pinned := []))
+        for row, why in pinned:
+            issues.tell_pin(conn, row["id"], why)
         if not queue:
             return 0, ""
         if refused := driver.refusal(conn):
@@ -4048,7 +4060,7 @@ def fill_launch_queue(now=None):
             return 0, ""
         agents = issues._launch_agents()
         if agents is None:
-            return 0, f"{issues.LIVE_UNKNOWN} — 이번 tick 은 안 띄운다"
+            return 0, f"{issues.live_unknown()} — 이번 tick 은 안 띄운다"
         live = first = issues._live_claude_active_count(conn, agents)
         for row in queue:
             if live >= pace.tick_cap(conn, "queue", first):     # 건마다 다시 읽는다 — 무제한의 메모리 막이와 tick 몫(이슈 #20610)
@@ -4459,6 +4471,8 @@ def retry_missed_wakes(conn) -> dict:
             _held_notify(conn, iid, line)
             out["waiting"] += 1
         elif how or live_only:
+            if launchgate.is_pin(why := launchgate.block(conn, tracker.get(conn, iid), by="event")):
+                issues.tell_pin(conn, iid, why)
             out["waiting"] += 1
         else:
             ok, line = _launch_waiter(conn, iid, src, sha, where, caller)
@@ -4564,7 +4578,7 @@ def _restore_line(branch, base):
 def _post_to_live(conn, iid: int, others: list, text: str) -> tuple[str, str, str]:
     """이 이슈의 산 세션(`others` — `sessguard.live_bound` 행 가운데 글을 받을 세션들)에 글 한 통 — (how, bg, err).
 
-    how 는 `delivered`·`held`(넣었지만 받는 세션의 승인 창에 걸렸다, 이슈 #2132)·`failed` 다. 받을 소켓은 결정 재개와 같은
+    how 는 `delivered`·`held`(넣었지만 받는 세션의 승인 창에 걸렸거나 들어갔는지 모른다, `err` 가 그 까닭이다)·`failed` 다. 받을 소켓은 결정 재개와 같은
     `_decision_live_session` 이 `others` 가운데서만 고른다 — 쉬는 수리 세션이 더 새 행이어도 일하는 세션이 받는다. 넣을 곳이
     없으면(이 이슈 뒤 다른 이슈로 옮긴 세션, 소켓 없는 세션) `failed`(「그 세션의 소켓을 못 찾았다」)다. `bg` 는 로그에 적을 세션이다.
     착지 깨우기(`_wake_same_issue`)와 머지 대기자 깨우기(`_wake_waiter_live`, 이슈 #2371)가 같이 쓴다."""
@@ -4577,7 +4591,7 @@ def _post_to_live(conn, iid: int, others: list, text: str) -> tuple[str, str, st
         held = _post_live(target, text)
     except (peersock.PeerError, LookupError) as e:
         return "failed", target["bg"], str(e)[:120]
-    return ("held" if held else "delivered"), target["bg"], ""
+    return ("held", target["bg"], held_note(held)) if held else ("delivered", target["bg"], "")
 
 
 def _waiter_live_text(iid: int, merged_id: int, sha: str) -> str:
@@ -4616,7 +4630,7 @@ def _wake_waiter_live(conn, iid: int, text: str) -> tuple[str, str, str]:
     if how == "failed":
         return "failed", f"산 세션 {bg} 전달 실패: {err}", ""
     if how == "held":
-        return "held", f"산 세션 {bg} 에 깨우기 글을 보냈지만 {HELD_NOTE}", ""
+        return "held", f"산 세션 {bg} 에 깨우기 글을 보냈지만 {err}", ""
     return "delivered", f"산 세션 {bg} 에 깨우기 글을 전했다 — 새 세션은 띄우지 않는다", ""
 
 
@@ -4662,12 +4676,14 @@ def _wake_same_issue(conn, iid: int, head: str, *, why: str, by: str, live_text:
             return "blocked", log(f"{live_head} 산 세션 {bg} 전달 실패: {err}")
         if how == "held":
             # 승인 창에 걸린 글은 전한 것이 아니다(이슈 #2132) — 사람이 그 세션에서 승인해야 받는다.
-            line = log(f"{live_head} 산 세션 {bg} 에 보냈지만 {HELD_NOTE}")
+            line = log(f"{live_head} 산 세션 {bg} 에 보냈지만 {err}")
             _held_notify(conn, iid, line)
             return "blocked", line
         return "delivered", log(f"{live_head} 산 세션 {bg} 에 전했다")
     held = launchgate.block(conn, tracker.get(conn, iid), by=by)
     if held:
+        if launchgate.is_pin(held):
+            issues.tell_pin(conn, iid, held)
         return SELF_RESUME_HELD, held
     rounds = issues.rounds_since_landing(conn, iid)
     if rounds >= issues.MAX_AUTO_CHAIN:
@@ -5268,21 +5284,37 @@ def _decision_resume_notify(iid, title, line):
 # 다른 머신)에서는 사람이 그 세션 화면에서 승인해야 받는다.
 HELD_NOTE = ("그 세션의 승인 창에 걸렸다 — 세션은 아직 못 받았다. 그 세션 화면에서 승인하라"
              "(`crossSessionInbound: accept` 없이 뜬 세션이다)")
+UNSURE = "unsure"
+UNSURE_NOTE = ("그 세션에 들어갔는지 모른다 — 세션이 제때 답하지 않았다. 관제소는 이 글을 다시 보내지 않는다. 세션의 대화에 이 글이 "
+               "없으면 그 대화에 직접 적어 보낸다")
+
+
+def held_note(held):
+    """`_post_live` 가 참으로 준 값 → 로그와 알림에 적는 까닭."""
+    return UNSURE_NOTE if held == UNSURE else HELD_NOTE
 
 
 def _post_live(live, text):
     """산 세션 `live`(`sid`·`sock`) 소켓에 글 한 통을 넣고, 받는 세션 기록에서 그 글이 승인 창에 걸렸나를 본다 — 걸렸으면
     True(이슈 #2132). 보내기 직전 기록 끝을 찍고 그 뒤에 붙은 줄만 본다(`transcript.watch_delivery`, 최대 2초). 기록 파일이
-    없거나 끝내 모르면 False 다 — 종전처럼 전한 것으로 적는다. 소켓 실패는 `dispatch.post_chat` 의 예외 그대로다."""
+    없거나 끝내 모르면 False 다 — 종전처럼 전한 것으로 적는다. 소켓 실패는 `dispatch.post_chat` 의 예외 그대로다. 들어갔는지 모르면
+    (`peersock.Unsure`) `UNSURE` 다 — 참이라 부르는 쪽이 승인 창에 걸린 글처럼 다룬다: 전했다고 적지 않고, 다시 보내지 않고, 새로 띄우지
+    않고, 사람에게 알린다. 까닭 글은 `held_note` 다."""
     mark = transcript.delivery_mark(live.get("sid") or "")
-    dispatch.post_chat(live["sock"], text)
+    try:
+        dispatch.post_chat(live["sock"], text)
+    except peersock.Unsure as e:
+        print(f"[batch] 세션 {live.get('bg') or ''} 에 넣은 글이 들어갔는지 모른다: {e}", file=sys.stderr, flush=True)
+        return UNSURE
     return transcript.watch_delivery(mark, text) == "held"
 
 
 def _held_notify(conn, iid, line):
-    """승인 창에 걸린 글 알림 한 통 — 사람이 그 세션에 가서 승인해야 끝난다. 종류는 결정 재개와 같다(같은 길의 다른 끝)."""
+    """승인 창에 걸렸거나 들어갔는지 모르는 글(`UNSURE_NOTE` 가 든 줄) 알림 한 통 — 사람이 그 세션에 가 봐야 끝난다. 종류는 결정 재개와
+    같다(같은 길의 다른 끝)."""
     row = tracker.get(conn, iid)
-    notify.emit("decision_resume", f"승인 창에 걸림: #{iid} {(row['title'] if row else '')}",
+    what = "들어갔는지 모름" if UNSURE_NOTE in line else "승인 창에 걸림"
+    notify.emit("decision_resume", f"{what}: #{iid} {(row['title'] if row else '')}",
                 body=line[:400], url=f"{OPS_SVC_BASE}/issues/{iid}", issue_id=iid, tags=["warning"])
 
 
@@ -5404,7 +5436,7 @@ def _inject_live(conn, iid, text, log, *, tail, head="[결정 재개]"):
         err = str(e)[:120] or e.__class__.__name__
         return "undelivered", log(f"{head} 답을 산 세션 {live['bg']}에 넣지 못했다 — {err}")
     if held:
-        line = log(f"{head} 답을 산 세션 {_live_label(live)}에 보냈지만 {HELD_NOTE}")
+        line = log(f"{head} 답을 산 세션 {_live_label(live)}에 보냈지만 {held_note(held)}")
         _held_notify(conn, iid, line)
         return "held", line
     return "delivered", log(f"{head} 답을 산 세션 {_live_label(live)}에 전달했다 — {tail}")
@@ -5432,7 +5464,7 @@ def _decision_resume_no_opts(conn, iid, title, log, dids=()):
         if err:
             fail = f" (산 세션 {live['bg']} 전달 실패: {err})"
         elif held:
-            line = log(f"[결정 재개] 답을 산 세션 {_live_label(live)}에 보냈지만 {HELD_NOTE}")
+            line = log(f"[결정 재개] 답을 산 세션 {_live_label(live)}에 보냈지만 {held_note(held)}")
             _held_notify(conn, iid, line)
             return "held", line
         else:

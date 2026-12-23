@@ -14,6 +14,7 @@ import subprocess
 import flow_view as fv
 import mine
 import ui
+from helpers import swap_js
 from test_decpanel_js import PW, needs_browser
 from test_flow_page import _issue, _rows as _work_rows
 from test_mine_view import NOW, _log, _me, _mrows
@@ -31,6 +32,7 @@ async function open(width, extra, opt){
   opt = opt || {};
   const ctx = await b.newContext({ viewport: { width, height: 900 }, ...(extra || {}) });
   await ctx.addInitScript(() => { try { if (localStorage.getItem('wd.sfold') === null) localStorage.setItem('wd.sfold', 'block stall new'); } catch (e) {} });   /* 대기 접이는 펴 둔다(이슈 #20361 작업 5) */
+  await swapWatch(ctx);
   const posts = [], gets = [];
   await ctx.route('**/*', async (route) => {
     const req = route.request(), u = new URL(req.url());
@@ -86,7 +88,7 @@ const toast = (page) => page.evaluate(() => { const t = document.querySelector('
 def _browse(tmp_path, body, data):
     (tmp_path / "p.json").write_text(json.dumps(data), encoding="utf-8")
     js = tmp_path / "scene.mjs"
-    js.write_text(_LIB.replace("__PW__", os.path.join(PW, "index.mjs")) + "try {\n" + body
+    js.write_text(_LIB.replace("__PW__", os.path.join(PW, "index.mjs")) + swap_js() + "try {\n" + body
                   + "\n} finally { await b.close(); }\nconsole.log(JSON.stringify(out));\n", encoding="utf-8")
     p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=240)
     assert p.returncode == 0, p.stderr
@@ -228,18 +230,18 @@ _DONE_JS = r"""
     out.decide = { choice: await choice(4), posts: posts.length,
       focus: await page.evaluate(() => document.activeElement.textContent.trim()),
       acts: await page.$eval('#mb-m-4 [data-mb-write]', (x) => x.getClientRects().length) };
-    await page.click('#mb-m-4 [data-mb-totodo]');
-    await page.waitForSelector('.toast'); await page.waitForTimeout(300);
+    await afterSwap(page, () => page.click('#mb-m-4 [data-mb-totodo]'));      /* 옮기기·되돌리기·완료는 목록을 다시 받는다 — 갈린 뒤에 다음 행을 누른다 */
+    await page.waitForSelector('.toast');
     out.move = sent(posts, '/issues/4/move');
     out.was = await page.$eval('[data-mine-iid="4"]', (r) => r.getAttribute('data-was'));
     out.moveToast = await toast(page);
-    await page.click('.toast button'); await page.waitForTimeout(400);
+    await afterSwap(page, () => page.click('.toast button'));
     out.moveUndo = sent(posts, '/issues/4/move').slice(1);
     /* 기다리는 것 — 한 줄의 「완료」는 폼을 그대로 낸다(flow.js 의 JSON 길) */
     await page.click('[aria-controls="mb-m-6"]');
     await page.click('#mb-m-6 form[data-pl=done] button'); await page.waitForTimeout(200);
     out.wait = await choice(6);
-    await page.click('#mb-m-6 [data-mb-end]'); await page.waitForTimeout(400);
+    await afterSwap(page, () => page.click('#mb-m-6 [data-mb-end]'));
     out.waitState = sent(posts, '/issues/6/state');
     /* 할 일 — 한 줄 없이 바로 */
     await page.click('[aria-controls="mb-m-3"]');

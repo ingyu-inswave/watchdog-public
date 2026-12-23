@@ -97,7 +97,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import driver  # noqa: E402 — 발사 옵션 값 검사(이슈 #20632)
-from config import (CLI_BIN, SRC_MID_HELP, cli_option_shaped, cli_request, cli_token, cli_wants_help,  # noqa: E402
+from config import (CLI_BIN, SRC_MID_HELP, cli_link, cli_option_shaped, cli_request, cli_token, cli_wants_help,  # noqa: E402
                     split_src_mid)
 
 USAGE = ('usage: issue-new "<제목>" --size <S|M|L> '
@@ -818,9 +818,9 @@ def main(argv):
     if not m:
         # 등록됐는지 **모른다** — 성공처럼 끝내면 부르는 쪽이 없는 번호로
         # 다음 단계를 진행한다. 여기서 크게 실패시켜 사람이 목록을 보게 한다.
-        sys.exit(f"이슈 번호를 못 읽었다(Location={loc!r}) — {base}/issues 확인")
+        sys.exit(f"이슈 번호를 못 읽었다(Location={loc!r}) — {cli_link(base)}/issues 확인")
     iid = int(m.group(1))
-    print(f"#{iid} {base}/issues/{iid}")
+    print(f"#{iid} {cli_link(base)}/issues/{iid}")
     if not _apply_owner_dep(iid, owner, deps, src):
         # 등록은 됐다(번호는 이미 위 stdout 1행에 나갔다) — 그래도 0 이 아닌
         # 종료코드로 접는다. `set -e` 스크립트·`$?` 를 보는 호출자가 owner·

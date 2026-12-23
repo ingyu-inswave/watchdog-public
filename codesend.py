@@ -402,7 +402,7 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
             return 502, {"error": f"세션 목록을 못 물어봤다: {agents_all_err or '알 수 없음'}"}
         row = _resolve_resume_row(t, agents_all)
         if row is None:
-            return 409, {"error": "그 세션을 못 찾았다(claude agents --all) — 이미 지워졌을 수 있다"}
+            return 409, {"error": f"그 세션을 못 찾았다({driver.agents_word(' --all')}) — 이미 지워졌을 수 있다"}
         sid = row.get("sid") or ""
         why = _mail_refusal(sid)
         if why:

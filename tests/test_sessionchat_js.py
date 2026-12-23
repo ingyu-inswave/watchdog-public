@@ -1067,25 +1067,6 @@ def test_stop_without_a_gate_goes_to_the_kill_confirm():
     assert r["lis"][2].startswith("아직 안 읽은 글은 없다") and r["note"] == ""
 
 
-def test_stop_without_a_gate_says_api_for_an_api_session():
-    """API 구동기의 세션(조각의 `data-noswap="1"`)은 관제소가 띄웠어도 멈춤 문이 없다 — 「관제소 밖에서 띄웠거나」라고 말하지 않는다
-    (이슈 #20632 독립 확인 1회차). Claude 세션(표지 없음과 "0")의 글은 위 시험의 것 그대로다."""
-    out = _run(_OPS + r"""
-      var o = [];
-      for (var v of ['1', '0']) {
-        var p = opsBoot(), w = p.w;
-        await show(p, fr({mid: BUSY + killdata([], 0)}));
-        p.a.root.sel['.sc-frag'] = new E('div', {'data-noswap': v});
-        click(p, p.mid.querySelector('[data-act=stop]'));
-        w.reply(w.posts()[0], 200, JSON.stringify({ok: false, nogate: true})); await flush();
-        o.push(p.conf.querySelector('.confirm').querySelectorAll('li')[0].textContent);
-      }
-      return o;
-    """)
-    assert out[0] == "API 구동기의 세션은 「다음 도구 전 멈춤」을 못 받는다 — 끄는 길만 있다."
-    assert out[1].startswith("이 세션은 「다음 도구 전 멈춤」을 못 받는다(관제소 밖에서 띄웠거나")
-
-
 def test_card_answer_sends_picks_in_click_order():
     """여러 개 고름 물음에서 「다」 다음 「가」를 고르고 [답 보내기] → `POST …/card` 의 `picks` 가 고른 차례(`labels == ["다","가"]`).
     고르기 전엔 단추가 닫혀 있다. 「하나도 안 고름」은 다른 보기와 서로 푼다. 카드가 선 동안 작성칸은 「카드와 따로 글 쓰기」로

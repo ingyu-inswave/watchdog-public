@@ -385,6 +385,34 @@ def test_install_dry_run_writes_nothing(tmp_path, stub):
     assert "  이미 같다 — 건드리지 않았다" in r.stdout
 
 
+def _site_with_issue_start(w, value):
+    root = w.home / ".watchdog"
+    root.mkdir(mode=0o700)
+    (root / "site.toml").write_text(f'[instance]\nissue_start = {value}\n[paths]\ndeploy_dir = "~/{DEPLOY_NAME}"\n',
+                                    encoding="utf-8")
+
+
+@pytest.mark.parametrize("value", ["100", '"40001"', "true"])
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+def test_install_refuses_a_bad_issue_start_before_writing(tmp_path, stub, value, dry):
+    """틀린 `[instance] issue_start` 는 까닭 한 줄로 거절하고 아무것도 안 쓴다 — 파이썬 역추적을 보이지 않는다(이슈 #20637)."""
+    w = World(tmp_path, stub)
+    _site_with_issue_start(w, value)
+    before = _snapshot(w.home, skip=None)
+    r = w.run(*dry, *BASIC, "--webhook-file", str(w.hook_file))
+    assert r.returncode != 0
+    assert "issue_start 는 20001 이상의 정수여야 한다" in r.stderr and "아무것도 쓰지 않았다" in r.stderr
+    assert "Traceback" not in r.stdout + r.stderr
+    assert _snapshot(w.home, skip=None) == before
+
+
+def test_install_dry_run_says_the_issue_start_it_will_use(tmp_path, stub):
+    w = World(tmp_path, stub)
+    _site_with_issue_start(w, 40001)
+    r = w.run_ok("--dry-run", *BASIC, "--webhook-file", str(w.hook_file))
+    assert "다음 이슈 번호 40001" in r.stdout and "20001" not in r.stdout
+
+
 def test_install_without_systemd_says_how(tmp_path, stub):
     w = World(tmp_path, stub)
     r = w.run("--yes", "--webhook-file", str(w.hook_file))

@@ -4672,7 +4672,7 @@ def launch_repair(row, verdict, detail):
     try:
         conn = tracker.connect()
         try:
-            refused = driver.refusal(conn)
+            refused = driver.refusal(conn, row["issue_id"])
             cleared, reason = (False, refused) if refused else sessguard.clear_for_launch(conn, row["issue_id"])
             if not cleared:
                 # 큐 번호와 판정을 박는다 — 막은 것이 풀린 뒤 `sweep_held_repairs` 가
@@ -5188,9 +5188,9 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
             continue
         if refused is None and (refused := driver.refusal(conn)):
             _driver_alert(refused, row["issue_id"])
-        if refused:
+        if why := refused or driver.refusal(conn, row["issue_id"]):       # 조정 하위 이슈는 그 행만 막힌다
             out["waiting"] += 1
-            out["reasons"].append(f"{branch}: {refused[:120]}")
+            out["reasons"].append(f"{branch}: {why[:120]}")
             continue
         try:
             cleared, reason = sessguard.clear_for_launch(conn, row["issue_id"])

@@ -1374,3 +1374,12 @@ def test_refresh_does_not_read_the_registry_without_a_numbered_outside_row(conn)
     def boom():
         raise AssertionError("등록부를 읽었다")
     plainlist.refresh(conn, agents={}, now=NOW, registry=boom)
+
+
+def test_driver_note_is_not_a_new_answer(conn):
+    """구동기가 턴 밖에서 한 말(이슈 #20637)로 대화가 다시 「방금 끝남」이 되면 읽은 답의 알림이 또 간다."""
+    at = _at(hours=1)
+    iid, _sid_ = _chat(conn, at=at, rows=[*_turn("물음", at), td.driver_note("명령을 끝냈다", _utc(_at(minutes=5)))])
+    r = _row(conn, iid)
+    row = conn.execute("SELECT turn, turn_at, last_text FROM plain_chat WHERE issue_id=?", (iid,)).fetchone()
+    assert tuple(row) == ("done", _loc(at), "답이다.") and r.state == "new"

@@ -42,6 +42,7 @@ import work
 import codeopen
 import codeview
 import config
+import driver
 import gitlog
 import ui
 
@@ -1509,7 +1510,7 @@ def render_index(q, agents, agents_error, closed=()):
     if not sess_known:
         note = ui.alert(
             "라이브 세션을 못 물어봤다",
-            agents_error or "claude agents 조회 실패",
+            agents_error or f"{driver.agents_word()} 조회 실패",
             "아래 목록에 세션 배지가 빠져 있다 — '세션 없음'이 아니라 '모른다'다.")
     rows = "".join(_wt_row(p, sess.get(p.wt.path)) for p in shown)
     moving = f" · 움직이는 것 {len(shown):,}" if sess_known else ""

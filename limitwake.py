@@ -194,7 +194,7 @@ def run(conn, *, now, collect, post_live, resume, check_wake, log_issue, notify,
         card=None):
     """한 tick. `(깨운 세션 수, 요약 글)` — 깨운 것이 없으면 `(0, "")`.
 
-    `collect(conn)` → 후보 목록(`collect_live`), `post_live(live, text)` → 승인 창에 걸렸으면 True, `resume(sid, text, cwd, issue_id=)`
+    `collect(conn)` → 후보 목록(`collect_live`), `post_live(live, text)` → 승인 창에 걸렸으면 True·들어갔는지 모르면 `"unsure"`(둘 다 다시 깨우지 않는다), `resume(sid, text, cwd, issue_id=)`
     → `(ok, 출력)`, `check_wake(conn, bg)` → 거절 사유(빈 글이면 통과), `log_issue(conn, iid, line)`, `notify(kind, title, body)`.
     `collect` 가 던지면 그대로 올라간다 — 레지스트리를 못 읽은 채 사람 터미널 세션을 가려내지 못하고 깨우면 안 된다.
     `skip_jobs` 는 `skip_jobs_of(batch.CATALOG)` 를 호출부가 넘긴다(이 모듈은 잡 이름을 모른다).
@@ -242,7 +242,7 @@ def run(conn, *, now, collect, post_live, resume, check_wake, log_issue, notify,
             if c["live"]:
                 held = post_live(c["live"], text)
                 how = "held" if held else "live"
-                line = "승인 창에 걸림" if held else "산 세션에 글"
+                line = {"unsure": "들어갔는지 모름"}.get(held, "승인 창에 걸림") if held else "산 세션에 글"
             else:
                 why = "" if c["cwd"] else "cwd 를 모른다"
                 if not why and c["issue_id"] is not None:

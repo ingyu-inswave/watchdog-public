@@ -24,7 +24,7 @@ os.environ.pop("WATCHDOG_HOME", None)
 # 바인드 호스트·포트와 인증서 유무로 짓는다)와 토큰 파일 자리를 정한다. 사본 콘솔을 가리키려 셸에 준 값이 시험 속 콘솔이
 # 되어 평문 기본 주소를 전제한 시험이 거짓으로 진다. 같은 자리에서 지우고, 값이 필요한 시험은 제 몸에서 monkeypatch 로 준다.
 # `WATCHDOG_TOKEN`·`WATCHDOG_TLS_KEY`·`WATCHDOG_TTYD_BASE` 는 줘도 시험이 안 흔들려(12-11 실측) 두었다.
-for _name in ("WATCHDOG_OPS", "OPS_SVC_HOST", "OPS_SVC_PORT", "WATCHDOG_TLS_CERT", "WATCHDOG_TOKEN_FILE"):
+for _name in ("WATCHDOG_OPS", "WATCHDOG_LINK", "OPS_SVC_HOST", "OPS_SVC_PORT", "WATCHDOG_TLS_CERT", "WATCHDOG_TOKEN_FILE"):
     os.environ.pop(_name, None)
 
 # 말과 글꼴 격리(이슈 #20547) — 한국어 로케일에서는 git 안내가 번역돼 나오고, 사람이 `~/.config/fontconfig` 로 기본 글꼴을 바꾼 PC 에서는

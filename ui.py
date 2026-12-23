@@ -3493,7 +3493,7 @@ PHONE_TOP = {
     "/docs": ((".dh .fbox input", 1, "문서·절 이름 거르기 — " + _FILTER),
               ("a.dh-body", 1, "본문에서 찾기 — 남는다. 「이 화면」에도 있다")),
     "/docs/console/<*>": (("body > div > a", 2, "문서 허브·관제소 — 남는다. 셸 밖 문서의 길잡이다"),
-                          ("nav.series > a", 5, "묶음의 다른 편 — 남는다. 셸 밖 문서의 길잡이다")),
+                          ("nav.series > a", 6, "묶음의 다른 편 — 남는다. 셸 밖 문서의 길잡이다")),
     "/inbox": ((".card > form > textarea", 1, "글 칸 — 남는다"),),
     "/notifications": ((".fbox-bar input", 1, "이슈 번호·제목 필터 — 남는다"),
                        (".nchips > a.chip", 5, "갈래 칩 — 목록 거르기. 남는다(시안 표 밖)"),
@@ -3623,8 +3623,9 @@ def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None):
                if search else "")
             # 「폰 녹음」(이슈 #20594 판 4) — 녹음을 쓰는 앱 안에서만 선다(`wdNative.rec === true`). 누르면 앱의 녹음 화면이 열린다
             + f'<button type="button" class="fabact fabapp" data-app-rec hidden>{icon("graphic_eq")}<span class="fabn">폰 녹음</span></button>'
-            # 「앱 설정」(이슈 #20594) — 관제소 앱 안에서만 선다. 앱이 아니면 `hidden` 그대로(web/appbridge.js 가 `wdNative` 를 보고 세운다)
-            + f'<button type="button" class="fabact fabapp" data-app-settings hidden>{icon("settings")}<span class="fabn">앱 설정</span></button>'
+            # 「앱 설정」(이슈 #20594) — 관제소 앱 안에서만 선다. 앱이 아니면 `hidden` 그대로(web/appbridge.js 가 `wdNative` 를 보고 세운다).
+            # 이름 아래 「새 버전」(판 5)은 앱의 새 버전이 나왔고 사람이 안 치웠을 때만 선다(`wdNative.news`)
+            + f'<button type="button" class="fabact fabapp" data-app-settings hidden>{icon("settings")}<span class="fabn">앱 설정</span><span class="fabnew" data-app-news hidden>새 버전</span></button>'
             # 「관제소 바꾸기」(판 2) — 앱이 이은 관제소가 둘 이상일 때만 선다(`wdNative.many`). 누르면 앱의 관제소 고르기 화면이 열린다
             + f'<button type="button" class="fabact fabapp" data-app-consoles hidden>{icon("dns")}<span class="fabn">관제소 바꾸기</span></button>')
     rows = seat([a for a in acts if a[0] != SCOPE_ACT[0]])
