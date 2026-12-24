@@ -102,6 +102,35 @@ def _issue_label(g, titles=None):
     return {"free": "이슈 없는 세션"}.get(kind, "그 밖")
 
 
+USE_MIN = 0.3           # 이 코어 밑은 「많이 쓰는 것」에 싣지 않는다 — `web/issueload.js` 의 `MIN` 과 같다
+USE_TOP = 2
+
+
+def load_users(sampler, attr=None, title_read=None):
+    """`GET /issues/load?users=1` 이 더하는 두 칸(이슈 #20679) — `{"use": 지금 쓰는 코어 | None, "top": [{kind, n, t, cpu}]}`, 많은 순 둘까지.
+
+    이슈의 `cpu` 는 `issueload.by_issue`(머지 게이트 몫 포함, 이슈 목록 알약과 같은 값)이고, 나머지는 `issueload.groups` 의 이슈 없는 세션·
+    공유 데몬·번호 모르는 게이트다(「그 밖」은 뺀다). 프로세스 훑기가 `ready` 가 아니면 `top` 은 빈 목록이다. `load_reply` 옆이 아니라 여기 서는
+    까닭은 순환 import 다(이 모듈이 `issueload` 를 싣는다)."""
+    attr = attr or issueload.ATTR
+    v = sampler.view()
+    cpu, cores = v.get("cpu"), v.get("cores")
+    out = {"use": round(cpu * cores / 100, 1) if cpu is not None and cores else None, "top": []}
+    if v["procs"]["state"] != "ready":
+        return out
+    rows = sampler.proc_table()["rows"]
+    top = [{"kind": "issue", "n": n, "t": "", "cpu": a["cpu"]} for n, a in issueload.by_issue(rows, attr).items()]
+    top += [{"kind": g["kind"], "n": None, "t": _issue_label(g), "cpu": round(g["cpu"] / 100, 1)}
+            for g in issueload.groups(rows, attr) if g["iid"] is None and g["kind"] in ("free", "shared", "gate")]
+    top = sorted((r for r in top if r["cpu"] >= USE_MIN), key=lambda r: -r["cpu"])[:USE_TOP]
+    titles = issue_titles([r["n"] for r in top if r["kind"] == "issue"], read=title_read)
+    for r in top:
+        if r["kind"] == "issue":
+            r["t"] = titles.get(r["n"]) or ""
+    out["top"] = top
+    return out
+
+
 def table(ptab, *, view, sort, n, open_key, cmd, attr=None, title_read=None):
     """프로세스 표(순수) — `ptab` 은 `Sampler.proc_table()` 꼴, `cmd(pid, start) -> str | None` 은 명령줄 읽기.
 

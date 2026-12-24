@@ -745,6 +745,7 @@ def _row_for_issue(issue, srow, reqs, dc, *, superseded, now, report_id, blocker
             "wait_min": end_min if asked else (srow or {}).get("wait_min"), "cost": (srow or {}).get("cost") or "",
             "run": (srow or {}).get("run") or "", "rounds": (srow or {}).get("rounds") or 1,
             "cost_tip": (srow or {}).get("cost_tip") or "",
+            "pulse": (srow or {}).get("pulse"),        # 출력 칸 재료 — 옛 목록 캐시의 행에는 없다. 값은 `outpulse.attach` 가 단다
             # 옛 「지금」 갈래(이슈 #1214) — 카드 가르기(now)·멈춤 모양(stall). 할 일·알림함·맡길 거리가 아직 읽는다
             "now": now_k, "stall": stall, "n": (srow or {}).get("n"), "gen": (srow or {}).get("gen"),
             "sstatus": (srow or {}).get("status") or "",
@@ -812,9 +813,10 @@ def _done_defaults():
 def _sess(srow):
     if srow is None:
         return None
-    # detail: 세션이 남긴 상태 한 줄 — 「다음 할 일」의 막힘 행이 물은 말 줄로 쓴다(이슈 #1327 결정 30). perm: 열린 권한 요청
+    # detail: 세션이 남긴 상태 한 줄 — 「다음 할 일」의 막힘 행이 물은 말 줄로 쓴다(이슈 #1327 결정 30). want: 세션이 글로 물은 문장
+    # (이슈 #20698). perm: 열린 권한 요청
     # stop: 화면에서 끌 수 있는 이슈 없는 백그라운드 세션(이슈 #20052). talk: 대화로 열 수 있는 이슈 없는 세션(이슈 #20544)
-    return {k: srow.get(k) for k in ("key", "iid", "bg", "sid", "n", "group", "kind", "live", "start", "ended_at", "detail", "perm", "stop", "talk")}
+    return {k: srow.get(k) for k in ("key", "iid", "bg", "sid", "n", "group", "kind", "live", "start", "ended_at", "detail", "want", "perm", "stop", "talk")}
 
 
 def _free_row(srow, now=None):
@@ -846,7 +848,7 @@ def _free_row(srow, now=None):
             "session": _sess(srow), "kind": kind, "issue": None, "old_relaunch": False, "evidence": {},
             "layer": "", "end_at": "", "next_bg": None, "branch": None,
             "wait_min": srow.get("wait_min"), "cost": srow.get("cost") or "", "run": srow.get("run") or "",
-            "rounds": 1, "cost_tip": "",
+            "rounds": 1, "cost_tip": "", "pulse": srow.get("pulse"),
             # 옛 「지금」 갈래(`now`, 이슈 #1214) — 이슈 없는 산 세션은 물음이면 답 기다림, 그 밖은 돌고 있음
             "now": "ask" if me else "" if rest else "run", "stall": "", "n": srow.get("n"), "gen": srow.get("gen"),
             "sstatus": srow.get("status") or "", "last_at": _end_at(srow) or srow.get("start") or "",

@@ -100,7 +100,7 @@ def test_the_unfolded_line_of_a_sibling_has_stage_and_state(conn, sess):
     kid = _row_of(_html(rows), f"kid-{root}-{work}")
     r = _own(rows, work)
     assert issuestage.UNKNOWN not in kid and r["stage"]["w"] in kid
-    assert fv.row_tail(r) and fv.row_tail(r) in kid
+    assert fv.row_tail(r, skip=root) and fv.row_tail(r, skip=root) in kid
 
 
 def test_number_search_brings_the_typed_issue(conn, sess):

@@ -234,7 +234,8 @@ def facts(conn, ids):
     # 보내기 전 글(이슈 #20289)은 내 글이 아니다 — `tracker.CHAT_NOT_PRE` 와 같은 글자(donefacts 는 머리에서 tracker 를 안 싣는다)
     for iid, text in conn.execute(
             "SELECT issue_id, text FROM issue_session_chat WHERE id IN"
-            f" (SELECT MAX(id) FROM issue_session_chat WHERE issue_id IN ({q}) AND state NOT IN ('kept','sched')"
+            f" (SELECT MAX(id) FROM issue_session_chat WHERE issue_id IN ({q})"
+            " AND (state NOT IN ('kept','sched','stt') AND NOT (state='failed' AND voice_dur>0 AND text=''))"
             " GROUP BY issue_id)", ids):
         if iid in out:
             out[iid]["mine"] = screensend.bare(text)

@@ -196,6 +196,40 @@ def test_decide_picks_most_recently_seen_tab_of_the_key():        # (i)
     assert _decide(tabs, "t0", "/issues/4", "link") == {"act": "new", "behind": False}   # 뒤 이슈 칸은 안 빌린다(결정 20156.14)
 
 
+def test_decide_issue_screen_tabs_stay_in_front():                # (i2) 이슈 #20682
+    """이슈 화면의 안쪽 탭(작업·내가 할 일·끝남·만든 순·스카이라인)은 주소의 칸 열쇠가 갈려도 앞 칸에서 바뀐다. 쓰던 글이 있으면 새 탭이다.
+    그 열쇠의 다른 탭이 있어도 빌리지 않는다."""
+    urls = ["/issues", "/issues?t=mine", "/issues?t=done", "/issues?view=made", "/skyline"]
+    other = _tab("t2", "/issues", "/issues?t=done", 3)
+    pairs = [(a, b) for a in urls for b in urls if a != b]
+
+    def front(url, dirty=False):
+        return _tab("t1", "/skyline" if url == "/skyline" else "/issues", url, 10, dirty=dirty)
+    got = _many([f"P.decide({json.dumps(t)}, 't1', {json.dumps(b)}, 'link', M)"
+                 for a, b in pairs for t in ([front(a)], [front(a), other], [front(a, True)])])
+    for n, (a, b) in enumerate(pairs):
+        stay, beside, dirty = got[n * 3:n * 3 + 3]
+        assert stay["act"] in ("stay", "nav") and stay["id"] == "t1", (a, b, stay)
+        assert beside["id"] == "t1", (a, b, beside)
+        if "/skyline" in (a, b):                                      # 열쇠가 갈리는 짝
+            assert dirty == {"act": "new", "behind": False}, (a, b, dirty)
+
+
+def test_decide_calendar_detail_stays_in_front():                  # (i3) 이슈 #20682(D17) — 일정의 「열기」
+    plan = _tab("t1", "/plan", "/plan?view=week", 10)
+    detail = _tab("t1", "/calendar", "/calendar/event/7", 10)
+    assert _decide([plan], "t1", "/calendar/event/7", "link") == {"act": "stay", "id": "t1", "behind": False}
+    assert _decide([detail], "t1", "/plan", "link") == {"act": "stay", "id": "t1", "behind": False}
+    assert _decide([dict(plan, dirty=True)], "t1", "/calendar/event/7", "link") == {"act": "new", "behind": False}
+
+
+def test_decide_menu_reuses_a_front_sub_screen_without_its_tab():  # (i4) 이슈 #20682 — 안쪽 화면으로 바꾼 칸에서 메뉴를 누른다
+    sky = _tab("t1", "/skyline", "/skyline", 10)
+    assert _decide([sky], "t1", "/issues", "menu") == {"act": "nav", "id": "t1", "behind": False}
+    assert _decide([sky, _tab("t2", "/issues", "/issues?t=done", 3)], "t1", "/issues", "menu") == {"act": "front", "id": "t2", "behind": False}
+    assert _decide([dict(sky, dirty=True)], "t1", "/issues", "menu") == {"act": "new", "behind": False}
+
+
 def test_decide_behind_opens_new_behind_unless_open():            # (j) 판 1 판단 8 → 6.2 다시 연 판단 86: 열린 것은 깜빡이기만
     tabs = [ISSUE, _tab("t2", "/decisions", "/decisions", 3)]
     assert _decide(tabs, "t1", "/decisions/9", "behind") == {"act": "new", "behind": True}
@@ -867,6 +901,53 @@ def test_shell_layer_esc_turn():
             ({"shell": 1, "pane": 1, "late": 1}, True), ({"shell": 1, "pane": 1, "late": 1, "eaten": 1}, False),
             ({"shell": 1, "pane": 0, "eaten": 1}, False), ({"shell": 0, "pane": 1, "late": 1}, False)]
     assert _many([f"P.escTurn({json.dumps(x)})" for x, _ in rows]) == [w for _, w in rows]
+
+
+# ── 보던 차례(이슈 #20682) — note·seek ─────────────────────────────────────────
+
+def _pl(id, d, u):
+    return {"id": id, "d": d, "u": u}
+
+
+NAV = [_pl("t1", 0, "/issues"), _pl("t2", 0, "/decisions"), _pl("t2", 1, "/decisions?y=1"), _pl("t3", 0, "/merge")]
+
+
+def _note(V, at, place, how):
+    return f"P.note({json.dumps(V)}, {at}, {json.dumps(place)}, {json.dumps(how)})"
+
+
+def _seek(V, i, dir, here, live):
+    return f"P.seek({json.dumps(V)}, {i}, {dir}, {json.dumps(here)}, function(p){{ return {json.dumps(live)}.indexOf(p.id) >= 0; }})"
+
+
+def test_note_pushes_swaps_and_keeps():
+    new = _pl("t4", 0, "/plan")
+    go, cut, swap, same, first = _many([
+        _note(NAV, 3, new, "go"), _note(NAV, 1, new, "go"), _note(NAV, 1, new, "swap"), _note(NAV, 3, dict(NAV[3]), "go"), _note([], 0, new, "swap")])
+    assert go == {"V": NAV + [new], "at": 4, "push": True}
+    assert cut == {"V": NAV[:2] + [new], "at": 2, "push": True}, "뒤로 온 뒤 새로 가면 앞쪽이 잘린다"
+    assert swap == {"V": [NAV[0], new] + NAV[2:], "at": 1, "push": False}, "바꿔 적으면 앞쪽이 남는다"
+    assert same == {"V": NAV, "at": 3, "push": False}, "같은 자리는 쌓지 않는다"
+    assert first == {"V": [new], "at": 0, "push": False}
+
+
+def test_note_depth_is_part_of_the_place():
+    """같은 탭·같은 주소라도 겹침이 하나 더 서 있으면 다른 자리다."""
+    assert _call(_note(NAV, 3, _pl("t3", 1, "/merge"), "go"))["push"] is True
+
+
+def test_seek_skips_closed_tabs_and_the_same_place():
+    every = ["t1", "t2", "t3"]
+    assert _many([
+        _seek(NAV, 2, -1, NAV[3], every),                       # 바로 앞
+        _seek(NAV, 2, -1, NAV[3], ["t1", "t3"]),                # 닫힌 t2 두 자리를 건너뛴다
+        _seek(NAV, 1, -1, NAV[1], every),                       # 지금과 같은 자리는 건너뛴다
+        _seek(NAV, 2, -1, NAV[3], ["t3"]),                      # 뒤로 갈 산 자리가 없다
+        _seek(NAV, 1, 1, NAV[0], every),                        # 앞으로
+        _seek(NAV, 1, 1, NAV[0], ["t1", "t3"]),
+        _seek(NAV, 1, 1, NAV[0], ["t1"]),                       # 앞으로 없으면 V.length
+        _seek(NAV, -1, -1, NAV[0], every),
+    ]) == [2, 0, 0, -1, 1, 3, 4, -1]
 
 
 # ── 글 칸(이슈 #20680) ─────────────────────────────────────────────────────────

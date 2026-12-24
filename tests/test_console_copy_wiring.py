@@ -1,4 +1,6 @@
 """사본 PC 의 설정 칸, 화면 한 줄, 10분 tick, 점검(이슈 #20676). 보내는 모듈은 대역이다."""
+import datetime
+import os
 import sys
 import types
 
@@ -121,6 +123,80 @@ def test_pc_page_line(conn):
     assert "처음 사본을 보내는 중" in h and h.index("data-copy") < h.index('class="pgrid"')
     copystate.finish(NOW, False, "닿지 않는다")
     assert 'class="band dg" data-copy' in page() and "실패 — 닿지 않는다" in page()
+
+
+# ── 배치 화면 타일 ───────────────────────────────────────────────────────────
+
+def _tile(conn):
+    """「사본 보내기」 타일을 (접힌 꼬리, 펼친 칸)으로 — 화면이 짓는 것 그대로다."""
+    _job(conn)
+    h = batch.render_page("T", now=datetime.datetime.fromtimestamp(NOW).isoformat(timespec="seconds"))
+    job = tracker.batch_job_by_key(conn, "console-copy")
+    art = h[h.index(f'data-key="job-{job["id"]}"'):]
+    art = art[:art.index("</article>")]
+    return art[art.index('class="bt-tail"'):art.index("</summary>")], art[art.index('class="bt-x'):]
+
+
+def _hm(ts):
+    return datetime.datetime.fromtimestamp(ts).strftime("%m-%d %H:%M")
+
+
+def test_batch_tile_says_last_copy_without_a_run_row(conn):
+    defaults.put(conn, "copy.pc", "lg")
+    copystate.begin("lg", NOW - 3 * MIN)
+    copystate.finish(NOW - 2 * MIN, True)
+    tail, x = _tile(conn)
+    said = f"마지막 사본 {_hm(NOW - 2 * MIN)}"
+    assert said in tail and said in x and "<dt>사본</dt><dd>사본 PC <b>lg</b>" in x
+    assert "실행 기록 없음" not in tail and "아직 실행 기록이 없다" not in x and batch.COPY_RUNS_NOTE in x
+    assert "bt-warn" not in tail + x and _runs(conn, _job(conn)) == []
+
+
+def test_batch_tile_late_and_failed_do_not_look_healthy(conn):
+    defaults.put(conn, "copy.pc", "lg")
+    copystate.begin("lg", NOW - 2 * HOUR)
+    copystate.finish(NOW - HOUR, True)
+    tail, x = _tile(conn)
+    assert 'class="bt-warn">마지막 사본' in tail and "늦음" in tail and 'class="bt-warn">사본 PC' in x and "늦음" in x
+    copystate.begin("lg", NOW - MIN)
+    copystate.finish(NOW, False, "<공간 부족>")
+    tail, x = _tile(conn)
+    assert "실패" in tail and "공간 부족" not in tail and "실패 — &lt;공간 부족&gt;" in x
+    # 진 줄이 `batch_run` 에 남아 타일이 「지금도 실패」가 돼도 꼬리는 마지막 사본을 말한다
+    job = _job(conn)
+    tracker.batch_mark_run(conn, job["id"], None, "", False, "[10분 차례] 공간 부족", consume=False)
+    tail, x = _tile(conn)
+    assert "지금도 실패" in tail and f"마지막 사본 {_hm(NOW - HOUR)}" in tail and "공간 부족" in x
+
+
+def test_batch_tile_broken_state_says_unknown(conn):
+    defaults.put(conn, "copy.pc", "lg")
+    os.makedirs(os.path.dirname(copystate.path()), exist_ok=True)
+    with open(copystate.path(), "w", encoding="utf-8") as f:
+        f.write("{깨짐")
+    tail, x = _tile(conn)
+    assert "보낸 사본이 있는지 모른다" in tail and "아직 다 보낸 사본이 없다" not in tail + x and "bt-warn" in tail
+
+
+def test_batch_tile_never_finished_and_off(conn):
+    tail, x = _tile(conn)
+    assert "보낼 PC 없음(설정 「없음」)" in tail and "보내지 않는다" in x and "bt-warn" not in tail + x
+    defaults.put(conn, "copy.pc", "lg")
+    tail, x = _tile(conn)
+    assert "아직 다 보낸 사본이 없다" in tail and "아직 다 보낸 사본이 없다" in x
+    defaults.put(conn, "copy.pc", "gone")
+    tail, x = _tile(conn)
+    assert "등록 안 된 PC: gone" in tail and "등록 안 된 PC: gone" in x and "bt-warn" in tail
+    # 다른 잡의 타일은 그대로다
+    assert "마지막 사본" not in batch.render_page("T").split('data-key="job-%d"' % _job(conn)["id"])[0]
+
+
+def test_setting_note_under_select_has_a_gap_on_wide_rows():
+    """나란한 줄(720px 이상)은 select 여백이 0 이라, 밑의 한 줄에 4px 를 준다 — 착지 테두리(2px+2px)에 안 가린다."""
+    with open(os.path.join(os.path.dirname(batch.__file__), "web", "settings.css"), encoding="utf-8") as f:
+        css = f.read()
+    wide = css[css.index("@media (min-width:720px){\n  .set-row{display:grid"):]
+    assert ".set-row select+.meta{margin-top:4px}" in wide[:wide.index("\n}\n")]
 
 
 # ── tick ─────────────────────────────────────────────────────────────────────

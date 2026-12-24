@@ -626,7 +626,7 @@
       '<footer><span>이 화면에서 되는 키만 — 다른 화면의 키는 필터 칸에 쳐서 찾는다</span>'+
       '<a href="'+WDB+'/keys">전체 목록과 글자 바꾸기 — 단축키 화면</a></footer>';
     helpBack=document.activeElement;
-    help.showModal();
+    help.showModal();if(window.wdBack)window.wdBack.modal(help);      /* 폰의 뒤로는 이 창만 닫는다(이슈 #20682) */
     var i=helpInput();if(i)i.focus();
   }
   /* 레일 바닥 「이 화면 단축키 ?」(data-wd-help, 판단 20) — 누르면 겹침. 새 탭으로 여는 누름(Ctrl·Shift·가운데)은 링크대로

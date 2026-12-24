@@ -210,6 +210,26 @@ def test_sub_agent_and_quiet_from_job(conn, tmp_path, monkeypatch):
     assert s.sub_wait and s.quiet_min == 30 and sl.verdict(s) == ("work", "sub")
 
 
+@pytest.mark.parametrize("status,flight,want", [
+    ("idle", {"tasks": 0, "queued": 0, "kinds": []}, True),
+    ("idle", {}, True),
+    ("shell", {"tasks": 1, "queued": 0, "kinds": ["local_bash"]}, False),     # 백그라운드 명령을 기다린다
+    ("idle", {"tasks": 1, "queued": 0, "kinds": ["local_bash"]}, False),      # 등록부가 늦었다
+    ("idle", {"tasks": 0, "queued": 1, "kinds": []}, False),                  # 줄에 선 글이 곧 턴을 연다
+    ("busy", {"tasks": 0, "queued": 0, "kinds": []}, False),
+    ("idle", None, False),                                                    # 잡 상태를 못 읽으면 모른다
+])
+def test_halt_is_a_closed_turn_with_nothing_running(conn, tmp_path, monkeypatch, status, flight, want):
+    """둘 다 판정은 「일하는 중」이라 종류로는 못 가른다 — 이슈 목록의 「명령 n분째」가 이 값으로 갈린다(이슈 #20699)."""
+    iid = tracker.create(conn, "쉼", size="M")
+    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
+    _registry(tmp_path, monkeypatch, status=status)
+    _transcript([tool_use("Bash", "t", ts="2026-10-12T05:00:00.000Z")])
+    if flight is not None:
+        _job(BG, {"state": "working", "tempo": "idle", "inFlight": flight})
+    assert _collect(conn, iid).halt is want
+
+
 def _subs(*ages, finished=()):
     """본 세션 기록 옆의 하위 작업 기록 — NOW 보다 `ages` 분 전에 마지막으로 쓰였다. `finished` 번째는 끝난 것이다."""
     d = os.path.join(os.environ["WATCHDOG_CLAUDE_PROJECTS"], "-x", SID, "subagents")

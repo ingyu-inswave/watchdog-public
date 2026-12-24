@@ -129,7 +129,7 @@ def test_talk_img_foreign_sid_404(env, tmp_path, monkeypatch):
                     ("sup", sup), ("no_n", no_n), ("svg", svg), ("none", none), ("miss", miss), ("gone", gone),
                     ("no_sid", no_sid)):
         assert r[0] == 404, name
-        assert b"<svg" not in r[2], name
+        assert b"<svg xmlns" not in r[2], name      # 올린 SVG — ＋ 단추의 고리도 `<svg` 라 그 글로만 가른다
 
 
 # ── report/<r>/thumb ─────────────────────────────────────────────────────────
@@ -165,7 +165,7 @@ def test_report_thumb(env):
     for k, v in IMAGE_HEADERS.items():
         assert ok[1][k] == v, k
     assert none[0] == bad[0] == foreign[0] == miss[0] == gone[0] == 404
-    assert b"<svg" not in bad[2]
+    assert b"<svg xmlns" not in bad[2]
     assert body[0] == 200 and b"pv-shot" in body[2]
 
 

@@ -326,6 +326,29 @@ def test_steps_for_does_not_freeze_ended_round_without_mangru_row(monkeypatch):
         conn.close()
 
 
+def test_cached_ended_round_shows_the_current_cost(monkeypatch):
+    """끝난 회차의 영구 캐시에 0달러가 얼어 있어도 금액은 지금 행으로 낸다(이슈 #20700) — 다시 모으지는 않는다."""
+    import tracker
+    sid, calls = _clean_ended_round(monkeypatch, mangru=True)
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "얼어붙은 0달러", size="M")
+        conn.execute("INSERT INTO issue_session (issue_id, tmux, claude_sid, created, bg_id)"
+                     " VALUES (?,?,?,?,?)", (iid, "t", sid, "2026-10-12T09:00:00", "ffffffff"))
+        conn.commit()
+        rnd = sl.rounds_of(conn, iid)[0]
+        row = {"session_id": sid, "output_tokens": 9, "estimated_cost_usd": 0, "sub_cost_usd": 0.0}
+
+        def usd(**k):
+            return ss.steps_for(conn, rnd, live=False, now=NOW, **k)["cost"]["usd"]
+        assert usd(mrow=row) == 0
+        assert usd(mrow={**row, "estimated_cost_usd": 9.5}) == 9.5
+        assert usd() == 1.0                                   # 행을 안 주면 직접 묻는다
+        assert usd(mrow=None) == 0 and len(calls) == 1        # 행이 없으면 캐시의 금액
+    finally:
+        conn.close()
+
+
 def test_steps_for_caches_clean_ended_round(monkeypatch, tmp_path):
     """실패 없는 끝난 회차(mangru 행 있음)는 영구 캐시 — 두 번째 부름은 다시 모으지 않는다."""
     import tracker
@@ -484,14 +507,14 @@ def test_expanded_summary_shows_round_and_total_and_basis():
     total = sl.CostTotal(80.7, 13, 1, 2, 2_200_000)
     html = ss.render_steps(out, RND, token="t", rounds=[RND], cost_text="합 $80.7", cost_total=total)
     assert "합 $80.7 ▸</summary>" in html
-    assert "이번 회차 $1.8(120K) · 13회차 합 $80.7(2.2M) · 집계 전 회차 1개 빠짐" in html
+    assert "이번 회차 $1.8(120K) · 13회차 합 $80.7 이상(2.2M) · 집계 전 회차 1개 빠짐" in html
     assert "단가를 못 찾은 모델이 든 회차 2개" in html
     assert sl.COST_BASIS in html and "추정치" in sl.COST_BASIS and "agmon" not in sl.COST_BASIS.lower()
     assert "단가를 못 찾은 모델이 들어 이 금액은" not in html        # 이번 회차는 단가가 다 있다
     one = ss.render_steps(out, RND, token="t", rounds=[RND], cost_total=sl.CostTotal(1.8, 1, 0, 0))
     assert "회차 합" not in one
     timed = ss.render_steps(out, RND, token="t", rounds=[RND], cost_total=total._replace(run=300))
-    assert "13회차 합 $80.7(2.2M) · 돈 시간 합 5시간 · 집계 전 회차 1개 빠짐" in timed      # 이슈 #20485 5-1 — 머리의 시간은 이번 회차 것
+    assert "13회차 합 $80.7 이상(2.2M) · 돈 시간 합 5시간 · 집계 전 회차 1개 빠짐" in timed      # 이슈 #20485 5-1 — 머리의 시간은 이번 회차 것
 
 
 def test_cost_basis_and_unpriced_come_from_provider_row():
@@ -503,6 +526,12 @@ def test_cost_basis_and_unpriced_come_from_provider_row():
     html = ss.render_steps(ss.assemble(_inp(mangru=m)), RND, token="t", rounds=[RND])
     assert f"{sl.COST_BASIS} 가짜 집계기 단가표로 셌다." in html
     assert "단가를 못 찾은 모델이 들어 이 금액은 실제보다 적다" in html
+    assert "$1.8 이상 ▸" in html and "본 세션 $1.5 이상 · 하위 에이전트 0개 $0.3<" in html      # 토큰을 안 쓴 쪽에는 안 붙는다
+    zero = {**m, "estimated_cost_usd": 0, "sub_cost_usd": 0, "sub_output_tokens": 5, "sub_count": 1}
+    html = ss.render_steps(ss.assemble(_inp(mangru=zero)), RND, token="t", rounds=[RND, RND],
+                           cost_total=sl.CostTotal(4.0, 2, 0, 1, 20))
+    assert "단가 모름 ▸" in html and "본 세션 단가 모름 · 하위 에이전트 1개 단가 모름<" in html
+    assert "이번 회차 단가 모름(14) · 2회차 합 $4.0 이상(20)" in html and "$0.0" not in html
     assert sl._unpriced(m) and not sl._unpriced({**m, "cost_unpriced_models": []})
     assert sl._unpriced({"output_tokens": 3, "estimated_cost_usd": 0})          # 표시 없는 제공자의 옛 판정은 그대로
 

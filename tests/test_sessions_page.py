@@ -166,17 +166,39 @@ def test_issue_row_cost_is_all_rounds_total(conn, monkeypatch):
     _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
     _live(monkeypatch)
     (r,), _ = sl.list_rows(conn, now=NOW)
-    assert r["cost"] == "합 $71.8" and r["cost_round"] == "$1.8"
+    assert r["cost"] == "합 $71.8 이상" and r["cost_round"] == "$1.8"      # 모자란 합을 온전한 금액처럼 내지 않는다(이슈 #20700)
     t = r["cost_total"]
     assert (round(t.usd, 4), t.rounds, t.pending, t.unpriced) == (71.8, 4, 1, 1)
     html = sl.render_list([r], more_hidden=0)
     assert ('<span class="sl-cost" title="4회차 합 · 이번 회차 $1.8 · 집계 전 회차 1개는 빠졌다'
-            ' · 단가를 못 찾은 모델이 든 회차 1개 · 시간을 모르는 회차 3개는 빠졌다">합 $71.8</span>') in html
+            ' · 단가를 못 찾은 모델이 든 회차 1개 · 시간을 모르는 회차 3개는 빠졌다">합 $71.8 이상</span>') in html
     # 목록 캐시는 행을 JSON 으로 디스크에 둔다 — 합계가 list 로 돌아와도 같은 풀이를 그린다(배포 뒤 /sessions 500)
     cached = json.loads(json.dumps(r, default=str))
     assert isinstance(cached["cost_total"], list)
     assert sl.render_list([cached], more_hidden=0) == html
     assert sl.as_cost_total(cached["cost_total"]) == t and sl.as_cost_total(None) is None
+
+
+def test_unknown_price_is_never_shown_as_zero(conn, monkeypatch):
+    """단가를 못 찾은 회차(이슈 #20700) — 아는 몫이 없으면 「단가 모름」, 일부만 모르면 「이상」. 토큰 보기에는 붙지 않는다."""
+    old1 = "bbbbbbbb-1111-4222-8333-444444444444"
+    zero = {"estimated_cost_usd": 0, "sub_cost_usd": 0, "output_tokens": 900, "cost_unpriced_models": ["claude-zzz-9"]}
+    part = {**zero, "estimated_cost_usd": 2.5}
+    iid = tracker.create(conn, "새 모델", size="M")
+    _sess(conn, iid, BG, "2026-10-12T14:00:00", sid=SID)
+    _live(monkeypatch)
+
+    def cost(*rows):
+        fake_sessions(monkeypatch, rows=list(rows))
+        (r,), _ = sl.list_rows(conn, now=NOW)
+        return r["cost"], r["cost_round"]
+    assert cost({"session_id": SID, **zero}) == ("단가 모름", "단가 모름")
+    assert cost({"session_id": SID, **part}) == ("$2.5 이상", "$2.5 이상")
+    _sess(conn, iid, old1[:8], "2026-10-12T09:00:00", sid=old1)
+    assert cost({"session_id": SID, **zero}, {"session_id": old1, **zero}) == ("단가 모름", "단가 모름")
+    assert cost({"session_id": SID, **zero}, {"session_id": old1, **part}) == ("합 $2.5 이상", "단가 모름")
+    tracker.setting_set(conn, "sessions.cost_view", "tokens")
+    assert cost({"session_id": SID, **zero}, {"session_id": old1, **part}) == ("합 2K", "900")
 
 
 def test_issue_row_run_is_sum_of_rounds_without_gaps(conn, monkeypatch):
@@ -544,6 +566,7 @@ def test_relaunch_row_bar_gets_accent_cell_from_cached_steps(conn, monkeypatch):
 
 def test_missing_cost_reads_pending_with_reason():
     assert sl.money(None) == "집계 전" and sl.money(0) == "$0.0"
+    assert sl.money(None, True) == "집계 전" and sl.money(.04, True) == "단가 모름" and sl.money(.05, True) == "$0.1 이상"
     html = sl.render_list([_r("aaaaaaaa", "work", "working", cost=sl.money(None))], more_hidden=0)
     assert '<span class="sl-cost" title="비용 집계가 아직 이 세션을 읽지 않았다">집계 전</span>' in html
     assert "—" not in html

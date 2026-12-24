@@ -466,7 +466,7 @@ def test_shell_carries_the_script_and_the_style():
 def test_search_window_goes_through_the_press_rule():
     """검색 창이 여는 주소도 같은 걸쇠를 지난다(`go` 하나가 모든 여는 길의 끝이다)."""
     go = ui.SEARCHWIN_JS.split("function go(h){", 1)[1].split("}\n", 1)[0]
-    assert go.strip().startswith("if (window.wdSec && window.wdSec.claim(h)) return;")
+    assert go.strip().startswith("if (window.wdSec && window.wdSec.claim(h)) return false;")
     assert ui.SEARCHWIN_JS.count("location.href =") == 1
 
 

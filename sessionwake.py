@@ -158,10 +158,13 @@ def _registered(registry, sid):
 
 def _sched_failed(db, chat_id):
     """줄 서 있다 실패한 글이 예약 발송이면(`via='sched'`) 실패 알림 한 통(#20289 — 예약 발송은 실패만 알린다).
-    `chatsched` 가 이 모듈을 import 하므로 늦은 import. 알림 실패가 깨우기 일을 막지 않는다."""
+    음성 메시지(이슈 #20346)도 같다 — 받아쓴 뒤 저절로 간 글이라 실패를 볼 사람이 화면에 없다.
+    `chatsched`·`chatstt` 가 이 모듈을 import 하므로 늦은 import. 알림 실패가 깨우기 일을 막지 않는다."""
     try:
         import chatsched
+        import chatstt
         chatsched.notify_if_sched_failed(db, chat_id)
+        chatstt.notify_if_failed(db, chat_id)
     except Exception:  # noqa: BLE001
         pass
 

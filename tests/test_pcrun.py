@@ -36,6 +36,105 @@ def test_tower_slot_merge_place_and_others(tmp_path, monkeypatch):
     for f in (m, a, b):
         f.close()
 
+def test_heavy_slot_and_the_old_slots_keep_each_other_out(tmp_path, monkeypatch):
+    """한 줄의 잠금(`heavy.lock`, 이슈 #20701) — 줄은 혼자 쥐고 옛 자리들은 함께 쥔다."""
+    monkeypatch.setattr(config, "PCRUN_SLOT_DIR", str(tmp_path))
+    old = pcrun.tower_slot("session", 4, wait_s=0)
+    assert pcrun.heavy_slot(wait_s=0) is None
+    old.close()
+    heavy = pcrun.heavy_slot(wait_s=0)
+    assert heavy is not None and pcrun.heavy_slot(wait_s=0) is None
+    assert pcrun.tower_slot("merge", 4, wait_s=0) is None and pcrun.tower_slot("session", 4, wait_s=0) is None
+    heavy.close()
+    a, b = pcrun.tower_slot("merge", 4, wait_s=0), pcrun.tower_slot("session", 4, wait_s=0)
+    assert a and b                                  # 옛 자리끼리는 서로 안 막는다
+    a.close()
+    assert pcrun.heavy_slot(wait_s=0) is None       # 하나라도 남으면 줄은 못 쥔다
+    b.close()
+    with pcrun.gate_mark():
+        assert pcrun.heavy_slot(wait_s=0) is None
+    pcrun.heavy_slot(wait_s=0).close()
+
+
+def test_full_old_slots_do_not_keep_the_line_out(tmp_path, monkeypatch):
+    """옛 자리를 못 잡은 쪽은 `heavy.lock` 도 놓는다 — 기다리는 동안 쥐고 있으면 줄이 굶는다."""
+    monkeypatch.setattr(config, "PCRUN_SLOT_DIR", str(tmp_path))
+    m = open(pcrun.slot_path("M"), "a+")
+    fcntl.flock(m, fcntl.LOCK_EX)                   # 머지 워커의 로컬 폴백은 `M` 만 쥔다
+    seen = []
+
+    def sleep(_s):
+        f = pcrun.heavy_slot(wait_s=0)
+        seen.append(f is not None)
+        if f:
+            f.close()
+    t = iter(range(10))
+    assert pcrun.tower_slot("merge", 4, wait_s=2, clock=lambda: next(t), sleep=sleep) is None
+    assert seen and all(seen)
+    m.close()
+
+
+def test_gate_mark_does_not_stop_the_gate_when_the_line_holds_the_tower(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "PCRUN_SLOT_DIR", str(tmp_path))
+    heavy = pcrun.heavy_slot(wait_s=0)
+    ran = []
+    with pcrun.gate_mark():
+        assert pcrun.gate_on()
+        ran.append(1)
+    assert ran and not pcrun.gate_on()
+    heavy.close()
+
+
+def _holder(w, repo):
+    """`repo` 에서 종류 명령이 도는 동안 줄이 `heavy.lock` 을 못 쥐는지 잰다."""
+    got = []
+    local = w.local
+
+    def spy(argv, cwd, env, *, low_prio):
+        f = pcrun.heavy_slot(wait_s=0)
+        got.append(f is None)
+        if f:
+            f.close()
+        return local(argv, cwd, env, low_prio=low_prio)
+    w.local = spy
+    return got
+
+
+def test_running_here_shares_the_heavy_lock(repo):
+    w = World([])                                    # 받는 PC 가 없어 부른 자리에서 돈다
+    got = _holder(w, repo)
+    rc, out = _go(w, repo, "session")
+    assert rc == 0 and got == [True] and "여기서 돈다" in out and "차례" not in out
+    pcrun.heavy_slot(wait_s=0).close()               # 끝나면 놓는다
+
+
+def test_running_here_waits_for_the_line_run_on_the_tower(repo):
+    heavy = pcrun.heavy_slot(wait_s=0)
+    w = World([])
+    sleep = w.sleep
+    w.sleep = lambda s: (sleep(s), heavy.close() if w.t >= 30 else None)
+    rc, out = _go(w, repo, "session")
+    assert rc == 0 and w.t >= 30 and out.count("줄에서 차례를 받은 실행이 끝나기를 기다린다") == 1
+
+
+def test_running_here_gives_up_at_the_deadline_while_the_line_holds_the_tower(repo):
+    heavy = pcrun.heavy_slot(wait_s=0)
+    w = World([])
+    rc, out = _go(w, repo, "session", deadline=600)
+    assert rc == 69 and not [c for c in w.calls if c[0] == "local"] and w.ledger["state"] == "failed"
+    assert "차례를 받은 실행이 마감 안에 안 끝났다" in out
+    heavy.close()
+
+
+def test_tower_slot_works_without_a_heavy_lock_file(tmp_path, monkeypatch):
+    """`heavy.lock` 을 못 여는 머신에서도 옛 자리는 잡힌다 — 못 연 것과 남이 쥔 것을 가른다."""
+    monkeypatch.setattr(config, "PCRUN_SLOT_DIR", str(tmp_path))
+    (tmp_path / "heavy.lock").mkdir()                    # 디렉터리라 열리지 않는다(root 로 돌아도 진다)
+    m, a = pcrun.tower_slot("merge", 2, wait_s=0), pcrun.tower_slot("session", 2, wait_s=0)
+    assert m and a and pcrun.tower_slot("session", 2, wait_s=0) is None
+    m.close(); a.close()
+
+
 def test_candidates_without_tower_drops_the_tower_slots():
     b = [_pc("t", ssh="local", rank=1), _pc("pc-b", rank=2)]
     assert [p["name"] for p in pcrun.candidates(b, [], "session", tower=False)] == ["pc-b"]

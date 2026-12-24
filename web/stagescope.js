@@ -17,7 +17,7 @@
    DOM 없는 판정은 `pure` 에 모았다(tests/test_stagescope_js.py 가 node 로 잰다). */
 (function(){
   if(window.wdStageScope)return;
-  /* 칩 그리기(1~4번)는 껐다(이슈 #20420 ①) — 위 머리의 칩이 탭 줄을 덮어 「보는 저장소」는 ＋ 판 「어디서나」 맨 앞 칸(`ui.fab_html` `.fabscope`)이 맡는다.
+  /* 칩 그리기(1~4번)는 껐다(이슈 #20420 ①) — 위 머리의 칩이 탭 줄을 덮어 「보는 저장소」는 칸 문서 메뉴 시트의 「보는 저장소」 줄(web/sheet.js, 이슈 #20679)이 맡는다.
      5번 칸 사이 따라가기는 그대로 둔다. 되살릴 일이 생기면 이 값만 켜면 `#sg-scope`·`sg-sc`·`--sg-scw` 가 다시 선다 */
   var DRAW=false;
 

@@ -161,9 +161,11 @@ def test_new_class_names_do_not_collide():
     `mine_view.py`(이슈 #20152 판 1)는 이 화면의 「내가 할 일」 탭 본문을 그리며 구획·행 꼴 이름(표의 열둘)만 빌린다 — 새 이름은 `mb-` 다.
     처음 한 번 안내(폰 손짓 `web/minememo.js` 작업 5, 데스크톱 끌기 `mine_view.py` 작업 6)는 이 화면의 안내 줄 꼴(`wf-hint`)을 그대로 빌린다.
     `nextcard.py`(이슈 #20421)는 이 화면 작업 탭 맨 위 「다음 처리」 카드를 그리는 `flow_view` 의 갈래 모듈이라 `flow_view.py` 와 같이 친다.
+    `pulse_view.py`(이슈 #20699)도 같다 — 진행 중 줄의 출력 칸 `wf-tk` 와 머리의 합 `wf-tka` 를 그린다.
     이슈 창(`issuewin.css`·`issuewin.js`, 이슈 #20445 판 1)은 창이 열린 동안(`html.iw-open`) 목록을 좁히려고 이 화면 행의 이름(`wf-row`·`wf-st`·`wf-v`·`wf-cost`·`wf-rp`·`wf-md`)과
     동작 판 `wf-detail` 을 선택자로만 고르고, 받는 중 안내가 행이 든 값 표(`wf-vt`)를 읽는다 — 새 규칙·새 이름은 `iw-` 이고 이 절의 규칙은 건드리지 않는다.
     행 CPU 알약(`issueload.js`, 이슈 #20268)은 이 화면 행(`wf-row`)의 제목 칸(`wf-t`)에 알약(`wf-ld`, 규칙은 이 절)을 넣는 이 화면의 스크립트다.
+    출력 칸 고치기(`outpulse.js`, 이슈 #20699)도 이 화면의 스크립트다 — 칸(`wf-tk`)의 값을 고치고, 출력이 멈춘 행은 표지(`wf-mk`)와 꼬리(`wf-st`·`wf-v`)의 까닭을 바꾼다.
     하단 칸으로 보기 바꾸기(`navviews.js`, 이슈 #20564)는 보기 줄이 선 도구줄 `wf-bar` 뒤의 목록을 흐리려고 그 이름을 선택자에만 쓴다.
     탭 줄 맞춤(`tabrow.js`, 이슈 #20619)은 `flow.js` 를 안 싣는 이슈 화면의 것이라 `wf-tabs` 를 선택자에만 쓴다.
     결정 답의 파일(`decpanel.js`, 이슈 #20600)은 붙여넣기·끌어 놓기가 닿은 결정 판을 찾으려고 `wf-panel` 을 선택자에만 쓴다.
@@ -187,12 +189,13 @@ def test_new_class_names_do_not_collide():
               "issuewin.css": {"wf-detail", "wf-row", "wf-st", "wf-v", "wf-cost", "wf-rp", "wf-md", "wf-vt"},
               "issuewin.js": {"wf-vt"},
               "issueload.js": {"wf-row", "wf-t", "wf-ld"},
+              "outpulse.js": {"wf-row", "wf-mk", "wf-st", "wf-v", "wf-tk"},
               # 「내가 할 일」 탭 본문(이슈 #20152 판 1) — 다른 탭과 같은 구획·행 꼴·키 층·시트 엔진을 받으려고 빌리는 이름만
               "mine_view.py": {"wf-b", "wf-bl", "wf-g", "wf-row", "wf-go", "wf-ic", "wf-mk", "wf-t", "wf-pin-h", "wf-empty", "wf-ends",
                                "wf-more", "wf-hint"}}
     others = []
     for f in sorted(WD.glob("*.py")) + sorted((WD / "web").glob("*.js")) + sorted((WD / "web").glob("*.css")):
-        if f.name in ("flow_view.py", "shell.css", "nextcard.py"):
+        if f.name in ("flow_view.py", "shell.css", "nextcard.py", "pulse_view.py"):
             continue
         # 낱말을 한 번만 뽑아 집합으로 견준다 — 이름(155개)마다 파일(523개)을 다시 훑으면 CPU 80초가 넘어 게이트 시한을 먹는다(이슈 #20605)
         words = set(re.findall(r"(?<![\w-])wf-[\w-]*", f.read_text(encoding="utf-8")))
@@ -2263,7 +2266,7 @@ def test_under_row_looks_like_a_kid_row_and_says_no_fact_twice():
     row = h[h.index('data-key="issue-22"') - 80:]
     row = row[row.index("<div "):row.index("</a>")]
     assert re.match(r'<div class="wf-row kid wf-under[^"]*" data-nav-item data-key="issue-22" data-under data-ids="22"[^>]* data-title="[^"]+" data-lp', row)
-    assert '<b class="relw">기다림</b> <span class="wf-pi"' in row and "push_pin" in row and "data-nav-main" in row
+    assert '<span class="wf-kr">기다림</span>' in row and '<span class="id">#22</span> <span class="wf-pi"' in row and "push_pin" in row and "data-nav-main" in row
     assert "wf-pin-h" not in row and "data-pin-iid" not in row and "안 본 리포트" in row
     assert "막는 이슈" not in row and "일 아직" not in row
     many = [_tpl(1, "run"), dict(rows[13], cause=dict(rows[13]["cause"], n=3))]
@@ -2309,9 +2312,26 @@ def test_drawing_does_not_touch_the_given_rows():
     assert rows == was
 
 
-def test_kid_rows_say_their_relation():
-    item = {"id": 7, "kind": "first", "row": None, "title": "앞 일", "state": "done", "sess_n": 1}
-    assert '<b class="relw">처음 이슈</b> <span class="id">#7</span> 앞 일' in fv.kid_html(5, item)
+def test_icons_follow_the_number():
+    """고정과 「세션이 연」 표지는 번호 뒤다 — 번호가 모든 줄에서 한 자리에 선다. 목록 행과 막는 이슈 밑 줄이 같다."""
+    rows = _layout_rows()
+    au = dict(rows[13], pin=True, pin_rank=1, auto=True, from_id=1)
+    for h in (fv.row_html(_tpl(3, "run", pin=True, pin_rank=1, auto=True, from_id=9), token="T", now=NOW),
+              fv.under_html(au, token="T", now=NOW)):
+        head = h[h.index("data-wd-name>") + 13:]
+        assert re.match(r'<span class="id">#\d+</span> <span class="wf-pi".*?</span></span><span class="wf-au"', head), head[:300]
+
+
+def test_under_row_uses_same_cells():
+    """막는 이슈 밑 줄은 펼친 하위 줄과 칸과 차례가 같다(표지, 번호와 제목, 관계, 단계, 꼬리). 위 줄 번호만 되풀이하는 값도 똑같이 뺀다."""
+    rows = _layout_rows()
+    h = fv.render_list(rows, token="T", now=NOW, layout="under")
+    row = h[h.index('data-key="issue-21"'):]
+    row = row[:row.index("</a>")]
+    at = [row.index(f'<span class="{c}') for c in ("wf-ic", "wf-t", "wf-kr", "wf-sg", "wf-st")]
+    assert at == sorted(at) and row.count("wf-kr") == 1
+    got = dict(rows[13], beneath=True, holds=[1])
+    assert 'data-v="holds"' in fv.under_html(got, token="T", now=NOW) and 'data-v="holds"' not in fv.under_html(got, token="T", now=NOW, parent=1)
 
 
 def test_pins_box_heads_each_section():

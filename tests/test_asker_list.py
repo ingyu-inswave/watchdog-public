@@ -82,10 +82,10 @@ def test_session_opened_rows_stand_in_their_own_section_with_the_mark():
         row = h.split(f'data-key="{key}"')[0].rsplit("<div ", 1)[1]
         assert " au" in row.split('"')[1], key                          # 행 div 의 class
     assert " au" not in h.split('data-key="issue-2"')[0].rsplit("<div ", 1)[1].split('"')[1]
-    # 제목 칸 맨 앞이 반짝 표지이고(폰·데스크톱 같은 마크업 — `xm` 따위로 숨기지 않는다) 툴팁·읽기 이름은 「세션이 연 이슈 · #N 에서」
+    # 번호 바로 뒤가 반짝 표지이고(폰·데스크톱 같은 마크업 — `xm` 따위로 숨기지 않는다) 툴팁·읽기 이름은 「세션이 연 이슈 · #N 에서」
     wait = _sec(h, "wait")
     r1 = wait.split('data-key="issue-1"')[1].split("</a>")[0]
-    t = re.search(r'<span class="wf-t" data-lp-t data-wd-name>(.*?)<span class="id">#1</span>', r1, re.S)
+    t = re.search(r'<span class="wf-t" data-lp-t data-wd-name><span class="id">#1</span> (<span class="wf-au".*?</span></span>)', r1, re.S)
     assert t, r1[:300]
     m = re.fullmatch(r'<span class="wf-au" title="([^"]*)" role="img" aria-label="([^"]*)"><span class="msr[^"]*"[^>]*>(\w+)</span></span>', t.group(1))
     assert m, t.group(1)

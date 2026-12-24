@@ -29,10 +29,13 @@ import sessionchat
 import sessionwake
 import tracker
 import transcript
+import voicefile
 import work
 
 KIND = "chat_sched"
-PRE = tracker.CHAT_PRE_STATES                  # ("kept", "sched")
+# 때를 바꾸거나 지금 보낼 수 있는 행 — `tracker.CHAT_PRE_STATES` 와 다르다. 받아쓰는 중(`stt`, 이슈 #20346) 행은 때를 바꾸거나
+# 지금 보낼 수 없다
+PRE = ("kept", "sched")
 LIMIT = "limit"                                # `sched` 행의 사유 — 계정 한도로 미룸
 VIA = "sched"                                  # 예약대로 관제소가 보낸 행의 표지
 ROOM = "room"                                  # `due` 자리 값 — 「계정 여유가 생기면」(시안 판단 7)
@@ -255,7 +258,11 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
     - 이어 띄우기는 `sessionwake.start` 에 이 행 id 를 넘겨 결과를 이 행에 적는다. `via` 가 있으면 일의 `on_done` 이 행을 다시 읽어
       `failed` 면 `notify` 로 알림 한 통을 낸다(리뷰 I2). 일을 못 띄워도 행 `failed` + 알림 한 통이다.
     로그 꼬리는 `via` 가 있으면 「예약 발송」, 없으면 보통 보내기와 같은 `socket`·`resume`·`held` 다. 사람이 지금 보낸 글(`via=""`)만
-    성공 때 멈춤 표식을 지운다(`_human_ok`) — 예약대로 보낸 글은 사람이 건 멈춤을 풀지 않는다(리뷰 I3)."""
+    성공 때 멈춤 표식을 지운다(`_human_ok`) — 예약대로 보낸 글은 사람이 건 멈춤을 풀지 않는다(리뷰 I3).
+    받아쓴 음성 행(`stt`, 이슈 #20346 — `chatstt.finish` 가 부른다)은 둘 사이다. 사람이 방금 보낸 글이라 `via` 가 비고 멈춤 표식을
+    지우지만, 보내는 때에 사람이 화면 앞에 없으니 인계 중이면 `wait` 로 다시 보고 나중에 온 실패도 `notify` 로 알린다."""
+    voice = row["state"] == "stt"
+    auto = bool(via) or voice                  # 저절로 가는 글 — 응답을 볼 사람이 없다
     mine, err = sessionchat._check_sid(conn, iid, sid, d.agents, d.agents_err)
     if err:
         return err
@@ -265,16 +272,18 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
         import forcerelay          # 늦은 import — forcerelay 가 sessionchat 을 싣는다
         # 사람이 누른 「지금 보내기」(`via=""`, `fire_now`)는 그 행이 저절로 가지 않으니 다시 누르라고 답한다
         # 화면은 `code: relay` 를 붉은 알림 줄로 남긴다(`web/talksched.js` — 저절로 사라지면 다시 누를 때를 놓친다)
-        return 409, ({"error": forcerelay.MARK_WAIT, "wait": True} if via else {"error": forcerelay.MARK_RETRY, "code": "relay"})
+        return 409, ({"error": forcerelay.MARK_WAIT, "wait": True} if auto else {"error": forcerelay.MARK_RETRY, "code": "relay"})
 
     def ok(obj):
         return (200, obj) if via else sessionchat._human_ok(conn, sid, obj)
 
     def tail(mode):
+        if voice:
+            return f"{row['mid']}, {sessionchat.VOICE_TAG}"
         return f"{row['mid']}, {sessionchat.WHEN_TAG['sched'] if via else mode}"
 
     def alert():
-        if via and notify is not None:
+        if auto and notify is not None:
             cur = tracker.session_chat_row(conn, iid, row["id"]) or {}
             if cur.get("state") == "failed":
                 notify(iid, cur, cur.get("reason") or "")
@@ -285,7 +294,7 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
             if why:
                 return 409, {"error": why}
         _fids, _saved, n_img, n_file, body = sessionchat._attach(conn, iid, row["mid"], row["text"] or "", [], [],
-                                                                sessionchat._fid_list(row["fids"]), now)
+                                                                sessionchat._fid_list(row["fids"]), now, row=row)
         if tracker.claim_session_chat(conn, row["id"], state="held", mode="socket", sid=sid, via=via,
                                       only_from=row["state"], only_due=row["due"]) != 1:
             return 409, {"error": LATE_ROW, "late": True}
@@ -314,7 +323,7 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
     try:
         text = row["text"] or ""
         _fids, _saved, n_img, n_file, body = sessionchat._attach(conn, iid, row["mid"], text, [], [],
-                                                                sessionchat._fid_list(row["fids"]), now)
+                                                                sessionchat._fid_list(row["fids"]), now, row=row)
         to = "sent" if mode == "socket" else "waking"
         if tracker.claim_session_chat(conn, row["id"], state=to, mode=mode, sid=sid, via=via,
                                       only_from=row["state"], only_due=row["due"]) != 1:
@@ -335,7 +344,7 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
             return ok({"ok": True, "state": "sent", "mode": "socket", "mid": row["mid"], "chat_id": row["id"]})
         tracker.add_log(conn, iid, line)
         on_done = d.on_woke
-        if via and notify is not None:
+        if auto and notify is not None:
             def on_done(woke=d.on_woke):
                 # 이어 띄우기의 끝은 깨우기 일 스레드에서 온다 — 제 연결로 행을 다시 읽어 실패면 알림 한 통(리뷰 I2)
                 if woke:
@@ -345,7 +354,7 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
                     cur = tracker.session_chat_row(db, iid, row["id"]) or {}
                 finally:
                     db.close()
-                if cur.get("state") == "failed" and cur.get("via") == VIA:
+                if cur.get("state") == "failed" and cur.get("via") == via:
                     notify(iid, cur, cur.get("reason") or "")
         job = {"iid": int(iid), "sid": sid, "chat_id": row["id"], "mid": row["mid"], "body": body, "cwd": x,
                "path": transcript.path_for(sid) or "", "on_done": on_done, "resume": d.resume, "lookup": d.lookup,
@@ -565,6 +574,8 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
         if not loose or tracker.delete_pre_chat(conn, iid, row["id"]) != 1:
             return 409, {"error": LATE_ROW, "late": row["state"]}
         fids = sessionchat._fid_list(row["fids"])
+        if row["voice_dur"]:
+            voicefile.remove(iid, row["id"])       # 소리를 가리킬 행이 없어졌다(이슈 #20346)
         if op == "keep/delete":
             _drop_unshared(conn, iid, row)
             return 200, {"ok": True, "deleted": row["id"]}

@@ -43,6 +43,7 @@ SCOPES = {
     "chat.outside": "team", "chat.promote_hint": "team", "chat.answer_push": "team", "chat.phone_slot": "person",
     "nav.find": "person",                                            # 하단 「검색」 칸을 누르면(이슈 #20619)
     "nav.retap": "person",                                           # 켜진 하단 탭을 다시 누르면(이슈 #20564)
+    "fab.breath": "person", "fab.load": "person", "fab.users": "person",   # ＋ 단추의 부하(이슈 #20679)
     "subagent.model_default": "team", "subagent.model_review": "team", "subagent.model_check": "team",   # 이슈 #20339
     "subagent.model_recipient": "team", "subagent.model_uiux": "team", "subagent.model_qa": "team",
     "subagent.effort_default": "team", "subagent.effort_review": "team", "subagent.effort_check": "team",   # 이슈 #20644
@@ -69,11 +70,13 @@ SCOPES = {
     "issues.layout": "person",
     "talk.width": "person", "view.talk_gap": "person", "view.talk_font": "person",   # 대화 글 줄 길이·줄 간격·글꼴(이슈 #20662)
     "issues.next_at": "person",
+    "issues.pulse_quiet_min": "person",                         # 진행 중 줄의 「출력 없음」 기준(이슈 #20699)
     "newissue.primary": "person", "newissue.after_launch": "person", "newissue.where": "person",   # 새 이슈 창(#20485 판 2)
     "issues.order_age": "person", "issues.next_n": "person",          # 대기 칸 차례·다음 처리(이슈 #20421)
     "desk.popout_btn": "team", "desk.popout_size": "team",      # 따로 창(이슈 #20297)
     "desk.code_open": "team",                                   # 파일 링크 열기(이슈 #20581)
     "desk.link_open": "team",                                   # 새 창 링크 열기(이슈 #20665)
+    "talk.voice_keep": "team",                                  # 음성 메시지 소리 두는 날(이슈 #20346)
     "desk.window": "team",                                      # 데스크톱 창을 여는 꼴(이슈 #20433)
     "prebuild.first_s": "team",                                 # 방금 지은 화면을 먼저 보이기(이슈 #20669)
     "speed.alert_s": "team",                                    # 화면이 느려지면 알리기(이슈 #20671)
@@ -91,6 +94,8 @@ SCOPES = {
     "stagemap.age_step_min": "team", "stagemap.wall_cycle": "team", "stagemap.wall_now_s": "team",
     "stagemap.wall_replay_s": "team", "mark.to": "team", "mark.quiet": "team",
     "mark.portal": "team", "pc.busy_load": "team", "pc.keep_for_merge": "team", "pc.batch_wait": "team", "pc.procs": "team",
+    "line.on": "team", "line.skip": "team", "line.after_merge": "team", "line.hot_wait": "team",   # 무거운 시험 한 줄(#20701)
+    "test.session_full": "team",                                 # 세션의 하루 둘째 전체 시험(이슈 #20708)
     "ask.draft_mode": "person", "ask.draft_from": "person", "ask.draft_model": "person", "ask.draft_effort": "person",   # 답 초안 세션(#20494 판 3)
     "mark.shot": "team",                                        # 마킹 자리의 그림(이슈 #20485 판 2)
     "copy.pc": "team",                                          # 사본을 둘 PC(이슈 #20676)

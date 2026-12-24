@@ -274,8 +274,8 @@ def test_lane_lines_come_in_the_declared_order(gate, monkeypatch, capsys):
     out = capsys.readouterr().out
     names = [l.split(" : ")[0].removeprefix("[claude-test] ") for l in out.splitlines() if " : " in l]
     assert names == ["pubgate", "개인점검", "spk", "짧은점검", "pytest", "plugin-" + "-".join(gate.PROJECT_PLUGINS),
-                     "plugin-personal", "plugin-hooks", "diff-report", "off-plugins", "판정"]
-    assert gate_stages.gate_plan("claude") == tuple(names[3:10])
+                     "plugin-personal", "plugin-hooks", "diff-report", "off-plugins", "door", "판정"]
+    assert gate_stages.gate_plan("claude") == tuple(names[3:11])
     assert gate_stages.DEFAULT_LANES["claude"] == tuple(names[:3])
 
 
@@ -667,6 +667,49 @@ def test_red_off_plugin_lane_is_red(gate, monkeypatch, capsys):
     assert out.splitlines()[-1] == "[claude-test] 판정 : RED"
 
 
+# ── DB 문 레인(#20676) ───────────────────────────────────────────────
+
+def test_door_lane_is_the_console_lane_through_the_door(gate, real_door_lane, monkeypatch):
+    """관제소 레인과 자리와 env 가 같고 문 변수만 더한다. 목록의 파일은 이 트리에 있어야 한다 — 지운 시험이 조용히 빠지지 않게."""
+    seen = []
+
+    def spy(argv, *a, **k):
+        seen.append((argv, k))
+        return _cp(0, "300 passed in 40.00s\n")
+    monkeypatch.setattr(gate.subprocess, "run", spy)
+    monkeypatch.delenv("WATCHDOG_TEST_DOOR", raising=False)
+    assert gate.run_door() == ("실행됨", "300 passed in 40.00s", [], [])
+    assert gate.run_pytest()[0]
+    (argv, door), (_argv, core) = seen
+    assert tuple(argv[3:3 + len(gate.DOOR_TESTS)]) == tuple(gate.DOOR_TESTS)
+    assert door["cwd"] == core["cwd"] == gate.WD
+    assert door["env"] == {**core["env"], "WATCHDOG_TEST_DOOR": "1"}
+    assert all(os.path.isfile(os.path.join(gate.WD, t)) for t in gate.DOOR_TESTS)
+    assert not set(gate.DOOR_TESTS) & set(gate.PRECHECK), "짧은 점검에는 넣지 않는다"
+
+
+def test_door_lane_counts_only_in_the_full_run(gate, monkeypatch, capsys):
+    _all_lanes_green(gate, monkeypatch)
+    monkeypatch.setattr(gate, "run_door", lambda: ("실패", "rc=1 · 1 failed", ["FAILED tests/test_tracker.py::t - x"], []))
+    assert gate.main(["--only", "precheck"]) == 0
+    assert "door :" not in capsys.readouterr().out
+    assert gate.main() == 1
+    out = capsys.readouterr().out
+    assert "[claude-test] door : 실패 · " in out and "door 진 테스트 · FAILED tests/test_tracker.py::t" in out
+    assert not any(m.startswith("door") for m in gate_marks_declared(gate)), "선언 marks 에는 넣지 않는다"
+
+
+def test_door_lane_is_skipped_when_every_lane_goes_through_the_door(gate, real_door_lane, monkeypatch):
+    monkeypatch.setenv("WATCHDOG_TEST_DOOR", "1")
+    monkeypatch.setattr(gate.subprocess, "run", lambda *a, **k: pytest.fail("돌면 안 된다"))
+    assert gate.run_door()[0] == "건너뜀"
+
+
+def test_door_flag_is_taken_from_anywhere(gate):
+    assert gate.take_door(["--no-stop", "--door"]) == (["--no-stop"], True)
+    assert gate.take_door(["--here"]) == (["--here"], False)
+
+
 def test_plugin_lanes_are_red_without_their_tests(gate, monkeypatch):
     """테스트 디렉터리가 없으면 플러그인 레인은 초록이 아니다 — 경로가 어긋난 것이지 통과가 아니다."""
     monkeypatch.setattr(gate.subprocess, "run", lambda *a, **k: pytest.fail("돌면 안 된다"))
@@ -765,6 +808,11 @@ def real_off_lane():
     """이 인자를 받은 시험에서는 `_stub_slow_lanes` 가 `run_off_plugins` 를 대역으로 바꾸지 않는다."""
 
 
+@pytest.fixture
+def real_door_lane():
+    """이 인자를 받은 시험에서는 `_stub_slow_lanes` 가 `run_door` 를 대역으로 바꾸지 않는다."""
+
+
 @pytest.fixture(autouse=True)
 def _stub_slow_lanes(request, monkeypatch):
     """`gate.main()` 을 부르는 테스트가 짧은 점검과 진짜 플러그인 레인 셋(프로젝트·개인·플러그인 훅), 발행 게이트를 돌리지 않게
@@ -784,6 +832,8 @@ def _stub_slow_lanes(request, monkeypatch):
     monkeypatch.setattr(g, "run_plugin_hooks", lambda: (True, "3/3 파일 rc=0", [], []))
     if "real_off_lane" not in request.fixturenames:
         monkeypatch.setattr(g, "run_off_plugins", lambda: ("건너뜀", "표식 든 플러그인이 없다", [], []))
+    if "real_door_lane" not in request.fixturenames:
+        monkeypatch.setattr(g, "run_door", lambda: ("실행됨", "300 passed in 40.00s", [], []))
     monkeypatch.setattr(g, "run_pubgate", lambda root=None, names_file=None:
                         ("실행됨", "비밀 0 · 리터럴 0 · 고객사 0 in 30.00s", []))
 
@@ -929,7 +979,7 @@ def test_work_repo_full_grep_catches_schema_lines(gate):
 # 시험 8~9분을 다 돌았다.
 
 _FULL_LANES = ("run_pytest", "run_plugin_project", "run_plugin_personal", "run_plugin_hooks", "run_diff_report",
-               "run_off_plugins")
+               "run_off_plugins", "run_door")
 
 
 def _no_full_lanes(gate, monkeypatch):
@@ -1006,9 +1056,20 @@ def test_precheck_timeout_is_short_in_the_gate_and_long_alone(gate, monkeypatch)
 def test_precheck_list_names_real_files_with_a_reason(gate):
     """지우거나 옮긴 시험이 목록에 남으면 큐가 통째로 서고(rc=4), 이유 없는 줄은 왜 드는지 아무도 모른다."""
     assert gate.PRECHECK
-    for path, why in gate.PRECHECK.items():
+    for key, why in gate.PRECHECK.items():
+        path, sep, rest = key.partition("::")
         assert os.path.isfile(os.path.join(gate.WD, path)), f"짧은 점검 목록의 파일이 없다: {path}"
-        assert len(why) >= 10, f"이유가 없다: {path}"
+        if sep:
+            name = rest.split("::", 1)[0]
+            with open(os.path.join(gate.WD, path), encoding="utf-8") as f:
+                assert re.search(rf"^(?:def|class) {re.escape(name)}\b", f.read(), re.M), \
+                    f"짧은 점검 목록의 시험이 파일에 없다: {key}"
+        assert len(why) >= 10, f"이유가 없다: {key}"
+
+
+def test_precheck_list_takes_node_keys(gate):
+    """`파일::시험` 키가 목록에 실제로 있다 — 위 시험의 `::` 갈래(파일과 이름 확인)가 빈 채로 통과하지 않게 한다."""
+    assert any("::" in k for k in gate.PRECHECK)
 
 
 # ── 짧은 점검의 개인 플러그인 시험 `개인점검`(이슈 #20121 판 3) ────────
@@ -1779,7 +1840,7 @@ def test_skip_leaves_out_that_lane_and_its_line(gate, monkeypatch, capsys):
     assert rc == 0
     names = [l.split(" : ")[0].removeprefix("[claude-test] ") for l in out.splitlines() if " : " in l]
     assert names == ["pubgate", "개인점검", "spk", "짧은점검", "pytest", "plugin-edgesquare", "plugin-hooks", "diff-report",
-                     "off-plugins", "판정"]
+                     "off-plugins", "door", "판정"]
     assert out.splitlines()[-1] == "[claude-test] 판정 : 초록"
     assert gate.SKIPPABLE == ("plugin-personal",)
 

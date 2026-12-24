@@ -170,7 +170,7 @@ def test_fab_checkbox_precedes_dial():
     html = ui.page("x", "<p>x</p>", active="/")
     assert (html.index('id="fabtog"')
             < html.index('class="fabscrim"')
-            < html.index('<div class="fab">'))
+            < html.index('<div class="fab" '))
 
 
 def test_fab_dial_sits_right_after_the_toggles_in_tab_order():
@@ -178,7 +178,7 @@ def test_fab_dial_sits_right_after_the_toggles_in_tab_order():
     열어도 항목까지 Tab 을 문서 길이만큼 눌러야 한다(실측 /issues 156회). 토글 바로 뒤, 서랍·머리·
     본문보다 앞이어야 다이얼을 연 뒤 Tab 한 번에 첫 항목이다."""
     html = ui.page("x", "<p>본문</p>", active="/")
-    dial = html.index('<div class="fab">')
+    dial = html.index('<div class="fab" ')
     assert html.index('id="fabtog"') < dial
     assert dial < html.index('<aside class="drawer">') < html.index('<div class="top"')
     assert dial < html.index("<p>본문</p>") < html.index("<nav>")
@@ -214,7 +214,7 @@ def test_fab_quick_action_links():
     라벨도 진짜 행선지로 고쳤다 — 리다이렉트를 안 태우는 것은 `/pending`
     이 세운 관례다. 발사는 이슈·조각 **상세**에서 해 고정 주소가 없다."""
     html = ui.page("x", "<p>x</p>", active="/")
-    acts = re.search(r'<div class="fabacts">(.*?)</div>', html, re.S).group(1)
+    acts = re.search(r'<div class="fabacts">(.*?)<label class="fabmain"', html, re.S).group(1)
     assert 'href="/issues#new" data-wd-new' in acts      # 새 이슈 판(#2344 판 3) — 이슈 화면 위에 판이 선다
     assert 'href="/inbox"' in acts
     assert "인박스에 던지기" in acts

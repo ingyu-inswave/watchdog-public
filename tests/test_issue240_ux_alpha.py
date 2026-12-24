@@ -80,6 +80,17 @@ def test_e3_5_view_bar_names_issue_round_and_way_back(conn):
     assert text.index("<body>") < text.index("data-issue-bar") < text.index("R</body>")
 
 
+def test_view_bar_has_no_second_back_button_inside_the_phone_shell():
+    """폰 껍데기의 칸 안에서 연 리포트(이슈 #20682) — 껍데기 머리에 뒤로 단추가 있어 바의 것은 뺀다. 칸 밖(새 창·주소로 연 것)에서는 그대로다."""
+    assert "data-stage-back" in issue_report_view.view_bar(7, "이슈", "회차")
+    ui.set_stage_slot(True)
+    try:
+        bar = issue_report_view.view_bar(7, "이슈", "회차")
+    finally:
+        ui.set_stage_slot(False)
+    assert "data-stage-back aria-label" not in bar and "관제소 이슈로" in bar
+
+
 def test_e3_5_bar_is_inline_style_only_and_leaves_stored_bytes_intact(conn):
     """CSP `default-src 'none'; style-src 'unsafe-inline'` 안에서 살아야 한다 —
     class·script·img 없이 style 속성만. 바를 빼면 저장본과 바이트 동일."""

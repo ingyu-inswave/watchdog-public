@@ -84,7 +84,7 @@
     d.querySelector('.lc-opt').innerHTML=optHtml(t.opt);
     pend={f:f,sub:sub||null};
     clearTimeout(closing);
-    if(!d.open){if(d.showModal)d.showModal();else d.setAttribute('open','');}
+    if(!d.open){if(d.showModal)d.showModal();else d.setAttribute('open','');if(window.wdBack)window.wdBack.modal(d);}      /* 폰의 뒤로는 이 창만 닫는다(이슈 #20682) */
     d.querySelector('[data-keep]').focus();
     /* 막 보이게 된 창의 처음 꼴을 한 번 재게 한 뒤 켜야 들어오는 전환이 돈다 */
     void d.offsetWidth;d.classList.add('on');
@@ -99,13 +99,15 @@
   }
   function go(){
     var p=pend;pend=null;if(!p)return;
-    shut(function(){
+    /* 창이 쌓은 기록 칸을 걷은 뒤에 보낸다 — 걷는 중에 보내면 되감기가 새 이동을 되돌린다(`wdBack.after`) */
+    function past(fn){if(window.wdBack)window.wdBack.after(fn);else fn();}
+    shut(function(){past(function(){
       var f=p.f;
       f.dataset.lcOk='1';
       f.removeAttribute('onsubmit');f.onsubmit=null;     /* 네이티브 확인은 창이 이미 받았다 */
       if(f.requestSubmit)f.requestSubmit(p.sub&&p.sub.form===f?p.sub:undefined);
       else{buzz();f.submit();}
-    });
+    });});
   }
   /* 잡기 단계 — 폼의 onsubmit(네이티브 확인)과 셸 제출 가드보다 먼저 받는다 */
   document.addEventListener('submit',function(e){

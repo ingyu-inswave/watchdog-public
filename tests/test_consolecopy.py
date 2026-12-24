@@ -219,7 +219,7 @@ def test_unreachable_pc_stops_early(w):
 
 
 def test_old_agent_stops_with_how_to_fix(w):
-    w.pc.patch_agent("AGENT_VERSION = 6 ", "AGENT_VERSION = 5 ")
+    w.pc.patch_agent("AGENT_VERSION = 8 ", "AGENT_VERSION = 5 ")
     ok, line = w.send()
     assert not ok and "판 5" in line and "bin/pc check lg" in line and list(w.steps()) == ["PC"]
 

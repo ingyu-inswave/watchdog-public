@@ -66,6 +66,8 @@ def test_k_values_are_the_spec_values():
                  "skyFly": 700, "skyGrow": 300, "skyPulse": 600, "skyLoop": 900,   # 이슈 스카이라인(#20328 판 2·3, 시안 R4.8)
                  "skyPeek": 5000, "skyShift": 60000, "mkMin": 8, "mkStep": 8, "noteAct": 10000,
                  "askSettle": 250, "askGap": 36, "askLate": 4000, "askMark": 1500, "askFling": 0.28,   # 여기서 묻기(#20628 시안 11절)
+                 "tkCount": 1200, "tkPlus": 2600, "tkBar": 600, "tkEase": [0.05, 0.7, 0.1, 1],   # 진행 중 줄의 새 출력(#20699)
+                 "breaths": 3, "breath": 2000, "breathGap": 600000, "cool": 30000, "loadLen": 600,   # ＋ 단추 부하(#20679 설계 8절)
                  "spring": {"stiffness": 420, "ratio": 0.92, "restDelta": 0.5, "restSpeed": 4},
                  "sheet": {"stiffness": 380, "ratio": 0.92}, "pop": {"stiffness": 520, "damping": 30}}
 
@@ -488,6 +490,20 @@ def test_glide_springs_a_number_and_says_whether_it_arrived():
     assert o["type"] == "spring" and o["stiffness"] == 420 and abs(o["damping"] - 2 * 420 ** 0.5 * 0.92) < 1e-9
     assert (o["restDelta"], o["restSpeed"]) == (0.5, 4) and "velocity" not in o
     assert r[3] == [60] and r[4] == [True, False] and r[5] == 1
+
+
+def test_glide_takes_a_time_and_a_curve():
+    """세어 올리기처럼 끝이 튀면 안 되는 수는 스프링이 아니라 시간과 곡선으로 굴린다."""
+    r = _run("F_.glide(10, 20, function(){}, {ms: 1200, ease: [0.05, 0.7, 0.1, 1]}); var o = CALLS[0][3];"
+             " console.log(JSON.stringify([CALLS[0][1], CALLS[0][2], o.duration, o.ease, o.type === undefined]));")
+    assert r == [10, 20, 1.2, [0.05, 0.7, 0.1, 1], True]
+
+
+def test_play_runs_keyframes_and_is_silent_when_still():
+    r = _run("var el = new El(), n = []; F_.play(el, {scaleY: [0.3, 1.25, 1]}, {duration: 0.6}); n.push(CALLS.length);"
+             " MQ.still = true; F_.play(el, {scaleY: [0.3, 1.25, 1]}, {duration: 0.6}); n.push(CALLS.length);"
+             " console.log(JSON.stringify([n, CALLS[0][2]]));")
+    assert r == [[1, 1], {"scaleY": [0.3, 1.25, 1]}]
 
 
 def test_glide_is_instant_when_still_or_without_motion():

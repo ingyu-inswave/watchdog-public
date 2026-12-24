@@ -227,6 +227,13 @@ def test_archive_refused_with_held_message(conn):
         plainchat.archive(conn, iid)
 
 
+def test_archive_refused_while_voice_is_transcribing(conn):
+    iid = _new(conn)
+    tracker.add_session_chat(conn, iid, "", "c000v0001", "socket", "", [], state="stt", voice_dur=5, stt_then="send")
+    with pytest.raises(plainchat.Refused):
+        plainchat.archive(conn, iid)
+
+
 @pytest.mark.parametrize("turn", ["", "done", "stopped", "wait"])
 def test_archive_allowed_when_quiet(conn, turn):
     iid = _new(conn)

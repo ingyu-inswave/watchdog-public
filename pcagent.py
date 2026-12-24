@@ -36,6 +36,15 @@ ssh 키의 `command=` 로 이 파일을 묶어 두면 관제소는 아래 ssh �
     copy-done       예  예     표준 입력의 JSON 사전을 `manifest.json` 으로
     copy-tidy       예  예     사본 저장소 손질과 사흘 지난 `trash` 지우기를 유닛으로 떼어 띄운다
 
+관제소 PC 의 다리가 부르는 동사(판 7, 이슈 #20676). 상태 뿌리의 `run/` 안에만 쓴다::
+
+    link <번호> <이음> [loopback]  예  —  ssh 가 넘긴 소켓 `run/db.<이음>.sock` 을 `run/db.sock` 으로 가리키고, 맥박이 이어지는 동안 산다
+
+`link` 는 이 PC 의 `owner.json` 을 스스로 읽는다. 아는 번호보다 작은 다리(되살아난 옛 관제소)와 주인이 아닌 줄 모르는 PC
+(파일이 없거나 `here` 가 참)는 거절한다. 맥박이 `LINK_QUIET_S` 동안 없거나 표준 입력이 닫히면 제 링크를 걷고 ssh 세션(부모
+`sshd`)을 끝낸다 — 관제소 PC 가 말없이 죽으면 sshd 는 모르고, 그 소켓에 붙은 프로그램이 답을 기다리며 걸린다. `loopback` 은
+관제소 PC 가 자기에게 잇는 꼴이라 강제 명령(열쇠)으로는 받지 않는다. 오가는 말은 `_Frames` 에 적었다.
+
 **사본의 막이가 지키는 것** — 쓰는 자리는 사본 폴더 안이다. 자리까지 가는 길에 심링크가 하나라도 있으면 거절하고, 옮기는
 도중에 만나는 심링크 폴더는 rsync 가 따라가지 않고 진짜 폴더로 바꾼다(`-K` 를 안 받는다). 지우기는 `trash/<날짜>/` 로
 옮기는 꼴만 받는다. **지키지 않는 것** — 사본에 든 심링크는 가리키는 글 그대로 놓이니 사본을 읽거나 되살리는 쪽이
@@ -65,7 +74,10 @@ import json
 import os
 import re
 import shlex
+import select
 import shutil
+import signal
+import socket
 import ssl
 import stat as stat_mod
 import subprocess
@@ -76,7 +88,7 @@ import time
 import urllib.request
 import zlib
 
-AGENT_VERSION = 6                                    # 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
+AGENT_VERSION = 8                                    # 8: submit 의 `line`(한 줄의 실행, 이슈 #20701). 7: 관제소 PC 의 다리 `link`(이슈 #20676). 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
 PROTO = 1
 PROTO_RUN = 1                                        # submit 요청 꼴의 판
 MEM_FLOOR_MB = 2048
@@ -123,11 +135,22 @@ COPY_CRUFT_MARK = "watchdog-cruft"
 COPY_GIT_CONF = (("receive.autogc", "false"), ("gc.auto", "0"), ("gc.pruneExpire", "2.weeks.ago"),
                  ("receive.denyDeleteCurrent", "ignore"), ("pack.threads", "2"))
 
+# 다리(이슈 #20676) — 모두 안전 상수다. 앞의 둘은 `pclink` 의 `PULSE_SEC`·`QUIET_SEC` 과 같다(시험이 맞춘다).
+LINK_PULSE_S = 5
+LINK_QUIET_S = 20
+LINK_SOCK_S = 5                                      # ssh 가 넘긴 소켓이 보이기를 기다리는 시간
+LINK_LAST_S = 0.3
+LINK_LINE_MAX = 4096
+LINK_BLOB_MAX = 64 << 20
+# 다리가 보내는 덩어리의 이름 → 받는 함수 `fn(run, data, loopback)`. 여기 없는 이름은 바이트를 읽어 버리고 거절한다.
+LINK_BLOBS = {}
+SLIM_MARK = b"WDSL"                                  # 작은 사본의 표지(`slimdb.APP_ID`) — SQLite 머리의 application_id 자리
+
 # 동사 → (최소, 최대) 인자 수. ssh 로 부르는 동사만 든다 — open·close·_run 은 사람과 유닛만.
 VERB_ARGS = {"version": (0, 0), "stat": (0, 0), "perf": (0, 1), "probe": (0, 1), "submit": (1, 1), "poll": (1, 1), "cancel": (1, 1),
              "log": (1, 2), "results": (1, 1), "sync-has": (3, 3), "sync-put": (3, 3), "seed-has": (1, 1),
              "copy-begin": (0, 0), "copy-rsync": (4, 24), "copy-keep": (1, 1), "copy-put": (1, 1), "copy-done": (0, 0),
-             "copy-tidy": (0, 0)}
+             "copy-tidy": (0, 0), "link": (2, 3)}
 VERBS_SSH = tuple(VERB_ARGS)
 VERBS_LOCAL = VERBS_SSH + ("open", "close", "_run", "_maint", "_copy-tidy")
 _LOCAL_ARGS = {"open": (0, 0), "close": (0, 0), "_run": (1, 1), "_maint": (1, 1), "_copy-tidy": (0, 0)}
@@ -151,6 +174,10 @@ _RECEIVE_RE = re.compile(r"git-receive-pack '\.local/share/watchdog-pc/([a-z0-9]
 _COPY_RECEIVE_RE = re.compile(r"git-receive-pack '\.local/share/watchdog-pc/copy/repo/([a-z0-9][a-z0-9-]{0,31})\.git'")
 _WHEN_RE = re.compile(r"[0-9]{8}-[0-9]{6}")
 _DAY_RE = re.compile(r"[0-9]{8}")
+_LINK_GEN_RE = re.compile(r"0|[1-9][0-9]{0,8}")
+_LINK_NONCE_RE = re.compile(r"[0-9a-f]{8,16}")
+_LINK_SOCK_RE = re.compile(r"db\.[0-9a-f]{8,16}\.sock")
+_LINK_BLOB_RE = re.compile(r"[a-z0-9][a-z0-9.-]{0,31}")
 _SECRET_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
 # `-a`(파일 목록을 주면 r 이 빠지고 R 이 붙는다)와 `-b` 뿐이다. `e.` 뒤는 원격 셸이 아니라 보내는 쪽이 할 줄 아는 것의 글자다.
 _RSYNC_FLAGS_RE = re.compile(r"-b?logDtpr?R?e\.[A-Za-z]{0,16}")
@@ -305,6 +332,9 @@ def _args_ok(verb, args, table):
         raise Refusal("bad-request", "때는 YYYYmmdd-HHMMSS 꼴이다")
     if verb == "copy-put" and not _SECRET_RE.fullmatch(args[0]):
         raise Refusal("bad-request", "비밀값 이름 모양이 아니다")
+    if verb == "link" and not (_LINK_GEN_RE.fullmatch(args[0]) and _LINK_NONCE_RE.fullmatch(args[1])
+                               and args[2:] in ([], ["loopback"])):
+        raise Refusal("bad-request", "link 인자는 번호와 이음 이름이다")
 
 
 def parse_ssh(cmd):
@@ -373,6 +403,9 @@ def validate_submit(req):
     prio = req.get("priority")
     _need(isinstance(prio, str) and prio in PRIORITIES, "priority 가 아니다")
     out["priority"] = prio
+    line = req.get("line", False)
+    _need(isinstance(line, bool), "line 이 참거짓이 아니다")
+    out["line"] = line
 
     cmd = req.get("cmd")
     _need(isinstance(cmd, list) and 1 <= len(cmd) <= 50 and all(_is_text(c, 1 << 16) for c in cmd), "cmd 모양이 아니다")
@@ -491,8 +524,14 @@ def needs_missing(needs, *, version=None, which=shutil.which, find_spec=None, to
     return missing
 
 
-def admit(live, priority, slots):
-    """도는 실행(`live`)에 견줘 지금 받을 수 있나. 못 받으면 `"busy"`. 머지 한 자리는 늘 비워 둔다."""
+def admit(live, priority, slots, line=False):
+    """도는 실행(`live`)에 견줘 지금 받을 수 있나. 못 받으면 `"busy"`. 머지 한 자리는 늘 비워 둔다.
+    한 줄의 실행(`line`, 이슈 #20701)은 PC 를 통째로 쓴다 — 급도 자리 수도 안 보고, 도는 것이 있으면 거절한다.
+    줄의 실행이 도는 PC 는 옛 방식 요청도 거절한다 — 줄을 켜고 끄는 사이에 둘이 겹치지 않게."""
+    if line:
+        return "busy" if live else None
+    if any(r.get("line") for r in live):
+        return "busy"
     if priority == "merge":
         if any(r.get("priority") == "merge" for r in live) or len(live) >= slots:
             return "busy"
@@ -892,7 +931,7 @@ def _first_line(text):
     return lines[0] if lines else ""
 
 
-def _write_atomic(path, data):
+def _write_atomic(path, data, mode=0o600):
     """같은 디렉터리 임시 파일에 쓰고 fsync 한 뒤 `os.replace` — 읽는 쪽은 반쯤 쓴 파일을 보지 않는다."""
     d = os.path.dirname(path)
     os.makedirs(d, exist_ok=True)
@@ -901,6 +940,7 @@ def _write_atomic(path, data):
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
             fh.flush()
+            os.fchmod(fh.fileno(), mode)
             os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
@@ -1225,7 +1265,7 @@ def submit(root, req, *, runner, now, stat_fn=stat, disk_free=None, mem_fn=None,
         missing = needs_missing(req["needs"], env=req["env"])
         if missing:
             return _rejected("needs", "없다: " + ", ".join(missing))
-        if admit(_live(root, runner, now), req["priority"], req["slots"]):
+        if admit(_live(root, runner, now), req["priority"], req["slots"], req["line"]):
             return _rejected("busy", "빈 자리가 없다")
         avail = (mem_fn or _mem_avail_mb)()
         if avail is not None and avail - req["mem_mb"] < MEM_FLOOR_MB:
@@ -1775,6 +1815,380 @@ def copy_tidy_run(root, *, runner, today=None):
     return 0
 
 
+# ── 다리(이슈 #20676) ────────────────────────────────────────────────────
+
+class _Frames:
+    """다리와 오가는 말. 한 줄이 JSON 사전 하나이고, 사전에 `len` 이 있으면 그 줄바꿈 바로 뒤에 그만큼의 바이트가 붙는다.
+
+    관제소 PC → 이 PC::
+
+        {"pulse": <번호>}                                         LINK_PULSE_S 마다
+        {"blob": "<이름>", "len": <바이트>, "sha256": "<64자>"}   뒤에 바이트
+
+    이 PC → 관제소 PC(바이트는 안 붙는다)::
+
+        {"ok": true, "link": 1, "gen": …, "version": …}           첫 줄 — 이어졌다. 못 받으면 {"ok": false, "code", "reason"}
+        {"pulse": <번호>}                                         LINK_PULSE_S 마다(받은 맥박의 답이 아니라 제 맥박이다)
+        {"blob": "<이름>", "ok": true}                            또는 {"blob", "ok": false, "code": unknown-blob·bad-digest·error}
+                                                                  `slim` 은 not-slim·old-wal·bad-slim 도(`_blob_slim`)
+        {"end": "<코드>", "reason": "<까닭>"}                     스스로 끝낼 때의 마지막 줄
+
+    모르는 사전은 넘긴다(`len` 이 있으면 바이트까지 읽어 버린다) — 새 관제소가 새 말을 보태도 옛 PC 가 끊지 않는다.
+    받은 바이트는 무엇이든 살아 있다는 뜻이라, 큰 덩어리가 오는 동안 맥박이 늦어도 끊지 않는다."""
+
+    def __init__(self):
+        self.buf, self.head = bytearray(), None
+
+    def feed(self, data):
+        """받은 바이트를 보태고, 다 온 말을 `(사전, 뒤의 바이트)` 로 하나씩 낸다. 꼴이 틀리면 `Refusal("bad-frame")`."""
+        self.buf += data
+        while True:
+            if self.head is None:
+                cut = self.buf.find(b"\n")
+                if cut > LINK_LINE_MAX or (cut < 0 and len(self.buf) > LINK_LINE_MAX):
+                    raise Refusal("bad-frame", "줄이 너무 길다")
+                if cut < 0:
+                    return
+                try:
+                    head = json.loads(bytes(self.buf[:cut]).decode("utf-8"))
+                except (ValueError, RecursionError):
+                    head = None
+                if not isinstance(head, dict) or not ("len" not in head or _is_int(head["len"], 0, LINK_BLOB_MAX)):
+                    raise Refusal("bad-frame", "말의 꼴이 아니다")
+                del self.buf[:cut + 1]
+                self.head = head
+            size = self.head.get("len", 0)
+            if len(self.buf) < size:
+                return
+            head, tail = self.head, bytes(self.buf[:size])
+            del self.buf[:size]
+            self.head = None
+            yield head, tail
+
+
+class _LinkEnd(BaseException):
+    """끝내라는 신호를 받았다. 어디서 받든 걷는 자리까지 올라간다."""
+
+
+def _state_root(env):
+    return env.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog")
+
+
+def _link_owner(root):
+    """`owner.json` → `(here, gen)`. 없으면 None, 있는데 못 읽으면 거절이다(`owner.state` 와 같은 답 — 시험이 맞춘다)."""
+    path = os.path.join(root, "owner.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError) and not os.path.islink(path):
+            return None
+        raise Refusal("bad-owner", "%s 를 못 읽었다(%s)" % (path, exc.strerror))
+    except (ValueError, RecursionError):
+        raise Refusal("bad-owner", "%s 가 깨졌다" % path)
+    if not (isinstance(got, dict) and type(got.get("here")) is bool and type(got.get("gen")) is int and got["gen"] >= 0
+            and isinstance(got.get("owner"), str)):
+        raise Refusal("bad-owner", "%s 의 꼴이 다르다" % path)
+    return got["here"], got["gen"]
+
+
+def _link_seen(root):
+    """이 PC 가 받아 본 가장 큰 번호. 주인 파일보다 큰 번호의 관제소가 이어진 적이 있으면 그 앞 번호는 옛 관제소다."""
+    path = os.path.join(root, "run", "link-gen")
+    try:
+        with open(path, encoding="ascii") as fh:
+            text = fh.read().strip()
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError) as exc:
+        raise Refusal("bad-owner", "%s 를 못 읽었다(%s)" % (path, exc))
+    if not _LINK_GEN_RE.fullmatch(text):
+        raise Refusal("bad-owner", "%s 가 깨졌다" % path)
+    return int(text)
+
+
+def link_allowed(root, gen, loopback):
+    """이 번호의 다리를 받아도 되나 — 안 되면 `Refusal`. 이을 때 한 번, 이어진 동안 맥박마다 본다."""
+    got = _link_owner(root)
+    if loopback:
+        here, known = got or (True, 0)
+        if not here:
+            raise Refusal("not-owner", "이 PC 는 관제소 PC 가 아니다 — 자기에게 잇는 다리를 받지 않는다")
+    else:
+        if got is None:
+            raise Refusal("no-owner", "이 PC 에 owner.json 이 없다 — 작업자로 등록하지 않은 PC 다")
+        here, known = got
+        if here:
+            raise Refusal("is-owner", "이 PC 의 owner.json 은 자기가 관제소 PC 라고 한다")
+        known = max(known, _link_seen(root))
+    if known > gen:
+        raise Refusal("stale-gen", "이 PC 가 아는 번호는 %d 이고 받은 번호는 %d 다 — 옛 관제소다" % (known, gen))
+
+
+def _link_place(root):
+    """`run/` 의 경로. 없으면 0700 으로 만든다. 상태 뿌리나 `run` 이 심링크면 거절한다 — 쓰는 자리가 늘 그 안이어야 한다."""
+    run = os.path.join(root, "run")
+    for path in (root, run):
+        if path == run:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(run, 0o700)
+        try:
+            st = os.lstat(path)
+        except OSError as exc:
+            raise Refusal("bad-place", "%s 를 못 본다(%s)" % (path, exc.strerror))
+        if not stat_mod.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise Refusal("bad-place", "%s 가 이 사용자의 진짜 폴더가 아니다" % path)
+    if stat_mod.S_IMODE(st.st_mode) != 0o700:
+        os.chmod(run, 0o700)
+    return run
+
+
+@contextlib.contextmanager
+def _link_lock(run):
+    """링크를 바꾸는 동안 — 새 다리가 바꿔 끼운 것을 앞 다리가 제 것인 줄 알고 걷지 않게."""
+    fd = os.open(os.path.join(run, "link.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _own_sock(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat_mod.S_ISSOCK(st.st_mode) and st.st_uid == os.getuid()
+
+
+def _dead_sock(path):
+    with contextlib.closing(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as s:
+        s.settimeout(1)
+        try:
+            s.connect(path)
+        except ConnectionRefusedError:
+            return True
+        except OSError:
+            return False
+    return False
+
+
+def _link_points(run):
+    try:
+        return os.readlink(os.path.join(run, "db.sock"))
+    except OSError:
+        return ""
+
+
+def _link_take(run, mine, gen, loopback):
+    """`db.sock` 을 이 이음의 소켓으로 바꿔 끼우고 앞의 소켓 파일을 치운다. ssh 가 끊겨도 받는 쪽에 소켓 파일은 남는다."""
+    until = time.monotonic() + LINK_SOCK_S
+    while not _own_sock(os.path.join(run, mine)):
+        if time.monotonic() >= until:
+            raise Refusal("no-socket", "ssh 가 넘긴 소켓이 없다(%s)" % mine)
+        time.sleep(0.05)
+    with _link_lock(run):
+        old = _link_points(run)
+        tmp = os.path.join(run, mine + ".new")
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        os.symlink(mine, tmp)
+        os.replace(tmp, os.path.join(run, "db.sock"))
+        if not loopback and gen > _link_seen(os.path.dirname(run)):
+            _write_atomic(os.path.join(run, "link-gen"), b"%d\n" % gen)
+        for name in os.listdir(run):
+            path = os.path.join(run, name)
+            if name != mine and _LINK_SOCK_RE.fullmatch(name) and _own_sock(path) and (name == old or _dead_sock(path)):
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+
+
+def _link_leave(run, mine):
+    """제 소켓 파일을 지우고, `db.sock` 이 아직 제 것이면 그것도 걷는다."""
+    with _link_lock(run):
+        if _link_points(run) == mine:
+            os.unlink(os.path.join(run, "db.sock"))
+        if _own_sock(os.path.join(run, mine)):
+            os.unlink(os.path.join(run, mine))
+
+
+def _who(pid):
+    """`(이름, 부모, 뜬 때, 실효 uid)`. 끝난 프로세스면 None. uid 는 폴더 주인으로 못 본다 — sshd 의 /proc 폴더는 root 것이다."""
+    try:
+        head, _, rest = _read("/proc/%d/stat" % pid).rpartition(")")
+        status = _read("/proc/%d/status" % pid)
+        fields = rest.split()
+        uid = int(next(ln for ln in status.splitlines() if ln.startswith("Uid:")).split()[2])
+        return head.partition("(")[2], int(fields[1]), fields[19], uid
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
+_SSHD = ("sshd", "sshd-session")
+_SHELLS = ("sh", "bash", "dash", "zsh", "ksh", "fish", "env")
+
+
+def ssh_session():
+    """이 명령을 띄운 `sshd` 의 `(번호, 뜬 때)`. 사이에 명령을 푸는 셸만 있을 때이고, 같은 사용자의 것일 때다. 아니면 None."""
+    pid = os.getppid()
+    for _ in range(4):
+        got = _who(pid)
+        if got is None or got[3] != os.getuid():
+            return None
+        if got[0] in _SSHD:
+            return pid, got[2]
+        if got[0] not in _SHELLS:
+            return None
+        pid = got[1]
+    return None
+
+
+def end_session(who):
+    """`ssh_session` 이 준 그 프로세스가 아직 그것이면 끝낸다. 넘겨받은 연결이 모두 닫혀, 답을 기다리던 프로그램이 풀린다."""
+    if who is None:
+        return
+    pid, born = who
+    for sig, wait in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 0)):
+        now = _who(pid)
+        if now is None or now[2] != born or now[0] not in _SSHD:
+            return
+        with contextlib.suppress(OSError):
+            os.kill(pid, sig)
+        until = time.monotonic() + wait
+        while time.monotonic() < until and _who(pid) is not None:
+            time.sleep(0.05)
+
+
+def _is_slim(head):
+    return len(head) >= 100 and head[:16] == b"SQLite format 3\0" and head[68:72] == SLIM_MARK
+
+
+def _slim_room(path):
+    """`path` 에 작은 사본을 놓아도 되나 — 안 되면 `Refusal`. 작은 사본이 아닌 것은 이 PC 가 쓰던 진짜 DB 일 수 있어 덮어쓰지 않는다.
+    남은 `-wal`·`-journal` 도 진짜 DB 의 것이다: 그 안에만 있는 커밋을 잃고, 놓은 사본 위에 SQLite 가 그것을 얹어 읽는다."""
+    try:
+        regular = stat_mod.S_ISREG(os.lstat(path).st_mode)
+    except FileNotFoundError:
+        regular = None
+    if regular is not None:
+        head = b""
+        if regular:
+            with open(path, "rb") as fh:
+                head = fh.read(100)
+        if not _is_slim(head):
+            raise Refusal("not-slim", "%s 는 작은 사본이 아니다 — 이 PC 의 옛 DB 일 수 있어 덮어쓰지 않는다" % path)
+    for tail in ("-wal", "-journal"):
+        if os.path.lexists(path + tail) and os.lstat(path + tail).st_size:
+            raise Refusal("old-wal", "%s 에 옛 DB 의 내용이 남았다 — 지우지 않는다" % (path + tail))
+    for tail in ("-wal", "-journal", "-shm"):            # 빈 것과 `-shm` 에는 잃을 것이 없다
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path + tail)
+
+
+def _blob_slim(run, data, loopback):
+    """작은 읽기 사본(`slimdb`)을 바꿔 끼운다. 작업자에서는 DB 의 자리다. 관제소 PC 자신이면 그 자리가 원본이라 `run/slim.db` 에 놓는다."""
+    if not _is_slim(data):
+        raise Refusal("bad-slim", "받은 것이 작은 사본이 아니다")
+    path = os.path.join(run, "slim.db") if loopback else os.path.join(os.path.dirname(run), "tracker.db")
+    with _link_lock(run):
+        _slim_room(path)
+        _write_atomic(path, data, 0o400)
+
+
+LINK_BLOBS["slim"] = _blob_slim
+
+
+def _link_blob(run, head, data, loopback):
+    """덩어리 하나를 받는다 → 답 사전."""
+    name = head["blob"]
+    if not isinstance(name, str) or not _LINK_BLOB_RE.fullmatch(name) or "len" not in head:
+        raise Refusal("bad-frame", "덩어리의 이름이나 길이가 없다")
+    code = ""
+    if name not in LINK_BLOBS:
+        code = "unknown-blob"
+    elif hashlib.sha256(data).hexdigest() != head.get("sha256"):
+        code = "bad-digest"
+    else:
+        try:
+            LINK_BLOBS[name](run, data, loopback)
+        except Refusal as exc:
+            return {"blob": name, "ok": False, "code": exc.code, "reason": exc.reason}
+        except Exception as exc:                         # 덩어리 하나를 못 놓았다고 DB 로 가는 길까지 끊지 않는다
+            return {"blob": name, "ok": False, "code": "error", "reason": "%s: %s" % (type(exc).__name__, exc)}
+    return {"blob": name, "ok": False, "code": code} if code else {"blob": name, "ok": True}
+
+
+def _link_talk(root, run, gen, loopback, inp, say):
+    """이어진 동안의 고리. 끝낼 까닭이 생기면 `(코드, 까닭)` 을 돌려준다."""
+    frames, heard, sent, count = _Frames(), time.monotonic(), 0.0, 0
+    while True:
+        now = time.monotonic()
+        if now - heard >= LINK_QUIET_S:
+            return "quiet", "관제소 PC 가 %g초 동안 말이 없다" % LINK_QUIET_S
+        if now - sent >= LINK_PULSE_S:
+            link_allowed(root, gen, loopback)            # 이어진 동안 더 큰 번호를 알게 되면 옛 다리를 놓는다
+            sent, count = now, count + 1
+            say({"pulse": count})
+        ready, _, _ = select.select([inp], [], [], max(0.0, min(sent + LINK_PULSE_S, heard + LINK_QUIET_S) - now))
+        if not ready:
+            continue
+        data = os.read(inp, 1 << 16)
+        if not data:
+            return "eof", "관제소 PC 가 끊었다"
+        heard = time.monotonic()
+        for head, tail in frames.feed(data):
+            if "blob" in head:
+                link_allowed(root, gen, loopback)        # 그사이 관제소가 이 PC 로 왔으면 그 자리는 원본이다
+                say(_link_blob(run, head, tail, loopback))
+
+
+def link(root, gen, nonce, loopback, inp, out):
+    """다리를 받아 맥박이 이어지는 동안 산다 → 종료 코드. 못 받으면 `Refusal`(이때 ssh 가 넘긴 소켓 파일도 치운다)."""
+    def say(row):
+        os.write(out, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
+
+    def stop(sig, _frame):
+        raise _LinkEnd(sig)
+
+    mine, session = "db.%s.sock" % nonce, ssh_session()
+    try:
+        link_allowed(root, gen, loopback)
+        run = _link_place(root)
+    except Refusal:                                      # 거절할 때마다 ssh 가 놓은 소켓 파일이 하나씩 쌓이지 않게
+        left = os.path.join(root, "run", mine)
+        if not os.path.islink(os.path.dirname(left)) and _own_sock(left):
+            os.unlink(left)
+        raise
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, stop)
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    linked, code, reason = False, "error", ""
+    try:
+        _link_take(run, mine, gen, loopback)
+        linked = True
+        say({"ok": True, "link": 1, "gen": gen, "version": AGENT_VERSION})
+        code, reason = _link_talk(root, run, gen, loopback, inp, say)
+    except Refusal as exc:
+        if not linked:
+            raise
+        code, reason = exc.code, exc.reason
+    except _LinkEnd:
+        code, reason = "signal", "끝내라는 신호를 받았다"
+    except OSError as exc:                               # 답할 곳이 없어졌거나 자리에 못 쓴다
+        reason = "%s: %s" % (type(exc).__name__, exc)
+    finally:
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(sig, signal.SIG_IGN)           # 걷는 가운데 또 받으면 링크가 남는다
+        with contextlib.suppress(OSError):
+            _link_leave(run, mine)
+    with contextlib.suppress(OSError):
+        say({"end": code, "reason": reason})
+        time.sleep(LINK_LAST_S)                          # sshd 가 마지막 줄을 넘길 틈 — 곧바로 끝내면 까닭이 함께 사라진다
+    end_session(session)
+    return 0 if code == "eof" else 1
+
+
 def b64_decode(text):
     """base64url 로 싼 JSON 을 푼다. 모양이 틀리면 ValueError(깊은 중첩의 RecursionError 도)."""
     if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_\-]+={0,2}", text):
@@ -1856,6 +2270,13 @@ def _do(verb, rest, env, stdin, stdout):
         return _answer(copy_put(ROOT, rest[0], stdin))
     if verb == "copy-done":
         return _answer(copy_done(ROOT, stdin))
+    if verb == "link":
+        try:
+            _need("SSH_CONNECTION" in env and "SSH_TTY" not in env, "link 는 관제소 PC 의 다리가 ssh 로 부른다")
+            _need(len(rest) == 2 or "SSH_ORIGINAL_COMMAND" not in env, "loopback 은 열쇠로 묶인 길에서 받지 않는다")
+            return None, link(_state_root(env), int(rest[0]), rest[1], len(rest) > 2, stdin.fileno(), stdout.fileno())
+        except Refusal as exc:
+            return _refused(exc)
     _prepare_user_manager()                              # 아래는 systemctl·systemd-run 을 부른다
     if verb == "submit":
         try:

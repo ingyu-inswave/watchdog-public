@@ -2,13 +2,16 @@
 띄우던 쪽이 죽은 세션. 감독은 진짜 프로세스이고 상자 자리에는 가짜 OpenCode 가 선다. 겹치는 순간을 골라야 하는 것만 감독 객체를 직접 부른다."""
 import contextlib
 import datetime
+import http.server
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -25,6 +28,7 @@ import transcript  # noqa: E402
 
 import ar_box  # noqa: E402
 import ar_driver  # noqa: E402
+import ar_ledger  # noqa: E402
 import ar_oc  # noqa: E402
 import ar_state  # noqa: E402
 import ar_super  # noqa: E402
@@ -501,3 +505,135 @@ def test_resume_nobody_heard_of_keeps_working(api, monkeypatch):
     until(lambda: len(turns(api, sid)) == 2)
     row = rest(api, id8)
     assert row["pid"] == pids[0] and row["sock"]
+
+
+# ── 금액 장부(이슈 #20686) ───────────────────────────────────────────────
+
+class _Model(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        body = json.dumps({"usage": {"prompt_tokens": 9, "completion_tokens": 3, "cost": 0.0021}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def has_table():
+    """스키마를 짓지 않고 본다 — `tracker.connect` 로 보면 이 프로세스가 표를 만들 수 있다."""
+    conn = sqlite3.connect(tracker.DB_PATH)
+    try:
+        return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name='llm_call'").fetchone())
+    finally:
+        conn.close()
+
+
+def test_supervisor_loads_the_table(api, monkeypatch, tmp_path):
+    """콘솔이 새 표를 아직 안 만들었을 수 있다 — 감독이 뜰 때 싣고, 그 중계가 거기에 적는다."""
+    monkeypatch.setenv("WATCHDOG_PLUGINS", "apirun")
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Model)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    try:
+        site = tmp_path / "site.toml"
+        site.write_text(ar_helpers.SITE.replace(":9/", f":{srv.server_port}/"), encoding="utf-8")
+        assert not has_table()
+        _id8, sid = start(api)
+        model = ar_state.read(sid)["model"]
+        body = json.dumps({"model": model, "messages": []}).encode()
+        s = ar_state.dial(os.path.join(ar_box.load(sid).run, "relay.sock"))
+        try:
+            s.settimeout(10)
+            s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%b"
+                      % (len(body), body))
+            while s.recv(65536):
+                pass
+        finally:
+            s.close()
+        # 표는 감독이 실은 스키마로 그 첫 쓰기 때 생긴다 — 싣지 않았으면 줄이 쥐인 채 남는다
+        (row,) = until(lambda: has_table() and query("SELECT * FROM llm_call"), why="장부의 줄")
+        assert (row["sid"], f"{row['place']}/{row['model']}", row["usd"], row["src"]) == (sid, model, 0.0021, "bill")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_session_starts_without_the_table(api, monkeypatch):
+    monkeypatch.setenv("WATCHDOG_PLUGINS", "")          # 감독이 플러그인을 못 찾는 판
+    _id8, sid = start(api)
+    with open(ar_state.path(sid, ".log"), encoding="utf-8") as f:
+        assert f.read().count("금액 장부의 표를 못 실었다") == 1
+
+
+ROW = {"at": "2026-12-24T01:02:03Z", "sid": "0a1b2c3d", "place": "lab", "model": "org/fast", "sec": 1.5, "code": 499,
+       "tok_in": 9, "tok_cached": None, "tok_out": 3, "usd": 0.0123, "src": "bill", "why": "", "gen": "gen-xyz"}
+
+
+@pytest.fixture
+def book():
+    """줄 하나를 쥔 장부와, 그 DB 의 쓰기 잠금을 쥔 다른 접속. `(장부, 접속)`."""
+    conn = tracker.connect()
+    conn.executescript(ar_ledger.SQL)
+    conn.close()
+    other = sqlite3.connect(tracker.DB_PATH, check_same_thread=False)
+    other.execute("BEGIN IMMEDIATE")
+    yield ar_ledger.Ledger(), other
+    other.close()
+
+
+def ending(ledger, close=lambda: None):
+    return types.SimpleNamespace(child=None, relay=types.SimpleNamespace(close=close), ledger=ledger)
+
+
+def booked():
+    return [r["gen"] for r in query("SELECT gen FROM llm_call")]
+
+
+def test_locked_ledger_does_not_hold_the_end(book, capsys):
+    """DB 가 잠겼고 다른 스레드가 먼저 그것을 기다리고 있어도(핵심의 시한 15초) 끝은 2초 남짓이다."""
+    ledger, other = book
+    first = threading.Thread(target=ledger.add, args=(dict(ROW, gen="gen-1"),))
+    first.start()
+    until(ledger.left)
+    t0 = time.monotonic()
+    # 줄은 중계를 닫는 동안에도 들어온다
+    ar_super.Supervisor.close_box(ending(ledger, lambda: ledger.hold(ROW)))
+    assert time.monotonic() - t0 < 3.5
+    err = capsys.readouterr().err
+    assert err.count("금액 장부에 아직 못 적은 줄") == 2 and err.count("금액 장부에 못 적었다") == 1 and "gen-" not in err and "0a1b2c3d" not in err
+    for part in ("2026-12-24T01:02:03Z", "lab/org/fast", "499", "0.0123", "9/-/3"):
+        assert part in err, part
+    other.rollback()
+    first.join(10)
+    until(lambda: len(booked()) == 2)
+    assert sorted(booked()) == ["gen-1", "gen-xyz"]          # 두고 온 쓰기와 겹쳐도 한 번씩이다
+
+
+def test_rows_are_logged_before_the_last_try(book, monkeypatch):
+    """쓰는 중에 죽어도 줄이 로그에 있다. 그사이 잠금이 풀리면 적었다고 말한다."""
+    ledger, other = book
+    ledger.hold(ROW)
+    seen = []
+    monkeypatch.setattr(ar_super, "say", seen.append)
+    connect = tracker.connect
+
+    def opened():
+        seen.append("연다")
+        threading.Timer(0.3, other.rollback).start()
+        return connect()
+    ledger._connect = opened
+    ar_super.Supervisor.close_box(ending(ledger))
+    assert [s.split(" — ")[0] for s in seen] == ["금액 장부에 아직 못 적은 줄", "연다", "위의 줄을 금액 장부에 적었다"]
+    assert booked() == ["gen-xyz"]
+
+
+def test_nothing_held_says_nothing(book, capsys):
+    ar_super.Supervisor.close_box(ending(book[0]))
+    assert capsys.readouterr().err == ""

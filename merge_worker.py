@@ -63,6 +63,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import claude_run  # noqa: E402
 import commits  # noqa: E402
 import config  # noqa: E402
+import dbdoor  # noqa: E402
 import deploymark  # noqa: E402
 import dispatch  # noqa: E402
 import driver  # noqa: E402
@@ -71,6 +72,7 @@ import gatefail  # noqa: E402
 import gatelog  # noqa: E402
 import mainfix  # noqa: E402
 import notify  # noqa: E402
+import owner  # noqa: E402
 import pcrun  # noqa: E402
 import prompt_pieces  # noqa: E402
 import scope  # noqa: E402
@@ -1043,6 +1045,7 @@ def drain(limit=50, repo=None):
                     break
                 prev_detail = row["detail"]
                 _AUTO_RELEASED.discard(row["id"])          # 지난 패스의 표지가 이 행의 해제로 읽히지 않게
+                door0 = dbdoor.stats()                     # 이 요청이 DB 문을 기다린 것을 재는 시작점
                 if not tracker.merge_req_claim(conn, row["id"], "처리 중"):
                     out["raced"] += 1
                     held.add(row["id"])
@@ -1067,6 +1070,9 @@ def drain(limit=50, repo=None):
                 except Exception as e:  # noqa: BLE001 — 큐를 죽이는 것보다 낫다
                     verdict, summary = "error", _crash_summary(e)
                     _fail_crashed_row(conn, row, summary)
+                finally:
+                    # 끝이 무엇이든(실패·보류·위의 실패 기록이 문 때문에 던진 것까지) 한 줄 남긴다.
+                    _note_door_wait(row, door0)
                 if verdict in HALT_VERDICTS:
                     # 정지 자체는 `process` 가 이미 걸었다(Fix B) — verdict
                     # 를 만드는 곳에 불변식을 두어야 `drain` 을 안 거치는
@@ -1163,6 +1169,23 @@ def drain(limit=50, repo=None):
         # 락을 놓은 **뒤**에 띄운다 — 쥔 채 띄우면 새 워커가 이 락을 못 잡고 곧 나간다.
         out["respawned"] = _respawn(repo)
     return out
+
+
+def _note_door_wait(row, since):
+    """머지 요청 하나가 DB 문을 기다린 것을 `door-wait.jsonl` 에 `req` 와 함께 적는다(이슈 #20676) — `since`
+    (`dbdoor.stats()`)와의 차이이고, 문을 지난 문장이 있을 때만이다. `bin/pc-link report` 가 읽는다.
+
+    무엇이 잘못돼도 던지지 않는다 — 기록 때문에 머지를 깨거나 늦추지 않는다."""
+    try:
+        now = dbdoor.stats()
+        diff = {k: now[k] - since[k] for k in ("stmts", "wait", "conns", "reconnects", "lost")}
+        if diff["stmts"] <= 0:
+            return
+        dbdoor.note("door-wait", {"req": row["id"], "repo": _repo_key(row), "stmts": diff["stmts"],
+                                  "sec": round(diff["wait"], 4), "conns": diff["conns"],
+                                  "reconnects": diff["reconnects"], "lost": diff["lost"]})
+    except Exception as e:  # noqa: BLE001 — 기록이 머지를 죽이면 안 된다
+        print(f"[merge_worker] DB 문 대기 기록 실패: {e.__class__.__name__}: {e}", file=sys.stderr, flush=True)
 
 
 def _fire_detached_hooks(repo):
@@ -5375,6 +5398,9 @@ def main(argv):
     if not (tick or drain_cli) or (has_repo and not valid_repo_key(repo)):
         print("usage: merge_worker.py --drain [--repo <저장소>] | --tick")
         return 2
+    if tick:
+        # 5분 점검은 관제소 PC 만 돈다. `--drain` 은 막지 않는다 — 작업자 PC 가 DB 문으로 머지를 돌린다(이슈 #20676).
+        owner.require("merge_worker --tick")
     if deploy_running():
         print({"merged": 0, "skipped": "배포 중 — 다음 tick·발사가 집는다"})
         return 0

@@ -98,6 +98,8 @@
     document.querySelectorAll('details.rowmenu[open]').forEach(function(d){
       if(d!==t)d.removeAttribute('open');
     });
+    /* 폰의 뒤로 한 번은 이 메뉴만 접는다(이슈 #20682) — 앞 메뉴를 닫은 뒤에 불러야 그 칸을 물려받는다 */
+    if(window.wdBack)window.wdBack.fold(t);
     if(window._reorder&&window._reorder.sync)window._reorder.sync(t);
     /* 열리면 첫 활성 항목으로(#780 3i) — toggle 은 미뤄 발화해 키보드 `.`가 준
        포커스보다 늦다. 이미 포커스가 있으면 건너뛰되, sync() 가 그 항목을

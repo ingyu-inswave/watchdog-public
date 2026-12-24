@@ -3977,7 +3977,8 @@ def render_tree(spec, ref, sha, snap, path, q=None, wtv=None):
             f'<p class="acts"><a href="{ui.addr(ui.esc(here))}">{ui.icon("folder_open")} '
             f'여기서 검색</a></p></div>'
             f'<div class="card"><div class="rows">{rows}</div></div>')
-    return Resp(200, ui.page("트리", body, active="/code", subtitle=f'{spec["label"]} · {ref} · {path or "/"}'))
+    return Resp(200, ui.page("트리", body, active="/code", subtitle=f'{spec["label"]} · {ref} · {path or "/"}',
+                             stage_name="" if path else spec["label"]))   # 파일 목록(뿌리)은 저장소 이름, 폴더는 화면 이름
 
 
 # ── 랜딩 ────────────────────────────────────────────────────────────────
@@ -5146,7 +5147,8 @@ def render_search(spec, ref, sha, q):
                       refs=",".join(refs) if refs else "", repos=_first(q, "repos"))
     return Resp(200, ui.page("코드", rail + strip + head + form + hits, active="/code",
                              subtitle=f'{spec["label"]} · {ref}',
-                             recent=f"코드 · {query}" if query.strip() else "", findbox=True))
+                             recent=f"코드 · {query}" if query.strip() else "", findbox=True,
+                             stage_name="코드 검색"))     # 뒤로 단추 이름 — 첫 화면의 「코드」와 가른다(이슈 #20682 F10)
 
 
 def _hits_root(inner, refetch=None, mem=""):

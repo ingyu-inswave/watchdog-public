@@ -125,4 +125,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import owner
+    owner.require("이슈 다시 알리기")       # 관제소가 다른 PC 로 간 뒤에도 남은 유닛이 알림을 한 번 더 보내지 않게
     main()

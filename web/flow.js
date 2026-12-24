@@ -1046,18 +1046,23 @@
   /* owed: 강제 받기가 아직 목록을 못 갈았다 — 그새 앞지른 보통 받기가 바쁘다고 물러서면 칩·글과 목록이 어긋난 채 남으니 그 받기가 대신 간다.
      newest: 가장 새 받기의 약속(`latest`) */
   var owed = false, newest = null;
-  function refreshList(force, kept, t, q){
+  /* poll: 살피는 받기(30초 갱신, 밀려온 변경, 세션 목록 재조회) — 먼저 떠난 받기를 밀어내지 않는다(이슈 #20706). 밀어내면 목록을 짓는 데 몇 초
+     걸리는 동안 사람이 기다리던 새 답을 버려 두 배 늦고, 변경이 이어지면 받기보다 자주 떠나는 살피기에 밀려 목록이 멈춘다. 그 밖(쓰기 뒤, 거르기 칸)은
+     `floor` 를 올려 먼저 떠난 답(저장 전 차례, 앞 글의 목록)을 버린다. shown: 세운 답의 번호 — 늦게 온 옛 답은 버린다 */
+  var floor = 0, shown = 0;
+  function refreshList(force, kept, t, q, poll){
     if (force) owed = true;
-    return (newest = pullList(force, kept, t, q));
+    return (newest = pullList(force, kept, t, q, poll));
   }
-  function pullList(force, kept, t, q){
+  function pullList(force, kept, t, q, poll){
     var n = ++lseq;
+    if (!poll) floor = n;
     return frag('/issues/flow' + fq(q)).then(function(node){
       return force ? node : still(lh).then(function(){ return node; });
     }).then(function(node){
       var ok = !!node && node.matches('[data-pane=list]');
-      if (n !== lseq) { adopt(t, ok ? node : null); return 'later'; }   /* 그 사이 더 새 요청이 나갔다(치는 중) — 그 받기가 간다 */
-      lh.at = 0;
+      if (n < floor || n < shown || (!ok && n !== lseq)) { adopt(t, ok ? node : null); return 'later'; }   /* 그 사이 더 새 요청이 나갔다(치는 중) — 그 받기가 간다 */
+      if (n === lseq) lh.at = 0;                             /* 뒤 받기가 손을 기다리는 중이면 그 시계는 둔다 */
       if (!force && !owed && busy()) { adopt(t, null); return 'later'; }        /* 받는 사이 글을 쓰기 시작했다 */
       owed = false;
       if (!ok) { adopt(t, null); setStale(nodeWhy(node)); return false; }
@@ -1068,6 +1073,7 @@
          안 세면 한 화면에서 여섯 번째 쓰기부터 재조회가 안 돌아 옛 세션 칸이 30초 갱신까지 남는다 */
       if (!old.querySelector('[data-pending]') && node.querySelector('[data-pending]')) chased = 0;
       old._gotAt = gotAt;
+      shown = n;
       old.replaceWith(node);
       relRestore(rk);
       if (window._foldMem) window._foldMem.apply(node);    /* 이 기기의 기억 — 새로 들어온 행도 모두 펼친 채면 펴진다. 펼친 자리를 거르기보다 먼저 편다 — 거르기가 숨긴 부모의 자리는 거르기가 숨긴다 */
@@ -1096,7 +1102,11 @@
       chase();
       adopt(t, node);
       return true;
-    }).catch(function(e){ lh.at = 0; adopt(t, null); setStale(errWhy(e)); if (n === lseq) owed = false; return false; });
+    }).catch(function(e){
+      adopt(t, null);
+      if (n !== lseq) return 'later';                        /* 뒤 받기가 아직 온다 — 알릴 것은 그 받기가 알린다 */
+      lh.at = 0; setStale(errWhy(e)); owed = false; return false;
+    });
   }
   /* 판을 부른 행이 한 번 빠졌다 돌아와도 다시 고른 행이다 */
   function reSel(node){
@@ -1142,7 +1152,7 @@
     var l = list();
     if (!l || !l.querySelector('[data-pending]') || chased >= 6) return;
     chased++;
-    setTimeout(function(){ if (!busy()) refreshList(); else chase(); }, 5000);
+    setTimeout(function(){ if (!busy()) refreshList(false, false, null, null, true); else chase(); }, 5000);
   }
   /* 거르기가 판을 연 행을 뺐다(이슈 #20145 판단 41) — 그 행이 목록에 없거나 거르기가 숨겼으면(`[hidden]` 안) 판을 닫는다. 다른 행의 판을
      열지 않는다. 안 낸 글은 그 탭에 적혀 있어(`keep`) 닫아도 잃지 않는다. 부르는 곳은 둘이다 — 거르기 칸의 받기(refreshList force)와 화면
@@ -1184,12 +1194,12 @@
      지우지 않고 잇는다 */
   (window.wdFresh = window.wdFresh || {}).refresh = function(w, forced){
     if (w === 'scope' && window._wfindDrop) window._wfindDrop();      /* 보는 저장소가 바뀐다 — 거르기 칸이 든 앞 범위의 목록을 버린다 */
-    return refreshList(!!forced);
+    return refreshList(!!forced, false, null, null, !!w && !forced);      /* 까닭(w) 없이 부른 받기는 제 쓰기 뒤의 받기다(web/minememo.js) */
   };
 
   setInterval(function(){
     if (document.visibilityState !== 'visible') return;
-    if (!busy()) refreshList();
+    if (!busy()) refreshList(false, false, null, null, true);
   }, 30000);
 
   /* 폰 판정으로 넘어가면 판을 닫는다 — 거기는 시트다 */

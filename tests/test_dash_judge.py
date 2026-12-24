@@ -178,9 +178,9 @@ def test_metric_does_not_round():
 
 
 def test_session_counts_and_verdict():
-    states = {"a": "working", "b": "busy", "c": "blocked", "d": "done", "e": "failed", "f": "", "g": "machine"}
+    states = {"a": "working", "b": "busy", "c": "blocked", "d": "done", "e": "failed", "f": "", "g": "machine", "h": "still"}
     c = J.session_counts(states)
-    assert c == {"working": 2, "blocked": 1, "machine": 1, "failed": 1, "done": 1, "unknown": 1}
+    assert c == {"working": 2, "blocked": 1, "still": 1, "machine": 1, "failed": 1, "done": 1, "unknown": 1}
     assert J.session_verdict(c, 30) == "warn"
     assert J.session_verdict(c, 601) == "err"
     assert J.session_verdict(c, None) == "err"

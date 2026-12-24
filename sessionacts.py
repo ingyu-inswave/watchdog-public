@@ -3,7 +3,7 @@
 라우트(`POST /issues/<id>/sessionchat/<op>`)가 부르는 `act` 하나가 여덟 조작을 가른다 — 멈춤·멈춤 취소·끄기(`sessionctl`),
 카드 답(`permask.answer_card`, 마감 지났으면 새 글), 끄고 답 보내기, 다시 보내기, 거두기, 모델 바꾸기(`model`, 이슈 #20061).
 글을 넣는 갈래는 모두 `sessionchat.send` 를 지나 산 세션 하나 가드(`guard`, #841)·깨우기 자리·멈춤 풀림 1 을 그대로 받는다.
-보내기 전 글 조작(`keep/…`, 이슈 #20289)은 `chatsched.act` 에 넘긴다.
+보내기 전 글 조작(`keep/…`, 이슈 #20289)은 `chatsched.act`, 음성 메시지 조작(`voice/…`, 이슈 #20346)은 `chatstt.act` 에 넘긴다.
 
 - 모델 바꾸기(`model`)는 누른 때의 등록부 상태로 다시 가른다 — 일하는 중이면 「끊고 지금」(`cut`: 가드 → 끄기 → 꺼짐 확인 →
   저장 옵션 두 칸 고치기 → 「이어서 한다」 글을 보통 보내기 길로), 쉬는 중이면 끄고 옵션만 고쳐 꺼 둔다, 꺼진 세션은 옵션만
@@ -23,6 +23,7 @@ import json
 import threading
 
 import chatsched
+import chatstt
 import claude_run
 import dispatch
 import driver
@@ -181,8 +182,8 @@ def _bad(e):
 def _chat_row(conn, iid, sid, mid):
     if not mid:
         return None
-    r = conn.execute("SELECT * FROM issue_session_chat WHERE issue_id=? AND sid=? AND mid=? AND state NOT IN ('kept','sched')"
-                     " ORDER BY id DESC LIMIT 1",
+    r = conn.execute("SELECT * FROM issue_session_chat WHERE issue_id=? AND sid=? AND mid=?"
+                     f" AND {tracker.CHAT_NOT_PRE} ORDER BY id DESC LIMIT 1",
                      (int(iid), sid, mid)).fetchone()
     return dict(r) if r is not None else None
 
@@ -199,6 +200,8 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
         return chatsched.act(conn, iid, op, fields, agents=agents, agents_err=agents_err, agents_all=agents_all,
                              registry=registry, resume=resume, lookup=lookup, post=post, guard=guard, on_woke=on_woke,
                              now=now)
+    if op in chatstt.OPS:
+        return chatstt.act(conn, iid, op, fields, now=now)      # 이것도 행이 이슈에 묶인다
     if op not in OPS:
         return 404, {"error": NO_OP}
     sid = _one(fields, "sid")

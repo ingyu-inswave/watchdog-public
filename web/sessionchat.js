@@ -172,7 +172,7 @@ var SEC_BACK = '돌아가기 · ', SEC_HOME = '이슈', SEC_KEEP = '쓰던 글�
 var SEC_UNKNOWN = '상태 모름', SEC_NOT_YET = '시작 전', SEC_SEE = '볼 것 ';
 var SENT_MS = 1000, TWICE_MS = 600;
 var MAX_FILES = 20;                 /* 한 번에 붙이는 파일 수 — 서버 `issue_file.MAX_UPLOAD_FILES` 와 같다 */
-var FOLD_WAIT = {perm: 1, card: 1, perm_term: 1, wait: 1, ask: 1, held: 1, limit: 1};
+var FOLD_WAIT = {perm: 1, card: 1, perm_term: 1, wait: 1, ask: 1, still: 1, held: 1, limit: 1};
 /* 닫힌 임시 조수의 쓰던 글을 조수 글 칸으로(결정 35) — 거기 글이 있으면 빈 줄 하나 뒤에 덧붙인다. 사진은 붙일 수 있는 만큼만 옮긴다 */
 function draftJoin(cur, add){ cur = String(cur || ''); return cur.trim() ? cur.replace(/\s+$/, '') + '\n\n' + add : add; }
 function draftTake(nCur, nAdd){ return Math.max(0, Math.min(nAdd, MAX_FILES - nCur)); }
@@ -214,7 +214,7 @@ function foldWord(o){
   if (!o) return '';
   var k = o.kind;
   if (o.lost || k === 'unknown') return 'unknown';
-  if (k === 'idle' || k === 'merge' || k === 'push') return 'idle';
+  if (k === 'idle' || k === 'merge' || k === 'push' || k === 'peer') return 'idle';
   if (FOLD_WAIT[k]) return 'wait';
   return k === 'gone' || k === 'none' ? 'gone' : '';
 }
@@ -1684,6 +1684,7 @@ function bind(root){
   function openSheet(){
     if (!sheet || sheet.open) return;
     if (sheet.showModal) sheet.showModal(); else sheet.setAttribute('open', '');
+    if (window.wdBack) window.wdBack.modal(sheet);        /* 폰의 뒤로는 이 시트만 닫는다(이슈 #20682) */
   }
   function pickSid(v){
     if (sheet && sheet.open && sheet.close) sheet.close();
@@ -2447,6 +2448,7 @@ function bind(root){
       var to = b && b === bar.more ? bar.plus : b;
       if (to && to.focus) to.focus();
     }
+    if (win.wdBack) win.wdBack.panel(bar.menu, function(){ menuSet(false); });      /* 폰의 뒤로는 이 메뉴만 닫는다(이슈 #20682) */
   }
   function opener(b){
     if (b) b.addEventListener('click', function(e){
@@ -2487,6 +2489,8 @@ function bind(root){
     bar.plus.setAttribute('aria-expanded', on ? 'true' : 'false');
     var ic = q1(bar.plus, '.msr');
     if (ic) ic.textContent = on ? 'close' : 'add';
+    /* 폰의 뒤로는 서랍만 닫는다(이슈 #20682) — 순서 바꾸기 중이면 모드도 함께 끝낸다 */
+    if (win.wdBack) win.wdBack.panel(bar.drawer, function(){ if (root.tkDrawer) root.tkDrawer.exit('back'); drawerSet(false); });
   }
   if (bar.plus && bar.drawer) {
     bar.plus.addEventListener('click', function(){ drawerSet(bar.drawer.hidden); });
@@ -2545,6 +2549,7 @@ function bind(root){
     if (fs) lpRows().some(function(el){ if (el.matches ? el.matches(fs) : el === q1(bar.lp, fs)) { a = el; return true; } return false; });
     if (!a && fs) a = q1(bar.lp, fs);
     if (a && a.focus) a.focus();
+    if (win.wdBack) win.wdBack.panel(bar.lp, function(){ lpSet(false); }, function(){ return lpOpen; });      /* 폰의 뒤로는 이 메뉴만 닫는다(이슈 #20682) */
   }
   /* 「새 세션으로 넘어가기」 줄(이슈 #20300 판단 2·3) — 산 세션이 있고 넘기는 중이 아니며 조정 이슈가 아닐 때만(`WDTalkRelay.can`). 묶음 머리와
      아래 가름줄이 함께 숨는다. 덧글은 지금 회차로 고쳐 쓴다 */

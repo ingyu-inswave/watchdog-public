@@ -206,6 +206,74 @@ def test_kid_row_sheet_is_short():
     assert kid.count("data-pl=") == 2
 
 
+def _kid_of(kind, n=7, row=None, title="앞 일"):
+    return fv.kid_html(5, {"id": n, "kind": kind, "row": row, "title": title, "state": "open", "sess_n": 1})
+
+
+def _cells_in(h):
+    """본문 링크 안 칸의 class 차례."""
+    body = h[h.index('<a class="wf-go"'):h.index("</a>")]
+    at = {c: body.index(f'<span class="{c}') for c in ("wf-ic", "wf-t", "wf-kr", "wf-sg", "wf-st") if f'<span class="{c}' in body}
+    return sorted(at, key=at.get)
+
+
+def test_kid_relation_has_its_own_cell():
+    """관계 낱말은 제목 글에서 빠져 제목 칸 뒤, 단계 열 앞에 제 칸으로 선다. 제목 칸은 상위처럼 번호로 시작한다. 숨기지 않으니 읽기 순서에 남는다."""
+    for kind, word in (("block", "막는 것"), ("kid", "하위 이슈")):
+        h = _kid_of(kind)
+        assert f'data-wd-name><span class="id">#7</span> 앞 일</span><span class="wf-kr">{word}</span><span class="wf-sg' in h
+        assert _cells_in(h) == ["wf-ic", "wf-t", "wf-kr", "wf-sg", "wf-st"] and "relw" not in h
+        assert "aria-hidden" not in h[h.index('<span class="wf-kr'):h.index(word)]
+
+
+def test_folded_kids_have_no_relation_word():
+    """접이 머리 「남겨 둔 것 n건」·「끝난 하위 이슈 n건」이 이미 말한다 — 그 밑 줄에는 낱말 칸이 없다."""
+    for kind in ("left", "kid_done"):
+        h = _kid_of(kind)
+        assert "wf-kr" not in h and fv.REL_WORD[kind] not in h and _cells_in(h) == ["wf-ic", "wf-t", "wf-sg", "wf-st"]
+
+
+def test_first_issue_word_is_strong():
+    """「처음 이슈」는 하위가 아니라 이 이슈가 갈라져 나온 곳이라 그 낱말만 `up` 이다."""
+    assert '<span class="wf-kr up">처음 이슈</span>' in _kid_of("first")
+    assert "wf-kr up" not in _kid_of("block") + _kid_of("kid")
+
+
+def test_kid_tail_drops_parent_number_only():
+    """바로 위 상위 줄의 번호만 되풀이하는 값(처음 이슈·기다리는 이슈·막는 것)은 빼고, 다른 번호가 더 있으면 남긴다. 목록 행의 꼬리는 그대로다."""
+    def row(iid, **kw):
+        return {"iid": iid, "lead": "work", "bucket": "run", "why": "손질 중", "free": False, "title": "일", "key": f"issue-{iid}", **kw}
+
+    keys = lambda r, skip=None: re.findall(r'data-v="(\w+)"', fv.row_tail(r, skip=skip))                        # noqa: E731
+    member = row(7, work=_brief(5, blocking=(7,)))
+    assert keys(member) == ["why", "first"] and keys(member, 5) == ["why"] and keys(member, 6) == ["why", "first"]
+    assert keys(row(7, holds=[5]), 5) == ["why"]
+    both = row(7, holds=[5, 9])
+    assert keys(both, 5) == ["why", "holds"] and "기다리는 이슈 #5 #9" in fv.row_tail(both, skip=5)
+    head = row(7, work=_brief(7, blocking=(5,), state="done"))
+    assert keys(head) == ["why", "wait", "block"] and keys(head, 5) == ["why", "wait"]
+    more = row(7, work=_brief(7, blocking=(5, 9), state="done"))
+    assert keys(more, 5) == ["why", "wait", "block"]
+    # 번호가 앞부분만 같은 이슈는 다른 이슈다
+    assert keys(row(7, holds=[55]), 5) == ["why", "holds"]
+    # 뺀 값이 맨 앞이면 그다음 값이 폰 첫 값이다
+    assert 'class="wf-v m1" data-v="left"' in fv.row_tail(dict(row(7, holds=[5], work=_brief(7, left=(8,))), why=""), skip=5)
+    # 자식 행은 부모 번호로 거른다 — 같은 이슈의 목록 행 꼬리는 안 바뀐다
+    assert "처음 이슈" not in _kid_of("block", row=member) and "처음 이슈 #5" in fv.row_tail(member)
+
+
+def test_kid_keys_and_targets_unchanged():
+    """누르는 자리, 열쇠, 접고 펴는 속성은 칸을 옮겨도 그대로다."""
+    rows = _rows([_issue(5), _issue(7, "doing")], sess=[_sess(7, "work", "working")],
+                 kids={5: [_kid(7, sess_n=1), _kid(9, "done", sess_n=1)]})
+    h = fv.render_list(rows, token="T")
+    k7 = _row_block(h, "kid-5-7")
+    assert k7.startswith('<div class="wf-row kid" data-nav-item data-key="kid-5-7" data-panel-iid="7" data-lp>'
+                         f'<a class="wf-go" href="{ui.esc(ui.addr(fv.row_href(_by(rows, 7))))}" data-tap="talk" data-nav-main title="#7 ')
+    assert 'data-fold="done" aria-expanded="false"' in h and 'aria-expanded="false" aria-controls="rel-5"' in h
+    assert '<div class="wf-rel" id="rel-5" hidden data-rel-of="5">' in h
+
+
 # ── 시트·판 값 표 뒤 「관련 이슈 n건」(R2-13) ─────────────────────────────────
 
 def test_sheet_rel_group():
@@ -240,7 +308,11 @@ def test_css_expand_cell_and_kid_rows():
     assert re.search(r"\.wf-xp\[aria-expanded=true\] \.msr\{transform:rotate\(180deg\)\}", css)
     assert re.search(r"@media \(prefers-reduced-motion:reduce\)\{\.wf-xp \.msr\{transition:none\}\}", css)
     assert re.search(r"\.wf-xp\{order:-1;flex:0 0 32px", css)
-    assert re.search(r"\.wf-rel\{[^}]*margin-left:16px[^}]*border-left:2px solid var\(--border\)", css)
+    # 하위 줄은 상위 줄의 제목 자리에서 시작한다 — 들임은 `--kid`, 상위 표지 밑 세로줄은 `--rail` 하나가 정한다
+    assert ".wf-rel,.wf-under{--rail:18px;--kid:36px}" in css and ".wf-rel,.wf-under{--rail:53px;--kid:76px}" in css
+    rail = re.search(r":is\(\.wf-rel,\.wf-under\)::after\{([^}]*)\}", css).group(1)
+    assert "left:var(--rail)" in rail and "background:var(--control-border)" in rail and "pointer-events:none" in rail
+    assert ".relw" not in css and "wf-under{margin-left" not in css
 
 
 def test_kid_panel_is_the_issue_itself(no_sessions):

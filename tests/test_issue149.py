@@ -256,7 +256,7 @@ class TestFabDoesNotEatTaps:
         신호 없이 죽는다** — 리터럴 두 줄의 존재만 재는 그물은 그걸 못 본다
         (독립 리뷰 M9). 마크업에서 상호작용 후손을 세어 짝을 강제한다."""
         html = ui.page("t", "<p>x</p>", active="/")
-        i = html.index('<div class="fab">')
+        i = html.index('<div class="fab" ')
         block = html[i:html.index("</div>", html.index("fabmain", i))]
         tags = re.findall(r"<(a|button|label|input|select|textarea)\b[^>]*>",
                           block)

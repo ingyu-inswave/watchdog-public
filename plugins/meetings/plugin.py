@@ -1,7 +1,7 @@
 """meetings 팀 플러그인(이슈 #947 판 E) — 회의록, 메모, 회의록 메일 공유, STT 인제스트.
 
 라우트는 정확 셋(목록, 업로드 둘), 접두 둘(상세·녹음 조각, 메모 상세), 술어 넷(회의록·메모 동작, 앱 녹음의 글·단추)이다.
-검색 갈래 둘, 번호 점프 제공자, 폰 앱 녹음 제공자(`recdoor`), 백업 대상 둘, 메뉴 한 줄(「기록」 그룹 맨 앞)을 등록한다.
+검색 갈래 둘, 번호 점프 제공자, 폰 앱 녹음 제공자(`recdoor`), 받아쓰기 제공자(`sttdoor`), 백업 대상 둘, 메뉴 한 줄(「기록」 그룹 맨 앞)을 등록한다.
 
 동작 술어는 옛 콘솔 사슬의 허용 목록 그대로다 — 목록 밖 꼬리(`…/rerun/`)는 표가 모르는 주소라
 토큰 검사 전에 404 다(라우트 골든). 동작 이름은 꼬리로 가른다(옛 사슬과 같이 `endswith`) — 앞을
@@ -10,6 +10,7 @@ import meetings
 import memos
 import recdoor
 import share
+import sttdoor
 import ui
 
 # (꼬리, 처리) — 옛 사슬의 갈래 순서 그대로다. 꼬리끼리 겹치지 않는다. 처리 함수는 부를 때 모듈에서
@@ -114,6 +115,7 @@ def register(reg):
             reg.setting(spec, group=("meetings", "회의록"))
     reg.provider("meeting_jump", _Jump)
     reg.provider("app_rec", recdoor.Door)       # 폰 앱의 녹음 끝점(이슈 #20594)
+    reg.provider("stt", sttdoor.Door)           # 음성 메시지 받아쓰기(이슈 #20346)
     reg.search_source("회의록", meetings.list_meetings,
                       lambda mid: meetings.read_text(mid, "notes.md"), "/meetings")
     reg.search_source("메모", memos.list_memos,

@@ -242,6 +242,7 @@ def test_phone_pick_goes_after_its_own_back_has_landed():
     win = _web("searchwin.js")
     i, end = win.index("  function close(restore, fromPop"), "  /* 폰 뒤로 가기(결정 44)"
     js = """
+var kept = false, rew = false; function shell(){ return {unfound: function(w, then){ log.push('unfound'); if (then) then(); }}; }
 var log, layer, cur, back, timers, pops, history, location = {href: '/x'};
 var document = {documentElement: {classList: {remove: function(){}}}, contains: function(){ return true; }};
 var window = {addEventListener: function(n, f){ pops.push(f); }, removeEventListener: function(n, f){ pops = pops.filter(function(x){ return x !== f; }); }};
@@ -274,8 +275,50 @@ console.log(JSON.stringify(out));
         ["focus", "go"],                                                                           # 데스크톱 — 기다리지 않는다
         ["back", "focus"], ["focus"],                                                              # ←·Esc · 사람의 뒤로
         ["go"], ["go"]]                                                                            # 닫힌 창 · /search 페이지 꼴
+    # 되살린 창(폰 껍데기가 칸을 쥐고 있다) — 사람이 닫으면 껍데기에 알리고, 고른 결과로 떠나면(`moves`) 안 알린다. 화면 동작(시트·새 이슈)은 껍데기가 칸을 다 걷은 뒤에 한다. 제 칸이 없으면 안 물러선다
+    js = js[:js.index("var out = [];")] + """
+var out = [];
+var gone = function(){ log.push('go'); }; gone.moves = true;
+function held(state){ reset(state); kept = true; rew = false; }
+held(null); close(true); out.push([log, kept]);
+held(null); close(false, false, gone); out.push([log, kept]);
+held(null); close(false, false, go); out.push([log, kept]);
+held({sw: 1}); close(false, false, gone); pop(); tick(0); out.push([log, kept]);
+held({sw: 1}); rew = true; close(false, false, gone); pop(); tick(0); out.push([log, kept]);
+console.log(JSON.stringify(out));
+"""
+    r = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == [[["focus", "unfound"], False], [["go"], False], [["unfound", "go"], False],
+                                    [["back", "go"], False], [["go"], False]]
     # 떠나는 길은 모두 `close` 의 `then` 으로 간다 — 닫고 바로 가는 줄이 되살아나면 폰에서 앞 화면으로 되돌아간다
     assert not re.search(r"close\((?:true|false)\);\s*(?:go\(|r\._run|if \(window\._palette)", win)
+
+
+def test_result_moves_tell_the_phone_shell_before_going():
+    """이슈 #20682 — 결과로 옮기는 자리는 `P.move` 하나다. 옮기기 직전에 폰 껍데기에 되살릴 값을 건네고(`wdStage.found`), 껍데기가 아니면
+    지금과 같이 간다. 조수·폰 녹음이 받아 화면이 안 바뀌면 되살린 창을 거둔다."""
+    win = _web("searchwin.js")
+    assert len(re.findall(r"\bgo\(app\(", win)) == 1 + 1 and "go(app(/*app*/'/search?'" in win      # move 와 페이지 꼴로 가기
+    for call in ("this.going(href)", "this.going(talk)"):
+        assert call in win
+    i = win.index("  P.move = function(href){")
+    js = """
+var P = {}, log = [], claim = false, sh, kept = false;
+function go(h){ log.push('go ' + h); return !claim; } function app(h){ return '/b' + h; }
+function shell(){ return sh; } function tell(k, s){ if (sh) sh[k](s); }
+""" + win[i:win.index("\n  };\n", i) + 6] + """
+var me = {mode: 'win', snap: function(){ return {q: '가'}; }, move: P.move}, out = [];
+function run(){ log = []; me.move('/issues/7'); out.push(log); }
+sh = null; run();
+sh = {found: function(s){ log.push('found ' + s.q); }, unfound: function(){ log.push('unfound'); }}; run();
+claim = true; run(); claim = false; me.mode = 'page'; run();
+console.log(JSON.stringify(out));
+"""
+    r = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == [["go /b/issues/7"], ["found 가", "go /b/issues/7"],
+                                    ["found 가", "go /b/issues/7", "unfound"], ["go /b/issues/7"]]
 
 
 def test_phone_filter_button_outside_tab_scroller():

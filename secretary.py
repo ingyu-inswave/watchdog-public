@@ -451,7 +451,8 @@ def _human_first(conn, sid):
     `given`·`unsure`, 이슈 #20111 판 3)은 이 세션에 가지 않으므로 세지 않는다 — 조수 차례로 돌아오면 `after` 로 선다. 보내기 전 글
     (이슈 #20289)도 아직 안 걸렸으니 세지 않는다."""
     return conn.execute("SELECT 1 FROM issue_session_chat WHERE sid=? AND (state='after'"
-                        " OR (updated>=? AND state NOT IN ('temp','given','unsure','kept','sched'))) LIMIT 1",
+                        " OR (updated>=? AND state NOT IN ('temp','given','unsure','kept','sched','stt')"
+                        " AND NOT (state='failed' AND voice_dur>0 AND text=''))) LIMIT 1",
                         (sid, work._now(-dispatch.IDLE_POLL_SEC))).fetchone() is not None
 
 

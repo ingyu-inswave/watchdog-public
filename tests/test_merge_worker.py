@@ -222,6 +222,54 @@ def test_drain_continues_past_conflict(conn, monkeypatch, tmp_path):
     assert result["stopped"] is False
 
 
+def test_drain_notes_each_request_door_wait(conn, monkeypatch, tmp_path):
+    """머지 요청 하나가 DB 문을 기다린 것을 끝이 무엇이든 `req` 와 함께 한 줄 남긴다. 문을 안 지난 요청은 안 남긴다
+    (이슈 #20676). 기록이 던져도 머지는 그대로다."""
+    monkeypatch.setattr(merge_worker, "LOCK_PATH", str(tmp_path / "w.lock"))
+    iid = tracker.create(conn, "이슈", size="M")
+    reqs = [tracker.merge_req_create(conn, iid, b, "초록") for b in ("b1", "b2", "b3")]
+    for r in reqs:
+        tracker.merge_req_mark(conn, r, "approved", "")
+    door = {"conns": 0, "stmts": 0, "wait": 0.0, "longest": 0.0, "reconnects": 0, "lost": 0}
+    notes = []
+
+    def fake_process(rid, **_kw):
+        if rid != reqs[2]:
+            door.update(conns=door["conns"] + 1, stmts=door["stmts"] + 7, wait=door["wait"] + 0.25,
+                        lost=door["lost"] + (rid == reqs[0]))
+        if rid == reqs[0]:
+            raise OSError("죽는 요청")
+        tracker.merge_req_mark(tracker.connect(), rid, "merged", "abc")
+        return True, "머지", "ok"
+
+    def note(name, row):
+        notes.append((name, row))
+        if len(notes) == 1:
+            raise RuntimeError("기록 실패")
+
+    monkeypatch.setattr(merge_worker, "process", fake_process)
+    monkeypatch.setattr(merge_worker.dbdoor, "stats", lambda: dict(door))
+    monkeypatch.setattr(merge_worker.dbdoor, "note", note)
+    result = merge_worker.drain(repo="edge")
+    assert (result["merged"], result["failed"]) == (2, 1) and "error" not in result
+    assert notes == [("door-wait", {"req": reqs[0], "repo": "edge", "stmts": 7, "sec": 0.25, "conns": 1,
+                                    "reconnects": 0, "lost": 1}),
+                     ("door-wait", {"req": reqs[1], "repo": "edge", "stmts": 7, "sec": 0.25, "conns": 1,
+                                    "reconnects": 0, "lost": 0})]
+
+
+def test_tick_refuses_on_a_worker_pc_but_drain_does_not(monkeypatch):
+    """5분 점검은 관제소 PC 만 돈다. `--drain` 은 작업자 PC 도 DB 문으로 돌린다(이슈 #20676)."""
+    o = merge_worker.owner.Owner(False, 1, "tower", "")
+    monkeypatch.setattr(merge_worker.owner, "state", lambda root=None: o)
+    monkeypatch.setattr(merge_worker, "drain", lambda repo=None: {"merged": 0})
+    monkeypatch.setattr(merge_worker, "deploy_running", lambda: False)
+    with pytest.raises(SystemExit) as e:
+        merge_worker.main(["--tick"])
+    assert e.value.code == 3
+    assert merge_worker.main(["--drain"]) == 0
+
+
 def test_drain_holds_without_repick_and_moves_on(conn, monkeypatch, tmp_path):
     """held 는 같은 drain 패스 안에서 다시 집히면 안 되고, 다음 항목으로 넘어가야
     한다 — held 집합 + _next_after 스킵이 지키는 계약."""

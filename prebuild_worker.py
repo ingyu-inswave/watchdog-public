@@ -288,4 +288,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import dbdoor
+    dbdoor.beside("prebuild_worker")      # 콘솔의 자식 — DB 파일 곁에서 돈다 — DB 문을 안 지난다(이슈 #20676)
     sys.exit(main())

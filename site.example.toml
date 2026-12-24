@@ -136,7 +136,7 @@ path = []
 # models = ["<모델 이름>"]
 # key_file = "~/.watchdog/apirun-lab-key"  # 권한 600. 키를 안 받는 서버면 칸을 지운다
 # context = 200000                         # 모델의 문맥 창(토큰 수)
-# price = { in = 0.0, out = 0.0, cached = 0.0 }
+# price = { in = 1.0, out = 4.0, cached = 0.1 }  # 100만 토큰당 달러(예시 값). 서버가 청구액을 안 줄 때만 쓴다. 0 은 무료라는 뜻이다
 # efforts = ["low", "high"]                # 모델이 받는 effort 값. 안 적으면 effort 를 싣지 않는다
 # model_efforts = { "<모델 이름>" = [] }   # 모델마다 다를 때만. 빈 목록은 effort 를 안 받는 모델이다
 # extra = {}                               # 요청마다 덧붙일 값
@@ -293,6 +293,11 @@ repo_dir = ""
 # local = "이 머신"
 # remote = "원격 게이트"
 # laptop = "노트북"
+
+[pc]
+# DB 문 시험(이슈 #20676). true 면 관제소 PC 가 자기에게 다리를 놓고, 콘솔 같은 파일 곁의 프로그램 밖에는 DB 를 문으로 연다.
+# 켠 직후 bin/pc-link ensure 를 친다(문이 없으면 여는 프로그램이 60초 뒤 실패한다). 절차는 docs/deploy.md 「DB 문과 다리」.
+# loopback = false
 
 [pcrun.sync]
 # PC 로 함께 보낼 것(이슈 #20228) — 저장소 선언 [pcrun.kinds.<종류>] 의 sync 이름 → 이 머신의 파일·디렉터리 경로.

@@ -12,6 +12,7 @@
 import copy
 import json
 import os
+import re
 import sqlite3
 import struct
 import subprocess
@@ -179,6 +180,11 @@ def _keys(iid):
     return plain + slots + [("/issues", "/watchdog/c/alice", True, None), ("/merge", "/watchdog/c/alice", False, None)]
 
 
+def _still(body):
+    """머지 띠의 지금 시각(`data-mpnow`, epoch 초)만 지운 본문 — 바쁜 기계에서는 그리기 한 번이 1초를 넘어 세 번 다 흔들린다."""
+    return re.sub(r'data-mpnow="\d+"', 'data-mpnow="0"', body)
+
+
 def _first_diff(a, b):
     i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
     return f"@{i}: 콘솔 {a[max(0, i - 80):i + 120]!r}\n짓기 {b[max(0, i - 80):i + 120]!r}"
@@ -203,13 +209,13 @@ def test_worker_body_is_console_body(env, tmp_path):
                 a = console.render_target(key, ctx)
                 b = w.ask(key, ctx)
                 a2 = console.render_target(key, ctx)
-                if a == a2:
+                if (a[0], _still(a[1])) == (a2[0], _still(a2[1])):
                     break
             else:
                 pytest.fail(f"직접 그리기가 세 번 다 흔들렸다: {key}")
             assert b["ok"], (key, b.get("error"), w.stderr())
             assert (b["code"], b["fp"], b["stale"]) == (a[0], w.first["fp"], []), key
-            assert b["body"] == a[1], f"{key}\n{_first_diff(a[1], b['body'])}"
+            assert _still(b["body"]) == _still(a[1]), f"{key}\n{_first_diff(_still(a[1]), _still(b['body']))}"
         rss = w.rss_kb()
         print(f"\n[짓기 프로세스 RSS] 대상 {len(_keys(iid))}개를 지은 뒤 VmRSS {rss} kB ({rss / 1024:.1f} MB)")
         assert rss < RSS_LIMIT_KB

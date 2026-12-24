@@ -274,8 +274,12 @@ def _render_all(monkeypatch, tmp_path):
     import desk
     import meetings
     import notify
+    import ui
     from helpers import LiveConsole
     monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    # 「새 창으로」 단추는 켠 채로 그린다 — 앞서 돈 시험이 설정 전체 폼을 저장해 `ui._POP` 을 끈 채 두면 `.toppop` 이 안 서서
+    # 차례에 따라 졌다(`test_settings_number.py` 뒤에 돌 때, 이슈 #20708 리뷰).
+    monkeypatch.setattr(ui, "_POP", {**ui._POP, "btn": True})
     monkeypatch.setattr(meetings, "MEETINGS_DIR", str(tmp_path / "meetings"))
     os.makedirs(meetings.MEETINGS_DIR, exist_ok=True)
     meetings.create_meeting("00:00\n본문", "단추 규칙 회의", "paste")             # 회의록 도구 줄의 「STT 업로드」는 회의가 있어야 선다

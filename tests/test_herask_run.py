@@ -150,6 +150,12 @@ def _alive(pid):
         return False
 
 
+def _gone(pid):
+    """끊은 부름의 프로세스가 사라지기를 기다린다. `_drive` 는 무리 전체에 SIGKILL 을 보내고 제 자식(껍데기)만 거둔다. 그 아래
+    프로세스는 신호를 받고도 CPU 를 얻어야 사라지므로, 끝 줄이 온 순간에 한 번만 보면 바쁜 기계에서 진다."""
+    _until(lambda: not _alive(pid), "끊은 프로세스가 죽음")
+
+
 # ── 흐름 ────────────────────────────────────────────────────────────
 
 def test_흐름의_줄_차례(fake, conn):
@@ -302,7 +308,8 @@ def test_그만두기(fake, conn):
     assert (end["t"], end["state"]) == ("end", "stopped")
     row = herask_db.get(conn, id)
     assert row["state"] == "stopped" and row["m"] and M.startswith(row["m"])
-    assert not _alive(pid) and hr.stop(id) is False
+    _gone(pid)
+    assert hr.stop(id) is False
 
 
 def test_시한을_넘기면_프로세스가_없다(fake, conn, monkeypatch):
@@ -314,7 +321,7 @@ def test_시한을_넘기면_프로세스가_없다(fake, conn, monkeypatch):
     run.deadline = time.monotonic()
     end = r.end()[-1]
     assert (end["t"], end["why"], end["until"]) == ("fail", "timeout", "") and "45초" in end["text"]
-    assert not _alive(pid)
+    _gone(pid)
     row = herask_db.get(conn, r.rows[0]["id"])
     assert (row["state"], row["why"]) == ("fail", "timeout")
 
@@ -349,7 +356,7 @@ def test_ssh_너머의_프로세스도_남지_않는다(fake, tmp_path, monkeypa
     assert _alive(pid)
     hr.stop(r.has("begin")["id"])
     assert r.end()[-1]["state"] == "stopped"
-    _until(lambda: not _alive(pid), "원격 프로세스가 죽음")
+    _gone(pid)
 
 
 def test_셋째를_물으면_첫째를_끊는다(fake, conn):

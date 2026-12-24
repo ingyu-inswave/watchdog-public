@@ -117,4 +117,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if "--server" not in sys.argv[1:]:    # `--server` 는 팀 서버의 DB 다 — 관제소의 주인과 무관하다
+        import dbdoor
+        import owner
+        owner.require("backup-state")     # 백업은 관제소 PC 만 뜬다(이슈 #20676)
+        dbdoor.beside("backup-state")     # DB 파일 곁에서 돈다 — DB 문을 안 지난다(이슈 #20676)
     sys.exit(main())

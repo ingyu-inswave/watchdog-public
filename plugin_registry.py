@@ -17,10 +17,10 @@
 묶음 전체를 검사한 뒤 한꺼번에 넣으므로(하나라도 안 되면 하나도 안 넣는다) 마지막 검사 자리에서 넣는다.
 
 제공자(`reg.provider`, ⑦): 핵심이 묻기만 하는 자리에 플러그인이 답을 꽂는다. 자리 이름과 그
-자리가 요구하는 메서드는 `PROVIDER_SLOTS` 가 정하고(지금은 넷이다. 세션 제공자 `"sessions"` 의
+자리가 요구하는 메서드는 `PROVIDER_SLOTS` 가 정하고(세션 제공자 `"sessions"` 의
 계약은 `sessionref`, 문서 제공자 `"docs"` 의 계약은 `docs_page` 머리말, 현황 제공자 `"infra"` 의
-계약은 `console._load_snapshot`, 회의록 번호 점프 `"meeting_jump"` 는 `PROVIDER_SLOTS` 의 주석에
-있다), 넣은 것은 `PROVIDERS` 에 산다. 이미 누가 차지한 자리면 그 플러그인을 끈다.
+계약은 `console._load_snapshot`, 회의록 번호 점프 `"meeting_jump"` 와 받아쓰기 `"stt"` 는
+`PROVIDER_SLOTS` 의 주석에 있다), 넣은 것은 `PROVIDERS` 에 산다. 이미 누가 차지한 자리면 그 플러그인을 끈다.
 
 검색 출처(`reg.search_source`)와 백업 대상(`reg.backup`, 판 E): 회의록·메모처럼 파일로 사는 갈래를
 핵심 `search` 의 갈래 하나로, 본문 트리를 `state_backup.sources()` 의 트리 하나로 더한다. 백업은
@@ -133,6 +133,9 @@ PROVIDER_SLOTS = {sessionref.NAME: sessionref.METHODS,
                   # 폰 앱의 녹음 끝점(이슈 #20594) — `call(끝, 본문, 질의, 폰 id) -> (HTTP 코드, 객체)`. 끝은 `new`·`part`·
                   # `state`·`kind`·`drop` 이고 `part` 의 본문만 바이트다. 부르는 쪽은 `appdoor`(토큰을 잰 뒤).
                   "app_rec": ("call",),
+                  # 음성 메시지 받아쓰기(이슈 #20346) — `available() -> bool` 은 싸다(파일만 본다). `transcribe(path, timeout) ->
+                  # str` 은 말이 없으면 빈 글, 못 하면 `RuntimeError`(글은 사람이 읽을 까닭 한 줄), 시한이면 `TimeoutError`.
+                  "stt": ("available", "transcribe"),
                   # 터미널(이슈 #1051) — `base()` 가 ttyd 주소(`https://<호스트>`, 포트 없이). 핵심 화면의 세션
                   # 「터미널」 링크는 걷었다(이슈 #2395) — home 플러그인이 아직 이 자리에 등록해 자리만 남긴다
                   # (모르는 자리는 등록을 거절한다).
@@ -199,7 +202,18 @@ FRAGMENT_SLOTS = ("infra.row",     # `ui.kv_row` 행(들)을 낸다 — 현황 �
                   # 이슈 #20149: 설정 「도메인으로 열기」 카드의 옮기는 차례 — fn(domain, direct) -> `<li>…</li>` 글(없으면 ""). `domain` 은 끝 `/`
                   # 없는 도메인 주소, `direct` 는 직접 주소로 연 화면이면 True. 도메인이 지금 열릴 때만 부른다. 첫 걸음(앱 깔기) 뒤, 「사람이
                   # 여는 주소」 걸음 앞에 선다
-                  "settings.domain")
+                  "settings.domain",
+                  # 이슈 #20686: 계정 화면(`/infra/claude`)의 목록 아래 카드 하나 — fn(token) -> {"html": str, "sub": str, "acts": tuple} | None.
+                  # `html` 은 카드, `sub` 는 화면 부제 뒤에 이을 HTML, `acts` 는 `ui.page(acts=)` 꼴의 「이 화면」 칸들. 값이 글이 아니라
+                  # `fragment_results` 로 읽는다. 화면을 그리는 길이라 네트워크를 타지 않는다(가진 값만 낸다). None 이면 화면은 등록이 없을 때와 같다
+                  "accounts.section",
+                  # 이슈 #20686: `/usage` 의 실제 금액 한 줄 — fn(since, until, iid, label) -> html. `since`·`until` 은 `usagewin.window` 의 시간 칸
+                  # 글(현지), `iid` 는 이슈 번호나 None(기간 전체), `label` 은 화면이 부르는 기간 이름. 부른 기록이 없으면 빈 글이다
+                  "usage.real",
+                  # 이슈 #20686: `/usage` 의 못 센 회차 가운데 `usage.real` 의 줄이 말하는 것 — fn(conn, bgs) -> set. `conn` 은 이슈 DB 의 연결(읽기만),
+                  # `bgs` 는 못 센 세션의 앞 8자들. 그 가운데 부른 기록이 하나라도(때와 상관없이) 있는 것만 낸다. 값이 글이 아니라
+                  # `fragment_results` 로 읽는다. 집합이 아닌 값은 버리고, 아무도 안 낸 세션은 못 센 회차로 남는다
+                  "usage.told")
 FRAGMENTS = {s: [] for s in FRAGMENT_SLOTS}
 # 화면 보기(이슈 #2348 판 3) — 코어 화면 → [View](나눔 단추 순서). 플러그인은 `VIEW_SCREENS` 의 화면에만 더한다.
 # `RESERVED_VIEWS` 는 코어가 그리는 보기 이름이라 플러그인이 못 쓴다. 보기 `render` 계약:
@@ -289,7 +303,8 @@ class Page:
 class MenuItem:
     """`ui.SUBNAV[group]` 의 `after` 바로 뒤에 들어갈 항목과 그 화면의 `g` 단축키 글자.
     `after` 가 None 이면 맨 앞이다(판 E) — 하단 탭은 그 그룹 서브탭의 첫 칸(`ui.group_root`)으로 간다.
-    `tab` 은 하단 탭 칸에만 쓰는 짧은 이름이다(이슈 #20191) — 빈 값이면 `label` 그대로다(`ui.tab_label`)."""
+    `tab` 은 하단 탭 칸에만 쓰는 짧은 이름이다(이슈 #20191) — 빈 값이면 `label` 그대로다(`ui.tab_label`).
+    `instead` 는 대신할 화면의 경로다(이슈 #20686) — 그 화면이 서면 이 항목이 걷히고, 없으면 이 항목이 자리와 글쇠를 받는다(`ui.settle_instead`)."""
     group: str
     path: str
     label: str
@@ -297,6 +312,7 @@ class MenuItem:
     after: str
     hotkey: str
     tab: str = ""
+    instead: str = ""
 
 
 class LinkItem(typing.NamedTuple):
@@ -420,11 +436,15 @@ class Reg:
             raise ValueError(f"접두는 / 로 시작하고 / 로 끝나는 두 글자 이상이어야 한다: {path_prefix!r}")
         self.pages.append(_page("GET", path_prefix, fn, "html", kind="prefix"))
 
-    def menu(self, group, path, label, icon, *, after, hotkey, tab=""):
+    def menu(self, group, path, label, icon, *, after, hotkey, tab="", instead=""):
         """`tab` — 하단 탭 칸에 설 짧은 이름(이슈 #20191). 폰 하단 탭 칸은 폭 390 에서 54px 라 「Claude 계정」처럼 긴
         이름은 칸에 안 든다. 드로어·서브탭·화면 제목은 `label` 그대로다. `hotkey=""` 는 공장값 없는 칸이다(이슈 #20183 —
-        쓰는 사람이 `/keys` 에서 글자를 준다)."""
-        self.menus.append(MenuItem(group, path, label, icon, after, hotkey, tab))
+        쓰는 사람이 `/keys` 에서 글자를 준다).
+
+        `instead` — 대신할 화면의 경로(이슈 #20686). 두 플러그인이 한 자리와 한 글쇠를 바라면 뒤에 실린 쪽이 통째로 꺼지므로,
+        비켜 줄 쪽이 이것을 적는다. 그때 `hotkey` 는 바라는 글자일 뿐 차지하지 않고, 다 실은 뒤 핵심이 한쪽만 세운다
+        (`ui.settle_instead`). 그 화면이 서 있으면 이 항목은 메뉴에서 걷히고 주소와 검색만 남는다."""
+        self.menus.append(MenuItem(group, path, label, icon, after, hotkey, tab, instead))
 
     def link(self, link_id, label, url, *, hotkey=""):
         """드로어 바로가기(이슈 #1051). site.toml `[[links]]` 뒤에 등록 순서대로 선다. 꼴과 글자

@@ -25,6 +25,14 @@
 
 **앱 토큰 문**(이슈 #20594)은 토큰 갈래가 하나 더다. 모바일 앱이 `POST /api/app/link` 로 코드를 내고 받은 앱 토큰(`wdp_…`)은 머리 `X-WD-App-Token` 에 싣는다 — 사외 길(중계)이 `Cookie`·`Authorization`·`x-watchdog-relay-*` 를 떼도 이 머리는 남아서다. 코드는 화면 토큰(`X-Watchdog-Token`)으로 받는 `POST /api/app/code` 가 내주고(60초, 한 번), 같은 머리로 `POST /api/app/qr` 가 코드와 QR 그림(`WDAPP1 <주소> <코드> <지문 43자> <console_id>`, 주소는 `config.OPS_SVC_BASE`)을 한 벌로 내준다 — 주소가 루프백이거나 http 이거나 너무 길어 QR 에 안 들어가거나(주소 136자 넘음) 이 프로세스가 TLS 를 싣지 않았으면 코드를 만들지 않고 409 `loopback`·`http`·`long`·`cert` 와 까닭을 준다(이 차례로 가린다). 답의 `url` 은 사외 길(도메인)로 열어도 이 콘솔의 직접 주소 그대로다 — 본문을 `config.json_as_written` 으로 적어 사외 주소 바꿔 쓰기에 안 걸린다. 지문은 파일이 아니라 콘솔이 TLS 를 싣던 순간 읽어 둔 첫 인증서의 것이다(`tlsserve.leaf_mark`). QR 글과 코드는 그 답에만 실리고 `no-store` 라 로그·주소 줄·캐시에 안 남는다. 코드 끝점 말고는 토큰을 `appdoor.handle` 이 잰다(표의 `auth="tool"`). 토큰은 sha256 16진만 두고 끊으면 그 자리에서 죽는다. 푸시 허가증·잠그는 열쇠는 관제소가 보낼 때 써야 해 `app_phone` 행에 원문이고, 끊으면 비운다. `push` 의 본문은 이 폰의 알림 길 전부다 — 팀 서버 길 `{server, permit}`(짝, 하나만이면 400)과 직접 보낼 폰 주소 `addr`(1~512자 `[A-Za-z0-9:_-]`, 비밀이라 `app_phone.addr` 에만 두고 끊으면 비운다)이고 빠진 길은 지우며 `{}` 는 모두 지운다. 답 `{own}` 은 이 관제소가 직접 보낼 키(`config.FIREBASE_KEY`)를 가졌나다(`link` 의 답에도 같은 칸). 이 문이 받은 값으로 관제소가 밖으로 나가는 곳은 `push` 로 알린 팀 서버 주소 하나(직접 보내기는 Firebase 하나)이며(`https://`, 또는 루프백·팀 서버 주소의 `http://`), 사용자 정보가 든 주소는 거절한다.
 
+**DB 문**(이슈 #20676)은 명령이 아니라 SQL 이 들어오는 길이다. 평소에는 없고 `[pc] loopback` 을 켰을 때(지금은 관제소 PC 의 시험뿐)만 유닛 하나가 뜬다.
+네트워크 포트는 열지 않는다. 문은 `~/.watchdog/run/door.sock`(0700 폴더 안의 0600 유닉스 소켓)에서만 듣고, 붙은 쪽의 사용자를 `SO_PEERCRED` 로 확인해 같은 사용자만 받는다.
+관제소 PC 안에서는 새 권한이 아니다 — 닿을 수 있는 사람은 지금도 DB 파일을 바로 열 수 있는 그 사용자다. 문은 기본 자리의 DB 만 연다(시험의 문은 예외).
+작업자 PC 에서는 다르게 읽어야 한다. 다리(관제소 PC 가 건 ssh 의 소켓 넘기기)가 그 PC 에 놓은 `db.sock` 에 그 계정으로 붙으면 관제소 PC 의 이슈 DB 를 아무 SQL 로나 읽고 쓴다.
+문은 `ATTACH` 와 `VACUUM INTO` 를 막아 관제소 DB 말고 다른 파일에는 닿지 못한다. 관제소 DB 는 작업자의 그 사용자가 마음대로 고칠 수 있으니 작업자는 자기 PC 만 둔다(설계서 `specs/2026-12-23-console-pc-20672-design.md` 「남는 위험」).
+작업자 쪽 짝 `pcagent link` 는 `owner.json` 이 없거나 자기가 관제소 PC 라고 하는 PC, 아는 번호보다 작은 다리를 거절한다.
+켜고 끄고 보는 법은 [`docs/deploy.md`](deploy.md) 「DB 문과 다리」.
+
 ### 웹 콘솔(`console.py`, wg0:8097, https)
 
 - **https 다**(이슈 #732) — `tlsserve.py` 가 연결마다 TLS/평문을 가르고 평문은 308 로 돌려보낸다. 인증서 발급·배치·게이트는 [`docs/deploy.md`](deploy.md) 「인증서」, 앱·링크는 [`docs/install-app.md`](install-app.md).

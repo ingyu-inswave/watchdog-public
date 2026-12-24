@@ -474,6 +474,13 @@ watchdog issue-ask <이슈번호> --approve design --goal "<이 이슈가 하려
 watchdog issue-ask <이슈번호> --approve merge --branch <브랜치> --goal "<이 이슈가 하려는 것>" --bg "<무엇이 바뀌고 어떻게 시험했는지 한 문장>" --see "결과 리포트 => /issues/<이슈번호>/report/<리포트번호>"
 ```
 
+`issue-launch` 가 「위임대기」 이슈라 거절했고 요약을 기다릴 수 없으면 띄우기 승인을 같은 꼴로 청한다. 여러 번호를 한 카드로 묻고,
+승인된 번호만 `issue-launch` 로 한 번 띄울 수 있다.
+
+```bash
+watchdog issue-ask <이슈번호> --approve launch --issues <번호,번호> --goal "<이 이슈가 하려는 것>" --bg "<왜 요약을 안 기다리고 지금 띄우나>"
+```
+
 승인은 사람이 관제소 화면에서 고른 「승인한다」뿐이다. `issue-answer` 로 스스로 답하거나 대화의 말을 승인으로 치지 않는다.
 올린 뒤 `issue-wait-decision` 을 부르고 멈춘다. 사람이 승인했던 것에 「고칠 곳을 적는다」로 답하면 승인이 거둬지고 그 승인으로 머지 큐에 선
 요청도 내려간다. 고친 뒤 다시 승인받아 `merge-request` 를 새로 부른다. 다른 이슈에 `merge-request` 를 불러 승인하라는 거절을 받으면 그

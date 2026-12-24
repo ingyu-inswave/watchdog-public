@@ -313,12 +313,13 @@ def test_by_issue_empty_when_nothing_matches():
 # ── load_reply ─────────────────────────────────────────────────────────────
 
 class Box:
-    def __init__(self, state, rows=()):
+    def __init__(self, state, rows=(), cpu=None, cores=None):
         self.state, self.rows = state, tuple(rows)
+        self.cpu, self.cores = cpu, cores
         self.asked = 0
 
     def view(self):
-        return {"procs": {"state": self.state, "by_cpu": []}}
+        return {"procs": {"state": self.state, "by_cpu": []}, "cpu": self.cpu, "cores": self.cores}
 
     def proc_table(self):
         return {"at": AT if self.rows else None, "count": len(self.rows), "rows": self.rows}
@@ -370,3 +371,50 @@ def test_route_load_is_closed_to_tickets_and_guests(relay_srv, box, who):
     code, headers, body = helpers.relay_request(relay_srv, "GET", il.DATA_PATH, who)
     assert code == 404 and body == b"" and "application/json" not in headers.get("content-type", "")
     assert box.asked == 0
+
+
+# ── 많이 쓰는 것(이슈 #20679) — `GET /issues/load?users=1` 의 `use`·`top` ──────
+
+def _users(monkeypatch, rows, table, *, state="ready", cpu=50.0, cores=4, titles=None):
+    import perf_view
+    monkeypatch.setattr(perf_view, "_TITLES", {})
+    return perf_view.load_users(Box(state, rows, cpu=cpu, cores=cores), _attr(table),
+                                title_read=lambda ids: {n: t for n, t in (titles or {}).items() if n in ids})
+
+
+def test_load_users_takes_the_two_biggest_and_drops_other(monkeypatch):
+    rows = (P(1, 1, "a", 570.0, 1), P(2, 1, "pytest", 200.0, 1), P(3, 1, "c", 420.0, 1), P(4, 1, "d", 2000.0, 1))
+    got = _users(monkeypatch, rows, {1: ("issue", 2636), 2: ("gate", 2636), 3: ("free", None), 4: ("other", None)},
+                 cpu=97.9, cores=24, titles={2636: "관리 콘솔 화면"})
+    assert got == {"use": 23.5, "top": [{"kind": "issue", "n": 2636, "t": "관리 콘솔 화면", "cpu": 7.7},
+                                        {"kind": "free", "n": None, "t": "이슈 없는 세션", "cpu": 4.2}]}
+
+
+def test_load_users_names_shared_and_unnumbered_gate_and_drops_small(monkeypatch):
+    rows = (P(1, 1, "a", 20.0, 1), P(2, 1, "b", 30.0, 1), P(3, 1, "c", 90.0, 1))
+    got = _users(monkeypatch, rows, {1: ("free", None), 2: ("shared", "gradle"), 3: ("gate", None)})
+    assert got["top"] == [{"kind": "gate", "n": None, "t": "머지 게이트", "cpu": 0.9},
+                          {"kind": "shared", "n": None, "t": "공유 — gradle 데몬", "cpu": 0.3}]
+    assert got["use"] == 2.0
+
+
+@pytest.mark.parametrize("state", ["off", "measuring"])
+def test_load_users_not_ready_has_no_top(monkeypatch, state):
+    assert _users(monkeypatch, ROWS, TABLE, state=state)["top"] == []
+
+
+@pytest.mark.parametrize("over", [{"cpu": None}, {"cores": None}])
+def test_load_users_unknown_cpu_has_no_use(monkeypatch, over):
+    assert _users(monkeypatch, ROWS, TABLE, **over)["use"] is None
+
+
+def test_route_load_users_adds_use_and_top_only_when_asked(box, monkeypatch):
+    import perf_view
+    monkeypatch.setattr(perf_view, "_TITLES", {})
+    with helpers.LiveConsole() as c:
+        plain = json.loads(c.get(il.DATA_PATH)[1])
+        other = json.loads(c.get(il.DATA_PATH + "?users=2")[1])
+        got = json.loads(c.get(il.DATA_PATH + "?users=1")[1])
+    assert set(plain) == set(other) == {"state", "at", "issues", "low"}
+    assert set(got) == set(plain) | {"use", "top"} and [t["kind"] for t in got["top"]] == ["issue", "gate"]   # free 0.1코어는 빠진다
+    assert {k: got[k] for k in plain} == plain

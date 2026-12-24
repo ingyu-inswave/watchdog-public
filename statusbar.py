@@ -544,6 +544,40 @@ def _disks(rows):
     return {"rows": rows, "top": top, "level": top["level"]}
 
 
+_OFF_ORDER = {"stop": 0, "warn": 1, "off": 2}
+
+
+def phone_load(sampler, now):
+    """폰 ＋ 단추의 부하(`/menu-counts` 의 `load`, 이슈 #20679) — 판정은 `box()` 의 답 그대로이고 여기서 다시 재지 않는다.
+
+    `{"box", "cores", "l": [1·5·15분], "lv", "o": [[열쇠, 이름, 값, 정도]]}`. 부하를 못 얻으면 `cores`·`l`·`lv` 대신 `"fail": [낱말, 까닭]`
+    이고, `o`(부하 말고 탈 난 값, `stop`·`warn`·`off` 차례)는 상자 전체가 못 읽힌 때만 빈다. 「재는 중」인 값과 센서가 없는 온도는 싣지 않는다."""
+    got = box(sampler, now)
+    name = box_name()
+    load = got["load"]
+    whole = isinstance(load, Fail) and all(v is load for v in got.values())     # 상자 전체가 못 읽히면 `box` 가 한 `Fail` 을 나눠 넣는다
+    out = {"box": name}
+    if isinstance(load, Fail):
+        out["fail"] = [load.word, load.why]
+    elif not load["cores"]:
+        out["fail"] = ["못 읽음", "코어 수를 못 읽었다"]
+    else:
+        out.update(cores=load["cores"], l=[round(x, 1) for x in load["all"]], lv=load["level"])
+    rows = []
+    for key, label, read in (("temp", "온도", lambda v: f"{v['now']}°"), ("disk", "디스크", lambda v: f"{v['top']['pct']}%"),
+                             ("mem", "메모리", lambda v: f"{v['pct']}%"), ("cpu", "CPU", lambda v: f"{v['pct']}%")):
+        v = got[key]
+        if whole or v is None:
+            continue
+        if isinstance(v, Fail):
+            if v.word == "못 읽음":
+                rows.append([key, label, v.word, "off"])
+        elif v["level"]:
+            rows.append([key, f"{label} {v['top']['path']}" if key == "disk" else label, read(v), v["level"]])
+    out["o"] = sorted(rows, key=lambda r: _OFF_ORDER[r[3]])       # 정렬이 안정이라 같은 정도는 위 열쇠 차례다
+    return out
+
+
 # ── 부품 ──────────────────────────────────────────────────────────────────────────────────────────
 
 _TONE = {"warn": "sb-wr", "stop": "sb-dg"}

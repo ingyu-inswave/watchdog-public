@@ -25,6 +25,7 @@ SAMPLES = {
     "merge_gate_view.parse_path(u.path)[0] is not None": "/merge/12/gate",
     "parse_issue_path(u.path)[1] == askcard.TURN_ACTION": "/issues/12/ask-turn",
     "parse_issue_path(u.path)[1] == askcard.DRAFT_ACTION": "/issues/12/ask-draft",
+    "(sessionchat_voice_ids(u.path) or (0, None))[1] is not None": "/issues/12/sessionchat/voice/3",
 }
 
 

@@ -108,6 +108,8 @@
 @media (min-width:720px){
   .set-row{display:grid;grid-template-columns:200px 280px minmax(0,1fr);align-items:center;gap:0 16px;padding:8px 16px}
   .set-row select,.set-row input[type=text],.set-row input[type=password]{margin:0}
+  /* 나란한 줄은 select 의 여백을 걷는다 — 밑에 붙는 한 줄은 폰·수 칸처럼 4px 띄운다(착지 테두리 2px+2px 에 안 가린다, 이슈 #20676) */
+  .set-row select+.meta{margin-top:4px}
 }
 
 /* 팀 값(이슈 #20575, 시안 specs/2026-12-21-team-settings-20575-mockups 의 「설정 화면」·「팀에 걸기 판」) — 마크업은 `teamset_view.py`, 여닫기와 판은

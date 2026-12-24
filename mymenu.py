@@ -138,13 +138,15 @@ def site_hide():
 
 def apply_site_hide():
     """사이트가 숨긴 화면을 모집단에서 걷는다(이슈 #20203). 플러그인 메뉴를 실은 뒤, 단축키·내 메뉴 데우기 전에 한 번 부른다.
-    이슈(`/issues`)·설정(`/settings`)과 옛 지금(`/`)은 받지 않고 경고한다."""
+    이슈(`/issues`)·설정(`/settings`)과 옛 지금(`/`)은 받지 않고 경고한다. 숨김을 다 건 뒤 「대신」 등록을 정리한다(`ui.settle_instead`,
+    이슈 #20686) — 대신할 화면이 숨었는지를 알아야 어느 쪽이 설지 정한다."""
     hide = site_hide()
     if not driver.uses_claude():                     # Claude 계정 화면(개인 플러그인)은 Claude 를 쓸 때만 메뉴에 선다(이슈 #20632)
         hide = [*hide, "/infra/claude"]
     refused = ui.apply_hidden(hide)
     if refused:
         _warn(f"site.toml 의 [menu] hide 에서 숨길 수 없는 화면을 뺐다(돌아갈 길이 사라진다): {', '.join(map(str, refused))}")
+    ui.settle_instead()
 
 
 def load(conn):
@@ -443,7 +445,7 @@ def _iga(v, closed="이", opened="가"):
 def tab_slots(paths):
     """`paths`(내 메뉴 초안) 가운데 모집단에 서고 첫 단계로 못 고르는 화면(`ui.NO_FIRST_TIER`)이 아닌 앞 넷 — 하단 탭 칸."""
     pop = ui.factory_names()
-    return [p for p in paths if p in pop and p not in ui.NO_FIRST_TIER][:TAB_MAX]
+    return [p for p in dict.fromkeys(map(ui.seat_of, paths)) if p in pop and p not in ui.NO_FIRST_TIER][:TAB_MAX]
 
 
 def clashes(name, tab, paths, team=None):
@@ -588,7 +590,8 @@ def save(conn, paths, home=None, tools=KEEP, names=KEEP, skipped=None):
         seen.add(p)
     cur_home = load_home(conn)
     if home is None:
-        home = cur_home if cur_home in seen else ""
+        # 자리를 이어받은 화면(`ui.seat_of`, 이슈 #20686)으로 저장이 오면 첫 화면도 그쪽으로 옮긴다
+        home = next((p for p in (cur_home, ui.seat_of(cur_home)) if p in seen), "")
     elif not isinstance(home, str) or (home and home not in seen):
         raise ValueError(f"첫 화면이 내 메뉴에 없다: {home}")
     import teamnames

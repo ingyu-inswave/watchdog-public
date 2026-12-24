@@ -330,27 +330,33 @@ def _body(board, now, token, error):
     return h
 
 
-def copy_words(pc, registered, now):
-    """사본 PC 한 줄(이슈 #20676) — `(탈이 났나, HTML 조각)`, `copy.pc` 가 비었으면 None. `registered` 는 고를 수 있는 PC 이름이다."""
+def copy_words(pc, registered, now, *, when=None, brief=False):
+    """사본 PC 한 줄(이슈 #20676) — `(탈이 났나, HTML 조각)`, `copy.pc` 가 비었으면 None. `registered` 는 고를 수 있는 PC 이름이다.
+
+    `when(epoch)` 은 마지막 사본의 때를 적는 꼴이다(기본은 `ui.ts`). `brief` 는 배치 타일 꼬리 몫 — PC 이름과 까닭 글 없이 상태만
+    적는다(꼬리는 두 줄에서 말줄임이다)."""
     if not pc:
         return None
     name = ui.esc(pc)
     if pc not in registered:
         return True, f"등록 안 된 PC: {name} — 사본을 보내지 않는다"
     st = copystate.status(pc, now)
-    parts = [f"사본 PC <b>{name}</b>"]
+    parts = [] if brief else [f"사본 PC <b>{name}</b>"]
     if st["ok_at"] is not None:
-        at = datetime.datetime.fromtimestamp(st["ok_at"]).isoformat(timespec="seconds")
-        parts.append("마지막 사본 " + ui.ts(at, now=datetime.datetime.fromtimestamp(now)))
+        at = datetime.datetime.fromtimestamp(st["ok_at"])
+        parts.append("마지막 사본 " + (when(at) if when else
+                                   ui.ts(at.isoformat(timespec="seconds"), now=datetime.datetime.fromtimestamp(now))))
     if st["running"]:
         parts.append("처음 사본을 보내는 중" if st["first"] else "보내는 중")
     elif st["ok_at"] is None:
-        parts.append("아직 다 보낸 사본이 없다")
+        # 상태 파일이 깨졌으면 보낸 적이 있는지 모른다 — 「없다」로 말하지 않는다
+        parts.append("보낸 사본이 있는지 모른다" if st["secrets_lost"] else "아직 다 보낸 사본이 없다")
     if st["late"]:
         parts.append("늦음")
-    parts += ["떠 두기에서 " + ui.esc(s["err"]) for s in st["steps"] if s["name"] == "떠 두기" and s["ok"] and s.get("err")]
+    if not brief:
+        parts += ["떠 두기에서 " + ui.esc(s["err"]) for s in st["steps"] if s["name"] == "떠 두기" and s["ok"] and s.get("err")]
     if st["error"]:
-        parts.append("실패 — " + ui.esc(st["error"]))
+        parts.append("실패" if brief else "실패 — " + ui.esc(st["error"]))
     return bool(st["late"] or st["error"]), " · ".join(parts)
 
 

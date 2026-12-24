@@ -18,7 +18,7 @@ REG_SIGS = {
     "get": "(path, fn)",
     "post": "(path, fn, resp='html', *, max_bytes=None)",
     "prefix": "(path_prefix, fn)",
-    "menu": "(group, path, label, icon, *, after, hotkey, tab='')",
+    "menu": "(group, path, label, icon, *, after, hotkey, tab='', instead='')",
     "link": "(link_id, label, url, *, hotkey='')",
     "tick": "(name, fn, period_sec=300)",
     "sink": "(name, send)",

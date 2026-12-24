@@ -97,6 +97,7 @@ def test_loose_key_file_turns_place_off(site, mode):
     assert p.key == "" and "600" in p.why_off and SECRET not in p.why_off
     with pytest.raises(ar_conf.ConfError) as e:
         ar_conf.resolve("lab/m1")
+    assert "API 서버 「lab」 이 꺼져 있다" in str(e.value)
     assert "600" in str(e.value) and SECRET not in str(e.value)
 
 
@@ -110,6 +111,44 @@ def test_bad_key_file(site, body, why):
         key.write_bytes(body.encode())
     p, = ar_conf.places()
     assert why in p.why_off and p.key == ""
+
+
+@pytest.mark.parametrize("body, mode, extra, kind", [
+    (None, 0o600, "", "key"), ("", 0o600, "", "key"), (" \n", 0o600, "", "key"),
+    ("k", 0o644, "", "conf"), ("a b", 0o600, "", "conf"),
+    (None, 0o600, "context = -1", "conf"), ("", 0o600, "models = []", "conf"),
+])
+def test_off_kind_says_whether_only_the_key_is_missing(site, body, mode, extra, kind):
+    key = site(LAB)
+    site(f'[plugins.apirun.places.lab]\nbase_url = "http://x/v1"\nkey_file = "{{key}}"\n'
+         + extra + ("" if extra.startswith("models") else '\nmodels = ["m"]') + "\n")
+    if body is None:
+        key.unlink()
+    else:
+        key.write_text(body)
+        key.chmod(mode)
+    p, = ar_conf.places()
+    assert p.why_off and p.off_kind == kind and p.key_file == str(key)
+
+
+@pytest.mark.parametrize("line, kind", [("", ""), ('key_file = ""', "conf"), ("key_file = 3", "conf"),
+                                        ("models = []", "conf")])
+def test_off_kind_and_key_file_without_a_path(site, line, kind):
+    site('[plugins.apirun.places.lab]\nbase_url = "http://x/v1"\n'
+         + line + ("" if line.startswith("models") else '\nmodels = ["m"]') + "\n")
+    p, = ar_conf.places()
+    assert (p.off_kind, p.key_file) == (kind, "")
+
+
+def test_key_file_is_the_written_text(site):
+    site('[plugins.apirun.places.lab]\nbase_url = "http://x/v1"\nmodels = ["m"]\nkey_file = " ~/no-such-key-20686 "\n'
+         '[plugins.apirun.places.flat]\nplaces = 1\n')
+    a, b = ar_conf.places()
+    assert (a.off_kind, a.key_file) == ("key", "~/no-such-key-20686")
+    assert b.off_kind == "conf"
+    site("[plugins.apirun.places]\nbare = 1\n")
+    p, = ar_conf.places()
+    assert (p.off_kind, p.key_file) == ("conf", "") and "API 서버" in p.why_off
 
 
 def test_key_file_that_is_a_fifo_does_not_hang(site):
@@ -154,6 +193,8 @@ def test_resolve(site):
     for bad in ("lab/none", "none/m1", "lab", "", None):
         with pytest.raises(ar_conf.ConfError):
             ar_conf.resolve(bad)
+    with pytest.raises(ar_conf.ConfError, match="API 서버 「lab」 에 모델"):
+        ar_conf.resolve("lab/none")
 
 
 def test_root_and_missing_opencode(site, tmp_path):

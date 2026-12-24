@@ -129,6 +129,7 @@ import sessionwake  # noqa: E402
 import state_backup  # noqa: E402
 import talk  # noqa: E402
 import tracker  # noqa: E402
+import voicefile  # noqa: E402
 import worktree_archive  # noqa: E402
 
 # 패치 전 진짜 구현(`_REAL_*`)은 `tests/helpers.py` 가 붙잡는다 — autouse 가 덮기 전에
@@ -263,6 +264,24 @@ def pytest_runtest_logfinish(nodeid, location):
     if _open_files() > _FD["next"]:
         gc.collect()
         _FD["next"] = _open_files() + FD_STEP
+
+
+# 전체 시험을 DB 문으로(이슈 #20676 판 2) — `WATCHDOG_TEST_DOOR=1` 이면 이 프로세스의 `tracker.connect` 가 모두 진짜 문을 지난다. 문을 끄고 도는
+# 시험의 목록은 `tests/door_direct.txt`. 물려받은 `WATCHDOG_DB_DOOR` 는 지운다 — xdist 워커와 시험이 띄운 pytest 는 제 문을 띄운다.
+# 고정물이 아니라 훅인 까닭: 모듈 범위 고정물이 함수 범위 고정물보다 먼저 DB 를 연다.
+os.environ.pop("WATCHDOG_DB_DOOR", None)
+if os.environ.get("WATCHDOG_TEST_DOOR") == "1":
+    import testdoor
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_runtest_protocol(item, nextitem):
+        dead = testdoor.enter(item.nodeid)
+        if dead:
+            pytest.exit(dead, returncode=3)
+        try:
+            return (yield)
+        finally:
+            testdoor.leave()
 
 
 @pytest.fixture(autouse=True)
@@ -587,6 +606,9 @@ def _isolate_files_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(issue_file, "FILES_DIR", str(tmp_path / "files-test"))
     monkeypatch.setattr(project_file, "FILES_DIR",
                         str(tmp_path / "project-files-test"))
+    # 음성 메시지 소리(이슈 #20346) — 첨부 삭제 길이 소리 폴더도 지운다. 안 막으면 라이브 ~/.watchdog/voice 를 지운다.
+    monkeypatch.setattr(voicefile, "ROOT", str(tmp_path / "voice-test"))
+    monkeypatch.setattr(config, "VOICE_PRUNE_STATE_PATH", str(tmp_path / "voice-prune-state-test.json"))
 
 
 @pytest.fixture(autouse=True)

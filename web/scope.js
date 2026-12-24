@@ -521,7 +521,7 @@
     if(o&&!(box&&box.contains(o))){
       if(e.button||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
       /* 다른 자리에서 누른 손가락의 click 이 여기 떨어졌다(시트 막을 눌러 닫으면 막이 사라진 자리의 이름표로 click 이 간다) — 판을 열지 않는다.
-         키보드·스크립트 누름(`detail` 0 — 떠 있는 메뉴 「보는 저장소」 칸)은 그대로다 */
+         키보드·스크립트 누름(`detail` 0)은 그대로다 */
       if(e.detail&&stray(o))return;
       e.preventDefault();e.stopPropagation();
       if(box&&opener===o){close();return;}

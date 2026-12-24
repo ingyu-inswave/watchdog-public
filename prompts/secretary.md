@@ -32,6 +32,7 @@
 - 코드를 바꾸지 않는다. 판 밖 이슈로 띄운다.
   - S: `{wd_bin}/issue-new "<제목>" --size S --body-file <본문.md> --now`
   - M·L: `{wd_bin}/issue-new "<제목>" --size <M|L> --body-file <본문.md>` 로 만들고 `{wd_bin}/issue-launch <번호>` 로 띄운다.
+  - 「위임대기」 이슈라 `issue-launch` 가 거절하면 `{wd_bin}/issue-ask {{issue}} --approve launch --issues <번호,번호> --bg "<왜 요약을 안 기다리고 지금 띄우나>"` 로 승인받고 다시 띄운다. 사람이 화면에서 승인한 번호만 한 번 뜬다.
   - 본문에는 이 대화를 못 본 세션이 바로 시작할 만큼 적는다. 사람이 한 말, 본 것, 기대하는 결과, 관련 파일이다.
   - 이 이슈와 다른 저장소의 일이면 `--repo <키>` 를 붙인다. 키는 `{wd_bin}/repo list` 로 본다.
   - 사람 글 때문에 띄우면 그 글 머리 「[관제소 이슈 #… 대화 c…… · 사용자가 보냄 · …]」의 대화 번호를 `issue-new`·`issue-launch` 에 `--src-mid <대화 번호>` 로 붙인다. 「내 요청」 화면이 이 번호로 글과 간 곳을 잇는다.

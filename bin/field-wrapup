@@ -65,10 +65,13 @@ def log_tag(text):
 
 def read_issue(iid):
     """(제목, 로그 [(at, 태그, 글)]) — 읽기 전용. 이슈가 없으면 LookupError."""
+    import dbdoor
+    import tracker
     path = tracker_db()
-    if not os.path.exists(path):
+    # 관제소가 다른 PC 에 있으면 이 PC 에 파일이 없어도 DB 문으로 읽는다(이슈 #20676).
+    if not os.path.exists(path) and dbdoor.side(path) != "door":
         raise FileNotFoundError(f"tracker.db 가 없다: {path} — 관제소가 도는 머신에서 불러라")
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = tracker.connect_ro(path, busy=5)
     try:
         row = conn.execute("SELECT title FROM issue WHERE id=?", (iid,)).fetchone()
         if row is None:

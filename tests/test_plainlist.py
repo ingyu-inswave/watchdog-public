@@ -93,15 +93,16 @@ def _turn(text, at, *, say="답이다.", end=True, pid=None):
     return out + ([td.turn_end(ts=_utc(at), uuid=f"e-{pid}")] if end else [])
 
 
-def _chat(conn, text="물음이다 여기에", *, at=None, repo="none", rows=None, **cols):
-    """대화 하나 → (번호, sid). `rows` 를 주면(기본은 답을 마친 한 턴) 세션과 기록도 만든다. `rows=()` 면 행만."""
+def _chat(conn, text="물음이다 여기에", *, at=None, repo="none", rows=None, say="답이다.", **cols):
+    """대화 하나 → (번호, sid). `rows` 를 주면(기본은 답을 마친 한 턴) 세션과 기록도 만든다. `rows=()` 면 행만.
+    막힌 세션은 `say` 가 물음일 때만 답을 기다린다(이슈 #20698)."""
     at = at or _at(hours=1)
     iid, _new = plainchat.create(conn, text, repo=repo, nonce="", now=at)
     sid = ""
     if rows != ():
         sid = _sid()
         _attach(conn, iid, sid, at)
-        _write(sid, _turn(text, at) if rows is None else rows, at)
+        _write(sid, _turn(text, at, say=say) if rows is None else rows, at)
     if cols:
         plainchat._set(conn, iid, **cols)
     return iid, sid
@@ -138,7 +139,7 @@ def test_groups_and_their_order(conn):
     today, _ = _chat(conn, at=_at(hours=2))
     later, _ = _chat(conn, at=_at(hours=1))
     pin, _ = _chat(conn, at=_at(days=5), pinned_at=_loc(NOW))
-    waits, sid = _chat(conn, at=_at(days=4))
+    waits, sid = _chat(conn, at=_at(days=4), say="지울까?")
     failed, _ = _chat(conn, at=_at(days=6), rows=(), fail_kind="trust", fail_text="왜")
     held, _ = _chat(conn, at=_at(days=1, hours=1), rows=(), hold_at=_loc(_at(days=1, hours=1)))
     page = _build(conn, agents=_agent((sid, "blocked")))
@@ -148,7 +149,7 @@ def test_groups_and_their_order(conn):
 
 
 def test_pinned_chat_that_waits_stands_only_in_waiting(conn):
-    iid, sid = _chat(conn, pinned_at=_loc(NOW))
+    iid, sid = _chat(conn, say="지울까?", pinned_at=_loc(NOW))
     page = _build(conn, agents=_agent((sid, "blocked")))
     assert _ids(page) == [("나를 기다림", [iid])] and page.groups[0][1][0].pinned
 
@@ -162,7 +163,7 @@ def test_last_year_is_not_mixed_with_this_year(conn):
 def test_five_state_words(conn):
     at = _at(minutes=2)
     want = {}
-    iid, sid = _chat(conn, at=at)
+    iid, sid = _chat(conn, at=at, say="지울까?")
     want[iid] = ("나를 기다림", "wait")
     iid, sid2 = _chat(conn, at=at, rows=_turn("일", at, end=False))
     want[iid] = ("작업 중", "work")
@@ -288,11 +289,11 @@ def test_pending_request_waits_whatever_the_record_says(conn, monkeypatch, tool,
 # ── 메뉴 수와 새 답 ─────────────────────────────────────────────────────────
 
 def test_waiting_count_is_the_waiting_group(conn):
-    _repo, sid = _chat(conn, repo="aa")
-    other, sid2 = _chat(conn)
+    _repo, sid = _chat(conn, repo="aa", say="지울까?")
+    other, sid2 = _chat(conn, say="지울까?")
     _chat(conn, rows=(), fail_kind="trust")
     _chat(conn)
-    moved, sid3 = _chat(conn)
+    moved, sid3 = _chat(conn, say="지울까?")
     plainchat.promote(conn, moved, "이슈가 됨")
     _chat(conn, rows=(), fail_kind="trust", archived_at=_loc(NOW))
     agents = _agent(*((s, "blocked") for s in (sid, sid2, sid3)))
@@ -303,7 +304,7 @@ def test_waiting_count_is_the_waiting_group(conn):
 
 
 def test_menu_tally_carries_scopes_and_fresh(conn):
-    _iid, sid = _chat(conn, repo="aa")
+    _iid, sid = _chat(conn, repo="aa", say="지울까?")
     _chat(conn, rows=(), fail_kind="trust")
     _chat(conn, repo="aa")
     _build(conn, agents=_agent((sid, "blocked")))
@@ -469,13 +470,13 @@ def test_archived_chat_that_asks_comes_back(conn):
 def test_chat_archived_while_asking_stays_put_until_a_new_question(conn):
     """글로 묻고 쉬는 채로 보관하면 그 물음 그대로는 돌아오지 않고, 보관한 뒤의 새 물음에만 돌아온다(이슈 #20618)."""
     at = _at(minutes=10)
-    iid, sid = _chat(conn, at=at)
+    iid, sid = _chat(conn, at=at, say="지울까?")
     live = _agent((sid, "blocked"))
     r = _row(conn, iid, agents=live)
     assert (r.state, r.can_archive) == ("wait", True)
     conn.execute("UPDATE plain_chat SET archived_at=? WHERE issue_id=?", (_loc(_at(minutes=5)), iid))
     conn.commit()
-    _write(sid, _turn("일", at), _at(minutes=4))                    # 기록 파일만 다시 쓰였다 — 물음은 그대로다
+    _write(sid, _turn("일", at, say="지울까?"), _at(minutes=4))                    # 기록 파일만 다시 쓰였다 — 물음은 그대로다
     _build(conn, agents=live)
     assert plainchat.get(conn, iid)["archived_at"] and plainlist.waiting_count(conn, None) == 0
     _write(sid, [*_turn("일", at), *_turn("이어서", _at(minutes=2), say="이것도 할까?")], _at(minutes=2))
@@ -505,7 +506,7 @@ def test_archiving_while_the_question_is_read_does_not_hide_it(conn, monkeypatch
 def test_archiving_right_after_the_question_does_not_bounce_back(conn):
     """턴이 끝난 지 75초(`AGENT_LAG_S`) 안에는 물음이 아직 「마침」으로 읽힌다 — 그때 보관해도 나중에 같은 물음으로 되돌아오지 않는다."""
     at = _at(seconds=30)
-    iid, sid = _chat(conn, at=at)
+    iid, sid = _chat(conn, at=at, say="지울까?")
     live = _agent((sid, "blocked"))
     plainlist.refresh(conn, agents=live, now=NOW)
     assert plainchat.get(conn, iid)["turn"] == "done"
@@ -777,7 +778,7 @@ def test_stale_blocked_is_not_believed(conn):
     assert plainlist.AGENT_LAG_S > console.PANEL_AGENTS_AGE
     at = _at(seconds=60)
     for end in (True, False):
-        iid, sid = _chat(conn, at=at, rows=[*_turn("앞", _at(minutes=9), say="지울까?"), *_turn("그래", at, say="지웠다.", end=end)])
+        iid, sid = _chat(conn, at=at, rows=[*_turn("앞", _at(minutes=9), say="지울까?"), *_turn("그래", at, say="지웠다. 나머지도 지울까?", end=end)])
         stale, want = _agent((sid, "blocked")), "done" if end else "work"
         for _again in range(2):                                     # 처음 읽을 때와 기록이 그대로일 때
             plainlist.refresh(conn, agents=stale, now=NOW)
@@ -788,9 +789,17 @@ def test_stale_blocked_is_not_believed(conn):
 
 def test_wait_ends_when_the_session_says_done(conn):
     """막혔다고 본 세션이 기록을 더 쓰지 않고 마쳤다 — 물음이 아니었다."""
-    iid, sid = _chat(conn)
+    at = _at(hours=1)
+    iid, sid = _chat(conn, at=at, rows=_turn("일", at, say="지울까?"))
     assert _row(conn, iid, agents=_agent((sid, "blocked"))).state == "wait"
     assert _row(conn, iid, agents=_agent((sid, "done"))).state == "new"
+
+
+def test_blocked_without_a_question_is_a_finished_answer(conn):
+    """세션 목록이 막혔다고 해도 마지막 글이 묻지 않았으면 답을 마친 것이다(이슈 #20698) — 기록이 그대로일 때 다시 봐도 같다."""
+    iid, sid = _chat(conn)
+    for _again in range(2):
+        assert _row(conn, iid, agents=_agent((sid, "blocked"))).state == "new"
 
 
 def test_question_without_a_turn_end_row(conn):
@@ -831,10 +840,10 @@ def test_a_note_that_only_goes_on_record_does_not_open_a_turn(conn, monkeypatch)
     """subagent 를 쓴 턴 뒤 — CLI 는 이미 받은 보고의 끝 알림을 턴 끝 줄 **뒤에** 적기만 하고 답하지 않는다. 그 행이 「작업 중」이나 「멈춤」을
     만들지 않고 답을 마친 때도 안 옮긴다(옮기면 같은 답의 알림이 한 번 더 간다). 답하는 알림은 앞처럼 일하는 중이고, 그러다 죽으면 멈춤이다."""
     at, later = _at(minutes=10), _at(minutes=9)
-    iid, sid = _chat(conn, at=at)
+    iid, sid = _chat(conn, at=at, say="지울까?")
     plainlist.refresh(conn, agents=_agent((sid, "done")), now=at + dt.timedelta(seconds=5))
     assert _turn_of(conn, iid) == ("done", _loc(at))
-    _write(sid, [*_turn("일", at), *td.recorded_note("n1", _utc(later))], later)
+    _write(sid, [*_turn("일", at, say="지울까?"), *td.recorded_note("n1", _utc(later))], later)
     for agents, now in ((_agent((sid, "done")), later + dt.timedelta(seconds=1)), (_agent((sid, "done")), NOW), (_agent((sid, "working")), NOW), ({}, NOW), (None, NOW)):
         plainchat._set(conn, iid, src_mtime=0)
         plainlist.refresh(conn, agents=agents, now=now)

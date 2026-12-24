@@ -139,20 +139,33 @@
 
   /* 같은 문서 push 마다 떠나는 자리(되돌리기가 돌려놓을 주소·상태·스크롤)를 navigate 때 적어 currententrychange 때 onPush({href, state, x, y,
      moved}) — moved 는 주소가 바뀌었나(norm 으로 견준다, 없으면 rel). currententrychange 마다 onPush 뒤에 onMove(navigationType).
-     navigate 처리기는 셸의 것보다 먼저 달아야 한다 — 셸이 이동을 막기 전에 자리를 적는다. Navigation API 가 없는 창이면 아무것도 안 한다 */
-  WP.hookPush=function(w, onPush, onMove, norm){
-    var N=w.navigation, pend=null;
+     navigate 처리기는 셸의 것보다 먼저 달아야 한다 — 셸이 이동을 막기 전에 자리를 적는다. Navigation API 가 없는 창이면 아무것도 안 한다.
+     fold(데스크톱 「탭으로」만, 이슈 #20682) — 칸 창의 기록에는 칸을 남기지 않는다: `pushState` 와 조각 이동을 바꿔 적기로 바꾸고 부르는 쪽에는 push 로
+     알린다. 셸이 위층 기록에 한 칸을 쌓으므로, 둘 다 남기면 창의 뒤로가 한 번은 헛돈다 */
+  WP.hookPush=function(w, onPush, onMove, norm, fold){
+    var N=w.navigation, H=w.history, pend=null, own=null;          /* own — 바꿔 적는 동안만 선다. 떠나는 자리다 */
     if(!N||!N.addEventListener)return;
     norm=norm||rel;
+    function spot(){ return {href:w.location.href, state:H.state, x:w.scrollX, y:w.scrollY}; }
     N.addEventListener('navigate', function(e){
-      pend=e.navigationType==='push'&&e.destination.sameDocument?{href:w.location.href, state:w.history.state, x:w.scrollX, y:w.scrollY}:null;
+      var push=e.navigationType==='push'&&e.destination.sameDocument;
+      if(own){ pend=own; return; }
+      pend=push?spot():null;
+      if(!fold||!push||!e.hashChange||!e.cancelable)return;
+      e.preventDefault();
+      own=pend;pend=null;
+      try{ w.location.replace(e.destination.url); }finally{ own=null; }
     });
     N.addEventListener('currententrychange', function(e){
-      var p=pend;
+      var p=pend, ty=own?'push':e.navigationType;
       pend=null;
-      if(e.navigationType==='push'&&p){ p.moved=norm(p.href)!==norm(w.location.href); onPush(p); }
-      onMove(e.navigationType);
+      if(ty==='push'&&p){ p.moved=norm(p.href)!==norm(w.location.href); onPush(p); }
+      onMove(ty);
     });
+    if(fold)H.pushState=function(){
+      own=spot();
+      try{ return H.replaceState.apply(H, arguments); }finally{ own=null; }
+    };
   };
 
   /* 떠나도 쓸모를 잃지 않는 입력인가(이슈 #20445 판 2 리뷰 I-1) — 목록 거르기 칸(`data-wd-filter`)과 GET 폼의 입력(검색 칸·종류 고르는 체크 상자).

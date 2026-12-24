@@ -873,3 +873,37 @@ out.tabsAway = t.children[0].className;"""
     assert got["onTalkScreen"] == "msr"
     assert got["tabsFront"][0] == "msr" and "mnew srlive" not in got["tabsFront"][1]       # 탭 셸에서 /talk 가 앞이면 칠하지 않는다
     assert got["tabsAway"] == "msr msr--fill"
+
+
+# ── ＋ 단추의 부하(이슈 #20679 설계 6.1) ────────────────────────────────────────────────────────────────
+
+_LOAD = {"box": "타워", "cores": 24, "l": [51.6, 38.4, 29.3], "lv": "warn", "o": []}
+
+
+def test_load_rides_the_reply_and_the_saved_value_and_leaves_with_the_next_one():
+    r = _flow("""out.first = M.load(); await run(0); out.got = M.load(); out.kept = JSON.parse(store['wd.menucnt']).load;
+      say = {at: 2, n: {}}; await run(5); out.gone = M.load(); out.stored = 'load' in JSON.parse(store['wd.menucnt']);""",
+              setup="say = %s; S.vis = 'visible';" % json.dumps({"at": 1, "n": {}, "load": _LOAD}))
+    assert r["first"] == {"v": None, "t": None, "lost": None}
+    assert r["got"] == {"v": _LOAD, "t": NOW, "lost": None} and r["kept"] == _LOAD
+    assert r["gone"] == {"v": None, "t": NOW + 5000, "lost": None} and r["stored"] is False
+
+
+def test_load_is_in_the_first_paint_from_the_saved_value_and_reports_the_failing_time():
+    saved = json.dumps(json.dumps({"at": 1, "n": {}, "t": NOW - 1000, "load": _LOAD}))
+    r = _flow("""out.saved = M.load(); await run(70); out.failed = M.load();""",
+              setup="store['wd.menucnt'] = %s; say = null;" % saved)
+    assert r["saved"] == {"v": _LOAD, "t": NOW - 1000, "lost": None}
+    assert r["failed"]["t"] == NOW - 1000 and r["failed"]["lost"] >= 60000
+
+
+def test_paint_hands_over_to_the_fab_painter():
+    r = _flow("""await run(0); out.n = n; out.seen = seenV;""",
+              setup="say = %s; var n = 0, seenV = null; window.wdFabLoad = {paint: function(){ n++; "
+                    "if (window.wdMenuCnt) seenV = window.wdMenuCnt.load().v; }};" % json.dumps({"at": 1, "n": {}, "load": _LOAD}))
+    assert r["n"] >= 2 and r["seen"] == _LOAD
+
+
+def test_load_that_is_not_an_object_is_dropped():
+    r = _pure("[P.parse('{\"at\":1,\"n\":{},\"load\":3}'), P.parse('{\"at\":1,\"n\":{},\"load\":[1]}')]")
+    assert r == [{"at": 1, "n": {}}, {"at": 1, "n": {}}]

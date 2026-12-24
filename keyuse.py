@@ -19,7 +19,6 @@
 import datetime
 import re
 import sqlite3
-import urllib.parse
 
 import tracker
 import view
@@ -107,7 +106,9 @@ def day_counts(conn, lo, hi, user_id=None):
 def connect_ro(path=None):
     """라이브 DB 읽기 전용 연결 — 읽는 길이 스키마를 만들거나 쓰지 않는다(ux 프로필 2절)."""
     p = path or tracker.DB_PATH
-    return sqlite3.connect(f"file:{urllib.parse.quote(p)}?mode=ro", uri=True, timeout=tracker.BUSY_TIMEOUT_SEC)
+    conn = tracker.connect_ro(p)        # 작업자 PC 의 `bin/key-days` 는 DB 문을 지난다(이슈 #20676)
+    conn.row_factory = None             # 부르는 쪽은 튜플로 읽는다
+    return conn
 
 
 def rows_sorted(counts):

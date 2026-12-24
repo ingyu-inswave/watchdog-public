@@ -33,6 +33,10 @@
          mkMin:8,mkStep:8,
          /* 여기서 묻기(이슈 #20628 시안 11절) — 고르기 멎음(ms), 고른 말과 단추 사이(터치 px), 늦음 알림·닫은 뒤 말 표시(ms), 튕겨 닫기(px/ms) */
          askSettle:250,askGap:36,askLate:4000,askMark:1500,askFling:0.28,
+         /* 진행 중 줄의 새 출력(이슈 #20699) — 세어 올리기, 「+N」 조각, 막대 솟기(ms)와 그 곡선 */
+         tkCount:1200,tkPlus:2600,tkBar:600,tkEase:[0.05,0.7,0.1,1],
+         /* ＋ 단추 부하(이슈 #20679 설계 8절) — 숨 횟수·한 번(ms)·다시 쉬기까지 넘지 않은 시간(ms), 내려온 뒤 붙드는 시간, 값이 바뀌는 시간(ms) */
+         breaths:3,breath:2000,breathGap:600000,cool:30000,loadLen:600,
          spring:{stiffness:420,ratio:0.92,restDelta:0.5,restSpeed:4},sheet:{stiffness:380,ratio:0.92},pop:{stiffness:520,damping:30}};
   var EASE='cubic-bezier(0.2,0,0,1)';
   /* 진행(0~1)을 되감는 스프링의 멈춤 문턱 — `K.spring` 의 0.5·4 는 px 눈금이라 0~1 값에는 첫 프레임에 멈춘다 */
@@ -317,7 +321,7 @@
   /* ── glide — transform 이 아닌 수 하나(당기기 띠 높이·셸 동그라미의 표시 거리)를 `K.spring` 으로 굴려 `onUpdate(v)` 에 넘긴다.
      `follow` 는 요소의 transform 만 쓰므로 놓은 뒤 높이를 접는 자리는 이것을 쓴다. Promise 는 끝에 닿으면 true, `stop()` 이 끊으면
      false 이고 끊긴 뒤의 `onUpdate` 는 버린다. 움직임 줄이기·Motion 없음이면 끝값을 한 번 넘기고 바로 true(지금처럼 바로 걷힌다).
-     `o.spring`·`o.velocity` 를 주면 그 스프링·처음 속도 ─────────────────────────────────────────────────────── */
+     `o.spring`·`o.velocity` 를 주면 그 스프링·처음 속도, `o.ms`·`o.ease` 를 주면 스프링 대신 그 시간과 곡선(세어 올리는 수는 끝이 튀면 안 된다) ─────────────────────────────────────────────────────── */
   function glide(from,to,onUpdate,o){
     o=o||{};
     var put=fn(onUpdate),m=Mo(),a=null,done=null;
@@ -325,7 +329,7 @@
     function fin(ok){var d=done;done=null;if(d)d(ok);}
     if(still()||!m){put(to);fin(true);}
     else{
-      var opts=spring(o.spring,K.spring);if(o.velocity!=null)opts.velocity=o.velocity;
+      var opts=o.ms?{duration:o.ms/1000,ease:o.ease}:spring(o.spring,K.spring);if(o.velocity!=null)opts.velocity=o.velocity;
       opts.onUpdate=function(v){if(done)put(v);};
       /* 던지거나 거절로 끝나도 끝값을 한 번 넘기고 true — 약속은 늘 풀리고 띠·높이가 도중에 남지 않는다(`play` 와 같은 꼴) */
       var fail=function(){a=null;if(done)put(to);fin(true);};
@@ -346,6 +350,7 @@
   /* ── 결과 요소의 들고 남 — 지우는 것은 부르는 쪽 몫(leave 의 Promise 뒤) ───────────────────── */
   /* 요소마다 도는 들고 남 하나 — 새 `enter`·`leave` 가 앞 것을 멈춘다. 안 멈추면 나가는 도중 다시 들어온 요소에 늦게 끝난
      `leave` 가 `opacity:0` 을 다시 쓴다. 멈춘 것의 약속은 풀린다(부르는 쪽은 표·세대로 늦은 해소를 거른다). 멈췄으면 true */
+  /* `play` 는 요소 하나의 키프레임(이슈 #20699) — 움직임 줄이기나 Motion 없음이면 아무것도 안 하고 바로 풀린다 */
   var plays=new WeakMap();
   function unplay(el){
     var p=plays.get(el);if(!p)return false;
@@ -376,5 +381,5 @@
   function leave(el){return play(el,{opacity:0,y:6},{duration:K.leave/1000});}
 
   window.esqFeel={K:K,still:still,phone:phone,buzz:buzz,follow:follow,drag:drag,hold:hold,press:press,cross:cross,
-                  glide:glide,enter:enter,leave:leave};
+                  glide:glide,play:play,enter:enter,leave:leave};
 })();

@@ -259,6 +259,7 @@ def test_pan_cites_only_own_decisions():
 def test_merge_approval_and_new_issue_disposal_are_refused():
     base = {"token": "box", "text": "글"}
     assert "머지" in no("POST", f"/issues/{ME}/approve-ask", {**base, "kind": "merge", "repo": "watchdog", "branch": "x"})
+    assert "띄우기" in no("POST", f"/issues/{ME}/approve-ask", {**base, "kind": "launch", "repo": "", "branch": "", "issues": "7"})
     no("POST", f"/issues/{ME}/approve-ask", {**base, "kind": "design", "branch": "x"})
     d = {"kind": "기록만", "title": "가", "why": "나"}
     assert "새 이슈" in no("POST", f"/issues/{ME}/dispose", {**d, "kind": "등록만"})

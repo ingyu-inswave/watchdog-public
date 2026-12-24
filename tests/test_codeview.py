@@ -5772,3 +5772,23 @@ def test_wt_js_reopens_once_on_fingerprint_404():
 
 def test_gonebar_has_a_style_rule():
     assert "var(--warn)" in css_rule(ui.CSS, ".gonebar")
+
+
+def _stage_name(path, q=None):
+    """요청 안에서 그 코드 화면을 지어 `data-stage-name`(폰 머리 뒤로 단추에 서는 이름)을 읽는다."""
+    ui.set_request_path(path)
+    try:
+        r = codeview.handle(path, q or {})
+    finally:
+        ui.set_request_path(None)
+    assert r.code == 200
+    return re.search(r'<body[^>]* data-stage-name="([^"]*)"', r.body).group(1)
+
+
+def test_search_screen_and_file_list_have_distinct_stage_names(repo):
+    """이슈 #20682 F10 — 검색 화면과 저장소 파일 목록의 이름이 첫 화면의 「코드」와 겹치지 않는다. 폴더는 종전 이름이다."""
+    label = ui.esc(config.MERGE_REPOS["edge"]["label"])
+    assert _stage_name("/code/edge/main") == "코드 검색"
+    assert _stage_name("/code/edge/main", {"q": ["getName"]}) == "코드 검색"
+    assert _stage_name("/code/edge/main/tree") == label
+    assert _stage_name("/code/edge/main/tree/src") == "트리"

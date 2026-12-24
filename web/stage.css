@@ -25,10 +25,11 @@ body.stage>nav:not(.faces){display:none}
   body.stage{padding-bottom:8px;touch-action:pan-y pinch-zoom}
   body.stage:has(.fab){padding-bottom:56px}
   body.stage .fab,body.stage .fabtog{bottom:4px}
-  body.stage .fabacts{bottom:60px}
+  body.stage .fabgauge{bottom:4px}      /* 부하 눈금(이슈 #20679)도 ＋ 와 같은 바닥이다 */
+  body.stage .fabacts{bottom:60px;max-height:calc(100% - 68px)}
   /* 글 칸에 초점(자판) — 껍데기 viewport 의 `interactive-widget=resizes-content` 로 칸 iframe 이 줄어 바닥 4px 의 ＋ 가 자판 바로 위에
      뜬다(끈 폰은 자판 뒤에 가려진다). 초점이 있는 동안 감춘다. 자판을 안 올리는 초점(체크박스·라디오·단추·파일·select)은 뺀다 */
-  body.stage:has(:is(textarea,[contenteditable]:not([contenteditable=false]),input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=reset],[type=file],[type=range],[type=color],[type=image])):focus) :is(.fab,.fabtog,.fabacts){display:none}
+  body.stage:has(:is(textarea,[contenteditable]:not([contenteditable=false]),input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=reset],[type=file],[type=range],[type=color],[type=image])):focus) :is(.fab,.fabtog,.fabacts,.fabgauge){display:none}
 }
 
 /* ── 껍데기(`body.stage-shell`) — 머리 56 · 면 줄 40 · 칸 자리 · 하단 탭 56(shell.css 의 `nav`) ──

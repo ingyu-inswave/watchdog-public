@@ -80,6 +80,7 @@ STYLES = {"CSS": "shell.css",
           "STAGE_CSS": "stage.css"}             # 이슈 #20200 판 2 — 폰 단계 이동(칸 문서·껍데기만 싣는 자산)
 
 ADDED = (
+    "FABLOAD_JS",        # 이슈 #20679 — 폰 ＋ 단추의 타워 부하(고리·낱말·눈금)
     "CODELATE_JS",       # 이슈 #20668 — 안 푼 판으로 먼저 그린 파일 화면의 빈자리 채우기(그 화면만 인라인)
     "SHARE_JS",          # 이슈 #20652 — 「어디에 넣을까」 화면(그 화면만 싣는 따로 자산)
     "CLOSEASK_JS",       # 이슈 #20619 — 닫기 전 경고 화면의 「그래도 완료」
@@ -192,6 +193,7 @@ ADDED = (
          "MENUCNT_JS",          # 이슈 #20115 — 메뉴 숫자(묻기·그리기, 드로어 바로 뒤에 서는 자산)
          "SCOPE_JS",            # 이슈 #20179 판 4 작업 7 — 보는 저장소 고르개·범위 바꾸기(드로어 뒤·칸 문서에 서는 자산)
          "FRESH_JS",  # 이슈 #20004 — 화면 신선도(셸 번들 끝)
+         "BACKLAYER_JS",        # 이슈 #20682 — 뜬 것이 쌓는 기록 한 칸 `wdBack`(셸 번들 FAB_JS 앞)
          "APPBRIDGE_JS",  # 이슈 #20594 — 관제소 앱 다리(셸 번들 — 셸 문서 둘은 따로 싣는다, 앱이 아니면 아무것도 안 만든다)
          "NOTEOVER_JS", "NOTEBACK_JS",  # 이슈 #20043 — 알림 판·「보던 화면으로」
          "ENTERED_JS",          # 이슈 #20145 — 이슈 목록에서 들어온 직후의 둘째 누름 막기(머리 자산 둘의 끝)
@@ -207,6 +209,7 @@ ADDED = (
          "STATUSBAR_JS",        # 이슈 #20109 — 데스크톱 상태 표시줄(셸 문서만 싣는 자산)
          "FOLDALL_JS",          # 이슈 #20681 — 모두 펼치기와 편 것 기억(이슈 목록·이슈 정보·커밋·코드 검색 쪽이 인라인)
          "ISSUELOAD_JS",        # 이슈 #20268 — 이슈 목록 행의 그 이슈 몫 CPU 알약(flow_view.render_page 가 FLOW_JS 곁에 인라인)
+         "OUTPULSE_JS",         # 이슈 #20699 — 진행 중 줄의 출력 칸 고치기(flow_view.render_page 가 ISSUELOAD_JS 곁에 인라인)
          "PERF_JS",             # 이슈 #20163 — 현황 성능 탭 그리기(perf_view.render_page 가 인라인)
          "SKYLINE_JS",          # 이슈 #20328 판 2 — 이슈 스카이라인 그리기·목록 판·전광판(skyline_page.render_page 가 인라인)
          "PCS_JS",              # 이슈 #20228 — 현황 PC 탭 `o`·메뉴 1~4·한눈 줄 포커스(pc_view.render_page 가 인라인)와 설정 카드 판 `o`·`Esc`(settings_page 가 인라인)

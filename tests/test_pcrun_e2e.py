@@ -179,6 +179,39 @@ def test_merge_usage_error_is_69_and_session_usage_is_2(world):
     assert p.returncode == 2
 
 
+# 묻는 간격만 줄여 진짜 `bin/pc-run` 을 띄운다 — 10초 간격이면 셋이 차례로 도는 데 1분이 든다.
+FAST_CLI = """import runpy, sys
+sys.path.insert(0, sys.argv.pop(1))
+import pcrun
+pcrun.POLL_S = 0.5
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def test_two_heavy_runs_never_overlap_on_one_pc(world, tmp_path):
+    """한 줄(설정 `line.on`, 이슈 #20701) — 자리가 셋인 PC 하나에 함께 띄운 세 실행이 하나씩 돈다."""
+    c = tracker.connect()
+    tracker.setting_set(c, "line.on", "1")
+    c.close()
+    times = tmp_path / "times"
+    _exe(world["repo"] / "bin" / "job", f"#!/bin/sh\nb=$(date +%s.%N)\nsleep 1\necho \"$b $(date +%s.%N)\" >> {times}\n")
+    ps = [subprocess.Popen([sys.executable, "-c", FAST_CLI, WD, CLI, "demo-test", "--priority", who], cwd=world["repo"],
+                           env=world["env"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+          for who in ("session", "batch", "merge")]
+    try:
+        outs = [p.communicate(timeout=100)[0] for p in ps]
+    finally:
+        for p in ps:
+            p.kill()
+    assert [p.returncode for p in ps] == [0, 0, 0], "\n----\n".join(outs)
+    spans = sorted(tuple(map(float, ln.split())) for ln in times.read_text().splitlines())
+    assert len(spans) == 3 and all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), spans
+    assert sum("PC-RUN 줄에서 기다린다 — 앞에 " in o for o in outs) >= 2, "\n----\n".join(outs)
+    rows = _rows()
+    assert [(r["pc"], r["state"], r["rc"]) for r in rows] == [("pc-a", "done", 0)] * 3 and all(r["called"] for r in rows)
+
+
 # ── 단위(콘솔·ssh 없이) ─────────────────────────────────────────────────────
 
 @pytest.fixture(autouse=True)

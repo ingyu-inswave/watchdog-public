@@ -790,7 +790,8 @@ else
     python3 - "$SRC" <<'PY' || die "개인 번호대를 못 올렸다(위 사유) — 관제소 DB 를 확인하고 다시 돌려라"
 import sys
 sys.path.insert(0, sys.argv[1])
-import teamrange, tracker
+import dbdoor, teamrange, tracker
+dbdoor.beside("install")     # 설치는 DB 파일 곁에서 돈다(이슈 #20676) — 관제소 PC 가 아니면 여기서 진다
 c = tracker.connect()
 try:
     before = {t: teamrange._next_number(c, t) for t in teamrange.TABLES}
@@ -1055,7 +1056,8 @@ import release, tracker
 mine = f"{release.compat()}.{release.number(sys.argv[1])}"
 server = "?.?"
 try:
-    import teamver
+    import dbdoor, teamver
+    dbdoor.beside("install")
     c = tracker.connect()
     try:
         st = teamver.state(c)

@@ -228,7 +228,8 @@ def view_bar(iid, issue_title, report_title):
     return (f'<style>p.back:has(a[href$="/issues/{iid}"]){{display:none}}{_BAR_CSS}{ui.STAGE_BACK_FLOAT_CSS}</style>'
             f'<div style="{_BAR_STYLE}" data-issue-bar="{iid}" data-stage="3" data-parent="{parent}"'
             f' data-stage-name="#{iid} 리포트">'
-            f'{ui.stage_back_html(parent, f"#{iid} 정보", svg=True)}'
+            # 폰 껍데기의 칸 안에서는 뺀다(이슈 #20682) — 껍데기 머리에 같은 단추가 있어 둘이 겹쳐 선다.
+            + ("" if ui.stage_slot_on() else ui.stage_back_html(parent, f"#{iid} 정보", svg=True)) +
             f'<b style="font-weight:650">#{iid} {ui.esc(issue_title)}</b>'
             # 구분점은 줄지 않는다 — 폰 말줄임 규칙이 span 에 걸리는데, 이 한
             # 글자가 줄면 「·」 가 말줄임표로 바뀐다.
@@ -471,7 +472,9 @@ def render_card(token, iid, rows, *, lock=None):
     **제목은 글자, 링크는 짧은 토큰(열기·내려받기)** — 커밋 제목과 같은
     원칙이다(console-screens.md, 이슈 #240 E3-9): 폰에서 긴 제목 전체가
     링크면 스크롤하려다 눌린다. 열기는 새 탭(target=_blank): 리포트는 통째로
-    한 화면이라 이슈 상세를 덮으면 돌아올 길이 '뒤로'뿐이다.
+    한 화면이라 데스크톱에서 이슈 상세를 덮지 않는다. 폰 껍데기는 같은 링크를
+    앱 안 새 단계로 연다(`web/stage.js` `inApp`, 이슈 #20682) — 이슈 상세는
+    아래에 살아 있고 뒤로 한 번이 보던 자리로 돌아온다.
 
     **열기는 행 오른쪽 단추다**(#760 F4-f) — 아래 줄 링크일 때 폰에서 45×29 였다.
     상세줄 링크를 44px 로 키우는 길은 막혀 있다(web/shell.css `.row-detail a` 주석 — 윗줄을

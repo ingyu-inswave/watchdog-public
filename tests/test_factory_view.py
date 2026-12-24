@@ -312,7 +312,7 @@ def test_section_hooks_and_states(conn, pub):
 
 def test_every_asked_cell_is_off_with_its_reason(conn, pub):
     ctx = fv.context(conn)
-    assert len(teamset_notes.ASK) == 46
+    assert len(teamset_notes.ASK) == 47
     for key in teamset_notes.ASK:
         sec = fv.section(ctx, conn, "spec", key, force=True)
         btn = re.search(r'<button[^>]*data-fa="put"[^>]*>', sec).group(0)

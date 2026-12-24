@@ -454,7 +454,12 @@ def stats():
 
 
 if __name__ == "__main__":
+    import dbdoor
+    import owner
     cmd = sys.argv[1] if len(sys.argv) > 1 else "refresh"
+    if cmd == "refresh":
+        owner.require("talk refresh")     # 주기 회차는 관제소 PC 만 돈다
+    dbdoor.beside("talk")                 # DB 파일 곁에서 돈다 — DB 문을 안 지난다(이슈 #20676)
     if cmd == "refresh":
         t0 = time.monotonic()
         files, touched, added = refresh()

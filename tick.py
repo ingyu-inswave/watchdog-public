@@ -5,12 +5,12 @@
 `check_latest_slot` 감싸기와 같은 이유). 실패 줄은 `run` 이 한 줄 찍고 러너는 다시 찍지 않는다.
 
 `main` 의 순서: ① 켠 플러그인의 화면 밖 자리 적재(`HEADLESS`, 실패는 한 줄로 삼킨다) ② 플러그인
-tick(등록 순) ③ 핵심 열 — 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료, 보관 측정 신선도, 등록한 PC 의 `pc_up`·`pc_busy` 를 `pcs.json` 에서 읽어 재고 같은 관찰 두 번을 세는 `_streak` 키를 상태 파일에 두고, 규칙 화면의 고칠 것을 몫마다 알리는 `rules_round` 가 `run` 안 끝자리에 선다 — 점검 줄에는 싣지 않는다) → 세션 막힘·종료
+tick(등록 순) ③ 핵심 열하나 — 자체 점검(`selfcheck.run`, 백업 신선도와 TLS 만료, 보관 측정 신선도, 등록한 PC 의 `pc_up`·`pc_busy` 를 `pcs.json` 에서 읽어 재고 같은 관찰 두 번을 세는 `_streak` 키를 상태 파일에 두고, 규칙 화면의 고칠 것을 몫마다 알리는 `rules_round` 가 `run` 안 끝자리에 선다 — 점검 줄에는 싣지 않는다) → 세션 막힘·종료
 (`check_agents`) → 막힌 자동 수리와 배치 세션(`check_repairs`) → 해소된 폰 알림 거두기(`retract.sweep`) → 답 없는 권한 요청 다시 알리기(`check_perm_asks`) → 대화의 폰 알림(`check_plain_chats`) →
 일 끝남 그물(`workspan.sweep`, 닫기 처리기 밖에서 닫힌 이슈) → 조용시간
 digest(곧이어 낮 통지 묶음) → 인계 잠금 정리 → 이슈가 된 대화 알리기(`tell_promoted`) → 멈춘 조각 감시 → 조정 사건 찌르기 → 새 버전 확인(`update_check` —
-`updateinfo.tick_check`, 공개 설치에서 설정 간격이 지났을 때만 공개 저장소에 닿는다, 이슈 #20310). 열은 하나씩 가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
-배달된다. 새 버전 확인은 맨 끝이다 — fetch 가 20초까지 걸려도 앞의 점검을 늦추지 않는다.
+`updateinfo.tick_check`, 공개 설치에서 설정 간격이 지났을 때만 공개 저장소에 닿는다, 이슈 #20310) → 음성 메시지 소리 정리(`voice_prune`, 하루 한 번, 이슈 #20346). 열하나는 하나씩 가둔다(`check_agents` 는 자체 격리). 멈춘 조각 감시가 찌르기 바로 앞이어야 그 회차에 쓴 우편이 같은 회차에
+배달된다. 새 버전 확인은 점검 뒤에 선다 — fetch 가 20초까지 걸려도 앞의 점검을 늦추지 않는다(그 뒤는 급할 것 없는 소리 정리뿐이다).
 
 timer 는 이 파일을 `__main__` 으로 돈다. 등록부가 `import tick` 으로 일을 넣으므로 같은 모듈을
 가리키게 한다 — 안 그러면 표가 둘이 되어 넣은 일이 안 보인다(배치와 같은 이유)."""
@@ -18,9 +18,11 @@ import sys
 if __name__ == "__main__":
     sys.modules.setdefault("tick", sys.modules[__name__])
 import datetime
+import hashlib
 import json
 import os
 import time
+from typing import NamedTuple
 
 _WD = os.path.dirname(os.path.abspath(__file__))
 if _WD not in sys.path:
@@ -72,26 +74,75 @@ def run(now=None):
 SESSION_END_GRACE_MIN = 10   # 이 안에 이슈가 닫혔으면 완주 알림이 대신 갔다
 
 
-def _machine_waits(bg_ids):
-    """막힌 세션 가운데 「세션 막힘」을 내지 않을 것 — 화면과 같은 판정(`sessionlist.context_for`)이다.
+ASKED, STILL, MACHINE = "blocked", "still", "machine"     # 막힌 세션이 상태 맵에 서는 값 — 물음, 묻지 않고 멈춤, 알리지 않음
+UNREAD_GIST = "무엇을 기다리는지 못 읽었다"
+_WAIT_GIST = {"card": "질문 카드에 답을 기다린다", "perm": "권한 요청에서 멈췄다", "held": "대화 글 승인을 기다린다",
+              "acct": "계정 확인 창에서 멈췄다"}
 
-    - 기계가 깨울 것(머지·push 기다림, 이슈 #20142).
-    - 계정 한도·로그인 끊김으로 선 것(대화 기록 갈래 `block == "limit"`, 이슈 #20290 시안 판단 29) — 한도 알림 카드(`limitcard`)가
-      한 판에 카드 하나로 대신 알린다. 다른 갈래(물음·카드·권한)는 그대로 알린다.
-    - 권한 요청에 걸린 자동 수리 세션(이슈 #20277) — 그 잡 줄을 여는 알림을 `check_repairs` 가 낸다."""
-    import machinewait
+
+class Stop(NamedTuple):
+    state: str               # ASKED · STILL · MACHINE
+    gist: str = ""           # 알림 요지 — 물음이면 그 문장이나 결정 제목, 멈춤이면 세션이 남긴 상태 한 줄
+    path: str = ""           # 답하는 자리(`/issues/<번호>…`), 비면 그 이슈
+
+    def dedup(self, bg):
+        """물음 알림의 중복 막이 열쇠 — 글로 물은 것과 다른 이슈의 결정은 그 문장의 표지가 든다. 같은 세션의 다른 물음은 다른 알림이다."""
+        return f"blocked:{bg}" + (":" + hashlib.sha1(self.gist.encode()).hexdigest()[:8] if self.path else "")
+
+
+def _stops(bg_ids):
+    """막힌 세션 → `{bg: Stop}`(이슈 #20698). 화면과 같은 판정(`sessionlist.context_for`)으로 셋을 가른다. 「답 필요」로 온 알림을 누르면 답할
+    것이 있어야 하고, 물음을 놓쳤을 수 있으니 묻지 않은 멈춤도 소리 없이 간다.
+
+    - 알리지 않는다(`machine`): 기계가 깨울 것(머지·push, 이슈 #20142)과 다른 세션 기다림, 아직 도는 하위 작업, 계정 한도·로그인 끊김(한도
+      카드 `limitcard` 가 한 판에 하나로 대신 알린다, 이슈 #20290 시안 판단 29), 권한 요청에 걸린 자동 수리 세션(`check_repairs` 가 그 잡
+      줄을 여는 알림을 낸다, 이슈 #20277).
+    - 물음(`blocked`): 열린 결정, 질문 카드·권한 요청·승인·계정 창, 글로 물은 문장(`stuck`), 다른 이슈의 열린 결정을 가리킨 것. 무엇을
+      기다리는지 못 읽은 것도 여기 든다.
+    - 묻지 않고 멈춤(`still`): 나머지."""
     import sessionlist
-    out = set()
+    out = {}
     conn = tracker.connect()
     try:
         for bg in bg_ids:
-            got = sessionlist.context_for(conn, bg)
-            if got is not None and (got[0].v.kind in machinewait.WORD or getattr(got[0].sig, "block", "") == "limit"):
-                out.add(bg)
-        out |= _repair_perm_waits(conn, bg_ids)
+            try:
+                got = sessionlist.context_for(conn, bg)
+                out[bg] = _stop_of(conn, got[0]) if got is not None else Stop(ASKED, UNREAD_GIST)
+            except Exception as e:  # noqa: BLE001 — 한 세션을 못 가른 것이 다른 세션의 판정을 버리면 안 된다
+                print(f"[watch] 막힌 세션 판정 실패 {bg}: {type(e).__name__}: {e}", file=sys.stderr)
+                out[bg] = Stop(ASKED, UNREAD_GIST)
+        out.update(dict.fromkeys(_repair_perm_waits(conn, bg_ids), Stop(MACHINE)))
     finally:
         conn.close()
     return out
+
+
+def _stop_of(conn, c):
+    """판정 재료(`sessionlist._Ctx`) 하나 → `Stop`."""
+    import machinewait
+    import stuck
+    import transcript
+    sig, v, iid = c.sig, c.v, c.rnd.iid
+    if v.kind in machinewait.WORD or sig.block == "limit":
+        return Stop(MACHINE)
+    if v.kind == "decision":
+        asks = tracker.decisions(conn, iid, state="open")
+        return Stop(ASKED, asks[0]["title"] if asks else "결정에 답을 기다린다")
+    if v.kind in _WAIT_GIST:
+        return Stop(ASKED, _WAIT_GIST[v.kind])
+    want, ref = sig.want, sig.ref
+    if sig.live is False:                    # 막힌 채 끝난 세션은 화면이 물음을 안 잰다. 묻고 꺼졌으면 그 물음은 남아 있다
+        want, _p, ref = stuck.of_path(transcript.path_for(c.rnd.sid) if c.rnd.sid else None)
+    asks = tracker.decisions(conn, ref, state="open") if ref else ()
+    if asks and not stuck.asktext.asks(want):          # 가리킨 결정이 열려 있으면 글 속의 부탁보다 그 카드가 답할 자리다
+        return Stop(ASKED, asks[0]["title"], f"/issues/{ref}")
+    if want:
+        return Stop(ASKED, want, f"/issues/{iid}/talk" if iid else "")
+    if v.group == "work" and v.kind not in ("quiet", "job"):
+        return Stop(MACHINE)
+    if want is None:
+        return Stop(ASKED, UNREAD_GIST)
+    return Stop(STILL, sig.needs or sig.detail)
 
 
 def _repair_perm_waits(conn, bg_ids):
@@ -114,7 +165,29 @@ def _repair_perm_waits(conn, bg_ids):
         return set()
 
 
-def check_agents(agents_fn, state_path, notify_fn, emit_fn=None, now=None, machine_fn=None):
+def _asked_anew(stops):
+    """상태가 `blocked` 그대로인데 폰에 있는 알림과 다른 것을 묻는 세션들 — 5분 사이에 답을 받고 다시 물었다. 알린 적 없는 세션은
+    뺀다(전이가 이미 처리했거나 알림을 안 켠 세션이다). 못 읽으면 없는 것이다."""
+    if not stops:
+        return []
+    try:
+        conn = tracker.connect()
+        try:
+            out = []
+            for bg, st in stops.items():
+                row = conn.execute("SELECT dedup FROM notification WHERE kind='blocked' AND (dedup=? OR dedup LIKE ?) AND cleared_at IS NULL"
+                                   " AND (sent=1 OR gate<>'') ORDER BY id DESC LIMIT 1", (f"blocked:{bg}", f"blocked:{bg}:%")).fetchone()
+                if row and row["dedup"] != st.dedup(bg):
+                    out.append(bg)
+            return sorted(out)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 새 물음 확인 실패: {type(e).__name__}: {e}", file=sys.stderr)
+        return []
+
+
+def check_agents(agents_fn, state_path, notify_fn, emit_fn=None, now=None, stop_fn=None):
     """opt-in 발사 세션의 blocked 진입 + 종료를 한 번에 본다.
 
     **스냅샷을 두 번 쓰지 않는다.** 검사마다 state 를 읽고 쓰면 뒤에 쓰는 쪽이
@@ -124,8 +197,12 @@ def check_agents(agents_fn, state_path, notify_fn, emit_fn=None, now=None, machi
     수집 실패는 감시 본체를 막지 않고 **스냅샷도 갱신하지 않는다**(실패 후
     복귀 주기의 전이 오탐 방지).
 
-    `machine_fn` 이 고른 막힌 세션은 `machine` 으로 적는다 — 알리지 않고, 앞서 보낸 알림은 거두기가 내리고(`retract._session_blocked`),
-    기다리던 머지가 실패해 사람 몫으로 돌아오면 `blocked` 로 바뀌어 그때 알린다.
+    `stop_fn`(`_stops`)이 막힌 세션을 셋으로 갈라 상태 맵에 그 값을 적는다(이슈 #20698). `machine` 은 알리지 않고, 앞서 보낸 알림은 거두기가
+    내리고(`retract._session_blocked`), 기다리던 머지가 실패해 사람 몫으로 돌아오면 `blocked` 로 바뀌어 그때 알린다. `still`(묻지 않고
+    멈춤)은 소리 없는 「결과」 갈래로 가고 dedup 이 따로다 — `blocked:` 를 함께 쓰면 30일 중복 막이(`notify._seen`)가 뒤따르는 진짜 물음을
+    삼킨다. 같은 까닭으로 글 물음의 dedup 에는 그 문장의 표지가 든다. 답하고 5분 안에 다른 것을 물어 상태가 `blocked` 그대로인 세션은
+    `_asked_anew` 가 찾는다(앞 물음의 알림은 거두기가 내린다).
+    가르지 못한 세션은 물음으로 알린다.
 
     막힘은 사람이 답해야 풀리는 요구라 결정과 같은 `prio=4` 다. 두 갈래 모두 `emit_detail` 의 사유를 보고,
     사유가 있으면(조용시간·dedup·음소거, 종료는 통지 보류 `notice` 까지 — 이슈 #1231) 발행 실패로 찍지 않는다 —
@@ -143,29 +220,45 @@ def check_agents(agents_fn, state_path, notify_fn, emit_fn=None, now=None, machi
               file=sys.stderr)
         return
     stuck = sorted(b for b, s in cur.items() if s == "blocked")
-    if machine_fn is not None and stuck:
+    stops = {}
+    if stop_fn is not None and stuck:
         try:
-            cur.update(dict.fromkeys(machine_fn(stuck), "machine"))
+            stops = stop_fn(stuck)
         except Exception as e:  # noqa: BLE001 — 못 가르면 사람 몫으로 알린다
-            print(f"[watch] 기계 대기 판정 실패: {e}", file=sys.stderr)
+            print(f"[watch] 막힌 세션 판정 실패: {e}", file=sys.stderr)
+    cur.update({b: s.state for b, s in stops.items()})
     prev = state.load(state_path)
     blocked = claude_run.blocked_transitions(prev, cur)
+    anew = _asked_anew({b: s for b, s in stops.items() if s.state == ASKED and s.path and b not in blocked})
+    still = sorted(b for b, s in cur.items() if s == STILL and prev.get(b) != STILL)
     ended = claude_run.ended_transitions(prev, cur)
     try:
         # 전이가 없으면 조회 자체를 건너뛴다 — 대부분의 tick 은 아무 일도
         # 없는데 그때마다 DB 를 두 번 여는 것은 5분마다 내는 공짜 아닌 비용이다.
-        for t in (notify_fn(blocked) if blocked else ()):
+        for t in (notify_fn(blocked + anew) if blocked or anew else ()):
+            st = stops.get(t["bg_id"]) or Stop(ASKED, UNREAD_GIST)
             sent, why = emit_detail(
                 kind="blocked", prio=4,
                 title=f"⏸ 세션 막힘: #{t['issue_id']} {t['title']}",
-                body=f"{t['bg_id']} 입력 대기",
-                url=f"{config.OPS_SVC_BASE}/issues/{t['issue_id']}",
+                body=st.gist,
+                url=config.OPS_SVC_BASE + (st.path or f"/issues/{t['issue_id']}"),
                 issue_id=t["issue_id"], tags=["pause_button"],
-                about="", gist="세션이 사람 입력을 기다린다",       # 이슈 제목은 꼴 손질이 짓는다
-                dedup=f"blocked:{t['bg_id']}")
+                about="", gist=st.gist,       # 이슈 제목은 꼴 손질이 짓는다
+                burst=not st.path.endswith("/talk"),  # 글 물음은 이 알림이 전부다 — 방금 온 같은 이슈 알림에 묻히면 안 된다
+                dedup=st.dedup(t["bg_id"]))
             if not sent and not why:
                 print(f"[watch] blocked 알림 발행 실패: {t['bg_id']}",
                       file=sys.stderr)
+        for t in (notify_fn(still) if still else ()):
+            gist = "묻지 않고 멈췄다" + (f" — {stops[t['bg_id']].gist}" if stops[t["bg_id"]].gist else "")
+            sent, why = emit_detail(
+                kind="blocked", prio=3, lane="result",
+                title=f"⏸ 세션 멈춤: #{t['issue_id']} {t['title']}",
+                body=gist, url=f"{config.OPS_SVC_BASE}/issues/{t['issue_id']}/talk",
+                issue_id=t["issue_id"], tags=["pause_button"],
+                about="", gist=gist, dedup=f"still:{t['bg_id']}")
+            if not sent and not why:
+                print(f"[watch] 멈춤 알림 발행 실패: {t['bg_id']}", file=sys.stderr)
         for t in (notify_fn(ended) if ended else ()):
             # 이슈를 닫으며 끝난 세션은 완주 알림이 이미 갔다 — 겹쳐 내지 않되
             # **원장엔 사유를 남긴다**(독립 리뷰 I3). 그냥 continue 하면
@@ -350,9 +443,12 @@ def _stuck_repairs(conn, live, here):
     세션은 `q<bg>`. 한 세션이 여러 이슈의 수리 세션이면 앞 이슈 하나만 든다(권한 요청은 하나다).
 
     글로 물은 배치 세션은 이슈에 안 묶여 「세션 막힘」도 결정 알림도 못 받는다. 질문 카드(`soft` 가 아닌 물음)는 승인 화면 알림이
-    맡고, 머지를 올려 두고 기다리는 세션과 열린 결정으로 이미 물은 세션은 뺀다."""
+    맡고, 머지를 올려 두고 기다리는 세션과 열린 결정으로 이미 물은 세션은 뺀다. 마지막 글에 물음이 없으면(이슈 #20698) 소리 없는 「결과」
+    갈래다 — 이슈에 안 묶여 다른 그물이 없으니 빼지는 않는다."""
     import autorepair
     import batch
+    import stuck
+    import transcript
     out, held = {}, set()
     asks = tracker.open_decision_counts(conn)
     for line in autorepair.lines(conn, live=live, now=here):
@@ -372,9 +468,11 @@ def _stuck_repairs(conn, live, here):
             continue
         name = (batch.job_by_key(conn, job) or {}).get("name") or job
         if asked:
+            want = stuck.of_path(transcript.path_for(sess["sid"])).want
+            why = want or ("묻지 않고 멈췄다" if want == "" else "세션이 묻고 답을 기다린다")
             out[f"q{sess['bg']}"] = {
-                "state": "ask", "sess": sess, "iid": None, "path": autorepair.job_href(conn, job), "why": "세션이 묻고 답을 기다린다",
-                "title": f"⏸ 배치 세션 답 기다림: {name}", "about": f"배치 세션: {name}", "gist": "세션이 묻고 답을 기다린다"}
+                "state": "ask", "lane": "result" if want == "" else "ask", "sess": sess, "iid": None, "path": autorepair.job_href(conn, job),
+                "why": why, "title": f"⏸ 배치 세션 {'멈춤' if want == '' else '답 기다림'}: {name}", "about": f"배치 세션: {name}", "gist": why}
             continue
         out[f"s{sess['bg']}"] = {
             "state": "perm", "sess": sess, "iid": None, "path": autorepair.job_href(conn, job), "why": "권한 요청",
@@ -457,7 +555,7 @@ def check_repairs(conn, now=None):
             continue
         sent, why = notify.emit_detail(
             "blocked", ev["title"], body=ev["why"], url=url, prio=REPAIR_PRIO, issue_id=ev["iid"], tags=["pause_button"],
-            lane="ask" if ev["state"] == "ask" else "alert", about=ev["about"], gist=ev["gist"], dedup=seen[key], burst=False, now=at, conn=conn)
+            lane=ev.get("lane", "alert"), about=ev["about"], gist=ev["gist"], dedup=seen[key], burst=False, now=at, conn=conn)
         out.append(f"{ev['title']} — {ev['why']}: {'보냄' if sent else why or '발송 실패'}")
     return out
 
@@ -601,6 +699,26 @@ def tell_promoted():
         conn.close()
 
 
+def voice_prune(now):
+    """음성 메시지 소리 정리(`voicefile.prune`, 이슈 #20346) — 하루 한 번. 실패가 감시기를 죽이면 안 되고, 실패한 날은 마지막 돈
+    때를 안 적어 다음 회차가 다시 한다."""
+    try:
+        import voicefile
+        last = state.load(config.VOICE_PRUNE_STATE_PATH).get("at")
+        if isinstance(last, (int, float)) and 0 <= now - last < 86400:
+            return
+        conn = tracker.connect()
+        try:
+            n = voicefile.prune(conn, now)
+        finally:
+            conn.close()
+        state.save(config.VOICE_PRUNE_STATE_PATH, {"at": now})
+        if n:
+            print(f"[watch] 음성 메시지 소리 {n}개 지움", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 음성 메시지 소리 정리 실패: {type(e).__name__}: {e}", file=sys.stderr)
+
+
 def main(now=None):
     """감시 timer 의 진입점. 로그 머리 `[watch]` 는 유닛 이름(`watchdog.service`)과 journal 습관을 따른다."""
     now = int(time.time()) if now is None else now
@@ -618,7 +736,7 @@ def main(now=None):
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 자체 점검 실패: {type(e).__name__}: {e}", file=sys.stderr)
     import dispatch
-    check_agents(dispatch.agents, config.AGENTS_STATE_PATH, _notify_targets, machine_fn=_machine_waits)
+    check_agents(dispatch.agents, config.AGENTS_STATE_PATH, _notify_targets, stop_fn=_stops)
     # 막힌 자동 수리와 배치 세션(이슈 #20277) — 거두기 앞이라야 이번 회차에 풀린 막힘의 알림이 같은 회차에 내려간다.
     try:
         conn = tracker.connect()
@@ -755,7 +873,12 @@ def main(now=None):
         updateinfo.tick_check(now)
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 새 버전 확인 실패: {e}", file=sys.stderr)
+    voice_prune(now)
 
 
 if __name__ == "__main__":
+    import owner
+    import pclink
+    owner.require("5분 점검")
+    pclink.ensure()     # DB 를 열기 앞이어야 한다 — 켜졌으면 이 프로그램도 문으로 연다(이슈 #20676)
     main()

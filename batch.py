@@ -6873,13 +6873,33 @@ def _last_html(job, runs):
     return f"{last} · {_real_after_skip(job, runs)}" if word == SKIP_LABEL else last
 
 
-def _tail_html(job, scheds, runs, now, st):
+COPY_RUNS_NOTE = "10분 차례는 탈이 나거나 다시 나았을 때만 여기에 적는다 — 마지막 사본의 때는 위 「사본」 줄이다"
+
+
+def copy_facts(conn, now):
+    """「사본 보내기」 타일이 하는 말(이슈 #20676) — `{"tail": 꼬리 토막, "row": 펼친 칸 「사본」 줄}`(HTML).
+
+    10분 차례는 좋고 나쁨이 바뀔 때만 `batch_run` 을 남긴다. 지난 실행 행으로는 잘 도는 사본이 「실행 기록 없음」이 되므로 사본 상태
+    파일(`copystate.status`)을 읽는다. 늦었거나 진 것은 경고 색이다."""
+    pc = defaults.get(conn, "copy.pc")
+    if not pc:
+        return {"tail": "보낼 PC 없음(설정 「없음」)", "row": "설정 「사본을 둘 PC」가 「없음」이라 보내지 않는다"}
+    import pc_view                                          # 함수 안 — 화면 모듈을 엔진이 싣지 않는다
+    registered, at = defaults.copy_pc_names(conn), _parse_now(now).timestamp()
+
+    def say(brief):
+        bad, text = pc_view.copy_words(pc, registered, at, when=_mdhm, brief=brief)
+        return f'<span class="bt-warn">{text}</span>' if bad else text
+    return {"tail": say(True), "row": say(False)}
+
+
+def _tail_html(job, scheds, runs, now, st, copy=None):
     """타일 꼬리(판단 5, 두 줄까지 접힌다 — 실행 단계 결정 (a)) — 탈이 있으면 첫 낱말이 상태, 뒤는 그 상태를 믿게 하는 시각들이다.
 
     켜진 타일은 낱말 없이 지난 실행부터다(이슈 #20223 r3 판단 92) — 켜짐은 회색 `schedule` 아이콘과 「다음 …」이 말한다. 스위치를
-    눌러 끄면 다시 읽기 전에 「꺼짐 · 」이 앞에 선다(`_two`)."""
+    눌러 끄면 다시 읽기 전에 「꺼짐 · 」이 앞에 선다(`_two`). `copy`(`copy_facts`)를 주면 지난 실행 자리에 마지막 사본을 적는다."""
     kind, word = st["kind"], _KIND.get(st["kind"], ("", ""))[1]
-    last = _last_html(job, runs)
+    last = copy["tail"] if copy else _last_html(job, runs)
     # 까닭(`why`)은 상태 바로 뒤에 — 꼬리는 두 줄에서 말줄임이라 끝에 두면 잘려 안 보인다
     if kind == "on":
         head = f'<span class="bt-st">{_two("", "꺼짐 · ")}</span>' + (_two(f'{ui.esc(st["why"])} · ') if st["why"] else "")
@@ -6892,9 +6912,9 @@ def _tail_html(job, scheds, runs, now, st):
         bits.append(f'마지막 실패 {_mdhm(st["bad"]["at"])}')
         if st["good"]:
             bits.append(f'그 뒤 성공 {_mdhm(st["good"]["at"])}')
-        return " · ".join(bits)
+        return " · ".join(bits + ([copy["tail"]] if copy else []))
     if kind == "off":
-        run = f'마지막 실행 {_mdhm(runs[0]["at"])} {_run_word(job, runs[0])}' if runs else last
+        run = f'마지막 실행 {_mdhm(runs[0]["at"])} {_run_word(job, runs[0])}' if runs and not copy else last
         return " · ".join(bits + [f'{_mdhm(job.get("updated"))} 에 바뀜', run])
     if st["why"]:                                   # 놓침
         bits[0] += _two(f' · {ui.esc(st["why"])}')
@@ -6919,14 +6939,16 @@ def _fail_row(bad, refs):
     return ("마지막 실패", f'{_mdhm(bad["at"])}<span class="bt-d">{_detail_html(bad.get("detail"), refs)}</span>')
 
 
-def _values_html(job, scheds, now, st, refs):
-    """펼친 칸의 값 줄 — 스케줄, 다음, (놓침이면) 놓친 예정, (실패가 있으면) 마지막 실패의 글 전부."""
+def _values_html(job, scheds, now, st, refs, copy=None):
+    """펼친 칸의 값 줄 — 스케줄, 다음, (사본 잡이면) 사본, (놓침이면) 놓친 예정, (실패가 있으면) 마지막 실패의 글 전부."""
     sched = _hook_word(job) or _sched_summary(scheds)
     # 세션 잡은 무엇으로 뜨는지도 여기서 말한다 — 사람이 안 보는 시각에 뜨는 세션이라 편집을 펴야만 보이면 되짚게 된다.
     opts = job_opts_words(job) if is_session_job(job) else ""
     nxt = ui.esc(_block_text(st)) or _next_word(job, scheds, now)
     rows = [("스케줄", ui.esc(" · ".join(x for x in (sched, opts) if x))),
             ("다음", _two(nxt, "꺼져 있어 돌지 않는다") if nxt else NOT_AUTO)]
+    if copy:
+        rows.append(("사본", copy["row"]))
     if st["slot"]:
         rows.append(_miss_row(st))
     if st["bad"]:
@@ -6985,7 +7007,7 @@ def _strip_html(cls, live):
     return f'<div class="{cls}">{live}</div>' if live else ""
 
 
-def _job_card(token, job, scheds, runs, now, refs=None, first=False, state=None, live=""):
+def _job_card(token, job, scheds, runs, now, refs=None, first=False, state=None, live="", copy=None):
     """잡 타일 하나(#1078 → 이슈 #2310 판단 5). 접힌 타일은 상태 아이콘·이름·꼬리 한 줄뿐이고 통째로 누르는 자리 하나다 — 단추·폼·
     링크는 모두 펼친 칸(`.bt-x`)에 있다. 펼치면 타일이 격자 한 줄을 다 쓴다(`web/batch.css`).
 
@@ -7022,14 +7044,16 @@ def _job_card(token, job, scheds, runs, now, refs=None, first=False, state=None,
               f'{" 와 <b>어떤 모델·effort 로 뜨는가</b>다" if ses else "다"}.</p>'
               f'<div class="btns end">{delete_btn}</div></div></details>')
     hist = ('<ul class="bt-runs">' + "".join(_run_li(job, r, refs) for r in runs[:RUNS_SHOWN]) + "</ul>" if runs
-            else '<p class="bt-none">아직 실행 기록이 없다</p>')
+            else "" if copy else '<p class="bt-none">아직 실행 기록이 없다</p>')
+    if copy:
+        hist += f'<p class="bt-none">{COPY_RUNS_NOTE}</p>'
     return (
         f'<article class="card bt st-{st["kind"]}{off}" '
         f'tabindex="{0 if first else -1}" data-key="job-{jid}" data-job="{jid}" data-title="{name}">'
         f'<details name="bt" data-nav-space><summary data-nav-main><span class="bt-ic">{ic_html}</span>'
         f'<span class="bt-txt"><span class="bt-name" data-wd-name title="{name}">{name}</span>'
-        f'<span class="bt-tail">{_tail_html(job, scheds, runs, now, st)}</span></span></summary>'
-        f'<div class="bt-x{off}" data-job="{jid}">{_strip_html("bt-live", live)}{_values_html(job, scheds, now, st, refs)}'
+        f'<span class="bt-tail">{_tail_html(job, scheds, runs, now, st, copy)}</span></span></summary>'
+        f'<div class="bt-x{off}" data-job="{jid}">{_strip_html("bt-live", live)}{_values_html(job, scheds, now, st, refs, copy)}'
         f'<div class="bt-acts">{switch}<div class="bt-btns">{run_btn}{edit}</div></div>'
         f'<section class="bt-hist"><h3>지난 실행</h3>{hist}</section></div></details>{_strip_html("bt-live", live)}</article>')
 
@@ -7349,9 +7373,10 @@ def _tile_order(items, now):
     return trouble, ons, [x for x in offs if upd(x) >= since], [x for x in offs if upd(x) < since]
 
 
-def _tile_maker(token, now, refs, tm_at=None, live=None):
+def _tile_maker(token, now, refs, tm_at=None, live=None, copy=None):
     """잡 행(또는 타이머 칸 사전) → 타일 HTML. 처음 부른 타일 하나만 `tabindex=0` — 판들을 문서 차례로 그리므로 화면의 첫 타일이다.
-    `tm_at` 은 타이머 캐시를 읽은 때(펼친 칸 「읽은 때」)다. `live` 는 잡마다의 띠(`live_strips`)다."""
+    `tm_at` 은 타이머 캐시를 읽은 때(펼친 칸 「읽은 때」)다. `live` 는 잡마다의 띠(`live_strips`)다. `copy` 는 「사본 보내기」 타일의
+    말(`copy_facts`)이다."""
     drawn, live = [], live or {}
 
     def tile(x):
@@ -7360,7 +7385,8 @@ def _tile_maker(token, now, refs, tm_at=None, live=None):
             return _tm_card(token, x, tm_at, first=len(drawn) == 1)
         job, scheds, runs, st = x[:4]
         drawn.append(job["id"])
-        return _job_card(token, job, scheds, runs, now, refs=refs, first=len(drawn) == 1, state=st, live=live.get(job["key"], ""))
+        return _job_card(token, job, scheds, runs, now, refs=refs, first=len(drawn) == 1, state=st, live=live.get(job["key"], ""),
+                         copy=copy if job.get("catalog_key") == "console-copy" else None)
 
     def claim(key):                                 # 다른 타일(팀 작업, 판 3)도 같은 「화면의 첫 타일」 셈에 든다
         drawn.append(key)
@@ -8083,7 +8109,7 @@ def _tabs_html(rows, sel):
     return f'<div class="bt-tabs" role="tablist" aria-label="자리" data-bt-tabs>{"".join(out)}</div>'
 
 
-def _places_html(token, tiles, cards, now, refs, pairs, frags, unjudged=frozenset(), tm=None, tj=None, live=None):
+def _places_html(token, tiles, cards, now, refs, pairs, frags, unjudged=frozenset(), tm=None, tj=None, live=None, copy=None):
     """자리 판 모두 — `(탭 줄, 판들, 바닥으로 갈 조각 글, 탈 난 자리 [(주소 키, 이름, 수)], 옛 행 잡 번호 집합)`.
 
     자리 차례는 자기 저장소(관제소) → 나머지 등록 저장소(등록 차례) → 저장소 밖 → 옛 행(r2 판단 7)이고 탭 차례와 같다. 탭 이름과
@@ -8113,7 +8139,7 @@ def _places_html(token, tiles, cards, now, refs, pairs, frags, unjudged=frozense
     for e in tm_unread:
         k = _tm_place(e, self_key, reg)
         uby[k] = uby.get(k, 0) + 1
-    tile, drawn, used = _tile_maker(token, now, refs, tm_meta.get("at"), live), [], set()
+    tile, drawn, used = _tile_maker(token, now, refs, tm_meta.get("at"), live, copy), [], set()
     for k in order:
         items, card = by.get(k, []), cards.get(k, []) if k in reg else []
         tms, unread = (tby.get(k, []), uby.get(k, 0)) if k != PLACE_STALE else ([], 0)
@@ -8216,7 +8242,8 @@ def render_page(token, now=None, saved=None, raced=None, gated=None, q="", timer
             pairs = repos.pairs(conn)
             tj = team_jobs_view(conn)
             tabs, panels, rest, where, stale = _places_html(token, [x for x in loaded if x[0]["id"] not in hide], cards, now, refs,
-                                                            pairs, _place_frags(), unjudged, tm, tj, live_strips(conn, now))
+                                                            pairs, _place_frags(), unjudged, tm, tj, live_strips(conn, now),
+                                                            copy_facts(conn, now))
             # 건강 줄·부제의 탈 수는 옛 행을 빼고 센다 — 옛 행 판에는 탈 표지가 없어(판단 85) 자리 합 = 부제(판단 87)가 서야 한다
             # 타이머도 센다(T16) — 판 머리 수의 합이 건강 줄·부제와 같아야 한다
             tn = _tm_tally(tm[0])
@@ -8664,6 +8691,10 @@ if __name__ == "__main__":
     # "정말 뜨나"를 확인하는 길이고, 진입점의 exit 코드를 재는 그물도 이걸
     # 쓴다(import 로는 이 블록이 안 돈다).
     os.environ.setdefault("PYTHONUNBUFFERED", "1")
+    import owner
+    import pclink
+    owner.require("배치")
+    pclink.ensure()     # DB 를 열기 앞이어야 한다 — 켜졌으면 이 프로그램도 문으로 연다(이슈 #20676)
     if len(sys.argv) > 1 and sys.argv[1] == "--repo-job":
         # 저장소 `command` 작업의 분리 유닛(이슈 #1155, `_spawn_repo_job`) — tick 의 편승 단계는 안 돈다.
         import argparse

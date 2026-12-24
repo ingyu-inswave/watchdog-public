@@ -190,6 +190,10 @@ ASK = {
     "tmpsweep.pressure_days": {
         "*": "차면 {v} 지난 파일도 지운다. 못 되살린다.",
     },
+    "talk.voice_keep": {
+        "0": "팀원의 녹음 소리를 받아쓰면 바로 지운다.",
+        "*": "팀원의 녹음 소리를 {v} 뒤 지운다. 못 되살린다.",
+    },
     "mark.to": {
         "keeper": "팀원의 마크와 그림을 팀 모두가 본다.",
         "inbox": "담당자가 팀원의 마크를 못 받는다.",
@@ -209,7 +213,7 @@ ASK = {
     },
 }
 
-# 확인 없이 거는 핵심 칸 — 화면 모양·개인 취향이라 팀 전체의 일이 아니다. `desk.code_open`·`desk.link_open`·`nav.retap`·`nav.find` 도 화면 모양이다.
+# 확인 없이 거는 핵심 칸 — 화면 모양·개인 취향이라 팀 전체의 일이 아니다. `desk.code_open`·`desk.link_open`·`nav.retap`·`nav.find`·`fab.*` 도 화면 모양이다.
 PLAIN = frozenset((
     "ask.draft_effort",
     "ask.draft_model",
@@ -227,6 +231,9 @@ PLAIN = frozenset((
     "desk.popout_btn",
     "desk.popout_size",
     "desk.window",
+    "fab.breath",
+    "fab.load",
+    "fab.users",
     "here.chip",
     "here.effort",
     "here.keep",
@@ -247,6 +254,7 @@ PLAIN = frozenset((
     "issues.order_human",
     "issues.order_stall",
     "issues.order_urgent",
+    "issues.pulse_quiet_min",
     "issues.row_title_lines",
     "launch.ctx_max",
     "launch.effort",
@@ -260,6 +268,10 @@ PLAIN = frozenset((
     "launch.spawn_ctx_max",
     "launch.spawn_effort",
     "launch.spawn_model",
+    "line.after_merge",
+    "line.hot_wait",
+    "line.on",
+    "line.skip",
     "mark.portal",
     "mark.quiet",
     "mine.proj_order",
@@ -321,6 +333,7 @@ PLAIN = frozenset((
     "subagent.read_rule",
     "subagent.ux_round",
     "talk.width",
+    "test.session_full",
     "tool.notify",
     "triage.effort",
     "triage.model",

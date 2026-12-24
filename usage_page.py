@@ -23,6 +23,7 @@ import defaults
 import desk
 import pace
 import plainchat
+import plugin_registry
 import repos
 import scope
 import stages
@@ -353,6 +354,16 @@ def _read(q, default):
     return out
 
 
+def _label(days):
+    return "전체" if days == ALL else f"최근 {days}일"
+
+
+def real_line(since, until, iid, label):
+    """API 모델로 실제로 나간 돈 한 줄(이슈 #20686) — 환산 금액과 더하지 않고 따로 적는다. 글은 플러그인의
+    조각이고, 부른 기록이 없거나 플러그인이 없으면 빈 글이라 화면이 그대로다."""
+    return plugin_registry.render_fragments("usage.real", since=since, until=until, iid=iid, label=label)
+
+
 class Page:
     """요청 하나 — 주소 값 `q` 와 연 책 `book` 을 쥐고 조각을 그린다."""
 
@@ -367,7 +378,7 @@ class Page:
         self.since, self.until, self.p_since, self.p_until = uw.window(self.now, None if whole else self.days)
         # 이슈 상세의 「전체」는 그 이슈의 세션만 읽는다 — 처음부터의 모든 세션은 무겁고 쓸 데도 없다
         self.win = book.win(self.since, self.until, self.iid if whole else None)
-        self.label = "전체" if whole else f"최근 {self.days}일"
+        self.label = _label(self.days)
         self.before = f"앞 {self.days}일"
         self._split = None
         self._prev = None
@@ -629,7 +640,10 @@ class Page:
                     f'전체의 {p0(pct(first.total.usd, w.usd))}다.</p>')
         return (f'<section class="card us-card us-lead" aria-labelledby="us-sh"><h2 id="us-sh">{self.label}에 쓴 양</h2>'
                 f'<p class="us-big">환산 {money(w.sum)}</p>{lead}{self.compare()}{self.lost(w.missing)}{self.tokens(w.cells)}'
-                '<p class="us-fine">구독이라 실제 청구액이 아니다. 토큰을 공식 API 단가로 바꾼 값이다.</p></section>')
+                f'<p class="us-fine">구독이라 실제 청구액이 아니다. 토큰을 공식 API 단가로 바꾼 값이다.</p>{self.real()}</section>')
+
+    def real(self):
+        return real_line(self.since, self.until, self.iid, self.label)
 
     def cells_of(self, iid):
         if self._split is None:
@@ -958,17 +972,19 @@ class Page:
                 rounds = f"{full.rounds}회차에 " if full.rounds else ""
                 tail = f'<p>처음부터 합치면 {rounds}<b>{money(full.total, usd2)}</b>{"다" if full.total.usd else ""}. {self._all_link()}</p>'
         if not x:
-            said = f"{self.label}에는 이 이슈에 쓴 것이 없다." if full else "이 이슈는 센 회차가 없다."
-            return f'<section class="card us-card">{head}<p>{said}</p>{tail}<p class="us-acts">{act}</p></section>'
+            real = self.real()                      # 실제 금액이 서면 「쓴 것이 없다」가 그 줄과 어긋난다 — Claude 의 몫이라고 말한다
+            said = (f"{self.label}에는 이 이슈에{'서 Claude로' if real else ''} 쓴 것이 없다." if full else
+                    "이 이슈에서 Claude로 돈 회차는 없다." if real else "이 이슈는 센 회차가 없다.")
+            return f'<section class="card us-card">{head}<p>{said}</p>{tail}{real}<p class="us-acts">{act}</p></section>'
         lost = self.lost([m for m in w.missing if m.iid == iid])
         cells = self.cells_of(iid)
         if not cells:
             return (f'<section class="card us-card">{head}<p>이 기간에 돈 회차 {x.total.missing:,}개를 하나도 못 세어 얼마를 썼는지 모른다.</p>{lost}{tail}'
-                    f'<p class="us-acts">{act}</p></section>')
+                    f'{self.real()}<p class="us-acts">{act}</p></section>')
         normal = (w if self.days != ALL else self.book.win(*uw.window(self.now, 30)[:2])).normal()
         done = state == "done"
         verdict, facts = self._why(x, cells, normal, done)
-        why = f'<section class="card us-card">{head}{self._equation(x, normal)}{verdict}{lost}{tail}{facts}<p class="us-acts">{act}</p></section>'
+        why = f'<section class="card us-card">{head}{self._equation(x, normal)}{verdict}{lost}{tail}{facts}{self.real()}<p class="us-acts">{act}</p></section>'
         return f'<div class="us-dg"><div>{why}{self._spent_on(cells)}</div><div>{self._rounds()}</div></div>'
 
     def _all_link(self):
@@ -1223,8 +1239,9 @@ class Page:
         wide, narrow = self.limit() if tab == "" else ("", "")
         if not w.cells:
             more = button(url(tab=tab, by=self.q["by"], days=self._days(30)), "30일로 보기", True) if self.days != 30 else ""
-            body = empty(f"{self.label}에는 {'센 것이' if w.missing else '쓴 것이'} 없다",
-                         self.lost(w.missing) or '<p class="us-m">이 PC에서 돈 Claude 세션이 없다.</p>', more)
+            above = self.real() if tab == "" else ""          # 합계 카드가 없으니 실제 금액 줄은 빈 화면 글 앞에 선다
+            body = above + empty(f"{self.label}에는 {'센 것이' if w.missing else '쓴 것이'} 없다",
+                                 self.lost(w.missing) or '<p class="us-m">이 PC에서 돈 Claude 세션이 없다.</p>', more)
         elif tab == "cut":
             return out + self.cut()
         elif tab == "split":
@@ -1531,6 +1548,26 @@ def _never():
                  "「토큰 사용량 모으기」를 지금 실행한다.</p>", button(ui.addr("/batch"), "배치 화면 열기", True))
 
 
+def _never_real(q):
+    """셈 책이 없는 관제소에도 실제 금액 줄은 선다(API 만 쓰면 `_never` 만 보인다). 기간은 `Page` 와 같게 짓는다.
+    이슈 DB 를 못 열면 빈 글."""
+    if not plugin_registry.FRAGMENTS.get("usage.real"):
+        return ""
+    try:
+        conn = tracker.connect()
+        try:
+            default = int(defaults.get(conn, "usage.period", auth.acting_user()))
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return ""
+    q = _read(q, default)
+    if q["tab"] and not q["issue"]:
+        return ""
+    since, until = uw.window(uw._now(), None if q["days"] == ALL else q["days"])[:2]
+    return real_line(since, until, q["issue"], _label(q["days"]))
+
+
 def _broken(error):
     return empty("모아 둔 자료를 못 열었다", f'<p class="us-m">사용량이나 이슈 자료를 읽다가 오류가 났다({esc(error)}). 다시 세도 같으면 조수에게 맡긴다.</p>',
                  button(ui.addr("/batch"), "배치 화면 열기", True))
@@ -1542,13 +1579,14 @@ def _body(q, token=""):
     try:
         book = uw.open_book()
         if book is None:
-            return title, _never_band(token) + _never(), back
+            return title, _never_band(token) + _never_real(q) + _never(), back
         with book:
             page = Page(book, q, token)
             if page.iid:
                 title, back = DETAIL_TITLE, page.parent()
             if not page.scan["at"]:
-                return title, _never_band(token) + _never(), back
+                real = page.real() if page.iid or not page.q["tab"] else ""
+                return title, _never_band(token) + real + _never(), back
             return title, page.render(), back
     except sqlite3.Error as e:
         return title, _broken(e), back

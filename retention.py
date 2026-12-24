@@ -91,7 +91,7 @@ LOG_MAX_BYTES = 1_000_000
 
 # 핵심 자리 키 — 플러그인은 이 키를 못 쓴다(`plugin_registry._retention_check`). 머지 큐 스윕은 저장소마다 한 줄이라
 # 접두로 막는다.
-CORE_KEYS = frozenset({"retention-record", "state-backup", "worktree-archive", "tmp", "here-ask"})
+CORE_KEYS = frozenset({"retention-record", "state-backup", "worktree-archive", "tmp", "here-ask", "voice"})
 CORE_KEY_PREFIXES = ("merge-leftover-",)
 
 # 판정 상태 → (알약 종류, 사람 말).
@@ -283,6 +283,7 @@ def core_places():
     import merge_worker
     import state_backup
     import tmpsweep
+    import voicefile
     import worktree_archive
     out = [make_place("retention-record", {
         "label": "보관 대장 측정 기록", "path": config.RETENTION_DIR, "owner": "관제소 보관 대장",
@@ -327,6 +328,15 @@ def core_places():
         "note": "지우는 나이는 설정 「여기서 묻기 — 물은 것 두는 날」이 정한다",
         "clean_why": {"short": "새로 물을 때 지움",
                       "long": "하루 한 번, 새로 물을 때 두는 날이 지난 물음과 그 기록 파일을 지운다"}},
+        source="core"))
+    # 나이 상한은 실행기의 상한에 하루를 얹는다 — 하루 한 번 도는 정리라 상한을 갓 넘긴 파일이 다음 회차까지 남는다
+    out.append(make_place("voice", {
+        "label": "음성 메시지 소리", "path": voicefile.root(), "owner": "voicefile",
+        "max_age_days": voicefile.HARD_DAYS + 1, "disposal": "비우기", "runner": "unit:" + config.unit_name("watchdog.service"),
+        "consts": [("voicefile.HARD_DAYS", voicefile.HARD_DAYS)],
+        "note": "지우는 나이는 설정 「음성 메시지 소리 두는 날」이 정한다 — 못 받아쓴 소리도 7일을 안 넘긴다",
+        "clean_why": {"short": "하루 한 번 지움",
+                      "long": "5분 감시 회차가 하루 한 번 기한이 지난 소리를 지운다"}},
         source="core"))
     for rkey, spec in list(config.MERGE_REPOS.items()):
         root = (spec or {}).get("path")

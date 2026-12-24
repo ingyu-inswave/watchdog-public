@@ -104,7 +104,8 @@ def test_flow_screen_refreshes_in_place_through_the_hook():
     # 건너뛰고 받아야 한다(이슈 #20179 판 4 작업 7 리뷰 고침, bc8ba89d). 미룸은 'later' 로 돌려준다
     # 그 받기는 거르기 칸이 든 앞 범위의 목록도 버린다(이슈 #20685)
     hook = src.split("(window.wdFresh=window.wdFresh||{}).refresh=function(w,forced){", 1)[1].split("};", 1)[0]
-    assert "if(w==='scope'&&window._wfindDrop)window._wfindDrop();" in hook and hook.rstrip().endswith("returnrefreshList(!!forced);")
+    # 밀려온 변경(까닭 w 가 있고 forced 가 아니다)의 받기는 먼저 떠난 받기를 밀어내지 않는다(이슈 #20706)
+    assert "if(w==='scope'&&window._wfindDrop)window._wfindDrop();" in hook and "returnrefreshList(!!forced,false,null,null,!!w&&!forced);" in hook
 
 
 def test_composer_tab_radios_are_ignored_but_their_text_is_not(seeded):

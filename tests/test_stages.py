@@ -112,3 +112,39 @@ def test_asks_is_a_menu_root_and_its_draft_is_one_below():
     assert stages.chain("/asks/draft/41", rows) == ("/asks", "/asks/draft/41")
     table = stages.table(rows, ["/issues"])
     assert table["roots"]["/asks"] == "menu"                         # 하단 탭 뿌리가 아니라 메뉴 칸이다
+
+
+# ── 원본 응답(이슈 #20682) — 단계는 있지만 화면이 아니라 앱 안 단계로 못 연다 ─────────────
+
+def _raw(path):
+    import re
+    return any(re.search(rx, path) for rx in stages.table(MENU, ["/issues"])["raw"])
+
+
+def test_raw_covers_every_byte_route_of_the_server():
+    """서버가 화면이 아니라 바이트를 내는 갈래의 주소는 모두 `raw` 다. 주소는 그 갈래의 해석기가 받는 꼴인지 먼저 잰다."""
+    import codeview
+    import console
+    import docs_page
+    import livediff
+    import merge_queue
+    assert console.file_view_ids("/issues/12/file/9") == (12, 9)
+    assert console.file_img_ids("/issues/12/file/9/img") == (12, 9)
+    assert console.file_media_ids("/issues/12/file/9/media") == (12, 9)
+    assert console.parse_file_path("/issues/12/file/9/small") == (12, 9, "small")
+    assert console.project_file_view_ids("/projects/edge/file/3") == ("edge", 3)
+    assert merge_queue.parse_merge_path("/merge/40/log") == (40, "log")
+    assert {"raw", "preview"} <= set(codeview.ACTIONS) and "raw" in livediff.ACTIONS
+    assert not {".png", ".css"} & set(docs_page._CONSOLE_EXT)
+    for path in ("/issues/12/file/9", "/issues/12/file/9/img", "/issues/12/file/9/media", "/issues/12/file/9/small", "/issues/12/talk/img",
+                 "/projects/edge/file/3", "/merge/40/log", codeview.url("edge", "main", "raw", "a/b.png"),
+                 codeview.url("edge", "main", "preview", "a/b.html"), livediff.url("wt1", "raw", "a/b.png").split("?")[0],
+                 "/meetings/7/clip/a.wav", "/docs/console/guide-img/x.png", "/docs/edge/a.css"):
+        assert _raw(path), path
+
+
+def test_raw_leaves_screens_alone():
+    """화면은 `raw` 가 아니다 — 단계 지도 표의 화면 줄 전부(첨부 원본 줄만 뺀다)와 메뉴, 파일 이름이 비슷한 코드 화면."""
+    screens = [p for p, _l, _p, kind in TABLE if kind != "file"] + [r[0] for r in MENU]
+    for path in screens + ["/code/edge/main/blob/raw/a.png", "/code/edge/main/tree/preview", "/docs/console/a.html", "/docs/edge/v1.2/", "/meetings/7"]:
+        assert not _raw(path), path

@@ -1169,6 +1169,8 @@ CLAUDE_BIN = os.environ.get("WATCHDOG_CLAUDE_BIN") or _site("claude.bin", "~/.lo
 # {bg_id: state} 스냅샷을 저장하는 자리. state.json·snapshot.json 과 같은
 # ~/.watchdog/ 아래 — 감시기가 쓰는 모든 로컬 파일의 공통 위치.
 AGENTS_STATE_PATH = wdhome.path("agents-state.json")
+# 음성 메시지 소리 정리(`tick.voice_prune`, 이슈 #20346)를 마지막으로 돈 때 — 하루 한 번만 돈다.
+VOICE_PRUNE_STATE_PATH = wdhome.path("voice-prune-state.json")
 
 # 대시보드 장비 행 이름(이슈 #2386) — site `[dashboard.machines]` 의 `local`·`remote`·`laptop`. 키가 없으면 `dash_model` 의
 # 중립 기본값(「이 머신」·「원격 게이트」·「노트북」)이 선다. 원격 게이트는 기록에 어느 장비인지 남지 않아 이름도 하나다.

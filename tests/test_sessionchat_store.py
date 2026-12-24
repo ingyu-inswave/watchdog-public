@@ -28,7 +28,8 @@ def test_gchat_table_keeps_its_own_columns(conn):
     assert {"space", "msg", "sender"} <= gchat
     mine = {r[1] for r in conn.execute("PRAGMA table_info(issue_session_chat)")}
     assert mine == {"id", "issue_id", "sid", "mid", "mode", "text", "fids", "created",
-                    "state", "reason", "resend_of", "updated", "child_id", "once", "due", "via"}
+                    "state", "reason", "resend_of", "updated", "child_id", "once", "due", "via",
+                    "voice_dur", "stt_then", "stt_ratio"}
 
 
 def test_issue_delete_keeps_session_chat_rows(conn):
@@ -72,6 +73,8 @@ def test_session_chat_resent_counts_only_later_copies_that_went(conn):
 def test_old_db_gets_due_and_via_at_the_end():
     """옛 DB 도 connect 한 번으로 두 칸이 끝에 붙는다(이슈 #20289) — CREATE TABLE 과 `_MIGRATE_COLS` 차례가 같다."""
     c = tracker.connect()
+    for col in ("stt_ratio", "stt_then", "voice_dur"):          # 뒤에 선 음성 칸(이슈 #20346)도 없던 DB 다
+        c.execute(f"ALTER TABLE issue_session_chat DROP COLUMN {col}")
     c.execute("ALTER TABLE issue_session_chat DROP COLUMN via")
     c.execute("ALTER TABLE issue_session_chat DROP COLUMN due")
     c.commit()
@@ -81,7 +84,7 @@ def test_old_db_gets_due_and_via_at_the_end():
         cols = [r["name"] for r in c.execute("PRAGMA table_info(issue_session_chat)")]
     finally:
         c.close()
-    assert cols[-2:] == ["due", "via"]
+    assert cols[-5:-3] == ["due", "via"]
 
 
 def test_pre_rows_are_not_session_chats(conn):
@@ -98,7 +101,7 @@ def test_pre_rows_are_not_session_chats(conn):
     assert tracker.pre_count(conn, iid) == 3
     assert tracker.session_chat_row(conn, iid, sched)["due"] == "2026-12-12T09:00:00"
     assert tracker.session_chat_row(conn, iid + 1, sched) is None
-    assert tracker.CHAT_NOT_PRE == "state NOT IN ('kept','sched')"
+    assert tracker.CHAT_NOT_PRE == "(state NOT IN ('kept','sched','stt') AND NOT (state='failed' AND voice_dur>0 AND text=''))"
 
 
 def test_claim_has_one_winner_and_moves_created(conn, monkeypatch):

@@ -156,7 +156,7 @@ def test_stage_map_reproduces_stages_of():
     s = stageshell_mod()
     menu = desk.menu_rows()
     m = s.stage_map()
-    assert set(m) == {"tabs", "roots", "rules", "apart", "other"}
+    assert set(m) == {"tabs", "roots", "rules", "apart", "raw", "other"}
     assert m["tabs"] == s.tab_roots() and m["tabs"]
     tabs = set(m["tabs"])
     probe = ([p for p, _l, _i in menu] + ["/", "/issues/12", "/issues/12/talk", "/issues/12/report/3", "/issues/12/file/9",
@@ -297,7 +297,7 @@ def test_stage_css_hides_pane_secbtn():
     assert re.search(r"body\.stage \.secbtn\s*\{\s*display\s*:\s*none\s*\}", phone), phone
     # 칸 안 ＋ 는 iframe 바닥에서 4px, 펼친 판은 그 위(＋ 48 + 8)에서 연다 — 하단 탭 높이는 껍데기 몫이라 칸은 모른다(판 3 정한 것 5)
     assert re.search(r"body\.stage \.fab\s*,\s*body\.stage \.fabtog\s*\{\s*bottom\s*:\s*4px\s*;?\s*\}", phone), phone
-    assert re.search(r"body\.stage \.fabacts\s*\{\s*bottom\s*:\s*60px\s*;?\s*\}", phone), phone
+    assert re.search(r"body\.stage \.fabacts\s*\{\s*bottom\s*:\s*60px\s*;\s*max-height\s*:\s*calc\(100% - 68px\)\s*;?\s*\}", phone), phone
     pads = re.findall(r"(body\.stage[^{,]*)\{[^}]*padding-bottom\s*:([^;}]*)", css)
     assert pads and all("72px" not in v for _s, v in pads), pads
     assert any(":has(.fab)" in s for s, _v in pads) and any(":has(.fab)" not in s for s, _v in pads), pads

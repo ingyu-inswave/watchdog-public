@@ -19,6 +19,7 @@ import sys
 import time
 
 import askcopy
+import dbdoor
 import notify
 import pushrules
 import recheck
@@ -321,7 +322,7 @@ def count(now, *, seen_at, dismissed, sending=None):
     try:
         conn = tracker.connect()
         conn.execute(f"PRAGMA busy_timeout={BUSY_MS}")
-        conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10000)
+        dbdoor.limit(conn, deadline - time.monotonic())
         model = collect(conn, now, seen_at=seen_at, dismissed=dismissed, pref=notify.load_pref(conn),
                         sending=sending)
     except Exception as e:  # noqa: BLE001 — 못 센 것은 「할 일 없음」이 아니라 「확인 못 함」이다

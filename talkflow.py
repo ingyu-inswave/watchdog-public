@@ -615,7 +615,7 @@ def _handoff_place(iid, issue, last):
 
 def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, registry=(), now=None,
           path_for=transcript.path_for, relay=None, compact=False):
-    """대화 면 흐름 데이터(설계 6.2~6.4) → `{"items", "threads", "window", "cuts", "relay", "views", "pre", "parked"}`. **아무것도 쓰지 않는다**
+    """대화 면 흐름 데이터(설계 6.2~6.4) → `{"items", "threads", "window", "cuts", "relay", "views", "pre", "stt", "parked"}`. **아무것도 쓰지 않는다**
     — `commits.discover` 도 부르지 않고 페이지 GET 이 남긴 메모(`commits.remembered`)만 읽는다.
 
     `registry` 는 받은 그대로 실 풀기와 `session_view` 에 넘긴다(기본 `()` 는 빈 등록부, None 은 못 읽음) — 등록부를 스스로
@@ -631,6 +631,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     「받아 둠 — n회차가 읽기 시작하면 넘긴다」다(`LogCtx` 의 `now_kind="relay"`, 판정 C26).
     `compact`(조수 창 모드, 이슈 #20243 판단 55)면 항목을 사람 몫 줄로 좁힌다(`people_only`) — 나머지 칸은 그대로다.
     `pre`(이슈 #20289)는 보내기 전 글과, 예약대로 못 보냈는데 어느 실도 그리지 않는 행이다 — 예약 → 임시저장 → 고아 실패 차례.
+    `stt`(이슈 #20346)는 받아쓰는 음성 행, 실패한 받아쓰기(어느 실이든), 어느 실도 그리지 않는 못 보낸 음성 행이다 — id 순.
     `parked`(이슈 #20300)는 새 세션으로 넘어가기가 받아 둔 글(`sid=''`)이다 — `chats`·짝 재료에 안 들고 id 순이다. 강제 이어달리기로
     뜬 실의 이음매에는 `force`(`{"len": 인계문 글자 수, "sec": 조수인가}`)가 붙는다.
     일반 대화(이슈 #20544)로 연 이슈는 첫 글이 내 말풍선(열쇠 `m:first`)이다. 세션 기록이 아직 없으면 이슈 본문에서 세운다."""
@@ -658,8 +659,8 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     if outside:                             # 번호를 준 때와 관제소가 센 회차는 이 대화에서 있었던 일이 아니다
         evs = [ev for ev in evs if ev["kind"] not in ("create", "round_end")]
     logs = list(reversed(tracker.logs(conn, iid)))
-    # 보내기 전 글(임시저장·예약, 이슈 #20289)은 「보낸 글」이 아니다 — 짝·읽은 그림은 보낸 글로만 짓고, 그 행들은 `pre` 로 따로
-    # 싣는다(말풍선은 판 2 가 지금 줄 위에 그린다). 첨부 거르기(`sent`)는 둘 다 본다 — 보내기 전 첨부가 「첨부」 줄로 서지 않게
+    # 보내기 전 글(임시저장·예약, 이슈 #20289. 받아쓰는 중인 음성, 이슈 #20346)은 「보낸 글」이 아니다 — 짝·읽은 그림은 보낸 글로만
+    # 짓고, 그 행들은 `pre`·`stt` 로 따로 싣는다(말풍선은 판 2 가 지금 줄 위에 그린다). 첨부 거르기(`sent`)는 둘 다 본다 — 보내기 전 첨부가 「첨부」 줄로 서지 않게
     allc = [dict(r) for r in conn.execute("SELECT * FROM issue_session_chat WHERE issue_id=? ORDER BY id", (int(iid),))]
     # 받아 둔 글(새 세션으로 넘어가기, 이슈 #20300 — `sid=''`·`via='relay'`)은 어느 실의 글도 아니다 — 짝 재료에서 빼고 `parked` 로
     # 싣는다(말풍선은 `talkview.parked_lines` 가 흐름 끝에 그린다). 넘기는 중에 다시 보낸 사본(받아 둔 채든 넘긴 뒤든 `via='relay'`)이
@@ -668,7 +669,7 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     held_of = {c["resend_of"] for c in allc if c.get("via") == "relay" and c.get("resend_of") is not None
                and c["state"] not in ("failed", "withdrawn")}
     pids = {c["id"] for c in parked}
-    chats = [c for c in allc if c["state"] not in tracker.CHAT_PRE_STATES and c["id"] not in pids]
+    chats = [c for c in allc if c["state"] not in tracker.CHAT_PRE_STATES and not tracker.stt_failed(c) and c["id"] not in pids]
     if others:                              # 다른 번호로 보낸 글도 같은 실에 선다. 받아 둔 글과 보내기 전 글은 제 번호의 것만 싣는다
         chats = [c for c in tracker.talk_chats(conn, iid) if c["id"] not in pids]
     paired = pair({"logs": logs, "events": evs, "chats": chats, "threads": ths, "leases": tracker.leases_of(conn, iid),
@@ -876,11 +877,14 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
         items = [it for it in items if people_only(it)]
     thread_sids = {t["sid"] for t in ths if t["sid"]}
     rank = {"sched": 0, "kept": 1}
-    pre = sorted((c for c in allc if c["state"] in tracker.CHAT_PRE_STATES
+    pre = sorted((c for c in allc if c["state"] in rank
                   or (c["state"] == "failed" and c.get("via") == "sched" and c["sid"] not in thread_sids)),
                  key=lambda c: (rank.get(c["state"], 2), c.get("due") or "", c["id"]))
+    # 음성(이슈 #20346) — 받아쓰는 행, 실패한 받아쓰기, 어느 실도 안 그리는 못 보낸 음성 행. 예약대로 못 간 것은 위의 `pre` 가 싣는다
+    stt = [c for c in allc if c["state"] == "stt" or tracker.stt_failed(c)
+           or (c["state"] == "failed" and c["voice_dur"] and c.get("via") != "sched" and c["sid"] not in thread_sids)]
     return {"items": items, "threads": ths, "window": win, "cuts": cuts, "relay": relay, "views": views, "pre": pre,
-            "parked": parked}
+            "stt": stt, "parked": parked}
 
 
 def _mark_relay(v, n, held_of):

@@ -18,4 +18,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import consolecopy  # noqa: E402
 
 if __name__ == "__main__":
+    import dbdoor
+    dbdoor.beside("console-copy")         # DB 파일을 그대로 베낀다 — DB 파일 곁에서 돈다 — DB 문을 안 지난다(이슈 #20676)
     sys.exit(consolecopy.main())

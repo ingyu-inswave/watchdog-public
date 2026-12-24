@@ -1190,7 +1190,7 @@ def flow_stamp(conn, iid, *, sid, frm, before, session, registry, agents, memo, 
     head = "?" if mine is None else (str(mine.get("status") or "") if mine else "-")
     closed = closed_temp(tracker.get(conn, iid))         # 닫힌 임시 조수의 잠금(이슈 #20111 결정 35) — 대화 행은 `chats` 가 이미 센다
     parts = ((sid, frm, before, session), (recv, lock, closed), regs, files, chats, ctls, perms, lives, sessionwake.version(),
-             sessionchat.state_stamp(conn, iid, sessionchat._agent_of(recv, agents)), memo["hist"],
+             sessionchat.state_stamp(conn, iid, sessionchat._agent_of(recv, agents), path=paths.get(recv), registry=registry), memo["hist"],
              sessionchat.statusline_key(recv) if recv else None,
              # 받는 세션의 계정 한도(이슈 #20289) — 사용량이 돌아오면 `data-lim` 과 메뉴·안내가 바로 바뀌게
              _limit_held(conn, recv, now, memo),

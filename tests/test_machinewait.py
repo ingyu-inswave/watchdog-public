@@ -1,12 +1,14 @@
 """기계가 깨울 세션(이슈 #20142) — 판정(`machinewait.of`)과 그것을 읽는 자리들."""
 import datetime as dt
 import json
+import types
 
 import pytest
 
 import batch
 import machinewait
 import merge_queue
+import notify
 import retract
 import sessionchat
 import sessionlist as sl
@@ -249,7 +251,16 @@ def _sig(**kw):
     ({"machine": None}, ("wait", "ask")), ({"machine": None, "block": "idle"}, ("wait", "blocked")),
     ({"open_decisions": ((1, "2026-12-09T09:00:00"),)}, ("wait", "decision")),
     ({"block": "card"}, ("wait", "card")), ({"block": "perm"}, ("wait", "perm")), ({"block": "limit"}, ("wait", "limit")),
-    ({"block": "held"}, ("wait", "held")), ({"live": None}, ("unknown", "registry"))])
+    ({"block": "held"}, ("wait", "held")), ({"live": None}, ("unknown", "registry")),
+    # 다른 세션 기다림과 묻지 않고 멈춤(이슈 #20698) — `want` 는 물음 문장, "" 묻지 않았다, None 모른다(지금대로)
+    ({"machine": machinewait.Wait("peer", (20682,)), "want": ""}, ("work", "peer")),
+    ({"machine": None, "want": "보낼까요?"}, ("wait", "ask")), ({"machine": None, "want": ""}, ("wait", "blocked")),
+    ({"machine": None, "want": "", "block": "idle"}, ("wait", "blocked")),
+    ({"machine": None, "want": "", "sub_wait": True}, ("work", "sub")),
+    ({"machine": None, "want": "", "sub_wait": True, "sub_min": 40}, ("work", "quiet")),
+    ({"machine": None, "want": "보낼까요?", "sub_wait": True}, ("wait", "ask")),
+    ({"machine": None, "want": "", "block": "card"}, ("wait", "card")), ({"machine": None, "want": "", "block": "held"}, ("wait", "held")),
+    ({"machine": None, "want": "", "open_decisions": ((1, "2026-12-09T09:00:00"),)}, ("wait", "decision"))])
 def test_session_verdict(kw, want):
     assert sl.verdict(_sig(**kw)) == want
 
@@ -257,6 +268,70 @@ def test_session_verdict(kw, want):
 def test_session_status_says_what_it_waits_for():
     s = _sig()
     assert sl.status_line(sl.verdict(s), s, {}) == "#20132 머지 기다림 14분째"
+
+
+def test_session_status_names_the_session_it_waits_for():
+    s = _sig(machine=machinewait.Wait("peer", (20682,)), want="", machine_wait="")
+    assert sl.status_line(sl.verdict(s), s, {}) == "#20682 세션 기다림 14분째"
+
+
+NOW = dt.datetime(2026, 12, 24, 12, 43)
+ASKED = "세션 두 개를 다 끌까요?"
+PEER = "blocked: #20682 세션의 답을 기다립니다."
+
+
+def _write(tmp_path, monkeypatch, text, peer=False):
+    """턴을 끝낸 글 하나짜리 기록과 잡 상태 — `peer` 면 그 앞에 옆 세션과 주고받은 글이 있다."""
+    rows = [{"type": "user", "timestamp": "2026-12-24T03:30:00.000Z", "message": {"content": "시작"}}]
+    if peer:
+        rows.append({"type": "user", "timestamp": "2026-12-24T03:40:00.000Z", "message": {
+            "content": '<cross-session-message from="uds:/x/b.sock" from-name="#20682 뒤로">아직이다</cross-session-message>'}})
+    rows.append({"type": "assistant", "timestamp": "2026-12-24T03:42:00.000Z", "message": {"content": [{"type": "text", "text": text}]}})
+    f = tmp_path / "t.jsonl"
+    f.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    monkeypatch.setattr(transcript, "path_for", lambda _sid: str(f))
+    monkeypatch.setattr(sl, "job_state", lambda _bg: {"state": "blocked", "tempo": "blocked", "detail": "멈춤"})
+    monkeypatch.setattr(sl, "timeline_last", lambda _bg: ("", ""))
+
+
+ME = {"bg": "aaaaaaaa", "sid": "s1", "status": "idle", "kind": "bg", "name": "#20679", "sock": "/x/a.sock"}
+OTHER = {"bg": "bbbbbbbb", "sid": "s2", "status": "busy", "kind": "bg", "name": "#20682 뒤로", "sock": "/x/b.sock"}
+
+
+def _collect(conn, registry):
+    rnd = sl.Round(None, 0, 0, "aaaaaaaa", "s1", "", "", "")
+    return sl.collect(conn, rnd, registry=registry, now=NOW, issue=None, issue_live=False, latest=False)
+
+
+def test_collect_reads_the_question(conn, tmp_path, monkeypatch):
+    _write(tmp_path, monkeypatch, "정리했다.\n\n" + ASKED)
+    s = _collect(conn, [ME])
+    assert s.want == ASKED and s.machine is None and sl.verdict(s) == ("wait", "ask")
+
+
+def test_collect_reads_that_nothing_was_asked(conn, tmp_path, monkeypatch):
+    _write(tmp_path, monkeypatch, "머지까지 끝냈다.")
+    s = _collect(conn, [ME])
+    assert s.want == "" and sl.verdict(s) == ("wait", "blocked")
+
+
+def test_collect_sees_the_session_it_waits_for_only_while_it_lives(conn, tmp_path, monkeypatch):
+    _write(tmp_path, monkeypatch, PEER, peer=True)
+    s = _collect(conn, [ME, OTHER])
+    assert s.machine == ("peer", (20682,)) and sl.verdict(s) == ("work", "peer")
+    assert sl.verdict(_collect(conn, [ME])) == ("wait", "blocked")               # 상대가 꺼졌다
+
+
+def test_collect_carries_the_issue_the_last_line_points_at(conn, tmp_path, monkeypatch):
+    _write(tmp_path, monkeypatch, "blocked: 관제소 결정 답 대기 — https://x/issues/2621")
+    assert _collect(conn, [ME]).ref == 2621
+
+
+def test_collect_does_not_open_the_transcript_of_a_working_session(conn, tmp_path, monkeypatch):
+    _write(tmp_path, monkeypatch, ASKED)
+    monkeypatch.setattr(sl, "job_state", lambda _bg: {"state": "working", "tempo": "active"})
+    monkeypatch.setattr(sl.stuck, "of_path", lambda _p: pytest.fail("열었다"))
+    assert _collect(conn, [ME]).want is None
 
 
 def test_marks_do_not_look_busy():
@@ -282,6 +357,12 @@ def test_now_line():
     assert "머지 기다림" in html and "#20132 머지가 들어오면" in html and "나를 기다림" not in html
     assert "&quot;ref&quot;:&quot;#20132&quot;" in sessionchat.sig_attrs(got, [SAY], [], 0)
     assert transcript.now_line([SAY], reg=IDLE, ask_state="blocked")["kind"] == "ask"
+    # 묻지 않고 멈췄다와 다른 세션 기다림(이슈 #20698)
+    assert transcript.now_line([SAY], reg=IDLE, ask_state="blocked", want="보낼까요?")["kind"] == "ask"
+    got = transcript.now_line([SAY], reg=IDLE, ask_state="blocked", want="")
+    assert got["kind"] == "still" and "묻는 것 없이 멈췄다" in sessionchat._now_html(got)
+    peer = transcript.now_line([SAY], reg=IDLE, ask_state="blocked", want="", machine=machinewait.Wait("peer", (20682,)))
+    assert peer["kind"] == "peer" and "#20682 세션이 답하면" in sessionchat._now_html(peer)
     assert transcript.now_line([SAY], reg=IDLE, machine=W)["kind"] == "idle"
     assert transcript.now_line([SAY], reg=IDLE, ask_state="blocked", machine=W, killing=True)["sub"] == "kill"
     assert transcript.now_line([SAY], reg=IDLE, ask_state="blocked", machine=W, perm_open=True)["kind"] == "perm"
@@ -303,7 +384,7 @@ def test_phone_is_silent_until_it_is_mine(tmp_path):
 
     def go():
         tick.check_agents(lambda: [{"id": "a1b2c3d4", "state": "blocked"}], str(sp), lambda ids: [{"bg_id": b, "issue_id": 7, "title": "작업"} for b in ids],
-                          emit_fn=lambda **kw: sent.append(kw) or True, machine_fn=lambda ids: machine & set(ids))
+                          emit_fn=lambda **kw: sent.append(kw) or True, stop_fn=lambda ids: {b: tick.Stop("machine") for b in machine & set(ids)})
         return json.loads(sp.read_text())
     assert go() == {"a1b2c3d4": "machine"} and not sent
     assert retract._session_blocked(None, {"dedup": "blocked:a1b2c3d4"}, {"a1b2c3d4": "machine"}) is True      # 앞서 간 알림은 거둔다
@@ -319,5 +400,128 @@ def test_phone_rings_when_the_verdict_fails(tmp_path):
     def boom(_ids):
         raise RuntimeError("못 읽음")
     tick.check_agents(lambda: [{"id": "a1b2c3d4", "state": "blocked"}], str(tmp_path / "s.json"),
-                      lambda ids: [{"bg_id": b, "issue_id": 7, "title": "작업"} for b in ids], emit_fn=lambda **kw: sent.append(kw) or True, machine_fn=boom)
+                      lambda ids: [{"bg_id": b, "issue_id": 7, "title": "작업"} for b in ids], emit_fn=lambda **kw: sent.append(kw) or True, stop_fn=boom)
     assert len(sent) == 1
+
+
+def _stop(conn, monkeypatch, iid=7, **kw):
+    """판정 재료 하나를 `_stops` 에 넣는다."""
+    s = _sig(**{"machine": None, **kw})
+    c = types.SimpleNamespace(sig=s, v=sl.verdict(s), rnd=sl.Round(iid, 1, 1, "a1b2c3d4", "s1", "", "", ""))
+    monkeypatch.setattr(sl, "context_for", lambda _c, _bg: (c, []))
+    return tick._stops(["a1b2c3d4"])["a1b2c3d4"]
+
+
+@pytest.mark.parametrize("kw,state,gist", [
+    ({"want": "보낼까요?"}, "blocked", "보낼까요?"), ({"want": ""}, "still", "머지 대기"), ({"want": None}, "blocked", tick.UNREAD_GIST),
+    ({"block": None, "want": None}, "blocked", tick.UNREAD_GIST), ({"live": None, "want": None}, "blocked", tick.UNREAD_GIST),
+    ({"machine": machinewait.Wait("peer", (20682,)), "want": ""}, "machine", ""), ({"block": "limit"}, "machine", ""),
+    ({"block": "card"}, "blocked", "질문 카드에 답을 기다린다"), ({"block": "perm"}, "blocked", "권한 요청에서 멈췄다"),
+    ({"want": "", "sub_wait": True}, "machine", ""), ({"want": "", "sub_wait": True, "sub_min": 40}, "still", "머지 대기"),
+    ({"want": "보낼까요?", "sub_wait": True}, "blocked", "보낼까요?")])
+def test_phone_sorts_the_blocked_sessions(conn, monkeypatch, kw, state, gist):
+    assert _stop(conn, monkeypatch, **kw)[:2] == (state, gist)
+
+
+def test_question_alert_opens_the_talk_and_decision_alert_names_the_decision(conn, monkeypatch):
+    iid = _issue(conn, "묻는 이슈")
+    assert _stop(conn, monkeypatch, iid, want="보낼까요?").path == f"/issues/{iid}/talk"
+    did = tracker.add_decision(conn, iid, title="어느 길로 갈까", body="")
+    assert _stop(conn, monkeypatch, iid, want="", open_decisions=((did, "x"),)) == ("blocked", "어느 길로 갈까", "")
+
+
+def test_session_that_points_at_another_issues_decision(conn, monkeypatch):
+    other = _issue(conn, "결정이 달린 이슈")
+    assert _stop(conn, monkeypatch, want="", ref=other).state == "still"          # 이미 답한 결정이다
+    tracker.add_decision(conn, other, title="문구를 정한다", body="")
+    assert _stop(conn, monkeypatch, want="", ref=other) == ("blocked", "문구를 정한다", f"/issues/{other}")
+
+
+def test_question_mark_beats_the_pointed_decision_but_a_request_does_not(conn, monkeypatch):
+    other = _issue(conn, "결정이 달린 이슈")
+    tracker.add_decision(conn, other, title="문구를 정한다", body="")
+    assert _stop(conn, monkeypatch, want="하실 일: 메일 확인", ref=other).gist == "문구를 정한다"
+    assert _stop(conn, monkeypatch, want="보낼까요?", ref=other).gist == "보낼까요?"
+
+
+def test_question_beats_the_merge_wait(conn, waiting, tmp_path, monkeypatch):
+    """머지를 기다리는 세션도 글로 물었으면 사람 차례다 — 부탁까지 그렇게 보면 「머지되면 …하시면 됩니다」가 사람을 부른다."""
+    me, _rival, _rid = waiting
+    for text, want in ((ASKED, None), ("머지되면 화면을 열어 주시면 됩니다.", W._replace(ids=(_rival,)))):
+        _write(tmp_path, monkeypatch, text)
+        rnd = sl.Round(me, 1, 1, "aaaaaaaa", "s1", "", "", "")
+        s = sl.collect(conn, rnd, registry=[ME], now=NOW, issue=dict(tracker.get(conn, me)), issue_live=True, latest=True)
+        assert s.machine == want
+        assert sessionchat.rest_of(conn, me, "blocked", sl.stuck.of_path(str(tmp_path / "t.jsonl")), [ME])[0] == want
+
+
+def test_dead_session_that_asked_is_still_a_question(conn, tmp_path, monkeypatch):
+    _write(tmp_path, monkeypatch, "정리했다.\n\n" + ASKED)
+    assert _stop(conn, monkeypatch, live=False, block="", want=None)[:2] == ("blocked", ASKED)
+
+
+def test_one_broken_verdict_does_not_spoil_the_others(conn, monkeypatch):
+    def look(_c, bg):
+        if bg == "bbbbbbbb":
+            raise RuntimeError("못 읽음")
+        s = _sig(machine=None, want="")
+        return types.SimpleNamespace(sig=s, v=sl.verdict(s), rnd=sl.Round(7, 1, 1, bg, "s1", "", "", "")), []
+    monkeypatch.setattr(sl, "context_for", look)
+    got = tick._stops(["aaaaaaaa", "bbbbbbbb"])
+    assert got["aaaaaaaa"].state == "still" and got["bbbbbbbb"] == ("blocked", tick.UNREAD_GIST, "")
+
+
+def test_still_goes_quietly_and_a_later_question_still_rings(tmp_path):
+    sp, sent, now = tmp_path / "s.json", [], {}
+
+    def go(state, *stop):
+        now["s"] = tick.Stop(state, *stop)
+        tick.check_agents(lambda: [{"id": "a1b2c3d4", "state": "blocked"}], str(sp), lambda ids: [{"bg_id": b, "issue_id": 7, "title": "작업"} for b in ids],
+                          emit_fn=lambda **kw: sent.append(kw) or True, stop_fn=lambda ids: {b: now["s"] for b in ids})
+        return [(s["lane"] if "lane" in s else "ask", s["prio"], s["gist"], s["dedup"].split(":")[0]) for s in sent]
+    quiet = ("result", 3, "묻지 않고 멈췄다 — 정리함", "still")
+    assert go("still", "정리함") == [quiet] and sent[0]["url"].endswith("/issues/7/talk")
+    assert go("still", "정리함") == [quiet]
+    assert go("blocked", "보낼까요?", "/issues/7/talk") == [quiet, ("ask", 4, "보낼까요?", "blocked")]
+    assert go("still", "정리함")[2:] == [quiet]                            # 답을 받고 묻지 않은 채 다시 멈췄다
+
+
+def _agents_round(conn, tmp_path, stop):
+    """감시 회차 하나 — 막힌 세션 하나를 진짜 원장에 알리고 곧바로 거두기를 돈다 → 폰에 떠 있는 알림의 요지들."""
+    tick.check_agents(lambda: [{"id": "a1b2c3d4", "state": "blocked" if stop else "working"}], str(tmp_path / "s.json"),
+                      lambda ids: [{"bg_id": b, "issue_id": None, "title": "작업"} | {"issue_id": conn.execute("SELECT MIN(id) FROM issue").fetchone()[0]} for b in ids],
+                      stop_fn=lambda ids: {b: stop for b in ids})
+    retract.sweep(conn, agents_state=json.loads((tmp_path / "s.json").read_text()))
+    return [r["body"] for r in conn.execute("SELECT body FROM notification WHERE sent=1 AND cleared_at IS NULL ORDER BY id")]
+
+
+def test_answered_question_leaves_the_phone_and_the_next_one_rings(conn, tmp_path, monkeypatch):
+    """답하고 5분 안에 다시 멈추면 감시 회차는 그 사이를 못 본다 — 폰에는 지금 묻는 것만 남아야 한다."""
+    _issue(conn, "작업")
+    monkeypatch.setattr(notify, "_dispatch", lambda note, *a, **k: True)
+    monkeypatch.setattr(notify, "gate_of", lambda *a, **k: "")
+    monkeypatch.setattr(retract, "_clearers", lambda: [("x", lambda seq: True)])
+    tracker.setting_set(conn, retract.FROM_KEY, "0")
+    q = lambda s: tick.Stop("blocked", s, "/issues/1/talk")   # noqa: E731
+    assert _agents_round(conn, tmp_path, q("A 를 지울까요?")) == ["A 를 지울까요?"]
+    assert _agents_round(conn, tmp_path, q("A 를 지울까요?")) == ["A 를 지울까요?"]
+    assert _agents_round(conn, tmp_path, q("B 도 지울까요?")) == ["B 도 지울까요?"]
+    assert _agents_round(conn, tmp_path, tick.Stop("still", "정리함")) == []      # 방금 온 알림이 있어 몰림으로 접는다
+    assert _agents_round(conn, tmp_path, q("A 를 지울까요?")) == ["A 를 지울까요?"]
+    assert _agents_round(conn, tmp_path, None) == []
+
+
+def test_alerts_stay_until_the_thing_they_say_is_over(conn):
+    def gone(dedup, state):
+        return retract._session_blocked(conn, {"dedup": dedup, "id": 1}, {"a1b2c3d4": state})
+    q, st = "blocked:a1b2c3d4:0f0f0f0f", "still:a1b2c3d4"
+    assert [gone(q, s) for s in ("blocked", "still", "machine", "working")] == [False, True, True, True]
+    assert [gone(st, s) for s in ("still", "blocked", "machine", "working")] == [False, True, True, True]
+
+
+def test_stamp_moves_when_the_other_session_goes_away(conn, tmp_path, monkeypatch):
+    _write(tmp_path, monkeypatch, PEER, peer=True)
+    monkeypatch.setattr(sessionchat.stuck.time, "time", lambda: NOW.timestamp())
+    me = _issue(conn, "기다리는 이슈")
+    st = [sessionchat.state_stamp(conn, me, {"state": "blocked"}, path=str(tmp_path / "t.jsonl"), registry=reg) for reg in ([ME, OTHER], [ME])]
+    assert st[0][1] == (("peer", (20682,)), "") and st[1][1] == (None, "")

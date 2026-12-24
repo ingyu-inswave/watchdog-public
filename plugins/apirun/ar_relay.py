@@ -9,7 +9,7 @@
 - 상자가 보낸 머리말 가운데 읽는 것은 `Content-Type`·`Content-Length`·`X-Watchdog-Src`(명령 이름만)뿐이고, 그대로 옮기는 것은 없다.
 - 다른 주소로 넘기는 응답은 따라가지 않는다. 따라가면 키와 토큰이 그 주소로 간다. `Location`·`Set-Cookie` 는 상자에 주지 않는다.
 - 콘솔의 화면(HTML)은 옮기지 않는다. 폼마다 쓰기 토큰이 들어 있어, 명령이 읽는 사유 글만 뽑아 준다.
-- 모델 응답의 본문은 기록하지 않는다. 기록 줄은 숫자와 모델 이름뿐이다."""
+- 모델 응답의 본문은 기록하지 않는다. 장부(`ar_ledger`)에 남는 것은 숫자와 이름뿐이다. 추론 서버로 떠난 부름은 어떻게 끝나든 한 줄이다."""
 import copy
 import datetime
 import html
@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.parse
 
+import ar_ledger
 import ar_routes
 
 MODEL_PATH = "/v1/chat/completions"
@@ -35,6 +36,8 @@ MODEL_BODY_MAX = 16 * 1024 * 1024
 REPLY_MAX = 8 * 1024 * 1024         # 콘솔 응답 — 결정 목록이 가장 크다
 ERROR_MAX = 64 * 1024               # 추론 서버의 오류 본문
 TAIL_MAX = 1024 * 1024              # 쓴 토큰을 읽으려고 쥐는 끝자락
+TOKENS_MAX = 10 ** 12               # 한 부름의 토큰이 이보다 크면 헛값이다 — 장부의 합이 넘치지 않게
+LAND_SEC = 2                        # 닫을 때 도는 모델 부름이 장부에 줄을 맡기기를 기다리는 시간
 CONN_MAX = 24                       # 한 세션의 동시 요청 — 하위 일꾼이 저마다 모델을 부른다
 HOLD_MAX = 64 * 1024 * 1024         # 한꺼번에 쥐는 요청 본문의 합 — 상자가 감독 프로세스의 메모리를 채우지 못하게
 READ_SEC = 60                       # 요청 하나를 다 받는 시한(조금씩 흘리는 요청이 자리를 쥐지 못하게)
@@ -290,7 +293,7 @@ def model_body(raw, *, model_name, model, extra, effort, efforts=None):
 
 
 class Usage:
-    """흘러가는 응답에서 쓴 토큰만 읽는다. 스트리밍은 줄마다, 아니면 다 받은 본문에서."""
+    """흘러가는 응답에서 쓴 토큰과 청구액(`usage.cost`)만 읽는다. 여러 번 오면 마지막 것이다. 스트리밍은 줄마다, 아니면 다 받은 본문에서."""
 
     def __init__(self, sse):
         self.sse, self.buf, self.got = sse, b"", {}
@@ -313,13 +316,23 @@ class Usage:
         try:
             u = json.loads(raw)["usage"]
             cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens")
-            self.got = {"in": _num(u.get("prompt_tokens")), "cached": _num(cached), "out": _num(u.get("completion_tokens"))}
+            costs = u.get("cost_details")
+            self.got = {"in": _num(u.get("prompt_tokens")), "cached": _num(cached), "out": _num(u.get("completion_tokens")),
+                        "cost": u.get("cost"), "byok": u.get("is_byok") is True,       # 값으로 칠 수 있는지는 `ar_ledger.price` 가 본다
+                        "upstream": costs.get("upstream_inference_cost") if isinstance(costs, dict) else None}
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             pass
 
 
 def _num(v):
-    return v if isinstance(v, int) and not isinstance(v, bool) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < TOKENS_MAX else None
+
+
+def _gen(v, key):
+    """곳이 준 호출 번호(`X-Generation-Id`). 남의 글이라 인쇄할 수 있는 ASCII 200자까지만 받고, 키가 든 것은 버린다."""
+    if not v or len(v) > 200 or not all(" " <= c <= "~" for c in v) or (key and key in v):
+        return ""
+    return v
 
 
 # ── 중계 ─────────────────────────────────────────────────────────────────
@@ -327,9 +340,10 @@ def _num(v):
 class Relay:
     """세션 하나의 중계. `start()` 는 소켓을 연 뒤 돌아오고, 받는 일은 스레드가 한다."""
 
-    def __init__(self, sock_path, *, sid, model_name, effort="", console_base="", log_path=""):
+    def __init__(self, sock_path, *, sid, model_name, effort="", console_base="", ledger=None):
         self.path, self.sid, self.id8 = os.path.abspath(sock_path), sid, sid[:8]
-        self.model_name, self.effort, self.console_base, self.log_path = model_name, effort or "", console_base, log_path
+        self.model_name, self.effort, self.console_base, self.ledger = model_name, effort or "", console_base, ledger
+        self._calls = 0                     # 추론 서버로 떠나 아직 장부에 안 맡긴 부름
         self._listen = self._thread = self._inode = None
         self._wake = ()
         self._live, self._held = set(), 0
@@ -366,7 +380,8 @@ class Relay:
         return self
 
     def close(self):
-        """받기를 멈추고 도는 요청을 끊는다. 여러 번 불러도 된다."""
+        """받기를 멈추고 도는 요청을 끊는다. 끊긴 모델 부름이 장부에 줄을 맡길 때까지 `LAND_SEC` 만큼 기다린다. 다 적혔는지는
+        `Ledger.last` 로 본다. 여러 번 불러도 된다."""
         if self._listen is None:
             return
         self._wake[1].send(b"x")
@@ -378,6 +393,9 @@ class Relay:
             live = list(self._live)
         for s in live:
             _shut(s)
+        until = time.monotonic() + LAND_SEC
+        while self._calls and time.monotonic() < until:
+            time.sleep(0.01)
         try:
             if os.lstat(self.path).st_ino == self._inode:
                 os.unlink(self.path)
@@ -572,7 +590,8 @@ class Relay:
              "User-Agent": "watchdog-apirun", "Connection": "close"}
         if place.key:
             h["Authorization"] = "Bearer " + place.key
-        t0, code, use, why = time.monotonic(), 502, {}, ""
+        t0, code, why, ok = time.monotonic(), 502, "", False
+        at, tap, gen = None, None, ""       # `at` 이 서면 추론 서버로 떠난 것이다. 그 뒤의 모든 끝이 장부 한 줄이다
         base, up, watch = place.base_url.rstrip("/"), None, None
         try:
             try:
@@ -580,6 +599,9 @@ class Relay:
                 up.connect()
                 watch = _Watch(conn, up.sock)   # 상자가 끊으면 추론 서버와의 연결도 끊는다 — 안 끊으면 답을 끝까지 만들어 값을 치른다
                 up.sock.settimeout(MODEL_IDLE_SEC)
+                at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                with self._lock:
+                    self._calls += 1
                 up.request("POST", urllib.parse.urlsplit(base).path + "/chat/completions", body, h)
                 a = up.getresponse()
             except (OSError, http.client.HTTPException, ValueError) as e:
@@ -589,6 +611,7 @@ class Relay:
                 why = f"추론 서버에 닿지 못했다({type(e).__name__})"
                 return _error(conn, 502, why)
             code = a.status
+            gen = _gen(a.getheader("X-Generation-Id"), place.key)
             if 300 <= code < 400:
                 code = 502
                 return _error(conn, 502, "추론 서버가 다른 주소로 넘겼다. 키가 새지 않게 따라가지 않는다")
@@ -600,7 +623,9 @@ class Relay:
                 data = scrub(a.read(ERROR_MAX), place.key)
                 _send(conn, code, data, kind if kind in ("application/json", "text/plain") else "text/plain")
                 return None
-            code, use = self._stream(conn, a, kind, minor, place.key, watch)
+            tap = Usage(kind == "text/event-stream")        # 여기서 만든다 — 흘리다 던져도 읽은 청구액이 남는다
+            self._stream(conn, a, kind, minor, place.key, watch, tap)
+            ok = True
         except (OSError, http.client.HTTPException):
             code = 499 if watch is not None and watch.left() else 502
             raise _Gone from None               # 머리는 이미 나갔다. 끝 조각 없이 끊어 상자가 잘린 답인 줄 알게 한다
@@ -609,12 +634,20 @@ class Relay:
                 watch.stop()
             if up is not None:
                 up.close()
-            self._log(code, time.monotonic() - t0, use, why)
+            self._count(code, why)
+            if at is not None:
+                end = "cut" if code == 499 else "" if ok else "fail"
+                try:
+                    self._record(place, at, code, time.monotonic() - t0, tap.end() if tap else {}, end, gen)
+                finally:
+                    with self._lock:
+                        self._calls -= 1
+                if self.ledger is not None:
+                    self.ledger.flush()         # 맡긴 뒤다 — DB 가 잠겨 있어도 `close` 가 이것을 기다리지 않는다
         return None
 
-    def _stream(self, conn, a, kind, minor, key, watch):
-        sse = kind == "text/event-stream"
-        tap, clean = Usage(sse), Scrubber(key)
+    def _stream(self, conn, a, kind, minor, key, watch, tap):
+        sse, clean = tap.sse, Scrubber(key)
         head = [("Content-Type", kind if sse or kind == "application/json" else "text/plain"), ("Cache-Control", "no-store")]
         if minor:
             head.append(("Transfer-Encoding", "chunked"))
@@ -632,7 +665,6 @@ class Relay:
             raise http.client.IncompleteRead(b"")
         if minor:
             conn.sendall(b"0\r\n\r\n")
-        return a.status, tap.end()
 
     def trouble(self):
         """모델 부름이 잇달아 지고 있나 → `(번 수, 까닭)`. 마지막 부름이 됐으면 `(0, "")` 이다. OpenCode 는 5xx 를 간격을 늘리며
@@ -646,20 +678,15 @@ class Relay:
             elif code != 499:                   # 499 는 상자가 스스로 끊은 것이다
                 self._bad = (self._bad[0] + 1, why or f"추론 서버가 HTTP {code} 로 답했다")
 
-    def _log(self, code, sec, use, why=""):
-        self._count(code, why)
-        if not self.log_path:
+    def _record(self, place, at, code, sec, use, end, gen):
+        """장부에 한 줄을 맡긴다. 금액은 지금의 단가로 정해 적는다."""
+        if self.ledger is None:
             return
-        row = {"at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "model": self.model_name,
-               "code": code, "sec": round(sec, 2), "in": use.get("in"), "cached": use.get("cached"), "out": use.get("out")}
-        try:
-            fd = os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-            try:
-                os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
-            finally:
-                os.close(fd)
-        except OSError as e:
-            print(f"[apirun] 모델 호출 기록을 못 남겼다({self.id8}): {e.strerror}", file=sys.stderr, flush=True)
+        usd, src, why = ar_ledger.price(use, place.price, end)
+        name, _, model = self.model_name.partition("/")
+        self.ledger.hold({"at": at, "sid": self.sid, "place": name, "model": model, "sec": round(sec, 2), "code": code,
+                          "tok_in": use.get("in"), "tok_cached": use.get("cached"), "tok_out": use.get("out"),
+                          "usd": usd, "src": src, "why": why, "gen": gen})
 
 
 class _Watch:

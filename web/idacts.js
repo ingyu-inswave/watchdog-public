@@ -4,7 +4,7 @@
    ① 칸이 화면을 따라간다 — 머리 줄(`data-rk-part="line"`)이 조각으로 바뀌면 「지금 할 일」 칸의 이름·아이콘을 그 줄의 표식
       (`data-pact-name`·`data-pact-icon`, `next_view.mark_go`)에서 다시 읽고, 단추가 없어지면 칸을 빼고 생기면 넣는다. 완료는 그 단추가
       숨은 동안(닫혀 취소를 기다리는 동안, web/diag.js) 빠진다. 고정 칸은 머리 단추의 `data-on` 을 따라 「고정 해제」와 `aria-pressed`(켜진 바탕)다.
-      칸이 빠지거나 들면 `ui.seat` 과 같은 규칙으로 다시 앉힌다 — 넷까지는 한 줄, 넘으면 앞 넷이 아랫줄이고 첫째(대화)가 오른쪽 끝이다.
+      칸이 빠지거나 들면 `ui.seat` 과 같은 규칙으로 다시 앉힌다 — 첫째(대화)가 아랫줄 오른쪽 끝이고 왼쪽으로, 넷이 차면 윗줄이다.
    ② 칸으로 누른 고정 — 폰에서는 머리 단추가 걷혀(`data-pc`) 그려지지 않는다. 그 단추가 제출되면 쪽을 떠나지 않고 같은 폼을 fetch 로
       보내고, 칸 이름·제목 앞 핀을 바꾼 뒤 아래 알림 줄에 10초 「되돌리기」를 세운다. 되돌리기는 반대 뜻(`on`)의 같은 POST 다.
       보이는 머리 단추로 누르면 지금처럼 폼이 나간다. 칸으로 누른 완료의 알림 줄은 web/diag.js 몫이다.
@@ -35,12 +35,15 @@
     b.innerHTML='<span class="msr" aria-hidden="true"></span><span class="fabn"></span>';
     paint(b,name,ic);return b;
   }
-  /* `ui.seat` — 넷까지는 왼쪽부터 한 줄, 넘으면 윗줄(뒤 칸들을 오른쪽부터) 그리고 아랫줄(앞 넷을 오른쪽부터) */
+  /* `ui.seat` — 첫째가 오른쪽 아래 끝(엄지 쪽)이고 왼쪽으로, 넷이 차면 윗줄 오른쪽부터. 윗줄이 먼저인 DOM 차례이고 빈 자리는 null */
   function seat(list){
-    if(list.length<=4)return list;
-    var up=list.slice(4,8).reverse(),out=[];
-    while(out.length+up.length<4)out.push(null);
-    return out.concat(up,list.slice(0,4).reverse());
+    var out=[],i,row;
+    for(i=0;i<list.length;i+=4){
+      row=list.slice(i,i+4).reverse();
+      while(row.length<4)row.unshift(null);
+      out=row.concat(out);
+    }
+    return out;
   }
   function sync(){
     var go=target('go'),pin=target('pin'),want=[];

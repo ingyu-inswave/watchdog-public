@@ -223,11 +223,13 @@ html:has(#sessionchat.talk),body:has(#sessionchat.talk){height:100%;overflow:hid
 body:has(#sessionchat.talk){padding:0}
 @media (min-width:1180px){body:has(#sessionchat.talk):not(.nochrome){padding:0 0 0 var(--rail)}}   /* 따로 연 창(`nochrome`)엔 레일이 없다 — 그 폭을 비우지 않는다(#20485 5-5) */
 /* 쓰는 마크 표지와 띠는 대화 면에도 선다(이슈 #20568 판단 7) — 바닥 칸 윗변 위. 앵커를 모르는 브라우저는 빈 바닥 칸 높이로 어림한다 */
-body:has(#sessionchat.talk) :is(.markchip,.markbar){bottom:calc(128px + var(--sab))}
+body:has(#sessionchat.talk) :is(.markchip,.markbar,.fabgauge){bottom:calc(128px + var(--sab))}
 @supports (anchor-name:--a){
   #sessionchat.talk>.sc-dockwrap{anchor-name:--tkdock}
-  body:has(#sessionchat.talk) :is(.markchip,.markbar){position-anchor:--tkdock;bottom:calc(anchor(top) + 8px)}
+  body:has(#sessionchat.talk) :is(.markchip,.markbar,.fabgauge){position-anchor:--tkdock;bottom:calc(anchor(top) + 8px)}
 }
+/* 대화 화면은 ＋ 를 감추고 부하 눈금(이슈 #20679)만 세운다 — 꼴은 shell.css 의 「떠 있는 메뉴」 블록, 자리는 위 두 줄 */
+@media (max-width:1179px) and (pointer:coarse){body:has(#sessionchat.talk) .fabgauge.fl-on{opacity:1;visibility:visible;transform:none}}
 #sessionchat.talk{display:flex;flex-direction:column;height:100vh;height:100dvh;margin:0;border:0;border-radius:0;min-width:0}
 
 /* 머리 줄(판단 2) — 번호 · 제목(말줄임, 전문은 title) · 면 전환 · 도구 보기 손잡이. 한 줄이다 */

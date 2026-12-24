@@ -217,13 +217,14 @@ def rename(conn, iid, title):
 
 def archive_refusal(conn, row, what="보관할"):
     """대화 한 줄(`get` 의 칸)을 보관할(`what`) 수 없는 까닭, 할 수 있으면 빈 글 — 일하는 중(`work`)이거나 열린 결정이 있거나 「여유가
-    돌아오면 보내기」·예약 발송 글이 남아 있다. 글로 묻고 쉬는 것(`wait`)은 막지 않는다 — 볼일이 끝난 대화를 답 없이 치울 길이 없었다."""
+    돌아오면 보내기」·예약 발송·받아쓰는 중인 음성 글이 남아 있다. 글로 묻고 쉬는 것(`wait`)은 막지 않는다 — 볼일이 끝난 대화를 답 없이 치울 길이 없었다."""
     if row["turn"] == "work":
         return f"지금 일하는 중인 대화는 {what} 수 없다"
     if any(not d["deferred_at"] for d in tracker.decisions(conn, row["issue_id"], state="open")):
         return ASKING_TEXT.format(what=what)
-    if row["hold_at"] or conn.execute("SELECT 1 FROM issue_session_chat WHERE issue_id=? AND state IN ('sched','held','after')",
-                                      (row["issue_id"],)).fetchone():
+    if row["hold_at"] or conn.execute(
+            "SELECT 1 FROM issue_session_chat WHERE issue_id=? AND state IN ('sched','held','after','stt')",
+            (row["issue_id"],)).fetchone():
         return f"보내려고 기다리는 글이 있는 대화는 {what} 수 없다"
     # 방금 보낸 글이 멈춘 세션을 깨우는 중 — 기록이 자라기 전이라 턴은 아직 「마침」이다. 행(`waking`)이 아니라 도는 일을 본다: 묵은 행이 영영 막지 않게
     import sessionwake

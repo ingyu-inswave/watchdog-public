@@ -341,6 +341,17 @@ def scanned_at(uconn):
     return r["v"] if r else ""
 
 
+def _not_told_elsewhere(tconn, rows):
+    """API 모델로 띄운 세션은 Claude 기록이 없는 것이 정상이라 못 센 회차가 아니다(이슈 #20686). 다만 실제 금액 줄이 말하는
+    것(조각 자리 `usage.told`)만 뺀다. 부른 기록이 없는 API 세션까지 빼면 두 자리 어디에도 안 보인다."""
+    import plugin_registry
+    if not rows or not plugin_registry.FRAGMENTS.get("usage.told"):
+        return rows
+    got = plugin_registry.fragment_results("usage.told", conn=tconn, bgs={r["bg_id"][:8] for r in rows})
+    told = set().union(*(x for x in got if isinstance(x, (set, frozenset))))
+    return [r for r in rows if r["bg_id"][:8] not in told]
+
+
 def missing(uconn, tconn, since, until, *, root=None, shared=None):
     """기간 안에 시작한 회차 가운데 센 것이 없는 것. bg 하나에 한 번, 주 이슈에만 적는다. `shared` 는 `owners` 와 같다."""
     since, until = since[:13], until[:13]
@@ -353,6 +364,7 @@ def missing(uconn, tconn, since, until, *, root=None, shared=None):
         row = shared.primary(tconn, bg)
         if row is not None and since <= row["created"] < until:
             found.append(row)
+    found = _not_told_elsewhere(tconn, found)
     if not found:
         return []
     scanned = scanned_at(uconn)

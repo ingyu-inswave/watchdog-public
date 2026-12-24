@@ -1102,9 +1102,9 @@ def test_flow_writes_carry_an_own_ticket():
     assert js.count("var t = ticket(id);") == 2                     # 행 동작 폼과 알림 되돌리기 — 쓰는 이슈 번호를 표에 적는다
     assert "F.mine(id ? [+id] : null)" in js
     assert "stay(key, t); else refreshList(false, true, t);" in js
-    assert "function refreshList(force, kept, t, q){" in js and "function pullList(force, kept, t, q){" in js
+    assert "function refreshList(force, kept, t, q, poll){" in js and "function pullList(force, kept, t, q, poll){" in js
     assert "chase();\n      adopt(t, node);\n      return true;" in js
-    assert ".catch(function(e){ lh.at = 0; adopt(t, null);" in js
+    assert ".catch(function(e){\n      adopt(t, null);" in js
 
 
 def test_alien_issue_numbers_in_a_push():

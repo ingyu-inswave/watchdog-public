@@ -366,6 +366,6 @@ def test_text_belongs_to_its_slot(scene):
 
 def test_shell_draws_the_entry_with_its_key():
     html = desk.render_shell("/issues", stamp=("B", 5))
-    dial = re.search(r'<div class="fabacts">(.*?)</div>', html, re.S).group(1)
+    dial = re.search(r'<div class="fabacts">(.*?)<label class="fabmain"', html, re.S).group(1)
     assert 'data-ss-open=".topsend"' in dial and "<kbd>p</kbd>" in dial
     assert ui.SCREENSEND_JS_URL not in html                                     # 창은 칸이 싣는다

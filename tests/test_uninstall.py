@@ -28,6 +28,13 @@ FAKE_SYSTEMCTL_UN = FAKE_SYSTEMCTL_LIVE.replace('''  *) echo "모르는 동사''
 assert FAKE_SYSTEMCTL_UN != FAKE_SYSTEMCTL_LIVE
 
 
+# `is-active` 가 낱말을 답하는 꼴 — DB 문과 다리의 임시 유닛은 낱말로 산 것을 가린다.
+FAKE_SYSTEMCTL_DOOR = FAKE_SYSTEMCTL_UN.replace(
+    '''[ -e "$st/$1.active" ] || exit 3 ;;''',
+    '''if [ -e "$st/$1.active" ]; then cat "$st/$1.active" | grep . || echo active; else echo inactive; exit 3; fi ;;''')
+assert FAKE_SYSTEMCTL_DOOR != FAKE_SYSTEMCTL_UN
+
+
 def _world(tmp_path, stub, systemctl=None):
     w = World(tmp_path, stub, **({"systemctl": systemctl} if systemctl else {}))
     fake = tmp_path / "fakebin" / "claude"
@@ -279,3 +286,65 @@ def test_uninstall_without_site_finds_deploy_by_symlink(plain):
     assert not w.dst.exists() and not os.path.lexists(w.home / ".local" / "bin" / "watchdog")
     assert _state(w, "marketplaces.json") == [] and _state(w, "plugins.json") == []
     assert "건너뜀(1 확인)" not in r.stdout
+
+
+# ── DB 문과 다리의 임시 유닛(이슈 #20676) ─────────────────────────────
+
+DOOR, LINK = "watchdog-dbdoor", "watchdog-link-loopback"
+
+
+def _door_up(w, door="active", link="activating"):
+    """띄운 표지와 산 유닛 둘을 놓고, 낱말을 답하는 가짜 systemctl 로 바꾼다. → 표지 자리."""
+    fake = w.root / "fakebin" / "systemctl"
+    fake.write_text(FAKE_SYSTEMCTL_DOOR, encoding="utf-8")
+    fake.chmod(0o755)
+    (w.state / "units").mkdir(parents=True, exist_ok=True)
+    for name, word in ((DOOR, door), (LINK, link)):
+        if word:
+            (w.state / "units" / f"{name}.active").write_text(word + "\n", encoding="utf-8")
+    mark = w.home / ".watchdog" / "run" / "units.json"
+    mark.parent.mkdir(exist_ok=True)
+    mark.write_text("{}", encoding="utf-8")
+    return mark
+
+
+def _stops(w):
+    return [c for c in w.log("systemctl.log") if c.startswith("--user stop ")]
+
+
+def test_uninstall_stops_door_and_link_units(plain):
+    """다리를 먼저, 문을 나중에 멈추고 표지를 지운다. 되살리기를 되풀이하는 것(activating)도 산 것이다."""
+    w = plain
+    mark = _door_up(w)
+    r = _un_ok(w, "--dry-run")
+    assert f"(dry-run) DB 문과 다리를 멈춘다: {LINK} {DOOR}" in r.stdout
+    assert _stops(w) == [] and mark.exists() and w.dst.exists()
+
+    r = _un_ok(w, "--yes")
+    assert _stops(w) == [f"--user stop {LINK}", f"--user stop {DOOR}"]
+    assert f"걷었다 {LINK}" in r.stdout and f"걷었다 {DOOR}" in r.stdout
+    assert not mark.exists() and not w.dst.exists()
+
+
+def test_uninstall_skips_dead_door_units(plain):
+    w = plain
+    mark = _door_up(w, door="active", link="")
+    _un_ok(w, "--yes")
+    assert _stops(w) == [f"--user stop {DOOR}"] and not mark.exists()
+
+
+def test_uninstall_without_door_mark_asks_nothing(plain):
+    """띄운 적이 없으면 두 이름을 systemd 에 묻지도 않는다."""
+    w = plain
+    _door_up(w).unlink()
+    _un_ok(w, "--yes")
+    assert not [c for c in w.log("systemctl.log") if DOOR in c or LINK in c]
+
+
+def test_uninstall_no_systemd_keeps_deploy_while_door_mark_remains(plain):
+    """못 멈추는 자리에서 코드를 지우면 임시 유닛이 없는 파일을 끝없이 다시 띄운다."""
+    w = plain
+    mark = _door_up(w)
+    r = _un_ok(w, "--no-systemd", "--yes")
+    assert LINK in r.stdout and DOOR in r.stdout and "남았다" in r.stdout
+    assert mark.exists() and w.dst.exists() and _stops(w) == []

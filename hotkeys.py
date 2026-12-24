@@ -58,9 +58,9 @@ SEARCH_ONLY = (("/usage", "토큰 사용량"),)
 
 
 def search_only():
-    """검색 창에만 서는 화면의 (path, label, group_label) — 그룹은 그 화면이 켜는 묶음의 지금 이름
+    """검색 창에만 서는 화면의 (path, label, group_label) — 위 표와, 다른 화면에 자리를 내준 대신 화면(`ui.stood_down`, 이슈 #20686). 그룹은 그 화면이 켜는 묶음의 지금 이름
     (`ui.group_label_of`, 이슈 #20514 — 내 묶음 이름을 따르고, 그 묶음을 지웠으면 "")."""
-    return [(p, label, ui.group_label_of(p)) for p, label in SEARCH_ONLY]
+    return [(p, label, ui.group_label_of(p)) for p, label in SEARCH_ONLY + ui.stood_down()]
 
 
 def slots():

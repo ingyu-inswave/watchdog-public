@@ -447,6 +447,11 @@ class Turn:
             by_name.setdefault(n[1], n)
         tests = [*by_name, *(f"{lane} 레인" for lane in lanes)]
         rows, blamed, spans = [], [], []
+        seen = mainfix._seen(self.state(), "tests")      # 앞 수리 이슈의 수 — 이번 것은 이슈를 만든 뒤에 오른다. 못 읽으면 빈 기록이다
+
+        def often(name):
+            n = seen.get(name, [0])[0]
+            return f" · 최근 7일 안에 수리 이슈 {n + 1}번째" if n else ""
         for name, n in by_name.items():
             w = why[n]
             if w["why"] == "found":
@@ -461,8 +466,8 @@ class Turn:
             else:
                 said = "견줄 마지막 초록이 없어 탓을 찾지 않았다"
                 spans.append((good, self.sha))
-            rows.append(f"- `{name}`({n[0]}): {said}")
-        rows += [f"- {lane} 레인: 다시 돌 시험 이름이 없다. {said[:300]}" for lane, said in lanes.items()]
+            rows.append(f"- `{name}`({n[0]}): {said}{often(name)}")
+        rows += [f"- {lane} 레인: 다시 돌 시험 이름이 없다. {said[:300]}{often(f'{lane} 레인')}" for lane, said in lanes.items()]
         if lanes:
             spans.append((good, self.sha))
         again = [shlex.join([*self.gate["rerun"], *map(_arg, by_name.values())])] if by_name else []
@@ -488,7 +493,9 @@ class Turn:
     def ending(self):
         return ["## 할 일", "", "고치거나, 탓한 머지를 되돌리는 커밋을 만들어 머지 큐에 올린다. 머지 큐의 짧은 점검은 이 시험을 돌지 않을 수 있으니 "
                 "올리기 전에 위 명령으로 통과를 본다. main 은 다음 3시간 차례에 다시 잰다(급하면 `bin/main-check`).", "",
-                mainfix.revert_note(), "", f"로그: {self.log}"]
+                mainfix.revert_note(), "",
+                "이 시험이 수리 이슈에 두 번째부터 오른 것이면, 고칠 때 짧은 점검에 넣을지 본다: `bin/claude-test` 의 `PRECHECK`. "
+                "넣는 것은 진짜 브라우저를 띄우지 않고 부하에 흔들리지 않는 시험만이다.", "", f"로그: {self.log}"]
 
 
 def _published_tree_red(text):

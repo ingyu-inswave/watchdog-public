@@ -30,6 +30,7 @@ import scope as scopes
 import screensend
 import sessguard
 import sessionctl
+import stuck
 import talk
 import textindex
 import tracker
@@ -225,6 +226,11 @@ class _Live(NamedTuple):
         return self.state == "blocked" and self.age >= AGENT_LAG_S
 
 
+def _asked(conn, iid, got):
+    """막혔다는 세션이 사람 답을 기다리나 — 글로 물었거나, 기계 일을 기다리지 않으면서 바란 것이 있다(못 읽었으면 있는 것으로 친다)."""
+    return stuck.asks(got) or got.want != "" and machinewait.peek(conn, iid) is None
+
+
 def _judge(conn, rows, row, live):
     """기록 꼬리 → `(turn, turn_at)`. 마지막 턴 하나로 정하고, 세션 목록은 기록이 말하지 않는 것(물음으로 마쳤나, 턴 끝 줄 없이
     끝났나)에만 쓴다. 정할 것이 없으면 담아 둔 값 그대로다."""
@@ -239,7 +245,8 @@ def _judge(conn, rows, row, live):
     # 사람 답을 기다린다. 끝난 프로세스가 남긴 열린 카드는 받을 쪽이 없다.
     if transcript.late_card(rows) or (not end and not tn["proc_end"] and transcript.card_tool(rows)):
         return "wait", last
-    blocked = live.blocked and machinewait.peek(conn, row["issue_id"]) is None      # 머지·push 를 기다리면 물음이 아니다
+    # 머지·push 를 기다리거나 마지막 글이 묻지 않았으면(이슈 #20698) 물음이 아니다
+    blocked = live.blocked and _asked(conn, row["issue_id"], stuck.read(rows))
     if end:
         at = _local(end["ts"])
         # 정리자가 세션을 멈추면 기록이 바뀌고 상태는 사라진다 — 같은 턴이면 앞서 본 물음을 지킨다
@@ -370,7 +377,7 @@ def refresh(conn, *, agents, now=None, registry=None):
             continue
         if mtime == row["src_mtime"] and not _reread(row, live):
             # 세션은 턴이 끝난 뒤에야 「막힘」이 된다 — 기록은 그대로다
-            if row["turn"] == "done" and live.blocked and machinewait.peek(conn, iid) is None:
+            if row["turn"] == "done" and live.blocked and _asked(conn, iid, stuck.of_path(path)):
                 writes.append((row, {"turn": "wait", **({ASKED_AT: row["turn_at"]} if chat else {})}, None))
             continue
         tail = transcript.tail_rows(path, TAIL_BYTES)

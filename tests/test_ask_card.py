@@ -118,6 +118,7 @@ def test_cli_separates_the_two_forms(monkeypatch, capsys, args, said):
     ("- **1:** 🟢 가\n- **2:** 🔴 나", "choices"),
     ("needs input: 계정 이름", "needs"),
     ("blocked: 다음 회차 수동 발사 대기", "needs"),
+    ("**이 작업을 새 이슈로 만들어 바로 시작할까요?** 그동안 시험을 계속합니다.", "question"),      # 굵은 글씨가 물음표를 감쌌다(#20698)
     ("로그를 봤습니다. 어느 사이트인가요?", "question"),
     ("이대로 지울까요?", "question"),
     ("이대로 지울까요?(기본은 1번)", "question"),

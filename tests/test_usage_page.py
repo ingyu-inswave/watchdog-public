@@ -14,6 +14,7 @@ import console
 import defaults
 import desk
 import pace
+import plugin_registry
 import stages
 import tracker
 import ui
@@ -24,7 +25,7 @@ import usageshare
 import usagewin
 import view
 from helpers import LiveConsole
-from test_usagecalc import M, ODD, SONNET, old_row, sess, use
+from test_usagecalc import M, ODD, SONNET, issue, old_row, sess, use
 from test_pace import sample, write_log
 from test_usagecalc import u  # noqa: F401 — 가짜 사용량 DB
 from test_usagewin import NOW, acct, at, epoch, log, make_issue, publish
@@ -1089,3 +1090,110 @@ def test_speed_아이콘은_폰트와_사전에_있다():
     import pathlib
     names = pathlib.Path(up.__file__).with_name("assets").joinpath("msr-icons.txt").read_text(encoding="utf-8").split()
     assert "speed" in names and "speed" in iconwords.ICONS
+
+
+# ── API 모델의 실제 금액 한 줄(이슈 #20686) ─────────────────
+
+REAL = '<p class="real-line">실제로 낸 돈</p>'
+
+
+@pytest.fixture
+def real(monkeypatch):
+    """`usage.real` 자리의 대역(과 「API 로만 돈」 세션 하나를 말하는 `usage.told`). 받은 값을 모아 낸다. `real.off()` 는 플러그인을 안 켠 관제소."""
+    class Real(list):
+        def off(self):
+            for slot in ("usage.real", "usage.told"):
+                monkeypatch.setitem(plugin_registry.FRAGMENTS, slot, [])
+
+        def on(self):
+            def frag(since, until, iid, label):
+                self.append((since, until, iid, label))
+                return REAL
+            monkeypatch.setitem(plugin_registry.FRAGMENTS, "usage.real", [("apirun", frag)])
+            monkeypatch.setitem(plugin_registry.FRAGMENTS, "usage.told", [("apirun", lambda conn, bgs: {"c0000013"} & set(bgs))])
+    got = Real()
+    got.on()
+    return got
+
+
+def only_adds(show, real, **q):
+    """조각이 있는 화면 — 그 줄을 빼면 조각이 없는 화면과 한 글자도 다르지 않다."""
+    real.off()
+    before = show(**q)
+    real.on()
+    got = show(**q)
+    assert got.count(REAL) == 1 and got.replace(REAL, "") == before, q
+    return got
+
+
+def test_합계_카드_끝에_실제_금액_한_줄이_선다(show, u, conn, real):
+    crowd(u, conn)
+    for days in (7, 30):
+        got = only_adds(show, real, days=days)
+        assert f"공식 API 단가로 바꾼 값이다.</p>{REAL}</section>" in got
+        assert real[-1] == (*usagewin.window(NOW, days)[:2], None, f"최근 {days}일")
+
+
+def test_줄일_곳과_가르기와_팀_탭에는_없다(show, u, conn, real):
+    crowd(u, conn)
+    for tab in ("cut", "split", "team"):
+        assert REAL not in show(tab=tab), tab
+    assert not real
+
+
+def test_센_Claude_칸이_없으면_빈_화면_글_앞에_선다(show, u, conn, real):
+    for q in ({}, {"days": 30}):
+        got = only_adds(show, real, **q)
+        assert got.index(REAL) < got.index("에는 쓴 것이 없다")
+    for tab in ("cut", "split"):
+        assert REAL not in show(tab=tab), tab
+
+
+@pytest.mark.parametrize("book", ["없음", "안_셈"])
+def test_셈_책이_없거나_안_셌어도_빈_화면_앞에_선다(show, u, conn, real, monkeypatch, tmp_path, book):
+    if book == "없음":
+        monkeypatch.setattr(config, "USAGE_DB_PATH", str(tmp_path / "none.db"))
+    else:
+        u.execute("DELETE FROM meta")
+    for q, iid, days in (({}, None, 7), ({"days": 30}, None, 30), ({"issue": 5}, 5, 7)):
+        got = only_adds(show, real, **q)
+        assert got.index(REAL) < got.index("아직 한 번도 세지 않았다")
+        assert real[-1] == (*usagewin.window(NOW, days)[:2], iid, f"최근 {days}일")
+    got = only_adds(show, real, issue=5, days="all")
+    assert real[-1] == (*usagewin.window(NOW, None)[:2], 5, "전체")
+    for tab in ("cut", "split", "team"):
+        assert REAL not in show(tab=tab), tab
+
+
+def test_이슈_상세의_네_갈래_모두에_선다(show, u, conn, real):
+    a, _ = crowd(u, conn)                                                                 # 칸 있음
+    old = make_issue(conn, "c0000011", "지난 일", created="2026-11-20T08:00:00")           # 이 기간에 없음
+    use(u, "c0000011", hour="2026-11-20T09")
+    lost = make_issue(conn, "c0000012", "못 센 일", created="2026-12-14T08:00:00")         # 하나도 못 셈
+    none = issue(conn, "회차 없는 일")                                                      # 센 회차 없음
+    for iid, said in ((a, "환산"), (lost, "하나도 못 세어")):
+        got = only_adds(show, real, issue=iid)
+        assert said in text(got) and f'{REAL}<p class="us-acts">' in got, said
+        assert real[-1] == (*usagewin.window(NOW, 7)[:2], iid, "최근 7일")
+    # 실제 금액이 서면 「쓴 것이 없다」는 거짓이라 Claude 의 몫이라고 말한다
+    for iid, plain, said in ((old, "에는 이 이슈에 쓴 것이 없다", "에는 이 이슈에서 Claude로 쓴 것이 없다"),
+                             (none, "이 이슈는 센 회차가 없다", "이 이슈에서 Claude로 돈 회차는 없다")):
+        got = show(issue=iid)
+        assert said in text(got) and f'{REAL}<p class="us-acts">' in got and plain not in text(got)
+    real.off()
+    assert "에는 이 이슈에 쓴 것이 없다" in text(show(issue=old)) and "이 이슈는 센 회차가 없다" in text(show(issue=none))
+
+
+def test_이슈_상세의_전체_기간도_실제_금액을_묻는다(show, u, conn, real):
+    a, _ = crowd(u, conn)
+    only_adds(show, real, issue=a, days="all")
+    assert real[-1] == (*usagewin.window(NOW, None)[:2], a, "전체")
+
+
+def test_API_로만_돈_이슈는_못_센_회차가_아니라_센_회차_없음과_실제_금액이다(show, u, conn, real):
+    iid = make_issue(conn, "c0000013", "API 로만", created="2026-12-14T08:00:00")
+    tracker.bg_launch_add(conn, "c0000013", driver="api")
+    got = show(issue=iid)
+    assert "Claude로 돈 회차는 없다" in text(got) and "못 세어" not in text(got) and REAL in got
+    real.off()                                                          # 줄이 설 수 없으면 못 센 회차로 남긴다
+    assert "하나도 못 세어" in text(show(issue=iid))

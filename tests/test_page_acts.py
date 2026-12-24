@@ -38,13 +38,49 @@ def test_more_argument_is_gone():
 
 
 def test_seat_rule():
+    """자리는 칸 수와 상관없이 첫째가 오른쪽 아래(엄지 쪽)이고 왼쪽으로, 넷이 차면 윗줄 오른쪽부터다(이슈 #20679, 설계 7절)."""
     a = [("k%d" % i, str(i), "i%d" % i, "/x") for i in range(6)]
-    assert ui.seat(a[:3]) == [[a[0], a[1], a[2]]]
-    assert ui.seat(a[:4]) == [[a[0], a[1], a[2], a[3]]]
+    assert ui.seat(a[:1]) == [[None, None, None, a[0]]]
+    assert ui.seat(a[:3]) == [[None, a[2], a[1], a[0]]]
+    assert ui.seat(a[:4]) == [[a[3], a[2], a[1], a[0]]]
+    assert ui.seat(a[:5]) == [[None, None, None, a[4]], [a[3], a[2], a[1], a[0]]]
     assert ui.seat(a) == [[None, None, a[5], a[4]], [a[3], a[2], a[1], a[0]]]
     b = [("k%d" % i, str(i), "i%d" % i, "/x") for i in range(8)]
     assert ui.seat(b) == [[b[7], b[6], b[5], b[4]], [b[3], b[2], b[1], b[0]]]
     assert ui.seat(()) == []
+
+
+def test_fab_rare_buttons_follow_the_cells_in_their_own_box():
+    """맨위로·관제소 바꾸기·앱 설정은 「어디서나」 칸 뒤 `.fabrare` 에 따로 선다(이슈 #20679, 설계 7절). 데스크톱은 `display:contents` 라 알약 차례가 그대로다."""
+    h = ui.fab_html(search=True)
+    m = re.search(r'<div class="fabsec fabany".*?<div class="fabcells">(.*?)</div><div class="fabrare">(.*?)</div></div>', h, re.S)
+    assert m
+    cells, rare = m.groups()
+    for hook in ("data-wd-new", "data-newtalk", "data-ss-open", "data-swopen", "data-app-rec"):
+        assert hook in cells and hook not in rare, hook
+    assert rare.index('class="fabact fabtop"') < rare.index("data-app-consoles") < rare.index("data-app-settings")
+    assert re.search(r'data-app-consoles hidden aria-label="관제소 바꾸기">.*?<span class="fabn">관제소<span class="fabpc"> 바꾸기</span></span>', rare, re.S)
+    assert ".fabsec,.fabcells,.fabrare{display:contents}" in ui.SHELL_CSS
+    phone = "".join(_blocks(ui.CSS, PHONE_TOUCH))
+    assert _decls(phone, ".fabany>.fabcells")["flex-flow"] == "row-reverse wrap-reverse"
+
+
+def test_issue_view_cells_drop_only_when_the_bottom_issue_cell_carries_views(monkeypatch):
+    """하단 줄에 「이슈」 칸(`data-views`)이 있는 콘솔은 작업·만든 순이 「이 화면」에서 빠진다(이슈 #20679). 다른 콘솔은 그대로다."""
+    import flow_view as fv
+    full = ["turn", "made", "delegate", "find", "layout", "foldall", "more", "scope"]
+    monkeypatch.setattr(ui, "_MINE", ("/decisions", "/issues"))
+    work = fv.view_acts("turn", "")
+    assert [a[0] for a in work] == full[2:] and fv.view_on("turn", work) == fv.view_on("made", work) == ""
+    assert [a[0] for a in fv.view_acts("turn", "", tab="mine")] == ["oneline", "delegate", "find", "more", "scope"]
+    pages = _issue_pages(monkeypatch)
+    for html in pages.values():
+        here = _sec(_fab(html), "fabhere")[2]
+        assert "data-fk=\"turn\"" not in here and "data-fk=\"made\"" not in here and "aria-current" not in here
+    for mine in ((), ("/decisions",), ("/decisions", "/merge", "/plan", "/talk", "/issues")):      # 안 고름, 이슈 칸 없음, 다섯째(하단 줄 밖)
+        monkeypatch.setattr(ui, "_MINE", mine)
+        acts = fv.view_acts("turn", "")
+        assert [a[0] for a in acts] == full and fv.view_on("turn", acts) == "turn", mine
 
 
 # ── 머리 글자 시험 ──────────────────────────────────────────────────────
@@ -141,13 +177,13 @@ def test_phone_head_hides_send_search_and_mark(kw):
 # ── 떠 있는 메뉴 ────────────────────────────────────────────────────────
 
 def _fab(html):
-    i = html.index('<div class="fab">')
+    i = html.index('<div class="fab" ')
     return html[i:html.index('<label class="fabmain"', i)]
 
 
 def _sec(fab, kind):
     m = re.search(r'<div class="fabsec %s" role="group" aria-label="([^"]+)">'
-                  r'<span class="fabsech" aria-hidden="true">([^<]+)</span><div class="fabcells">(.*?)</div></div>' % kind, fab, re.S)
+                  r'<span class="fabsech" aria-hidden="true">([^<]+)</span><div class="fabcells">(.*?)</div>(?:<div class="fabrare">.*?</div>)?</div>' % kind, fab, re.S)
     return m and m.groups()
 
 
@@ -161,17 +197,19 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
     fab = _fab(html)
     any_ = _sec(fab, "fabany")
     assert any_[:2] == ("어디서나", "어디서나")
-    assert _names(any_[2]) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "폰 녹음", "앱 설정", "관제소 바꾸기"]
+    assert _names(any_[2]) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "폰 녹음"]
     assert 'data-app-rec hidden>' in any_[2]                            # 앱이 녹음을 쓸 때만 서는 칸(판 4) — 처음엔 감춰 둔다
-    assert 'data-app-settings hidden>' in any_[2]                       # 앱 안에서만 서는 칸(이슈 #20594) — 처음엔 감춰 둔다
-    assert 'data-app-consoles hidden>' in any_[2]                       # 이은 관제소가 둘 이상일 때만 서는 칸(판 2) — 처음엔 감춰 둔다
-    assert '<p class="fabhint" hidden>누른 채 밀어서 떼도 된다</p>' in fab
+    rare = fab[fab.index('<div class="fabrare">'):]                       # 드문 셋은 칸 뒤 작은 단추(이슈 #20679)
+    assert 'data-app-settings hidden>' in rare                           # 앱 안에서만 서는 칸(이슈 #20594) — 처음엔 감춰 둔다
+    assert 'data-app-consoles hidden' in rare                            # 이은 관제소가 둘 이상일 때만 서는 칸(판 2) — 처음엔 감춰 둔다
+    assert '<p class="fabhint" hidden><span data-h="slide" hidden>누른 채 밀어서 떼도 된다.</span><span data-h="ring" hidden></span>' in fab
+    assert '<div class="fabload" hidden></div>' in fab                  # 부하 줄의 자리(이슈 #20679) — 폰에서 펼 때 채운다
     assert "fabhere" not in fab                                         # 절이 비면 서지 않는다
 
     acts = (("up", "STT 업로드", "mic", "/meetings?upload=1"), ("log", "기록", "history", "log"))
     fab = _fab(ui.page("t", "", acts=acts))
     here = _sec(fab, "fabhere")
-    assert here[:2] == ("이 화면", "이 화면") and _names(here[2]) == ["STT 업로드", "기록"]
+    assert here[:2] == ("이 화면", "이 화면") and _names(here[2]) == ["기록", "STT 업로드"]      # 첫째가 오른쪽 끝이다(이슈 #20679)
     assert f'<a class="fabact" href="/meetings?upload=1" data-fk="up">{ui.icon("mic")}' in here[2]
     assert f'<button type="button" class="fabact" data-fab-pact="log" data-fk="log">{ui.icon("history")}' in here[2]
     assert fab.index("fabany") < fab.index("fabhere")                   # 바닥(엄지 쪽)이 이 화면이다
@@ -192,7 +230,7 @@ def test_fab_sections_and_secbtn_in_page(monkeypatch):
 def test_unfolded_console_gets_search_cell(monkeypatch):
     monkeypatch.setattr(ui, "folded", lambda: False)
     cells = _sec(_fab(ui.page("t", "")), "fabany")[2]
-    assert _names(cells) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "맨위로", "통합 검색", "폰 녹음", "앱 설정", "관제소 바꾸기"]
+    assert _names(cells) == ["새 이슈", "새 대화", "인박스에 던지기", "화면 보내기", "통합 검색", "폰 녹음"]
     assert f'<a class="fabact fabsrch" href="/search" data-swopen>{ui.icon("search")}' in cells
     monkeypatch.setattr(ui, "folded", lambda: True)
     assert "fabsrch" not in ui.page("t", "")
@@ -214,7 +252,7 @@ def test_phone_panel_rules_live_in_the_phone_query():
     # 데스크톱·좁은 마우스 창은 알약 꼴 그대로 — 새 절의 꾸밈은 폰 밖에서 안 선다
     for sel in (".secbtn", ".fabhere", ".fabsech", ".fabsrch"):
         assert re.search(r"(^|[},])\s*" + re.escape(sel) + r"(,[^{]*)?\{[^}]*display:none", ui.CSS, re.M), sel
-    assert ".fabsec,.fabcells{display:contents}" in ui.CSS
+    assert ".fabsec,.fabcells,.fabrare{display:contents}" in ui.CSS
     # 대화 화면에는 ＋ 도 조수 단추도 없다
     assert "body:has(#sessionchat.talk) .secbtn" in ui.TALK_CSS
 
@@ -350,26 +388,27 @@ def test_phone_fab_cell_names_wrap_at_spaces():
     assert d["overflow-wrap"] == "anywhere"
 
 
-# ── 「어디서나」 맨 앞 「저장소」 칸(이슈 #20420 ①) ─────────────────────────────────────────────────────────────────────
+# ── 저장소·인박스 칸은 메뉴 시트가 맡는다(이슈 #20679) ───────────────────────────────────────────────────────────
 
-def test_fab_scope_cell_leads_the_anywhere_section_and_replaces_scope_act():
+def test_fab_has_no_scope_cell_and_still_drops_scope_act():
     h = ui.fab_html(acts=(ui.SCOPE_ACT, ("pin", "고정", "push_pin", "pin")))
-    any_sec = re.search(r'<div class="fabsec fabany".*?<div class="fabcells">(.*?)</div></div>', h, re.S).group(1)
-    first = re.match(r'<button type="button" class="fabact fabscope" data-scope-open aria-haspopup="dialog" aria-label="보는 저장소: [^"]+">'
-                     r'.*?<span class="fabn">저장소 <span data-scope-name>[^<]+</span><span data-scope-otxt> </span></span></button>', any_sec, re.S)
-    assert first, any_sec[:200]
-    # 「이 화면」 칸에는 겹치는 `SCOPE_ACT`(열쇠 scope)가 서지 않고 나머지 칸은 그대로 선다
+    assert "fabscope" not in h and "data-scope-open" not in h and "보는 저장소" not in h
     here = re.search(r'<div class="fabsec fabhere".*', h, re.S).group(0)
     assert 'data-fk="scope"' not in here and 'data-fk="pin"' in here
-    # 칸 하나뿐이던 「이 화면」은 비어 절째 안 선다
     assert 'fabhere' not in ui.fab_html(acts=(ui.SCOPE_ACT,))
 
 
-def test_fab_scope_cell_shows_only_on_the_phone_panel():
-    """＋ 판 「저장소」 칸(#20420 ①)은 기본 감춤이고 폰 판 블록에서만 선다 — 레일 폭과 좁은 마우스 창의 알약 꼴에는 안 선다(리뷰 I1)."""
-    css = ui.SHELL_CSS
-    phone = css.index("@media (max-width:1179px) and (pointer:coarse){\n  body:not(.nochrome){padding-bottom:calc(128px")
-    hide = css.index(".fabscope{display:none}")
-    assert hide < phone and css.index(".fabact{") < hide            # 기본 감춤은 `.fabact` 뒤, 폰 블록 앞
-    assert ".fabscope{display:flex}" in css[phone:css.index("}\n", css.index(".fabscope{display:flex}"))+2]
-    assert css.index(".fabscope{display:flex}") > phone
+def test_fab_keeps_the_scope_cell_only_without_a_menu_cell():
+    """내 메뉴를 안 고른 콘솔(`search`)은 하단에 「메뉴」 칸이 없어 저장소 칸이 ＋ 판에 남는다 — 폰 판에서만 서고 레일과 좁은 마우스 창에는 안 선다."""
+    assert ui.fab_html(search=True).count('class="fabact fabscope" data-scope-open') == 1
+    phone, css = "".join(_blocks(ui.CSS, PHONE_TOUCH)), ui.SHELL_CSS
+    assert _decls(phone, ".fabany .fabscope")["display"] == "flex" and "\n.fabscope{display:none}\n" in css
+
+
+def test_inbox_cell_is_desktop_only_and_the_sheet_row_takes_the_red_mark():
+    """인박스 칸은 폰에서만 감추고(데스크톱 알약에는 남는다), 다른 저장소의 빨간 표지는 메뉴 시트의 「보는 저장소」 줄이 받는다."""
+    phone = "".join(_blocks(ui.CSS, PHONE_TOUCH))
+    assert _decls(phone, ".fabany:not(:has(.fabscope)) .fabinbox")["display"] == "none"
+    assert ":is(.fabscope,.sheet [data-scope-open]).hot>.msr:first-child{color:var(--danger)}" in ui.SHELL_CSS
+    assert 'class="fabact fabinbox" href="/inbox"' in ui.fab_html()
+

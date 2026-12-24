@@ -48,7 +48,10 @@
   }
   /* 조수(`/secretary`)로 가는 것은 누름 규칙 하나가 받는다(web/secretary.js — 고르기·돌아가기) */
   /* 관제소 앱 안의 「폰 녹음」은 옮기지 않고 앱에 말한다(web/appbridge.js) — 녹음 화면에서 뒤로 가면 보던 화면이 남는다 */
-  function go(h){ if (window.wdSec && window.wdSec.claim(h)) return; if (window.wdAppRec && window.wdAppRec(h)) return; location.href = window.__off ? window.__off(h) : h; }
+  function go(h){ if (window.wdSec && window.wdSec.claim(h)) return false; if (window.wdAppRec && window.wdAppRec(h)) return false; location.href = window.__off ? window.__off(h) : h; return true; }
+  /* 폰 단계 껍데기(web/stage.js) — 이 문서가 그 칸일 때만. 결과로 떠난 뒤의 뒤로가 이 창을 말과 결과째로 되살린다(이슈 #20682) */
+  function shell(){ try { var p = window.parent, s = p !== window && p.wdStageShell && p.wdStage; return s && s.found ? s : null; } catch (_) { return null; } }
+  function tell(k, v){ var s = shell(); if (s) s[k](window, v); }
   function token(){ var e = document.querySelector('[data-token]'); return e ? e.getAttribute('data-token') : ''; }
   function ss(k, v){ try { if (v === undefined) return JSON.parse(sessionStorage.getItem(k) || 'null'); sessionStorage.setItem(k, JSON.stringify(v)); } catch (_) { return null; } }
   /* 거르기 칸 기억(이슈 #1449 — IntelliJ 가 고른 거르기를 기억한다). 이 브라우저에만 남는 편의다 */
@@ -416,7 +419,7 @@
   P.kick = function(keepToast, opening){
     var st = this.st, me = this, q = st.q.trim(), tab = this.effTab();
     if (!keepToast) this.toast('');
-    if (!opening) this.pfDrop();
+    if (!opening){ this.pfDrop(); st.pick = null; }
     if (q !== this.pfQ){ this.pfQ = q; st.pfLim = PF_PAGE; }
     if (this.ctl) this.ctl.abort();
     clearInterval(this.timer);
@@ -1195,6 +1198,10 @@
       st.sel = ni >= 0 ? ni : Math.min(st.sel, flat.length - 1);
     }
     else st.sel = flat.findIndex(function(x){ return !x._herego; });      /* 「비슷한 이슈 보기」 는 찾은 것이 아니다 — Enter 는 맨 위 결과를 연다 */
+    if (st.pick){                                          /* 되살린 창 — 떠날 때 고른 줄이 오면 거기 선다 */
+      var pi = flat.findIndex(function(x){ return rowId(x) === st.pick; });
+      if (pi >= 0){ st.sel = pi; st.moved = true; st.pick = null; }
+    }
     if (st.sel < 0 && (this.done || !flat.length)) st.sel = 0;            /* 끝 줄 하나뿐이어도 찾는 동안은 고르지 않는다 — Enter 가 결과보다 먼저 목록으로 간다 */
     /* 자료도 실패 확정도 없는 동안 빈 「동작」에는 고른 행을 두지 않는다(옛 팔레트 판정 F-3) — 그때 맨 위는 포커스한 행의
        첫 동작(확인 창 없이 바로 저장하는 것일 수 있다)이라 자료보다 빠른 Ctrl+K → Enter 가 그것을 눌렀다. ↓ 는 첫 행, ↑ 는 끝 행부터 */
@@ -1242,7 +1249,7 @@
   P.select = function(i){
     var n = this.flat.length;
     if (!n) return;
-    this.st.sel = Math.max(0, Math.min(n - 1, i)); this.st.moved = true;
+    this.st.sel = Math.max(0, Math.min(n - 1, i)); this.st.moved = true; this.st.pick = null;
     this.mark();
     this.foot();
     if (this.showPrev) this.preview();
@@ -1256,10 +1263,10 @@
     try { sessionStorage.setItem('wd.talk.prefill', JSON.stringify({ t: Date.now(), q: q })); } catch (_) { return; }
     /* 폰에서 창이 밀어 둔 이력 칸(`sw`)은 닫을 때 `history.back()` 이 걷는데, 폰 단계 껍데기에서는 그 되돌림이 방금 낸 이동을 덮어 이슈 화면으로
        돌아간다 — 칸을 걷지 않고 비운 뒤 그 칸 자리에서 옮긴다(`location.replace`). 새 칸을 더 쌓으면 /talk 에서 뒤로 갈 때 같은 화면이 두 번 서고
-       (뒤로 두 번). 폰 단계 껍데기의 칸 문서(틀 속)는 껍데기가 이동을 제 이력으로 받아 칸을 비우기만 하고 종전 길로 간다(replace 하면 껍데기가
-       같은 화면을 한 칸 더 쌓는다 — 실측) */
+       (뒤로 두 번). 폰 단계 껍데기의 칸 문서는 손대지 않고 다른 결과와 같은 길(`leave`)로 간다 — 그 길이 칸을 걷은 뒤에 옮긴다. 비워 두면 그 칸이
+       남아 되살린 검색에서 뒤로 한 번이 헛돈다(이슈 #20682) */
     var had = false;
-    try { had = !!(history.state && history.state.sw); if (had) history.replaceState(null, '', location.href); } catch (_) {}
+    try { had = !shell() && !!(history.state && history.state.sw); if (had) history.replaceState(null, '', location.href); } catch (_) {}
     if (had && window.parent === window){
       if (this.mode === 'win') this.close(false);
       var to = app('/talk#new');
@@ -1395,7 +1402,19 @@
   };
   P.leave = function(href, newtab){
     if (newtab){ window.open(app(href), '_blank', 'noopener'); return; }
-    this.close(false, function(){ go(app(href)); });
+    this.close(false, this.going(href));
+  };
+  /* 고른 결과로 옮긴다 — 폰 껍데기에는 옮기기 직전에 되살릴 값을 건넨다. 조수·폰 녹음이 받아 화면이 안 바뀌면(`go` 거짓) 거둔다 */
+  P.move = function(href){
+    if (this.mode === 'win') tell('found', this.snap());
+    if (!go(app(href)) && this.mode === 'win') tell('unfound');
+  };
+  /* 닫은 뒤 결과로 옮기는 `then` — `moves` 표지로 `close` 가 껍데기에 알리는 차례를 가른다 */
+  P.going = function(href){ var me = this, f = function(){ me.move(href); }; f.moves = true; return f; };
+  /* 되살릴 값 — 말·탭·단추 셋·경로·거르기·고른 줄. 같은 문서면 `again` 이 그린 목록을 그대로 다시 보인다(`kept`) */
+  P.snap = function(){
+    var st = this.st, r = this.flat[st.sel];
+    return (this.shot = {q: st.q, tab: st.tab, bo: boFrom(st.bo), path: st.path, filt: st.filt, over: st.over, via: st.via, inc: st.inc, pick: r ? rowId(r) : null});
   };
   /* 자리 목록(B21, 9절 글귀) — 자리 이름은 강조색 밑줄 링크 + 그 자리의 줄 번호, 종류, 같은 커밋 이름, 날짜 */
   function placesHTML(r){
@@ -1550,7 +1569,7 @@
 
   /* 열기·새 탭·경로 복사·「develop 에서 열기」(결정 23·39·47). 연 것은 열기 직전 기록한다 */
   P.activate = function(how){
-    var r = this.flat[this.st.sel], st = this.st;
+    var r = this.flat[this.st.sel], st = this.st, me = this;
     if (!r) return;
     /* 화면 안 줄(판단 7) — 창을 닫고(포커스를 되돌리면 스크롤이 흔들린다) 그 자리로. 새 탭·복사는 없다 */
     if (isPf(r)){
@@ -1573,7 +1592,7 @@
     if (q){ recentQ = [q].concat(recentQ.filter(function(x){ return x !== q; })).slice(0, 50); }
     if (talk){
       beacon(r, q, st.sel, this.sid, 'open');
-      this.close(false, function(){ go(app(talk)); });
+      this.close(false, this.going(talk));
       return;
     }
     if (how === 'copy'){
@@ -1593,7 +1612,7 @@
     if (!href) return;
     beacon(r, q, st.sel, this.sid, how === 'newtab' || d.newtab ? 'newtab' : 'open');
     if (how === 'newtab' || d.newtab){ window.open(app(href), '_blank', 'noopener'); return; }
-    this.close(false, function(){ go(app(href)); });
+    this.close(false, this.going(href));
   };
   P.toPage = function(){
     var p = {q: this.st.q, tab: this.st.tab === 'page' ? 'all' : this.st.tab};
@@ -1781,20 +1800,27 @@
 
   /* ── 창 층 하나(데스크톱: 어느 화면 위든 뜨는 창, 폰: 전체 화면 층) ── */
   var layer = null, cur = null, back = null, sheetAt = 0, sheetFrom = null;
+  var kept = false, rew = false;      /* 되살린 창이 떠 있다 · 시트의 칸을 걷는 중 — `close`·`again` */
   function sheetEl(){ ensure(); return document.getElementById('sw-sheet'); }
   function sheetOpen(){ var s = document.getElementById('sw-sheet'); return !!(s && s.classList.contains('open')); }
   function openSheet(){
     var s = document.getElementById('sw-sheet'), sc = document.getElementById('sw-sheet-scrim');
     sheetAt = Date.now(); sheetFrom = document.activeElement;
     s.classList.add('open'); sc.classList.add('open'); s.setAttribute('aria-hidden', 'false');
+    /* 되살린 창에는 제 기록 칸이 없다 — 시트가 하나 쌓아 뒤로 한 번이 시트만 닫게 한다 */
+    if (kept && !ownSlot()) try { history.pushState({sw: 1}, '', location.href); } catch (_) {}
   }
   function closeSheet(){
     var s = document.getElementById('sw-sheet'), sc = document.getElementById('sw-sheet-scrim');
     if (!s) return false;
     var was = s.classList.contains('open');
     s.classList.remove('open'); sc.classList.remove('open'); s.setAttribute('aria-hidden', 'true');
+    if (was && kept) setTimeout(unsheet, 0);
     return was;
   }
+  function ownSlot(){ return !!(history.state && history.state.sw); }
+  /* 되살린 창의 시트가 손으로 닫혔다 — 시트가 쌓은 칸을 걷는다. 그 틱에 창까지 닫혔으면(결과로 감) `close` 가 걷었다 */
+  function unsheet(){ if (kept && !rew && !sheetOpen() && ownSlot()){ rew = true; try { history.back(); } catch (_) {} } }
   function ensure(){
     if (layer) return;
     layer = document.createElement('div');
@@ -1827,7 +1853,7 @@
   }
   /* 창을 연다(결정 1·2·19·43) — 지난 질의·종류가 고른 채 남고(같은 브라우저 탭 안), 「사본까지」는 열 때마다 꺼진다 */
   function open(tab, opt){
-    ensure();
+    ensure(); cur.shot = null; cur.st.pick = null;
     if (tab === 'page' && !window._inf) tab = null;        /* 엔진(infind.js)이 없으면 「화면 안」도 없다 */
     var sw = cur, st = sw.st, last = ss('sw.last') || {};
     var a = document.activeElement, opening = !isOpen();
@@ -1864,7 +1890,8 @@
   /* `then` 은 닫은 뒤 할 일(고른 결과로 가기·화면 동작 누르기)이다. 폰은 연 때 쌓은 칸을 걷는 뒤로 가기가 늦게 끝나므로 그 popstate 뒤에
      한다 — 기다리지 않고 가면 폰 단계 껍데기(web/stage.js `coveredBack`)가 새 단계에 덮인 화면의 그 되감기를 사람의 뒤로로 읽어 방금 연
      화면을 걷는다(이슈 #20485). popstate 안에서 바로 하지 않고 다음 틱에 하는 까닭은 web/fab.js 의 `after` 와 같다(굴림 되살리기). 칸이
-     없으면(데스크톱) 그 자리에서 한다 */
+     없으면(데스크톱) 그 자리에서 한다. 되살린 창(`kept`)은 제 칸이 없고 폰 껍데기가 쥔 칸 위에 서 있다 — 결과로 떠나는 것이 아니면(`moves`) 닫았다고
+     먼저 알려 그 칸을 걷게 하고, 다 걷은 뒤에 `then` 을 한다. 거꾸로 하면 동작이 연 시트의 칸까지 함께 되감겨 그 시트가 바로 닫힌다. `rew` 는 시트의 칸을 걷는 뒤로 가기가 도는 중이다: 한 번 더 물러서지 않고 그 popstate 를 기다린다 */
   function close(restore, fromPop, then){
     if (!isOpen()){ if (then) then(); return; }
     layer.hidden = true;
@@ -1874,11 +1901,43 @@
     if (cur.ctl) cur.ctl.abort();
     if (cur.pvctl) cur.pvctl.abort();
     cur.inp.blur();
-    var own = !fromPop && history.state && history.state.sw;
-    if (own && then) afterPop(then);
-    if (own){ try { history.back(); } catch (_) {} }
+    var own = !fromPop && history.state && history.state.sw, was = kept, run = then;
+    if (was && !fromPop && !(then && then.moves)) run = function(){ var s = shell(); if (s) s.unfound(window, then); else if (then) then(); };
+    kept = false;
+    if (own && run) afterPop(run);
+    if (own && !rew){ try { history.back(); } catch (_) {} }
+    rew = false;
     if (restore && back && document.contains(back) && back.focus) back.focus({preventScroll: true});
-    if (!own && then) then();
+    if (!own && run) run();
+  }
+  /* 되살린다(폰 껍데기가 뒤로로 이 칸을 드러낼 때) — 기록 칸을 안 쌓는다: 뒤로 온 때는 누름이 없어, 쌓으면 다음 뒤로가 관제소를 떠난다. 같은 문서에서
+     다 받은 결과면 그린 목록과 굴린 자리 그대로, 아니면(쉬다 깬 칸·받다 만 결과) 같은 말로 다시 찾는다. 입력칸에 커서를 두지 않는다 —
+     폰 자판이 결과를 가린다 */
+  function again(s){
+    if (!s || document.querySelector('[data-swpage]')) return false;
+    ensure();
+    var sw = cur, st = sw.st, same = sw.shot === s && sw.done && !sw.lost && sw.stopped == null;
+    if (isOpen()) return true;
+    back = null; kept = true; rew = false;
+    layer.hidden = false;
+    document.documentElement.classList.add('sw-open');
+    layer.tabIndex = -1; layer.style.outline = 'none'; layer.focus({preventScroll: true});
+    if (same){
+      var at = sw.flat.findIndex(function(x){ return rowId(x) === s.pick; });
+      if (at >= 0){ st.sel = at; st.moved = true; }
+      sw.mark();
+      return true;
+    }
+    sw.acts = window._palette && window._palette.collect ? window._palette.collect(null) : [];
+    st.q = s.q || ''; st.tab = s.tab === 'page' && !window._inf ? 'all' : s.tab || 'all';
+    st.bo = boFrom(s.bo || {}); st.path = s.path || ''; st.filt = s.filt || {}; st.over = s.over || {}; st.via = s.via || null; st.inc = !!s.inc;
+    st.filters = false; st.moved = false; st.noAlt = false; st.hi = -1; st.pick = s.pick || null;
+    sw.inp.value = st.q; sw.pathIn.value = st.path;
+    sw.sid = Math.random().toString(36).slice(2, 12);
+    if (window._inf) window._inf.prime();
+    sw.kick(false, true);
+    loadL0();
+    return true;
   }
   /* 다음 popstate 뒤에 한 번 — 안 오면(기록을 못 걷었다) 1초 뒤에 그래도 한다 */
   function afterPop(fn){
@@ -1894,6 +1953,7 @@
   /* 폰 뒤로 가기(결정 44) — 시트가 열려 있으면 시트를, 아니면 층을 닫는다 */
   window.addEventListener('popstate', function(){
     if (!isOpen()) return;
+    if (kept){ rew = false; closeSheet(); return; }      /* 되살린 창 위 시트의 칸이 걷혔다 — 창을 닫는 뒤로는 껍데기가 받는다 */
     if (closeSheet()){ try { history.pushState({sw: 1}, '', location.href); } catch (_) {} return; }
     close(true, true);
   });
@@ -1979,6 +2039,7 @@
   });
   window._sw = {
     open: open, close: function(){ close(true); }, isOpen: isOpen,
+    again: again, off: function(){ close(true, true); },      /* 폰 껍데기가 부른다 — 되살리기, 뒤로로 닫기(제 칸을 안 걷고 안 알린다) */
     toggleInc: function(){ if (isOpen()) cur.setInc(!cur.st.inc); },
     /* 종류 바로 열기 키(search.js jumpKey) — 그 종류로 열려 있을 때 같은 키를 또 누르면 사본까지(IntelliJ 와 같다) */
     jump: function(j){

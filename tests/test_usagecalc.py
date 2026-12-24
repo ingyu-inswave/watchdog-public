@@ -8,6 +8,7 @@ import sqlite3
 import pytest
 
 import migrate
+import plugin_registry
 import sessionlist
 import tracker
 import usagecalc as uc
@@ -345,6 +346,33 @@ def test_못_센_회차_두_까닭(u, conn, tmp_path):
     assert {m.bg: (m.iid, m.why) for m in rows} == {
         "a1000001": (a, "셈 전"), "a1000002": (a, "셈 전"), "a1000003": (a, "이 PC 에 기록 없음")}
     assert len(rows) == 3
+
+
+def test_실제_금액_줄이_말하는_세션만_못_센_회차에서_뺀다(u, conn, tmp_path, monkeypatch, capsys):
+    """API 모델로 띄운 세션은 Claude 기록이 없는 게 정상이다(이슈 #20686). 다만 부른 기록이 없어 실제 금액 줄에도 안 드는
+    세션은 그대로 남긴다 — 두 자리에서 모두 사라지지 않게."""
+    a = issue(conn, "하나")
+    for bg in ("a1000001", "a1000002", "a1000003", "a1000004"):
+        sess(conn, a, bg)
+    for bg in ("a1000001", "a1000002", "a1000004"):
+        tracker.bg_launch_add(conn, bg, driver="api")
+    use(u, "a1000004")                                                 # 센 세션
+    asked = []
+
+    def told(conn, bgs):
+        asked.append(sorted(bgs))
+        return {"a1000001"}
+
+    def left(*fns):
+        monkeypatch.setitem(plugin_registry.FRAGMENTS, "usage.told", [("apirun", f) for f in fns])
+        return sorted(m.bg for m in uc.missing(u, conn, SINCE, UNTIL, root=str(tmp_path)))
+
+    every = ["a1000001", "a1000002", "a1000003"]
+    assert left() == every
+    assert left(told) == ["a1000002", "a1000003"]
+    assert asked == [every]                                            # 못 센 것으로 고른 회차만 묻는다
+    assert left(lambda **kw: "a1000001", lambda **kw: None, lambda **kw: 1 / 0) == every     # 집합이 아니거나 실패한 답은 버린다
+    assert left(lambda **kw: "a1000001", told, lambda **kw: {"a1000003"}) == ["a1000002"]
 
 
 # ── 축 ─────────────────────────────────────────────────

@@ -178,11 +178,15 @@ def _handover(conn, row, now, rid, agents_state, agents_at):
 
 def _session_blocked(conn, row, agents_state):
     """맵이 그 세션을 아직 막혔다고 하면 거두지 않는다(이슈가 닫혔어도). 맵이 비면 「모름」이라 이슈가 닫혔을 때만 거둔다 —
-    에이전트 데몬 재시작 때 맵이 한 주기 통째로 빈다(`claude_run.ended_transitions`)."""
-    bg = (row["dedup"] or "").split(":", 1)[1]
+    에이전트 데몬 재시작 때 맵이 한 주기 통째로 빈다(`claude_run.ended_transitions`).
+    물음 알림(`blocked:`)은 맵이 `blocked` 인 동안, 멈춤 알림(`still:`)은 `still` 인 동안만 남는다(이슈 #20698). 답을 못 받은 채 스스로
+    깼다 멈춘 세션은 맵이 `blocked` 그대로다(`stuck._unanswered`). 같은 세션이 다른 것을 물어 새 알림이 갔으면 앞 물음은 끝났다."""
+    head, bg = (row["dedup"] or "").split(":")[:2]
     st = agents_state or {}
-    if st.get(bg) == "blocked":
-        return False
+    if st.get(bg) == head:
+        return head == "blocked" and conn.execute(
+            "SELECT 1 FROM notification WHERE kind='blocked' AND dedup LIKE ? AND dedup<>? AND id>? AND (sent=1 OR gate<>'') LIMIT 1",
+            (f"blocked:{bg}%", row["dedup"], row["id"])).fetchone() is not None
     if st:
         return True
     return _issue_done(conn, row["issue_id"])
@@ -348,7 +352,7 @@ def resolved(conn, row, now, agents_state, agents_at=None):
         return _watch_fail(conn, row)
     if kind == "perm_ask":
         return _perm_ask(conn, row, now, agents_state, agents_at)
-    if kind == "blocked" and (row["dedup"] or "").startswith("blocked:"):
+    if kind == "blocked" and (row["dedup"] or "").startswith(("blocked:", "still:")):
         return _session_blocked(conn, row, agents_state)
     if kind == "blocked" and (row["dedup"] or "").startswith(REPAIR_HEAD):
         return _repair_stuck(conn, row)

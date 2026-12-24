@@ -228,8 +228,9 @@ def test_shell_bundle_holds_every_script_the_page_used_to_inline():
         # · 새 이슈 창 속 자산 주소 NEWISSUE_URL_PART #20485 판 2 로 28
         # · 폰 끝 단추의 조수·대화 바꾸기 PHONESLOT_JS #20544 로 29 · 폰 하단 줄의 고르개 NAVPICK_JS 와 칸으로 보기 바꾸기 NAVVIEWS_JS #20564 로 31
         # · 앱 다리 APPBRIDGE_JS #20594 로 32 · 쓰는 마크의 저장 MARK_STORE_JS #20568 로 33
-        # · 하단 「검색」 칸의 두 단계 누름 FINDPRESS_JS #20619 로 34)
-    assert len(ui.SHELL_JS_PARTS) == 34
+        # · 하단 「검색」 칸의 두 단계 누름 FINDPRESS_JS #20619 로 34 · 뜬 것의 기록 칸 BACKLAYER_JS #20682 로 35
+        # · 폰 ＋ 단추의 타워 부하 FABLOAD_JS #20679 로 36)
+    assert len(ui.SHELL_JS_PARTS) == 36
 
 
 def test_assets_are_immutable_and_revalidate_to_304():

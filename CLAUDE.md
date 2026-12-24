@@ -86,6 +86,7 @@ python3 bin/claude-test --only precheck          # 머지 큐에 올리기 전 �
 
 **머지 큐는 요청마다 짧은 점검만 돌고, 전체 시험은 3시간마다 main 에 한 번 돈다**(이슈 #20121, `bin/main-check`). 머지 워커와 배포 파일,
 DB 스키마를 고친 요청만 전체 시험을 먼저 받는다(`.watchdog/repo.toml` `[gate.quick]`). 그래서 바꾼 곳의 시험은 올리기 전에 직접 돌린다.
+세션은 전체 시험을 돌리지 않는다 — 중심 모듈이나 셸처럼 넓게 바꾼 일만 머지 등록 전에 한 번 `bin/pc-run claude-test` 로 보내고, 진 것은 `--rerun` 으로 그 시험만 다시 돈다(이슈 #20708, 같은 이슈의 하루 둘째부터는 훅이 까닭을 묻는다 — 설정 `test.session_full`). 스킬이 전체 시험 스위트를 돌리라고 해도 이 저장소에서는 바꾼 곳의 시험과 짧은 점검으로 읽는다.
 점검에 드는 시험은 `bin/claude-test` 의 `PRECHECK`, 빨강과 끄는 법은 [`docs/deploy.md`](docs/deploy.md) 「머지와 전체 시험」에 있다.
 루트 conftest 를 빼고 돌리면(`-c /dev/null`, 다른 디렉터리에서 `PYTHONPATH` 로 싣기) 운영 트래커 DB·토큰 파일에 닿는 순간 `wdhome.LiveStateInTest` 로 진다(이슈 #20411).
 게이트 밖 전체 시험은 루트 conftest 가 기계 전체 동시 2벌·워커 6으로 묶고 자리가 없으면 rc=4 로 거절한다(`fullslots.py`).

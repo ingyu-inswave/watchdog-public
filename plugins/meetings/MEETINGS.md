@@ -36,6 +36,7 @@
 | `share.py` | 메일 공유(손질의 한 줄과 발송) |
 | `apprec.py`·`recdoor.py` | 폰 앱이 보낸 녹음의 저장소, 그리고 그 콘솔 쪽(앱 문의 끝점, 수거기가 올린 글로 회의록·메모 만들기) |
 | `web/meetings.css`·`web/meetings.js` | 두 화면 전용 꼴과 손맛. 셸 자산에 넣지 않고 본문에 인라인으로 싣는다 |
+| `sttdoor.py`·`spk/stt_once.py` | 음성 메시지 받아쓰기 제공자(아래 「음성 메시지 받아쓰기」) |
 | `spk/diarize.py` | 로컬 diarization: silero VAD + ECAPA 3s/1.5s 윈도 + 응집 클러스터링(거리 0.7) |
 | `spk/identify.py` | 음성 resolver(inbox + 받는 폴더 `REC_FOLDERS`)·병합 감지·갤러리 매칭(0.80)·speakers.json·매칭 로그. 원본을 못 찾으면 기존 `speakers.json` 이 `ok` 일 때 그대로 둔다(아래 「보존 기간」) |
 | `spk/transcribe.py` | faster-whisper `large-v3-turbo` 전사 → 삼성 STT 형식(`MM:SS` 블록) |
@@ -52,6 +53,10 @@
 `~/.watchdog/stt-audio-{seen,skipped}`(처리 완료 stem · 제외하고 넘긴 stem) ·
 `~/.watchdog/stt-audio-attempts.json`(stem → 전사 시도 횟수 — 순서·알림 전용) ·
 `<상태 뿌리>/app-rec/`(폰 앱이 보낸 녹음 — 녹음마다 폴더 하나, `apprec.py`).
+
+## 음성 메시지 받아쓰기
+
+핵심은 제공자 자리 `stt`(`plugin_registry.PROVIDERS`)로만 이 플러그인에 닿는다(이슈 #20346). `sttdoor.Door.available()` 은 글로 바꾸는 도구(`recdoor.tool_ok`)와 허브 캐시(`HF_HUB_CACHE`·`HF_HOME`·`XDG_CACHE_HOME` 을 따른다)의 모델 폴더만 본다. `transcribe(경로, 시한)` 은 `nice -n 10 <spk-venv>/bin/python -m spk.stt_once <경로>` 를 오프라인(`HF_HUB_OFFLINE=1`)으로, 스레드가 서로를 기다리며 헛돌지 않게(`OMP_WAIT_POLICY=PASSIVE`) 띄워 `{"text": …}` 한 줄을 읽고, 시한이 지나면 프로세스 묶음을 죽인다. 회의 전사와 모델은 같고(`large-v3-turbo`, CPU int8) 스레드는 8, 시각 표기는 없다. 소리를 못 풀면 모델을 올리지 않고 「녹음 파일이 깨져 열 수 없다」로 끝난다.
 
 ## 폰 앱으로 오는 길
 

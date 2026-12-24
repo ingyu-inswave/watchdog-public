@@ -5,6 +5,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -20,6 +21,7 @@ _WD = os.path.dirname(os.path.dirname(_PLUGIN))
 sys.path.insert(0, _PLUGIN)
 sys.path.insert(0, _WD)                 # 핵심
 
+import ar_ledger  # noqa: E402
 import ar_relay  # noqa: E402
 import decisions  # noqa: E402
 import driver  # noqa: E402
@@ -99,14 +101,15 @@ class Rig:
         self.mine = tracker.create(conn, "내 이슈", size="M")
         self.other = tracker.create(conn, "남의 이슈", size="M")
         tracker.add_session(conn, self.mine, "t1", bg_id=ID8)
+        conn.executescript(ar_ledger.SQL)
         conn.close()
-        self.log = str(tmp / "calls.jsonl")
+        self.name = NAME
         self.sock = str(tmp / "r.sock")
         self.relay = ar_relay.Relay(self.sock, sid=SID, model_name=NAME, effort="high", console_base=self.console.base,
-                                    log_path=self.log).start()
+                                    ledger=ar_ledger.Ledger()).start()
 
     def _resolve(self, name):
-        if self.why_off or name != NAME:
+        if self.why_off or name != self.name:
             raise self.conf.ConfError(self.why_off or "모르는 모델이다")
         return self.place, "fast-real-id"
 
@@ -146,13 +149,30 @@ class Rig:
         return self.ask("POST", "/v1/chat/completions", json.dumps(r).encode(), "application/json", **kw)
 
     def calls(self, n=1):
+        """장부에 `n` 줄이 설 때까지 기다린다."""
         until = time.monotonic() + 5
         while time.monotonic() < until:
-            rows = [json.loads(x) for x in open(self.log, encoding="utf-8")] if os.path.exists(self.log) else []
+            rows = ledger_rows()
             if len(rows) >= n:
                 return rows
             time.sleep(0.01)
-        raise AssertionError("모델 호출 기록이 안 남았다")
+        raise AssertionError("장부에 줄이 안 남았다")
+
+    def settled(self):
+        """도는 요청이 다 끝난 뒤의 장부 — 줄이 없다는 것을 볼 때."""
+        until = time.monotonic() + 5
+        while self.relay._live and time.monotonic() < until:
+            time.sleep(0.01)
+        assert not self.relay._live
+        return ledger_rows()
+
+
+def ledger_rows():
+    conn = tracker.connect()
+    try:
+        return [dict(r) for r in conn.execute("SELECT * FROM llm_call ORDER BY id")]
+    finally:
+        conn.close()
 
 
 @pytest.fixture
@@ -351,9 +371,20 @@ def test_model_call_is_rebuilt(rig):
     assert {k.lower() for k in r.headers} == {"host", "accept", "accept-encoding", "content-length", "content-type", "user-agent",
                                               "connection", "authorization"}
     (row,) = rig.calls()
-    assert set(row) == {"at", "model", "code", "sec", "in", "cached", "out"}
-    assert (row["model"], row["code"], row["in"], row["cached"], row["out"]) == (NAME, 200, 9, 4, 3)
-    assert stat.S_IMODE(os.stat(rig.log).st_mode) == 0o600 and KEY not in open(rig.log).read()
+    assert (row["sid"], row["place"], row["model"], row["code"]) == (SID, "lab", "fast", 200)
+    assert (row["tok_in"], row["tok_cached"], row["tok_out"]) == (9, 4, 3)
+    assert (row["usd"], row["src"], row["why"], row["gen"]) == (None, "", "norate", "")
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", row["at"]) and row["sec"] >= 0
+    assert KEY not in json.dumps(row)
+
+
+def test_ledger_splits_the_place_at_the_first_slash(rig):
+    rig.name = rig.relay.model_name = "lab/org/fast"
+    rig.place = rig.place._replace(price={"in": 2.0, "cached": 0.5, "out": 10.0})
+    assert rig.chat({"model": rig.name})[0] == 200
+    (row,) = rig.calls()
+    assert (row["place"], row["model"], row["src"], row["why"]) == ("lab", "org/fast", "rate", "")
+    assert row["usd"] == pytest.approx((5 * 2.0 + 4 * 0.5 + 3 * 10.0) / 1e6)
 
 
 @pytest.mark.parametrize("over, sent", [({}, "high"), ({"efforts": ()}, "high"),             # 곳이 안 적었으면 넘긴다
@@ -407,7 +438,24 @@ def test_model_redirect_is_502(rig):
         assert not evil.seen
     finally:
         evil.close()
-    assert [r["code"] for r in rig.calls(4)] == [502] * 4
+    assert [(r["code"], r["why"], r["usd"]) for r in rig.calls(4)] == [(502, "fail", None)] * 4
+
+
+def test_compressed_reply_is_a_failed_call(rig):
+    rig.model.reply = lambda h, r: say(h, 200, "x", "application/json", Content_Encoding="gzip")
+    assert rig.chat()[0] == 502
+    (row,) = rig.calls()
+    assert (row["code"], row["why"], row["usd"]) == (502, "fail", None)
+
+
+@pytest.mark.parametrize("sent, kept", [("gen-1", "gen-1"), ("g" * 200, "g" * 200), ("g" * 201, ""), ("gen\xe9", ""),
+                                        ("gen-" + KEY, "")])
+def test_generation_id(rig, sent, kept):
+    rig.model.reply = lambda h, r: say(h, 200, "{}", "application/json", X_Generation_Id=sent)
+    code, head, _body = rig.chat()
+    assert code == 200 and "generation" not in head.lower()      # 상자에는 새 머리말을 주지 않는다
+    (row,) = rig.calls()
+    assert (row["gen"], row["why"]) == (kept, "nousage")
 
 
 def test_trouble_counts_failures_in_a_row(rig):
@@ -431,7 +479,8 @@ def test_model_error_passes_without_the_key(rig):
                                        Set_Cookie="a=1")
     code, head, body = rig.chat()
     assert code == 429 and KEY not in body.decode() and "***" in body.decode() and "set-cookie" not in head.lower()
-    assert rig.calls()[0]["code"] == 429
+    (row,) = rig.calls()
+    assert (row["code"], row["why"], row["usd"]) == (429, "fail", None)
 
 
 def test_place_off_and_server_down(rig):
@@ -439,9 +488,10 @@ def test_place_off_and_server_down(rig):
     code, _head, body = rig.chat()
     assert code == 503 and "키 파일이 없다" in body.decode()
     rig.why_off = ""
+    assert rig.chat({"model": "lab/big"})[0] == 403
     rig.model.close()
     assert rig.chat()[0] == 502
-    assert rig.calls()[0]["code"] == 502
+    assert rig.settled() == []                  # 추론 서버로 떠나지 않은 것은 적지 않는다
 
 
 def _dechunk(body):
@@ -486,7 +536,30 @@ def test_stream_flows_as_it_comes(rig):
             got += d
     assert _dechunk(got.partition(b"\r\n\r\n")[2]) == (b"".join(parts), True)
     row = rig.calls()[0]
-    assert (row["code"], row["in"], row["out"], row["cached"]) == (200, 7, 2, None)
+    assert (row["code"], row["tok_in"], row["tok_out"], row["tok_cached"]) == (200, 7, 2, None)
+
+
+def _usage(**u):
+    return b"data: " + json.dumps({"choices": [], "usage": u}).encode() + b"\n\n"
+
+
+def test_last_usage_wins_and_the_bill_is_taken(rig):
+    rig.place = rig.place._replace(price={"in": 2.0, "out": 10.0})
+    parts = [_usage(prompt_tokens=1, completion_tokens=1, cost=0.5),
+             _usage(prompt_tokens=7, completion_tokens=2, cost=0.00000973), b"data: [DONE]\n\n"]
+    rig.model.reply = lambda h, r: _stream(h, parts)
+    assert rig.chat({"stream": True})[0] == 200
+    (row,) = rig.calls()
+    assert (row["tok_in"], row["tok_out"], row["usd"], row["src"], row["why"]) == (7, 2, 0.00000973, "bill", "")
+
+
+@pytest.mark.parametrize("bad", [-1, True, 1.5, "7", 10 ** 30])
+def test_junk_token_counts_are_not_kept(rig, bad):
+    rig.model.reply = lambda h, r: say(h, 200, json.dumps({"usage": {"prompt_tokens": bad, "completion_tokens": 3}}),
+                                       "application/json")
+    rig.chat()
+    (row,) = rig.calls()
+    assert (row["tok_in"], row["tok_out"], row["why"]) == (None, 3, "nousage")
 
 
 def test_key_split_over_chunks_is_scrubbed(rig):
@@ -499,7 +572,15 @@ def test_cut_stream_is_seen_as_cut(rig):
     rig.model.reply = lambda h, r: _stream(h, [b"data: a\n\n"], end=False)
     out, done = _dechunk(rig.chat({"stream": True})[2])
     assert out == b"data: a\n\n" and not done
-    assert rig.calls()[0]["code"] == 502
+    (row,) = rig.calls()
+    assert (row["code"], row["why"]) == (502, "fail")
+
+
+def test_bill_received_before_the_break_counts(rig):
+    rig.model.reply = lambda h, r: _stream(h, [_usage(prompt_tokens=7, completion_tokens=2, cost=0.25)], end=False)
+    rig.chat({"stream": True})
+    (row,) = rig.calls()
+    assert (row["code"], row["usd"], row["src"], row["why"]) == (502, 0.25, "bill", "")
 
 
 @pytest.mark.parametrize("started", [False, True])
@@ -520,7 +601,27 @@ def test_leaving_closes_the_model_call(rig, started):
         assert began.wait(5)
         if started:
             s.recv(10)
-    assert left.wait(5) and rig.calls()[0]["code"] == 499
+    assert left.wait(5)
+    (row,) = rig.calls()
+    assert (row["code"], row["why"], row["usd"]) == (499, "cut", None)
+
+
+def test_bill_received_before_the_box_leaves_counts(rig):
+    part = _usage(prompt_tokens=7, completion_tokens=2, cost=0.25)
+
+    def reply(h, r):
+        _stream(h, [part], end=False)
+        h.connection.settimeout(5)
+        h.connection.recv(1)
+    rig.model.reply = reply
+    body = json.dumps({"model": NAME, "messages": [], "stream": True}).encode()
+    with rig.connect() as s:
+        s.sendall(_req("POST /v1/chat/completions HTTP/1.1", f"Content-Length: {len(body)}", body=body))
+        got = b""
+        while b"[DONE]" not in got and part not in got:
+            got += s.recv(65536)
+    (row,) = rig.calls()
+    assert (row["code"], row["usd"], row["src"], row["why"]) == (499, 0.25, "bill", "")
 
 
 # ── 소켓과 끄기 ──────────────────────────────────────────────────────────
@@ -556,7 +657,49 @@ def test_close_cuts_running_calls(rig):
         s.sendall(_req("POST /v1/chat/completions HTTP/1.1", f"Content-Length: {len(body)}", body=body))
         assert began.wait(5)
         rig.relay.close()
+        assert [(r["code"], r["why"]) for r in rig.calls()] == [(499, "cut")]
         assert s.recv(10) == b""
+
+
+def test_close_does_not_wait_for_a_locked_ledger(rig):
+    """돌아온 때에는 줄이 장부의 손에 있다 — DB 가 잠겨 못 적은 것은 감독이 말하고 다시 적는다."""
+    began = threading.Event()
+
+    def reply(h, r):
+        began.set()
+        h.connection.settimeout(5)
+        h.connection.recv(1)
+    rig.model.reply = reply
+    other = sqlite3.connect(tracker.DB_PATH)
+    body = json.dumps({"model": NAME, "messages": []}).encode()
+    with rig.connect() as s:
+        s.sendall(_req("POST /v1/chat/completions HTTP/1.1", f"Content-Length: {len(body)}", body=body))
+        assert began.wait(5)
+        other.execute("BEGIN IMMEDIATE")
+        t0 = time.monotonic()
+        rig.relay.close()
+        assert time.monotonic() - t0 < 1.5
+    assert [(r["code"], r["why"]) for r in rig.relay.ledger.left()] == [(499, "cut")]
+    other.rollback()
+    other.close()
+    assert len(rig.calls()) == 1
+
+
+@pytest.mark.parametrize("more, want", [
+    ({"is_byok": True, "cost_details": {"upstream_inference_cost": 0.02}}, 0.021),
+    ({"is_byok": False, "cost_details": {"upstream_inference_cost": 0.02}}, 0.001),
+    ({"cost_details": {"upstream_inference_cost": 0.02}}, 0.001),
+    ({"is_byok": 1, "cost_details": {"upstream_inference_cost": 0.02}}, 0.001),
+    ({"is_byok": True, "cost_details": ["?"]}, None),
+    ({"is_byok": True}, None),
+])
+def test_byok_bill_adds_the_provider_share(rig, more, want):
+    rig.model.reply = lambda h, r: say(h, 200, json.dumps({"choices": [], "usage": {
+        "prompt_tokens": 9, "completion_tokens": 3, "cost": 0.001, **more}}), "application/json")
+    rig.chat()
+    (got,) = rig.calls()
+    assert got["usd"] == (want and pytest.approx(want)) and got["tok_in"] == 9
+    assert (got["src"], got["why"]) == (("", "norate") if want is None else ("bill", ""))
 
 
 def test_too_many_connections(rig):

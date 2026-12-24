@@ -288,7 +288,7 @@ Firebase 높은 우선순위로 보냅니다. 이은 폰이 있으면(설정 `ap
 
 ## blocked 진입 알림(opt-in, 2026-08-17 스펙 D)
 
-발사 세션이 일하다가 사람 입력을 기다리는 상태(blocked)로 넘어갈 때 폰으로 알리는 규칙입니다. 대상이 인프라가 아니라 발사
+발사 세션이 일하다가 막힌 상태(blocked)로 넘어갈 때 폰으로 알리는 규칙입니다. 대상이 인프라가 아니라 발사
 세션이라 점검 세트 v1 과 따로 돕니다.
 
 ### 동작
@@ -300,12 +300,24 @@ Firebase 높은 우선순위로 보냅니다. 이은 폰이 있으면(설정 `ap
 2. 이전 스냅샷(`~/.watchdog/agents-state.json`, `config.AGENTS_STATE_PATH`)과 비교해 working→blocked 신규 전이만 고릅니다.
 3. 그 bg_id 에 딸린 세션 가운데 `notify=1` 인 것에 알림을 발행합니다(알림 발송처로, view 는 이슈 URL). 우선순위는 4 라서 배너로 뜨지만 조용시간은 뚫지 못합니다(prio 4 는 이슈 #1231 이 정했습니다).
 
-기계가 깨울 세션(머지·push 기다림, 이슈 #20142)은 스냅샷에 `machine` 으로 적고 알리지 않습니다. 판정은 화면과 같은
-`sessionlist` 것입니다. 기다리던 머지가 실패해 사람 몫으로 돌아오면 `blocked` 로 바뀌어 그때 알립니다.
+`claude agents` 는 물은 세션도, 다른 세션을 기다리는 세션도, 그냥 멈춘 세션도 모두 blocked 라 말합니다. 그래서 `tick._stops` 가
+화면과 같은 판정(`sessionlist.context_for`)으로 셋을 가르고 스냅샷에 그 값을 적습니다(이슈 #20698).
 
-blocked 가 이어지는 동안에는 다시 알리지 않습니다(전이 기반). 같은 세션이 나중에 다시 blocked 로 넘어가면 전이로는 다시
-잡힙니다. 다만 지금 코드는 발행에 `dedup=blocked:<bg_id>` 를 걸기 때문에, 같은 세션의 두 번째 알림은 `notify` 의 dedup 창
-(`notify.KEEP_DAYS`, 30일) 안에서 폰으로 가지 않습니다.
+| 스냅샷 값 | 무엇인가 | 알림 |
+|---|---|---|
+| `blocked` | 열린 결정, 질문 카드, 권한 요청, 글 승인, 계정 확인 창, 글로 물은 문장, 다른 이슈의 열린 결정을 가리킨 것. 무엇을 기다리는지 못 읽은 것도 여기 든다 | 「답 필요」, 우선순위 4. 요지는 물은 문장이나 결정 제목이고, 글 물음이면 그 대화가 열린다 |
+| `still` | 묻지 않고 멈췄다. 물음을 놓쳤을 수 있어 버리지 않는다 | 「결과」(공장값은 소리 없음), 우선순위 3, 제목 「세션 멈춤」, 요지는 세션이 남긴 상태 한 줄 |
+| `machine` | 머지·push 기다림(이슈 #20142), 다른 세션 기다림, 도는 하위 작업, 계정 한도(한도 카드가 대신 알린다), 권한 요청에 걸린 자동 수리 세션(`check_repairs` 몫) | 없음 |
+
+기다리던 머지가 실패하거나, 기다리던 세션이 꺼지거나 60분이 지나면 다음 회차에 다른 값으로 바뀌어 그때 알립니다. 글로 물었는지와
+어느 세션을 기다리는지는 `stuck.py` 가 대화 기록의 마지막 글로 정합니다.
+
+같은 값이 이어지는 동안에는 다시 알리지 않습니다(전이 기반). 다만 답을 받고 5분 안에 다른 것을 물으면 값이 `blocked` 그대로라,
+원장의 앞 알림과 문장을 견주어 새로 알립니다(`_asked_anew`). 묻고 멈춘 세션이 배경 작업이나 옆 세션 글로 깼다가 묻지 않고 다시
+멈춰도 앞의 물음이 그대로 물음입니다(그 사이 사람 글이 없을 때). dedup 은 멈춤이 `still:<bg_id>`, 물음이 `blocked:<bg_id>` 이고 글 물음은 뒤에 문장의 표지가 더 붙습니다. 하나로
+합치면 30일 dedup 창(`notify.KEEP_DAYS`)이 멈춤 뒤에 온 진짜 물음이나 같은 세션의 다른 물음을 삼킵니다. 거두기(`retract._session_blocked`)는
+물음 알림을 `blocked` 동안, 멈춤 알림을 `still` 동안만 남기고, 같은 세션의 새 물음이 가면 앞 물음을 내립니다.
+머지나 push 를 기다리는 세션도 글로 물었으면(물음표 문장) 물음입니다.
 
 ### 수집 실패는 스냅샷을 갱신하지 않는다
 
@@ -341,6 +353,7 @@ tmp 파일, os.replace)입니다.
 | `worktree-archive` | `~/.watchdog/worktree-archive` | `unit:merge-worker.service` | `worktree_archive.PRUNE_DAYS`(나이는 meta.json 을 읽을 수 있는 백업만) |
 | `merge-leftover-<저장소>` | 등록 저장소마다 `<저장소>/.claude/worktrees` | `unit:merge-worker.service` | `merge_worker.LEFTOVER_DAYS`·`LEFTOVER_LIMIT` |
 | `tmp` | `/tmp` | `batch:tmp-sweep`(켰을 때만. 꺼져 있으면 「알림만」) | 없음 — 나이는 설정 `tmpsweep.*` |
+| `voice` | `~/.watchdog/voice`(음성 메시지 소리) | `unit:watchdog.service`(5분 감시가 하루 한 번) | `voicefile.HARD_DAYS` — 지우는 나이는 설정 `talk.voice_keep` |
 
 `claude_run.JOBS_FRESH_DAYS` 는 넣지 않았습니다. 끝난 세션을 되찾을 때의 신선도 창이지 무엇을 지우는 보관 기한이 아닙니다.
 

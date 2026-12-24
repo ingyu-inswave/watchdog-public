@@ -366,10 +366,10 @@ def test_phone_faces_go_back_once_to_the_screen_before_the_issue(live, tmp_path)
     assert not got.get("fail") and not got["errs"], (got.get("fail"), got["errs"])
     info, talk = f"/issues/{iid}", f"/issues/{iid}/talk"
     assert [s["path"] for s in got["steps"]] == [talk, info, talk, info, talk, info], got["steps"]
-    # 기록이 늘지 않는다. 다만 「이 화면」 칸은 떠 있는 메뉴가 펼 때 쌓은 칸(`{fab:1}`)을 뒤로 걷은 뒤 누르므로, 걷힌 칸이 앞으로 가기
-    # 쪽에 하나 남아 `history.length` 에 셈된다 — 뒤로 가기 쪽 칸 수는 그대로다(아래 `backOnce`). 기록을 지우는 API 는 없다
+    # 기록이 늘지 않는다. 다만 ＋ 서랍(`{bk:1}`, 이슈 #20682)과 「이 화면」 칸(`{fab:1}`)은 펼 때 쌓은 칸을 뒤로 걷은 뒤 옮기므로, 걷힌 칸이
+    # 앞으로 가기 쪽에 하나 남아 `history.length` 에 셈된다 — 뒤로 가기 쪽 칸 수는 그대로다(아래 `backOnce`). 기록을 지우는 API 는 없다
     n0 = got["len0"]
-    assert [s["len"] for s in got["steps"]] == [n0, n0, n0, n0, n0 + 1, n0 + 1], got["steps"]
+    assert [s["len"] for s in got["steps"]] == [n0, n0, n0, n0 + 1, n0 + 1, n0 + 1], got["steps"]
     assert all(s["state"] is None for s in got["steps"]), got["steps"]          # {fab:2} 칸이 남지 않는다
     assert got["stay"] == {"path": info, "len": n0 + 1}                         # 첫 면의 오른쪽 밀기는 제자리
     assert got["backOnce"] == "/keys"

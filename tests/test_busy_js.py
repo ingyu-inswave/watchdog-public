@@ -148,8 +148,8 @@ def test_agent_waiting_on_its_own_command_is_alive_for_1800_seconds():
 
 
 def test_every_kind_has_its_shape_and_first_word():
-    """4.7 표 — 지금 줄 종류 18개와 세션 없음."""
-    kinds = ["loading", "busy", "shell", "waking", "relay", "card", "perm", "perm_term", "wait", "ask", "held", "limit", "merge", "push", "idle", "gone",
+    """4.7 표 — 지금 줄 종류 20개와 세션 없음."""
+    kinds = ["loading", "busy", "shell", "waking", "relay", "card", "perm", "perm_term", "wait", "ask", "still", "held", "limit", "merge", "push", "peer", "idle", "gone",
              "unknown", "new", "none"]
     got = _node(_HEAD + f"var K = {json.dumps(kinds)};" + r"""
       console.log(JSON.stringify(K.map(function(k){ var r = J({t: 18, ok: 18, kind: k, text: '지금 글'});
@@ -162,9 +162,10 @@ def test_every_kind_has_its_shape_and_first_word():
         ["waking", "prog", "ok", "깨우는 중", True, "깨우는 중 · 18초 · #7 · 컨텍스트 9%"],
         ["relay", "prog", "ok", "다음 회차 뜨는 중", True, "다음 회차 뜨는 중 · 18초 · #7 · 컨텍스트 9%"],
         me("card", "답 기다림"), me("perm", "답 기다림", " · 권한 요청"), me("perm_term", "나를 기다림", " · 권한 요청"),
-        me("wait", "나를 기다림"), me("ask", "나를 기다림"), me("held", "나를 기다림"), me("limit", "계정 한도"),
+        me("wait", "나를 기다림"), me("ask", "나를 기다림"), me("still", "막힘"), me("held", "나를 기다림"), me("limit", "계정 한도"),
         ["merge", "rest", "", "머지 기다림", False, "머지 기다림 · #7 · 컨텍스트 9%"],
         ["push", "rest", "", "push 기다림", False, "push 기다림 · #7 · 컨텍스트 9%"],
+        ["peer", "rest", "", "세션 기다림", False, "세션 기다림 · #7 · 컨텍스트 9%"],
         ["idle", "rest", "", "쉬는 중", False, "쉬는 중 · #7 · 컨텍스트 9%"],
         ["gone", "rest", "", "종료됨", False, "종료됨 · #7 · 컨텍스트 9%"],
         ["unknown", "open", "", "상태 모름", False, "상태 모름 · #7"],
@@ -175,6 +176,7 @@ def test_every_kind_has_its_shape_and_first_word():
 
 def test_merge_wait_names_the_issue_it_waits_for():
     assert _judge(t=65, ok=65, kind="merge", ref="#20132")["w"] == "#20132 머지 기다림"
+    assert _judge(t=65, ok=65, kind="peer", ref="#20682")["w"] == "#20682 세션 기다림"
     assert _judge(t=65, ok=65, kind="merge", ref="#20132", card=True)["kind"] == "card"
 
 

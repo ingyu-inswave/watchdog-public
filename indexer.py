@@ -1462,4 +1462,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    import dbdoor
+    import owner
+    if sys.argv[1:2] == ["once"]:
+        owner.require("indexer once")     # 주기 회차는 관제소 PC 만 돈다
+    dbdoor.beside("indexer")              # DB 파일 곁에서 돈다 — DB 문을 안 지난다(이슈 #20676)
     sys.exit(main())

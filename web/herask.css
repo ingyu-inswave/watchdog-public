@@ -135,7 +135,7 @@
 .filehead .askopen{position:absolute;top:8px;right:12px}
 html:not(.hkon) .askopen kbd{display:none}      /* 단축키 끔 */
 @media (max-width:1179px) and (pointer:coarse){
-  html.here-on :is(body>nav,body>.fab,body>.secbtn,body>.edgeband){display:none}
+  html.here-on :is(body>nav,body>.fab,body>.fabgauge,body>.secbtn,body>.edgeband){display:none}
   .filehead:has(>.askopen) .crumbs{padding-right:0}
   .askopen{min-height:44px}
   .askopen kbd{display:none}

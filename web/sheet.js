@@ -461,14 +461,26 @@
      아래로 시트 높이 25% 또는 튕김, Esc. `det` 이 없으면(메뉴 시트) 아래 코드는 종전과 같은 길을 탄다. */
   /* rowFull: 92% 가 행 표식(opts.full)으로 켜졌나 — 사람이 끌어 올린 것과 가른다. detFrom: 상세 시트를 연 자리 — Esc 로 닫으면 그리로(이슈 #20292) */
   var det = null, hold = null, rowFull = false, detFrom = null;
-  /* 폰 뒤로 가기 = 상세 시트 닫기(이슈 #2349 판단 86, 모든 상세 시트) — 처음 열 때 기록 칸 하나를 쌓는다(hist).
+  /* 폰 뒤로 가기 = 시트 닫기(이슈 #2349 판단 86, 메뉴 시트는 #20682) — 처음 열 때 기록 칸 하나를 쌓는다(hist).
      ×·뒤 막·끌기·Esc 로 닫으면 그 칸을 걷는다(backing — 그 popstate 는 무시). 동작 때문에 닫히면('act') 동작이 화면을 떠날 수
-     있어 칸을 남겨 둔다(stale) — 화면에 남았으면 다음 상세 시트가 그 칸을 다시 쓰고, 사람이 뒤로 가면 남은 칸을 걷고 마저 간다.
-     메뉴 시트는 기록을 건드리지 않는다.
+     있어 칸을 남겨 둔다(stale) — 화면에 남았으면 다음 시트가 그 칸을 다시 쓰고, 사람이 뒤로 가면 남은 칸을 걷고 마저 간다.
+     메뉴의 줄로 화면을 떠난 쪽을 뒤로 가기가 새로 실으면 시트 없이 그 칸에 선다 — 그 칸도 남은 칸으로 친다(leftover).
      걸음(이슈 #20124) — 시트 속이 한 단계 더 들어가면(목록에서 상세) `esqSheet.step(onBack)` 이 칸을 하나 더 쌓는다. 뒤로 가기가 그 칸을
      걷으면 시트는 그대로이고 `onBack()` 이 속을 되돌린다. hist 는 이 시트가 쥔 칸 수(걸음 포함), stale 은 남겨 둔 칸 수이고, 걸음의 칸은
      몇째 칸인지(`n`)를 적는다. 닫을 때는 쥔 칸을 한 번에 걷는다(몇 칸을 물러서도 popstate 는 하나다) */
-  var hist = 0, backing = false, stale = 0, steps = [];
+  var hist = 0, backing = false, stale = leftover(), staleAt = spot(), steps = [];
+  function leftover(){ try { var s = history.state; return s && s.esqSheet ? s.n || 1 : 0; } catch (e) { return 0; } }
+  /* 지금 칸의 번호 — 제자리에서 갈아 끼운 칸(`location.replace` 도 popstate 를 낸다)과 뒤로 가기를 가른다. 모르는 브라우저는 -1 */
+  function spot(){ try { return window.navigation.currentEntry.index; } catch (e) { return -1; } }
+  function swapped(){ var i = spot(); return i >= 0 && i === staleAt && !leftover(); }
+  /* 시트가 쥘 칸 — 이미 쥐었으면 그대로, 앞 시트가 남긴 칸 위에 있으면 그 칸을 다시 쓴다 */
+  function claim(){
+    if (hist) return;
+    if (stale && swapped()) stale = 0;                   /* 표식을 화면이 제자리에서 지웠다(web/idhead.js `clean`) — 그 칸을 다시 쓰면 늦게 온 popstate 가 막 연 시트를 닫는다 */
+    hist = stale || 1;
+    if (!stale) { try { history.pushState({esqSheet:1}, ''); } catch (e) {} }
+    stale = 0;
+  }
   function rewind(n){ if (n > 1) history.go(-n); else history.back(); }
   function plain(){                      /* 메뉴 시트로 열 때 상세 표식을 걷는다 */
     if (det) return;
@@ -495,15 +507,14 @@
   }
   function isOpen(){ return sheet.classList.contains('on'); }
   function closeSheet(how){
-    var wasDet = !!det;
     /* 열리던(제자리로 가던) 스프링 위에서 닫으면 세우고 CSS 전환에 넘긴다 — 그 자리에서 내려간다. 끌어 닫는 스프링은 그대로 둔다 */
     if (spr && !spr.shut) { spr = null; SF().stop(); unpin(false); }
     unsize();
     sheet.classList.remove('on'); scrim.classList.remove('on'); peek = null;
-    if (wasDet && hist) {
+    if (hist) {
       var n = hist;
       hist = 0; steps = [];
-      if (how==='act') stale = n;
+      if (how==='act') { stale = n; staleAt = spot(); }
       else if (how!=='pop') { backing = true; try { rewind(n); } catch (e) { backing = false; } }
     }
     if (det) {
@@ -522,11 +533,11 @@
        사람이 셀 수 없다. */
     var mt = document.getElementById('mtog'); if (mt) mt.checked = false;
     var ft = document.getElementById('fabtog'); if (ft) ft.checked = false;
-    if (det && hist) { stale = hist; hist = 0; steps = []; }   /* 상세 시트 위에 메뉴가 섰다 — 남은 칸은 뒤로 가기가 걷는다 */
+    steps = [];                                           /* 상세 시트 위에 메뉴가 섰으면 그 칸을 메뉴 시트가 물려받는다 */
     if (det && det.onClose) det.onClose('menu');
     det = null; hold = null; pullBind(false);             /* 남은 상세 상태가 메뉴 시트로 새지 않게 — plain() 은 det 이 있으면 손대지 않는다 */
     plain();
-    peek = g; fill(html); show(); return true;
+    peek = g; fill(html); show(); claim(); return true;
   }
   /* pull: 본문에서 시작한 손가락도 머리처럼 끌어 닫고 키운다(이슈 #20688, 아래 「본문 손가락 지키기」). 안 주면 그 손짓은 브라우저 스크롤이다.
      esqSheet.open(html, {full, onSide, onClose, hold, label, pull}) — hold: 시트를 연 손가락(pointerId)이 아직 눌려 있다(길게 누르기).
@@ -550,11 +561,7 @@
     sheet.setAttribute('aria-label', opts.label || '행 자세히');
     fill(html); sheet.scrollTop = 0; show();
     steps = [];                          /* 열린 시트를 갈아 끼웠으면 앞 시트의 걸음은 없다 — 그 칸은 이 시트가 닫힐 때 함께 걷힌다 */
-    if (!hist) {
-      hist = stale || 1;                 /* 앞 시트가 남긴 칸 위에 있으면 그 칸을 다시 쓴다 */
-      if (!stale) { try { history.pushState({esqSheet:1}, ''); } catch (e) {} }
-      stale = 0;
-    }
+    claim();
     return true;
   }
   function stepIn(onBack){
@@ -584,7 +591,8 @@
      시트 위에 연다)이 걷힌 것이다 — 시트는 그대로 둔다(이슈 #20007 판 3: 검색 창을 닫으면 대화 목록 시트까지 닫혔다) */
   window.addEventListener('popstate', function(){
     if (backing) { backing = false; return; }
-    if (det && isOpen()) { if (stepBack()) return; if (history.state && history.state.esqSheet) return; closeSheet('pop'); return; }
+    if (hist && isOpen()) { if (stepBack()) return; if (history.state && history.state.esqSheet) return; closeSheet('pop'); return; }
+    if (stale && swapped()) { stale = 0; return; }
     if (stale && !isOpen()) { var n = stale; stale = 0; rewind(n); }
   });
   function openGroup(gpath){ return openSheet(groupHtml(gpath), gpath); }
@@ -706,7 +714,7 @@
   function land(open, v, quiet){
     scrim.classList.remove('dragging'); scrim.style.opacity = '';
     sheet.classList.remove('crossed');   /* 표식은 조용히 뗀다 — 되넘음 진동은 손가락이 문턱 아래로 돌아올 때만 */
-    if (open) { show(); if (!quiet) haptic(8); settle(0, v, false); }
+    if (open) { show(); claim(); if (!quiet) haptic(8); settle(0, v, false); }
     else { closeSheet(); settle(sheet.offsetHeight || 1, v, true); }
   }
   function sdStart(y0, pid, kind){

@@ -107,6 +107,8 @@ def _decided_why(a):
 
 
 def _approve_why(a):
+    if a.q.get("kind") == "launch":
+        return "띄우기 승인은 상자에서 청하지 못한다. 상자는 다른 이슈를 띄우지 않는다 — 설계 승인(design)만 올린다"
     if a.q.get("kind") != "design":
         return "머지 승인은 상자에서 청하지 못한다. 머지 등록은 사람이 상자 밖에서 한다 — 설계 승인(design)만 올린다"
     return "저장소와 브랜치는 머지 승인의 칸이다" if a.q.get("repo") or a.q.get("branch") else ""
@@ -193,7 +195,7 @@ TABLE = {
     "POST /api/issues/<n>/keep-session": Rule(query=_f("bg"), me="bg", fill_me=True),
     "POST /issues/<n>/log": _LOG._replace(done302=True),
     "POST /issues/<n>/log/check": _LOG,
-    "POST /issues/<n>/approve-ask": Rule(form=_f("kind", "repo", "branch", "text", "check"), check=_approve_why),
+    "POST /issues/<n>/approve-ask": Rule(form=_f("kind", "repo", "branch", "issues", "text", "check"), check=_approve_why),
     "POST /issues/<n>/attach": Rule(query=_f("bg", "origin"), me="bg", fill_me=True),
     "POST /issues/<n>/close": Rule(query=_f("note", "no_report", "drop_decisions", "end", "stop", "to"), me="stop", launch=True,
                                    check=_close_why, timeout=120),

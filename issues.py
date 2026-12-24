@@ -2468,7 +2468,7 @@ def _one_project_block(proj, sibs, ms, ppl, files=()):
 SESSION_STATE_PILL = {
     "working": ("ok", "실행중"),
     "blocked": ("warn", "입력 대기"),
-    "merge": ("idle", "머지 기다림"), "push": ("idle", "push 기다림"),      # 막혀 쉬지만 기계가 깨운다(`machinewait`)
+    "merge": ("idle", "머지 기다림"), "push": ("idle", "push 기다림"), "peer": ("idle", "세션 기다림"),      # 막혀 쉬지만 기계가 깨운다(`machinewait`)
     "perm": ("warn", "권한 요청"),       # agents 값이 아니라 열린 요청(`permask.open_by_sid`)이 정한다
     "done": ("idle", "완료"),
 }
@@ -8044,11 +8044,12 @@ def handle_owner(iid, form):
     return 200, "", detail_loc(iid, back)
 
 
-def _held_session_refusal(iid, row):
+def _held_session_refusal(conn, iid, row):
     """「위임대기」 판을 세션 손(`disposition.session_hand`)이 띄우거나 풀려 하면 409 화면, 아니면 None(이슈 #1963).
 
-    손 발사(`handle_session_launch`)가 쓰는 거절이다 — 세션이 그 라우트를 부르면 표식을 비껴가지 못하게 막는다."""
-    if not (disposition.is_held(row) and disposition.session_hand()):
+    손 발사(`handle_session_launch`)가 쓰는 거절이다 — 세션이 그 라우트를 부르면 표식을 비껴가지 못하게 막는다. 사람이 결정 카드에서
+    그 번호의 띄우기를 승인했으면(`launchmode.launch_ok`, 이슈 #20693) 지나가고, 승인은 뜬 뒤 `_mark_doing` 이 쓴다."""
+    if not (disposition.is_held(row) and disposition.session_hand()) or launchmode.launch_ok(conn, iid):
         return None
     return 409, ui.page("이슈", ui.alert(
         "세션은 이 이슈를 띄우지 못한다", disposition.session_refusal(iid), disposition.SESSION_REFUSAL_HINT)
@@ -11098,11 +11099,12 @@ def handle_promote_ask(iid, form):
 
 
 def handle_approve_ask(iid, form):
-    """POST /issues/<id>/approve-ask — 세션이 설계 승인이나 머지 승인 카드를 올린다(이슈 #20611, `bin/issue-ask --approve`).
+    """POST /issues/<id>/approve-ask — 세션이 설계·머지·띄우기 승인 카드를 올린다(이슈 #20611, `bin/issue-ask --approve`).
 
-    칸은 `kind`(`design`|`merge`)·`text`(조립한 결정 글)와, 머지 승인이면 `repo`(등록 저장소 키)·`branch` 다. 글은 보기 둘이 정해진
+    칸은 `kind`(`design`|`merge`|`launch`)·`text`(조립한 결정 글)와, 머지 승인이면 `repo`(등록 저장소 키)·`branch`, 띄우기 승인이면
+    `issues`(「위임대기」 이슈 번호들, 이슈 #20693)다. 글은 보기 둘이 정해진
     꼴 그대로여야 한다(`decisions.lint_decision` — 첫 보기가 곧 승인이라 다른 글이면 사람이 모르고 승인한다). 무엇을 합치는지는
-    관제소가 `repo`·`branch` 로 적어 넣는다(`launchmode.card_text`). `check=1` 이면 거절될지만
+    관제소가 `repo`·`branch` 로, 무엇을 띄우는지는 `issues` 로 적어 넣는다(`launchmode.card_text`). `check=1` 이면 거절될지만
     보고 아무것도 안 남긴다. 사람이 화면에서 「승인한다」를 고르면 답 요청 안에서 승인이 적힌다(`launchmode.approve_on_answer`).
     토큰은 console 라우팅 몫. 본문은 평문이다 — CLI 가 그대로 찍는다."""
     import decisions as dmod    # 함수 안 — decisions 가 issues 를 부른다
@@ -11117,11 +11119,17 @@ def handle_approve_ask(iid, form):
             return 400, f"머지 승인에는 브랜치와 등록된 저장소 키가 있어야 한다(키: {' · '.join(sorted(config.MERGE_REPOS))})", ""
         if merge_predict.branch_state(os.path.expanduser(spec.get("path") or ""), branch)[0] == "absent":
             return 400, f"저장소 {repo} 에 브랜치 {branch} 가 없다 — 이름과 저장소가 맞는지, 커밋했는지 확인한다", ""
+    elif kind == "launch":
+        repo = ""
+        try:
+            branch = ",".join(str(n) for n in launchmode.launch_numbers(_f(form, "issues")))
+        except ValueError:
+            return 400, "띄우기 승인에는 띄울 이슈 번호가 있어야 한다 — --issues 20666,20667", ""
     else:
         repo = branch = ""
     try:
         problems = dmod.lint_decision(text, approve=kind)
-        if not problems and not dmod.same_choice(text, launchmode.card_text(text, repo, branch)):
+        if kind == "merge" and not problems and not dmod.same_choice(text, launchmode.card_text(None, text, kind, repo, branch)):
             problems = [f"승인 카드: 브랜치 이름 {branch} 을 넣으면 카드의 보기가 다르게 읽힌다 — 브랜치 이름을 바꾼다."]
         refusal = dmod.lint_message(problems) if problems else _cli_decision_refusal(iid, text, approve=kind)
         if refusal:
@@ -11131,6 +11139,8 @@ def handle_approve_ask(iid, form):
             row = tracker.get(conn, iid)
             if row is None:
                 return 404, "없는 이슈다", ""
+            if kind == "launch" and (why := launchmode.launch_ask_refusal(conn, launchmode.launch_numbers(branch))):
+                return 422, f"승인 카드를 올리지 않았다 — {why}", ""
             if _f(form, "check") == "1":
                 return 200, "ok", ""
             did = launchmode.ask(conn, iid, text, kind=kind, repo=repo, branch=branch)
@@ -11141,7 +11151,8 @@ def handle_approve_ask(iid, form):
     except sqlite3.Error as e:
         return 500, f"올리지 못했다 — {e}", ""       # `_db_fail` 은 200 화면이라 CLI 가 올린 것으로 읽는다
     _notify_new_decision(iid, did, title, d["body"])
-    return 200, f"asked #{iid}.{d['seq']} — 사람이 화면에서 「승인한다」를 고르면 승인이 된다", ""
+    then = f". 승인이 오면 번호마다 {config.CLI_BIN}/issue-launch <번호> 로 띄운다" if kind == "launch" else ""
+    return 200, f"asked #{iid}.{d['seq']} — 사람이 화면에서 「승인한다」를 고르면 승인이 된다{then}", ""
 
 
 def handle_log_edit(iid, lid, form):
@@ -12070,7 +12081,7 @@ def handle_session_json(iid, form):
             if row is None:
                 return 404, {**out, "why": "없는 이슈다"}
             if (row.get("kind") == "idea" or coord.is_coord(row) or _migrate_hold_line(row)
-                    or _held_session_refusal(iid, row) is not None):
+                    or _held_session_refusal(conn, iid, row) is not None):
                 return 409, {**out, "why": "이 이슈는 상세에서 띄운다"}
             refused = _pick_on_launch(conn, iid, form)
             if refused:
@@ -12198,9 +12209,9 @@ def handle_session_launch(iid, form, preflight_origin=None):
             effort = _f(form, "effort", d["launch.effort"])
             if not _launch_ok("effort", effort, conn):
                 effort = d["launch.effort"]   # 밖 값은 설정 기본(model 과 같은 계약)
-            refused = _held_session_refusal(iid, row)
+            refused = _held_session_refusal(conn, iid, row)
             if refused is not None:
-                # 위임 처분 「등록만」 판(이슈 #1963 설계 6.3) — 세션 손 발사(`issue-launch`·`bin/console post`)는 거절한다.
+                # 위임 처분 「등록만」 판(이슈 #1963 설계 6.3) — 세션 손 발사(`issue-launch`·`bin/console post`)는 사람 승인이 없으면 거절한다.
                 # 표식 `hold:no-launch` 는 자동 길만 막고 이 손 발사 길은 지나가서, 세션이 등록하자마자 띄우면 위임
                 # 처분 요약이 실을 것이 없어진다. 사람(web)의 발사는 지나가고 `_mark_doing` 이 표식을 떼며 되돌림을 남긴다.
                 return refused

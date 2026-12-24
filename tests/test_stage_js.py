@@ -122,21 +122,161 @@ def test_feel_constants_come_from_esqfeel_when_present():
     assert got == [12, 0.4, 200, 80, 250, 300, None, "pop", "revert"]
 
 
-def test_need_counts_depth_home_and_guard():
-    got = _many(["P.need(1,true,false)", "P.need(3,true,false)", "P.need(1,false,false)", "P.need(1,true,true)",
-                 "P.need(2,true,true)", "P.need(3,false,true)"])
-    assert got == [0, 2, 1, 1, 1, 3]
+def test_need_counts_depth_below_and_guard():
+    """이 탭의 깊이−1 에 그 아래로 남은 단계 수(`below`)를 더한다. 지킴 칸은 아래로 아무것도 없는 첫 단계에서만 1."""
+    got = _many(["P.need(1,0,false)", "P.need(3,0,false)", "P.need(1,1,false)", "P.need(1,0,true)",
+                 "P.need(2,0,true)", "P.need(3,1,true)", "P.need(1,4,true)"])
+    assert got == [0, 2, 1, 1, 1, 3, 4]
 
 
 def test_ladder_order():
-    """위에서부터 첫 맞는 줄 — 겹침 닫기 → 이 탭 아래 단계 → 집 탭 첫 단계 → 집 첫 단계 지킴 칸 알림 → 앱 밖. 겹침이 늘 먼저다."""
-    got = _many(["P.ladder({overlay:true, depth:3, onHome:false, guard:true})",
-                 "P.ladder({overlay:false, depth:2, onHome:true, guard:true})",
-                 "P.ladder({overlay:false, depth:1, onHome:false, guard:true})",
-                 "P.ladder({overlay:false, depth:1, onHome:true, guard:true})",
-                 "P.ladder({overlay:false, depth:1, onHome:true, guard:false})",
-                 "P.ladder({overlay:true, depth:1, onHome:true, guard:false})"])
-    assert got == ["overlay", "pop", "home", "hint", "leave", "overlay"]
+    """위에서부터 첫 맞는 줄 — 겹침 닫기 → 이 탭 아래 단계 → 앞에 보던 탭 → 집 탭 첫 단계 → 지킴 칸 알림 → 앱 밖. 겹침이 늘 먼저다.
+    집 첫 단계여도 앞에 보던 탭이 있으면 알림이 아니라 그 탭이다(이슈 #20682)."""
+    got = _many(["P.ladder({overlay:true, depth:3, prev:true, onHome:false, guard:true})",
+                 "P.ladder({overlay:false, depth:2, prev:true, onHome:true, guard:true})",
+                 "P.ladder({overlay:false, depth:1, prev:true, onHome:false, guard:true})",
+                 "P.ladder({overlay:false, depth:1, prev:true, onHome:true, guard:true})",
+                 "P.ladder({overlay:false, depth:1, prev:false, onHome:false, guard:true})",
+                 "P.ladder({overlay:false, depth:1, prev:false, onHome:true, guard:true})",
+                 "P.ladder({overlay:false, depth:1, prev:false, onHome:true, guard:false})",
+                 "P.ladder({overlay:true, depth:1, prev:false, onHome:true, guard:false})"])
+    assert got == ["overlay", "pop", "prev", "prev", "home", "hint", "leave", "overlay"]
+
+
+def test_menu_keys():
+    """「메뉴」 칸은 뿌리 경로마다 하나다 — 열쇠는 `menu:<경로>`(판 3 앞에 적어 둔 더미의 `menu` 도 메뉴 칸으로 친다)."""
+    got = _many(["P.isMenu('menu')", "P.isMenu('menu:/infra')", "P.isMenu('/menu')", "P.isMenu('/issues')", "P.isMenu('')", "P.isMenu(null)",
+                 "P.menuKey('/infra?t=1#x')", "P.rootOf('menu:/infra')", "P.rootOf('/issues')"])
+    assert got == [True, True, False, False, False, False, "menu:/infra", "/infra", "/issues"]
+
+
+def test_visit_keeps_each_tab_once_and_newest_last():
+    """본 차례 — 갈 탭과 떠난 탭을 빼고 떠난 탭을 맨 뒤에. 받은 차례는 고치지 않는다."""
+    got = _run("""
+var o=['/issues','/merge','/decisions'], snap=JSON.stringify(o);
+out([P.visit([], '/issues', '/merge'), P.visit(o, 'menu:/infra', '/merge'), P.visit(o, '/issues', '/decisions'), P.visit(null, '/issues', '/merge'),
+     JSON.stringify(o)===snap]);
+""")
+    assert got == [["/issues"], ["/issues", "/decisions", "menu:/infra"], ["/merge", "/issues"], ["/issues"], True]
+
+
+def test_below_counts_what_is_left_under_this_tab():
+    """이 탭 첫 단계 아래로 남은 단계 수 — 차례의 더미 깊이 합 + 맨 밑(차례의 맨 앞, 비었으면 지금 탭)이 집이 아니면 집 첫 단계 하나.
+    더미가 없는 탭은 안 센다(맨 밑으로도 안 친다)."""
+    got = _run("""
+var s={'/issues':[1,2], '/merge':[1], 'menu:/infra':[1,2,3], '/gone':[], '/none':null}, H='/issues';
+out([P.below([], s, '/issues', H), P.below([], s, '/merge', H), P.below(['/issues'], s, '/merge', H),
+     P.below(['/issues','menu:/infra'], s, '/merge', H), P.below(['/merge','/issues'], s, 'menu:/infra', H),
+     P.below(['/merge'], s, '/issues', H), P.below(['/gone','/issues'], s, '/merge', H), P.below(['/none'], s, '/issues', H)]);
+""")
+    assert got == [0, 1, 2, 5, 4, 2, 2, 0]
+
+
+def test_search_that_comes_back_counts_one_more_step():
+    """검색에서 고른 결과로 떠난 칸(`again`)과 되살린 검색이 서 있는 칸(`held`)은 이력 칸을 하나씩 더 쌓아 둔다 — 뒤로 온 때는 누름이 없어
+    못 쌓는다. 맨 칸의 `again` 은 뒤로로 드러난 것이 아니라 안 센다. 되살린 검색이 서 있으면 지킴 칸은 안 센다."""
+    got = _run("""
+var A={again:{q:'x'}}, B={held:{s:{}}}, N={}, H='/issues';
+function b(order, s, cur){ return P.below(order, s, cur, H); }
+out([b([], {'/issues':[A, N]}, '/issues'), b([], {'/issues':[A]}, '/issues'), b([], {'/issues':[B]}, '/issues'), b([], {'/issues':[A, B]}, '/issues'),
+     b(['/issues'], {'/issues':[A], '/merge':[N]}, '/merge'), b(['/issues'], {'/issues':[A, N, B], '/merge':[N]}, '/merge'),
+     P.need(1, b([], {'/issues':[B]}, '/issues'), true), P.need(2, b([], {'/issues':[A, N]}, '/issues'), true),
+     P.ladder({held:true, depth:3, prev:true}), P.paneBack({depth:1, onHome:true, guard:true, hist:1, held:true})]);
+""")
+    assert got == [1, 0, 1, 2, 2, 5, 1, 2, "overlay", "step"]
+
+
+# 뒤로 한 번이 가는 곳 — 실제 기록 흉내. 기록 줄 J(칸마다 위층 번호)와 자리 at 을 두고 껍데기의 앞으로 가는 이동(열기·탭·메뉴)과 뒤로를
+# 순수 판정으로 그대로 밟는다. 앞으로 갈 때는 누름이 있어 모자란 칸을 쌓고, 뒤로는 기록이 먼저 한 칸 물러난 뒤 화면이 따라간다(누름이 없어 못
+# 쌓는다). 걸음마다 쌓은 칸 수가 `need` 와 같아야 한다
+_WALK = r"""
+var H='/issues', cur, stacks, order, guard, hist, bad, log, tip;
+function st(){ return stacks[cur]; }
+function below(){ return P.below(order, stacks, cur, H); }
+function need(){ return P.need(st().length, below(), guard); }
+function end(){ return cur===H&&st().length===1&&below()===0; }
+function top(){ return st()[st().length-1]; }
+function at(){ return top().u||top(); }
+function begin(tab, chain){ cur=tab; stacks={}; stacks[tab]=chain.slice(); order=[]; guard=false; hist=0; bad=[]; log=[]; tip=0; }
+function tap(f){ if(end())guard=true; hist=Math.max(hist, need()); f(); hist=need(); }        /* 앞으로 — 누름 안이라 모자라면 쌓고 넘치면 껍데기 go 가 걷는다 */
+function go(tab){ if(tab===cur)return; order=P.visit(order, cur, tab); cur=tab; if(!stacks[tab]||!stacks[tab].length)stacks[tab]=[P.rootOf(tab)]; top().again=0; }
+function pick(f){ var s=st(); s[s.length-1]={u:at(), again:1}; f(); }      /* 검색 창에서 결과를 고른다 — f 는 그 결과로 가는 이동 */
+function tab(t){ tap(function(){ go(t); }); }
+function open(u){ tap(function(){ st().push(u); }); }
+function menu(u){ tap(function(){ if(P.isMenu(cur)){ st().push(u); return; } var k=P.menuKey(u); if(k!==cur)stacks[k]=[u]; order=P.visit(order, cur, k); cur=k; }); }
+function back(){
+  var prev=order.length?order[order.length-1]:null, how=P.ladder({held:!!top().held, depth:st().length, prev:prev!=null, onHome:cur===H, guard:guard});
+  if(how==='leave'){ log.push('앱 밖'); return; }
+  hist--;
+  if(top().held){ top().held=0; log.push('검색 닫힘'); if(end())guard=false; if(hist!==need())bad.push([log.length, hist, need()]); return; }
+  if(how==='hint'){ guard=false; log.push('알림'); }
+  else{
+    if(how==='pop')st().pop();
+    else if(how==='prev'){ order=order.slice(0, -1); cur=prev; }
+    else{ cur=H; stacks[H]=(stacks[H]||[H]).slice(0, 1); }
+    if(top().again){ if(how!=='home')top().held=1; top().again=0; }
+    if(end())guard=false;
+    log.push((top().held?'검색 · ':'')+at());
+  }
+  if(hist!==need())bad.push([log.length, hist, need()]);
+}
+"""
+
+
+@pytest.mark.parametrize("steps,want", [
+    # 이슈 → 머지 큐 → 결정
+    ("begin(H,[H]); tab('/merge'); tab('/decisions'); back(); back(); back();", ["/merge", "/issues", "앱 밖"]),
+    # 이슈 상세 → 대시보드(메뉴)
+    ("begin(H,[H]); open('/issues/7'); menu('/infra'); back(); back(); back();", ["/issues/7", "/issues", "앱 밖"]),
+    # 대시보드 → 배치 — 메뉴 화면 위에 쌓인다
+    ("begin(H,[H]); menu('/infra'); menu('/batch'); back(); back();", ["/infra", "/issues"]),
+    # 대시보드에서 시작 → 이슈 탭 → 머지 큐 메뉴
+    ("begin('menu:/infra',['/infra']); tab(H); menu('/mq'); back(); back(); back(); back();", ["/issues", "/infra", "/issues", "앱 밖"]),
+    # 메뉴 화면 → 하단 탭 → 다른 메뉴 화면
+    ("begin(H,[H]); menu('/infra'); tab('/decisions'); menu('/batch'); back(); back(); back();", ["/decisions", "/infra", "/issues"]),
+    # 오간 탭은 한 번만 — 이슈 상세 → 결정 상세 → 이슈(보던 상세) → 결정(보던 상세)
+    ("begin(H,[H]); open('/issues/7'); tab('/decisions'); open('/decisions/x'); tab(H); tab('/decisions'); back(); back(); back(); back();",
+     ["/decisions", "/issues/7", "/issues", "앱 밖"]),
+    # 지킴 칸 — 집 첫 단계에서 한 번 누른 뒤 알림, 그다음이 앱 밖
+    ("begin(H,[H]); tap(function(){}); back(); back();", ["알림", "앱 밖"]),
+    # 검색에서 고른 결과 — 뒤로 한 번에 검색이 되살고, 한 번 더에 닫힌다. 되살린 검색에서 또 골라도 같다
+    ("begin(H,[H]); pick(function(){ open('/issues/7'); }); back(); back(); back();", ["검색 · /issues", "검색 닫힘", "앱 밖"]),
+    ("begin(H,[H]); pick(function(){ open('/issues/7'); }); back(); pick(function(){ open('/issues/8'); }); back(); back(); back();",
+     ["검색 · /issues", "검색 · /issues", "검색 닫힘", "앱 밖"]),
+    # 결과가 다른 탭이거나 메뉴 화면이다
+    ("begin(H,[H]); open('/issues/7'); pick(function(){ tab('/merge'); }); back(); back(); back();", ["검색 · /issues/7", "검색 닫힘", "/issues"]),
+    ("begin(H,[H]); pick(function(){ menu('/infra'); }); menu('/batch'); back(); back(); back();", ["/infra", "검색 · /issues", "검색 닫힘"]),
+    # 탭을 눌러 드러난 칸은 되살리지 않는다
+    ("begin(H,[H]); pick(function(){ tab('/merge'); }); tab(H); back(); back();", ["/merge", "/issues"]),
+    # 깊은 진입(결정 상세로 바로) — 첫 단계, 집, 앱 밖
+    ("begin('/decisions',['/decisions','/decisions/x']); tap(function(){}); back(); back(); back();", ["/decisions", "/issues", "앱 밖"]),
+])
+def test_back_walks_what_was_seen_with_real_history(steps, want):
+    got = _run(_WALK + steps + "out([log, bad]);")
+    assert got == [want, []]
+
+
+def test_random_walks_keep_the_count():
+    """탭·메뉴·열기·뒤로를 마구 섞어도 걸음마다 쌓은 칸 수가 `need` 와 같고, 뒤로만 누르면 끝내 앱 밖이다."""
+    got = _run(_WALK + r"""
+var seed=7, miss=[], stuck=0, r, n, i, T=['/issues','/decisions','/merge'], M=['/infra','/batch','/code'];
+function rnd(k){ seed=(seed*1103515245+12345)%2147483648; return Math.floor(seed/65536)%k; }
+for(r=0;r<200;r++){
+  if(rnd(2))begin(H, [H]); else begin('menu:/infra', ['/infra']);
+  tap(function(){});
+  for(i=0;i<30;i++){
+    n=rnd(6);
+    if(n===5)pick(function(){ if(rnd(2))open('/issues/'+rnd(9)); else menu(M[rnd(3)]); });
+    else if(n===0)tab(T[rnd(3)]); else if(n===1)menu(M[rnd(3)]); else if(n===2)open('/issues/'+rnd(9));
+    else if(P.ladder({depth:st().length, prev:!!order.length, onHome:cur===H, guard:guard})!=='leave')back();
+  }
+  for(i=0;i<99&&log[log.length-1]!=='앱 밖';i++)back();
+  if(log[log.length-1]!=='앱 밖')stuck++;
+  miss=miss.concat(bad);
+}
+out([miss.slice(0, 3), stuck]);
+""")
+    assert got == [[], 0]
 
 
 def test_route_rules():
@@ -164,11 +304,49 @@ def test_route_rules():
         [{"act": "replace"}, {"act": "tab", "tab": "/inbox"}]
 
 
+def test_new_window_link_that_stays_in_the_app():
+    """새 창 링크·`window.open` 가운데 새 단계로 열 것(이슈 #20682) — 관제소 화면이면 참. 다른 출처, 원본·내려받기, 칸에 못 서는 문서, 지도가
+    모르는 주소, 보조 글쇠, 이름 붙은 창은 그대로 새 창이다. 지도와 원본 목록은 껍데기가 읽는 실제 것이다."""
+    import stageshell
+    rows = [
+        ({"url": "/issues/5/report/3"}, True), ({"url": "/issues/5/report/3", "target": "_BLANK"}, True),
+        ({"url": "/issues/9?x=1#d2"}, True), ({"url": "/decisions"}, True), ({"url": "/code/edge/main/blob/a.py#L3"}, True),
+        ({"url": "/docs/console/guide-map.html"}, True), ({"url": "/merge/40/gate"}, True),
+        ({"url": "/issues/5/report/3?dl=1"}, False), ({"url": "/issues/5/report/3?a=1&dl=1#x"}, False),
+        ({"url": "/issues/5/report/3", "download": True}, False), ({"url": "/issues/5/report/3", "mod": True}, False),
+        ({"url": "/issues/5/report/3", "other": True}, False), ({"url": "/issues/5/report/3", "target": "wd-talk-5"}, False),
+        ({"url": "/issues/9", "features": "noopener,noreferrer"}, True), ({"url": "/issues/9", "features": "popup,width=560"}, False),
+        ({"url": "/issues/5/file/9"}, False), ({"url": "/issues/5/file/9/img"}, False),
+        ({"url": "/issues/5/report/3/a/m.html"}, False), ({"url": "/code/edge/main/preview/a.html"}, False),
+        ({"url": "/code/edge/main/raw/a.png"}, False), ({"url": "/merge/40/log"}, False), ({"url": "/show/k1/p.html"}, False),
+        ({"url": "/o/remote-view/e"}, False), ({"url": "/f/x/a.txt"}, False), ({"url": "/nowhere"}, False), ({}, False),
+    ]
+    m = stageshell.stage_map()
+    got = _run(f"var M={json.dumps(m)}, I=P.mapInfo(M);out({json.dumps([o for o, _ in rows])}"
+               ".map(function(o){ return P.inApp(Object.assign({target:'_blank'}, o), I, M.raw); }));")
+    assert [(o, g) for (o, _), g in zip(rows, got)] == rows
+    assert _run(f"var M={json.dumps(m)}, I=P.mapInfo(M);out([null, ''].map(function(t){{ "
+                "return P.inApp({url:'/issues/9', target:t}, I, M.raw); }));") == [True, True]      # `window.open(주소)`
+
+
+def test_popover_owes_one_history_entry():
+    """칸 문서의 네이티브 popover(이슈 #20682) — 떴는데 칸이 없으면 쌓고, 닫혔는데 칸이 남았으면 걷고, 뒤로로 칸이 걷혔으면 닫는다. 브라우저의 뒤로 뒤에
+    누름이 없으면 안 쌓는다(쌓으면 다음 뒤로가 관제소를 떠난다). 제 칸을 쌓은 다른 겹침이 위에 있으면 손대지 않는다."""
+    rows = [
+        ({"open": True}, "push"), ({"open": True, "pv": True}, ""), ({"pv": True}, "back"), ({}, ""),
+        ({"open": True, "cold": True}, ""), ({"pv": True, "cold": True}, "back"),
+        ({"open": True, "pop": True}, "hide"), ({"open": True, "pop": True, "pv": True}, ""), ({"pop": True}, ""),
+        ({"open": True, "over": True}, ""), ({"open": True, "over": True, "pop": True}, ""),
+    ]
+    got = _many([f"P.popoverStep({json.dumps(o)})" for o, _ in rows])
+    assert [(o, g) for (o, _), g in zip(rows, got)] == rows
+
+
 def test_entry_tab_and_menu():
     got = _many(["P.entryTab(['/decisions','/issues/5'], TABS)", "P.entryTab(['/issues','/issues/5','/issues/5/report/1'], TABS)",
                  "P.entryTab(['/sessions','/ai/s/x'], TABS)", "P.entryTab([], TABS)",
                  "P.entryTab(['/merge'], [['/merge','머지','i'],['/issues','이슈','i']])"])
-    assert got == ["/decisions", "/issues", "menu", "menu", "/merge"]
+    assert got == ["/decisions", "/issues", "menu:/sessions", "menu", "/merge"]
 
 
 _DEEP = r"""
@@ -202,17 +380,17 @@ out([none.keep, ids(none.stacks['/issues']), ids(none.drop), none.cur, ids(none.
                    True]
 
 
-def test_deep_builds_missing_tab_and_drops_clean_menu():
-    """더미가 없는 탭은 사슬 그대로 선다. 「메뉴」 칸은 다른 탭으로 가면 걷는다(판단 19) — 쓰던 글이 있으면 남긴다(판단 45)."""
+def test_deep_builds_missing_tab_and_keeps_menu():
+    """더미가 없는 탭은 사슬 그대로 선다. 「메뉴」 칸도 다른 탭으로 가면 남는다 — 뒤로가 돌아올 자리다(이슈 #20682, 판단 19 를 바꿨다)."""
     got = _run(_DEEP + r"""
 var s2={cur:'menu', stacks:{'/issues':[E('a','/issues')], menu:[E('m','/sessions'), E('m2','/ai/s/x')]}};
 var r=P.deep(s2, '/merge', [E('g','/merge'), E('h','/merge/12/gate')], dirtyOf({}));
 var k=P.deep(s2, '/merge', [E('g','/merge')], dirtyOf({m2:1}));
 var mm=P.deep(s2, 'menu', [E('s','/code'), E('t','/code/r')], dirtyOf({}));
-out([ids(r.stacks['/merge']), r.stacks.menu, ids(r.drop), ids(r.stacks['/issues']),
+out([ids(r.stacks['/merge']), ids(r.stacks.menu), ids(r.drop), ids(r.stacks['/issues']),
      ids(k.stacks.menu), ids(k.drop), ids(mm.stacks.menu), ids(mm.drop)]);
 """)
-    assert got == [["g", "h"], None, ["m", "m2"], ["a"],
+    assert got == [["g", "h"], ["m", "m2"], [], ["a"],
                    ["m", "m2"], [], ["s", "t"], ["m", "m2"]]
 
 
@@ -281,6 +459,8 @@ def test_overlay_state_keys():
 def test_open_layer_ignores_closed_sheet_entry():
     """「겹침이 열려 있다」는 지금 열린 겹침만이다(판 3 정한 것 1) — 맨 칸 `history.state` 가 겹침 표지여도 그 겹침의 DOM 이
     닫혀 있으면(`'act'` 로 닫힌 시트가 남긴 칸·`{fab:2}`) 아니다. 껍데기 칸(`wdStage`)과 빈 상태는 늘 아니다."""
+    # 닫히는 중인 ＋ 의 칸(`{fab:1}`)만 — 칸을 눌러 닫은 `{fab:2}` 와 다른 겹침은 아니다(이슈 #20679)
+    assert _many([f"P.fabLeaving({s})" for s in ("{fab:1}", "{fab:2}", "{esqSheet:1}", "null", "undefined")]) == [True, False, False, False, False]
     got = _many(["P.layerOpen({esqSheet:1}, function(){ return false; })",
                  "P.layerOpen({esqSheet:1}, function(s){ return s===P.OPEN_SEL.esqSheet; })",
                  "P.layerOpen({esqSheet:1, n:2}, function(s){ return s===P.OPEN_SEL.esqSheet; })",
@@ -295,8 +475,11 @@ def test_open_layer_ignores_closed_sheet_entry():
                  "P.layerOpen({iw:1}, function(s){ return s===P.OPEN_SEL.iw; })",
                  "P.layerOpen({iw:1}, function(){ return false; })",
                  "P.layerOpen({ask:1}, function(s){ return s===P.OPEN_SEL.ask; })",
-                 "P.layerOpen({ask:1}, function(){ return false; })"])
-    assert got == [False, True, True, False, False, True, False, False, True, False, True, True, False, True, False]
+                 "P.layerOpen({ask:1}, function(){ return false; })",
+                 "P.layerOpen({bk:2}, function(s){ return s===P.OPEN_SEL.bk; })",
+                 "P.layerOpen({bk:1}, function(){ return false; })",
+                 "P.layerOpen({pv:1}, function(s){ return s===':popover-open'; })"])
+    assert got == [False, True, True, False, False, True, False, False, True, False, True, True, False, True, False, True, False, True]
 
 
 def test_open_sel_covers_every_overlay():
@@ -335,6 +518,13 @@ def test_slot_traverse_counts_as_one_back():
     got = _many(["P.traverseIsBack('traverse',false)", "P.traverseIsBack('traverse',true)", "P.traverseIsBack('push',false)",
                  "P.traverseIsBack('replace',false)", "P.traverseIsBack('reload',false)"])
     assert got == [True, False, False, False, False]
+
+
+def test_history_waits_until_the_pane_has_gone_back():
+    """칸 안 기록을 거스른 OS 뒤로(이슈 #20682) — 칸이 서기 전에 낸 go 는 그 칸의 늦은 착지가 뒤집는다. 걷힌 칸과 20초 넘은 칸은 안 기다린다."""
+    got = _many(["P.parted({goal:0},100)", "P.parted({goal:null},100)", "P.parted({},100)", "P.parted({goal:0,dropped:true},100)",
+                 "P.parted({goal:0},20000)"])
+    assert got == [False, True, True, True, True]
 
 
 def test_tap_mode_pushes_only_inside_activation():
@@ -466,8 +656,9 @@ def test_pane_back_at_home_root_with_guard_is_quiet():
     받는다(알림 없음 — 알림은 다음 뒤로가 지킴 칸을 걷을 때 한 번). 지킴 칸이 없으면 알림, 그 밖은 사다리 한 칸."""
     got = _many(["P.paneBack({depth:2,onHome:true,guard:true,hist:1})", "P.paneBack({depth:1,onHome:false,guard:false,hist:1})",
                  "P.paneBack({depth:1,onHome:true,guard:true,hist:1})", "P.paneBack({depth:1,onHome:true,guard:false,hist:0})",
-                 "P.paneBack({depth:1,onHome:true,guard:true,hist:0})"])
-    assert got == ["step", "step", "quiet", "hint", "hint"]
+                 "P.paneBack({depth:1,onHome:true,guard:true,hist:0})",
+                 "P.paneBack({depth:1,prev:true,onHome:true,guard:true,hist:1})"])
+    assert got == ["step", "step", "quiet", "hint", "hint", "step"]
 
 
 def test_download_links_are_not_stage_moves():
@@ -571,26 +762,27 @@ def test_over_app_keeps_same_origin_inside_prefix():
 
 
 def test_retab_moves_drafts_of_removed_tabs_onto_menu():
-    """메뉴 고침(판단 41) — 하단 탭에서 빠진 탭의 더미는 걷되 쓰던 글 칸은 「메뉴」 칸 위로 옮긴다. 지금 탭이 빠졌으면 옮긴 칸이 있을 때
-    「메뉴」, 없으면 집 탭. 남은 탭은 그대로. 받은 더미는 고치지 않는다."""
+    """메뉴 고침(판단 41) — 하단 탭에서 빠진 탭의 더미는 걷되 쓰던 글 칸은 그 탭 경로의 「메뉴」 칸(`menu:<경로>`)으로 옮긴다. 지금 탭이 빠졌으면
+    제 쓰던 글이 옮겨 간 칸, 없으면 집 탭. 본 차례(order)도 함께 간다 — 옮긴 탭은 새 열쇠로, 걷힌 탭은 뺀다. 남은 탭은 그대로. 받은 더미는
+    고치지 않는다."""
     got = _run(_DEEP + r"""
-var s={cur:'/merge', stacks:{'/issues':[E('a','/issues')], '/merge':[E('g','/merge'), E('h','/merge/3')], '/inbox':[E('n','/inbox')],
-       menu:[E('m','/sessions')]}};
+var s={cur:'/merge', order:['/inbox','/issues','menu:/sessions'], stacks:{'/issues':[E('a','/issues')], '/merge':[E('g','/merge'), E('h','/merge/3')],
+       '/inbox':[E('n','/inbox')], 'menu:/sessions':[E('m','/sessions')]}};
 var snap2=JSON.stringify(s);
 var r=P.retab(s, ['/issues','/decisions'], '/issues', dirtyOf({h:1}));
 var q=P.retab(s, ['/issues','/decisions'], '/issues', dirtyOf({}));
 var same=P.retab(s, ['/issues','/merge','/inbox'], '/issues', dirtyOf({}));
-var noMenu=P.retab({cur:'/issues', stacks:{'/issues':[E('a','/issues')], '/inbox':[E('n','/inbox'), E('n2','/inbox/2')]}}, ['/issues'], '/issues', dirtyOf({n2:1}));
-out([r.cur, ids(r.stacks.menu), ids(r.drop), r.stacks['/merge'], ids(r.stacks['/issues']),
-     q.cur, ids(q.stacks.menu), ids(q.drop),
-     same.cur, ids(same.drop), ids(same.stacks['/merge']),
-     noMenu.cur, ids(noMenu.stacks.menu), ids(noMenu.drop),
+var noMenu=P.retab({cur:'/issues', order:['/inbox'], stacks:{'/issues':[E('a','/issues')], '/inbox':[E('n','/inbox'), E('n2','/inbox/2')]}}, ['/issues'], '/issues', dirtyOf({n2:1}));
+out([r.cur, ids(r.stacks['menu:/merge']), ids(r.drop), r.stacks['/merge'], ids(r.stacks['/issues']), r.order,
+     q.cur, ids(q.stacks['menu:/sessions']), ids(q.drop),
+     same.cur, ids(same.drop), ids(same.stacks['/merge']), same.order,
+     noMenu.cur, ids(noMenu.stacks['menu:/inbox']), ids(noMenu.drop), noMenu.order,
      JSON.stringify(s)===snap2]);
 """)
-    assert got == ["menu", ["m", "h"], ["g", "n"], None, ["a"],
+    assert got == ["menu:/merge", ["h"], ["g", "n"], None, ["a"], ["/issues", "menu:/sessions"],
                    "/issues", ["m"], ["g", "h", "n"],
-                   "/merge", [], ["g", "h"],
-                   "/issues", ["n2"], ["n"],
+                   "/merge", [], ["g", "h"], ["/inbox", "/issues", "menu:/sessions"],
+                   "/issues", ["n2"], ["n"], ["menu:/inbox"],
                    True]
 
 
@@ -726,7 +918,7 @@ var m=P.retab(s, ['/issues'], '/issues', dirtyOf({h:1}));
 var has=function(x){ return !!(x.stacks[x.cur]&&x.stacks[x.cur].length); };
 out([r.cur, has(r), ids(r.drop), has(k), m.cur, has(m), Object.keys(r).sort()]);
 """)
-    assert got == ["/issues", False, ["g", "h"], True, "menu", True, ["cur", "drop", "stacks"]]
+    assert got == ["/issues", False, ["g", "h"], True, "menu:/merge", True, ["cur", "drop", "order", "stacks"]]
     js = str(ui.STAGE_JS)
     i = js.index("function arrive(")
     assert "if(!top)return fadeTo(cur, null, r.drop, from);" in js[i:js.index("\n  }\n", i)]
@@ -1213,7 +1405,7 @@ function hook(){} function paneIndex(){ return 0; } function statusOf(){ return 
 function slotNorm(u){ return P.canon(u)+P.hashOf(u); }
 function fail(e, k){ calls.push('fail:'+k); } function settled(){ calls.push('settled'); } function readHead(){} function tally(){}
 function catchUp(){ calls.push('catchUp'); } function secSync(){} function topOf(){ return null; } function shown(){} function save(){ calls.push('save'); }
-function menuCheck(){} function cap(){} function viewLanded(){} function viewLeaving(){ return false; }
+function menuCheck(){} function cap(){} function viewLanded(){} function reopen(){} function viewLeaving(){ return false; }
 function pass(e, url, how){ e.how=how; e.url=P.canon(url); e.hash=P.hashOf(url); e.loading=true; e._w.location.href='https://h'+P.slotHref(url, ''); }
 """ + _fn("landed") + r"""
 function pane(href, want){
@@ -1280,6 +1472,62 @@ def test_second_finger_drops_edge_drag():
     assert down.index("if(ev.isPrimary===false)") < down.index("if(drag||inflight||")
 
 
+def test_back_restores_and_closes_the_search():
+    """뒤로로 드러난 칸의 검색 창을 기록 칸 없이 다시 열고(`_sw.again`), 다음 뒤로는 그 창만 닫는다(`_sw.off`). 쉬던 칸은 실린 뒤에 연다.
+    아직 안 뜬 창을 닫느라 뒤로 한 번을 헛돌리지 않는다. 사람이 닫으면(`unfound`) 덤 칸을 걷고, 집 첫 단계면 그 칸이 지킴 칸이 된다."""
+    fns = "".join(_fn(n) for n in ("heldTop", "refind", "reopen", "shut", "unfind", "atEnd", "back"))
+    got = _run(r"""
+var HOME='/i', cur='/i', order=[], stacks, guard, calls, r=[];
+function st(){ return stacks[cur]; } function topOf(t){ var s=stacks[t]; return s[s.length-1]; } function prevTab(){ return null; }
+function win(e){ return e._w; } function say(){ calls.push('hint'); } function hint(){} function drop(){} function sync(){ calls.push('sync'); } function run(f){ f(); }
+function popTo(t, n, how){ stacks[t].splice(n+1); refind(topOf(t)); return Promise.resolve(); }
+""" + fns + r"""
+function pane(live){ return {_w:live?{__wdStageLanded:1, _sw:{again:function(s){ calls.push('again:'+s.q); return true; }, off:function(){ calls.push('off'); }}}:null, again:{q:'가'}, held:null}; }
+function reset(live){ calls=[]; guard=true; stacks={'/i':[pane(live), {}]}; }
+function snap(){ r.push([calls.join(), guard, !!topOf(cur).held, st().length]); calls=[]; }
+reset(true);
+back('os').then(function(){ snap(); return back('os'); }).then(function(){ snap(); reset(false); return back('os'); })
+.then(function(){ snap(); var e=topOf(cur); e._w=pane(true)._w; reopen(e); reopen(e); snap(); guard=false; unfind(e); snap(); reset(false); return back('os'); })
+.then(function(){ return back('os'); }).then(function(){ snap(); out(r); });
+""")
+    assert got == [["again:가", True, True, 1], ["off,hint", False, False, 1],
+                   ["", True, True, 1], ["again:가", True, True, 1], ["sync", True, False, 1],
+                   ["hint", False, False, 1]]
+
+
+def test_one_back_that_drops_two_slots_steps_back_until_they_match():
+    """누름이 쌓은 칸까지 뒤로 한 번에 두 칸이 내려오면(이슈 #20682 안드로이드 실측) 쌓인 칸과 need 가 맞을 때까지 화면도 물러선다 —
+    한 단계만 물러서면 다음 뒤로가 관제소를 떠난다. 한 칸만 내려왔으면 칸이 모자라도 한 단계만, 두 칸이어도 맞으면 거기서 멈춘다."""
+    fns = "".join(_fn(n) for n in ("heldTop", "refind", "reopen", "shut", "atEnd", "back", "needNow", "onPop"))
+    got = _run(r"""
+var HOME='/issues', cur, order, stacks, guard, hist, cold=false, floor=null, said, synced, r=[], last;
+var history={state:null}, TR={pop:function(){ return false; }};
+function st(){ return stacks[cur]; } function topOf(t){ var s=stacks[t]; return s[s.length-1]; }
+function prevTab(){ return order.length?order[order.length-1]:null; } function under(){ return P.below(order, stacks, cur, HOME); }
+function lent(){ return false; } function win(){ return null; } function say(){ said++; } function hint(){} function drop(){} function readdress(){}
+function timed(){} function clockOf(){} function sync(){ synced++; } function run(f){ last=f(); return last; }
+function popTo(t, n){ stacks[t].splice(n+1); refind(topOf(t)); return Promise.resolve(); } function fadeTo(){ return Promise.resolve(); }
+""" + fns + r"""
+function go(o){
+  cur=o.cur||HOME; order=o.order||[]; stacks=o.stacks; guard=true; hist=o.was; said=0; synced=0; last=null; history.state={wdStage:o.at};
+  onPop({});
+  return Promise.resolve(last).then(function(){ r.push([cur, st().length, !!topOf(cur).held, hist, needNow(), said, synced]); });
+}
+function two(){ return {'/issues':[{}, {}], '/decisions':[{}]}; }
+go({cur:'/decisions', order:['/issues'], stacks:two(), was:2, at:0})
+.then(function(){ return go({cur:'/decisions', order:['/issues'], stacks:two(), was:2, at:1}); })
+.then(function(){ return go({cur:'/decisions', order:['/issues'], stacks:two(), was:1, at:0}); })
+.then(function(){ return go({stacks:{'/issues':[{}, {again:{q:'가'}}, {}, {}]}, was:4, at:2}); })
+.then(function(){ return go({stacks:{'/issues':[{}, {}]}, was:3, at:0}); })
+.then(function(){ out(r); });
+""")
+    assert got == [["/issues", 1, False, 0, 0, 1, 1],       # 두 칸 — 목록까지, 알림 한 번
+                   ["/issues", 2, False, 1, 1, 0, 1],       # 한 칸 — 이슈
+                   ["/issues", 2, False, 0, 1, 0, 1],       # 앞서 모자랐던 칸은 뒤로 한 번에 몰아 물러서지 않는다
+                   ["/issues", 2, True, 2, 2, 0, 1],        # 검색으로 돌아온 칸도 한 칸으로 센다
+                   ["/issues", 1, False, 0, 0, 1, 1]]       # 화면이 먼저 맞으면 멈춘다
+
+
 def test_view_pick_without_history_move_still_stands_the_guard_slot():
     """고르개로 보기만 바꾼 손짓(`S.viewPick`, 이력 칸을 맞출 일 없음)도 집 첫 단계면 지킴 칸을 세운다 — 안 그러면 새로 연 앱의 첫 손짓이
     이것일 때 뒤로 한 번에 앱이 닫힌다(이슈 #20564 리뷰). 다만 `sync()` 는 부르지 않는다(보기만 바꾸고 맞출 칸이 없는 길에 0.7초 먹힘이 돌아온다)."""
@@ -1287,7 +1535,7 @@ def test_view_pick_without_history_move_still_stands_the_guard_slot():
     body = _fn_src(js, "S.viewPick=function(")
     i = body.index("if(!moves){")
     stay = body[i:body.index("}", body.index("return null;", i))]
-    assert "if(atHomeRoot())guard=true;" in stay and "fill(false);" in stay and "sync()" not in stay
+    assert "if(atEnd())guard=true;" in stay and "fill(false);" in stay and "sync()" not in stay
     assert stay.index("guard=true") < stay.index("fill(false)") < stay.index("return null")
 
 
@@ -1296,7 +1544,7 @@ def test_list_end_button_walk_back_stands_the_guard_slot():
     뒤로 한 번에 앱이 닫히던 것(이슈 #20564 리뷰). 같은 `then` 끝은 칸 안 이동의 다른 길(`toTab`·`'first'`·끌기)과 같은 꼴이다."""
     js = str(ui.STAGE_JS)
     body = _fn_src(js, "function listGo(")
-    assert "popTo(cur, i, 'btn').then(function(){ if(atHomeRoot())guard=true; return sync(); })" in body
+    assert "popTo(cur, i, 'btn').then(function(){ if(atEnd())guard=true; return sync(); })" in body
     assert "popTo(cur, i, 'btn').then(sync)" not in body
 
 

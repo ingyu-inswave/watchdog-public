@@ -981,4 +981,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    import dbdoor
+    dbdoor.beside("consolecopy")          # DB 파일을 그대로 베낀다 — DB 파일 곁에서 돈다 — DB 문을 안 지난다(이슈 #20676)
     sys.exit(main())

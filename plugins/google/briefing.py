@@ -45,7 +45,6 @@ import html
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -264,10 +263,7 @@ def _connect_ro():
     """`tracker.DB_PATH` 를 읽기 전용으로 연다 — 호출 시점에 그 모듈 속성을
     읽으므로 테스트의 `monkeypatch.setattr(tracker, "DB_PATH", ...)` 가
     그대로 먹힌다."""
-    conn = sqlite3.connect(f"file:{tracker.DB_PATH}?mode=ro", uri=True,
-                           timeout=5)
-    conn.row_factory = sqlite3.Row
-    return conn
+    return tracker.connect_ro(busy=5)
 
 
 # ── done: session_event(close/report) ───────────────────────────────────

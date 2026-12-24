@@ -4,6 +4,7 @@
 (초·분 경계, 첫 라우트의 열람 기록·캐시 데우기) 갈릴 수 있어 A(직접) → B(라우트) → A′(직접)로 재고, A == A′ 일 때만 B 와 견준다(세 번까지).
 그리고 — 심은 스레드 지역 값이 끝나면(예외여도) 심기 전으로 돌아가는지, ctx 가 JSON 을 오가도 같은 바이트인지."""
 import json
+import re
 import time
 
 import pytest
@@ -62,11 +63,16 @@ def _direct(path):
     return console.render_target(key, console.target_ctx(key))
 
 
+def _still(got):
+    """머지 띠의 지금 시각(`data-mpnow`, epoch 초)만 지운 (코드, 본문) — 바쁜 기계에서는 그리기 한 번이 1초를 넘어 세 번 다 흔들린다."""
+    return got[0], re.sub(r'data-mpnow="\d+"', 'data-mpnow="0"', got[1])
+
+
 def _same(lc, path):
     for _ in range(3):
-        a = _direct(path)
-        code, body = lc.get(path)
-        a2 = _direct(path)
+        a = _still(_direct(path))
+        code, body = _still(lc.get(path))
+        a2 = _still(_direct(path))
         if a == a2:
             assert (code, body) == a, path
             return a
@@ -91,9 +97,9 @@ def test_slot_form_is_the_slot_route_body(env):
     for path in ("/issues", "/merge", f"/issues/{iid}"):
         key = (path, None, "slot", None)
         for _ in range(3):
-            a = console.render_target(key, console.target_ctx(key))
-            got = lc.get(path + "?wdslot=1")
-            if a == console.render_target(key, console.target_ctx(key)):
+            a = _still(console.render_target(key, console.target_ctx(key)))
+            got = _still(lc.get(path + "?wdslot=1"))
+            if a == _still(console.render_target(key, console.target_ctx(key))):
                 break
         assert got == a and '<body class="slot"' in a[1] and '<body class="slot"' not in _direct(path)[1], path
     assert not ui.slot_on()
@@ -133,7 +139,7 @@ def test_ctx_schema(env):
     assert ctx["token"] == "tok" and ctx["stamp"] == [changes.BOOT, 0] and ctx["dv"] is None
     assert ctx["agents"]["rows"] == {ROW["id"]: ROW} and ctx["agents"]["error"] == ""
     assert set(ctx["agents"]) == {"rows", "error", "at", "gen"}
-    assert set(ctx["shell"]) == {"hk", "mine", "home", "domain", "domain_up", "tools", "names", "view", "popout", "deskwin", "slot", "retap", "links", "find", "phone"} and set(ctx["shell"]["hk"]) == {"map", "on", "promo"}
+    assert set(ctx["shell"]) == {"hk", "mine", "home", "domain", "domain_up", "tools", "names", "view", "popout", "deskwin", "slot", "retap", "links", "find", "phone", "fab"} and set(ctx["shell"]["hk"]) == {"map", "on", "promo"}
     assert console.target_ready((f"/issues/{iid}", None, True, None), ctx)
 
 

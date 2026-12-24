@@ -1233,7 +1233,7 @@ def _ends_with_say(rows):
 
 
 def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm_open=False, perm_answered=False, pending=False,
-             waking_t0=None, stop=False, killing=False, machine=None):
+             waking_t0=None, stop=False, killing=False, machine=None, want=None):
     """세션이 지금 하는 일 한 줄의 판정(이슈 #2112 설계 5.2). 위에서부터 먼저 맞는 것이 이긴다.
     `perm_open` 은 이 세션(그 안의 subagent 포함)의 권한 요청이 승인 화면에서 답을 기다리나 — 등록부가 `busy` 여도 `perm` 이다(이슈
     #20020). `perm_pending` 은 그 요청이 닫혔어도 보기를 그릴 행이 있나, `perm_answered` 는 방금 답을 받아 등록부의 기다림이 늦었나다.
@@ -1242,7 +1242,8 @@ def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm
     「깨우는 중」이다. `stop` 은 멈춤 표식이 있나, `killing` 은 끄기 요청 뒤 산 행이 아직 있나(`sessionctl.killing`).
     → `{kind, tool, turn_t0, at, pending, limit, sub}` — 시각은 모두 epoch 밀리초 또는 None, `tool` 은 `open_tool_at` 꼴.
     `sub` 는 busy 의 「멈추는 중」(`stop`)·「끄는 중」(`kill`), idle 의 「멈춤」(`stopped`), 그 밖 `""`. 설계 표 차례대로
-    `machine` 은 이슈가 기다리는 기계 일(`machinewait.Wait`, 이슈 #20142) — 막혔다고 적고 쉬는 세션이면 `ask` 대신 그 종류(`merge`·`push`)다.
+    `machine` 은 세션이 기다리는 기계 일이나 다른 세션(`machinewait.Wait`, 이슈 #20142·#20698) — 막혔다고 적고 쉬는 세션이면 `ask` 대신 그
+    종류(`merge`·`push`·`peer`)다. `want` 는 그 세션이 글로 물은 문장(`stuck.Read`) — 빈 글이면 묻지 않은 것이라 `ask` 대신 `still` 이다.
     「멈추는 중」(busy + 표식)이 「끄는 중」 위다(F10). 「끄는 중」은 busy 가 아니어도(쉬는 세션을 끄는 중) 선다."""
     def K(kind, **kw):
         return {"kind": kind, "tool": None, "turn_t0": None, "at": None, "pending": False, "limit": None, "sub": "",
@@ -1273,8 +1274,8 @@ def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm
             return K("perm" if perm_pending else "perm_term", tool=t)
         return K("perm_term" if perm_wait(st, reg.get("waiting_for")) else "wait")
     if st == "idle" and ask_state == "blocked" and _ends_with_say(rows):
-        if machine and not (_held(rows) or limit_case(rows) or late_card(rows)):
-            return busy("kill") if killing else K(machine.kind, wait=machine)
+        if (machine or want == "") and not (_held(rows) or limit_case(rows) or late_card(rows)):
+            return busy("kill") if killing else K(machine.kind, wait=machine) if machine else K("still")
         if not limit_case(rows):          # 한도·로그인 끊김 글로 선 세션은 물음이 아니라 아래 한도 갈래다(이슈 #20290, `block` 차례)
             return K("ask")
     if _held(rows):

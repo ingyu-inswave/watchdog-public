@@ -116,6 +116,10 @@ _WEB_BASE_EDITS = {
         ("var WDB = '';", "var WDB = @B@;"),
         ("fetch('/issues/load'", "fetch(WDB + '/issues/load'"),
     ),
+    "outpulse.js": (
+        ("var WDB = '';", "var WDB = @B@;"),
+        ("fetch('/issues/pulse'", "fetch(WDB + '/issues/pulse'"),
+    ),
     "sessionchat.js": (
         ("return '/issues/' + iid + '/sessionchat';", "return @B@ + '/issues/' + iid + '/sessionchat';"),
         ("indexedDB.open('watchdog-talk', 1)", "indexedDB.open('watchdog-talk' + @B@, 1)"),      # 초안 저장소는 관제소마다(이슈 #20652)
@@ -198,6 +202,9 @@ RECENT_JS = _web("recent.js")
 # 스크롤 + 다이얼 닫기(체크 해제)를 얹는다 — 링크 액션들은 페이지 전환으로
 # 저절로 닫히지만 맨위로는 같은 화면에 남아서 닫아 줘야 한다.
 FAB_JS = _web("fab.js")
+FABLOAD_JS = _web("fabload.js")      # ＋ 둘레의 타워 부하(이슈 #20679) — fab.js 바로 뒤에 싣는다
+# 뜬 것이 쌓는 기록 한 칸 `window.wdBack`(이슈 #20682) — 폰의 뒤로 한 번이 맨 위 창만 닫는다. 창을 띄우는 화면 스크립트는 누를 때 읽는다
+BACKLAYER_JS = _web("backlayer.js")
 APPBRIDGE_JS = _web("appbridge.js")      # 관제소 앱(WebView)이 심는 `wdNative` 가 있을 때만 서는 다리(이슈 #20594) — 앱이 아니면 아무것도 안 만든다
 LAYERKEYS_JS = _web("layerkeys.js")
 
@@ -288,6 +295,8 @@ FLOW_JS = _web_based("flow.js")
 FOLDALL_JS = _web("foldall.js")
 # 이슈 목록 행의 「그 이슈 몫 CPU」 알약(이슈 #20268) — 5초마다 `/issues/load` 를 받아 행 제목 칸에 알약을 단다. FLOW_JS 곁에 인라인.
 ISSUELOAD_JS = _web_based("issueload.js")
+# 진행 중 줄의 출력 칸과 머리의 합(이슈 #20699) — 5초마다 `/issues/pulse` 를 받아 고친다. ISSUELOAD_JS 곁에 인라인.
+OUTPULSE_JS = _web_based("outpulse.js")
 
 # 차례별 보기 고정 구획 정렬 손잡이(이슈 #20011) — 손잡이 끌기 → `POST /issues/pin-order`. `flow_view.render_page` 끝 인라인, FLOW_JS
 # 뒤. 주소 접두는 `window.WD_BASE` 로 읽어 `_web` 이다.
@@ -1101,6 +1110,27 @@ def nav_find():
     return _NAV_FIND
 
 
+# 폰 ＋ 단추의 부하(이슈 #20679) — `load` 는 `all`(단추와 읽는 동안의 눈금) | `fab`(단추에만) | `off`, `breath`(넘을 때 움직임)와
+# `users`(판에 많이 쓰는 것)는 `"1"`|`"0"`. 설정 `fab.load`·`fab.breath`·`fab.users`(사람 값)의 같은 꼴 캐시이고 짓기 ctx 의 `shell.fab` 이 실어 나른다.
+FAB_LOADS = ("all", "fab", "off")
+_FAB = {"load": "all", "breath": "1", "users": "1"}
+
+
+def _on(v):
+    """켬·끔 → `"1"`·`"0"` — `defaults.get` 은 켬·끔 칸을 bool 로, 고르기 칸을 글자로 낸다. 모르는 값은 공장값(켬)."""
+    return "0" if v is False or v == "0" else "1"
+
+
+def set_fab(load, breath, users):
+    """캐시를 갈아 끼운다 — 모르는 값은 공장값."""
+    global _FAB
+    _FAB = {"load": load if load in FAB_LOADS else FAB_LOADS[0], "breath": _on(breath), "users": _on(users)}
+
+
+def fab_shell():
+    return dict(_FAB)
+
+
 # 하단 칸의 보기 목록(이슈 #20564 공통 약속) — 정본은 여기 하나다. 보기 줄을 가진 화면 모듈이 실릴 때 `set_nav_views(경로, rows)` 로 등록하고,
 # `_team_nav` 가 그 칸에 `data-views` 로 싣는다(길게 누르면 고르개, 켜진 칸을 다시 누르면 다음 보기). `rows` 는 `(앱 주소, 이름)` 튜플의
 # 차례이거나 그것을 내는 함수(`/plan` 처럼 등록부에서 늦게 정해지는 화면). 앱 주소는 접두 없는 콘솔 경로고 접두는 `addr` 가 붙인다.
@@ -1813,6 +1843,12 @@ def group_root(gpath):
     return items[0][0] if items else gpath
 
 
+def nav_cell_views(path):
+    """하단 줄에 `path` 칸이 서고 보기(`data-views`)를 싣나 — 내 메뉴를 고른 콘솔(`folded()`)의 앞 넷 안일 때다. 그 칸을 다시 누르거나 길게 누르면
+    보기를 고르므로 ＋ 판이 같은 것을 또 싣지 않는다(이슈 #20679)."""
+    return folded() and path in {p for p, _l, _i in fold_layout()[0][:4]} and bool(nav_views(path))
+
+
 def nav(active, solo=False):
     """하단 탭. 하위 경로(/ai 등)를 보고 있어도 그 그룹 탭(기록)이 켜진다. 개인 접힌 메뉴는 `_team_nav`
     (이슈 #1346·#1647). `solo` 는 칸 하나 꼴 셸의 칸 문서가 그리는 줄의 표지(`data-solo`) — 모양은 `desk.css` 가 정한다."""
@@ -1914,6 +1950,7 @@ GROUP.update({path: group for group, items in DRAWER_EXTRA.items()
 # 함수로만 넣는다. 같은 항목이 이미 똑같이 들어 있으면 건너뛴다 — 운영 콘솔은 `__main__` 으로
 # 돌아 `import console` 이 한 번 더 일어나면 등록도 한 번 더 도는데, 그것이 실패로 보이지 않게.
 _ICON_NAME_RE = re.compile(r"[a-z0-9_]+")
+_INSTEAD = {}               # 「대신」 등록(이슈 #20686) — 경로 → (대신할 화면 경로, 바라는 글쇠). `settle_instead` 가 읽는다
 
 
 def _menu_plan(items):
@@ -1923,7 +1960,9 @@ def _menu_plan(items):
     nav_rows = {row[0]: row for row in NAV}
     for it in items:
         row = (it.path, it.label, it.icon)
-        if row in subnav.get(it.group, ()) and keys.get(it.path) == it.hotkey:
+        swap = getattr(it, "instead", "")
+        if row in subnav.get(it.group, ()) and (keys.get(it.path) == it.hotkey
+                                                or (swap and _INSTEAD.get(it.path) == (swap, it.hotkey))):
             continue
         if it.path in HIDDEN:
             # 사이트가 숨긴 화면(이슈 #20203) — 숨긴 뒤 한 번 더 도는 등록(`__main__` 콘솔의 두 번째 `import console`)이
@@ -1949,15 +1988,18 @@ def _menu_plan(items):
         tab = getattr(it, "tab", "")
         if not isinstance(tab, str) or (tab and not tab.strip()):
             raise ValueError(f"{where}: 하단 탭 이름은 글이어야 하고 공백만이면 안 된다 — {tab!r}")
+        if not isinstance(swap, str) or (swap and (not swap.startswith("/") or swap == it.path)):
+            raise ValueError(f"{where}: 대신할 화면은 / 로 시작하는 다른 경로여야 한다 — {swap!r}")
         # 빈 글자("")는 공장값 없는 칸이다 — 쓰는 사람이 `/keys` 에서 준다(`reg.link` 의 글자 생략과 같은 꼴). 허용 글자가 다
         # 찼고(놓은 글자 a·o·z·c·; 는 다시 주지 않는다, 7·8 은 시험의 빈 글자) 새 화면은 글자 없이 서야 해서 열었다(이슈 #20183).
-        # 고정 글자(`HOTKEY_FIXED` — r)도 받지 않는다.
-        if it.hotkey != "" and (not _hk.HK_RE.match(it.hotkey or "") or it.hotkey in keys.values()
-                                or it.hotkey in EXT_HOTKEY_DEFAULTS.values() or it.hotkey in HOTKEY_FIXED):
+        # 고정 글자(`HOTKEY_FIXED` — r)도 받지 않는다. 대신 항목의 글자는 바람일 뿐이라(`settle_instead` 가 준다) 겹침을 재지 않고 빈 칸으로 넣는다 —
+        # 여기서 차지하면 뒤에 실리는 본래 화면의 플러그인이 「이미 쓰인다」로 꺼진다.
+        if it.hotkey != "" and (not _hk.HK_RE.match(it.hotkey or "") or it.hotkey in HOTKEY_FIXED
+                                or (not swap and (it.hotkey in keys.values() or it.hotkey in EXT_HOTKEY_DEFAULTS.values()))):
             raise ValueError(f"{where}: 단축키 {it.hotkey!r} 는 허용 밖이거나 이미 쓰인다")
         rows.insert(0 if it.after is None else paths.index(it.after) + 1, row)   # None = 맨 앞(판 E)
         subnav[it.group] = tuple(rows)
-        keys[it.path] = it.hotkey
+        keys[it.path] = "" if swap else it.hotkey
         taken.add(it.path)
         todo.append(it)
     return subnav, keys, todo
@@ -1988,10 +2030,12 @@ def add_menu_items(items):
         HOTKEY_DEFAULTS[it.path] = keys[it.path]
         if getattr(it, "tab", ""):
             TAB_LABELS[it.path] = it.tab.strip()
+        if getattr(it, "instead", ""):
+            _INSTEAD[it.path] = (it.instead, it.hotkey)
     if todo:
         cur = hotkeys()
         used = set(cur.values())
-        set_hotkeys({**cur, **{it.path: it.hotkey for it in todo if it.hotkey not in used}},
+        set_hotkeys({**cur, **{it.path: keys[it.path] for it in todo if keys[it.path] not in used}},
                     hotkeys_on(), hotkeys_promo())
 
 # 사이트가 숨긴 화면(이슈 #20203) — site.toml `[menu] hide`. `apply_hidden` 이 모집단(`NAV`·`SUBNAV`·`DRAWER_EXTRA`)에서 칸을
@@ -2047,6 +2091,55 @@ def hidden_rows():
     """숨긴 칸 [(경로, 라벨, 아이콘)] — 메뉴에는 안 서지만 주소가 열려야 하는 곳(데스크톱 셸 허용 목록·글 속 링크)이 더한다.
     라벨은 메뉴 이름(`screen_name`, 이슈 #20485)을 지난다."""
     return [(p, screen_name(p, lb), ic) for p, lb, ic in _HIDDEN_ROWS]
+
+
+# 「대신」 짝(이슈 #20686) — 안 서는 쪽 경로 → 서는 쪽 경로. 두 플러그인이 한 자리를 바랄 때(`reg.menu(instead=)`) 한쪽만 선다. 저장된 자리
+# (내 메뉴·첫 화면·「도구 모두」 차례)를 읽는 쪽이 `seat_of` 로 서는 쪽을 찾는다 — 저장값은 고치지 않아 되돌아가면 제 화면이 다시 선다.
+# 대신 등록이 없으면 빈 사전이고 아무 출력도 바뀌지 않는다. 제자리에서 고치지 않고 통째로 갈아 끼운다.
+STANDS = {}
+_STOOD_DOWN = ()            # 자리를 내준 대신 화면 [(경로, 공장 이름)] — 검색 창에만 선다. 사이트가 숨긴 화면은 들지 않는다
+
+
+def seat_of(path):
+    """저장된 자리의 경로 → 지금 그 자리에 서는 화면."""
+    return STANDS.get(path, path)
+
+
+def stood_down():
+    """자리를 내준 대신 화면 [(경로, 공장 이름)] — 메뉴에 없으니 `hotkeys.search_only` 가 검색 창에 세운다."""
+    return _STOOD_DOWN
+
+
+def settle_instead():
+    """대신 등록을 정리해 한쪽만 세운다. 플러그인을 다 싣고 `apply_hidden` 으로 사이트 숨김을 건 뒤, 단축키와 내 메뉴를 데우기 전에 부른다
+    (`mymenu.apply_site_hide`). 여러 번 불러도 같다.
+
+    대신할 화면이 모집단에 서 있으면 대신 항목을 걷고(`apply_hidden` — 주소는 열린다), 없거나 숨었으면 대신 항목이 서서 바라던 글쇠를
+    받는다. 서 있는 다른 화면이나 바로가기가 그 글자를 쓰면 빈 글자다 — 숨은 화면의 글자는 노는 글자다."""
+    global STANDS, _STOOD_DOWN
+    import stages
+    live, stands, down = factory_names(), {}, []
+    for path, (target, key) in _INSTEAD.items():
+        if target in live:
+            stands[path] = target
+            if path in live:
+                down.append((path, live[path]))
+        elif path in live:
+            stands.setdefault(target, path)
+            used = {HOTKEY_DEFAULTS.get(p) for p in live} | set(EXT_HOTKEY_DEFAULTS.values())
+            if key and key not in used:             # 이미 받았으면 제 글자가 `used` 에 있다 — 사람이 고친 글자를 덮지 않는다
+                HOTKEY_DEFAULTS[path] = key
+                cur = {p: ch for p, ch in hotkeys().items() if p != target}
+                if key not in cur.values():
+                    cur[path] = key
+                set_hotkeys(cur, hotkeys_on(), hotkeys_promo())
+    changed, STANDS = stands != STANDS, stands
+    stages.set_stands(stands)
+    _STOOD_DOWN = _STOOD_DOWN + tuple(down)
+    apply_hidden([p for p, _lb in down])
+    if changed:
+        with _PREFIX_LOCK:
+            _rebuild_manifest()                     # 앱 바로가기가 내 메뉴의 자리에서 나온다
 
 
 # 외부 바로가기(이슈 #189 9항) — 콘솔 밖에 사는 도구. NAV·SUBNAV 에 안 넣는 이유: 저 둘은 콘솔
@@ -2541,8 +2634,9 @@ def domain_note(target=None, cls="domnote"):
 
 def first_tier():
     """첫 단계 경로 — 내 메뉴 캐시(`_MINE`, 이슈 #1647 — 빈 튜플이면 지금 메뉴와 같다)에서 `NO_FIRST_TIER` 를 뺀 것
-    (차례 유지, 이슈 #2417 판단 3). 캐시 자체는 저장값 그대로 둔다."""
-    return tuple(p for p in _MINE if p not in NO_FIRST_TIER)
+    (차례 유지, 이슈 #2417 판단 3). 자리를 내준 화면은 서는 쪽으로 읽는다(`seat_of`, 이슈 #20686 — 둘 다 저장돼 있으면 앞 자리 하나).
+    캐시 자체는 저장값 그대로 둔다."""
+    return tuple(dict.fromkeys(seat_of(p) for p in _MINE if p not in NO_FIRST_TIER))
 
 
 # 이은 폰이 하나라도 있나(이슈 #20594 판 4) — 「폰 녹음」 칸이 서는 조건. 정본은 `app_phone` 표이고 `applink` 가 기동·잇기·끊기 때 갈아 끼운다
@@ -2590,8 +2684,9 @@ def home_path():
     """첫 화면 — 관제소 주소(`/`)를 열 때 보낼 화면. 고른 화면이 내 메뉴에 서 있을 때만 그 화면이고(꺼진 플러그인
     화면·내 메뉴에서 빠진 화면은 서지 않는다), 아니면 `/issues`(이슈)다 — 「지금」은 이슈 화면으로 합쳤다(#20145 판 2).
     저장값이 `/`(옛 「지금」)여도 `/issues` 다 — `/` 로 돌려보내면 들머리 302 가 제자리를 돈다. 메뉴 칸과 무관하게 지킨다."""
-    if _HOME and _HOME != "/" and _HOME in {p for p, _l, _i in _mine_first()}:
-        return _HOME
+    home = seat_of(_HOME)
+    if home and home != "/" and home in {p for p, _l, _i in _mine_first()}:
+        return home
     return "/issues"
 
 
@@ -2707,7 +2802,7 @@ def tools_groups(factory=False):
     for g, paths in order:
         if g not in out:
             continue
-        for p in paths:
+        for p in map(seat_of, paths):
             if p in by_path and p not in home:
                 out[g].append(by_path[p])
                 home[p] = out[g]
@@ -3112,7 +3207,7 @@ NEWISSUE_URL_PART = f"window.wdNewIssueUrl={json.dumps(NEWISSUE_JS_URL)};\n"
 
 SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
-                  FAB_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_STORE_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
+                  BACKLAYER_JS, FAB_JS, FABLOAD_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_STORE_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
                   PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, APPBRIDGE_JS, SECRETARY_JS, NEWISSUE_URL_PART, SECWIN_JS, NAVPICK_JS, NAVVIEWS_JS, PHONESLOT_JS, FINDPRESS_JS, STAGEBACK_JS, FRESH_JS)
 
 def css_with_base(base):
@@ -3586,13 +3681,14 @@ def _check_acts(acts):
 
 
 def seat(acts):
-    """「이 화면」 칸의 자리(시안 결정 67) — 위 줄이 먼저인 줄 목록. 넷까지는 한 줄 왼쪽부터다. 넘으면 앞 넷이 아랫줄이고 첫째가
-    오른쪽 끝(엄지 쪽)이며, 나머지는 윗줄을 오른쪽부터 채운다. 빈 자리는 None."""
+    """「이 화면」 칸의 자리(이슈 #20679, 설계 7절) — 위 줄이 먼저인 줄 목록. 칸 수와 상관없이 첫째가 오른쪽 아래(엄지 쪽)이고 왼쪽으로, 넷이 차면
+    윗줄 오른쪽부터다. 빈 자리는 None. web/idacts.js `seat` 가 같은 규칙이다."""
     acts = list(acts)
-    if len(acts) <= 4:
-        return [acts] if acts else []
-    up = list(reversed(acts[4:8]))
-    return [[None] * (4 - len(up)) + up, list(reversed(acts[:4]))]
+    rows = []
+    for i in range(0, len(acts), 4):
+        row = acts[i:i + 4]
+        rows.insert(0, [None] * (4 - len(row)) + row[::-1])
+    return rows
 
 
 def _fab_cell(a, on="", pressed=None):
@@ -3606,56 +3702,78 @@ def _fab_cell(a, on="", pressed=None):
     return f'<button type="button" class="fabact" data-fab-pact="{esc(target)}" data-fk="{esc(key)}"{cur}>{inner}</button>'
 
 
-def _fab_sec(kind, head, cells):
+def _fab_sec(kind, head, cells, rare=""):
     return (f'<div class="fabsec {kind}" role="group" aria-label="{head}"><span class="fabsech" aria-hidden="true">{head}</span>'
-            f'<div class="fabcells">{cells}</div></div>')
+            f'<div class="fabcells">{cells}</div>' + (f'<div class="fabrare">{rare}</div>' if rare else "") + '</div>')
+
+
+# ＋ 둘레의 고리(이슈 #20679) — 48x48 단추의 안쪽 둘레(모서리 14, 가는 길 `.t` 위에 값 `.v`). `pathLength` 100 이라 `.v` 의 길이가 곧 %다
+_FAB_RING_PATH = "M24 2H32A14 14 0 0 1 46 16V32A14 14 0 0 1 32 46H16A14 14 0 0 1 2 32V16A14 14 0 0 1 16 2Z"
+_FAB_RING = ('<svg class="fabring" viewBox="0 0 48 48" aria-hidden="true">'
+             f'<path class="t" d="{_FAB_RING_PATH}"/><path class="v" pathLength="100" d="{_FAB_RING_PATH}"/></svg>')
 
 
 def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None):
     """빠른 액션(이슈 #143) — 마크업과 까닭은 `page` 의 주석. 한 창 여러 칸 셸(`desk.render_shell`)도 같은 글자를 싣는다.
 
     폰 판정(`(max-width:1179px) and (pointer:coarse)`)에서는 같은 글자가 떠 있는 메뉴의 판이 된다(이슈 #20111 판 3, 시안 4.0·10절) —
-    절 둘 「어디서나」(`.fabany`)와 「이 화면」(`.fabhere`, `acts` 를 `seat` 차례로 4열에)이다. 절이 비면 서지 않는다. 데스크톱 레일과
+    절 둘 「어디서나」(`.fabany`)와 「이 화면」(`.fabhere`, `acts` 를 `seat` 차례로 4열에)이다. 절이 비면 서지 않는다. 「어디서나」의 폰 차례는
+    CSS `order` 가 정하고(이슈 #20679) DOM 차례는 데스크톱 알약의 것이다. 맨위로·관제소 바꾸기·앱 설정은 칸 뒤 `.fabrare` — 폰에서는 절 머리 줄의
+    작은 단추이고 데스크톱에서는 `display:contents` 로 풀린다. 데스크톱 레일과
     좁은 마우스 창은 지금 알약 꼴 그대로다 — 절 껍데기는 `display:contents` 로 풀리고 「이 화면」·절 머리·검색 칸은 감춘다(CSS 가
-    가른다). `search` 면 「어디서나」의 다섯째 칸 「검색」 — 내 메뉴를 안 고른 콘솔은 하단 줄에 검색이 없다(시안 8절)."""
+    가른다). `search` 면 「어디서나」의 다섯째 칸 「검색」 — 내 메뉴를 안 고른 콘솔은 하단 줄에 검색이 없다(시안 8절).
+
+    폰의 ＋ 는 타워 부하를 말한다(이슈 #20679) — 둘레의 고리, 단추 위 낱말, 숨 한 겹, 읽는 동안의 눈금(`.fabgauge`, `.fab` 뒤 형제)은 빈
+    채로 싣고 web/fabload.js 가 class 와 값만 바꾼다. 판 맨 위의 부하 줄 자리(`.fabload`)도 빈 채로 싣는다. 설정은 `.fab` 의 `data-load`·`data-breath`·`data-users`(`fab_shell`). 폰 밖에서는 CSS 가 감춘다."""
     # 「새 이슈」는 새 이슈 창(이슈 #20485 판 2) — 창 틀(`web/secwin.js`, 셸이면 `web/desk.js` `fabAct`)이 이동을 막고 지금 화면 옆에 창을 연다(`data-wd-new`). 링크는 JS 없는 길
-    # 「보는 저장소」 칸(이슈 #20420 ①) — 폰 단계 화면 위 머리의 저장소 칩(`#sg-scope`)을 걷고 이 칸이 맡는다. `data-scope-open` 이라 누르면 scope.js 가
-    # 고르개를 열고(web/fab.js 가 그 전에 판을 닫는다), 글의 `[data-scope-name]`·`[data-scope-otxt]` 는 고르개·메뉴 숫자 스크립트가 같이 칠한다.
-    # 데스크톱 레일(1180~)은 `.dscope` 가 있어 CSS 가 감춘다. 세 화면 `acts` 의 `SCOPE_ACT` 칸은 이 칸과 겹쳐 아래에서 거른다
+    # 「보는 저장소」와 인박스는 폰에서 메뉴 시트가 맡는다(이슈 #20679, web/sheet.js `scopeHtml`). 단 내 메뉴를 안 고른 콘솔(`search`)은 하단에 「메뉴」 칸이
+    # 없어 시트가 멀다 — 그 콘솔만 두 칸이 남는다. 저장소 칸은 `data-scope-open` 이라 scope.js 가 고르개를 열고(web/fab.js 가 그 전에 판을 닫는다),
+    # 이름은 고르개·메뉴 숫자 스크립트가 칠한다. 데스크톱은 CSS 가 감춘다. 세 화면 `acts` 의 `SCOPE_ACT` 칸은 겹치므로 아래에서 거른다
     sname = esc(_scope.name(scope()))
-    anys = (f'<button type="button" class="fabact fabscope" data-scope-open aria-haspopup="dialog" aria-label="보는 저장소: {sname}">'
-            f'{icon("source")}<span class="fabn">저장소 <span data-scope-name>{sname}</span><span data-scope-otxt> </span></span></button>'
-            f'<a class="fabact" href="{base()}/issues#new" data-wd-new>{icon("note_add")}<span class="fabn">새 이슈</span></a>'
+    repo_cell = (f'<button type="button" class="fabact fabscope" data-scope-open aria-haspopup="dialog" aria-label="보는 저장소: {sname}">'
+                 f'{icon("source")}<span class="fabn">저장소 <span data-scope-name>{sname}</span><span data-scope-otxt> </span></span></button>') if search else ""
+    anys = (repo_cell + f'<a class="fabact" href="{base()}/issues#new" data-wd-new>{icon("note_add")}<span class="fabn">새 이슈</span></a>'
             # 「새 대화」(이슈 #20544 판단 3) — `/talk#new` 가 새 대화 칸에 커서를 둔다(web/plainchat.js). `Shift+N` 과 같은 길이다. 이슈 없이 여는 대화라 새 이슈 옆이다
             f'<a class="fabact" href="{base()}/talk#new" data-newtalk>{icon("add_comment")}<span class="fabn">새 대화</span></a>'
-            f'<a class="fabact" href="{base()}/inbox">{icon("inbox")}<span class="fabn">인박스에 던지기</span></a>'
+            f'<a class="fabact fabinbox" href="{base()}/inbox">{icon("inbox")}<span class="fabn">인박스에 던지기</span></a>'
             # 「화면 보내기」(이슈 #20110 판단 4) — 다이얼을 닫고 찍는다. 값은 찍는 동안 도는 단추(닫힌 다이얼 안은 안 보인다)
             f'<button type="button" class="fabact" data-ss-open=".topsend">{icon("screenshot_monitor")}<span class="fabn">화면 보내기</span>'
             f'{"<kbd>p</kbd>" if hotkeys_on() and sendkey else ""}</button>'
             '<hr class="fabsep" aria-hidden="true">'
-            f'<a class="fabact fabtop" href="#">{icon("vertical_align_top")}<span class="fabn">맨위로</span></a>'
             + (f'<a class="fabact fabsrch" href="{base()}/search" data-swopen>{icon("search")}<span class="fabn">통합 검색</span></a>'
                if search else "")
             # 「폰 녹음」(이슈 #20594 판 4) — 녹음을 쓰는 앱 안에서만 선다(`wdNative.rec === true`). 누르면 앱의 녹음 화면이 열린다
             + f'<button type="button" class="fabact fabapp" data-app-rec hidden>{icon("graphic_eq")}<span class="fabn">폰 녹음</span></button>'
-            # 「앱 설정」(이슈 #20594) — 관제소 앱 안에서만 선다. 앱이 아니면 `hidden` 그대로(web/appbridge.js 가 `wdNative` 를 보고 세운다).
-            # 이름 아래 「새 버전」(판 5)은 앱의 새 버전이 나왔고 사람이 안 치웠을 때만 선다(`wdNative.news`)
-            + f'<button type="button" class="fabact fabapp" data-app-settings hidden>{icon("settings")}<span class="fabn">앱 설정</span><span class="fabnew" data-app-news hidden>새 버전</span></button>'
-            # 「관제소 바꾸기」(판 2) — 앱이 이은 관제소가 둘 이상일 때만 선다(`wdNative.many`). 누르면 앱의 관제소 고르기 화면이 열린다
-            + f'<button type="button" class="fabact fabapp" data-app-consoles hidden>{icon("dns")}<span class="fabn">관제소 바꾸기</span></button>')
+)
+    # 칸 뒤의 작은 단추(이슈 #20679). 「관제소 바꾸기」(이슈 #20594 판 2)는 앱이 이은 관제소가 둘 이상일 때만 선다(`wdNative.many`) — 누르면 앱의 관제소
+    # 고르기 화면이 열리고, 폰 글은 「관제소」다. 「앱 설정」은 관제소 앱 안에서만 선다(web/appbridge.js 가 `wdNative` 를 보고 세운다). 이름 아래
+    # 「새 버전」(판 5)은 앱의 새 버전이 나왔고 사람이 안 치웠을 때만 선다(`wdNative.news`)
+    rare = (f'<a class="fabact fabtop" href="#">{icon("vertical_align_top")}<span class="fabn">맨위로</span></a>'
+            f'<button type="button" class="fabact fabapp" data-app-consoles hidden aria-label="관제소 바꾸기">{icon("dns")}'
+            '<span class="fabn">관제소<span class="fabpc"> 바꾸기</span></span></button>'
+            f'<button type="button" class="fabact fabapp" data-app-settings hidden>{icon("settings")}<span class="fabn">앱 설정</span>'
+            '<span class="fabnew" data-app-news hidden>새 버전</span></button>')
     rows = seat([a for a in acts if a[0] != SCOPE_ACT[0]])
+    fab_data = "".join(f' data-{k}="{v}"' for k, v in fab_shell().items())
     here = _fab_sec("fabhere", "이 화면", "".join(_fab_cell(a, on, pressed) if a else '<span class="fabgap" aria-hidden="true"></span>'
                                                  for row in rows for a in row)) if rows else ""
     return ('<label class="fabscrim" for="fabtog" aria-label="빠른 액션 닫기">'
             '</label>'
-            '<div class="fab"><div class="fabacts">'
+            f'<div class="fab"{fab_data}><div class="fabacts">'
             '<span class="fabhead" aria-hidden="true">빠른 액션</span>'
-            # 처음 한 번 안내 — 폰에서만 web/fab.js 가 `wd.fab.hint` 가 없을 때 편다(어느 칸이든 누르면 적고 다시 안 낸다)
-            '<p class="fabhint" hidden>누른 채 밀어서 떼도 된다</p>'
-            + _fab_sec("fabany", "어디서나", anys) + here +
+            # 처음 한 번 안내 — 폰에서만 web/fab.js 가 줄마다 편다. 첫 줄은 `wd.fab.hint`, 뒤 줄은 `wd.fab.moved` 가 없을 때이고, 어느 칸이든
+            # 누르면 둘 다 적고 다시 안 낸다. 고리 줄의 글은 상자 이름이 들어 web/fabload.js 가 준다(이슈 #20679)
+            '<p class="fabhint" hidden><span data-h="slide" hidden>누른 채 밀어서 떼도 된다.</span><span data-h="ring" hidden></span>'
+            '<span data-h="moved" hidden>저장소와 인박스는 「메뉴」로 옮겼다.</span></p>'
+            # 부하 줄과 많이 쓰는 것(이슈 #20679) — 폰에서 판을 펼 때 web/fabload.js 가 채운다
+            '<div class="fabload" hidden></div>'
+            + _fab_sec("fabany", "어디서나", anys, rare) + here +
             '</div>'
             f'<label class="fabmain" for="fabtog" aria-label="빠른 액션" title="빠른 액션">'
-            f'{icon("add")}<span class="fablbl" aria-hidden="true">빠른 액션</span></label></div>')
+            f'<span class="fabhalo" aria-hidden="true"></span>{_FAB_RING}{icon("add")}'
+            '<span class="fabword" aria-hidden="true" hidden></span>'
+            f'<span class="fablbl" aria-hidden="true">빠른 액션</span></label></div>'
+            '<i class="fabgauge" aria-hidden="true"><i class="gtr"></i><i class="gfl"></i><i class="gnt"></i><i class="gmk" hidden></i></i>')
 
 
 def sec_html():
@@ -3717,7 +3835,7 @@ def slot_hotkeys(active):
     return f'<div id="slot-hk" hidden>{"".join(_HK_ANCHOR_RE.findall(drawer(active)))}</div>'
 
 
-def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, recent="", findbox=False, fresh="", acts=(), act_on="", act_pressed=None, sendkey=True, markkey=True, head=None, head_end="", head_tabs="", back=None):
+def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, recent="", findbox=False, fresh="", acts=(), act_on="", act_pressed=None, sendkey=True, markkey=True, head=None, head_end="", head_tabs="", back=None, stage_name=""):
     """화면 한 장. refresh 는 스스로 새로 고치는 초 단위 간격이다(넣지 않으면 자동 갱신 없음). 표지 `<meta name="wd-refresh">` 를 보고
     `web/fresh.js` 의 타이머가 새로 고친다 — 화면 보내기 창이 열려 있으면 건너뛴다(이슈 #20110). 스크립트가 꺼진 브라우저만 meta refresh 다.
 
@@ -3733,6 +3851,8 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     **스크립트는 전부 남긴다**: 드래그·조각 로더·키 층은 패널 안에서도 돌아야 하고, iframe 은
     각자 독립 document 라 키 이벤트가 포커스된 패널에만 간다. 모든 화면이 같은 신선도 속성을
     싣는다(이슈 #20004) — 크롬 끔은 `<body>` 의 class 만 다르다(tests/test_chrome.py).
+
+    stage_name(이슈 #20682): 폰 머리의 뒤로 단추가 이 화면을 부르는 이름(`data-stage-name`). 비면 단계 지도의 이름, 그것도 없으면 제목이다.
 
     back(이슈 #20436): 폰 뒤로 단추(`a.stg-back`)의 갈 곳 `(앱 주소, 이름)` — 단계 지도의 부모 대신 질의·조각까지 든 자리로 보낼 때
     (토큰 사용량 상세 → 온 목록의 그 줄). 안 주면 단계 지도의 부모다. 단계 2 이상의 크롬 문서에서만 쓰인다.
@@ -3896,7 +4016,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     stg = _stage(title)
     stage_back = ""
     if stg is not None and stg.level:
-        fresh_attr += f' data-stage="{stg.level}" data-parent="{esc(stg.parent)}" data-stage-name="{esc(stg.name or title)}"'
+        fresh_attr += f' data-stage="{stg.level}" data-parent="{esc(stg.parent)}" data-stage-name="{esc(stage_name or stg.name or title)}"'
         if stg.level >= 2 and chrome and not slot and not stage:
             stage_back = stage_back_html(*(back or (stg.parent, stg.parent_label)))
     # 파일 링크(이슈 #20581)와 새 창 링크(이슈 #20665)를 따로 창으로 — 값은 창 크기, 끈 콘솔과 폰 단계 칸에는 없다. 누름을 받는 것은 `web/popout.js` 다

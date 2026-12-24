@@ -846,7 +846,7 @@ def test_solo_tells_the_shell_its_width_so_the_quick_button_steps_aside():
                " (VW = 1100, fire(WL, 'resize'), UP['--iw-cover'] || ''), (VW = 780, fire(WL, 'resize'), IW.close('x'), UP['--iw-cover'] || '')])", vw=1100)
     assert r == ["", "1", "", ""]
     assert "html[style*=\"--iw-cover\"] body.desk[data-desk-solo] #desk-app :is(.fab,.fabtog){display:none}" in css
-    assert "html.iw-open.iw-cover body :is(.fab,.fabtog){display:none}" in ui._web("issuewin.css")
+    assert "html.iw-open.iw-cover body :is(.fab,.fabtog,.fabgauge){display:none}" in ui._web("issuewin.css")
 
 
 def test_solo_window_ends_above_the_bottom_tabs():

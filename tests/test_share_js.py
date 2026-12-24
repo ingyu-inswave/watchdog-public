@@ -191,8 +191,8 @@ def test_phone_shell_leaves_room_for_back_only_while_the_share_is_held():
     i = src.index("  var floor=null;")
     cut = src[i:src.index("  function active()", i)]
     r = _node("""var window = {}, ss = {}, depth = 3, HOME = '/', cur = '/issues', guard = true, seen = [];
-      var sessionStorage = {getItem: function(k){ return ss[k] || null; }}, P = {need: function(n, home, g){ return n + (g ? 1 : 0); }};
-      function base(){ return ''; } function st(){ return {length: depth}; }
+      var sessionStorage = {getItem: function(k){ return ss[k] || null; }}, P = {need: function(n, below, g){ return n + below + (g ? 1 : 0); }};
+      function base(){ return ''; } function st(){ return {length: depth}; } function under(){ return 0; }
       """ + cut + """
       function at(){ seen.push(needNow()); }
       at(); floor = 3; at();

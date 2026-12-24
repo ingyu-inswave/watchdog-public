@@ -15,6 +15,9 @@
         issue-ask <이슈번호> --approve design|merge [--branch <브랜치>] [--repo <키>] [--title "<제목>"] [--goal …] \\
             --bg "<배경 한 줄>" [--bg …] [--see …] [--note …] [--dry-run]
 
+    「위임대기」 이슈(위임 처분으로 등록만 해 둔 것)를 띄워도 되는지 승인받을 때도 같다. 번호는 여럿을 한 카드로 묻는다(이슈 #20693):
+        issue-ask <이슈번호> --approve launch --issues <번호,번호,…> [--title "<제목>"] [--goal …] --bg "<왜 지금 띄우나>" [--bg …]
+
     판 밖 등록이면 수치 칸을 함께 준다(제목 머리에 [판 밖 등록] 이 붙는다):
         --register --size <S|M|L> --spots <고칠 자리 수> \\
         --impact "<안 하면 무엇이 얼마나 자주 생기나>" --basis <실측|추정> [--evidence "<근거>"]
@@ -52,12 +55,14 @@
   --wait    기본값 없이 사람 답을 기다린다 — 눈 승인, 되돌리기 어려운 실행 승인, 합격선·원칙·규칙·예외 결정.
   --note    사람에게 알릴 말 한 줄(여러 번). 결정 바로 앞 줄로 남아 카드의 「세션이 함께 남긴 글」에 선다 — 만들 것,
             안 할 것, 고친 사실, 답하기 전에 알아 둘 것.
-  --approve 사람의 승인을 청한다. design 은 만들기 전에 방법을, merge 는 원래 코드에 합치기(머지) 전에 만든 것을 묻는다.
-            제목 머리에 [설계 승인]·[머지 승인] 이 붙고, 권하는 보기도 기본값도 없이 답을 기다린다. 사람이 관제소 화면에서 고른
+  --approve 사람의 승인을 청한다. design 은 만들기 전에 방법을, merge 는 원래 코드에 합치기(머지) 전에 만든 것을, launch 는
+            「위임대기」 이슈를 세션이 띄워도 되는지 묻는다. 제목 머리에 [설계 승인]·[머지 승인]·[띄우기 승인] 이 붙고, 권하는 보기도 기본값도 없이 답을 기다린다. 사람이 관제소 화면에서 고른
             「승인한다」만 승인이다 — 세션이 issue-answer 로 답해도 승인이 되지 않는다. --opt·--pick·--why·--wait·--short·
             --register 와 함께 쓰지 않는다. --title 을 안 주면 정해진 제목이 선다.
   --branch  --approve merge 로 승인받을 브랜치(꼭 준다). merge-request 에 줄 이름과 같아야 한다.
   --repo    그 브랜치의 저장소 키. 안 주면 merge-request 와 같은 판별로 브랜치가 있는 등록 저장소를 고른다.
+  --issues  --approve launch 로 승인받을 이슈 번호(꼭 준다, 쉼표로 여럿). 관제소가 번호와 제목을 카드에 「띄울 것」 줄로 적는다. 승인이
+            오면 그 번호만 issue-launch 로 한 번씩 띄울 수 있다.
   --size    판 밖 일의 크기 S·M·L.
   --spots   고칠 자리(파일·함수) 수.
   --impact  안 하면 생기는 일 — 빈도와 영향(예: 「보류 행이 있을 때마다 다음 차례를 잘못 읽는다」).
@@ -90,7 +95,8 @@ def _parser():
     p = _Parser(prog="issue-ask", add_help=False)
     p.add_argument("issue", type=int)
     p.add_argument("--short")
-    p.add_argument("--approve", choices=("design", "merge"))
+    p.add_argument("--approve", choices=("design", "merge", "launch"))
+    p.add_argument("--issues", default="")
     p.add_argument("--branch", default="")
     p.add_argument("--repo", default="")
     p.add_argument("--title")
@@ -129,7 +135,15 @@ def parse_args(args):
             p.error("--approve merge 는 --branch 가 있어야 한다 — merge-request 에 줄 브랜치 이름을 준다")
         if a.approve == "design" and (a.branch or a.repo):
             p.error("--branch·--repo 는 --approve merge 에만 쓴다 — 설계 승인은 이슈에 한 번이다")
+        if a.approve == "launch" and (a.branch or a.repo):
+            p.error("--branch·--repo 는 --approve merge 에만 쓴다 — 띄울 이슈는 --issues 로 준다")
+        if a.approve == "launch" and not a.issues.strip():
+            p.error("--approve launch 는 --issues 가 있어야 한다 — 띄울 이슈 번호를 쉼표로 준다")
+        if a.approve != "launch" and a.issues:
+            p.error("--issues 는 --approve launch 에만 쓴다")
         return a
+    if a.issues:
+        p.error("--issues 는 --approve launch 에만 쓴다")
     if a.branch or a.repo:
         p.error("--branch·--repo 는 --approve merge 에만 쓴다")
     if a.short is None:
@@ -289,6 +303,8 @@ def _check(iid, text, token, base):
 def _post_approve(a, repo, text, token, base, *, check=False):
     """승인 카드를 올린다 → 콘솔이 답한 글. `check` 면 거절될지만 본다."""
     data = {"token": token, "kind": a.approve, "repo": repo, "branch": a.branch, "text": text}
+    if a.approve == "launch":      # 다른 승인에는 안 싣는다 — API 구동기 상자의 중계표가 모르는 칸을 거절한다
+        data["issues"] = a.issues
     if check:
         data["check"] = "1"
     with cli_request("issue-ask", f"/issues/{a.issue}/approve-ask", data=data, method="POST", timeout=60,

@@ -34,6 +34,9 @@
   · 기본으로 꺼진 플러그인(`plugins/<이름>/OFF_BY_DEFAULT`, 이슈 #20632) — `off-plugins : 실행됨`. 관제소 레인은 그것들을
     빼고 도니, 플러그인마다 그것만 켠 채 그 `tests/` 를 따로 돈다. 전체 시험에서만 돌고, 그런 플러그인이 없으면
     `off-plugins : 건너뜀` 줄만 찍고 판정은 그대로다 — 그래서 선언 marks 에 넣지 않는다
+  · DB 문(이슈 #20676) — `door : 실행됨`. DB 를 가장 많이 쓰는 시험 몇 파일(`DOOR_TESTS`)을 진짜 문(`dbdoor.py`)을 거쳐 한 번 더
+    돈다(`WATCHDOG_TEST_DOOR=1`, `tests/testdoor.py`). 관제소가 다른 PC 에 있을 때의 길이라 한 PC 에서만 돌면 깨져도 모른다.
+    전체 시험의 맨 끝에서만 돌고 1분 안이다. `--door` 를 준 판은 이미 전부 문을 지나니 `door : 건너뜀` 줄만 찍는다
 
 claude-home 자리를 재는 레인(훅 `hooks/test_*.py`, `tools/laptop-run/tests/`)과 세션 호출을 노트북으로 넘기던 이음매는
 claude-home 게이트로 갔다(이슈 #2294 판 A 작업 4). laptop-run 은 claude-home 도구이고 2026-10-19 부터 꺼져 있다.
@@ -122,6 +125,10 @@ Playwright `Timeout 30000ms exceeded`, 단문 요약이 자른 `TimeoutErr...`)�
 못 잰 것이다. 파라미터 이름에 체크아웃 경로가 드는 시험도 다른 워크트리에서는 못 잰다(`ids=` 로 이름을 고정해라).
 시한은 레인 하나에 `RERUN_TIMEOUT_SEC` 이다.
 
+**`--door`**(이슈 #20676): 모든 pytest 레인을 DB 문으로 돈다 — 루트 conftest 가 pytest 프로세스마다 문을 하나 띄운다. 파일을 바로
+다루는 시험(`tests/door_direct.txt`)만 문을 끈다. 문(`dbdoor.py`)이나 `tracker.connect` 를 고쳤을 때 인자 없는 판과 나란히 돌린다.
+다른 인자와 함께 줄 수 있고 PC 로 보낼 때도 따라간다.
+
 **`--here`**(이슈 #20228 판 3): 이 머신에서 그대로 돈다는 표지다. 어디에 있든 다 떼고(`strip_here`) 나머지는 그 인자가 없을
 때와 똑같이 돈다. 왜 있나 — Claude 세션이 부른 **전체 시험**(인자 없음·`--no-stop`·`--skip plugin-personal`)은 몇 분 동안 코어를 다 쓰므로
 등록 PC 로 보낸다(`send_argv` → `bin/pc-run claude-test --priority session -- <원래 인자>`). 보내는 것은 `__main__` 이 `os.execv` 로
@@ -136,11 +143,12 @@ Playwright `Timeout 30000ms exceeded`, 단문 요약이 자른 `TimeoutErr...`)�
 알린다. pc-run 이 69(인프라 실패)로 끝나면 `WATCHDOG_TEST_HERE=1` 을 앞에 붙여 여기서 돈다.
 
     python3 bin/claude-test        # 관제소 디렉터리에서
-    WATCHDOG_TEST_HERE=1 python3 bin/claude-test  # 세션에서 — 보내지 않고 여기서
+    WATCHDOG_TEST_HERE=1 python3 bin/claude-test  # 세션에서 — 보내지 않고 여기서. 세션은 넓게 바꾼 일에서 한 번만(이슈 #20708)
     python3 bin/claude-test --only precheck
     python3 bin/claude-test --only pubgate
     python3 bin/claude-test --skip plugin-personal
     python3 bin/claude-test --no-stop
+    python3 bin/claude-test --door
     python3 bin/claude-test --rerun 'pytest=tests/test_keys.py::test_x[a - b]' plugin-hooks=test_code_inbox.py
 """
 import glob
@@ -275,6 +283,9 @@ def pytest_runtest_logreport(report):
 # 구동기의 경로 시험(`tests/test_driver_route.py`)은 넣지 않는다 — 시험마다 드는 준비 때문에 혼자 19초라 전체 시험 몫이고, 가장 무거운
 # 약속 몇 개만 `test_driver_smoke.py`(혼자 1초)에 뒀다. 넣은 셋(`test_driver.py`·`test_driver_literals.py`·`test_driver_smoke.py`)은
 # 워커 4개로 합쳐 4~6초다(2026-12-22, 부하 9~22 에서 4.1초·5.5초).
+# 12-24 에 넓혔다(이슈 #20708). 12-10 ~ 12-24 main 빨강과 발행 빨강 수리 이슈 38건에서 두 번 이상 졌거나, 세션이 전체 시험으로
+# 잡았다고 적은 기대 값 시험이다. 세션이 전체 시험을 돌리던 까닭이 이 시험들이라 게이트로 옮긴다. `파일::이름` 키는 파일에
+# 브라우저 시험이 섞였을 때 쓴다.
 PRECHECK = {
     "tests/test_base_path.py": "콘솔이 내는 모든 쪽의 주소 접두와 접두 없는 출력이 그대로인지(25)",
     "tests/test_personal_literals.py": "발행 트리 전부에 개인 경로·이름이 없는지(5)",
@@ -307,6 +318,16 @@ PRECHECK = {
     "plugins/apirun/tests/test_ar_contract.py": "같은 계약을 API 구동기로 — 진짜 감독 프로세스에 가짜 OpenCode 를 물려 띄우기·끊기·이어 띄우기·권한(이슈 #20637)",
     "tests/test_driver_literals.py": "Claude Code 의 자리·명령을 쓰는 코드와 모델 목록을 바로 읽는 코드가 새로 생겼는지(트리 전체, 이슈 #20632)",
     "tests/test_driver_smoke.py": "구동기 길 — 플러그인 없는 발사 페이로드 그대로, 가짜로 발사·글 넣기·끝내기, 꺼짐 표식은 안 실림(이슈 #20632)",
+    "tests/test_issue149.py::TestNoScreenSlipsBack": "pointercancel 을 거는 소스 전부가 아는 꼴인지(main 빨강 3번, 이슈 #20708)",
+    "tests/test_feel_js.py::test_engines_have_no_local_feel_constants": "손맛 상수를 따로 든 엔진이 생겼는지(main 빨강 3번, 이슈 #20708)",
+    "tests/test_issues_find.py::test_toolbar_menu_items": "이슈 목록 도구 줄의 메뉴 글이 그대로인지(main 빨강 3번, 이슈 #20708)",
+    "tests/test_uz_tokens.py": "글자 크기를 px 로 박은 css·js·파이썬이 있는지(트리 전체, main 빨강 3번, 이슈 #20708)",
+    "tests/test_flow_view.py::test_new_class_names_do_not_collide": "새 css 클래스 이름이 다른 화면과 겹치는지(main 빨강 2번, 이슈 #20708)",
+    "tests/test_settings_number.py::test_every_int_setting_with_a_range_is_a_number_field": "폭 있는 숫자 설정 전부가 숫자 칸인지(main 빨강 2번, 이슈 #20708)",
+    "tests/test_button_rules.py": "단추·아이콘 규칙 표와 화면이 맞는지(12-21~23 세션 전체 시험이 잡음, 이슈 #20708)",
+    "tests/test_css_pygments_names.py": "css 클래스가 pygments 토큰 이름과 겹치는지(12-23 세션 전체 시험이 잡음, 이슈 #20708)",
+    "tests/test_settings_scope.py": "설정 키 전수 표에 빠진 키가 있는지(main 빨강 2번과 세션 전체 시험, 이슈 #20708)",
+    "tests/test_css_hygiene.py": "css 규칙 몸에 문장이 섞였는지(main 빨강 1번과 세션 전체 시험, 이슈 #20708)",
 }
 # 짧은 점검에 드는 개인 플러그인 시험(레인 줄 `개인점검`, 이슈 #20121 판 3) — 개인 묶음 기준 경로와 이유. `PRECHECK` 가 못
 # 잡은 12-03 ~ 12-08 게이트 빨강 13번 중 5번이 이 다섯에서 졌다. 다 합쳐 5초 남짓이다(직렬, 2026-12-09).
@@ -332,6 +353,12 @@ SPK_TESTS = os.path.join("plugins", "meetings", "spk")
 # 짧은 점검에서 이 레인을 켜는 경로. spk 가 싣는 핵심 모듈(`config.py` 등)은 넣지 않는다 — 그쪽이 깨뜨린 것은 전체 시험이 잡는다.
 SPK_PATHS = (SPK_TESTS, "plugins/meetings/bin/spk-identify", "plugins/meetings/bin/stt-audio-ingest")
 SPK_BASE = "main"
+# DB 문 레인(이슈 #20676, 머리말) — 문을 거쳐 한 번 더 도는 시험. 문장 수가 많고 화면·머지·배치·쓰기 갈래가 고루 들게 골랐다.
+DOOR_LANE = "door"
+DOOR_ENV = "WATCHDOG_TEST_DOOR"
+DOOR_TESTS = ("tests/test_tracker.py", "tests/test_issues.py", "tests/test_decisions.py", "tests/test_merge_worker.py",
+              "tests/test_resvact.py", "tests/test_batch.py")
+DOOR_WORKERS = 4
 
 
 FAILED_LINES_MAX = 20
@@ -676,6 +703,9 @@ def lane_place(lane, plugin=None):
     if lane in ("pytest", PRECHECK_LANE, SPK_LANE):
         r = _lane1("core")
         return r.cwd, _core_env(r.env)
+    if lane == DOOR_LANE:
+        cwd, env = lane_place("pytest")
+        return cwd, {**env, DOOR_ENV: "1"}
     if lane == project_lane():
         return WD, lane_env("", console_plugins() + list(PROJECT_PLUGINS))
     if lane == OFF_LANE:
@@ -773,6 +803,16 @@ def run_off_plugins():
         failed += bad
         flaky += shaky
     return "실행됨" if green else "실패", " · ".join(summaries), failed, flaky
+
+
+def run_door():
+    """DB 문 레인 → `run_spk` 와 같은 꼴. 관제소 레인과 같은 자리에서 `DOOR_TESTS` 만 문을 거쳐 돈다."""
+    if os.environ.get(DOOR_ENV) == "1":
+        return "건너뜀", "모든 레인이 이미 DB 문을 지났다(--door)", [], []
+    cwd, env = lane_place(DOOR_LANE)
+    par = ["-n", str(DOOR_WORKERS)] if xdist_args() else []
+    ok, summary, failed, flaky = _pytest_lane(cwd, *DOOR_TESTS, *par, env=env)
+    return "실행됨" if ok else "실패", summary, failed, flaky
 
 
 def _core_env(lane_env_):
@@ -1226,7 +1266,7 @@ def wrong_tree_warning(cwd=None):
             f"그 워크트리의 코드가 아니다. 워크트리를 재려면: python3 {own}")
 
 
-USAGE = ("사용법: claude-test [--here] [--only precheck | --only pubgate | --skip plugin-personal | --no-stop"
+USAGE = ("사용법: claude-test [--here] [--door] [--only precheck | --only pubgate | --skip plugin-personal | --no-stop"
          " | --rerun <레인>=<이름> …] [--python <경로>]")
 # `--skip` 으로 뺄 수 있는 레인(머리말) — claude-home 게이트가 같은 이름으로 돌리는 하나다.
 SKIPPABLE = ("plugin-personal",)
@@ -1245,6 +1285,15 @@ def _skip_arg(argv):
 def strip_here(argv):
     """`--here`(머리말)를 어디 있든 다 뗀다 → (남은 인자, 있었나). 머지 게이트가 pc-run 으로 보내면 PC 쪽 명령이 또 붙이므로 두 번도 온다."""
     rest = [a for a in argv if a != "--here"]
+    return rest, len(rest) != len(argv)
+
+
+DOOR_FLAG = "--door"
+
+
+def take_door(argv):
+    """`--door`(머리말)를 어디 있든 다 뗀다 → (남은 인자, 있었나)."""
+    rest = [a for a in argv if a != DOOR_FLAG]
     return rest, len(rest) != len(argv)
 
 
@@ -1332,7 +1381,7 @@ def _in_thread(name, fn, fallback):
 
 
 def _print_skippable_lane(name, state, summary, failed, flaky):
-    """`건너뜀` 이 있는 pytest 레인(`개인점검`·`spk`·`off-plugins`)의 줄."""
+    """`건너뜀` 이 있는 pytest 레인(`개인점검`·`spk`·`off-plugins`·`door`)의 줄."""
     if state == "건너뜀":
         print(f"[claude-test] {name} : 건너뜀 · {summary}")
     else:
@@ -1406,8 +1455,11 @@ def main(argv=()):
     _print_pytest_lane("diff-report", ok_dr, sum_dr, failed_dr, flaky_dr)
     off = run_off_plugins()
     _print_skippable_lane(OFF_LANE, *off)
+    door = run_door()
+    _print_skippable_lane(DOOR_LANE, *door)
     lanes += [lane_result(not ok, summary) for ok, summary in (
-        (ok_py, sum_py), (ok_pp, sum_pp), (ok_ps, sum_ps), (ok_ph, sum_ph), (ok_dr, sum_dr), (off[0] != "실패", off[1]))]
+        (ok_py, sum_py), (ok_pp, sum_pp), (ok_ps, sum_ps), (ok_ph, sum_ph), (ok_dr, sum_dr), (off[0] != "실패", off[1]),
+        (door[0] != "실패", door[1]))]
     if warn:
         print(f"[claude-test] 경고 : {warn}")
     word, rc = verdict(lanes)
@@ -1418,6 +1470,9 @@ def main(argv=()):
 if __name__ == "__main__":
     try:
         _args, _py = take_python(sys.argv[1:])
+        _args, _door = take_door(_args)
+        if _door:
+            os.environ[DOOR_ENV] = "1"      # 다른 파이썬으로 다시 띄워도 물려간다. PC 로는 인자로 간다
         _send = send_argv(_args, os.environ, WD)
         if _send and not os.access(_send[1], os.X_OK):
             _send = None
@@ -1429,6 +1484,8 @@ if __name__ == "__main__":
         os.execv(_again[0], _again)
     if _send and _py:
         _send += [PYTHON_FLAG, _py]      # 경로는 글자 그대로 — PC 쪽이 제 홈으로 편다
+    if _send and _door:
+        _send.append(DOOR_FLAG)
     if _send:
         if strip_here(sys.argv[1:])[1]:
             print(f"[claude-test] 안내 - 세션의 전체 시험이라 --here 를 무시하고 pc-run 이 PC 를 고른다. 꼭 여기서 돌려야 하면 {HERE_ENV}=1 을 앞에 붙인다",

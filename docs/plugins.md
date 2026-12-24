@@ -113,7 +113,7 @@ watchdog plugin check <플러그인 폴더> --run
 reg.get(path, fn)
 reg.post(path, fn, resp="html", *, max_bytes=None)
 reg.prefix(path_prefix, fn)
-reg.menu(group, path, label, icon, *, after, hotkey, tab="")
+reg.menu(group, path, label, icon, *, after, hotkey, tab="", instead="")
 reg.link(link_id, label, url, *, hotkey="")
 reg.tick(name, fn, period_sec=300)
 reg.sink(name, send)
@@ -124,6 +124,14 @@ plugin_api.page(title, body, *, active="")
 
 「약속 밖」은 써도 되지만 관제소가 바뀔 때 깨질 수 있다는 뜻이다. 위 표에 없는 `reg` 자리 전부, `dashboard.section` 밖의 홈 조각 자리, `plugin_api` 와
 `sitecfg` 밖의 핵심 모듈을 직접 import 하는 것, `sitecfg.section` 밖의 `sitecfg` 이름이 그렇다. `plugin check` 가 이것을 찾아 「약속 밖」이라고 말한다.
+
+`reg.menu` 의 `instead` 는 대신할 화면의 경로다. 플러그인을 다 실은 뒤 한쪽만 선다. 그 화면이 메뉴에 서면 이 항목은 걷혀 주소와 검색만 남고,
+없거나 숨었으면 이 항목이 자리와 `hotkey` 글자를 받는다(다른 화면이 그 글자를 쓰면 글자 없이 선다). 콘솔이 뜰 때 한 번 정하므로, 어느 쪽이
+서는지를 바꾸는 설정은 콘솔을 다시 띄워야 걸린다. `apirun` 이 `/infra/claude` 의 대신으로 `/infra/api` 를 등록한다.
+
+`reg.fragment` 의 조각 자리 `accounts.section`(계정 화면의 목록 아래 카드 하나), `usage.real`(`/usage` 의 실제 금액 한 줄), `usage.told`(그 줄이
+말하는 세션이라 「못 센 회차」에서 뺄 것)는 「약속 밖」이다.
+받는 값과 돌려주는 꼴은 `plugin_registry.py` 의 `FRAGMENT_SLOTS` 주석이 정본이다.
 
 `API = 1` 은 이 플러그인이 기대는 약속의 판이다. 안 적으면 지금처럼 실리지만 관제소가 약속을 바꿔도 알아채지 못하므로 적는 것이 좋다. 관제소가
 받지 않는 판을 적은 플러그인은 그것만 꺼지고 관제소는 뜬다. 이 판 번호는 서버 API 호환 번호와 따로 센다.
@@ -246,7 +254,7 @@ reg.driver(obj)      # obj.NAME 은 "api"
        models = ["<모델 이름>"]
        key_file = "~/.watchdog/apirun-lab-key"
        context = 200000                             # 모델의 문맥 창(토큰 수)
-       # price = { in = 0.0, out = 0.0, cached = 0.0 }
+       # price = { in = 1.0, out = 4.0, cached = 0.1 }  # 100만 토큰당 달러(예시 값). 서버가 청구액을 안 줄 때만 쓴다. 0 은 무료라는 뜻이다
        # efforts = ["low", "high"]                  # 이 곳의 모델이 받는 effort. 안 적으면 effort 를 싣지 않는다 — 쓰려면 목록을 적는다
        # model_efforts = { "<모델 이름>" = ["low"] }  # 모델마다 다를 때만. 빈 목록은 effort 를 안 받는 모델이다
        # extra = {}                                 # 요청마다 덧붙일 값
@@ -259,6 +267,10 @@ reg.driver(obj)      # obj.NAME 은 "api"
    판은 남고 쓰는 판은 그대로다. `--version` 으로 판을 고를 수 있고 `status` 가 지금 쓰는 판을 보여 준다. 밤마다 새 판을 따라가는 일은
    아직 없어, 올리려면 이 명령을 다시 친다.
 5. 설정 화면의 「쓸 구동기」에서 「API 만」이나 「둘 다」를 고른다. 이미 뜬 세션은 바뀌지 않는다.
+
+관제소가 API 모델에 쓴 돈은 계정 화면의 「API 모델」 카드와 자세히 화면 `/infra/api` 에서 본다([`console-screens.md`](console-screens.md)
+「`/infra/api` API 모델」). 계정 화면이 메뉴에 없는 관제소(「API 만」, 개인 플러그인 없음)에서는 `/infra/api` 가 그 메뉴 자리를 받는다. 메뉴의
+자리는 콘솔이 뜰 때 정하므로, 「쓸 구동기」를 바꿔 계정 화면이 서고 안 서는 것이 달라지면 콘솔을 다시 띄운다.
 
 세션이 한 일은 원래 저장소의 `api/<세션 id 앞 8자>/<브랜치>` 에 있다. 그 브랜치에 직접 커밋하면 관제소는 덮지 않고, 상자의 새 커밋은
 상자에만 남는다. 대화 기록에 까닭과 푸는 법이 한 줄 선다. 세션은 10분 쉬면 내려간다. 모델이 뒤로 보낸 명령은 2시간까지 기다리지만

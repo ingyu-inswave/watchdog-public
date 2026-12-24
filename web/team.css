@@ -137,6 +137,7 @@ html.mine .smchips a::after{content:"";position:absolute;inset:-6px 0}
 html.mine .smstage>.sscope{text-decoration:none}
 html.mine .smstage>.sscope:first-child{border-top:0}
 html.mine .smstage>.sscope>.msr:first-child{font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+html.mine .smstage>.sscope.hot>.msr:first-child{color:var(--danger)}      /* 다른 저장소의 문제·줄 정지(이슈 #20679) — 윗줄의 흐린 색보다 세다 */
 html.mine .smstage>.sscope>.ssl{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 html.mine .smstage>.smedit.on{color:var(--accent)}
 /* 고른 화면 중 서브탭이 없는 화면의 빈 자리 표지 — 셸 `.chips{display:flex}` 가 hidden 을 이기므로 끈다(이슈 #1647 판 3) */

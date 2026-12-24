@@ -10,7 +10,8 @@
 타워에서도 도는 종류는 다른 PC 한 대를 비워 둔 채로만 간다(`reserved`, 결정 20545.4). 이미 PC 에서 돌던 것은 메모리로 거절된 머지가 그 PC 를 기다리면(원장 `queued` + `pc`)
 `cancel` 하고 타워에서 처음부터 다시 돈다 — 머지는 `YIELD_WAIT_S` 까지만 기다린다(결정 20545.2). 배치는 타워에서 머지 게이트의
 전체 시험이 도는 동안(`gate_mark`) 타워 자리를 잡지 않는다. 자리 셈은 PC 쪽 `pcagent.admit` 과 같다(머지 몫 하나는 늘 비워 둔다). 타워(`ssh = local`)는
-원격 유닛이 아니라 자리 잠금 파일(`config.PCRUN_SLOT_DIR` 의 `M` 하나 + `1`~`slots-1`)을 잡고 이 머신에서 돈다. 원격은
+원격 유닛이 아니라 자리 잠금 파일(`config.PCRUN_SLOT_DIR` 의 `M` 하나 + `1`~`slots-1`)을 잡고 이 머신에서 돈다. 타워에서 도는 옛 자리와
+부른 자리는 `heavy.lock` 도 함께 쥔다 — 한 줄의 실행(`heavy_slot`, 이슈 #20701)은 그것을 혼자 쥔다. 원격은
 `sync` 맞추기 → 씨앗 묻기(`seed-has`) → 스냅숏 push → `submit` → `poll`·`log` 고리이고, 받는 저장소의 ref 가 이 머신에
 있는 커밋을 하나도 안 가리키는 PC 는 push 하지 않고 뺀다(저장소 전체를 보내다 push 시한을 넘긴다 — 사람이
 `bin/pc seed <PC>` 로 한 번 심는다). 거절·닿지 않음·`lost` 면
@@ -21,6 +22,10 @@
 
 이 모듈이 스스로 찍는 줄은 모두 `plain` 을 거쳐 게이트 마크(`X : 실행됨` 꼴)를 만들지 않는다. 원격 실행의 출력은 받은
 바이트 그대로 흘린다(종류 명령의 마크는 살아야 한다). 기반 실패의 끝 줄은 `infra_line` 이고 rc 는 `INFRA_RC`(69)다.
+
+등록부 답의 `line` 이 참이면(설정 `line.on`, 이슈 #20701) 위의 고르기와 기다림 대신 관제소 한 줄에 선다(`line_loop`). 차례는 콘솔의
+`run-turn` 이 주고, 불린 PC 에서만 돈다 — 타워는 `heavy.lock` 을 혼자 쥐고(`heavy_slot`), 다른 PC 는 submit 의 `line` 으로 한 번 더 막는다.
+어느 쪽으로 도나는 실행이 시작할 때 한 번 정한다.
 
 원장 호출은 실패해도 실행을 막지 않는다(한 줄 경고). 상태 없는 `run-update` 는 살아 있다는 표지(beat)뿐이라 끝난 행을
 되살리지 못하고, 끝 상태(`done`·`failed`·`cancelled`)는 beat 고리·스레드를 멈춘 뒤에만 보낸다.
@@ -43,6 +48,7 @@ import time
 import zlib
 
 import config
+import heavyline
 import pcagent
 import pcs
 import pcsnap
@@ -66,6 +72,10 @@ RUN_SHARE_S = 1600           # 그 기다림이 남은 마감에서 남겨 두�
 TAKEN_OUT = pcs.TAKEN_OUT
 KEPT = "머지 게이트 몫으로 비워 둔다"
 TOWER_DEFAULT_SLOTS = 2      # 콘솔에 못 닿아 등록부가 없을 때 타워 자리 수
+LINE_BLIND_S = 600            # 줄에 선 채 콘솔에 이만큼 이어서 못 닿으면 차례 없이 타워의 잠금만 쥐고 돈다(설계 4.4). 설정이 아니다
+LINE_LOCK_S = 30              # 타워로 불린 실행이 `heavy.lock` 을 기다리는 한도 — 넘으면 줄 밖에서 시작한 시험이 남은 것이라 줄로 돌아간다
+LINE_KEEP_S = 60              # 부른 한도(`heavyline.CALL_S`)가 이만큼 남도록 보낼 채비가 안 끝나면 원장을 `running` 으로 적어 부름을 지킨다
+NO_PC = "받는 PC 가 없다"      # `heavyline.place` 가 갈 곳이 하나도 없을 때 말하는 까닭
 DEADLINE_DEFAULT_S = 7200    # 마감이 없는 실행이 PC 에 싣는 `deadline_s`
 REF_RE = re.compile(r"[0-9a-f]{7,40}")      # `--ref` 꼴 — 줄인 sha 도 받는다(전체 일치로 본다)
 DEADLINE_MIN_S = 60          # PC 가 받는 `deadline_s` 하한 — 남은 마감이 이보다 짧으면 마감에 닿은 것으로 본다
@@ -80,6 +90,14 @@ class ApiDown(Exception):
 
 class _Deadline(Exception):
     """마감에 닿았거나 타워 자리를 끝내 못 잡았다 — `run` 이 원장 `failed` 와 인프라 끝 줄로 접는다(글이 비면 마감)."""
+
+
+class _LineOff(Exception):
+    """기다리는 사이 줄이 꺼졌다(설정 `line.on`) — 아직 안 도는 실행은 옛 방식으로 간다."""
+
+
+class _NoLine(Exception):
+    """이 실행은 줄에 설 수 없다 — 등록 안 된 저장소라 원장 행이 없다. 기다려도 차례가 오지 않는다."""
 
 
 @dataclasses.dataclass
@@ -210,8 +228,62 @@ def slot_path(name):
     return os.path.join(config.PCRUN_SLOT_DIR, f"{name}.lock")
 
 
+class _Held:
+    """함께 쥔 잠금 파일들 — `close()` 하나로 다 놓는다(`merge_worker.RepoLock` 과 같은 꼴)."""
+
+    def __init__(self, *files):
+        self._files = [f for f in files if f is not None]
+
+    def close(self):
+        files, self._files = self._files, []
+        for f in files:
+            f.close()
+
+
+def _flock(name, mode):
+    """타워 잠금 파일 `name` 을 열어 기다리지 않고 `mode` 로 쥔다 → 열린 파일, 남이 쥐고 있으면 None. 파이썬이 연 fd 는
+    자식에게 물려주지 않아, 종류 명령이 남긴 손자가 잠금을 붙잡지 않는다."""
+    f = open(slot_path(name), "a+")
+    try:
+        fcntl.flock(f, mode | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def line_mark():
+    """한 줄이 켜져 있다는 표지 파일 — 콘솔에 처음부터 못 닿은 실행이 어느 쪽으로 돌지 여기서 안다."""
+    return os.path.join(config.PCRUN_SLOT_DIR, "line-on")
+
+
+def remember_line(on):
+    """콘솔에 닿을 때마다 표지를 맞춘다. 못 써도 실행을 막지 않는다."""
+    with contextlib.suppress(OSError):
+        if on:
+            os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
+            open(line_mark(), "a").close()
+        else:
+            os.remove(line_mark())
+
+
+# `heavy.lock`(이슈 #20701 설계 4.3) — 한 줄의 차례를 받은 실행은 혼자(EX) 쥐고, 옛 자리들은 함께(SH) 쥔다. 옛 것끼리는
+# 지금처럼 겹쳐 돌고, 옛 것과 줄의 것만 서로 비킨다. 줄을 켜고 끄는 사이에도 타워에서 둘이 겹치지 않게 하는 두 번째 막이다.
+
+def heavy_slot(*, wait_s, clock=time.monotonic, sleep=time.sleep):
+    """`heavy.lock` 을 혼자 쥔 열린 파일(닫으면 풀린다). 1초마다 다시 보고 `wait_s` 를 넘기면 None."""
+    os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
+    end = clock() + wait_s
+    while True:
+        f = _flock("heavy", fcntl.LOCK_EX)
+        if f is not None or clock() >= end:
+            return f
+        sleep(1)
+
+
 def tower_slot(priority, slots, *, wait_s, clock=time.monotonic, sleep=time.sleep):
-    """타워 자리 하나를 잡아 그 열린 파일을 돌려준다(닫으면 풀린다). 머지는 `M` 하나, 나머지는 `1`~`slots-1` 가운데 빈 것.
+    """타워 자리 하나를 잡아 그 잠금을 돌려준다(`close()` 로 풀린다). 머지는 `M` 하나, 나머지는 `1`~`slots-1` 가운데 빈 것.
+    `heavy.lock` 도 함께 쥔다 — 자리를 못 잡으면 그것도 곧 놓는다(쥔 채 기다리면 줄이 굶는다).
     1초마다 다시 보고 `wait_s` 를 넘기면 None. `slots <= 1` 이면 머지 아닌 것은 늘 None."""
     names = ["M"] if priority == "merge" else [str(i) for i in range(1, int(slots))]
     if not names:
@@ -219,13 +291,18 @@ def tower_slot(priority, slots, *, wait_s, clock=time.monotonic, sleep=time.slee
     os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
     end = clock() + wait_s
     while True:
-        for name in names:
-            f = open(slot_path(name), "a+")
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return f
-            except OSError:
-                f.close()
+        try:
+            heavy = _flock("heavy", fcntl.LOCK_SH)
+            free = heavy is not None
+        except OSError:                           # 못 연 것은 남이 쥔 것이 아니다 — 그것 없이 옛 자리만 잡는다
+            heavy, free = None, True
+        if free:
+            for name in names:
+                f = _flock(name, fcntl.LOCK_EX)
+                if f is not None:
+                    return _Held(f, heavy)
+            if heavy is not None:
+                heavy.close()
         if clock() >= end:
             return None
         sleep(1)
@@ -233,22 +310,27 @@ def tower_slot(priority, slots, *, wait_s, clock=time.monotonic, sleep=time.slee
 
 @contextlib.contextmanager
 def gate_mark():
-    """타워에서 머지 게이트의 전체 시험이 도는 동안 쥐는 표지(함께 쥐는 잠금) — 배치가 보고 비킨다(`gate_on`). 못 열어도 게이트는 돈다."""
-    f = None
+    """타워에서 머지 게이트의 전체 시험이 도는 동안 쥐는 표지(함께 쥐는 잠금) — 배치가 보고 비킨다(`gate_on`). 못 열어도 게이트는 돈다.
+
+    `heavy.lock` 도 함께 쥔다. 줄의 실행이 혼자 쥐고 있어 1초 안에 못 쥐면 게이트는 그대로 돈다 — 머지 워커가 아직 줄에
+    서지 않아서다. 판 2 가 머지 워커를 줄에 세우면 그대로 도는 이 갈래는 없어진다(이슈 #20701)."""
+    files = []
     try:
         os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
-        f = open(slot_path("gate"), "a+")
-        for _ in range(20):                       # `gate_on` 이 찰나에 쥐고 있을 수 있다 — 게이트를 막아 세우지는 않는다
-            with contextlib.suppress(BlockingIOError):
-                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                break
-            time.sleep(0.05)
+        for name in ("gate", "heavy"):
+            f = open(slot_path(name), "a+")
+            files.append(f)
+            for _ in range(20):                   # `gate_on` 이 찰나에 쥐고 있을 수 있다 — 게이트를 막아 세우지는 않는다
+                with contextlib.suppress(BlockingIOError):
+                    fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                time.sleep(0.05)
     except OSError:
         pass
     try:
         yield
     finally:
-        if f is not None:
+        for f in files:
             f.close()
 
 
@@ -375,6 +457,11 @@ class _Run:
         self.active = None               # 지금 기다리는 원격 실행 `(target, rid)`
         self.relayed = False             # 이번 시도가 원격 출력을 흘렸나 — 다음 시도 앞에 `RESEND_LINE` 을 찍는다
         self.beat_warned = False
+        self.line_on = self.line = False      # 콘솔이 마지막으로 말한 한 줄의 켜짐 / 이 실행이 줄에 서나(시작할 때 한 번 정한다)
+        self.line_back = False           # 원장 행을 줄로 되돌려야 하나 — 콘솔에 닿을 때까지 지고 있다가 다시 묻기 전에 보낸다
+        self.line_told = ""              # 마지막으로 찍은, 기다리는 까닭
+        self.line_far = False            # 마지막으로 물을 때 비어 있는 다른 PC 가 있었나
+        self.owed = {}                   # 줄의 실행이 원장에 못 적은 `running` — 다음 소식에 싣는다
 
     # ── 줄·원장 ──
 
@@ -383,14 +470,19 @@ class _Run:
         self.out.flush()
 
     def ledger(self, **fields):
-        """`run-update` 한 번 — 실패해도 실행을 막지 않는다. 칸이 없으면 beat 뿐이다."""
+        """`run-update` 한 번 — 실패해도 실행을 막지 않는다. 칸이 없으면 beat 뿐이다. 줄의 실행이 `running` 을 못 적었으면
+        다음 beat 에 싣는다 — 안 그러면 도는 행이 줄에 선 채로 남아 뒤의 것이 못 불린다."""
         if self.lid is None:
             return
         form = {"id": str(self.lid)}
-        form.update({k: str(v) for k, v in fields.items()})
+        form.update({k: str(v) for k, v in (fields or self.owed).items()})
         try:
             self.api("run-update", form)
+            if "state" in form:
+                self.owed = {}
         except Exception as exc:          # 원장은 기록일 뿐 — 어떤 실패도 실행을 막지 않는다
+            if self.line and fields.get("state") == "running":
+                self.owed = fields
             if fields or not self.beat_warned:
                 self.say(f"PC-RUN 경고 — 원장에 못 적었다({type(exc).__name__}: {exc})")
             self.beat_warned = self.beat_warned or not fields
@@ -413,8 +505,8 @@ class _Run:
         self.ledger(**fields)
 
     @contextlib.contextmanager
-    def beating(self):
-        """막고 도는 로컬 실행 동안 `BOARD_S` 마다 beat — 끝나면 스레드를 멈추고 기다린 뒤 돌아간다."""
+    def beating(self, beat=None):
+        """막고 도는 로컬 실행 동안 `BOARD_S` 마다 beat(`beat` 를 주면 그것) — 끝나면 스레드를 멈추고 기다린 뒤 돌아간다."""
         if self.lid is None:
             yield
             return
@@ -422,7 +514,7 @@ class _Run:
 
         def loop():
             while not stop.wait(BOARD_S):
-                self.ledger()
+                (beat or self.ledger)()
         t = threading.Thread(target=loop, name="pcrun-beat", daemon=True)
         t.start()
         try:
@@ -439,6 +531,8 @@ class _Run:
             raise ApiDown("콘솔 답의 꼴이 맞지 않는다")
         self.board = got["pcs"]
         self.merge_soon = bool(got.get("merge_soon"))
+        self.line_on = bool(got.get("line"))
+        remember_line(self.line_on)
         wait = got.get("batch_wait")
         self.batch_wait = wait if _is_rc(wait) else 0
         self.runs = [r for r in got.get("runs") or [] if self.lid is None or r.get("id") != self.lid]
@@ -520,11 +614,15 @@ class _Run:
                 return self.usage(why)
         try:
             self.read_board()
+            self.line = self.line_on
         except ApiDown as exc:
-            return self.console_down(str(exc))
-        self.begin()
+            self.line = os.path.exists(line_mark())      # 줄이 켜져 있었나 — 마지막으로 닿은 실행이 남겼다
+            if not self.line:
+                return self.console_down(str(exc))
+        if not self.line:
+            self.begin()
         try:
-            return self.loop()
+            return self.line_loop() if self.line else self.loop()
         except _Deadline as exc:
             return self.deadline_hit(exc)
         except BaseException as exc:
@@ -580,18 +678,25 @@ class _Run:
         except _Deadline as exc:                      # `here_lock` 을 마감 안에 못 잡음
             return self.deadline_hit(exc)
 
-    def begin(self):
-        """원장 행을 연다. 원격으로 못 가는 까닭(저장소 키·사이트 설정·원격 끔)을 미리 가른다."""
+    def open_row(self):
+        """원장 행을 연다 — 실패는 그대로 던진다."""
         sha = self.snap["sha"] if self.o.ref else _git_out(self.top, "rev-parse", "--verify", "-q", "HEAD")
         form = {"root": self.root, "kind": self.o.kind, "caller": self.o.priority,
                 "label": self.o.label[:_LABEL_MAX], "sha": sha}
+        got = self.api("run-begin", form)
+        self.lid = int(got["id"])
+        self.repo = self.repo or got.get("repo") or ""
+        self.runs = [r for r in self.runs if r.get("id") != self.lid]
+
+    def begin(self):
+        """원장 행을 연다. 원격으로 못 가는 까닭(저장소 키·사이트 설정·원격 끔)을 미리 가른다."""
         try:
-            got = self.api("run-begin", form)
-            self.lid = int(got["id"])
-            self.repo = self.repo or got.get("repo") or ""
-            self.runs = [r for r in self.runs if r.get("id") != self.lid]
+            self.open_row()
         except Exception as exc:          # 원장 없이도 돈다
             self.say(f"PC-RUN 경고 — 원장 행을 못 열었다({type(exc).__name__}: {exc})")
+        self.block_remote()
+
+    def block_remote(self):
         why = self.remote_blocker()
         if why:
             self.remote_off = why
@@ -784,6 +889,185 @@ class _Run:
         self.snap = snap
         return True
 
+    # ── 한 줄(이슈 #20701) ── 옛 고리(`loop`·`wait_room`·`ask_room`·`pick_once`·`tower_wait`·`here`)와 섞지 않는다.
+    # 종류 명령이 시작되는 자리는 셋뿐이다 — `line_run` 의 타워와 PC(둘 다 `run-turn` 이 부른 뒤), `line_blind`(`heavy.lock` 을 쥔 뒤).
+
+    def line_loop(self):
+        """줄에 서서 차례를 기다리고, 불린 PC 에서 돈다 → 끝난 rc. 기다린 시간은 마감에서 뺀다(`waited`).
+        불린 PC 가 거절하거나 도는 중에 빠지면 온 때를 지닌 채 줄로 돌아간다. 콘솔에 못 닿으면 자리를 지키며 다시 묻는다."""
+        down = gone = None                    # 콘솔에 못 닿기 시작한 때 / 갈 PC 가 하나도 없기 시작한 때
+        while True:
+            self.check_deadline()
+            t = self.clock()
+            why = ""
+            try:
+                turn = self.line_ask()
+                down = None
+                if turn["pc"]:
+                    gone = None
+                    got = self.line_run(turn["pc"], t)
+                    if got is not None:
+                        return got
+                    self.line_back = True
+                    continue
+                why = turn["why"]
+                self.line_say(why, f"PC-RUN 줄에서 기다린다 — 앞에 {turn['ahead']}개, {why}")
+            except _LineOff:
+                return self.line_leave()
+            except _NoLine as exc:
+                return self.line_blind(str(exc))
+            except ApiDown as exc:
+                if down is None:
+                    down = t
+                    self.say(f"PC-RUN 콘솔에 못 닿음 — {exc}. 줄의 자리를 지키며 다시 묻는다")
+                elif self.clock() - down >= LINE_BLIND_S:
+                    return self.line_blind(f"콘솔에 못 닿음 — {exc}")
+            if why != NO_PC:
+                gone = None
+            elif gone is None:
+                gone = t
+            elif self.clock() - gone >= DOWN_GRACE_S:
+                if self.o.priority != "merge" and self.line_tower:      # 이 머신도 안 받는다(등록부에 없거나 빼 뒀다) — 기다려도 차례가 없다
+                    return self.line_blind(NO_PC)
+                self.finish("failed")
+                self.say(infra_line(f"PC 자리 없음 — {', '.join(self.notes) or NO_PC}"))
+                return INFRA_RC
+            self.sleep(POLL_S)
+            self.waited += self.clock() - t
+
+    def line_leave(self):
+        """기다리는 사이 줄이 꺼졌다 — 옛 고르기로 넘어간다. 줄에 남으면 옛 방식 실행이 `heavy.lock` 을 이어 쥐어 끝내 못 돈다.
+        줄에서 기다린 시간은 마감 셈에서 빼 둔 채 옛 고리의 기다림(`batch_wait`)은 처음부터 센다."""
+        self.say("PC-RUN 한 줄이 꺼졌다 — 줄에서 나와 다시 고른다")
+        self.line = self.line_back = False
+        self.owed = {}
+        self.t0 += self.waited
+        self.waited = 0
+        self.skip -= set(self.refused)            # 줄에서 잠깐 뺀 PC — 옛 고리는 배치가 기다릴 때 말고는 되돌리지 않는다
+        self.refused.clear()
+        self.refresh()
+        return self.loop()
+
+    def line_say(self, key, text):
+        """기다리는 까닭(`key`)이 바뀔 때만 한 줄."""
+        if key != self.line_told:
+            self.line_told = key
+            self.say(text)
+
+    @property
+    def line_tower(self):
+        """타워에서도 도나 — 세션은 종류 선언이 `tower = false` 여도 된다(부른 자리가 이 머신이다). `--ref` 의 커밋은 PC 에서만 돈다."""
+        return (self.spec["tower"] or self.o.priority == "session") and not self.o.ref
+
+    def line_ask(self):
+        """차례를 묻는다 → `run-turn` 의 답. 행이 없거나 사라졌으면 새로 연다. 못 닿으면 `ApiDown`."""
+        if self.lid is None:
+            self.line_open()
+        else:
+            self.refresh()
+        try:
+            turn = self.line_turn()
+        except ApiDown as exc:
+            # 동작을 모르는 콘솔(옛 판으로 되돌아감)의 404 는 행이 사라진 것이 아니다 — 물을 때마다 새 행을 열게 된다
+            if not str(exc).startswith("HTTP 404") or "모르는 동작" in str(exc):
+                raise
+            self.lid, self.line_back = None, False
+            self.line_open()
+            turn = self.line_turn()
+        if isinstance(turn, dict) and turn.get("off"):
+            raise _LineOff()
+        if not isinstance(turn, dict) or not isinstance(turn.get("pc"), str) or not (turn["pc"] or turn.get("why")):
+            raise ApiDown("콘솔 답의 꼴이 맞지 않는다")
+        return turn
+
+    def line_open(self):
+        """등록부를 읽고 원장 행을 연다. 못 닿으면 `ApiDown`, 등록 안 된 저장소면 `_NoLine`."""
+        self.read_board()
+        if not self.repo:
+            raise _NoLine("등록 안 된 저장소다")
+        try:
+            self.open_row()
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ApiDown(f"콘솔 답의 꼴이 맞지 않는다({type(exc).__name__})") from None
+        if not self.remote_off:
+            self.block_remote()
+
+    def line_turn(self):
+        """줄로 되돌릴 행이면 먼저 되돌리고 `run-turn` 한 번. 되돌리지 못한 채 물으면 콘솔은 그 행이 아직 그 PC 에 있는 것으로 안다."""
+        if self.line_back:
+            self.api("run-update", {"id": str(self.lid), "state": "queued", "pc": ""})
+            self.line_back, self.owed = False, {}
+        for name, (at, _ran) in list(self.refused.items()):          # 잠깐 못 받는 PC(메모리·자리·안 닿음)는 잠깐만 뺀다
+            if self.clock() - at >= TIGHT_RETRY_S:
+                del self.refused[name]
+                self.skip.discard(name)
+        far = [p for p in self.board if p.get("ssh") != "local"]
+        old = {p["name"] for p in far if ((p.get("sample") or {}).get("version") or 0) < pcs.LINE_AGENT_MIN}
+        opened = set(heavyline.open_pcs(self.board))
+        skip = self.skip | old | {p["name"] for p in far if not self.has_env(p["name"])}
+        remote = not self.remote_off and any(p["name"] in opened - old for p in far)
+        self.line_far = remote and any(p["name"] in opened - skip and not self.running_on(p["name"]) for p in far)
+        if self.o.pick:                   # 집은 PC 를 쓸 수 있으면 그것만 기다리고, 못 쓰면 옛 고르기처럼 말하고 차례에 맡긴다
+            names = {p["name"] for p in self.board}
+            usable = opened - skip - ({p["name"] for p in far} if not remote else set())
+            if not self.line_tower:
+                usable -= names - {p["name"] for p in far}
+            if self.o.pick in usable:
+                skip |= names - {self.o.pick}
+            elif not self.pick_told:
+                self.pick_told = True
+                self.say(f"PC-RUN 집은 PC {self.o.pick} — 지금 못 쓴다 — 줄의 차례가 PC 를 정한다")
+        return self.api("run-turn", {"id": str(self.lid), "tower": str(int(self.line_tower)), "remote": str(int(remote)),
+                                     "skip": ",".join(sorted(skip))})
+
+    def line_run(self, name, since):
+        """불린 PC 에서 돈다 → 끝난 rc, 줄로 돌아가야 하면 None. `since` 는 차례를 물은 때다(부름의 한도를 여기서부터 센다)."""
+        if not any(p["name"] == name for p in self.board):
+            self.refresh()                    # 방금 등록된 PC 다
+        pc = next((p for p in self.board if p["name"] == name), None)
+        if pc is None:
+            self.sleep(POLL_S)
+            self.waited += POLL_S
+            return None
+        if pc.get("ssh") == "local":
+            t = self.clock()
+            f = heavy_slot(wait_s=LINE_LOCK_S, clock=self.clock, sleep=self.sleep)
+            if f is None:
+                self.waited += self.clock() - t
+                text = f"PC-RUN {name} 에 줄 밖에서 시작한 시험이 돌고 있다 — 줄로 돌아간다"
+                self.line_say(text, text)
+                if self.line_far and self.o.pick != name:      # 빈 다른 PC 가 있으면 타워를 잠깐 뺀다 — 안 빼면 그 PC 를 두고 타워로만 불린다
+                    self.skip.add(name)
+                    self.refused[name] = (self.clock(), 0)
+                return None
+            return self.run_local(f, name, name, low_prio=True, why="줄에서 차례를 받았다")
+        with self.beating(lambda: self.line_keep(name, since)):
+            rid = self.send(pc) if self.ensure_snapshot() else None
+        return None if rid is None else self.follow(pc, rid)
+
+    def line_keep(self, name, since):
+        """보낼 채비를 하는 동안의 소식 — 부른 한도가 다해 가면 `running` 으로 적어 부름을 지킨다. 안 그러면 소스를 싣는 사이 그 PC 가
+        뒤의 것에 넘어간다. 처음부터 적지 않는 까닭은 PC 가 곧 거절할 수 있어서다(원장의 시작 시각이 그때로 남는다)."""
+        if self.clock() - since >= heavyline.CALL_S - LINE_KEEP_S:
+            self.ledger(pc=name, state="running")
+        else:
+            self.ledger()
+
+    def line_blind(self, why):
+        """차례를 받을 길이 없다 — 타워에서 돌 수 있으면 `heavy.lock` 만 마감까지 기다려 돌고, 아니면 69.
+        기다리는 동안 소식을 보내지 않는다: 묻지 않는 행이 줄 앞에 살아 있으면 콘솔이 돌아온 뒤 남의 차례를 막는다."""
+        if not self.line_tower:
+            self.finish("failed")
+            self.say(infra_line(why))
+            return INFRA_RC
+        self.say(f"PC-RUN {why} — 차례 없이 이 머신의 시험이 끝나기만 기다려 돈다")
+        left = self.deadline_left()
+        f = heavy_slot(wait_s=DEADLINE_DEFAULT_S if left is None else max(0, left), clock=self.clock, sleep=self.sleep)
+        if f is None:
+            raise _Deadline("이 머신에서 도는 시험이 마감 안에 안 끝났다")
+        name = (self.tower_row() or {}).get("name") or ""
+        return self.run_local(f, name, name or "타워", low_prio=True, why="차례 없이")
+
     # ── 로컬 ──
 
     def local_argv(self):
@@ -835,35 +1119,56 @@ class _Run:
         return self.run_local(f, name, name or "타워", low_prio=True, why="타워 자리")
 
     def here_slot(self):
-        """종류 선언 `here_lock` 이 있으면 `here-<이름>.lock` 을 한 번에 하나만 쥐도록 기다려 그 열린 파일을 돌려준다
-        (없으면 None). 기다리는 동안도 beat — 줄은 한 번만, 마감을 넘기면 `_Deadline`."""
+        """「여기서」 도는 동안 쥘 잠금을 기다려 돌려준다(`close()` 로 풀림) — `heavy.lock` 을 함께 쥐고, 종류 선언에 `here_lock`
+        이 있으면 `here-<이름>.lock` 도 혼자 쥔다. 둘 가운데 하나만 잡히면 놓고 다시 본다. 기다리는 동안도 beat — 까닭마다
+        한 줄, 마감을 넘기면 `_Deadline`. `heavy.lock` 파일을 못 열면 그것 없이 돈다(전부터 잠금 없이 돌던 길이다)."""
         name = self.spec["here_lock"]
-        if not name:
-            return None
-        os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
-        f = open(slot_path(f"here-{name}"), "a+")
-        told = False
+        heavy = None
+        with contextlib.suppress(OSError):
+            os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
+            heavy = open(slot_path("heavy"), "a+")
+        mine = None
         try:
-            with self.beating():
-                while True:
+            if name:
+                os.makedirs(config.PCRUN_SLOT_DIR, exist_ok=True)
+                mine = open(slot_path(f"here-{name}"), "a+")
+            waits = [w for w in ((heavy, fcntl.LOCK_SH, "PC-RUN 줄에서 차례를 받은 실행이 끝나기를 기다린다",
+                                  "줄에서 차례를 받은 실행이 마감 안에 안 끝났다"),
+                                 (mine, fcntl.LOCK_EX, f"PC-RUN 여기서 도는 자리를 기다린다 — {name}",
+                                  f"여기서 도는 자리({name})를 마감 안에 못 잡았다")) if w[0] is not None]
+
+            def take():
+                """모두 쥐면 None, 하나라도 남이 쥐면 다 놓고 그 칸."""
+                for i, w in enumerate(waits):
                     try:
-                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        return f
+                        fcntl.flock(w[0], w[1] | fcntl.LOCK_NB)
                     except OSError:
-                        pass
-                    if not told:
-                        told = True
-                        self.say(f"PC-RUN 여기서 도는 자리를 기다린다 — {name}")
-                    left = self.deadline_left()
-                    if left is not None and left <= 0:
-                        raise _Deadline(f"여기서 도는 자리({name})를 마감 안에 못 잡았다")
-                    self.sleep(1)
+                        for f, *_rest in waits[:i]:
+                            fcntl.flock(f, fcntl.LOCK_UN)
+                        return w
+                return None
+
+            busy = take()
+            if busy is not None:
+                told = set()
+                with self.beating():
+                    while busy is not None:
+                        _f, _mode, said, late = busy
+                        if said not in told:
+                            told.add(said)
+                            self.say(said)
+                        left = self.deadline_left()
+                        if left is not None and left <= 0:
+                            raise _Deadline(late)
+                        self.sleep(1)
+                        busy = take()
+            return _Held(heavy, mine)
         except BaseException:
-            f.close()
+            _Held(heavy, mine).close()
             raise
 
     def here(self, why):
-        """「여기서 돈다」 — 부른 자리에서 우선순위 그대로. 종류에 `here_lock` 이 있으면 그 잠금을 쥐고 돈다."""
+        """「여기서 돈다」 — 부른 자리에서 우선순위 그대로. `here_slot` 의 잠금을 쥐고 돈다."""
         if self.o.ref:
             return self.ref_here("부른 자리")
         slot = self.here_slot()
@@ -882,6 +1187,8 @@ class _Run:
 
     def drop(self, name, why):
         self.skip.add(name)
+        if self.line and why == "닿지 않음":           # 줄에서는 잠깐만 뺀다 — 정말 꺼진 PC 는 등록부가 안 받는다고 말한다
+            self.refused[name] = (self.clock(), 0)
         if f"{name} {why}" not in self.notes:         # 비켜 주기를 기다리며 같은 거절을 여러 번 받는다
             self.note(f"{name} {why}")
 
@@ -940,8 +1247,8 @@ class _Run:
         self.drop(name, why)
         return False
 
-    def remote(self, pc):
-        """한 PC 에 보내고 끝까지 기다린다 → 끝난 rc, 그 PC 를 버렸으면 None."""
+    def send(self, pc):
+        """한 PC 에 맞추고(`sync`·씨앗·스냅숏) submit 까지 → PC 의 실행 id, 그 PC 를 버렸으면 None."""
         name, target = pc["name"], pc["ssh"]
         env, missing = resolve_env(self.spec["env"], self.site("pcrun.env", {}), name)
         if missing:
@@ -970,6 +1277,8 @@ class _Run:
                "cond": {"power": bool(pc.get("only_on_power")), "net": pc.get("only_on_net") or ""},
                "label": self.o.label[:_LABEL_MAX],
                "deadline_s": DEADLINE_DEFAULT_S if left is None else min(int(left), DEADLINE_MAX_S)}
+        if self.line:                    # PC 를 통째로 쓴다 — PC 쪽 프로그램이 도는 것이 있으면 거절한다
+            req.update(line=True, slots=1)
         reply = self.ssh(target, ["submit", _b64(req)])
         if reply.kind != "ok":
             if reply.kind == "timeout":          # 받았는지 모른다 — 떠 있으면 내린다
@@ -987,6 +1296,16 @@ class _Run:
             if code in ("memory", "busy"):
                 self.refused[name] = (self.clock(), self.running_on(name))
             return None
+        return rid
+
+    def remote(self, pc):
+        """한 PC 에 보내고 끝까지 기다린다 → 끝난 rc, 그 PC 를 버렸으면 None."""
+        rid = self.send(pc)
+        return None if rid is None else self.follow(pc, rid)
+
+    def follow(self, pc, rid):
+        """PC 가 받은 실행을 원장에 적고 끝까지 기다린다 → 끝난 rc, 그 PC 를 버렸으면 None."""
+        name, target = pc["name"], pc["ssh"]
         self.ledger(pc=name, run_id=rid, state="running")
         self.attempt_start()
         self.say(f"PC-RUN {name} 에서 돈다 — {rid}")
@@ -1100,7 +1419,7 @@ class _Run:
                         self.skip.add(name)
                         self.note(f"{name} 안 받는다({taken}) — 다른 PC 로")
                         return None
-                    if self.merge_waits(name):
+                    if not self.line and self.merge_waits(name):      # 줄에서는 머지가 PC 의 차례를 기다린다 — 도는 것을 안 멈춘다
                         self.cancel(target, rid)
                         self.say(f"PC-RUN {name} 를 머지 게이트에 비켜 준다 — 처음부터 다시 돈다")
                         self.skip.add(name)

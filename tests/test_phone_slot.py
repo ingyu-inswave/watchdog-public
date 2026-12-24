@@ -32,6 +32,7 @@ def _slot_back():
     ui.set_phone_slot(None)
     ui.set_nav_retap(None)
     ui.set_nav_find(None)
+    ui.set_fab(None, None, None)
 
 
 @pytest.fixture
@@ -212,7 +213,7 @@ def test_nav_find_setting_spec():
     assert (s.group, s.scope, s.default, s.label) == ("ui", "person", "all", "하단 검색 칸을 누르면")
     assert tuple(s.options) == (("screen", "화면 필터 먼저"), ("all", "바로 통합 검색"))
     ui_keys = defaults.keys("ui")
-    assert ui_keys.index("nav.find") + 1 == ui_keys.index("nav.retap")
+    assert ui_keys.index("nav.find") + 4 == ui_keys.index("nav.retap")     # 사이 셋은 ＋ 단추 설정(이슈 #20679)
     assert "nav.find" in people.PERSON_KEYS
 
 
@@ -234,6 +235,51 @@ def test_find_is_in_nav_fingerprint_and_menu_ver():
     assert ui.menu_ver() != v and 'data-find="all"' in ui._team_nav("/issues")
     src = pathlib.Path(console.__file__).read_text(encoding="utf-8")
     assert 'ui.set_nav_find(shell.get("find"))' in src
+
+
+# ── ＋ 단추의 부하 설정 셋(이슈 #20679) ──
+
+@pytest.mark.parametrize("key, kind, options, default, label", [
+    ("fab.load", "select", (("all", "단추와 읽는 동안의 눈금"), ("fab", "단추에만"), ("off", "보이지 않음")), "all", "＋ 단추의 부하 표시"),
+    ("fab.breath", "bool", (), "1", "＋ 단추가 넘을 때 움직임"),
+    ("fab.users", "select", (("1", "켬(넘었을 때)"), ("0", "끔")), "1", "＋ 판에 많이 쓰는 것")])
+def test_fab_setting_spec(key, kind, options, default, label):
+    s = defaults._BY_KEY[key]
+    assert (s.group, s.scope, s.kind, s.default, s.label, tuple(s.options)) == ("ui", "person", kind, default, label, options)
+    assert key in people.PERSON_KEYS
+
+
+def test_fab_settings_stand_right_after_nav_find():
+    ui_keys = defaults.keys("ui")
+    at = ui_keys.index("nav.find")
+    assert tuple(ui_keys[at + 1:at + 4]) == ("fab.load", "fab.breath", "fab.users")
+
+
+def test_fab_unknown_values_fall_back_to_factory():
+    factory = {"load": "all", "breath": "1", "users": "1"}
+    ui.set_fab("bogus", "bogus", None)
+    assert ui.fab_shell() == factory
+    ui.set_fab("off", False, "0")
+    assert ui.fab_shell() == {"load": "off", "breath": "0", "users": "0"}
+    ui.set_fab("fab", True, "1")
+    assert ui.fab_shell() == {"load": "fab", "breath": "1", "users": "1"}
+
+
+def test_warm_loads_fab_from_the_db(db):
+    phoneslot.warm()
+    assert ui.fab_shell() == {"load": "all", "breath": "1", "users": "1"}
+    for key, v in (("fab.load", "off"), ("fab.breath", "0"), ("fab.users", "0")):
+        tracker.setting_set(db, key, v)
+    phoneslot.warm()
+    assert ui.fab_shell() == {"load": "off", "breath": "0", "users": "0"}
+
+
+def test_fab_rides_the_prebuild_ctx():
+    ui.set_fab("fab", "0", "0")
+    ctx = console.target_ctx(("/issues", None))
+    assert ctx["shell"]["fab"] == {"load": "fab", "breath": "0", "users": "0"}
+    src = pathlib.Path(console.__file__).read_text(encoding="utf-8")
+    assert 'ui.set_fab(fab.get("load"), fab.get("breath"), fab.get("users"))' in src
 
 
 # ── 하단 칸의 보기 목록(이슈 #20564) ──

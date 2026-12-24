@@ -678,7 +678,7 @@ def handle_answer(did, form, files=()):
 
 
 def _approve_on_answer(conn, did, opt, by):
-    """답을 저장한 바로 뒤, 설계·머지 승인 카드면 승인을 적는다(이슈 #20611, `launchmode.approve_on_answer`). 답은 이미 저장됐다:
+    """답을 저장한 바로 뒤, 설계·머지·띄우기 승인 카드면 승인을 적는다(이슈 #20611, `launchmode.approve_on_answer`). 답은 이미 저장됐다:
     깨지면 stderr 한 줄로 삼킨다 — 승인이 안 적힌 것이라 머지 등록이 다시 묻는다."""
     try:
         import launchmode  # 지연 import — 결정 화면은 이 모듈 없이 선다
@@ -698,7 +698,8 @@ def _approve_lost(conn, did, opt, by, exc):
         if not tag or by != "user" or not tracker.by_hand_now():
             return
         why = (f"승인으로 적지 못했다({exc.__class__.__name__}) — 카드에서 다시 답한다" if opt == 1 else
-               f"먼저 받은 승인을 거두지 못했을 수 있다({exc.__class__.__name__}) — 머지 큐를 확인한다")
+               f"먼저 받은 승인을 거두지 못했을 수 있다({exc.__class__.__name__}) — "
+               + ("카드에서 다시 답한다" if tag == APPROVE_CARDS["launch"][0] else "머지 큐를 확인한다"))
         _answer_log(conn, d["issue_id"], f"{tag} 결정 {d['issue_id']}.{d['seq']} 의 답을 저장했지만 {why}")
     except Exception as e:  # noqa: BLE001
         print(f"[decisions] 승인 실패 기록도 못 남겼다 {did}: {e}", file=sys.stderr, flush=True)
@@ -1994,7 +1995,8 @@ def _reason_line(m, title=""):
     나머지를 골라야 「이 조합으로 답」이 나간다."""
     if tracker.is_approve_opts(m["opts"]):
         # 세션이 제안을 안 남긴 것이 아니라 사람만 답하는 카드다. 설계 승인은 만들기 전, 머지 승인은 합치기 전에 선다(`title` 머리표)
-        verb = "만들지" if title.startswith(APPROVE_CARDS["design"][0]) else "합치지"
+        verb = next((v for k, v in (("design", "만들지"), ("launch", "세션이 띄우지")) if title.startswith(APPROVE_CARDS[k][0])),
+                    "합치지")
         return f'<p class="why-out">사람이 답할 때까지 {verb} 않는다</p>'
     b = m["bundle"]
     k = sum(1 for x in _rec_picks(b) if x >= 0) if b else 0
@@ -3290,18 +3292,38 @@ APPROVE_CARDS = {
                ("승인한다 => 이 이슈에서 이어서 만들고 원래 코드에 합친다(머지)", _APPROVE_FIX)),
     "merge": ("[머지 승인]", "만든 것을 원래 코드에 합칠까",
               ("승인한다 => 세션이 합치고 이슈를 닫는다. push 와 배포는 저장소 설정을 따른다", _APPROVE_FIX)),
+    "launch": ("[띄우기 승인]", "세션이 이 이슈를 띄워도 될까",
+               ("승인한다 => 「띄울 것」에 적힌 이슈를 모두 세션이 번호마다 한 번 띄울 수 있다. 일부만이면 고칠 곳을 적는다",
+                tracker.APPROVE_FIX_LAUNCH.replace(" — ", " => ", 1))),
 }
 
 
 TARGET_HEAD = "합칠 것:"
+_LAUNCH_HEAD_RE = re.compile(r"띄울\s*것\s*(?:\d+\s*건)?\s*[:：]")
 
 
 def with_merge_target(text, label, branch):
     """머지 승인 카드 글의 배경 맨 앞(목적 칸 다음)에 「합칠 것: <저장소> 저장소의 <브랜치> 브랜치」 칸을 넣는다 — 접히거나 잘리는
     화면에서도 보이는 자리다."""
+    return _with_lines(text, [f"{TARGET_HEAD} {label} 저장소의 {branch} 브랜치"])
+
+
+def with_launch_targets(text, items):
+    """띄우기 승인 카드 글의 배경 맨 앞에 「띄울 것 <n>건: #<번호>, …」 한 칸과 번호마다 「#<번호> <제목>」 칸을 넣는다(이슈 #20693).
+    번호를 한 칸에 모으는 까닭: 답 판이 배경을 세 줄에서 접는다(`decision_panel.PRE_LINES`) — 안 보이는 번호까지 승인되면 안 된다. 제목은
+    남이 쓴 글이라 칸을 끊거나 보기로 읽힐 글자를 걷고, 그래도 카드가 다르게 읽히면 번호만 적는다."""
+    def line(n, title):
+        title = " ".join(re.sub(r"[—·/:：()\[\]=<>|]|[.](?=\s|$)", " ", title or "").split())
+        return f"#{n} {title[:60]}" if title else ""
+    head = f"띄울 것 {len(items)}건: " + ", ".join(f"#{n}" for n, _t in items)
+    out = _with_lines(text, [head, *filter(None, (line(n, t) for n, t in items))])
+    return out if same_choice(text, out) else _with_lines(text, [head])
+
+
+def _with_lines(text, lines):
     segs = text.split(" — ")
-    segs.insert(2 if len(segs) > 1 and GOAL_PREFIX_RE.match(segs[1]) else 1, f"{TARGET_HEAD} {label} 저장소의 {branch} 브랜치")
-    return " — ".join(segs)
+    at = 2 if len(segs) > 1 and GOAL_PREFIX_RE.match(segs[1]) else 1
+    return " — ".join([*segs[:at], *lines, *segs[at:]])
 
 
 def same_choice(a, b):
@@ -3314,6 +3336,8 @@ def _lint_approve(text, kind):
     """승인 카드의 정해진 자리 — 머리표, 보기 둘의 글, 제안도 기본값도 없음. 「합칠 것」 칸은 관제소가 적는다."""
     if TARGET_HEAD in text:
         return [f"승인 카드: 「{TARGET_HEAD}」 줄은 관제소가 --repo·--branch 로 적는다 — 그 글을 뺀다."]
+    if kind == "launch" and _LAUNCH_HEAD_RE.search(text):
+        return [f"승인 카드: 「띄울 것」 줄은 관제소가 --issues 로 적는다 — 그 글을 뺀다."]
     head, _title, opts = APPROVE_CARDS[kind]
     d = tracker.parse_decision(text)
     want = [" — ".join(o.split(f" {ASK_OPT_SEP} ", 1)) for o in opts]

@@ -1,0 +1,39 @@
+# `WATCHDOG_TEST_DOOR=1` 로 돌 때 DB 문을 끄고 도는 시험(이슈 #20676 판 2). 꼴: `<nodeid 나 파일> — <까닭>`
+# DB 파일이나 진짜 `sqlite3` 연결을 바로 다루는 시험만 적는다. 문의 결함은 여기 적지 말고 `dbdoor.py` 를 고친다.
+
+# 진짜 연결의 추적 함수(`set_trace_callback`)로 SQLite 가 돌린 문장을 센다. 문 너머로는 파이썬 함수를 건넬 수 없다.
+tests/test_autorepair.py::test_queries_do_not_grow_with_issues — 추적 함수로 문장 수를 센다
+tests/test_batch_page_2310.py::test_page_query_count_does_not_grow_past_the_jobs — 추적 함수로 문장 수를 센다
+tests/test_codeseen.py::test_record_skips_same_sha_and_trims_to_20_in_one_transaction — 추적 함수로 커밋 수를 센다
+tests/test_decision_minor_2403p3.py::test_timeline_measures_all_answer_images_in_one_query — 추적 함수로 문장 수를 센다
+tests/test_decision_minor_2403p3.py::test_gone_map_keeps_the_issue_boundary — 추적 함수로 문장 수를 센다
+tests/test_defaults_team.py::test_load_is_one_statement — 추적 함수로 문장 수를 센다
+tests/test_defaults_team.py::test_get_is_one_statement — 추적 함수로 문장 수를 센다
+tests/test_defaults_team.py::test_put_is_one_commit — 추적 함수로 커밋 수를 센다
+tests/test_factory_sweep.py::test_value_saved_during_sweep_is_not_lost — 추적 함수가 문장 하나의 앞에 남의 저장을 끼운다
+tests/test_flow_rel.py::test_kids_one_query — 추적 함수로 문장 수를 센다
+tests/test_launch_approve.py::test_open_modes_never_read_the_approval_tables — 추적 함수로 읽은 표를 본다
+tests/test_mine_view.py::test_attach_reads_once — 추적 함수로 문장 수를 센다
+tests/test_plainlist.py::test_failed_merge_reads_the_queue_once_for_the_whole_list — 추적 함수로 문장 수를 센다
+tests/test_projects.py::test_overview_is_one_statement_that_reads_logs_by_index — 추적 함수로 문장 수를 센다
+tests/test_reserve.py::test_future_reservation_costs_no_query — 추적 함수로 문장 수를 센다
+tests/test_resvact.py::test_the_mark_goes_on_before_the_reservation_comes_off — 추적 함수로 문장의 차례를 본다
+tests/test_resvact.py::test_undoing_a_merge_brings_the_reservation_back — 추적 함수로 문장과 커밋의 차례를 본다
+tests/test_resvact.py::test_undoing_a_merge_brings_the_dropped_tags_back — 추적 함수로 문장과 커밋의 차례를 본다
+tests/test_resvact.py::test_undoing_a_merge_brings_tags_and_reservation_in_one_commit — 추적 함수로 문장과 커밋의 차례를 본다
+tests/test_screensend.py::test_issue_count_does_not_drive_the_query_count — 추적 함수로 문장 수를 센다
+tests/test_screensend_recv.py::test_finding_them_costs_one_query_however_long_the_list — 추적 함수로 문장 수를 센다
+tests/test_shared_parts_from_today.py::test_batch_last_runs_is_one_query_regardless_of_job_count — 추적 함수로 문장 수를 센다
+tests/test_sink_banner.py::test_sink_health_reads_only_the_window_through_at_index — 추적 함수로 잡은 문장의 실행 계획을 본다
+tests/test_workspan.py::test_index_two_queries — 추적 함수로 문장 수를 센다
+
+# 연결을 통째로 베끼거나 `sqlite3` 모듈 자체를 바꿔 끼운다.
+tests/test_relay_http.py::test_relay_route_personal_same_effect — 진짜 연결의 `backup` 으로 DB 를 메모리에 떠 두었다가 되돌린다
+tests/test_notify_relay_links.py::test_outside_pair_opens_settings_once — 바꿔 끼운 `sqlite3.connect` 로 DB 를 연 횟수를 센다. 문을 지나면 그 함수를 안 부른다
+tests/test_prebuild_worker.py::test_db_writes_raise_in_worker — 콘솔 곁의 짓기 프로세스가 바꿔 끼운 `sqlite3.connect` 가 읽기 전용을 거는지 본다
+
+# DB 파일이 이 PC 에 있나를 잰다.
+tests/test_field_wrapup.py::test_gather_missing_db_and_issue_fail_with_reason — DB 파일이 없을 때의 말을 잰다. 문을 지나면 파일을 보지 않는 것이 맞다
+
+# 문 자체를 재는 시험.
+tests/test_dbdoor.py — 제 문을 따로 띄우고, 어느 때 파일로 열고 어느 때 문으로 여는지를 잰다. 바깥 문이 끼면 무엇을 쟀는지 섞인다

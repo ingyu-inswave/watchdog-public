@@ -140,7 +140,7 @@ def _transcript_rows(sid):
 
 def asked_text(conn, r, act, word):
     """답 기다림 행의 「물은 말」(결정 30) — 결정은 첫 열린 결정 제목(여럿이면 「외 N건」), 질문 카드는 열린
-    AskUserQuestion 의 첫 물음, 물음은 마지막 assistant 글의 첫 문장, 권한 요청은 명령 한 줄, 막힘은 세션이 남긴 상태
+    AskUserQuestion 의 첫 물음, 물음은 세션이 사람에게 바란 문장(`stuck`, 못 찾았으면 마지막 assistant 글의 첫 문장), 권한 요청은 명령 한 줄, 막힘은 세션이 남긴 상태
     한 줄. 못 읽으면 빈 글(줄째 없다)."""
     if act == "answer":
         iid = (r.get("action") or {}).get("dec_iid") or r.get("iid")
@@ -151,6 +151,8 @@ def asked_text(conn, r, act, word):
         return f"{decs[0]['title']}{more}"
     sess = r.get("session") or {}
     kind = r.get("kind") or ""
+    if kind in ("ask", "blocked") and sess.get("want"):
+        return sess["want"][:DETAIL_CUT * 2]
     if kind == "blocked":
         return (sess.get("detail") or "").strip()[:DETAIL_CUT * 2]
     if kind in ("held", "limit", "acct"):

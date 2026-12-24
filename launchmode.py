@@ -162,7 +162,7 @@ def _spent(conn, ok):
 # ── 승인을 묻고 적는다 ────────────────────────────────────────────────
 
 YES = 1                     # 「승인한다」 — 답의 보기 번호(1부터). 보기 글은 `decisions.APPROVE_CARDS`
-KIND_TAG = {"design": "[설계 승인]", "merge": "[머지 승인]"}
+KIND_TAG = {"design": "[설계 승인]", "merge": "[머지 승인]", "launch": "[띄우기 승인]"}
 
 
 def _current(conn, did):
@@ -176,12 +176,15 @@ def _current(conn, did):
     return r["new_id"] if r and r["new_id"] is not None else did
 
 
-def card_text(text, repo, branch):
-    """머지 승인 카드의 글에 「합칠 것」 줄을 넣는다(설계 승인이면 그대로). 승인이 적히는 저장소와 브랜치를 관제소가 적는 줄이라
-    세션이 쓴 배경과 어긋나면 사람이 알아본다."""
+def card_text(conn, text, kind, repo, branch):
+    """머지 승인 카드의 글에 「합칠 것」 줄을, 띄우기 승인 카드에 「띄울 것」 줄을 넣는다(설계 승인이면 그대로). 승인이 적히는 것을
+    관제소가 적는 줄이라 세션이 쓴 배경과 어긋나면 사람이 알아본다."""
     if not branch:
         return text
     import decisions  # 함수 안 — decisions 가 이 모듈을 함수 안에서 부른다
+    if kind == "launch":
+        rows = [(n, tracker.get(conn, n)) for n in launch_numbers(branch)]
+        return decisions.with_launch_targets(text, [(n, r["title"] if r else "") for n, r in rows])
     label = (config.merge_repo(repo) or {}).get("label") or repo
     return decisions.with_merge_target(text, label, branch)
 
@@ -190,7 +193,7 @@ def ask(conn, iid, text, *, kind, repo="", branch=""):
     """승인 카드 `text`(`decisions.compose_approve`)를 로그와 결정으로 남기고 무엇을 묻나를 `launch_ask` 에 적는다 → 결정 번호.
     글 검사와 저장소·브랜치 확인은 부르는 쪽(`issues.handle_approve_ask`) 몫이다. 보기는 둘뿐이라 「현 상태 유지」를 안 붙인다.
     커밋한다."""
-    text = card_text(text, repo, branch)
+    text = card_text(conn, text, kind, repo, branch)
     lid = tracker.add_log(conn, iid, text, src_mid=tracker.src_mid_now())
     d = tracker.parse_decision(text)
     did = tracker.add_decision(conn, iid, log_id=lid, title=d["title"], body=d["body"], options=d["options"],
@@ -224,6 +227,9 @@ def approve_on_answer(conn, did, opt, by):
                                                  "없다. issue-ask --approve 로 다시 청한다")
         return False
     tag, key = KIND_TAG[a["kind"]], (a["issue_id"], a["kind"], a["repo"], a["branch"])
+    if a["kind"] == "launch" and hand:
+        _answer_launch(conn, a, opt == YES, addr)
+        return opt == YES
     if opt != YES:
         if hand:
             where = " FROM launch_ok WHERE issue_id=? AND kind=? AND repo=? AND branch=?"
@@ -246,7 +252,11 @@ def reopened(conn, did, oks):
     내린다. 다 쓴 승인이거나 같은 것을 승인한 다른 결정이 남았으면 거둔 것이 없는 셈이라 두고 줄도 안 남긴다. 세션이 열었어도(`issue-answer
     --reopen`) 같다: 승인이 사라졌는데 요청만 남으면 승인 없이 합쳐진다. 커밋한다."""
     d = tracker.get_decision(conn, did)
+    if d and (ns := [ok["issue_id"] for ok in oks if ok["kind"] == "launch"]):
+        tracker.add_log(conn, d["issue_id"], f"{KIND_TAG['launch']} 결정 {d['issue_id']}.{d['seq']} 의 답을 다시 열어 {_named(ns)} 의 승인을 거뒀다")
     for ok in oks:
+        if ok["kind"] == "launch":            # 띄우면 행이 지워진다 — 남은 행은 아직 안 쓴 승인이고 머지 큐와 상관없다
+            continue
         iid, kind, repo, branch = key = (ok["issue_id"], ok["kind"], ok["repo"], ok["branch"])
         left = design_ok(conn, iid) if kind == "design" else ok if _spent(conn, ok) else _merge_ok(conn, iid, repo, branch)
         if left is None:
@@ -312,6 +322,8 @@ def move(conn, old, new, did_map):
     for r in conn.execute("SELECT did FROM launch_ask WHERE issue_id=?", (old,)).fetchall():
         if r["did"] in did_map:
             conn.execute("UPDATE OR REPLACE launch_ask SET did=?, issue_id=? WHERE did=?", (did_map[r["did"]], new, r["did"]))
+            # 띄우기 승인의 행은 띄울 이슈에 있어 아래 고리에 안 걸린다
+            conn.execute("UPDATE launch_ok SET did=? WHERE did=? AND kind='launch'", (did_map[r["did"]], r["did"]))
     for r in conn.execute("SELECT id, did FROM launch_ok WHERE issue_id=?", (old,)).fetchall():
         conn.execute("UPDATE launch_ok SET did=?, issue_id=? WHERE id=?", (did_map.get(r["did"], r["did"]), new, r["id"]))
     if own:
@@ -323,6 +335,67 @@ def carry(conn, did, to_did, kid):
     with conn:
         conn.execute("INSERT OR REPLACE INTO launch_ask(did, issue_id, kind, repo, branch, at)"
                      " SELECT ?, ?, kind, repo, branch, at FROM launch_ask WHERE did=?", (to_did, kid, did))
+
+
+# ── 「위임대기」 이슈의 띄우기 승인(이슈 #20693) ─────────────────────────
+
+LAUNCH_MAX = 10                       # 카드 하나에 적는 번호 수 — 폰의 답 판이 배경을 다섯 줄에서 자르니 번호가 두 줄 안에 드는 만큼
+
+
+def launch_numbers(text):
+    """`20666,#20667 20668` → `[20666, 20667, 20668]`(겹친 것은 하나). 번호 아닌 것이 섞였거나 비었으면 ValueError(열두 자리를 넘는 것도 — SQLite 정수에 안 든다)."""
+    parts = [p.lstrip("#") for p in (text or "").replace(",", " ").split()]
+    if not parts or not all(p.isascii() and p.isdigit() and len(p) <= 12 for p in parts):
+        raise ValueError(text)
+    return list(dict.fromkeys(int(p) for p in parts))
+
+
+def launch_ask_refusal(conn, numbers):
+    """띄우기 승인을 청할 수 없는 까닭, 청해도 되면 "". 막힌 이슈만 받는다 — 안 막힌 이슈의 승인은 쓰일 자리가 없어 사람이 헛답한다."""
+    import disposition  # 함수 안 — disposition 이 이 모듈을 부른다
+    if len(numbers) > LAUNCH_MAX:
+        return f"한 카드에 이슈 {LAUNCH_MAX}개까지다(받은 {len(numbers)}개) — 나눠 올린다"
+    rows = {n: tracker.get(conn, n) for n in numbers}
+    if gone := [n for n, r in rows.items() if r is None]:
+        return f"없는 이슈다: {_named(gone)}"
+    if shut := [n for n, r in rows.items() if r["state"] == "done"]:
+        return f"닫힌 이슈다: {_named(shut)}"
+    if free := [n for n, r in rows.items() if not disposition.is_held(r)]:
+        return f"{_named(free)} 은 {disposition.HOLD_TAG} 이슈가 아니라 이 승인이 필요 없다 — --issues 에서 빼고 issue-launch 로 띄운다"
+    return ""
+
+
+def _named(numbers):
+    return ", ".join(f"#{n}" for n in numbers)
+
+
+def _answer_launch(conn, a, yes, addr):
+    """띄우기 승인 카드에 사람이 답했다 — 카드에 적힌 번호의 묵은 승인을 걷고, 승인이면 번호마다 한 행을 새로 적는다(여러 카드가 같은
+    번호를 승인해도 한 번이다). 다른 답이 걷은 승인은 물은 이슈의 로그에 남긴다. 커밋한다."""
+    numbers = [_live(conn, n) for n in launch_numbers(a["branch"])]
+    with conn:
+        cut = [n for n in numbers if conn.execute("DELETE FROM launch_ok WHERE issue_id=? AND kind='launch'", (n,)).rowcount]
+        if yes:
+            conn.executemany("INSERT INTO launch_ok(issue_id, kind, repo, branch, did, tip, at) VALUES(?, 'launch', '', '', ?, '', ?)",
+                             [(n, a["did"], tracker._now()) for n in numbers])
+    if cut and not yes:
+        tracker.add_log(conn, a["issue_id"], f"{KIND_TAG['launch']} 결정 {addr} 의 답으로 먼저 받은 {_named(cut)} 의 승인을 거뒀다")
+
+
+def launch_ok(conn, iid):
+    """사람이 이 이슈를 세션이 띄워도 된다고 승인했고 아직 안 썼나."""
+    return conn.execute("SELECT 1 FROM launch_ok WHERE issue_id=? AND kind='launch'", (iid,)).fetchone() is not None
+
+
+def spend_launch(conn, iid, *, commit=True):
+    """이 이슈의 띄우기 승인을 쓴다(지운다) → 승인한 결정을 대는 글(「결정 7.2 로 」), 승인이 없었으면 None."""
+    r = conn.execute("SELECT did FROM launch_ok WHERE issue_id=? AND kind='launch' ORDER BY id DESC LIMIT 1", (iid,)).fetchone()
+    if r is None:
+        return None
+    conn.execute("DELETE FROM launch_ok WHERE issue_id=? AND kind='launch'", (iid,))
+    if commit:
+        conn.commit()
+    return _cite(conn, r["did"])
 
 
 # ── 머지 등록의 막이 ──────────────────────────────────────────────────

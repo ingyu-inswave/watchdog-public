@@ -2054,8 +2054,19 @@
   }
   function showModal(d){
     try { d.showModal(); } catch (e) { d.setAttribute('open', ''); }
+    if (window.wdBack) window.wdBack.modal(d);       /* 폰의 뒤로는 맨 위 창 하나만 닫는다(이슈 #20682) */
   }
   function closeDialog(){ if (dlg) { try { dlg.close(); } catch (e) { if (dlg.parentNode) dlg.parentNode.removeChild(dlg); dlg = null; } } }
+
+  /* 창을 닫은 뒤 한 층 뒤로 — 창의 칸이 걷힌 뒤에 간다. 창 밑에 길게 누르기 시트가 남긴 칸이 있으면 시트가 그것을 마저 걷은 뒤다 */
+  function backOne(){
+    function step(){
+      var st = history.state;
+      if (st && st.esqSheet) { window.addEventListener('popstate', function(){ setTimeout(step, 0); }, {once: true}); return; }
+      try { history.back(); } catch (e) {}
+    }
+    if (window.wdBack) window.wdBack.after(step); else step();
+  }
 
   /* 연결 지우기 확인 창(판단 36) */
   function askDelete(id){
@@ -2084,7 +2095,7 @@
         delete TX.conns[id]; delete TXS.open[id];
         paintBand();
         delete S.status[id];
-        if (S.cur === id) { S.cur = ''; if (S.depth) { try { history.back(); } catch (e) {} } }
+        if (S.cur === id) { S.cur = ''; if (S.depth) backOne(); }
         if (S.sel === id) S.sel = '';
         say('ok', c.name + ' — 지웠다');
         load();
@@ -2225,6 +2236,8 @@
     if (window.esqSheet) {
       /* 층을 옮기는 일(쿼리·데이터·열)은 시트 칸을 남겨 둔다('act') — 옮긴 뒤 뒤로 가면 시트 칸을 지나 앞 층으로 온다 */
       var moves = act === 'query' || act === 'tdata' || act === 'tcols' || act === 'tselect';
+      /* 창을 여는 일도 남겨 둔다 — 창의 칸(`wdBack`)을 바로 쌓으므로 시트가 제 칸을 되감으면 새 창이 닫힌다. 남은 칸은 창이 닫힌 뒤 시트가 걷는다 */
+      if ((act === 'edit' || act === 'del') && window.wdBack && window.esqFeel && window.esqFeel.phone()) moves = true;
       try { window.esqSheet.close(moves ? 'act' : undefined); } catch (x) {}
     }
     if (act === 'test') testConn(id);

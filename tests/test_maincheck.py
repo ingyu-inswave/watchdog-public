@@ -545,6 +545,36 @@ def test_red_where_the_good_commit_fails_too(world, cli):
     assert "머지 탓이 아니다" in body and cli.named("issue-log") == []
 
 
+def test_red_todo_says_how_often_the_test_came_up(world, cli):
+    """앞 수리 이슈에 한 번 오른 시험이 다시 지면 이번이 둘째라고 적는다."""
+    world.state.parent.mkdir(parents=True)
+    world.state.write_text(json.dumps({"seen": {"tests": {NAME_A: [1, mainfix._now()]}}}), encoding="utf-8")
+    world.repo.commit("[#9] 깬 것", t__a=f"{A}\nred\n")
+    assert world.check() == 1
+    _title, body = _issue(cli)
+    assert "최근 7일 안에 수리 이슈 2번째" in body.split("## 다시 도는 명령")[0]
+
+
+@pytest.mark.parametrize("age", [None, mainfix.SEEN_SEC + 60])
+def test_red_todo_first_time_says_nothing_about_count(world, cli, age):
+    """센 적이 없거나 7일이 지났으면 횟수를 적지 않는다."""
+    if age:
+        world.state.parent.mkdir(parents=True)
+        world.state.write_text(json.dumps({"seen": {"tests": {NAME_A: [1, mainfix._now() - age]}}}), encoding="utf-8")
+    world.repo.commit("[#9] 깬 것", t__a=f"{A}\nred\n")
+    assert world.check() == 1
+    _title, body = _issue(cli)
+    assert "번째" not in body.split("## 다시 도는 명령")[0]
+
+
+def test_ending_asks_about_the_short_check(world, cli):
+    world.repo.commit("[#9] 깬 것", t__a=f"{A}\nred\n")
+    assert world.check() == 1
+    _title, body = _issue(cli)
+    todo = body.split("## 할 일")[1]
+    assert "짧은 점검" in todo and "PRECHECK" in todo and "브라우저" in todo
+
+
 def test_first_run_red_does_not_blame(world, cli):
     world.repo.commit("[#9] 깬 것", t__a=f"{A}\nred\n")
     assert world.check() == 1

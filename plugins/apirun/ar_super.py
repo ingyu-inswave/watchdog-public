@@ -33,6 +33,7 @@ import traceback
 
 import ar_box
 import ar_conf
+import ar_ledger
 import ar_oc
 import ar_record
 import ar_relay
@@ -51,6 +52,7 @@ POST_SEC, POST_MIN_SEC = 10, 2   # 글 하나를 넣는 시한과, 이보다 적
 SAY_SEC = 0.5                   # 부탁의 시한 가운데 답을 돌려줄 몫
 CUT_SEC = 20                    # 끊은 턴이 멎기를 기다리는 시간
 BOX_STOP_SEC, FETCH_STOP_SEC = 6, 6     # 끝낼 때 상자와 마지막 브랜치 가져오기를 기다리는 시간. 합쳐 `stop` 의 시한(30초) 안이다
+BOOK_SEC = 2                    # 끝낼 때 금액 장부에 다시 적는 시한. 핵심의 DB 시한(15초)을 다 기다리면 `stop` 이 먼저 죽인다
 TROUBLE_N = 3                   # 모델 부름이 잇달아 이만큼 지면 기록에 까닭을 적는다
 KEEP_SEC = 3 * 86400            # 끝난 상자를 이만큼 둔다
 ASK_TOOLS = ("shell", "edit")   # 사람이 앞에 앉은 대화에서 묻는 도구. 파일을 쓰는 도구는 모두 `edit` 으로 묻는다
@@ -64,6 +66,21 @@ class BootError(Exception):
 
 def say(text):
     print(time.strftime("%m-%d %H:%M:%S"), text, file=sys.stderr, flush=True)
+
+
+def ledger():
+    """금액 장부(`ar_ledger`). 콘솔이 새 표를 아직 안 만들었을 수 있어 감독이 표를 싣는다(설계서 4절, 이슈 #20686).
+    못 실어도 세션은 뜬다 — 그 줄은 `Ledger` 가 쥐고 있다가 끝내 못 적으면 로그에 남는다."""
+    import plugin_registry
+    import tracker
+    why = ""
+    try:
+        plugin_registry.load_headless(("schema",), only={"apirun"})
+    except Exception as e:  # noqa: BLE001
+        why = f" — {e!r}"
+    if not any(plugin == "apirun" for plugin, _sql in tracker.PLUGIN_SCHEMA):
+        say(f"금액 장부의 표를 못 실었다{why}")
+    return ar_ledger.Ledger()
 
 
 def command(box, fd, word, wall):
@@ -103,7 +120,7 @@ class Supervisor:
         self.top = ""                           # 쉬는 동안 새로 본 마지막 메시지의 id
         self.stuck = dict(self.s.get("stuck") or {})    # 못 가져온다고 기록에 말한 {브랜치: 갈래}. 풀리면 빠진다
         self.fetching = threading.Lock()
-        self.child = self.relay = self.ctl = None
+        self.child = self.relay = self.ledger = self.ctl = None
 
     def save(self, **cells):
         with ar_state.edit(self.sid) as s:
@@ -122,8 +139,9 @@ class Supervisor:
             self.dir = ar_box.workdir(self.box, s["cwd"])
             ar_box.write_config(self.box, ar_box.opencode_config(self.box, s["model"], place))
             self.close_asks(list((s["asks"] or {}).values()))
+            self.ledger = ledger()
             self.relay = ar_relay.Relay(os.path.join(self.box.run, "relay.sock"), sid=self.sid, model_name=s["model"],
-                                        effort=s["effort"] or "", log_path=ar_state.path(self.sid, ".calls")).start()
+                                        effort=s["effort"] or "", ledger=self.ledger).start()
             self.start_box()
             self.recorder = ar_record.Recorder(ar_state.path(self.sid, ".jsonl"), sid=self.sid, cwd=self.dir, model_name=s["model"])
             self.wait_ready()
@@ -674,6 +692,14 @@ class Supervisor:
                 self.child.wait()
         if self.relay is not None:
             self.relay.close()
+        for r in (held := self.ledger.left() if self.ledger is not None else []):
+            # 다시 적기 앞이다 — 적다가 죽어도 줄은 여기 남는다. 숫자와 곳, 모델만 적는다
+            tokens = "/".join("-" if r[c] is None else str(r[c]) for c in ("tok_in", "tok_cached", "tok_out"))
+            say(f"금액 장부에 아직 못 적은 줄 — {r['at']} {r['place']}/{r['model']} HTTP {r['code']} {r['sec']}초 "
+                f"토큰(입력/캐시/출력) {tokens} 금액 {'모름' if r['usd'] is None else r['usd']}")
+        if held:
+            n = self.ledger.last(BOOK_SEC)
+            say(f"금액 장부에 못 적었다 — 위의 {len(held)}줄 가운데 {n}줄" if n else "위의 줄을 금액 장부에 적었다")
 
 
 class Late(Exception):

@@ -3,6 +3,7 @@
 지키는 것: 막힘마다 한 번이고 풀렸다 다시 막히면 또 한 번 · 누르면 그 잡 줄 · 등록부를 못 읽으면 그대로 · 조용시간에 막힌 것은 끝난 뒤 간다 ·
 권한 요청 알림과 `mainfix` 알림, 「세션 막힘」과 겹치지 않는다 · 풀리면 폰에서 내린다. 시각은 오늘 자정 기준 상대값이다(절대 날짜 금지)."""
 import datetime as dt
+import json
 
 import pytest
 
@@ -15,6 +16,7 @@ import retract
 import sessionlist
 import tick
 import tracker
+import transcript
 from helpers import capture_notes, fake_job, write_job_state
 
 NOON = dt.datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
@@ -222,6 +224,19 @@ def test_batch_session_that_asked_in_text_is_told_once(conn, sent, live):
     assert len(sent) == 2 and sent[1]["lane"] == "alert" and "권한 요청" in sent[1]["body"]
 
 
+@pytest.mark.parametrize("say,lane,words", [("끝냈다. 이대로 지울까요?", "ask", "이대로 지울까요?"), ("정리를 끝냈다.", "result", "묻지 않고 멈췄다")])
+def test_batch_session_note_says_what_it_asked(conn, sent, live, tmp_path, monkeypatch, say, lane, words):
+    """물은 문장을 싣고, 묻지 않았으면 소리 없는 갈래다(이슈 #20698) — 이슈에 안 묶여 다른 그물이 없으니 빼지는 않는다."""
+    f = tmp_path / "t.jsonl"
+    f.write_text(json.dumps({"type": "assistant", "timestamp": "2026-12-09T00:18:30.000Z", "message": {"content": [{"type": "text", "text": say}]}}) + "\n")
+    monkeypatch.setattr(transcript, "path_for", lambda _sid: str(f))
+    job(conn)
+    live.rows = [asked(NOON)]
+    run(conn, NOON)
+    note, = sent
+    assert note["lane"] == lane and words in note["body"]
+
+
 def test_repair_session_that_asked_in_text(conn, sent, live):
     """수리 잡의 세션은 이슈에 안 묶인다 — 이슈가 있어도 글 물음은 여기서 알린다. 결정으로 물었거나 머지를 기다리면 아니다."""
     job(conn)
@@ -383,7 +398,7 @@ def test_session_blocked_note_leaves_permission_waits_of_repairs(conn, live, tmp
 
     def agents():
         tick.check_agents(lambda: [{"id": BG, "state": "blocked"}], str(tmp_path / "s.json"), tick._notify_targets,
-                          emit_fn=lambda **kw: got.append(kw) or True, machine_fn=tick._machine_waits)
+                          emit_fn=lambda **kw: got.append(kw) or True, stop_fn=tick._stops)
     live.rows = [row(NOON, name="x")]
     agents()
     live.rows = None                            # 모르면 미룬다
@@ -401,7 +416,7 @@ def test_session_blocked_note_of_a_persons_issue_is_untouched(conn, live):
     assert tick._repair_perm_waits(conn, [BG]) == set()
 
 
-def test_machine_waits_survive_a_broken_repair_look(conn, monkeypatch, capsys):
+def test_stops_survive_a_broken_repair_look(conn, monkeypatch, capsys):
     bind(conn, issue(conn))
 
     def boom():

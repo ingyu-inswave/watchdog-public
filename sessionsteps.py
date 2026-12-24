@@ -321,8 +321,8 @@ def _wait(inp):
     return {"run_min": run_min, "me_min": me_min, "work_min": max(0, run_min - me_min), "segs": segs}
 
 
-def _cost(inp):
-    m = inp.mangru
+def _cost(m, now):
+    """mangru 행(`m`)의 금액과 토큰. 행이 없으면 None."""
     if not m:
         return None
     tok = ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens")
@@ -333,10 +333,11 @@ def _cost(inp):
     up = sl.utc_to_kst(m.get("updated_at")) if m.get("updated_at") else None
     return {"usd": main_usd + sub_usd, "main_usd": main_usd, "sub_usd": sub_usd,
             "sub_n": m.get("sub_count") or 0, "total": sum(both(k) for k in tok),
+            "sub_total": sum(m.get("sub_" + k) or 0 for k in tok),
             "cache_read": both("cache_read_tokens"),
             "new_input": both("input_tokens") + both("cache_creation_tokens"),
             "output": both("output_tokens"),
-            "age_min": _mins((inp.now - up).total_seconds()) if up else None,
+            "age_min": _mins((now - up).total_seconds()) if up else None,
             "basis": sl.cost_basis(m), "unpriced": sl._unpriced(m)}
 
 
@@ -422,7 +423,7 @@ def assemble(inp):
         notes.append("하위 에이전트 비용을 못 읽었다 — 본 세션 비용만 셌다")
     out = {"phases": [{"name": p, "state": _phase_state(phases[p], p, ev, inp.live), "steps": phases[p]} for p in PHASES],
            "decided_free": free, "unstaged": unstaged, "has_ledger": bool(inp.ledger and inp.ledger.tasks),
-           "wait": _wait(inp), "cost": _cost(inp), "notes": notes, "ended_at": _ended_at(inp),
+           "wait": _wait(inp), "cost": _cost(inp.mangru, inp.now), "notes": notes, "ended_at": _ended_at(inp),
            # 큰 단계마다 첫 근거 시각 — 작업 흐름 상세 패널의 큰 아홉 칸이 단계 이름 밑에 단다(이슈 #1082)
            "evidence": {k: _iso(v) for k, v in ev.items()}}
     _number_steps(out)
@@ -501,6 +502,10 @@ def _ledger_for(conn, rnd, issue, *, live, notes, merges=()):
 _ASK = object()                   # 「부른 쪽이 mangru 행을 안 줬다 — 직접 묻는다」(None 은 「물었는데 없다」)
 
 
+def _ask_mrow(rnd):
+    return sessionref.get().by_id([rnd.sid]).get(rnd.sid) if rnd.sid else None
+
+
 def load_inputs(conn, rnd, *, live, now, mrow=_ASK):
     notes = []
     path = transcript.path_for(rnd.sid) if rnd.sid else None
@@ -513,7 +518,7 @@ def load_inputs(conn, rnd, *, live, now, mrow=_ASK):
                   key=lambda c: (c["at"], c["id"]))       # tracker.commits_in_session 과 같은 at 비교·순서
     ledger = _ledger_for(conn, rnd, issue, live=live, notes=notes, merges=mrgs)
     if mrow is _ASK:
-        mrow = sessionref.get().by_id([rnd.sid]).get(rnd.sid) if rnd.sid else None
+        mrow = _ask_mrow(rnd)
     return Inputs(rnd, live, now, scan, decs, reps, mrgs, cmts, ledger, notes,
                   mrow, mrow is not None or not rnd.sid)
 
@@ -539,14 +544,20 @@ def steps_for(conn, rnd, *, live, now=None, mrow=_ASK):
     세션 id 가 나중에 생기면 키가 바뀐다.
     mangru 가 아직 색인하지 않은 끝난 회차(`mangru_ok` 거짓)도 저장하지 않는다 — 지문에 mangru 가 없어
     비용·끝난 시각이 「없음」으로 영영 얼어붙는다. mrow: 목록이 한 번에 물어 둔 mangru 행(없었으면 None) — 안 주면
-    회차마다 묻는데, 하위 에이전트 합을 세느라 물음 하나가 약 16ms 다."""
+    회차마다 묻는데, 하위 에이전트 합을 세느라 물음 하나가 약 16ms 다.
+    금액(`cost`)은 캐시에서 꺼낼 때도 지금 행으로 다시 셈한다 — 비용은 회차가 끝난 뒤에도 고쳐지는데(다시 셈, 새 단가) 지문에는
+    없어서, 끝난 순간의 0달러가 영영 남았다(이슈 #20700). 행이 없으면 캐시의 금액을 둔다."""
     now = now or dt.datetime.now()
     # 키 머리 `ss3-` — 막대(`summary_of`)가 바뀌면 영구 캐시된 끝난 회차가 옛 막대를 계속 낸다. 조립 결과의
     # 모양이나 근거 규칙을 바꾸면 이 머리를 올린다(이슈 #1031 `ss-` → `ss2-`, #1082 리포트 근거 `ss2-` → `ss3-`).
     key = "ss3-" + hashlib.sha1(f"{rnd.sid or rnd.bg}|{live}|{_fingerprint(conn, rnd)}".encode()).hexdigest()[:24]
     hit = cache.load(key, ttl=LIVE_TTL_S if live else float("inf"))
     if hit is not None and (live or not hit[0].get("notes") or hit[1] < NOTED_TTL_S):
-        return hit[0]
+        if live:
+            return hit[0]
+        if mrow is _ASK:
+            mrow = _ask_mrow(rnd)
+        return {**hit[0], "cost": _cost(mrow, now)} if mrow else hit[0]
     inp = load_inputs(conn, rnd, live=live, now=now, mrow=mrow)
     out = assemble(inp)
     if not inp.notes and (live or inp.mangru_ok):
@@ -669,8 +680,8 @@ def _total_line(total, c):
     """펼친 요약의 전 회차 합 줄(이슈 #20209) — 회차가 하나면 없다."""
     if total is None or total.rounds <= 1:
         return ""
-    here = f"{sl.money(c['usd'])}({sl.tok_text(c['total'])})" if c else sl.COST_PENDING
-    whole = sl.money(total.usd) + ("" if total.tokens is None else f"({sl.tok_text(total.tokens)})")
+    here = f"{sl.money(c['usd'], c.get('unpriced'))}({sl.tok_text(c['total'])})" if c else sl.COST_PENDING
+    whole = sl.money(total.usd, bool(total.unpriced)) + ("" if total.tokens is None else f"({sl.tok_text(total.tokens)})")
     out = f"이번 회차 {here} · {total.rounds}회차 합 {whole}"
     if total.run is not None:          # 이슈 줄 시간과 같은 합(이슈 #20485 5-1) — 머리의 시간은 이번 회차 것이라 합은 여기에 둔다
         out += f" · 돈 시간 합 {sl.dur_text(total.run)}"
@@ -689,6 +700,11 @@ def _unpriced_line(c):
     return '<p class="sl-dim">단가를 못 찾은 모델이 들어 이 금액은 실제보다 적다</p>'
 
 
+def _part_money(c, usd, tokens):
+    """본 세션이나 하위 에이전트 한쪽의 금액. 단가를 못 찾은 몫이 어느 쪽인지 모르므로 토큰을 쓴 쪽은 둘 다 모자랄 수 있다고 적는다."""
+    return sl.money(usd, bool(c.get("unpriced") and tokens))
+
+
 def _summary(steps, rnd, cost_text, total=None):
     w = steps.get("wait") or {}
     segs = "".join(f'<i class="{"m" if k == "m" else "w"}" style="flex:{max(0.0, float(f)):.4f}"></i>'
@@ -698,16 +714,18 @@ def _summary(steps, rnd, cost_text, total=None):
     if c:
         def tok(n):
             return sl.tok_text(n or 0)
-        age = f" · {c['age_min']}분 전 기준" if c.get("age_min") is not None else ""
+        sub_tok = c.get("sub_total") or 0
+        age = f" · {sl.dur_text(c['age_min'])} 전 기준" if c.get("age_min") is not None else ""
         money = (f'<p class="sl-one">총 토큰 {tok(c["total"])} · 캐시 읽기 {tok(c["cache_read"])}'
                  f' · 새 입력 {tok(c["new_input"])} · 출력 {tok(c["output"])}</p>'
-                 f'<p class="sl-one">본 세션 {sl.money(c["main_usd"])} · 하위 에이전트 {int(c["sub_n"])}개'
-                 f' {sl.money(c["sub_usd"])}</p>{_total_line(total, c)}'
+                 f'<p class="sl-one">본 세션 {_part_money(c, c["main_usd"], c["total"] - sub_tok)}'
+                 f' · 하위 에이전트 {int(c["sub_n"])}개'
+                 f' {_part_money(c, c["sub_usd"], sub_tok)}</p>{_total_line(total, c)}'
                  f'{_unpriced_line(c)}<p class="sl-dim">{ui.esc(c.get("basis") or sl.COST_BASIS)}{age}</p>')
     else:
         money = f'<p class="sl-dim">{ui.esc(sl.COST_PENDING_TITLE)}</p>{_total_line(total, c)}'
     run = sl.run_text(w.get("run_min") or 0, False)
-    cost_text = cost_text or sl.money(c["usd"] if c else None)
+    cost_text = cost_text or (sl.money(c["usd"], c.get("unpriced")) if c else sl.COST_PENDING)
     cost = (f'<span title="{ui.esc(sl.COST_PENDING_TITLE)}">{ui.esc(cost_text)}</span>'
             if cost_text == sl.COST_PENDING else ui.esc(cost_text))
     return (f'<details class="sl-sum"><summary>시작 {ui.esc(_hm(rnd.start))} · {ui.esc(run)}'

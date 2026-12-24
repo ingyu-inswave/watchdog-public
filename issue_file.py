@@ -32,6 +32,7 @@ import shutil
 import sqlite3
 
 import tracker
+import voicefile
 import wdhome
 
 FILES_DIR = os.environ.get("WATCHDOG_FILES_DIR",
@@ -170,7 +171,8 @@ def delete(conn, iid, fid):
 
 
 def delete_all_files(iid):
-    """이슈 삭제에 딸려 오는 정리 — issue_report.delete_all_files 와 같은 계약."""
+    """이슈 삭제에 딸려 오는 정리 — issue_report.delete_all_files 와 같은 계약. 음성 메시지 소리(`voicefile`)도 함께 지운다."""
+    voicefile.remove_issue(iid)
     try:
         shutil.rmtree(_dir(iid))
     except (OSError, ValueError):

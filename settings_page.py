@@ -425,11 +425,23 @@ def _mode_why_id(key):
     return f"set-{defaults.form_name(key)}-why"
 
 
+VOICE_NO_ENGINE = "이 관제소에는 받아쓰기 엔진이 없어 음성 메시지를 받지 않는다. 회의록 플러그인과 받아쓰기 도구가 있어야 한다"
+
+
 def _mode_note(key, cur):
     """「방향」 칸 밑의 두 줄 설명(이슈 #20611) — 다른 칸이면 빈 글."""
     if key != "launch.mode":
         return ""
     return ui.mode_why(defaults.SESSION_MODE_HELP, cur, defaults.form_name(key), _mode_why_id(key))
+
+
+def _voice_note(key):
+    """「음성」 칸 밑 한 줄(이슈 #20346 설계 3.1) — 받아쓰기 엔진이 없는 관제소면 그렇게 말한다. 다른 칸·엔진이 있으면 빈 글."""
+    import voicefile                                        # 함수 안 — `_pc_card` 와 같다
+    if key != voicefile.KEEP_KEY:
+        return ""
+    import chatstt
+    return "" if chatstt.ready() else f'<div class="meta">{VOICE_NO_ENGINE}</div>'
 
 
 def _mark_state(conn):
@@ -862,7 +874,7 @@ def _fielder(st, only=None, undo=None, followed=False):
             return _field(s, st["vals"][k], live=True, tm=tm, fc=fc, **kw)
         if not set(kw) - {"off", "options"}:
             src = k.removeprefix("search.find.") if s.group == "search" else ""
-            kw = dict(kw, count=st["counts"].get(src), extra=_pace_note(k, st["cur"]) + _mode_note(k, st["vals"][k]) + (st["copy"] if k == "copy.pc" else ""))
+            kw = dict(kw, count=st["counts"].get(src), extra=_pace_note(k, st["cur"]) + _mode_note(k, st["vals"][k]) + _voice_note(k) + (st["copy"] if k == "copy.pc" else ""))
         return _field(s, st["vals"][k], num, tm=tm, fc=fc, **kw)
     return fld
 

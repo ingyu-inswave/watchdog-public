@@ -1,7 +1,7 @@
 """기계가 깨울 세션인가(이슈 #20142) — 세션이 막혔다고 말하며 쉬어도 이슈가 머지나 push 를 기다리면 사람이 할 일은 없다.
 
 세션 목록(`sessionlist.collect` — 흐름·메뉴 숫자·상태 표시줄이 이 행을 읽는다)과 대화 면(`sessionchat.session_view`)이 이 판정 하나를
-쓰고, 폰 알림은 세션 목록의 판정을 빌린다(`tick._machine_waits`). 저절로 안 깨는 기다림은 사람 몫이라 None 이다.
+쓰고, 폰 알림은 세션 목록의 판정을 빌린다(`tick._stops`). 저절로 안 깨는 기다림은 사람 몫이라 None 이다.
 
 판 밖 발사 자리(`wait:slot`)는 없다 — 자리가 나면 세션이 없는 이슈만 띄운다(`batch.slot_waiters`). 산 세션은 깨우지 않는다."""
 import datetime as dt
@@ -12,16 +12,17 @@ import tracker
 
 
 class Wait(NamedTuple):
-    kind: str        # merge · push — 세션 목록의 판정 종류이자 대화 면 지금 줄의 종류
-    ids: tuple       # 머지를 기다리는 이슈 번호들, 자기 머지와 push 는 ()
+    kind: str        # merge · push · peer — 세션 목록의 판정 종류이자 대화 면 지금 줄의 종류
+    ids: tuple       # 머지를 기다리는 이슈 번호들, 자기 머지와 push 는 (). peer 는 기다리는 세션의 이슈 번호(모르면 ())
 
 
-WORD = {"merge": "머지 기다림", "push": "push 기다림"}
+# `peer` 는 다른 세션의 답이다(이슈 #20698). `of` 가 아니라 대화 기록을 읽는 `stuck.peer_wait` 가 낸다
+WORD = {"merge": "머지 기다림", "push": "push 기다림", "peer": "세션 기다림"}
 TAGS = {"wait:merge", "wait:push"}
 
 
 def refs(w):
-    return ", ".join(f"#{i}" for i in w.ids)
+    return ", ".join(f"#{i}" for i in w.ids) or ("다른" if w.kind == "peer" else "")
 
 
 def text(w):

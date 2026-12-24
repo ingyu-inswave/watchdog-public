@@ -179,7 +179,7 @@ def _db_path():
 def _read_switch():
     """`(켜짐, 주인 아이디)` — 읽기 전용 sqlite 한 번. DB 가 없거나 못 열면 `(False, "")`(닫힌 쪽)."""
     try:
-        c = sqlite3.connect("file:" + urllib.parse.quote(_db_path()) + "?mode=ro", uri=True, timeout=2)
+        c = tracker.connect_ro(_db_path(), busy=2)
         try:
             rows = dict(c.execute("SELECT key, value FROM setting WHERE key IN (?, ?)", (K_ENABLED, K_OWNER)).fetchall())
         finally:
@@ -195,7 +195,7 @@ def lan_url(conn=None):
         if conn is not None:
             row = conn.execute("SELECT value FROM setting WHERE key=?", (K_LAN,)).fetchone()
         else:
-            c = sqlite3.connect("file:" + urllib.parse.quote(_db_path()) + "?mode=ro", uri=True, timeout=2)
+            c = tracker.connect_ro(_db_path(), busy=2)
             try:
                 row = c.execute("SELECT value FROM setting WHERE key=?", (K_LAN,)).fetchone()
             finally:

@@ -15,7 +15,6 @@ import argparse
 import decimal
 import importlib.util
 import os
-import sqlite3
 import sys
 import tempfile
 
@@ -28,6 +27,7 @@ import plugin_registry  # noqa: E402
 import sessionlist as sl  # noqa: E402
 import sessionref  # noqa: E402
 import sessionsteps as ss  # noqa: E402
+import tracker  # noqa: E402
 import wdhome  # noqa: E402
 
 # 개인 묶음(`config.PERSONAL_SRC`, 이슈 #2294 판 A)의 mangru — 빈 값이면 개인 묶음이 없는 체크아웃이다.
@@ -48,9 +48,7 @@ CASES = [
 
 
 def open_ro(path):
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
-    return conn
+    return tracker.connect_ro(path, busy=5)
 
 
 def _load_mangru():

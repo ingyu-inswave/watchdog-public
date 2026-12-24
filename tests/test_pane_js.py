@@ -95,6 +95,44 @@ tick(function(){
     assert got["sandbox"] == [[], []]           # 못 읽는 문서로 갔으면 던지지 않고 아무것도 안 한다(이슈 #20439)
 
 
+_FAKE_FOLD = r"""
+var on={}, native=[], st={n:0}, at='https://h/a', pushes=[], moves=[];
+function fire(k, e){ (on[k]||[]).forEach(function(f){ f(e); }); }
+/* 한 이동 — navigate 를 쏘고, 막지 않았으면 주소를 옮기고 currententrychange 를 쏜다(브라우저 차례) */
+function nav(ty, url, hash, set){
+  var no=false;
+  fire('navigate', {navigationType:ty, hashChange:hash, cancelable:true, destination:{url:url, sameDocument:true}, preventDefault:function(){ no=true; }});
+  if(no)return;
+  native.push(ty); at=url; if(set)set();
+  fire('currententrychange', {navigationType:ty});
+}
+var H={get state(){ return st; },
+  pushState:function(s, _, u){ nav('push', u||at, false, function(){ st=s; }); },
+  replaceState:function(s, _, u){ nav('replace', u||at, false, function(){ st=s; }); }};
+var L={get href(){ return at; }, replace:function(u){ nav('replace', u, true, function(){ st=null; }); }};
+var w={history:H, location:L, scrollX:0, scrollY:40, navigation:{addEventListener:function(k, f){ (on[k]=on[k]||[]).push(f); }}};
+function hook(fold){ WP.hookPush(w, function(p){ pushes.push(p); }, function(ty){ moves.push(ty); }, null, fold); }
+"""
+
+
+def test_hook_push_fold_keeps_frame_history_flat():
+    """fold(데스크톱 「탭으로」) — pushState 와 조각 이동은 칸 창에 바꿔 적기로 남고, 부르는 쪽은 push 로 듣는다(떠난 자리 하나씩). 진짜 replaceState 는
+    replace 그대로다. fold 가 없으면(폰 셸·칸 하나 꼴) 브라우저의 push 그대로다(이슈 #20682)."""
+    body = """hook(%s);
+H.pushState({ov:1}, '');
+H.pushState({ov:2}, '', 'https://h/a?x=1');
+nav('push', 'https://h/a?x=1#q', true, function(){ st=null; });
+H.replaceState({r:1}, '');
+out({native:native, moves:moves, at:at, left:pushes.map(function(p){ return [p.href, p.state, p.y]; })});"""
+    left = [["https://h/a", {"n": 0}, 40], ["https://h/a", {"ov": 1}, 40], ["https://h/a?x=1", {"ov": 2}, 40]]
+    got = _run(_FAKE_FOLD + body % "true")
+    assert got["native"] == ["replace"] * 4
+    assert got["moves"] == ["push", "push", "push", "replace"] and got["at"] == "https://h/a?x=1#q"
+    assert got["left"] == left
+    plain = _run(_FAKE_FOLD + body % "false")
+    assert plain["native"] == plain["moves"] == ["push", "push", "push", "replace"] and plain["left"] == got["left"]
+
+
 def test_hook_push_reports_same_document_push_and_moves():
     """같은 문서 push 는 떠나는 자리(주소·상태·스크롤)를 navigate 때 적어 currententrychange 때 onPush 로 — 주소가 바뀌었는지(moved)는 norm 으로
     견준다. currententrychange 는 무엇이든 onMove(navigationType)."""

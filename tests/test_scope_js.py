@@ -471,7 +471,8 @@ def test_desk_idle_pane_url_uses_the_same_helper():
 
 def test_desk_pane_back_stack_follows_the_pick():
     """이슈 #20333 — 사외 길에서 고르면 데스크톱 셸이 칸마다 「뒤로」 더미도 간다(web/desk.js `relayTab`). 앞 문서 주소(back)와 같은 문서
-    자리(past, 절대 주소)는 산 칸·쉬는 칸 모두, 지금·깰 주소(url·rest.url)는 창이 없는 칸만 간다 — 산 칸 주소는 그 칸 문서가 따라가며 간다."""
+    자리(past, 절대 주소)는 산 칸·쉬는 칸 모두, 지금·깰 주소(url·rest.url)는 창이 없는 칸만 간다 — 산 칸 주소는 그 칸 문서가 따라가며 간다.
+    창 기록 줄(`V`)과 칸 안 되돌리기 줄(`inner.list`)의 그 칸 주소도 간다(이슈 #20682) — 다른 칸의 것은 그대로다."""
     import re as _re
     src = str(ui.DESK_JS)
     m1 = _re.search(r"  function relayUrl\(u, word\)\{\n.*?\n  \}\n", src, _re.S)
@@ -479,17 +480,21 @@ def test_desk_pane_back_stack_follows_the_pick():
     assert m1 and m2, "web/desk.js 의 relayUrl·relayTab 꼴이 바뀌었다"
     got = _run("var DESK = " + json.dumps(m1.group(0) + m2.group(0)) + r""";
     var r = run({href: 'https://h/o/x/issues', base: '/o/x'});
-    var relayTab = new Function('window', 'location', 'URL', DESK + '; return relayTab;')({wdScope: r.S, WD_BASE: '/o/x'}, {origin: 'https://h'}, URL);
-    function tab(){ return {url: '/decisions?view=all&repo=edge', rest: {url: '/decisions?view=all&repo=edge'},
+    var V = [{id: 1, u: '/issues?repo=edge'}, {id: 3, u: '/issues?repo=edge'}];
+    var relayTab = new Function('window', 'location', 'URL', 'V', DESK + '; return relayTab;')({wdScope: r.S, WD_BASE: '/o/x'}, {origin: 'https://h'}, URL, V);
+    function tab(id){ return {id: id, inner: {list: [{url: '/issues?repo=edge'}, null]}, url: '/decisions?view=all&repo=edge', rest: {url: '/decisions?view=all&repo=edge'},
       back: ['/issues?repo=edge&wdslot=1', '/code?repo=watchdog'], past: [{href: 'https://h/o/x/decisions?repo=edge#d3', state: 1}]}; }
-    var live = tab(), idle = tab();
+    var live = tab(1), idle = tab(2);
     relayTab(live, 'watchdog', true); relayTab(idle, 'watchdog', false);
-    console.log(JSON.stringify([live, idle]));
+    console.log(JSON.stringify([live, idle, V]));
     """)
     back = ["/issues?repo=watchdog&wdslot=1", "/code?repo=watchdog&wdscope=watchdog"]
     past = [{"href": "https://h/o/x/decisions?repo=watchdog#d3", "state": 1}]
-    assert got[0] == {"url": "/decisions?view=all&repo=edge", "rest": {"url": "/decisions?view=all&repo=edge"}, "back": back, "past": past}
-    assert got[1] == {"url": "/decisions?view=all&repo=watchdog", "rest": {"url": "/decisions?view=all&repo=watchdog"}, "back": back, "past": past}
+    inner = {"list": [{"url": "/issues?repo=watchdog"}, None]}
+    assert got[0] == {"id": 1, "inner": inner, "url": "/decisions?view=all&repo=edge", "rest": {"url": "/decisions?view=all&repo=edge"}, "back": back, "past": past}
+    assert got[1] == {"id": 2, "inner": inner, "url": "/decisions?view=all&repo=watchdog", "rest": {"url": "/decisions?view=all&repo=watchdog"}, "back": back, "past": past}
+    assert got[2] == [{"id": 1, "u": "/issues?repo=watchdog"}, {"id": 3, "u": "/issues?repo=edge"}]
+
 
 # ── 판 6 작업 3 고침 — 「안 정함 n」·빈 상태 링크도 칸에 퍼진다(리뷰 I-2), 플러그인 경로 SKIP(고침 2 걱정 1) ─────────────
 

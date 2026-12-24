@@ -88,8 +88,8 @@ def test_why_covers_exactly_the_asked_keys():
     sets = [keys for _name, _text, keys in fb.WHY]
     union = frozenset().union(*sets)
     assert union == set(teamset_notes.ASK)
-    assert sum(len(s) for s in sets) == len(union) == 46
-    assert [len(s) for s in sets] == [9, 3, 3, 17, 4, 6, 4]
+    assert sum(len(s) for s in sets) == len(union) == 47
+    assert [len(s) for s in sets] == [9, 3, 3, 17, 5, 6, 4]
 
 
 def test_why_texts():
@@ -110,7 +110,7 @@ def test_why_texts():
 # ---- 2. 못 담는 칸 ----
 
 def test_plain_cells_are_open():
-    assert len(teamset_notes.PLAIN) == 121
+    assert len(teamset_notes.PLAIN) == 130
     for key in teamset_notes.PLAIN:
         assert fb.locked_why("spec", key) == "", key
 

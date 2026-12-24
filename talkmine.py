@@ -13,7 +13,7 @@ import timeline
 import tracker
 
 MINE = "내 글"
-_LIVE = "state NOT IN ('withdrawn','kept','sched')"
+_LIVE = "(state NOT IN ('withdrawn','kept','sched','stt') AND NOT (state='failed' AND voice_dur>0 AND text=''))"
 
 
 DEC_WHO = "결정 {iid}.{seq} 답"     # 결정 카드에 쓴 글의 이름표(이슈 #20260) — 흐름 말풍선 머리(`talkview.DEC_MINE_WHO`)와 같다

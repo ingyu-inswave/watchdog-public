@@ -72,7 +72,7 @@ def test_claude_home_gate_parses_relayed_and_own_lane_lines():
 
 def test_default_plans_follow_decision_6():
     assert gs.DEFAULT_STAGES["claude"] == ("준비", "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal",
-                                          "plugin-hooks", "diff-report", "off-plugins", "올리기")
+                                          "plugin-hooks", "diff-report", "off-plugins", "door", "올리기")
     assert gs.DEFAULT_LANES["claude"] == ("pubgate", "개인점검", "spk")
     assert gs.DEFAULT_STAGES["claude-quick"] == ("준비", "짧은점검", "올리기")
     assert gs.DEFAULT_LANES["claude-quick"] == ("pubgate", "개인점검", "spk")

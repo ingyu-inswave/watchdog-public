@@ -32,7 +32,7 @@ async function open(ctx, path = '/settings') {
   const page = await (await b.newContext(ctx)).newPage();
   page.errs = []; page.navs = 0;
   page.on('pageerror', (e) => page.errs.push(e.message));
-  page.on('framenavigated', (f) => { if (f === page.mainFrame()) page.navs++; });
+  page.on('domcontentloaded', () => page.navs++);      // 새로 열림만 센다 — 시트가 쌓고 걷는 기록 칸(이슈 #20682)은 framenavigated 에 잡힌다
   await page.goto(BASE + path);
   return page;
 }

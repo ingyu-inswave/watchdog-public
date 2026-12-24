@@ -72,6 +72,14 @@ Fail-open(예외): 어떤 예외에서도 세션을 막지 않는다. 위의 fai
 **목록이 비는 것은 여기 없다.** `CLAUDE_WT_REPOS=` 로 목록을 비우면 no-op 이 되는
 게 아니라 전면 발화로 접힌다(아래 상수 주석 · `guarded_worktree_of`). 무음으로
 꺼지는 문은 4번 하나뿐이어야 한다.
+
+## 전체 시험 막이도 여기서 부른다
+
+이 훅 스크립트가 지우기 검사에 앞서 전체 시험 막이(`lib/fullgate.py`, 이슈 #20708)를 부른다. 까닭 — 훅 등록(`hooks.json`)은
+세션이 시작할 때 읽히고 스크립트는 부를 때마다 새로 읽혀서, 이미 걸린 이 자리에 두어야 배포 뒤 지금 도는 세션에도
+닿는다. `hooks.json` 은 고치지 않는다. 막이가 막거나 안내를 내면 그것으로 끝난다. **워크트리 지우기가 든 명령에는 막이를
+부르지 않는다** — 관제소가 답하지 않으면 막이의 시한(`fullgate.REQ_TIMEOUT`)과 지우기를 재는 시간(`wtloss.BUDGET_SEC`)을
+더한 값이 훅 시한을 넘어, 훅이 버려지고 검사 없이 지워진다. 하루 둘째 전체 시험을 한 번 놓치는 편이 싸다.
 """
 
 import json
@@ -432,6 +440,15 @@ def main():
         return
     cmd = (data.get("tool_input") or {}).get("command") or ""
     if not cmd:
+        return
+    try:
+        import fullgate
+        # 지우기가 든 명령은 막이를 건너뛴다 — 두 시간 몫을 더하면 훅 시한을 넘는다(머리말).
+        out = None if GIT_WT_REMOVE.search(cmd) else fullgate.run(data)
+    except Exception:  # noqa: BLE001 — 전체 시험 막이가 깨져도 지우기 검사는 돈다
+        out = None
+    if out:
+        print(json.dumps(out, ensure_ascii=False))
         return
     # 명시적 탈출구 — 판단은 사람이 한다. 이게 없으면 deny 는 사람을 막다가
     # 결국 훅을 통째로 꺼 버리게 만든다.

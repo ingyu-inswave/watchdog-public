@@ -18,8 +18,10 @@ import cache
 import claude_run
 import driver
 import machinewait
+import outpulse
 import pan_ledger
 import sessguard
+import stuck
 import tailfacts
 import tracker
 import transcript
@@ -222,7 +224,7 @@ class Signals(NamedTuple):
     turn: str = ""           # 예약·지난 예약·닫을 차례 낱말(`next_turn`, 이슈 #20018), 아니면 ""
     sub_min: object = None   # 하위 작업을 기다리는 세션의 마지막 신호 뒤 분(`_sub_min`), 안 쟀거나 모르면 None
     rest: bool = False       # 이슈 없는 산 세션이 일을 마치고 쉰다(잡 `done`, 등록부 `idle`, 이슈 #20052. 다른 구동기는 `idle` 만)
-    machine: object = None   # 막혀 쉬는 산 세션의 이슈가 기다리는 기계 일(`machinewait.Wait`, 이슈 #20142), 사람 몫이면 None
+    machine: object = None   # 막혀 쉬는 산 세션이 기다리는 기계 일이나 다른 세션(`machinewait.Wait`, 이슈 #20142·#20698), 사람 몫이면 None
     stop: bool = False       # 화면에서 끌 수 있다 — 이슈 없는 산 백그라운드 세션(대화형은 사람이 터미널에서 쓰는 것이라 아니다)
     closed: bool = False     # 회차의 이슈가 닫혔다(`done`, 이슈 #20158) — 사람이 지난 회차를 열어 살아 있어도 기다림·일함이 아니다
     limit_why: str = ""      # 마지막 assistant 줄이 한도 갈래면 까닭 — "limit"(계정 한도)·"login"(로그인 끊김), 아니면 ""(이슈 #20290)
@@ -230,6 +232,10 @@ class Signals(NamedTuple):
     limit_window: str = ""   # 한도 글의 창 — "session"(5시간)·"weekly"(주간), 모르면 ""(대화 지금 줄과 같은 판정이 되게, 이슈 #20290)
     idle: bool = False       # 다른 구동기의 산 세션이 턴을 마치고 쉰다(이슈 #20632) — Claude 세션은 잡 `state.json` 이 말하므로 늘 거짓이다
     limit_human: bool = False  # 사람 터미널 세션(등록부 `kind == "interactive"`)이다 — 관제소가 깨우지 않는다(매트릭스 13번)
+    want: object = None      # 막혀 쉬는 산 세션이 사람에게 바란 문장(`stuck.Read`, 이슈 #20698), ""=묻지 않았다, None=안 쟀거나 못 읽었다
+    ref: object = None       # 그 세션이 「결정 답 대기」로 가리킨 이슈 번호, 없으면 None
+    halt: bool = False       # 등록부가 쉰다 하고 백그라운드 명령·하위 작업도 줄에 선 글도 없다 — 턴을 닫고 아무것도 안 기다린다(이슈 #20699)
+    needs: str = ""          # 막혀 쉬는 세션의 잡 state.json `needs`(Claude 가 요약한 「다음에 필요한 것」) — 있다고 물은 것은 아니다
 
 
 class Verdict(NamedTuple):
@@ -253,12 +259,18 @@ def verdict(s):
     if s.live is None:
         return Verdict("unknown", "registry")
     if s.live:
-        if s.machine and (s.block == "ask" or s.block not in BLOCK_WAIT and s.tempo == "blocked"):
-            # 세션은 막혔다고 적고 쉬지만 머지·push 가 되면 관제소가 깨운다(이슈 #20142). 카드·권한·붙들림·한도는 사람이 먼저다
+        rests = s.block == "ask" or s.block not in BLOCK_WAIT and s.tempo == "blocked"
+        if s.machine and rests:
+            # 세션은 막혔다고 적고 쉬지만 머지·push 가 되면 관제소가 깨우고(이슈 #20142), 다른 세션이 답하면 이어 간다(이슈 #20698).
+            # 카드·권한·붙들림·한도는 사람이 먼저다
             return Verdict("work", s.machine.kind)
-        if s.block in BLOCK_WAIT:
+        if rests and s.want == "":
+            # 물음이 없다(이슈 #20698) — 하위 작업을 기다리면 아래 갈래로 가고, 아니면 묻지 않고 멈춘 「막힘」이다
+            if not s.sub_wait:
+                return Verdict("wait", "blocked")
+        elif s.block in BLOCK_WAIT:
             return Verdict("wait", s.block)
-        if s.tempo == "blocked":
+        elif s.tempo == "blocked":
             return Verdict("wait", "blocked")
         if s.rest:
             return Verdict("ended", "rest")
@@ -413,14 +425,19 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
     if live is False and latest and issue and issue.get("state") != "done" and not issue_live:
         relaunch, turn = next_turn(conn, issue, machine, now.date().isoformat())
         relaunch = relaunch and issue.get("state") in OPEN_STATES
-    waits = machinewait.of(conn, issue) if live and machine and (block == "ask" or tempo == "blocked") else None
+    rests = bool(live) and (block == "ask" or tempo == "blocked")
+    read = stuck.of_path(transcript.path_for(rnd.sid) if rnd.sid else None) if rests else stuck.NONE
+    waits = machinewait.of(conn, issue) if rests and machine and not stuck.asks(read) else None
+    if waits is None:
+        waits = stuck.peer_wait(read.peer, registry, now.timestamp())
     free = bool(live) and rnd.iid is None
     # 「마치고 쉰다」는 누구 세션이든 참이다 — 다른 벌 세션을 「일하는 중」으로 바꿔 읽지 않게 단추(`stop`)에서만 가른다
     ours = mine is None or mine(rnd.bg)
     idle = bool(live) and reg.get("status") == "idle" and driver.name_of(conn, rnd.sid or rnd.bg) != driver.CLAUDE
     # 다른 구동기의 행은 쉬어도 `state` 가 `working` 이고(`driver` 계약) 백그라운드 작업 칸이 없다 — `idle` 이 곧 턴을 마친 것이다
-    rest = free and (idle or (jst == "done" and reg["status"] == "idle" and not (job.get("inFlight") or {}).get("tasks")
-                              and not (job.get("inFlight") or {}).get("queued")))
+    flight = (job.get("inFlight") or {}) if isinstance(job, dict) else {}
+    halt = bool(live) and isinstance(job, dict) and reg.get("status") == "idle" and not flight.get("tasks") and not flight.get("queued")
+    rest = free and (idle or (jst == "done" and halt))
     limit = _limit_info(rnd.sid) if (block == "limit" or live is False) else ("", "", "", "")
     return Signals(live, open_dec, block, block_min, tempo, detail, relaunch, sub, quiet, machine,
                    ended, t_state, jst, job_at, utc_to_kst(t_at) if t_at else None,
@@ -428,7 +445,8 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
                    _sub_min(rnd.sid, quiet, now) if live and sub else None,
                    rest, waits, free and ours and reg.get("kind") == "bg",
                    closed=_closed(conn, rnd, issue), limit_why=limit[1], limit_at=limit[2], limit_window=limit[3], idle=idle,
-                   limit_human=bool(reg) and reg.get("kind") == "interactive")
+                   limit_human=bool(reg) and reg.get("kind") == "interactive", want=read.want, ref=read.issue, halt=halt,
+                   needs=str(job.get("needs") or "") if rests and isinstance(job, dict) else "")
 
 
 def _closed(conn, rnd, issue):
@@ -468,6 +486,7 @@ OLD_FOLD = "오래 끊긴 회차 {n} ▸"
 # 세션 제공자 행이 아직 없는 세션 — 집계기가 다음 동기화에서 읽기 전이다(0원도, 못 읽음도 아니다).
 COST_PENDING = "집계 전"
 COST_PENDING_TITLE = "비용 집계가 아직 이 세션을 읽지 않았다"
+UNPRICED = "단가 모름"              # 토큰은 셌는데 그 모델의 단가를 아무도 모른다 — 0달러가 아니다(이슈 #20700)
 # 비용 산정 기준(이슈 #20209) — 사람이 「이 숫자가 뭔가」를 화면에서 알게. 관제소 본체는 어느 집계기를 쓰는지 모른다
 # (사람 답 20209.4) — 누가 어떤 단가로 셌는지는 제공자가 행마다 `cost_basis` 한 문장으로 준다(이슈 #20211)
 COST_BASIS = "추정치. 세션 기록의 토큰 수에 API 공개 단가를 곱한 값이라 구독 청구액이 아니다."
@@ -479,8 +498,14 @@ def cost_basis(mrow):
     return f"{COST_BASIS} {extra}".strip()
 
 
-def money(x):
-    return COST_PENDING if x is None else f"${x:.1f}"
+def money(x, unpriced=False):
+    """금액 글. `unpriced`(단가를 못 찾은 몫이 들었다)면 0 이나 모자란 합을 값처럼 내지 않는다(이슈 #20700) — 아는 몫이 있으면
+    「이상」을 붙이고, 없으면(반올림해 `$0.0` 이 될 만큼이어도) 「단가 모름」이다. 말은 사용량 화면(`usage_page.money`)과 같다."""
+    if x is None:
+        return COST_PENDING
+    if unpriced:
+        return UNPRICED if x < .05 else f"${x:.1f} 이상"
+    return f"${x:.1f}"
 
 
 def cost_known():
@@ -769,20 +794,22 @@ def cost_view(conn):
         return "usd"
 
 
-def _amount(view, usd, tokens):
-    return tok_text(tokens) if view == "tokens" else money(usd)
+def _amount(view, usd, tokens, unpriced):
+    return tok_text(tokens) if view == "tokens" else money(usd, unpriced)
 
 
 def cost_cell(c, view="usd"):
-    """목록 줄 비용 칸 — 회차가 둘 이상이면 이슈 전 회차 합(`합 $80.7`·`합 2.2M`), 하나면 그 회차 값이다."""
+    """목록 줄 비용 칸 — 회차가 둘 이상이면 이슈 전 회차 합(`합 $80.7`·`합 2.2M`), 하나면 그 회차 값이다. 단가를 못 찾은 회차가
+    들면 `합 $80.7 이상`, 아는 몫이 없으면 `단가 모름` 이다."""
     t = c.total
     if t is not None and t.rounds > 1:
-        return COST_PENDING if t.usd is None else f"합 {_amount(view, t.usd, t.tokens)}"
-    return _amount(view, _cost_usd(c.mrow), _tokens(c.mrow))
+        txt = COST_PENDING if t.usd is None else _amount(view, t.usd, t.tokens, bool(t.unpriced))
+        return txt if txt in (COST_PENDING, UNPRICED) else f"합 {txt}"
+    return round_text(c.mrow, view)
 
 
 def round_text(mrow, view="usd"):
-    return _amount(view, _cost_usd(mrow), _tokens(mrow))
+    return _amount(view, _cost_usd(mrow), _tokens(mrow), _unpriced(mrow))
 
 
 def cost_tip(total, round_val):
@@ -875,6 +902,7 @@ class _Ctx(NamedTuple):
     mrow: object
     end: object
     total: object = None
+    pulse: object = None             # 진행 중 줄의 출력 칸 재료(`outpulse.base_of`, 이슈 #20699)
 
 
 def _context(conn, rnd, issue, mine, *, registry, live_bgs, mangru, now, owner=None):
@@ -890,12 +918,17 @@ def _context(conn, rnd, issue, mine, *, registry, live_bgs, mangru, now, owner=N
         # 같다(이슈 #20158) — 옛 끝 시각으로 재면 사람이 방금 연 세션이 3일 칼에 바로 숨는다
         end = ((v.kind == "rest" or (v.kind == "closed" and sig.live)) and (sig.last_at or sig.job_at)) \
             or ended_at(rnd, mrow)
+    here_end = end or (sig.live and (sig.last_at or sig.job_at)) or None
     total = issue_cost_total(mine, rnd, mangru) if rnd.iid is not None and mine else None
     if total is not None and total.rounds > 1:
         run, run_pending = issue_run_total(mine, rnd, mangru, now, busy=v.group == "work", live=sig.live,
-                                           here_end=end or (sig.live and (sig.last_at or sig.job_at)) or None)
+                                           here_end=here_end)
         total = total._replace(run=run, run_pending=run_pending)
-    return _Ctx(rnd, issue, mine, sig, v, mrow, end, total)
+    start = rnd.start or _iso(utc_to_kst((mrow or {}).get("started_at")))        # 이슈 없는 회차는 발사 기록이 없다
+    pulse = outpulse.base_of(rnd, mine, mangru, now, live=sig.live, kind=v.kind, halt=sig.halt, start=start,
+                             run_min=_round_run_min(rnd._replace(start=start), mrow, bool(sig.live) and v.kind in outpulse.BUSY, now,
+                                                    here_end, sig.live))
+    return _Ctx(rnd, issue, mine, sig, v, mrow, end, total, pulse)
 
 
 def wait_bar(bar):
@@ -966,7 +999,7 @@ def _row(conn, c, now, cwd="", name=""):
            "wait_min": None, "steps": None, "g": _dot(c),
            # 끝난 모양(이슈 #1117) — 작업 흐름이 구획을 가르는 근거. flow_only 는 3일 창 밖이지만 흐름이 쓰는 행
            "ended": sig.ended, "last_state": sig.last_state, "job": sig.job, "job_at": _iso(sig.job_at),
-           "last_at": _iso(sig.last_at), "detail": sig.detail, "flow_only": False,
+           "last_at": _iso(sig.last_at), "detail": sig.detail, "want": sig.want, "flow_only": False,
            # 권한 요청(이슈 #20020) — `perm` 은 열린 요청(`with_perms` 가 캐시 밖에서 입힌다), `at` 은 이 행을 만든 시각, `after` 는
            # 권한 요청이 풀린 뒤의 이 행(등록부만 보고 perm 이라 한 행에만)
            "perm": None, "at": _iso(now), "after": None, "stop": sig.stop,
@@ -974,7 +1007,8 @@ def _row(conn, c, now, cwd="", name=""):
            "limit_why": sig.limit_why, "limit_at": sig.limit_at, "limit_resets": sig.limit_resets,
            "limit_window": sig.limit_window, "limit": None,
            # 회차의 출처와 발사 때 이름(이슈 #20277) — 머지 큐 수리 세션(`origin=repair`, `merge-<큐>-…`)을 이슈 행이 알아본다
-           "origin": rnd.origin, "label": rnd.label}
+           "origin": rnd.origin, "label": rnd.label,
+           "pulse": c.pulse and dict(c.pulse, kind=v.kind)}        # `after` 행은 판정이 바뀐 뒤의 종류를 싣는다
     if rnd.iid is None:
         import plainoutside        # 함수 안 — 대화 모듈을 끌고 온다
         row["cwd"] = cwd

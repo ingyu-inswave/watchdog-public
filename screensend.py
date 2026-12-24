@@ -126,7 +126,7 @@ def _sessions(conn, ids):
 def _chats(conn, ids):
     """→ ({번호: 마지막 보낸 글 시각}, {번호: 10자 이상인 마지막 글}). 못 간·거둔 행과 보내기 전 행(이슈 #20289)은 안 본다. 질의는 이슈 수와 무관하게 둘이다."""
     q = _marks(len(ids))
-    live = f"issue_id IN ({q}) AND state NOT IN ('failed','withdrawn','kept','sched')"
+    live = f"issue_id IN ({q}) AND state NOT IN ('failed','withdrawn','kept','sched','stt')"
     last = {i: c for i, c in conn.execute(
         f"SELECT issue_id, created FROM issue_session_chat WHERE id IN"
         f" (SELECT MAX(id) FROM issue_session_chat WHERE {live} GROUP BY issue_id)", ids)}
@@ -146,7 +146,7 @@ def _last_sent(conn, ids):
     n = len(HEAD)
     r = conn.execute(
         f"SELECT issue_id FROM issue_session_chat WHERE issue_id IN ({_marks(len(ids))})"
-        f" AND state NOT IN ('failed','withdrawn','kept','sched') AND substr(text,1,{n})=? ORDER BY id DESC LIMIT 1",
+        f" AND state NOT IN ('failed','withdrawn','kept','sched','stt') AND substr(text,1,{n})=? ORDER BY id DESC LIMIT 1",
         [*ids, HEAD]).fetchone()
     return r[0] if r else None
 

@@ -23,7 +23,7 @@
   function levels(){ return (DATA && DATA.levels) || EFFORT; }
   function rowOf(k){ return models().filter(function(r){ return r[0] === k; })[0] || null; }
 
-  var WAIT = {perm: 1, card: 1, perm_term: 1, wait: 1, ask: 1, held: 1, limit: 1};
+  var WAIT = {perm: 1, card: 1, perm_term: 1, wait: 1, ask: 1, still: 1, held: 1, limit: 1};
   /* `frelay`·`frelay_fail` — 새 세션으로 넘기는 중과 띄우기 실패(이슈 #20300). 실패 뒤에는 산 세션이 없어 「다시 띄우기」 자리다 */
   var REST = {loading: 1, unknown: 1, waking: 1, relay: 1, frelay: 1};
   var OFF = {gone: 1, none: 1, '': 1, frelay_fail: 1};
@@ -35,7 +35,7 @@
     if (v.lost || REST[k] || v.sub === 'kill') return 'rest';
     if (k === 'busy' || k === 'shell') return 'busy';
     if (WAIT[k]) return 'wait';
-    if (k === 'idle' || k === 'merge' || k === 'push') return 'idle';      /* 머지·push 를 기다리며 쉰다 */
+    if (k === 'idle' || k === 'merge' || k === 'push' || k === 'peer') return 'idle';      /* 머지·push·다른 세션을 기다리며 쉰다 */
     if (OFF[k]) return 'off';
     return 'rest';
   }

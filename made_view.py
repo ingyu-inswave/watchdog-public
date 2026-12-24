@@ -622,7 +622,7 @@ def render_page(qs, *, today=None, token=""):
     except Exception as e:  # noqa: BLE001 — 목록을 못 만들면 경고 하나(차례별과 같은 관용)
         return ui.page(flow_view.TITLE, bar + ui.alert("만든 순 목록을 만들 수 없다", str(e) or e.__class__.__name__,
                                                        "작업 탭은 그대로 열린다"), active="/issues", head_tabs=tabs, head=head,
-                       acts=flow_view.view_acts(VIEW, p["q"], p["asked"]), act_on=VIEW)
+                       acts=(acts := flow_view.view_acts(VIEW, p["q"], p["asked"])), act_on=flow_view.view_on(VIEW, acts))
     # 목록과 가벼운 판(판단 18·36) — 판 자리(`aside[data-mv-side]`)는 몸통 뿌리 밖 형제다: 거르기 칸의 서버 맞춤(`_mvRefresh`)이
     # 뿌리째 갈아 끼워도 판은 남는다. 처음엔 숨어 목록이 폭 전부를 쓰고, 1180px 이상에서 행을 고르면 400px 로 선다(`web/made.js`)
     body = (flow_view._sink_band(team=True) + bar
@@ -636,7 +636,7 @@ def render_page(qs, *, today=None, token=""):
     # 폰 떠 있는 메뉴 「이 화면」 — 보기 셋과 ⋯ 「더 보기」(이슈 #20111 판 4 결정 48)
     # 머리 줄 끝 「안 정함 n · 어긋남 m」 — 차례별과 같은 링크다(이 보기는 갱신 조각이 없어 쪽을 열 때의 수다)
     repo = got.get("repo")
-    return ui.page(flow_view.TITLE, body, active="/issues", acts=flow_view.view_acts(VIEW, p["q"], p["asked"]), act_on=VIEW,
+    return ui.page(flow_view.TITLE, body, active="/issues", acts=(acts := flow_view.view_acts(VIEW, p["q"], p["asked"])), act_on=flow_view.view_on(VIEW, acts),
                    head_tabs=tabs, head=head,
                    head_end=flow_view.unpicked_link(ui.shown_scope(), repo["unpicked"], token, len(repo["mis_ids"])) if repo else "")
 

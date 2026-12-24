@@ -36,6 +36,7 @@
 | 폰 판정은 `web/sheet.js` 의 media 질의 하나로만 한다 | 없음 — 정본 `docs/ux-profile.md` |
 | 폰 위쪽은 보는 자리다. 누르는 것은 `ui.page(acts=…)` 로 넣는다 | `tests/test_page_acts.py`, `tests/test_phone_top.py` — 정본 `docs/console-screens.md` 「머리 줄 — 제목·화면 보내기·검색」 |
 | 터치 대상은 44px 이상, 마우스 대상은 32px 이상이다 | 없음 — 정본 `docs/ux-profile.md` 「5. 기기 판정과 크기」 |
+| 뒤로 한 번은 맨 위에 뜬 것 하나를 닫는다. 뜬 것이 없으면 방금 보던 화면으로 간다. 더 갈 곳이 없을 때만 관제소를 떠난다(이슈 #20682). 폰에서 뜨는 창을 새로 만들면 `wdBack.modal(창)` 을 함께 부른다 | `tests/test_modal_back.py`, `tests/test_stage_js.py`, `tests/test_desk_js.py` — 정본 `docs/console-screens.md` 「폰 단계 껍데기」의 뒤로 사다리와 「뒤로가기와 첫 바이트」 |
 | 손맛 값은 `web/feel.js` 의 `esqFeel.K` 한 곳에만 둔다 | 정본 `docs/ux-profile.md` 「손맛 상수」 |
 
 예외(결정 20485.14, 판단 42) — 보관 현황 비우기의 「지우기 확인으로」와 확인 화면의 위험 단추는 `acts` 에 넣지 않고 목록·확인 흐름 끝에 둔다. 떠 있는 판은 목록을 다 보기 전에 누를 수 있다. 그 화면의 「다시 재기」는 규칙대로 `acts` 다.

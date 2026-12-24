@@ -373,6 +373,41 @@ def test_forced_fresh_refresh_passes_an_open_menu_but_a_plain_one_waits():
     assert got["forced"] is True and got["rows"] == ["issue-9"]
 
 
+def test_a_poll_sent_later_does_not_throw_away_the_list_a_person_waits_for():
+    """목록을 짓는 데 몇 초 걸리는 동안 살피는 받기(30초 갱신, 밀려온 변경, 세션 목록 재조회)가 뒤따라 떠나도 먼저 온 새 답을 세운다(이슈 #20706) —
+    버리면 사람이 누른 짜임·고정이 두 배 늦게 서고, 변경이 이어지는 바쁜 때는 받기보다 자주 떠나는 살피기에 밀려 목록이 멈춘다. 뒤에 온
+    살피기의 답도 선다. 차례가 뒤집혀 옛 답이 늦게 오면 버리고, 저장 뒤의 받기(`_wfRefreshSoft`)·거르기 칸의 받기보다 먼저 떠난 답도 버린다
+    (저장 전 차례·앞 글의 목록이다). 뒤 받기가 남아 있으면 앞 받기의 실패는 알리지 않는다."""
+    got = _run(r"""
+      function keys(w){ return w.list.rows.map(function(x){ return x.key; }).join(); }
+      function flows(w){ return w.calls.filter(function(c){ return /\/issues\/flow/.test(c.url); }); }
+      var r = {}, w = boot(), p, c; w.runTimers();
+      p = w.win._wfRefresh(); await flush(); w.intervals[0](); await flush(); c = flows(w);
+      w.reply(c[0], 'LIST:issue-1'); await flush(); r.tick = [c.length, keys(w)];
+      w.reply(c[1], 'LIST:issue-2'); await flush(); r.tick.push(keys(w), await p);
+      w = boot(); w.runTimers(); r.starve = [];
+      for (var i = 0; i < 4; i++) { w.win.wdFresh.refresh('push', false); await flush(); if (i) { w.reply(flows(w)[i - 1], 'LIST:issue-' + i); await flush(); r.starve.push(keys(w)); } }
+      w = boot(); w.runTimers(); p = w.win._wfRefresh(); await flush(); w.intervals[0](); await flush(); c = flows(w);
+      w.reply(c[1], 'LIST:issue-2'); await flush(); w.reply(c[0], 'LIST:issue-1'); await flush(); r.flip = [keys(w), await p];
+      r.floor = [];
+      for (var go of ['_wfRefreshSoft', '_wfRefresh']) {
+        w = boot(); w.runTimers(); w.intervals[0](); await flush(); w.win[go](); await flush(); c = flows(w);
+        w.reply(c[0], 'LIST:issue-1'); await flush(); var a = keys(w); w.reply(c[1], 'LIST:issue-2'); await flush(); r.floor.push([a, keys(w)]); }
+      w = boot(); w.runTimers(); w.win.wdFresh.refresh(); await flush(); w.win.wdFresh.refresh(); await flush(); c = flows(w);
+      w.reply(c[0], 'LIST:issue-1'); await flush(); r.write = keys(w);
+      w = boot(); w.runTimers(); p = w.win._wfRefresh(); await flush(); w.intervals[0](); await flush(); c = flows(w);
+      w.reply(c[0], 'x', 500); await flush(); r.fail = [w.inserted.length]; w.reply(c[1], 'LIST:issue-2'); await flush(); r.fail.push(keys(w), await p);
+      return r;
+    """)
+    was = "issue-7,issue-8"
+    assert got["tick"] == [2, "issue-1", "issue-2", True]
+    assert got["starve"] == ["issue-1", "issue-2", "issue-3"]
+    assert got["flip"] == ["issue-2", True]
+    assert got["floor"] == [[was, "issue-2"], [was, "issue-2"]]
+    assert got["write"] == was                  # 까닭 없이 부른 받기는 쓰기 뒤의 받기다(web/minememo.js)
+    assert got["fail"] == [0, "issue-2", True]
+
+
 def test_list_swap_reapplies_the_in_page_filter_on_the_new_root():
     """조각 갱신이 목록 뿌리를 갈아 낀 **직후** 지금 글로 화면 거르기를 다시 건다(`_wfindApply`, 이슈 #20145 판 3) — 받는 사이 글이
     더 바뀌어도 앞 글의 서버 층이 새 뿌리에 남지 않게. 갈아 끼우기 전에 부르면 옛 뿌리에 거는 것이다."""

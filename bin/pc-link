@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""pc-link — DB 문과 다리(이슈 #20676)를 보고 다룬다.
+
+    pc-link [status]                # 지금 — 켜졌나, 문과 다리와 유닛, 다리마다 언제부터 어떤가
+    pc-link ensure                  # 사이트 설정대로 맞춘다 — [pc] loopback 이 켜졌으면 띄우고 꺼졌으면 걷는다
+    pc-link restart                 # 띄워 둔 문과 다리를 새 코드로 다시 띄운다(배포가 부른다). 띄운 적이 없으면 아무것도 안 한다
+    pc-link report [--since …]      # 합격선 셋 — 문 때문에 진 머지, 머지마다 문을 기다린 초, 문을 안 지나고 DB 를 연 프로그램
+
+`--since` 는 `3d`·`12h` 나 `2026-12-28`·`2026-12-28T09:00` 이다. 안 주면 남은 기록 전부다(기록은 5MB 를 넘으면 앞의 반이 지워진다).
+`status` 와 `report` 는 `--json` 을 받는다. 콘솔을 거치지 않는다 — 콘솔이 멈췄을 때도 쓴다. `report` 는 DB 를 읽기로만 연다.
+
+종료코드: 0 성공(`status` 는 켜졌으면 다 이어진 것, 꺼졌으면 남은 유닛이 없는 것. `report` 는 셈을 한 것) · 1 안 되거나 못 했다 · 2 인자 오류 ·
+3 이 PC 는 관제소 PC 가 아니다(`status` 는 어디서나 된다)."""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import dbdoor  # noqa: E402
+import owner  # noqa: E402
+import pclink  # noqa: E402
+
+
+def since(text):
+    """`3d`·`12h`·날짜 → 기록과 견줄 시각 글(`YYYY-mm-ddTHH:MM:SS` 의 앞부분)."""
+    m = re.fullmatch(r"([0-9]{1,4})([dh])", text)
+    if m:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - int(m[1]) * {"d": 86400, "h": 3600}[m[2]]))
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2})?)?", text):
+        return text.replace(" ", "T")
+    raise argparse.ArgumentTypeError("3d·12h 나 2026-12-28·2026-12-28T09:00 꼴이다")
+
+
+def _link_line(x):
+    now = x["state"] or "모른다"
+    if not x["alive"] and now != pclink.OFF:
+        now = f"프로세스 없음(마지막 말: {now})"
+    line = f"  {x['name']} — {now}" + (f", {x['since']} 부터" if x["since"] else "") + (f", {x['why']}" if x["why"] else "")
+    slim = x.get("slim") or {}
+    if slim.get("why"):
+        line += f", 작은 사본: {slim['why']}"
+    elif slim.get("at"):
+        line += f", 작은 사본 {slim['at']}"
+    return line
+
+
+def status_lines(s):
+    yes = {True: "듣는다", False: "안 듣는다"}
+    out = [f"[pc] loopback: {'켜짐' if s['loopback'] else '꺼짐'}"]
+    if s["error"]:
+        out.append(f"관제소 PC 인지 알 수 없다: {s['error']}")
+    elif not s["here"]:
+        out.append(f"이 PC 는 관제소 PC 가 아니다(관제소는 {s['owner'] or '다른 PC'}, 번호 {s['gen']})")
+    if s["loopback"] or s["units"] or s["links"] or not s["here"]:
+        out += [f"문(door.sock): {yes[s['door']]}", f"여는 쪽 자리(db.sock): {yes[s['db']]}"]
+    out += [f"유닛 {u}: {st}" for u, st in s["units"].items()]
+    if s["links"]:
+        out += ["다리", *map(_link_line, s["links"])]
+    if not s["loopback"] and not s["ok"]:
+        out.append("꺼졌는데 띄운 유닛의 표지가 남았다 — pc-link ensure 가 걷는다")
+    return out
+
+
+def report_lines(r):
+    mark = {True: "✔", False: "✘", None: "?"}
+    c, w = r["checks"], r["max_wait"]
+    out = [f"기간: {r['since'] or '남은 기록 전부'} 부터" + (f"(가장 이른 문 기록 {r['first']})" if r["first"] else "(문을 지난 기록이 없다)")]
+    out.append(f"{mark[c['door_failed']]} 문 때문에 진 머지: {r['error'] or str(len(r['failed'])) + '건'}")
+    out += [f"    요청 {f['id']} (#{f['issue_id']}, {f['repo']}, {f['state']}{', ' + f['stage'] if f['stage'] else ''}, {f['updated']}): "
+            f"{' '.join(f['detail'].split())[:160]}" for f in r["failed"]]
+    out.append(f"{mark[c['wait']]} 머지 {r['merges']}건 가운데 문을 가장 오래 기다린 것: "
+               + (f"{w['sec']}초(요청 {w['req']}, 문장 {w['stmts']}개, 상한 {pclink.WAIT_MAX_SEC}초)" if w else "없다"))
+    out.append(f"{mark[c['bypass']]} 문을 안 지나고 DB 를 연 프로그램: {sum(not b['known'] for b in r['bypass'])}가지")
+    out += [f"    {b['prog'] or '이름 모름'} {b['where']} — {b['n']}번{' (작은 사본을 읽기로 한 것)' if b['known'] else ''}" for b in r["bypass"]]
+    n = r["whole"]
+    out.append(f"  프로그램 {n.get('programs', 0)}번, 연결 {n.get('conns', 0)}, 문장 {n.get('stmts', 0)}, 다시 이은 것 {n.get('reconnects', 0)}, "
+               f"잃은 트랜잭션 {n.get('lost', 0)}" + "".join(f" · {p} {k}" for p, k in r["lost"].items()))
+    if r["txn"]:
+        out.append("  1초 넘게 쥐었거나 되돌린 트랜잭션: " + ", ".join(f"{k or '?'} {v}" for k, v in r["txn"].items()))
+    out += ["다리", *map(_link_line, r["links"])] if r["links"] else []
+    out.append("합격선 안이다" if r["ok"] else "아직 셀 머지가 없다" if not r["merges"] else "합격선을 못 지켰거나 못 셌다")
+    return out
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="pc-link", description="DB 문과 다리")
+    sub = p.add_subparsers(dest="cmd")
+    sub.add_parser("status", help="지금").add_argument("--json", action="store_true")
+    sub.add_parser("ensure", help="사이트 설정대로 띄우거나 걷는다")
+    again = sub.add_parser("restart", help="띄워 둔 것을 새 코드로 다시 띄운다")
+    again.add_argument("--if-changed", action="store_true", help="문과 다리의 코드가 그대로면 두고 간다(배포가 부르는 꼴)")
+    r = sub.add_parser("report", help="합격선 셋을 센다")
+    r.add_argument("--since", type=since)
+    r.add_argument("--json", action="store_true")
+    a = p.parse_args(argv[1:])
+    if a.cmd in (None, "status"):
+        got = pclink.status()
+        print(json.dumps(got, ensure_ascii=False) if a.cmd and a.json else "\n".join(status_lines(got)))
+        return 0 if got["ok"] else 1
+    owner.require("pc-link")
+    if a.cmd == "report":
+        dbdoor.beside("다리 보고")          # 문이 죽었을 때 보는 것이라 문을 지나지 않는다
+        got = pclink.report(a.since or "")
+        print(json.dumps(got, ensure_ascii=False) if a.json else "\n".join(report_lines(got)))
+        return 1 if got["error"] else 0
+    if a.cmd == "ensure":
+        why = pclink.ensure()               # 까닭은 `ensure` 가 찍는다
+    else:
+        why = pclink.restart(a.if_changed)
+        if why:
+            print(f"[다리] {why}", file=sys.stderr)
+    return 1 if why else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

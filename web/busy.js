@@ -65,11 +65,13 @@ function judge(s, lim){
   if (k === 'card' || s.card) { o.kind = 'card'; return set('답 기다림', 'me', 'warn', '질문 카드'); }
   if (k === 'perm_term') { o.rest = '권한 요청'; return set('나를 기다림', 'me', 'warn'); }
   if (k === 'wait' || k === 'ask' || k === 'held') return set('나를 기다림', 'me', 'warn');
+  if (k === 'still') return set('막힘', 'me', 'warn');       /* 묻지 않고 멈췄다(이슈 #20698) */
   /* 계정 한도·로그인 끊김(이슈 #20290 시안 나3) — 판정이 실리면(`lim`, 서버 `sessionchat.limit_sig`) 「계정 한도 · 00:00 깨움」. 관제소가
      깨우는 갈래는 흐린 점, 사람 몫은 호박. 한도로 끝난 세션(`gone`)도 같다 — 「종료됨」이 아니라 깨울 때가 말한다 */
   if (s.lim && (k === 'limit' || k === 'gone')) { o.rest = s.lim.rest || ''; return set(s.lim.w, s.lim.me ? 'me' : 'rest', s.lim.me ? 'warn' : ''); }
   if (k === 'limit') return set('계정 한도', 'me', 'warn');
-  if (k === 'merge' || k === 'push') return set(join([s.ref, k === 'merge' ? '머지 기다림' : 'push 기다림'], ' '), 'rest', '');
+  if (k === 'merge' || k === 'push' || k === 'peer')
+    return set(join([s.ref, k === 'merge' ? '머지 기다림' : k === 'push' ? 'push 기다림' : '세션 기다림'], ' '), 'rest', '');
   /* 새 세션으로 넘기는 중·띄우기 실패(이슈 #20300 판단 34) — 폰 부제만 쓴다. 일하는 세션이 아니다(`work` 거짓) — 지금 줄은 서버가 그린
      단계 글(「n회차를 끄는 중」)이 그대로이고, 도는 아이콘은 그 줄 몫이다 */
   if (k === 'frelay') return set('새 세션으로 넘기는 중', 'alive', 'ok');

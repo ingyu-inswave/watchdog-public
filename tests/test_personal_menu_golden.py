@@ -68,7 +68,8 @@ print("@@GOLDEN@@" + json.dumps(out, ensure_ascii=False))
 def _console_lane_plugins():
     root = os.path.join(WD, "plugins")
     return [n for n in sorted(os.listdir(root))
-            if os.path.isfile(os.path.join(root, n, "plugin.py")) and n not in PROJECT_PLUGINS]
+            if os.path.isfile(os.path.join(root, n, "plugin.py")) and n not in PROJECT_PLUGINS
+            and not os.path.exists(os.path.join(root, n, "OFF_BY_DEFAULT"))]   # 기본 꺼짐의 메뉴는 그 플러그인 시험이 잰다(이슈 #20686)
 
 
 def render(tmp):

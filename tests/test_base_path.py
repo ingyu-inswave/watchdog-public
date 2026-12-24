@@ -314,7 +314,8 @@ def test_js_uses_wd_base():
 
 # 인라인으로 싣는 `web/*.js`(파일 이름 → `ui` 상수 이름)
 _BASED_WEB = {"sessions.js": "SESSIONS_JS", "flow.js": "FLOW_JS", "sessionchat.js": "SESSIONCHAT_JS",
-              "annot.js": "ANNOT_JS", "tray.js": "TRAY_JS", "issueload.js": "ISSUELOAD_JS"}
+              "annot.js": "ANNOT_JS", "tray.js": "TRAY_JS", "issueload.js": "ISSUELOAD_JS",
+              "outpulse.js": "OUTPULSE_JS"}
 
 
 def _based_call_ancestor(node, parent):

@@ -101,7 +101,7 @@ def test_connect_takes_a_connection_factory(tmp_path):
         c.close()
     plain = tracker.connect(str(tmp_path / "g.db"))
     try:
-        assert type(plain) is sqlite3.Connection
+        assert not isinstance(plain, Mine)
     finally:
         plain.close()
 

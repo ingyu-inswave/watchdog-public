@@ -54,9 +54,14 @@ def _unknown():
 # ── 글로 바꿀 수 있나 ────────────────────────────────────────────────────────
 
 
+def venv_dir():
+    """글로 바꾸는 도구의 venv 자리."""
+    return VENV_DIR or wdhome.path("spk-venv")
+
+
 def tool_ok():
     """글로 바꾸는 도구가 다 깔렸나 — venv 파이썬, 설치 중 표식 없음, faster-whisper."""
-    venv = VENV_DIR or wdhome.path("spk-venv")
+    venv = venv_dir()
     py = os.path.join(venv, "bin", "python")
     return (os.path.isfile(py) and os.access(py, os.X_OK)
             and not os.path.exists(os.path.join(venv, ".installing"))

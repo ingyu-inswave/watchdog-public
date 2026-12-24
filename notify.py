@@ -89,6 +89,8 @@ KINDS = ("watch_fail", "watch_ok", "blocked", "session_end", "chain_done",
          # 예약 발송 실패(이슈 #20289, 시안 판단 15). **요구**다 — 사람이 그 글을 다시 보내거나 고쳐야 끝난다. 보냄은 알리지 않는다
          # (흐름 표지로만 보인다). NOTICE_KINDS 에 넣지 않는다.
          "sched_fail",
+         # 음성 메시지 받아쓰기·보내기 실패(이슈 #20346). 예약 발송 실패와 같은 까닭으로 **요구**다.
+         "voice_fail",
          "briefing", "other")
 
 # 알림 두 갈래 — **통지**(일어난 일)와 **요구**(사람이 할 일이 남은 것).
@@ -270,7 +272,7 @@ INTEREST = {
     # 답 필요 — `blocked` 는 세션 막힘이 기본이고 머지 보류·경합은 호출부가 `lane="alert"` 로 덮는다
     "decision": "ask", "perm_ask": "ask", "report_ask": "ask", "blocked": "ask", "recheck": "ask",
     # 이상 신호 — `team` 은 팀 받기 멈춤이 기본이고 넘어온 이슈·내 답이 짐은 호출부가 `lane="result"` 로 덮는다
-    "merge_fail": "alert", "watch_fail": "alert", "ci": "alert", "sched_fail": "alert", "team": "alert",
+    "merge_fail": "alert", "watch_fail": "alert", "ci": "alert", "sched_fail": "alert", "voice_fail": "alert", "team": "alert",
     "hz_advisory": "alert", "license": "alert", "ddl_drift": "alert", "coord": "alert",
     # 맡긴 일 결과 — `dispose` 는 설계서 §5.1 의 기록이 아니다(알림함만이면 `emit_detail` 이 못 나가 보류 이슈가 안 풀린다)
     "report_done": "result", "plan_ready": "result", "work_done": "result", "cal_soon": "result", "briefing": "result",
@@ -859,9 +861,8 @@ RELAY_LAN_KEY = "team.lan_url"
 def _ro_settings(*keys):
     """콘솔 DB 의 `setting` 행을 읽기 전용으로 읽는다 — `{키: 값}`. DB 가 없거나 못 열면 빈 dict(바꾸지 않는 쪽)."""
     import sqlite3
-    import urllib.parse
     try:
-        c = sqlite3.connect("file:" + urllib.parse.quote(tracker.DB_PATH) + "?mode=ro", uri=True, timeout=2)
+        c = tracker.connect_ro(busy=2)
         try:
             marks = ",".join("?" * len(keys))
             return {k: str(v) for k, v in c.execute(f"SELECT key, value FROM setting WHERE key IN ({marks})", keys)}

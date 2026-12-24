@@ -73,3 +73,11 @@ def test_result_kind_without_usage_never_gets_the_live_harness_line():
     nightly = [x for x in s.splitlines() if "nightly-full" in x and "--out" in x][0]
     assert "harness" not in nightly and "tests/live" not in nightly
     assert "`{wd_bin}/pc-run live --out <자리> -- --harness tests/live/<이름>.mjs`" in s
+
+
+def test_section_does_not_tell_sessions_to_run_the_full_test():
+    s = pcs.prompt_section([_p("pc-b")], {"claude-test": {}}, NOW)
+    assert "여유 있는 PC 를 스스로 고른다" not in s
+    assert "전체 시험은 머지 뒤 main 에서" in s and "짧은 점검" in s and "--rerun" in s
+    assert "`{wd_bin}/pc-run claude-test`" in s                    # 자리표시자는 실행기가 채운다 — f-string 으로 바뀌면 여기서 선다
+    assert "전체 시험" not in pcs.prompt_section([_p("pc-b")], {"live": {}}, NOW)

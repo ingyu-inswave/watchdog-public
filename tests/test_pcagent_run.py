@@ -69,6 +69,23 @@ def test_admit_keeps_one_merge_place():
     assert pcagent.admit([s, s], "merge", 3) is None and pcagent.admit([m], "merge", 3) == "busy"
     assert pcagent.admit([m, s, s], "merge", 3) == "busy"
 
+
+def test_line_runs_take_the_whole_pc():
+    """한 줄의 실행은 PC 를 통째로 쓴다(이슈 #20701) — 급도 자리 수도 안 본다."""
+    for prio in pcagent.PRIORITIES:
+        assert pcagent.admit([], prio, 3, line=True) is None
+        for other in pcagent.PRIORITIES:
+            assert pcagent.admit([{"priority": other}], prio, 3, line=True) == "busy"
+            assert pcagent.admit([{"priority": other, "line": True}], prio, 3) == "busy"
+
+
+def test_submit_line_is_a_bool_and_optional():
+    assert pcagent.validate_submit(dict(REQ))["line"] is False
+    assert pcagent.validate_submit({**REQ, "line": True})["line"] is True
+    with pytest.raises(pcagent.Refusal) as e:
+        pcagent.validate_submit({**REQ, "line": "1"})
+    assert e.value.code == "bad-request"
+
 def test_needs_and_conditions():
     got = pcagent.needs_missing(["python>=3.11", "python>=9.0", "git", "nosuchtool", "json"], version=(3, 12),
                                 which=lambda w: "/usr/bin/git" if w == "git" else None)

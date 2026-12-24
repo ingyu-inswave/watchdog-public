@@ -1325,6 +1325,15 @@ done
 # 새 콘솔이 떴다 — 아래 둘이 져도 되돌리지 않는다(콘솔은 답하고 있다).
 rb_disarm
 
+# DB 문과 다리(이슈 #20676) — 띄워 둔 것이 있을 때만 새 코드로 다시 띄운다. 새 콘솔이 답한 뒤라야 한다. 앞에서 띄우면 되돌린 배포에
+# 새 문이 남는다. 못 띄워도 배포는 됐다 — 5분 점검이 다시 본다.
+# >>> pc-link-restart — tests/test_pclink.py 가 이 줄부터 `<<< pc-link-restart` 까지를 떼어 가짜 python3 으로 돌린다
+if [ -e "$WD_HOME/run/units.json" ]; then
+    timeout 180 python3 "$SRC/bin/pc-link" restart --if-changed \
+        || echo "주의: DB 문과 다리를 다시 못 띄웠다 — 옛 코드로 돌거나 멈춰 있다. $SRC/bin/pc-link status 로 본다" >&2
+fi
+# <<< pc-link-restart
+
 # ⑤ 옛 링크(이슈 #732): 평문 `:8097/infra`가 https 로 308 돌아오는지 — 북마크·
 #    지난 알림·기록 문서 속 옛 `http://` 링크가 사는 유일한 길이다. `curl`이
 #    타임아웃·연결거부로 죽어도 `-w` 값(예: `000`)은 낸다 — `set -e` 가 그

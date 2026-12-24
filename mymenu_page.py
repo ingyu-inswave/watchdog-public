@@ -639,7 +639,8 @@ def render_page(token, query, log_path):
     st = menu_days.state(log_path)
     saved = list(ui.first_tier())
     # 첫 화면 규칙은 `ui.home_path` 와 같다 — 걷힌 화면(옛 「지금」 `/`)은 첫 화면이 아니다(#20145 판 2)
-    home_p = ui._HOME if ui._HOME in saved and ui._HOME not in mymenu.RETIRED else ""
+    home_p = ui.seat_of(ui._HOME)
+    home_p = home_p if home_p in saved and home_p not in mymenu.RETIRED else ""
     # 모집단 차례 `i` 는 묶음을 건너 이어 센다 — 빼기가 행을 제 묶음 안 제자리로 돌려놓는 열쇠다. 차례는 사람이 고친 「도구 모두」
     # 차례(`ui.tools_groups`, 이슈 #20252)이고, 기본 자리(`data-dg`·`data-di`)는 지금 묶음 차례(`ui.menu_groups`)다.
     # 첫 단계로 못 고르는 화면(`ui.NO_FIRST_TIER`, 이슈 #2417 판단 3)도 「도구 모두 안」에 선다 — 넣기만 꺼진다(이슈 #20485 판단 54).

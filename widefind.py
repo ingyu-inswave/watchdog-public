@@ -117,7 +117,8 @@ def load_said(conn, q):
         cf = w.casefold()
         for r in conn.execute(
                 "SELECT id, issue_id, mid, text, created FROM issue_session_chat"
-                " WHERE state NOT IN ('withdrawn','kept','sched') AND text LIKE ? ESCAPE '\\'"
+                " WHERE state NOT IN ('withdrawn','kept','sched','stt') AND NOT (state='failed' AND voice_dur>0 AND text='')"
+                " AND text LIKE ? ESCAPE '\\'"
                 " AND id NOT IN (SELECT resend_of FROM issue_session_chat"
                 " WHERE resend_of IS NOT NULL AND state<>'withdrawn')", (_like(w),)).fetchall():
             if cf in (r["text"] or "").casefold():
@@ -193,7 +194,7 @@ def load_asked(conn):
     items, at = {}, {}
     for r in conn.execute(
             "SELECT id, issue_id, mid, created FROM issue_session_chat"
-            " WHERE state NOT IN ('withdrawn','kept','sched')"
+            " WHERE state NOT IN ('withdrawn','kept','sched','stt') AND NOT (state='failed' AND voice_dur>0 AND text='')"
             " AND id NOT IN (SELECT resend_of FROM issue_session_chat"
             " WHERE resend_of IS NOT NULL AND state<>'withdrawn')"):
         k = f"c{r['id']}"

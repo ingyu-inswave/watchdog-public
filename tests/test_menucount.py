@@ -598,7 +598,8 @@ def test_merge_count_measures_what_the_worker_drawn_page_measured(conn, monkeypa
     git = []
 
     def fake(path, *a, **k):
-        git.append(a)
+        if a[0] != "fetch":                  # 배경 스레드가 제때 부르는 것이라 셈과 상관없이 끼어든다
+            git.append(a)
         return (0, "") if a[:2] == ("merge-base", "--is-ancestor") else (1, "")
     monkeypatch.setattr(merge_queue, "_git", fake)
     iid = new_issue(conn, "얹혀 들어간 실패")
@@ -1478,7 +1479,7 @@ def test_route_is_json_no_store_and_never_logged(conn, tmp_path, monkeypatch):
         assert isinstance(got["at"], float) and got["n"] == {mc.DECISIONS: 1}
         console.MENU.tick()
         got = json.loads(_raw(c, mc.PATH)[2])
-        assert list(got) == ["at", "n", "b", "by", "bby", "halt", "s", "nm"]                                          # 행은 나가지 않는다
+        assert list(got) == ["at", "n", "b", "by", "bby", "halt", "s", "load", "nm"]                                          # 행은 나가지 않는다
         assert got["n"] == {mc.ISSUES: 1, mc.DECISIONS: 1, mc.MERGE: 0, mc.TALK: 0, mc.FIELD: 0}
         assert got["b"] == {}                                                                                       # 문제가 없으면 빈 칸
         assert got["by"] == {mc.ISSUES: {"": 1}, mc.DECISIONS: {"": 1}, mc.MERGE: {}, mc.TALK: {}, mc.FIELD: {}}

@@ -21,7 +21,7 @@ import tracker  # noqa: E402
 
 T0 = dt.datetime(2026, 10, 27, 19, 0, 0)
 CLAUDE = ("준비", "짧은점검", "pytest", "plugin-edgesquare", "plugin-personal", "plugin-hooks", "diff-report", "off-plugins",
-          "올리기")
+          "door", "올리기")
 
 
 def iso(d):

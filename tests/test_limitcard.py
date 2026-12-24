@@ -1,7 +1,7 @@
 """한도 알림 카드(이슈 #20290, 설계서 4.1·판단 29~31·빈칸 11) — 한 판에 카드 하나(표지 `wd.acct`).
 
 차례·소리 규칙은 순수 함수 `limitcard.step` 으로, 판 상태 파일·`after_wake`·`on_switch`·`tick` 은 가짜 emit 으로 잰다.
-「세션 막힘」 알림 거르기(`tick._machine_waits`)와 표지(`notify._slot`)도 여기서 잰다."""
+「세션 막힘」 알림 거르기(`tick._stops`)와 표지(`notify._slot`)도 여기서 잰다."""
 import json
 import time
 
@@ -263,21 +263,23 @@ def test_acct_limit_is_a_demand():
 
 def test_tick_no_blocked_alert_for_limit(monkeypatch, tmp_path, conn):
     """한도·로그인 갈래(`block == "limit"`)로 선 세션은 「세션 막힘」을 내지 않는다(판단 29) — 물음으로 선 세션은 그대로 낸다."""
+    import hashlib
     import types
 
     import sessionlist
     import tick
 
     def ctx(block, kind):
-        return types.SimpleNamespace(sig=types.SimpleNamespace(block=block), v=types.SimpleNamespace(kind=kind)), []
+        return types.SimpleNamespace(sig=types.SimpleNamespace(block=block, live=True, want="보낼까요?", ref=None, detail=""),
+                                     v=types.SimpleNamespace(group="wait", kind=kind), rnd=types.SimpleNamespace(iid=7, sid="s")), []
     table = {"aaaaaaaa": ctx("limit", "limit"), "bbbbbbbb": ctx("ask", "ask")}
     monkeypatch.setattr(sessionlist, "context_for", lambda c, bg: table.get(bg))
-    assert tick._machine_waits(["aaaaaaaa", "bbbbbbbb"]) == {"aaaaaaaa"}
+    assert {b: s.state for b, s in tick._stops(["aaaaaaaa", "bbbbbbbb"]).items()} == {"aaaaaaaa": "machine", "bbbbbbbb": "blocked"}
     sent = []
     tick.check_agents(lambda: [{"id": b, "state": "blocked"} for b in table], str(tmp_path / "s.json"),
                       lambda ids: [{"bg_id": b, "issue_id": 7, "title": "작업"} for b in ids],
-                      emit_fn=lambda **kw: sent.append(kw) or True, machine_fn=tick._machine_waits)
-    assert [s["dedup"] for s in sent] == ["blocked:bbbbbbbb"]
+                      emit_fn=lambda **kw: sent.append(kw) or True, stop_fn=tick._stops)
+    assert [s["dedup"] for s in sent] == ["blocked:bbbbbbbb:" + hashlib.sha1("보낼까요?".encode()).hexdigest()[:8]]
 
 
 def test_batch_wires_card(monkeypatch):

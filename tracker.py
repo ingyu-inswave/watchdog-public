@@ -22,12 +22,14 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 
 # 머지 큐가 다루는 저장소 레지스트리(이슈 #170). 이 모듈이 화면·프로세스를 안
 # 타는 원칙은 그대로다 — config 는 상수만 든 모듈이라 의존이 한 방향이다.
 import askcopy  # 팀원 요청 사본 표 읽기(이슈 #20494 판 2) — 표준 라이브러리만 싣는다
 import claude_run
 import config
+import dbdoor
 import dbguard
 import driver
 import mineweek  # 매주 하는 일의 날짜 셈(이슈 #20152 판 3) — 표준 라이브러리만 싣는다
@@ -216,6 +218,8 @@ STATUS_QUO_LABEL = f"{STATUS_QUO_PREFIX} — 아무것도 안 함"
 # 설계·머지 승인 카드(이슈 #20611, `decisions.APPROVE_CARDS`)의 둘째 보기 — 이 글이 둘째면 보기가 둘로 정해진 카드라 「현 상태 유지」가
 # 없다. 글로 가르는 까닭은 팀 서버도 `add_decision` 으로 결정을 만들고, 그쪽은 승인 표를 모르기 때문이다.
 APPROVE_FIX_LABEL = "고칠 곳을 적는다 — 적은 대로 고친 뒤 다시 묻는다. 그때까지 아무것도 합치지 않는다"
+# 띄우기 승인 카드(이슈 #20693)의 둘째 보기 — 뜻이 같은 자리지만 합칠 것이 아니라 띄울 것을 말한다.
+APPROVE_FIX_LAUNCH = "고칠 곳을 적는다 — 적은 대로 고친 뒤 다시 묻는다. 그때까지 세션이 띄우지 않는다"
 SIZES = ("S", "M", "L")
 SIZE_LABEL = {"S": "반나절", "M": "하루", "L": "이틀+"}
 STALE_DAYS = 28
@@ -413,6 +417,8 @@ CREATE TABLE IF NOT EXISTS launch_sched (
 CREATE INDEX IF NOT EXISTS idx_lsched_issue ON launch_sched(issue_id);
 -- 방향의 승인(이슈 #20611). `launch_ask` 는 승인을 묻는 결정 카드(did = 결정 번호)가 무엇을 묻나, `launch_ok` 는 사람이 승인한
 -- 기록이다. 머지 막이는 `launch_ok` 만 읽는다. kind 는 방법 승인과 머지 승인을 가르고, tip 은 승인할 때 본 브랜치 끝이다.
+-- 띄우기 승인(kind `launch`, 이슈 #20693)은 `launch_ask.branch` 에 띄울 번호를 쉼표로 적고, `launch_ok` 는 번호마다 한 행이다
+-- (`issue_id` 가 띄울 이슈). 띄우면 그 행을 지운다.
 CREATE TABLE IF NOT EXISTS launch_ask (
   did INTEGER PRIMARY KEY, issue_id INTEGER, kind TEXT, repo TEXT, branch TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS launch_ok (
@@ -835,13 +841,18 @@ CREATE TABLE IF NOT EXISTS issue_session_chat (
   child_id INTEGER,
   once TEXT NOT NULL DEFAULT '',
   due TEXT NOT NULL DEFAULT '',
-  via TEXT NOT NULL DEFAULT '');
+  via TEXT NOT NULL DEFAULT '',
+  voice_dur INTEGER NOT NULL DEFAULT 0,
+  stt_then TEXT NOT NULL DEFAULT '',
+  stt_ratio REAL NOT NULL DEFAULT 0);
 -- state·reason·resend_of·updated(이슈 #2112) — 보낸 글의 전달 상태 자리. 판 1 은 sent 와 updated=created 만 쓴다.
 -- 칸이 created 뒤인 이유: 옛 DB 는 _MIGRATE_COLS 의 ALTER 가 끝에 붙이므로 새 DB 도 같은 순서로 둔다.
 -- child_id·once(이슈 #20111 판 3) — 조수 대화에서 임시 조수에게 준 글의 자식 이슈 번호와, 같은 맡기기가 두 번 와도 한 행만
 -- 서게 하는 클라이언트 열쇠(16~32자 16진, 빈 값이면 열쇠 없음). 유일 색인은 `_migrate` 가 세운다(ALTER 로 붙는 칸이라).
 -- due·via(이슈 #20289) — 예약 발송 행(state sched)의 보낼 시각(_now() 꼴, 빈 값 = 시각 없음)과, 예약대로 관제소가 보낸 행의 표지
 -- (via='sched' — 흐름이 「09:00 예약 발송」을 단다). 임시저장(kept)·예약(sched) 행은 「보낸 글」이 아니다(CHAT_PRE_STATES).
+-- voice_dur·stt_then·stt_ratio(이슈 #20346) — 음성 메시지의 길이(초, 1 이상이면 음성 행), 받아쓴 뒤 할 일(send·edit), 받아쓰기
+-- 배율 — (걸린 시간 − 늘 드는 15초) ÷ 길이(0 은 안 잼). 받아쓰는 중·보내기를 기다리는 행은 state stt 이고 이것도 「보낸 글」이 아니다.
 CREATE INDEX IF NOT EXISTS idx_session_chat_issue_sid ON issue_session_chat(issue_id, sid);
 -- 인계 잠금(이슈 #841 spec 9.3) — 일부러 겹치는 인계 셋(handoff-relay·합격선 안
 -- 이어가기·이슈 조정자 세대 교체)이 새 세대 발사에 성공하면 남긴다. 열려 있는 동안 그
@@ -1083,6 +1094,9 @@ CREATE TABLE IF NOT EXISTS pc (
 --   state queued|running|done|failed|cancelled(failed = 기반 실패로 판정 없음). rc 는 종류 명령의 종료코드(없으면 NULL). beat 는 부른
 --   쪽이 마지막으로 알린 epoch — RUN_STALE_S 넘게 묵은 queued·running 행은 도는 것으로 세지 않는다(부른 쪽이 죽었다).
 --   queued 행의 pc 는 자리를 기다리는 PC 이고 그때 queued 는 그 PC 를 기다리기 시작한 시각이다(이슈 #20631).
+--   한 줄(이슈 #20701, `heavyline`): came 은 처음 온 epoch(머지는 요청을 만든 때) — queued 칸은 고쳐져 차례로 못 쓴다. called 는 부른
+--   epoch(0 은 안 부름), waited 는 came 부터 처음 돌기까지 초, line 은 JSON {"tower","remote","skip"} 이고 '' 면 줄에 안 선 옛 방식 행이다.
+--   칸이 beat 뒤인 이유: 옛 DB 는 _MIGRATE_COLS 의 ALTER 가 끝에 붙이므로 새 DB 도 같은 순서로 둔다.
 CREATE TABLE IF NOT EXISTS pc_run (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   pc TEXT NOT NULL DEFAULT '',
@@ -1099,7 +1113,11 @@ CREATE TABLE IF NOT EXISTS pc_run (
   queued TEXT NOT NULL,
   started TEXT NOT NULL DEFAULT '',
   ended TEXT NOT NULL DEFAULT '',
-  beat INTEGER NOT NULL DEFAULT 0);
+  beat INTEGER NOT NULL DEFAULT 0,
+  came INTEGER NOT NULL DEFAULT 0,
+  called INTEGER NOT NULL DEFAULT 0,
+  waited INTEGER NOT NULL DEFAULT 0,
+  line TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS pc_run_live ON pc_run(state, beat);
 -- 바깥 도구 토큰(이슈 #20434 판 2) — 도구마다 하나. 원문은 안 두고 sha256 16진만, 하루 몫은 같은 행의 UPDATE 한 줄로 센다(tooltoken.py).
 CREATE TABLE IF NOT EXISTS tool_token (
@@ -1170,6 +1188,9 @@ CREATE TABLE IF NOT EXISTS plain_chat (
   pushed_at TEXT NOT NULL DEFAULT '',
   first_text TEXT, recalled_at TEXT NOT NULL DEFAULT '');   -- `recalled_at` 은 기다리던 글을 거둔 때. `first_text` 는 사람의 첫 글. 이슈가 되면 `issue.body` 는 세션이 쓴 본문으로 바뀐다. NULL 이면 모른다(`issue.body` 로 읽는다)
 CREATE UNIQUE INDEX IF NOT EXISTS idx_plain_chat_nonce ON plain_chat(nonce) WHERE nonce <> '';
+-- DB 문을 지난 커밋의 번호(이슈 #20676). 답을 잃은 여는 쪽이 다시 이어 이 번호가 있는지 물어 커밋이 됐는지를 정한다. 문이 하루 지난
+-- 행을 지운다. `WITHOUT ROWID` 라야 이 행을 넣는 일이 여는 쪽의 `last_insert_rowid()` 를 안 바꾼다.
+CREATE TABLE IF NOT EXISTS door_commit (id TEXT PRIMARY KEY, at TEXT) WITHOUT ROWID;
 """
 
 # 본문 색인 바뀜 일지(이슈 #2142). 색인기(`indexer._sync_tracker`)는 지난번 뒤에 적힌 번호만 읽고, 그 행만 다시 들인다.
@@ -1211,6 +1232,13 @@ BEGIN INSERT INTO search_journal(tbl, rid) VALUES ('project', OLD.id); END;
 
 # 마이그레이션 대상 — 옛 DB에 없는 컬럼만 ALTER 로 더한다(멱등).
 _MIGRATE_COLS = {
+    # 무거운 시험 한 줄(이슈 #20701) — 뜻은 `pc_run` 표의 주석.
+    "pc_run": (
+        ("came", "INTEGER NOT NULL DEFAULT 0"),
+        ("called", "INTEGER NOT NULL DEFAULT 0"),
+        ("waited", "INTEGER NOT NULL DEFAULT 0"),
+        ("line", "TEXT NOT NULL DEFAULT ''"),
+    ),
     # 사본 콘솔 거르기(이슈 #20059 판 2 Task 11) — 등록 때 잰 리슨 pid. 판 2 의 앞 회차 DB 에는 없다.
     "show": (
         ("pid", "INTEGER NOT NULL DEFAULT 0"),
@@ -1382,6 +1410,10 @@ _MIGRATE_COLS = {
         # 보내기 전 글(이슈 #20289) — 예약 시각, 예약대로 보낸 표지
         ("due", "TEXT NOT NULL DEFAULT ''"),
         ("via", "TEXT NOT NULL DEFAULT ''"),
+        # 음성 메시지(이슈 #20346) — 길이(초), 받아쓴 뒤 할 일, 받아쓰기 배율
+        ("voice_dur", "INTEGER NOT NULL DEFAULT 0"),
+        ("stt_then", "TEXT NOT NULL DEFAULT ''"),
+        ("stt_ratio", "REAL NOT NULL DEFAULT 0"),
     ),
     "issue_session": (
         ("bg_id", "TEXT NOT NULL DEFAULT ''"),
@@ -1942,9 +1974,9 @@ def _file_key(p):
     return st.st_dev, st.st_ino
 
 
-def _ensure_prepared(conn, p):
-    """이 프로세스가 같은 파일을 이미 점검했으면 번호만 읽고, 아니면 `_prepare` 를 돌린다."""
-    key, want = _file_key(p), _schema_print()
+def _ensure_prepared(conn, p, key=None):
+    """이 프로세스가 같은 파일을 이미 점검했으면 번호만 읽고, 아니면 `_prepare` 를 돌린다. `key` 는 문이 말해 준 파일 번호다."""
+    key, want = key or _file_key(p), _schema_print()
     before = _schema_version(conn)
     if key is not None:
         with _PREPARED_LOCK:
@@ -1961,7 +1993,9 @@ def connect(path=None, factory=None):
     """스키마 자동 생성 + WAL. 호출자가 close 한다. 점검은 프로세스에서 DB 파일마다 한 번이다(`_ensure_prepared`).
 
     `factory` 는 `sqlite3.connect` 의 연결 클래스다(없으면 기본). 팀 서버가 커밋을 미루는 하위 클래스로 연다
-    (이슈 #2294 판 B 3.3)."""
+    (이슈 #2294 판 B 3.3).
+
+    관제소가 다른 PC 에 있으면 파일 대신 DB 문으로 연다(`dbdoor.side`, 이슈 #20676). 부르는 쪽은 그대로다."""
     p = path or DB_PATH
     wdhome.refuse_live_in_test(p, "트래커 DB")   # 루트 conftest 없이 돈 시험이 운영 DB 에 쓰지 않게(이슈 #20411)
     if p == DB_PATH and not wdhome.in_pytest():
@@ -1972,15 +2006,23 @@ def connect(path=None, factory=None):
     # `timeout=` 이 곧 busy_timeout 이다(실측: connect(timeout=15) → PRAGMA
     # busy_timeout 15000). 따로 PRAGMA 를 걸면 중복이라 지워도 아무도 모른다 —
     # 값을 바꾸려면 BUSY_TIMEOUT_SEC 하나만 고치면 된다.
-    kw = {"factory": factory} if factory is not None else {}
-    conn = sqlite3.connect(p, timeout=BUSY_TIMEOUT_SEC, **kw)
-    conn.row_factory = sqlite3.Row
+    key = None
+    if factory is None and dbdoor.side(p) == "door":
+        conn = dbdoor.connect(p, busy=BUSY_TIMEOUT_SEC)
+        conn.row_factory = sqlite3.Row
+        if conn.prepared:           # 문이 같은 표 정의로 이미 점검했다
+            return conn
+        key = conn.file_key
+    else:
+        kw = {"factory": factory} if factory is not None else {}
+        conn = sqlite3.connect(p, timeout=BUSY_TIMEOUT_SEC, **kw)
+        conn.row_factory = sqlite3.Row
     # 새 DB 를 둘이 함께 열면 늦은 쪽이 busy_timeout 을 기다리지 못하고 곧바로 진다(이슈 #20493): WAL 전환은 `database is
     # locked`, 상대가 표를 짓는 사이의 문장은 `database schema has changed`. 그 둘만 같은 시한 안에서 처음부터 다시 한다.
     until = time.monotonic() + BUSY_TIMEOUT_SEC
     while True:
         try:
-            _ensure_prepared(conn, p)
+            _ensure_prepared(conn, p, key)
             return conn
         except sqlite3.OperationalError as e:
             conn.rollback()
@@ -1993,6 +2035,24 @@ def connect(path=None, factory=None):
             conn.close()
             dbguard.alarm(e)
             raise
+
+
+def connect_ro(path=None, busy=None):
+    """읽기만 하는 연결. 표를 만들거나 고치지 않고, 없는 DB 는 `sqlite3.OperationalError` 다. 파일이냐 문이냐는 `connect` 와 같다.
+
+    `busy` 는 잠긴 DB 를 기다리는 초다(없으면 `BUSY_TIMEOUT_SEC`) — 오래 서 있으면 안 되는 읽기가 짧게 준다. 주면 닫힌 문도 그만큼만
+    두드린다(없으면 `dbdoor.DIAL_SEC`)."""
+    p = path or DB_PATH
+    wait = BUSY_TIMEOUT_SEC if busy is None else busy
+    wdhome.refuse_live_in_test(p, "트래커 DB")
+    if p == DB_PATH and not wdhome.in_pytest():
+        dbguard.guard(p)
+    if dbdoor.side(p) == "door":
+        conn = dbdoor.connect(p, ro=True, busy=wait, dial=busy)
+    else:
+        conn = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(p))}?mode=ro", uri=True, timeout=wait)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 # ------------------------------------------------- 플러그인 표 자리(④, 판 G)
@@ -3549,6 +3609,7 @@ def delete(conn, iid):
     # 점이 다르다(최종 리뷰 finding 5, backfill 의 고아→expired 는 백필이
     # 스스로 만든 행만 다뤄 이 자리를 못 대신한다).
     conn.execute("DELETE FROM issue_decision WHERE issue_id=?", (iid,))
+    conn.execute("DELETE FROM launch_ok WHERE did IN (SELECT did FROM launch_ask WHERE issue_id=?)", (iid,))   # 띄우기 승인은 띄울 이슈에 있다
     for table in ("launch_ask", "launch_ok"):                               # 그 결정에 매인 승인(이슈 #20611)
         conn.execute(f"DELETE FROM {table} WHERE issue_id=?", (iid,))
     conn.execute("DELETE FROM plain_chat WHERE issue_id=?", (iid,))        # 일반 대화의 값(이슈 #20544) — 없는 번호를 가리키지 않게
@@ -5316,8 +5377,8 @@ DECISION_STATES = ("open", "answered", "expired", "dropped", "carried")
 
 
 def is_approve_opts(opts):
-    """보기가 둘로 정해진 승인 카드인가(`APPROVE_FIX_LABEL`)."""
-    return len(opts) > 1 and opts[1] == APPROVE_FIX_LABEL
+    """보기가 둘로 정해진 승인 카드인가(`APPROVE_FIX_LABEL`·`APPROVE_FIX_LAUNCH`)."""
+    return len(opts) > 1 and opts[1] in (APPROVE_FIX_LABEL, APPROVE_FIX_LAUNCH)
 
 
 def decision_options(row):
@@ -7859,28 +7920,38 @@ def delete_file(conn, iid, fid):
 
 # ----------------------------------------------- 이슈 화면 세션 대화(이슈 #769)
 
-# 보내기 전 글(이슈 #20289) — 임시저장(`kept`)·예약(`sched`) 행은 사람이 아직 안 보낸 글이다. 이 표를 「보낸 글」로 읽는 곳은
-# 이 상태를 뺀다(설계 3.1, 계획 「읽는 곳 판정표」). 표준 라이브러리만 싣는 모듈(`donefacts`)과 `widefind`은 같은 글자를 그대로 쓴다.
-CHAT_PRE_STATES = ("kept", "sched")
-CHAT_NOT_PRE = "state NOT IN ('kept','sched')"
+# 보내기 전 글(이슈 #20289) — 임시저장(`kept`)·예약(`sched`)·받아쓰는 중인 음성(`stt`, 이슈 #20346) 행은 아직 안 간 글이다. 이 표를
+# 「보낸 글」로 읽는 곳은 이 상태를 뺀다(설계 3.1, 계획 「읽는 곳 판정표」). 표준 라이브러리만 싣는 모듈(`donefacts`)과 `widefind`은
+# 같은 글자를 그대로 쓴다. 때를 바꾸거나 목록에 싣는 곳(`pre_chats`·`set_session_chat_pre`)은 앞의 둘만이다.
+CHAT_PRE_STATES = ("kept", "sched", "stt")
+# 실패한 받아쓰기(글이 빈 음성 행)도 보낸 글이 아니다 — 글이 있는 실패는 보내기 실패라 보통 글처럼 읽는다. 앞뒤에 AND·OR 가 붙어도
+# 뜻이 안 바뀌게 괄호로 묶는다
+CHAT_NOT_PRE = "(state NOT IN ('kept','sched','stt') AND NOT (state='failed' AND voice_dur>0 AND text=''))"
+STT_DROP = "drop"       # `stt` 행의 `reason` — 지움 대기. 받아쓰기는 끝까지 가되 보내지도 임시저장으로 바꾸지도 않는다
 
 
 def add_session_chat(conn, iid, sid, mid, mode, text, fids, state="sent", *, reason="", resend_of=None, once="",
-                     due="", via=""):
+                     due="", via="", voice_dur=0, stt_then=""):
     """보낸 글 한 행 → id. fids 는 이 글과 함께 저장한 이슈 첨부 번호들이다. state 는 전달 상태
     (이슈 #2112 — 판 1 은 항상 sent, 판 2 가 다른 값을 넣는다), updated 는 처음엔 created 와 같다. `reason` 은 처음부터
     failed 로 쓰는 행의 까닭, `resend_of` 는 다시 보내기가 가리키는 옛 행 id 다(설계 5.8). `once` 는 같은 맡기기 열쇠(이슈
     #20111 판 3) — 같은 이슈에 같은 값이 이미 있으면 `sqlite3.IntegrityError` 가 오른다(행은 안 생긴다). `due`·`via` 는 보내기 전
-    글(이슈 #20289)의 보낼 시각과 예약대로 보낸 표지다."""
+    글(이슈 #20289)의 보낼 시각과 예약대로 보낸 표지, `voice_dur`·`stt_then` 은 음성 메시지(이슈 #20346)의 길이(초)와 받아쓴 뒤
+    할 일(send·edit)이다. 다시 보내는 행(`resend_of`)은 옛 행의 음성 칸을 잇는다 — 보내는 길이 여럿이라 여기 한 곳에서 한다."""
     now = _now()
+    if resend_of is not None and not voice_dur:
+        old = conn.execute("SELECT voice_dur, stt_then FROM issue_session_chat WHERE id=?", (int(resend_of),)).fetchone()
+        voice_dur, stt_then = tuple(old) if old else (0, "")
     try:
         cur = conn.execute(
             "INSERT INTO issue_session_chat(issue_id,sid,mid,mode,text,fids,created,state,updated,reason,resend_of,once,"
-            "due,via) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "due,via,voice_dur,stt_then) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (int(iid), sid, mid, mode, text or "",
              ",".join(str(int(f)) for f in fids), now, state, now, reason or "",
-             None if resend_of is None else int(resend_of), once or "", due or "", via or ""))
-        if state != "kept":            # 보관한 대화에 글을 보내면 목록으로 돌아온다(이슈 #20544) — 임시저장은 아직 보낸 글이 아니다
+             None if resend_of is None else int(resend_of), once or "", due or "", via or "",
+             int(voice_dur or 0), stt_then or ""))
+        # 보관한 대화에 글을 보내면 목록으로 돌아온다(이슈 #20544). 임시저장과, 받아써서 임시저장할 음성(`edit`)은 아직 보낸 글이 아니다
+        if state != "kept" and not (state == "stt" and stt_then == "edit"):
             conn.execute("UPDATE plain_chat SET archived_at='' WHERE issue_id=? AND archived_at<>''", (int(iid),))
     except sqlite3.IntegrityError:
         if conn.in_transaction:
@@ -7997,8 +8068,8 @@ def pre_chats(conn, iid):
 
 
 def pre_count(conn, iid):
-    """그 이슈의 보내기 전 글 수 — 상한(`chatsched.CAP`)이 센다."""
-    return int(conn.execute("SELECT COUNT(*) FROM issue_session_chat WHERE issue_id=? AND state IN ('kept','sched')",
+    """그 이슈의 보내기 전 글 수 — 상한(`chatsched.CAP`)이 센다. 받아쓰는 중인 음성(`stt`)도 든다."""
+    return int(conn.execute("SELECT COUNT(*) FROM issue_session_chat WHERE issue_id=? AND state IN ('kept','sched','stt')",
                             (int(iid),)).fetchone()[0])
 
 
@@ -8016,12 +8087,13 @@ def claim_session_chat(conn, cid, *, state, mode, sid, via, only_from, only_due)
     """보내기 전 행을 보내는 행으로 바꾼다(`sent`·`waking`, 깨우는 중인 세션의 일 줄이면 `held`) → 바뀐 행 수(이슈 #20289 설계 3.2). 한 문장이라 일 둘·사람 「지금
     보내기」가 겨뤄도 하나만 1 을 받는다(`set_session_chat_state` 의 `only_from` 과 같은 꼴). `due` 가 `only_due` 일 때만 — 그새 사람이
     시각을 바꿨으면 0 이다. `created`·`updated` 를 지금으로(흐름의 자리가 보낸 때다), `reason` 은 비우고 `sid` 는 받는 세션으로,
-    `via` 를 남긴다. `due` 는 그대로 둔다(흐름이 「09:00 예약 발송」의 시각으로 읽는다)."""
+    `via` 를 남긴다. `due` 는 그대로 둔다(흐름이 「09:00 예약 발송」의 시각으로 읽는다). 받아쓴 음성 행(`stt`)도 여기서 잡는다 —
+    지움 대기(`STT_DROP`)면 0 이다."""
     now = _now()
     cur = conn.execute(
         "UPDATE issue_session_chat SET state=?, mode=?, sid=?, via=?, reason='', created=?, updated=?"
-        " WHERE id=? AND state=? AND due=? AND state IN ('kept','sched')",
-        (state, mode, sid, via, now, now, int(cid), only_from, only_due))
+        " WHERE id=? AND state=? AND due=? AND state IN ('kept','sched','stt') AND NOT (state='stt' AND reason=?)",
+        (state, mode, sid, via, now, now, int(cid), only_from, only_due, STT_DROP))
     conn.commit()
     return cur.rowcount
 
@@ -8038,12 +8110,124 @@ def unclaim_session_chat(conn, cid, row, *, only_from):
 
 
 def delete_pre_chat(conn, iid, cid):
-    """보내기 전 행 또는 예약대로 못 보낸 행(`failed`·`via='sched'`)을 지운다 → 지운 행 수. 첨부는 부른 쪽이 거둔다."""
+    """보내기 전 행, 예약대로 못 보낸 행(`failed`·`via='sched'`), 실패한 받아쓰기, 받는 세션을 못 골라 못 간 음성(`_STT_UNSENT`)을
+    지운다 → 지운 행 수. 첨부와 소리는 부른 쪽이 거둔다."""
     cur = conn.execute(
         "DELETE FROM issue_session_chat WHERE id=? AND issue_id=?"
-        " AND (state IN ('kept','sched') OR (state='failed' AND via='sched'))", (int(cid), int(iid)))
+        f" AND (state IN ('kept','sched','stt') OR (state='failed' AND via='sched') OR ({_STT_FAILED}) OR ({_STT_UNSENT}))",
+        (int(cid), int(iid)))
     conn.commit()
     return cur.rowcount
+
+
+# --------------------------------------------------- 음성 메시지 받아쓰기(이슈 #20346)
+
+# 실패한 받아쓰기 — 글이 있는 실패는 보내기 실패라 여기에 안 든다(기존 「다시 보내기」가 맡는다)
+_STT_FAILED = "state='failed' AND voice_dur>0 AND text=''"
+# 받아썼지만 받는 세션을 고르기 전에 실패한 행 — 어느 세션에도 넘긴 적이 없다. 세션을 고른 뒤의 실패는 `sid` 가 차 있고(들어갔는지
+# 모르는 것도 여기다) 기존 「다시 보내기」가 기록을 보고 가른다. 둘이 겹치지 않아 한 글이 두 길로 가지 않는다
+_STT_UNSENT = "state='failed' AND voice_dur>0 AND text<>'' AND stt_then='send' AND sid='' AND via=''"
+
+
+def stt_failed(row):
+    """실패한 받아쓰기 행인가 — `_STT_FAILED` 와 같은 잣대."""
+    return bool(row["state"] == "failed" and row["voice_dur"] and not row["text"])
+
+
+def stt_unsent(row):
+    """받아썼지만 어느 세션에도 넘긴 적 없는 실패인가 — `_STT_UNSENT` 와 같은 잣대."""
+    return bool(row["state"] == "failed" and row["voice_dur"] and row["text"] and row["stt_then"] == "send"
+                and not row["sid"] and not row["via"])
+
+
+def _stt_update(conn, sets, args, where, where_args):
+    """음성 행 상태 바꾸기 한 문장 → 바뀐 행 수. `updated` 를 늘 쓴다. 조건이 한 문장 안에 있어 겨루면 늦은 쪽이 0 을 받는다."""
+    cur = conn.execute(f"UPDATE issue_session_chat SET {sets}, updated=? WHERE {where}", (*args, _now(), *where_args))
+    conn.commit()
+    return cur.rowcount
+
+
+def stt_done(conn, cid, text, ratio):
+    """받아쓴 글과 배율을 적는다 — 아직 글이 없는 `stt` 행에만. 상태와 `reason`(지움 대기)은 그대로다. 지움 대기 행이면 `updated` 도
+    그대로 둔다 — 지우는 일이 그 도장으로 자기 몫을 가린다(`stt_purge`)."""
+    cur = conn.execute("UPDATE issue_session_chat SET text=?, stt_ratio=?, updated=CASE WHEN reason=? THEN updated ELSE ? END"
+                       " WHERE id=? AND state='stt' AND text=''", (text, ratio, STT_DROP, _now(), int(cid)))
+    conn.commit()
+    return cur.rowcount
+
+
+def stt_to_kept(conn, cid):
+    """받아쓴 음성 행을 임시저장으로(`then=edit`) — 글이 있고 지움 대기가 아닐 때만. `created` 도 지금이다."""
+    return _stt_update(conn, "state='kept', reason='', created=?", (_now(),),
+                       "id=? AND state='stt' AND text<>'' AND reason<>?", (int(cid), STT_DROP))
+
+
+def stt_to_sched(conn, cid, due, reason):
+    """받아쓴 음성 행의 보내기를 `due` 로 미룬다(한도) — `stt_to_kept` 와 같은 조건."""
+    return _stt_update(conn, "state='sched', due=?, reason=?", (due, reason),
+                       "id=? AND state='stt' AND text<>'' AND reason<>?", (int(cid), STT_DROP))
+
+
+def stt_fail(conn, cid, why, *, sid=None):
+    """음성 행을 실패로 — 지움 대기 행은 두고 0(되돌리면 다시 받아쓴다). `sid` 를 주면 고른 받는 세션을 남긴다."""
+    sets, args = "state='failed', reason=?", [why]
+    if sid is not None:
+        sets += ", sid=?"
+        args.append(sid)
+    return _stt_update(conn, sets, args, "id=? AND state='stt' AND reason<>?", (int(cid), STT_DROP))
+
+
+def stt_again(conn, iid, cid):
+    """실패한 받아쓰기를 다시 `stt` 로. `created` 도 지금이다 — 보내기를 기다리는 시한을 다시 센다."""
+    return _stt_update(conn, "state='stt', reason='', created=?", (_now(),), f"id=? AND issue_id=? AND {_STT_FAILED}",
+                       (int(cid), int(iid)))
+
+
+def stt_resend(conn, iid, cid):
+    """받아썼지만 어느 세션에도 못 넘긴 행(`_STT_UNSENT`)을 다시 보내기 기다림(`stt`, 글은 그대로)으로."""
+    return _stt_update(conn, "state='stt', reason='', created=?", (_now(),), f"id=? AND issue_id=? AND {_STT_UNSENT}",
+                       (int(cid), int(iid)))
+
+
+def stt_purge(conn, cid, stamp):
+    """지움 대기 행을 지운다 → 지운 행 수. 표지를 단 때(`updated`)가 `stamp` 일 때만 — 되돌렸다 다시 지운 행을 옛 일이 먼저 지우지
+    않는다."""
+    cur = conn.execute("DELETE FROM issue_session_chat WHERE id=? AND state='stt' AND reason=? AND updated=?",
+                       (int(cid), STT_DROP, stamp))
+    conn.commit()
+    return cur.rowcount
+
+
+def stt_drop(conn, iid, cid):
+    """`stt` 행에 지움 대기를 단다."""
+    return _stt_update(conn, "reason=?", (STT_DROP,), "id=? AND issue_id=? AND state='stt' AND reason=''",
+                       (int(cid), int(iid)))
+
+
+def stt_undrop(conn, iid, cid):
+    """지움 대기를 걷는다."""
+    return _stt_update(conn, "reason=''", (), "id=? AND issue_id=? AND state='stt' AND reason=?",
+                       (int(cid), int(iid), STT_DROP))
+
+
+def stt_move(conn, cid, new):
+    """음성 행을 팀으로 올린 새 번호로 옮긴다 — 아직 안 간 행(`stt`, 못 받아쓴 것, 어느 세션에도 못 넘긴 것)만. `updated` 는 그대로다
+    (지움 대기의 도장이다)."""
+    cur = conn.execute("UPDATE issue_session_chat SET issue_id=? WHERE id=?"
+                       f" AND (state='stt' OR ({_STT_FAILED}) OR ({_STT_UNSENT}))", (int(new), int(cid)))
+    conn.commit()
+    return cur.rowcount
+
+
+def stt_rows(conn):
+    """모든 `stt` 행(지움 대기 포함), id 차례."""
+    return [dict(r) for r in conn.execute("SELECT * FROM issue_session_chat WHERE state='stt' ORDER BY id")]
+
+
+def stt_ratios(conn, n=20):
+    """최근에 잰 받아쓰기 배율 `n` 개(id 내림차순) — 예상 시간이 중앙값을 쓴다."""
+    return [r[0] for r in conn.execute(
+        "SELECT stt_ratio FROM issue_session_chat WHERE stt_ratio>0 ORDER BY id DESC LIMIT ?", (int(n),))]
 
 
 # ------------------------------------------- 멈춤·끄기 요청 기록(이슈 #2112 설계 5.7)

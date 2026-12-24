@@ -384,6 +384,9 @@ def test_asked_text_reads_card_question_and_last_sentence(monkeypatch, conn):
     assert na.asked_text(conn, dict(r, kind="card"), "reply", "질문 카드") == "범위는?"
     assert na.asked_text(conn, dict(r, kind="perm"), "reply", "권한 요청") == "AskUserQuestion"
     assert na.asked_text(conn, dict(r, kind="held"), "reply", "x") == ""
+    # 세션이 글로 물은 문장이 있으면 그것이다(이슈 #20698)
+    for k in ("ask", "blocked"):
+        assert na.asked_text(conn, {**r, "kind": k, "session": {**r["session"], "want": "보낼까요?"}}, "reply", "x") == "보낼까요?"
 
 
 def test_asked_text_never_raises(monkeypatch, conn):

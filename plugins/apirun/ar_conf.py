@@ -7,12 +7,14 @@
     models = ["…"]
     key_file = "~/.watchdog-api/token-lab"  # 권한 600. 적지 않으면 Authorization 머리말을 보내지 않는다
     context = 200000
-    price = { in = 0.0, out = 0.0, cached = 0.0 }
+    price = { in = 1.0, out = 4.0, cached = 0.1 }  # 100만 토큰당 달러, 0 은 무료. 청구액(`usage.cost`)을 안 줄 때만 쓴다(`ar_ledger.price`)
     efforts = ["low", "high"]
     model_efforts = { "…" = ["low"] }    # 모델마다 다를 때만. 빈 목록은 effort 를 안 받는 모델이다
     extra = {}                           # 요청마다 덧붙일 값
 
 잘못 적은 곳은 목록에서 빠지지 않고 꺼진 채 까닭(`why_off`)을 말한다 — 빠지면 왜 모델이 안 보이는지 알 길이 없다.
+`off_kind` 는 그 까닭이 키를 넣으면 끝나는 것(`key` — 키 파일이 없거나 비었다)인지 설정이나 권한을 고쳐야 하는 것(`conf`)인지
+가른다(이슈 #20686). 하나라도 `key` 밖의 까닭이 있으면 `conf` 다. `key_file` 은 설정에 적은 경로 글이다.
 키 값은 `Place.key` 에만 있다. `repr` 과 예외 글과 까닭에는 넣지 않는다.
 """
 import os
@@ -40,7 +42,8 @@ class ConfError(Exception):
     """곳이나 상태 자리를 쓸 수 없다. 글이 곧 까닭이고 키 값은 들지 않는다."""
 
 
-class Place(namedtuple("Place", "name base_url models context price extra efforts key why_off model_efforts", defaults=({},))):
+class Place(namedtuple("Place", "name base_url models context price extra efforts key why_off model_efforts off_kind key_file",
+                       defaults=({}, "", ""))):
     __slots__ = ()
 
     def efforts_of(self, model):
@@ -60,33 +63,33 @@ def root(*parts):
 
 
 def _read_key(path):
-    """(키, 까닭). 열고 나서 그 파일의 권한을 본다 — 보고 나서 열면 사이에 바뀔 수 있다."""
+    """(키, 까닭, 까닭의 갈래 — `off_kind`). 열고 나서 그 파일의 권한을 본다 — 보고 나서 열면 사이에 바뀔 수 있다."""
     try:
         fd = os.open(os.path.expanduser(path), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
-        return "", f"키 파일이 없다 — {path}"
+        return "", f"키 파일이 없다 — {path}", "key"
     except OSError as e:
-        return "", f"키 파일을 못 열었다 — {path} ({e.strerror})"
+        return "", f"키 파일을 못 열었다 — {path} ({e.strerror})", "conf"
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            return "", f"키 파일이 보통 파일이 아니다 — {path}"
+            return "", f"키 파일이 보통 파일이 아니다 — {path}", "conf"
         if st.st_uid != os.getuid():
-            return "", f"키 파일의 주인이 내가 아니다 — {path}"
+            return "", f"키 파일의 주인이 내가 아니다 — {path}", "conf"
         if stat.S_IMODE(st.st_mode) != 0o600:
-            return "", f"키 파일의 권한이 {stat.S_IMODE(st.st_mode):o} 이다. 600 이어야 한다 — chmod 600 {path}"
+            return "", f"키 파일의 권한이 {stat.S_IMODE(st.st_mode):o} 이다. 600 이어야 한다 — chmod 600 {path}", "conf"
         raw = os.read(fd, _KEY_MAX + 1)
     except OSError as e:
-        return "", f"키 파일을 못 읽었다 — {path} ({e.strerror})"
+        return "", f"키 파일을 못 읽었다 — {path} ({e.strerror})", "conf"
     finally:
         os.close(fd)
     raw = raw.strip()
     if not raw:
-        return "", f"키 파일이 비었다 — {path}"
+        return "", f"키 파일이 비었다 — {path}", "key"
     # 머리말 한 줄에 그대로 실리는 값이다. 줄바꿈이나 빈칸이 들면 다른 머리말을 심을 수 있다.
     if len(raw) > _KEY_MAX or not re.fullmatch(rb"[\x21-\x7e]+", raw):
-        return "", f"키 파일에 한 줄짜리 키가 아닌 것이 들었다 — {path}"
-    return raw.decode("ascii"), ""
+        return "", f"키 파일에 한 줄짜리 키가 아닌 것이 들었다 — {path}", "conf"
+    return raw.decode("ascii"), "", ""
 
 
 def _url(v):
@@ -119,9 +122,9 @@ def _num(v):
 def _place(name, d):
     off = []
     if not _NAME_RE.fullmatch(name):
-        off.append("곳 이름은 소문자와 숫자, -, _ 로 적는다")
+        off.append("API 서버 이름은 소문자와 숫자, -, _ 로 적는다")
     if not isinstance(d, dict):
-        return Place(name, "", (), 0, {}, {}, (), "", "곳의 설정이 표가 아니다")
+        return Place(name, "", (), 0, {}, {}, (), "", "API 서버의 설정이 표가 아니다", off_kind="conf")
     url, why = _url(d.get("base_url"))
     off.append(why)
     models = _strings(d.get("models", []))
@@ -149,17 +152,21 @@ def _place(name, d):
         each = {}
     elif set(each) - set(models or ()):
         off.append("model_efforts 에 models 에 없는 모델이 있다")
-    key = ""
+    key, key_file, for_key = "", "", ""     # for_key: 키를 넣으면 없어지는 까닭
     if "key_file" in d:
         path = d["key_file"]
         if isinstance(path, str) and path.strip():
-            key, why = _read_key(path.strip())
+            key_file = path.strip()
+            key, why, kind = _read_key(key_file)
             off.append(why)
+            for_key = why if kind == "key" else ""
         else:
             off.append("key_file 이 비었다. 키가 없는 서버면 칸을 지운다")
-    why_off = ". ".join(x for x in off if x)
+    off = [x for x in off if x]
+    why_off = ". ".join(off)
+    off_kind = "" if not off else "key" if off == [for_key] else "conf"
     return Place(name, url, models or (), context, {k: float(v) for k, v in price.items()}, extra, efforts or (),
-                 "" if why_off else key, why_off, each)
+                 "" if why_off else key, why_off, each, off_kind, key_file)
 
 
 def places():
@@ -180,10 +187,10 @@ def resolve(model_name):
         if p.name != name:
             continue
         if p.why_off:
-            raise ConfError(f"곳 「{name}」 이 꺼져 있다 — {p.why_off}")
+            raise ConfError(f"API 서버 「{name}」 이 꺼져 있다 — {p.why_off}")
         if model in p.models:
             return p, model
-        raise ConfError(f"곳 「{name}」 에 모델 「{model}」 이 없다 — {', '.join(p.models)}")
+        raise ConfError(f"API 서버 「{name}」 에 모델 「{model}」 이 없다 — {', '.join(p.models)}")
     raise ConfError(f"모르는 모델이다 — {model_name!r}. `[plugins.apirun.places.<이름>]` 에 적은 것만 쓴다")
 
 

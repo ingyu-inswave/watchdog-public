@@ -55,7 +55,7 @@ html[data-wd-solo][data-wd-menu] body.slot>.iw-pane{bottom:calc(53px + var(--sab
 html.iw-open:not(.iw-cover) body{padding-right:calc(var(--iw-w,560px) + var(--iw-r,0px) + var(--gut,16px))}
 @media (min-width:768px){html.iw-open:not(.iw-cover) body{max-width:none;margin:0}}
 @media (max-width:1179px){html.iw-open:not(.iw-cover) body :is(.fab,.fabtog){right:calc(var(--iw-w,560px) + var(--iw-r,0px) + 8px)}}
-html.iw-open.iw-cover body :is(.fab,.fabtog){display:none}   /* 목록을 다 덮으면 비킬 자리가 없다 — 대화의 보내기를 가린다 */
+html.iw-open.iw-cover body :is(.fab,.fabtog,.fabgauge){display:none}   /* 목록을 다 덮으면 비킬 자리가 없다 — 대화의 보내기를 가린다 */
 html.iw-open [data-pane=list] :is(.wf-rp,.wf-cost,.wf-md,.drag-h,.wf-st>.wf-v.xf){display:none!important}
 html.iw-open [data-pane=list] .wf-row{--row-title-lines:2}
 /* 창을 닫은 뒤 보던 행 — 마우스로 닫아도 초점 테두리를 보인다(브라우저는 키로 온 초점에만 그린다). 초점이 떠나면 걷힌다 */
@@ -98,7 +98,7 @@ html.iw-solo #sessionchat.talk{max-height:calc(100dvh - var(--iw-hh,48px))}
   body:has(#sessionchat.talk) .iw-dock:has(>.iw-ask:not([hidden])){bottom:0;z-index:11;padding-bottom:var(--sab)}
   .iw-dock .iw-b{height:44px;min-width:44px;padding:0 12px}
   .iw-dock :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-  body:has(.iw-dock>.iw-ask:not([hidden])) :is(.fab,.fabtog,.fabacts){display:none}
+  body:has(.iw-dock>.iw-ask:not([hidden])) :is(.fab,.fabtog,.fabacts,.fabgauge){display:none}
 }
 /* 폰 폭 — 정보 면 머리는 격자라(셸 `.id-hrow`) 면 줄이 첫 칸 폭에 갇힌다. 넘김 자리가 서면 줄 끝까지 편다(머리 단추 무리는 폰에서 ＋ 의 「이 화면」으로 간다) */
 @media (max-width:700px) and (pointer:coarse){

@@ -76,11 +76,9 @@ import datetime
 import importlib.util
 import json
 import os
-import pathlib
 import re
 import shutil
 import signal
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -335,17 +333,24 @@ def tracker_rows(db_path):
     """({머지 sha 토큰: [(큐 번호, 이슈, 판)]}, {이슈: 제목}) — tracker 를 읽기 전용으로 연다. `merge_request` 의
     머지된 행만, 토큰은 `detail` 첫 낱말(머지 sha 짧은 꼴 — `deploymark` 가 `rev-parse --short` 로 적는다). 파일이
     없거나 못 읽으면 빈 둘과 경고 한 줄."""
-    if not db_path or not os.path.isfile(db_path):
-        say(f"경고 · tracker 가 없다({db_path or '자리 없음'}) — 기록은 머지 커밋 제목의 이슈 번호와 sha 만 싣는다")
+    missing = f"경고 · tracker 가 없다({db_path or '자리 없음'}) — 기록은 머지 커밋 제목의 이슈 번호와 sha 만 싣는다"
+    if not db_path:
+        say(missing)
         return {}, {}
     try:
-        db = sqlite3.connect(pathlib.Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
+        import dbdoor
+        import tracker          # 설정(`config`)을 물고 온다 — `--site` 가 `WATCHDOG_SITE` 를 정한 뒤인 이 자리에서 싣는다
+        # 관제소가 다른 PC 에 있으면 이 PC 에 파일이 없어도 DB 문으로 읽는다(이슈 #20676).
+        if not os.path.isfile(db_path) and dbdoor.side(db_path) != "door":
+            say(missing)
+            return {}, {}
+        db = tracker.connect_ro(db_path)
         try:
             rows = db.execute("SELECT id, issue_id, pan, detail FROM merge_request WHERE state = 'merged'").fetchall()
             titles = dict(db.execute("SELECT id, title FROM issue").fetchall())
         finally:
             db.close()
-    except sqlite3.Error as e:
+    except Exception as e:  # noqa: BLE001 — 설정을 못 실은 것도 「못 읽었다」다. 기록의 덧붙임이라 발행은 세우지 않는다
         say(f"경고 · tracker 를 못 읽었다({type(e).__name__}: {e}) — 기록은 머지 커밋 제목의 이슈 번호와 sha 만 싣는다")
         return {}, {}
     by_sha = {}

@@ -28,7 +28,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import servepy  # noqa: E402 — 콘솔을 다른 파이썬으로 갈아 태우기(이슈 #20670)
 
 if __name__ == "__main__":
+    import owner        # 관제소 PC 가 아니면 여기서 끝난다(이슈 #20676). 갈아타기 앞이다 — 뒤면 갈아탄 파이썬이 못 뜬 것으로 읽힌다
+    owner.require("콘솔")
     servepy.switch()    # site `[console] serve_python` — 갈아타면 돌아오지 않고 이 파일이 그 파이썬으로 처음부터 다시 돈다. 아래 import 가 몇 초라 그 앞이다
+    import dbdoor
+    import pclink
+    dbdoor.beside("콘솔")     # DB 파일 곁에서 돈다. 갈아탄 뒤라야 남는다
+    pclink.ensure()     # DB 를 열기 앞 — 배치와 워커가 지날 문과 다리의 유닛을 본다
 import auth  # noqa: E402 — 요청의 「누구」·로그인 세션(팀 콘솔 P3, #1157)
 import cache  # noqa: E402
 import chain_view  # noqa: E402 — 이슈 화면 「사슬」 보기(이슈 #1956)
@@ -137,6 +143,7 @@ import next_action  # noqa: E402 — 다음 할 일 판정·열람 기록(이슈
 import next_view  # noqa: E402 — 다음 할 일 카드·상세 머리 한 줄(이슈 #1327)
 import delegate_view  # noqa: E402 — 맡길 거리(이슈 #1228)
 import oldissues  # noqa: E402 — 없앤 상태별 목록의 옛 주소 표(이슈 #20619)
+import outpulse  # noqa: E402 — 진행 중 줄의 출력 토큰 `/issues/pulse`(이슈 #20699)
 import palette  # noqa: E402
 import work  # noqa: E402 — 내장 실행기의 대기 일 고리(늦춘 멈춤, #1159)
 import plainchat  # noqa: E402 — 이슈 없이 여는 대화 `/talk`(이슈 #20544)
@@ -157,6 +164,7 @@ import secretary  # noqa: E402 — 조수 시작(이슈 #20111)
 import secretary_board  # noqa: E402 — 조수 판(이슈 #20111 판 3)
 import tempsec  # noqa: E402 — 임시 조수(이슈 #20111 판 3) — 넘기기 대기 일(`temp_give`) 처리기도 import 때 선다
 import chatsched  # noqa: E402 — 예약 발송·임시저장(이슈 #20289) — 대기 일 `chat_sched` 처리기가 import 때 선다
+import chatstt  # noqa: E402 — 음성 메시지 받아쓰기(이슈 #20346) — 대기 일 `chat_stt` 처리기가 import 때 선다
 import forcerelay  # noqa: E402 — 새 세션으로 넘어가기(이슈 #20300) — 일 `force_relay` 처리기가 import 때 선다
 import search  # noqa: E402
 import searchpreview  # noqa: E402 — 검색 창 미리보기 몸통(이슈 #1409 T11)
@@ -501,10 +509,10 @@ def _plain_push_step(conn):
 def _local_queue_loop(*, wait=time.sleep, interval=LOCAL_QUEUE_SEC):
     """내장 실행기의 대기 일 고리 — 때가 된 `queued` 일(늦춘 멈춤, 열린 결정 4)을 `interval` 마다 처리한다. 같은 회차에 임시
     조수 쓸기(`tempsec.sweep` — 결과 없이 끝난 임시 조수 줄, 닫힌 뒤 살아 있는 세션 끄기)와 대화의 폰 알림(`_plain_push_step`)도 돈다.
-    한 번의 실패는 다음 회차를 막지 않고, 일 처리의 실패가 쓸기를 막지 않는다."""
+    일을 잃은 음성 메시지 줍기(`chatstt.sweep`)도 여기서 돈다. 한 번의 실패는 다음 회차를 막지 않고, 일 처리의 실패가 쓸기를 막지 않는다."""
     while True:
         wait(interval)
-        for step in (work.run_queued, tempsec.sweep, _plain_push_step):
+        for step in (work.run_queued, tempsec.sweep, chatstt.sweep, _plain_push_step):
             try:
                 conn = tracker.connect()
                 try:
@@ -542,6 +550,20 @@ def _temp_recover():
         conn = tracker.connect()
         try:
             return tempsec.recover(conn)
+        finally:
+            conn.close()
+    except Exception:                                           # noqa: BLE001
+        traceback.print_exc()
+        return None
+
+
+def _voice_recover():
+    """콘솔이 뜰 때 한 번 — 받아쓰거나 보내던 중에 내려간 음성 메시지의 일을 다시 넣는다(`chatstt.recover`, 이슈 #20346). 대기 일
+    고리보다 먼저 돌아 같은 행의 일이 겹치지 않는다. 실패해도 콘솔은 뜬다."""
+    try:
+        conn = tracker.connect()
+        try:
+            return chatstt.recover(conn)
         finally:
             conn.close()
     except Exception:                                           # noqa: BLE001
@@ -1279,6 +1301,8 @@ MEDIA_FILE_HEADERS = (("Cache-Control", "private, max-age=86400"),
                       ("X-Content-Type-Options", "nosniff"),
                       ("Content-Security-Policy", "default-src 'none'; sandbox allow-same-origin"),
                       ("Content-Disposition", "inline"))
+# 음성 메시지 소리(이슈 #20346)는 지운 뒤 브라우저에 남으면 안 되어 캐시만 끈다
+VOICE_FILE_HEADERS = (("Cache-Control", "no-store"),) + MEDIA_FILE_HEADERS[1:]
 MEDIA_CHUNK = 64 * 1024      # 음성·영상 구간을 디스크에서 끊어 읽는 크기 — 파일 전체를 메모리에 올리지 않는다
 
 
@@ -2134,6 +2158,17 @@ def sessionchat_mark_send(iid, payload, pics=None):
         conn.close()
 
 
+def sessionchat_voice(iid, fields, audio):
+    """POST /issues/<id>/sessionchat/voice 본문 처리(이슈 #20346) — 토큰 검증은 라우트가 이미 했다. 받는 세션 바람(`sid`)을 재려고
+    산 목록을 함께 준다."""
+    agents, agents_err = _agents_or_none()
+    conn = tracker.connect()
+    try:
+        return chatstt.upload(conn, iid, fields, audio, agents=agents, agents_err=agents_err)
+    finally:
+        conn.close()
+
+
 def sessionchat_act(iid, op, fields):
     """POST /issues/<id>/sessionchat/<op> 본문 처리(이슈 #2112 판 2) — 토큰 검증은 라우트가 이미 했다. 팀 모드 404·없는 조작·
     등록부를 못 읽었을 때의 502 는 `sessionacts.act` 가 한 자리에서 정한다(여기서 다시 가르지 않는다). 끄기·끄고 답 보내기·모델
@@ -2740,7 +2775,8 @@ def sessionchat_mark_iid(path):
 
 
 # 조작 이름은 가리지 않는다 — 한두 마디면 이 라우트가 받고 없는 조작은 `sessionacts.act` 가 JSON 404 로 답한다(옛 사슬의 HTML 로
-# 새지 않게, `test_route_error_shape`). `mark` 는 마킹 라우트 몫이라 뺀다 — 술어 라우트는 겹치면 안 된다(`routes.AmbiguousRoute`)
+# 새지 않게, `test_route_error_shape`). `mark` 는 마킹 라우트, `voice` 하나는 녹음 올리기 라우트 몫이라 뺀다 — 술어 라우트는 겹치면
+# 안 된다(`routes.AmbiguousRoute`). `voice/<동작>` 은 이 라우트다
 _SC_OP_RE = re.compile(r"/issues/(\d{1,9})/sessionchat/([^/]+(?:/[^/]+)?)")
 
 
@@ -2748,7 +2784,22 @@ def sessionchat_op(path):
     """POST /issues/<id>/sessionchat/<op>(이슈 #2112 판 2) → `(이슈 번호, 조작)`, 아니면 None. 4~5 세그먼트라
     `parse_issue_path` 허용목록 밖이다(`sessionchat_mark_iid` 와 같은 자리). 숫자는 ASCII 만."""
     m = _SC_OP_RE.fullmatch(path or "")
-    return (int(m.group(1)), m.group(2)) if m and m.group(1).isascii() and m.group(2) != "mark" else None
+    return (int(m.group(1)), m.group(2)) if m and m.group(1).isascii() and m.group(2) not in ("mark", "voice") else None
+
+
+_SC_VOICE_RE = re.compile(r"/issues/(\d{1,9})/sessionchat/voice(?:/(\d{1,15}))?")
+
+
+def sessionchat_voice_ids(path):
+    """`/issues/<id>/sessionchat/voice`(올리기, 이슈 #20346)와 `…/voice/<행 id>`(소리) → `(이슈 번호, 행 id | None)`, 아니면 None. 숫자는
+    ASCII 만."""
+    m = _SC_VOICE_RE.fullmatch(path or "")
+    return (int(m.group(1)), int(m.group(2)) if m.group(2) else None) if m and path.isascii() else None
+
+
+def is_sessionchat_voice(path):
+    """POST /issues/<id>/sessionchat/voice — 녹음 올리기. 본문은 multipart(소리는 `audio`), 응답은 JSON 이다."""
+    return (sessionchat_voice_ids(path) or (0, 0))[1] is None
 
 
 def is_sessionchat_op(path):
@@ -3244,6 +3295,11 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "exact", "/mark/op", "_post_mark_op",
                  auth="field", body="form", resp="json",
                  name="/mark/op"),
+    # 음성 메시지 올리기(이슈 #20346) — 토큰은 필드, 본문 상한은 녹음 상한에 폼 몫을 더한 값, JSON 응답.
+    routes.Route("POST", "pred", is_sessionchat_voice, "_post_sessionchat_voice",
+                 auth="field", body="multipart", resp="json",
+                 max_bytes=lambda: chatstt.MAX_BYTES + 64 * 1024,
+                 name="/issues/<id>/sessionchat/voice"),
     # 세션 대화 조작 일곱(이슈 #2112 판 2) — 멈춤·멈춤 취소·끄기·카드 답·끄고 답 보내기·다시 보내기·거두기. 폼 토큰, JSON 응답.
     routes.Route("POST", "pred", is_sessionchat_op, "_post_sessionchat_op",
                  auth="field", body="form", resp="json",
@@ -3499,7 +3555,7 @@ def _core_screens():
 CORE_HAND_ADDRS = frozenset({
     "/projects", "/search", "/team", "/sw.js", "/favicon.ico", "/go", "/pending", "/confirm", "/op",
     "/f", "/claude-run", "/o", share_page.PATH,
-    changes.PATH, statusbar.PATH, menucount.PATH, scope_picker.PATH, issueload.DATA_PATH, relay_client.LAN_LOGIN_PATH,
+    changes.PATH, statusbar.PATH, menucount.PATH, scope_picker.PATH, issueload.DATA_PATH, outpulse.DATA_PATH, relay_client.LAN_LOGIN_PATH,
     perf_view.PATH, perf_view.OLD_PATH, perf_view.DATA_PATH, perf_view.CHECK_PATH, pc_view.PATH, pc_view.DATA_PATH,
     skyline_page.PATH, skyline_page.DATA_PATH, dashboard_page.PATH, dashboard_page.BODY_PATH,
     rules_page.PATH, rules_page.LIST_PATH, usage_page.PATH, usage_page.CLEAR_PATH, usage_page.PACE_PATH,
@@ -4215,6 +4271,8 @@ def target_ctx(key, *, agents=None):
                       "retap": ui.nav_retap(),
                       # 하단 「검색」 칸을 누르면(이슈 #20619) — `<nav data-find>` 가 이 값이다
                       "find": ui.nav_find(),
+                      # ＋ 단추의 부하(이슈 #20679) — `.fab` 의 `data-load`·`data-breath`·`data-users` 가 이 값이다
+                      "fab": ui.fab_shell(),
                       # 내 링크(이슈 #20434) — 더하면 미리 지은 화면의 메뉴에도 선다
                       "links": ui.links_shell()},
             # 갱신이 실패 중인 캐시 이름 — 실패 기억은 이 프로세스 메모리라 짓기 프로세스는 그 낡음 알림을 못 그린다(miss 로 돌린다)
@@ -4296,6 +4354,8 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
         ui.set_phone_slot(shell.get("slot"))       # 폰 하단 끝 단추(이슈 #20544)
         ui.set_nav_retap(shell.get("retap"))       # 켜진 하단 탭을 다시 누르면(이슈 #20564)
         ui.set_nav_find(shell.get("find"))         # 하단 「검색」 칸을 누르면(이슈 #20619)
+        fab = shell.get("fab") or {}
+        ui.set_fab(fab.get("load"), fab.get("breath"), fab.get("users"))   # ＋ 단추의 부하(이슈 #20679)
         mine_links = shell.get("links") or []
         if mine_links != ui.links_shell():         # 내 링크(이슈 #20434) — 더하고 지운 것을 짓기 프로세스도 따라온다
             ui.set_my_links(mine_links)
@@ -5321,6 +5381,19 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 boxstat.SAMPLER.procs_wanted()
                 got = issueload.load_reply(boxstat.SAMPLER, issueload.ATTR, issuelow.lowered())
+                if (q.get("users") or [""])[0] == "1":          # 폰 ＋ 판의 「많이 쓰는 것」(이슈 #20679) — 5초마다 도는 목록의 물음은 그대로다
+                    got.update(perf_view.load_users(boxstat.SAMPLER, issueload.ATTR))
+                self._send_bytes(200, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                                 (("Cache-Control", "no-store"),))
+                return
+            elif u.path == outpulse.DATA_PATH:
+                # 진행 중 줄의 출력 토큰(이슈 #20699) — 목록이 보이는 동안 5초마다 묻는다. 그래서 감사 줄을 남기지 않는다(`issueload.DATA_PATH` 와 같다).
+                # 표로 온 요청은 글 없는 404 다. 이 갈래도 `/issues/<번호>` 길 읽기보다 앞이다.
+                _REQ.logged = True
+                if config.request_ticket():
+                    self._send_bytes(404, b"", "text/plain; charset=utf-8", _NOSNIFF)
+                    return
+                got = outpulse.reply(tracker.connect, time.time(), auth.acting_user())
                 self._send_bytes(200, json.dumps(got, ensure_ascii=False).encode(), "application/json; charset=utf-8",
                                  (("Cache-Control", "no-store"),))
                 return
@@ -5374,6 +5447,8 @@ class Handler(BaseHTTPRequestHandler):
                 # `s` 는 이 기기가 기억한 범위 키(전체면 null, 이슈 #20179 판 4) — 배지가 `by[경로][s]` 를 그린다. 잠시 보기는 따르지 않는다(판단 47)
                 # `nm` 은 답에 나온 범위 키의 이름(작업 7) — 레일·칩의 「<저장소> 문제 n」·「<저장소> 줄 정지」 글이 쓴다
                 got = {**MENU.reply(), "s": ui.scope()}
+                if not config.request_ticket():     # 폰 ＋ 단추의 부하(이슈 #20679) — 링크 표로 온 요청에는 싣지 않는다(`/statusbar` 가 404 인 것과 같은 까닭)
+                    got["load"] = statusbar.phone_load(boxstat.SAMPLER, datetime.datetime.now())
                 self._send_bytes(200, json.dumps({**got, "nm": scope.names(got)}).encode(), "application/json; charset=utf-8",
                                  (("Cache-Control", "no-store"),))
                 return
@@ -5899,6 +5974,23 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     _log("GET", self.path,
                          bool(self.headers.get("X-Watchdog-Token")), 200)
+                    return
+            elif (sessionchat_voice_ids(u.path) or (0, None))[1] is not None:
+                # 음성 메시지 소리(이슈 #20346) — 그 이슈의 음성 행일 때만, 구간 요청을 받는다. 아무것도 쓰지 않는다.
+                conn = tracker.connect()
+                try:
+                    path = chatstt.sound(conn, *sessionchat_voice_ids(u.path))
+                finally:
+                    conn.close()
+                try:
+                    size = os.path.getsize(path) if path else 0
+                except OSError:            # 찾은 뒤 지워졌다
+                    size = 0
+                if not size:
+                    code, body = 404, _page("없는 소리 — 지웠거나 음성 메시지가 아니다", active="/issues")
+                else:
+                    code = self._send_media_file(path, size, "audio/webm", headers=VOICE_FILE_HEADERS)
+                    _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
                     return
             elif (u.path.startswith("/issues/") and "/file/" in u.path
                   and u.path.endswith("/media")):
@@ -8277,6 +8369,22 @@ class Handler(BaseHTTPRequestHandler):
             iid, fields, [f for f in ffiles if f["name"] == "img"])
         self._sessionchat_reply(iid, want_json, code, obj)
 
+    def _post_sessionchat_voice(self, u, length):
+        """POST /issues/<id>/sessionchat/voice(이슈 #20346) — 토큰은 multipart 필드라 여기서 잰다. 몸통은 `chatstt.upload` 하나다."""
+        iid, _cid = sessionchat_voice_ids(u.path)
+        data = self.rfile.read(length) if length else b""
+        fields, ffiles = issue_file.parse_multipart(data, self.headers.get("Content-Type", ""))
+        if len(data) != length:
+            code, obj = 400, {"error": f"녹음이 오다 끊겼다({len(data)}/{length}B) — 다시 보낸다"}
+        elif fields is None:
+            code, obj = 400, {"error": "녹음 폼의 꼴이 아니다 — 화면을 다시 열고 보낸다"}
+        elif not auth.form_ok((fields.get("token") or [""])[0]):
+            code, obj = 403, {"error": "토큰 불일치"}
+        else:
+            audio = next((f["data"] for f in ffiles if f["name"] == "audio"), b"")
+            code, obj = sessionchat_voice(iid, fields, audio)
+        self._relay_json(u.path, code, obj)
+
     def _relay_json(self, path, code, obj):
         self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",
                          (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
@@ -10361,6 +10469,7 @@ def main():
     mymenu.apply_site_hide()
     _factory_sweep()    # 공장값과 같은 옛 설정 행·메뉴 이름 지우기(이슈 #20509) — 공장 이름을 알아야 해 플러그인을 실은 뒤, 요청 전
     _temp_recover()     # 임시 조수 「띄우는 중」 정리(이슈 #20111 판 3) — 대기 일 고리와 요청보다 먼저
+    _voice_recover()    # 받아쓰던 음성 메시지의 일 다시 넣기(이슈 #20346) — 같은 까닭
     _relay_recover()    # 넘기는 중에 내려간 relay 행 정리·받아 둔 글 넘기기(이슈 #20300) — 같은 까닭으로 대기 일 고리보다 먼저
     _local_queue()
     _team_sync()

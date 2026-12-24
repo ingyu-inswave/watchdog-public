@@ -338,7 +338,7 @@ def test_the_plain_page_head_carries_a_hidden_name_label_and_the_switch_cell(mon
     label = re.findall(r'<span class="appname"[^>]*></span>', out)
     assert len(label) == 1 and " hidden>" in label[0] and 'data-app-host="pc-&lt;1&gt;"' in label[0]
     assert out.index('<div class="top"') < out.index("data-app-name") < out.index("</h1>") + 400          # 머리 줄 안, 제목 뒤다
-    assert re.search(r'<button type="button" class="fabact fabapp" data-app-consoles hidden>[^<]*<[^>]*>dns</[^>]*><span class="fabn">관제소 바꾸기</span></button>', out)
+    assert re.search(r'<button type="button" class="fabact fabapp" data-app-consoles hidden aria-label="관제소 바꾸기">[^<]*<[^>]*>dns</[^>]*><span class="fabn">관제소<span class="fabpc"> 바꾸기</span></span></button>', out)
     assert re.search(r'data-app-settings hidden>[^<]*<[^>]*>settings</[^>]*><span class="fabn">앱 설정</span><span class="fabnew" data-app-news hidden>새 버전</span></button>', out)
 
 
@@ -700,7 +700,7 @@ def test_the_hiding_rule_is_in_the_shell_css_and_the_cell_stands_before_app_sett
     assert re.search(r'html\.wd-norec a\[href\$="/app/rec"\]\{display:none !important\}', ui.CSS)
     out = _plain()
     assert re.search(r'<button type="button" class="fabact fabapp" data-app-rec hidden>[^<]*<[^>]*>graphic_eq</[^>]*><span class="fabn">폰 녹음</span></button>', out)
-    assert out.index("data-app-rec") < out.index("data-app-settings") < out.index("data-app-consoles")
+    assert out.index("data-app-rec") < out.index("data-app-consoles") < out.index("data-app-settings")      # 앱 설정이 절 머리 줄의 오른쪽 끝이다(이슈 #20679)
 
 
 # 검색 결과의 「폰 녹음」(작업 7c) — 검색 창은 고른 결과를 누름이 아니라 스크립트(`go`)로 옮긴다. 앱이 녹음 화면을 띄운 뒤 뒤로 가도
@@ -712,9 +712,9 @@ def _cut(start, end="\n  };\n"):
 
 
 def _pick(native, act, base="", href="/app/rec"):
-    """다리를 띄운 창에서 검색 창의 `key`·`activate`·`leave`·`go` 원문을 그대로 돌린다. `act` 는 고르는 길."""
+    """다리를 띄운 창에서 검색 창의 `key`·`activate`·`leave`·`going`·`move`·`go` 원문을 그대로 돌린다. `act` 는 고르는 길."""
     fns = (_cut("  function app(h){", "\n  }\n") + _cut("  function go(h){", "\n") +
-           _cut("  P.leave = function") + _cut("  P.activate = function") + _cut("  P.key = function"))
+           _cut("  P.leave = function") + _cut("  P.move = function") + _cut("  P.going = function", "\n") + _cut("  P.activate = function") + _cut("  P.key = function"))
     return _run(
         "var S0 = {}; (new Function('window', %s))(S0);\n" % json.dumps(ui.SEARCH_JS)
         + "var W = boot({native: %s, base: %s});\n" % (native or "undefined", json.dumps(base))

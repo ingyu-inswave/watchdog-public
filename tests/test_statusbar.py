@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 from html.parser import HTMLParser
 
 import pytest
@@ -2064,3 +2065,80 @@ def test_public_channel_conn_cell_still_speaks_behind_and_links_team_for_token(v
     assert text(h) == "연결 뒤처짐" and 'href="/update"' in h
     _link(conn, "token")
     assert 'href="/team"' in line()["conn"]
+
+
+# ── 폰 ＋ 단추의 부하(이슈 #20679) — `/menu-counts` 의 `load` ────────────────────
+
+def _phone(**over):
+    return sb.phone_load(Box(**{"cores": 24, **over}), NOW)
+
+
+@pytest.mark.parametrize("one, lv", [(9.8, ""), (51.6, "warn"), (24.0, ""), (24.04, "")])
+def test_phone_load_level_is_the_box_level(one, lv):
+    """정도는 `box()` 의 답 그대로다 — 24.04 는 화면에 24.0 으로 보이므로 넘지 않았다."""
+    got = _phone(load=(one, 38.44, 29.25))
+    assert got["lv"] == sb.box(Box(cores=24, load=(one, 38.44, 29.25)), NOW)["load"]["level"] == lv
+    assert got["cores"] == 24 and got["l"] == [round(one, 1), 38.4, round(29.25, 1)]
+    assert got["box"] == sb.box_name() and got["o"] == [] and "fail" not in got
+
+
+def test_phone_load_uses_the_site_box_name(monkeypatch):
+    monkeypatch.setattr(config, "dash_machine_names", lambda: {"local": "서버실"})
+    assert _phone()["box"] == "서버실"
+    assert _phone(at=None)["box"] == "서버실"
+
+
+@pytest.mark.parametrize("over, word, why", [
+    ({"at": None, "cpu": None, "load": None, "temp": None, "mem": None, "disk": None, "cpu_hist": []}, "재는 중", "첫 값"),
+    ({"at": TS - 31}, "못 읽음", "수집기 응답 없음")])
+def test_phone_load_whole_box_failure(over, word, why):
+    got = _phone(**over)
+    assert got["fail"][0] == word and why in got["fail"][1]
+    assert got["o"] == [] and set(got) == {"box", "fail", "o"}
+
+
+def test_phone_load_without_a_core_count_fails_only_the_load():
+    got = _phone(cores=None, mem={"used": 92, "total": 100, "free": 8})
+    assert got["fail"] == ["못 읽음", "코어 수를 못 읽었다"]
+    assert set(got) == {"box", "fail", "o"} and got["o"] == [["mem", "메모리", "92%", "warn"]]
+    assert _phone(load=None)["fail"] == ["못 읽음", "이번 표본에서 못 읽었다"]
+
+
+def _disk(path, pct):
+    return {"path": path, "pct": pct, "used": 1, "size": 2 * GB, "avail": GB}
+
+
+def test_phone_load_other_troubles_are_ordered_by_severity():
+    got = _phone(mem={"used": 92, "total": 100, "free": 8}, disk=[_disk("/data", 40), _disk("/", 96)])
+    assert got["o"] == [["disk", "디스크 /", "96%", "stop"], ["mem", "메모리", "92%", "warn"]]
+
+
+def test_phone_load_names_every_trouble_in_key_order():
+    over = dict(cpu=95.2, temp={"now": 80.0, "high": 80.0}, mem={"used": 92, "total": 100, "free": 8}, disk=[_disk("/data", 87)])
+    assert _phone(**over)["o"] == [["temp", "온도", "80°", "warn"], ["disk", "디스크 /data", "87%", "warn"],
+                                   ["mem", "메모리", "92%", "warn"], ["cpu", "CPU", "95%", "warn"]]
+    assert _phone(temp={"now": 91.0, "high": 80.0})["o"] == [["temp", "온도", "91°", "stop"]]
+
+
+def test_phone_load_unread_values_go_last_and_measuring_is_left_out():
+    got = _phone(mem=None, disk=None, cpu=None, temp={"now": 91.0, "high": 80.0})
+    assert got["o"] == [["temp", "온도", "91°", "stop"], ["disk", "디스크", "못 읽음", "off"],
+                        ["mem", "메모리", "못 읽음", "off"], ["cpu", "CPU", "못 읽음", "off"]]
+    assert _phone(cpu=None, cpu_hist=[None], temp=None)["o"] == []        # 첫 표본의 사용률은 「재는 중」, 센서 없는 온도
+
+
+def test_menu_counts_carries_the_load(monkeypatch):
+    monkeypatch.setattr(boxstat, "SAMPLER", Box(at=time.time(), cores=24, load=(51.6, 38.4, 29.3)))   # 라우트는 지금 시각으로 낡음을 잰다
+    with helpers.LiveConsole() as c:
+        got = json.loads(c.get(mc.PATH)[1])
+    assert got["load"]["lv"] == "warn" and got["load"]["l"] == [51.6, 38.4, 29.3] and "s" in got
+
+
+@pytest.mark.parametrize("who", [{relayproto.H_TICKET: "0123456789abcdef" * 2},
+                                 {relayproto.H_TICKET: "0123456789abcdef" * 2, relayproto.H_GUEST: "1"},
+                                 {relayproto.H_GUEST: "1"}], ids=["표", "손님의 표", "표 없는 손님"])
+def test_menu_counts_has_no_load_over_a_ticket(relay_srv, monkeypatch, who):
+    """링크 표면에는 `load` 열쇠 자체가 없다 — 표로 온 요청이 `/menu-counts` 에 닿지 못하면 그것도 같다."""
+    monkeypatch.setattr(boxstat, "SAMPLER", Box(cores=24))
+    code, _headers, body = helpers.relay_request(relay_srv, "GET", mc.PATH, who)
+    assert b'"load"' not in body, code

@@ -513,7 +513,8 @@ def test_guide_and_tail_ask_so_that_the_answer_comes_back(conn):
     with open(secretary.TEMPLATE, encoding="utf-8") as f:
         guide = f.read()
     asks = re.findall(r"`\{wd_bin\}/issue-ask [^`]*`", guide)
-    assert asks and all("--wait" in a for a in asks), asks
+    # 승인 카드(`--approve`)는 스스로 기본값이 없다 — `--wait` 를 주면 CLI 가 거절한다(이슈 #20693)
+    assert asks and all("--wait" in a or "--approve" in a for a in asks), asks
     for text in (guide, issues.followup_block("{{issue}}", 90, False, mode="secretary")):
         assert "{wd_bin}/issue-wait-decision {{issue}}" in text
 

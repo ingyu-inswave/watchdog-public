@@ -56,7 +56,7 @@ def test_panel_page_keeps_the_old_mark_button():
 
 def test_dial_order():
     html = ui.page("t", "<p>b</p>")
-    dial = re.search(r'<div class="fabacts">(.*?)</div>', html, re.S).group(1)
+    dial = re.search(r'<div class="fabacts">(.*?)<label class="fabmain"', html, re.S).group(1)
     order = re.findall(r'새 이슈|인박스에 던지기|화면 보내기|class="fabsep"|맨위로', dial)
     assert order == ["새 이슈", "인박스에 던지기", "화면 보내기", 'class="fabsep"', "맨위로"]
     b = re.search(r'<button type="button" class="fabact" data-ss-open="\.topsend">.*?</button>', dial, re.S).group(0)

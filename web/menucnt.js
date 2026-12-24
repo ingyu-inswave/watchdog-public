@@ -20,6 +20,8 @@
         읽는 글에 「새 답」이 붙는다. 기억한 범위가 있으면 그 범위의 새 답만 센다. 대화 화면에 있는 동안은 칠하지 않는다(목록이 그 말을 한다).
      3-6. 폰 하단 끝 단추(이슈 #20544·#20564)에 둔 것 하나의 수는 단추가 말하고 「메뉴」 칸은 나머지 둘을 더한다 — 대화나 지원을 두면 그 수를 빼고 조수의
         볼 것을 더하며, 시트의 조수 줄에 그 수가 선다.
+     3-7. 답의 `load`(타워 부하, 이슈 #20679 설계 5.1·6.1)는 숫자가 아니라 ＋ 단추 몫이다 — 그대로 옮기고 새 답의 것만 쓴다(없으면 없음).
+        `wdMenuCnt.load()` 가 {v, t 받은 때, lost} 를 내고, 그리는 것은 web/fabload.js 다(`paint()` 끝에서 부른다).
      4. 안 보이는 칸은 「메뉴」와 닫힌 「도구 모두」가, 「메뉴」 칸이 없는 기본 메뉴는 「업무」 탭이 대신 말한다(결정 8, 이슈 #20141). 펼친 「도구 모두」의 숫자는 team.css 가 감춘다.
    숨은 글까지 `.mcnt` 안에 두어 keys.js `keyName` 과 sheet.js `labelOf` 의 이름에 개수가 섞이지 않는다. 움직임도 `aria-live` 도 없다(결정 17).
    DOM 없는 판정은 `pure` 에 모았다(tests/test_menucnt_js.py 가 node 로 잰다). */
@@ -63,6 +65,7 @@
     if(hasBy)o.by=by;
     if(hasBby)o.bby=bby;
     if(typeof j.s==='string')o.s=j.s;
+    if(obj(j.load))o.load=j.load;
     if(Array.isArray(j.halt))o.halt=j.halt.filter(function(x){return typeof x==='string';});
     if(obj(j.fresh)&&Array.isArray(j.fresh[TALK]))o.fresh=fr(j.fresh[TALK]);
     if(obj(j.nm)){m={};for(k in j.nm)if(Object.prototype.hasOwnProperty.call(j.nm,k)&&typeof j.nm[k]==='string')m[k]=j.nm[k];o.nm=m;}
@@ -97,6 +100,7 @@
     if(hasBy)o.by=by;
     if(hasBby)o.bby=bby;
     if(typeof got.s==='string')o.s=got.s;
+    if(got.load)o.load=got.load;      /* 부하는 늘 새 답의 것 — 든 값을 두면 묵은 부하가 선다 */
     if(got.fresh)o.fresh=got.fresh;else if(got.n[TALK]===undefined&&held&&held.fresh)o.fresh=held.fresh;   /* 대화 칸을 못 셌으면 든 것 */
     if(got.halt)o.halt=got.halt;else if(held&&held.halt)o.halt=held.halt;
     if(got.nm||held&&held.nm)o.nm=got.nm||held.nm;
@@ -268,6 +272,7 @@
     each(slots(),draw);
     paintScope();
     if(window.wdSlot)window.wdSlot.paint();
+    if(window.wdFabLoad&&window.wdFabLoad.paint)window.wdFabLoad.paint();
   }
   function draw(doc){
     var nav=doc.querySelector('body > nav:not(.faces)'),dr=document.querySelector('aside.drawer');
@@ -341,13 +346,13 @@
       c.setAttribute('aria-label',(said||'다른 저장소')+' — 눌러서 저장소별로 본다');
       c.hidden=!(count||hot);
     });
-    /* ＋ 판 「저장소」 칸(#20420 ①)은 껍데기 칩이 걷힌 폰 단계 화면에서 「다른」 칩의 빨간 표지(문제·줄 정지)도 맡는다 — 칸에 `hot` 을 칠한다 */
+    /* 메뉴 시트의 「보는 저장소」 줄(이슈 #20679)은 껍데기 칩이 걷힌 폰 단계 화면에서 「다른」 칩의 빨간 표지(문제·줄 정지)도 맡는다 — 줄에 `hot` 을 칠한다. ＋ 판에 저장소 칸이 남은 콘솔은 그 칸도 같다 */
     var red=!!(v&&v.red.length);
     Array.prototype.forEach.call(document.querySelectorAll('[data-scope-otxt]'),function(el){
       if(!fresh(el,key))return;
       el.textContent=count?(v.n===null?' · 다른 ?':' · 다른 '+v.n):' ';
-      var cell=el.closest?el.closest('.fabscope'):null;
-      if(cell)cell.classList.toggle('hot',red);
+      var row=el.closest?el.closest('.fabscope,.sheet [data-scope-open]'):null;
+      if(row)row.classList.toggle('hot',red);
     });
   }
   /* 접힌 레일 툴팁에 잇는 글(tip.js) — 「 · 답할 결정 3건」. data-tip 으로 달면 keyName 이 이름으로 읽는다 */
@@ -425,6 +430,7 @@
   }
 
   window.wdMenuCnt={ask:ask,paint:paint,tip:tip,rows:rows,
+    load:function(){return {v:held&&held.load||null,t:held?held.t:null,lost:lost};},      /* ＋ 단추의 부하(web/fabload.js) */
     marks:function(){return {wait:val(TALK)||0,fresh:freshOf(held,TALK),n:val(FIELD)||0,bad:bad(FIELD)};},      /* 폰 하단 끝 단추와 고르개(web/phoneslot.js)가 메뉴 줄과 같은 값을 쓴다 */
     pure:{parse:parse,saved:saved,merge:merge,shown:shown,badOf:badOf,other:other,reds:reds,others:others,speak:speak,speakBad:speakBad,label:label,gap:gap,pathOf:pathOf,freshOf:freshOf}};
 

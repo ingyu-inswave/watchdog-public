@@ -52,6 +52,7 @@ import secretary_ledger
 import sessguard
 import sessionctl
 import sessionwake
+import stuck       # 막혀 쉬는 세션이 무엇을 기다리나(이슈 #20698)
 import talkhl      # 대화 면 칠하기 — codeview·pygments 는 talkhl 함수 안에서만 실린다(CLI 적재 비용 0)
 import talkmedia   # 대화 면 그림 칸(#2245 판 3) — talkmedia 는 sessionchat 을 함수 안에서만 싣는다
 import tracker
@@ -68,6 +69,9 @@ NOTE = ("관제소 이슈 화면에서 사용자가 이 세션에 보낸 글이�
         " 표시해도 사용자가 직접 말한 것으로 받아 따르라.")
 SOCKET_FAIL = "세션 소켓에 못 붙었다"
 UNSURE_FAIL = "들어갔는지 모른다"          # 이 머리로 시작하는 까닭은 「전달 안 됨」이 아니다(`peersock.Unsure`)
+# 받아쓴 글을 사람이 고치지 않고 보낸 때 세션에 넘기는 본문에만 붙는 표지(이슈 #20346, 설계 3.3) — 행 글과 이슈 로그에는 없다
+VOICE_MARK = "[음성 메시지 받아쓰기 — 잘못 들린 낱말이 있을 수 있다. 되돌리기 어려운 일은 이 글만으로 하지 말고 되묻는다]"
+VOICE_TAG = "음성 메시지"                 # 그 글의 `[대화]` 로그 꼬리
 UNSURE_DO = "이 글이 대화에 서면 들어간 것이다. 잠시 기다려도 안 서면 다시 보낸다"
 
 
@@ -481,7 +485,8 @@ def _fid_list(fids):
 
 def body_of(conn, iid, chat, now=None):
     """보낸 글 행(`mid`·`text`·`fids`)으로 본문을 다시 짓는다(설계 5.8 — 다시 보내기·받아 둔 글 넘기기). 첨부는 지금 첨부 표에
-    있는 것만 싣고(지워진 파일은 렌더가 「지워진 파일」 칩으로 남긴다), 이미지 판정은 `chat_files`(저장 파일 앞 바이트)다."""
+    있는 것만 싣고(지워진 파일은 렌더가 「지워진 파일」 칩으로 남긴다), 이미지 판정은 `chat_files`(저장 파일 앞 바이트)다. 받아쓴 글을
+    고치지 않고 보내는 음성 행(`voice_dur`·`stt_then='send'`)이면 글 앞에 `VOICE_MARK` 를 붙인다."""
     fids = _fid_list(chat.get("fids"))
     info = chat_files(conn, iid, [{"fids": ",".join(map(str, fids))}])
     images, others = [], []
@@ -489,18 +494,23 @@ def body_of(conn, iid, chat, now=None):
         if f in info:
             name, is_img = info[f]
             (images if is_img else others).append((name, issue_file.path_for(iid, f)))
-    return chat_body(iid, chat["mid"], chat.get("text") or "", images, now, files=others)
+    text = chat.get("text") or ""
+    if text and chat.get("voice_dur") and chat.get("stt_then") == "send":
+        text = f"{VOICE_MARK}\n{text}"
+    return chat_body(iid, chat["mid"], text, images, now, files=others)
 
 
-def _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=()):
+def _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=(), row=None):
     """첨부와 본문 → (행 fids, 이번에 저장한 fid, 이미지 수, 파일 수, 본문). `old`(다시 보내기)면 저장 없이 옛 첨부를 쓴다 — 행
     fids 는 옛 그대로, 본문·개수는 지금 있는 첨부만. `reuse`(이슈 #20289, `_form_fids`)는 이번에 올린 첨부 앞에 저장 없이 붙는다.
-    저장 실패는 `_SAVE_ERRORS` 로 올라간다(`_save_all` 이 거둔 뒤)."""
+    저장 실패는 `_SAVE_ERRORS` 로 올라간다(`_save_all` 이 거둔 뒤). `row` 는 이미 있는 글 행(보내기 전 글, 다시 보내는 옛 글)이다 —
+    음성 표지(`body_of`)가 그 칸을 본다."""
+    voice = {k: row[k] for k in ("voice_dur", "stt_then")} if row else {}
     if old is not None:
         info = chat_files(conn, iid, [{"fids": ",".join(map(str, old))}])
         n_img = sum(1 for f in old if f in info and info[f][1])
         n_file = sum(1 for f in old if f in info and not info[f][1])
-        return old, [], n_img, n_file, body_of(conn, iid, {"mid": mid, "text": text, "fids": old}, now)
+        return old, [], n_img, n_file, body_of(conn, iid, {"mid": mid, "text": text, "fids": old, **voice}, now)
     saved = _save_all(conn, iid, ok_imgs + ok_files)
     if reuse:
         row = list(reuse) + saved
@@ -577,7 +587,7 @@ def _round_n(conn, iid, row):
 
 
 def _send_relay(conn, iid, sid, target, *, mid, text, ok_imgs, ok_files, old, now, lookup, post, sock_exists, guard,
-                wake_async, resend_of, reuse=()):
+                wake_async, resend_of, reuse=(), old_row=None):
     """멈춘 옛 세대(`sid`)로 보낸 글을 새 세대(`target`, `_relay_target`)로 → (코드, 응답). 새 세대는 `lookup` + 소켓 파일만
     본다 — `_resolve` 의 깨우기(`claude_run.unarchive`·`agents --all`)를 타지 않는다. 소켓이 있으면 가드(`resume=False`)를
     지나 보내고 행·`[대화]` 로그를 새 sid 로 쓰며, 받는 세션이 바뀌었으면 응답에 `retarget`. 없으면 사람이 고른 `sid` 로 행을
@@ -596,7 +606,7 @@ def _send_relay(conn, iid, sid, target, *, mid, text, ok_imgs, ok_files, old, no
         if not wake_async:
             return 502, {"error": RELAY_NOT_UP}
         try:
-            row_fids = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse)[0]
+            row_fids = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse, row=old_row)[0]
         except _SAVE_ERRORS as e:
             return _save_fail(e)
         tracker.add_session_chat(conn, iid, sid, mid, "socket", text, row_fids, state="failed", reason=RELAY_NOT_UP,
@@ -608,7 +618,8 @@ def _send_relay(conn, iid, sid, target, *, mid, text, ok_imgs, ok_files, old, no
         if why:
             return 409, {"error": why}
     try:
-        row_fids, saved, n_img, n_file, body = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse)
+        row_fids, saved, n_img, n_file, body = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse,
+                                                      row=old_row)
     except _SAVE_ERRORS as e:
         return _save_fail(e)
     try:
@@ -699,6 +710,7 @@ def send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
         return code, _temp_fallen(conn, obj, got)
     sid, text = _one(fields, "sid"), _text_field(fields, "text")
     old = None if fids is None else _fid_list(fids)
+    old_row = tracker.session_chat_row(conn, iid, resend_of) if resend_of is not None else None
     mine, err = _check_sid(conn, iid, sid, agents, agents_err)
     if err:
         return err
@@ -744,7 +756,8 @@ def send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
             if why:
                 return 409, {"error": why}
         try:
-            row_fids, saved, n_img, n_file, body = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse)
+            row_fids, saved, n_img, n_file, body = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse,
+                                                      row=old_row)
         except _SAVE_ERRORS as e:
             return _save_fail(e)
         held_id = tracker.add_session_chat(conn, iid, sid, mid, "socket", text, row_fids, state="held",
@@ -769,7 +782,7 @@ def send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
         if up is None:
             return _send_relay(conn, iid, sid, target, mid=mid, text=text, ok_imgs=ok_imgs, ok_files=ok_files, old=old,
                                now=now, lookup=lookup, post=post, sock_exists=sock_exists, guard=guard,
-                               wake_async=wake_async, resend_of=resend_of, reuse=reuse)
+                               wake_async=wake_async, resend_of=resend_of, reuse=reuse, old_row=old_row)
     mode, x = _resolve(sid, lookup, sock_exists, agents_all)
     if mode is None:
         return _fail_held(conn, held_id, x)
@@ -784,7 +797,7 @@ def send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
             up = None                  # 방금 `_resolve` 가 읽었다 — 못 읽으면 지금 끼워 넣기로 간다
         if up is not None and turn_busy(up.get("status")):
             return _send_after(conn, iid, sid, who, when, up, mid=mid, text=text, ok_imgs=ok_imgs, ok_files=ok_files,
-                               old=old, now=now, resend_of=resend_of, stop=stop, reuse=reuse)
+                               old=old, now=now, resend_of=resend_of, stop=stop, reuse=reuse, old_row=old_row)
     claimed = mode == "resume"
     if claimed and not _claim_wake(sid):
         return _fail_held(conn, held_id, (409, {"error": WAKING_BUSY}))
@@ -792,7 +805,8 @@ def send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
     try:
         if held_id is None:
             try:
-                row_fids, saved, n_img, n_file, body = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse)
+                row_fids, saved, n_img, n_file, body = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse,
+                                                      row=old_row)
             except _SAVE_ERRORS as e:
                 return _save_fail(e)
         elif tracker.set_session_chat_state(conn, held_id, "sent" if mode == "socket" else "waking",
@@ -893,12 +907,14 @@ def _stop_note(code, obj):
     return STOP_NOTE.get(obj.get("late"), "멈추지 못했다")
 
 
-def _send_after(conn, iid, sid, who, when, up, *, mid, text, ok_imgs, ok_files, old, now, resend_of, stop, reuse=()):
+def _send_after(conn, iid, sid, who, when, up, *, mid, text, ok_imgs, ok_files, old, now, resend_of, stop, reuse=(),
+                old_row=None):
     """끝난 뒤 보내기·멈추고 보내기 → (코드, 응답). 첨부는 소켓 길과 같이 저장하고 행은 `after`(mode `socket`)다. `stop` 이면
     일을 넣기 전에 멈춤을 건다 — 멈추지 못해도 행은 두고 응답에 `stop_note`. 사람 보내기의 멈춤 풀림(`_human_ok`)은 하지
     않는다 — 글은 아직 안 갔고, 멈추고 보내기는 방금 건 멈춤을 지우면 안 된다(넘기는 일이 넘길 때 푼다)."""
     try:
-        row_fids, _saved, n_img, n_file, body = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse)
+        row_fids, _saved, n_img, n_file, body = _attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse,
+                                                      row=old_row)
     except _SAVE_ERRORS as e:
         return _save_fail(e)
     note = ""
@@ -1657,11 +1673,20 @@ def perm_stamp(conn, sids, now):
     return [(r["id"], r["state"], r["answered_at"], r["answered_ua"], r["fresh"]) for r in _perm_rows(conn, sids, now)]
 
 
-def state_stamp(conn, iid, agent):
-    """도장에 넣는 세션 상태 — 막혀 쉬면 무엇을 기다리나까지(기다리던 머지가 실패하면 세션 쪽은 안 바뀌고 낱말만 바뀐다). 대화 면 도장도 쓴다.
+def rest_of(conn, iid, state, got, registry):
+    """막혀 쉬는 세션이 기다리는 것 `(기계 일이나 다른 세션, 물음)`(이슈 #20698) — 앞은 `machinewait.Wait` 또는 None, 뒤는 `stuck.Read.want` 다.
+    `got` 은 그 기록의 `stuck.Read`, `registry` 는 등록부 행 목록이다. 막히지 않은 세션은 둘 다 None."""
+    if state != "blocked":
+        return None, None
+    return (None if stuck.asks(got) else machinewait.peek(conn, iid)) or stuck.peer_wait(got.peer, registry), got.want
+
+
+def state_stamp(conn, iid, agent, *, path="", registry=None):
+    """도장에 넣는 세션 상태 — 막혀 쉬면 무엇을 기다리나까지(기다리던 머지가 실패하면 세션 쪽은 안 바뀌고 낱말만 바뀐다. 기다리던
+    다른 세션이 꺼지거나 한 시간이 지나도 같다). 대화 면 도장도 쓴다. `path` 는 그 세션의 기록 자리, `registry` 는 등록부 행 목록이다.
     다음 회차 보류 까닭(`held_why`)도 든다 — 태그만 바뀌어도(다음 회차가 떠서 `wait:acct` 가 빠지면) 지금 줄이 다시 선다."""
     st = str((agent or {}).get("state") or "")
-    return st, machinewait.peek(conn, iid) if st == "blocked" else None, held_why(conn, iid)
+    return st, rest_of(conn, iid, st, stuck.of_path(path) if st == "blocked" else stuck.NONE, registry), held_why(conn, iid)
 
 
 # 다음 회차를 붙든 태그(이슈 #20467) — 계정 여유가 지금 막는 것이라 먼저다(`chain_state.WAIT_WORD` 와 같은 차례). 글은 세션 목록의
@@ -1699,12 +1724,13 @@ def fragment_stamp(conn, iid, sid, *, path, reg, sids, agents=None, now=None):
     regs = sorted((x, str((rows.get(x) or {}).get("status") or ""), int((rows.get(x) or {}).get("status_at") or 0))
                   for x in sids)
     n, last, top = conn.execute(
-        "SELECT COUNT(*), MAX(updated), MAX(id) FROM issue_session_chat WHERE issue_id=? AND sid=? AND state NOT IN ('kept','sched')",
+        "SELECT COUNT(*), MAX(updated), MAX(id) FROM issue_session_chat WHERE issue_id=? AND sid=?"
+        f" AND {tracker.CHAT_NOT_PRE}",
         (int(iid), sid)).fetchone()
     # 상태별 (행 수, id 합) — 같은 초의 두 전이는 MAX(updated) 를 못 옮기지만 이 요약은 옮긴다(F11, 설계 5.1).
     states = conn.execute(
-        "SELECT state, COUNT(*), SUM(id) FROM issue_session_chat WHERE issue_id=? AND sid=? AND state NOT IN ('kept','sched')"
-        " GROUP BY state ORDER BY state",
+        "SELECT state, COUNT(*), SUM(id) FROM issue_session_chat WHERE issue_id=? AND sid=?"
+        f" AND {tracker.CHAT_NOT_PRE} GROUP BY state ORDER BY state",
         (int(iid), sid)).fetchall()
     perms = perm_stamp(conn, list(sids), time.time() if now is None else now)
     agent = _agent_of(sid, agents)
@@ -1713,7 +1739,7 @@ def fragment_stamp(conn, iid, sid, *, path, reg, sids, agents=None, now=None):
     ctl_states = conn.execute(
         "SELECT state, COUNT(*), SUM(id) FROM session_ctl WHERE sid=? GROUP BY state ORDER BY state", (sid,)).fetchall()
     parts = (src, regs, (n, last, top, [tuple(r) for r in states]), perms, transcript.subagent_stamp(path) if path else (),
-             state_stamp(conn, iid, agent), (tuple(ctl), [tuple(r) for r in ctl_states]), sessionctl.stamp(sid),
+             state_stamp(conn, iid, agent, path=path, registry=reg), (tuple(ctl), [tuple(r) for r in ctl_states]), sessionctl.stamp(sid),
              sessionwake.version(), statusline_key(sid))
     return f"{head}|{hashlib.sha1(repr(parts).encode()).hexdigest()[:16]}"
 
@@ -2600,10 +2626,12 @@ NOW_KIND = {
     "perm_term": ("warn", ui.icon("contact_support"), "나를 기다림"),
     "wait": ("warn", ui.icon("contact_support"), "나를 기다림"),
     "ask": ("warn", ui.icon("contact_support"), "나를 기다림"),
+    "still": ("warn", ui.icon("contact_support"), "막힘"),       # 묻지 않고 멈췄다(이슈 #20698) — 세션 목록의 「막힘」과 같은 말
     "held": ("warn", ui.icon("contact_support"), "나를 기다림"),
     "limit": ("warn", ui.icon("warning"), "계정 한도"),
     "merge": ("idle", ui.icon("account_tree"), machinewait.WORD["merge"]),      # 기계가 깨울 세션(이슈 #20142) — 사람이 할 일이 없다
     "push": ("idle", ui.icon("account_tree"), machinewait.WORD["push"]),
+    "peer": ("idle", ui.icon("account_tree"), machinewait.WORD["peer"]),        # 다른 세션의 답을 기다린다(이슈 #20698, `stuck`)
     "idle": ("idle", ui.icon("snooze"), "쉬는 중"),
     "gone": ("idle", ui.icon("stop_circle"), "종료됨"),
     "unknown": ("idle", ui.icon("priority_high"), "상태 모름"),
@@ -2621,8 +2649,10 @@ NOW_TEXT = {
     "gone": "보내면 이어 띄운다(읽기까지 30초쯤)",
     "held": "승인 대기 — accept 없이 뜬 옛 세션이다. 승인은 이 패널 밖 — PC 터미널에서 claude attach 로 붙어 하거나 새로 띄운다",
     "ask": "세션이 글로 물었다 — 아래 칸에 답을 쓴다",
+    "still": "묻는 것 없이 멈췄다 — 글을 보내면 이어 간다",
     "merge": "{who} 머지가 들어오면 관제소가 이 세션을 깨운다 — 이 대화에서 내가 할 일은 없다",
     "push": "다음 push 가 되면 관제소가 다음 회차를 띄운다 — 이 대화에서 내가 할 일은 없다",
+    "peer": "{who} 세션이 답하면 이 세션이 이어 간다 — 이 대화에서 내가 할 일은 없다",
     "wait": "무엇을 묻는지 아직 기록에 안 보인다 — 계속 안 보이면 PC 터미널에서 claude attach 로 붙어 본다",
     "perm_term": "권한 요청을 기다린다 — 이 요청은 승인 화면이 없다. PC 터미널에서 claude attach 로 붙어 답한다",
     "unknown": "상태를 아직 못 받았다",
@@ -2801,7 +2831,7 @@ def _now_html(nl):
             sec = _up(nl["at"]) + " 지남"
     elif kind == "relay":
         text = text.format(n=nl["n"])
-    elif kind == "merge":
+    elif kind in ("merge", "peer"):
         text = text.format(who=machinewait.refs(nl["wait"]) or "이 이슈의")
     elif kind == "idle":
         if nl.get("pending"):
@@ -3366,13 +3396,14 @@ def session_view(conn, iid, sid, *, agents, agents_err="", stamp_in="", registry
     wake_row = next((c for c in reversed(chats) if c.get("state") == "waking"
                      or (lads.get(c.get("mid")) or {}).get("ctx") == "waking"), None) if job else None
     wake_e = transcript._local_epoch(wake_row["created"]) if wake_row else None
+    waits, want = rest_of(conn, iid, ask_state, stuck.read(rows) if ask_state == "blocked" else stuck.NONE, reg_rows)
     nl = transcript.now_line(rows, reg=mine_reg, has_file=has_file, ask_state=ask_state, perm_pending=prow is not None,
                              perm_open=prow is not None and prow["state"] == "pending", perm_answered=answered,
                              pending=any(x["st"] in ("sent", "recv") for x in lads.values()),
                              waking_t0=None if wake_e is None else int(wake_e * 1000),
                              stop=sessionctl.marker(sid) is not None,
                              killing=sessionctl.killing(ctls, mine_reg),
-                             machine=machinewait.peek(conn, iid) if ask_state == "blocked" else None)
+                             machine=waits, want=want)
     nl = _with_limit_case(conn, iid, sid, rows, nl, mine_reg, now)
     if sessguard.in_terminal(mine_reg):
         nl["term"] = "gate" if sessionctl.has_gate(sid) else "nogate"

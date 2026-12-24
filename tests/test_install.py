@@ -823,7 +823,7 @@ def test_install_join_ends_joined(team_installed, team_srv):
     out = w.first.stdout
     assert out.index("1 전제\n") < out.index("\n0 버전") < out.index("\n0-1 팀 연결\n") < out.index("\n2 ")
     assert f"4-1 팀 서버 {team_srv.url}\n" in out
-    assert "  이미 있다(600) — 그대로 둔다" in out.split("4-2 연결 토큰")[1].split("4-3")[0]
+    assert "  이미 있다(600) — 그대로 둔다" in out.split("4-2 연결 토큰")[1].split("\n4-3 ")[0]
     assert f"합류: 서버 {team_srv.url}, 나 alice" in out.split("8 팀 서버 확인")[1]
     assert _last(w.first) == _line("joined", login="alice", release=release.number(HERE))
     assert _record(w)["channel"] == "team"
@@ -1509,8 +1509,8 @@ def test_install_update_asks_nothing_and_sends_no_test_notification(tmp_path, st
     assert "  --update — 시험 알림은 보내지 않는다\n" in r.stdout and "도착 확인" not in r.stdout
     assert "--yes — 도착 질문은 건너뛴다" not in r.stdout
     assert f"4-1 팀 서버 {url}\n" in r.stdout                                # 팀 주소는 site.toml 의 것
-    assert "이미 있다(600) — 그대로 둔다" in r.stdout.split("4-2 연결 토큰")[1].split("4-3")[0]
-    assert "  이미 있다(600)\n" in r.stdout.split("4 웹훅")[1].split("4-1")[0]
+    assert "이미 있다(600) — 그대로 둔다" in r.stdout.split("4-2 연결 토큰")[1].split("\n4-3 ")[0]
+    assert "\n  이미 있다(600)" in r.stdout.split("4 웹훅")[1].split("\n4-1 ")[0]    # 줄 머리로 자른다 — PC 실행 번호(r261224-1…)가 든 경로에도 「4-1」이 있다
     assert (w.home / ".watchdog" / "site.toml").read_text(encoding="utf-8") == site_before
     assert (w.home / ".watchdog" / "discord-webhook").read_text(encoding="utf-8").strip() == w.hook_url
     assert (w.home / ".watchdog" / "team-token").read_text(encoding="utf-8") == TEAM_TOKEN + "\n"

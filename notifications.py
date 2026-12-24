@@ -55,7 +55,7 @@ KIND_LABEL = {"watch_fail": "감시", "watch_ok": "복구", "blocked": "막힘",
               "team_link": "팀 연결",
               "recheck": "챙길 차례",
               "work_done": "일 끝남",
-              "sched_fail": "예약 발송 실패",
+              "sched_fail": "예약 발송 실패", "voice_fail": "음성 메시지 실패",
               "merge_fail": "머지 실패", "notice_digest": "통지 묶음",
               "report_done": "완료 리포트", "report_ask": "확인 요청 리포트",
               "quiet_digest": "밤사이", "other": "기타"}
@@ -735,7 +735,10 @@ def render_page(token, *, kind="", lane="", n=PAGE, q="", read=""):
             f'<div data-wd-nlist>{listing}</div>',
             # 목록 밖 절(경고 줄·설정)은 거르는 동안 접는다
             f'<div data-wd-fhide>{_warn_if_restrictive(pref)}{_pref_form(token, pref)}</div>',
-            f'<script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>']
+            f'<script>{ui.FILTERBOX_JS}</script><script>{ui.LISTFIND_JS}</script>',
+            # 폰의 뒤로 한 번은 「종류 더」 판만 접는다(이슈 #20682) — 이 스크립트가 셸 번들보다 먼저 돌아 펼 때 `wdBack` 을 찾는다
+            "<script>document.addEventListener('toggle',function(e){var d=e.target;"
+            "if(window.wdBack&&d.matches&&d.matches('details.nmore'))window.wdBack.fold(d);},true);</script>"]
     # 머리에는 제목만 선다(이슈 #2308 판단 1·2). 켜진 종류는 칩 줄 앞 `_filter_line`(「결정 알림만 보는 중 · 해제」)이
     # 말한다 — 옛 부제 「결정만」은 같은 말을 머리에 한 번 더 세웠다(#760 G1-12 가 부제로 옮긴 뒤 G1-9 가 본문 줄을 더했다).
     # 수는 머리 카드 한 자리가 말한다.

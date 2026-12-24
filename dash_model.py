@@ -450,8 +450,8 @@ def _merge(data, M, repo_label):
     return sec
 
 
-_SESS_WORD = {"working": "일하는 중", "busy": "일하는 중", "blocked": "답 기다림", "machine": "머지·push 기다림", "failed": "실패로 멈춤", "done": "끝남(세지 않음)"}
-_SESS_ORDER = {"blocked": 0, "failed": 1, "working": 2, "busy": 2, "machine": 3, "done": 4}
+_SESS_WORD = {"working": "일하는 중", "busy": "일하는 중", "blocked": "답 기다림", "still": "묻지 않고 멈춤", "machine": "저절로 이어짐", "failed": "실패로 멈춤", "done": "끝남(세지 않음)"}
+_SESS_ORDER = {"blocked": 0, "failed": 1, "still": 2, "working": 3, "busy": 3, "machine": 4, "done": 5}
 
 
 def _snow(now, agents, age_s):
@@ -468,16 +468,16 @@ def _snow(now, agents, age_s):
         tail = " · ".join(x for x in (f"답 기다림 {c['blocked']}" if c["blocked"] else "",
                                       f"실패로 멈춤 {c['failed']}" if c["failed"] else "") if x)
     cx = (f"일하는 중 {c['working']} · 답 기다림 {c['blocked']}" + (f" · 실패로 멈춤 {c['failed']}" if c["failed"] else "")
-          + (f" · 머지·push 기다림 {c['machine']}" if c["machine"] else "")
+          + (f" · 묻지 않고 멈춤 {c['still']}" if c["still"] else "") + (f" · 저절로 이어짐 {c['machine']}" if c["machine"] else "")
           + (f" · 알 수 없음 {c['unknown']}" if c["unknown"] else "") + (f" · 세션 상태 {at}" if at else "")) if agents else ""
     items = []
-    for k, v in sorted(states.items(), key=lambda kv: _SESS_ORDER.get(kv[1], 5)):
+    for k, v in sorted(states.items(), key=lambda kv: _SESS_ORDER.get(kv[1], 6)):
         iss = issues.get(k)
         items.append({"b": f"#{iss['issue_id']} {iss['title']}" if iss else k,
                       "t": _SESS_WORD.get(v) or f"알 수 없음({v or '빈 값'})",
                       "href": f"/issues/{iss['issue_id']}/talk" if iss else "/sessions"})
     fresh_min, tick_min = retract.AGENTS_FRESH_S // 60, retract.AGENTS_FRESH_S // 2 // 60
-    row = _row("snow", "지금 도는 세션", st, f"{c['working'] + c['blocked'] + c['machine']}개" if agents else "—", cx=cx, tail=tail, hero=True,
+    row = _row("snow", "지금 도는 세션", st, f"{c['working'] + c['blocked'] + c['still'] + c['machine']}개" if agents else "—", cx=cx, tail=tail, hero=True,
                sheet=_sheet("지금 도는 세션", head_of(st, None) + (f" · 세션 상태 {at}" if at else ""),
                             "지금 몇 개가 일하고 몇 개가 내 답을 기다리나", "답 기다림이 있으면 그 대화로 가서 답한다",
                             (f"세션 상태({at} 에 분류, " if at else "세션 상태(지금은 읽지 못했다, ")
