@@ -14,6 +14,7 @@ import pace  # noqa: E402
 import settings_page  # noqa: E402
 import tracker  # noqa: E402
 import ui  # noqa: E402
+import view  # noqa: E402
 
 
 MARK_GROUP = "mark"
@@ -187,8 +188,10 @@ def _row(html, key):
 
 def test_claude_keys():
     assert defaults.CLAUDE_KEYS == {
-        "launch.acct_floor", "launch.limit_wake", "launch.limit_wake_batch", "launch.pace_room", "launch.model",
-        "launch.next_model", "launch.resume_model", "launch.spawn_model", "chat.model", "ask.draft_model",
+        "launch.acct_floor", "launch.limit_wake", "launch.limit_wake_batch", "launch.pace_room",
+        "ask.draft_model", "ask.draft_effort", "brief.model", "brief.effort", "triage.model", "triage.effort",
+        "subagent.effort_default", "subagent.effort_review", "subagent.effort_check", "subagent.effort_recipient",
+        "subagent.effort_uiux", "subagent.effort_qa",
         "subagent.model_default", "subagent.model_review", "subagent.model_check", "subagent.model_recipient",
         "subagent.model_uiux", "subagent.model_qa"}
 
@@ -217,7 +220,7 @@ def test_claude_rows_are_hidden_and_out_of_search_without_claude(monkeypatch, tm
         assert findlist.SOURCES["settings"].version(conn) != version
     finally:
         conn.close()
-    assert both - listed == {k for k in defaults.CLAUDE_KEYS if k in both} and "launch.model" in both
+    assert both - listed == {k for k in defaults.CLAUDE_KEYS if k in both} and "launch.model" in listed and "brief.model" in both
 
 
 def test_saving_settings_keeps_hidden_claude_values(monkeypatch, tmp_path):
@@ -225,6 +228,7 @@ def test_saving_settings_keeps_hidden_claude_values(monkeypatch, tmp_path):
     _seed(**{"launch.limit_wake": "after_switch", "launch.limit_wake_batch": "0", "launch.model": "sonnet",
              "launch.acct_floor": "70", "subagent.model_review": "haiku", "driver.on": "api"})
     keys = sorted(defaults.CLAUDE_KEYS)
+    keys.append("launch.model")
     before = _vals(*keys)
     parsed = _Form()
     parsed.feed(settings_page.render_page("T"))
@@ -302,14 +306,14 @@ def _view_card(html):
 
 
 def test_view_card_present_and_no_save_button():
-    """카드 하나에 드롭다운 셋, 저장 단추가 없다 — 고르면 바로 건다(판단 14·27). 저장 폼 밖이라 전체 폼 제출에 안 실린다."""
+    """카드 하나에 드롭다운 다섯, 저장 단추가 없다 — 고르면 바로 건다(판단 14·27). 저장 폼 밖이라 전체 폼 제출에 안 실린다."""
     html = settings_page.render_page("T")
     card = _view_card(html)
     assert html.index('id="sec-g-view"') < html.index('<form class="set-form"'), "보기 카드는 저장 폼 밖(앞)이다"
     assert ui.icon("tune") in card and ">보기<" in card.replace(f"{ui.icon('tune')} ", ">")
-    for k in ("view.fz_desk", "view.fz_phone", "view.theme"):
+    for k in view.KEYS:
         assert re.search(rf'<select [^>]*data-view-key="{re.escape(k)}"', card), k
-    assert card.count("<select ") == 3
+    assert card.count("<select ") == len(view.KEYS) == 5
     for lb in ("글자 크기 — 데스크톱<", "글자 크기 — 폰<", "테마<"):
         assert lb in card, lb
     assert 'type="submit"' not in card and "저장</button>" not in card
@@ -768,3 +772,150 @@ def test_driver_card_visibility(monkeypatch, tmp_path):
     _seed(**{"driver.on": "claude"})
     helpers.fake_driver(monkeypatch, tmp_path)           # 둘이 실리면 공장값이어도 선다
     assert _driver_card()[0]
+
+
+# ---- 모델과 effort 칸의 보기(이슈 #20644) ------------------------------------
+
+def _select_of(html, key):
+    """칸 `key` 의 고르기 `(여는 태그, [(값, 글)], 고른 값)`."""
+    tag, body = re.search(rf'(<select [^>]*name="{defaults.form_name(key)}"[^>]*>)(.*?)</select>', html, re.S).groups()
+    opts = re.findall(r'<option value="([^"]*)"( selected)?>([^<]*)</option>', body)
+    return tag, [(v, label) for v, _on, label in opts], [v for v, on, _label in opts if on]
+
+
+def test_session_model_fields_show_the_drivers_that_are_on(monkeypatch, tmp_path):
+    helpers.fake_driver(monkeypatch, tmp_path)
+    _seed(**{"driver.on": "both"})
+    html = settings_page.render_page("T")
+    assert [v for v, _t in _select_of(html, "launch.model")[1]] == ["opus", "-", "sonnet", "fable", "fake-small", "fake-big"]
+    assert "fake big" in _row(html, "once.plan_model") and "fake big" not in _row(html, "here.model")      # 화면 안 찾기 글
+    _seed(**{"driver.on": "api"})
+    html = settings_page.render_page("T")
+    _tag, opts, on = _select_of(html, "launch.model")
+    assert opts == [("-", "기본 모델"), ("fake-small", "fake-small"), ("fake-big", "fake-big"), ("opus", "opus(기본)")]
+    assert on == ["opus"]                              # 지금 값이 목록 밖이어도 그 값으로 선다
+    assert " hidden" not in _row(html, "launch.model")
+
+
+def test_stored_api_model_without_its_plugin_is_not_overwritten(monkeypatch, tmp_path):
+    """플러그인이 내려가도 화면이 서고, 다른 칸을 저장해도 저장 글이 그대로다."""
+    import driver
+    helpers.fake_driver(monkeypatch, tmp_path)
+    settings_page.handle_save(_f(token="T", launch_model="fake-big", chat_model="fake-small"))
+    assert _vals("launch.model", "chat.model") == ("fake-big", "fake-small")
+    monkeypatch.setattr(driver, "_TABLE", {})
+    html = settings_page.render_page("T")
+    assert _select_of(html, "launch.model")[2] == ["opus"] and _select_of(html, "chat.model")[2] == [""]
+    parsed = _Form()
+    parsed.feed(html)
+    code, _body, loc = settings_page.handle_save(parsed.got)
+    assert code == 200 and "bad=" not in loc, loc
+    assert _vals("launch.model", "chat.model") == ("fake-big", "fake-small")
+
+
+def test_model_and_effort_fields_carry_their_pair():
+    html = settings_page.render_page("T")
+    for s in defaults.SPECS:
+        if s.pick not in defaults.PICKS:
+            continue
+        tag = _select_of(html, s.key)[0]
+        use, what = s.pick.split(".")
+        model = s.key if what == "model" else defaults.effort_model(s.key)
+        assert f' data-mp-{what}="{model}"' in tag and f' data-mp-use="{use}"' in tag, s.key
+        assert tag.count("data-mp-") == 2, s.key
+    assert "data-mp-" not in _select_of(html, "launch.impl_effort_cap")[0]
+
+
+def test_find_index_follows_the_model_list(monkeypatch, tmp_path):
+    helpers.fake_driver(monkeypatch, tmp_path)
+    src = findlist.SOURCES["settings"]
+    conn = tracker.connect()
+    try:
+        defaults.put(conn, "driver.on", "both")
+        entry, = [e for e in src.items(conn) if e.at == "launch.model"]
+        assert any("fake big" in str(part) for part in entry)
+        before = src.version(conn)
+        assert src.version(conn) == before
+        import fakedrv_core
+        import driver
+        monkeypatch.setattr(fakedrv_core, "MODELS", driver.Models(("fake-new",), ("low",), "fake-new"))
+        assert src.version(conn) != before
+    finally:
+        conn.close()
+
+
+def test_team_panel_lists_the_same_models(monkeypatch, tmp_path):
+    import json
+    import teamset_view
+    helpers.fake_driver(monkeypatch, tmp_path)
+    conn = tracker.connect()
+    try:
+        defaults.put(conn, "driver.on", "api")
+        ctx = {"admin": True, "res": {s.key: defaults.resolve_spec(conn, s) for s in defaults.SPECS}}
+        html = teamset_view.specs_json(ctx, options=defaults.session_options(conn))
+    finally:
+        conn.close()
+    got = json.loads(html[html.index(">") + 1:html.rindex("</script>")])
+    assert [v for v, _t in got["launch.model"]["o"]] == ["-", "fake-small", "fake-big", "opus"]       # 끝은 지금 값이자 공장값
+    assert [v for v, _t in got["here.model"]["o"]] == ["haiku", "sonnet", "opus", "fable"]
+
+
+def test_stored_api_model_that_is_off_says_so(monkeypatch, tmp_path):
+    """플러그인은 실렸고 「구동기」가 claude 면 저장된 API 모델은 안 뜬다 — 보기는 켠 채 그렇다고 적는다."""
+    import driver
+    helpers.fake_driver(monkeypatch, tmp_path)
+    import fakedrv_core
+    monkeypatch.setattr(fakedrv_core, "MODELS", driver.Models(("fake-small", "fake-big"), ("low", "turbo"), "fake-small"))
+    _seed(**{"driver.on": "claude", "launch.model": "fake-big", "launch.effort": "turbo"})
+    html = settings_page.render_page("T")
+    _tag, opts, on = _select_of(html, "launch.model")
+    assert on == ["fake-big"] and ("fake-big", "fake-big (지금 못 쓰는 모델)") in opts
+    _tag, opts, on = _select_of(html, "launch.effort")
+    assert on == ["turbo"] and ("turbo", "turbo (지금 못 쓰는 effort)") in opts
+    assert "disabled" not in re.search(r'<option value="fake-big"[^>]*>', html).group()
+    parsed = _Form()
+    parsed.feed(html)
+    code, _body, loc = settings_page.handle_save(parsed.got)
+    assert code == 200 and "bad=" not in loc, loc
+    assert _vals("launch.model", "launch.effort") == ("fake-big", "turbo")
+    _seed(**{"driver.on": "both"})
+    assert "지금 못 쓰는" not in settings_page.render_page("T")
+
+
+def test_locked_api_model_that_is_off_says_so(monkeypatch, tmp_path):
+    import json
+    import teamrange
+    helpers.fake_driver(monkeypatch, tmp_path)
+    monkeypatch.setattr(teamrange, "joined", lambda conn: True)
+    lock = json.dumps({"value": "fake-big", "mode": "lock", "by": "a", "at": "2026-12-23T09:00:00", "seq": 1})
+    _seed(**{"driver.on": "claude", defaults.TEAM_PREFIX + "launch.model": lock})
+    html = settings_page.render_page("T")
+    assert re.search(r'<div class="lockv"[^>]*>fake-big \(지금 못 쓰는 모델\)</div>', html)
+    # 모델 고르기 칸이 없어도 effort 칸이 이 모델로 흐려지고 안내한다 — 잠긴 칸이 열쇠와 값을 싣는다
+    assert '<div class="lockv" data-mp-model="launch.model" data-mp-use="session" data-mp-value="fake-big">' in html
+
+
+def test_team_panel_keeps_a_team_value_outside_the_list(monkeypatch, tmp_path):
+    """관리자 판은 팀 값으로도 열린다 — 보기에 없으면 첫 보기가 골라진 채 선다."""
+    import json
+    import teamset_view
+    helpers.fake_driver(monkeypatch, tmp_path)
+    conn = tracker.connect()
+    try:
+        defaults.put(conn, "driver.on", "claude")
+        defaults.put(conn, "launch.model", "sonnet")
+        tracker.setting_set(conn, defaults.TEAM_PREFIX + "launch.model", json.dumps(
+            {"value": "fake-big", "mode": "default", "by": "a", "at": "2026-12-23T09:00:00", "seq": 1}))
+        ctx = {"admin": True, "res": {s.key: defaults.resolve_spec(conn, s) for s in defaults.SPECS}}
+        html = teamset_view.specs_json(ctx, options=defaults.session_options(conn))
+    finally:
+        conn.close()
+    got = json.loads(html[html.index(">") + 1:html.rindex("</script>")])
+    assert "fake-big" in [v for v, _t in got["launch.model"]["o"]]
+
+
+def test_screen_carries_the_model_table_once_after_the_fields():
+    """짝 맞추기 스크립트는 칸보다 뒤에 선다(이슈 #20644) — 앞에 서면 보기가 다 읽히기 전에 돈다."""
+    html = settings_page.render_page("T")
+    assert html.count('id="wd-models"') == 1
+    assert html.rindex("data-mp-effort=") < html.index('id="wd-models"')

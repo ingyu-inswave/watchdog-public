@@ -32,10 +32,12 @@ def test_specs_registered():
     assert [v for v, _l in z.options] == ["narrow", "mid", "wide"]
     f = defaults.spec("desk.code_open")
     assert (f.group, f.kind, f.default, [v for v, _l in f.options]) == ("ui", "select", "window", ["window", "page"])
+    n = defaults.spec("desk.link_open")
+    assert (n.group, n.kind, n.default, [v for v, _l in n.options]) == ("ui", "select", "window", ["window", "page"])
 
 
 def test_factory_cache():
-    assert ui.popout_shell() == {"btn": True, "size": "mid", "code": True}
+    assert ui.popout_shell() == {"btn": True, "size": "mid", "code": True, "link": True}
     assert ui.POPOUT_SIZES == {"narrow": (560, 860), "mid": (960, 860), "wide": (1280, 900)}
 
 
@@ -46,10 +48,11 @@ def test_warm_popout_loads_cache():
         tracker.setting_set(c, "desk.popout_btn", "0")
         tracker.setting_set(c, "desk.popout_size", "wide")
         tracker.setting_set(c, "desk.code_open", "page")
+        tracker.setting_set(c, "desk.link_open", "page")
         assert desk.warm_popout(c) is True
     finally:
         c.close()
-    assert ui.popout_shell() == {"btn": False, "size": "wide", "code": False}
+    assert ui.popout_shell() == {"btn": False, "size": "wide", "code": False, "link": False}
     assert ui.popout_btn_on() is False and ui.popout_size() == "wide"
     ui.set_popout(True, "bogus")
     assert ui.popout_size() == "mid"
@@ -62,7 +65,7 @@ def test_warm_popout_own_connection():
     finally:
         c.close()
     assert desk.warm_popout() is True
-    assert ui.popout_shell() == {"btn": True, "size": "narrow", "code": True}
+    assert ui.popout_shell() == {"btn": True, "size": "narrow", "code": True, "link": True}
 
 
 # ---- 작업 2: 공용 부품 web/popout.js ----
@@ -519,3 +522,104 @@ _CLICK = """(function(){
 ])
 def test_file_link_click(size, ctrl, phone, want):
     assert _pop(_CLICK % {"size": json.dumps(size), "ctrl": json.dumps(ctrl)}, base="/wd", href="https://x/wd/issues/7/talk", phone=phone) == want
+
+
+# ---- 새 창 링크를 따로 창으로(이슈 #20665) ----
+
+def test_body_carries_link_window():
+    """파일 링크와 새 창 링크는 서로 다른 설정이다 — 하나를 꺼도 다른 하나는 남는다."""
+    body = lambda: re.search(r"<body[^>]*>", str(ui.page("결정", "x"))).group(0)   # noqa: E731
+    ui.set_popout(True, "wide", "page", "window")
+    assert 'data-linkwin="wide"' in body() and "data-codewin" not in body()
+    ui.set_popout(True, "wide", "window", "page")
+    assert "data-linkwin" not in body() and 'data-codewin="wide"' in body()
+
+
+def _links(pairs, base="/wd"):
+    return _pop("[" + ",".join(f"P.linkWin({json.dumps(h)}, {json.dumps(w)})" for h, w in pairs) + "]", base=base)
+
+
+def test_link_win_screens():
+    """관제소 화면이면 `chrome=0` 을 달고, 창은 이슈·대화마다 하나, 그 밖은 경로와 질의마다 하나다. 대화는 좁게 뜬다."""
+    here = "https://x/wd/decisions?wdslot=1"
+    r = _links([(u, here) for u in (
+        "https://x/wd/issues/7?wdslot=1#log", "https://x/wd/issues/7/talk#m3", "https://x/wd/secretary/9", "https://x/wd/talk/9",
+        "https://x/wd/decisions?all=1#d5", "https://x/wd/decisions", "https://x/wd/docs/watchdog/deploy.md", "https://x/wd/code/edge/main/tree/docs")])
+    assert [(x["name"], x["size"], x["href"].removeprefix("https://x/wd")) for x in r] == [
+        ("wd-pop-i7", None, "/issues/7?chrome=0#log"), ("wd-talk-7", "narrow", "/issues/7/talk?chrome=0#m3"),
+        ("wd-talk-9", "narrow", "/secretary/9?chrome=0"), ("wd-pop-talk-9", "narrow", "/talk/9?chrome=0"),
+        ("wd-pop-decisions?all=1", None, "/decisions?all=1&chrome=0#d5"), ("wd-pop-decisions", None, "/decisions?chrome=0"),
+        ("wd-pop-docs-watchdog-deploy-md", None, "/docs/watchdog/deploy.md?chrome=0"),
+        ("wd-pop-code-edge-main-tree-docs", None, "/code/edge/main/tree/docs?chrome=0")]
+
+
+def test_link_win_leaves_the_rest():
+    """다른 출처, 접두 밖, 셸이 안 서는 주소(리포트·첨부·출처를 끊은 문서), 들머리, 넘기는 주소는 링크 그대로다."""
+    here = "https://x/wd/decisions"
+    assert _links([(u, here) for u in (
+        "https://else/wd/issues/7", "http://x/wd/issues/7", "https://x/portal/ask/7", "https://x/wd", "https://x/wd/", "mailto:a@b",
+        "https://x/wd/issues/7/report/3", "https://x/wd/issues/7/file/2/img", "https://x/wd/issues/7/report/3/a/m.html",
+        "https://x/wd/show/k1/index.html", "https://x/wd/offsite/https/h/1/", "https://x/wd/o/remote", "https://x/wd/login")]) == [None] * 13
+
+
+def test_link_win_file_links():
+    """파일 링크는 「파일 링크 열기」의 몫이다 — 코드 화면 안에서 새 창으로 여는 것만 여기서 받고, 창 이름은 그쪽과 같다."""
+    f, pre = "https://x/wd/code/edge/main/blob/a.md#L3", "https://x/wd/code/edge/main/preview/m/i.html"
+    code = "https://x/wd/code/edge/main/tree"
+    r = _links([(f, "https://x/wd/issues/7"), (f, code), (pre, code)])
+    assert r[0] is None
+    assert (r[1]["name"], r[1]["href"], r[1]["apart"]) == ("wd-file-/code/edge/main/blob/a.md", "https://x/wd/code/edge/main/blob/a.md?chrome=0#L3", False)
+    assert (r[2]["href"], r[2]["apart"], r[2]["link"]) == (pre, True, False)
+
+
+def test_link_win_apart_matches_shell():
+    """출처를 끊은 문서의 표가 셸(`web/pane.js` `apart`)과 갈리지 않는다."""
+    pane = re.search(r"return /\^\\/\((.+)\)\\//\.test\(pathOf", str(ui.PANE_JS)).group(1).split("|")
+    mine = re.search(r"var APART = /\^\\/\((.+)\)\\//;", str(ui.POPOUT_JS)).group(1).split("|")
+    assert [x for x in pane if not x.startswith("code")] == mine
+
+
+_LINK_CLICK = """(function(){
+  var opened = [], prevented = 0, HOW = %(how)s;
+  document.body = {getAttribute: function(n){ return %(body)s[n] || null; }};
+  window.open = function(u, n, f){ opened.push([n, f]);
+    var busy = HOW === 'kept' && n !== '_blank';
+    var loc = {href: busy ? 'https://x/wd/issues/9?chrome=0' : 'about:blank'};
+    return {location: loc, focus: function(){}, wdPopout: {typing: function(){ return true; }}}; };
+  var A = %(attrs)s, a = {href: A.href, getAttribute: function(n){ return n in A ? A[n] : null; }, hasAttribute: function(n){ return n in A; }};
+  var ev = Object.assign({defaultPrevented: false, button: 0, preventDefault: function(){ this.defaultPrevented = true; prevented++; },
+    target: {closest: function(s){ return s === 'a[href]' ? a : null; }}}, %(ev)s);
+  document.listeners.click.forEach(function(h){ h(ev); });
+  return [opened.map(function(o){ return o[0]; }), prevented];
+})()"""
+
+
+def _click(attrs, ev=None, body=None, how="", phone=False):
+    a = {"href": "https://x/wd/issues/7", "target": "_blank", **attrs}
+    b = {"data-codewin": "mid", "data-linkwin": "mid"} if body is None else body
+    return _pop(_LINK_CLICK % {"attrs": json.dumps(a), "ev": json.dumps(ev or {}), "body": json.dumps(b), "how": json.dumps(how)}, base="/wd", phone=phone)
+
+
+def test_link_click_opens_window():
+    assert _click({}) == [["wd-pop-i7"], 1]
+    # 그 이름의 창이 다른 화면으로 가 글을 쓰는 중이면 누른 화면은 새 창으로 뜬다
+    assert _click({}, how="kept") == [["wd-pop-i7", "_blank"], 1]
+
+
+@pytest.mark.parametrize("attrs, ev, body, phone", [
+    ({}, {"ctrlKey": True}, None, False), ({}, {"button": 1}, None, False), ({}, {"defaultPrevented": True}, None, False),
+    ({"target": ""}, None, None, False), ({"target": "wd-x"}, None, None, False), ({"data-shot": "x"}, None, None, False),
+    ({"download": ""}, None, None, False), ({}, None, {"data-codewin": "mid"}, False),
+    ({}, None, None, True)])
+def test_link_click_leaves_alone(attrs, ev, body, phone):
+    assert _click(attrs, ev, body, phone=phone) == [[], 0]
+
+
+def test_menu_shortcuts_follow_the_same_rule():
+    """셸 메뉴의 「바로가기」에 선 관제소 화면도 따로 창이다 — 셸 몸이 표지를 싣고, `g` 글쇠도 누름과 같은 길을 먼저 묻는다."""
+    ui.set_popout(True, "wide")
+    assert 'data-linkwin="wide"' in re.search(r"<body[^>]*>", desk.render_shell("/issues")).group(0)
+    ui.set_popout(True, "wide", "window", "page")
+    assert "data-linkwin" not in re.search(r"<body[^>]*>", desk.render_shell("/issues")).group(0)
+    assert _click({"href": "https://x/wd/webpush", "data-ext": ""}) == [["wd-pop-webpush"], 1]
+    assert "window.wdPopout.follow(a)" in str(ui.KEYS_JS)

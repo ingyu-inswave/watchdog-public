@@ -176,7 +176,7 @@ def test_turn_filter_shows_every_matching_wait_row_without_the_more_line():
     plain = fv.render_list(many, token="TOK")
     assert "data-wmore" in plain and f'<span class="pill idle">{len(many)}</span>' in plain
     h = fv.render_list(many, token="TOK", q="대기")
-    assert "data-wmore" not in h and "data-wover" not in h and len(_row_blocks(h)) == len(many)
+    assert "data-wmore" not in h and 'data-sf="new-more"' not in h and len(_row_blocks(h)) == len(many)
 
 
 def test_flow_fragment_and_page_carry_q(monkeypatch):

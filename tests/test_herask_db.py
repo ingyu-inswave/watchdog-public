@@ -230,8 +230,9 @@ def test_하루에_한_번만_훑는다(conn):
 
 # ── 설정·검색·대장 ──────────────────────────────────────────────────
 
-def test_설정_다섯의_공장값(conn):
-    want = {"here.chip": ("on", ["on", "off"]), "here.model": ("sonnet", ["haiku", "sonnet", "opus"]),
+def test_설정_여섯의_공장값(conn):
+    want = {"here.chip": ("on", ["on", "off"]), "here.model": ("sonnet", ["haiku", "sonnet", "opus", "fable"]),
+            "here.effort": ("low", ["low", "medium", "high", "xhigh", "max"]),
             "here.scope": ("all", ["all", "near"]), "here.web": ("click", ["click", "off"]), "here.keep": ("30", ["7", "30", "90"])}
     for key, (value, options) in want.items():
         s = defaults.spec(key)

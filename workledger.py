@@ -8,12 +8,14 @@
 
 워크트리는 잡 `state.json` 의 `cwd` 로 못 찾는다(발사 디렉터리다 — 2026-10-12 실측). 저장소마다
 `git worktree list --porcelain` 에서 폴더 이름이 `i<이슈>-…`·`i<이슈>x…` 인 것을 찾는다."""
+import contextlib
 import glob
 import hashlib
 import os
 import re
 import sqlite3
 import subprocess
+import threading
 from typing import NamedTuple
 
 import cache
@@ -188,6 +190,37 @@ def _snapshot_lines(repo_path, tip):
     return got
 
 
+_SHARE = threading.local()
+
+
+@contextlib.contextmanager
+def shared_heads():
+    """이 블록 안(같은 스레드)에서는 저장소의 지금 커밋과 인계 ref 표(`_heads`)를 저장소마다 한 번만 묻는다(이슈 #20668).
+
+    세션 목록이 한 번 지을 때 쓴다 — 회차마다 물으면 같은 두 명령을 3천 번 가까이 부른다. 시간으로 묶지 않는 까닭은 방금 저장한
+    인계문이 다음 목록에 바로 서야 해서다. 겹쳐 부르면 바깥 블록의 것을 함께 쓴다. 실패는 기억하지 않는다."""
+    if getattr(_SHARE, "heads", None) is not None:
+        yield
+        return
+    _SHARE.heads = {}
+    try:
+        yield
+    finally:
+        _SHARE.heads = None
+
+
+def _heads(repo_path, base):
+    """(base 가 가리키는 커밋 SHA, `refs/handoff/*` 의 `이름 끝SHA` 줄들) — `shared_heads` 안이면 저장소마다 한 번만 묻는다."""
+    memo = getattr(_SHARE, "heads", None)
+    if memo is not None and (repo_path, base) in memo:
+        return memo[repo_path, base]
+    got = (_git(repo_path, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").strip(),
+           _git(repo_path, "for-each-ref", "--format=%(refname) %(objectname)", HANDOFF_REF_PREFIX))
+    if memo is not None:
+        memo[repo_path, base] = got
+    return got
+
+
 def handoff_versions(repo_path, base, iid):
     """제목에 `[#iid]` 가 든 인계 판 → [(sha, 커밋 시각 KST, 글)] 시각 순. 원천은 둘이다(이슈 #1136).
     ① 인계 스냅숏 ref `refs/handoff/*` — ref 마다 사슬을 거슬러(`_snapshot_lines`) 판 커밋의 `HANDOFF.md` 를 읽는다.
@@ -197,8 +230,7 @@ def handoff_versions(repo_path, base, iid):
     두 원천의 판 줄은 base 가 가리키는 커밋 SHA 와 `for-each-ref` 출력(ref 와 끝 SHA)을 키로 기억한다(저장소마다
     마지막 하나) — 이슈 번호는 출력을 읽은 뒤에 거르므로 회차마다 같은 log 를 다시 돌릴 까닭이 없다(목록 첫 조립의
     log 90회·4.7초, #1024 실측). 새 판이 저장되면 ref 끝이 바뀌어 다시 읽는다. 실패(GitError)는 기억하지 않는다."""
-    head = _git(repo_path, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").strip()
-    refs = _git(repo_path, "for-each-ref", "--format=%(refname) %(objectname)", HANDOFF_REF_PREFIX)
+    head, refs = _heads(repo_path, base)
     memo = _LOG_MEMO.get(repo_path)
     if memo is not None and memo[0] == (head, refs):
         lines = memo[1]

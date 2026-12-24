@@ -383,7 +383,7 @@ def _dec_open(iid, d, text, anchor, ask=False):
     그려 유일한 답 자리가 못 된다. 링크는 카드의 그 결정으로 옮기며 선택지 접이를 연다(`web/decide.js`, JS 가 없으면
     이동만). 로그 원문(고치기 연필)과 알림 딥링크 자리(`id="log<id>"`)는 이 줄에 남는다. 팀원 요청(`ask`)의 물음은 결정 대기가 아니라
     요청 카드에서 답하므로 링크가 「요청 카드에서 답하기」(`#ask-card`)다(이슈 #20494 판 3 정한 것 10)."""
-    src = (f'<details class="tdq-src"><summary>세션이 남긴 원문</summary><div class="tdq-b">{text}</div></details>'
+    src = (f'<details class="tdq-src" data-keep-tab="src{int(d["id"])}" data-fresh-ok><summary>세션이 남긴 원문</summary><div class="tdq-b">{text}</div></details>'
            if text else "")
     return (f'<div class="tq"{anchor}><span class="a">{int(iid)}.{int(d["seq"])}</span>'
             f'<div class="tq-m"><div class="tq-q">{ui.esc(d["title"])}</div><div class="tq-st">{_dec_wait(d)}</div>{src}</div>'
@@ -651,7 +651,7 @@ def _dec_rows(token, iid, e, dec_log, keep, lock):
             items.append(f'<div class="tlr-q"{anchor(d, text)}><p><span class="mut">{int(iid)}.{int(d["seq"])}</span>{" " + ui.esc(d["title"]) if len(done) > 1 else ""}</p>'
                          f'<p class="tlr-an">{ui.icon("check") if d.get("state") == "answered" else ""}<span>{_answer_html(d)}</span></p>'
                          + _answer_strip(d)
-                         + (f'<details class="tdq-src"><summary>세션이 남긴 원문</summary><div>{src}</div></details>' if src else "")
+                         + (f'<details class="tdq-src" data-keep-tab="src{int(d["id"])}" data-fresh-ok><summary>세션이 남긴 원문</summary><div>{src}</div></details>' if src else "")
                          + _reopen_form(token, d, keep, lock=lock) + '</div>')
         n = f" {len(done)}건" if len(done) > 1 else ""
         out.append(line("dec_q", e["at"], "priority_high", f'결정 물음{n}{_mut(ui.esc(done[0][0]["title"]))}', key=f'dec{int(done[0][0]["id"])}',
@@ -690,7 +690,7 @@ def _row(token, iid, e, *, log_item, dec_log, round_parts, src_frag, keep=(), lo
                 for c in e["rows"]]
         more = rows[COMMIT_SHOW:]
         return line(k, at, "commit", f'커밋 {len(rows)}건{_mut(_subject(r, iid))}', key=f'commits{r.get("sha") or ""}',
-                    full="".join(rows[:COMMIT_SHOW]) + (f'<details class="ifo" data-keep-tab="tlc-{ui.esc(r.get("sha") or "")}"><summary>{_CHEV}'
+                    full="".join(rows[:COMMIT_SHOW]) + (f'<details class="ifo" data-keep-tab="tlc-{ui.esc(r.get("sha") or "")}" data-fresh-ok><summary>{_CHEV}'
                                                        f'{len(more)}개 더</summary>{"".join(more)}</details>' if more else ""))
     if k == "report":
         title = ui.esc(r["title"])
@@ -820,8 +820,9 @@ def render(token, iid, evs, *, log_item, dec_log=lambda lid: "", round_parts=Non
 
 
 def head(n):
-    """상세 기록 칸의 머리(`.ish`) — 이름과 사건 수."""
-    return f'<div class="ish"><h2 class="card-title">기록</h2><span class="c">{int(n)} · 새것이 위</span></div>'
+    """상세 기록 칸의 머리(`.ish`) — 이름과 사건 수, 모두 펼치기 단추(이슈 #20681 — 범위는 칸의 `data-foldbox="tl"`)."""
+    return (f'<div class="ish"><h2 class="card-title">기록</h2><span class="c">{int(n)} · 새것이 위</span>'
+            + ui.foldall_btn("tl", cls="slim") + '</div>')
 
 
 def section(token, iid, *, log_item, dec_log, src_frag="", editlog=0, agents=None, keep=(), found=None):

@@ -52,16 +52,40 @@ def test_argv_꼴():
     more = _args(herask.build_argv("opus", sid=U, resume=True))
     assert more[-2:] == ["--resume", U] and "--session-id" not in more
     web = _args(herask.build_argv("haiku", sid=U, web=True))
+    # 공장값(sonnet, low)의 웹 찾기와 이어 묻기 argv 전체 — 새 칸을 안 건드린 관제소는 글자까지 같아야 한다
+    assert _args(herask.build_argv("sonnet", sid=U, web=True)) == [
+        "-p", "--restricted", "--model", "sonnet", "--effort", "low", "--output-format", "stream-json", "--verbose",
+        "--include-partial-messages", "--setting-sources", "", "--strict-mcp-config", "--tools", "WebSearch",
+        "--allowedTools", "WebSearch", "--max-budget-usd", "1", "--system-prompt", herask.system_text(web=True), "--session-id", U]
+    assert _args(herask.build_argv("sonnet", sid=U, resume=True)) == got[:-2] + ["--resume", U]
     i = web.index("--tools")
     assert web[i:i + 4] == ["--tools", "WebSearch", "--allowedTools", "WebSearch"]
     assert web[web.index("--system-prompt") + 1] == herask.system_text(web=True) != system
 
 
-@pytest.mark.parametrize("model, sid", [("fable", U), ("sonnet", "abc"), ("sonnet", ""), ("sonnet", None),
+@pytest.mark.parametrize("model, sid", [("gpt", U), ("sonnet", "abc"), ("sonnet", ""), ("sonnet", None),
                                         ("sonnet", U + "; id"), ("sonnet", "{" + U + "}")])
 def test_argv_거절(model, sid):
     with pytest.raises(ValueError):
         herask.build_argv(model, sid=sid)
+
+
+def test_고른_모델과_effort_를_싣는다():
+    got = _args(herask.build_argv("fable", sid=U, effort="max"))
+    assert got[got.index("--model") + 1] == "fable" and got[got.index("--effort") + 1] == "max"
+    assert got[got.index("--max-budget-usd") + 1] == "4"
+    opus = _args(herask.build_argv("opus", sid=U))
+    assert opus[opus.index("--max-budget-usd") + 1] == "2"
+    for none in ("", "-"):
+        assert "--effort" not in _args(herask.build_argv("sonnet", sid=U, effort=none))
+    with pytest.raises(ValueError):
+        herask.build_argv("sonnet", sid=U, effort="low; id")
+
+
+@pytest.mark.parametrize("kind, effort, limit", [("ask", "low", 45), ("ask", "medium", 45), ("web", "low", 60), ("web", "medium", 60),
+                                                 ("ask", "high", 120), ("web", "xhigh", 120), ("ask", "max", 120)])
+def test_시한(kind, effort, limit):
+    assert herask.limit_s(kind, effort) == limit and herask.wait_ms(kind, effort) == (limit + 25) * 1000
 
 
 def test_지시문():

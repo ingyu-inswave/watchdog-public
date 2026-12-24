@@ -12,8 +12,7 @@
   /* 팀 모드(이슈 #1346) — 팀 표식 `html.team` 아래 갈래만 다르다(결정 12). 첫 단계 칸은 화면이지 묶음이 아니라
      하단 탭에서 묶음을 못 읽고, 「메뉴」 칸 하나가 메뉴 시트를 연다(결정 5·19·28).
      개인 접힌 메뉴(이슈 #1647 설계 6.4 — 내 메뉴를 고른 화면, `html.mine`)도 팀 갈래를 탄다. 다른 것은 `MINE` 갈래뿐이다:
-     다섯째부터의 고른 칸은 바닥 「내 메뉴」 절(다섯째~여덟째)과 맨 위 「내 메뉴 — 아홉째부터」 절에 서고, 묶음 절 위에
-     「도구 모두」 머리가 선다(판단 28·51·53). 고른 칸의 차례와 끝 줄 주소는 드로어에서 읽는다 — 목록을 여기 적지 않는다. */
+     다섯째부터의 고른 칸은 시트 바닥 두 묶음에 서고 그 위쪽은 탭 셋이 바꾼다(`mineHtml`, 이슈 #20677). 고른 칸의 차례와 끝 줄 주소는 드로어에서 읽는다 — 목록을 여기 적지 않는다. */
   var MINE = document.documentElement.classList.contains('mine');
   var TEAM = document.documentElement.classList.contains('team') || MINE;
   /* 진짜 팀 모드(`html.team`) — 「이어 가는 대화」 절은 개인 접힌 메뉴(`html.mine`)에만 선다. 팀 메뉴는 이 판에서 바뀌지 않는다. */
@@ -239,7 +238,8 @@
     if (my !== talkSeq || !isOpen()) return;
     var box = sheet.querySelector('[data-talktop]');
     /* 사람이 펼쳐 둔 동안 새 답이 와도 다시 접지 않는다 */
-    if (box) { box.innerHTML = talkFold(html, !!box.querySelector('[data-talk-more][aria-expanded="true"]')); nodrag(box); }
+    if (box && box.hasAttribute('data-flat')) { box.innerHTML = html; nodrag(box); }      /* 내 메뉴 시트 「최근·대화」 탭 — 제 자리가 있어 접지 않는다 */
+    else if (box) { box.innerHTML = talkFold(html, !!box.querySelector('[data-talk-more][aria-expanded="true"]')); nodrag(box); }
   }
   function talkLoad(){
     var my = ++talkSeq;
@@ -359,18 +359,13 @@
      머리 아이콘 없음), 네 묶음을 한 장에(묶음 머리는 글자만), 「바로가기」 절과 아이디 · 로그아웃 줄(이슈 #2308 리뷰 —
      드로어에만 있던 둘), 바닥은 닫기 줄. 「전 화면」 단추·묶음 바·좌우 쓸기는 없다 — 이 시트가 곧 전 화면이다. */
   function menuHtml(from){
+    if (MINE) return mineHtml(from);
     var here = curPath();
-    /* mine: 하단 탭에 안 선 고른 칸 — 앞 넷은 바닥 「내 메뉴」 절, 그 뒤(아홉째부터)는 머리 바로 아래 절(판단 51) */
-    var rest = MINE ? PICKS.filter(function(c){ return !FIRST[c.path]; }) : [];
-    var foot = rest.slice(0, 4), top = rest.slice(4);
-    /* 차례: 최근 → 내 메뉴(아홉째부터) → 이어 가는 대화 → 빠른 이동(이슈 #20485 4-3 — 쓸 메뉴가 대화보다 앞이다. 앞 넷은 하단 탭, 다섯째~여덟째는 바닥에 붙은 줄이 늘 보인다) */
-    var out = headHtml('menu', '메뉴', null) + recentHtml() +
-      (top.length ? '<div class="ssect">내 메뉴 — 아홉째부터</div>' + mineGrid(top, here) : '') + talkHtml() +
+    var out = headHtml('menu', '메뉴', null) + recentHtml() + talkHtml() +
       '<div class="ssect">빠른 이동</div>' +
       '<div class="srec">' + LOOSE.map(function(c){
         return '<a href="' + esc(c.path) + '"' + (c.path === here ? ' class="on"' : '') + '>' +
           ic(c.icon) + esc(c.label) + '</a>'; }).join('') + '</div>';
-    if (MINE) out += '<div class="ssect stools">도구 모두</div>';
     GROUPS.forEach(function(g){
       if (!g.items.length) return;
       out += '<div class="ssect">' + esc(g.label) + '</div>' +
@@ -379,28 +374,67 @@
             '" href="' + esc(it.path) + '">' + ic(it.icon) +
             '<span class="sgl">' + esc(it.label) + '</span></a>'; }).join('') + '</div>';
     });
-    out += extHtml(false) + meHtml() + (MINE ? '' : footRows());     /* 내 메뉴 시트는 바닥(mineFoot)에 붙은 줄 위에 선다 */
-    if (MINE) return out + mineFoot(foot, here, renHtml(typeof from === 'string' && from ? from : here));
-    return out + '<div class="sgbar"><button class="gb" type="button" ' +
+    return out + extHtml(false) + meHtml() + footRows() + '<div class="sgbar"><button class="gb" type="button" ' +
       'data-close="1">' + ic('clear') + '닫기</button></div>';
   }
-  /* mine 칸 — 묶음 절의 `sgi` 칸과 같은 꼴(켜진 칸 `on`) */
-  function mineGrid(cells, here){
-    return '<div class="sgrid">' + cells.map(function(it){
+  /* mine 칸 — 묶음 절의 `sgi` 칸과 같은 꼴(켜진 칸 `on`). name 은 읽어 주는 묶음 이름(눈에는 안 보인다) */
+  function mineGrid(cells, here, name){
+    return '<div class="sgrid" role="group" aria-label="' + esc(name) + '">' + cells.map(function(it){
       return '<a class="sgi' + (it.path === here ? ' on' : '') +
         '" href="' + esc(it.path) + '">' + ic(it.icon) +
         '<span class="sgl">' + esc(it.label) + '</span></a>'; }).join('') + '</div>';
   }
-  /* mine 바닥(판단 51) — 「내 메뉴」 절(다섯째~여덟째, 있을 때만)과 [닫기][내 메뉴 고치기]. 시트 바닥에 붙어(team.css
-     `html.mine .sheet .smfoot`) 시트를 열자마자 스크롤 없이 보인다. 단추 줄은 팀 바닥 닫기 줄과 같은 `sgbar` 라
-     거기서 아래로 끌어도 닫힌다. [내 메뉴 고치기]의 주소·글·아이콘은 드로어 끝 줄(`EDIT`)에서 읽는다. */
-  function mineFoot(foot, here, ren){
-    return '<div class="smfoot">' +
-      (foot.length ? '<div class="ssect">내 메뉴 — 다섯째~여덟째</div>' + mineGrid(foot, here) : '') + footRows() + ren +
-      '<div class="sgbar smbar"><button class="gb" type="button" data-close="1">' + ic('clear') + '닫기</button>' +
-      (EDIT ? '<a class="gb' + (EDIT.path === here ? ' on' : '') + '" href="' + esc(EDIT.path) + '">' +
-        ic(EDIT.icon || 'edit') + esc(EDIT.label || '내 메뉴 고치기') + '</a>' : '') +
-      '</div></div>';
+  /* ── 내 메뉴 시트(이슈 #20677, 결정 20677.2 다안) ─────────────────────────
+     위쪽(`.smstage`)은 고른 탭의 내용 하나, 바닥(`.smfoot`)은 탭 줄과 고른 메뉴 두 묶음이다. 메뉴는 엄지가 닿는 하단 줄 바로 위에
+     서고(다섯째~여덟째가 맨 아래, 아홉째부터가 그 위), 자주 안 쓰는 설정 넷은 「보기·고치기」 탭으로 접혀 높이를 안 쓴다.
+     위쪽 높이는 탭을 바꿔도 같다(team.css) — 바꿀 때마다 메뉴 칸이 움직이면 엄지가 외운 자리가 어긋난다.
+     `FAR` 는 아홉째부터 가운데 바닥에 두는 칸 수(세 줄)다. 넘친 칸과, 낮은 화면(`LOW` 밑 — 눕힌 폰)의 아홉째부터는 「도구 모두」 맨 위로 간다 */
+  var FAR = 12, LOW = 480, smTab = 'tools', smFrom = '';
+  var SMTABS = [['tools', '도구 모두'], ['talk', '최근·대화'], ['fn', '보기·고치기']];
+  function mineRest(){ return PICKS.filter(function(c){ return !FIRST[c.path]; }); }
+  function farMax(){ return window.innerHeight < LOW ? 0 : FAR; }
+  function mineHtml(from){
+    var here = curPath(), rest = mineRest(), v = window.wdView;
+    smFrom = typeof from === 'string' ? from : '';
+    /* 하단 칸을 길게 눌러 열었으면 그 칸의 「이름 바꾸기」가 바로 보인다 */
+    smTab = smFrom && renHtml(smFrom) ? 'fn' : 'tools';
+    var far = rest.slice(4, 4 + farMax()), near = rest.slice(0, 4);
+    return '<div class="smstage" id="smstage" role="tabpanel" aria-labelledby="smt-' + smTab + '">' + stageHtml() + '</div>' +
+      '<div class="smfoot"><div class="smtabs"><div role="tablist" aria-label="메뉴 위쪽에 보일 것">' + SMTABS.map(function(t){
+        var on = t[0] === smTab, fn = t[0] === 'fn';
+        return '<button type="button" role="tab" class="smtab' + (fn ? ' smfn' + (v && v.get && v.get().pending ? ' vbad' : '') : '') + '" id="smt-' + t[0] +
+          '" data-smtab="' + t[0] + '" aria-controls="smstage" aria-selected="' + on + '"' + (on ? '' : ' tabindex="-1"') + '>' +
+          (fn ? '<span class="msr dvbad" aria-hidden="true">report_problem</span>' : '') + t[1] + '</button>'; }).join('') + '</div>' +
+      '<button type="button" class="smx" data-close="1" aria-label="닫기" title="닫기">' + ic('close') + '</button></div>' +
+      (far.length ? mineGrid(far, here, '내 메뉴 — 아홉째부터') : '') +
+      (near.length ? mineGrid(near, here, '내 메뉴 — 다섯째~여덟째') : '') + '</div>';
+  }
+  function stageHtml(){
+    var here = curPath();
+    if (smTab === 'fn') return viewHtml() + scopeHtml() + renHtml(smFrom || here) +
+      (EDIT ? '<a class="sscope smedit' + (EDIT.path === here ? ' on' : '') + '" href="' + esc(EDIT.path) + '">' + ic(EDIT.icon || 'edit') +
+        '<span class="ssl">' + esc(EDIT.label || '내 메뉴 고치기') + '</span><span class="ssn"></span>' + ic('chevron_right') + '</a>' : '');
+    var chips = smTab === 'talk' ? LOOSE.concat(recentCells()) : [];      /* 하나도 없으면 줄째 없다 — 빈 여백이 남지 않게 */
+    if (smTab === 'talk') return (chips.length ? '<div class="srec smchips" role="group" aria-label="빠른 이동과 최근">' + chips.map(function(c){
+        return '<a href="' + esc(c.path) + '"' + (c.path === here ? ' class="on"' : '') + '>' + ic(c.icon) + esc(c.label) + '</a>'; }).join('') + '</div>' : '') +
+      '<div class="stalk" data-talktop data-flat role="group" aria-label="이어 가는 대화">' + (talkCached() || talkAll()) + '</div>' + extHtml(false) + meHtml();
+    var over = mineRest().slice(4 + farMax());
+    return (over.length ? [{ label: '내 메뉴', items: over }] : []).concat(GROUPS).map(function(g){
+      return g.items.length ? '<div class="smside"><small aria-hidden="true">' + esc(g.label) + '</small>' + mineGrid(g.items, here, g.label) + '</div>' : ''; }).join('');
+  }
+  /* 탭 바꾸기 — 바닥은 그대로 두고 위쪽만 갈아 끼운다(누른 탭의 포커스가 남는다) */
+  function stageTo(tab){
+    var box = sheet.querySelector('.smstage');
+    if (!box) return;
+    smTab = tab;
+    Array.prototype.forEach.call(sheet.querySelectorAll('[data-smtab]'), function(b){
+      var on = b.getAttribute('data-smtab') === tab;
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) b.removeAttribute('tabindex'); else b.setAttribute('tabindex', '-1');
+    });
+    box.setAttribute('aria-labelledby', 'smt-' + tab);
+    box.innerHTML = stageHtml(); box.scrollTop = 0;
+    filled(box);
   }
   /* 「「이름」 이름 바꾸기」 줄(이슈 #20485 판단 28) — `path` 는 길게 누른 하단 탭 칸 주소, 아니면 지금 화면. 그 주소가 메뉴 화면 칸일 때만
      선다: 드로어를 읽은 `INDEX` 에 있고 끝 줄(`EDIT`)도 빠른 이동 고정 칸(`LOOSE` — 검색)도 아니다. 고치기 화면의 주소는 끝 줄에서 읽고
@@ -409,10 +443,15 @@
     var rec = INDEX[path];
     if (!rec || !EDIT || rec === EDIT || LOOSE.indexOf(rec) >= 0) return '';
     var b = window.WD_BASE || '', app = b && path.indexOf(b + '/') === 0 ? path.slice(b.length) : path;
-    return '<a class="sh-ren" href="' + esc(EDIT.path + '?rename=' + encodeURIComponent(app)) + '">' + ic('edit_note') +
-      '<span>「' + esc(rec.label) + '」 이름 바꾸기</span></a>';
+    return '<a class="sscope sh-ren" href="' + esc(EDIT.path + '?rename=' + encodeURIComponent(app)) + '">' + ic('edit_note') +
+      '<span class="ssl">「' + esc(rec.label) + '」 이름 바꾸기</span><span class="ssn"></span>' + ic('chevron_right') + '</a>';
   }
-  function openMenu(from){ return openSheet(menuHtml(from), null); }
+  /* tab: 열자마자 보일 탭(내 메뉴 시트만) — 보기 설정 판에서 돌아올 때(web/view.js) 「보기 설정」 줄이 있는 탭으로 연다 */
+  function openMenu(from, tab){
+    var ok = openSheet(menuHtml(from), null);
+    if (ok && MINE && tab && tab !== smTab) stageTo(tab);
+    return ok;
+  }
 
   /* ── 열고 닫기 ──────────────────────────────────────────────────────── */
   var peek = null;
@@ -442,9 +481,12 @@
   }
   function fill(html){
     sheet.innerHTML = '<div class="shandle" data-close="1"></div>' + html;
-    nodrag(sheet);
+    filled(sheet);
+  }
+  function filled(root){
+    nodrag(root);
     if (window.wdMenuCnt) window.wdMenuCnt.paint();      /* 칸마다 내가 볼 건수(web/menucnt.js, 이슈 #20115) */
-    if (html.indexOf('data-talktop') >= 0) talkLoad();
+    if (root.querySelector('[data-talktop]')) talkLoad();
   }
   function show(){
     /* 끌어 닫던 스프링 위에서 다시 열면 그 스프링을 세운다 — 끝 콜백(settle)이 숨기지 않고, CSS 가 그 자리에서 끌어올린다 */
@@ -467,7 +509,7 @@
     if (det) {
       /* 상세 표식(높이)은 내려가는 움직임이 끝난 뒤 걷는다 — 바로 걷으면 내려가는 동안 높이가 툭 바뀐다 */
       var gone = det.onClose;
-      det = null; hold = null;
+      det = null; hold = null; pullBind(false);
       if (gone) gone(how);
       clearTimeout(closeSheet._t);
       /* 끌어 닫는 스프링이 아직 내려가면 그 끝(settle)이 걷는다 — 스프링은 이 시한보다 길 수 있다 */
@@ -482,11 +524,12 @@
     var ft = document.getElementById('fabtog'); if (ft) ft.checked = false;
     if (det && hist) { stale = hist; hist = 0; steps = []; }   /* 상세 시트 위에 메뉴가 섰다 — 남은 칸은 뒤로 가기가 걷는다 */
     if (det && det.onClose) det.onClose('menu');
-    det = null; hold = null;             /* 남은 상세 상태가 메뉴 시트로 새지 않게 — plain() 은 det 이 있으면 손대지 않는다 */
+    det = null; hold = null; pullBind(false);             /* 남은 상세 상태가 메뉴 시트로 새지 않게 — plain() 은 det 이 있으면 손대지 않는다 */
     plain();
     peek = g; fill(html); show(); return true;
   }
-  /* esqSheet.open(html, {full, onSide, onClose, hold, label}) — hold: 시트를 연 손가락(pointerId)이 아직 눌려 있다(길게 누르기).
+  /* pull: 본문에서 시작한 손가락도 머리처럼 끌어 닫고 키운다(이슈 #20688, 아래 「본문 손가락 지키기」). 안 주면 그 손짓은 브라우저 스크롤이다.
+     esqSheet.open(html, {full, onSide, onClose, hold, label, pull}) — hold: 시트를 연 손가락(pointerId)이 아직 눌려 있다(길게 누르기).
      그 손가락의 pointerup 이 바깥(스크림)에 떨어져도 닫지 않고, 뒤따르는 click 하나를 삼킨다. */
   function openDetail(html, opts){
     if (!html) return false;
@@ -500,7 +543,8 @@
     var ft = document.getElementById('fabtog'); if (ft) ft.checked = false;
     clearTimeout(closeSheet._t);
     peek = null;
-    det = { onSide: typeof opts.onSide === 'function' ? opts.onSide : null, onClose: typeof opts.onClose === 'function' ? opts.onClose : null };
+    det = { onSide: typeof opts.onSide === 'function' ? opts.onSide : null, onClose: typeof opts.onClose === 'function' ? opts.onClose : null, pull: !!opts.pull };
+    pullBind(det.pull);
     hold = opts.hold != null ? opts.hold : null;
     sheet.classList.add('sdet'); sheet.classList.toggle('full', !!opts.full); rowFull = !!opts.full;
     sheet.setAttribute('aria-label', opts.label || '행 자세히');
@@ -722,11 +766,11 @@
   }
 
   /* ── 머리 끌기(이슈 #20186) ─────────────────────────────────────────────
-     시트의 스크롤하지 않는 머리 셋(손잡이·머리·그룹 바, `touch-action:none`)에서 누르면 그때(문서 잡기 단계 pointerdown — 요소
+     시트의 스크롤하지 않는 자리 넷(손잡이·머리·그룹 바·내 메뉴 시트의 바닥, `touch-action:none`)에서 누르면 그때(문서 잡기 단계 pointerdown — 요소
      리스너보다 먼저라 그 누름부터 받는다) `esqFeel.drag` 를 묶고 손짓이 끝나면(끌기가 안 일어난 누름 포함) 푼다. 본문에는 묶지
      않는다 — 묶으면 본문을 굴려도 굴러가지 않고 끌린다(설계 2.1). 방향 가르기는 지금 코드(`pend`)가 그대로 한다: 아래로면
      닫기(`down`), 가로면 옆 그룹·옆 행(`side` — 놓으면 제자리), 위로면 92%(값은 0 아래로 안 간다 — `min:0`). */
-  var HEAD = '.shandle,.shead,.sgbar';
+  var HEAD = '.shandle,.shead,.sgbar,.smfoot';
   var hd = null;
   function headBind(e, head){
     headUnbind();
@@ -972,7 +1016,9 @@
                head: !!e.target.closest(HEAD),
                /* 빠른 이동 줄은 **가로로 스크롤되는 줄**이다 — 여기서 시작한
                   가로 손짓을 그룹 넘기기로 가로채면 그 줄을 못 훑는다. */
-               hscroll: !!e.target.closest('.srec') };
+               hscroll: !!e.target.closest('.srec'),
+               /* 내 메뉴 시트는 시트가 아니라 위쪽 칸이 구른다 — 그 칸이 맨 위일 때만 아래 끌기가 닫기다 */
+               box: e.target.closest('.smstage') };
       return;
     }
     if (isOpen()) return;
@@ -1035,11 +1081,11 @@
          높이 바뀜만 스프링이다(`reshape`) */
       if (det && dy < 0 && Math.abs(dy) > Math.abs(dx) && (pend.head || sheet.scrollTop <= 0) &&
           !sheet.classList.contains('full')) {
-        if (dy < -esqFeel.K.full) { reshape(function(){ sheet.classList.add('full'); }); haptic(6); armSuppress(); pend = null; }
+        if (dy < -esqFeel.K.full) { reshape(function(){ sheet.classList.add('full'); }); haptic(6); armSuppress(); pend = null; grew = true; }
         return;
       }
       if (dy > 0 && Math.abs(dy) > Math.abs(dx) &&
-          (pend.head || sheet.scrollTop <= 0)) {
+          (pend.head || (pend.box || sheet).scrollTop <= 0)) {
         /* 머리에서 시작한 아래 끌기는 머리에 묶인 `esqFeel.drag` 가 따라가고 놓은 속도로 판정한다 — 여기서는 방향만 적는다 */
         if (pend.head && hd) { hd.down = true; pend = null; return; }
         if (sdStart(pend.y0, pend.pid, 'close')) { pend = null; sdMove(e); return; }
@@ -1086,6 +1132,30 @@
   }, { passive: true });
   /* touchcancel 은 시스템이 손짓을 빼앗은 것이다(알림 창 등) — 판정하지 않고 걷는다 */
   document.addEventListener('touchcancel', function(){ if (ptrTouch()) ptrDrop(); }, { passive: true });
+
+  /* ── 본문 손가락 지키기(이슈 #20688) ─────────────────────────────────
+     시트 본문은 `touch-action:pan-y` 라 세로로 끄는 손가락을 브라우저가 스크롤로 가져가고 pointercancel 이 온다 — 맨 위에서 아래로 끌어
+     닫기와 위로 끌어 92% 로 키우기가 위 pointermove 에서 시작돼도 진짜 터치에서는 곧바로 되돌아갔다(마우스는 이 끊김이 없다).
+     `pull` 로 연 시트는 그 두 손짓일 때만 touchmove 를 막아 손가락을 지킨다. 그 밖(굴려 둔 본문, 92% 에서 위로, 가로, 두 손가락)은 막지
+     않아 브라우저가 굴린다. 막으려면 passive 가 아니어야 하고 그런 듣개는 스크롤을 기다리게 하니, `pull` 시트가 열린 동안만 건다. */
+  var grew = false;                      /* 이 손가락이 시트를 키웠다 — 뗄 때까지 본문을 굴리지 않는다 */
+  var pulling = false;                   /* 듣개를 걸어 두었나 */
+  function pullStart(){ grew = false; }
+  function pullMove(e){
+    if (!e.cancelable || e.touches.length !== 1) return;
+    if (grew || (sd && sd.kind === 'close')) { e.preventDefault(); return; }
+    if (!pend || pend.kind !== 'sheet' || sheet.scrollTop > 0) return;
+    var dy = e.touches[0].clientY - pend.y0, dx = e.touches[0].clientX - pend.x0;
+    if (Math.abs(dy) > Math.abs(dx) && (dy > 0 || !sheet.classList.contains('full'))) e.preventDefault();
+  }
+  function pullBind(on){
+    grew = false;
+    if (on === pulling) return;          /* `pull` 없는 시트에는 아무것도 걸거나 떼지 않는다 */
+    pulling = on;
+    var f = on ? 'addEventListener' : 'removeEventListener';
+    sheet[f]('touchstart', pullStart, { passive: true });
+    sheet[f]('touchmove', pullMove, { passive: false });
+  }
 
   /* 상태마다 **자기 pointerId 만** 본다(독립 리뷰 I4). 이 저장소의 다른 드래그
      층 넷이 전부 `if(!g||e.pointerId!==g.pid)return` 으로 시작하는 것과 같은
@@ -1161,6 +1231,14 @@
   window.addEventListener('pointercancel', cancel);
   /* 상세 시트의 Esc — 메뉴 시트에는 걸지 않는다(종전 그대로). 시트 안에서 먼저 먹은 Esc(`defaultPrevented` — 글이 든 거르기
      칸의 지우기, 이슈 #20007 판 3 판단 31)는 그쪽 몫이라 닫지 않는다 */
+  /* 내 메뉴 시트 탭 줄 — 좌우 화살표로 탭을 옮긴다(탭 줄은 Tab 한 번으로 지난다) */
+  document.addEventListener('keydown', function(e){
+    var b = e.target && e.target.closest && e.target.closest('.sheet [data-smtab]'), d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!b || !d || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    var all = Array.prototype.slice.call(sheet.querySelectorAll('[data-smtab]')), n = all[(all.indexOf(b) + d + all.length) % all.length];
+    e.preventDefault(); e.stopPropagation();
+    stageTo(n.getAttribute('data-smtab')); n.focus({ preventScroll: true });
+  });
   document.addEventListener('keydown', function(e){
     if(!det)return;
     if (e.key==='Escape' && !e.defaultPrevented && isOpen()) {
@@ -1217,6 +1295,8 @@
         return;
       }
       if (t.closest('.sheet [data-all]')) { e.preventDefault(); openAll(); return; }
+      var st = t.closest('.sheet [data-smtab]');
+      if (st) { e.preventDefault(); if (st.getAttribute('data-smtab') !== smTab) { stageTo(st.getAttribute('data-smtab')); haptic(6); } return; }
       var tm = t.closest('.sheet [data-talk-more]');
       if (tm) { e.preventDefault(); talkToggle(tm); return; }
       return;

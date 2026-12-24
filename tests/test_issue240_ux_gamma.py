@@ -107,11 +107,12 @@ def test_read_all_button_is_in_header_and_44px():
     assert form < first_row, "「모두 읽음」은 목록 위 머리에 있어야 한다"
     # 44px 은 인라인이 아니라 공용 `.btn` 의 터치 하한(shell.css coarse 블록)이 준다 — 인라인 44px 은
     # 마우스 화면에서 혼자 큰 버튼이 됐다(#1077). 렌더 높이는 tests/live/layout.mjs [16] 이 폰 44·데스크탑 32 로 잰다.
-    assert 'class="btn ghost wide"' in html[form:form + 400]
-    assert "min-height:44px" not in html[form:form + 400]
+    assert 'class="btn ghost wide"' in html[form:form + 500]
+    assert "min-height:44px" not in html[form:form + 500]
     assert 'data-wd-readall data-n="3"' in html          # 배치 성공은 기록 갈래 — 「모두 읽음」 수에만 든다
-    # 302 계약은 종전 그대로(handle_read all=1 → /notifications).
-    assert notifications.handle_read({"all": ["1"]}) == (200, "", "/notifications")
+    # 302 계약(handle_read all=1 → /notifications)에 방금 읽은 표식이 붙는다(「되돌리기」, 이슈 #20680).
+    code, body, loc = notifications.handle_read({"all": ["1"]})
+    assert (code, body) == (200, "") and loc.startswith("/notifications?read=")
 
 
 def test_read_all_button_absent_when_nothing_unread():

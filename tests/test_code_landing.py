@@ -327,14 +327,14 @@ def test_files_fragment_order_and_total_header(land, monkeypatch):
         assert c.request("GET", "/code/files?repo=nope&q=application")[0] == 404
 
 
-def test_files_fragment_min_two_chars_and_pending_line(land, monkeypatch):
+def test_files_fragment_min_two_chars_and_never_unpacks(land, monkeypatch):
+    """두 글자 밑이면 빈 조각이고, 찾기는 파일 목록만 읽는다 — 저장소를 풀지 않는다(이슈 #20668)."""
     for q in ("a", " a ", ""):
         r = codeview.render_files({"repo": ["edge"], "q": [q]})
         assert r.code == 200 and r.body == "" and dict(r.headers)["X-Total"] == "0"
-    monkeypatch.setattr(codecache, "snapshot", lambda key, sha: codecache.Pending(since=0))
-    r = codeview.render_files({"repo": ["edge"], "q": ["application"]})
-    assert "파일 목록 준비 중" in r.body and dict(r.headers)["X-Total"] == "0"
-    assert dict(r.headers)["X-Pending"] == "1"
+    monkeypatch.setattr(codecache, "snapshot", lambda key, sha: pytest.fail("찾기가 저장소를 풀었다"))
+    r = codeview.render_files({"repo": ["claude"], "q": ["c.txt"]})
+    assert dict(r.headers)["X-Total"] == "1" and "/code/claude/main/blob/c.txt" in r.body
     assert codeview.render_files({"repo": ["nope"], "q": ["application"]}).code == 404
 
 
@@ -529,46 +529,6 @@ RST(function(){
     assert o["wait"] is False and o["top2"] is True and o["timers2"] == 1 and o["asked0"] == 0   # 쉬는 시간 뒤에
     assert o["asked"] == ["/code/files?repo=edge&q=ap"]
     assert o["hit"] == "4개 걸림" and o["files"] is False and o["wait2"] is True
-
-
-def test_landing_js_files_pending_asks_again():
-    """이슈 #20091 — 파일 목록을 다른 요청이 만드는 중이면(`X-Pending`) 「준비 중」 줄을 두고 잠시 뒤 같은 글로 다시 묻는다.
-    전에는 한 번 묻고 말아서 글을 다시 치기 전까지 「준비 중」이 남고, 걸린 것이 없어도 0건 줄이 서지 않았다."""
-    js = _DOM + _js() + r"""
-var location={href:'http://h/code',pathname:'/code',search:'',hash:''};var history={state:null,replaceState:function(){}};
-var asked=[],pend=true;
-function fetch(u){asked.push(u);var p=pend;return Promise.resolve({ok:true,
-  headers:{get:function(k){return k==='X-Pending'?(p?'1':null):(k==='X-Total'?'0':null);}},
-  text:function(){return Promise.resolve(p?'<p>파일 목록 준비 중</p>':'');}});}
-var root=new El({'data-land':'','data-files-min':'2','data-files-delay':'300'}),
-    inp=new El({'data-wd-filter':'','data-wd-find':'','data-delay':'0'},'INPUT'),grid=new El({'data-lgrid':''}),top=new El({'data-lempty':''}),
-    c=new El({'data-lcard':'edge','data-lfiles-q':'/code/files?repo=edge'}),hit=new El({'data-lhit':''}),
-    body=new El({'data-lbody':''}),files=new El({'data-lfiles':''}),wait=new El({'data-lwait':''}),
-    short=new El({'data-lshort':''}),none=new El({'data-lnone':''});
-root.appendChild(inp);root.appendChild(top);root.appendChild(grid);grid.appendChild(c);c.appendChild(hit);c.appendChild(body);
-body.appendChild(none);body.appendChild(wait);body.appendChild(short);body.appendChild(files);
-window.WDFind.landing(root);
-function type(v){inp.value=v;inp.listeners.input.forEach(function(f){f({target:inp});});}
-var out={};
-type('zq');
-timers[tms.lastIndexOf(300)]();
-RST(function(){
-  out.top1=top.hidden; out.asked1=asked.length; out.retry=tms.filter(function(m){return m>300;}).length;
-  pend=false;
-  var t=timers.slice(),m=tms.slice();timers=[];tms=[];
-  t.forEach(function(f,i){if(m[i]>300)f();});
-  t=timers.slice();m=tms.slice();timers=[];tms=[];
-  t.forEach(function(f,i){if(m[i]===300)f();});
-  RST(function(){
-    out.asked=asked; out.top2=top.hidden; out.files=files.hidden; out.retry2=tms.filter(function(m){return m>300;}).length;
-    console.log(JSON.stringify(out));
-  },30);
-},30);
-"""
-    o = _node(js)
-    assert o["top1"] is True and o["asked1"] == 1 and o["retry"] == 1           # 준비 중이면 0건 줄을 안 세우고 다시 물을 타이머
-    assert o["asked"] == ["/code/files?repo=edge&q=zq"] * 2                     # 같은 글로 다시 묻는다
-    assert o["top2"] is False and o["files"] is True and o["retry2"] == 0       # 다 만들어지면 0건 줄이 서고 더 안 묻는다
 
 
 def test_landing_js_swap_keeps_selected_row_by_identity():

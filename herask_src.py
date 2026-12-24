@@ -9,7 +9,6 @@ import bisect
 import hashlib
 import os
 import re
-import time
 import urllib.parse
 from collections import namedtuple
 from html.parser import HTMLParser
@@ -23,6 +22,7 @@ import herask
 import issue_report_view
 import migrate
 import plainchat
+import repos
 import sessguard
 import sessionchat
 import sitecfg
@@ -35,7 +35,6 @@ Src = namedtuple("Src", "face key keys url label name here text full_len part mi
 
 NEAR_LINES = 20                     # 대화에서 고른 줄 앞뒤로 보내는 줄 수
 SCAN_BYTES = 64 * 1024 * 1024       # 고른 글을 한 번 찾은 뒤에도 더 옛 회차를 견줘 볼 기록 크기 합
-SNAP_WAIT = 5                       # 스냅샷을 다른 요청이 만드는 중일 때 기다리는 초
 _TALK_RE = re.compile(r"/(?:issues/(\d{1,9})/talk|secretary/(\d{1,9})|talk/(\d{1,9}))", re.ASCII)
 _REPORT_RE = re.compile(r"/issues/(\d{1,9})/report/(\d{1,9})", re.ASCII)
 _PLACE = "이 화면의 글은 여기서 묻지 못한다"
@@ -101,6 +100,22 @@ def identity(conn, url):
     iid, rid, title = _report_place(conn, path, q)
     key = f"report:{iid}:{rid}"
     return face, key, [key], title
+
+
+def repo_of(conn, url):
+    """그 글이 든 저장소 키 — 파일과 관제소 문서는 그 저장소, 이슈 대화와 리포트는 그 이슈의 저장소(`repos.repo_key_for`, 「저장소 없음」이면 `none`).
+    모르면 빈 글이다. 옮긴 새 대화의 폴더를 고르는 데 쓴다(이슈 #20636)."""
+    try:
+        path, q = _split(url)
+        face = _face(path)
+        if face == "file":
+            return _code_place(path)[0]
+        if face == "docs":
+            at = docs_page.src_repo_docs()
+            return at[0] if at else ""
+        return repos.repo_key_for(conn, _talk_issue(conn, path)["id"] if face == "talk" else _report_place(conn, path, q)[0])
+    except SrcError:
+        return ""
 
 
 def load(conn, url, quote, before, after, *, scope="full"):
@@ -169,17 +184,6 @@ def _code_place(path):
     return repo, ref, p
 
 
-def _snap(key, sha):
-    end = time.monotonic() + SNAP_WAIT
-    while True:
-        snap = codeview.get_snap(key, sha)
-        if not isinstance(snap, codecache.Pending):
-            return snap
-        if time.monotonic() > end:
-            raise SrcError("gone", "이 가지의 글을 아직 준비하는 중이다. 잠시 뒤 다시 묻는다")
-        time.sleep(0.2)
-
-
 def _read_code(path, q, hop=False):
     """(바이트, 디스크나 커밋의 크기, 잘렸나) — `codeview._dispatch_file` 과 `render_blob` 의 blob 갈래와 같은 차례로 같은 함수를 부른다."""
     repo, ref, sub = _code_place(path)
@@ -190,7 +194,7 @@ def _read_code(path, q, hop=False):
         if moved is None or moved.code != 302:
             raise
         return _read_code(*_split(dict(moved.headers)["Location"]), hop=True)
-    snap = _snap(repo, sha)
+    snap = codecache.glance(repo, sha)
     _wt, wtv, err = codeview._wt_pair(spec, ref, snap, q)
     try:
         codeview.check_file(snap, sub)

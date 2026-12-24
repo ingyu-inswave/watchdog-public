@@ -290,8 +290,9 @@
   function $$(s, el){ return (el || card) ? [].slice.call((el || card).querySelectorAll(s)) : []; }
   function blank(){ return {sel: null, touched: false, fill: {}, mode: '', text: '', imgs: [], msg: null, failed: '', stopped: false, grace: null}; }
   function st(did){ return D[did] || (D[did] = blank()); }
-  /* 끝난 결정 — 쓰던 것을 비운다(그림 주소도 푼다). gone: 다른 곳에서 이미 답해 보내지 않았다 */
-  function finish(did, gone){
+  /* 끝난 결정 — 쓰던 것을 비운다(그림 주소도 푼다). gone: 다른 곳에서 이미 답해 보내지 않았다. addr: 받아진 답의 자리(`<이슈>.<차례>`, 줄이
+     보낼 때 적어 둔 것) — 응답보다 `sync` 가 먼저 끝나면 답한 장이 이미 없어 장에서 읽을 수 없다(이슈 #20652) */
+  function finish(did, gone, addr){
     var d = D[did];
     fr('pendDone', did);
     if (!gone) told('');
@@ -299,6 +300,7 @@
     var n = blank(); n.done = true; n.gone = !!gone; n.at = Date.now();
     D[did] = n;
     var a = artOf(did);
+    if (!gone && addr && window.wdShare) window.wdShare.sent(addr);      /* 폰의 「공유」로 넣은 것이면 앱이 들고 있던 것을 비운다(이슈 #20652) */
     if (a) a.setAttribute('data-state', 'answered');   /* 조각을 다시 받기 전에도 답한 장이다 */
     store();
     keepImgs();
@@ -343,7 +345,7 @@
   function idb(mode, f){
     try {
       if (!window.indexedDB) return;
-      var rq = window.indexedDB.open('watchdog-talk', 1);
+      var rq = window.indexedDB.open('watchdog-talk' + (window.WD_BASE || ''), 1);
       rq.onupgradeneeded = function(){ rq.result.createObjectStore('draft'); };
       rq.onsuccess = function(){
         try {
@@ -1504,7 +1506,7 @@
     var name = function(did){ return g.names[g.dids.indexOf(did)]; }, by = {};
     clearInterval(g.iv);
     g.dids.forEach(function(did){ fr('pendDone', did); });
-    ok.forEach(function(did){ finish(did, false); });
+    ok.forEach(function(did){ finish(did, false, name(did).addr); });
     gone.forEach(function(did){ finish(did, true); });
     g.dids.forEach(function(did){
       if (!(did in why)) return;
@@ -1552,7 +1554,7 @@
                             job: answersJob(job.parts.filter(function(p){ return no.indexOf(p[0][1]) >= 0; }))} : null;
         g.dids = yes; g.names = yes.map(name); g.kind = 'left'; g.at = Date.now();
         count(g);
-        yes.forEach(function(did){ finish(did, false); });
+        yes.forEach(function(did){ finish(did, false, name(did).addr); });
         rowPaint(g);
       }
       if (!rest) return;

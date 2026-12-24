@@ -17,6 +17,7 @@ import traceback
 import urllib.parse
 
 import apprec
+import defaults
 import dispatch
 import prompt_pieces
 import repos
@@ -316,11 +317,11 @@ def launch(mid):
                              f"{done} · 익명 화자 N명 — 듣고 이름 등록", url=url))
     # cwd 기본값 `~` 은 미신뢰 폴더라 세션이 trust 프롬프트에 멈춘다(2026-08-10 실측)
     # — 저장소 없는 세션이라 중립 작업 폴더에서 띄우고(이슈 #20179) 파일은 절대경로로 다룬다. 못 풀면 띄우지 않고 그 사유를
-    # `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155). 정리 세션은 opus 로(기본
-    # Fable 회피, 사용자 지시) 띄우고 끝나면 tmux 도 닫는다(once — 잔류 세션 누적 방지).
+    # `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155). 모델 공장값은 opus(기본
+    # Fable 회피, 사용자 지시)고, 끝나면 tmux 도 닫는다(once — 잔류 세션 누적 방지).
     try:
         cwd, eid = dispatch.launch_place_open(kind="oneshot")
-        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, model="opus", once=True,
+        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, once=True, **_launch_opts("tidy"),
                                   **({"executor": eid} if eid else {}))
     except repos.NoLaunchRepo as e:
         res = ("", 1, str(e))
@@ -336,6 +337,41 @@ def launch(mid):
 ONCE_LOG_DIR = wdhome.path()
 # 발사 직후 /proc 에 프로세스가 보이기 전 틈을 「끝났다」로 읽지 않게 두는 유예.
 RUN_GRACE_S = 20
+
+
+def _launch_specs(model_key, effort_key, label):
+    """정리 세션 하나의 모델·effort 칸 — `(model, effort)`."""
+    return (defaults.Spec(model_key, "meetings", f"{label} 모델",
+                          f"{label} 세션의 모델. " + defaults.FABLE_COST,
+                          "select", defaults.ONCE_MODEL_OPTIONS, "opus", None, "team", False, "session.model"),
+            defaults.Spec(effort_key, "meetings", f"{label} effort",
+                          f"{label} 세션의 effort. 「effort 기본」은 지정하지 않는다",
+                          "select", defaults.SESSION_EFFORT_OPTIONS, "-", None, "team", False, "session.effort"))
+
+
+# 읽는 모듈이 정의를 든다 — 5분 일 같은 콘솔 밖 프로세스엔 플러그인 칸이 설정 표에 안 실려 Spec 으로 읽는다.
+LAUNCH_SPECS = {"tidy": _launch_specs("meetings.tidy_model", "meetings.tidy_effort", "회의록 정리"),
+                "memo": _launch_specs("meetings.memo_model", "meetings.memo_effort", "메모 정리")}
+
+
+def _launch_opts(use):
+    """회의록(`tidy`)·메모(`memo`) 정리 세션의 설정 모델·effort. `-` 는 지정 안 함이고, 못 읽으면 공장값으로 띄운다.
+    `picked` 는 공장값이 아닌 곳(내 값·팀)에서 온 칸이다(`dispatch.swapped`)."""
+    out, picked = {}, []
+    for what, spec in zip(("model", "effort"), LAUNCH_SPECS[use]):
+        try:
+            conn = tracker.connect()
+            try:
+                got = defaults.resolve_spec(conn, spec)     # 콘솔 밖 프로세스엔 칸이 설정 표에 안 실려 Spec 으로 읽는다
+            finally:
+                conn.close()
+            value = got.value
+            if got.src != "factory":
+                picked.append(what)
+        except (sqlite3.Error, OSError):
+            value = spec.default
+        out[what] = None if value == "-" else value
+    return {**out, "picked": tuple(picked)}
 
 
 def raised_run(err):
@@ -354,7 +390,16 @@ def _record_run(mid, res, load=None, write=None):
     if meta is None:
         return
     meta["run"] = {"label": name, "at": int(time.time()), "rc": rc}
+    note = dispatch.replaced(res)[1]    # 고른 모델·effort 를 바꿔 띄웠으면 그 한 줄
+    if note:
+        meta["run"]["note"] = note
     (write or _write_meta)(mid, meta)
+
+
+def run_note(meta):
+    """고른 모델·effort 를 바꿔 띄웠다는 한 줄(`_record_run` 이 남긴다). 없으면 빈 글."""
+    run = meta.get("run")
+    return (run.get("note") or "") if isinstance(run, dict) else ""
 
 
 def _live_run_labels():
@@ -1343,7 +1388,7 @@ def _head_card(mid, meta, st, token):
     at = " " + ui.ts((meta.get("reviewed") or {}).get("at", "")) if st["key"] == "done" else ""
     tail = [f'<span class="{st["cls"]}">{st["icon"]} {st["word"]}{at}</span>', f'M{meta["no"]}' if isinstance(meta.get("no"), int) else "",
             ui.ts(meta.get("created")), _kind(meta), ui.esc(file) if file != title else "",
-            f'<a href="#spk">익명 화자 {anon}</a>' if anon else ""]
+            f'<a href="#spk">익명 화자 {anon}</a>' if anon else "", ui.esc(run_note(meta))]
     act = {"need": ("reviewed", "확인함으로"), "fail": ("rerun", "재정리")}.get(st["key"])
     btn = (f'<form action="{ui.base()}/meetings/{mid}/{act[0]}" method="post">{ui.hidden("token", token)}'
            f'<button type="submit" class="btn sm">{act[1]}</button></form>') if act else ""

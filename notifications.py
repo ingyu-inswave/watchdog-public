@@ -187,6 +187,8 @@ _CSS = ('<style>'
         '.nchips .chip .msr{font-size:calc(16px * var(--uz, 1));line-height:1}'
         '.nmore{display:contents}'
         '.nlane-clear{order:2;margin:0 0 0 auto;display:flex}'
+        '.nundo{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 8px 8px 16px}'
+        '.nundo .btn{flex:none;width:auto;margin:0}'
         '[data-wd-nmore][hidden]{display:none}'
         '.nmore>summary{list-style:none;cursor:pointer}'
         '.nmore>summary::-webkit-details-marker{display:none}'
@@ -211,13 +213,15 @@ _CSS = ('<style>'
         '</style>')
 
 
-def _href(kinds, q="", n=0, lane=""):
-    """알림함 주소 — 줄 상한 `n`, 갈래 `lane`(`lane=` 은 `kind=` 앞), 고른 종류(`kind=a&kind=b`), 거르기 글 `q`. 둘 다 비면
+def _href(kinds, q="", n=0, lane="", read=""):
+    """알림함 주소 — 방금 한꺼번에 읽은 표식 `read`, 줄 상한 `n`, 갈래 `lane`(`lane=` 은 `kind=` 앞), 고른 종류(`kind=a&kind=b`), 거르기 글 `q`. 둘 다 비면
     「모두」. 글의 꼴은 거르기 모듈 `enc` 와 같다(`~` 까지 %XX — `ui.filter_zero`). 화면의 링크는 `data-keepq` 를 함께 달아
     치는 동안 모듈이 글을 고친다(이슈 #20007 판 4)."""
     ps = ([f"n={n}"] if n else []) + ([f"lane={lane}"] if lane else []) + [f"kind={k}" for k in kinds]
     if q:
         ps.append("q=" + urllib.parse.quote(q, safe="").replace("~", "%7E"))
+    if read:
+        ps.append(f"read={read}")
     return "/notifications" + ("?" + "&".join(ps) if ps else "")
 
 
@@ -241,9 +245,7 @@ def _lane_clear_form(token, kinds, q, lane):
     종류 고름과 거르기 글(`q`, 치는 동안 `data-keepq` 칸을 모듈이 고친다)도 함께 지닌다 — 그 고름에 맞는
     안 읽은 줄은 화면의 50줄 밖에 있어도 함께 읽음이 된다."""
     return (f'<form class="nlane-clear" method="post" action="{ui.base()}/notifications/read">'
-            f'{ui.hidden("token", token)}{ui.hidden("lane", lane)}'
-            + "".join(ui.hidden("kind", k) for k in kinds)
-            + f'<input type="hidden" name="q" value="{ui.esc(q)}" data-keepq>'
+            f'{ui.hidden("token", token)}{_keep_filter(kinds, q, lane)}'
             f'<button type="submit" class="btn ghost sm"'
             + ui.tip(f"{LANE_ICON[lane][0]} 갈래의 안 읽은 알림을 읽음으로 바꾼다 — 알림은 남고 다른 갈래는 그대로다")
             + f'>{ui.icon("check")} 이 갈래 읽음</button></form>')
@@ -653,18 +655,17 @@ def _find(conn, rows, q):
     return rows, len(grouped(rows, meta))
 
 
-def _list_inner(conn, token, kinds, n, q, me, lane=""):
+def _list_inner(conn, token, kinds, n, q, me, lane="", hits=None):
     """목록 뿌리(`[data-wd-nlist]`)의 안쪽 — 거르기 칸이 통째로 갈아 끼우는 조각이다. 맨 앞 표지는 이 목록을 거른 글(`data-q`)과
     그 글로 센 묶음 수(글이 없으면 빈 글, `talklist._total` 과 같은 꼴)다. DB 예외는 그대로 올린다."""
     total = ""
     if q:
-        # 실린 줄 밖까지 걸려야 해 상한 없이 읽는다(원장은 30일 보존). 2026-12 실측 접은 5,935행 0.04초.
-        rows, total = _find(conn, notify.recent(conn, kind=kinds, lanes=(lane,) if lane else (), limit=-1, user=me,
-                                                fold=True), q)
+        rows, total = hits or _found(conn, kinds, q, me, lane)
     else:
         # n+1 로 읽어 "더 있나" 를 안다 — COUNT 를 한 번 더 도는 것보다 싸다.
         # 같은 날 같은 제목은 한 줄로 접는다(이슈 #1321) — 목록과 미확인 수가 같은 줄 단위다.
         rows = notify.recent(conn, kind=kinds, lanes=(lane,) if lane else (), limit=n + 1, user=me, fold=True)
+    unread = _unread_of(rows) if q else 0
     more = len(rows) > n
     rows = rows[:n]
     out = [f'<i hidden data-wd-total="{total}" data-q="{ui.esc(q)}"></i>']
@@ -687,6 +688,8 @@ def _list_inner(conn, token, kinds, n, q, me, lane=""):
         # 빈 상태 한 줄 — 무엇을 보던 중이고 무엇을 하면 되는지(구현자 몫).
         out.append(ui.empty(EMPTY_FILTER if kinds or lane else EMPTY_ALL))
     out.append(ui.filter_zero("알림이", "" if rows else q))
+    if q:
+        out.append(f'<i hidden data-wd-unread="{unread}"></i>')       # 「모두 읽음」의 대상 수 — 상한에 잘린 줄까지 든다(이슈 #20680)
     return "".join(out)
 
 
@@ -700,11 +703,11 @@ def render_list_fragment(token, *, kind="", lane="", n=PAGE, q=""):
         conn.close()
 
 
-def render_page(token, *, kind="", lane="", n=PAGE, q=""):
+def render_page(token, *, kind="", lane="", n=PAGE, q="", read=""):
     """`kind` 는 고른 종류(글자 하나·목록·튜플, `parse_kinds` 로 거른다), `lane` 은 고른 갈래(`parse_lane`) — 둘은 AND 다.
     둘 다 비면 「모두」 — 처음 열면 모든 갈래가 섞여 보인다(결정 2308.1 답 3). 머리 카드 수(「답 필요·이상 N건」)는 그 두
-    갈래의 안 읽은 것만, 「모두 읽음」 수는 네 갈래 합이다(이슈 #20415 판 2). `q` 는 거르기 칸의 글이다(이슈 #20007 판 4) —
-    칩과 AND 이고 머리 카드 수에는 안 건다(판단 40)."""
+    갈래의 안 읽은 것만, 「모두 읽음」 수는 거른 것의 안 읽은 줄이고 안 거르면 네 갈래 합이다(이슈 #20680). `q` 는 거르기 칸의 글이다(이슈
+    #20007 판 4) — 칩과 AND 이고 머리 카드 제목의 수에는 안 건다(판단 40). `read` 는 방금 한꺼번에 읽은 표식(`notify.bulk_stamp`) — 「되돌리기」 줄이 선다."""
     kinds = parse_kinds(kind)
     lane = parse_lane(lane)
     q = (q or "").strip()
@@ -712,23 +715,23 @@ def render_page(token, *, kind="", lane="", n=PAGE, q=""):
     try:
         conn = tracker.connect()
         try:
-            listing = _list_inner(conn, token, kinds, n, q, me, lane)
+            hits = _found(conn, kinds, q, me, lane) if q else None       # 목록과 「모두 읽음」 수가 같은 맞춤을 한 번만 돈다
+            listing = _list_inner(conn, token, kinds, n, q, me, lane, hits)
             pref = notify.load_pref(conn, me)
             total = notify.unread_count(conn, lanes=notify.LANES, user=me, fold=True)
             heed = notify.unread_count(conn, lanes=("ask", "alert"), user=me, fold=True) if total else 0
-            lane_n = notify.unread_count(conn, lanes=(lane,), user=me, fold=True, kinds=kinds) if lane else 0
-            if lane_n and q:             # 거르기 글에 맞는 안 읽은 줄이 없으면 단추도 없다(`read_lane` 과 같은 고름)
-                found, _g = _find(conn, notify.recent(conn, kind=kinds, lanes=(lane,), limit=-1, user=me, fold=True), q)
-                lane_n = sum(1 for r in found if not r.get("is_read"))
+            found = (_unread_of(hits[0]) if q else _found_unread(conn, kinds, me, lane) if kinds or lane else total)
+            base = _found_unread(conn, kinds, me) if kinds else total      # 글을 지웠을 때의 대상 수
+            undone = notify.bulk_count(conn, read, me) if read else 0
         finally:
             conn.close()
     except sqlite3.Error as e:
         return _load_fail(kinds, e, q, lane)
     # 「모두 읽음」은 **머리**에 있다(이슈 #240 E3-17) — 200건 아래 y=20,533
     # 에 있던 버튼은 있어도 없는 것이었다. 미확인이 없으면 버튼도 없다.
-    body = [_CSS, _head(token, heed, total, q),
+    body = [_CSS, _undo_line(token, undone, read, kinds, q, lane), _head(token, heed, total, q, kinds, lane, base, found),
             '<div class="fbox-bar">', ui.filter_box("이슈 번호·제목", "알림 묶음", q=q, lst="[data-wd-nlist]"), '</div>',
-            _filter_line(kinds, q, lane), _chips(kinds, q, lane, clear=token if lane_n else None),
+            _filter_line(kinds, q, lane), _chips(kinds, q, lane, clear=token if lane and found else None),
             f'<div data-wd-nlist>{listing}</div>',
             # 목록 밖 절(경고 줄·설정)은 거르는 동안 접는다
             f'<div data-wd-fhide>{_warn_if_restrictive(pref)}{_pref_form(token, pref)}</div>',
@@ -757,13 +760,46 @@ def _warn_if_restrictive(pref):
                     "아래 설정에서 되돌릴 수 있다")
 
 
-def _head(token, heed, total, q=""):
+def _found_unread(conn, kinds, me, lane=""):
+    """거른 것(갈래·종류)의 안 읽은 접은 줄 수 — 거르기 글이 있으면 `_found` 의 행을 `_unread_of` 로 센다."""
+    return notify.unread_count(conn, lanes=(lane,) if lane else notify.LANES, user=me, fold=True, kinds=kinds)
+
+
+def _found(conn, kinds, q, me, lane=""):
+    """거르기 글까지 건 접은 줄 모두와 그 묶음 수(`_find`) — 목록·단추 수·「모두 읽음」(`read_found`)이 이 한 고름을 쓴다. 실린 줄 밖까지
+    걸려야 해 상한 없이 읽는다(원장은 30일 보존). 2026-12 실측 접은 5,935행 0.04초."""
+    return _find(conn, notify.recent(conn, kind=kinds, lanes=(lane,) if lane else (), limit=-1, user=me, fold=True), q)
+
+
+def _unread_of(rows):
+    return sum(1 for r in rows if not r.get("is_read"))
+
+
+def _undo_line(token, n, stamp, kinds, q, lane):
+    """한꺼번에 읽은 뒤의 「N건을 읽음으로 바꿨다 · 되돌리기」 줄(이슈 #20680). 표식이 주소에 있어 새로 고쳐도 남고, 되돌렸거나 그 알림이
+    치워졌으면 서지 않는다. 보던 고름을 함께 실어 되돌린 뒤 같은 화면으로 온다."""
+    if not n:
+        return ""
+    return (f'<form class="card nundo" method="post" action="{ui.base()}/notifications/read">'
+            f'{ui.hidden("token", token)}{ui.hidden("undo", stamp)}{_keep_filter(kinds, q, lane)}'
+            f'<span role="status">{n:,}건을 읽음으로 바꿨다</span>'
+            f'<button type="submit" class="btn ghost">{ui.icon("undo")} 되돌리기</button></form>')
+
+
+def _keep_filter(kinds, q, lane):
+    """보던 고름을 싣는 숨은 칸 — 글은 치는 동안 모듈이 고친다(`data-keepq`)."""
+    return ((ui.hidden("lane", lane) if lane else "") + "".join(ui.hidden("kind", k) for k in kinds)
+            + f'<input type="hidden" name="q" value="{ui.esc(q)}" data-keepq>')
+
+
+def _head(token, heed, total, q="", kinds=(), lane="", base=None, found=None):
     """머리 카드 — 「답 필요·이상 N건」 옆에 「모두 읽음」(44px). 302 계약은 종전 `/notifications/read` + `all=1` 그대로다
     (`handle_read`).
 
     수는 사람이 주목할 두 갈래(답 필요·이상)의 안 읽은 줄만 센다(이슈 #20415 판 2, 설계서 §5.2 — 폰과 같은 말). 옛 「미확인
-    요구」(통지 아닌 종류, 이슈 #534)를 갈래가 대신한다. 「모두 읽음」이 미는 범위는 종전대로 **전부**(네 갈래 합 `total`)다 —
-    읽음 처리는 사람이 누르는 조작이라 갈래와 무관하다. 그래서 카드는 안 읽은 것이 하나라도 있으면 선다(두 갈래가 0건이어도
+    요구」(통지 아닌 종류, 이슈 #534)를 갈래가 대신한다. 「모두 읽음」이 미는 범위는 **지금 거른 것**이고(`found`,
+    이슈 #20680 — 0건을 걸고 눌러 전부가 읽음이 되던 것), 안 걸렀으면 전부(네 갈래 합 `total`)다. 갈래를 골랐으면 칩 줄의 「이 갈래 읽음」이
+    같은 일을 해 여기 단추는 안 선다. 카드는 안 읽은 것이 하나라도 있으면 선다(두 갈래가 0건이어도
     결과·기록을 한 번에 읽을 단추가 있어야 한다).
 
     제목 옆 알약은 뺐다(#760 G1-12) — 제목과 같은 수를 한 번 더 말할 뿐이었다."""
@@ -773,20 +809,23 @@ def _head(token, heed, total, q=""):
     only_rest = ui.pill("idle", f"결과·기록 {total}건 안 읽음") if not heed else ""
     return ('<div class="card"><div class="card-head">'
             f'<span class="card-title">답 필요·이상 {heed}건</span>{only_rest}</div>'
-            + _read_all_form(token, total, q) + '</div>')
+            + ("" if lane else _read_all_form(token, total if base is None else base, q, kinds, found)) + '</div>')
 
 
-def _read_all_form(token, n, q=""):
-    """거르는 동안은 대상 수를 단추 글에 박는다(「543건 모두 읽음」, 이슈 #20007 판단 41) — 동작은 거른 것만이 아니라 전부다.
-    `n` 은 이 동작이 읽음으로 바꾸는 네 갈래 안 읽은 것의 합이고, 단위는 머리 카드·목록과 같은 접은 줄이다. 치고 지우는 동안의
-    글은 `web/listfind.js` 가 `data-n` 으로 바꾼다."""
+def _read_all_form(token, n, q="", kinds=(), found=None):
+    """거르는 동안은 대상 수를 단추 글에 박는다(「543건 모두 읽음」, 이슈 #20007 판단 41) — 거른 것 가운데 안 읽은 줄만 바꾸고(이슈 #20680)
+    그 수 `found` 가 0 이면 못 누른다. `n` 은 글을 지웠을 때의 대상 수, 단위는 머리 카드·목록과 같은 접은 줄이다. 치고 지우는 동안의
+    글과 누를 수 있나는 `web/listfind.js` 가 목록 조각 끝의 수(`data-wd-unread`)로 바꾼다."""
+    hit = n if found is None else found
+    on = bool(q or kinds)
     return (f'<form method="post" action="{ui.base()}/notifications/read" '
             'style="margin:0">'
-            f'{ui.hidden("token", token)}{ui.hidden("all", "1")}'
+            f'{ui.hidden("token", token)}{ui.hidden("all", "1")}{_keep_filter(kinds, q, "")}'
             # 높이는 공용 `.btn` 이 정한다 — 터치 44px 하한은 shell.css 의 coarse 블록이, 마우스 32px 은
             # #1077 크기 토큰이 준다(인라인 44px 은 데스크톱에서 혼자 큰 버튼이 됐다)
-            '<button type="submit" class="btn ghost wide" data-keep-label="risk">'
-            f'{ui.icon("done_all")} <span data-wd-readall data-n="{n}">{f"{n:,}건 " if q else ""}모두 읽음</span></button>'
+            f'<button type="submit" class="btn ghost wide" data-keep-label="risk"{"" if hit else " disabled"}>'
+            f'{ui.icon("done_all")} <span data-wd-readall data-n="{n}"{" data-kinds" if kinds else ""}>'
+            f'{f"{hit:,}건 " if on else ""}모두 읽음</span></button>'
             "</form>")
 
 
@@ -926,27 +965,30 @@ def _pref_form(token, pref):
         "</form></details>")
 
 
-def read_lane(conn, lane, kinds=(), q="", me=None):
-    """고른 갈래의 안 읽은 알림만 읽음으로(이슈 #20485 8-2) — 종류 고름과 AND, 거르기 글 `q` 가 있으면 그 글에 맞는 줄만(`_find` 와 같은 맞춤).
+def read_found(conn, lane="", kinds=(), q="", me=None, at=None):
+    """거른 것의 안 읽은 알림만 읽음으로(이슈 #20485 8-2·#20680) — 갈래(빈 글이면 안 가린다)·종류 고름과 AND, 거르기 글 `q` 가 있으면 그 글에 맞는 줄만(`_find` 와 같은 맞춤).
     읽은 행 수를 돌려준다. 목록이 접어 보이는 줄 단위라 접힌 줄의 안 읽은 행은 함께 읽음이 된다."""
     if not q:
-        return notify.mark_lane_read(conn, lane, kinds, me)
-    rows, _n = _find(conn, notify.recent(conn, kind=kinds, lanes=(lane,), limit=-1, user=me, fold=True), q)
-    return notify.mark_lane_read(conn, lane, kinds, me, groups=[(r["at"][:10], r["kind"], r["title"]) for r in rows])
+        return notify.mark_lane_read(conn, lane, kinds, me, at=at)
+    rows, _n = _found(conn, kinds, q, me, lane)
+    return notify.mark_lane_read(conn, lane, kinds, me, at=at, groups=[(r["at"][:10], r["kind"], r["title"]) for r in rows])
 
 
 def handle_read(form):
     conn = tracker.connect()
     me = auth.acting_user()
     try:
-        if (form.get("all") or [""])[0] == "1":
-            notify.mark_all_read(conn, me)
-            return 200, "", "/notifications"
         lane = parse_lane((form.get("lane") or [""])[0])
-        if lane:                         # 「이 갈래 읽음」 — 보던 갈래·종류·글 그대로 돌아간다(이슈 #20485 8-2)
-            kinds, q = parse_kinds(form.get("kind") or []), ((form.get("q") or [""])[0]).strip()
-            read_lane(conn, lane, kinds, q, me)
+        kinds, q = parse_kinds(form.get("kind") or []), ((form.get("q") or [""])[0]).strip()
+        undo = (form.get("undo") or [""])[0]
+        if undo:
+            notify.undo_read(conn, undo, me)
             return 200, "", _href(kinds, q, lane=lane)
+        if (form.get("all") or [""])[0] == "1" or lane:
+            # 「모두 읽음」·「이 갈래 읽음」 — 거른 것만 바꾸고 보던 갈래·종류·글 그대로 돌아가 「되돌리기」 줄을 세운다(이슈 #20680)
+            at = notify.bulk_stamp()
+            got = (read_found(conn, lane, kinds, q, me, at) if lane or kinds or q else notify.mark_all_read(conn, me, at))
+            return 200, "", _href(kinds, q, lane=lane, read=at if got else "")
         raw = (form.get("id") or [""])[0]
         if not raw.isdecimal():
             return 200, "", "/notifications"

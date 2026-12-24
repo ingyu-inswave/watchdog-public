@@ -57,7 +57,41 @@
         line = x; off = r.top - top; break;
       }
       if (!line) return function(){};
+      /* 긴 답 한 줄은 화면 몇 장이라 그 안의 문단으로 좁힌다(이슈 #20662) — 줄 윗끝만 지키면 읽던 문단이 바뀐 간격만큼 밀린다 */
+      var ps = line.querySelectorAll ? line.querySelectorAll('.md p,.md li,.md h3,.md h4,.md h5,.md h6,.md pre,.md tr') : [];
+      for (var j = 0; j < ps.length; j++) {
+        var q = ps[j].getBoundingClientRect();
+        if (q.height && q.bottom > top) { line = ps[j]; off = q.top - top; break; }
+      }
       return function(){ body.scrollTop += line.getBoundingClientRect().top - body.getBoundingClientRect().top - off; };
+    }
+    /* 글꼴 파일이 늦게 오면 그때 글이 다시 꺾여 읽던 줄이 화면 밖으로 밀린다(이슈 #20662, 폭 900px 에서 462px) — 받는 동안 되돌리는 함수를
+       쥐고 있다가 흐름의 높이가 바뀌면 그리기 전에 되돌린다. 그 사이 사람이 굴리면 굴린 자리로 다시 잰다(우리가 되돌린 굴림 `mine` 은 뺀다 —
+       굵기마다 파일이 따로 와서, 그것을 다시 재면 다음 파일에 이미 밀린 자리를 잰다). 받기가 끝나면 놓는다 */
+    var F = document.fonts, keep = null, kro = null, kt = 0, mine = -1;
+    function drop(){ keep = null; clearTimeout(kt); if (kro) { kro.disconnect(); kro = null; } }
+    function redo(){ if (!keep) return; keep(); var b = flow(); mine = b ? b.scrollTop : -1; }
+    function guard(back){
+      var log = root.querySelector('.sc-log');
+      if (!F || !F.addEventListener || !log || !window.ResizeObserver) return;
+      drop();
+      keep = back; mine = flow() ? flow().scrollTop : -1;
+      kro = new window.ResizeObserver(redo);
+      kro.observe(log);
+      kt = setTimeout(function(){ if (F.status !== 'loading') drop(); }, 1000);      /* 받을 것이 없던 바꿈 */
+    }
+    function held(){
+      var back = hold();
+      return function(){ back(); guard(back); };
+    }
+    if (F && F.addEventListener) {
+      F.addEventListener('loading', function(){ if (!keep) guard(hold()); });
+      F.addEventListener('loadingdone', function(){ redo(); if (F.status !== 'loading') drop(); });
+      root.addEventListener('scroll', function(e){
+        if (e.target !== flow() || e.target.scrollTop === mine) return;
+        if (keep) keep = hold(); else if (F.status === 'loading') guard(hold());      /* 첫 열기는 묶을 때 흐름이 아직 없다 — 첫 굴림이 세운다 */
+      }, {capture: true, passive: true});
+      if (F.status === 'loading') guard(hold());
     }
     function label(){
       var pc = pct(fz), r = btn('reset'), p = btn('pop'), dn = btn('down'), up = btn('up'), th = root.querySelector('.tk-th');
@@ -85,6 +119,7 @@
       var w = W();
       if (hooked || !w || typeof w.on !== 'function') return;
       hooked = true;
+      if (w.holdBy) w.holdBy(held);   /* 판·키·다른 창에서 크기·줄 간격·글꼴이 바뀌어도 읽던 줄이 그 높이에 남는다(이슈 #20662) */
       w.on(sync);
       sync(w.get());
     }

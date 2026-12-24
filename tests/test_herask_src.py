@@ -292,6 +292,21 @@ def test_리포트는_글만(conn):
     assert hs.identity(conn, f"/issues/{iid}/report/{rid}") == ("report", s.key, [s.key], "판 하나 결과")
 
 
+def test_글이_든_저장소(conn, docs, monkeypatch):
+    """옮긴 새 대화의 폴더(이슈 #20636) — 파일과 문서는 그 저장소, 이슈 대화와 리포트는 그 이슈의 저장소, 모르면 빈 글이다."""
+    iid, rid = _report(conn)
+    talk, report = f"/issues/{iid}/talk", f"/issues/{iid}/report/{rid}"
+    assert hs.repo_of(conn, "/code/edge/feat/blob/docs/r.md?wt=1") == hs.repo_of(conn, "/docs/console/r.md") == "edge"
+    assert [hs.repo_of(conn, u) for u in (talk, report)] == ["", ""]          # 저장소를 안 정한 이슈
+    for key in ("claude", "none"):
+        tracker.update(conn, iid, tags=f"repo:{key}")
+        assert [hs.repo_of(conn, u) for u in (talk, report)] == [key, key]
+    for url in ("/code/nope/main/blob/a.md", "/issues/99999999/talk", "/settings", ""):
+        assert hs.repo_of(conn, url) == ""
+    monkeypatch.setattr(config, "SELF_REPO", ("", ""), raising=False)
+    assert hs.repo_of(conn, "/docs/console/r.md") == ""                       # 관제소가 든 저장소를 모른다
+
+
 def test_없는_이슈와_리포트는_gone(conn):
     iid, rid = _report(conn)
     other = tracker.create(conn, "다른 이슈", size="S")

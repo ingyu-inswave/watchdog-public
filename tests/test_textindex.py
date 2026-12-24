@@ -188,6 +188,17 @@ def test_bounded_body_query_still_returns_title_hits(monkeypatch):
 
 # ── 마감·취소 ────────────────────────────────────────────────────────────────────
 
+def test_body_k_widens_or_narrows_the_candidates():
+    """본문 후보 수는 부르는 쪽이 정할 수 있다(이슈 탭은 2000 — 최근 기록이 몇 이슈에 몰려도 다른 이슈가 선다, 이슈 #20646)."""
+    index_docs([_doc(f"i:{n}", body="너비") for n in range(textindex.BODY_K + 5)])
+    two = _search("너비", limit=1000, body_k=2)
+    assert len(two.hits) == 2 and two.cut
+    base = _search("너비", limit=1000)
+    assert textindex.BODY_K == 150 and len(base.hits) == 150 and base.cut
+    wide = _search("너비", limit=1000, body_k=1000)
+    assert len(wide.hits) == 155 and not wide.cut
+
+
 def _many(n=120):                     # `BODY_K` 밑 — 마감 없이는 다 나오고 `cut` 이 없다
     index_docs([_doc(f"m{i}", f"마감바늘 {i}", body=f"마감바늘 본문 {i} " * 5) for i in range(n)])
 
@@ -699,3 +710,13 @@ def test_grades_body_share_reaches_trigram_past_title_hits():
     assert _keys(_search("needleword", limit=50, grades=(2, 4))) == ["tri"]
     rec = _search("needleword", limit=50, grades=(0, 1))
     assert len(rec.hits) == 50 and "tri" not in _keys(rec)
+
+
+def test_word_query_pins_the_join_order():
+    """차례를 계획기에 맡기지 않는다 — 새 SQLite 는 대화만 물을 때 `doc` 부터 훑어 검색이 끝나지 않았다(이슈 #20670). 지금 파이썬의
+    SQLite 로는 어느 꼴이든 빠르므로 문장의 꼴을 잰다."""
+    talk = textindex.KIND_TALK
+    index_docs([_doc("t", body="차례바늘 대화", kind=talk)])
+    sql, _res = _traced("차례바늘", kinds=(talk,))
+    joined = [s for s in sql if "MATCH" in s and " doc d " in s]
+    assert joined and all("fts_word CROSS JOIN doc d" in s for s in joined), sql

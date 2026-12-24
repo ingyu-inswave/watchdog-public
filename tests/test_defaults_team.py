@@ -114,6 +114,9 @@ def test_team_accepts():
     assert defaults.team_accepts(ss, "fable") and not defaults.team_accepts(ss, "gpt")
     sec = defaults.Spec("x.token", "ui", "t", "h", "secret", (), "", __import__("re").compile(r".*"))
     assert not defaults.team_accepts(sec, "abc")
+    # PC 이름은 관제소마다 다르다 — 「없음」도 못 내려 준다(이슈 #20676)
+    pc = defaults._BY_KEY["copy.pc"]
+    assert not defaults.team_accepts(pc, "lg") and not defaults.team_accepts(pc, "")
 
 
 def test_secret_never_takes_team_value(conn):

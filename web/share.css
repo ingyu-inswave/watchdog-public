@@ -1,0 +1,83 @@
+/* 「어디에 넣을까」(이슈 #20652, `/app/share`) — 폰의 「공유」로 온 파일을 넣을 자리 고르기. 값의 정본은 specs/2026-12-23-share-image-20652-mockups/src/base.css 다.
+   제 문서만 싣는 자산이고 색은 모두 셸 토큰이다. 몸이 여럿이고(`[data-sh]`) `web/share.js` 가 하나만 남긴다. 줄은 48px, 누르는 자리는 44px 이상이다. */
+body.nochrome.sh-doc{max-width:none;margin:0;padding:0;background:var(--surface)}
+#share{height:100vh;height:100dvh;max-width:none;margin:0}
+
+main.sh{position:relative;height:100%;max-width:560px;margin:0 auto;display:flex;flex-direction:column;background:var(--surface);color:var(--text);overflow:hidden;
+  font-size:calc(14px * var(--uz, 1));line-height:1.5;letter-spacing:0;word-break:keep-all;overflow-wrap:anywhere}
+.sh[hidden],.sh [hidden]{display:none!important}
+.sh .msr{flex:none;font-size:calc(20px * var(--uz, 1))}
+.sh p,.sh h1,.sh h2{margin:0}
+.sh-top{flex:none;padding:16px 16px 12px;border-bottom:1px solid var(--border)}
+.sh-top h1{font-size:calc(20px * var(--uz, 1));line-height:calc(28px * var(--uz, 1));font-weight:600}
+.sh-got{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:12px}
+.sh-pics{display:flex;gap:8px;margin:0;padding:0;list-style:none}
+.sh-pic{width:56px;height:56px;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface-2);display:grid;place-items:center;color:var(--muted);
+  font-variant-numeric:tabular-nums}
+.sh-pic>img{width:100%;height:100%;display:block;object-fit:cover}
+.sh-pic>.msr+small{margin-top:-8px;font-size:calc(12px * var(--uz, 1));line-height:calc(16px * var(--uz, 1))}
+.sh-pic.wait{border-style:dashed;border-color:var(--control-border)}
+.sh-say{flex:1 1 112px;min-width:0}
+.sh-say b{font-weight:600}
+.sh-say small,.sh-u{font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));color:var(--muted)}
+.sh-say small{display:block}
+.sh .sh-line{display:flex;gap:8px;margin-top:12px;color:var(--text)}
+.sh-line>.msr{color:var(--warn)}
+.sh-fail{flex:none;display:flex;gap:8px;padding:8px 16px;color:var(--text)}
+.sh-fail>.msr{color:var(--warn)}
+.sh-list{flex:1;min-height:0;overflow-y:auto;overscroll-behavior-y:contain;touch-action:pan-y}
+.sh-gh{height:32px;display:flex;align-items:center;padding:0 16px;font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));font-weight:600;color:var(--muted)}
+.sh-row{width:100%;min-height:48px;display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr);column-gap:12px;align-items:center;padding:4px 16px;border:0;border-bottom:1px solid var(--border);
+  background:var(--surface);color:var(--text);font:inherit;text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:pan-y}
+.sh-row>.msr{color:var(--muted)}
+.sh-t{display:block;line-height:calc(20px * var(--uz, 1));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sh-u{display:flex;gap:8px}
+.sh-s{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sh-tm{flex:none;font-variant-numeric:tabular-nums}
+.sh-two{display:flex;align-items:stretch;border-bottom:1px solid var(--border);background:var(--surface)}
+.sh-two>.sh-row{flex:1;min-width:0;border-bottom:0}
+.sh-two.prj{align-items:center;min-height:48px;padding-left:16px}
+.sh-two.prj>.msr{margin-right:12px;color:var(--muted)}
+.sh-two.prj>span:nth-child(2){flex:1;min-width:0}
+.sh-two.shut{background:var(--surface-2)}
+.sh-two.shut .sh-u,.sh-two.shut>.msr{color:var(--warn)}
+.sh-two.shut .sh-s{white-space:normal}
+.sh-att{flex:none;min-width:80px;min-height:48px;display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:0 12px;border:0;border-left:1px solid var(--border);
+  background:none;color:var(--text);font:inherit;white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.sh-att>.msr{color:var(--muted)}
+.sh-att:active{background:var(--sel-bg)}
+.sh-row.go{color:var(--muted)}
+.sh-row:active,.sh-row[aria-busy=true]{background:var(--sel-bg)}
+.sh-row[aria-busy=true] .sh-u{color:var(--text)}
+.sh-row[aria-disabled=true]{cursor:default;background:var(--surface-2)}
+.sh-row[aria-disabled=true] .sh-t{color:var(--muted)}
+.sh-row[aria-disabled=true] .sh-u,.sh-row[aria-disabled=true]>.msr{color:var(--warn)}
+.sh-row[aria-disabled=true] .sh-s{white-space:normal}
+.sh mark{padding:0 2px;border-radius:4px;background:var(--mark-bg);color:var(--text);font-weight:600}
+.sh-new{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 16px 8px}
+.sh-btn{min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0 16px;border:1px solid var(--control-border);border-radius:8px;
+  background:var(--surface);color:var(--text);font:inherit;white-space:nowrap;text-decoration:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.sh-btn.pri{flex:1;background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.sh-btn:active{background:var(--sel-bg)}
+.sh-btn.pri:active,.sh-btn.pri[aria-busy=true]{background:var(--accent);opacity:.8}
+.sh-dock{flex:none;display:flex;align-items:center;gap:8px;padding:8px 16px calc(8px + var(--sab));border-top:1px solid var(--border);background:var(--surface)}
+.sh-dock>.sh-btn:only-child{flex:1}
+.sh-ic{flex:none;width:44px;height:44px;display:grid;place-items:center;padding:0;border:0;border-radius:8px;background:none;color:var(--text);cursor:pointer}
+.sh-find{flex:1;min-width:0;height:48px;display:flex;align-items:center;border:1px solid var(--control-border);border-radius:8px;background:var(--surface-2)}
+.sh-find>.msr{margin-left:12px;color:var(--muted)}
+.sh-find>input{flex:1;min-width:0;height:100%;padding:0 8px;border:0;background:none;color:var(--text);font:inherit;font-size:calc(16px * var(--uz, 1));outline:0}
+.sh-find>input::placeholder{color:var(--muted);opacity:1}
+.sh-find:focus-within{outline:2px solid var(--accent);outline-offset:-1px}
+.sh-find>input::-webkit-search-cancel-button{display:none}
+.sh :is(button,a):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.sh.find .sh-top{padding:12px 16px 8px}
+.sh.find .sh-got,.sh.find .sh-line{display:none}
+.sh-zero{padding:16px 16px 8px}
+.sh-bad{display:flex;gap:8px;padding:12px 16px;background:var(--danger-bg)}
+.sh-bad>.msr{color:var(--danger)}
+.sh-bad b{font-weight:600}
+.sh-bad .sh-btn{margin-top:8px}
+.sh-none{flex:1;display:flex;flex-direction:column;justify-content:center;gap:8px;padding:16px}
+.sh-none>.msr{color:var(--muted)}
+.sh-none b{font-weight:600}
+.sh-none p{color:var(--muted)}

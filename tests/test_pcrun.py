@@ -948,6 +948,54 @@ def test_batch_wait_survives_console_down(repo):
     assert _go(w, repo, "batch", deadline=5400)[0] == 0 and w.t >= 260 and _sent(w) == ["pc-b"]
     assert [u for u in _updates(w) if u.get("state") == "queued" and u["pc"] == "pc-b"]
 
+def _over(**kw):
+    return _pc("t", ssh="local", rank=1, slots=4, takes=False, codes=("busy",), **kw)
+
+def _tower_world(board=None, runs=None, wait=1800):
+    """타워에서도 도는 종류를 부르는 배치 — 타워는 과부하이고 다른 PC 에는 남의 시험이 돈다(이슈 #20687)."""
+    w = World([_over(), _pc("pc-b", rank=2)] if board is None else board, [_busy_with()] if runs is None else runs)
+    w.batch_wait = wait
+    return w
+
+def _here(w):
+    return [c for c in w.calls if c[0] == "local"]
+
+def test_overloaded_tower_batch_waits_for_a_pc_seat(repo):
+    """12-24 04:30·07:30 — lg 가 차 있자 과부하인 타워로 바로 가 시한에 끊겼다. 기다린 시간은 마감에 세지 않는다."""
+    w = _tower_world()
+    sent = _submits(w)
+    _when(w, lambda: setattr(w, "runs", []) if w.t >= 900 else None)
+    rc, out = _go(w, repo, "batch", deadline=3000)
+    assert rc == 0 and _sent(w) == ["pc-b"] and not _here(w) and out.count("PC-RUN pc-b 자리를 기다린다 — 20분까지") == 1
+    assert 900 <= w.t < 1000 and [s["deadline_s"] for s in sent] == [3000]
+
+def test_overloaded_tower_batch_waits_out_a_coming_merge(repo):
+    """머지 몫으로 비워 둔 PC 는 머지가 끝날 때까지 안 간다(결정 20545.4) — 기다렸다가 간다."""
+    w = _tower_world(runs=[])
+    w.merge_soon = True
+    _when(w, lambda: setattr(w, "merge_soon", w.t < 600))
+    assert _go(w, repo, "batch", deadline=3000)[0] == 0 and _sent(w) == ["pc-b"] and 600 <= w.t < 700
+
+def test_overloaded_tower_batch_goes_back_when_the_load_clears_or_the_wait_ends(repo):
+    w = _tower_world()
+    _when(w, lambda: setattr(w, "board", [_pc("t", ssh="local", rank=1, slots=4), _pc("pc-b", rank=2)]) if w.t >= 300 else None)
+    assert _go(w, repo, "batch", deadline=3000)[0] == 0 and w.ledger["pc"] == "t" and 300 <= w.t < 400 and _here(w)
+    w = _tower_world()
+    rc, out = _go(w, repo, "batch", deadline=3000)
+    assert rc == 0 and w.ledger["pc"] == "t" and pcrun.GATE_WAIT_S <= w.t <= pcrun.GATE_WAIT_S + pcrun.POLL_S and not _sent(w)
+
+@pytest.mark.parametrize("wait,board", [(0, None), (1800, [_over()]), (1800, [_over(), _pc("pc-b", takes=False, codes=("off",))])])
+def test_overloaded_tower_batch_does_not_wait_when_off_or_nobody_to_wait_for(repo, wait, board):
+    w = _tower_world(board=board, wait=wait)
+    assert _go(w, repo, "batch", deadline=3000)[0] == 0 and w.t == 0 and w.ledger["pc"] == "t"
+
+def test_waiting_for_a_seat_does_not_use_up_the_wait_for_the_gate(repo):
+    """자리를 다 기다린 뒤에도 타워 게이트와 겹치지 않는다(이슈 #20545) — 게이트를 기다리는 시간은 마감 안이라 보낸 명령의 시한을 안 넘긴다."""
+    with pcrun.gate_mark():
+        w = _tower_world()
+        assert _go(w, repo, "batch", deadline=3000)[0] == 0 and w.ledger["pc"] == "t"
+        assert 2 * pcrun.GATE_WAIT_S <= w.t <= 2 * pcrun.GATE_WAIT_S + 2 * pcrun.POLL_S
+
 def test_batch_memory_refusal_waits_and_retries_after_run_ends(repo):
     w = _batch_world(repo, board=[_pc("pc-b", slots=4)])
     w.answers = {"pc-b": [MEM, {"ok": True, "state": "running"}]}

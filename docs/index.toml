@@ -41,4 +41,4 @@ label = "지난 감사 기록"
 reader = "날짜가 박힌 UX 감사 표, 그때의 상태다"
 word = "감사 기록"
 folded = true
-docs = ["ux-audit-2026-10-r4.md", "ux-audit-2026-09-r3.md", "ux-audit-2026-09-r2.md", "ux-audit-2026-09.md"]
+docs = ["ux-audit-2026-12-r5.md", "ux-audit-2026-10-r4.md", "ux-audit-2026-09-r3.md", "ux-audit-2026-09-r2.md", "ux-audit-2026-09.md"]

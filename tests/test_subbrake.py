@@ -12,7 +12,8 @@ import subbrake  # noqa: E402
 import tracker  # noqa: E402
 
 # 계획서 「Shared contract」 표 — claude-home 훅의 공장값 상수와 같아야 한다.
-CONTRACT = {"cut": 250000, "step": 100000, "scope": "all", "read_rule": True, "ux_round": "new"}
+CONTRACT = {"cut": 250000, "step": 100000, "scope": "all", "read_rule": True, "ux_round": "new",
+            "session_cut": 700000}       # 본 세션의 기본 상한(이슈 #20692) — launch.ctx_max 공장값 70%
 
 
 def _read():
@@ -50,11 +51,12 @@ def test_export_writes_saved_values():
         tracker.setting_set(conn, "subagent.brake_scope", "impl_ux")
         tracker.setting_set(conn, "subagent.read_rule", "0")
         tracker.setting_set(conn, "subagent.ux_round", "continue")
+        tracker.setting_set(conn, "launch.ctx_max", "40")
     finally:
         conn.close()
     assert subbrake.export() is True
     assert _read() == {"cut": 0, "step": 50000, "scope": "impl_ux", "read_rule": False,
-                       "ux_round": "continue"}
+                       "ux_round": "continue", "session_cut": 400000}
     assert not [n for n in os.listdir(os.path.dirname(subbrake.path())) if n.endswith(".tmp")]
 
 

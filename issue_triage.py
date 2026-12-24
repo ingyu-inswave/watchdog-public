@@ -97,13 +97,16 @@ ci-check)의 종료 시멘틱까지 바꿔 블라스트 반경이 이 모듈 하
 issue_triage.run_job(<이슈번호>)"` 를 `tools/watchdog/` 에서 실행하면 된다
 (`run=None` 기본값이 진짜 `_run` 이라 실제로 sonnet 을 부른다)."""
 import fcntl
+import functools
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 
 import claude_run
+import defaults
 import issue_summary
 import tracker
 import config
@@ -111,7 +114,6 @@ from config import CLAUDE_BIN
 import wdhome
 
 MAX_PER_RUN = 15          # 회당 상한 — 예산과 tick 시간이 정하는 값이다
-MODEL = issue_summary.DEFAULT_MODEL          # sonnet — 요약과 같은 모델을 쓴다
 
 SYSTEM_PROMPT = """너는 이슈 하나를 읽고 분류만 한다. 본문을 고치지 않는다.
 
@@ -158,9 +160,10 @@ def candidates(conn, limit=MAX_PER_RUN):
     # 막으려는 누수가 이 한 자리로 샌다.
     arch, arch_day = tracker.archive_visible()
     tree, tree_args = tracker.without_coord_clause(coords=True)
-    # 팀 이슈는 담당이 나인 것만(이슈 #2294 판 C 3.9) — 남의 담당·담당 없음은 어느 PC 도 분류하지 않는다.
+    # 팀 이슈는 담당이 나인 것만(이슈 #2294 판 C 3.9) — 남의 담당·담당 없음은 어느 PC 도 분류하지 않는다. 같은 계정으로 붙은 PC 가
+    # 여럿이면 팀 이슈를 자동으로 맡는 PC 만 분류한다(이슈 #20690).
     # 담당자에게 보낸 화면 보내기 요청도 사람이 손대기 전에는 모델에 안 넣는다(이슈 #20110 판단 47).
-    mine = (" AND " + tracker.mine_clause(conn, "issue_task.id")
+    mine = (" AND " + tracker.auto_clause(conn, "issue_task.id")
             + " AND NOT " + tracker.by_hand_clause(conn, "issue_task.id"))
     return conn.execute(
         "SELECT * FROM issue_task WHERE state='open' AND owner='' "
@@ -293,7 +296,7 @@ def apply(conn, iid, sug):
 
 # ── 실행 층 ────────────────────────────────────────────────────────────
 
-def build_argv(model):
+def build_argv(model, effort=""):
     """분류 호출 argv — `issue_summary.build_argv` 와 같은 모양, `--system-prompt`
     값만 이 모듈의 SYSTEM_PROMPT 로 바뀐다.
 
@@ -301,11 +304,11 @@ def build_argv(model):
     빈 문자열 인자(`--setting-sources ""`·`--tools ""`)를 지우면 안 되는
     이유(phone-say 워커 auto-sync 커밋 사고)는 `issue_summary.build_argv`
     문서를 그대로 따른다 — 같은 위험이라 중복 설명하지 않는다."""
-    if model not in claude_run.MODELS:
+    if model not in claude_run.SHORT_MODELS:
         raise ValueError(f"model 값이 아니다: {model!r}")
-    args = ["-p", "--model", model, "--output-format", "json",
+    args = ["-p", "--model", model, *claude_run.effort_args(effort), "--output-format", "json",
             "--no-session-persistence", "--setting-sources", "", "--tools", "",
-            "--max-budget-usd", issue_summary.MAX_BUDGET_USD,
+            "--max-budget-usd", claude_run.short_budget(issue_summary.MAX_BUDGET_USD, model),
             "--system-prompt", SYSTEM_PROMPT]
     return claude_run.SSH + [f"{CLAUDE_BIN} {shlex.join(args)}"]
 
@@ -314,14 +317,25 @@ def _as_text(v):
     return v.decode("utf-8", "replace") if isinstance(v, bytes) else (v or "")
 
 
-def _run(argv, stdin_text):
-    """실제 호출 — (rc, stdout, stderr). `issue_summary._run` 과 같은 모양
+def _run(argv, stdin_text, limit=issue_summary.TIMEOUT_SEC):
+    """실제 호출 — (rc, stdout, stderr). `limit` 은 시한(초)이다. `issue_summary._run` 과 같은 모양
     (테스트는 conftest 가 fail-closed 로 막는다 — `run_job(..., run=...)`
     을 넘겨라)."""
     p = subprocess.run(argv, input=stdin_text, capture_output=True,
                        encoding="utf-8", errors="replace",
-                       timeout=issue_summary.TIMEOUT_SEC)
+                       timeout=limit)
     return p.returncode, p.stdout, p.stderr
+
+
+# 이 이슈가 아니라 이 관제소의 사정으로 진 호출 — 다음 이슈를 불러도 똑같이 진다. 글은 실측 둘(12-10~24 의 54건·8건)과
+# `transcript.LOGIN_PREFIX`·`LIMIT_RE` 의 같은 말이다.
+_STOP_RE = re.compile(r"Failed to authenticate|Please run /login|You've hit your [\w ]*limit")
+_STOP_RC = (126, 127, 255)      # claude 를 못 부름(실행 불가·없음)과 ssh 연결 실패
+
+
+def stop_reason(rc, error):
+    """회차를 멈출 실패면 까닭 한 줄, 이 이슈만의 실패면 `""`(이슈 #20690)."""
+    return error.split("\n", 1)[0][:200] if rc in _STOP_RC or _STOP_RE.search(error) else ""
 
 
 def run_job(iid, run=None):
@@ -335,7 +349,7 @@ def run_job(iid, run=None):
     `result` 문자열)만 이 모듈의 `parse_suggestion` 에 먹인다.
 
     **호출(ssh 왕복) 동안 DB 커넥션을 들고 있지 않는다** — 스냅샷을 뜨고
-    닫은 뒤 호출하고, 결과를 쓸 때 새로 연다. 최대 180초짜리 외부 호출
+    닫은 뒤 호출하고, 결과를 쓸 때 새로 연다. 몇 분짜리 외부 호출
     동안 SQLite 커넥션을 쥐고 있으면 다른 쓰기가 busy_timeout 에 걸린다.
 
     **실패도 흔적을 남긴다**(#477 교훈 — run_job 의 마지막 그물이 실패를
@@ -343,6 +357,10 @@ def run_job(iid, run=None):
     issue_summary 같은 이력 표가 없으므로(브리프가 새로 만들지 말라고
     못박은 자리) `[분류 실패]` 로그 한 줄이 유일한 기록이다. `add_log` 는
     updated 를 안 올리므로 실패 기록도 이슈를 낡게 만들지 않는다.
+
+    **로그인 끊김·계정 한도처럼 이 관제소의 사정으로 진 것은 이슈에 안 남긴다**(`stop_reason`, 이슈 #20690) — 팀 이슈면 그
+    줄이 남이 못 고치는 오류로 모두에게 보인다. 그 까닭을 돌려주고, `_run_all` 이 회차를 멈추며 배치 이력에 한 줄로 남긴다.
+    그 밖에는 `""` 를 돌려준다. 후보 조건이 그대로라 다음 회차가 같은 이슈를 다시 고른다.
 
     **`tracker.set_src("batch", ...)` 를 이 함수가 직접 심는다.** 환경변수
     유도(`WATCHDOG_BATCH_JOB`)는 `batch.service`(오늘 tick)가 심어 줘서
@@ -352,36 +370,41 @@ def run_job(iid, run=None):
     (설계가 피하려던 바로 그 거짓 양성). 어느 갈래로 떴든 이 함수가 남기는
     로그는 항상 배치 분류 결과이므로, 스레드 로컬에 직접 심어 두 경로를
     한 값으로 통일한다."""
-    run = run or _run
     tracker.set_src("batch", "issue-triage")
     try:
         conn = tracker.connect()
         try:
             snap = issue_summary.snapshot(conn, iid)
+            model = defaults.get_or_factory("triage.model", conn)
+            effort = defaults.get_or_factory("triage.effort", conn)
         finally:
             conn.close()
         if snap is None:
-            return  # 그새 이슈가 사라졌다 — 붙일 곳이 없으니 조용히 건너뛴다
+            return ""  # 그새 이슈가 사라졌다 — 붙일 곳이 없으니 조용히 건너뛴다
         text, _basis = issue_summary.summary_input(snap)
+        limit = claude_run.short_limit(issue_summary.TIMEOUT_SEC, effort)
+        run = run or functools.partial(_run, limit=limit)
         try:
-            rc, out, err = run(build_argv(MODEL), text)
+            rc, out, err = run(build_argv(model, effort), text)
         except subprocess.TimeoutExpired as e:
             # issue_summary.run_job 과 같은 실측: encoding= 을 줘도
             # TimeoutExpired.stderr 는 bytes 다.
             rc, out, err = None, "", _as_text(e.stderr)
-        res = issue_summary.parse_output(rc, out, err)
+        res = issue_summary.parse_output(rc, out, err, limit)
+        if res["state"] != "done" and (why := stop_reason(rc, res["error"])):
+            return why
 
         conn = tracker.connect()
         try:
             if res["state"] != "done":
                 tracker.add_log(conn, iid, f"[분류 실패] {res['error'][:300]}")
-                return
+                return ""
             sug = parse_suggestion(res["body"])
             if sug is None:
                 tracker.add_log(
                     conn, iid,
                     f"[분류 실패] 출력을 못 읽었다 — {res['body'][:200]!r}")
-                return
+                return ""
             apply(conn, iid, sug)
         finally:
             conn.close()
@@ -399,15 +422,34 @@ def run_job(iid, run=None):
             pass
     finally:
         tracker.clear_src()
+    return ""
+
+
+def _note_stop(why, done, left):
+    """멈춘 회차를 배치 잡 「이슈 분류 제안」의 실패 한 줄로 남긴다 — 배치 화면의 「지금도 실패」와 브리핑이 이 행을 읽는다.
+    못 남기면 로그 파일(stderr)에만 선다."""
+    text = f"분류 멈춤 — {why} · {done}건 하고 {left}건 남김(다음 회차가 다시 고른다)"
+    print(f"issue_triage: {text}", file=sys.stderr, flush=True)
+    try:
+        import batch  # 지연 import — batch 가 이 모듈을 싣는다. 배치 표는 batch 와 tracker 만 안다(`test_batch_eff_net`)
+        batch.note_child_run("issue-triage", False, text)
+    except Exception as e:  # noqa: BLE001 — 기록 실패가 자식을 트레이스백으로 죽이지 않게
+        print(f"issue_triage: 멈춤을 이력에 못 남겼다 — {e!r}", file=sys.stderr, flush=True)
 
 
 def _run_all(ids):
     """자식 프로세스의 진입 루프 — 후보를 순서대로(오래된 것부터) 돈다.
 
     병렬이 아니라 순차인 이유는 candidates() 의 15건 상한과 같다 — 원격이
-    동시에 여러 sonnet 호출을 받으면 예산·자원이 한 번에 튄다."""
-    for iid in ids:
-        run_job(iid)
+    동시에 여러 sonnet 호출을 받으면 예산·자원이 한 번에 튄다.
+
+    로그인·한도처럼 이 관제소의 사정으로 지면 거기서 멈춘다(`run_job` 의 반환, 이슈 #20690)."""
+    ids = list(ids)
+    for n, iid in enumerate(ids):
+        why = run_job(iid)
+        if why:
+            _note_stop(why, n, len(ids) - n)
+            return
 
 
 UNIT = config.unit_name("watchdog-issue-triage")   # systemd --user 유닛 이름 — 이름 있는 벌은 접미(이슈 #20204)

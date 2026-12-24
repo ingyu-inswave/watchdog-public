@@ -101,16 +101,17 @@ def test_sheet_mine_reads_picks_and_edit_from_the_drawer():
 
 def test_sheet_mine_copy():
     js = ui.SHEET_JS
-    for s in ("내 메뉴 — 아홉째부터", "도구 모두", "내 메뉴 고치기", '<div class="ssect">내 메뉴 — 다섯째~여덟째</div>'):   # 판단 58
+    for s in ("내 메뉴 — 아홉째부터", "내 메뉴 — 다섯째~여덟째", "도구 모두", "최근·대화", "보기·고치기", "내 메뉴 고치기"):   # 판단 58, 탭 셋은 이슈 #20677
         assert s in js, s
 
 
 def test_sheet_mine_rules_in_team_css_start_with_mine():
-    """시트 바닥(「내 메뉴」 절 + 단추 줄)·「도구 모두」 머리 규칙은 개인 전용이라 `html.mine` 으로 시작한다(설계 6.1)."""
+    """시트의 위쪽 칸·바닥·탭 줄 규칙은 개인 전용이라 `html.mine` 으로 시작한다(설계 6.1, 꼴은 이슈 #20677)."""
     mine_sels = [s for s in _selectors(ui.TEAM_CSS) if s.startswith("html.mine")]
-    for cls in (".smfoot", ".stools", ".smbar"):
+    for cls in (".smstage", ".smfoot", ".smtab", ".smside"):
         assert any(cls in s for s in mine_sels), cls
-    assert "html.mine .sheet .smfoot{position:sticky;bottom:" in ui.TEAM_CSS     # 열자마자 스크롤 없이 보인다(판단 51)
+    # 열자마자 스크롤 없이 보인다(판단 51) — 바닥은 줄지 않고 위쪽 칸만 줄며 그 안에서 구른다
+    assert "html.mine .smfoot{flex:none;" in ui.TEAM_CSS and re.search(r"html\.mine \.smstage\{flex:0 1 \d+px;min-height:\d+px;overflow-y:auto", ui.TEAM_CSS)
 
 
 class _Kids(HTMLParser):

@@ -1,4 +1,4 @@
-<div id="sessionchat" class="sc talk" data-iid="1" data-live="0" data-flow="/issues/1/talk/flow" data-session="" data-lock="" data-slash="/issues/1/talk/slash" data-ph-hold="보낼 글 · 길게 눌러 예약" data-ph-lim="계정 여유가 생기면 보낸다" data-no-ptr>
+<div id="sessionchat" class="sc talk" data-iid="1" data-live="0" data-width="wide" data-flow="/issues/1/talk/flow" data-session="" data-lock="" data-slash="/issues/1/talk/slash" data-ph-hold="보낼 글 · 길게 눌러 예약" data-ph-lim="계정 여유가 생기면 보낸다" data-no-ptr>
 <header class="hd">
 <span class="tk-id">#1</span>
 <span class="tk-title" title="보통 이슈" role="button" tabindex="0" aria-haspopup="dialog" data-bp-open>보통 이슈</span>
@@ -91,7 +91,7 @@
 <span class="msr" aria-hidden="true">more_horiz</span>
 </button>
 </header>
-<div class="tk-menu" id="tk-menu" role="menu" aria-label="더 보기" tabindex="-1" data-iid="1" data-pinned="0" data-coord="0" data-pm="" data-pe="" data-dm="opus" data-de="" data-rounds="1" hidden>
+<div class="tk-menu" id="tk-menu" role="menu" aria-label="더 보기" tabindex="-1" data-iid="1" data-pinned="0" data-coord="0" data-pm="" data-pe="" data-dm="opus" data-de="" data-rounds="1" data-models="{&quot;levels&quot;:[&quot;low&quot;,&quot;medium&quot;,&quot;high&quot;,&quot;xhigh&quot;,&quot;max&quot;],&quot;off&quot;:[],&quot;rows&quot;:[[&quot;opus&quot;,&quot;Opus&quot;,&quot;claude&quot;,[&quot;low&quot;,&quot;medium&quot;,&quot;high&quot;,&quot;xhigh&quot;,&quot;max&quot;]],[&quot;sonnet&quot;,&quot;Sonnet&quot;,&quot;claude&quot;,[&quot;low&quot;,&quot;medium&quot;,&quot;high&quot;,&quot;xhigh&quot;,&quot;max&quot;]],[&quot;fable&quot;,&quot;Fable&quot;,&quot;claude&quot;,[&quot;low&quot;,&quot;medium&quot;,&quot;high&quot;,&quot;xhigh&quot;,&quot;max&quot;]]],&quot;pick&quot;:&quot;claude&quot;,&quot;instead&quot;:&quot;opus&quot;,&quot;labels&quot;:{&quot;claude&quot;:&quot;Claude&quot;,&quot;api&quot;:&quot;API&quot;},&quot;short&quot;:[&quot;haiku&quot;,&quot;sonnet&quot;,&quot;opus&quot;,&quot;fable&quot;]}" hidden>
 <button type="button" class="tk-mi" role="menuitemcheckbox" aria-checked="false" data-act="pin">
 <span class="msr" aria-hidden="true">push_pin</span>
 <span class="l">이슈 고정</span>

@@ -33,6 +33,7 @@ NUMBER_KEYS = {"launch.ctx_max", "launch.spawn_ctx_max", "launch.spawn_cap", "la
                "stagemap.window_h", "stagemap.replay_s", "stagemap.age_step_min",      # 다시 보기·전광판 순환(판 3)
                "stagemap.wall_now_s", "stagemap.wall_replay_s", "mark.quiet", "pc.busy_load", "pc.batch_wait",
                "issues.next_n",                      # 다음 처리 카드 건수(이슈 #20421)
+               "share.recent", "share.often",        # 공유 화면의 줄 수(이슈 #20652)
                "secretary.swap_idle"}                # 조수 낮 교체 조용한 시간(이슈 #20568 판 2)
 
 

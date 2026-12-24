@@ -85,8 +85,9 @@ def _candidate_rows(conn, *, for_action=False, iid=None):
            + " AND NOT EXISTS (SELECT 1 FROM issue_decision d"
              " WHERE d.issue_id=issue_task.id AND d.state='open')"
            + " AND instr(',' || issue_task.tags, ',wait:') = 0"
-           # 팀 이슈는 담당이 나인 것만(이슈 #2294 판 C 3.9) — 담당이 빈 팀 이슈는 어느 PC 의 정리자도 보지 않는다
-           + " AND " + tracker.mine_clause(conn, "issue_task.id")
+           # 팀 이슈는 담당이 나인 것만(이슈 #2294 판 C 3.9) — 담당이 빈 팀 이슈는 어느 PC 의 정리자도 보지 않는다. 팀 이슈를
+           # 자동으로 맡지 않는 PC 의 정리자도 보지 않는다(이슈 #20690)
+           + " AND " + tracker.auto_clause(conn, "issue_task.id")
            # 담당자에게 보낸 화면 보내기 요청은 받은 쪽도 보낸 쪽도 사람이 누를 때만 시작한다(이슈 #20110 판단 47) — 정리 세션을 깨우지도 않는다
            + " AND NOT " + tracker.by_hand_clause(conn, "issue_task.id"))
     args = [arch_day, *tree_args]

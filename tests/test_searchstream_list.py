@@ -48,11 +48,11 @@ def test_at_and_query_are_fully_quoted():
 
 def test_list_is_fast_and_in_first_line():
     assert "list" in searchstream.FIRST and "list" in searchstream._TAB_CONTRIB["act"]
-    assert any(c.name == "list" and c.deadline_ms == 20 for c in searchstream.CONTRIBUTORS)
+    assert any(c.name == "list" and c.soft_ms == 20 for c in searchstream.CONTRIBUTORS)
 
 
 def _chunk(tab="act", q="모델"):
-    got = [json.loads(b) for b in searchstream.response(q, tab)]
+    got = [json.loads(b) for b in searchstream.response(q, tab) if b.strip()]
     return next((c for c in got if c["contrib"] == "list"), None)
 
 

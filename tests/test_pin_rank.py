@@ -86,12 +86,13 @@ def test_pin_order_rejects_bad_ids_without_writing():
     conn.close()
 
 
-def test_pin_order_reaches_the_pinned_member_through_the_chain_start():
-    """접힌 행의 `data-rid` 는 사슬 시작점이다 — 자식만 고정이어도 시작점 id 로 그 자식의 pin_rank 가 써진다."""
+def test_pin_order_reaches_the_pinned_member_folded_in_the_row():
+    """접힌 행에 든 이슈 어느 번호로 와도 그 행의 고정 구성원에 pin_rank 가 써진다."""
     conn = _conn()
     root = new_issue(conn, "뿌리")
     child = new_issue(conn, "후속", parent_id=root)
     other = new_issue(conn, "딴것")
+    tracker.update(conn, root, state="done")
     tracker.set_pinned(conn, other, 1)
     tracker.set_pinned(conn, child, 1)
     assert (_pr(conn, other), _pr(conn, child)) == (1, 2)

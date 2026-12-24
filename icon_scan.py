@@ -108,7 +108,7 @@ def _constant_icons(nav=True):
             # 리터럴이 대신 잡는다.
             | {ic for _k, _n, ic in codeview.FILE_ACTS}
             # 이슈 목록 「이 화면」 칸(이슈 #20111 판 4) — 보기 셋 아이콘 딕트와 「더 보기」 튜플
-            | set(flow_view.VIEW_ICONS.values()) | {flow_view.MORE_ACT[2]} | {flow_view.ONELINE_ACT[2]} | {flow_view.BLOCK_ICON}
+            | set(flow_view.VIEW_ICONS.values()) | {flow_view.MORE_ACT[2]} | {flow_view.ONELINE_ACT[2]} | {flow_view.FOLDALL_ACT[2]} | {flow_view.BLOCK_ICON}
             # 세션이 연 행의 제목 앞 표지(이슈 #20413) — `flow_view.AUTO_ICON` 상수를 `ui.icon(AUTO_ICON)` 로 그린다.
             | {flow_view.AUTO_ICON}
             # 이슈 상세 「이 화면」 칸 일곱(이슈 #20111 판 4 결정 47) — `(열쇠, 이름, 아이콘)` 튜플의 아이콘 열

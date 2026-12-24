@@ -259,7 +259,23 @@ def test_fonts_are_always_fetched_not_taken_from_the_device():
     css = re.sub(r"/\*.*?\*/", "", ui.CSS, flags=re.S)
     faces = [f for f in re.findall(r"@font-face\{[^}]*\}", css) if "D2Coding Talk" in f]
     assert len(faces) == 2 and not any("local(" in f for f in faces)     # 결정 2295.3 — 기기 판 렌더가 번졌다
-    assert "@font-face" not in re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    talk = re.findall(r"@font-face\{[^}]*\}", re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S))
+    assert len(talk) == 4 and not any("local(" in f or "D2Coding" in f for f in talk)     # 고른 대화 글꼴 둘(이슈 #20662)도 같은 까닭
+
+
+def test_talk_fonts_are_served_whole_and_cache_busted_by_md5():
+    """고른 대화 글꼴(이슈 #20662) — 예약된 이름이라 줄이지 않은 원본이고, 허용 목록·배포 목록·고지에 다 있다."""
+    TTFont = pytest.importorskip("fontTools.ttLib").TTFont
+    pytest.importorskip("brotli")       # woff2 를 푸는 C 모듈 — 없으면 fontTools 가 여는 중에 던진다(GIL 없는 시험 자리엔 안 넣는다, 싣는 순간 GIL 이 켜진다)
+    lic = (ASSETS / "LICENSE").read_text(encoding="utf-8")
+    for name in ("pretendard", "pretendard-bold", "plexkr", "plexkr-bold"):
+        name += ".woff2"
+        data = (ASSETS / name).read_bytes()
+        assert f"url(/assets/{name}?v={hashlib.md5(data).hexdigest()[:10]})" in ui.TALK_CSS, name
+        assert console.ASSET_STATIC[name][0] == "font/woff2" and name in lic
+        assert f"assets/{name}" in (HERE / "bin" / "deploy-console").read_text(encoding="utf-8")
+        assert sum(0xAC00 <= c <= 0xD7A3 for c in TTFont(ASSETS / name).getBestCmap()) == 11172, name     # 한글 전부 — 줄인 파일이 아니다
+    assert "Reserved Font Name Pretendard" in lic and 'Reserved Font Name "Plex"' in lic
 
 
 
@@ -479,6 +495,6 @@ def test_talk_face_handles_drive_the_global_view_in_a_real_browser(monkeypatch, 
     assert n["menu"]["pop"] is True and n["near"] == [True, True]
     assert n["back"] == [False, False, "true"]
     ph = r["phone"]
-    assert ph["sheet"] == {"lead": "글자 크기와 테마는 관제소 모든 화면에 걸린다. 도구 줄 보기는 이 기기에만 남는다.",
+    assert ph["sheet"] == {"lead": "글자 크기와 테마는 관제소 모든 화면에, 줄 간격과 글꼴은 대화 화면에만 걸린다. 도구 줄 보기는 이 기기에만 남는다.",
                            "select": 0, "cols": 2, "radios": 10}
     assert ph["checked"] == "term-paper" and ph["label"] == "보기 설정 — 100% · 바랜 미색 밝음 (관제소 전체)"

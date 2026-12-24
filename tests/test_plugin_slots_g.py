@@ -523,9 +523,9 @@ def test_catalog_has_core_jobs_when_only_core(tmp_path):
     assert "플러그인 잡 적재 실패" not in p.stderr
     import json
     catalog, runners, gates, after = json.loads(p.stdout.strip().splitlines()[-1])
-    assert catalog == ["cut-gate-effect", "dispose-digest", "dispose-sample", "hold-review", "issue-steward", "issue-triage", "pan-wake",
+    assert catalog == ["console-copy", "cut-gate-effect", "dispose-digest", "dispose-sample", "hold-review", "issue-steward", "issue-triage", "pan-wake",
                        "retention-measure", "secretary-renew", "secretary-swap", "stale-sweep", "tmp-sweep", "usage-scan", "usage-share"]
-    assert runners == ["dispose_digest", "dispose_sample", "hold_review", "issue_triage", "pan_wake",
+    assert runners == ["console_copy", "dispose_digest", "dispose_sample", "hold_review", "issue_triage", "pan_wake",
                        "retention_measure", "secretary_renew", "secretary_swap", "stale_sweep", "tmp_sweep", "usage_scan", "usage_share"]
     assert gates == ["effect_every_4_weeks", "steward_has_work"]
     assert after == ["steward_open_lease"]

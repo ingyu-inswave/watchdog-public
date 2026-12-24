@@ -214,7 +214,7 @@ def test_places_that_are_off_say_why(api, monkeypatch, tmp_path):
     site = tmp_path / "off.toml"
     site.write_text(ar_helpers.SITE + 'key_file = "/nowhere/key"\n')
     monkeypatch.setenv("WATCHDOG_SITE", str(site))
-    assert api.models() == ((), (), "")
+    assert api.models() == ((), (), "", {})
     got = api.start("안녕", "i1x1", cwd="/tmp")
     assert got.rc == 1 and "키 파일이 없다" in got.out
 
@@ -233,7 +233,21 @@ def test_model_and_effort_reach_the_supervisor(api):
     _id8, sid = start(api, model="lab/big", effort="high")
     s = ar_state.read(sid)
     assert (s["model"], s["effort"], s["cwd"]) == ("lab/big", "high", "/tmp")
-    assert api.models() == (("lab/small", "lab/big"), ("low", "high"), "lab/small")
+    assert api.models() == (("lab/small", "lab/big"), ("low", "high"), "lab/small",
+                            {"lab/small": ("low", "high"), "lab/big": ("low", "high")})
+
+
+def test_models_say_what_each_model_accepts(api, monkeypatch, tmp_path):
+    site = tmp_path / "each.toml"
+    site.write_text(ar_helpers.SITE + 'model_efforts = { small = ["medium"], big = [] }\n'
+                    '[plugins.apirun.places.free]\nbase_url = "http://127.0.0.1:9/v1"\nmodels = ["any"]\n')
+    monkeypatch.setenv("WATCHDOG_SITE", str(site))
+    got = api.models()
+    assert got.efforts == ("low", "high", "medium")        # 모델 표에만 있는 단계도 고를 수 있다
+    assert got.by_model == {"lab/small": ("medium",), "lab/big": (), "free/any": ()}
+    # 안 적은 곳의 모델에 다른 곳의 합집합을 얹지 않는다 — effort 를 싣지 않는다
+    assert driver.accepts(got, "free/any") == () and driver.accepts(got, "lab/big") == ()
+    assert driver.step_down("max", driver.accepts(got, "free/any")) is None
 
 
 # ------------------------------------------------- 권한

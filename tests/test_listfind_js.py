@@ -6,7 +6,7 @@
 - `eng.url` 이 글자면 그 주소를 싣는다.
 - 배치 — 보이는 첫 타일만 `tabindex=0`, Enter 는 타일 머리를 눌러 펼치고 타일에 포커스. 접힌 묶음은 거르는 동안만 편다(이슈 #2310).
 - 알림 — 지금 주소의 `q` 를 바꿔 조각을 받고, 늦은 답은 버리고, 실패하면 목록을 둔 채 한 줄을 세운다. 글과 목록이 안 맞은 동안
-  「더 보기」를 숨기고, 글이 있으면 「n건 모두 읽음」이다.
+  「더 보기」를 숨기고, 글이 있으면 거른 것의 안 읽은 수로 「n건 모두 읽음」이다.
 """
 import json
 
@@ -415,12 +415,15 @@ def test_notif_failure_keeps_the_list_and_says_so_until_it_is_right_again():
 
 _NOTIF_HEAD = r"""
   var more = function(){ return h('div', {'data-wd-nmore': ''}, [h('a', {href: '/wd/notifications?n=100', 'data-keepq': ''}, ['더 보기'])]); };
-  var all = h('span', {'data-wd-readall': '', 'data-n': '1543'}, ['모두 읽음']);
+  var all = h('span', {'data-wd-readall': '', 'data-n': '1543'}, ['모두 읽음']), allB = h('button', {}, [all]);
+  var unread = function(n){ return h('i', {'data-wd-unread': n}, []); };
+  FRAG['조각 셈'] = function(){ return [mark('가', '70'), row('가 하나', '/n/1'), fzero('알림이'), unread('1234')]; };
+  FRAG['조각 없음'] = function(){ return [mark('없', '0'), fzero('알림이'), unread('0')]; };
   var root = h('div', {'data-wd-nlist': ''}, [mark('', ''), row('가 하나', '/n/1'), more(), fzero('알림이')]);
   FRAG['조각 가'] = function(){ return [mark('가', '70'), row('가 하나', '/n/1'), more(), fzero('알림이')]; };
   FRAG['조각 끝'] = function(){ return [mark('가나', '1'), row('가나', '/n/1'), fzero('알림이')]; };
   var start = function(at, nodes){
-    boot({nodes: (nodes || [all]).concat([fbox(Object.assign({'data-wd-lst': '[data-wd-nlist]', 'data-unit': '알림 묶음'}, at)), root])});
+    boot({nodes: (nodes || [allB]).concat([fbox(Object.assign({'data-wd-lst': '[data-wd-nlist]', 'data-unit': '알림 묶음'}, at)), root])});
     listfind();
   };
   var hid = function(){ var m = root.querySelector('[data-wd-nmore]'); return m ? m.hidden : null; };
@@ -448,14 +451,23 @@ def test_notif_more_link_hides_until_the_list_is_for_the_typed_text():
 def test_notif_read_all_names_its_target_count_only_while_filtering():
     got = _run(_NOTIF_HEAD + r"""
       start({});
-      var r = [all.textContent];
-      W.type('가'); r.push(all.textContent);
-      W.type('  '); r.push(all.textContent);                               // 공백뿐인 글은 거르기가 아니다
-      W.type('없'); r.push(all.textContent);
-      W.key('Escape'); r.push(all.textContent);
+      var r = [], say = function(){ r.push([all.textContent, !!allB.disabled]); };
+      say();
+      W.type('가'); say();                                                  // 목록이 아직 안 맞았다 — 수를 모르고 못 누른다
+      W.tick(); W.reqs[0].ok('조각 셈'); await W.flush(); say();
+      W.type('없'); W.tick(); W.reqs[1].ok('조각 없음'); await W.flush(); say();
       return r;
     """)
-    assert got == ["모두 읽음", "1,543건 모두 읽음", "모두 읽음", "1,543건 모두 읽음", "모두 읽음"]
+    assert got == [["모두 읽음", False], ["모두 읽음", True], ["1,234건 모두 읽음", False], ["0건 모두 읽음", True]]
+
+
+def test_notif_read_all_ignores_blank_text():
+    got = _run(_NOTIF_HEAD + r"""
+      start({});
+      W.type('  ');
+      return [all.textContent, !!allB.disabled];
+    """)
+    assert got == ["모두 읽음", False]
 
 
 def test_notif_opens_with_address_text_and_works_without_the_read_all_button():

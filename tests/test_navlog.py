@@ -1,17 +1,14 @@
-"""재는 줄 읽기(`tests/live/nav_report.py`, 이슈 #20060) — 줄 파서와 묶음 셈."""
-import importlib.util
+"""이동 기록 읽기(`navlog.py`, 이슈 #20060·#20671) — 줄 파서와 묶음 셈."""
 import os
+import subprocess
+import sys
 
 import pytest
 
 import changes
+import navlog as nr
 
-_PATH = os.path.join(os.path.dirname(__file__), "live", "nav_report.py")
-if not os.path.exists(_PATH):  # 발행 트리는 tests/live 를 싣지 않는다(이슈 #2379)
-    pytest.skip("tests/live/nav_report.py 없음(발행 트리)", allow_module_level=True)
-_spec = importlib.util.spec_from_file_location("nav_report_t", _PATH)
-nr = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(nr)
+TOOL = os.path.join(os.path.dirname(__file__), "live", "nav_report.py")
 
 LINES = [
     "2026-12-08 07:00:01 GET /fresh hdr_token=N -> 200 move=page:issue,how:open,bf:0,paint:120,ttfb:40",
@@ -105,3 +102,18 @@ def test_mark_regex_matches_stage_live_and_lost():
         assert _mv(line) is not None, line
     assert _mv("page:issue,how:open,bf:0,paint:9,ttfb:3,live:5") is None       # 서버가 안 남기는 꼴
     assert _mv("page:issue,how:stage-open,bf:0,paint:9,ttfb:3,live:100") is None
+
+
+def test_served_keeps_only_fresh_opens_with_a_first_byte():
+    """새로 연 이동만 — 되돌아가기·스스로 다시 받기·첫 바이트 없는 줄은 사람이 기다린 값이 아니다."""
+    keep = [h for h in changes.MOVE_HOWS if nr.served({"how": h, "ttfb": 5})]
+    assert keep == ["open", "reload", "slot-open", "slot-reload", "slot-wake", "stage-open"]
+    assert not nr.served({"how": "open", "ttfb": None})
+
+
+@pytest.mark.skipif(not os.path.exists(TOOL), reason="발행 트리는 tests/live 를 싣지 않는다(이슈 #2379)")
+def test_tool_prints_the_table_from_any_folder(tmp_path):
+    log = tmp_path / "ops.log"
+    log.write_text("\n".join(LINES) + "\n")
+    out = subprocess.run([sys.executable, TOOL, "--log", str(log)], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
+    assert out.splitlines()[1].split("\t") == ["issue", "local", "open", "0", "2", "120", "120", "50", "60"]

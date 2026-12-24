@@ -376,6 +376,7 @@ def test_live_view_readers_are_listed():
         ("issues.py", "handle_api_relay_facts"),   # 인계하는 대화 세션의 이름 재료 — 번호 하나만 읽는다
         ("plainchat.py", "_owners"),               # 기록 없는 세션을 띄웠을 수 있는 다른 대화 — kind='chat' 만 읽는다
         ("plainchat.py", "_own_live"),             # 대화를 지울 때 다른 이슈나 대화에도 붙은 세션은 끄지 않게 — 있는지만 읽는다(이슈 #20618)
+        ("share_page.py", "_issues"),              # 공유로 온 파일을 넣을 대화 고르기(이슈 #20652) — 일반 대화도 고르는 자리다
         ("talkview.py", "_card_stamp"),            # 대화 안내 칸의 도장 — 그 대화 번호 하나만 읽는다
     }
     got = _view_readers("issue_live")

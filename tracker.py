@@ -1143,6 +1143,12 @@ CREATE TABLE IF NOT EXISTS app_mark (
   last_at  TEXT NOT NULL,
   PRIMARY KEY (phone_id, k)
 );
+-- 폰 공유로 넣고 실제로 보낸 대화(이슈 #20652) — 보낼 때마다 한 행. 「어디에 넣을까」의 「자주 공유한 곳」이 센다. 90일이 지난 행은 쓸 때 지운다. share_page.py.
+CREATE TABLE IF NOT EXISTS share_log (
+  issue_id INTEGER NOT NULL,
+  at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_share_log_at ON share_log(at);
 -- 폰 알림판에 서 있는 장(이슈 #20594) — 표지마다 글에 실은 때(`at`, 밀리초)와 마지막으로 울린 때(`rang_at`). `closing` 은 0 서 있다, 1 거둘 차례,
 -- 2 거뒀지만 결정 장의 울린 때가 아직 울림 간격에 든다. apppush.py.
 CREATE TABLE IF NOT EXISTS app_tag (
@@ -1647,7 +1653,7 @@ def _migrate(conn):
     # ⛔ 에서 🟢 로 뒤집혀 자동 발사되고 같은 제목의 이슈가 새로 생긴다.
     # 가리는 일은 목록·큐 호출 지점이 한 줄씩 명시적으로 한다.
     # **저장된 정의가 이 글과 다를 때만** 지우고 다시 만든다(이슈 #20544) — `CREATE VIEW IF NOT EXISTS` 는 있는 창을 안 바꿔
-    # 옛 정의가 남는다. 접속마다 여러 프로세스에서 도는 자리라 보통 길은 읽기 한 번이고 쓰기 잠금을 안 잡는다. 바꿀 때는
+    # 옛 정의가 남는다. 여러 프로세스에서 되풀이해 도는 자리라 보통 길은 읽기 한 번이고 쓰기 잠금을 안 잡는다. 바꿀 때는
     # 잠금 안에서 다시 재서 늦은 쪽이 아무것도 안 한다. 옛 빌드로 되돌려도 그쪽은 있는 창을 그대로 쓴다.
     # 둘째 창 `issue_live` 는 조각만 뺀다(이슈 #20544) — 세션에서 번호를 찾거나, 기다리던 것을 깨우거나, 알리고 세는 길이 읽는다.
     # 그런 길이 `issue_task` 를 읽으면 가린 일반 대화가 끊긴다. 화면 목록이 이것을 읽으면 대화가 샌다 — 읽어도 되는 함수의
@@ -1897,7 +1903,7 @@ BUSY_TIMEOUT_SEC = 15
 
 
 def _prepare(conn):
-    """WAL 과 스키마를 깐다. 모든 줄이 접속마다 도는 것이라 다시 돌려도 같다(`connect` 가 되풀이한다)."""
+    """WAL 과 스키마를 깐다. 여러 프로세스와 접속이 되풀이해 돌리는 것이라 모든 줄이 다시 돌려도 같다."""
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
     _migrate(conn)
@@ -1908,8 +1914,51 @@ def _prepare(conn):
         conn.executescript(sql)
 
 
+# 이 프로세스가 점검을 마친 DB(이슈 #20668) — (장치, inode) → (`_schema_print()`, `PRAGMA schema_version`). 화면 하나가 DB 를 스무 번
+# 넘게 열어, 열 때마다 스키마 문장 180개를 다시 돌리면 뒤쪽 일이 도는 동안 줄 서기가 화면 시간의 절반을 넘었다. 같은 파일이고 둘 다
+# 그대로일 때만 `_prepare` 를 건너뛴다. 다른 프로세스가 표나 칸을 바꾸거나 플러그인 표가 늦게 실리면 값이 달라져 다시 돈다.
+_PREPARED = {}
+_PREPARED_LOCK = threading.Lock()    # 콘솔은 요청마다 스레드다 — GIL 이 없는 파이썬에서도 서게 잠근다
+
+
+def _schema_print():
+    """`_prepare` 가 까는 것의 지문. 글자를 해시하지 않고 묶음째 견준다 — 같은 객체면 견주기가 곧바로 끝난다."""
+    return SCHEMA, JOURNAL_SCHEMA, HIDDEN_KINDS, tuple(_MIGRATE_COLS.items()), tuple(PLUGIN_SCHEMA)
+
+
+def _schema_version(conn):
+    """SQLite 가 표·칸·창·색인·트리거가 바뀔 때마다 올리는 번호."""
+    return conn.execute("PRAGMA schema_version").fetchone()[0]
+
+
+def _file_key(p):
+    """DB 파일의 (장치, inode). 파일이 없는 DB(`:memory:`, 이름 없는 임시 DB)는 None — 연결마다 새 DB 라 늘 점검한다."""
+    if not p or p == ":memory:":
+        return None
+    try:
+        st = os.stat(p)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+def _ensure_prepared(conn, p):
+    """이 프로세스가 같은 파일을 이미 점검했으면 번호만 읽고, 아니면 `_prepare` 를 돌린다."""
+    key, want = _file_key(p), _schema_print()
+    before = _schema_version(conn)
+    if key is not None:
+        with _PREPARED_LOCK:
+            if _PREPARED.get(key) == (want, before):
+                return
+    _prepare(conn)
+    # 점검하는 사이에 번호가 움직였으면(우리가 표를 지었거나 남이 바꿨거나) 적지 않는다 — 다음 접속이 한 번 더 점검하고 적는다.
+    if key is not None and _schema_version(conn) == before:
+        with _PREPARED_LOCK:
+            _PREPARED[key] = (want, before)
+
+
 def connect(path=None, factory=None):
-    """스키마 자동 생성 + WAL. 호출자가 close 한다.
+    """스키마 자동 생성 + WAL. 호출자가 close 한다. 점검은 프로세스에서 DB 파일마다 한 번이다(`_ensure_prepared`).
 
     `factory` 는 `sqlite3.connect` 의 연결 클래스다(없으면 기본). 팀 서버가 커밋을 미루는 하위 클래스로 연다
     (이슈 #2294 판 B 3.3)."""
@@ -1931,7 +1980,7 @@ def connect(path=None, factory=None):
     until = time.monotonic() + BUSY_TIMEOUT_SEC
     while True:
         try:
-            _prepare(conn)
+            _ensure_prepared(conn, p)
             return conn
         except sqlite3.OperationalError as e:
             conn.rollback()
@@ -1973,7 +2022,7 @@ def check_plugin_schema(entries):
     메모리 DB 에 핵심 `SCHEMA`·`_migrate` 와 이미 실린 `PLUGIN_SCHEMA` 를 깐 뒤 묶음의 SQL 을
     차례로 돌린다. SQL 안 `CREATE TABLE` 수만큼 새 표가 생기지 않으면 거절한다 — 핵심이나 먼저
     실린 플러그인 표와 이름이 겹치면 `IF NOT EXISTS` 가 조용히 건너뛰어 남의 표를 제 것으로 안다.
-    같은 SQL 을 한 번 더 돌려 던지거나 표·행 수가 바뀌어도 거절한다 — `connect` 가 연결마다 돈다."""
+    같은 SQL 을 한 번 더 돌려 던지거나 표·행 수가 바뀌어도 거절한다 — `connect` 가 되풀이해 돈다(프로세스마다 한 번은 꼭)."""
     if not entries:
         return
     conn = sqlite3.connect(":memory:")
@@ -1999,7 +2048,7 @@ def check_plugin_schema(entries):
             if len(new) != len(names):
                 clash = sorted(n for n in names if n in before) or names
                 raise ValueError(f"{plugin}: 플러그인 표가 이미 있는 표와 겹친다: {clash}")
-            # `connect` 는 연결마다 이 SQL 을 다시 돈다 — 두 번째 실행이 던지거나(`IF NOT EXISTS` 없는
+            # `connect` 는 프로세스마다, 스키마가 바뀔 때마다 이 SQL 을 다시 돈다 — 두 번째 실행이 던지거나(`IF NOT EXISTS` 없는
             # CREATE) 무엇을 바꾸면(맨 INSERT) 플러그인 하나가 모든 프로세스의 connect 를 깬다.
             snap = _table_counts(conn)
             try:
@@ -2657,6 +2706,13 @@ def mine_clause(conn, col):
     `"1"` 이고 `teamsync` 를 싣지 않는다."""
     ts = _teamsync(conn)
     return "1" if ts is None else ts.mine_clause(conn, col)
+
+
+def auto_clause(conn, col):
+    """배치가 제 판단으로 이슈를 고르는 조회에 더할 조건(이슈 #20690, `teamsync.auto_clause`) — 「내 담당만」에 「이 PC 가 팀 이슈를
+    자동으로 맡나」를 더한 것이다. 합류 안 했으면 `"1"` 이고 `teamsync` 를 싣지 않는다."""
+    ts = _teamsync(conn)
+    return "1" if ts is None else ts.auto_clause(conn, col)
 
 
 def team_auto_here(conn, iid):
@@ -3498,6 +3554,7 @@ def delete(conn, iid):
     conn.execute("DELETE FROM plain_chat WHERE issue_id=?", (iid,))        # 일반 대화의 값(이슈 #20544) — 없는 번호를 가리키지 않게
     # 열람 기록(이슈 #1327) — 없는 이슈의 시각은 뜻이 없다
     conn.execute("DELETE FROM issue_seen WHERE issue_id=?", (iid,))
+    conn.execute("DELETE FROM share_log WHERE issue_id=?", (iid,))         # 공유로 보낸 기록(이슈 #20652)
     # 매주 반복 줄(이슈 #20152 판 3) — 닫기와 달리 지우기는 줄도 지운다(한 줄 담기 되돌리기 포함). 남으면 작업 키를 쥔 채 남는다
     conn.execute("DELETE FROM issue_repeat WHERE issue_id=?", (iid,))
     # 남긴 dep 행은 id 재사용이 없어도(AUTOINCREMENT) 유령 알약을 그린다.
@@ -3932,6 +3989,12 @@ def made_rows(conn, *, q="", state=None, archived=False, report=False, frm=None,
     if done:
         out["dayev"] = processed_by_kind(conn, [str(r["pat"] or "")[:10] for r in rows])
     return out
+
+
+def title_rows(conn, *, ids=None):
+    """필터 칸이 제목으로 찾는 모집단(이슈 #20645) — 만든 순 「전체」와 같은 이슈의 id·title·state. `ids` 는 `made_rows` 와 같다."""
+    isql, iargs = ids_sql(ids)
+    return conn.execute("SELECT id, title, state FROM issue_task WHERE 1=1" + isql + _promoted_sql(conn), iargs).fetchall()
 
 
 def made_count(conn, q="", *, state=None, today=None, resv=(), pend=(), works=None, ids=None, said=None):
@@ -4489,14 +4552,14 @@ def set_sched(conn, iid, mode):
 
 
 def unpin_chain(conn, iid, *, commit=True):
-    """사슬 고정 해제 — `iid` 가 든 사슬의 고정 구성원을 전부 풀고 `{번호: 풀기 전 pin_rank}` 를 돌려준다(이슈 #20061).
+    """행 고정 해제 — `iid` 를 진 목록 행의 고정 구성원(`row_members`)을 전부 풀고 `{번호: 풀기 전 pin_rank}` 를 돌려준다(이슈 #20061).
     `commit=False` 면 커밋하지 않는다 — 옮기기(`mineact`)가 갈래·고정·기록 줄을 한 트랜잭션으로 묶는다(이슈 #20152).
 
-    고정은 사슬 단위로 보인다(구성원 하나라도 고정이면 접힌 행이 고정) — 표시 행만 풀면 숨은 구성원의 고정 때문에 행이 고정
-    구획에 남는다. 목록 시트(`issues.handle_pin` `on=0`), 대화 ⋮(`talkacts.pin`)가 이
+    고정은 행 단위로 보인다(접힌 구성원 하나라도 고정이면 그 행이 고정) — 표시 이슈만 풀면 접힌 구성원의 고정 때문에 행이 고정
+    구획에 남는다. 사슬의 다른 열린 이슈는 제 행이 있어 그 고정은 건드리지 않는다(이슈 #20653). 목록 시트(`issues.handle_pin` `on=0`), 대화 ⋮(`talkacts.pin`)가 이
     함수 하나를 부른다 — 규칙을 한 곳에 둬 입구들이 다르게 풀지 않게 한다. 돌려준 차례는 되돌리기(다시 고정)가 싣는다."""
     ranks = {}
-    for m in chain_of(conn, chain_root_id(conn, iid)):
+    for m in row_members(conn, iid):
         if m["pinned"]:
             ranks[m["id"]] = m["pin_rank"]
             set_pinned(conn, m["id"], 0, commit=commit)
@@ -4543,9 +4606,9 @@ def set_pin_rank(conn, iid, rank, *, commit=True):
 def pin_order(conn, ids):
     """고정 구획 끌기 저장(이슈 #20011) — ids(정수 또는 십진 문자열)가 말하는 새 차례로 **그 고정 이슈들의 자리만** 바꾼다.
 
-    ids 는 화면 행의 이슈 번호다. 접힌 사슬 행은 시작점(`data-rid`)이나 표시 행 어느 쪽이 와도 된다 — 각 id 를 사슬
-    시작점으로 바꿔 차례를 매기고(먼저 나온 것이 이긴다), `pinned=1` 인 이슈 가운데 그 시작점이 차례에 있는 것이 대상이다.
-    그래서 사슬의 숨은 구성원만 고정이어도 그 구성원이 자리를 받는다(`collapse_chains` 의 `_pin_rank` 가 고정 구성원의
+    ids 는 화면 행의 이슈 번호다. 접힌 행은 접힌 구성원이나 표시 이슈 어느 쪽이 와도 된다 — 각 id 를 그 이슈를 진 행(`row_index`)으로
+    바꿔 차례를 매기고(먼저 나온 것이 이긴다), `pinned=1` 인 이슈 가운데 그 행이 차례에 있는 것이 대상이다.
+    그래서 접힌 구성원만 고정이어도 그 구성원이 자리를 받는다(`collapse_chains` 의 `_pin_rank` 가 고정 구성원의
     최솟값을 읽는다).
 
     **1..N 으로 다시 매기지 않는다.** 화면에 안 실린 고정(거른 흐름 조각 `?q=`, 끌 수 없는 완료 행,
@@ -4563,15 +4626,15 @@ def pin_order(conn, ids):
         clean.append(int(s))
     if not clean or len(set(clean)) != len(clean):
         return False
-    idx = chain_index(conn)
+    at = row_index(conn)
     pos = {}
     for iid in clean:
-        pos.setdefault(idx.get(iid, (iid,))[0], len(pos) + 1)
+        pos.setdefault(at.get(iid, iid), len(pos) + 1)
     pinned = conn.execute("SELECT id, pin_rank FROM issue_task WHERE pinned=1").fetchall()
     top = max((r["pin_rank"] for r in pinned if r["pin_rank"] is not None), default=0)
     targets = []
     for r in pinned:
-        n = pos.get(idx.get(r["id"], (r["id"],))[0])
+        n = pos.get(at.get(r["id"], r["id"]))
         if n is not None:
             targets.append((n, pin_key(r), r["id"], r["pin_rank"]))
     slots = sorted(t[3] for t in targets if t[3] is not None)
@@ -4743,14 +4806,45 @@ def chain_of(conn, iid):
     return out
 
 
-def chain_rep(chain):
-    """(대표 상태, 후속 수). 대표 = 사슬에서 가장 최신(id 최대) **미완** 이슈의
-    상태 — 시작점이 done 이고 후속이 open 인 사슬을 시작점 상태로 보이면
-    '완료처럼 보이는 진행 중 작업'이 된다(이슈 #30 함정 보정). 전부 done 이면
-    done."""
-    live = [r for r in chain if r["state"] != "done"]
-    rep = max(live, key=lambda r: r["id"])["state"] if live else "done"
-    return rep, len(chain) - 1
+def split_rows(chain, today):
+    """사슬 구성원 [{id, state, kind, archived_until}] → 목록에 제 행으로 설 구성원 id(오름차순). 순수.
+
+    **접는 것은 닫힌 이슈뿐이다**(이슈 #20653) — 열린 이슈는 저마다 한 행이고, 첫 id 가 닫힌 구성원을 진다. 하나로 접으면 행의 번호·제목·단계는
+    한 이슈 것인데 꼬리는 다른 이슈의 세션을 말하고, 일하는 이슈가 목록 어디에도 안 선다. 다 닫혔으면 시작점 하나. 보관 중인 것과 조각·일반
+    대화는 제 행이 없다(보통 이슈가 하나도 안 열렸을 때만 가장 이른 것이 선다). 열린 것이 모두 보관 중이면 사슬이 통째로 치워진 것이라 빈 목록이다."""
+    live = [m for m in chain if m["state"] != "done"]
+    if not live:
+        return [chain[0]["id"]]
+    shown = [m for m in live if not (m["archived_until"] or "") > today]
+    return (sorted(m["id"] for m in shown if m.get("kind") not in HIDDEN_KINDS)
+            or sorted(m["id"] for m in shown)[:1])
+
+
+def row_index(conn):
+    """{이슈 id: 그 이슈를 진 목록 행의 이슈 id} — `collapse_chains` 가 세우는 행과 같은 자(`split_rows`), 쿼리 2회. 목록에 행이 없는 사슬(열린 것이
+    모두 보관 중)은 시작점으로 묶는다. 고정·옮기기처럼 「그 행의 구성원」에 쓰는 동작이 읽는다."""
+    rows = {r["id"]: dict(r) for r in conn.execute("SELECT id, state, kind, archived_until FROM issue_task ORDER BY id")}
+    chains = {}
+    for iid, (root, _state, _at) in chain_index(conn).items():
+        chains.setdefault(root, []).append(iid)
+    today, out = today_str(), {}
+    for root, ids in chains.items():
+        own = split_rows([rows[root], *(rows[i] for i in ids if i != root)], today)
+        for i in ids:
+            out[i] = i if i in own else own[0] if own else root
+    return out
+
+
+def row_part(chain, iid, today):
+    """사슬 구성원 행들 가운데 `iid` 를 진 목록 행의 몫 — 열린 이슈면 자기(첫 열린 이슈면 접힌 것까지), 접힌 이슈면 그것을 진 행의 몫. 순수."""
+    others = set(split_rows(chain, today)[1:])
+    return [m for m in chain if (m["id"] == iid if iid in others else m["id"] not in others)]
+
+
+def row_members(conn, iid):
+    """`iid` 를 진 목록 행의 구성원 행들(`row_part`) — 사슬의 다른 열린 이슈는 제 행이 지니 뺀다."""
+    chain = chain_of(conn, iid)
+    return row_part(chain, iid, today_str()) if chain else []
 
 
 def chain_index(conn):
@@ -5301,6 +5395,10 @@ def add_decision(conn, issue_id, *, log_id=None, title, body,
         f"issue_decision seq 충돌이 5회 반복됐다 (issue {issue_id})")
 
 
+# 사람이 그 자리에서 고르지 않은 확정의 `answered_by` 셋 — 되돌림 구역의 자격이다.
+UNPICKED_BY = ("default-auto", "session-default", "session-decided")
+
+
 def decisions(conn, issue_id=None, *, state=None):
     sql = "SELECT * FROM issue_decision"
     where, args = [], []
@@ -5313,6 +5411,15 @@ def decisions(conn, issue_id=None, *, state=None):
     if where:
         sql += " WHERE " + " AND ".join(where)
     return conn.execute(sql + " ORDER BY issue_id, seq", args).fetchall()
+
+
+def unpicked_answers(conn, since):
+    """사람이 그 자리에서 고르지 않고 확정된 결정 가운데 `since` 뒤에 확정된 것(이슈 #20668) — 결정 화면의 되돌림 구역이 읽는다.
+
+    답한 결정은 수천 행으로 쌓이는데 구역에 서는 것은 최근 며칠의 몇 건이라 SQL 에서 거른다."""
+    marks = ",".join("?" * len(UNPICKED_BY))
+    return conn.execute(f"SELECT * FROM issue_decision WHERE state='answered' AND answered_by IN ({marks}) AND answered_at>=?"
+                        " ORDER BY issue_id, seq", (*UNPICKED_BY, since)).fetchall()
 
 
 def open_decision_counts(conn, *, pending_only=False):
@@ -6409,7 +6516,7 @@ def set_parent(conn, iid, parent_id):
     오판을 부른다).
 
     순환은 여기서 끊는다: 새 부모가 iid 의 자손이면 사슬이 고리가 되어
-    chain_rep·collapse 가 seen 가드로 임의 지점에서 끊긴 반쪽을 본다. 걷기는
+    collapse 가 seen 가드로 임의 지점에서 끊긴 반쪽을 본다. 걷기는
     안 죽지만(_descendant_ids·chain_of 의 seen) 화면 의미가 깨지므로 지정
     시점에 거절한다."""
     if get(conn, iid) is None:
@@ -6859,23 +6966,19 @@ def dep_candidates(conn, iid):
 _PRIO_IDX = {"high": 0, "normal": 1, "low": 2}
 
 
-def collapse_chains(conn, rows, *, keep=frozenset(), scope_of=None):
-    """목록 행들을 사슬당 1행으로 접는다(이슈 #30 4항 → 2026-08-17 스펙 A 개정).
+def collapse_chains(conn, rows, *, keep=frozenset()):
+    """목록 행들을 접는다 — 사슬의 열린 이슈마다 한 행이고 닫힌 이슈는 그 뒤에 접힌다(`split_rows`, 이슈 #30 4항 → #20653).
 
-    표시 행은 **말단 미완 이슈**(chain_rep 이 대표 상태를 빌려 오던 그 이슈)다 —
-    "왜 안 닫혔나"가 목록에서 제목으로 보이고, 행=전이 대상이 일치해 원탭이
-    산다. 사슬 전체가 done 이면 종전대로 root. 정렬 키는 **root** 의
+    닫힌 구성원은 번호가 가장 작은 열린 이슈의 행이 진다. 사슬 전체가 done 이면 root 한 행이다. 정렬 키는 **root** 의
     rank·prio·due·id — reorder 가 root rank 를 저장하는 계약(make_next 의
-    root 미러링 포함)과 일치시킨다. 붙는 키: `_rep_state`·`_chain_n`(종전),
-    `_root_id`·`_root_title`(표시 행이 root 가 아닐 때만), `_open_n`(미완 수).
+    root 미러링 포함)과 일치시킨다. 붙는 키: `_rep_state`(그 행 이슈의 상태)·`_chain_n`(그 행에 접힌 다른 이슈 수),
+    `_root_id`·`_root_title`(표시 행이 root 가 아닐 때만), `_open_n`(그 행이 진 미완 수), 열린 행이 둘 이상이면 `_fold`(그 행이 지는
+    구성원 id 집합).
 
     keep: 닫혔는데 일이 안 끝난 처음 이슈 id(이슈 #20134 판단 41·45, `flow.collect` 만 준다). 그 사슬의 표시 행이 그
-    이슈가 아니면 접지 않고 제 행 하나(`_work_keep` 참, 사슬 구성원은 자기뿐)를 더 낸다 — 사슬 행은 지금 그대로다.
-
-    scope_of: 이슈 id → 범위 키 함수(이슈 #20619, `flow` 만 준다). 주면 **한 저장소 안에서만 접는다** — 표시 행과 저장소가 다른 열린
-    구성원은 저장소마다 한 행으로 따로 낸다. 행의 범위는 표시 행의 저장소 하나라, 접으면 그 저장소만 볼 때 열린 후속이 어디에도 안 선다.
-    갈라진 사슬의 행에는 `_fold`(그 행이 지는 구성원 id 집합)가 붙고, 닫힌 구성원은 표시 행이 진다."""
+    이슈가 아니면 접지 않고 제 행 하나(`_work_keep` 참, 사슬 구성원은 자기뿐)를 더 낸다 — 사슬 행은 지금 그대로다."""
     out, seen = [], set()
+    today = today_str()
     for r in rows:
         root_id = chain_root_id(conn, r["id"])
         if root_id in seen:
@@ -6885,89 +6988,49 @@ def collapse_chains(conn, rows, *, keep=frozenset(), scope_of=None):
         if not chain:
             continue
         root = chain[0]
-        rep_state, chain_n = chain_rep(chain)
-        live = [m for m in chain if m["state"] != "done"]
-        # **보관 중인 구성원은 대표가 될 수 없다**(이슈 #712). 이 함수는
-        # `list_issues` 가 이미 거른 행 목록을 받는 것이 아니라 `chain_of` 로
-        # 사슬을 **새로 읽으므로**, 가만두면 목록에서 뺀 행을 대표로 도로
-        # 끌어온다 — 실측 2026-09-21: #380 사슬의 유일한 미완이 보관한 #397
-        # 이었는데, 그 행이 판정 칸과 「보관 ~10-21」 알약을 단 채 일반 목록에
-        # 섰다. 「가린다」가 한 층에서만 참이면 가린 것이 아니다.
-        _today = today_str()
-        _parked = {m["id"] for m in live
-                   if (m["archived_until"] or "") > _today}
-        live = [m for m in live if m["id"] not in _parked]
+        own = split_rows(chain, today)
         kept = set()                       # 사슬에서 떼어 낸 처음 이슈 id — 제 행이 제 고정을 진다
-        if keep:
-            # 닫혔는데 일이 안 끝난 처음 이슈(이슈 #20134) — 열린 구성원 행 뒤에 접히면 「일 아직」 행이 설 자리가 없다.
-            # 표시 행이 바로 그 이슈(사슬이 다 닫혔다)면 따로 낼 것이 없다
-            _disp_id = (min(live, key=lambda m: m["id"])["id"] if live else
-                        None if _parked else root["id"])
-            for m in chain:
-                if (m["id"] in keep and m["state"] == "done" and m["id"] != _disp_id
-                        and m.get("kind") not in HIDDEN_KINDS and not ((m["archived_until"] or "") > _today)):
-                    solo = dict(m)
-                    solo.update(_rep_state="done", _chain_n=1, _open_n=0, _work_keep=True,
-                                _pinned=1 if m.get("pinned") else 0,
-                                _pin_rank=m.get("pin_rank") if m.get("pinned") else None,
-                                _auto=is_auto(m),
-                                _sort=(m["rank"] is None, m["rank"] if m["rank"] is not None else 0,
-                                       _PRIO_IDX.get(m["prio"], 1), m["due"] is None, m["due"] or "", -m["id"]))
-                    out.append(solo)
-                    kept.add(m["id"])
-        if _parked and not live:
-            # 미완이 전부 보관 중이면 그 사슬은 통째로 치워진 것이다. root 로
-            # 떨어뜨리지 마라 — 그러면 완료된 root 가 사슬의 현재 상태인 양
-            # 선다(아래 `else` 의 root 대체는 **전부 done** 인 사슬 몫이다).
-            continue
-        # 표시 행: 미완 1건이면 그 말단(종전 계약 그대로). 분할 사슬처럼 미완이
-        # **여럿**이면 최소 id(진행 중인 첫 판)로 — max(id)는 마지막 판 [N/N]을
-        # 세워 "지금 무슨 판인가"와 어긋난다(이슈 #115 §6, 독립 리뷰 I6).
-        if len(live) > 1:
-            disp = min(live, key=lambda m: m["id"])
-        else:
-            disp = live[0] if live else root
-        away = {}                          # 저장소가 다른 열린 구성원 — 범위 키 → 구성원(이슈 #20619)
-        if scope_of is not None and len(live) > 1:
-            home = scope_of(disp["id"])
-            for m in live:
-                if m.get("kind") not in HIDDEN_KINDS and (at := scope_of(m["id"])) != home:
-                    away.setdefault(at, []).append(m)
-        if away:
-            gone = {m["id"] for part in away.values() for m in part}
-            chain, live = [m for m in chain if m["id"] not in gone], [m for m in live if m["id"] not in gone]
-            rep_state, chain_n = chain_rep(chain)
-            disp["_fold"] = {m["id"] for m in chain}
-        if disp["id"] != root["id"]:
-            disp["_root_id"], disp["_root_title"] = root["id"], root["title"]
-            disp["_root_is_req"] = root.get("is_req") or 0   # 굵은 제목(시작점)의 「요건」 알약(이슈 #1556)
-        disp["_open_n"] = len(live)
-        # PIN(이슈 #70 8항) — 구성원 어느 하나라도 핀이면 사슬이 핀이다. 접힌
-        # 행이 대표라, 숨은 구성원의 핀이 안 보이면 "핀 꽂았는데 목록에서
-        # 사라졌다"가 된다. 떼어 낸 처음 이슈(`kept`)의 고정은 제 행이 지니 사슬 행은 물려받지 않는다 — 물려받으면 고정 구획에
-        # 같은 일이 두 행 선다(이슈 #20134 머지 전 리뷰 Minor)
-        pinned = [m for m in chain if m.get("pinned") and m["id"] not in kept]
-        disp["_pinned"] = 1 if pinned else 0
-        # 고정 구획 안 차례(이슈 #20011) — 고정 구성원 pin_rank 의 최솟값(없으면 None, `pin_key` 가 앞에 세운다 — 옛 고정)
-        disp["_pin_rank"] = min((m["pin_rank"] for m in pinned if m.get("pin_rank") is not None), default=None)
-        # 세션이 연 이슈(이슈 #20259 설계 4.4) — 구성원이 **모두** `auto` 일 때만 사슬이 `auto` 다. 하나라도 사람 쪽이면 사람 쪽 —
-        # 사람이 바란 일이 세션 후속 뒤에 접혀 목록에서 사라지면 안 된다. 떼어 낸 처음 이슈(`kept`)는 제 행이 제 값을 진다
-        disp["_auto"] = all(is_auto(m) for m in chain if m["id"] not in kept)
-        disp["_rep_state"], disp["_chain_n"] = rep_state, chain_n
-        disp["_sort"] = (root["rank"] is None,
-                         root["rank"] if root["rank"] is not None else 0,
-                         _PRIO_IDX.get(root["prio"], 1),
-                         root["due"] is None, root["due"] or "", -root["id"])
-        out.append(disp)
-        for part in away.values():         # 사슬 값은 위 표시 행과 같은 규칙으로, 그 저장소 구성원만 보고 단다
-            row, pins = min(part, key=lambda m: m["id"]), [m for m in part if m.get("pinned")]
-            row.update(_fold={m["id"] for m in part}, _open_n=len(part), _rep_state=chain_rep(part)[0], _chain_n=len(part) - 1,
-                       _pinned=1 if pins else 0,
-                       _pin_rank=min((m["pin_rank"] for m in pins if m.get("pin_rank") is not None), default=None),
-                       _auto=all(is_auto(m) for m in part), _sort=disp["_sort"])
-            if row["id"] != root["id"]:
-                row.update(_root_id=root["id"], _root_title=root["title"], _root_is_req=root.get("is_req") or 0)
-            out.append(row)
+        # 닫혔는데 일이 안 끝난 처음 이슈(이슈 #20134) — 열린 구성원 행 뒤에 접히면 「일 아직」 행이 설 자리가 없다.
+        # 표시 행이 바로 그 이슈(사슬이 다 닫혔다)면 따로 낼 것이 없다
+        for m in chain if keep else ():
+            if (m["id"] in keep and m["state"] == "done" and m["id"] not in own
+                    and m.get("kind") not in HIDDEN_KINDS and not ((m["archived_until"] or "") > today)):
+                solo = dict(m)
+                solo.update(_rep_state="done", _chain_n=1, _open_n=0, _work_keep=True,
+                            _pinned=1 if m.get("pinned") else 0,
+                            _pin_rank=m.get("pin_rank") if m.get("pinned") else None,
+                            _auto=is_auto(m),
+                            _sort=(m["rank"] is None, m["rank"] if m["rank"] is not None else 0,
+                                   _PRIO_IDX.get(m["prio"], 1), m["due"] is None, m["due"] or "", -m["id"]))
+                out.append(solo)
+                kept.add(m["id"])
+        # 보관 중인 구성원은 행이 될 수 없다(이슈 #712) — `chain_of` 가 사슬을 새로 읽으므로 가만두면 목록에서 뺀 행을 도로 끌어온다.
+        # 미완이 전부 보관 중이면 `own` 이 비어 사슬이 통째로 빠진다. root 로 떨어뜨리지 마라 — 완료된 root 가 사슬의 현재 상태인 양 선다
+        for iid in own:
+            part = row_part(chain, iid, today)
+            disp = next(m for m in part if m["id"] == iid)
+            if len(own) > 1:
+                disp["_fold"] = {m["id"] for m in part}
+            if iid != root["id"]:
+                disp["_root_id"], disp["_root_title"] = root["id"], root["title"]
+                disp["_root_is_req"] = root.get("is_req") or 0   # 굵은 제목(시작점)의 「요건」 알약(이슈 #1556)
+            disp["_open_n"] = sum(1 for m in part if m["state"] != "done" and not ((m["archived_until"] or "") > today))
+            # PIN(이슈 #70 8항) — 그 행 구성원 어느 하나라도 핀이면 행이 핀이다. 접힌 구성원의 핀이 안 보이면 "핀 꽂았는데
+            # 목록에서 사라졌다"가 된다. 떼어 낸 처음 이슈(`kept`)의 고정은 제 행이 지니 물려받지 않는다 — 물려받으면 고정 구획에
+            # 같은 일이 두 행 선다(이슈 #20134 머지 전 리뷰 Minor)
+            pinned = [m for m in part if m.get("pinned") and m["id"] not in kept]
+            disp["_pinned"] = 1 if pinned else 0
+            # 고정 구획 안 차례(이슈 #20011) — 고정 구성원 pin_rank 의 최솟값(없으면 None, `pin_key` 가 앞에 세운다 — 옛 고정)
+            disp["_pin_rank"] = min((m["pin_rank"] for m in pinned if m.get("pin_rank") is not None), default=None)
+            # 세션이 연 이슈(이슈 #20259 설계 4.4) — 그 행 구성원이 **모두** `auto` 일 때만 `auto` 다. 하나라도 사람 쪽이면 사람 쪽 —
+            # 사람이 바란 일이 세션 후속 뒤에 접혀 목록에서 사라지면 안 된다. 떼어 낸 처음 이슈(`kept`)는 제 행이 제 값을 진다
+            disp["_auto"] = all(is_auto(m) for m in part if m["id"] not in kept)
+            disp["_rep_state"], disp["_chain_n"] = disp["state"], len(part) - 1
+            disp["_sort"] = (root["rank"] is None,
+                             root["rank"] if root["rank"] is not None else 0,
+                             _PRIO_IDX.get(root["prio"], 1),
+                             root["due"] is None, root["due"] or "", -root["id"])
+            out.append(disp)
     out.sort(key=lambda r: (r["_rep_state"] == "done",) + r["_sort"])
     return out
 

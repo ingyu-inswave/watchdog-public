@@ -28,12 +28,12 @@
 .set-tocp{position:absolute;top:calc(100% + 4px);left:0;z-index:40;box-sizing:border-box;width:280px;max-width:100%;max-height:60vh;overflow:auto;
   overscroll-behavior:contain;padding:4px 0;border:1px solid var(--border);border-radius:4px;background:var(--surface);box-shadow:var(--pop-shadow)}
 .set-toch{margin:0;padding:8px 12px 4px;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
-@media (max-width:1179px){.set{--set-foot:calc(60px + env(safe-area-inset-bottom))}}
+@media (max-width:1179px){.set{--set-foot:calc(60px + var(--sab))}}
 @media (max-width:1179px) and (pointer:coarse){
   .set-done{flex:1 0 100%}
   .set-tocs{display:block;position:fixed;inset:0;z-index:48;background:var(--scrim)}
   .set-tocp{position:fixed;top:auto;left:0;right:0;bottom:0;z-index:49;width:auto;max-height:70vh;border-width:1px 0 0;border-radius:16px 16px 0 0;
-    padding:8px 0 calc(8px + env(safe-area-inset-bottom))}
+    padding:8px 0 calc(8px + var(--sab))}
   .set-tocp a{min-height:48px;padding:4px 16px}
   .set-toch{padding:8px 16px 4px}
 }
@@ -98,7 +98,7 @@
 .set-unit{flex:none;color:var(--muted)}
 .set-row .set-span{font-size:calc(12px * var(--uz, 1));color:var(--muted)}
 .set-bad .set-num input[type=number]{border-color:var(--danger);box-shadow:0 0 0 1px var(--danger)}
-.set-err{display:flex;align-items:flex-start;gap:4px;margin:4px 0 0;color:var(--danger);font-size:calc(13px * var(--uz, 1));word-break:keep-all}
+.set-err{display:flex;align-items:flex-start;gap:4px;margin:4px 0 0;color:var(--danger);font-size:calc(13px * var(--uz, 1));word-break:keep-all;overflow-wrap:anywhere}
 .set-err .msr{flex:none;font-size:calc(16px * var(--uz, 1));width:calc(16px * var(--uz, 1));line-height:calc(20px * var(--uz, 1))}
 @media (pointer:coarse){
   .set-row .set-num input[type=number]{min-height:44px;font-size:max(16px, calc(16px * var(--uz, 1)))}
@@ -256,7 +256,7 @@
 }
 /* 1179px 이하는 하단 탭 위(선례 web/mymenu.css `.mm-bar`) — 칸과 패널에는 하단 탭이 없다 */
 @media (max-width:1179px){
-  .set-bar.on{bottom:calc(52px + env(safe-area-inset-bottom));z-index:39}
+  .set-bar.on{bottom:calc(52px + var(--sab));z-index:39}
   body:is(.slot,.nochrome) .set-bar.on{bottom:0}
   /* ＋ 는 저장 줄 위로 비킨다(판단 49) — 겹친 만큼을 web/settings.js `place` 가 잰다 */
   .fab,.fabtog{margin-bottom:var(--set-lift,0px)}

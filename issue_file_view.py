@@ -275,7 +275,7 @@ UPLOAD_JS = """
       note.textContent='올리는 중… '+pct+'% ('+mb(ev.loaded)+'/'+mb(ev.total)+'MB)';
     };
     x.onload=function(){
-      if(x.responseURL&&x.responseURL!==f.action){location.href=x.responseURL;return;}
+      if(x.responseURL&&x.responseURL!==f.action){if(window.wdShare&&new URL(x.responseURL).pathname===new URL(f.action).pathname.replace(/[/]file$/,''))wdShare.sent(f.getAttribute('data-share-at'));location.href=x.responseURL;return;}
       try{document.open();document.write(x.responseText);document.close();}
       catch(err){location.href=f.action;}
     };
@@ -413,7 +413,7 @@ def render_card(token, iid, rows, *, lock=None, alert=""):
     지우기를 그리지 않는다. None 이면 늘 그린다."""
     form = ('<details class="upw">'
             f'<summary class="btn sm ghost">{ui.icon("add")}올리기</summary>'
-            f'<form class="upload-form" action="{ui.base()}/issues/{int(iid)}/file" '
+            f'<form class="upload-form" data-share-at="file:{int(iid)}" action="{ui.base()}/issues/{int(iid)}/file" '
             'method="post" enctype="multipart/form-data">'
             f'{ui.hidden("token", token)}'
             '<input type="file" name="file" multiple>'

@@ -125,11 +125,13 @@ def _launch_line(launch, stay=False):
 
 
 def _launch_defaults():
-    """설정 `launch.*` — 못 읽으면 공장값(판 하나가 쪽을 막지 않는다)."""
+    """설정 `launch.*` — 모델·effort 는 실제로 뜰 값이다(`screensend.launch_now`). 못 읽으면 공장값(판 하나가 쪽을 막지 않는다)."""
     try:
         conn = tracker.connect()
         try:
-            return defaults.load(conn, "launch")
+            d = defaults.load(conn, "launch")
+            d["launch.model"], d["launch.effort"] = screensend.launch_now(conn)
+            return d
         finally:
             conn.close()
     except Exception:  # noqa: BLE001

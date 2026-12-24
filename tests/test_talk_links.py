@@ -12,6 +12,6 @@ def test_no_code_builds_a_sessionchat_hash_link():
             s = ln.strip()
             if "#sessionchat" in s and not s.startswith(("#", "*", "/*", '"""')) and "location.hash" not in s \
                     and "querySelector" not in s and "getElementById" not in s and "#sessionchat " not in s \
-                    and not (p.name == "keytable.py" and "when=" in s):   # 키 표의 `when` 은 CSS 선택자다(이슈 #20292)
+                    and not (p.name == "keytable.py" and ("when=" in s or s.startswith("_GAP_DOC = "))):   # 키 표의 `when` 과 그 상수는 CSS 선택자다(이슈 #20292·#20662)
                 hits.append(f"{p.name}:{i}")
     assert hits == []

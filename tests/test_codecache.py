@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -151,14 +152,46 @@ def test_evict_keeps_max_and_drops_oldest_access(repo, monkeypatch):
     a = codecache.snapshot("edge", s1)
     t0 = time.time() - 100
     os.utime(a.root, (t0, t0))
-    b = codecache.snapshot("edge", s2)              # 생성 꼬리에서 evict
+    b = codecache.snapshot("edge", s2)              # 생성 꼬리에서 뒤쪽 지우기를 건다
+    _settle()
     assert not os.path.isdir(a.root)
     assert os.path.isdir(b.root)
+
+
+def _settle():
+    """뒤쪽 풀기·지우기 스레드가 끝날 때까지."""
+    for t in threading.enumerate():
+        if t.name.startswith("code-snap-"):
+            t.join(20)
+
+
+def test_glance_lists_files_without_unpacking_and_build_soon_fills(repo):
+    path, (s1, s2) = repo
+    snap = codecache.glance("edge", s2)
+    assert snap.light and not os.path.exists(snap.root)
+    codecache.build_soon("edge", s2)
+    codecache.build_soon("edge", s2)                # 두 번 걸어도 하나다
+    _settle()
+    full = codecache.glance("edge", s2)
+    assert not full.light and full.symbols and full.files == snap.files and full.fileset == snap.fileset
+    assert codecache.build_error("edge", s2) is None
+    with pytest.raises(ValueError):
+        codecache.glance("edge", "main")
+
+
+def test_build_soon_keeps_the_reason_until_the_next_try(repo, monkeypatch):
+    path, (s1, s2) = repo
+    monkeypatch.setattr(codecache, "_pipe", lambda *_a, **_k: (_ for _ in ()).throw(gitlog.GitError("안 풀린다")))
+    codecache.build_soon("edge", s2)
+    _settle()
+    assert "안 풀린다" in codecache.build_error("edge", s2) and codecache.glance("edge", s2).light
+    assert not os.path.exists(codecache.sha_dir("edge", s2) + ".lock")
 
 
 def test_evict_ttl(repo, monkeypatch):
     path, (s1, s2) = repo
     a = codecache.snapshot("edge", s1)
+    _settle()                                       # 생성 꼬리의 뒤쪽 지우기가 묵힌 판을 먼저 지우면 아래 `gone` 이 빈다
     old = time.time() - config.CODE_SNAPSHOT_TTL_SEC - 1
     os.utime(a.root, (old, old))
     gone = codecache.evict()
@@ -1069,3 +1102,16 @@ def test_grep_ranked_blank_and_long_query(tmp_path):
     assert codecache.grep_ranked(root, "  ", limit=5).hits == []
     long_q = codecache.grep_ranked(root, "x" * (codecache.Q_MAX + 1), limit=5)
     assert long_q.hits == [] and "너무 길다" in long_q.error
+
+
+def test_half_deleted_snapshot_does_not_block_the_next_build(repo):
+    """지우다 꺼져 `.files` 없이 남은 폴더가 있어도 그 커밋은 다시 풀린다. 이름을 바꿔 둔 나머지는 다음 `evict` 가 지운다."""
+    path, shas = repo
+    root = codecache.sha_dir("edge", shas[-1])
+    codecache.snapshot("edge", shas[-1])
+    os.unlink(os.path.join(root, codecache.FILES_NAME))
+    os.makedirs(root + ".1" + codecache.DEL)
+    assert codecache.load("edge", shas[-1]) is None
+    assert codecache.snapshot("edge", shas[-1]).files
+    codecache.evict()
+    assert not [n for n in os.listdir(os.path.dirname(root)) if n.endswith(codecache.DEL)]

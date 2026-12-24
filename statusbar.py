@@ -1321,7 +1321,7 @@ def _narrow(vals, scope):
 # ── 들고 있기 ─────────────────────────────────────────────────────────────────────────────────────
 
 def _open():
-    """읽기 전용 연결 — `tracker.connect` 는 열 때마다 스키마를 다시 깔아 이 물음 하나보다 비싸다."""
+    """읽기 전용 연결 — `tracker.connect` 의 스키마 점검을 지나지 않는다."""
     conn = dash_collect.open_ro()
     conn.row_factory = sqlite3.Row
     return conn

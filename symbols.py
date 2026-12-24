@@ -187,6 +187,11 @@ def _screen_rows(root):
     return kept
 
 
+def may_index(path, text):
+    """이 파일이 색인에 오를 만한가 — 레인이 보는 확장자이거나 화면 파일이다. 저장소를 풀지 않은 화면이 아웃라인 자리를 둘지 정한다."""
+    return any(path.endswith(glob[1:]) for glob, _p, _k in _LANES) or (path.endswith(".xml") and _SCREEN_FILE in text)
+
+
 def build(root, out=None):
     """`root/.symbols`(또는 `out`)를 쓰고 행 수를 낸다(표지 줄은 안 센다). 레인이
     하나라도 실패하면 예외. 첫 줄은 판 표지(`MARK`)다 — 정렬 밖이라 늘 머리에 선다.

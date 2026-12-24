@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""console-copy — 관제소의 사본을 다른 PC 에 보내고 되살린다(이슈 #20676).
+
+    console-copy --now                            # 사본 한 회차를 지금 보낸다(도는 회차가 있으면 그대로 끝난다)
+    console-copy --status                         # 마지막 사본의 때와 걸음(늦으면 종료코드 1)
+    console-copy --secrets <PC>                   # 비밀값을 사본 PC 에 놓는다 — 이름만 찍는다
+    console-copy --worktree <이름> [--to <자리>]   # 떠 둔 변경까지 워크트리 하나를 다시 펼친다
+    console-copy --list | --restore <자리>        # 사본 PC 에서 친다 — 여기서는 칠 명령을 찍는다
+
+보내기는 배치가 10분마다 한다. 받을 PC 는 설정 「사본을 둘 PC」에서 고른다. 사본 PC 에는 같은 이름의 프로그램
+(`consolecopy_restore.py`)이 `~/.local/share/watchdog-pc/copy/bin/` 에 놓인다. 로직은 `consolecopy.py` 가 든다.
+
+종료코드: 0 됐다 · 1 다 못 했다 · 2 인자 오류나 거절."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import consolecopy  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(consolecopy.main())

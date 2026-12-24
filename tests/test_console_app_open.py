@@ -697,7 +697,7 @@ def _open(home, bin_dir, argv, **env):
 
 
 def test_script_end_to_end(team, tmp_path):
-    """고친 시한 없이 파일 그대로. 팀 서버가 502 면 직접 앱, 직접도 안 닿으면 도메인 앱, 안 걸리는 링크는 그대로다."""
+    """파일 그대로(답을 기다리는 뒤쪽 둘만 시한을 늘린다). 팀 서버가 502 면 직접 앱, 직접도 안 닿으면 도메인 앱, 안 걸리는 링크는 그대로다."""
     home, stubs = tmp_path / "home", tmp_path / "stubs"
     stubs.mkdir()
     _argv_chrome(str(stubs))
@@ -718,18 +718,19 @@ def test_script_end_to_end(team, tmp_path):
         assert len(team.paths) == n
     argv, err = _open(home, stubs, cmd + [origin + "/a"])
     assert argv == _domain(team.domain + "/a") and "도메인으로 연다" in err
+    # 답이 와야 갈리는 쪽은 부하로 시한(닿나 0.5초, 콘솔 답 0.15초)을 넘길 수 있어 시한만 늘려 같은 파일을 부른다(이슈 #20696)
+    patient = [sys.executable, "-B", "-c",
+               "import importlib.machinery as m, importlib.util as u, sys\n"
+               "l = m.SourceFileLoader('h', sys.argv[1]); h = u.module_from_spec(u.spec_from_loader('h', l)); l.exec_module(h)\n"
+               "h.PROBE_SEC = h.SECOND_GRACE = 20; h.main(sys.argv[1:])\n"]
+    team.mode = "ok"
+    assert _open(home, stubs, [*patient, *cmd, origin + "/a"]) == (_domain(team.domain + "/a"), "")
     # 같은 가짜 서버가 콘솔 노릇을 한다 — 팀 서버가 닿아도 콘솔이 「아니다」라고 답하면 직접 앱이다(이슈 #20162)
-    team.mode, team.relay = "ok", False
+    team.relay = False
     console = f"https://127.0.0.1:{team.port}"
     _shortcut(apps, DIRECT_ID, console, "Default")
-    argv, err = _open(home, stubs, [HANDLER, "--origin", console, "--domain", team.domain, console + "/issues/1"])
+    argv, err = _open(home, stubs, [*patient, HANDLER, "--origin", console, "--domain", team.domain, console + "/issues/1"])
     assert argv == _direct(console + "/issues/1") and "중계가 끊겼다고 답해 직접 주소로 연다" in err
-    # 닿는 쪽은 부하로 0.5초를 넘길 수 있어 시한만 늘려 같은 파일을 부른다
-    team.mode = "ok"
-    patient = ("import importlib.machinery as m, importlib.util as u, sys\n"
-               "l = m.SourceFileLoader('h', sys.argv[1]); h = u.module_from_spec(u.spec_from_loader('h', l)); l.exec_module(h)\n"
-               "h.PROBE_SEC = 20; h.main(sys.argv[1:])\n")
-    assert _open(home, stubs, [sys.executable, "-B", "-c", patient, *cmd, origin + "/a"]) == (_domain(team.domain + "/a"), "")
 
 
 def test_network_modules_are_loaded_only_for_console_links():

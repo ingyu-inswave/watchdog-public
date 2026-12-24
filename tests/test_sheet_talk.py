@@ -1,8 +1,8 @@
 """폰 메뉴 시트 「이어 가는 대화」(이슈 #2348 판 1, 판단 49) — 계약 문자열과 node 위 가짜 DOM 동작.
 
 조각(`/sessions/talk?top=3`)은 서버가 그린다(tests/test_talklist_page.py). 여기서는 시트 쪽만 본다:
-절 자리(`data-talktop`)가 「최근」 바로 뒤에 서는가 · 팀 모드에서는 안 그리는가 · 열 때 캐시를 바로 그리고 다시 받아
-갈아 끼우는가 · 닫힌 뒤 늦게 온 응답은 버리는가 · 실패하면 끝 줄만 남는가.
+절 자리(`data-talktop`)가 어디에 서는가(내 메뉴 시트는 「최근·대화」 탭, 전 화면 시트는 「최근」 바로 뒤) · 팀 모드에서는 안 그리는가 ·
+그릴 때 캐시를 바로 그리고 다시 받아 갈아 끼우는가 · 닫힌 뒤 늦게 온 응답은 버리는가 · 실패하면 끝 줄만 남는가.
 """
 import json
 import re
@@ -23,8 +23,8 @@ def test_talk_slot_follows_recent_in_menu_html():
     m = re.search(r"function menuHtml\(from\)\{.*?\n  \}\n", JS, re.S)   # 길게 누른 하단 탭 칸 주소(이슈 #20485 판단 28)
     assert m, "menuHtml 을 못 찾았다"
     body = m.group(0)
-    # 「최근」 → 내 메뉴(아홉째부터, 이슈 #20485 4-3) → 이어 가는 대화 → 빠른 이동
-    assert body.index("recentHtml()") < body.index("mineGrid(top") < body.index("talkHtml()") < body.index("ssect\">빠른 이동")
+    assert "if (MINE) return mineHtml(from);" in body                                  # 내 메뉴 시트는 제 그리기가 따로 있다(이슈 #20677)
+    assert body.index("recentHtml()") < body.index("talkHtml()") < body.index("ssect\">빠른 이동")
     assert "data-talktop" in JS
 
 
@@ -69,16 +69,22 @@ function CL(init){ var s = {}; (init||[]).forEach(function(c){ s[c] = 1; });
   return { add: function(){ [].slice.call(arguments).forEach(function(c){ s[c] = 1; }); },
            remove: function(){ [].slice.call(arguments).forEach(function(c){ delete s[c]; }); },
            contains: function(c){ return !!s[c]; }, toggle: function(c, on){ if (on) s[c] = 1; else delete s[c]; } }; }
-var talkNode = null, html = '';
+var talkNode = null, html = '', stage = null;
+/* 절 자리 — 글에 `data-talktop` 이 있으면 그 상자 하나를 흉내 낸다(`data-flat` 은 접지 않는 자리, 내 메뉴 시트의 탭) */
+function talkIn(v){ var m = /data-talktop([^>]*)>([\s\S]*?)<\/div>/.exec(v);
+  talkNode = m ? { innerHTML: m[2], hasAttribute: function(a){ return m[1].indexOf(a) >= 0; }, querySelectorAll: function(){ return []; }, querySelector: function(){ return null; } } : null; }
+/* 내 메뉴 시트의 위쪽 칸(`.smstage`) — 탭을 바꾸면 이 안만 갈린다 */
+function Stage(){ var h = ''; var s = { setAttribute: function(){}, scrollTop: 0, querySelectorAll: function(){ return []; },
+    querySelector: function(sel){ return sel === '[data-talktop]' ? talkNode : null; } };
+  Object.defineProperty(s, 'innerHTML', { get: function(){ return h; }, set: function(v){ h = v; talkIn(v); } }); return s; }
 var sheet = { classList: CL(), style: {}, offsetHeight: 400, scrollHeight: 400,
   setAttribute: function(){}, querySelectorAll: function(){ return []; },
   getAttribute: function(a){  /* 서버가 접두를 붙여 내린다(ui.TALK_ALL_HREF) */
     return a === 'data-talk-all' ? ((typeof window !== 'undefined' && window.WD_BASE) || '') + '/issues' : null; },
-  querySelector: function(sel){ return sel === '[data-talktop]' && html.indexOf('data-talktop') >= 0 ? talkNode : null; } };
+  querySelector: function(sel){ return sel === '[data-talktop]' ? talkNode : sel === '.smstage' ? stage : null; } };
 Object.defineProperty(sheet, 'innerHTML', {
   get: function(){ return html; },
-  set: function(v){ html = v; var m = /data-talktop>([\s\S]*?)<\/div>/.exec(v);
-    talkNode = { innerHTML: m ? m[1] : '', querySelectorAll: function(){ return []; }, querySelector: function(){ return null; } }; } });
+  set: function(v){ html = v; stage = v.indexOf('class="smstage"') >= 0 ? Stage() : null; talkIn(v); } });
 var scrim = { classList: CL(), style: {}, addEventListener: function(){} };
 var drawer = { children: [], classList: CL(), querySelector: function(){ return null; } };
 function A(href, on){ return { getAttribute: function(a){ return a === 'href' ? href : null; }, childNodes: [],
@@ -105,6 +111,12 @@ new Function('window', 'document', 'sessionStorage', 'fetch', 'navigator', 'requ
 function openMenuByTap(){
   var ev = { target: { closest: function(s){ return /nmenu/.test(s) ? {} : null; } },
              preventDefault: function(){}, stopPropagation: function(){} };
+  (caps.click || []).forEach(function(f){ f(ev); });
+}
+/* 내 메뉴 시트의 탭 하나를 누른다 */
+function tapTab(name){
+  var b = { getAttribute: function(a){ return a === 'data-smtab' ? name : null; } };
+  var ev = { target: { closest: function(s){ return s === '.sheet [data-smtab]' ? b : null; } }, preventDefault: function(){}, stopPropagation: function(){} };
   (caps.click || []).forEach(function(f){ f(ev); });
 }
 function tapActiveTab(){
@@ -145,28 +157,31 @@ def _node(body, mode, base="", nav=()):
 def test_mine_opens_with_slot_then_fetches_and_swaps():
     got = _node(f"""
       openMenuByTap();
-      var first = html, f0 = fetches.slice();
+      var before = [html.indexOf('data-talktop') >= 0, fetches.length];
+      tapTab('talk');
+      var first = stage.innerHTML, f0 = fetches.slice();
       pending[0].res(ok({json.dumps(FRAG)})); await tick(); await tick();
-      return {{slot: first.indexOf('data-talktop') >= 0, head: first.indexOf('이어 가는 대화') >= 0,
+      return {{before: before, slot: first.indexOf('data-talktop') >= 0, head: first.indexOf('이어 가는 대화') >= 0,
                onlyAll: first.indexOf('tl-all') >= 0 && first.indexOf('tl-g-wait') < 0,
                fetches: f0, swapped: talkNode.innerHTML.indexOf('tl-g-wait') >= 0, cached: store['talk:top'] === {json.dumps(FRAG)}}};
     """, ["mine"], base="/wd")
-    assert got == {"slot": True, "head": True, "onlyAll": True, "fetches": ["/wd/sessions/talk?top=3"],
+    # 열기만 해서는 자리도 받기도 없다 — 「최근·대화」 탭을 눌러야 선다(이슈 #20677)
+    assert got == {"before": [False, 0], "slot": True, "head": True, "onlyAll": True, "fetches": ["/wd/sessions/talk?top=3"],
                    "swapped": True, "cached": True}
 
 
 def test_cached_fragment_paints_first():
     got = _node(f"""
       store['talk:top'] = {json.dumps(FRAG)};
-      openMenuByTap();
-      return {{painted: html.indexOf('tl-g-wait') >= 0, fetched: fetches.length}};
+      openMenuByTap(); tapTab('talk');
+      return {{painted: stage.innerHTML.indexOf('tl-g-wait') >= 0, fetched: fetches.length}};
     """, ["mine"])
     assert got == {"painted": True, "fetched": 1}
 
 
 def test_late_response_is_dropped_when_sheet_closed():
     got = _node(f"""
-      openMenuByTap();
+      openMenuByTap(); tapTab('talk');
       closeByHandle();
       var closed = !sheet.classList.contains('on');
       pending[0].res(ok({json.dumps(FRAG)})); await tick(); await tick();
@@ -178,7 +193,7 @@ def test_late_response_is_dropped_when_sheet_closed():
 def test_failure_leaves_only_the_all_link():
     got = _node("""
       store['talk:top'] = '<a class="tl-row tl-g-wait">옛 줄</a><a class="tl-row tl-all">x</a>';
-      openMenuByTap();
+      openMenuByTap(); tapTab('talk');
       pending[0].rej(new Error('net')); await tick(); await tick();
       var n = talkNode.innerHTML;
       return {only: n.indexOf('옛 줄') < 0 && n.indexOf('tl-all') >= 0 && n.indexOf('이슈에서 모두 보기') >= 0,
@@ -189,7 +204,7 @@ def test_failure_leaves_only_the_all_link():
 
 def test_non_ok_response_counts_as_failure():
     got = _node("""
-      openMenuByTap();
+      openMenuByTap(); tapTab('talk');
       pending[0].res({ ok: false, status: 500, text: function(){ return Promise.resolve('x'); } });
       await tick(); await tick();
       return {all: talkNode.innerHTML.indexOf('tl-all') >= 0, cached: 'talk:top' in store};
@@ -206,7 +221,23 @@ def test_team_mode_draws_nothing_and_fetches_nothing():
     assert got == {"opened": True, "slot": False, "head": False, "fetched": 0}
 
 
-# ── 한 줄만 보이고 나머지는 「n개 더」로 접는다(이슈 #20485 4-3) ──
+# ── 한 줄만 보이고 나머지는 「n개 더」로 접는다(이슈 #20485 4-3) — 전 화면 시트의 것이다. 내 메뉴 시트는 제 탭이 있어 다 편다(이슈 #20677) ──
+
+ALL = "tapActiveTab(); clickData(/data-all/);"          # 그룹 시트 → 「전 화면」
+ALLNAV = [["/g", True]]
+
+
+def test_mine_tab_shows_every_talk_row_unfolded():
+    """탭은 대화만의 자리라 접지 않는다 — 캐시로 그린 때와 새 답으로 갈아 끼운 때가 같다."""
+    got = _node(f"""
+      store['talk:top'] = {json.dumps(FRAG4)};
+      openMenuByTap(); tapTab('talk');
+      var a = talkNode.innerHTML;
+      pending[0].res(ok(a)); await tick(); await tick();
+      return {{rows: a.split('<a ').length - 1, cached: /hidden|data-talk-more/.test(a), fresh: /hidden|data-talk-more/.test(talkNode.innerHTML)}};
+    """, ["mine"])
+    assert got == {"rows": 5, "cached": False, "fresh": False}
+
 
 FRAG4 = ('<a class="tl-row tl-g-wait" href="/issues/1/talk">#1 첫째</a>'
          '<a class="tl-row tl-g-work" href="/issues/2/talk">#2 둘째</a>'
@@ -218,14 +249,14 @@ FRAG4 = ('<a class="tl-row tl-g-wait" href="/issues/1/talk">#1 첫째</a>'
 def test_only_the_first_talk_row_shows_and_the_rest_fold_with_the_all_link():
     got = _node(f"""
       store['talk:top'] = {json.dumps(FRAG4)};
-      openMenuByTap();
+      {ALL}
       var n = talkNode.innerHTML;
       var rows = n.split('<a ').slice(1);
       return {{n: rows.length, shown: rows.filter(function(r){{ return !/^hidden /.test(r); }}).map(function(r){{ return /#\\d|모두 보기/.exec(r)[0]; }}),
               more: /data-talk-more[^>]*aria-expanded="false"[\\s\\S]*?3개 더/.test(n), firstThenButton: n.indexOf('#1 첫째') < n.indexOf('data-talk-more'),
               allFolded: /tl-all[^>]*hidden|hidden[^>]*tl-all/.test(n),
               classes: rows.map(function(r){{ return (/^[^>]*class="([^"]*)"/.exec(r) || [,''])[1]; }})}};
-    """, ["mine"])
+    """, [], nav=ALLNAV)
     assert got["shown"] == ["#1"] and got["n"] == 5 and got["more"] is True and got["firstThenButton"] is True and got["allFolded"] is True
     # 접은 줄은 원래 클래스(`tl-g-*`·`tl-all`)를 그대로 지닌다 — `tl-rest` 를 클래스 목록 안에 더한다(실측: 목록을 닫아 뒤 클래스가 속성으로 새던 결함)
     assert got["classes"] == ["tl-row tl-g-wait", "tl-row tl-rest tl-g-work", "tl-row tl-rest tl-g-ended", "tl-row tl-rest tl-g-ended", "tl-row tl-rest tl-all"]
@@ -234,17 +265,17 @@ def test_only_the_first_talk_row_shows_and_the_rest_fold_with_the_all_link():
 def test_a_single_talk_row_has_nothing_to_fold():
     got = _node(f"""
       store['talk:top'] = {json.dumps(FRAG)};
-      openMenuByTap();
+      {ALL}
       var n = talkNode.innerHTML;
       return {{fold: n.indexOf('data-talk-more') >= 0, hidden: n.indexOf(' hidden') >= 0, all: n.indexOf('tl-all') >= 0}};
-    """, ["mine"])
+    """, [], nav=ALLNAV)
     assert got == {"fold": False, "hidden": False, "all": True}
 
 
 def test_the_more_button_opens_and_closes_the_folded_rows():
     got = _node(f"""
       store['talk:top'] = {json.dumps(FRAG4)};
-      openMenuByTap();
+      {ALL}
       var rest = [{{hidden: true}}, {{hidden: true}}, {{hidden: true}}, {{hidden: true}}], attrs = {{'aria-expanded': 'false', 'data-more': '3개 더'}}, label = {{textContent: '3개 더'}};
       var btn = {{ getAttribute: function(a){{ return attrs[a]; }}, setAttribute: function(a, v){{ attrs[a] = v; }},
                   querySelector: function(){{ return label; }},
@@ -254,7 +285,7 @@ def test_the_more_button_opens_and_closes_the_folded_rows():
       var open = {{hidden: rest.map(function(r){{ return r.hidden; }}), exp: attrs['aria-expanded'], label: label.textContent}};
       (caps.click || []).forEach(function(f){{ f(ev); }});
       return {{open: open, shut: rest.map(function(r){{ return r.hidden; }}), exp2: attrs['aria-expanded'], label2: label.textContent}};
-    """, ["mine"])
+    """, [], nav=ALLNAV)
     assert got["open"] == {"hidden": [False] * 4, "exp": "true", "label": "접기"}
     assert got["shut"] == [True] * 4 and got["exp2"] == "false" and got["label2"] == "3개 더"
 
@@ -262,12 +293,12 @@ def test_the_more_button_opens_and_closes_the_folded_rows():
 def test_a_new_answer_does_not_fold_rows_a_person_opened():
     got = _node(f"""
       store['talk:top'] = {json.dumps(FRAG4)};
-      openMenuByTap();
+      {ALL}
       var before = talkNode.innerHTML.indexOf(' hidden') >= 0;
       talkNode.querySelector = function(){{ return {{}}; }};                 // 펼침 단추(aria-expanded=true)가 있다
       pending[0].res(ok({json.dumps(FRAG4)})); await tick(); await tick();
       return {{before: before, after: talkNode.innerHTML.indexOf(' hidden') >= 0, label: talkNode.innerHTML.indexOf('접기') >= 0}};
-    """, ["mine"])
+    """, [], nav=ALLNAV)
     assert got == {"before": True, "after": False, "label": True}
 
 

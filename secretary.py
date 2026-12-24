@@ -56,6 +56,8 @@ LOG_HEAD = "[조수 시작]"
 RESULT_HEAD = f"[임시 {NAME} 결과]"
 REPO = "watchdog"                   # 기본 조수(저장소를 밝히지 않은 시작·찾기)의 저장소 키 — 없거나 거기서 못 띄우면 「저장소 없음」이다
 LAUNCH_OPTS = {"model": "opus", "effort": "high", "ctx_max": 90, "notify": 1, "skip_perms": 1, "perm_mode": "", "mode": MODE}
+CUT_PCT = 25                        # 조수의 끊을 선(%) — 지침(`prompts/secretary.md` 「교체」)의 250K 와 같은 값이다. 발사 옵션의 `ctx_max` 나 설정
+                                    # 기본값을 따르면 맥락 안내가 그만큼 늦어 세대를 바꾸는 때가 바뀐다(이슈 #20692)
 START_TITLE = f"{NAME} 시작"
 START_LEAD = f"{NAME}는 늘 떠 있는 세션 하나다. 조회와 진단은 바로 하고, 고칠 일은 이슈로 띄운다."    # 시안 10절 「화면 글」
 INTRO = "관제소의 조수가 사는 이슈다. 닫지 않는다 — 세션만 세대를 바꿔 이어 간다. 시킬 일은 이 이슈의 대화로 보낸다."

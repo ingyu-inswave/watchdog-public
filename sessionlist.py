@@ -20,9 +20,11 @@ import driver
 import machinewait
 import pan_ledger
 import sessguard
+import tailfacts
 import tracker
 import transcript
 import ui
+import workledger
 
 KST = dt.timezone(dt.timedelta(hours=9))
 QUIET_MIN = 15                    # working 빈틈 6,735개의 p99 19.1분(spec 4.3)
@@ -295,10 +297,11 @@ def _mins(now, then):
 
 
 def _limit_info(sid):
-    """마지막 assistant 줄이 계정 한도 글이거나 로그인 끊김이면 `(재설정 글, 까닭, 줄 시각, 창)`, 아니면 `("", "", "", "")`. 꼬리를 한 번만
-    읽는다. 산 세션은 `block == "limit"` 일 때, 끝난 세션(`live is False`)은 늘 부른다(이슈 #20290) — 끝난 세션은 `block` 이 비어 있다."""
+    """마지막 assistant 줄이 계정 한도 글이거나 로그인 끊김이면 `(재설정 글, 까닭, 줄 시각, 창)`, 아니면 `("", "", "", "")`. 산 세션은
+    `block == "limit"` 일 때, 끝난 세션(`live is False`)은 늘 부른다(이슈 #20290) — 끝난 세션은 `block` 이 비어 있다. 후보 1,400여 개마다
+    묻지만 안 바뀐 기록은 열지 않는다(`tailfacts`, 이슈 #20664)."""
     path = transcript.path_for(sid) if sid else None
-    hit = transcript.limit_case(transcript.tail_rows(path)) if path else None
+    hit = tailfacts.limit_case(path) if path else None
     return (hit.get("resets", ""), hit["why"], hit["at"], hit.get("window") or "") if hit else ("", "", "", "")
 
 
@@ -310,13 +313,11 @@ def _block_of(sid, *, status, tempo, now, waiting_for="", status_at=0):
         os.stat(path)
     except OSError:
         return None, None
-    rows = transcript.tail_rows(path)
-    kind = transcript.block(rows, live=True, status=status,
-                            state="blocked" if tempo == "blocked" else "", asked=True, waiting_for=waiting_for,
-                            login=transcript.login_now() if str(waiting_for or "").startswith("dialog") else None)
+    kind, last = tailfacts.block(path, live=True, status=status,
+                                 state="blocked" if tempo == "blocked" else "", asked=True, waiting_for=waiting_for,
+                                 login=transcript.login_now() if str(waiting_for or "").startswith("dialog") else None)
     if kind == "perm" and status_at:          # subagent 의 요청이면 부모 기록의 마지막 행은 그 전 일이다
         return kind, _mins(now, dt.datetime.fromtimestamp(status_at / 1000, KST).replace(tzinfo=None))
-    last = next((r.get("timestamp") for r in reversed(rows) if r.get("timestamp")), "")
     return kind, _mins(now, utc_to_kst(last))
 
 
@@ -609,16 +610,12 @@ def _iso(d):
 
 def _transcript_last(sid):
     path = transcript.path_for(sid) if sid else None
-    if not path:
-        return ""
-    rows = transcript.tail_rows(path)
-    return next((str(r["timestamp"]) for r in reversed(rows) if r.get("timestamp")), "")
+    return tailfacts.last_at(path) if path else ""
 
 
 def ended_at(rnd, mrow):
     """끝난 시각(spec 4.2): mangru `last_activity_at` → 대화 기록 마지막 → 회차 끝 → 회차 시작.
-    대화 기록은 mangru 시각이 없을 때만 연다 — 목록 후보 400여 개마다 glob·꼬리 512KB 를 읽으면
-    목록 한 번에 2초다(spec 6.4 실측, #1024)."""
+    대화 기록은 mangru 시각이 없을 때만 묻는다(spec 6.4, #1024). 안 바뀐 기록은 열지 않는다(`tailfacts`, 이슈 #20664)."""
     for get in (lambda: (mrow or {}).get("last_activity_at"), lambda: _transcript_last(rnd.sid)):
         z = get()
         d = utc_to_kst(z) if z else None
@@ -1076,6 +1073,7 @@ def _name_of(rnd, live_bgs):
     return ((live_bgs.get(rnd.bg) or {}).get("name") or "") if rnd.iid is None else ""
 
 
+@workledger.shared_heads()      # 회차마다 저장소의 지금 커밋과 인계 ref 표를 다시 묻지 않는다(이슈 #20668)
 def list_rows_with_hidden(conn, *, now=None, more=False):
     """세션 목록 행(spec 4.2). → (행, 맨 위 알림 `(제목, 사유, 까닭)`, 「더 보기」가 늘리는 행 수).
 
@@ -1345,9 +1343,11 @@ def _list_fetch(more, now=None):
     def fetch():
         conn = tracker.connect()
         try:
-            return list(list_rows_with_hidden(conn, now=now, more=more))
+            got = list(list_rows_with_hidden(conn, now=now, more=more))
         finally:
             conn.close()
+        tailfacts.save()        # 새로 읽은 기록의 답을 남긴다 — 다시 뜬 콘솔의 첫 조립이 쓴다(이슈 #20664)
+        return got
     return fetch
 
 

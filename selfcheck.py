@@ -9,6 +9,9 @@ tick(`watch.gather` 의 다섯째·여섯째)에 있어서 home 을 끈 설치�
 - 보관 측정(이슈 #2325): 보관 정책 대장의 측정 기록(`config.RETENTION_LOG_PATH`)이 이틀 넘게 안 남았으면 실패다.
   기록이 한 줄도 없는데 측정 배치 잡이 꺼졌거나 아직 한 번도 안 돌았으면 점검이 서지 않는다(대장은 측정 기록
   자리를 늘 가지므로 비는 일이 없다).
+- 느려짐(이슈 #20671): 하루 한 번 저녁에 그날 새로 연 화면의 첫 바이트를 설정 `speed.alert_s` 와 견준다(`speed_round` — 점검 줄에는 없다).
+- 콘솔 파이썬(이슈 #20670): site `[console] serve_python` 을 적은 설치에서만 선다. 되돌아갔거나 GIL 이 다시 켜졌으면 실패다.
+- 사본 PC(이슈 #20676): 설정 `copy.pc` 를 고른 설치에서만 선다. 늦었으면(`copystate` 의 문턱) 실패다.
 
 상태(전이 판정)와 결과는 home 의 `state.json`·`snapshot.json` 과 따로 둔다(`config.SELFCHECK_STATE_PATH`,
 `config.SELFCHECK_SNAPSHOT_PATH`). home 감시 tick 이 자기 상태 파일을 통째로 load→save 하므로 한 파일을 둘이
@@ -17,18 +20,23 @@ tick(`watch.gather` 의 다섯째·여섯째)에 있어서 home 을 끈 설치�
 모양(제목·우선순위·태그, 단추 없음)으로 간다."""
 import json
 import os
+import statistics
 import subprocess
 import sys
 import time
 
 import config
+import copystate
 import dbguard
+import navlog
 import notify
 import scope
+import servepy
 import state
 import state_backup
 import tlsserve
 import tracker
+import wdhome
 
 # 상태 저장소 백업(이슈 #531)의 신호. 백업이 조용히 죽는 걸 막는 유일한 장치라, 유닛 이름은 여기 한 벌만
 # 둔다(`systemd/backup-state.{service,timer}.in` 템플릿의 유닛 이름과 같아야 한다 — 어긋나면 `systemctl show` 가 rc=0 에
@@ -48,6 +56,11 @@ RETENTION_MAX_AGE_SEC = 48 * 3600
 # 기록이 한 줄도 없을 때, 측정 잡이 마지막으로 자식을 띄운 뒤 이만큼 지나도 기록이 없으면 실패다. 측정 예산이 30분이라
 # 6시간이면 넉넉하다. 잡이 한 번도 안 돌았으면(갓 배포한 설치) 울지 않는다 — 첫 03:50 을 기다리는 중이다.
 RETENTION_FIRST_GRACE_SEC = 6 * 3600
+
+# 느려짐 점검(이슈 #20671) — 견주는 값은 설정이고 아래 둘은 안전 막이라 상수다. 이동이 적은 날의 가운데 값은 한두 번에 흔들린다.
+OPS_LOG = os.environ.get("OPS_SVC_LOG", wdhome.path("ops.log"))   # `console.OPS_LOG` 와 같은 값
+SPEED_MIN_MOVES = 100
+SPEED_HOUR = 18          # 이 시각 뒤 첫 tick 이 그날을 한 번 본다 — 낮의 이동이 거의 다 쌓였고 아직 사람이 있는 때다
 
 # 알림 모양 — home `recovery.note` 와 같은 표(우선순위·태그만 쓰고 단추는 없다).
 _PRIO = {"urgent": 5, "high": 4, "info": 3}
@@ -236,8 +249,76 @@ def check_tracker_db(problems):
     return _result("tracker_db", not problems, "urgent", " / ".join(problems) or "관제소 DB 읽기와 잠금 정상")
 
 
+def check_serve_python(want, hold, st, now):
+    """콘솔이 site `[console] serve_python` 의 파이썬으로 도는가(이슈 #20670) — 결과 또는 None(키를 비웠거나 아직 다시 안 떴다).
+
+    실패는 셋이다. 되돌아갔다(표식이 있다), GIL 없는 파이썬인데 GIL 이 다시 켜졌다, 뜨다가 멈췄다. 화면은 셋 다 나오므로
+    high 다. 되돌아간 표식이 아직 안 굳었으면(지금 파이썬이 같은 코드로 떠 봐야 안다, `servepy` 머리말) 기다린다."""
+    if not want:
+        return None
+    say = {"fail": "콘솔이 정한 파이썬으로 못 돌고 있다", "ok": "콘솔이 정한 파이썬으로 다시 돈다"}
+
+    def out(ok, detail):
+        return dict(_result("serve_python", ok, "high", detail), say=say)
+    if hold is not None:
+        if hold.get("confirmed") is False and now - (hold.get("at") or 0) <= 2 * servepy.BOOT_LIMIT_S:
+            return None
+        return out(False, f"콘솔이 지금 파이썬으로 되돌아가 있다: {hold.get('why') or '사람이 표식을 두었다'} — "
+                          f"까닭을 보고 {wdhome.shown('serve-python.hold')} 를 지운 뒤 콘솔을 다시 띄운다")
+    if st.get("phase") == "trying" and now - (st.get("at") or 0) > 2 * servepy.BOOT_LIMIT_S:
+        return out(False, "콘솔이 정한 파이썬으로 뜨다가 멈췄다 — 콘솔 로그의 [serve-python] 줄을 본다")
+    if st.get("phase") != "up" or st.get("python") != want:
+        return None
+    if st.get("gil"):
+        return out(False, f"파이썬 {st.get('version')} 의 GIL 이 다시 켜졌다 — 이 파이썬을 모르는 C 모듈이 실렸다")
+    return out(True, f"콘솔이 파이썬 {st.get('version')}{'(GIL 없음)' if st.get('gil') is False else ''} 로 돈다")
+
+
+def _serve_python(now):
+    try:
+        return check_serve_python(config.SERVE_PYTHON, servepy.read_hold(), servepy.read_state(), now)
+    except Exception as e:  # noqa: BLE001 — 못 읽은 것은 정상이 아니다
+        return _result("serve_python", False, "high", f"콘솔 파이썬 점검을 못 했다: {e}")
+
+
+def check_console_copy(st, now):
+    """사본 PC(이슈 #20676) — `st` 는 `copystate.status`. 늦었을 때만 실패이고, 진 걸음이 있으면 까닭을 함께 적는다.
+    알림은 PC 화면으로 잇는다(`path`)."""
+    at = f"마지막 사본 {_age_text(now - st['ok_at'])} 전" if st["ok_at"] is not None else "다 보낸 사본이 아직 없다"
+    if st["late"]:
+        # 폰 알림은 본문 앞쪽만 보인다 — 긴 까닭보다 진 걸음의 이름을 먼저 적는다
+        lost = ", ".join(x["name"] for x in st["steps"] if not x["ok"])
+        why = (f" · 진 걸음: {lost}" if lost else "") + (f" · {st['error']}" if st["error"] else "")
+        res = _result("console_copy", False, "high", f"{st['pc']} · {at}{why}")
+    else:
+        word = "첫 사본을 기다리는 중이다" if st["ok_at"] is None else at
+        res = _result("console_copy", True, "high", f"{st['pc']} 사본 정상 — {word}")
+    res["path"] = "/infra/pc"
+    res["say"] = {"fail": f"{st['pc']} 의 사본이 늦다", "ok": f"{st['pc']} 의 사본이 다시 놓인다"}
+    return res
+
+
+def _console_copy(now):
+    """설정 `copy.pc` 가 비었으면 None."""
+    if not os.path.isfile(tracker.DB_PATH):
+        return None
+    try:
+        import defaults
+        conn = tracker.connect()
+        try:
+            pc = defaults.get(conn, "copy.pc")
+        finally:
+            conn.close()
+        if not pc:
+            return None
+        copystate.chosen(pc, now)
+        return check_console_copy(copystate.status(pc, now), now)
+    except Exception as e:  # noqa: BLE001 — 못 읽은 것은 정상이 아니다
+        return _result("console_copy", False, "high", f"사본 점검을 못 했다: {e}")
+
+
 def gather(now):
-    """켜진 점검의 결과 목록 — 트래커 DB(파일이 있을 때) 다음 백업 다음 TLS(화면 줄 순서가 옮기기 전과 같다), 그 뒤 보관 측정."""
+    """켜진 점검의 결과 목록 — 트래커 DB(파일이 있을 때) 다음 백업 다음 TLS(화면 줄 순서가 옮기기 전과 같다), 그 뒤 보관 측정과 콘솔 파이썬."""
     out = []
     if os.path.isfile(tracker.DB_PATH):
         out.append(check_tracker_db(dbguard.check(tracker.DB_PATH)))
@@ -251,6 +332,12 @@ def gather(now):
     rm = _retention_measure(now)
     if rm:
         out.append(rm)
+    sp = _serve_python(now)
+    if sp:
+        out.append(sp)
+    cc = _console_copy(now)
+    if cc:
+        out.append(cc)
     return out
 
 
@@ -473,6 +560,64 @@ def handoff_round(st, now, ids):
     return res
 
 
+# ── 느려짐(이슈 #20671) ───────────────────────────────────────────────────
+
+SPEED_CHECK = "nav_speed"
+SPEED_DAY = "_speed_day"                    # 마지막으로 본 날 — 점검 칸이 아니라 `_streak` 과 같은 곁 칸이다
+SPEED_PATH = "/settings?at=speed.alert_s"   # `retract._watch_fail` 이 이 주소로 실패와 복구를 짝짓는다
+
+
+def speed_result(ms, limit_s):
+    """그날 새로 연 이동의 첫 바이트(ms) 목록 → 점검 결과, `SPEED_MIN_MOVES` 에 못 미치면 None(관찰 없음)."""
+    if len(ms) < SPEED_MIN_MOVES:
+        return None
+    med = statistics.median(ms) / 1000
+    slow = round(sum(v > 1000 for v in ms) / len(ms) * 100)
+    res = _result(SPEED_CHECK, med <= limit_s, "high",
+                  f"오늘 새로 연 화면 {len(ms)}번의 응답 시간 가운데 값이 {med:.2f}초다(기준 {limit_s:g}초). 1초를 넘긴 것은 {slow}%다")
+    res["say"] = {"fail": "관제소 화면이 느려졌다", "ok": "관제소 화면이 다시 빨라졌다"}
+    return res
+
+
+def _speed_limit():
+    """설정 `speed.alert_s`(초) — 0 이면 끔."""
+    import defaults
+    conn = tracker.connect()
+    try:
+        return float(defaults.get(conn, "speed.alert_s"))
+    finally:
+        conn.close()
+
+
+def _speed_moves(day):
+    """그날 새로 연 이동의 첫 바이트(ms) 목록. 로그가 아직 없는 설치는 빈 목록이다."""
+    if not os.path.isfile(OPS_LOG):
+        return []
+    return [r["ttfb"] for r in navlog.load(OPS_LOG, since=day, until=day) if navlog.served(r)]
+
+
+def speed_round(st, now, limit_s, moves):
+    """하루 한 번 `SPEED_HOUR` 뒤 첫 회차에 그날의 이동(`moves(날)`)을 견주어 전이 때만 알린다. 그날 이미 봤거나 아직 이르면 로그를
+    읽지 않는다. 이동이 모자란 날은 상태를 안 바꾼다. 끄면 칸을 지운다 — 다시 켰을 때 옛 상태로 복구 알림을 내지 않는다.
+    점검 줄(`checks`)에는 싣지 않는다 — 하루 한 번 재는 값이라 지금 상태로 읽히면 안 된다."""
+    if not limit_s:
+        state.forget(st, [SPEED_CHECK])
+        st.pop(SPEED_DAY, None)
+        return None
+    at = time.localtime(now)
+    day = time.strftime("%Y-%m-%d", at)
+    if at.tm_hour < SPEED_HOUR or st.get(SPEED_DAY) == day:
+        return None
+    res = speed_result(moves(day), limit_s)
+    st[SPEED_DAY] = day
+    if res is None:
+        return None
+    ev = state.transition(st, res["name"], res["ok"], now)
+    if ev:
+        _publish(ev, res, url=config.OPS_SVC_BASE + SPEED_PATH)
+    return res
+
+
 def run(now=None):
     """점검 한 회차 — 전이 때만 알리고, 결과를 `config.SELFCHECK_SNAPSHOT_PATH` 에 `{ts, checks}` 로 남긴다."""
     now = int(time.time()) if now is None else now
@@ -481,7 +626,7 @@ def run(now=None):
     for res in results:
         ev = state.transition(st, res["name"], res["ok"], now)
         if ev:
-            _publish(ev, res)
+            _publish(ev, res, url=config.OPS_SVC_BASE + res["path"] if res.get("path") else None)
     try:
         import pcs
         pc_round(st, now, pcs.read_state())    # PC 결과는 점검 줄(`checks`)에 안 싣는다 — 알림과 전이만
@@ -495,6 +640,10 @@ def run(now=None):
         handoff_round(st, now, _handoff_ids(time.strftime("%Y-%m-%d", time.localtime(now))))   # 끝난 이슈 막힘 그물(이슈 #20416) — 전이·알림만
     except Exception as e:  # noqa: BLE001 — 인계 재기가 깨져도 핵심 점검의 상태 저장은 간다
         print(f"[watch] 인계 점검 실패: {e}", file=sys.stderr)
+    try:
+        speed_round(st, now, _speed_limit(), _speed_moves)      # 화면이 느려졌나(이슈 #20671) — 전이·알림만
+    except Exception as e:  # noqa: BLE001 — 이동 기록을 못 읽어도 핵심 점검의 상태 저장은 간다
+        print(f"[watch] 느려짐 점검 실패: {e}", file=sys.stderr)
     state.save(config.SELFCHECK_STATE_PATH, st)
     path = config.SELFCHECK_SNAPSHOT_PATH
     os.makedirs(os.path.dirname(path), exist_ok=True)

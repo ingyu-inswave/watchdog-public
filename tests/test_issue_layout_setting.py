@@ -90,7 +90,7 @@ def test_button_stands_only_in_the_work_tab_turn_view(one_row):
     for t in ("mine", "done"):
         assert not _TAG.findall(fv.render_page("TOK", now=NOW, t=t))
     for view in ("made", "list", "chains"):
-        assert "wf-lay" not in fv.toolbar(view).split("<script", 1)[0]
+        assert not _TAG.findall(fv.toolbar(view))
 
 
 def test_button_is_a_plain_form_with_a_check_on_the_current_layout():

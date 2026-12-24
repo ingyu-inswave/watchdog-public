@@ -18,6 +18,7 @@
    - Esc(조합 중 제외): 글이 있으면 지우고, 빈 칸이면 칸에서 나간다(`blur` — 화면 위치는 그대로). 둘 다 기본 동작을 막아
      문서 단위 키 바탕(kbdbase.js)이 비킨다 — 칸 자리의 듣개라 그쪽보다 먼저 돈다.
    - 0건 줄의 「통합 검색에서 「q」 찾기」(`a[data-sw-q]`)는 그 자리에서 검색 창(`window._sw`)을 연다. 창이 없으면 링크대로 간다.
+   - 칠할 낱말은 칸 글의 낱말이고, 엔진의 `words(q)` 가 있으면 그것을 더 칠한다(이슈 목록의 느슨한 맞춤, #20645).
    - 엔진 둘을 밖에 낸다. `basic(inp)` 는 실린 행만 거르는 기본 엔진, `paged(inp, load)` 는 나눠 싣는 목록(알림·세션, 이슈 #20007
      판 4)의 엔진이다 — 화면 행을 곧바로 거르고, 서버가 거른 조각의 표지(`<i hidden data-wd-total data-q>`)가 지금 글이면 그
      수를, 아니면 「n건+」를 낸다. 화면 엔진은 돌려받은 것에 제 일을 덧씌워 `mount` 에 넘긴다(web/listfind.js).
@@ -244,7 +245,7 @@
         if (!x.hasAttribute('data-wd-fh0')) x.setAttribute('data-wd-fh0', x.hidden ? '1' : '0');
         x.hidden = q ? true : x.getAttribute('data-wd-fh0') === '1';
       });
-      paint.words = q ? words(q) : [];
+      paint.words = q ? words(q).concat(eng.words ? eng.words(q) : []) : [];
       paint.els = q ? list(eng.names || null, q) : [];
       repaint();
     }

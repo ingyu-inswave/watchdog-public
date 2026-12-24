@@ -230,7 +230,7 @@ def _close_asks(rids):
 
 # ------------------------------------------------- 구동기
 
-MODELS = driver.Models(("fake-small", "fake-big"), ("low", "high"), "fake-small")
+MODELS = driver.Models(("fake-small", "fake-big"), ("low", "high"), "fake-small", by_model={"fake-small": ("low",)})
 
 
 def _ms():

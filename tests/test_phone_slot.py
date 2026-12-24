@@ -209,7 +209,7 @@ def test_shell_adopt_takes_retap(monkeypatch):
 def test_nav_find_setting_spec():
     """`nav.find` 는 `nav.retap` 앞에 선다 — `nav.retap` 과 끝 단추 줄의 이웃은 그대로다."""
     s = defaults._BY_KEY["nav.find"]
-    assert (s.group, s.scope, s.default, s.label) == ("ui", "person", "screen", "하단 검색 칸을 누르면")
+    assert (s.group, s.scope, s.default, s.label) == ("ui", "person", "all", "하단 검색 칸을 누르면")
     assert tuple(s.options) == (("screen", "화면 필터 먼저"), ("all", "바로 통합 검색"))
     ui_keys = defaults.keys("ui")
     assert ui_keys.index("nav.find") + 1 == ui_keys.index("nav.retap")
@@ -218,10 +218,10 @@ def test_nav_find_setting_spec():
 
 def test_warm_loads_find_from_the_db(db):
     ui.set_nav_find("bogus")
-    assert ui.nav_find() == "screen"         # 모르는 값은 공장값
-    tracker.setting_set(db, "nav.find", "all")
+    assert ui.nav_find() == "all"            # 모르는 값은 공장값(이슈 #20646)
+    tracker.setting_set(db, "nav.find", "screen")
     phoneslot.warm()
-    assert ui.nav_find() == "all"
+    assert ui.nav_find() == "screen"         # 직접 고른 「화면 필터 먼저」는 그대로다
 
 
 def test_find_is_in_nav_fingerprint_and_menu_ver():

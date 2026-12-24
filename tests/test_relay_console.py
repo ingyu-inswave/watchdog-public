@@ -745,31 +745,15 @@ def test_page_token_is_empty_under_ticket(monkeypatch):
     assert auth.page_token() == "s3cr3t-write-token"
 
 
-def test_ticket_preview_pending_snapshot_is_isolated_refresh(preview_snap, relay_srv, monkeypatch):
-    """표로 연 미리보기가 「스냅샷 준비 중」이면 격리 머리를 단 짧은 새로고침 문서다 — 콘솔 크롬(`ui.page`)이면 접기가
-    빈 404 로 만들어 iframe 이 다시 오지 않는다(이슈 #20059 판 1 Minor, 판 3 Task 5). 사내 요청은 지금처럼 콘솔 화면이다."""
-    import time
-
+def test_ticket_preview_of_an_unopened_commit_is_served_at_once(preview_snap, relay_srv, monkeypatch):
+    """아직 안 푼 판의 미리보기도 표로 온 요청에 바로 선다(이슈 #20668) — git 에서 읽고, 격리 머리는 그대로다."""
     import codecache
-    import ui
-    monkeypatch.setattr(ui, "_page_token", lambda: "s3cr3t-write-token")
-    monkeypatch.setattr(codeview, "get_snap", lambda *_a: codecache.Pending(since=time.time()))
+    monkeypatch.setattr(codecache, "load", lambda *_a: None)
+    monkeypatch.setattr(codecache, "build_soon", lambda *_a: None)
     path = f"/code/edge/{preview_snap.sha}/preview/{DOC}/index.html"
     status, h, body = _relay(relay_srv, "GET", path, {relayproto.H_TICKET: TICKET}, origin=ORIGIN)
-    assert status == 200, body[:200]
-    assert isolate.sandboxed(list(h.items()))
-    assert h["referrer-policy"] == "no-referrer" and h["access-control-allow-origin"] == "*"
-    assert b'<meta http-equiv="refresh" content="3">' in body
-    assert b"s3cr3t" not in body and b"data-token" not in body
-    # 사내 요청은 콘솔 화면(새로고침 크롬) 그대로다
-    with LiveConsole() as lc:
-        s_in, h_in, b_in = _inside(lc, path)
-    assert s_in == 200 and "content-security-policy" not in h_in and "준비 중".encode() in b_in
-    # 시한을 넘긴 잠금이면 같은 격리 문서지만 새로고침하지 않는다
-    monkeypatch.setattr(codeview, "get_snap", lambda *_a: codecache.Pending(since=0))
-    status, h, body = _relay(relay_srv, "GET", path, {relayproto.H_TICKET: TICKET}, origin=ORIGIN)
     assert status == 200 and isolate.sandboxed(list(h.items()))
-    assert b"refresh" not in body and "오래 걸린다".encode() in body
+    assert "준비 중".encode() not in body and b"data-token" not in body
 
 
 # ── 손님(이슈 #20059 판 4) — 주인이 공유한 `/show/<열쇠>/` 하나만 ──────────────────────────────────────────────

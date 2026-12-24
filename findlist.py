@@ -185,6 +185,7 @@ def _settings(conn):
     import settings_page
     titles, joined, drivers, out = dict(defaults.GROUPS), _joined(conn), driver.visible(conn), []
     off = frozenset() if driver.uses_claude(conn) else defaults.CLAUDE_KEYS
+    options = defaults.session_options(conn)
     for s in defaults.SPECS:
         if s.key in off:
             continue
@@ -192,7 +193,7 @@ def _settings(conn):
             continue
         card = titles[s.group]
         out.append(Entry(s.key, s.label, f"설정 · {card}",
-                         (norm(s.label), norm(s.key), norm(card), norm(" ".join(lb for _v, lb in s.options)), norm(s.help))))
+                         (norm(s.label), norm(s.key), norm(card), norm(" ".join(lb for _v, lb in options.get(s.key, s.options))), norm(s.help))))
     for cid, title, lead in settings_page.CARDS:
         if cid == "sec-stage" or (cid == "sec-skipped" and not _skipped()) or (cid == "sec-factory" and not factory_basket.publisher()):
             continue
@@ -205,7 +206,7 @@ def _settings_version(conn):
     import driver
     import factory_basket
     return (defaults.SPECS, defaults.GROUPS, _joined(conn), _skipped(), factory_basket.publisher(), driver.visible(conn),
-            driver.uses_claude(conn))
+            driver.uses_claude(conn), driver.catalog("session", conn))
 
 
 def _keys(conn):

@@ -244,15 +244,16 @@ def test_css_expand_cell_and_kid_rows():
 
 
 def test_kid_panel_is_the_issue_itself(no_sessions):
-    """자식 행이 연 판(`own`)은 사슬에 접힌 열린 구성원이어도 그 이슈 자신이다 — 받아들임 측정 1280 j(이슈 #20284). own 없이는 지금처럼
-    접힌 사슬 대표를 낸다(검색·주소로 연 판은 목록 행과 맞물린다)."""
+    """자식 행이 연 판(`own`)은 목록에 행이 없는 이슈(보관 중)여도 그 이슈 자신이다 — 받아들임 측정 1280 j(이슈 #20284). own 없이는
+    그것을 진 행을 낸다(검색·주소로 연 판은 목록 행과 맞물린다)."""
     conn = tracker.connect()
     try:
         p = new_issue(conn, "부모")
         a = new_issue(conn, "자식 가", parent_id=p)
-        b = new_issue(conn, "자식 나", parent_id=p)
-        rep = flow.one(conn, a, now=NOW, exc=True)["iid"]
-        folded = next(i for i in (p, a, b) if i != rep and flow.one(conn, i, now=NOW, exc=True)["iid"] == rep)
+        conn.execute("UPDATE issue SET archived_until='2999-01-01' WHERE id=?", (a,))
+        conn.commit()
+        rep, folded = p, a
+        assert flow.one(conn, folded, now=NOW, exc=True)["iid"] == rep
         assert flow.one(conn, folded, now=NOW, exc=True, own=True)["iid"] == folded
         text = f"{tracker.DECISION_PREFIX} 대표의 물음 — 1) 예 2) 아니오"
         issues.decision_from_log(conn, rep, tracker.add_log(conn, rep, text), text)

@@ -203,6 +203,24 @@ def test_both_launch_cores_use_secretary_prompt_and_tail(conn, launched):
         assert TAIL_HEAD in launched.pop()
 
 
+def test_secretary_keeps_its_own_cut_line(conn, monkeypatch):
+    """조수는 발사 옵션(90%)이나 설정값과 상관없이 25만에서 바꾼다(이슈 #20692). 보통 이슈는 발사의 상한 그대로다."""
+    got = []
+
+    def run_claude(prompt, seq, **kw):
+        got.append(kw["ctx_max"])
+        return f"subexec-{seq}", 0, f"backgrounded · {BG} · x"
+    monkeypatch.setattr(dispatch, "run_claude", run_claude)
+    for go in (_core, _auto):
+        go(conn, _issue(conn))
+    assert got == [secretary.CUT_PCT] * 2 and secretary.CUT_PCT == 25
+    assert "맥락이 250K 토큰을 넘었을 때" in open(secretary.TEMPLATE, encoding="utf-8").read()      # 지침과 같은 값
+    got.clear()
+    row = tracker.get(conn, tracker.create(conn, "보통 이슈", size="S"))
+    _core(conn, row, ctx_max=40)
+    assert got == [40]
+
+
 def test_issue_screen_launch_is_a_secretary(conn, launched):
     """이슈 화면 「띄우기」(손대지 않은 발사문 칸) — 세션이 하나 있던 이슈면 2세대다."""
     row = _issue(conn)

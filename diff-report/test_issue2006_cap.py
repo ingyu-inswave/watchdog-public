@@ -21,3 +21,12 @@ def test_checker_share_equal_to_cap_leaves_no_room_for_the_session(monkeypatch):
     msg = dr._board_cap_message(_ev(1, 2), 3)
     assert '세션 캡처를 줄여서는 못 맞춘다' in msg and '새 회차' in msg
     assert '대표 1~2장으로 줄여라' not in msg
+
+
+def test_one_montage_in_both_sides_counts_once(tmp_path):
+    """전후를 한 장에 담은 합본은 전 칸과 후 칸에 함께 설 수 있다 — 한 장이다."""
+    from PIL import Image
+    p = str(tmp_path / 'all-1280.png')
+    Image.new('RGB', (40, 30), 'white').save(p)
+    ev = {'items': [{'id': 1, 'files': {'before': [p], 'after': [p]}, 'view': {'before': [], 'after': []}}]}
+    assert dr.encode_board(ev)[1] == 1

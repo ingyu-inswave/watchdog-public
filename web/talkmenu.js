@@ -12,8 +12,16 @@
   /* 손맛 값 — 알림 줄 머무는 시간 `note`·누름 막기 `again`·진동 `buzz` 는 공용 손맛 모듈 `esqFeel.K`(web/feel.js — 모든 문서 머리에
      동기로 실린다) 한 곳이다(이슈 #20186). 부를 때 읽는다 */
   function K(){ return window.esqFeel.K; }
-  var MODELS = [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['fable', 'Fable']];
   var EFFORT = ['low', 'medium', 'high', 'xhigh', 'max'];
+  /* 모델 표(`driver.pick_data`) — 서버가 ⋮ 뿌리 `data-models` 에 싣는다(이슈 #20644). 없으면(옛 조각) 모델 시트를 안 연다 */
+  var DATA = null;
+  function use(x){
+    if (typeof x === 'string') try { x = JSON.parse(x); } catch (e) { x = null; }
+    DATA = x && x.rows && x.rows.length ? x : null;
+  }
+  function models(){ return DATA ? DATA.rows : []; }
+  function levels(){ return (DATA && DATA.levels) || EFFORT; }
+  function rowOf(k){ return models().filter(function(r){ return r[0] === k; })[0] || null; }
 
   var WAIT = {perm: 1, card: 1, perm_term: 1, wait: 1, ask: 1, held: 1, limit: 1};
   /* `frelay`·`frelay_fail` — 새 세션으로 넘기는 중과 띄우기 실패(이슈 #20300). 실패 뒤에는 산 세션이 없어 「다시 띄우기」 자리다 */
@@ -54,9 +62,10 @@
     };
   }
 
+  /* 표에 없는 이름은 서버 `driver.label` 처럼 — 서버가 짧은 이름(`short`)이라고 한 것만 첫 글자를 키운다 */
   function modelName(k){
-    for (var i = 0; i < MODELS.length; i++) if (MODELS[i][0] === k) return MODELS[i][1];
-    return k;
+    var r = rowOf(k);
+    return r ? r[1] : ((DATA && DATA.short) || []).indexOf(k) >= 0 ? k.charAt(0).toUpperCase() + k.slice(1) : k;
   }
   /* 서버 `talkacts.label` 과 같다 — 이름과 effort 를 빈 것 빼고 공백으로 잇고 둘 다 비면 「정하지 않음」 */
   function label(model, effort){
@@ -74,7 +83,7 @@
     var name = String(head == null ? '' : head).replace(/^\s+|\s+$/g, '');
     if (!name) return null;
     var w = name.split(/\s+/), m = w[0].toLowerCase(), e = w[w.length - 1].toLowerCase(), model = '', effort = '';
-    for (var i = 0; i < MODELS.length; i++) if (MODELS[i][0] === m) model = m;
+    models().forEach(function(r){ if (r[0].toLowerCase() === m) model = r[0]; });
     if (EFFORT.indexOf(e) >= 0) effort = e;
     return {name: name, model: model, effort: effort};
   }
@@ -90,9 +99,25 @@
 
   function same(a, b){ return !!a && !!b && a.model === b.model && a.effort === b.effort; }
 
+  /* 짝 맞추기는 `web/modelpick.js` 하나다. 쓰임 `session` 은 새로 띄울 때(기본 구동기가 안 받으면 바뀐다), 그 밖은 고른 모델 그대로다 */
+  function fit(how, model, effort){ return window.wdModelPick.fit(DATA || {}, how, model, effort); }
+  /* 다음 회차에 적힌 값(예약·설정 기본값)이 실제로 뜨는 이름 — 단추와 같은 모델을 말한다. 그대로 뜨면 적힌 값의 이름이다 */
+  function runs(o){
+    if (!o || !DATA) return lb(o);
+    var f = fit('session', o.model, o.effort);
+    return lb(f.model !== o.model || f.effort !== o.effort ? f : o);
+  }
+  /* 고른 모델이 안 받는 effort. effort 를 안 받는 모델을 effort 없이 골랐으면 칸을 끄지 않는다 — 두 값이 다 있어야 단추가 산다 */
+  function offLevels(model, effort){
+    var off = fit('sheet', model, effort).off;
+    return !effort && off.length === levels().length ? [] : off;
+  }
+
   /* 모델 시트의 글·단추(결정 8·11, 빈칸 1·2·6·10·11) — 시트는 셋이다: 작업 중(단추 둘), 쉬는 중·세션 없음(단추 하나), 나를 기다림·
      터미널 세션(다음 회차만). 잃는 것이 없는 단추가 늘 맨 아래다.
-     st = {c, term, fresh, n(받는 회차), cur({name,model,effort}|null), next|null, dflt|null, draft, cut, unread, moved} */
+     st = {c, term, fresh, nosess(바꿀 세션이 없다), n(받는 회차), cur({name,model,effort}|null), next|null, dflt|null, draft, cut, unread, moved,
+           driver(지금 세션의 구동기 — 바꿀 세션이 없으면 빈 글)}. `note` 는 고른 짝이 실제로 도는 값의 안내 줄이고, `say` 는 누른 뒤
+     알림 줄(`noteText`)의 값이다. 단추와 알림은 고른 값이 아니라 도는 값을 말한다 */
   function sheet(st){
     var c = st.c, n = st.n, cur = st.cur || null, next = st.next || null, draft = st.draft || {model: '', effort: ''};
     var nextv = next || (cur && cur.model ? {model: cur.model, effort: cur.effort} : null);
@@ -101,37 +126,57 @@
     var full = !!(draft.model && draft.effort);
     var dl = isCur ? cur.name : lb(draft);
     var curName = cur ? cur.name : lb(nextv);
+    /* 지금 세션은 제 구동기의 모델로만 바꾼다. 기본 구동기도 안 받는 모델이면 다음 회차에도 못 쓰니 그렇게 적지 않는다 */
+    var picked = rowOf(draft.model), alien = !!st.driver && !!picked && picked[2] !== st.driver;
+    /* `here` 는 지금 세션이, `later` 는 다음에 새로 뜨는 세션이 도는 값이다 */
+    var here = fit('sheet', draft.model, draft.effort), later = fit('session', draft.model, draft.effort);
+    function other(f){ return f.model !== draft.model || f.effort !== draft.effort; }
+    var hl = other(here) ? label(here.model, here.effort) : dl;
+    var ll = other(later) ? label(later.model, later.effort) : dl;
+    /* 바꿀 세션이 없으면 「바꾸기」도 다음 회차 값이다 */
+    var only = !!(st.fresh || st.nosess);
+    var say = {now: {label: hl}, reserve: {label: ll, clear: isCur && !other(later), n: n},
+               set: {label: only ? ll : hl, fresh: !!st.fresh, then: !only && !same(here, later) ? ll : ''}};
+    var why = alien ? '이 세션은 ' + ((DATA.labels || {})[st.driver] || st.driver) + ' 로 돌고 있어 '
+      + (later.model === draft.model ? '다음 회차부터 쓸 수 있다' : '지금은 못 바꾼다') : '';
     var lead, rows = [], btns = [];
     function btn(act, bcls, off, text){ btns.push({act: act, cls: bcls, label: text, disabled: !!off}); }
     function row(tone, icon, t, d){ rows.push({tone: tone, icon: icon, t: t, d: d}); }
+    function reserve(){
+      btn('reserve', 'pri', isNext || !full,
+        isNext ? (next ? '다음 회차는 이미 ' + lb(later) : PICK) : !full ? PICK : (say.reserve.clear ? '다음 회차도 ' : '다음 회차부터 ') + ro(ll));
+    }
 
     if (st.fresh) {
       var d0 = st.dflt && st.dflt.model && st.dflt.effort ? st.dflt : null;
-      lead = '아직 띄운 적이 없다. 정하지 않으면 ' + (d0 ? '설정 기본값 ' + ro(lb(d0)) + ' 뜬다.' : '기본 모델로 뜬다.');
+      lead = '아직 띄운 적이 없다. 정하지 않으면 ' + (d0 ? '설정 기본값 ' + ro(runs(d0)) + ' 뜬다.' : '기본 모델로 뜬다.');
     } else if (st.term) {
       lead = TERMINAL;
     } else {
-      lead = '지금 ' + (n ? n + '회차는 ' : '') + curName + '.' + (next ? ' 다음 회차는 ' + lb(next) + '.' : '');
+      lead = '지금 ' + (n ? n + '회차는 ' : '') + curName + '.' + (next ? ' 다음 회차는 ' + runs(next) + '.' : '');
     }
 
     if (c === 'busy' && !st.term) {
       var cw = st.cut ? ' — ' + st.cut : '';
       var un = st.unread > 0 ? ' 안 읽은 글 ' + st.unread + '건은 거둔다 — 뒤에 「다시 보내기」가 붙는다.' : '';
-      row('bad', 'warning', '하던 일이 결과 없이 끊긴다' + cw, '새 모델이 하던 일을 잇는다. ' + SLOW + un);
-      btn('now', 'risk', isCur || !full, !full ? PICK : isCur ? '끊고 지금 바꾸기' : '끊고 지금 ' + ro(dl));
+      row('bad', 'warning', '하던 일이 결과 없이 끊긴다' + cw, why || '새 모델이 하던 일을 잇는다. ' + SLOW + un);
+      btn('now', 'risk', isCur || !full || alien, !full ? PICK : isCur ? '끊고 지금 바꾸기' : '끊고 지금 ' + ro(hl));
     }
     if (c === 'busy' || c === 'wait' || st.term) {
       row('ok', 'check', '끊기는 일이 없다',
         c === 'wait' ? '나를 기다리는 동안 ' + (n ? n + '회차 ' : '') + '모델은 그대로 둔다.' : (n ? n + '회차는 ' : '') + ro(curName) + ' 끝까지 간다.');
-      btn('reserve', 'pri', isNext || !full,
-        isNext ? (next ? '다음 회차는 이미 ' + lb(draft) : PICK) : !full ? PICK : isCur ? '다음 회차도 ' + ro(dl) : '다음 회차부터 ' + ro(dl));
+      reserve();
     } else {
-      row('ok', 'check', c === 'idle' ? '쉬는 중이라 끊기는 일이 없다' : '도는 세션이 없어 끊기는 일이 없다',
-        st.fresh ? '1회차가 이 모델로 뜬다.' : '다음 글부터 이 모델이 답한다(뜨는 데 30초쯤). ' + SLOW + ' 다음 회차도 이 모델이다.');
+      var told = st.fresh ? (other(later) ? '1회차가 ' + ro(ll) + ' 뜬다.' : '1회차가 이 모델로 뜬다.')
+        : only && other(later) ? '다음 회차가 ' + ro(ll) + ' 뜬다.'
+        : '다음 글부터 이 모델이 답한다(뜨는 데 30초쯤). ' + SLOW + (other(later) ? '' : ' 다음 회차도 이 모델이다.');
+      row('ok', 'check', c === 'idle' ? '쉬는 중이라 끊기는 일이 없다' : '도는 세션이 없어 끊기는 일이 없다', why || told);
       var off = (isCur && !next) || !full;
-      btn('set', 'pri', off, off ? PICK : ro(dl) + ' 바꾸기');
+      btn('set', 'pri', off || alien, off ? PICK : ro(say.set.label) + ' 바꾸기');
+      /* 「바꾸기」 하나뿐인 꼴이라 끄면 다음 회차를 고를 길이 없다 — 따로 세운다 */
+      if (alien) { row('ok', 'check', '끊기는 일이 없다', (n ? n + '회차는 ' : '') + ro(curName) + ' 남는다.'); reserve(); }
     }
-    return {lead: lead, moved: st.moved ? MOVED : '', rows: rows, btns: btns};
+    return {lead: lead, moved: st.moved ? MOVED : '', note: later.note, rows: rows, btns: btns, say: say};
   }
 
   /* 작성 줄 위 알림 한 줄의 글 — `undo` 는 [되돌리기], `retry` 는 [다시], `bad` 는 붉은 줄(다음 갱신까지 남는다) */
@@ -147,7 +192,8 @@
       case 'pin-off': return (d.n | 0) > 1 ? note('사슬의 고정 ' + d.n + '건을 풀었다.') : note('고정을 풀었다.', {undo: d.own === true});
       case 'pin-fail': return note((d.on ? '고정을' : '고정 해제를') + ' 못 했다 — 관제소에 닿지 않았다. 고정 상태는 그대로다.', {retry: true, bad: true});
       case 'reserve': return note((d.clear ? '다음 회차도 ' : '다음 회차부터 ') + d.label + '.' + (d.n ? ' ' + d.n + '회차는 그대로다.' : ''), {undo: true});
-      case 'set': return note(ro(d.label) + ' 바꿨다. ' + (d.fresh ? '1회차가 이 모델로 뜬다.' : '다음 글부터 이 모델이 답한다.'), {undo: true});
+      case 'set': return note(ro(d.label) + ' 바꿨다. ' + (d.fresh ? '1회차가 이 모델로 뜬다.' : '다음 글부터 이 모델이 답한다.')
+        + (d.then ? ' 다음 회차는 ' + ro(d.then) + ' 뜬다.' : ''), {undo: true});
       case 'now': return note(ro(d.label) + ' 바꿨다. 하던 일을 잇는 중이다.');
       case 'model-fail': return note('모델을 못 바꿨다 — 관제소에 닿지 않았다. 모델과 세션은 그대로다.', {retry: true, bad: true});
       case 'undo': return note('되돌렸다. ' + (d.next ? '다음 회차는 ' : '모델은 ') + d.label + '.');
@@ -166,21 +212,26 @@
       + '<button type="button" class="tm-x" data-tm="shut" aria-label="닫기" title="닫기">' + icon('close') + '</button></div>';
   }
   /* 라디오 칸 한 줄 — 고른 칸만 `tabindex="0"`(아무것도 안 골랐으면 첫 칸이 자판 자리) */
-  function seg(name, lab, rows, on){
-    var any = rows.some(function(r){ return r[0] === on; });
-    return '<div class="tm-seg" role="radiogroup" aria-label="' + esc(lab) + '">' + rows.map(function(r, i){
+  /* `off` 의 값은 끈다(고른 칸은 안 끈다). `cls` 는 칸 묶음에 더할 class */
+  function seg(name, lab, rows, on, off, cls){
+    off = off || [];
+    var vals = rows.map(function(r){ return r[0]; }), first = vals.indexOf(on);
+    if (first < 0) first = vals.map(function(v){ return off.indexOf(v) < 0; }).indexOf(true);
+    return '<div class="tm-seg' + (cls ? ' ' + cls : '') + '" role="radiogroup" aria-label="' + esc(lab) + '">' + rows.map(function(r, i){
       var me = r[0] === on;
       return '<button type="button" role="radio" data-tm="' + name + '" data-v="' + esc(r[0]) + '" aria-checked="' + me + '" tabindex="'
-        + (me || (!any && !i) ? 0 : -1) + '">' + esc(r[1]) + '</button>';
+        + (i === first ? 0 : -1) + '"' + (!me && off.indexOf(r[0]) >= 0 ? ' disabled' : '') + '>' + esc(r[1]) + '</button>';
     }).join('') + '</div>';
   }
   /* 모델 시트 — `sh` 는 `sheet(...)` 의 꼴, `draft` 는 고른 값. 단추마다 앞에 끊기나 굵은 줄과 흐린 줄(결정 8), 잃는 것 없는 단추가 맨 아래 */
   function modelHtml(sh, draft){
     draft = draft || {model: '', effort: ''};
     var h = head('모델 바꾸기') + '<p class="tm-lead">' + esc(sh.lead) + '</p>'
-      + '<div class="tm-fld"><div class="tm-lg">모델</div>' + seg('m', '모델', MODELS, draft.model) + '</div>'
+      + '<div class="tm-fld"><div class="tm-lg">모델</div>'
+      + seg('m', '모델', models().map(function(r){ return [r[0], r[1]]; }), draft.model, null, 'tm-wrap') + '</div>'
       + '<div class="tm-fld"><div class="tm-lg">effort<span class="tm-hint">높을수록 오래 생각하고 한도를 더 쓴다</span></div>'
-      + seg('e', 'effort', EFFORT.map(function(e){ return [e, e]; }), draft.effort) + '</div>';
+      + seg('e', 'effort', levels().map(function(e){ return [e, e]; }), draft.effort, offLevels(draft.model, draft.effort))
+      + (sh.note ? '<p class="tm-fitn" role="status">' + esc(sh.note) + '</p>' : '') + '</div>';
     if (sh.moved) h += '<div class="tm-moved" role="alert">' + icon('priority_high') + '<span>' + esc(sh.moved) + '</span></div>';
     sh.rows.forEach(function(r, i){
       var b = sh.btns[i];
@@ -202,13 +253,21 @@
     /* 팀이 잠근 손잡이는 흐리고 줄 하나로 말한다(이슈 #20575) — 판(`web/view.js`)과 같은 링크 */
     var lk = (wv && wv.get && wv.get().lock) || {}, zoff = lk.fz ? ' disabled' : '';
     function th(x){ return thAttr(x) + (lk.theme ? ' aria-disabled="true"' : ''); }
-    var h = head('보기 설정') + '<p class="tm-lead">글자 크기와 테마는 관제소 모든 화면에 걸린다. 도구 줄 보기는 이 기기에만 남는다.</p>' + (wv && wv.lockLink ? wv.lockLink() : '')
+    function fo(x){ return 'data-tm="fo" data-v="' + esc(x) + '"' + (lk.font ? ' aria-disabled="true"' : ''); }
+    var goff = function(end){ return lk.gap || end ? ' aria-disabled="true"' : ''; };      /* `disabled` 면 끝 단계에서 초점이 떨어진다 */
+    var h = head('보기 설정') + '<p class="tm-lead">글자 크기와 테마는 관제소 모든 화면에, 줄 간격과 글꼴은 대화 화면에만 걸린다. 도구 줄 보기는 이 기기에만 남는다.</p>' + (wv && wv.lockLink ? wv.lockLink() : '')
       + '<div class="tm-fld"><div class="tm-lg">도구 줄 보기</div>'
       + seg('v', '도구 줄 보기', ['b', 'l', 'a'].map(function(k){ return [k, (vn[k] || VIEWN[k])[0]]; }), v.view) + '</div>'
       + '<div class="tm-fld"><div class="tm-lg">글자 크기<span class="tm-hint">흐름을 두 손가락으로 집어도 바뀐다</span></div><div class="tm-row2">'
       + '<button type="button" class="tm-b" data-tm="z" data-v="-1" aria-label="글자 작게" title="글자 작게"' + zoff + '>' + icon('remove') + '</button>'
       + '<button type="button" class="tm-b" data-tm="z" data-v="0" aria-label="기본 크기로" title="기본 크기로"' + zoff + '>' + esc(v.pct) + '%</button>'
       + '<button type="button" class="tm-b" data-tm="z" data-v="1" aria-label="글자 크게" title="글자 크게"' + zoff + '>' + icon('add') + '</button></div></div>'
+      + (v.gap ? '<div class="tm-fld"><div class="tm-lg">줄 간격</div><div class="tm-row2">'
+      + '<button type="button" class="tm-b" data-tm="g" data-v="-1" aria-label="줄 간격 좁게" title="줄 간격 좁게"' + goff(v.gap <= wv.GAPS[0][0]) + '>' + icon('remove') + '</button>'
+      + '<button type="button" class="tm-b" data-tm="g" data-v="0" title="기본 간격으로" aria-label="줄 간격 ' + esc(wv.gapText(v.gap)) + ', 누르면 기본 간격으로"' + goff() + '>' + esc(wv.gapText(v.gap)) + '</button>'
+      + '<button type="button" class="tm-b" data-tm="g" data-v="1" aria-label="줄 간격 넓게" title="줄 간격 넓게"' + goff(v.gap >= wv.GAPS[wv.GAPS.length - 1][0]) + '>' + icon('add') + '</button></div></div>'
+      + '<div class="tm-fld vph"><div class="tm-lg" id="tk-msh-fol">글꼴' + (wv.fontNote() ? '<span class="tm-hint">' + esc(wv.fontNote()) + '</span>' : '')
+      + '</div><div class="vthl" role="radiogroup" aria-labelledby="tk-msh-fol">' + wv.fontRows(v.font, fo) + '</div></div>' : '')
       + '<div class="tm-fld vph"><div class="tm-lg" id="tk-msh-thl">테마</div><div class="vthl" role="radiogroup" aria-labelledby="tk-msh-thl">'
       + (wv && wv.themeRows ? wv.themeRows(v.theme, th) : '') + '</div></div>';
     if (v.win) h += '<a class="btn wide tm-b" data-tm="win" href="' + esc(v.win) + '" target="' + winName(v.win) + '">' + icon('open_in_new')
@@ -226,8 +285,8 @@
 
   window.WDTalkMenu = {
     foldSteps: foldSteps,
-    PICK: PICK, SLOW: SLOW, TERMINAL: TERMINAL, MODELS: MODELS, EFFORT: EFFORT,
-    cls: cls, plan: plan, sheet: sheet, cutWhat: cutWhat, ro: ro, label: label, parseCur: parseCur, noteText: noteText, bind: bind,
+    PICK: PICK, SLOW: SLOW, TERMINAL: TERMINAL, EFFORT: EFFORT,
+    use: use, cls: cls, plan: plan, sheet: sheet, cutWhat: cutWhat, ro: ro, label: label, parseCur: parseCur, noteText: noteText, bind: bind,
     modelHtml: modelHtml, viewHtml: viewHtml
   };
 
@@ -258,6 +317,7 @@
     function buzz(){ window.esqFeel.buzz(K().buzz); }          /* 진동 없는 기기는 모듈이 삼킨다 */
 
     function d(){ return menu.dataset; }
+    use(d().models);
     function rounds(st){ return Math.max(st.round | 0, parseInt(d().rounds, 10) || 0); }   /* 판정 17 — 라이브 회차가 앞선다 */
     /* 메뉴 줄을 지금 사실에 맞춘다 — `tk:state` 와 ⋮ 를 열 때 */
     function sync(){
@@ -280,8 +340,8 @@
           mrow.removeAttribute('aria-disabled');
           if (live) {
             now = cur ? cur.name : '';
-            if ((pm || pe) && !(cur && cur.model === pm && cur.effort === pe)) next = '다음 회차 ' + label(pm, pe);
-          } else now = pm || pe ? label(pm, pe) : cur ? cur.name : label(d().dm, d().de);
+            if ((pm || pe) && !(cur && cur.model === pm && cur.effort === pe)) next = '다음 회차 ' + runs({model: pm, effort: pe});
+          } else now = pm || pe ? runs({model: pm, effort: pe}) : cur ? cur.name : runs({model: d().dm || '', effort: d().de || ''});
         }
         setText(q1(mrow, '.tk-mcur'), now);
         setText(q1(mrow, '.tk-mnext'), next);
@@ -460,7 +520,11 @@
     /* 모델 시트의 사실 — 열 때와 `tk:state` 마다 다시 잰다. `over` 는 서버가 「그새」 다른 상태를 알린 때(409 late)의 갈래이고, 화면
        상태가 그 뒤 바뀌면 걷힌다. 깨우는 중·불러오는 중 사이에는 앞 갈래를 둔다(시트가 쉬는 꼴로 뒤집히지 않게) */
     function mfacts(){
-      var st = api.state(), c = cls(st), cur = parseCur(st.head), x = d();
+      /* 받는 세션이 바뀌면 표도 바뀔 수 있다 — 조각이 실었으면 그것이 메뉴의 것보다 새롭다 */
+      var frag = q1(root, '.sc-frag'), x = d();
+      var fa = function(k){ return (frag && frag.getAttribute && frag.getAttribute(k)) || ''; };
+      use(fa('data-models') || x.models);
+      var st = api.state(), c = cls(st), cur = parseCur(st.head);
       if (!cur && (st.sm || st.se)) cur = {name: label(st.sm, st.se), model: st.sm || '', effort: st.se || ''};
       if (c === 'rest') c = sh.c || 'off';
       if (sh.over && sh.over.base == null) sh.over.base = c;
@@ -475,19 +539,21 @@
         sh.draft = {model: src ? src.model : '', effort: src ? src.effort : ''};
       }
       sh.last = {st: st, cur: cur, next: next};
-      return {c: c, term: st.opts === '0' || sh.term, fresh: st.relaunch === 'launch', n: st.round, cur: cur, next: next, dflt: dflt,
-              draft: sh.draft, cut: cutWhat(st.tools, st.bgN, st.shell), unread: st.unread, moved: sh.moved};
+      /* 받는 세션의 구동기 — 조각이 싣는다(다른 구동기를 실은 관제소만). 바꿀 세션이 없으면 안 가린다 */
+      var drv = st.sid && st.relaunch !== 'launch' ? fa('data-driver') : '';
+      return {c: c, term: st.opts === '0' || sh.term, fresh: st.relaunch === 'launch', nosess: !st.sid, n: st.round, cur: cur, next: next, dflt: dflt,
+              draft: sh.draft, cut: cutWhat(st.tools, st.bgN, st.shell), unread: st.unread, moved: sh.moved, driver: drv};
     }
     function vfacts(){
-      var tv = window.talkView, tz = window.talkZoom, tt = window.talkTheme;
+      var tv = window.talkView, tz = window.talkZoom, tt = window.talkTheme, g = window.wdView && window.wdView.fontRows ? window.wdView.get() : {};
       var w = q1(root, '.tk-win') || q1(root, '.tk-win1');
       return {view: tv && tv.get ? tv.get() : 'b', pct: Math.round((tz && tz.get ? tz.get() : 14) / 14 * 100),
-              theme: tt && tt.get ? tt.get() : 'default', win: w && w.getAttribute ? w.getAttribute('href') || '' : ''};
+              theme: tt && tt.get ? tt.get() : 'default', gap: g.talk_gap || 0, font: g.talk_font || '', win: w && w.getAttribute ? w.getAttribute('href') || '' : ''};
     }
 
     function openModel(a, extra){
       /* 조정 이슈는 모델 바꾸기가 없다(빈칸 4, 이월 3) — 바닥 손잡이가 그려져 있어도 열지 않는다 */
-      if (d().coord === '1' || !api.state) return;
+      if (d().coord === '1' || !api.state || !DATA) return;
       show('model', a, extra);
     }
     function openView(a){ show('view', a); }
@@ -500,14 +566,13 @@
       if (!btn || btn.disabled || !guard()) return;
       buzz();
       var dr = {model: sh.draft.model, effort: sh.draft.effort}, cur = f.cur, st = sh.last.st, a = sh.anchor;
-      var isCur = !!cur && dr.model === cur.model && dr.effort === cur.effort, dl = isCur ? cur.name : label(dr.model, dr.effort);
       var sess = !!st.sid && !f.fresh, req;
       if (act === 'now') req = api.op('model', {how: 'cut', model: dr.model, effort: dr.effort, was: cur ? cur.name : ''});
       else if (act === 'set') req = sess ? api.op('model', {how: 'swap', model: dr.model, effort: dr.effort, was: cur ? cur.name : ''})
                                         : api.post(url('model'), {model: dr.model, effort: dr.effort});
       else req = api.post(url('model'), {model: dr.model, effort: dr.effort});   /* 「다음 회차도 지금 모델」도 값을 실어 보낸다 — 예약을 지우면 발사분 모델로 뜰 수 있다 */
       mBusy = true;
-      req.then(function(res){ mBusy = false; done(act, res, {dr: dr, dl: dl, isCur: isCur, sess: sess, sid: st.sid, n: f.n, fresh: f.fresh, a: a}); });
+      req.then(function(res){ mBusy = false; done(act, res, {dr: dr, say: s.say, sess: sess, sid: st.sid, a: a}); });
     }
     function setNext(m, e){ menu.dataset.pm = m || ''; menu.dataset.pe = e || ''; sync(); }
     function done(act, res, o){
@@ -516,14 +581,14 @@
         setNext(o.dr.model, o.dr.effort);
         shut();
         var prev = j.prev || {model: '', effort: ''};
-        note(noteText('reserve', {label: o.dl, clear: o.isCur, n: o.n}),
+        note(noteText('reserve', o.say.reserve),
              {undo: function(){ undo({model: prev.model || '', effort: prev.effort || ''}, true, false); }});
         return;
       }
       if (ok && act === 'now' && j.how !== 'swap') {
         setNext(o.dr.model, o.dr.effort);
         shut();
-        note(noteText('now', {label: o.dl}));
+        note(noteText('now', o.say.now));
         api.refresh();
         return;
       }
@@ -535,7 +600,7 @@
           var fp = j.flags_prev || {};
           form.sid = o.sid; form.fm = fp.model || ''; form.fe = fp.effort || '';
         }
-        note(noteText('set', {label: o.dl, fresh: o.fresh}), {undo: function(){ undo(form, false, !!j.how); }});
+        note(noteText('set', o.say.set), {undo: function(){ undo(form, false, !!j.how); }});
         if (j.how) api.refresh();
         return;
       }
@@ -556,7 +621,7 @@
       shut();
       if (j.changed) {                    /* 끊고 옵션·이슈 값은 바꿨는데 이어 띄우기가 막혔다 — `mid` 가 있으면 사다리가 「전달 안 됨」을 말한다 */
         setNext(o.dr.model, o.dr.effort);
-        if (!j.mid) note(noteText('error', {t: ro(o.dl) + ' 바꿨다. 이어 띄우지 못했다 — ' + (err || 'HTTP ' + res.status)}));
+        if (!j.mid) note(noteText('error', {t: ro(o.say.now.label) + ' 바꿨다. 이어 띄우지 못했다 — ' + (err || 'HTTP ' + res.status)}));
         else unnote();                    /* 앞 실패 줄이 이 일을 말하는 것처럼 남지 않게 */
         api.refresh();
         return;
@@ -597,10 +662,13 @@
     function viewAct(tm, v, e, b){
       var g = window.wdView && window.wdView.get ? window.wdView.get() : null;
       if (tm === 'th' && g && g.lock && g.lock.theme) return;
+      if (tm === 'fo' && g && g.lock && g.lock.font) return;
       var tv = window.talkView, tz = window.talkZoom, tt = window.talkTheme;
       if (tm === 'v' && tv && tv.set) tv.set(v);
       else if (tm === 'z' && tz) { if (v === '0') tz.set(14); else tz.step(v === '1' ? 1 : -1); }
       else if (tm === 'th' && tt && tt.set) { tt.set(v); if (window.wdView && window.wdView.usedTheme) window.wdView.usedTheme(v); }   /* 고른 날을 적는다(이슈 #20279 판단 75) */
+      else if (tm === 'g' && g) { if (v === '0') window.wdView.setGap(window.wdView.GAP_DEF); else window.wdView.stepGap(v === '1' ? 1 : -1); }
+      else if (tm === 'fo' && g) window.wdView.setFont(v);
       else if (tm === 'win') {
         /* 새 창 — 머리 줄 단추(sessionchat.js `newWin`)와 같은 따로 창. 막히면 링크 기본 동작에 맡긴다. 수정키는 브라우저 몫.
            공용 부품(`web/popout.js`)으로 연다 — 같은 화면을 든 같은 이름 창이면 다시 싣지 않는다(이슈 #20297) */
@@ -649,14 +717,17 @@
         if (e.key === 'Escape' && !sh.shell) { if (!e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); shut(); } return; }
         var mv = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key], t = e.target, he = e.key === 'Home' || e.key === 'End';
         var tm = (mv || he) && t && t.getAttribute ? t.getAttribute('data-tm') : '';
-        if (he && tm !== 'th') return;
-        var list = tm === 'm' ? MODELS.map(function(r){ return r[0]; }) : tm === 'e' ? EFFORT : tm === 'v' ? ['b', 'l', 'a']
-          : tm === 'th' ? themeVals() : null;
+        if (he && tm !== 'th' && tm !== 'fo') return;
+        var off = tm === 'e' ? offLevels(sh.draft.model, sh.draft.effort) : [];
+        var list = tm === 'm' ? models().map(function(r){ return r[0]; })
+          : tm === 'e' ? levels().filter(function(v){ return v === sh.draft.effort || off.indexOf(v) < 0; })
+          : tm === 'v' ? ['b', 'l', 'a'] : tm === 'th' ? themeVals()
+          : tm === 'fo' ? window.wdView.FONTS.map(function(f){ return f[0]; }) : null;
         if (!list || !list.length) return;
         e.preventDefault();
         var i = list.indexOf(t.getAttribute('data-v'));
         var nv = he ? list[e.key === 'Home' ? 0 : list.length - 1] : list[((i < 0 ? (mv > 0 ? -1 : 0) : i) + mv + list.length) % list.length];
-        if (tm === 'v' || tm === 'th') viewAct(tm, nv, e, t); else pick(tm, nv);
+        if (tm === 'v' || tm === 'th' || tm === 'fo') viewAct(tm, nv, e, t); else pick(tm, nv);
       }, true);
     }
 

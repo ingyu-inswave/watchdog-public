@@ -16,6 +16,9 @@
 }
 .msr--fill{font-variation-settings:'FILL' 1,'wght' 400,'GRAD' 0,'opsz' 20}
 :root{
+  /* 안전 여백(폰의 내비게이션·노치 자리) — 화면은 `env()` 를 바로 쓰지 않고 이 둘을 쓴다(이슈 #20651). 관제소 앱은 웹 화면 밖에서 그 자리를 이미
+     비우는데 WebView 144 부터 웹에도 같은 값이 넘어와, 바로 쓰면 하단 줄 아래에 빈 띠가 한 번 더 생긴다. 그래서 앱 안(`html.wd-app`)에서는 0 이다 */
+  --sab:env(safe-area-inset-bottom,0px); --sat:env(safe-area-inset-top,0px);
   /* UA 위젯(스크롤바·기본 폼 컨트롤·자동완성 배경)까지 테마를 따라오게 한다.
      이걸 빼면 다크에서 폼 컨트롤만 밝게 남아 글자가 안 읽히는 조합이 생긴다. */
   color-scheme: light dark;
@@ -812,12 +815,12 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
 .mkvstage{flex:1;min-height:0;overflow:auto;padding:0 16px}
 .mkvstage img{display:block;margin:0 auto;max-width:100%}
 /* 구석 알약 「마킹 N」 — 폰은 하단 탭 위 왼쪽(오른쪽은 FAB), 넓은 화면은 오른쪽 아래. */
-.markpill{position:fixed;z-index:46;left:10px;bottom:calc(72px + env(safe-area-inset-bottom));
+.markpill{position:fixed;z-index:46;left:10px;bottom:calc(72px + var(--sab));
   display:inline-flex;align-items:center;min-height:32px;padding:0 12px;border-radius:999px;
   background:var(--accent);color:var(--accent-ink);font-size:calc(13px * var(--uz, 1));font-weight:700;
   text-decoration:none;box-shadow:var(--shadow);transition:transform .15s ease}
 /* 쓰는 마크 표지(이슈 #20568 판단 6·7) — 알약 자리. 흰 바탕에 강조 테라 채운 알약(이미 담은 것)과 눈으로 갈린다 */
-.markchip{position:fixed;z-index:46;left:8px;bottom:calc(72px + env(safe-area-inset-bottom));display:inline-flex;align-items:stretch;max-width:calc(100vw - 16px);
+.markchip{position:fixed;z-index:46;left:8px;bottom:calc(72px + var(--sab));display:inline-flex;align-items:stretch;max-width:calc(100vw - 16px);
   box-sizing:border-box;border:1px solid var(--accent);border-radius:12px;background:var(--surface);color:var(--text);box-shadow:var(--pop-shadow);
   font-size:calc(14px * var(--uz, 1));line-height:1.5;overflow:hidden;cursor:auto;animation:mkin .16s cubic-bezier(.05,.7,.1,1)}
 .markchip button{display:inline-flex;align-items:center;gap:8px;min-height:40px;margin:0;padding:0 12px;border:0;background:none;color:inherit;font-family:inherit;font-size:inherit;font-weight:inherit;line-height:inherit;white-space:nowrap;cursor:pointer}
@@ -907,8 +910,8 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
    단추·빼기 44. 틀과 손잡이만 touch-action:none — 세로 긁기는 스크롤로 남는다 */
 @media (max-width:1179px) and (pointer:coarse){
   /* 글이 한 줄을 다 쓰고 단추는 그 밑 — 한 줄에 두면 단추 셋이 글을 한 어절씩 다섯 줄로 눌렀다(#20568) */
-  .markbar{bottom:calc(121px + env(safe-area-inset-bottom));width:calc(100vw - 16px);flex-wrap:wrap;justify-content:flex-end;padding:8px}
-  body.stage .markbar{bottom:calc(60px + env(safe-area-inset-bottom))}   /* 단계 칸에는 하단 줄이 없다 — ＋ 바로 위 */
+  .markbar{bottom:calc(121px + var(--sab));width:calc(100vw - 16px);flex-wrap:wrap;justify-content:flex-end;padding:8px}
+  body.stage .markbar{bottom:calc(60px + var(--sab))}   /* 단계 칸에는 하단 줄이 없다 — ＋ 바로 위 */
   .markhint{flex:1 0 100%;margin:0;padding:0 4px}
   .markbar .btn{min-height:44px}
   .markbar.off{left:50%;right:auto;transform:translateX(-50%)}
@@ -917,12 +920,12 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
   .markbar>.km-list{margin:-8px -8px 0}
   .mkbn{min-height:44px;margin-left:0;padding:0 4px}
   .markbox,.markbox[data-corner]{left:0;right:0;top:auto;bottom:0;width:100%;max-height:max(55vh,min(464px,75vh));border-radius:12px 12px 0 0;
-    padding-bottom:calc(12px + env(safe-area-inset-bottom));scroll-padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+    padding-bottom:calc(12px + var(--sab));scroll-padding-bottom:calc(76px + var(--sab))}
   /* 자리가 모자라면 자리 목록이 먼저 줄고(제 안에서 구른다) 메모 칸은 두 줄 밑으로 안 준다 — 칸째 구르면 붙박이 단추 줄이 메모를 덮었다(#20568) */
   .markbox>.mkgs{flex:0 100 auto;min-height:72px}
   .markbox>textarea.markmemo{flex:0 1 auto;min-height:calc(3em + 24px);line-height:1.5}
   .markerr:empty{min-height:0;margin-bottom:-8px}
-  .mkfoot{bottom:calc(-12px - env(safe-area-inset-bottom));margin-bottom:calc(-12px - env(safe-area-inset-bottom));padding-bottom:calc(12px + env(safe-area-inset-bottom));border-radius:0}
+  .mkfoot{bottom:calc(-12px - var(--sab));margin-bottom:calc(-12px - var(--sab));padding-bottom:calc(12px + var(--sab));border-radius:0}
   .mkgs{max-height:168px}
   .mkgt,.mkpn,.mkview .btn{min-height:44px}
   .mkview .mkvx{min-width:44px}
@@ -942,8 +945,8 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
   .markpill.bump{transform:none}
 }
 @media (max-width:1179px){
-  .km-note{bottom:calc(120px + env(safe-area-inset-bottom))}
-  .km-note.pill{right:auto;left:16px;bottom:calc(64px + env(safe-area-inset-bottom))}
+  .km-note{bottom:calc(120px + var(--sab))}
+  .km-note.pill{right:auto;left:16px;bottom:calc(64px + var(--sab))}
 }
 @media (max-width:767px){
   .km-note{right:8px}
@@ -975,7 +978,7 @@ html.marking .markbox,html.marking .markbox *{user-select:text;-webkit-user-sele
 .drawer{
   position:fixed;top:0;bottom:0;left:0;width:min(78vw,300px);z-index:60;
   background:var(--surface);border-right:1px solid var(--border);
-  overflow-y:auto;padding:8px 10px calc(16px + env(safe-area-inset-bottom));
+  overflow-y:auto;padding:8px 10px calc(16px + var(--sab));
   transform:translateX(-102%);visibility:hidden;
   transition:transform .18s ease,visibility .18s;
 }
@@ -1095,6 +1098,9 @@ html.scbusy body>.top~*:not(nav):not(.sheet):not(.sheetscrim):not(.secbtn):not(.
 .vzb.vpct{min-width:64px;font-variant-numeric:tabular-nums}
 .vzb[aria-disabled=true]{border-color:var(--border);color:var(--muted);cursor:default;background:var(--surface)}
 .vthl{display:flex;flex-direction:column;gap:2px}
+.vthl.vfnl{display:grid;grid-template-columns:1fr 1fr}   /* 대화 글꼴 네 칸(이슈 #20662) — 두 줄이라 판이 길어지지 않는다 */
+.vthl.vfnl .vck{margin-left:auto}
+.vzb.vgap{min-width:112px}
 .vthi{display:flex;align-items:center;gap:12px;min-height:32px;padding:0 8px;border:0;border-radius:8px;background:none;
   color:var(--text);font-family:inherit;font-size:calc(14px * var(--uz, 1));line-height:1.5;text-align:left;cursor:pointer}
 .vthi:hover{background:var(--surface-2)}
@@ -1110,7 +1116,7 @@ html.scbusy body>.top~*:not(nav):not(.sheet):not(.sheetscrim):not(.secbtn):not(.
 .vgo{align-self:flex-start;color:var(--accent);font-size:calc(12px * var(--uz, 1))}
 /* 판 바닥 키 줄(이슈 #20317 판 2 작업 5, 판단 15) — 단축키를 켰을 때만 `web/view.js` 가 싣는다. 터치 창엔 글쇠가 없어 숨긴다 — 숨김
    규칙은 아래 터치 블록 자리에 둔다(첫 터치 질의 블록은 44px 하한 블록이어야 한다, `tests/test_issue240_ux_alpha.py`) */
-.vkeys{margin:0;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
+.vkeys,.vfterm{margin:0;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 /* 크기 알약(판 2 작업 5, 판단 16·28·37) — 전역 키로 바꾸면 1초. 가로 자리(`left`)는 `web/view.js` 가 본문 칸(머리 줄) 가운데로 잰다.
    위 80px(쪽 머리 줄 아래), 폰 머리 꼴이면 64px. 틀이라 `--uz:1`(위 틀 블록)이고 글자 크기는 제 값이다. 대화 면 `.tk-zind` 와 같은 꼴 */
 .vzpill{position:fixed;top:80px;left:50%;transform:translateX(-50%);z-index:70;pointer-events:none;padding:4px 12px;
@@ -1238,7 +1244,7 @@ nav .mcnt.bad.w3,.sgi>.mcnt.bad.w3{right:max(0px,calc(50% - 43px))}
    에서만 보여 증상이 안 날 뿐이다. FAB 자리(.fab 과 같은 좌표)에 고정해
    포커스가 와도 이미 뷰포트 안이라 스크롤이 발생하지 않는다. */
 .fabtog{position:fixed;right:10px;
-  bottom:calc(64px + env(safe-area-inset-bottom));
+  bottom:calc(64px + var(--sab));
   width:1px;height:1px;opacity:0}
 .fabtog:focus-visible~.fab .fabmain{outline:2px solid var(--accent);
   outline-offset:2px}
@@ -1254,7 +1260,7 @@ nav .mcnt.bad.w3,.sgi>.mcnt.bad.w3{right:max(0px,calc(50% - 43px))}
    서서 증상이 안 난다. 폰 레인이 없으면 못 본다). 껍데기는 포인터를 통과시키고
    **실제 버튼만** 받는다. */
 .fab{
-  position:fixed;right:10px;bottom:calc(64px + env(safe-area-inset-bottom));
+  position:fixed;right:10px;bottom:calc(64px + var(--sab));
   z-index:47;display:flex;flex-direction:column;align-items:flex-end;gap:10px;
   pointer-events:none;
 }
@@ -1303,6 +1309,8 @@ button.fabact{cursor:pointer}
 .fabnew{color:var(--accent);font-weight:600}                       /* 칸 이름 뒤의 「새 버전」(판 5) — 폰 판에서는 아랫줄에 선다 */
 /* 「폰 녹음」(이슈 #20594 판 4) — 관제소 앱 안인데 녹음을 안 쓰면(`html.wd-norec`, web/appbridge.js) 메뉴·메뉴 시트·검색·하단 탭의 길을 모두 뺀다 */
 html.wd-norec a[href$="/app/rec"]{display:none !important}
+/* 관제소 앱 안(이슈 #20651) — 앱이 안전 여백을 웹 화면 밖에서 비운다. `:root` 의 `--sab` 설명 참고 */
+html.wd-app{--sab:0px;--sat:0px}
 /* 어느 관제소인가(이슈 #20594 판 2) — 관제소 앱이 이은 곳이 둘 이상일 때만 머리 첫 줄 오른쪽 끝에 서는 이름표(web/appbridge.js 가 `hidden` 을 푼다).
    누르는 것이 아니고 머리 높이를 안 늘린다: `flex:1 1 0` 이라 줄바꿈을 정할 때 폭이 0 으로 셈해져(제목·칩·탭이 이미 찬 줄에서도 이 이름표 때문에 줄이
    안 갈린다) 남은 자리만큼만(여덟 자 폭 92px 까지) 서고, 남은 자리가 없으면 폭 0 이라 안 보인다. 글은 오른쪽에 붙이고 모자라면 말줄임한다 */
@@ -1340,7 +1348,7 @@ html.wd-norec a[href$="/app/rec"]{display:none !important}
    도는 레인이 없어 두 레인이 함께 놓쳤다). `tests/live/layout.mjs` 에 768
    레인을 더해 다음엔 그물이 잡게 했다. */
 @media (max-width:1023px){
-  .fab,.fabtog{bottom:calc(4px + env(safe-area-inset-bottom))}
+  .fab,.fabtog{bottom:calc(4px + var(--sab))}
   .fabmain{width:44px;height:44px;font-size:calc(20px * var(--uz, 1))}
   nav{padding-right:64px}
 }
@@ -1874,7 +1882,7 @@ details.tdq-src>summary::before{margin-right:2px}
 nav{
   position:fixed;left:0;right:0;bottom:0;display:flex;z-index:40;
   background:var(--surface);border-top:1px solid var(--border);
-  padding-bottom:env(safe-area-inset-bottom);
+  padding-bottom:var(--sab);
 }
 nav a{
   position:relative;flex:1;text-align:center;padding:7px 2px 8px;text-decoration:none;
@@ -2867,6 +2875,7 @@ a.hit.row:hover .ln{background:var(--surface-2)}
    붙인다(한 번 여는 데 16.4MB·112요청이라 자동 렌더가 없다). 높이 규칙이 없으면
    브라우저 기본값 150px 로 접힌다. **`.wsqprev` 로 좁힌다** — 맨 `iframe` 선택자는
    이 사이트의 다른 iframe 까지 함께 민다. */
+.wsqprev [data-late-btn]{opacity:.5;cursor:default}
 .wsqprev iframe{display:block;width:100%;height:70vh;margin-top:8px;border:1px solid var(--border);border-radius:8px;background:#fff}
 table.csv{border-collapse:collapse;font-size:calc(12px * var(--uz, 1))}
 table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-space:nowrap;text-align:left}
@@ -2963,7 +2972,7 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
     transform:translateY(101%);transition:transform .22s cubic-bezier(.32,.72,0,1),visibility 0s linear .22s;
     max-height:78vh;overflow-y:auto;overscroll-behavior:contain;
     visibility:hidden;
-    padding-bottom:calc(10px + env(safe-area-inset-bottom))}
+    padding-bottom:calc(10px + var(--sab))}
   /* visibility 를 함께 끈다 — translateY 로 화면 밖에 있어도 DOM 엔 있어서,
      끄지 않으면 닫힌 시트의 링크 전부가 Tab 순서에 끼어든다(드로어와 같은 처방).
      닫을 때는 visibility 를 transform 시간만큼 늦춰 바꾼다(이슈 #20185) — 목록에 없으면 `.on` 을 떼는 순간 숨어 시트가
@@ -3163,14 +3172,14 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
    ＋ 는 하단 줄과 함께 숨고 조수 단추는 남는다. 본문 바닥 여백 128px 은 마지막 줄이 두 단추보다 위에서 끝나게 한다.
    누른 채 밀기·뒤로 가기·처음 안내는 web/fab.js 다. */
 @media (max-width:1179px) and (pointer:coarse){
-  body:not(.nochrome){padding-bottom:calc(128px + env(safe-area-inset-bottom))}
+  body:not(.nochrome){padding-bottom:calc(128px + var(--sab))}
   nav{padding-right:64px}
-  .fab,.fabtog{right:8px;bottom:calc(65px + env(safe-area-inset-bottom))}
+  .fab,.fabtog{right:8px;bottom:calc(65px + var(--sab))}
   .fabmain{width:48px;height:48px;border-radius:16px;font-size:calc(22px * var(--uz, 1));border:1px solid var(--control-border);box-shadow:var(--pop-shadow);
     touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;
     transition:transform 300ms cubic-bezier(0.2,0,0,1),opacity 300ms cubic-bezier(0.2,0,0,1)}
   body.navhide .fabmain{transform:translateY(16px);opacity:0;pointer-events:none}
-  .fabacts{display:block;position:fixed;right:8px;bottom:calc(121px + env(safe-area-inset-bottom));width:min(328px,calc(100vw - 16px));
+  .fabacts{display:block;position:fixed;right:8px;bottom:calc(121px + var(--sab));width:min(328px,calc(100vw - 16px));
     padding:8px;border:1px solid var(--border);border-radius:20px;background:var(--surface);box-shadow:var(--pop-shadow);
     pointer-events:auto;transform:scale(.96) translateY(8px);transform-origin:100% 100%;
     transition:transform 300ms cubic-bezier(0.05,0.7,0.1,1),opacity 300ms cubic-bezier(0.05,0.7,0.1,1),visibility 0s 300ms}
@@ -3201,7 +3210,7 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
   /* 켜고 끄는 칸의 켜짐(이슈 상세 고정, `ui.page(act_pressed=…)`) — 지금 보는 칸과 같은 바탕 */
   .fabact[aria-pressed="true"]{background:var(--sel-bg)}
   .fabact[aria-pressed="true"]>.msr{color:var(--accent)}
-  .secbtn{display:flex;position:fixed;right:4px;bottom:calc(4px + env(safe-area-inset-bottom));z-index:42;flex-direction:column;
+  .secbtn{display:flex;position:fixed;right:4px;bottom:calc(4px + var(--sab));z-index:42;flex-direction:column;
     align-items:center;justify-content:center;width:56px;height:48px;border-radius:16px;background:var(--sel-bg);color:var(--text);
     font-size:calc(12px * var(--uz, 1));font-weight:600;line-height:1.5;white-space:nowrap;text-decoration:none;-webkit-tap-highlight-color:transparent}
   .secbtn [hidden]{display:none}
@@ -3248,10 +3257,10 @@ table.csv td,table.csv th{border:1px solid var(--border);padding:2px 6px;white-s
 @keyframes np-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.navpick{animation:none}}
 /* 끝 단추를 못 바꿨을 때의 알림(이슈 #20564 판단 12) — `.toast.nx-toast` 의 꼴과 자리. 단계 껍데기 문서에는 밀기 엔진이 없어 따로 짓는다. 쓰는 줄이 있으면(`up`) 그 위로 */
-.slotnote{position:fixed;left:50%;bottom:calc(64px + env(safe-area-inset-bottom));translate:-50% 0;z-index:50;box-sizing:border-box;width:max-content;max-width:calc(100vw - 32px);
+.slotnote{position:fixed;left:50%;bottom:calc(64px + var(--sab));translate:-50% 0;z-index:50;box-sizing:border-box;width:max-content;max-width:calc(100vw - 32px);
   padding:12px 16px;border-radius:24px;background:var(--text);color:var(--bg);box-shadow:var(--pop-shadow);font-size:calc(14px * var(--uz, 1));line-height:1.5;
   word-break:keep-all;overflow-wrap:anywhere;pointer-events:none;animation:slot-up .3s cubic-bezier(.2,0,0,1)}
-.slotnote.up{bottom:calc(124px + env(safe-area-inset-bottom))}
+.slotnote.up{bottom:calc(124px + var(--sab))}
 .slotnote b,.slotnote span{display:block}
 .slotnote b{font-weight:600}
 @keyframes slot-up{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -3719,9 +3728,9 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
 #sessionchat .ln>.msr{margin-top:2px;color:var(--muted)}
 #sessionchat .ln time{font-size:var(--fs-meta);color:var(--muted);font-variant-numeric:tabular-nums;text-align:right;padding-top:2px;white-space:nowrap}
 #sessionchat .ln.mine{padding-top:8px;padding-bottom:8px;background:var(--surface-2);border-top:1px solid var(--border);border-bottom:1px solid var(--border);margin:4px 0}
-#sessionchat .ln.mine .txt{white-space:pre-wrap}
+/* 빈칸 없는 긴 경로·주소는 상자 안에서 꺾는다(이슈 #20608) — 안 꺾으면 폰에서 글이 화면을 넘고 흐름 상자가 가로로 밀린다 */
+#sessionchat .ln.mine .txt,#sessionchat .ln.other .txt{white-space:pre-wrap;overflow-wrap:anywhere}
 #sessionchat .ln.mine .who,#sessionchat .ln.say .who,#sessionchat .ln.other .who{font-weight:var(--w-strong)}
-#sessionchat .ln.other .txt{white-space:pre-wrap}
 /* 관제소 사건 줄(이슈 #20290 판단 28) — 한도 깨우기가 보낸 글은 내 글 행이 아니라 가운데 흐린 한 줄, 양옆 가는 선(시안 `.evt`) */
 #sessionchat .ln.evt{grid-template-columns:minmax(16px,1fr) auto minmax(16px,1fr);align-items:center;color:var(--muted);font-size:var(--fs-meta)}
 #sessionchat .ln.evt::before,#sessionchat .ln.evt::after{content:"";border-top:1px solid var(--border)}
@@ -3943,7 +3952,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
    남는 FAB(bottom 4px)가 보내기 단추를 덮고(390 실측), 바닥 가장자리 밴드(`.edgeband`, 22px)가 누름을 가로챈다.
    붙박이는 탭 pane 안에 있어 그 탭이 숨으면 같이 숨는다. `.sc-lab` 은 눈에서만 숨긴다 — 단추 이름이다. */
 @media (max-width:1179px){
-  .sc-dock .sc-dockwrap{position:sticky;bottom:calc(52px + env(safe-area-inset-bottom));z-index:39;
+  .sc-dock .sc-dockwrap{position:sticky;bottom:calc(52px + var(--sab));z-index:39;
     box-shadow:0 -4px 14px rgba(10,14,22,.08);anchor-name:--scdock}
   .sc-dock .sc-form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px;margin:0}
   .sc-dock .sc-form textarea{flex:1 1 0;min-width:0;width:auto;height:44px;min-height:44px;max-height:30vh;margin:0;
@@ -3959,7 +3968,7 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
      보이는 동안은 그 위로 올린다. 붙박이 높이는 지금 줄·카드·글 줄 수로 늘므로 앵커 배치를 아는 브라우저는 붙박이 윗변에
      붙이고(`anchor-name:--scdock`), 모르면 빈 작성 줄 높이(61px)에 여유를 더한 고정값이다. */
   body:has(.ctab:nth-of-type(1):checked~.cp1 .sc-dock,.ctab:nth-of-type(2):checked~.cp2 .sc-dock) :is(.markpill,.markchip){
-    bottom:calc(52px + 72px + env(safe-area-inset-bottom))}
+    bottom:calc(52px + 72px + var(--sab))}
   @supports (anchor-name:--a){
     body:has(.ctab:nth-of-type(1):checked~.cp1 .sc-dock,.ctab:nth-of-type(2):checked~.cp2 .sc-dock) :is(.markpill,.markchip){
       position-anchor:--scdock;bottom:calc(anchor(top) + 8px)}
@@ -4001,7 +4010,7 @@ nav.faces .tk-tabslot .st.warn .dot{background:var(--warn)}
 @media (max-width:1179px) and (pointer:coarse){
   #iset{display:none}
   #iset:target{display:block;position:fixed;left:0;right:0;bottom:0;z-index:70;max-height:80vh;overflow:auto;
-    margin:0;border-radius:14px 14px 0 0;padding:6px 14px calc(14px + env(safe-area-inset-bottom));
+    margin:0;border-radius:14px 14px 0 0;padding:6px 14px calc(14px + var(--sab));
     box-shadow:0 -8px 30px rgba(10,14,22,.28)}
   #iset:target .isethead .btn{display:inline-flex}
 }
@@ -4160,15 +4169,35 @@ details.tclmore>summary{padding:2px 0}
 .wf-bar>.wf-tools>summary{min-width:32px;min-height:32px;box-sizing:border-box;border:1px solid var(--control-border);
   border-radius:8px;background:var(--surface);color:var(--text)}
 .wf-bar>.wf-tools>summary .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
+/* 모두 펼치기 · 모두 접기(이슈 #20681, web/foldall.js) — 짜임 단추와 같은 꼴이고 ⋯ 바로 왼쪽이다. 폰은 걷고 「이 화면」 칸이 누른다 */
+.foldall{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;box-sizing:border-box;margin:0;padding:0 12px;
+  border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);font-family:inherit;font-size:calc(14px * var(--uz, 1));font-weight:600;white-space:nowrap;cursor:pointer}
+.foldall[hidden]{display:none}
+.foldall:hover{background:var(--surface-2)}
+.foldall:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.foldall .msr{margin:0;font-size:calc(20px * var(--uz, 1));line-height:1;vertical-align:0}
+.foldall.solo{display:flex;width:max-content;margin:0 0 8px auto}
+.foldall.solo[hidden]{display:none}
+.hitshead>.foldall{margin-left:auto}
+@media not (pointer:coarse){.foldall.slim{font-size:calc(12.5px * var(--uz, 1))}}      /* 옆에 서는 `.btn.sm` 과 같은 글자 */
+/* 터치는 44px 이고, 다른 것과 한 줄에 서는 자리(`.slim` — 기록 머리, 검색 총계 줄)는 아이콘만 남긴다(이름은 aria-label) */
+@media (pointer:coarse){
+  .foldall{min-height:44px;min-width:44px}
+  .foldall.slim{padding:0;border-color:transparent;background:none}
+  .foldall.slim>[data-foldname]{display:none}
+}
+.fabact[data-fk=foldall]:disabled{visibility:hidden}      /* 펼칠 것이 둘 이하 — 칸 자리만 비운다 */
+.wf-bar>.foldall{margin-left:auto}
+.wf-bar>.foldall:not([hidden])~.wf-tools{margin-left:0}
 .wf-bar>.wf-tools{margin-left:auto}                   /* ⋯ 는 「새 이슈」 바로 왼쪽 — 탭마다 같은 자리(이슈 #20619) */
 .wf-bar>.wf-tools~.ni-new{margin-left:0}
 .wf-bar>.wf-tools .rmenu{left:auto;right:0;min-width:200px}
-/* 짜임 단추(이슈 #20619) — 보기 칸 뒤. 마우스는 아이콘과 지금 이름(32px), 폰·터치는 44px 아이콘(아래 블록) */
-:is(.wf-bar,.wf-ctl)>.wf-lay>summary{display:flex;align-items:center;justify-content:center;gap:6px;min-height:32px;box-sizing:border-box;padding:0 12px;
+/* 짜임 단추(이슈 #20619) — 도구 줄 맨 앞. 마우스는 아이콘과 지금 이름(32px), 좁은 창과 셸 없는 폰 문서는 44px 아이콘(아래 블록) */
+.wf-bar>.wf-lay>summary{display:flex;align-items:center;justify-content:center;gap:6px;min-height:32px;box-sizing:border-box;padding:0 12px;
   list-style:none;cursor:pointer;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);
   font-size:calc(14px * var(--uz, 1));font-weight:400;white-space:nowrap}
-:is(.wf-bar,.wf-ctl)>.wf-lay>summary .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
-:is(.wf-bar,.wf-ctl)>.wf-lay .rmenu{left:0;right:auto;min-width:260px}
+.wf-bar>.wf-lay>summary .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
+.wf-bar>.wf-lay .rmenu{left:0;right:auto;min-width:260px}
 /* 메뉴 줄 — 왼쪽 체크(지금 것만), 이름과 한 줄 설명. 좁은 창에서는 설명이 줄을 바꾼다 */
 .rowmenu.wf-lay .rmenu button.mi{gap:8px;white-space:normal}
 .rowmenu.wf-lay .rmenu button.mi>.msr{font-size:calc(18px * var(--uz, 1))}
@@ -4176,25 +4205,21 @@ details.tclmore>summary{padding:2px 0}
 .wf-lay-t{display:flex;flex-direction:column;min-width:0}
 .wf-lay-t b{font-weight:600}
 .wf-lay-t small{font-size:calc(12px * var(--uz, 1));line-height:calc(16px * var(--uz, 1));font-weight:400;color:var(--muted)}
-/* 필터 접기(이슈 #20619 §4) — 폰(터치)만 칸을 44px 단추 뒤로 접는다(단추의 `aria-expanded=false` 면 도구 줄의 칸을 감춘다). 단추는
-   `web/barlift.js` 가 머리의 보는 저장소 이름표 줄(`.top>.wf-ctl`)로 올리고, 이름표가 없는 문서에서는 도구 줄에 선다.
+/* 필터 접기(이슈 #20619 §4 → #20645) — 폰(터치)은 짜임 단추를 걷고(「이 화면」의 「목록 짜임」이 대신 누른다) 찾기 줄을 `data-wf-fold` 가
+   closed 인 동안 감춘다. 하단 「검색」과 「이 화면」이 없는 문서(`chrome=0`·칸)는 펼 길이 없어 줄과 단추가 그대로 선다.
    데스크톱 칸은 320px 까지다 — 공용 `.fbox-line>.fbox`(480px)는 다른 화면이 쓰니 이 도구 줄만 덮는다 */
-.wf-bar>.wf-find{display:none}
+.fbox>button[data-wf-fclose]{display:none}
 @media (pointer:fine) and (min-width:1180px){.wf-bar>.fbox-line>.fbox{flex:0 1 320px}}
 @media (max-width:1179px) and (pointer:coarse){
-  :is(.wf-bar,.wf-ctl)>.wf-find{display:flex;flex:none;align-items:center;justify-content:center;box-sizing:border-box;width:44px;min-height:44px;margin:0 0 0 auto;
-    padding:0;border:1px solid var(--control-border);border-radius:8px;background:var(--surface);color:var(--text);cursor:pointer}
-  :is(.wf-bar,.wf-ctl)>.wf-find>.msr{font-size:calc(20px * var(--uz, 1))}
-  :is(.wf-bar,.wf-ctl)>.wf-find[aria-expanded=true]{background:var(--sel-bg);border-color:var(--accent)}
-  :is(.wf-bar,.wf-ctl)>.wf-find[aria-expanded=true]>.msr{color:var(--accent)}
-  body:has([data-wf-find][aria-expanded=false]) .wf-bar>.fbox-line{display:none}
-  .wf-bar>.wf-lay{margin-left:auto}
-  .wf-bar>.wf-lay~.wf-find{margin-left:0}
-  /* 올린 단추 — 이름표 줄 오른쪽 끝. 탭 줄은 제 줄을 갖고, 비운 도구 줄은 높이를 안 차지한다(필터를 펴면 칸만 선다) */
-  .top>.wf-ctl{display:flex;flex:none;align-items:center;align-self:center;gap:8px;margin-left:auto}
-  .top:has(>.wf-ctl)>.wf-tabs{flex-basis:100%}
-  .wf-bar.wf-lifted:not(:empty){min-height:0;margin:0}
-  .wf-bar.wf-lifted>.fbox-line{margin-bottom:12px}
+  body:not(.nochrome,.slot) .wf-bar>.fbox-line[data-wf-fold=closed]{display:none}
+  /* 닫기 — 지울 글도 켜진 칩도 없을 때만. 글이 있으면 그 자리는 지우기다 */
+  body:not(.nochrome,.slot) .fbox-line:not(:has(>.fchip:not([hidden])))>.fbox:has(>[data-wd-fclear][hidden])>[data-wf-fclose]{display:inline-flex}
+  body:not(.nochrome,.slot) .fbox-line[data-wf-fold]>.fbox{padding-right:0}
+  /* 줄이 접히면 도구 줄은 자리를 안 차지한다 */
+  body:not(.nochrome,.slot) .wf-bar:has(>.fbox-line[data-wf-fold=closed]){min-height:0;margin:0}
+  /* 걷은 짜임 단추 — 판만 「더 보기」 판과 같은 엄지 자리에 뜬다(아래 `.wf-tools` 규칙과 한 벌) */
+  body:not(.nochrome,.slot) .wf-bar>.wf-lay{position:absolute;margin:0}
+  body:not(.nochrome,.slot) .wf-bar>.wf-lay>summary[data-pc]{display:none}
   /* 걷은 ⋯ 는 자리를 안 차지한다(판은 고정 위치로 뜬다). 「이 화면」에 이미 있는 「맡길 거리」 줄은 폰 판에서 뺀다 */
   body:not(.nochrome,.slot) .wf-bar>.wf-tools:has(>summary[data-pc]){position:absolute;margin:0}
   body:not(.nochrome,.slot) .wf-tools .rmenu>a[data-in-acts]{display:none}
@@ -4216,9 +4241,9 @@ details.tclmore>summary{padding:2px 0}
   .wf-bar>.wf-seg{flex:1 1 0;min-width:0}
   .wf-seg>.chip{flex:1 1 0;min-width:0;min-height:44px;padding:0 8px}
   .wf-bar>.wf-tools>summary{min-width:44px;min-height:44px}
-  :is(.wf-bar,.wf-ctl)>.wf-lay>summary{width:44px;min-height:44px;padding:0}
+  .wf-bar>.wf-lay>summary{width:44px;min-height:44px;padding:0}
   .wf-lay-name{display:none}
-  :is(.wf-bar,.wf-ctl)>.wf-lay .rmenu{left:auto;right:0}
+  .wf-bar>.wf-lay .rmenu{left:auto;right:0}
   .wf-bar>.fbox{flex:1 1 100%;max-width:none}
   .wf-bar>.fbox-line{flex:1 1 100%}
   .rowmenu .rmenu summary.mi{min-height:44px}
@@ -4226,8 +4251,9 @@ details.tclmore>summary{padding:2px 0}
 /* 폰은 ⋯ 를 걷고(`data-pc`) 「이 화면」의 「더 보기」가 판을 연다(이슈 #20111 판 4 결정 48) — 기댈 손잡이가 없어 굴린 자리에서는 판이
    화면 밖에 열린다. 떠 있는 메뉴 판과 같은 엄지 자리(오른쪽 8, 아래 121)에 띄운다. 판의 항목은 지금 그대로다. 닫힌 판은 건드리지 않는다 */
 @media (max-width:1179px) and (pointer:coarse){
+  body:not(.nochrome,.slot) .wf-lay[open]:has(>summary[data-pc])>.rmenu,
   body:not(.nochrome,.slot) .wf-tools[open]:has(>summary[data-pc])>.rmenu{position:fixed;left:auto;right:8px;top:auto;
-    bottom:calc(121px + env(safe-area-inset-bottom));max-height:calc(100dvh - 200px);overflow:auto}
+    bottom:calc(121px + var(--sab));max-height:calc(100dvh - 200px);overflow:auto}
 }
 /* 목록 거르기 칸 공용 꼴(이슈 #20007 판 3, 시안 판단 26~31·34) — `ui.filter_box`·`ui.filter_zero`·web/filterbox.js. 높이 터치 44 ·
    마우스 32(데스크톱 480px 까지), 폰 전체 폭, 모서리 4px, 테두리 `--control-border`, 붙박이 없음. 칸 안 오른쪽에 「센 것 n건」(글이
@@ -4511,7 +4537,7 @@ p.pgl.pgl{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
   background:var(--surface)}
 .pk-pnav .pk-nb{flex:1 1 0;min-width:0;min-height:44px;justify-content:center}
 /* 시트 바닥 여백(셸 `.sheet` 의 padding-bottom 10px + 안전 영역)까지 덮는다 — 안 덮으면 뒤 글이 단추 밑으로 비친다 */
-.sheet .pk-pnav{bottom:calc(-10px - env(safe-area-inset-bottom,0px));padding-bottom:calc(22px + env(safe-area-inset-bottom,0px))}
+.sheet .pk-pnav{bottom:calc(-10px - var(--sab));padding-bottom:calc(22px + var(--sab))}
 @media (pointer:coarse){
   .pk-ib{width:44px;height:44px}
   .pk-line{min-height:48px}
@@ -4523,7 +4549,7 @@ p.pgl.pgl{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
   html.mv-on .sheet.sdet:has(>.pk){position:fixed;left:0;right:0;bottom:0;z-index:70;height:58vh;height:58dvh;box-sizing:border-box;
     background:var(--surface);border-top:1px solid var(--border);border-radius:18px 18px 0 0;box-shadow:var(--pop-shadow);
     transform:translateY(101%);visibility:hidden;overflow-y:auto;overscroll-behavior:contain;
-    padding-bottom:calc(10px + env(safe-area-inset-bottom))}
+    padding-bottom:calc(10px + var(--sab))}
   html.mv-on .sheet.sdet.full:has(>.pk){height:92vh;height:92dvh}
   html.mv-on .sheet.sdet.on:has(>.pk){transform:none;visibility:visible}
   html.mv-on .sheet .shandle{height:26px;display:flex;align-items:center;justify-content:center;cursor:pointer}
@@ -4554,7 +4580,7 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 }
 @media (max-width:1179px){
   form.ni{left:0;right:0;bottom:0;height:92vh;height:92dvh;border-top:1px solid var(--border);border-radius:16px 16px 0 0;
-    box-shadow:var(--pop-shadow);padding-bottom:env(safe-area-inset-bottom)}
+    box-shadow:var(--pop-shadow);padding-bottom:var(--sab)}
   html:not(.ni-js) .ni:target+.ni-scrim,.ni.on+.ni-scrim{display:block}
   html.ni-open,html.ni-open body{overflow:hidden}
 }
@@ -4769,8 +4795,8 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
   flex:none;min-width:44px;min-height:44px;display:flex;align-items:center;justify-content:center;padding:0;color:var(--muted);
 }
 .wf-pin-h:active{cursor:grabbing}
-/* 이슈 행의 고정 행(`.pin`, 이슈 #20361 판단 5) — 펼침 칸(또는 빈 자리 `.wf-xs`)이 왼쪽, 손잡이가 오른쪽 끝이다(DOM 차례 그대로 [칸][본문][손잡이],
-   칸만 `order:-1`). 빈 자리는 칸이 없는 고정 행도 본문을 다른 행과 같은 x 에 세운다. 마우스 창은 손잡이가 올린 행에만 보이고(자리는 지킨다),
+/* 이슈 행의 고정 행(`.pin`, 이슈 #20361 판단 5) — 넓은 목록은 펼침 칸(또는 빈 자리 `.wf-xs`)이 왼쪽, 손잡이가 오른쪽 끝이다. 빈 자리는 칸이
+   없는 고정 행도 본문을 다른 행과 같은 x 에 세운다. 좁은 목록(900px 밑)은 펼침 칸이 오른쪽 끝이고 손잡이가 그 왼쪽이다(아래 「좁은 꼴」, 이슈 #20681). 마우스 창은 손잡이가 올린 행에만 보이고(자리는 지킨다),
    폰은 늘 보인다(1회차 판단 26). 내가 할 일 보드 행(`.mb-row`)은 손잡이가 앞 형제라 옛 꼴 그대로다 */
 .wf-xs{flex:0 0 32px;order:-1}
 @media (hover:hover) and (pointer:fine){
@@ -4972,6 +4998,11 @@ nav.wf-tabs>a:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .wf-xb-s{grid-column:1/-1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:calc(12px * var(--uz, 1));
   line-height:calc(18px * var(--uz, 1));color:var(--muted)}
 .wf-xb-s>b{font-weight:600;color:var(--text)}
+/* 층 끝 줄 「n건 더」(이슈 #20645) — 링크든 글이든 행과 같은 높이 */
+.wf-xb-more{display:flex;align-items:center;box-sizing:border-box;margin:0;min-height:max(min(var(--rowfloor, 24px), 40px), calc(40px * var(--uz, 1)));
+  padding:4px 12px;border-top:1px solid var(--border);font-size:calc(13px * var(--uz, 1));color:var(--muted)}
+a.wf-xb-more{color:var(--accent);text-decoration:none}
+a.wf-xb-more:hover{text-decoration:underline}
 /* 데스크톱 꼴 최근 끝남 행(이슈 #20284 2.3절) — 1줄 끝 비용 칸 앞 64px 리포트 칸, 2줄 꼬리 뒤 오른쪽 후속 줄(후속 열 164 + 틈 12 +
    리포트 열 64 = 240, 자리가 모자라면 0 까지 준다 — 옛 flex:0 1 240px). 제목은 리포트 칸 앞까지, 꼬리는 본문 열 하나다. 높이는 48 그대로 */
 @container wflist (min-width:900px){
@@ -5061,12 +5092,11 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:calc(12px * var(-
   .wf-g{padding:0 16px}
   .wf-row+.wf-row::before{left:52px}
   .wf-xb{min-height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)));padding:4px 16px}      /* 본문 층 행(이슈 #20525) — 터치 48 */
-  /* 좁은 꼴 폰 행 — 둘째 줄 꼴 48(제목 21 + 꼬리 18 + 여백 8, 이슈 #20361) 그대로 좌우 여백만 16px. 선은 여백 뒤 16px 부터, 고정 행은 펼침 칸(44px) 뒤
-     44px 부터다. 목록 900px 이상(큰 터치 화면)은 데스크톱 꼴 48 그대로다 */
+  .wf-xb-more{min-height:max(var(--rowfloor, 24px), calc(48px * var(--uz, 1)));padding:4px 16px}
+  /* 좁은 꼴 폰 행 — 둘째 줄 꼴 48(제목 21 + 꼬리 18 + 여백 8, 이슈 #20361) 그대로 좌우 여백만 16px. 선은 여백 뒤 16px 부터다. 목록 900px 이상(큰 터치 화면)은 데스크톱 꼴 48 그대로다 */
   @container wflist (max-width:899px){
     .wf-row:not(.mb-row)>.wf-go{padding-left:16px;padding-right:16px}
     .wf-row+.wf-row::before{left:16px}
-    .wf-row.pin+.wf-row.pin::before,.wf-rel+.wf-row.pin::before{left:44px}
   }
   .wf-layer{gap:16px;padding:2px 16px}
   /* 길게 누르면 동작 시트(web/flow.js) — 브라우저의 링크 메뉴·글 고르기가 그 손짓을 가져가지 않게 */
@@ -5211,19 +5241,19 @@ p.wf-none{margin:0;padding:12px;font-size:calc(14px * var(--uz, 1));color:var(--
   .wf-row.wf-under{margin-left:43px}      /* 2px 선이 표지 열 앞(펼침 칸 32 + 여백)에 선다 — 안의 표지는 그만큼 한 칸 들어간다 */
   .wf-row.kid.wf-under>.wf-go{grid-template-columns:20px 144px minmax(0,1fr) fit-content(40%)}      /* 막는 이슈를 되풀이하지 않아 꼬리가 짧다 — 남는 폭은 제목이 쓴다 */
 }
-/* 좁은 꼴(목록 900px 밑)의 옆 칸(이슈 #20361 판단 5) — 틀 선을 걷고 누르는 자리만 44px(터치). 고정 행은 펼침 칸(칸이 없으면 빈 자리)이 왼쪽 맨 앞, 손잡이가
-   오른쪽 끝(DOM 차례 그대로)이고 본문 링크의 좌우 여백은 그 칸들이 대신한다. 그 밖 행의 펼침 칸은 오른쪽 끝 그대로(결정 20284.4) */
+/* 좁은 꼴(목록 900px 밑)의 옆 칸(이슈 #20361 판단 5) — 틀 선을 걷고 누르는 자리만 44px(터치). 펼침 칸은 고정 행도 그 밖 행처럼
+   오른쪽 끝이고(결정 20284.4, 이슈 #20681 — 고정 행만 왼쪽이라 누를 자리가 갈렸다) 손잡이와 ⋯ 가 그 왼쪽이다. 펼칠 것이 없는 고정 행은 빈 자리를 두지 않는다 */
 @container wflist (max-width:899px){
   .wf-xp{flex-direction:row;gap:2px;border:0}
   .wf-xp .msr{font-size:calc(16px * var(--uz, 1))}
-  .wf-row.pin>.wf-xp,.wf-row.pin>.wf-xs{order:-1;flex:0 0 44px}
-  .wf-row.pin>.wf-go{padding-left:0;padding-right:0}
+  .wf-row.pin>.wf-xp{order:1;flex:0 0 44px}
+  .wf-row.pin>.wf-xs{display:none}
+  .wf-row.pin>.wf-go{padding-right:0}
 }
 /* 마우스로 쓰는 좁은 창(768 등)은 데스크톱 크기 32px(프로필 5절) — 폰 크기 44 는 터치에만 */
 @media (pointer:fine){
   @container wflist (max-width:899px){
-    .wf-xp,.wf-row.pin>.wf-xp,.wf-row.pin>.wf-xs,.wf-row.pin>.wf-pin-h{flex:0 0 32px;min-width:0}   /* `.wf-row.pin>.wf-xp` 는 위 44px 규칙과 같은 힘이라야 이긴다 */
-    .wf-row.pin+.wf-row.pin::before,.wf-rel+.wf-row.pin::before{left:32px}
+    .wf-xp,.wf-row.pin>.wf-xp,.wf-row.pin>.wf-pin-h{flex:0 0 32px;min-width:0}   /* `.wf-row.pin>.wf-xp` 는 위 44px 규칙과 같은 힘이라야 이긴다 */
   }
 }
 /* 행 끝 ⋯ 메뉴와 「맡기기」(이슈 #20619, rowacts.py · web/rowacts.js — specs/2026-12-22-issue-list-layout-20619-mockups/rowacts-decisions.md). ⋯ 는
@@ -5257,7 +5287,7 @@ p.wf-none{margin:0;padding:12px;font-size:calc(14px * var(--uz, 1));color:var(--
   @container wflist (max-width:899px){
     .wf-row:has(>.ra):not(.mb-row,.pin)>.wf-go{padding-right:40px}
     .wf-xp+.rowmenu.ra{right:32px}
-    .wf-row.pin>.wf-xp+.rowmenu.ra{right:4px}
+    .wf-row.pin>.wf-xp~.rowmenu.ra{right:32px}
     .wf-row.pin>.wf-pin-h{flex:0 0 16px;margin-right:36px}
   }
 }
@@ -5282,6 +5312,7 @@ p.wf-none{margin:0;padding:12px;font-size:calc(14px * var(--uz, 1));color:var(--
      바꾸기(web/pinsort.js). touch-action 은 이 칸에만 끈다 */
   .wf-row.pin>.wf-pin-h{align-items:flex-start;box-sizing:border-box;padding-top:4px}
   .wf-row.pin>.rowmenu.ra{top:0}
+  @container wflist (max-width:899px){.wf-row.pin>.wf-xp~.rowmenu.ra{right:44px}}
   .wf-row.pin>.rowmenu.ra>summary{height:100%;justify-content:center;padding-right:0;touch-action:none}
   .ra-d .ra-dg{display:inline}
   .mb-row>.rowmenu.ra>summary{padding-bottom:8px}
@@ -5303,10 +5334,10 @@ p.wf-none{margin:0;padding:12px;font-size:calc(14px * var(--uz, 1));color:var(--
   padding:0;border:0;border-radius:8px;background:none;color:var(--muted);cursor:pointer}
 [data-wf-close]:hover{background:var(--surface-2)}
 @media (hover:hover) and (max-width:1179px){
-  body:not(.slot,.nochrome)>.wf-cols>.wf-detail{bottom:calc(53px + env(safe-area-inset-bottom))}      /* 앱 창의 칸에는 하단 탭이 없다 */
+  body:not(.slot,.nochrome)>.wf-cols>.wf-detail{bottom:calc(53px + var(--sab))}      /* 앱 창의 칸에는 하단 탭이 없다 */
 }
 /* 칸 하나 꼴 셸의 칸 문서는 레일 없는 창 폭(web/slot.js 의 표지 `data-wd-menu`)에서 하단 탭 줄을 든다 */
-html[data-wd-solo][data-wd-menu] body.slot>.wf-cols>.wf-detail{bottom:calc(53px + env(safe-area-inset-bottom))}
+html[data-wd-solo][data-wd-menu] body.slot>.wf-cols>.wf-detail{bottom:calc(53px + var(--sab))}
 /* 동작 판의 바닥에는 「정보 열기」가 있다 — 마킹 표지는 그 왼쪽에 선다(#20568) */
 @media (min-width:1180px){body:has(.wf-detail:not([hidden])) :is(.markpill,.markchip){right:min(var(--secw,0px) + 376px,100vw - 320px)}}
 /* 목록 폭 1280px 가운데(1회차 판단 9) — 1600px 밑 창의 읽기 폭 상한(1200px)보다 넓다. 좁은 창은 남은 폭 전부다 */
@@ -5434,7 +5465,7 @@ html[data-wd-solo][data-wd-menu] body.slot>.wf-cols>.wf-detail{bottom:calc(53px 
   .sd-acts [data-wf-dgl]>.dg-foot .btn.sm.btn{min-height:56px}
   /* 바닥 단추가 시트 끝까지 덮는다 — 안 덮으면 굴러간 글이 단추 밑으로 비친다 */
   .sheet.sdet:has([data-pl]),.sheet.sdet:has([data-pl])>.sd-body{padding-bottom:0}
-  .sheet.sdet:has([data-pl])>.sd-body>.sd-foot{padding-bottom:calc(12px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--border)}
+  .sheet.sdet:has([data-pl])>.sd-body>.sd-foot{padding-bottom:calc(12px + var(--sab));border-top:1px solid var(--border)}
   .sd-x>.dp[data-flow]{margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}
 }
 /* 머지 큐 띠(이슈 #1082 태스크 8) — merge_queue.render_strip → flow_view.strip. 흐름 머리의 비동기 조각이다. */
@@ -5705,7 +5736,7 @@ html[data-mb-wrote] .fr-bar{display:none}
 .mb-gm{overflow:hidden;font-size:calc(12px * var(--uz, 1));line-height:calc(16px * var(--uz, 1));color:var(--muted);white-space:nowrap;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .mb-dock{position:fixed;bottom:0;z-index:45;box-sizing:border-box;border-top:1px solid var(--border);background:var(--surface);
   box-shadow:0 -4px 16px color-mix(in srgb,var(--scrim) 30%,transparent)}
-.mb-dock-ph{left:0;right:0;padding-bottom:env(safe-area-inset-bottom)}
+.mb-dock-ph{left:0;right:0;padding-bottom:var(--sab)}
 .mb-dl{margin:0;padding:8px 16px;border-bottom:1px solid var(--border);font-size:calc(14px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));color:var(--text);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mb-dock-ph .mb-dl{white-space:normal}
@@ -5970,7 +6001,7 @@ html[data-mb-wrote] .fr-bar{display:none}
    온다. 여백·높이는 그 단추와 짝이다 */
 @media (max-width:1179px) and (pointer:coarse){
   .toast.nx-toast.nx-now{left:0;right:0;bottom:0;transform:none;translate:none;width:auto;max-width:none;flex-wrap:wrap;justify-content:space-between;gap:8px 12px;
-    border-radius:18px 18px 0 0;padding:12px 16px calc(10px + env(safe-area-inset-bottom))}
+    border-radius:18px 18px 0 0;padding:12px 16px calc(10px + var(--sab))}
   .toast.nx-toast.nx-now>span{flex:1 1 0;min-width:0}
   .toast.nx-toast.nx-now button{min-height:44px;padding:0 8px}
   .toast.nx-toast.nx-now button.now{flex:1 0 100%;min-height:48px}
@@ -6141,7 +6172,7 @@ dialog.lconfirm.on::backdrop{opacity:1}
   .lform .grid{grid-template-columns:minmax(0,1fr)}
   dialog.lconfirm{margin:auto 0 0;width:100%;max-width:100%;border-radius:12px 12px 0 0;transform:translateY(100%);opacity:1}
   dialog.lconfirm.on{transform:none}
-  .lconfirm .lc-in{padding:16px 16px calc(24px + env(safe-area-inset-bottom))}
+  .lconfirm .lc-in{padding:16px 16px calc(24px + var(--sab))}
   .lconfirm .lc-acts .btn.sm{flex:1}
 }
 @media (prefers-reduced-motion:reduce){
@@ -6408,7 +6439,7 @@ dialog.rsv.on::backdrop{opacity:1}
 }
 @media (max-width:700px),(max-width:1179px) and (pointer:coarse){
   dialog.rsv{inset:auto 0 0 0;width:100%;height:auto;max-height:92dvh;border-radius:12px 12px 0 0;opacity:1;transform:translateY(100%)}
-  .rsv-in{padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
+  .rsv-in{padding:16px 16px calc(16px + var(--sab))}
 }
 @media (pointer:coarse){
   .rsv-x{min-height:44px;margin-top:-8px}
@@ -6749,6 +6780,11 @@ html.sw-open{overflow:hidden}
 .sw-lnk{border:0;background:none;color:var(--accent);font-family:inherit;font-size:inherit;padding:0;cursor:pointer;text-decoration:underline}
 .sw-note .sw-lnk{white-space:nowrap;flex:none}
 .sw-main{display:flex;flex:1;min-height:0}
+/* 「찾는 중」 줄(이슈 #20646) — 목록과 바닥 줄 사이 */
+.sw-wait{display:flex;align-items:center;gap:12px;flex:none;padding:4px 12px;border-top:1px solid var(--border);
+  font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+.sw-wtxt{flex:1;min-width:0}
+.sw-wait .sw-btn{flex:none}
 .sw-list{flex:1 1 56%;min-width:0;overflow-y:auto;padding:4px 0 8px;overscroll-behavior:contain}
 .sw-prev{flex:0 0 44%;min-width:0;border-left:1px solid var(--border);overflow:auto;padding:16px;background:var(--surface)}
 .sw.sw-noprev .sw-prev{display:none}
@@ -6791,6 +6827,8 @@ html.sw-open{overflow:hidden}
 .sw-lnum{color:var(--muted);font-variant-numeric:tabular-nums}
 .sw-code .sw-nm{flex:0 1 auto;max-width:40%}
 @container (max-width:599px){.sw-code .sw-tail{display:none}}
+/* 이슈 탭의 행(#20646) — 긴 제목이 맞은 자리 발췌를 밀어내지 않게 제목은 반까지. 다 보는 자리는 미리보기다 */
+.sw:not(.sw-phone) .sw-iss .sw-nm{max-width:50%}
 .sw-mb{display:none}
 .sw-more,.sw-more .sw-ic{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 .sw-danger .sw-nm{color:var(--danger)}
@@ -6837,6 +6875,8 @@ html.sw-open{overflow:hidden}
 .sw.sw-phone .sw-back:not([hidden]),.sw.sw-phone .sw-clr:not([hidden]){display:inline-flex}
 .sw-layer .sw.sw-phone{inset:0;top:0;left:0;transform:none;width:100%;height:100%;border-radius:0;border:0;box-shadow:none}
 .sw.sw-phone .sw-head{height:56px;padding:0 4px;gap:4px}
+/* 폰 머리에는 단추 셋이 늘 선다(이슈 #20646) — 돋보기를 걷어 검색 칸을 넓힌다. 뒤로 단추가 검색 창임을 말한다 */
+.sw.sw-phone .sw-lead{display:none}
 .sw.sw-phone .sw-ib{width:44px;height:44px}
 .sw.sw-phone .sw-q{height:44px}
 .sw.sw-phone .sw-tbtn{height:44px;font-size:calc(14px * var(--uz, 1))}
@@ -6872,7 +6912,8 @@ html.sw-open{overflow:hidden}
 .sw-sheet.open{transform:none;transition-timing-function:var(--sw-enter);transition-delay:0s;visibility:visible}
 .sw-sheet-scrim.open{opacity:1;pointer-events:auto}
 .sw-grab{width:32px;height:4px;border-radius:2px;background:var(--border);margin:0 auto 12px}
-.sw-sheet .sw-btn,.sw.sw-phone .sw-legend .sw-btn{min-height:44px}
+.sw-sheet .sw-btn,.sw.sw-phone .sw-legend .sw-btn,.sw.sw-phone .sw-wait .sw-btn,.sw.sw-phone .sw-empty .sw-btn{min-height:44px}
+.sw.sw-phone .sw-empty .sw-btn{margin-bottom:8px}
 .sw-sheet .sw-sheetclose{width:100%;justify-content:center;margin-top:16px}
 .sw-sheet .sw-filters{border:0;padding:0;flex-direction:column;align-items:flex-start}
 .sw-sheet .sw-filters label{min-height:44px}
@@ -6924,7 +6965,7 @@ html.sw-open{overflow:hidden}
 ::highlight(wd-find){background-color:var(--mark-bg);color:var(--text)}
 ::highlight(wd-find-cur){background-color:var(--accent);color:var(--accent-ink)}
 .inf-unclamp{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;-webkit-line-clamp:unset!important}
-.inf-chip{position:fixed;z-index:45;left:50%;transform:translateX(-50%);bottom:calc(8px + env(safe-area-inset-bottom,0px));
+.inf-chip{position:fixed;z-index:45;left:50%;transform:translateX(-50%);bottom:calc(8px + var(--sab));
   display:none;align-items:center;max-width:calc(100vw - 24px);box-sizing:border-box;border-radius:4px;overflow:hidden;
   background:var(--surface);color:var(--text);border:1px solid var(--control-border);box-shadow:var(--pop-shadow);
   font-size:calc(14px * var(--uz, 1));line-height:1.5;letter-spacing:0}
@@ -7183,7 +7224,7 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
   /* 시트 아래 여백까지 덮는다 — 안 덮으면 긴 진단의 글이 바닥 단추 밑으로 비친다 */
   .sheet.sdet:has(.sd-foot>.dg-foot:not(:empty)){padding-bottom:0}
   .sheet.sdet:has(.sd-foot>.dg-foot)>.sd-body{padding-bottom:0}
-  .sd-foot:has(>.dg-foot){padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}
+  .sd-foot:has(>.dg-foot){padding-bottom:calc(12px + var(--sab))}
 }
 /* 누를 때 받는 덧줄(이슈 #20018 판 3, web/rowpanel.js `lateFetch`) — 진단의 표는 판·시트 덧줄 표(56px)가 아니라 제 폭을 쓴다. 바닥이 비면 바닥
    칸도 없고, 행의 꼬리가 결론과 같은 말이면 꼬리를 감춘다(`rp-dup`) */
@@ -7584,7 +7625,7 @@ a.sl-opt{text-decoration:none}  /* 승인 카드의 「고칠 곳 적기」(이�
   max-width:calc(100vw - 32px);padding:8px 12px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:8px;
   font-size:calc(14px * var(--uz, 1));line-height:1.5;letter-spacing:normal;word-break:keep-all;overflow-wrap:anywhere}
 .hkline[hidden]{display:none}
-@media (max-width:1179px){.hkline{bottom:calc(72px + env(safe-area-inset-bottom))}}
+@media (max-width:1179px){.hkline{bottom:calc(72px + var(--sab))}}
 /* 글 칸 안내 줄 — 칸 밖이면 「r 로 여기 쓰기」(켬일 때만 그린다), 폼 안에 포커스가 있으면 보내는 키와 Esc. 끔이라 칸 밖 글이 없으면
    보이는 자식이 없어 줄 높이가 0 이 된다(여백도 자식이 진다 — `.cmphint:not(:has(.ch-out))` 로 줄째 숨기면 이 판 chromium 이
    문서를 읽다 렌더러째 죽었다, 2026-12-04 실측). 대화 면 줄은 폼 flex 간격 8px 를 음수 여백으로 되돌린다. 잠긴 글 칸(대화 면,
@@ -7638,7 +7679,7 @@ body.hinting .drfoot kbd,body.hinting .ch>.num{visibility:hidden}
 .hkpromo>span:not(.msr){min-width:0}
 .hkpromo button{flex:none;border:0;background:none;color:var(--accent);cursor:pointer;font-family:inherit;font-size:calc(12px * var(--uz, 1));font-weight:600;
   line-height:1.5;min-height:24px;padding:0 4px;border-radius:4px}
-@media (max-width:1179px){.hkpromo{left:16px;bottom:calc(72px + env(safe-area-inset-bottom))}}
+@media (max-width:1179px){.hkpromo{left:16px;bottom:calc(72px + var(--sab))}}
 body.nochrome .hkpromo{left:16px}   /* 패널·따로 연 창엔 레일이 없다(#20485 5-5) */
 @media (pointer:coarse){.tipbox,.hkpromo{display:none}}
 /* /keys 본문(판단 19·41·42) — 폼 하나가 화면 전부라 폼 주소(form[action$="/keys/save"])로 범위를 잡는다(새 클래스 없음 —
@@ -7736,9 +7777,9 @@ dialog.nover{width:100vw; height:100dvh; max-width:none; max-height:none; margin
 dialog.nover[open]{display:flex; flex-direction:column}
 dialog.nover::backdrop{background:rgba(0,0,0,.5)}
 .btn.nover-x,.btn.nback{background:var(--surface); color:var(--text); border:1px solid var(--border)}
-.nover-x{flex:none; min-height:44px; margin:calc(6px + env(safe-area-inset-top)) 8px 6px; font-weight:600}
+.nover-x{flex:none; min-height:44px; margin:calc(6px + var(--sat)) 8px 6px; font-weight:600}
 .nover iframe{flex:1; min-height:0; width:100%; border:0; border-top:1px solid var(--border); background:var(--bg)}
-.nback{position:fixed; z-index:60; top:calc(6px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%);
+.nback{position:fixed; z-index:60; top:calc(6px + var(--sat)); left:50%; transform:translateX(-50%);
   min-height:44px; box-shadow:var(--shadow); font-weight:600}
 @media (min-width:900px){
   dialog.nover{width:min(860px,92vw); height:min(900px,92vh); margin:auto; border:1px solid var(--border); border-radius:12px}
@@ -7838,7 +7879,7 @@ div.ss .ss-pri[disabled]{border-color:var(--border);background:var(--surface-2);
 .ss-kb{flex:1;min-width:0;color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 /* 크게 보기 — 나갈 그림 파일 그대로 */
 .ss-view{position:fixed;inset:0;z-index:79;display:flex;flex-direction:column;background:var(--photo-bg);color:var(--photo-ink)}
-.ss-vh{display:flex;align-items:center;gap:8px;padding:4px 8px 4px 16px;padding-top:calc(4px + env(safe-area-inset-top))}
+.ss-vh{display:flex;align-items:center;gap:8px;padding:4px 8px 4px 16px;padding-top:calc(4px + var(--sat))}
 .ss-vh>span{flex:1;min-width:0}
 .ss-view .ss-btn{border-color:var(--photo-line);background:none}
 .ss-vb{flex:1;min-height:0;padding:0 16px 16px;overflow:auto;overscroll-behavior:contain}
@@ -7854,7 +7895,7 @@ div.ss .ss-pri[disabled]{border-color:var(--border);background:var(--surface-2);
 .ss-toast .ss-m{gap:0;max-width:min(344px,calc(100vw - 168px))}
 .ss-toast .ss-two{color:var(--muted);font-size:calc(12px * var(--uz, 1))}
 .ss-toast .ss-go{border-color:transparent;background:none;color:var(--accent)}
-@media (max-width:1179px){.ss-toast{left:50%;bottom:calc(76px + env(safe-area-inset-bottom))}}
+@media (max-width:1179px){.ss-toast{left:50%;bottom:calc(76px + var(--sab))}}
 .nochrome .ss-toast{left:50%}   /* 패널·따로 연 창엔 레일이 없다(#20485 5-5) */
 @media (pointer:coarse){
   html.ss-open{overflow:hidden}
@@ -7868,7 +7909,7 @@ div.ss .ss-pri[disabled]{border-color:var(--border);background:var(--surface-2);
   .ss-grip i{width:32px;height:4px;border-radius:2px;background:var(--control-border)}
   .ss-body{grid-template-columns:120px minmax(0,1fr);gap:8px 12px}
   .ss-shot img{max-height:120px}
-  .ss-f{padding-bottom:max(16px,env(safe-area-inset-bottom))}
+  .ss-f{padding-bottom:max(16px,var(--sab))}
   .ss-f .ss-pri{flex:1}
   .ss-vb{padding:0}
 }
@@ -7951,3 +7992,6 @@ a.tlock[hidden]{display:none}
 .navpick>a.nplock.hov{background:var(--sel-bg)}
 /* 머지 큐 띠의 잠긴 토글(이슈 #20575) — 폰 폭에서 링크가 잘리지 않게 그 묶음만 줄을 바꾼다 */
 .wf-strip .wf-sg:has(>a.tlock){flex-wrap:wrap;white-space:normal}
+/* 모델과 effort 짝 맞추기의 안내 줄(이슈 #20644, `web/modelpick.js`) — effort 칸 바로 뒤. 가로로 늘어선 칸 줄에서는 제 줄을 차지한다 */
+.mp-note{flex-basis:100%;width:100%;min-width:0;margin:4px 0 0;color:var(--muted);font-size:calc(12px * var(--uz, 1));font-weight:400;
+  line-height:1.5;white-space:normal;overflow-wrap:anywhere}

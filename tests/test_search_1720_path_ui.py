@@ -17,7 +17,7 @@ def _slow(monkeypatch):
     """기여자 마감을 5초로 늘린다 — 머지 게이트(xdist 병렬) 부하에 30·250ms 마감이 잘려 「마감 초과 — 일부만」 으로 행이 덜
     오면 본문 탭은 행 수가, 「+」 시험은 개수 없는 「+」 가 진다(이슈 #1971 부하 재현). 다른 검색 시험의 `_slow`·`_only` 와 같은 꼴."""
     import searchstream
-    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(deadline_ms=5000) for c in searchstream.CONTRIBUTORS))
+    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(soft_ms=5000) for c in searchstream.CONTRIBUTORS))
 
 PW = os.environ.get("PLAYWRIGHT_MODULE") or os.path.expanduser("~/git/EdgeSquare/tests/e2e/node_modules/playwright")
 
@@ -71,26 +71,27 @@ def test_window_draws_path_error_and_zero():
 def test_path_notice_per_tab():
     got = _node("""
       var on = {text: 'devicerelay', files: 263, error: null};
-      console.log(JSON.stringify(['all', 'file', 'name', 'body', 'rec', 'talk', 'act'].map(function(t){ return S.pathNotice(t, on); })
+      console.log(JSON.stringify(['all', 'file', 'name', 'body', 'rec', 'talk', 'act', 'issue'].map(function(t){ return S.pathNotice(t, on); })
         .concat([S.pathNotice('all', {text: 'x', files: 0}), S.pathNotice('all', {text: 'x', files: null}),
                  S.pathNotice('all', {text: 'x', files: 3, error: 'e'}), S.pathNotice('all', null)])));""")
-    assert got[:7] == ["경로 「devicerelay」 — 파일 263개 안에서 찾았다. 이슈·기록·대화는 뺐다",
+    assert got[:8] == ["경로 「devicerelay」 — 파일 263개 안에서 찾았다. 이슈·기록·대화는 뺐다",
                        "경로 「devicerelay」 — 파일 263개 안에서 찾았다",
                        "경로 「devicerelay」 — 파일 263개 안에서 찾았다",
-                       "경로 「devicerelay」 — 파일 263개 안에서 찾았다. 관제소 기록 본문은 뺐다",
-                       None, None, None]
-    assert got[7] is None                       # 파일 0 — 빈 화면(D7 가)이 말한다
-    assert got[8] == "경로 「x」 안에서 찾았다. 이슈·기록·대화는 뺐다"                      # 색인 전 — 파일 수를 모른다
-    assert got[9] is None and got[10] is None
+                       "경로 「devicerelay」 — 파일 263개 안에서 찾았다",
+                       None, None, None, None]
+    assert got[8] is None                       # 파일 0 — 빈 화면(D7 가)이 말한다
+    assert got[9] == "경로 「x」 안에서 찾았다. 이슈·기록·대화는 뺐다"                      # 색인 전 — 파일 수를 모른다
+    assert got[10] is None and got[11] is None
 
 
 def test_path_off_tabs():
-    got = _node("console.log(JSON.stringify(['rec', 'talk', 'all'].map(S.pathOffTab)));")
-    rec, talk, other = got
-    assert rec["head"] == "경로가 켜져 있어 기록은 찾지 않았다" and rec["items"] == ["이슈·이슈 기록·리포트에는 경로가 없다."]
+    got = _node("console.log(JSON.stringify(['rec', 'talk', 'all', 'issue'].map(S.pathOffTab)));")
+    rec, talk, other, issue = got
+    assert rec["head"] == "경로가 켜져 있어 기록은 찾지 않았다" and rec["items"] == ["리포트·프로젝트·회의록·메모에는 경로가 없다."]
     assert [a["label"] for a in rec["acts"]] == ["경로 풀고 기록에서 찾기"]
     assert talk["head"] == "경로가 켜져 있어 대화는 찾지 않았다"
     assert [a["label"] for a in talk["acts"]] == ["경로 풀고 대화에서 찾기"] and other is None
+    assert issue["head"] == "경로가 켜져 있어 이슈는 찾지 않았다" and [a["label"] for a in issue["acts"]] == ["경로 풀고 이슈에서 찾기"]
 
 
 def test_layer0_scoped_keeps_actions_and_jump_only():
@@ -140,27 +141,27 @@ def test_window_path_field_contract():
 
 
 def test_window_path_memory_contract():
-    """D6·D32 — 이 브라우저 탭 동안만(sessionStorage `sw.path`), 옛 `sw.opts.bo.g` 는 옮기지 않고 지운다, 페이지 꼴은 주소
+    """D6·D32 — 이 브라우저 탭 동안만(sessionStorage `sw.path`), 옛 `sw.opts.bo` 는 옮기지 않고 지운다(#20646), 페이지 꼴은 주소
     `g=` 가 이긴다."""
     w = ui.SEARCHWIN_JS
     assert "function savedPath(){ var g = ss('sw.path');" in w
-    assert "if (o && o.bo && typeof o.bo === 'object' && 'g' in o.bo){ delete o.bo.g; ls('sw.opts', o); }" in w
+    assert "if (o && typeof o === 'object' && 'bo' in o){ delete o.bo; ls('sw.opts', o); }" in w
     assert "function boFrom(o){ return {c: !!o.c, w: !!o.w, re: !!o.re}; }" in w
     assert "P.keepPath = function(){ if (this.mode === 'win') ss('sw.path', this.st.path); else this.urlSync(); };" in w
     assert "var up = new URLSearchParams(location.search), ug = up.get('g');" in w
     assert "if ((this.st.path || '').trim()) p.g = this.st.path.trim();          /* 페이지 꼴은 주소에 경로를 남긴다(D32) */" in w
-    # 본문 손잡이도 같은 규칙(UX 결정 42, 이슈 #20137) — 주소에 하나라도 있으면 셋 다 주소가, 없으면 기억한 값. 본문 탭 주소는
+    # 본문 손잡이도 같은 규칙(UX 결정 42, 이슈 #20137) — 주소에 하나라도 있으면 셋 다 주소가, 없으면 기억한 값. 동작 탭 밖 주소는
     # 흘려보내기 요청과 같은 함수(`boParams`)로 쓴다. 동작은 사본 콘솔 점검기 tests/live/code-find.mjs [29]·[41] 이 잰다
     assert "if (!p.has('c') && !p.has('w') && !p.has('mode')) return null;" in w
     assert "var ub = urlBo(up);\n    if (ub) sw.st.bo = ub;" in w
-    assert "if (this.st.tab === 'body') this.boParams(p);" in w and "if (tab === 'body') this.boParams(p);" in w
+    assert "if (this.st.tab !== 'act') this.boParams(p);" in w and "if (tab !== 'act') this.boParams(p);" in w
 
 
 def test_window_path_keys_contract():
     w, s = ui.SEARCHWIN_JS, ui.SEARCH_JS
     assert "KeyK: {act: 'path'}" in s
     assert "if (a.act === 'path'){ this.pathFocus(); return; }" in w                          # 탭을 가리지 않는다
-    assert "본문 탭의 손잡이다" in w and "a.act === 'opt' || a.act === 'mask'" not in w
+    assert "동작 탭에는 단추가 닿지 않는다" in w and "a.act === 'opt' || a.act === 'mask'" not in w
     assert "if (a.act === 'esc' || a.act === 'path'){ e.preventDefault(); me.inp.focus(); return; }" in w
     assert "var PATH_PASS = {move: 1, first: 1, last: 1, tab: 1, open: 1, newtab: 1, copy: 1, talk: 1};" in w
     assert "'<span class=\"sw-k3\"><kbd>Esc</kbd> 검색 칸으로</span>'" in w and "<kbd>K</kbd> 경로</span>'" in w
@@ -274,7 +275,7 @@ def test_path_field_in_a_real_browser(tmp_path):
         p = subprocess.run(["node", str(js), c.base], capture_output=True, text=True, timeout=180)
     assert p.returncode == 0, p.stderr
     out = json.loads(p.stdout.strip().splitlines()[-1])
-    assert out["optsAfterOpen"] == {"filt": {"edge": False}, "bo": {"c": True}}           # 옛 마스크는 지웠다
+    assert out["optsAfterOpen"] == {"filt": {"edge": False}}           # 옛 손잡이 기억(마스크 포함)은 지웠다
     assert out["pathAfterOpen"] == ""
     for row in out["altk"]:
         assert row["inPath"] and row["visible"] and row["back"], row
@@ -292,26 +293,24 @@ def test_path_field_in_a_real_browser(tmp_path):
 
 # ── 후보 4 — 본문 탭 두 묶음(D10·D25), 코드 줄 행 꼴(D26), 발췌 시작(D27) ────────────────────────
 
-def test_body_tab_two_groups_code_first_fifteen_each():
+def test_body_tab_holds_code_lines_only():
     got = _node("""
       var st = S.newView({q: 'FEATURE_DISABLED', gen: 1, tab: 'body'}), code = [], text = [];
       for (var i = 0; i < 20; i++) code.push({key: 'c:f' + (10 + i) + '.java:1', kind: 'code', title: 'f' + (10 + i) + '.java:1', line: 1});
+      code.push({key: 'c:z.java:9', kind: 'code', title: 'z.java:9', line: 9, phrase: true});
       for (var j = 0; j < 27; j++) text.push({key: 'i:' + (100 + j), kind: 'issue', title: 'issue ' + j, grade: 2});
-      text.push({key: 'i:999', kind: 'issue', title: '구', grade: 4, phrase: true});
       S.addChunk(st, {contrib: 'text', gen: 1, done: true, items: text});
       S.addChunk(st, {contrib: 'code', gen: 1, done: true, items: code});
-      var lay = S.layout(st), r = [lay.code.length, lay.btext.length, lay.more.code, lay.more.btext, lay.more.body, lay.body.length,
-                                   lay.code[0].key, lay.btext[0].key];
-      S.expand(st, 'code'); lay = S.layout(st); r.push(lay.code.length, lay.btext.length);
+      var lay = S.layout(st), r = [lay.code.length, lay.more.code, lay.more.body, lay.body.length, lay.code[0].key];
+      S.expand(st, 'code'); lay = S.layout(st); r.push(lay.code.length);
       var all = S.newView({q: 'FEATURE_DISABLED', gen: 1, tab: 'all'});
       S.addChunk(all, {contrib: 'text', gen: 1, done: true, items: text});
       S.addChunk(all, {contrib: 'code', gen: 1, done: true, items: code});
       r.push(S.layout(all).code === undefined, S.CAP_GROUP);
       console.log(JSON.stringify(r));""")
-    assert got[:6] == [15, 15, 5, 13, 18, 30]                      # 묶음마다 15행 뒤 접기, 합 30 = CAP_TAB
-    assert got[6].startswith("c:") and got[7] == "i:999"            # 코드 줄이 먼저, 묶음 안은 구가 먼저
-    assert got[8:10] == [20, 15]                                    # 「코드 줄 N개 더 보기」 는 그 묶음만 편다
-    assert got[10] is True and got[11] == 15                        # 전체 탭은 그대로(한 묶음)
+    assert got[:4] == [15, 6, 6, 15] and got[4] == "c:z.java:9"      # 15행 뒤 접기, 구가 먼저, 관제소 기록 본문은 안 선다(#20646)
+    assert got[5] == 21                                             # 「코드 줄 N개 더 보기」
+    assert got[6] is True and got[7] == 15                          # 전체 탭은 그대로(한 묶음)
 
 
 def test_folder_tail():
@@ -330,12 +329,10 @@ def test_window_code_row_shape_contract():
     assert ".sw-list{container-type:inline-size}" in css
     assert "@container (max-width:599px){.sw-code .sw-tail{display:none}}" in css
     assert ".sw-lnum{color:var(--muted)" in css
-    # 본문 탭 묶음 머리 — 둘째 묶음(관제소 기록 본문)이 목록 아래 끝에 붙는다
+    # 본문 탭 묶음은 코드 줄과 브랜치·워크트리 둘뿐이다(#20646) — 둘째 머리가 목록 아래 끝에 붙는다(#1722 B13)
     assert "{key: 'code', word: '코드 줄', rows: lay.code, cs: ['code'], dock: false}" in w
-    # 브랜치·워크트리 묶음이 서면(개인 콘솔) 둘째 묶음은 그것이다(#1722 B13) — 관제소 기록 본문은 그때 붙지 않는다
     assert "{key: 'branch', word: '브랜치·워크트리', rows: lay.branch, cs: BRANCH_C, dock: true, off: !brOn}" in w
-    assert ("{key: 'btext', word: '관제소 기록 본문', rows: lay.btext, cs: ['text'], dock: !brOn, "
-            "off: this.optOn() || this.pathOn('body')}") in w
+    assert "btext" not in w and "손잡이를 켜면 코드 본문만" not in w
 
 
 _BODY_TAB_JS = r"""
@@ -374,7 +371,7 @@ console.log(JSON.stringify(out));
 
 @pytest.mark.skipif(not (os.path.isdir(PW) and shutil.which("node")), reason="Playwright·node 없음")
 def test_body_tab_in_a_real_browser(tmp_path, monkeypatch):
-    """후보 4 의 다 됐다고 보는 기준 — 본문 탭 `FEATURE_DISABLED` 의 1행이 코드 줄이고 두 묶음 머리가 보이며, 1280·1024 창에서
+    """후보 4 의 다 됐다고 보는 기준 — 본문 탭 `FEATURE_DISABLED` 의 1행이 코드 줄이고 두 묶음(코드 줄, 브랜치·워크트리) 머리가 보이며, 1280·1024 창에서
     행 안 맞은 낱말이 잘린 행이 0. 시험 콘솔(임시 자료)에 작은 코드 트리와 본문 색인을 실어 진짜 브라우저로 잰다."""
     import search
     from helpers import index_docs
@@ -399,8 +396,8 @@ def test_body_tab_in_a_real_browser(tmp_path, monkeypatch):
     for w in ("1280", "1024"):
         r = out[w]
         assert r["first"] is True, r
-        assert r["heads"] == ["code", "branch", "btext"], r          # 개인 콘솔은 둘 사이에 브랜치·워크트리(#1722 B1)
-        assert r["seen"] >= 20 and r["clipped"] == [], r
+        assert r["heads"] == ["code", "branch"], r          # 관제소 기록 본문은 이슈·기록 탭으로 갔다(#20646)
+        assert r["seen"] >= 1 and r["clipped"] == [], r
         assert "HoldService.java:97" in r["names"] and "…/share/service" in r["tails"], r
 
 
@@ -411,8 +408,8 @@ def test_split_err_follows_the_15_4_table():
     import searchstream
     cases = [
         search.INDEX_CUT_NOTICE,                                                        # 더 있다 → +
-        searchstream.DEADLINE_ERROR.format(ms=30),                                      # 마감 → 경고 줄
-        searchstream.DEADLINE_ERROR.format(ms=30) + " · " + search.INDEX_CUT_NOTICE,    # 앞은 경고 줄, 뒤는 +
+        searchstream.STOP_ERROR,                                          # 상한 → 경고 줄
+        searchstream.STOP_ERROR + " · " + search.INDEX_CUT_NOTICE,        # 앞은 경고 줄, 뒤는 +
         searchstream.NAME_BUILDING,
         search.INDEX_BUILDING_NOTICE + " · " + search.INDEX_CUT_NOTICE,
         search.INDEX_MISSING_NOTICE,                                                    # 빨간 상자 → 경고 줄
@@ -432,7 +429,7 @@ def test_split_err_follows_the_15_4_table():
 
 def test_window_cut_plus_contract():
     w = ui.SEARCHWIN_JS
-    assert "var sp = S.splitErr(info.error), h = '';" in w
+    assert "var sp = S.splitErr(S.noBad(info.error)), h = '';" in w
     assert "' <span class=\"sw-n sw-cut\" title=\"' + t + '\" aria-label=\"' + t + '\">' + (n || '') + '+</span>'" in w
     assert "var t = esc(n ? S.cutTitle(n) : '더 있다 — 낱말을 더 치면 좁혀진다');" in w
     assert "me.countHTML(n, cut)" in w
@@ -496,14 +493,14 @@ def test_cut_is_a_plus_not_a_red_box_in_a_real_browser(tmp_path, monkeypatch, ed
 
 
 def test_path_zero_does_not_claim_absence_when_partial():
-    """갈래가 마감을 넘겨 0행으로 왔으면 「파일 N개에 없다」 가 거짓이다 — 덜 온 까닭을 싣고 「경로 고치기」 를 준다(머지 전
+    """갈래가 상한에 닿아 0행으로 왔으면 「파일 N개에 없다」 가 거짓이다 — 덜 온 까닭을 싣고 「경로 고치기」 를 준다(머지 전
     사본 콘솔 확인: 첫 기동 직후 경로 「devicerelay, a, b, c, !test」 에서 코드 갈래가 마감 250ms 를 넘겨 0행)."""
     got = _node("""console.log(JSON.stringify([
-      S.pathZero({q: 'FEATURE_DISABLED', text: 'a, b', files: 47817, partial: ['마감 250ms 초과 — 일부만']}),
+      S.pathZero({q: 'FEATURE_DISABLED', text: 'a, b', files: 47817, partial: ['2분까지만 찾았다 — 일부만']}),
       S.pathZero({q: 'FEATURE_DISABLED', text: 'a, b', files: 47817, partial: []}),
-      S.pathZero({q: 'FEATURE_DISABLED', text: 'zz', files: 0, partial: ['마감 250ms 초과 — 일부만']})]));""")
+      S.pathZero({q: 'FEATURE_DISABLED', text: 'zz', files: 0, partial: ['2분까지만 찾았다 — 일부만']})]));""")
     part, whole, none = got
     assert part["kind"] == "partial" and "없다" not in part["head"]
-    assert part["items"][0] == "마감 250ms 초과 — 일부만" and part["acts"][0]["act"] == "path-fix"
+    assert part["items"][0] == "2분까지만 찾았다 — 일부만" and part["acts"][0]["act"] == "path-fix"
     assert whole["kind"] == "empty"
     assert none["kind"] == "none"

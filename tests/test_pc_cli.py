@@ -242,6 +242,11 @@ def test_version_four_copy_works_but_says_the_perf_values_need_five():
     lines, ok = _check(dict(PROBE), stat=dict(STAT, version=pcagent.AGENT_VERSION))
     assert ok and f"✔ PC 쪽 프로그램 판 {pcagent.AGENT_VERSION}" in lines and not any("판 5 부터다" in x for x in lines)
 
+def test_version_five_copy_works_but_says_the_console_copy_needs_six():
+    lines, ok = _check(dict(PROBE), stat=dict(STAT, version=5))
+    assert ok and "✔ PC 쪽 프로그램 판 5 — 관제소의 사본은 판 6 부터 받는다. 사본을 둘 PC 면 다시 복사한다" in lines
+    assert any("$ scp " in x for x in lines) and not any("성능 탭" in x for x in lines)
+
 def test_java_line_is_informational_and_names_what_it_gates():
     ok_java = {"path": "/usr/bin/java", "version": "17.0"}
     lines, ok = _check(dict(PROBE, java=ok_java))

@@ -675,4 +675,4 @@ def test_solo_statusbar_rows_and_narrow_hide():
     narrow = head[head.index("@media (max-width:767px)"):]
     narrow = narrow[:narrow.index("\n}")]
     assert "--desk-bar:0px" in narrow and "footer.sb{display:none}" in narrow and "minmax(0,1fr) 0}" in narrow
-    assert "body.desk[data-desk-solo] :is(.fab,.fabtog){bottom:calc(64px + var(--desk-bar) + env(safe-area-inset-bottom))}" in css
+    assert "body.desk[data-desk-solo] :is(.fab,.fabtog){bottom:calc(64px + var(--desk-bar) + var(--sab))}" in css

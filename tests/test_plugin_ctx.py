@@ -79,8 +79,28 @@ def test_json_flags_past_cut_line(tmp_path, monkeypatch, capsys):
                                             "cache_read_input_tokens": 298_000}}}) + "\n")
     monkeypatch.setattr(ctx, "find_transcript", lambda sid: str(t))
     monkeypatch.delenv("ESQ_CTX_BUDGET", raising=False)
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "none"))
     monkeypatch.setattr(sys, "argv", ["ctx.py", "abc", "--json"])
     assert ctx.main() == 0
     out = _j.loads(capsys.readouterr().out)
     assert out["past_cut_line"] is True and out["cut_line"] == 250_000
-    assert out["note"].startswith("⚠ 절단선 250K")
+    assert out["note"].startswith("⚠ 이 세션에 정한 상한 250K")
+    # 상한이 40만인 세션(이슈 #20692)에는 같은 점유를 넘었다고 하지 않는다
+    monkeypatch.setenv("ESQ_CTX_BUDGET", "400000")
+    assert ctx.main() == 0
+    out = _j.loads(capsys.readouterr().out)
+    assert out["past_cut_line"] is False and out["cut_line"] == 400_000 and "상한" not in out["note"]
+
+
+def test_cut_line_sources(tmp_path):
+    """발사가 준 값 → 관제소가 내보낸 기본값 → 못 읽을 때만 25만(이슈 #20692)."""
+    import json as _j
+    env = {"WATCHDOG_HOME": str(tmp_path)}
+    f = tmp_path / "subagent-brake.json"
+    assert ctx.cut_line(env) == 250_000
+    f.write_text(_j.dumps({"session_cut": 400_000}))
+    assert ctx.cut_line(env) == 400_000
+    assert ctx.cut_line({**env, "ESQ_CTX_BUDGET": "700000"}) == 700_000
+    for bad in ('{"cut": 0}', '{"session_cut": "400000"}', '{"session_cut": 40}', "[1]", "x"):
+        f.write_text(bad)
+        assert ctx.cut_line(env) == 250_000, bad

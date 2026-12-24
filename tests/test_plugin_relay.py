@@ -1414,6 +1414,7 @@ class ConsoleGuard(unittest.TestCase):
         self.assertEqual(ask({**base, "prompt": "둘째\n줄", "cwd": "/w"}),
                          (True, "ok", {"asked": True, "issues": [7], "team": False, "prompt": "둘째\n줄", "cwd": "/w"}))
         self.assertEqual(calls[0], [relay.GUARD_CLI, "permit", "aaaaaaaa", "--ledger", "7", "--json"])
+        self.assertEqual(ask({**base, "prompt": "글", "cwd": "/w", "ctx_budget": 250000})[2]["ctx_budget"], 250000)
         for extra in ({}, {"prompt": "글"}, {"cwd": "/w"}, {"prompt": "", "cwd": "/w"}, {"prompt": "글", "cwd": ""},
                       {"prompt": 1, "cwd": "/w"}):
             ok, why, seen = ask({**base, **extra})
@@ -1531,6 +1532,28 @@ class MainGuard(unittest.TestCase):
         self.assertEqual((args, kw["new_id"], kw["stop"]), ((7, "abcd1234"), "beef0000", True))
         self.assertIn("살려 둠    켬\n남은 글    2건 — 새 세대에 넘겨라\n정지    ", out)
         self.assertIn(" cwd=/w/repo ", m["log"].call_args[0][0])
+
+    def test_with_ctx_budget_rewrites_only_the_settings_env(self):
+        """조수의 끊을 선(이슈 #20692) — 옛 세대의 설정에 없거나 다른 값이어도 관제소가 준 값으로 띄운다."""
+        base = '{"crossSessionInbound":"accept","env":{"WATCHDOG_HOME":"/h","ESQ_CTX_BUDGET":"900000"}}'
+        flags = ["--effort", "high", "--settings", base, "--dangerously-skip-permissions"]
+        got = relay.with_ctx_budget(flags, 250000)
+        self.assertEqual(got[:3], ["--effort", "high", "--dangerously-skip-permissions"])
+        self.assertEqual(json.loads(got[got.index("--settings") + 1]),
+                         {"crossSessionInbound": "accept", "env": {"WATCHDOG_HOME": "/h", "ESQ_CTX_BUDGET": "250000"}})
+        self.assertEqual(json.loads(relay.with_ctx_budget([], 250000)[1]), {"env": {"ESQ_CTX_BUDGET": "250000"}})
+        for none in (None, 0, "250000", True):                   # 옛 관제소는 선을 안 준다 — 물려받은 그대로
+            self.assertEqual(relay.with_ctx_budget(flags, none), flags)
+        path = ["--settings", "/x/settings.json"]
+        self.assertEqual(relay.with_ctx_budget(path, 250000), path)
+
+    def test_ledger_relay_carries_the_ctx_budget(self):
+        ok, msg, seen = self.LEDGER_OK
+        rc, out, err, m = self._ledger(permit=(ok, msg, {**seen, "ctx_budget": 250000}))
+        self.assertEqual(rc, 0, err)
+        argv, _cwd = m["launch"].call_args[0]
+        self.assertEqual(argv.count("--settings"), 1)
+        self.assertEqual(json.loads(argv[argv.index("--settings") + 1])["env"], {"ESQ_CTX_BUDGET": "250000"})
 
     def test_ledger_relay_renames_without_losing_the_prompt(self):
         """잡 기록이 없거나 손 이름이면 허가 뒤에 관제소 이름으로 다시 짓는다 — 발사문과 폴더는 그대로다."""

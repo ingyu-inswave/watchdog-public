@@ -24,10 +24,10 @@ from helpers import sync_index
 
 @pytest.fixture(autouse=True)
 def _roomy_deadlines(monkeypatch):
-    """진짜 기여자의 마감(문서 30ms)을 넉넉히 편다 — 행의 수와 순서를 보는 시험이 부하 걸린 머지 게이트에서 마감에 잘려
-    흔들리지 않게(이슈 #20119). 마감 자체는 `test_search_stream.py` 가 본다."""
+    """진짜 기여자의 먼저 보내는 때를 넉넉히 편다 — 행의 수와 순서를 보는 시험이 부하 걸린 머지 게이트에서 먼저 온 조각이
+    끼어 흔들리지 않게(이슈 #20119). 그 동작 자체는 `test_search_stream.py` 가 본다."""
     monkeypatch.setattr(searchstream, "CONTRIBUTORS",
-                        tuple(c._replace(deadline_ms=max(c.deadline_ms, 5000)) for c in searchstream.CONTRIBUTORS))
+                        tuple(c._replace(soft_ms=max(c.soft_ms, 5000)) for c in searchstream.CONTRIBUTORS))
 
 
 def _put(kind, key, title, body="", meta=None):
@@ -312,7 +312,7 @@ def _mark(*names):
 
 
 def _stream(q, tab="all", **kw):
-    return [json.loads(b) for b in searchstream.response(q, tab, **kw)]
+    return [json.loads(b) for b in searchstream.response(q, tab, **kw) if b.strip()]
 
 
 def _doc_chunk(q, tab="all", **kw):
@@ -492,10 +492,10 @@ def test_scope_and_console_prefix_skip_docs():
 
 def test_quoted_query_on_the_doc_tab_reads_doc_bodies(doc_index):
     """정확히 「"…"」 는 본문만 찾는다 — 문서 탭에서 치면 그 본문은 문서 본문이다(문서 기여자만, 이름 색인은 안 묻는다).
-    다른 탭에서는 지금처럼 본문 탭이다."""
+    전체 탭도 제자리에서 찾고, 본문 탭은 코드 본문만이다."""
     assert searchstream.select(searchq.parse('"머지"'), "doc") == {"doc"}
-    assert "doc" not in searchstream.select(searchq.parse('"머지"'), "all")
-    assert searchstream.select(searchq.parse('"머지"'), "body") == searchstream.select(searchq.parse('"머지"'), "all") - {"jump"}
+    assert "doc" in searchstream.select(searchq.parse('"머지"'), "all")          # 전체 탭도 그 탭에 남아 문서까지 찾는다(이슈 #20646)
+    assert searchstream.select(searchq.parse('"머지"'), "body") == {"code", "branch"}
     assert "doc:g.html#b" in [r["key"] for r in _doc_items('"멈춘"', "doc")]
 
 

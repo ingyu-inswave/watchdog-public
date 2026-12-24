@@ -25,6 +25,7 @@ import view  # noqa: E402
 from test_sessionchat_js import _node  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+TALK = {"talk_gap": 3, "talk_font": "pretendard"}          # 대화 줄 간격·글꼴 공장값(이슈 #20662) — 그 둘의 시험은 `test_talk_read_setting.py`
 
 
 @pytest.fixture()
@@ -82,11 +83,12 @@ def test_talk_themes_point_at_view():
 
 def test_state_unset_and_at(conn):
     st = view.state(conn, None)
-    assert st == {"theme": "default", "fz_desk": 14, "fz_phone": 14, "at": "", "unset": view.KEYS, "lock": (), "team_lock": (),
-                  "raw": {"view.theme": "default", "view.fz_desk": "14", "view.fz_phone": "14"}}
+    assert st == {"theme": "default", "fz_desk": 14, "fz_phone": 14, **TALK, "at": "", "unset": view.KEYS, "lock": (), "team_lock": (),
+                  "raw": {"view.theme": "default", "view.fz_desk": "14", "view.fz_phone": "14",
+                          "view.talk_gap": "3", "view.talk_font": "pretendard"}}
     people.pref_set(conn, "view.theme", None, "term-dark")
     st = view.state(conn, None)
-    assert st["theme"] == "term-dark" and st["unset"] == ("view.fz_desk", "view.fz_phone") and st["at"]
+    assert st["theme"] == "term-dark" and st["unset"] == view.KEYS[1:] and st["at"]
 
 
 def test_state_at_is_latest_row(conn):
@@ -95,7 +97,7 @@ def test_state_at_is_latest_row(conn):
     conn.commit()
     st = view.state(conn, None)
     assert st["at"] == "2026-12-11T19:00:00" and st["fz_desk"] == 16 and st["fz_phone"] == 12
-    assert st["unset"] == ("view.theme",)
+    assert st["unset"] == ("view.theme", "view.talk_gap", "view.talk_font")
 
 
 def test_factory_value_saved_is_not_unset(conn):
@@ -108,7 +110,7 @@ def test_bad_stored_value_falls_back(conn):
     tracker.setting_set(conn, "view.theme", "nope")
     st = view.state(conn, None)
     assert st["fz_desk"] == 14 and st["theme"] == "default"
-    assert st["unset"] == ("view.fz_phone",)
+    assert st["unset"] == view.KEYS[2:]
 
 
 # ── 뿌리 속성 ────────────────────────────────────────────────────────────────
@@ -120,16 +122,16 @@ def test_root_attrs():
     assert 'data-fz-desk="16"' in a and 'data-fz-phone="12"' in a and 'data-view-unset=""' in a
     assert 'data-view-at="2026-12-11T19:00:00"' in a
     assert f'data-view-save="{ui.url("/settings/save")}"' in a
-    d = view.root_attrs({"theme": "default", "fz_desk": 14, "fz_phone": 14, "at": "", "unset": view.KEYS})
+    d = view.root_attrs({"theme": "default", "fz_desk": 14, "fz_phone": 14, **TALK, "at": "", "unset": view.KEYS})
     assert 'data-theme="default"' in d and "data-scheme" not in d
-    assert 'data-view-unset="view.theme view.fz_desk view.fz_phone"' in d
+    assert 'data-view-unset="view.theme view.fz_desk view.fz_phone view.talk_gap view.talk_font"' in d
     assert 'data-scheme="dark"' in view.root_attrs(dict(view.factory(), theme="term-hc"))
 
 
 def test_root_attrs_unset_list_from_json():
     """미리 짓기 ctx 는 JSON 을 건너 `unset` 이 목록으로 온다."""
     st = json.loads(json.dumps(view.factory()))
-    assert 'data-view-unset="view.theme view.fz_desk view.fz_phone"' in view.root_attrs(st)
+    assert 'data-view-unset="view.theme view.fz_desk view.fz_phone view.talk_gap view.talk_font"' in view.root_attrs(st)
 
 
 def test_root_attrs_save_carries_base(monkeypatch):
@@ -280,7 +282,7 @@ def test_boot_newer_device_copy_wins_without_pending():
         r = _boot(f"store['wd.view'] = JSON.stringify({copy})")
         assert r["a"]["data-theme"] == "term-hc" and r["st"]["--fz"] == "20px", copy
         assert r["writes"] == 0 and "viewPending" not in r["ds"], copy
-        assert r["boot"]["v"] == {"theme": "term-hc", "fz_desk": 20, "fz_phone": 20} and r["boot"]["P"] == []
+        assert r["boot"]["v"] == {"theme": "term-hc", "fz_desk": 20, "fz_phone": 20, **TALK} and r["boot"]["P"] == []
 
 
 def test_boot_empty_server_at_keeps_device_copy():
@@ -295,7 +297,7 @@ def test_boot_pending_keys_only_win():
     r = _boot("store['wd.view'] = JSON.stringify({theme:'term-hc', fz_desk:20, fz_phone:20, pending:['theme'], at:'2026-12-11T20:00:00',"
               " srv:'2026-12-11T18:00:00'})")
     assert r["a"]["data-theme"] == "term-hc" and r["st"]["--fz"] == "16px" and r["ds"]["viewPending"] == "1"
-    assert r["store"] == {"theme": "term-hc", "fz_desk": 16, "fz_phone": 12, "pending": ["theme"], "at": "2026-12-11T20:00:00",
+    assert r["store"] == {"theme": "term-hc", "fz_desk": 16, "fz_phone": 12, **TALK, "pending": ["theme"], "at": "2026-12-11T20:00:00",
                           "srv": "2026-12-11T19:00:00"}
 
 
@@ -408,3 +410,25 @@ def test_state_released_copy_is_unset(conn):
     _team(conn, "view.fz_phone", "", "")             # 풀린 자리 표지 — 없는 것으로 읽힌다
     st = view.state(conn, None)
     assert "view.fz_phone" in st["unset"] and st["fz_phone"] == 14
+
+
+def test_app_mark_goes_on_before_the_first_paint():
+    """이슈 #20651 — 관제소 앱 안(맨 위 창 `wdNative.v === 1`)이면 머리 인라인이 뿌리에 `wd-app` 을 달아 안전 여백이 처음부터 0 이다. 다른 출처면 던지지 않는다."""
+    boot = re.fullmatch(r"<script>(.*)</script>", view.boot_script(), re.S).group(1)
+    for top, want in (("{wdNative:{v:1}}", 1), ("{}", 0), ("{wdNative:{v:2}}", 0), ("{get wdNative(){throw new Error('다른 출처')}}", 0)):
+        js = ("var A={},C=[],d={getAttribute:function(k){return A[k]||null},setAttribute:function(k,v){A[k]=v},removeAttribute:function(){},dataset:{},"
+              "classList:{add:function(c){C.push(c)}},style:{setProperty:function(){}}},document={documentElement:d},"
+              "localStorage={getItem:function(){return null},setItem:function(){}},matchMedia=function(){return {matches:false}},top=%s;%s;"
+              "console.log(JSON.stringify([C.filter(function(c){return c==='wd-app'}).length,!!A['data-theme']]))" % (top, boot))
+        assert _node(js) == [want, True], top
+
+
+def test_screens_read_the_safe_area_from_one_place():
+    """이슈 #20651 — 앱은 안전 여백을 웹 화면 밖에서 비우니, 화면이 `env(safe-area-…)` 를 바로 쓰면 앱에서 빈 띠가 겹친다. 정의(shell.css `:root`) 한 곳만 쓰고
+    나머지는 `var(--sab)`·`var(--sat)` 다. 팀 서버 포털(`server/`)은 앱의 웹 화면이 아니라 뺀다."""
+    root = pathlib.Path(view.__file__).parent
+    hits = [f"{p.relative_to(root)}:{n}" for g in ("web/*", "*.py", "plugins/**/*") for p in root.glob(g) if p.suffix in (".css", ".js", ".py")
+            for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if "env(safe-area" in line]
+    assert len(hits) == 1 and hits[0].startswith("web/shell.css:"), hits
+    css = (root / "web/shell.css").read_text(encoding="utf-8")
+    assert "--sab:env(safe-area-inset-bottom,0px); --sat:env(safe-area-inset-top,0px);" in css and "html.wd-app{--sab:0px;--sat:0px}" in css

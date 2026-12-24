@@ -173,7 +173,7 @@ def menu(s, tm, fac=""):
     `fac` 은 공장값 구획(`factory_view.section`, 발행하는 관제소만)이다. 있으면 팀 항목 밑에 서고 팀 관리자가 아니어도 ⋯ 가 선다. 두 일이 함께
     서면 언제 누구에게 닿는지를 구획 머리로 가른다. 비면 글자가 종전과 같다(이슈 #20509)."""
     admin = tm is not None and tm.admin
-    if not (admin or fac) or s.kind == "secret":
+    if not (admin or fac) or defaults.per_console(s):
         return ""
     t, label = tm.r.team if admin else None, ui.esc(s.label)
     head = f'<br>{"잠금" if t["mode"] == "lock" else "팀 기본값"} {_q(s, t["value"])}' if t else ""
@@ -246,21 +246,27 @@ def _notes(s):
     return {"*": f"팀원 관제소의 「{s.label}」{teamset_notes._josa(s.label, '이', '가')} {{v}}{{이가}} 된다"}
 
 
-def specs_json(ctx, skip=()):
+def specs_json(ctx, skip=(), options=None):
     """거는 판이 읽는 칸 표(`#team-specs`, 관리자만) — `{키: {"l" 이름, "k" 종류, "o" 보기, "b" 폭, "u" 단위, "f" 공장값, "r" 결과 문장}}`.
-    칸 설명은 그 칸 줄에서 베낀다. `skip` 은 화면에 안 세운 칸의 키다(「구동기」 카드, 이슈 #20632)."""
+    칸 설명은 그 칸 줄에서 베낀다. `skip` 은 화면에 안 세운 칸의 키다(「구동기」 카드, 이슈 #20632).
+    `options` 는 세션 모델·effort 칸의 보기(`defaults.session_options`)다 — 판이 지금 값·공장값·팀 값으로 열리므로 셋을 늘 넣는다."""
     if ctx is None or not ctx["admin"]:
         return ""
     import settings_page
     out = {}
     for s in defaults.SPECS:
-        if s.kind == "secret" or s.key in skip:
+        if defaults.per_console(s) or s.key in skip:
             continue
         d = {"l": s.label, "k": s.kind, "f": _norm(s, s.default)}
         if s.kind == "bool":
             d["o"] = [["1", "켬"], ["0", "끔"]]
         elif s.options:
-            d["o"] = [[str(v), lb] for v, lb in s.options]
+            opts = (options or {}).get(s.key, s.options)
+            if s.pick:
+                res = ctx["res"][s.key]
+                team = (res.team["value"],) if res.team else ()
+                opts = defaults.with_value(s, opts, res.value, s.default, *team)
+            d["o"] = [[str(v), lb] for v, lb in opts]
         if s.kind == "int" and defaults.spec_bounds(s):
             d["b"], d["u"] = list(defaults.spec_bounds(s)), settings_page._unit(s)
         if teamset_notes.asks(s):

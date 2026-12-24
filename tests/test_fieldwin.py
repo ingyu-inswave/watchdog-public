@@ -72,13 +72,14 @@ def test_closed_window_without_a_closed_date_is_still_closed():
 
 
 def test_flow_row_of_an_earlier_open_generation_speaks_for_the_window():
-    """흐름 행은 사슬을 접은 대표 하나라 번호가 지금 세대와 다를 수 있다(미완이 여럿이면 가장 이른 미완, `tracker.collapse_chains`) — 창은
-    지금 세대부터 거슬러 처음 찾은 행으로 낱말을 정한다. 메뉴 수(`menucount.issue_count`)가 같은 행을 센다(리뷰 Minor 1)."""
+    """열린 세대마다 흐름 행이 있다(`tracker.collapse_chains`) — 창은 그 가운데 가장 급한 행의 말을 하고, 같으면 늦은 세대다(이슈 #20653). 메뉴 수(`menucount.issue_count`)가 같은 행을 센다(리뷰 Minor 1)."""
     issues = [_iss(2431, "[기술지원] 2026-12-07 고객사D"), _iss(2479, "고객사D 이어받기", parent=2431)]
     w = _wins(issues=issues, frows={2431: {"lead": "me", "asks": True, "repo": "edge"}})[2431]
     assert (w["now"], w["word"], w["scope"]) == (2479, "답 기다림", "edge") and fieldwin.hot(w)
     w = _wins(issues=issues, frows={2431: {"lead": "me", "asks": True}, 2479: {"lead": "work", "asks": False}})[2431]
-    assert w["word"] == "작업 중" and not fieldwin.hot(w)              # 지금 세대의 행이 있으면 그 행이다
+    assert w["word"] == "답 기다림" and fieldwin.hot(w)                # 앞 세대가 묻는 것이 지금 세대의 일에 가리지 않는다
+    w = _wins(issues=issues, frows={2431: {"lead": "", "repo": "a"}, 2479: {"lead": "", "repo": "b"}})[2431]
+    assert (w["word"], w["scope"]) == ("쉬는 중", "b")
 
 
 def test_window_without_a_date_has_an_empty_date_and_is_never_stale():

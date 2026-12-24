@@ -170,6 +170,16 @@ def test_commits_only_on_a_box_branch_are_not_listed(repo):
     assert shas["unmerged"] in rows, "사람의 브랜치는 그대로 나온다"
 
 
+@pytest.mark.parametrize("ref", ["refs/wip/pc1/i477-live", "refs/pc/pc1/heads/a/b"])
+def test_commits_only_on_a_copy_ref_are_not_listed(repo, ref):
+    """떠 둔 변경과 다른 PC 의 브랜치 사본(#20676)은 후보에도 미머지 집합에도 안 든다."""
+    r, shas = repo
+    sha = _sh(r, "commit-tree", "develop^{tree}", "-p", "develop", "-m", "[#477] 사본에만 있다")
+    _sh(r, "update-ref", ref, sha)
+    rows = {x["sha"]: x for x in commits.discover(477)[0]}
+    assert sha not in rows and shas["unmerged"] in rows
+
+
 @pytest.mark.parametrize("into, unmerged, branch", [
     ("develop", False, ""), ("i477-live", True, "i477-live")])
 def test_box_branch_merged_into_a_normal_branch_is_listed(repo, into, unmerged, branch):

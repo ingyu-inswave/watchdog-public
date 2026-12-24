@@ -1341,6 +1341,8 @@ function bind(root){
   }
   /* 보낸 글을 놓는다(실패 뒤 거두기·그만) — 저장소에는 남긴다. 글 칸으로 돌아오면 `draftText` 가 다시 쓴다 */
   function dsentDrop(t){ var i = dsent.indexOf(t); if (i >= 0) dsent.splice(i, 1); }
+  /* 폰의 「공유」로 이 대화에 넣은 것이 나갔다(이슈 #20652) — 앱이 들고 있던 것을 비우고 보낸 기록을 남긴다. 그런 것이 아니면 아무 일도 없다 */
+  function shared(){ if (win.wdShare) win.wdShare.sent(iid); }
   /* 다른 창의 바뀜을 따른다 — 이 창 글 칸이 마지막으로 맞춘 글 그대로일 때만(고친 것이 있으면 이 창 글이 앞선다). 이 창이 보내는 중인
      글은 다시 끌어오지 않는다. 폰 앱이 알림으로 새 창을 열어 보낸 뒤 돌아왔을 때 옛 창에 남은 글이 다시 저장되어 두 번 나가지 않게 */
   function dfollow(){
@@ -1370,15 +1372,17 @@ function bind(root){
       };
     } catch (x) { /* 못 쓴다 */ }
   }
+  /* `dhold` — 저장된 파일을 읽기 전의 그리기다. 아직 빈 `files` 로 쓰면 되살릴 파일이 지워진다(고치기로 돌아온 첨부와 고른 파일이 함께 든 초안) */
+  var dhold = false;
   function draftFiles(){
-    if (!talk) return;
+    if (!talk || dhold) return;
     var fl = files.slice();
     idb('readwrite', function(st){ if (fl.length) st.put(fl, iid); else st['delete'](iid); });
   }
   if (talk && ta) {
     dprune();
     var d0 = dread(DRAFT);
-    if (d0 && !ta.value) { ta.value = d0.t; kfids = (d0.f || []).slice(); if (kfids.length) draw(); }
+    if (d0 && !ta.value) { ta.value = d0.t; kfids = (d0.f || []).slice(); if (kfids.length) { dhold = true; draw(); dhold = false; } }
     if (d0 && d0.i > 0) dset(DRAFT, d0.t);            /* 옛 탭 저장소의 글이면 기기 저장소로 한 번 옮긴다(기기 글은 쓴 때를 그대로 둔다) */
     dsync = String(ta.value || '');
     widen();
@@ -1475,7 +1479,7 @@ function bind(root){
     p.unsure = !!j.unsure;                             /* 세션이 답하지 않아 들어갔는지 모른다 */
     /* 그새 닫힌 임시 조수다(409 `closed`, 결정 35) — 보내지 않았다. 그 글과 사진은 조수 글 칸으로 옮기고 끝난 대화 꼴이 된다 */
     if (j.closed && role === 'temp') { pendDrop(p); dsentDrop(p.text); closeMove({text: p.text, files: p.files}); closedSet(true); refresh(); return; }
-    if (j.mid) dsentDone(p.text);                      /* 받아졌다 — 남겨 둔 쓰던 글을 걷는다(이슈 #20252 리뷰) */
+    if (j.mid) { dsentDone(p.text); shared(); }        /* 받아졌다 — 남겨 둔 쓰던 글을 걷는다(이슈 #20252 리뷰) */
     if (j.mid && p.when === 'temp' && j.state === 'temp') giveMids[String(j.mid)] = 1;     /* 뜨면 그 대화로(결정 31, `givenSync`) */
     if (j.unstopped && p.stopping) note(NOTE_UNSTOPPED);
     if (j.retarget && j.retarget.sid && sel && sel.value !== String(j.retarget.sid)) { sel.value = String(j.retarget.sid); switched(); }
@@ -2726,7 +2730,7 @@ function bind(root){
     if (String(ta.value || '') === sent.text) ta.value = '';
     files = files.filter(function(f){ return sent.files.indexOf(f) < 0; });
     kfids = kfids.filter(function(k){ return !sent.kf.some(function(x){ return x.id === k.id; }); });
-    quickReset(); draw(); draftText(); widen(); relayDraw();
+    quickReset(); draw(); draftText(); widen(); relayDraw(); shared();
   }
   /* 실패 안내(점검표 12) — 상한(`chatsched.CAP_FULL`)은 그 글 그대로, 다른 400 은 까닭만, 닿지 못함·서버 오류는 [다시 걸기] */
   function schedFail(when, res){

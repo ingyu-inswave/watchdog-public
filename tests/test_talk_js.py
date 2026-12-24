@@ -1426,7 +1426,9 @@ _MENU = _BAR + r"""
 function menuFake(o, d){
   var m = at(new El('DIV')); m.hidden = true; m.focused = 0;
   m.focus = function(){ m.focused++; };
-  m.dataset = Object.assign({iid: '7', pinned: '0', coord: '0', pm: '', pe: '', dm: '', de: '', rounds: '1'}, d || {});
+  m.dataset = Object.assign({iid: '7', pinned: '0', coord: '0', pm: '', pe: '', dm: '', de: '', rounds: '1',
+    models: JSON.stringify({levels: ['low', 'medium', 'high', 'xhigh', 'max'], pick: 'claude', instead: 'opus', labels: {claude: 'Claude'},
+      rows: ['Opus', 'Sonnet', 'Fable'].map(function(n){ return [n.toLowerCase(), n, 'claude', ['low', 'medium', 'high', 'xhigh', 'max']]; })})}, d || {});
   var all = [];
   function row(act, kids, hidden){
     var b = at(new El('BUTTON'), 'tk-mi'); b.setAttribute('data-act', act); b.hidden = !!hidden;
@@ -1476,8 +1478,11 @@ function txt(el){ return String(el.innerHTML || el.textContent || '').replace(/<
 """
 
 
+_TM = ui.MODELPICK_JS + "\n" + ui.TALKMENU_JS      # 페이지가 싣는 차례
+
+
 def _menu_run(scenario):
-    return _run(scenario, extra=f"var TM = {json.dumps(ui.TALKMENU_JS)};\n" + _MENU)
+    return _run(scenario, extra=f"var TM = {json.dumps(_TM)};\n" + _MENU)
 
 
 def test_ended_session_the_server_accepts_shows_relaunch_and_no_kill():
@@ -1519,6 +1524,18 @@ def test_model_row_rests_with_the_state_word_while_waking():
     assert r["rest"] == ["true", "깨우는 중", ""]
     assert r["idle"] == [None, "다음 회차 Sonnet high"]
     assert r["off"] == "Sonnet high"
+
+
+def test_model_row_names_the_reserved_round_as_it_will_run():
+    """기본 구동기가 안 받는 모델을 예약했으면 ⋮ 줄도 시트처럼 실제로 뜨는 모델을 말한다(이슈 #20644)."""
+    r = _menu_run("""var w = bootMenu({pm: 'p/big', pe: 'high', models: JSON.stringify({levels: ['low', 'high'], pick: 'claude', instead: 'opus',
+        labels: {claude: 'Claude', api: 'API'}, rows: [['opus', 'Opus', 'claude', ['low', 'high']], ['p/big', 'p/big', 'api', ['low', 'high']]]})}), o = w.one, out = {};
+      w.reply(w.lastLoad(), 200, mfrag('s1', 'idle', '')); await flush(); o.root.tkMenu.sync();
+      out.idle = o.model.sel['.tk-mnext'].textContent;
+      w.fire(); w.reply(w.lastLoad(), 200, mfrag('s2', 'gone', 'next')); await flush(); o.root.tkMenu.sync();
+      out.off = o.model.sel['.tk-mcur'].textContent;
+      return out;""")
+    assert r == {"idle": "다음 회차 Opus high", "off": "Opus high"}
 
 
 def test_pin_saves_then_offers_undo_that_keeps_the_rank():
@@ -1715,7 +1732,16 @@ function body(p){ return decodeURIComponent(String(p.o.body)); }
 
 
 def _sheet_run(scenario):
-    return _run(scenario, extra=f"var TM = {json.dumps(ui.TALKMENU_JS)};\n" + _SHEET)
+    return _run(scenario, extra=f"var TM = {json.dumps(_TM)};\n" + _SHEET)
+
+
+def test_model_sheet_stays_shut_without_the_server_table():
+    """모델 표(`data-models`)가 없는 옛 조각에서는 모델 줄을 눌러도 시트를 안 연다(이슈 #20644)."""
+    r = _sheet_run("""var S = shellFake(), w = bootSheet({models: ''}, {win: {matchMedia: PH, esqSheet: S}});
+      w.reply(w.lastLoad(), 200, sfrag('s1', 'idle')); await flush();
+      press(w, {'data-act': 'model'});
+      return S.log;""")
+    assert r == []
 
 
 def test_phone_model_sheet_cuts_now_in_the_shell_sheet_and_hands_focus_back():

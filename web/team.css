@@ -94,22 +94,51 @@
 :is(html.team,html.mine) details.kfold{margin-top:8px;border-top:1px solid var(--border)}
 :is(html.team,html.mine) details.kfold>summary{cursor:pointer;padding:8px 4px;font-weight:600;color:var(--text)}
 
-/* ── 개인 접힌 메뉴의 폰 메뉴 시트(이슈 #1647 판단 28·51·53) — 개인 전용이라 `html.mine` 으로 시작한다(`web/sheet.js`
-   `MINE` 갈래가 내는 칸). 바닥(「내 메뉴」 절 + [닫기][내 메뉴 고치기])은 시트(`max-height:78vh` 안에서 구른다)의 아래
-   끝에 붙어, 시트를 열자마자 스크롤 없이 보인다. 셸 `.sheet` 의 바닥 여백은 이 바닥이 대신 진다 — 여백이 시트에 남으면
-   붙은 바닥 아래로 굴러가는 칸이 비쳐 보인다. 「도구 모두」 머리는 드로어 머리 글(`.dtoolsh`)과 같은 꼴이다. */
-html.mine .sheet:has(.smfoot){padding-bottom:0}
-html.mine .sheet .smfoot{position:sticky;bottom:0;z-index:1;margin-top:6px;background:var(--surface);
-  border-top:1px solid var(--border);padding-bottom:calc(10px + env(safe-area-inset-bottom))}
-html.mine .sheet .smfoot .smbar{margin-top:0;border-top:0}
-html.mine .sheet .smbar a.gb{text-decoration:none}
-/* 바닥 단추 줄 위 「「이름」 이름 바꾸기」 줄(이슈 #20485 판단 28) — 누르는 높이 44px, 강조색 글 */
-html.mine .sheet .sh-ren{display:flex;align-items:center;gap:12px;min-height:44px;padding:0 16px;border-top:1px solid var(--border);
-  color:var(--accent);font-size:calc(14px * var(--uz, 1));text-decoration:none}
-html.mine .sheet .sh-ren .msr{font-size:calc(20px * var(--uz, 1))}
-html.mine .sheet .stools{margin-top:6px;padding-top:10px;border-top:1px solid var(--border);color:var(--muted);
-  font-size:calc(11.5px * var(--uz, 1));font-weight:700;letter-spacing:0}
-@media (pointer:coarse){html.mine .sheet .smbar .gb{min-height:44px}}
+/* ── 개인 접힌 메뉴의 폰 메뉴 시트(이슈 #1647, 다시 짬 #20677) — 개인 전용이라 `html.mine` 으로 시작한다(`web/sheet.js` `mineHtml`).
+   위쪽(`.smstage`)은 고른 탭의 내용이고 바닥(`.smfoot`)은 탭 줄과 고른 메뉴다. 위쪽 높이는 탭과 상관없이 같다 — 달라지면 탭을 누를
+   때마다 시트가 오르내린다. 낮은 화면에서는 위쪽이 줄고 바닥은 그대로다(시트 `max-height:78vh`). 바닥 전체가 끌어 닫는 자리라
+   `touch-action:none` 이다. 셸 `.sheet` 의 바닥 여백은 이 바닥이 대신 진다. */
+@media (max-width:1179px) and (pointer:coarse){
+  html.mine .sheet:has(.smfoot){display:flex;flex-direction:column;padding-bottom:0}
+  html.mine .sheet:has(.smfoot)>.shandle{flex:none}
+}
+html.mine .smstage{flex:0 1 212px;min-height:96px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;touch-action:pan-y}
+html.mine .smstage::-webkit-scrollbar{display:none}
+html.mine .smfoot{flex:none;background:var(--surface);border-top:1px solid var(--border);padding-bottom:calc(8px + var(--sab));touch-action:none}
+html.mine :is(.smfoot,.smside) .sgrid{padding-top:0;padding-bottom:0}
+html.mine .smtabs{display:flex;align-items:stretch;padding:0 8px}
+html.mine .smtabs>[role=tablist]{display:flex;flex:1 1 0;min-width:0}
+html.mine .smtab,html.mine .smx{display:flex;align-items:center;justify-content:center;gap:4px;min-width:44px;min-height:44px;padding:0 12px;border:0;
+  background:none;color:var(--muted);font:inherit;font-size:calc(12px * var(--uz, 1));font-weight:600;white-space:nowrap;cursor:pointer}
+html.mine .smtab{position:relative}
+html.mine .smtab[aria-selected=true]{color:var(--text)}
+html.mine .smtab[aria-selected=true]::before{content:"";position:absolute;left:12px;right:12px;top:-1px;height:2px;background:var(--accent)}
+html.mine .smtab .dvbad{display:none;color:var(--danger);font-size:calc(16px * var(--uz, 1))}
+html.mine .smtab.vbad .dvbad{display:inline-block}
+html.mine .smx{padding:0;border-radius:8px}
+html.mine .smx .msr{font-size:calc(20px * var(--uz, 1))}
+html.mine :is(.smtab,.smx):active{background:var(--surface-2)}
+@media (max-width:374px){
+  html.mine .smtab{padding:0 8px}
+  html.mine .smtab[aria-selected=true]::before{left:8px;right:8px}
+}
+/* 「도구 모두」 — 묶음 이름은 왼쪽 칸, 화면은 오른쪽 네 열. 고른 메뉴보다 흐려 눈이 바닥으로 먼저 간다 */
+html.mine .smside{display:grid;grid-template-columns:44px minmax(0,1fr);padding-left:16px}
+html.mine .smside+.smside{border-top:1px solid var(--border)}
+html.mine .smside>small{padding-top:12px;font-size:calc(10.5px * var(--uz, 1));font-weight:600;line-height:1.35;color:var(--muted);
+  word-break:keep-all;overflow-wrap:anywhere}
+html.mine .smside .sgrid{padding-left:0}
+html.mine .smside .sgi:not(.on){color:var(--muted)}
+/* 「최근·대화」 — 칩은 보이는 높이 그대로 두고 누르는 자리만 44px 로 넓힌다 */
+html.mine .smchips{padding-top:0;padding-bottom:0}
+html.mine .smchips a{position:relative;margin:6px 0}
+html.mine .smchips a::after{content:"";position:absolute;inset:-6px 0}
+/* 「보기·고치기」 — 네 줄이 같은 꼴이다 */
+html.mine .smstage>.sscope{text-decoration:none}
+html.mine .smstage>.sscope:first-child{border-top:0}
+html.mine .smstage>.sscope>.msr:first-child{font-size:calc(20px * var(--uz, 1));color:var(--muted)}
+html.mine .smstage>.sscope>.ssl{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html.mine .smstage>.smedit.on{color:var(--accent)}
 /* 고른 화면 중 서브탭이 없는 화면의 빈 자리 표지 — 셸 `.chips{display:flex}` 가 hidden 을 이기므로 끈다(이슈 #1647 판 3) */
 html.mine body > .top + .chips[data-nosub]{display:none}
 

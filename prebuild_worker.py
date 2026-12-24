@@ -278,6 +278,8 @@ def serve(fin, fout):
 
 
 def main():
+    import servepy
+    servepy.adopt()               # 콘솔을 따라 다른 파이썬으로 돌아도 여기서 띄우는 자식은 지금 파이썬이다(이슈 #20670)
     fin, fout = _claim_stdio()
     try:
         return serve(fin, fout)

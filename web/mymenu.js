@@ -51,7 +51,7 @@
   var NARROW = 600;                  // 뿌리 폭이 이보다 좁으면 짧은 글(판단 45·67)
   var Y_KEY = 'wd.mymenu.y', SKIP_KEY = 'wd.mymenu.skipped';
   // 서버(mymenu_page.CUT·NOTE·DAYS_SR)와 같은 글 — 서버가 안 그린 상태로 바뀔 때 여기서 세운다(시험이 짝을 잰다)
-  var CUT = '폰 하단 탭은 여기까지 · 메뉴 시트 바닥 「다섯째~여덟째」: ', CUT_TOP = '여기부터 메뉴 시트 맨 위 「아홉째부터」';
+  var CUT = '폰 하단 탭은 여기까지 · 메뉴 시트 맨 아래 줄: ', CUT_TOP = '여기부터 메뉴 시트에서 그 위 줄';
   // 첫 화면(이슈 #20010) — mymenu_page.HOME_* 와 같은 글
   var HOME_ON = '첫 화면으로', HOME_OFF = '첫 화면 풀기';
   var HOME_TAIL_ON = '관제소 주소와 홈 화면 앱을 열면 이 화면이 뜬다', HOME_TAIL_OFF = '행 ⋯ 메뉴의 「첫 화면으로」로 고른다';
@@ -78,7 +78,7 @@
     return { btn: '30일 중 ' + min + '일 이상 연 ' + picked.length + '화면으로 채우기',
       meta: picked.map(function(x){ return x.label + ' ' + x.days + '일'; }).join(' · ') + ' — 채운 뒤 저장해야 메뉴가 바뀐다' };
   }
-  function where(n){ return n <= TAB ? '폰 하단 탭 안' : n <= LOW ? '폰 하단 탭 밖, 메뉴 시트 바닥' : '폰 하단 탭 밖, 메뉴 시트 맨 위'; }
+  function where(n){ return n <= TAB ? '폰 하단 탭 안' : n <= LOW ? '폰 하단 탭 밖, 메뉴 시트 맨 아래 줄' : '폰 하단 탭 밖, 메뉴 시트 맨 아래 줄 위'; }
   // 넣은 뒤 저장 줄 글 — `nth` 는 서는 칸 차례(꺼진 행은 세지 않는다)
   function msgIn(label, nth){
     return { short: label + jo(label) + ' ' + nth + '째에 넣었다',

@@ -37,6 +37,7 @@ b.addEventListener('click',function(e){
   /* 대신 누르기 — 대상이 입력 칸(필터 칸 `data-pact="find"`, 이슈 #20485 6-1)이면 누르지 않고 초점을 주고 그 자리로 굴린다(web/landing.js) */
   function fire(x){
     if(x.tagName!=='INPUT'){x.click();return;}
+    if(window._wfUnfold)window._wfUnfold(x);      /* 접힌 이슈 필터 줄은 편 뒤 초점을 준다(이슈 #20645) */
     try{x.focus({preventScroll:true});}catch(e){x.focus();}
     if(window.wdLand){var r=x.getBoundingClientRect();window.wdLand.scrollTo((window.scrollY||0)+r.top-((window.innerHeight||0)-r.height)/2);}
     else x.scrollIntoView({block:'center'});

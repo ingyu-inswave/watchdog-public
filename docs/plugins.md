@@ -103,7 +103,7 @@ watchdog plugin check <플러그인 폴더> --run
 | 등록 자리(`reg`) | 아래 코드 블록의 여덟 |
 | 홈 조각 | `dashboard.section` 하나. `fn(now, acct_fresh)` 가 조각 dict 나 `None` 을 돌려준다(꼴은 `dash_model.py` 머리말) |
 | 모듈 | `plugin_api` 와 `sitecfg.section(name)` |
-| `plugin_api` | `Spec`(설정 항목 꼴. 팀 관리자가 이 칸을 팀에 걸 때 확인받지 않게 하려면 `team_ask=False`), `setting(spec)`(값 읽기 — 팀 잠금, 내 값, 팀 기본값, 공장값 차례. 5분 일 안에서도 같은 값이다), `page`(관제소 셸을 입힌 화면, 서명은 아래 코드 블록), `section(name)`(`[plugins.<이름>]` 값), `data_dir(name)`(그 플러그인의 자료 폴더, 없으면 만든다), 판 번호 `API` |
+| `plugin_api` | `Spec`(설정 항목 꼴. 팀 관리자가 이 칸을 팀에 걸 때 확인받지 않게 하려면 `team_ask=False`. 모델·effort 를 고르는 select 칸은 `pick="session.model"` 꼴을 준다 — `session`·`short`·`subagent` 의 `.model`·`.effort` 이고, effort 칸 키는 짝 모델 칸 키의 `model` 을 `effort` 로 바꾼 것이다), `setting(spec)`(값 읽기 — 팀 잠금, 내 값, 팀 기본값, 공장값 차례. 5분 일 안에서도 같은 값이다), `page`(관제소 셸을 입힌 화면, 서명은 아래 코드 블록), `section(name)`(`[plugins.<이름>]` 값), `data_dir(name)`(그 플러그인의 자료 폴더, 없으면 만든다), 판 번호 `API` |
 | 화면 함수 | GET 은 `fn(path, q, token="")`, POST 는 `fn(path, form, token="")` 이고 둘 다 `(코드, 본문, 콘텐츠 종류 또는 None)` 을 돌려준다 |
 | 판 | `plugin.py` 에 `API = 1` 을 적는다 |
 
@@ -247,10 +247,12 @@ reg.driver(obj)      # obj.NAME 은 "api"
        key_file = "~/.watchdog/apirun-lab-key"
        context = 200000                             # 모델의 문맥 창(토큰 수)
        # price = { in = 0.0, out = 0.0, cached = 0.0 }
-       # efforts = ["low", "high"]
+       # efforts = ["low", "high"]                  # 이 곳의 모델이 받는 effort. 안 적으면 effort 를 싣지 않는다 — 쓰려면 목록을 적는다
+       # model_efforts = { "<모델 이름>" = ["low"] }  # 모델마다 다를 때만. 빈 목록은 effort 를 안 받는 모델이다
        # extra = {}                                 # 요청마다 덧붙일 값
 
    세션의 모델 이름은 `<곳>/<모델>` 이다. 잘못 적은 곳은 목록에서 빠지지 않고 꺼진 채 까닭을 말한다.
+   켠 뒤에는 모델 이름이 발사 설정·새 대화·새 이슈 등 세션을 띄우는 칸의 목록에 서고, 그 모델이 안 받는 effort 는 흐려진다.
 3. 콘솔을 다시 띄운다.
 4. OpenCode 를 받는다. 관제소 디렉터리에서 `plugins/apirun/bin/apirun-opencode install` 을 친다. npm 등록부에서 이 머신에 맞는 판을
    받아 sha512 를 맞춰 보고, 상자 안에서 실물 점검(`plugins/apirun/probe.py`)이 모두 통과해야 쓰는 판을 바꾼다. 점검이 지면 받은
@@ -295,7 +297,7 @@ OpenCode 는 `WATCHDOG_HOME` 아래 `apirun/` 에 남는다. 상자 안에서 �
 | 도구 호출 뒤, 프롬프트 입력, 멈춤 | 관제소 코드 뷰어에서 이 세션에 보낸 코드 코멘트를 집어 맥락에 붙인다. 온 것이 없으면 바로 끝난다. 멈춘 세션은 코멘트가 오면 깨어난다 |
 | Bash 실행 전 | 머지 큐를 거치지 않고 `git worktree remove` 로 워크트리를 지우려 하면 막는다. 큐를 타면 머지 뒤 백업이 남는다 |
 | 세션 시작(새 세션·`/clear`·압축 뒤)과 subagent 시작 | 관제소 팀 규칙 한 겹(`rules/team-rules.md`)을 맥락에 넣는다. subagent 에는 짧은 판(`rules/team-rules-subagent.md`, 이슈 #20340 — 이슈 흐름은 controller 몫이라 뺐다)을 싣는다. 첫 줄이 「관제소 팀 규칙(플러그인 <판>)」(짧은 판은 「…, subagent 짧은 판)」)이라 실렸는지 대화 기록에서 보인다. 끄려면 환경변수 `WATCHDOG_TEAM_RULES=off` |
-| subagent 띄우기 전(Agent 도구) | 모델을 적지 않고 띄운 subagent 에 설정 화면 「subagent 모델」 카드의 역할별 모델(기본 sonnet, 머지 리뷰·독립 확인은 opus)을 채운다. 모델을 적은 호출과 표에 없는 종류(Explore·fork 등)는 그대로 둔다. 권한 모드 auto 에서는 채우지 않고 모델을 적어 다시 부르라고 되돌린다 — 훅 없이도 그 모델로 돌 호출(정의가 같은 모델을 박은 역할, 전역 기본 `CLAUDE_CODE_SUBAGENT_MODEL` 이 같은 general-purpose)은 그대로 보낸다. 채운 기록은 관제소 홈의 `subagent-model-fills.jsonl`. 끄려면 환경변수 `WATCHDOG_SUBAGENT_MODEL=off`. 설계는 `specs/2026-12-12-subagent-models.md` |
+| subagent 띄우기 전(Agent 도구) | 모델이나 effort 를 적지 않고 띄운 subagent 에 설정 화면 「subagent 모델」 카드의 역할별 값(모델 기본 sonnet, 머지 리뷰·독립 확인은 opus)을 채운다. effort 는 그 칸을 정했을 때만 채운다. 둘은 따로 보며 호출에 적은 값과 표에 없는 종류(Explore·fork 등)는 그대로 둔다. 권한 모드 auto 에서는 채우지 않고 인자를 적어 다시 부르라고 되돌린다 — 훅 없이도 그 값으로 돌 호출(정의가 같은 값을 박은 역할, 전역 기본 `CLAUDE_CODE_SUBAGENT_MODEL` 이 같은 general-purpose)은 그대로 보낸다. 채운 기록은 관제소 홈의 `subagent-model-fills.jsonl`. 끄려면 환경변수 `WATCHDOG_SUBAGENT_MODEL=off`. 설계는 `specs/2026-12-12-subagent-models.md` |
 | 멈춤 | 이슈에 붙은 백그라운드 세션이 대화 글로만 물었으면(보기 나열, 「~할까요?」, 「정해 주세요」) 한 번 되돌려 결정 카드로 올리게 한다. 이번 턴에 올린 결정이 있으면 그냥 지나간다. 끄려면 환경변수 `WATCHDOG_ASK_CARD=off` |
 
 훅은 관제소를 찾지 못하면 조용히 끝난다. 관제소가 없는 머신에서 이 플러그인이 세션을 막지 않는다.

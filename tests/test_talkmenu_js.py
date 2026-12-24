@@ -1,13 +1,29 @@
 """web/talkmenu.js 의 순수 판단(이슈 #20061) — 5절 상태표, 모델 시트 글과 단추, 끊기는 것의 이름(빈칸 3), 알림 줄 글. 정본은
 `specs/2026-12-08-talk-menu-20061-mockups/decisions.md` 와 `proto.html` 의 `menuHtml`·`modelHtml`·`ACT`. node 가 없으면 건너뛴다."""
 import json
+import re
 
 import pytest
 
+import claude_run
+import driver
 import ui
 from test_sessionchat_js import _node
 
-_HEAD = "var window = {};\n" + ui.FEEL_JS + "\n" + ui.TALKMENU_JS + "\nvar M = window.WDTalkMenu;\n"   # 페이지처럼 손맛 모듈이 먼저
+_ALL = ["low", "medium", "high", "xhigh", "max"]
+
+
+def _table(*extra, **over):
+    """서버 `talkview._model_data` 꼴의 모델 표 — Claude 셋에 `extra` 줄을 잇는다."""
+    rows = [[n, n.capitalize(), "claude", _ALL] for n in ("opus", "sonnet", "fable")] + [list(r) for r in extra]
+    return {"levels": _ALL, "rows": rows, "pick": "claude", "instead": "opus",
+            "labels": {"claude": "Claude", "api": "API"}, "short": list(claude_run.SHORT_MODELS), **over}
+
+
+API = ("p/big", "p/big", "api", ["low", "high"])
+# 페이지처럼 손맛 모듈과 짝 맞추기(`modelpick.js`)가 먼저
+_HEAD = ("var window = {};\n" + ui.FEEL_JS + "\n" + ui.MODELPICK_JS + "\n" + ui.TALKMENU_JS
+         + "\nvar M = window.WDTalkMenu;\nM.use(" + json.dumps(_table()) + ");\n")
 CUR = {"name": "Opus 5.5 high", "model": "opus", "effort": "high"}
 SON = {"model": "sonnet", "effort": "high"}
 
@@ -243,13 +259,15 @@ def _with_view(expr, attrs=None):
 
 
 def test_viewhtml_lead_and_grid():
-    """판단 13 — 머리글은 「글자 크기와 테마는 관제소 모든 화면에 걸린다. 도구 줄 보기는 이 기기에만 남는다.」, 테마는 드롭다운이 아니라
+    """판단 13 — 머리글은 「글자 크기와 테마는 관제소 모든 화면에, 줄 간격과 글꼴은 대화 화면에만 걸린다. 도구 줄 보기는 이 기기에만 남는다.」, 테마는 드롭다운이 아니라
     폰 보기 설정 판과 같은 두 줄 격자 견본 라디오 열 개(`.vph .vthl`). 줄마다 이 시트의 `data-tm="th"` 를 단다."""
     import re
-    h = _with_view("M.viewHtml({view: 'b', pct: 100, theme: 'term-dark', win: ''})")
-    assert '<p class="tm-lead">글자 크기와 테마는 관제소 모든 화면에 걸린다. 도구 줄 보기는 이 기기에만 남는다.</p>' in h
+    h = _with_view("M.viewHtml({view: 'b', pct: 100, theme: 'term-dark', gap: 3, font: 'pretendard', win: ''})")
+    assert '<p class="tm-lead">글자 크기와 테마는 관제소 모든 화면에, 줄 간격과 글꼴은 대화 화면에만 걸린다. 도구 줄 보기는 이 기기에만 남는다.</p>' in h
     assert "tk-msh-th\"" not in h and "<select" not in h and "대화 테마" not in h
-    grid = h[h.index('<div class="tm-fld vph">'):]
+    grid = h[h.index('id="tk-msh-thl"') - len('<div class="tm-lg" '):]
+    fonts = re.findall(r'<button type="button" class="vthi" role="radio"[^>]*data-tm="fo" data-v="(\w+)"', h[:len(h) - len(grid)])
+    assert fonts == ["pretendard", "noto", "notocjk", "plex"] and h.count('data-tm="g"') == 3 and ">넓게 3/5</button>" in h      # 이슈 #20662
     assert '<div class="tm-lg" id="tk-msh-thl">테마</div><div class="vthl" role="radiogroup" aria-labelledby="tk-msh-thl">' in grid
     radios = re.findall(r'<button type="button" class="vthi" role="radio"[^>]*>', grid)
     assert len(radios) == 10 and all('data-tm="th" data-v="' in r and "data-vtheme" not in r for r in radios)
@@ -390,3 +408,159 @@ def test_plan_hides_the_model_line_of_a_plain_chat_without_saved_options():
     assert _js("M.plan({c: 'idle', rounds: 1, plain: true, opts: '0'})")["model"] is None
     assert _js("M.plan({c: 'idle', rounds: 1, plain: true, opts: '1'})")["model"] is not None
     assert _js("M.plan({c: 'idle', rounds: 1, opts: '0'})")["model"] is not None
+
+
+def _with_table(table, expr):
+    return _node(_HEAD + f"M.use({json.dumps(table)});\nconsole.log(JSON.stringify({expr}));")
+
+
+def _api_sheet(draft, table=None, **st):
+    base = {"c": "busy", "term": False, "fresh": False, "n": 2, "cur": CUR, "next": None, "dflt": None,
+            "draft": draft, "cut": "", "unread": 0, "moved": False, "driver": "claude"}
+    state = json.dumps({**base, **st})
+    table = table or _table(API, pick="api", instead="p/big")
+    return _with_table(table, f"[M.sheet({state}), M.modelHtml(M.sheet({state}), {json.dumps(draft)})]")
+
+
+def test_model_cells_come_from_the_server_table():
+    """목록은 서버가 준 `rows` 다(이슈 #20644) — 이름표도 그 줄의 것이고, 머리의 모델 이름도 그 표로 읽는다."""
+    r = _with_table(_table(API), "[M.modelHtml(M.sheet({c: 'idle', draft: {model: 'p/big', effort: 'high'}}), "
+                                 "{model: 'p/big', effort: 'high'}), M.parseCur('p/big high'), M.label('p/big', 'low')]")
+    assert re.findall(r'data-tm="m" data-v="([^"]+)"', r[0]) == ["opus", "sonnet", "fable", "p/big"]
+    assert r[1] == {"name": "p/big high", "model": "p/big", "effort": "high"} and r[2] == "p/big low"
+
+
+def test_a_model_of_another_driver_keeps_only_the_next_round_button_alive():
+    """고른 모델이 지금 세션의 구동기 것이 아니면 「지금 바꾸기」만 꺼지고 그 줄이 까닭을 말한다. 다음 회차 단추는 산다."""
+    sh, _h = _api_sheet({"model": "p/big", "effort": "high"})
+    assert [(b["act"], b["disabled"]) for b in sh["btns"]] == [("now", True), ("reserve", False)]
+    assert sh["rows"][0]["d"] == "이 세션은 Claude 로 돌고 있어 다음 회차부터 쓸 수 있다"
+    sh, _h = _api_sheet({"model": "sonnet", "effort": "high"})                        # 같은 구동기의 것은 그대로
+    assert [(b["act"], b["disabled"]) for b in sh["btns"]] == [("now", False), ("reserve", False)]
+
+
+@pytest.mark.parametrize("c", ["idle", "off"])
+def test_an_idle_or_stopped_session_gets_a_next_round_button_for_another_drivers_model(c):
+    """쉬는 중·꺼짐은 「바꾸기」 하나뿐이라 그 단추를 끄면 고를 길이 없다 — 다음 회차 단추를 따로 세운다(맨 아래)."""
+    sh, _h = _api_sheet({"model": "p/big", "effort": "high"}, c=c)
+    assert [(b["act"], b["disabled"]) for b in sh["btns"]] == [("set", True), ("reserve", False)]
+    assert sh["rows"][0]["d"] == "이 세션은 Claude 로 돌고 있어 다음 회차부터 쓸 수 있다" and len(sh["rows"]) == 2
+    sh, _h = _api_sheet({"model": "p/big", "effort": "high"}, c=c, driver="")        # 세션이 없으면 다음 회차 값이다
+    assert [(b["act"], b["disabled"]) for b in sh["btns"]] == [("set", False)]
+
+
+def test_a_model_the_default_driver_does_not_take_says_what_the_next_round_runs():
+    """기본 구동기가 안 받는 모델이면 다음 회차에도 못 쓴다 — 그렇게 적지 않고 무엇으로 뜨는지 안내 줄에 적는다."""
+    sh, h = _api_sheet({"model": "p/big", "effort": "high"}, table=_table(API))
+    assert sh["rows"][0]["d"] == "이 세션은 Claude 로 돌고 있어 지금은 못 바꾼다"
+    assert sh["note"] == "기본 구동기 Claude 가 이 모델을 안 받아 opus 로 뜬다" and sh["note"] in h
+
+
+def _told(draft, table, **st):
+    """시트의 단추 글, 끝난 뒤 알림 글, 안내 줄, 흐린 줄 — 넷이 같은 말을 하는지 함께 본다."""
+    base = {"c": "busy", "term": False, "fresh": False, "n": 2, "cur": CUR, "next": None, "dflt": None,
+            "draft": draft, "cut": "", "unread": 0, "moved": False, "driver": "claude"}
+    return _with_table(table, f"(function(){{var s = M.sheet({json.dumps({**base, **st})}), out = {{note: s.note, btns: {{}}, told: {{}}, "
+                              "rows: s.rows.map(function(r){return r.d;})};"
+                              "s.btns.forEach(function(b){out.btns[b.act] = [b.label, b.disabled]; out.told[b.act] = M.noteText(b.act, s.say[b.act]).t;});"
+                              "return out;}())")
+
+
+BOTH_CLAUDE = _table(API)                              # 켠 구동기 둘, 기본 claude
+API_DEFAULT = _table(API, pick="api", instead="p/big")
+
+
+@pytest.mark.parametrize("c", ["busy", "idle", "off", "wait"])
+def test_next_round_button_and_toast_name_what_the_server_will_launch(c):
+    """기본 구동기가 안 받는 모델을 골랐으면 다음 회차 단추와 알림이 실제로 뜨는 모델을 말한다. 단추는 산다(이슈 #20644)."""
+    r = _told({"model": "p/big", "effort": "high"}, BOTH_CLAUDE, c=c)
+    assert r["btns"]["reserve"] == ["다음 회차부터 Opus high로", False]
+    assert r["told"]["reserve"] == "다음 회차부터 Opus high. 2회차는 그대로다."
+    assert r["note"] == "기본 구동기 Claude 가 이 모델을 안 받아 opus 로 뜬다"
+
+
+def test_a_session_swapped_to_a_model_the_next_round_cannot_take():
+    """기본은 API, 받는 세션은 Claude — 지금 세션은 고른 모델로 바뀌고 다음 회차는 다른 것으로 뜬다."""
+    r = _told(SON, API_DEFAULT, c="idle")
+    assert r["btns"] == {"set": ["Sonnet high로 바꾸기", False]}
+    assert r["told"]["set"] == "Sonnet high로 바꿨다. 다음 글부터 이 모델이 답한다. 다음 회차는 p/big high로 뜬다."
+    assert r["note"] == "기본 구동기 API 가 이 모델을 안 받아 p/big 로 뜬다"
+    assert "다음 회차도 이 모델이다" not in " ".join(r["rows"])
+    r = _told(SON, API_DEFAULT)
+    assert r["btns"] == {"now": ["끊고 지금 Sonnet high로", False], "reserve": ["다음 회차부터 p/big high로", False]}
+    assert r["told"] == {"now": "Sonnet high로 바꿨다. 하던 일을 잇는 중이다.", "reserve": "다음 회차부터 p/big high. 2회차는 그대로다."}
+
+
+def test_keeping_the_current_model_does_not_claim_the_next_round_keeps_it():
+    r = _told({"model": "opus", "effort": "high"}, API_DEFAULT, next=SON)
+    assert r["btns"]["reserve"] == ["다음 회차부터 p/big high로", False]
+    assert r["told"]["reserve"] == "다음 회차부터 p/big high. 2회차는 그대로다."
+    r = _told(SON, API_DEFAULT, c="wait", next=SON)
+    assert r["btns"]["reserve"] == ["다음 회차는 이미 p/big high", True]
+    r = _told({"model": "opus", "effort": "high"}, BOTH_CLAUDE, c="wait", next={"model": "opus", "effort": "high"})
+    assert r["btns"]["reserve"] == ["다음 회차는 이미 Opus high", True]        # 뜨는 값이 같으면 지금까지의 글 그대로다
+
+
+def test_the_first_line_names_the_next_round_as_it_will_run():
+    """첫 줄의 「다음 회차는 …」은 같은 시트의 단추(「다음 회차는 이미 …」)와 같은 모델을 말한다 — 예약한 값이 아니라 뜨는 값이다."""
+    big = {"model": "p/big", "effort": "high"}
+    sh, _h = _api_sheet(big, table=BOTH_CLAUDE, next=big)
+    assert sh["lead"].endswith(" 다음 회차는 Opus high.")
+    sh, _h = _api_sheet(big, table=API_DEFAULT, next=big)
+    assert sh["lead"].endswith(" 다음 회차는 p/big high.")
+    sh, _h = _api_sheet(SON, table=API_DEFAULT, fresh=True, cur=None, driver="", dflt=SON)
+    assert sh["lead"] == "아직 띄운 적이 없다. 정하지 않으면 설정 기본값 p/big high로 뜬다."
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_without_a_session_the_set_button_is_the_next_round(fresh):
+    """바꿀 세션이 없으면 「바꾸기」도 다음 회차 값이다 — 단추와 알림과 흐린 줄이 뜨는 모델을 말한다."""
+    r = _told(SON, API_DEFAULT, c="off", fresh=fresh, nosess=True, cur=None, driver="")
+    assert r["btns"] == {"set": ["p/big high로 바꾸기", False]}
+    assert r["told"]["set"] == "p/big high로 바꿨다. " + ("1회차가 이 모델로 뜬다." if fresh else "다음 글부터 이 모델이 답한다.")
+    assert r["rows"] == [("1회차가" if fresh else "다음 회차가") + " p/big high로 뜬다."]
+
+
+def test_an_effort_the_model_does_not_take_is_named_as_it_runs():
+    r = _told({"model": "p/big", "effort": "max"}, API_DEFAULT, c="idle", driver="api")
+    assert r["btns"] == {"set": ["p/big high로 바꾸기", False]}
+    assert r["told"]["set"] == "p/big high로 바꿨다. 다음 글부터 이 모델이 답한다."
+    assert "다음 회차도 이 모델이다" not in r["rows"][0]
+
+
+@pytest.mark.parametrize("model", ["opus[1m]", "haiku", "claude-opus-4-1"])
+def test_a_plain_console_says_nothing_new_about_a_model_outside_the_list(model):
+    """다른 구동기가 없으면 목록 밖 모델도 서버가 그대로 띄운다 — 안내 줄도 단추 글 바뀜도 없다."""
+    draft = {"model": model, "effort": "max"}
+    name = model.capitalize() if model == "haiku" else model
+    r = _told(draft, _table(off=[]), driver="")
+    assert r["note"] == ""
+    assert r["btns"] == {"now": [f"끊고 지금 {name} max로", False], "reserve": [f"다음 회차부터 {name} max로", False]}
+    assert r["told"]["reserve"] == f"다음 회차부터 {name} max. 2회차는 그대로다."
+    assert _told(draft, _table(off=[]), c="idle", driver="")["rows"][0].endswith(" 다음 회차도 이 모델이다.")
+
+
+def test_model_names_are_capitalised_like_the_server_does():
+    """표에 없는 이름은 서버 `driver.label` 처럼 — 짧은 이름만 키운다. 이 글이 이슈 로그의 앞 모델(`was`)로 남는다."""
+    names = [*claude_run.SHORT_MODELS, "opus[1m]", "claude-opus-4-1", "p/big", "gpt"]
+    assert _js(json.dumps(names) + ".map(function(n){ return M.label(n, ''); })") == [driver.label(n) for n in names]
+
+
+def test_efforts_the_picked_model_does_not_take_are_off_and_a_picked_one_stays():
+    """안 받는 단계는 끈다. 이미 고른 값이면 끄지 않고 안내 줄을 세운다."""
+    sh, h = _api_sheet({"model": "p/big", "effort": "high"}, driver="")
+    assert re.findall(r'data-tm="e" data-v="([^"]+)"[^>]* disabled', h) == ["medium", "xhigh", "max"]
+    assert sh["note"] == "" and "tm-fitn" not in h
+    sh, h = _api_sheet({"model": "p/big", "effort": "max"}, driver="")
+    assert re.findall(r'data-tm="e" data-v="([^"]+)"[^>]* disabled', h) == ["medium", "xhigh"]
+    assert sh["note"] == "이 모델은 max 를 안 받아 high 로 돈다"
+    assert f'<p class="tm-fitn" role="status">{sh["note"]}</p>' in h
+
+
+def test_a_model_without_effort_does_not_lock_the_sheet():
+    """effort 를 안 받는 모델을 effort 없이 골랐으면 칸을 다 끄지 않는다 — 두 값이 다 있어야 단추가 살아 막힌다."""
+    none = ("p/mini", "p/mini", "api", [])
+    _sh, h = _api_sheet({"model": "p/mini", "effort": ""}, table=_table(none, pick="api", instead="p/mini"), driver="")
+    assert not re.findall(r'data-tm="e"[^>]* disabled', h)
+    _sh, h = _api_sheet({"model": "p/mini", "effort": "high"}, table=_table(none, pick="api", instead="p/mini"), driver="")
+    assert re.findall(r'data-tm="e" data-v="([^"]+)"[^>]* disabled', h) == ["low", "medium", "xhigh", "max"]

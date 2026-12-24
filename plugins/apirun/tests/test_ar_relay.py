@@ -23,6 +23,7 @@ sys.path.insert(0, _WD)                 # 핵심
 import ar_relay  # noqa: E402
 import decisions  # noqa: E402
 import driver  # noqa: E402
+import ar_conf  # noqa: E402
 import repos  # noqa: E402
 import tracker  # noqa: E402
 import ui  # noqa: E402
@@ -32,7 +33,7 @@ ID8 = SID[:8]
 TOKEN = "console-tok/en+42"
 KEY = "sk-model/key+77"
 NAME = "lab/fast"
-Place = collections.namedtuple("Place", "name base_url models context price extra efforts key why_off")
+Place = ar_conf.Place          # `rig` 가 `ar_conf` 를 대역으로 갈기 전의 진짜 꼴
 
 
 class Fake:
@@ -353,6 +354,17 @@ def test_model_call_is_rebuilt(rig):
     assert set(row) == {"at", "model", "code", "sec", "in", "cached", "out"}
     assert (row["model"], row["code"], row["in"], row["cached"], row["out"]) == (NAME, 200, 9, 4, 3)
     assert stat.S_IMODE(os.stat(rig.log).st_mode) == 0o600 and KEY not in open(rig.log).read()
+
+
+@pytest.mark.parametrize("over, sent", [({}, "high"), ({"efforts": ()}, "high"),             # 곳이 안 적었으면 넘긴다
+                                        ({"model_efforts": {"fast-real-id": ("high",)}}, "high"),
+                                        ({"model_efforts": {"fast-real-id": ()}}, None),       # 안 받는 모델에는 안 싣는다
+                                        ({"model_efforts": {"fast-real-id": ("low",)}}, "low"),      # 아래에서 받는 단계로 낮춘다
+                                        ({"model_efforts": {"fast-real-id": ("max",)}}, None)])      # 아래에 없으면 뺀다
+def test_model_efforts_decide_what_is_sent(rig, over, sent):
+    rig.place = rig.place._replace(**over)
+    assert rig.chat()[0] == 200
+    assert json.loads(rig.model.seen[0].body).get("reasoning_effort") == sent
 
 
 def test_no_key_no_header(rig):

@@ -185,8 +185,8 @@ def _load(conn, *keys_):
 
 
 def warm_popout(conn=None):
-    """따로 창 설정 세 키(이슈 #20297·#20581) DB → `ui` 캐시(`hotkeys.warm` 꼴). DB 실패면 캐시를 종전대로 둔다. 성공이면 True."""
-    vals = _load(conn, "desk.popout_btn", "desk.popout_size", "desk.code_open")
+    """따로 창 설정 네 키(이슈 #20297·#20581·#20665) DB → `ui` 캐시(`hotkeys.warm` 꼴). DB 실패면 캐시를 종전대로 둔다. 성공이면 True."""
+    vals = _load(conn, "desk.popout_btn", "desk.popout_size", "desk.code_open", "desk.link_open")
     if vals is None:
         return False
     ui.set_popout(*vals)
@@ -232,7 +232,7 @@ def render_shell(target, *, stamp=None, keep=False, solo=None):
     body_attr = (f' data-desk-target="{ui.esc(target)}" data-desk-menu="{ui.esc(menu)}"'
                  f' data-fresh-seq="{int(f_seq)}" data-fresh-boot="{ui.esc(f_boot)}"'
                  # 따로 창 크기(이슈 #20297) — 탭 메뉴 「창으로 떼기」가 `web/popout.js` 로 여는 창의 크기
-                 f' data-popout-size="{ui.esc(ui.popout_size())}"' + (" data-desk-keep" if keep else "") + (" data-desk-solo" if solo else "")
+                 f' data-popout-size="{ui.esc(ui.popout_size())}"' + (f' data-linkwin="{ui.esc(ui.popout_size())}"' if ui.link_window_on() else "") + (" data-desk-keep" if keep else "") + (" data-desk-solo" if solo else "")
                  # 폼 토큰(이슈 #20594) — 앱 다리(`web/appbridge.js`)가 읽는다. 칸 하나 꼴에는 토큰을 든 조수 단추가 없어 몸에 단다
                  + ui._token_attr())
     bar_css = f'<link rel="stylesheet" href="{ui.addr(ui.STATUSBAR_CSS_URL)}">'

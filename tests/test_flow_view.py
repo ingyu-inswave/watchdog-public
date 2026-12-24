@@ -165,8 +165,7 @@ def test_new_class_names_do_not_collide():
     동작 판 `wf-detail` 을 선택자로만 고르고, 받는 중 안내가 행이 든 값 표(`wf-vt`)를 읽는다 — 새 규칙·새 이름은 `iw-` 이고 이 절의 규칙은 건드리지 않는다.
     행 CPU 알약(`issueload.js`, 이슈 #20268)은 이 화면 행(`wf-row`)의 제목 칸(`wf-t`)에 알약(`wf-ld`, 규칙은 이 절)을 넣는 이 화면의 스크립트다.
     하단 칸으로 보기 바꾸기(`navviews.js`, 이슈 #20564)는 보기 줄이 선 도구줄 `wf-bar` 뒤의 목록을 흐리려고 그 이름을 선택자에만 쓴다.
-    폰의 짜임·필터 단추 올리기(`barlift.js`, 이슈 #20619)는 이 화면 도구줄의 단추를 머리로 옮기는 이 화면의 스크립트이고, 탭 줄 맞춤(`tabrow.js`)은
-    `flow.js` 를 안 싣는 이슈 화면의 것이라 `wf-tabs` 를 선택자에만 쓴다.
+    탭 줄 맞춤(`tabrow.js`, 이슈 #20619)은 `flow.js` 를 안 싣는 이슈 화면의 것이라 `wf-tabs` 를 선택자에만 쓴다.
     결정 답의 파일(`decpanel.js`, 이슈 #20600)은 붙여넣기·끌어 놓기가 닿은 결정 판을 찾으려고 `wf-panel` 을 선택자에만 쓴다.
     행의 ⋯ 메뉴(`rowacts.js`, 이슈 #20619)는 목록 다섯이 함께 쓰는 스크립트라 이 화면의 행을 선택자로 찾고, 맡기기 전에 펼침 칸(`wf-xp`)을 접는다.
     화면 마킹(`mark.js`, 이슈 #20568)은 「가기」로 연 동작 판이 닫힐 때 초점이 돌아갈 행을 찾으려고 `wf-row` 를 선택자에만 쓴다.
@@ -177,8 +176,8 @@ def test_new_class_names_do_not_collide():
               "flow.js": {"wf-panel", "wf-pb", "wf-dh", "wf-dm", "wf-dt", "wf-ls", "wf-pf", "wf-left", "wf-tabs", "wf-tn", "wf-tnw"},
               "issuefind.js": {"wf-v"},
               "skyline.js": {"wf-tabs"},
-              "keys.js": {"wf-tabs"}, "keytable.py": {"wf-tabs", "wf-bar", "wf-ctl"}, "appbridge.js": {"wf-tabs"},
-              "barlift.js": {"wf-bar", "wf-ctl", "wf-find", "wf-lay", "wf-lifted"}, "tabrow.js": {"wf-tabs"},
+              "keys.js": {"wf-tabs"}, "keytable.py": {"wf-tabs", "wf-bar"}, "appbridge.js": {"wf-tabs"},
+              "tabrow.js": {"wf-tabs"},
               "minememo.js": {"wf-hint"},
               "navviews.js": {"wf-bar"},
               "decpanel.js": {"wf-panel"},
@@ -594,8 +593,9 @@ def test_pin_handle_shows_only_on_the_hovered_row_on_mouse():
 def test_hint_has_a_new_key_and_shows_on_desktop_too():
     """안내 줄은 폰과 데스크톱에 다 서고, 열쇠는 폭마다 하나다(이슈 #20255) — 글이 바뀌면 열쇠를 새로 받아 한 번 더 뜬다. 이슈 #20284 가
     숨은 값·관련 이슈 펼침을 더해 둘 다 새 열쇠다. 앞 안내(`wd:tap-talk-hint2`·`wd:one-list-hint`·`wd:row-press-hint`)와 다르다."""
-    old = ("wd:tap-talk-hint2", "wd:one-list-hint", "wd:row-press-hint", "wd:row-values-hint")   # 끝 값은 #20361 이 폰 글을 바꿔 받은 새 열쇠
-    assert fv.HINT_KEY == "wd:row-values-hint2" and fv.HINT_KEY_DESK not in (fv.HINT_KEY, *old) and fv.HINT_KEY not in old
+    old = ("wd:tap-talk-hint2", "wd:one-list-hint", "wd:row-press-hint", "wd:row-values-hint", "wd:row-values-hint2",
+           "wd:row-values-hint-desk")   # 끝 셋은 #20361·#20681 이 글을 바꾸기 전 열쇠
+    assert fv.HINT_KEY == "wd:row-values-hint3" and fv.HINT_KEY_DESK not in (fv.HINT_KEY, *old) and fv.HINT_KEY not in old
     assert "wd:tap-talk-hint2" not in ui.FLOW_JS
     js = ui.FLOW_JS[ui.FLOW_JS.index("[data-talk-hint]"):]
     assert f"KEY = PHONE.matches ? '{fv.HINT_KEY}' : '{fv.HINT_KEY_DESK}';" in js[:200]
@@ -2418,8 +2418,9 @@ def test_blocked_over_cap_rows_do_not_count_against_the_twenty():
     rows = [_tpl(100 + i, "wait", blocked=True, work_wait=True, lead="block", cause={"id": 1, "word": "x", "rank": 1, "n": 1}) for i in range(3)]
     rows += [_tpl(i, "wait") for i in range(1, n + 3)]
     h = fv.render_list(rows, token="T", now=NOW, wait_n=99)
-    assert h.count("data-wover") == 2 and "data-wmore" in h and "대기 99건 모두" in h
-    assert 'data-key="issue-100"' in h and ' data-wover' not in h[h.index('data-key="issue-100"') - 80:h.index('data-key="issue-100"')]
+    assert "<span>2건 더</span>" in h and "data-wmore" in h and "대기 99건 모두" in h
+    assert re.findall(r'data-key="issue-(\d+)"', _fold_box(h, "new-more")) == [str(n + 1), str(n + 2)]
+    assert h.index('data-key="issue-100"') < h.index('data-sf="new"')
 
 
 def _cause(rank):
@@ -2480,17 +2481,20 @@ def test_s3_fold_edge_cases():
     assert 'data-sf="new"' in plain and 'data-sf="stall"' not in plain and 'data-sf="block"' not in plain
 
 
-def test_s3_fold_over_cap_runs_across_stall_then_new():
-    """20건 뒤 숨김(`data-wover`)은 멈춤·시작 전을 이은 차례로 센다 — 「모두」 줄은 접이들 뒤에 선다."""
+def test_s3_fold_over_cap_puts_the_rest_in_a_second_fold():
+    """접이마다 20건 뒤는 상자 안 「n건 더」에 든다(이슈 #20681) — 머리의 수와 다 폈을 때 서는 줄 수가 같다. 전에는 두 접이를 이어 20건을 세고
+    그 뒤를 말없이 숨겨 「시작 전 31」을 펴도 20줄만 섰다. 대기가 20건을 넘으면 「모두」 줄은 접이들 뒤에 선다."""
     import issues
     n = issues.WAIT_FOLD_AFTER
-    rows = [_tpl(100 + i, "wait", sess_n=1) for i in range(n - 2)] + [_tpl(200 + i, "wait") for i in range(6)]
+    rows = [_tpl(100 + i, "wait", sess_n=1) for i in range(n - 2)] + [_tpl(200 + i, "wait") for i in range(n + 4)]
     h = fv.render_list(rows, token="T", now=NOW, wait_n=99)
-    assert h.count("data-wover") == 4 and _fold_box(h, "stall").count("data-wover") == 0
-    box = _fold_box(h, "new")
-    hidden = re.findall(r'<div class="[^"]*" hidden data-wover data-nav-item data-key="issue-(\d+)"', box) or re.findall(r'hidden data-wover[^>]*data-key="issue-(\d+)"', box)
-    assert hidden == ["202", "203", "204", "205"] and box.count("data-wover") == 4
-    assert h.index('id="wf-sf-new"') < h.index("data-wmore") and "대기 99건 모두" in h
+    assert 'data-sf="stall-more"' not in h and f"<span>시작 전 {n + 4}</span>" in h and "<span>4건 더</span>" in h
+    first, rest = (re.findall(r'data-key="issue-(\d+)"', _fold_box(h, k)) for k in ("new", "new-more"))
+    assert len(first) == n and rest == [str(200 + i) for i in range(n, n + 4)]
+    assert '<div id="wf-sf-new-more" data-sfbox hidden>' in h
+    assert h.index('id="wf-sf-new"') < h.index('id="wf-sf-new-more"') < h.index("data-wmore") and "대기 99건 모두" in h
+    # 거르는 동안은 나누지 않는다 — 맞는 행이 다 선다
+    assert "-more" not in "".join(re.findall(r'data-sf="[^"]*"', fv.render_list(rows, token="T", now=NOW, q="이슈")))
 
 
 def test_fold_scripts_on_page(monkeypatch):
@@ -2498,7 +2502,7 @@ def test_fold_scripts_on_page(monkeypatch):
     assert fv.SF_KEY == "wd.sfold" and "getItem('wd.sfold'+(window.WD_BASE||''))" in fv.FOLD_OPEN_JS
     assert fv.FOLD_OPEN_JS.startswith("<script>") and fv.FOLD_OPEN_JS.endswith("</script>")
     src = pathlib.Path(fv.__file__).read_text(encoding="utf-8")
-    assert "+ FOLD_OPEN_JS + DETAIL_SLOT" in src and "AUTO_OPEN_JS" not in src and "wd.wseg" not in src + ui.FLOW_JS
+    assert '+ FOLD_OPEN_JS + f"<script>{ui.FOLDALL_JS}</script>" + DETAIL_SLOT' in src and "AUTO_OPEN_JS" not in src and "wd.wseg" not in src + ui.FLOW_JS
 
 
 def test_promoted_team_row_shows_reports_and_old_number():
@@ -2536,12 +2540,13 @@ def test_wait_order_line_and_fold_order():
     assert "wf-order" not in fv.render_list(rows, token="T", now=NOW, order=flow.WAIT_DEFAULT, q="이슈")
 
 
-def test_fresh_first_cut_runs_new_then_stall():
+def test_fresh_first_puts_the_new_fold_before_the_stall_fold():
     import issues
     n = issues.WAIT_FOLD_AFTER
-    rows = [_tpl(100 + i, "wait") for i in range(n - 2)] + [_tpl(200 + i, "wait", sess_n=1) for i in range(6)]
+    rows = [_tpl(100 + i, "wait") for i in range(n - 2)] + [_tpl(200 + i, "wait", sess_n=1) for i in range(n + 4)]
     h = fv.render_list(rows, token="T", now=NOW, wait_n=99, order=dict(flow.WAIT_DEFAULT, stall="fresh"))
-    assert _fold_box(h, "new").count("data-wover") == 0 and _fold_box(h, "stall").count("data-wover") == 4
+    assert re.findall(r'data-sf="((?:new|stall)[^"]*)"', h) == ["new", "stall", "stall-more"]
+    assert len(re.findall(r'data-key="issue-', _fold_box(h, "stall-more"))) == 4
 
 
 def test_wait_tail_has_age_and_human_word():
@@ -2612,42 +2617,46 @@ def test_next_card_on_top_is_folded_on_desktop_too():
 
 
 @pytest.mark.parametrize("view", ["turn", "made", "list"])
-def test_filter_box_folds_behind_a_button_unless_it_is_in_use(view):
-    """폰은 필터 칸을 도구 줄 끝 단추 뒤로 접는다(이슈 #20619 §4). 글이 있거나 「내 요청」이 켜졌으면 서버가 편 채로 그린다."""
-    def button(**kw):
+def test_filter_line_starts_folded_unless_it_is_in_use(view):
+    """폰은 필터 줄을 접고 목록 위에 단추를 두지 않는다(이슈 #20645). 글이 있거나 「내 요청」이 켜졌으면 서버가 편 채로 그린다."""
+    def fold(**kw):
         h = fv.toolbar(view, **kw)
-        tag = re.search(r"<button[^>]*data-wf-find[^>]*>", h).group(0)
-        assert 'type="button"' in tag and 'aria-label="필터"' in tag and 'aria-controls="wf-find-box"' in tag
-        assert 'data-wd-fline id="wf-find-box"' in h and h.index("data-wf-find") < h.index("data-wd-fline")
-        return tag
-    assert 'aria-expanded="false"' in button()
-    assert 'aria-expanded="false"' in button(q="  ")
-    assert 'aria-expanded="true"' in button(q="대화")
-    assert 'aria-expanded="true"' in button(asked=True)
+        assert "data-wf-find" not in h and h.count("data-wf-fclose aria-label") == 1 and 'data-pact="find"' in h
+        return re.search(r'data-wd-fline data-wf-fold="(\w+)"', h).group(1)
+    assert fold() == fold(q="  ") == "closed"
+    assert fold(q="대화") == fold(asked=True) == "open"
 
 
-def test_no_fold_button_without_a_filter_box():
+def test_no_fold_without_a_filter_box():
     for h in (fv.toolbar("chains"), fv.toolbar("turn", find=False)):
-        assert "data-wf-find" not in h
+        assert "data-wf-fold=" not in h
+
+
+def test_phone_acts_open_the_filter_and_the_layout_menu():
+    """걷은 두 단추의 길은 ＋ 「이 화면」이다(이슈 #20645) — 칸마다 대신 누를 요소가 도구 줄에 있고, 없는 쪽에는 칸도 없다."""
+    acts = fv.view_acts("turn", "")
+    assert ui.FIND_ACT in acts and fv.LAYOUT_ACT in acts
+    h = fv.toolbar("turn", layout_btn=fv.layout_button("TOK", "state"))
+    assert all(f'data-pact="{a[3]}"' in h for a in (ui.FIND_ACT, fv.LAYOUT_ACT))
+    for got in (fv.view_acts("made", ""), fv.view_acts("turn", "", tab="mine"), fv.view_acts("turn", "", tab="done")):
+        assert ui.FIND_ACT in got and fv.LAYOUT_ACT not in got
+    assert not {ui.FIND_ACT, fv.LAYOUT_ACT} & set(fv.view_acts("turn", "", tools=False))
 
 
 def test_filter_fold_css_is_phone_only_and_the_desktop_box_is_narrower():
     css = (WD / "web" / "shell.css").read_text(encoding="utf-8")
-    assert "display:none" in css_rule(css, ".wf-bar>.wf-find")
     own = css[css.index("/* 필터 접기"):]
     phone = media_block(own, "@media (max-width:1179px) and (pointer:coarse){")
-    # 단추는 머리의 이름표 줄(`.wf-ctl`)로 올라갈 수 있어 형제 선택자가 아니라 `:has` 로 접는다(이슈 #20619 §8)
-    assert "body:has([data-wf-find][aria-expanded=false]) .wf-bar>.fbox-line{display:none}" in phone
-    own_find = ":is(.wf-bar,.wf-ctl)>.wf-find{"
-    button = phone[phone.index(own_find):phone.index("}", phone.index(own_find))]
-    assert "width:44px" in button and "min-height:44px" in button
+    shell = "body:not(.nochrome,.slot) .wf-bar"       # 하단 「검색」도 「이 화면」도 없는 문서에서는 접지 않는다
+    assert shell + ">.fbox-line[data-wf-fold=closed]{display:none}" in phone
+    assert shell + ">.wf-lay>summary[data-pc]{display:none}" in phone
+    assert shell + ":has(>.fbox-line[data-wf-fold=closed]){min-height:0;margin:0}" in phone
     desk = media_block(own, "@media (pointer:fine) and (min-width:1180px){")
     assert ".wf-bar>.fbox-line>.fbox{flex:0 1 320px}" in desk
     assert ".fbox-line>.fbox{flex:0 1 480px}" in css          # 다른 화면이 쓰는 공용 규칙은 그대로다
-    # 스크립트가 없으면 칸이 늘 선다
+    # 스크립트가 없으면 줄이 늘 선다
     noscript = fv.toolbar("turn")[fv.toolbar("turn").index("<noscript>"):]
-    assert "body .wf-bar>.wf-find{display:none}" in noscript
-    assert "body .wf-bar>.wf-find[aria-expanded]~.fbox-line{display:flex}" in noscript
+    assert shell + ">.fbox-line[data-wf-fold]{display:flex}" in noscript
 
 
 def test_wait_human_and_age_stand_before_notes_and_chain_parts():

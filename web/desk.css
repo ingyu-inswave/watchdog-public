@@ -263,6 +263,8 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
   body.desk:where(:not([data-desk-solo])) a.ditem .msr{font-size:calc(20px * var(--uz, 1))}
   body.desk:where(:not([data-desk-solo])) a.ditem:not(:has(.msr))::before{content:'open_in_new';font-family:'Material Symbols Rounded';font-size:calc(20px * var(--uz, 1));line-height:1;
     font-variation-settings:'FILL' 0,'wght' 400,'GRAD' 0,'opsz' 20}
+  /* 아이콘만인 레일에는 이름 바꾸기 입구를 그리지 않는다(`html.navfold .dren` 과 같다) — 아이콘을 통째로 덮어 그 화면을 누르면 이름 바꾸기가 열린다(이슈 #20680) */
+  body.desk:where(:not([data-desk-solo])) .dren{display:none}
   /* 메뉴 숫자(#20115) — 아이콘 오른쪽 위에 걸친다(`html.navfold` 의 `.mcnt` 와 같은 꼴) */
   body.desk:where(:not([data-desk-solo])) :is(a.ditem,.dtools){position:relative}
   body.desk:where(:not([data-desk-solo])) :is(a.ditem,.dtools)>.mcnt{position:absolute;top:0;right:-4px;margin:0;box-shadow:0 0 0 2px var(--surface)}
@@ -341,14 +343,14 @@ html[data-wd-solo][data-wd-menu] body.slot{padding-bottom:68px}
 html[data-wd-solo][data-wd-menu][data-wd-col] body.slot{padding-bottom:76px}
 /* 바닥에 붙는 줄과 안내도 하단 탭 위로 — 각 화면 CSS 의 1179 밑 규칙은 칸 폭(963 밑)으로 옮겨져 창 폭 964~1179 에서 안 걸린다. 값은 그 규칙들과 같다
    (`settings.css`·`mymenu.css`·`shell.css`) */
-html[data-wd-solo][data-wd-menu] body.slot :is(.set-bar.on,.mm-bar){bottom:calc(52px + env(safe-area-inset-bottom));z-index:39}
-html[data-wd-solo][data-wd-menu] body.slot .toast.mm-toast{bottom:calc(124px + env(safe-area-inset-bottom))}
-html[data-wd-solo][data-wd-menu] body.slot :is(.hkline,.hkpromo){bottom:calc(72px + env(safe-area-inset-bottom))}
-html[data-wd-solo][data-wd-menu] body.slot .ss-toast{bottom:calc(76px + env(safe-area-inset-bottom))}
+html[data-wd-solo][data-wd-menu] body.slot :is(.set-bar.on,.mm-bar){bottom:calc(52px + var(--sab));z-index:39}
+html[data-wd-solo][data-wd-menu] body.slot .toast.mm-toast{bottom:calc(124px + var(--sab))}
+html[data-wd-solo][data-wd-menu] body.slot :is(.hkline,.hkpromo){bottom:calc(72px + var(--sab))}
+html[data-wd-solo][data-wd-menu] body.slot .ss-toast{bottom:calc(76px + var(--sab))}
 @media (min-width:768px) and (max-width:1179px){
   body.desk[data-desk-solo]{--rail:0px}
   /* 빠른 액션은 셸 바닥 기준이라 상태 표시줄 높이만큼 올려 줄에 안 가린다(하단 탭 줄은 칸 문서 안이라 줄 위에서 선다) */
-  body.desk[data-desk-solo] :is(.fab,.fabtog){bottom:calc(64px + var(--desk-bar) + env(safe-area-inset-bottom))}
+  body.desk[data-desk-solo] :is(.fab,.fabtog){bottom:calc(64px + var(--desk-bar) + var(--sab))}
   /* 조수 창이 열린 동안 빠른 액션은 그 왼쪽에 선다(`secwin.css` 의 `body.secopen` 과 같은 값) — `--secw` 는 열린 동안만 `#desk-app` 에 있다 */
   body.desk[data-desk-solo] #desk-app[style*="--secw"] :is(.fab,.fabtog){right:calc(var(--secw) + 8px)}
   /* 앞 칸의 이슈 창이 목록 옆에 서 있으면 그 왼쪽(목록 띠)으로 비킨다 — 폭은 web/issuewin.js 가 셸 뿌리에 적는다(`issuewin.css` 의 같은 규칙은 칸 문서에만 닿는다) */

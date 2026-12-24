@@ -598,21 +598,25 @@ def test_stored_body_keeps_header_rule(live):
         n0 = len(proc.calls)
         a = _fetch(lc, path, nav)
         assert len(proc.calls) == n0 + 1, path                     # 처음은 짓는다
-        # 상세의 첫 사람 열람은 열람 기록을 쓴다(작업 1, 앞 기록 없음) — 그 커밋으로 DB 번호가 바뀌어 한 번 더 짓는다
+        # 상세의 첫 사람 열람은 열람 기록을 쓴다(작업 1, 앞 기록 없음) — 그 커밋으로 DB 번호가 바뀐다. 쪽 이동은 지어 둔 판을 먼저 받고(이슈
+        # #20669), 화면이 스스로 받는 것(cors)은 한 번 더 짓는다
         a2 = _fetch(lc, path, nav)
+        k = _fetch(lc, path, {"Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"})
         n1 = len(proc.calls)
         b = _fetch(lc, path, nav)
         assert len(proc.calls) == n1, path                         # 지어 둔 것을 냈다
-        assert a[:2] == a2[:2] == b[:2] and a2 == b, path
+        # 글은 같은 판끼리만 견준다 — 따로 지은 두 판은 「N분 전」 같은 글이 그사이 넘어갈 수 있다
+        assert a == a2 and a[:2] == b[:2] and k[2] == b[2], path
         assert a[1]["Cache-Control"] == console.relayproto.NAV_CACHE and a[1]["Vary"] == console.relayproto.NAV_VARY
         c = _fetch(lc, path, {"Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"})
         assert c[1]["Cache-Control"] == "no-store" and c[2] == b[2], path
         assert len(proc.calls) == n1, path
-    assert mgr.stats()["serve"] >= 8
+    # 상세의 열람 기록 커밋은 그 이슈의 것이 아니라 지어 둔 판이 그대로 나간다(먼저 내기, 이슈 #20669)
+    assert mgr.stats()["serve"] + mgr.stats()["serve_rebuild"] >= 8 and mgr.stats()["first"] >= 1
 
 
 def test_slot_has_its_own_stored_body(live):
-    """칸과 보통 화면은 저장소에 따로 선다 — 서로의 본문을 내지 않고, DB 가 바뀌면 둘 다 새로 짓는다(이슈 #20088)."""
+    """칸과 보통 화면은 저장소에 따로 선다 — 서로의 본문을 내지 않고, 사람이 누른 뒤에는 둘 다 새로 짓는다(이슈 #20088·#20669)."""
     lc, _iid, mgr, proc = live
     slot_nav = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"}
     plain, slot = _fetch(lc, "/issues", NAV), _fetch(lc, "/issues?wdslot=1", slot_nav)
@@ -625,11 +629,14 @@ def test_slot_has_its_own_stored_body(live):
         tracker.create(conn, "새로 선 이슈", state="doing", prio="high", size="M")
     finally:
         conn.close()
+    mgr.press_begin()
+    mgr.press_end()
     assert "새로 선 이슈" in _fetch(lc, "/issues?wdslot=1", slot_nav)[2].decode()
+    assert "새로 선 이슈" in _fetch(lc, "/issues", NAV)[2].decode()
 
 
-def test_db_commit_is_never_served_old(live):
-    """사람이 답하거나 상태를 바꾼다 → DB 커밋 → 다음 GET 은 begin 에서 새 DB 번호를 잡아 지어 둔 옛 본문을 안 낸다."""
+def test_own_commit_is_never_served_old_on_detail(live):
+    """그 이슈의 것이 바뀐 커밋 → 다음 상세 GET 은 지어 둔 옛 본문을 안 낸다(누가 썼든). 목록은 옛 판을 한 번 먼저 내고 고친다."""
     lc, iid, mgr, proc = live
     path = f"/issues/{iid}"
     _fetch(lc, path, NAV)                                           # 첫 열람은 열람 기록을 쓴다 — 그 뒤 본문이 지어 둔 것
@@ -644,8 +651,6 @@ def test_db_commit_is_never_served_old(live):
         conn.close()
     after = _fetch(lc, path, NAV)[2].decode()
     assert "바뀐 제목" in after and "미리 짓기 이슈" not in after
-    flow = _fetch(lc, "/issues", NAV)[2].decode()
-    assert "바뀐 제목" in flow
 
 
 def test_cache_invalidate_alone_drops_stored(live):
@@ -741,6 +746,7 @@ def test_agents_invalidate_rebuilds_detail_not_old_body(live, monkeypatch):
     monkeypatch.setattr(console.dispatch, "agents", lambda *a, **k: [dict(ROW, state="idle")])
     path = f"/issues/{iid}"
     n = _detail_served(lc, iid, proc)
+    mgr._q.clear()                                                  # 열람 기록 커밋 뒤 먼저 낸 판의 다시 짓기는 빼고 본다
     console.invalidate_agents()
     _fetch(lc, path, NAV)
     assert len(proc.calls) == n + 1                                 # 세대가 바뀌었다 — 짓는다(옛 본문을 내고 뒤에서 짓지 않는다)
@@ -782,16 +788,15 @@ def test_flights_do_not_join_other_agents_gen():
             == console._pb_state(dict(ctx, agents=dict(ctx["agents"], gen=2)), 0, ("/issues", None, True)))
 
 
-def test_stamp_bump_without_db_write_rebuilds(live):
-    """권한 요청 만료처럼 DB 를 안 쓰고 번호(seq)만 오르면 지어 둔 본문의 `data-fresh-seq` 가 뒤진다 — 그대로 내면 긴 대기가
-    곧바로 돌아와 새로고침이 같은 옛 본문을 받는 고리가 된다. 짓는다. 번호가 그대로면 그대로 낸다."""
+def test_stamp_bump_without_db_write_serves_once_then_builds(live):
+    """권한 요청 만료처럼 DB 를 안 쓰고 번호(seq)만 오르면 지어 둔 본문의 `data-fresh-seq` 가 뒤진다. 한 번은 먼저 내고, 같은 번호에서 다시 온
+    요청에는 짓는다 — 그대로 또 내면 긴 대기가 곧바로 돌아와 새로고침이 같은 옛 본문을 받는 고리가 된다(이슈 #20669 규칙 5)."""
     lc, iid, mgr, proc = live
-    _fetch(lc, "/issues", NAV)
+    old = _fetch(lc, "/issues", NAV)[2]
     n = len(proc.calls)
-    _fetch(lc, "/issues", NAV)
-    assert len(proc.calls) == n                                     # 번호 그대로 — 지어 둔 것
     changes._W._push({"perms"}, set())
     seq = changes._W.seq
+    assert _fetch(lc, "/issues", NAV)[2] == old and len(proc.calls) == n
     body = _fetch(lc, "/issues", NAV)[2].decode()
     assert len(proc.calls) == n + 1
     assert f'data-fresh-seq="{seq}"' in body
@@ -1006,3 +1011,348 @@ def test_detail_key_borrows_scope():
     """덧붙여 짓는 상세는 최근 상세 열쇠의 접두·꼴·범위를 빌린다 — 범위 밖 머리(판단 49)와 레일 고르개가 범위에 따라 다르다."""
     assert console._pb_detail_key(7, ("/issues/3", "/p", "slot", "aa")) == ("/issues/7", "/p", "slot", "aa")
     assert console._pb_detail_key(7, None) == ("/issues/7", None, True, None)
+
+
+# ── 먼저 내기(이슈 #20669) ─────────────────────────────────────────────────────────────────────────
+
+def _st(**kw):
+    base = dict(dv=(1, 1), epoch=0, sig="s", stamp=("b", 1), gen=None, fails=(), own=None, first=True)
+    return prebuild.State(**{**base, **kw})
+
+
+@pytest.mark.parametrize("now, kw, first, press, want", [
+    (1059.9, dict(dv=(1, 2)), 60.0, 0, "serve_rebuild"),                   # DB 번호만 다르다
+    (1059.9, dict(dv=(1, 2), stamp=("b", 2)), 60.0, 0, "serve_rebuild"),   # 신선도 번호도
+    (1060.0, dict(dv=(1, 2)), 60.0, 0, "build"),                           # 60초가 지났다
+    (1010.0, dict(dv=(1, 2)), 10.0, 0, "build"),
+    (999.0, dict(dv=(1, 2)), 60.0, 0, "build"),                            # 시계 역행
+    (1001.0, dict(dv=(1, 2)), 0.0, 0, "build"),                            # 끔
+    (1001.0, dict(dv=(1, 2)), 60.0, 1, "build"),                           # 그새 사람이 눌렀다
+    (1001.0, dict(dv=(1, 2)), 60.0, None, "build"),                        # 누른 것을 처리하는 중
+    (1001.0, dict(dv=(1, 2), epoch=1), 60.0, 0, "build"),                  # 캐시를 지웠다
+    (1001.0, dict(dv=(1, 2), sig="t"), 60.0, 0, "build"),                  # 토큰·메뉴
+    (1001.0, dict(dv=(1, 2), gen=2), 60.0, 0, "build"),                    # 세션을 띄우거나 껐다
+    (1001.0, dict(dv=(1, 2), fails=("x",)), 60.0, 0, "build"),
+    (1001.0, dict(dv=(1, 2), own="i"), 60.0, 0, "build"),                  # 그 이슈의 것이 바뀌었다
+    (1001.0, dict(), 60.0, None, "serve"),                                 # 번호가 그대로면 누르는 중에도 낸다
+])
+def test_decide_first(now, kw, first, press, want):
+    assert prebuild.decide(_entry(state=_st()), _st(**kw), "-", now, first=first, press=press) == want
+
+
+def test_decide_first_needs_a_screen_that_allows_it():
+    assert prebuild.decide(_entry(state=_st(first=False)), _st(first=False, dv=(1, 2)), "-", 1001.0, first=60.0, press=0) == "build"
+    assert prebuild.decide(_entry(state="S"), "S2", "-", 1001.0, first=60.0, press=0) == "build"      # 번호 묶음이 아니다
+
+
+def test_build_that_began_before_the_press_ended_is_not_served_first():
+    """처리하는 사이에 짓기 시작한 판은 저장 전의 DB 를 읽었을 수 있다 — 처리가 끝난 뒤에 먼저 내지 않는다."""
+    proc = FakeProc()
+    m = _mgr(proc, state=_st(), first=lambda: 60.0)
+    m.press_begin()
+    assert _get(m) == (200, "built-1")
+    m.press_end()
+    m.box.st = (_st(dv=(1, 2)), "-")
+    assert _get(m) == (200, "built-2")
+    m.box.st = (_st(dv=(1, 3)), "-")
+    assert _get(m) == (200, "built-2") and m.stats()["first"] == 1      # 누름이 끝난 뒤에 지은 판이다
+
+
+def test_press_during_a_build_marks_that_build_old():
+    """짓는 사이에 누름이 오고 끝났다 — 그 판은 누름의 쓰기를 못 봤을 수 있다."""
+    proc = FakeProc()
+    m = _mgr(proc, state=_st(), first=lambda: 60.0)
+    plain = proc.reply
+
+    def reply(obj, n):
+        if n == 1:
+            m.press_begin()
+            m.press_end()
+        return plain(obj, n)
+    proc.reply = reply
+    _get(m)
+    m.box.st = (_st(dv=(1, 2)), "-")
+    assert _get(m) == (200, "built-2")
+
+
+def test_behind_stamp_is_served_once_per_number_across_threads():
+    m = _mgr(FakeProc(), state=_st(), first=lambda: 60.0)
+    _get(m)
+    entry = m.store.get(("/issues", None, True))
+    st2 = _st(dv=(1, 2), stamp=("b", 2))
+    out, go = [], threading.Barrier(8)
+
+    def one():
+        go.wait(5)
+        out.append(m._claim(entry, st2))
+    ths = [threading.Thread(target=one) for _ in range(8)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join(5)
+    assert sorted(out) == [False] * 7 + [True]
+    assert m._claim(entry, _st(dv=(1, 3), stamp=("b", 3)))              # 다음 번호에는 또 한 번
+
+
+def test_only_page_moves_are_served_first():
+    """머지 화면의 30초 갱신은 같은 주소를 fetch 로 받는다 — 먼저 내면 갱신마다 앞 갱신 때 지은 판을 받아 늘 한 박자 늦는다."""
+    m = _mgr(FakeProc(), state=_st(), first=lambda: 60.0)
+    _get(m)
+    for n in (2, 3, 4):
+        m.box.st = (_st(dv=(1, n)), "-")
+        assert m.get(("/issues", None, True), {"ctx": 1}, *m.box.st, nav=False) == (200, f"built-{n}")
+    m.box.st = (_st(dv=(1, 5)), "-")
+    assert _get(m) == (200, "built-4") and m.stats()["first"] == 1      # 쪽 이동은 먼저 받는다
+
+
+def test_long_press_keeps_the_old_wave_gap():
+    """누름 하나가 오래 걸리는 동안(큰 파일 올리기)은 아무 판도 먼저 못 나간다 — 20초로 벌리지 않고 1초마다 짓는다. 끝나면 그 사이 지은
+    판을 DB 가 그대로여도 다시 짓는다(다음 쓰기 뒤에 먼저 나갈 수 있게)."""
+    clock, proc = Clock(), FakeProc()
+    m = _mgr(proc, clock, state=_st(), first=lambda: 60.0)
+    _get(m)
+    m.press_begin()
+    m.on_change()
+    m.box.st = (_st(dv=(1, 2)), "-")
+    m.tick(wait=False)
+    clock.t += 1.1
+    m.tick(wait=False)
+    assert len(proc.calls) == 2
+    m.press_end()
+    clock.t += 1.1
+    m.tick(wait=False)
+    assert len(proc.calls) == 3
+    m.box.st = (_st(dv=(1, 3)), "-")
+    assert _get(m) == (200, "built-3") and m.stats()["first"] == 1
+
+
+def test_wave_gap_follows_first_and_hurries_after_a_press():
+    """먼저 내기 60초면 20초마다 다시 짓고, 끄면 1초다. 사람이 누르면 지어 둔 것이 모두 못 나가니 1초 뒤에 짓는다."""
+    first, clock, proc = [60.0], Clock(), FakeProc()
+    m = _mgr(proc, clock, state=_st(), first=lambda: first[0])
+    _get(m)
+
+    def wave(after, n):
+        m.box.st = (_st(dv=(1, n)), "-")
+        clock.t += after
+        m.tick(wait=False)
+        return len(proc.calls)
+    m.on_change()
+    assert wave(19.0, 2) == 1 and wave(1.0, 3) == 2
+    m.on_change()
+    m.press_begin()
+    m.press_end()
+    assert wave(0.9, 4) == 2 and wave(0.2, 5) == 3
+    first[0] = 0.0
+    m.on_change()
+    assert wave(0.9, 6) == 3 and wave(0.2, 7) == 4
+
+
+@pytest.mark.parametrize("path, headers, want", [
+    ("/issues/7/state", {}, True),
+    ("/issues/7/state", {"X-Watchdog-Token": "t"}, False),                                       # 명령행
+    ("/issues/7/state", {"X-Watchdog-Token": "t", "Sec-Fetch-Site": "same-origin"}, True),       # 화면 스크립트가 토큰 머리로 보낸 것
+    ("/api/pcs/run-update", {"X-Watchdog-Token": "t"}, False),                                   # 다른 PC 의 심박
+    ("/webpush/seen", {}, False), ("/webpush/resolved", {}, False), ("/talk/7/seen", {}, False),
+    ("/api/app/seen", {}, False), ("/api/app/push", {}, False),                                  # 모바일 앱의 기록
+    ("/here/ask", {"X-Watchdog-Token": "t", "Sec-Fetch-Site": "same-origin"}, False),            # 답을 몇 분 흘린다
+    ("/secretary/7/seen", {}, False), ("/issues/7/talk/seen", {}, False), ("/search/open?x=1", {}, False), ("/keys/used", {}, False),
+    ("/issues/7/seen", {}, True),                                                                # 목록의 「봤음」 단추 — 행이 바뀐다
+    ("/secretary/7/pass", {}, True),
+])
+def test_human_press(path, headers, want):
+    assert console._human_press(path, headers) is want
+
+
+def _commit(sql, *a):
+    conn = tracker.connect()
+    try:
+        conn.execute(sql, a)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _post(lc, path, body=b"token=tok", headers=None):
+    host, port = lc.base.split("//")[1].split(":")
+    c = http.client.HTTPConnection(host, int(port), timeout=10)
+    try:
+        c.request("POST", path, body=body, headers={"Content-Type": "application/x-www-form-urlencoded", **(headers or {})})
+        r = c.getresponse()
+        r.read()
+        return r.status
+    finally:
+        c.close()
+
+
+def test_list_serves_first_and_builds_after_a_browser_post(live):
+    """목록은 남의 커밋에 옛 판을 먼저 낸다. 브라우저 POST 뒤에는 새로 짓고, 심박과 「봤다」 표지 뒤에는 그대로 먼저 낸다."""
+    lc, iid, mgr, proc = live
+    _fetch(lc, "/issues", NAV)
+    n = len(proc.calls)
+
+    def tick(i):                                                    # 심박 — 신선도 번호는 안 오른다
+        _commit("INSERT OR REPLACE INTO setting(key,value,updated) VALUES('t.beat',?,'2026-12-23T00:00:00')", str(i))
+    tick(1)
+    _fetch(lc, "/issues", NAV)
+    assert len(proc.calls) == n and mgr.stats()["first"] == 1
+    _post(lc, "/api/pcs/run-update", headers={"X-Watchdog-Token": "tok"})
+    _post(lc, "/keys/used")
+    tick(2)
+    _fetch(lc, "/issues", NAV)
+    assert len(proc.calls) == n
+    _post(lc, f"/issues/{iid}/state", b"token=tok&state=done")
+    tick(3)
+    deadline = time.time() + 5
+    while mgr._pressing and time.time() < deadline:                 # 응답은 처리 스레드의 끝보다 먼저 닿는다
+        time.sleep(0.01)
+    assert mgr._pressing == 0
+    _fetch(lc, "/issues", NAV)
+    assert len(proc.calls) == n + 1
+
+
+def test_failed_post_still_ends_the_press(live, monkeypatch):
+    lc, _iid, mgr, _proc = live
+    monkeypatch.setattr(console.Handler, "_do_post", lambda self: 1 / 0)
+    with pytest.raises((http.client.HTTPException, OSError)):
+        _post(lc, "/issues/new")
+    deadline = time.time() + 5
+    while mgr._pressing and time.time() < deadline:
+        time.sleep(0.01)
+    assert mgr._pressing == 0 and mgr._press == 2
+
+
+@pytest.mark.parametrize("what", ["issue", "log", "decision", "report", "file", "commit", "merge", "session"])
+def test_own_marks_move_with_each_part_of_the_issue(live, what):
+    lc, iid, mgr, proc = live
+    now = "2026-12-23T00:00:00"
+    sql = {"issue": "UPDATE issue SET pinned=1 WHERE id=?",
+           "log": f"INSERT INTO issue_log(issue_id,at,text) VALUES(?,'{now}','줄')",
+           "decision": f"INSERT INTO issue_decision(issue_id,seq,title,created) VALUES(?,1,'정할 것','{now}')",
+           "report": f"INSERT INTO issue_report(issue_id,title,created) VALUES(?,'리포트','{now}')",
+           "file": f"INSERT INTO issue_file(issue_id,name,created) VALUES(?,'a.png','{now}')",
+           "commit": f"INSERT INTO issue_commit(issue_id,sha,recorded) VALUES(?,'abc','{now}')",
+           "merge": f"INSERT INTO merge_request(issue_id,branch,created,updated) VALUES(?,'b','{now}','{now}')",
+           "session": f"INSERT INTO issue_session(issue_id,tmux,created) VALUES(?,'t','{now}')"}[what]
+    other = console._pb_own(iid + 1000)
+    before = console._pb_own(iid)
+    assert before and before == console._pb_own(iid)
+    _commit(sql, iid)
+    assert console._pb_own(iid) != before and console._pb_own(iid + 1000) == other
+
+
+def _issue(title, **kw):
+    conn = tracker.connect()
+    try:
+        return tracker.create(conn, title, size="M", **kw)
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("how", ["dep", "after", "child", "from", "req"])
+def test_own_marks_move_when_a_neighbor_changes(live, how):
+    """상세의 관계 칸이 이름과 상태로 말하는 이웃이 닫히면 새로 짓는다 — 그 변경 사건의 번호는 이웃 것뿐이라 이 상세를 안 깨운다."""
+    lc, iid, mgr, proc = live
+    n = _issue("이웃", state="doing")
+    now = "2026-12-23T00:00:00"
+    if how in ("dep", "after"):
+        _commit(f"INSERT INTO issue_dep(issue_id,dep_id,created) VALUES(?,?,'{now}')", *((iid, n) if how == "dep" else (n, iid)))
+    else:
+        _commit(f"UPDATE issue SET {dict(child='parent_id', req='req_id')[how] if how != 'from' else 'from_id'}=? WHERE id=?", iid, n)
+    before = console._pb_own(iid)
+    assert before
+    _commit("UPDATE issue SET state='done' WHERE id=?", n)
+    assert console._pb_own(iid) != before
+
+
+def test_own_marks_move_with_a_permission_ask(live):
+    lc, iid, mgr, proc = live
+    far, now = "2099-01-01T00:00:00", "2098-12-31T00:00:00"
+    _commit(f"INSERT INTO issue_session(issue_id,tmux,claude_sid,created) VALUES(?,'t','sid-1','{now}')", iid)
+    ask = "INSERT INTO perm_ask(key_hash,created_at,expires_at,session_id) VALUES(?,?,?,?)"
+    a = console._pb_own(iid)
+    _commit(ask, "k0", now, far, "sid-other")
+    assert console._pb_own(iid) == a                        # 다른 이슈 세션의 것은 아니다
+    _commit(ask, "k1", now, far, "sid-1")
+    b = console._pb_own(iid)
+    _commit("UPDATE perm_ask SET state='allow' WHERE key_hash='k1'")
+    assert b != a and console._pb_own(iid) == a
+
+
+def test_own_marks_do_not_move_with_other_issues_or_heartbeats(live):
+    """지문이 넓어져도 남의 이슈와 심박에는 그대로다 — 움직이면 쓰기마다 새로 짓던 때로 돌아간다."""
+    lc, iid, mgr, proc = live
+    other = _issue("남", state="doing")
+    before = console._pb_own(iid)
+    _commit("INSERT INTO issue_log(issue_id,at,text) VALUES(?,'2026-12-23T00:00:00','줄')", other)
+    _commit("UPDATE issue SET state='done', updated='2026-12-23T00:00:00' WHERE id=?", other)
+    assert before and console._pb_own(iid) == before
+
+
+def test_own_marks_live_without_a_table_not_made_yet(live, monkeypatch):
+    lc, iid, mgr, proc = live
+    monkeypatch.setattr(console, "_PB_OWN_SQL", console._PB_OWN_SQL + ("SELECT * FROM no_such WHERE issue_id=?",))
+    assert console._pb_own(iid)
+    monkeypatch.setattr(console, "_PB_OWN_SQL", ("SELECT no_col FROM issue WHERE id=?",))
+    assert console._pb_own(iid) is None
+
+
+def test_own_marks_move_when_a_row_changes_in_place(live):
+    lc, iid, mgr, proc = live
+    now = "2026-12-23T00:00:00"
+    _commit(f"INSERT INTO issue_decision(issue_id,seq,title,created) VALUES(?,1,'정할 것','{now}')", iid)
+    _commit(f"INSERT INTO merge_request(issue_id,branch,created,updated) VALUES(?,'b','{now}','{now}')", iid)
+    a = console._pb_own(iid)
+    _commit("UPDATE issue_decision SET state='answered', answered_at='2026-12-23T00:01:00' WHERE issue_id=?", iid)
+    b = console._pb_own(iid)
+    _commit("UPDATE merge_request SET state='merged' WHERE issue_id=?", iid)
+    assert len({a, b, console._pb_own(iid)}) == 3
+
+
+def test_detail_serves_first_when_only_another_issue_changed(live):
+    lc, iid, mgr, proc = live
+    path = f"/issues/{iid}"
+    conn = tracker.connect()
+    try:
+        other = tracker.create(conn, "다른 이슈", state="doing", prio="high", size="M")
+    finally:
+        conn.close()
+    n = _detail_served(lc, iid, proc)
+    _commit("UPDATE issue SET title='딴 제목' WHERE id=?", other)
+    _fetch(lc, path, NAV)
+    assert len(proc.calls) == n
+    _commit("INSERT INTO issue_report(issue_id,title,created) VALUES(?,'새 리포트','2026-12-23T00:00:00')", iid)
+    assert "새 리포트" in _fetch(lc, path, NAV)[2].decode() and len(proc.calls) == n + 1
+
+
+def test_unread_own_marks_and_field_are_never_served_first(live, monkeypatch):
+    lc, iid, mgr, proc = live
+    ctx = console.target_ctx(("/issues", None, True, None))
+    st = lambda p: console._pb_state(ctx, 0, (p, None, True, None))          # noqa: E731
+    assert st("/issues").first and st("/merge").first and st(f"/issues/{iid}").first
+    assert not st(console.fieldstart.PATH).first
+    monkeypatch.setattr(console.auth, "light_connect", lambda: 1 / 0)
+    assert not st(f"/issues/{iid}").first and st(f"/issues/{iid}").own is None
+
+
+def test_first_setting_is_read_again_only_when_the_db_moves(live, monkeypatch):
+    lc, iid, mgr, proc = live
+    monkeypatch.setattr(console, "_PB_FIRST", [(None, 0.0)])
+    changes._W.poll()
+    opened, real = [], console.auth.light_connect
+    monkeypatch.setattr(console.auth, "light_connect", lambda: opened.append(1) or real())
+    assert mgr.first() == mgr.first() == 60.0 and len(opened) == 1
+    conn = tracker.connect()
+    try:
+        console.defaults.put(conn, "prebuild.first_s", "0")
+    finally:
+        conn.close()
+    changes._W.poll()
+    assert mgr.first() == 0.0 and len(opened) == 2
+    _fetch(lc, "/issues", NAV)
+    n = len(proc.calls)
+    _commit("INSERT OR REPLACE INTO setting(key,value,updated) VALUES('t.beat','1','2026-12-23T00:00:00')")
+    _fetch(lc, "/issues", NAV)
+    assert len(proc.calls) == n + 1                                 # 끄면 앞의 판정 그대로다
+    monkeypatch.setattr(changes, "_W", None)
+    assert mgr.first() == 0.0

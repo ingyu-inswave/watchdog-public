@@ -94,6 +94,14 @@ def _incident(procs, guarded):
 def test_opening_the_db_file_breaks_it_and_check_sees_it(db, procs):
     assert _incident(procs, guarded=False) == "ok"
     got = " / ".join(dbguard.check(db))
+    if sqlite3.sqlite_version_info >= (3, 47) and "file is not a database" not in got:
+        # 새 SQLite(3.55 에서 쟀다, 이슈 #20670)는 같은 순서에도 안 깨진다 — 63행이 다 남고, 잠금이 풀린 것은 그대로 잡힌다.
+        # 막이는 여전히 있어야 한다: 배치와 머지 워커는 지금 파이썬(3.46)으로 돈다.
+        c = sqlite3.connect(db)
+        assert c.execute("SELECT count(*) FROM t").fetchone()[0] == 50 + 4 + 4 + 5
+        c.close()
+        assert "DB 잠금이 풀렸다" in got
+        return
     assert "file is not a database" in got and "다른 세대" in got and "지워진 색인" in got
 
 

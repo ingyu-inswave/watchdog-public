@@ -20,7 +20,7 @@
               같은 수거기가 inbox 로 잇고 turbo 전사 → /meetings/rec/<id>/text → 콘솔이 그 순간의 종류로 회의록·메모
 [폰 STT txt 공유(백업 경로)] ──Syncthing──▶ ~/stt-inbox ──stt-ingest──▶ /meetings/upload
                                                                     │
-   upload → 회의 디렉터리 생성 → 정리 세션 발사(claude -p --model opus, cwd=~/git/EdgeSquare)
+   upload → 회의 디렉터리 생성 → 정리 세션 발사(claude -p, 모델·effort 는 설정 「회의록」, cwd=~/git/EdgeSquare)
                                                                     │
    step 0  bin/spk-identify <mid>   → speakers.json (화자별 name·turns·clips·emb)
    step 1  meeting-notes 정리 규칙 + 용어집 적용 → notes.md (참석자·발언 귀속)
@@ -223,7 +223,7 @@ notes.md 를 다시 쓴다. 기존 것이 없거나 `ok` 가 아닐 때만 종�
 - **시험도 그 venv 로 돈다** — 관제소 디렉터리에서 `~/.watchdog/spk-venv/bin/python -m pytest plugins/meetings/spk -q`. 시스템
   파이썬으로 돌리면 `soundfile` 이 없어 수집에서 진다. 머지 게이트는 `spk` 레인이 돌린다(이슈 #20520, `bin/claude-test` `run_spk`).
 - **자동 발사 세션은 `claude -p`(mode=once)** — 인터랙티브는 작업을 끝내도 입력 대기로
-  영원히 남아 tmux 세션이 누적된다(실측 7개). 모델은 `--model opus` 지정.
+  영원히 남아 tmux 세션이 누적된다(실측 7개). 모델과 effort 는 설정 「회의록」 카드가 정한다(공장값 opus, effort 지정 없음).
 - **원본 음성·voiceprint 는 생체정보** — 저장과 글로 바꾸기는 자기 관제소 PC 에서만 하고, 외부 API 에 보내지 않는다.
   도메인으로 이은 폰의 음성은 팀 서버를 지나간다. 서버는 저장하지 않지만 운영자는 볼 수 있다(결정 20594.2).
 - **오디오 로드는 soundfile**(`torchaudio.load` 는 torchcodec 요구).

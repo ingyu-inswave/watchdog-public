@@ -253,8 +253,8 @@ def test_unknown_sessions_never_make_my_turn(board, notes, stale):
     assert {_by(got, past)["bucket"], _by(got, close)["bucket"]} == {"me"}
 
 
-def test_hidden_member_row_knows_its_sessions(board):
-    """사슬의 표시 이슈 뒤에서 제 행으로 선 구성원도 세션 사실을 싣는다 — 빠지면 눌러도 밀어도 대화로 안 간다(이슈 #20027).
+def test_open_child_row_knows_its_sessions(board):
+    """열린 앞 이슈의 열린 자식 행도 세션 사실을 싣는다 — 빠지면 눌러도 밀어도 대화로 안 간다(이슈 #20027).
     안 끝난 이슈라 세션이 끝났어도 누르면 대화다(이슈 #20145). 끝난 행 재료 없이 모아도 같다."""
     c = tracker.connect()
     a = tracker.create(c, "앞", size="S")
@@ -262,7 +262,7 @@ def test_hidden_member_row_knows_its_sessions(board):
     tracker.add_session(c, b, "t", bg_id="11110000aaaa", claude_sid="11110000-aaaa-4aaa-8aaa-000000000000")
     tracker.update(c, a, state="doing")
     got = flow.collect(c, branches=False, done_facts=True)
-    assert [i["id"] for i in got["issues"]] == [a] and list(got["member_issues"]) == [b]
+    assert {i["id"] for i in got["issues"]} == {a, b}
     for done_facts in (True, False):
         row = _by(_build(c, done_facts=done_facts), b)
         assert row["bucket"] == "me" and row["sess_n"] == 1 and fv.had_session(row) and fv.taps_talk(row)
@@ -270,7 +270,7 @@ def test_hidden_member_row_knows_its_sessions(board):
 
 
 def test_reserved_doing_member_is_not_a_member_stall(board):
-    """표시 이슈가 아닌 진행 구성원도 예약이면 멈춤 갈래(`now="stall"`)가 아니다."""
+    """열린 앞 이슈의 진행 자식도 예약이면 멈춤 갈래(`now="stall"`)가 아니다."""
     c = tracker.connect()
     a = tracker.create(c, "앞", size="S")
     b = tracker.create(c, "뒤", size="M", parent_id=a, body=_ledger(f"상태: 기다림 {_day(6)} — 재기"))

@@ -115,9 +115,11 @@ def test_sheet_puts_recent_row_right_under_the_head_in_every_sheet():
     assert "headHtml(g.icon, g.label, gpath) + recentHtml() +" in js
     assert "headHtml('menu', '전 화면', null) + recentHtml() +" in js
     assert "headHtml('menu', '메뉴', null) + recentHtml() +" in js
-    # 빠른 이동 줄에서는 최근 칸이 빠졌다 — 한 칸이 두 줄에 서지 않는다
-    assert "LOOSE.concat(recentCells())" not in js
-    assert js.count("recentCells()") == 2   # 정의 하나 + recentHtml 의 부름 하나(거르기는 recentCells 그대로)
+    # 내 메뉴 시트만 「최근·대화」 탭의 칩 한 줄에 빠른 이동과 최근이 함께 선다(이슈 #20677) — 그 시트에는 다른 최근 줄이 없다
+    assert js.count("LOOSE.concat(recentCells())") == 1
+    mine = js[js.index("function mineHtml("):js.index("function stageTo(")]
+    assert "LOOSE.concat(recentCells())" in mine and "recentHtml()" not in mine and "LOOSE.map" not in mine
+    assert js.count("recentCells()") == 3   # 정의 하나 + recentHtml + 내 메뉴 시트 탭(거르기는 recentCells 그대로)
     assert "var cells = recentCells();" in js
 
 
@@ -325,6 +327,11 @@ try {
   { const { ctx, page } = await open('mine', PHONE);
     await page.tap('body > nav .nmenu'); await settle(page);
     out.mine = await page.evaluate(sides);
+    /* 위쪽은 탭 셋이 바꾼다(이슈 #20677) — 탭마다 보이는 링크·폼을 모은다. 바닥 메뉴 칸은 탭과 상관없이 늘 보인다 */
+    out.mineTabs = { tools: out.mine.sheet.links.map((x) => x.href) };
+    for (const t of ['talk', 'fn']) { await page.tap('.sheet [data-smtab="' + t + '"]'); const s = await page.evaluate(sides);
+      out.mineTabs[t] = s.sheet.links.map((x) => x.href);
+      out.mine.sheet.links.push(...s.sheet.links); out.mine.sheet.forms.push(...s.sheet.forms); }
     await ctx.close(); }
   /* Minor 1 — 최근 칩: 700px 마우스 창은 남고, 폰(터치)은 걷는다(시트 맨 위 「최근」 줄이 대신한다) */
   const seed = () => { try { if (!sessionStorage.getItem('seeded')) { sessionStorage.setItem('seeded', '1');

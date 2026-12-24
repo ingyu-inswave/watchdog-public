@@ -315,8 +315,9 @@ def test_mru_and_picked_read_once_per_query(monkeypatch):
         return lambda ctx: ([searchstream.row(kind="file", key=k, title=k) for k in keys], None, None)
     monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(
         searchstream.Contributor(n, 1000, rows("a", "b")) for n in ("jump", "text", "code")))
-    monkeypatch.setattr(searchstream, "select", lambda query, tab, drop=(), scope=None: {"jump", "text", "code"})
-    lines = [json.loads(b) for b in searchstream.response("foo")]
+    monkeypatch.setattr(searchstream, "select", lambda query, tab, drop=(), scope=None, buttons=False: {"jump", "text", "code"})
+    lines = [json.loads(b) for b in searchstream.response("foo") if b.strip()]
+    lines = [ch for ch in lines if ch["contrib"] != searchstream.END_CONTRIB]     # 끝 표시는 행이 없다
     assert len(lines) == 3 and calls == [(None, "foo")]
     for ch in lines:
         got = {it["key"]: (it["mru"], it["picked"]) for it in ch["items"]}

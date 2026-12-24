@@ -424,7 +424,7 @@
      eaten 화면이 그 Esc 를 받았나. 칸 안에 층이 없으면 화면보다 먼저, 있으면 그 층이 흘린 때만 닫는다 */
   function escTurn(o){ return !!o.shell&&!o.eaten&&(!o.pane||!!o.late); }
 
-  D.pure={countKey:countKey, escTurn:escTurn, soloStep:soloStep, soloAct:soloAct, soloRest:soloRest, soloDepth:soloDepth, SOLO_CAP:SOLO_CAP,
+  D.pure={writes:writes, countKey:countKey, escTurn:escTurn, soloStep:soloStep, soloAct:soloAct, soloRest:soloRest, soloDepth:soloDepth, SOLO_CAP:SOLO_CAP,
           downloading:downloading, keyOf:keyOf, apart:apart, seatKey:seatKey, labelOf:labelOf, restorable:restorable, decide:decide, insertAt:insertAt, nextFront:nextFront,
           pickRest:pickRest, fitOf:fitOf, anchorOf:anchorOf, anchorEl:anchorEl, turnWhy:turnWhy, turnStep:turnStep,
           gTidy:gTidy, gAt:gAt, gNum:gNum, gStep:gStep, gNth:gNth, gShown:gShown, gCands:gCands, gOpenAt:gOpenAt,
@@ -2027,6 +2027,7 @@
      변경을 돌아온 순간 스스로 받아 버린다. synced 는 「서버 변경을 빠짐없이 듣고 있다」: 끊긴 사이에 앞에 온 칸(late)이 뒤늦게 듣는
      변경은 뒤에 있는 동안 바뀐 것으로 친다 ── */
   var seq='', bootId='', gen=0, ctl=null, asking=false, pollT=0, synced=true, heard=[];
+  var floor=0;               /* 들은 것이 덮는 첫 번호 — 이 번호까지의 변경은 `heard` 에 없다(셸이 서기 전 것과 넘쳐 버린 것) */
   function awake(){ try{ return !document.hidden&&document.hasFocus(); }catch(e){ return true; } }
   function poll(wait){
     clearTimeout(pollT);pollT=0;
@@ -2066,7 +2067,7 @@
       if(j.boot)bootId=String(j.boot);
       if(D.bar)D.bar.refresh();
       if(again){
-        heard=[];stale=true;ev.kinds=['*'];owed=ev;
+        heard=[];floor=ev.seq;stale=true;ev.kinds=['*'];owed=ev;
         tabs.forEach(function(t){ t.seq=-1; });      /* 새 기동은 번호를 새로 센다(0 부터) */
         sweep();
       }else if(ev.kinds.length||ev.iids.length){ share(ev); draw(); }
@@ -2074,7 +2075,7 @@
     tabs.forEach(function(t){ t.late=false; });
   }
   function share(ev){
-    heard.push(ev);if(heard.length>HEARD_MAX)heard.shift();
+    heard.push(ev);if(heard.length>HEARD_MAX)floor=heard.shift().seq;
     tabs.forEach(function(t){ feed(t, ev); });
   }
   /* 변경 하나를 칸에 나눈다 — 보이는 칸은 모두(판단 52) 지금 화면처럼 `fresh.js` 가 받고(바쁘면 미룬다), 뒤 칸은 다시 받지 않고 표시만 단다 */
@@ -2100,6 +2101,18 @@
     /* 기동이 다른 문서는 번호로 못 가른다 — 싣기 시작한 뒤에 들은 것만(앞서 들은 것까지 주면 받은 문서가 또 받기를 되풀이한다) */
     for(var i=0;i<heard.length;i++)if(same||heard[i].at>=t.began)feed(t, heard[i]);
     if(t.news)draw();
+    if(same&&t.seq<floor)missed(t, w, b);
+  }
+  /* 셸이 듣기 전의 변경 — 서버는 방금 지어 둔 옛 화면을 먼저 낼 수 있어(이슈 #20669) 칸 문서의 번호가 셸보다 뒤질 수 있다. 그 사이 것은 듣지
+     못했으니 그 번호 뒤에 바뀐 것을 한 번 물어 그 칸에만 나눈다. 못 물었으면 화면의 30초 갱신이 받는다 */
+  function missed(t, w, b){
+    fetch(base()+'/fresh?since='+t.seq+'&boot='+encodeURIComponent(bootId), {cache:'no-store', credentials:'same-origin'}).then(function(r){
+      return r.status===200?r.json():null;
+    }).then(function(j){
+      if(!j||String(j.boot)!==bootId||tabs.indexOf(t)<0||win(t)!==w||w.document.body!==b)return;
+      feed(t, {seq:+j.seq||0, kinds:j.kinds||[], iids:j.iids||[]});
+      if(t.news)draw();
+    }).catch(function(){});
   }
   /* 「다시 받기」 — 화면이 건 받기(제자리 갱신)나 다시 싣기. 사람이 눌렀으니 바쁨·묶음을 건너뛴다 */
   function renew(t){
@@ -2303,6 +2316,11 @@
   }
   function isBack(e){
     return !SOLO&&((e.key==='BrowserBack')||(e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&e.key==='ArrowLeft'));
+  }
+  /* 글을 쓰는 칸인가 — 키 바탕 `isEdit`(web/kbdbase.js)과 같은 규칙이다. 셸 문서는 그 조각을 안 실어 여기 둔다(시험이 두 답을 견준다) */
+  function writes(t){
+    var el=t&&t.closest&&t.closest('input,textarea,select,[contenteditable]');
+    return !!el&&!(el.tagName==='INPUT'&&/^(checkbox|radio)$/i.test(el.type||''));
   }
   function charOf(e){
     var k=e.key||'';
@@ -2648,10 +2666,14 @@
         }
       }
       var c=charOf(e), mod=e.ctrlKey||e.metaKey;
+      /* 셸 문서의 글 칸(새 이슈 창 등)에 치는 글자는 글자다(이슈 #20680) — 단축키로 받지도 앞 칸으로 넘기지도 않는다. 한글 자판은 조합 첫 글쇠가
+         `isComposing` 이 아니라 위에서 안 걸린다. Ctrl+K 와 줄 간격(Alt)은 글자가 아니라 그대로 간다 */
+      if(!mod&&!e.altKey&&writes(e.target))return;
       /* s — 상태 표시줄(#20109)은 셸 것이라 칸으로 넘기지 않는다. 단축키 끔은 앞 칸에 키 층(`_hk`)이 없는 것으로 안다. 반복은 버린다 — 칸에서
          s 를 누르고 있으면 판이 포커스를 쥔 뒤의 반복이 여기로 와 다시 닫는다 */
       if(c==='s'&&!mod&&!e.altKey&&D.bar&&D.bar.here()&&(win(tabById(frontId))||{})._hk){ e.preventDefault(); if(!e.repeat)D.bar.toggle(); return; }
-      var fwd=(!mod&&!e.altKey&&(c==='g'||c==='/'||c==='?'||((c==='p'||c==='y')&&!e.repeat)))||(mod&&!e.altKey&&!e.shiftKey&&c==='k');
+      var fwd=(!mod&&!e.altKey&&(c==='g'||c==='/'||c==='?'||((c==='p'||c==='y')&&!e.repeat)))||(mod&&!e.altKey&&!e.shiftKey&&c==='k')
+        ||(!mod&&e.altKey&&/^(Equal|Minus|NumpadAdd|NumpadSubtract)$/.test(e.code||''));   /* 대화 줄 간격(#20662) */
       if(!fwd)return;
       e.preventDefault();
       relay([{type:'keydown', key:e.key, code:e.code, shiftKey:e.shiftKey, ctrlKey:e.ctrlKey, metaKey:e.metaKey, altKey:e.altKey}]);
@@ -3226,7 +3248,7 @@
     strip=document.getElementById('desk-strip');
     slots=document.getElementById('desk-slots');
     if(!strip||!slots)return;
-    seq=b.getAttribute('data-fresh-seq')||'';bootId=b.getAttribute('data-fresh-boot')||'';
+    seq=b.getAttribute('data-fresh-seq')||'';bootId=b.getAttribute('data-fresh-boot')||'';floor=+seq||0;
     build();
     if(SOLO){ secBoot();soloBoot();bootEnd();return; }
     var o=load();

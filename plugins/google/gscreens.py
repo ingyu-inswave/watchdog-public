@@ -22,6 +22,7 @@
 문맥 키가 걷혔다(#2348 판 4) — 이 모듈은 콘솔 문맥을 읽지 않는다."""
 import os
 import re
+import urllib.parse
 
 import briefing_paths
 import issue_report
@@ -79,7 +80,7 @@ def calendar_event(path, q, token=""):
     if not eid or "/" in eid:
         return _no_path()
     try:
-        return 200, cp.render_event_page(eid, token, back=(q.get("back") or [""])[0]), None
+        return 200, cp.render_event_page(urllib.parse.unquote(eid), token, back=(q.get("back") or [""])[0]), None
     except Exception as e:  # noqa: BLE001
         return 200, ui.message_page(f"일정 조회 실패: {e}", title="일정", active="/plan"), None
 

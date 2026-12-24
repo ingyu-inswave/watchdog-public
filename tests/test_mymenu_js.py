@@ -69,8 +69,8 @@ def test_in_and_out_messages():
     got = _node("console.log(JSON.stringify([M.msgIn('일정',3), M.msgIn('일정',7), M.msgIn('배치',9),"
                 "M.msgOut('일정','작업'), M.msgOut('/zz-off','')]))")
     assert got[0]["long"] == "「일정」을 내 메뉴 3째에 넣었다 — 폰 하단 탭 안. 저장 전"
-    assert got[1] == {"short": "일정을 7째에 넣었다", "long": "「일정」을 내 메뉴 7째에 넣었다 — 폰 하단 탭 밖, 메뉴 시트 바닥. 저장 전"}
-    assert got[2]["long"] == "「배치」를 내 메뉴 9째에 넣었다 — 폰 하단 탭 밖, 메뉴 시트 맨 위. 저장 전"
+    assert got[1] == {"short": "일정을 7째에 넣었다", "long": "「일정」을 내 메뉴 7째에 넣었다 — 폰 하단 탭 밖, 메뉴 시트 맨 아래 줄. 저장 전"}
+    assert got[2]["long"] == "「배치」를 내 메뉴 9째에 넣었다 — 폰 하단 탭 밖, 메뉴 시트 맨 아래 줄 위. 저장 전"
     assert got[3] == {"short": "일정을 뺐다", "long": "「일정」을 뺐다 — 「도구 모두」 작업 묶음으로 돌아간다. 저장 전"}
     assert got[4]["long"] == "「/zz-off」을(를) 뺐다. 저장 전"
 

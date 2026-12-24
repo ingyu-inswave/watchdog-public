@@ -786,7 +786,8 @@ def _loose(box, left, taken):
     """어느 브랜치에도 없고 원래 저장소에도 없는 것, 없으면 빈 글 — 꼬리표나 메모(notes)에만 걸린 것과, 브랜치 없이 커밋하고 떠난 것.
     `left` 는 떠난 커밋들, `taken` 은 이미 가져온 커밋이다. 고쳐 쓰거나 되감아 버린 커밋은 안 센다. 모델이 버린 것이고,
     그것까지 세면 평범한 상자가 안 치워진다."""
-    theirs = _ours(box.repo, "refs/").values()
+    # 떠 둔 변경과 다른 PC 의 브랜치 사본(#20676)은 때가 되면 지워진다. 거기에만 있는 것은 저장소에 있는 것이 아니다.
+    theirs = {s for r, s in _ours(box.repo, "refs/").items() if not r.startswith(("wip/", "pc/"))}
     odd, tips = {}, {}
     for ln in _in_clone(box, "for-each-ref", "--format=%(objectname) %(objecttype) %(*objectname) %(refname)"):
         sha, kind, inner, ref = ln.split(" ", 3)

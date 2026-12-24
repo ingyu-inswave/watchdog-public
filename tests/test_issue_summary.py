@@ -7,11 +7,13 @@
 import datetime
 import json
 import os
+import sqlite3
 import sys
 import threading
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
+import defaults
 import tracker
 
 # 과제 1 의 저장 계층은 시계를 안 읽는다 — now·cutoff 를 둘 다 주입하므로 절대
@@ -215,17 +217,29 @@ def test_argv_leaves_claude_bin_tilde_unquoted():
 
 
 def test_argv_model_allowlist():
-    for m in claude_run.MODELS:
+    for m in claude_run.SHORT_MODELS:
         assert _after(_words(issue_summary.build_argv(m)), "--model") == m
     for bad in ("", "gpt", "sonnet; rm -rf ~", None):
         with pytest.raises(ValueError):
             issue_summary.build_argv(bad)
 
 
-def test_default_model_is_in_cli_allowlist():
-    """기본 모델이 CLI 허용목록 밖으로 떨어지면 버튼을 누를 때마다 요청이
-    ValueError 로 죽는다 — MODELS 를 고치는 쪽이 이 테스트에서 먼저 선다."""
-    assert issue_summary.DEFAULT_MODEL in claude_run.MODELS
+def test_factory_argv_is_unchanged():
+    """새 칸을 안 건드린 관제소의 argv — 글자까지 고정한다."""
+    argv = issue_summary.build_argv("sonnet", "-")
+    assert _words(argv) == [CLAUDE_BIN, "-p", "--model", "sonnet", "--output-format", "json", "--no-session-persistence",
+                            "--setting-sources", "", "--tools", "", "--max-budget-usd", "0.50",
+                            "--system-prompt", issue_summary.SYSTEM_PROMPT]
+    assert argv[:-1] == claude_run.SSH and argv == issue_summary.build_argv("sonnet")
+    assert issue_summary.build_argv("sonnet", "") == argv
+
+
+def test_argv_carries_chosen_model_and_effort():
+    for model, usd in (("haiku", "0.50"), ("opus", "1"), ("fable", "2")):
+        w = _words(issue_summary.build_argv(model, "max"))
+        assert (_after(w, "--model"), _after(w, "--effort"), _after(w, "--max-budget-usd")) == (model, "max", usd)
+    with pytest.raises(ValueError):
+        issue_summary.build_argv("sonnet", "extreme")
 
 
 _OK = json.dumps({"type": "result", "subtype": "success", "is_error": False,
@@ -512,6 +526,41 @@ def test_request_rejects_unknown_model_before_opening_row(conn, _isolate_issue_s
     assert tracker.summaries_for(conn, iid) == [] and _isolate_issue_summary == []
 
 
+def test_settings_pick_model_on_request_and_effort_on_call(conn, _isolate_issue_summary):
+    iid = tracker.create(conn, "고른 모델", size="M")
+    defaults.put(conn, "brief.model", "opus")
+    sid = _open(iid)
+    assert _isolate_issue_summary[-1][-1] == "opus" and tracker.summaries_for(conn, iid)[0]["model"] == "opus"
+    defaults.put(conn, "brief.effort", "max")
+    seen = {}
+
+    def fake(argv, stdin_text):
+        seen["argv"] = argv
+        return 0, _OK, ""
+    issue_summary.run_job(sid, iid, "opus", run=fake)
+    assert seen["argv"] == issue_summary.build_argv("opus", "max")
+
+
+def test_unreadable_settings_fall_back_to_factory(conn, _isolate_issue_summary, monkeypatch):
+    real = defaults.get
+
+    def get(c, key, user=None):
+        if key.startswith("brief."):
+            raise sqlite3.OperationalError("database is locked")
+        return real(c, key, user)
+    monkeypatch.setattr(defaults, "get", get)
+    iid = tracker.create(conn, "못 읽는 설정", size="M")
+    sid = _open(iid)
+    seen = {}
+
+    def fake(argv, stdin_text):
+        seen["argv"] = argv
+        return 0, _OK, ""
+    issue_summary.run_job(sid, iid, "sonnet", run=fake)
+    assert seen["argv"] == issue_summary.build_argv("sonnet")
+    assert tracker.summaries_for(conn, iid)[0]["state"] == "done"
+
+
 def _open(iid):
     sid, why = issue_summary.request(iid)
     assert why == ""
@@ -644,6 +693,19 @@ def _done(conn, iid, body="### 무엇을\n요약 본문", basis=None, cost=0.012
     tracker.summary_finish(conn, sid, state="done", body=body, basis=basis,
                            cost_usd=cost, duration_ms=dur)
     return sid
+
+
+def test_card_names_the_chosen_model_and_drops_the_time_estimate_when_changed(conn):
+    iid = tracker.create(conn, "요약 안내", size="M")
+    html = _card(conn, iid)
+    assert "Sonnet 모델이 읽고" in html and "30초 안팎" in html
+    defaults.put(conn, "brief.model", "opus")
+    html = _card(conn, iid)
+    assert "Opus 모델이 읽고" in html and "Sonnet" not in html and "30초 안팎" not in html
+    defaults.put(conn, "brief.model", "sonnet")
+    defaults.put(conn, "brief.effort", "max")
+    html = _card(conn, iid)
+    assert "Sonnet 모델이 읽고" in html and "30초 안팎" not in html and "모델과 effort 에 따라" in html
 
 
 def test_card_none_state_offers_start_form_with_token_and_back(conn):
@@ -874,3 +936,23 @@ def test_live_get_status_json(live, conn):
 def test_live_get_summary_without_format_is_404(live, conn):
     iid = tracker.create(conn, "HTML 없음", size="M")
     assert _get(live, f"/issues/{iid}/summary")[0] == 404
+
+
+@pytest.mark.parametrize("effort,limit", [("-", 180), ("medium", 180), ("high", 360), ("max", 360)])
+def test_time_limit_follows_the_effort(conn, monkeypatch, effort, limit):
+    """오래 생각하는 effort 는 시한이 두 배고, 그동안은 「중단됨」으로 읽히지 않는다."""
+    iid = tracker.create(conn, "시한", size="M")
+    defaults.put(conn, "brief.effort", effort)
+    seen = []
+
+    def run(argv, text, limit=None):
+        seen.append(limit)
+        raise subprocess.TimeoutExpired(argv, limit, output=b"", stderr=b"")
+    monkeypatch.setattr(issue_summary, "_run", run)
+    sid = tracker.summary_start(conn, iid, "sonnet", now="2026-12-23T10:00:00", cutoff="2026-12-23T09:00:00", abandoned="x")
+    row = {"state": "running", "started": "2026-12-23T10:00:00"}
+    assert issue_summary.display_state(row, f"2026-12-23T10:{(limit + 60) // 60:02d}:00") == "running"
+    assert issue_summary.display_state(row, f"2026-12-23T10:{(limit + 180) // 60:02d}:00") == "abandoned"
+    issue_summary.run_job(sid, iid, "sonnet")
+    assert seen == [limit]
+    assert f"{limit}초 상한을 넘겨" in conn.execute("SELECT error FROM issue_summary WHERE id=?", (sid,)).fetchone()[0]

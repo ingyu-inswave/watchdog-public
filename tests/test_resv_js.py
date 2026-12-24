@@ -1,7 +1,10 @@
 """web/resv.js — 예약 창의 열고 닫기, 고른 것을 따라 바뀌는 글과 잠긴 단추, 보내기와 거절(이슈 #20018 판 4). 서버가 그린 머리 줄과 창을 진짜
 브라우저에 싣고 답만 흉내 낸다. Playwright·node 가 없으면 건너뛴다(test_decpanel_js.py 와 같은 길).
 
-시각 칸·계정 여유·칸 아래 거절·「다시 열기」·키보드 차례는 이슈 #20485 3-2 다(설계 `specs/2026-12-18-resv-time-design.md` 7절)."""
+시각 칸·계정 여유·칸 아래 거절·「다시 열기」·키보드 차례는 이슈 #20485 3-2 다(설계 `specs/2026-12-18-resv-time-design.md` 7절).
+
+움직인 뒤에는 시간을 재서 쉬지 않고 된 것을 기다린다(이슈 #20667). 뒤로 가기로 앞 화면에 가는 것은 문서를 새로 여는 일이라, 바쁜 기계에서
+200ms 만 쉬고 주소를 읽으면 넘어가는 중에 걸려 「Execution context was destroyed」로 진다. 답을 늦추는 것도 초가 아니라 `gate()` 로 잡아 둔다."""
 import json
 import subprocess
 
@@ -24,12 +27,12 @@ const out = {};
 async function open(first, o = {}) {
   const ctx = await b.newContext({ viewport: { width: o.w || 1280, height: 844 }, hasTouch: !!o.w, isMobile: !!o.w });
   const page = await ctx.newPage();
-  const s = { posts: [], gets: [], win: o.win, answer: o.answer || [], hold: 0 };
+  const s = { posts: [], gets: [], win: o.win, answer: o.answer || [], hold: null };
   await ctx.route('**/*', async (route) => {
     const r = route.request(), u = new URL(r.url());
     if (r.method() === 'POST') {
       s.posts.push(Object.fromEntries(new URLSearchParams(r.postData() || '')));
-      if (s.hold) await new Promise((ok) => setTimeout(ok, s.hold));
+      if (s.hold) await s.hold;
       const a = s.answer.shift();
       return a ? route.fulfill({ status: a.status || 200, contentType: 'text/html', body: JSON.stringify(a.body) }) : route.abort();
     }
@@ -48,9 +51,11 @@ const st = (p) => p.evaluate(() => { const d = document.querySelector('dialog.rs
     err: t('.rsv-err .t'), state: !!(history.state && history.state.rsv), path: location.pathname, time: tm ? tm.value : null, at: ch ? ch.value : null,
     terr: te && !te.hidden ? te.textContent.replace('priority_high', '').trim() : null, eerr: ee && !ee.hidden ? ee.textContent.replace('priority_high', '').trim() : null,
     again: !!q('.rsv-foot [data-rs-again]'), inv: tm ? tm.getAttribute('aria-invalid') : null }; });
-const go = async (p, i = 0) => { await p.locator('a[data-resv]').nth(i).click(); await p.waitForSelector('dialog.rsv .rsv-h h2'); await p.waitForTimeout(350); };
+const go = async (p, i = 0) => { await p.locator('a[data-resv]').nth(i).click(); await p.waitForSelector('dialog.rsv .rsv-h h2');
+  await p.waitForFunction(() => { const d = document.querySelector('dialog.rsv'), f = d.querySelector('form'); return !d.getAnimations().length && !(f && f._filling); }); };      /* 들어오는 전환이 멎고 칸을 다 채웠다 */
 const focus = (p) => p.evaluate(() => { const a = document.activeElement; return a.name ? a.name + '=' + a.value : a.textContent.trim().replace(/^\w+ /, ''); });
-const shut = (p) => p.waitForFunction(() => !document.querySelector('dialog.rsv').open);
+const shut = (p) => p.waitForFunction(() => !document.querySelector('dialog.rsv').open && !(history.state && history.state.rsv));      /* 닫히고 쌓은 기록 칸도 걷혔다 */
+const gate = () => { let free; const g = new Promise((ok) => { free = ok; }); g.free = free; return g; };      /* 답을 붙들어 둔다 — `free()` 를 부르면 간다 */
 
 /* 걸기 — 고른 것을 따라 단추와 표가 바뀐다. 지난 날과 빈 날은 잠긴다 */
 { const x = await open(A.plain, { win: A.book, answer: [{ body: { ok: true, said: '예약했다' } }] }), p = x.page; await go(p);
@@ -58,9 +63,9 @@ const shut = (p) => p.waitForFunction(() => !document.querySelector('dialog.rsv'
   await p.click('label:has-text("한 주 뒤")'); out.book.push(await st(p));
   await p.click('label:has-text("날짜 고르기")');
   await p.fill('input[name=day]', A.week); out.book.push(await st(p)); await p.fill('input[name=day]', A.past); out.book.push(await st(p));
-  await p.fill('input[name=day]', A.week); await p.fill('textarea', 'x'); x.s.hold = 150;
+  await p.fill('input[name=day]', A.week); await p.fill('textarea', 'x'); x.s.hold = gate();
   await p.evaluate(() => { const f = document.querySelector('form[data-rs-do=book]'); f.requestSubmit(); f.requestSubmit(); });      /* 두 번 눌러도 한 번 */
-  await shut(p); await p.waitForTimeout(100); out.sent = { focus: await p.evaluate(() => !!document.activeElement.closest('[data-dg]')), posts: x.s.posts, st: await st(p), note: await p.locator('.dg-note .t').textContent() }; await x.ctx.close(); }
+  const again = p.waitForResponse((r) => /todoline/.test(r.url())); x.s.hold.free(); await shut(p); await again; await p.waitForFunction(() => document.activeElement.closest('[data-dg]')); out.sent = { focus: await p.evaluate(() => !!document.activeElement.closest('[data-dg]')), posts: x.s.posts, st: await st(p), note: await p.locator('.dg-note .t').textContent() }; await x.ctx.close(); }
 /* 변경 — 하나라도 바뀌어야 눌린다 */
 { const x = await open(A.resv, { win: A.edit }), p = x.page; await go(p); out.edit = [await st(p)];
   await p.fill('textarea', '다른 글'); out.edit.push(await st(p)); await p.fill('textarea', ' 이레  지켜보기 '); out.edit.push(await st(p));
@@ -68,8 +73,8 @@ const shut = (p) => p.waitForFunction(() => !document.querySelector('dialog.rsv'
 /* 닫기 네 길 — 창만 닫히고 초점이 누른 단추로 돌아온다 */
 { out.close = {};
   for (const [k, f] of [['esc', (p) => p.keyboard.press('Escape')], ['outside', (p) => p.mouse.click(40, 400)], ['x', (p) => p.click('[data-rs-x]')], ['back', (p) => p.evaluate(() => history.back())]]) {
-    const x = await open(A.resv, { win: A.edit }), p = x.page; await go(p); await f(p); await shut(p); await p.waitForTimeout(80);
-    const a = await st(p), w = await focus(p); await p.evaluate(() => history.back()); await p.waitForTimeout(200);      /* 쌓은 칸이 안 남아 한 번에 앞 화면이다 */
+    const x = await open(A.resv, { win: A.edit }), p = x.page; await go(p); await f(p); await shut(p);
+    const a = await st(p), w = await focus(p); await p.goBack();      /* 쌓은 칸이 안 남아 한 번에 앞 화면이다. 새 문서가 다 열릴 때까지 기다린다 */
     out.close[k] = [a.open, a.state, a.path, w, (await p.evaluate(() => location.pathname))]; await x.ctx.close(); } }
 /* 칸이 붙은 거절은 그 칸 아래 — 단추는 남는다. 그 밖의 거절은 띠 + 「다시 열기」 주 단추(걸기 단추는 걷힌다), 다시 열면 지금 값이다 */
 { const x = await open(A.resv, { win: A.edit, answer: [{ status: 400, body: { ok: false, said: '시각이 이르다', field: 'time' } }, { status: 409, body: { ok: false, said: '그새 바뀌었다' } }, { status: 400, body: { ok: false, said: '지난 날짜다' } }] }), p = x.page; await go(p);
@@ -94,19 +99,19 @@ const shut = (p) => p.waitForFunction(() => !document.querySelector('dialog.rsv'
   await p.keyboard.press('Shift+Tab'); await p.keyboard.press('Shift+Tab'); await p.keyboard.press('Shift+Tab'); out.tab.push(await tag()); await p.keyboard.press('Shift+Tab'); out.tab.push(await tag());
   await p.keyboard.press('Shift+Tab'); out.tab.push(await tag()); await x.ctx.close(); }
 /* 보내고 바로 닫았다 — 거절도 머리 줄이 말한다 */
-{ const x = await open(A.resv, { win: A.edit, answer: [{ status: 409, body: { ok: false, said: '그새 바뀌었다' } }] }), p = x.page; x.s.hold = 600; await go(p);
-  await p.click('label:has-text("내일")'); await p.click('[data-rs-go]'); await p.keyboard.press('Escape'); await p.waitForSelector('.dg-note.bad'); out.late = await p.locator('.dg-note .t').textContent(); await x.ctx.close(); }
+{ const x = await open(A.resv, { win: A.edit, answer: [{ status: 409, body: { ok: false, said: '그새 바뀌었다' } }] }), p = x.page; x.s.hold = gate(); await go(p);
+  await p.click('label:has-text("내일")'); await p.click('[data-rs-go]'); await p.keyboard.press('Escape'); await shut(p); x.s.hold.free(); await p.waitForSelector('.dg-note.bad'); out.late = await p.locator('.dg-note .t').textContent(); await x.ctx.close(); }
 /* 보내고 바로 닫았는데 닿지 않았다 — 거절이 서는 그 자리에 남는다 */
-{ const x = await open(A.resv, { win: A.edit }), p = x.page; x.s.hold = 600; await go(p);
-  await p.click('label:has-text("내일")'); await p.click('[data-rs-go]'); await p.keyboard.press('Escape'); await p.waitForTimeout(1200);
+{ const x = await open(A.resv, { win: A.edit }), p = x.page; x.s.hold = gate(); await go(p);
+  await p.click('label:has-text("내일")'); await p.click('[data-rs-go]'); await p.keyboard.press('Escape'); await shut(p); x.s.hold.free(); await p.waitForSelector('.dg-note.bad');
   out.lateLost = await p.locator('.dg-note.bad .t').allTextContents(); await x.ctx.close(); }
 /* 진단이 없는 화면에서도 말하되 쪽을 다시 열지 않는다 — 닿지 않는 쪽을 다시 열면 보던 화면까지 잃는다 */
-{ const x = await open('', { win: A.edit, more: A.links + '<script>window.wdFresh={toast:function(t){window.toast=t}}</script>', js: A.js }), p = x.page; x.s.hold = 600; await go(p);
-  const n = x.s.gets.filter((u) => u === '/issues/1').length; await p.click('label:has-text("내일")'); await p.click('[data-rs-go]'); await p.keyboard.press('Escape');
-  await p.waitForTimeout(1200); out.listLost = [await p.evaluate(() => typeof window.toast === 'string' ? window.toast : null), x.s.gets.filter((u) => u === '/issues/1').length - n]; await x.ctx.close(); }
+{ const x = await open('', { win: A.edit, more: A.links + '<script>window.wdFresh={toast:function(t){window.toast=t}}</script>', js: A.js }), p = x.page; x.s.hold = gate(); await go(p);
+  const n = x.s.gets.filter((u) => u === '/issues/1').length; await p.click('label:has-text("내일")'); await p.click('[data-rs-go]'); await p.keyboard.press('Escape'); await shut(p); x.s.hold.free();
+  await p.waitForFunction(() => window.toast); await p.waitForTimeout(300); out.listLost = [await p.evaluate(() => typeof window.toast === 'string' ? window.toast : null), x.s.gets.filter((u) => u === '/issues/1').length - n]; await x.ctx.close(); }
 /* 08:00 에 막힌 오늘 예약 — 날짜를 둔 채 조건만 고쳐 보낸다(브라우저의 날짜 검사도 지난다) */
 { const x = await open(A.resv, { win: A.held, answer: [{ body: { ok: true, said: '바꿨다' } }] }), p = x.page; await go(p); out.held = [await st(p)];
-  await p.fill('textarea', '다른 글'); out.held.push(await st(p)); if (!out.held[1].dis) await p.click('[data-rs-go]'); await p.waitForTimeout(600); out.heldSent = x.s.posts; await x.ctx.close(); }
+  await p.fill('textarea', '다른 글'); out.held.push(await st(p)); if (!out.held[1].dis) { await p.click('[data-rs-go]'); await shut(p); } out.heldSent = x.s.posts; await x.ctx.close(); }
 /* 함께 기다리는 판이 더 이르다 */
 { const x = await open(A.resv, { win: A.two }), p = x.page; await go(p); await p.click('label:has-text("한 주 뒤")'); out.other = await st(p); await x.ctx.close(); }
 /* 진단이 없는 화면 — 받는 쪽이 있으면 알리기만 하고 없으면 쪽을 다시 연다. 행 메뉴에서 열었으면 메뉴 단추로 돌아온다 */
@@ -116,7 +121,8 @@ const shut = (p) => p.waitForFunction(() => !document.querySelector('dialog.rsv'
     await p.click('summary'); await go(p); const menuOpen = await p.evaluate(() => document.querySelector('details').open);
     if (heard) { await p.keyboard.press('Escape'); await shut(p); out.menu = [menuOpen, await focus(p)]; await p.click('summary'); await go(p); }
     if (heard) { await p.click('.rsv-cx'); await p.waitForSelector('form[data-rs-do=cancel]'); await p.keyboard.press('Escape'); await shut(p); out.menuCx = await focus(p); await p.click('summary'); await go(p); }
-    const n = x.s.gets.filter((u) => u === '/issues/1').length; await p.click('.rsv-cx'); await p.waitForSelector('form[data-rs-do=cancel]'); await p.click('[data-rs-go]'); await p.waitForTimeout(900);
+    const n = x.s.gets.filter((u) => u === '/issues/1').length; await p.click('.rsv-cx'); await p.waitForSelector('form[data-rs-do=cancel]'); const reload = heard ? null : p.waitForEvent('load'); await p.click('[data-rs-go]');
+    if (heard) { await p.waitForFunction(() => window.heard); await p.waitForTimeout(300); } else await reload;      /* 알린 화면은 다시 열지 않으니 잠깐 더 본다 */
     out[heard ? 'heard' : 'reload'] = [x.s.posts[0].act, await p.evaluate(() => window.heard || null), x.s.gets.filter((u) => u === '/issues/1').length - n]; await x.ctx.close(); } }
 /* 폰 — 아래 시트이고 넘치지 않으며 손가락 크기다 */
 { const x = await open(A.resv, { win: A.edit, w: 390 }), p = x.page; await go(p);

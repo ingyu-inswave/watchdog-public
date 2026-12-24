@@ -37,13 +37,13 @@ def _edge(tmp_path, monkeypatch, sync=True):
 def _slow(monkeypatch, *names):
     """기여자 마감을 늘린다 — 병렬 시험 부하에 250ms 가 잘려 행이 비지 않게."""
     keep = names or tuple(c.name for c in _REAL)
-    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(deadline_ms=5000) for c in _REAL
+    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(soft_ms=5000) for c in _REAL
                                                             if c.name in keep))
 
 
 def _chunks(q, tab="all", **opts):
     o = searchstream.parse_opts({k: [v] for k, v in opts.items()})
-    return [json.loads(b) for b in searchstream.response(q, tab, opts=o)]
+    return [json.loads(b) for b in searchstream.response(q, tab, opts=o) if b.strip()]
 
 
 def _branch_chunk(q, tab="all", **opts):

@@ -810,6 +810,8 @@ NOT_REFS = {
     "ask_draft_run.ask_id",
     # 일반 대화의 값(이슈 #20544) — 개인 이슈 번호다. 팀으로 올려도 옛 번호에 남고 서버로 안 간다
     "plain_chat.issue_id",
+    # 공유로 보낸 기록(이슈 #20652) — 이 콘솔 안의 셈이다. 옛 번호의 행은 읽는 쪽이 새 번호로 잇는다(`share_page.often`)
+    "share_log.issue_id",
     # 개인 번호 이슈의 결정만 가리킨다 — 임시 번호는 팀 이슈의 결정에만 선다
     "promote_ask.did",
     # 글 칸 — 번호가 아니다

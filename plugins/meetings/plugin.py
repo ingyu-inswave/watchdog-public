@@ -109,6 +109,9 @@ def register(reg):
     reg.post_match(_pred("/meetings/rec/", _D), _wrap(_action("/meetings/rec/", _D)),
                    label="/meetings/rec/<id>/delete")
     reg.menu("/docs", "/meetings", "회의록", "mic", after=None, hotkey="t")
+    for specs in meetings.LAUNCH_SPECS.values():     # 정리 세션의 모델·effort
+        for spec in specs:
+            reg.setting(spec, group=("meetings", "회의록"))
     reg.provider("meeting_jump", _Jump)
     reg.provider("app_rec", recdoor.Door)       # 폰 앱의 녹음 끝점(이슈 #20594)
     reg.search_source("회의록", meetings.list_meetings,

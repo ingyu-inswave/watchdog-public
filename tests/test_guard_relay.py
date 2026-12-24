@@ -240,6 +240,7 @@ def test_permit_with_a_fresh_ledger_carries_the_prompt_and_the_folder(conn, sec,
     assert code == 200 and obj["ok"] and obj["issues"] == [sec] and obj["team"] is False
     assert obj["cwd"] == str(tmp_path)
     text = obj["prompt"]
+    assert obj["ctx_budget"] == 250_000         # 조수의 끊을 선 — 설정 기본값을 따르지 않는다(이슈 #20692)
     assert text.startswith(f"관제소 이슈 #{sec} 「{tracker.get(conn, sec)['title']}」 — 조수 2세대.\n")
     assert "앞 세대(aaaaaaaa)가 이미 했다" in text and f"handoff-relay --ledger {sec}" in text
     assert "`{wd_bin}/x` 가 안 된다" in text and text.count("{wd_") == 1       # 원장 속 글자만 남고 지침·꼬리는 다 채웠다

@@ -118,15 +118,19 @@ def _date_site(title):
     return title[len(fieldstart.TITLE_HEAD) + 1:][:10], m.group(1)
 
 
+_URGENT = (CUT, WAIT, BUSY, UNKNOWN, IDLE)      # 열린 세대가 여럿일 때 창이 말할 행을 고르는 차례
+
+
 def _window(gens, frows, chats, wrapped, today, now):
     root = gens[0]
     open_gens = [g for g in gens if not _closed(g)]
     cur = (open_gens or gens)[-1]
     # 닫힘은 상태(`_closed`)로 가르고 날짜만 `done_at` 에서 읽는다 — 다 닫혔는데 `done_at` 이 비면 "" 다(열린 지난 창·미리 고르기가 되지 않게, 리뷰 Minor 2)
     closed_at = None if open_gens else max((g["done_at"] or "" for g in gens), default="")
-    # 흐름 행은 창마다 하나다 — 사슬을 접은 대표(미완이 여럿이면 가장 이른 미완, `tracker.collapse_chains`)이거나 숨은 구성원 행이라 번호가
-    # 지금 세대와 다를 수 있다. 지금 세대부터 거슬러 처음 찾은 행을 쓴다(리뷰 Minor 1 — 메뉴 수와 같은 행)
-    frow = next((frows[int(g["id"])] for g in reversed(open_gens or gens) if int(g["id"]) in frows), None)
+    # 흐름 행은 열린 세대마다 하나이고, 다 닫힌 창은 시작점 행 하나다(`tracker.collapse_chains`). 창은 그 가운데 가장 급한 행의 말을 한다 — 지금 세대만
+    # 보면 앞 세대가 묻는 동안 창이 「쉬는 중」이고 메뉴 수에서도 빠진다(이슈 #20653). 급하기가 같으면 늦은 세대의 행이다
+    frow = min((frows[int(g["id"])] for g in reversed(open_gens or gens) if int(g["id"]) in frows),
+               key=lambda r: _URGENT.index(word(r, None, known=not r.get("pending"))), default=None)
     w, tone, icon = word(frow, closed_at, known=not (frow or {}).get("pending"))
     lasts = [chats[int(g["id"])] for g in gens if chats.get(int(g["id"]))]
     ranks = [g["pin_rank"] for g in gens if g["pinned"]]

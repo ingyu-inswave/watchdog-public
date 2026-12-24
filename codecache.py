@@ -8,6 +8,10 @@
 **반쯤 풀린 트리는 스냅샷이 아니다.** `<sha>.tmp` 에 풀고 완성 뒤 `rename` —
 디렉터리가 있으면 완성본이다. 생성은 `<sha>.lock`(O_EXCL) 1회. 잠겨 있으면
 기다리지 않고 `Pending` 을 낸다(핸들러 스레드가 1.3초 동안 여럿 잠들면 안 된다).
+
+**파일 하나를 보려고 저장소가 다 풀리기를 기다리지 않는다**(이슈 #20668). 화면은 `glance` 로 연다 — 푼 판이 있으면 그것,
+없으면 `git ls-tree` 의 파일 목록만 든 얇은 판(`light`)이다. 얇은 판의 본문은 `git show` 가 준다. 푸는 일(`build_soon`)과
+넘친 옛 판을 지우는 일(`evict_soon`)은 뒤쪽 스레드가 한 번에 하나씩 한다.
 """
 import dataclasses
 import functools
@@ -46,6 +50,7 @@ class Snap:
     files: list
     fileset: frozenset
     symbols: str = None        # .symbols 절대 경로. 옛 스냅샷은 None
+    light: bool = False        # 아직 안 푼 판(`glance`) — `root` 에 파일이 없고 심볼 색인도 없다
 
 
 @dataclasses.dataclass
@@ -176,14 +181,93 @@ def snapshot(repo_key, sha):
         with open(os.path.join(tmp, FILES_NAME), "wb") as f:
             f.write(out.encode("utf-8", "surrogateescape"))
         symbols.build(tmp)          # ← rename 앞이라 원자성을 상속한다
+        _discard(root)              # `load` 가 못 읽은 폴더가 남아 있으면 지우다 만 것이다 — 두면 rename 이 진다
         os.rename(tmp, root)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     finally:
         _unlink_if_exists(lock)
-    evict()
+    evict_soon()
     return load(repo_key, sha)
+
+
+# ── 뒤에서 풀고 지우기(이슈 #20668) ─────────────────────────────────────────
+_BG_SLOT = threading.Lock()        # 풀기와 지우기는 콘솔에서 한 번에 하나 — 여럿이 함께 돌면 디스크와 GIL 을 다툰다
+_BG_LOCK = threading.Lock()        # 아래 둘을 지킨다
+_BUILDING = set()                  # (저장소 키, sha) — 줄 섰거나 푸는 중
+_FAILED = {}                       # (저장소 키, sha) → 마지막 실패 까닭. 화면이 다시 열리면(`build_soon`) 지운다
+_FAILED_MAX = 32
+
+
+def glance(repo_key, sha):
+    """푼 판이 있으면 그것, 없으면 파일 목록만 든 얇은 판. 풀기를 기다리지도 시작하지도 않는다."""
+    if not SHA40.match(sha or ""):
+        raise ValueError(f"sha 가 아니다: {str(sha)[:40]}")
+    got = load(repo_key, sha)
+    if got is not None:
+        return got
+    spec = config.merge_repo(repo_key)
+    if spec is None:
+        raise ValueError(f"저장소 없음: {repo_key[:40]}")
+    files = gitlog.tree_files(spec["path"], sha)
+    if files is None:
+        raise gitlog.GitError("git ls-tree 실패 — 파일 목록을 못 읽었다")
+    return Snap(repo_key, sha, sha_dir(repo_key, sha), files, frozenset(files), light=True)
+
+
+def build_soon(repo_key, sha):
+    """이 판을 뒤쪽 스레드에서 푼다. 이미 줄 섰거나 푸는 중이면 아무것도 안 한다."""
+    key = (repo_key, sha)
+    with _BG_LOCK:
+        if key in _BUILDING:
+            return
+        _BUILDING.add(key)
+        _FAILED.pop(key, None)
+    threading.Thread(target=_build, args=key, daemon=True, name=f"code-snap-build-{sha[:10]}").start()
+
+
+def _build(repo_key, sha):
+    key, why = (repo_key, sha), None
+    try:
+        with _BG_SLOT:
+            snapshot(repo_key, sha)
+    except Exception as e:  # noqa: BLE001 — 까닭은 화면이 읽는다(`build_error`)
+        why = str(e) or e.__class__.__name__
+    with _BG_LOCK:
+        _BUILDING.discard(key)
+        if why:
+            while len(_FAILED) >= _FAILED_MAX:
+                _FAILED.pop(next(iter(_FAILED)))
+            _FAILED[key] = why
+
+
+def build_error(repo_key, sha):
+    """뒤쪽 풀기가 진 까닭. 안 졌으면 None."""
+    with _BG_LOCK:
+        return _FAILED.get((repo_key, sha))
+
+
+def evict_soon():
+    """넘친 옛 판을 뒤쪽 스레드에서 지운다 — 파일 수만 개를 지우는 몇 초를 화면이 기다리지 않게."""
+    def run():
+        with _BG_SLOT:
+            evict()
+    threading.Thread(target=run, daemon=True, name="code-snap-evict").start()
+
+
+DEL = ".del"
+
+
+def _discard(d):
+    """판 폴더 하나를 지운다. 이름부터 바꾼다 — 지우는 몇 초 사이에 콘솔이 꺼져도 `<sha>` 자리에 반쯤 지운 폴더가 남지 않는다.
+    남은 `<sha>.del` 은 다음 `evict` 가 마저 지운다."""
+    away = f"{d}.{time.time_ns():x}{DEL}"
+    try:
+        os.rename(d, away)
+    except OSError:
+        return
+    shutil.rmtree(away, ignore_errors=True)
 
 
 def _drop_preview_cache(snap_dir):
@@ -227,6 +311,8 @@ def evict(now=None):
         entries = []
         for name in os.listdir(rdir):
             d = os.path.join(rdir, name)
+            if name.endswith(DEL):
+                shutil.rmtree(d, ignore_errors=True)     # 지난번에 지우다 만 것
             if not SHA40.match(name) or not os.path.isdir(d):
                 continue
             try:
@@ -244,7 +330,7 @@ def evict(now=None):
         if over > 0:
             gone.extend(keep[:over])
     for d in gone:
-        shutil.rmtree(d, ignore_errors=True)
+        _discard(d)
         _drop_preview_cache(d)
     return gone
 
@@ -293,13 +379,14 @@ def _watch(p, cancel):
     return t
 
 
-def _rg_stream(args, root, missing, cancel, consume):
+def _rg_stream(args, root, missing, cancel, consume, stdin=None):
     """rg 한 번 — 실행·감시·타임아웃·reap 의 **한 벌**(`grep_dir`). 리포트용 `grep_spots`·`grep_files` 는
     리포트가 본문 색인으로 옮겨 가며 지웠다(이슈 #1382 T5).
 
     `consume(p)` 가 stdout 을 읽어 `(hits, truncated)` 를 낸다(상한에 닿으면 스스로
     `p.kill()`). 반환은 `(GrepResult 또는 None, hits, truncated, rc, err, ms)` — 앞이
-    None 이 아니면 그대로 내고 끝이다(루트 없음·rg 없음·타임아웃·취소)."""
+    None 이 아니면 그대로 내고 끝이다(루트 없음·rg 없음·타임아웃·취소). `stdin` 은 파일이 아니라 글을 훑을 때
+    (`linegrep`) 그 글이 든 파일 객체다."""
     t0 = time.monotonic()
     if cancel is not None and cancel.is_set():
         return GrepResult([], False, cancelled=True), [], False, None, "", 0
@@ -309,7 +396,7 @@ def _rg_stream(args, root, missing, cancel, consume):
         # "rg 가 없다" 로 거짓말했다(위생 2).
         return GrepResult([], False, error=missing), [], False, None, "", 0
     try:
-        p = subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE,
+        p = subprocess.Popen(args, cwd=root, stdin=stdin, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE)
     except FileNotFoundError:
         return (GrepResult([], False, error=f"rg 가 없다({RG}) — 이 머신에 ripgrep 을 설치하라"),

@@ -16,7 +16,7 @@
 `bin/pc seed <PC>` 로 한 번 심는다). 거절·닿지 않음·`lost` 면
 원장 `note` 에 `<PC> <까닭>` 을 잇고 다음 후보로 간다. 기다리는 동안 30초(`BOARD_S`)마다 등록부를 다시 읽어 그 PC 가 사람·조건으로 빠졌으면(`TAKEN_OUT`)
 `cancel` 하고 다른 PC 로 다시 보낸다 — 과부하(`busy`)는 취소하지 않는다. 타워를 못 쓰는 종류의 배치는 받는 PC 에 자리만 없으면 콘솔이 실은
-`batch_wait` 초까지 기다리고(`wait_room`, 이슈 #20631), 나중에 온 머지 아닌 실행은 그 PC 로 가지 않는다. 기다리는 행은 원장의 `queued` + `pc` 다. 앞 시도가 출력을 흘렸으면 다음 시도 앞에
+`batch_wait` 초까지 기다리고(`wait_room`, 이슈 #20631), 타워도 쓰는 종류의 배치는 타워가 과부하일 때 그렇게 기다리되 `GATE_WAIT_S` 까지다(이슈 #20687). 나중에 온 머지 아닌 실행은 그 PC 로 가지 않는다. 기다리는 행은 원장의 `queued` + `pc` 다. 앞 시도가 출력을 흘렸으면 다음 시도 앞에
 `RESEND_LINE` 한 줄을 찍고, 머지 워커는 마지막 그 줄 뒤만 판정한다(`last_attempt` — 로그는 전부 남는다).
 
 이 모듈이 스스로 찍는 줄은 모두 `plain` 을 거쳐 게이트 마크(`X : 실행됨` 꼴)를 만들지 않는다. 원격 실행의 출력은 받은
@@ -61,7 +61,7 @@ YIELD_WAIT_S = 90            # 메모리로 거절된 머지가 전체 시험이
 TIGHT_RETRY_S = 120          # 자리를 기다리는 배치가 거절한 PC(메모리·자리)에 다시 보내 보기까지 — 그 PC 의 도는 실행이 바뀌면 바로 보낸다
 PASSING = {"unseen", "busy"}      # 기다리던 PC 가 잠깐 안 받는 까닭 — 콘솔이 막 다시 떠 아직 안 쟀거나, 지금 도는 시험이 과부하를 냈다
 DOWN_GRACE_S = 120           # 기다리던 PC 가 이만큼 이어서 안 닿아야 접는다 — 붐비는 PC 는 재기 한 번쯤 ssh 시한을 넘긴다
-GATE_WAIT_S = 1200           # 배치가 타워 게이트 전체 시험이 끝나기를 기다리는 한도
+GATE_WAIT_S = 1200           # 타워에서도 도는 배치가 기다리는 한도(따로 센다) — 과부하인 타워를 두고 PC 자리를(`wait_room`, 마감 밖), 타워 게이트 전체 시험이 끝나기를(마감 안)
 RUN_SHARE_S = 1600           # 그 기다림이 남은 마감에서 남겨 두는 전체 시험 한 벌 몫 — 12-18 타워에서 가장 길었던 것이 1592초다
 TAKEN_OUT = pcs.TAKEN_OUT
 KEPT = "머지 게이트 몫으로 비워 둔다"
@@ -492,6 +492,11 @@ class _Run:
     def tower_row(self):
         return next((p for p in self.board if p.get("ssh") == "local"), None)
 
+    def tower_over(self):
+        """타워가 과부하라 일을 안 받나 — 이때 거기서 도는 전체 시험은 시한에 끊긴다(이슈 #20687, 12-24 두 차례)."""
+        row = self.tower_row() or {}
+        return not row.get("takes") and any(r.get("code") == "busy" for r in row.get("reasons") or [])
+
     # ── 들머리 ──
 
     def go(self):
@@ -635,6 +640,8 @@ class _Run:
                 self.say(infra_line(f"PC 자리 없음 — {why}"))
                 return INFRA_RC
             if self.o.priority == "batch":
+                if self.tower_over() and self.wait_room():
+                    continue
                 tower = self.tower_row()
                 slots = tower["slots"] if tower else TOWER_DEFAULT_SLOTS
                 return self.tower_wait(slots, tower["name"] if tower else "")
@@ -683,9 +690,11 @@ class _Run:
 
     def wait_room(self):
         """배치가 PC 자리를 기다린다(이슈 #20631) → 다시 고르나. 실행 하나에 통틀어 `batch_wait` 초까지이고, 넘거나 기다릴 PC 가 없어지면
-        표지를 거두고 거짓. 등록부를 못 읽는 동안은 앞 값으로 이어 간다."""
+        표지를 거두고 거짓. 등록부를 못 읽는 동안은 앞 값으로 이어 간다. 타워에서도 도는 종류는 타워가 과부하일 때만 여기 오고, `GATE_WAIT_S`
+        를 넘기지 않으며, 타워의 과부하가 풀리면 바로 다시 고른다(이슈 #20687)."""
+        limit = min(self.batch_wait, GATE_WAIT_S) if self.tower_ok else self.batch_wait
         while True:
-            names, left = self.room(), self.batch_wait - self.waited
+            names, left = self.room(), limit - self.waited
             if not names or left <= 0:
                 self.mark_wait("")
                 return False
@@ -702,7 +711,7 @@ class _Run:
                 if self.running_on(name) != ran or self.clock() - at >= TIGHT_RETRY_S:
                     del self.refused[name]
                     self.skip.discard(name)
-            if self.choices():
+            if self.choices() or self.tower_ok and not self.tower_over():
                 return True
 
     def running_on(self, name):

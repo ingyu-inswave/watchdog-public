@@ -511,8 +511,23 @@ def _gate_tool():
     return mod
 
 
+def _alone(gate, cwd, ids, env, work, idx):
+    """진 시험만 병렬 없이 한 번 더 → (초록?, 줄 꼬리). 시한과 「통과 수가 이름 수와 같아야 초록」은 머지 게이트의 것이다(`bin/claude-test` `_rerun`)."""
+    import claude_run
+    try:
+        p = subprocess.run([*claude_run.low_prio_prefix(), sys.executable, "-m", "pytest", *ids, "-q", "-rfE", "--color=no",
+                            "-p", "no:cacheprovider", f"--basetemp={os.path.join(work, f'r{idx}')}"],
+                           cwd=cwd, env=env, capture_output=True, text=True, timeout=gate.RERUN_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        return False, f"재실행 타임아웃({gate.RERUN_TIMEOUT_SEC}초)"
+    m = gate._PASSED.findall((p.stdout or "") + (p.stderr or ""))
+    ok = p.returncode == 0 and bool(m) and int(m[-1]) == len(ids)
+    return ok, f"재실행 초록(흔들림 {len(ids)}건)" if ok else "재실행도 빨강"
+
+
 def _pytest(name, cwd, targets, env, work, idx):
-    """(초록?, 한 줄). 자식의 임시 자리(`--basetemp`·TMPDIR)는 작업 디렉터리 안 — 같이 지워진다."""
+    """(초록?, 한 줄). 자식의 임시 자리(`--basetemp`·TMPDIR)는 작업 디렉터리 안 — 같이 지워진다. 진 시험은 머지 게이트와 같은 상한 안에서
+    혼자 한 번 더 돌아, 통과하면 흔들림으로 보고 초록이다(이슈 #20687 — 부하 80 에서 8건이 져 발행이 막혔고 모두 전체 시험에서는 통과했다)."""
     import claude_run  # 지연 import — 설정(`config`)을 물고 온다. `--site` 가 `WATCHDOG_SITE` 를 정한 뒤여야 한다
     base = os.path.join(work, f"b{idx}")
     tmp = os.path.join(work, f"t{idx}")
@@ -537,11 +552,21 @@ def _pytest(name, cwd, targets, env, work, idx):
         bad = [l for l in lines if l.startswith(("FAILED ", "ERROR "))]
         gate = _gate_tool()
         why = gate.first_reasons(text, bad)
+        # 1 은 끝까지 돈 판의 종료코드다. 도중에 죽은 판은 안 돈 시험이 있어 다시 돌지 않는다
+        ids = gate._rerun_targets([l for l in lines if l.startswith(("FAILED ", "ERROR ", *gate._SUBFAILED))], text, why) if p.returncode == 1 else None
+        again = ""
+        if ids:
+            ok, again = _alone(gate, cwd, ids, full, work, idx)
+            again = " · " + again
+        if ok:
+            for i in ids:
+                say(f"흔들림 · {name} {i} - {why.get(i) or '이유 없음'}")
+            return True, f"pytest {name} · 초록 · {tail}{again}"
         for l in bad:
             nid = gate._nodeid(l)
             print(f"{l.split(' ', 1)[0]} {nid} - {why[nid]}" if why.get(nid) else l, flush=True)
         if bad:     # 판정 줄이 이유를 실을 수 있게 첫 실패 하나를 줄에 붙인다(이슈 #2379)
-            first = " · 첫 실패 " + gate._nodeid(bad[0]) + (f" 외 {len(bad) - 1}건" if len(bad) > 1 else "")
+            first = again + " · 첫 실패 " + gate._nodeid(bad[0]) + (f" 외 {len(bad) - 1}건" if len(bad) > 1 else "")
     return ok, f"pytest {name} · {'초록' if ok else '빨강'} · {tail}{first}"
 
 

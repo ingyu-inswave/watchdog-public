@@ -224,6 +224,9 @@ CONSOLE_PORT = int(os.environ.get("OPS_SVC_PORT") or _site("console.port", 8097)
 # 빈 값·공백뿐인 값은 기본으로 떨어진다(`_site` 가 빈 값을 거르고, 공백은 아래서 뗀다).
 DEFAULT_PYTHON = "/usr/bin/python3"
 CONSOLE_PYTHON = str(_site("console.python", DEFAULT_PYTHON)).strip() or DEFAULT_PYTHON
+# 콘솔만 갈아탈 파이썬(이슈 #20670) — site.toml `[console] serve_python`. 비면 유닛이 부른 파이썬 그대로다. 위 `python` 은 모든 유닛에
+# 걸려서 따로 둔다. 읽는 곳은 `servepy.switch`(콘솔이 뜰 때)와 자체 점검이다.
+SERVE_PYTHON = os.path.expanduser(str(_site("console.serve_python", "")).strip())
 
 # 경로 접두(이슈 #1157, 팀 콘솔 P3). `BASE_PATH` 는 역프록시가 붙이는 접두(`/watchdog`) — 빈 값이거나 `/` 로 시작하고
 # `/` 로 안 끝난다. 꼴이 어긋나면 콘솔이 안 뜬다(`validate_console` 이 `main()` 첫머리에서 거절 — import 때는 던지지 않아
@@ -557,8 +560,8 @@ CHANGES_NESTED_BUILD_DIRS = ("bin",)
 CODE_SNAPSHOT_MAX_PER_REPO = 6   # 저장소마다, 마지막 접근 오래된 것부터 지운다
 CODE_SNAPSHOT_TTL_SEC = 7 * 86400
 CODE_LOCK_STALE_SEC = 600        # 죽은 프로세스의 lock — 이보다 오래면 지우고 다시
-CODE_PENDING_DEADLINE_SEC = 30   # 「스냅샷 준비 중」 화면이 새로고침을 이어 가는 시한 — 넘으면
-                                 # 멈추고 탈출 길을 낸다(이슈 #1329). 첫 생성은 1~3초다
+CODE_PENDING_DEADLINE_SEC = 30   # 추적 조각이 「스냅샷 준비 중」이라고만 말하는 시한 — 넘으면
+                                 # 까닭과 탈출 길을 낸다(이슈 #1329). 첫 생성은 1~3초다
 
 # 화면 미리보기 서버(이슈 #380 배치 B) — 콘솔과 **다른 포트**. WebSquare 엔진이
 # `sessionStorage` 를 만져 `allow-same-origin` 이 필수인데, 그걸 콘솔과 같은

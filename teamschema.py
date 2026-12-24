@@ -113,7 +113,7 @@ def ensure_tables(conn):
 
 def ensure_tjob(conn):
     """이미 합류한 콘솔에 `team_tjob` 을 더한다(이슈 #20223 판 3) — 합류(`ensure_tables`)는 다시 돌지 않아 `tracker._migrate` 가
-    접속마다 부른다. 합류 안 한 DB(`team_pending` 없음)나 표가 이미 있으면 읽기만 하고 끝난다(정착한 접속은 쓰지 않는다)."""
+    점검 때마다 부른다. 합류 안 한 DB(`team_pending` 없음)나 표가 이미 있으면 읽기만 하고 끝난다(정착한 접속은 쓰지 않는다)."""
     have = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('team_pending','team_tjob')")}
     if "team_pending" not in have or "team_tjob" in have:
@@ -124,7 +124,7 @@ def ensure_tjob(conn):
 def ensure_ask(conn):
     """이미 합류한 콘솔에 팀원 요청 표(`ASK_SQL`)를 더한다(이슈 #20494 판 2·3) — `ensure_tjob` 과 같은 조건이다. 합류했고 판마다 처음
     더한 표(판 2 `team_ask`, 판 3 `ask_draft_run`) 가운데 하나가 없을 때만 쓴다 — 판 2 에서 합류한 콘솔은 `team_ask` 는 있고
-    `ask_draft_run` 만 없다. `IF NOT EXISTS` 라 있는 표는 그대로다. `tracker._migrate` 가 `ensure_tjob` 다음에 접속마다 부른다."""
+    `ask_draft_run` 만 없다. `IF NOT EXISTS` 라 있는 표는 그대로다. `tracker._migrate` 가 `ensure_tjob` 다음에 점검 때마다 부른다."""
     have = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('team_pending','team_ask','ask_draft_run')")}
     if "team_pending" not in have or {"team_ask", "ask_draft_run"} <= have:
@@ -134,7 +134,7 @@ def ensure_ask(conn):
 
 def ensure_confirmed(conn):
     """옛 `team_pending` 에 `confirmed` 칸(이슈 #20080 — 사람이 확인한 줄)을 더한다. 표가 없으면(합류 안 함) 아무것도 안 한다.
-    합류(`ensure_tables`)는 한 번만 돌아 이미 합류한 콘솔은 거기를 다시 지나지 않는다 — 그래서 `tracker._migrate` 가 접속마다
+    합류(`ensure_tables`)는 한 번만 돌아 이미 합류한 콘솔은 거기를 다시 지나지 않는다 — 그래서 `tracker._migrate` 가 점검 때마다
     부른다. 칸이 이미 있으면 읽기만 하고 끝난다(정착한 접속은 쓰지 않는다). 남이 방금 더한 `duplicate column` 은 넘어간다."""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(team_pending)")}
     if not cols or "confirmed" in cols:

@@ -188,13 +188,21 @@ def test_launch_uses_opus_once_trusted_cwd(monkeypatch, tmp_path):
     import config
     cwd = config.NEUTRAL_DIR                  # 저장소 없는 세션 — 중립 작업 폴더(이슈 #20179)
     calls = {}
-    def fake_run(prompt, seq, cwd="~", model=None, once=False, sid=""):
-        calls.update(prompt=prompt, cwd=cwd, model=model, once=once)
+    def fake_run(prompt, seq, cwd="~", model=None, once=False, effort=None, sid="", picked=None):
+        calls.update(prompt=prompt, cwd=cwd, model=model, once=once, effort=effort)
         return ("s", 0, "")
     monkeypatch.setattr(memos.dispatch, "run_claude", fake_run)
     mid = memos.create_memo("본문", 'me"mo', "paste")
     assert memos.launch(mid) == ("s", 0, "")
-    assert calls["model"] == "opus" and calls["once"] is True
+    assert calls["model"] == "opus" and calls["effort"] is None and calls["once"] is True
+    conn = tracker.connect()
+    for key, value in (("meetings.memo_model", "sonnet"), ("meetings.memo_effort", "high"),
+                       ("meetings.tidy_model", "fable")):   # 메모는 제 칸만 읽는다
+        conn.execute("INSERT OR REPLACE INTO setting(key,value,updated) VALUES(?,?,'')", (key, value))
+    conn.commit()
+    conn.close()
+    memos.launch(mid)
+    assert (calls["model"], calls["effort"]) == ("sonnet", "high")
     assert calls["cwd"] == cwd
     assert f"/memos/{mid}" in calls["prompt"]
     # 제목의 쌍따옴표는 프롬프트 인용을 깨므로 벗겨져 들어간다
@@ -398,3 +406,15 @@ def test_memo_prompt_uses_notify_piece(monkeypatch, tmp_path):
     memos.launch(mid)
     assert f"SAY[{url}] 메모 정리: <subject>" in calls[1]
     assert "bin/notify" not in calls[1]
+
+
+def test_detail_says_the_swapped_value(monkeypatch, tmp_path):
+    """고른 모델·effort 를 바꿔 띄웠으면 메모 머리에서 읽힌다(이슈 #20644)."""
+    _use_tmp(monkeypatch, tmp_path)
+    mid = memos.create_memo("본문", "t", "paste")
+    meta = memos.load_meta(mid)
+    meta["run"] = {"label": "s", "at": 0, "rc": 0, "note": "x <모델> 로 띄웠다"}
+    memos._write_meta(mid, meta)
+    _code, html = memos.render_detail_page(mid, "tok")
+    assert "x &lt;모델&gt; 로 띄웠다" in html
+

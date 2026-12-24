@@ -307,6 +307,27 @@ ntfy 길(걷었다) 세 경로의 세션이 자동 정리에서 영구히 빠졌
 
 **`switched_at`**: 스냅숏의 마지막 전환 시각이다. 사람이 손으로 바꾼 전환도 센다(개인 플러그인이 적는다 — 스냅숏 읽는 쪽은 그대로).
 
+## 세션이 끊을 선(이슈 #20692)
+
+세션이 맥락을 정한 상한만큼 쓰면 claude-home 훅 `hooks/context-budget-guard.py` 가 새 세션으로 넘기라고 알리고, 플러그인
+`ctx` 도 같은 선으로 말한다. 선은 발사의 컨텍스트 상한이고 그 기본값이 설정 「컨텍스트 상한」이다. 40% 면
+40만, 70% 면 70만 토큰이다(창 100만의 %). 발사 옵션이 90% 로 박힌 창 셋(기술지원, 내 도구 잇기, 임시 조수)은 설정과 상관없이
+90만이다 — 바꾸려면 `fieldstart`·`connectstart`·`tempsec` 의 `LAUNCH_OPTS` 를 고친다.
+
+| 세션 | 선이 오는 길 |
+|---|---|
+| 관제소가 이슈나 대화로 띄운 세션 | 발사의 `ctx_max` → `dispatch.run_claude(ctx_max=)` → 세션 env `ESQ_CTX_BUDGET`. 뜬 뒤에 설정을 바꿔도 그대로다 |
+| 이어 띄우기(`--resume`)와 `handoff-relay` 다음 세대 | 저장된 settings 의 env 를 물려받는다. 이어 띄우기는 상한을 바꾸지 않는다 — 바꾸려면 새 회차로 띄운다 |
+| 그 밖(사람 터미널, 배치, 이슈 조정 세션, 머지 수리)과 이 고침 전에 뜬 세션(그때 떠 있던 조수 한 세대도 — 다음 교체부터 아래 행이다) | `subbrake.export` 가 낸 `subagent-brake.json` 의 `session_cut`(설정 `launch.ctx_max` 의 지금 값) |
+| 조수 | `secretary.CUT_PCT`(25만). 발사 옵션이나 설정을 따르지 않는다. 교체 때는 허가 답의 `ctx_budget` 을 `handoff-relay --ledger` 가 새 세대에 싣는다 |
+
+둘 다 못 읽으면 25만이다. 규칙이 두 벌(훅의 `session_cut()`, `lib/ctx.py` 의 `cut_line()`)이라 고치면 함께 고친다. 한쪽 저장소만
+먼저 들어가도 돈다 — 옛 훅도 `ESQ_CTX_BUDGET` 을 읽고, 새 훅은 파일에 `session_cut` 이 없으면 25만이다.
+
+SDD 원장이 있는 세션은 라운드가 도는 중이거나 남은 일이 적으면 알림을 미룬다. 미루는 끝은 선의 두 배이고 많아도 60만이다. 선이
+60만 이상이면 미루지 않는다. 부른 쪽 셸의 env 는 `claude --bg` 로 새 세션에 물려 내려가지 않는다(2026-12-24 실측, CLI 2.1.357).
+subagent 는 아래 브레이크의 선을 따로 쓴다.
+
 ## subagent 맥락 브레이크(이슈 #20341)
 
 세션이 띄운 subagent 가 맥락을 너무 키우지 않게 claude-home 훅 `hooks/context-budget-guard.py` 가 건다. 맥락이 선을
@@ -318,6 +339,7 @@ ntfy 길(걷었다) 세 경로의 세션이 자동 정리에서 영구히 빠졌
 훅은 관제소 모듈을 싣지 않으므로 콘솔이 기동할 때와 설정을 저장한 뒤에 `subbrake.export` 가 그 값을
 `<관제소 상태 뿌리>/subagent-brake.json` 으로 낸다. 파일이 없거나 값이 틀리면 훅은 키마다 공장값(250k, 100k, 모두, 켬,
 새로 띄움)으로 돈다. 그래서 훅의 공장값 상수와 `defaults.SPECS` 의 `subagent.*` 공장값은 같아야 한다.
+같은 파일의 `session_cut` 은 위 「세션이 끊을 선」의 것이다.
 
 ## 관제소 여러 벌과 세션 소속(이슈 #20204)
 
@@ -377,7 +399,7 @@ journalctl --user -u batch.service --since today | grep 'session-sweep'
 
 | 인자 | 까닭 |
 |---|---|
-| `--model`, `--output-format json` | 모델은 설정 `ask.draft_model`(`askdraft.MODELS` 안만 받는다). 끝에 한 덩어리 JSON 으로 받는다 |
+| `--model`, `--output-format json` | 모델은 설정 `ask.draft_model`(`claude_run.SHORT_MODELS` 안만 받는다), effort 는 `ask.draft_effort`(「effort 기본」이면 `--effort` 를 안 붙인다). 끝에 한 덩어리 JSON 으로 받는다 |
 | `-p`, 발사문은 stdin | `--add-dir` 가 뒤에 오는 인자를 삼키므로 발사문을 인자로 주지 않는다 |
 | `--tools Read,Grep,Glob` | 읽기만. Bash·Write·Edit 는 주지 않는다 |
 | `--allowedTools mcp__askgit__git_log,mcp__askgit__git_show` | 이것이 없으면 `dontAsk` 에서 git 도구가 막힌다. 도구는 `askgit_mcp.py` 의 둘뿐 |
@@ -385,7 +407,7 @@ journalctl --user -u batch.service --since today | grep 'session-sweep'
 | `--setting-sources ""`·`--strict-mcp-config`, `--mcp-config` | 사용자·프로젝트 설정과 다른 MCP 서버를 싣지 않고, git 도구 서버 하나만 `--mcp-config` 로 준다 |
 | `--restricted` | 파일 도구를 일하는 폴더 안에 가둔다(밖 Read·Grep·Glob 은 막힌다). `CLAUDE.md` 는 실리지 않으므로 발사문이 먼저 읽을 파일을 적는다 |
 | `--json-schema` | 답을 `{answers: [{seq, answer, unsure, basis}]}` 꼴로 받는다. 관제소가 꼴을 본 뒤 넣는다 |
-| `--max-budget-usd 3`, 15분 | 한 번의 값과 시간 상한(코드 상수) |
+| `--max-budget-usd`, 15분 | 한 번의 값과 시간 상한(코드 상수). 시간은 effort 가 high 이상이면 30분이다(`claude_run.short_limit`). 값 상한은 3달러에 모델의 단가 배수를 곱한다(`claude_run.short_budget` — opus 6, fable 12) |
 | `--no-session-persistence`, `--add-dir <첨부 자리>` | 전사를 남기지 않는다. 첨부는 실행마다 내려받았다가 끝나면 지운다 |
 
 환경은 관제소 자리·토큰을 가리키는 `WATCHDOG_*` 를 물려주지 않는다 — 에이전트는 서버 토큰을 갖지 않고, 답은 관제소가 `POST /asks/<번호>/draft` 로 넣는다. 일하는 자리는 `<홈>/askdraft/wt/<키>` 의 분리 워크트리 하나이고 띄울 때마다 기준 브랜치에 맞춘다. 실제 `sonnet` 으로 읽기 전용이 지켜지는지는 `tests/live/ask_console_copy.py --real-claude` 가 보고, 끝난 뒤 새는 것은 `--check` 가 점검한다(`tests/live/README.md`).
@@ -413,10 +435,14 @@ journalctl --user -u batch.service --since today | grep 'session-sweep'
 | 이슈 조정자 | 부를 때 준 값 → (세대 교체와 사건 배달이면) 앞 세대 값 → 일반 기본값. 조정 하위 이슈는 이슈 조정자가 원장에 적은 값(`coord.launch_gate`) |
 | 조수·임시 조수·기술지원 창 | 코드에 적힌 opus·high·90%(`secretary.LAUNCH_OPTS`·`fieldstart.LAUNCH_OPTS`) |
 | 머지 수리 세션(`merge_worker`), 화면 없는 짧은 부름(`/claude-run`) | 안 주고 CLI 기본에 맡긴다 |
-| 관제소가 글만 받는 짧은 부름 | 본문 재해석·병합·분류 제안은 opus, 판 짜기는 fable 로 코드에 적혀 있다 |
+| 판 짜기·재해석·회의록 정리·메모 정리(한 번 도는 세션) | 설정 `once.plan_*`·`once.redo_*`·`meetings.tidy_*`·`meetings.memo_*` |
+| 관제소가 글만 받는 짧은 부름 | 설정 `here.*`·`ask.draft_*`·`brief.*`·`triage.*`. 모델과 금액 상한 → [`console-screens.md`](console-screens.md) 「모델과 effort 고르기」 |
+| subagent | 세션이 적은 값이 그대로 가고, 안 적은 모델·effort 는 「subagent 모델」 카드 값으로 훅이 채운다(effort 는 값을 고른 때만) |
 
 자동으로 뜨는 회차의 effort 는 이슈가 구현 단계 이후면 「구현 단계 이후 effort 상한」(`launch.impl_effort_cap`) 밑으로 깎입니다. 판에 정한
 값과 사람이 고른 값은 안 깎습니다(이슈 #20356).
+
+그 모델이 안 받는 effort 는 아래 단계로 낮춰 띄웁니다(`driver.fit`). 고를 수 있는 모델과 effort 는 켠 구동기의 목록 하나에서 옵니다.
 
 바로 띄운 이슈와 이어·재개 회차는 이슈 로그의 `[발사 옵션]` 줄이 실제로 쓴 값과 그 출처를 적습니다. 사람이 바란 일과 세션이 찾은
 일을 가르는 규칙은 [`components.md`](components.md) 「바로 띄우기」에 있습니다.

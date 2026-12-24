@@ -64,7 +64,9 @@ def test_rename_entry_css():
     assert re.search(r"\.ritem:hover \.dren,\.ritem:focus-within \.dren\{[^}]*opacity:1", css)
     assert re.search(r"@media \(pointer:coarse\)\{[^}]*\.dren\{display:none\}", css)
     assert re.search(r"\.dsep\{height:1px;background:var\(--border\);margin:4px 8px\}", css)
-    assert re.search(r"\.sheet \.sh-ren\{[^}]*min-height:44px[^}]*color:var\(--accent\)", ui.TEAM_CSS)   # 내 메뉴 시트에만 선다
+    # 내 메뉴 시트 「보기·고치기」 탭의 줄 — 네 줄이 같은 꼴(셸 `.sscope`, 이슈 #20677)이라 제 색이나 높이를 따로 두지 않는다
+    assert 'class="sscope sh-ren"' in ui.SHEET_JS and ".sh-ren" not in ui.TEAM_CSS
+    assert re.search(r"\.sscope\{[^}]*min-height:4[4-9]px", css)
 
 
 def test_sheet_contract():
@@ -150,21 +152,22 @@ def _sheet(body, base="/wd"):
 
 def test_sheet_reads_the_wrapped_current_row_and_offers_its_rename():
     got = _sheet("""
+      var REN = /<a class="sscope sh-ren" href="([^"]*)">[\\s\\S]*?<span class="ssl">([^<]*)<\\/span>/;
       openMenuByTap();
-      var a = html;
-      window.esqSheet.menu('/wd/plan'); var b = html;
-      window.esqSheet.menu('/wd/search'); var c = html;
-      window.esqSheet.menu('/wd/settings/menu'); var d = html;
-      return {foot: a.indexOf('내 메뉴 — 다섯째~여덟째') >= 0, name: a.indexOf('<span class="sgl">머지 큐 기다리는 요청</span>') >= 0,
-              ren: (/<a class="sh-ren" href="([^"]*)">[\\s\\S]*?<span>([^<]*)<\\/span><\\/a>/.exec(a) || []).slice(1),
-              tab: (/<a class="sh-ren" href="([^"]*)">[\\s\\S]*?<span>([^<]*)<\\/span><\\/a>/.exec(b) || []).slice(1),
-              quick: c.indexOf('sh-ren') >= 0, edit: d.indexOf('sh-ren') >= 0,
-              keys: a.indexOf('<span class="sgl">단축키</span>') >= 0, order: a.indexOf('sh-ren') < a.indexOf('smbar')};
+      var t = html; tapTab('fn'); var a = stage.innerHTML;
+      window.esqSheet.menu('/wd/plan'); var b = html;            // 하단 칸을 길게 눌러 열면 그 탭이 먼저 선다
+      window.esqSheet.menu('/wd/search'); var c = html; tapTab('fn'); var c2 = stage.innerHTML;
+      window.esqSheet.menu('/wd/settings/menu'); var d = html; tapTab('fn'); var d2 = stage.innerHTML;
+      return {foot: t.indexOf('내 메뉴 — 다섯째~여덟째') >= 0, name: t.indexOf('<span class="sgl">머지 큐 기다리는 요청</span>') >= 0,
+              ren: (REN.exec(a) || []).slice(1),
+              tab: (REN.exec(b) || []).slice(1),
+              quick: (c + c2).indexOf('sh-ren') >= 0, edit: (d + d2).indexOf('sh-ren') >= 0, top: t.indexOf('sh-ren') >= 0,
+              keys: t.indexOf('<span class="sgl">단축키</span>') >= 0, order: a.indexOf('sh-ren') < a.indexOf('smedit')};
     """)
     assert got == {"foot": True, "name": True,
                    "ren": ["/wd/settings/menu?rename=%2Fmerge", "「머지 큐 기다리는 요청」 이름 바꾸기"],
                    "tab": ["/wd/settings/menu?rename=%2Fplan", "「일정」 이름 바꾸기"],
-                   "quick": False, "edit": False, "keys": True, "order": True}
+                   "quick": False, "edit": False, "top": False, "keys": True, "order": True}
 
 
 def _menucnt(body):

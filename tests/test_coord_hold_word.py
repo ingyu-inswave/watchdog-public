@@ -121,9 +121,9 @@ def test_fragment_waiting_on_a_dep_has_no_launch_either(conn):
     assert "data-launch" not in line and "띄우기</button>" not in line and fold == ""
 
 
-def test_work_tab_keeps_the_fragment_under_its_coordinator_and_not_in_my_turn(conn):
+def test_work_tab_keeps_the_fragment_waiting_and_not_in_my_turn(conn):
     cid, fid = _frag(conn)
     rows = flow.build(conn)[0]
-    assert [(r["iid"], r["bucket"]) for r in rows] == [(cid, "wait")]          # 내 차례(`me`)가 아니고 조정 이슈 줄 하나다
+    assert {r["iid"]: r["bucket"] for r in rows} == {cid: "wait", fid: "wait"}   # 내 차례(`me`)가 아니다. 열린 이슈라 제 행이다(이슈 #20653)
     html = flow_view.render_page("T")
     assert re.search(rf'data-ids="[^"]*\b{fid}\b', html) and "내 차례 보류" not in html

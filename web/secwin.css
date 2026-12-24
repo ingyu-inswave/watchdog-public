@@ -135,7 +135,7 @@ html:has(#sessionchat[data-secwin]),body:has(#sessionchat[data-secwin]){overscro
 /* 폰 저장소 고르개(판단 28·25) — 아래에서 뜨는 판, 막은 여기에만 */
 .secscrim{position:fixed;inset:0;z-index:44;background:var(--scrim)}
 .secpick{position:fixed;left:0;right:0;bottom:0;z-index:45;box-sizing:border-box;max-height:70vh;overflow:auto;overscroll-behavior:contain;
-  padding:0 8px calc(8px + env(safe-area-inset-bottom));background:var(--surface);border-radius:16px 16px 0 0;box-shadow:var(--pop-shadow)}
+  padding:0 8px calc(8px + var(--sab));background:var(--surface);border-radius:16px 16px 0 0;box-shadow:var(--pop-shadow)}
 
 /* 새 이슈 창(이슈 #20485 판 2 3-1, web/secwin.js `kind`) — 같은 열에 창 속 종류가 둘이다. `.k-new` 면 조수 부분을 숨기고 새 이슈 몸을 세운다.
    머리 40(시트 48 — 손잡이 꼴은 `.sechead` 시트 규칙과 같다). 창 속 폼 덮기는 아래 「새 이슈 창 속」 절 */
@@ -157,7 +157,7 @@ html:has(#sessionchat[data-secwin]),body:has(#sessionchat[data-secwin]){overscro
 .secwin form.ni{display:flex;position:static;inset:auto;top:auto;right:auto;bottom:auto;left:auto;width:auto;height:auto;flex:1;min-height:0;
   border:0;border-radius:0;box-shadow:none;z-index:auto;padding-bottom:0}
 @media (max-width:1179px){
-  .secwin form.ni{position:static;height:auto;border:0;border-radius:0;box-shadow:none;padding-bottom:env(safe-area-inset-bottom)}
+  .secwin form.ni{position:static;height:auto;border:0;border-radius:0;box-shadow:none;padding-bottom:var(--sab)}
 }
 .secwin .ni-b{padding-top:12px}
 .ni-marks{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
@@ -198,5 +198,5 @@ body.desk .niw-toast{left:50%}
 .niw-tg{flex:none;display:inline-flex;align-items:center;min-height:32px;padding:0 8px;border-radius:8px;color:inherit;font-weight:650;text-decoration:underline}
 .niw-tx-x{flex:none;display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:8px;background:none;color:inherit;cursor:pointer}
 .niw-tx-x .msr{font-size:calc(18px * var(--uz, 1))}
-@media (pointer:coarse){.niw-tg,.niw-tx-x{min-height:44px;min-width:44px}.niw-toast{bottom:calc(72px + env(safe-area-inset-bottom))}}
+@media (pointer:coarse){.niw-tg,.niw-tx-x{min-height:44px;min-width:44px}.niw-toast{bottom:calc(72px + var(--sab))}}
 .ni-fl{flex:1;min-width:0}

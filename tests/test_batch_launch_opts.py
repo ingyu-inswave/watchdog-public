@@ -24,6 +24,7 @@ import batch
 import claude_run
 import defaults
 import tracker
+import helpers
 from helpers import _REAL_RUN_CLAUDE
 from helpers import LiveConsole, mark_catalog_registered
 
@@ -396,9 +397,9 @@ def test_a_submit_without_the_fields_does_not_wipe_the_options(db):
 
 def test_the_option_lists_are_derived_not_copied():
     """목록을 복제하면 select 가 여는 값과 ssh 경계 검증이 갈린다."""
-    assert batch.JOB_MODELS == ("",) + tuple(
-        m for m in defaults.SESSION_MODELS if m != "-")
-    assert batch.JOB_EFFORTS == ("",) + tuple(claude_run.EFFORT_LEVELS)
+    assert [v for v, _t in batch.job_model_options()] == ["", *claude_run.MODELS]
+    assert [v for v, _t in batch.job_effort_options()] == ["", *claude_run.EFFORT_LEVELS]
+    assert set(claude_run.MODELS) == set(defaults.SESSION_MODELS) - {"-"}
     # 소스에 값을 손으로 적어 두지 않았다 — 목록이 파생인지 눈이 아니라
     # 글자로 못 박는다.
     src = open(os.path.join(os.path.dirname(os.path.dirname(
@@ -407,3 +408,96 @@ def test_the_option_lists_are_derived_not_copied():
     for value in ("opus", "sonnet", "fable", "xhigh", "medium"):
         assert not re.search(rf'"{value}"', body), \
             f"발사 옵션 목록에 {value} 가 리터럴로 박혔다 — 정본에서 파생시켜라"
+
+
+# ── 다른 구동기의 모델(이슈 #20644) ──────────────────────────────────────
+
+def _save(jid, model, effort, at="09:00"):
+    conn = tracker.connect()
+    sid = tracker.batch_schedules(conn, jid)[0]["id"]
+    conn.close()
+    form = {"token": ["t"], "sid": [str(sid)], f"preset_{sid}": ["weekday"], f"at_{sid}": [at], "new_at": [""],
+            "opts_shown": ["1"], "model": [model], "effort": [effort]}
+    got = batch.handle_schedules(jid, form, now=THU)
+    conn = tracker.connect()
+    try:
+        return got, tracker.batch_job(conn, jid)
+    finally:
+        conn.close()
+
+
+def test_a_job_keeps_and_launches_an_api_model(db, monkeypatch, tmp_path):
+    import driver
+    helpers.fake_driver(monkeypatch, tmp_path)
+    conn = tracker.connect()
+    defaults.put(conn, "driver.on", "both")
+    conn.close()
+    jid, _job = _job_row()
+    (code, _body, loc), job = _save(jid, "fake-big", "high")
+    assert code == 200 and loc.startswith("/batch?saved=")
+    assert batch.job_launch_opts(job) == ("fake-big", "high", "")
+    form = _form_html(batch._job_card("t", job, tracker_scheds(jid), [], THU), jid)
+    assert '<option value="fake-big" selected>fake-big</option>' in form and 'value="fake-small"' in form
+
+    (_code, body, loc), kept = _save(jid, "gpt", "high")
+    assert loc == "" and "허용 목록 밖" in body and kept["model"] == "fake-big"
+
+    # 플러그인이 내려가면 값은 남고, 띄우면 사유를 내며, 칸은 그 값으로 선다
+    monkeypatch.setattr(driver, "_TABLE", {})
+    model, effort, why = batch.job_launch_opts(job)
+    assert (model, effort) == (None, None) and "허용 목록 밖 모델" in why
+    for html in (batch._opts_rows(job), batch._mq_opts(job)):
+        assert '<option value="fake-big" selected>fake-big (지금 못 쓰는 모델)</option>' in html
+    # 안 고친 값은 막지 않는다 — 시각만 고치는 저장이 선다. 다른 못 쓰는 값은 여전히 거절이다
+    (code, _body, loc), moved = _save(jid, "fake-big", "high", at="10:30")
+    assert code == 200 and loc.startswith("/batch?saved="), _body
+    assert moved["model"] == "fake-big" and tracker_scheds(jid)[0]["at"] == "10:30"
+    (_code, body, loc), _kept = _save(jid, "fake-small", "high")
+    assert loc == "" and "허용 목록 밖" in body
+
+
+def test_session_job_selects_pair_and_the_screen_carries_the_table_once(db):
+    """이슈 #20644 — 잡마다 폼이 따로라 짝 열쇠는 같아도 된다."""
+    jid, job = _job_row(model="opus", effort="max")
+    for html in (_form_html(batch._job_card("t", job, tracker_scheds(jid), [], THU), jid), batch._mq_opts(job)):
+        assert 'data-mp-model="job" data-mp-use="session"' in html
+        assert 'data-mp-effort="job" data-mp-use="session"' in html
+    assert batch.render_page("t", now=THU).count('id="wd-models"') == 1
+
+
+def _on_api(monkeypatch, tmp_path):
+    helpers.fake_driver(monkeypatch, tmp_path)
+    conn = tracker.connect()
+    defaults.put(conn, "driver.on", "api")
+    conn.close()
+
+
+def _shown_opts(job):
+    """펼친 칸 두 벌(배치 타일, 설정 카드 착지 행)의 세션 옵션 글."""
+    st = {"kind": "", "slot": "", "bad": None, "good": None, "why": ""}
+    return batch._values_html(job, tracker_scheds(job["id"]), THU, st, {}), batch._mq_vals(job, [], st, {})
+
+
+def test_job_value_line_says_what_will_run(db, monkeypatch, tmp_path):
+    """저장값이 그대로 도는 것처럼 적지 않는다 — 켠 구동기가 바꾸면 실제 값과 고른 값을 함께 말한다(이슈 #20644)."""
+    _jid, job = _job_row(model="opus", effort="max")
+    for html in _shown_opts(job):
+        assert "model opus · effort max" in html and "고른 값" not in html      # Claude 만 쓰는 관제소는 종전 글
+    _on_api(monkeypatch, tmp_path)
+    for html in _shown_opts(job):
+        assert "model fake-small · effort low (고른 값 model opus · effort max)" in html
+    _jid, blank = _job_row(key="blank")
+    for html in _shown_opts(blank):
+        assert "model fake-small" in html and "고른 값" not in html             # 빈 칸을 구동기가 채운 것은 바꾼 것이 아니다
+
+
+def test_a_job_value_equal_to_the_launch_default_still_says_it_was_swapped(db, monkeypatch, tmp_path):
+    """잡 칸의 값은 사람이 고른 것이다 — 세션 발사 기본과 같아도 바꿔 띄웠으면 이력에 남는다(이슈 #20644)."""
+    _on_api(monkeypatch, tmp_path)
+    _jid, job = _job_row(model="opus")
+    assert job["model"] == defaults.spec("launch.model").default
+    monkeypatch.setattr(batch.dispatch, "run_claude", _REAL_RUN_CLAUDE)
+    ok, detail, _burn = batch._launch(job, {"id": 1, "job_id": job["id"], "dow": "*", "at": "09:00", "enabled": 1, "last_run": None})
+    assert ok is True, detail
+    assert "(고른 값 opus)" in detail, detail
+

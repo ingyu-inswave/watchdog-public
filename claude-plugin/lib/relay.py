@@ -326,6 +326,27 @@ def strip_flags(flags, names):
     return out
 
 
+CTX_ENV = "ESQ_CTX_BUDGET"      # 세션이 끊을 선(토큰) — 관제소가 띄운 세션의 `--settings` env 에 있다
+
+
+def with_ctx_budget(flags, tokens):
+    """`--settings` JSON 의 env 에 끊을 선을 적은 사본(이슈 #20692). 물려받은 값보다 이긴다. 관제소가 선을 안 줬으면(옛 관제소)
+    그대로다. 설정이 없으면 새로 붙이고, JSON 이 아니면(파일 경로) 건드리지 않는다."""
+    flags = list(flags or [])
+    if not (isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0):
+        return flags
+    raw = _flag_value(flags, ("--settings",))
+    try:
+        obj = json.loads(raw) if raw else {}
+    except ValueError:
+        return flags
+    if not isinstance(obj, dict):
+        return flags
+    env = obj.get("env") if isinstance(obj.get("env"), dict) else {}
+    obj["env"] = {**env, CTX_ENV: str(tokens)}
+    return strip_flags(flags, {"--settings"}) + ["--settings", json.dumps(obj, ensure_ascii=False, separators=(",", ":"))]
+
+
 def build_argv(respawn_flags, name, prompt, effort=None, model=None, claude=CLAUDE):
     """발사 argv. 모델·effort·이름은 **명시 플래그로 한 번만** 붙인다(#593) — respawnFlags 에
     같은 플래그가 있으면 걷어낸다. 안 걷으면 옛 값이 앞에 남아 CLI 가 뒤 값을 쓰긴 하지만
@@ -1244,7 +1265,7 @@ _UNREACHED = dict(_NOT_ASKED, unreached=True)       # 관제소가 답하지 못
 def guard_permit(old_id, run=None, ledger=0):
     """새 세대를 띄워도 되나 — (허가?, 사유, 관제소 답). 답은 `{"asked", "issues", "team"}` — 물었는가, 옛 세션이
     묶인 열린 이슈(주 이슈 먼저), 옛 호환 칸(관제소는 팀 모드를 걷어 늘 `False` 를 보낸다 — 형식만 보고 쓰지
-    않는다). `ledger`(조수 이슈 번호, 이슈 #20111)를 주면 관제소가 지은 `prompt`·`cwd` 도 실린다 — 둘 중 하나라도 없으면(`--ledger` 를 모르는 옛 관제소) 거절이다.
+    않는다). `ledger`(조수 이슈 번호, 이슈 #20111)를 주면 관제소가 지은 `prompt`·`cwd` 도 실린다 — 둘 중 하나라도 없으면(`--ledger` 를 모르는 옛 관제소) 거절이다. 조수의 끊을 선 `ctx_budget`(토큰)은 없어도 된다.
 
     옛 id 가 없으면(대화형 세션 밖) 묻지 않고 허가다. 관제소를 못 찾는 머신이면 묻지 않고 허가다(관제소 없는
     이어달리기). 그 밖에는 **늘 묻는다** — 묶였는지는 관제소만 안다(relay 는 DB 를 열지 않는다). 거절·못 물어봄·
@@ -1278,7 +1299,7 @@ def guard_permit(old_id, run=None, ledger=0):
         given = {k: obj.get(k) for k in ("prompt", "cwd")}
         if not all(isinstance(v, str) and v for v in given.values()):
             return False, f"관제소가 새 세대의 발사문과 폴더를 주지 않았다(옛 관제소?) — {msg}", dict(_NOT_ASKED)
-        seen.update(given)
+        seen.update(given, **({"ctx_budget": obj["ctx_budget"]} if obj.get("ctx_budget") else {}))
     return True, msg, seen
 
 
@@ -1466,6 +1487,7 @@ def main(argv=None):
         return 4
     if by_ledger:
         prompt, cwd = seen["prompt"], seen["cwd"]
+        respawn = with_ctx_budget(respawn, seen.get("ctx_budget"))      # 조수의 선은 관제소가 정한다 — 옛 세대엔 없을 수 있다
         argv_new = build_argv(respawn, name, prompt, effort=effort, model=model)
         print(f"폴더    {cwd}")
     primary = seen["issues"][0] if seen["issues"] else 0

@@ -192,15 +192,15 @@ def test_look_leaves_the_form_of_an_unread_row_alone(world, monkeypatch, tmp_pat
 
 
 def test_phone_sheet_shows_the_new_link_without_reload(world, mine, tmp_path):  # noqa: F811
-    """폰 시트는 열 때마다 드로어를 읽는다. 아래로 읽는 동안 접히는 하단 탭(`navhide`)은 사람처럼 위로 올려 꺼낸다."""
+    """폰 시트는 열 때마다 드로어를 읽는다. 바로가기 줄은 「최근·대화」 탭에 선다(이슈 #20677). 아래로 읽는 동안 접히는 하단 탭(`navhide`)은 사람처럼 위로 올려 꺼낸다."""
     mine(["/issues", "/merge", "/code", "/docs"])
     got = _drive(tmp_path, r"""
       const p = await open(PHONE);
       const sheet = async () => {
         await p.waitForFunction(() => { scrollTo(0, 0); return !document.body.classList.contains('navhide'); });
-        await p.tap('nav .nmenu'); await p.waitForSelector('.sheet a.sli');
+        await p.tap('nav .nmenu'); await p.tap('.sheet [data-smtab="talk"]'); await p.waitForSelector('.sheet a.sli');
         const l = await p.$$eval('.sheet a.sli[target=_blank]', (l) => l.map((x) => x.textContent));
-        await p.tap('.sheet .sclose'); await p.waitForSelector('.sheet a.sli', { state: 'hidden' }); return l; };
+        await p.tap('.sheet .smx'); await p.waitForSelector('.sheet a.sli', { state: 'hidden' }); return l; };
       out.before = await sheet();
       await p.tap('.lk-add>summary'); await p.fill(NEW + '[name=name]', '폰 도구'); await p.fill(NEW + '[name=url]', 'https://a.example/'); await p.tap(NEW + '[type=submit]');
       await note(p, '폰 도구'); out.after = await sheet(); out.navs = p.navs; out.errs = p.errs;

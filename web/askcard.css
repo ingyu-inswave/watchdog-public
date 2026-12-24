@@ -47,22 +47,17 @@
   .askcard .btn,.ak-goto a{min-height:44px}
 }
 @media (max-width:1179px){
-  .askcard .ak-bar{position:sticky;bottom:calc(52px + env(safe-area-inset-bottom));z-index:39;background:var(--surface);
+  .askcard .ak-bar{position:sticky;bottom:calc(52px + var(--sab));z-index:39;background:var(--surface);
     margin:10px -12px 0;padding:8px 12px;box-shadow:0 -4px 14px rgba(10,14,22,.08)}
   .askcard .ak-bar .btn{flex:1 1 auto}
-  /* 막대가 폼 안에 있으면 붙박이가 폼 윗선 밑으로 못 올라가 폼이 첫 화면 바닥에서 시작할 때 넘김 줄 밑에 걸린다 — 폼을 건너뛰어 카드 전체 안에서 붙게 한다 */
+  /* 막대가 폼 안에 있으면 붙박이가 폼 윗선 밑으로 못 올라가 폼이 첫 화면 바닥에서 시작할 때 하단 탭 밑에 걸린다 — 폼을 건너뛰어 카드 전체 안에서 붙게 한다 */
   .askcard .ak-form{display:contents}
   /* 오른쪽 아래 ＋(빠른 액션, 48px + 16px 여백)이 막대 끝 단추를 덮지 않게 그만큼 비운다 */
   .askcard .ak-bar{padding-right:calc(12px + 64px)}
 }
-/* 폰 이슈 화면은 하단 탭(53px) 위에 넘김 줄 `.iw-dock`(`nav.iw-bar` 52px + 윗선 1px, `issuewin.css`)이 고정으로 선다(z 41 > 이 줄 39). 이 줄이 그 밑에
-   깔리지 않게 둘 합(106px)만큼 올린다. 단계 칸(`body.stage`)엔 하단 탭이 없어 넘김 줄이 바닥(0)에 서고, 탭이 내려가면(`body.navhide`) 같이 내려간다.
-   자판이 뜨면(`html.iw-kb`) 넘김 줄이 숨으니 위 기본값(탭 위)으로 돌아간다. */
+/* 단계 칸(`body.stage`)엔 하단 탭이 없어 이 줄이 칸 바닥에 붙는다 */
 @media (max-width:1179px) and (pointer:coarse){
-  html.iw-barred:not(.iw-kb) .askcard .ak-bar{bottom:calc(106px + env(safe-area-inset-bottom))}
-  html.iw-barred:not(.iw-kb) body.stage .askcard .ak-bar{bottom:calc(53px + env(safe-area-inset-bottom))}
-  html.iw-barred:not(.iw-kb) body.navhide:not(.stage) .askcard .ak-bar{bottom:calc(53px + env(safe-area-inset-bottom))}
-  body.stage .askcard .ak-bar{bottom:env(safe-area-inset-bottom)}
+  body.stage .askcard .ak-bar{bottom:var(--sab)}
 }
 /* 디스코드에 붙일 한 줄(설계서 6.1) — 보낸 사람의 카드 첫머리. 글 칸과 「복사」가 한 줄에 선다. */
 .askcard .ak-copy{margin:8px 0 0}

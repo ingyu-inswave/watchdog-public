@@ -1298,3 +1298,31 @@ def test_red_lines_keep_the_error_text(tmp_path, monkeypatch, capsys):
     assert "ERROR tests/test_a.py::test_gate - sqlite3.OperationalError: database is locked" in out
     assert f"FAILED {long} - AssertionError: assert 1 == 2" in out
     assert line.endswith("첫 실패 tests/test_a.py::test_gate 외 1건")
+
+
+_SHAKY = ("import os\nimport pytest\nHERE = os.path.dirname(os.path.abspath(__file__))\n"
+          "@pytest.mark.parametrize('n', range(%d))\ndef test_shaky(n):\n    seen = os.path.join(HERE, f'seen{n}')\n"
+          "    first = not os.path.exists(seen)\n    open(seen, 'w').close()\n    assert not first\n"
+          "def test_fine():\n    pass\n")
+
+
+@pytest.mark.parametrize("count,ok,told", [
+    (2, True, "재실행 초록(흔들림 2건)"),                      # 혼자 돌리면 통과한다
+    (4, False, "첫 실패 test_s.py::test_shaky[0] 외 3건"),    # 상한(3)을 넘으면 다시 돌지 않는다
+])
+def test_shaky_tests_are_run_once_more_alone(tmp_path, capsys, count, ok, told):
+    """이슈 #20687 — 12-24 부하 80 에서 8건이 흔들려 발행이 막혔다. 머지 게이트처럼 진 시험만 혼자 한 번 더 돈다."""
+    publish = _load_publish()
+    (tmp_path / "test_s.py").write_text(_SHAKY % count, encoding="utf-8")
+    got, line = publish._pytest("diff-report", str(tmp_path), ["test_s.py"], {}, str(tmp_path / "w"), 0)
+    out = capsys.readouterr().out
+    assert got is ok and told in line and ("· 초록 ·" in line) is ok
+    assert ("흔들림 · diff-report test_s.py::test_shaky[0]" in out) is ok and ("FAILED " in out) is not ok
+
+
+def test_a_test_that_fails_again_alone_stays_red(tmp_path, capsys):
+    publish = _load_publish()
+    (tmp_path / "test_s.py").write_text("def test_bad():\n    assert 1 == 2\ndef test_fine():\n    pass\n", encoding="utf-8")
+    got, line = publish._pytest("diff-report", str(tmp_path), ["test_s.py"], {}, str(tmp_path / "w"), 0)
+    assert got is False and "재실행도 빨강 · 첫 실패 test_s.py::test_bad" in line and "FAILED test_s.py::test_bad" in capsys.readouterr().out
+    assert publish.red_reason([line]) == "pytest diff-report test_s.py::test_bad"

@@ -15,6 +15,7 @@ import sqlite3
 
 import config
 import defaults
+import driver
 import repo_pick
 import repo_state
 import repos
@@ -1239,7 +1240,8 @@ def _mark_split(body):
 
 def _mark_pics_html(cid, body, files):
     """마크 본문의 자리마다 한 칸 — 192×120 그림과 「자리 n · 자리 메모」, 그 옆(폰은 아래)에 그 자리의 글줄(시안 판단 26, 이슈 #20485 판 2).
-    누르면 첨부 보기. 첨부가 없는 이름은 그림만 건너뛴다(사람이 본문을 고쳤거나 첨부를 지웠다). `그림:` 줄이 하나도 없으면 ""
+    누르면 새 탭에 그림이 크게 뜬다 — 첨부를 내려 주는 `/file/<번호>` 로 걸면 폰 셸이 안 올 화면을 기다린다(이슈 #20606).
+    첨부가 없는 이름은 그림만 건너뛴다(사람이 본문을 고쳤거나 첨부를 지웠다). `그림:` 줄이 하나도 없으면 ""
     (호출자가 본문을 종전대로 줄째 보인다). 화면이 여럿인 마크는 화면마다 머리 한 줄 아래 그 화면의 자리 칸이 선다(이슈 #20568)."""
     if not mark_pics(body):
         return ""
@@ -1260,7 +1262,7 @@ def _mark_pics_html(cid, body, files):
             fid = files.get(name)
             if fid:
                 cap = f"자리 {n}" + (f" · {ui.esc(note)}" if note else "")
-                fig = (f'<figure class="markpic"><a href="{ui.addr(f"/issues/{cid}/file/{fid}")}">'
+                fig = (f'<figure class="markpic"><a href="{ui.addr(f"/issues/{cid}/file/{fid}/img")}" target="_blank" rel="noopener">'
                        f'<img src="{ui.addr(f"/issues/{cid}/file/{fid}/img")}" alt="자리 {n} 그림" loading="lazy" width="192" height="120"></a>'
                        f'<figcaption>{cap}</figcaption></figure>')
                 lines = [ln for ln in lines if not _PIC_LINE_RE.match(ln)]
@@ -1312,6 +1314,7 @@ def render_detail(token, iid):
         locked = any(tracker.team_locked(conn, "issue", x) for x in under)
         closed = row.get("state") == "done"
         where, can = ("", False) if closed else _repo_fold(conn, row)
+        picks = None if closed else driver.pick_data(conn)    # 닫힌 조각은 발사 칸이 없다
         # 자리 그림(이슈 #20485 판 2) — 마크 본문의 `그림:` 줄이 가리키는 첨부. 그림 줄이 없는 행은 첨부를 읽지 않는다
         pic_files = {c["id"]: {f["name"]: f["id"] for f in tracker.files_for(conn, c["id"])}
                      for c in children if is_mark_group(row) and mark_pics(c["body"])}
@@ -1373,15 +1376,13 @@ def render_detail(token, iid):
                  '띄우기와 이슈로 올리기는 막아 두었다.</p></div>')
 
     # 발사 폼(Task 4) — 이슈 발사 폼과 같은 옵션(model·effort·ctx_max·
-    # notify·perm_mode)만 받는다. 프롬프트 칸은 없다 — gather()가 서버에서
+    # notify·perm_mode)만 받는다. 모델과 effort 는 그 폼의 칸을 그대로 쓴다. 프롬프트 칸은 없다 — gather()가 서버에서
     # 채운다(인박스는 옵션을 따로 갖지 않는다, 태스크 브리프 §발사 옵션).
     if not closed:
+        import issues                    # 순환 import 회피 — 함수 지역에서
         body += (f'<style>{ui.REPOPICK_CSS}</style><div class="card"><form action="{ui.base()}/inbox/{iid}/launch"'
                  ' method="post" data-inbox-launch>' + ui.hidden("token", token)
-                 + _select("model", defaults.SESSION_MODEL_OPTIONS,
-                           dflt["launch.model"])
-                 + _select("effort", defaults.SESSION_EFFORT_OPTIONS,
-                           dflt["launch.effort"])
+                 + "".join(issues._launch_selects(dflt["launch.model"], dflt["launch.effort"]))
                  + _select("perm_mode", defaults.SESSION_PERM_OPTIONS,
                            dflt["launch.perm_mode"])
                  + _select("ctx_max",
@@ -1402,7 +1403,8 @@ def render_detail(token, iid):
                    '모두 이어 붙여 서버가 만든다 — 여기서 따로 쓰지 않는다.</p>' + where
                  + '<div class="btns"><button type="submit" class="btn wide"'
                  + ("" if can else " disabled") + ui.tip("조각을 이슈로 올리고 세션을 띄운다")
-                 + f'>{ui.icon("play_arrow")} 띄우기</button></div></form></div><script>{ui.INBOX_JS}</script>')
+                 + f'>{ui.icon("play_arrow")} 띄우기</button></div></form></div><script>{ui.INBOX_JS}</script>'
+                 + ui.modelpick_tags(picks))
 
         # 이슈로만 올리기(이슈 #2182) — 세션 없이 승격만. 발사 성공 뒤 정리와 같은 함수(`settle_promotion`)를 탄다.
         body += ('<div class="card"><form action="' + f"{ui.base()}/inbox/{iid}/promote"

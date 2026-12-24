@@ -47,6 +47,8 @@
 
 /* ── 기록 쓰기(`issues._composer`, 결정 10) ── 접이를 머리 높이만큼 끌어올려 `summary` 가 머리 오른쪽에 앉고, 편 칸은 머리 바로 아래다.
    닫힌 채 쓰던 글이 있으면 단추 글만 「쓰던 글 있음」으로 바뀐다(스크립트 없이 `:has`) */
+.id-wrap .ish>.foldall{margin:0 calc(140px * var(--uz, 1)) 0 auto}       /* 「기록 쓰기」 왼쪽 — 그 단추는 아래 접이가 -36px 로 끌어올린 것이라 자리만 비운다(글이 「쓰던 글 있음」이어도 8px 뜬다) */
+@media (pointer:coarse){.id-wrap .ish>.foldall{margin-right:calc(120px * var(--uz, 1))}}
 .id-wrap .logw{margin-top:-36px}                                      /* 머리 40 안에서 32 단추를 가운데에 */
 .id-wrap .logw>summary{display:flex;width:max-content;margin-left:auto;align-items:center;gap:4px;box-sizing:border-box;min-height:32px;margin-bottom:4px;list-style:none;cursor:pointer}
 .id-wrap .logw>summary::-webkit-details-marker{display:none}

@@ -12,7 +12,7 @@
 `[옮김]` 줄은 읽지 않는다(`sessionlist.collect`·`next_turn`).
 
 든 때의 판(`was`)은 `mine.was_of` 지문이다(R10) — `updated` 만으로는 다른 기기의 고정 변경을 못 잡는다. 다르면 409 이고
-아무것도 안 쓴다. 고정은 사슬 단위로 본다 — 표시 행(`collapse_chains` 의 `_pinned`)과 같은 자라야 끌어낸 결과가 화면에
+아무것도 안 쓴다. 고정은 행 단위로 본다 — 표시 행(`collapse_chains` 의 `_pinned`)과 같은 자라야 끌어낸 결과가 화면에
 나타난다(표시 행만 보면 숨은 구성원의 고정을 놓친다). 고정 풀기는 `tracker.unpin_chain`, 고정은 `tracker.set_pinned` 를
 `commit=False` 로 부른다(R11 — 같은 SQL 을 베끼지 않는다).
 
@@ -51,9 +51,9 @@ def _today():
 
 
 def _chain_pin(conn, iid):
-    """사슬 고정 — (구성원 하나라도 고정인가, 앞 차례 글). 차례는 이 이슈가 고정이면 제 `pin_rank`, 아니면 고정 구성원의
+    """행 고정 — (그 이슈를 진 목록 행의 구성원 하나라도 고정인가, 앞 차례 글). 차례는 이 이슈가 고정이면 제 `pin_rank`, 아니면 고정 구성원의
     가장 앞 차례(`collapse_chains` 의 `_pin_rank` 와 같은 자), 고정이 없으면 빈 글."""
-    members = [m for m in tracker.chain_of(conn, tracker.chain_root_id(conn, iid)) if m["pinned"]]
+    members = [m for m in tracker.row_members(conn, iid) if m["pinned"]]
     own = [m["pin_rank"] for m in members if m["id"] == iid and m["pin_rank"] is not None]
     ranks = own or sorted(m["pin_rank"] for m in members if m["pin_rank"] is not None)
     return bool(members), ("" if not ranks else str(ranks[0]))

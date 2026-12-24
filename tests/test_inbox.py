@@ -1068,3 +1068,25 @@ def test_route_accepts_delete_action():
     import console
     assert console.parse_inbox_path("/inbox/7/delete") == (7, "delete")
     assert console.parse_inbox_path("/inbox/7/delete/x") == (None, "")
+
+
+def test_launch_form_offers_the_models_of_every_driver_that_is_on(conn, monkeypatch, tmp_path):
+    """발사 폼의 모델과 effort 는 이슈 발사 폼의 칸이다(이슈 #20644) — 켠 구동기의 것이 다 나온다."""
+    import defaults
+    import helpers
+    inbox.handle_new({"text": ["조각"]})
+    iid = tracker.list_ideas(conn)[0]["id"]
+    before = inbox.render_detail("T", iid)
+    assert ('<select name="model" data-mp-model="launch" data-mp-use="session">'
+            '<option value="opus" selected>opus(기본)</option><option value="-">기본 모델</option>') in before
+    helpers.fake_driver(monkeypatch, tmp_path)
+    defaults.put(conn, "driver.on", "both")
+    assert '<option value="fake-big">fake-big</option>' in inbox.render_detail("T", iid)
+
+
+def test_launch_form_pairs_model_and_effort(conn):
+    inbox.handle_new({"text": ["조각"]})
+    iid = tracker.list_ideas(conn)[0]["id"]
+    html = inbox.render_detail("T", iid)
+    assert 'data-mp-model="launch"' in html and 'data-mp-effort="launch"' in html
+    assert html.count('id="wd-models"') == 1

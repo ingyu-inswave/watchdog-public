@@ -500,7 +500,7 @@ def encode_board(ev):
         per[it['id']] = len(mine)
         for p in mine:
             uses[p] = uses.get(p, 0) + 1
-        paths += [p for p in mine if p not in paths]
+        paths += [p for p in dict.fromkeys(mine) if p not in paths]      # 합본 한 장이 전후 칸에 함께 설 수 있다
     if len(paths) > MAX_IMAGES:
         raise SystemExit(_board_cap_message(ev, len(paths)))
     if paths:
@@ -2183,17 +2183,18 @@ def slug(path):
     return re.sub(r'[^A-Za-z0-9_.-]', '-', path)
 
 
-def fold(tid, head, content, *, cls='f', fid='', open_=False):
+def fold(tid, head, content, *, cls='f', fid='', open_=False, attrs=''):
     """접이 블록 한 개 — checkbox+label(CSS 전용, 위 CSS 주석이 이유의 SOT).
 
     `tid` 는 체크박스 id(문서 안 유일), `fid` 는 앵커용 블록 id(없으면 생략),
     `open_` 이 그 블록의 기본 펼침이다. 머리(`head`)는 label 이라 안의 앵커
     (code-link)는 눌러도 접힘을 건드리지 않는다 — 상호작용 요소는 label 의
-    활성화 대상에서 빠진다(<summary> 안 앵커와 같은 동작)."""
+    활성화 대상에서 빠진다(<summary> 안 앵커와 같은 동작).
+    `attrs` 는 체크 칸에 더 실을 속성 글이다(관제소의 펼침 기억, 이슈 #20681) — 리포트는 안 준다."""
     fid_attr = f' id="{fid}"' if fid else ''
     return (f'<div class="{cls}"{fid_attr}>'
             f'<input type="checkbox" class="tgl" id="{tid}"'
-            f'{" checked" if open_ else ""}>'
+            f'{" checked" if open_ else ""}{attrs}>'
             f'<label class="fh" for="{tid}">{head}</label>'
             f'<div class="fc">{content}</div></div>')
 

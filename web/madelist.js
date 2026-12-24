@@ -118,6 +118,7 @@
       if (grew && grew()) return retry();
       var node = nodeOf(h), cur = pane();
       if (!node || !cur || !node.matches('[data-pane=made]')) throw new Error('shape');
+      if (window._wfindKeep && !window._wfindKeep(cur, node)) return;      /* 글을 지운 뒤에 온 앞 글의 목록이다(이슈 #20685) */
       if (cur.getAttribute('data-sel')) node.setAttribute('data-sel', cur.getAttribute('data-sel'));
       cur.replaceWith(node);
       orderItems(node);

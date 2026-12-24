@@ -19,10 +19,30 @@ _CFG = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
 PROJECTS = os.path.join(_CFG, "projects") if _CFG else os.path.expanduser("~/.claude/projects")
 STD_LIMIT = 200_000
 BIG_LIMIT = 1_000_000
-# 절단선 — hooks/context-budget-guard.py 의 THRESHOLD 와 같은 값(ESQ_CTX_BUDGET 이 둘 다 덮는다).
+# 절단선 — 세션에 정한 맥락 상한이다(이슈 #20692). 관제소가 발사 때 준 `ESQ_CTX_BUDGET`, 없으면 관제소가 내보낸 설정
+# 기본값(`subagent-brake.json` 의 `session_cut`)이고, 아래 수는 둘 다 못 읽을 때만 쓴다. hooks/context-budget-guard.py 의
+# `session_cut` 과 같은 규칙이다.
 # %가 「아직 여유」로 읽혀 절단 통보를 무시한 사례가 있다(#861: 298K 를 「29.9% — 절단
 # 기준에서 멀다」). 그래서 넘었으면 % 와 따로 그 사실을 낸다.
 CUT_LINE = 250_000
+CUT_RANGE = (100_000, 900_000)      # 관제소 설정이 받는 폭(10~90%) — 밖이면 못 읽은 것으로 친다
+
+
+def cut_line(env=None):
+    """이 세션의 절단선(토큰)."""
+    env = os.environ if env is None else env
+    raw = env.get("ESQ_CTX_BUDGET") or ""
+    if raw.isdecimal():
+        return int(raw)
+    try:
+        home = env.get("WATCHDOG_HOME") or os.path.expanduser("~/.watchdog")
+        with open(os.path.join(home, "subagent-brake.json"), encoding="utf-8") as f:
+            v = json.load(f)["session_cut"]
+        if type(v) is int and CUT_RANGE[0] <= v <= CUT_RANGE[1]:
+            return v
+    except Exception:
+        pass
+    return CUT_LINE
 
 
 def occupancy(usage):
@@ -135,9 +155,8 @@ def main():
         return 1
 
     used = occupancy(usage)
-    raw_cut = os.environ.get("ESQ_CTX_BUDGET") or ""
-    cut_line = int(raw_cut) if raw_cut.isdecimal() else CUT_LINE
-    past_cut = used >= cut_line
+    cut = cut_line()
+    past_cut = used >= cut
     env_limit = os.environ.get("CTX_LIMIT")
     limit, known = resolve_limit(
         used, model, explicit=args.limit,
@@ -159,12 +178,12 @@ def main():
             "used": used, "limit": limit, "left": left, "used_pct": round(pct, 1),
             "limit_known": known,
             "guessed_session": guessed, "note": note,
-            "cut_line": cut_line, "past_cut_line": past_cut,
+            "cut_line": cut, "past_cut_line": past_cut,
         }
         if not known:
             out["used_pct_if_big"] = alt_pct
         if past_cut:
-            out["note"] = (f"⚠ 절단선 {cut_line // 1000}K 를 넘었다 — 판정은 % 가 아니라 이 줄이다"
+            out["note"] = (f"⚠ 이 세션에 정한 상한 {cut // 1000}K 를 넘었다"
                            "(handoff 스킬 「절단」) · " + note)
         print(json.dumps(out, ensure_ascii=False))
         return 0
@@ -180,7 +199,7 @@ def main():
         print(f"⚠ 한도 미확정 — 확장(1M) 창이면 {alt_pct}% 다. "
               "이 수치만으로 인계하지 마라(--limit/CTX_LIMIT 로 확정).")
     if past_cut:
-        print(f"⚠ 절단선 {cut_line // 1000}K 를 넘었다 — 판정은 % 가 아니라 이 줄이다(handoff 스킬 「절단」)")
+        print(f"⚠ 이 세션에 정한 상한 {cut // 1000}K 를 넘었다(handoff 스킬 「절단」)")
     print("(transcript 기준 — 직전 턴까지 반영, 한 턴 뒤처짐)")
     return 0
 

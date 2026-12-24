@@ -114,6 +114,9 @@ def _watch_fail(conn, row):
         # 규칙 「고칠 것」 알림(selfcheck.rules_round) — 몫마다 주소가 하나고 복구 알림이 같은 주소로 나간다. 제목은 ` — ` 를
         # 품어 아래 상시 슬롯 갈래로 가면 짝(`✅ … 복구`)을 영영 못 찾으니 주소로 짝짓는다(이슈 #20293).
         return title.startswith("🔴 ") and _later_ok(conn, row, "url=?", (url,))
+    if url.endswith("/settings?at=speed.alert_s"):
+        # 느려짐 점검(selfcheck.speed_round, 이슈 #20671) — 복구 제목이 `✅ 복구: …` 꼴이 아니라 주소로 짝짓는다.
+        return title.startswith("🔴 ") and _later_ok(conn, row, "url=?", (url,))
     if not title.startswith("🔴 "):
         return False                  # 실행기 꺼짐·로그인 만료 같은 다른 모양 — 판정 없음
     rest = title[len("🔴 "):]

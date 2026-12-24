@@ -78,6 +78,14 @@ def test_stock_questions_and_limits_match_the_server():
     """화면이 미리 그리는 물음 글과 갈림 길이는 서버의 것과 같아야 한다 — 다르면 첫 물음이 제목 아래에 한 번 더 선다."""
     assert f"WORD = '{herask.Q_WORD}'" in JS and f"EASY = '{herask.Q_LONG}'" in JS
     assert int(re.search(r"\bLONG = (\d+)", JS)[1]) == herask.LONG
+    # 서버가 시한을 안 알릴 때(옛 서버) 화면이 쓰는 값은 낮은 effort 의 것이다
+    assert f"BASE_WAIT = {{ask: {herask.wait_ms('ask', 'low')}, web: {herask.wait_ms('web', 'low')}}}" in JS
+
+
+def test_web_estimate_is_hidden_for_slow_efforts():
+    """「8초쯤」은 평소 시한의 말이다 — 서버가 평소 시한이라고 알린 물음에만 붙인다(알리기 전에도 안 붙인다)."""
+    assert "'찾는 중' + (t.slow === false ? ' · 8초쯤 걸린다' : '')" in JS
+    assert "lastTurn(s).slow = ms > BASE_WAIT[kind];" in JS
 
 
 def test_feel_values_have_one_source():

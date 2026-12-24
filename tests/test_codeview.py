@@ -7,6 +7,7 @@
 """
 import dataclasses
 import datetime
+import html as html_mod
 import json
 import os
 import re
@@ -61,6 +62,11 @@ def repo(tmp_path, monkeypatch):
     s2 = _commit(path, "second", **{"src/A.java": "class A {\n  int getName() { return 2; }\n}\n"})
     monkeypatch.setitem(config.MERGE_REPOS["edge"], "path", str(path))
     return path, [s1, s2]
+
+
+def _unpack(ref="main"):
+    """그 ref 의 판을 미리 푼다 — 안 푼 판의 첫 화면은 아웃라인과 화면 미리보기를 빈자리로 두고 뒤에 채운다(이슈 #20668)."""
+    codecache.snapshot("edge", codeview.resolve_ref("edge", ref)[1])
 
 
 def _forbid_subprocess(monkeypatch):
@@ -291,6 +297,8 @@ def test_cross_repo_sections_carry_the_repo_label(repo, monkeypatch):
     assert r.code == 200
     assert "<b>EdgeSquare · main</b>" in r.body
     assert "<b>claude-home · main</b>" in r.body
+    ids = re.findall(r'<input type="checkbox" class="tgl" id="([^"]+)"', r.body)
+    assert len(ids) >= 2 and len(ids) == len(set(ids)), ids          # 접이 id 가 겹치면 둘째 절 머리가 첫 절을 여닫는다(이슈 #20681)
 
 
 def test_cross_repo_refetch_url_keeps_repos(repo, monkeypatch):
@@ -1096,6 +1104,7 @@ def test_blob_outline_lists_symbols_in_line_order_with_anchors(repo):
                             "    private int alpha(int x) { return x; }\n"
                             "}\n",
         "ui/s.xml": '<w2:window xmlns:w2="x">\n<w2:grid id="gridA"/>\n</w2:window>\n'})
+    _unpack()
     r = codeview.handle("/code/edge/main/blob/src/Outline.java", {})
     assert r.code == 200 and "아웃라인" in r.body
     outl = r.body.split('class="outl"')[1].split("</div>")[0]
@@ -1109,10 +1118,9 @@ def test_blob_outline_lists_symbols_in_line_order_with_anchors(repo):
 
 def test_blob_without_index_has_find_bar_but_no_outline(repo, monkeypatch):
     """옛 스냅샷(`symbols=None`)이면 아웃라인만 빠지고 찾기 칸·본문은 그대로다."""
-    import dataclasses
-    real = codeview.get_snap
-    monkeypatch.setattr(codeview, "get_snap",
-                        lambda k, s: dataclasses.replace(real(k, s), symbols=None))
+    _unpack()
+    real = codecache.glance
+    monkeypatch.setattr(codecache, "glance", lambda k, s: dataclasses.replace(real(k, s), symbols=None))
     r = codeview.handle("/code/edge/main/blob/src/A.java", {})
     assert r.code == 200 and "아웃라인" not in r.body
     assert 'id="codef"' in r.body and 'id="L2"' in r.body
@@ -2416,6 +2424,7 @@ def screenrepo(repo):
         f"{DOCROOT}/setting/auditLog.xml": SCREEN_XML,
         f"{DOCROOT}/setting/beans.xml": "<beans><bean id='a' class='A'/></beans>\n",
         "webapp-manager/pom.xml": "<project><artifactId>webapp-manager</artifactId></project>\n"})
+    _unpack()
     return path, sha
 
 
@@ -2496,6 +2505,7 @@ def test_preview_button_is_absent_outside_the_doc_root(screenrepo):
     (`preview._resolve`). 밖을 가리키는 버튼은 눌러도 404 다."""
     path, _sha = screenrepo
     _commit(path, "[#380] doc root 밖 화면", **{"other/ui/outside.xml": SCREEN_XML})
+    _unpack()
     r = codeview.handle("/code/edge/main/blob/other/ui/outside.xml", {})
     assert r.code == 200
     assert "화면 미리보기" not in r.body
@@ -2670,51 +2680,113 @@ def test_defs_card_loads_the_index_once_per_query(symsnap, repo, monkeypatch):
     assert len(calls) == 1, f"질의 하나에 색인을 {len(calls)}회 팠다: {calls}"
 
 
-def test_pending_snapshot_stays_a_fragment(repo, monkeypatch):
-    """스냅샷 준비 중은 **예외가 아니라 정상 반환**이라 `handle()` 의 조각 특례를
-    안 지난다. 그대로 두면 조각 자리에 문서 한 벌이 나가고, blame 띠는 `r.ok` 가
-    참이라 폴백도 안 돌아 보이지 않는 노드를 코드 줄에 꽂는다(재리뷰 I-A)."""
-    monkeypatch.setattr(codeview, "get_snap", lambda *_a: codecache.Pending(since=time.time()))
-    peek = codeview.handle("/code/edge/main/peek/src/A.java", {"l": ["1"]})
-    assert peek.code == 200 and peek.body.startswith('<div class="peek"')
-    assert "<html" not in peek.body.lower() and "준비 중" in peek.body
-    frag = codeview.handle("/code/edge/main/diff/src/A.java", {"frag": ["1"]})
-    assert frag.code == 200 and frag.body.startswith('<div class="diff-frag"')
-    assert "<html" not in frag.body.lower()
-    page = codeview.handle("/code/edge/main/diff/src/A.java", {})
-    assert "<html" in page.body.lower(), "조각이 아닌 요청은 페이지 그대로여야 한다"
-
-
-
-def test_pending_within_deadline_keeps_refreshing(repo, monkeypatch):
-    """시한(`CODE_PENDING_DEADLINE_SEC`) 안의 「준비 중」은 종전대로 3초 새로고침이다."""
+def test_trace_waiting_for_a_snapshot_stays_a_fragment(repo, monkeypatch):
+    """추적은 푼 판이 있어야 답한다 — 다른 쪽이 푸는 중이면 조각 모양으로 그렇다고 말한다. 시한을 넘긴 잠금이면 까닭과
+    갈 곳을 낸다(이슈 #1329)."""
     monkeypatch.setattr(codeview, "get_snap", lambda *_a: codecache.Pending(since=time.time() - 5))
-    r = codeview.handle("/code/edge/main/blob/src/A.java", {})
-    assert r.code == 200 and "준비 중" in r.body
-    assert 'http-equiv="refresh"' in r.body
-
-
-def test_pending_past_deadline_stops_refreshing_and_offers_two_ways_out(repo, monkeypatch):
-    """시한을 넘긴 「준비 중」(이슈 #1329)은 새로고침을 멈추고, 왜 못 끝났는지 한 줄과
-    탈출 길 둘(같은 주소 다시 시도 · 변경 목록)을 낸다. 「1~3초」 안내를 거짓으로
-    남기지 않는다."""
+    r = codeview.handle("/code/edge/main/trace/src/A.java", {"op": ["def"], "w": ["getName"]})
+    assert r.code == 200 and r.body.startswith('<div class="trace"') and "<html" not in r.body.lower()
+    assert "준비 중" in r.body
     age = config.CODE_PENDING_DEADLINE_SEC + 1
     monkeypatch.setattr(codeview, "get_snap", lambda *_a: codecache.Pending(since=time.time() - age))
-    r = codeview.handle("/code/edge/main/blob/src/A.java", {"l": ["2"]})
-    assert r.code == 200
-    assert 'http-equiv="refresh"' not in r.body
-    assert "1~3초" not in r.body and "오래 걸린다" in r.body
-    assert f"{age}초째" in r.body                           # 이유 한 줄 — 잠금 나이
-    assert 'href="/code/edge/main/blob/src/A.java?l=2">다시 시도' in r.body
+    r = codeview.handle("/code/edge/main/trace/src/A.java", {"op": ["def"], "w": ["getName"]})
+    assert r.body.startswith('<div class="trace"') and "오래 걸린다" in r.body and f"{age}초째" in r.body
     assert 'href="/code/edge/main/changes">변경 목록으로' in r.body
 
 
-def test_pending_past_deadline_stays_a_fragment(repo, monkeypatch):
-    """시한을 넘긴 갈래도 조각 요청엔 조각으로 — 문서 한 벌이 조각 자리에 꽂히면 안 된다."""
-    monkeypatch.setattr(codeview, "get_snap", lambda *_a: codecache.Pending(since=0))
-    peek = codeview.handle("/code/edge/main/peek/src/A.java", {"l": ["1"]})
-    assert peek.body.startswith('<div class="peek"') and "<html" not in peek.body.lower()
-    assert "오래 걸린다" in peek.body
+# ── 새 커밋을 처음 열 때(이슈 #20668) — 본문과 레일을 먼저, 푼 판이 드는 것은 뒤에 ──────────
+
+def _slots(html):
+    return re.findall(r'data-late="(\w+)"', html)
+
+
+@pytest.fixture
+def held(repo, monkeypatch):
+    """푸는 스레드를 붙들어 「아직 안 풀렸다」를 만든다. `held()` 를 부르면 끝까지 푼다."""
+    started = []
+    monkeypatch.setattr(codecache, "build_soon", lambda *key: started.append(key))
+
+    def go():
+        assert started, "풀기를 걸지 않았다"
+        codecache._build(*started[-1])
+    go.started = started
+    return go
+
+
+def test_first_open_draws_the_body_and_rail_without_unpacking(held, monkeypatch):
+    monkeypatch.setattr(codecache, "snapshot", lambda *_a: pytest.fail("화면이 저장소를 풀었다"))
+    r = codeview.handle("/code/edge/main/blob/src/A.java", {})
+    assert r.code == 200 and "getName" in r.body and "notes.txt" in r.body      # 본문과 레일(파일 나무)
+    assert 'http-equiv="refresh"' not in r.body and _slots(r.body) == ["outline"]
+    assert len(held.started) == 1
+    for path in ("blob/doc/r.md", "blob/data/d.json", "blob/img/x.png", "tree/src", "blame/src/A.java", "raw/notes.txt"):
+        r = codeview.handle("/code/edge/main/" + path, {})
+        assert r.code == 200 and "준비 중" not in str(r.body), path
+    assert codeview.handle("/code/edge/main/blob/no/such.java", {}).code == 404
+
+
+def test_first_open_page_equals_the_unpacked_page_once_filled(held, monkeypatch):
+    """채운 뒤의 화면은 푼 판으로 그린 화면과 같다 — 빈자리 밖은 처음부터 한 글자도 다르지 않다."""
+    first = codeview.handle("/code/edge/main/blob/src/A.java", {}).body
+    src = html_mod.unescape(re.search(r'data-late-src="([^"]+)"', first).group(1))
+    path, _, qs = src.partition("?")
+    assert codeview.handle(path, urllib.parse.parse_qs(qs)).body == '<div class="late-frag" data-again="1"></div>'
+    held()
+    frag = codeview.handle(path, urllib.parse.parse_qs(qs)).body
+    outline = re.search(r'^<div class="late-frag">(.*)</div>$', frag, re.S).group(1)
+    assert "아웃라인 1" in outline and 'href="#L1"' in outline
+    full = codeview.handle("/code/edge/main/blob/src/A.java", {}).body
+    assert not _slots(full)
+    filled = re.sub(r'<div data-late="outline">.*?</div></div></div>', lambda _m: outline, first, count=1, flags=re.S)
+    filled = re.sub(r'<script data-late-src=.*?</script>', "", filled, flags=re.S)
+    assert filled == full
+
+
+def test_first_open_screen_card_stands_whole_with_a_locked_button(screenrepo, held):
+    """화면 미리보기 카드는 처음부터 온전히 선다 — 뒤에 달라지는 것은 단추가 풀리는 것뿐이라 본문이 밀리지 않는다."""
+    path, _sha = screenrepo
+    _commit(path, "다음", **{"notes.txt": "x\n"})
+    url = f"/code/edge/main/blob/{DOCROOT}/setting/auditLog.xml"
+    first = codeview.handle(url, {}).body
+    assert _slots(first) == ["outline"]
+    held()
+    card = r'<div class="card wsqprev">.*?</div>'
+    a, b = (re.search(card, x, re.S).group(0) for x in (first, codeview.handle(url, {}).body))
+    assert '<button disabled data-late-btn="화면 미리보기" ' in a and ">화면 미리보기 — 준비 중</button>" in a
+    assert a.replace('disabled data-late-btn="화면 미리보기" ', "").replace(" — 준비 중</button>", "</button>") == b
+
+
+def test_first_open_follows_links_like_the_unpacked_page(repo, held):
+    """저장소 안 파일을 가리키는 심링크는 푼 판처럼 가리키는 파일의 글을 낸다. 바깥·폴더를 가리키면 둘 다 링크 글자다."""
+    path, _ = repo
+    os.makedirs(path / "kit/bin")
+    os.symlink("../../src/A.java", path / "kit/bin/A.java")
+    os.symlink("../../src", path / "kit/bin/dir")
+    os.symlink("A.java", path / "kit/bin/again")
+    os.symlink("/etc/hostname", path / "kit/bin/out")
+    _commit(path, "links", **{"kit/bin/plain": "../../src/A.java", "run.bat": "echo 1\necho 2\n", ".gitattributes": "*.bat text eol=crlf\n"})
+    names = ("A.java", "dir", "out", "plain", "again", "../../run.bat")
+
+    def raws():
+        return [codeview.handle("/code/edge/main/raw/" + os.path.normpath("kit/bin/" + n), {}).body for n in names]
+    first = raws()
+    assert b"getName" in first[0] and first[1:4] == [b"../../src", b"/etc/hostname", b"../../src/A.java"]
+    assert first[4] == first[0] and first[5] == b"echo 1\r\necho 2\r\n"
+    held()
+    assert raws() == first
+
+
+def test_first_open_says_why_when_unpacking_failed(held, monkeypatch):
+    first = codeview.handle("/code/edge/main/blob/src/A.java", {}).body
+    monkeypatch.setattr(codecache, "_pipe", lambda *_a, **_k: (_ for _ in ()).throw(gitlog.GitError("디스크가 찼다")))
+    held()
+    src = html_mod.unescape(re.search(r'data-late-src="([^"]+)"', first).group(1)).partition("?")
+    r = codeview.handle(src[0], urllib.parse.parse_qs(src[2]))
+    assert "data-again" not in r.body and 'data-why="' in r.body and r.body.count("디스크가 찼다") == 2
+    monkeypatch.setattr(codeview, "render_late", lambda *_a: (_ for _ in ()).throw(OSError("못 읽었다")))
+    r = codeview.handle(src[0], urllib.parse.parse_qs(src[2]))
+    assert 'data-why="못 읽었다"' in r.body, "까닭이 없으면 화면이 다 풀린 줄 알고 단추를 푼다"
+
 
 # ── IDE 형 진입점 `/changes`·칩·트리 표식·랜딩(이슈 #695 M) ─────────────────
 
@@ -3129,7 +3201,7 @@ def test_tree_find_fragment_reaches_closed_folders_and_caps(repo):
     files["other/plain.txt"] = "p"
     _commit(path, "find", **files)
     def snap_of():
-        return codeview.get_snap("edge", codeview.resolve_ref("edge", "main")[1])
+        return codecache.glance("edge", codeview.resolve_ref("edge", "main")[1])
     r = codeview.handle("/code/edge/main/tree", {"frag": ["1"], "q": ["needle"]})
     assert r.code == 200 and r.body.startswith('<div class="tree-frag">')
     assert r.body.count('class="tfile"') == 3 and "plain.txt" not in r.body
@@ -4408,6 +4480,7 @@ def test_websquare_screen_preview_button_labels_uncommitted_and_omits_for_new_sc
     p.write_text(screen)
     _g(work, "add", "webapp-manager/src/main/resources/ui/WebContent/x/s.xml")
     _g(work, "commit", "-q", "-m", "화면 추가")
+    _unpack("feat")
     url = "/code/edge/feat/blob/webapp-manager/src/main/resources/ui/WebContent/x/s.xml"
     # 대조 — 아직 미커밋 수정이 없을 땐(커밋 그대로) 단추는 서되 이름표는 없다.
     clean_body = codeview.handle(url, {}).body

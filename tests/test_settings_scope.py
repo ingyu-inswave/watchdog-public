@@ -45,6 +45,10 @@ SCOPES = {
     "nav.retap": "person",                                           # 켜진 하단 탭을 다시 누르면(이슈 #20564)
     "subagent.model_default": "team", "subagent.model_review": "team", "subagent.model_check": "team",   # 이슈 #20339
     "subagent.model_recipient": "team", "subagent.model_uiux": "team", "subagent.model_qa": "team",
+    "subagent.effort_default": "team", "subagent.effort_review": "team", "subagent.effort_check": "team",   # 이슈 #20644
+    "subagent.effort_recipient": "team", "subagent.effort_uiux": "team", "subagent.effort_qa": "team",
+    "brief.model": "team", "brief.effort": "team", "triage.model": "team", "triage.effort": "team",
+    "once.plan_model": "team", "once.plan_effort": "team", "once.redo_model": "team", "once.redo_effort": "team",
     "issue.prio": "team", "issue.kind": "team", "issue.owner": "team", "issue.size": "team",
     "issue.tags": "team", "issue.channel": "team",
     "steward.mode": "team", "steward.daily_cap": "team", "steward.focus": "team",
@@ -63,14 +67,19 @@ SCOPES = {
     "issues.order_stall": "person", "issues.order_urgent": "person", "issues.order_human": "person",
     "issues.open_in": "person",
     "issues.layout": "person",
+    "talk.width": "person", "view.talk_gap": "person", "view.talk_font": "person",   # 대화 글 줄 길이·줄 간격·글꼴(이슈 #20662)
     "issues.next_at": "person",
     "newissue.primary": "person", "newissue.after_launch": "person", "newissue.where": "person",   # 새 이슈 창(#20485 판 2)
     "issues.order_age": "person", "issues.next_n": "person",          # 대기 칸 차례·다음 처리(이슈 #20421)
     "desk.popout_btn": "team", "desk.popout_size": "team",      # 따로 창(이슈 #20297)
     "desk.code_open": "team",                                   # 파일 링크 열기(이슈 #20581)
+    "desk.link_open": "team",                                   # 새 창 링크 열기(이슈 #20665)
     "desk.window": "team",                                      # 데스크톱 창을 여는 꼴(이슈 #20433)
+    "prebuild.first_s": "team",                                 # 방금 지은 화면을 먼저 보이기(이슈 #20669)
+    "speed.alert_s": "team",                                    # 화면이 느려지면 알리기(이슈 #20671)
     "repo.pick_advance": "person",
-    "here.chip": "person", "here.model": "person", "here.scope": "person",   # 여기서 묻기(이슈 #20628)
+    "share.recent": "person", "share.often": "person",          # 공유 화면의 줄 수(이슈 #20652)
+    "here.chip": "person", "here.model": "person", "here.effort": "person", "here.scope": "person",   # 여기서 묻기(이슈 #20628)
     "here.web": "person", "here.keep": "person",
     "view.fz_desk": "person", "view.fz_phone": "person", "view.theme": "person",
     "mine.proj_order": "person",
@@ -82,8 +91,9 @@ SCOPES = {
     "stagemap.age_step_min": "team", "stagemap.wall_cycle": "team", "stagemap.wall_now_s": "team",
     "stagemap.wall_replay_s": "team", "mark.to": "team", "mark.quiet": "team",
     "mark.portal": "team", "pc.busy_load": "team", "pc.keep_for_merge": "team", "pc.batch_wait": "team", "pc.procs": "team",
-    "ask.draft_mode": "person", "ask.draft_from": "person", "ask.draft_model": "person",   # 답 초안 세션(#20494 판 3)
+    "ask.draft_mode": "person", "ask.draft_from": "person", "ask.draft_model": "person", "ask.draft_effort": "person",   # 답 초안 세션(#20494 판 3)
     "mark.shot": "team",                                        # 마킹 자리의 그림(이슈 #20485 판 2)
+    "copy.pc": "team",                                          # 사본을 둘 PC(이슈 #20676)
     "resv.default_time": "team", "resv.first_pick": "team",     # 예약 시각·처음 고를 줄(이슈 #20485 3-2, 계정 여유 기준과 같은 묶음)
 }
 
@@ -91,7 +101,7 @@ SCOPES = {
 # ── 표 대조 ─────────────────────────────────────────────────────────────────
 
 def test_every_spec_has_the_expected_scope():
-    core = {s.key: s.scope for s in defaults.SPECS if not s.key.startswith("cal.")}
+    core = {s.key: s.scope for s in defaults.SPECS if not s.key.startswith(("cal.", "meetings."))}   # 플러그인 칸은 뺀다
     assert core == SCOPES
 
 

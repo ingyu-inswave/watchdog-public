@@ -25,16 +25,15 @@ function row(id, shown, title, over, extra){
   var layer = typeof extra === 'string' ? extra : null, more = extra && typeof extra === 'object' ? extra : null;
   var a = {'data-key': 'issue-' + id, 'data-ids': String(id), 'data-title': title || ''};
   var lay = layer ? {hidden: false, kind: layer, hasAttribute: function(k){ return k === 'data-' + layer; }} : null;   /* 서버 조각의 두 탭 가로지르는 층(`data-same`·`data-xtab`) 안 행 */
-  if (over) a['data-wover'] = '';                 /* 대기 「모두」 줄 뒤에 숨은 채 선 행(서버가 hidden 으로 싣는다) */
   Object.keys(more || {}).forEach(function(k){ a[k] = more[k]; });     /* 그 밖의 서버 표식(data-other·data-under) */
   var r = {hidden: !!over, key: 'issue-' + id,
     getAttribute: function(k){ return Object.prototype.hasOwnProperty.call(a, k) ? a[k] : null; },
     hasAttribute: function(k){ return Object.prototype.hasOwnProperty.call(a, k); },
-    closest: function(s){ return lay && s === '[data-same],[data-xtab],[data-xbody]' ? lay : null; }, layer: lay, matches: function(){ return false; },
+    closest: function(s){ return lay && s === '[data-same],[data-xtab],[data-xname],[data-xbody],[data-xpart]' ? lay : null; }, layer: lay, matches: function(){ return false; },
     /* 본문 링크 — 서버 그림처럼 href 만 든다. 차례별 본문 링크의 `data-nav-main` 은 `link-main` 표식이 있을 때만(다른 열쇠는 null) */
     querySelectorAll: function(){
       var ln = {getAttribute: function(k){ return k === 'href' ? (a['link-href'] || '/issues/' + id) : k === 'data-nav-main' && 'link-main' in a ? '' : null; },
-                closest: function(s){ return lay && s === '[data-xbody]' && layer === 'xbody' ? lay : null; }};
+                closest: function(s){ return lay && s === '[data-xname],[data-xbody]' && layer === 'xbody' ? lay : null; }};
       return [ln];
     }};
   Object.defineProperty(r, 'offsetParent', {get: function(){ return r.hidden || !shown ? null : {}; }});
@@ -54,11 +53,12 @@ function boot(o){
     addEventListener: function(t, f){ this.listeners[t] = f; },
     closest: function(s){ return s === '[data-wd-fbox]' ? box : null; }, parentElement: box,
     focus: function(){ W.focused = (W.focused || 0) + 1; }, blur: function(){}, setSelectionRange: function(){}};
-  /* 폰의 필터 접기 단추(이슈 #20619) — 서버 그림의 `aria-expanded` 를 o.fold 로 준다(단추 없는 화면은 o.fold 를 안 준다) */
-  var fold = o.fold === undefined ? null : {at: {'aria-expanded': o.fold},
+  /* 폰의 접히는 찾기 줄(이슈 #20645) — 서버 그림의 `data-wf-fold` 를 o.fold 로 준다(접지 않는 화면은 o.fold 를 안 준다) */
+  var fold = o.fold === undefined ? null : {at: {'data-wf-fold': o.fold},
     getAttribute: function(k){ return this.at[k]; }, setAttribute: function(k, v){ this.at[k] = v; }};
   W.fold = fold; W.inp = inp;
-  W.clickFold = function(){ var t = {closest: function(s){ return s === '[data-wf-find]' ? fold : null; }};
+  /* 칸 끝의 닫기 단추 누름 */
+  W.clickFold = function(){ var t = {closest: function(s){ return s === '[data-wf-fold] [data-wd-fclear],[data-wf-fclose]' ? t : null; }};
     doc.listeners.click({target: t, defaultPrevented: false, button: 0, preventDefault: function(){}}); };
   /* 나눔 단추 — 서버 그림처럼 `data-keepq` 를 단 링크(모듈이 q 를 고친다) */
   var segs = ['/issues', '/issues?view=made'].map(function(b){
@@ -96,6 +96,8 @@ function boot(o){
       getAttribute: function(k){ return Object.prototype.hasOwnProperty.call(at, k) ? at[k] : null; },
       setAttribute: function(k, v){ at[k] = v; }, removeAttribute: function(k){ delete at[k]; },
       fzero: fzero, guides: guides, guideA: guideA,
+      /* 「받는 중」 줄(이슈 #20685) — 스크립트가 맨 앞에 끼운 html */
+      busy: null, insertAdjacentHTML: function(w, h){ var me = this; this.busy = {html: h, remove: function(){ me.busy = null; }}; },
       /* 차례별 길잡이 「끝난 이슈까지 만든 순에서 보기 — n건」의 수 자리(서버가 센 글 data-mq)와 대기 「모두」 줄 */
       mn: {hidden: false, getAttribute: function(k){ return k === 'data-mq' ? q : null; }}, wmore: {hidden: false},
       querySelectorAll: function(s){ return s === '[data-key^="halt-"]' ? halts : s === 'details' ? []
@@ -107,6 +109,7 @@ function boot(o){
       querySelector: function(s){
         if (s === '[data-wd-fzero]') return this.fzero;
         if (s === '[data-wline]') return wl;
+        if (s === '[data-wf-busy]') return this.busy;
         if (s === '[data-mn]') return this.mn;
         if (s === '[data-guides]') return this.guides;
         if (s === '[data-same] [data-key]') return rows.filter(function(r){ return r.layer && r.layer.kind === 'same'; })[0] || null;
@@ -117,12 +120,13 @@ function boot(o){
   W.mkRoot = mkRoot;
   W.root = mkRoot(o.rootQ || '', o.rows || [], o.halts);
   W.guide = o.guide ? {getAttribute: function(){ return '/search?q=x'; }} : null;
-  var doc = {listeners: {},
+  var doc = {listeners: {}, body: {appendChild: function(){}}, dispatchEvent: function(){},
+    createElement: function(){ return {remove: function(){}, click: function(){ W.nav = this.href; }}; },      /* 링크를 지어 누른다(검색 창의 끝 줄) */
     /* 같은 종류의 듣개가 여럿이면 다 부른다(진짜 문서처럼) */
     addEventListener: function(t, f){ var p = this.listeners[t]; this.listeners[t] = p ? function(e){ p(e); f(e); } : f; },
     querySelector: function(s){
       if (s === '[data-wd-filter]') return inp;
-      if (s === '[data-wf-find]') return fold;
+      if (s === '[data-wd-fline][data-wf-fold]') return fold;
       if (s === '[data-pane=list],[data-pane=made]') return W.root;
       if (s === 'a[data-sw-q]') return W.guide;
       return null;
@@ -142,7 +146,11 @@ function boot(o){
       if (!o.filtered) return Promise.resolve();
       var n = ++rseq, q = inp.value.trim();
       return new Promise(function(res){
-        W.pending.push(function(){ if (n === rseq) W.root = W.mkRoot(q, o.filtered(q)); res(); });
+        W.pending.push(function(){
+          var node = n === rseq ? W.mkRoot(q, o.filtered(q)) : null;
+          if (node && win._wfindKeep(W.root, node)) W.root = node;      /* flow.js 와 같이 갈기 직전에 묻는다(이슈 #20685) */
+          res();
+        });
       });
     },
     _sw: {open: function(tab, opt){ W.sw = opt.q; }},
@@ -275,7 +283,8 @@ def test_typing_filters_the_rows_on_screen_at_once_before_any_fetch():
       w.type('대화'); r.word = snap();
       w.type('2'); r.num = snap();
       w.type('abc 무관'); r.words = snap();
-      w.type('없는말'); r.none = snap(); r.noneText = w.root.fzero.fzt.textContent;
+      w.type('없는말'); r.wait = snap();                          // 서버 답이 아직 — 「없다」고 하지 않는다(이슈 #20645)
+      w.root.setAttribute('data-q', '없는말'); w.type('없는말'); r.none = snap(); r.noneText = w.root.fzero.fzt.textContent;
       w.type(''); r.clear = snap();
       return r;
     """)
@@ -284,6 +293,8 @@ def test_typing_filters_the_rows_on_screen_at_once_before_any_fetch():
                            "nomatch": True, "gline": False, "out": "이슈 1건", "fetched": 0}
     assert got["num"]["hid"] == [True, False, False] and got["num"]["out"] == "이슈 2건"   # 번호 앞자리 2 → #2·#23
     assert got["words"]["hid"] == [True, True, False]
+    assert got["wait"]["hid"] == [True, True, True] and got["wait"]["out"] == "이슈 0건+"
+    assert got["wait"]["nomatch"] is True and got["wait"]["gline"] is False and got["wait"]["guide"] is False   # 통합 검색으로 가는 줄은 선다
     assert got["none"]["hid"] == [True, True, True] and got["none"]["nomatch"] is False
     assert got["none"]["gline"] is True and got["none"]["out"] == "이슈 0건"   # 0건 줄 단추가 「통합 검색에서 더 찾기」 일을 한다
     assert got["noneText"] == "「없는말」에 맞는 이슈가 없다"
@@ -340,7 +351,7 @@ def test_zero_tab_rows_with_visible_layer_rows_keep_the_count_but_not_the_zero_l
       w.type('머지');
       r.layer = {out: w.out.textContent, zero: w.root.fzero.hidden, other: other.hidden, guide: w.root.guideA.hidden};
       tab = row(1, true, '다른 제목');
-      w = boot({view: 'turn', rows: [tab]});
+      w = boot({view: 'turn', value: '머지', rootQ: '머지', rows: [tab]});
       w.type('머지');
       r.none = {out: w.out.textContent, zero: w.root.fzero.hidden};
       return r;
@@ -365,9 +376,9 @@ def test_same_number_row_stays_while_the_edited_text_still_matches_it():
       r.off = {same: same.hidden, sameLayer: same.layer.hidden, zero: w.root.fzero.hidden};
       return r;
     """)
-    assert got["prefix"] == {"out": "이슈 0건", "same": False, "sameLayer": False, "x": True}   # 탭 행 3 은 '1' 에 안 맞는다
+    assert got["prefix"] == {"out": "이슈 0건+", "same": False, "sameLayer": False, "x": True}   # 탭 행 3 은 '1' 에 안 맞는다
     assert got["word"] == {"same": False, "sameLayer": False}
-    assert got["off"] == {"same": True, "sameLayer": True, "zero": False}
+    assert got["off"] == {"same": True, "sameLayer": True, "zero": True}   # 서버 답이 오기 전이라 0건 줄은 아직이다(이슈 #20645)
 
 
 def test_reapply_after_a_swap_hides_layers_of_an_older_text_and_keeps_current_ones():
@@ -418,7 +429,7 @@ def test_local_filter_rewrites_the_one_guide_line_after_a_server_filtered_list()
               href: a.getAttribute('href'), nomatch: w.root.fzero.hidden};
     """)
     assert got == {"icon": "search", "text": "통합 검색에서 더 찾기 — 「없을법한낱말zz」", "q": "없을법한낱말zz",
-                   "href": "/search?q=%EC%97%86%EC%9D%84%EB%B2%95%ED%95%9C%EB%82%B1%EB%A7%90zz", "nomatch": False}
+                   "href": "/search?q=%EC%97%86%EC%9D%84%EB%B2%95%ED%95%9C%EB%82%B1%EB%A7%90zz", "nomatch": True}
 
 
 
@@ -463,12 +474,12 @@ def test_made_view_jump_form_is_not_fetched():
     assert got == {"url": None, "mv": 0, "enter": "/issues?view=made&q=%2312"}
 
 
-def test_turn_filter_on_screen_hides_the_stale_made_count_and_reveals_hidden_wait_rows():
+def test_turn_filter_on_screen_hides_the_stale_made_count_and_the_wait_more_line():
     """판단 7·41·40 — 화면 거르기는 「끝난 이슈까지 만든 순에서 보기」의 n 을 못 센다. 서버가 센 글(`data-mq`)과 지금 글이 다르면
-    수 자리를 숨기고(서버 맞춤이 채운다) 같으면 보인다. 대기 「모두」 줄 뒤에 숨은 행(`data-wover`)은 거를 때 맞는 것만 서고
-    「모두」 줄은 숨는다. 글을 지우면 숨은 행은 다시 숨고 줄이 돌아온다."""
+    수 자리를 숨기고(서버 맞춤이 채운다) 같으면 보인다. 거르는 동안 대기 「모두」 줄은 숨고 맞는 행만 선다. 글을 지우면 행과
+    줄이 다 돌아온다 — 20건 뒤 행도 접이 「n건 더」 안에 있을 뿐 행 자체는 숨지 않는다(이슈 #20681)."""
     got = _run(r"""
-      var rows = [row(1, true, '대화 가'), row(2, true, '대화 나', true), row(3, true, '머지', true)];
+      var rows = [row(1, true, '대화 가'), row(2, true, '대화 나'), row(3, true, '머지')];
       var w = boot({view: 'turn', rows: rows, rootQ: '대화'}), r = {};
       function snap(){ var R = w.root; return {hid: R.rows.map(function(x){ return x.hidden; }), mn: R.mn.hidden,
         wmore: R.wmore.hidden}; }
@@ -479,7 +490,7 @@ def test_turn_filter_on_screen_hides_the_stale_made_count_and_reveals_hidden_wai
     """)
     assert got["same"] == {"hid": [False, False, True], "mn": False, "wmore": True}
     assert got["other"] == {"hid": [True, False, True], "mn": True, "wmore": True}
-    assert got["clear"] == {"hid": [False, True, True], "mn": True, "wmore": False}
+    assert got["clear"] == {"hid": [False, False, False], "mn": True, "wmore": False}
 
 
 def test_count_uses_server_total_for_the_same_text_else_screen_count_plus():
@@ -760,6 +771,26 @@ def test_body_layer_rows_show_only_for_the_server_text_and_are_not_counted():
     assert got == {"out": "이슈 0건", "zero": True, "b": False, "changed": {"b": True, "lay": True}}
 
 
+def test_near_layer_total_is_added_to_the_count_only_for_the_server_text():
+    """제목 층(`data-xname`, 이슈 #20645)의 전체 수는 칸 안 수에 든다 — 만든 순은 표의 전체 수에 더한다. 글이 바뀌면 빠진다."""
+    got = _run(r"""
+      function near(w){
+        var qs = w.root.querySelector, sec = {hidden: false, getAttribute: function(k){ return k === 'data-xname' ? '25' : null; }};
+        w.root.querySelector = function(s){ return s === '[data-xname]' ? sec : qs.call(w.root, s); };
+        return sec;
+      }
+      var r = {};
+      ['turn', 'made'].forEach(function(v){
+        var w = boot({view: v, value: '필터', rootQ: '필터', rows: [row(1, true, '필터 칸')]});
+        if (v === 'made') w.root.at['data-wd-total'] = '3';
+        near(w); w.type('필터'); r[v] = w.out.textContent;
+        w.type('필터 칸'); r[v + '2'] = w.out.textContent;
+      });
+      return r;
+    """)
+    assert got == {"turn": "이슈 26건", "turn2": "이슈 1건", "made": "이슈 28건", "made2": "이슈 1건+"}
+
+
 def test_said_row_kept_for_the_server_text_and_filtered_by_its_line_while_typing():
     got = _run(r"""
       var s = row(1, true, '필터 칸', false, {'data-said': '폰에서 칩이 잘린다!'});
@@ -786,14 +817,27 @@ def test_enter_goes_to_a_talk_href_of_the_first_body_row():
     got = _run(r"""
       var b = row(7, true, '본문 이슈', false, {'link-href': '/issues/7/talk'});
       var lay = {hidden: false, kind: 'xbody', hasAttribute: function(k){ return k === 'data-xbody'; }};
-      b.layer = lay; b.closest = function(s){ return s === '[data-same],[data-xtab],[data-xbody]' ? lay : null; };
+      b.layer = lay; b.closest = function(s){ return s === '[data-same],[data-xtab],[data-xname],[data-xbody],[data-xpart]' ? lay : null; };
       b.querySelectorAll = function(){ return [{getAttribute: function(k){ return k === 'href' ? '/issues/7/talk' : null; },
-                                                closest: function(s){ return s === '[data-xbody]' ? lay : null; }}]; };
+                                                closest: function(s){ return s === '[data-xname],[data-xbody]' ? lay : null; }}]; };
       var w = boot({view: 'turn', value: '잘린다', rootQ: '잘린다', rows: [b]});
       w.type('잘린다'); w.enter();
       return {nav: w.nav, sw: w.sw};
     """)
     assert got == {"nav": "/issues/7/talk", "sw": None}
+
+
+def test_enter_skips_the_part_layer_and_opens_the_search_window():
+    """낱말 일부만 맞는 이슈는 추측이다 — Enter 가 그리로 뛰지 않고 전처럼 통합 검색 창을 연다(이슈 #20645 리뷰)."""
+    got = _run(r"""
+      var b = row(7, true, '일부 이슈', false, {'link-href': '/issues/7'});
+      var lay = {hidden: false, kind: 'xpart', hasAttribute: function(k){ return k === 'data-xpart'; }};
+      b.layer = lay; b.closest = function(s){ return s === '[data-same],[data-xtab],[data-xname],[data-xbody],[data-xpart]' || s === '[data-xpart]' ? lay : null; };
+      var w = boot({view: 'turn', value: '일부 낱말', rootQ: '일부 낱말', rows: [b]});
+      w.type('일부 낱말'); w.enter();
+      return {nav: w.nav, sw: w.sw};
+    """)
+    assert got == {"nav": None, "sw": "일부 낱말"}
 
 
 def test_enter_goes_to_a_talk_href_of_a_list_row_with_nav_main_and_not_without():
@@ -846,49 +890,177 @@ def test_chip_toggle_asks_once_with_the_text_and_goes_back_when_the_list_did_not
                    "seg": "/issues?q=%EA%B0%80", "busyAfter": None, "other": 1}
 
 
-# ── 폰의 필터 접기(이슈 #20619 §4) — 단추가 `aria-expanded` 를 바꾸고 CSS 가 칸을 감춘다 ─────────────
+# ── 폰의 필터 접기(이슈 #20619 §4 → #20645) — 찾기 줄의 `data-wf-fold` 를 바꾸고 CSS 가 줄을 감춘다 ─────────────
 
-def test_fold_button_opens_with_focus_and_closes_when_empty():
+def test_close_and_clear_fold_the_line_on_phone_only():
+    """지우기나 닫기 한 번에 줄까지 사라진다 — 폰만. 데스크톱은 칸이 늘 서 있어 커서도 그대로다."""
     got = _run(r"""
-      var w = boot({view: 'turn', fold: 'false'});
-      var seen = [];
-      w.clickFold(); seen.push([w.fold.at['aria-expanded'], w.focused || 0]);
-      w.clickFold(); seen.push([w.fold.at['aria-expanded'], w.focused || 0]);
-      return seen;
+      var out = [];
+      [true, false].forEach(function(phone){
+        var w = boot({view: 'turn', fold: 'open'});
+        w.win.matchMedia = function(){ return {matches: phone}; };
+        w.clickFold(); out.push(w.fold.at['data-wf-fold']);
+      });
+      return out;
     """)
-    assert got == [["true", 1], ["false", 1]]
+    assert got == ["closed", "open"]
 
 
 def test_fold_never_hides_a_filter_in_use():
     got = _run(r"""
-      var w = boot({view: 'turn', fold: 'false'});
-      w.type('ab'); var typed = w.fold.at['aria-expanded'];
-      w.clickFold(); var again = [w.fold.at['aria-expanded'], w.focused || 0];
-      var a = boot({view: 'turn', fold: 'false'});
+      var phone = function(w){ w.win.matchMedia = function(){ return {matches: true}; }; return w; };
+      var w = phone(boot({view: 'turn', fold: 'open'}));
+      w.type('ab'); w.clickFold(); var typed = w.fold.at['data-wf-fold'];
+      var a = phone(boot({view: 'turn', fold: 'closed'}));
       a.doc.listeners['wd:fmenu']({detail: {key: 'asked', on: true}});
-      var asked = a.fold.at['aria-expanded'];
-      a.clickFold(); var stays = a.fold.at['aria-expanded'];
-      var v = boot({view: 'turn', fold: 'false', value: '되살린 글'});
-      return {typed: typed, again: again, asked: asked, stays: stays, restored: v.fold.at['aria-expanded']};
+      var asked = a.fold.at['data-wf-fold'];
+      a.clickFold(); var stays = a.fold.at['data-wf-fold'];
+      var v = boot({view: 'turn', fold: 'closed', value: '되살린 글'});
+      return {typed: typed, asked: asked, stays: stays, restored: v.fold.at['data-wf-fold']};
     """)
-    assert got == {"typed": "true", "again": ["true", 1], "asked": "true", "stays": "true", "restored": "true"}
+    assert got == {"typed": "open", "asked": "open", "stays": "open", "restored": "open"}
 
 
 def test_key_layer_opens_the_fold():
     """`f`(web/keys.js `focusFind`)는 접힌 칸이 안 보이니 `window._wfUnfold` 로 먼저 편다."""
     got = _run(r"""
-      var w = boot({view: 'turn', fold: 'false'});
-      w.win._wfUnfold({}); var other = w.fold.at['aria-expanded'];
-      w.win._wfUnfold(w.inp); var mine = w.fold.at['aria-expanded'];
+      var w = boot({view: 'turn', fold: 'closed'});
+      w.win._wfUnfold({}); var other = w.fold.at['data-wf-fold'];
+      w.win._wfUnfold(w.inp); var mine = w.fold.at['data-wf-fold'];
       return {other: other, mine: mine};
     """)
-    assert got == {"other": "false", "mine": "true"}
+    assert got == {"other": "closed", "mine": "open"}
 
 
-def test_no_fold_button_leaves_the_field_alone():
+def test_no_fold_line_leaves_the_field_alone():
     got = _run(r"""
       var w = boot({view: 'turn'});
       w.type('ab'); w.win._wfUnfold(w.inp);
       return {value: w.inp.value};
     """)
     assert got == {"value": "ab"}
+
+
+def test_the_list_tells_the_search_window_what_it_is():
+    """검색 창의 「화면 안」 이 부르는 손잡이(이슈 #20646 3절) — 「내 요청」 칩과 잠시 보는 저장소는 주소대로, 번호만 친 글은 찾지 않는다
+    (바로 가기 몫 — 서버 `searchstream._here` 와 같은 갈래)."""
+    got = _run("""
+    var a = boot({view: 'turn'}).win._wfHere, b = boot({view: 'made', search: '?view=made&asked=1&repo=a%2Fb'}).win._wfHere;
+    return [a.name, a.asked(), a.repo(), b.asked(), b.repo(),
+            ['12', '#12', '1.2', '1 #2', '감사', '감사 12', '12a'].map(function(q){ return a.finds(q); })];""")
+    assert got == ["이슈 목록", False, "", True, "a/b", [False, False, False, False, True, True, True]]
+
+
+def test_last_line_lands_where_the_count_is_the_same():
+    """「이슈 목록에서 n건 보기」 의 n 은 만든 순 「전체」 의 수다. 거기가 아니면(차례별은 행을 세고, 상태·리포트·날짜 필터는 좁힌다) 그 필터 없는
+    만든 순으로 가고, 거기면 그 자리에서 칸에 넣는다. 보던 저장소와 「내 요청」 은 잇는다."""
+    got = _run("""
+    async function go(view, search, fold){
+      var W = boot({view: view, search: search, fold: fold}); W.win._wfHere.apply('감사 로그&');
+      var r = [W.nav, W.inp.value, W.fold && W.fold.at['data-wf-fold']]; W.tick(); await flush(); r.push(W.mvRefreshed || 0, W.url); return r;
+    }
+    return [await go('turn', '?t=mine&asked=1&repo=a%2Fb', 'closed'), await go('made', '?view=made&repo=edge', 'closed'),
+            await go('made', '?view=made&order=asc'), await go('made', '?view=made&state=open&report=1'), await go('made', '?view=made&from=2026-12-01'),
+            await go('made', '?view=made&archived=1&asked=1'), await go('made', '?view=made&order=done')];""")
+    q = "q=%EA%B0%90%EC%82%AC%20%EB%A1%9C%EA%B7%B8%26"
+    turn, plain, asc, state, day, arch, done = got
+    def query(u):
+        assert u.startswith("/issues?"), u
+        return sorted(u.split("?", 1)[1].replace("+", "%20").split("&"))
+    assert query(turn[0]) == sorted(["view=made", q, "asked=1", "repo=a%2Fb"]) and turn[1] == "" and turn[3] == 0, turn
+    assert plain[:4] == [None, "감사 로그&", "open", 1] and "repo=edge" in plain[4] and "q=" in plain[4], plain
+    assert asc[0] is None and asc[1] == "감사 로그&", asc
+    for x in (state, day, done):
+        assert query(x[0]) == sorted(["view=made", q]) and x[1] == "", x
+    assert query(arch[0]) == sorted(["view=made", q, "asked=1"]), arch
+
+
+_PLAIN = r"""
+  function all(){ return [row(1, true, '배포 순서'), row(2, true, '로그인'), row(3, true, '검색')]; }
+  function start(o){
+    var w = boot(Object.assign({view: 'turn', rows: all(), filtered: function(q){ return q ? [row(1, true, '배포 순서')] : all(); }}, o || {}));
+    w.first = w.root;
+    return w;
+  }
+  async function filter(w, q){ w.type(q); w.tick(); await flush(); w.respond(); await flush(); }
+  function now(w){ return {first: w.root === w.first, q: w.root.at['data-q'] || '', busy: !!w.root.busy,
+    shown: w.root.rows.filter(function(x){ return !x.hidden; }).map(function(x){ return x.key; })}; }
+"""
+_ALL = ["issue-1", "issue-2", "issue-3"]
+
+
+def test_clearing_puts_the_unfiltered_list_back_before_the_server_answers():
+    """서버가 거른 목록으로 갈린 뒤 글을 지우면 거르기 전 목록이 곧바로 선다(이슈 #20685). 거르지 않은 새 목록은 평소처럼 받는다."""
+    got = _run(_PLAIN + r"""
+      var w = start(), r = {};
+      await filter(w, '배포'); r.filtered = now(w);
+      w.type(''); r.cleared = now(w); r.asked = w.refreshed;
+      w.tick(); await flush(); r.asked2 = w.refreshed;
+      w.respond(); await flush(); r.fresh = now(w);
+      await filter(w, '배포'); w.type(''); r.again = now(w).shown;      /* 새 목록으로 다시 든다 */
+      return r;
+    """)
+    assert got["filtered"] == {"first": False, "q": "배포", "busy": False, "shown": ["issue-1"]}
+    assert got["cleared"] == {"first": True, "q": "", "busy": False, "shown": _ALL}
+    assert (got["asked"], got["asked2"]) == (1, 2)
+    assert got["fresh"] == {"first": False, "q": "", "busy": False, "shown": _ALL}
+    assert got["again"] == _ALL
+
+
+def test_a_late_filtered_list_does_not_replace_the_list_after_clearing():
+    """글을 지운 뒤에 닿은 앞 글의 목록은 끼우지 않는다 — 끼우면 되돌린 목록이 다시 빈다."""
+    got = _run(_PLAIN + r"""
+      var w = start();
+      w.type('배포'); w.tick(); await flush();
+      w.type(''); w.respond(); await flush();
+      return now(w);
+    """)
+    assert got == {"first": True, "q": "", "busy": False, "shown": _ALL}
+
+
+def test_without_a_kept_list_clearing_says_it_is_loading_until_the_answer_or_failure():
+    """주소 `q` 로 연 쪽은 든 목록이 없다 — 「받는 중」 줄이 서고, 글을 다시 치면 걷힌다. 못 받고 끝나면 줄을 다시 세우지 않는다."""
+    got = _run(_PLAIN + r"""
+      var o = {value: '배포', rootQ: '배포', rows: [row(1, true, '배포 순서')]}, w = start(o), r = {};
+      r.open = now(w).busy;
+      w.type(''); r.cleared = now(w).busy; r.text = w.root.busy.html;
+      w.type('배'); r.typed = now(w).busy;
+      w.type(''); w.tick(); await flush(); w.respond(); await flush(); r.fresh = now(w);
+      delete o.filtered; w = boot({view: 'turn', value: '배포', rootQ: '배포', rows: [row(1, true, '배포 순서')]});   /* 받기가 목록을 못 간다 */
+      w.type(''); r.wait = !!w.root.busy; w.root.busy.remove();      /* flow.js `setStale` 이 걷는다 */
+      w.tick(); await flush(); r.lost = !!w.root.busy;
+      return r;
+    """)
+    assert (got["open"], got["cleared"], got["typed"]) == (False, True, False)
+    assert 'role="status"' in got["text"] and "받는 중" in got["text"]
+    assert got["fresh"]["busy"] is False and got["fresh"]["shown"] == _ALL
+    assert (got["wait"], got["lost"]) == (True, False)
+
+
+def test_a_kept_list_of_another_scope_or_layout_is_not_used():
+    """보는 저장소나 짜임이 바뀌었으면 든 목록은 딴 목록이다 — 되돌리지 않고 「받는 중」 줄을 세운다."""
+    got = _run(_PLAIN + r"""
+      var r = {}, w = start();
+      await filter(w, '배포'); w.win._wfindDrop(); w.type(''); r.scope = now(w);
+      w = start(); await filter(w, '배포'); w.root.setAttribute('data-layout', 'pins'); w.type(''); r.layout = now(w);
+      return r;
+    """)
+    for k in ("scope", "layout"):
+        assert (got[k]["first"], got[k]["busy"], got[k]["q"]) == (False, True, "배포"), k
+
+
+def test_a_row_finished_while_filtered_does_not_come_back_on_clearing():
+    """거른 채 완료해 목록에서 빠진 행은 되돌린 목록에도 없다 — 누르는 순간 화면이 그 행을 먼저 떼어도(flow.js) 그렇다. 거르기에 안 맞던
+    행과 다른 글로 거르며 빠진 행은 그대로 남는다."""
+    got = _run(_PLAIN + r"""
+      var w = start(), two = [row(1, true, '배포 순서'), row(3, true, '배포 검색')], out = [];
+      w.first.rows.forEach(function(x){ x.nextElementSibling = null; x.remove = function(){ out.push(x.key); }; });
+      w.type('배포');
+      w.win._wfindKeep(w.root, w.root = w.mkRoot('배포', two));
+      w.root = w.mkRoot('배포', [two[1]]);                           /* 완료를 눌러 화면이 떼어 낸 뒤 */
+      w.win._wfindKeep(w.root, w.mkRoot('배포', [two[1]]));
+      var r = {done: out.slice()};
+      w.win._wfindKeep(w.root, w.mkRoot('로그인', [row(2, true, '로그인')])); r.other = out.length;
+      return r;
+    """)
+    assert got == {"done": ["issue-1"], "other": 1}

@@ -277,8 +277,8 @@ def test_issue_list_views_get_view_cells_and_more(monkeypatch):
     lit = {"turn": ["turn"], "made": ["made"]}
     for view, html in _issue_pages(monkeypatch).items():
         here = _sec(_fab(html), "fabhere")
-        # 「보는 저장소」 칸(이슈 #20179 판 4 판단 58)은 「어디서나」 맨 앞 칸으로 옮겼다(이슈 #20420 ①) — 「이 화면」은 셋과 더 보기 넷 한 줄이다
-        assert here and _names(here[2]) == ["작업", "만든 순", "맡길 거리", "더 보기"], view
+        # 「보는 저장소」 칸(이슈 #20179 판 4 판단 58)은 「어디서나」 맨 앞 칸으로 옮겼다(이슈 #20420 ①) — 「이 화면」은 셋과 필터 칸·더 보기, 작업 탭은 목록 짜임(이슈 #20645)과 모두 펼치기(이슈 #20681)까지다. 넷이 넘으면 `ui.seat` 대로 첫 칸이 아랫줄 오른쪽 끝(엄지 자리)이다
+        assert here and _names(here[2]) == ["더 보기"] + ["모두 펼치기", "목록 짜임"] * (view == "turn") + ["필터 칸", "맡길 거리", "만든 순", "작업"], view
         assert 'data-fk="scope"' not in here[2]
         assert html.count('data-pact="scope"') == 1                      # 폰 머리 이름표 하나를 대신 누른다
         cells = re.findall(r'<(a|button) (?:type="button" )?class="fabact"([^>]*)>', here[2])
@@ -304,12 +304,14 @@ def test_mine_tab_acts_lead_with_oneline():
     import icon_scan
     acts = fv.view_acts("turn", "", tab="mine")
     assert acts[0] == fv.ONELINE_ACT == ("oneline", "할 일 담기", "add", "oneline")
-    assert fv.view_acts("turn", "") == acts[1:] == fv.view_acts("turn", "", tab="work")
-    assert len(ui._check_acts(acts)) == 6
+    work = fv.view_acts("turn", "", tab="work")
+    assert fv.view_acts("turn", "") == work and tuple(a for a in work if a not in (fv.LAYOUT_ACT, fv.FOLDALL_ACT)) == acts[1:]
+    assert fv.FOLDALL_ACT in fv.view_acts("turn", "", tab="done")          # 「내가 할 일」 보드에는 펼칠 행이 없다
+    assert len(ui._check_acts(acts)) == 7
     rows = ui.seat(acts)
     assert rows[-1][-1] == fv.ONELINE_ACT
     assert [a[1] for a in rows[-1]] == ["맡길 거리", "만든 순", "작업", "할 일 담기"]
-    assert [a[1] if a else None for a in rows[0]] == [None, None, "보는 저장소", "더 보기"]
+    assert [a[1] if a else None for a in rows[0]] == [None, "보는 저장소", "더 보기", "필터 칸"]
     assert fv.ONELINE_ACT[2] in icon_scan._constant_icons()
 
 

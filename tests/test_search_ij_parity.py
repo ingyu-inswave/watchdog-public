@@ -21,16 +21,17 @@ _REAL = searchstream.CONTRIBUTORS
 @pytest.fixture(autouse=True)
 def _roomy(monkeypatch):
     monkeypatch.setattr(searchstream, "CONTRIBUTORS",
-                        tuple(c._replace(deadline_ms=max(c.deadline_ms, 5000)) for c in _REAL))
+                        tuple(c._replace(soft_ms=max(c.soft_ms, 5000)) for c in _REAL))
 
 
 def _only(monkeypatch, *names):
     monkeypatch.setattr(searchstream, "CONTRIBUTORS",
-                        tuple(c._replace(deadline_ms=5000) for c in _REAL if c.name in names))
+                        tuple(c._replace(soft_ms=5000) for c in _REAL if c.name in names))
 
 
 def _chunks(q, tab="all", **kw):
-    return [json.loads(b) for b in searchstream.response(q, tab, **kw)]
+    got = [json.loads(b) for b in searchstream.response(q, tab, **kw) if b.strip()]
+    return [c for c in got if c["contrib"] != searchstream.END_CONTRIB]
 
 
 def _methods_and_types():
@@ -125,15 +126,17 @@ def test_parse_drop_reads_only_that_tabs_keys():
     ("", {"jump", "name", "list", "text", "doc", "code", "talk", "session", "branch"}),
     # 기록이 남아 본문 색인은 돈다 — 코드 rg 만 빠진다. 브랜치는 파일 칸이 남아 안 본 곳(`note`)만 낸다(이슈 #1722 D10)
     ("body", {"jump", "name", "list", "text", "doc", "talk", "session", "branch"}),
-    ("body,rec", {"jump", "name", "list", "doc", "talk", "session", "branch"}),
+    ("body,rec", {"jump", "name", "list", "text", "doc", "talk", "session", "branch"}),     # 이슈 제목이 남는다(이슈 #20646)
+    ("body,rec,issue", {"jump", "name", "list", "doc", "talk", "session", "branch"}),
+    ("rec,issue", {"jump", "name", "list", "text", "doc", "code", "talk", "session", "branch"}),   # 본문만 남아도 기록 본문을 찾는다
     ("talk", {"jump", "name", "list", "text", "doc", "code", "branch"}),
     ("file,name,act", {"jump", "name", "text", "doc", "code", "talk", "session", "branch"}),   # 이름 색인이 기록(이슈 제목)도 맡는다
     # 「문서」 칸이 켜져 있으면 이름 기여자가 돈다 — 문서 제목을 이름 색인이 낸다(이슈 #2203)
     ("file,name,act,rec", {"jump", "name", "text", "doc", "code", "talk", "session", "branch"}),
     ("branch", {"jump", "name", "list", "text", "doc", "code", "talk", "session"}),
-    ("file,name,body,rec,talk,act", {"jump", "name", "doc"}),
+    ("issue,file,name,body,rec,talk,act", {"jump", "name", "doc"}),
     ("doc", {"jump", "name", "list", "text", "code", "talk", "session", "branch"}),
-    ("file,name,body,rec,doc,talk,act", {"jump"}),                 # 번호 바로 가기는 늘 남는다
+    ("issue,file,name,body,rec,doc,talk,act", {"jump"}),                 # 번호 바로 가기는 늘 남는다
 ])
 def test_all_tab_kind_filter_selects_contributors(drop, want):
     """전체 탭 깔때기(IntelliJ 의 기여자 거르기) — 끈 종류의 기여자는 아예 안 띄운다."""
@@ -163,7 +166,7 @@ def test_rec_filter_asks_the_index_only_for_kept_kinds(monkeypatch):
     """기록 탭 거르기 — 본문 색인에 물을 종류에서 뺀다(상위 50 뒤 숨기기가 아니다). 플러그인 갈래는 한 칸이다."""
     asked = []
 
-    def fake_rows(ctx, kinds, grades=None):
+    def fake_rows(ctx, kinds, grades=None, on_hits=None):
         asked.append(tuple(kinds))
         return _Res(), [], None
 
@@ -172,11 +175,11 @@ def test_rec_filter_asks_the_index_only_for_kept_kinds(monkeypatch):
                                                              "plugin:memos"))
     ctx = searchstream._Ctx(searchq.parse("Foo"), "rec", False, None, 0, drop=frozenset({"report", "plugin"}))
     searchstream._text(ctx)
-    assert asked == [("issue", "log", "project")]
+    assert asked == [("project",)]                                   # 이슈·이슈 기록은 이슈 탭 몫이다(이슈 #20646)
     asked.clear()
     ctx = searchstream._Ctx(searchq.parse("Foo"), "rec", False, None, 0)
     searchstream._text(ctx)
-    assert asked == [("issue", "log", "project", "report", "plugin:meetings", "plugin:memos")]
+    assert asked == [("project", "report", "plugin:meetings", "plugin:memos")]
 
 
 def _hit(grade):
@@ -184,10 +187,15 @@ def _hit(grade):
                          rank=0.0, copies=1, meta={})
 
 
-def test_body_options_drop_console_body_rows_but_not_titles(monkeypatch):
-    """본문 손잡이를 켜면 본문 색인(대소문자·정규식을 못 받는다)의 본문 맞음은 빠지고 코드 본문만 찾는다. 전체 탭의
-    제목 맞음(기록)은 남는다. 반대 상태: 손잡이 「무시」 만이면(끈 상태) 본문 맞음이 그대로다."""
-    monkeypatch.setattr(searchstream, "_index_rows", lambda ctx, kinds, grades=None: (_Res(), [_hit(0), _hit(3)], None))
+def test_body_options_keep_console_body_rows(monkeypatch):
+    """단추를 켜도 본문 색인 종류의 본문 맞음은 남는다 — 색인 대신 원문을 훑는다(이슈 #20646). 등급 범위도 그대로다."""
+    asked = []
+
+    def rows(ctx, kinds, grades=None, on_hits=None):
+        asked.append(grades)
+        return _Res(), [_hit(g) for g in (0, 3) if grades is None or grades[0] <= g <= grades[1]], None
+
+    monkeypatch.setattr(searchstream, "_index_rows", rows)
     monkeypatch.setattr(search, "_existing_reports", lambda pairs: set())
 
     def grades(tab, opts):
@@ -195,11 +203,9 @@ def test_body_options_drop_console_body_rows_but_not_titles(monkeypatch):
         return [r["grade"] for r in searchstream._text(ctx)[0]]
 
     on = searchstream.parse_opts({"c": ["s"]})
-    off = searchstream.parse_opts({"c": ["i"]})
-    assert grades("body", off) == [3] and grades("body", None) == [3]
-    assert grades("body", on) == []
-    assert grades("all", on) == [0]
-    assert grades("all", off) == [0, 3]
+    assert grades("rec", None) == [0, 3] and grades("rec", on) == [0, 3]
+    assert grades("all", on) == [0, 3]
+    assert asked == [None] * 3
 
 
 def test_parse_opts_and_opts_on():
@@ -208,7 +214,7 @@ def test_parse_opts_and_opts_on():
     assert o == {"case": "s", "word": True, "regex": True, "globs": ["*.java", "!docs/**"]}
     assert searchstream.opts_on(o)
     assert not searchstream.opts_on(searchstream.parse_opts({"c": ["i"]}))
-    assert searchstream.opts_on(searchstream.parse_opts({"g": ["*.py"]}))
+    assert not searchstream.opts_on(searchstream.parse_opts({"g": ["*.py"]}))   # 경로 칸은 단추가 아니다
 
 
 class _Src:

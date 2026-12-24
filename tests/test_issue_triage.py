@@ -11,13 +11,17 @@
 import json
 import os
 import shlex
+import sqlite3
 import sys
 
 import pytest
 
+import claude_run
+import defaults
 import issue_summary
 import issue_triage
 import tracker
+from config import CLAUDE_BIN
 from helpers import _REAL_ISSUE_TRIAGE_SPAWN
 
 
@@ -335,6 +339,45 @@ def test_build_argv_rejects_unknown_model():
         issue_triage.build_argv("gpt")
 
 
+def test_build_argv_factory_is_unchanged():
+    """새 칸을 안 건드린 관제소의 argv — 글자까지 고정한다."""
+    argv = issue_triage.build_argv("sonnet", "-")
+    assert argv[:-1] == claude_run.SSH and argv == issue_triage.build_argv("sonnet")
+    assert shlex.split(argv[-1]) == [CLAUDE_BIN, "-p", "--model", "sonnet", "--output-format", "json",
+                                     "--no-session-persistence", "--setting-sources", "", "--tools", "",
+                                     "--max-budget-usd", "0.50", "--system-prompt", issue_triage.SYSTEM_PROMPT]
+
+
+def test_build_argv_carries_chosen_model_and_effort():
+    for model, usd in (("haiku", "0.50"), ("opus", "1"), ("fable", "2")):
+        w = shlex.split(issue_triage.build_argv(model, "max")[-1])
+        assert (w[w.index("--model") + 1], w[w.index("--effort") + 1], w[w.index("--max-budget-usd") + 1]) == (model, "max", usd)
+    with pytest.raises(ValueError):
+        issue_triage.build_argv("sonnet", "extreme")
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_run_job_reads_settings_at_call(conn, monkeypatch, unreadable):
+    defaults.put(conn, "triage.model", "fable")
+    defaults.put(conn, "triage.effort", "high")
+    if unreadable:
+        real = defaults.get
+
+        def get(c, key, user=None):
+            if key.startswith("triage."):
+                raise sqlite3.OperationalError("database is locked")
+            return real(c, key, user)
+        monkeypatch.setattr(defaults, "get", get)
+    iid = tracker.create(conn, "분류 모델", size="M")
+    seen = {}
+
+    def fake(argv, stdin_text):
+        seen["argv"] = argv
+        return 0, _OK, ""
+    issue_triage.run_job(iid, run=fake)
+    assert seen["argv"] == issue_triage.build_argv(*(("sonnet",) if unreadable else ("fable", "high")))
+
+
 # ── 실행 층 — run_job(단일 이슈: 스냅샷 → 호출 → 적용) ────────────────────
 
 _OK = json.dumps({"type": "result", "subtype": "success", "is_error": False,
@@ -360,7 +403,7 @@ def test_run_job_success_applies_suggestion_end_to_end(conn):
         seen["argv"], seen["stdin"] = argv, stdin_text
         return 0, _OK, ""
     issue_triage.run_job(iid, run=fake)
-    assert seen["argv"] == issue_triage.build_argv(issue_summary.DEFAULT_MODEL)
+    assert seen["argv"] == issue_triage.build_argv("sonnet")
     assert "본문표식QX7" in seen["stdin"]           # 입력은 stdin(issue_summary 그대로)
     row = tracker.get(conn, iid)
     assert row["size"] == "M" and row["owner_hint"] == "claude"
@@ -634,3 +677,51 @@ def test_main_exits_when_another_child_holds_lock(monkeypatch, tmp_path):
     finally:
         held.close()
     assert seen == []
+
+
+@pytest.mark.parametrize("effort,limit", [("-", 180), ("max", 360)])
+def test_time_limit_follows_the_effort(conn, monkeypatch, effort, limit):
+    iid = tracker.create(conn, "시한", size="M")
+    defaults.put(conn, "triage.effort", effort)
+    seen = []
+    monkeypatch.setattr(issue_triage, "_run", lambda a, s, limit=None: seen.append(limit) or (1, "", "x"))
+    issue_triage.run_job(iid)
+    assert seen == [limit]
+
+
+# ── 이 관제소의 사정으로 진 호출은 첫 건에서 멈춘다(이슈 #20690) ──
+_REVOKED = json.dumps({"is_error": True, "result": "Failed to authenticate: OAuth token revoked. Please log in again or "
+                       "contact your administrator."})
+_WEEKLY = json.dumps({"is_error": True, "result": "You've hit your weekly limit · resets Dec 14, 2pm (Asia/Seoul)"})
+
+
+@pytest.mark.parametrize("rc, out, word", [(1, _REVOKED, "OAuth token revoked"), (1, _WEEKLY, "weekly limit"),
+                                           (255, "", "종료코드 255"), (127, "", "종료코드 127")],
+                         ids=["login", "limit", "ssh", "no-claude"])
+def test_run_all_stops_at_first_console_failure(conn, monkeypatch, rc, out, word):
+    """이슈에는 한 줄도 안 남기고, 배치 이력에 실패 한 줄이 선다. 후보는 그대로 남아 다음 회차가 다시 고른다."""
+    import batch
+    batch.ensure_catalog_seed(conn, "2026-12-24T08:10:00")
+    ids = [tracker.create(conn, f"이슈 {n}", size="M") for n in range(3)]
+    before = conn.execute("SELECT COUNT(*) FROM issue_log").fetchone()[0]
+    calls = []
+    monkeypatch.setattr(issue_triage, "_run", lambda a, s, limit=None: calls.append(1) or (rc, out, ""))
+    issue_triage._run_all(ids)
+    assert len(calls) == 1
+    assert conn.execute("SELECT COUNT(*) FROM issue_log").fetchone()[0] == before
+    job = tracker.batch_job_by_key(conn, "issue-triage")
+    (run,) = tracker.batch_runs(conn, job_id=job["id"])
+    assert not run["ok"] and word in run["detail"] and "0건 하고 3건 남김" in run["detail"]
+    assert set(ids) <= {r["id"] for r in issue_triage.candidates(conn)}
+
+
+def test_run_all_goes_on_after_a_failure_of_one_issue(conn, monkeypatch):
+    """못 읽은 출력이나 예산 초과는 그 이슈의 일이다 — 종전대로 그 이슈에 남기고 다음 이슈로 간다."""
+    ids = [tracker.create(conn, f"이슈 {n}", size="M") for n in range(3)]
+    outs = [(1, json.dumps({"is_error": True, "result": "", "subtype": "error_max_budget_usd"}), ""),
+            (0, json.dumps({"result": "JSON 아님"}), ""), (0, _OK, "")]
+    monkeypatch.setattr(issue_triage, "_run", lambda a, s, limit=None: outs.pop(0))
+    issue_triage._run_all(ids)
+    assert outs == []
+    heads = [[r["text"][:7] for r in tracker.logs(conn, i) if r["text"].startswith("[분류")] for i in ids]
+    assert heads == [["[분류 실패]"[:7]], ["[분류 실패]"[:7]], ["[분류 제안]"[:7]]]

@@ -66,9 +66,11 @@ def test_rail_view_row_shows_the_bound_value(monkeypatch):
 
 
 def test_menu_sheet_row_above_scope():
-    """폰 메뉴 시트 — 보는 저장소 줄이 서는 네 자리 모두 그 바로 앞에 보기 설정 줄이 선다(`footRows`)."""
+    """폰 메뉴 시트 — 보는 저장소 줄이 서는 자리마다 그 바로 앞에 보기 설정 줄이 선다. 세 시트는 바닥 두 줄(`footRows`), 내 메뉴 시트는
+    「보기·고치기」 탭(`stageHtml`, 이슈 #20677)이다."""
     js = ui.SHEET_JS
-    assert js.count("footRows()") == 5 and js.count("scopeHtml()") == 2          # 정의 둘 + 부르는 곳 넷(footRows 안 하나)
+    assert js.count("footRows()") == 4 and js.count("scopeHtml()") == 3          # footRows: 정의 하나 + 부르는 곳 셋 · scopeHtml: 정의 하나 + footRows 안 + 내 메뉴 탭
+    assert "if (smTab === 'fn') return viewHtml() + scopeHtml() + renHtml(" in js
     assert "function footRows(){ return viewHtml() + scopeHtml(); }" in js
     body = js[js.index("function viewHtml(){"):js.index("function footRows")]
     for s in ('class="sscope sview', "data-view-open", 'aria-haspopup="dialog"', "ic('tune')", "보기 설정", "data-view-sum",
@@ -140,7 +142,7 @@ const still = (page) => page.waitForFunction(() => !document.querySelector('asid
 const sum = (page) => page.$$eval('[data-view-sum]', (els) => els.map((e) => e.textContent));
 const geo = (page) => page.evaluate(() => { const p = document.querySelector('.vpop'), r = document.querySelector('.drview');
   if (!p) return null; const a = p.getBoundingClientRect(), o = r.getBoundingClientRect(), d = document.querySelector('aside.drawer');
-  return { left: Math.round(a.left), bottom: Math.round(a.bottom), rowBottom: Math.round(o.bottom), side: d.offsetLeft + d.offsetWidth, rowW: Math.round(o.width),
+  return { left: Math.round(a.left), top: Math.round(a.top), bottom: Math.round(a.bottom), rowBottom: Math.round(o.bottom), side: d.offsetLeft + d.offsetWidth, rowW: Math.round(o.width),
            role: p.getAttribute('role'), name: p.getAttribute('aria-label') }; });
 try {
   { const { ctx, page } = await open('desk', { viewport: { width: 1280, height: 800 } });
@@ -150,12 +152,12 @@ try {
     d.geo = await geo(page);
     d.expanded = await page.getAttribute('.drview', 'aria-expanded');
     d.walk = [await focused(page)];
-    for (const k of ['Tab', 'Tab', 'Tab', 'ArrowDown']) { await page.keyboard.press(k); d.walk.push(await focused(page)); }
+    for (const k of ['Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'ArrowDown']) { await page.keyboard.press(k); d.walk.push(await focused(page)); }
     d.themeAfterDown = await page.getAttribute('html', 'data-theme');
     d.sumAfterDown = await sum(page);
     await page.keyboard.press('End'); d.walk.push(await focused(page));
     await page.keyboard.press('Home'); d.walk.push(await focused(page));
-    d.radios = await page.$$eval('.vpop [role=radio]', (els) => els.map((e) => [e.getAttribute('aria-label'), e.getAttribute('aria-checked'), e.tabIndex]));
+    d.radios = await page.$$eval('.vpop [data-vtheme]', (els) => els.map((e) => [e.getAttribute('aria-label'), e.getAttribute('aria-checked'), e.tabIndex]));
     d.buttons = await page.$$eval('.vpop [data-vstep]', (els) => els.map((e) => e.getAttribute('aria-label')));
     d.dev = await page.textContent('.vpop [data-vdev]');
     d.link = await page.getAttribute('.vpop a.vgo', 'href');
@@ -206,19 +208,21 @@ try {
     const ph = out.phone = {};
     const settled = () => page.waitForFunction(() => document.querySelector('.sheet.on') && !document.querySelector('.sheet').getAnimations().length);
     await page.tap('body > nav .nmenu'); await settled();
+    ph.shut = await page.$('.sheet .sview') !== null;                     // 「보기·고치기」 탭을 눌러야 줄이 선다(이슈 #20677)
+    await page.tap('.sheet [data-smtab="fn"]');
     ph.next = await page.$eval('.sheet .sview', (e) => [e.textContent, e.nextElementSibling && e.nextElementSibling.matches('.sscope[data-scope-open]')]);
     await page.tap('.sheet .sview');
     await page.waitForSelector('.sheet [data-vpanel]');
     ph.label = await page.getAttribute('.sheet', 'aria-label');
     ph.dev = await page.textContent('.sheet [data-vdev]');
-    ph.cols = await page.$eval('.sheet .vthl', (e) => getComputedStyle(e).gridTemplateColumns.split(' ').length);
-    ph.radios = await page.$$eval('.sheet [role=radio]', (els) => els.length);
+    ph.cols = await page.$eval('.sheet .vthl:not(.vfnl)', (e) => getComputedStyle(e).gridTemplateColumns.split(' ').length);
+    ph.radios = await page.$$eval('.sheet [data-vtheme]', (els) => els.length);
     await page.tap('.sheet [data-vtheme="term-dark"]');
     ph.theme = await page.getAttribute('html', 'data-theme');
     ph.sum = await page.textContent('.sheet [data-vdev]');
     await page.goBack(); await page.waitForSelector('.sheet .sview');
     ph.back = { on: await page.$eval('.sheet', (e) => e.classList.contains('on')), panel: await page.$('.sheet [data-vpanel]') !== null,
-                sum: await page.textContent('.sheet .sview [data-view-sum]') };
+                sum: await page.textContent('.sheet .sview [data-view-sum]'), tab: await page.getAttribute('.sheet [data-smtab="fn"]', 'aria-selected') };
     await page.tap('.sheet .sview'); await page.waitForSelector('.sheet [data-vpanel]');
     await page.tap('.sheet [data-vback]'); await page.waitForSelector('.sheet .sview');
     ph.backBtn = await page.$('.sheet [data-vpanel]') !== null;
@@ -282,15 +286,17 @@ def test_panel_render(live):
     assert d["link"] == "/settings#sec-g-view" and d["vstatHidden"] is True
     # 레일 오른쪽 8px(1280 레일 240px), 연 줄과 바닥을 맞춘다(판단 10)
     assert d["geo"]["left"] == d["geo"]["side"] + 8 == 248
-    assert abs(d["geo"]["bottom"] - d["geo"]["rowBottom"]) <= 1
+    # — 판이 그 자리보다 길면 창 위 8px 에서 시작한다(이슈 #20662 로 줄 간격과 글꼴 칸이 늘었다)
+    assert abs(d["geo"]["bottom"] - d["geo"]["rowBottom"]) <= 1 or d["geo"]["top"] == 8
 
 
 @needs_browser
 def test_panel_keyboard(live):
-    """15절 걷기 — Enter → 작게 → 백분율 → 크게 → 고른 라디오 → ↓ 다음 테마를 건다 → End → Home → Esc 닫고 연 줄로."""
+    """15절 걷기 — Enter → 작게 → 백분율 → 크게 → 줄 간격 셋 → 고른 글꼴 → 고른 테마 → ↓ 다음 테마를 건다 → End → Home → Esc 닫고 연 줄로."""
     d = live["desk"]
     assert [(w["label"], w["checked"]) for w in d["walk"]] == [
         ("글자 작게", None), ("글자 크기 100%, 누르면 기본 크기로", None), ("글자 크게", None),
+        ("줄 간격 좁게", None), ("줄 간격 넓게 3/5, 누르면 기본 간격으로", None), ("줄 간격 넓게", None), ("프리텐다드check", "true"),
         ("기본 — 기기 밝기 따름", "true"), ("터미널 어두움", "true"), ("차가운 회청", "true"), ("기본 — 기기 밝기 따름", "true")]
     assert d["themeAfterDown"] == "term-dark"
     assert d["afterEsc"]["pop"] is False and d["afterEsc"]["expanded"] == "false"
@@ -343,10 +349,11 @@ def test_drawer_rows_below_1180(live):
 
 @needs_browser
 def test_phone_sheet(live):
-    """폰(판단 12) — 메뉴 시트 「보는 저장소」 바로 위 줄, 누르면 같은 시트 자리에 판, 뒤로 가기·「‹」가 메뉴로 돌아온다. 테마는 두 줄 격자."""
+    """폰(판단 12, 자리는 이슈 #20677) — 메뉴 시트 「보기·고치기」 탭의 「보는 저장소」 바로 위 줄, 누르면 같은 시트 자리에 판, 뒤로 가기·「‹」가 메뉴로 돌아온다. 테마는 두 줄 격자."""
     ph = live["phone"]
+    assert ph["shut"] is False
     assert ph["next"][1] is True and "보기 설정" in ph["next"][0] and "100% · 기본" in ph["next"][0]
     assert ph["label"] == "보기 설정" and ph["dev"] == "글자 크기 — 폰 · 모든 화면"
     assert ph["cols"] == 2 and ph["radios"] == 10 and ph["theme"] == "term-dark"
-    assert ph["back"] == {"on": True, "panel": False, "sum": "100% · 터미널 어두움"}
+    assert ph["back"] == {"on": True, "panel": False, "sum": "100% · 터미널 어두움", "tab": "true"}      # 돌아오면 같은 탭이다
     assert ph["backBtn"] is False

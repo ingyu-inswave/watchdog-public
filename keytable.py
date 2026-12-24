@@ -58,6 +58,7 @@ _TALK_DOC = "html.iw-doc .sc.talk[data-place]"
 _TALK = "#pc, " + _TALK_DOC
 _TALK_PIN = "#sessionchat .tk-menu :is([data-pc-op=pin],[data-pc-op=unpin])"
 _IW_DOC = "html.iw-doc:not(:has(.sc.talk[data-place]))"
+_GAP_DOC = "#sessionchat.talk, #pc .pc-row, html.iw-open"      # 대화 줄 간격 키(이슈 #20662)가 듣는 문서 — `web/keys.js` `gapKey` 와 같은 셋: 대화 면, 대화 목록, 이슈 창이 열린 목록
 _DEC_CARD = "#sessionchat section.dc:not([hidden])"     # 대화 면의 펴진 결정 카드(web/deccard.js)
 
 
@@ -126,6 +127,11 @@ ROWS = (
        "잠깐 뜬다. 글 칸 안에서는 글자다. 단축키를 켰을 때만", new="2026-12-12"),
     _r("어디서나", ("=",), "글자 크게 — 관제소 모든 화면",
        "보기 설정의 글자 크기를 한 단계 키운다(171% 까지). = 와 + 가 같다. 단축키를 켰을 때만", alt=("+",), new="2026-12-12"),
+    _r("어디서나", ("Alt", "-"), "대화 줄 간격 좁게",
+       "보기 설정의 줄 간격을 한 단계 줄인다. 문단과 목록 사이도 함께 바뀌고 대화 화면에만 걸린다. 데스크톱과 폰이 같은 값을 쓴다. 글 칸 안에서도 "
+       "된다(맥은 글 칸 밖에서만). 단축키를 켰을 때만", when=_GAP_DOC, new="2026-12-23"),
+    _r("어디서나", ("Alt", "="), "대화 줄 간격 넓게",
+       "보기 설정의 줄 간격을 한 단계 늘린다. = 와 + 가 같다. 단축키를 켰을 때만", alt=("Alt", "+"), when=_GAP_DOC, new="2026-12-23"),
     _r("어디서나", ("Esc",), "닫기 · 글 칸에서 나와 들어오기 전 자리로",
        "입력 벗어나기 · 열린 메뉴 닫기 · 대기 중인 g 취소", chg="지금은 화면 맨 위로 빠진다"),
     # 담당자에게 보내는 갈래의 메모 칸·띠(이슈 #20442, #20568 판 4) — 그 갈래에서만 `.mkmail` 이 붙는다. 한글 조합 중에는 받지 않는다
@@ -546,7 +552,6 @@ ACTS = (
     ("#sec-pc details.pmenu>summary", "o", ""),               # 설정 PC 고치기 판의 빼 두기 — `.` 는 `[data-rows]` 줄 안 메뉴만 연다(`web/keys.js` menu), 판은 줄 밖이라 `o`(web/pcs.js)
     ("details.set-tm>summary", "", ""),                       # 설정 칸의 팀 ⋯(이슈 #20575) — `.` 는 설정 칸에서 안 먹는다. 키가 빈 줄이 먼저 맞아 아래 줄을 막는다(Enter 로 연다)
     (".wf-bar>details.rowmenu>summary", "", ""),             # 도구줄의 짜임 단추와 ⋯(이슈 #20619) — `.` 는 목록 커서 행의 메뉴만 연다. 빈 줄이 아래 줄을 막는다
-    (".wf-ctl>details.rowmenu>summary", "", ""),             # 같은 짜임 단추가 폰 머리 줄에 올라간 자리(`web/barlift.js`)
     ("details.rowmenu>summary", ".", ""),
     ('.pane.view label[for^="edittog"]', "e", ""),
     ('.id-head label[for^="edittog"]', "e", ""),              # 상세 머리 작은 「편집」(#1080) — 같은 토글이다

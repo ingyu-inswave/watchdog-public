@@ -18,7 +18,7 @@ site reply is one command.
 ## Two sessions, two roles
 
 The support session has been answering photos all day; its context is large (25% of a 1M window on
-11-18, past the 250K cost line). Do the wrap-up in a **fresh session**.
+11-18, past the 250K line of that time). Do the wrap-up in a **fresh session**.
 
 **A. In the support session, when the person says 「마무리」** — do only this, then stop:
 

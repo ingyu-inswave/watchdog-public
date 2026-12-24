@@ -1609,6 +1609,103 @@ def test_trailing_punctuation_in_prose_is_not_part_of_the_path(tmp_path):
     assert P._touches_outside(rec, str(root), 1)
 
 
+@pytest.mark.parametrize('cmd', [
+    'curl -s -d @../2/result.json http://h/',
+    'curl -s -d@../2/result.json http://h/',
+    'curl -s -F "f=@../2/result.json;type=text/plain" http://h/',
+    'curl -s --data-urlencode name@../2/result.json http://h/',
+    """curl -s --data-binary '@'"../2/result.json" http://h/""",
+    'cd ../../..; curl -s -d @{name}/check/2/result.json http://h/',      # `..` 가 그 낱말에 없어도 닿는다
+    'cd nosuch; curl -s -d @../2/result.json http://h/',                 # cd 가 실패했으면 아직 회차다
+    'cd nosuch && ls; curl -s -d @../2/result.json http://h/',
+    'cd nosuch || curl -s -d @../2/result.json http://h/',
+    '(cd sub && ls); curl -s -d @../2/result.json http://h/',            # 괄호 안의 cd 는 밖에 안 남는다
+    '(cd sub && ls) && curl -s -d @../2/result.json http://h/',
+    'cd sub | curl -s -d @../2/result.json http://h/',
+    'cd sub && curl -s -d @../../2/result.json http://h/',
+    "bash -c 'cd /opt && ls' && curl -s -d @../2/result.json http://h/",  # 자식 셸의 cd(독립 확인 2회차)
+    "ls && ssh h 'ls && cd /opt && ls' && curl -s -d @../2/result.json http://h/",
+    'n=$(cd /opt && ls) && curl -s -d @../2/result.json http://h/',
+    'true || cd /opt/none && curl -s -d @../2/result.json http://h/',     # 건너뛴 cd(독립 확인 3회차)
+    '[ -f a.json ] || cd /opt/none && curl -s -d @../2/result.json http://h/',
+    '! cd nosuch && curl -s -d @../2/result.json http://h/',
+    'if cd nosuch; then ls; else curl -s -d @../2/result.json http://h/; fi',
+    'cd nosuch; cd a; cd b && curl -s -d @../../../2/result.json http://h/',
+    'cd /opt & curl -s -d @../2/result.json http://h/',
+    'for i in 1 2; do curl -s -d @../$i/result.json http://h/; done',     # 셸이 풀 조각(독립 확인 4회차)
+    'curl -s -d @../2/$f.json http://h/',
+    'curl -s -F "f=@\\"../2/result.json\\"" http://h/',                   # 역슬래시(독립 확인 5회차)
+    'curl -s -d @\\../2/result.json http://h/',
+    'curl -s -d @.\\./2/result.json http://h/',
+    'curl -s -d @../$(echo 2)/result.json http://h/',
+    'curl -s -d @../`echo 2`/result.json http://h/',
+    'cd - && curl -s -d @../2/result.json http://h/',
+    'pushd /opt && popd && curl -s -d @../2/result.json http://h/',
+])
+@pytest.mark.parametrize('split', [False, True])
+def test_file_after_an_at_sign_is_a_path(tmp_path, cmd, split):
+    """curl 은 `@` 뒤를 파일로 연다 — `@../2/…` 도 회차 밖이다(#20607)."""
+    root, rd = _round_paths(tmp_path)
+    cmd = cmd.format(name=root.name)
+    cmds = [f'cd {rd}', cmd] if split else [f'cd {rd}; {cmd}']
+    rec = {'uses': [('Bash', {'command': c}, '/opt') for c in cmds]}
+    assert P._touches_outside(rec, str(root), 1)
+
+
+@pytest.mark.parametrize('cmd', [
+    'cd {rd}; curl -s -d @body.json http://h/',
+    'curl -s -d @{rd}/body.json http://h/',
+    'cd /opt; git log @{{u}}.. > {rd}/a.txt; git log @..origin/main > {rd}/b.txt; git log @.. > {rd}/c.txt',
+    'cd {rd}; npx playwright@1.50 --version; ssh me@host ls',
+    'cd /opt/app; curl -s -d @../body.json http://h/',                    # 증거 자리와 무관하다
+    'cd /opt/app && curl -s -d @../body.json http://h/ > {rd}/out.json',  # 독립 확인 1회차가 짚은 꼴 둘
+    'cd {rd}/sub && curl -s -d @../body.json http://h/',
+    'cd {rd}/sub; curl -s -d @../body.json http://h/',
+    'cd /opt/app; curl -s -d @../body.json http://h/ > {rd}/out.json',
+    'ls; curl -s -d @../body.json http://h/ > {rd}/out.json; ls',         # cd 가 없으면 `;` 도 상관없다
+    'cd {rd} && ls && cd sub && curl -s -d @../body.json http://h/',
+])
+def test_at_sign_that_stays_in_the_round_keeps_independence(tmp_path, cmd):
+    """회차 안이거나 무관한 `@<파일>` 은 통과한다(#20607)."""
+    root, rd = _round_paths(tmp_path)
+    rec = {'uses': [('Bash', {'command': cmd.format(rd=rd)}, '/opt')]}
+    assert P._touches_outside(rec, str(root), 1) is None
+
+
+def test_trusted_cd_replaces_the_recorded_folder(tmp_path):
+    """`cd <자리> &&` 뒤에는 기록된 작업 폴더가 아니라 옮긴 자리에서만 잰다(#20607 독립 확인 4회차)."""
+    root, rd = _round_paths(tmp_path)
+    hit = lambda c: P._touches_outside({'uses': [('Bash', {'command': c}, str(rd))]}, str(root), 1)
+    assert hit(f'cd {rd}/sub && curl -s -d @../body.json http://h/') is None
+    assert hit('cd /opt/app && curl -s -d @../body.json http://h/') is None
+    assert hit('cd sub && curl -s -d @../../2/x http://h/')
+
+
+@pytest.mark.parametrize('path, pattern, broken', [
+    ('{rd}', 'l*/../2/*', True),
+    ('{rd}', 'l?/../2/*', True),
+    ('{rd}', '[a-z]1/../2/*', True),
+    ('{rd}', '{{a,b}}/../2/x', True),
+    ('{rd}', '{{../2,x}}/*', True),
+    ('{rd}', '**/../2/*', True),
+    ('{rd}', '+(a|b)/../2/*', True),
+    ('{rd}', 'l*/..', True),
+    (None, '{rd}/l*/../2/*', True),
+    ('{up}', '**/../../{name}/check/2/*', True),       # 글자로 접으면 증거 자리를 비껴간다
+    ('{rd}', '**/*.png', False),
+    ('{rd}', 'l*/2/*', False),
+    ('{rd}', 'l*/..x/*', False),
+    ('/opt/app', 'src/*/../x.py', False),
+    ('/opt/app', '**/../x.py', False),
+])
+def test_glob_tool_dotdot_after_a_wildcard(tmp_path, path, pattern, broken):
+    """와일드카드에 맞은 폴더가 링크면 `..` 는 그 너머의 부모다 — 자리를 잴 수 없어 닫는다(#20607)."""
+    root, rd = _round_paths(tmp_path)
+    fill = lambda s: s.format(rd=rd, up=root.parent, name=root.name)
+    inp = {'pattern': fill(pattern), **({'path': fill(path)} if path else {})}
+    assert bool(P._touches_outside({'uses': [('Glob', inp, '/opt')]}, str(root), 1)) is broken
+
+
 def test_double_star_outside_the_glob_tool_is_one_segment(tmp_path):
     """bash 는 globstar 가 꺼져 있어 `**` 를 한 조각으로 편다 — 코드의 `/**` 주석이나 마크다운
     `**` 가 모든 경로에 맞는 글롭으로 읽히면 안 된다(실제 기록 400개에서 31건이 그렇게 걸렸다).

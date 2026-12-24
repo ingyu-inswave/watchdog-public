@@ -166,7 +166,7 @@ VIEW_CARD_JS = """(function(){
   /* 칸 줄은 팀 값을 걸고 풀 때 통째로 갈린다(`web/setrow.js`) — select 를 쥐지 않고 그때그때 찾고, 고르기는 카드가 받는다 */
   var off=null;
   function sels(){return [].slice.call(card.querySelectorAll('select[data-view-key]'));}
-  function pick(g,k){return k==='view.theme'?g.theme:String(k==='view.fz_desk'?g.fz_desk:g.fz_phone);}
+  function pick(g,k){return String(g[k.slice(5)]);}   /* `view.` 을 뗀 이름이 `wdView.get()` 의 칸 이름이다 */
   function sync(g){
     if(!card.isConnected){if(off)off();return;}
     sels().forEach(function(s){var v=pick(g,s.getAttribute('data-view-key'));if(s.value!==v)s.value=v;});
@@ -234,7 +234,16 @@ def _number(s, attrs, fid, val, bad):
             f'<p class="set-span meta">{lo}~{hi}{ui.esc(unit)}</p>{err}')
 
 
-def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, count=None, tm=None, fc=None, off=False):
+def _pick_attrs(s):
+    """모델·effort 칸의 짝 표지 — 둘 다 모델 칸의 키를 적는다."""
+    if s.pick not in defaults.PICKS:
+        return ""
+    use, what = s.pick.split(".")
+    key = s.key if what == "model" else defaults.effort_model(s.key)
+    return f' data-mp-{what}="{ui.esc(key)}" data-mp-use="{use}"'
+
+
+def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, count=None, tm=None, fc=None, off=False, options=None):
     """스펙 하나 → 한 줄(이름·값·설명 세 칸, 이슈 #2310 판단 14). 입력 이름은 `defaults.form_name`.
 
     네 종류가 같은 뼈대다. 720px 이상은 나란히, 그 아래는 쌓는다(`web/settings.css`). 이름은 모든 종류에서
@@ -252,6 +261,9 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
     `count` 는 「검색 창에 싣기」 칸의 이름 옆 수(`set-cnt`)다.
     `off` 는 Claude 를 안 쓰는 관제소의 Claude 전용 칸(이슈 #20632) — 줄은 감춰 그려 폼에 남기고(저장해도 값이 그대로다), 찾기 속성
     (`data-fn`…·`data-at`·`data-fd`)은 안 달아 화면 안 찾기와 항목 수에서 빠진다.
+
+    `options` 는 그 칸의 보기(`defaults.options_of`)다 — 화면은 칸마다 구동기에 묻지 않게 한 번 읽은 것을 넘긴다(`_state`). 지금 값이 거기
+    없으면 끝에 더한다. 모델·effort 칸(`Spec.pick`)의 고르기에는 짝을 맞추는 스크립트가 읽는 `data-mp-*` 를 단다.
 
     팀에 이어진 콘솔은 `tm`(`teamset_view.Row`)을 받는다(이슈 #20575). 팀이 잠근 칸은 컨트롤 대신 온 글(`.lockv`)이 서고, 이름은 `label for` 가 아니라
     `span` 이며 저장 줄이 세는 `data-set` 도 없다. 값 칸 차례는 컨트롤 → 저장이 거절한 글 → 팀 줄 → 곁글이다. 팀 관리자는 이름 옆에 ⋯ 메뉴가 선다.
@@ -273,9 +285,13 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
     desc = f' aria-describedby="{" ".join(described)}"' if described else ""
     attrs = f'id="{fid}"{desc} name="{name}"' + (f' data-view-key="{ui.esc(s.key)}" data-fresh-ignore' if live else "")
 
+    if options is None:
+        options = defaults.options_of(s)
     lock = teamset_view.locked(tm)
     if lock:
-        ctl = f'<div class="lockv">{teamset_view.value_text(s, tm)}</div>'
+        # 잠긴 모델 칸엔 select 가 없다 — 짝 맞추기(`web/modelpick.js`)가 effort 칸을 잴 열쇠와 값을 칸에 싣는다
+        pair = f'{_pick_attrs(s)} data-mp-value="{ui.esc(str(val))}"' if s.pick.endswith(".model") else ""
+        ctl = f'<div class="lockv"{pair}>{teamset_view.value_text(s, tm)}{ui.esc(_off_note(s, val, options))}</div>'
     elif s.kind == "secret":
         # 비밀값은 값을 되돌려 싣지 않는다 — 끝 4자만 보이고, 빈 제출은 「그대로」다(`handle_save`).
         cur_txt = f"저장됨 …{ui.esc(val[-4:])}" if val else "아직 없다"
@@ -288,11 +304,13 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
         ctl = _number(s, attrs, fid, val, bad)
     elif s.kind in ("select", "int"):
         cur = str(val)
+        shown = defaults.with_value(s, options, val) if s.pick else options
+        off_note = _off_note(s, val, options)
         opts = "".join(
             f'<option value="{ui.esc(str(v))}"'
-            f'{" selected" if str(v) == cur else ""}>{ui.esc(label)}</option>'
-            for v, label in s.options)
-        ctl = f'<select {attrs}>{opts}</select>'
+            f'{" selected" if str(v) == cur else ""}>{ui.esc(label + (off_note if str(v) == cur else ""))}</option>'
+            for v, label in shown)
+        ctl = f'<select {attrs}{_pick_attrs(s)}>{opts}</select>'
     else:
         ctl = f'<input type="text" {attrs} value="{ui.esc(val)}" autocomplete="off">'
     refused = tm.refused if tm is not None else None
@@ -303,7 +321,7 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
     fac = _factory_line(s, val)
     card = _group_titles().get(s.group, "")
     find = (f' data-fn="{_nf(s.label)}" data-fk="{_nf(s.key)}" data-fc="{_nf(card)}"'
-            f' data-fo="{_nf(" ".join(lb for _v, lb in s.options))}" data-fh="{_nf(s.help)}" data-at="{ui.esc(s.key)}"'
+            f' data-fo="{_nf(" ".join(lb for _v, lb in options))}" data-fh="{_nf(s.help)}" data-at="{ui.esc(s.key)}"'
             + (" data-fd" if fac else ""))
     lab = (f'<span class="flabel">{ui.esc(s.label)}{cnt}</span>' if lock
            else f'<label class="flabel" for="{fid}">{ui.esc(s.label)}{cnt}</label>')
@@ -319,6 +337,14 @@ def _field(s, val, bad=None, live=False, *, note=None, extra="", hidden=False, c
     return (f'<div class="{row}"{anchor}{mark}{" hidden" if hidden else ""}{find}{teamset_view.attrs(s, tm, hidden)}>{lab}'
             f'<div class="set-v">{ctl}{team}{extra}</div><div class="set-h">{was}{help_}'
             f'{fline}</div></div>')
+
+
+def _off_note(s, val, options):
+    """모델·effort 칸의 지금 값이 켠 구동기의 목록(`options`)에도 Claude 의 목록(`s.options`)에도 없으면 「 (지금 못 쓰는 …)」 —
+    발사는 그 값을 안 싣는다. 보기는 끄지 않는다(끄면 폼이 그 값을 안 싣는다)."""
+    if s.pick not in defaults.SESSION_PICKS or str(val) in {str(v) for v, _label in (*options, *s.options)}:
+        return ""
+    return f" (지금 못 쓰는 {'모델' if s.pick == 'session.model' else 'effort'})"
 
 
 def _factory_line(s, val):
@@ -795,10 +821,22 @@ def _state(conn, bad=None, only=None):
     tctx = teamset_view.context(conn)
     fctx = factory_view.context(conn, tctx and tctx["res"])
     keys = [] if not fctx.pub else [s.key for s in defaults.SPECS] if only is None else [only]
-    return {"vals": defaults.load(conn, user=auth.acting_user()), "drivers": driver.visible(conn), "mark": _mark_state(conn), "counts": _find_counts(conn),
+    st = {"vals": defaults.load(conn, user=auth.acting_user()), "drivers": driver.visible(conn), "mark": _mark_state(conn), "counts": _find_counts(conn),
+            "options": defaults.session_options(conn),
             "off": frozenset() if driver.uses_claude(conn) else defaults.CLAUDE_KEYS,
             "cur": pace.current(conn, time.time()), "tctx": tctx, "bad": bad, "fctx": fctx,
             "fmenu": {k: factory_view.section(fctx, conn, "spec", k, force=bool(tctx and tctx["admin"])) for k in keys}}
+    st["copy"] = _copy_note(st)
+    return st
+
+
+def _copy_note(st):
+    """「사본을 둘 PC」 칸 밑 한 줄(이슈 #20676) — 안 골랐으면 빈 글."""
+    pc = st["vals"].get("copy.pc")
+    if not pc:
+        return ""
+    import pc_view                                          # 함수 안 — `_pc_card` 와 같다
+    return pc_view.copy_note(pc, {v for v, _label in st["options"]["copy.pc"] if v}, time.time())
 
 
 def _groups(st):
@@ -819,11 +857,12 @@ def _fielder(st, only=None, undo=None, followed=False):
         fc = factory_view.Cell(st["fctx"], st["fmenu"].get(k, ""), followed)
         if k in st["off"]:
             kw["off"] = True
+        kw["options"] = st["options"].get(k)
         if s.group in LIVE_GROUPS:
             return _field(s, st["vals"][k], live=True, tm=tm, fc=fc, **kw)
-        if not set(kw) - {"off"}:
+        if not set(kw) - {"off", "options"}:
             src = k.removeprefix("search.find.") if s.group == "search" else ""
-            kw = dict(kw, count=st["counts"].get(src), extra=_pace_note(k, st["cur"]) + _mode_note(k, st["vals"][k]))
+            kw = dict(kw, count=st["counts"].get(src), extra=_pace_note(k, st["cur"]) + _mode_note(k, st["vals"][k]) + (st["copy"] if k == "copy.pc" else ""))
         return _field(s, st["vals"][k], num, tm=tm, fc=fc, **kw)
     return fld
 
@@ -865,6 +904,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
             st = _state(conn, bad)
             pub = st["fctx"].pub
             fac_card, n_up = factory_card(conn, st), factory_view.count(conn) if pub else 0
+            picks = driver.pick_data(conn)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -968,8 +1008,9 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         f'<script>{ui.SETTINGSFIND_JS}</script><script>{ui.SETTINGS_JS}</script><script>{ui.MODEWHY_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script>'
         f'<script>{ui.MERGESET_JS}</script><script>{ui.ROWMENU_JS}</script><script>{ui.PCS_JS}</script>'
         f'<script>{ui.MYLINKS_JS}</script><script>{ui.APPQR_JS}</script><script>{ui.SETROW_JS}</script>'
-        + ("" if tctx is None else f'{teamset_view.specs_json(tctx, skip=(() if st["drivers"] else defaults.keys(DRIVER_GROUP)) + tuple(st["off"]))}{pjs}<script>{ui.TEAMSET_JS}</script>')
-        + f'<script>{ui.FACTORY_JS}</script>')
+        + ("" if tctx is None else f'{teamset_view.specs_json(tctx, skip=(() if st["drivers"] else defaults.keys(DRIVER_GROUP)) + tuple(st["off"]), options=st["options"])}{pjs}<script>{ui.TEAMSET_JS}</script>')
+        + f'<script>{ui.FACTORY_JS}</script>'
+        + ui.modelpick_tags(picks))
     return ui.page("설정", body, active="/settings",
                    subtitle="판정은 각 화면, 저장은 여기서도",
                    acts=(ui.FIND_ACT, ACT_TOC) + ((factory_view.act(n_up),) if pub else ()) + acts, act_pressed=pressed)

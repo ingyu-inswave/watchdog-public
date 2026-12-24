@@ -467,3 +467,18 @@ def test_named_instance_once_launch_has_no_env_slot(monkeypatch, tmp_path):
     argv = _launch_argv(monkeypatch, once=True)
     want, _ = dispatch.claude_run.build_argv("hello", 3, once=True)
     assert argv == want
+
+
+# ---- 세션이 끊을 선(이슈 #20692)
+def test_ctx_max_rides_the_session_env(monkeypatch, tmp_path):
+    """상한 % 는 토큰으로 바뀌어 세션 env 에 실린다. 안 주거나 once 면 자리가 없다."""
+    import config
+    monkeypatch.setattr(config, "INSTANCE", "")
+    base = _launch_argv(monkeypatch)
+    for pct, want in ((40, "400000"), (70, "700000")):
+        argv = _launch_argv(monkeypatch, ctx_max=pct)
+        assert argv[:-1] == base and _env_slot(argv) == {"ESQ_CTX_BUDGET": want}
+    assert _launch_argv(monkeypatch, ctx_max=40, once=True) == _launch_argv(monkeypatch, once=True)
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "pub-home"))
+    monkeypatch.setattr(config, "INSTANCE", "pub")
+    assert set(_env_slot(_launch_argv(monkeypatch, ctx_max=40))) == {"ESQ_CTX_BUDGET", "WATCHDOG_HOME", "WATCHDOG_TREE"}

@@ -356,7 +356,7 @@ def warm(conn=None, *, find=False):
     phoneslot.warm(conn)                   # 폰 하단 끝 단추에 둘 것(이슈 #20544) → ui 캐시
     if find:
         findlist.mark_stale()              # 검색 창에 싣기(이슈 #20485 6-1)
-    subbrake.export(conn)                  # subagent 맥락 다섯 칸(이슈 #20341) → 훅이 읽는 파일
+    subbrake.export(conn)                  # subagent 맥락 다섯 칸(이슈 #20341)과 세션의 기본 상한 → 훅이 읽는 파일
     mymenu.warm(conn)                      # 팀에 건 메뉴·묶음 이름(이슈 #20622) → ui 캐시
 
 

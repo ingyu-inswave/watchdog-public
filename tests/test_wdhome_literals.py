@@ -37,6 +37,8 @@ ALLOW = {
     "instances.py": ('DEFAULT_REL = ".watchdog"',),
     # 받은 HOME 아래 기본 뿌리를 늘 훑고 `WATCHDOG_HOME` 뿌리를 더한다.
     "secret-scrub/scrub.py": ('dirs = [home / ".watchdog"]',),
+    # 관제소 코드 없는 사본 PC 에서 도는 한 파일 — 원래 뿌리는 사본의 요약이 말하고, 요약이 없을 때만 짐작한다(이슈 #20676).
+    "consolecopy_restore.py": ('HOME_GUESS = ".watchdog"',),
 }
 
 # 문자열 토큰 안의 `.watchdog` 경로 조각 — 앞이 따옴표·`/`·`}`(f-string 자리) 이고 뒤가 `-`·글자가 아니면 상태 뿌리다

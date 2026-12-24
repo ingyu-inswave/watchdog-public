@@ -184,7 +184,7 @@ def test_units_python_from_site(tmp_path):
     seen = []
     for n, t in got.items():
         for ln in t.splitlines():
-            if ln.startswith("ExecStart=") and "python" in ln.split()[0]:
+            if ln.startswith("ExecStart=") and "python" in os.path.basename(ln.split()[0]):
                 seen.append((n, ln))
                 # `-` 는 실패를 유닛 실패로 올리지 않는 systemd 접두(talk-index 의 색인 백업)
                 assert ln.replace("ExecStart=-", "ExecStart=", 1).startswith("ExecStart=/usr/bin/python3.11 "), (n, ln)

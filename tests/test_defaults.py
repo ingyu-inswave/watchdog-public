@@ -8,10 +8,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import helpers  # noqa: E402
 from helpers import launch_from_registry, module_sources  # noqa: E402
 import claude_run  # noqa: E402
 import defaults  # noqa: E402
 import issues  # noqa: E402
+import people  # noqa: E402
+import pytest  # noqa: E402
 import tracker  # noqa: E402
 
 WD = pathlib.Path(__file__).resolve().parents[1]
@@ -293,16 +296,18 @@ def test_defaults_imports_stay_light():
 
 def test_every_key_has_a_reader_outside_registry():
     """설정 키마다 독자가 있다 — 화면에만 있고 아무도 안 읽는 키는 사용자를
-    속이는 스위치다. 소스 grep(레지스트리·설정 화면·테스트 제외). 세션 쪽 플러그인 훅(`claude-plugin/hooks/*.py`)도
-    독자다 — `subagent.*` 는 그 훅이 관제소 DB 를 직접 읽는다(이슈 #20339)."""
-    skip = {"defaults.py", "settings_page.py"}
+    속이는 스위치다. 소스 grep(레지스트리·설정 화면·테스트 제외). 키를 늘어놓고 설명만 하는 `teamset_notes`·`people` 도
+    뺀다. 세션 쪽 플러그인 훅(`claude-plugin/hooks/*.py`)은 독자다 — `subagent.*` 는 그 훅이 관제소 DB 를 직접 읽는다(이슈 #20339)."""
+    skip = {"defaults.py", "settings_page.py", "teamset_notes.py", "people.py"}
     sources = [p for p in map(pathlib.Path, module_sources()) if p.name not in skip]
     sources += sorted((WD / "claude-plugin" / "hooks").glob("*.py"))
+    texts = [p.read_text(encoding="utf-8") for p in sources]
+    # 키를 지어 읽는 자리(`issues._once_opts`)는 글자가 없다 — 짓는 줄과 부르는 줄이 둘 다 있어야 읽는 것이다
+    built = {f"once.{which}_{what}": ('f"once.{which}_{what}"', f'_once_opts(conn, "{which}")')
+             for which in ("plan", "redo") for what in ("model", "effort")}
     for key in defaults.keys():
-        needle = f'"{key}"'
-        hits = [p.name for p in sources
-                if needle in p.read_text(encoding="utf-8")]
-        assert hits, f"독자 없는 설정 키: {key}"
+        needles = built.get(key, (f'"{key}"',))
+        assert all(any(n in t for t in texts) for n in needles), f"독자 없는 설정 키: {key}"
 
 
 # ---- 배선: 발사 폼 렌더·파싱 · 자동 이어발사 · 빠른등록 --------------------
@@ -336,7 +341,7 @@ def test_launch_card_without_rows_is_todays_form():
 def _capture(monkeypatch, captured):
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
                         display="", effort=None, skip_perms=False,
-                        perm_mode=None, issue_id=None):
+                        perm_mode=None, issue_id=None, ctx_max=None):
         captured.update(prompt=prompt, cwd=cwd, model=model, effort=effort,
                         skip_perms=skip_perms, perm_mode=perm_mode)
         return (f"subexec-{seq}-x", 0, "backgrounded · 0a1b2c34 · x")
@@ -517,3 +522,151 @@ def test_pace_specs_registered():
     assert keys.index("launch.pace_room") + 1 == keys.index("launch.acct_floor")
     assert "처리량 단계가 이 값을 기준으로 늘이고 줄인다" in defaults.spec("launch.spawn_cap").help
     assert "처리량 단계가 이 값을 기준으로 늘이고 줄인다" in defaults.spec("launch.queue_cap").help
+
+
+# ---- 모델과 effort 칸(이슈 #20644) ------------------------------------------
+
+LEVELS = list(claude_run.EFFORT_LEVELS)
+SHORT, ONCE, BASE = ["haiku", "sonnet", "opus", "fable"], ["opus", "sonnet", "fable"], ["-", *LEVELS]
+SUBS = {"default": "sonnet", "review": "opus", "check": "opus", "recipient": "sonnet", "uiux": "opus", "qa": "opus"}
+
+
+@pytest.mark.parametrize("key, group, scope, options, factory, pick", [
+    ("here.model", "ui", "person", SHORT, "sonnet", "short.model"),
+    ("here.effort", "ui", "person", LEVELS, "low", "short.effort"),
+    ("ask.draft_model", "ask", "person", SHORT, "sonnet", "short.model"),
+    ("ask.draft_effort", "ask", "person", BASE, "-", "short.effort"),
+    *[(f"subagent.model_{k}", "subagent", "team", [*SHORT, "inherit"], v, "subagent.model") for k, v in SUBS.items()],
+    *[(f"subagent.effort_{k}", "subagent", "team", ["inherit", *LEVELS], "inherit", "subagent.effort") for k in SUBS],
+    ("brief.model", "once", "team", SHORT, "sonnet", "short.model"),
+    ("brief.effort", "once", "team", BASE, "-", "short.effort"),
+    ("triage.model", "once", "team", SHORT, "sonnet", "short.model"),
+    ("triage.effort", "once", "team", BASE, "-", "short.effort"),
+    ("once.plan_model", "once", "team", ONCE, "fable", "session.model"),
+    ("once.plan_effort", "once", "team", BASE, "-", "session.effort"),
+    ("once.redo_model", "once", "team", ONCE, "opus", "session.model"),
+    ("once.redo_effort", "once", "team", BASE, "-", "session.effort"),
+])
+def test_model_and_effort_specs(key, group, scope, options, factory, pick):
+    s = defaults.spec(key)
+    assert (s.group, s.scope, s.kind, s.pick) == (group, scope, "select", pick)
+    assert list(defaults.choices(key)) == options and defaults.factory()[key] == factory
+    assert (key in people.PERSON_KEYS) == (scope == "person")
+    if "-" in options:
+        assert dict(s.options)["-"] == "effort 기본"
+
+
+def test_every_model_spec_has_its_effort_next_and_says_the_fable_price():
+    ks = defaults.keys()
+    models = [s.key for s in defaults.SPECS if s.pick.endswith(".model")]
+    assert len([k for k in models if not k.startswith("meetings.")]) == 17      # 플러그인 칸은 켜고 끔에 따라 는다
+    for key in models:
+        assert ks[ks.index(key) + 1] == defaults.effort_key(key) and defaults.effort_model(defaults.effort_key(key)) == key
+        assert defaults.spec(defaults.effort_key(key)).pick == defaults.spec(key).pick.replace("model", "effort")
+        assert "fable 은 입력과 출력이 opus 의 두 배, sonnet 의 네 배 단가다" in defaults.spec(key).help, key
+    assert {s.key for s in defaults.SPECS if s.pick.endswith(".effort")} == {defaults.effort_key(k) for k in models}
+    assert defaults.effort_key("launch.next_model") == "launch.next_effort"
+    assert defaults.effort_key("subagent.model_review") == "subagent.effort_review"
+    assert defaults.spec("launch.impl_effort_cap").pick == ""
+
+
+def test_once_card_sits_after_subctx():
+    ids = [g for g, _t in defaults.GROUPS]
+    assert ids[ids.index("subctx") + 1] == "once" and dict(defaults.GROUPS)["once"] == "요약·분류·판 짜기·재해석"
+
+
+def test_accepts_by_use():
+    assert defaults.accepts("here.model", "fable") and defaults.accepts("subagent.model_qa", "fable")
+    assert not defaults.accepts("once.plan_model", "haiku") and not defaults.accepts("launch.model", "haiku")
+
+
+def test_options_without_other_drivers_are_the_written_ones():
+    """다른 구동기가 없으면 보기는 적어 둔 것과 차례까지 같다."""
+    for s in defaults.SPECS:
+        assert tuple(defaults.options_of(s)) == tuple(s.options), s.key
+
+
+def test_common_values_do_not_ask_the_drivers(monkeypatch):
+    """보기 안의 값과 세션 밖 칸은 구동기 플러그인을 싣지 않는다."""
+    import driver
+    monkeypatch.setattr(driver, "others", lambda: pytest.fail("구동기를 물었다"))
+    for s in defaults.SPECS:
+        for v, _label in s.options if s.pick else ():
+            assert defaults.accepts_spec(s, v) and defaults.coerce_spec(s, v) == v
+    assert not defaults.accepts("here.model", "fake-big") and not defaults.accepts("launch.model", "")
+
+
+def _unload(monkeypatch):
+    import driver
+    monkeypatch.setattr(driver, "_TABLE", {})
+
+
+@pytest.mark.parametrize("lock", [False, True])
+def test_api_model_is_stored_and_survives_the_plugin_going_away(monkeypatch, tmp_path, lock):
+    helpers.fake_driver(monkeypatch, tmp_path)
+    assert defaults.accepts("launch.model", "fake-big") and defaults.reject("launch.model", "fake-big") == ""
+    assert defaults.accepts("once.plan_model", "fake-big") and defaults.accepts("chat.model", "fake-small")
+    assert not defaults.accepts("here.model", "fake-big") and not defaults.accepts("subagent.model_qa", "fake-big")
+    assert not defaults.accepts("launch.model", "gpt")
+    conn = tracker.connect()
+    try:
+        if lock:
+            tracker.setting_set(conn, defaults.TEAM_PREFIX + "launch.model",
+                                '{"value": "fake-big", "mode": "lock", "by": "a", "at": "2026-12-23T09:00:00", "seq": 1}')
+        else:
+            defaults.put(conn, "launch.model", "fake-big")
+        got = defaults.resolve(conn, "launch.model")
+        assert (got.value, got.src) == ("fake-big", "lock" if lock else "own")
+        assert defaults.load(conn, "launch")["launch.model"] == "fake-big"
+        _unload(monkeypatch)
+        got = defaults.resolve(conn, "launch.model")
+        assert got.value == "opus" and defaults.get(conn, "launch.model") == "opus"
+        assert (got.src, got.own) == (("factory", None) if lock else ("own", "fake-big"))
+        assert defaults.sweep_legacy(conn) == []
+        helpers.fake_driver(monkeypatch, tmp_path)
+        assert defaults.get(conn, "launch.model") == "fake-big"          # 다시 실으면 돌아온다
+    finally:
+        conn.close()
+
+
+def test_options_follow_the_drivers_that_are_on(monkeypatch, tmp_path):
+    helpers.fake_driver(monkeypatch, tmp_path)
+
+    def values(on, key):
+        _set(**{"driver.on": on})
+        conn = tracker.connect()
+        try:
+            got = [v for v, _label in defaults.options_of(defaults.spec(key), conn)]
+            assert [v for v, _label in defaults.session_options(conn).get(key, defaults.spec(key).options)] == got
+            return got
+        finally:
+            conn.close()
+    assert values("claude", "launch.model") == ["opus", "-", "sonnet", "fable"]
+    assert values("both", "launch.model") == ["opus", "-", "sonnet", "fable", "fake-small", "fake-big"]
+    assert values("api", "launch.model") == ["-", "fake-small", "fake-big"]
+    assert values("api", "launch.next_model") == ["inherit", "-", "fake-small", "fake-big"]
+    assert values("api", "chat.model") == ["", "fake-small", "fake-big"]
+    assert values("api", "launch.effort") == ["-", "low", "high"]
+    assert values("api", "here.model") == SHORT
+
+
+def test_check_specs_refuses_an_unknown_pick():
+    def one(**kw):
+        return defaults.Spec("x.model", "ui", "모델", "", "select", (("opus", "opus"),), "opus", None, **kw)
+    defaults.check_specs([(one(pick="session.model"), None)])
+    with pytest.raises(ValueError, match="pick"):
+        defaults.check_specs([(one(pick="session.models"), None)])
+
+
+def test_launch_defaults_carry_an_api_model_only_when_it_is_on(monkeypatch, tmp_path):
+    helpers.fake_driver(monkeypatch, tmp_path)
+    conn = tracker.connect()
+    try:
+        defaults.put(conn, "launch.model", "fake-big")
+        got = {}
+        for on in ("both", "claude"):
+            defaults.put(conn, "driver.on", on)
+            got[on] = issues.launch_opts_default(conn)["model"]
+        assert got == {"both": "fake-big", "claude": "opus"}
+    finally:
+        conn.close()

@@ -300,7 +300,7 @@ def _existing_reports(pairs):
 def issue_words(hits):
     """이슈 행(색인 Hit)들의 상태 낱말 `{키: 낱말}` — 안 끝난 것만 이슈 행을 읽어 예약이면 「예약 12-13」이다(이슈 #20018,
     보류도 읽는다 — 색인이 따라오기 전에 예약으로 옮긴 이슈를 보류라고 하지 않게).
-    색인은 상태만 들어 예약을 모른다. 나머지와 못 읽은 것은 색인의 상태 그대로다. 질의 하나에 많아야 50행이고 열린·닫힌 이슈가
+    색인은 상태만 들어 예약을 모른다. 나머지와 못 읽은 것은 색인의 상태 그대로다. 질의 하나에 많아야 100행(이슈 탭)이고 열린·닫힌 이슈가
     없으면 DB 를 안 연다. 열린 것의 예약 판정은 1~2ms(2026-12-07 실측)다. 닫힌 것은 `workspan.pending_word` 로 처음 이슈만 일 나무를
     걷는다 — 2026-12-11 리뷰 실측(사본 DB)으로 닫힌 처음 이슈 50건에 82ms 였고 그 절반이 낱말에 안 쓰는 「사람이 청했나」라 뺐다(이슈 #20134).
     연결은 `_existing_reports` 와 같은 읽기 전용이다."""
@@ -965,15 +965,17 @@ def wanted_tabs(query, tab="all"):
 
 # ── 창 하나의 탭(이슈 #1409 계획 결정 12, UX 결정 7·42) ──────────────────────────
 #
-# `/search/stream`(새 창)의 탭 여덟 — 「문서」(관제소 문서·매뉴얼의 절, 이슈 #2203)는 「기록」 다음이다. 옛
+# `/search/stream`(새 창)의 탭 아홉 — 「문서」(관제소 문서·매뉴얼의 절, 이슈 #2203)는 「기록」 다음이고, 「이슈」(이슈 하나에
+# 한 줄, 이슈 #20646)는 「전체」 다음이다. 「기록」은 이슈와 이슈 기록을 뺀 리포트·프로젝트·회의록·메모다. 옛
 # `/search/hits` 와 지금 `/search` 페이지는 위의 `TABS` 여덟을 그대로 받는다 — 두 표를 따로 둔다(옛 조각이 새 이름을
 # 몰라도 깨지지 않게). 옛 이름이 새 창에 오면 `OLD_TAB_REDIRECT` 로 옮긴다
 # (페이지 주소의 302 는 페이지가 창 꼴로 바뀔 때 — T11 — 같은 표를 쓴다). 이름 탭 넷(file·name·rec·act)은 이름 색인
 # 항목의 종류 이름과 같다. 문서 탭도 이름 색인 항목(문서 제목, 종류 `doc`)을 받는다.
-WINDOW_TABS = (("all", "전체"), ("file", "파일"), ("name", "코드 이름"), ("body", "본문"), ("rec", "기록"),
+WINDOW_TABS = (("all", "전체"), ("issue", "이슈"), ("file", "파일"), ("name", "코드 이름"), ("body", "본문"), ("rec", "기록"),
                ("doc", "문서"), ("talk", "대화"), ("act", "동작"))
 OLD_TAB_REDIRECT = {"text": "body", "console": "rec", "type": "name", "symbol": "name", "screen": "name"}
 NAME_TABS = ("file", "name", "rec", "act", "doc")
+EXACT_TABS = frozenset({"issue", "rec", "doc", "talk"})   # 정확히 「"…"」 가 본문 탭으로 옮겨 가지 않는 탭(전체 탭은 이 넷과 본문)
 
 
 def window_tab(tab):
@@ -1007,7 +1009,8 @@ def stream_tabs(query, tab="all"):
     elif query.path:
         want = {"file"}
     elif query.exact:
-        want = {"body", "doc"} if window_tab(tab) == "doc" else {"body"}   # 문서 탭에서는 문서 본문(이슈 #2203)
+        # 기록을 정확히 찾는 길이 남게 그 탭에서 찾는다(이슈 #20646). 창은 파일·코드 이름·동작 탭만 본문 탭으로 옮긴다
+        want = {"body"} | EXACT_TABS
     tab = window_tab(tab)
     if tab != "all":
         want &= {tab}
@@ -1418,7 +1421,7 @@ def render_hits(q, tab, opts=None, jump_only=False):
 # 놓는다. 서버는 그 부품이 설 자리(`data-swpage`, 질의·새 탭 이름)와 스크립트 없이 읽히는 옛 조각을 같이 낸다 — 창이
 # 서면 옛 조각을 걷는다. 옛 조각은 옛 탭 표로 찾으므로 새 탭 이름을 그 표의 가장 가까운 이름으로 옮긴다(`act` 는 옛
 # 표에 없어 전체다). 탭 알약은 새 일곱 이름이다 — 옛 이름 주소는 라우트가 302 로 새 이름에 보낸다.
-_PAGE_OLD_TAB = {"all": "all", "file": "file", "name": "type", "body": "text", "rec": "console", "talk": "talk",
+_PAGE_OLD_TAB = {"all": "all", "issue": "console", "file": "file", "name": "type", "body": "text", "rec": "console", "talk": "talk",
                  "act": "all"}
 
 

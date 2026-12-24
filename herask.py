@@ -7,8 +7,9 @@ import shlex
 import claude_run
 import transcript
 
-MODELS = ("haiku", "sonnet", "opus")
 ASK_S, WEB_S = 45, 60
+LONG_S = 120                         # 오래 생각하는 effort 의 시한
+WAIT_SPARE_S = 25                    # 화면은 서버보다 이만큼 더 기다린다 — 끝 줄은 저장을 다시 해 보느라 늦는다(`herask_run`)
 BUDGET = "1"
 MAX_QUOTE, MAX_SIDE, MAX_Q, MAX_WEB = 2000, 80, 1000, 80
 MAX_TEXT = 120_000
@@ -67,18 +68,28 @@ def system_text(web=False):
     return _SYSTEM_WEB if web else _SYSTEM
 
 
-def build_argv(model, *, sid, resume=False, web=False):
+def limit_s(kind, effort):
+    """부름 하나의 서버 시한(초). `kind` 는 `ask`·`web`."""
+    return LONG_S if effort in claude_run.SLOW_EFFORTS else WEB_S if kind == "web" else ASK_S
+
+
+def wait_ms(kind, effort):
+    """화면이 기다릴 시한(ms)."""
+    return (limit_s(kind, effort) + WAIT_SPARE_S) * 1000
+
+
+def build_argv(model, *, sid, resume=False, web=False, effort="low"):
     """호출 argv — `claude_run.SSH` 접두 뒤에 원격 셸이 읽을 한 줄. 물음과 글은 stdin 으로 준다. 빈 인자가 ssh 너머에서
     사라지지 않게 `shlex.join` 한다(`issue_summary.build_argv` 와 같은 꼴). 기록을 남겨야 이어 묻고 사용량에 잡히므로
     `--no-session-persistence` 를 붙이지 않는다."""
-    if model not in MODELS:
+    if model not in claude_run.SHORT_MODELS:
         raise ValueError(f"model 값이 아니다: {model!r}")
     if not isinstance(sid, str) or not _UUID_RE.fullmatch(sid):
         raise ValueError(f"sid 값이 아니다: {sid!r}")
     tools = ["--tools", "WebSearch", "--allowedTools", "WebSearch"] if web else ["--tools", ""]
-    args = ["-p", "--restricted", "--model", model, "--effort", "low", "--output-format", "stream-json",
+    args = ["-p", "--restricted", "--model", model, *claude_run.effort_args(effort), "--output-format", "stream-json",
             "--verbose", "--include-partial-messages", "--setting-sources", "", "--strict-mcp-config", *tools,
-            "--max-budget-usd", BUDGET, "--system-prompt", system_text(web),
+            "--max-budget-usd", claude_run.short_budget(BUDGET, model), "--system-prompt", system_text(web),
             "--resume" if resume else "--session-id", sid]
     return claude_run.SSH + [f"{claude_run.CLAUDE_BIN} {shlex.join(args)}"]
 

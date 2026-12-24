@@ -832,6 +832,35 @@ def _swap_ok(conn, sid):
     return not sid or driver.shows(sid, "swap_model", False, conn)
 
 
+def _model_data(conn, sid):
+    """⋮ 「모델 바꾸기」가 읽는 모델 표(`driver.pick_data`, 이슈 #20644). 구동기를 API 로만 켜도 도는 Claude 세션은 그대로라, 받는
+    세션이 Claude 인데 표에 Claude 줄이 없으면 앞에 더한다 — 없으면 그 세션의 모델을 고를 수 없다."""
+    own = {r.name: r for r in driver.catalog("short")}
+    # `short` 는 표에 없어도 첫 글자를 키워 보일 이름(`driver.label`)이다
+    data = {**driver.pick_data(conn), "short": list(own)}
+    if sid and not any(r[2] == driver.CLAUDE for r in data["rows"]) and driver.name_of(conn, sid) == driver.CLAUDE:
+        names = driver.get(driver.CLAUDE).models().names        # 세션 모델만 그 차례로(haiku 는 뺀다)
+        data["rows"] = [[n, own[n].label, own[n].driver, list(own[n].efforts)] for n in names] + data["rows"]
+    return data
+
+
+def _driver_attr(conn, sid):
+    """조각 뿌리의 `data-driver` — 받는 세션의 구동기. 모델 시트가 그 구동기 밖 모델의 「지금 바꾸기」를 끈다. `_noswap_attr` 처럼
+    다른 구동기를 안 실은 관제소는 아무것도 안 내고, 실은 관제소는 받는 세션이 없어도 빈 값을 낸다(`paint` 가 빠진 속성을 안 걷는다).
+    Claude 를 안 켠 관제소는 모델 표(`data-models`)도 함께 낸다 — 표의 Claude 줄은 받는 세션에 달려 화면을 연 뒤에도 바뀐다."""
+    try:
+        if not driver.others():
+            return ""
+    except driver.DriverError:
+        return ""
+    models = "" if driver.CLAUDE in driver.enabled(conn) else _models_attr(_model_data(conn, sid)) + " "
+    return f'data-driver="{ui.esc(driver.name_of(conn, sid) if sid else "")}" {models}'
+
+
+def _models_attr(models):
+    return f'data-models="{ui.esc(json.dumps(models, ensure_ascii=False, separators=(",", ":")))}"'
+
+
 def _noswap_attr(swap_ok):
     """조각 뿌리의 `data-noswap`. 조각을 합치는 쪽(`web/sessionchat.js` `paint`)은 빠진 속성을 걷지 않으므로, 다른 구동기를 실은
     관제소는 바꿀 수 있는 세션에도 "0" 을 낸다. 안 실은 관제소는 아무것도 안 낸다(조각이 글자까지 같다)."""
@@ -1403,7 +1432,7 @@ def render_flow(conn, iid, *, sid, frm="", before="", session="", token, agents,
         lock = "closed"
     given = _given_attr(conn, iid) if secretary_ledger.is_secretary(issue) else ""
     decs = open_decs_attr(conn, iid)
-    term_attr = ('data-term="1" ' if term else "") + _noswap_attr(swap_ok)
+    term_attr = ('data-term="1" ' if term else "") + _noswap_attr(swap_ok) + _driver_attr(conn, recv)
     return 200, (f'<div class="sc-frag" data-stamp="{ui.esc(st)}" data-block="{ui.esc(block)}" data-live="{live}" {mine}{given}{decs}'
                  f'data-lim="{int(lim)}" data-pre="{len(pre)}" '
                  f'data-asked="{asked}" data-wait="{wait}" data-sent="{since}" data-lock="{ui.esc(lock)}" data-ph="{ui.esc(ph)}" data-ph-n="{ui.esc(ph_n)}" '
@@ -2114,7 +2143,7 @@ def _bodypop_html(iid, title, body):
             '</div></dialog>')
 
 
-def _menu_html(iid, th, *, token, facts, role="", session="", plain=False):
+def _menu_html(iid, th, *, token, facts, role="", session="", plain=False, models=None):
     """⋮ 메뉴(이슈 #20061 결정 3·4) — 세 묶음이고 줄마다 아이콘이다.
 
     1. 이슈와 세션에 하는 일: 이슈 고정(고정이면 「고정 해제」, `menuitemcheckbox`) · 모델 바꾸기(조정 이슈는 없다 — 조정자 호출은
@@ -2129,7 +2158,7 @@ def _menu_html(iid, th, *, token, facts, role="", session="", plain=False):
     3. 끊는 일(`.tk-mg3`, 숨음): 세션 끄기 — 산 세션일 때 JS 가 켠다. 조수·임시 조수 대화(`role`)는 그 위에 멈춤(`.tk-mgp`, 숨음)이 선다 —
        폰 보내기가 멈춤으로 바뀌지 않는 대신이다(이슈 #20111 결정 30). 일하는 중일 때 폰에서만 `web/talkmenu.js` 가 켠다.
 
-    뿌리 속성은 JS 가 읽는 사실이다 — `facts` 의 고정(`pinned`)·조정(`coord`)·이슈 다음 회차 값(`pm`·`pe`)·발사 설정(`dm`·`de`)·
+    뿌리 속성은 JS 가 읽는 사실이다 — 모델 표(`models`, `_model_data` — `data-models`)와 `facts` 의 고정(`pinned`)·조정(`coord`)·이슈 다음 회차 값(`pm`·`pe`)·발사 설정(`dm`·`de`)·
     회차 수(`rounds`). `data-act` 는 `web/sessionchat.js`·`web/talkmenu.js` 가 받는다. 머리 줄(`<header>`) 밖 뿌리 자식이다(머리
     줄 그물이 손잡이 수를 센다).
 
@@ -2141,7 +2170,8 @@ def _menu_html(iid, th, *, token, facts, role="", session="", plain=False):
     m2 = 'type="button" class="tk-mi tk-mg2" role="menuitem"'
     attrs = (f'data-iid="{iid}" data-pinned="{int(pinned)}" data-coord="{int(bool(facts["coord"]))}" '
              + " ".join(f'data-{k}="{ui.esc(facts[k] or "")}"' for k in ("pm", "pe", "dm", "de"))
-             + f' data-rounds="{rounds}"')
+             + f' data-rounds="{rounds}"'
+             + (f" {_models_attr(models)}" if models else ""))
     model = ("" if facts["coord"] else
              f'<button {mi} data-act="model">{ui.icon("memory")}<span class="l">{MENU_MODEL}</span>'
              '<span class="dim tk-mv2"><span class="tk-mcur"></span><span class="tk-mnext"></span></span></button>')
@@ -2601,18 +2631,29 @@ def _recheck_item(iid, word):
 
 
 def _menu_facts(conn, iid, issue):
-    """⋮ 메뉴 뿌리 사실(이슈 #20061) — 고정(사슬 구성원 any, 이슈 목록이 보이는 고정과 같은 자), 조정 이슈, 이슈의 다음 회차
+    """⋮ 메뉴 뿌리 사실(이슈 #20061) — 고정(그 이슈를 진 행의 구성원 any, 이슈 목록이 보이는 고정과 같은 자), 조정 이슈, 이슈의 다음 회차
     모델·effort, 발사 설정의 모델·effort(목록 밖 값 — effort 「-」(지정 안 함) 등 — 은 빈 값), 회차 수."""
     import sessionlist      # 함수 안 — 순환을 피한다(`_menu_html` 과 같다)
-    chain = tracker.chain_of(conn, tracker.chain_root_id(conn, iid))
     d = defaults.load(conn, "launch")
     dm, de = driver.launch_values(d.get("launch.model") or "", d.get("launch.effort") or "")     # 새 대화 칸과 같은 값
-    return {"pinned": any(m.get("pinned") for m in chain), "coord": tracker.has_coord_tag(issue.get("tags")),
+    return {"pinned": any(m.get("pinned") for m in tracker.row_members(conn, iid)), "coord": tracker.has_coord_tag(issue.get("tags")),
             # 다시 챙길 날 줄의 글(이슈 #20147 규칙 차) — 닫힌 이슈는 빈 글이라 줄이 없다
             "rc": recheck.menu_word(issue, tracker.today_str()),
             "pm": issue.get("launch_model") or "", "pe": issue.get("launch_effort") or "",
             "dm": dm if dm in driver.model_names(conn) else "", "de": de if de in driver.effort_names(conn) else "",
             "rounds": len(sessionlist.rounds_of(conn, iid))}
+
+
+def read_prefs(conn):
+    """보는 사람의 대화 글 줄 길이(설정 `talk.width`, 이슈 #20662) → 대화 면 뿌리에 싣는 속성 글. 못 읽으면 공장값이다. 줄 간격과 글꼴은
+    보기 값이라 문서 뿌리에 있다(`view.root_attrs`)."""
+    import auth
+    s = defaults.spec("talk.width")
+    try:
+        v = defaults.get(conn, s.key, auth.acting_user())
+    except Exception:  # noqa: BLE001 — 설정을 못 읽어도 대화는 선다
+        v = s.default
+    return f'data-width="{v if v in dict(s.options) else s.default}" '
 
 
 def render_page(token, iid, *, session="", agents, registry):
@@ -2646,7 +2687,9 @@ def render_page(token, iid, *, session="", agents, registry):
         facts = dict(_menu_facts(conn, iid, issue), next=nxt or decisions.next_open_issue(conn, iid))
         dsaved, nmine = talkdrawer.load(conn), talkmine.count(conn, iid)   # ＋ 서랍 칸 차례·내 글 수(이슈 #20071)
         foreign = "" if is_plain(issue) else ui.foreign_head_of(conn, iid)          # 범위 밖 머리(이슈 #20179 판 4 작업 8, 판단 49) — 정보 면과 같은 줄
+        read_attrs = read_prefs(conn)
         ask_issue = tracker.is_ask(conn, iid)
+        models = None if facts["coord"] else _model_data(conn, recv)
         plain = is_plain(issue)            # 일반 대화(이슈 #20544) — 번호 자리에 폴더, 이슈 면 전환과 본문 팝업이 없다
         place = plain_place(conn, issue) if plain else ""
         pc = plainchat.get(conn, iid)      # 이슈가 된 대화에도 있다 — 커밋 줄의 「바뀐 파일」 판을 그 화면에서도 연다
@@ -2680,7 +2723,7 @@ def render_page(token, iid, *, session="", agents, registry):
     tl_btn = "" if plain and ui.iwin_on() else _tl_html(iid)
     head = (f'<header class="hd">{_sec_back_html() if role else ""}{ident}{ui.esc(title)}</span>{_sec_head_html(role)}{faces}{_find_html()}{tl_btn}{_win_html(iid, session)}{_dock_html()}{_views_html()}'
             f'{_theme_html(_win_item(iid, session))}{_zoom_html()}{_dmore_html()}'
-            f'{_bar_html(iid, title, tags=issue.get("tags") or "", place=place)}</header>{_menu_html(iid, first, token=token, facts=facts, role=role, session=session, plain=plain)}'
+            f'{_bar_html(iid, title, tags=issue.get("tags") or "", place=place)}</header>{_menu_html(iid, first, token=token, facts=facts, role=role, session=session, plain=plain, models=models)}'
             f'{"" if plain else _bodypop_html(iid, title, issue.get("body"))}')
     quick = _quick_of(issue)
     # 대화 목록 펼침 판. 뿌리(`#sessionchat.talk`)가 자리 기준이다
@@ -2723,6 +2766,7 @@ def render_page(token, iid, *, session="", agents, registry):
     body = (f'{codeview.hl_css()}{_theme_hl_css()}<style>{talk_css}</style><style>{ui.TALKSCHED_CSS}</style>'
             + (f"<style>{ui.ASKCARD_CSS}</style>" if ask_issue else "")
             + f'<div id="sessionchat" class="sc talk{" tk-closedon" if closed else ""}" data-iid="{iid}" data-live="{live}" '
+            + read_attrs
             # 조수 갈래와 조수 번호(이슈 #20111) — 임시 조수 이름은 폰 부제(「임시 조수 2」)가 쓴다. 다른 이슈 대화에는 없다
             + (f'data-role="{role}" data-sec="{sec}" data-tname="{ui.esc(TEMP_NAME)}" ' if role else '')
             # 일반 대화(이슈 #20544) — 폰 부제가 번호 대신 이 글을 쓴다(`web/busy.js` `subtitle`)
@@ -2750,8 +2794,9 @@ def render_page(token, iid, *, session="", agents, registry):
             # 상태의 첫 낱말이 바뀐 것을 읽어 주는 칸(이슈 #20026) — 알림 영역은 글이 바뀌기 전부터 문서에 있어야 읽힌다
             '<div class="sc-live" role="status"></div>'
             f'<script>{ui.BUSY_JS}</script><script>{ui.TALKBG_JS}</script><script>{ui.SESSIONCHAT_JS}</script><script>{ui.DECSEND_JS}</script><script>{ui.TALKZOOM_JS}</script><script>{ui.TALKMEDIA_JS}</script><script>{ui.DECCARD_JS}</script>'
-            # ⋮ 메뉴(이슈 #20061) — 묶을 때 `root.scApi`(SESSIONCHAT_JS)·`talkZoom`(TALKZOOM_JS)을 읽으니 둘 뒤다
-            f'<script>{ui.TALKMENU_JS}</script>'
+            # ⋮ 메뉴(이슈 #20061) — 묶을 때 `root.scApi`(SESSIONCHAT_JS)·`talkZoom`(TALKZOOM_JS)을 읽으니 둘 뒤다. 모델 시트의
+            # 짝 맞추기(`MODELPICK_JS`, 이슈 #20644)가 그 앞이고, 표는 메뉴의 `data-models` 다
+            f'<script>{ui.MODELPICK_JS}</script><script>{ui.TALKMENU_JS}</script>'
             + _driver_js() +
             # 본문 팝업·머리 ⋮ 칸 창 API(이슈 #20420 ③④) — ⋮ 는 sessionchat.js 가 묶은 머리 단추를 누르니 그 뒤다
             f'<script>{ui.TALKBODY_JS}</script>'

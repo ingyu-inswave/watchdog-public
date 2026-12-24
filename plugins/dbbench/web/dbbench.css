@@ -395,9 +395,9 @@
   /* 띠가 서 있는 동안 셸의 떠 있는 ＋(web/shell.css 「떠 있는 메뉴와 조수 단추」)를 띠 위로 올린다 — 띠 마지막 줄을 가리지 않게.
      값은 스크립트가 body 에도 싣는 --dbb-band-h 다 */
   body:has(#dbb-band:not([hidden])) .fab,body:has(#dbb-band:not([hidden])) .fabtog{
-    bottom:calc(65px + var(--dbb-band-h,0px) + env(safe-area-inset-bottom))}
+    bottom:calc(65px + var(--dbb-band-h,0px) + var(--sab))}
   /* 마킹 알약(web/shell.css `.markpill`, 하단 탭 위 왼쪽)도 같다 — 띠 첫 글자를 가렸다(#20183 판 2 캡처) */
-  body:has(#dbb-band:not([hidden])) .markpill{bottom:calc(72px + var(--dbb-band-h,0px) + env(safe-area-inset-bottom))}
+  body:has(#dbb-band:not([hidden])) .markpill{bottom:calc(72px + var(--dbb-band-h,0px) + var(--sab))}
   .dbb .dbb-ptr{display:flex;justify-content:center;align-items:center;gap:8px;height:0;overflow:hidden;
     font-size:var(--dbb-fs-meta);color:var(--muted)}
   .dbb .dbb-ptr.ready{color:var(--text)}

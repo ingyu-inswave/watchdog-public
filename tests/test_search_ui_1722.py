@@ -185,7 +185,7 @@ def _run(tmp_path, script, name, *args):
 def test_branch_group_in_a_real_browser(tmp_path, monkeypatch):
     _edge(tmp_path, monkeypatch)
     assert sync_index(["names"])["sources"]["names"]["error"] is None
-    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(deadline_ms=5000) for c in searchstream.CONTRIBUTORS))
+    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(soft_ms=5000) for c in searchstream.CONTRIBUTORS))
     out = _run(tmp_path, _BRANCH_JS, "branch_ui.mjs")
     groups = dict(out["groups"])
     assert groups["branch"].startswith("브랜치·워크트리") and "안 본 1곳" in groups["branch"], out["groups"]
@@ -258,7 +258,7 @@ console.log(JSON.stringify(out));
 @pytest.mark.skipif(not _HAS_PW, reason="Playwright·node 없음")
 def test_branch_state_lines_in_a_real_browser(tmp_path, monkeypatch):
     _edge(tmp_path, monkeypatch, sync=False)
-    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(deadline_ms=5000) for c in searchstream.CONTRIBUTORS))
+    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(soft_ms=5000) for c in searchstream.CONTRIBUTORS))
     building = [["building", "브랜치·워크트리는 이번에 찾지 않았다 — 관제소가 뜬 뒤 변경분을 처음 모으는 중이다(1분 남짓). 다시 찾기"]]
     out = _run(tmp_path, _STATE_JS, "state_building.mjs", "shared")        # 목록 없음 → building, develop 줄은 있다
     assert out["state"] == building, out

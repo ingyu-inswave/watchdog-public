@@ -9,14 +9,14 @@
 계약 세 줄:
 - **행이 없으면 공장값이 오늘 동작과 바이트 동일**하다(발사 프롬프트·
   `run_claude` kwargs 불변) — `tests/test_defaults.py` 가 `inspect.signature(
-  tracker.create)` 와 대조한다 — 예외 셋: `launch.acct_floor`(90, 스냅숏 없는 관제소에서는 오늘 동작과 같다)·`launch.limit_wake`·`launch.limit_wake_batch`(스냅숏이 없으면 아무것도 안 한다, 이슈 #20275)·`subagent.*` 여섯(모델을 안 적은 subagent 호출을 세션 모델 대신 사람이 고른 모델로 채운다, 결정 20339.2)·`resv.first_pick`(여유가 없을 때만 오늘과 다르다, 이슈 #20485 3-2)·`launch.pace`(자동 — 스냅숏이 없는 관제소에서는 늘 보통이라 오늘 동작과 같다, 이슈 #20511).
+  tracker.create)` 와 대조한다 — 예외 셋: `launch.acct_floor`(90, 스냅숏 없는 관제소에서는 오늘 동작과 같다)·`launch.limit_wake`·`launch.limit_wake_batch`(스냅숏이 없으면 아무것도 안 한다, 이슈 #20275)·`subagent.model_*` 여섯(모델을 안 적은 subagent 호출을 세션 모델 대신 사람이 고른 모델로 채운다, 결정 20339.2)·`resv.first_pick`(여유가 없을 때만 오늘과 다르다, 이슈 #20485 3-2)·`launch.pace`(자동 — 스냅숏이 없는 관제소에서는 늘 보통이라 오늘 동작과 같다, 이슈 #20511).
 - **기존 키의 주인 판정은 안 건드린다** — merge.auto 는 merge_queue 가, cal 키
   (cal.overlay_personal)는 google 플러그인이 판정한다(판 G 가 그 칸을 플러그인 설정
   자리로 옮겼다. `cal.view` 는 판 3 에서 걷혔다 — 첫 보기 기억은 `plan.view`). 여기 `coerce` 는 그 판정과 **동치**여야 하고(raw ∈
   {"","0","1"} 전수), 어긋나면 같은 테스트가 잡는다. overlay 의 '명시 "0" 이어야
   꺼짐'(tracker.setting_get 주석)이 bool 판정을 키마다 갈라 둔 이유다.
 - import 는 `tracker`·`claude_run`·`people` 까지(셋 다 `config` 와 `tracker` 만 끌어온다) —
-  `issues`·`dispatch` 는 **금지**(순환·무게).
+  `issues`·`dispatch` 는 **금지**(순환·무게). `driver` 는 세션 모델 칸(`pick`)이 물을 때만 함수 안에서 싣는다.
 
 Spec = (key, group, label, help, kind, options, default, validate)
 - kind ∈ select · int · bool · text · secret(text 와 같은 검증이고, 화면은 값을 다시 보이지 않는다 —
@@ -27,6 +27,8 @@ Spec = (key, group, label, help, kind, options, default, validate)
 - default: 저장 문자열 그대로(int 도 int 로 둔다 — coerce 가 돌려주는 형).
 - validate: text 는 정규식(전체 일치), bool 은 raw→bool 진리 함수, int 는 받는 폭 `range`(이슈 #20252 — 폭 안이면
   선택지 밖 수도 받는다. None 이면 선택지만 받는 옛 꼴이고 화면도 고르기 칸이다). 그 밖엔 None.
+- pick: 모델·effort 칸의 쓰임과 갈래(`PICKS`). `session.*` 이면 `options` 는 Claude 의 보기이고, 보이는 것은 켠 구동기의 목록
+  (`options_of`)이며 받는 값은 실린 구동기 어느 것의 것이든이다(`driver.model_ok`). 나머지는 `options` 가 전부다.
 
 API: `spec(key)` · `form_name(key)`(`.`→`_`) · `coerce(key, raw)`(순수) ·
 `accepts(key, raw)`(저장 게이트) · `reject(key, raw)`(게이트가 거절한 까닭 한 줄) · `bounds(key)`(int 폭) · `get(conn, key)` · `load(conn, group=None)` ·
@@ -34,8 +36,10 @@ API: `spec(key)` · `form_name(key)`(`.`→`_`) · `coerce(key, raw)`(순수) ·
 (`d["launch.model"]`) — 그룹 접두를 벗기면 독자 쪽 grep 그물(모든 키에 독자가
 있다)이 키 문자열을 못 찾는다.
 """
+import contextlib
 import json
 import re
+import traceback
 from collections import namedtuple
 
 import claude_run
@@ -45,8 +49,12 @@ import view
 
 # `scope` — 「team」은 모두가 같은 값(`setting` 표), 「person」은 사람마다(`people.pref_*`; 개인 콘솔은 같은 `setting` 표).
 # `team_ask` — 플러그인 칸이 팀에 걸 때 확인받는지(`True`·`False`, `None` 은 안 적음 = 확인받는다, 설계 7.3.1).
-Spec = namedtuple("Spec", "key group label help kind options default validate scope team_ask",
-                  defaults=("team", None))
+Spec = namedtuple("Spec", "key group label help kind options default validate scope team_ask pick",
+                  defaults=("team", None, ""))
+PICKS = tuple(f"{use}.{what}" for use in ("session", "short", "subagent") for what in ("model", "effort"))
+# 보기가 등록한 PC 인 칸(이슈 #20676). 등록에서 빠진 값도 지우지 않는다 — 「없음」으로 읽으면 사본이 말없이 멎는다.
+PC_PICK = "pc.copy"
+_PC_NAME = re.compile(r"[a-z0-9][a-z0-9\-]{0,23}")     # `pcs.validate` 의 이름 꼴
 
 # 그룹 id → 화면 카드 제목. 순서가 곧 화면 순서.
 GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`settings_page._desk_card`, 이슈 #20433)
@@ -60,8 +68,10 @@ GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`
           ("image", "첨부 그림"),        # 줄인 사본의 상한 — 독자는 `imgcap.cap`(이슈 #20568 판 3)
           ("subagent", "subagent 모델"),
           ("subctx", "subagent 맥락"),   # 키는 `subagent.*` 지만 카드는 모델(이슈 #20339)과 따로 선다(이슈 #20341)
+          ("once", "요약·분류·판 짜기·재해석"),   # 한 번 부르고 끝나는 호출과 세션(이슈 #20644)
           ("pcpick", "무거운 실행 고르기"),   # 키는 `pc.*` — 등록 카드 「PC」(`sec-pc`)와 따로 선다(이슈 #20545)
           ("pcperf", "다른 PC 의 성능"),      # 키는 `pc.procs` — 성능 탭이 `/settings#sec-g-pcperf` 로 잇는다(이슈 #20559)
+          ("pccopy", "사본 PC"),        # 관제소 자료의 사본을 둘 PC(이슈 #20676)
           ("issue", "이슈 등록 기본값"),
           ("steward", "이슈 정리"),
           ("dispose", "위임 처분"),
@@ -112,6 +122,15 @@ CHAT_SAME = ("", "세션 발사 기본값과 같게")
 CHAT_MODEL_OPTIONS = (CHAT_SAME,) + tuple((v, v) for v in claude_run.MODELS)
 CHAT_EFFORT_OPTIONS = (CHAT_SAME,) + tuple((v, v) for v in claude_run.EFFORT_LEVELS)
 
+# 짧은 부름과 subagent 의 보기(이슈 #20644) — 이름의 정본은 `claude_run.SHORT_MODELS` 다. 한 번 도는 세션(판 짜기·재해석)은
+# 세션 목록을 쓰되 「-」(CLI 기본)를 두지 않는다.
+SHORT_MODEL_OPTIONS = tuple((v, v) for v in claude_run.SHORT_MODELS)
+SHORT_EFFORT_OPTIONS = tuple((v, v) for v in claude_run.EFFORT_LEVELS)
+ONCE_MODEL_OPTIONS = tuple((v, v) for v in claude_run.MODELS)
+
+# fable 을 고를 수 있는 칸의 설명 끝에 붙는다 — 고르는 자리에서 값을 알게 한다(단가의 정본은 `usageprice.PRICES`).
+FABLE_COST = "fable 은 입력과 출력이 opus 의 두 배, sonnet 의 네 배 단가다"
+
 # 권한 모드 select(이슈 #197) — 허용 값의 SOT 는 claude_run.PERM_MODES(CLI 계약).
 # '-' = 지정 안 함. plan 은 "이 이슈는 설계까지만" 의 표기이자 강제다 — 세션이
 # 계획서를 내고 승인 대기(blocked)에서 멈추고, 그 blocked 가 기존 알림 경로를
@@ -155,6 +174,8 @@ AUTO_MODE_OPTIONS = ((MODE_SAME, "위 방향과 같게"),) + SESSION_MODE_OPTION
 CTX_CHOICES = (25, 30, 40, 50, 60, 70, 80, 90)
 CTX_RANGE = range(10, 91)
 CTX_DEFAULT = 70
+# 상한 % 의 눈금 — 관제소가 띄우는 세션의 맥락 창(100만 토큰)이다. 세션이 끊을 선은 이 창의 % 를 토큰으로 바꾼 값이다(이슈 #20692).
+CTX_WINDOW = 1_000_000
 
 LEVEL_CAP_MAX = 50        # 동시 상한 여섯 칸(기준값 둘, 단계마다의 수 넷)이 받는 끝 — 까닭은 아래 `LEVEL_CAP_RANGE`
 
@@ -193,6 +214,9 @@ DISPOSE_SAMPLE_K_CHOICES = (0, 2, 3, 5)
 DISPOSE_SAMPLE_K_RANGE = range(0, 21)
 # 다음 처리 카드 건수 — 0 이면 카드가 없다. 위 끝 5 는 `flow.NEXT_MAX` 와 같다(그 밖은 어차피 잘린다).
 NEXT_N_RANGE = range(0, 6)
+# 공유 화면의 줄 수(이슈 #20652) — 폰 한 화면에 결정과 「새로 시작」까지 서는 폭이다.
+SHARE_RECENT_RANGE = range(3, 9)
+SHARE_OFTEN_RANGE = range(0, 4)
 # 규칙 화면(이슈 #20293)의 재기 기준 셋 — 규칙 파일 글자 상한, 상한 가까움 %, 메모리 목차 목표 %. 독자는 `rules.limits`.
 RULES_LIMIT_CHOICES = (8000, 10000, 12000, 15000)
 RULES_LIMIT_RANGE = range(1000, 100001)
@@ -235,9 +259,17 @@ SECRETARY_SWAP_CHOICES = (0, 80000, 100000, 120000, 150000, 200000)
 SECRETARY_IDLE_RANGE = range(10, 46)
 # 위 `*_CHOICES` 는 화면 숫자 칸의 제안이고, 받는 값은 `*_RANGE` 다(이슈 #20252 — 사람이 수를 직접 적는다).
 
-# subagent 모델(이슈 #20339) — 플러그인 훅 `claude-plugin/hooks/subagent-model.py` 가 모델을 안 적은 Agent 호출에 채우는 값.
-# 「채우지 않음」(`inherit`)은 그 역할을 채우지 않는다 — 그때는 정의의 `model:`, 없으면 전역 `CLAUDE_CODE_SUBAGENT_MODEL`, 없으면 세션 모델이 정한다. 값 목록은 훅의 `CHOICES` 와 같아야 한다(`tests/test_subagent_model_hook.py`).
-SUBAGENT_MODEL_OPTIONS = (("sonnet", "sonnet"), ("opus", "opus"), ("haiku", "haiku"), (INHERIT, "채우지 않음"))
+# subagent 모델·effort(이슈 #20339) — 플러그인 훅 `claude-plugin/hooks/subagent-model.py` 가 모델이나 effort 를 안 적은 Agent 호출에
+# 그 칸을 채우는 값. 「채우지 않음」(`inherit`)은 그 칸을 채우지 않는다 — 모델은 정의의 `model:`, 없으면 전역 `CLAUDE_CODE_SUBAGENT_MODEL`,
+# 없으면 세션 모델이 정하고, effort 는 정의의 `effort:`, 없으면 세션 값이 정한다. 값 목록은 훅의 `CHOICES`·`EFFORTS` 와 같아야
+# 한다(`tests/test_subagent_model_hook.py`).
+SUBAGENT_MODEL_OPTIONS = SHORT_MODEL_OPTIONS + ((INHERIT, "채우지 않음"),)
+SUBAGENT_EFFORT_OPTIONS = ((INHERIT, "채우지 않음"),) + SHORT_EFFORT_OPTIONS
+
+def ctx_tokens(pct):
+    """컨텍스트 상한 % → 끊을 선(토큰). 발사가 세션 env 에 싣고(`dispatch._launch_now`), 기본값은 `subbrake.export` 가 파일로 낸다."""
+    return int(pct) * CTX_WINDOW // 100
+
 
 def parse_ctx(raw, default=CTX_DEFAULT):
     """폼·API 의 ctx_max → 허용 폭(`CTX_RANGE`) 안 정수. 밖이면 `default` — 발사가 값 검증
@@ -327,6 +359,16 @@ SPECS = (
          "워크트리 정리, push, 배포, 회차 시작 같은 뒷정리 줄을 이슈 기록에서 바로 앞 줄 밑에 접을지. "
          "「모두 펴기」면 제 시각에 따로 서고 처음에 펴는 줄 수에도 든다. 실패·되돌림 줄은 접지 않는다",
          "select", (("fold", "접기"), ("open", "모두 펴기")), "fold", None, "person"),
+    # 미리 지은 화면을 먼저 내기(이슈 #20669) — 독자는 `console._pb_first`(→ `prebuild.Manager`). 뒤에서 다시 짓는 간격은 이 값의 3분의 1이다
+    Spec("prebuild.first_s", "ui", "방금 지은 화면을 먼저 보이기",
+         "이슈 목록·이슈 상세·머지 화면을 열 때, 그새 무엇이 바뀌었어도 이 시간 안에 지어 둔 화면이면 먼저 보이고 뒤에서 고친다. "
+         "내가 무엇을 누른 뒤와 그 이슈의 것이 바뀐 상세는 늘 새로 짓는다. 끔이면 무엇이든 바뀔 때마다 새로 지어 기다린다",
+         "select", (("0", "끔"), ("10", "10초"), ("30", "30초"), ("60", "60초")), "60", None),
+    # 느려짐 알림(이슈 #20671) — 독자는 `selfcheck._speed_limit`. 공장값 0.7초는 사람이 승인한 값이다(결정 20663.4)
+    Spec("speed.alert_s", "ui", "화면이 느려지면 알리기",
+         "하루 한 번 저녁에, 그날 새로 연 화면의 응답 시간 가운데 값이 이보다 느리면 한 번 알리고 다시 빨라지면 한 번 알린다. "
+         "새로 연 화면이 100번에 못 미친 날은 보지 않는다",
+         "select", (("0", "끔"), ("0.5", "0.5초"), ("0.7", "0.7초"), ("1", "1초")), "0.7", None),
     # 새 이슈 창(이슈 #20485 판 2 3-1) — 독자는 `newissue.frag`(→ 폼 `data-ni-primary`·`data-ni-after`·보던 화면 체크) → `web/newissue.js`
     Spec("newissue.primary", "ui", "새 이슈 창 — 채운 단추",
          "새 이슈 창에서 채운 단추와 Ctrl+Enter 가 무엇을 할지. 담기만이면 세션은 이슈에서 따로 띄운다",
@@ -349,6 +391,11 @@ SPECS = (
          "이슈·결정·대화 화면에서 저장소 파일 링크를 누를 때. 「따로 창」은 메뉴 없이 그 파일만 띄우고 크기는 「따로 창 크기」를 따른다. "
          "Ctrl+누름과 가운데 누름은 늘 새 탭이다. 코드 화면 안에서 파일을 오갈 때와 폰은 바뀌지 않는다",
          "select", (("window", "따로 창"), ("page", "링크대로 (새 탭이나 그 자리)")), "window", None),
+    # 새 창으로 여는 관제소 화면 링크(이슈 #20665) — 같은 길로 `<body data-linkwin>` 에 싣는다. 파일 링크는 위 `desk.code_open` 이 맡는다
+    Spec("desk.link_open", "ui", "새 창 링크 열기",
+         "데스크톱에서 새 창으로 열리는 이슈·결정·대화·문서 링크를 누를 때. 「따로 창」은 메뉴와 상태 표시줄 없이 그 화면만 띄우고 "
+         "크기는 「따로 창 크기」를 따른다. 「링크대로」면 관제소가 통째로 하나 더 뜬다. Ctrl+누름과 가운데 누름은 늘 새 탭이고 폰은 바뀌지 않는다",
+         "select", (("window", "따로 창"), ("page", "링크대로 (새 탭)")), "window", None),
     # 독자는 `repo_panel.render`(이슈 #20179 판 5 작업 3, r1 판단 20) — 정리 칸 고르는 판의 「고르면 다음 이슈로」 끄개가 같은 값을 바꾼다.
     Spec("repo.pick_advance", "ui", "고르면 다음 이슈로",
          "「안 정함」 정리 칸의 고르는 판에서 저장소를 고르면 같은 판에 다음 이슈가 바로 들어온다. 끄면 고른 뒤 판이 닫힌다",
@@ -359,8 +406,12 @@ SPECS = (
          "코드·문서·대화 화면에서 글을 고르면 그 옆에 묻기 단추를 띄운다",
          "select", (("on", "띄운다"), ("off", "안 띄운다")), "on", None, "person"),
     Spec("here.model", "ui", "여기서 묻기 — 답하는 모델",
-         "물음에 답하는 모델. 일하는 세션과 따로 부른다",
-         "select", (("haiku", "haiku"), ("sonnet", "sonnet"), ("opus", "opus")), "sonnet", None, "person"),
+         "물음에 답하는 모델. 일하는 세션과 따로 부른다. "
+         + FABLE_COST,
+         "select", SHORT_MODEL_OPTIONS, "sonnet", None, "person", pick="short.model"),
+    Spec("here.effort", "ui", "여기서 묻기 — 답하는 effort",
+         "물음에 답할 때의 effort. 높을수록 오래 생각하고 답이 늦다. high 부터는 두 분까지 기다린다",
+         "select", SHORT_EFFORT_OPTIONS, "low", None, "person", pick="short.effort"),
     Spec("here.scope", "ui", "여기서 묻기 — 함께 읽는 글",
          "답할 때 읽던 글을 얼마나 함께 보낼지",
          "select", (("all", "글 전체"), ("near", "고른 글 둘레만")), "all", None, "person"),
@@ -382,6 +433,15 @@ SPECS = (
     Spec("view.theme", "view", "테마",
          "모든 화면의 색. 「기본」은 기기의 밝음·어두움을 따른다. 터미널 테마는 글꼴도 고정폭이다",
          "select", view.THEMES, view.THEMES[0][0], None, "person"),
+    # 대화 화면에만 걸리는 둘(이슈 #20662) — 저장과 다른 창 맞추기는 위 셋과 같은 길이고, 읽는 것은 `web/talk.css` 다. 줄 길이는 `talk.width`(화면·동작)
+    Spec("view.talk_gap", "view", "대화 줄 간격",
+         "대화 화면에서 세션이 쓴 글의 줄 사이. 문단, 목록, 소제목 사이도 함께 바뀐다. 데스크톱과 폰이 같은 값을 쓴다. 대화 화면에서 "
+         "Alt 와 + 또는 - 로도 바꾼다",
+         "select", tuple((str(v), n) for v, n in view.TALK_GAPS), str(view.GAP_DEF), None, "person"),
+    Spec("view.talk_font", "view", "대화 글꼴",
+         "대화 화면의 글꼴. 다른 화면은 그대로다. 프리텐다드(1.5MB)와 IBM 플렉스(0.8MB)는 그 글꼴로 대화를 처음 열 때 파일을 받는다. 노토 하나로는 기기에 노토가 "
+         "없으면 기기 글꼴이다. 터미널 테마에서는 고정폭 글꼴이 이긴다",
+         "select", view.TALK_FONTS, view.TALK_FONTS[0][0], None, "person"),
     # 독자는 `mineadd.project_names`(이슈 #20152 판 2, 1회차 판단 57) — 「내가 할 일」 한 줄 담기 아래 프로젝트 단추의 차례
     Spec("mine.proj_order", "ui", "한 줄 담기 프로젝트 차례",
          "「내가 할 일」 한 줄 담기 아래 프로젝트 단추를 어떤 차례로 세울지. 마지막에 쓴 순은 직접 하는 일을 가장 최근에 담은 프로젝트가 앞이다",
@@ -399,9 +459,9 @@ SPECS = (
     # 폰이 읽는 값이라 데스크톱은 보지 않는다. 결정 20564.18
     # 폰 하단 「검색」 칸(이슈 #20619) — 독자는 `phoneslot.warm` → `ui.set_nav_find` 캐시 → `ui._team_nav` 의 `data-find` → web/findpress.js
     Spec("nav.find", "ui", "하단 검색 칸을 누르면",
-         "폰에서 하단 「검색」 칸을 누를 때. 화면 필터 먼저는 이 화면의 필터에 커서를 주고 한 번 더 누르면 통합 검색이다. "
-         "필터가 없는 화면은 바로 통합 검색이다",
-         "select", (("screen", "화면 필터 먼저"), ("all", "바로 통합 검색")), "screen", None, "person"),
+         "폰에서 하단 「검색」 칸을 누를 때. 바로 통합 검색은 한 번에 통합 검색이 열린다. 화면 필터 먼저는 이 화면의 필터에 "
+         "커서를 주고 한 번 더 누르면 통합 검색이다. 필터가 없는 화면은 어느 쪽이든 바로 통합 검색이다",
+         "select", (("screen", "화면 필터 먼저"), ("all", "바로 통합 검색")), "all", None, "person"),
     Spec("nav.retap", "ui", "켜진 하단 탭을 다시 누르면",
          "폰에서 켜진 하단 탭을 다시 누를 때. 목록을 내린 동안에는 어느 쪽이든 맨 위로 간다",
          "select", (("view", "화면 안 보기 바꾸기"), ("top", "맨 위로만")), "view", None, "person"),
@@ -410,6 +470,17 @@ SPECS = (
     Spec("chat.phone_slot", "ui", "폰 하단 오른쪽 끝 단추",
          "그 단추를 길게 눌러도 고른다. 여기에 없는 둘은 폰 메뉴의 「이슈」 아래에 선다. 데스크톱은 그대로다",
          "select", (("secretary", "조수"), ("chat", "대화"), ("field", "지원")), "secretary", None, "person"),
+    # 폰 공유로 온 파일을 넣을 자리 고르기(이슈 #20652) — 독자는 `share_page.first`. 두 묶음을 합친 줄 수의 상한(최근 줄 수 + 1)은 코드가 정한다
+    Spec("share.recent", "ui", "공유 화면 — 최근 대화 줄 수",
+         "폰에서 파일을 관제소로 공유하면 서는 「어디에 넣을까」 화면의 최근 대화. 「자주 공유한 곳」이 서면 합쳐서 한 줄 많은 데까지만 보인다",
+         "int", ((3, "3줄"), (5, "5줄"), (8, "8줄")), 3, SHARE_RECENT_RANGE, "person"),
+    Spec("share.often", "ui", "공유 화면 — 자주 공유한 곳 줄 수",
+         "「어디에 넣을까」 맨 위에 자주 또는 최근에 공유해 보낸 대화를 몇 줄 세울지",
+         "int", ((0, "안 세움"), (2, "2줄"), (3, "3줄")), 2, SHARE_OFTEN_RANGE, "person"),
+    # 대화 글의 줄 길이(이슈 #20662) — 독자는 `talkview.read_prefs`(→ 대화 면 뿌리 `data-width` → `web/talk.css`). 줄 간격과 글꼴은 「보기」 그룹이다
+    Spec("talk.width", "ui", "대화 글 줄 길이",
+         "데스크톱 대화 화면에서 글 한 줄이 어디서 꺾일지. 표와 코드, 도구 줄은 그대로 넓게 쓴다. 폰은 화면 폭이 정한다",
+         "select", (("short", "짧게 (한 줄 약 75자)"), ("mid", "중간 (약 100자)"), ("wide", "넓게 (약 135자)")), "wide", None, "person"),
     # ---- 세션 발사 기본값(이슈 상세 「옵션 바꿔 띄우기」 폼의 초기값 · 자동 이어발사의 빈칸 채움) ----
     Spec("launch.mode", "launch", "방향",
          "세션이 어디까지 하고 멈추나. 띄울 때 고른 방향은 이슈에 적혀 다음 회차로 이어진다. 조사만과 설계까지는 리포트만 "
@@ -417,11 +488,12 @@ SPECS = (
          "select", SESSION_MODE_OPTIONS, "review", None),
     Spec("launch.model", "launch", "모델",
          "이슈를 처음 띄울 때의 모델. 사람이 누른 띄우기, 조수에게 부탁했거나 사람 글에서 나온 이슈, 승인된 이슈의 자동 발사가 "
-         "쓴다. 세션이 스스로 찾아 띄운 것은 아래 「세션이 찾아 띄울 때」, 다음 회차는 아래 이어·재개 회차 칸을 쓴다",
-         "select", SESSION_MODEL_OPTIONS, "opus", None),
+         "쓴다. 세션이 스스로 찾아 띄운 것은 아래 「세션이 찾아 띄울 때」, 다음 회차는 아래 이어·재개 회차 칸을 쓴다. "
+         + FABLE_COST,
+         "select", SESSION_MODEL_OPTIONS, "opus", None, pick="session.model"),
     Spec("launch.effort", "launch", "effort",
          "이슈를 처음 띄울 때의 effort. 쓰이는 발사는 위 「모델」과 같다. '-' 는 지정 안 함(CLI 기본)",
-         "select", SESSION_EFFORT_OPTIONS, "-", None),
+         "select", SESSION_EFFORT_OPTIONS, "-", None, pick="session.effort"),
     # 자동 발사의 방향 둘(이슈 #20611, 결정 20611.1) — 독자는 `launchmode.auto`. 이슈에 적힌 방향이 이 칸보다 먼저다.
     Spec("launch.auto_mode", "launch", "자동 발사 방향",
          "승인 대기열과 부탁받아 바로 띄운 이슈가 처음 뜰 때의 방향. 이슈에 적힌 방향이 있으면 그것을 쓴다",
@@ -430,20 +502,22 @@ SPECS = (
     # 앞 세션 값 → 위 설정 기본이다. 공장값 「물려받기」는 이 칸을 건너뛰어 오늘 동작과 같다.
     Spec("launch.next_model", "launch", "이어 회차 모델",
          "합격선 안 이어달리기·인계 후속·닫기 뒤 다음 판으로 뜨는 회차의 모델. 물려받기는 판에 정한 값이 없으면 "
-         "앞 세션 값을 쓴다(오늘 동작)",
-         "select", ROUND_MODEL_OPTIONS, INHERIT, None),
+         "앞 세션 값을 쓴다(오늘 동작). "
+         + FABLE_COST,
+         "select", ROUND_MODEL_OPTIONS, INHERIT, None, pick="session.model"),
     Spec("launch.next_effort", "launch", "이어 회차 effort",
          "합격선 안 이어달리기·인계 후속·닫기 뒤 다음 판으로 뜨는 회차의 effort. 물려받기는 판에 정한 값이 없으면 "
          "앞 세션 값을 쓴다(오늘 동작)",
-         "select", ROUND_EFFORT_OPTIONS, INHERIT, None),
+         "select", ROUND_EFFORT_OPTIONS, INHERIT, None, pick="session.effort"),
     Spec("launch.resume_model", "launch", "재개 회차 모델",
          "push·머지·결정 답·착지·날짜로 다시 뜨는 회차의 모델. 물려받기는 판에 정한 값이 없으면 앞 세션 값을 "
-         "쓴다(오늘 동작)",
-         "select", ROUND_MODEL_OPTIONS, INHERIT, None),
+         "쓴다(오늘 동작). "
+         + FABLE_COST,
+         "select", ROUND_MODEL_OPTIONS, INHERIT, None, pick="session.model"),
     Spec("launch.resume_effort", "launch", "재개 회차 effort",
          "push·머지·결정 답·착지·날짜로 다시 뜨는 회차의 effort. 물려받기는 판에 정한 값이 없으면 앞 세션 값을 "
          "쓴다(오늘 동작)",
-         "select", ROUND_EFFORT_OPTIONS, INHERIT, None),
+         "select", ROUND_EFFORT_OPTIONS, INHERIT, None, pick="session.effort"),
     # 단계 상한(이슈 #20356) — 독자는 `issues._stage_cap`. 설계 때 고른 높은 effort 가 구현 회차로 물려 내려가지 않게 한다.
     Spec("launch.impl_effort_cap", "launch", "구현 단계 이후 effort 상한",
          "이슈가 구현·머지·내보내기 단계면 자동으로 뜨는 회차의 effort 를 이 값 밑으로 깎는다. 설계 단계와 단계를 모르는 "
@@ -453,7 +527,9 @@ SPECS = (
          "plan 은 '이 이슈는 설계까지만' — 후속·이어발사엔 승계되지 않는다",
          "select", SESSION_PERM_OPTIONS, "-", None),
     Spec("launch.ctx_max", "launch", "컨텍스트 상한",
-         "프롬프트 끝에 붙는 예산 지침의 %. 쓰이는 발사는 위 「모델」과 같고, 다음 회차는 앞 세션 값이 우선",
+         "세션이 맥락을 이만큼(100만 토큰의 %) 쓰면 새 세션으로 넘기라고 알린다. 바꾼 값은 다음에 띄우는 세션부터 먹고, "
+         "다음 회차는 앞 세션 값이 우선이다. 관제소가 띄우지 않은 세션은 지금 값을 따른다. 조수는 늘 25%, "
+         "기술지원·내 도구 잇기·임시 조수는 늘 90%다",
          "int", tuple((c, f"{c}%") for c in CTX_CHOICES), CTX_DEFAULT, CTX_RANGE),
     # 「후속 자동 발사 기본 체크」(launch.auto_next)는 이슈 #1481 에서 걷었다 — 세션이 넘기면 그 체크와
     # 상관없이 뜨므로 발사 칸도 이 설정도 더 하는 일이 없다. 저장된 옛 행은 읽는 키가 없어 쓰이지 않는다.
@@ -473,16 +549,17 @@ SPECS = (
     # 컨텍스트 25%)을 물려받지 않는다. 같은 명령이라도 사람이 바란 일(`issues._is_asked`)은 위 일반 기본값이다(이슈 #20432).
     Spec("launch.spawn_model", "launch", "세션이 찾아 띄울 때 모델",
          "세션이 일하다 찾은 다른 문제를 사람에게 묻지 않고 이슈로 열어 바로 띄울 때만 쓴다(기록에는 「판 밖 발사」로 남는다). "
-         "조수에게 부탁했거나 사람 글에서 나온 이슈는 위 「모델」을 쓴다",
-         "select", SESSION_MODEL_OPTIONS, "opus", None),
+         "조수에게 부탁했거나 사람 글에서 나온 이슈는 위 「모델」을 쓴다. "
+         + FABLE_COST,
+         "select", SESSION_MODEL_OPTIONS, "opus", None, pick="session.model"),
     Spec("launch.spawn_effort", "launch", "세션이 찾아 띄울 때 effort",
          "위 「세션이 찾아 띄울 때 모델」과 같은 발사의 effort. '-' 는 지정 안 함(CLI 기본)",
-         "select", SESSION_EFFORT_OPTIONS, "medium", None),
+         "select", SESSION_EFFORT_OPTIONS, "medium", None, pick="session.effort"),
     Spec("launch.spawn_mode", "launch", "세션이 찾아 띄울 때 방향",
          "위 「세션이 찾아 띄울 때 모델」과 같은 발사의 방향. 「위 방향과 같게」는 맨 위 「방향」을 따른다",
          "select", AUTO_MODE_OPTIONS, MODE_SAME, None),
     Spec("launch.spawn_ctx_max", "launch", "세션이 찾아 띄울 때 컨텍스트 상한",
-         "같은 발사의 프롬프트 끝 예산 지침의 %. 작은(S) 일 한 건을 한 세션에 끝낼 몫",
+         "같은 발사에서 새 세션으로 넘기라고 알리는 선(100만 토큰의 %)과 발사문 예산 지침의 %. 작은(S) 일 한 건을 한 세션에 끝낼 몫",
          "int", tuple((c, f"{c}%") for c in CTX_CHOICES), 40, CTX_RANGE),
     Spec("launch.spawn_cap", "launch", "바로 띄우기 동시 상한",
          "이슈를 열자마자 띄운(`issue-new --now`) 세션이 이 수만큼 살아 있으면 새 것은 기다렸다가 자리가 나면 뜬다. "
@@ -534,11 +611,12 @@ SPECS = (
          "계정 사용량을 모르면 정한 때 예약은 막지 않고, 「계정 여유가 돌아오면」 예약은 읽힐 때까지 기다린다. 자동 전환이 켜져 있으면 활성 계정과 바꿀 계정 중 여유가 큰 쪽으로 판정한다",
          "int", tuple((n, "0 (끔)" if n == 0 else f"{n}%") for n in ACCT_FLOOR_CHOICES),
          90, ACCT_FLOOR_RANGE),
-    # 팀 이슈 자동 발사(이슈 #20524) — 독자는 `teamsync.auto_here`(→ `tracker.launch_queue`·`batch.slot_waiters`·`batch.acct_waiters`).
+    # 팀 이슈 자동 발사(이슈 #20524) — 독자는 `teamsync.auto_here`(→ `tracker.launch_queue`·`batch.slot_waiters`·`batch.acct_waiters`)와
+    # `teamsync.auto_clause`(→ 분류·정리·보류 재고·위임 처분·묵은 이슈·판 깨우기 배치, 이슈 #20690).
     # 설정 표는 콘솔마다라 같은 팀 계정으로 붙은 PC 마다 따로 켜고 끈다.
     Spec("launch.team_auto", "launch", "팀 이슈 자동 발사",
-         "끄면 이 PC 의 승인 대기열·바로 띄우기 자리 재개·계정 여유 재개가 팀 이슈를 고르지 않는다(개인 이슈는 그대로). "
-         "같은 팀 계정으로 PC 를 둘 이상 붙였으면 팀 이슈를 띄울 PC 하나만 켜 둔다. 켜 두어도 이슈 저장소가 이 PC 에 "
+         "끄면 이 PC 는 팀 이슈를 스스로 띄우지도, 배치로 분류·정리하거나 묻지도 않는다(개인 이슈는 그대로). 예약은 이 PC 에서 "
+         "띄웠거나 건 것만 깨운다. 같은 팀 계정으로 PC 를 둘 이상 붙였으면 하나만 켜 둔다 — 모두 끄면 팀 이슈를 분류할 PC 가 없다. 켜 두어도 이슈 저장소가 이 PC 에 "
          "안 묶인 팀 이슈는 건너뛴다. 사람이 누른 띄우기와 결정 답 재개는 막지 않는다",
          "bool", (), "1", _is_one),
     # 예약 시각(이슈 #20485 3-2) — 독자는 `resv_view._when`(시각 칸 처음 값)과 `issues._handoff_wait_until`(날짜만 준 `--wait-until`).
@@ -574,11 +652,12 @@ SPECS = (
          "「저장소 없음」이다",
          "select", (("scope", "보고 있는 저장소"), ("last", "마지막에 쓴 폴더"), ("none", "저장소 없음")), "scope", None),
     Spec("chat.model", "chat", "새 대화의 모델",
-         "대화를 새로 시작할 때의 모델. 새 대화 칸에서 고른 값이 있으면 그것이 이긴다",
-         "select", CHAT_MODEL_OPTIONS, "", None),
+         "대화를 새로 시작할 때의 모델. 새 대화 칸에서 고른 값이 있으면 그것이 이긴다. "
+         + FABLE_COST,
+         "select", CHAT_MODEL_OPTIONS, "", None, pick="session.model"),
     Spec("chat.effort", "chat", "새 대화의 effort",
          "대화를 새로 시작할 때의 effort. 새 대화 칸에서 고른 값이 있으면 그것이 이긴다",
-         "select", CHAT_EFFORT_OPTIONS, "", None),
+         "select", CHAT_EFFORT_OPTIONS, "", None, pick="session.effort"),
     Spec("chat.outside", "chat", "관제소 밖에서 연 세션",
          "터미널이나 claude agents 에서 연 세션을 대화 목록에 함께 보일지. 30일 안에 쓴 것만 싣고, 다른 세션이 시험으로 띄운 것은 뺀다",
          "select", (("both", "함께 보인다"), ("term", "터미널만 보인다"), ("off", "보이지 않는다")), "both", None),
@@ -601,28 +680,54 @@ SPECS = (
          "큰 그림은 이 크기로 줄인 사본을 세션에 먼저 준다. 원본은 그대로 두고 그 자리도 함께 알린다. "
          "ffmpeg 가 없는 기계에서는 원본을 준다",
          "select", (("1000", "1,000 토큰"), ("1500", "1,500 토큰"), ("2000", "2,000 토큰"), ("0", "줄이지 않는다")), "1500", None),
-    # ---- subagent 모델(이슈 #20339) ---- 독자는 플러그인 훅 `claude-plugin/hooks/subagent-model.py`(관제소 DB 를 읽기 전용으로
-    # 읽는다). 호출에 `model` 을 적으면 그 값이 이기고, 훅이 없는 세션은 전역 settings 의 `CLAUDE_CODE_SUBAGENT_MODEL` 과 정의의
-    # `model:` 이 같은 값을 준다. 공장값은 결정 20339.2 에서 사람이 고른 값이다.
+    # ---- subagent 모델·effort(이슈 #20339) ---- 독자는 플러그인 훅 `claude-plugin/hooks/subagent-model.py`(관제소 DB 를 읽기
+    # 전용으로 읽는다). 호출에 `model`·`effort` 를 적으면 그 값이 이기고, 훅이 없는 세션은 전역 settings 의
+    # `CLAUDE_CODE_SUBAGENT_MODEL` 과 정의의 `model:`·`effort:` 가 정한다. 모델 공장값은 결정 20339.2 에서 사람이 고른 값이다.
     Spec("subagent.model_default", "subagent", "모델을 안 적은 subagent",
          "세션이 모델을 적지 않고 띄운 일반 subagent(general-purpose)의 모델. 계획서 task 가 모델을 정했으면 그 값이 이긴다. "
-         "채우지 않음이면 전역 기본(CLAUDE_CODE_SUBAGENT_MODEL), 그것도 없으면 세션 모델로 돈다",
-         "select", SUBAGENT_MODEL_OPTIONS, "sonnet", None),
+         "채우지 않음이면 전역 기본(CLAUDE_CODE_SUBAGENT_MODEL), 그것도 없으면 세션 모델로 돈다. "
+         + FABLE_COST,
+         "select", SUBAGENT_MODEL_OPTIONS, "sonnet", None, pick="subagent.model"),
+    Spec("subagent.effort_default", "subagent", "effort 를 안 적은 subagent",
+         "세션이 effort 를 적지 않고 띄운 일반 subagent(general-purpose)의 effort. 모델을 적은 호출에도 따로 채운다. "
+         "채우지 않음이면 세션 effort 로 돈다",
+         "select", SUBAGENT_EFFORT_OPTIONS, INHERIT, None, pick="subagent.effort"),
     Spec("subagent.model_review", "subagent", "머지 리뷰",
-         "머지 큐에 올리기 전 독립 리뷰(code-reviewer)를 모델 없이 띄웠을 때의 모델. 채우지 않음이면 정의에 박힌 모델(opus)로 돈다",
-         "select", SUBAGENT_MODEL_OPTIONS, "opus", None),
+         "머지 큐에 올리기 전 독립 리뷰(code-reviewer)를 모델 없이 띄웠을 때의 모델. 채우지 않음이면 정의에 박힌 모델(opus)로 돈다. "
+         + FABLE_COST,
+         "select", SUBAGENT_MODEL_OPTIONS, "opus", None, pick="subagent.model"),
+    Spec("subagent.effort_review", "subagent", "머지 리뷰 effort",
+         "머지 큐에 올리기 전 독립 리뷰(code-reviewer)를 effort 없이 띄웠을 때의 effort. "
+         "채우지 않음이면 정의에 박힌 effort, 그것도 없으면 세션 effort 로 돈다",
+         "select", SUBAGENT_EFFORT_OPTIONS, INHERIT, None, pick="subagent.effort"),
     Spec("subagent.model_check", "subagent", "독립 확인",
-         "결과 리포트를 사용자 자리에서 다시 보는 독립 확인자(independent-checker)를 모델 없이 띄웠을 때의 모델",
-         "select", SUBAGENT_MODEL_OPTIONS, "opus", None),
+         "결과 리포트를 사용자 자리에서 다시 보는 독립 확인자(independent-checker)를 모델 없이 띄웠을 때의 모델. "
+         + FABLE_COST,
+         "select", SUBAGENT_MODEL_OPTIONS, "opus", None, pick="subagent.model"),
+    Spec("subagent.effort_check", "subagent", "독립 확인 effort",
+         "독립 확인자(independent-checker)를 effort 없이 띄웠을 때의 effort",
+         "select", SUBAGENT_EFFORT_OPTIONS, INHERIT, None, pick="subagent.effort"),
     Spec("subagent.model_recipient", "subagent", "받는 사람 점검",
-         "납품물을 받는 사람이 되어 물을 것을 뽑는 점검(recipient-checker)을 모델 없이 띄웠을 때의 모델",
-         "select", SUBAGENT_MODEL_OPTIONS, "sonnet", None),
+         "납품물을 받는 사람이 되어 물을 것을 뽑는 점검(recipient-checker)을 모델 없이 띄웠을 때의 모델. "
+         + FABLE_COST,
+         "select", SUBAGENT_MODEL_OPTIONS, "sonnet", None, pick="subagent.model"),
+    Spec("subagent.effort_recipient", "subagent", "받는 사람 점검 effort",
+         "받는 사람 점검(recipient-checker)을 effort 없이 띄웠을 때의 effort",
+         "select", SUBAGENT_EFFORT_OPTIONS, INHERIT, None, pick="subagent.effort"),
     Spec("subagent.model_uiux", "subagent", "화면 설계",
-         "화면을 만들기 전에 무엇이어야 하는지 정하는 화면 설계 에이전트(ui-ux-expert)를 모델 없이 띄웠을 때의 모델",
-         "select", SUBAGENT_MODEL_OPTIONS, "opus", None),
+         "화면을 만들기 전에 무엇이어야 하는지 정하는 화면 설계 에이전트(ui-ux-expert)를 모델 없이 띄웠을 때의 모델. "
+         + FABLE_COST,
+         "select", SUBAGENT_MODEL_OPTIONS, "opus", None, pick="subagent.model"),
+    Spec("subagent.effort_uiux", "subagent", "화면 설계 effort",
+         "화면 설계 에이전트(ui-ux-expert)를 effort 없이 띄웠을 때의 effort",
+         "select", SUBAGENT_EFFORT_OPTIONS, INHERIT, None, pick="subagent.effort"),
     Spec("subagent.model_qa", "subagent", "반입물 시험",
-         "납품물을 사이트 조건으로 띄워 보는 시험 에이전트(qa-expert)를 모델 없이 띄웠을 때의 모델",
-         "select", SUBAGENT_MODEL_OPTIONS, "opus", None),
+         "납품물을 사이트 조건으로 띄워 보는 시험 에이전트(qa-expert)를 모델 없이 띄웠을 때의 모델. "
+         + FABLE_COST,
+         "select", SUBAGENT_MODEL_OPTIONS, "opus", None, pick="subagent.model"),
+    Spec("subagent.effort_qa", "subagent", "반입물 시험 effort",
+         "반입물 시험 에이전트(qa-expert)를 effort 없이 띄웠을 때의 effort",
+         "select", SUBAGENT_EFFORT_OPTIONS, INHERIT, None, pick="subagent.effort"),
     # ---- subagent 맥락(이슈 #20341) — 독자는 `subbrake.export` → claude-home `hooks/context-budget-guard.py` ----
     # 이 다섯 값은 콘솔이 기동과 설정 저장 때 `<관제소 상태 뿌리>/subagent-brake.json` 에 내보내고, subagent 를 띄우고
     # 이어 가는 훅이 그 파일을 읽는다. 공장값은 사람이 승인한 값이다(이슈 #20341 승인 범위).
@@ -644,6 +749,35 @@ SPECS = (
          "ui-ux-expert 의 다음 라운드를 어떻게 이어 갈까. 새로 띄우기면 앞 라운드에 이어 말 걸기(SendMessage)를 막고 "
          "새 subagent 로 띄우게 한다 — 앞 라운드 맥락을 다시 읽느라 커지지 않는다",
          "select", (("new", "새로 띄운다"), ("continue", "이어 말 건다")), "new", None),
+    # ---- 요약·분류·판 짜기·재해석(이슈 #20644) — 독자는 `issue_summary`·`issue_triage`·`issues` ----
+    Spec("brief.model", "once", "이슈 요약 모델",
+         "이슈 화면의 「요약설명」을 쓸 때의 모델. "
+         + FABLE_COST,
+         "select", SHORT_MODEL_OPTIONS, "sonnet", None, pick="short.model"),
+    Spec("brief.effort", "once", "이슈 요약 effort",
+         "이슈 화면의 「요약설명」을 쓸 때의 effort. 「effort 기본」은 지정하지 않는다",
+         "select", SESSION_EFFORT_OPTIONS, "-", None, pick="short.effort"),
+    Spec("triage.model", "once", "이슈 분류 모델",
+         "크기와 담당, 선행 이슈를 제안하는 분류기의 모델. "
+         + FABLE_COST,
+         "select", SHORT_MODEL_OPTIONS, "sonnet", None, pick="short.model"),
+    Spec("triage.effort", "once", "이슈 분류 effort",
+         "크기와 담당, 선행 이슈를 제안하는 분류기의 effort. 「effort 기본」은 지정하지 않는다",
+         "select", SESSION_EFFORT_OPTIONS, "-", None, pick="short.effort"),
+    Spec("once.plan_model", "once", "판 짜기 모델",
+         "이슈를 판으로 나누는 세션의 모델. "
+         + FABLE_COST,
+         "select", ONCE_MODEL_OPTIONS, "fable", None, pick="session.model"),
+    Spec("once.plan_effort", "once", "판 짜기 effort",
+         "이슈를 판으로 나누는 세션의 effort. 「effort 기본」은 지정하지 않는다",
+         "select", SESSION_EFFORT_OPTIONS, "-", None, pick="session.effort"),
+    Spec("once.redo_model", "once", "재해석 모델",
+         "이슈를 다시 읽고 다듬는 재해석 세션의 모델. "
+         + FABLE_COST,
+         "select", ONCE_MODEL_OPTIONS, "opus", None, pick="session.model"),
+    Spec("once.redo_effort", "once", "재해석 effort",
+         "이슈를 다시 읽고 다듬는 재해석 세션의 effort. 「effort 기본」은 지정하지 않는다",
+         "select", SESSION_EFFORT_OPTIONS, "-", None, pick="session.effort"),
     # ---- 이슈 등록 기본값(빠른등록 · `tracker.create` 시그니처와 공장값 동치) ----
     # size 만 예외다 — create 가 빈 size 를 거절하므로(이슈 #703 크기 게이트)
     # 공장값이 ''면 빠른등록이 통째로 막힌다. 그래서 여기만 'M' 이다.
@@ -798,13 +932,19 @@ SPECS = (
          "bool", (), "1", _is_one),
     Spec("pc.batch_wait", "pcpick", "배치 게이트가 PC 자리를 기다리는 시간",
          "배치 push 의 게이트처럼 이 머신에서 못 도는 배치 실행은, 받는 PC 에 자리나 메모리가 없으면 이만큼 기다렸다가 간다. 그동안 나중에 온 세션 시험은 "
-         "그 PC 로 가지 않고, 머지 게이트는 그대로 먼저 간다. 시간을 넘기거나 받는 PC 가 하나도 없으면 물러나고, 부른 쪽이 이 머신에서 돌린다",
+         "그 PC 로 가지 않고, 머지 게이트는 그대로 먼저 간다. main 전체 시험처럼 이 머신에서도 도는 배치는 이 머신이 과부하일 때만, 20분까지 기다린다. 시간을 넘기거나 받는 PC 가 하나도 없으면 물러나고, 부른 쪽이 이 머신에서 돌린다",
          "int", tuple((n, "안 기다림" if n == 0 else f"{n}분") for n in PC_BATCH_WAIT_CHOICES), 30, PC_BATCH_WAIT_RANGE),
     # ---- 다른 PC 의 성능(이슈 #20559, 시안 판단 33) ---- 독자는 `perf_view.answer`. 재는 간격은 설정이 아니다(`pcs.FAST_S` 줄의 까닭).
     Spec("pc.procs", "pcperf", "다른 PC 의 프로세스",
          "성능 탭에서 다른 PC 를 고르면 그 PC 의 프로세스를 이 머신과 같은 표로 본다. 명령줄에서 비밀값 꼴인 글은 이 머신과 같은 규칙으로 가린다. "
          "안 보면 그 PC 를 훑지 않고, 그 자리에 관제소가 보낸 실행이 선다. 등록한 PC 모두에 함께 적용한다",
          "select", (("same", "이 머신과 똑같이 본다 (명령줄까지)"), ("off", "안 본다 (관제소가 보낸 실행만)")), "same", None),
+    # ---- 사본 PC(이슈 #20676) ---- 독자는 `batch.console_copy`·`console_copy_tick`, `selfcheck`, `pc_view`. 늦음의 문턱은 `copystate` 상수다.
+    Spec("copy.pc", "pccopy", "사본을 둘 PC",
+         "고른 PC 에 10분마다 이 관제소의 사본을 둔다. 보내는 것은 이슈 DB, 첨부, 리포트, 대화 기록, 저장소의 모든 브랜치, 커밋 안 한 변경이다. "
+         "그 PC 의 디스크를 여기서 이것들이 차지하는 만큼 쓴다. 그 PC 를 쓰는 사람은 대화 기록과 저장소를 읽을 수 있다. "
+         "비밀값은 `bin/console-copy --secrets <PC>` 로 따로 놓는다",
+         "select", (("", "없음"),), "", None, pick=PC_PICK),
     # ---- 화면 마킹(이슈 #20442, 결정 20442.1) ---- 독자는 `markbatch`. 담당자가 따로 있는 팀원 콘솔에서만 하는 일이 있다.
     # `mark.shot` 의 독자는 `inbox.mark_status` → `web/mark.js`(이슈 #20485 판 2).
     Spec("mark.to", "mark", "찍은 마크가 가는 곳",
@@ -830,15 +970,19 @@ SPECS = (
          "「고른 사람의 요청은 저절로」일 때 초안을 저절로 쓸 팀원의 로그인. 쉼표로 이어 적는다. 비면 아무것도 저절로 안 뜬다",
          "text", (), "", re.compile(r"^([A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*)?$"), "person"),
     Spec("ask.draft_model", "ask", "답 초안 세션 모델",
-         "답 초안 세션이 쓰는 모델",
-         "select", (("sonnet", "sonnet"), ("opus", "opus")), "sonnet", None, "person"),
+         "답 초안 세션이 쓰는 모델. "
+         + FABLE_COST,
+         "select", SHORT_MODEL_OPTIONS, "sonnet", None, "person", pick="short.model"),
+    Spec("ask.draft_effort", "ask", "답 초안 세션 effort",
+         "답 초안 세션의 effort. 「effort 기본」은 지정하지 않고 띄운다",
+         "select", SESSION_EFFORT_OPTIONS, "-", None, "person", pick="short.effort"),
 )
 
-# Claude 를 안 쓰는 관제소(`driver.uses_claude`)에서 설정 화면이 감춘 줄로 그리고 찾기에서 빼는 칸(이슈 #20632)
+# Claude 를 안 쓰는 관제소(`driver.uses_claude`)에서 설정 화면이 감춘 줄로 그리고 찾기에서 빼는 칸(이슈 #20632). 세션을 띄우는 칸은
+# 켠 구동기의 목록을 보이므로(`options_of`) 여기 들지 않는다.
 CLAUDE_KEYS = frozenset((
-    "launch.acct_floor", "launch.limit_wake", "launch.limit_wake_batch", "launch.pace_room", "launch.model",
-    "launch.next_model", "launch.resume_model", "launch.spawn_model", "chat.model", "ask.draft_model",
-    *(s.key for s in SPECS if s.key.startswith("subagent.model_"))))
+    "launch.acct_floor", "launch.limit_wake", "launch.limit_wake_batch", "launch.pace_room", "ask.draft_model", "ask.draft_effort",
+    *(s.key for s in SPECS if s.key.startswith(("subagent.model_", "subagent.effort_", "brief.", "triage.")))))
 
 _BY_KEY = {s.key: s for s in SPECS}
 assert len(_BY_KEY) == len(SPECS), "설정 키 중복"
@@ -872,6 +1016,8 @@ def check_specs(entries):
             raise ValueError(f"{spec_.key}: bool 은 진리 함수(validate)가 있어야 한다")
         if spec_.kind in ("text", "secret") and not hasattr(spec_.validate, "fullmatch"):
             raise ValueError(f"{spec_.key}: {spec_.kind} 는 정규식(validate)이 있어야 한다")
+        if spec_.pick and (spec_.pick not in PICKS or spec_.kind != "select"):
+            raise ValueError(f"{spec_.key}: pick 은 select 칸의 {PICKS} 중 하나여야 한다: {spec_.pick!r}")
         if spec_.scope not in ("team", "person"):
             raise ValueError(f"{spec_.key}: scope 는 team·person 중 하나여야 한다: {spec_.scope!r}")
         if group is not None:
@@ -915,8 +1061,82 @@ def form_name(key):
 
 
 def choices(key):
-    """select·int 의 허용 값 튜플(라벨 제외)."""
+    """select·int 의 적어 둔 선택지 값(라벨 제외) — 세션을 띄우는 칸은 다른 구동기의 값도 받으니 `accepts` 로 묻는다."""
     return tuple(v for v, _label in _BY_KEY[key].options)
+
+
+def effort_key(model_key):
+    """모델 칸의 짝 effort 칸 — 키 끝마디의 `model` 이 `effort` 다."""
+    head, dot, tail = model_key.rpartition(".")
+    return head + dot + tail.replace("model", "effort", 1)
+
+
+def effort_model(key):
+    """effort 칸의 짝 모델 칸 — `effort_key` 의 거꾸로."""
+    head, dot, tail = key.rpartition(".")
+    return head + dot + tail.replace("effort", "model", 1)
+
+
+def form_options(options, names):
+    """고르는 칸의 보기 — 켠 구동기들의 목록(`names`)이다. 거기 든 Claude 의 보기(`options`)는 그 차례와 이름으로 앞에 서고, 모델이나
+    effort 이름이 아닌 보기(「-」 지정 안 함·빈 값·물려받기)는 구동기와 무관해 늘 둔다."""
+    have = {v for v, _label in options}
+    return [*(o for o in options if o[0] in ("-", "", INHERIT) or o[0] in names), *((v, v) for v in names if v not in have)]
+
+
+SESSION_PICKS = ("session.model", "session.effort")
+
+
+def _pick_names(pick, conn):
+    import driver
+    return (driver.model_names if pick == "session.model" else driver.effort_names)(conn)
+
+
+def copy_pc_names(conn=None):
+    """사본을 둘 수 있는 PC 이름 — 등록한 것 가운데 이 머신(`local`)이 아닌 것."""
+    import pcs
+    rows = pcs.rows_from_db() if conn is None else pcs.rows(conn)
+    return [r["name"] for r in rows if r["ssh"] != "local"]
+
+
+def session_options(conn=None):
+    """보기가 때마다 다른 칸(`pick` 이 `session.*` 이거나 `PC_PICK`)의 `{키: 보기}` — 여러 칸을 그리는 화면이 갈래마다 한 번만 묻게 한다."""
+    names = {p: _pick_names(p, conn) for p in SESSION_PICKS}
+    out = {s.key: tuple(form_options(s.options, names[s.pick])) for s in SPECS if s.pick in names}
+    out.update({s.key: options_of(s, conn) for s in SPECS if s.pick == PC_PICK})
+    return out
+
+
+def options_of(s, conn=None):
+    """칸에 보일 보기 `((값, 라벨), …)` — 세션을 띄우는 칸(`pick` 이 `session.*`)은 켠 구동기의 목록이고 나머지는 `s.options` 다."""
+    if s.pick == PC_PICK:
+        return (*s.options, *((n, n) for n in copy_pc_names(conn)))
+    if s.pick not in SESSION_PICKS:
+        return s.options
+    return tuple(form_options(s.options, _pick_names(s.pick, conn)))
+
+
+def with_value(s, options, *values):
+    """보기에 없는 값을 끝에 더한 보기. 안 더하면 Claude 를 끈 관제소의 `opus` 같은 지금 값 대신 첫 보기가 골라진 채 서고, 저장할 때
+    그것이 실린다."""
+    have, labels, out = {v for v, _label in options}, dict(s.options), tuple(options)
+    for v in dict.fromkeys(values):
+        if v not in have:
+            out += ((v, labels.get(v, f"등록 안 된 PC: {v}" if s.pick == PC_PICK else v)),)
+    return out
+
+
+def _option_ok(s, raw):
+    """select 칸이 받는 값인가. 세션을 띄우는 칸은 실린 다른 구동기의 값도 받는다 — 보기 밖일 때만 물어, 흔한 길에서 플러그인을 안
+    싣는다. 플러그인이 내려가면 저장된 값은 그대로 있고 읽는 값만 공장값이다."""
+    if raw in tuple(o for o, _l in s.options):
+        return True
+    if s.pick == PC_PICK:
+        return bool(_PC_NAME.fullmatch(raw or ""))
+    if not raw or s.pick not in SESSION_PICKS:
+        return False
+    import driver
+    return driver.model_ok(raw) if s.pick == "session.model" else driver.effort_ok(raw)
 
 
 def _is_span(v):
@@ -970,7 +1190,7 @@ def reject(key, raw):
             return f"걸음에 안 맞는다({v}) — {span}"
         return ""
     if s.kind == "select":
-        return "" if raw in choices(key) else "고를 수 있는 값이 아니다"
+        return "" if _option_ok(s, raw) else "고를 수 있는 값이 아니다"
     if s.kind in ("text", "secret"):
         return "" if raw is not None and s.validate.fullmatch(raw) is not None else "꼴이 맞지 않는다"
     return ""
@@ -985,7 +1205,7 @@ def accepts(key, raw):
 def accepts_spec(s, raw):
     """`accepts` 의 Spec 판 — 표에 안 실린 항목도 잰다."""
     if s.kind == "select":
-        return raw in tuple(o for o, _l in s.options)
+        return _option_ok(s, raw)
     if s.kind == "int":
         v = _int_of(raw)
         return v is not None and _int_ok_spec(s, v)
@@ -997,13 +1217,13 @@ def accepts_spec(s, raw):
 def coerce_spec(s, raw):
     """저장 문자열(또는 None) → 독자가 쓰는 값. 순수 함수. `coerce` 의 Spec 판 — 표에 안 실린 항목(플러그인 설정)도 잰다.
 
-    select: 목록 밖은 **설정된 기본**(공장값)으로. int: 그 키의 폭(없으면 선택지) 밖이면
+    select: 목록 밖(`_option_ok`)은 **설정된 기본**(공장값)으로. int: 그 키의 폭(없으면 선택지) 밖이면
     공장값(`launch.ctx_max` 에선 `parse_ctx` 와 같다). bool: 키별 진리 함수
     (overlay 만 '명시 "0" 이어야 꺼짐'). text: 정규식 밖은 공장값 — 저장
     게이트(`accepts`)가 막지만 CLI·옛 행이 남긴 값을 독자가 그대로 믿지
     않는다."""
     if s.kind == "select":
-        return raw if raw in tuple(o for o, _l in s.options) else s.default
+        return raw if _option_ok(s, raw) else s.default
     if s.kind == "int":
         # 그 키의 선택지로 잰다(이슈 #768) — `parse_ctx` 는 컨텍스트 목록
         # (CTX_CHOICES)만 알아서, 컨텍스트가 아닌 int 칸(판 밖 발사 동시
@@ -1046,10 +1266,20 @@ class Locked(Exception):
         self.key = key
 
 
+def per_console(s):
+    """팀이 내려 줄 수 없는 칸 — 비밀값과, 이름이 관제소마다 다른 PC 고르기. 팀 값으로 잠기면 그 이름의 PC 가 없는 팀원은 끌 수 없는 알림을 받는다."""
+    return s.kind == "secret" or s.pick == PC_PICK
+
+
 def team_accepts(s, raw):
-    """팀 사본의 값이 이 칸에 들어갈 수 있나. 켬·끔은 `0`·`1` 만(`accepts` 가 늘 참이라 따로 — 엉뚱한 글이 「끔」으로
-    잠기지 않게), 비밀값은 늘 거짓(팀이 내려 주지 않는다), 나머지는 저장 게이트와 같다."""
-    if s.kind == "secret" or not isinstance(raw, str):
+    """팀 사본의 값이 이 칸에 들어갈 수 있나. 팀이 못 내려 주는 칸(`per_console`)은 늘 거짓, 나머지는 `well_formed` 다."""
+    return not per_console(s) and well_formed(s, raw)
+
+
+def well_formed(s, raw):
+    """저장된 글이 이 칸의 꼴인가. 켬·끔은 `0`·`1` 만(`accepts` 가 늘 참이라 따로 — 엉뚱한 글이 「끔」으로 잠기지 않게),
+    나머지는 저장 게이트와 같다."""
+    if not isinstance(raw, str):
         return False
     if s.kind == "bool":
         return raw in ("0", "1")
@@ -1154,7 +1384,7 @@ def sweep_legacy(conn):
     - 공장값과 다른 행은 사람이 고른 값이라 표지를 단다. 안 달면 뒤의 판에서 공장값이 그 값과 같아지는 순간 위의 행이 되어 지워지고,
       공장값이 또 바뀔 때 고른 값이 말없이 바뀐다. 단 것은 돌려주는 목록에 없다.
 
-    `team_accepts` 를 거치는 까닭은 둘이다 — 비밀값이 빠지고, 꼴이 틀린 옛 값(이미 공장값으로 읽힌다)을 건드리지 않는다. 보기 칸을 지우면
+    비밀값과 꼴이 틀린 옛 값(이미 공장값으로 읽힌다)은 건드리지 않는다. 보기 칸을 지우면
     `view.settle` 이 때(`at`)를 그대로 지키고(앞으로 보내면 기기가 아직 못 보낸 보기 값을 공장값이 덮는다) `view.keep_known` 이 값이
     있던 키임을 남긴다. 표지는 `at` 에 들지 않는다.
 
@@ -1165,7 +1395,7 @@ def sweep_legacy(conn):
         conn.execute("BEGIN IMMEDIATE")
     try:
         rows = {r[0]: r[1] for r in conn.execute("SELECT key, value FROM setting")}
-        old = [s for s in SPECS if s.key in rows and OWN_PREFIX + s.key not in rows and team_accepts(s, rows[s.key])]
+        old = [s for s in SPECS if s.key in rows and OWN_PREFIX + s.key not in rows and s.kind != "secret" and well_formed(s, rows[s.key])]
         gone = [s.key for s in old if coerce_spec(s, rows[s.key]) == coerce_spec(s, s.default)]
         now = tracker._now()
         conn.executemany("INSERT INTO setting(key,value,updated) VALUES(?,'1',?)",
@@ -1188,6 +1418,18 @@ def get(conn, key, user=None):
     """현재 값(차례는 `resolve_spec`). `scope="person"` 키는 `user`(사람 id 나 `.user_id` 를 가진 주체)의 값이다 —
     개인 모드는 사람을 가리지 않고 `setting` 표를 읽는다(`people.pref_get`). 팀 값이 하나도 없으면 오늘과 같다."""
     return resolve(conn, key, user).value
+
+
+def get_or_factory(key, conn=None):
+    """`get` 인데 못 읽으면 공장값 — 설정 하나 때문에 짧은 부름이 지면 안 된다. `conn` 이 없으면 열고 닫는다."""
+    try:
+        if conn is not None:
+            return get(conn, key)
+        with contextlib.closing(tracker.connect()) as own:
+            return get(own, key)
+    except Exception:  # noqa: BLE001 — 잠긴 DB, 깨진 파일
+        traceback.print_exc()
+        return factory()[key]
 
 
 def _prefix_end(prefix):

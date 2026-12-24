@@ -23,6 +23,7 @@ import traceback
 
 import askcopy
 import askweb
+import claude_run
 import config
 import defaults
 import launchgate
@@ -32,8 +33,7 @@ import tooltoken
 import tracker
 import wdhome
 
-MODELS = ("sonnet", "opus")
-RUN_LIMIT_S = 900                  # 한 번에 15분 — 안전 막이라 설정이 아니라 코드 상수다
+RUN_LIMIT_S = 900                  # 한 번에 15분(effort 가 높으면 두 배, `claude_run.short_limit`) — 안전 막이라 설정이 아니라 코드 상수다
 MAX_BUDGET_USD = "3"
 STDERR_TAIL = 2000
 UNSURE_HEAD = "확인 못 함 — 근거가 없다"
@@ -52,14 +52,15 @@ SCHEMA = {
 }
 
 
-def build_argv(model, *, mcp_config, add_dir=None):
-    """답 초안 세션 argv. 발사문은 넣지 않는다(stdin). 모델은 `MODELS` 안만 받는다."""
-    if model not in MODELS:
+def build_argv(model, *, mcp_config, add_dir=None, effort=""):
+    """답 초안 세션 argv. 발사문은 넣지 않는다(stdin). 모델은 `claude_run.SHORT_MODELS` 안만 받는다."""
+    if model not in claude_run.SHORT_MODELS:
         raise ValueError(f"model 값이 아니다: {model!r}")
-    argv = [os.path.expanduser(config.CLAUDE_BIN), "-p", "--model", model, "--output-format", "json",
+    argv = [os.path.expanduser(config.CLAUDE_BIN), "-p", "--model", model, *claude_run.effort_args(effort), "--output-format", "json",
             "--restricted", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcp_config,
             "--tools", "Read,Grep,Glob", "--allowedTools", GIT_TOOLS, "--permission-mode", "dontAsk",
-            "--json-schema", json.dumps(SCHEMA), "--no-session-persistence", "--max-budget-usd", MAX_BUDGET_USD]
+            "--json-schema", json.dumps(SCHEMA), "--no-session-persistence",
+            "--max-budget-usd", claude_run.short_budget(MAX_BUDGET_USD, model)]
     if add_dir:
         argv += ["--add-dir", add_dir]
     return argv
@@ -141,7 +142,7 @@ def _as_int(v):
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def parse_output(rc, stdout, stderr, facts):
+def parse_output(rc, stdout, stderr, facts, limit=RUN_LIMIT_S):
     """`claude -p --output-format json` 결과 → `{"state": "done"|"error", "answers", "error", "cost_usd", "duration_ms"}`.
     rc None(시간 넘김)·rc≠0·JSON 객체 아님·`is_error`·`structured_output` 꼴 틀림은 error(까닭 + stderr 꼬리 2000자).
     `facts`(`open_facts` 결과)에 없는 `seq`·같은 `seq` 의 두 번째 답은 버리고, 근거 빈 답은 「확인 못 함」으로 바꾼다.
@@ -163,7 +164,7 @@ def parse_output(rc, stdout, stderr, facts):
     res = obj.get("result") if obj else None
     said = res.strip()[:300] if isinstance(res, str) else ""
     if rc is None:
-        return fail(f"{RUN_LIMIT_S}초 상한을 넘겨 끊었다")
+        return fail(f"{limit}초 상한을 넘겨 끊었다")
     if rc != 0:
         return fail(f"claude 종료코드 {rc}" + (f" — {said}" if said else ""))
     if obj is None:
@@ -201,7 +202,7 @@ def parse_output(rc, stdout, stderr, facts):
 # `wdhome.path("askdraft", "wt", <키>)` 의 분리 워크트리, 첨부는 `wdhome.path("askdraft", "files", <실행 번호>)` 이다. 동시에 하나만 돈다.
 
 HOWS = ("manual", "auto")
-ALIVE_S = RUN_LIMIT_S + 60          # running 행을 살아 있다고 보는 창 — 상한 + 여유. 넘으면 「중단됨」(issue_summary.display_state 꼴)
+ALIVE_SPARE_S = 60                  # running 행을 살아 있다고 보는 창 = 상한 + 이 여유(`_alive_s`). 넘으면 「중단됨」(issue_summary.display_state 꼴)
 ABANDONED = "중단됨 — 콘솔 재시작 추정"
 BUSY = "이미 초안 세션이 돈다"
 SWITCHED_OFF = "설정이 꺼졌다"                 # 줄 선 뒤 설정 `ask.draft_mode` 가 꺼져 띄우지 않고 닫은 행
@@ -225,12 +226,17 @@ def has_table(conn):
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ask_draft_run'").fetchone() is not None
 
 
+def _alive_s():
+    """running 행을 살아 있다고 보는 창(초) — 지금 고른 effort 의 상한에 여유를 더한다."""
+    return claude_run.short_limit(RUN_LIMIT_S, defaults.get_or_factory("ask.draft_effort")) + ALIVE_SPARE_S
+
+
 def _cutoff(now):
-    return (datetime.datetime.fromisoformat(now) - datetime.timedelta(seconds=ALIVE_S)).isoformat(timespec="seconds")
+    return (datetime.datetime.fromisoformat(now) - datetime.timedelta(seconds=_alive_s())).isoformat(timespec="seconds")
 
 
 def display_state(row, now=None):
-    """행 → 화면 상태 `queued|running|abandoned|done|error|dropped`. 시작 뒤 `ALIVE_S` 를 넘긴 running 은 `abandoned` 다(콘솔 재시작으로
+    """행 → 화면 상태 `queued|running|abandoned|done|error|dropped`. 시작 뒤 `_alive_s()` 를 넘긴 running 은 `abandoned` 다(콘솔 재시작으로
     스레드가 죽었다고 본다). DB 는 다음 `start` 가 error 로 닫는다 — 화면이 먼저 사실을 말한다."""
     if row["state"] != "running":
         return row["state"]
@@ -252,9 +258,8 @@ def last(conn, iid, now=None):
 
 
 def model_of(conn):
-    """설정 `ask.draft_model` — 모르는 값이면 `MODELS[0]`. 요청 카드의 「· sonnet」도 이것을 읽는다."""
-    m = defaults.get(conn, "ask.draft_model")
-    return m if m in MODELS else MODELS[0]
+    """설정 `ask.draft_model`(모르는 값과 못 읽은 것은 공장값). 요청 카드의 「· sonnet」도 이것을 읽는다."""
+    return defaults.get_or_factory("ask.draft_model", conn)
 
 
 def _copy_of(conn, iid):
@@ -274,7 +279,7 @@ def _insert(conn, iid, *, how, model, state, now, error=""):
 
 
 def _close_stale(conn, now):
-    """묵은 running 행(시작 뒤 `ALIVE_S` 를 넘김 — 콘솔 재시작으로 스레드가 죽었다)을 `ABANDONED` 의 error 로 닫는다. 커밋은 부른 쪽이 한다."""
+    """묵은 running 행(시작 뒤 `_alive_s()` 를 넘김 — 콘솔 재시작으로 스레드가 죽었다)을 `ABANDONED` 의 error 로 닫는다. 커밋은 부른 쪽이 한다."""
     conn.execute("UPDATE ask_draft_run SET state='error', error=?, ended=? WHERE state='running' AND started<?",
                  (ABANDONED, now, _cutoff(now)))
 
@@ -474,7 +479,7 @@ def start(conn, iid, *, how, runner=None):
 
 def spawn(run_id, runner=None):
     """이미 연 행(`running` 이나 `queued`) 하나의 `run_job` 을 데몬 스레드로 돌린다. queued 행은 스레드가 실제로 시작할 때 running 이 된다.
-    콘솔이 재시작하면 스레드도 죽는다 — 그 행은 `ALIVE_S` 뒤 「중단됨」으로 보이고 다음 `start` 가 error 로 닫는다."""
+    콘솔이 재시작하면 스레드도 죽는다 — 그 행은 `_alive_s()` 뒤 「중단됨」으로 보이고 다음 `start` 가 error 로 닫는다."""
     kw = {} if runner is None else {"runner": runner}
     t = threading.Thread(target=run_job, args=(int(run_id),), kwargs=kw, daemon=True, name=f"askdraft-{int(run_id)}")
     t.start()
@@ -490,13 +495,13 @@ def _child_env():
     return {k: v for k, v in os.environ.items() if not k.startswith("WATCHDOG_")}
 
 
-def _call(runner, argv, prompt, cwd):
+def _call(runner, argv, prompt, cwd, limit=RUN_LIMIT_S):
     """`runner`(기본 `subprocess.run`) 한 번 → (rc, stdout, stderr). 시간 넘김은 rc None. 콘솔은 LANG 이 없을 수 있어 utf-8 을 박는다.
     시험 안에서 진짜 `subprocess.run` 으로 부르면 띄우지 않고 던진다(계정 사용량·비용 — 시험은 `runner` 대역을 넘긴다)."""
     if runner is subprocess.run and wdhome.in_pytest():
         raise RuntimeError("시험이 진짜 claude 를 부르려 했다 — runner 대역을 넘겨라")
     try:
-        p = runner(argv, input=prompt, cwd=cwd, timeout=RUN_LIMIT_S, capture_output=True, encoding="utf-8",
+        p = runner(argv, input=prompt, cwd=cwd, timeout=limit, capture_output=True, encoding="utf-8",
                    errors="replace", env=_child_env())
     except subprocess.TimeoutExpired as e:
         return None, "", _as_text(e.stderr)
@@ -532,7 +537,7 @@ def _put(conn, iid, answers, *, rev=None):
 
 def _restart_clock(conn, rid, now=None):
     """세션을 부르기 직전 `started` 를 지금으로 다시 쓴다 → 아직 running 이면 참. 자리 맞추기(git 단계마다 `GIT_TIMEOUT`)와 첨부
-    (하나에 `FILE_TIMEOUT`)가 길면 연 때부터 센 `ALIVE_S` 가 세션 도중에 지나 「중단됨」으로 읽히고 둘째 실행이 열린다 — 창은 부르는
+    (하나에 `FILE_TIMEOUT`)가 길면 연 때부터 센 `_alive_s()` 가 세션 도중에 지나 「중단됨」으로 읽히고 둘째 실행이 열린다 — 창은 부르는
     때부터 센다. 거짓이면(이미 닫혔다) 부르지 않는다."""
     cur = conn.execute("UPDATE ask_draft_run SET started=? WHERE id=? AND state='running'", (now or tracker._now(), int(rid)))
     conn.commit()
@@ -579,11 +584,13 @@ def run_job(run_id, *, runner=subprocess.run):
             return close(state="error", error="답할 사실 물음이 없다")
         names, got = fetch_files(conn, iid, ask.get("files"), folder)
         read_first = [n for n in READ_FIRST if os.path.isfile(os.path.join(wt, n))]
-        argv = build_argv(r["model"], mcp_config=mcp_config_text(wt), add_dir=folder if got else None)
+        effort = defaults.get_or_factory("ask.draft_effort", conn)
+        argv = build_argv(r["model"], mcp_config=mcp_config_text(wt), add_dir=folder if got else None, effort=effort)
+        limit = claude_run.short_limit(RUN_LIMIT_S, effort)
         if not _restart_clock(conn, run_id):
             return                      # 자리·첨부를 맞추는 사이 「중단됨」으로 닫혔다 — 다른 실행이 열렸을 수 있으니 부르지 않는다
-        rc, out, err = _call(runner, argv, build_prompt(ask, names, read_first), wt)
-        res = parse_output(rc, out, err, facts)
+        rc, out, err = _call(runner, argv, build_prompt(ask, names, read_first), wt, limit)
+        res = parse_output(rc, out, err, facts, limit)
         cost = {"cost_usd": res["cost_usd"], "duration_ms": res["duration_ms"]}
         if res["state"] != "done":
             return close(state="error", error=res["error"], **cost)
@@ -597,7 +604,7 @@ def run_job(run_id, *, runner=subprocess.run):
         try:
             if conn is not None:
                 _close(conn, run_id, state="error", error=f"초안 작업이 죽었다: {e.__class__.__name__}: {e}")
-        except Exception:  # noqa: BLE001 — DB 도 못 쓰면 ALIVE_S 뒤 「중단됨」이 남는다
+        except Exception:  # noqa: BLE001 — DB 도 못 쓰면 `_alive_s()` 뒤 「중단됨」이 남는다
             pass
     finally:
         if folder:

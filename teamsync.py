@@ -833,6 +833,23 @@ def mine_clause(conn, col):
             f" AND mi.assignee<>'' AND mi.assignee=(SELECT value FROM setting WHERE key='team.login')))")
 
 
+def auto_clause(conn, col):
+    """배치가 제 판단으로 이슈를 고르는 조회의 SQL 조건(이슈 #20690) — `mine_clause` 에 설정 「팀 이슈 자동 발사」(`launch.team_auto`)를
+    더한다. 꺼진 PC 에서는 팀 번호대를 통째로 뺀다. 합류 안 했으면 `"1"`.
+
+    같은 팀 계정으로 PC 둘이 붙으면 `mine_clause` 는 둘에게 같은 답을 내, 두 PC 가 같은 이슈를 분류하고 같은 물음을 두 번 묻는다.
+    `auto_here` 와 달리 저장소가 이 PC 에 묶였는지는 보지 않는다 — 분류와 물음에는 저장소가 필요 없고, 보면 어느 PC 에도 안 묶인
+    이슈를 아무도 분류하지 않게 된다. 사람 답을 옮기거나 결정을 확정하는 길에는 쓰지 않는다 — 그 PC 하나뿐이면 답이 묻힌다."""
+    ranges = teamrange.ranges_of(conn)
+    if ranges is None or "issue" not in ranges:
+        return "1"
+    import defaults  # 함수 안 — `auto_here` 와 같은 까닭
+    if defaults.get(conn, "launch.team_auto"):
+        return mine_clause(conn, col)
+    a, b = (int(v) for v in ranges["issue"])
+    return f"NOT ({col} BETWEEN {a} AND {b})"
+
+
 def auto_here(conn, iid):
     """이 PC 의 자동 길(승인 대기열·자리 재개·계정 여유 재개)이 이 이슈를 골라도 되나(이슈 #20524). 팀 번호대가 아니면 참이다.
 

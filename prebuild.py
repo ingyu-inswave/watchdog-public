@@ -6,16 +6,25 @@
 함수로 넣는다(`Manager` 의 손잡이). 그래서 시험이 가짜 짓기 프로세스·가짜 시계로 잰다.
 
 - 판정(`decide`) — 열쇠 `(앱 경로, 사외 접두 | None, 꼴, 범위)`(꼴은 크롬 켬·패널·칸, 범위는 보는 저장소)의 지어 둔 것(`Entry`)과 지금 값을 견준다.
-  - `build`: 없다, 또는 DB 번호(`state`)가 다르거나 모른다 — 옛 것을 내지 않는다. 답하기·상태 바꾸기 뒤 첫 GET 이 여기로 온다.
+  - `build`: 없다, 또는 번호(`state`)를 모르거나 아래 「먼저 내기」 말고 다르다 — 옛 것을 내지 않는다. 답하기·상태 바꾸기 뒤 첫 GET 이 여기로 온다.
     세션 목록을 지을 때는 들고 있었는데 지금 비었으면(띄우기·끄기 직후 `invalidate_agents`) 이것도 `build` 다 — 지금 라우트는
     그때 기다려 새로 묻는다.
-  - `serve_rebuild`: DB 는 같은데 세션 목록 캐시 시각이 다르다(무효화 세대는 콘솔이 `state` 에 넣어 `build` 로 간다), 60초가
+  - `serve_rebuild`: **먼저 내기**(이슈 #20669) — 다른 것이 DB 번호와 신선도 번호뿐이고 지은 지 `first` 초(설정 `prebuild.first_s`)가 안 됐다.
+    또는 DB 는 같은데 세션 목록 캐시 시각이 다르다(무효화 세대는 콘솔이 `state` 에 넣어 `build` 로 간다), 60초가
     지났다, 읽은 캐시의 신선 기한이 지났다, 지을 때 갱신을 못 건 낡은 캐시가 있었다 — 지어 둔 것을 내고 뒤에서 다시 짓는다(지금도 세션 상태는 10초 캐시의 옛 값을 먼저 낸다).
   - `serve`: 모두 맞다.
   지은 지 `HARD_AGE_S`(10분)가 넘은 것은 DB 가 같아도 `build` 다 — 다시 짓기는 사람이 10분 안에 연 때만 돌아, 쉬다 돌아온 첫
   화면이 묵은 상대 시각·감시 스냅숏으로 서지 않게(설계 2.4 의 표에 더한 것).
-  `state` 는 부르는 쪽이 짓는다 — 콘솔은 (DB 번호 `changes.dv_key()`, 캐시 무효화 회차 `cache.epoch()`, 토큰·셸 값 지문,
-  화면 신선도 번호 `changes.stamp()`, 상세·`/merge` 는 세션 목록 무효화 세대)다. 겹침(`Flights`)도 이 값으로 붙는다.
+  `state` 는 부르는 쪽이 짓는다(`State`) — 콘솔은 DB 번호 `changes.dv_key()`, 캐시 무효화 회차 `cache.epoch()`, 토큰·셸 값 지문,
+  화면 신선도 번호 `changes.stamp()`, 상세·`/merge` 는 세션 목록 무효화 세대, 상세는 그 이슈의 것의 지문이다. 겹침(`Flights`)도 이 값으로 붙는다.
+- 먼저 내기가 옛 상태를 세우지 않게 막는 것(이슈 #20669) — DB 에 오는 쓰기의 열에 일곱은 화면과 상관없는 심박이라, 번호만 보고 버리면
+  지어 둔 것이 거의 못 나간다. 그래서 번호만 다르면 내되 셋을 지킨다.
+  1. **사람이 누른 뒤에는 새로 짓는다** — 콘솔이 브라우저의 POST 앞뒤로 `press_begin`·`press_end` 를 부르고, 둘 다 누름 세대(`_press`)를
+     올린다. 판은 짓기 프로세스를 부르기 직전의 세대를 들고(`Entry.press`), 지금 세대와 같고 처리 중인 누름이 없을 때만 먼저 나간다. 시각이
+     아니라 세대라 시계가 뒤로 가도, 저장 전의 DB 를 읽은 판이 저장 뒤에 나가지 않는다.
+  2. **상세는 그 이슈의 것이 바뀌면 새로 짓는다** — `State.own` 이 다르면 `build` 다(콘솔 `_pb_own`).
+  3. **같은 옛 판을 같은 신선도 번호에 두 번 내지 않는다**(`_claim`) — 화면이 스스로 다시 받을 때 같은 옛 판을 받는 고리를 끊는다.
+  스스로 고치는 길이 없는 화면은 `State.first` 를 거짓으로 준다(기술지원 창).
 - 저장소(`Store`) — 본문 24건·합 16MB, 넘치면 가장 오래 안 낸 것부터 버린다. 메모리에만 둔다(쓰기 토큰이 실린 화면이다).
 - 겹침(`Flights`) — 같은 열쇠·같은 DB 번호를 겹쳐 지으면 한 번만 짓고 나눠 준다. 다른 번호로 짓는 중이면 기다려 받아도 못
   쓰니 따로 짓는다. 요청이 뒤에서 다시 짓기(낮은 차례)에 붙으면 자기 차례 한도(`GATE_WAIT_S`)만 기다리고 직접 그린다 — 낮은
@@ -27,7 +36,7 @@
   `/proc/<pid>/statm` 의 RSS 가 `RSS_LIMIT` 를 넘으면 다시 띄운다 — 첫 번은 바로, 잇달아 넘으면 1·2·4…초 쉬고,
   `RSS_RESTART_MAX` 번 잇달으면 끈다. 짓기 수·짓는 시간·프로세스 CPU 를 센다(`Manager.stats`).
   `ok: false`(miss 아님)로 실패한 열쇠는 `FAIL_SKIP_S` 동안 짓기 프로세스에 보내지 않는다(요청마다 짓기 + 직접 그리기를 치르지 않게).
-- 다시 짓기(`Manager.run`) — 감시기의 「DB 바뀜」(`on_change`)을 `COALESCE_S` 묶어, 최근 `RECENT_S` 안에 사람이 대상 화면을
+- 다시 짓기(`Manager.run`) — 감시기의 「DB 바뀜」(`on_change`)을 묶어(먼저 내기를 켰으면 `first` 의 3분의 1, 껐거나 사람이 막 눌렀으면 `COALESCE_S`), 최근 `RECENT_S` 안에 사람이 대상 화면을
   연(쪽 이동 — `nav`) 때만 짓는다. 열어 둔 탭의 조각 다시 받기는 「연 때」로 치지 않는다(종일 열린 탭이 종일 짓게 하지 않게).
   대상은 그 사이 요청된 열쇠(조각 포함, 토큰 머리 요청 제외)다. `DETAIL_CAP` 을 0 보다 크게 하면 상세에 최근 본 다섯 + 손댈
   이슈(열린 결정·도는 세션, `extra` 손잡이)를 합 `DETAIL_CAP` 까지 덧붙인다 — 기본은 끈다. 다시 짓기는 낡은 캐시 갱신을 걸지
@@ -54,7 +63,8 @@ GATE_WAIT_S = 1.0             # 요청이 짓기 프로세스 차례를 기다�
 ASK_WAIT_S = 3.0              # 화면이 아닌 부탁이 차례를 기다리는 한도 — 화면 짓기가 이어지면 물러서고 다음에 다시 온다
 RSS_LIMIT = 250 << 20
 RECENT_S = 600.0              # 사람이 대상 화면을 연 지 이 안이어야 뒤에서 다시 짓는다
-COALESCE_S = 1.0
+COALESCE_S = 1.0              # 「DB 바뀜」을 묶는 시간 — 먼저 내기를 껐을 때와 사람이 누른 뒤
+FIRST_WAVES = 3               # 먼저 내기를 켰으면 그 시간을 이만큼 나눈 간격으로 다시 짓는다(60초면 20초) — 판이 낼 수 있는 나이를 넘기 전에 새것이 선다
 DETAIL_CAP = 0                # 다시 짓는 상세 열쇠 합 — 0(기본)이면 최근 `RECENT_S` 안에 요청된 열쇠만 짓는다. 늘리면 최근 본
                               # 상세(나이 무관)·손댈 이슈를 덧붙인다 — 계획의 CPU 예산(「최근 요청된 열쇠만이 기본」) 밖이라 기본은 끈다
 DETAIL_RECENT = 5             # 최근 본 상세(나이 무관) 몇 개를 늘 짓나
@@ -73,27 +83,46 @@ _LEN = struct.Struct(">I")
 
 # ── 판정 ──────────────────────────────────────────────────────────────────────────────────────────
 
-class Entry:
-    """지어 둔 본문 하나. `due` 는 읽은 캐시 이름 → 신선 기한(시계 값), `stale` 은 지을 때 이미 낡아 갱신을 못 건 이름."""
-    __slots__ = ("code", "body", "size", "state", "agents", "built_at", "due", "stale")
+class State(collections.namedtuple("State", "dv epoch sig stamp gen fails own first")):
+    """지어 둔 것이 지금 것인지 견주는 번호 묶음(콘솔 `_pb_state` 가 짓는다). `dv` DB 번호, `epoch` 캐시 무효화 회차, `sig` 토큰·셸·등록 판
+    지문, `stamp` 화면 신선도 번호, `gen` 세션 목록 무효화 세대, `fails` 갱신이 실패 중인 캐시, `own` 그 화면만의 값(상세는 그 이슈의 것의
+    지문, `/field` 는 오늘), `first` 먼저 내도 되는 화면인가."""
+    __slots__ = ()
 
-    def __init__(self, code, body, state, agents, built_at, *, due=None, stale=()):
+    def only_moved(self, other):
+        """`other` 와 다른 것이 DB 번호와 신선도 번호뿐이고, 먼저 내도 되는 화면인가."""
+        return self.first and isinstance(other, State) and self._replace(dv=None, stamp=None) == other._replace(dv=None, stamp=None)
+
+
+class Entry:
+    """지어 둔 본문 하나. `due` 는 읽은 캐시 이름 → 신선 기한(시계 값), `stale` 은 지을 때 이미 낡아 갱신을 못 건 이름, `press` 는 짓기
+    직전의 누름 세대, `shown` 은 뒤진 채 먼저 낸 마지막 신선도 번호(`Manager._claim` 이 잠금 안에서 고친다)."""
+    __slots__ = ("code", "body", "size", "state", "agents", "built_at", "due", "stale", "press", "shown")
+
+    def __init__(self, code, body, state, agents, built_at, *, due=None, stale=(), press=0):
         self.code, self.body, self.state, self.agents, self.built_at = code, body, state, agents, built_at
         self.size = len(body.encode("utf-8")) if isinstance(body, str) else len(body)
         self.due = dict(due or {})
         self.stale = tuple(stale)
+        self.press, self.shown = press, None
 
     def expired(self, now):
         """지금 낡은 캐시 이름 — 지을 때 낡았던 것과 신선 기한이 지난 것."""
         return set(self.stale) | {n for n, t in self.due.items() if t <= now}
 
 
-def decide(entry, dv_key, agents_gen, now, *, max_age=MAX_AGE_S, hard_age=HARD_AGE_S):
-    """`serve` / `serve_rebuild` / `build`(모듈 머리말 「판정」). `dv_key` 는 부르는 쪽의 DB 번호(콘솔은 무효화 회차·지문까지 묶은
-    값, None 이면 모른다), `agents_gen` 은 세션 목록 세대(None 이면 비었다 — 세션 목록을 안 읽는 화면은 늘 같은 값을 준다)."""
-    if entry is None or dv_key is None or entry.state != dv_key or now - entry.built_at >= hard_age:
+def decide(entry, state, agents_gen, now, *, max_age=MAX_AGE_S, hard_age=HARD_AGE_S, first=0.0, press=None):
+    """`serve` / `serve_rebuild` / `build`(모듈 머리말 「판정」). `state` 는 부르는 쪽의 번호 묶음(콘솔은 `State`, None 이면 모른다),
+    `agents_gen` 은 세션 목록 세대(None 이면 비었다 — 세션 목록을 안 읽는 화면은 늘 같은 값을 준다). `first` 는 먼저 내기 시간(초, 0 이면
+    끔), `press` 는 지금 누름 세대(None 이면 처리 중인 누름이 있거나 모른다 — 먼저 내지 않는다)."""
+    if entry is None or state is None or now - entry.built_at >= hard_age:
         return BUILD
     if entry.agents is not None and agents_gen is None:
+        return BUILD
+    if entry.state != state:
+        if (0 <= now - entry.built_at < first and press is not None and entry.press == press
+                and isinstance(state, State) and state.only_moved(entry.state)):
+            return SERVE_REBUILD
         return BUILD
     if (entry.agents != agents_gen or not 0 <= now - entry.built_at < max_age
             or entry.stale or any(t <= now for t in entry.due.values())):
@@ -456,11 +485,12 @@ class Manager:
     - `kind(key)` → 갈래 이름(`detail` 이면 상세).
     - `extra()` → 손댈 이슈 번호들(열린 결정·도는 세션) — 상세 열쇠로 지어 둔다.
     - `detail_key(iid, like)` → 그 이슈 상세 열쇠(`like` 는 최근 상세 열쇠 — 접두·꼴을 빌린다, 없으면 None).
+    - `first()` → 먼저 내기 시간(초, 0 이면 끔). 요청마다·관리 스레드 바퀴마다 부르니 가벼워야 한다.
     """
 
     def __init__(self, proc, *, snapshot, direct, ready, kick=None, busy=None, warm=None, kind=None, extra=None,
                  detail_key=None, store=None, clock=time.time, log=None, coalesce=COALESCE_S, recent=RECENT_S,
-                 detail_cap=DETAIL_CAP, gate_wait=GATE_WAIT_S):
+                 detail_cap=DETAIL_CAP, gate_wait=GATE_WAIT_S, first=None):
         self.proc = proc
         self.snapshot, self.direct, self.ready = snapshot, direct, ready
         self.kick = kick or (lambda names: [])
@@ -473,10 +503,16 @@ class Manager:
         self.clock = clock
         self._log = log or (lambda msg: print(f"[prebuild] {msg}", file=sys.stderr, flush=True))
         self.coalesce, self.recent, self.detail_cap, self.gate_wait = coalesce, recent, detail_cap, gate_wait
+        self._gap = coalesce            # 지금 묶는 시간 — 관리 스레드가 바퀴마다 다시 잰다
+        self.first = first or (lambda: 0.0)
         self.flights, self.gate = Flights(), Gate()
         self.off = None
+        self._plock = threading.Lock()  # 누름 세대와 판의 `shown` — 요청 스레드들이 함께 읽고 쓴다
+        self._press = 0                 # 누름 세대 — 누름이 시작하고 끝날 때마다 오른다
+        self._pressing = 0              # 처리 중인 누름 수
         self._cv = threading.Condition()
         self._dirty = None              # 「DB 바뀜」 첫 시각(묶는 중)
+        self._hurry = None              # 사람이 누른 것이 끝난 첫 시각 — 지어 둔 것이 모두 못 나가게 됐으니 `coalesce` 뒤에 짓는다
         self._seen = collections.OrderedDict()    # 열쇠 → 사람이 마지막으로 연 시각(오래된 것부터)
         self._q = collections.OrderedDict()       # 열쇠 → [이 뒤에(시계), 기다릴 캐시 이름, 처음 넣은 때]
         self._warmed = {}
@@ -502,9 +538,15 @@ class Manager:
             self._inc("direct")
             return self.direct(key, ctx)
         entry = self.store.get(key)
-        d = decide(entry, state, agents_gen, now)
+        # 먼저 내기는 쪽 이동에만 — 머지 화면의 30초 갱신처럼 화면이 스스로 다시 받는 것(fetch)에 옛 판을 내면 늘 한 박자 늦은 것을 받는다
+        d = decide(entry, state, agents_gen, now, first=self.first() if nav else 0.0, press=self._press_now())
+        moved = d != BUILD and entry.state != state
+        if moved and not self._claim(entry, state):
+            d = BUILD
         if d != BUILD:
             self._inc(d)
+            if moved:
+                self._inc("first")
             self.store.touch(key)
             self._after_serve(key, entry, now, rebuild=d == SERVE_REBUILD, human=human)
             return entry.code, entry.body
@@ -519,6 +561,39 @@ class Manager:
         self._inc("build_req")
         self._after_serve(key, entry, now, rebuild=False, human=human)
         return entry.code, entry.body
+
+    # 누름(사람이 브라우저로 보낸 쓰기)
+    def press_begin(self):
+        """사람이 누른 쓰기를 받았다. 이때부터 먼저 지은 판은 먼저 내지 않는다. 짝 `press_end` 를 꼭 부른다."""
+        with self._plock:
+            self._press += 1
+            self._pressing += 1
+
+    def press_end(self):
+        """그 쓰기가 끝났다(실패해도 부른다) — 처리하는 사이에 짓기 시작한 판도 먼저 내지 않게 세대를 또 올리고, 다시 짓기를 앞당긴다."""
+        with self._plock:
+            self._press += 1
+            self._pressing -= 1
+        with self._cv:
+            if self._hurry is None:
+                self._hurry = self.clock()
+            self._cv.notify_all()
+
+    def _press_now(self):
+        """지금 누름 세대 — 처리 중인 누름이 있으면 None."""
+        with self._plock:
+            return None if self._pressing else self._press
+
+    def _claim(self, entry, state):
+        """번호가 뒤진 판을 먼저 내도 되나 — 신선도 번호가 뒤졌으면 그 번호에 한 번만 된다(스스로 다시 받는 화면이 같은 옛 판을 또 받지
+        않게). 되면 그 번호를 판에 적는다."""
+        if entry.state.stamp == state.stamp:
+            return True
+        with self._plock:
+            if entry.shown == state.stamp:
+                return False
+            entry.shown = state.stamp
+            return True
 
     def _inc(self, name, *, took=None):
         with self._nlock:
@@ -567,6 +642,7 @@ class Manager:
             return None
         try:
             t0 = time.monotonic()
+            press = self._press_now()       # DB 를 읽기 직전 — 뒤에 끝난 누름의 쓰기를 못 본 판인지 이 값으로 가른다
             reply = self.proc.call({"key": list(key), "ctx": ctx})
             took = time.monotonic() - t0
         finally:
@@ -583,7 +659,8 @@ class Manager:
                 self._failed[key] = self.clock()
             return None
         due = {n: made_at + float(s) for n, s in (reply.get("fresh") or {}).items()}
-        entry = Entry(reply["code"], reply["body"], state, agents_gen, made_at, due=due, stale=reply.get("stale") or ())
+        entry = Entry(reply["code"], reply["body"], state, agents_gen, made_at, due=due, stale=reply.get("stale") or (),
+                      press=press)
         cur = self.store.get(key)
         if entry.code == 200 and (cur is None or cur.built_at <= made_at):
             self.store.put(key, entry)          # 늦게 끝난 옛 짓기가 더 새로 지은 것을 덮지 않게
@@ -619,6 +696,12 @@ class Manager:
             if self._dirty is None:
                 self._dirty = self.clock()
             self._cv.notify_all()
+
+    def _wave_at(self):
+        """묶인 「DB 바뀜」을 다시 짓기로 풀 때(시계 값), 묶인 것이 없으면 None. `_cv` 를 쥐고 부르고, `first()` 는 DB 를 읽을 수 있어
+        부르는 쪽이 먼저 재서 `_gap` 에 둔다."""
+        ats = ([] if self._dirty is None else [self._dirty + self._gap]) + ([] if self._hurry is None else [self._hurry + self.coalesce])
+        return min(ats) if ats else None
 
     def enqueue(self, key, *, after=(), first=None):
         with self._cv:
@@ -683,8 +766,9 @@ class Manager:
         if state is None or not self.ready(key, ctx):
             self._inc("bg_skip")
             return
-        if decide(self.store.get(key), state, agents_gen, now) == SERVE:
-            return                                          # 그 사이 요청이 새로 지었다
+        had = self.store.get(key)
+        if decide(had, state, agents_gen, now) == SERVE and had.press == self._press_now():
+            return                                          # 그 사이 요청이 새로 지었다(누름 사이에 지은 판은 다음 쓰기 뒤에 못 나가니 다시 짓는다)
         if self.flights.run(key, state, lambda: self._build(key, ctx, state, agents_gen, now, hi=False),
                             hi=False) is not None:
             self._inc("build_bg")
@@ -700,11 +784,16 @@ class Manager:
                 with self._cv:
                     self._cv.wait(5.0)
             return
+        first = self.first()
+        # 관리 스레드만 읽고 쓴다. 누름을 처리하는 동안(큰 파일 올리기 등)은 아무 판도 먼저 못 나가니 전처럼 자주 짓는다
+        self._gap = self.coalesce if self._press_now() is None else max(self.coalesce, first / FIRST_WAVES)
         now = self.clock()
         fire = False
         with self._cv:
-            if self._dirty is not None and now - self._dirty >= self.coalesce:
-                self._dirty, fire = None, True
+            at = self._wave_at()
+            if at is not None and now >= at:
+                self._dirty = self._hurry = None
+                fire = True
         if fire:
             keys = self.targets(now)
             self._inc("waves" if keys else "waves_idle")
@@ -724,8 +813,9 @@ class Manager:
                     # 짓기 프로세스가 없으면 줄을 못 꺼낸다 — 줄 기한(지난 것은 음수)으로 깨면 0.01초마다 돈다. 다시 띄울 때까지 잔다
                     nxt = getattr(self.proc, "_next_at", 0.0) - time.monotonic()
                     left = [nxt if nxt > 0 else 0.5]
-                if self._dirty is not None:
-                    left.append(self._dirty + self.coalesce - now)
+                at = self._wave_at()
+                if at is not None:
+                    left.append(at - now)
                 self._cv.wait(max(0.01, min(left)))
 
     def run(self):
@@ -743,7 +833,7 @@ class Manager:
 
     # 재기
     def stats(self):
-        """재는 값 — 판정 수(serve·serve_rebuild·build_req·build_bg·direct·miss·fail·gate_busy·warm), 화면이 아닌
+        """재는 값 — 판정 수(serve·serve_rebuild·build_req·build_bg·direct·miss·fail·gate_busy·warm, serve_rebuild 가운데 먼저 낸 것 first), 화면이 아닌
         부탁(asks·ask_busy), 짓기 수·누적 초, 짓기 프로세스 CPU·RSS·띄운 수·시간 초과·죽음·RSS 다시 띄우기, 저장소 건수·바이트, 꺼진 사유."""
         with self._nlock:
             out, build_s = dict(self._n), self._build_s

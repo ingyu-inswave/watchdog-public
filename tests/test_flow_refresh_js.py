@@ -928,3 +928,35 @@ def test_fold_press_toggles_and_remembers():
     assert got["filterShut"] == [["stall"], None]
     assert got["filterKept"] == ["stall"]
 
+
+def test_the_filter_box_can_refuse_a_late_list_and_a_scope_change_drops_its_kept_list():
+    """갈기 직전에 거르기 칸에 묻는다(`_wfindKeep`, 이슈 #20685) — 거짓이면 목록을 두고 'later' 다. 보는 저장소가 바뀐 받기만 든 목록을 버린다."""
+    got = _run(r"""
+      var w = boot({}), r = {drop: 0}, ok = false;
+      w.win._wfindKeep = function(old, node){ r.asked = [old.rows.length, node.rows.length]; return ok; };
+      w.win._wfindDrop = function(){ r.drop++; };
+      var p = w.win._wfRefresh(); await flush();
+      w.reply(w.last(/\/issues\/flow$/), 'LIST:issue-9'); r.said = await p; r.kept = w.list.rows.map(function(x){ return x.key; });
+      ok = true;
+      p = w.win.wdFresh.refresh('changes', true); await flush();
+      w.reply(w.last(/\/issues\/flow$/), 'LIST:issue-9'); await p; r.other = r.drop; r.swapped = w.list.rows.map(function(x){ return x.key; });
+      w.win.wdFresh.refresh('scope', true); r.scope = r.drop;
+      return r;
+    """)
+    assert got["said"] == "later" and got["kept"] == ["issue-7", "issue-8"] and got["asked"] == [2, 1]
+    assert (got["other"], got["scope"]) == (0, 1) and got["swapped"] == ["issue-9"]
+
+
+def test_a_list_put_back_marks_only_the_row_whose_panel_is_open():
+    """되돌린 목록(`_wfSeat`)에 남은 옛 고른 표시는 걷고, 지금 판을 연 행에 단다. 목록이 갈렸다고 알린다(`wf:swapped`)."""
+    got = _run(r"""
+      var w = boot(), r = {n: 0};
+      w.doc.addEventListener('wf:swapped', function(){ r.n++; });
+      w.call(1); await flush();
+      var was = w.list;
+      was.rows[0].classList.add('sel'); was.rows[1].classList.remove('sel');
+      w.win._wfSeat(was);
+      r.sel = was.rows.filter(function(x){ return x.classList.contains('sel'); }).map(function(x){ return x.key; });
+      return r;
+    """)
+    assert got == {"n": 1, "sel": ["issue-8"]}

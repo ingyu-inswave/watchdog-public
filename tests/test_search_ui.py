@@ -6,17 +6,21 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 
 import pytest
 
 import config
+import helpers
 import search
 import searchpreview
+import searchstream
 import tracker
 import ui
 from helpers import LiveConsole, css_rule, inline_assets
+from test_search_1720_path_ui import PW
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -208,7 +212,7 @@ def test_zero_results_names_real_cause():
     # 안 본 곳 행(#1722)만 있어도 0건이다 — 찾은 행(`_skip` 아닌 행)이 없을 때
     # 화면 안 띠 줄(#20007)도 관제소 결과가 아니다 — 띠만 있어도 0건이고, 띠는 0건 상자 위에 다시 그린다
     assert "var real = flat.some(function(x){ return !x._skip && !isPf(x); });" in win and "if (!real && this.done){" in win
-    assert "html += this.zeroHTML(binfo, bopt) + this.stateHTML(binfo);" in win
+    assert ": this.zeroHTML(binfo, bopt)) + this.stateHTML(binfo);" in win       # 그만뒀거나 끊긴 0건은 「없다」 가 아니다(#20646)
     assert "if (!st.inc) probe(tab, true," in win and "if (tab !== 'all') probe('all', st.inc," in win
 
 
@@ -289,11 +293,11 @@ def test_phone_filter_button_outside_tab_scroller():
 
 def test_streaming_request_aborts_and_carries_gen():
     """결정 35 — 글쇠마다 앞 fetch 를 AbortController 로 끊고 바로 보낸다(디바운스 없음). cid·gen 을 싣고 늦은 옛 gen
-    조각은 버린다. 창 10초·페이지 30초(결정 41). `/code` 의 `#codeq` 150ms 경로는 건드리지 않는다."""
+    조각은 버린다. 시간이 됐다고 화면이 끊지 않는다(#20646). `/code` 의 `#codeq` 150ms 경로는 건드리지 않는다."""
     win = _web("searchwin.js")
     assert "if (this.ctl) this.ctl.abort();" in win and "new AbortController()" in win
     assert "/search/stream?" in win and "this.params(q, tab, gen, this.cid, st.inc)" in win and "gen: String(gen)" in win
-    assert "WAIT_WIN = 10000, WAIT_PAGE = 30000" in win
+    assert "SILENT_MS = 20000, WAIT_SHOW_MS = 1000" in win and "WAIT_WIN" not in win
     assert "setTimeout" not in win[win.index("this.inp.addEventListener('input'"):win.index("this.inp.addEventListener('keydown'")]
     assert "codeq" not in win
 
@@ -407,7 +411,7 @@ def test_window_tab_order_puts_page_first_page_mode_unchanged():
     import json
     import shutil
     win, js = _web("searchwin.js"), ui.SEARCH_JS
-    assert "var TAB_ORDER = ['all', 'file', 'name', 'body', 'rec', 'doc', 'talk', 'act'];" in js
+    assert "var TAB_ORDER = ['all', 'issue', 'file', 'name', 'body', 'rec', 'doc', 'talk', 'act'];" in js
     assert "page" not in js[js.index("var TAB_LABEL"):js.index("var TAB_ORDER")]
     assert "P.tabOrder = function(){ return this.mode === 'win' && window._inf ? WIN_TABS : S.TAB_ORDER; };" in win
     # 탭 줄·Tab·밀기 넘김이 모두 같은 차례를 읽는다 — S.TAB_ORDER 를 직접 읽는 곳은 tabOrder 하나뿐
@@ -422,15 +426,15 @@ def test_window_tab_order_puts_page_first_page_mode_unchanged():
         src = "var W = {}; (new Function('window', %s))(W); var S = W._srch; console.log(JSON.stringify(%s));" % (json.dumps(js), expr)
         out = subprocess.run([node, "-e", src], capture_output=True, text=True, timeout=30)
         assert out.returncode == 0, out.stderr
-        assert json.loads(out.stdout) == ["page", "all", "file", "name", "body", "rec", "doc", "talk", "act"]
+        assert json.loads(out.stdout) == ["page", "all", "issue", "file", "name", "body", "rec", "doc", "talk", "act"]
 
 
 def test_page_tab_makes_no_request_and_is_not_remembered():
-    """판단 14·2.3 Q4 — 「화면 안」 은 서버를 부르지 않고(요청 전에 돌아온다), 지난 탭으로 기억하지 않는다(창의 sw.last·
+    """판단 14·2.3 Q4 — 「화면 안」 은 서버를 부르지 않고(요청 전에 돌아온다 — 이슈 목록에서 연 창만 그 목록을 묻는다, 이슈 #20646), 지난 탭으로 기억하지 않는다(창의 sw.last·
     「페이지로 펼치기」 주소 모두 all). 창을 열 때 색인을 조각 나눠 미리 짓는다(판단 46)."""
     win = _web("searchwin.js")
     kick = win[win.index("P.kick = function(keepToast, opening){"):win.index("P.params = function")]
-    assert kick.index("if (pg){ this.root.removeAttribute('data-busy');") < kick.index("fetch(u")
+    assert kick.index("if (pg && !here){ this.root.removeAttribute('data-busy');") < kick.index("fetch(u")
     assert "tab: this.st.tab === 'page' ? 'all' : this.st.tab}" in win[win.index("P.saved = function"):]
     assert "var p = {q: this.st.q, tab: this.st.tab === 'page' ? 'all' : this.st.tab};" in win
     assert "if (opening && window._inf) window._inf.prime();" in win
@@ -443,7 +447,7 @@ def test_band_rows_ride_flat_with_their_own_keys():
     win = _web("searchwin.js")
     assert "flat.push({_pf: k, key: 'pf:' + k});" in win and "flat.push({_pfall: true, key: 'pfall', title: t});" in win
     assert "flat.push({_pfmore: true, key: 'pfmore', title: t});" in win
-    assert "var PF_BAND = 3, PF_PAGE = 100;" in win
+    assert "var PF_BAND = 3, PF_PAGE = 100, HERE_MAX = 50;" in win
     assert "while (nj < lay.top.length && lay.top[nj].kind === 'jump') add(lay.top[nj++], 'top');" in win
     assert "lay.top.slice(nj).forEach(function(row){ add(row, 'top'); });" in win
     assert "if (window._inf){ this.close(false); window._inf.land(r._pf); }" in win
@@ -465,14 +469,14 @@ def test_page_tab_states_and_toggles():
     assert "'」 — 이 화면에는 없다'" in win and "머리·메뉴 글은 찾지 않는다. 관제소 전체에서 볼 수 있다." in win
     assert "data-act=\"to-tab\" data-tab=\"all\" data-keep-label=\"next\">' + nextIc('to-tab') + '전체에서 보기</button>" in win
     assert "'늦게 싣는 조각 ' + z + '개는 실린 뒤 다시 센다'" in win
-    assert "var isBody = tab === 'body' || tab === 'page', bo = st.bo;" in win
-    assert "if (this.effTab() !== 'body' && this.effTab() !== 'page')" in win
-    # 그리기는 색인을 기다리지 않는다(nowait → null 이면 띠·탭 수 없음, 「화면 안」 은 읽는 중 줄). 손잡이는 「화면 안」 탭에서만 —
-    # 「전체」 띠에는 손잡이 단추가 없다(검토 6)
-    assert "var pfN = pfq ? I.find(st.q, tab === 'page' ? st.bo : {}, {nowait: true}) : 0;" in win
-    assert "(t === 'page' && pfq && pfN != null ? '<span class=\"sw-tn\">'" in win
-    assert "if (n == null) return '<div class=\"sw-pffoot\" data-pf=\"wait\">화면 글을 읽는 중</div>';" in win
-    assert "var band = tab === 'all' && pfN > 0," in win
+    assert "r.querySelector('.sw-bo').hidden = tab === 'act';" in win      # 손잡이는 동작 탭 밖 모든 탭(이슈 #20646)
+    assert "if (this.effTab() === 'act')" in win
+    # 그리기는 색인을 기다리지 않는다(nowait → null 이면 띠·탭 수 없음, 「화면 안」 은 읽는 중 줄). 띠도 같은 단추를 받는다(#20646)
+    assert "var pfN = !pfq ? 0 : st.bo.re && tab !== 'page' ? null : I.find(st.q, st.bo, {nowait: true});" in win   # 정규식은 그 탭에서만
+    assert "(t === 'page' && pageN != null ? '<span class=\"sw-tn\">'" in win
+    assert "var pageN = pfq ? this.pageCount(pfN) : null;" in win
+    assert "if (n == null) return top + '<div class=\"sw-pffoot\" data-pf=\"wait\">화면 글을 읽는 중</div>';" in win
+    assert "return this.hereList() ? this.hereHTML(flat, S.HERE_BAND) : n > 0 ? this.bandHTML(flat, n) : '';" in win
     assert "pbox.hidden = phone || tab === 'page';" in win          # 「화면 안」 은 경로를 안 본다(검토 8)
     assert "color:var(--muted)" in css_rule(ui.CSS, ".sw-tab .sw-tn")
 
@@ -574,7 +578,8 @@ def _run_gest(body):
     w = ui.SEARCHWIN_JS
     i = w.index("  P.toast = function(msg){")
     toast = w[i:w.index("\n  };\n", w.index("  P.toastOut = function(", i)) + 5] if "P.toastOut" in w else w[i:w.index("\n  };\n", i) + 5]
-    src = ("var K_ = %s;\n" % json.dumps(k)) + _GEST_FAKE + _gestures_src() + "\n" + toast + "\n" + _GEST_ME + body
+    rid = w[w.index("  function rowId(r){"):]
+    src = ("var K_ = %s;\n" % json.dumps(k)) + rid[:rid.index("\n")] + "\n" + _GEST_FAKE + _gestures_src() + "\n" + toast + "\n" + _GEST_ME + body
     out = subprocess.run([node, "-e", src], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -770,3 +775,582 @@ def test_list_rows_heads_notice_and_go_tab_wiring():
     assert "if (/^색인을 다시 짓는 중/.test(w)){ h += '<div class=\"sw-note\">' + icon('progress_activity')" in win
     beacon = win[win.index("function beacon("):win.index("function beacon(") + 400]
     assert "row._gotab" in beacon and "S.isSeeAll(row)" in beacon
+
+
+# ── 끝까지 찾기(이슈 #20646) — 진짜 브라우저에서 「찾는 중」 줄 ───────────────────
+
+_WAIT_JS = r"""
+import { chromium } from '__PW__';
+const base = process.argv[2];
+const out = {};
+const b = await chromium.launch();
+const W = '#sw-win .sw-wait';
+async function openQ(page, q) {
+  await page.evaluate((x) => { window._sw.close(); window._sw.open('all', { q: x }); }, q);
+}
+const look = (page) => page.evaluate(() => {
+  const w = document.querySelector('#sw-win .sw-wait'), a = document.activeElement;
+  const btn = [...w.querySelectorAll('button')].filter((x) => !x.hidden);
+  return {
+    shown: !w.hidden, text: w.querySelector('.sw-wtxt').textContent, btn: btn.map((x) => x.getAttribute('data-act')),
+    h: btn.length && !w.hidden ? Math.round(btn[0].getBoundingClientRect().height) : 0,
+    focus: a.getAttribute('data-act') || a.className,
+    rows: [...document.querySelectorAll('#sw-win .sw-list .sw-row .sw-nm')].map((x) => x.textContent).filter((x) => x.startsWith('zz')),
+    empty: (document.querySelector('#sw-win .sw-empty h3') || {}).textContent || null,
+    done: document.querySelector('#sw-win').hasAttribute('data-done'),
+    grp: (document.querySelector('#sw-win .sw-grp .sw-gwait') || {}).textContent || null,
+    below: w.hidden || (w.getBoundingClientRect().top >= document.querySelector('#sw-win .sw-list').getBoundingClientRect().bottom - 1),
+    open: window._sw.isOpen(),
+  };
+});
+try {
+  const page = await (await b.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+  await page.goto(base + '/batch');
+  // 끝까지 — 먼저 온 행이 끝 행으로 갈리고 줄은 사라진다
+  await openQ(page, 'zzbrief');
+  await page.waitForSelector(W + ':not([hidden])');
+  out.brief = await look(page);
+  await page.waitForSelector('#sw-win[data-done]');
+  out.ended = await look(page);
+  // 그만 찾기 — 키보드
+  await openQ(page, 'zzslow');
+  await page.waitForSelector(W + ':not([hidden])');
+  await page.focus(W + ' [data-act=stop]');
+  const first = (await look(page)).text;
+  await page.waitForFunction((t) => document.querySelector('#sw-win .sw-wtxt').textContent !== t, first);
+  out.ticked = await look(page);
+  await page.keyboard.press('Enter');
+  out.stopped = await look(page);
+  await page.keyboard.press('Enter');                 // 이어서 찾기 — 줄이 사라지며 포커스는 검색 칸
+  out.resumed = await look(page);
+  await page.waitForSelector(W + ':not([hidden])');
+  await page.focus(W + ' [data-act=stop]');
+  await page.keyboard.press('Escape');
+  out.esc = await page.evaluate(() => window._sw.isOpen());
+  // 끊김
+  await page.route('**/search/stream?**', (r) => r.abort());
+  await openQ(page, 'zznone');
+  await page.waitForSelector(W + ':not([hidden])');
+  out.lost = await look(page);
+  // 끝 표시 — 기여자가 다 왔어도 응답이 끝 표시 없이 닫히면 끊긴 것이다. 상한에 걸린 0건은 그 사정을 말한다
+  const serve = async (q, end, error) => {
+    await page.unroute('**/search/stream?**');
+    await page.route('**/search/stream?**', (r) => {
+      const g = new URL(r.request().url()).searchParams.get('gen'), gen = /^\d+$/.test(g) ? +g : g;
+      const cs = ['jump', 'name', 'list', 'text', 'code', 'branch', 'doc', 'talk', 'session'].map((c) => ({ contrib: c, gen, done: true, items: [], error: c === 'text' ? error : null }));
+      if (end) cs.push({ contrib: 'end', gen, done: true, items: [] });
+      r.fulfill({ status: 200, contentType: 'application/x-ndjson', body: cs.map((c) => JSON.stringify(c) + '\n').join('') });
+    });
+    await openQ(page, q);
+    await page.waitForSelector('#sw-win[data-done] .sw-empty');
+    await page.waitForFunction(() => !/재는 중/.test(document.querySelector('#sw-win .sw-empty').textContent));
+    const o = await look(page);
+    o.items = await page.$$eval('#sw-win .sw-empty li', (x) => x.map((y) => y.textContent));
+    o.live = await page.$eval('#sw-win .sw-live', (x) => x.textContent);
+    return o;
+  };
+  out.cut = await serve('zzcut', false, null);
+  out.whole = await serve('zzwhole', true, null);
+  out.capped = await serve('zzcap', true, '2분까지만 찾았다 — 일부만');
+  // 끝 표시 뒤 — 연결을 안 닫는 프록시, 닫다가 난 오류
+  await page.unroute('**/search/stream?**');
+  await page.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = (u, o) => {
+      if (!String(u).includes('/search/stream?')) return real(u, o);
+      const p = new URL(u, location.href).searchParams, gen = +p.get('gen') || p.get('gen');
+      const cs = ['jump', 'name', 'list', 'text', 'code', 'branch', 'doc', 'talk', 'session', 'end'].map((c) => ({ contrib: c, gen, done: true, items: [] }));
+      const bytes = new TextEncoder().encode(cs.map((c) => JSON.stringify(c) + '\n').join(''));
+      let sent = false;
+      return Promise.resolve(new Response(new ReadableStream({ pull(ctl) {
+        if (!sent) { sent = true; ctl.enqueue(bytes); return; }
+        if (p.get('q') === 'zzerrafter') { ctl.error(new Error('close')); return; }
+        return new Promise(() => {});
+      } }), { status: 200 }));
+    };
+  });
+  for (const k of ['hang', 'errafter']) {
+    const t0 = Date.now();
+    await openQ(page, 'zz' + k);
+    await page.waitForSelector('#sw-win[data-done] .sw-empty');
+    out[k] = await look(page);
+    out[k].ms = Date.now() - t0;
+  }
+  // 사람이 그만둔 0건
+  await page.evaluate(() => { window.fetch = () => new Promise(() => {}); });
+  await openQ(page, 'zzstopzero');
+  await page.click(W + ' [data-act=stop]');
+  out.userStopped = (await look(page)).empty;
+  // 폰
+  const ph = await (await b.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true })).newPage();
+  await ph.goto(base + '/batch');
+  await openQ(ph, 'zzslow');
+  await ph.waitForSelector(W + ':not([hidden])');
+  out.phone = await look(ph);
+  await ph.tap(W + ' [data-act=stop]');
+  out.phoneStopped = await look(ph);
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(not (os.path.isdir(PW) and shutil.which("node")), reason="Playwright·node 없음")
+def test_wait_line_stop_and_resume_in_a_real_browser(tmp_path, monkeypatch):
+    """1초가 넘으면 목록 아래에 「찾는 중」 줄이 서고, 글이 바뀌어도 단추의 포커스가 남는다. 「그만 찾기」는 온 행을 남기고 서버
+    기여자를 세운다. 끊긴 때는 「없다」 고 하지 않는다."""
+    stopped = []
+
+    def slow(ctx):
+        if not ctx.query.text.startswith("zz"):
+            return [], None, None
+        ctx.partial.append(searchstream.row(kind="issue", key="i:901", title="zz먼저", href="/issues/901", grade=1))
+        brief = ctx.query.text == "zzbrief"
+        if ctx.stop.wait(2.5 if brief else 40):
+            stopped.append(ctx.query.text)
+            return list(ctx.partial), None, None
+        return [searchstream.row(kind="issue", key="i:902", title="zz끝", href="/issues/902", grade=1)], None, None
+
+    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(
+        c._replace(soft_ms=50, fn=slow) if c.name == "text" else c._replace(soft_ms=5000) for c in searchstream.CONTRIBUTORS))
+    js = tmp_path / "wait.mjs"
+    js.write_text(_WAIT_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
+    with LiveConsole() as c:
+        p = subprocess.run(["node", str(js), c.base], capture_output=True, text=True, timeout=180)
+    assert p.returncode == 0, p.stderr[-4000:]
+    out = json.loads(p.stdout.strip().splitlines()[-1])
+    b = out["brief"]
+    assert b["btn"] == ["stop"] and re.fullmatch(r"찾는 중 \d+초 — 본문", b["text"]), b
+    assert b["rows"] == ["zz먼저"] and b["below"] and re.fullmatch(r"찾는 중 \d+초", b["grp"] or ""), b
+    assert not out["ended"]["shown"] and out["ended"]["rows"] == ["zz끝"], out["ended"]
+    assert out["ticked"]["focus"] == "stop", out["ticked"]
+    s = out["stopped"]
+    assert s["btn"] == ["resume"] and s["focus"] == "resume" and s["rows"] == ["zz먼저"] and s["done"], s
+    assert re.fullmatch(r"\d+초에서 그만 찾았다 — 본문은 다 못 봤다", s["text"]), s
+    assert not out["resumed"]["shown"] and out["resumed"]["focus"] == "sw-q", out["resumed"]
+    assert out["esc"] is False and "zzslow" in stopped, (out["esc"], stopped)
+    lost = out["lost"]
+    assert lost["text"] == "연결이 끊겼다 — 온 데까지다" and lost["btn"] == ["retry"], lost
+    assert lost["empty"] == "연결이 끊기기 전까지 찾은 것이 없다", lost
+    assert out["userStopped"] == "그만두기 전까지 찾은 것이 없다", out["userStopped"]
+    cut = out["cut"]
+    assert cut["text"] == lost["text"] and cut["btn"] == ["retry"] and cut["empty"] == lost["empty"] and cut["live"] == lost["text"], cut
+    whole = out["whole"]
+    assert not whole["shown"] and whole["empty"] == "「zzwhole」 — 맞는 것이 없다" and whole["live"] == "맞는 것이 없다", whole
+    cap = out["capped"]
+    assert cap["empty"] == "「zzcap」 — 2분 안에 찾은 것이 없다" and cap["items"][0] == "2분까지만 찾았다 — 본문은 다 못 봤다", cap
+    assert cap["live"] == "2분까지만 찾았다 — 본문은 다 못 봤다" and not cap["shown"], cap
+    for k in ("hang", "errafter"):                  # 끝 표시가 왔으면 연결이 안 닫히거나 닫다가 틀어져도 다 찾은 것이다
+        o = out[k]
+        assert not o["shown"] and o["empty"] == f"「zz{k}」 — 맞는 것이 없다" and o["ms"] < 10000, (k, o)
+    assert out["phone"]["h"] >= 44 and out["phone"]["below"], out["phone"]
+    assert out["phoneStopped"]["btn"] == ["resume"] and out["phoneStopped"]["h"] >= 44, out["phoneStopped"]
+
+
+_ISSUE_TAB_JS = r"""
+import { chromium } from '__PW__';
+const [base, q] = process.argv.slice(2);
+const out = {};
+const b = await chromium.launch();
+try {
+  for (const [name, o] of [['desk', { viewport: { width: 1280, height: 900 } }], ['phone', { viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true }]]) {
+    const page = await (await b.newContext(o)).newPage();
+    await page.goto(base + '/batch');
+    await page.evaluate((x) => window._sw.open('issue', { q: x }), q);
+    await page.waitForSelector('#sw-win[data-done]', { timeout: 30000 });
+    out[name] = await page.evaluate(async () => {
+      const w = document.querySelector('#sw-win'), list = w.querySelector('.sw-list'), strip = w.querySelector('.sw-tabs');
+      const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const rows = [...list.querySelectorAll('.sw-row:not(.sw-more)')].map((row) => {
+        const no = [...row.querySelectorAll('.sw-tail, .sw-pho')].filter(seen), m = row.querySelector('.sw-loc b');
+        const l = row.querySelector('.sw-loc').getBoundingClientRect(), box = row.getBoundingClientRect();
+        return { title: row.querySelector('.sw-nm').textContent, no: no.map((x) => x.textContent), loc: row.querySelector('.sw-loc').textContent,
+                 fits: [...row.querySelectorAll('.sw-nm, .sw-loc, .sw-tail')].every((x) => x.getBoundingClientRect().right <= box.right + 0.5),
+                 hit: m ? m.getBoundingClientRect().right <= l.right + 0.5 : null };
+      });
+      const tabs = () => [...strip.querySelectorAll('.sw-tab')], sel = () => strip.querySelector('[aria-selected=true]'), reach = [];
+      for (let i = 0; i < tabs().length; i++) {            // 「화면 안」 수가 늦게 붙으면 탭 줄을 다시 그린다 — 매번 새로 집는다
+        tabs()[i].scrollIntoView({ inline: 'nearest', block: 'nearest' });
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const a = tabs()[i].getBoundingClientRect(), s = strip.getBoundingClientRect();
+        reach.push(a.left >= s.left - 1 && a.right <= s.right + 1);
+      }
+      sel().scrollIntoView({ inline: 'center', block: 'nearest' });
+      return { rows, sel: sel().textContent, tabs: tabs().map((t) => t.textContent), reach, wide: list.scrollWidth - list.clientWidth,
+               heads: [...list.querySelectorAll('.sw-grp')].map((g) => g.textContent), page: document.documentElement.scrollWidth - innerWidth };
+    });
+  }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(not (os.path.isdir(PW) and shutil.which("node")), reason="Playwright·node 없음")
+def test_issue_tab_in_a_real_browser(tmp_path):
+    """이슈 탭(이슈 #20646) — 제목 맞음이 위, 본문·기록 맞음이 제 머리 아래에 선다. 행마다 번호와 상태가 폰과 데스크톱 모두에서
+    보이고, 긴 제목과 발췌가 넘치지 않으며, 탭 줄은 끝 탭까지 밀린다."""
+    long = "아주 긴 제목이라 좁은 창에서는 줄임표로 잘려야 하는 이슈 — 검색 창과 이슈 목록과 기록 화면을 함께 고친다"
+    c = tracker.connect()
+    try:
+        a, b, d = tracker.create(c, "탭바늘 " + long, size="S"), tracker.create(c, long, size="S"), tracker.create(c, "끝난 이슈", size="S", state="done")
+    finally:
+        c.close()
+    pad = "앞머리 글 " * 30
+    helpers.index_docs([
+        dict(kind="log", key="l:1", body=f"{pad} 탭바늘 {pad}", label=f"#{b} {long}", href=f"/issues/{b}", meta={"iid": b}),
+        dict(kind="log", key="l:2", body=f"탭바늘 {pad}", label=f"#{b} {long}", href=f"/issues/{b}", meta={"iid": b}),
+        dict(kind="issue", key=f"i:{d}", title="끝난 이슈", body=f"{pad} 탭바늘", label=f"#{d} 끝난 이슈", href=f"/issues/{d}", meta={"state": "done"})])
+    js = tmp_path / "issue_tab.mjs"
+    js.write_text(_ISSUE_TAB_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
+    with LiveConsole() as lc:
+        p = subprocess.run(["node", str(js), lc.base, "탭바늘"], capture_output=True, text=True, timeout=180)
+    assert p.returncode == 0, p.stderr[-4000:]
+    out = json.loads(p.stdout.strip().splitlines()[-1])
+    for name, r in out.items():
+        assert r["sel"] == "이슈" and "이슈" in r["tabs"] and all(r["reach"]), (name, r)
+        assert r["heads"] == ["본문·기록에서 맞은 이슈 2"], (name, r["heads"])
+        assert r["rows"][0]["title"].startswith("탭바늘") and len(r["rows"]) == 3, (name, r["rows"])
+        assert [len(x["no"]) for x in r["rows"]] == [1, 1, 1], (name, r["rows"])
+        assert re.match(rf"#{a} · 열림", r["rows"][0]["no"][0]), (name, r["rows"])
+        assert {re.match(r"#\d+ · \S+", x["no"][0]).group(0) for x in r["rows"][1:]} == {f"#{b} · 열림", f"#{d} · 완료"}, (name, r["rows"])
+        assert all(re.search(r"(본문|기록) · ", x["loc"]) and x["hit"] for x in r["rows"][1:]), (name, r["rows"])
+        assert all(x["fits"] for x in r["rows"]) and r["wide"] <= 0 and r["page"] <= 0, (name, r)
+
+
+_OPTS_JS = r"""
+import { chromium } from '__PW__';
+const base = process.argv[2], shots = process.argv[3];
+const out = { urls: [] };
+const b = await chromium.launch();
+const TABS = ['page', 'all', 'issue', 'file', 'name', 'rec', 'act', 'body', 'talk', 'doc'];
+const BAD = '정규식 오류: rg: regex parse error: unclosed group', UNREAD = '이 종류에서는 이 정규식을 못 읽는다';
+const serve = (page) => page.route('**/search/stream?**', (r) => {
+  const p = new URL(r.request().url()).searchParams, gen = +p.get('gen') || p.get('gen'), q = p.get('q');
+  out.urls.push(Object.fromEntries(p));
+  const err = { code: q.startsWith('(') ? BAD : null, branch: q.startsWith('(') ? BAD : null,
+                text: q.startsWith('(') ? UNREAD : null, talk: q.startsWith('(') ? UNREAD : null };
+  const cs = ['jump', 'name', 'list', 'text', 'code', 'branch', 'doc', 'talk', 'session'].map((c) => ({ contrib: c, gen, done: true, error: err[c] || null,
+    items: c === 'name' && q === '(yy' ? [{ kind: 'file', key: 'f:edge:zz', title: 'zz.java', href: '/code', grade: 0 }] : [] }));
+  cs.push({ contrib: 'end', gen, done: true, items: [] });
+  r.fulfill({ status: 200, contentType: 'application/x-ndjson', body: cs.map((c) => JSON.stringify(c) + '\n').join('') });
+});
+const W = '#sw-win';
+const settled = (page) => page.waitForFunction(() => { const w = document.querySelector('#sw-win');
+  return w.hasAttribute('data-done') && !/재는 중/.test(w.querySelector('.sw-list').textContent); });
+const look = (page) => page.evaluate(() => {
+  const w = document.querySelector('#sw-win'), bo = w.querySelector('.sw-bo'), t = w.textContent;
+  return { bo: !bo.hidden, on: [...bo.querySelectorAll('[aria-pressed=true]')].map((x) => x.getAttribute('data-o')),
+    rows: w.querySelectorAll('.sw-list .sw-row:not(.sw-pf)').length, head: (w.querySelector('.sw-empty h3') || {}).textContent || null,
+    btns: [...w.querySelectorAll('.sw-empty button')].map((x) => [x.getAttribute('data-act'), x.classList.contains('sw-primary')]),
+    items: [...w.querySelectorAll('.sw-empty li')].map((x) => x.textContent),
+    bad: t.split('정규식 오류:').length - 1, unread: t.split('못 읽는다').length - 1,
+    band: (w.querySelector('.sw-tab[data-tab=page] .sw-tn') || {}).textContent || null,
+    toast: w.querySelector('.sw-toast').textContent };
+});
+const memo = (page) => page.evaluate(() => ({ opts: JSON.parse(localStorage.getItem('sw.opts')), bo: JSON.parse(sessionStorage.getItem('sw.bo')) }));
+try {
+  const ctx = await b.newContext({ viewport: { width: 1280, height: 900 } });
+  await ctx.addInitScript(() => {
+    if (!sessionStorage.getItem('seeded')) { sessionStorage.setItem('seeded', '1'); localStorage.setItem('sw.opts', JSON.stringify({ filt: {}, bo: { c: true } })); }
+  });
+  const page = await ctx.newPage();
+  await serve(page);
+  const open = async (tab, q) => { await page.evaluate(([t, x]) => { window._sw.close(); window._sw.open(t, { q: x }); }, [tab, q]); await settled(page); };
+  const tab = async (t) => { await page.click(`${W} .sw-tab[data-tab=${t}]`); await settled(page); };
+  await page.goto(base + '/batch');
+  await open('all', '머지');
+  out.old = await memo(page);
+  out.off = await look(page);
+  out.tabs = {};
+  for (const t of TABS) { await tab(t); out.tabs[t] = (await look(page)).bo; }
+  await tab('act');
+  await page.keyboard.press('Alt+c');
+  out.actKey = await look(page);
+  out.actUrl = out.urls.at(-1);
+  await tab('all');
+  await page.click(`${W} .sw-bob[data-o=c]`); await settled(page);
+  out.on = await look(page); out.onUrl = out.urls.at(-1); out.onMemo = await memo(page);
+  await page.screenshot({ path: shots + '/desk-zero.png' });
+  await page.click(`${W} [data-act=opts-off]`); await settled(page);
+  out.cleared = await look(page); out.clearedUrl = out.urls.at(-1); out.clearedMemo = await memo(page);
+  // 화면 글도 같은 단추를 받는다 — 「배.」 는 정규식일 때만 걸린다. 정규식은 「화면 안」 탭에서만 돌린다(폭주하면 문서가 멎는다)
+  await open('all', '배.');
+  await page.waitForFunction(() => window._inf.find('배.', {}, { nowait: true }) != null);
+  out.bandOff = await look(page);
+  await page.click(`${W} .sw-bob[data-o=re]`); await settled(page);
+  out.bandRe = await look(page);
+  await page.click(`${W} .sw-tab[data-tab=page]`);
+  await page.waitForSelector(`${W} .sw-tab[data-tab=page] .sw-tn`);
+  out.bandOn = await look(page);
+  // 정규식 오류 — 0건과 행이 있을 때
+  await open('all', '(zz');
+  out.badZero = await look(page);
+  await page.screenshot({ path: shots + '/desk-regex-zero.png' });
+  await open('all', '(yy');
+  out.badRows = await look(page);
+  await page.screenshot({ path: shots + '/desk-regex-rows.png' });
+  await page.reload();                                     // 같은 브라우저 탭이면 남는다
+  await open('file', '머지');
+  out.reloaded = await look(page);
+  // 페이지 꼴 — 주소의 손잡이를 모든 탭에서 읽고 쓴다
+  await page.goto(base + '/search?q=%EB%A8%B8%EC%A7%80&tab=issue&w=1');
+  const P = '[data-swpage]';
+  await page.waitForSelector(P + ' .sw-bo:not([hidden])');
+  out.page = await page.$$eval(P + ' .sw-bo [aria-pressed=true]', (x) => x.map((y) => y.getAttribute('data-o')));
+  await page.click(P + ' .sw-tab[data-tab=talk]');
+  await page.waitForFunction(() => location.search.includes('tab=talk'));
+  out.pageUrl = await page.evaluate(() => Object.fromEntries(new URLSearchParams(location.search)));
+  // 폰
+  const ph = await (await b.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true })).newPage();
+  await serve(ph);
+  await ph.goto(base + '/batch');
+  await ph.evaluate(() => window._sw.open('all', { q: '머지' }));
+  await settled(ph);
+  out.phone = await ph.evaluate(() => {
+    const w = document.querySelector('#sw-win'), q = w.querySelector('.sw-q').getBoundingClientRect();
+    return { q: q.width, sizes: [...w.querySelectorAll('.sw-bob')].map((x) => { const r = x.getBoundingClientRect(); return [r.width, r.height, r.left >= q.right - 1, r.right <= innerWidth]; }) };
+  });
+  await ph.tap(`${W} .sw-bob[data-o=re]`); await settled(ph);
+  await ph.screenshot({ path: shots + '/phone-zero.png' });
+  out.phoneZero = await ph.$eval(`${W} [data-act=opts-off]`, (x) => x.getBoundingClientRect().height);
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(not (os.path.isdir(PW) and shutil.which("node")), reason="Playwright·node 없음")
+def test_match_buttons_in_every_tab_in_a_real_browser(tmp_path):
+    """단추 셋(이슈 #20646 5절)은 동작 탭 밖 모든 탭에 선다. 켠 것은 이 브라우저 탭 동안만 남고, 켜지면 0층 씨앗이 빠진다.
+    0건의 첫 단추는 「단추 끄고 찾기」, 정규식 오류는 기여자가 여럿이어도 한 번만 선다. 흐름은 화면만 본다 — 응답은 지어낸다."""
+    shots = os.environ.get("SW_SHOTS") or str(tmp_path)
+    js = tmp_path / "opts.mjs"
+    js.write_text(_OPTS_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
+    with LiveConsole() as c:
+        p = subprocess.run(["node", str(js), c.base, shots], capture_output=True, text=True, timeout=180)
+    assert p.returncode == 0, p.stderr[-4000:]
+    out = json.loads(p.stdout.strip().splitlines()[-1])
+    assert "bo" not in out["old"]["opts"] and out["off"]["on"] == [] and out["off"]["rows"] > 0, out["off"]
+    assert out["tabs"] == {t: t != "act" for t in out["tabs"]}, out["tabs"]
+    assert out["actKey"]["toast"] == "동작 탭에는 단추가 닿지 않는다" and "c" not in out["actUrl"], out["actKey"]
+    on = out["on"]
+    assert on["on"] == ["c"] and on["rows"] == 0 and out["onUrl"]["c"] == "s", (on, out["onUrl"])
+    assert on["btns"][0] == ["opts-off", True] and not any(x[1] for x in on["btns"][1:]), on["btns"]
+    assert out["onMemo"]["bo"]["c"] is True and "bo" not in out["onMemo"]["opts"], out["onMemo"]
+    assert out["cleared"]["on"] == [] and out["cleared"]["rows"] > 0 and out["clearedUrl"]["c"] == "i", out["cleared"]
+    assert out["clearedMemo"]["bo"] == {"c": False, "w": False, "re": False}, out["clearedMemo"]
+    assert out["bandOff"]["band"] == "0" and not int(out["bandRe"]["band"] or 0) and int(out["bandOn"]["band"]) > 0, (
+        out["bandOff"], out["bandRe"], out["bandOn"])
+    z = out["badZero"]
+    assert z["bad"] == 1 and z["head"] == "「(zz」 — 정규식을 고쳐야 찾는다" and z["btns"] == [["opts-off", True]], z
+    r = out["badRows"]
+    assert r["bad"] == 1 and r["unread"] == 2 and r["rows"] >= 1, r
+    assert out["reloaded"]["on"] == ["re"], out["reloaded"]
+    assert out["page"] == ["w"] and out["pageUrl"]["w"] == "1" and out["pageUrl"]["c"] == "i", (out["page"], out["pageUrl"])
+    ph = out["phone"]
+    assert len(ph["sizes"]) == 3 and all(w >= 44 and h >= 44 and right and inside for w, h, right, inside in ph["sizes"]), ph
+    assert ph["q"] >= 125 and out["phoneZero"] >= 44, (ph, out["phoneZero"])
+
+
+# ── 화면 안 — 지금 목록의 이슈(이슈 #20646 3절) ──
+_HERE_JS = r"""
+import { chromium } from '__PW__';
+const [base, shots] = process.argv.slice(2);
+const out = {};
+const b = await chromium.launch();
+const W = '#sw-win';
+const settled = async (page) => { await page.waitForFunction(() => { const w = document.querySelector('#sw-win');
+  return w && w.hasAttribute('data-done') && !/재는 중|읽는 중/.test(w.querySelector('.sw-list').textContent); }, null, { timeout: 30000 });
+  await page.waitForTimeout(400); };                        // 띠가 줄을 민 직후의 누름은 받지 않는다(`SETTLE_MS`)
+const look = (page) => page.evaluate(() => {
+  const w = document.querySelector('#sw-win'), list = w.querySelector('.sw-list'), box = list.getBoundingClientRect(), band = [], rest = [];
+  let g = null, line = null;
+  for (const x of list.children) {
+    if (x.classList.contains('sw-grp')) { g = x.getAttribute('data-grp'); continue; }
+    if (!x.classList.contains('sw-row')) continue;
+    const t = x.querySelector('.sw-nm').textContent, r = x.getBoundingClientRect(), one = { t, h: r.height, fits: r.right <= box.right + 0.5 };
+    if (/이슈 목록에서|탭에서 더 보기/.test(t)) { line = one; g = 'after'; } else (g === 'here' ? band : rest).push(one);
+  }
+  const head = list.querySelector('[data-grp=here]');
+  return { head: head ? head.textContent.trim() : null, band, line, rest: rest.map((x) => x.t), pf: list.querySelectorAll('.sw-pf').length, text: list.textContent,
+           tn: (w.querySelector('.sw-tab[data-tab=page] .sw-tn') || {}).textContent || null, err: list.querySelectorAll('.sw-err').length,
+           foot: w.querySelector('.sw-keys').textContent, wide: list.scrollWidth - list.clientWidth };
+});
+const landed = async (page, q) => {
+  await page.waitForFunction((x) => { const f = document.querySelector('[data-wd-filter]'), r = document.querySelector('[data-pane=made]');
+    return document.readyState === 'complete' && f && f.value === x && r && r.getAttribute('data-q') === x && !/\\+/.test((document.querySelector('[data-wd-fcount]') || {}).textContent || '+'); }, q, { timeout: 30000 });
+  return page.evaluate(() => ({ n: document.querySelector('[data-wd-fcount]').textContent, url: location.search, stay: !!window.__stay,
+    open: document.documentElement.classList.contains('sw-open'), seen: document.querySelector('[data-wd-filter]').offsetParent !== null, sw: !!(history.state && history.state.sw) }));
+};
+try {
+  for (const [name, o] of [['desk', { viewport: { width: 1280, height: 900 } }], ['phone', { viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true }]]) {
+    const page = await (await b.newContext(o)).newPage(), urls = [], r = out[name] = {};
+    page.on('request', (x) => { if (x.url().includes('/search/stream?')) { const p = new URL(x.url()).searchParams; if (p.get('cid').startsWith('w')) urls.push(Object.fromEntries(p)); } });
+    const open = async (q, tab = 'all') => { await page.evaluate(() => window._sw.close());
+      await page.waitForFunction(() => !(history.state && history.state.sw));      // 폰은 닫을 때 뒤로 가기가 늦게 끝난다
+      await page.evaluate(() => new Promise((r) => setTimeout(r, 50)));
+      await page.evaluate(([x, t]) => window._sw.open(t, { q: x }), [q, tab]); await settled(page); };
+    const press = (s) => (name === 'phone' ? page.tap(s) : page.click(s));
+    await page.goto(base + '/issues');
+    await open('띠바늘');
+    r.turn = await look(page); r.turnUrl = urls.at(-1);
+    await page.screenshot({ path: `${shots}/${name}-band.png` });
+    await press(`${W} .sw-tab[data-tab=page]`); await settled(page);
+    r.page = await look(page); r.pageUrl = urls.at(-1);
+    r.pfN = await page.evaluate(() => window._inf.find('띠바늘', {}, { nowait: true }));
+    await page.screenshot({ path: `${shots}/${name}-page.png` });
+    await press(`${W} .sw-tab[data-tab=issue]`); await settled(page);
+    r.issueTab = await look(page); r.issueUrl = urls.at(-1);
+    await press(`${W} .sw-tab[data-tab=all]`); await settled(page);
+    await press(`${W} .sw-list .sw-more:has-text("이슈 목록에서")`);
+    r.landed = await landed(page, '띠바늘');
+    await page.screenshot({ path: `${shots}/${name}-landed.png` });
+    // 만든 순 「전체」 에서는 그 자리에서 거른다
+    await page.evaluate(() => { window.__stay = 1; });
+    await open('접힘바늘'); r.made = await look(page);
+    await press(`${W} .sw-list .sw-more:has-text("이슈 목록에서")`);
+    r.madeLanded = await landed(page, '접힘바늘');
+    // 상태 필터가 켜진 만든 순 — 그 필터 없는 목록으로 간다
+    await page.goto(base + '/issues?view=made&state=open');
+    await page.evaluate(() => { window.__stay = 1; });
+    await open('띠바늘');
+    await press(`${W} .sw-list .sw-more:has-text("이슈 목록에서")`);
+    r.stateLanded = await landed(page, '띠바늘');
+    // 「내 요청」 칩
+    await page.goto(base + '/issues?asked=1');
+    await open('띠바늘'); r.asked = await look(page); r.askedUrl = urls.at(-1);
+    await press(`${W} .sw-list .sw-more:has-text("이슈 목록에서")`);
+    r.askedLanded = await landed(page, '띠바늘');
+    // 0건 · 번호 · 단추
+    await page.goto(base + '/issues');
+    await open('없는바늘말'); r.zero = await look(page);
+    await page.screenshot({ path: `${shots}/${name}-zero.png` });
+    await open('앞글'); r.bodyOnly = await look(page);
+    await open('12'); r.num = await look(page); r.numUrl = urls.at(-1);
+    await open('띠바늘'); await press(`${W} .sw-bob[data-o=c]`); await settled(page);
+    r.opts = await look(page);
+    await press(`${W} .sw-bob[data-o=c]`); await settled(page);
+    // 못 받은 조각 — 0건이라 말하지 않는다
+    for (const [k, ch] of [['gone', null], ['nul', { note: null, error: null }], ['err', { note: { kind: 'here', n: 0 }, error: '내 요청을 못 읽었다' }]]) {
+      await page.route('**/search/stream?**', (x) => { const gen = +new URL(x.request().url()).searchParams.get('gen');
+        const cs = [{ contrib: 'name', gen, done: true, items: [{ kind: 'issue', key: 'i:3', title: '띠바늘 셋', href: '/issues/3', grade: 0 }] }];
+        if (ch) cs.push({ contrib: 'here', gen, done: true, items: [], ...ch });
+        cs.push({ contrib: 'end', gen, done: true, items: [] });
+        x.fulfill({ status: 200, contentType: 'application/x-ndjson', body: cs.map((c) => JSON.stringify(c) + '\n').join('') }); });
+      await open('띠바늘'); r[k] = await look(page);
+      await open('띠바늘없음', 'page'); r[k + 'Page'] = await look(page);
+      await page.unroute('**/search/stream?**');
+    }
+    // 띠가 다른 줄보다 늦게 온다 — 고른 줄은 그대로이고, 줄이 밀린 직후의 누름은 받지 않는다
+    await page.goto(base + '/issues');
+    await page.evaluate(() => { const f0 = window.fetch; window.fetch = async (u, o) => {
+      const a = await f0(u, o); if (!String(u).includes('/search/stream?')) return a;
+      const ls = (await a.text()).split('\n').filter((x) => x.trim()), late = (x) => ['here', 'end'].includes(JSON.parse(x).contrib), e = new TextEncoder();
+      return new Response(new ReadableStream({ async start(c) { for (const x of ls) if (!late(x)) c.enqueue(e.encode(x + '\n'));
+        await new Promise((z) => setTimeout(z, 1500)); for (const x of ls) if (late(x)) c.enqueue(e.encode(x + '\n')); c.close(); } })); }; });
+    const picked = () => page.evaluate(() => { const x = document.querySelector('#sw-win .sw-row[aria-selected=true]'); return x && x.querySelector('.sw-nm').textContent; });
+    await page.evaluate(() => window._sw.open('all', { q: '메뉴' }));
+    await page.waitForSelector(`${W} .sw-row[aria-selected=true]`); await page.waitForTimeout(600);
+    r.late = { before: await picked() };
+    r.late.tap = await page.evaluate(() => new Promise((ok) => { const l = document.querySelector('#sw-win .sw-list'), m = new MutationObserver(() => {
+      if (!l.querySelector('[data-grp=here]')) return; m.disconnect();
+      l.querySelector('.sw-row').click(); ok({ open: window._sw.isOpen(), url: location.pathname }); }); m.observe(l, { childList: true }); }));
+    await settled(page); r.late.after = await picked(); r.late.band = (await look(page)).band.map((x) => x.t);
+    await page.waitForTimeout(400); await press(`${W} .sw-row`); await page.waitForFunction(() => /^\/issues\/\d+$/.test(location.pathname) || /iw=/.test(location.hash), null, { timeout: 10000 }); r.late.opened = true;
+    // 이슈 목록이 아닌 화면은 화면 글 띠 그대로다
+    await page.goto(base + '/batch');
+    await page.evaluate(() => window._sw.open('all', { q: '배치' })); await settled(page);
+    await page.waitForSelector(`${W} .sw-pf`);
+    r.batch = await look(page); r.batchUrl = urls.at(-1);
+  }
+  // 폰 단계 껍데기 — 칸 문서 안에서 옮겨 가고, 뒤로 가면 보던 목록이다
+  {
+    process.env.LIVE_STAGE_DEFAULT = '1';
+    const page = await (await b.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true })).newPage();
+    await page.goto(base + '/issues');
+    let f = null;
+    for (let i = 0; i < 100 && !f; i++) {
+      for (const x of page.frames()) if (x !== page.mainFrame() && await x.evaluate(() => !!(window._wfHere && window._sw)).catch(() => false)) f = x;
+      await page.waitForTimeout(100);
+    }
+    await f.evaluate(() => window._sw.open('all', { q: '띠바늘' }));
+    await f.waitForSelector(`${W}[data-done]`); await page.waitForTimeout(400);
+    await f.tap(`${W} .sw-list .sw-more:has-text("이슈 목록에서")`);
+    await page.waitForURL(/view=made/);
+    out.stage = { url: new URL(page.url()).search };
+    await page.waitForTimeout(1000);
+    await page.goBack();
+    await page.waitForFunction(() => location.pathname === '/issues' && !/view=made/.test(location.search), null, { timeout: 10000 });
+    out.stage.back = true;
+  }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(not (os.path.isdir(PW) and shutil.which("node")), reason="Playwright·node 없음")
+def test_here_band_in_a_real_browser(tmp_path):
+    """이슈 목록에서 연 창(이슈 #20646 3절) — 맨 위 띠가 그 목록의 이슈 5행과 끝 줄이고, 끝 줄의 수는 누른 뒤 목록이 말하는 수다: 차례별에서도,
+    상태 필터가 켜진 만든 순에서도, 「내 요청」 칩이 켜져 있어도. 진짜 서버의 조각으로 본다."""
+    import datetime as dt
+
+    import myreq_data as d
+    now = dt.datetime.now().replace(microsecond=0)
+    c = tracker.connect()
+    try:
+        ids = [tracker.create(c, f"띠바늘 {w} 아주 긴 제목이라 좁은 창에서는 줄임표로 잘려야 하는 이슈", size="S", state=st)
+               for w, st in (("하나", "open"), ("둘", "done"), ("셋", "open"), ("넷", "open"), ("다섯", "done"))]
+        first = tracker.create(c, "띠바늘 접힘바늘 처음", size="S", state="done")
+        tracker.create(c, "띠바늘 접힘바늘 이어", size="S", state="done", parent_id=first)      # 차례별은 이 둘을 한 줄로 접는다
+        body = tracker.create(c, "제목은 딴말", size="S")
+        tracker.create(c, "새 메뉴 이름을 정한다", size="S")
+        d.chat(c, ids[0], d.stamp(now, 30), d.SID, "c0000a1a1", "이것도 봐 줘")
+    finally:
+        c.close()
+    helpers.index_docs([dict(kind="issue", key=f"i:{body}", title="제목은 딴말", body="앞글 띠바늘 뒷글", label=f"#{body} 제목은 딴말",
+                             href=f"/issues/{body}", meta={"state": "open"})])
+    shots = os.environ.get("SW_SHOTS") or str(tmp_path)
+    js = tmp_path / "here.mjs"
+    js.write_text(_HERE_JS.replace("__PW__", helpers.pw_stage_off(PW)), encoding="utf-8")
+    with LiveConsole() as lc:
+        lc.ready_list()
+        p = subprocess.run(["node", str(js), lc.base, shots], capture_output=True, text=True, timeout=300)
+    assert p.returncode == 0, p.stderr[-4000:]
+    out = json.loads(p.stdout.strip().splitlines()[-1])
+    num = lambda t: int(re.sub(r"\D", "", t))                                                     # noqa: E731
+    stage = out.pop("stage")
+    assert "view=made" in stage["url"] and "q=" in stage["url"] and stage["back"], stage
+    for name, r in out.items():
+        t = r["turn"]
+        assert t["head"].replace("  ", " ") == "화면 안 — 이슈 목록 7건" and len(t["band"]) == 5 and t["line"]["t"] == "이슈 목록에서 7건 보기", (name, t)
+        assert not t["pf"] and not {x["t"] for x in t["band"]} & set(t["rest"]) and any("제목은 딴말" in x for x in t["rest"]), (name, t)
+        assert all(x["fits"] and (name == "desk" or x["h"] >= 44) for x in [*t["band"], t["line"]]) and t["wide"] <= 0, (name, t)
+        assert r["turnUrl"]["here"] == "issues" and "asked" not in r["turnUrl"], (name, r["turnUrl"])
+        g = r["page"]
+        assert len(g["band"]) == 7 and g["line"]["t"] == "이슈 목록에서 7건 보기" and g["pf"] == r["pfN"] and int(g["tn"]) == 7 + r["pfN"], (name, g, r["pfN"])
+        assert g["pf"] > 0 if name == "desk" else "화면 글에는 없다" in g["text"], (name, g)          # 폰의 차례별은 대기 칸을 접어 둔다
+        assert (r["pageUrl"]["tab"], r["pageUrl"]["here"]) == ("page", "issues"), (name, r["pageUrl"])
+        assert r["issueTab"]["head"] is None and "here" not in r["issueUrl"] and r["issueTab"]["tn"] == g["tn"], (name, r["issueTab"])
+        ok = r["landed"]
+        assert num(ok["n"]) == 7 and "view=made" in ok["url"] and not ok["open"] and ok["seen"] and not ok["sw"], (name, ok)
+        m = r["madeLanded"]
+        assert r["made"]["line"]["t"] == "이슈 목록에서 2건 보기" and num(m["n"]) == 2 and m["stay"] and not m["open"] and m["seen"], (name, r["made"], m)
+        st = r["stateLanded"]
+        assert num(st["n"]) == 7 and "state=" not in st["url"] and not st["stay"], (name, st)
+        assert r["askedUrl"]["asked"] == "1" and r["asked"]["line"]["t"] == "이슈 목록에서 1건 보기", (name, r["asked"])
+        assert num(r["askedLanded"]["n"]) == 1 and "asked=1" in r["askedLanded"]["url"], (name, r["askedLanded"])
+        z = r["zero"]
+        assert z["head"] is None and not z["band"] and z["line"]["t"] == "이슈 목록에서 비슷한 이슈 보기", (name, z)
+        b = r["bodyOnly"]                                       # 목록에 없는 글 — Enter 는 끝 줄이 아니라 맨 위 결과를 연다
+        assert b["line"]["t"] == "이슈 목록에서 비슷한 이슈 보기" and b["rest"] == ["#8 제목은 딴말"] and "이슈 #8 열기" in b["foot"], (name, b)
+        assert r["num"]["head"] is None and r["num"]["line"] is None and "here" not in r["numUrl"], (name, r["num"])
+        assert r["opts"]["line"]["t"] == "「화면 안」 탭에서 더 보기" and len(r["opts"]["band"]) == 5, (name, r["opts"])
+        for k in ("gone", "nul", "err"):
+            x, y = r[k], r[k + "Page"]
+            assert not x["band"] and x["line"] is None and "0건" not in x["text"] and "띠바늘 셋" in x["rest"], (name, k, x)
+            assert "0건" not in y["text"] and "이 화면에는 없다" not in y["text"] and "화면 글에는 없다" in y["text"], (name, k, y)
+        assert [r[k]["head"] for k in ("gone", "nul", "err")] == [None] * 3 and [r[k]["err"] for k in ("gone", "nul", "err")] == [0, 0, 1], (name, r["err"])
+        assert "이슈 목록 — 내 요청을 못 읽었다" in r["err"]["text"], (name, r["err"])
+        late = r["late"]
+        assert late["before"] == late["after"] and late["band"] == ["새 메뉴 이름을 정한다"], (name, late)
+        assert name == "phone" or late["before"] not in late["band"], late          # 폰의 맨 위 줄은 그 이슈다 — 띠로 옮겨 간 줄을 따라간다
+        assert late["tap"] == {"open": True, "url": "/issues"} and late["opened"], (name, late)
+        assert r["batch"]["pf"] > 0 and r["batch"]["head"] is None and "here" not in r["batchUrl"], (name, r["batch"])

@@ -1552,6 +1552,27 @@ def test_work_tab_decision_count_calls_do_not_grow_with_issues(conn, monkeypatch
     assert "결정 0건" not in html   # 이슈당 결정 1건 — "0" 이 찍히면 부재 계약 위반
 
 
+def test_revert_zone_reads_only_recent_unpicked_answers(conn, monkeypatch):
+    """되돌림 구역은 답한 결정을 모두 읽어 거르지 않는다(이슈 #20668) — 최근에 사람 없이 확정된 것만 SQL 이 고른다."""
+    import decisions as dmod
+    iid = _issue(conn)
+    dids = {}
+    for by in ("user", *tracker.UNPICKED_BY):
+        for age in ("new", "old"):
+            did = dids[by, age] = tracker.add_decision(conn, iid, log_id=None, title=f"{by} {age}", body="", options=["가", "나"])
+            tracker.answer_decision(conn, did, answer="가", answer_opt=1, by=by)
+            if age == "old":
+                conn.execute("UPDATE issue_decision SET answered_at='2001-01-01 00:00:00' WHERE id=?", (did,))
+    conn.commit()
+    got = tracker.unpicked_answers(conn, dmod._cutoff_iso(dmod.REVERT_DAYS))
+    assert {r["id"] for r in got} == {dids[by, "new"] for by in tracker.UNPICKED_BY}
+    real = tracker.decisions
+    monkeypatch.setattr(tracker, "decisions", lambda c, i=None, *, state=None: (
+        pytest.fail("답한 결정을 모두 읽었다") if i is None and state == "answered" else real(c, i, state=state)))
+    html = dmod.render_page("tok", {"f": ["revert"]})
+    assert all((f"/decisions/{did}/reopen" in html) == (did in {r["id"] for r in got}) for did in dids.values())
+
+
 def test_revert_filter_shows_revert_zone_only(conn):
     """되돌릴 수 있음 칩이 열린 결정 카드를 감추고 되돌림 구역만 남겨야
     한다 — 예전엔 rows 가 "열림"과 같아 칩을 눌러도 화면이 그대로였다

@@ -6,6 +6,7 @@ import sqlite3
 
 import pytest
 
+import claude_run
 import plainchat
 import plainlist
 import plainpage
@@ -16,6 +17,8 @@ from helpers import LiveConsole
 from test_plainlist import _ask, _at, _chat, _quiet, _out_memory, _outside  # noqa: F401 — `_quiet`·`_out_memory` 는 autouse 픽스처다
 
 PHONE = {"Sec-CH-UA-Mobile": "?1"}
+
+LEVELS = list(claude_run.EFFORT_LEVELS)
 
 
 @pytest.fixture
@@ -255,10 +258,27 @@ def test_model_panel_marks_the_first_value(conn):
     tracker.setting_set(conn, "chat.model", "sonnet")
     conn.commit()
     html = re.search(r'<template id="pc-model">(.*?)</template>', plainpage.render_page("tok", q={}), re.S).group(1)
-    on = re.findall(r'aria-checked="true"[^>]*data-model="([^"]*)" data-effort="([^"]*)"', html)
+    on = list(zip(re.findall(r'aria-checked="true"[^>]*data-model="([^"]*)"', html), re.findall(r'aria-checked="true"[^>]*data-effort="([^"]*)"', html), strict=True))
     o = plainchat._opts(conn, {"launch_model": "", "launch_effort": ""})
-    assert on == [(o["model"], o["effort"])] and o["model"] == "sonnet" and "Fable · high" in html
+    assert on == [(o["model"], o["effort"])] and o["model"] == "sonnet"
     assert "처음 값은 설정 「대화」이다" in html
+
+
+@pytest.mark.parametrize("effort,cells", [("high", LEVELS), ("-", ["-", *LEVELS])])
+def test_model_panel_picks_model_and_effort_apart(conn, effort, cells):
+    tracker.setting_set(conn, "launch.effort", effort)
+    html = re.search(r'<template id="pc-model">(.*?)</template>', plainpage.render_page("tok", q={}), re.S).group(1)
+    assert re.findall(r'data-model="([^"]*)"', html) == ["opus", "sonnet", "fable"]
+    assert re.findall(r'role="radio"[^>]*data-effort="([^"]*)"', html) == cells
+    assert re.findall(r'aria-checked="true" tabindex="0" data-effort="([^"]*)"', html) == [effort] and (">기본<" in html) == (effort == "-")
+    assert "높을수록 오래 생각하고 한도를 더 쓴다" in html
+
+
+def test_first_model_outside_the_list_leads_it(conn, monkeypatch):
+    """목록에서 빠진 모델이 처음 값이면 그 줄이 맨 앞에 서고 다섯 단계를 모두 받는다."""
+    monkeypatch.setattr(plainpage, "_unset", lambda conn: ("-", "high"))
+    rows, first, _src = plainpage._models(conn)
+    assert (rows[0].name, rows[0].label, list(rows[0].efforts)) == ("-", "기본 모델", LEVELS) and first == ("-", "high") and len(rows) == 4
 
 
 def test_account_line_reads_the_room(conn, monkeypatch):

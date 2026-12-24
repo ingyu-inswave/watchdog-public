@@ -376,16 +376,15 @@ def test_milestone_api_malformed_head_still_saves(tmp_path, monkeypatch):
 
 # ── 화면 표식 (Task 5) ─────────────────────────────────────────────────
 
-def test_collapse_chains_shows_first_live_pan(tmp_path):
-    """N판 동시 open 사슬 — 표시 행은 최소 id live(진행 중인 첫 판, 리뷰 I6)."""
+def test_collapse_chains_shows_every_live_pan(tmp_path):
+    """N판 동시 open 사슬 — 판마다 제 행이다(이슈 #20653)."""
     c = tracker.connect()
     iid = _split_issue(c)
     _make_chain(c, iid, 3)
     rows = tracker.list_issues(c)
     out = tracker.collapse_chains(c, rows)
-    disp = [r for r in out if r.get("_open_n") == 3]
-    assert len(disp) == 1
-    assert disp[0]["id"] == iid                       # 첫 판(원본)이 선다
+    assert len(out) == 3 and iid in {r["id"] for r in out}
+    assert [r["_open_n"] for r in out] == [1, 1, 1]
 
 
 def test_collapse_chains_single_open_unchanged(tmp_path):

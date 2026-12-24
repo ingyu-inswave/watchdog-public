@@ -867,3 +867,27 @@ def test_shell_layer_esc_turn():
             ({"shell": 1, "pane": 1, "late": 1}, True), ({"shell": 1, "pane": 1, "late": 1, "eaten": 1}, False),
             ({"shell": 1, "pane": 0, "eaten": 1}, False), ({"shell": 0, "pane": 1, "late": 1}, False)]
     assert _many([f"P.escTurn({json.dumps(x)})" for x, _ in rows]) == [w for _, w in rows]
+
+
+# ── 글 칸(이슈 #20680) ─────────────────────────────────────────────────────────
+
+def test_shell_never_takes_letters_typed_into_a_field():
+    """셸 문서의 글 칸(새 이슈 창)에 친 글자가 단축키로 먹히던 것 — 판정은 키 바탕(`_kb0.isEdit`)과 같은 답이고, 글자를 받는 자리들보다 먼저 선다."""
+    els = [("INPUT", "text"), ("INPUT", "checkbox"), ("INPUT", "radio"), ("TEXTAREA", ""), ("SELECT", ""), ("DIV", "edit"), ("BUTTON", "")]
+    js = "[" + ",".join(
+        f"P.writes({{tagName: {json.dumps(t)}, type: {json.dumps(k)}, closest: function(){{ return "
+        f"{'null' if t == 'BUTTON' else 'this'}; }}}})" for t, k in els) + ", P.writes(null)]"
+    assert _call(js) == [True, False, False, True, True, True, False, False]
+    # 셸 문서는 키 바탕을 안 실어 규칙이 두 벌이다 — 고르는 글자와 뺄 종류가 같아야 한다
+    for bit in ("input,textarea,select,[contenteditable]", "/^(checkbox|radio)$/i"):
+        assert bit in ui.DESK_JS and bit in ui.KBDBASE_JS
+    keys = ui.DESK_JS[ui.DESK_JS.index("function shellKeys("):]
+    guard = keys.index("if(!mod&&!e.altKey&&writes(e.target))return;")
+    assert guard < keys.index("if(c==='s'") < keys.index("var fwd=")
+
+
+def test_icon_rail_has_no_rename_button():
+    """아이콘만인 레일 두 폭 모두 이름 바꾸기 단추를 안 그린다 — 그리면 아이콘을 통째로 덮어 그 화면을 누를 수 없다(이슈 #20680)."""
+    mid = ui.DESK_CSS[ui.DESK_CSS.index("@media (min-width:768px) and (max-width:1179px)"):]
+    assert "body.desk:where(:not([data-desk-solo])) .dren{display:none}" in mid
+    assert "html.navfold .dren{display:none}" in ui.SHELL_CSS

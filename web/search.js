@@ -159,21 +159,50 @@
   }
 
   /* ── 창 하나의 상태 — 조각 합치기·고정·상한 ── */
+  var ISSUE_BODY = 10;                                 // 이슈 조각의 본문 맞음은 등급이 이 값부터다(서버 `searchstream.ISSUE_BODY`)
   function bandOf(row){
     var c = classOf(row.kind);
+    if (row._c === 'issue') return num(row.grade, 0) >= ISSUE_BODY ? 'body' : 'top';
     if (c === 'talk') return 'talk';
     if (c === 'branch') return 'branch';
     if (c === 'body' || (row._c === 'text' && num(row.grade, 0) >= 2)) return 'body';
     if (c === 'doc' && row._c === 'doc' && num(row.grade, 0) >= 2) return 'body';   // 문서 본문 맞음 — 전체 탭 본문 묶음(#2203)
     return 'top';
   }
+  function isIssue(row){ return row.kind === 'issue' || row.kind === 'log' || row.kind === 'decision'; }
+  /* 전체 탭의 거르기 칸 — 서버 `searchstream._text_plan`·`_name_drop` 과 한 벌이다. 어느 탭에 서는지는 `inTab` 이 정한다 */
   function tabOf(row){
     if (classOf(row.kind) === 'doc') return 'doc';     // 본문 맞음도 문서 탭이다 — 본문 탭에 안 선다(#2203)
     var b = row._band || bandOf(row);
     if (b === 'branch') return 'body';                 // 브랜치 줄은 본문 탭의 둘째 묶음이다(B1)
     if (b !== 'top') return b;
+    if (isIssue(row)) return 'issue';
     var c = classOf(row.kind);
     return c === 'file' || c === 'name' || c === 'rec' || c === 'act' ? c : 'all';
+  }
+  /* 그 탭에 서는 행인가(이슈 #20646). 이슈 탭은 이슈 조각의 행(한 이슈 한 줄)과 이슈로 바로 가기, 기록 탭은 이슈 아닌 기록의
+     제목과 본문, 본문 탭은 코드 줄과 브랜치 줄이다 */
+  function inTab(row, tab){
+    var c = classOf(row.kind);
+    if (tab === 'all') return true;
+    if (tab === 'issue') return row._c === 'issue' || row.key === 'jump:l0' || String(row.key).indexOf('jump:issue') === 0;
+    if (tab === 'rec') return c === 'rec' && !isIssue(row);
+    if (tab === 'body') return c === 'body' || c === 'branch';
+    return tabOf(row) === tab;
+  }
+  /* 0건 화면의 종류별 수 — 눌러서 가면 그 행이 보이는 탭으로 센다. 이슈는 기록이 여럿 맞아도 한 번이다 */
+  function tabCounts(rows){
+    var out = {}, seen = {};
+    rows.forEach(function(r){
+      var t = isIssue(r) ? 'issue' : classOf(r.kind) === 'rec' ? 'rec' : tabOf(r), m;
+      if (t === 'issue'){
+        m = /\/issues\/(\d+)/.exec(r.href || '');
+        if (seen[m ? m[1] : r.key]) return;
+        seen[m ? m[1] : r.key] = 1;
+      }
+      if (t !== 'all') out[t] = (out[t] || 0) + 1;
+    });
+    return out;
   }
   function empty(v){ return v == null || v === '' || (Array.isArray(v) && !v.length); }
 
@@ -186,6 +215,12 @@
       row._c = contrib;
       row._band = bandOf(row);
       st.rows[item.key] = row;
+      return;
+    }
+    /* 이슈 조각의 행은 어디서 먼저 섰든 통째로 갈음한다 — 등급과 맞은 자리가 이슈 탭의 두 무리를 가른다(#20646) */
+    if (contrib === 'issue'){
+      Object.keys(item).forEach(function(k){ have[k] = item[k]; });
+      have._c = contrib; have._band = bandOf(have);
       return;
     }
     /* 자주 고른 행이 지난 주소로 먼저 서 있으면 화면 목록 조각의 것으로 바꾼다 — 주소에 그때 친 글(`q`)이 들어 있다(#20485 판단 31) */
@@ -203,7 +238,7 @@
   function newView(o){
     o = o || {};
     var st = {q: o.q || '', tab: o.tab || 'all', gen: o.gen == null ? null : o.gen, qs: qshape(o.q || ''),
-              promoted: promoted(o.picks || [], o.q || ''), rows: {}, pin: [], open: {}, contrib: {}};
+              promoted: promoted(o.picks || [], o.q || ''), rows: {}, here: null, pin: [], open: {}, contrib: {}};
     if (st.promoted){
       var p = (o.picks || []).filter(function(r){ return r.key === st.promoted; });
       var src = p.reduce(function(a, r){ return !a || r.last > a.last ? r : a; }, null);
@@ -213,12 +248,26 @@
     return st;
   }
 
+  /* 「화면 안」 — 창을 연 목록의 이슈(이슈 #20646). 순위 행에 섞지 않고 따로 든다. 행은 이슈 탭의 제목 행과 같은 꼴이다. 오류가 났거나
+     수를 못 받았으면 n 은 null 이다 — 「0건」 이라 말하지 않는다 */
+  var HERE_BAND = 5;                                   // 「전체」 맨 위 띠의 줄 수
+  function hereOf(ch){
+    var ok = !ch.error && !!ch.note && typeof ch.note.n === 'number';
+    return {n: ok ? ch.note.n : null, error: ch.error || null, rows: !ok ? [] : (ch.items || []).map(function(it){
+      var r = {};
+      Object.keys(it).forEach(function(k){ r[k] = it[k]; });
+      r._c = 'issue'; r._band = 'top'; r._here = true;
+      return r;
+    })};
+  }
+
   function addChunk(st, ch){
     if (!ch || (st.gen != null && ch.gen != null && ch.gen !== st.gen)) return false;
     var c = ch.contrib || '';
     st.contrib[c] = {done: !!ch.done, error: ch.error || null, asof: ch.asof || null, note: ch.note || null};
     /* 자판 변환이 원 결과를 대신했으면(note.primary) 질의 꼴을 바꾼 말로 잰다 — 파이썬 searchrank.shape_query 와 한 벌(B13) */
     var n = ch.note;
+    if (c === 'here'){ st.here = hereOf(ch); return true; }
     if (n && n.kind === 'layout' && n.primary && n.to) st.qs = qshape(n.to);
     (ch.items || []).forEach(function(it){ put(st, it, c); });
     return true;
@@ -282,12 +331,15 @@
   }
   function layout(st){
     var top = [], body = [], branch = [], talk = [], all = st.tab === 'all', docTab = st.tab === 'doc';
-    var srcs = {}, kids = {};
+    var srcs = {}, kids = {}, band = {};
+    /* 띠에 선 이슈의 제목 행은 아래에 또 세우지 않는다 — 본문이 맞은 행은 다른 것을 말하니 둔다 */
+    if (all && st.here) st.here.rows.slice(0, HERE_BAND).forEach(function(r){ band[r.key] = 1; });
     if (all) Object.keys(st.rows).forEach(function(k){ var d = st.rows[k].doc; if (d && d.src) srcs[d.src] = 1; });
     Object.keys(st.rows).forEach(function(k){
       var r = st.rows[k];
-      if (!all && tabOf(r) !== st.tab) return;
+      if (!inTab(r, st.tab)) return;
       if (all && r.kind === 'file' && srcs[r.key]) return;
+      if (band[k] && r._band === 'top') return;
       var of = docTab && r.doc && r.doc.of;
       if (of && of !== r.key && st.rows[of]){ (kids[of] = kids[of] || []).push(r); return; }
       if (all && r.phrase){ top.push(r); return; }
@@ -324,6 +376,7 @@
       return rows.slice(0, k);
     }
     var phr = function(rows){ return rows.filter(function(r){ return r.phrase; }).concat(rows.filter(function(r){ return !r.phrase; })); };
+    if (st.tab === 'issue' || st.tab === 'rec') body = phr(body);
     /* 브랜치·워크트리 묶음(이슈 #1722 B11·B12) — 구 행 먼저, 그다음 develop 코드 줄과 같은 열쇠(같으면 대표 자리가 최근인 것 —
        행 `when` 이 대표 자리의 시각이다). 접기는 전체 탭 `CAP_BOTTOM`, 본문 탭 `CAP_GROUP` */
     var out = {top: cap('top', top, all ? CAP_ALL : CAP_TAB), body: cap('body', body, all ? CAP_BOTTOM : CAP_TAB),
@@ -333,14 +386,10 @@
     if (lists.length) out.top = out.top.concat(listGroups(st, lists));
     if (docTab) out.top = out.top.reduce(function(a, r){ return a.concat([r], kids[r.key] || []); }, []);
     if (st.tab === 'body'){
-      /* 본문 탭은 두 묶음(이슈 #1720 D10·D25) — 「코드 줄」 이 먼저, 「관제소 기록 본문」 이 다음, 묶음마다 `CAP_GROUP` 행 뒤 접기
-         (합 30 = `CAP_TAB`). 묶음 안은 통째 맞은 행(구)이 먼저다(사용자 결정 2) */
-      var code = [], txt = [];
-      body.forEach(function(r){ (classOf(r.kind) === 'body' ? code : txt).push(r); });
-      out.code = cap('code', phr(code), CAP_GROUP);
-      out.btext = cap('btext', phr(txt), CAP_GROUP);
-      out.body = out.code.concat(out.btext);
-      more.body = more.code + more.btext;
+      /* 본문 탭은 「코드 줄」 과 「브랜치·워크트리」 두 묶음(이슈 #1720 D10·D25, #20646), 묶음마다 `CAP_GROUP` 행 뒤 접기.
+         묶음 안은 통째 맞은 행(구)이 먼저다(사용자 결정 2) */
+      out.body = out.code = cap('code', phr(body), CAP_GROUP);
+      more.body = more.code;
     }
     return out;
   }
@@ -391,15 +440,16 @@
             recent: Array.isArray(n.recent) ? n.recent : null};
   }
   /* 경로가 켜진 알림 줄(시안 D8·D20) — 전체·파일·코드 이름·본문 탭에서만, 파일 수 0(빈 화면이 말한다)이면 없다 */
-  var PATH_DROP = {all: '이슈·기록·대화는 뺐다', body: '관제소 기록 본문은 뺐다'};
   function pathNotice(tab, info){
     if (!info || info.error || info.files === 0 || !{all: 1, file: 1, name: 1, body: 1}[tab]) return null;
     var t = '경로 「' + info.text + '」' + (info.files == null ? ' 안에서 찾았다' : ' — 파일 ' + info.files + '개 안에서 찾았다');
-    return PATH_DROP[tab] ? t + '. ' + PATH_DROP[tab] : t;
+    return tab === 'all' ? t + '. 이슈·기록·대화는 뺐다' : t;
   }
-  /* 경로가 켜진 기록·대화 탭(시안 D19) — 탭은 그대로, 고르면 빈 화면 하나 */
+  /* 경로가 켜진 이슈·기록·대화 탭(시안 D19) — 탭은 그대로, 고르면 빈 화면 하나 */
   function pathOffTab(tab){
-    if (tab === 'rec') return {head: '경로가 켜져 있어 기록은 찾지 않았다', items: ['이슈·이슈 기록·리포트에는 경로가 없다.'],
+    if (tab === 'issue') return {head: '경로가 켜져 있어 이슈는 찾지 않았다', items: ['이슈에는 경로가 없다.'],
+                                 acts: [{act: 'path-clear', label: '경로 풀고 이슈에서 찾기'}]};
+    if (tab === 'rec') return {head: '경로가 켜져 있어 기록은 찾지 않았다', items: ['리포트·프로젝트·회의록·메모에는 경로가 없다.'],
                                acts: [{act: 'path-clear', label: '경로 풀고 기록에서 찾기'}]};
     if (tab === 'talk') return {head: '경로가 켜져 있어 대화는 찾지 않았다', items: ['대화에는 경로가 없다.'],
                                 acts: [{act: 'path-clear', label: '경로 풀고 대화에서 찾기'}]};
@@ -412,18 +462,18 @@
     if (o.files === 0) return {kind: 'none', head: '경로 「' + o.text + '」 에 맞는 폴더·파일이 없다',
                                items: ['경로 칸의 글자를 확인한다. 「' + o.q + '」 는 찾지 않았다.'],
                                acts: [{act: 'path-fix', label: '경로 고치기', key: 'Alt+K'}]};
-    /* 갈래가 마감·실패로 덜 왔으면 「없다」 고 단정하지 않는다 — 덜 온 까닭을 그대로 보이고 경로를 좁히게 한다(머지 전 확인) */
+    /* 갈래가 상한·실패로 덜 왔으면 「없다」 고 단정하지 않는다 — 덜 온 까닭을 그대로 보이고 경로를 좁히게 한다(머지 전 확인) */
     if (o.partial && o.partial.length)
       return {kind: 'partial', head: '경로 「' + o.text + '」 안 파일 ' + o.files + '개를 다 찾지 못했다',
-              items: o.partial.concat(['경로를 좁히면 마감 안에 찾는다.']), acts: [{act: 'path-fix', label: '경로 고치기', key: 'Alt+K'}]};
+              items: o.partial.concat(['경로를 좁히면 끝까지 찾는다.']), acts: [{act: 'path-fix', label: '경로 고치기', key: 'Alt+K'}]};
     return {kind: 'empty', head: '경로 「' + o.text + '」 안 파일 ' + o.files + '개에 「' + o.q + '」 가 없다',
             items: ['경로를 풀면 이 탭에서 다시 찾는다.'], acts: [{act: 'path-clear', label: '경로 풀고 찾기'}]};
   }
   /* 조각 오류 글 가르기(이슈 #1720 D11·D12, 시안 15.4) — 서버는 여러 안내를 「 · 」 로 잇는다(`searchstream._run`·`search.index_notes`).
-     「더 있다」(`search.INDEX_CUT_NOTICE`)는 정상 잘림이라 상자가 아니라 묶음 머리 숫자의 「+」(cut), 마감·짓는 중·색인이 아직
+     「더 있다」(`search.INDEX_CUT_NOTICE`)는 정상 잘림이라 상자가 아니라 묶음 머리 숫자의 「+」(cut), 상한·짓는 중·색인이 아직
      없음은 곧 지나가는 상태라 경고 줄(warn), 그 밖만 진짜 실패(fail — 빨간 상자)다 */
   var CUT_NOTICE = '더 있다 — 낱말을 좁히면 더 나온다';
-  var WARN_ERR = /^(마감 \d+ms 초과|이름 색인을 짓는 중|본문 색인을 짓는 중|본문 색인이 아직 없다|문서의 절과 본문을 색인에 싣는 중|색인을 다시 짓)/;
+  var WARN_ERR = /^(2분까지만 찾았다|이 종류에서는 이 정규식을 못 읽는다|이름 색인을 짓는 중|본문 색인을 짓는 중|본문 색인이 아직 없다|문서의 절과 본문을 색인에 싣는 중|색인을 다시 짓)/;
   function splitErr(e){
     var out = {cut: false, warn: [], fail: []};
     String(e || '').split(' · ').forEach(function(p){
@@ -434,6 +484,22 @@
       else out.fail.push(p);
     });
     return out;
+  }
+  /* 잘못 친 정규식(rg 글)은 여러 갈래가 같은 글을 낸다 — 화면은 한 번만 낸다(#1722 B18, 이슈 #20646). 파이썬이 훑는 종류만 못
+     읽는 식(`searchscan.BAD_REGEX`)은 그 종류의 안내로 남는다 */
+  var BAD_RE = /^정규식 오류:/, UNREAD = '이 종류에서는 이 정규식을 못 읽는다';
+  function errParts(e){ return String(e || '').split(' · ').map(function(p){ return p.trim(); }).filter(Boolean); }
+  function noBad(e){ return errParts(e).filter(function(p){ return !BAD_RE.test(p); }).join(' · '); }
+  /* → {bad: [글(겹침 없음)], unread: [못 읽은 기여자]} */
+  function regexErrors(contrib){
+    var bad = [], unread = [];
+    Object.keys(contrib).forEach(function(c){
+      errParts(contrib[c] && contrib[c].error).forEach(function(p){
+        if (BAD_RE.test(p)){ if (bad.indexOf(p) < 0) bad.push(p); }
+        else if (p === UNREAD && unread.indexOf(c) < 0) unread.push(c);
+      });
+    });
+    return {bad: bad, unread: unread};
   }
   /* 「+」 풀이(D11) — 머리 숫자와 같은 수를 말한다 */
   function cutTitle(n){ return n + '개보다 많다 — 낱말을 더 치면 좁혀진다'; }
@@ -471,8 +537,8 @@
 
   /* ── 화면 층(T11)이 부르는 순수 부분 — 접두 칩·키·Shift 두 번·Enter 가 여는 곳·0건 원인·0층 맞춤 ── */
 
-  var TAB_LABEL = {all: '전체', file: '파일', name: '코드 이름', body: '본문', rec: '기록', doc: '문서', talk: '대화', act: '동작'};
-  var TAB_ORDER = ['all', 'file', 'name', 'body', 'rec', 'doc', 'talk', 'act'];
+  var TAB_LABEL = {all: '전체', issue: '이슈', file: '파일', name: '코드 이름', body: '본문', rec: '기록', doc: '문서', talk: '대화', act: '동작'};
+  var TAB_ORDER = ['all', 'issue', 'file', 'name', 'body', 'rec', 'doc', 'talk', 'act'];
 
   /* 접두 칩(결정 29) — 접두를 치면 입력 앞에 칩이 서고 그 탭이 켜진다. `#`+숫자는 이슈 번호(바로 가기)라 칩이 없다 */
   var PREFIX = {'#': ['name', '코드 이름 #'], '@': ['name', '화면 @'], '?': ['rec', '기록 ?'], '~': ['talk', '대화 ~'],
@@ -823,10 +889,20 @@
   }
 
   /* 0건(결정 21, B20) — 실제 원인만. o = {q, tab, inc, copies(사본까지 켠 수, 모르면 null), others({탭: 수}, 모르면
-     null), building(이름 색인을 짓는 중)}. 단추는 결과가 있는 곳으로만, 채운 단추는 첫째 하나(부르는 쪽이 첫째를 채운다) */
+     null), building(이름 색인을 짓는 중), cut(안전 상한에 걸린 기여자), opts(단추가 켜졌나), bad(정규식 오류), unread(정규식을 못
+     읽은 기여자)}. 단추는 결과가 있는 곳으로만 — 단추가 켜졌으면 「단추 끄고 찾기」가 첫째다(이슈 #20646). 채운 단추는 첫째 하나(부르는
+     쪽이 첫째를 채운다) */
+  var OPTS_OFF = {act: 'opts-off', label: '단추 끄고 찾기'};
   function zeroInfo(o){
-    var head = '「' + o.q + '」 — ' + (o.tab === 'all' ? '' : TAB_LABEL[o.tab] + '에는 ') + '맞는 것이 없다';
-    var items = [], acts = [];
+    /* 잘못 친 정규식 — 같은 식으로는 사본·다른 종류에서도 못 찾으니 재 본 것을 말하지 않는다. 까닭(rg 글)은 위 안내 줄에 있다 */
+    if (o.bad) return {head: '「' + o.q + '」 — 정규식을 고쳐야 찾는다', items: [], acts: [OPTS_OFF]};
+    var unread = !!(o.unread && o.unread.length);                     // 못 읽은 종류가 있으면 「없다」 로 끊지 않는다
+    var cut = !!(o.cut && o.cut.length), all = o.tab === 'all';     // 2분 상한에 걸린 기여자 — 다 못 봤으니 「없다」 로 끊지 않는다
+    var head = '「' + o.q + '」 — ' + (cut ? '2분 안에 ' + (all ? '' : TAB_LABEL[o.tab] + '에서 ') + '찾은 것이 없다'
+                                          : unread ? (all ? '' : TAB_LABEL[o.tab] + '에서 ') + '찾은 것이 없다'
+                                          : (all ? '' : TAB_LABEL[o.tab] + '에는 ') + '맞는 것이 없다');
+    var items = cut ? [capLine(o.cut)] : [], acts = o.opts ? [OPTS_OFF] : [];
+    if (unread) items.push(waitWords(o.unread) + '에서는 이 정규식을 못 읽는다');
     if (!o.inc && o.copies != null){
       items.push(o.copies ? '스냅샷 사본에는 ' + o.copies + '개 있다' : '스냅샷 사본에도 없다');
       if (o.copies) acts.push({act: 'inc', label: '사본까지 찾기'});
@@ -890,6 +966,10 @@
       var j = jumpRow(l0.jump, t, '');
       if (j) out.push(j);
     }
+    if (tab === 'issue'){
+      var ji = jumpRow([], t, '');                                   // 이슈 탭은 `#12` 만 — 큐·커밋 번호는 전체 탭 몫이다
+      if (ji) out.push(ji);
+    }
     if (tab === 'all' || tab === 'act'){
       (acts || []).forEach(function(a){ var r = {}; Object.keys(a).forEach(function(k){ r[k] = a[k]; }); add(r, a.title); });
       ((l0 && l0.screens) || []).forEach(function(s){
@@ -898,7 +978,8 @@
         if (!add(row, s.name) && s.alias) add(row, s.alias);
       });
     }
-    if ((tab === 'all' || tab === 'rec') && !scoped){
+    /* 열린 이슈는 전체 탭에서만 — 이슈 탭은 서버의 한 이슈 한 줄을 기다린다(#20646) */
+    if (tab === 'all' && !scoped){
       ((l0 && l0.issues) || []).forEach(function(x){
         add({kind: 'issue', key: 'i:' + x.id, title: x.title, href: /*app*/'/issues/' + x.id, loc: STATE_WORD[x.state] || ''}, x.title);
       });
@@ -908,7 +989,7 @@
       var row = {kind: r.kind, key: r.key, title: r.title, href: r.href, mru: (recent.length - i) / recent.length};
       // 브랜치·워크트리 새 파일(`bf:`, #1722 B28 — palette 가 자리 목록을 단다): 칩·거르기가 서버 행과 같게
       if (Array.isArray(r.places) && r.places.length) row.places = r.places;
-      if (tab !== 'all' && tabOf(row) !== tab) return;
+      if (!inTab(row, tab)) return;
       add(row, r.title);
     });
     return out;
@@ -932,12 +1013,60 @@
     return out;
   }
 
-  window._srch = {PIN: PIN, CAP_ALL: CAP_ALL, LIST_ALL_MIN: LIST_ALL_MIN, LIST_NAMES: LIST_NAMES, isSeeAll: isSeeAll, DOC_ALL: DOC_ALL, CAP_BOTTOM: CAP_BOTTOM, CAP_TAB: CAP_TAB, CAP_GROUP: CAP_GROUP, folderTail: folderTail,
+  /* 「찾는 중」 줄의 갈래(이슈 #20646) — 아직 안 온 기여자를 종류 이름으로 말한다. 화면도 어느 기여자를 띄웠는지 알아야
+     해서 서버 `searchstream.select` 와 한 벌을 둔다(시험이 견준다) */
+  var WAIT_WORD = {jump: '바로 가기', name: '이름', list: '목록', text: '본문', issue: '이슈', doc: '문서', talk: '대화', session: '대화', code: '코드',
+                   branch: '브랜치·워크트리', here: '이슈 목록'};
+  var TAB_CONTRIB = {issue: ['issue'], file: ['name', 'branch'], name: ['name'], rec: ['name', 'text'], act: ['name', 'list'],
+                     body: ['code', 'branch'], talk: ['talk', 'session'], doc: ['name', 'doc']};
+  var ALL_CONTRIB = {issue: ['name', 'text'], body: ['text', 'code', 'branch']};      // 전체 탭에서만 다르다 — 이슈와 기록 본문을 이름·본문 색인이 낸다
+  var EXACT_TABS = {all: 1, issue: 1, rec: 1, doc: 1, talk: 1};                       // 정확히 「"…"」 가 그 탭에 남는 탭
+  var SCOPE_OFF = {issue: 1, rec: 1, talk: 1, doc: 1, text: 1, session: 1};     // 경로가 켜지면 안 찾는 탭과 기여자
+  /* o = {q, tab(접두를 반영한 탭), drop(끈 거르기 열쇠), scope(경로가 켜졌나), team, opts(단추가 켜졌나), here(창을 연 목록도 찾게 했나)} → 기여자 이름 */
+  function expected(o){
+    var pf = prefix(o.q), anno = !!pf && pf.tab === 'all', drop = o.drop || [], scope = !!o.scope && o.tab !== 'act';
+    var num = /^\s*#\d/.test(o.q);                      // `#12` 는 접두 칩이 없지만 서버는 코드 이름만 본다
+    var tabs = anno ? ['name', 'body'] : num ? ['name'] : TAB_ORDER.slice(1), out = [], all = o.tab === 'all';
+    if (pf && pf.exact) tabs = tabs.filter(function(t){ return t === 'body' || EXACT_TABS[t]; });
+    if (!all) tabs = tabs.indexOf(o.tab) >= 0 ? [o.tab] : [];
+    /* 동작·화면 목록은 메뉴를 고르는 줄이라 단추가 닿지 않는다 — 서버 `eff_tabs` 처럼 갈래째 뺀다 */
+    if (o.opts && o.tab !== 'act') tabs = tabs.filter(function(t){ return t !== 'act'; });
+    tabs.forEach(function(t){
+      if ((all && drop.indexOf(t) >= 0) || (scope && SCOPE_OFF[t])) return;
+      ((all && ALL_CONTRIB[t]) || TAB_CONTRIB[t] || []).forEach(function(c){ if (out.indexOf(c) < 0) out.push(c); });
+    });
+    if (all || o.tab === 'issue') out.push('jump');
+    if (o.here && (o.tab === 'page' || (all && !scope))) out.push('here');      // 이슈에는 경로가 없다
+    return out.filter(function(c){
+      return !((c === 'text' && anno) || (c === 'name' && pf && pf.exact) || (scope && SCOPE_OFF[c]) ||
+               (c === 'branch' && (o.team || drop.indexOf('branch') >= 0)));
+    });
+  }
+  function waitWords(cs){
+    var words = [];
+    (cs || []).forEach(function(c){ var w = WAIT_WORD[c]; if (w && words.indexOf(w) < 0) words.push(w); });
+    return words.join(', ');
+  }
+  function notAll(s){                                                // 「 — 본문, 대화는 다 못 봤다」
+    var last = s.charCodeAt(s.length - 1) - 0xAC00;
+    return s ? ' — ' + s + (last >= 0 && last % 28 ? '은' : '는') + ' 다 못 봤다' : '';
+  }
+  /* 안전 상한(2분, 서버 `searchstream.STOP_ERROR`)에 걸린 조각인가 · 그 글 */
+  function capHit(e){ return /(^| · )2분까지만 찾았다/.test(e || ''); }
+  function capLine(cs){ return '2분까지만 찾았다' + notAll(waitWords(cs)); }
+  /* o = {sec, left(기여자 이름), stopped} → 줄의 글 */
+  function waitLine(o){
+    var s = waitWords(o.left);
+    if (!o.stopped) return '찾는 중 ' + o.sec + '초' + (s ? ' — ' + s : '');
+    return o.sec + '초에서 그만 찾았다' + notAll(s);
+  }
+
+  window._srch = {PIN: PIN, HERE_BAND: HERE_BAND, CAP_ALL: CAP_ALL, LIST_ALL_MIN: LIST_ALL_MIN, LIST_NAMES: LIST_NAMES, isSeeAll: isSeeAll, DOC_ALL: DOC_ALL, CAP_BOTTOM: CAP_BOTTOM, CAP_TAB: CAP_TAB, CAP_GROUP: CAP_GROUP, folderTail: folderTail,
                   normQ: normQ, pickedCounts: pickedCounts, promoted: promoted, qshape: qshape, classOf: classOf,
                   DOC_GROUPS: DOC_GROUPS, kindOrder: kindOrder,
-                  rankKey: rankKey, cmpKey: cmpKey, ndjson: ndjson, bandOf: bandOf, tabOf: tabOf,
+                  rankKey: rankKey, cmpKey: cmpKey, ndjson: ndjson, bandOf: bandOf, tabOf: tabOf, inTab: inTab, tabCounts: tabCounts, EXACT_TABS: EXACT_TABS,
                   newView: newView, addChunk: addChunk, layout: layout, pinTop: pinTop, expand: expand, codeNote: codeNote,
-                  splitErr: splitErr, cutTitle: cutTitle, CUT_NOTICE: CUT_NOTICE,
+                  splitErr: splitErr, OPTS_OFF: OPTS_OFF, noBad: noBad, regexErrors: regexErrors, cutTitle: cutTitle, CUT_NOTICE: CUT_NOTICE, WAIT_WORD: WAIT_WORD, expected: expected, waitLine: waitLine, capHit: capHit, capLine: capLine,
                   pathInfo: pathInfo, pathZero: pathZero, pathError: pathError, pathNotice: pathNotice, pathOffTab: pathOffTab,
                   hlUtf16: hlUtf16, timeLabel: timeLabel,
                   TAB_LABEL: TAB_LABEL, TAB_ORDER: TAB_ORDER, prefix: prefix, unprefix: unprefix, keyAct: keyAct, talkDest: talkDest, jumpKey: jumpKey, shiftShift: shiftShift,

@@ -370,3 +370,24 @@ def test_route_passes_iid_and_live_agents_to_here(conn, monkeypatch):
         with urllib.request.urlopen(f"{c.base}/screensend/dests?iid={plain}") as r:
             body = json.loads(r.read().decode("utf-8"))
     assert body["here"] == {"iid": plain, "title": "보통 이슈", "sid": SID_B, "team": False}
+
+
+def test_launch_text_names_the_model_that_really_launches(monkeypatch, tmp_path):
+    """저장값이 API 모델이어도 「구동기」가 claude 면 실제로 뜨는 것을 말한다(이슈 #20644)."""
+    import defaults
+    import driver
+    import helpers
+    helpers.fake_driver(monkeypatch, tmp_path)
+    import fakedrv_core
+    monkeypatch.setattr(fakedrv_core, "MODELS", driver.Models(("fake-small", "fake-big"), ("low", "turbo"), "fake-small"))
+    c = tracker.connect()
+    try:
+        defaults.put(c, "launch.model", "fake-big")
+        defaults.put(c, "launch.effort", "turbo")
+        got = {}
+        for on in ("claude", "api"):
+            defaults.put(c, "driver.on", on)
+            got[on] = _dests(c)["launch"]
+    finally:
+        c.close()
+    assert got == {"claude": "opus", "api": "fake-big · turbo"}

@@ -52,6 +52,26 @@ def test_place_is_read(site):
     assert p.extra == {"provider": {"only": ["a"]}} and p.key == SECRET
 
 
+def test_model_efforts_override_the_place(site):
+    head = '[plugins.apirun.places.lab]\nbase_url = "http://x/v1"\nmodels = ["a", "b/c", "d"]\n'
+    site(head + 'efforts = ["low", "high"]\nmodel_efforts = { a = ["low"], "b/c" = [] }\n')
+    p, = ar_conf.places()
+    assert p.why_off == ""
+    assert [p.efforts_of(m) for m in p.models] == [("low",), (), ("low", "high")]
+    site(head)                                             # 곳이 안 적었으면 무엇이든 넘긴다
+    p, = ar_conf.places()
+    assert p.model_efforts == {} and p.efforts_of("a") is None
+
+
+@pytest.mark.parametrize("line, word", [('model_efforts = 3', "model_efforts 는 모델마다의 글자 목록이다"),
+                                        ('model_efforts = { m = "low" }', "model_efforts 는 모델마다의 글자 목록이다"),
+                                        ('model_efforts = { n = ["low"] }', "model_efforts 에 models 에 없는 모델이 있다")])
+def test_bad_model_efforts_turn_off_with_reason(site, line, word):
+    site(f'[plugins.apirun.places.lab]\nbase_url = "http://x/v1"\nmodels = ["m"]\n{line}\n')
+    p, = ar_conf.places()
+    assert word in p.why_off and ar_conf.model_names() == ()
+
+
 def test_no_section_means_no_places(site):
     site("")
     assert ar_conf.places() == () and ar_conf.model_names() == ()

@@ -629,7 +629,7 @@ body.caldragging .fab,body.caldragging .fabscrim{display:none}
    취소된다(#149 가 FAB 로 같은 자리를 이미 한 번 닫았다).
    1180px+ 는 하단 탭이 없어(ui.CSS 레일 판) 그 자리가 죽은 여백 51px 이 된다
    — 되돌린다. `body{padding-bottom}` 을 되돌리면서 여기만 빠졌던 자리다. */
-.timegrid{padding-bottom:calc(3.2rem + env(safe-area-inset-bottom,0px))}
+.timegrid{padding-bottom:calc(3.2rem + var(--sab))}
 @media (min-width:1180px){.timegrid{padding-bottom:12px}}
 </style>"""
 # 칸 높이는 상수가 정본이다(`CELL_MIN_PX`) — 상한 `CELL_SHOW` 가 그 값에서
@@ -1689,14 +1689,15 @@ def _hm_iso(day, hm):
 
 
 def parse_event_path(path):
-    """`/calendar/event/<...>` → (eid|None, action). 모르는 경로는 (None, "")."""
+    """`/calendar/event/<...>` → (eid|None, action). 모르는 경로는 (None, ""). 번호(`local:…`)는 화면 스크립트가 `%3A` 로 접어 보내므로
+    조각을 가른 뒤 푼다(이슈 #20680)."""
     parts = [p for p in (path or "").split("/") if p]
     if len(parts) < 3 or parts[0] != "calendar" or parts[1] != "event":
         return None, ""
     if len(parts) == 3 and parts[2] in ("move", "new"):
         return None, parts[2]
     if len(parts) == 4 and parts[3] == "delete":
-        return parts[2], "delete"
+        return urllib.parse.unquote(parts[2]), "delete"
     return None, ""
 
 

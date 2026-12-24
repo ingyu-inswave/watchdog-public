@@ -261,7 +261,7 @@
 .gb-app .gb-keys h4{grid-column:1/-1;margin:12px 0 0;font-size:calc(12px * var(--uz, 1));color:var(--muted);font-weight:600}
 .gb-sheetwrap{position:fixed;inset:0;z-index:72;background:var(--scrim);display:flex;align-items:flex-end}
 .gb-sheet{width:100%;max-height:92%;background:var(--surface);border-radius:16px 16px 0 0;display:flex;flex-direction:column;
-  padding-bottom:env(safe-area-inset-bottom)}
+  padding-bottom:var(--sab)}
 .gb-sheet .gb-grab{width:32px;height:4px;border-radius:2px;background:var(--border);margin:8px auto 0;flex:none}
 .gb-sheet .gb-dh{padding:8px 4px 8px 16px}
 .gb-sheet .gb-dh .gb-ibtn{width:44px;height:44px}
@@ -369,7 +369,7 @@
 .gb-phone .gb-tr .gb-ck.gb-none{border-color:transparent}
 .gb-phone .gb-mhead.gb-selhead{background:var(--sel-bg)}
 .gb-selbar{position:fixed;left:0;right:0;bottom:0;z-index:45;min-height:56px;display:flex;align-items:center;gap:8px;padding:6px 8px;
-  padding-bottom:calc(6px + env(safe-area-inset-bottom));background:var(--surface);border-top:1px solid var(--border)}
+  padding-bottom:calc(6px + var(--sab));background:var(--surface);border-top:1px solid var(--border)}
 .gb-selbar .gb-btn{height:44px}
 .gb-selbar .gb-grow{flex:1}
 /* 로컬 묶음 머리의 「업데이트할 것 고르기」(판단 10 둘째 입구) — 묶음 행 오른쪽 글 단추, 44px 높이 */

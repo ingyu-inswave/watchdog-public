@@ -1504,15 +1504,47 @@ def mark_read(conn, nid, user=None, *, fold=False):
     return cur.rowcount > 0
 
 
-def mark_lane_read(conn, lane, kinds=(), user=None, groups=None):
-    """한 갈래의 안 읽은 알림만 읽음으로 적는다(이슈 #20485 8-2) — `mark_all_read` 와 같은 읽음 처리이고 다른 갈래는 그대로다. 행 단위 갈래
+def bulk_stamp():
+    """한꺼번에 읽은 것의 표식(이슈 #20680) — `at` 에 적는 마이크로초까지의 시각. 한 줄 읽음(`_now`, 초까지)과 꼴이 달라 「되돌리기」
+    (`undo_read`)가 그 한 번에 읽은 것만 되돌린다."""
+    return datetime.datetime.now().isoformat(timespec="microseconds")
+
+
+_STAMP_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}")
+
+
+def bulk_count(conn, stamp, user=None):
+    """그 표식으로 한꺼번에 읽은 접은 줄 수(목록·단추의 수와 같은 단위). 표식 꼴이 아니거나 이미 되돌렸으면 0."""
+    reader = _reader(conn, user)
+    if reader is None or not _STAMP_RE.fullmatch(stamp or ""):
+        return 0
+    return conn.execute("SELECT COUNT(*) FROM (SELECT 1 FROM notification WHERE id IN (SELECT notification_id FROM notification_read"
+                        f" WHERE user_id=? AND at=?) GROUP BY {_FOLD_KEY})", (reader, stamp)).fetchone()[0]
+
+
+def undo_read(conn, stamp, user=None):
+    """한꺼번에 읽은 것을 안 읽음으로 되돌린다 — 그 전에 읽은 줄은 그대로다. 되돌린 행 수를 돌려준다."""
+    reader = _reader(conn, user)
+    if reader is None or not _STAMP_RE.fullmatch(stamp or ""):
+        return 0
+    n = conn.execute("DELETE FROM notification_read WHERE user_id=? AND at=?", (reader, stamp)).rowcount
+    conn.commit()
+    return n
+
+
+def mark_lane_read(conn, lane, kinds=(), user=None, groups=None, at=None):
+    """한 갈래의 안 읽은 알림만 읽음으로 적는다(이슈 #20485 8-2) — `mark_all_read` 와 같은 읽음 처리이고 다른 갈래는 그대로다. `lane` 이
+    빈 글이면 갈래를 안 가린다. `at` 은 적을 시각이다(없으면 지금 — 되돌릴 것이면 `bulk_stamp`). 행 단위 갈래
     (`LANE_SQL`)로 가르므로 호출부가 덮은 갈래(`refs` 의 `lane`)도 목록과 같은 답이다. `kinds` 는 알림함의 종류 고름이다(AND).
     `groups` 는 거르기 글에 맞은 접은 줄의 `(날짜, 종류, 제목)` 열쇠들 — 주면 그 줄들만 적는다. 적은 행 수를 돌려준다."""
     reader = _reader(conn, user)
     if reader is None:
         return 0
-    cond, cargs = _lane_where((lane,))
-    where, args = [_UNREAD, cond], [reader, *cargs]
+    where, args = [_UNREAD], [reader]
+    if lane:
+        cond, cargs = _lane_where((lane,))
+        where.append(cond)
+        args += cargs
     kinds = [k for k in kinds if k]
     if kinds:
         where.append(f"kind IN ({','.join('?' * len(kinds))})")
@@ -1527,19 +1559,19 @@ def mark_lane_read(conn, lane, kinds=(), user=None, groups=None):
             w.append(f"({_FOLD_KEY}) IN (VALUES {','.join(['(?,?,?)'] * len(part))})")
             a += [x for g in part for x in g]
         cur = conn.execute("INSERT OR IGNORE INTO notification_read(notification_id, user_id, at)"
-                           " SELECT id, ?, ? FROM notification WHERE " + " AND ".join(w), (reader, _now(), *a))
+                           " SELECT id, ?, ? FROM notification WHERE " + " AND ".join(w), (reader, at or _now(), *a))
         n += cur.rowcount
     conn.commit()
     return n
 
 
-def mark_all_read(conn, user=None):
+def mark_all_read(conn, user=None, at=None):
     reader = _reader(conn, user)
     if reader is None:
         return 0
     cur = conn.execute(
         "INSERT OR IGNORE INTO notification_read(notification_id, user_id, at)"
         " SELECT id, ?, ? FROM notification WHERE " + _UNREAD,
-        (reader, _now(), reader))
+        (reader, at or _now(), reader))
     conn.commit()
     return cur.rowcount

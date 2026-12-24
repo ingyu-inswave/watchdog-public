@@ -48,12 +48,12 @@
     if (arch) ps.push(['arch', '1']);
     return join(ps);
   }
-  /* 임시저장 — 꼴은 web/sessionchat.js `draftPack` 과 같고 폴더 `r`, 보내기 열쇠 `n`, 붙인 파일 이름 `f`, 고른 모델 `m`·`e` 를 더 든다
-     (`f`·`m`·`e` 는 있을 때만). 거둔 글이면 그 번호 `g` 와 관제소에 남아 있는 첨부 `k`([{id, name}])도 든다 */
+  /* 임시저장 — 꼴은 web/sessionchat.js `draftPack` 과 같고 폴더 `r`, 보내기 열쇠 `n`, 붙인 파일 이름 `f`, 고른 모델 `m` 과 effort `e` 를 더 든다
+     (`f` 는 있을 때만, `m`·`e` 는 하나라도 골랐을 때만). 거둔 글이면 그 번호 `g` 와 관제소에 남아 있는 첨부 `k`([{id, name}])도 든다 */
   function draftPack(d, now) {
     var o = { t: String(d.t || ''), at: +now || 0, r: d.r || '', n: d.n || '' };
     if (d.f && d.f.length) o.f = d.f;
-    if (d.m) { o.m = d.m; o.e = d.e || ''; }
+    if (d.m || d.e) { o.m = d.m || ''; o.e = d.e || ''; }
     if (+d.g > 0) { o.g = +d.g; o.k = (d.k || []).map(function (x) { return { id: +x.id, name: String(x.name) }; }); }
     return JSON.stringify(o);
   }
@@ -63,7 +63,8 @@
     if (!o || typeof o.t !== 'string' || (+o.at || 0) < now - DAYS * 86400000) return null;
     var r = { t: o.t, r: typeof o.r === 'string' ? o.r : '', n: typeof o.n === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(o.n) ? o.n : '' };
     if (Array.isArray(o.f)) { var f = o.f.filter(function (x) { return typeof x === 'string' && x; }).slice(0, 50); if (f.length) r.f = f; }
-    if (typeof o.m === 'string' && o.m) { r.m = o.m; r.e = typeof o.e === 'string' ? o.e : ''; }
+    var m = typeof o.m === 'string' ? o.m : '', e = typeof o.e === 'string' ? o.e : '';
+    if (m || e) { r.m = m; r.e = e; }
     if (+o.g > 0) { r.g = +o.g; r.k = (Array.isArray(o.k) ? o.k : []).filter(function (x) { return x && +x.id > 0 && typeof x.name === 'string'; }); }
     return r;
   }
@@ -452,17 +453,45 @@
     var m = places().filter(function (x) { return !x.disabled && x.getAttribute('data-repo') !== 'none'; })[0];
     if (m) setRepo(m.getAttribute('data-repo'), true);
   }
-  var src0 = q1('[data-pc-v="src"]').textContent, model0 = q1('[aria-checked="true"]', tModel.content);
-  /* `b` 가 없으면 처음 값으로 — 고른 값은 그 대화 하나에만 쓴다. 처음 값은 빈 칸으로 보내 서버가 그때의 설정을 쓴다.
-     `kept` 는 임시저장에서 되살리는 길이다 — 사람이 바꾼 것이 아니라 열쇠도 임시저장도 그대로 둔다 */
-  function setModel(b, kept) {
-    var x0 = b || model0, m = x0.getAttribute('data-model'), f = x0.getAttribute('data-effort');
-    if (b && !kept && (fe.model.value !== m || fe.effort.value !== f)) renew();
-    qa('[data-model]', tModel.content).forEach(function (x) { x.setAttribute('aria-checked', x.getAttribute('data-model') === m && x.getAttribute('data-effort') === f ? 'true' : 'false'); });
-    fe.model.value = b ? m : ''; fe.effort.value = b ? f : '';
-    vals('model', x0.getAttribute('data-name'));
-    vals('src', b ? '이 대화에만' : src0);
+  /* 모델과 effort — 따로 고르고, 안 고른 쪽은 빈 칸으로 보내 서버가 그때의 설정을 쓴다. `P0` 은 처음 값이고 `raw` 는 설정에 적힌 effort 다:
+     모델만 바꾸면 서버는 처음 모델에 맞춰 낮춘 값이 아니라 `raw` 를 새 모델에 맞춘다 */
+  var src0 = q1('[data-pc-v="src"]').textContent, pick0 = q1('[data-pc-pick]', tModel.content), table = {};
+  var P0 = { m: pick0.getAttribute('data-m0'), e: pick0.getAttribute('data-e0'), raw: pick0.getAttribute('data-raw') };
+  try { table = JSON.parse(document.getElementById('wd-models').textContent); } catch (x) {}
+  function has(k, v) { return qa('[data-' + k + ']', tModel.content).filter(function (x) { return x.getAttribute('data-' + k) === v; })[0]; }
+  function blankE(v) { return !v || v === '-'; }
+  function shown() {                                            /* 판에 고른 것으로 보일 값과, 그 짝이 실제로 도는 값 */
+    var m = fe.model.value || P0.m, e = fe.effort.value || (fe.model.value ? P0.raw : P0.e);
+    return { m: m, e: e, f: window.wdModelPick.fit(table, 'session', m, e) };
+  }
+  function paint(r, s) {                                        /* 판의 몸 하나 — 떠 둘 것(`tModel`)과 지금 열린 판(폰의 시트는 `#pc` 밖이다) */
+    qa('[data-model]', r).forEach(function (x) { x.setAttribute('aria-checked', x.getAttribute('data-model') === s.m ? 'true' : 'false'); });
+    var stop = null, cells = qa('[data-effort]', r);
+    cells.forEach(function (x) {
+      var v = x.getAttribute('data-effort'), on = blankE(v) ? blankE(s.e) : v === s.e;
+      /* 「기본」은 설정에 effort 가 없을 때만 보낼 수 있다 — 빈 칸을 보내면 서버가 설정의 effort 를 쓴다 */
+      x.disabled = blankE(v) ? !blankE(P0.raw) && !!fe.model.value : s.f.off.indexOf(v) >= 0;
+      x.setAttribute('aria-checked', on && !x.disabled ? 'true' : 'false');
+      if (!x.disabled && (on || !stop)) stop = x;
+    });
+    cells.forEach(function (x) { x.setAttribute('tabindex', x === stop ? '0' : '-1'); });
+    qa('[data-pc-note]', r).forEach(function (x) { if (x.textContent !== s.f.note) x.textContent = s.f.note; });
+  }
+  function setPick(m, e) {
+    fe.model.value = m; fe.effort.value = e;
+    var s = shown(), b = has('model', s.f.model);
+    [tModel.content].concat(qa('.pc-pan', document)).forEach(function (r) { paint(r, s); });
+    vals('model', (b ? b.getAttribute('data-name') : s.f.model) + (blankE(s.f.effort) ? '' : ' · ' + s.f.effort));
+    vals('src', m || e ? '이 대화에만' : src0);
     nameOpt();
+  }
+  /* 저장된 값을 되살린다 — 사람이 바꾼 것이 아니라 열쇠도 임시저장도 그대로 둔다. 목록에서 사라진 쪽만 버린다. 「-」(지정 안 함)은 서버가 안 받아 빈 칸이다 */
+  function restore(m, e) { setPick(!blankE(m) && has('model', m) ? m : '', !blankE(e) && has('effort', e) ? e : ''); }
+  /* 판에서 눌렀다 — 처음 값을 다시 고르면 빈 칸이다. effort 는 설정에 적힌 값과 견준다(처음 모델에 맞춰 낮춘 값은 다른 모델에서 달라진다) */
+  function choose(m, e) {
+    var was = fe.model.value + '\n' + fe.effort.value;
+    setPick(m === P0.m ? '' : m, blankE(e) || e === P0.raw ? '' : e);
+    if (was !== fe.model.value + '\n' + fe.effort.value) renew();
   }
 
   /* 판 — 폰은 셸 시트, 그 밖은 누른 단추 위에 뜬다 */
@@ -490,7 +519,10 @@
     var label = kind === 'place' ? '폴더와 모델' : '모델', d = body(kind);
     lay(d, { label: label, from: from, kind: kind, act: function (b, e) {
       if (b.hasAttribute('data-pc-model')) { e.stopPropagation(); pan('model', panFrom); return; }
-      if (b.hasAttribute('data-repo')) setRepo(b.getAttribute('data-repo'), true); else if (b.hasAttribute('data-model')) setModel(b); else return;
+      if (b.hasAttribute('data-repo')) setRepo(b.getAttribute('data-repo'), true);
+      else if (b.hasAttribute('data-model')) { choose(b.getAttribute('data-model'), fe.effort.value); return; }      /* 모델 판은 열어 둔다 */
+      else if (b.hasAttribute('data-effort')) { choose(fe.model.value || P0.m, b.getAttribute('data-effort')); return; }
+      else return;
       closePan(true);
     } });
   }
@@ -532,12 +564,20 @@
   window.addEventListener('blur', function () { if (panEl && document.activeElement === frame) closePan(); });
   document.addEventListener('focusin', function (e) { if (panEl && !panEl.contains(e.target) && e.target !== panFrom) closePan(); });
   document.addEventListener('keydown', function (e) {
+    /* effort 칸의 ← → — 옆의 받는 단계로 옮기며 바로 고른다. ↑ ↓ 는 판의 줄 사이를 다니고 칸 묶음은 한 자리로 친다 */
+    var cell = e.target.closest ? e.target.closest('.pc-pan [role=radio]') : null, step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (cell && step && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      var cs = qa('[role=radio]:not(:disabled)', cell.parentNode), to = cs[(cs.indexOf(cell) + step + cs.length) % cs.length];
+      e.preventDefault(); e.stopPropagation();
+      to.focus(); to.click();
+      return;
+    }
     if (!panEl) return;
     if (e.key === 'Escape') { if (!window._kb0 || window._kb0.takeEsc(e)) closePan(true); return; }
     var d = { ArrowDown: 1, ArrowUp: -1, Home: 0, End: 0 }[e.key];
     if (d === undefined || !panEl.contains(document.activeElement)) return;
     e.preventDefault(); e.stopPropagation();
-    var bs = qa('button:not(:disabled),a[href]', panEl), i = bs.indexOf(document.activeElement);
+    var bs = qa('button:not(:disabled),a[href]', panEl).filter(function (x) { return x.tabIndex >= 0 || x === document.activeElement; }), i = bs.indexOf(document.activeElement);
     bs[e.key === 'Home' ? 0 : e.key === 'End' ? bs.length - 1 : (i + d + bs.length) % bs.length].focus();
   }, true);
 
@@ -556,7 +596,7 @@
     end = end || function () {};
     try {
       if (!window.indexedDB) return false;
-      var rq = window.indexedDB.open('watchdog-talk', 1);
+      var rq = window.indexedDB.open('watchdog-talk' + (window.WD_BASE || ''), 1);
       rq.onerror = end;
       rq.onupgradeneeded = function () { rq.result.createObjectStore('draft'); };
       rq.onsuccess = function () {
@@ -629,7 +669,6 @@
   });
   function take(id, o) {
     var was = { t: text.value, g: taken, k: kept, r: fe.repo.value, m: fe.model.value, e: fe.effort.value }, now;
-    function model(m, e) { setModel(m ? qa('[data-model]', tModel.content).filter(function (x) { return x.getAttribute('data-model') === m && x.getAttribute('data-effort') === e; })[0] : null); }
     var notes = [];
     fresh();
     if (kept.length) notes.push('앞서 거둔 글의 파일은 빠졌다 — 보관한 대화에 있다: ' + kept.map(function (f) { return f.name; }).join(', '));
@@ -637,7 +676,7 @@
     taken = +id; kept = (o.files || []).slice();
     /* 거둔 글의 폴더가 지금은 못 쓰는 폴더이거나 목록에 없으면 칸은 앞의 폴더로 남는다 — 폴더가 말없이 바뀌지 않게 말한다 */
     if (!setRepo(o.repo || 'none')) notes.push('거둔 글의 폴더를 지금은 쓸 수 없어 칸의 폴더(' + q1('[data-pc-v="repo"]').textContent.trim() + ')를 그대로 둔다. 바꾸려면 폴더를 다시 고른다.');
-    model(o.model, o.effort);
+    restore(o.model, o.effort);
     say(notes.join(' '));
     renew(); chips(); grow();
     text.setSelectionRange(now.length, now.length);
@@ -645,7 +684,7 @@
     return function () {
       var same = text.value === now;
       taken = was.g; kept = was.k;
-      if (same) { text.value = was.t; setRepo(was.r); model(was.m, was.e); }
+      if (same) { text.value = was.t; setRepo(was.r); setPick(was.m, was.e); }
       renew(); chips(); grow(); say('');
       return same && !sel;
     };
@@ -698,9 +737,10 @@
         }
         say(o.error || '보내지 못했다'); return;
       }
-      text.value = ''; files = []; taken = 0; kept = []; chips(); grow(); setModel(null);
+      text.value = ''; files = []; taken = 0; kept = []; chips(); grow(); setPick('', '');
       fe.nonce.value = newNonce();
       clearSent(sentN);
+      if (window.wdShare) window.wdShare.sent('newtalk');      /* 폰의 「공유」로 넣은 것이면 앱이 들고 있던 것을 비운다(이슈 #20652) */
       if (!sel) open(o.id);                                    /* 보내는 사이 다른 대화로 갔으면 목록에만 세운다 */
       refresh();
     }, function () {
@@ -729,10 +769,7 @@
   if (held && held.t && !text.value) { text.value = held.t; }
   if (held && held.g) { taken = held.g; kept = held.k; chips(); }
   if (held && held.r) setRepo(held.r);
-  if (held && held.m) {
-    var mb = qa('[data-model]', tModel.content).filter(function (x) { return x.getAttribute('data-model') === held.m && x.getAttribute('data-effort') === held.e; })[0];
-    if (mb) setModel(mb, true);
-  }
+  restore(held && held.m, held && held.e);
   fe.nonce.value = (held && held.n) || newNonce();
   grow();
   /* 붙였던 파일 — IndexedDB 에서 되살린다. 못 되살리면 어느 파일을 다시 붙여야 하는지 말한다 */
@@ -754,13 +791,13 @@
   roomSet((q1('[data-pc-list]', rowsEl) || root).getAttribute('data-room'));
   if (!q1('[data-pc-filter] template')) mountFilter();
 
-  /* ── 밖에서 온 시작(이슈 #20544 판단 3·47) — 빠른 액션·Shift+N 은 `/talk#new`, 검색 창의 「새 대화로 보내기」는 `sessionStorage` 의 글(주소에 글을
+  /* ── 밖에서 온 시작(이슈 #20544 판단 3·47) — 빠른 액션·Shift+N 은 `/talk#new`, 검색 창의 「새 대화로 보내기」와 「여기서 묻기」의 「새 대화로 옮기기」는 `sessionStorage` 의 글(주소에 글을
      싣지 않는다 — 접근 기록에 남는다). 어느 쪽이든 새 대화 칸의 글 칸에 커서가 서고 글이 있으면 채운다. 보내는 것은 사람이 한다. 이미 쓰던 글이 있으면 뒤에 잇는다 */
   function arrive() {
-    var t = null, raw = null;
+    var t = null, raw = null, repo = '';
     try { raw = sessionStorage.getItem('wd.talk.prefill'); sessionStorage.removeItem('wd.talk.prefill'); } catch (e) {}
     /* 건넨 지 2분이 지난 글은 버린다 — 이동이 안 이뤄진 채 남은 글이 한참 뒤 처음 연 /talk 에 뜬금없이 채워지지 않게 */
-    if (raw) try { var o = JSON.parse(raw); if (o && typeof o.q === 'string' && Date.now() - o.t < 120000) t = o.q; } catch (e) {}
+    if (raw) try { var o = JSON.parse(raw); if (o && typeof o.q === 'string' && Date.now() - o.t < 120000) { t = o.q; repo = typeof o.r === 'string' ? o.r : ''; } } catch (e) {}
     var hash = location.hash === '#new';
     if (t === null && !hash) return;
     if (hash) try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
@@ -768,6 +805,8 @@
     /* 폰 단계 껍데기에서는 이 문서가 뜨는 순간 칸이 아직 가려져 있어 초점이 안 선다 — 칸이 서고 나서 한 번 더 준다(그 사이 사용자가 다른 곳을 눌렀으면 두지 않는다) */
     setTimeout(function () { if (document.activeElement === document.body && !sel) text.focus(); }, 400);
     if (t) {
+      /* 「여기서 묻기」에서 옮긴 글은 읽던 글의 저장소를 함께 준다(이슈 #20636) — 폴더를 그리로 맞춘다. 지금 못 쓰는 저장소면 칸의 폴더로 두고 말한다 */
+      if (repo && !setRepo(repo)) say('읽던 글의 저장소(' + repo + ')를 지금은 쓸 수 없어 칸의 폴더(' + q1('[data-pc-v="repo"]').textContent.trim() + ')를 그대로 둔다. 바꾸려면 폴더를 다시 고른다.');
       text.value = text.value.trim() ? text.value.replace(/\s+$/, '') + '\n\n' + t : t;
       text.dispatchEvent(new Event('input', { bubbles: true }));
       try { text.setSelectionRange(text.value.length, text.value.length); } catch (e) {}

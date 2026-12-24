@@ -401,3 +401,33 @@ def test_coord_tasks_from_issue_body():
             f"{ledger.END}\n")
     lg = workledger.coord_tasks(body)
     assert [(t.key, t.state) for t in lg.tasks] == [("#11", "d"), ("안2", "t")]
+
+
+def test_shared_heads_asks_each_repo_once_and_sees_new_snapshots_next_time(handoff_repo, monkeypatch):
+    """세션 목록 하나를 짓는 동안은 저장소의 지금 커밋과 인계 ref 표를 한 번만 묻고, 다음 목록은 새로 묻는다(이슈 #20668)."""
+    asked, real = [], workledger._git
+
+    def spy(repo_path, *args):
+        asked.append(args[0])
+        return real(repo_path, *args)
+    monkeypatch.setattr(workledger, "_git", spy)
+    alone = [workledger.handoff_versions(str(handoff_repo), "main", i) for i in (7, 70, 7)]
+    assert asked.count("rev-parse") == asked.count("for-each-ref") == 3
+    for _ in range(2):
+        asked.clear()
+        with workledger.shared_heads():
+            assert [workledger.handoff_versions(str(handoff_repo), "main", i) for i in (7, 70, 7)] == alone
+        assert asked.count("rev-parse") == asked.count("for-each-ref") == 1
+
+
+def test_session_list_shares_heads():
+    import sessionlist
+    seen = []
+
+    class Conn:
+        def execute(self, *_a):
+            seen.append(workledger._SHARE.heads)
+            raise RuntimeError("여기까지")
+    with pytest.raises(RuntimeError):
+        sessionlist.list_rows_with_hidden(Conn())
+    assert seen == [{}] and workledger._SHARE.heads is None       # 던지고 나와도 남지 않는다

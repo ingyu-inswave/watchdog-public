@@ -447,6 +447,36 @@ PERM_MODES = ("plan",)
 # 추측으로 더하지 않았다(그 세션의 PATH 에 claude CLI 가 없어 못 쟀다).
 MODELS = ("opus", "sonnet", "fable")
 
+# 짧은 부름(`-p`)과 subagent 가 고르는 모델. haiku 는 여기에만 둔다 — `MODELS` 에 넣으면 발사 경로와 팀 서버가 받는 값까지 넓어진다.
+SHORT_MODELS = ("haiku", "sonnet", "opus", "fable")
+
+# 짧은 부름의 금액 상한에 곱하는 단가 배수(sonnet 상한 기준 — haiku 는 더 싸지만 상한을 줄이지 않는다).
+COST = {"haiku": 1, "sonnet": 1, "opus": 2, "fable": 4}
+
+
+def short_budget(base, model):
+    """금액 상한 글 `base` 에 모델의 단가 배수를 곱한 것. 배수가 1 이면 글자 그대로다(argv 가 지금과 같게)."""
+    n = COST.get(model, 1)
+    return base if n == 1 else f"{float(base) * n:g}"
+
+
+# 오래 생각하는 단계 — 짧은 부름의 시한을 늘린다
+SLOW_EFFORTS = ("high", "xhigh", "max")
+
+
+def short_limit(base, effort):
+    """시한(초) `base` 를 effort 에 맞춘 것. 오래 생각하는 단계면 두 배, 아니면 그대로다."""
+    return base * 2 if effort in SLOW_EFFORTS else base
+
+
+def effort_args(effort):
+    """짧은 부름의 `--effort` 인자. 빈 글과 "-" 는 모델 기본이라 안 붙인다. 목록 밖은 ValueError — ssh 너머 셸의 인자가 된다."""
+    if effort in ("", "-"):
+        return []
+    if effort not in EFFORT_LEVELS:
+        raise ValueError(f"effort 값이 아니다: {effort!r}")
+    return ["--effort", effort]
+
 
 def build_argv(prompt, seq, cwd="~", model=None, once=False, display="",
                effort=None, skip_perms=False, perm_mode=None, resume=None,

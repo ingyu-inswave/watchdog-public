@@ -258,7 +258,10 @@ def test_detail_shows_place_pictures(conn):
     assert "자리 1 · &lt;b&gt;위로&lt;/b&gt;" in html and "<b>위로</b>" not in html
     files = {f["name"]: f["id"] for f in tracker.files_for(conn, a["id"])}
     fid = files[f"mark-{a['id']}-1.jpg"]
-    assert f'/issues/{a["id"]}/file/{fid}/img"' in html
+    img = f'/issues/{a["id"]}/file/{fid}/img'
+    # 누르면 새 탭에 그림이 뜬다 — 첨부를 내려 주는 주소로 가면 폰 셸이 안 올 화면을 기다린다(이슈 #20606)
+    assert f'{img}" target="_blank" rel="noopener"><img src="' in html and f'{img}" alt="' in html
+    assert f'/file/{fid}"' not in html
     one = inbox.render_detail("tok", a["id"])
     assert one.count('<figure class="markpic">') == 2
 

@@ -311,12 +311,12 @@ def test_adopt_shell_takes_popout():
     try:
         ui.set_popout(True, "mid")
         ctx = console.target_ctx(key)
-        assert ctx["shell"]["popout"] == {"btn": True, "size": "mid", "code": True}
-        ctx["shell"]["popout"] = {"btn": False, "size": "wide", "code": False}
+        assert ctx["shell"]["popout"] == {"btn": True, "size": "mid", "code": True, "link": True}
+        ctx["shell"]["popout"] = {"btn": False, "size": "wide", "code": False, "link": False}
         console.render_target(key, ctx)
-        assert ui.popout_shell() == {"btn": True, "size": "mid", "code": True}          # 콘솔 몫: 캐시를 안 건드린다
+        assert ui.popout_shell() == {"btn": True, "size": "mid", "code": True, "link": True}          # 콘솔 몫: 캐시를 안 건드린다
         console.render_target(key, ctx, adopt_shell=True)
-        assert ui.popout_shell() == {"btn": False, "size": "wide", "code": False}
+        assert ui.popout_shell() == {"btn": False, "size": "wide", "code": False, "link": False}
     finally:
         ui.set_popout(True, "mid")
 

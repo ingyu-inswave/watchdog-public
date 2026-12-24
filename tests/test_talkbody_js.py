@@ -50,7 +50,7 @@ win.matchMedia = function(){ return {matches: env.phone}; };
 win.MouseEvent = function(t, o){ return new Ev(t, o); };
 win.location = {replace: function(h){ env.replaced.push(h); }};
 win.esqSwipe = {faceGo: function(h){ env.went.push(h); }};
-function sheet(){ return env.hasSheet ? {open: function(h, o){ env.sheetOpen = true; env.sheetHtml = h; env.sheetLabel = o.label; env.onClose = o.onClose; return true; },
+function sheet(){ return env.hasSheet ? {open: function(h, o){ env.sheetOpen = true; env.sheetHtml = h; env.sheetLabel = o.label; env.pull = o.pull; env.onClose = o.onClose; return true; },
   isOpen: function(){ return env.sheetOpen; }, close: function(why){ env.closes.push(why || ''); env.sheetOpen = false; if (env.onClose) env.onClose(why); }} : undefined; }
 /* 누름 — 대상에서 뿌리, 문서 차례로 오른다(같은 Ev) */
 function tap(el, o){ var e = new Ev('click', Object.assign({target: el}, o || {})); for (var x = el; x; x = x.parent) x.fire('click', e); doc.fire('click', e); return e; }
@@ -81,6 +81,15 @@ def test_phone_title_tap_opens_the_sheet_and_blocks_the_link():
              "tap(xbtn); out.push(env.sheetOpen, env.closes.slice(), w.wdTalkBody.isOpen());"
              "var e2 = tap(tt, {ctrlKey: true}); out.push(e2.defaultPrevented, env.sheetOpen);")
     assert r == [True, True, '<div class="tk-bpin">본문</div>', "이 대화를 시작한 이유", 0, True, False, [""], False, False, False]
+
+
+def test_sheet_body_hands_the_finger_to_the_sheet():
+    """본문에서 끌어도 시트가 구르고 닫히고 커진다(이슈 #20688) — 시트를 `pull` 로 열고, 시트 안 본문 칸은 넘침 막이를 푼다. 데스크톱
+    모달의 막이는 남는다. 진짜 터치 손짓은 `tests/live/sheet-body-drag.mjs` 가 잰다."""
+    assert _run("boot(); tap(tt1); out.push(env.pull);") == [True]
+    css = open("web/talk.css", encoding="utf-8").read()
+    assert ".sheet .tk-bpin .tk-bpb{overscroll-behavior-y:auto}" in css
+    assert "overflow-y:auto;overscroll-behavior:contain" in css[css.index("\n.tk-bpin .tk-bpb{"):].split("}")[0]
 
 
 def test_desktop_title_opens_the_modal_and_backdrop_esc_close():

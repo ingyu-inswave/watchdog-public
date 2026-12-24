@@ -34,6 +34,7 @@ import time
 import urllib.parse
 
 import flow_view
+import nearfind
 import recheck
 import rowacts
 import tracker
@@ -130,11 +131,11 @@ def fetch(p, *, today=None):
                                 sent=chip.at if chip is not None else None)
         got["asked"] = chip
         # 목록 끝 층 재료 — 첫 쪽만(덧붙임 덩이에는 층이 없다). 색인을 못 읽으면 길잡이가 한 줄 말한다
-        got["said"], got["body"] = said, None
+        got["said"], got["near"], got["body"] = said, None, None
         # 상태·리포트·날짜 거르기가 켜져 있거나 처리된 순(처리 사건 있는 이슈로 좁아진다)이면 층을 싣지 않는다 — 층은 그 거르기를 모르는 색인 맞음이다
         if said is not None and not p["offset"] and not (p["st"] or p["report"] or p["from"] or p["order"] == "done"):
             try:
-                got["body"] = widefind.body_hits(conn, p["q"], said, ids=scoped)
+                got["near"], got["body"] = nearfind.look(conn, p["q"], said, ids=scoped)
             except Exception:  # noqa: BLE001
                 got["body"] = widefind.Body((), False, "off")
         # 정리 칸(이슈 #20179 판 5 작업 2) — 꼬리의 제안·어긋남 글, 「안 정함」 범위의 어긋남 절 행. 못 읽으면 빠진다
@@ -439,11 +440,13 @@ def pane(p, got, today, token=""):
     # data-wd-total — 이 글(`data-q`)로 센 전체 수(판단 45, 머리 줄 수와 같다). 거르기 칸 「이슈 n건」이 서버 수를 쓴다
     # data-works·일 상태 한 줄(이슈 #20134 판단 46·56) — 이 쪽에 선 행의 일만(「목록에 k건」은 이 쪽 행 수다)
     works_attr, wline = flow_view.work_filter(q, [r.get("work") for r in rows], lambda: got["works"])
-    # 목록 끝 층(이슈 #20525) — 쪽에 선 행은 뺀다. 층 행은 수에 안 들고, 층만 선 0건은 0건 줄이 안 선다
-    xb = got.get("body")
-    layer = flow_view.body_section(xb, shown={r["id"] for r in rows}) if q else ""
+    # 목록 끝 층(이슈 #20525·#20645) — 쪽에 선 행은 뺀다. 본문·일부 낱말 층의 행은 수에 안 들고, 층만 선 0건은 0건 줄이 안 선다. 제목 층은
+    # 느슨하게 맞은 이슈만이다(규칙 그대로 맞은 이슈는 표가 다음 쪽까지 싣는다)
+    xb, near, shown = got.get("body"), got.get("near"), {r["id"] for r in rows}
+    layer = (flow_view.near_section(near, q, shown=shown, made=True) + flow_view.body_section(xb, shown=shown)
+             + flow_view.part_section(near, shown=shown)) if q else ""
     total = f' data-wd-total="{int(got["total"])}"' if (q or chip is not None) and (chip is None or chip.ok) else ""
-    return (f'<div class="mv" data-pane="made"' + (f' data-q="{ui.esc(q)}"' if q else "") + total + flow_view.asked_attr(chip)
+    return (f'<div class="mv" data-pane="made"' + (f' data-q="{ui.esc(q)}"' + flow_view.near_attr(near) if q else "") + total + flow_view.asked_attr(chip)
             + works_attr + f' data-mv-src="{ui.esc(ui.addr(ROWS_PATH))}" data-at="{ui.esc(_stamp())}" data-sel="{ui.esc(p["sel"])}">'
             + flow_view.unsent_box(token, q, chip) + flow_view.jump_card(q) + flow_view.wline_html(q, wline) + filters_html(p, got["chips"], today) + order_line(p) + head_html(p, got["total"]) + lead + body
             + layer + flow_view.guide(q, nomatch=bool(q) and not rows and not layer and (chip is None or chip.ok), wline=None,

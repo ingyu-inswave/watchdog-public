@@ -118,6 +118,8 @@ def test_missing_manifest_is_the_part_error_not_a_crash(tmp_path, monkeypatch):
 
 def _name_chunk(q, tab, drop=""):
     for b in searchstream.response(q, tab, drop=drop):
+        if not b.strip():
+            continue
         ch = json.loads(b)
         if ch["contrib"] == "name":
             return ch

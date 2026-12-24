@@ -713,7 +713,7 @@ def release(conn, now):
     today = _day(now)
     rows = conn.execute(
         "SELECT i.id FROM issue_task i WHERE i.state<>'done' AND " + _has_hold_sql() +
-        " AND " + tracker.mine_clause(conn, "i.id") +              # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
+        " AND " + tracker.auto_clause(conn, "i.id") +              # 팀 이슈는 내 담당만, 자동으로 맡는 PC 에서만(#2294 판 C 3.9 · #20690)
         " AND EXISTS (SELECT 1 FROM issue_log l WHERE l.issue_id=i.id AND l.text LIKE ? AND l.src_kind=?"
         " AND substr(l.at,1,10) < ?) ORDER BY i.id",
         (HOLD_TAG, REPORT_HEAD + "%", BATCH_SRC, today)).fetchall()
@@ -740,7 +740,7 @@ def _held_unreported(conn):
     요약이 보고한다."""
     return [r["id"] for r in conn.execute(
         "SELECT i.id FROM issue_task i WHERE i.state<>'done' AND " + _has_hold_sql() +
-        " AND " + tracker.mine_clause(conn, "i.id") +              # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
+        " AND " + tracker.auto_clause(conn, "i.id") +              # 팀 이슈는 내 담당만, 자동으로 맡는 PC 에서만(#2294 판 C 3.9 · #20690)
         " AND NOT EXISTS (SELECT 1 FROM issue_log l WHERE l.issue_id=i.id AND l.text LIKE ? AND l.src_kind=?)"
         " ORDER BY i.id",
         (HOLD_TAG, REPORT_HEAD + "%", BATCH_SRC))]
@@ -956,8 +956,9 @@ def _defang(text):
 def _population(conn, now):
     """지난 `SAMPLE_DAYS` 일의 효과 줄 — `(로그 id, 발견처, 처분, 머리 뗀 글)` 목록(id 순). 출처 `dispose` 만 센다."""
     out = []
-    # 팀 이슈의 효과 줄은 담당이 나인 것만(이슈 #2294 판 C 3.9) — 받은 남의 줄로 표본 결정을 만들지 않는다
-    mine = tracker.mine_clause(conn, "issue_log.issue_id")
+    # 팀 이슈의 효과 줄은 담당이 나인 것만(이슈 #2294 판 C 3.9) — 받은 남의 줄로 표본 결정을 만들지 않는다. 팀 이슈를 자동으로
+    # 맡지 않는 PC 는 뽑지 않는다(이슈 #20690) — 두 PC 가 같은 처분을 따로 뽑아 사람에게 두 번 묻는다.
+    mine = tracker.auto_clause(conn, "issue_log.issue_id")
     for r in conn.execute("SELECT id, issue_id, text FROM issue_log WHERE src_kind=? AND text LIKE ? AND at>=?"
                           " AND " + mine + " ORDER BY id", (SRC_KIND, HEAD + "%", _shift(now, -SAMPLE_DAYS))):
         k = _effect_kind(r["text"])
@@ -984,8 +985,10 @@ def _target_ok(conn, iid, agents):
     실패했으면(`agents` None) 세션이 붙은 이슈는 모르는 채 달지 않는다."""
     import issues
     row = tracker.get(conn, iid)
-    if row is None or row.get("state") in ("done", "doing") or not tracker.is_mine(conn, iid):
+    if row is None or row.get("state") in ("done", "doing"):
         return False
+    if not conn.execute("SELECT 1 FROM issue_task WHERE id=? AND " + tracker.auto_clause(conn, "issue_task.id"), (iid,)).fetchone():
+        return False        # 남의 담당이거나 다른 PC 가 맡는 팀 이슈(이슈 #20690)
     if tracker.WAIT_DECISION_TAG in tracker.norm_tags(row.get("tags") or "").split(","):
         return False
     if conn.execute("SELECT 1 FROM issue_decision WHERE issue_id=? AND title LIKE ?",

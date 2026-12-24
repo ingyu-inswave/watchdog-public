@@ -77,12 +77,13 @@ class _Sent(Exception):
 class Run:
     """도는 부름 하나. `why` 는 끊으라고 한 까닭(`stopped`·`cut`·`timeout`)이고 먼저 온 것이 이긴다."""
 
-    def __init__(self, id, row, turn, argv, stdin, resend):
+    def __init__(self, id, row, turn, argv, stdin, resend, effort):
         self.id, self.root, self.kind, self.sid = id, row["root"] or id, row["kind"], row["sid"]
         self.face, self.key, self.qkey, self.q = row["face"], row["key"], herask_db.qkey(row["quote"]), row["q"]
         self.turn, self.argv, self.stdin = turn, argv, stdin
         self.resend, self.fixed = resend, {}        # 이어 부르기를 거절당했을 때 원문을 다시 싣는 함수, 그때 바뀐 행의 칸
-        self.limit = herask.WEB_S if self.kind == "web" else herask.ASK_S
+        self.effort = effort
+        self.limit = herask.limit_s(self.kind, effort)
         self.deadline = time.monotonic() + self.limit
         self.cond, self.lines, self.over, self.why, self.p = threading.Condition(), [], False, "", None
 
@@ -246,7 +247,7 @@ def _fresh(conn, a, now):
     if root:
         return _thread(conn, root, a=a)
     src = _load(conn, a)
-    model = defaults.get(conn, "here.model")
+    model = defaults.get_or_factory("here.model", conn)
     read = _read_of(conn, model, face=src.face, name=src.name, here=src.here, part=src.part, items=src.items, missing=src.missing)
     with _GATE:
         root = kept()           # 원문을 읽는 사이에 같은 것을 또 눌렀다
@@ -302,7 +303,7 @@ def _again(conn, first, asks, q):
     접두가 없어 원문 읽기가 스레드를 타지 않는다."""
     sides = first["read"].get("sides") or ("", "")
     src = _load(conn, {"url": first["url"], "quote": first["quote"], "before": sides[0], "after": sides[1]})
-    model = defaults.get(conn, "here.model")
+    model = defaults.get_or_factory("here.model", conn)
     said = [(r["q"], _said(r)) for r in asks if _said(r)]
     read = _read_of(conn, model, face=src.face, name=src.name, here=src.here, part=src.part, items=src.items, missing=src.missing)
     return src, model, read, herask.ask_prompt(src, first["quote"], q, history=said)
@@ -315,7 +316,7 @@ def _said(row):
 def _web(conn, a, now):
     if defaults.get(conn, "here.web") == "off":
         raise _No("error", "웹에서 찾아보기를 꺼 두었다")
-    model = defaults.get(conn, "here.model")
+    model = defaults.get_or_factory("here.model", conn)
     with _GATE:
         first = _rows_of(conn, a)[0]
         read = _read_of(conn, model, face=first["face"], name="검색어만", here=_HERE.get(first["face"], ""), part=False, missing=False,
@@ -329,8 +330,10 @@ def _launch(conn, now, *, rid, root, kind, src, quote, q, model, read, stdin, si
     if herask_db.over_cap(conn, now):
         raise _No("cap", f"오늘 물을 몫({herask_db.DAY_CALLS}번 또는 {herask_db.DAY_USD:g}달러)을 다 썼다. 내일 0시에 다시 열린다")
     src = src if isinstance(src, dict) else {**src._asdict(), "src_hash": src.hash}
+    repo = herask_src.repo_of(conn, src["url"])         # 행을 넣고 `_RUNS` 에 올리기 전에 — 여기서 지면 끝나지 않는 부름이 남는다
     resume, sid, stdin = sid is not None, sid or str(uuid.uuid4()), stdin.encode("utf-8", "replace")
-    argv = _command(herask.build_argv(model, sid=sid, resume=resume, web=kind == "web"), len(stdin))
+    effort = defaults.get_or_factory("here.effort", conn)
+    argv = _command(herask.build_argv(model, sid=sid, resume=resume, web=kind == "web", effort=effort), len(stdin))
     live = [r for r in _RUNS.values() if not r.why]
     if len(live) >= MAX_RUNS:
         min(live, key=lambda r: r.id).stop("cut")
@@ -340,8 +343,9 @@ def _launch(conn, now, *, rid, root, kind, src, quote, q, model, read, stdin, si
            **{k: src[k] for k in ("face", "key", "url", "label", "src_hash", "part")}}
     id = herask_db.add(conn, **row)
     turn = _turn(herask_db.get(conn, id))
-    run = _RUNS[id] = Run(id, row, turn, argv, stdin, resend)
-    run.push([{"t": "begin", "id": id, "root": run.root, "turn": turn, "read": _public(read)}])
+    run = _RUNS[id] = Run(id, row, turn, argv, stdin, resend, effort)
+    run.push([{"t": "begin", "id": id, "root": run.root, "turn": turn, "read": _public(read), "wait": herask.wait_ms(kind, effort),
+               "repo": repo}])
     try:
         herask_db.sweep(conn, now)
     except Exception:  # noqa: BLE001 — 치우기가 져도 묻기는 간다
@@ -368,9 +372,12 @@ def _thread(conn, root, *, a=None, here=""):
     head = {"t": "thread", "root": root, "quote": first["quote"], "at": first["at"], "old": old,
             "from": "" if a or _same_text(conn, first, here) else first["label"],
             "url": first["url"], "near": sides,         # 첫 물음을 그 글의 그 자리로 다시 물을 것
+            "repo": herask_src.repo_of(conn, first["url"]),         # 새 대화로 옮길 때 고를 폴더 — 지금 화면이 아니라 물은 글의 저장소다
             # 저장된 토막은 이어질 줄과 겹친다 — 도는 물음은 빈 채로 주고 처음부터 흘린다
             "turns": [run.turn if run and r["id"] == run.id else _turn(r) for r in _shown(rows)],
             "read": _public(first["read"], missing=missing)}
+    if run:
+        head["wait"] = herask.wait_ms(run.kind, run.effort)
     return itertools.chain([_line(head)], run.tail(1) if run else ())
 
 
@@ -460,7 +467,7 @@ def _work(run):
                 reader = herask.Reader()
                 src, model, read, prompt = run.resend(conn)
                 run.sid, run.stdin = str(uuid.uuid4()), prompt.encode("utf-8", "replace")
-                run.argv = _command(herask.build_argv(model, sid=run.sid), len(run.stdin))
+                run.argv = _command(herask.build_argv(model, sid=run.sid, effort=run.effort), len(run.stdin))
                 run.fixed = {"sid": run.sid, "model": model, "read": read, "src_hash": src.hash, "part": src.part}
                 err = _drive(run, reader, conn)
     except herask_src.SrcError as e:

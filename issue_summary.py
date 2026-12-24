@@ -1,6 +1,6 @@
 """issue_summary — 이슈 요약설명(관제소 이슈 #552).
 
-이슈 상세의 「요약설명」 버튼이 sonnet 에게 그 이슈의 전 기록을 읽혀 복기용
+이슈 상세의 「요약설명」 버튼이 설정 `brief.model` 의 모델에게 그 이슈의 전 기록을 읽혀 복기용
 요약을 쓰게 하고, 결과를 `issue_summary` 표에 이력으로 남긴다. 설계
 `specs/2026-09-15-issue-summary-db-vendors-design.md` §2, 계획
 `plans/2026-09-15-issue-summary.md`.
@@ -16,6 +16,7 @@
 요약 작업은 `issue_log` 에 아무것도 쓰지 않고 `issue.updated` 도 건드리지 않는다.
 쓰면 요약이 자기 자신을 낡게 만든다."""
 import datetime
+import functools
 import hashlib
 import json
 import shlex
@@ -24,15 +25,16 @@ import subprocess
 import threading
 
 import claude_run
+import defaults
+import driver
 import reserve
 import tracker
 import ui
 from mdrender import md_html
 from config import CLAUDE_BIN
 
-DEFAULT_MODEL = "sonnet"
-TIMEOUT_SEC = 180                  # ssh 포함 프로세스 상한
-ALIVE_SEC = 300                    # running 행을 살아 있다고 보는 창 = 상한 + 여유
+TIMEOUT_SEC = 180                  # ssh 포함 프로세스 상한 — effort 가 높으면 늘어난다(`claude_run.short_limit`)
+ALIVE_SPARE_SEC = 120              # running 행을 살아 있다고 보는 창 = 상한 + 이 여유(`_alive_sec`)
 MAX_BUDGET_USD = "0.50"
 MAX_INPUT_CHARS = 60_000
 STDERR_TAIL = 2000
@@ -58,14 +60,19 @@ SYSTEM_PROMPT = """너는 개인 이슈 트래커의 복기 도우미다. 사용
 - 전체 800자 안팎으로, 머리말과 맺음말 없이 네 절만 낸다."""
 
 
+def _alive_sec():
+    """running 행을 살아 있다고 보는 창(초) — 지금 고른 effort 의 상한에 여유를 더한다."""
+    return claude_run.short_limit(TIMEOUT_SEC, defaults.get_or_factory("brief.effort")) + ALIVE_SPARE_SEC
+
+
 def _cutoff(now):
-    """`now`(로컬 ISO 초) 에서 ALIVE_SEC 를 뺀 값 — running 행의 생존 경계."""
+    """`now`(로컬 ISO 초) 에서 `_alive_sec()` 를 뺀 값 — running 행의 생존 경계."""
     return (datetime.datetime.fromisoformat(now)
-            - datetime.timedelta(seconds=ALIVE_SEC)).isoformat(timespec="seconds")
+            - datetime.timedelta(seconds=_alive_sec())).isoformat(timespec="seconds")
 
 
 def display_state(row, now=None):
-    """행 → 화면 상태 `running|abandoned|done|error`. 시작 뒤 ALIVE_SEC 를 넘긴
+    """행 → 화면 상태 `running|abandoned|done|error`. 시작 뒤 `_alive_sec()` 를 넘긴
     running 은 `abandoned` 다(콘솔 재시작으로 스레드가 죽었다고 본다). DB 는 다음
     요청의 `summary_start` 가 error 로 닫는다 — 화면이 먼저 사실을 말한다."""
     if row["state"] != "running":
@@ -74,7 +81,7 @@ def display_state(row, now=None):
             else "abandoned")
 
 
-def build_argv(model):
+def build_argv(model, effort=""):
     """요약 호출 argv — ssh 로 대상 머신에서 `claude -p` 한 턴.
 
     원격 명령은 **문자열 하나**로 만들고 인자를 `shlex.join` 으로 인용한다. ssh 는
@@ -84,13 +91,13 @@ def build_argv(model):
     실측 2026-09-15). `CLAUDE_BIN` 만 인용 밖에 둔다 — 그 `~` 는 원격 셸이 푼다.
 
     격리 플래그를 빼지 마라. phone-say 워커의 `claude -p` 자식 세션이 사용자 훅을
-    상속해 auto-sync 커밋을 쏜 사고가 있다(spec §2.2). 모델은 `claude_run.MODELS`
+    상속해 auto-sync 커밋을 쏜 사고가 있다(spec §2.2). 모델은 `claude_run.SHORT_MODELS`
     안만 받는다 — 이 문자열도 ssh 경계를 넘는다."""
-    if model not in claude_run.MODELS:
+    if model not in claude_run.SHORT_MODELS:
         raise ValueError(f"model 값이 아니다: {model!r}")
-    args = ["-p", "--model", model, "--output-format", "json",
+    args = ["-p", "--model", model, *claude_run.effort_args(effort), "--output-format", "json",
             "--no-session-persistence", "--setting-sources", "", "--tools", "",
-            "--max-budget-usd", MAX_BUDGET_USD, "--system-prompt", SYSTEM_PROMPT]
+            "--max-budget-usd", claude_run.short_budget(MAX_BUDGET_USD, model), "--system-prompt", SYSTEM_PROMPT]
     return claude_run.SSH + [f"{CLAUDE_BIN} {shlex.join(args)}"]
 
 
@@ -102,7 +109,7 @@ def _as_int(v):
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def parse_output(rc, stdout, stderr):
+def parse_output(rc, stdout, stderr, limit=None):
     """`claude -p --output-format json` 결과 → 행을 닫을 값.
 
     반환 `{"state": "done"|"error", "body", "error", "cost_usd", "duration_ms"}`.
@@ -129,7 +136,7 @@ def parse_output(rc, stdout, stderr):
     res = obj.get("result") if obj else None
     said = res.strip()[:300] if isinstance(res, str) else ""
     if rc is None:
-        return fail(f"{TIMEOUT_SEC}초 상한을 넘겨 끊었다")
+        return fail(f"{limit or TIMEOUT_SEC}초 상한을 넘겨 끊었다")
     if rc != 0:
         return fail(f"claude 종료코드 {rc}" + (f" — {said}" if said else ""))
     if obj is None:
@@ -362,13 +369,13 @@ def _as_text(v):
     return v.decode("utf-8", "replace") if isinstance(v, bytes) else (v or "")
 
 
-def _run(argv, stdin_text):
-    """실제 호출 — (rc, stdout, stderr). 테스트는 conftest 가 fail-closed 로 막는다.
+def _run(argv, stdin_text, limit=TIMEOUT_SEC):
+    """실제 호출 — (rc, stdout, stderr). `limit` 은 시한(초)이다. 테스트는 conftest 가 fail-closed 로 막는다.
 
     `text=True` 대신 utf-8 을 박는다. 콘솔은 systemd 유닛이라 LANG 이 없을 수 있고,
     그때 로케일 인코딩으로 한글 입력 묶음을 stdin 에 쓰면 죽는다."""
     p = subprocess.run(argv, input=stdin_text, capture_output=True,
-                       encoding="utf-8", errors="replace", timeout=TIMEOUT_SEC)
+                       encoding="utf-8", errors="replace", timeout=limit)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -381,20 +388,23 @@ def _finish(sid, **fields):
 
 
 def _spawn(sid, iid, model):
-    """데몬 스레드 한 개. 콘솔이 재시작하면 함께 죽는다 — 그 행은 ALIVE_SEC 뒤
+    """데몬 스레드 한 개. 콘솔이 재시작하면 함께 죽는다 — 그 행은 `_alive_sec()` 뒤
     `abandoned` 로 보이고 다음 요청이 error 로 닫는다."""
     threading.Thread(target=run_job, args=(sid, iid, model), daemon=True,
                      name=f"issue-summary-{int(sid)}").start()
 
 
-def request(iid, model=DEFAULT_MODEL, now=None):
+def request(iid, model=None, now=None):
     """버튼 한 번 → (sid, why). why: '' 성공 · 'missing' 없는 이슈 · 'busy' 이미
     살아 있는 요약이 있음(두 번 눌러도 한 판) · 'spawn' 스레드를 못 띄움.
 
+    `model` 이 None 이면 설정 `brief.model` 이다.
     모델은 행을 열기 **전에** 허용목록으로 끊는다 — 뒤(`build_argv`)에서만 끊으면
     누를 때마다 error 행이 쌓인다. 스레드를 못 띄우면 방금 연 행을 error 로 닫는다
-    — running 으로 묶어 두면 300초 동안 버튼이 막힌다."""
-    if model not in claude_run.MODELS:
+    — running 으로 묶어 두면 `_alive_sec()` 동안 버튼이 막힌다."""
+    if model is None:
+        model = defaults.get_or_factory("brief.model")
+    if model not in claude_run.SHORT_MODELS:
         raise ValueError(f"model 값이 아니다: {model!r}")
     now = now or tracker._now()
     conn = tracker.connect()
@@ -420,24 +430,26 @@ def run_job(sid, iid, model, run=None):
 
     **실패는 반드시 error 행으로 남긴다**(#477 교훈: 기능이 자기 실패를 숨기면
     안 된다). 여기서 예외가 새면 데몬 스레드가 조용히 죽고 행은 running 으로
-    묶였다가 300초 뒤 「중단됨」으로만 보인다 — 진짜 원인이 영영 안 보인다."""
-    run = run or _run
+    묶였다가 `_alive_sec()` 뒤 「중단됨」으로만 보인다 — 진짜 원인이 영영 안 보인다."""
     try:
         conn = tracker.connect()
         try:
             snap = snapshot(conn, iid)
+            effort = defaults.get_or_factory("brief.effort", conn)
         finally:
             conn.close()
         if snap is None:
             _finish(sid, state="error", error=f"이슈 #{iid} 가 사라졌다")
             return
         text, basis = summary_input(snap)
+        limit = claude_run.short_limit(TIMEOUT_SEC, effort)
+        run = run or functools.partial(_run, limit=limit)
         try:
-            rc, out, err = run(build_argv(model), text)
+            rc, out, err = run(build_argv(model, effort), text)
         except subprocess.TimeoutExpired as e:
             # 계획 실측: encoding 을 줘도 TimeoutExpired.stderr 는 bytes 다.
             rc, out, err = None, "", _as_text(e.stderr)
-        res = parse_output(rc, out, err)
+        res = parse_output(rc, out, err, limit)
         _finish(sid, state=res["state"], body=res["body"], error=res["error"],
                 basis=basis, cost_usd=res["cost_usd"],
                 duration_ms=res["duration_ms"])
@@ -445,7 +457,7 @@ def run_job(sid, iid, model, run=None):
         try:
             _finish(sid, state="error",
                     error=f"요약 작업이 죽었다: {e.__class__.__name__}: {e}")
-        except Exception:  # noqa: BLE001 — DB 도 못 쓰면 300초 뒤 「중단됨」이 남는다
+        except Exception:  # noqa: BLE001 — DB 도 못 쓰면 `_alive_sec()` 뒤 「중단됨」이 남는다
             pass
 
 
@@ -545,11 +557,16 @@ def render_card(token, iid, back, detail_url, rows, snap, now=None):
     head_pill, inner, hint = "", [], ""
     if st == "none":
         hint = '<span class="d">전 기록을 읽고 복기용 요약을 쓴다 · 계정 사용량 씀</span>'
+        model, effort = (defaults.get_or_factory(k) for k in ("brief.model", "brief.effort"))
+        factory = defaults.factory()
+        # 「30초 안팎」은 공장값으로 잰 말이라 다르게 골랐으면 붙이지 않는다
+        took = ("30초 안팎 걸린다" if (model, effort) == (factory["brief.model"], factory["brief.effort"])
+                else "걸리는 시간은 고른 모델과 effort 에 따라 다르다")
         inner.append('<p class="meta">이 이슈의 전 기록(메타, 본문, 결정 로그, 결정, '
-                     '리포트, 첨부, 커밋, 머지 요청, 세션, 계보)을 sonnet 이 읽고 '
+                     f'리포트, 첨부, 커밋, 머지 요청, 세션, 계보)을 {ui.esc(driver.label(model))} 모델이 읽고 '
                      '복기용 요약을 쓴다. 누를 때만 돌고 계정 사용량을 쓴다.</p>')
         inner.append(_start_form(token, iid, back, "edit_note", "요약설명",
-                                 "전 기록을 읽혀 복기용 요약을 쓴다 — 30초 안팎 걸린다"))
+                                 f"전 기록을 읽혀 복기용 요약을 쓴다 — {took}"))
     elif st == "running":
         head_pill = ui.pill("idle", "요약 중", ic="hourglass_top")
         inner.append(f'<p class="meta">요약 중 — 시작 {ui.esc(_hms(latest["started"]))}.'

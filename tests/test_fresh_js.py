@@ -103,6 +103,12 @@ def test_only_the_visible_focused_top_window_with_words_waits():
     assert _call('P.shouldWait(true, true, true, [])') is False                # 속성 없는 화면
 
 
+# 한 박자 — 5ms 타이머 네 번을 이어 건다. 20ms 하나로 기다리면 부하로 node 가 그만큼 멈춘 날, 제품이 0ms 타이머를 이어 건 일의 둘째보다
+# 먼저 깨어 「아직 안 했다」로 읽는다(이슈 #20696). 이어 걸면 한 번 깰 때마다 그 사이 걸린 짧은 타이머가 한 단씩 먼저 돈다.
+_TICK = r"""
+var tick = async function(){ for (var i = 0; i < 4; i++) await new Promise(function(r){ setTimeout(r, 5); }); };
+"""
+
 # 처리기를 모아 두고 손으로 부르는 가짜 창 — 포커스와 긴 대기 연결(최종 리뷰 I3)
 _LIVE = r"""
 var H = {win: {}, doc: {}}, calls = [], aborted = 0, focus = false;
@@ -127,8 +133,7 @@ globalThis.fetch = fakeFetch;
 var window = {addEventListener: on(H.win), location: {pathname: '/x', search: '', hash: ''}, fetch: fakeFetch,
               AbortController: AbortController};
 window.top = window;
-var tick = function(){ return new Promise(function(r){ setTimeout(r, 20); }); };
-"""
+""" + _TICK
 
 
 def _live(steps):
@@ -484,6 +489,15 @@ def test_cached_back_on_first_load_refreshes_once_after_the_move_line():
     """)
     assert o["refreshed"] == 1
     assert len(o["calls"]) == 1 and "how%3Aback%2Cbf%3A0" in o["calls"][0]
+
+
+def test_tick_outlasts_a_stalled_node():
+    """기계가 바빠 node 가 멈춰 있던 만큼 타이머가 한꺼번에 밀려도 한 박자가 이어 건 0ms 타이머 셋보다 늦게 끝난다."""
+    o = _live_move("", """
+        var n = 0, step = function(){ if (++n < 3) setTimeout(step, 0); };
+        setTimeout(step, 0); var t = tick(), end = Date.now() + 60; while (Date.now() < end); await t; o.n = n;
+    """)
+    assert o == {"n": 3}
 
 
 def test_server_served_back_or_open_does_not_refresh_on_load():
@@ -987,8 +1001,7 @@ globalThis.fetch = fakeFetch;
 var window = {addEventListener: on(H.win), location: {pathname: '/issues/7', search: '', hash: ''}, fetch: fakeFetch,
               AbortController: AbortController};
 window.top = window;
-var tick = function(){ return new Promise(function(r){ setTimeout(r, 20); }); };
-W.ans = async function(seq, iids){ var f = W.wait.shift(); f(seq, iids || [7]); await tick(); };
+""" + _TICK + r"""W.ans = async function(seq, iids){ var f = W.wait.shift(); f(seq, iids || [7]); await tick(); };
 function page(seq, boot){ return {body: {getAttribute: function(k){
   return k === 'data-fresh-seq' ? String(seq) : k === 'data-fresh-boot' ? (boot || 'b') : null; }}}; }
 var F;

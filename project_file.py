@@ -196,7 +196,7 @@ def render_card(token, key, rows):
         f'<button type="submit" class="btn sm danger" aria-label="첨부 지우기"{ui.tip("이 첨부 파일을 지운다")}>'
         f'{ui.icon("delete")}</button>'
         '</form></div>' for r in rows)
-    form = (f'<form action="{ui.base()}/projects/{k}/file" method="post" '
+    form = (f'<form data-share-at="file:p:{k}" action="{ui.base()}/projects/{k}/file" method="post" '
             'enctype="multipart/form-data">'
             f'{ui.hidden("token", token)}'
             '<input type="file" name="file">'

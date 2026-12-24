@@ -128,26 +128,18 @@ def _of(rows, *ids):
     return {r["iid"]: set(r["member_ids"]) for r in rows if r["iid"] in ids}
 
 
-def test_a_chain_folds_inside_one_repository_only(db):
-    """저장소가 갈린 사슬은 저장소마다 한 행이다 — 그 저장소만 볼 때 서는 행은 그 저장소의 이슈 자신이고, 다른 저장소의 이슈는 끼지 않는다."""
+def test_open_issues_of_a_chain_stand_in_their_own_repository(db):
+    """사슬의 열린 이슈는 저마다 한 행이라, 저장소를 고르면 그 저장소의 이슈가 다 서고 다른 저장소의 이슈는 끼지 않는다."""
     conn, _i = db
     a, b, c, d = _chain(conn, "repo:r1", "repo:r2", "repo:r1", "repo:r2")
-    want = {a: {a, c}, b: {b, d}}
+    want = {i: {i} for i in (a, b, c, d)}
     assert _of(_rows(), a, b, c, d) == want                                # 「전체」 — 한 일이 두 행에 겹쳐 들지 않는다
     ui.set_scope("r1", None)
-    assert _of(_rows(), a, b, c, d) == {a: want[a]}
+    assert _of(_rows(), a, b, c, d) == {a: {a}, c: {c}}
     ui.set_scope("r2", None)
-    assert _of(_rows(), a, b, c, d) == {b: want[b]}
+    assert _of(_rows(), a, b, c, d) == {b: {b}, d: {d}}
     ui.set_scope("", None)
     assert not _of(_rows(), a, b, c, d)
-
-
-def test_a_chain_in_one_repository_stays_one_row(db):
-    conn, _i = db
-    a, b = _chain(conn, "repo:r2", "repo:r2")
-    assert _of(_rows(), a, b) == {a: {a, b}}
-    ui.set_scope("r2", None)
-    assert _of(_rows(), a, b) == {a: {a, b}}
 
 
 def test_an_archived_follow_up_does_not_come_back_through_the_split(db):

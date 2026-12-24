@@ -669,13 +669,13 @@ def _isolate_cache_dir(tmp_path, monkeypatch):
 
 
 def _join_cache_refreshes(timeout=10.0):
-    """살아 있는 백그라운드 캐시 갱신 스레드(`cache-swr-<키>`)를 합쳐 `timeout` 초까지 기다린다. 넘으면 그대로 둔다 —
+    """살아 있는 백그라운드 캐시 갱신 스레드(`cache-swr-<키>`)와 코드 판 풀기·지우기 스레드(`code-snap-…`, 이슈 #20668)를 합쳐 `timeout` 초까지 기다린다. 넘으면 그대로 둔다 —
     일부러 막힌 갱신을 재는 테스트를 스위트 전체가 기다리게 하지 않는다."""
     import threading
     import time
     end = time.monotonic() + timeout
     for t in threading.enumerate():
-        if t.name.startswith("cache-swr-") and t is not threading.current_thread():
+        if t.name.startswith(("cache-swr-", "code-snap-")) and t is not threading.current_thread():
             t.join(max(0.0, end - time.monotonic()))
 
 
@@ -865,6 +865,7 @@ def _isolate_selfcheck(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SELFCHECK_STATE_PATH", str(tmp_path / "selfcheck-state-test.json"))
     monkeypatch.setattr(config, "SELFCHECK_SNAPSHOT_PATH", str(tmp_path / "selfcheck-test.json"))
     monkeypatch.setattr(selfcheck, "unit_status", lambda unit: None)
+    monkeypatch.setattr(selfcheck, "OPS_LOG", str(tmp_path / "ops.log"))      # 느려짐 점검이 읽는 이동 기록(이슈 #20671)
 
 
 @pytest.fixture(autouse=True)
@@ -1303,7 +1304,22 @@ def _fresh_codeseen():
 def _isolate_code_cache(tmp_path, monkeypatch):
     """코드 스냅샷 캐시(이슈 #341)는 실 디스크 `~/.watchdog/code-cache` 에 340MB
     를 푼다 — 테스트가 그 자리를 건드리면 안 된다."""
+    import codecache
     monkeypatch.setattr(config, "CODE_CACHE_ROOT", str(tmp_path / "code-cache"))
+    monkeypatch.setattr(codecache, "_BUILDING", set())      # 뒤쪽 풀기의 표지와 까닭은 프로세스 기억이다(이슈 #20668)
+    monkeypatch.setattr(codecache, "_FAILED", {})
+    # 파일 화면을 열면 뒤에서 풀기가 시작된다 — 이어서 검색·추적을 부르는 시험이 그 풀기와 겹쳐 「준비 중」을 받지 않게, 다 푼 뒤에 답한다.
+    view = sys.modules.get("codeview")
+    if view is not None:
+        import threading
+        real = view.get_snap
+
+        def settled(*a):
+            for t in threading.enumerate():
+                if t.name.startswith("code-snap-build") and t is not threading.current_thread():
+                    t.join(30)
+            return real(*a)
+        monkeypatch.setattr(view, "get_snap", settled)
     # 통합검색 코드 본문(이슈 #1381 ③)은 라이브 latest-develop 워크트리를 rg 로 훑는다 — 없는 자리로 뗀다.
     monkeypatch.setattr(config, "CODE_LATEST_WORKTREE", str(tmp_path / "no-latest-develop"))
 

@@ -225,7 +225,7 @@ button.rs-fr:disabled{cursor:default}
   .sheet.sdet:has(>.rs-step){display:flex;flex-direction:column}
   .sheet>.shandle:has(+.rs-step){flex:none}
   .sheet>.rs-step{padding:0 16px}
-  .sheet .rs-foot{bottom:calc(-10px - env(safe-area-inset-bottom,0px));padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}
+  .sheet .rs-foot{bottom:calc(-10px - var(--sab));padding-bottom:calc(12px + var(--sab))}
   /* 더한 저장소의 시트가 바로 열린다 — 알림이 그 밑에 깔리지 않게. 걸음에서는 바닥의 확인 칸을 가리므로 깔린 채 둔다 */
   .sheet.on:not(:has(>.rs-step))~.nx-toast{z-index:71}
 }

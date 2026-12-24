@@ -37,7 +37,7 @@ FILES = {
 @pytest.fixture(autouse=True)
 def _roomy(monkeypatch):
     monkeypatch.setattr(searchstream, "CONTRIBUTORS",
-                        tuple(c._replace(deadline_ms=max(c.deadline_ms, 5000)) for c in _REAL))
+                        tuple(c._replace(soft_ms=max(c.soft_ms, 5000)) for c in _REAL))
 
 
 def _need_rg():
@@ -79,7 +79,8 @@ class _Src:
 
 def _chunks(q, tab="body", g="", **kw):
     opts = searchstream.parse_opts({"g": [g]} if g else {})
-    return [json.loads(b) for b in searchstream.response(q, tab, opts=opts, **kw)]
+    chunks = [json.loads(b) for b in searchstream.response(q, tab, opts=opts, **kw) if b.strip()]
+    return [c for c in chunks if c["contrib"] != searchstream.END_CONTRIB]     # 끝 표시는 행이 없다
 
 
 # ── 15.1 경로 말 읽는 법 ─────────────────────────────────────────────────────────
@@ -277,7 +278,7 @@ def _publish(monkeypatch, items):
 
 
 def _only(monkeypatch, *names):
-    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(deadline_ms=5000) for c in _REAL
+    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(soft_ms=5000) for c in _REAL
                                                             if c.name in names))
 
 
@@ -348,7 +349,7 @@ def test_all_tab_with_path_drops_records_but_keeps_jump_and_actions(monkeypatch)
 def test_select_with_path(tab, want):
     scope = codecache.path_scope("devicerelay")
     assert searchstream.select(searchq.parse("foo"), tab, scope=scope) == want
-    assert searchstream.select(searchq.parse("foo"), tab) != want or tab in ("file", "name", "act")
+    assert searchstream.select(searchq.parse("foo"), tab) != want or tab in ("file", "name", "body", "act")
 
 
 def test_act_tab_ignores_path(monkeypatch):

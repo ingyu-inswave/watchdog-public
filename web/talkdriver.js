@@ -1,7 +1,7 @@
 (function(){
   /* 뜬 채 모델을 못 바꾸는 구동기의 대화(이슈 #20632) — 받는 세션의 조각이 `data-noswap="1"` 이면 ⋮ 의 모델 줄은 값만 보이고 누름이 없다.
      이름은 「모델」이고 글이 흐리며 올림·눌림 바탕과 초점이 없다. 꼴을 여기서 입히는 것은 안 실은 관제소의 CSS 를 그대로 두기 위해서다.
-     모델 시트(`web/talkmenu.js`)는 Claude 모델 셋을 박아 들고 있어 그 세션에는 열리면 안 된다. 구동기 플러그인을 실은 관제소의 대화 면만
+     모델 시트(`web/talkmenu.js`)는 뜬 세션을 바꾸는 판이라 그 세션에는 열리면 안 된다. 구동기 플러그인을 실은 관제소의 대화 면만
      싣는다. `web/talkmenu.js` 뒤에 실려 같은 사건의 듣개 가운데 뒤에 돈다(줄을 고쳐 놓은 다음이다). 바닥 모델 글은 서버가 단추 없이 그린다 */
   var root = document.getElementById('sessionchat');
   if (!root || !root.querySelector) return;

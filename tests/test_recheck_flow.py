@@ -159,7 +159,7 @@ def test_render_list_bold_title_and_tail_spans():
     assert re.match(r'<div class="wf-row rc"', row)
     assert '<span class="nw-k st-warn">챙길 차례 8일 지남</span>' in row
     assert '<span class="rc-n">제품 담당 확인</span>' in row and "50일째" in row
-    fold = re.search(r'<details class="fold-inline wf-fold" data-keep="wf-rc">\s*<summary[^>]*>([^<]*)', h)
+    fold = re.search(r'<details class="fold-inline wf-fold" data-keep="wf-rc" data-keep-tab="wf-rc">\s*<summary[^>]*>([^<]*)', h)
     assert fold and fold.group(1).startswith("챙길 차례 3건 더 · 가장 오래된 것 ")
     me = re.search(r'id="wf-g-me".*?</section>', h, re.S).group(0)
     keys = re.findall(r'data-key="(issue-\d+)"', me)
@@ -189,7 +189,7 @@ def test_filter_reaches_the_note():
     # 거르는 동안은 접지 않는다
     pile = _pile()
     h = fv.render_list(pile, q="이슈")
-    assert 'data-keep="wf-rc"' not in h and all(f'data-key="issue-{i}"' in h for i in range(1, 8))
+    assert 'data-keep-tab="wf-rc"' not in h and all(f'data-key="issue-{i}"' in h for i in range(1, 8))
 
 
 # ── 재료 모으기(DB) ─────────────────────────────────────────────────────────
@@ -217,16 +217,12 @@ def test_collect_brings_due_rows_beyond_the_list_cap(conn, cold_sessions, monkey
     assert (r["bucket"], r["rc_only"]) == ("me", True)
 
 
-def test_hidden_chain_member_stands_on_its_own(conn, cold_sessions):
+def test_open_child_due_today_stands_on_its_own(conn, cold_sessions):
     a, b = new_issue(conn, "앞 판"), new_issue(conn, "뒤 판")
     conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (a, b))
     conn.commit()
-    got = flow.collect(conn, now=NOW)
-    shown = {i["id"] for i in got["issues"]}
-    assert b not in shown, "시험 전제 — 뒤 구성원은 사슬에 접힌다"
     _force(conn, b, "2026-12-01", "2026-10-20", "회신")
     got = flow.collect(conn, now=NOW)
-    assert b in got["member_issues"]
     got.pop("notes"), got.pop("stale")
     r = _by(flow.rows(**got), b)
     assert (r["bucket"], r["rc_only"], r["status"]) == ("me", True, "챙길 차례 8일 지남 · 회신 · 50일째")

@@ -806,7 +806,7 @@
   function envOf(opts){
     return {base: WDB, screen: screenDoc, back: screenPath, close: closeNew, open: follow, shell: shell, doc: D,
             origin: function(){ return nOrigin; }, phone: phone, sheet: function(){ return on && sheet; }, raise: raiseSheet,
-            q: opts.q || '', files: opts.files || null, text: opts.text || '', how: opts.how || ''};
+            q: opts.q || '', files: opts.files || null, text: opts.text || '', how: opts.how || '', lend: !!opts.lend};
   }
   function openNew(opts){
     opts = opts || {};
@@ -913,6 +913,8 @@
       var how = e.detail === 0 ? 'key' : 'click', q = a.getAttribute('data-ni-q');
       var fab = D.getElementById('fabtog'); if (fab) fab.checked = false;
       e.preventDefault();
+      /* 폰의 시트(저장소 판 등) 안에서 눌렀으면 그 시트를 먼저 닫는다 — 시트가 창보다 위라 창이 그 뒤에 열린다(이슈 #20680) */
+      if (a.closest('.sheet') && W.esqSheet && W.esqSheet.isOpen()) W.esqSheet.close('act');
       if (q != null) openNew({origin: a, q: q, how: how}); else toggleNew({origin: a, how: how});
     }, true);
     function over(e){

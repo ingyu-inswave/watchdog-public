@@ -362,9 +362,10 @@ def seen_scene(monkeypatch, tmp_path):
     tracker.add_report(conn, iid, "1차 구현", 1, at=(NOW - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"))
     conn.commit()
 
-    # 사슬 — 앞 판 ca(대표 행) 뒤에 cb. 둘 다 리포트가 있고 안 봤다
+    # 접힌 행 — 닫힌 앞 판 ca 가 열린 cb 의 행에 접힌다. 둘 다 리포트가 있고 안 봤다
     ca, cb = new_issue(conn, "앞 판"), new_issue(conn, "뒤 판")
     conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (ca, cb))
+    conn.execute("UPDATE issue SET state='done', done_at=? WHERE id=?", (NOW.strftime("%Y-%m-%dT%H:%M:%S"), ca))
     for i in (ca, cb):
         tracker.add_report(conn, i, "구현", 1, at=(NOW - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"))
     conn.commit()
@@ -377,11 +378,11 @@ def seen_scene(monkeypatch, tmp_path):
                       inline_assets(fv.render_page("T", now=NOW)), count=1, flags=re.S)
         assert lst in body, "목록 자리를 못 찾았다"
         return lst, body, fv.render_panel("T", rid, now=NOW)[1]
-    before, cbefore = state(), state(ca)
+    before, cbefore = state(), state(cb)
     me, at = next_action.reader(conn), NOW.strftime("%Y-%m-%dT%H:%M:%S")
     tracker.seen_set(conn, iid, me, at)
     tracker.seen_set(conn, ca, me, at)                       # 사슬은 첫 구성원만 봤다
-    after, cafter = state(), state(ca)
+    after, cafter = state(), state(cb)
     conn.close()
     assert f'action="/issues/{cb}/seen"' in cafter[2] and 'data-pl="unseen"' in cafter[2]
     assert 'data-pl="seen"' in before[2] and 'data-pl="unseen"' in after[2] and "wf-unseen" in before[0] and "wf-unseen" not in after[0]
@@ -390,7 +391,7 @@ def seen_scene(monkeypatch, tmp_path):
         "iid": iid,
         "list": {"before": before[0], "after": after[0]}, "page": {"before": before[1], "after": after[1]},
         "panel": {"before": before[2], "after": after[2]},
-        "chain": {"iid": ca, "members": [ca, cb], "list": {"before": cbefore[0], "after": cafter[0]},
+        "chain": {"iid": cb, "members": [ca, cb], "list": {"before": cbefore[0], "after": cafter[0]},
                   "page": {"before": cbefore[1], "after": cafter[1]}, "panel": {"before": cbefore[2], "after": cafter[2]}},
         "seenJson": {"ok": True, "prev": prev, "said": next_view.SEEN_SAID["seen"], "undo": {"undo": "1", "prev": prev}},
         "unseenJson": {"ok": True, "said": next_view.SEEN_SAID["unseen"]}}), encoding="utf-8")

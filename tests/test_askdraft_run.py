@@ -5,6 +5,7 @@
 서버는 하위 프로세스로 띄운 시험 팀 서버(`team_server.ServerProc`)이고 콘솔은 bob(받은 사람)이다."""
 import json
 import os
+import sqlite3
 import subprocess
 import urllib.error
 import urllib.parse
@@ -15,6 +16,7 @@ import pytest
 import askcard
 import askdraft
 import config
+import defaults
 import repos
 import team_fixture
 import teampull
@@ -182,6 +184,39 @@ def test_manual_run_puts_a_draft_on_the_server(srv, bob, ask, repo):
     assert set(got) == {s1} and got[s1]["answer"] == "있다 — users 표" and got[s1]["basis"] == "db/schema.sql:3"
     last = askdraft.last(bob, ask)
     assert last["id"] == rid and last["state"] == "done"
+
+
+def _flag(argv, name):
+    return argv[argv.index(name) + 1] if name in argv else None
+
+
+def test_effort_is_read_when_the_session_is_called(srv, bob, ask, monkeypatch):
+    """줄에 선 뒤 설정을 바꾸면 — 모델은 그 행의 것이고 effort 는 부를 때의 값이다."""
+    monkeypatch.setattr(askdraft, "spawn", lambda rid, runner=None: None)
+    defaults.put(bob, "ask.draft_model", "fable")
+    rid = askdraft.start(bob, ask, how="manual", runner=Runner())
+    defaults.put(bob, "ask.draft_model", "sonnet")
+    defaults.put(bob, "ask.draft_effort", "max")
+    run = Runner([fact_answer(seqs_of(srv, ask)[0])])
+    askdraft.run_job(rid, runner=run)
+    (argv, kw), = run.calls
+    assert (_flag(argv, "--model"), _flag(argv, "--effort"), _flag(argv, "--max-budget-usd")) == ("fable", "max", "12")
+    assert kw["timeout"] == 1800 and askdraft._alive_s() == 1860        # 오래 생각하는 단계는 시한과 「도는 중」 창이 함께 는다
+
+
+def test_unreadable_settings_fall_back_to_factory(srv, bob, ask, monkeypatch):
+    real = defaults.get
+
+    def get(conn, key, user=None):
+        if key in ("ask.draft_model", "ask.draft_effort"):
+            raise sqlite3.OperationalError("database is locked")
+        return real(conn, key, user)
+    monkeypatch.setattr(defaults, "get", get)
+    run = Runner([fact_answer(seqs_of(srv, ask)[0])])
+    rid = askdraft.start(bob, ask, how="manual", runner=run)
+    assert row(bob, rid)["state"] == "done", row(bob, rid)
+    (argv, _kw), = run.calls
+    assert (_flag(argv, "--model"), _flag(argv, "--effort"), _flag(argv, "--max-budget-usd")) == ("sonnet", None, "3")
 
 
 def test_human_answered_first_drops_the_draft(srv, bob, ask):
@@ -408,9 +443,9 @@ def _after_files(monkeypatch, then):
 
 
 def test_a_long_preparation_restarts_the_clock_before_the_call(srv, bob, ask, monkeypatch):
-    """자리 맞추기·첨부가 길어 연 때부터 `ALIVE_S` 가 지났어도 세션 도는 동안 「중단됨」으로 읽히지 않는다 — 부르기 직전 시계를 다시 맞춘다."""
+    """자리 맞추기·첨부가 길어 연 때부터 `_alive_s()` 가 지났어도 세션 도는 동안 「중단됨」으로 읽히지 않는다 — 부르기 직전 시계를 다시 맞춘다."""
     old = (askdraft.datetime.datetime.fromisoformat(tracker._now())
-           - askdraft.datetime.timedelta(seconds=askdraft.ALIVE_S + 30)).isoformat(timespec="seconds")
+           - askdraft.datetime.timedelta(seconds=askdraft._alive_s() + 30)).isoformat(timespec="seconds")
     _after_files(monkeypatch, lambda: (bob.execute("UPDATE ask_draft_run SET started=? WHERE state='running'", (old,)), bob.commit()))
     seen = []
 

@@ -9,8 +9,10 @@
 """
 import copy
 import datetime
+import sqlite3
 import time
 
+import copystate
 import pcs
 import perf_view
 import ui
@@ -328,13 +330,65 @@ def _body(board, now, token, error):
     return h
 
 
+def copy_words(pc, registered, now):
+    """사본 PC 한 줄(이슈 #20676) — `(탈이 났나, HTML 조각)`, `copy.pc` 가 비었으면 None. `registered` 는 고를 수 있는 PC 이름이다."""
+    if not pc:
+        return None
+    name = ui.esc(pc)
+    if pc not in registered:
+        return True, f"등록 안 된 PC: {name} — 사본을 보내지 않는다"
+    st = copystate.status(pc, now)
+    parts = [f"사본 PC <b>{name}</b>"]
+    if st["ok_at"] is not None:
+        at = datetime.datetime.fromtimestamp(st["ok_at"]).isoformat(timespec="seconds")
+        parts.append("마지막 사본 " + ui.ts(at, now=datetime.datetime.fromtimestamp(now)))
+    if st["running"]:
+        parts.append("처음 사본을 보내는 중" if st["first"] else "보내는 중")
+    elif st["ok_at"] is None:
+        parts.append("아직 다 보낸 사본이 없다")
+    if st["late"]:
+        parts.append("늦음")
+    parts += ["떠 두기에서 " + ui.esc(s["err"]) for s in st["steps"] if s["name"] == "떠 두기" and s["ok"] and s.get("err")]
+    if st["error"]:
+        parts.append("실패 — " + ui.esc(st["error"]))
+    return bool(st["late"] or st["error"]), " · ".join(parts)
+
+
+def copy_note(pc, registered, now):
+    """설정 화면 「사본을 둘 PC」 칸 밑 조각."""
+    words = copy_words(pc, registered, now)
+    if words is None:
+        return ""
+    bad, text = words
+    if bad:
+        return f'<p class="set-err" data-copy>{ui.icon("report_problem")}<span>{text}</span></p>'
+    return f'<div class="meta" data-copy>{text}</div>'
+
+
+def _copy_band(board, now):
+    """현황 PC 탭 카드 위의 사본 한 줄. 끔이거나 등록·설정을 못 읽었으면 없다."""
+    if board is None:
+        return ""
+    try:
+        pc = pcs._setting("copy.pc")
+    except sqlite3.Error:
+        return ""
+    words = copy_words(pc, {p["name"] for p in board if p["ssh"] != "local"}, now)
+    if words is None:
+        return ""
+    bad, text = words
+    if bad:
+        return f'<div class="band dg" data-copy>{ui.icon("report_problem")}<div><p>{text}</p></div></div>'
+    return f'<div class="sum" data-copy><p>{text}</p></div>'
+
+
 def render_page(board, *, bad, warn, now, token, error=""):
     """현황 PC 탭 한 장. `board` 는 `pcs.current_board` 꼴, 못 읽었으면 None(그때 `error` 가 까닭 글). `bad`·`warn` 은 다른 두 탭의
     표지(`perf_view.tabs`). 쪽 전체가 `REFRESH_S` 마다 다시 그려지고 메뉴가 열려 있으면 `web/fresh.js` 가 미룬다.
     키(`o`·메뉴 `1~4`)와 한눈 줄 누름의 포커스 옮기기는 `web/pcs.js`, 메뉴 바깥 누름·Esc·화살표는 `web/rowmenu.js` 다."""
     body = (f"<style>{ui.INFRA_CSS}{ui.PCS_CSS}</style>"
             + perf_view.tabs("pc", bad=bad, warn=warn, sub=f"{REFRESH_S}초마다 · {_when(now, now, secs=True)}", pc_bad=trouble(board))
-            + f'<div class="pcs" data-pcs>{_body(board, now, token, error)}</div>'
+            + f'<div class="pcs" data-pcs>{_copy_band(board, now)}{_body(board, now, token, error)}</div>'
             + f"<script>{ui.ROWMENU_JS}</script><script>{ui.PCS_JS}</script>")
     return ui.page("현황", body, active="/infra", recent="현황 · PC", refresh=REFRESH_S)
 

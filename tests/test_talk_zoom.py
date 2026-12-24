@@ -493,24 +493,24 @@ def test_escape_after_widening_with_pop_left_open_reaches_the_shell():
 def test_width_rule_lifts_the_column_cap_and_caps_only_text_blocks():
     css = ui.TALK_CSS
     assert "body:has(#sessionchat.talk){--colcap:none}" in css
-    assert "max-width:min(85%,160ch)" in css
-    sel = css.split("{max-width:160ch}")[0].rsplit("}", 1)[-1]               # 160ch 규칙의 고르개 목록
+    assert "max-width:min(85%,var(--talkw,160ch))" in css
+    sel = css.split("{max-width:var(--talkw,160ch)}")[0].rsplit("}", 1)[-1]   # 줄 길이 규칙의 고르개 목록
     assert ".ln.say .md>" in sel and ".ln.hist .tx" in sel
     assert ".out" not in sel and ".sc-dockwrap" not in sel and ".ln.tool" not in sel
 
 
 def test_width_rule_is_wide_window_only_and_keeps_the_phone_bubble():
-    """160ch·말풍선 `min(85%,160ch)` 는 넓은 창 질의 안에만 있고(판 1 폰 판정의 반대), 판 1 의 폰 말풍선 `min(85%,560px)` 는
+    """줄 길이 `--talkw`(기본 160ch)와 말풍선 상한은 넓은 창 질의 안에만 있고(판 1 폰 판정의 반대), 판 1 의 폰 말풍선 `min(85%,560px)` 는
     질의 밖 기본값으로 남아 질의보다 앞에 온다(같은 특이도 — 뒤에 오는 넓은 창 값이 이긴다). 주석은 빼고 센다."""
     import re
     css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
     q = "@media (min-width:1180px),(pointer:fine){"
     blocks = [b.split("\n}")[0] for b in css.split(q)[1:]]                  # 같은 질의는 그림 칸·덮개 단추(#2331)도 쓴다
-    block = next(b for b in blocks if "160ch" in b)
-    assert sum("160ch" in b for b in blocks) == 1
+    block = next(b for b in blocks if "--talkw" in b)
+    assert sum("--talkw" in b for b in blocks) == 1
     assert block.count("}") == 2                                              # 질의 안 규칙 둘 — 질의가 비거나 일찍 닫히면 깨진다
-    assert "{max-width:160ch}" in block and "#sessionchat.talk .ln.mine>div{max-width:min(85%,160ch)}" in block
-    assert css.count("{max-width:160ch}") == 1 and css.count("min(85%,160ch)") == 1
+    assert "{max-width:var(--talkw,160ch)}" in block and "#sessionchat.talk .ln.mine>div{max-width:min(85%,var(--talkw,160ch))}" in block
+    assert css.count("{max-width:var(--talkw,160ch)}") == 1 and css.count("min(85%,var(--talkw,160ch))") == 1
     phone = "#sessionchat.talk .ln.mine>div{justify-self:end;min-width:0;max-width:min(85%,560px);"
     assert phone in css and css.index(phone) < css.index(q)
 

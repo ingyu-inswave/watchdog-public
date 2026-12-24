@@ -1,10 +1,13 @@
 """대화 면 흐름 그리기(`talkview`, 이슈 #2245 판단 6·9·12·13·23·29·44·45·58) — `talkflow.build` 결과를 손으로 지은 dict 로 넣어
 HTML 만 잰다. 이력 한 줄·이음매·묶음·앞 회차 줄·접힌 보관 회차·받는 세션 조각."""
+import html
+import json
 import re
 import time
 
 import pytest
 
+import driver
 import sessionchat
 import talkflow
 import talkview
@@ -1083,6 +1086,22 @@ def test_flow_root_carries_the_menu_facts(tmp_path, monkeypatch):
         _json.dump({"respawnFlags": ["--bg", "--model", "sonnet", "--effort", "high"]}, f)
     _code, h = talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=[])
     assert 'data-opts="1"' in h and 'data-ph-n="보내면 Sonnet high로 이어 띄운다"' in h
+
+
+def test_menu_carries_the_server_model_table(monkeypatch):
+    """⋮ 「모델 바꾸기」의 목록은 서버 것이다(이슈 #20644) — 메뉴 뿌리 `data-models` 가 `driver.pick_data` 에 짧은 이름을 더한 것이고, 짝 맞추기 스크립트가
+    ⋮ 메뉴 스크립트 앞에 선다. 다른 구동기를 안 실은 관제소의 조각에는 `data-driver` 가 없다."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "모델 표", size="S")
+    s1, _b = tk.session(conn, iid, 0, n=1, model="opus")
+    conn.commit()
+    _code, page = _page(iid, monkeypatch)
+    raw = re.search(r'<div class="tk-menu"[^>]* data-models="([^"]*)"', page).group(1)
+    short = [r.name for r in driver.catalog("short")]
+    assert json.loads(html.unescape(raw)) == {**driver.pick_data(conn), "short": short}
+    assert page.index(f"<script>{ui.MODELPICK_JS}</script>") < page.index(f"<script>{ui.TALKMENU_JS}</script>")
+    _code, frag = talkview.render_flow(conn, iid, sid=s1, token="t", agents={}, registry=[])
+    assert "data-driver" not in frag
 
 
 def test_statusline_model_is_a_handle_only_on_the_talk():

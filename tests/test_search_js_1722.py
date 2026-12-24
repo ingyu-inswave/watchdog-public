@@ -56,15 +56,15 @@ def test_layout_groups_order_and_caps():
       console.log(JSON.stringify({
         all: {top: keys(a.top), body: keys(a.body), branch: keys(a.branch), talk: keys(a.talk), more: a.more.branch},
         allOpen: keys(S.layout(ae).branch).length,
-        body: {code: keys(b.code), branch: keys(b.branch), btext: keys(b.btext), body: keys(b.body), more: b.more.branch},
+        body: {code: keys(b.code), branch: keys(b.branch), body: keys(b.body), more: b.more.branch},
         file: keys(f.branch).length}));""", [rows7, rows16])
     assert got["all"]["branch"] == [f"b:x:{i}" for i in range(5)] and got["all"]["more"] == 2
     assert got["all"]["body"] == ["c:1", "i:9"] and got["all"]["talk"] == ["t:1"]
     assert not [k for k in got["all"]["top"] if k.startswith("b:")]
     assert got["allOpen"] == 7
     assert got["body"]["branch"][0] == "b:y:ph" and len(got["body"]["branch"]) == 15 and got["body"]["more"] == 1
-    assert got["body"]["code"] == ["c:1"] and got["body"]["btext"] == ["i:9"]
-    assert got["body"]["body"] == ["c:1", "i:9"]                          # 본문(코드+관제소 기록) 꼴은 그대로
+    assert got["body"]["code"] == ["c:1"]
+    assert got["body"]["body"] == ["c:1"]                                 # 관제소 기록 본문은 본문 탭에 안 선다(#20646)
     assert got["file"] == 0                                                # 파일 탭에는 줄 행이 서지 않는다
 
 
@@ -232,9 +232,9 @@ def test_branch_zero_keeps_zero_info_reasons():
 
 
 def test_branch_zero_and_head_do_not_claim_absence_when_branch_lane_was_partial():
-    """M1 — 처음 모으는 중(building)·마감 넘김(error)이면 브랜치 칸은 다 찾지 않았다. 머리·0건 어디에도 「없」 을 쓰지 않는다
+    """M1 — 처음 모으는 중(building)·상한에 닿음(error)이면 브랜치 칸은 다 찾지 않았다. 머리·0건 어디에도 「없」 을 쓰지 않는다
     (400 넘는 곳 항목과 단추는 남는다)."""
-    err = "마감 250ms 초과 — 일부만"
+    err = "2분까지만 찾았다 — 일부만"
     got = _node(_INFO + """
       var e = info(D); e.error = %s;
       var b = info(D); b.state = 'building';
@@ -250,11 +250,11 @@ def test_branch_zero_and_head_do_not_claim_absence_when_branch_lane_was_partial(
 
 
 def test_branch_zero_says_search_failed_not_partial_on_regex_or_glob_error():
-    """누적 정리 — 브랜치 조각의 `error` 가 마감 초과가 아니라 찾기 실패(정규식·glob 오류 — `branchsearch.grep_slots`)면
-    0건 머리는 「일부만 찾았다」 가 아니라 「찾지 못했다 — <사정>」 이다. 「없」 단정도 쓰지 않는다. 마감은 그대로 「일부만」."""
+    """누적 정리 — 브랜치 조각의 `error` 가 상한 글이 아니라 찾기 실패(정규식·glob 오류 — `branchsearch.grep_slots`)면
+    0건 머리는 「일부만 찾았다」 가 아니라 「찾지 못했다 — <사정>」 이다. 「없」 단정도 쓰지 않는다. 상한은 「일부만」."""
     regex = "정규식 오류: rg: regex parse error:"
     glob = "glob 오류: rg: error parsing glob '[': unclosed character class; missing ']'"
-    cut = "마감 250ms 초과 — 일부만"
+    cut = "2분까지만 찾았다 — 일부만"
     got = _node(_INFO + """
       function z(err){ var e = info(D); e.error = err; return S.branchZero(e, 'X'); }
       console.log(JSON.stringify([z(%s), z(%s), z(%s), S.groupHead({error: %s, skip: 9}, 0)]));""" % (

@@ -9,6 +9,7 @@
     context = 200000
     price = { in = 0.0, out = 0.0, cached = 0.0 }
     efforts = ["low", "high"]
+    model_efforts = { "…" = ["low"] }    # 모델마다 다를 때만. 빈 목록은 effort 를 안 받는 모델이다
     extra = {}                           # 요청마다 덧붙일 값
 
 잘못 적은 곳은 목록에서 빠지지 않고 꺼진 채 까닭(`why_off`)을 말한다 — 빠지면 왜 모델이 안 보이는지 알 길이 없다.
@@ -39,8 +40,12 @@ class ConfError(Exception):
     """곳이나 상태 자리를 쓸 수 없다. 글이 곧 까닭이고 키 값은 들지 않는다."""
 
 
-class Place(namedtuple("Place", "name base_url models context price extra efforts key why_off")):
+class Place(namedtuple("Place", "name base_url models context price extra efforts key why_off model_efforts", defaults=({},))):
     __slots__ = ()
+
+    def efforts_of(self, model):
+        """그 모델이 받는 effort. None 은 적지 않았다(구동기는 effort 를 싣지 않고, 추론 중계는 받은 값을 그대로 넘긴다), 빈 튜플은 안 받는다."""
+        return self.model_efforts[model] if model in self.model_efforts else (self.efforts or None)
 
     def __repr__(self):
         key = "있음" if self.key else "없음"
@@ -137,6 +142,13 @@ def _place(name, d):
     efforts = _strings(d.get("efforts", []))
     if efforts is None:
         off.append("efforts 는 글자 목록이다")
+    table = d.get("model_efforts", {})
+    each = {str(k): _strings(v) for k, v in table.items()} if isinstance(table, dict) else None
+    if each is None or None in each.values():
+        off.append("model_efforts 는 모델마다의 글자 목록이다")
+        each = {}
+    elif set(each) - set(models or ()):
+        off.append("model_efforts 에 models 에 없는 모델이 있다")
     key = ""
     if "key_file" in d:
         path = d["key_file"]
@@ -147,7 +159,7 @@ def _place(name, d):
             off.append("key_file 이 비었다. 키가 없는 서버면 칸을 지운다")
     why_off = ". ".join(x for x in off if x)
     return Place(name, url, models or (), context, {k: float(v) for k, v in price.items()}, extra, efforts or (),
-                 "" if why_off else key, why_off)
+                 "" if why_off else key, why_off, each)
 
 
 def places():

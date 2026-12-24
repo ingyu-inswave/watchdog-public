@@ -44,7 +44,9 @@ def test_plugin_registers_the_two_cal_settings_with_their_groups():
     keys = defaults.keys()
     assert "cal.view" not in keys
     assert keys.index("cal.overlay_personal") > keys.index("steward.focus")
-    assert [g for g, _t in defaults.GROUPS][-1] == "cal"
+    order = [g for g, _t in defaults.GROUPS]      # 플러그인 그룹끼리의 차례는 실린 차례라 여기서 안 잰다(회의록도 제 그룹을 둔다)
+    core = {s.group for s in defaults.SPECS[:keys.index("steward.focus") + 1]}
+    assert order.index("cal") > max(order.index(g) for g in core)
     assert dict(defaults.GROUPS)["cal"] == "달력·동기화"
 
 

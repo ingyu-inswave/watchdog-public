@@ -1262,11 +1262,10 @@ def test_self_refreshing_page_works_without_scripts(refresh_scene):
 
 
 @needs_browser
-def test_refresh_marker_is_seen_by_the_overlay_and_the_file_screen(refresh_scene):
+def test_refresh_marker_is_seen_by_the_overlay(refresh_scene):
     r = refresh_scene("marker")
     assert r["live"] and r["parsed"]
-    for js in (ui.NOTEOVER_JS, ui.WT_JS):
-        assert 'meta[name="wd-refresh"]' in js and 'meta[http-equiv' not in js
+    assert 'meta[name="wd-refresh"]' in ui.NOTEOVER_JS and 'meta[http-equiv' not in ui.NOTEOVER_JS
 
 
 def test_refresh_pages_have_no_bare_meta_and_others_have_neither():

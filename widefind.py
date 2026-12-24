@@ -301,10 +301,11 @@ def _decision_cards(conn, keys):
     return {f'l:{r["id"]}' for r in rows if (r["text"] or "").lstrip().startswith(tracker.DECISION_PREFIX)}
 
 
-def body_hits(conn, q, said, *, ids=None, deadline_ms=None):
+def body_hits(conn, q, said, *, ids=None, deadline_ms=None, hide=None):
     """본문 색인 네 갈래에서 맞은 글을 이슈 번호로 모은다 — 거르기 규칙에 맞는 이슈(목록·내 글 층에 서는 것)와
     `ids` 밖·지워진 번호는 뺀다. 번호꼴·2자 미만 낱말뿐이면 색인을 부르지 않는다(`skip`). 색인 파일이 없거나 읽기
-    오류이거나 네 갈래 모두 짓는 중이면 `off`. 짓는 중인 갈래의 맞음은 버린다."""
+    오류이거나 네 갈래 모두 짓는 중이면 `off`. 짓는 중인 갈래의 맞음은 버린다. `hide` 를 주면 거르기 규칙 대신 그 번호들을 뺀다 — 제목 층
+    (`nearfind`)이 이미 세운 이슈다."""
     ws = said_words(q)
     if not ws or all(len(w) < _BODY_MIN for w in ws):
         return _SKIP
@@ -352,7 +353,8 @@ def body_hits(conn, q, said, *, ids=None, deadline_ms=None):
             continue
         seen.add(i)
         r = info[i]
-        if tracker.filter_match(q, r["title"], [i], None, said=said.words_for([i])):
+        # `hide` 가 있어도 제목은 본다 — 팀으로 올려 봉한 옛 번호는 제목 층의 모집단(`tracker.title_rows`)에 없어 `hide` 에도 없다(이슈 #20645)
+        if (hide is not None and i in hide) or tracker.filter_match(q, r["title"], [i], None, said=said.words_for([i])):
             continue                                     # 목록이나 내 글 층에 이미 선다
         rows.append(BodyRow(i, r["title"] or "", tracker.STATE_LABEL.get(r["state"], r["state"] or ""), kind,
                             _snip(snip), f"/issues/{i}/talk" if href == "talk" else f"/issues/{i}"))

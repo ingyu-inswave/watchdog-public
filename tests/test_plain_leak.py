@@ -233,14 +233,6 @@ def test_chat_parent_stays_out_of_chains(conn):
     assert [r["id"] for r in rows] == [kid] and rows[0]["_open_n"] == 1
 
 
-def test_hidden_members_skip_chat(conn, monkeypatch):
-    chat = _chat(conn, state="doing")
-    plain = tracker.create(conn, "보통", size="S", state="doing")
-    monkeypatch.setattr(flow, "_members", lambda i: [{"id": chat, "state": "doing"}, {"id": plain, "state": "doing"}])
-    got = flow._hidden_members(conn, [{"id": 0}], [], tracker.today_str(), None, doing=True)
-    assert list(got) == [plain]
-
-
 def test_chat_takes_no_handoff(conn):
     a, b = tracker.create(conn, "넘긴", size="S"), tracker.create(conn, "받은", size="S")
     assert handdep._takes(conn, a, b) and not handdep._takes(conn, a, _chat(conn))

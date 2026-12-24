@@ -398,6 +398,7 @@ def test_long_lived_tables_are_not_gc_tracked():
     for q in ("a", "ed", "src/main", "servce", "ㅎㄱ", "CSE", "edge*xml"):
         ix.search(q)
     gc.collect()
+    gc.collect()        # GIL 없는 파이썬은 튜플을 든 튜플의 추적을 한 바퀴 늦게 끊는다(이슈 #20670)
     roots = [v for s in segs for k, v in vars(s).items() if k != "src"]
     roots += [v for k, v in vars(ix).items() if k != "_segs"]
     n = _tracked_containers(roots, Item)

@@ -1,5 +1,6 @@
 /* 펼침 기억(이슈 #2309) — `data-keep-tab="<이름>"` 을 단 접이(`details`)나 체크 칸을 사람이 펴고 접으면 그 탭이 사는 동안 경로별로
    기억하고, 다시 실릴 때 그대로 맞춘다. 자동 갱신과 다시 열기가 펼친 것을 도로 접지 않게. 기억이 없으면 서버가 그린 대로다.
+   `[data-foldmem]` 안의 접이는 이 기기에 기억한다(web/foldall.js, 이슈 #20681) — 여기서는 적지도 맞추지도 않는다.
    아래 `data-keep` 은 폼 제출 한 번을 건너는 다른 길이다. 이 조각이 앞에 서야 펼친 높이에 맞춰 스크롤이 돌아간다. */
 (function(){
   var K='wd.keeptab',MAX=40;
@@ -16,14 +17,15 @@
     while(ks.length>MAX)delete all[ks.shift()];
     try{sessionStorage.setItem(K,JSON.stringify(all))}catch(_){}
   }
+  function dev(el){return !!(window._foldMem&&el.closest('[data-foldmem]'))}
   document.addEventListener('click',function(e){
     var s=e.target&&e.target.closest?e.target.closest('summary'):null,d=s&&s.parentNode;
-    if(!d||!d.matches||!d.matches('details[data-keep-tab]'))return;
+    if(!d||!d.matches||!d.matches('details[data-keep-tab]')||dev(d))return;
     if(e.defaultPrevented||e.target.closest('summary a,summary button,summary input,summary label'))return;   /* 접이를 여닫지 않는 누름 */
     note(d,!d.open);         /* 여닫히기 바로 전이다. 미루면(setTimeout) 곧바로 옮겨 간 화면에서 기록을 잃는다 */
   });
   document.addEventListener('change',function(e){
-    if(e.target&&e.target.matches&&e.target.matches('input[type=checkbox][data-keep-tab]'))note(e.target,e.target.checked);
+    if(e.target&&e.target.matches&&e.target.matches('input[type=checkbox][data-keep-tab]')&&!dev(e.target))note(e.target,e.target.checked);
   });
   /* root 는 맞출 자리(없으면 문서), old 는 방금 떼어 낸 옛 조각 — 거기서 펴져 있던 접이는 누른 기록이 없어도(찾기가 편 것) 잇는다 */
   function apply(root,old){
@@ -31,11 +33,13 @@
     if(old)old.querySelectorAll('details[data-keep-tab][open]').forEach(function(d){was[d.getAttribute('data-keep-tab')]=1});
     try{to=location.hash.length>1&&document.getElementById(decodeURIComponent(location.hash.slice(1)))}catch(_){}
     (root||document).querySelectorAll('[data-keep-tab]').forEach(function(el){
+      if(dev(el))return;
       var k=el.getAttribute('data-keep-tab'),v=was[k]||mem[k];
       if(v==null)return;
       if(el.type==='checkbox')el.checked=!!v;
       else if(v||!to||to===el||!el.contains(to))el.open=!!v;    /* 주소가 가리킨 것을 숨기지 않는다 */
     });
+    if(window._foldMem)window._foldMem.apply(root,old);
   }
   window._keepTab=apply;        /* 조각을 통째로 가는 화면(관전 목록)이 갈아 낀 뒤 부른다 */
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){apply()});

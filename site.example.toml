@@ -33,6 +33,9 @@ legacy_urls = []
 base_path = ""
 # 유닛이 파이썬 스크립트를 부르는 인터프리터(`@PYTHON@`). 시스템 파이썬이 3.11 보다 낡은 머신(Rocky 3.9)은 3.11 경로를 적는다.
 # python = "/usr/bin/python3"
+# 콘솔만 갈아탈 파이썬의 절대경로(이슈 #20670). 비우면 위 파이썬으로 돈다. GIL 없는 파이썬을 받아 두고 여기에 적으면 뒤쪽 일이 도는
+# 동안에도 화면이 줄을 서지 않는다. 받는 법, 판 올리기, 되돌리기는 docs/deploy.md 「콘솔만 다른 파이썬으로」.
+# serve_python = ""
 # 로그인 쿠키에 Secure 를 붙일지. 적지 않으면 false 다(모드와 상관없다).
 # cookie_secure = true
 # 자주 여는 화면(지금·이슈 목록·머지 큐·이슈 상세)을 짓기 프로세스가 미리 지어 둘지. 적지 않으면 켠다.
@@ -134,7 +137,8 @@ path = []
 # key_file = "~/.watchdog/apirun-lab-key"  # 권한 600. 키를 안 받는 서버면 칸을 지운다
 # context = 200000                         # 모델의 문맥 창(토큰 수)
 # price = { in = 0.0, out = 0.0, cached = 0.0 }
-# efforts = ["low", "high"]                # 모델이 받는 effort 값
+# efforts = ["low", "high"]                # 모델이 받는 effort 값. 안 적으면 effort 를 싣지 않는다
+# model_efforts = { "<모델 이름>" = [] }   # 모델마다 다를 때만. 빈 목록은 effort 를 안 받는 모델이다
 # extra = {}                               # 요청마다 덧붙일 값
 #
 # [plugins.google]

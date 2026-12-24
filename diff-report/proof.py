@@ -1110,6 +1110,7 @@ _WORDS = re.compile(r'''[\s'"`;&|()<>=,]+''')
 _SIMPLE = re.compile(r'\|\||&&|[;|&\n()]')
 # `..` 경로 조각. A..B · HEAD~3..HEAD · main...x · @{u}.. 같은 git 범위는 조각이 아니라 안 걸린다
 # (그래서 앞 글자 모음에서만 } 를 뺀다 — `}..` 는 @{u} 같은 git 이름의 끝이다).
+# curl 의 `@../x` 도 여기 안 든다 — @ 뒤는 _Reach.places 가 붙여 닿는 자리로 재고, 자리가 의심스러울 때만 _AT_UP 으로 닫는다(#20607).
 _DOTDOT = re.compile(f'(?:^|[{_SEP.replace("}", "")}/])\\.\\.(?=$|[{_SEP}/])')
 # 웹 주소 낱말 — 그 안의 `..` 는 파일 경로가 아니라 서버가 받는 주소다(경로 우회 404 시험, #2092).
 # 상대경로로 붙여 풀지 않는다. 낱말 속에 증거 자리 절대경로가 박혀 있으면 그 몫은 여전히 잰다.
@@ -1169,8 +1170,9 @@ def _glued(text):
 _CODE_NAME = re.compile(r"""(?:(?<!=)\(|\[|,|\{|(?<=['"])\s*:)\s*(?:\w+\s*=\s*)?(?P<q>\\?['"])"""
                         r"""(?P<name>[^\s'"`;&|()<>=,$\\{}~/][^\s'"`;&|()<>=,$\\{}]*)(?P=q)(?=\s*[,)\]}])(?!\]\+?=(?!=))""")
 # 이름을 펴거나 셸에 넘길 수 있는 글 — 하나라도 있으면 와일드카드 이름도 경로로 본다.
+# `popen-gw0` 은 pytest -n 의 임시 폴더 이름이라 여기와 _OPENS 에서 뺀다.
 _EXPANDS = re.compile(
-    r'normpath|urljoin|abspath|realpath|resolve|dirname|pathlib|rename|glob|symlink|\bln\b|subprocess|popen|spawn|exec|eval|system\s*\(|\$\(|`|<\('
+    r'normpath|urljoin|abspath|realpath|resolve|dirname|pathlib|rename|glob|symlink|\bln\b|subprocess|popen(?!-gw\d)|spawn|exec|eval|system\s*\(|\$\(|`|<\('
     r'|\bread\b(?!\s*\()|\b(?:mapfile|readarray|xargs|parallel|chmod|[gm]?awk|perl|ruby)\b|\$\{?(?:SHELL|_|BASH_\w+)\b|\bIFS=|\w\s*\(\)\s*[({]|\bfunction\s+[\w.-]+\s*(?:\(\)\s*)?[({]|\balias\b|\bnew URL\b|%2e'
     r'|(?:^|[\s;|&(/])(?:(?:ba|z|da|k|c|tc|fi)?sh|source)(?=[\s;|&()<>]|$)'
     r"""|(?:^|\s)\{\s*(?:'[^':\n]*'|"[^":\n]*")\s*,"""                # 셸의 중괄호 목록 `{'a','b'}`
@@ -1181,7 +1183,7 @@ _EXPANDS = re.compile(
 _HEREDOC_BODY = re.compile(r"""(?<!<)<<-?[ \t]*(?P<q>['"]?)(?P<end>\w+)(?P=q)(?=[^\n]*\n)(?P<rest>[^\n]*)"""
                       r"""(?P<body>\n(?:(?![ \t]*(?P=end)(?:\n|$))[^\n]*\n)*[ \t]*(?P=end)(?=\n|$))""")
 # 파일을 열거나 옮기는 글 — 이름이 든 코드에 이것이 없으면 그 코드는 그 이름으로 파일을 읽을 수 없다.
-_OPENS = re.compile(r'open|(?<!sys\.)\bpath\.\w|\b(?:os|fs|shutil|io|Path|posix\w*|import_module|__import__)\b|readFile|readdir|Stream|require'
+_OPENS = re.compile(r'open(?!-gw\d)|(?<!sys\.)\bpath\.\w|\b(?:os|fs|shutil|io|Path|posix\w*|import_module|__import__)\b|readFile|readdir|Stream|require'
                     r'|\bload\w*\s*\(|fromfile|getattr|homedir|urllib|urlretrieve|linecache|fileinput|tokenize|runpy|mmap'
                     r'|parse\w*\s*\(|\.read\s*\(|\bimport\s*\(')
 # 받은 글을 셸에 넘기지 않는 명령 — 여기 넘긴 글 속 와일드카드 이름만 뺀다.
@@ -1262,6 +1264,9 @@ def _loose_dotdot(word, glued, names=()):
     w = os.path.expanduser(word) if word.startswith('~') else word
     return not (os.path.isabs(w) and not any(c in w for c in '$`{}'))
 _GLOB = re.compile(r'[*?[]')
+# Glob 도구의 pattern 에서 와일드카드(중괄호 목록과 `+(a|b)` 도) 뒤에 선 `..` 조각 — 맞은 폴더가 링크면 `..` 는 그 너머의
+# 부모라, 글자로 접은 자리가 진짜 자리라는 보장이 없다(#20607).
+_WILD_DOTDOT = re.compile(r'(?:[*?[{(].*?[/{,]|\{)\.\.(?=$|[/,}])')
 _HOME_VAR = re.compile(r'\$\{HOME\}|\$HOME(?![A-Za-z0-9_])')
 # $PWD 는 지금 자리다 — '.' 로 바꿔 두면 확인자가 옮겨 간 자리에 그대로 붙는다.
 _PWD_VAR = re.compile(r'\$\{PWD\}|\$PWD(?![A-Za-z0-9_])')
@@ -1301,6 +1306,12 @@ class _Reach:
             out.add(word)
         elif relative and not word.startswith('-'):
             out |= {os.path.join(b, word) for b in bases}
+        if '@' in word:                          # curl 의 `@<파일>`·`이름@<파일>`·`-d@<파일>` — @ 뒤가 경로다(#20607)
+            rest = word.split('@', 1)[1]
+            if os.path.isabs(rest):
+                out.add(rest)
+            elif relative and rest and not _URL.match(word):
+                out |= {os.path.join(b, rest) for b in bases}
         return out
 
     def judge(self, path, deep=False):
@@ -1399,7 +1410,8 @@ def _touches_outside(rec, pdir, n):
     (`NAME=<값>`, #1851)을 편다. 상대경로는 확인자가
     있을 수 있는 자리 모두 — 기록 줄의 cwd, 단순 명령 어디에 있든 cd·pushd·popd 로 옮긴 자리(Bash
     의 자리는 호출 사이에 이어진다고 본다), --cwd·-C 가 가리킨 자리 — 에 붙여 정규화와 실경로로
-    잰다. Glob 은 path 에 pattern 을 붙이고, 글롭은 맞을 수 있는 경로로 잰다. 풀 수 없는 모양 둘은
+    잰다. `@` 가 든 낱말은 그 뒤도 경로로 잰다(curl 의 `@<파일>`, #20607). Glob 은 path 에 pattern 을 붙이고, 글롭은
+    맞을 수 있는 경로로 잰다. pattern 의 와일드카드 뒤에 `..` 가 서면 증거 자리에 닿는 것만으로 닫는다(#20607). 풀 수 없는 모양 둘은
     실패로 닫는다: 증거 자리를 가리키는 입력에 닿는 자리를 잴 수 없는 `..` 조각이 섞였거나(웹 주소와
     혼자 선 절대경로의 `..` 는 잴 수 있다 — _loose_dotdot, #2092. DOM 선택자와 가리는 글 속 `..` 는 읽기 전에
     지운다 — _drop_selectors, #2227·#20057. jq 필터의 `..` 도 그렇다 — _drop_jq, #20584.
@@ -1437,7 +1449,17 @@ def _path_hit(reach, text, bases, deep=False):
     """값 전체가 경로 하나인 칸. deep 은 Glob 도구의 pattern — `**` 가 여러 조각에 맞는다.
     걸리면 (조각, 덧붙일 말), 아니면 None — 아래 둘도 같다."""
     t = _PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text))
-    return (_snip(t), '') if any(reach.judge(p, deep)[1] for p in reach.places(t, bases)) else None
+    got = reach.places(t, bases)
+    if any(reach.judge(p, deep)[1] for p in got):
+        return _snip(t), ''
+    if deep and _WILD_DOTDOT.search(t):
+        # `**` 뒤의 `..` 는 몇 단을 거스르는지도 모른다 — `**` 부터는 그 아래 어디든으로 본다
+        far = {p.split('**', 1)[0] + '**' if '**' in p else p for p in got}
+        if not os.path.isabs(os.path.expanduser(t)):
+            far |= set(bases)
+        if any(reach.judge(p, deep)[0] for p in far):
+            return _snip(t), _MIXED_DOTDOT
+    return None
 
 
 # 글 속 경로 낱말 끝의 문장부호 — 「…/check/1:」 「…/check/1.」 은 문장이 붙은 것이지 다른 자리가
@@ -2222,25 +2244,48 @@ def _drop_printed(t):
     return t if _ANY_DOTDOT.search(new) else new
 
 
+_AT_UP = re.compile(r'@\.\./')
+_AT_WORD = re.compile(r'@[^\s;|&()<>=,`$]*')
+_CD = re.compile(r'\b(?:cd|pushd|popd)\b')
+_QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
+
+
+def _cd_stays(t):
+    """따옴표를 떼기 전 명령 t 의 cd 가 모두 이 셸에서 도나 — `bash -c 'cd …'`·`(cd …)`·`$(cd …)` 의 cd 는 끝나면 제자리다."""
+    bare = _QUOTED.sub('', t)
+    return len(_CD.findall(bare)) == len(_CD.findall(t)) and not re.search(r'[(`]', bare)
+
+
 def _shell_hit(reach, text, at, here, prev):
     """Bash 명령 한 줄 → (걸린 조각 또는 None, 옮겨 간 자리, 그 앞 자리)."""
     t = _drop_selectors(_expand_assigned(_drop_printed(_drop_jq(_PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text))))))
     # 제외 조건의 값도 「증거 자리를 가리키는 입력」에는 든다 — 잴 수 없는 `..`·cd 가 섞이면 지금처럼 닫는다
     named = bool(reach.named.search(_unquote(t)))
+    stays = _cd_stays(t)
     names, t = _plain_names(t, True), _unquote(_drop_excludes(t, reach.roots))
+    t = _AT_WORD.sub(lambda m: m.group().replace('\\', ''), t)      # `-F "f=@\"../2/x\""` · `@\../2/x` — 셸과 curl 이 뗀다
     blind, extra, loose, glued = None, set(), None, _glued(t)
-    for simple in _SIMPLE.split(t):
+    # `@../x` 는 닿는 자리로만 판정하니 옮겨 간 자리가 틀리면 놓친다. cd 가 됐다고 믿는 꼴은 하나뿐이다 — `;` 뒤로 `&&` 만으로
+    # 이어진 줄에서 첫 낱말로 선 `cd <자리>`(trust)이고, 그때는 옮긴 자리에만 붙인다. 못 믿어도 cd 가 한 번이면 처음 자리(start)와 옮긴 자리 둘에 붙여 재고,
+    # 두 번 이상이면 어느 자리에 있을지 몰라 `@../` 도 닫는다. `@../$i/x` 처럼 셸이 풀 조각이 붙은 것도 닫는다.
+    chain, trust, moves, start = True, True, 0, at | here
+    seps = [''] + _SIMPLE.findall(t)
+    for sep, simple in zip(seps, _SIMPLE.split(t)):
+        if sep != '&&':
+            chain, trust = sep in ('', ';', '\n'), trust and not moves
         words = [w for w in _WORDS.split(simple) if w]
         if not words:
             continue
         base = at | here | extra
         for k, w in enumerate(words):
-            for p in reach.places(w, base, relative=w in glued or not _URL.match(w)):
+            spots = base if '@' not in w else here | extra if trust and moves else base | start
+            for p in reach.places(w, spots, relative=w in glued or not _URL.match(w)):
                 touch, out = reach.judge(p)
                 if out:
                     return (_snip(w), ''), here, prev
                 named = named or touch
-            loose = loose or (w if _loose_dotdot(w, glued, names) else None)
+            loose = loose or (w if _loose_dotdot(w, glued, names) or _AT_UP.search(w) and (
+                '$' in w or w in glued or not trust and moves > 1) else None)
             if w in _DIR_FLAGS and k + 1 < len(words):
                 new = {os.path.normpath(p) for p in reach.places(words[k + 1], base)}
                 extra, base = extra | new, base | new
@@ -2250,6 +2295,9 @@ def _shell_hit(reach, text, at, here, prev):
         if k is None:
             continue
         rest = [w for w in words[k + 1:] if w not in ('-P', '-L', '-e', '-@', '--')]
+        plain = stays and chain and words[0] == 'cd' and len(rest) == 1 and rest[0][0] not in '-+'
+        trust = plain and (trust or rest[0][0] in '/~')
+        moves += 2 if words[k] != 'cd' or rest[:1] == ['-'] else 1      # 되돌아가는 자리는 앞 호출까지 알아야 한다
         if words[k] == 'popd' or rest[:1] == ['-']:
             here, prev = prev, here
         elif not rest:

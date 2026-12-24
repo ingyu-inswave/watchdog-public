@@ -1,15 +1,16 @@
-"""답 초안 세션 설정 셋(이슈 #20494 판 3) — 사람 설정 세 칸과 「팀원 요청」 카드."""
+"""답 초안 세션 설정 넷(이슈 #20494 판 3 · effort 는 #20644) — 사람 설정 네 칸과 「팀원 요청」 카드."""
 import defaults
 import people
 import settings_page
 
-KEYS = ("ask.draft_mode", "ask.draft_from", "ask.draft_model")
+KEYS = ("ask.draft_mode", "ask.draft_from", "ask.draft_model", "ask.draft_effort")
 
 
-def test_three_person_specs_with_factory_values():
+def test_person_specs_with_factory_values():
     assert defaults.spec("ask.draft_mode").default == "manual"
     assert defaults.spec("ask.draft_from").default == ""
     assert defaults.spec("ask.draft_model").default == "sonnet"
+    assert defaults.spec("ask.draft_effort").default == "-"
     for k in KEYS:
         s = defaults.spec(k)
         assert s.scope == "person" and s.group == "ask"
@@ -18,10 +19,10 @@ def test_three_person_specs_with_factory_values():
 
 def test_choices():
     assert [v for v, _ in defaults.spec("ask.draft_mode").options] == ["manual", "picked", "auto"]
-    assert [v for v, _ in defaults.spec("ask.draft_model").options] == ["sonnet", "opus"]
+    assert [v for v, _ in defaults.spec("ask.draft_model").options] == ["haiku", "sonnet", "opus", "fable"]
     assert defaults.accepts("ask.draft_mode", "auto")
     assert not defaults.accepts("ask.draft_mode", "always")
-    assert not defaults.accepts("ask.draft_model", "haiku")
+    assert not defaults.accepts("ask.draft_model", "gpt")
 
 
 def test_draft_from_accepts_comma_logins_and_rejects_shell_text():
@@ -31,7 +32,7 @@ def test_draft_from_accepts_comma_logins_and_rejects_shell_text():
         assert not defaults.accepts("ask.draft_from", bad), bad
 
 
-def test_group_card_after_mark_and_page_shows_three_fields():
+def test_group_card_after_mark_and_page_shows_the_fields():
     ids = [g for g, _ in defaults.GROUPS]
     assert ids.index("ask") == ids.index("mark") + 1
     assert dict(defaults.GROUPS)["ask"] == "팀원 요청"

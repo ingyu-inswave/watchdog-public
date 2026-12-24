@@ -373,8 +373,8 @@ def test_session_job_edits_and_shows_its_launch_options():
     x = _ed(_li(_item(ses)))
     form = x[x.index('action="/batch/7/schedules"'):]
     form = form[:form.index("</form>")]
-    assert re.search(r'<select name="model" aria-label="모델">.*<option value="opus" selected>opus</option>', form)
-    assert re.search(r'<select name="effort" aria-label="effort">.*<option value="high" selected>effort high</option>', form)
+    assert re.search(r'<select name="model" aria-label="모델"[^>]*>.*<option value="opus" selected>opus</option>', form)
+    assert re.search(r'<select name="effort" aria-label="effort"[^>]*>.*<option value="high" selected>effort high</option>', form)
     assert ">저장</button>" in form and "시각 저장" not in form
     vals = x[x.index('<dl class="mq-vals">'):x.index("</dl>")]
     assert _text(vals) == "세션 옵션 model opus · effort high"

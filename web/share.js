@@ -1,0 +1,616 @@
+/* 「어디에 넣을까」(이슈 #20652, `/app/share`) — 폰의 「공유」로 관제소 앱에 온 파일과 글을 고른 작성 칸의 초안에 넣고 그 자리를 연다. 앱이 아니면 안내
+   몸만 남긴다. 몸 바로 뒤에서 돌아 첫 그림 전에 고른다. 글과 상태의 정본은 `specs/2026-12-23-share-image-20652-mockups/decisions.md`(맨 위 상자가
+   이긴다)와 같은 자리 `src/view.js`, 앱과의 약속은 `plans/2026-12-23-share-image-20652.md` 「계약」이다.
+   - 들고 있는 공유는 맨 위 창의 `wdNative.share` 다. 앱은 바뀔 때마다 `wdnative` 를 쏘고 같은 값으로 또 쏠 수 있어, 그리기는 몇 번을 불러도 같다.
+   - 고르는 것만으로는 관제소로 아무것도 안 나간다. 파일은 앱이 가로채는 주소에서 하나씩 읽어(큰 파일이 여럿이어도 한 번에 하나) 브라우저의 초안에
+     넣고, 작성 칸(web/sessionchat.js·plainchat.js·deccard.js)이 열리며 되살린다. 새 이슈만 이 문서 위의 창(web/secwin.js)에 바로 건넨다.
+   - 넣는 차례: 적기(`wd:share`) → 파일 → 글 → 이동. 적어 둔 것(`marks` 이름·크기·고친 때, `text` 넣은 글)만 도로 빼므로, 중간에 실패하거나 뒤로 가기로
+     돌아오면 `undo` 하나로 되돌린다. 있던 초안은 덮지 않고 뒤에 잇는다. 고친 때는 넣은 때로 새로 적는다 — 같은 파일이 이미 있어도 새것만 빠진다.
+   - 보낸 뒤는 web/appbridge.js 의 `wdShare.sent` 가 맡는다(적은 것을 지우고 앱에 말한다).
+   - 들고 있는 것이 없는데 뒤로 가기로 돌아왔으면 한 번 더 물러난다.
+   - 파일 이름, 공유한 글, 열쇠는 콘솔 로그에 적지 않는다. */
+(function(){
+  'use strict';
+  var B=window.WD_BASE||'',DB='watchdog-talk'+B,SK='wd:share'+B,HK='talk:draft:',NEWK='talk:draft:new',DAY=86400000;
+  var ASK_MS=1500,SLOW_MS=250,AGAIN_MS=600,PEEK=40*1048576;      // 아직 받나 묻는 시한 · 고른 줄에 기다린다고 적기까지 · 못 받은 파일을 다시 부르기까지 · 미리보기로 미리 읽는 크기
+  var FAIL='넣지 못했다. 다시 누르거나 다른 곳을 고른다',WAIT='다 받으면 넣는다';
+
+  /* ── 순수 판단 ── */
+  function addText(cur,add){cur=String(cur||'');return cur.trim()?cur.replace(/\s+$/,'')+'\n\n'+add:add;}
+  /* 끝이 넣은 글 그대로일 때만 뗀다 */
+  function cutText(cur,add){
+    cur=String(cur||'');
+    if(!add||cur.slice(-add.length)!==add)return cur;
+    return cur.slice(0,-add.length).replace(/\n\n$/,'');
+  }
+  function marksOf(files){return files.map(function(f){return [f.name,f.size,f.lastModified];});}
+  /* 적어 둔 것만 뺀다 — 표 하나에 파일 하나 */
+  function dropMarks(files,marks){
+    var left=(marks||[]).slice();
+    return (files||[]).filter(function(f){
+      for(var i=0;i<left.length;i++)if(f&&left[i][0]===f.name&&left[i][1]===f.size&&left[i][2]===f.lastModified){left.splice(i,1);return false;}
+      return true;
+    });
+  }
+  /* 대화의 글 초안(web/sessionchat.js `draftPack`) — 맨 글로 남은 옛 초안도 읽는다. `f`(고치기로 돌아온 첨부)는 그대로 둔다 */
+  function talkOf(raw){
+    var o=null;
+    if(raw==null||raw==='')return {t:''};
+    try{o=JSON.parse(raw);}catch(e){}
+    return o&&typeof o==='object'&&typeof o.t==='string'?o:{t:String(raw)};
+  }
+  /* 새 대화의 초안(web/plainchat.js `draftPack`) — 열나흘 지난 것은 그 화면도 안 되살린다 */
+  function freshOf(raw,now){
+    var o=null;
+    try{o=JSON.parse(raw||'');}catch(e){}
+    return o&&typeof o.t==='string'&&(+o.at||0)>=now-14*DAY?o:{t:''};
+  }
+  function nonce(){
+    var c=window.crypto,s='n'+Date.now().toString(36)+'-';
+    if(c&&c.randomUUID)return c.randomUUID();
+    while(s.length<32)s+=Math.random().toString(36).slice(2,10);
+    return s.slice(0,40);
+  }
+  /* 이름 뒤의 토씨 — 한글은 받침, 영문자와 숫자는 읽는 소리로 가린다(mp4 는, xlsm 은) */
+  function josa(name,yes,no){
+    var c=String(name).slice(-1),n=c.charCodeAt(0);
+    var on=n>=0xAC00&&n<=0xD7A3?(n-0xAC00)%28>0:/[lmnr013678]/i.test(c);
+    return name+' '+(on?yes:no);
+  }
+  var LEFT=[['many','20개까지라 뺀 것'],['read','읽지 못한 것'],['big','200MB 를 넘는 것'],['sum','합쳐 300MB 를 넘는 것'],['full','폰에 자리가 없어 못 받은 것'],['jam','앞서 공유한 앱이 답을 안 줘 막힌 것']];
+  var ONE={read:['을','를','읽지 못해 뺐다'],big:['은','는','200MB 를 넘어 뺐다'],sum:['은','는','합쳐 300MB 를 넘어 뺐다'],full:['은','는','폰에 자리가 없어 뺐다'],
+    jam:['은','는','앞서 공유한 앱이 답을 안 줘 막혔다. 폰 설정에서 이 앱을 강제로 멈췄다 다시 연 뒤 공유한다']};
+  /* 뺀 까닭 한 줄 — 하나면 그 이름으로, 여럿이거나 이름을 모르면 까닭별 개수로 */
+  function leftText(s){
+    var L=s.left||{},why=LEFT.filter(function(x){return L[x[0]]>0;}),n=why.reduce(function(a,x){return a+L[x[0]];},0),o=n===1&&s.first?ONE[why[0][0]]:null;
+    if(!n)return '';
+    if(o)return josa(s.first,o[0],o[1])+' '+o[2];
+    return n+'개를 뺐다. '+why.map(function(x){return x[1]+' '+L[x[0]]+'개';}).join(', ');
+  }
+  /* 미리보기 옆의 두 줄 */
+  function sayText(s){
+    var n=s.files.length;
+    if(s.busy)return ['파일을 받는 중',s.total+'개 가운데 '+n+'개 · 기다리지 않고 골라도 된다'];
+    return [n?'파일 '+n+'개'+(s.text?'와 글':''):'글','보내기는 넣은 자리에서 누른다'];
+  }
+  /* 미리보기 칸 — 셋까지는 모두, 넷부터는 둘과 「+n」. 다 받기 전에는 아직 안 온 자리가 빈 칸이다 */
+  function tiles(s){
+    var n=s.files.length,L=s.left||{},out=[],i,t=s.busy?Math.max(n,s.total-Object.keys(L).reduce(function(a,k){return a+(L[k]||0);},0)):n,max=t>3?2:t;
+    for(i=0;i<max;i++)out.push(i<n?i:'wait');
+    if(t>3)out.push('+'+(t-2));
+    return out;
+  }
+  function isPic(f){return /^image\//.test(f.type||'')&&!/hei[cf]/i.test(f.type||'');}
+  function ext(name){var m=/\.([A-Za-z0-9]{1,5})$/.exec(name);return m?m[1].toUpperCase():'';}
+  /* 자리의 글자 → 갈래와 초안 열쇠 */
+  function place(to){
+    var m;
+    if(to==='newtalk'||to==='newissue')return {k:to};
+    if(/^file:/.test(to))return {k:'file'};
+    if((m=/^(\d+)\.\d+$/.exec(to)))return {k:'dec',key:'talk:dc:'+m[1]};
+    return {k:'talk',key:String(to)};
+  }
+  window.wdSharePick={_p:{addText:addText,cutText:cutText,marksOf:marksOf,dropMarks:dropMarks,leftText:leftText,sayText:sayText,tiles:tiles,josa:josa,place:place}};
+
+  var root=document.getElementById('share');
+  if(!root)return;
+
+  /* ── 저장소 ── */
+  function local(){try{return window.localStorage;}catch(e){return null;}}
+  function tab(){try{return window.sessionStorage;}catch(e){return null;}}
+  function read(k){var a=[local(),tab()],i,v;for(i=0;i<2;i++)try{v=a[i]&&a[i].getItem(k);if(v)return v;}catch(e){}return null;}
+  /* 기기 저장소에 쓰고 탭 쪽 옛 글은 걷는다. 꽉 찼으면 탭에 쓴다(web/sessionchat.js `dset` 과 같다). 어디에도 못 쓰면 던진다 */
+  function write(k,v){
+    var L=local(),S=tab();
+    if(v===null){try{L&&L.removeItem(k);}catch(e){}try{S&&S.removeItem(k);}catch(e){}return;}
+    try{L.setItem(k,v);}catch(e){S.setItem(k,v);try{L.removeItem(k);}catch(x){}return;}
+    try{S&&S.removeItem(k);}catch(e){}
+  }
+  function rec(){try{return JSON.parse(tab().getItem(SK)||'null');}catch(e){return null;}}
+  function note(r){tab().setItem(SK,JSON.stringify(r));}
+  function forget(){try{tab().removeItem(SK);}catch(e){}}
+  /* 초안의 파일 칸을 한 번에 — `f(칸)` 이 건 일이 모두 끝나야 이행한다. 저장소가 꽉 차면 거절된다 */
+  function store(mode,f){
+    return new Promise(function(res,rej){
+      var rq=window.indexedDB.open(DB,1);
+      rq.onerror=function(){rej(new Error('db'));};
+      rq.onupgradeneeded=function(){rq.result.createObjectStore('draft');};
+      rq.onsuccess=function(){
+        var db=rq.result,t;
+        try{
+          t=db.transaction('draft',mode);
+          t.oncomplete=function(){db.close();res();};
+          t.onabort=function(){db.close();rej(new Error('db'));};
+          f(t.objectStore('draft'));
+        }catch(e){db.close();rej(new Error('db'));}
+      };
+    });
+  }
+  /* 한 열쇠를 읽어 고쳐 쓴다 — `f(값)` 이 undefined 를 주면 지운다 */
+  function turn(key,f){
+    return store('readwrite',function(st){
+      var q=st.get(key);
+      q.onsuccess=function(){var v=f(q.result);if(v===undefined)st['delete'](key);else st.put(v,key);};
+    });
+  }
+  function list(v){return Array.isArray(v)?v:[];}
+  function some(a){return a.length?a:undefined;}
+
+  /* ── 넣기와 되돌리기 ── 둘이 같은 자리를 만진다 */
+  function setTalk(key,f){
+    var o=talkOf(read(HK+key));
+    o.t=f(o.t);o.at=Date.now();
+    write(HK+key,o.t||o.f&&o.f.length?JSON.stringify(o):null);
+  }
+  /* 새 대화 — 글이 바뀌면 보내기 열쇠 `n` 도 새로 짓는다. 같은 열쇠면 서버가 앞 답을 준다 */
+  function setFresh(f,names){
+    var o=freshOf(read(NEWK),Date.now());
+    o.t=f(o.t);o.f=names(list(o.f));o.at=Date.now();o.n=nonce();o.r=o.r||'';
+    if(!o.f.length)delete o.f;
+    write(NEWK,o.t||o.f||o.g?JSON.stringify(o):null);
+  }
+  function setDec(key,did,f){
+    var S=tab(),all=null,d;
+    try{all=JSON.parse(S.getItem(key)||'null');}catch(e){}
+    if(!all||typeof all!=='object')all={};
+    d=all[did]||{sel:null,touched:false,fill:{},mode:'',text:''};
+    d.text=f(String(d.text||''));
+    if(d.sel||d.mode||d.text)all[did]=d;else delete all[did];
+    if(Object.keys(all).length)S.setItem(key,JSON.stringify(all));else S.removeItem(key);
+  }
+  function putFiles(r,files){
+    var p=place(r.to);
+    if(!files.length)return Promise.resolve();
+    if(p.k==='file')return store('readwrite',function(st){st.put({to:r.to,at:Date.now(),files:files},'share:file');});
+    /* 글 초안에 이름이 없으면 새 대화 화면이 안 되살린 옛 파일이다 — 그 뒤에 잇지 않는다 */
+    if(p.k==='newtalk')return turn('new',function(v){return {at:Date.now(),files:(freshOf(read(NEWK),Date.now()).f&&v?list(v.files):[]).concat(files)};});
+    if(p.k==='dec')return turn(p.key,function(v){v=v&&typeof v==='object'?v:{};v[r.did]=list(v[r.did]).concat(files);return v;});
+    return turn(p.key,function(v){return list(v).concat(files);});
+  }
+  function putText(r,files,text){
+    var p=place(r.to),add=function(t){return text?addText(t,text):t;};
+    if(p.k==='newtalk')setFresh(add,function(n){return n.concat(files.map(function(f){return f.name;}));});
+    else if(text&&p.k==='dec')setDec(p.key,r.did,add);
+    else if(text&&p.k==='talk')setTalk(p.key,add);
+    else return;
+    if(text){r.text=text;note(r);}
+  }
+  /* 적어 둔 것만 도로 뺀다. 다시 불러도 같다 */
+  function undo(r){
+    if(!r||!r.to)return Promise.resolve();
+    var p=place(r.to),marks=r.marks||[],cut=function(t){return cutText(t,r.text);},left=null,done=Promise.resolve();
+    function fail(){}
+    if(p.k==='newissue'){
+      if(!lent)dropNew(r);
+      else if(!unlend())return done;      // 보내는 중에 닫았다 — 담기면 앱에 말해야 하니 적은 것도 둔다
+      lent=false;forget();return done;
+    }
+    if(p.k==='file')done=store('readwrite',function(st){st['delete']('share:file');}).catch(fail);
+    else if(marks.length&&p.k==='newtalk')done=turn('new',function(v){left=dropMarks(v&&list(v.files),marks);return left.length?{at:v.at,files:left}:undefined;}).catch(fail);
+    else if(marks.length&&p.k==='dec')done=turn(p.key,function(v){
+      if(!v||typeof v!=='object')return undefined;
+      v[r.did]=dropMarks(list(v[r.did]),marks);
+      if(!v[r.did].length)delete v[r.did];
+      return Object.keys(v).length?v:undefined;
+    }).catch(fail);
+    else if(marks.length)done=turn(p.key,function(v){return some(dropMarks(list(v),marks));}).catch(fail);
+    return done.then(function(){
+      try{
+        if(p.k==='newtalk'&&(left||r.text)&&read(NEWK))setFresh(cut,function(n){return left?left.map(function(f){return f.name;}):n;});
+        else if(r.text&&p.k==='dec')setDec(p.key,r.did,cut);
+        else if(r.text&&p.k==='talk')setTalk(p.key,cut);
+      }catch(e){}
+      forget();
+    });
+  }
+  function unlend(){var N=window.WdNewIssue;return !N||N.unlend();}
+  /* 새 이슈 창 — 이 문서에서 닫은 것은 창 속(web/newissue.js `lent`)이 이미 뺐다. 창을 둔 채 문서를 새로 읽었으면 탭에 남은 글과 개수에서 뺀다 */
+  function dropNew(r){
+    var S=tab(),t,n;
+    try{
+      t=cutText(S.getItem('wd-new-draft'),r.text);
+      if(t.trim())S.setItem('wd-new-draft',t);else S.removeItem('wd-new-draft');
+      n=(+S.getItem('wd-new-files')||0)-(r.marks||[]).length;
+      if(n>0)S.setItem('wd-new-files',String(n));else S.removeItem('wd-new-files');
+    }catch(e){}
+  }
+
+  /* ── 앱이 든 것 ── */
+  function native(){try{var n=window.top.wdNative;return n&&n.v===1?n:null;}catch(e){return null;}}
+  /* 보낸 뒤 앱이 아직 안 치웠거나 되살아난 문서의 묵은 값이면 없는 것으로 친다 */
+  function held(){
+    var n=native(),s=n&&n.share,was=null;
+    if(!s||typeof s.key!=='string'||!Array.isArray(s.files))return null;
+    try{was=tab().getItem(SK+':done');}catch(e){}
+    if(was===String(s.no))return null;
+    return {no:s.no,key:s.key,busy:!!s.busy,total:+s.total||0,text:String(s.text||'').replace(/\r\n?/g,'\n'),files:s.files,left:s.left||{},first:String(s.first||'')};
+  }
+
+  /* ── 파일 읽기 ── 한 번에 하나씩 줄을 선다. 받은 것은 이 문서에 두어 자리를 바꿔 골라도 다시 안 읽는다 */
+  var S=null,got={},pend={},line=Promise.resolve(),stop=null,waits=[],lent=false;
+  function pull(s,f,again){
+    return fetch((window.WD_BASE||'')+'/app/share/file/'+s.key+'/'+f.i,{cache:'no-store',signal:stop?stop.signal:undefined}).then(function(r){
+      if(!r.ok)throw new Error('file');
+      return r.blob();
+    }).catch(function(e){
+      if(again||S===null||S.no!==s.no)throw e;
+      /* 로그인을 거쳐 막 열린 문서는 앱이 아직 이 주소를 모를 수 있다 — 조금 뒤 한 번 더 */
+      return new Promise(function(r){setTimeout(r,AGAIN_MS);}).then(function(){return pull(s,f,true);});
+    });
+  }
+  function load(s,f){
+    if(got[f.i])return Promise.resolve(got[f.i]);
+    if(pend[f.i])return pend[f.i];
+    var p=line.then(function(){
+      if(!S||S.no!==s.no)throw new Error('gone');
+      return pull(s,f,false);
+    }).then(function(b){if(S&&S.no===s.no)got[f.i]=b;return b;});
+    pend[f.i]=p;
+    line=p.catch(function(){});
+    p.then(function(){if(pend[f.i]===p)delete pend[f.i];},function(){if(pend[f.i]===p)delete pend[f.i];});
+    return p;
+  }
+  /* 앱이 다 받을 때까지 기다렸다 모두 읽는다 */
+  function all(no){
+    return new Promise(function(res,rej){
+      function go(){
+        if(!S||S.no!==no){rej(new Error('gone'));return true;}
+        if(S.busy)return false;
+        var s=S,out=[];
+        s.files.reduce(function(p,f){return p.then(function(){return load(s,f);}).then(function(b){out.push([f,b]);});},Promise.resolve()).then(function(){res(out);},rej);
+        return true;
+      }
+      if(!go())waits.push(go);
+    });
+  }
+
+  /* ── 그리기 ── */
+  var pickEl=root.querySelector('[data-sh=pick]'),listEl=pickEl.querySelector('.sh-list'),input=pickEl.querySelector('.sh-find input'),
+      made=false,docks={list:pickEl.querySelector('[data-dock-at=list]'),find:pickEl.querySelector('[data-dock-at=find]')},tileEls={},drawn='',backT=0;
+  function q(s,el){return (el||pickEl).querySelector(s);}
+  function qa(s,el){return Array.prototype.slice.call((el||pickEl).querySelectorAll(s));}
+  function icon(n){var e=document.createElement('span');e.className='msr';e.setAttribute('aria-hidden','true');e.textContent=n;return e;}
+  function show(name){root.querySelectorAll('[data-sh]').forEach(function(m){m.hidden=m.getAttribute('data-sh')!==name;});}
+  function docTile(li,name){
+    li.textContent='';li.appendChild(icon('description'));
+    var x=ext(name),e;
+    if(x){e=document.createElement('small');e.textContent=x;li.appendChild(e);}
+  }
+  /* 그림은 읽어서 그 바이트로 보인다. 못 읽거나 웹뷰가 못 그리는 꼴이면 문서 칸이다 */
+  function tile(s,f){
+    if(tileEls[f.i])return tileEls[f.i];
+    var li=tileEls[f.i]=document.createElement('li');
+    li.className='sh-pic';
+    docTile(li,f.name);
+    if(isPic(f)&&f.size<=PEEK)load(s,f).then(function(b){
+      if(!S||S.no!==s.no)return;
+      var im=document.createElement('img'),u=URL.createObjectURL(b);
+      im.alt='';
+      im.onload=function(){li.textContent='';li.appendChild(im);URL.revokeObjectURL(u);};
+      im.onerror=function(){URL.revokeObjectURL(u);};
+      im.src=u;
+    },function(){});
+    return li;
+  }
+  function head(s){
+    var ul=q('.sh-pics'),t=sayText(s),out=leftText(s),ln=q('.sh-line'),sig=JSON.stringify([s.no,tiles(s),t,out]);
+    if(sig===drawn)return;
+    drawn=sig;
+    ul.textContent='';
+    tiles(s).forEach(function(x){
+      var li;
+      if(typeof x==='number'){ul.appendChild(tile(s,s.files[x]));return;}
+      li=document.createElement('li');li.className='sh-pic'+(x==='wait'?' wait':'');
+      if(x!=='wait')li.textContent=x;
+      ul.appendChild(li);
+    });
+    if(!s.files.length&&!s.busy){t=document.createElement('li');t.className='sh-pic';t.appendChild(icon('description'));ul.appendChild(t);t=sayText(s);}
+    q('.sh-say b').textContent=t[0];q('.sh-say small').textContent=t[1];
+    ln.hidden=!out;ln.querySelector('span:not(.msr)').textContent=out;
+  }
+  /* 지금 값에 맞춘다. `back` 은 뒤로 가기로 이 화면에 돌아왔나다 */
+  function draw(back){
+    var s=held(),was=S,n;
+    if(backT&&!s)return;                               // 물러나는 중이다
+    clearTimeout(backT);backT=0;
+    if(!s||!was||was.no!==s.no){                       // 다른 공유다 — 앞의 것을 읽던 일과 고른 것은 버린다
+      if(stop)stop.abort();
+      stop=typeof AbortController==='function'?new AbortController():null;
+      got={};pend={};line=Promise.resolve();tileEls={};drawn='';
+      if(job)unpick();
+    }
+    S=s;
+    waits=waits.filter(function(f){return !f();});
+    if(!native()){show('noapp');return;}
+    if(sends()){hold();return;}
+    if(!s){
+      n=back?0:+(mark()==='send');
+      if(finding&&mark())n++;
+      if(n)history.go(-n);
+      if(made&&!back){show('done');return;}
+      if(!back){show('gone');return;}
+      show('');history.back();                         // 보낸 뒤의 뒤로 가기는 이 화면을 건너뛴다. 물러날 데가 없으면 앱이 첫 화면을 두고, 그것도 아니면 안내가 선다
+      backT=setTimeout(function(){backT=0;if(!S)show('gone');},400);
+      return;
+    }
+    made=false;
+    if(!s.busy&&!s.files.length&&!s.text){
+      root.querySelector('[data-sh=refused] [data-why]').textContent=leftText(s)||'보낸 앱이 파일을 안 줬다';
+      show('refused');return;
+    }
+    show('pick');head(s);offer();
+  }
+
+  /* 「자료로」는 파일이 있을 때만. 프로젝트의 첨부는 한 번에 하나만 받아 하나일 때만 선다 */
+  function offer(){
+    var n=S?S.busy?S.total:S.files.length:0,left=0;
+    qa('.sh-two',listEl).forEach(function(w){
+      var prj=w.classList.contains('prj'),yes=n>0&&(!prj||n===1);
+      if(prj)w.hidden=!yes;else w.querySelector('.sh-att').hidden=!yes;
+    });
+    qa('.sh-row,.sh-two',listEl).forEach(function(x){if(!x.hidden)left++;});
+    var z=q('.sh-zero[data-mine]',listEl);
+    if(z)z.hidden=left>0;
+    else if(!left&&finding&&shownQ&&!q('.sh-zero',listEl)&&q('.sh-two',listEl)){
+      z=document.createElement('p');z.className='sh-zero';z.setAttribute('role','status');z.setAttribute('data-mine','');
+      z.textContent='「'+shownQ+'」에 맞는 대화나 결정이 없다';
+      listEl.appendChild(z);
+      var t=root.querySelector('template[data-sh-bad]').content;
+      ['.sh-gh','.sh-new'].forEach(function(c){var e=t.querySelector(c);if(e)listEl.appendChild(document.importNode(e,true));});
+    }
+  }
+  /* 「붙여 둔 파일 n개」 — 그 작성 칸에 이미 든 파일 수. 새 파일은 그 뒤에 붙는다 */
+  function tally(){
+    var rows=qa('.sh-row[data-to]',listEl).filter(function(b){return !b.hasAttribute('data-had');}),n=[];
+    if(!rows.length||!window.indexedDB)return;
+    rows.forEach(function(b){b.setAttribute('data-had','');});
+    store('readonly',function(st){
+      rows.forEach(function(b,i){
+        var p=place(b.getAttribute('data-to')),g=st.get(p.key);
+        g.onsuccess=function(){var v=g.result;n[i]=p.k==='dec'?list(v&&v[b.getAttribute('data-did')]).length:list(v).length+list(talkOf(read(HK+p.key)).f).length;};
+      });
+    }).then(function(){
+      rows.forEach(function(b,i){var s=q('.sh-s',b);if(n[i]&&s&&!b._was)s.appendChild(document.createTextNode(' · 붙여 둔 파일 '+n[i]+'개'));else if(n[i]&&s)b._was+=' · 붙여 둔 파일 '+n[i]+'개';});
+    },function(){});
+  }
+
+  /* ── 고르기 ── */
+  var job=null,failed=null,ready=Promise.resolve(),putting=false,going=false,bye=false,finding=false,shownQ='';
+  /* 줄의 둘째 글을 갈아 끼운다(null 이면 처음 글로). 줄이 아닌 단추는 그 위에 한 줄이 선다 */
+  function word(el,text,bad){
+    var two=el.closest('.sh-two'),row=el.classList.contains('sh-row')?el:two,s=row&&q('.sh-s',row),at,p;
+    if(s){
+      if(text===null){if(row._was!==undefined){s.innerHTML=row._was;delete row._was;s.removeAttribute('role');}return;}
+      if(row._was===undefined)row._was=s.innerHTML;
+      s.setAttribute('role','status');s.textContent=text;
+      return;
+    }
+    p=q('.sh-fail');
+    if(p)p.remove();
+    if(text===null)return;
+    at=el.closest('.sh-dock,.sh-new');
+    p=document.createElement('p');p.className='sh-fail'+(bad?'':' ok');p.setAttribute('role',bad?'alert':'status');
+    if(bad)p.appendChild(icon('warning'));
+    p.appendChild(document.createElement('span')).textContent=text;
+    at.parentNode.insertBefore(p,at);
+  }
+  function unpick(){
+    var j=job;
+    job=null;
+    if(!j)return;
+    clearTimeout(j.slow);
+    j.el.removeAttribute('aria-busy');
+    word(j.el,null);
+  }
+  function lock(el,why){
+    var two=el.closest('.sh-two');
+    word(el,why,true);
+    (two?qa('.sh-row,.sh-att',two):[el]).forEach(function(b){
+      b.setAttribute('aria-disabled','true');
+      if(!b.classList.contains('sh-row'))return;
+      q('.msr',b).textContent='warning';
+      var t=q('.sh-tm',b);if(t)t.remove();
+    });
+    if(two&&two.classList.contains('prj'))two.classList.add('shut');
+  }
+  /* 아직 받나 — 답이 없으면 그대로 간다(그 자리가 말한다) */
+  function ask(to){
+    return new Promise(function(res){
+      var c=typeof AbortController==='function'?new AbortController():null,t=setTimeout(function(){if(c)c.abort();res('');},ASK_MS);
+      fetch((window.WD_BASE||'')+'/app/share/ok?to='+encodeURIComponent(to),{credentials:'same-origin',cache:'no-store',signal:c?c.signal:undefined})
+        .then(function(r){return r.json();}).then(function(j){clearTimeout(t);res(j&&j.ok===false&&typeof j.why==='string'?j.why:'');},function(){clearTimeout(t);res('');});
+    });
+  }
+  function buzz(){var F=window.esqFeel;try{navigator.vibrate(F&&F.K&&F.K.buzz||10);}catch(e){}}
+  function choose(el){
+    if(putting||!S||el.getAttribute('aria-disabled')==='true'||job&&job.el===el)return;
+    unpick();
+    if(failed)word(failed,null);
+    failed=null;
+    var f=q('.sh-fail'),j=job={el:el,no:S.no,to:el.getAttribute('data-to')||el.getAttribute('data-att'),go:el.getAttribute('data-go'),did:el.getAttribute('data-did')};
+    if(f)f.remove();
+    buzz();
+    el.setAttribute('aria-busy','true');
+    j.slow=setTimeout(function(){if(job===j)word(el,WAIT);},S.busy?0:SLOW_MS);
+    var asked=ask(j.to).then(function(why){
+      if(!why||job!==j)return;
+      unpick();lock(el,why);
+      throw new Error('shut');
+    });
+    Promise.all([all(j.no),asked,ready]).then(function(x){
+      if(job!==j)return;
+      if(!x[0].length&&(!S.text||/^file:/.test(j.to)))throw new Error('empty');
+      return put(j,x[0]);
+    }).catch(function(){
+      if(job!==j)return;                               // 다른 자리를 골랐거나 잠갔다
+      unpick();word(el,FAIL,true);failed=el;
+    });
+  }
+  function put(j,x){
+    var at=Date.now(),text=/^file:/.test(j.to)?'':S.text,r,files;
+    files=x.map(function(p,i){return new File([p[1]],p[0].name,{type:p[0].type||p[1].type||'',lastModified:at+i});});
+    r={no:j.no,to:j.to,marks:marksOf(files),text:''};
+    if(j.did)r.did=j.did;
+    if(finding)r.q=input.value;
+    putting=true;clearTimeout(j.slow);
+    return undo(rec()).then(function(){
+      note(r);
+      if(j.to==='newissue'){openNew(j,r,files,text);return;}
+      return putFiles(r,files).then(function(){
+        if(bye||!S||S.no!==j.no)throw new Error('bye');      // 넣는 사이 닫았다(앱의 뒤로 가기는 공유만 비운다)
+        putText(r,files,text);leave(j);
+      });
+    }).catch(function(e){
+      return undo(r).then(function(){putting=false;if(bye)shut();throw e;});
+    });
+  }
+  function shut(){
+    bye=false;
+    try{window.top.ReactNativeWebView.postMessage(JSON.stringify({wd:1,name:'share',act:'close'}));}catch(x){}
+  }
+  function leave(j){
+    going=true;
+    /* 찾던 칸은 갈아 끼운다 — 쌓아 두면 보낸 뒤의 뒤로 가기가 이 화면에 두 번 닿는다. 돌아오면 `q` 로 찾던 글을 다시 편다 */
+    if(finding)location.replace(j.go);else location.href=j.go;
+    setTimeout(function(){putting=going=false;if(job===j)unpick();},10000);      // 못 옮겼으면 다시 고를 수 있게
+  }
+  function openNew(j,r,files,text){
+    var w=window.wdSecWin;
+    lent=true;
+    if(text){r.text=text;note(r);}
+    if(!w||!w.newIssue||!w.newIssue({files:files,text:text,lend:true,how:'click',origin:j.el}))throw new Error('new');
+    putting=false;unpick();
+  }
+  /* 새 이슈 창을 안 담고 닫았다 — 건넨 것은 창 속이 뺐으니 적은 것만 지운다. 담았으면 이미 지워졌고, 보내는 중이면 둘 다 둔다(`undo`) */
+  window.addEventListener('wd:secwin',function(e){
+    var r=rec();
+    if(e.detail&&e.detail.newOpen===false&&r&&r.to==='newissue')ready=undo(r);
+    if(sends())draw(false);
+  });
+
+  /* ── 새 이슈를 보내는 중에 창을 닫았다 ── 고르는 자리 대신 보내는 중이라고 말한다. 이 문서가 사라지면(다른 자리로 가기, 앱의 닫기와 뒤로 가기)
+     올리던 것이 끊기기 때문이다. 앱의 뒤로 가기는 기록이 있으면 그것부터 걷으니 한 칸을 쌓아 한 번은 붙든다 */
+  var SEND_WHY=root.querySelector('[data-sh=sending] [data-why]'),sendWas=SEND_WHY.textContent;
+  function sends(){var N=window.WdNewIssue;return !!(N&&N.sends()&&!N.isOpen());}
+  function mark(){return history.state&&history.state.wdShare||'';}
+  function hold(){
+    SEND_WHY.textContent=sendWas;show('sending');
+    setTimeout(function(){if(sends()&&mark()!=='send')history.pushState({wdShare:'send'},'');},500);      // 창이 제 기록 칸을 걷은 뒤에
+  }
+  document.addEventListener('wd:issue-late',function(e){
+    var b;
+    e.preventDefault();
+    if(mark()==='send')history.back();
+    draw(false);
+    if(!S)return;
+    b=q('[data-to=newissue]')||q('[data-act=unfind]');
+    word(b,e.detail.why,true);
+    b=q('.sh-fail');
+    if(b)b.scrollIntoView({block:'nearest'});
+  });
+
+  /* 새 이슈를 담았다 — 결과와 그 이슈로 가는 단추를 이 화면이 말한다(web/newissue.js 는 알림을 안 띄운다). 담는 사이 새 공유가 왔으면 알림에 맡긴다 */
+  document.addEventListener('wd:issue-done',function(e){
+    var d=e.detail,m=root.querySelector('[data-sh=done]'),a=m.querySelector('a');
+    if(held())return;
+    e.preventDefault();
+    m.querySelector('.sh-none b').textContent=d.head;m.querySelector('[data-why]').textContent=d.line;
+    a.setAttribute('href',d.href);a.textContent=d.label;
+    made=true;draw(false);
+  });
+
+  /* ── 목록과 찾기 ── */
+  var seq=0,typeT=0,kept=null,ctl=null;
+  function fill(html){listEl.innerHTML=html;listEl.scrollTop=0;offer();tally();}
+  function fetchList(word){
+    var my=++seq;
+    if(ctl)ctl.abort();
+    ctl=typeof AbortController==='function'?new AbortController():null;
+    return fetch((window.WD_BASE||'')+'/app/share/list'+(word===null?'':'?q='+encodeURIComponent(word)),{credentials:'same-origin',cache:'no-store',signal:ctl?ctl.signal:undefined}).then(function(r){
+      if(r.redirected||!r.ok&&r.status!==500)throw new Error('list');      // 로그인 화면이나 남의 오류 쪽을 목록에 넣지 않는다
+      return r.text();
+    }).catch(function(){return my===seq?root.querySelector('template[data-sh-bad]').innerHTML:'';}).then(function(html){
+      if(my!==seq)return;
+      unpick();shownQ=(word||'').trim();
+      fill(html);
+    });
+  }
+  function dock(on){
+    finding=on;
+    pickEl.classList.toggle('find',on);
+    docks.list.hidden=on;docks.find.hidden=!on;
+    var f=q('.sh-fail');if(f)f.remove();
+  }
+  function openFind(word){
+    if(finding)return;
+    unpick();
+    kept={at:listEl.scrollTop,nodes:document.createDocumentFragment()};
+    while(listEl.firstChild)kept.nodes.appendChild(listEl.firstChild);
+    dock(true);
+    input.value=word||'';q('[data-act=wipe]').hidden=!input.value;
+    try{input.focus({preventScroll:true});}catch(e){}
+    fetchList(input.value);
+  }
+  function find(word){history.pushState({wdShare:'find'},'');openFind(word);}
+  function unfind(){
+    var k=kept;
+    if(!finding)return;
+    unpick();seq++;clearTimeout(typeT);kept=null;shownQ='';
+    dock(false);input.blur();
+    listEl.textContent='';listEl.appendChild(k.nodes);listEl.scrollTop=k.at;
+    offer();tally();
+    var b=q('[data-act=find]',listEl);if(b)b.focus({preventScroll:true});
+  }
+  window.addEventListener('popstate',function(){
+    var on=mark()==='find';
+    if(mark()==='send'){if(!window.WdNewIssue.sends())history.back();return;}      // 보내기가 끝난 뒤 남은 칸이다. 이 듣개는 창이 닫히기 전에 돌아 `sends` 로는 못 가른다
+    if(sends())SEND_WHY.textContent='한 번 더 물러나면 보내던 것이 끊긴다.';
+    if(finding&&!on)unfind();else if(!finding&&on&&S)openFind('');      // 앞으로 가기로 찾던 칸에 닿았다
+  });
+  input.addEventListener('input',function(){
+    q('[data-act=wipe]').hidden=!input.value;
+    unpick();clearTimeout(typeT);
+    typeT=setTimeout(function(){fetchList(input.value);},120);
+  });
+  root.addEventListener('click',function(e){
+    var b=e.target.closest('[data-to],[data-att],[data-act]'),a,l;
+    if(!b||!root.contains(b))return;
+    if(!b.hasAttribute('data-act')){choose(b);return;}
+    a=b.getAttribute('data-act');
+    if(a==='close'){
+      unpick();
+      if(!putting)shut();
+      else if(!going)bye=true;                         // 넣는 중이다 — 넣기가 끝나면 도로 빼고 닫는다(`put`)
+      else{going=false;try{window.stop();}catch(x){}undo(rec()).then(function(){putting=false;shut();});}
+    }else if(putting)return;
+    else if(a==='resume')window.wdSecWin.newIssue({lend:true,how:'click',origin:b});
+    else if(a==='find')find('');
+    else if(a==='unfind')history.back();
+    else if(a==='wipe'){input.value='';b.hidden=true;input.focus();unpick();clearTimeout(typeT);fetchList('');}
+    else if(a==='reload'){b.setAttribute('aria-busy','true');fetchList(finding?input.value:null);}
+    else if(a==='more'){
+      l=qa('[data-late]',listEl);
+      l.forEach(function(r){r.hidden=false;});
+      b.remove();
+      if(l[0])l[0].focus({preventScroll:true});
+    }
+  });
+
+  /* ── 처음과 돌아온 때 ── */
+  function start(back){
+    var r=rec(),word;
+    putting=going=bye=false;
+    if(job)unpick();
+    draw(back);
+    if(!S)return;                                      // 들고 있는 것이 없으면 넣은 것도 그대로 둔다 — 빼면 어디에도 안 남는다
+    if(r&&r.no===S.no){word=r.q;ready=undo(r);}
+    else if(r)forget();                                // 앞 공유는 넣은 채로 둔다 — 같은 대화에 이어 붙이려는 것일 수 있다
+    ready=ready.then(tally);
+    if(typeof word==='string'&&!finding)find(word);
+    else if(!finding&&history.state&&history.state.wdShare)try{history.replaceState(null,'');}catch(e){}
+  }
+  function byBack(){try{return performance.getEntriesByType('navigation')[0].type==='back_forward';}catch(e){return false;}}
+  start(byBack());
+  window.addEventListener('pageshow',function(e){if(e.persisted)start(true);});
+  window.addEventListener('wdnative',function(){draw(false);});
+})();

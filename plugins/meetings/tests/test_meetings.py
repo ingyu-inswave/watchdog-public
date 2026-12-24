@@ -105,7 +105,7 @@ def test_launch_builds_prompt_and_dispatches(monkeypatch, tmp_path):
     cwd = config.NEUTRAL_DIR                  # 저장소 없는 세션 — 중립 작업 폴더(이슈 #20179)
     mid = meetings.create_meeting("녹취", "주간 스크럼", "file")
     calls = []
-    def mock_run_claude(prompt, seq, cwd="~", model=None, once=False):
+    def mock_run_claude(prompt, seq, cwd="~", model=None, once=False, effort=None, picked=None):
         calls.append((prompt, cwd, model, once))
         return ("s", 0, "")
     monkeypatch.setattr(meetings.dispatch, "run_claude", mock_run_claude)
@@ -1602,3 +1602,92 @@ def test_source_is_shown_in_words():
     """회의록과 메모 화면이 `app` 같은 저장 값을 그대로 보이지 않는다."""
     assert [meetings.source_word({"source": x}) for x in ("app", "audio", "file", "paste", "옛값", None)] == \
         ["폰 앱", "녹음", "파일", "붙여 넣기", "옛값", ""]
+
+
+# ── 정리 세션의 모델·effort(이슈 #20644) ─────────────────────────────────
+
+def _set(key, value):
+    conn = tracker.connect()
+    conn.execute("INSERT OR REPLACE INTO setting(key,value,updated) VALUES(?,?,'')", (key, value))
+    conn.commit()
+    conn.close()
+
+
+def _tidy_launcher(monkeypatch, tmp_path, res=("s", 0, "")):
+    """부를 때마다 회의록 하나를 만들어 띄우고 `(id, 실린 인자)` 를 내는 함수."""
+    from helpers import launch_from_registry
+    _use_tmp(monkeypatch, tmp_path)
+    (tmp_path / "repo").mkdir()
+    conn = tracker.connect()
+    launch_from_registry(monkeypatch, conn, tmp_path / "repo")
+    conn.close()
+    calls = []
+    monkeypatch.setattr(meetings.dispatch, "run_claude", lambda *a, **kw: calls.append(kw) or res)
+
+    def launch():
+        mid = meetings.create_meeting("녹취", "주간", "file")
+        meetings.launch(mid)
+        return mid, calls[-1]
+    return launch
+
+
+def test_launch_takes_model_and_effort_from_settings(monkeypatch, tmp_path):
+    """공장값은 지금 그대로고 설정 칸을 바꾸면 그 값이 실린다. 설정을 못 읽으면 공장값으로 띄운다."""
+    launch = _tidy_launcher(monkeypatch, tmp_path)
+    _mid, kw = launch()
+    assert (kw["model"], kw["effort"], kw["picked"]) == ("opus", None, ())         # 공장값은 아무도 안 골랐다
+    _set("meetings.tidy_model", "opus")                                # 값이 같아도 사람이 고른 것이다 — 설정 화면은
+    _set(meetings.defaults.OWN_PREFIX + "meetings.tidy_model", "1")    # 내 값 표지를 함께 쓴다(`defaults.put`)
+    _mid, kw = launch()
+    assert (kw["model"], kw["picked"]) == ("opus", ("model",))
+    _set("meetings.tidy_model", "sonnet")
+    _set("meetings.tidy_effort", "high")
+    _mid, kw = launch()
+    assert (kw["model"], kw["effort"], kw["picked"]) == ("sonnet", "high", ("model", "effort"))
+
+    def broken(conn, spec, user=None):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(meetings.defaults, "resolve_spec", broken)
+    _mid, kw = launch()
+    assert (kw["model"], kw["effort"], kw["picked"]) == ("opus", None, ())
+
+
+def test_launch_records_swapped_value(monkeypatch, tmp_path):
+    """고른 값을 바꿔 띄웠으면(`dispatch.Launched`) 그 한 줄이 meta.run 에 남는다."""
+    res = meetings.dispatch.Launched(("s", 0, ""))
+    res.used, res.note = {"model": "x"}, "x 모델로 띄웠다"
+    mid, _kw = _tidy_launcher(monkeypatch, tmp_path, res)()
+    assert meetings.load_meta(mid)["run"]["note"] == "x 모델로 띄웠다"
+    _code, html = meetings.render_detail_page(mid, "tok")
+    head = html[html.index('class="mt-tail"'):html.index("</header>")]
+    assert "x 모델로 띄웠다" in head                     # 남기기만 하면 아무도 못 읽는다
+
+
+def test_launch_settings_stand_in_the_meetings_card(monkeypatch):
+    """칸 넷은 「회의록」 카드에 서고 팀에 걸 때 묻지 않는다."""
+    import importlib.util
+
+    import defaults
+
+    # 이름 `plugin` 은 플러그인마다 있어, 한 프로세스에서 먼저 실린 다른 플러그인의 것이 잡힌다 — 경로로 싣는다
+    spec = importlib.util.spec_from_file_location("wdplugin_meetings_t", os.path.join(_PLUGIN, "plugin.py"))
+    plugin = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(plugin)
+
+    class Reg:
+        got = []
+
+        def setting(self, spec, *, group=None):
+            self.got.append((spec, group))
+
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+    reg = Reg()
+    plugin.register(reg)
+    assert [(s.key, s.default, s.pick, s.team_ask, g) for s, g in reg.got] == [
+        (f"meetings.{use}_{what}", default, f"session.{what}", False, ("meetings", "회의록"))
+        for use in ("tidy", "memo")
+        for what, default in (("model", "opus"), ("effort", "-"))]
+    mine = {s.key for s, _g in reg.got}             # 플러그인이 이미 실렸으면 제 키와 겹친다 — 표에서 빼고 넷을 늘 잰다
+    monkeypatch.setattr(defaults, "_BY_KEY", {k: v for k, v in defaults._BY_KEY.items() if k not in mine})
+    defaults.check_specs(reg.got)

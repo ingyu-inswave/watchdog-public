@@ -4,6 +4,8 @@ import os
 import re
 import sys
 
+import pytest
+
 import askdraft
 import config
 
@@ -36,6 +38,27 @@ def test_argv_has_no_shell_or_write_tools():
     assert "--add-dir" not in a
 
 
+def test_factory_argv_is_unchanged():
+    """새 칸을 안 건드린 관제소의 argv — 글자까지 고정한다."""
+    assert askdraft.build_argv("sonnet", mcp_config="/m.json", effort="-") == [
+        os.path.expanduser(config.CLAUDE_BIN), "-p", "--model", "sonnet", "--output-format", "json", "--restricted",
+        "--setting-sources", "", "--strict-mcp-config", "--mcp-config", "/m.json", "--tools", "Read,Grep,Glob",
+        "--allowedTools", "mcp__askgit__git_log,mcp__askgit__git_show", "--permission-mode", "dontAsk",
+        "--json-schema", json.dumps(askdraft.SCHEMA), "--no-session-persistence", "--max-budget-usd", "3"]
+    assert askdraft.build_argv("sonnet", mcp_config="/m.json") == askdraft.build_argv("sonnet", mcp_config="/m.json", effort="-")
+
+
+def test_chosen_model_and_effort_are_carried():
+    a = askdraft.build_argv("fable", mcp_config="/m.json", effort="max")
+    assert a[a.index("--model") + 1] == "fable" and a[a.index("--effort") + 1] == "max"
+    assert a[a.index("--max-budget-usd") + 1] == "12"
+    for model, usd in (("haiku", "3"), ("opus", "6")):
+        b = askdraft.build_argv(model, mcp_config="/m.json")
+        assert b[b.index("--max-budget-usd") + 1] == usd
+    with pytest.raises(ValueError):
+        askdraft.build_argv("sonnet", mcp_config="/m.json", effort="extreme")
+
+
 def test_prompt_is_not_an_argument():
     a = askdraft.build_argv("opus", mcp_config="/m.json", add_dir="/files/9")
     assert a[-2:] == ["--add-dir", "/files/9"]
@@ -44,7 +67,7 @@ def test_prompt_is_not_an_argument():
 
 
 def test_unknown_model_is_refused():
-    for m in ("haiku", "", None, "sonnet --x"):
+    for m in ("gpt", "", None, "sonnet --x"):
         try:
             askdraft.build_argv(m, mcp_config="/m.json")
         except ValueError:

@@ -1,9 +1,12 @@
-"""구동기 경계의 글자 그물 둘(이슈 #20632).
+"""구동기 경계의 글자 그물 셋(이슈 #20632·#20644).
 
 첫째는 모델과 노력 목록을 읽는 자리다 — 상수를 바로 읽으면 다른 구동기의 모델이 그 자리에서만 거절되거나 안 보인다.
 
 `driver.model_ok`·`effort_ok`(받는 값)와 `model_names`·`effort_names`(보기 목록)를 지난다. 아래 `KEEP` 만 Claude 의 목록을 그대로 읽는다:
-설정 「모델」 칸(`defaults`, `batch`), Claude 를 바로 부르는 짧은 호출(`issue_summary`, `issue_triage`), 구동기를 모르는 팀 서버.
+설정 「모델」 칸(`defaults`), 구동기를 모르는 팀 서버. Claude 를 바로 부르는 짧은 호출은 `SHORT_MODELS` 를 읽는다.
+
+셋째는 모델 이름을 손으로 다시 적은 목록이다 — 한 목록(`driver.catalog`)을 안 지나면 모델을 더할 때 그 자리만 옛 목록으로 남는다.
+`MODEL_TABLES` 밖의 제품 코드에 이름 둘 이상이 든 튜플·목록·집합·사전(화면 스크립트는 `[…]`)이 있으면 진다.
 
 둘째는 Claude Code 에 묶인 글자다(`LIT`, `CLAUDE_BIN`) — 세션 기록·등록부·잡 폴더의 자리, `claude` 의 세션 명령, 실행 파일.
 이 글자를 새로 쓰는 코드는 다른 구동기의 세션을 「없다」로 읽거나 그 사람에게 틀린 손을 안내하기 쉽다. 지금 쓰는 파일과 글자를
@@ -19,8 +22,19 @@ import helpers
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LISTS = {"MODELS", "EFFORT_LEVELS"}
-KEEP = {"driver.py", "defaults.py", "batch.py", "issue_summary.py", "issue_triage.py", "server/api.py"}
+KEEP = {"driver.py", "defaults.py", "server/api.py"}
 SKIP = {"tests", "specs", "docs", "plans", ".superpowers"}
+MODEL_NAMES = {"haiku", "sonnet", "opus", "fable"}
+# 모델 이름을 늘어놓아도 되는 파일 — 늘어도 줄어도 진다
+MODEL_TABLES = {
+    "claude_run.py",                            # 정본 — Claude 구동기가 받는 이름
+    "usageprice.py",                            # 단가 — 모델마다 값이 다르다
+    "usage_page.py",                            # 읽는 소리(한글 조사를 고른다)
+    "claude-plugin/hooks/subagent-model.py",    # 별도 프로세스로 도는 훅 — 관제소 모듈을 싣지 않는다
+    "defaults.py",                              # 설정 칸의 공장 라벨·차례 — `driver` 를 못 싣고, `claude_run.MODELS` 와 갈리면 부팅에서 터진다
+}
+_JS_NAME = re.compile(r"""(["'`])(haiku|sonnet|opus|fable)\1""")
+_JS_LIST = re.compile(r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]")
 # 글자 그물이 더 빼는 자리 — 증거, 구동기를 모르는 팀 서버, 화면 자산
 LIT_SKIP = {"evidence", "server", "web", "assets"}
 LIT = re.compile(r"\.claude/(?:projects|sessions|jobs)\b|\bclaude (?:agents|stop|attach|--bg|--resume)\b")
@@ -160,6 +174,48 @@ def test_hits_reads_strings_not_prose():
 def may_hit(source):
     """파싱 전에 거르는 값싼 눈 — 거짓이면 `hits` 는 비어 있다(글자를 이스케이프로 적었거나, 주석 낀 이음매가 낱말 가운데를 자른 것은 예외)."""
     return "CLAUDE_BIN" in source or _NOTED.search(source) is not None or LIT.search(_JOINT.sub("", source)) is not None
+
+
+def name_lists(source):
+    """모델 이름 둘 이상을 문자열로 든 튜플·목록·집합·사전의 줄 번호. 안에 겹친 것까지 세고, 부른 호출의 인자는 세지 않는다."""
+    def names(node):
+        if isinstance(node, ast.Constant):
+            return {node.value} if isinstance(node.value, str) and node.value in MODEL_NAMES else set()
+        kids = ([*node.keys, *node.values] if isinstance(node, ast.Dict) else node.elts
+                if isinstance(node, (ast.Tuple, ast.List, ast.Set)) else [])
+        return set().union(*(names(k) for k in kids if k is not None))
+    return sorted({n.lineno for n in ast.walk(ast.parse(source))
+                   if isinstance(n, (ast.Tuple, ast.List, ast.Set, ast.Dict)) and len(names(n)) > 1})
+
+
+def js_name_lists(source):
+    """화면 스크립트의 `[…]`(한 겹까지) 가운데 모델 이름 둘 이상을 든 것의 줄 번호."""
+    return [source.count("\n", 0, m.start()) + 1 for m in _JS_LIST.finditer(source)
+            if len({x.group(2) for x in _JS_NAME.finditer(m.group(0))}) > 1]
+
+
+def test_name_lists_reads_containers_only():
+    assert name_lists('x = ("opus", "sonnet")\n') == [1]
+    assert name_lists('x = {"opus": 2, "fable": 4}\n') == [1]
+    assert name_lists('x = [("opus", "Opus"),\n     ("haiku", "Haiku")]\n') == [1]
+    assert name_lists('x = {"sonnet", "fable"}\n') == [1]
+    assert name_lists('x = ("opus", "Opus")\ny = f("opus", "sonnet")\nz = [f("opus"), f("fable")]\n') == []
+    assert js_name_lists("var a = 1;\nvar m = ['opus', \"sonnet\"];\n") == [2]
+    assert js_name_lists("[['opus', 'Opus'], ['fable', 'Fable']]") == [1]
+    assert js_name_lists("o['opus']; o['fable']; var m = ['opus', 'x'];") == []
+
+
+def test_model_names_are_listed_in_one_place():
+    found = {}
+    for p in _product_files():
+        text = p.read_text(encoding="utf-8")
+        if sum(n in text for n in MODEL_NAMES) > 1 and (hit := name_lists(text)):
+            found[p.relative_to(ROOT).as_posix()] = hit
+    for p in sorted([*(ROOT / "web").rglob("*.js"), *(ROOT / "plugins").rglob("*.js")]):
+        if "tests" not in p.parts and (hit := js_name_lists(p.read_text(encoding="utf-8"))):
+            found[p.relative_to(ROOT).as_posix()] = hit
+    assert {k: v for k, v in found.items() if k not in MODEL_TABLES} == {}
+    assert set(found) == MODEL_TABLES           # 목록을 걷은 파일은 `MODEL_TABLES` 에서 뺀다
 
 
 def test_claude_literals_stay_in_known_files():

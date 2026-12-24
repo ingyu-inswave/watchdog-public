@@ -26,7 +26,23 @@ ssh 키의 `command=` 로 이 파일을 묶어 두면 관제소는 아래 ssh �
     seed-has <키>   예  —      받는 저장소의 `refs/pcrun/` 아래 커밋들(씨앗 먼저) — 관제소가 제게 있는 것이 없으면 push 하지 않는다
     git-receive-pack '.local/share/watchdog-pc/<키>.git'  예  —  저장소 밀어넣기(글자 그대로 한 꼴만)
 
-**ssh 로는 open·close·_run·_maint 를 받지 않는다** — `_run`·`_maint` 는 유닛 안에서만 돈다. 받을지 말지는 PC 앞의 사람이 정한다. 관제소가 원격으로 켜고 끌 수
+관제소의 사본을 받는 동사(판 6, 이슈 #20676). 모두 `<PC 쪽 자리>/copy/`(0700) 안에만 쓴다::
+
+    copy-begin      예  예     폴더를 만들고 디스크 여유와 지금 있는 벌을 답한다
+    copy-rsync --server … . <자리>  예  —  rsync 의 받는 쪽(`--rsync-path=copy-rsync`). 옵션과 자리는 허용 목록이다(`rsync_plan`)
+    git-receive-pack '.local/share/watchdog-pc/copy/repo/<키>.git'  예  —  사본 저장소 밀어넣기(글자 그대로 한 꼴만)
+    copy-keep <YYYYmmdd-HHMMSS>  예  예  `db/cur` 를 `db/keep/<때>` 로 복사하고 옛 벌을 걷는다
+    copy-put <이름>  예  예    표준 입력을 `secrets/<이름>`(0600)으로 바꿔 끼운다 — 답에 값을 싣지 않는다
+    copy-done       예  예     표준 입력의 JSON 사전을 `manifest.json` 으로
+    copy-tidy       예  예     사본 저장소 손질과 사흘 지난 `trash` 지우기를 유닛으로 떼어 띄운다
+
+**사본의 막이가 지키는 것** — 쓰는 자리는 사본 폴더 안이다. 자리까지 가는 길에 심링크가 하나라도 있으면 거절하고, 옮기는
+도중에 만나는 심링크 폴더는 rsync 가 따라가지 않고 진짜 폴더로 바꾼다(`-K` 를 안 받는다). 지우기는 `trash/<날짜>/` 로
+옮기는 꼴만 받는다. **지키지 않는 것** — 사본에 든 심링크는 가리키는 글 그대로 놓이니 사본을 읽거나 되살리는 쪽이
+따라가면 폴더 밖이 나온다. 받은 내용도 살피지 않는다. 열쇠를 쥔 쪽이 일부러 해치는 것도 이 막이로는 못 막는다(받기가 켜진
+PC 에서는 `submit` 으로 명령을 돌릴 수 있는 열쇠다). `close` 는 일만 막고 사본은 계속 받는다.
+
+**ssh 로는 open·close·_run·_maint·_copy-tidy 를 받지 않는다** — `_` 로 시작하는 것은 유닛 안에서만 돈다. 받을지 말지는 PC 앞의 사람이 정한다. 관제소가 원격으로 켜고 끌 수
 있으면 사람이 닫아 둔 PC 에 일이 간다.
 
 **`state/accepting` 파일이 없으면 받는다** — EdgeSquare 의 remote-run 은 파일이 없으면 안 받는 쪽이지만,
@@ -39,6 +55,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import datetime
 import fcntl
 import glob
 import hashlib
@@ -59,7 +76,7 @@ import time
 import urllib.request
 import zlib
 
-AGENT_VERSION = 5                                    # 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
+AGENT_VERSION = 6                                    # 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
 PROTO = 1
 PROTO_RUN = 1                                        # submit 요청 꼴의 판
 MEM_FLOOR_MB = 2048
@@ -87,12 +104,33 @@ MAINT_LOG = "pcrun-maint.log"
 SEED_SHAS_MAX = 64                                   # `seed-has` 가 돌려주는 커밋 수 상한
 RESULTS_MAX = 256 << 20                              # `results` 가 보내는 캡처 자리 일반 파일 합의 상한(안전 상수)
 
+# 관제소의 사본(이슈 #20676) — 모두 안전 상수다.
+COPY_ROOTS = ("state", "projects", "proof", "scratch", "db/cur", "bin")          # rsync 가 쓸 수 있는 자리
+COPY_KEEP_NEWEST = 6
+COPY_KEEP_DAYS = 3
+COPY_TRASH_DAYS = 3
+COPY_SECRET_MAX = 1 << 20
+COPY_MANIFEST_MAX = 8 << 20
+# 사본 저장소는 역사를 통째로 들어 inbox 보다 훨씬 크다. 작은 pack 의 합이 바탕의 절반을 넘는 날은 10GB 를 다시 싸는데,
+# 입출력 idle 이라 시험이 도는 PC 에서는 초당 몇 MB 로 떨어질 수 있다. 3MB/s 로도 끝나는 한 시간으로 둔다. 잠금은 안 쥔다.
+COPY_GIT_TIMEOUT_S = 3600
+COPY_TIDY_UNIT = "watchdog-pc-copy-tidy"
+COPY_CRUFT_EVERY_S = 7 * 86400
+COPY_CRUFT_MARK = "watchdog-cruft"
+# 닿지 않는 객체를 2주 남기고 지우는 것은 손질의 `repack --cruft`(한 주에 한 번)와 `prune` 이다. `--geometric` 은 느슨한 것까지 pack 에
+# 넣어 `prune` 이 볼 것을 없애므로 `--cruft` 없이는 아무것도 안 지워진다. 여기서는 git 이 스스로 치우는 길을 끈다. bare 여도 HEAD 가
+# 가리키는 브랜치의 삭제는 거절하는 것이 공장값이라 푼다.
+COPY_GIT_CONF = (("receive.autogc", "false"), ("gc.auto", "0"), ("gc.pruneExpire", "2.weeks.ago"),
+                 ("receive.denyDeleteCurrent", "ignore"), ("pack.threads", "2"))
+
 # 동사 → (최소, 최대) 인자 수. ssh 로 부르는 동사만 든다 — open·close·_run 은 사람과 유닛만.
 VERB_ARGS = {"version": (0, 0), "stat": (0, 0), "perf": (0, 1), "probe": (0, 1), "submit": (1, 1), "poll": (1, 1), "cancel": (1, 1),
-             "log": (1, 2), "results": (1, 1), "sync-has": (3, 3), "sync-put": (3, 3), "seed-has": (1, 1)}
+             "log": (1, 2), "results": (1, 1), "sync-has": (3, 3), "sync-put": (3, 3), "seed-has": (1, 1),
+             "copy-begin": (0, 0), "copy-rsync": (4, 24), "copy-keep": (1, 1), "copy-put": (1, 1), "copy-done": (0, 0),
+             "copy-tidy": (0, 0)}
 VERBS_SSH = tuple(VERB_ARGS)
-VERBS_LOCAL = VERBS_SSH + ("open", "close", "_run", "_maint")
-_LOCAL_ARGS = {"open": (0, 0), "close": (0, 0), "_run": (1, 1), "_maint": (1, 1)}
+VERBS_LOCAL = VERBS_SSH + ("open", "close", "_run", "_maint", "_copy-tidy")
+_LOCAL_ARGS = {"open": (0, 0), "close": (0, 0), "_run": (1, 1), "_maint": (1, 1), "_copy-tidy": (0, 0)}
 
 # 신뢰할 수 없는 입력을 거르는 식이라 모두 fullmatch 이고 숫자는 `[0-9]` 로 적는다(`\d` 는 다른 문자 체계의 숫자도 맞는다).
 RUN_ID_RE = re.compile(r"r[0-9]{6}-[0-9]{6}-[0-9a-f]{6}")
@@ -110,6 +148,16 @@ _JAVA_VER_RE = re.compile(r'version "([0-9]{1,3})(?:\.([0-9]{1,3}))?')
 _VER2_RE = re.compile(r"([0-9]{1,6})\.([0-9]{1,6})([.+-][0-9A-Za-z.+-]{0,64})?")
 _REV_RE = re.compile(r"[0-9]{1,10}")
 _RECEIVE_RE = re.compile(r"git-receive-pack '\.local/share/watchdog-pc/([a-z0-9][a-z0-9-]{0,31})\.git'")
+_COPY_RECEIVE_RE = re.compile(r"git-receive-pack '\.local/share/watchdog-pc/copy/repo/([a-z0-9][a-z0-9-]{0,31})\.git'")
+_WHEN_RE = re.compile(r"[0-9]{8}-[0-9]{6}")
+_DAY_RE = re.compile(r"[0-9]{8}")
+_SECRET_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
+# `-a`(파일 목록을 주면 r 이 빠지고 R 이 붙는다)와 `-b` 뿐이다. `e.` 뒤는 원격 셸이 아니라 보내는 쪽이 할 줄 아는 것의 글자다.
+_RSYNC_FLAGS_RE = re.compile(r"-b?logDtpr?R?e\.[A-Za-z]{0,16}")
+_RSYNC_NUM_RE = re.compile(r"--(timeout|bwlimit|max-size)=[0-9]{1,15}[kKmMgG]?")
+_RSYNC_PLAIN = ("--stats", "--numeric-ids", "--delete", "--existing", "--ignore-existing")
+RSYNC_PARTIAL = ".rsync-partial"
+_RSYNC_TEMP_RE = re.compile(r"\..+\.[A-Za-z0-9]{6}")       # 끊긴 rsync 가 남긴 임시 파일
 
 _URL_RE = re.compile(r"https://[A-Za-z0-9.\-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
 _ADDR_RE = re.compile(r"\|--\s+(\d+\.\d+\.\d+\.\d+)\s*$")
@@ -251,6 +299,12 @@ def _args_ok(verb, args, table):
         raise Refusal("bad-request", "probe 인자는 https 주소 하나만 받는다")
     if verb == "perf" and args and args[0] != "procs":
         raise Refusal("bad-request", "perf 인자는 procs 하나만 받는다")
+    if verb == "copy-rsync":
+        rsync_plan(args)
+    if verb == "copy-keep" and not (_WHEN_RE.fullmatch(args[0]) and _stamp_ok(args[0], "%Y%m%d-%H%M%S")):
+        raise Refusal("bad-request", "때는 YYYYmmdd-HHMMSS 꼴이다")
+    if verb == "copy-put" and not _SECRET_RE.fullmatch(args[0]):
+        raise Refusal("bad-request", "비밀값 이름 모양이 아니다")
 
 
 def parse_ssh(cmd):
@@ -262,6 +316,9 @@ def parse_ssh(cmd):
     m = _RECEIVE_RE.fullmatch(cmd)
     if m:
         return "receive-pack", [m.group(1)]
+    m = _COPY_RECEIVE_RE.fullmatch(cmd)
+    if m:
+        return "copy-receive", [m.group(1)]
     try:
         words = shlex.split(cmd)
     except ValueError:
@@ -1438,6 +1495,286 @@ def run_unit(root, rid, *, runner):
     return 0
 
 
+# ── 관제소의 사본 받기(이슈 #20676) ──────────────────────────────────────
+
+def _stamp_ok(text, fmt):
+    try:
+        datetime.datetime.strptime(text, fmt)
+    except ValueError:
+        return False
+    return True
+
+
+def _copy_rel(text):
+    """rsync 의 자리 글 → (사본 폴더 아래 상대 경로, 폴더인가). `COPY_ROOTS` 밖이거나 위로 올라가는 글은 거절."""
+    rel = text[:-1] if text.endswith("/") else text
+    _need(not any(ord(c) < 32 or ord(c) == 127 for c in rel), "자리에 제어 문자가 있다")
+    _need(not any(part in ("", ".", "..") for part in rel.split("/")), "자리는 사본 폴더 아래의 상대 경로다")
+    _need(any(rel == top or rel.startswith(top + "/") for top in COPY_ROOTS), "사본이 받는 자리가 아니다")
+    return rel, text.endswith("/") or rel in COPY_ROOTS
+
+
+def rsync_plan(words):
+    """`copy-rsync` 뒤의 낱말 → (rsync 에 그대로 넘길 옵션, 자리, 폴더인가, trash 날짜 또는 None). 모르는 것은 모두 거절한다.
+
+    보내기(`--sender`)와 자리를 바꾸는 옵션(`--temp-dir`·`--link-dest`·`--log-file` 등)은 목록에 없어서 걸린다. 지우기는 `-b`·
+    `--backup-dir` 과 한 벌일 때만 받는다. `--backup-dir` 은 자리에서 사본 폴더까지 올라가 `trash/<날짜>/<자리>` 로 내려오는
+    한 꼴뿐이다 — rsync 가 상대 경로를 자리 기준으로 풀어서, 깊이가 다르면 `../` 수가 달라진다."""
+    _need(len(words) >= 4 and words[0] == "--server" and words[-2] == ".", "rsync 받는 쪽 꼴이 아니다")
+    _need(_RSYNC_FLAGS_RE.fullmatch(words[1]), "허락하지 않은 rsync 글자 옵션")
+    rel, is_dir = _copy_rel(words[-1])
+    flags, day, seen = [words[1]], None, set()
+    rest = iter(words[2:-2])
+    for word in rest:
+        name = word.partition("=")[0]
+        _need(name not in seen, "같은 rsync 옵션이 두 번 있다")
+        seen.add(name)
+        if word == "--partial-dir":
+            _need(next(rest, "") == RSYNC_PARTIAL, "허락하지 않은 partial-dir")
+            flags += [word, RSYNC_PARTIAL]
+        elif word == "--backup-dir":
+            value, up = next(rest, ""), "../" * (rel.count("/") + 1) + "trash/"
+            day = value[len(up):len(up) + 8]
+            _need(value == up + day + "/" + rel and _DAY_RE.fullmatch(day) and _stamp_ok(day, "%Y%m%d"),
+                  "허락하지 않은 backup-dir")
+        else:
+            _need(word in _RSYNC_PLAIN or _RSYNC_NUM_RE.fullmatch(word), "허락하지 않은 rsync 옵션")
+            flags.append(word)
+    _need(words[1].startswith("-b") == ("--delete" in seen) == (day is not None), "지우기는 trash 로 옮기는 꼴만 받는다")
+    _need(day is None or is_dir, "지우기의 자리는 폴더다")
+    return flags, rel, is_dir, day
+
+
+def _copy_dir(root, rel=""):
+    """사본 폴더(또는 그 아래 `rel`)의 실경로. 없는 폴더는 0700 으로 만든다. `copy` 자체는 다른 디스크로 가는 심링크여도
+    되지만 그 아래에서 심링크나 파일을 지나면 거절한다 — 그래야 낸 경로가 늘 사본 폴더 안이다."""
+    top = os.path.join(os.path.abspath(root), "copy")
+    if not os.path.isdir(top):
+        os.makedirs(top, 0o700)
+    cur = os.path.realpath(top)
+    if stat_mod.S_IMODE(os.stat(cur).st_mode) != 0o700:
+        os.chmod(cur, 0o700)
+    for part in rel.split("/") if rel else ():
+        cur = os.path.join(cur, part)
+        try:
+            os.mkdir(cur, 0o700)
+        except FileExistsError:
+            _need(stat_mod.S_ISDIR(os.lstat(cur).st_mode), "사본 자리로 가는 길에 폴더가 아닌 것이 있다")
+    return cur
+
+
+def _go_idle():
+    """이 프로세스와 뒤이어 갈아 끼울 명령을 가장 낮은 우선순위로 — 사본이 이 PC 의 시험을 늦추지 않게."""
+    with contextlib.suppress(OSError):
+        os.nice(19)
+    if shutil.which("ionice"):
+        default_runner(["ionice", "-c3", "-p", str(os.getpid())], timeout=10)
+
+
+def copy_rsync_argv(root, words):
+    """받는 쪽 rsync 명령. 자리와 backup-dir 을 확인한 절대 경로로 바꿔 넣는다 — 상대 `../` 를 rsync 가 다시 풀지 않는다."""
+    flags, rel, is_dir, day = rsync_plan(words)
+    if is_dir:
+        dest = _copy_dir(root, rel) + "/"
+    else:
+        head, _, leaf = rel.rpartition("/")
+        dest = os.path.join(_copy_dir(root, head), leaf)
+        _need(not os.path.islink(dest), "사본 자리가 심링크다")
+    if day is not None:
+        flags = flags + ["--backup-dir", _copy_dir(root, "trash/%s/%s" % (day, rel))]
+    return ["rsync", "--server"] + flags + [".", dest]
+
+
+def copy_receive_argv(root, repo):
+    """사본 저장소의 `git push` 를 받는 명령. 없으면 bare 로 만든다(만들다 끊긴 것은 `git init` 이 이어 채운다)."""
+    path = os.path.join(_copy_dir(root, "repo"), repo + ".git")
+    _need(not os.path.islink(path), "사본 저장소 자리가 심링크다")
+    if not os.path.isfile(os.path.join(path, "HEAD")):
+        subprocess.run(["git", "init", "--bare", "--quiet", path], check=True, capture_output=True)
+    for key, want in COPY_GIT_CONF:
+        got = subprocess.run(["git", "-C", path, "config", "--local", "--get", key], capture_output=True)
+        if got.stdout.decode("utf-8", "replace").strip() != want:
+            subprocess.run(["git", "-C", path, "config", "--local", key, want], capture_output=True)
+    return ["git", "receive-pack", path]
+
+
+def _keeps(keep):
+    return sorted(n for n in os.listdir(keep) if _WHEN_RE.fullmatch(n) and _stamp_ok(n, "%Y%m%d-%H%M%S"))
+
+
+def copy_begin(root):
+    top = _copy_dir(root)
+    sv = os.statvfs(top)
+    mtime = _try(os.stat, os.path.join(top, "manifest.json"))
+    return {"ok": True, "free": sv.f_bavail * sv.f_frsize, "size": sv.f_blocks * sv.f_frsize,
+            "keeps": _keeps(_copy_dir(root, "db/keep")), "manifest_at": mtime.st_mtime if mtime else None}
+
+
+def keep_drop(names, made):
+    """지울 벌의 이름. 새것 여섯과, `made` 의 날 앞 사흘의 하루마다 가장 새것을 남긴다. `made` 는 늘 남는다.
+
+    `made` 보다 나중 이름은 시계가 어긋난 적이 있다는 뜻이다. 함께 세면 그것들이 새것 여섯을 차지해 진짜 새 벌이 곧바로
+    지워지므로 따로 여섯까지만 둔다."""
+    past = sorted((n for n in names if n <= made), reverse=True)
+    later = sorted((n for n in names if n > made), reverse=True)
+    stay = {made} | set(past[:COPY_KEEP_NEWEST]) | set(later[:COPY_KEEP_NEWEST])
+    today = datetime.datetime.strptime(made[:8], "%Y%m%d")
+    for back in range(1, COPY_KEEP_DAYS + 1):
+        day = (today - datetime.timedelta(days=back)).strftime("%Y%m%d")
+        stay.update([n for n in past if n.startswith(day)][:1])
+    return sorted(set(names) - stay)
+
+
+def _copy_files(src, dst):
+    """`src` 의 일반 파일만 `dst` 로 복사하고 수를 낸다. rsync 가 남긴 반쪽(`.rsync-partial`, 임시 파일)은 뺀다."""
+    count = 0
+    for top, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if d != RSYNC_PARTIAL]
+        into = os.path.normpath(os.path.join(dst, os.path.relpath(top, src)))
+        for name in files:
+            path = os.path.join(top, name)
+            if _RSYNC_TEMP_RE.fullmatch(name) or not stat_mod.S_ISREG(os.lstat(path).st_mode):
+                continue
+            os.makedirs(into, exist_ok=True)
+            shutil.copy2(path, os.path.join(into, name))
+            fd = os.open(os.path.join(into, name), os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            count += 1
+    return count
+
+
+def copy_keep(root, when):
+    """`db/cur` 를 한 벌로 굳히고 옛 벌을 걷는다. 잇지(hardlink) 않고 복사한다 — 한 벌을 열어 쓰면 다른 벌까지 바뀐다."""
+    cur, keep = _copy_dir(root, "db/cur"), _copy_dir(root, "db/keep")
+    target, tmp = os.path.join(keep, when), os.path.join(keep, "." + when + ".tmp")
+    with _locked(root, "copy-keep"):
+        for name in os.listdir(keep):                    # 끊긴 회차가 남긴 반쪽
+            if name.startswith(".") and name.endswith(".tmp") and _WHEN_RE.fullmatch(name[1:-4]):
+                _remove(os.path.join(keep, name))
+        if os.path.lexists(target):
+            return _rejected("exists", "그 때의 벌이 이미 있다")
+        try:
+            if not _copy_files(cur, tmp):
+                return _rejected("empty", "db/cur 에 파일이 없다")
+            os.rename(tmp, target)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        dropped = keep_drop(_keeps(keep), when)
+        for name in dropped:
+            _remove(os.path.join(keep, name))
+        return {"ok": True, "kept": _keeps(keep), "dropped": dropped}
+
+
+def copy_put(root, name, stream):
+    """비밀값 하나를 바꿔 끼운다. `mkstemp` 가 처음부터 0600 이라 넓게 열린 틈이 없다."""
+    place = os.path.join(_copy_dir(root, "secrets"), name)
+    os.chmod(os.path.dirname(place), 0o700)
+    if os.path.lexists(place) and not stat_mod.S_ISREG(os.lstat(place).st_mode):
+        return _rejected("bad-request", "그 이름은 일반 파일이 아니다")
+    data = stream.read(COPY_SECRET_MAX + 1)
+    if not data or len(data) > COPY_SECRET_MAX:
+        return _rejected("bad-request", "비밀값이 비었거나 1 MiB 를 넘는다")
+    _write_atomic(place, data)
+    return {"ok": True, "name": name, "bytes": len(data)}
+
+
+def copy_done(root, stream):
+    top = _copy_dir(root)
+    data = stream.read(COPY_MANIFEST_MAX + 1)
+    if len(data) > COPY_MANIFEST_MAX:
+        return _rejected("bad-request", "요약이 8 MiB 를 넘는다")
+    try:
+        whole = isinstance(json.loads(data.decode("utf-8")), dict)
+    except (ValueError, RecursionError):
+        whole = False
+    if not whole:                                        # 보내다 끊긴 글도 여기서 걸린다
+        return _rejected("bad-request", "요약은 JSON 사전 하나다")
+    _write_atomic(os.path.join(top, "manifest.json"), data)
+    return {"ok": True, "bytes": len(data)}
+
+
+def _copy_repos(root):
+    place = _copy_dir(root, "repo")
+    return [os.path.join(place, n) for n in sorted(os.listdir(place))
+            if n.endswith(".git") and REPO_RE.fullmatch(n[:-4]) and not os.path.islink(os.path.join(place, n))]
+
+
+def copy_tidy_argv(root, agent_path, python):
+    log = os.path.join(_copy_dir(root), "tidy.log")
+    limit = COPY_GIT_TIMEOUT_S * (1 + 3 * len(_copy_repos(root)))              # 앞의 하나는 trash 몫
+    return ["systemd-run", "--user", "--unit=" + COPY_TIDY_UNIT, "--collect",
+            "--property=Nice=19", "--property=IOSchedulingClass=idle", "--property=RuntimeMaxSec=%d" % limit,
+            "--property=StandardOutput=append:" + log, "--property=StandardError=append:" + log,
+            "--property=UnsetEnvironment=SSH_CONNECTION SSH_CLIENT SSH_ORIGINAL_COMMAND SSH_TTY",
+            python, agent_path, "_copy-tidy"]
+
+
+def copy_tidy(root, *, runner, agent_path=None, python=None):
+    """손질 유닛을 띄우고 바로 답한다. 이름이 하나라 앞의 것이 돌면 띄우기가 지는데, 그것은 실패가 아니다."""
+    rc, _out, err = runner(copy_tidy_argv(root, agent_path or os.path.abspath(__file__), python or sys.executable))
+    if rc == 0:
+        return {"ok": True, "started": True}
+    _rc, out, _err = runner(["systemctl", "--user", "show", "-p", "ActiveState", COPY_TIDY_UNIT])
+    if out.strip().partition("=")[2] in LIVE_STATES:
+        return {"ok": True, "started": False}
+    return _rejected("launch", _first_line(err) or "systemd-run rc %d" % rc)
+
+
+def old_trash(names, today):
+    """지울 `trash` 날짜. 이름이 날짜 꼴이고 오늘과 날수 차가 사흘을 넘는 것만 — 밤 11시에 버린 것도 사흘을 채운다."""
+    old = []
+    for name in sorted(names):
+        if _DAY_RE.fullmatch(name) and _stamp_ok(name, "%Y%m%d"):
+            if (today - datetime.datetime.strptime(name, "%Y%m%d").date()).days > COPY_TRASH_DAYS:
+                old.append(name)
+    return old
+
+
+def _cruft_due(path):
+    """그 저장소를 통째로 다시 쌀 차례인가 — 한 주에 한 번. 처음 본 저장소는 표시만 하고 한 주 뒤로 미룬다(첫 사본 바로 뒤에 10GB 를
+    다시 싸지 않게). 하기 전에 표시한다 — 시한을 넘기는 저장소가 날마다 다시 돌지 않게."""
+    mark = os.path.join(path, COPY_CRUFT_MARK)
+    try:
+        due = abs(time.time() - os.stat(mark).st_mtime) >= COPY_CRUFT_EVERY_S
+    except FileNotFoundError:
+        due = False
+    else:
+        if not due:
+            return False
+    with open(mark, "w"):
+        pass
+    os.utime(mark)
+    return due
+
+
+def copy_tidy_run(root, *, runner, today=None):
+    """유닛 안에서 도는 손질(`_copy-tidy`). 날마다 도는 git 두 명령의 까닭은 `maintain` 과 같다. 한 걸음이 져도 다음으로 간다. 늘 0."""
+    trash = _copy_dir(root, "trash")
+    for name in old_trash(os.listdir(trash), today or datetime.date.today()):
+        path = os.path.join(trash, name)
+        if os.path.islink(path) or not os.path.isdir(path):
+            continue
+        os.chmod(path, 0o700)
+        for top, dirs, _files in os.walk(path):          # 쓰기 권한 없는 폴더도 그대로 옮겨 온다 — 안 풀면 못 지운다
+            for d in dirs:
+                if not os.path.islink(os.path.join(top, d)):
+                    os.chmod(os.path.join(top, d), 0o700)
+        shutil.rmtree(path, ignore_errors=True)
+        sys.stdout.write("pcagent _copy-tidy: trash/%s %s\n" % (name, "남음" if os.path.isdir(path) else "지움"))
+    for path in _copy_repos(root):
+        pack = ["--cruft", "--cruft-expiration=2.weeks.ago"] if _cruft_due(path) else ["-l", "--geometric=2"]
+        for argv in (["git", "-C", path, "repack", "-d", "-q", *pack],
+                     ["git", "-C", path, "prune", "--expire=2.weeks.ago"]):
+            rc, _out, err = runner(argv, timeout=COPY_GIT_TIMEOUT_S)
+            sys.stdout.write("pcagent _copy-tidy %s: %s rc=%d%s\n" % (os.path.basename(path), argv[3], rc,
+                                                                      (" — " + _first_line(err)) if rc else ""))
+    sys.stdout.flush()
+    return 0
+
+
 def b64_decode(text):
     """base64url 로 싼 JSON 을 푼다. 모양이 틀리면 ValueError(깊은 중첩의 RecursionError 도)."""
     if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_\-]+={0,2}", text):
@@ -1510,6 +1847,15 @@ def _do(verb, rest, env, stdin, stdout):
             sys.stderr.write(json.dumps(got, ensure_ascii=False) + "\n")
             return None, 1
         return None, 0
+    if verb == "copy-begin":
+        return _answer(copy_begin(ROOT))
+    if verb == "copy-keep":
+        _go_idle()
+        return _answer(copy_keep(ROOT, rest[0]))
+    if verb == "copy-put":
+        return _answer(copy_put(ROOT, rest[0], stdin))
+    if verb == "copy-done":
+        return _answer(copy_done(ROOT, stdin))
     _prepare_user_manager()                              # 아래는 systemctl·systemd-run 을 부른다
     if verb == "submit":
         try:
@@ -1523,7 +1869,25 @@ def _do(verb, rest, env, stdin, stdout):
         return _answer(cancel(ROOT, rest[0], runner=default_runner))
     if verb == "_maint":
         return None, maintain(ROOT, rest[0], runner=default_runner)
+    if verb == "copy-tidy":
+        return _answer(copy_tidy(ROOT, runner=default_runner))
+    if verb == "_copy-tidy":
+        return None, copy_tidy_run(ROOT, runner=default_runner)
     return None, run_unit(ROOT, rest[0], runner=default_runner)          # _run
+
+
+def _copy_exec(verb, rest):
+    """표준 입출력을 rsync·git 에 그대로 넘긴다. 돌아오는 것은 못 띄웠을 때뿐이고 까닭은 표준 오류로 간다."""
+    try:
+        argv = copy_rsync_argv(ROOT, rest) if verb == "copy-rsync" else copy_receive_argv(ROOT, rest[0])
+        _go_idle()
+        os.execvp(argv[0], argv)
+    except Refusal as exc:
+        out, rc = _refused(exc)
+    except (OSError, subprocess.SubprocessError) as exc:
+        out, rc = {"ok": False, "code": "error", "reason": "%s: %s" % (type(exc).__name__, exc)}, 2
+    sys.stderr.write(json.dumps(out, ensure_ascii=False) + "\n")
+    return rc
 
 
 def main(argv, env):
@@ -1531,16 +1895,20 @@ def main(argv, env):
         verb, rest = _parse(argv, env)
     except Refusal as exc:
         out, rc = _refused(exc)
-        sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+        # rsync 는 표준 출력을 규약으로 읽어 까닭을 못 보인다 — 표준 오류로 준다
+        to = sys.stderr if env.get("SSH_ORIGINAL_COMMAND", "").startswith("copy-rsync") else sys.stdout
+        to.write(json.dumps(out, ensure_ascii=False) + "\n")
         return rc
     if verb == "receive-pack":                           # 표준 입출력을 git 에 그대로 넘긴다
         git = receive_pack_argv(ROOT, rest[0])
         os.execvp(git[0], git)
+    if verb in ("copy-rsync", "copy-receive"):
+        return _copy_exec(verb, rest)
     try:
         out, rc = _do(verb, rest, env, sys.stdin.buffer, sys.stdout.buffer)
     except Exception as exc:
         out, rc = {"ok": False, "code": "error", "reason": "%s: %s" % (type(exc).__name__, exc)}, 2
-        if verb in ("log", "results", "_run", "_maint"):   # 바이트를 내는 동사·유닛 동사는 표준 출력에 JSON 을 붙이지 않는다
+        if verb in ("log", "results", "_run", "_maint", "_copy-tidy"):   # 바이트를 내는 동사·유닛 동사는 표준 출력에 JSON 을 붙이지 않는다
             sys.stderr.write(json.dumps(out, ensure_ascii=False) + "\n")
             return rc
     if out is not None:

@@ -129,7 +129,7 @@ def test_g4_6_recent_query_name_is_one_line_with_the_full_text_in_title(repo):
 # ── G4-7 검색 히트 가로 위치(셸 JS) ─────────────────────────────────────────
 
 _HARNESS_HEAD = r"""
-var handlers={};
+var window={},handlers={};
 function R(l,r){return {left:l,right:r};}
 function mk(l,r){return {getBoundingClientRect:function(){return R(l,r);}};}
 function hit(cw,hl,hr,m,ln){return {clientWidth:cw,scrollLeft:0,

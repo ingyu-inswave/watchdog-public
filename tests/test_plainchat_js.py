@@ -3,13 +3,17 @@
 `tests/test_myreq_js.py` 와 같은 방식이다: node 에 최소 가짜 `window`·`document` 를 두고 실어 `wdPlain._p` 를 부른다(뿌리 `#pc` 가 없으면
 화면 붙이기는 건너뛴다). node 가 없으면 건너뛴다."""
 import json
+import os
 import shutil
 import subprocess
 
 import pytest
 
+import defaults
+import helpers
 import plainchat
 import plainpage
+import tracker
 import ui
 
 
@@ -55,6 +59,7 @@ def test_draft_carries_file_names_and_model_only_when_present():
     """붙인 파일 이름 `f` 와 고른 모델 `m`·`e` 는 있을 때만 싣는다(이슈 #20544 판 7 고침) — 되살리지 못한 파일을 사람에게 말하는 근거다."""
     assert call("P.draftUnpack(P.draftPack({t:'글',n:'abcd-1234',f:['a.txt','b.log'],m:'sonnet',e:'high'},1),1)") \
         == {"t": "글", "r": "", "n": "abcd-1234", "f": ["a.txt", "b.log"], "m": "sonnet", "e": "high"}
+    assert call("P.draftUnpack(P.draftPack({t:'글',e:'max'},1),1)") == {"t": "글", "r": "", "n": "", "m": "", "e": "max"}      # effort 만 골라도 남는다
     assert call("Object.keys(JSON.parse(P.draftPack({t:'글',f:[]},1))).join()") == "t,at,r,n"
     assert call("P.draftUnpack(JSON.stringify({t:'',at:1,f:[3,'',null,'x']}),1).f") == ["x"]
 
@@ -85,6 +90,7 @@ def test_arrive_takes_the_hash_and_the_session_storage_text_and_never_a_query():
     assert "sessionStorage.getItem('wd.talk.prefill')" in block and "sessionStorage.removeItem('wd.talk.prefill')" in block
     assert "location.hash === '#new'" in block and "URLSearchParams" not in block and "location.search)" not in block.replace("location.pathname + location.search)", "")
     assert "Date.now() - o.t < 120000" in block                              # 2분 지난 글은 버린다
+    assert "repo && !setRepo(repo)" in block and "say(" in block            # 옮긴 글이 저장소를 실었으면 폴더를 맞추고, 못 맞추면 말한다(이슈 #20636)
     assert "fresh();" in block and "setSelectionRange" in block            # 새 대화 칸으로 가 커서를 글 끝에 둔다
     assert "submit" not in block and "requestSubmit" not in block and "sendBtn" not in block      # 보내지 않는다
     assert "addEventListener('hashchange'" in js                            # 이미 /talk 에 있을 때(빠른 액션·검색 창)도 같은 길
@@ -189,3 +195,139 @@ def test_focus_and_place_survive_the_swap_when_a_row_gets_its_number():
 def test_the_failure_line_template_stands_above_the_list():
     html = plainpage._stale()
     assert '<template id="pc-nope">' in html and "data-pc-open-err" in html and "data-pc-why" in html
+
+
+# ── 모델 판 — 진짜 브라우저 ──────────────────────────────────────────────────
+
+PW = os.environ.get("PLAYWRIGHT_MODULE") or os.path.expanduser("~/git/EdgeSquare/tests/e2e/node_modules/playwright")
+needs_browser = pytest.mark.skipif(not (os.path.isdir(PW) and shutil.which("node")), reason="Playwright·node 없음")
+
+_PANEL = r"""
+import { chromium } from '__PW__';
+const [BASE, KIND, DRAFT] = process.argv.slice(2), phone = KIND === 'phone', out = { errs: [] };
+const b = await chromium.launch();
+const c = await b.newContext(phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width: 1280, height: 832 } });
+const p = await c.newPage(); p.setDefaultTimeout(15000);
+p.on('pageerror', (e) => out.errs.push(String(e)));
+let sent = null;
+await c.route('**/talk/new', (r) => { sent = r.request().postData(); return r.fulfill({ status: 409, contentType: 'application/json', body: '{"ok":false,"error":"시험"}' }); });
+if (DRAFT) await c.addInitScript((d) => { if (!localStorage.getItem('talk:draft:new')) localStorage.setItem('talk:draft:new', JSON.stringify({ t: '글', at: Date.now(), r: 'none', n: 'nonce-0001', ...JSON.parse(d) })); }, DRAFT);
+const pan = p.locator(phone ? '.sheet .pc-pan' : '.pc-pan.pc-pop');
+const hit = (l) => (phone ? l.tap() : l.click());
+const open = async () => { if (phone) { await hit(p.locator('.pc-opt')); await hit(pan.locator('[data-pc-model]')); } else await hit(p.locator('.pc-fact[data-pc-model]')); await pan.locator('.pc-seg').waitFor(); };
+const look = () => p.evaluate((sel) => { const d = document.querySelector(sel), q = (s) => [...d.querySelectorAll(s)], f = document.querySelector('[data-pc-form]');
+  return { m: q('[data-model][aria-checked=true]').map((x) => x.dataset.model), e: q('[data-effort][aria-checked=true]').map((x) => x.dataset.effort), off: q('[data-effort]:disabled').map((x) => x.dataset.effort),
+    note: q('[data-pc-note]')[0].textContent, form: [f.elements.model.value, f.elements.effort.value], line: document.querySelector('#pc-new [data-pc-v=model]').textContent, src: document.querySelector('#pc-new [data-pc-v=src]').textContent }; },
+  phone ? '.sheet .pc-pan' : '.pc-pan.pc-pop');
+const model = (m) => hit(pan.locator(`[data-model="${m}"]`)), effort = (e) => hit(pan.locator(`[data-effort="${e}"]`));
+const send = async () => { sent = null; await p.locator('#pc-text').fill('글'); await hit(p.locator('[data-pc-send]')); await p.locator('[data-pc-msg]:not([hidden])').waitFor();
+  const v = (k) => new RegExp(`name="${k}"\\r\\n\\r\\n([^\\r]*)`).exec(sent)[1]; return [v('model'), v('effort')]; };
+const shut = async () => { await p.keyboard.press('Escape'); await pan.waitFor({ state: 'hidden' }); };
+await p.goto(BASE + '/talk');
+await p.locator('#pc-text').waitFor();
+__SCENE__
+await b.close();
+console.log(JSON.stringify(out));
+"""
+
+
+def _panel(tmp_path, kind, scene, draft=None):
+    js = tmp_path / "panel.mjs"
+    js.write_text(_PANEL.replace("__PW__", helpers.pw_stage_off(PW)).replace("__SCENE__", scene), encoding="utf-8")
+    with helpers.LiveConsole() as c:
+        p = subprocess.run(["node", str(js), c.base, kind, json.dumps(draft) if draft else ""], capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert got.pop("errs") == []
+    return got
+
+
+@pytest.fixture
+def setting():
+    def put(**kv):
+        conn = tracker.connect()
+        try:
+            for k, v in kv.items():
+                defaults.put(conn, k.replace("__", "."), v)
+        finally:
+            conn.close()
+    put(launch__model="opus", launch__effort="high")
+    return put
+
+
+@needs_browser
+@pytest.mark.parametrize("kind", ["desk", "phone"])
+def test_model_and_effort_are_picked_apart(tmp_path, setting, kind):
+    """고르면 바로 적용되고 판은 열려 있다. 안 고른 쪽은 빈 글로 가고, 처음 값을 다시 고르면 빈 글로 돌아온다."""
+    got = _panel(tmp_path, kind, """
+      await open(); out.first = await look();
+      await model('sonnet'); out.model = await look();
+      await model('opus'); await effort('max'); out.effort = await look();
+      await model('fable'); out.both = await look();
+      await model('opus'); await effort('high'); out.back = await look();
+      out.fits = await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.pc-seg')].every((s) => s.scrollWidth <= s.clientWidth));
+      out.small = await pan.locator('button').evaluateAll((l) => Math.min(...l.map((x) => x.getBoundingClientRect().height)));
+      await model('sonnet'); await shut(); out.sent = await send();
+    """)
+    assert got["first"] == {"m": ["opus"], "e": ["high"], "off": [], "note": "", "form": ["", ""], "line": "Opus · high", "src": "세션 발사 기본값"}
+    assert got["model"] == {**got["first"], "m": ["sonnet"], "form": ["sonnet", ""], "line": "Sonnet · high", "src": "이 대화에만"}
+    assert got["effort"] == {**got["first"], "e": ["max"], "form": ["", "max"], "line": "Opus · max", "src": "이 대화에만"}
+    assert (got["both"]["form"], got["both"]["line"]) == (["fable", "max"], "Fable · max")
+    assert got["back"] == got["first"]
+    assert got["fits"] and got["small"] >= (44 if kind == "phone" else 32)
+    assert got["sent"] == ["sonnet", ""]
+
+
+@needs_browser
+def test_effort_cells_by_keyboard(tmp_path, setting):
+    """← → 는 옆 단계를 바로 고르고, ↑ ↓ 는 effort 칸을 한 자리로 친다. Esc 는 판을 닫고 단추로 돌아간다."""
+    got = _panel(tmp_path, "desk", """
+      const at = () => p.evaluate(() => { const a = document.activeElement; return a.dataset.model || a.dataset.effort || a.className; });
+      await p.locator('.pc-fact[data-pc-model]').focus(); await p.keyboard.press('Enter'); await pan.waitFor(); out.at = [await at()];
+      for (const k of ['ArrowUp', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowDown', 'Enter']) { await p.keyboard.press(k); out.at.push(await at()); }
+      out.end = await look();
+      await p.keyboard.press('Escape'); await pan.waitFor({ state: 'detached' }); out.after = await at();
+    """)
+    assert got["at"] == ["opus", "high", "xhigh", "max", "low", "max", "opus", "sonnet", "sonnet"]
+    assert got["end"]["form"] == ["sonnet", "max"] and "pc-fact" in got["after"]
+
+
+@needs_browser
+@pytest.mark.parametrize("draft,form", [({"m": "opus", "e": "max"}, ["opus", "max"]), ({"m": "gone", "e": "max"}, ["", "max"]),
+                                        ({"m": "sonnet", "e": ""}, ["sonnet", ""]), ({"m": "", "e": "low"}, ["", "low"]), ({"m": "gone", "e": "huge"}, ["", ""])])
+def test_draft_brings_model_and_effort_back_apart(tmp_path, setting, draft, form):
+    """옛 임시저장의 짝도 되살아난다. 목록에서 사라진 쪽만 처음 값이다. 되살리기는 보내기 열쇠를 바꾸지 않는다."""
+    got = _panel(tmp_path, "desk", "await open(); out.now = await look(); out.n = await p.evaluate(() => document.querySelector('[name=nonce]').value);", draft)
+    assert got["now"]["form"] == form and got["n"] == "nonce-0001"
+    assert (got["now"]["m"], got["now"]["e"]) == ([form[0] or "opus"], [form[1] or "high"])
+
+
+@needs_browser
+@pytest.mark.parametrize("kind", ["desk", "phone"])
+def test_levels_the_model_does_not_take(tmp_path, setting, monkeypatch, kind):
+    """안 받는 단계는 흐려지고 안내가 선다. 고른 값은 지우지 않아 다른 모델로 가면 그대로 선다. 기본 구동기가 안 받는 모델은 무엇으로 뜨는지 말한다."""
+    helpers.fake_driver(monkeypatch, tmp_path)
+    setting(driver__on="both", driver__default="api", launch__effort="max")
+    got = _panel(tmp_path, kind, """
+      await open(); out.first = await look();
+      await model('fake-big'); out.big = await look();
+      await model('opus'); out.opus = await look();
+      out.fits = await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+      await effort('low'); out.low = await look();
+    """)
+    off = ["medium", "high", "xhigh", "max"]                  # fake-small 은 low 만 받는다
+    assert got["first"] == {"m": ["fake-small"], "e": ["low"], "off": off, "note": "", "form": ["", ""], "line": "fake-small · low", "src": "「API」 구동기 기본값"}
+    assert got["big"] == {**got["first"], "m": ["fake-big"], "e": [], "off": ["medium", "xhigh", "max"], "note": "이 모델은 max 를 안 받아 high 로 돈다", "form": ["fake-big", ""],
+                          "line": "fake-big · high", "src": "이 대화에만"}
+    assert got["opus"]["note"] == "기본 구동기 API 가 이 모델을 안 받아 fake-small 로 뜬다. 이 모델은 max 를 안 받아 low 로 돈다"
+    assert (got["opus"]["m"], got["opus"]["line"], got["fits"]) == (["opus"], "fake-small · low", True)
+    assert (got["low"]["e"], got["low"]["form"], got["low"]["line"]) == (["low"], ["opus", "low"], "fake-small · low")
+
+
+@needs_browser
+def test_default_cell_when_the_setting_has_no_effort(tmp_path, setting):
+    setting(launch__effort="-")
+    got = _panel(tmp_path, "desk", "await open(); out.a = await look(); await effort('low'); out.b = await look(); await effort('-'); out.c = await look();")
+    assert (got["a"]["e"], got["a"]["line"], got["b"]["form"]) == (["-"], "Opus", ["", "low"]) and got["c"] == got["a"]
+    old = _panel(tmp_path, "desk", "await open(); out.a = await look();", {"m": "opus", "e": "-"})      # 옛 판은 「-」 를 그대로 적었다
+    assert (old["a"]["form"], old["a"]["e"]) == (["opus", ""], ["-"])

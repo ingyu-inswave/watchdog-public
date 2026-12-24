@@ -8,6 +8,7 @@
 import datetime as dt
 import re
 import sqlite3
+import urllib.parse
 
 import notifications
 import notify
@@ -198,9 +199,45 @@ def test_read_all_button_names_everything_it_will_change_while_filtering():
     plain = notifications.render_page("tok")
     assert "답 필요·이상 1건" in plain                                      # 같은 날 같은 제목은 한 줄, 배치·머지는 기록
     assert '<span data-wd-readall data-n="4">모두 읽음</span></button>' in plain
-    html = notifications.render_page("tok", q="없는 글")
-    assert '<span data-wd-readall data-n="4">4건 모두 읽음</span></button>' in html    # 네 갈래 전부(결정 한 줄 + 기록 셋)
+    html = notifications.render_page("tok", q="머지")                        # 거른 것 가운데 안 읽은 줄만 — 글을 지우면 `data-n`
+    assert '<span data-wd-readall data-n="4">2건 모두 읽음</span></button>' in html and '<i hidden data-wd-unread="2"></i>' in html
+    none = notifications.render_page("tok", q="없는 글")
+    assert 'data-keep-label="risk" disabled>' in none and '>0건 모두 읽음</span>' in none      # 0건이면 못 누른다(이슈 #20680)
+    kind = notifications.render_page("tok", kind="merge")
+    assert '<span data-wd-readall data-n="2" data-kinds>2건 모두 읽음</span>' in kind
+    assert "data-wd-readall" not in notifications.render_page("tok", lane="log").split("<script>")[0]     # 「이 갈래 읽음」이 같은 일을 한다
     assert '>1,234건 모두 읽음</span>' in notifications._read_all_form("tok", 1234, "가")
+
+
+def _unread(q="", kind=""):
+    c = tracker.connect()
+    try:
+        k = notifications.parse_kinds(kind)
+        return notifications._unread_of(notifications._found(c, k, q, None)[0]) if q else notifications._found_unread(c, k, None)
+    finally:
+        c.close()
+
+
+def test_read_all_changes_only_what_the_filter_shows_and_can_be_undone():
+    """0건을 걸고 눌러 전부가 읽음이 되던 것(이슈 #20680 D2) — 거른 것만 바꾸고, 방금 읽은 것만 되돌린다."""
+    _put(("batch", "배치"), ("merge", "머지"), ("merge", "머지 둘"), ("decision", "결정 하나"))
+    assert notifications.handle_read({"all": ["1"], "q": ["없는 글"]}) == (200, "", "/notifications?q=" + urllib.parse.quote("없는 글"))
+    assert _unread() == 4
+    _c, _b, loc = notifications.handle_read({"all": ["1"], "q": ["머지 둘"]})
+    first = loc.split("read=")[1]
+    assert _unread() == 3 and _unread("머지 둘") == 0
+    _c, _b, loc = notifications.handle_read({"all": ["1"], "kind": ["merge"], "q": [""]})
+    assert loc.startswith("/notifications?kind=merge&read=") and _unread() == 2
+    _c, _b, loc = notifications.handle_read({"all": ["1"], "q": [""]})
+    assert _unread() == 0
+    page = notifications.render_page("tok", read=loc.split("read=")[1])
+    assert "2건을 읽음으로 바꿨다" in page and 'name="undo" value="' + loc.split("read=")[1] in page
+    assert notifications.handle_read({"undo": [loc.split("read=")[1]], "q": [""]}) == (200, "", "/notifications")
+    assert _unread() == 2                                            # 앞서 읽은 둘은 그대로 읽음이다
+    assert "읽음으로 바꿨다" not in notifications.render_page("tok", read=loc.split("read=")[1])      # 되돌린 뒤에는 줄이 없다
+    for bad in ("", "x", first[:19], "%"):                           # 꼴이 다르면 아무것도 안 되돌린다(초까지면 한 줄 읽음과 겹친다)
+        notifications.handle_read({"undo": [bad]})
+    assert _unread() == 2
 
 
 def test_text_is_escaped_everywhere():

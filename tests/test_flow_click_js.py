@@ -472,7 +472,7 @@ def test_render_page_carries_the_hidden_talk_hint(monkeypatch):
     assert page.index('<div class="wf-bar">') < page.index("data-talk-hint") < page.index('<div class="wf-cols">')
     # 30초 조각(목록 뿌리) 밖이라 갱신이 다시 그리지 않는다
     assert "data-talk-hint" not in fv.render_list([], token="T")
-    assert f"'{fv.HINT_KEY}'" in ui.FLOW_JS and fv.HINT_KEY == "wd:row-values-hint2" and f"'{fv.HINT_KEY_DESK}'" in ui.FLOW_JS
+    assert f"'{fv.HINT_KEY}'" in ui.FLOW_JS and fv.HINT_KEY == "wd:row-values-hint3" and f"'{fv.HINT_KEY_DESK}'" in ui.FLOW_JS
 
 
 _HINT_JS = r"""
@@ -511,7 +511,7 @@ try {
       .filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.className));
     await page.click('[data-hint-x]');
     out.afterX = await shown(page);
-    out.stored = await page.evaluate(() => localStorage.getItem('wd:row-values-hint2'));
+    out.stored = await page.evaluate(() => localStorage.getItem('wd:row-values-hint3'));
     out.oldKey = await page.evaluate(() => localStorage.getItem('wd:tap-talk-hint2'));
     await page.reload(); await page.waitForTimeout(50);
     out.again = await shown(page);
@@ -523,7 +523,7 @@ try {
       .filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.className));
     await page.click('[data-hint-x]');
     out.deskX = await shown(page);
-    out.deskStored = await page.evaluate(() => [localStorage.getItem('wd:row-values-hint-desk'), localStorage.getItem('wd:row-values-hint2')]);
+    out.deskStored = await page.evaluate(() => [localStorage.getItem('wd:row-values-hint-desk2'), localStorage.getItem('wd:row-values-hint3')]);
     await page.reload(); await page.waitForTimeout(50);
     out.deskAgain = await shown(page);
     out.deskText = await page.evaluate(() => document.querySelector('[data-talk-hint] .wf-hd').textContent);
@@ -547,7 +547,7 @@ console.log(JSON.stringify(out));
 
 @needs_browser
 def test_hint_shows_once_on_phone_and_desktop_and_remembers_dismiss(tmp_path):
-    """폰과 데스크톱에 한 번 보이고, 「알았다」가 그 폭의 열쇠(폰 `wd:row-values-hint2`, 데스크톱 `wd:row-values-hint-desk` — 앞 안내의
+    """폰과 데스크톱에 한 번 보이고, 「알았다」가 그 폭의 열쇠(폰 `wd:row-values-hint3`, 데스크톱 `wd:row-values-hint-desk2` — 앞 안내의
     `wd:tap-talk-hint2` 와 다르다)에 '1' 을 적어 다시 열어도 안 뜬다. 옛 안내(#20145·#20255 열쇠)를 닫은 사람에게 글이 바뀌어(이슈 #20284)
     폰·데스크톱 다 한 번 더 뜬다. 누르는 법은 폭에 맞는 하나만 보인다. 저장소가 던지면 알림은 보이고 닫으면 그 쪽에서만 숨는다 — 오류 없이."""
     rows = _rows([_issue(7, title="일곱")])

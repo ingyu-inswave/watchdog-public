@@ -77,11 +77,11 @@ def test_head_of_reads_the_marks():
 function B(a){ return {getAttribute:function(k){ return k in a ? a[k] : null; }}; }
 """
     got = _many(["P.headOf(B({'data-stage-title':'제목','data-stage-sub':'#3','data-faces':'[[\"정보\",\"/issues/3\",0]]',"
-                 "'data-stage-more':'1','data-stage-body':'1'}))",
-                 "P.headOf(B({'data-stage-title':'t','data-faces':'깨짐','data-stage-more':'0'}))",
+                 "'data-stage-more':'1','data-stage-body':'1','data-stage-step':'{\"n\":2,\"of\":5,\"prev\":true,\"next\":false}'}))",
+                 "P.headOf(B({'data-stage-title':'t','data-faces':'깨짐','data-stage-more':'0','data-stage-step':'깨짐'}))",
                  "P.headOf(null)"], pre=pre)
-    assert got[0] == {"t": "제목", "s": "#3", "faces": [["정보", "/issues/3", 0]], "more": True, "body": True}
-    assert got[1] == {"t": "t", "s": "", "faces": [], "more": False, "body": False}
+    assert got[0] == {"t": "제목", "s": "#3", "faces": [["정보", "/issues/3", 0]], "more": True, "body": True, "step": {"n": 2, "of": 5, "prev": True, "next": False}}
+    assert got[1] == {"t": "t", "s": "", "faces": [], "more": False, "body": False, "step": None}
     assert got[2] is None
 
 
@@ -320,6 +320,8 @@ def test_overlay_keys_cover_every_pushed_layer():
     pushed = {}
     for f in sorted(web.glob("*.js")):
         if f.name in ("stage.js", "desk.js"):          # 셸 문서의 위층 기록이다 — 폰 껍데기의 칸 문서에는 실리지 않는다
+            continue
+        if f.name == "share.js":                       # `/app/share` 만 싣는다 — 껍데기가 안 싸는 문서다(이슈 #20652, `test_share_js.py` 가 그것을 잰다)
             continue
         for m in re.finditer(r"(?:pushState\(\s*|push:\s*)\{\s*([A-Za-z_]\w*)\s*:", f.read_text(encoding="utf-8")):
             pushed.setdefault(m.group(1), f.name)
@@ -1296,3 +1298,52 @@ def test_list_end_button_walk_back_stands_the_guard_slot():
     body = _fn_src(js, "function listGo(")
     assert "popTo(cur, i, 'btn').then(function(){ if(atHomeRoot())guard=true; return sync(); })" in body
     assert "popTo(cur, i, 'btn').then(sync)" not in body
+
+
+# 셸이 듣기 전의 변경(이슈 #20669) — 서버가 방금 지어 둔 옛 화면을 먼저 내면 칸 문서의 번호가 껍데기보다 뒤진다. 네 자리: 껍데기보다 옛 문서 ·
+# 같은 번호 문서 · 기동이 다른 문서 · 물음이 오는 사이 다른 문서로 바뀐 칸
+_MISSED = r"""
+var asked=[], fed=[], reply={status:200, json:function(){ return {seq:9, boot:'b1', kinds:['issues'], iids:[7]}; }};
+function base(){ return ''; } function fetch(u){ asked.push(u); return Promise.resolve(reply); }
+function mk(seq, boot){
+  var b={getAttribute:function(k){ return k==='data-fresh-seq'?String(seq):k==='data-fresh-boot'?boot:'issues'; }};
+  return {id:'t'+seq+boot, _w:{document:{body:b}}, seq:0, began:0, t0:0, news:false};
+}
+function win(t){ return t._w; } function feed(t, ev){ fed.push([t.id, ev.seq, ev.kinds, ev.iids]); } function draw(){}
+"""
+
+
+def _missed_case(pre, names, js, floor):
+    fns = "\n".join(_fn_src(js, f"function {n}(") for n in names)
+    call = "catchUp(t, t._w)"
+    return _node(_MISSED + pre + fns + f"""
+function go(t){{ tabs.push(t); {call}; }}
+var tabs=[], old=mk(3,'b1'), same=mk(5,'b1'), other=mk(3,'b0'), gone=mk(4,'b1');
+{floor}=5;
+go(old); go(same); go(other); go(gone); gone._w={{document:{{body:{{}}}}}};
+setTimeout(function(){{ console.log(JSON.stringify({{asked:asked, fed:fed}})); }}, 20);
+""")
+
+
+_MISSED_WANT = {"asked": ["/fresh?since=3&boot=b1", "/fresh?since=4&boot=b1"], "fed": [["t3b1", 9, ["issues"], [7]]]}
+
+
+def test_stage_asks_once_for_changes_before_it_listened():
+    """폰 단계 껍데기 — 껍데기가 듣기 전 번호의 문서만 그 번호로 한 번 묻고 그 칸에만 나눈다(이슈 #20669). 그새 문서가 바뀐 칸에는 안 나눈다."""
+    got = _missed_case("var P={roles:function(){ return {}; }}, stacks={}, heard=[], fboot='b1', ffloor=0;\n",
+                       ("catchUp", "missed"), str(ui.STAGE_JS), "ffloor")
+    assert got == _MISSED_WANT, got
+
+
+def test_desk_asks_once_for_changes_before_it_listened():
+    """한 창 여러 칸의 셸도 같다(이슈 #20669). 걷힌 칸에도 안 나눈다(`tabs` 에 없다)."""
+    got = _missed_case("var heard=[], bootId='b1', floor=0;\n", ("catchUp", "missed"), str(ui.DESK_JS), "floor")
+    assert got == _MISSED_WANT, got
+
+
+def test_shells_floor_follows_dropped_changes():
+    """들은 변경이 넘쳐 버려지면 그 번호까지는 들은 것이 아니다 — 바닥이 따라 올라야 그보다 옛 문서가 다시 묻는다(이슈 #20669)."""
+    assert "if(heard.length>HEARD_MAX)ffloor=heard.shift().seq;" in _fn_src(str(ui.STAGE_JS), "function hear(")
+    assert "if(heard.length>HEARD_MAX)floor=heard.shift().seq;" in _fn_src(str(ui.DESK_JS), "function share(")
+    for js, line in ((str(ui.STAGE_JS), "ffloor=+fseq||0;"), (str(ui.DESK_JS), "floor=+seq||0;")):
+        assert line in js, line

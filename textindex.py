@@ -205,12 +205,13 @@ def _drop():
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
-def parse_chunks(q):
+def parse_chunks(q, fold=True):
     """질의 → 덩어리 목록: NFKC(호환 자모 제외)·소문자 → 제어 글자(NUL 등 — FTS5 구를 `unterminated string`
     으로 깨뜨린다)를 공백으로 → 공백으로 가름 → 감싼 따옴표 걷기 → 구분자로만 된 것과 `\\w` 가 없는 것 버림 →
-    중복 제거 → 12개 상한."""
+    중복 제거 → 12개 상한. `fold` 를 끄면 소문자로 접지 않는다(대소문자를 가리는 원문 훑기)."""
     out = []
-    for c in _CONTROL.sub(" ", searchq.nfkc_keep_jamo(q or "")).lower().split():
+    text = _CONTROL.sub(" ", searchq.nfkc_keep_jamo(q or ""))
+    for c in (text.lower() if fold else text).split():
         c = c.strip('"')
         if not c or searchq._ONLY_SEP.match(c) or not _WORD.search(c) or c in out:
             continue
@@ -251,12 +252,14 @@ def _asof(conn, kinds):
 
 
 def search(q, *, kinds, limit=50, per_kind=None, injected=False, exact=False,
-           deadline=None, cancel=None, grades=None):
+           deadline=None, cancel=None, grades=None, body_k=None):
     """본문 색인에서 `q` 를 찾는다 → `Result`. `kinds` 는 모드가 허용한 문서 종류다(부르는 쪽이 고른다).
     `deadline` 은 `time.monotonic()` 기준 절대 시각, `cancel` 은 `threading.Event` 꼴(`is_set()`).
     `exact` 면 질의 전체를 접두 없는 구 하나로 친다. 기본은 주입 표식이 선 대화 문서를 뺀다.
     `grades` 는 (하한, 상한) 등급 — 순위를 매기기 전에 그 밖의 맞음을 뺀다. 상위 `limit` 을 자른 뒤 거르면
-    제목 맞음이 많은 말에서 본문 맞음이 0행이 된다(이슈 #1449 리뷰)."""
+    제목 맞음이 많은 말에서 본문 맞음이 0행이 된다(이슈 #1449 리뷰).
+    `body_k` 는 최근 것부터 받는 본문 후보 수다(기본 `BODY_K`). 여러 행을 하나로 접는 쪽(이슈 탭)은 크게 준다 — 최근 기록이
+    몇 이슈에 몰리면 나머지 이슈가 후보에 못 든다."""
     kinds = tuple(dict.fromkeys(kinds or ()))
     conn = _conn()
     if conn is None:
@@ -270,7 +273,7 @@ def search(q, *, kinds, limit=50, per_kind=None, injected=False, exact=False,
             return Result([], asof, False, False, None)
         return _search(conn, chunks, kinds, asof, limit=limit, per_kind=per_kind,
                        injected=injected, exact=exact, deadline=deadline, cancel=cancel, grades=grades,
-                       phrase=searchq.phrase(q))
+                       phrase=searchq.phrase(q), body_k=BODY_K if body_k is None else body_k)
     except sqlite3.Error as e:
         return Result([], {k: None for k in kinds}, False, False, f"{type(e).__name__}: {e}")
     finally:
@@ -278,7 +281,7 @@ def search(q, *, kinds, limit=50, per_kind=None, injected=False, exact=False,
 
 
 def _search(conn, chunks, kinds, asof, *, limit, per_kind, injected, exact, deadline, cancel, grades=None,
-            phrase=None):
+            phrase=None, body_k):
     def halt(tail):
         return bool((cancel is not None and cancel.is_set())
                     or (deadline is not None and _clock() > deadline - tail))
@@ -320,10 +323,12 @@ def _search(conn, chunks, kinds, asof, *, limit, per_kind, injected, exact, dead
         where += f" AND fts_word.rowid >= {int(rng[0])} AND fts_word.rowid < {int(rng[1])}"
     # bm25 는 전체 질의에만 건다 — bm25 의 idf 는 구마다 맞은 문서 수를 세느라 doclist 를 끝까지 돈다(말뭉치에
     # 비례). 제목·본문 열 질의는 등급만 정하니 id 만 받는다
-    frm = f" FROM fts_word JOIN doc d ON d.id = fts_word.rowid WHERE fts_word MATCH ? AND {where}"
+    # `CROSS JOIN` 은 색인부터 훑으라고 차례를 못 박는 것이다. SQLite 3.55 의 계획기는 무리 하나만 물으면 종류(`idx_doc_kind`)부터
+    # 훑고 행마다 색인을 다시 뒤져 끝나지 않았다(이슈 #20670)
+    frm = f" FROM fts_word CROSS JOIN doc d ON d.id = fts_word.rowid WHERE fts_word MATCH ? AND {where}"
     sel = f"SELECT d.id, bm25(fts_word, {w})" + frm
     only = "SELECT d.id" + frm
-    recent = f" ORDER BY fts_word.rowid DESC LIMIT {BODY_K}"
+    recent = f" ORDER BY fts_word.rowid DESC LIMIT {int(body_k)}"
     grade, score = {}, {}                       # id → 등급 / 전체 질의의 bm25
     in_title, in_body = set(), set()            # 그 열에 FTS 덩어리가 모두 있는 id
     cut = stopped = False
@@ -355,7 +360,7 @@ def _search(conn, chunks, kinds, asof, *, limit, per_kind, injected, exact, dead
                     body_hit(r)
             n = each(f"SELECT d.id, bm25(fts_word, {w}), bm25(fts_word, 1, 0, 0), bm25(fts_word, 0, 1, 0)" + frm
                      + recent, (expr, *kinds), one_hit)
-            cut = n >= BODY_K
+            cut = n >= body_k
             if cut:
                 if titled:
                     each(only + f" ORDER BY fts_word.rowid DESC LIMIT {TITLE_K}",
@@ -367,9 +372,9 @@ def _search(conn, chunks, kinds, asof, *, limit, per_kind, injected, exact, dead
             if titled:
                 each(only + f" ORDER BY fts_word.rowid DESC LIMIT {TITLE_K}", ("{title} : (" + expr + ")", *kinds),
                      title_hit)
-            # 전체 — 최근 바뀐 순 상위 BODY_K(등급 3). 여기가 상한에 닿아야 「더 있다」 다 — 제목·본문 열
+            # 전체 — 최근 바뀐 순 상위 `body_k`(등급 3). 여기가 상한에 닿아야 「더 있다」 다 — 제목·본문 열
             # 질의의 상한은 등급만 낮출 뿐 문서를 잃지 않는다(전체가 그 문서를 이미 받는다)
-            cut = each(sel + recent, (expr, *kinds), any_hit) >= BODY_K
+            cut = each(sel + recent, (expr, *kinds), any_hit) >= body_k
             # 요약·본문 열(등급 2)
             each(only + recent, ("{body} : (" + expr + ")", *kinds), body_hit)
     except _Stop:

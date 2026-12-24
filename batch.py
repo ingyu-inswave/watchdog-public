@@ -39,6 +39,7 @@ import chain_state  # 작업 중 사라진 회차 판정(이슈 #20112) — chai
 import claude_run
 import config
 import coord      # 조정 이슈 결정 재개(이슈 #841) — coord 는 batch 를 모른다
+import copystate  # 사본 상태(이슈 #20676)
 import defaults
 import dispatch
 import driver
@@ -150,6 +151,11 @@ _CUT_GATE_EFFECT_PAYLOAD = (
     "30→25%. 기준선은 300K·30% 시절 값이다 — 판당 relay 횟수(P1)는 이 변경만으로도 "
     "늘 수 있으니 결정 로그 행의 `threshold` 로 전후를 갈라 비교하고, 섞어서 "
     "게이트 효과로 읽지 마라.\n"
+    "\n"
+    "**또 바뀌었다(2026-12-24, 이슈 #20692)**: 절단선이 250K 고정이 아니라 세션마다 다르다 — 발사 때의 컨텍스트 상한(40% 면 "
+    "400K)이고, 관제소가 띄우지 않은 세션은 설정 기본값, 조수는 250K 그대로다. 보류 상한은 `min(600K, 선의 두 배)` 라 선이 600K "
+    "이상인 세션에는 보류가 없다. 결정 로그 행의 `threshold`·`ceiling` 으로 묶음을 갈라 같은 선끼리만 비교해라. "
+    "S1 과 실패 판정의 「peak>600k」 는 선이 600K 보다 낮은 세션에만 쓴다.\n"
     "\n"
     "**표본이 모자라면 판정하지 마라.** 첫 회차(2026-09-18)는 가동 5일차라 표본이 "
     "기준선의 4분의 1 수준이다 — 중간 점검으로 보고하고 다음 측정 시점을 제안해라. "
@@ -338,6 +344,17 @@ CATALOG = {
         "action": "command",
         "run": "secretary_swap",
         "seed": [("*", "13:30")],
+    },
+    # 사본 보내기(이슈 #20676) — 설정 `copy.pc` 를 고른 관제소의 사본을 그 PC 에 둔다. 배치 10분 tick 이 부른다(`console_copy_tick`,
+    # `secretary-swap` 과 같은 꼴) — 이 잡의 켬·끔과 이력이 그 몫을 든다. 자동 실행 세 조건: ① 무엇을 보낼지는 코드(`consolecopy`)가 정하고
+    # ② 이 잡을 끄거나 스케줄을 모두 끄거나 설정을 「없음」으로 두면 안 돌며 ③ 못 띄웠거나 처음 진 때와 다시 나은 때에 `batch_run` 한 줄이
+    # 남는다(tick 마다 남기면 하루 144줄이다). 늦음은 `selfcheck` 가 따로 알린다. 스케줄 실행(공장값 매일 12:30 — 매시 :10·:50 과
+    # 새벽 칸, :00·:20·:40 을 피한다)과 「지금 실행」은 같은 함수로 한 회차를 띄운다. `run` 은 자식 유닛으로 던지고 바로 돌아온다.
+    "console-copy": {
+        "name": "사본 보내기(10분마다)",
+        "action": "command",
+        "run": "console_copy",
+        "seed": [("*", "12:30")],
     },
     # 이슈 관리인(이슈 #914) — 판정 대기 백로그를 위임 정책 안에서 처리하는 정기 세션.
     # 평일 09·13·17시. 볼 이슈가 0건이거나 앞 회차 실행권이 열려 있으면 게이트가 접는다.
@@ -543,7 +560,61 @@ def effect_every_4_weeks(manual=False, today=None):
     return False, f"4주 주기 — 다음 회차 {nxt.isoformat()}"
 
 
+def console_copy(now=None):
+    """사본 한 회차를 띄운다(이슈 #20676) — `(ok, 한 줄)`. 카탈로그 러너와 10분 tick 이 같이 부른다.
+
+    못 띄웠으면 까닭을 상태 파일에도 적어 화면과 점검이 말하게 한다. 도는 회차가 있으면 그 기록은 두고 간다."""
+    ts = float(now) if isinstance(now, (int, float)) else time.time()
+    conn = tracker.connect()
+    try:
+        pc = defaults.get(conn, "copy.pc")
+        registered = bool(pc) and pc in defaults.copy_pc_names(conn)
+    finally:
+        conn.close()
+    if not pc:
+        return True, "설정 「사본을 둘 PC」 가 「없음」이라 보내지 않았다"
+    if not registered:
+        ok, line = False, f"등록 안 된 PC: {pc} — 사본을 보내지 않았다"
+    else:
+        try:
+            import consolecopy              # 함수 안 — 꺼진 관제소는 보내는 모듈을 싣지 않는다
+            ok, line = consolecopy.run_batch()
+        except Exception as e:  # noqa: BLE001 — 보내는 모듈의 어떤 실패든 「못 띄웠다」다
+            ok, line = False, f"사본 회차를 못 띄웠다: {e}"
+    if not ok and not copystate.status(pc, ts)["running"]:
+        copystate.begin(pc, ts)
+        copystate.finish(ts, False, line)
+    return ok, line
+
+
+def console_copy_tick(now=None) -> tuple[int, str]:
+    """배치 tick 의 「사본 보내기」 몫(이슈 #20676) — (남긴 줄 수, 요약). 설정이 비었거나 잡이 꺼졌으면 아무것도 안 한다.
+
+    회차를 띄우고, 나쁜 상태(못 띄움·앞 회차가 짐)가 지난 줄과 달라졌을 때만 `batch_run` 한 줄을 남긴다."""
+    ts = float(now) if isinstance(now, (int, float)) else time.time()
+    conn = tracker.connect()
+    try:
+        job = tracker.batch_job_by_key(conn, "console-copy")
+        if job is None or catalog_off(conn, "console-copy"):
+            return 0, ""
+        pc = defaults.get(conn, "copy.pc")
+        if not pc:
+            return 0, ""
+        ok, line = console_copy(ts)
+        bad = line if not ok else copystate.status(pc, ts)["error"]
+        last = conn.execute("SELECT ok FROM batch_run WHERE job_id=? AND detail LIKE '[10분 차례]%' ORDER BY id DESC LIMIT 1",
+                            (job["id"],)).fetchone()
+        if bool(bad) == (last is not None and not last["ok"]):
+            return 0, ""
+        summary = bad or f"나았다 — {line}"
+        tracker.batch_mark_run(conn, job["id"], None, "", not bad, f"[10분 차례] {summary}", consume=False)
+        return 1, summary
+    finally:
+        conn.close()
+
+
 RUNNERS = {
+    "console_copy": console_copy,
     "issue_triage": issue_triage.run_batch,
     "hold_review": hold_review.run_batch,
     "dispose_digest": disposition.run_batch,
@@ -704,11 +775,10 @@ PRESET_LABELS = (("weekday", "평일"), ("daily", "매일"),
 
 # ── 잡별 세션 발사 옵션(이슈 #477 Task 3) ────────────────────────────────
 #
-# **값 목록을 여기서 새로 적지 않는다.** 모델의 정본은
-# `defaults.SESSION_MODELS`(발사 카드·`/settings` 가 쓰는 그 목록), effort 의
-# 정본은 `claude_run.EFFORT_LEVELS`(CLI 계약)다 — 목록을 복제하면 select 가
-# 여는 값과 ssh 경계 검증이 갈린다(`defaults` 머리말이 같은 말을 한다).
-# 여기서 붙이는 것은 **라벨뿐**이다.
+# **값 목록을 여기서 새로 적지 않는다.** 보기는 켠 구동기의 목록
+# (`driver.model_names`·`effort_names`)이고 받는 값은 실린 구동기의 것
+# (`driver.model_ok`·`effort_ok`)이다 — 목록을 복제하면 select 가 여는 값과
+# 경계 검증이 갈린다. 여기서 붙이는 것은 **라벨뿐**이다.
 #
 # **빈 문자열이 '지정 안 함' 이다 — 발사 카드의 '-' 가 아니다.** 옛 잡 행은
 # 이 칸이 '' 이고 그 행은 플래그 없이 떠야 오늘 동작과 바이트 동일하다.
@@ -716,13 +786,27 @@ PRESET_LABELS = (("weekday", "평일"), ("daily", "매일"),
 # 배치까지 새어 들어와, 사람이 아무것도 안 골랐는데 이미 도는 잡의 모델이
 # 조용히 바뀐다.
 JOB_UNSET = ""
-JOB_MODELS = (JOB_UNSET,) + tuple(m for m in defaults.SESSION_MODELS
-                                  if m != "-")
-JOB_MODEL_OPTIONS = ((JOB_UNSET, "모델 — 지정 안 함"),) + tuple(
-    (m, m) for m in JOB_MODELS if m)
-JOB_EFFORTS = (JOB_UNSET,) + tuple(claude_run.EFFORT_LEVELS)
-JOB_EFFORT_OPTIONS = ((JOB_UNSET, "effort — 지정 안 함"),) + tuple(
-    (e, f"effort {e}") for e in claude_run.EFFORT_LEVELS)
+
+
+def job_model_options(conn=None):
+    """잡의 모델 칸 보기 — 「지정 안 함」과 켠 구동기의 모델."""
+    return ((JOB_UNSET, "모델 — 지정 안 함"), *((m, m) for m in driver.model_names(conn)))
+
+
+def job_effort_options(conn=None):
+    """잡의 effort 칸 보기 — 「지정 안 함」과 켠 구동기의 effort."""
+    return ((JOB_UNSET, "effort — 지정 안 함"), *((e, f"effort {e}") for e in driver.effort_names(conn)))
+
+
+def _job_picks(job):
+    """잡 행의 두 칸 `((모델 보기, 지금 모델), (effort 보기, 지금 effort))`. 지금 값이 보기에 없으면(그 구동기를 껐거나 플러그인이
+    내려갔다) 이슈의 「다음 발사」 칸처럼 넣는다 — 안 넣으면 「지정 안 함」으로 서서 시각만 고쳐 저장해도 값이 지워진다."""
+    def one(options, ok, cur, what):
+        if cur in [v for v, _label in options]:
+            return options, cur
+        return (*options, *issues._preset_options((), ok, cur, what)), cur
+    return (one(job_model_options(), driver.model_ok, (job.get("model") or "").strip(), "모델"),
+            one(job_effort_options(), driver.effort_ok, (job.get("effort") or "").strip(), "effort"))
 
 
 def job_launch_opts(job):
@@ -732,13 +816,14 @@ def job_launch_opts(job):
     허용목록 밖이면 (None, None, 사유)다. **폴백으로 접지 않는다**: 이
     문자열은 ssh 경계를 넘어 원격 셸 커맨드에 실리고, 특히 model 은
     `claude_run.build_argv` 에 검증이 없어(effort 는 거기서 ValueError 가
-    난다) 이 자리가 유일한 그물이다. 화면이 이미 거르지만 DB 를 손으로
+    난다) 이 자리가 유일한 그물이다. 실린 다른 구동기의 값은 받고, 띄울
+    구동기에 맞추는 것은 `driver.fit` 몫이다. 화면이 이미 거르지만 DB 를 손으로
     고치거나 옛 코드가 남긴 값이 여기까지 올 수 있다."""
     model = (job.get("model") or "").strip()
     effort = (job.get("effort") or "").strip()
-    if model not in JOB_MODELS:
+    if model and not driver.model_ok(model):
         return None, None, f"허용 목록 밖 모델이다: {model!r}"
-    if effort not in JOB_EFFORTS:
+    if effort and not driver.effort_ok(effort):
         return None, None, f"허용 목록 밖 effort 다: {effort!r}"
     return (model or None), (effort or None), ""
 
@@ -748,6 +833,16 @@ def opts_summary(model, effort):
     bits = [b for b in (f"model {model}" if model else "",
                         f"effort {effort}" if effort else "") if b]
     return " · ".join(bits)
+
+
+def job_opts_words(job):
+    """잡 행의 세션 옵션 글 — 지금 띄우면 실제로 쓸 값이다(`driver.launch_values`). 저장값이 바뀌어 뜨면 「고른 값」을 덧붙인다.
+    빈 칸을 구동기가 채운 것은 바꾼 것이 아니다."""
+    model, effort = job.get("model") or "", job.get("effort") or ""
+    run_model, run_effort = driver.launch_values(model, effort)
+    words = opts_summary(run_model, run_effort)
+    picked = opts_summary(model if run_model != model else "", effort if run_effort != effort else "")
+    return f"{words} (고른 값 {picked})" if picked else words
 
 
 def _dows(dow):
@@ -1466,7 +1561,8 @@ def _launch_session(job, item, payload, cwd, model, effort):
         res = dispatch.run_claude(
             payload, seq=job["id"], cwd=cwd,
             display=f'batch-{job["key"]}', skip_perms=True,
-            model=model, effort=effort, kind="session")
+            model=model, effort=effort, kind="session",
+            picked=("model", "effort"))     # 잡 칸의 값은 사람이 고른 것이다 — 발사 기본과 같아도 바꿔 띄웠으면 말한다
         _label, rc, out = res
     except subprocess.TimeoutExpired:
         # **여기서도 표식을 찍는다**(리뷰 I2). 타임아웃은 rc 를 아예 못 받는 제3의
@@ -4879,12 +4975,21 @@ def _wake_booked(conn) -> str:
             f" WHERE e.issue_id=issue_task.id AND e.kind='{pan_ledger.RESV_ON_EV}'))")
 
 
+def _wake_here(conn) -> str:
+    """깨우기 행 고르기의 「내 담당 + 이 PC 몫」 SQL 조각(이슈 #20690). 회차(`issue_session`)와 예약 사건은 콘솔마다의 기록이라 다른 PC 로
+    안 간다 — 있으면 이 PC 에서 하던 일이다."""
+    return (f"{tracker.mine_clause(conn, 'issue_task.id')} AND ({tracker.auto_clause(conn, 'issue_task.id')}"
+            " OR EXISTS (SELECT 1 FROM issue_session hs WHERE hs.issue_id=issue_task.id)"
+            f" OR EXISTS (SELECT 1 FROM session_event he WHERE he.issue_id=issue_task.id AND he.kind='{pan_ledger.RESV_ON_EV}'))")
+
+
 def _wake_rows(conn, where, arg=None):
     """닫히지 않은 내 담당 이슈 가운데 `where` 에 맞는 행과 그 판 장부 — 날짜 깨우기(`wake_waiting_pans`)와 조건 깨우기
     (`wake_cond_met`)가 같이 쓰는 행 고르기다. 행은 깨우기 바로 앞에서 다시 읽는다 — 앞 이슈를 띄우는 몇 초 사이에 사람이 날짜를
-    바꿀 수 있다. 팀 이슈는 내 담당만(판 C 3.9). 일반 대화는 안 든다 — 예약 창과 `--wait-until` 이 거절해 걸 길이 없고, 첫 글 원문이
+    바꿀 수 있다. 팀 이슈는 내 담당만(판 C 3.9)이고, 팀 이슈를 자동으로 맡지 않는 PC(`tracker.auto_clause`, 이슈 #20690)는 제가 띄운
+    회차나 제가 건 예약이 있는 것만 깨운다 — 남의 PC 가 건 예약을 먼저 집으면 못 띄우고 「깨움」만 남겨 그 PC 가 안 깨운다. 일반 대화는 안 든다 — 예약 창과 `--wait-until` 이 거절해 걸 길이 없고, 첫 글 원문이
     본문이라 붙여 넣은 남의 판 장부를 제 예약으로 읽게 된다(이슈 #20544)."""
-    sql = f"FROM issue_task WHERE state<>'done' AND {where} AND {tracker.mine_clause(conn, 'issue_task.id')}"
+    sql = f"FROM issue_task WHERE state<>'done' AND {where} AND {_wake_here(conn)}"
     args = () if arg is None else (arg,)
     for r in conn.execute(f"SELECT id {sql} ORDER BY id", args).fetchall():
         row = conn.execute(f"SELECT * {sql} AND id=?", (*args, r["id"])).fetchone()
@@ -5067,6 +5172,18 @@ def wake_tick(now=None) -> tuple[int, str]:
         summary = _wake_summary(outs)
         tracker.batch_mark_run(conn, job["id"], None, "", errors == 0, f"[10분 차례] {summary}", consume=False)
         return woken, summary
+    finally:
+        conn.close()
+
+
+def note_child_run(key, ok, detail):
+    """카탈로그 잡이 떼어 띄운 자식의 결과 한 줄 — 부모는 「시작」만 남기고 끝나므로, 자식이 진 까닭은 여기로 잡의 이력에 선다
+    (이슈 #20690). 슬롯은 건드리지 않는다. 그 잡 행이 없으면 아무것도 안 한다."""
+    conn = tracker.connect()
+    try:
+        job = tracker.batch_job_by_key(conn, key)
+        if job is not None:
+            tracker.batch_mark_run(conn, job["id"], None, "", ok, detail, consume=False)
     finally:
         conn.close()
 
@@ -6350,7 +6467,7 @@ def _sched_rows(token, job, scheds):
     return "".join(out)
 
 
-def _select(name, options, current):
+def _select(name, options, current, attrs=""):
     """select 한 벌. `issues._select` 와 같은 모양이지만 **그쪽을 import 하지
     않는다** — `batch_job` 표를 아는 모듈은 batch.py·tracker.py 둘뿐이라는
     불변식(`tests/test_batch_eff_net.py`)과 무관하게, 배치가 이슈 화면을
@@ -6358,7 +6475,7 @@ def _select(name, options, current):
     opts = "".join(
         f'<option value="{ui.esc(v)}"{" selected" if v == current else ""}>'
         f'{ui.esc(label)}</option>' for v, label in options)
-    return f'<select name="{ui.esc(name)}">{opts}</select>'
+    return f'<select name="{ui.esc(name)}"{attrs}>{opts}</select>'
 
 
 def is_session_job(job):
@@ -6407,6 +6524,11 @@ def run_label(job, ok, detail=""):
 OPTS_SHOWN = '<input type="hidden" name="opts_shown" value="1">'
 
 
+def _mp_attrs(what):
+    """모델·effort 칸의 짝 표지(`web/modelpick.js`) — 짝은 같은 폼 안에서 찾으니 열쇠는 잡마다 같다."""
+    return f' data-mp-{what}="job" data-mp-use="session"'
+
+
 def _opts_rows(job):
     """세션 발사 옵션 칸 — **세션을 띄우는 잡에만** 낸다(이슈 #477 Task 3).
 
@@ -6414,12 +6536,13 @@ def _opts_rows(job):
     쓰인다 — 칸을 내면 화면이 거짓말을 한다(고른 모델로 뜨는 것이 없다)."""
     if not is_session_job(job):
         return ""
+    model, effort = _job_picks(job)
     return (
         '<div class="row"><div class="row-main">'
         '<span class="flabel">세션 옵션</span>'
         + OPTS_SHOWN
-        + _select("model", JOB_MODEL_OPTIONS, (job.get("model") or "")) + " "
-        + _select("effort", JOB_EFFORT_OPTIONS, (job.get("effort") or ""))
+        + _select("model", *model, _mp_attrs("model")) + " "
+        + _select("effort", *effort, _mp_attrs("effort"))
         + '<div class="row-detail">둘 다 「지정 안 함」이면 지금처럼 플래그 '
           '없이 뜬다(계정·CLI 기본).</div></div></div>')
 
@@ -6800,7 +6923,7 @@ def _values_html(job, scheds, now, st, refs):
     """펼친 칸의 값 줄 — 스케줄, 다음, (놓침이면) 놓친 예정, (실패가 있으면) 마지막 실패의 글 전부."""
     sched = _hook_word(job) or _sched_summary(scheds)
     # 세션 잡은 무엇으로 뜨는지도 여기서 말한다 — 사람이 안 보는 시각에 뜨는 세션이라 편집을 펴야만 보이면 되짚게 된다.
-    opts = opts_summary(job.get("model") or "", job.get("effort") or "") if is_session_job(job) else ""
+    opts = job_opts_words(job) if is_session_job(job) else ""
     nxt = ui.esc(_block_text(st)) or _next_word(job, scheds, now)
     rows = [("스케줄", ui.esc(" · ".join(x for x in (sched, opts) if x))),
             ("다음", _two(nxt, "꺼져 있어 돌지 않는다") if nxt else NOT_AUTO)]
@@ -6985,10 +7108,11 @@ def _mq_opts(job):
 
     def sel(name, options, cur, lab):
         opts = "".join(f'<option value="{ui.esc(v)}"{" selected" if v == cur else ""}>{ui.esc(t)}</option>' for v, t in options)
-        return f'<select name="{name}" aria-label="{lab}">{opts}</select>'
+        return f'<select name="{name}" aria-label="{lab}"{_mp_attrs(name)}>{opts}</select>'
+    model, effort = _job_picks(job)
     return ('<fieldset class="times opts"><legend>세션 옵션</legend>' + OPTS_SHOWN + '<div class="tr">'
-            + sel("model", JOB_MODEL_OPTIONS, (job.get("model") or ""), "모델")
-            + sel("effort", JOB_EFFORT_OPTIONS, (job.get("effort") or ""), "effort")
+            + sel("model", *model, "모델")
+            + sel("effort", *effort, "effort")
             + '</div><p class="o-note">둘 다 「지정 안 함」이면 플래그 없이 뜬다(계정·CLI 기본).</p></fieldset>')
 
 
@@ -7008,7 +7132,7 @@ def _mq_vals(job, runs, st, refs, landed=False):
     elif kind == "recovered" and bad and good:
         rows.append(("회복", f'마지막 실패 {_mdhm(bad["at"])} · 그 뒤 성공 {_mdhm(good["at"])}'))
     if is_session_job(job):
-        rows.append(("세션 옵션", ui.esc(opts_summary(job.get("model") or "", job.get("effort") or "") or "지정 안 함 — 계정·CLI 기본")))
+        rows.append(("세션 옵션", ui.esc(job_opts_words(job) or "지정 안 함 — 계정·CLI 기본")))
     if kind != "fail" and bad and bad.get("id") not in {r.get("id") for r in runs[:RUNS_SHOWN]}:
         rows.append(_fail_row(bad, refs))
     if not rows:
@@ -8131,7 +8255,8 @@ def render_page(token, now=None, saved=None, raced=None, gated=None, q="", timer
         # 맨 아래 줄은 조각 자리(이슈 #1051). 자리를 밝힌 조각(`batch.place`)은 제 판에 서고, 그 판이 없으면 여기 선다(판단 84).
         + plugin_registry.render_fragments("batch.footer") + rest
         + f'</div><script>{ui.FILTERBOX_JS}</script><script>{ui.LANDING_JS}</script><script>{ui.LISTFIND_JS}</script>'
-          f'<script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script><script>{ui.BATCHTEAM_JS}</script>')
+          f'<script>{ui.SWIPE_JS}</script><script>{ui.BATCH_JS}</script><script>{ui.BATCHTEAM_JS}</script>'
+        ) + ui.modelpick_tags(driver.pick_data())
     return ui.page("배치", body, active="/batch",
                    subtitle=f'켜짐 {on} · 지금도 실패 {n["fail"]} · 놓침 {n["miss"]} · 10분마다 확인')
 
@@ -8291,9 +8416,10 @@ def parse_opts_form(job, form):
         cur_m = cur_e = ""
     model = (form.get("model") or [cur_m])[0].strip()
     effort = (form.get("effort") or [cur_e])[0].strip()
-    if model not in JOB_MODELS:
+    # 저장된 그대로인 값은 지나간다 — 플러그인이 내려간 잡의 시각도 고칠 수 있어야 한다(띄우기는 `job_launch_opts` 가 막는다)
+    if model and model != (job.get("model") or "").strip() and not driver.model_ok(model):
         return None, f"모델이 허용 목록 밖이다: {model!r}"
-    if effort not in JOB_EFFORTS:
+    if effort and effort != (job.get("effort") or "").strip() and not driver.effort_ok(effort):
         return None, f"effort 가 허용 목록 밖이다: {effort!r}"
     return (model, effort), ""
 
@@ -8672,6 +8798,13 @@ if __name__ == "__main__":
             print(f"[batch] secretary-swap-tick: {_summary}", file=sys.stderr, flush=True)
     except Exception as _e:                                 # noqa: BLE001
         print(f"[batch] secretary-swap-tick 실패: {_e}", file=sys.stderr, flush=True)
+    try:
+        # 사본 보내기 10분 몫(이슈 #20676) — 설정 「사본을 둘 PC」가 비었거나 잡이 꺼졌으면 그 자리에서 돌아간다.
+        _n, _summary = console_copy_tick(_now_arg)
+        if _summary:
+            print(f"[batch] console-copy-tick: {_summary}", file=sys.stderr, flush=True)
+    except Exception as _e:                                 # noqa: BLE001
+        print(f"[batch] console-copy-tick 실패: {_e}", file=sys.stderr, flush=True)
     try:
         # 한도로 선 세션 깨우기(이슈 #20275) — 계정 여유 재개 바로 앞이다. 활성 계정에 여유가 없거나 끈 설정이면 그 자리에서 돌아간다.
         _n, _summary = limit_wake(_now_arg)

@@ -17,6 +17,7 @@
 | 키 층(`web/keys.js`)의 `case` 글자와 키 표 줄은 서로 하나씩 맞는다 | `tests/test_key_registry.py`(R5) |
 | 화면 이동 글자(`g`+글자)는 화면마다 하나, 겹치지 않는다. 새 화면이면 메뉴 골든도 고친다 | `tests/test_keys.py`, `tests/test_menu_golden.py` |
 | 글자는 `kbdbase` 의 `ch(e)`(물리 자리 `e.code`)로 읽는다. `e.key` 를 바로 비교하면 한글 자판에서 안 먹는다 | `tests/test_key_registry.py`(R7) |
+| 글 칸에 친 글자는 글자이고, 누른 단추는 제 일을 한다(이슈 #20680). 글쇠를 앞 칸이나 다른 문서로 넘기는 자리는 먼저 글 칸인지 보고, 단추가 못 한 일은 화면이 까닭을 말한다 | `tests/test_desk_js.py`(셸의 글 칸 판정과 차례) |
 | 키로 누른 결과는 마우스로 누른 것과 똑같다(확인 창, 연타 막이 그대로). 단축키는 「그 화면 어디서나 그 키가 그 단추를 누른 것과 같은」 단추에만 달고, 그 단추 툴팁 끝 글쇠와 `aria-keyshortcuts` 를 함께 단다 | `tests/test_keytable.py`(ACTS 꼴만) |
 | 단축키를 끄면 맨 글쇠는 모두 꺼지고 Esc 복귀, 거르기 칸 ↓·Enter, Ctrl+K, Shift 두 번만 남는다. 폰에는 키 글자를 그리지 않는다 | `tests/test_keys_layer_js.py`(일부) |
 | 겹친 층(시트·판·상자·메뉴)의 Esc 는 맨 위 층 하나만 닫는다. 열린 층은 `_kb0.takeEsc(e)`(`web/kbdbase.js`)로 받는다 — 앞 층이 받았으면 비키고, 받으면 막아 다음 층을 비키게 한다. 위에 뜨는 층일수록 먼저 받게 `window` capture 로 단다 | `tests/test_layer_esc.py`(L1) |
@@ -47,6 +48,7 @@
 | 단추 꼴 세 갈래·아이콘만 기준·글 이름 틀·접는 차례 | `docs/icons.md` 「뜻 사전」(규칙 요지·아이콘 표·표식 `data-keep-label`·`data-more-n`) — 근거 시안 `specs/2026-12-11-20253-button-rules-mockups/decisions.md`. 위 다섯과 합치는 일은 아직 안 했다 | `tests/test_button_rules.py`(①②③⑤, 서버가 그리는 줄), 플러그인 소스 시험(JS 줄), `tests/live/button-rules.mjs`(실제 화면) |
 | 행 누름: 데스크톱은 한 번 누르면 동작 판, 두 번 누르면 설정 「이슈 목록에서 열기」대로(이슈 창·따로 창·화면째) 대화나 정보. 폰은 한 번 누르면 들어가고 길게 누르면 시트 | `docs/console-screens.md` 「동작 판」(결정 20253.2) · 「이슈 창과 따로 창」(이슈 #20445) | 없음 |
 | 행 끝 자리: 행 안에는 틀 있는 단추를 두지 않는다. 행 끝에 두는 자리는 하나이고 자주 하는 일의 글자 단추(「맡기기」)이거나 ⋯ 메뉴다. 메뉴의 줄은 `rowacts.py` 한 곳에서 정한다(이슈 #20619) | `docs/console-screens.md` 「목록 행의 ⋯ 메뉴」 | `tests/test_rowacts.py`, `tests/live/issue-row.mjs` |
+| 접힌 것이 둘 넘게 서는 목록에는 「모두 펼치기」·「모두 접기」를 두고, 편 것은 새로 고치거나 다시 와도 펴 둔다(이슈 #20681). 행을 눌러 상세를 여는 목록(할 일, 세션, 배치)은 뺀다 | `docs/console-screens.md` 「모두 펼치기와 이 기기의 펼침 기억」 | `tests/test_foldall_js.py`(지금 단 화면만 잰다 — 새 목록에 빠진 것은 못 잡는다) |
 | 결정 단추 이름: 「고르기」는 나가지 않고 「보내기」·「답」은 나간다 | `docs/ux-profile.md` | `tests/test_answers_20056.py` |
 
 ## 4. 아이콘·글자·용어

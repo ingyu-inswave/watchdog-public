@@ -7,8 +7,8 @@
 /* ── 쪽 배치 — 문서는 굴리지 않고 목록만 굴린다. 본보기는 web/talk.css 의 대화 면 ── */
 html:has(#pc),body:has(#pc){height:100%;overflow:hidden;overscroll-behavior:none}
 body:has(#pc){--colcap:none;max-width:none;margin:0;display:flex;flex-direction:column;height:100vh;height:100dvh;background:var(--surface);
-  padding:0 0 calc(53px + env(safe-area-inset-bottom))}
-body.stage:has(#pc){padding:0 0 env(safe-area-inset-bottom)}
+  padding:0 0 calc(53px + var(--sab))}
+body.stage:has(#pc){padding:0 0 var(--sab)}
 body.nochrome:has(#pc){padding:0}
 body:has(#pc.kbd){padding-bottom:var(--pc-kb,0px)}                 /* 자판이 덮은 만큼 — 하단 탭 자리까지 글 칸이 쓴다 */
 @media (min-width:1180px){body:has(#pc):not(.nochrome){padding:0 0 0 var(--rail)}}
@@ -181,6 +181,18 @@ body:has(#pc)>.top{display:none}
 .pc-pan .pc-mi .pc-l{flex:1;min-width:0;overflow-wrap:anywhere}
 .pc-pan .pc-mi .c-mut{font-weight:400}
 .pc-pan .pc-mis+.pc-mi{margin-top:8px;border-top:1px solid var(--border);min-height:calc(var(--hit) + 8px)}
+/* effort 칸 — 대화 ⋮ 「모델 바꾸기」의 `.tm-seg` 꼴. 칸은 같은 폭이고, 글자를 키우면 긴 이름이 제 폭을 갖는다 */
+.pc-pan .pc-lg{padding:12px 16px 4px}
+.pc-pan .pc-lg b{font-weight:600}
+.pc-pan .pc-seg{display:flex;margin:0 16px;border:1px solid var(--control-border);border-radius:8px;overflow:hidden}
+.pc-pan .pc-seg>button{flex:1 1 0;min-width:min-content;min-height:max(36px, var(--hit));margin:0;padding:0 4px;border:0;border-left:1px solid var(--control-border);
+  background:var(--surface);color:var(--text);font:inherit;font-size:calc(13px * var(--uz, 1));white-space:nowrap;cursor:pointer}
+.pc-pan .pc-seg>button:first-child{border-left:0}
+.pc-pan .pc-seg>button:hover{background:var(--surface-2)}
+.pc-pan .pc-seg>button[aria-checked=true]{background:var(--sel-bg);font-weight:600;box-shadow:inset 0 0 0 2px var(--accent)}
+.pc-pan .pc-seg>button:disabled{background:var(--surface-2);color:var(--muted);opacity:.6;cursor:default}
+.pc-pan .pc-seg>button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.pc-pan .pc-fitn{margin:0;padding:8px 16px 0;min-height:calc(18px * var(--uz, 1));overflow-wrap:anywhere}
 /* 계정 여유가 없을 때 글 칸 위 한 줄(판단 24) */
 #pc .pc-room{display:flex;align-items:center;gap:8px;margin:0;font-size:calc(12px * var(--uz, 1));color:var(--warn)}
 #pc .pc-room[hidden]{display:none}

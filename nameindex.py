@@ -61,6 +61,7 @@ class _Flt(NamedTuple):
 
 
 SCOPE_KEEP = 32           # 경로 범위 비트를 기억해 두는 개수(칸에 글쇠를 칠 때마다 새 범위다)
+LINES_KEEP = 4            # 원문 거르기용 줄 목록을 기억해 두는 거르개 수
 
 
 def scope_path(it):
@@ -622,6 +623,7 @@ class NameIndex:
         self._copy_bits = cb
         self._bitcache = {}
         self._allow_cache = {}
+        self._line_cache = {}  # (거르개, 사본까지, 경로) → `lines` 가 낸 (번호, 줄) 목록
         self._scopes = {}      # 경로 범위 열쇠 → 비트(`SCOPE_KEEP` 개)
         self._odd_bits = None
         self._act_bits = None
@@ -931,6 +933,32 @@ class NameIndex:
         """그 종류 항목에 있는 갈래 이름들 — 파일이면 저장소·자리 이름(창의 「저장소 밖 자리」 거르기가 읽는다)."""
         return frozenset(sub for s in self._segs for k, sub in s.pairs if k == kind)
 
+    def lines(self, *, kinds=None, subs=None, drop=None, scope=None, inc=False, by_path=False):
+        """원문 거르기(`linegrep`)에 먹일 `(번호 목록, 줄 목록)` — 거르개는 `search` 와 같고 차례는 짧은 이름 먼저다. 줄은
+        이름이고 `by_path` 면 경로다. 같은 거르개의 목록은 한 번만 짓는다."""
+        key = (self._filter(kinds, subs, drop, scope), inc, by_path)
+        got = self._line_cache.get(key)
+        if got is None:
+            ids = list(self._order(self._allow(key[0], inc)))
+            texts = [self.items[i].path for i in ids] if by_path else [self._names[i] for i in ids]
+            if len(self._line_cache) >= LINES_KEEP:
+                self._line_cache.clear()           # 20만 줄짜리 목록이 거르개마다 쌓이지 않게
+            got = self._line_cache[key] = (ids, texts)
+        return got
+
+    def literal(self, found, limit, *, kinds=None, subs=None, drop=None, scope=None, inc=False):
+        """`lines` 를 원문으로 거른 결과 `{번호: (등급, 빈틈, 이름 안 자리)}` → `Hit` 목록. 접기·사본 묶음·차례는 `search`
+        와 같되, 거르개에 안 맞은 짝을 느슨한 맞춤으로 끌어오지는 않는다."""
+        return self._finish(None, found, limit, self._filter(kinds, subs, drop, scope), inc, match=lambda _nq, _i: None)
+
+    @staticmethod
+    def _filter(kinds, subs, drop, scope):
+        drop = frozenset(drop) if drop else None
+        if kinds is None and subs is None and not drop and scope is None:
+            return None
+        return _Flt(frozenset(kinds) if kinds is not None else None, frozenset(subs) if subs is not None else None,
+                    drop, scope)
+
     def search(self, q, *, kinds=None, subs=None, limit=50, deadline=None, cancel=None, prev=None, inc=False,
                drop=None, scope=None):
         """질의 → `Result`. `kinds` 는 종류 집합(None 이면 전부), `subs` 는 이름 항목(`kind == "name"`) 갈래 집합
@@ -940,11 +968,7 @@ class NameIndex:
         `limit` 에서 자른 뒤가 아니라 색인 안에서 뺀다), `scope` 는 경로 범위(`.key`·`.match(상대 경로)` 를 가진 것 — 창의
         경로 칸, 이슈 #1720. 파일·코드 이름을 선언 파일의 경로로 거르고 경로 없는 종류는 뺀다. 이것도 색인 안에서다)."""
         q = (q if isinstance(q, str) else str(q or "")).strip()
-        flt = None
-        drop = frozenset(drop) if drop else None
-        if kinds is not None or subs is not None or drop or scope is not None:
-            flt = _Flt(frozenset(kinds) if kinds is not None else None, frozenset(subs) if subs is not None else None,
-                       drop, scope)
+        flt = self._filter(kinds, subs, drop, scope)
         run = _Run(deadline, cancel)
         nq = namematch.parse(q)
         if not any(w.strip("*") for w in nq.words) or run.check():
@@ -1262,7 +1286,8 @@ class NameIndex:
 
     # ------------------------------------------------------------ 접기·사본·정렬
 
-    def _finish(self, nq, found, limit, flt, inc):
+    def _finish(self, nq, found, limit, flt, inc, *, match=None):
+        match = match or self._match
         found = dict(found)
         folded = {}
         for i in [i for i in found if i in self._fold]:
@@ -1271,7 +1296,7 @@ class NameIndex:
                 continue
             pr = found.get(p)
             if pr is None and found[i][0] < namematch.GRADE_TYPO:
-                pr = self._match(nq, p)
+                pr = match(nq, p)
             if pr is None:
                 continue
             fr = found.pop(i)
@@ -1296,7 +1321,7 @@ class NameIndex:
             for m in members:
                 mr = found.get(m)
                 if mr is None and r[0] < namematch.GRADE_TYPO:
-                    mr = self._match(nq, m)
+                    mr = match(nq, m)
                 if mr is not None:
                     pick = (m, mr)
                     break

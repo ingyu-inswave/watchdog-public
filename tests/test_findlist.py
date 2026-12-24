@@ -221,7 +221,7 @@ def test_failing_source_is_told_in_the_search_window(conn, monkeypatch):
     findlist.register(_src("keys", lambda c: [_entry("모델")]))
     findlist.mark_stale()
     findlist.sync({}, conn)
-    c = next(c for c in map(json.loads, searchstream.response("모델", "act")) if c["contrib"] == "list")
+    c = next(c for c in map(json.loads, filter(bytes.strip, searchstream.response("모델", "act"))) if c["contrib"] == "list")
     assert [r["src"] for r in c["items"]] == ["keys"]
     assert c["error"].startswith("색인을 다시 짓지 못했다")
 

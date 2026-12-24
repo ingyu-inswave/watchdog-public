@@ -910,13 +910,20 @@ def _fail_kind(res):
     return "trust" if res.kind == "refuse" or "not trusted" in res.reason.lower() else "glitch"
 
 
+def setting_value(conn, key):
+    """설정 `chat.model`·`chat.effort` 의 값 — 켜지 않은 구동기의 것이면 빈 글이라 세션 발사 기본값을 쓴다."""
+    import issues
+    value = defaults.get(conn, key)
+    return value if issues._launch_ok(key.rpartition(".")[2], value, conn) else ""
+
+
 def _opts(conn, issue):
     """발사 옵션 — 모델과 effort 는 새 대화 칸에서 고른 값(이슈 행의 판에 정한 값), 설정 `chat.*`, 세션 발사 기본값 차례이고 나머지는
     세션 발사 기본값 그대로다."""
     import issues
     opts = issues.launch_opts_default(conn)
     for key, setting in (("model", "chat.model"), ("effort", "chat.effort")):
-        opts[key] = issue[f"launch_{key}"] or defaults.get(conn, setting) or opts[key]
+        opts[key] = issue[f"launch_{key}"] or setting_value(conn, setting) or opts[key]
     return opts
 
 

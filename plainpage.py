@@ -16,7 +16,9 @@
   그 주소로 오면 「이 세션을 대화로 연다」 폼 하나가 선다. GET 은 아무것도 만들지 않는다)
 - `#pc-new` 새 대화 칸 — `[data-pc-place]`·`[data-pc-model]` 판을 여는 단추, `[data-pc-norepo]` 「저장소 없이」, `[data-pc-v=…]` 값 글자,
   `form[data-pc-form]` 과 글 칸 `#pc-text`. `data-pc-last` 는 「저장소 없이」를 풀 때 돌아갈 폴더
-- 판의 몸 `<template id="pc-place">`(`[data-repo]`)·`<template id="pc-model">`(`[data-model][data-effort]`), 못 읽음 줄 `<template id="pc-stale">`, 번호를 못 만들었다는 줄 `<template id="pc-nope">`(`[data-pc-why]` 까닭),
+- 판의 몸 `<template id="pc-place">`(`[data-repo]`)·`<template id="pc-model">`(모델 줄 `[data-model]`, effort 칸 `[data-effort]`,
+  안내 줄 `[data-pc-note]`. 뿌리 `[data-pc-pick]` 의 `data-m0`·`data-e0` 은 처음 값, `data-raw` 는 설정에 적힌 effort),
+  못 읽음 줄 `<template id="pc-stale">`, 번호를 못 만들었다는 줄 `<template id="pc-nope">`(`[data-pc-why]` 까닭),
   붙인 파일을 빼는 아이콘 `<template id="pc-x">`
 - 행 메뉴의 몸 `<template id="pc-rowmenu">`(`web/plainrow.js`) — `[data-pc-op]` 동작, `[data-pc-win]` 새 창, `[data-pc-rt]`·`[data-pc-rs]`·`[data-pc-rn]`
   이름·상태·번호(`[data-pc-num]` 번호 줄), `[data-pc-why]` 보관이 쉬는 까닭. 번호 없는 행에는 `[data-pc-op=adopt]` 하나만 선다
@@ -47,7 +49,6 @@ ITEM_RE = re.compile(re.escape(PATH) + r"/(\d{1,9})", re.ASCII)      # 대화 �
 
 PLACEHOLDER = "무엇이든 묻거나 시킨다"
 NO_REPO_SUB = "어느 저장소도 읽지 않는다"
-MODELS = (("opus", "high"), ("opus", "max"), ("sonnet", "high"), ("fable", "high"))      # 모델 판의 줄 — 처음 값이 이 밖이면 맨 앞에 더한다
 # 상태 → 글자색. 상태 낱말이 없는 것은 답을 마친 대화다
 _TONE = {"wait": "c-warn", "work": "c-ok", "new": "c-acc", "fail": "c-dan", "hold": "c-warn"}
 _HOT = ("wait", "new", "fail")                                         # 이름을 굵게 세우는 상태
@@ -258,20 +259,38 @@ def _places(conn):
     return rows, cur, last
 
 
+BLANK = ("", "-")                # 모델이나 effort 를 정하지 않은 값
+
+
+def _levels():
+    return driver.get(driver.CLAUDE).models().efforts
+
+
+def _model_label(model):
+    return "기본 모델" if model in BLANK else driver.label(model)
+
+
 def _model_name(model, effort):
-    return ("기본 모델" if model in ("", "-") else model.capitalize()) + (f" · {effort}" if effort not in ("", "-") else "")
+    return _model_label(model) + (f" · {effort}" if effort not in BLANK else "")
+
+
+def _unset(conn):
+    """새 대화 칸에서 아무것도 안 고르면 서버가 쓸 (모델, effort) — 구동기에 맞추기 전의 설정 값이다."""
+    o = plainchat._opts(conn, {"launch_model": "", "launch_effort": ""})
+    return o["model"], o["effort"]
 
 
 def _models(conn):
-    """(`[(모델, effort)]` — 처음 값이 들어 있다, 처음 값, 그 값의 출처)."""
-    o = plainchat._opts(conn, {"launch_model": "", "launch_effort": ""})
-    first = driver.launch_values(o["model"], o["effort"])      # 지금 띄우면 실제로 쓸 값
-    names, claude = driver.model_names(conn), driver.get(driver.CLAUDE).models().names
-    rows = [m for m in MODELS if m[0] in names] + [(n, "") for n in names if n not in claude]     # 다른 구동기의 모델은 effort 없이
-    src = "설정 「대화」" if any(defaults.get(conn, k) for k in ("chat.model", "chat.effort")) else "세션 발사 기본값"
-    if first[0] != o["model"]:
+    """(모델 줄 `[driver.Row]` — 처음 모델이 들어 있다, 처음 값 `(모델, effort)`, 그 값의 출처)."""
+    model, effort = _unset(conn)
+    first = driver.launch_values(model, effort)      # 지금 띄우면 실제로 쓸 값
+    rows = list(driver.catalog("session", conn))
+    src = "설정 「대화」" if any(plainchat.setting_value(conn, k) for k in ("chat.model", "chat.effort")) else "세션 발사 기본값"
+    if first[0] != model:
         src = f"「{driver.LABELS[driver.pick()]}」 구동기 기본값"      # 설정의 모델을 그 구동기가 안 받는다
-    return (rows if first in rows else [first, *rows]), first, src
+    if first[0] not in [r.name for r in rows]:
+        rows.insert(0, driver.Row(first[0], _model_label(first[0]), "", _levels()))
+    return rows, first, src
 
 
 def _radio(on, attrs, name, sub, ok=True):
@@ -279,16 +298,34 @@ def _radio(on, attrs, name, sub, ok=True):
             f'<span class="pc-ck">{ui.icon("check")}</span><span class="pc-l">{ui.esc(name)} <span class="c-mut">{ui.esc(sub)}</span></span></button>')
 
 
-def _panels(places, cur, models, first, src):
+def _efforts(first):
+    """effort 칸 — 다섯 단계, 처음 값이 비었으면 「기본」이, 단계 밖의 값이면 그 값이 맨 앞. 못 고르는 단계는 스크립트가 흐린다(`wdModelPick.fit`)."""
+    levels = _levels()
+    cells = ([(first, "기본")] if first in BLANK else [(first, first)] if first not in levels else []) + [(v, v) for v in levels]
+    return "".join(f'<button type="button" role="radio" aria-checked="{"true" if v == first else "false"}" tabindex="{0 if v == first else -1}"'
+                   f' data-effort="{ui.esc(v)}">{ui.esc(label)}</button>' for v, label in cells)
+
+
+def _model_sub(row, first, src):
+    """모델 줄의 둘째 글 — Claude 밖 구동기의 이름, 처음 값이면 그 출처."""
+    whose = driver.LABELS.get(row.driver, "") if row.driver != driver.CLAUDE else ""
+    said = src if row.name == first else ""
+    return " · ".join(x for x in ("" if f"「{whose}」" in said else whose, said) if x)
+
+
+def _panels(places, cur, models, first, src, raw):
     """폴더 판과 모델 판의 몸 — 스크립트가 떠서 판(데스크톱)이나 시트(폰)에 넣는다."""
     place = "".join(_radio(k == cur, f'data-repo="{ui.esc(k)}" data-name="{ui.esc(n)}" data-sub="{ui.esc(s)}"', n, s, ok) for k, n, s, ok in places)
-    model = "".join(_radio(m == first, f'data-model="{ui.esc(m[0])}" data-effort="{ui.esc(m[1])}" data-name="{ui.esc(_model_name(*m))}"',
-                           _model_name(*m), src if m == first else "") for m in models)
+    model = "".join(_radio(m.name == first[0], f'data-model="{ui.esc(m.name)}" data-name="{ui.esc(m.label)}"', m.label, _model_sub(m, first[0], src)) for m in models)
     return ('<template id="pc-place"><div class="pc-sh"><b>어느 폴더에서 시작하나</b><span class="c-mut">시작한 뒤에는 못 바꾼다</span></div>'
             f'<div class="pc-mis" role="menu" aria-label="폴더">{place}</div><button type="button" class="pc-mi" data-pc-model aria-haspopup="dialog">'
             f'{ui.icon("memory")}<span class="pc-l">모델</span><span class="c-mut" data-pc-v="model">{ui.esc(_model_name(*first))}</span>{ui.icon("chevron_right")}</button></template>'
-            f'<template id="pc-model"><div class="pc-sh"><b>모델</b><span class="c-mut">고른 값은 이 대화에만 쓴다. 처음 값은 {ui.esc(src if "「" in src else f"설정 「{src}」")}이다.</span></div>'
-            f'<div class="pc-mis" role="menu" aria-label="모델">{model}</div></template>')
+            f'<template id="pc-model"><div data-pc-pick data-m0="{ui.esc(first[0])}" data-e0="{ui.esc(first[1])}" data-raw="{ui.esc(raw)}">'
+            f'<div class="pc-sh"><b>모델</b><span class="c-mut">고른 값은 이 대화에만 쓴다. 처음 값은 {ui.esc(src if "「" in src else f"설정 「{src}」")}이다.</span></div>'
+            f'<div class="pc-mis" role="menu" aria-label="모델">{model}</div>'
+            '<div class="pc-lg"><b>effort</b> <span class="c-mut">높을수록 오래 생각하고 한도를 더 쓴다</span></div>'
+            f'<div class="pc-seg" role="radiogroup" aria-label="effort">{_efforts(first[1])}</div>'
+            '<p class="pc-fitn c-mut" role="status" data-pc-note></p></div></template>')
 
 
 def _room(conn):
@@ -344,7 +381,7 @@ def _new(conn, token, hidden):
         f'<button type="submit" class="btn pri" data-pc-send aria-label="{ui.esc(room["label"])}">{ui.icon("send" if room["ok"] else "token")}<span data-pc-sl>{ui.esc(room["label"])}</span></button></form>'
         f'<div class="pc-kb" aria-hidden="true">{"<kbd>r</kbd> 글 쓰기 " if keys else ""}<kbd>Ctrl</kbd><kbd>Enter</kbd> 보내기 <kbd>Esc</kbd> 글 칸 밖으로'
         f'{" <kbd>←</kbd> 목록으로" if keys else ""}</div></div></section>'
-        + _panels(places, cur, models, first, src))
+        + _panels(places, cur, models, first, src, _unset(conn)[1]))
 
 
 # ── 화면 ────────────────────────────────────────────────────────────────────
@@ -372,6 +409,7 @@ def render_page(token, *, iid=0, q=None, agents=None):
             log_error(e)
             body, blank = error_html(), False
         new = _new(conn, token, bool(iid))
+        pick = ui.modelpick_tags(driver.pick_data(conn))
         row = plainchat.get(conn, iid) if iid else None
         ask = open_note(conn, token, _q1(q, "open")) if _q1(q, "open") else ""
     finally:
@@ -387,6 +425,6 @@ def render_page(token, *, iid=0, q=None, agents=None):
         f'<div data-pc-filter>{f"<template>{flt}</template>" if blank else flt}</div>{ask}'
         f'<div class="pc-rows" data-pc-rows>{body}</div></div>'
         + new + _talk(iid, q) + _stale() + _rowmenu() + "</div></div>"
-        f"<script>{ui.FILTERBOX_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.PLAINOPS_JS}</script><script>{ui.PLAINCHAT_JS}</script>"
+        f"<script>{ui.FILTERBOX_JS}</script><script>{ui.SWIPE_JS}</script><script>{ui.PLAINOPS_JS}</script>{pick}<script>{ui.PLAINCHAT_JS}</script>"
         f"<script>{ui.PLAINROW_JS}</script>")
     return ui.page(plainchat.NAME, html, active=PATH, recent=(row or {}).get("title") or "")

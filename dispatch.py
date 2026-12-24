@@ -9,6 +9,7 @@ import time
 import claude_run
 import codeinbox
 import config
+import defaults
 import driver
 import ops
 import peersock
@@ -206,19 +207,24 @@ def replaced(res):
     return getattr(res, "used", {}), getattr(res, "note", "")
 
 
-def swapped(name, asked, fitted, issue_id=None):
+def swapped(name, asked, fitted, issue_id=None, picked=None):
     """구동기 `name` 이 받은 값 `asked` 대신 `fitted`(둘 다 (model, effort))를 쓴다 → `(바뀐 칸의 실제 값, 한 줄)`. 빈 칸을
-    구동기가 채운 것은 바꾼 것이 아니다. 한 줄은 사람이나 이슈가 고른 값을 바꿨을 때만 선다(`driver.chosen`)."""
+    구동기가 채운 것은 바꾼 것이 아니다. 한 줄은 사람이나 이슈가 고른 값을 바꿨을 때만 선다 — `picked` 가 None 이면 세션
+    발사 기본과 견주고(`driver.chosen`), 값을 제 설정 칸에서 읽은 부름은 사람이 고른 칸 이름(`model`·`effort`)을 준다."""
+    def chose(key, value):
+        return key in picked if picked is not None else driver.chosen(key, value, issue_id)
     (model, effort), (got_model, got_effort) = asked, fitted
     used, notes = {}, []
     if model and got_model != model:
         used["model"] = got_model
-        if driver.chosen("model", model, issue_id):
+        if chose("model", model):
             notes.append(f"{driver.LABELS[name]} 구동기에 없는 모델이라 {got_model} 모델로 띄웠다(고른 값 {model})")
     if effort and got_effort != effort:
         used["effort"] = got_effort or ""
-        if driver.chosen("effort", effort, issue_id):
-            notes.append(f"{driver.LABELS[name]} 구동기에 없는 effort 라 effort 지정 없이 띄웠다(고른 값 {effort})")
+        if chose("effort", effort):
+            ro = "으로" if got_effort == "medium" else "로"
+            did = f"{got_effort} {ro} 낮춰" if got_effort else "effort 지정 없이"
+            notes.append(f"{got_model or '이'} 모델이 안 받는 effort 라 {did} 띄웠다(고른 값 {effort})")
     return used, " · ".join(notes)
 
 
@@ -228,7 +234,7 @@ def _lease(name):
 
 
 def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
-               effort=None, skip_perms=False, perm_mode=None, kind=None, issue_id=None):
+               effort=None, skip_perms=False, perm_mode=None, kind=None, issue_id=None, picked=None, ctx_max=None):
     """세션 발사. (이름, rc, 출력요약). `work` 를 지난다(이슈 #1153) — 몸통은 고른 구동기(`driver.pick`)의 `start`, Claude 면
     `_launch_now`. 구동기를 못 고르면 `(label, 2, "refused: <사유>")` 다. Claude 밖의 구동기면 페이로드에 `driver` 를 싣고
     모델과 노력을 그 구동기의 목록에 맞춘다(`driver.fit`). 고른 값을 바꿔 띄웠으면 결과가 `Launched` 다 — 세션의 모델·effort 를
@@ -239,7 +245,11 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
     (`work.Refused`) `(label, 2, "refused: <사유>")` 다.
 
     `kind` 가 None 이면 `once` 일 때 `oneshot`, 아니면 `launch` 다. 배치 발사만 `session` 을 준다.
-    페이로드는 몸통의 인자 사전 그대로다(프롬프트 전문 포함).
+    페이로드는 몸통의 인자 사전 그대로다(프롬프트 전문 포함). `picked` 는 싣지 않는다 — 바꿔 띄운 말을 할지 가르는
+    데만 쓴다(`swapped`).
+
+    `ctx_max`(컨텍스트 상한 %)를 주면 페이로드에 실려 그 세션의 끊을 선이 된다(이슈 #20692, `_launch_now`). 안 주면 세션이
+    설정 기본값(`subbrake` 가 낸 파일)을 읽는다. Claude 훅이 읽는 값이라 다른 구동기에는 싣지 않는다.
 
     **담당 문턱**(이슈 #2294 판 C 3.9) — 이슈는 `issue_id`, 없으면 seq 꼴(`_issue_of`)이다. 팀 이슈이고 담당이 내가
     아니면(사람 발사 표지 안이면 넘겨받는다) 발사 없이 `(label, 2, "refused: <사유>")` 다. 사람 발사가 넘겨받는
@@ -260,6 +270,8 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
         payload["model"], payload["effort"] = driver.fit(name, model, effort)
         if name != driver.CLAUDE:
             payload["driver"] = name
+        elif ctx_max:
+            payload["ctx_max"] = int(ctx_max)
         res = work.run(kind, payload, issue_id=iid, **_lease(name))
     except (driver.Refused, work.Refused) as e:
         # 거절(채우지 않은 자리표시 따위)은 지금 있는 실패 꼴로 접는다 — 발사는 일어나지 않았다.
@@ -267,7 +279,7 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
         return (display or claude_run.session_name(seq, prompt), 2, f"refused: {e}")
     if res[1] == 0:
         _take_over(take)
-        used, note = swapped(name, (model, effort), (payload["model"], payload["effort"]), iid)
+        used, note = swapped(name, (model, effort), (payload["model"], payload["effort"]), iid, picked)
         if used:
             res = Launched(res)
             res.used, res.note = used, note
@@ -286,8 +298,11 @@ def instance_env():
             "WATCHDOG_TREE": os.path.realpath(os.path.expanduser(config.CLI_ROOT))}
 
 
+CTX_ENV = "ESQ_CTX_BUDGET"      # 세션이 끊을 선(토큰) — claude-home 훅 `context-budget-guard` 와 플러그인 `lib/ctx.py` 가 읽는다
+
+
 def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
-                effort=None, skip_perms=False, perm_mode=None, extra_env=None):
+                effort=None, skip_perms=False, perm_mode=None, extra_env=None, ctx_max=None):
     """`run_claude` 의 몸통 — 세션 발사 디스패치(ssh 또는 로컬 셸 — claude_run.SSH). (이름, rc, 출력요약).
     이름은 `build_argv` 가 돌려준 실제 `claude --name`(display, 비면 wrapper 라벨, 이슈 #1994).
 
@@ -297,7 +312,8 @@ def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
     줄이면 안 된다 — id 는 첫 줄이지만 wrapper 가 앞에 무엇을 더 낼지는 이쪽
     계약이 아니다(그 줄만 정규식으로 찾는다). effort·skip_perms·perm_mode 는
     build_argv 로 그대로 넘긴다(이슈 #45·#197 — 검증은 그쪽 몫). `extra_env` 는 세션 env 를 래퍼의 열 번째
-    자리로 싣는다 — `run_claude` 는 주지 않는다.
+    자리로 싣는다 — `run_claude` 는 주지 않는다. `ctx_max`(%)는 토큰으로 바꿔 그 env 의 `CTX_ENV` 로 싣는다(이슈 #20692). 저장된
+    settings 에 남아 이어 띄우기와 `handoff-relay` 의 다음 세대도 같은 선을 쓴다. once 는 한 턴이라 싣지 않는다.
 
     이름 있는 벌의 bg 발사는 `instance_env()` 를 `extra_env` 에 합친다(이슈 #20204 판 3 — 호출자가 준 값이 이긴다).
     페이로드가 아니라 여기서 합쳐 일 기록에 env 가 남지 않는다. once(콘솔 env 를 그대로 물려받는다)와 이어 띄우기
@@ -305,6 +321,8 @@ def _launch_now(prompt, seq, cwd="~", model=None, once=False, display="",
     inst = None if once else instance_env()
     if inst is not None:
         extra_env = {**inst, **(extra_env or {})}
+    if ctx_max and not once:
+        extra_env = {CTX_ENV: str(defaults.ctx_tokens(ctx_max)), **(extra_env or {})}
     argv, name = claude_run.build_argv(prompt, seq, cwd, model=model, once=once,
                                        display=display, effort=effort,
                                        skip_perms=skip_perms,

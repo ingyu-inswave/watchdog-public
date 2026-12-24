@@ -912,7 +912,7 @@ def _list_move(c):
     shown = frow.get("iid") == iid
     if c.row.get("pinned") or (shown and frow.get("pin")):
         return None
-    before = name[frow["bucket"]] if shown else name["me"]          # 숨은 구성원도 제 차례면 제 행으로 선다(`flow._hidden_members`)
+    before = name[frow["bucket"]] if shown else name["me"]          # 열린 이슈는 제 행이 있다 — 여기 오는 것은 보관 중인 것뿐이다
     left = _left_blockers(c.conn, iid)
     if left:
         more = f"#{left[0]}" + (f" 외 {len(left) - 1}건" if len(left) > 1 else "")

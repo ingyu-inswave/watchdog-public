@@ -86,8 +86,8 @@
 
   var doc = W.document;
   if (!doc || W.WdNewIssue) return;
-  var KS = 'wd-new-sending', KL = 'wd-new-last', KW = 'wd-new-where';
-  var cur = null, slot = null, env = null, wired = null, seq = 0, toastT = 0, pend = null, fillText = '';      /* pend — 폼이 서기 전에 놓은 파일 */
+  var KS = 'wd-new-sending', KL = 'wd-new-last', KW = 'wd-new-where', KQ = 'wd-new-left';      /* KQ — 쓰던 글을 두고 닫은 창 {q: 조각 질의, k: 그 글의 열쇠} */
+  var cur = null, slot = null, env = null, wired = null, seq = 0, toastT = 0, pend = null, fillText = '', lent = null, away = false, gone = false;      /* pend — 폼이 서기 전에 놓은 파일. gone — 창을 닫아 두었다. away — 「어디에 넣을까」 위에 연 창이다(이슈 #20652): 그 화면은 읽는 사람에게 뜻이 없어 보던 화면을 안 보이고 안 적고 표지도 안 건드린다 */
 
   function ss(k, v){ try { if (v === undefined) return W.sessionStorage.getItem(k); if (v === null) W.sessionStorage.removeItem(k); else W.sessionStorage.setItem(k, v); } catch (e) {} return null; }
   function ssJson(k){ try { return JSON.parse(ss(k) || 'null'); } catch (e) { return null; } }
@@ -95,11 +95,24 @@
   function ic(n, cls){ return '<span class="msr' + (cls ? ' ' + cls : '') + '" aria-hidden="true">' + n + '</span>'; }
   function feel(k, d){ var f = W.esqFeel; return f && f.K && f.K[k] ? f.K[k] : d; }
   function phone(){ return !!(env && env.phone && env.phone()); }
+  /* 쓰던 글을 두고 닫은 창 — 글이 아직 있으면 그 표지. 채운 창(저장소 화면)의 글은 제 열쇠에 있어, 빈 질의로 열면 안 보인다(이슈 #20680) */
+  function left(){ var o = ssJson(KQ); return o && o.k && titleOf(ss(o.k)) ? o : null; }
   /* 표지 읽기 — 1시간이 지난 것은 읽지 않고 지운다 */
   function mark(k){ var o = ssJson(k); if (o && !fresh(o.at, Date.now())) { ss(k, null); return null; } return o; }
 
+  /* 부른 화면이 담은 결과를 제 몸으로 말하면(`preventDefault`) 알림을 안 띄운다 — 폰의 「어디에 넣을까」(web/share.js)는 담고 나면 할 말이 이것뿐이다 */
+  function heard(name, detail){
+    try {
+      var d = env && env.screen ? env.screen() : null, w = d && d.defaultView;
+      return !!w && !d.dispatchEvent(new w.CustomEvent(name, {cancelable: true, detail: detail}));
+    } catch (e) { return false; }                      /* 다른 출처 */
+  }
+  function told(o){ return heard('wd:issue-done', {head: o.head, line: o.line, href: o.href, label: o.label || '열기'}); }
+  /* 창을 닫아 둔 사이 못 담았다 — 창 속의 글은 아무도 못 본다 */
+  function late(why){ if (gone && !heard('wd:issue-late', {why: why})) toast({head: why, line: '쓰던 글은 새 이슈 창에 남아 있다'}); }
   /* ── 담은 뒤 알림 — 창 주인 문서 바닥 가운데, 포커스를 빼앗지 않는다 ── */
   function toast(o, ms){
+    if (o.href && told(o)) return;
     var d = env ? env.doc : doc, old = d.querySelector('.niw-toast'), el = d.createElement('div');
     if (old && old.parentNode) old.parentNode.removeChild(old);
     clearTimeout(toastT);
@@ -122,6 +135,8 @@
   function mount(F, q){
     var B = (F.getAttribute('action') || '').replace(/\/issues\/new$/, '');
     var $ = function(s){ return F.querySelector(s); };
+    /* 사람이 쓴 글이 있나 — 채워 온 글을 손대지 않았으면 없다 */
+    function typed(){ return !!titleOf(T.value) && T.value !== T.defaultValue; }
     var T = $('textarea[name=text]'), hintT = $('[data-ni-title]'), nEl = $('[data-ni-n]'), list = $('[data-ni-files]');
     var lost = $('[data-ni-lost]'), pick = $('[data-ni-pick]'), steps = $('[data-ni-steps]'), drop = $('[data-ni-drop]');
     var alertBox = $('[data-ni-alert]'), bt = $('[data-ni-bt]'), fold = $('.ni-fold'), meta = $('.ni-meta'), setL = $('[data-ni-set]');
@@ -157,7 +172,7 @@
       return {path: String(path).slice(0, 300), title: String(title).replace(/\s+/g, ' ').trim().slice(0, 120)};
     }
     function whereOf(){ var w = ssJson(KWF); return w && w.path ? w : screenNow(); }
-    function whereShown(){ return !!whereC && !/^\/issues(?:[?#]|$)/.test(whereOf().path); }
+    function whereShown(){ return !!whereC && !away && !/^\/issues(?:[?#]|$)/.test(whereOf().path); }
     function whereOn(){ return whereShown() && whereC.checked && !whereC.disabled; }
     function drawWhere(){
       if (!whereC) return;
@@ -288,6 +303,8 @@
     }
     /* 이슈를 만든 순간 보던 화면에 알린다(#20509 — 설정 화면이 바구니를 다시 그린다). 화면이 없거나 다른 출처면 넘어간다 */
     function made(n){
+      lent = null;
+      if (W.wdShare) W.wdShare.sent('newissue');      /* 폰의 「공유」로 받은 것이면 앱이 들고 있던 것을 비운다(이슈 #20652) */
       try {
         var d = env && env.screen ? env.screen() : null, w = d && d.defaultView;
         if (w) d.dispatchEvent(new w.CustomEvent('wd:issue-made', {detail: {issue: n, factory: FAC}}));
@@ -332,6 +349,10 @@
       clearDraft(); mode = 'lfail';
       say('#' + r.issue + ' 은 담겼고 세션을 띄우지 못했다 — ' + (r.why || '사유 모름'), loc);
       draw();
+      if (gone) {                                      /* 닫아 두었다 — 담겼다는 말도 여기서 한다. 안 하면 같은 것을 또 담는다 */
+        toast({head: doneLines('save', r, 0).head, line: '담겼다 — 세션을 띄우지 못했다: ' + (r.why || '사유 모름'), href: B + loc, label: '이슈 열기'});
+        W.WdNewIssue.onClose('late');
+      }
     }
     /* 이미 이슈로 올린 공장값이다(#20509 — 다른 창이 먼저 올렸거나, 답이 끊긴 앞 요청이 만들었다). 그 이슈로 가는 길을 세우고 보던 화면의 카드도
        다시 그리게 한다. 쓰던 글은 닫을 때까지 보이고 닫으면 비운다 — 남으면 다음에 연 창이 옛 항목을 또 보낸다 */
@@ -378,6 +399,7 @@
       draw();
       var first = list.querySelector('.ni-row.dng');
       if (first && first.scrollIntoView) try { first.scrollIntoView({block: 'nearest'}); } catch (e) {}
+      if (gone) W.WdNewIssue.onClose('late');      /* 보내는 중에 닫았다 — 닫을 때 할 말을 지금 한다. 안 하면 못 올린 파일을 아무도 모른다 */
     }
     function stepList(n, launch){
       var s = [['이슈 담기', 0]];
@@ -389,6 +411,7 @@
       ss(KS, null);
       mode = 'net'; say('보내지 못했다 — 담겼는지 모른다. 이슈 목록에서 확인한 뒤 다시 보낸다', /*app*/'/issues'); drawSteps(null); draw();
       alertBox.insertAdjacentHTML('beforeend', ' <a href="' + esc(B + '/issues') + '">이슈 목록</a>');
+      late('보내지 못했다 — 담겼는지 모른다. 이슈 목록에서 확인한 뒤 다시 보낸다');
     }
     function send(a){
       want = a; lastAct = a; mode = 'sending'; say('');
@@ -411,7 +434,7 @@
       post(F.getAttribute('action'), fd).then(function(r){
         ss(KS, null);                 /* 어떤 답이든 받았다 — 「담겼는지 모른다」가 아니다 */
         if (r && r.filed) { already(r.filed, r.why); return; }
-        if (!r || !r.issue) { mode = 'edit'; drawSteps(null); say((r && r.why) || '담지 못했다'); draw(); return; }
+        if (!r || !r.issue) { mode = 'edit'; drawSteps(null); say((r && r.why) || '담지 못했다'); draw(); late((r && r.why) || '담지 못했다'); return; }
         iid = r.issue; home = r.home || ''; st[0][1] = 1;
         made(iid);
         applyUpload(files, r);
@@ -484,7 +507,7 @@
       var t = e.target;
       if (t === T) {
         ss(KD, T.value);
-        if (whereC && T.value && !(ssJson(KWF) || {}).path) { var w = screenNow(); ss(KWF, JSON.stringify({path: w.path, title: w.title, off: !whereC.checked})); }
+        if (whereC && !away && T.value && !(ssJson(KWF) || {}).path) { var w = screenNow(); ss(KWF, JSON.stringify({path: w.path, title: w.title, off: !whereC.checked})); }
         if (mode === 'edit') say(''); draw(); return;
       }
       if (t.hasAttribute && t.hasAttribute('data-ni-note')) { var x = files[+t.getAttribute('data-ni-note')]; if (x) x.note = t.value; }
@@ -543,6 +566,18 @@
         try { T.focus({preventScroll: true}); var n = T.value.length; T.setSelectionRange(n, n); } catch (e) {}
       },
       files: addFiles,
+      where: drawWhere,
+      /* 빌려준 것(`lent`)만 도로 뺀다 — 글은 끝이 그대로일 때만 */
+      drop: function(fl, t){
+        files = files.filter(function(x){
+          if (fl.indexOf(x.f) < 0) return true;
+          if (x.url) try { URL.revokeObjectURL(x.url); } catch (e) {}
+          return false;
+        });
+        ss(KF, String(files.length));
+        if (t && T.value.slice(-t.length) === t) { T.value = T.value.slice(0, -t.length).replace(/\n\n$/, ''); T.dispatchEvent(new Event('input', {bubbles: true})); }
+        draw();
+      },
       hover: function(on){ if (drop) drop.classList.toggle('on', !!on); },
       /* 새 조각을 받았는데 바꿔 끼우지 않는다 — 띄우기 안내 줄과 채운 단추 갈래만 새 값으로(설계서 9절) */
       refresh: function(G){
@@ -552,6 +587,7 @@
       },
       /* 창을 닫았다(설계서 9절 「닫으면」 칸) */
       closed: function(how){
+        if (typed() && how !== 'done') ss(KQ, JSON.stringify({q: q || '', k: KD}));
         if (mode === 'fail') {
           var bad = files.filter(function(x){ return !x.up; }).length, t = titleOf(T.value);
           remember({issue: iid, title: t}, bad);
@@ -563,7 +599,7 @@
         }
         if (taken) { taken = false; clearDraft(); draw(); return; }
         if (mode === 'lfail' || mode === 'net') { mode = 'edit'; say(''); drawSteps(null); draw(); return; }
-        if (mode === 'edit' && how !== 'done' && how !== 'swap' && how !== 'leave' && titleOf(T.value)) {
+        if (mode === 'edit' && how !== 'done' && how !== 'swap' && how !== 'leave' && typed()) {
           toast({head: '쓰던 글은 남겨 두었다 — ' + (phone() ? '＋ 의 「새 이슈」로 다시 연다' : 'n 으로 다시 연다'), line: ''}, feel('note', 4000));
         }
       },
@@ -582,7 +618,7 @@
     slot.innerHTML = '<p class="ni-hint niw-load" role="status">' + ic('progress_activity', 'ni-spin') + '새 이슈 창을 받는 중</p>';
   }
   function loadErr(why, q){
-    var text = q ? '' : (ss(draftKeys(null, '')[0]) || '');
+    var L = left(), text = (q ? L && L.q === q && ss(L.k) : ss(draftKeys(null, '')[0])) || '';
     slot.innerHTML = '<div class="niw-lerr"><p class="ni-alert" role="alert">' + ic('warning') + '<span>새 이슈 양식을 받지 못했다 — ' + esc(why) + '</span></p>'
       + (text ? '<label class="ni-hint" for="niw-keep">쓰던 글 — 남아 있다</label><textarea id="niw-keep" class="niw-keep" readonly rows="6">' + esc(text) + '</textarea>' : '')
       + '<div class="ni-bt">' + (text ? '<button class="ni-btn" type="button" data-niw-copy>' + ic('content_copy') + '글 복사</button>' : '')
@@ -648,6 +684,7 @@
       if (!F) {
         if (cur && cur.q === q) { if (cur.form.parentNode !== slot) put(cur.form, []); return; }   /* 앞 폼이 선다 — 보내기는 그대로 된다 */
         loadErr(a.ok ? '양식이 비었다' : (box.textContent || '').trim() || '서버가 ' + a.status + ' 로 답했다', q);
+        if (a.status === 404) ss(KQ, null);      /* 채워 온 까닭이 그새 풀렸다 — 글은 방금 보였고, 다음에 열면 빈 창이다 */
         return;
       }
       var css = Array.prototype.slice.call(box.querySelectorAll('link[rel=stylesheet],style'));
@@ -680,12 +717,17 @@
   function isOpen(){ var s = W.wdSecWin; return !!(s && s.isNewOpen && s.isNewOpen()); }
   /* 창 틀이 연다 — `sl` 은 창 몸 자리, `en` 은 환경(창 틀 `envOf`) */
   function attach(sl, en){
-    env = en;
+    env = en; away = !!en.lend; gone = false;
+    if (cur) cur.where();
     if (slot !== sl) { slot = sl; wired = null; }
     wireSlot();
-    var q = en.q || '';
+    var q = en.q || '', L = q || en.text || en.lend ? null : left();
+    if (L) q = L.q;                        /* 「쓰던 글은 남겨 두었다 — ＋ 의 「새 이슈」로 다시 연다」의 그 글(이슈 #20680) */
+    en.q = q;                              /* 「다시 받기」도 같은 것을 받는다 */
     if (cur && cur.form.parentNode === slot) cur.focus();
     if (en.text) fillText = en.text;
+    /* 「어디에 넣을까」(web/share.js)가 건넨 것 — 안 담고 닫으면 도로 뺀다. 그 화면에서 다른 자리를 고르면 거기에 다시 들어간다 */
+    if (en.lend && !lent) lent = {files: en.files || [], text: en.text || ''};
     fetchFrag(q);
     if (en.files && en.files.length) { if (cur && cur.form.parentNode === slot) cur.files(en.files); else pend = en.files; }
   }
@@ -698,6 +740,21 @@
       if (!fs || !fs.length) return;
       if (cur && slot && cur.form.parentNode === slot) { cur.files(fs); if (cur.hover) cur.hover(false); } else pend = fs;
     },
-    onClose: function(how){ if (cur) cur.closed(how); }
+    /* 빌려준 것을 도로 뺀다 → 뺄 것이 더 없나. 보내는 중이면 안 빼고 false 다 — 담기면 `made` 가 비우고, 못 담았으면 다음에 닫거나 다른 자리를 고를 때 뺀다 */
+    unlend: function(){
+      if (!lent) return true;
+      if (cur && cur.mode() === 'sending') return false;
+      if (pend === lent.files) pend = null;
+      fillText = '';
+      if (cur) cur.drop(lent.files, lent.text);
+      lent = null;
+      return true;
+    },
+    sends: function(){ return !!cur && cur.mode() === 'sending'; },
+    onClose: function(how){
+      gone = true;
+      this.unlend();
+      if (cur) cur.closed(how);
+    }
   };
 })();

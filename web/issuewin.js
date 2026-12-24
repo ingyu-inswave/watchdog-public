@@ -1,4 +1,4 @@
-/* 이슈 창·따로 창·폰 넘김 줄(이슈 #20445 판 1) — 이슈 목록에서 이슈를 누르면 칸 안 이슈 문서(`?wdiw=1`)를 오른쪽 창(pane)이나
+/* 이슈 창·따로 창·폰 넘김 자리(이슈 #20445 판 1) — 이슈 목록에서 이슈를 누르면 칸 안 이슈 문서(`?wdiw=1`)를 오른쪽 창(pane)이나
    따로 창(window)에 싣는다. 셸 번들(`ui.SHELL_JS_PARTS`)이 아니라 따로 등록한 자산이다 — 셸 번들에 넣으면 셸 해시가 바뀌어 설정과
    무관하게 폰·사외 길 모든 화면의 바이트가 바뀐다(ui.py `ISSUEWIN_JS_URL` 주석). 설정이 `page` 가 아닌 `/issues` 목록 쪽과
    이슈 정보·대화 면, 표지 문서(`body.iwin`)에만 `ui.issuewin_tags()` 로 선다.
@@ -166,7 +166,7 @@
   function ic(name, cls){ return '<span class="msr' + (cls ? ' ' + cls : '') + '" aria-hidden="true">' + name + '</span>'; }
   function note(t){ if (W.esqSwipe && W.esqSwipe.toast) W.esqSwipe.toast(t); }
 
-  /* 차례 — 목록 안 보이는 행(`_kb0.rows()` 가 숨은 행·접힌 묶음을 빼고 펼친 관련 이슈 줄은 넣는다)의 주 링크. 새로 고침 복원과 폰 넘김 줄이
+  /* 차례 — 목록 안 보이는 행(`_kb0.rows()` 가 숨은 행·접힌 묶음을 빼고 펼친 관련 이슈 줄은 넣는다)의 주 링크. 새로 고침 복원과 폰 넘김 자리가
      `wd.iw.order` 를 읽는다 */
   function rowsOrder(){
     var l = list(), kb = W._kb0, items = [];
@@ -349,7 +349,7 @@
      판 iframe 문서의 글 칸이 처음 값과 달라졌나 — web/popout.js `typing` 과 같은 꼴을 옮겼다(그쪽은 제 창 문서만 본다). 대화 글 칸
      (`#sessionchat textarea`)은 뺀다 — 그 초안은 `localStorage` `talk:draft:<이슈>` 에 남아 넘겼다 돌아와도 산다 */
   function dirtyEl(){
-    var own = S.win || !!S.bar;                        /* 따로 창·폰 넘김 줄은 제 문서를 본다 */
+    var own = S.win || !!S.bar;                        /* 따로 창·폰 이슈 화면은 제 문서를 본다 */
     if (!own && (!S.open || !frame)) return null;
     try {
       var w = own ? W : frame.contentWindow, F = w.wdFresh && w.wdFresh.pure;
@@ -371,7 +371,7 @@
     if (!dirty()) { unask(); then(); return; }
     ask(kind, then);
   }
-  var ASK = {step: ['넘기면', '넘기기'], close: ['닫으면', '닫기'], list: ['목록으로 가면', '목록으로'], big: ['크게 보면', '크게 보기'], leave: ['다른 화면으로 가면', '가기']};
+  var ASK = {step: ['넘기면', '넘기기'], close: ['닫으면', '닫기'], big: ['크게 보면', '크게 보기'], leave: ['다른 화면으로 가면', '가기']};
   function ask(kind, then){
     var t = ASK[kind] || ASK.step;
     S.then = then;
@@ -420,7 +420,7 @@
      대화 면은 요청마다 바로 그려(console.py `_talk_page`) 받아도 남는 것이 없다. 여럿을 받으면 저장소 상한(24건·16MB)에 `/issues` 가 밀린다 ── */
   function fetchSoon(){
     unfetch();
-    if (S.bar || !W.isSecureContext || S.face !== 'info' || typeof W.fetch !== 'function') return;   /* 폰 넘김 줄은 미리 받지 않는다 */
+    if (S.bar || !W.isSecureContext || S.face !== 'info' || typeof W.fetch !== 'function') return;   /* 폰은 미리 받지 않는다 */
     S.pfT = setTimeout(prefetch, GAP_MS);
   }
   function prefetch(){
@@ -805,29 +805,29 @@
     });
   }
 
-  /* ── 폰 넘김 줄(작업 8) — 폰에는 판도 따로 창도 없다. 목록에서 여는 것은 링크 그대로(화면째)이고, 목록 문서는 그 누름 때 차례를 탭 저장소
-     `wd.iw.order` 에 적기만 한다. 폰은 `press()`(web/flow.js)가 null 이라 위의 「detail 0 합성 누름」 가로채기가 이 순간을 못 본다 — 들어가기가
-     진짜 탭(detail ≥ 1)·길게 누르기 시트·밀어 가기라서다. 그래서 capture 단계 click 처리기 하나가 목록 주 링크와 상세 시트(`.sheet.sdet`) 안 이슈
+  /* ── 폰 넘김 자리(작업 8, 자리는 이슈 #20651) — 폰에는 판도 따로 창도 없다. 목록에서 여는 것은 링크 그대로(화면째)이고, 목록 문서는 그 누름 때
+     차례를 탭 저장소 `wd.iw.order` 에 적기만 한다. 폰은 `press()`(web/flow.js)가 null 이라 위의 「detail 0 합성 누름」 가로채기가 이 순간을 못 본다 —
+     들어가기가 진짜 탭(detail ≥ 1)·길게 누르기 시트·밀어 가기라서다. 그래서 capture 단계 click 처리기 하나가 목록 주 링크와 상세 시트(`.sheet.sdet`) 안 이슈
      링크 누름을 듣고, 링크를 거치지 않는 밀어 가기(web/swipe.js 「밀어 가기」 — 문턱을 넘겨 놓으면 `location.assign`)는 그 행의 손 떼기
      (pointerup, capture)에서 적는다. 어느 쪽도 누름을 막지 않는다. 「화면째」 목록에는 이 스크립트가 안 실리므로 아무것도 적지도 지우지도
      않는다(판결 「화면째 저장소 쓰기 0」 — 남은 차례는 다음 목록 누름이 덮어쓴다).
-     이슈 화면(정보·대화 면) 문서는 그 차례로 바닥 52px 줄(목록 · n / N · 이전 · 다음)을 세운다 — 이 스크립트가 실린 표지 없는 이슈 화면은 설정이
-     이슈 창·따로 창이다(`flow_view.issuewin_doc_tags`). 이전·다음은 같은 면 보통 주소로 `location.replace`(폰은 판이 없다)라 뒤로 가기 한 번이면
-     목록이고, 「목록」은 적어 둔 목록 주소로 `location.assign` 이다. 셋 다 쓰던 글을 잃게 되면 먼저 묻는다(대화 글 칸 초안은 기기에 남아 뺀다).
+     이슈 화면(정보·대화 면) 문서는 그 차례로 「n / N ↑ ↓」 를 「정보·대화」 줄 오른쪽 끝에 세운다 — 바닥에 줄을 따로 쓰지 않고, 목록으로는 머리 뒤로 단추가
+     간다. 이 스크립트가 실린 표지 없는 이슈 화면은 설정이 이슈 창·따로 창이다(`flow_view.issuewin_doc_tags`). 차례 없이 연 이슈(알림·링크)에는 아무것도 없다.
+     서는 자리는 셋이다 — ① 단계 셸(`wdstage`) 칸 문서는 그 줄이 껍데기에 있어 `<body data-stage-step>` 에 사실만 달고, 껍데기(web/stage.js `drawHead`)가
+     그려 누르면 `wdIssueWin.prev`·`next` 를 부른다. ② 단계 이동을 끈 폰의 정보 면은 `nav.faces` 끝. ③ 그 폰의 대화 면은 면 줄이 없으니(web/talk.css) 머리 ⋯ 왼쪽.
+     이전·다음은 같은 면 보통 주소로 `location.replace`(폰은 판이 없다)라 뒤로 가기 한 번이면 목록이다. 쓰던 글을 잃게 되면 먼저 묻는다(대화 글 칸 초안은
+     기기에 남아 뺀다) — 묻는 줄(`.iw-dock`)만 물을 때 바닥에 선다. 판정과 글은 따로 창과 같다.
      넘긴 문서는 referrer 가 앞 이슈라 머리 뒤로 단추(web/stageback.js `load`)가 그 이슈 이름을 단다 — 실제 뒤로 가기는 목록이다. 넘길 때
-     갈 이슈를 `wd.iw.hop` 에 적고, 선 문서가 그 이슈이고 앞 이슈에서 왔으면 뒤로 단추를 목록 이름·주소로 다시 칠한다(`relabel`). 단계 셸(`wdstage`) 칸 안이면 셸이 칸 문서의 이동을 받아(web/stage.js
-     `navigate` — replace 는 그 칸을 바꾸고, 탭 뿌리 `/issues` 는 아래 목록 칸으로 돌아간다) 따로 부를 것이 없다. 쓰던 글은 따로 창과 같은 판정·
-     같은 글로 묻는다. 글 칸에 초점이 가면(자판) 뿌리 `iw-kb` 로 줄을 감춘다 — 자리는 web/issuewin.css ── */
+     갈 이슈를 `wd.iw.hop` 에 적고, 선 문서가 그 이슈이고 앞 이슈에서 왔으면 뒤로 단추를 목록 이름·주소로 다시 칠한다(`relabel`). 단계 칸 안이면 셸이 칸 문서의
+     이동을 받아(web/stage.js `navigate` — replace 는 그 칸을 바꾼다) 따로 부를 것이 없다 ── */
   var HOP_KEY = 'wd.iw.hop';
-  var TYPE_Q = 'textarea, [contenteditable]:not([contenteditable=false]), input:not([type=checkbox],[type=radio],[type=button],[type=submit],'
-    + '[type=reset],[type=file],[type=range],[type=color],[type=image])';   /* 자판을 올리는 칸 — web/stage.css 칸 바닥 ＋ 감추기와 같은 글 */
   function phoneOn(){ var l = list(), m = l && l.getAttribute('data-open-in'); return phone() && (m === 'pane' || m === 'window'); }
-  /* 목록 주소 — 단계 칸 표지(`wdstage`)는 뗀다(「목록」이 칸 밖에서도 보통 화면으로 서게) */
+  /* 목록 주소 — 단계 칸 표지(`wdstage`)는 뗀다(머리 뒤로 단추가 칸 밖에서도 보통 화면으로 가게) */
   function listAddr(){
     try { var u = new URL(location.href); u.searchParams.delete('wdstage'); return u.pathname + u.search; } catch (e) { return here(); }
   }
   function phoneSnap(){
-    try { W.sessionStorage.setItem(ORDER_KEY, JSON.stringify({list: listAddr(), order: rowsOrder(), at: Date.now()})); } catch (e) { /* 막힌 저장소 — 줄은 「목록」만 */ }
+    try { W.sessionStorage.setItem(ORDER_KEY, JSON.stringify({list: listAddr(), order: rowsOrder(), at: Date.now()})); } catch (e) { /* 막힌 저장소 — 넘김 자리가 안 선다 */ }
   }
   function onPhoneClick(e){
     if (!phoneOn()) return;
@@ -840,42 +840,45 @@
     var r = e.target && e.target.closest ? e.target.closest('[data-swipe-go]') : null;
     if (r && list().contains(r)) phoneSnap();
   }
-  function barBtn(k, name, text, off){
-    return '<button type="button" class="iw-b" data-iw="' + k + '"' + (off ? ' aria-disabled="true"' : '') + '>' + ic(name) + '<span>' + text + '</span></button>';
+  function stepBtn(k, name, text, off){
+    return '<button type="button" data-iw="' + k + '" aria-label="' + text + '" title="' + text + '"' + (off ? ' aria-disabled="true"' : '') + '>' + ic(name) + '</button>';
   }
   function bar(){
-    var f = P.faceOf(location.href), s = null, b;
+    var f = P.faceOf(location.href), s = null, b, host, el;
     try { s = JSON.parse(W.sessionStorage.getItem(ORDER_KEY) || 'null'); } catch (e) { s = null; }
     b = P.barOf(s, f.iid);
     S.bar = {list: s && s.list ? b.list : base() + b.list, prev: b.prev, next: b.next};
     S.iid = f.iid; S.face = f.face;
-    /* 단계 칸에서 차례가 없으면 줄이 「목록」 하나뿐이고, 같은 일을 하단 「이슈」와 머리 뒤로 단추가 한다 — 그리지 않는다(이슈 #20562 판단 8).
-       단계 이동을 끈 폰은 하단 메뉴가 없으니 남긴다 */
-    if (!b.n && D.body.classList.contains('stage')) return;
+    if (!b.n) return;                                  /* 차례 없이 열었다 — 넘길 것이 없고 목록은 머리 뒤로 단추가 간다 */
     pane = D.createElement('div');
     pane.className = 'iw-dock';
     pane.innerHTML = '<div class="iw-ask" role="group" aria-labelledby="iw-ask-t" hidden><b class="iw-at" id="iw-ask-t">쓰던 글이 있다</b>'
       + '<span class="iw-ab" role="alert"></span><span class="iw-sp"></span>'
-      + '<button type="button" class="iw-b line" data-iw="keep">돌아가기</button><button type="button" class="iw-b" data-iw="drop"></button></div>'
-      + '<nav class="iw-bar" aria-label="이슈 넘기기">' + barBtn('list', 'arrow_back', '목록')
-      + (b.n ? '<span class="iw-n" role="status" title="지금 필터를 건 목록에서 ' + b.n + '번째, 모두 ' + b.of + '건">' + b.n + ' / ' + b.of + '</span>'
-        + barBtn('prev', 'arrow_upward', '이전', !b.prev) + barBtn('next', 'arrow_downward', '다음', !b.next) : '')
-      + '</nav>';
+      + '<button type="button" class="iw-b line" data-iw="keep">돌아가기</button><button type="button" class="iw-b" data-iw="drop"></button></div>';
     D.body.appendChild(pane);
     askEl = pane.querySelector('.iw-ask');
-    root().classList.add('iw-barred');
     pane.addEventListener('click', onBar);
-    relabel(f.iid, b.n > 0);
-    D.addEventListener('focusin', function(e){ typing(e.target); });
-    D.addEventListener('focusout', function(e){ typing(e.relatedTarget); });
-    W.addEventListener('mousedown', function(){ S.held = true; }, true);
-    ['mouseup', 'dragend'].forEach(function(k){ W.addEventListener(k, letGo, true); });      /* 끌기로 끝난 누름은 mouseup 이 없다 */
+    relabel(f.iid);
+    if (D.body.classList.contains('stage')) {
+      D.body.setAttribute('data-stage-step', JSON.stringify({n: b.n, of: b.of, prev: !!b.prev, next: !!b.next}));
+      return;
+    }
+    host = D.querySelector(f.face === 'talk' ? '#sessionchat.talk>.hd' : '.id-hrow>nav.faces');
+    if (!host) return;
+    el = D.createElement('div');
+    el.className = 'iw-step';
+    el.setAttribute('role', 'group');
+    el.setAttribute('aria-label', '이슈 넘기기');
+    el.innerHTML = '<span class="n" title="지금 필터를 건 목록에서 ' + b.n + '번째, 모두 ' + b.of + '건">' + b.n + ' / ' + b.of + '</span>'
+      + stepBtn('prev', 'arrow_upward', '이전 이슈', !b.prev) + stepBtn('next', 'arrow_downward', '다음 이슈', !b.next);
+    host.appendChild(el);
+    el.addEventListener('click', onBar);
   }
-  /* 넘김 줄로 넘어온 문서의 머리 뒤로 단추 — 이름은 목록이 적어 둔 화면 이름(`wd.stage.names`, 접두 뗀 앱 주소 열쇠), 없으면 「목록」 */
-  function relabel(iid, inOrder){
+  /* 이전·다음으로 넘어온 문서의 머리 뒤로 단추 — 이름은 목록이 적어 둔 화면 이름(`wd.stage.names`, 접두 뗀 앱 주소 열쇠), 없으면 「목록」 */
+  function relabel(iid){
     var hop = null, ref = P.faceOf(D.referrer), names = null, key, name;
     try { hop = W.sessionStorage.getItem(HOP_KEY); names = JSON.parse(W.sessionStorage.getItem('wd.stage.names') || 'null'); } catch (e) { hop = null; }
-    if (!inOrder || hop !== String(iid) || !ref || ref.iid === String(iid)) return;
+    if (hop !== String(iid) || !ref || ref.iid === String(iid)) return;
     key = S.bar.list.indexOf(base()) === 0 ? S.bar.list.slice(base().length) || '/' : S.bar.list;
     name = (names && typeof names[key] === 'string' && names[key]) || '목록';
     Array.prototype.forEach.call(D.querySelectorAll('[data-stage-back]'), function(a){
@@ -886,29 +889,25 @@
       a.setAttribute('href', S.bar.list);
     });
   }
-  /* 누름이 초점을 가져가는 동안(mousedown ~ click)은 줄을 돌려놓지 않는다 — 그 자리에서 돌아오면 대화 면 「보내기」가 줄 높이만큼 올라가 떼는
-     자리의 click 이 빗나간다(이슈 #20635). 터치도 손을 뗀 뒤 mousedown·mouseup·click 이 한 할 일로 오니 mouseup 다음 할 일에 다시 잰다 */
-  function typing(el){
-    if (el && el.matches && el.matches(TYPE_Q)) root().classList.add('iw-kb');
-    else if (!S.held) root().classList.remove('iw-kb');
+  /* 이전·다음 — 이 문서의 단추와 단계 껍데기(web/stage.js `#sg-step`)가 부른다 */
+  function phoneGo(k){
+    var to = S.bar && S.bar[k];
+    if (!to) return;
+    before('step', function(){
+      try { W.sessionStorage.setItem(HOP_KEY, to); } catch (e) { /* 뒤로 단추 이름만 앞 이슈로 남는다 */ }
+      location.replace(plainUrl(to, S.face));
+    });
   }
-  function letGo(){ if (S.held) setTimeout(function(){ S.held = false; typing(D.activeElement); }, 0); }
   function onBar(e){
-    var b = e.target && e.target.closest ? e.target.closest('[data-iw]') : null, k = b && b.getAttribute('data-iw'), to;
-    if (k === 'list') before('list', function(){ location.assign(S.bar.list); });
-    else if (k === 'prev' || k === 'next') {
-      if (!(to = S.bar[k])) return;
-      before('step', function(){
-        try { W.sessionStorage.setItem(HOP_KEY, to); } catch (e) { /* 뒤로 단추 이름만 앞 이슈로 남는다 */ }
-        location.replace(plainUrl(to, S.face));
-      });
-    }
+    var b = e.target && e.target.closest ? e.target.closest('[data-iw]') : null, k = b && b.getAttribute('data-iw');
+    if (k === 'prev' || k === 'next') phoneGo(k);
     else if (k === 'keep') keep();
     else if (k === 'drop') { var f = S.then; unask(); if (f) f(); }
   }
 
   W.wdIssueWin = {pure: P, isOpen: function(){ return S.open; }, open: open, step: step, close: close, follow: follow, dirty: dirty, leave: leave,
-                  inWindow: function(){ return S.win; }, fromSec: fromSec, focusPane: focusPane};
+                  inWindow: function(){ return S.win; }, fromSec: fromSec, focusPane: focusPane,
+                  prev: function(){ phoneGo('prev'); }, next: function(){ phoneGo('next'); }};
   /* 조수 창 글 칸에서 Esc 로 나온 뒤(web/secwin.js `blurOut`) 다음 Esc 한 번은 이슈 창으로 초점을 옮긴다(스펙 「g 9 … Esc 두 번이면 이슈 창으로」) —
      닫지 않는다. 표시는 그 다음 키·누름에서 걷는다(그 사이 다른 일을 했으면 Esc 는 보통대로 창을 닫는다) */
   function fromSec(){ S.back = true; }
@@ -956,7 +955,7 @@
     if (isMarkerDoc()) { root().classList.add('iw-doc'); W.addEventListener('keydown', onMarkerKey); }
     if (!D.body || (D.body.classList.contains('slot') && !shell())) return;      /* 「탭으로」의 칸 문서는 셸이 받는다 — node 가짜 창의 몸도 slot 이라 배선이 안 돈다 */
     if (D.body.classList.contains('iwin')) { if (isMarkerDoc() && isTop()) solo(); return; }   /* 표지 문서 — 판 안이면 키만, 최상위면 따로 창 머리 */
-    /* 폰 이슈 화면 — 넘김 줄. 크롬 끈 문서(`chrome=0` — 알림 판 web/noteover.js 의 iframe, 새 창 대화)에는 안 세운다: 「목록」이 그 판 안에 콘솔을 한 겹 더 연다 */
+    /* 폰 이슈 화면 — 넘김 자리. 크롬 끈 문서(`chrome=0` — 알림 판 web/noteover.js 의 iframe, 새 창 대화)에는 안 세운다: 그 판은 이슈 하나를 보는 자리다 */
     if (phone() && !list() && !D.body.classList.contains('nochrome') && P.faceOf(location.href)) { bar(); return; }
     W.addEventListener('click', onClick, true);
     W.addEventListener('click', onPhoneClick, true);                 /* 폰 차례 적기 — 막지 않는다 */

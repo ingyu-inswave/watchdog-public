@@ -205,6 +205,8 @@ SCAN_TTL = 120
 # API 구동기(#20637)가 상자에서 가져온 브랜치 `api/<세션 id 앞 8자>/…`. 제목은 상자 안의 모델이 지은 글이라
 # `[#N]` 을 믿지 않는다. 사람이 다른 브랜치로 머지하면 그 브랜치에서 잡힌다. 사람이 만든 `api/login` 은 안 걸린다.
 BOX_REFS = "api/" + "[0-9a-f]" * 8 + "/*"
+# 떠 둔 변경(`wipsnap`)과 다른 PC 의 브랜치 사본(#20676). 사람이 한 커밋이 아니거나 임자가 다른 PC 다.
+COPY_REFS = ("refs/wip/*", "refs/pc/*")
 
 
 def _err_line(rc, err):
@@ -273,15 +275,15 @@ def _repo_rows(key, spec):
         # subprocess 를 띄우기 전에 접는다 — 없는 경로면 git 도 어차피 실패하고,
         # 이 검사 한 번이 렌더 길목의 프로세스 두 번을 아낀다.
         return [], "저장소 경로가 없다"
-    hide = f"--exclude=refs/heads/{BOX_REFS}"
+    hide = [f"--exclude={r}" for r in (f"refs/heads/{BOX_REFS}", *COPY_REFS)]    # git 은 바로 뒤의 `--all` 하나에만 건다
     try:
-        rc, out, err = gitlog._run(path, "log", hide, "--all", "--no-color",
+        rc, out, err = gitlog._run(path, "log", *hide, "--all", "--no-color",
                                    f"--since={SCAN_SINCE}", "-n", str(SCAN_MAX),
                                    f"--format={LOG_FORMAT}",
                                    timeout=SCAN_TIMEOUT_SEC)
         if rc != 0:
             return [], _err_line(rc, err)
-        rc2, unm, err2 = gitlog._run(path, "rev-list", hide, "--all", "--not",
+        rc2, unm, err2 = gitlog._run(path, "rev-list", *hide, "--all", "--not",
                                      base, "--", timeout=SCAN_TIMEOUT_SEC)
         if rc2 != 0:
             return [], _err_line(rc2, err2)

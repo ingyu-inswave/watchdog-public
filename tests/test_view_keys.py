@@ -45,7 +45,7 @@ def test_pill_is_a_frame_and_sits_under_the_head():
 def test_key_line_only_with_the_key_layer():
     """판 바닥 키 줄 — 키 층 표(`window._keyActs`)가 있을 때만, 폰 시트(`ph`)에는 없다."""
     js = ui.VIEW_JS
-    assert ("(!ph && window._keyActs ? '<p class=\"vkeys\">글 칸 밖 어디서나 <kbd>-</kbd> 작게 · <kbd>=</kbd> 크게</p>' : '')"
+    assert ("(!ph && window._keyActs ? '<p class=\"vkeys\">글 칸 밖 어디서나 <kbd>-</kbd> 작게 · <kbd>=</kbd> 크게. 대화 화면에서 <kbd>Alt</kbd>+<kbd>-</kbd>, <kbd>Alt</kbd>+<kbd>=</kbd> 는 줄 간격</p>' : '')"
             in js)
 
 
@@ -134,6 +134,7 @@ try {
     ph.save = saves[saves.length - 1];
     await page.tap('body > nav .nmenu');
     await page.waitForFunction(() => document.querySelector('.sheet.on') && !document.querySelector('.sheet').getAnimations().length);
+    await page.tap('.sheet [data-smtab="fn"]');      /* 보기 설정 줄은 「보기·고치기」 탭에 선다(이슈 #20677) */
     await page.tap('.sheet .sview'); await page.waitForSelector('.sheet [data-vpanel]');
     ph.keys = await page.$('.sheet .vkeys') !== null;
     await ctx.close(); }
@@ -196,7 +197,7 @@ def test_keys_skip_fields_modifiers_and_composition(live):
 @needs_browser
 def test_panel_key_line_and_no_pill_from_panel_buttons(live):
     d = live["desk"]
-    assert d["keys"] == ["글 칸 밖 어디서나 - 작게 · = 크게", "vgo"]
+    assert d["keys"] == ["글 칸 밖 어디서나 - 작게 · = 크게. 대화 화면에서 Alt+-, Alt+= 는 줄 간격", "vgo"]
     assert d["panelStep"] == {"fz": "18px", "pill": ""}       # 판 단추(16 → 18)는 알약 없이
     assert d["inPanel"] == "18px"
 

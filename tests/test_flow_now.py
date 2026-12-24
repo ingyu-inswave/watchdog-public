@@ -67,11 +67,6 @@ def test_stall_uses_displayed_issue_state_not_chain_rep():
     members = [{"id": 1, "state": "doing", "done_at": None}, {"id": 2, "state": "open", "done_at": None}]
     r = _one([_issue(1, "doing", members=members, rep="open")], [])
     assert r["now"] == "stall" and r["member_ids"] == [1, 2]
-    # 표시 이슈가 대기(가장 작은 미완 id)고 뒤 구성원이 진행이면, 그 구성원이 제 id 로 멈춤에 선다(spec §2 「빠짐없이」)
-    members2 = [{"id": 3, "state": "open", "done_at": None}, {"id": 4, "state": "doing", "done_at": None}]
-    got = _rows([_issue(3, "open", members=members2, rep="doing")], [], member_issues={4: _issue(4, "doing")})
-    assert [(r["iid"], r["now"], r["stall"]) for r in got] == [(3, "", ""), (4, "stall", "none")]
-    assert got[1]["member_ids"] == [4] and got[1]["action"]["iid"] == 4
 
 
 def test_free_rows_get_now():
@@ -97,40 +92,14 @@ def test_doing_with_active_merge_is_not_stall(st):
     assert _one([_issue(1, "doing")], [], [_req(9, 1, st)])["now"] == ""
 
 
-# ── 사슬 구성원 멈춤(머지 전 리뷰 Important 2) ─────────────────────────────────
+# ── 사슬 구성원 ─────────────────────────────────
 
 def _chain(*states):
     return [{"id": i, "state": st, "done_at": None} for i, st in states]
 
 
-def test_chain_two_doing_members_both_stall():
-    got = _rows([_issue(1, "doing", members=_chain((1, "doing"), (2, "doing")))], [],
-                member_issues={2: _issue(2, "doing")})
-    assert sorted((r["iid"], r["now"]) for r in got) == [(1, "stall"), (2, "stall")]
-
-
-def test_chain_member_stall_respects_definition():
-    members = _chain((1, "open"), (2, "doing"))
-    # 기다림 꼬리표
-    got = _rows([_issue(1, "open", members=members)], [], member_issues={2: _issue(2, "doing", tags="wait:merge")})
-    assert [r["now"] for r in got] == [""]
-    # 산 세션(그 구성원 것)
-    got = _rows([_issue(1, "open", members=members)], [_sess(2, "work", "sub")], member_issues={2: _issue(2, "doing")})
-    assert [r["iid"] for r in got if r["now"] == "stall"] == []
-    # 살아 있는 머지
-    got = _rows([_issue(1, "open", members=members)], [], [_req(9, 2, "waiting")], member_issues={2: _issue(2, "doing")})
-    assert [r["iid"] for r in got if r["now"] == "stall"] == []
-
-
-def test_chain_member_same_round_as_rep_stalls_once():
-    """대표 행이 구성원의 끝난 회차로 이미 멈춤에 섰으면 그 구성원 행을 또 세우지 않는다(같은 bg8)."""
-    got = _rows([_issue(1, "doing", members=_chain((1, "doing"), (2, "doing")))], [_done_round(2)],
-                member_issues={2: _issue(2, "doing")})
-    assert [(r["iid"], r["now"], r["stall"]) for r in got if r["now"] == "stall"] == [(1, "stall", "next")]
-
-
-def test_flow_screen_rows_unchanged_without_member_issues():
-    """차례별 보기(`flow.build`)는 구성원 행을 받지 않는다 — 사슬 하나는 행 하나다."""
+def test_rows_draws_one_row_per_given_issue():
+    """`rows` 는 받은 이슈마다 한 행이다 — 열린 구성원을 가르는 것은 `tracker.collapse_chains` 몫이다."""
     got = _rows([_issue(1, "doing", members=_chain((1, "doing"), (2, "doing")))], [])
     assert [r["iid"] for r in got] == [1]
 
@@ -157,13 +126,6 @@ def test_team_others_cut_round_is_not_my_stall():
 
 def test_team_unowned_doing_issue_stalls_for_everyone():
     assert _one([_issue(1, "doing")], [], viewer=A, sess_users={})["now"] == "stall"
-
-
-def test_team_member_stall_is_filtered_by_viewer():
-    members = _chain((1, "open"), (2, "doing"))
-    got = _rows([_issue(1, "open", members=members)], [], member_issues={2: dict(_issue(2, "doing"), owner_user=B)},
-                viewer=A, sess_users={})
-    assert [r["iid"] for r in got if r["now"] == "stall"] == []
 
 
 def test_team_others_doing_issue_without_session_is_not_my_stall():

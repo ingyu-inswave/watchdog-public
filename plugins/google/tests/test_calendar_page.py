@@ -121,6 +121,8 @@ def test_경로_파싱():
     assert calendar_page.parse_event_path("/calendar/event/new") == (None, "new")
     assert calendar_page.parse_event_path(
         "/calendar/event/abc/delete") == ("abc", "delete")
+    # 화면 스크립트는 번호를 `encodeURIComponent` 로 접어 보낸다 — 안 풀면 「지울 수 없는 일정」이 된다(이슈 #20680)
+    assert calendar_page.parse_event_path("/calendar/event/local%3Aab12/delete") == ("local:ab12", "delete")
     assert calendar_page.parse_event_path("/calendar/nope") == (None, "")
 
 

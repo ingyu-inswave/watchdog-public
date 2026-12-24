@@ -2,6 +2,7 @@
 세션 목록(/sessions). ops_svc를 흡수·확장. 실행은 dispatch 공유 코어로 위임.
 표시 이름은 "관제소"(ui.BRAND). site.toml `[console] bind` 로만 바인드. 토큰: soft=X-Watchdog-Token 헤더, hard/claude-run=폼 hidden 주입."""
 import collections.abc
+import contextlib
 import datetime
 import gc
 import gzip
@@ -24,6 +25,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: F40
 # 를 직접 지어 스텁 서버를 띄운다 — 지우면 그 다섯 곳이 한꺼번에 깨진다.
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import servepy  # noqa: E402 — 콘솔을 다른 파이썬으로 갈아 태우기(이슈 #20670)
+
+if __name__ == "__main__":
+    servepy.switch()    # site `[console] serve_python` — 갈아타면 돌아오지 않고 이 파일이 그 파이썬으로 처음부터 다시 돈다. 아래 import 가 몇 초라 그 앞이다
 import auth  # noqa: E402 — 요청의 「누구」·로그인 세션(팀 콘솔 P3, #1157)
 import cache  # noqa: E402
 import chain_view  # noqa: E402 — 이슈 화면 「사슬」 보기(이슈 #1956)
@@ -187,6 +192,7 @@ import tracker  # noqa: E402
 import tooldoor  # noqa: E402 — 바깥 도구 문 `/api/tool/v1/`(이슈 #20434 판 2)
 import applink  # noqa: E402 — 모바일 앱에 폰 잇기(이슈 #20594): 코드 받기
 import appdoor  # noqa: E402 — 앱 문 `/api/app/`(이슈 #20594)
+import share_page  # noqa: E402 — 폰 공유로 온 파일을 넣을 자리 고르기(이슈 #20652)
 import app_view  # noqa: E402 — 설정 「폰 앱」 카드의 끊기 주소와 돌아갈 곳(이슈 #20594)
 import tooltoken  # noqa: E402 — 도구 토큰 표(이슈 #20434 판 2)
 import workspan  # noqa: E402 — 리포트 알림의 「일 아직」 한 줄(이슈 #20134 판 B)
@@ -376,6 +382,7 @@ def _log(method, path, tok_hdr, code):
     if path.partition("?")[0] == changes.PATH:
         # 신선도 묻기는 질의를 적지 않는다 — 번호·기동 id 는 쓸모가 없고 재는 값은 꼬리로만 남긴다(이슈 #20060)
         path = changes.PATH
+    path = share_page.redact(path)         # 공유한 파일의 열쇠와 찾기 글은 적지 않는다(이슈 #20652)
     path = permask.redact(path)            # 승인 화면 키(`/perm/<키>`)는 로그에도 남기지 않는다(이슈 #1992)
     if path.startswith(showroute.PREFIX):
         # `/show/` 열쇠는 사내에서 로그인 없이 읽는 자격이다 — 예외 갈래처럼 `self.path` 를 그대로 넘겨도 가린다(#20059 판 2)
@@ -789,6 +796,11 @@ ASSET_STATIC = {
     # 대화 면 터미널 테마 글꼴(이슈 2295) — D2Coding 부분 글꼴. msr 처럼 CSS 안 `?v=`(md5 앞 10자)로 교체를 알린다.
     "d2coding.woff2": ("font/woff2", "public, max-age=2592000, immutable"),
     "d2coding-bold.woff2": ("font/woff2", "public, max-age=2592000, immutable"),
+    # 대화 글꼴(이슈 #20662) — 받은 원본 그대로(OFL). `web/talk.css` 가 `?v=` 로 가리킨다
+    "pretendard.woff2": ("font/woff2", "public, max-age=2592000, immutable"),
+    "pretendard-bold.woff2": ("font/woff2", "public, max-age=2592000, immutable"),
+    "plexkr.woff2": ("font/woff2", "public, max-age=2592000, immutable"),
+    "plexkr-bold.woff2": ("font/woff2", "public, max-age=2592000, immutable"),
     # 설치형 앱 아이콘(이슈 #716) — manifest 가 **이름으로** 가리키는 자리다.
     # 폰트처럼 immutable 은 못 준다: 이름에 해시가 없어 교체가 곧 "같은 URL 의
     # 다른 본문"이고, 그러면 이미 깐 사람의 아이콘이 한 달간 옛것으로 굳는다.
@@ -3012,6 +3024,10 @@ GET_ROUTES = routes.Registry([
     routes.Route("GET", "exact", plainpage.LIST_PATH, "_get_plain_list", resp="html", name="/talk/list"),
     routes.Route("GET", "pred", plaindiff.is_panel_path, "_get_plain_panel", resp="html", name="/talk/<id>/<판>"),
     routes.Route("GET", "pred", plainpage.ITEM_RE.fullmatch, "_get_plain_item", resp="html", name="/talk/<id>"),
+    # 폰 공유로 온 파일을 넣을 자리 고르기(이슈 #20652). 하위는 CORE_SUBTREES 가 덮는다 — 파일 주소(`/app/share/file/…`)는 앱이 가로채고 여기는 404 다
+    routes.Route("GET", "exact", share_page.PATH, "_get_share", resp="html", name=share_page.PATH),
+    routes.Route("GET", "exact", share_page.LIST_PATH, "_get_share", resp="html", name=share_page.LIST_PATH),
+    routes.Route("GET", "exact", share_page.OK_PATH, "_get_share_ok", resp="json", name=share_page.OK_PATH),
     # 여기서 묻기(이슈 #20628) — 물은 글과 답이 나가므로 GET 도 헤더 토큰을 핸들러가 잰다. 하위는 CORE_SUBTREES 가 덮는다
     routes.Route("GET", "exact", "/here/list", "_get_here", auth="header", resp="json", name="/here/list"),
     routes.Route("GET", "exact", "/here/names", "_get_here", auth="header", resp="json", name="/here/names"),
@@ -3117,6 +3133,9 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "prefix", "/api/show/", "_post_api_show",
                  auth="header", body="form", resp="json", name="/api/show/<action>"),
     # 여기서 묻기(이슈 #20628) — 답은 NDJSON 흐름이다. 끊기는 본문이 없다
+    # 공유로 넣은 글이 나간 기록(이슈 #20652)
+    routes.Route("POST", "exact", share_page.SENT_PATH, "_post_share_sent",
+                 auth="header", body="json", resp="json", max_bytes=1024, name=share_page.SENT_PATH),
     routes.Route("POST", "exact", "/here/ask", "_post_here_ask", auth="header", body="json", resp="json", name="/here/ask"),
     routes.Route("POST", "pred", herask_run.STOP_RE.fullmatch, "_post_here_stop",
                  auth="header", body="none", resp="json", name="/here/<id>/stop"),
@@ -3479,7 +3498,7 @@ def _core_screens():
 # 같이 적는다** — 빠뜨리면 `tests/test_core_addrs.py` 가 두 함수의 글을 읽어 그 줄을 짚는다(이슈 #20454).
 CORE_HAND_ADDRS = frozenset({
     "/projects", "/search", "/team", "/sw.js", "/favicon.ico", "/go", "/pending", "/confirm", "/op",
-    "/f", "/claude-run", "/o",
+    "/f", "/claude-run", "/o", share_page.PATH,
     changes.PATH, statusbar.PATH, menucount.PATH, scope_picker.PATH, issueload.DATA_PATH, relay_client.LAN_LOGIN_PATH,
     perf_view.PATH, perf_view.OLD_PATH, perf_view.DATA_PATH, perf_view.CHECK_PATH, pc_view.PATH, pc_view.DATA_PATH,
     skyline_page.PATH, skyline_page.DATA_PATH, dashboard_page.PATH, dashboard_page.BODY_PATH,
@@ -3520,6 +3539,7 @@ CORE_SUBTREES = (
     "/asks/",           # 팀원 요청 보내기 전 화면과 보내기 폼(`asks_page.parse_draft_path`, 이슈 #20494 판 2)
     "/search/",         # 검색 흐름·적중·미리보기·코드·층 0
     "/talk/",           # 대화 하나와 목록 조각, 새 대화 보내기(이슈 #20544)
+    share_page.PATH + "/",      # 공유로 온 파일을 넣을 자리의 목록 조각·확인·보낸 기록과 앱이 가로채는 파일 주소(이슈 #20652)
     "/here/",           # 여기서 묻기 — 묻기·끊기·다시 열기·목록(`herask_run`, 이슈 #20628)
     "/team/",           # 팀 보류
     "/o/",              # 사외 길 안내·`/o/remote-view/`
@@ -4271,7 +4291,7 @@ def render_target(key, ctx, q=None, *, adopt_shell=False):
         pop = shell.get("popout") or {}
         if pop and pop != ui.popout_shell():       # 따로 열기 단추·창 크기(이슈 #20297) — 저장 뒤 짓기 프로세스도 따라온다
             ui.set_popout(bool(pop.get("btn", True)), pop.get("size") or "mid",
-                          "window" if pop.get("code", True) else "page")
+                          "window" if pop.get("code", True) else "page", "window" if pop.get("link", True) else "page")
         ui.set_desk_window(shell.get("deskwin"))   # 데스크톱 창 꼴(이슈 #20445 판 2) — 칸 문서 머리의 조수 단추가 이 값을 따른다
         ui.set_phone_slot(shell.get("slot"))       # 폰 하단 끝 단추(이슈 #20544)
         ui.set_nav_retap(shell.get("retap"))       # 켜진 하단 탭을 다시 누르면(이슈 #20564)
@@ -4370,8 +4390,67 @@ _PREBUILD = None
 PREBUILD_WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prebuild_worker.py")
 
 
+# 이슈 상세가 보이는 그 이슈의 것(이슈 #20669) — 이 가운데 하나라도 바뀌면 지어 둔 상세를 먼저 내지 않는다. 이슈 행과 결정, 머지 요청은
+# 있던 행이 바뀌므로 값으로, 나머지는 쌓이기만 하니 마지막 번호와 수로 견준다. 모두 합쳐 몇 ms 다(부하 평균 40 에서 7~9ms, 짓기는 1초 안팎)
+_PB_OWN_SQL = (
+    "SELECT * FROM issue WHERE id=?",
+    "SELECT id, state, answer_opt, answered_at, deferred_at, carried_to FROM issue_decision WHERE issue_id=? ORDER BY id",
+    "SELECT id, state, updated FROM merge_request WHERE issue_id=? ORDER BY id",
+) + tuple(f"SELECT MAX(id), COUNT(*) FROM {t} WHERE issue_id=?"
+          for t in ("issue_log", "issue_report", "issue_file", "issue_commit", "issue_session", "issue_chat", "issue_stage_log")) + (
+    # 아래는 바뀌어도 이 이슈의 변경 사건이 안 서거나(선행이 닫힘, 머지 단계) 선 화면을 한 번 더 싣게 하는 것(권한 요청)이다 — 상세는 스스로
+    # 고치는 주기가 없어 옛 판이 서면 다시 열 때까지 남는다. 여기에 「모든 이슈의 변경」을 넣지는 마라 — 쓰기마다 새로 짓던 때로 돌아간다
+    "SELECT issue_id, dep_id, proposed FROM issue_dep WHERE issue_id=?1 OR dep_id=?1 ORDER BY 1, 2",
+    # 관계 칸과 머리 줄이 이름·상태로 말하는 이웃 — 선행·후행, 부모·자식, 온 곳·여기서 난 것, 요건·요건에 달린 것(화면처럼 `issue_task` 로 읽는다)
+    "WITH me AS (SELECT parent_id p, from_id f, req_id r FROM issue WHERE id=?1), kin(id) AS ("
+    "SELECT p FROM me UNION SELECT f FROM me UNION SELECT r FROM me"
+    " UNION SELECT dep_id FROM issue_dep WHERE issue_id=?1 UNION SELECT issue_id FROM issue_dep WHERE dep_id=?1"
+    " UNION SELECT id FROM issue_task WHERE parent_id=?1 UNION SELECT id FROM issue_task WHERE from_id=?1 UNION SELECT id FROM issue_task WHERE req_id=?1)"
+    " SELECT i.id, i.state, i.title, i.tags, (SELECT group_concat(m.id || m.state) FROM merge_request m WHERE m.issue_id=i.id)"
+    " FROM kin JOIN issue_task i ON i.id=kin.id ORDER BY i.id",
+    # 열린 권한 요청 — 마감과 맥박(`changes.PERM_STALE_S`)이 지나면 DB 가 안 바뀌어도 닫힌 것이다
+    "SELECT id, expires_at > strftime('%Y-%m-%dT%H:%M:%S','now','localtime'), COALESCE(seen_at, created_at) >="
+    f" strftime('%Y-%m-%dT%H:%M:%S','now','localtime','-{changes.PERM_STALE_S} seconds') FROM perm_ask WHERE state='pending' AND EXISTS ("
+    "SELECT 1 FROM issue_session s WHERE s.issue_id=? AND (s.claude_sid=session_id OR s.bg_id=substr(session_id,1,8))) ORDER BY id",
+    "SELECT s.mr_id, COUNT(*), COUNT(s.ended_at) FROM merge_stage s JOIN merge_request m ON m.id=s.mr_id WHERE m.issue_id=? GROUP BY s.mr_id",
+    "SELECT p.mr_id, p.updated FROM merge_progress p JOIN merge_request m ON m.id=p.mr_id WHERE m.issue_id=? ORDER BY 1",
+    "SELECT id, state FROM issue_summary WHERE issue_id=? ORDER BY id",
+    "SELECT MAX(id), COUNT(*), MAX(updated) FROM issue_session_chat WHERE issue_id=?",
+    "SELECT MAX(id), COUNT(*), MAX(updated) FROM session_ctl WHERE issue_id=?",
+    "SELECT MAX(id), COUNT(*), MAX(updated) FROM work WHERE issue_id=?",
+    "SELECT MAX(id), COUNT(*), COUNT(done_at) FROM human_todo WHERE issue_id=?",
+    "SELECT MAX(id), COUNT(*), COUNT(fired_at), COUNT(canceled_at) FROM launch_sched WHERE issue_id=?",
+    "SELECT project_id FROM issue_project WHERE issue_id=? ORDER BY 1",
+    "SELECT milestone_id FROM issue_milestone WHERE issue_id=? ORDER BY 1",
+    "SELECT * FROM team_ask WHERE issue_id=?", "SELECT op_id, state FROM team_pending WHERE issue_id=? ORDER BY 1",
+)
+
+
+def _pb_rows(conn, q, iid):
+    """지문 물음 하나의 행들 — 표가 아직 없으면(쓰는 기능을 켤 때 만드는 표) None 을 값으로 삼는다. 그 밖의 실패는 그대로 올린다."""
+    try:
+        return [tuple(r) for r in conn.execute(q, (iid,))]
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):
+            return None
+        raise
+
+
+def _pb_own(iid):
+    """그 이슈의 것의 지문 — 못 읽으면 None(먼저 내지 않는다)."""
+    try:
+        conn = auth.light_connect()
+        try:
+            got = [_pb_rows(conn, q, iid) for q in _PB_OWN_SQL]
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 — 지문을 못 읽어도 화면은 새로 지어 낸다
+        return None
+    return hashlib.sha1(repr(got).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
 def _pb_state(ctx, epoch, key=None):
-    """저장소가 견주는 DB 번호 — (dv_key, 캐시 무효화 회차, 토큰·셸·등록 판 값 지문, 화면 신선도 번호, 세션 목록 무효화 세대).
+    """저장소가 견주는 번호 묶음(`prebuild.State`) — DB 번호, 캐시 무효화 회차, 토큰·셸·등록 판 값 지문, 화면 신선도 번호, 세션 목록 무효화 세대 등.
     dv 를 모르면 None(짓지도 내지도 않는다). 회차는 DB 를 안 쓰고 캐시만 지우는 쓰기(세션 끄기 뒤 목록 캐시 지우기 등)를, 지문은
     토큰 교체·단축키·내 메뉴 값을 잡는다. 신선도 번호(`stamp`)는 DB 를 안 쓰고 오르는 번호(권한 요청 만료의 `perms`)를 잡는다 —
     지어 둔 본문의 `data-fresh-seq` 가 뒤지면 긴 대기가 곧바로 돌아와 새로고침이 같은 옛 본문을 받는 고리가 된다.
@@ -4385,9 +4464,16 @@ def _pb_state(ctx, epoch, key=None):
     kind = target_kind(key[0]) if key is not None else None
     if kind in ("detail", "merge"):
         gen = (ctx.get("agents") or {}).get("gen")
-    state = tuple(ctx["dv"]), epoch, sig, tuple(ctx.get("stamp") or ()), gen, tuple(ctx.get("fails") or ())
-    # `/field` 는 오늘 날짜가 폼 기본값·지난 창 표시에 박힌다 — 날이 바뀌면 DB 가 같아도 다시 짓는다(이슈 #20242)
-    return state + (ctx.get("day"),) if kind == "field" else state
+    # 먼저 내기(이슈 #20669) — 목록과 머지 화면은 선 뒤 스스로 고치고, 상세는 통째로 다시 싣는 화면이라 그 이슈의 것이 바뀌면 새로 짓는다.
+    # 기술지원 창은 스스로 고치는 길이 없어 먼저 내지 않는다. `/field` 는 오늘 날짜가 폼 기본값·지난 창 표시에 박힌다 — 날이 바뀌면 DB 가
+    # 같아도 다시 짓는다(이슈 #20242)
+    own, first = None, kind in ("issues", "merge")
+    if kind == "field":
+        own = ctx.get("day")
+    elif kind == "detail":
+        own = _pb_own(parse_issue_path(key[0])[0])
+        first = own is not None
+    return prebuild.State(tuple(ctx["dv"]), epoch, sig, tuple(ctx.get("stamp") or ()), gen, tuple(ctx.get("fails") or ()), own, first)
 
 
 def _pb_agents_gen(key, ctx):
@@ -4455,6 +4541,50 @@ def _pb_detail_key(iid, like):
     return (path, like[1], like[2], like[3]) if like is not None else (path, None, True, None)
 
 
+# 먼저 내기 시간(`prebuild.first_s`, 이슈 #20669) — 요청마다 읽으니 DB 번호가 그대로면 앞 값을 쓴다(설정 저장도 팀 동기화도 커밋이라 번호가
+# 오른다). 번호와 값은 한 튜플로 갈아 끼우고 잠금 안에서만 만진다.
+_PB_FIRST_LOCK = threading.Lock()
+_PB_FIRST = [(None, 0.0)]
+
+
+def _pb_first():
+    """먼저 내기 시간(초) — 끔이거나 못 읽으면 0(#20669 앞의 판정 그대로)."""
+    dv = changes.dv_key()
+    if dv is None:
+        return 0.0                          # DB 번호를 모르면 지어 둔 것을 어차피 안 낸다
+    with _PB_FIRST_LOCK:
+        at, v = _PB_FIRST[0]
+    if at == dv:
+        return v
+    try:
+        conn = auth.light_connect()
+        try:
+            v = float(defaults.get(conn, "prebuild.first_s"))
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 — 설정을 못 읽어도 화면은 뜬다
+        return 0.0
+    with _PB_FIRST_LOCK:
+        _PB_FIRST[0] = (dv, v)
+    return v
+
+
+# 화면이 스스로 보내는 기록(이슈 #20669) — 화면에 보이는 것을 바꾸지 않으니 「사람이 눌렀다」로 치지 않는다. 세면 화면을 볼 때마다 지어 둔 것이
+# 모두 버려진다(이틀에 「봤다」 2,168번, 사람의 답 51번). 이슈 목록의 「봤음」 단추(`/issues/<번호>/seen`)는 사람이 누르고 행이 바뀌니 여기 없다.
+# 하나를 빠뜨려도 한 번 더 지을 뿐 옛 화면이 서지는 않는다. 「여기서 묻기」(`/here/ask`)는 답을 흘리는 몇 분 내내 처리 중이라 세면 그동안 아무 화면도
+# 먼저 못 나간다 — 문답은 그 판이 스스로 그리고 이 화면들에는 안 보인다
+_MARK_POST_RE = re.compile(r"/webpush/(?:seen|resolved)|/api/app/(?:seen|push)|/(?:talk|secretary)/\d+/seen|/issues/\d+/talk/seen|/search/open"
+                           r"|/keys/used|/here/ask")
+
+
+def _human_press(path, headers):
+    """사람이 브라우저에서 누른 쓰기인가 — 토큰 머리가 없거나 브라우저 머리(`Sec-Fetch-Site`)가 있는 POST 이고, 기록만 남기는 표지가 아니다.
+    다른 PC 의 심박(`/api/pcs/run-update`)과 명령행은 토큰 머리로 오고 브라우저 머리가 없다. `_req_src` 로는 못 가른다 — 심박도 `web` 이다."""
+    if headers.get("X-Watchdog-Token") and not headers.get("Sec-Fetch-Site"):
+        return False
+    return _MARK_POST_RE.fullmatch(_app_path(path.partition("?")[0])) is None
+
+
 def _pb_log(msg):
     print(f"[prebuild] {msg}", file=sys.stderr, flush=True)
 
@@ -4468,12 +4598,12 @@ def prebuild_manager(spawn=None, *, fp=None, **kw):
     if proc is None:
         env = dict(os.environ, WATCHDOG_CACHE_DIR=cache.CACHE_DIR, WATCHDOG_TRACKER_DB=tracker.DB_PATH,
                    WATCHDOG_GATE_LOG_DIR=gatelog.DIR)
-        proc = prebuild.Proc(spawn or prebuild.spawner([sys.executable, PREBUILD_WORKER], env=env),
+        proc = prebuild.Proc(spawn or prebuild.spawner([servepy.running(), PREBUILD_WORKER], env=env),
                              prebuild_worker.fingerprint() if fp is None else fp, log=_pb_log)
     return prebuild.Manager(
         proc, snapshot=_pb_ctx, direct=_pb_direct, ready=target_ready, kick=_pb_kick, busy=cache.refreshing,
         warm=_pb_warm, kind=lambda key: target_kind(key[0]), extra=_pb_extra, detail_key=_pb_detail_key, log=_pb_log,
-        **kw)
+        first=_pb_first, **kw)
 
 
 def _prebuild_start():
@@ -5588,7 +5718,7 @@ class Handler(BaseHTTPRequestHandler):
                     (q.get("q") or [""])[0], (q.get("tab") or ["all"])[0], gen=(q.get("gen") or [""])[0],
                     cancel=ev, injected=(q.get("inj") or [""])[0] == "1", cid=(q.get("cid") or [""])[0],
                     inc=(q.get("inc") or [""])[0] == "1", drop=(q.get("x") or [""])[0],
-                    opts=searchstream.parse_opts(q))
+                    opts=searchstream.parse_opts(q), here=(q.get("here") or [""])[0], asked=flow_view.asked_param(q))
                 _plugin_stream(self, 200, body, searchstream.CTYPE)
                 return
             elif u.path == "/search/hits":
@@ -6760,7 +6890,7 @@ class Handler(BaseHTTPRequestHandler):
                     # 고른 종류는 여럿이다(`?kind=` 반복·쉼표, 이슈 #2308 판 3) — 모르는 값은 `parse_kinds` 가 버린다.
                     # 갈래는 하나다(`?lane=`, 이슈 #20415 판 2) — 종류와 AND, 모르는 값은 `parse_lane` 이 「모두」로 접는다.
                     code, body = 200, (notifications.render_list_fragment if nfrag else notifications.render_page)(
-                        auth.page_token(),
+                        auth.page_token(), **({} if nfrag else {"read": (q.get("read") or [""])[0]}),
                         kind=notifications.parse_kinds(q.get("kind") or []),
                         lane=notifications.parse_lane((q.get("lane") or [""])[0]),
                         n=notifications.parse_n((q.get("n") or [""])[0]),
@@ -8978,6 +9108,9 @@ class Handler(BaseHTTPRequestHandler):
         ui.bind_request_view(_view_read)     # do_GET 과 같다 — POST 가 그리는 화면도 같은 뿌리 값
         tracker.set_src(*self._req_src(), user=auth.acting_user())   # 사람 칸 — 콘솔은 비워 둔다(`acting_user`)
         tracker.set_src_mid(self._req_mid())    # 짝 기록(이슈 #20161 판 2) — 지우는 것은 아래 `clear_src`
+        mgr = _PREBUILD if _human_press(self.path, self.headers) else None     # 누른 뒤에는 미리 지은 옛 화면을 안 낸다(이슈 #20669)
+        if mgr is not None:
+            mgr.press_begin()
         try:
             if not self._guest_refused("POST"):
                 self._forward_sealed()
@@ -9003,6 +9136,8 @@ class Handler(BaseHTTPRequestHandler):
             ui.set_domain_note(True)
             ui.clear_scope()
             ui.clear_request_view()
+            if mgr is not None:
+                mgr.press_end()
             teamsync.wake()     # 요청 하나 = 쓰기 몇 줄 — 보낼 칸 줄이 생겼으면 곧바로 보낸다(이슈 #2294 판 C)
 
     def _forward_sealed(self):
@@ -10107,6 +10242,31 @@ class Handler(BaseHTTPRequestHandler):
         _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
         return None
 
+    def _get_share(self, u, q):
+        """GET /app/share — 「어디에 넣을까」(이슈 #20652), /app/share/list[?q=] — 목록 자리의 조각(`q` 가 없으면 첫 목록). 직접 답했으니 None."""
+        if u.path == share_page.PATH:
+            code, html = 200, share_page.render_page(auth.page_token())
+        else:
+            code, html = share_page.render_list(urllib.parse.parse_qs(u.query, keep_blank_values=True).get("q", [None])[0])
+        self._send_bytes(code, html.encode(), "text/html; charset=utf-8", (("Cache-Control", "no-store"),))
+        _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _get_share_ok(self, u, q):
+        """GET /app/share/ok?to= — 고른 자리가 아직 받나. 읽기만 한다. 직접 답했으니 None."""
+        with contextlib.closing(tracker.connect()) as conn:
+            code, obj = share_page.check(conn, (q.get("to") or [""])[0])
+        self._send_bytes(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                         (("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")))
+        _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_share_sent(self, u, length):
+        """POST /app/share/sent `{"to": "<번호>"}` — 공유로 넣은 글이 나간 대화를 적는다. 헤더 토큰은 표가 이미 쟀다."""
+        body = self.rfile.read(length) if length else b""
+        with contextlib.closing(tracker.connect()) as conn:
+            code, obj = share_page.sent(conn, body)
+        _log("POST", self.path, True, code)
+        self._send_json(code, json.dumps(obj, ensure_ascii=False))
+
     def _get_plain_panel(self, u, q):
         """GET /talk/<번호>/promote·files — 대화 면이 띄우는 판 조각(이슈 #20544). 읽기만 한다. 직접 답했으니 None."""
         code, html = plaindiff.handle_panel(u.path, q)
@@ -10244,6 +10404,7 @@ def main():
     print(f"console on {'https' if ctx is not None else 'http'}://{HOST}:{PORT}")
     _relay_client(srv)
     _relay_reach()      # 물러서기 재기 — 중계 스레드 뒤(재기는 중계 상태를 읽는다)
+    servepy.listening((HOST, PORT), ctx is not None)    # 갈아탄 파이썬이 첫 화면을 냈나(이슈 #20670)
     srv.serve_forever()
 
 

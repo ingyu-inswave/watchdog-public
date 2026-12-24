@@ -12,8 +12,7 @@
    끈다(미커밋이면, 판정 P1b). 사람이 이 카드(`.wtcode` — 코드·md 렌더 둘 다) 안에서
    고르는 중이거나 diff 조각을 펼쳤거나 입력 칸에 포커스가 있는 동안은 갈지 않고
    「변경 있음」만 알린다(판정 P1d·P37). 탭이 숨으면 멈추고, 실패하면 간격을 두 배씩
-   늘려 30초까지 물러선다(/live 규칙). 「스냅샷 준비 중」(메타 리프레시가 있다)은 실패로
-   안 세고 다음 틱에 다시 본다. 그 밖의 카드 없는 응답(지움·이름바뀜·2MB 초과·이진
+   늘려 30초까지 물러선다(/live 규칙). 카드 없는 응답(지움·이름바뀜·2MB 초과·이진
    전환 — 화면 종류 자체가 바뀐 경우)은 손이 없으면 그 자리에서 다시 열어 진짜 화면을
    보인다(판정 P36 — `wtre` 없이 지금 주소 그대로, `location.hash=` 대입은 안 한다).
    그 화면엔 WT_JS 가 없어(P14) 폴링은 저절로 멎는다. 지문이 404 면(작업 트리나 가지가
@@ -103,11 +102,6 @@
       if(na.hasAttribute('data-annot'))oa.setAttribute('data-annot',na.getAttribute('data-annot'));else oa.removeAttribute('data-annot');
     }
   }
-  /* 「스냅샷 준비 중」 표식 — `codeview._dispatch_file` 이 그 알림을 `refresh=3` 로 낸다
-     (`ui.page` → `<meta name="wd-refresh">`, 한 창 여러 칸의 칸에서는 `<body data-slot-refresh>`, codeview.py 의 그 alert 자리 하나뿐이다).
-     이 표식이 있는 카드 없는 응답만 실패로 안 센다(판정 P36) — 그 밖은 화면 종류 자체가
-     바뀐 것이다(지움·이름바뀜·2MB 초과·이진 전환). */
-  function wtPending(doc){return !!doc.querySelector('meta[name="wd-refresh"],body[data-slot-refresh]');}
   /* 다시 열 때 쓰는 진짜 주소 — 지금 주소에서 `wtre` 만 뺀다(해시는 이미 있는 값을
      그대로 들고 간다, `.hash` 대입은 안 한다 — 판정 P36). */
   function wtReloadUrl(){var u=new URL(location.href);u.searchParams.delete('wtre');return u.toString();}
@@ -175,11 +169,10 @@
           var doc=new DOMParser().parseFromString(h,'text/html');
           var full=fileChanged||!treeChanged;              // 판정 P37 — 트리만 바뀌었을 때만 가볍게
           if(wtSwap(doc,full)){heldFile=false;heldTree=false;fpF=f;if(t)fpT=t;lastOk=Date.now();return;}
-          // full 스왑이 카드를 못 찾았다(판정 P36). 「준비 중」이면(메타 리프레시) 다음
-          // 틱에 다시 본다(실패로 안 센다). 그 밖은 화면 종류가 바뀐 것 — 손이 없으면
+          // full 스왑이 카드를 못 찾았다(판정 P36). 화면 종류가 바뀐 것이다 — 손이 없으면
           // 그 자리에서 다시 연다. full 이 아니면(레일만 노렸는데 못 갈았다 — 예: 찾기
           // 칸에 입력이 남아 있다) 이 파일 자체가 사라진 게 아니므로 놀랄 이유가 없다.
-          if(full&&!wtPending(doc))location.replace(wtReloadUrl());
+          if(full)location.replace(wtReloadUrl());
         });
     })
     .then(function(){fails=0;wtAgo();wtArm(wtDelay());},function(e){if(e&&e.message==='gone'){wtGone();return;}fails++;wtAgo();wtArm(wtDelay());});

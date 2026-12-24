@@ -26,6 +26,8 @@ def test_label_and_particle():
     assert talkacts.label("sonnet", "high") == "Sonnet high"
     assert talkacts.label("fable", "") == "Fable"
     assert talkacts.label("", "") == "정하지 않음"
+    assert talkacts.label("haiku", "") == "Haiku" and talkacts.label("p/big", "low") == "p/big low"   # 이름표는 구동기 목록의 것
+    assert not hasattr(talkacts, "NAMES")
     assert talkacts.ro("Sonnet high") == "Sonnet high로"
     assert talkacts.ro("Opus medium") == "Opus medium으로"
     assert talkacts.ro("Sonnet") == "Sonnet으로"
@@ -48,10 +50,11 @@ def test_pin_on_and_off_report_what_changed(conn):
     assert not tracker.get(conn, iid)["pinned"]
 
 
-def test_unpin_clears_the_whole_chain(conn):
+def test_unpin_clears_every_pin_folded_in_the_row(conn):
     a = tracker.create(conn, "사슬 머리", size="S")
     b = tracker.create(conn, "사슬 꼬리", size="S")
     tracker.set_parent(conn, b, a)
+    tracker.update(conn, a, state="done")
     tracker.set_pinned(conn, a, 1)
     tracker.set_pinned(conn, b, 1)
     code, obj = talkacts.pin(conn, b, "0")

@@ -214,8 +214,8 @@ def test_turn_chip_is_a_filter_state_without_text():
     rows = _waits(30)
     plain = fv.render_list(rows, token="T", halts=[("저장소", "까닭")], wait_n=30, sub="요약")
     h = fv.render_list(rows, token="T", halts=[("저장소", "까닭")], wait_n=30, sub="요약", asked=set(range(1, 26)))
-    assert "data-wmore" in plain and "data-wover" in plain and 'data-key="halt-' in plain
-    assert "data-wmore" not in h and "data-wover" not in h and 'data-key="halt-' not in h and "data-sfq" in h
+    assert "data-wmore" in plain and 'data-sf="new-more"' in plain and 'data-key="halt-' in plain
+    assert "data-wmore" not in h and 'data-sf="new-more"' not in h and 'data-key="halt-' not in h and "data-sfq" in h
     assert len(keys(h)) == 25
     cnt = re.compile(r"data-tabcount='[^']*'")
     assert cnt.search(h).group(0) == cnt.search(plain).group(0) and 'data-sub="요약"' in h      # 탭 수와 머리 줄은 거르기 전 그대로

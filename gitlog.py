@@ -343,12 +343,14 @@ def render_files(files, status, diffs, spec_path, more=0, blob_of=None):
             f'{ui.pill("idle", pill_text)}</div><div class="rows">{"".join(rows)}</div>{tail}</div>')
 
 
-def render_diff_cards(diffs):
+def render_diff_cards(diffs, mem=""):
     """본문이 아예 없는(`diff_html==""`·`truncated`) 파일 — 전체 예산을 넘겨
     `render_diffs` 가 애초에 조회를 안 한 것 — 은 카드 하나씩 만들지 않고
     꼬리 한 줄로 접는다(3,864 파일 머지 커밋에서 3,401개 "본문 생략" 카드가
     나온 실측이 계기). 본문이 있는 파일(파일별 600줄 컷만 맞은 경우)은
-    기존대로 카드 + 잘림 마커를 유지한다."""
+    기존대로 카드 + 잘림 마커를 유지한다.
+
+    `mem` 은 이 화면의 펼침 기억 자리(`commit/<저장소>/<sha>`)다 — 파일 카드들을 모두 펼치기 범위로 감싼다(이슈 #20681, `web/foldall.js`)."""
     cards = []
     omitted = 0
     for i, (path, body, trunc, shown, _ln) in enumerate(diffs):
@@ -361,11 +363,14 @@ def render_diff_cards(diffs):
         if trunc and body:
             content += '<p class="meta">잘림 — 전체는 code-server 에서.</p>'
         cards.append(dr.fold(f"t{i}", head, content, fid=f"f-{dr.slug(path)}",
-                             open_=(i == 0 and len(diffs) <= 20)))
+                             open_=(i == 0 and len(diffs) <= 20), attrs=ui.fold_keep(path)))
     if omitted:
         cards.append(f'<p class="meta">그 외 {omitted} 파일은 전체 예산을 넘겨 '
                      '본문을 생략했다 — code-server 에서.</p>')
-    return "".join(cards)
+    if not cards:
+        return ""
+    return (f'<div data-foldmem="{ui.esc(mem)}" data-foldbox="files">' + ui.foldall_btn("files", cls="solo") + "".join(cards)
+            + f'</div><script>{ui.FOLDALL_JS}</script>')
 
 
 def _head_card(c, spec, is_merge, extra_title="", *, known_ids):
@@ -432,7 +437,7 @@ def _render_commit(spec, sha, known_of=None):
     body = (_head_card(c, spec, is_merge,
                        known_ids=_known(known_of, c["subject"]))
             + render_files(files, status, diffs, repo_path, more, blob_of=blob_of)
-            + render_diff_cards(diffs))
+            + render_diff_cards(diffs, f"commit/{spec['key']}/{c['sha']}"))
     return 200, ui.page(f"커밋 {c['short']}", body, active=NAV_HOME,
                         subtitle=f'{spec["label"]} · {len(all_files)} 파일')
 
@@ -497,7 +502,7 @@ def _render_range(spec, rev, a, b, sep, known_of=None):
         return codeview.url(spec["key"], b_sha, "blob", p)
 
     body = (head + render_files(files, status, diffs, repo_path, more_files, blob_of=blob_of)
-            + render_diff_cards(diffs))
+            + render_diff_cards(diffs, f"commit/{spec['key']}/{rev}"))
     # 카드 머리와 같은 「a → b」 꼴(#760 G5-13) — 「…」 를 구분자로 쓰면 잘린 글로 읽혔고,
     # 12자 넘는 ref(브랜치 이름)는 표시 없이 잘렸다. 자른 쪽 끝에만 「…」 를 단다.
     def cut(r):

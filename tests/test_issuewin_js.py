@@ -1,6 +1,7 @@
-"""web/issuewin.js(이슈 #20445 판 1) — 이슈 창·따로 창·폰 넘김 줄. DOM 없는 판정은 `wdIssueWin.pure` 에 모았고 node 로 잰다
+"""web/issuewin.js(이슈 #20445 판 1) — 이슈 창·따로 창·폰 넘김 자리. DOM 없는 판정은 `wdIssueWin.pure` 에 모았고 node 로 잰다
 (`tests/test_secwin_js.py` 의 실행 꼴)."""
 import json
+import re
 
 import ui
 from test_secwin_js import _DOM, _node
@@ -125,9 +126,15 @@ def test_frame_never_adds_history_and_blank_on_close():
     assert "contentWindow.location.replace(" in s and "about:blank" in s
 
 
+def test_no_function_is_declared_twice():
+    # 같은 이름의 함수 선언 둘은 문법 오류 없이 뒤엣것이 이긴다 — 폰 몫을 더하다 이슈 창 여는 함수를 덮은 적이 있다(이슈 #20651)
+    names = re.findall(r"^  function (\w+)\(", _src(), re.M)
+    assert len(names) == len(set(names)), sorted({n for n in names if names.count(n) > 1})
+
+
 def test_api_surface_keeps_pure():
     r = _pure("Object.keys(window.wdIssueWin).sort()")
-    assert r == ["close", "dirty", "focusPane", "follow", "fromSec", "inWindow", "isOpen", "leave", "open", "pure", "step"]
+    assert r == ["close", "dirty", "focusPane", "follow", "fromSec", "inWindow", "isOpen", "leave", "next", "open", "prev", "pure", "step"]
     assert _pure("[window.wdIssueWin.dirty()]") == [False]
     assert _pure("[window.wdIssueWin.isOpen(), window.wdIssueWin.step(1)]") == [False, False]
 
@@ -557,13 +564,13 @@ def test_list_doc_window_blocked_falls_back_to_page_and_page_mode_untouched():
 
 
 
-# ── 폰 넘김 줄(작업 8) ──
+# ── 폰 넘김 자리(작업 8, 자리는 이슈 #20651) ──
 
-def test_phone_bar_source_net():
-    # 줄 글·아이콘 셋, 폰 판정 글, 넘기기는 location.replace. 폰 차례 적기는 capture 단계 click 처리기이고 그 갈래에 preventDefault 가 없다
+def test_phone_step_source_net():
+    # 아이콘 둘과 이름표, 폰 판정 글, 넘기기는 location.replace. 폰 차례 적기는 capture 단계 click 처리기이고 그 갈래에 preventDefault 가 없다
     s = _src()
-    bar = s[s.index("/* ── 폰 넘김 줄(작업 8)"):s.index("W.wdIssueWin = {")]
-    for t in ("'목록'", "'이전'", "'다음'", "'arrow_back'", "'arrow_upward'", "'arrow_downward'", "location.replace(", "location.assign(", "phone()"):
+    bar = s[s.index("/* ── 폰 넘김 자리(작업 8"):s.index("W.wdIssueWin = {")]
+    for t in ("'이전 이슈'", "'다음 이슈'", "'arrow_upward'", "'arrow_downward'", "location.replace(", "phone()", "data-stage-step"):
         assert t in bar, t
     assert "(max-width:1179px) and (pointer:coarse)" in s
     assert "W.addEventListener('click', onPhoneClick, true)" in s and "W.addEventListener('pointerup', onPhoneUp, true)" in s
@@ -571,9 +578,10 @@ def test_phone_bar_source_net():
     up = s[s.index("function onPhoneUp("):s.index("function bar(")]
     assert "preventDefault" not in rec and "preventDefault" not in up and "stopPropagation" not in rec + up
     assert "a[data-nav-main]" in rec and ".sheet.sdet" in rec and "[data-swipe-go]" in up
-    css = ui.ISSUEWIN_CSS
-    assert "nav.iw-bar" in css and "52px" in css and "html.iw-kb" in css
-    assert "@media (max-width:1179px) and (pointer:coarse)" in css
+    # 바닥 줄과 그 높이를 더하던 규칙은 어느 자산에도 남지 않는다 — 누름 도중 줄이 돌아와 「보내기」가 빗나가던 일(이슈 #20635)도 그 줄의 것이었다
+    for css in (ui.ISSUEWIN_CSS, ui.ASKCARD_CSS, ui.SHELL_CSS, ui.STAGE_CSS, s):
+        assert not re.search(r"iw-barred|iw-kb|iw-bar\b", css)
+    assert "@media (max-width:1179px) and (pointer:coarse)" in ui.ISSUEWIN_CSS
 
 
 def _phonelist(expr, mode="pane", search="", ss=None):
@@ -617,7 +625,7 @@ def test_phone_list_records_order_without_taking_the_press():
     assert _phonelist("(function(){click('/issues/13', 'sheet'); return order().order.length;})()") == 3
     assert _phonelist("(function(){lift(true); return order().order.length;})()") == 3
     assert _phonelist("(function(){click('/inbox'); lift(false); return order();})()") is None
-    # 단계 칸 문서의 목록 주소는 칸 표지를 뗀다 — 「목록」이 그 주소로 간다
+    # 단계 칸 문서의 목록 주소는 칸 표지를 뗀다 — 넘긴 뒤 머리 뒤로 단추가 그 주소로 간다
     assert _phonelist("order() || (click('/issues/12'), order().list)", search="?wdstage=1&q=x") == "/issues?q=x"
 
 
@@ -626,13 +634,14 @@ _PHONE_ORDER = {"wd.iw.order": json.dumps({"list": "/issues?q=x", "order": [{"ii
 
 
 def _phonedoc(path, expr, ss=None, dirty=False, phone=True, body_cls=(), referrer=""):
-    # 폰 이슈 화면 문서(표지 없음) — 몸 끝에 붙는 넘김 줄을 `APP` 에 모은다
+    # 폰 이슈 화면 문서(표지 없음) — 몸 끝에 붙는 묻는 줄을 `APP` 에, 머리(`HOST`)에 붙는 넘김 자리를 `STEP` 에 모은다. `HQ` 는 그 머리를 고른 선택자다
     path, _, hash = path.partition("#")
     js = (_STUB + "var WL = {}, DL = {}, REPL = [], ASSIGN = [], APP = [];\n"
           "var SS = " + json.dumps(ss or {}) + ";\n"
           "var location = {href: 'https://wd.test' + " + json.dumps(path + ("#" + hash if hash else "")) + ", origin: 'https://wd.test',"
           " pathname: " + json.dumps(path.split("?")[0]) + ", search: '', hash: " + json.dumps("#" + hash if hash else "") + ","
           " replace: function(u){ REPL.push(u); }, assign: function(u){ ASSIGN.push(u); }};\n"
+          "var STEP = [], HQ = [], HOST = Stub('host'); HOST.appendChild = function(n){ STEP.push(n); };\n"
           "var body = Stub('body'); body.appendChild = function(n){ APP.push(n); };"
           + "".join("body.classList.add(%s);" % json.dumps(c) for c in body_cls) + "\n"
           "var INPUT = {dirty: " + ("true" if dirty else "false") + ", closest: function(){ return null; }, matches: function(){ return false; },"
@@ -640,106 +649,79 @@ def _phonedoc(path, expr, ss=None, dirty=False, phone=True, body_cls=(), referre
           "var BACK = Stub('back'); BACK.setAttribute('href', '/issues'); BACK.setAttribute('aria-label', '뒤로 — #12 정보');"
           " BACK.querySelector('.stg-bl').textContent = '#12 정보';\n"
           "var document = {body: body, documentElement: Stub('html'), readyState: 'complete', addEventListener: function(k, f){ (DL[k] = DL[k] || []).push(f); },"
-          " title: '이슈 #12', referrer: " + json.dumps(referrer) + ", createElement: Stub, querySelector: function(){ return null; },"
+          " title: '이슈 #12', referrer: " + json.dumps(referrer) + ", createElement: Stub, querySelector: function(q){ if (!/faces|[.]hd/.test(q)) return null; HQ.push(q); return HOST; },"
           " querySelectorAll: function(q){ return q === 'input, textarea, select' ? [INPUT] : q === '[data-stage-back]' ? [BACK] : []; }};\n"
           "var window = {addEventListener: function(k, f){ (WL[k] = WL[k] || []).push(f); }, matchMedia: function(){ return {matches: " + ("true" if phone else "false") + "}; },"
           " localStorage: Store({}), sessionStorage: Store(SS), isSecureContext: true, fetch: function(){ throw new Error('no prefetch on phone'); },"
           " wdFresh: {pure: {dirty: function(el){ return !!el.dirty; }}}};\n"
           "window.document = document; window.top = window; window.parent = window;\n"
           + ui.ISSUEWIN_JS +
-          "\nvar DOCK = APP[0], H = DOCK ? DOCK.innerHTML : '';\n"
-          "function tap(k){ DOCK.L.click.forEach(function(f){ f({target: {closest: function(){ return {getAttribute: function(){ return k; }}; }}}); }); }\n"
-          "function focus(typing){ var t = {matches: function(){ return typing; }}; (DL.focusin || []).forEach(function(f){ f({target: t}); });"
-          " return document.documentElement.classList.contains('iw-kb'); }\n"
-          "function blur(){ (DL.focusout || []).forEach(function(f){ f({relatedTarget: null}); }); return document.documentElement.classList.contains('iw-kb'); }\n"
+          "\nvar DOCK = APP[0], H = STEP[0] ? STEP[0].innerHTML : '';\n"
+          "function tap(k){ (STEP[0] && (k === 'prev' || k === 'next') ? STEP[0] : DOCK).L.click.forEach(function(f){"
+          " f({target: {closest: function(){ return {getAttribute: function(){ return k; }}; }}}); }); }\n"
           "var R = " + expr + ";\nconsole.log(JSON.stringify(R));")
     return _node(js)
 
 
-def test_phone_issue_doc_draws_bar_and_steps_with_replace():
-    # 폰 이슈 화면: 바닥 줄에 목록 · n / N · 이전 · 다음(글과 아이콘). 넘기기는 같은 면 보통 주소로 location.replace, 목록은 location.assign
-    r = _phonedoc("/issues/12#info", "(function(){tap('next'); tap('prev'); tap('list');"
-                  " return {n: APP.length, cls: DOCK.className, barred: document.documentElement.classList.contains('iw-barred'), repl: REPL, assign: ASSIGN};})()",
+def test_phone_issue_doc_draws_step_at_the_end_of_the_face_row():
+    # 정보 면은 「정보·대화」 줄 끝, 그 줄이 없는 대화 면은 머리 끝에 n / N · 이전 · 다음. 「목록」은 머리 뒤로 단추 몫이라 없다
+    r = _phonedoc("/issues/12#info", "(function(){tap('next'); tap('prev'); return {dock: DOCK.className, n: STEP.length, cls: STEP[0].className, at: HQ, repl: REPL, assign: ASSIGN};})()",
                   ss=_PHONE_ORDER)
-    assert r == {"n": 1, "cls": "iw-dock", "barred": True, "repl": ["/issues/13#info", "/issues/11#info"], "assign": ["/issues?q=x"]}
+    assert r == {"dock": "iw-dock", "n": 1, "cls": "iw-step", "at": [".id-hrow>nav.faces"], "repl": ["/issues/13#info", "/issues/11#info"], "assign": []}
     h = _phonedoc("/issues/12#info", "H", ss=_PHONE_ORDER)
-    assert '<nav class="iw-bar"' in h and "2 / 3" in h
-    for t in ("목록", "이전", "다음", "arrow_back", "arrow_upward", "arrow_downward"):
-        assert t in h, t
+    assert "2 / 3" in h and 'aria-label="이전 이슈"' in h and 'aria-label="다음 이슈"' in h and "arrow_upward" in h and "arrow_downward" in h
+    assert "목록</" not in h and "arrow_back" not in h and "aria-disabled" not in h
     # 대화 면은 대화 면으로 넘긴다
-    assert _phonedoc("/issues/12/talk", "(tap('next'), REPL)", ss=_PHONE_ORDER) == ["/issues/13/talk"]
+    assert _phonedoc("/issues/12/talk", "(tap('next'), [HQ, REPL])", ss=_PHONE_ORDER) == [["#sessionchat.talk>.hd"], ["/issues/13/talk"]]
 
 
-def test_phone_bar_is_left_out_when_it_would_only_say_list_in_a_stage_cell():
-    """이슈 #20562 판단 8 — 단계 칸에서 차례 없이 연 이슈는 줄이 「목록」 하나뿐이고 하단 「이슈」와 같은 일이라 그리지 않는다. 차례가 있거나,
-    하단 메뉴가 없는 폰(단계 이동 끔)은 그대로 선다. 대화 면 결정 카드가 펴진 동안은 CSS 가 비키게 하되 쓰던 글 물음이 서 있으면 둔다."""
-    n = "(function(){ return [APP.length, document.documentElement.classList.contains('iw-barred')]; })()"
-    for path in ("/issues/12#info", "/issues/12/talk"):
-        assert _phonedoc(path, n, body_cls=("stage",)) == [0, False]
-        assert _phonedoc(path, n) == [1, True] == _phonedoc(path, n, ss=_PHONE_ORDER, body_cls=("stage",))
-    assert "html.iw-barred:is(:has(#sessionchat.talk.dc-on),.here-on):not(:has(.iw-dock>.iw-ask:not([hidden]))) .iw-dock{display:none}" in ui.ISSUEWIN_CSS
+def test_phone_stage_cell_hands_the_step_to_the_shell():
+    """이슈 #20651 — 단계 칸은 면 줄이 껍데기에 있어 사실만 몸에 달고 아무것도 그리지 않는다. 껍데기는 `wdIssueWin.prev`·`next` 를 부른다."""
+    r = _phonedoc("/issues/11/talk", "(function(){var a = JSON.parse(document.body.getAttribute('data-stage-step')); window.wdIssueWin.prev(); var b = REPL.slice();"
+                  " window.wdIssueWin.next(); return [a, STEP.length, b, REPL];})()", ss=_PHONE_ORDER, body_cls=("stage",))
+    assert r == [{"n": 1, "of": 3, "prev": False, "next": True}, 0, [], ["/issues/12/talk"]]
 
 
-def test_phone_issue_doc_bar_edges_and_no_order():
-    # 첫 이슈면 「이전」이 꺼져 눌러도 안 간다. 차례가 없거나(알림·링크로 들어옴) 목록 밖이면 「목록」만 서고 목록은 /issues
-    r = _phonedoc("/issues/11#info", "(function(){tap('prev'); return [REPL, /data-iw=\"prev\"[^>]*aria-disabled=\"true\"/.test(H)];})()", ss=_PHONE_ORDER)
-    assert r == [[], True]
-    for ss in (None, _PHONE_ORDER):
-        r = _phonedoc("/issues/99#info", "(function(){tap('list'); return [H.indexOf('목록') >= 0, H.indexOf('이전'), H.indexOf(' / '), ASSIGN];})()", ss=ss)
-        assert r[:3] == [True, -1, -1], ss
-        assert r[3] == (["/issues?q=x"] if ss else ["/issues"])
+def test_phone_issue_doc_without_order_shows_nothing():
+    # 차례가 없거나(알림·링크로 들어옴) 목록 밖 이슈면 아무것도 안 서고 껍데기에도 말하지 않는다. 부른 것도 아무 일이 없다
+    for path in ("/issues/99#info", "/issues/99/talk"):
+        for ss in (None, _PHONE_ORDER):
+            for cls in ((), ("stage",)):
+                r = _phonedoc(path, "(window.wdIssueWin.next(), [APP.length, STEP.length, document.body.getAttribute('data-stage-step') || null, REPL])", ss=ss, body_cls=cls)
+                assert r == [0, 0, None, []], (path, ss, cls)
 
 
-def test_phone_issue_doc_hides_bar_while_typing_and_asks_before_losing_text():
-    # 글 칸에 초점이 가면 줄을 감추고 떠나면 다시 보인다
-    assert _phonedoc("/issues/12#info", "[focus(true), blur(), focus(false)]", ss=_PHONE_ORDER) == [True, False, False]
-    # 쓰던 글이 있으면 넘기기 앞에 판과 같은 글로 묻는다 — 「글을 버리고 넘기기」를 눌러야 간다
-    r = _phonedoc("/issues/12#info", "(function(){var A = DOCK.querySelector('.iw-ask'), out = {}; tap('next');"
-                  " out.ask = [A.hidden, REPL.length, A.querySelector('[data-iw=drop]').textContent, A.querySelector('.iw-ab').textContent];"
-                  " tap('keep'); out.keep = [A.hidden, REPL.length, FOC.slice()]; tap('next'); tap('drop'); out.drop = [A.hidden, REPL]; return out;})()",
-                  ss=_PHONE_ORDER, dirty=True)
-    assert r["ask"] == [False, 0, "글을 버리고 넘기기", "넘기면 #12 에 쓰던 글이 사라진다."]
-    assert r["keep"][:2] == [True, 0] and r["keep"][2][-1] == "input"
-    assert r["drop"] == [True, ["/issues/13#info"]]
-    # 「목록」도 쓰던 글을 잃게 되면 묻는다
-    r = _phonedoc("/issues/12#info", "(function(){var A = DOCK.querySelector('.iw-ask'); tap('list'); var a = [A.hidden, ASSIGN.length,"
-                  " A.querySelector('[data-iw=drop]').textContent]; tap('drop'); return [a, ASSIGN];})()", ss=_PHONE_ORDER, dirty=True)
-    assert r == [[False, 0, "글을 버리고 목록으로"], ["/issues?q=x"]]
+def test_phone_issue_doc_edges():
+    # 첫 이슈면 「이전」이 꺼져 눌러도 안 간다
+    r = _phonedoc("/issues/11#info", "(function(){tap('prev'); return [REPL, /data-iw=\"prev\"[^>]*aria-disabled=\"true\"/.test(H), /data-iw=\"next\"[^>]*aria-disabled/.test(H)];})()", ss=_PHONE_ORDER)
+    assert r == [[], True, False]
 
 
-def test_phone_bar_comes_back_only_after_the_press_that_took_focus():
-    """이슈 #20635 — 누름이 글 칸 초점을 가져가는 순간 줄이 돌아오면 「보내기」가 52px 올라가 떼는 자리의 click 이 빗나간다. 줄은 그 누름의
-    click 이 지난 뒤(mouseup 다음 할 일)에 돌아온다. 누름 없이 떠난 초점은 바로 돌아온다."""
-    ev = "function ev(k){ (DL[k] || []).concat(WL[k] || []).forEach(function(f){ f({type: k, target: document}); }); }"
-    kb = "document.documentElement.classList.contains('iw-kb')"
-    pre = "(function(){ var Q = [], out = []; setTimeout = function(f){ Q.push(f); return Q.length; }; " + ev + \
-          " function run(){ Q.splice(0).forEach(function(f){ f(); }); } function see(){ out.push(" + kb + "); } "
-    # 누름(mousedown → 초점 빠짐 → mouseup → click)
-    r = _phonedoc("/issues/12/talk", pre + "focus(true); ev('mousedown'); blur(); see(); focus(false); see(); ev('mouseup'); see(); run(); see(); return out; })()",
-                  ss=_PHONE_ORDER)
-    assert r == [True, True, True, False]
-    # 그 누름 끝에 글 칸이 초점을 되찾았으면 줄은 숨은 채다
-    r = _phonedoc("/issues/12/talk", pre + "focus(true); ev('mousedown'); blur(); ev('mouseup');"
-                  " document.activeElement = {matches: function(){ return true; }}; run(); see(); return out; })()", ss=_PHONE_ORDER)
-    assert r == [True]
-    # 끌기로 끝난 누름은 mouseup 이 없다 — dragend 가 대신한다. 누름이 끝난 뒤의 초점 이동은 다시 바로다
-    r = _phonedoc("/issues/12/talk", pre + "focus(true); ev('mousedown'); blur(); ev('dragend'); run(); see(); focus(true); see(); blur(); see(); return out; })()",
-                  ss=_PHONE_ORDER)
-    assert r == [False, True, False]
+def test_phone_issue_doc_asks_before_losing_text():
+    # 쓰던 글이 있으면 넘기기 앞에 판과 같은 글로 묻는다 — 「글을 버리고 넘기기」를 눌러야 간다. 바닥에 서는 것은 이 줄뿐이다
+    expr = ("(function(){var A = DOCK.querySelector('.iw-ask'), out = {}; %s;"
+            " out.ask = [A.hidden, REPL.length, A.querySelector('[data-iw=drop]').textContent, A.querySelector('.iw-ab').textContent];"
+            " tap('keep'); out.keep = [A.hidden, REPL.length, FOC.slice()]; %s; tap('drop'); out.drop = [A.hidden, REPL]; return out;})()")
+    for step, cls in (("tap('next')", ()), ("window.wdIssueWin.next()", ("stage",))):
+        r = _phonedoc("/issues/12#info", expr % (step, step), ss=_PHONE_ORDER, dirty=True, body_cls=cls)
+        assert r["ask"] == [False, 0, "글을 버리고 넘기기", "넘기면 #12 에 쓰던 글이 사라진다."]
+        assert r["keep"][:2] == [True, 0] and r["keep"][2][-1] == "input"
+        assert r["drop"] == [True, ["/issues/13#info"]]
+    assert ".iw-dock,.iw-step{display:none}" in ui.ISSUEWIN_CSS and ".iw-dock:has(>.iw-ask:not([hidden])){display:block" in ui.ISSUEWIN_CSS
 
 
 def test_phone_bar_only_on_phone_issue_docs():
-    # 폰이 아니면 줄이 없다. 칸 문서(「탭으로」)·표지 문서에도 없다
+    # 폰이 아니면 넘김 자리가 없다. 칸 문서(「탭으로」)·표지 문서에도 없다
     assert _phonedoc("/issues/12#info", "APP.length", ss=_PHONE_ORDER, phone=False) == 0
     assert _phonedoc("/issues/12#info", "APP.length", ss=_PHONE_ORDER, body_cls=("slot",)) == 0
-    # 크롬 끈 문서(`chrome=0` — 알림 판 iframe·새 창 대화)에는 없다 — 「목록」이 그 판 안에 콘솔을 한 겹 더 연다
+    # 크롬 끈 문서(`chrome=0` — 알림 판 iframe·새 창 대화)에는 없다
     assert _phonedoc("/issues/12?chrome=0#info", "APP.length", ss=_PHONE_ORDER, body_cls=("nochrome",)) == 0
     # 단계 칸 문서(`body.stage`)에는 선다
     assert _phonedoc("/issues/12#info", "APP.length", ss=_PHONE_ORDER, body_cls=("stage",)) == 1
 
 
 def test_phone_bar_hop_relabels_header_back_to_the_list():
-    # 넘김 줄로 넘기면 갈 이슈를 wd.iw.hop 에 적는다
+    # 이전·다음으로 넘기면 갈 이슈를 wd.iw.hop 에 적는다
     assert _phonedoc("/issues/12#info", "(tap('next'), SS['wd.iw.hop'])", ss=_PHONE_ORDER) == "13"
     # 넘어온 문서(앞 이슈가 referrer, hop 이 이 이슈)는 머리 뒤로 단추를 목록 이름·주소로 다시 칠한다 — 이름은 wd.stage.names, 없으면 「목록」
     look = "[BACK.querySelector('.stg-bl').textContent, BACK.getAttribute('aria-label'), BACK.getAttribute('title'), BACK.getAttribute('href')]"
@@ -870,5 +852,5 @@ def test_solo_tells_the_shell_its_width_so_the_quick_button_steps_aside():
 def test_solo_window_ends_above_the_bottom_tabs():
     # 레일 없는 창 폭의 칸 문서(표지 `data-wd-menu`, web/slot.js)는 하단 탭 줄을 든다 — 이슈 창은 셸 없는 화면처럼 그 위에서 끝난다
     css = ui.ISSUEWIN_CSS
-    rule = "html[data-wd-solo][data-wd-menu] body.slot>.iw-pane{bottom:calc(53px + env(safe-area-inset-bottom))}"
+    rule = "html[data-wd-solo][data-wd-menu] body.slot>.iw-pane{bottom:calc(53px + var(--sab))}"
     assert rule in css and css.index(rule) < css.index("/* 여는 움직임")

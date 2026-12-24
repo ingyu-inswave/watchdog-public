@@ -365,7 +365,7 @@ def _tabs_for(q, path):
 # 그걸 통째로 삼키고 `<meta>` 같은 걸 집어 조용히 빈 스왑이 된다. 목록이 한 곳에
 # 있어야 조각이 늘 때 예외 갈래가 같이 안 늘어난다(리뷰 I-4: `hits` 만 특례였고
 # `peek`·`diff?frag=1` 둘이 그 밖에 있었다).
-FRAG_ROOT = {"peek": "peek", "diff": "diff-frag", "tree": "tree-frag", "trace": "trace", "band": "fileband"}
+FRAG_ROOT = {"peek": "peek", "diff": "diff-frag", "tree": "tree-frag", "trace": "trace", "band": "fileband", "late": "late-frag"}
 
 
 def _frag_kind(action, q):
@@ -373,6 +373,8 @@ def _frag_kind(action, q):
     (`frag=band`, 이슈 #1374 결정 85)는 그 둘 어느 쪽이든 `band` 다."""
     if action in ("blob", "diff") and _first(q, "frag") == "band":
         return "band"
+    if action == "blob" and _first(q, "frag") == "late":
+        return "late"
     if action in ("hits", "peek", "trace"):
         return action
     if action in ("diff", "tree") and _first(q, "frag") == "1":
@@ -436,6 +438,8 @@ def handle(raw_path, q, token=""):
         return _not_found(str(e))
     except Exception as e:  # noqa: BLE001 — GitError 도 그 밖의 결함도 페이지로
         kind = _frag_kind(action, q)
+        if kind == "late":                   # 단추를 풀지 않게 까닭을 단다(`web/codelate.js`)
+            return Resp(200, _late_failed(str(e) or e.__class__.__name__))
         if kind:
             return Resp(200, _frag(kind, ui.alert("검색 실패", str(e) or e.__class__.__name__)))
         return Resp(200, _page(f"조회 실패: {e}"))
@@ -445,18 +449,13 @@ def handle(raw_path, q, token=""):
 
 
 def _pending_body(spec, ref, action, sub, q, snap):
-    """「스냅샷 준비 중」 안내와 새로고침 간격(초, 없으면 None).
+    """추적 조각의 「스냅샷 준비 중」 안내 — 푼 판의 색인이 있어야 답하는 자리는 추적 하나다(그 밖은 `codecache.glance`).
 
-    `Pending` 은 **다른 요청이 잠금을 쥐고 만드는 중**일 때만 난다 — git 오류·지워진
-    ref 는 예외로 올라가 「조회 실패」 화면이 된다. 잠금 나이가 시한
-    (`CODE_PENDING_DEADLINE_SEC`)을 넘으면 새로고침을 멈춘다: 안 멈추면 멈춘 생성이나
-    죽은 콘솔이 남긴 잠금 앞에서 탭이 잠금이 풀릴 때(`CODE_LOCK_STALE_SEC`)까지 3초마다
-    돈다(이슈 #1329). 대신 이유 한 줄과 사람이 고르는 길 둘(다시 시도 · 변경 목록 —
-    `/changes` 는 git 만 써서 스냅샷 없이 선다)을 낸다."""
+    잠금 나이가 시한(`CODE_PENDING_DEADLINE_SEC`)을 넘으면 멈춘 생성이나 죽은 콘솔이 남긴 잠금일 수 있다(이슈 #1329) —
+    이유 한 줄과 사람이 고르는 길 둘(다시 시도 · 변경 목록)을 낸다."""
     age = max(0, int(time.time() - snap.since))
     if age <= config.CODE_PENDING_DEADLINE_SEC:
-        return ui.alert("스냅샷 준비 중", f"{ref} 를 처음 여는 중이다(1~3초).",
-                        "잠시 뒤 새로고침."), 3
+        return ui.alert("스냅샷 준비 중", f"{ref} 를 처음 여는 중이다(1~3초).", "잠시 뒤 다시 눌러라.")
     left = max(0, config.CODE_LOCK_STALE_SEC - age)
     retry = url(spec["key"], ref, action, sub, **{k: v for k, v in q.items() if k != "frag"})
     body = ui.alert(
@@ -464,40 +463,30 @@ def _pending_body(spec, ref, action, sub, q, snap):
         f"다른 요청이 {age}초째 {ref} 스냅샷을 만들고 있다 — git archive 가 멈췄거나 콘솔이 "
         f"만들다 죽어 잠금이 남았을 수 있다. " + (f"남은 잠금은 {left // 60}분 {left % 60}초 뒤 풀린다."
                                                if left else "남은 잠금은 다음 열기 때 풀린다."),
-        "자동 새로고침을 멈췄다.")
+        "")
     body += (f'<p class="pagenav"><a class="btn sm" href="{ui.addr(ui.esc(retry))}">다시 시도</a>'
              f'<a class="btn sm" href="{ui.addr(ui.esc(url(spec["key"], ref, "changes")))}">변경 목록으로</a></p>')
-    return body, None
+    return body
 
 
-def _pending_preview(refresh):
-    """표로 온 미리보기의 「스냅샷 준비 중」 — 정상 미리보기 200 과 같은 격리 머리(`PREVIEW_HEADERS`)를 단 짧은 문서(이슈
-    #20059 판 3). 콘솔 크롬(`ui.page`)을 내면 쓰기 토큰을 품은 격리 머리 없는 응답이라 `console.Handler._send_bytes` 가
-    빈 404 로 접고, 표로 연 iframe 은 다시 오지 않는다. 새로고침은 `sandbox allow-scripts` 안에서 돈다(자동 기능 막기를
-    `allow-scripts` 가 함께 푼다). 시한을 넘긴 잠금(`refresh` 가 None)이면 새로고침하지 않고 그렇다고만 말한다."""
-    if refresh:
-        doc = (f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="{int(refresh)}">'
-               "<p>스냅샷 준비 중 — 잠시 뒤 새로고침.</p>")
-    else:
-        doc = ('<!doctype html><meta charset="utf-8">'
-               "<p>스냅샷 준비가 오래 걸린다 — 자동 새로고침을 멈췄다. 잠시 뒤 다시 열어라.</p>")
-    return Resp(200, doc.encode("utf-8"), "text/html; charset=utf-8", PREVIEW_HEADERS)
+def _open_snap(repo_key, sha):
+    """파일 화면이 읽는 판 — 푼 판이 없으면 얇은 판으로 바로 그리고 푸는 일은 뒤에 맡긴다(이슈 #20668)."""
+    snap = codecache.glance(repo_key, sha)
+    if snap.light:
+        codecache.build_soon(repo_key, sha)
+    return snap
 
 
 def _dispatch_file(spec, ref, sha, action, sub, q):
-    snap = get_snap(spec["key"], sha)
-    if isinstance(snap, codecache.Pending):
-        body, refresh = _pending_body(spec, ref, action, sub, q, snap)
-        if action == "preview" and config.request_ticket():
-            return _pending_preview(refresh)
-        # 이 갈래는 **예외가 아니라 정상 반환**이라 `handle()` 의 조각 특례를 안
-        # 지난다. 그대로 두면 조각 자리에 문서 한 벌이 나가고, blame 띠(`BLAME_JS`)
-        # 는 `r.ok` 가 참이라 폴백도 안 돌아 `firstElementChild` 가 `<meta>` 를 집어
-        # **보이지 않는 노드**를 코드 줄에 꽂는다(재리뷰 I-A). 조각 요청이면 조각으로.
-        kind = _frag_kind(action, q)
-        if kind:
-            return Resp(200, _frag(kind, body))
-        return Resp(200, ui.page("코드", body, active="/code", refresh=refresh))
+    if action == "trace":
+        # 추적만 심볼 색인과 푼 파일을 훑는다 — 없으면 이 요청이 풀고, 다른 쪽이 푸는 중이면 그렇다고 말한다.
+        snap = get_snap(spec["key"], sha)
+        if isinstance(snap, codecache.Pending):
+            return Resp(200, _frag("trace", _pending_body(spec, ref, action, sub, q, snap)))
+    elif _frag_kind(action, q) == "late" and codecache.build_error(spec["key"], sha):
+        snap = codecache.glance(spec["key"], sha)       # 진 까닭을 읽으러 왔다 — 다시 풀면 까닭이 지워진다
+    else:
+        snap = _open_snap(spec["key"], sha)
     if action == "tree":
         try:
             d = check_dir(snap, sub)
@@ -576,6 +565,8 @@ def _dispatch_file(spec, ref, sha, action, sub, q):
         return render_peek(spec, ref, sha, snap, path, q)
     if action == "trace":
         return render_trace(spec, ref, sha, snap, path, q)
+    if action == "blob" and _first(q, "frag") == "late":
+        return render_late(spec, ref, sha, snap, path)
     if action == "blob":
         return render_blob(spec, ref, sha, snap, path, q, wtv=wtv)
     if action == "raw":
@@ -1207,23 +1198,37 @@ def _snap_file(snap, path):
     return None
 
 
-def read_blob(spec, snap, sha, path, limit=None):
+def read_blob(spec, snap, sha, path, limit=None, hop=0):
     """스냅샷 파일이 있으면 그것, 없으면(제외 확장자) `git show <sha>:<path>` 바이트.
     `limit` 은 스냅샷 파일에서 그만큼만 읽는다(위생 3). git show 갈래는 파이프라
     전부 받는다 — 그 갈래는 제외 확장자(이미지·jar 등)뿐이고 raw 는 어차피
-    전체가 필요하다."""
+    전체가 필요하다. 안 푼 판(`snap.light`)은 모든 파일이 이 갈래이고 심링크를 따라간다(`_link_target`)."""
     full = _snap_file(snap, path)
     if full:
         with open(full, "rb") as f:
             return f.read() if limit is None else f.read(limit)
     try:
-        p = subprocess.run(["git", "-C", spec["path"], "show", f"{sha}:{path}"],
+        # 얇은 판은 푼 판(`git archive`)처럼 `.gitattributes` 의 줄끝 바꾸기를 거친 글을 낸다.
+        how = ("cat-file", "--filters") if snap.light else ("show",)
+        p = subprocess.run(["git", "-C", spec["path"], *how, f"{sha}:{path}"],
                            capture_output=True, timeout=gitlog.GIT_TIMEOUT_SEC)
     except subprocess.TimeoutExpired:
         raise gitlog.GitError(f"git show 가 {gitlog.GIT_TIMEOUT_SEC}초 안에 안 끝났다")
     if p.returncode != 0:
         raise NotFound("그 ref 에 없는 경로: " + path[:60])
-    return p.stdout
+    to = _link_target(spec, snap, sha, path, p.stdout) if snap.light and hop < 8 else None
+    return read_blob(spec, snap, sha, to, limit, hop=hop + 1) if to else p.stdout
+
+
+def _link_target(spec, snap, sha, path, data):
+    """`path` 가 저장소 안 다른 파일을 가리키는 심링크면 그 경로, 아니면 None. 푼 판은 링크를 따라간 글을 내는데 `git show` 는 링크
+    글자를 낸다 — 얇은 판도 같은 글을 내게 맞춘다. 글이 저장소의 파일 경로로 읽힐 때만 git 에 갈래를 묻는다."""
+    if len(data) > 4096 or b"\0" in data or b"\n" in data:
+        return None
+    to = posixpath.normpath(posixpath.join(posixpath.dirname(path), os.fsdecode(data)))
+    if to not in snap.fileset or not gitlog._git(spec["path"], "ls-tree", sha, "--", path).startswith("120000 "):
+        return None
+    return to
 
 
 # ── 뷰어 ────────────────────────────────────────────────────────────────
@@ -3044,6 +3049,37 @@ def _outline(snap, path):
     return _fold("outline", f"아웃라인 {len(hits):,}", f'<div class="outl">{rows}</div>{more}')
 
 
+def _late_outline(path, text):
+    """얇은 판의 아웃라인 자리 — 색인할 만한 파일에만 선다. 「화면 id」 는 저장소 전체에서 센 뒤에야 골라져 여기서 못 그린다."""
+    if not symbols.may_index(path, text):
+        return ""
+    return f'<div data-late="outline">{_fold("outline", "아웃라인 — 스냅샷 준비 중", "")}</div>'
+
+
+def _late_button(prev):
+    """얇은 판의 화면 미리보기 카드 — 온전히 그리되 단추만 잠근다. 미리보기 서버는 푼 판의 파일을 열어 그 전에는 못 연다."""
+    return prev.replace('<button ', '<button disabled data-late-btn="화면 미리보기" ', 1).replace(
+        ">화면 미리보기</button>", ">화면 미리보기 — 준비 중</button>", 1)
+
+
+def _late_failed(why):
+    why = ui.esc(why[:200])
+    return f'<div class="late-frag" data-why="{why}"><p class="meta">아웃라인 — 스냅샷을 못 만들었다: {why}</p></div>'
+
+
+def render_late(spec, ref, sha, snap, path):
+    """`…/blob/<경로>?frag=late` — 얇은 판으로 먼저 그린 파일 화면이 뒤에 채우는 조각(이슈 #20668, `web/codelate.js`).
+
+    푼 판이 섰으면 아웃라인이다(심볼이 없으면 빈 뿌리). 아직이면 `data-again` 만 단 빈 뿌리이고 화면이 다시 묻는다. 풀기가 졌으면
+    `data-why` 와 그 까닭 한 줄이다. 주소의 ref 는 sha 다 — 그사이 브랜치가 움직여도 화면이 그린 판을 묻는다."""
+    if not snap.light:
+        return Resp(200, _frag("late", _outline(snap, path)))
+    why = codecache.build_error(spec["key"], sha)
+    if why:
+        return Resp(200, _late_failed(why))
+    return Resp(200, '<div class="late-frag" data-again="1"></div>')
+
+
 def render_peek(spec, ref, sha, snap, path, q):
     """히트 한 줄의 맥락 조각(`…/peek/<path>?l=<n>&c=<n>`).
 
@@ -3435,8 +3471,17 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
             note += wt_note
         # 순서: 찾기 칸(sticky) → 아웃라인(접힘) → 본문. JS 는 본문 뒤 — `.code .l`
         # 이 다 그려진 뒤에 훑는다.
-        body += (screen_preview(spec, sha, path, text, is_new=is_new, unc=unc)
-                 + _find_bar(find, q, case=fcase, word=fword) + ("" if unc else _outline(snap, path))
+        # 아직 안 푼 판이면 푼 뒤에야 되는 둘은 자리를 먼저 잡고 뒤에 채운다(이슈 #20668, `render_late`).
+        late = snap.light and not is_new
+        prev = screen_preview(spec, sha, path, text, is_new=is_new, unc=unc)
+        outline = "" if unc else _late_outline(path, text) if late else _outline(snap, path)
+        if late and prev:
+            prev = _late_button(prev)
+        if late and (prev or outline):
+            trace_tag += (f'<script data-late-src="{ui.addr(ui.esc(url(key, sha, "blob", path, frag="late", t=None)))}">'
+                          f'{ui.CODELATE_JS}</script>')
+        body += (prev
+                 + _find_bar(find, q, case=fcase, word=fword) + outline
                  + _ask_face(f'<div class="{card}">{note}{_code_block(lines, mode)}</div>')
                  + f'<script>{ui.BLOB_JS}{ui.BLAME_JS}{ui.ANNOT_JS}</script>' + trace_tag + wt_js_tag)
     if truncated:
@@ -4441,15 +4486,15 @@ def _mark_terms(text, terms):
     return "".join(out) + ui.esc(text[at:])
 
 
-def _files_resp(body, total, *, pending=False):
-    headers = (("X-Total", str(int(total))),) + ((("X-Pending", "1"),) if pending else ())
-    return Resp(200, body, ctype="text/html; charset=utf-8", headers=headers + (("Cache-Control", "no-store"),))
+def _files_resp(body, total):
+    return Resp(200, body, ctype="text/html; charset=utf-8",
+                headers=(("X-Total", str(int(total))), ("Cache-Control", "no-store")))
 
 
 def render_files(q):
     """GET `/code/files` — 랜딩 파일 찾기 조각(결정 27). `repo`·`q`(공백 뺀 2자 밑이면 빈 조각). 그 저장소 기준
-    브랜치 sha 의 스냅샷 경로에서 `remotebranch.FILE_FIND_ROWS` 줄과 「트리에서 N개 모두 보기」(→ 트리 `?q=`)를 내고,
-    머리 `X-Total` 이 걸린 수다. 스냅샷을 다른 요청이 만드는 중이면 「파일 목록 준비 중」 한 줄과 `X-Pending: 1`.
+    브랜치 sha 의 파일 목록에서 `remotebranch.FILE_FIND_ROWS` 줄과 「트리에서 N개 모두 보기」(→ 트리 `?q=`)를 내고,
+    머리 `X-Total` 이 걸린 수다.
     줄은 기준 브랜치의 지금 파일 화면이다."""
     key = _first(q, "repo")
     spec = config.merge_repo(key)
@@ -4462,11 +4507,9 @@ def render_files(q):
     base = spec["base"]
     try:
         sha = gitlog.resolve(spec["path"], base)
-        snap = codecache.snapshot(key, sha)
+        snap = codecache.glance(key, sha)          # 경로만 견준다 — 저장소를 풀지 않는다(이슈 #20668)
     except (NotFound, gitlog.GitError, ValueError) as e:
         return _files_resp(f'<p class="meta" role="status">파일 목록을 못 읽었다 — {ui.esc(str(e)[:200])}</p>', 0)
-    if isinstance(snap, codecache.Pending):
-        return _files_resp('<p class="meta" role="status">파일 목록 준비 중</p>', 0, pending=True)
     hits = _file_hits(snap.files, terms, _recent_paths(key))
     if not hits:
         return _files_resp("", 0)
@@ -5079,7 +5122,7 @@ def render_search(spec, ref, sha, q):
         + cross_box +
         f'</div></details></form>')
     hits = (render_hits(spec, ref, sha, q).body if query.strip()
-            else _hits_root(_recent_q_card(spec["key"], ref)))
+            else _hits_root(_recent_q_card(spec["key"], ref))) + f"<script>{ui.FOLDALL_JS}</script>"
     # 머리 줄과 하위 이동 칩은 **한 카드 안**이다 — 칩 띠가 본문 첫 요소로 서면
     # `ui.CSS` 의 `body > .top + .chips` 가 서브탭으로 오인해 폰에서 걷는다.
     # 「트리」 링크는 바로 아래 칩(변경 · 트리 · 검색)이 대신한다 — 같은 목적지가 두 크기로
@@ -5106,8 +5149,10 @@ def render_search(spec, ref, sha, q):
                              recent=f"코드 · {query}" if query.strip() else "", findbox=True))
 
 
-def _hits_root(inner, refetch=None):
+def _hits_root(inner, refetch=None, mem=""):
+    """`mem` 은 펼침 기억 자리(이슈 #20681, `web/foldall.js`) — 질의까지 든 주소라 다른 질의의 펼침과 안 섞인다."""
     attr = f' data-refetch="{ui.addr(ui.esc(refetch))}"' if refetch else ""
+    attr += f' data-foldmem="code:{ui.esc(mem)}" data-foldbox="hits"' if mem else ""
     return f'<div id="hits"{attr}>{inner}</div>'
 
 
@@ -5200,7 +5245,7 @@ def render_hits(spec, ref, sha, q):
     more_href = _more_href(nav, query, regex, globs, opts, truncated)
     nav_html = _page_nav(nav, query, regex, globs, opts, more_href)
     return Resp(200, _hits_root(_hits_head(totals, more_href) + note
-                                + "".join(sections) + nav_html, refetch))
+                                + "".join(sections) + nav_html, refetch, mem=_hits_url(nav, query, regex, globs, opts, 0)))
 
 
 def _opts_param(q):
@@ -5259,7 +5304,7 @@ def _hits_head(totals, more_href):
     tots = "".join(f'<span class="tot">{t}</span>' for t in totals)
     more = (f'<a class="morelink" data-page href="{ui.addr(ui.esc(more_href))}">더 보기 →</a>'
             if more_href else "")
-    return f'<div class="hitshead"><span class="tots">{tots}</span>{more}</div>'
+    return f'<div class="hitshead"><span class="tots">{tots}</span>{ui.foldall_btn("hits", cls="slim")}{more}</div>'
 
 
 def _page_nav(nav, query, regex, globs, o, more_href):
@@ -5489,7 +5534,8 @@ def _hits_section(repo_key, ref, snap, query, regex, titled, globs=None, opts=No
     # 한 칸 물린다. 아래 묶음(`by`)·표시 범위는 **자른 뒤**로 센다.
     hits = res.hits[:HITS_PAGE]
     truncated = res.truncated or len(res.hits) > HITS_PAGE
-    slug = re.sub(r'[^a-z0-9]', '-', ref.lower())
+    # 저장소를 섞은 검색은 브랜치 이름이 같을 수 있다 — 접이 id 가 겹치면 둘째 절 머리가 첫 절을 여닫는다(이슈 #20681)
+    slug = re.sub(r'[^a-z0-9]', '-', (f"{repo_key}-{ref}" if (nav or {}).get("repos") else ref).lower())
     if paths:
         rows = "".join(
             f'<a class="row" href="{ui.addr(ui.esc(url(repo_key, ref, "blob", p)))}">'
@@ -5501,7 +5547,7 @@ def _hits_section(repo_key, ref, snap, query, regex, titled, globs=None, opts=No
         opened = "/" in query or not hits
         out.append(_fold(f"ph-{slug}",
                          f"경로 일치 {len(paths)}{'+' if len(paths) >= codecache.PATH_HITS_MAX else ''}",
-                         f'<div class="rows">{rows}</div>', opened))
+                         f'<div class="rows">{rows}</div>', opened, keep=f"ph/{repo_key}/{ref}"))
     # 오류면 alert 만 — rc 2 의 부분 히트가 `res.hits` 에 남아도(Task 14 위생 1)
     # 그건 /search 본문 탭 몫이고 이 조각은 안 낸다(R23, 드문 경로라 UI 는 그대로).
     if res.error:
@@ -5542,7 +5588,8 @@ def _hits_section(repo_key, ref, snap, query, regex, titled, globs=None, opts=No
                     f'<span class="dim">{len(lines)}{more}줄</span>')
             # 파일별 접이 — 300줄이 한 카드에 쏟아지면 폰에서 10,388px 다. 앞
             # HITS_OPEN_FILES 개만 펼치고 나머지는 머리(경로·줄 수)만 보인다.
-            cards.append(_fold(f"hf-{slug}-{i}", head, ui.as_written(body), i < HITS_OPEN_FILES, raw=True))
+            cards.append(_fold(f"hf-{slug}-{i}", head, ui.as_written(body), i < HITS_OPEN_FILES, raw=True,
+                               keep=f"{repo_key}/{ref}/{p}"))
         # 총계는 **잘렸을 때만** 센다 — 안 잘렸으면 화면이 이미 정확한 수를 쥐고
         # 있어 150ms 디바운스 안에 rg 를 한 번 더 넣을 이유가 없다. 그리고 **잘린
         # 그 검색과 같은 대상**을 세야 한다 — `files` 를 빼면 `ch=` 로 좁힌 검색의
@@ -5596,10 +5643,11 @@ def _short_path(p):
             f'<span class="ptail">{join(parts[-3:])}</span>')
 
 
-def _fold(tid, head, content, opened=False, raw=False):
+def _fold(tid, head, content, opened=False, raw=False, keep=""):
     """`raw=True` 면 `head` 를 HTML 로 그대로 쓴다(호출자가 escape 했다) — 파일
-    접이 머리의 경로 span 이 그 경우다. 기본은 텍스트로 보고 escape 한다."""
+    접이 머리의 경로 span 이 그 경우다. 기본은 텍스트로 보고 escape 한다.
+    `keep` 은 펼침을 기억할 이름이다(이슈 #20681) — 차례 번호는 질의마다 다른 파일을 가리켜 경로로 짓는다."""
     h = head if raw else ui.esc(head)
     if dr is not None:
-        return dr.fold(tid, h, content, open_=opened)
+        return dr.fold(tid, h, content, open_=opened, attrs=ui.fold_keep(keep) if keep else "")
     return f'<div class="f"><div class="fh">{h}</div><div class="fc">{content}</div></div>'

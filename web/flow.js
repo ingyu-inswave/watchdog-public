@@ -41,7 +41,7 @@
   var EDIT = 'input,textarea,select,[contenteditable]';
   function list(){ return document.querySelector('[data-pane=list]'); }
   function pane(){ return document.querySelector('[data-pane=detail]'); }
-  /* ── 막힘·대기 칸 접이(이슈 #20361 설계 7.3 S3) ── 접이 단추 `button[data-sf=block|stall|new]` 는 `aria-expanded` 와 `aria-controls` 상자(`hidden`)로
+  /* ── 막힘·대기 칸 접이(이슈 #20361 설계 7.3 S3) ── 접이 단추 `button[data-sf=block|stall|new|…-more]` 는 `aria-expanded` 와 `aria-controls` 상자(`hidden`)로
      열고 닫는다. 연 열쇠는 기기마다(경로 접두는 서버가 풀어 넣는다) localStorage 'wd.sfold' 에 공백으로 이은 글로 적는다.
      거르는 동안 서버가 편 채 그린 접이(`data-sfq`)는 기억을 읽지도 적지도 않는다(거르기가 편 것까지 적으면 글을 지운 뒤에도 펴진 채 남는다). 30초 조각 갈이·거르기 뒤에는
      `window._wfFolds(뿌리)` 가 기억을 새 뿌리에 다시 입힌다. 첫 그림은 목록 뒤 작은 인라인 스크립트(`flow_view.FOLD_OPEN_JS`)가 같은 열쇠로 입힌다 */
@@ -80,7 +80,7 @@
      「알았다」가 그 폭의 열쇠(`flow_view.HINT_KEY`·`HINT_KEY_DESK`)에 '1' 을 적어 다시 뜨지 않는다. 글이 바뀌면 열쇠도 새로 받아 닫은
      사람에게 한 번 더 뜬다(#20284 숨은 값·관련 이슈 펼침). 저장소가 막히면(사생활 창 등) 알림은 보이고 닫으면 이 쪽에서만 숨는다 */
   (function(){
-    var h = document.querySelector('[data-talk-hint]'), KEY = PHONE.matches ? 'wd:row-values-hint2' : 'wd:row-values-hint-desk';
+    var h = document.querySelector('[data-talk-hint]'), KEY = PHONE.matches ? 'wd:row-values-hint3' : 'wd:row-values-hint-desk2';
     if (!h) return;
     var seen = null;
     try { seen = window.localStorage.getItem(KEY); } catch (e) { seen = null; }
@@ -398,8 +398,9 @@
      누름(판)·두 번 누름(들어가기) 판정에 들지 않는다. 폰 칸 위 길게 누름은 시트이고, 손을 뗀 click 은 web/sheet.js 의 「손짓 뒤 click 막기
      450ms」가 문서 캡처에서 먹는다 — 그래서 칸 누름은 문서 bubble 에서 받는다(창·캡처에서 받으면 막기보다 먼저 돈다). 칸은 끌기 자리
      (sheet.js OWNED)가 아니다 — 칸 위 길게 누름도 시트다. 「남겨 둔 것 n건」·「끝난 하위 이슈 n건」(자리의 자식 `button[data-fold]`)은 바로 뒤 둘째 층을 여닫는다.
-     30초 갱신(refreshList)은 갈기 전에 연 자리를 적고(openKeys) 새 목록에서 다시 편다(restore). 탭 기억에는 적지 않는다 — 화면을 떠나면
-     접힌다(R2-14). 키(keys.js)는 `window._wfRel` 로 같은 일을 한다 */
+     30초 갱신(refreshList)은 갈기 전에 연 자리를 적고(openKeys) 새 목록에서 다시 편다(restore). 사람이 여닫은 것은 이 기기에 기억해 다시 와도 그대로다
+     (web/foldall.js `_foldMem`, 이슈 #20681 — 화면을 떠나면 접히던 R2-14 를 사람이 뒤집었다). 완료·보관·맡기기가 접는 것은 사람이 접은 것이 아니라
+     적지 않는다. 키(keys.js)는 `window._wfRel` 로 같은 일을 한다 */
   var XP = 'button[aria-controls]', FOLD = 'button[data-fold]';   /* 행의 펼침 칸, 자리의 접이 줄(`left`·`done`) — 둘 다 직계 자식 */
   function relOf(row){
     var c = row && row.hasAttribute && row.hasAttribute('data-rel') ? row.querySelector(':scope > ' + XP) : null, a = c && row.nextElementSibling;
@@ -457,12 +458,19 @@
       eachFold(row, function(f, k){ foldSet(f, keys.indexOf(k) >= 0); });   /* 닫은 것도 그대로 — 끝난 하위 이슈뿐인 자리는 서버가 펴서 낸다 */
     });
   }
-  window._wfRel = {toggle: relSet, openKeys: openKeys, restore: relRestore};
+  function kept(el, on){ if (window._foldMem) window._foldMem.note(el, on); return on; }
+  /* 키로 여닫는 길 — 누름과 같이 기억한다 */
+  function relKey(row, open){
+    var p = relOf(row), on = relSet(row, open);
+    return p ? kept(p.c, on) : on;
+  }
+  window._wfRel = {toggle: relKey, openKeys: openKeys, restore: relRestore};
   document.addEventListener('click', function(e){
     var c = e.target && e.target.closest ? e.target.closest('[data-rel] > ' + XP + ', [data-rel-of] > ' + FOLD) : null;
     if (!c || !inList(c) || e.defaultPrevented) return;
     e.preventDefault(); e.stopPropagation();
-    if (!c.hasAttribute('aria-controls')) foldSet(c); else relSet(c.closest('[data-rel]'));
+    var on = c.hasAttribute('aria-controls') ? relSet(c.closest('[data-rel]')) : foldSet(c);
+    if (e.isTrusted) kept(c, on);                           /* 스크립트가 누른 것(web/rowacts.js 맡기기)은 적지 않는다 */
   });
   /* 읽던 자리 닻(판단 20) — 갈기 전 화면 맨 위에 보이는 첫 행의 열쇠와 화면 위치를 적고, 간 뒤 같은 열쇠의 행이 그 자리에 오도록 굴린다.
      행 높이(64↔75)·펼친 자리·경고 줄이 바뀌어도 읽던 행이 밀리지 않는다. 그 행이 없어졌으면 굴리지 않는다. 맨 위(굴리지 않은 쪽)는
@@ -691,10 +699,8 @@
        web/minedrag.js — 이슈 #20152) 목록을 갈지 않는다 — 갈면 끌던 행이 사라진다 */
     /* 판의 이름 있는 접이(`data-wf-fold`)는 펴 둔 채 갈아도 다시 펴지니(`fill`) 세지 않는다 — 세면 펴 둔 동안 목록이 멈춘다 */
     /* 정리 칸 고르는 판(`[data-rp]`, web/repopanel.js — 이슈 #20179 판 5)이 목록 안에 서 있는 동안도 갈지 않는다 — 갈면 판이 사라진다 */
-    /* 「내 요청」 칩을 켠 목록(이슈 #20525 판 2)은 서버가 거르는 중으로 그려 접이(`data-keep`)를 펴 둔다 — 사람이 편 것이 아니라 세지 않는다.
-       그 목록의 보내기 전 묶음에서 펴 둔 줄이나 열린 「보내는 때」 메뉴(둘 다 `aria-expanded`)가 있으면 갈지 않는다 */
-    var l = list(), kept = l && l.getAttribute('data-asked') === '1' ? ':not([data-keep])' : '';
-    return !!document.querySelector('[data-pane=list] details[open]' + kept + ', [data-pane=list] [data-unsent-box]:not([hidden]) [aria-expanded="true"], [data-pane=detail] details[open]:not([data-wf-fold]),'
+    /* 목록의 이름 있는 접이(`data-keep-tab`)는 간 뒤 기억대로 다시 펴지니(web/foldall.js) 세지 않는다. 「내 요청」 칩을 켠 목록(이슈 #20525 판 2)의 보내기 전 묶음에서 펴 둔 줄이나 열린 「보내는 때」 메뉴(둘 다 `aria-expanded`)가 있으면 갈지 않는다 */
+    return !!document.querySelector('[data-pane=list] details[open]:not([data-keep-tab]), [data-pane=list] [data-unsent-box]:not([hidden]) [aria-expanded="true"], [data-pane=detail] details[open]:not([data-wf-fold]),'
       + ' details.rowmenu[open], dialog[open], [data-pinsort].dnd, [data-mine-board].dnd, [data-pane=list] [data-rp]');
   }
   /* 패널 작성칸에 아직 안 낸 글이 있다 — 포커스가 밖으로 나갔어도 30초 갱신이 패널을 갈아 그 글을 지우면 안 된다.
@@ -833,7 +839,8 @@
     return e;
   }
   function setStale(why){
-    var l = list();
+    var l = list(), wait = why && l && l.querySelector('[data-wf-busy]');
+    if (wait) wait.remove();                               /* 못 받았다 — 거르기 칸의 「받는 중」 줄을 걷는다 */
     if (why && l) {
       if (!stale) {
         stale = el('div', 'alert lst-stale');
@@ -1054,12 +1061,16 @@
       if (!force && !owed && busy()) { adopt(t, null); return 'later'; }        /* 받는 사이 글을 쓰기 시작했다 */
       owed = false;
       if (!ok) { adopt(t, null); setStale(nodeWhy(node)); return false; }
+      /* 글을 지운 뒤에 온 앞 글의 목록이다(이슈 #20685) — 되돌린 목록을 둔다. 거르기 칸이 곧 거르지 않은 목록을 받는다 */
+      if (window._wfindKeep && !window._wfindKeep(list(), node)) { owed = force || owed; adopt(t, null); return 'later'; }
       var old = list(), fk = window._focusKeep && window._focusKeep.key(old), rk = openKeys(), an = anchorOf(old);
       /* 표식 없던 목록에 표식이 새로 왔다 — 쓰기가 세션 목록 캐시를 비웠다(이슈 #20314). 5초 재조회 여섯 번을 이 일로 새로 센다 —
          안 세면 한 화면에서 여섯 번째 쓰기부터 재조회가 안 돌아 옛 세션 칸이 30초 갱신까지 남는다 */
       if (!old.querySelector('[data-pending]') && node.querySelector('[data-pending]')) chased = 0;
+      old._gotAt = gotAt;
       old.replaceWith(node);
-      relRestore(rk);                                      /* 펼친 자리를 거르기보다 먼저 편다 — 거르기가 숨긴 부모의 자리는 거르기가 숨긴다 */
+      relRestore(rk);
+      if (window._foldMem) window._foldMem.apply(node);    /* 이 기기의 기억 — 새로 들어온 행도 모두 펼친 채면 펴진다. 펼친 자리를 거르기보다 먼저 편다 — 거르기가 숨긴 부모의 자리는 거르기가 숨긴다 */
       window._wfFolds(node);                                 /* 대기 칸 접이·나눔의 그 기기 기억 — 서버가 편 채 그린 접이(거르는 중)는 안 건드린다 */
       /* 받는 사이 글이 더 바뀌었을 수 있다(거르기 모듈은 그때 apply 를 건너뛴다) — 새 뿌리에 지금 글로 화면 거르기를 다시 건다.
          안 걸면 앞 글의 「번호가 같은 이슈」·「다른 탭에서 n」·「조수·기술지원에서 n」 층이 다음 조각까지 남는다 */
@@ -1067,12 +1078,7 @@
       /* 「내가 할 일」 탭(web/minememo.js, 이슈 #20152 판 1) — 편 구획·편 행·쓰던 글을 새 뿌리에 다시 건다 */
       if (window._mineApply) window._mineApply(node);
       eatTo = Date.now() + EAT_MS;
-      if (cur) {                                           /* 판을 부른 행이 한 번 빠졌다 돌아와도 다시 고른 행이다 */
-        var twin = null;
-        node.querySelectorAll('[data-key]').forEach(function(x){ if (!twin && x.getAttribute('data-key') === cur) twin = x; });
-        if (twin) twin.classList.add('sel');
-        left(!twin);
-      }
+      reSel(node);
       if (fk) window._focusKeep.restore(node, fk);
       setSub(node.getAttribute('data-sub'));
       tabNums(node);
@@ -1092,6 +1098,24 @@
       return true;
     }).catch(function(e){ lh.at = 0; adopt(t, null); setStale(errWhy(e)); if (n === lseq) owed = false; return false; });
   }
+  /* 판을 부른 행이 한 번 빠졌다 돌아와도 다시 고른 행이다 */
+  function reSel(node){
+    if (!cur) return;
+    var twin = null;
+    node.querySelectorAll('[data-key]').forEach(function(x){ if (!twin && x.getAttribute('data-key') === cur) twin = x; });
+    if (twin) twin.classList.add('sel');
+    left(!twin);
+  }
+  /* 거르기 칸이 글을 지워 거르기 전 목록을 되돌렸다(issuefind.js `unfilter`, 이슈 #20685) — 떼어 둔 사이 바뀐 이 기기의 기억과 고른 행만 다시
+     입힌다. 탭 수와 부제는 거르기와 상관없는 새 값이라 그대로 둔다. 못 받았을 때의 경고는 이 목록을 받은 때를 말한다 */
+  window._wfSeat = function(node){
+    node.querySelectorAll('.sel').forEach(function(x){ x.classList.remove('sel'); });
+    if (window._foldMem) window._foldMem.apply(node);
+    if (window._mineApply) window._mineApply(node);
+    reSel(node);
+    gotAt = node._gotAt || gotAt;
+    try { document.dispatchEvent(new CustomEvent('wf:swapped')); } catch (e) {}
+  };
   /* 목록을 못 갈았는데 앞지른 받기가 있으면 그 받기까지 기다린다 — 거르기 칸의 받기는 목록이 정말 갈렸는지(아니면 못 받았는지)를 알아야 한다 */
   function latest(p){
     return p.then(function(r){ return r !== true && newest !== p ? latest(newest) : r; });
@@ -1158,7 +1182,10 @@
      지킨다. 강제(`forced` — 사람이 누른 받기, 보는 저장소를 바꾼 뒤의 받기 web/scope.js)면 거르기 칸의 받기처럼 열린 접이·행 메뉴가 있어도
      목록을 간다(안 그러면 범위 이름만 바뀌고 목록은 옛 범위로 남는다, 이슈 #20179 판 4 리뷰). 셸 번들이 이 파일 뒤에 실리니 이름 공간을
      지우지 않고 잇는다 */
-  (window.wdFresh = window.wdFresh || {}).refresh = function(w, forced){ return refreshList(!!forced); };
+  (window.wdFresh = window.wdFresh || {}).refresh = function(w, forced){
+    if (w === 'scope' && window._wfindDrop) window._wfindDrop();      /* 보는 저장소가 바뀐다 — 거르기 칸이 든 앞 범위의 목록을 버린다 */
+    return refreshList(!!forced);
+  };
 
   setInterval(function(){
     if (document.visibilityState !== 'visible') return;

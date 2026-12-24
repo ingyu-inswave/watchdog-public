@@ -100,7 +100,7 @@ def test_handle_read_all():
     finally:
         conn.close()
     code, _body, loc = notifications.handle_read({"all": ["1"]})
-    assert code == 200 and loc == "/notifications"
+    assert code == 200 and loc.startswith("/notifications?read=")      # 「되돌리기」 줄이 서는 표식(이슈 #20680)
     conn = tracker.connect()
     try:
         assert notify.unread_count(conn) == 0
@@ -342,7 +342,7 @@ def test_route_read_all_post_redirects(monkeypatch):
     _one()
     with LiveConsole() as c:
         code, loc, _ = c.post("/notifications/read", {"all": "1"}, token="tok")
-    assert code == 302 and loc == "/notifications"
+    assert code == 302 and loc.startswith("/notifications?read=")
     conn = tracker.connect()
     try:
         assert notify.unread_count(conn) == 0

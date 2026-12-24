@@ -44,8 +44,10 @@ was missing or stale, **its line format was not recognized**, or the plan could 
 plans share one ledger). So a fired notice is not proof that you should cut. If you believe the
 ledger is right and the notice still fired, say which exception you are invoking and keep going;
 the hook is advisory. An exception needs the ledger count — "only one edit left" estimated
-without a ledger is not one. **Past 500K occupancy (the hook's ceiling, twice the cut line)
-neither exception holds any more.**
+without a ledger is not one. **Past twice the cut line, 600K at most (the hook's ceiling),
+neither exception holds any more** — so with a cut line of 600K or higher there is no exception at all.
+The cut line is this session's own limit (`cut_line` in `ctx --json`): the console sets it at launch
+from the 컨텍스트 상한 setting, so it differs between sessions.
 
 **A session that parked or closed and is then talked to again is the runaway path** (#861: 9 of
 10 issue sessions that passed 600K grew this way, and every cut notice during the conversation went

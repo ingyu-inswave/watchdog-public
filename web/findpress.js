@@ -1,5 +1,6 @@
-/* findpress.js — 폰 하단 「검색」 칸의 두 단계 누름(이슈 #20619). 첫 누름은 이 화면의 필터 칸(`f` 키와 같은 칸), 그 칸에 커서가 있을 때
-   누르면 둘째 누름이라 친 글을 실은 통합 검색이다. 상태마다 할 일은 `pure` 하나가 정한다.
+/* findpress.js — 폰 하단 「검색」 칸의 누름(이슈 #20619). 설정이 「화면 필터 먼저」면 두 단계다 — 첫 누름은 이 화면의 필터 칸(`f` 키와 같은
+   칸), 그 칸에 커서가 있을 때 누르면 둘째 누름이라 친 글을 실은 통합 검색이다. 공장값 「바로 통합 검색」은 한 번에 연다(이슈 #20646).
+   상태마다 할 일은 `pure` 하나가 정한다.
    셸 번들(화면 문서)과 단계 껍데기 문서가 함께 싣는다. 화면 문서는 누름을 처리하고(`press`) 「지금 커서가 이 화면의 찾기 칸에 있나」를
    재며(`state`), 하단 줄이 선 문서는 그 답으로 칸의 꼴을 바꾼다(`paint`). 누름은 껍데기에서는 `web/stage.js` `onNavClick` 이, 끈 폰에서는
    `web/searchwin.js` 의 `data-swopen` 듣개가 부른다. 설정 `nav.find` 는 누른 칸의 `<nav data-find>` 로 온다(`screen` | `all`). */
@@ -31,8 +32,8 @@
   function vis(e){ return !!e&&e.offsetParent!==null; }
   /* 접힌 이슈 필터 칸(web/issuefind.js) — 펴면 보이니 있는 것으로 친다 */
   function folded(e){
-    var b=W._wfUnfold&&D.querySelector('[data-wf-find]');
-    return !!b&&vis(b)&&b.getAttribute('aria-expanded')==='false'&&e===D.querySelector('[data-wd-filter]');
+    var l=W._wfUnfold&&e.closest?e.closest('[data-wf-fold=closed]'):null;
+    return !!l&&vis(l.parentNode);
   }
   function field(){
     var qs=[D.querySelectorAll(ORDER[0]), [D.getElementById(ORDER[1].slice(1))], D.querySelectorAll(ORDER[2])], i, j, e;

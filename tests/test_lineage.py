@@ -116,26 +116,8 @@ def test_create_rejects_non_int_parent():
     conn.close()
 
 
-def test_chain_rep_uses_latest_open_issue():
-    """시작점 done + 후속 open 사슬의 대표 상태는 말단 미완 이슈의 상태다 —
-    시작점 상태로 접으면 '완료처럼 보이는 진행 중 작업'이 된다(이슈 #30)."""
-    conn = tracker.connect()
-    a, b, c = _chain3(conn)
-    tracker.update(conn, a, state="done")
-    tracker.update(conn, c, state="doing")
-    rep, n = tracker.chain_rep(tracker.chain_of(conn, a))
-    assert (rep, n) == ("doing", 2)
-    for iid in (b, c):
-        tracker.update(conn, iid, state="done")
-    rep, _n = tracker.chain_rep(tracker.chain_of(conn, a))
-    assert rep == "done"
-    conn.close()
-
-
-def test_collapse_hides_children_and_sorts_by_rep_state():
-    """접힌 사슬은 사슬당 1행 — 미완 1건이면 말단 미완(스펙 A), 미완 여럿이면
-    **첫 미완**(최소 id — 이슈 #115 I6: '지금 무슨 판인가')이 표시 행이다.
-    여기는 미완 2건이라 후속1 이 선다."""
+def test_collapse_hides_only_closed_issues_and_sorts_by_state():
+    """닫힌 이슈만 접힌다 — 미완은 저마다 제 행이고(이슈 #20653) 닫힌 시작점은 첫 미완 뒤에 접힌다."""
     conn = tracker.connect()
     a, b, c = _chain3(conn)
     done_alone = _mk(conn, "혼자 완료")
@@ -143,11 +125,9 @@ def test_collapse_hides_children_and_sorts_by_rep_state():
     tracker.update(conn, a, state="done")          # 시작점 done, 후속 2건 open
     rows = tracker.collapse_chains(conn, tracker.list_issues(conn))
     ids = [r["id"] for r in rows]
-    assert a not in ids and c not in ids           # 시작점·뒷 판은 숨는다
-    assert b in ids and done_alone in ids          # 첫 미완이 표시 행
+    assert a not in ids and {b, c, done_alone} <= set(ids)
     disp = next(r for r in rows if r["id"] == b)
-    assert disp["_chain_n"] == 2
-    assert disp["_rep_state"] == "open"
+    assert (disp["_chain_n"], disp["_fold"], disp["_rep_state"]) == (1, {a, b}, "open")
     # 진행 중 사슬(대표 open)은 순수 완료 이슈보다 앞이다
     assert ids.index(b) < ids.index(done_alone)
     conn.close()
@@ -300,7 +280,7 @@ def test_launch_records_options_and_appends_budget(monkeypatch):
     captured = {}
 
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None, ctx_max=None):
         captured["prompt"] = prompt
         return (f"subexec-{seq}-x", 0, "backgrounded · 0a1b2c34 · x")
 
@@ -346,7 +326,7 @@ def test_handoff_api_auto_launches_with_inherited_options(monkeypatch):
     captured = {}
 
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None, ctx_max=None):
         captured.update(prompt=prompt, model=model, seq=seq, effort=effort,
                         skip_perms=skip_perms)
         return (f"subexec-{seq}-x", 0, "backgrounded · 0a1b2c34 · x")
@@ -404,7 +384,7 @@ def test_handoff_api_old_session_rows_launch_without_new_flags(monkeypatch):
     captured = {}
 
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None, ctx_max=None):
         captured.update(effort=effort, skip_perms=skip_perms)
         return (f"subexec-{seq}-x", 0, "backgrounded · 0a1b2c34 · x")
 

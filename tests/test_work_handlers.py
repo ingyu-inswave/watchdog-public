@@ -52,6 +52,14 @@ def _launch(monkeypatch, ret):
     return seen
 
 
+def test_run_claude_hands_the_ctx_max_to_the_launch(conn, monkeypatch):
+    """끊을 선(이슈 #20692)은 준 발사에만 실린다."""
+    seen = _launch(monkeypatch, ("n", 0, "backgrounded · abcd1234 · x"))
+    dispatch.run_claude("p", 5, ctx_max=40)
+    dispatch.run_claude("p", 6)
+    assert seen[0]["ctx_max"] == 40 and "ctx_max" not in seen[1]
+
+
 def test_run_claude_goes_through_work(conn, monkeypatch):
     seen = _launch(monkeypatch, ("n", 0, "backgrounded · abcd1234 · x"))
     got = dispatch.run_claude("프롬프트", 5, cwd="~/w", model="opus", effort="high",

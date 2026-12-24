@@ -89,7 +89,7 @@ def test_root_preview_cuts_lead_and_bar(page):
     # 칸 글은 `.ntl` — 셸 `.tl`(시간순 기록 세로선)과 겹치지 않게(사전 점검 P8)
     assert re.findall(r'<span class="ntl">([^<]*)</span>', pv)[:4] == ["이슈", "결정", "머지", "현황"]
     assert "검색" in pv and "메뉴" in pv
-    assert "여기부터 메뉴 시트 맨 위 「아홉째부터」" in html
+    assert "여기부터 메뉴 시트에서 그 위 줄" in html
     assert "바꾼 이름은 업데이트 뒤에도 남는다" in html
     assert '<div class="crumbs"><a href="/settings">환경</a></div>' in html
     assert '<div class="mm-bar" data-idle>' in html and '<details class="mm-chg" hidden>' in html

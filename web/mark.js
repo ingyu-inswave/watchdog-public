@@ -1568,7 +1568,7 @@
     bar.style.top=bar.style.bottom='';
     if(!box||!M||!M.open||on||view)return;
     var a=bar.getBoundingClientRect(),b=box.getBoundingClientRect();
-    if(a.right>b.left&&a.left<b.right&&a.bottom>b.top&&a.top<b.bottom){bar.style.top='calc(8px + env(safe-area-inset-top, 0px))';bar.style.bottom='auto';}
+    if(a.right>b.left&&a.left<b.right&&a.bottom>b.top&&a.top<b.bottom){bar.style.top='calc(8px + var(--sat))';bar.style.bottom='auto';}
   }
   function day(d){return d.getFullYear()+'-'+two(d.getMonth()+1)+'-'+two(d.getDate());}
   function two(n){return (n<10?'0':'')+n;}

@@ -2713,7 +2713,7 @@ def render_page(token, q):
         reverts = []
         if f in ("", "revert"):
             cutoff = _cutoff_iso(REVERT_DAYS)
-            # 이 구역의 자격은 "사람이 그 자리에서 안 골랐다" 하나다 —
+            # 이 구역의 자격은 "사람이 그 자리에서 안 골랐다" 하나다(`tracker.UNPICKED_BY`) —
             # `session-decided`(이슈 #457) 도 정확히 그 성질인데 빠져 있었고,
             # 그래서 귀결 다섯 중 **유일하게 화면에서 되돌릴 길이 없었다**.
             # `handle_reopen` 은 `answered → open` 을 이미 허락한다(그쪽
@@ -2722,10 +2722,7 @@ def render_page(token, q):
             # 등록이 아니라 **확정 시각**이다 — 사람이 되돌릴지 고르는
             # 기준은 "언제 자동으로 확정됐나" 이지 "언제 물었나" 가 아니다.
             reverts = sorted(
-                (r for r in tracker.decisions(conn, state="answered")
-                 if r["answered_by"] in ("default-auto", "session-default",
-                                         "session-decided")
-                 and (r["answered_at"] or "") >= cutoff and inside(r["issue_id"])),
+                (r for r in tracker.unpicked_answers(conn, cutoff) if inside(r["issue_id"])),
                 key=lambda r: ((r["answered_at"] or ""), r["issue_id"],
                                r["seq"]), reverse=True)
         # 팀 이슈의 서버에 간 결정은 되돌리기가 거절된다(이슈 #2294 판 C 3.3) — 되돌림 단추를 그리지 않는다.

@@ -169,6 +169,10 @@ def render_shell(target, *, stamp=None, menu_rows=False):
             f'{ui.app_name_html()}'
             f'{scope_chip()}<script src="{ui.addr(ui.STAGESCOPE_JS_URL)}"></script>'
             '<nav class="sg-faces" hidden aria-label="면"></nav>'
+            # 이슈 넘기기(이슈 #20651) — 맨 칸이 `data-stage-step` 을 달면 `web/stage.js` `drawHead` 가 면 줄 오른쪽 끝에 켠다. 면 줄 밖인 까닭은 그 줄의 `a` 를 통째 다시 짓기 때문이다
+            '<div id="sg-step" hidden role="group" aria-label="이슈 넘기기"><span class="n" role="status"></span>'
+            f'<button type="button" data-step="prev" title="이전 이슈" aria-label="이전 이슈">{ui.icon("arrow_upward")}</button>'
+            f'<button type="button" data-step="next" title="다음 이슈" aria-label="다음 이슈">{ui.icon("arrow_downward")}</button></div>'
             # 단계 1 의 부제(구획 수 줄) — 감춘 칸 머리 대신 `web/stage.js` `cntSync` 가 맨 칸 `.top>.sub` 를 베낀다(계획 작업 9)
             '<p id="sg-sum" hidden></p>'
             '<main id="sg-slots"></main>'

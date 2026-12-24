@@ -15,6 +15,10 @@
    ④ 녹음을 쓰는 앱(`wdNative.rec === true`, 판 4)이면 빠른 액션의 「폰 녹음」 칸(`[data-app-rec]`, 「앱 설정」 앞)을 세워 누르면 `{wd:1, name:"rec"}` 를 보내고, 메뉴·검색·하단 탭의
       `/app/rec` 링크 누름도 같은 말로 바꾼다. 검색 결과처럼 화면 스크립트가 그 주소로 옮기려는 자리는
       `window.wdAppRec(href)` 를 먼저 묻는다(web/searchwin.js `go`) — 말했으면 참이고 옮기지 않아 녹음 화면에서 돌아오면 보던 화면이다. 앱인데 `rec` 가 참이 아니면 문서 뿌리에 `wd-norec` 를 달아 그 링크를 모두 감춘다(CSS). 브라우저는 아무것도 안 바꾼다.
+   ⑤ 앱이면 `window.wdShare = {sent(자리)}` 를 낸다(이슈 #20652). 「어디에 넣을까」(web/share.js)가 넣은 것(`sessionStorage['wd:share'+WD_BASE]` 의 `to`)이 그 자리에서
+      실제로 나갔을 때 작성 칸들이 부른다. 앱에 `{wd:1, name:"share", act:"sent"}` 를 보내 들고 있던 것을 비우고, 대화면 `POST /app/share/sent` 로 보낸 기록을 남기고, 적은
+      것을 지운다. 앱이 그새 다른 공유를 들었으면(`no` 가 다르다) 앱에는 말하지 않는다 — 새것이 지워진다. 넣은 자리에 닿은 뒤의 마무리 둘도 한다: 첨부 폼
+      (`form[data-share-at]`)의 파일 칸에 `share:file` 을 넣고 접이를 편다(올리기는 사람이 누른다), 대화의 글 칸에 커서를 한 번 둔다.
    맨 위 문서는 셋이다 — 보통 화면(셸 번들), 폰 단계 껍데기(`stageshell`)와 데스크톱 셸(`desk`)은 이 파일을 따로 싣는다. 껍데기의 빠른 액션은
    칸(iframe) 문서가 그리므로, 칸 문서도 맨 위 창의 `wdNative` 와 다리를 쓴다. 맨 위가 다른 출처면 읽을 때 던지고, 그때는 앱이 아닌 것으로 본다.
    칸이 아직 안 그려졌거나 앱이 주입을 늦게 하면 문서가 다 읽힌 뒤에 한 번 더 본다. */
@@ -47,7 +51,10 @@
   /* 「폰 녹음」 칸과 메뉴 링크를 지금 값에 맞춘다. `inApp` 은 관제소 앱 안인가 */
   function recording(inApp){
     var yes=inApp&&records(),root=document.documentElement;
-    if(root&&root.classList)root.classList.toggle('wd-norec',inApp&&!yes);
+    if(root&&root.classList){
+      root.classList.toggle('wd-norec',inApp&&!yes);
+      root.classList.toggle('wd-app',inApp);         /* 안전 여백 끄기(이슈 #20651) — 머리 인라인(`view.boot_script`)이 먼저 달고, 값이 늦게 온 문서는 여기서 단다 */
+    }
     if(rec)rec.hidden=!yes;
     else if(yes&&(rec=document.querySelector('[data-app-rec]')))arm(rec,'rec');
   }
@@ -244,12 +251,87 @@
     try{v=app()&&T.wdNative.news===true;}catch(e){}
     el.hidden=!v;
   }
+  /* ── 폰의 「공유」로 넣은 것 ── */
+  var SK='wd:share'+(window.WD_BASE||'');
+  function shared(){try{return JSON.parse(window.sessionStorage.getItem(SK)||'null');}catch(e){return null;}}
+  function jot(r){try{window.sessionStorage.setItem(SK,JSON.stringify(r));}catch(e){}}
+  function shareSent(to){
+    var r=shared(),s=null,el,tok='';
+    if(!r||!to||String(r.to)!==String(to))return false;
+    try{window.sessionStorage.removeItem(SK);window.sessionStorage.setItem(SK+':done',String(r.no));}catch(e){}
+    try{s=T.wdNative.share;}catch(e){}
+    if(s&&s.no===r.no)post({name:'share',act:'sent'});
+    if(/^\d+$/.test(String(to))){
+      if((el=document.querySelector('[data-token]')))tok=el.getAttribute('data-token');
+      else if((el=document.querySelector('input[name=token]')))tok=el.value;
+      fetch((window.WD_BASE||'')+'/app/share/sent',{method:'POST',keepalive:true,headers:{'X-Watchdog-Token':tok,'Content-Type':'application/json'},body:JSON.stringify({to:String(to)})}).catch(function(){});
+    }
+    return true;
+  }
+  /* 초안 저장소에서 `share:file` 을 꺼내며 지운다 */
+  function takeFiles(to,f){
+    try{
+      var rq=window.indexedDB.open('watchdog-talk'+(window.WD_BASE||''),1);
+      rq.onupgradeneeded=function(){rq.result.createObjectStore('draft');};
+      rq.onsuccess=function(){
+        try{
+          var db=rq.result,t=db.transaction('draft','readwrite'),st=t.objectStore('draft'),q=st.get('share:file'),v=null;
+          q.onsuccess=function(){v=q.result;if(v)st['delete']('share:file');};
+          t.onabort=function(){db.close();};
+          t.oncomplete=function(){db.close();if(v&&v.to===to&&Array.isArray(v.files)&&v.files.length)f(v.files);};
+        }catch(e){}
+      };
+    }catch(e){}
+  }
+  function byBack(){try{return window.performance.getEntriesByType('navigation')[0].type==='back_forward';}catch(e){return false;}}
+  function shareLand(){
+    var r=shared(),form,box,ta,inp;
+    if(!r||!r.to)return;
+    if(/^file:/.test(r.to)){
+      /* 프로젝트 폼은 보통 제출이라 다시 뜬 화면이 올랐음을 안다. 못 올린 답은 제출 주소(`…/file`)에 그대로 서고 폼이 없다 */
+      if(r.up&&/\/file$/.test(location.pathname)){delete r.up;jot(r);return;}
+      form=document.querySelector('form[data-share-at="'+r.to+'"]');
+      if(!form)return;
+      if(r.up){
+        if(!byBack()){shareSent(r.to);return;}
+        delete r.up;jot(r);                              // 로그인이 풀려 로그인 화면으로 갔다가 물러났다 — 안 올랐다
+      }
+      if(!form.classList.contains('upload-form'))form.addEventListener('submit',function(){var x=shared();if(x&&x.to===r.to){x.up=1;jot(x);}});
+      if(r.put)return;
+      r.put=1;jot(r);
+      inp=form.querySelector('input[type=file]');
+      takeFiles(r.to,function(fs){
+        try{var d=new DataTransfer();fs.forEach(function(f){d.items.add(f);});inp.files=d.files;}catch(e){return;}
+        for(box=form.closest('details');box;box=box.parentElement&&box.parentElement.closest('details'))box.open=true;
+        inp.dispatchEvent(new Event('change',{bubbles:true}));
+        form.scrollIntoView({block:'center'});
+      });
+      return;
+    }
+    if(r.put||!/^\d+$/.test(r.to))return;               // 새 대화와 새 이슈는 제 화면이 커서를 둔다. 결정은 보기부터 고르니 자판을 안 올린다
+    ta=document.querySelector('#sessionchat[data-iid="'+r.to+'"] form textarea');
+    if(!ta)return;
+    r.put=1;jot(r);
+    function focus(){try{ta.focus({preventScroll:true});ta.setSelectionRange(ta.value.length,ta.value.length);}catch(e){}}
+    focus();
+    setTimeout(function(){var a=document.activeElement;if(!a||a===document.body)focus();},400);      // 폰 단계 껍데기에서는 칸이 늦게 선다
+  }
+  /* 넣은 자리의 글 칸에 처음 커서가 가면 앱에 자판을 올려 달라고 한다 — 웹뷰는 스크립트가 준 커서에 자판을 안 올린다. 결정은 보기부터 고르니 뺀다 */
+  function typing(e){
+    var r=shared();
+    if(!r||r.typed||!/^(\d+|newtalk|newissue)$/.test(r.to||'')||!e.target||e.target.tagName!=='TEXTAREA')return;
+    r.typed=1;jot(r);post({name:'share',act:'type'});
+  }
   function start(){
     news();
     if(!app()){recording(false);off();return;}
+    if(!window.wdShare)window.wdShare={sent:shareSent};
+    shareLand();
+    if(document.activeElement)typing({target:document.activeElement});      // 이 스크립트보다 먼저 커서를 둔 화면
     if(T===window)window.wdAppLink=link;
     window.wdAppRec=takeRec;      // 검색 창은 칸(iframe) 문서에서도 돈다
     if(!paged){paged=true;
+      window.addEventListener('focusin',typing);
       window.addEventListener('pageshow',start);      // 뒤로 가기 캐시(bfcache)에서 살아난 문서는 앱이 심은 값이 바뀌었을 수 있다
       window.addEventListener('pointerdown',pressRec,true);window.addEventListener('click',claimRec,true);window.addEventListener('click',tapRec);}
     recording(true);

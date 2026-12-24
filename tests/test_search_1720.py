@@ -26,7 +26,7 @@ SENT = "주변기기 공유가 꺼져 있다"
 @pytest.fixture(autouse=True)
 def _roomy(monkeypatch):
     monkeypatch.setattr(searchstream, "CONTRIBUTORS",
-                        tuple(c._replace(deadline_ms=max(c.deadline_ms, 5000)) for c in _REAL))
+                        tuple(c._replace(soft_ms=max(c.soft_ms, 5000)) for c in _REAL))
 
 
 def _need_rg():
@@ -214,12 +214,12 @@ def test_code_rows_loose_are_marked_and_carry_no_query(tree):
 
 def test_code_chunk_carries_note_and_empty_when_nothing(tree, monkeypatch):
     monkeypatch.setattr(search, "_code_source", lambda: _Src(tree))
-    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(deadline_ms=5000) for c in _REAL
+    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(soft_ms=5000) for c in _REAL
                                                             if c.name == "code"))
-    ch = [json.loads(b) for b in searchstream.response("꺼져 있다 공유가 주변기기", "body")]
+    ch = [json.loads(b) for b in searchstream.response("꺼져 있다 공유가 주변기기", "body") if b.strip()]
     code = next(c for c in ch if c["contrib"] == "code")
     assert code["note"]["kind"] == "loose" and {it["loose"] for it in code["items"]} == {True}
-    ch = [json.loads(b) for b in searchstream.response("없는말 하나 더", "body")]
+    ch = [json.loads(b) for b in searchstream.response("없는말 하나 더", "body") if b.strip()]
     code = next(c for c in ch if c["contrib"] == "code")
     assert code["done"] and code["error"] is None and code["items"] == [] and code["note"] is None
 
@@ -238,14 +238,14 @@ def test_text_and_talk_rows_marked_by_phrase(monkeypatch):
         dict(kind=textindex.KIND_TALK, key="t:a", body=f"코드에는 \"{SENT}\" 가 두 곳", label="t",
              meta={"sid": "s1"}),
     ])
-    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(deadline_ms=5000) for c in _REAL
+    monkeypatch.setattr(searchstream, "CONTRIBUTORS", tuple(c._replace(soft_ms=5000) for c in _REAL
                                                             if c.name in ("text", "talk")))
-    ch = {c["contrib"]: c for c in (json.loads(b) for b in searchstream.response(SENT + ".", "all"))}
+    ch = {c["contrib"]: c for c in (json.loads(b) for b in searchstream.response(SENT + ".", "all") if b.strip())}
     rows = {it["key"]: it for c in ch.values() for it in c["items"]}
     assert rows["i:1"]["phrase"] is True and SENT in rows["i:1"]["loc"]
     assert rows["i:2"]["phrase"] is False
     assert rows["t:a"]["phrase"] is True
-    ch = [json.loads(b) for b in searchstream.response("주변기기", "all")]
+    ch = [json.loads(b) for b in searchstream.response("주변기기", "all") if b.strip()]
     assert {it["phrase"] for c in ch for it in c["items"]} == {None}
 
 

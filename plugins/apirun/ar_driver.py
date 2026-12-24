@@ -279,7 +279,10 @@ class ApiDriver:
     def models(self):
         on = [p for p in ar_conf.places() if not p.why_off]
         names = tuple(f"{p.name}/{m}" for p in on for m in p.models)
-        return driver.Models(names, tuple(dict.fromkeys(e for p in on for e in p.efforts)), names[0] if names else "")
+        efforts = tuple(dict.fromkeys(e for p in on for v in (p.efforts, *p.model_efforts.values()) for e in v))
+        # 안 적은 곳의 모델도 빈 튜플로 넣는다 — 빠지면 다른 곳 단계의 합집합을 받는 것으로 읽혀, 안 고르던 effort 가 실린다
+        by_model = {f"{p.name}/{m}": p.efforts_of(m) or () for p in on for m in p.models}
+        return driver.Models(names, efforts, names[0] if names else "", by_model)
 
     def owns(self, x):
         return bool(ar_state.sid_of(x))

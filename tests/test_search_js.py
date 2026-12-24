@@ -10,7 +10,10 @@ import subprocess
 
 import pytest
 
+import search
+import searchq
 import searchrecent
+import searchstream
 import ui
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -162,7 +165,7 @@ def test_caps_and_more():
     assert rows[2] == [40, 5, 7, {"top": 0, "body": 3, "branch": 0, "talk": 0}]
     assert rows[3] == [30, 0, 0, {"top": 10, "body": 0, "branch": 0, "talk": 0}]       # 단일 탭 30, 그 탭 종류만
     assert rows[4] == [40, 0, 0, {"top": 0, "body": 0, "branch": 0, "talk": 0}]
-    assert rows[5] == [0, 8, 0, {"top": 0, "body": 0, "branch": 0, "talk": 0, "code": 0, "btext": 0}]   # 본문 탭은 두 묶음(#1720 D25)
+    assert rows[5] == [0, 0, 0, {"top": 0, "body": 0, "branch": 0, "talk": 0, "code": 0}]   # 본문 탭에 관제소 기록 본문은 없다(#20646)
 
 
 # ── 조각 합치기(결정 4·34·35) ───────────────────────────────────────────────────
@@ -362,13 +365,15 @@ def test_zero_info_only_real_causes():
     got = _node("""console.log(JSON.stringify([
       S.zeroInfo({q: 'X', tab: 'all', inc: false, copies: 0, others: null}),
       S.zeroInfo({q: 'X', tab: 'file', inc: false, copies: 3, others: {name: 2, talk: 1, file: 0}}),
-      S.zeroInfo({q: 'X', tab: 'name', inc: true, copies: null, others: {}, building: true})]));""")
+      S.zeroInfo({q: 'X', tab: 'name', inc: true, copies: null, others: {}, building: true}),
+      S.zeroInfo({q: 'X', tab: 'doc', inc: true, copies: null, others: null, cut: ['doc']})]));""")
     assert got[0] == {"head": "「X」 — 맞는 것이 없다", "items": ["스냅샷 사본에도 없다"], "acts": []}
     assert got[1]["head"] == "「X」 — 파일에는 맞는 것이 없다"
     assert got[1]["items"] == ["스냅샷 사본에는 3개 있다", "다른 종류에는 있다: 코드 이름 2 · 대화 1"]
     assert [a["label"] for a in got[1]["acts"]] == ["사본까지 찾기", "코드 이름에서 보기 (2)", "대화에서 보기 (1)"]
     assert got[2]["items"] == ["다른 종류에도 없다", "이름 색인을 짓는 중이다 — 몇 초 뒤에 다시 찾으면 이름이 나온다"]
     assert got[2]["acts"] == []
+    assert got[3] == {"head": "「X」 — 2분 안에 문서에서 찾은 것이 없다", "items": ["2분까지만 찾았다 — 문서는 다 못 봤다"], "acts": []}   # 다 못 봤으니 「없다」 로 끊지 않는다
 
 
 def test_layer0_rows_first_paint():
@@ -387,13 +392,17 @@ def test_layer0_rows_first_paint():
         all: keys(S.layer0Rows(D, '머지', 'all', acts)),
         act: keys(S.layer0Rows(D, '머지', 'act', acts)),
         rec: keys(S.layer0Rows(D, '?머지', 'all', acts)),
+        iss: keys(S.layer0Rows(D, '머지', 'issue', acts)),
+        issNum: S.layer0Rows(D, '#7', 'issue', []).map(function(r){ return [r.key, r.href]; }),
+        issMerge: keys(S.layer0Rows(D, 'q12', 'issue', [])),
         jump: S.layer0Rows(D, 'q12', 'all', []).map(function(r){ return [r.key, r.title, r.href]; }),
         issue: S.layer0Rows(D, '#7', 'all', []).map(function(r){ return r.href; }),
         merge: keys(S.layer0Rows(D, 'merge', 'all', [])),
         empty: S.layer0Rows(D, '  ', 'all', acts).length}));""", data)
     assert got["all"] == [["p:/x\n머지 승인", 1], ["a:/merge", 1], ["i:7", 1]]
     assert got["act"] == [["p:/x\n머지 승인", 1], ["a:/merge", 1]]
-    assert got["rec"] == [["i:7", 1]]
+    assert got["rec"] == []                                        # 열린 이슈는 전체 탭에서만 — 이슈 탭은 서버 한 줄이 선다
+    assert got["iss"] == [] and got["issMerge"] == [] and got["issNum"] == [["jump:l0", "/issues/7"]]
     assert got["jump"] == [["jump:l0", "큐 12 열기", "/go?q=q12"]]
     assert got["issue"] == ["/issues/7"]
     assert got["merge"] == [["f:edge:src/MergeQueue.java", 1]]
@@ -470,7 +479,7 @@ def test_window_filter_keys_match_server_drop_keys():
 
 
 def _win_methods(names):
-    """searchwin.js 의 `P.<이름> = function…` 원문과 FILT·repoOf·filtRows·isTeam·docExact·docNote 를 잘라 DOM 없이 돌린다(창 거르기
+    """searchwin.js 의 `P.<이름> = function…` 원문과 FILT·repoOf·filtRows·isTeam·stayExact·docNote 를 잘라 DOM 없이 돌린다(창 거르기
     판정만). `TEAM` 을 참으로 두면 팀 콘솔(`<html class="team">`)이다(이슈 #1722)."""
     src = ui.SEARCHWIN_JS
     def cut(start):
@@ -481,7 +490,7 @@ def _win_methods(names):
         return src[i:src.index("\n  }\n", i) + 4]
     parts = [fn("  function repoOf(key){"), cut("  var FILT = {"), fn("  function filtRows(tab, note){"),
              src[src.index("  function isTeam(){"):src.index("\n", src.index("  function isTeam(){"))],
-             src[src.index("  function docExact("):src.index("\n", src.index("  function docExact("))]]
+             src[src.index("  function stayExact("):src.index("\n", src.index("  function stayExact("))]]
     parts += [cut("  P.%s = function" % n) for n in ["docNote"] + [x for x in names if x != "docNote"]]
     return ("var P = {}, SAVED = [], TEAM = false; function ls(k, v){ SAVED.push(JSON.parse(JSON.stringify(v))); }\n"
             "var document = {documentElement: {classList: {contains: function(c){ return c === 'team' && TEAM; }}}};\n"
@@ -494,14 +503,14 @@ def test_local_rows_obey_filters_and_jump_override_stays_out_of_memory():
     기억(keep)에는 덧씌운 층이 따로 새지 않는다."""
     got = _node(_win_methods(["keep", "filtNow", "dropKeys", "passes", "setFilt"]) + """
     function mk(tab, filt, over){ var o = Object.create(P); o.st = {tab: tab, q: 'x', filt: filt, over: over || {}, bo: {}}; o.effTab = function(){ return this.st.tab; }; o.kick = function(){}; return o; }
-    var rec = mk('rec', {issue: false}), all = mk('all', {'all:act': false, 'all:rec': false}), file = mk('file', {edge: false}), name = mk('name', {}, {method: false, func: false});
-    var out = [rec.passes({kind: 'issue', key: 'i:1'}), rec.passes({kind: 'report', key: 'r:1'}), rec.passes({kind: 'plugin:memo', key: 'p:1'}),
+    var rec = mk('rec', {report: false}), all = mk('all', {'all:act': false, 'all:issue': false}), file = mk('file', {edge: false}), name = mk('name', {}, {method: false, func: false});
+    var out = [rec.passes({kind: 'report', key: 'r:1'}), rec.passes({kind: 'project', key: 'pj:1'}), rec.passes({kind: 'plugin:memo', key: 'p:1'}),
                all.passes({kind: 'act', key: 'a:1'}), all.passes({kind: 'issue', key: 'i:2'}), all.passes({kind: 'file', key: 'f:edge:x'}),
                file.passes({kind: 'file', key: 'f:edge:a'}), file.passes({kind: 'file', key: 'f:claude:a'}), file.passes({kind: 'file', key: 'f:watchdog:a'}),
                name.passes({kind: 'method', key: 's:1'}), name.passes({kind: 'type', key: 's:2'}), name.dropKeys('name')];
     name.keep(); out.push(SAVED[SAVED.length - 1].filt);
     name.setFilt('screen', false); out.push(SAVED[SAVED.length - 1].filt, name.st.over);
-    var free = mk('rec', {}); out.push(free.passes({kind: 'issue', key: 'i:3'}));
+    var free = mk('rec', {}); out.push(free.passes({kind: 'report', key: 'r:3'}));
     var pre = mk('name', {}, {method: false, func: false}); pre.effTab = function(){ return 'rec'; };
     pre.setFilt('report', false); out.push(SAVED[SAVED.length - 1].filt, pre.st.over);
     console.log(JSON.stringify(out));""")
@@ -555,8 +564,7 @@ def test_phrase_rows_lead_the_all_tab_code_records_talk():
     assert got["all"]["top"][:6] == ["jump:x", "c:Ctl.java:90", "c:Hold.java:97", "i:9", "i:1720", "t:1"]
     assert got["all"]["top"][6:] == ["i:8", "f:a", "f:b", "f:c"]
     assert got["all"]["body"] == ["r:1"] and got["all"]["talk"] == ["t:2"]
-    # 본문 탭은 「코드 줄」 → 「관제소 기록 본문」 두 묶음이고 묶음 안은 구가 먼저다(이슈 #1720 D10·D25)
-    assert got["body"]["body"] == ["c:Ctl.java:90", "c:Hold.java:97", "i:1720", "r:1"]
+    assert got["body"]["body"] == ["c:Ctl.java:90", "c:Hold.java:97"]       # 관제소 기록 본문은 본문 탭에 안 선다(#20646)
 
 
 def test_late_code_phrase_rows_cut_into_pinned_head():
@@ -621,9 +629,9 @@ def test_doc_rows_get_their_own_tab_and_body_band():
                   {key: 'doc:o.md', kind: 'doc:ops', grade: 3, _c: 'name'}];
       console.log(JSON.stringify([rows.map(function(r){ return S.tabOf(r); }), rows.map(S.bandOf), S.TAB_ORDER, S.TAB_LABEL.doc]));""")
     tabs, bands, order, label = got
-    assert tabs == ["doc", "doc", "rec", "doc"]
+    assert tabs == ["doc", "doc", "issue", "doc"]
     assert bands == ["top", "body", "top", "top"]
-    assert order == ["all", "file", "name", "body", "rec", "doc", "talk", "act"]
+    assert order == ["all", "issue", "file", "name", "body", "rec", "doc", "talk", "act"]
     assert order.index("doc") == order.index("rec") + 1 and label == "문서"
 
 
@@ -731,12 +739,61 @@ def test_doc_tab_filter_rows_follow_the_chunk_note():
     assert drop == ["brand:b1", "canon"]
 
 
-def test_quoted_query_stays_on_the_doc_tab():
-    """정확히 「"…"」 는 본문 탭을 켠다 — 문서 탭에서 쳤으면 문서 탭에 남는다(문서 본문을 정확히 찾는다)."""
+def test_quoted_query_stays_where_exact_search_works():
+    """정확히 「"…"」 는 전체·이슈·기록·문서·대화 탭에서는 그 탭에 남고(거기서 정확히 찾는다), 나머지는 본문 탭을 켠다(#20646)."""
     got = _node(_win_methods(["effTab"]) + """
     function mk(tab, q){ var o = Object.create(P); o.st = {tab: tab, q: q}; return o.effTab(); }
-    console.log(JSON.stringify([mk('doc', '"머지"'), mk('all', '"머지"'), mk('rec', '"머지"'), mk('doc', '?머지'), S.prefix('"머지"').exact]));""")
-    assert got == ["doc", "body", "body", "rec", True]
+    console.log(JSON.stringify([S.TAB_ORDER.map(function(t){ return mk(t, '"머지"'); }), mk('doc', '?머지'), mk('issue', '?머지'), S.prefix('"머지"').exact]));""")
+    assert got == [["all", "issue", "body", "body", "body", "rec", "doc", "talk", "body"], "rec", "rec", True]
+
+
+# ── 이슈 탭과 다시 나눈 기록·본문 탭(이슈 #20646) ─────────────────────────────────
+
+def test_issue_tab_shows_only_issue_chunk_rows_and_issue_jumps():
+    """이슈 탭은 이슈 조각의 행과 이슈로 바로 가기만 선다. 본문 맞음(등급 10 이상)은 아래 묶음이고 그 안은 구 행이 먼저다.
+    자주 고른 행이 먼저 서 있어도 이슈 조각의 것으로 갈린다."""
+    got = _node("""
+      var st = S.newView({q: '메뉴 묶음', gen: 1, tab: 'issue', picks: [
+        {q: '메뉴 묶음', key: 'i:5', kind: 'issue', title: '옛 제목', href: '/old', last: 9, days: [1, 2, 3], n: 9}]});
+      st.promoted = 'i:5'; st.rows['i:5'] = {key: 'i:5', kind: 'issue', title: '옛 제목', href: '/old', _c: 'picks', _band: 'top'};
+      S.addChunk(st, {contrib: 'jump', gen: 1, done: true, items: [
+        {key: 'jump:issue:#12', kind: 'jump', title: '#12'}, {key: 'jump:commit:ab', kind: 'jump', title: 'ab'}]});
+      S.addChunk(st, {contrib: 'issue', gen: 1, done: true, items: [
+        {key: 'i:3', kind: 'issue', title: '제목 맞음', grade: 1},
+        {key: 'i:5', kind: 'issue', title: '새 제목', href: '/issues/5', grade: 11, loc: '기록 · 메뉴 묶음'},
+        {key: 'i:6', kind: 'issue', title: '느슨', grade: 11}, {key: 'i:7', kind: 'issue', title: '구', grade: 12, phrase: true}]});
+      S.addChunk(st, {contrib: 'text', gen: 1, done: true, items: [{key: 'i:9', kind: 'issue', title: '남의 조각', grade: 1}]});
+      var lay = S.layout(st), k = function(g){ return g.map(function(r){ return r.key; }); };
+      console.log(JSON.stringify([k(lay.top), k(lay.body), st.rows['i:5'].title, st.rows['i:5'].href]));""")
+    assert got[0] == ["jump:issue:#12", "i:3"]
+    assert got[1][0] == "i:7" and sorted(got[1]) == ["i:5", "i:6", "i:7"]
+    assert got[2:] == ["새 제목", "/issues/5"]
+
+
+def test_record_and_body_tabs_are_split_by_kind():
+    """기록 탭은 이슈 아닌 기록(본문 맞음도 여기 아래 묶음), 본문 탭은 코드 줄과 브랜치 줄뿐이다."""
+    got = _node("""
+      var rows = {issue: ['i:1', 'issue', 'name', 1], log: ['l:1', 'log', 'text', 1], dec: ['d:1', 'decision', 'name', 1], rep: ['r:1', 'report', 'name', 1],
+                  repBody: ['r:2', 'report', 'text', 3], memo: ['p:1', 'plugin:memo', 'text', 2], issBody: ['i:2', 'issue', 'text', 3],
+                  code: ['c:1', 'code', 'code', null], br: ['b:1', 'branch', 'branch', null], file: ['f:1', 'file', 'name', 1]};
+      function mk(tab){
+        var st = S.newView({q: 'x', gen: 1, tab: tab});
+        Object.keys(rows).forEach(function(n){ var r = rows[n]; S.addChunk(st, {contrib: r[2], gen: 1, done: true, items: [{key: r[0], kind: r[1], title: 'x', grade: r[3]}]}); });
+        var lay = S.layout(st), k = function(g){ return g.map(function(r){ return r.key; }).sort(); };
+        return [k(lay.top), k(lay.body), k(lay.branch), lay.btext === undefined];
+      }
+      console.log(JSON.stringify([mk('rec'), mk('body'), mk('issue')]));""")
+    assert got == [[["r:1"], ["p:1", "r:2"], [], True], [[], ["c:1"], ["b:1"], True], [[], [], [], True]]
+
+
+def test_zero_counts_go_to_the_tab_that_shows_the_row():
+    """0건의 종류별 수는 눌러서 가면 보이는 탭으로 센다 — 리포트 본문 맞음은 본문이 아니라 기록, 이슈 기록은 이슈(같은 이슈는 한 번)."""
+    got = _node("""console.log(JSON.stringify(S.tabCounts([
+      {key: 'i:7', kind: 'issue', _c: 'name', grade: 1, href: '/issues/7'}, {key: 'g:91', kind: 'log', _c: 'text', grade: 3, href: '/issues/7#log-91'},
+      {key: 'g:92', kind: 'log', _c: 'text', grade: 3, href: '/issues/8#log-92'}, {key: 'r:1', kind: 'report', _c: 'text', grade: 3},
+      {key: 'c:1', kind: 'code', _c: 'code'}, {key: 'b:1', kind: 'branch', _c: 'branch'}, {key: 't:1', kind: 'talk', _c: 'talk'},
+      {key: 'f:1', kind: 'file', _c: 'name', grade: 1}, {key: 'doc:a', kind: 'doc:ops', _c: 'doc', grade: 3}])));""")
+    assert got == {"issue": 2, "rec": 1, "body": 2, "talk": 1, "file": 1, "doc": 1}
 
 
 # ── 화면 목록 행(이슈 #20485 6-1, 판단 34·72) ─────────────────────────────────────
@@ -807,7 +864,7 @@ def test_act_tab_shows_every_source_row_and_see_all_last():
 
 def test_list_row_icons_dest_and_errors():
     out = _node("""console.log(JSON.stringify({ic: D.map(S.kindIcon), say: D.map(function(r){ return S.say(S.dest(r)); }),
-      e: S.splitErr('마감 20ms 초과 — 일부만 · 색인을 다시 짓는 중 — 방금 켠 화면은 곧 나온다 · 색인을 다시 짓지 못했다 — 12-18 09:05에').warn.length}));""",
+      e: S.splitErr('2분까지만 찾았다 — 일부만 · 색인을 다시 짓는 중 — 방금 켠 화면은 곧 나온다 · 색인을 다시 짓지 못했다 — 12-18 09:05에').warn.length}));""",
                 [{"kind": "act", "key": "l:settings:a", "src": "settings", "title": "세션 모델", "href": "/settings?q=a&at=a"},
                  {"kind": "act", "key": "l:keys:x", "src": "keys", "title": "열기", "href": "/keys?q=a&at=x"},
                  {"kind": "act", "key": "l:settings:all", "src": "settings", "title": "설정 9건 모두 보기", "href": "/settings?q=a"},
@@ -824,3 +881,200 @@ def test_promoted_list_row_takes_the_new_landing_address():
       S.addChunk(v, {contrib: 'list', done: true, items: [{kind: 'act', key: 'l:settings:a', title: '모델', href: '/settings?q=new&at=a', src: 'settings', srcn: 1}]});
       console.log(JSON.stringify(S.layout(v).top.map(function(r){ return [r.key, r.href || null]; })));""", picks)
     assert out == [["head:settings", None], ["l:settings:a", "/settings?q=new&at=a"]]
+
+
+# ── 끝까지 찾기(이슈 #20646) — 찾는 중 줄 ──────────────────────────────────────
+
+def test_early_chunk_stays_unfinished():
+    got = _node("""var st = S.newView({q: 'a', gen: 1});
+      S.addChunk(st, {contrib: 'text', gen: 1, done: false, items: []});
+      console.log(JSON.stringify(st.contrib.text.done));""")
+    assert got is False
+
+
+def test_wait_line_words():
+    """아직 안 온 갈래를 종류 이름으로 — 같은 이름은 한 번, 그만둔 글의 조사는 마지막 낱말의 받침을 따른다."""
+    got = _node("""console.log(JSON.stringify([
+      S.waitLine({sec: 3, left: ['text', 'talk'], stopped: false}),
+      S.waitLine({sec: 3, left: ['text', 'talk'], stopped: true}),
+      S.waitLine({sec: 5, left: ['talk', 'session'], stopped: false}),
+      S.waitLine({sec: 2, left: ['text', 'code'], stopped: true}),
+      S.waitLine({sec: 4, left: [], stopped: false}),
+      S.waitLine({sec: 4, left: [], stopped: true}),
+      Object.keys(S.WAIT_WORD)]));""")
+    assert got[:6] == ["찾는 중 3초 — 본문, 대화", "3초에서 그만 찾았다 — 본문, 대화는 다 못 봤다",
+                       "찾는 중 5초 — 대화", "2초에서 그만 찾았다 — 본문, 코드는 다 못 봤다", "찾는 중 4초", "4초에서 그만 찾았다"]
+    assert got[6] == ["jump", "name", "list", "text", "issue", "doc", "talk", "session", "code", "branch", "here"]
+
+
+def test_silent_connection_is_cut_after_twenty_seconds():
+    """빈 줄조차 20초 넘게 안 오면 끊긴 것이다 — 요청을 끊고 「연결이 끊겼다」 로 끝낸다. 그 안이면 글만 고치고, 새 질의가 섰거나
+    이미 끝났으면 아무것도 안 한다."""
+    import re
+    silent = re.search(r"\bSILENT_MS = \d+", ui.SEARCHWIN_JS).group(0)
+    got = _node(_win_methods(["tick", "waitState"]) + "\nvar " + silent + ";" + """
+    Date.now = function(){ return NOW; };
+    var NOW = 0;
+    function run(now, gen, done, ended){
+      var o = Object.create(P), log = []; NOW = now;
+      o.gen = 3; o.done = done; o.ended = ended; o.lost = false; o.heard = 1000; o.t0 = 0; o.stopped = null;
+      o.ctl = {abort: function(){ log.push('abort'); }}; o.finish = function(g){ this.done = true; log.push('finish ' + g); };
+      o.waitDraw = function(){ log.push('draw'); }; o.groupWait = function(){ return ''; };
+      o.list = {querySelectorAll: function(){ return []; }};
+      o.tick(gen);
+      return [log, o.lost, o.lost ? o.waitState() : null];
+    }
+    console.log(JSON.stringify([run(21000, 3, false), run(21001, 3, false), run(21001, 2, false), run(21001, 3, true), run(21001, 3, false, true)]));""")
+    assert got == [[["draw"], False, None],
+                   [["abort", "finish 3"], True, {"act": "retry", "text": "연결이 끊겼다 — 온 데까지다"}],
+                   [[], False, None], [[], False, None],
+                   [["abort", "finish 3"], False, None]]          # 끝 표시가 온 뒤의 조용함은 끊김이 아니다
+
+
+def test_stop_cap_is_a_warning_and_old_deadline_text_is_gone():
+    got = _node("console.log(JSON.stringify(D.map(S.splitErr)));",
+                ["2분까지만 찾았다 — 일부만", "마감 250ms 초과 — 일부만"])
+    assert got[0]["warn"] == ["2분까지만 찾았다 — 일부만"] and not got[0]["fail"]
+    assert not got[1]["warn"]                                   # 서버가 더는 내지 않는 글 — 걷었다
+
+
+def test_expected_contributors_match_server_select():
+    """「찾는 중」 줄의 갈래는 화면이 센다 — 서버 `searchstream.select` 와 갈리면 띄우지도 않은 갈래를 찾는 중이라 말한다."""
+    cases = []
+    qs = ["abc", '"abc"', "@Scheduled", "@화면", "#12", "#abc", "?abc", "~abc", "/abc", ">abc"]
+    tabs = [t for t, _l in search.WINDOW_TABS]
+    for q in qs:
+        pf_tab = _node("var p = S.prefix(D[0]); console.log(JSON.stringify(p ? p.tab : null));", [q])
+        for tab in tabs:
+            eff = tab if pf_tab is None or (q.startswith('"') and tab in search.EXACT_TABS | {"all"}) else pf_tab
+            drops = [[]] + [[k] for k in searchstream.DROP_KEYS.get(eff, ())]
+            if eff == "all":
+                drops.append([k for k in searchstream.DROP_KEYS["all"] if k != "body"])
+            for drop in drops:
+                for scope, opts in ((s, o) for s in (False, True) for o in (False, True)):
+                    cases.append({"q": q, "tab": eff, "drop": drop, "scope": scope, "opts": opts})
+    got = []
+    for n in range(0, len(cases), 300):                  # node 에 인자 글로 넘겨 길이에 끝이 있다
+        got += _node("console.log(JSON.stringify(D.map(function(c){ return S.expected(c).sort(); })));", cases[n:n + 300])
+    assert len(got) == len(cases)
+    for c, js in zip(cases, got):
+        py = searchstream.select(searchq.parse(c["q"]), c["tab"], frozenset(c["drop"]), ["x"] if c["scope"] else None, c["opts"])
+        assert js == sorted(py), c
+    team = _node("console.log(JSON.stringify(S.expected({q: 'abc', tab: 'all', team: true})));")
+    assert "branch" not in team and "code" in team
+
+
+def test_window_replaces_early_chunks_wholesale_and_keeps_pin_and_open():
+    """먼저 온 조각은 여러 번 올 수 있다(early → early → final). 뒤 조각이 앞 조각을 통째로 갈음하고(옛 등급·지운 행이 안 남는다),
+    고정한 행(`pin`)과 펼친 묶음(`open`)은 그대로다. 끝 조각 전에는 그 기여자를 「왔다」 고 치지 않는다."""
+    got = _node(_win_methods(["optsOn", "view", "take", "add", "pending"]) + """
+    var FIRST = ['jump', 'name'], ALT_GRADE = 7, END_C = 'end', L0 = null, renders = 0;
+    function newIssueRow(){ return []; }
+    var o = Object.create(P);
+    o.st = {q: 'a', tab: 'all', filt: {}, over: {}, bo: {}}; o.gen = 3; o.acts = []; o.done = false;
+    o.effTab = function(){ return 'all'; }; o.pathOn = function(){ return false; }; o.schedule = function(){ renders++; };
+    o.view();
+    function ch(done, items){ return {contrib: 'text', gen: 3, done: done, items: items}; }
+    function r(k, g){ return {key: k, kind: 'issue', title: k, grade: g}; }
+    function snap(){ return {rows: Object.keys(o.v.rows).sort().map(function(k){ return k + ':' + o.v.rows[k].grade; }),
+                             n: o.chunks.length, done: o.v.contrib.text.done, pend: o.pending(['text']), pin: o.v.pin, open: o.v.open}; }
+    var out = [];
+    o.take([ch(false, [r('i:1', 2), r('r:gone', 2)])], 3);
+    o.v.pin = ['i:1']; S.expand(o.v, 'body');
+    out.push(snap());
+    o.take([ch(false, [r('i:1', 1), r('r:gone', 2), r('i:2', 2)])], 3); out.push(snap());
+    o.take([ch(true, [r('i:1', 0), r('i:2', 2)])], 3); out.push(snap());
+    o.take([{contrib: 'text', gen: 2, done: true, items: []}], 3); out.push(snap());
+    o.take([{contrib: 'end', gen: 2, done: true, items: []}], 3); out.push(!!o.ended);
+    o.take([{contrib: 'end', gen: 3, done: true, items: []}], 3); out.push([o.ended, o.chunks.length, 'end' in o.v.contrib]);
+    console.log(JSON.stringify(out));""")
+    kept = {"pin": ["i:1"], "open": {"body": True}}
+    assert got[0] == {"rows": ["i:1:2", "r:gone:2"], "n": 1, "done": False, "pend": True, **kept}
+    assert got[1] == {"rows": ["i:1:1", "i:2:2", "r:gone:2"], "n": 1, "done": False, "pend": True, **kept}
+    assert got[2] == {"rows": ["i:1:0", "i:2:2"], "n": 1, "done": True, "pend": False, **kept}
+    assert got[3] == got[2]                                      # 옛 gen 조각은 버린다
+    assert got[4] is False and got[5] == [True, 1, False]      # 끝 표시는 표시일 뿐 — 조각에도 기여자에도 안 들어간다
+
+
+def test_opts_change_expected_contributors_and_zero_screen():
+    """단추 셋이 모든 탭에 닿는다(이슈 #20646 5절). 켜지면 화면 목록은 띄우지 않고(동작 탭은 단추와 무관하다), 0건 화면은
+    「단추 끄고 찾기」가 첫 단추다. 못 읽은 정규식은 「없다」 로 끊지 않는다."""
+    got = _node("""console.log(JSON.stringify([
+      S.expected({q: 'abc', tab: 'all', opts: true}), S.expected({q: 'abc', tab: 'all'}), S.expected({q: 'abc', tab: 'act', opts: true}),
+      S.zeroInfo({q: 'X', tab: 'file', inc: false, copies: 3, others: {}, opts: true}),
+      S.zeroInfo({q: 'X', tab: 'talk', inc: true, copies: null, others: null, opts: true, unread: ['talk']}),
+      S.zeroInfo({q: 'X', tab: 'all', inc: false, copies: 0, others: null, opts: true, bad: true})]));""")
+    on, off, act, z, unread, bad = got
+    assert "list" in off and "list" not in on and "name" in on and "list" in act, got[:3]
+    assert z["acts"][0] == {"act": "opts-off", "label": "단추 끄고 찾기"} and [a["act"] for a in z["acts"]][1:] == ["inc"], z
+    assert unread["head"] == "「X」 — 대화에서 찾은 것이 없다", unread
+    assert unread["items"] == ["대화에서는 이 정규식을 못 읽는다"], unread
+    # 잘못 친 정규식은 사본·다른 종류를 말하지 않는다 — 같은 식으로는 거기서도 못 찾는다
+    assert bad == {"head": "「X」 — 정규식을 고쳐야 찾는다", "items": [], "acts": [{"act": "opts-off", "label": "단추 끄고 찾기"}]}, bad
+
+
+# ── 화면 안 — 지금 목록의 이슈(이슈 #20646 3절) ─────────────────────────────────────────
+_HERE_VIEW = """
+    function r(k, kind, g, loc){ return {key: k, kind: kind || 'issue', title: k, href: '/issues/' + k.slice(2), grade: g || 0, loc: loc || null}; }
+    var v = S.newView({q: 'a b', tab: 'all', gen: 1});
+    S.addChunk(v, {contrib: 'name', gen: 1, done: true, items: [r('i:1'), r('i:6'), r('i:9'), r('f:x', 'file')]});
+    S.addChunk(v, {contrib: 'text', gen: 1, done: true, items: [r('i:2', 'issue', 2, '본문 글'), r('l:1', 'log', 2, '기록 글')]});
+"""
+
+
+def test_here_chunk_stays_out_of_the_ranked_rows():
+    """「화면 안」 조각은 순위 행에 섞이지 않고 따로 든다. 오류나 `note` 가 없는 조각의 수는 0 이 아니라 모름(null)이다."""
+    got = _node(_HERE_VIEW + """
+    var before = Object.keys(v.rows).sort().join();
+    S.addChunk(v, {contrib: 'here', gen: 1, done: true, note: {kind: 'here', n: 7}, items: [r('i:1'), r('i:50')]});
+    var out = [before === Object.keys(v.rows).sort().join(), v.here.n, v.here.rows.map(function(x){ return [x.key, x._c, x._here]; }), v.contrib.here.done];
+    [{note: null}, {note: {kind: 'here', n: 0}, error: '내 요청을 못 읽었다'}, {note: {kind: 'here', n: 0}}].forEach(function(o){
+      var w = S.newView({q: 'a', tab: 'all', gen: 1});
+      S.addChunk(w, {contrib: 'here', gen: 1, done: true, items: [], note: o.note, error: o.error});
+      out.push([w.here.n, w.here.rows.length, w.here.error]);
+    });
+    S.addChunk(v, {contrib: 'here', gen: 2, done: true, note: {kind: 'here', n: 1}, items: []}); out.push(v.here.n);
+    console.log(JSON.stringify(out));""")
+    assert got == [True, 7, [["i:1", "issue", True], ["i:50", "issue", True]], True,
+                   [None, 0, None], [None, 0, "내 요청을 못 읽었다"], [0, 0, None], 7]
+
+
+def test_title_rows_shown_in_the_band_leave_the_list_below():
+    """띠에 선(앞 5행) 이슈의 제목 행만 아래에서 빠진다. 본문이 맞은 행과 기록 행, 띠에 안 선 이슈의 제목 행은 남는다."""
+    got = _node(_HERE_VIEW + """
+    function keys(){ var l = S.layout(v); return [l.top.map(function(x){ return x.key; }).sort(), l.body.map(function(x){ return x.key; }).sort()]; }
+    var out = [keys()];
+    S.addChunk(v, {contrib: 'here', gen: 1, done: true, note: {kind: 'here', n: 6}, items: ['i:1', 'i:2', 'i:3', 'i:4', 'i:5', 'i:6'].map(function(k){ return r(k); })});
+    out.push(keys());
+    v.tab = 'issue'; Object.keys(v.rows).forEach(function(k){ v.rows[k]._c = 'issue'; }); out.push(keys()[0].indexOf('i:1') >= 0);
+    console.log(JSON.stringify(out));""")
+    assert got[0] == [["f:x", "i:1", "i:6", "i:9"], ["i:2", "l:1"]]
+    assert got[1] == [["f:x", "i:6", "i:9"], ["i:2", "l:1"]]
+    assert got[2] is True                                      # 띠는 「전체」 에만 선다
+
+
+def test_here_is_expected_only_when_it_will_come():
+    """부르지 않은 갈래를 「찾는 중」 이라 말하지 않는다 — 경로가 켜진 「전체」 에는 서버가 이 조각을 안 보낸다."""
+    got = _node("""console.log(JSON.stringify([
+      S.expected({q: 'abc', tab: 'page', here: true}), S.expected({q: 'abc', tab: 'page'}),
+      S.expected({q: 'abc', tab: 'all', here: true}).indexOf('here') >= 0, S.expected({q: 'abc', tab: 'all'}).indexOf('here') >= 0,
+      S.expected({q: 'abc', tab: 'all', here: true, scope: true}).indexOf('here') >= 0, S.expected({q: 'abc', tab: 'file', here: true}).indexOf('here') >= 0,
+      S.waitLine({sec: 2, left: ['here'], stopped: false}), S.waitLine({sec: 2, left: ['here'], stopped: true})]));""")
+    assert got == [["here"], [], True, False, False, False, "찾는 중 2초 — 이슈 목록", "2초에서 그만 찾았다 — 이슈 목록은 다 못 봤다"]
+
+
+def test_window_asks_the_list_only_where_the_band_can_stand():
+    """`here` 는 이슈 목록에서 연 창의 「전체」·「화면 안」 에서만 싣는다. 번호 글(목록이 정한다)·접두·경로가 켜진 「전체」·페이지 꼴은
+    싣지 않는다. 잠시 보는 저장소와 「내 요청」 칩은 목록이 말하는 그대로다."""
+    got = _node(_win_methods(["hereList", "hereOn", "hereParams", "pathOn", "effTab"]) + """
+    var window = {_wfHere: {name: '이슈 목록', asked: function(){ return ASKED; }, repo: function(){ return REPO; }, finds: function(q){ return !/^\d+$/.test(q); }}};
+    var ASKED = false, REPO = '';
+    function on(q, tab, path, mode){ var o = Object.create(P); o.mode = mode || 'win'; o.st = {q: q, tab: tab, path: path || ''}; return o.hereOn(o.effTab()); }
+    function ps(){ var p = new URLSearchParams(); Object.create(P, {mode: {value: 'win'}}).hereParams(p); return p.toString(); }
+    var out = [on('감사', 'all'), on('감사', 'page'), on('"감사"', 'all'), on('감사', 'issue'), on('12', 'all'), on('?감사', 'all'), on('@감사', 'all'), on(' ', 'all'),
+               on('감사', 'all', 'a/b'), on('감사', 'page', 'a/b'), on('감사', 'all', '', 'page')];
+    out.push(ps()); ASKED = true; REPO = 'edge'; out.push(ps());
+    window._wfHere = null; out.push(on('감사', 'all'), on('감사', 'page'));
+    console.log(JSON.stringify(out));""")
+    assert got == [True, True, True, False, False, False, False, False, False, True, False,
+                   "here=issues", "here=issues&asked=1&repo=edge", False, False]

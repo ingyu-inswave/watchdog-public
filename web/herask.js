@@ -36,9 +36,9 @@
                          askSettle: 250, askGap: 36, askLate: 4000, askMark: 1500, askFling: 0.28}, window.esqFeel && window.esqFeel.K);
   var WORD = '무슨 뜻이고 여기서 무슨 구실을 하나', EASY = '이 부분을 쉽게 풀어 달라';     /* 서버의 `herask.Q_WORD`·`Q_LONG` 과 같은 글 */
   var LONG = 30, MORE = 3, LOW = 0.58, HIGH = 0.92, PICK_MS = 120000, QMAX = 2000, NEAR = 80;
-  /* 부름 하나를 기다리는 시한(ms). 서버의 시한은 답 45초, 웹 60초이고 끝 줄은 저장을 다시 해 보느라 17초까지 더 늦다(`herask_run`) — 그보다 길게 둔다.
+  /* 부름 하나를 기다리는 시한(ms). 서버의 시한은 답 45초, 웹 60초(오래 생각하는 effort 는 120초이고 그때는 서버가 `wait` 로 알린다)이고 끝 줄은 저장을 다시 해 보느라 17초까지 더 늦다(`herask_run`) — 그보다 길게 둔다.
      `look` 다시 붙은 뒤 첫 줄까지, `back` 다시 붙기 전에 쉬는 틈(거듭할수록 두 배), `quiet` 화면이 깨어났을 때 이만큼 조용했으면 다시 붙는다 */
-  var WAIT = {ask: 70000, web: 85000, look: 10000, back: 400, quiet: 3000}, TRIES = 5;
+  var BASE_WAIT = {ask: 70000, web: 85000}, WAIT = Object.assign({look: 10000, back: 400, quiet: 3000}, BASE_WAIT), TRIES = 5;
   var A = null, adapters = {}, BODY = document.body;
   var chip = null, sel = null, held = null, last = null, touch = false, down = false, settle = 0, shut = 0;
   var panel = null, S = null, runs = [], opener = null, keep = null, pin = null, markT = 0;
@@ -361,7 +361,7 @@
   function take(s, x){
     var t = lastTurn(s), first = s.step === 'wait';
     if (x.t === 'begin') {
-      s.id = x.id; s.root = x.root; Object.assign(t, x.turn);
+      s.id = x.id; s.root = x.root; s.repo = x.repo || ''; Object.assign(t, x.turn); allow(s, x.wait);
       if (t.kind !== 'web') s.read = x.read;       /* 웹의 「읽은것」은 검색어만 말한다 — 묶음 이름표는 첫 물음의 것이다 */
       halt(s); paint(s); return false;
     }
@@ -373,13 +373,13 @@
     }
     if (x.t === 'none') { t.none = true; return false; }
     if (x.t === 'thread') {
-      s.root = x.root; s.quote = x.quote || ''; s.read = x.read; s.old = x.old; s.turns = x.turns; t = lastTurn(s); s.id = t.id;
+      s.root = x.root; s.repo = x.repo || ''; s.quote = x.quote || ''; s.read = x.read; s.old = x.old; s.turns = x.turns; t = lastTurn(s); s.id = t.id;
       s.near = s.near || x.near;
       if (!s.url) { s.from = x.from; s.url = x.from ? x.url : ''; }        /* 다른 글에서 물은 것은 다시 물을 때도 그 글로 묻는다 */
       s.saved = x.at;
       if (t.state === 'run') {                      /* 도는 중 — 받은 데까지는 흐름이 처음부터 다시 준다 */
         s.saved = ''; s.step = 'wait'; ['m', 'h', 'x', 'w'].forEach(function(k){ t[k] = ''; });
-        halt(s); waiting(s); paint(s); return false;
+        halt(s); waiting(s); allow(s, x.wait); paint(s); return false;
       }
       s.jump = s.turns.length > 1 && !/^(done|stopped)$/.test(t.state);        /* 끊긴 것을 열면 그 물음과 상태 칸부터 보인다 */
       verdict(s, t.why, WHY[t.state] || WHY[t.why]);
@@ -421,8 +421,16 @@
   function waiting(s){
     clearTimeout(s.late);
     s.late = setTimeout(function(){ if (s.step === 'wait') { s.step = 'slow'; paint(s); } }, K.askLate);
-    if (!s.till) s.till = Date.now() + WAIT[lastTurn(s).kind];
+    if (!s.till) { s.since = Date.now(); s.till = s.since + WAIT[lastTurn(s).kind]; }
     if (runs.indexOf(s) < 0) runs.push(s);
+  }
+  /* 서버가 알린 시한. 기다리기 시작한 때부터 세므로 다시 붙어도 늘지 않는다. 옛 서버는 안 알린다.
+     「8초쯤」은 평소 시한이라고 알려 온 뒤에만 말한다(`slow === false`) — 알리기 전에 말하면 긴 시한에서 섰다가 걷힌다 */
+  function allow(s, ms){
+    var kind = lastTurn(s).kind;
+    if (!ms) return;
+    s.till = s.since + WAIT[kind] + Math.max(0, ms - BASE_WAIT[kind]);
+    lastTurn(s).slow = ms > BASE_WAIT[kind];
   }
   /* 물음을 보낸다. `o` — {web: 검색어, again: 받아 둔 답이 있어도 새로, rid: 앞에 보낸 그 물음을 그대로 다시} */
   function ask(s, q, o){
@@ -498,7 +506,7 @@
     var stop = btn('stop', 'ask-btn txt', '그만두기', {disabled: !!s.halt});
     if (!run && !said(t) && !t.none && /^(run|fail|cut|lost|stopped)$/.test(t.state)) return out;        /* 못 받았다 — 물음만 남기고 까닭은 상태 칸이 말한다 */
     if (t.kind === 'web') {
-      return [part('w', '웹에서', run ? '찾는 중 · 8초쯤 걸린다' : t.w && !t.none ? '찾은 글을 읽고' : '찾은 것 없음',
+      return [part('w', '웹에서', run ? '찾는 중' + (t.slow === false ? ' · 8초쯤 걸린다' : '') : t.w && !t.none ? '찾은 글을 읽고' : '찾은 것 없음',
         t.w && !t.none ? [md(t.w), src(t)] : run ? sk(3) : [h('p', {}, cutq(t.q, 60) + ' 로는 나온 것이 없다.'),
           end && h('div', {'class': 'ask-acts'}, btn('web', 'ask-btn', '찾을 말 고치기'))], run ? stop : null)];
     }
@@ -849,7 +857,7 @@
   function move(s, kind){
     var text = written(s), W = window.wdSecWin;
     if (kind === 'talk') {
-      try { sessionStorage.setItem('wd.talk.prefill', JSON.stringify({t: Date.now(), q: text + '\n\n'})); } catch (e) { say('옮기지 못했다.'); return; }
+      try { sessionStorage.setItem('wd.talk.prefill', JSON.stringify({t: Date.now(), q: text + '\n\n', r: s.repo || ''})); } catch (e) { say('옮기지 못했다.'); return; }
       close('move'); leave('/talk#new'); return;
     }
     if (W && W.newIssue) {                       /* 폰은 우리 이력 칸이 걷힌 뒤에 연다 — 새 창이 제 칸을 쌓는다 */

@@ -3,7 +3,7 @@
 라우트(`POST /issues/<id>/talk/<op>`)가 부르는 `act` 하나가 세 조작을 가른다 — 고정(`pin`), 다음 회차 모델(`model`),
 되돌리기(`model-undo`). 응답은 모두 `(코드, dict)` 이고 오류는 `{"error": 글}` 이다.
 
-- 고정 해제는 사슬 구성원 any 로 보이는 고정을 전부 푼다(`issues.handle_pin` 의 `on=0` 과 같은 자, 결정 5). 푼 이슈의 `pin_rank`
+- 고정 해제는 그 행의 구성원 any 로 보이는 고정을 전부 푼다(`issues.handle_pin` 의 `on=0` 과 같은 자, 결정 5). 푼 이슈의 `pin_rank`
   는 응답 `ranks` 에 담아 보낸다 — 해제가 `pin_rank` 를 지우니(`tracker.set_pinned`) 되돌리기(다시 고정)가 그 차례를 실어
   보낼 수 있어야 끌어 둔 차례가 남는다(결정 23).
 - 「다음 회차 모델」은 이슈의 `launch_model`·`launch_effort` 두 칸만 쓴다(결정 10). 둘 다 빈 값이면 예약을 푼다(예약 전이 빈 값이던 되돌리기 몫 — 「다음 회차도 지금 모델」은 값을 실어 보낸다, 빈칸 11). 조정
@@ -21,7 +21,6 @@ import sessionchat
 import tracker
 
 TAG = "[모델]"
-NAMES = {"opus": "Opus", "sonnet": "Sonnet", "fable": "Fable"}
 OPS = ("pin", "model", "model-undo")
 COORD_NO = "조정 이슈는 모델을 고르지 않는다 — 이슈 조정자 호출은 이슈 값을 안 쓴다"
 BAD_MODEL = "모델이나 effort 값이 아니다"
@@ -32,7 +31,7 @@ NOT_MINE = "이 이슈의 세션이 아니다"
 
 def label(model, effort):
     """`Sonnet high` — 이름 글자와 effort 를 빈 것 빼고 공백으로 잇는다. 둘 다 비면 「정하지 않음」."""
-    parts = [p for p in (NAMES.get(model, model), effort) if p]
+    parts = [p for p in (model and driver.label(model), effort) if p]
     return " ".join(parts) if parts else "정하지 않음"
 
 
@@ -64,7 +63,7 @@ def _blank_or_listed(model, effort):
 
 
 def pin(conn, iid, on, rank=""):
-    """고정(`on=1`, `rank` 가 숫자 글이면 그 차례로)·해제(`on=0` — 같은 사슬의 고정 구성원 전부)."""
+    """고정(`on=1`, `rank` 가 숫자 글이면 그 차례로)·해제(`on=0` — 그 이슈를 진 목록 행의 고정 구성원 전부)."""
     if tracker.get(conn, iid) is None:
         return 404, {"error": NO_ISSUE}
     if on == "1":

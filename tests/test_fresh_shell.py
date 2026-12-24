@@ -12,14 +12,14 @@ def _body(h):
 def test_every_page_carries_boot_and_seq(monkeypatch):
     monkeypatch.setattr(changes, "_W", None)
     stamp = f'data-fresh-seq="0" data-fresh-boot="{changes.BOOT}"'
-    assert _body(ui.page("x", "", chrome=True)) == f'<body {stamp} data-codewin="mid">'
-    assert _body(ui.page("x", "", chrome=False)) == f'<body class="nochrome" {stamp} data-codewin="mid">'
+    assert _body(ui.page("x", "", chrome=True)) == f'<body {stamp} data-codewin="mid" data-linkwin="mid">'
+    assert _body(ui.page("x", "", chrome=False)) == f'<body class="nochrome" {stamp} data-codewin="mid" data-linkwin="mid">'
 
 
 def test_fresh_words_follow_the_stamp(monkeypatch):
     monkeypatch.setattr(changes, "_W", None)
     h = ui.page("x", "", chrome=True, fresh="issues decisions")
-    assert _body(h) == f'<body data-fresh-seq="0" data-fresh-boot="{changes.BOOT}" data-fresh="issues decisions" data-codewin="mid">'
+    assert _body(h) == f'<body data-fresh-seq="0" data-fresh-boot="{changes.BOOT}" data-fresh="issues decisions" data-codewin="mid" data-linkwin="mid">'
 
 
 def test_stamp_comes_from_the_running_watcher(monkeypatch):
@@ -57,7 +57,7 @@ def test_begin_without_watcher_opens_no_file(monkeypatch):
     monkeypatch.setattr(changes, "_W", None)
     changes.begin()
     try:
-        assert _body(ui.page("x", "")) == f'<body data-fresh-seq="0" data-fresh-boot="{changes.BOOT}" data-codewin="mid">'
+        assert _body(ui.page("x", "")) == f'<body data-fresh-seq="0" data-fresh-boot="{changes.BOOT}" data-codewin="mid" data-linkwin="mid">'
     finally:
         changes.end()
     assert getattr(changes._REQ, "held", None) is None

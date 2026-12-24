@@ -60,7 +60,7 @@ def test_buckets_in_order_empty_bucket_not_drawn_and_mean_is_tooltip():
     for b, name, mean in flow.BUCKETS:                                 # 끝남 탭의 최근 끝남은 `flow.BUCKETS` 의 뜻 그대로다
         if b not in ("lim", "resv", "wait"):
             assert f'<h2 class="wf-g" title="{mean}">' in h + hd and name in h + hd
-    assert h.startswith('<div class="wf-list lite" data-pane="list" aria-label="작업 목록" data-layout="state" data-tab="work" '
+    assert h.startswith('<div class="wf-list lite" data-pane="list" aria-label="작업 목록" data-layout="state" data-foldmem="issues/work" data-foldbox="rows" data-tab="work" '
                         'data-tabcount=\'{"work":[1,0],"mine":[0,0],"done":[1,0]}\'>')
     assert "view=list" not in h                                 # 걷은 상태별 목록으로 가는 링크는 없다(이슈 #20619)
 
@@ -203,7 +203,7 @@ def test_row_heights_follow_the_three_shapes():
     assert ".wf-row:not(.mb-row)>.wf-go{padding-left:16px;padding-right:16px}" in phone_narrow and "min-height" not in phone_narrow   # 폰은 좌우 여백만 16
     assert "left:52px" in phone and "border-radius:0" in phone           # 틀 없이 위아래 선만, 데스크톱 꼴 행 사이 선은 52px 부터
     assert ".wf-row+.wf-row::before{left:16px}" in phone_narrow           # 좁은 꼴은 여백 뒤부터
-    assert ".wf-row.pin+.wf-row.pin::before,.wf-rel+.wf-row.pin::before{left:44px}" in phone_narrow   # 고정 행은 펼침 칸 44px 뒤
+    assert ".wf-row.pin+.wf-row.pin::before" not in phone_narrow          # 고정 행도 펼침 칸이 오른쪽이라 선 자리가 같다(이슈 #20681)
     assert "border-radius:8px" in css_rule(css, ".wf-bl")                 # 데스크톱은 테두리 하나·모서리 8
 
 
@@ -249,31 +249,30 @@ def test_old_cut_rows_fold_at_the_end_of_my_turn():
                  sess=[_sess(1, "wait", "relaunch", wait_min=sl.OLD_RELAUNCH_MIN + 5),
                        _sess(2, "wait", "relaunch", bg="bbbbbbbb", wait_min=10)])
     h = fv.render_list(rows, token="T")
-    i = h.index('<details class="fold-inline wf-fold" data-keep="wf-old">')
+    i = h.index('<details class="fold-inline wf-fold" data-keep="wf-old" data-keep-tab="wf-old">')
     assert h.index('data-key="issue-2"') < i < h.index('data-key="issue-1"')
     assert '<summary data-nav-item data-key="fold-wf-old" tabindex="0">' in h and "오래 끊긴 회차 1건" in h
 
 
 def test_wait_bucket_hands_the_rest_to_the_made_view():
-    """대기는 앞 `issues.WAIT_FOLD_AFTER` 건 뒤를 제자리에서 펴지 않고 「대기 n건 모두 — 만든 순 「대기」」 줄로 넘긴다
-    (이슈 #2344 판단 40). 뒤 행은 숨긴 채(`data-wover`) 실려 화면 거르기가 서버를 기다리지 않고 켠다."""
+    """대기는 앞 `issues.WAIT_FOLD_AFTER` 건 뒤를 접이 안 「n건 더」에 싣고(이슈 #20681), 「대기 n건 모두 — 만든 순 「대기」」 줄을 세운다
+    (이슈 #2344 판단 40). 뒤 행도 실려 있어 화면 거르기가 서버를 기다리지 않고 켠다."""
     n = issues.WAIT_FOLD_AFTER
     rows = _rows([_issue(i) for i in range(1, n + 4)])
     h = fv.render_list(rows, token="T", wait_n=1234)
     assert 'data-keep="wf-wait"' not in h
-    assert len(re.findall(r'class="wf-row(?: done)?(?: d)?(?: has-fu)?" data-nav-item', h)) == n
-    assert len(re.findall(r'class="wf-row(?: done)?(?: d)?(?: has-fu)?" hidden data-wover data-nav-item', h)) == 3
+    assert len(re.findall(r'class="wf-row(?: done)?(?: d)?(?: has-fu)?" data-nav-item', h)) == n + 3 and "<span>3건 더</span>" in h
     line = re.search(r'<a class="wf-guide" href="([^"]*)" data-keepq data-wmore>.*?</a>', h)
     assert line and line.group(1) == "/issues?view=made&amp;state=open"
     # n 은 구획 크기가 아니라 누른 뒤 서는 만든 순 「대기」 수다(구획에는 세션 없는 진행·보류도 든다) — 못 세면 수 없이
     assert "대기 1,234건 모두 — 만든 순 「대기」" in line.group(0) and f"대기 {n + 3}건" not in line.group(0)
-    assert h.index('data-wover') < line.start()       # 숨은 행 뒤, 카드 끝에 선다
+    assert h.index('data-sf="new-more"') < line.start()       # 접이 뒤, 카드 끝에 선다
     assert "<span>대기 모두 — 만든 순 「대기」</span>" in fv.render_list(rows, token="T")
 
 
 def test_wait_more_line_is_absent_when_few_rows():
     h = fv.render_list(_rows([_issue(1)]), token="T")
-    assert "data-wmore" not in h and "data-wover" not in h
+    assert "data-wmore" not in h and "-more\"" not in h
 
 
 def test_no_fold_when_few_rows():
@@ -377,15 +376,15 @@ def test_toolbar_has_no_view_chips_and_more_sits_left_of_new_issue():
     h = fv.toolbar("turn", layout_btn=lay)
     bar = h[:h.index("<noscript>")]
     assert "wf-seg" not in bar and "data-viewbar" not in bar
-    at = [bar.index(x) for x in ('class="rowmenu wf-lay"', "data-wf-find", "data-wd-filter", 'class="rowmenu wf-tools"', 'class="ni-new ni-ic"')]
+    at = [bar.index(x) for x in ('class="rowmenu wf-lay"', "data-wd-filter", 'class="rowmenu wf-tools"', 'class="ni-new ni-ic"')]
     assert at == sorted(at)
     for view in ("turn", "made", "list", "chains"):
         assert "view=list" not in fv.toolbar(view) and "상태별" not in fv.toolbar(view).split("<script>")[0]
     # 「이 화면」이 있는 화면의 ⋯ 「맡길 거리」는 폰 판에서 빠진다 — 칸에 이미 있다
     assert f'href="{ui.addr("/delegate")}" data-in-acts>맡길 거리</a>' in h
     assert f'href="{ui.addr("/delegate")}">맡길 거리</a>' in fv.toolbar("chains")
-    # 작업 탭은 `flow.js` 가 탭 줄을 맡고 그 밖은 `tabrow.js` 다. 폰 단추 올리기는 어느 쪽이나 싣는다
-    assert f"<script>{ui.BARLIFT_JS}</script>" in h and f"<script>{ui.TABROW_JS}</script>" not in h
+    # 작업 탭은 `flow.js` 가 탭 줄을 맡고 그 밖은 `tabrow.js` 다.
+    assert f"<script>{ui.TABROW_JS}</script>" not in h
     assert f"<script>{ui.TABROW_JS}</script>" in fv.toolbar("made")
 
 
@@ -396,7 +395,7 @@ def test_view_acts_are_work_made_and_delegate():
     assert [a[:2] for a in acts[:3]] == [("turn", "작업"), ("made", "만든 순"), ("delegate", "맡길 거리")]
     q = "q=%EA%B2%B0%EC%A0%9C"
     assert [a[3] for a in acts[:3]] == [f"/issues?t=work&{q}", f"/issues?view=made&{q}", "/delegate"]
-    assert acts[3] == fv.MORE_ACT and "상태별" not in [a[1] for a in acts]
+    assert acts[3:] == (ui.FIND_ACT, fv.MORE_ACT, ui.SCOPE_ACT) and "상태별" not in [a[1] for a in acts]
     assert ui.nav_views("/issues") == [("/issues?t=work", "작업"), ("/issues?view=made", "만든 순")]
 
 
@@ -404,7 +403,7 @@ def test_render_page_shell_slots_and_no_meta_refresh(monkeypatch):
     monkeypatch.setattr(flow, "build", lambda conn, now=None, **kw: (_rows([_issue(1)]), [("알림", "사유", "")], ""))
     h = fv.render_page("TOK")
     assert "<title>관제소 · 이슈</title>" in h
-    assert fv.toolbar("turn", layout_btn=fv.layout_button("TOK", "state")) in h and "/merge/strip" not in h and fv.DETAIL_SLOT in h
+    assert fv.toolbar("turn", layout_btn=fv.layout_button("TOK", "state"), foldall=True) in h and "/merge/strip" not in h and fv.DETAIL_SLOT in h
     assert 'data-pane="detail"' in h and 'http-equiv="refresh"' not in h
     assert "대기 1" in h and "알림" in h
 
@@ -543,7 +542,7 @@ def test_toolbar_only_on_the_issue_views():
     assert "wf-seg" not in sl.render_page("TOK", {}, now=NOW)
     with LiveConsole() as c:
         _s, flow_body = c.get("/issues")
-    assert fv.toolbar("turn", layout_btn=fv.layout_button(auth.page_token(), "state")) in flow_body
+    assert fv.toolbar("turn", layout_btn=fv.layout_button(auth.page_token(), "state"), foldall=True) in flow_body
 
 
 def test_cost_and_elapsed_only_on_desktop():
@@ -875,14 +874,14 @@ def _old_launch_rows():
 def test_old_rows_fold_at_the_end_of_their_layer():
     rows = _old_launch_rows()
     sec = _done_sec(fv.render_list(rows, tab="done", token="T"))
-    fold = re.search(r'<details class="fold-inline wf-fold" data-keep="wf-old-launch">'
+    fold = re.search(r'<details class="fold-inline wf-fold" data-keep="wf-old-launch" data-keep-tab="wf-old-launch">'
                      r'<summary data-nav-item data-key="fold-wf-old-launch" tabindex="0">([^<]+)'
                      r'<span class="ids"> — ([^<]+)</span></summary>', sec)
     assert fold and fold.group(1) == "7일 넘은 띄울 차례 2건" and fold.group(2) == "#1 · #3"
     assert sec.index('data-key="issue-5"') < sec.index("wf-old-launch") < sec.index('data-key="issue-1"')
     # 거를 때는 펴서 맞는 행을 보인다(판단 35)
     hq = fv.render_list(rows, tab="done", token="T", q="이슈")
-    assert '<details class="fold-inline wf-fold" data-keep="wf-old-launch" open>' in hq
+    assert '<details class="fold-inline wf-fold" data-keep="wf-old-launch" data-keep-tab="wf-old-launch" open>' in hq
 
 
 def _row_of(h, iid):
@@ -1033,6 +1032,7 @@ def test_no_match_shows_one_next_step():
         assert '<section class="wf-b"' not in h and "통합 검색에서 더 찾기" not in h and h.count('data-sw-q=') == 1
     assert three.count('class="wf-guide"') == unknown.count('class="wf-guide"') == 1 and 'class="wf-guide"' not in zero
     hit = fv.render_list(rows, token="TOK", q="대화", made_n=0)        # 0건이 아니면 길잡이 두 줄 그대로
+    assert "data-mn" not in hit and "0건</span>" not in hit                     # 제목 층만 맞은 때의 「— 0건」은 싣지 않는다(이슈 #20645)
     assert "data-made" in hit and "통합 검색에서 더 찾기" in hit and '<div class="fbox-zero" data-wd-fzero data-subj="이슈가" hidden>' in hit
 
 
@@ -1124,11 +1124,11 @@ def test_row_state_css():
     assert "border-top:1px solid var(--border)" in sf
     assert ".wf-sf[aria-expanded=true] .msr{transform:rotate(180deg)}" in css
     assert "transition:none" in css[css.index(".wf-sf .msr{transition"):css.index("@media (max-width:1179px) and (pointer:coarse){.wf-sf")]
-    # 좁은 꼴 고정 행 — 펼침 칸(xp)·빈 자리(xs)는 터치 44, 마우스 좁은 창(768 등)은 둘 다 32 (xp 가 선택자 힘에서 져 44 로 남던 결함, 작업 7 고침 1)
-    assert ".wf-row.pin>.wf-xp,.wf-row.pin>.wf-xs{order:-1;flex:0 0 44px}" in css
+    # 좁은 꼴 고정 행 — 펼침 칸(xp)은 다른 행처럼 오른쪽 끝이고(이슈 #20681) 빈 자리(xs)는 없다. 터치 44, 마우스 좁은 창(768 등)은 32
+    assert ".wf-row.pin>.wf-xp{order:1;flex:0 0 44px}" in css and ".wf-row.pin>.wf-xs{display:none}" in css
     fine = media_block(css, "@media (pointer:fine){\n  @container wflist (max-width:899px){")
-    assert ".wf-row.pin>.wf-xp,.wf-row.pin>.wf-xs,.wf-row.pin>.wf-pin-h{flex:0 0 32px;min-width:0}" in fine
-    assert css.index(".wf-row.pin>.wf-xp,.wf-row.pin>.wf-xs{order:-1;flex:0 0 44px}") < css.index(fine)   # 32 가 뒤라 같은 힘이면 이긴다
+    assert ".wf-xp,.wf-row.pin>.wf-xp,.wf-row.pin>.wf-pin-h{flex:0 0 32px;min-width:0}" in fine
+    assert css.index(".wf-row.pin>.wf-xp{order:1;flex:0 0 44px}") < css.index(fine)   # 32 가 뒤라 같은 힘이면 이긴다
     # 어두움에서 번지던 표지 칸
     assert "overflow:hidden" in css_rule(css, ".wf-ic")
     # 막는 이슈 형편 낱말 색은 차례(data-rank)를 읽는다 — 새 색 값 없이 토큰만
@@ -1138,8 +1138,9 @@ def test_row_state_css():
 def test_hint_mentions_hidden_values():
     """안내 줄·범례가 숨은 값 가는 길과 관련 이슈 펼침을 말한다(이슈 #20284 Task 8) — 폰은 길게 누름 시트와 끝 칸, 데스크톱은 한 번
     누름 판과 왼쪽 칸·→. 새 글이라 열쇠도 새로 받아 닫은 사람에게 한 번 더 뜬다(#20255 `HINT_KEY_DESK` 선례)."""
-    phone = "길게 누르면 잘린 값까지 이 행의 값이 다 보인다 · 끝 칸(고정 행은 왼쪽 칸)을 누르면 관련 이슈가 펼쳐진다"
-    desk = "한 번 누르면 오른쪽 판에 이 행의 값이 다 보인다 · 왼쪽 칸이나 → 로 관련 이슈를 펼친다"
+    phone = "길게 누르면 잘린 값까지 이 행의 값이 다 보인다 · 끝 칸을 누르면 관련 이슈가 펼쳐진다"
+    desk = "한 번 누르면 오른쪽 판에 이 행의 값이 다 보인다 · 왼쪽 칸이나 → 로 관련 이슈를 펼"
+    assert all("「모두 펼치기」" in t for t in (fv.HINT_PHONE, fv.HINT_DESK))      # 한꺼번에 펴는 길(이슈 #20681)
     assert phone in fv.HINT_PHONE and phone in fv.LEGEND_TOUCH
     assert desk in fv.HINT_DESK and desk in fv.LEGEND_DESK
     h = fv.talk_hint()

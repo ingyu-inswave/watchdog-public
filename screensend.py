@@ -84,10 +84,18 @@ def _quote(text):
     return ""
 
 
+def launch_now(conn):
+    """새 이슈를 지금 띄우면 실제로 쓸 (model, effort) — 저장값이 아니라 발사가 거치는 길(`issues.launch_opts_default`,
+    `driver.launch_values`)을 그대로 탄다. 켜지 않은 구동기의 저장값은 안 뜬다."""
+    import driver
+    import issues
+    opts = issues.launch_opts_default(conn)
+    return driver.launch_values(opts["model"], opts["effort"])
+
+
 def _launch_text(conn):
     """새 이슈를 띄울 때의 모델·effort 한 줄(`opus · high`) — 설정의 띄우기 기본값."""
-    d = defaults.load(conn, "launch")
-    model, effort = d.get("launch.model") or "", d.get("launch.effort") or ""
+    model, effort = launch_now(conn)
     return model if effort in ("", "-") else f"{model} · {effort}"
 
 

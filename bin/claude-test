@@ -1227,7 +1227,7 @@ def wrong_tree_warning(cwd=None):
 
 
 USAGE = ("사용법: claude-test [--here] [--only precheck | --only pubgate | --skip plugin-personal | --no-stop"
-         " | --rerun <레인>=<이름> …]")
+         " | --rerun <레인>=<이름> …] [--python <경로>]")
 # `--skip` 으로 뺄 수 있는 레인(머리말) — claude-home 게이트가 같은 이름으로 돌리는 하나다.
 SKIPPABLE = ("plugin-personal",)
 
@@ -1246,6 +1246,34 @@ def strip_here(argv):
     """`--here`(머리말)를 어디 있든 다 뗀다 → (남은 인자, 있었나). 머지 게이트가 pc-run 으로 보내면 PC 쪽 명령이 또 붙이므로 두 번도 온다."""
     rest = [a for a in argv if a != "--here"]
     return rest, len(rest) != len(argv)
+
+
+PYTHON_FLAG = "--python"
+
+
+def take_python(argv):
+    """`--python <경로>`(이슈 #20670)를 뗀다 → (남은 인자, 경로|None). 다른 파이썬으로 전체 시험을 도는 길이다 — 콘솔을 다른
+    파이썬으로 띄우거나(site `[console] serve_python`) 그 판을 올리기 전에 쓴다. 값이 없으면 `ValueError`."""
+    rest = list(argv)
+    if PYTHON_FLAG not in rest:
+        return rest, None
+    i = rest.index(PYTHON_FLAG)
+    if i + 1 >= len(rest) or rest[i + 1].startswith("--"):
+        raise ValueError(f"{PYTHON_FLAG} 뒤에 파이썬 경로를 준다")
+    path = rest[i + 1]
+    del rest[i:i + 2]
+    return rest, path
+
+
+def python_argv(path, rest, me=os.path.abspath(__file__), running=sys.executable):
+    """그 파이썬으로 이 스크립트를 다시 띄울 argv, 이미 그 파이썬이면 None. `~` 는 도는 기계에서 편다(PC 와 여기의 홈이 다를 수
+    있다). 실행할 수 없으면 `ValueError` — 말없이 지금 파이썬으로 돌면 「그 파이썬으로 초록」이 거짓이 된다."""
+    full = os.path.abspath(os.path.expanduser(path))
+    if full == os.path.abspath(running):
+        return None
+    if not os.access(full, os.X_OK):
+        raise ValueError(f"{PYTHON_FLAG} — 실행할 수 없다: {full}")
+    return [full, me, PYTHON_FLAG, path, *rest]
 
 
 # 이 env 가 하나라도 있으면 이미 보내진 뒤이거나 게이트·시험 안이다 — 또 보내면 고리다(머리말 `--here`).
@@ -1388,10 +1416,24 @@ def main(argv=()):
 
 
 if __name__ == "__main__":
-    _send = send_argv(sys.argv[1:], os.environ, WD)
-    if _send and os.access(_send[1], os.X_OK):
+    try:
+        _args, _py = take_python(sys.argv[1:])
+        _send = send_argv(_args, os.environ, WD)
+        if _send and not os.access(_send[1], os.X_OK):
+            _send = None
+        _again = python_argv(_py, _args) if _py and not _send else None
+    except ValueError as e:
+        print(f"[claude-test] {e}", file=sys.stderr)
+        raise SystemExit(2)
+    if _again:
+        os.execv(_again[0], _again)
+    if _send and _py:
+        _send += [PYTHON_FLAG, _py]      # 경로는 글자 그대로 — PC 쪽이 제 홈으로 편다
+    if _send:
         if strip_here(sys.argv[1:])[1]:
             print(f"[claude-test] 안내 - 세션의 전체 시험이라 --here 를 무시하고 pc-run 이 PC 를 고른다. 꼭 여기서 돌려야 하면 {HERE_ENV}=1 을 앞에 붙인다",
                   flush=True)
         os.execv(_send[0], _send)
-    raise SystemExit(main(sys.argv[1:]))
+    if _py:
+        print(f"[claude-test] 안내 - 이 파이썬으로 돈다: {sys.executable} ({sys.version.split(' (')[0]})", flush=True)
+    raise SystemExit(main(_args))

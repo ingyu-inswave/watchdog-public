@@ -1,6 +1,7 @@
 """구동기 자리와 계약(이슈 #20632) — `driver`, 등록 종류 `drivers`, 가짜 구동기."""
 import json
 import os
+import re
 import runpy
 import sqlite3
 import subprocess
@@ -23,6 +24,7 @@ import plugin_registry
 import sessguard
 import tracker
 import transcript
+import usageprice
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -726,6 +728,125 @@ def test_lists_follow_enabled_drivers(fake):
     assert driver.model_ok("fake-big")                                # 받는 값은 켠 것이 아니라 실린 것이다
 
 
+def test_step_down():
+    assert driver.step_down("max", ("low", "high")) == "high"
+    assert driver.step_down("medium", ("low", "high")) == "low"
+    assert driver.step_down("low", ("high",)) is None
+    assert driver.step_down("high", ()) is None
+    assert driver.step_down("이상한", ("low",)) is None
+    assert driver.step_down("minimal", ("minimal",)) == "minimal"     # 곳이 적은 값은 그대로 지난다
+
+
+def test_short_limit_doubles_for_slow_efforts():
+    assert [claude_run.short_limit(180, e) for e in ("", "-", *claude_run.EFFORT_LEVELS)] == [180, 180, 180, 180, 360, 360, 360]
+
+
+def test_short_budget_follows_price():
+    assert [claude_run.short_budget("1", m) for m in claude_run.SHORT_MODELS] == ["1", "1", "2", "4"]
+    assert claude_run.short_budget("0.50", "sonnet") == "0.50" and claude_run.short_budget("0.50", "fable") == "2"
+    out = {m: usageprice.rate(full, "2026-12-23").out for m, full in
+           (("sonnet", "claude-sonnet-5-6"), ("opus", "claude-opus-5-6"), ("fable", "claude-fable-5-2"))}
+    assert out["opus"] / out["sonnet"] == 2 and out["fable"] / out["sonnet"] == 4
+    assert set(claude_run.COST) == set(claude_run.SHORT_MODELS) == set(claude_run.MODELS) | {"haiku"}
+
+
+def _by_model(monkeypatch, fake, table):
+    models = driver.Models(("fake-small", "fake-big"), ("low", "high"), "fake-small", table)
+    monkeypatch.setattr(fake, "models", lambda: models)
+    return models
+
+
+def test_models_without_by_model_accept_everything():
+    models = driver.Models(("a",), ("low", "high"), "a")
+    assert models.by_model is None and driver.accepts(models, "a") == ("low", "high")
+
+
+def test_fit_lowers_effort_to_what_the_model_accepts(fake, monkeypatch):
+    models = _by_model(monkeypatch, fake, {"fake-small": ("low",)})
+    assert driver.accepts(models, "fake-small") == ("low",)
+    assert driver.accepts(models, "fake-big") == driver.accepts(models, "") == ("low", "high")
+    assert driver.fit("api", "fake-small", "max") == ("fake-small", "low")
+    assert driver.fit("api", "fake-big", "max") == ("fake-big", "high")
+    assert driver.fit("api", "sonnet", "high") == ("fake-small", "low")       # 바뀐 모델에 맞춰 낮춘다
+    assert driver.fit("api", "fake-big", None) == ("fake-big", None)
+    _by_model(monkeypatch, fake, {"fake-small": ()})
+    assert driver.fit("api", "fake-small", "max") == ("fake-small", None)
+
+
+def test_claude_fit_keeps_every_level(fake):
+    for effort in claude_run.EFFORT_LEVELS:
+        assert driver.fit("claude", "opus", effort) == ("opus", effort)
+    assert driver.fit("claude", "opus", "turbo") == ("opus", "turbo")        # 아무도 모르는 값은 build_argv 가 거절한다
+
+
+def _names(use):
+    return tuple(r.name for r in driver.catalog(use))
+
+
+def test_catalog_session_follows_enabled_drivers(fake, monkeypatch):
+    _by_model(monkeypatch, fake, {"fake-small": ("low",)})
+    _put(on="claude")
+    assert _names("session") == claude_run.MODELS
+    _put(on="both")
+    assert _names("session") == claude_run.MODELS + ("fake-small", "fake-big")
+    _put(on="api")
+    assert _names("session") == ("fake-small", "fake-big")
+    assert driver.catalog() == (driver.Row("fake-small", "fake-small", "api", ("low",)),
+                                driver.Row("fake-big", "fake-big", "api", ("low", "high")))
+    for on in ("claude", "api", "both"):
+        _put(on=on)
+        for use in ("short", "subagent"):
+            assert _names(use) == claude_run.SHORT_MODELS, (on, use)
+    assert driver.catalog("short")[0] == driver.Row("haiku", "Haiku", "claude", claude_run.EFFORT_LEVELS)
+    assert (driver.label("opus"), driver.label("haiku"), driver.label("fake-big"), driver.label("")) == \
+        ("Opus", "Haiku", "fake-big", "")
+    with pytest.raises(ValueError):
+        driver.catalog("batch")
+
+
+def test_short_catalog_loads_no_plugin(lazy, monkeypatch):
+    monkeypatch.setattr(plugin_registry, "load_drivers", lambda: pytest.fail("플러그인을 실었다"))
+    assert _names("short") == _names("subagent") == claude_run.SHORT_MODELS
+
+
+def test_pick_data(fake, monkeypatch):
+    _by_model(monkeypatch, fake, {"fake-small": ()})
+    _put(on="both", default="api")
+    data = driver.pick_data()
+    assert json.loads(json.dumps(data)) == data
+    assert data["levels"] == list(claude_run.EFFORT_LEVELS) and data["labels"] == driver.LABELS
+    assert data["rows"][0] == ["opus", "Opus", "claude", list(claude_run.EFFORT_LEVELS)]
+    assert data["rows"][-2:] == [["fake-small", "fake-small", "api", []], ["fake-big", "fake-big", "api", ["low", "high"]]]
+    assert (data["pick"], data["instead"]) == ("api", "fake-small")
+    _put(on="both", default="claude")
+    conn = tracker.connect()
+    try:
+        tracker.setting_set(conn, "launch.model", "sonnet")
+        data = driver.pick_data(conn)
+    finally:
+        conn.close()
+    assert (data["pick"], data["instead"]) == ("claude", "sonnet")
+    assert data["off"] == []
+
+
+@pytest.mark.parametrize("on,want", [("claude", ("fake-small", "fake-big")), ("api", claude_run.MODELS), ("both", ())])
+def test_pick_data_names_models_of_drivers_that_are_off(fake, on, want):
+    """켜지 않은 구동기의 모델 이름 — 화면이 「목록 밖 이름」과 가른다."""
+    _put(on=on, default="claude")
+    assert driver.pick_data()["off"] == list(want)
+
+
+def test_pick_data_of_a_plain_console_has_nothing_off():
+    assert driver.pick_data()["off"] == []
+
+
+def test_pick_data_without_a_driver(monkeypatch):
+    _put(on="api")
+    data = driver.pick_data()
+    assert (data["pick"], data["instead"]) == ("", "")
+    assert [r[0] for r in data["rows"]] == list(claude_run.MODELS)
+
+
 def test_broken_models_keeps_claude_lists(fake, monkeypatch):
     """목록을 못 내는 구동기는 화면을 세우지 않는다 — 그 값만 안 받는다."""
     _put(on="api")
@@ -800,7 +921,7 @@ def test_edit_form_keeps_stored_claude_model_when_api_only(fake):
     _put(on="api")
     code, html = issues.render_issue_detail("t", iid, agents=[])
     assert code == 200
-    model, effort = (html.split(f'<select name="{n}">')[1].split("</select>")[0] for n in ("launch_model", "launch_effort"))
+    model, effort = (re.split(f'<select name="{n}"[^>]*>', html)[1].split("</select>")[0] for n in ("launch_model", "launch_effort"))
     assert '<option value="opus" selected>' in model and '<option value="fake-big">' in model and "sonnet" not in model
     assert '<option value="max" selected>' in effort and '<option value="low">' in effort and "medium" not in effort
 
@@ -811,12 +932,18 @@ def test_plain_page_lists_other_drivers_models(fake):
     try:
         _put(on="claude")
         alone, first, _src = plainpage._models(conn)
-        assert alone == ([first] if first not in plainpage.MODELS else []) + list(plainpage.MODELS)
+        assert [(r.name, r.label, r.driver) for r in alone] == [("opus", "Opus", "claude"), ("sonnet", "Sonnet", "claude"), ("fable", "Fable", "claude")]
+        assert first[0] in [r.name for r in alone]
+        api = list(driver.catalog("session", conn))
+        assert api == alone                                                # 켜지 않은 구동기의 모델은 안 선다
         _put(on="both")
-        assert plainpage._models(conn)[0] == alone + [("fake-small", ""), ("fake-big", "")]
+        rows = plainpage._models(conn)[0]
+        assert rows[:3] == alone and [(r.name, r.label) for r in rows[3:]] == [("fake-small", "fake-small"), ("fake-big", "fake-big")]
+        html = plainpage.render_page("t", q={})
+        assert '"fake-big","fake-big","api",["low","high"]' in html and re.search(r'data-model="fake-big"[^>]*>.*?<span class="pc-l">fake-big <span class="c-mut">API<', html, re.S)
         _put(on="api")
         rows, first, _src = plainpage._models(conn)
-        assert rows == [first, ("fake-small", ""), ("fake-big", "")]
+        assert [r.name for r in rows] == ["fake-small", "fake-big"] and first[0] == "fake-small"
     finally:
         conn.close()
 

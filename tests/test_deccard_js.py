@@ -472,8 +472,8 @@ def test_card_script_pan3_taskd_pieces():
     assert "if (!window._keyActs" in keys and "dialog[open]" in keys and keys.rstrip().endswith("}, true);")
     drop = js[js.index("/* 끌어 놓기(판단 22"):]
     assert "document.addEventListener('drop'" in drop and "'Files'" in drop and "dc-drop" in drop
-    assert "indexedDB.open('watchdog-talk', 1)" in js and "os.put(out, KEY)" in js and "os['delete'](KEY)" in js
-    fin = js[js.index("function finish(did, gone){"):js.index("/* 탭 기억(판단 32)")]
+    assert "indexedDB.open('watchdog-talk' + (window.WD_BASE || ''), 1)" in js and "os.put(out, KEY)" in js and "os['delete'](KEY)" in js
+    fin = js[js.index("function finish(did, gone, addr){"):js.index("/* 탭 기억(판단 32)")]
     assert "keepImgs();" in fin
 
 

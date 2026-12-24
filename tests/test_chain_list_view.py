@@ -297,7 +297,7 @@ def test_routes(conn, monkeypatch):
         for old in ("nope", "list"):
             assert c.get_raw(f"/issues?view={old}")[:2] == (302, "/issues?t=work")
         s, body = c.get("/issues")
-        assert s == 200 and flow_view.toolbar("turn", layout_btn=flow_view.layout_button(auth.page_token(), "state")) in body
+        assert s == 200 and flow_view.toolbar("turn", layout_btn=flow_view.layout_button(auth.page_token(), "state"), foldall=True) in body
         # 조각
         s, frag = c.get("/issues/chains")
         assert s == 200 and frag.startswith('<div class="cl"') and "<title>" not in frag

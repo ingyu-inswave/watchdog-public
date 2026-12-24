@@ -677,6 +677,8 @@ def crowded(sample, busy_load):
 # ── 일을 받나 ─────────────────────────────────────────────────────────────────
 
 AGENT_MIN = 4               # 일을 받을 수 있는 가장 낮은 PC 쪽 프로그램 판 — 5 는 성능 탭의 `perf` 동사를 더했을 뿐 일 경로는 4 와 같다
+PERF_AGENT_MIN = 5          # 성능 탭의 `perf` 동사가 든 판
+COPY_AGENT_MIN = 6          # 관제소의 사본을 받는 `copy-*` 동사가 든 판 — 일을 받는 것과는 상관없다
 REASONS = ("off", "unseen", "down", "auth", "agent", "power", "net", "closed", "busy")
 TAKEN_OUT = ("off", "power", "net", "closed")      # 사람·조건이 뺀 것 — 과부하(`busy`)는 안 센다
 
@@ -1417,8 +1419,11 @@ def check_report(row, reply, probe, *, key_path, pub_key, wd_dir, console_url):
     if (s.get("version") or 0) < AGENT_MIN:
         no(f"PC 쪽 프로그램 판이 낮다({s.get('version')} < {AGENT_MIN}) — 다시 복사한다")
         lines.append(_scp_line(target, wd_dir))
-    elif s["version"] < pcagent.AGENT_VERSION:           # 일은 받지만 성능 탭의 CPU·프로세스 값이 안 찬다 — 막지는 않는다
-        ok(f"PC 쪽 프로그램 판 {s['version']} — 성능 탭의 CPU·프로세스 값은 판 {pcagent.AGENT_VERSION} 부터다. 다시 복사하면 나온다")
+    elif s["version"] < PERF_AGENT_MIN:                  # 일은 받지만 성능 탭의 CPU·프로세스 값이 안 찬다 — 막지는 않는다
+        ok(f"PC 쪽 프로그램 판 {s['version']} — 성능 탭의 CPU·프로세스 값은 판 {PERF_AGENT_MIN} 부터다. 다시 복사하면 나온다")
+        lines.append(_scp_line(target, wd_dir))
+    elif s["version"] < COPY_AGENT_MIN:
+        ok(f"PC 쪽 프로그램 판 {s['version']} — 관제소의 사본은 판 {COPY_AGENT_MIN} 부터 받는다. 사본을 둘 PC 면 다시 복사한다")
         lines.append(_scp_line(target, wd_dir))
     else:
         ok(f"PC 쪽 프로그램 판 {s['version']}")

@@ -207,6 +207,10 @@ def test_shell_served_on_stage_marker():
     hd = body[body.index('<header id="sg-head"'):body.index("</header>")]
     assert re.search(r'<button type="button" class="sg-more" hidden [^>]*aria-haspopup="menu"', hd)
     assert hd.endswith(f'{ui.icon("more_horiz")}</button>') and hd.index('class="sg-s"') < hd.index('class="sg-more"')
+    # 이슈 넘기기(이슈 #20651) — 숨은 채 면 줄 바로 뒤에 서고, 맨 칸이 `data-stage-step` 을 달면 켠다. 이름표는 단추마다
+    st = re.search(r'</nav><div id="sg-step" hidden role="group"[^>]*>(.*?)</div>', body).group(1)
+    assert re.findall(r'data-step="(\w+)"[^>]*aria-label="([^"]+)"', st) == [("prev", "이전 이슈"), ("next", "다음 이슈")]
+    assert "#sg-step[hidden]{display:none}" in ui.STAGE_CSS and "body.stage-shell.sg-h #sg-step{top:56px}" in ui.STAGE_CSS
     css = ui.STAGE_CSS
     assert "#sg-head .sg-more[hidden]{display:none}" in css and "body.stage-shell.sg-m #sg-head{padding-right:52px}" in css
     assert "body.stage #sessionchat.talk>.tk-menu[data-at=top]{top:8px" in css
@@ -262,7 +266,7 @@ def test_stage_css_folds_bottom_row_on_kbd():
     assert any("sg-kbd" in sel and "#sg-slots" in sel and re.search(r"bottom\s*:\s*0(px)?\s*(;|$)", body.strip())
                for sel, body in rules), rules
     # 알림 줄도 하단 줄 없는 자리(바닥 16px + safe-area)로 — 하단 줄 위 자리(56 + 16)에 떠 있지 않게
-    assert any("sg-kbd" in sel and "#sg-note" in sel and re.search(r"bottom\s*:\s*calc\(\s*16px\s*\+\s*env\(safe-area-inset-bottom\)\s*\)", body)
+    assert any("sg-kbd" in sel and "#sg-note" in sel and re.search(r"bottom\s*:\s*calc\(\s*16px\s*\+\s*var\(--sab\)\s*\)", body)
                for sel, body in rules), rules
 
 

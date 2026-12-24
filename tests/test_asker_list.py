@@ -17,10 +17,11 @@ def _collapsed(conn, iid):
 def test_chain_is_auto_only_when_every_member_is_auto(conn):
     root = new_issue(conn, "세션이 연 처음")
     child = new_issue(conn, "세션 후속", parent_id=root)
+    tracker.update(conn, root, state="done")
     _set(conn, root, "auto")
     _set(conn, child, "auto")
     assert _collapsed(conn, child)["_auto"] is True
-    _set(conn, root, "me")                      # 하나라도 사람 쪽이면 사슬은 사람 쪽 — 사람이 바란 일이 접히지 않는다
+    _set(conn, root, "me")                      # 하나라도 사람 쪽이면 그 행은 사람 쪽 — 사람이 바란 일이 접히지 않는다
     assert _collapsed(conn, child)["_auto"] is False
 
 
@@ -199,11 +200,12 @@ def test_panel_line_skips_team_number_rows():
 
 
 def test_detail_asker_line_follows_the_whole_chain(conn):
-    """섞인 사슬(세션이 연 부모 + 사람 후속)은 목록에서 위에 서니 상세 줄도 「세션이 연 이슈로」다(판 C 리뷰 Minor 2)."""
+    """섞인 행(닫힌 세션이 연 부모 + 사람 후속)은 사람 쪽이니 상세 줄도 「세션이 연 이슈로」다(판 C 리뷰 Minor 2)."""
     import chain_state
     import issues
     root = new_issue(conn, "세션이 연 처음")
     child = new_issue(conn, "사람 후속", parent_id=root)
+    tracker.update(conn, root, state="done")
     _set(conn, root, "auto")
     chain = chain_state.members(conn, root)
     assert fv.TO_AUTO in issues._asker_line("T", tracker.get(conn, root), "", chain=chain)

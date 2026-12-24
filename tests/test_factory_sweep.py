@@ -350,7 +350,7 @@ def test_swept_view_key_does_not_take_a_stale_device_value(conn):
     assert defaults.sweep_legacy(conn) == ["view.fz_desk"]
     assert posts() == before
     st = view.state(conn, None)
-    assert st["unset"] == ("view.theme", "view.fz_phone") and st["at"] == at
+    assert st["unset"] == ("view.theme", "view.fz_phone", "view.talk_gap", "view.talk_font") and st["at"] == at
 
 
 def test_swept_view_key_is_remembered_beside_a_later_row(conn):
@@ -363,7 +363,7 @@ def test_swept_view_key_is_remembered_beside_a_later_row(conn):
     _set(conn, "view.fz_phone", "14")
     assert defaults.sweep_legacy(conn) == ["view.fz_phone"]
     st = view.state(conn, None)
-    assert st["unset"] == () and st["at"] == at and st["theme"] == "term-dark"
+    assert st["unset"] == ("view.talk_gap", "view.talk_font") and st["at"] == at and st["theme"] == "term-dark"
 
 
 def test_following_a_view_key_does_not_take_a_stale_device_value(conn):

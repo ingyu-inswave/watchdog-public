@@ -625,3 +625,21 @@ def test_comma_joined_paths_fall_back_to_pieces():
     assert ui.esc_links("조사 db/ddl/oracle,tibero/X.sql를 끝", ph) == \
         "조사 " + _a("/x/db/ddl/oracle,tibero/X.sql", "db/ddl/oracle,tibero/X.sql") + "를 끝"
     assert ui.esc_links("없음 q/w,e/r 끝", ph) == "없음 q/w,e/r 끝"
+
+
+def test_worktree_rows_resolve_each_place_once(monkeypatch):
+    """워크트리마다 브랜치 표를 처음부터 훑지 않는다(이슈 #20668) — 자리를 푸는 수가 워크트리 수에 비례하고 제곱으로 늘지 않는다."""
+    import codeview
+    import livediff
+    names = [f"feat-{i}" for i in range(40)]
+    wts = {n: livediff.WT(n, f"/x/r1/.worktrees/{n}", "/x/r1", "main") for n in names}
+    asked = []
+    monkeypatch.setattr(livediff, "worktrees", lambda: wts)
+    monkeypatch.setattr(codeview, "_branch_map", lambda p: asked.append(p) or {
+        **{n: [w.path] for n, w in wts.items()}, "main": ["/x/r1"], "둘": ["/x/a", "/x/b"]})
+    real, seen = os.path.realpath, []
+    monkeypatch.setattr(os.path, "realpath", lambda p, **k: seen.append(p) or real(p, **k))
+    rows = textlinks._load_worktrees((("r1", "/x/r1", "main"),))
+    assert sorted(r[3] for r in rows) == sorted(names) and {r[2] for r in rows} == {"r1"}
+    assert asked == ["/x/r1"], "브랜치 표는 저장소마다 한 번"
+    assert len(seen) == len(set(seen)) <= len(names) + 5, f"자리 {len(set(seen))}곳을 {len(seen)}번 풀었다"

@@ -957,6 +957,18 @@ def test_leftover_sees_work_that_no_branch_holds(world, code, why):
     assert (why in got) if why else got == ""
 
 
+@pytest.mark.parametrize("ref", ["refs/wip/pc1/_main", "refs/pc/pc1/heads/x"])
+def test_leftover_does_not_count_copies_as_kept(world, ref):
+    """떠 둔 변경이나 다른 PC 의 브랜치 사본에만 있는 커밋은 저장소에 남은 것이 아니다 — 그 ref 는 지워진다(#20676)."""
+    sha = git(world.repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "사본에만 있는 것")
+    git(world.repo, "update-ref", ref, sha)
+    git(world.repo, "tag", "t", sha)                 # 상자에 실려 가게
+    box = ar_box.prepare(sid(), str(world.repo))
+    git(world.repo, "tag", "-d", "t")
+    ar_box.fetch_back(box)
+    assert "refs/tags/t" in ar_box.leftover(box)
+
+
 def test_leftover_lets_an_ordinary_box_go(world):
     """평범하게 일한 상자는 치운다 — 옛 커밋을 보고 돌아오고, 고쳐 쓰고, 다시 얹고, 작업 폴더를 만들었다 지우고, 무시된 폴더를 채웠다."""
     (world.repo / ".gitignore").write_text("ig/\n")

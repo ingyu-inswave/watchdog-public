@@ -1,5 +1,6 @@
 """발사, 이어 띄우기, 끝내기, 글 넣기, 권한 답이 그 세션의 구동기로 가는지(이슈 #20632)."""
 import datetime as dt
+import html as htmllib
 import importlib.machinery
 import importlib.util
 import json
@@ -124,7 +125,7 @@ def test_launch_output_keeps_the_id_within_the_cut(fake, monkeypatch):
     assert rc == 0 and len(out) == 200 and claude_run.parse_bg_id(out) == "0123abcd"
 
 
-@pytest.mark.parametrize("given, got", [(("opus", "max"), ("fake-small", None)),
+@pytest.mark.parametrize("given, got", [(("opus", "max"), ("fake-small", "low")),
                                         (("fake-big", "high"), ("fake-big", "high")),
                                         ((None, None), ("fake-small", None))])
 def test_model_falls_to_driver_default(fake, given, got):
@@ -1112,12 +1113,53 @@ def test_claude_replacement_is_the_setting_model(fake, conn, setting, got):
 def test_result_says_what_was_replaced_only_when_it_was(fake):
     res = dispatch.run_claude("안녕", "i1x1", issue_id=None, model="sonnet", effort="max")
     used, note = dispatch.replaced(res)
-    assert res[1] == 0 and used == {"model": "fake-small", "effort": ""}
+    assert res[1] == 0 and used == {"model": "fake-small", "effort": "low"}
     assert note == ("API 구동기에 없는 모델이라 fake-small 모델로 띄웠다(고른 값 sonnet) · "
-                    "API 구동기에 없는 effort 라 effort 지정 없이 띄웠다(고른 값 max)")
+                    "fake-small 모델이 안 받는 effort 라 low 로 낮춰 띄웠다(고른 값 max)")
     for kw in ({"model": "fake-big", "effort": "high"}, {}):
         res = dispatch.run_claude("안녕", "i1x1", issue_id=None, **kw)
         assert type(res) is tuple and dispatch.replaced(res) == ({}, ""), kw
+
+
+def test_note_says_the_effort_was_left_out(fake, monkeypatch):
+    m = fake.models()
+    monkeypatch.setattr(fake, "models", lambda: m._replace(by_model={"fake-small": ()}))
+    res = dispatch.run_claude("안녕", "i1x1", issue_id=None, model="fake-small", effort="max")
+    assert dispatch.replaced(res) == ({"effort": ""}, "fake-small 모델이 안 받는 effort 라 effort 지정 없이 띄웠다(고른 값 max)")
+
+
+def test_note_without_a_model_says_this_model_and_takes_the_particle():
+    _used, note = dispatch.swapped("claude", ("", "max"), ("", "medium"))
+    assert note == "이 모델이 안 받는 effort 라 medium 으로 낮춰 띄웠다(고른 값 max)"
+
+
+@pytest.mark.parametrize("picked, said", [(("model",), True), ((), False)])
+@pytest.mark.parametrize("model", ["fable", "opus"])         # opus 는 세션 발사 기본과 같은 값이다
+def test_caller_with_its_own_setting_says_whether_a_person_picked(fake, model, picked, said):
+    """제 설정 칸에서 값을 읽은 부름(`once.*`·`meetings.*`)은 세션 발사 기본과 견주지 않고 사람이 골랐는지를 직접 말한다."""
+    res = dispatch.run_claude("안녕", "i1x1", issue_id=None, model=model, picked=picked)
+    used, note = dispatch.replaced(res)
+    assert used == {"model": "fake-small"} and (f"고른 값 {model}" in note) is said and bool(note) is said
+
+
+def test_default_model_of_the_list_is_the_one_that_would_run(fake, conn):
+    """저장된 기본이 켜지 않은 구동기의 모델이면 목록은 실제로 뜨는 모델을 기본으로 견준다(행의 모델 칩)."""
+    import flow
+    _put("claude")
+    _setting("launch.model", "fake-big")
+    assert flow._model_material(conn, [], {})["model_dflt"] == (claude_run.MODELS[0], "-")
+
+
+def test_spawn_alert_names_the_model_that_runs(fake, conn, monkeypatch):
+    """바로 띄우기 알림은 저장값이 아니라 뜬 모델을 말한다."""
+    _put("claude")
+    _setting("launch.model", "fake-big")        # 사람이 바란 일이라 일반 기본값을 쓴다(`issues._is_asked`)
+    sent = []
+    monkeypatch.setattr(issues.notify, "emit", lambda *a, **kw: sent.append(kw["body"]))
+    monkeypatch.setattr(issues, "_auto_launch", lambda *a, **kw: "launched x")
+    iid = tracker.create(conn, "찾은 일", size="S")
+    issues._spawn_fire(conn, tracker.get(conn, iid), "시험")
+    assert sent == [f"{claude_run.MODELS[0]}·-·70%"]
 
 
 def test_claude_result_is_a_plain_tuple(monkeypatch):
@@ -1135,7 +1177,7 @@ def test_issue_launch_records_the_api_model_used(fake, conn, path):
     else:
         code, body, _loc = issues.handle_session_launch(iid, {"model": ["opus"], "effort": ["max"], "pf_force": ["1"]})
         assert code in (200, 302, 303), body
-    assert _rows(conn, iid) == [("fake-small", "")]
+    assert _rows(conn, iid) == [("fake-small", "low")]
     line, = _swaps(conn, iid)
     assert line.startswith("[발사 옵션] API 구동기에 없는 모델이라 fake-small 모델로 띄웠다(고른 값 opus)")
     assert not [r for r in tracker.logs(conn, iid) if "판에 정한 값으로 띄웠다" in r["text"]]
@@ -1290,9 +1332,9 @@ def test_menu_and_new_chat_show_what_would_launch(fake, conn):
     facts = talkview._menu_facts(conn, iid, tracker.get(conn, iid))
     assert facts["dm"] == "fake-small"
     models, first, _src = plainpage._models(conn)
-    assert first == ("fake-small", "-") and first in models             # 「-」(지정 안 함)은 그대로다
+    assert first == ("fake-small", "-") and [m.name for m in models] == ["fake-small", "fake-big"]      # 「-」(지정 안 함)은 그대로다
     _setting("launch.effort", "max")
-    assert plainpage._models(conn)[1] == ("fake-small", "")             # 구동기가 안 받는 effort 는 빈다
+    assert plainpage._models(conn)[1] == ("fake-small", "low")          # 그 모델이 안 받는 effort 는 아래 단계다
 
 
 # ── Claude 에만 있는 기능과 화면을 가린다 — 세션마다 ──
@@ -1393,6 +1435,39 @@ def test_talk_dock_of_an_api_session_offers_no_model_menu(fake, conn, monkeypatc
     tracker.add_session(conn, iid, f"i{iid}x2", claude_sid=claude, bg_id=claude[:8])
     html = _dock(conn, iid, claude)
     assert 'data-noswap="0"' in html and '<button type="button" class="sl-m" data-act="model"' in html
+
+
+def test_talk_dock_names_the_receiving_sessions_driver(fake, conn):
+    """모델 시트는 받는 세션의 구동기 밖 모델의 「지금 바꾸기」를 끈다(이슈 #20644) — 조각이 그 이름을 싣는다."""
+    iid, sid = _api_issue_session(conn, fake)
+    assert 'data-driver="api"' in _dock(conn, iid, sid)
+    claude = driver.new_sid()
+    tracker.add_session(conn, iid, f"i{iid}x2", claude_sid=claude, bg_id=claude[:8])
+    assert 'data-driver="claude"' in _dock(conn, iid, claude)
+
+
+def test_talk_dock_refreshes_the_model_table_only_where_claude_is_off(fake, conn):
+    """Claude 를 안 켠 관제소는 조각도 모델 표를 싣는다 — 받는 세션이 Claude 로 바뀌면 Claude 줄이 따라온다(이슈 #20644)."""
+    iid = tracker.create(conn, "Claude 세션", size="M")
+    claude = driver.new_sid()
+    tracker.add_session(conn, iid, f"i{iid}x1", claude_sid=claude, bg_id=claude[:8])
+    _put("both")
+    assert "data-models" not in re.search(r'<div class="sc-frag[^>]*>', _dock(conn, iid, claude)).group(0)
+    _put("api")
+    raw = re.search(r'<div class="sc-frag[^>]* data-models="([^"]*)"', _dock(conn, iid, claude)).group(1)
+    assert json.loads(htmllib.unescape(raw)) == talkview._model_data(conn, claude)
+
+
+def test_menu_table_keeps_claude_models_for_a_claude_session_on_an_api_only_console(fake, conn):
+    """구동기를 API 로만 켜도 도는 Claude 세션은 그대로다 — 그 세션의 모델 시트에 Claude 모델이 남는다(이슈 #20644)."""
+    iid = tracker.create(conn, "Claude 세션", size="M")
+    claude = driver.new_sid()
+    tracker.add_session(conn, iid, f"i{iid}x1", claude_sid=claude, bg_id=claude[:8])
+    _put("api")
+    assert not [r for r in driver.pick_data(conn)["rows"] if r[2] == "claude"]
+    assert [r[0] for r in talkview._model_data(conn, claude)["rows"] if r[2] == "claude"] == list(claude_run.MODELS)
+    short = [r.name for r in driver.catalog("short")]       # 표에 없는 이름의 라벨 — 화면이 이 이름만 첫 글자를 키운다
+    assert talkview._model_data(conn, "") == {**driver.pick_data(conn), "short": short}
 
 
 def test_talk_pane_of_an_api_session_says_nothing_about_statusline(fake, conn):
@@ -2071,7 +2146,7 @@ def test_repeated_load_failure_line_is_said_once(monkeypatch, capsys):
 
 @pytest.mark.parametrize("launch", ["opus", "sonnet"])
 def test_plain_model_tag_names_where_the_value_came_from(fake, conn, launch):
-    """「대화」 모델에 API 의 값이 저장돼 있어도 그 칸은 Claude 목록 밖이라 안 읽힌다 — 값도 꼬리표도 세션 발사 기본값이다."""
+    """「대화」 모델에 API 의 값이 저장돼 있어도 켠 구동기의 것이 아니라 안 쓴다 — 값도 꼬리표도 세션 발사 기본값이다."""
     _put("claude")
     tracker.setting_set(conn, "chat.model", "fake-big")
     tracker.setting_set(conn, "launch.model", launch)
@@ -2138,7 +2213,7 @@ def test_relay_confirmation_names_the_model_it_will_launch(fake, conn, monkeypat
     iid, _sid = _api_issue_session(conn, fake)
     tracker.update(conn, iid, launch_model="opus", launch_effort="high")
     monkeypatch.setattr(subprocess, "run", lambda argv, *a, **k: subprocess.CompletedProcess(argv, 128, "", ""))
-    assert forcerelay.preview(conn, iid)[1]["model"] == "fake-small high"
+    assert forcerelay.preview(conn, iid)[1]["model"] == "fake-small low"
     _put("claude")
     assert forcerelay.preview(conn, iid)[1]["model"] == "Opus high"
 

@@ -27,7 +27,7 @@
      ref 줄(`data-ref`)이면 `[data-lpick]` 에 `<키>:<ref>` 를 싣는다 — 저장소는 서버가 정한다. 골라진 줄이 파일 줄이거나
      안 친 채 위·아래로 고른 줄이면 그 줄의 주소로 간다. 파일 찾기: 카드의 `data-lfiles-q`(앱 경로)에 `&q=` 를 붙여
      root 의 data-files-delay 뒤 GET 하고, 응답 머리 X-Total 이 그 카드 파일 수, 본문이 `[data-lfiles]` 에 들어간다
-     (data-files-min 자 밑이면 묻지 않고 `[data-lshort]` 가 선다, X-Pending 이면 수를 모르는 채로 둔다). 주소 `?q=`·지우기·
+     (data-files-min 자 밑이면 묻지 않고 `[data-lshort]` 가 선다). 주소 `?q=`·지우기·
      Esc·칸 안 수(「브랜치 n건」 — 두 카드의 걸린 브랜치·워크트리 줄 합)·0건 줄(`[data-lempty]` 안 `[data-wd-fzero]`)은 모듈이
      하고, 여기는 「가져오기」 폼의 `[data-lback]` 을 친 값으로 고친다. 받기 조각을 갈아 끼우면(`wd:fetch-swapped`,
      detail.el = 카드) 다시 걸러 친 값과 고른 줄을 지킨다. 거르기 칸 옆 「가져오기」(`.lfall`, 폰, 이슈 #2310)는 한 저장소라도
@@ -176,7 +176,7 @@
       if(s&&s.scrollIntoView)s.scrollIntoView({block:'nearest'});
     }
     function counts(){
-      var t=typing(),unknown=function(c){return c.ft==='pend'||c.ft===-1;},
+      var t=typing(),unknown=function(c){return c.ft==='pend';},
           none=t&&cards.every(function(c){return !c.br&&!unknown(c)&&!(c.ft>0);});
       cards.forEach(function(c){
         var n=c.br+(c.ft>0?c.ft:0);
@@ -201,12 +201,8 @@
       }
       paint();
     }
-    /* 파일 목록을 다른 요청이 만드는 중이면(X-Pending) 잠시 뒤 같은 글로 다시 묻는다(이슈 #20091) — 안 그러면 다시 칠 때까지
-       「준비 중」이 남고 0건 줄이 안 선다. 다시 묻기는 1분까지 — 그 뒤로는 글을 다시 치면 묻는다 */
-    var PEND_MS=1500,PEND_MAX=40;
-    function files(c,q,k){
+    function files(c,q){
       var my=++c.seq;
-      k=k||0;
       if(c.tm)clearTimeout(c.tm);
       c.tm=null;
       if(!c.path||compact(q).length<min){
@@ -219,13 +215,12 @@
         fetch(B+c.path+(c.path.indexOf('?')<0?'?':'&')+'q='+encodeURIComponent(q),{credentials:'same-origin'})
           .then(function(r){
             if(!r.ok)throw new Error(String(r.status));
-            var n=+(r.headers.get('X-Total')||0),p=r.headers.get('X-Pending')==='1';
-            return r.text().then(function(t){return {n:p?-1:n,t:t};});
+            var n=+(r.headers.get('X-Total')||0);
+            return r.text().then(function(t){return {n:n,t:t};});
           })
           .then(function(x){
             if(my!==c.seq)return;
             keep(function(){c.ft=x.n;if(c.files){c.files.innerHTML=x.t;c.files.hidden=!x.t;}counts();});
-            if(x.n===-1&&k<PEND_MAX)c.tm=setTimeout(function(){if(my===c.seq)files(c,q,k+1);},PEND_MS);
           },function(){
             if(my!==c.seq)return;
             keep(function(){c.ft=0;if(c.files){c.files.innerHTML='';c.files.hidden=true;}counts();});

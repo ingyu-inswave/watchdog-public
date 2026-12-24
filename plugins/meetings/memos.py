@@ -152,11 +152,11 @@ def launch(mid):
         "메모 정리: <subject>", url=f"{OPS_SVC_BASE}/memos/{mid}"))
     # cwd 기본값 `~` 은 미신뢰 폴더라 세션이 trust 프롬프트에 멈춘다(meetings 실측)
     # — 저장소 없는 세션이라 중립 작업 폴더에서 띄우고(이슈 #20179) 파일은 절대경로로 다룬다. 못 풀면 띄우지 않고 그 사유를
-    # `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155). opus 지정(기본 Fable 회피,
+    # `run_claude` 실패 튜플 꼴로 돌려준다(이슈 #1155). 모델 공장값 opus(기본 Fable 회피,
     # 사용자 지시)·once(잔류 tmux 세션 누적 방지) 도 meetings 와 같은 판단.
     try:
         cwd, eid = dispatch.launch_place_open(kind="oneshot")
-        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, model="opus", once=True,
+        res = dispatch.run_claude(prompt, int(time.time()), cwd=cwd, once=True, **meetings._launch_opts("memo"),
                                   **({"executor": eid} if eid else {}))
     except repos.NoLaunchRepo as e:
         res = ("", 1, str(e))
@@ -432,8 +432,7 @@ def render_detail_page(mid, token):
             f'<button type="submit" class="btn sm danger">{ui.icon("delete")} 삭제</button></form>'
             '</div></div>'
             f'{subj_part}'
-            f'<p class="meta">{ui.ts(meta.get("created"))} · '
-            f'{ui.esc(meetings.source_word(meta))}</p></div>')
+            f'<p class="meta">{" · ".join(t for t in (ui.ts(meta.get("created")), ui.esc(meetings.source_word(meta)), ui.esc(meetings.run_note(meta))) if t)}</p></div>')
     notes = read_text(mid, "notes.md")
     notes_html = (f'<div class="card">{md_html(notes)}</div>'
                   if notes else

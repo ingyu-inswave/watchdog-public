@@ -1,8 +1,9 @@
 /* 따로 창(이슈 #20297, 설계 specs/2026-12-11-popout-20297-design.md) — 관제소 화면 하나를 셸 없이(`chrome=0`) 띄운 작은 창을 여는 공용 부품.
-     window.wdPopout  {open(href, name, size), dock(), typing(), features(size?), SIZES, pure}
+     window.wdPopout  {open(href, name, size), follow(a), dock(), typing(), features(size?), SIZES, pure}
        open  — `window.open('', 이름, 꼴)` 로 먼저 창을 잡고 {win, how} 를 돌려준다(막히면 null — 링크 기본 동작에 맡긴다). 빈 창
                (`about:blank`)이면 주소를 싣고(`opened`), 같은 화면을 든 창이면 다시 싣지 않고 앞으로만(`same`), 다른 화면을 든 창이면
                그 창에 쓰던 글이 없을 때만 옮기고(`moved`) 있으면 앞으로만 가져온다(`kept`).
+       follow — 파일 링크·새 창 링크를 따로 창으로 연다(아래 두 단락). 열었으면 참.
        typing — 이 창에 쓰던 글이 있나. 같은 출처의 다른 창이 `open` 에서 읽는다.
        dock  — 다시 붙이기(설계 3.3). ① 이 창을 연 창이 셸이면(`opener.top.wdDesk.dock`) 거기 붙이고 ② 아니면 `wd-desk` 채널로 셸을 찾아
                (`dock-ask` → 250ms 안의 `dock-here` 가운데 `seen` 이 가장 늦은 셸에 `dock`) ③ 셸이 없으면 같은 주소를 크롬 있는 새 창으로 연다.
@@ -12,6 +13,8 @@
        pure  — DOM 없는 조각(tests/test_popout.py 가 node 로 잰다).
    파일 링크(이슈 #20581) — `<body data-codewin="<크기>">` 인 문서에서 저장소 파일(`/code/<저장소>/<판>/blob|preview/…`)로 가는 링크를 그냥
    누르면 그 파일만 든 따로 창으로 연다. 창은 파일마다 하나고 같은 파일의 다른 줄이면 그 창에서 줄만 옮긴다. 코드 화면 안과 폰은 링크 그대로다.
+   새 창 링크(이슈 #20665) — `<body data-linkwin="<크기>">` 인 문서에서 새 창(`target=_blank`)으로 열리는 관제소 화면 링크를 그냥 누르면 셸 없이
+   그 화면만 든 따로 창으로 연다. 받는 링크는 `linkWin` 이 정하고, 셸 문서의 메뉴 「바로가기」도 같다. 스크립트가 여는 새 탭(`window.open`)은 건드리지 않는다.
    「따로 창」은 `chrome=0` 이고 최상위 창(iframe 아님)이며 `secwin` 이 아닌 문서다 — 알림 판(`web/noteover.js`)·조수 창(`web/secwin.js`) iframe 도
    `chrome=0` 을 달지만 따로 창이 아니다. 다시 붙이기 단추(`[data-dock]`)는 서버가 `hidden` 으로 그리고 이 부품이 따로 창이며 폰 꼴이 아닐 때만
    보인다. 따로 창이 아닌 문서는 셸 채널(`wd-desk`)에 답하지 않는다.
@@ -231,8 +234,29 @@
     return {name: 'wd-file-' + app(x.pathname), apart: iso, href: iso ? edit(x.href, POP_DROP, null) : popHref(x.href)};
   }
 
-  var P = {fileWin: fileWin, feat: feat, popHref: popHref, dockHref: dockHref, isPop: isPop, pickShell: pickShell, name: name, sizeFor: sizeFor, sameScreen: sameScreen};
-  W.wdPopout = {open: open, dock: dock, typing: typing, features: features, SIZES: SIZES, pure: P};
+  /* 새 창(`target=_blank`)으로 여는 관제소 화면 링크인가 → {name, href, size?, apart?, link} 또는 null. 셸이 설 화면만 받는다 — 셸이 안 서는
+     것(결과 리포트·첨부 같은 이슈 하위 주소, 출처를 끊은 문서 `APART`)은 지금도 그 화면만 뜨고, 들머리(`/`)와 다른 곳으로 넘기는 주소(`/o`)는 뺀다.
+     다른 출처와 접두 밖도 링크 그대로다. 파일 링크는 설정 「파일 링크 열기」의 몫이라 코드 화면 안의 것만 받는다. 창 이름은 이슈·대화면 머리
+     「따로 열기」와 같고, 그 밖은 경로와 질의마다다. `APART` 는 `web/pane.js` 의 `apart` 와 같은 꼴이다(코드 미리보기는 `FILE` 이 받는다) */
+  var APART = /^\/(issues\/\d+\/report\/\d+\/a|show\/[^\/]+|screen\/[^\/]+\/[0-9a-f]{40}|offsite)\//;
+  var CHAT = /^\/talk\/\d+$/;          /* 따로 창에서는 대화 면이 되는 주소 */
+  function linkWin(href, here){
+    var x, h, b = base();
+    try{ x = new URL(String(href), here); h = new URL(String(here)); }catch(e){ return null; }
+    if(x.origin !== h.origin || (b && x.pathname.indexOf(b + '/') !== 0))return null;
+    var p = app(x.pathname), m = FILE.exec(p), talk = TALK.test(p);
+    if(m){
+      if(!/^\/code(\/|$)/.test(app(h.pathname)))return null;
+      var iso = m[1] === 'preview';
+      return {name: 'wd-file-' + p, apart: iso, link: !iso, href: iso ? edit(x.href, POP_DROP, null) : popHref(x.href)};
+    }
+    if(p === '/' || /^\/(o|login)(\/|$)/.test(p) || APART.test(p) || (/^\/issues\/\d+\//.test(p) && !talk))return null;
+    var issue = /^\/issues\/\d+$/.test(p), q = issue || talk ? '' : edit(x.search, SHOW_DROP, null).replace(/^\/?/, '');
+    return {name: name(p, issue ? 'issue' : null) + q, link: true, size: talk || CHAT.test(p) ? 'narrow' : null, href: popHref(x.href)};
+  }
+
+  var P = {linkWin: linkWin, fileWin: fileWin, feat: feat, popHref: popHref, dockHref: dockHref, isPop: isPop, pickShell: pickShell, name: name, sizeFor: sizeFor, sameScreen: sameScreen};
+  W.wdPopout = {open: open, follow: follow, dock: dock, typing: typing, features: features, SIZES: SIZES, pure: P};
 
   /* 「따로 열기」 링크 — 수정키 없는 왼쪽 누름만 연다(수정키·가운데 버튼은 브라우저 몫). 창이 떴을 때만 링크 기본 동작을 막는다 */
   D.addEventListener('click', function(e){
@@ -242,16 +266,26 @@
     if(open(a.href, a.target, a.getAttribute('data-size')))e.preventDefault();      /* 막혔으면(null) 링크 기본 동작 */
   });
 
-  /* 파일 링크(이슈 #20581) — 자기 할 일이 있는 링크(먼저 막은 누름, `data-popout`, 내려받기, 이름 붙은 창)와 폰은 건드리지 않는다.
-     창이 막히면(null) 링크 기본 동작이다 */
+  /* 파일 링크(이슈 #20581)와 새 창 링크(이슈 #20665) — 따로 창으로 열었으면 참. 자기 할 일이 있는 링크(`data-popout`, 내려받기, 이름 붙은 창, 그림
+     덮개 `data-shot`)와 폰은 건드리지 않는다. 누름과 메뉴 글쇠(`web/keys.js` `chord`)가 부른다. 거짓이면(창이 막힌 때도) 부른 쪽이 링크대로 연다 */
+  function follow(a){
+    var tg = (a.getAttribute('target') || '').toLowerCase();
+    if(!D.body || a.hasAttribute('data-popout') || a.hasAttribute('download') || (tg && tg !== '_blank' && tg !== '_self'))return false;
+    var here = W.location.href, size = D.body.getAttribute('data-codewin'), f = size ? fileWin(a.href, here) : null;
+    if(!f && tg === '_blank' && !a.hasAttribute('data-shot')){
+      size = D.body.getAttribute('data-linkwin');
+      f = size ? linkWin(a.href, here) : null;
+    }
+    if(!f || (W.matchMedia && W.matchMedia(PHONE_Q).matches))return false;
+    var r = open(f.href, f.name, f.size || size, f.apart);
+    /* 그 이름의 창이 그새 다른 화면으로 가 글을 쓰는 중이다 — 누른 화면은 새 창으로 */
+    if(r && r.how === 'kept' && f.link)r = open(f.href, '_blank', f.size || size) || r;
+    return !!r;
+  }
   D.addEventListener('click', function(e){
     if(e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)return;
-    var size = D.body && D.body.getAttribute('data-codewin');
-    var a = size && e.target && e.target.closest ? e.target.closest('a[href]') : null;
-    if(!a || a.hasAttribute('data-popout') || a.hasAttribute('download') || !/^(|_blank|_self)$/i.test(a.getAttribute('target') || ''))return;
-    var f = fileWin(a.href, W.location.href);
-    if(!f || (W.matchMedia && W.matchMedia(PHONE_Q).matches))return;
-    if(open(f.href, f.name, size, f.apart))e.preventDefault();
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if(a && follow(a))e.preventDefault();
   });
 
   var pop = false;

@@ -183,7 +183,7 @@ def test_field_count_rides_issue_count(conn, monkeypatch):
 
 def test_field_counts_a_window_once_like_the_field_list(conn, monkeypatch):
     """기술지원 수는 창 하나에 하나로 센다 — `/field` 목록 위 구획(답 기다림·끊김)에 서는 창 그대로다(이슈 #20243 판 3 리뷰 Minor 1). 이어받은
-    두 세대가 다 열린 채 물어도 1 이고, 목록의 상태 낱말도 「답 기다림」이다(흐름 행은 사슬 대표 하나 — 번호가 지금 세대와 달라도 찾는다)."""
+    두 세대가 다 열린 채 물어도 1 이고, 목록의 상태 낱말도 「답 기다림」이다(어느 세대가 묻든 — 열린 세대마다 흐름 행이 있다)."""
     import datetime as dt
     import fieldwin
     import flow
@@ -470,7 +470,7 @@ def test_top_rows_link_where_the_list_links(conn, monkeypatch):
               dict(row, iid=None, bg="eeeeeeee", kind="ask", live=True))
     got = {r["key"]: r["href"] for r in mc.issue_count(conn).rows}
     assert got == {f"issue-{live}": f"/issues/{live}/talk#s-aaaaaaaa", f"issue-{cut}": f"/issues/{cut}/talk#s-bbbbbbbb",
-                   f"issue-{never}": f"/issues/{never}", f"issue-{top}": f"/issues/{kid}/talk#dec",
+                   f"issue-{never}": f"/issues/{never}", f"issue-{top}": f"/issues/{top}/talk",
                    "bg-eeeeeeee": "/sessions?s=eeeeeeee"}
     page = flow_view.render_page("T")
     # 다음 data-nav-item 을 넘지 않는다 — 링크 없는 항목(「다음 처리」 접이 줄 fold-sf-next, 이슈 #20421)이 뒤 행의 링크를 가로채지 않게

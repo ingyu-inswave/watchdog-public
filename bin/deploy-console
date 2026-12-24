@@ -510,6 +510,7 @@ mapfile -t pluginfiles < <(ls -- plugins/*/plugin.py)
 # >>> static-assets — bin/install 이 이 줄부터 `<<< static-assets` 까지를 떼어 같은 목록을 쓴다
 static_assets=(assets/msr.woff2 assets/msr-icons.txt assets/LICENSE
                assets/d2coding.woff2 assets/d2coding-bold.woff2
+               assets/pretendard.woff2 assets/pretendard-bold.woff2 assets/plexkr.woff2 assets/plexkr-bold.woff2
                assets/console-icon.svg assets/console-icon-192.png
                assets/console-icon-512.png assets/console-icon-team.svg
                assets/console-icon-team-192.png assets/console-icon-team-512.png
@@ -1268,8 +1269,8 @@ for a in $names; do
         || { echo "실패: 고정 자산이 $code — $base/assets/$a" >&2; exit 1; }
     n=$((n + 1))
 done
-[ "$n" -ge 29 ] \
-    || { echo "실패: 고정 자산을 29건 이상 확인해야 하는데 ${n}건이다 — console.ASSET_STATIC 확인" >&2; exit 1; }
+[ "$n" -ge 33 ] \
+    || { echo "실패: 고정 자산을 33건 이상 확인해야 하는데 ${n}건이다 — console.ASSET_STATIC 확인" >&2; exit 1; }
 
 # ④ 셸 자산(이슈 #356): CSS·JS 가 인라인에서 `/assets/<내용해시>` 로 빠졌다.
 #    이게 404 면 **글자만 있는 백지**가 뜨는데 ①②의 본문 마커 grep 은 그대로

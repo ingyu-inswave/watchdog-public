@@ -164,11 +164,16 @@ def test_detail_close_reads_k_and_the_release_velocity():
 
 
 def test_sheet_drag_bound_on_head_only():
-    """시트의 Motion 끌기(`esqFeel.drag`)는 스크롤하지 않는 머리 셋(손잡이·머리·그룹 바)에만 묶는다 — 본문에 묶으면 시트 본문을
+    """시트의 Motion 끌기(`esqFeel.drag`)는 스크롤하지 않는 자리 넷(손잡이·머리·그룹 바·내 메뉴 시트의 바닥)에만 묶는다 — 본문에 묶으면 시트 본문을
     굴려도 굴러가지 않고 끌린다(Motion 이 `touch-action` 을 바꾼다, 설계 2.1). 누를 때(문서 잡기 단계 pointerdown) 묶고 손짓 끝에 푼다."""
     js = ui.SHEET_JS
     assert js.count("esqFeel.drag(") == 1
-    assert "var HEAD = '.shandle,.shead,.sgbar';" in js
+    assert "var HEAD = '.shandle,.shead,.sgbar,.smfoot';" in js
+    # 바닥은 손가락을 브라우저에 스크롤로 뺏기지 않고, 구르는 위쪽 칸은 스크롤을 지킨다(이슈 #20677)
+    assert re.search(r"html\.mine \.smfoot\{[^}]*touch-action:none", ui.TEAM_CSS)
+    assert re.search(r"html\.mine \.smstage\{[^}]*touch-action:pan-y", ui.TEAM_CSS)
+    # 위쪽 칸에서 시작한 아래 끌기는 그 칸이 맨 위일 때만 닫기다 — 시트의 scrollTop 은 늘 0 이라 그것만 보면 굴리다 닫힌다
+    assert "box: e.target.closest('.smstage')" in js and "(pend.box || sheet).scrollTop <= 0" in js
     call = js.index("headBind(e, head);")
     bind = js[js.rindex("document.addEventListener('pointerdown'", 0, call):call]
     assert "closest(HEAD)" in bind and "isOpen()" in bind
@@ -348,7 +353,12 @@ def test_touch_pull_survives_the_browser_taking_the_gesture():
     for ev in ("touchmove", "touchend", "touchcancel"):
         i = js.index(f"document.addEventListener('{ev}'")
         assert "{ passive: true });" in js[i:i + 700], ev
-    assert "passive: false });\n  }" not in js and "e.preventDefault(); }, { passive: false }" not in js
+    # 막는 터치 듣개는 하나뿐이다 — `pull` 로 연 시트가 열린 동안 그 시트에만 건다(이슈 #20688, `pullBind`). 문서에는 여전히 안 건다
+    only = "    sheet[f]('touchmove', pullMove, { passive: false });\n"
+    bind = _block(js, "  function pullBind(on){", 500)
+    assert js.count(only) == 1 and only in bind and "if (on === pulling) return;" in bind
+    rest = js.replace(only, "")
+    assert "passive: false });\n  }" not in rest and "e.preventDefault(); }, { passive: false }" not in rest
     end = _block(js, "document.addEventListener('touchend'", 600)
     assert "if (pd && pd.touch) { if (ptrOver(pd.d)) ptrFire(); else ptrReset(); pd = null; }" in end
     assert "e.changedTouches" in end

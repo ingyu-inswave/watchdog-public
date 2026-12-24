@@ -70,7 +70,8 @@ def candidates(conn, now=None):
     now_dt = _now_dt(now)
     sql = "SELECT * FROM issue_task WHERE state='hold' AND is_req=0"
     clause, day = tracker.archive_visible(now_dt.date().isoformat())
-    mine = " AND " + tracker.mine_clause(conn, "issue_task.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
+    # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9), 팀 이슈를 자동으로 맡는 PC 만 묻는다(이슈 #20690) — 답을 옮기는 `apply_answers` 는 가르지 않는다
+    mine = " AND " + tracker.auto_clause(conn, "issue_task.id")
     out = []
     for row in conn.execute(sql + clause + mine + " ORDER BY updated", (day,)):
         if tracker.unanswered_decisions(conn, row["id"]):

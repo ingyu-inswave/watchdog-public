@@ -254,7 +254,7 @@ def _outside(v):
     return isinstance(v, list) and any(_outside(x) for x in v)
 
 
-def model_body(raw, *, model_name, model, extra, effort, efforts=()):
+def model_body(raw, *, model_name, model, extra, effort, efforts=None):
     """상자가 보낸 본문 → 추론 서버에 보낼 본문. 뒤에 얹은 것이 이긴다: 상자의 칸, 세션의 effort, 곳의 `extra`, 모델 id."""
     try:
         r = json.loads(raw.decode("utf-8"))
@@ -276,7 +276,10 @@ def model_body(raw, *, model_name, model, extra, effort, efforts=()):
                                               and _outside({k: v for k, v in part.items() if k != "type"})):
                 raise Refuse(403, "그림과 파일은 본문에 담은 것(data:)만 넘긴다")
     out = {k: v for k, v in r.items() if k in BOX_FIELDS}
-    if effort and effort != "-" and (not efforts or effort in efforts):
+    if effort and effort != "-" and efforts is not None:        # None 은 안 적음, 빈 것은 안 받음
+        import driver
+        effort = driver.step_down(effort, efforts)              # 띄운 뒤 곳의 목록이 좁아진 세션을 이어도 낮춰 싣는다
+    if effort and effort != "-":
         out["reasoning_effort"] = effort
     out.update(copy.deepcopy(dict(extra or {})))
     out["model"] = model
@@ -561,7 +564,7 @@ class Relay:
             return _error(conn, 503, f"이 모델을 지금 쓸 수 없다 — {e}")
         try:
             body = model_body(raw, model_name=self.model_name, model=model, extra=place.extra, effort=self.effort,
-                              efforts=place.efforts or ())
+                              efforts=place.efforts_of(model))
         except Refuse as e:
             return _error(conn, e.code, e.why)
         del raw

@@ -261,7 +261,7 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
 .mm-bar{position:sticky;bottom:0;z-index:4;display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:48px;padding:0 12px;
   background:var(--bg);border-top:1px solid var(--border)}
 @media (pointer:coarse){.mm-bar{min-height:64px}}
-@media (max-width:1179px){.mm-bar{bottom:var(--mm-navh, calc(52px + env(safe-area-inset-bottom)));z-index:39}}   /* --mm-navh: 화면 스크립트가 잰 하단 탭 높이(안전 여백 포함) */
+@media (max-width:1179px){.mm-bar{bottom:var(--mm-navh, calc(52px + var(--sab)));z-index:39}}   /* --mm-navh: 화면 스크립트가 잰 하단 탭 높이(안전 여백 포함) */
 /* 터치 폭의 뜬 ＋(44~48px, `shell.css` `.fab`)는 하단 탭 위 오른쪽 끝에 서서 줄과 겹친다 — 그 자리를 비워 「저장」이 ＋ 밑에 안 들어간다. 제자리(`data-idle`)
    에서도 비운다(고치기 시작할 때 단추가 옆으로 안 튄다) */
 @media (max-width:1179px) and (pointer:coarse){.mm-bar{padding-right:56px}}
@@ -276,7 +276,7 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
 /* 붙은 저장 줄(과 1179 밑 하단 탭) 밑에 행이 숨지 않게 — 초점이 와 굴러오는 행의 바닥 여백. 줄 높이는 화면 스크립트가 4의 배수로
    올려 `--mm-barh` 로 내린다(제자리면 0, 판단 30) */
 .mm-row,.mm-hintli,.mm-ghead,.mm-hint{scroll-margin-bottom:calc(var(--mm-barh, 0px) + 8px)}
-@media (max-width:1179px){.mm-row,.mm-hintli,.mm-ghead,.mm-hint{scroll-margin-bottom:calc(var(--mm-barh, 0px) + 8px + var(--mm-navh, calc(52px + env(safe-area-inset-bottom))))}}
+@media (max-width:1179px){.mm-row,.mm-hintli,.mm-ghead,.mm-hint{scroll-margin-bottom:calc(var(--mm-barh, 0px) + 8px + var(--mm-navh, calc(52px + var(--sab))))}}
 /* 상태 글은 말줄임하지 않고 접힌다(600 밑 폭도) */
 .mm-stat{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:var(--mm-ctl);color:var(--muted);white-space:normal}
 .mm-stat b{color:var(--text);font-weight:600}
@@ -300,7 +300,7 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
 /* 폭은 글 폭(max-content)까지 — `left:50%` 로 선 상자는 줄어드는 폭이 창의 반이라 390 에서 「저장/했다」「되돌리/기」로 낱말 중간이 갈렸다(Task 8 사본) */
 .toast.mm-toast{animation:none;opacity:1;display:flex;align-items:center;gap:12px;white-space:normal;word-break:keep-all;width:max-content;
   max-width:calc(100vw - 32px);bottom:64px}
-@media (max-width:1179px){.toast.mm-toast{bottom:calc(124px + env(safe-area-inset-bottom))}}
+@media (max-width:1179px){.toast.mm-toast{bottom:calc(124px + var(--sab))}}
 .toast.mm-toast button{flex:none;white-space:nowrap;min-height:32px;padding:0 12px;border:1px solid var(--bg);border-radius:8px;background:none;color:inherit;
   font-family:inherit;font-size:inherit;font-weight:600;cursor:pointer}
 @media (pointer:coarse){.toast.mm-toast button{min-height:44px}}

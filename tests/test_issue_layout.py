@@ -49,7 +49,7 @@ def test_dom_order_one_for_all_widths():
     """네 자리는 비어도 늘 있고 차례는 답할 결정, 리포트, 기록, 본문, 옆 칸 하나다."""
     for iid in (_issue(), _issue(decision=True, report=True)):
         html = _page(iid)
-        at = _at(html, '<div class="id-wrap"><div class="id-grid"><div class="id-main">', *AREAS, SIDE)
+        at = _at(html, f'<div class="id-wrap" data-foldmem="issue/{iid}"><div class="id-grid"><div class="id-main">', *AREAS, SIDE)
         assert at == sorted(at), at
     top, rep, log, body, side = _at(html, *AREAS, SIDE)
     assert top < html.index('id="idec"') < rep < html.index("issue-docs", rep) < log < html.index('class="card isec tlsec"') < body

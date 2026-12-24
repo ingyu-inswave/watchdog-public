@@ -659,3 +659,23 @@ def test_쓰던_글의_열쇠는_판마다_다르다():
     assert _pure("draftKeys(null, '')") == ["wd-new-draft", "wd-new-files"]
     keys = [_pure(f"draftKeys({json.dumps(p)}, {json.dumps(t)})")[0] for p, t in (("aa/", ""), ("bb/", ""), ("aa/trust", "가"), ("aa/trust", "나"))]
     assert len({*keys, "wd-new-draft"}) == 5
+
+
+def test_launch_line_names_the_model_that_really_launches(monkeypatch, tmp_path):
+    """저장값이 API 모델이어도 「구동기」가 claude 면 실제로 뜨는 것을 말한다(이슈 #20644)."""
+    import driver
+    helpers.fake_driver(monkeypatch, tmp_path)
+    import fakedrv_core
+    monkeypatch.setattr(fakedrv_core, "MODELS", driver.Models(("fake-small", "fake-big"), ("low", "turbo"), "fake-small"))
+    c = tracker.connect()
+    try:
+        defaults.put(c, "launch.model", "fake-big")
+        defaults.put(c, "launch.effort", "turbo")
+        got = {}
+        for on in ("claude", "api"):
+            defaults.put(c, "driver.on", on)
+            got[on] = newissue._launch_line(newissue._launch_defaults())
+    finally:
+        c.close()
+    assert "(지금 opus · 머지 전 확인)" in got["claude"]
+    assert "(지금 fake-big · turbo · 머지 전 확인)" in got["api"]

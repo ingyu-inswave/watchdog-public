@@ -22,15 +22,15 @@ from test_namesrc import CONFIGKEY, CONFIGKEY_LINE, DDL, DDL_LINE, SMSC, build_n
 
 @pytest.fixture(autouse=True)
 def _roomy_deadlines(monkeypatch):
-    """마감(20~250ms)을 넉넉히 편다 — 순위를 보는 시험이 부하 걸린 기계에서 마감에 잘려 흔들리지 않게. 마감 자체는
-    `test_search_stream.py::test_name_deadline_20ms_cut_ratio_reported` 가 본다."""
+    """먼저 보내는 때(20~250ms)를 넉넉히 편다 — 순위를 보는 시험은 기여자마다 조각 하나를 본다. 그 동작 자체는
+    `test_search_stream.py` 가 본다."""
     monkeypatch.setattr(searchstream, "CONTRIBUTORS",
-                        tuple(c._replace(deadline_ms=max(c.deadline_ms, 5000)) for c in searchstream.CONTRIBUTORS))
+                        tuple(c._replace(soft_ms=max(c.soft_ms, 5000)) for c in searchstream.CONTRIBUTORS))
 
 
 def _top(q, **kw):
     """(위쪽 묶음 순위 배열, 이름 조각 note, 조각들)."""
-    chunks = [json.loads(b) for b in searchstream.response(q, **kw)]
+    chunks = [json.loads(b) for b in searchstream.response(q, **kw) if b.strip()]
     rows, seen, note = [], set(), None
     for ch in chunks:
         if ch["contrib"] == "name":

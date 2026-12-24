@@ -16,6 +16,7 @@
 #sessionchat.talk .ln.mine>div{justify-self:end;min-width:0;max-width:min(85%,560px);background:var(--mine-bg);border-radius:12px;padding:calc(var(--zk,1px) * 8) 12px calc(var(--zk,1px) * 8) 16px;
   box-shadow:inset 4px 0 0 var(--mine-edge),inset 0 0 0 1px var(--mine-line)}
 #sessionchat.talk .ln.mine .who{display:block;font-size:var(--fs-meta);font-weight:600;color:var(--text);margin-bottom:calc(var(--zk,1px) * 4)}
+#sessionchat.talk .ln.mine :is(.who,.dec-pick){overflow-wrap:anywhere}     /* 결정 제목·보기에도 경로가 든다(이슈 #20608) */
 #sessionchat.talk .ln.mine .lad{justify-content:flex-end}
 /* 결정 카드에 쓴 내 글(이슈 #20260) — 머리는 결정 기록 링크(글 색 그대로, 밑줄은 누를 때), 고른 보기는 흐린 작은 줄 */
 #sessionchat.talk .ln.mine.decmine .who a{color:inherit;text-decoration:none}
@@ -51,7 +52,7 @@
 #sessionchat.talk .ln.hist.acc>.msr{color:var(--accent)}
 #sessionchat.talk details.more>summary{display:inline;cursor:pointer;color:var(--accent);list-style:none;margin-left:8px}
 #sessionchat.talk details.more>summary::-webkit-details-marker{display:none}
-#sessionchat.talk details.more .full{white-space:pre-wrap;margin-top:calc(var(--zk,1px) * 4);padding:calc(var(--zk,1px) * 8) 12px;background:var(--surface-2);border-radius:8px;color:var(--text)}
+#sessionchat.talk details.more .full{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:calc(var(--zk,1px) * 4);padding:calc(var(--zk,1px) * 8) 12px;background:var(--surface-2);border-radius:8px;color:var(--text)}
 
 /* 이음매(판단 10·11·12) — 가는 선 사이 가운데 글, 그 아래 겹침 글·잘린 앞부분·인계 지시문 */
 #sessionchat.talk .seam{display:grid;grid-template-columns:minmax(16px,1fr) auto minmax(16px,1fr);column-gap:8px;row-gap:calc(var(--zk,1px) * 4);
@@ -64,7 +65,7 @@
 #sessionchat.talk .seam .seamsub,#sessionchat.talk .seam .ho{grid-column:1/-1;text-align:center;font-size:var(--fs-meta)}
 #sessionchat.talk .seam .ho>summary{display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:var(--accent);list-style:none}
 #sessionchat.talk .seam .ho>summary::-webkit-details-marker{display:none}
-#sessionchat.talk .seam .ho .full{text-align:left;white-space:pre-wrap;margin-top:calc(var(--zk,1px) * 4);padding:calc(var(--zk,1px) * 8) 12px;background:var(--surface-2);border-radius:8px;color:var(--text);font-size:var(--fs-code)}
+#sessionchat.talk .seam .ho .full{text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:calc(var(--zk,1px) * 4);padding:calc(var(--zk,1px) * 8) 12px;background:var(--surface-2);border-radius:8px;color:var(--text);font-size:var(--fs-code)}
 #sessionchat.talk .seam.sfold{cursor:pointer;border-radius:8px}
 #sessionchat.talk .seam.sfold:hover{background:var(--surface-2)}
 #sessionchat.talk .seam.sfold .msr{transition:transform var(--t-med) var(--ease-std)}
@@ -222,7 +223,7 @@ html:has(#sessionchat.talk),body:has(#sessionchat.talk){height:100%;overflow:hid
 body:has(#sessionchat.talk){padding:0}
 @media (min-width:1180px){body:has(#sessionchat.talk):not(.nochrome){padding:0 0 0 var(--rail)}}   /* 따로 연 창(`nochrome`)엔 레일이 없다 — 그 폭을 비우지 않는다(#20485 5-5) */
 /* 쓰는 마크 표지와 띠는 대화 면에도 선다(이슈 #20568 판단 7) — 바닥 칸 윗변 위. 앵커를 모르는 브라우저는 빈 바닥 칸 높이로 어림한다 */
-body:has(#sessionchat.talk) :is(.markchip,.markbar){bottom:calc(128px + env(safe-area-inset-bottom))}
+body:has(#sessionchat.talk) :is(.markchip,.markbar){bottom:calc(128px + var(--sab))}
 @supports (anchor-name:--a){
   #sessionchat.talk>.sc-dockwrap{anchor-name:--tkdock}
   body:has(#sessionchat.talk) :is(.markchip,.markbar){position-anchor:--tkdock;bottom:calc(anchor(top) + 8px)}
@@ -563,14 +564,16 @@ body:has(#sessionchat.talk) :is(.markchip,.markbar){bottom:calc(128px + env(safe
   #sessionchat.talk .dc-below{width:auto}
   #sessionchat.talk .dc-sendall{width:auto;min-width:200px;min-height:44px;margin-left:auto}
 }
-/* 폰 — 카드가 펴진 동안 모델 줄이 비키고, 카드 테를 걷어 화면 폭을 다 쓴다(이슈 #20562 판단 9·10). 넘김 줄이 비키는 것은 web/issuewin.css 몫이고,
-   그 줄이 들고 있던 바닥 여백(`safe-area`)은 답 칸이 대신 든다 */
+/* 폰 — 카드가 펴진 동안 모델 줄이 비키고, 카드 테를 걷어 화면 폭을 다 쓴다(이슈 #20562 판단 9·10). 바닥 여백
+   (`--sab`)은 답 칸이 든다 */
 @media (max-width:1179px) and (pointer:coarse){
+  /* 하단 메뉴가 없는 대화 면(단계 이동을 끈 폰)은 작성 줄이 화면 바닥에 닿으니 홈 표시줄 자리를 스스로 비운다(이슈 #20651). 단계 칸은 껍데기가 비운다 */
+  body:not(.stage) #sessionchat.talk>.sc-dockwrap{padding-bottom:max(12px,var(--sab))}
   #sessionchat.talk.dc-on>.sc-dockwrap{padding:0}
   #sessionchat.talk.dc-on>.sc-dockwrap>.tk-subrow{display:none}
   #sessionchat.talk .sc-decslot>.dc{margin:0;border:0;border-radius:0}
   #sessionchat.talk .dc .dc-body{padding:8px 16px 12px}
-  #sessionchat.talk .dc .dc-ans,#sessionchat.talk .dc .dc-rans{padding-right:16px;padding-bottom:calc(8px + env(safe-area-inset-bottom));padding-left:16px}
+  #sessionchat.talk .dc .dc-ans,#sessionchat.talk .dc .dc-rans{padding-right:16px;padding-bottom:calc(8px + var(--sab));padding-left:16px}
   #sessionchat.talk .dc-pg .dc-all{min-height:44px;border-color:transparent;background:none;color:var(--accent)}
   #sessionchat.talk.dc-on .dc-outs{margin:8px 16px}
   #sessionchat.talk .tk-dec{margin-bottom:0}      /* 접은 띠와 편 접기 줄의 세로 자리를 맞춘다 */
@@ -740,6 +743,24 @@ html.vz-pinch #sessionchat.talk{touch-action:pan-x pan-y}
 #sessionchat.talk>.sc-body .md h6{margin:calc(var(--zk) * 10) 0 calc(var(--zk) * 4)}
 #sessionchat.talk>.sc-body .md hr{margin:calc(var(--zk) * 8) 0}
 #sessionchat.talk>.sc-body .md pre:not(.cblk pre){margin:calc(var(--zk) * 7) 0;padding-top:calc(var(--zk) * 9);padding-bottom:calc(var(--zk) * 9)}
+/* 세션 글 간격(이슈 #20662, 보기 설정 `view.talk_gap` — 문서 뿌리 `data-talk-gap`) — 1 은 위 값 그대로라 규칙이 없고 2~5 가 아래를 탄다. 줄
+   간격이 문단 사이와 거의 같으면(20px 과 26px) 긴 답이 한 덩어리로 보여 읽던 자리를 놓친다. 그래서 줄 간격보다 문단 사이를, 문단 사이보다
+   소제목 앞을 뚜렷이 넓히고 그 차이를 단계마다 지킨다. 한글은 낱말 가운데서 줄이 바뀌지 않는다(긴 경로는 셸 `.md` 의 `overflow-wrap` 이 끊는다).
+   코드 울타리와 표는 안쪽 줄 간격을 그대로 두고 앞뒤 여백만 표가 따른다. 단계 값은 수(`--gl` 줄, `--gp` 문단, `--gi` 목록 항목, `--gh` 소제목
+   앞, `--gb` 소제목 뒤, `--gr` 가로줄)이고 쓰는 자리에서 `--zk` 를 곱해 글자 크기 손잡이를 따른다 */
+:root[data-talk-gap="2"]{--gl:1.55;--gp:9;--gi:4;--gh:20;--gb:6;--gr:12}
+:root[data-talk-gap="3"]{--gl:1.65;--gp:12;--gi:6;--gh:26;--gb:8;--gr:16}
+:root[data-talk-gap="4"]{--gl:1.8;--gp:16;--gi:8;--gh:32;--gb:10;--gr:20}
+:root[data-talk-gap="5"]{--gl:2;--gp:20;--gi:10;--gh:38;--gb:12;--gr:24}
+:root[data-talk-gap]:not([data-talk-gap="1"]) #sessionchat.talk>.sc-body .ln.say .md :is(p,li,blockquote,h3,h4,h5,h6){line-height:var(--gl);word-break:keep-all}
+:root[data-talk-gap]:not([data-talk-gap="1"]) #sessionchat.talk>.sc-body .ln.say .md :is(.cblk,.mdt){line-height:1.45;word-break:normal}
+:root[data-talk-gap]:not([data-talk-gap="1"]) #sessionchat.talk>.sc-body .ln.say .md :is(p,ul,ol,blockquote,.mdt){margin-top:calc(var(--zk) * var(--gp));margin-bottom:calc(var(--zk) * var(--gp))}
+:root[data-talk-gap]:not([data-talk-gap="1"]) #sessionchat.talk>.sc-body .ln.say .md :is(li,li>p,li>ul,li>ol){margin-top:calc(var(--zk) * var(--gi));margin-bottom:calc(var(--zk) * var(--gi))}
+:root[data-talk-gap]:not([data-talk-gap="1"]) #sessionchat.talk>.sc-body .ln.say .md :is(h3,h4){font-size:calc(var(--zk) * 16)}
+:root[data-talk-gap]:not([data-talk-gap="1"]) #sessionchat.talk>.sc-body .ln.say .md :is(h3,h4,h5,h6){margin:calc(var(--zk) * var(--gh)) 0 calc(var(--zk) * var(--gb))}
+:root[data-talk-gap]:not([data-talk-gap="1"]) #sessionchat.talk>.sc-body .ln.say .md hr{margin:calc(var(--zk) * var(--gr)) 0}
+:root[data-talk-gap]:not([data-talk-gap="1"]) #sessionchat.talk>.sc-body .ln.say .md>:first-child{margin-top:calc(var(--zk) * 4)}
+:root[data-talk-gap]:not([data-talk-gap="1"]) #sessionchat.talk>.sc-body .ln.say .md>:last-child{margin-bottom:calc(var(--zk) * 4)}
 /* 흐름 안에 남은 고정 크기 글자(이슈 2327) — 셸 `.pill`(11.5px)을 쓰는 첨부 파일 알약·「지워진 파일」, 셸 `code`·`.meta`(12px)를 쓰는
    본문 속 코드와 「백그라운드 작업 끝 알림」, 셸 `.btn.sm` 을 쓰는 [다 보기]가 57% 에서도 100% 크기로 튀었다. 100% 는 셸 값 그대로다.
    파일 알약은 터치 높이 44 도 같은 비율로 줄되 `--hit` 24px 이 받친다. 그림·영상·음성 칸과 재생 단추(44px)는 글자가 아니라
@@ -822,13 +843,20 @@ html.here-on #sessionchat.talk .sc-newc{visibility:hidden}
 
 /* 폭(판단 32) — 흐름은 레일 오른쪽 폭 전부다. 셸 `body > *` 의 읽기 폭 상한 `--colcap`(1600 이상 창 1280px)이 대화 면 뿌리에도
    걸려 1920 창에서 흐름이 1280px 였다 — 집중 보기(`html.zen body`)와 같은 꼴로 대화 면을 가진 body 에서만 푼다. 넓은 창(판 1 폰
-   판정의 반대)에서는 글 덩어리만 160ch 로 묶는다 — 세션 글 문단(코드 울타리·칠한 울타리·표는 빼고), 이력 줄 글, 다른 세션 줄,
-   전문 펼치기 글, 접힌 줄 몸, 인계 전문. 내 말풍선은 넓은 창에서 min(85%,160ch), 폰은 위 기본값 min(85%,560px) 그대로다.
+   판정의 반대)에서는 글 덩어리만 `--talkw` 로 묶는다(설정 `talk.width`, 이슈 #20662 — 넓게 160ch·중간 120ch·짧게 90ch) — 세션 글 문단(코드 울타리·칠한 울타리·표는 빼고), 이력 줄 글, 다른 세션 줄,
+   전문 펼치기 글, 접힌 줄 몸, 인계 전문. 내 말풍선은 넓은 창에서 min(85%,`--talkw`), 폰은 위 기본값 min(85%,560px) 그대로다.
    도구 카드·코드 울타리·표·바닥 칸은 흐름 폭이고, 시각 칸은 `.ln` 격자 끝 칸이라 흐름 오른쪽 끝이다 */
 body:has(#sessionchat.talk){--colcap:none}
+#sessionchat.talk[data-width=mid]{--talkw:120ch}
+#sessionchat.talk[data-width=short]{--talkw:90ch}
+/* 프리텐다드는 0 이 넓어(0.64em, 노토 0.57em) 같은 ch 로 묶으면 줄이 12% 길어진다 — 글꼴을 바꿔도 줄이 그 자리에서 꺾이게 노토의 ch 폭을 em 으로 적는다.
+   글꼴이 늦게 와도 폭이 안 바뀐다. 터미널 테마는 고정폭 글꼴이 이기니 뺀다 */
+:root[data-talk-font=pretendard]:not([data-theme^=term]) #sessionchat.talk{--talkw:91.5em}
+:root[data-talk-font=pretendard]:not([data-theme^=term]) #sessionchat.talk[data-width=mid]{--talkw:68.6em}
+:root[data-talk-font=pretendard]:not([data-theme^=term]) #sessionchat.talk[data-width=short]{--talkw:51.5em}
 @media (min-width:1180px),(pointer:fine){
-  #sessionchat.talk .ln.say .md>:not(pre):not(.cblk):not(.mdt),#sessionchat.talk .ln.hist .tx,#sessionchat.talk .ln.other>div,#sessionchat.talk details.more .full,#sessionchat.talk details.ln.fold .fbody,#sessionchat.talk .seam .ho .full{max-width:160ch}
-  #sessionchat.talk .ln.mine>div{max-width:min(85%,160ch)}
+  #sessionchat.talk .ln.say .md>:not(pre):not(.cblk):not(.mdt),#sessionchat.talk .ln.hist .tx,#sessionchat.talk .ln.other>div,#sessionchat.talk details.more .full,#sessionchat.talk details.ln.fold .fbody,#sessionchat.talk .seam .ho .full{max-width:var(--talkw,160ch)}
+  #sessionchat.talk .ln.mine>div{max-width:min(85%,var(--talkw,160ch))}
 }
 
 /* 작성 줄 — 글 칸이 남은 폭, 클립·보내기는 오른쪽. 미리보기·오류·잠금 안내는 그 위 한 줄 */
@@ -966,6 +994,21 @@ body:has(#sessionchat.talk){--colcap:none}
    내 글 꼴을 바꾼다. 고르기는 `web/talkzoom.js`, 칠한 칸 토큰 색은 `talkview._theme_hl_css` 가 테마마다 pygments 스타일(`talkview.THEME_HL`)로 덮는다. */
 #sessionchat.talk{--talk-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Apple SD Gothic Neo","Noto Sans KR","Noto Sans",
   "Noto Sans CJK KR","Malgun Gothic",sans-serif;font-family:var(--talk-sans)}
+/* 고른 글꼴(이슈 #20662, 보기 설정 `view.talk_font` — 문서 뿌리 `data-talk-font`) — `--talk-sans` 만 갈린다. `noto` 는 위 스택 그대로라 규칙이
+   없다(리눅스에서 한글 Noto Sans CJK KR, 영문 Noto Sans). 프리텐다드와 IBM 플렉스는 받은 원본 파일 그대로다(OFL 1.1 — `assets/LICENSE`,
+   Pretendard 는 예약된 이름이라 줄인 파일을 만들지 않는다). 그 글꼴을 쓰는 글자가 그려질 때만 받고, 기기에 깔린 판은 쓰지 않는다(D2Coding 과
+   같은 까닭, 결정 2295.3). 주소의 `?v=` 는 파일 md5 앞 10자다(그물 `tests/test_talk_theme.py`). 없는 글자는 뒤의 스택이 잇는다 */
+@font-face{font-family:"Pretendard Talk";font-style:normal;font-weight:400;font-display:swap;
+  src:url(/assets/pretendard.woff2?v=76a1283c27) format("woff2")}
+@font-face{font-family:"Pretendard Talk";font-style:normal;font-weight:700;font-display:swap;
+  src:url(/assets/pretendard-bold.woff2?v=33860c9446) format("woff2")}
+@font-face{font-family:"Plex KR Talk";font-style:normal;font-weight:400;font-display:swap;
+  src:url(/assets/plexkr.woff2?v=71457bebb0) format("woff2")}
+@font-face{font-family:"Plex KR Talk";font-style:normal;font-weight:700;font-display:swap;
+  src:url(/assets/plexkr-bold.woff2?v=3788a7d1c9) format("woff2")}
+:root[data-talk-font=pretendard] #sessionchat.talk{--talk-sans:"Pretendard Talk","Noto Sans CJK KR","Noto Sans KR","Malgun Gothic",sans-serif}
+:root[data-talk-font=plex] #sessionchat.talk{--talk-sans:"Plex KR Talk","Noto Sans CJK KR","Noto Sans KR","Malgun Gothic",sans-serif}
+:root[data-talk-font=notocjk] #sessionchat.talk{--talk-sans:"Noto Sans CJK KR","Noto Sans KR",-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
 #sessionchat.talk code,#sessionchat.talk samp,#sessionchat.talk pre,#sessionchat.talk .sc-body kbd{font-family:var(--mono)}   /* kbd 는 흐름 글 속 것만 — 머리·메뉴·작성 줄의 글쇠는 셸 기본값(글꼴 상속, #20278 규칙 2-5) */
 
 /* 터미널 테마 — 글자는 전부 고정폭 하나(셸 `.sc` 의 `--mono` 도 같은 글꼴로). 컨트롤 테두리(`--control-border: var(--muted)`)는 셸 팔레트가 든다 */
@@ -1164,7 +1207,7 @@ body:has(#sessionchat.talk){--colcap:none}
 #sessionchat.talk>.tk-bgp{position:fixed;z-index:15;display:flex;flex-direction:column;box-sizing:border-box;padding-top:8px;overflow:hidden;background:var(--surface);
   border:1px solid var(--border);border-radius:12px;box-shadow:var(--pop-shadow);opacity:0;transform:translateY(8px);
   transition:opacity 300ms cubic-bezier(0.2,0,0,1),transform 300ms cubic-bezier(0.2,0,0,1)}
-#sessionchat.talk>.tk-bgp[data-at=ph]{border-width:1px 0 0;border-radius:16px 16px 0 0;padding-bottom:env(safe-area-inset-bottom,0px);transform:translateY(100%)}
+#sessionchat.talk>.tk-bgp[data-at=ph]{border-width:1px 0 0;border-radius:16px 16px 0 0;padding-bottom:var(--sab);transform:translateY(100%)}
 #sessionchat.talk>.tk-bgp.in{opacity:1;transform:none;transition-timing-function:cubic-bezier(0.05,0.7,0.1,1)}
 #sessionchat.talk>.tk-bgp[hidden]{display:none}
 .tk-bgp>.tk-bg{flex:1 1 auto}
@@ -1432,7 +1475,7 @@ body:has(#sessionchat.talk){--colcap:none}
 .tm-x .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
 .tm-lead{margin:0 0 12px;color:var(--muted);font-size:var(--fs-code);line-height:1.5}
 .tm-fld{min-width:0;margin:0 0 16px}
-.tm-lg{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:0 0 4px;font-size:var(--fs-code);
+.tm-lg{overflow-wrap:normal;display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:0 0 4px;font-size:var(--fs-code);
   font-weight:var(--w-strong)}
 .tm-hint{color:var(--muted);font-size:var(--fs-meta);font-weight:400}
 .tm-seg{display:flex;border:1px solid var(--control-border);border-radius:8px;overflow:hidden}
@@ -1442,6 +1485,12 @@ body:has(#sessionchat.talk){--colcap:none}
 .tm-seg>button:hover{background:var(--surface-2)}
 .tm-seg>button[aria-checked=true]{background:var(--sel-bg);font-weight:var(--w-strong);box-shadow:inset 0 0 0 2px var(--accent)}
 .tm-seg>button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+/* 모델 칸 — 이름이 많거나 길면 줄을 바꾼다(이슈 #20644). 왼쪽·위 1px 겹침은 바깥 테두리가 잘라 낸다 */
+.tm-seg.tm-wrap{flex-wrap:wrap}
+.tm-seg.tm-wrap>button{flex:1 1 30%;min-width:min-content;margin:-1px 0 0 -1px;padding:2px 4px;border-top:1px solid var(--control-border);
+  border-left:1px solid var(--control-border);overflow-wrap:break-word}
+.tm-seg>button:disabled{background:var(--surface-2);color:var(--muted);opacity:.6;cursor:default}
+.tm-fitn{margin:6px 0 0;color:var(--muted);font-size:var(--fs-meta);line-height:1.5;overflow-wrap:anywhere}
 .tm-moved{display:flex;align-items:center;gap:4px;margin:0 0 12px;padding:8px 12px 8px 8px;border-left:2px solid var(--warn);
   border-radius:0 8px 8px 0;background:var(--surface-2);font-size:var(--fs-code)}
 .tm-moved .msr{flex:none;font-size:calc(20px * var(--uz, 1));color:var(--warn);vertical-align:0}
@@ -1471,7 +1520,7 @@ body:has(#sessionchat.talk){--colcap:none}
   font-size:var(--fs-body);font-weight:400;text-decoration:none;font-variant-numeric:tabular-nums;cursor:pointer}
 .tm-sh .tm-b:hover{background:var(--surface-2)}
 .tm-sh .tm-b .msr{font-size:calc(20px * var(--uz, 1));vertical-align:0}
-.tm-sh .tm-b[disabled]{background:var(--surface-2);color:var(--muted);cursor:not-allowed}
+.tm-sh .tm-b:is([disabled],[aria-disabled=true]){background:var(--surface-2);color:var(--muted);cursor:not-allowed}
 .tm-sh .tm-b.wide{width:100%}
 /* 뜬 칸 그릇 — 데스크톱은 연 손잡이 옆(자리는 JS 가 `data-at` 과 함께 준다, 폭 360·모서리 12·그림자), 폰 대체(셸 시트가 없을 때)는
    바닥에 붙은 칸(모서리 16). 열기 전환 300ms, 움직임 줄이기면 없다. 닫기는 전환 없이 바로 숨는다(talkmenu.js `shut` — 아래 바탕
@@ -1483,7 +1532,7 @@ body:has(#sessionchat.talk){--colcap:none}
 #sessionchat.talk>.tk-msheet[data-at=down]{transform:translateY(-8px)}
 #sessionchat.talk>.tk-msheet.in{opacity:1;transform:none;transition-timing-function:cubic-bezier(0.05,0.7,0.1,1)}
 #sessionchat.talk>.tk-msheet[data-at=ph]{left:0;right:0;bottom:0;width:auto;max-width:none;max-height:85vh;border-width:1px 0 0;
-  border-radius:16px 16px 0 0;padding-bottom:env(safe-area-inset-bottom,0px);transform:translateY(100%)}
+  border-radius:16px 16px 0 0;padding-bottom:var(--sab);transform:translateY(100%)}
 #sessionchat.talk>.tk-msheet[data-at=ph].in{transform:none}
 #sessionchat.talk>.tk-msheet[hidden]{display:none}
 @media (prefers-reduced-motion:reduce){#sessionchat.talk>.tk-msheet{transition:none}}
@@ -1707,6 +1756,9 @@ dialog.tk-bodypop>.tk-bpin{flex:1 1 auto;min-height:0}
 .tk-bpin .tk-bpi{margin:0;padding:0 16px 8px;border-bottom:1px solid var(--border);font-size:calc(16px * var(--uz, 1));font-weight:600;line-height:1.4}
 .tk-bpin .tk-bpn{color:var(--muted);font-weight:400;font-variant-numeric:tabular-nums}
 .tk-bpin .tk-bpb{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px 16px}
+/* 셸 시트 안에서는 이 칸이 아니라 시트가 구른다 — 높이가 안 묶여 제 몫으로 굴릴 것이 없는데 넘침 막이가 남으면 본문에서 시작한 손짓이
+   시트로 못 넘어간다(이슈 #20688, 그물 tests/live/sheet-body-drag.mjs) */
+.sheet .tk-bpin .tk-bpb{overscroll-behavior-y:auto}
 .tk-bpin .tk-bpb>.md{font-size:calc(14px * var(--uz, 1));line-height:1.5}
 .tk-bpin .tk-bpb>.md>:first-child{margin-top:0}
 .tk-bpin .tk-bpe{margin:8px 0;color:var(--muted)}

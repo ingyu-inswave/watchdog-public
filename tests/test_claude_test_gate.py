@@ -2625,3 +2625,19 @@ def test_rerun_last_line_is_the_result_line_despite_noise(gate, monkeypatch):
     ok, summary, _failed, _flaky = gate._pytest_lane(gate.WD, "tests/")
     assert ok is False
     assert summary == "rc=1 · 1 failed, 9 passed in 1.0s · 재실행도 빨강(1 failed in 0.5s)"
+
+
+def test_python_flag(gate, tmp_path):
+    """`--python <경로>`(이슈 #20670) — 그 파이썬으로 다시 띄운다. 못 띄우면 말없이 지금 파이썬으로 돌지 않고 거절한다."""
+    assert gate.take_python(["--no-stop", "--python", "~/py", "--here"]) == (["--no-stop", "--here"], "~/py")
+    assert gate.take_python(["--no-stop"]) == (["--no-stop"], None)
+    for bad in (["--python"], ["--python", "--no-stop"]):
+        with pytest.raises(ValueError):
+            gate.take_python(bad)
+    py = tmp_path / "py"
+    with pytest.raises(ValueError):
+        gate.python_argv(str(py), [])
+    py.write_text("#!/bin/sh\n")
+    py.chmod(0o755)
+    assert gate.python_argv(str(py), ["--no-stop"], me="/x/claude-test") == [str(py), "/x/claude-test", "--python", str(py), "--no-stop"]
+    assert gate.python_argv(str(py), [], running=str(py)) is None

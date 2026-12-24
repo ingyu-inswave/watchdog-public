@@ -791,7 +791,7 @@
     G.cancel();   /* 화면을 떠나면 유예 중인 답은 버린다(판단 32) — 새 탭으로 가도 같다 */
     /* 드로어 바로가기(target=_blank, 이슈 #1015)는 새 탭 — 관제소 탭을 갈아 치우지 않는다.
        keydown 은 사용자 동작이라 팝업 차단에 안 걸린다. */
-    if(a.target==='_blank')window.open(a.href,'_blank','noopener');
+    if(a.target==='_blank'){ if(!(window.wdPopout&&window.wdPopout.follow(a)))window.open(a.href,'_blank','noopener'); }          /* 관제소 화면이면 누름처럼 따로 창(이슈 #20665) */
     else if(!(window.wdSec&&window.wdSec.claim(a.href)))go(a.href);   /* 조수(`/secretary`)는 누름 규칙 하나가 받는다(web/secretary.js) */
   }
   /* 메뉴 없는 창 속 문서(조수 창의 대화 — 이슈 #20243 판 2)의 g+글자 — 같은 출처 부모의 메뉴 줄이 조수(`/secretary`)면 부모의 누름 규칙이
@@ -1200,6 +1200,17 @@
     if(w&&typeof w.bump==='function'){w.bump(d);return true;}
     return false;
   }
+  /* 대화 줄 간격 한 단계(이슈 #20662) — Alt+= · Alt++ · Alt+-(숫자판 포함). 대화가 보이는 문서에서만 받는다: 대화 면, 대화 목록(옆 칸 대화가 `storage`
+     로 따라온다), 이슈 창이 열린 목록. 다른 화면은 바뀐 것이 안 보여 흘린다. 자판 배열과 한글 상태에 안 흔들리게 `e.code` 로 읽는다. 글 칸에서도
+     받는다 — 답을 읽을 때 커서는 대개 작성 칸에 있다. 맥은 글 칸의 Option+- 가 글자(–)라 비킨다 */
+  var GAP_KEY={Equal:1,NumpadAdd:1,Minus:-1,NumpadSubtract:-1};
+  function gapKey(e,editing){
+    var d=GAP_KEY[e.code],w=window.wdView,iw=window.wdIssueWin;
+    if(!d||!e.altKey||e.ctrlKey||e.metaKey||!w||typeof w.bumpGap!=='function')return false;
+    if(!window.talkZoom&&!(window.wdPlainRow&&window.wdPlainRow.step)&&!(iw&&iw.isOpen&&iw.isOpen()))return false;
+    if(editing&&/Mac/.test(navigator.platform||''))return false;
+    w.bumpGap(d);return true;
+  }
   function submitForm(el){
     var f=el.form;if(!f||!f.requestSubmit)return;
     /* 제출자는 첫 submit 버튼 — 텍스트 입력의 암묵 제출과 같은 규칙(스펙 3c) */
@@ -1264,6 +1275,7 @@
         }
         return;
       }
+      if(gapKey(e,editing)){e.preventDefault();return;}
       if(editing||mod||e.altKey)return;
       /* Home/End(#2345 판단 9) — 행에 포커스가 있을 때만 그 자리(2단 화면이면 목록·상세 칸 안) 첫·끝 행으로. 본문 포커스면
          브라우저 그대로(맨 위·맨 아래 스크롤). 행 메뉴(rowmenu.js 가 Home/End 를 받는다)·방향키 부품 화면은 손대지 않는다. */

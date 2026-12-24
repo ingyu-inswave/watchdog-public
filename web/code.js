@@ -37,6 +37,7 @@
     for(var j=0;j<todo.length;j++)todo[j][0].scrollLeft+=todo[j][1];
   }
   fit(box);
+  window._hitsFit=function(){fit(box)};      // 스크립트가 편 파일(모두 펼치기·기억, web/foldall.js)은 change 가 없어 여기로 부른다
   // 접혀 있던 파일을 펴면 그 안 줄도 같은 자리로.
   document.addEventListener('change',function(e){
     var t=e.target;

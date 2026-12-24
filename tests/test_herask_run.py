@@ -208,6 +208,17 @@ def test_받아_둔_답은_안_부른다(fake, conn):
     assert len(fake.calls()) == 1
 
 
+def test_답의_머리가_물은_글의_저장소를_준다(fake, monkeypatch):
+    """새로 부른 답(`begin`)과 다시 연 답(`thread`) 모두 — 다른 화면에서 열어도 물은 글의 것이다(이슈 #20636)."""
+    monkeypatch.setattr(docs_page, "src_repo_docs", lambda: ("edge", "docs"))
+    head = _ask()[0]
+    assert (head["t"], head["repo"]) == ("begin", "edge")
+    row, = _rows(hr.follow(str(head["root"]), "/issues/1/talk"))
+    assert (row["t"], row["repo"]) == ("thread", "edge") and row["from"]
+    monkeypatch.setattr(docs_page, "src_repo_docs", lambda: None)
+    assert _ask(again=True)[0]["repo"] == ""
+
+
 def test_다른_물음을_적었으면_받아_둔_답을_안_낸다(fake):
     first = _ask()[0]["root"]
     assert _ask(q="누가 만들었나")[0]["t"] == "begin"
@@ -487,6 +498,48 @@ def test_이어_묻기는_세_번(fake, conn):
     assert [round(r["cost_usd"], 4) for r in herask_db.thread(conn, root)] == [0.02] * 4       # 누적값에서 앞의 합을 뺐다
 
 
+def _flag(call, name):
+    return call["argv"][call["argv"].index(name) + 1]
+
+
+def test_이어_묻기는_모델은_첫_물음의_것이고_effort_와_시한은_지금_설정이다(fake, conn):
+    defaults.put(conn, "here.model", "opus")
+    defaults.put(conn, "here.effort", "max")
+    rows = _ask()
+    root = rows[0]["root"]
+    assert rows[0]["wait"] == 145_000
+    first = fake.calls()[0]
+    assert (_flag(first, "--model"), _flag(first, "--effort"), _flag(first, "--max-budget-usd")) == ("opus", "max", "2")
+    defaults.put(conn, "here.model", "sonnet")
+    defaults.put(conn, "here.effort", "low")
+    fake.gate()
+    reading = Reading(hr.ask(_body(root=root, q="왜 그런가")))
+    fake.wait_calls(2)
+    run, = hr._RUNS.values()
+    assert run.limit == herask.ASK_S
+    again = _rows(itertools.islice(hr.follow(str(root)), 1))[0]          # 도는 물음을 다시 여는 응답
+    assert again["t"] == "thread" and again["wait"] == 70_000
+    fake.open_gate()
+    _until(lambda: not hr._RUNS, "이어 묻기가 끝남")
+    reading.th.join(WAIT)
+    assert reading.rows[0]["wait"] == 70_000
+    call = fake.calls()[1]
+    assert (_flag(call, "--model"), _flag(call, "--effort"), _flag(call, "--max-budget-usd")) == ("opus", "low", "2")
+
+
+def test_설정을_못_읽어도_공장값으로_묻는다(fake, monkeypatch):
+    real = defaults.get
+
+    def get(conn, key, user=None):
+        if key in ("here.model", "here.effort"):
+            raise sqlite3.OperationalError("database is locked")
+        return real(conn, key, user)
+    monkeypatch.setattr(defaults, "get", get)
+    assert _ask()[-1]["state"] == "done"
+    call, = fake.calls()
+    assert (_flag(call, "--model"), _flag(call, "--effort"), _flag(call, "--max-budget-usd")) == ("sonnet", "low", "1")
+
+
 def test_기록이_없으면_앞_문답을_싣는다(fake, conn):
     fake.doc.write_text("OpenCode 는 옛 이름이다.\n" + "가운데 줄\n" * 3 + TEXT)
     root = _ask()[0]["root"]
@@ -505,6 +558,7 @@ def test_기록이_없으면_앞_문답을_싣는다(fake, conn):
 
 def test_이어_부르기를_거절당하면_원문을_다시_싣는다(fake, conn, tmp_path, monkeypatch):
     """기록 파일은 있는데 CLI 가 못 잇는 때 — 여기서 못 돌아가면 그 묶음은 영영 못 이어 묻는다."""
+    defaults.put(conn, "here.effort", "high")                  # 다시 부를 때도 같은 effort 로 부른다
     root = _ask()[0]["root"]
     old = herask_db.get(conn, root)["sid"]
     monkeypatch.setenv("HERE_FAKE_PROJECTS", str(tmp_path / "elsewhere"))
@@ -512,6 +566,7 @@ def test_이어_부르기를_거절당하면_원문을_다시_싣는다(fake, co
     assert [r["t"] for r in rows].count("begin") == 1 and rows[-1]["state"] == "done" and _text(rows, "m") == M
     _first, refused, sent = fake.calls()
     assert refused["argv"][-2:] == ["--resume", old] and sent["argv"][-2] == "--session-id"
+    assert _flag(refused, "--effort") == _flag(sent, "--effort") == "high"
     assert "먼저 떠야 한다" in sent["stdin"] and H in sent["stdin"] and "그래서 누가 띄우나" in sent["stdin"]
     row = herask_db.get(conn, rows[0]["id"])
     assert row["sid"] == sent["argv"][-1] != old and row["state"] == "done" and row["src_hash"]

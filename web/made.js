@@ -234,7 +234,10 @@
     ft = setTimeout(function(){ if (row.isConnected && document.activeElement === row && cur && cur.mode === 'side') show(row.getAttribute('data-id')); }, 80);
   });
   /* 목록이 갈아 끼워졌다(거르기 칸) — 고른 행 표시와 꺾쇠를 새 행에 맞춘다 */
-  document.addEventListener('mv:rows', function(){ if (cur) { setSel(cur.id); renav(); } });
+  document.addEventListener('mv:rows', function(){
+    if (cur) { setSel(cur.id); renav(); }
+    else if (root() && !root().getAttribute('data-sel')) setSel('');      /* 되돌린 목록(이슈 #20685)에 남은 옛 표시 */
+  });
   /* 화면 거르기(issuefind.js localFilter)가 행을 숨기고 보이면 꺾쇠 이름도 바뀐다 — 칸에 치는 대로 고친다 */
   document.addEventListener('input', function(e){
     if (e.target && e.target.matches && e.target.matches('[data-wd-filter]') && cur) setTimeout(renav, 0);

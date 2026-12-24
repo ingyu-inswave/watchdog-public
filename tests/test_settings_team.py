@@ -159,7 +159,7 @@ def test_folded_line_never_carries_a_value_or_a_login(team):
     for admin in (False, True):
         c = team(admin=admin)
         for s in defaults.SPECS:
-            if s.kind == "secret":
+            if defaults.per_console(s):
                 continue
             v = "비밀-값-표지" if s.kind == "text" else str(s.options[-1][0]) if s.options else "1"
             for mode in ("default", "lock"):
@@ -202,7 +202,7 @@ def test_row_html_matches_the_row_on_the_page(team):
 
 # ── 관리자 손잡이 ─────────────────────────────────────────────────────
 
-def test_admin_menu_on_every_row_but_secret(team):
+def test_admin_menu_on_every_row_but_per_console(team):
     c = team(admin=True)
     _copy(c, SIZE, "S")
     html = _page()
@@ -214,7 +214,7 @@ def test_admin_menu_on_every_row_but_secret(team):
     menu = plain[plain.index('role="menu"'):plain.index("</details>")]
     assert _text(menu[menu.index(">") + 1:]) == "effort 팀에 걸기"
     for s in defaults.SPECS:
-        if s.kind == "secret" and f'data-at="{s.key}"' in html:
+        if defaults.per_console(s) and f'data-at="{s.key}"' in html:
             assert "<summary" not in _row(html, s.key)
     assert "<summary" in _row(html, WINDOW) and "<summary" in _row(html, "view.theme")
 
@@ -227,10 +227,10 @@ def test_admin_specs_json_carries_what_the_panel_needs(team):
     assert d[SIZE]["o"][0][0] == "S" and "r" not in d[SIZE]
     assert d[CHECK]["o"] == [["1", "켬"], ["0", "끔"]]
     shown = [s for s in defaults.SPECS if s.group != "driver"]     # 구동기가 하나뿐이고 공장값이면 「구동기」 칸은 안 선다(이슈 #20632)
-    assert set(d) == {s.key for s in shown if s.kind != "secret"}
+    assert set(d) == {s.key for s in shown if not defaults.per_console(s)}
     for s in shown:                                         # 화면이 채우는 결과 문장이 서버의 `note` 와 글자까지 같다
-        if s.kind == "secret" or not teamset_notes.asks(s):
-            assert s.kind == "secret" or "r" not in d[s.key]
+        if defaults.per_console(s) or not teamset_notes.asks(s):
+            assert defaults.per_console(s) or "r" not in d[s.key]
             continue
         for v, _lb in d[s.key].get("o") or [["7", "7"]]:
             t = d[s.key]["r"].get(v) or d[s.key]["r"]["*"]

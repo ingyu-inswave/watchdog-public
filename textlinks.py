@@ -27,6 +27,7 @@
 **순환 import**: `codeview` 가 `mdrender` 를 싣고 `mdrender` 가 이 모듈을 싣는다. 그래서 `codeview`·`fileview`·`livediff`·
 `gitlog` 는 함수 안에서 늦게 싣는다.
 """
+import functools
 import os
 import threading
 import time
@@ -399,16 +400,22 @@ def _worktrees():
 def _load_worktrees(specs):
     import codeview
     import livediff
-    by_root = {os.path.realpath(p): (k, p) for k, p, _b in specs}
+    real_of = functools.lru_cache(maxsize=None)(os.path.realpath)     # 같은 자리를 되풀이해 풀지 않는다 — 이 한 번 안에서만 쥔다
+    by_root = {real_of(p): (k, p) for k, p, _b in specs}
+    held = {}                          # 저장소 자리 → {워크트리 실제 경로: [브랜치]} — 저장소마다 한 번만 뒤집는다(이슈 #20668)
     rows = []
     for wt in livediff.worktrees().values():
-        real = os.path.realpath(wt.path)
-        owner = by_root.get(os.path.realpath(wt.repo))
-        if owner is None or real == os.path.realpath(owner[1]):
+        real = real_of(wt.path)
+        owner = by_root.get(real_of(wt.repo))
+        if owner is None or real == real_of(owner[1]):
             continue
         key, spec_path = owner
-        names = [n for n, ps in codeview._branch_map(spec_path).items()
-                 if len(ps) == 1 and os.path.realpath(ps[0]) == real]
+        if spec_path not in held:
+            at = held[spec_path] = {}
+            for name, paths in codeview._branch_map(spec_path).items():
+                if len(paths) == 1:
+                    at.setdefault(real_of(paths[0]), []).append(name)
+        names = held[spec_path].get(real, ())
         if len(names) == 1:            # detached·같은 브랜치 둘은 `/code` 작업 트리 모드가 안 선다
             rows.append((os.path.normpath(wt.path), real, key, names[0]))
     return tuple(sorted(rows, key=lambda r: -len(r[0])))

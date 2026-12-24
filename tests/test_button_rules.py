@@ -536,8 +536,8 @@ JS_NEXT = {
     "web/skyline.js": [("다시 세기", "refresh"), ("다시 세기", "refresh")],
     "web/screensend.js": [("다시 읽기", "refresh")],
     "web/perf.js": [("점검 탭 열기", "arrow_right_alt")],
-    "web/searchwin.js": [("다시 찾기", "nextIc"), ("alt[1]", "nextIc"), ("다시 받기", "nextIc"), ("경로 풀고 보기", "nextIc"), ("전체에서 보기", "nextIc"), ("esc(a.label)", "nextIc"),
-                         ("esc(bz.act.label)", "nextIc"), ("esc(a.label)", "nextIc")],
+    "web/searchwin.js": [("이어서 찾기", "nextIc"), ("다시 찾기", "nextIc"), ("다시 찾기", "nextIc"), ("alt[1]", "nextIc"), ("다시 받기", "nextIc"), ("경로 풀고 보기", "nextIc"), ("다시 찾기", "nextIc"), ("전체에서 보기", "nextIc"), ("esc(a.label)", "nextIc"),
+                         ("esc(bz.act.label)", "nextIc")],
 }
 _JS_MARK = re.compile(r"""data-keep-label="next"|'data-keep-label',\s*'next'""")
 
@@ -587,7 +587,7 @@ def test_net6_script_dynamic_names_are_listed():
     labels = dict(re.findall(r"(\w+): '([^']+)'", re.search(r"var TAB_LABEL = \{([^}]*)\}", sj).group(1)))
     names = [labels[t] + "에서 보기 (3)" for t in labels if t != "all"] + ["전체에서 보기"]
     names += re.findall(r"act: '(?:path-clear|path-fix|retry)', label: '([^']+)'", sj) + ["사본까지 찾기", "안 본 3곳에서 찾기 — 코드 화면"]
-    names += ["본문에서 찾기", "코드 이름에서 찾기"]                          # searchwin.js errHTML 의 alt[1]
+    names += ["본문에서 찾기", "코드 이름에서 찾기", "전체에서 찾기"]                          # searchwin.js errHTML 의 alt[1]
     assert "사본까지 찾기" in sj and "'안 본 '" in sj
     bad = [n for n in names if not iconwords.keep_ok("next", n)]
     assert not bad and len(names) >= 14, bad
@@ -661,12 +661,12 @@ ONE_MEANING = {
     "vertical_align_top": ("화면 맨 위로", ["ui.py"]),
     "update": ("업데이트 확인", ["<상수 테이블>", "batch.py", "update_page.py"]),
     "arrow_back": ("돌아가기", ["<상수 테이블>", "console.py", "docs_page.py", "merge_gate_view.py", "repos_steps.py", "retention_clean_page.py",
-                               "talkview.py", "web/idvals.js", "web/searchwin.js", "web/sessionchat.js"]),
-    "arrow_downward": ("아래로(찾은 곳·내 글 사이 내리기)", ["web/sessionchat.js", "web/talkfind.js", "web/talkmine.js"]),
+                               "share_page.py", "talkview.py", "web/idvals.js", "web/searchwin.js", "web/sessionchat.js"]),
+    "arrow_downward": ("아래로(찾은 곳·내 글 사이 내리기)", ["stageshell.py", "web/sessionchat.js", "web/talkfind.js", "web/talkmine.js"]),
     "hourglass_top": ("기다리는 중·하는 중", ["<상수 테이블>", "batch.py", "issue_summary.py", "next_view.py", "plugins/dbbench/web/dbbench.js",
                                             "plugins/gitbench/web/gitbench.js", "plugins/meetings/meetings.py", "plugins/meetings/memos.py",
                                             "retention_clean_page.py", "talklist.py", "update_page.py", "usage_page.py", "web/mark.js",
-                                            "web/screensend.js", "web/talkbg.js"]),
+                                            "web/screensend.js", "web/talkbg.js", "web/issuefind.js"]),
     "flag": ("내 차례·챙길 차례", ["<상수 테이블>", "issue_report_view.py", "recheck_view.py", "statusbar.py", "talkview.py"]),
     "inventory_2": ("보관", ["codepick.py", "flow_view.py", "issues.py", "next_view.py", "now_view.py", "plainpage.py",
                              "remoteview.py", "talkview.py"]),

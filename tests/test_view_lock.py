@@ -12,7 +12,7 @@ import people
 import tracker
 import ui
 import view
-from test_view import _boot, SERVER as BOOT_SERVER
+from test_view import _boot, SERVER as BOOT_SERVER, TALK
 from test_view_js import _run, SERVER as JS_SERVER
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -45,8 +45,8 @@ def _team(conn, key, value, mode, at=T0):
 def test_root_attrs_unlocked_is_byte_identical():
     """안 잠겼으면 속성이 하나도 안 는다 — 종전 문자열 그대로."""
     st = view.factory()
-    assert view.root_attrs(st) == (' data-theme="default" data-fz-desk="14" data-fz-phone="14" data-view-at="" data-view-unset="'
-                                   'view.theme view.fz_desk view.fz_phone" data-view-save="' + ui.url("/settings/save") + '"')
+    assert view.root_attrs(st) == (' data-theme="default" data-fz-desk="14" data-fz-phone="14" data-talk-gap="3" data-talk-font="pretendard" data-view-at="" data-view-unset="'
+                                   'view.theme view.fz_desk view.fz_phone view.talk_gap view.talk_font" data-view-save="' + ui.url("/settings/save") + '"')
     old = {k: v for k, v in st.items() if k not in ("lock", "team_lock", "raw")}      # 잠금 칸이 없는 옛 dict 도 같다
     assert view.root_attrs(old) == view.root_attrs(st)
 
@@ -100,22 +100,22 @@ def _copy(theme="term-hc", fz=20, pending="[]", at="2026-12-11T20:00:00", srv="2
 def test_boot_unlocked_is_unchanged_shape():
     r = _boot(_copy())
     assert "L" not in r["boot"] and "D" not in r["boot"]
-    assert r["boot"]["v"] == {"theme": "term-hc", "fz_desk": 20, "fz_phone": 20}
+    assert r["boot"]["v"] == {"theme": "term-hc", "fz_desk": 20, "fz_phone": 20, **TALK}
 
 
 def test_boot_locked_key_beats_device_copy_even_when_copy_is_newer():
     """기기 사본이 서버보다 늦어도(`fr` 거짓 — 모든 키가 기기 값) 잠긴 키는 서버 값이다. 사본은 안 쓴다."""
     r = _boot(_copy(), dict(BOOT_SERVER, **{"data-view-lock": "view.theme view.fz_desk"}))
-    assert r["boot"]["v"] == {"theme": "term-dark", "fz_desk": 16, "fz_phone": 20}
+    assert r["boot"]["v"] == {"theme": "term-dark", "fz_desk": 16, "fz_phone": 20, **TALK}
     assert r["a"]["data-theme"] == "term-dark" and r["st"]["--fz"] == "16px"
     assert r["writes"] == 0
-    assert r["boot"]["L"] == ["theme", "fz_desk"] and r["boot"]["D"] == {"theme": "term-hc", "fz_desk": 20, "fz_phone": 20}
+    assert r["boot"]["L"] == ["theme", "fz_desk"] and r["boot"]["D"] == {"theme": "term-hc", "fz_desk": 20, "fz_phone": 20, **TALK}
 
 
 def test_boot_locked_key_keeps_device_value_in_the_copy_when_server_is_newer():
     """서버가 새것이라 사본을 덮을 때도 잠긴 키는 기기 값 그대로 둔다 — 풀리면 내 값이 돌아온다."""
     r = _boot(_copy(at="2026-12-11T18:00:00", srv="2026-12-11T18:00:00"), dict(BOOT_SERVER, **{"data-view-lock": "view.fz_phone"}))
-    assert r["boot"]["v"] == {"theme": "term-dark", "fz_desk": 16, "fz_phone": 12}
+    assert r["boot"]["v"] == {"theme": "term-dark", "fz_desk": 16, "fz_phone": 12, **TALK}
     assert r["store"]["fz_phone"] == 20                                      # 기기 값 보존
     assert r["store"]["theme"] == "term-dark" and r["store"]["fz_desk"] == 16 and r["store"]["srv"] == "2026-12-11T19:00:00"
 
@@ -148,13 +148,13 @@ def test_js_locked_keys_are_never_put_or_posted():
     assert len(r["calls"]) == 1
     assert r["a"]["data-theme"] == "default"
     assert r["got"]["theme"] == "default" and r["got"]["fz_desk"] == 14 and r["got"]["fz_phone"] == 16
-    assert r["got"]["lock"] == {"theme": True, "fz": True}
+    assert r["got"]["lock"] == {"theme": True, "fz": True, "gap": False, "font": False}
     assert not any("/keys/used" in c["url"] for c in r["calls"])              # 테마를 고른 날도 안 적는다
 
 
 def test_js_got_lock_follows_phone_form():
     r = _run("", attrs={"data-view-lock": "view.fz_phone"})
-    assert r["got"]["lock"] == {"theme": False, "fz": False}                  # 데스크톱 꼴이라 폰 크기 잠금은 지금 손잡이가 아니다
+    assert r["got"]["lock"] == {"theme": False, "fz": False, "gap": False, "font": False}                  # 데스크톱 꼴이라 폰 크기 잠금은 지금 손잡이가 아니다
     r = _run("phone = true; flip('(max-width:1179px) and (pointer:coarse)'); wdView.setFz(18)", attrs={"data-view-lock": "view.fz_phone"})
     assert r["got"]["lock"]["fz"] is True and r["calls"] == []
 

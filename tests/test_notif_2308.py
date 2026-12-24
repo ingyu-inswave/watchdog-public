@@ -308,10 +308,17 @@ def test_lane_clear_button_stands_only_in_a_lane_with_unread():
     assert clear in notifications.render_page("tok", lane="alert")
 
 
+def _bare(loc):
+    """돌아갈 주소에서 방금 읽은 표식(`read=`, 이슈 #20680)을 뗀 것 — 표식이 있어야 「되돌리기」가 선다."""
+    got = re.sub(r"[?&]read=\d{4}-\d\d-\d\dT[\d:]{8}\.\d{6}$", "", loc)
+    assert got != loc, loc
+    return got
+
+
 def test_handle_read_lane_marks_only_that_lane():
     _lane_seed()
     code, _b, loc = notifications.handle_read({"lane": ["alert"]})
-    assert (code, loc) == (200, "/notifications?lane=alert")
+    assert code == 200 and _bare(loc) == "/notifications?lane=alert"
     assert _unread_titles() == ["결정 하나", "세션 끝", "세션 막힘"]            # 이상 둘만 읽음, 나머지 갈래는 그대로
     code, _b, loc = notifications.handle_read({"all": ["1"]})
     assert _unread_titles() == []                                              # 「모두 읽음」은 그대로 전부
@@ -322,10 +329,10 @@ def test_handle_read_lane_honours_kind_and_text_filters():
     _store("merge_fail", "머지 실패 둘", sent=1, at="2026-12-03T10:05:00")        # alert
     _store("blocked", "머지 보류 둘", sent=1, at="2026-12-03T10:06:00", refs='{"lane": "alert"}')    # alert
     _code, _b, loc = notifications.handle_read({"lane": ["alert"], "kind": ["blocked"]})
-    assert loc == "/notifications?lane=alert&kind=blocked"                       # 보던 화면으로 돌아간다
+    assert _bare(loc) == "/notifications?lane=alert&kind=blocked"                       # 보던 화면으로 돌아간다
     assert _unread_titles("alert") == ["머지 실패 둘", "머지 실패 하나"]          # 종류 고름 안 것만
     _code, _b, loc = notifications.handle_read({"lane": ["alert"], "q": ["둘"]})
-    assert loc == "/notifications?lane=alert&q=%EB%91%98"
+    assert _bare(loc) == "/notifications?lane=alert&q=%EB%91%98"
     assert _unread_titles("alert") == ["머지 실패 하나"]                         # 글에 맞는 줄만
     assert _unread_titles("ask") == ["결정 하나", "세션 막힘"] and _unread_titles("log") == ["세션 끝"]
     notifications.handle_read({"lane": ["nope"]})                                # 모르는 갈래는 아무것도 읽지 않는다

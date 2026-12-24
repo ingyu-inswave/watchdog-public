@@ -481,13 +481,14 @@
      껍데기 뿌리의 `touch-action:pan-x pan-y` 가 iframe 안까지 집기를 막는데, 그런 문서는 앱 안 집기(글자 크기)도 없다. w 는 맨 칸 창(없으면 null) */
   function pinchFree(w){ try{ return !(w&&w.wdView); }catch(x){ return true; } }
   /* 칸 문서 `<body>` → 머리 사실(이슈 #20200 판 2, #20420 ③④) — 제목·부제·면 줄과 머리 표지 둘: `more`(`data-stage-more` — 머리 오른쪽
-     ⋮ 단추를 세운다)·`body`(`data-stage-body` — 제목 누름이 본문 팝업). b 는 `getAttribute` 를 가진 것(없으면 null) */
+     ⋮ 단추를 세운다)·`body`(`data-stage-body` — 제목 누름이 본문 팝업), 이슈 넘기기 `step`(`data-stage-step` = `{n,of,prev,next}`, 이슈 #20651). b 는 `getAttribute` 를 가진 것(없으면 null) */
   function headOf(b){
-    var f=[];
+    var f=[], p=null;
     if(!b)return null;
     try{ f=JSON.parse(b.getAttribute('data-faces')||'[]')||[]; }catch(x){ f=[]; }
+    try{ p=JSON.parse(b.getAttribute('data-stage-step')||'null'); }catch(x){ p=null; }
     return {t:b.getAttribute('data-stage-title')||'', s:b.getAttribute('data-stage-sub')||'', faces:f,
-            more:b.getAttribute('data-stage-more')==='1', body:b.getAttribute('data-stage-body')==='1'};
+            more:b.getAttribute('data-stage-more')==='1', body:b.getAttribute('data-stage-body')==='1', step:p&&p.n>0?p:null};
   }
   /* 켬 판정(기본 켬, 판 3 머지 B) — 쿠키 `wd_stage` 가 `0` 이면 끔, `1` 이면 켬, 그 밖은 Navigation API 가 있고(없으면 칸 안 이동을
      못 받는다) 애플 브라우저가 아닐 때만 켬(iOS 는 재지 않았다, 판 밖). `stageboot.js`·설정 카드와 같은 답이어야 한다(`tests/test_stage_shell.py`) */
@@ -574,7 +575,7 @@
      칸 창의 navigate(traverse)로 오고, 껍데기가 낸 것이 아니면 OS 뒤로 한 번으로 친다(이 계획이 정한 것 12 — 집 첫 단계는 `paneBack`). */
   var WP=window.wdPane, P=S.pure;
   var HIST_KEY='wd.stage.hist', SAVE_KEY='wd.stage.v1', GO_WAIT=700, GO_LATE=3000;
-  var body=null, slotsEl=null, headEl=null, backEl=null, blEl=null, titleEl=null, subEl=null, facesEl=null, navEl=null, noteEl=null, secEl=null, moreEl=null, sumEl=null;
+  var body=null, slotsEl=null, headEl=null, backEl=null, blEl=null, titleEl=null, subEl=null, facesEl=null, navEl=null, noteEl=null, secEl=null, moreEl=null, sumEl=null, stepEl=null;
   var info=P.mapInfo(null), TABS=[], NAMES={}, HOME='', FOLDED=false, mode=T.hist;
   var cur='', stacks={}, hist=0, guard=false, going=0, lost=[], seq=0, built=0, nextNo=1, inflight=0, queue=null, started=false, noteT=0;
   var keyed=false;                 /* 마지막 손이 자판이다 — 아니면 새 단계의 뒤로 단추 초점에 테두리를 안 그린다(손가락 누름 뒤 테두리는 잡음) */
@@ -762,7 +763,19 @@
     var t=topOf(cur);
     return t?P.topAddr(t.url, t.hash, base()):location.pathname+location.search+location.hash;
   }
-  function needNow(){ return P.need(st().length, cur===HOME, guard); }
+  /* 폰의 「공유」로 넣고 열린 화면(이슈 #20652) — 앱이 그것을 들고 있는 동안은 연 자리(`floor`) 아래의 이력 칸과 지킴 칸을 안 쌓는다. 쌓으면 폰의 뒤로 가기가
+     「어디에 넣을까」 대신 목록으로 간다. 거기서 더 들어간 단계는 그대로 쌓고, 보내면 앱이 비우니 다음 맞추기부터 보통 때와 같다 */
+  var floor=null;
+  function lent(){
+    try{
+      var s=window.wdNative&&window.wdNative.share, r=s&&JSON.parse(sessionStorage.getItem('wd:share'+base())||'null');
+      return !!r&&r.no===s.no;
+    }catch(x){ return false; }
+  }
+  function needNow(){
+    if(floor===null||!lent())return P.need(st().length, cur===HOME, guard);
+    return Math.max(0, P.need(st().length, cur===HOME, false)-floor);
+  }
   function active(){ try{ return !!(navigator.userActivation&&navigator.userActivation.isActive); }catch(e){ return false; } }
   /* 위층 go — P.trail 이 popstate(없으면 GO_WAIT 시한)를 기다린다. 그동안 칸 창의 traverse 는 껍데기가 낸 것이다(going) */
   var TR=P.trail({go:function(n){ going++; history.go(n); }, top:topNo, later:function(f, ms){ setTimeout(f, ms); },
@@ -1230,9 +1243,23 @@
     }
     facesEl.hidden=!faces.length;
     body.classList.toggle('sg-f', !!faces.length);
+    drawStep(faces.length&&!top.fail?h.step:null);      /* 못 불러온 칸은 받을 창이 없다 */
     setSum(P.sumText(d, h.s));
     cntSync();
     pinchSync();
+  }
+  /* 이슈 넘기기(이슈 #20651) — 맨 칸이 목록에서 연 이슈면 면 줄 오른쪽 끝에 「n / N ↑ ↓」. 끝 이슈의 단추는 `aria-disabled` 다(누름은 칸이 거른다) */
+  function drawStep(p){
+    if(!stepEl)return;
+    var n=stepEl.querySelector('.n'), t=p?p.n+' / '+p.of:'';
+    if(stepEl.hidden!==!p)stepEl.hidden=!p;
+    if(!p)return;
+    if(n.textContent!==t)n.textContent=t;
+    n.setAttribute('title', '지금 필터를 건 목록에서 '+p.n+'번째, 모두 '+p.of+'건');
+    ['prev', 'next'].forEach(function(k){
+      var b=stepEl.querySelector('[data-step='+k+']');
+      if(p[k])b.removeAttribute('aria-disabled'); else b.setAttribute('aria-disabled', 'true');
+    });
   }
   /* 단계 1 요약 줄(이슈 목록의 「내 차례 7 · 진행 중 1 …」 등) — 글이 있으면 면 줄 아래 한 줄(`sg-u`), 없으면 자리도 없다 */
   function setSum(text){
@@ -1286,12 +1313,13 @@
     mo=new w.MutationObserver(function(){ if(win(topOf(cur))===w)cntSync(); });
     ['body>nav:not(.faces)', '.top', '.chips[data-subnav]'].forEach(function(s){ var el=w.document.querySelector(s); if(el)mo.observe(el, opt); });
   }
-  /* 칸 문서가 제 면 줄 주소를 고쳤다(이슈 목록의 「내 요청」 칩 — 목록 탭이 `asked=1` 을 싣는다, 이슈 #20525 판 2) — 머리를 다시 읽는다 */
+  /* 칸 문서가 제 면 줄 주소를 고쳤다(이슈 목록의 「내 요청」 칩 — 목록 탭이 `asked=1` 을 싣는다, 이슈 #20525 판 2). 이슈 문서는 차례를 읽은 뒤
+     `data-stage-step` 을 단다(이슈 #20651) — 머리를 다시 읽는다 */
   function watchFaces(e, w){
     if(w.__wdStageFaces||!w.MutationObserver||!w.document.body)return;
     w.__wdStageFaces=1;
     new w.MutationObserver(function(){ if(win(e)!==w)return; readHead(e, w); if(e===topOf(cur))drawHead(); })
-      .observe(w.document.body, {attributes:true, attributeFilter:['data-faces']});
+      .observe(w.document.body, {attributes:true, attributeFilter:['data-faces', 'data-stage-step']});
   }
   /* 맨 칸이 바뀌거나 칸 문서가 실릴 때 껍데기 뿌리 `vz-free` 를 맞추고 `wdView` 가 `vz-pinch` 를 다시 매기게 한다(#20420 ②) */
   function pinchSync(){
@@ -1446,6 +1474,7 @@
     box(e, 'fail', why);
     try{ e.frame.contentWindow.location.replace('about:blank'); }
     catch(x){ try{ e.frame.src='about:blank'; }catch(x2){} }
+    if(e===topOf(cur))drawHead();
   }
   /* 다시 불러오기 — 그 칸의 iframe 을 새로 세운다(옛 칸 몫 기록 칸은 bury 가 lost 로). 지금 보이는 칸이면 보인 채로 */
   function reload(e){
@@ -1645,6 +1674,7 @@
      표시(news)만 달고 드러날 때(`turnAll`) 받는다. 기동이 바뀌면 모든 칸의 번호를 버리고(seq=-1) 모든 변경('*')으로 친다 — 맨 칸은 다시
      받고 덮인 칸은 드러날 때. 칸 문서가 새로 서면 그 문서가 본 번호(`data-fresh-seq`)부터 센다(`catchUp`) ── */
   var fseq='', fboot='', fgen=0, fctl=null, asking=false, pollT=0, heard=[], RETRY_MS=5000, HEARD_MAX=40, stale=false;
+  var ffloor=0;              /* 들은 것이 덮는 첫 번호 — 이 번호까지의 변경은 `heard` 에 없다(껍데기가 서기 전 것과 넘쳐 버린 것) */
   function awake(){ try{ return !document.hidden&&document.hasFocus(); }catch(x){ return true; } }
   function poll(wait){
     clearTimeout(pollT); pollT=0;
@@ -1681,10 +1711,10 @@
     var again=!!(fboot&&j.boot&&String(j.boot)!==fboot), ev={seq:+j.seq||0, kinds:j.kinds||[], iids:j.iids||[], at:Date.now()}, r;
     if(j.seq!=null)fseq=String(j.seq);
     if(j.boot)fboot=String(j.boot);
-    if(again){ heard=[]; ev.kinds=['*']; each(function(e){ e.seq=-1; }); stale=true; }   /* 새 기동은 번호를 새로 센다 · 껍데기는 앱이 뒤로 갈 때 다시 싣는다(leaveStale) */
+    if(again){ heard=[]; ffloor=0; ev.kinds=['*']; each(function(e){ e.seq=-1; }); stale=true; }   /* 새 기동은 번호를 새로 센다 · 껍데기는 앱이 뒤로 갈 때 다시 싣는다(leaveStale) */
     if(!ev.kinds.length&&!ev.iids.length)return;
     heard.push(ev);
-    if(heard.length>HEARD_MAX)heard.shift();
+    if(heard.length>HEARD_MAX)ffloor=heard.shift().seq;
     r=P.roles(stacks);
     each(function(e){ feed(e, ev, r[e.id]); });
     secSync();
@@ -1712,6 +1742,17 @@
     r=P.roles(stacks);
     /* 기동이 다른 문서는 번호로 못 가른다 — 싣기 시작한 뒤에 들은 것만(앞서 들은 것까지 주면 받은 문서가 또 받기를 되풀이한다) */
     for(i=0;i<heard.length;i++)if(same||heard[i].at>=(e.t0||0))feed(e, heard[i], r[e.id]);
+    if(same&&e.seq<ffloor)missed(e, w, b);
+  }
+  /* 껍데기가 듣기 전의 변경(desk.js `missed` 와 같다) — 먼저 낸 옛 화면(이슈 #20669)은 번호가 껍데기보다 뒤질 수 있어, 그 번호 뒤에 바뀐 것을
+     한 번 물어 그 칸에만 나눈다. 못 물었으면 화면의 30초 갱신이 받는다 */
+  function missed(e, w, b){
+    fetch(base()+'/fresh?since='+e.seq+'&boot='+encodeURIComponent(fboot), {cache:'no-store', credentials:'same-origin'}).then(function(r){
+      return r.status===200?r.json():null;
+    }).then(function(j){
+      if(!j||String(j.boot)!==fboot||win(e)!==w||w.document.body!==b)return;
+      feed(e, {seq:+j.seq||0, kinds:j.kinds||[], iids:j.iids||[]}, P.roles(stacks)[e.id]);
+    }).catch(function(){});
   }
   /* 기동 바뀜 다시 싣기(판 3 정한 것 8) — 껍데기 문서는 새 기동의 껍데기 코드·단계 지도를 모른다. 기동이 바뀐 뒤(stale) 앱이 뒤로 가면
      (껍데기 visibilitychange → hidden) 지금 탭 맨 칸의 껍데기 주소로 다시 싣는다 — 사람이 앱을 떠난 사이라 보이지 않는다. 칸마다 보는 것은
@@ -2119,6 +2160,10 @@
       if(a.hasAttribute('aria-current')||inflight)return;
       navFrom(topOf(cur), a.getAttribute('href'));
     });
+    if(stepEl)stepEl.addEventListener('click', function(ev){
+      var b=ev.target&&ev.target.closest?ev.target.closest('[data-step]'):null;
+      if(b&&!inflight)callSlot(win(topOf(cur)), 'wdIssueWin', b.getAttribute('data-step'));
+    });
     window.addEventListener('popstate', onPop);
     window.addEventListener('resize', kbdSync);
     kbdSync();
@@ -2170,6 +2215,7 @@
     subEl=headEl.querySelector('.sg-s');
     moreEl=headEl.querySelector('.sg-more');
     facesEl=body.querySelector('nav.sg-faces');
+    stepEl=document.getElementById('sg-step');
     navEl=body.querySelector('body>nav:not(.sg-faces)');
     secEl=body.querySelector('body>a.secbtn');
     noteEl=document.getElementById('sg-note');
@@ -2179,6 +2225,7 @@
     MENU_VER=body.getAttribute('data-menu-ver')||'';
     fseq=body.getAttribute('data-fresh-seq')||'';
     fboot=body.getAttribute('data-fresh-boot')||'';
+    ffloor=+fseq||0;
     readNames();
     HOME=homeOf(body.getAttribute('data-stage-home'));
     hs=history.state;
@@ -2194,6 +2241,7 @@
       stacks[cur]=entries(chain, target+hash);
     }
     try{ history.replaceState({wdStage:hist}, '', addr()); }catch(x){}
+    if(lent())floor=P.need(st().length, cur===HOME, false)-hist;
     top=topOf(cur);
     ensure(top, st().length-1);
     on(top.el);

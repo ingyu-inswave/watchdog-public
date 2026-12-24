@@ -14,6 +14,7 @@
 
 - `start(prompt, seq, *, cwd, model, once, display, effort, skip_perms, perm_mode) -> Started` — 실패는 던지지 않고 `rc != 0` 과
   `out` 으로 말한다. Claude 만 몸통(`dispatch._launch_now`)의 예외를 그대로 올린다 — 지금 부르는 쪽이 그 예외를 읽는다.
+  `ctx_max`(끊을 선의 %)는 Claude 에만 온다 — Claude 훅이 읽는 값이다.
   `once=True` 는 한 턴을 돌고 끝나는 발사라 `id8` 이 빈 글이다. 그 밖에 `rc` 0 이면 `id8` 을 반드시 준다.
 - `send(sock, text, *, timeout)` — 못 넣으면 `DriverError`. 글이 떠났는데 들어갔는지 모르면 `Unsure` 다. 위 약속의 예외다: 멎은
   세션이 풀리면 그 글이 나중에 들어간다. 그래서 핵심은 `Unsure` 를 받으면 저절로 다시 보내지 않고, 사람에게 모른다고 말한다.
@@ -34,7 +35,7 @@
   `answer` 는 사람이 답할 때만 불린다. 자동 승인(설정 `launch.perm_answer` 가 `auto`)이면 `permask.open_request` 가 행을 처음부터
   `allow` 로 넣고 `answer` 를 부르지 않는다. 그래서 구동기는 요청을 연 직후 그 행의 상태를 읽는다(`permask.get`) — `pending` 이
   아니면 그 상태가 답이다(`allow` 만 승인).
-- `models() -> Models`
+- `models() -> Models` — `by_model` 은 모델마다 받는 effort 다. None 이거나 적지 않은 모델은 `efforts` 전부를, 빈 튜플은 아무것도 안 받는다.
 - `owns(x) -> bool` — sid·id8·sock 어느 것이든 받는다. 끝난 세션도 제 것이면 참이다.
 
 산 행의 약속 셋: `kind` 는 `bg`, `sock` 은 글을 받을 수 있는 동안 있는 파일의 절대경로, `pid`·`proc_start` 는 그 세션 하나를 맡은
@@ -87,7 +88,9 @@ ACTS = ("send", "stop", "interrupt", "answer")
 READ_SEC, ACT_SEC = 2, 30       # 다른 구동기를 기다리는 시한(`_Timed`) — `READS` 와 `ACTS`
 Started = namedtuple("Started", "label rc out id8")
 Resumed = namedtuple("Resumed", "ok out id8 stray")
-Models = namedtuple("Models", "names efforts default")     # default 는 names 가운데 하나
+Models = namedtuple("Models", "names efforts default by_model", defaults=(None,))   # default 는 names 가운데 하나, by_model 은 {모델: (effort, …)}
+Row = namedtuple("Row", "name label driver efforts")       # 고르는 칸의 한 줄(`catalog`)
+USES = ("session", "short", "subagent")
 
 _TABLE = {}                     # 이름 → 구동기 객체. claude 는 담지 않는다
 _OWNER = {}                     # 이름 → 넣은 플러그인 — 같은 플러그인을 `load_all` 이 다시 실으면 제 것을 갈아 끼운다
@@ -128,10 +131,11 @@ class ClaudeDriver:
     FEATURES = frozenset({"swap_model", "rename", "attach"})
 
     def start(self, prompt, seq, *, cwd="~", model=None, once=False, display="", effort=None, skip_perms=False,
-              perm_mode=None):
+              perm_mode=None, ctx_max=None):
         import dispatch
         label, rc, out = dispatch._launch_now(prompt=prompt, seq=seq, cwd=cwd, model=model, once=once, display=display,
-                                              effort=effort, skip_perms=skip_perms, perm_mode=perm_mode)
+                                              effort=effort, skip_perms=skip_perms, perm_mode=perm_mode,
+                                              **({"ctx_max": ctx_max} if ctx_max else {}))
         return Started(label, rc, out, claude_run.parse_bg_id(out))
 
     def send(self, sock, text, *, timeout=None):
@@ -741,14 +745,78 @@ def effort_ok(value):
     return _ok("efforts", value)
 
 
-def _listed(field, conn):
-    claude = tuple(getattr(_CLAUDE.models(), field))
+def accepts(models, name):
+    """그 모델이 받는 effort. `name` 이 비었으면 그 구동기의 것 전부다."""
+    if not name or models.by_model is None:
+        return tuple(models.efforts)
+    return tuple(models.by_model.get(name, models.efforts))
+
+
+def step_down(effort, allowed):
+    """`allowed` 가 받는 effort — 받으면 그대로, 안 받으면 그 아래에서 받는 가장 높은 단계, 없으면 None. 그냥 빼면 모델 기본이
+    고른 값이나 구현 상한보다 높을 수 있다."""
+    if effort in allowed:
+        return effort
+    levels = claude_run.EFFORT_LEVELS
+    if effort not in levels:
+        return None
+    return next((v for v in reversed(levels[:levels.index(effort)]) if v in allowed), None)
+
+
+def _shown(conn):
+    """고르는 칸에 낼 (구동기, `Models`) — 켠 것만, claude 가 앞."""
+    claude = (CLAUDE, _CLAUDE.models())
     found = _other_models()
     if not found:
-        return claude
+        return [claude]
     on = enabled(conn)
-    lists = [(CLAUDE, claude)] + [(name, getattr(m, field)) for name, m in found]
-    return tuple(dict.fromkeys(v for name, values in lists if name in on for v in values)) or claude
+    return [x for x in (claude, *found) if x[0] in on]
+
+
+def _listed(field, conn):
+    values = tuple(dict.fromkeys(v for _name, m in _shown(conn) for v in getattr(m, field)))
+    return values or tuple(getattr(_CLAUDE.models(), field))
+
+
+def label(name):
+    """화면에 보이는 모델 이름 — Claude 의 것은 첫 글자를 키우고, 다른 구동기의 것은 이름 그대로다."""
+    return name.capitalize() if name in claude_run.SHORT_MODELS else name
+
+
+def _rows_of(driver_name, models, names):
+    return [Row(n, label(n), driver_name, accepts(models, n)) for n in names]
+
+
+def catalog(use="session", conn=None):
+    """고를 수 있는 모델의 줄. `session`(세션 발사)은 켠 구동기 모두, `short`(짧은 부름)와 `subagent` 는 haiku 가 든 Claude 만이고
+    플러그인을 싣지 않는다."""
+    if use not in USES:
+        raise ValueError(f"모르는 쓰임: {use!r} — {list(USES)}")
+    own = _CLAUDE.models()
+    if use != "session":
+        return tuple(_rows_of(CLAUDE, own, claude_run.SHORT_MODELS))
+    rows = {}
+    for name, m in _shown(conn):
+        for row in _rows_of(name, m, m.names):
+            rows.setdefault(row.name, row)
+    return tuple(rows.values()) or tuple(_rows_of(CLAUDE, own, own.names))
+
+
+def pick_data(conn=None):
+    """화면 스크립트에 싣는 표. `pick` 은 새 세션을 띄울 구동기(못 고르면 빈 글), `instead` 는 그 구동기가 안 받는 모델 대신 쓸 것이다.
+    `off` 는 실렸지만 켜지 않은 구동기의 모델 이름 — 어느 목록에도 없는 이름(서버 `fit` 이 claude 에서 그대로 둔다)과 가른다."""
+    try:
+        name = pick(conn)
+        instead = _claude_instead(_CLAUDE.models(), conn) if name == CLAUDE else get(name).models().default
+    except Exception as e:  # noqa: BLE001 — 구동기가 깨져도 화면은 선다
+        say(f"[driver] 띄울 구동기를 못 골라 화면에 대신 쓸 모델을 안 싣는다 — {e}")
+        name, instead = "", ""
+    rows = catalog("session", conn)
+    listed = {r.name for r in rows}
+    off = dict.fromkeys(n for m in (_CLAUDE.models(), *(m for _d, m in _other_models())) for n in m.names if n not in listed)
+    return {"levels": list(claude_run.EFFORT_LEVELS), "off": list(off),
+            "rows": [[r.name, r.label, r.driver, list(r.efforts)] for r in rows],
+            "pick": name, "instead": instead, "labels": dict(LABELS)}
 
 
 def model_names(conn=None):
@@ -760,10 +828,10 @@ def effort_names(conn=None):
     return _listed("efforts", conn)
 
 
-def _claude_instead(own):
+def _claude_instead(own, conn=None):
     """Claude 가 안 받는 다른 구동기의 모델 대신 쓸 것 — 설정 `launch.model` 이 Claude 의 것이면 그것, 아니면 Claude 의 기본."""
     try:
-        value, = _settings(None, "launch.model")
+        value, = _settings(conn, "launch.model")
     except Exception:  # noqa: BLE001
         return own.default
     return value if value in own.names else own.default
@@ -787,22 +855,23 @@ def chosen(key, value, issue_id=None):
 
 
 def fit(name, model, effort):
-    """그 구동기가 받는 (model, effort). 모르는 모델은 기본 모델로, 모르는 노력은 None 으로 — 부르는 쪽의 값은 Claude 의
-    목록에서 골라 온다. 목록을 못 물으면 `Refused` 다. claude 는 **다른 구동기의 값**만 갈아 끼우고(API 로 정해 둔 이슈를
+    """그 구동기가 받는 (model, effort). 모르는 모델은 기본 모델로, 그 모델이 안 받는 노력은 아래 단계로 낮추거나 None
+    으로(`step_down`) — 부르는 쪽의 값은 Claude 의 목록에서 골라 온다. 목록을 못 물으면 `Refused` 다. claude 는 **다른 구동기의 값**만 갈아 끼우고(API 로 정해 둔 이슈를
     Claude 로 띄운다 — `_claude_instead`), 아무 구동기의 것도 아닌 값은 그대로 둔다(검증은 `claude_run.build_argv`)."""
     if name == CLAUDE:
         own = _CLAUDE.models()
         if model and model not in own.names and model_ok(model):
             model = _claude_instead(own)
-        if effort and effort not in own.efforts and effort_ok(effort):
-            effort = None
+        if effort and effort not in accepts(own, model) and effort_ok(effort):
+            effort = step_down(effort, accepts(own, model))
         return model, effort
     d = get(name)
     try:
         m = d.models()
     except Exception as e:  # noqa: BLE001
         raise Refused(f"{_label(d)}: 모델 목록을 못 물었다 — {e}") from e
-    return (model if model in m.names else m.default), (effort if effort in m.efforts else None)
+    model = model if model in m.names else m.default
+    return model, step_down(effort, accepts(m, model))
 
 
 def launch_values(model, effort):

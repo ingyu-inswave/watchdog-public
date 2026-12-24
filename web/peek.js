@@ -14,7 +14,7 @@
   }
   document.addEventListener('click',function(e){
     var a=e.target.closest?e.target.closest('[data-slot]'):null;
-    if(!a){close(false);return}
+    if(!a){if(!pop||!pop.contains(e.target))close(false);return}      /* 창 안 누름은 닫지 않는다 — 「삭제」가 못 지운 까닭을 여기 말한다 */
     /* 같은 포인터가 끌다 놓은 click 은 caldrag.js(google 플러그인)의 swallowNextClick() 이
        소스에서 이미 삼켜 여기까지 안 온다 — click 은 pointerup 리스너가
        전부 끝난 뒤 뜨는데, 그때는 cleanup() 이 벗긴 .dragging 이 이미 없어
@@ -46,6 +46,14 @@
     ed.textContent='열기';row.appendChild(ed);
     if(d.owned){
       var del=document.createElement('a');del.href='#';del.textContent=' 삭제';
+      /* 못 지웠으면 까닭을 창 안에 말한다(이슈 #20680) — 말이 없으면 지워진 줄 안다 */
+      var said=function(why){
+        why='지우지 못했다 — '+why;
+        if(!pop||!pop.contains(del)){alert(why);return}      /* 그새 창이 닫혔다(스크롤) */
+        var p=pop.querySelector('[data-peek-err]');
+        if(!p){p=document.createElement('p');p.setAttribute('role','alert');p.setAttribute('data-peek-err','');
+          p.style.color='var(--danger)';pop.appendChild(p)}
+        p.textContent=why};
       del.onclick=function(ev){ev.preventDefault();
         /* **되돌릴 수 없는 쪽엔 확인을 둔다**(독립 리뷰 I3) — [열기]
            바로 옆(몇 픽셀 차)이라 오탭 하나가 로컬에서 즉시 지우고,
@@ -59,8 +67,11 @@
           {method:'POST',headers:{'Content-Type':
            'application/x-www-form-urlencoded','X-Watchdog-Token':tok},
            body:'token='+encodeURIComponent(tok)})
-          .then(function(r){return r.text()})
-          .then(function(x){if(x.trim()==='ok')location.reload()});
+          .then(function(r){return r.text().then(function(x){x=x.trim();
+            if(r.ok&&x==='ok'){location.reload();return}
+            /* 까닭은 평문 한 줄이다 — 쪽(HTML)이 오면 상태 번호로 말한다 */
+            said(x&&x.charAt(0)!=='<'&&x.length<200?x:'서버가 '+r.status+' 로 답했다')})},
+            function(){said('서버에 닿지 못했다')});
       };row.appendChild(del);
     }
     if(d.issue_id){var i=document.createElement('a');

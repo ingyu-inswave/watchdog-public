@@ -341,6 +341,9 @@ def test_every_hard_coded_font_follows_the_terminal_mono():
             for one in re.split(r",(?![^(]*\))", sel.strip()):
                 one = re.sub(r"\s+", " ", one.strip())
                 have = cover.get(one, set()) | (cover.get(":root", set()) if one == ":root" else set())
+                # 고른 대화 글꼴(이슈 #20662)은 `--talk-sans` 만 갈고 `font-family` 를 안 만진다 — 터미널은 대화 면의 `font-family` 를 덮어 이긴다
+                base = re.sub(r"^:root\[data-talk-font=\w+\] ", "", one)
+                have = have | (cover.get(base, set()) if want == {"--talk-sans"} else set())
                 if not (want <= have or ("font-family" in have and want - {"font-family"} <= {"--talk-sans"})):
                     loose.append((f, one, sorted(want - have)))
     assert loose == []

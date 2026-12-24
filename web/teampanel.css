@@ -60,7 +60,7 @@ fieldset[disabled]>.opt{cursor:default}
 @media (max-width:1179px) and (pointer:coarse){
   /* 시트 높이는 내용만큼이고 88% 가 상한이다 — 상세 시트의 58% 고정과 위로 끌어 92% 를 덮는다 */
   .sheet.sdet:has(>.tp-foot){display:flex;flex-direction:column;height:auto;max-height:88vh;max-height:88dvh;overflow:hidden;
-    padding-bottom:env(safe-area-inset-bottom)}
+    padding-bottom:var(--sab)}
   .sheet.sdet:has(>.tp-foot)>:is(.shandle,.tp-head){flex:none}
   .sheet .tp-head{padding-top:4px}
   .tp-foot .btn{flex:1 1 0}

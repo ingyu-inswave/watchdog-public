@@ -1,6 +1,7 @@
-import os, re, subprocess, sys
+import os, re, sqlite3, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
+import defaults
 import tracker
 import issues
 import made_view
@@ -500,7 +501,7 @@ def test_handle_session_launch_success_records_session_and_redirects(monkeypatch
     conn.close()
     captured = {}
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None, ctx_max=None):
         captured.update(prompt=prompt, seq=seq, cwd=cwd, model=model,
                         once=once, display=display)
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
@@ -538,7 +539,7 @@ def test_handle_session_launch_uses_session_prompt_when_form_blank(monkeypatch):
     conn.close()
     captured = {}
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None, ctx_max=None):
         captured["prompt"] = prompt
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
     monkeypatch.setattr(issues.dispatch, "run_claude", fake_run_claude)
@@ -556,7 +557,7 @@ def test_handle_session_launch_bad_model_falls_back_to_opus(monkeypatch):
     conn.close()
     captured = {}
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None, ctx_max=None):
         captured["model"] = model
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
     monkeypatch.setattr(issues.dispatch, "run_claude", fake_run_claude)
@@ -572,7 +573,7 @@ def test_handle_session_launch_dash_model_means_no_model_flag(monkeypatch):
     conn.close()
     captured = {}
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None, ctx_max=None):
         captured["model"] = model
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
     monkeypatch.setattr(issues.dispatch, "run_claude", fake_run_claude)
@@ -582,7 +583,7 @@ def test_handle_session_launch_dash_model_means_no_model_flag(monkeypatch):
 
 def _capture_launch(monkeypatch, captured):
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None, ctx_max=None):
         captured.update(effort=effort, skip_perms=skip_perms,
                         perm_mode=perm_mode, prompt=prompt)
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
@@ -765,7 +766,7 @@ def test_handle_session_launch_seq_counts_prior_sessions(monkeypatch):
     conn.close()
     seqs = []
     def fake_run_claude(prompt, seq, cwd="~", model=None, once=False,
-                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None):
+                        display="", effort=None, skip_perms=False, perm_mode=None, issue_id=None, ctx_max=None):
         seqs.append(seq)
         return (f"subexec-{seq}-x", 0, f"backgrounded · 0a1b2c3{len(seq)} · x")
     monkeypatch.setattr(issues.dispatch, "run_claude", fake_run_claude)
@@ -1401,3 +1402,99 @@ def test_launch_tail_says_work_on_a_branch_not_the_base(monkeypatch):
         assert tail.index(line) < tail.index("/merge-request 7"), "착지 명령 앞에 선다"
     for kw in ({"mode": "probe"}, {"perm_mode": "plan"}):
         assert line not in issues.followup_block(7, 70, True, **kw), kw
+
+
+# ── 판 짜기·재해석 세션의 모델·effort(이슈 #20644) ───────────────────────
+
+@pytest.mark.parametrize("launcher,which,factory", [("_launch_milestone", "plan", "fable"),
+                                                    ("_launch_reinterpret", "redo", "opus")])
+def test_once_session_takes_model_and_effort_from_settings(monkeypatch, tmp_path, launcher, which, factory):
+    """공장값은 지금 그대로고 설정 칸을 바꾸면 그 값이 실린다. 설정을 못 읽으면 공장값으로 띄운다."""
+    conn = tracker.connect()
+    launch_from_registry(monkeypatch, conn, tmp_path)
+    calls = []
+    monkeypatch.setattr(issues.dispatch, "run_claude",
+                        lambda prompt, seq, **kw: calls.append(kw) or ("n", 0, "ok"))
+
+    def launch():
+        iid = tracker.create(conn, "제목", body="본문", size="M", tags="repo:edge")
+        assert getattr(issues, launcher)(conn, tracker.get(conn, iid)) is None
+        return calls[-1]["model"], calls[-1]["effort"]
+
+    assert launch() == (factory, None) and calls[-1]["picked"] == ()       # 공장값은 아무도 안 골랐다
+    defaults.put(conn, f"once.{which}_model", factory)                     # 값이 같아도 사람이 고른 것이다
+    assert launch() == (factory, None) and calls[-1]["picked"] == ("model",)
+    defaults.put(conn, f"once.{which}_model", "sonnet")
+    defaults.put(conn, f"once.{which}_effort", "high")
+    assert launch() == ("sonnet", "high") and calls[-1]["picked"] == ("model", "effort")
+    real = defaults.resolve
+
+    def broken(c, key, user=None):
+        if key.startswith("once."):
+            raise sqlite3.OperationalError("database is locked")
+        return real(c, key, user)
+    monkeypatch.setattr(issues.defaults, "resolve", broken)
+    assert launch() == (factory, None) and calls[-1]["picked"] == ()
+    conn.close()
+
+
+@pytest.mark.parametrize("launcher", ["_launch_milestone", "_launch_reinterpret"])
+def test_once_session_logs_swapped_value(monkeypatch, tmp_path, launcher):
+    """고른 값을 바꿔 띄웠으면(`dispatch.Launched`) 그 한 줄이 이슈 로그에 남는다."""
+    conn = tracker.connect()
+    launch_from_registry(monkeypatch, conn, tmp_path)
+
+    def swapped(prompt, seq, **kw):
+        res = issues.dispatch.Launched(("n", 0, "ok"))
+        res.used, res.note = {"model": "x"}, "x 모델로 띄웠다"
+        return res
+    monkeypatch.setattr(issues.dispatch, "run_claude", swapped)
+    iid = tracker.create(conn, "제목", body="본문", size="M", tags="repo:edge")
+    assert getattr(issues, launcher)(conn, tracker.get(conn, iid)) is None
+    assert "[발사 옵션] x 모델로 띄웠다" in [e["text"] for e in tracker.logs(conn, iid)]
+    conn.close()
+
+
+def test_launch_selects_pair_and_the_detail_carries_the_table_once():
+    """모델·effort 칸이 짝 표지를 달고, 상세는 표와 스크립트를 한 번 싣는다(이슈 #20644) — 칸이 없다가 갱신으로 서도 붙게 늘 싣는다."""
+    conn = tracker.connect()
+    iid = tracker.create(conn, "작업", size="M")
+    row = tracker.get(conn, iid)
+    fold = issues.launch_fold("tok", row, issues.manual_launch_opts(conn, iid, row))
+    conn.close()
+    assert '<select name="model" data-mp-model="launch" data-mp-use="session">' in fold
+    assert '<select name="effort" data-mp-effort="launch" data-mp-use="session">' in fold
+    _code, html = issues.render_issue_detail("TOK", iid)
+    assert html.count('id="wd-models"') == 1
+
+
+def test_preset_selects_pair_inside_the_edit_form():
+    """상세의 「다음 발사」 두 칸도 짝이다(이슈 #20644) — `bind` 는 같은 폼 안에서 짝을 찾으니 둘이 한 폼에 서야 한다."""
+    from html.parser import HTMLParser
+
+    class Forms(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.form, self.n, self.got = None, 0, {}
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if tag == "form":
+                self.n += 1
+                self.form = self.n
+            elif tag == "select" and a.get("name") in ("launch_model", "launch_effort"):
+                self.got[a["name"]] = (self.form, a.get("data-mp-model"), a.get("data-mp-effort"), a.get("data-mp-use"))
+
+        def handle_endtag(self, tag):
+            if tag == "form":
+                self.form = None
+
+    conn = tracker.connect()
+    iid = tracker.create(conn, "작업", size="M")
+    conn.close()
+    _code, html = issues.render_issue_detail("TOK", iid)
+    p = Forms()
+    p.feed(html)
+    form = p.got["launch_model"][0]
+    assert form is not None
+    assert p.got == {"launch_model": (form, "preset", None, "session"), "launch_effort": (form, None, "preset", "session")}

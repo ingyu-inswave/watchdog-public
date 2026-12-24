@@ -467,13 +467,15 @@ def test_채운_창은_factory_칸을_모아_보내고_사건을_한_번_쏜다(
     assert len(got["sent"]) == 1
     fields = dict(got["sent"][0])
     assert json.loads(fields["factory"]) == [["spec", "launch.effort", "high"]] and fields["repo"] == "watchdog"
-    assert got["events"] == [{"type": "wd:issue-made", "detail": {"issue": 77, "factory": True}}]
+    assert got["events"][0] == {"type": "wd:issue-made", "detail": {"issue": 77, "factory": True}}
+    assert [e["type"] for e in got["events"]] == ["wd:issue-made", "wd:issue-done"]
 
 
 def test_보통_창은_factory_거짓으로_쏜다():
     got = _send(preset=False)
     assert "factory" not in dict(got["sent"][0])
-    assert got["events"] == [{"type": "wd:issue-made", "detail": {"issue": 77, "factory": False}}]
+    assert got["events"][0] == {"type": "wd:issue-made", "detail": {"issue": 77, "factory": False}}
+    assert [e["type"] for e in got["events"]] == ["wd:issue-made", "wd:issue-done"]
 
 
 def test_이미_올린_것이면_그_이슈로_가는_길을_세우고_화면에_알린다():

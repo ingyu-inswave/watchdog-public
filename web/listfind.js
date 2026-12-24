@@ -11,7 +11,8 @@
      맞으면 남는다. 판 머리 수는 그대로다(r2 판단 32). 판 끝 조각(push 집계)은 `data-wd-fhide` 라 거르는 동안 숨는다(판단 81).
    - `[data-wd-nlist]`(알림) — 나눠 싣는 목록(`paged`). 지금 주소의 `q` 만 바꿔 조각(`frag=list`)을 받아 뿌리 안쪽을 간다.
      친 글과 목록이 안 맞은 동안 「더 보기」(`[data-wd-nmore]`)를 숨기고(옛 글의 다음 쪽이다), 글이 있으면 「모두 읽음」
-     (`[data-wd-readall]`)에 대상 수(`data-n`)를 박는다 — 그 동작은 거른 것만이 아니라 전부를 읽음으로 바꾼다.
+     (`[data-wd-readall]`)에 대상 수를 박는다 — 거른 것 가운데 안 읽은 줄(조각 끝 표지 `data-wd-unread`)만 읽음으로 바꾸고, 0건이거나 아직
+     안 맞은 동안은 못 누른다(이슈 #20680).
    - 그 밖(회의록) — 기본 엔진.
    주소는 지금 쪽 주소에서 만든다 — 콘솔 경로 글자가 없다. 두 번 실려도 칸마다 한 벌이다(`mount`). */
 (function(){
@@ -171,7 +172,13 @@
     eng.apply = function(q){
       var res = apply(q), more = root.querySelector('[data-wd-nmore]'), all = document.querySelector('[data-wd-readall]');
       if (more) more.hidden = !eng.synced(q);
-      if (all) all.textContent = (q ? (all.getAttribute('data-n') || '').replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '건 ' : '') + '모두 읽음';
+      if (all) {
+        var ok = eng.synced(q), m = q && ok ? root.querySelector('[data-wd-unread]') : null, b = all.closest('button');
+        var n = m ? m.getAttribute('data-wd-unread') || '0' : q ? '' : all.getAttribute('data-n') || '';
+        /* 종류를 고른 채 글을 지웠으면 그 종류의 수를 말한다 — `data-n` 은 서버가 그 고름으로 센 수다 */
+        all.textContent = (n && (q || all.hasAttribute('data-kinds')) ? n.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '건 ' : '') + '모두 읽음';
+        if (b) b.disabled = !ok || n === '0';
+      }
       return res;
     };
     /* 받을 것이 없으면 목록이 이미 그 글이다 — 앞 글의 실패 줄을 걷는다 */

@@ -796,10 +796,10 @@ def test_doc_titles_enter_the_name_index(tmp_path, monkeypatch):
     nameindex.publish(namesrc.build(m, asof="t"))
     # 이름 마감(20ms)을 편다 — 부하 걸린 기계에서 조각이 잘려 흔들리지 않게(이슈 #20119)
     monkeypatch.setattr(searchstream, "CONTRIBUTORS",
-                        tuple(c._replace(deadline_ms=max(c.deadline_ms, 5000)) for c in searchstream.CONTRIBUTORS))
+                        tuple(c._replace(soft_ms=max(c.soft_ms, 5000)) for c in searchstream.CONTRIBUTORS))
 
     def name_rows(q, **kw):
-        return [it for b in searchstream.response(q, "doc", **kw) for ch in [json.loads(b)]
+        return [it for b in searchstream.response(q, "doc", **kw) if b.strip() for ch in [json.loads(b)]
                 if ch["contrib"] == "name" for it in ch["items"]]
     row = next(it for it in name_rows("머지 큐") if it["key"] == "doc:g.html")
     assert row["kind"] == "doc:guide" and row["doc"]["word"] == "안내서" and row["doc"]["title"] == "머지 큐 안내"

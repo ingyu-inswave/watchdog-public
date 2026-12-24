@@ -34,7 +34,7 @@
     var pin = dlg.querySelector('.tk-bpin');
     how = mode(phone(), !!(sh() && pin), typeof dlg.showModal === 'function');
     if (how === 'sheet') {
-      var ok = sh().open(pin.outerHTML, {label: LABEL, onClose: function(){ how = ''; }});
+      var ok = sh().open(pin.outerHTML, {label: LABEL, pull: true, onClose: function(){ how = ''; }});
       if (ok === false) how = '';
       return ok !== false;
     }
