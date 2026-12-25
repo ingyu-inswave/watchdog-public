@@ -100,7 +100,7 @@ def test_terminal_themes_override_tokens_and_use_one_mono():
     term = css.split(":root[data-theme^=term] #sessionchat.talk{")[1].split("}")[0]
     assert "--mono:var(--term-mono)" in term and "font-family:var(--term-mono)" in term
     assert '--term-mono:"D2Coding Talk"' in ui.CSS and "--term-mono:" not in css      # 정의는 셸 뿌리 하나(이슈 #20317)
-    mine = css.split(":root[data-theme^=term] #sessionchat.talk .ln.mine>div{")[1].split("}")[0]
+    mine = css.split(":root[data-theme^=term] #sessionchat.talk .ln.mine>div:not([class^=sa-]){")[1].split("}")[0]
     assert "justify-self:stretch" in mine and "max-width:none" in mine
     assert 'content:"›"' in css
     # 넓은 창은 단추가 판을 열고, 좁은 창은 단추를 숨기고 크기 뜬 칸 아래 「보기 설정」 줄을 함께 띄운다(옛 테마 메뉴 꼴 `thpop` 은 없다)
@@ -387,14 +387,14 @@ def test_mine_rule_left_edge():
     rules = {}
     for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
         rules.setdefault(sel.strip(), body)  # 같은 선택자는 첫 규칙(질의 안 덮어쓰기는 폭만 바꾼다)
-    bubble = rules["#sessionchat.talk .ln.mine>div"]
+    bubble = rules["#sessionchat.talk .ln.mine>div:not([class^=sa-])"]
     assert "background:var(--mine-bg)" in bubble
     assert "inset 4px 0 0 var(--mine-edge)" in bubble and "inset 0 0 0 1px var(--mine-line)" in bubble
     assert "font-weight:600" in rules["#sessionchat.talk .ln.mine .who"]
-    term = rules[":root[data-theme^=term] #sessionchat.talk .ln.mine>div"]
+    term = rules[":root[data-theme^=term] #sessionchat.talk .ln.mine>div:not([class^=sa-])"]
     assert "box-shadow:inset 4px 0 0 var(--mine-edge)" in term and "--mine-line" not in term
     assert "padding:4px 12px 4px 28px" in term
-    assert 'content:"›"' in rules[":root[data-theme^=term] #sessionchat.talk .ln.mine>div::before"]
+    assert 'content:"›"' in rules[":root[data-theme^=term] #sessionchat.talk .ln.mine>div:not([class^=sa-])::before"]
     # 작업 4 의 가리킴 테(outline)를 막지 않는다
     assert not [s for s, b in rules.items() if ".ln.mine" in s and "outline" in b]
 

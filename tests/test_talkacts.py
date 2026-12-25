@@ -51,10 +51,13 @@ def test_pin_on_and_off_report_what_changed(conn):
 
 
 def test_unpin_clears_every_pin_folded_in_the_row(conn):
-    a = tracker.create(conn, "사슬 머리", size="S")
+    first = tracker.create(conn, "사슬 머리", size="S")      # 일이 안 끝난 처음 이슈는 제 행이라(이슈 #20657) 접힌 것은 가운데 이슈다
+    a = tracker.create(conn, "사슬 가운데", size="S")
     b = tracker.create(conn, "사슬 꼬리", size="S")
+    tracker.set_parent(conn, a, first)
     tracker.set_parent(conn, b, a)
-    tracker.update(conn, a, state="done")
+    for i in (first, a):
+        tracker.update(conn, i, state="done")
     tracker.set_pinned(conn, a, 1)
     tracker.set_pinned(conn, b, 1)
     code, obj = talkacts.pin(conn, b, "0")

@@ -1121,13 +1121,14 @@ _URL = re.compile(r'https?://', re.I)
 # 둘 다 지우지 않는다. 따옴표 짝은 줄을 넘지 않고 역슬래시로 이스케이프한 따옴표는 건넌다.
 # 한 글자 갈래는 역슬래시를 받지 않는다 — `.` 가 역슬래시도 받으면 `\\.` 갈래와 겹쳐, 역슬래시가 이은
 # 따옴표 많은 긴 명령에서 지수 되짚기로 끝나지 않는다(#20009). _CSS_ATTR 도 같다.
-_XPATH = re.compile(r"""(?P<q>['"`])(?P<pre>(?:(?:\\.|(?!(?P=q))[^\\\n])*?>>\s*)?)xpath="""
-                    r"""(?:\\.|(?!(?P=q))[^\\\n])*(?P=q)(?![\w/.~$'"`-])""")
+# 따옴표는 셸 큰따옴표 안의 `\"`(겹치면 `\\\"`)도 받는다(`node -e "…locator(\"xpath=..\")"`, #20650).
+_XPATH = re.compile(r"""(?P<q>\\*['"`])(?P<pre>(?:(?:(?!(?P=q))(?:\\.|[^\\\n]))*?>>\s*)?)xpath="""
+                    r"""(?:(?!(?P=q))(?:\\.|[^\\\n]))*(?P=q)(?![\w/.~$'"`-])""")
 
 
 # CSS 속성 선택자 `[href^="../"]` 의 값은 맞춰 볼 글자지 경로가 아니다 — 따옴표 속 값만 지운다(#2227).
 # 이름 바로 뒤에 비교 연산자가 와야 하니 셸의 `[ "$a" = "../" ]` 시험은 닮지 않는다.
-_CSS_ATTR = re.compile(r"""(?P<head>\[\s*[A-Za-z_][\w-]*\s*[~|^$*]?=\s*)(?P<q>['"])(?:\\.|(?!(?P=q))[^\\\n])*(?P=q)""")
+_CSS_ATTR = re.compile(r"""(?P<head>\[\s*[A-Za-z_][\w-]*\s*[~|^$*]?=\s*)(?P<q>\\*['"])(?:(?!(?P=q))(?:\\.|[^\\\n]))*(?P=q)""")
 
 
 # 값을 가리는 글 — 글 바꾸기 호출(JS `.replace`·`.replaceAll`, 파이썬 `re.sub`)의 바꿀 글이 통째로
@@ -1287,6 +1288,7 @@ class _Reach:
         self.n = str(n)
         self.roots = sorted({os.path.abspath(pdir), os.path.realpath(pdir)})
         self.pairs = [(r, os.path.join(r, 'check', self.n)) for r in self.roots]
+        self.tails = {}                         # thin 이 이미 잰 자리
         forms = set(self.roots)
         for h in {self.home, os.path.realpath(self.home)}:
             forms |= {'~' + r[len(h):] for r in self.roots if r.startswith(h + os.sep)}
@@ -1313,6 +1315,56 @@ class _Reach:
             elif relative and rest and not _URL.match(word):
                 out |= {os.path.join(b, rest) for b in bases}
         return out
+
+    def thin(self, bases, ups=None):
+        """앞으로 어떤 낱말을 붙여도 판정이 같을 기준 자리를 하나씩만 남긴다(#20648). `-C` 마다 기준 자리가 배로 늘고
+        `cd` 로 옮긴 자리는 다음 호출까지 이어져, 안 솎으면 기록 하나를 재는 데 몇 분이 걸린다.
+        디스크에 없고 증거 자리와의 관계도 이미 정해진 꼬리(_tail)는 이름이 무엇이든 단 수만 남는다. ups 는 이번에 붙일
+        낱말이 거스를 수 있는 단 수다 — 그보다 깊은 꼬리는 그 낱말에는 모두 같다."""
+        if len(bases) < 2 or any(_GLOB.search(r) for r in self.roots):
+            return bases
+        kept = {}
+        for b in bases:
+            if b not in self.tails:
+                self.tails[b] = self._tail(b)
+            key = self.tails[b]
+            if ups is not None and not isinstance(key, str) and key[1] > ups:
+                key = (key[0], ups + 1, *key[2:])
+            kept.setdefault(key, b)
+        return set(kept.values())
+
+    def _tail(self, base):
+        """접은 절대경로 → 같은 값이면 판정도 같은 열쇠: (꼬리 앞 자리, 꼬리의 단 수, 증거 자리와의
+        관계 둘 — 글자로 잰 것과 실경로로 잰 것). 꼬리가 없으면 경로 그대로."""
+        if '\0' in base or '**' in base:          # 실경로를 못 푸는 글자, 여러 단에 맞는 글롭 — 합치지 않는다
+            return base
+        ps = base.split(os.sep)
+        for i in range(1, len(ps)):
+            head = os.sep.join(ps[:i])
+            lex = self._settled(ps[:i + 1])
+            if lex is None or os.path.lexists(head + os.sep + ps[i]):
+                continue
+            real = self._settled(os.path.realpath(head or os.sep).rstrip(os.sep).split(os.sep) + [ps[i]])
+            if real is None:
+                continue
+            # 글롭이 든 경로는 글자로만 재고 아닌 것은 실경로로도 잰다 — 둘이 갈리는 자리의 글롭은 합치지 않는다
+            if any(r and not x for r, x in zip(real, lex)) and _GLOB.search(os.sep.join(ps[i:])):
+                return base
+            return head, len(ps) - i, lex, real
+        return base
+
+    def _settled(self, parts):
+        """경로 조각들 아래 어디든 judge 가 같으면 그 값(증거 자리에 닿나, 회차 밖에 닿나), 더 내려가 봐야 알면 None."""
+        touch = out = False
+        for r in self.roots:
+            rs = r.split(os.sep)
+            if not all(fnmatch.fnmatchcase(a, p) for a, p in zip(rs, parts)):
+                continue                        # 갈라졌다 — 이 뿌리에는 안 닿는다
+            rest = parts[len(rs):]
+            if rest in ([], ['check']):
+                return None
+            touch, out = True, out or rest[:2] != ['check', self.n]
+        return touch, out
 
     def judge(self, path, deep=False):
         """절대경로 하나(글롭 가능) → (증거 자리에 닿나, 회차 밖에 닿나). 정규화(.. 접기)와
@@ -1449,6 +1501,8 @@ def _path_hit(reach, text, bases, deep=False):
     """값 전체가 경로 하나인 칸. deep 은 Glob 도구의 pattern — `**` 가 여러 조각에 맞는다.
     걸리면 (조각, 덧붙일 말), 아니면 None — 아래 둘도 같다."""
     t = _PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text))
+    if deep:
+        t = t.replace('\\', '')                    # Glob 의 역슬래시는 뒤 글자를 글자로 읽으라는 표지다(#20650)
     got = reach.places(t, bases)
     if any(reach.judge(p, deep)[1] for p in got):
         return _snip(t), ''
@@ -1491,6 +1545,125 @@ def _text_hit(reach, text):
 _VAR_USE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
 _NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*$')
 _DECLARE = ('export', 'readonly', 'local', 'declare', 'typeset')
+
+
+# 셸이 떼는 역슬래시(#20650) — 뒤 글자에 셸 뜻이 있으면(빈칸·따옴표·변수·글롭·연산자) 떼는 순간 다르게 읽히니 그대로 둔다.
+_SLASHED = re.compile(r"""\\[^\s'"\\$`*?\[\]{}~;|&()<>]""")
+# 뒤에 선 따옴표 글이 다시 셸 명령이 되는 자리 — `bash -c '…'`, `eval '…'`.
+_RUNS_SHELL = re.compile(r"""(?:(?:^|[\s;|&(/'"])(?:(?:ba|z|da|k)?sh|su|script|flock|runuser)(?:\s[^;|&\n]*)?\s-\w*c"""
+                         r"""|(?:^|[\s;|&(])eval(?:\s[^;|&\n]*)?)\s+$""")
+_TO_SHELL = re.compile(r'(?:^|[\s;|&(/])(?:ba|z|da|k)?sh(?=[\s;|&)<]|$)')     # here-doc 을 연 줄에 셸이 섰다
+# `bash -c "…"` 를 풀어 읽는 동안 바깥 셸이 안 펴는 `\$`·`` \` `` 를 맡아 두는 글자 — 안 셸에는 `$`·`` ` `` 다.
+_HELD = {chr(0xe000 + k): '$`'[k % 2] for k in range(64)}
+_SQ_IN_SQ = re.compile(r"""'(?:\\'|"'")'""")                # 홑따옴표 글에 홑따옴표를 넣는 두 꼴
+_ESC_QUOTE = re.compile(r"""\\+(?=['"])""")
+
+
+def _drop_slashes(t):
+    """셸이 떼는 역슬래시를 뗀 명령 글(#20650) — `cat \\../2/x`·`cat .\\./2/x` 는 `../2/x` 를 연다. 따옴표 밖과 그 안의 명령
+    치환, 다시 셸이 읽는 글(`bash -c '…'`, 셸에 주는 here-doc)에서만 뗀다. 그 밖의 따옴표 글과 here-doc 몸, 주석의
+    역슬래시는 글자다(`grep '\\.\\./'`). 따옴표는 그대로 남겨 뒤의 읽기가 같은 뜻의 셸 글을 받는다."""
+    if '\\' not in t:
+        return t
+    out, i = [], 0
+    try:
+        while i < len(t):                      # 짝 없이 닫는 괄호는 글자로 두고 이어 읽는다
+            got, i = _slash_walk(t, i, '')
+            out.append(got)
+    except RecursionError:                     # 괄호가 너무 깊다 — 어디가 따옴표 안인지 몰라 모두 뗀다
+        return _SLASHED.sub(lambda m: m.group()[1], t)
+    return ''.join(out)
+
+
+def _slash_walk(t, i, close):
+    """t 를 i 부터 close(`)`·`` ` ``·`"`)가 나오는 자리까지 읽어 (역슬래시를 뗀 글, 그 자리). `"` 와 `doc`(따옴표 없이 연
+    here-doc 의 몸)에서는 역슬래시가 글자고 명령 치환만 푼다. `doc` 과 빈 close 는 끝까지 읽는다."""
+    out, n, start, docs, quoted = [], len(t), i, [], close in ('"', 'doc')
+    while i < n:
+        c = _HELD.get(t[i], t[i])
+        if c == '\\':
+            if t[i + 1:i + 2] == '\n':
+                pass                           # 줄 잇기 — 둘 다 없어진다
+            elif not quoted and _SLASHED.match(t, i):
+                out.append(t[i + 1])
+            else:
+                out.append(t[i:i + 2])
+            i += 2
+        elif c == close and not (c == ')' and re.search(r'\bcase\b(?!.*\besac\b)', t[start:i], re.S)):     # case 의 `x)`
+            return ''.join(out), i
+        elif c == '`' or (c == '$' and t[i + 1:i + 2] == '(') or (c == '(' and not quoted):
+            at = i + (2 if c == '$' else 1)
+            got, end = _slash_walk(t, at, '`' if c == '`' else ')')
+            out += [t[i:at], got, t[end:end + 1]]
+            i = end + 1
+        elif quoted:
+            out.append(t[i])
+            i += 1
+        elif c in '\'"':
+            again = _RUNS_SHELL.search(t[max(start, i - 300):i])
+            if c == '"':
+                body, end = _slash_walk(t, i + 1, '"')
+                body = _slash_again(t[i + 1:end]) if again else body
+            else:
+                end = t.find("'", i + 1)
+                while again and end >= 0 and _SQ_IN_SQ.match(t, end):
+                    end = t.find("'", _SQ_IN_SQ.match(t, end).end())
+                end = n if end < 0 else end
+                body = t[i + 1:end]
+                if again:
+                    body = _drop_slashes(_SQ_IN_SQ.sub("'", body)).replace("'", "'\\''")
+            out += [c, body, t[end:end + 1]]
+            i = end + 1
+        elif t.startswith("$'", i):
+            try:
+                end = _ansi_end(t, i)
+            except _Unsure:
+                end = n
+            out.append(t[i:end + 1])
+            i = end + 1
+        elif c == '#' and (i == start or t[i - 1] in ' \t\n;|&('):
+            end = t.find('\n', i)
+            end = n if end < 0 else end
+            out.append(t[i:end])
+            i = end
+        elif t.startswith('<<<', i):
+            out.append('<<<')
+            i += 3
+        elif t.startswith('<<', i) and _HEREDOC.match(t, i):
+            m = _HEREDOC.match(t, i)
+            docs.append((m['word'], bool(m['q'])))
+            out.append(m.group())
+            i = m.end()
+        elif c == '\n' and docs:
+            line = re.split(r'(?<!\\)\n', t[start:i])[-1]
+            out.append(c)
+            i += 1
+            for word, raw in docs:
+                m = re.compile(r'^[ \t]*' + re.escape(word) + r'$', re.M).search(t, i)
+                if not m:                      # here-doc 이 아니었다(`$((1<<2))`)
+                    continue
+                body = t[i:m.start()]
+                if _TO_SHELL.search(line):
+                    body = _drop_slashes(body)
+                elif not raw:
+                    body = _slash_walk(body, 0, 'doc')[0]
+                out += [body, m.group()]
+                i = m.end()
+            docs = []
+        else:
+            out.append(t[i])
+            i += 1
+    return ''.join(out), n
+
+
+def _slash_again(raw):
+    """`bash -c "…"` 의 큰따옴표 속 글 — 바깥 셸이 `\\"`·`\\\\` 를 푼 글을 안 셸이 다시 읽는다. 뗀 뒤 큰따옴표 글로 되돌린다."""
+    dollar, tick = (next((c for c in _HELD if _HELD[c] == k and c not in raw), '') for k in '$`')     # 겹마다 다른 글자를 쓴다
+    if not (dollar and tick):
+        return _SLASHED.sub(lambda m: m.group()[1], raw)
+    plain = {'$': dollar, '`': tick, '"': '"', '\\': '\\'}
+    got = _drop_slashes(re.sub(r'\\([$`"\\\ue000-\ue03f])', lambda m: plain[_HELD.get(m[1], m[1])], raw))
+    return re.sub(r'["\\]', r'\\\g<0>', got).replace(dollar, '\\$').replace(tick, '\\`')
 
 
 def _expand_assigned(t):
@@ -2258,11 +2431,13 @@ def _cd_stays(t):
 
 def _shell_hit(reach, text, at, here, prev):
     """Bash 명령 한 줄 → (걸린 조각 또는 None, 옮겨 간 자리, 그 앞 자리)."""
-    t = _drop_selectors(_expand_assigned(_drop_printed(_drop_jq(_PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text))))))
+    t = _drop_printed(_drop_jq(_PWD_VAR.sub('.', _HOME_VAR.sub(reach.home, text))))
+    t = _drop_selectors(_expand_assigned(_drop_slashes(t)))
     # 제외 조건의 값도 「증거 자리를 가리키는 입력」에는 든다 — 잴 수 없는 `..`·cd 가 섞이면 지금처럼 닫는다
     named = bool(reach.named.search(_unquote(t)))
     stays = _cd_stays(t)
-    names, t = _plain_names(t, True), _unquote(_drop_excludes(t, reach.roots))
+    names, t = _plain_names(t, True), _drop_excludes(t, reach.roots)
+    t = _unquote(_ESC_QUOTE.sub('', t))            # `open(\"../2/x\")` 의 역슬래시도 셸이 뗀다(#20650)
     t = _AT_WORD.sub(lambda m: m.group().replace('\\', ''), t)      # `-F "f=@\"../2/x\""` · `@\../2/x` — 셸과 curl 이 뗀다
     blind, extra, loose, glued = None, set(), None, _glued(t)
     # `@../x` 는 닿는 자리로만 판정하니 옮겨 간 자리가 틀리면 놓친다. cd 가 됐다고 믿는 꼴은 하나뿐이다 — `;` 뒤로 `&&` 만으로
@@ -2279,7 +2454,7 @@ def _shell_hit(reach, text, at, here, prev):
         base = at | here | extra
         for k, w in enumerate(words):
             spots = base if '@' not in w else here | extra if trust and moves else base | start
-            for p in reach.places(w, spots, relative=w in glued or not _URL.match(w)):
+            for p in reach.places(w, reach.thin(spots, w.count('..')), relative=w in glued or not _URL.match(w)):
                 touch, out = reach.judge(p)
                 if out:
                     return (_snip(w), ''), here, prev
@@ -2288,7 +2463,7 @@ def _shell_hit(reach, text, at, here, prev):
                 '$' in w or w in glued or not trust and moves > 1) else None)
             if w in _DIR_FLAGS and k + 1 < len(words):
                 new = {os.path.normpath(p) for p in reach.places(words[k + 1], base)}
-                extra, base = extra | new, base | new
+                extra, base = reach.thin(extra | new), reach.thin(base | new)
         # cd 가 단순 명령의 첫 낱말이 아니어도 따라간다 — `if cd <자리>; then …`,
         # `bash -c "cd <자리> && …"` 의 cd 도 뒤 낱말의 기준을 바꾼다.
         k = next((i for i, w in enumerate(words) if w in ('cd', 'pushd', 'popd')), None)
@@ -2305,7 +2480,7 @@ def _shell_hit(reach, text, at, here, prev):
         elif '$' in rest[0] or '`' in rest[0]:
             blind, here, prev = simple.strip(), set(), here   # 풀 수 없는 자리 — 모르는 자리로 둔다
         else:
-            here, prev = {os.path.normpath(p) for p in reach.places(rest[0], base)}, here
+            here, prev = reach.thin({os.path.normpath(p) for p in reach.places(rest[0], base)}), here
     if named and blind:
         return (_snip(blind), ' — 증거 자리를 가리키는 입력에서 풀 수 없는 곳으로 cd'), here, prev
     if named and loose:

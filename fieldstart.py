@@ -529,14 +529,14 @@ def render_page(token, *, today=None, now=None):
             f'<span><b>{ui.esc(FIELD_NEW)}</b><small>{ui.esc(_new_hint())}</small></span></button>'
             '<button type="button" data-pact="fw-open" hidden tabindex="-1">새 기술지원 창 열기</button>'
             # 누른 단추를 「띄우는 중」으로 잠그는 것은 셸의 `submit_guard.js` 다(`data-launch`). 정본은 서버 잠금 `_START_LOCK`
-            f'<div class="fd-wrap" id="fd-wrap"><form class="card fd" action="{ui.base()}{START_PATH}" method="post" data-field data-launch>'
+            f'<div class="fd-wrap" id="fd-wrap"><form class="card fd" action="{ui.base()}{START_PATH}" method="post" data-field data-launch data-draft="field">'
             + ui.hidden("token", token) + ui.hidden("open", "")
             + '<p class="fd-lead">오늘 나가는 고객사 이름과 저장소를 고르고 누르면 기술지원 이슈를 만들고(있으면 그 이슈) 조사만 세션을 '
             '띄운 뒤 살려 둠을 켠다. 그 이슈의 세션 대화로 사진·파일을 보내면 된다. 이미 산 세션이 있으면 새로 띄우지 '
             '않고 그 이슈로 간다.</p>'
             '<div class="fd-two"><label class="fd-f"><span>사이트</span>'
             f'<input type="text" name="site" required maxlength="{SITE_MAX}" list="field-sites" '
-            # `autocomplete="off"` 를 달지 않는다 — 실패 화면에서 뒤로 오면 브라우저가 이 칸만 안 되살려 다시 누르지 못한다
+            # 실패 화면에서 돌아오면 적은 것이 다시 선다 — 폼의 `data-draft`(web/keep.js)가 되살린다
             'placeholder="고객사 이름"></label>'
             f'<label class="fd-f"><span>날짜</span><input type="date" name="date" value="{ui.esc(day)}"></label></div>'
             f'<datalist id="field-sites">{opts}</datalist>'

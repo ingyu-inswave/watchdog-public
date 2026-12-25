@@ -2025,13 +2025,14 @@
   /* 기동 바뀜 다시 싣기(판 3 정한 것 8) — 껍데기 문서는 새 기동의 껍데기 코드·단계 지도를 모른다. 기동이 바뀐 뒤(stale) 앱이 뒤로 가면
      (껍데기 visibilitychange → hidden) 지금 탭 맨 칸의 껍데기 주소로 다시 싣는다 — 사람이 앱을 떠난 사이라 보이지 않는다. 칸마다 보는 것은
      판 2 의 신호 그대로다: 쓰던 글은 칸 상한이 쓰는 `keepsDraft`(WP.writing — 친 글·화면 보내기 hold·떠남을 막는 화면), 싣는 중은 느림·못
-     불러옴 시계가 보는 `e.loading`, 보내는 중은 껍데기 움직임(inflight)과 칸 문서 `wdFresh.leaving()`(링크·폼 이동이 시작됐다). 막 누름은
+     불러옴 시계가 보는 `e.loading`, 보내는 중은 껍데기 움직임(inflight)과 칸 문서 `wdFresh.leaving()`(링크·폼 이동이 시작됐다). 셸이 이어 세는 답(`wdHold`, 이슈 #20683)도
+     보내는 중으로, 닫지 않은 그 알림은 쓰던 글로 친다. 막 누름은
      껍데기·칸 창의 `userActivation.isActive`(누른 지 몇 초 안) — 칸 안 파일·카메라 고르기 창도 앱을 가려 hidden 을 내므로 그때는 떠나지
      않는다(고른 파일을 잃는다). 홈·OS 뒤로 손짓은 활성을 주지 않는다. 주소는
      replaceState 로 바꾸고 reload 로 싣는다 — 같은 주소의 location.replace 는 조각이 있으면 조각 이동이라 다시 싣지 않고, 이력 칸 번호
      (history.state)도 잃는다. 떠날 때 pagehide 의 save 가 더미를 적어 다시 읽기 되살림(revive)이 잇는다 */
   function leaveStale(){
-    var t=topOf(cur), ld=false, sd=inflight>0, wr=false, tp=active();
+    var t=topOf(cur), ld=false, K=window.wdHold, sd=inflight>0||!!(K&&K.busy()), wr=!!(K&&K.unseen()), tp=active();
     if(!stale||!t||document.visibilityState!=='hidden')return;
     each(function(e){
       var w=win(e);

@@ -3105,3 +3105,168 @@ def test_decisions_revert_row_has_find_attrs(conn):
     tracker.answer_decision(conn, did, answer="1) 가", answer_opt=1, by="default-auto")
     h = dmod.render_page("tok", {"f": ["revert"]})
     assert f'data-ids="{iid}" data-at="{did}"' in h and "자동 질문" in h.split('data-title="')[1].split('"')[0]
+
+
+# ── 「답 고치기」(이슈 #20683) — 7일 안의 답은 앞 보기와 글을 들고 다시 연다
+
+def _aged(conn, did, days):
+    at = (datetime.datetime.now() - datetime.timedelta(days=days)).isoformat(timespec="seconds")
+    conn.execute("UPDATE issue_decision SET answered_at=? WHERE id=?", (at, did))
+    conn.commit()
+
+
+def test_prev_pick_opt_bundle_free(conn):
+    import decisions as dmod
+    iid = _issue(conn)
+
+    def answered(body, options, form, files=()):
+        did = tracker.add_decision(conn, iid, title="물음", body=body, options=options)
+        code, why, _loc = dmod.handle_answer(did, form, files)
+        assert code == 200, why
+        return dmod.prev_pick(tracker.get_decision(conn, did))
+
+    one = ["가", "나", tracker.STATUS_QUO_LABEL]
+    png = [{"filename": "a.png", "data": b"\x89PNG\r\n\x1a\n" + b"0" * 32}]
+    assert answered("b", one, {"opt": "2"}) == {"sel": {"opt": "2"}, "text": ""}
+    assert answered("b", one, {"opt": "1", "text": "덧붙인 글"}) == {"sel": {"opt": "1"}, "text": "덧붙인 글"}
+    assert answered("b", one, {"opt": "3", "sq": "1"}) == {"sel": {"sq": "3"}, "text": ""}
+    assert answered("b", one, {"text": "보기 대신 이 글"}) == {"sel": None, "text": "보기 대신 이 글"}
+    assert answered("b", one, {"opt": "2"}, png) == {"sel": {"opt": "2"}, "text": ""}
+    assert answered("b", one, {"text": "글과 그림"}, png) == {"sel": None, "text": "글과 그림"}
+    assert answered("b", one, {}, png) == {"sel": None, "text": ""}                 # 파일만 — 서버가 넣은 글은 사람 글이 아니다
+    def bundle(form):
+        import issues
+        line = f"{tracker.DECISION_PREFIX} 옮길 때 — 1) 언제: A 밤에 / B 낮에 · 2) 누가: A 세션이 / B 사람이"
+        did = issues.decision_from_log(conn, iid, tracker.add_log(conn, iid, line), line)
+        conn.commit()
+        code, why, _loc = dmod.handle_answer(did, form)
+        assert code == 200, why
+        return dmod.prev_pick(tracker.get_decision(conn, did))
+
+    assert bundle({"b0": "0", "b1": "1"}) == {"sel": {"b0": "0", "b1": "1"}, "text": ""}
+    assert bundle({"b0": "1", "b1": "0", "note": "여기만 고쳐"}) == {"sel": {"b0": "1", "b1": "0"}, "text": "여기만 고쳐"}
+    assert bundle({"text": "1) 언제: 둘 다"}) == {"sel": None, "text": "1) 언제: 둘 다"}
+    # 제안대로 보낸 답 — 서버가 적은 꼴 그대로 읽는다
+    did = tracker.add_decision(conn, iid, title="제안", body="b", options=["가", "나"], default_opt=2)
+    code, _obj, _loc = dmod.handle_accept_proposals(iid, {"d": [f"{did}:2"]})
+    assert code == 200
+    assert dmod.prev_pick(tracker.get_decision(conn, did)) == {"sel": {"opt": "2"}, "text": ""}
+    # 저장된 글에서 보기를 못 읽으면 글 전부를 둔다
+    did = tracker.add_decision(conn, iid, title="옛", body="b", options=["가", "나"])
+    tracker.answer_decision(conn, did, answer="옮겨 적은 답", answer_opt=9, by="user")
+    assert dmod.prev_pick(tracker.get_decision(conn, did)) == {"sel": None, "text": "옮겨 적은 답"}
+
+
+def _talk_html(conn, iid):
+    import talkview
+    code, html = talkview.render_flow(conn, iid, sid="", token="t", agents={}, registry=[])
+    assert code == 200
+    return html
+
+
+def test_fix_button_places(conn, monkeypatch):
+    import decisions as dmod
+    iid = _issue(conn)
+    ids = [tracker.add_decision(conn, iid, title=f"물음 {n}", body="b", options=["가", "나"]) for n in ("하나", "둘", "셋")]
+    dmod.handle_answer(ids[0], {"opt": "1"})                            # 보기만 — 대화 「결정 답함」 줄
+    dmod.handle_answer(ids[1], {"opt": "2", "text": "내 글"})            # 글 — 내 말풍선
+    dmod.handle_answer(ids[2], {"opt": "1"})
+    _aged(conn, ids[2], 8)
+
+    def forms(html):
+        return {i for i in ids if f"/decisions/{i}/reopen" in html}
+
+    page = dmod.render_page("tok", {"f": ["all"]})
+    talk = _talk_html(conn, iid)
+    assert forms(page) == {ids[0], ids[1]} == forms(talk)
+    assert page.count(">답 고치기</button>") == 2 and talk.count(">답 고치기</button>") == 2
+    assert f'/decisions/{ids[2]}/reopen' not in dmod.render_page("tok", {"f": ["revert"]})
+
+    # 승인으로 적힌 답은 확인 글이 내려가는 요청을 말한다, 파일이 있던 답은 파일이 다시 오지 않는다고 말한다
+    assert dmod.FIX_NOTE_OK not in page and dmod.FIX_NOTE_FILES not in page
+    conn.execute("INSERT INTO launch_ok(did, issue_id, kind, at) VALUES(?,?,?,?)", (ids[0], iid, "merge", "2026-12-24T00:00:00"))
+    conn.execute("UPDATE issue_decision SET answer=answer || ? WHERE id=?",
+                 (dmod.answer_files_suffix([], [("a.txt", 1, "/x/a.txt")]), ids[1]))
+    conn.commit()
+    page = dmod.render_page("tok", {"f": ["all"]})
+    assert f'data-note="{dmod.FIX_NOTE} {dmod.FIX_NOTE_OK}"' in page
+    assert f'data-note="{dmod.FIX_NOTE} {dmod.FIX_NOTE_FILES}"' in page
+
+    def fix(did):
+        return {"fix": [tracker.get_decision(conn, did)["answered_at"]]}
+
+    # 팀 서버에 간 결정 — 단추도 없고 POST 도 거절
+    with monkeypatch.context() as m:        # `undo()` 는 `conn` 의 DB 자리까지 되돌린다
+        m.setattr(tracker, "team_lock_check", lambda c, i: (lambda table="issue", row_id=None: True))
+        assert forms(dmod.render_page("tok", {"f": ["all"]})) == set() == forms(_talk_html(conn, iid))
+        for form in ({}, fix(ids[0])):
+            assert dmod.handle_reopen(ids[0], form)[0] == 400
+
+    # 「답 고치기」 폼에서 온 요청만 7일과 닫힌 이슈를 가린다
+    code, why, _loc = dmod.handle_reopen(ids[2], fix(ids[2]))
+    assert code == 409 and "7일" in why
+    tracker.update(conn, iid, state="done")
+    assert forms(dmod.render_page("tok", {"f": ["all"]})) == set() == forms(_talk_html(conn, iid))
+    code, why, _loc = dmod.handle_reopen(ids[0], fix(ids[0]))
+    assert code == 409 and "닫혀" in why
+    assert [tracker.get_decision(conn, i)["state"] for i in ids] == ["answered"] * 3
+
+
+def test_plain_reopen_ignores_issue_state_and_age(conn):
+    """되돌림 구역의 「되돌림」과 `issue-answer --reopen` 은 닫힌 이슈와 7일 지난 답도 연다 — 자동 확정은 대부분 닫힌 이슈에 남고, 그것을 사람이
+    뒤집는 길이 여기뿐이다. 「답 고치기」의 거절이 이 길을 막지 않는다."""
+    import decisions as dmod
+    iid = _issue(conn)
+    shut, old = (tracker.add_decision(conn, iid, title=t, body="b", options=["가", "나"], default_opt=1) for t in ("자동", "오래된"))
+    for did, by in ((shut, "default-auto"), (old, "user")):
+        tracker.answer_decision(conn, did, answer="1) 가", answer_opt=1, by=by)
+    _aged(conn, old, 30)
+    tracker.update(conn, iid, state="done")
+    assert f"/decisions/{shut}/reopen" in dmod.render_page("tok", {"f": ["revert"]})
+    for did in (shut, old):
+        assert dmod.handle_reopen(did, {})[0] == 200
+        assert tracker.get_decision(conn, did)["state"] == "open"
+
+
+def test_stale_fix_form_changes_nothing(conn):
+    """묵은 화면의 「답 고치기」 — 이미 열려 있으면 리다이렉트 없는 200(스크립트가 초안을 두고 카드로 간다), 그새 다른 답이 났으면 409 다."""
+    import decisions as dmod
+    iid = _issue(conn)
+    did = tracker.add_decision(conn, iid, title="물음", body="b", options=["가", "나"])
+    dmod.handle_answer(did, {"opt": "1"})
+    _aged(conn, did, 1)
+    form = {"fix": [tracker.get_decision(conn, did)["answered_at"]]}
+    assert dmod.handle_reopen(did, form)[0] == 200
+    n = len(tracker.logs(conn, iid))
+    code, why, loc = dmod.handle_reopen(did, form)
+    assert (code, loc) == (200, None) and "열려" in why and len(tracker.logs(conn, iid)) == n
+    dmod.handle_answer(did, {"opt": "2"})
+    code, why, loc = dmod.handle_reopen(did, form)
+    assert (code, loc) == (409, None) and "바뀌" in why
+    assert tracker.get_decision(conn, did)["answer_opt"] == 2
+
+
+def test_fix_form_fills_only_what_a_person_answered(conn):
+    """세션이 정한 답과 기본값 적용은 단추만 두고 고른 것을 싣지 않는다 — 사람이 고른 적 없는 보기가 「이어 쓰는 중」으로 서지 않게."""
+    import html
+
+    import decisions as dmod
+    iid = _issue(conn)
+    for by in ("user", "user-via-session", *tracker.UNPICKED_BY):
+        did = tracker.add_decision(conn, iid, title=by, body="b", options=["가", "나"])
+        tracker.answer_decision(conn, did, answer="2) 나", answer_opt=2, by=by)
+        form = dmod.fix_form("tok", tracker.get_decision(conn, did), "글")
+        assert (json.loads(html.unescape(form.split('data-pick="')[1].split('"')[0])) is None) == (by in tracker.UNPICKED_BY), by
+        assert ">답 고치기</button>" in form
+
+
+def test_prev_pick_keeps_the_words_when_two_picks_fit(conn):
+    """열쇠 없는 묶음에서 「가」에 덧붙인 글과 「가 — 나」라는 보기가 같은 글로 저장된다 — 어느 것인지 모르니 보기를 안 읽고 글 전부를 둔다."""
+    import decisions as dmod
+    b = {"subs": [{"n": 1, "label": "언제", "opts": [{"key": "", "text": t, "rec": False, "note": ""} for t in ("밤", "밤 — 늦게", "낮")]}]}
+    row = {"answer": "1) 언제: 밤 — 늦게", "answer_opt": None, "options": None}
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(dmod, "parse_bundle", lambda r: b)
+        m.setattr(tracker, "decision_options", lambda r: [])
+        assert dmod.prev_pick(row) == {"sel": None, "text": "1) 언제: 밤 — 늦게"}
+        assert dmod.prev_pick(dict(row, answer="1) 언제: 낮 — 늦게")) == {"sel": {"b0": "2"}, "text": "늦게"}

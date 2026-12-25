@@ -394,6 +394,7 @@ ar_driver.ApiDriver().start("안녕", "i1x1", cwd={repo!r}, display="클론하�
 """
 
 
+@pytest.mark.real_systemd("클론이 부른 쪽의 cgroup 밖에서 도는지는 진짜 scope 로만 잰다 — git 은 가짜다")
 @pytest.mark.parametrize("own", [True, False], ids=["unit", "no-systemd"])
 def test_clone_runs_apart_and_dies_with_the_launcher(api, tmp_path, monkeypatch, own):
     """클론은 부른 쪽의 cgroup 밖에서 돌고, 부른 쪽이 죽으면 함께 죽는다. 만들다 만 상자는 다음 감독이 치운다."""

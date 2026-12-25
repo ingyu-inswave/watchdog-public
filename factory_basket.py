@@ -44,7 +44,8 @@ WHY = (
         "tmpsweep.pytest_hours", "tmpsweep.days", "tmpsweep.pressure_pct", "tmpsweep.pressure_days",
         "talk.voice_keep"))),
     ("바깥에 보냄", "담지 못한다 — 자료가 어디까지 나가는지 정한다", frozenset((
-        "usage.team_share", "mark.to", "mark.shot", "driver.on", "driver.default", "copy.pc"))),
+        "usage.team_share", "mark.to", "mark.shot", "driver.on", "driver.default", "copy.pc",
+        "app.files_scope"))),
     ("사람 고유 글", "담지 못한다 — 나만의 글이나 사람 이름이다", frozenset((
         "steward.focus", "issue.tags", "issue.channel", "ask.draft_from"))),
 )

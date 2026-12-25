@@ -26,6 +26,15 @@ class RegistryError(Exception):
     """레지스트리 폴더를 읽을 수 없다 — "없다" 가 아니라 "못 물어봤다" 다."""
 
 
+class Elsewhere(RegistryError):
+    """다른 PC 의 세션이라 그 소켓에 여기서 못 닿는다(이슈 #20676). 글은 `sessguard.elsewhere_why` 이고 `pc` 가 그 PC 다."""
+
+    def __init__(self, pc):
+        import sessguard        # 함수 안 — `_claude_lookup` 과 같다
+        super().__init__(sessguard.elsewhere_why(pc))
+        self.pc = pc
+
+
 class PeerError(Exception):
     """소켓 연결·전송 실패."""
 
@@ -40,9 +49,29 @@ def root():
 
 
 def lookup(sid):
-    """sid → 행 dict 또는 None. Claude 등록부를 먼저 보고 없을 때만 그 세션의 구동기에 묻는다(이슈 #20632). 못 물었으면 RegistryError 다."""
+    """sid → 행 dict 또는 None. Claude 등록부를 먼저 보고 없을 때만 그 세션의 구동기에 묻는다(이슈 #20632). 못 물었으면 RegistryError 다.
+
+    다른 PC 의 산 목록에 있거나 닿지 않는 PC 에 사는 세션(이슈 #20676)은 RegistryError 의 하위인 Elsewhere 다 — 그 소켓은 여기서 못 닿고,
+    None 을 내면 부르는 쪽이 「꺼졌다」로 읽고 같은 세션을 이 PC 에 또 띄운다."""
     hit = _claude_lookup(sid)
-    return hit if hit is not None else _driver_lookup(sid)
+    if hit is not None:
+        return hit
+    _refuse_far(sid)
+    return _driver_lookup(sid)
+
+
+def _refuse_far(sid):
+    import sessguard            # 함수 안 — `_claude_lookup` 과 같다
+    try:
+        if not sid or not sessguard.has_far():
+            return
+        pc = next((more["pc"] for r, more, _job in sessguard._mirrored() if r["sid"] == sid), "")
+        home = pc or sessguard.home_pc(sid=sid)
+        refuse = pc or sessguard.lost_why(home)
+    except sessguard.RegistryError as e:
+        raise RegistryError(str(e)) from e
+    if refuse:                  # 닿는 PC 에서 끝난 세션은 정말 꺼진 것이라 지나간다
+        raise Elsewhere(home)
 
 
 def _driver_lookup(sid):
@@ -99,7 +128,9 @@ def frame(text):
 
 
 def post(sock, text, *, timeout=TIMEOUT_S):
-    """소켓에 한 줄 쓴다. 답은 기다리지 않는다(세션은 응답을 쓰지 않는다 — 실측)."""
+    """소켓에 한 줄 쓴다. 답은 기다리지 않는다(세션은 응답을 쓰지 않는다 — 실측). 빈 소켓(다른 PC 의 세션)은 PeerError 다."""
+    if not sock:
+        raise PeerError("이 PC 에 그 세션의 소켓이 없다")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:

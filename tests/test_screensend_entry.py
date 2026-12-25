@@ -79,11 +79,11 @@ def test_float_window_has_no_screen_send():
 
 
 def test_talk_surface_entries_and_saved_drawer_order():
-    assert talkdrawer.TILES[-3:] == ("screen", "when", "ask")                           # 끝은 「여기서 묻기」(#20628), 그 앞이 「보내는 때」(#20289 판 2)와 화면 보내기
-    assert talkdrawer.order(["last", "pic"], talkdrawer.TILES)[-3:] == ["screen", "when", "ask"]  # 차례를 저장해 둔 사람에게도 끝에 보인다
+    assert talkdrawer.TILES[-4:] == ("screen", "when", "ask", "to")                     # 끝은 「다른 대화로」(#20705), 그 앞이 「여기서 묻기」(#20628)·「보내는 때」·화면 보내기
+    assert talkdrawer.order(["last", "pic"], talkdrawer.TILES)[-4:] == ["screen", "when", "ask", "to"]  # 차례를 저장해 둔 사람에게도 끝에 보인다
     h = talkview._drawer_html(7, None, "", saved=["last"], mine=1)
     tiles = re.findall(r' data-d="([a-z]+)"', h)
-    assert tiles[-4:] == ["screen", "when", "ask", "edit"]
+    assert tiles[-5:] == ["screen", "when", "ask", "to", "edit"]
     assert f'data-d="screen" data-ss-open=".tk-plus">{ui.icon("screenshot_monitor")}<span>화면 보내기</span>' in h
     facts = {"pinned": False, "coord": False, "pm": "", "pe": "", "dm": "", "de": "", "rounds": 2}
     m = talkview._menu_html(7, None, token="t", facts=facts)
@@ -462,7 +462,7 @@ def test_talk_drawer_and_menu_entries(tmp_path, monkeypatch):
     js = write_payload(tmp_path, monkeypatch, lambda: talkview.render_page("tok-1", iid, agents={}, registry=None)[1], _TALK_SCENES)
     get = run_scene((js, tmp_path / "p.json"))
     r = get("talk390")
-    assert r["tiles"][-4:] == ["screen", "when", "ask", "edit"] and r["edit"] == 0
+    assert r["tiles"][-5:] == ["screen", "when", "ask", "to", "edit"] and r["edit"] == 0
     assert len(r["at"]) == 1 and not r["at"][0]["drawer"] and r["plus"] == "add"
     assert r["menu"] is False and r["info"] is True                   # 폰은 서랍 칸이 입구다 — ⋮ 에 또 세우지 않는다
     r = get("talk")

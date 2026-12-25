@@ -5,6 +5,7 @@ import os
 import pytest
 
 import cache
+import sessfacts
 import sessionlist
 import tailfacts
 import transcript
@@ -25,7 +26,7 @@ def write(path, *rows, mode="w"):
 
 def fresh():
     """프로세스가 갓 뜬 것처럼 기억을 비운다."""
-    for d in (tailfacts._FACTS, tailfacts._BLOCKS, tailfacts._USED):
+    for d in (tailfacts._FACTS, tailfacts._USED, sessfacts._MEMO):
         d.clear()
     tailfacts._STATE.update(loaded=False, dirty=False)
 
@@ -146,26 +147,49 @@ def test_save_drops_files_nobody_asked_about_lately(tmp_path, reads):
     assert list(tailfacts._FACTS) == [q] and list(cache.load(tailfacts.NAME, ttl=float("inf"))[0]["facts"]) == [q]
 
 
-def test_block_is_judged_again_only_when_the_file_or_the_registry_changes(tmp_path, reads):
+@pytest.fixture
+def pulls(monkeypatch):
+    """산 세션의 사실을 새로 뽑은 자리의 목록."""
+    got, real = [], sessfacts.compute
+    monkeypatch.setattr(sessfacts, "compute", lambda p, prev=None, **kw: got.append(p) or real(p, prev, **kw))
+    return got
+
+
+def test_block_reads_only_when_the_file_changes(tmp_path, reads, pulls):
     p = write(tmp_path / "a.jsonl", said("어느 쪽으로 할까요?", "2026-12-23T01:00:00Z"))
     kw = dict(live=True, status="idle", state="blocked", asked=True, waiting_for="", login=None)
     assert tailfacts.block(p, **kw) == tailfacts.block(p, **kw) == ("ask", "2026-12-23T01:00:00Z")
-    assert tailfacts.limit_case(p) is None and reads == [p]
-    assert tailfacts.block(p, **{**kw, "status": "busy"})[0] == "busy"
+    assert tailfacts.block(p, **{**kw, "status": "busy"})[0] == "busy" and pulls == [p]
     write(p, said(LIMIT, "2026-12-23T02:00:00Z", error=True), mode="a")
-    assert tailfacts.block(p, **kw) == ("limit", "2026-12-23T02:00:00Z")
-    assert tailfacts.limit_case(p)["why"] == "limit" and len(reads) == 3
+    assert tailfacts.block(p, **kw) == ("limit", "2026-12-23T02:00:00Z") and pulls == [p, p]
+    assert tailfacts.block(str(tmp_path / "없다"), **kw) == ("idle", "")
 
 
-def test_session_list_helpers_go_through_the_memory(tmp_path, reads, monkeypatch):
-    """목록이 회차마다 부르는 셋(`_limit_info`·`_transcript_last`·`_block_of`)이 같은 기억을 쓴다."""
+def test_block_equals_reading_the_tail(tmp_path, reads):
+    """목록의 막힌 까닭과 마지막 줄 시각은 꼬리를 바로 읽은 답과 같다 — 기록의 갈래마다."""
+    import test_sessfacts as facts
+    import transcript_data as td
+    p = tmp_path / "a.jsonl"
+    for rows in facts.CASES.values():
+        p.write_text(td.lines(rows), encoding="utf-8")
+        for reg in facts.REGS.values():
+            for state in ("", "blocked"):
+                kw = dict(live=True, asked=True, state=state, login=facts.FIN, status=(reg or {}).get("status") or "",
+                          waiting_for=(reg or {}).get("waiting_for") or "")
+                last = next((str(r["timestamp"]) for r in reversed(rows) if r.get("timestamp")), "")
+                assert tailfacts.block(str(p), **kw) == (transcript.block(rows, **kw), last)
+
+
+def test_session_list_helpers_go_through_the_memory(tmp_path, reads, pulls, monkeypatch):
+    """목록이 회차마다 부르는 셋 — 끝난 회차의 둘(`_limit_info`·`_transcript_last`)은 꼬리만 한 번 읽고 통째로 읽는 자리에 안 묻는다.
+    산 회차의 `_block_of` 는 `sessfacts` 에 한 번 묻는다."""
     p = write(tmp_path / "a.jsonl", said(LIMIT, "2026-12-23T01:00:00Z", error=True))
     monkeypatch.setattr(transcript, "path_for", lambda sid: p)
     now = sessionlist.dt.datetime(2026, 12, 23, 10, 30)
     for _ in range(2):
         assert sessionlist._limit_info("s") == ("3pm (Asia/Seoul)", "limit", "2026-12-23T01:00:00Z", "session")
         assert sessionlist._transcript_last("s") == "2026-12-23T01:00:00Z"
-    assert reads == [p]
+    assert reads == [p] and pulls == []
     for _ in range(2):
         assert sessionlist._block_of("s", status="idle", tempo="", now=now) == ("limit", 30)
-    assert reads == [p, p]
+    assert reads == [p] and pulls == [p]

@@ -10,7 +10,8 @@
    - 저장은 한 줄로 차례차례 간다. 저장하는 동안 그 값만 안 눌린다(`aria-busy`, 꼬리 줄과 설정 줄 둘 다). 가드는 사람이 고를 때 본 값 그대로이고,
      내 앞 저장이 함께 바꾼 값만큼만 옮긴다(`moved`) — 다시 그린 판에서 읽으면 그새 남이 바꾼 값을 말없이 덮는다. 답이 온 저장은 자리를 다시
      그리는 중이어도 같은 값의 다음 저장(되돌리기·「그래도」)을 받는다.
-   - 글과 날짜 폼에 쓴 것은 저장이 막히거나 저장하지 않고 닫아도 남는다(`drafts`) — 다시 열면 그 글이 들어 있다.
+   - 글과 날짜 폼에 쓴 것은 치는 대로 이 기기에 남는다(web/keep.js, `issue-val:<이슈>:<열쇠>`) — 저장이 막히거나 저장하지 않고 닫거나 화면을
+     떠났다 와도 다시 열면 그 글이 들어 있다. 기기에 못 적으면 이 문서 안에만 둔다(`drafts`).
    - 됐으면 알림과 10초 되돌리기(답의 `undo` 를 그대로 되보낸다)다. 못 바꾼 까닭은 꼬리 줄 아래 `[data-iv-msg]` 에 닫거나 새로 고를 때까지 남는다. 설정
      시트가 열려 있으면 그 맨 위에도 선다.
    - 주소 조각 `#irepo`·`#irepo-row` 는 저장소 판을, `#ival` 은 첫 값을 가리킨다. */
@@ -41,6 +42,14 @@
   /* 저장되지 않은 폼의 글 {열쇠: {vals, sent, now, seen}} — `sent` 는 보냈다가 막혔나, `now` 는 막힌 때 서버의 지금 값(모르면 빈 글), `seen` 은
      안 보낸 글을 쓰기 시작한 때의 가드(그새 값이 바뀌었는지 견준다) */
   var drafts={};
+  function kn(key,url){return 'issue-val:'+((/\/issues\/(\d+)\//.exec(url||'')||[])[1]||'')+':'+key;}
+  function draftOf(key,url){var K=window.wdKeep,e=K&&K.get(kn(key,url));return e&&e.v||drafts[key]||null;}
+  function stash(key,url,d){
+    var ok=!!window.wdKeep&&wdKeep.set(kn(key,url),d);
+    if(ok)delete drafts[key];else drafts[key]=d;
+    return ok;
+  }
+  function drop(key,url){delete drafts[key];if(window.wdKeep)wdKeep.del(kn(key,url));}
   /* `box` 에 `key` 의 판을 담고 고르기까지 맡는다. 주인 `host` 는 `close(초점을 돌려줄까)`, `moved()`(높이가 바뀌었다), `away(할 일)`(다
      비키고 다른 자리로 간다), `view`(구르는 상자)를 준다.
      돌려주는 것: `focus(글 칸도 되나)` 처음 초점, `sync()` 꼬리 줄이 다시 그려진 뒤 부른다 — 판이 달라졌으면 고르던 줄을 지킨 채 새 속으로
@@ -48,11 +57,13 @@
   function mount(box,key,host){
     var src='',touched=false,had='',keys=true,done=false;
     function wrap(){return one('.vp-in',box);}
+    function url(){return wrap().getAttribute('data-vp-url');}
     function ids(){return all('[data-vp-many] .vo[aria-selected=true]',box).map(function(r){return +r.getAttribute('data-id');}).sort(function(a,b){return a-b;}).join(',');}
     function fill(){var t=tpl(key);src=t.innerHTML;box.replaceChildren(document.importNode(t.content,true));touched=false;had=ids();draft();}
     function draft(){
-      var d=drafts[key],f=one('.vf',box),n;if(!d||!f)return;
-      if(all('input',f).every(function(i){return i.value===d.vals[i.name];})){delete drafts[key];return;}      /* 그새 그 값이 됐다 */
+      var f=one('.vf',box),d=f&&draftOf(key,url()),n;if(!d)return;
+      if(window.wdKeep)wdKeep.own(box,true);
+      if(all('input',f).every(function(i){return i.value===d.vals[i.name];})){drop(key,url());return;}      /* 그새 그 값이 됐다 */
       Object.keys(d.vals).forEach(function(k){if(f.elements[k])f.elements[k].value=d.vals[k];});
       n=document.createElement('p');n.className='vn w';n.setAttribute('data-vp-draft','');
       n.textContent=(d.sent?'저장하지 못한 글이다':'저장하지 않은 글이다')+(d.now?'. 지금 값은 「'+d.now+'」'+josa(d.now,'이다','다')
@@ -67,15 +78,19 @@
     /* 저장하지 않고 닫은 글을 남긴다. 닫힌 시트는 내려가는 동안 속을 담고 있고 그 뒤에도 비우지 않으므로, 보이는 글은 두고 기본값만 맞춰
        「친 글」로 세지 않게 한다(web/fresh.js `dirty`) */
     function leave(){
-      var at=all('.vf input',box),d=drafts[key],vals={};
+      if(!done)note();
+      all('.vf input',box).forEach(function(i){i.defaultValue=i.value;});
+    }
+    /* 폼의 글을 적는다 — 치는 동안과 닫을 때 */
+    function note(){
+      var at=all('.vf input',box),d,vals={},ok=true;
       if(!at.length)return;
+      d=draftOf(key,url());
       at.forEach(function(i){vals[i.name]=i.value;});
-      if(!done){
-        if(at.every(function(i){return i.value===i.defaultValue;}))delete drafts[key];
-        else if(!d||at.some(function(i){return i.value!==d.vals[i.name];}))
-          drafts[key]={vals:vals,sent:false,now:d?d.now:'',seen:d?d.seen:wrap().getAttribute('data-vp-guard')};
-      }
-      at.forEach(function(i){i.defaultValue=i.value;});
+      if(at.every(function(i){return i.value===i.defaultValue;}))drop(key,url());
+      else if(!d||at.some(function(i){return i.value!==d.vals[i.name];}))
+        ok=stash(key,url(),{vals:vals,sent:false,now:d?d.now:'',seen:d?d.seen:wrap().getAttribute('data-vp-guard')});
+      if(window.wdKeep)wdKeep.own(box,ok);
     }
     function finder(){var f=one('[data-vp-find]',box);return f&&seen(f)?f:null;}
     /* 화살표가 걷는 것 — 안 잠긴 줄, 그 뒤의 「고른 대로 저장」·「맞다」·「저장소 화면 열기」. Tab 은 판을 닫으므로 이 길로 닿는다 */
@@ -136,7 +151,7 @@
       if(r.hasAttribute('data-vp-save'))saveMany(r);else choose(r);
       if(!pop||pop.leaving)shutAt=Date.now();
     });
-    box.addEventListener('input',function(e){if(e.target.matches('[data-vp-find]'))filter();else touched=true;});
+    box.addEventListener('input',function(e){if(e.target.matches('[data-vp-find]'))filter();else{touched=true;note();}});
     box.addEventListener('submit',function(e){
       if(!e.target.matches('.vf'))return;      /* 「맞다」는 web/repopick.js 가 보낸다 */
       e.preventDefault();if(!done)send(Object.assign(read(e.target,'data-body'),Object.fromEntries(new FormData(e.target))),null);
@@ -409,11 +424,11 @@
     return post(job.url,body).then(function(got){
       var d=got.d,ok=!!(d&&d.ok),m,undo=ok&&d.undo?function(){start({key:job.key,name:job.name,url:job.url,guard:null,body:d.undo,word:job.was,undoing:true});}:null;
       waiting--;hold(undo?UNDO_MS:0);waiting++;      /* 이 저장은 끝났다 — 뒤에 기다리는 저장만 센다 */
-      if(job.word===null&&!ok&&!(d&&d.now&&d.now.same))drafts[job.key]={vals:job.body,sent:true,now:d&&d.now?d.now.word:''};
+      if(job.word===null&&!ok&&!(d&&d.now&&d.now.same))stash(job.key,job.url,{vals:job.body,sent:true,now:d&&d.now?d.now.word:''});
       if(!d||typeof d.ok!=='boolean'){free(t);settle(job);lost(job,got.code);return;}
       if(ok){
         m=moved(job,d);ahead.push(m);Object.keys(busy).forEach(function(k){if(k!==job.key)shift(busy[k],m);});
-        if(job.word===null||job.undoing)delete drafts[job.key];
+        if(job.word===null||job.undoing)drop(job.key,job.url);
         say((d.said||d.toast)+after(job,d),undo);
       }else refused(job,d);
       job.answered=true;job.keep=ok||!!d.now;
@@ -504,7 +519,7 @@
     }else if(now){
       word=now.word;job.want=job.word;
       if(job.word!==null){job.word=word;if(busy[job.key]===job)paint(job);}
-      if(now.same){delete drafts[job.key];say('이미 「'+word+'」'+josa(word,'이다','다'));return;}
+      if(now.same){drop(job.key,job.url);say('이미 「'+word+'」'+josa(word,'이다','다'));return;}
       /* 가드를 지금 값으로 바꿔 다시 보낸다 — `seen` 은 이름별 JSON 글, `was` 는 값 하나다 */
       next=job.guard&&('seen' in job.guard?{seen:JSON.stringify(now.vals)}:{was:now.vals[Object.keys(now.vals)[0]]});
       warn(job,head,'그새 다른 곳에서 '+job.name+josa(job.name,'이','가')+' 「'+word+'」'+josa(word,'으로','로')+' 바뀌었다',

@@ -95,6 +95,11 @@ def test_api_begin_update_list(monkeypatch, tmp_path):
                                                 "label": "세션", "sha": "b" * 40})
         assert code == 200 and got["repo"] == "demo"
         assert _api(lc.base, "run-update", {"id": got["id"], "pc": "pc-a", "state": "running"})[0] == 200
+        assert _api(lc.base, "run-update", {"id": got["id"], "sha": "c" * 40})[0] == 200      # 불린 때 정한 커밋(이슈 #20701)
+        assert _api(lc.base, "run-update", {"id": got["id"], "sha": "C" * 40})[0] == 400
+        conn = tracker.connect()
+        assert tuple(conn.execute("SELECT sha, state, pc FROM pc_run WHERE id=?", (got["id"],)).fetchone()) == ("c" * 40, "running", "pc-a")
+        conn.close()
         code, lst = _api(lc.base, "list", {"root": str(tmp_path)})
         assert code == 200 and lst["repo"] == "demo" and [r["id"] for r in lst["runs"]] == [got["id"]]
         assert _api(lc.base, "run-begin", {"root": "/nonexistent", "kind": "claude-test", "caller": "session"})[0] == 400

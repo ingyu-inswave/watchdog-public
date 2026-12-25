@@ -339,7 +339,7 @@ def test_resend_and_withdraw_races(conn, tmp_path, monkeypatch):
     assert code == 200 and obj["state"] == "sent"
     new, = [c for c in tracker.session_chats(conn, iid, sd.SID) if c["resend_of"] is not None]
     assert new["resend_of"] == old and new["text"] == "다시 갈 글" and "다시 갈 글" in env.posts[0][1]
-    assert _act(env, conn, iid, "resend", {"mid": "c00000001"}) == (200, {"late": "resent"})
+    assert _act(env, conn, iid, "resend", {"mid": "c00000001"}) == (200, {"late": "resent", "mid": new["mid"]})
     assert len(env.posts) == 1
     assert _act(env, conn, iid, "resend", {"mid": new["mid"]})[0] == 409                    # 전달 안 됨인 글만
     held = tracker.add_session_chat(conn, iid, sd.SID, "c00000002", "socket", "받아 둔 글", [], state="held")

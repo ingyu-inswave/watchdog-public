@@ -23,6 +23,7 @@
       if(cur&&got){
         got=document.importNode(got,true);
         cur.replaceWith(got);
+        if(window.wdKeep)wdKeep.restore(got);      /* 다른 폼에 쓰던 글 */
         if(window._keepTab)_keepTab(got,cur);
         if(window._fragScan)_fragScan(got);      /* 「띄우기 전 확인 중」 같은 조각 자리 */
       }
@@ -39,6 +40,12 @@
     if(window.nxToast)window.nxToast(text,undo);
   }
 
+  /* 폼 그대로 보낸다 — `form.submit()` 은 `submit` 사건이 없어 남겨 둔 글이 받아졌는지 모른다(web/keep.js) */
+  function plain(form){
+    form._rqPlain=1;
+    if(form.requestSubmit)form.requestSubmit();else form.submit();
+    form._rqPlain=0;
+  }
   function run(form){
     if(form.dataset.busy)return;form.dataset.busy='1';
     var fd=new FormData(form);fd.set('fmt','json');
@@ -46,6 +53,7 @@
       delete form.dataset.busy;
       if(j&&j.ok===false&&j.error){say(j.error);return;}
       if(!j||!j.ok)throw new Error('refused');
+      if(window.wdKeep)wdKeep.done(form);      /* 받아졌다 — 남겨 둔 글을 지운다 */
       refresh();
       var undo=j.undo;
       say(j.msg||'바꿨다',undo?function(){
@@ -60,10 +68,10 @@
           refresh();say('되돌렸다 — '+(k.msg||''));
         }).catch(function(){say('되돌리지 못했다 — 새로고침해 확인해라');});
       }:null);
-    }).catch(function(){delete form.dataset.busy;form.submit();});
+    }).catch(function(){delete form.dataset.busy;plain(form);});
   }
   document.addEventListener('submit',function(e){
-    var f=e.target;if(!f.matches||!f.matches('form[data-rq]'))return;
+    var f=e.target;if(!f.matches||!f.matches('form[data-rq]')||f._rqPlain)return;
     if(!window.fetch||!window.nxToast||!window.URLSearchParams)return;   /* 알림을 못 띄우면 PRG 그대로 */
     e.preventDefault();run(f);
   });

@@ -111,7 +111,8 @@ def _rows():
 
 def _page(lst, *, mine_js=True):
     """쪽과 같은 차례 — 손맛·흐름·밀기 엔진 뒤에 「내가 할 일」 스크립트, 그 뒤 셸 번들(키 바탕·키 층·시트)."""
-    js = [ui.FEEL_JS, ui.FLOW_JS, ui.SWIPE_JS] + ([ui.MINEMEMO_JS] if mine_js else []) + [ui.KBDBASE_JS, ui.KEYS_JS, ui.SHEET_JS]
+    js = ([ui.FEEL_JS, ui.FLOW_JS, ui.SWIPE_JS] + ([ui.MINEMEMO_JS] if mine_js else [])
+          + [ui.KBDBASE_JS, ui.KEYS_JS, ui.SHEET_JS, ui.KEEP_JS, ui.FRESH_JS])      # 셸처럼 쓰던 글 조각이 뒤에 선다(이슈 #20683)
     scripts = "".join(f"<script>{s}</script>" for s in js)
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>{ui.CSS}</style>'
             f'<div class="wf-cols">{lst}{fv.FOLD_OPEN_JS}{fv.DETAIL_SLOT}</div>{_SHELL}{scripts}')
@@ -391,6 +392,71 @@ def test_phone_write_sheet(tmp_path):
     assert got["sent"] == [{"token": "T", "text": "전화함", "fmt": "json"}]
     assert got["shut"] is True and got["toast"] == ["#1 메모를 남겼다", ["되돌리기"]]
     assert got["rowBox"] is False                                            # 폰은 행 안에 글 칸을 열지 않는다
+
+
+_KEEP_JS = r"""
+  const PHONEV = { hasTouch: true, isMobile: true };
+  const restored = (page, n) => page.evaluate((n) => { const l = document.querySelector(`#mb-m-${n} .kp-line`);
+    return l ? l.textContent : null; }, n);
+  const reload = async (page) => { await page.reload(); await page.waitForTimeout(250); };
+  const write = async (page, n, text) => { await page.click(`[aria-controls="mb-m-${n}"]`); await page.click(`#mb-m-${n} [data-mb-write]`);
+    await page.keyboard.type(text); };
+  { const { ctx, page, posts } = await open(1280);
+    await write(page, 5, '방문 일정 확정');
+    await reload(page);
+    out.back = { box: await box(page, 5), line: await restored(page, 5), memo: await memo(page, 5) };
+    await page.focus('#mb-m-5 textarea'); await page.keyboard.press('Enter'); await page.waitForTimeout(500);
+    await reload(page);
+    out.sent = { n: sent(posts, '/issues/5/log').length, box: await box(page, 5) };
+    await write(page, 3, '비울 글');
+    await reload(page);
+    await page.click('#mb-m-3 .kp-x'); await page.waitForTimeout(100);
+    out.clear = await box(page, 3);
+    await reload(page);
+    out.cleared = await box(page, 3);
+    await ctx.close(); }
+  { const { ctx, page } = await open(1280, null, { log: 'fail' });
+    await write(page, 2, '못 간 글');
+    await page.keyboard.press('Enter'); await page.waitForTimeout(500);
+    await reload(page);
+    out.failed = await box(page, 2);
+    await ctx.close(); }
+  { const { ctx, page } = await open(1280);                                 /* 두 창 — 한쪽에서 보내면 손대지 않은 칸은 빈다 */
+    await write(page, 3, '두 창');
+    const other = await ctx.newPage(); await other.goto(ORIGIN + '/issues'); await other.waitForTimeout(250);
+    out.twin = await box(other, 3);
+    await page.focus('#mb-m-3 textarea'); await page.keyboard.press('Enter'); await page.waitForTimeout(600);
+    out.twinAfter = await box(other, 3);
+    await ctx.close(); }
+  { const { ctx, page } = await open(390, PHONEV);
+    const sheetVal = () => page.evaluate(() => { const t = document.querySelector('[data-mb-sheet] textarea');
+      return t ? [t.value, !!document.querySelector('[data-mb-sheet] .kp-line')] : null; });
+    const openSheet = () => page.evaluate(() => window._mineWrite(document.querySelector('[data-mine-iid="1"]')));
+    await openSheet(); await page.keyboard.type('전화 메모');
+    await reload(page);
+    out.rowBoxAfter = await page.$('#mb-m-1 textarea') !== null;
+    await openSheet(); await page.waitForTimeout(300);
+    out.sheetBack = await sheetVal();
+    await page.click('[data-mb-send]'); await page.waitForTimeout(500);
+    await reload(page);
+    await openSheet(); await page.waitForTimeout(300);
+    out.sheetSent = await sheetVal();
+    await ctx.close(); }
+"""
+
+
+@needs_browser
+def test_memo_draft_survives_leaving_and_goes_when_sent(tmp_path):
+    """할 일 메모(이슈 #20683) — 쓰던 글은 화면을 다시 실어도 남고, 받아지면 지워지고, 실패하면 남는다."""
+    got = _browse(tmp_path, _KEEP_JS, _data())
+    assert got["back"]["box"]["val"] == "방문 일정 확정" and got["back"]["memo"]["shown"] is True
+    assert got["back"]["line"].startswith("이어 쓰는 중 · ") and got["back"]["line"].endswith("비우기")
+    assert got["sent"] == {"n": 1, "box": None}
+    assert got["clear"]["val"] == "" and got["cleared"] is None
+    assert got["failed"]["val"] == "못 간 글"
+    assert got["twin"]["val"] == "두 창" and got["twinAfter"]["val"] == ""
+    assert got["rowBoxAfter"] is False                                      # 폰은 행 안에 글 칸을 되세우지 않는다
+    assert got["sheetBack"] == ["전화 메모", True] and got["sheetSent"] == ["", False]
 
 
 def test_keytable_r_mentions_mine_tab():

@@ -15,6 +15,7 @@ import cache
 import codeview
 import config
 import links
+import sessfacts
 import sessionlist as sl
 import sessionref
 import tracker
@@ -509,7 +510,11 @@ def _ask_mrow(rnd):
 def load_inputs(conn, rnd, *, live, now, mrow=_ASK):
     notes = []
     path = transcript.path_for(rnd.sid) if rnd.sid else None
-    scan = transcript.scan(path) if path else None
+    if live:                       # 도는 회차는 목록을 지을 때마다 묻는다 — 늘어난 몫만 읽는다
+        facts = sessfacts.get(path, scan=True)
+        scan = facts and facts["scan"]
+    else:
+        scan = transcript.scan(path) if path else None
     issue = tracker.get(conn, rnd.iid) or {}
     decs = [dict(d) for d in tracker.decisions(conn, rnd.iid) if _in_round(rnd, d["created"])]
     reps = [r for r in tracker.reports_for(conn, rnd.iid) if _in_round(rnd, r["created"])]
@@ -618,7 +623,7 @@ def _decision_body(st, ctx):
     forms = "".join(decisions.fix_link(f"slfix{int(did)}", "sl-opt") if approve and n == 2 else
                     _opt_form(action, keep, n, label) for n, label in enumerate(opts, 1))
     mark, ph = ((f' id="slfix{int(did)}"', decisions.FIX_PLACEHOLDER) if approve else ("", "선택지 밖 답"))
-    free = (f'<form class="sl-free-ans" action="{ui.addr(action)}" method="post">{keep}'
+    free = (f'<form class="sl-free-ans" action="{ui.addr(action)}" method="post" data-draft="step-answer:{int(did)}">{keep}'
             f'<input type="text"{mark} name="text" placeholder="{ph}" autocomplete="off">'
             '<button type="submit" class="sl-opt">직접</button></form>')
     return (f'<div class="sl-dec"><p class="sl-q">{ui.esc(dec.get("title") or "")}</p>{body}'

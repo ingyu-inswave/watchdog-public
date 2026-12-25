@@ -411,10 +411,21 @@
     if(toastEl&&toastEl===p.el){toastEl.remove();toastEl=null;clearTimeout(toastTimer);clearInterval(toastTick);toastTick=0;}
     return true;
   }
+  /* 떠날 때 o.hand({posts, until}) 가 참을 주면 그쪽이 이어 맡은 것이다(이슈 #20683, 결정의 답만 준다) — 여기서는 더 세지도 보내지도 않는다.
+     끝은 받은 쪽이 듣고 제 콜백으로 잇는다 */
+  function give(p){
+    var ok=false;
+    if(!p.o.hand||p.done)return false;
+    try{ok=!!p.o.hand({posts:p.posts.map(function(q){return {action:q.action,data:String(q.data),dids:q.dids};}),until:p.at+T.undo});}catch(x){ok=false;}
+    if(!ok)return false;
+    p.done=p.held=true;clearTimeout(p.timer);if(pend===p)pend=null;
+    if(toastEl&&toastEl===p.el){toastEl.remove();toastEl=null;clearTimeout(toastTimer);clearInterval(toastTick);toastTick=0;if(p.failText)toast(p.failText);}
+    return true;
+  }
   /* 밖에도 낸다(`esqSwipe.leave`) — 새로 고침처럼 엔진이 떠나기 전에 못 듣는 길을 화면 스크립트가 알린다(web/batch.js) */
   function leave(dying){
     var was=going.slice();
-    if(pend)send(pend,'beacon',dying);
+    if(pend&&!give(pend))send(pend,'beacon',dying);
     /* 차례로 보내던 것의 뒤 몫 — beacon 이 안 받은 것은 앞 것이 끝난 뒤 제 차례에 나간다 */
     was.forEach(function(p){p.posts.slice(p.i).forEach(function(q){if(!q.beamed)beam(q);});});
   }
@@ -538,7 +549,11 @@
     S.swap(build(n,cur.d.c,cur.first),{full:!!(cur.d.c.full&&n.matches(cur.d.c.full))});
     opened(n,cur.d.c);
   }
-  function opened(row,c){var s=c.open&&document.querySelector('.sheet.sdet');if(s)c.open(s,row);}
+  function opened(row,c){
+    var s=document.querySelector('.sheet.sdet');if(!s)return;
+    if(window.wdKeep)window.wdKeep.restore(s);      /* 시트의 폼은 열 때마다 새로 베낀 것이다 — 쓰던 글을 되살린다 */
+    if(c.open)c.open(s,row);
+  }
   function openFor(row,d,first,pid){
     var S=sheetApi();if(!S)return false;
     cur={d:d,first:first,row:row,acts:[]};

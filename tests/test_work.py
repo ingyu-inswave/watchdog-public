@@ -27,7 +27,7 @@ def _rows(conn):
 
 def test_constants():
     assert work.LOCAL_EXECUTOR == "local"
-    assert len(work.KINDS) == 18
+    assert len(work.KINDS) == 19
     assert work.PRIORITY["chat_after"] == 0
     assert work.PRIORITY["chat_sched"] == 0
     assert work.PRIORITY["chat_stt"] == 0
@@ -303,11 +303,13 @@ def test_settle_only_from_uncertain(conn):
     assert work.settle(conn, running, "done", {}, how="measured") is False
 
 
-def test_chat_sched_is_a_requeued_kind():
-    """예약 발송 일(이슈 #20289)은 콘솔 재기동 뒤 임대가 지난 것이 다시 줄에 선다 — 행의 `sched → sent` 한 문장이 한 번만 보낸다."""
+@pytest.mark.parametrize("kind", ["chat_sched", "chat_hold"])
+def test_chat_sched_is_a_requeued_kind(kind):
+    """예약 발송 일(이슈 #20289)과 들고 있던 글의 일(이슈 #20705)은 콘솔 재기동 뒤 임대가 지난 것이 다시 줄에 선다 — 행을 잡는 한 문장이
+    한 번만 보낸다."""
     conn = tracker.connect()
     try:
-        wid = work.enqueue(conn, "chat_sched", {"chat_id": 1}, executor_id=work.LOCAL_EXECUTOR, not_before=work._now())
+        wid = work.enqueue(conn, kind, {"chat_id": 1}, executor_id=work.LOCAL_EXECUTOR, not_before=work._now())
         conn.execute("UPDATE work SET state='started', lease_until=? WHERE id=?", ("2000-01-01T00:00:00", wid))
         conn.commit()
         work._requeue_stale_stops(conn, work._now())

@@ -101,7 +101,7 @@ def test_flow_draws_stage_and_parked(tmp_path, monkeypatch):
     sig = json.loads(_frag_attr(h, "data-sig"))
     assert sig["kind"] == "frelay" and sig["tools"] == []
     k = h.index('data-k="m:m1abc2def"')
-    assert "받아 둠 — 3회차가 읽기 시작하면 넘긴다" in h[k:] and "넘길 글" in h[k:]
+    assert "3회차가 뜨면 보냄" in h[k:] and "넘길 글" in h[k:]
     assert h.index("일 말") < k                                            # 흐름 끝에 선다
     # 단계가 없으면 뿌리 data-fr 은 빈 글이다
     tracker.relay_set(conn, rid, "done", new_bg="cccccccc")
@@ -118,11 +118,11 @@ def test_old_lost_bubble_hides_resend_while_parked_copy_waits(tmp_path, monkeypa
     tracker.set_session_chat_state(conn, old, "failed", reason="소켓 실패")
     reg = [sd.reg(sid=s2, bg=b2, status="busy")]
     _c, h = talkview.render_flow(conn, iid, sid="", token="t", agents=None, registry=reg)
-    assert 'data-act="resend" data-mid="c0ld0000a"' in h
+    assert 'data-sa="resend"' in h[h.index('data-k="m:c0ld0000a"'):]
     tracker.park_chat(conn, iid, "c0py0000b", "잃은 글", [], kind="gap", resend_of=old)
     _relay(conn, iid, "stopping", n_old=2, n_new=3, old_bg=b2)
     _c, h = talkview.render_flow(conn, iid, sid="", token="t", agents=None, registry=reg)
-    assert 'data-act="resend" data-mid="c0ld0000a"' not in h and "아래에 다시 보냈다" in h
+    assert 'data-sa="resend"' not in h and "아래에 다시 보냈다" in h
     assert 'data-k="m:c0ld0000a"' in h and 'data-k="m:c0py0000b"' in h        # 옛 글은 흐름에 그대로 있다
 
 
@@ -157,7 +157,7 @@ def test_launch_failure_block_and_relaunch(tmp_path, monkeypatch):
     assert _frag_attr(h, "data-relaunch") == "next"                       # 진짜 판정(`talkacts.relaunch_kind`) — 끊긴 회차
     assert 'class="now bad" data-kind="frelay"' in h and "3회차를 못 띄웠다" in h and 'data-act="relaunch"' in h
     k = h.index('data-k="m:m2abc2def"')
-    assert "받아 둠 — 다음에 뜨는 세션이 읽는다" in h[k:]
+    assert "다음 회차가 뜨면 보냄" in h[k:]
     sig = json.loads(_frag_attr(h, "data-sig"))
     assert sig["kind"] == "frelay_fail"
     assert json.loads(_frag_attr(h, "data-fr"))["fail"] == "launch"
@@ -246,7 +246,7 @@ def test_relay_lease_seam_unchanged(tmp_path, monkeypatch):
 
 
 def test_handed_row_gloss(tmp_path, monkeypatch):
-    """넘긴 뒤 — 새 세션 행으로 옮겨진 받아 둔 글(`via='relay'`)은 읽기 전까지 「n회차에 넘김」."""
+    """넘긴 뒤 — 새 세션 행으로 옮겨진 받아 둔 글(`via='relay'`)은 「받음」이다."""
     conn = tracker.connect()
     iid = tracker.create(conn, "넘김", size="S")
     tk.session(conn, iid, 0, n=1)
@@ -256,4 +256,4 @@ def test_handed_row_gloss(tmp_path, monkeypatch):
     tracker.unpark_chat(conn, cid, sid=s2, state="sent")
     _c, h = talkview.render_flow(conn, iid, sid="", token="t", agents=None, registry=[sd.reg(sid=s2, bg=b2)])
     k = h.index('data-k="m:m3abc2def"')
-    assert "2회차에 넘김" in h[k:k + 3000]
+    assert '<div class="sa-line">받음</div>' in h[k:k + 3000]

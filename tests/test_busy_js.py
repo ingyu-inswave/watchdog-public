@@ -207,6 +207,7 @@ def test_ended_turn_with_subagents_is_waiting_even_when_the_registry_says_busy()
     r = _judge(t=110, ok=110, turn=0, ended=100, sig=100, subs=dict(n=2, sig=108, tool=None))
     assert (r["w"], r["rest"], r["ds"], r["shape"]) == ("작업 중", "하위 작업 10초", "하위 작업 10초", "prog")
     assert r["ph"] == "보내면 바로 읽는다"                                         # 판단 12
+    assert _judge(t=110, ok=110, turn=0, ended=100, sig=100, subs=dict(n=2, sig=108, tool=None), hold=5)["ph"] == "보내면 5초 뒤 읽는다"   # 이슈 #20705
 
 
 def test_new_turn_after_an_ended_one_is_not_quiet_before_its_first_row():

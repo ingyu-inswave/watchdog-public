@@ -1071,7 +1071,7 @@ def test_edit_form_is_not_a_second_copy_of_the_body():
     iid = tracker.create(conn, "제목", body="본문", size="M")
     conn.close()
     _code, html = issues.render_issue_detail("tok", iid)
-    i_form = html.index(f'<form action="/issues/{iid}" method="post">')
+    i_form = html.index(f'<form action="/issues/{iid}" method="post" data-draft="issue-edit:{iid}">')
     i_card = html.index('class="card bodycard"')
     assert i_card < i_form < html.index("<!--/bodycard-->")
     assert html.count('name="body"') == 1

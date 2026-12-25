@@ -2,6 +2,7 @@
 
 라우트(`POST /issues/<id>/sessionchat/<op>`)가 부르는 `act` 하나가 여덟 조작을 가른다 — 멈춤·멈춤 취소·끄기(`sessionctl`),
 카드 답(`permask.answer_card`, 마감 지났으면 새 글), 끄고 답 보내기, 다시 보내기, 거두기, 모델 바꾸기(`model`, 이슈 #20061).
+보낸 글 하나의 취소·멈춤·다시 쓰기(`mine/…`, 이슈 #20705)는 `sentact.act` 에 넘긴다.
 글을 넣는 갈래는 모두 `sessionchat.send` 를 지나 산 세션 하나 가드(`guard`, #841)·깨우기 자리·멈춤 풀림 1 을 그대로 받는다.
 보내기 전 글 조작(`keep/…`, 이슈 #20289)은 `chatsched.act`, 음성 메시지 조작(`voice/…`, 이슈 #20346)은 `chatstt.act` 에 넘긴다.
 
@@ -20,8 +21,9 @@
 """
 import datetime
 import json
-import threading
+import sys
 
+import chathold
 import chatsched
 import chatstt
 import claude_run
@@ -29,6 +31,7 @@ import dispatch
 import driver
 import peersock
 import permask
+import sentact
 import sessguard
 import sessionchat
 import sessionctl
@@ -58,8 +61,6 @@ KILLING = "세션을 끄는 중이다 — 끝난 뒤 다시 누른다"
 BAD_HOW = "바꾸는 때 값이 아니다"
 CONT_TEXT = "모델을 {label} 바꾸느라 하던 일이 끊겼다. 이어서 한다."
 HOWS = ("cut", "swap")
-
-_resend_lock = threading.Lock()        # 다시 보내기 확인과 새 행 쓰기를 한 콘솔 안에서 한 번에 — 두 번 눌러도 새 행은 하나
 
 
 # ── 카드 답 꼴(설계 5.6-4·5) ──────────────────────────────────────────────────
@@ -182,24 +183,27 @@ def _bad(e):
 def _chat_row(conn, iid, sid, mid):
     if not mid:
         return None
-    r = conn.execute("SELECT * FROM issue_session_chat WHERE issue_id=? AND sid=? AND mid=?"
-                     f" AND {tracker.CHAT_NOT_PRE} ORDER BY id DESC LIMIT 1",
+    r = conn.execute(f"SELECT * FROM issue_session_chat WHERE issue_id=? AND sid=? AND mid=? AND {tracker.CHAT_NOT_PRE}"
+                     " ORDER BY id DESC LIMIT 1",
                      (int(iid), sid, mid)).fetchone()
     return dict(r) if r is not None else None
 
 
 def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resume, lookup=peersock.lookup,
-        post=dispatch.post_chat, stop_session=None, on_woke=None, path_for=transcript.path_for,
-        tail=transcript.tail_rows, wait_gone=sessionctl.wait_gone, guard=None, now=None):
+        post=dispatch.post_chat, stop_session=None, on_woke=None, path_for=transcript.path_sure,
+        tail=transcript.tail_rows, wait_gone=sessionctl.wait_gone, guard=None, now=None, files=()):
     """패널 조작 한 번 → `(HTTP 코드, 응답 dict)`. `op` ∈ `OPS`, `fields` 는 urlencoded 폼(`sid`, `card`·`kill-answer` 은
     `picks`(JSON), `resend`·`withdraw` 는 `mid`). `registry` 는 등록부 행 목록(못 읽었으면 None), `guard` 는 콘솔의 산 세션
-    하나 가드(`send` 에 넘긴다, F6). `stop_session` 이 None 이면 `sessionctl.kill` 이 부를 때 `dispatch.stop_session` 을
+    하나 가드(`send` 에 넘긴다, F6). `files` 는 `mine/move` 가 싣는 새 파일이다. `stop_session` 이 None 이면 `sessionctl.kill` 이 부를 때 `dispatch.stop_session` 을
     찾는다. `now` 는 epoch 초."""
     if op in chatsched.OPS:
         # 보내기 전 글(이슈 #20289) — 행이 이슈에 묶여 받는 세션 검사(`_check_sid`) 앞에서 넘긴다
         return chatsched.act(conn, iid, op, fields, agents=agents, agents_err=agents_err, agents_all=agents_all,
                              registry=registry, resume=resume, lookup=lookup, post=post, guard=guard, on_woke=on_woke,
                              now=now)
+    if op in sentact.OPS:
+        return sentact.act(conn, iid, op, fields, sentact.World(agents, agents_err, agents_all, registry, resume, lookup, post,
+                                                                guard, on_woke, path_for, tail, now), files=files)
     if op in chatstt.OPS:
         return chatstt.act(conn, iid, op, fields, now=now)      # 이것도 행이 이슈에 묶인다
     if op not in OPS:
@@ -221,9 +225,11 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
                                 on_woke=on_woke, **kw)
 
     def kill():
-        held = [c for c in tracker.session_chats(conn, iid, sid) if c.get("state") in sessionctl.HELD_STATES]
-        code, obj = sessionctl.kill(conn, iid, sid, bg, reg_row=reg_row, rows=_kill_rows(path, rows), held=held,
-                                    stop_session=stop_session)
+        # 끄는 동안 들고 있던 글(이슈 #20705)이 나가면 방금 끈 세션을 깨운다 — 넘기는 자리를 잡고 끈 뒤 함께 거둔다
+        with chathold.locks(tracker.talk_ids(conn, iid)):
+            held = sessionctl.held_chats(conn, iid, sid)
+            code, obj = sessionctl.kill(conn, iid, sid, bg, reg_row=reg_row, rows=_kill_rows(path, rows), held=held,
+                                        stop_session=stop_session)
         if code == 200 and obj.get("ok"):
             sessionchat.end_grace(sid)         # 끈 세션 — 깨우기 성공 뒤 유예가 다음 깨우기를 막지 않는다(D5)
         return code, obj
@@ -237,10 +243,25 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
         inp = tool.get("input")
         return None, (inp.get("questions") if isinstance(inp, dict) else None), row
 
+    if op in ("resend", "model"):              # 멈춤·끄기는 `sessionctl` 이, 카드는 훅 행이 없을 때만 아래에서 거절한다(이슈 #20676)
+        away = sessguard.elsewhere_answer(sid, bg)
+        if away:
+            return away
     if op == "stop":
-        return sessionctl.stop(conn, iid, sid, reg_row=reg_row, rows=rows, path=path)
+        code, obj = sessionctl.stop(conn, iid, sid, reg_row=reg_row, rows=rows, path=path)
+        if obj.get("ok") or obj.get("late") == "idle":
+            sentact.withdraw_drops(conn, iid, sid)      # 모두 멈춤 — 기다리던 빼라는 글이 새 턴을 열지 않게(이슈 #20705)
+        return code, obj
     if op == "stop/cancel":
-        return sessionctl.cancel(conn, iid, sid, rows=rows)
+        m, cid = sessionctl.marker(sid, here=True), sessionwake.unhalt(sid)
+        code, obj = sessionctl.cancel(conn, iid, sid, rows=rows)
+        if m is not None or cid is not None:
+            try:
+                sentact.clear_stop(conn, sid, m, cid, path_for=path_for, tail=tail)
+            except Exception as e:  # noqa: BLE001 — 멈춤은 이미 풀렸다
+                print(f"[chat] {sid[:8]} 멈춤 자국을 못 비웠다 — {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        # 깨우는 중인 글의 멈춤은 아직 표식이 없다 — 걸어 둔 것을 거뒀으면 취소한 것이다
+        return code, ({"ok": True} if cid is not None and obj.get("late") == "none" else obj)
     if op == "kill":
         return kill()
 
@@ -337,6 +358,9 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
         err, qs, row = card()
         if err:
             return err
+        away = sessguard.elsewhere_answer(sid, bg) if row is None else None     # 훅 행이 있으면 DB 의 행에만 답한다
+        if away:
+            return away
         if op == "card" and row is None:
             return 409, {"error": NOHOOK, "nohook": True}
         try:
@@ -362,12 +386,17 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
             return code, {**obj, "keep": text}
         return code, obj
     if op == "resend":
-        with _resend_lock:
+        with chathold.lock(iid):               # 확인과 새 행 쓰기를 한 번에 — 두 번 눌러도 새 행은 하나다. 이슈마다라 다른 이슈는 안 기다린다
             old = _chat_row(conn, iid, sid, _one(fields, "mid"))
             if old is None:
                 return 409, {"error": NO_CHAT}
-            if tracker.session_chat_resent(conn, iid, old["id"]):
-                return 200, {"late": "resent"}
+            went = tracker.session_chat_resent(conn, iid, old["id"])
+            if went:                           # 간 글의 `mid` 도 준다 — 다시 보내는 동안 취소를 눌렀으면 화면이 그 글을 취소한다(이슈 #20705)
+                return 200, {"late": "resent", "mid": tracker.session_chat_row(conn, iid, went)["mid"]}
+            if _one(fields, "again") == "1":   # 답을 못 받은 화면의 물음이다 — 보내지 않고, 다시 보낸 글이 어떻게 됐는지만 답한다
+                tried = tracker.session_chat_resent(conn, iid, old["id"], dead=True)
+                return sessionchat.row_reply(tracker.session_chat_row(conn, iid, tried)) if tried \
+                    else (409, {"error": sessionchat.ONCE_UNKNOWN, "unknown": True})
             chats = tracker.session_chats(conn, iid, sid)
             running = sessionwake.running(sid)
             kills = [k for k in tracker.session_ctls(conn, sid) if k.get("kind") == "kill"]
@@ -375,7 +404,9 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
                                      forwarding=running, kills=kills).get(old["mid"]) or {}
             if lad.get("st") != "lost":
                 return 409, {"error": ONLY_LOST}
-            return send(old.get("text") or "", fids=old.get("fids") or "", resend_of=old["id"])
+            # 대신 줄(이슈 #20705)이 붙은 글은 상한보다 조금 길 수 있다 — 한 번 받은 글이다
+            return send(old.get("text") or "", fids=old.get("fids") or "", resend_of=old["id"],
+                        text_max=max(sessionchat.TEXT_MAX, len(old.get("text") or "")))
     # withdraw — 넘기기 일과의 경합은 held 조건 한 문장(`set_session_chat_state` only_from)이 가른다(결정 48·59). 끝난 뒤
     # 보내기 행(`after`, 이슈 #2395)도 같은 한 문장이다 — 그 일(`sessionchat.run_after`)은 `after → sent` 1행일 때만 넘긴다
     old = _chat_row(conn, iid, sid, _one(fields, "mid"))

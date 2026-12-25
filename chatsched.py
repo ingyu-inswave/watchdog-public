@@ -17,6 +17,7 @@ import os
 import sqlite3
 import sys
 import time
+import traceback
 
 import acctroom
 import defaults
@@ -33,9 +34,8 @@ import voicefile
 import work
 
 KIND = "chat_sched"
-# 때를 바꾸거나 지금 보낼 수 있는 행 — `tracker.CHAT_PRE_STATES` 와 다르다. 받아쓰는 중(`stt`, 이슈 #20346) 행은 때를 바꾸거나
-# 지금 보낼 수 없다
-PRE = ("kept", "sched")
+# 임시저장·예약 — 때를 바꾸거나 지금 보낼 수 있는 행. 관제소가 들고 있는 글(`hold`)과 받아쓰는 중인 음성(`stt`)은 이 화면의 조작이 안 건드린다
+PRE = tracker.CHAT_DRAFT_STATES
 LIMIT = "limit"                                # `sched` 행의 사유 — 계정 한도로 미룸
 VIA = "sched"                                  # 예약대로 관제소가 보낸 행의 표지
 ROOM = "room"                                  # `due` 자리 값 — 「계정 여유가 생기면」(시안 판단 7)
@@ -62,6 +62,9 @@ LIMIT_HELD = "계정 한도로 미룸 — 계정 여유가 생기면 보낸다"
 RELAY_WAIT = "인계 중이다 — 다음 회차가 뜨면 보낸다"
 FAIL_TITLE = "예약 발송 못 함 — #{iid}"
 UNSURE_TITLE = "예약한 글이 들어갔는지 모름 — #{iid}"
+HOLD_AHEAD = "먼저 보낸 글을 아직 넘기는 중이다"
+HOLD_FAIL_TITLE = "글을 못 보냈다 — #{iid}"           # 몇 초 들고 있다가 넘긴 글(이슈 #20705) — 예약이 아니다
+HOLD_UNSURE_TITLE = "글이 들어갔는지 모름 — #{iid}"
 NOTIFY_KIND = "sched_fail"
 
 Deps = collections.namedtuple("Deps", "agents agents_err agents_all registry resume lookup post sock_exists guard on_woke spawn")
@@ -105,7 +108,7 @@ def enqueue(conn, iid, cid, due, *, not_before, attempt=1):
                         executor_id=work.LOCAL_EXECUTOR, issue_id=int(iid), not_before=not_before)
 
 
-def _new_row(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now, *, state, due="", reason="", not_before=None):
+def _new_row(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now, *, state, due="", reason="", not_before=None, once=""):
     """보내기 전 행 하나 → (코드, 응답). 상한을 보고, 첨부를 저장하고(`sessionchat._attach`), 행을 쓰고, 예약이면 일을 넣는다.
     일을 못 넣으면 행을 `failed` 로 두고 500(첨부는 다시 보내기용으로 남는다 — 끝난 뒤 보내기와 같은 처방)."""
     if tracker.pre_count(conn, iid) >= CAP:
@@ -115,7 +118,7 @@ def _new_row(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now, *, state,
         row_fids = sessionchat._attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse)[0]
     except sessionchat._SAVE_ERRORS as e:
         return sessionchat._save_fail(e)
-    cid = tracker.add_session_chat(conn, iid, sid, mid, "socket", text, row_fids, state=state, reason=reason, due=due)
+    cid = tracker.add_session_chat(conn, iid, sid, mid, "socket", text, row_fids, state=state, reason=reason, due=due, once=once)
     if state == "sched":
         try:
             enqueue(conn, iid, cid, due, not_before=not_before or due)
@@ -125,7 +128,8 @@ def _new_row(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now, *, state,
     return 200, {"ok": True, "state": state, "reason": reason, "due": due, "mode": "socket", "mid": mid, "chat_id": cid}
 
 
-def keep(conn, iid, fields, files, *, agents, agents_err, convert=sessionchat.heif_to_jpeg, now=None):
+def keep(conn, iid, fields, files, *, agents, agents_err, convert=sessionchat.heif_to_jpeg, now=None,
+         text_max=sessionchat.TEXT_MAX):
     """`POST /issues/<id>/sessionchat` 의 `when=kept|sched` → (코드, 응답). 폼: `text`·`img` 파일·`fids`(고친 글의 첨부)·`sid`
     (바람, 비어도 된다 — 있으면 이 이슈 세션이어야 한다)·`due`(`sched` 만 — 시각 글 또는 `ROOM`). 검사는 보내기(`send`)와 같은
     글 상한·파일 상한·형식이고, 이슈마다 `CAP` 행까지다. 로그는 남기지 않는다 — 보낼 때 남는다(설계 3.2 감사)."""
@@ -153,8 +157,8 @@ def keep(conn, iid, fields, files, *, agents, agents_err, convert=sessionchat.he
             if why:
                 return 400, {"error": why}
             nb = due
-    if len(text) > sessionchat.TEXT_MAX:
-        return 400, {"error": f"글이 {sessionchat.TEXT_MAX:,}자를 넘는다({len(text):,}자)"}
+    if len(text) > text_max:
+        return 400, {"error": f"글이 {text_max:,}자를 넘는다({len(text):,}자)"}
     if not text and not files and not reuse:
         return 400, {"error": "보낼 글도 파일도 없다"}
     if len(files) + len(reuse) > issue_file.MAX_UPLOAD_FILES:
@@ -169,12 +173,12 @@ def keep(conn, iid, fields, files, *, agents, agents_err, convert=sessionchat.he
                     not_before=nb)
 
 
-def hold_limit(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now):
+def hold_limit(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now, *, once=""):
     """한도 중 짧게 누름(설계 3.2 끝, 시안 판단 27) — 보내지 않고 `sched`/`limit`(`due`=지금) 행으로 둔다 → (코드, 응답). 일은
     10분 뒤부터 본다(헛 이어 띄우기가 곧바로 다시 한도 글을 남기므로). `send(hold_on_limit=True)` 가 부른다."""
     due = _iso(now)
     return _new_row(conn, iid, sid, text, ok_imgs, ok_files, old, reuse, now, state="sched", due=due, reason=LIMIT,
-                    not_before=_iso(now + LIMIT_RETRY_SEC))
+                    not_before=_iso(now + LIMIT_RETRY_SEC), once=once)
 
 
 # ── 받는 세션·한도·닫힘 판정 ──────────────────────────────────────────────────
@@ -205,7 +209,7 @@ def pick_sid(conn, iid, wish, *, agents, registry):
     return sid, ""
 
 
-def limit_held(conn, sid, now, *, path_for=transcript.path_for, room_of=acctroom.active):
+def limit_held(conn, sid, now, *, path_for=transcript.path_sure, room_of=acctroom.active):
     """받는 세션이 계정 한도로 서 있고 활성 계정에 깨우기 기준만큼 여유가 없나(설계 3.2, 갈림길 2). 마지막 assistant 줄이 한도 글
     (`transcript.limit_hit`)이고, 활성 계정 사용량을 알고(`acctroom.active`), 기준(`limitwake.threshold` — 자동 전환 기준, 꺼져 있으면
     `launch.acct_floor`)이 0 보다 크며 `limitwake.has_room` 이 거짓일 때만 참이다. 사용량을 모르거나 기준이 0 이면 거짓 — 막아 둘
@@ -245,7 +249,18 @@ def live_deps():
 
 # ── 보내기(`deliver`)와 때가 된 일(`run_sched`) ───────────────────────────────
 
-def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=None, connect=None):
+def log_quiet(conn, iid, line):
+    """글을 넘긴 자리의 기록 한 줄 — 못 남겨도 넘기기를 멈추지 않는다. 예외를 올리면 깨우지 못한 글이 `waking` 으로 남거나, 이미 들어간
+    글이 실패로 적힌다(이슈 #20705)."""
+    try:
+        tracker.add_log(conn, iid, line)
+    except Exception as e:  # noqa: BLE001
+        if conn.in_transaction:
+            conn.rollback()
+        print(f"[chat] #{iid} 넘긴 기록을 못 남겼다 — {type(e).__name__}: {e} · {line}", file=sys.stderr, flush=True)
+
+
+def deliver(conn, iid, row, sid, d, *, now, mark=True, human=False, alert=True, keep_on_fail=False, notify=None, connect=None):
     """보내기 전 행 하나를 받는 세션 `sid` 에 넘긴다 → (코드, 응답). 넘기기 전 검사 — 이 이슈 세션인가(`_check_sid`)·인계 중인데
     등록부에 없나·대상 풀기(`_resolve`: 산 세션 소켓 / 꺼진 세션 이어 띄우기)·산 세션 하나 가드 — 가 모두 지난 뒤에만 행을
     `tracker.claim_session_chat` 한 문장으로 `sent`(소켓)·`waking`(이어 띄우기)으로 바꾼다. 0행이면 그새 바뀐 것이라 409 `late`.
@@ -253,16 +268,23 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
     - 그 세션을 깨우는 중이면(`sessionwake.running`) 보통 보내기와 같이 행을 `held` 로 잡아 깨우기 일의 줄에 세운다
       (`sessionwake.hold`, 리뷰 I1). 일이 막 내려갔으면 잡기를 되돌리고 보통 길로 간다.
     - 인계 중인데 다음 회차 소켓이 없거나 깨우기 자리가 잡혀 있으면 409 + `wait` — 일(`run_sched`)은 실패로 세지 않고 다시 본다.
+      저절로 가는 글의 받는 세션이 닿지 않는 PC 에 있어도 같다(`elsewhere` 에 그 PC). 닿는 다른 PC 의 세션이면 `wait` 없는 409 다.
     - 소켓 실패는 `keep_on_fail` 이면 잡기를 통째로 되돌리고(`tracker.unclaim_session_chat` — 다음 시도가 있다), 아니면 `failed`.
       들어갔는지 모르면(`peersock.Unsure`) 늘 `failed` 이고 응답에 `unsure` 가 선다.
-    - 이어 띄우기는 `sessionwake.start` 에 이 행 id 를 넘겨 결과를 이 행에 적는다. `via` 가 있으면 일의 `on_done` 이 행을 다시 읽어
-      `failed` 면 `notify` 로 알림 한 통을 낸다(리뷰 I2). 일을 못 띄워도 행 `failed` + 알림 한 통이다.
-    로그 꼬리는 `via` 가 있으면 「예약 발송」, 없으면 보통 보내기와 같은 `socket`·`resume`·`held` 다. 사람이 지금 보낸 글(`via=""`)만
-    성공 때 멈춤 표식을 지운다(`_human_ok`) — 예약대로 보낸 글은 사람이 건 멈춤을 풀지 않는다(리뷰 I3).
-    받아쓴 음성 행(`stt`, 이슈 #20346 — `chatstt.finish` 가 부른다)은 둘 사이다. 사람이 방금 보낸 글이라 `via` 가 비고 멈춤 표식을
-    지우지만, 보내는 때에 사람이 화면 앞에 없으니 인계 중이면 `wait` 로 다시 보고 나중에 온 실패도 `notify` 로 알린다."""
+      소켓 실패가 아닌 예외도 들어갔는지 모르는 것이다(넣은 뒤 장부를 적다 났을 수 있다).
+    - 이어 띄우기는 `sessionwake.start` 에 이 행 id 를 넘겨 결과를 이 행에 적는다. 일을 못 띄우면 행 `failed` 다.
+    - 넘긴 뒤에는 예외를 내지 않는다(기록 줄·멈춤 풀기 실패는 적고 지나간다). 그래서 잡은 뒤의 예외는 「못 넘겼다」다(`chathold._settle`).
+    부르는 길이 고르는 셋(이슈 #20705) — 예약은 공장값, 사람이 누른 「지금 보내기」(`fire_now`)는 셋을 뒤집고, 들고 있던 글
+    (`chathold`)과 받아쓴 음성(`stt` 행, 이슈 #20346 — `chatstt.finish`)은 표지 없이 멈춤을 풀며 알린다: 사람이 방금 보낸 글이지만
+    넘기는 때에 그 사람이 화면 앞에 없다.
+    - `mark` 는 「예약 발송」 표지다(행 `via` 와 로그 꼬리). 없으면 행의 `via` 를 그대로 두고 꼬리는 `socket`·`resume`·`held` 다
+      (음성은 `VOICE_TAG`).
+    - `human` 이면 성공 때 넣기 전에 본 멈춤 표식을 지운다(`_human_ok`) — 예약대로 보낸 글은 사람이 건 멈춤을 풀지 않는다(리뷰 I3).
+      멈춤이 걸린 턴이 아직 돌면 넣지 않고 그 턴이 끝난 뒤로 넘긴다(`_to_after`) — 넣으면 멈춤이 풀려 앞 일이 되살아난다. 잡기 바로 앞에서
+      본다: 깨우기 일이 멈춤을 걸고 막 내려간 때도 이 길로 온다. 사람이 「지금 끼워 넣기」를 고른 글(`reason='now'`)은 풀고 넣는다.
+    - `alert` 는 응답을 보는 사람이 없다는 뜻이다. 넘긴 뒤 깨우기 일에서 실패하면 `notify` 로 알림 한 통을 내고(리뷰 I2), 인계 중이면
+      다시 누르라고 하지 않고 `wait` 다."""
     voice = row["state"] == "stt"
-    auto = bool(via) or voice                  # 저절로 가는 글 — 응답을 볼 사람이 없다
     mine, err = sessionchat._check_sid(conn, iid, sid, d.agents, d.agents_err)
     if err:
         return err
@@ -270,23 +292,36 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
     if tracker.relay_active(conn, iid):
         # 새 세션으로 넘기는 중(이슈 #20300) — 옛 세션을 깨우거나 그 소켓에 보내지 않는다. 실패로 세지 않고 다시 본다(새 세대로 간다)
         import forcerelay          # 늦은 import — forcerelay 가 sessionchat 을 싣는다
-        # 사람이 누른 「지금 보내기」(`via=""`, `fire_now`)는 그 행이 저절로 가지 않으니 다시 누르라고 답한다
+        # 사람이 누른 「지금 보내기」(`alert=False`, `fire_now`)는 그 행이 저절로 가지 않으니 다시 누르라고 답한다
         # 화면은 `code: relay` 를 붉은 알림 줄로 남긴다(`web/talksched.js` — 저절로 사라지면 다시 누를 때를 놓친다)
-        return 409, ({"error": forcerelay.MARK_WAIT, "wait": True} if auto else {"error": forcerelay.MARK_RETRY, "code": "relay"})
+        return 409, ({"error": forcerelay.MARK_WAIT, "wait": True} if alert else {"error": forcerelay.MARK_RETRY, "code": "relay"})
 
-    def ok(obj):
-        return (200, obj) if via else sessionchat._human_ok(conn, sid, obj)
+    via = VIA if mark else row["via"] or ""
+
+    def ok(obj, seen):
+        try:
+            return sessionchat._human_ok(conn, sid, obj, seen) if human else (200, obj)
+        except Exception as e:  # noqa: BLE001 — 글은 이미 넘겼다
+            if conn.in_transaction:
+                conn.rollback()
+            print(f"[chat] {sid[:8]} 멈춤 풀림 실패 — {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            return 200, obj
 
     def tail(mode):
         if voice:
             return f"{row['mid']}, {sessionchat.VOICE_TAG}"
-        return f"{row['mid']}, {sessionchat.WHEN_TAG['sched'] if via else mode}"
+        return f"{row['mid']}, {sessionchat.WHEN_TAG['sched'] if mark else mode}"
 
-    def alert():
-        if auto and notify is not None:
+    def tell():
+        if alert and notify is not None:
             cur = tracker.session_chat_row(conn, iid, row["id"]) or {}
             if cur.get("state") == "failed":
                 notify(iid, cur, cur.get("reason") or "")
+
+    def far(x):
+        # 닿지 않는 PC 의 세션이면(이슈 #20676) 저절로 가는 글은 실패로 세지 않고 다시 본다 — 그 PC 가 돌아오면 갈 곳이 정해진다
+        lost = alert and sessguard.lost_why(x[1].get("elsewhere") or "")
+        return (x[0], {**x[1], "wait": True}) if lost else x
     if sessionwake.running(sid):
         # 받아 두기 — 이 세션의 깨우기 일이 돈다. 넘길 때는 산 세션 소켓이라 가드는 깨우기가 아니다(resume=False)
         if d.guard is not None:
@@ -298,21 +333,32 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
         if tracker.claim_session_chat(conn, row["id"], state="held", mode="socket", sid=sid, via=via,
                                       only_from=row["state"], only_due=row["due"]) != 1:
             return 409, {"error": LATE_ROW, "late": True}
-        if sessionwake.hold(sid, row["id"], body):
-            tracker.add_log(conn, iid, sessionchat._log_line(who, row["text"] or "", n_img, n_file, tail("held")))
-            return ok({"ok": True, "state": "held", "mid": row["mid"], "chat_id": row["id"]})
+        if sessionwake.hold(sid, row["id"], body, alert=alert and not voice):     # 음성은 `chatstt.notify_if_failed` 가 행을 보고 알린다
+            log_quiet(conn, iid, sessionchat._log_line(who, row["text"] or "", n_img, n_file, tail("held")))
+            got = {"ok": True, "state": "held", "mid": row["mid"], "chat_id": row["id"]}
+            # 아직 안 들어간 글이 그 턴에 걸린 멈춤을 풀면 앞 글의 일이 되살아난다(이슈 #20705) — 그 줄은 깨우기 일이 끝난 뒤로 돌린다
+            stands, seen = sessionchat.stop_look(sid, d.lookup)
+            return (200, got) if stands and row["reason"] != "now" else ok(got, seen)
         tracker.unclaim_session_chat(conn, row["id"], row, only_from="held")     # 일이 막 내려갔다 — 보통 길로
     if (sessionchat._relay_target(conn, iid, sid, agents=d.agents, registry=lambda: d.registry or []) is not None
             or sessionchat._is_relay_new(conn, iid, mine[sid])):
         try:
             up = d.lookup(sid)
         except peersock.RegistryError as e:
-            return sessionchat._asked_fail(str(e))
+            return far(sessionchat._asked_fail(e))
         if up is None:
             return 409, {"error": RELAY_WAIT, "wait": True}
+    if sessionchat.waking(sid):
+        # 깨우기 자리가 잡혀 있고 아직 안 떴다 — 끝난 세션 목록(`agents --all`)을 묻기 전에 답한다. 1초마다 다시 보는 길이 있다
+        try:
+            up = d.lookup(sid)
+        except peersock.RegistryError as e:
+            return sessionchat._asked_fail(str(e))
+        if up is None:
+            return 409, {"error": sessionchat.WAKING_BUSY, "wait": True}
     mode, x = sessionchat._resolve(sid, d.lookup, d.sock_exists, d.agents_all)
     if mode is None:
-        return x
+        return far(x)
     if d.guard is not None:
         why = d.guard(conn, who, mode == "resume")
         if why:
@@ -324,6 +370,10 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
         text = row["text"] or ""
         _fids, _saved, n_img, n_file, body = sessionchat._attach(conn, iid, row["mid"], text, [], [],
                                                                 sessionchat._fid_list(row["fids"]), now, row=row)
+        stands, seen = sessionchat.stop_look(sid, d.lookup)
+        if human and stands and row["reason"] != "now":
+            return _to_after(conn, iid, row, sid, body, sessionchat._log_line(who, text, n_img, n_file,
+                                                                                    f"{row['mid']}, {sessionchat.WHEN_TAG['after']}"))
         to = "sent" if mode == "socket" else "waking"
         if tracker.claim_session_chat(conn, row["id"], state=to, mode=mode, sid=sid, via=via,
                                       only_from=row["state"], only_due=row["due"]) != 1:
@@ -332,7 +382,10 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
         if mode == "socket":
             try:
                 d.post(x, body)
-            except peersock.PeerError as e:
+            except Exception as e:  # noqa: BLE001
+                if not isinstance(e, peersock.PeerError):
+                    traceback.print_exc()
+                    e = peersock.Unsure(f"{type(e).__name__}: {e}")
                 why, unsure = sessionchat.post_why(e), sessionchat.unsure_mark(e)
                 if keep_on_fail and not unsure:
                     tracker.unclaim_session_chat(conn, row["id"], row, only_from="sent")
@@ -340,11 +393,10 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
                     tracker.set_session_chat_state(conn, row["id"], "failed", reason=why, only_from="sent")
                 return 502, {"error": why, "mid": row["mid"], "state": row["state"] if keep_on_fail and not unsure else "failed",
                              **unsure}
-            tracker.add_log(conn, iid, line)
-            return ok({"ok": True, "state": "sent", "mode": "socket", "mid": row["mid"], "chat_id": row["id"]})
-        tracker.add_log(conn, iid, line)
+            log_quiet(conn, iid, line)
+            return ok({"ok": True, "state": "sent", "mode": "socket", "mid": row["mid"], "chat_id": row["id"]}, seen)
         on_done = d.on_woke
-        if auto and notify is not None:
+        if alert and notify is not None:
             def on_done(woke=d.on_woke):
                 # 이어 띄우기의 끝은 깨우기 일 스레드에서 온다 — 제 연결로 행을 다시 읽어 실패면 알림 한 통(리뷰 I2)
                 if woke:
@@ -357,45 +409,49 @@ def deliver(conn, iid, row, sid, d, *, now, via=VIA, keep_on_fail=False, notify=
                 if cur.get("state") == "failed" and cur.get("via") == via:
                     notify(iid, cur, cur.get("reason") or "")
         job = {"iid": int(iid), "sid": sid, "chat_id": row["id"], "mid": row["mid"], "body": body, "cwd": x,
-               "path": transcript.path_for(sid) or "", "on_done": on_done, "resume": d.resume, "lookup": d.lookup,
+               "path": transcript.path_sure(sid) or "", "on_done": on_done, "resume": d.resume, "lookup": d.lookup,
                "post": d.post}
         try:
             sessionwake.start(job, spawn=d.spawn)
         except BaseException:
             tracker.set_session_chat_state(conn, row["id"], "failed", reason=sessionchat.WAKE_START_FAIL,
                                            only_from="waking")
-            alert()
+            tell()
             raise
         started = True
-        return ok({"ok": True, "state": "waking", "mode": "resume", "mid": row["mid"], "chat_id": row["id"]})
+        log_quiet(conn, iid, line)
+        return ok({"ok": True, "state": "waking", "mode": "resume", "mid": row["mid"], "chat_id": row["id"]}, seen)
     finally:
         if mode == "resume" and not started:
             sessionchat._release_wake(sid, False)
 
 
-def _notify_fail(iid, row, why):
-    """예약 발송 실패 폰 알림 한 통(시안 판단 15) — 누르면 그 글로. 알림 실패가 일을 막지 않는다."""
+def _notify_fail(iid, row, why, *, held=False):
+    """예약 발송 실패 폰 알림 한 통(시안 판단 15) — 누르면 그 글로. 알림 실패가 일을 막지 않는다. `held` 는 예약이 아니라 몇 초 들고
+    있던 글(이슈 #20705)이라 제목과 요지에 「예약」이 없다."""
     import config                  # 늦은 import — 알림 자리에서만
     import notify
     head = " ".join((row.get("text") or "").split())[:40]
     unsure = why.startswith(sessionchat.UNSURE_FAIL)
+    title = (HOLD_UNSURE_TITLE if unsure else HOLD_FAIL_TITLE) if held else UNSURE_TITLE if unsure else FAIL_TITLE
     try:
-        notify.emit(NOTIFY_KIND, (UNSURE_TITLE if unsure else FAIL_TITLE).format(iid=int(iid)), body=f"{why} · 「{head}」", issue_id=int(iid),
+        notify.emit(NOTIFY_KIND, title.format(iid=int(iid)), body=f"{why} · 「{head}」", issue_id=int(iid),
                     url=f"{config.OPS_SVC_BASE}/issues/{int(iid)}/talk#m-{row.get('mid') or ''}",
-                    about="", gist=why if unsure else f"예약한 글을 못 보냈다 — {why}")
+                    about="", gist=why if unsure else f"{'' if held else '예약한 '}글을 못 보냈다 — {why}")
     except Exception as e:  # noqa: BLE001
         print(f"[chat_sched] #{iid} 실패 알림을 못 냈다 — {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
 
-def notify_if_sched_failed(conn, chat_id):
-    """행이 `failed` 이고 예약대로 보낸 글(`via='sched'`)이면 실패 알림 한 통 — 깨우기 일 줄에 섰다 실패한 글(`sessionwake`)용."""
+def notify_if_sched_failed(conn, chat_id, *, alert=False):
+    """행이 `failed` 이고 예약대로 보낸 글(`via='sched'`)이면 실패 알림 한 통 — 깨우기 일 줄에 섰다 실패한 글(`sessionwake`)용. `alert` 는
+    들고 있다가 넘긴 글(이슈 #20705)이다 — 표지가 없어 줄에 세운 쪽이 알려 준다."""
     got = conn.execute("SELECT issue_id, text, mid, state, via, reason FROM issue_session_chat WHERE id=?",
                        (int(chat_id),)).fetchone()     # 연결의 row_factory 는 건드리지 않는다 — 깨우기 일의 연결이다
     if not got:
         return
     row = dict(zip(("issue_id", "text", "mid", "state", "via", "reason"), tuple(got)))
-    if row["state"] == "failed" and row["via"] == "sched":
-        _notify_fail(row["issue_id"], row, row["reason"] or "")
+    if row["state"] == "failed" and (row["via"] == VIA or alert):
+        _notify_fail(row["issue_id"], row, row["reason"] or "", held=row["via"] != VIA)
 
 
 def _done(why, **extra):
@@ -452,13 +508,18 @@ def run_sched(p, *, connect=None, deps=None, limit=None, notify_fail=None, now=N
         sid, why = pick_sid(db, iid, row["sid"], agents=d.agents, registry=d.registry)
         if not sid:
             return fail(why)
-        if limit(db, sid, now):
+        away = sessguard.elsewhere_answer(sid) is not None      # 다른 PC 의 세션은 한도를 기다려도 못 간다 — `deliver` 가 거절한다
+        if not away and limit(db, sid, now):
             if row["reason"] != LIMIT:
                 tracker.set_session_chat_pre(db, cid, iid, state="sched", due=row["due"], reason=LIMIT,
                                              only_from="sched", only_due=row["due"])
             return (False, LIMIT_HELD), "held", {"retry_sec": LIMIT_RETRY_SEC, "reason": LIMIT_HELD}
-        if row["reason"] == LIMIT and (sec := _chat_wait(db, iid, sid, d, now)):
+        if not away and row["reason"] == LIMIT and (sec := _chat_wait(db, iid, sid, d, now)):
             return (False, LIMIT_HELD), "held", {"retry_sec": sec, "reason": LIMIT_HELD}
+        # 먼저 보내 들고 있는 글(이슈 #20705)을 먼저 넘긴다 — 예약 행은 번호가 앞서도 나가는 때가 지금이다. 아직 못 넘기면 이 글도 기다린다
+        import chathold            # 늦은 import — chathold 가 이 모듈을 싣는다
+        if chathold.clear(db, iid, sid, deps=d, now=now, connect=connect)[1]:
+            return (False, HOLD_AHEAD), "held", {"retry_sec": chathold.AGAIN_SEC, "reason": HOLD_AHEAD}
         code, obj = deliver(db, iid, row, sid, d, now=now, keep_on_fail=attempt < 2, notify=notify_fail,
                             connect=connect)
         if code == 200:
@@ -468,7 +529,8 @@ def run_sched(p, *, connect=None, deps=None, limit=None, notify_fail=None, now=N
         why = str(obj.get("error") or f"HTTP {code}")
         if obj.get("wait"):                         # 인계 중·깨우기 자리 잡힘 — 실패가 아니다, 셈 없이 다시 본다(리뷰 I1)
             return (False, why), "held", {"retry_sec": RETRY_SEC, "reason": why}
-        if attempt < 2 and not obj.get("unsure"):    # 들어갔을 수 있는 글은 저절로 다시 보내지 않는다
+        # 들어갔을 수 있는 글은 저절로 다시 보내지 않는다. 다른 PC 의 세션은 1분 뒤에도 거기 있으니 바로 실패다(이슈 #20676)
+        if attempt < 2 and not obj.get("unsure") and not obj.get("elsewhere"):
             try:
                 enqueue(db, iid, cid, row["due"], not_before=_iso(now + RETRY_SEC), attempt=2)
             except (sqlite3.Error, work.Refused) as e:     # 다시 볼 일이 없으면 행을 sched 로 버려 두지 않는다(리뷰 M1)
@@ -533,16 +595,36 @@ def _when(conn, iid, row, raw, now):
     return 200, {"ok": True, "state": state, "due": due, "reason": reason, "chat_id": row["id"]}
 
 
+def _to_after(conn, iid, row, sid, body, line):
+    """멈춤이 걸린 턴이 아직 도는데 넘기려던 글(`deliver`) — 보통 보내기처럼 그 턴이 끝난 뒤로 넘기고 1초마다 본다(이슈 #20705) →
+    (코드, 응답)."""
+    import chathold                # 늦은 import — chathold 가 이 모듈을 싣는다
+    if tracker.claim_session_chat(conn, row["id"], state="after", mode="socket", sid=sid, via=row["via"] or "",
+                                  only_from=row["state"], only_due=row["due"]) != 1:
+        return 409, {"error": LATE_ROW, "late": True}
+    try:
+        sessionchat.enqueue_after(conn, {**row, "sid": sid}, body=body, turn=True)
+    except (sqlite3.Error, work.Refused) as e:
+        tracker.unclaim_session_chat(conn, row["id"], row, only_from="after")
+        return 500, {"error": f"{sessionchat.AFTER_ENQUEUE_FAIL}: {e}"}
+    log_quiet(conn, iid, line)
+    chathold.watch(row["id"])
+    return 200, {"ok": True, "state": "after", "mode": "socket", "mid": row["mid"], "chat_id": row["id"]}
+
+
 def fire_now(conn, iid, row, d, *, now, limit=limit_held):
     """보내기 전 말풍선의 「지금 보내기」(시안 판단 6·35) → (코드, 응답). 닫힌·보관 이슈는 409(행은 그대로). 받는 세션은 지금
     고르고(`pick_sid`), 계정 한도로 막히면 `sched`/`limit`(`due`=지금)로 두고 10분 뒤 일을 넣는다(시안 판단 27). 그 밖은 `deliver`
-    (`via=""` — 사람이 지금 보낸 글이라 「예약 발송」 표지가 없다). 실패는 다시 시도하지 않는다 — 사람이 응답을 본다."""
+    (사람이 지금 보낸 글이라 「예약 발송」 표지가 없다). 실패는 다시 시도하지 않는다 — 사람이 응답을 본다."""
     if closed(tracker.get(conn, iid)):
         return 409, {"error": CLOSED}
     sid, why = pick_sid(conn, iid, row["sid"], agents=d.agents, registry=d.registry)
     if not sid:
         return 409, {"error": why}
     if limit(conn, sid, now):
+        away = sessguard.elsewhere_answer(sid)
+        if away:
+            return away
         due = _iso(now)
         if tracker.set_session_chat_pre(conn, row["id"], iid, state="sched", due=due, reason=LIMIT,
                                         only_from=row["state"], only_due=row["due"]) != 1:
@@ -554,7 +636,9 @@ def fire_now(conn, iid, row, d, *, now, limit=limit_held):
                                          only_from="sched", only_due=due)
             return 500, {"error": f"{ENQUEUE_FAIL}: {e}"}
         return 200, {"ok": True, "state": "sched", "reason": LIMIT, "due": due, "chat_id": row["id"]}
-    return deliver(conn, iid, row, sid, d, now=now, via="")
+    import chathold                # 늦은 import — chathold 가 이 모듈을 싣는다
+    chathold.flush(conn, iid, deps=d, now=now)     # 먼저 보내 들고 있는 글(이슈 #20705)이 이 글보다 먼저 간다
+    return deliver(conn, iid, row, sid, d, now=now, mark=False, human=True, alert=False)
 
 
 def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resume, lookup=peersock.lookup,
@@ -576,6 +660,8 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
         fids = sessionchat._fid_list(row["fids"])
         if row["voice_dur"]:
             voicefile.remove(iid, row["id"])       # 소리를 가리킬 행이 없어졌다(이슈 #20346)
+        import sentact             # 늦은 import — 이 글이 대신하던 앞 글(이슈 #20705)을 되돌린다
+        sentact.unswap(conn, row)
         if op == "keep/delete":
             _drop_unshared(conn, iid, row)
             return 200, {"ok": True, "deleted": row["id"]}

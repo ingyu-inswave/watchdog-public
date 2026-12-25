@@ -11,22 +11,28 @@
 가운데 비밀값 이름은 git 객체에 넣지 않고 이름만 적는다. 메인 체크아웃의 무시 파일은 인계문과 작업 장부만 담는다.
 담지 않은 것은 행의 `skipped` 에 `{"path", "size", "why"}` 로 남는다.
 
+작업자 PC 의 `feeder` 는 2분마다 산 워크트리만 뜬다(`only`). 그때는 무시 파일을 새로 훑지 않고 앞서 뜬 것에 담긴 것을 그대로
+옮긴다(`ignored=False`). 그 프로세스가 끝날 때는 `halt` 로 git 자식을 끊는다.
+
 사용: `python3 wipsnap.py <저장소> --pc <이름> [--dry]`
 """
 import argparse
 import concurrent.futures
 import contextlib
 import datetime
+import fcntl
 import fnmatch
 import glob
 import json
 import os
+import re
 import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import worktree_archive
@@ -51,6 +57,7 @@ KILL_GRACE_S = 5
 AT_ONCE = 6                          # 나란히 뜨는 워크트리 — 하나씩이면 148개가 부하 높은 때 15분 걸렸다(실측)
 TRIES = 3                            # 뜨는 사이 파일이 사라지거나 HEAD 가 움직이면 처음부터 다시
 ZERO = "0" * 40
+TEMP = "wipsnap."                    # 임시 폴더의 앞이름
 
 # 부르는 쪽이 훅 안이면 이 값들이 엉뚱한 저장소를 가리킨다.
 _DROP_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
@@ -61,6 +68,9 @@ _CONF = ("core.hooksPath=/dev/null", "commit.gpgSign=false", "core.safecrlf=fals
          "core.splitIndex=false", "i18n.commitEncoding=UTF-8", "gc.auto=0")
 _WHO = {f"GIT_{role}_{part}": val for role in ("AUTHOR", "COMMITTER")
         for part, val in (("NAME", "watchdog-wip"), ("EMAIL", "wip@watchdog"))}
+_live = set()                        # 지금 도는 git 의 `Popen` — 저마다 제 프로세스 묶음이다
+_live_lock = threading.Lock()
+_halted = threading.Event()
 
 
 class WipError(Exception):
@@ -75,6 +85,54 @@ class _Moved(WipError):
     """뜨는 사이 워크트리가 움직였다 — 다시 뜨면 된다."""
 
 
+def _spawn(argv, **kw):
+    with _live_lock:
+        if _halted.is_set():
+            raise WipError("멈췄다")
+        p = subprocess.Popen(argv, start_new_session=True, **kw)
+        _live.add(p)
+    return p
+
+
+def _signal(p, sig):
+    """묶음 전부에 — git 이 먼저 끝났어도 clean 필터 같은 손자가 관을 쥔 채 남는다."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(p.pid, sig)
+
+
+def halt(grace=KILL_GRACE_S):
+    """이 프로세스의 떠 두기를 끊는다 — 도는 git 을 끝내고 새로 안 띄운다. TERM 이 먼저라 git 이 자기 잠금 파일을 지운다."""
+    with _live_lock:
+        _halted.set()
+        live = list(_live)
+    for p in live:
+        _signal(p, signal.SIGTERM)
+    end = time.monotonic() + grace
+    while any(p in _live for p in live) and time.monotonic() < end:       # 관이 다 닫혀야 빠진다
+        time.sleep(0.02)
+    for p in live:
+        _signal(p, signal.SIGKILL)
+
+
+class _Tracked:
+    """`wtloss` 의 git 도 `halt` 가 끊게 — 그 모듈이 `subprocess` 에서 쓰는 이름만 있다."""
+    TimeoutExpired, SubprocessError = subprocess.TimeoutExpired, subprocess.SubprocessError
+
+    @staticmethod
+    def run(argv, capture_output=True, timeout=None):
+        p = _spawn(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except BaseException:
+            _signal(p, signal.SIGKILL)          # 읽기만 하는 git 이라 남길 잠금이 없다 — `subprocess.run` 처럼 곧바로 끊는다
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.communicate(timeout=KILL_GRACE_S)
+            raise
+        finally:
+            _live.discard(p)
+        return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
 def _env(**more):
     env = {k: v for k, v in os.environ.items() if k not in _DROP_ENV}
     env.update(_WHO, GIT_OPTIONAL_LOCKS="0", GIT_LITERAL_PATHSPECS="1", GIT_TERMINAL_PROMPT="0", LC_ALL="C.UTF-8")
@@ -86,8 +144,7 @@ def _git(cwd, *args, env=None, data=None, ok=(0,)):
     """(종료코드, 표준 출력 글). 이름은 surrogateescape 로 읽어 UTF-8 이 아닌 파일 이름도 그대로 되돌려 준다."""
     argv = ["git", "-C", cwd, *(x for c in _CONF for x in ("-c", c)), *args]
     try:
-        p = subprocess.Popen(argv, env=env or _env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, start_new_session=True)
+        p = _spawn(argv, env=env or _env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as e:
         raise WipError(f"git 을 못 돌렸다({e})") from None
     try:
@@ -101,6 +158,8 @@ def _git(cwd, *args, env=None, data=None, ok=(0,)):
                 p.communicate(timeout=KILL_GRACE_S)
                 break
         raise _Slow(f"git {args[0]} 이 {GIT_TIMEOUT_S}초 안에 안 끝났다") from None
+    finally:
+        _live.discard(p)
     if p.returncode not in ok:
         lines = err.decode("utf-8", "replace").strip().splitlines()
         raise WipError(f"git {args[0]} 실패: {lines[-1][:160] if lines else p.returncode}")
@@ -116,18 +175,34 @@ def _need_pc(repo, pc):
         raise WipError(f"ref 이름으로 못 쓰는 PC 이름이다: {pc!r}")
 
 
-def _worktrees(repo):
-    """(공용 git 폴더, [{id, path, own, locked}]). 메인이 먼저다. bare 저장소면 메인이 없다."""
+def _worktrees(repo, sure=False):
+    """(공용 git 폴더, [{id, path, own, locked}]). 메인이 먼저다. bare 저장소면 메인이 없다. 못 읽은 워크트리는 빠지고, `sure` 면
+    빠뜨리는 대신 `WipError` 다."""
     common = os.path.realpath(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")[1].rstrip("\n"))
     first = _git(repo, "worktree", "list", "--porcelain", "-z")[1].split("\0\0")[0].split("\0")
     out = []
     if "bare" not in first:
         out.append({"id": MAIN_ID, "path": first[0][len("worktree "):], "own": common, "locked": False})
-    for own in sorted(glob.glob(os.path.join(glob.escape(common), "worktrees", "*"))):
+    top = os.path.join(common, "worktrees")
+    try:
+        names = sorted(n for n in os.listdir(top) if not n.startswith("."))
+    except FileNotFoundError:
+        names = []
+    except OSError as e:
+        if sure:
+            raise WipError(f"워크트리 목록을 못 읽었다({e.strerror})") from None
+        names = []
+    for own in (os.path.join(top, n) for n in names):
         try:
             with open(os.path.join(own, "gitdir"), encoding="utf-8", errors="surrogateescape") as f:
                 link = f.read().rstrip("\n")
-        except OSError:
+            if sure and not link:                        # `worktree add` 가 적는 중이다
+                raise OSError(0, "비었다")
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            if sure:
+                raise WipError(f"워크트리 {os.path.basename(own)} 의 자리를 못 읽었다({e.strerror})") from None
             continue
         # 상대 경로로 적는 설정(worktree.useRelativePaths)이면 관리 폴더에서 센다.
         path = os.path.dirname(os.path.normpath(os.path.join(own, link)))
@@ -153,6 +228,26 @@ def _refs(repo, pc):
         out[f[0][len(top):]] = {"ref": f[0], "sha": f[1], "tree": f[2], "parent": f[3], "at": int(f[4] or 0),
                                 "meta": meta if isinstance(meta, dict) else {}}
     return out
+
+
+def locate(path):
+    """`path` 가 든 워크트리의 `(공용 git 폴더, 워크트리 뿌리)` 실경로. 워크트리 안이 아니면 None."""
+    if not os.path.isabs(path) or not os.path.isdir(path):
+        return None
+    try:                    # 하나씩 묻는다 — 경로에 줄바꿈이 들 수 있다
+        common, top = [_git(path, "rev-parse", "--path-format=absolute", flag)[1].rstrip("\n")
+                       for flag in ("--git-common-dir", "--show-toplevel")]
+    except _Slow:
+        raise
+    except WipError:
+        return None
+    return os.path.realpath(common), os.path.realpath(top)
+
+
+def worktree_paths(repo):
+    """폴더가 있는 워크트리의 경로들, 메인이 먼저다. 저장소를 못 읽으면 `WipError`."""
+    repo = os.path.abspath(os.path.expanduser(repo))
+    return [w["path"] for w in _worktrees(repo)[1] if os.path.isdir(w["path"])]
 
 
 def _head(path):
@@ -279,7 +374,43 @@ def _pick(wt, env, ignored, inside):
     return pick
 
 
-def _write_tree(root, env, pick):
+def _carried(root, env, old, pick):
+    """앞서 뜬 것에 담긴 무시 파일 → `update-index --index-info` 의 줄. 무시 파일은 새로 훑지 않고 내용도 그때 것이다.
+    그새 지워졌거나, 추적하게 됐거나, 그 자리의 꼴(파일·폴더)이 바뀐 것은 뺀다. 그때 뺀 이름도 `pick.skipped` 에 옮긴다."""
+    out = _git(root, "diff-tree", "-r", "-z", "--no-renames", "--diff-filter=A", old["parent"], old["sha"],
+               env=env)[1].split("\0")
+    added = {rel: (head.split()[1], head.split()[3]) for head, rel in zip(out[::2], out[1::2])}
+    skipped = {s["path"]: s for s in old["meta"].get("skipped") or () if s.get("path")}
+    # 윗폴더가 링크가 됐거나 안쪽 저장소에 든 이름은 `check-ignore` 가 전체를 거절한다.
+    names = [p for p in {*added, *skipped} if pick._reached(p.rstrip("/")) and not pick.inner_repo(p.rstrip("/"))]
+    if not names:
+        return []
+    # `check-ignore` 는 글자 그대로 읽기 설정을 거절한다. `./` 를 붙여 `:` 로 시작하는 이름이 패턴이 되지 않게 한다.
+    out = _git(root, "check-ignore", "--no-index", "-z", "--stdin", env=dict(env, GIT_LITERAL_PATHSPECS="0"),
+               data=_nul("./" + p for p in names), ok=(0, 1))[1]
+    ignored = {p[2:] for p in out.split("\0") if p}
+    have = {p for p in _git(root, "ls-files", "-z", env=env)[1].split("\0") if p} | set(pick.add)
+    have -= set(pick.gone)
+
+    def above(rel):
+        parts = rel.split("/")
+        return ["/".join(parts[:i]) for i in range(1, len(parts))]
+    folders = {d for p in have for d in above(p)}
+    rows = []
+    for rel, (mode, sha) in added.items():
+        if rel not in ignored or rel in have or rel in folders or any(d in have for d in above(rel)):
+            continue
+        st = pick.stat(rel)
+        if st and not stat.S_ISDIR(st.st_mode) and not _secret(rel) and not pick.inner_repo(rel):
+            rows.append(f"{mode} {sha}\t{rel}")
+    said = {s["path"] for s in pick.skipped}
+    for rel, row in skipped.items():
+        if rel in ignored and rel not in said and pick.stat(rel.rstrip("/")):
+            pick.skipped.append(row)
+    return rows
+
+
+def _write_tree(root, env, pick, carried=()):
     try:
         if pick.gone:
             _git(root, "update-index", "--force-remove", "-z", "--stdin", env=env, data=_nul(pick.gone))
@@ -287,6 +418,8 @@ def _write_tree(root, env, pick):
             _git(root, "update-index", flag, "-z", "--stdin", env=env, data=_nul(pick.unhide))
         if pick.add:
             _git(root, "update-index", "--add", "--remove", "--replace", "-z", "--stdin", env=env, data=_nul(pick.add))
+        if carried:
+            _git(root, "update-index", "-z", "--index-info", env=env, data=_nul(carried))
         return _git(root, "write-tree", env=env)[1].strip()
     except _Slow:
         raise
@@ -316,10 +449,11 @@ def _snap(wt, row, old, ctx, tmp, dry):
     row.update(branch=branch, head=head)
     _copy_index(own, more["GIT_INDEX_FILE"])
     loss = ctx["wtloss"]
-    ignored = [] if wt["id"] == MAIN_ID else loss.measure(
+    ignored = [] if wt["id"] == MAIN_ID or not ctx["ignored"] else loss.measure(
         root, branch=branch, sha=head, base=ctx["base"], deadline=time.monotonic() + MEASURE_S).ignored
     pick = _pick(wt, env, ignored, ctx["inside"])
-    tree = _write_tree(root, env, pick)
+    keep = old and not ctx["ignored"] and wt["id"] != MAIN_ID
+    tree = _write_tree(root, env, pick, _carried(root, env, old, pick) if keep else ())
     if _head(root)[::2] != (head, branch):
         raise _Moved("뜨는 사이 HEAD 가 움직였다")
     row["skipped"] = pick.skipped
@@ -347,13 +481,60 @@ def _snap(wt, row, old, ctx, tmp, dry):
     row["commit"] = sha
 
 
-def _each(repo, pc, base, dry=False):
+@contextlib.contextmanager
+def _temp():
+    """임시 폴더. 임자가 사는 동안 `lock` 을 `flock` 으로 쥔다 — pid 와 달리 되쓰이지 않고 다른 pid 이름공간에서도 맞다. 잠근 뒤에 그
+    이름을 달아, `lock` 이 있는데 안 잠긴 폴더는 임자가 죽은 것뿐이다. git 자식은 그 파일을 안 물려받는다."""
+    fd = -1
+    try:
+        with tempfile.TemporaryDirectory(prefix=TEMP) as tmp:
+            path = os.path.join(tmp, "lock")
+            fd = os.open(path + ".new", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+            with contextlib.suppress(OSError):           # 못 잠그는 파일시스템이면 표식 없이 둔다
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.rename(path + ".new", path)
+            yield tmp
+    finally:                                             # 폴더를 다 치운 뒤에 놓는다
+        if fd >= 0:
+            os.close(fd)
+
+
+def sweep_temp():
+    """죽은 떠 두기가 남긴 임시 폴더를 치우고 그 수를 돌려준다. 임자가 죽은 것이 확실한 것만 — `lock` 이 없는 것은 둔다."""
+    n, top = 0, tempfile.gettempdir()
+    try:
+        names = [x for x in os.listdir(top) if re.fullmatch(re.escape(TEMP) + r"[a-z0-9_]{8}", x)]
+    except OSError:
+        return 0
+    for name in names:
+        d = os.path.join(top, name)
+        try:
+            st = os.lstat(d)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+                continue
+            fd = os.open(os.path.join(d, "lock"), os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            shutil.rmtree(d, ignore_errors=True)
+            n += not os.path.lexists(d)
+        except OSError:                                  # 도는 것이다
+            pass
+        finally:
+            os.close(fd)
+    return n
+
+
+def _each(repo, pc, base, dry=False, only=None, ignored=True):
     """워크트리마다 (행, 걸린 초, 새 객체 바이트). 바이트는 `dry` 일 때만 센다."""
     repo = os.path.abspath(os.path.expanduser(repo))
     _need_pc(repo, pc)
     common, wts = _worktrees(repo)
     refs = _refs(repo, pc)
-    ctx = {"common": common, "base": base, "wtloss": worktree_archive._wtloss(),
+    loss = worktree_archive._wtloss()
+    loss.subprocess = _Tracked                                  # 부를 때마다 새로 싣는 모듈이라 남에게 안 번진다
+    ctx = {"common": common, "base": base, "wtloss": loss, "ignored": ignored,
            "inside": {os.path.realpath(w["path"]) for w in wts}}
 
     def one(wt):
@@ -362,7 +543,7 @@ def _each(repo, pc, base, dry=False):
                "ref": f"{REF_NS}/{pc}/{wt['id']}", "commit": None, "changed": 0, "skipped": [], "error": None}
         size = 0
         try:
-            with tempfile.TemporaryDirectory(prefix="wipsnap.") as tmp:
+            with _temp() as tmp:
                 os.mkdir(os.path.join(tmp, "objects"))
                 for left in range(TRIES - 1, -1, -1):
                     try:
@@ -380,25 +561,40 @@ def _each(repo, pc, base, dry=False):
         return row, time.monotonic() - began, size
 
     here = [wt for wt in wts if os.path.isdir(wt["path"])]      # 폴더가 없어진 것은 `prune` 이 본다
+    if only is not None:
+        only = {os.path.realpath(p) for p in only}
+        here = [wt for wt in here if os.path.realpath(wt["path"]) in only]
     with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
         yield from pool.map(one, here)
 
 
-def snapshot_repo(repo, pc, *, base=None):
+def snapshot_repo(repo, pc, *, base=None, only=None, ignored=True):
     """워크트리마다 떠서 행을 돌려준다: `{"id", "path", "branch", "head", "ref", "commit", "changed", "skipped",
     "error"}`. 브랜치 위에서 깨끗하면 옛 ref 를 지우고 `commit` 은 None 이다. detached 는 깨끗해도 뜬다. `error` 가
     있으면 옛 ref 가 그대로다. 폴더가 없어진 워크트리는 행이 없다. 저장소를 못 읽으면 `WipError`.
-    `base` 는 `wtloss.measure` 에 그대로 준다."""
-    return [row for row, _sec, _size in _each(repo, pc, base)]
+    `base` 는 `wtloss.measure` 에 그대로 준다. `only`(워크트리 경로의 집합)를 주면 그것만 뜬다. `ignored=False` 면 무시 파일을
+    새로 훑지 않고 앞서 뜬 것에 담긴 것을 둔다."""
+    return [row for row, _sec, _size in _each(repo, pc, base, only=only, ignored=ignored)]
+
+
+def _vanished(path):
+    """폴더가 없는 것이 확실한가. 못 보는 것(권한, 끊긴 디스크)은 없는 것이 아니다."""
+    try:
+        return not stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
 
 
 def prune(repo, pc, base):
     """임자가 없어진 ref 를 지우고 지운 이름들을 돌려준다. 워크트리가 없고 뜬 지 14일이 지났으며, 브랜치가 있던 것이면 그 브랜치도
     없거나 `base` 에 들어간 것이다. 바로 지우지 않는 까닭 — 커밋 하나 없는 새 브랜치도 「`base` 에 들어갔다」로 읽혀, 폴더를
-    잃은 직후에 떠 둔 것까지 사라진다. 잠근 워크트리는 폴더가 안 보여도 있는 것으로 본다(떼어 둔 디스크)."""
+    잃은 직후에 떠 둔 것까지 사라진다. 잠근 워크트리는 폴더가 안 보여도 있는 것으로 본다(떼어 둔 디스크).
+    워크트리 목록이나 그 자리를 하나라도 못 읽으면 아무것도 안 지우고 `WipError` 다."""
     _need_pc(repo, pc)
-    _common, wts = _worktrees(repo)
-    alive = {w["id"] for w in wts if w["locked"] or w["id"] == MAIN_ID or os.path.isdir(w["path"])}
+    _common, wts = _worktrees(repo, sure=True)
+    alive = {w["id"] for w in wts if w["locked"] or w["id"] == MAIN_ID or not _vanished(w["path"])}
     out = []
     for wid, r in _refs(repo, pc).items():
         if wid in alive or time.time() - r["at"] <= LOST_KEEP_S:

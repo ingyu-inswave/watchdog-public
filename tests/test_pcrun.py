@@ -74,15 +74,31 @@ def test_full_old_slots_do_not_keep_the_line_out(tmp_path, monkeypatch):
     m.close()
 
 
-def test_gate_mark_does_not_stop_the_gate_when_the_line_holds_the_tower(tmp_path, monkeypatch):
+def test_gate_mark_waits_then_refuses(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PCRUN_SLOT_DIR", str(tmp_path))
     heavy = pcrun.heavy_slot(wait_s=0)
     ran = []
-    with pcrun.gate_mark():
-        assert pcrun.gate_on()
+    with pytest.raises(pcrun.HeavyBusy):
+        with pcrun.gate_mark(wait_s=0.2):
+            ran.append(1)
+    assert not ran and not pcrun.gate_on()            # 못 돌았으면 표지도 남기지 않는다
+    release = threading.Timer(0.2, heavy.close)
+    release.start()
+    with pcrun.gate_mark(wait_s=5):
         ran.append(1)
-    assert ran and not pcrun.gate_on()
-    heavy.close()
+        assert pcrun.gate_on() and pcrun.heavy_slot(wait_s=0) is None
+    release.join()
+    assert ran == [1]
+    pcrun.heavy_slot(wait_s=0).close()
+
+
+def test_gate_mark_runs_when_the_lock_file_cannot_open(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "PCRUN_SLOT_DIR", str(tmp_path))
+    (tmp_path / "heavy.lock").mkdir()
+    ran = []
+    with pcrun.gate_mark(wait_s=0):
+        ran.append(pcrun.gate_on())
+    assert ran == [True]
 
 
 def _holder(w, repo):
@@ -263,10 +279,10 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PCRUN_SLOT_DIR", str(tmp_path / "slots"))
     return r
 
-def _go(w, repo, priority="session", deadline=None, pick="", site=lambda k, d=None: d, ref=""):
+def _go(w, repo, priority="session", deadline=None, pick="", site=lambda k, d=None: d, ref="", env=None, **opts):
     out = io.BytesIO()
-    o = pcrun.Opts(kind="claude-test", priority=priority, deadline=deadline, pick=pick, label="t", extra=[], ref=ref)
-    rc = pcrun.run(o, cwd=str(repo), env={}, api=w.api, ssh=w.ssh, local=w.local, out=out, clock=w.clock,
+    o = pcrun.Opts(kind="claude-test", priority=priority, deadline=deadline, pick=pick, label="t", ref=ref, **opts)
+    rc = pcrun.run(o, cwd=str(repo), env=env or {}, api=w.api, ssh=w.ssh, local=w.local, out=out, clock=w.clock,
                    sleep=w.sleep, site=site)
     return rc, out.getvalue().decode()
 
@@ -1329,6 +1345,15 @@ def test_kinds_at_carries_results(tmp_path):
         '[pcrun.kinds.a]\ncmd = ["bin/a"]\nmem_mb = 256\n[pcrun.kinds.b]\ncmd = ["bin/b"]\nmem_mb = 256\nresults = true\n')
     k = pcrun.kinds_at(str(tmp_path))
     assert k["a"]["results"] is False and k["b"]["results"] is True
+
+
+def test_kinds_at_carries_here_cmd(tmp_path):
+    (tmp_path / ".watchdog").mkdir()
+    (tmp_path / ".watchdog" / "repo.toml").write_text(
+        'schema = 1\n[repo]\nbase = "main"\n[gate]\ncmd = ["bin/t"]\n'
+        '[pcrun.kinds.a]\ncmd = ["bin/a"]\nmem_mb = 256\n[pcrun.kinds.b]\ncmd = ["bin/b"]\nmem_mb = 256\nhere_cmd = ["bin/h"]\n')
+    k = pcrun.kinds_at(str(tmp_path))
+    assert k["a"]["here_cmd"] == [] and k["b"]["here_cmd"] == ["bin/h"]
 
 
 LIVE_TOML = ('schema = 1\n[repo]\nbase = "main"\n[gate]\ncmd = ["bin/t"]\n'

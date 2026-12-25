@@ -455,7 +455,7 @@ def test_filter_that_drops_the_row_closes_its_panel():
 
 
 def test_filter_closes_the_panel_even_with_unsent_text():
-    """판단 40·41 — 안 낸 글은 그 탭에 적혀 있으니(`wd:pd:<번호>`, 되살리기는 tests/test_flow_undo_js.py) 거르기가 판을 연 행을 빼면 글이
+    """판단 40·41 — 안 낸 글은 이 기기에 적혀 있으니(`issue-log:<번호>`, 되살리기는 tests/test_flow_undo_js.py) 거르기가 판을 연 행을 빼면 글이
     있어도 묻지 않고 닫는다."""
     got = _run(_FOLLOW + r"""
       var w = await ready();

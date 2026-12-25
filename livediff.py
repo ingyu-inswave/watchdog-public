@@ -734,7 +734,7 @@ def sessions_by_worktree(agents, wt_map, closed=()):
     closed = set(closed or ())
     for a in (agents.values() if isinstance(agents, dict) else agents):
         cwd = str((a or {}).get("cwd") or "")
-        if not cwd or not a.get("pid") or str(a.get("id") or "") in closed:
+        if not cwd or not a.get("pid") or a.get("pc") or str(a.get("id") or "") in closed:
             continue
         try:
             real = os.path.realpath(cwd)

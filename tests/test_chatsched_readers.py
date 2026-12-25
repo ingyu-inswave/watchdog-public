@@ -1,4 +1,4 @@
-"""「보낸 글」로 읽는 곳마다 임시저장·예약·받아쓰는 중·못 받아쓴 행이 빠진다(이슈 #20289 판 1 — 설계 3.1 목록과 계획 「읽는 곳 판정표」, `stt` 는 이슈 #20346)."""
+"""「보낸 글」로 읽는 곳마다 임시저장·예약·받아쓰는 중·못 받아쓴 행(과 들고 있는 `hold` 행, 이슈 #20705)이 빠진다(이슈 #20289 판 1 — 설계 3.1 목록과 계획 「읽는 곳 판정표」, `stt` 는 이슈 #20346)."""
 import datetime as dt
 
 import donefacts
@@ -33,6 +33,7 @@ def _pair(conn, iid, sent="간 글은 열 글자를 넘긴다", kept="둔 글도
     _put(conn, iid, "sent", sent, SENT_AT)
     _put(conn, iid, "kept", kept, KEPT_AT)
     _put(conn, iid, "sched", kept, KEPT_AT, sid="", due="2026-12-12T09:00:00")
+    _put(conn, iid, "hold", kept, KEPT_AT, due="2026-12-12T09:00:05")           # 들고 있는 글(이슈 #20705)도 아직 안 간 글이다
     _put(conn, iid, "stt", kept, KEPT_AT)                     # 받아썼지만 아직 안 간 음성 메시지(이슈 #20346)
     _put(conn, iid, "failed", "", KEPT_AT, voice_dur=5, stt_then="send")          # 못 받아쓴 녹음 — 간 글이 아니다
 
@@ -94,7 +95,8 @@ def test_secretary_chat_at_is_the_sent_row(conn):
 
 def test_secretary_human_first_ignores_pre_rows(conn):
     iid = sd.issue_with_session(conn)
-    tracker.add_session_chat(conn, iid, sd.SID, "c0000a001", "socket", "둔 글", [], state="kept")
+    for n, st in enumerate(tracker.CHAT_DRAFT_STATES):       # 몇 초 들고 있는 글(`hold`)은 센다 — tests/test_chathold.py
+        tracker.add_session_chat(conn, iid, sd.SID, f"c0000b00{n}", "socket", "둔 글", [], state=st)
     tracker.add_session_chat(conn, iid, sd.SID, "c0000a003", "socket", "", [], state="stt", voice_dur=5)
     tracker.add_session_chat(conn, iid, sd.SID, "c0000a004", "socket", "", [], state="failed", voice_dur=5)
     assert secretary._human_first(conn, sd.SID) is False

@@ -20,11 +20,13 @@ _HARNESS = r"""
 function flush(){ return new Promise(function(r){ setImmediate(r); }).then(function(){ return new Promise(function(r){ setImmediate(r); }); }); }
 function attrs(o){ return function(k){ return Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null; }; }
 /* 행 — 서버가 싣는 data-ids·data-title 을 든다. 숨으면(hidden) offsetParent 가 null 이다(진짜 브라우저와 같다) */
-function row(id, shown, title, over, extra){
+function row(id, shown, title, over, extra, sameTab){
+  /* 여섯째 인자 — 'same' 층의 `data-same` 값(이 탭의 행이면 'tab', 아니면 '') */
   /* 다섯째 인자 — 글이면 목록 밖 층 이름('same'·'xtab'·'xbody'), 객체면 그 밖의 서버 표식(data-first·data-under …) */
   var layer = typeof extra === 'string' ? extra : null, more = extra && typeof extra === 'object' ? extra : null;
   var a = {'data-key': 'issue-' + id, 'data-ids': String(id), 'data-title': title || ''};
-  var lay = layer ? {hidden: false, kind: layer, hasAttribute: function(k){ return k === 'data-' + layer; }} : null;   /* 서버 조각의 두 탭 가로지르는 층(`data-same`·`data-xtab`) 안 행 */
+  var lay = layer ? {hidden: false, kind: layer, hasAttribute: function(k){ return k === 'data-' + layer; },
+    getAttribute: function(k){ return k !== 'data-' + layer ? null : layer === 'same' ? (sameTab === undefined ? 'tab' : sameTab) : ''; }} : null;   /* 서버 조각의 두 탭 가로지르는 층(`data-same`·`data-xtab`) 안 행 */
   Object.keys(more || {}).forEach(function(k){ a[k] = more[k]; });     /* 그 밖의 서버 표식(data-other·data-under) */
   var r = {hidden: !!over, key: 'issue-' + id,
     getAttribute: function(k){ return Object.prototype.hasOwnProperty.call(a, k) ? a[k] : null; },
@@ -314,9 +316,10 @@ def test_enter_right_after_typing_picks_from_the_rows_filtered_on_screen():
     assert got == {"nav": "/issues/2", "refreshed": 0}
 
 
-def test_instant_filter_counts_only_the_visible_tab_rows():
-    """치는 순간 거르기는 보이는 탭 행만 거르고 센다(#20145 판 3, 16절) — 서버 조각의 앞 「번호가 같은 이슈」 층(`data-same`)과 끝
-    「다른 탭에서 n」 층(`data-xtab`)은 앞 글의 것이라 글이 바뀌면 숨기고(센 수에도 안 든다), 그 글로 서버가 받은 조각에서만 선다.
+def test_instant_filter_counts_the_visible_tab_rows_and_the_same_number_row():
+    """치는 순간 거르기는 보이는 탭 행만 거른다(#20145 판 3, 16절) — 서버 조각의 앞 「번호가 같은 이슈」 층(`data-same`)과 끝
+    「다른 탭에서 n」 층(`data-xtab`)은 앞 글의 것이라 글이 바뀌면 숨기고, 그 글로 서버가 받은 조각에서만 선다. 센 수에는
+    보이는 「번호가 같은 이슈」 행이 들고(이슈 #20659) 다른 탭 층은 안 든다.
     (「번호가 같은 이슈」 행이 고친 글에도 맞으면 서는 것은 `test_same_number_row_stays_while_the_edited_text_still_matches_it`.)"""
     got = _run(r"""
       var r = {};
@@ -336,12 +339,12 @@ def test_instant_filter_counts_only_the_visible_tab_rows():
     """)
     assert got["stale"] == {"out": "이슈 1건", "tab": False, "other": True, "otherLayer": True, "same": True, "sameLayer": True}
     assert got["cleared"] == {"other": True, "otherLayer": True}
-    assert got["fresh"] == {"out": "이슈 1건", "tab": False, "other": False, "otherLayer": False, "same": False, "sameLayer": False}
+    assert got["fresh"] == {"out": "이슈 2건", "tab": False, "other": False, "otherLayer": False, "same": False, "sameLayer": False}
     assert got["next"] == {"out": "이슈 1건", "other": True, "otherLayer": True, "same": True}
 
 
 def test_zero_tab_rows_with_visible_layer_rows_keep_the_count_but_not_the_zero_line():
-    """지금 탭에 맞는 행이 0이어도 두 탭 층(「다른 탭에서 n」·「번호가 같은 이슈」)에 보이는 행이 있으면 — 수는 지금 탭 행 그대로
+    """지금 탭에 맞는 행이 0이어도 「다른 탭에서 n」 층에 보이는 행이 있으면 — 수는 지금 탭 행 그대로
     「이슈 0건」이지만 0건 줄(「…에 맞는 이슈가 없다」)은 켜지 않고 길잡이 「통합 검색에서 더 찾기」 줄도 숨기지 않는다(#20145 판 3 리뷰).
     층에도 보이는 행이 없으면 0건 줄이 선다."""
     got = _run(r"""
@@ -362,7 +365,8 @@ def test_zero_tab_rows_with_visible_layer_rows_keep_the_count_but_not_the_zero_l
 
 def test_same_number_row_stays_while_the_edited_text_still_matches_it():
     """번호로 거른 뒤 글을 고치면 — 「번호가 같은 이슈」 층(`data-same`)의 행은 서버 조각이 올 때까지도 고친 글에 맞으면 선다(서버도 그
-    행을 어딘가에 싣는다 — 번호 앞자리·제목 낱말이 맞으니까). 안 맞으면 숨는다. 수에는 안 든다(지금 탭 행만 센다, #20145 판 3 리뷰).
+    행을 어딘가에 싣는다 — 번호 앞자리·제목 낱말이 맞으니까). 안 맞으면 숨는다. 이 탭의 행이면 수에도 든다(이슈 #20659). 다른
+    탭·조수·기술지원 행(`data-same` 값이 비었다)은 새 조각에서 수 밖의 층으로 가니, 그 글로 받은 조각에서만 센다.
     「다른 탭에서 n」 층은 머리의 n 이 옛 글의 수라 그대로 숨는다."""
     got = _run(r"""
       var r = {};
@@ -373,12 +377,18 @@ def test_same_number_row_stays_while_the_edited_text_still_matches_it():
       w.type('12 사슬');
       r.word = {same: same.hidden, sameLayer: same.layer.hidden};
       w.type('13');
-      r.off = {same: same.hidden, sameLayer: same.layer.hidden, zero: w.root.fzero.hidden};
+      r.off = {out: w.out.textContent, same: same.hidden, sameLayer: same.layer.hidden, zero: w.root.fzero.hidden};
+      same = row(12, true, '조수 창 이슈', false, 'same', '');
+      w = boot({view: 'turn', value: '12', rootQ: '12', rows: [same]});   // 이 탭의 행이 아니다
+      w.type('12'); r.away = {out: w.out.textContent, zero: w.root.fzero.hidden};
+      w.type('1'); r.awayPrefix = {out: w.out.textContent, same: same.hidden};
       return r;
     """)
-    assert got["prefix"] == {"out": "이슈 0건+", "same": False, "sameLayer": False, "x": True}   # 탭 행 3 은 '1' 에 안 맞는다
+    assert got["away"] == {"out": "이슈 1건", "zero": True}
+    assert got["awayPrefix"] == {"out": "이슈 0건+", "same": False}
+    assert got["prefix"] == {"out": "이슈 1건", "same": False, "sameLayer": False, "x": True}   # 탭 행 3 은 '1' 에 안 맞는다
     assert got["word"] == {"same": False, "sameLayer": False}
-    assert got["off"] == {"same": True, "sameLayer": True, "zero": True}   # 서버 답이 오기 전이라 0건 줄은 아직이다(이슈 #20645)
+    assert got["off"] == {"out": "이슈 0건+", "same": True, "sameLayer": True, "zero": True}   # 서버 답이 오기 전이라 0건 줄은 아직이다(이슈 #20645)
 
 
 def test_reapply_after_a_swap_hides_layers_of_an_older_text_and_keeps_current_ones():

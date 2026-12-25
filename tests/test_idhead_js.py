@@ -32,7 +32,7 @@ def live(monkeypatch):
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
     monkeypatch.setattr(console, "_agents_or_none", lambda: ({}, ""))
     monkeypatch.setattr(console, "peek_agents", lambda max_age=None: ({}, 0))
-    monkeypatch.setattr(console, "_registry_or_none", lambda: ([], ""))
+    monkeypatch.setattr(console, "_registry_shown", lambda: ([], ""))
     monkeypatch.setattr(console, "_agents_refresh_bg", lambda min_gap=0.0: None)
     monkeypatch.setattr(commits, "discover", lambda i: ([], ""))
     monkeypatch.setattr(sessionlist, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))      # 머리 줄이 「확인 중」에 안 멈추게
@@ -294,7 +294,7 @@ const S = {
     await p.evaluate(() => document.querySelector('.logw textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })));
     out.composing = (await st()).open;
     await p.keyboard.press('Escape'); out.esc = await st();
-    out.keptReload = await reloads(); out.kept = await st();
+    out.keptReload = await reloads(); await p.waitForLoadState('load'); out.kept = await st();
     await p.keyboard.press('r'); out.again = await st();
     await p.click('.logw .cp-log [data-logw-close]'); out.button = await st();
     /* 다른 탭을 고른 채 접었으면 `r` 은 그 탭의 칸으로 */
@@ -484,13 +484,13 @@ def test_moved_nodes_survive_rotation_and_other_sheets(live, conn, tmp_path):
     assert got["over"] == ["imore", "남의 시트"]
 
 
-def test_record_box_opens_by_key_keeps_the_draft_and_holds_the_refetch(live, conn, tmp_path):
+def test_record_box_opens_by_key_and_keeps_the_draft_through_a_refetch(live, conn, tmp_path):
     got = _run(live, "write", _issue(conn), tmp_path)
     shut = {"open": False, "focus": "summary", "label": "기록 쓰기 r", "text": ""}
     assert got["start"] == {**shut, "focus": "body"}
     assert got["r"] == {"open": True, "focus": "text", "label": "기록 쓰기 r", "text": ""}
-    assert got["emptyReload"] is True and got["composing"] is True and got["keptReload"] is False
+    assert got["emptyReload"] is True and got["composing"] is True and got["keptReload"] is True      # 기기에 남은 글은 다시 받기를 막지 않는다(이슈 #20683)
     draft = {"open": False, "focus": "summary", "label": "쓰던 글 있음 r", "text": "쓰던 글"}
-    assert got["esc"] == draft and got["kept"] == draft and got["button"] == draft
+    assert got["esc"] == draft and got["kept"] == {**draft, "focus": "body"} and got["button"] == draft
     assert got["again"] == {"open": True, "focus": "text", "label": "기록 쓰기 r", "text": "쓰던 글"}
     assert got["follow"]["open"] and got["follow"]["focus"] == "title" and got["over"] == 0

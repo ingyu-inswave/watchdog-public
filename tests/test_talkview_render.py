@@ -426,7 +426,7 @@ def _info_face_html():
 
 # 판 3 앞(977829db3) `_info_face_html()` 의 sha256 — 정보 면(옛 조각)은 판 3 밖이라 글자 하나 안 바뀐다(갈림길 4).
 # 이슈 #20149 가 도구 칸 출력(`.out`)을 쓴 대로 두는 표지 짝(`ui.as_written`)으로 감싸 값을 바꿨다 — 화면 글자는 그대로다.
-INFO_FACE_SHA = "694f463bb173249f1116e5d3fba46452fec349fec95e299b74659b25e7b8ec54"
+INFO_FACE_SHA = "099c8340308240238975b3f6545757d218b64f077dfe3d05646a3ed1afee3c0c"
 
 
 def test_info_face_fragment_is_byte_identical():
@@ -830,11 +830,13 @@ def test_now_line_is_hidden_only_when_ended():
     # 폼이 있을 때만 숨긴다 — 팀 모드는 보내기 칸이 없어 종료를 알릴 입력칸 안내가 없다(#2291 리뷰)
     # 폰 메신저 꼴(#2395)은 단추 없는 지금 줄 자리를 숨기고 그 상태를 머리줄 부제가 진다 — 카드·「멈추는 중」 두 단추·[다시 받기]
     # 줄은 남긴다. 그 규칙은 폰 미디어 질의 안 하나뿐이다. 결정 카드가 펴진 동안(`.dc-on`)은 질문 카드 칸을 가린다 — 쓰던 결정
-    # 답이 있을 때만 카드가 펴진 채 남고 카드 안 알림 줄이 질문 카드를 알린다(#2403 판단 33)
+    # 답이 있을 때만 카드가 펴진 채 남고 카드 안 알림 줄이 질문 카드를 알린다(#2403 판단 33). 「멈추는 중」 줄은 폰에서 내 글이 하나라도
+    # 있으면 안 선다 — 그 글의 상태 줄과 점 셋이 말한다(이슈 #20705)
     assert hides == ["#sessionchat.talk:has(form.sc-form) .sc-midslot:has(>.sc-mid>.now[data-kind=gone])",
                      "#sessionchat.talk.dc-on>.sc-dockwrap>.sc-midslot:has(.cq)",
                      "#sessionchat.talk.kbd .now .d",
-                     "#sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit],.now[data-rest]))"]
+                     "#sessionchat.talk>.sc-dockwrap>.sc-midslot:not(:has(.cq,.now.two,[data-act=reload],.now.bad[data-kind=frelay],.now[data-kind=limit],.now[data-rest]))",
+                     "#sessionchat.talk:has(>.sc-body .sa-one)>.sc-dockwrap>.sc-midslot:has(.now.two[data-kind=busy]):not(:has(.cq,[data-act=reload]))"]
     conn = tracker.connect()
     iid = tracker.create(conn, "지금 줄", size="S")
     ths = [_th(1, "launch")]
@@ -1120,7 +1122,7 @@ def test_form_has_plus_drawer_with_three_file_inputs_and_no_camera_outside_it(mo
     assert 'aria-label="첨부와 도구"' in plus and 'aria-expanded="false"' in plus and f'aria-controls="tk-drawer-{iid}"' in plus
     assert form.index("tk-plus") < form.index("<textarea")
     drawer = form[form.index('<div class="tk-drawer"'):]
-    assert f'id="tk-drawer-{iid}"' in drawer and " hidden>" in drawer[:200]
+    assert f'id="tk-drawer-{iid}"' in drawer and " hidden>" in drawer[:drawer.index(">") + 1]
     files = re.findall(r'<input type="file"[^>]*>', drawer)
     assert len(files) == 3
     assert sum('capture="environment"' in f for f in files) == 1
@@ -1290,7 +1292,7 @@ def test_flow_root_carries_signal_outside_the_mid_fingerprint(tmp_path, monkeypa
     _code, a = flow()
     now, sig = _sig(a)
     assert now == int((tk.T0 + 60) * 1000)
-    assert sig == {"kind": "busy", "sub": "", "row": tk.ms(5), "turn": tk.ms(1), "ended": None,
+    assert sig == {"kind": "busy", "sub": "", "hold": 5, "row": tk.ms(5), "turn": tk.ms(1), "ended": None,
                    "tools": [{"id": "b", "name": "Bash", "t0": tk.ms(3)}]}
     tk.transcript(tmp_path, monkeypatch, s1, rows + [td.queued("끼운 글", ts=tk.z(9), kind="task")])
     _code, b = flow()

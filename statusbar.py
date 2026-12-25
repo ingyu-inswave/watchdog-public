@@ -46,6 +46,7 @@ import permask
 import plugin_registry
 import secretary_board
 import secretary_ledger
+import sessfacts
 import sessguard
 import sessionchat
 import sessionlist
@@ -162,7 +163,7 @@ def _sec(conn, now):
     「상태 모름」이고 칸은 그대로 선다."""
     import next_action      # 함수 안 — 화면 묶음을 실으니 표시줄을 처음 지을 때만
     try:
-        reg = sessguard.registry_rows()
+        reg = sessguard.shown_rows()
     except sessguard.RegistryError:
         reg = None
     return secretary_board.board(conn, next_action.reader(conn), reg, now.timestamp())
@@ -1374,53 +1375,13 @@ def turn_state(kind):
     return "run" if kind in _RUN else "halt" if kind in _HALT else "end" if kind in _END else "wait"
 
 
-def talk_lines(rows, last_was_tool):
-    """기록 행 → (대화 면에 더해질 줄 수, 마지막이 도구 묶음이었나). 줄 하나는 사람 글 하나, 답 글 하나, 글이 끊지 않은 도구 묶음 하나다
-    (`transcript.items` 와 같은 행 고르기 — 도구 묶음은 assistant 의 tool_use 와 user 의 tool_result 를 건너 이어지고 글이 나오면 끝난다).
-    관제소 표지 글의 중복(전달 행과 첨부 행)과 이력·이음매 줄은 안 센다 — 「새 줄 n개」는 어림이다. `last_was_tool` 은 앞 조각에서
-    도구 묶음이 열려 있었나다."""
-    added = 0
-    for r in rows:
-        if not transcript._wanted(r):
-            continue
-        kind = r.get("type")
-        if kind == "user":
-            if r.get("toolUseResult") is not None or transcript._blocks(r, "tool_result"):
-                continue
-            if "\n".join(transcript._texts(r)).strip() and not r.get("isMeta"):
-                added, last_was_tool = added + 1, False
-        elif kind == "assistant":
-            if transcript._blocks(r, "tool_use"):
-                added, last_was_tool = added + (not last_was_tool), True
-            if "\n".join(x for x in transcript._texts(r) if x.strip()).strip():
-                added, last_was_tool = added + 1, False
-    return added, last_was_tool
-
-
-def _count_of(memo, sid, path):
-    """그 세션 기록의 대화 줄 수 — `memo[sid] = [자리, 읽은 곳, 수, 도구 묶음이 열렸나]`. 늘어난 뒤쪽만 읽고(마지막 온전한 줄바꿈까지),
-    자리가 바뀌었거나 파일이 줄었으면 처음부터 센다. 못 읽으면 0 이다. 읽기만 한다."""
-    try:
-        size = os.path.getsize(path)
-    except OSError:
-        memo.pop(sid, None)
-        return 0
-    ent = memo.get(sid)
-    if ent is None or ent[0] != path or size < ent[1]:
-        ent = memo[sid] = [path, 0, 0, False]
-    if size > ent[1]:
-        try:
-            with open(path, "rb") as f:
-                f.seek(ent[1])
-                data = f.read(size - ent[1])
-        except OSError:
-            return ent[2]
-        cut = data.rfind(b"\n") + 1                 # 쓰는 중인 마지막 줄은 다음에 읽는다
-        if cut:
-            added, ent[3] = talk_lines(transcript._rows(data[:cut].split(b"\n")), ent[3])
-            ent[1] += cut
-            ent[2] += added
-    return ent[2]
+def _count_of(path, facts=None):
+    """그 세션 기록의 대화 줄 수(`transcript.talk_lines`), 기록이 없으면 0. 있는데 못 읽으면 던진다 — 부른 쪽이 앞 수를 싣는다. `facts` 는
+    상태를 재며 방금 읽은 사실이다 — 있으면 다시 안 읽는다."""
+    facts = facts or sessfacts.get(path)
+    if facts is None and os.path.exists(path):
+        raise OSError(f"기록을 못 읽었다: {path}")
+    return facts["lines"] if facts else 0
 
 
 def _issue_ids(conn, reg):
@@ -1435,64 +1396,110 @@ def _issue_ids(conn, reg):
     return [r[0] for r in conn.execute(f"SELECT DISTINCT issue_id FROM issue_session WHERE {where % tuple(marks)} ORDER BY issue_id", args)]
 
 
-def _head_of(conn, iid, sid, agents, reg, at):
+def _by(conn, sql, keys, key):
+    """`sql` 의 `%s` 에 `keys` 를 끼워 한 번에 읽은 행 → `{key 칸의 값: 행들}`. 행이 없는 값도 빈 목록으로 든다."""
+    out = {k: [] for k in keys}
+    if out:
+        for r in conn.execute(sql % ",".join("?" * len(out)), list(out)):
+            out[r[key]].append(dict(r))
+    return out
+
+
+class _Read:
+    """산 이슈 전부의 행을 표마다 SQL 한 번으로 읽은 것(이슈 #20676) — 이슈마다 네 번씩 물으면 산 세션 100개에서 짓기 CPU 의 3분의 1이다.
+    행과 차례는 이슈 하나를 묻는 함수(`tracker.sessions_for`·`session_ctls`·`leases_open`, `permask.recent_of`)와 같다. 회차 행만 받는 세션을
+    고르는 데 드는 칸(`sessionchat.issue_sids`)으로 줄였다 — 이슈마다 지난 회차까지 다 온다."""
+
+    def __init__(self, conn, iids, at):
+        self.conn, self.at, self.seen = conn, at, {}
+        self.sessions = _by(conn, "SELECT id, issue_id, claude_sid, bg_id FROM issue_session WHERE issue_id IN (%s) ORDER BY created DESC, id DESC", iids,
+                            "issue_id")
+        self.leased = {r["issue_id"] for r in tracker.leases_open(conn)}
+        self.ctls = self.perms = None
+
+    def of(self, sids):
+        """이 세션들의 멈춤·끄기 요청과 권한 요청까지 읽어 둔다."""
+        self.ctls = _by(self.conn, "SELECT * FROM session_ctl WHERE sid IN (%s) ORDER BY id", sids, "sid")
+        self.perms = sessionchat.perms_by(self.conn, sids, self.at)
+
+
+def _head_of(conn, iid, sid, agents, reg, at, got):
     """그 이슈 받는 세션의 머리 상태 → (sid, 종류, 기록 자리) 또는 None. 인계 중이면 종류가 `relay` 다(`talkview.tab_state` 와 같은 판정).
-    종류는 대화 면이 쓰는 `session_view(full=True)` 에서 그대로 온다 — 등록부 상태·권한 요청은 기록이 안 바뀌어도 바뀐다."""
-    if tracker.leases_open(conn, iid):
+    종류는 대화 면과 같은 판정이다(`sessionchat.head_kind`) — 등록부 상태·권한 요청은 기록이 안 바뀌어도 바뀌어 매번 다시 잰다. `got` 은 `_Read` 다."""
+    if iid in got.leased:
         import talkview      # 함수 안 — 인계 잠금이 열린 이슈에서만, 콘솔 밖 시험이 이 묶음을 안 싣는다
         ths, recv, lock = talkview._recv(conn, iid, {}, "", agents, reg, at)
         relay, lock = talkview._relay_for(talkview.relay_of(conn, iid, ths, registry=reg), ths, recv, lock)
         if relay is not None and lock not in talkview.LOCK_NOW and recv:
             return recv, "relay", transcript.path_for(recv)
-    v = sessionchat.session_view(conn, iid, sid, agents=agents, registry=reg, path_for=transcript.path_for, full=True, now=at)
-    return None if v is None else (sid, v["nl"]["kind"], v["path"])
+    head = sessionchat.head_kind(conn, iid, sid, agents=agents, registry=reg, now=at, sessions=got.sessions[iid], ctls=got.ctls[sid],
+                                 perms=got.perms[sid], seen=got.seen)
+    return None if head is None else (sid, *head)
+
+
+def _recv_of(sessions, agents, reg):
+    """그 이슈의 받는 세션 `(sid, 행)`, 등록부에 산 것이 없으면 None. 못 가리면 그 오류를 준다 — 그 이슈만 접게."""
+    try:
+        return next(((s, r) for s, r in sessionchat.issue_sids(sessions, agents, reg) if sessionchat._reg_of(reg, s, r.get("bg_id") or "")), None)
+    except Exception as e:  # noqa: BLE001
+        return e
 
 
 def _turns(conn, now, memo, agents=None):
     """산 세션이 붙은 이슈 → `{이슈 번호: {"sid": 앞 8자, "state": run|wait|halt|end, "n": 줄 수}}`(이슈 #20156 판 2). 받는 세션은 이슈의
-    세션 가운데 등록부에 산 가장 새 것이다. 상태는 매번 새로 재고(`_head_of`), 줄 수는 기록이 늘어난 만큼만 센다(`_count_of`).
-    `memo` 는 Board 가 드는 dict — `count`(sid → 읽은 곳과 수)·`last`(이슈 → (앞 짓기의 값, 전체 sid))·`failed`(이 짓기에서 못 지은 이슈 → 까닭).
+    세션 가운데 등록부에 산 가장 새 것이다. 상태는 매번 새로 재고(`_head_of`), 기록은 늘어난 만큼만 읽는다(`sessfacts.get`).
+    `memo` 는 Board 가 드는 dict — `last`(이슈 → 앞 짓기의 값)·`failed`(이 짓기에서 못 지은 이슈 → 까닭).
     `agents` 는 살아 있는 목록({bg id: 행}, 모르면 None).
 
     **이슈 하나의 실패는 그 이슈만 접는다** — 못 지은 이슈는 앞 짓기의 값을 그대로 싣고(없으면 뺀다: 빼면 셸이 「산 세션 없음」으로 읽는다),
-    까닭은 `memo["failed"]` 에 둔다(Board 가 `turns.<이슈>` 로 한 번만 적는다). 산 행 목록·이슈 찾기의 실패는 던진다(Board 가 통째 Fail).
-    산 이슈가 아니게 된 것은 `last`·`count` 에서 비운다 — 단 이 조회에서 깨진 등록부 파일이 있으면 빠진 이슈는 「모른다」라 앞 값을
-    싣고 기억도 둔다(빼면 셸이 「세션이 끝났다」로 읽는다). 아무것도 쓰지 않는다."""
-    count, last = memo.setdefault("count", {}), memo.setdefault("last", {})
+    까닭은 `memo["failed"]` 에 둔다(Board 가 `turns.<이슈>` 로 한 번만 적는다). 기록을 못 읽어(`OSError`) 줄 수만 못 센 이슈는
+    새 상태에 그 세션의 앞 수(없으면 0)를 싣는다. 산 행 목록·이슈 찾기·행 읽기(`_Read`)의 실패는 던진다(Board 가 통째 Fail).
+    산 이슈가 아니게 된 것은 `last` 에서 비운다 — 단 이 조회에서 깨진 등록부 파일이 있으면 빠진 이슈는 「모른다」라 앞 값을
+    싣고 기억도 둔다(빼면 셸이 「세션이 끝났다」로 읽는다). 닿지 않는 PC 의 세션도 앞 값이다. 아무것도 쓰지 않는다."""
+    last = memo.setdefault("last", {})
     failed = memo["failed"] = {}
     broken = []
-    reg = sessguard.registry_rows(broken=broken)
-    out, at, kept, seen = {}, now.timestamp(), set(), set()
-    for iid in _issue_ids(conn, reg):
+    reg = sessguard.shown_rows(broken=broken)
+    out, at, seen = {}, now.timestamp(), set()
+    iids = _issue_ids(conn, reg)
+    got = _Read(conn, iids, at)
+    recv = {iid: _recv_of(got.sessions[iid], agents, reg) for iid in iids}
+    got.of([m[0] for m in recv.values() if isinstance(m, tuple)])
+    for iid in iids:
         seen.add(iid)
         try:
-            mine = next(((s, r) for s, r in sessionchat.issue_sids(tracker.sessions_for(conn, iid), agents, reg)
-                         if sessionchat._reg_of(reg, s, r.get("bg_id") or "")), None)
-            head = None if mine is None else _head_of(conn, iid, mine[0], agents, reg, at)
+            mine = recv[iid]
+            if isinstance(mine, Exception):
+                raise mine
+            if mine is not None and iid in last and sessionchat._reg_of(reg, mine[0], mine[1].get("bg_id") or "").get("lost"):
+                out[iid] = last[iid]                # 닿지 않는 PC 의 세션 — 다시 재지 않고 앞 값(이슈 #20676)
+                continue
+            head = None if mine is None else _head_of(conn, iid, mine[0], agents, reg, at, got)
             if head is None:
                 seen.discard(iid)
                 continue
             sid, kind, path = head
-            val = {"sid": sid[:8], "state": turn_state(kind), "n": _count_of(count, sid, path) if path else 0}
+            val = {"sid": sid[:8], "state": turn_state(kind), "n": 0}
+            try:
+                val["n"] = _count_of(path, got.seen.get(path)) if path else 0
+            except OSError as e:  # 못 읽은 것은 수뿐이다 — 상태는 방금 잰 값을 싣고 수만 그 세션의 앞 값
+                failed[iid] = f"{type(e).__name__}: {e}"
+                prev = last.get(iid)
+                if prev and prev["sid"] == val["sid"]:
+                    val["n"] = prev["n"]
         except Exception as e:  # noqa: BLE001 — 이슈 하나가 나머지 이슈의 신호를 가리지 않는다
             failed[iid] = f"{type(e).__name__}: {e}"
             if iid in last:
-                out[iid] = last[iid][0]
-                kept.add(last[iid][1])
+                out[iid] = last[iid]
             continue
-        kept.add(sid)
-        out[iid] = val
-        last[iid] = val, sid
+        out[iid] = last[iid] = val
     for iid in [k for k in last if k not in seen]:
         if broken:
             # 쓰는 중·사라진 등록부 파일이 있으면 빠진 행은 「끝났다」가 아니라 「모른다」다 — 앞 값을 싣고 기억도 둔다
             # (`sessionchat._after_claim` 과 같은 갈래, 이슈 #1159). 빼면 셸이 `end` 로 읽어 쉬는 세션이 「끝났다」로 남는다.
-            out[iid] = last[iid][0]
-            kept.add(last[iid][1])
+            out[iid] = last[iid]
         else:
             del last[iid]
-    for sid in [k for k in count if k not in kept]:
-        del count[sid]
     return out
 
 
@@ -1506,7 +1513,7 @@ class Board:
         self._sampler, self._connect, self._clock, self._seq = sampler, connect, clock, seq
         self.menu = menu            # 메뉴 숫자 손잡이(`mine`) — 콘솔이 꽂는다
         self.agents = agents        # 살아 있는 세션 목록 손잡이({bg id: 행} 또는 None, 묻지 않는다) — 콘솔이 꽂는다(이 모듈은 콘솔을 import 하지 않는다)
-        self._turn_memo = {}        # `_turns` 의 기억 — 기록 읽은 곳과 줄 수, 이슈별 앞 값, 이 짓기의 실패
+        self._turn_memo = {}        # `_turns` 의 기억 — 이슈별 앞 값, 이 짓기의 실패
         self._lock = threading.Lock()
         self._fresh = Fresh(clock)
         self._kept = None           # (변경 번호, at, now, 값, {(접두, 범위): (줄, {판: html}, 거른 값)})

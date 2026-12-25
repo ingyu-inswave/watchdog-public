@@ -45,7 +45,7 @@
     ex.innerHTML = '<p class="sl-dim">불러오는 중…</p>';
     fetch('/sessions/steps?s=' + encodeURIComponent(it.dataset.key), {credentials: 'same-origin'})
       .then(function(r){ if (!r.ok) throw new Error(r.status); return r.text(); })
-      .then(function(t){ ex.innerHTML = t; })
+      .then(function(t){ ex.innerHTML = t; if (window.wdKeep) window.wdKeep.restore(ex); })
       .catch(function(){ delete ex.dataset.loaded; slFail(ex); });
   }
 

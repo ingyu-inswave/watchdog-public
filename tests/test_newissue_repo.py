@@ -153,7 +153,7 @@ def test_저장소를_바꾸면_팀_안내_줄이_따라_바뀐다(w, tmp_path):
     ui.set_scope("bb", None)
     code, frag = newissue.frag("TOK", {"back": ["/issues"]})
     assert code == 200 and "data-ni-team" in frag
-    (tmp_path / "p.json").write_text(json.dumps({"frag": frag, "js": str(ui.NEWISSUE_JS)}), encoding="utf-8")
+    (tmp_path / "p.json").write_text(json.dumps({"frag": frag, "js": str(ui.NEWDRAFT_JS + ui.NEWISSUE_JS)}), encoding="utf-8")
     js = tmp_path / "s.mjs"
     js.write_text(_JS.replace("__PW__", PW + "/index.mjs"), encoding="utf-8")
     p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=120,

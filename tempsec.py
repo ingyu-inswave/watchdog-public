@@ -13,7 +13,11 @@
 
 대화 행(`issue_session_chat`, 조수 이슈)의 상태 — `temp`(띄우는 중) → `given`(줌, `child_id`) · `unsure`(떴는지 모름, `child_id`) ·
 `after`(조수 차례, `reason` 이 `temp_fail`·`temp_full`·`temp_pass`). 넘기기는 대기 일(`GIVE_KIND`, 재기동 복구용)과 스레드 하나가
-함께 집고, 잠금 안에서 행이 아직 `temp` 인지 다시 보아 먼저 집은 쪽만 한다."""
+함께 집고, 잠금 안에서 행이 아직 `temp` 인지 다시 보아 먼저 집은 쪽만 한다.
+
+사람이 누른 보내기는 설정 「보내기 취소 시간」(`talk.hold_s`)만큼 띄우기를 늦춘다(이슈 #20705) — 그동안 행에 `due` 가 있다. 그 안의
+취소(`cancel`, 행 `withdrawn`)와 띄우기로 잡기(`due` 비우기)는 조건 한 문장을 겨뤄 하나만 이긴다. 취소가 잠금을 안 기다려야 다른
+글을 띄우는 동안 누른 취소가 안 진다."""
 import contextlib
 import fcntl
 import os
@@ -24,6 +28,8 @@ import threading
 import time
 import traceback
 
+import chathold
+import chatsched
 import issue_file
 import issues
 import prompt_pieces
@@ -49,6 +55,8 @@ GIST_MAX = 40
 LOST_MISSES = 2                     # 등록부에서 이만큼 이어 못 보면 끊긴 것이다(쓸기는 15초에 한 번 — `console.LOCAL_QUEUE_SEC`)
 LATE_WINDOW_SEC = 24 * 3600         # 닫힌 지 이 안의 임시 조수만 본다
 LATE_GRACE_SEC = 300                # 닫은 세션은 `issue-close` 가 120초 뒤 멈춘다 — 그동안은 늦은 것이 아니다
+RECOVER_SEC = 3600                  # 다시 뜬 콘솔이 때가 지난 기다리는 글을 마저 띄우는 한도 — 넘으면 조수 차례다
+NAP_SEC = 1                         # 넘기기 스레드가 한 번에 자는 상한 — 그사이 취소한 글의 스레드가 곧 끝난다
 # 조수 지침에서 그대로 옮겨 싣는 절 — 하는 일과 하지 않는 일은 조수와 같다
 RULE_SECTIONS = ("### 하는 일", "### 확인을 받고 하는 일", "### 하지 않는 일(넘긴다)")
 
@@ -68,8 +76,9 @@ def gist(text, files):
 
 
 def open_rows(conn):
-    """닫히지 않은 임시 조수 이슈 — 만든 차례(`created, id`). 셋 상한·목록·「여럿」이 모두 이것 하나를 본다(시안 결정 24)."""
-    rows = conn.execute("SELECT * FROM issue_task WHERE state<>'done' AND instr(tags, ?) ORDER BY created, id",
+    """닫히지 않은 임시 조수 이슈 — 만든 차례(`created, id`). 셋 상한·목록·「여럿」이 모두 이것 하나를 본다(시안 결정 24).
+    `<>` 로 물으면 상태 색인을 못 타 이슈 표를 다 훑는다 — 상태 표시줄이 5초마다 부른다(이슈 #20676)."""
+    rows = conn.execute("SELECT * FROM issue_task WHERE (state<'done' OR state>'done') AND instr(tags, ?) ORDER BY created, id",
                         (secretary_ledger.TEMP_TAG,)).fetchall()
     return [r for r in rows if secretary_ledger.is_temp(r)]
 
@@ -160,9 +169,13 @@ def fold(conn, child_iid, *, stop=None):
     if row["state"] == "done":
         return 409, f"#{child_iid} 는 이미 닫혔다"
     try:
-        live = sessguard.live_bound(conn, row["id"], sessguard.registry_rows())
+        rows = sessguard.registry_rows()
+        live = sessguard.live_bound(conn, row["id"], rows)
+        away = sessguard.stop_elsewhere(conn, row["id"], rows, live)[1]
     except sessguard.RegistryError as e:
         return 503, f"세션 상태를 못 읽었다 — {e}. 아무것도 바꾸지 않았다"
+    if away:                    # 하나라도 다른 PC 에 있으면 끄지도 닫지도 않는다(이슈 #20676)
+        return 409, f"{away}. 아무것도 바꾸지 않았다"
     busy = [s["bg"] for s in live if s["busy"]]
     if busy:
         return 409, f"{NAME}(세션 {', '.join(busy)})가 일하는 중이다 — 먼저 멈춘 뒤 접는다"
@@ -213,8 +226,9 @@ def _check_lost(conn, row, rows, seen):
 
 
 def _stop_late(conn, row, rows, stop):
-    """닫힌 임시 조수에 아직 산 세션(이름이 `#<자식> ` 로 시작하거나 그 이슈에 묶인 것)을 끄고 `LATE_HEAD` 를 한 번 남긴다."""
-    iid = int(row["id"])
+    """닫힌 임시 조수에 아직 산 세션(이름이 `#<자식> ` 로 시작하거나 그 이슈에 묶인 것)을 끄고 `LATE_HEAD` 를 한 번 남긴다. 다른 PC 의
+    세션은 말없이 건너뛴다."""
+    iid, rows = int(row["id"]), [r for r in rows if not r.get("pc")]
     bgs = {r["bg"] for r in rows if (r.get("name") or "").startswith(f"#{iid} ")}
     bgs |= {s["bg"] for s in sessguard.live_bound(conn, iid, rows)}
     for bg in sorted(bgs):
@@ -294,20 +308,59 @@ def _files(conn, sec, c):
     info = sessionchat.chat_files(conn, sec, [{"fids": ",".join(map(str, fids))}])
     out = []
     for fid in fids:
-        data = issue_file.read(conn, sec, fid) if fid in info else None
+        data = issue_file.read(conn, info[fid].iid, fid) if fid in info else None
         if data is not None:
             name, img = info[fid]
             out.append((name, "image/" if img else "", data))
     return out
 
 
-def give(conn, cid, *, launch=None):
+def waiting(c):
+    """그 행이 띄우기를 기다리나 — 아직 취소할 수 있다(이슈 #20705). 「보내기 취소 시간」을 가진 글만 `due` 가 있다."""
+    return bool(c and c["state"] == "temp" and c.get("due") and not c.get("child_id"))
+
+
+def _wait(c, now):
+    """띄울 때까지 남은 초 — 0 이하면 지금이다. 벽시계가 뒤로 가도 고른 초보다 오래 기다리지 않게 재는 것은 들고 있는 글과 같다."""
+    return chathold._left(c, now) if waiting(c) else 0
+
+
+def full(conn):
+    """임시 조수 자리가 다 찼나 — 띄우기를 기다리는 글(`waiting`)도 자리를 잡는다. 띄우는 때의 검사(`give`)는 열린 것만 센다."""
+    n = conn.execute("SELECT COUNT(*) FROM issue_session_chat WHERE state='temp' AND due<>'' AND child_id IS NULL").fetchone()[0]
+    return len(open_rows(conn)) + n >= CAP
+
+
+def cancel(conn, cid):
+    """아직 안 띄운 글을 취소한다 → 취소했나. 띄우기로 이미 잡았거나 기다림 없이 보낸 글이면 아무것도 안 바꾼다."""
+    return tracker.set_session_chat_state(conn, cid, "withdrawn", only_from="temp", only_waiting=True) == 1
+
+
+def _log_sent(conn, c):
+    """기다린 글의 보낸 기록 줄 — 취소한 글은 안 남게 띄우기로 잡은 때 쓴다(기다림이 없는 글은 `sessionchat._send_temp` 가 쓴다).
+    못 써도 띄운다."""
+    sec, sid = int(c["issue_id"]), c["sid"]
+    try:
+        info = sessionchat.chat_files(conn, sec, [c])
+        n_img = sum(1 for _name, img in info.values() if img)
+        who = sessionchat._who(dict(sessionchat.issue_sids(tracker.sessions_for(conn, sec), None)).get(sid), sid)
+        with tracker.src_user_scope(chathold._sender(conn, c, GIVE_KIND)):
+            chatsched.log_quiet(conn, sec, sessionchat._log_line(who, c.get("text") or "", n_img, len(info) - n_img,
+                                                                 f"{c['mid']}, {sessionchat.WHEN_TAG['temp']}"))
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+
+
+def give(conn, cid, *, launch=None, now=None):
     """조수 대화의 `temp` 행 하나를 임시 조수에게 준다 → 끝 상태(`given`·`unsure`·`after`, 이미 다른 쪽이 집었으면 그 상태).
 
     잠금(`lock`) 안에서 행이 아직 `temp` 이고 자식이 없을 때만 한다 — 대기 일과 스레드가 같은 행을 집어도 하나만 띄운다. 열린 임시
     조수가 `CAP` 이상이면 `after/temp_full`. 아니면 자식을 만들어 행에 `child_id` 를 먼저 적고(재기동 복구가 본다), 첨부를 자식에
     복사하고(`issue_file.read` → `save`), 띄운다. `ok` → `given`, 떴는지 모르는 실패(`maybe`) → `unsure`, 그 밖의 실패 → 자식을
-    닫고 `after/temp_fail`. `launch` 는 시험이 갈아 끼우는 자리다(모듈 함수 `launch` 의 같은 인자)."""
+    닫고 `after/temp_fail`. `launch` 는 시험이 갈아 끼우는 자리다(모듈 함수 `launch` 의 같은 인자).
+
+    기다리는 글(`waiting`)은 때가 되기 전에는 `temp` 그대로 둔다. 때가 되면 `due` 를 비워 먼저 잡는다 — 그 뒤의 취소는 지고, 자식을
+    만들다 콘솔이 죽어도 복구가 다시 띄우지 않는다(둘이 뜨지 않는다)."""
     with lock():
         c = _chat(conn, cid)
         if c is None:
@@ -315,6 +368,12 @@ def give(conn, cid, *, launch=None):
         if c["state"] != "temp" or c.get("child_id"):
             return c["state"]
         sec = int(c["issue_id"])
+        if waiting(c):
+            if _wait(c, time.time() if now is None else now) > 0:
+                return "temp"
+            if tracker.set_session_chat_state(conn, c["id"], "temp", due="", only_from="temp", only_waiting=True) != 1:
+                return (_chat(conn, cid) or {}).get("state", "")          # 그새 취소했다
+            _log_sent(conn, c)
         if len(open_rows(conn)) >= CAP:
             return _fall(conn, c, "temp_full", "temp")
         try:
@@ -349,14 +408,19 @@ def _launch_child(conn, child, fn):
     return launch(conn, child, launch=fn)
 
 
+_nap = time.sleep                   # 시험은 이 자리를 갈아 끼운다
+
+
 def _give_thread(cid, db_path):
-    """스레드 몸 — 제 DB 연결로 `give`. 예외는 stderr 한 줄(대기 일이 다시 본다)."""
+    """스레드 몸 — 제 DB 연결로 때를 기다려(잠금을 안 쥐고) `give`. 예외는 stderr 한 줄(대기 일이 다시 본다)."""
     try:
         conn = tracker.connect(db_path)
     except Exception:  # noqa: BLE001
         traceback.print_exc()
         return
     try:
+        while (left := _wait(_chat(conn, cid), time.time())) > 0:
+            _nap(min(left, NAP_SEC))
         give(conn, cid)
     except Exception:  # noqa: BLE001 — 스레드는 조용히 죽지 않는다
         traceback.print_exc()
@@ -372,22 +436,26 @@ def _spawn(cid):
 
 def start(conn, cid):
     """`temp` 행 하나를 넘기기 시작한다 — 대기 일(`GIVE_KIND`, 콘솔이 다시 떠도 남는다) 하나와 스레드 하나. 대기 일을 못 넣어도
-    스레드는 띄운다(재기동 복구 `recover` 가 남은 `temp` 행을 정리한다)."""
+    스레드는 띄운다(재기동 복구 `recover` 가 남은 `temp` 행을 정리한다). 기다리는 글이면 둘 다 `due` 에 띄운다."""
     c = _chat(conn, cid) or {}
     try:
         work.enqueue(conn, GIVE_KIND, {"chat_id": int(cid)}, executor_id=work.LOCAL_EXECUTOR,
-                     issue_id=int(c.get("issue_id") or 0) or None, not_before=work._now())
+                     issue_id=int(c.get("issue_id") or 0) or None, not_before=c.get("due") or work._now())
     except (sqlite3.Error, work.Refused) as e:
         print(f"[tempsec] 글 {cid} 의 넘기기 일을 못 넣었다 — 스레드만 돈다: {e}", file=sys.stderr, flush=True)
     _spawn(cid)
 
 
-def run_give(p, *, connect=None):
-    """`GIVE_KIND` 일 하나 → `(값, 끝 상태, 결과)`(`work.register` 꼴). 이미 스레드가 집었으면 아무것도 안 하고 `done`."""
+def run_give(p, *, connect=None, now=None):
+    """`GIVE_KIND` 일 하나 → `(값, 끝 상태, 결과)`(`work.register` 꼴). 이미 스레드가 집었으면 아무것도 안 하고 `done`. 아직 때가
+    아니면(벽시계가 뒤로 갔다) `held` 다."""
     connect = connect or tracker.connect
     conn = connect()
     try:
-        st = give(conn, int(p["chat_id"]))
+        cid, now = int(p["chat_id"]), time.time() if now is None else now
+        st = give(conn, cid, now=now)
+        if st == "temp" and _wait(_chat(conn, cid), now) > 0:
+            return (False, "아직 띄울 때가 아니다"), "held", {"retry_sec": 1}
     finally:
         conn.close()
     return (True, st), "done", {"state": st}
@@ -398,24 +466,32 @@ work.register(GIVE_KIND, lambda p: run_give(p))
 
 def recover(conn):
     """콘솔이 뜰 때 한 번 — 넘기는 도중 콘솔이 내려가 `temp` 로 남은 행을 정리한다 → 고친 행 수. 자식이 없으면 조수 차례
-    (`after/temp_fail`), 자식에 세션 행이 있으면 `given`, 없으면 `unsure`(사람이 열어 보거나 넘긴다 — 결정 33)."""
-    n = 0
+    (`after/temp_fail`), 자식에 세션 행이 있으면 `given`, 없으면 `unsure`(사람이 열어 보거나 넘긴다 — 결정 33). 자식이 없어도
+    기다리는 글(`waiting`)이 때가 안 됐거나 지난 지 `RECOVER_SEC` 안이면 남겨 다시 `start` 한다(안 센다, 이슈 #20705)."""
+    n, again, now = 0, [], time.time()
     with lock():
         for r in conn.execute("SELECT * FROM issue_session_chat WHERE state='temp' ORDER BY id").fetchall():
             c = dict(r)
+            if waiting(c) and now - chathold.due_ms(c) / 1000 < RECOVER_SEC:
+                again.append(c["id"])
+                continue
             if not c.get("child_id"):
+                if waiting(c):
+                    _log_sent(conn, c)          # 기다리던 글은 보낸 기록이 아직 없다
                 _fall(conn, c, "temp_fail", "temp")
             else:
                 st = "given" if tracker.sessions_for(conn, int(c["child_id"])) else "unsure"
                 tracker.set_session_chat_state(conn, c["id"], st, only_from="temp")
             n += 1
+    for cid in again:
+        start(conn, cid)
     if n:
         print(f"[tempsec] 띄우는 중으로 남은 글 {n}건을 정리했다(콘솔 재기동)", file=sys.stderr, flush=True)
     return n
 
 
 def give_waiting(conn, sec, mid):
-    """조수 차례에서 기다리는 글(`after`)을 임시 조수에게 → (코드, 응답)(시안 결정 34). 조수 이슈가 아니면 404, 그 글이 없으면 404,
+    """조수 차례에서 기다리는 글(`after`)을 임시 조수에게 → (코드, 응답)(시안 결정 34). 「보내기 취소 시간」 없이 바로 띄운다. 조수 이슈가 아니면 404, 그 글이 없으면 404,
     들고 있는 글이 아니거나 임시 조수 폴백 글이면 409, 셋이 찼으면 409(`full`). 행을 `after → temp` 한 문장으로 바꾸고(그새
     넘어갔으면 409) `start` 로 같은 길이다 — 남은 끝난 뒤 보내기 일은 행이 `after` 가 아니라 아무것도 안 넘긴다."""
     if not secretary_ledger.is_secretary(tracker.get(conn, int(sec))):
@@ -425,9 +501,9 @@ def give_waiting(conn, sec, mid):
         return 404, {"error": NO_CHAT}
     if c["state"] != "after" or (c.get("reason") or "") in sessionchat.TEMP_REASONS:
         return 409, {"error": f"{secretary.NAME} 차례에서 기다리는 글만 {NAME}에게 보낸다", "state": c["state"]}
-    if len(open_rows(conn)) >= CAP:
+    if full(conn):
         return 409, {"error": FULL_TEXT, "full": 1}
-    if tracker.set_session_chat_state(conn, c["id"], "temp", reason="", only_from="after") != 1:
+    if tracker.set_session_chat_state(conn, c["id"], "temp", reason="", due="", only_from="after") != 1:
         return 409, {"error": f"그새 {secretary.NAME}에게 넘어갔다", "state": (_chat(conn, c["id"]) or {}).get("state", "")}
     start(conn, c["id"])
     return 200, {"ok": True, "state": "temp", "mid": c["mid"], "chat_id": c["id"]}
@@ -447,9 +523,13 @@ def pass_back(conn, sec, mid, *, stop=None, registry=None):
     child = tracker.get(conn, int(c.get("child_id") or 0))
     if child is not None and child["state"] != "done":
         try:
-            live = sessguard.live_bound(conn, child["id"], registry())
+            rows = registry()
+            live = sessguard.live_bound(conn, child["id"], rows)
+            pc, away = sessguard.stop_elsewhere(conn, child["id"], rows, live)
         except sessguard.RegistryError as e:
             return 503, {"error": f"세션 상태를 못 읽었다 — {e}. 아무것도 바꾸지 않았다"}
+        if away:
+            return 409, {"error": f"{away}. 넘기지 않았다", "elsewhere": pc}
         for s in live:
             ok, why = stop(s["bg"])
             if not ok:

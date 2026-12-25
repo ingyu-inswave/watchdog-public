@@ -55,6 +55,8 @@ PICKS = tuple(f"{use}.{what}" for use in ("session", "short", "subagent") for wh
 # 보기가 등록한 PC 인 칸(이슈 #20676). 등록에서 빠진 값도 지우지 않는다 — 「없음」으로 읽으면 사본이 말없이 멎는다.
 PC_PICK = "pc.copy"
 _PC_NAME = re.compile(r"[a-z0-9][a-z0-9\-]{0,23}")     # `pcs.validate` 의 이름 꼴
+# 이 관제소가 무엇을 받아 적을지 정하는 칸(`per_console`) — 팀의 「모두」가 개발용 관제소의 「시험 폴더만」을 덮으면 사람의 실제 파일 이름이 남는다
+LOCAL_ONLY = frozenset(("app.files_scope",))
 
 # 그룹 id → 화면 카드 제목. 순서가 곧 화면 순서.
 GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`settings_page._desk_card`, 이슈 #20433)
@@ -236,6 +238,8 @@ PC_BATCH_WAIT_CHOICES = (0, 10, 20, 30, 45)      # 배치 게이트가 PC 자리
 PC_BATCH_WAIT_RANGE = range(0, 46)
 LINE_HOT_WAIT_CHOICES = (0, 5, 10, 20, 30, 60)  # 과부하인 이 머신 대신 다른 PC 를 기다리는 분(이슈 #20701) — 0 은 바로
 LINE_HOT_WAIT_RANGE = range(0, 61)
+LINE_BUNDLE_CHOICES = (1, 2, 3, 4)   # 한 게이트로 묶는 머지 수(이슈 #20701 판 3) — 1 은 안 묶기
+LINE_BUNDLE_RANGE = range(1, 5)
 # 저절로 보내기까지의 분(이슈 #20442). 1분 밑은 안 된다 — 메모 상자의 「쓰는 중」 신호가 20초마다라, 그보다 짧으면 쓰는 사이에 간다.
 MARK_QUIET_RANGE = range(1, 61)
 # 임시 폴더 정리(이슈 #20354) — 지우는 나이와 급한 기준. 아래 끝이 1 인 까닭은 0 이면 방금 만든 것도 지워서다.
@@ -462,6 +466,11 @@ SPECS = (
     Spec("tool.notify", "ui", "바깥 도구 알림",
          "바깥 도구가 보낸 알림을 어디로 받을지. 알림함에만이면 폰이 울리지 않는다",
          "select", (("inbox", "알림함에만"), ("phone", "폰으로도 보낸다")), "inbox", None, "person"),
+    # 폰 앱이 알리는 파일 목록 가운데 받을 것(이슈 #20704) — 독자는 `appdoor._files`. PC 마다 갈리는 값이라 팀이 못 내려 준다(`LOCAL_ONLY`)
+    Spec("app.files_scope", "ui", "폰에서 받을 폴더",
+         "폰 앱의 「옮긴 파일 지우기」가 보내는 목록 가운데 무엇을 받을지. 시험 폴더만이면 이름이 watchdog-test 인 폴더의 목록만 받고, "
+         "다른 폴더는 이름도 적지 않고 돌려보낸다",
+         "select", (("all", "모두"), ("test", "시험 폴더만")), "all", None),
     # 폰 하단 켜진 탭을 다시 누를 때(이슈 #20564) — 독자는 `phoneslot.warm` → `ui.set_nav_retap` 캐시 → `ui._team_nav` 의 `data-retap`.
     # 폰이 읽는 값이라 데스크톱은 보지 않는다. 결정 20564.18
     # 폰 하단 「검색」 칸(이슈 #20619) — 독자는 `phoneslot.warm` → `ui.set_nav_find` 캐시 → `ui._team_nav` 의 `data-find` → web/findpress.js
@@ -498,6 +507,10 @@ SPECS = (
     Spec("talk.width", "ui", "대화 글 줄 길이",
          "데스크톱 대화 화면에서 글 한 줄이 어디서 꺾일지. 표와 코드, 도구 줄은 그대로 넓게 쓴다. 폰은 화면 폭이 정한다",
          "select", (("short", "짧게 (한 줄 약 75자)"), ("mid", "중간 (약 100자)"), ("wide", "넓게 (약 135자)")), "wide", None, "person"),
+    # 보낸 글을 몇 초 들고 있다가 넘기기(이슈 #20705) — 독자는 보내기 라우트 하나(`console.sessionchat_send`)와 다른 대화로 옮기기다
+    Spec("talk.hold_s", "ui", "보내기 취소 시간",
+         "세션에 보낸 글을 이만큼 들고 있다가 넘긴다. 그 사이에 취소하면 세션은 그 글을 읽지 않는다",
+         "select", (("0", "끔"), ("3", "3초"), ("5", "5초"), ("10", "10초")), "5", None, "person"),
     # ---- 세션 발사 기본값(이슈 상세 「옵션 바꿔 띄우기」 폼의 초기값 · 자동 이어발사의 빈칸 채움) ----
     Spec("launch.mode", "launch", "방향",
          "세션이 어디까지 하고 멈추나. 띄울 때 고른 방향은 이슈에 적혀 다음 회차로 이어진다. 조사만과 설계까지는 리포트만 "
@@ -958,9 +971,9 @@ SPECS = (
          "int", tuple((n, "안 기다림" if n == 0 else f"{n}분") for n in PC_BATCH_WAIT_CHOICES), 30, PC_BATCH_WAIT_RANGE),
     # ---- 무거운 시험 한 줄(이슈 #20701, 설계 5장) ---- 독자는 `pcs.run_turn` 과 `pcs.handle_api`(`list` 의 `line`).
     Spec("line.on", "pcpick", "무거운 시험을 한 줄로 세우기",
-         "켜면 PC 로 보내는 무거운 시험이 머지·배치·세션 차례의 한 줄에서 기다려 PC 마다 하나씩 돈다. 끄면 다음 실행과 기다리던 실행이 "
-         "지금처럼 PC 카드의 자리 수만큼 함께 돈다. 관제소 머지의 전체 시험, 배치 게이트가 이 머신에서 도는 몫, 공개 발행은 아직 이 줄에 "
-         "서지 않아 겹칠 수 있으니 준비가 끝날 때까지 꺼 둔다",
+         "켜면 PC 로 보내는 무거운 시험과 머지의 전체 시험, main 전체 시험, 공개 발행이 머지·배치·세션 차례의 한 줄에서 기다려 "
+         "PC 마다 하나씩 돈다. 이 머신에서 pytest 전체 시험을 바로 치면 거절한다. "
+         "끄면 다음 실행과 기다리던 실행이 지금처럼 PC 카드의 자리 수만큼 함께 돈다",
          "bool", (), "0", _is_one),
     Spec("line.skip", "pcpick", "맨 앞 시험이 빈 PC 에서 못 돌 때",
          "줄의 맨 앞 것이 빈 PC 에서 못 도는 종류일 때다. 뒤의 것을 먼저 보내도 맨 앞 것은 자리를 잃지 않는다",
@@ -972,9 +985,18 @@ SPECS = (
          "이 머신이 과부하면 머지가 아닌 시험은 온 때부터 이만큼 다른 PC 가 비기를 먼저 기다리고, 그래도 안 비면 이 머신에서 돈다. "
          "0 이면 바로 이 머신으로도 간다. 갈 다른 PC 가 없으면 기다리지 않는다",
          "int", tuple((n, "안 기다림" if n == 0 else f"{n}분") for n in LINE_HOT_WAIT_CHOICES), 20, LINE_HOT_WAIT_RANGE),
-    # ---- 세션의 전체 시험(이슈 #20708, 결정 20708.1) ---- 독자는 `pcs._api_full_ask`. 8분과 하루 한 번은 `pcs` 의 상수다.
-    Spec("test.session_full", "pcpick", "세션의 하루 둘째 전체 시험",
-         "세션이 직접 부른 전체 시험 가운데 8분 넘게 끝까지 돈 것을 세어, 이슈마다 하루 한 번을 넘기면 고른 대로 한다. 시한 초과나 취소로 "
+    # 묶기 두 칸(판 3) — `line.bundle` 의 독자는 머지 워커가 요청을 태우는 `merge_worker._board`, `line.join` 은 `pcs.run_turn`.
+    Spec("line.bundle", "pcpick", "기다리던 머지를 한 게이트로 묶는 수",
+         "한 줄이 켜졌고 저장소 선언이 묶기를 허락한 곳에서, 차례가 온 머지가 뒤에서 기다리던 같은 저장소·기준 브랜치의 머지를 "
+         "이 수까지 함께 태워 게이트를 한 번만 돈다. 빨강이면 반씩 갈라 다시 돈다. 1 이면 묶지 않는다",
+         "int", tuple((n, "안 묶음" if n == 1 else f"{n}건") for n in LINE_BUNDLE_CHOICES), 4, LINE_BUNDLE_RANGE),
+    Spec("line.join", "pcpick", "같은 워크트리의 같은 시험은 한 번만 돌기",
+         "한 줄이 켜졌을 때 같은 워크트리에서 같은 시험을 다시 부르면, 새로 돌지 않고 앞에 선 것의 결과를 함께 받는다. "
+         "끄면 부를 때마다 따로 돈다",
+         "bool", (), "1", _is_one),
+    # ---- 세션의 전체 시험(이슈 #20708, 결정 20708.1) ---- 독자는 `pcs._api_full_ask`. 8분과 24시간은 `pcs` 의 상수다(`FULL_MIN_S`·`FULL_WINDOW_S`).
+    Spec("test.session_full", "pcpick", "세션이 다시 부르는 전체 시험",
+         "세션이 직접 부른 전체 시험 가운데 8분 넘게 끝까지 돈 것을 세어, 같은 이슈가 24시간 안에 다시 부르면 고른 대로 한다(자정을 넘겨도 센다). 시한 초과나 취소로 "
          "끝난 것은 세지 않는다. 머지 게이트, 배치, main 전체 시험은 건드리지 않는다",
          "select", (("ask", "막고 까닭을 적게 한다"), ("tell", "막지 않고 알리기만 한다"), ("off", "아무것도 하지 않는다")), "ask", None),
     # ---- 다른 PC 의 성능(이슈 #20559, 시안 판단 33) ---- 독자는 `perf_view.answer`. 재는 간격은 설정이 아니다(`pcs.FAST_S` 줄의 까닭).
@@ -1310,8 +1332,9 @@ class Locked(Exception):
 
 
 def per_console(s):
-    """팀이 내려 줄 수 없는 칸 — 비밀값과, 이름이 관제소마다 다른 PC 고르기. 팀 값으로 잠기면 그 이름의 PC 가 없는 팀원은 끌 수 없는 알림을 받는다."""
-    return s.kind == "secret" or s.pick == PC_PICK
+    """팀이 내려 줄 수 없는 칸 — 비밀값, 이름이 관제소마다 다른 PC 고르기, 관제소마다 따로 정해야 하는 칸(`LOCAL_ONLY`). PC 고르기가 팀 값으로
+    잠기면 그 이름의 PC 가 없는 팀원은 끌 수 없는 알림을 받는다."""
+    return s.kind == "secret" or s.pick == PC_PICK or s.key in LOCAL_ONLY
 
 
 def team_accepts(s, raw):

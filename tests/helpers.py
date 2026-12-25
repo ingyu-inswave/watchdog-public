@@ -4,6 +4,7 @@ import json
 import pathlib
 import re
 import socket
+import time
 from urllib.parse import urlsplit
 
 
@@ -189,6 +190,42 @@ def web_css_files():
     `*.py` 만 훑는 CSS 그물이 이 목록을 같이 봐야 공통 CSS 가 그물 밖으로 안 빠진다."""
     return sorted(WEB_DIR.glob("*.css")) + [
         p for d in plugin_web_dirs() for p in sorted(d.glob("*.css"))]
+
+
+def login_gate(monkeypatch):
+    """팀 서버의 문지기 흉내(이슈 #20683) — 로그인이 끊긴 동안(`gate["off"]`) 모든 요청을 `302 /login?next=` 로 돌려보내고 로그인 화면은
+    200 이다(`server/relay.py` `_gate`). 브라우저 쪽에서는 `/__gate?off=1`·`?off=0` 으로 끊고 잇는다. 막은 POST 는 `gate["posts"]` 에 적는다."""
+    import urllib.parse
+
+    import console
+    import ui
+    gate = {"off": False, "posts": []}
+    get, post = console.Handler.do_GET, console.Handler.do_POST
+
+    def away(self):
+        self.send_response(302)
+        self.send_header("Location", "/login?next=" + urllib.parse.quote(self.path, safe=""))
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_get(self):
+        if self.path.startswith("/__gate"):
+            gate["off"] = self.path.endswith("=1")
+            return self._send(200, "ok")
+        if self.path.startswith("/login"):
+            return self._send(200, ui.page("로그인", "<h1>로그인</h1>"))
+        return away(self) if gate["off"] and not self.path.startswith("/assets/") else get(self)
+
+    def do_post(self):
+        if not gate["off"]:
+            return post(self)
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        gate["posts"].append(self.path)
+        return away(self)
+
+    monkeypatch.setattr(console.Handler, "do_GET", do_get)
+    monkeypatch.setattr(console.Handler, "do_POST", do_post)
+    return gate
 
 
 class LiveConsole:
@@ -1715,3 +1752,60 @@ def broken_driver(monkeypatch, tmp_path):
     monkeypatch.setenv("WATCHDOG_PLUGIN_PATH", str(tmp_path / "broken-ext"))
     monkeypatch.setenv("WATCHDOG_PLUGINS", "brokendrv")
 
+
+# ── 같은 화면을 두 길로 그려 견주기(이슈 #20719) ──────────────────────────────────────────────────────────
+
+def still(body):
+    """머지 띠의 지금 시각(`data-mpnow`, epoch 초)만 지운 본문 — 바쁜 기계에서는 그리기 한 번이 1초를 넘어 판마다 달라진다."""
+    return re.sub(r'data-mpnow="\d+"', 'data-mpnow="0"', body)
+
+
+def other_lines(a, b, names=("앞", "뒤"), most=12):
+    """두 본문의 다른 줄(태그마다 한 줄로 끊는다) — 진 시험의 글에 실어, 다시 재현하지 않아도 무엇이 바뀌었는지 보이게."""
+    import difflib
+    rows = [f"{names[r[0] == '+']} {r[1:].strip()[:200]}"
+            for r in difflib.unified_diff(*(re.sub(">", ">\n", x).splitlines() for x in (a, b)), n=0, lineterm="")
+            if r[0] in "+-" and r[:3] not in ("---", "+++") and r[1:].strip()]
+    return "\n".join(rows[:most] + [f"… 외 {len(rows) - most}줄"] * (len(rows) > most)) or "(줄 끊음만 다르다)"
+
+
+def same_body(want, got, what):
+    """(코드, 본문) 둘이 같은가 — 다르면 다른 줄을 싣고 진다."""
+    assert got[0] == want[0], (what, got[0], want[0])
+    if got[1] != want[1]:
+        raise AssertionError(f"{what}: 두 길의 본문이 다르다\n" + other_lines(want[1], got[1], ("직접", "다른 길")))
+
+
+def drawn_between(draw, other, what):
+    """직접 그리기 A → 다른 길 B → 직접 A′. A 와 A′ 가 같을 때만 (A, B) 를 준다 — `draw`·`other` 는 (코드, 본문)을 낸다. 상대 시각
+    (「방금」 → 「1분 전」)이 그 사이 넘어가면 다시 그린다(세 번까지). 세 번 다 다르면 때마다 바뀌는 값이 있다는 뜻이라, 그 줄을 싣고 진다."""
+    for _ in range(3):
+        a, b, a2 = draw(), other(), draw()
+        if a == a2:
+            return a, b
+    raise AssertionError(f"직접 그리기가 세 번 다 흔들렸다: {what} (코드 {a[0]} → {a2[0]})\n" + other_lines(a[1], a2[1]))
+
+
+def freeze_ages(monkeypatch):
+    """화면이 읽는 두 캐시가 시험 동안 나이를 먹지 않게 한다(이슈 #20719) → 세운 시각(epoch 초). 세션 목록 캐시(`sl-list-0`)의 신선 기한은
+    10초라, 바쁜 기계에서는 두 길로 그리는 사이에 지나 한쪽만 「낡았다」고 하고 뒤 갱신이 돈다. `cache` 가 보는 시계만 세운다 — 다른 모듈의
+    시각은 그대로다. 산 목록(`console._agents_cache`)은 기한을 한 시간으로 늘린다(60초를 넘으면 빈 목록으로 그린다)."""
+    import types
+    import cache
+    import console
+    at = time.time()
+    monkeypatch.setattr(cache, "time", types.SimpleNamespace(time=lambda: at, sleep=time.sleep, monotonic=time.monotonic))
+    monkeypatch.setattr(console, "PANEL_AGENTS_AGE", 3600)
+    return at
+
+
+def settle_caches(timeout=60.0):
+    """뒤에서 도는 캐시 갱신(`cache-swr-<키>`)이 끝나 파일이 찬 상태로 만든다 — 첫 방문은 「모으는 중」을 내고 뒤에서 채우므로, 안 기다리면
+    그 갱신이 두 판 사이에 끼어든다. 못 끝나면 그 이름을 적고 진다."""
+    import threading
+    end = time.monotonic() + timeout
+    ran = [t for t in threading.enumerate() if t.name.startswith("cache-swr-")]
+    for t in ran:
+        t.join(max(0.0, end - time.monotonic()))
+    left = [t.name for t in ran if t.is_alive()]
+    assert not left, f"캐시 갱신이 {timeout:.0f}초 안에 안 끝났다: {left}"

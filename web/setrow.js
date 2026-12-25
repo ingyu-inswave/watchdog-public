@@ -58,7 +58,7 @@
       desk[key].value=c.value;c.replaceWith(desk[key]);c=desk[key];
     }else if(keep)carry(o,c);
     old.replaceWith(row);
-    if(window.wdSetBar&&window.wdSetBar.scan)window.wdSetBar.scan();
+    if(window.wdSetBar&&window.wdSetBar.scan)window.wdSetBar.scan(keep?null:row.getAttribute('data-set'));      /* `keep` 이 아니면 고치던 값을 버린 것이다 */
     if(window.wdSetFind&&window.wdSetFind.rerun)window.wdSetFind.rerun();
     root.dispatchEvent(new CustomEvent('wd:row',{bubbles:true}));
     /* 「보기」 칸 — 새로 선 값을 이 창에도 건다. 안 걸면 이 창이 쥔 값과 같은 값을 고를 때 안 남는다 */

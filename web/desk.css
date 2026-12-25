@@ -284,7 +284,7 @@ body.desk{margin:0;padding:0;max-width:none;height:100vh;height:100dvh;overflow:
     background:var(--surface-2);border-bottom:1px solid var(--border)}
   .deskmenu:hover{color:var(--text)}
   .mtog:focus-visible~.deskmenu{outline:2px solid var(--accent);outline-offset:-2px}
-  body.desk .fab,body.desk .fabtog{bottom:calc(16px + var(--desk-bar))}
+  body.desk .fab,body.desk .fabtog{bottom:calc(16px + var(--desk-bar) + var(--wd-hold,0px))}
   /* 대화 면은 바닥이 글 칸이다 — 지금 화면도 FAB 를 접는다(`talk.css`). 여기서는 FAB 가 셸에 있어 「보내기」를 덮는다 */
   body.desk[data-talk] :is(.fab,.fabtog){display:none}
 }
@@ -350,10 +350,22 @@ html[data-wd-solo][data-wd-menu] body.slot .ss-toast{bottom:calc(76px + var(--sa
 @media (min-width:768px) and (max-width:1179px){
   body.desk[data-desk-solo]{--rail:0px}
   /* 빠른 액션은 셸 바닥 기준이라 상태 표시줄 높이만큼 올려 줄에 안 가린다(하단 탭 줄은 칸 문서 안이라 줄 위에서 선다) */
-  body.desk[data-desk-solo] :is(.fab,.fabtog){bottom:calc(64px + var(--desk-bar) + var(--sab))}
+  body.desk[data-desk-solo] :is(.fab,.fabtog){bottom:calc(64px + var(--desk-bar) + var(--sab) + var(--wd-hold,0px))}
   /* 조수 창이 열린 동안 빠른 액션은 그 왼쪽에 선다(`secwin.css` 의 `body.secopen` 과 같은 값) — `--secw` 는 열린 동안만 `#desk-app` 에 있다 */
   body.desk[data-desk-solo] #desk-app[style*="--secw"] :is(.fab,.fabtog){right:calc(var(--secw) + 8px)}
   /* 앞 칸의 이슈 창이 목록 옆에 서 있으면 그 왼쪽(목록 띠)으로 비킨다 — 폭은 web/issuewin.js 가 셸 뿌리에 적는다(`issuewin.css` 의 같은 규칙은 칸 문서에만 닿는다) */
   html[style*="--iw-w"] body.desk[data-desk-solo] #desk-app :is(.fab,.fabtog){right:calc(var(--iw-w) + var(--secw,0px) + 8px)}
   html[style*="--iw-cover"] body.desk[data-desk-solo] #desk-app :is(.fab,.fabtog){display:none}
 }
+/* 보낸 답의 10초(이슈 #20683, web/hold.js) — 상태 표시줄 위, 칸 자리의 맨 아래 줄. 칸을 덮지 않고 칸 자리가 줄 높이(`--wd-hold`)만큼 준다 */
+#desk-slots{margin-bottom:var(--wd-hold,0px)}
+.wd-hold{grid-column:2 / 6;grid-row:3;align-self:end;min-width:0;max-height:40vh;overflow-y:auto;background:var(--surface);color:var(--text)}
+.wd-hold[hidden]{display:none}
+.wd-hold .h-line{display:flex;align-items:center;justify-content:center;gap:4px;min-height:32px;padding:4px 16px;border-top:1px solid var(--border);
+  font-size:calc(14px * var(--uz, 1));line-height:1.4}
+.wd-hold .h-t{min-width:0;overflow-wrap:anywhere}
+.wd-hold .h-w{margin-left:8px;color:var(--muted)}
+.wd-hold .bad b{color:var(--danger)}
+.wd-hold .h-line :is(button,a){flex:none;box-sizing:border-box;min-height:32px;margin:0;padding:0 12px;display:inline-flex;align-items:center;border:0;border-radius:4px;background:none;
+  color:var(--accent);font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.wd-hold .h-line :is(button,a):focus-visible{outline:2px solid var(--accent);outline-offset:-2px}

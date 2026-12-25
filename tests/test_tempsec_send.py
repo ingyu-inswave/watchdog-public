@@ -4,20 +4,25 @@
 지키는 것: 같은 맡기기는 임시 조수 하나 · 셋이 찼거나 못 띄우면 글은 조수 차례(`after`) · 떴는지 모르면 넘기지 않는다 · 콘솔이
 다시 떠도 「띄우는 중」 글이 묻히지 않는다 · 닫힌 임시 조수로 온 글은 깨우지 않는다. 진짜 세션은 띄우지 않는다 — 발사 알맹이
 (`issues._launch_core`)는 `fake_launch` 가, 넘기기 스레드(`tempsec._spawn`)는 루트 conftest 가 막는다."""
+import contextlib
+import fcntl
 import io
 import json
 import re
+import time
 import urllib.parse
 import urllib.request
 
 import pytest
 
+import chathold
 import console
 import issue_file
 import issues
 import repos
 import secretary
 import secretary_ledger
+import sentact
 import sessionacts
 import sessguard
 import sessionchat
@@ -94,7 +99,8 @@ def _resume(sid, prompt, cwd):
     raise AssertionError("깨우지 않는다")
 
 
-def _send(conn, iid, when="temp", text="타워 디스크 봐 줘", *, sid=None, once=ONCE, files=(), env=None):
+def _send(conn, iid, when="temp", text="타워 디스크 봐 줘", *, sid=None, once=ONCE, files=(), env=None, hold=0.0,
+          now=sd.NOW, agents_all=lambda: ([], ""), resume=_resume):
     form = {"text": [text], "when": [when]}
     if sid:
         form["sid"] = [sid]
@@ -102,8 +108,8 @@ def _send(conn, iid, when="temp", text="타워 디스크 봐 줘", *, sid=None, 
         form["once"] = [once]
     env = env or _Env()
     return sessionchat.send(conn, iid, form, list(files), agents=sd.live(), agents_err="",
-                            agents_all=lambda: ([], ""), resume=_resume, now=sd.NOW, lookup=env.lookup, post=env.post,
-                            sock_exists=lambda p: True)
+                            agents_all=agents_all, resume=resume, now=now, lookup=env.lookup, post=env.post,
+                            sock_exists=lambda p: True, hold=hold)
 
 
 def _chat(conn, cid):
@@ -254,15 +260,227 @@ def test_names_come_from_one_constant():
     assert (secretary.NAME, tempsec.NAME, sessionchat.SEC_NAME, sessionchat.TEMP_NAME) == (n, t, n, t) and t == "임시 " + n
     assert tempsec.TITLE_HEAD == f"[{t}] " and secretary.RESULT_HEAD == f"[{t} 결과]"
     assert sessionchat.WHEN_TAG["temp"].startswith(t) and sessionacts.NO_WITHDRAW_TEMP.startswith(t)
-    assert all(t in sessionchat.TEMP_GLOSS[k] for k in ("temp", "fail", "unsure"))
+    assert all(t in sessionchat.TEMP_GLOSS[k] for k in ("fail", "unsure")) and sessionchat.SA_MENU["give"].startswith(t)
     assert tempsec.FULL_TEXT.startswith(t)
+
+
+# ── 띄우기 전 「보내기 취소 시간」(이슈 #20705) ────────────────────────────────────
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+
+
+def _wait_send(conn, sec, **kw):
+    """사람이 누른 보내기 — 설정 「보내기 취소 시간」 5초."""
+    return _send(conn, sec, hold=5.0, now=time.time(), **kw)
+
+
+def _due(conn, cid):
+    return chathold.due_ms(_chat(conn, cid)) / 1000
+
+
+def _op(conn, sec, mid, op="mine/undo", env=None):
+    env = env or _Env()
+    w = sentact.World(sd.live(), "", lambda: ([], ""), [], _resume, env.lookup, env.post, None, None,
+                      lambda sid: None, lambda path: [], None)
+    return sentact.act(conn, sec, op, {"mid": [mid]}, w)
+
+
+def _logged(conn, sec, mid):
+    return [e["text"] for e in tracker.logs(conn, sec) if e["text"].endswith(f"({mid}, 임시 조수에게 보내기)")]
+
+
+def _no_child(conn, fake_launch):
+    assert _temps(conn) == [] and fake_launch["calls"] == []
+
+
+def test_temp_waits_until_due(conn, fake_launch, _no_temp_give_thread):
+    sec = _sec(conn)
+    code, obj = _wait_send(conn, sec)
+    cid = obj["chat_id"]
+    row = _chat(conn, cid)
+    assert (code, obj["state"], row["state"]) == (200, "temp", "temp")
+    assert obj["due"] == row["due"] and obj["due_ms"] == chathold.due_ms(row) and row["due"]
+    (job,) = _jobs(conn, tempsec.GIVE_KIND)
+    assert job["not_before"] == row["due"] and _no_temp_give_thread == [cid]
+    assert _logged(conn, sec, obj["mid"]) == []                       # 기록 줄은 띄울 때 남는다
+    due = _due(conn, cid)
+    assert tempsec.give(conn, cid, now=due - 1) == "temp"
+    val, state, result = tempsec.run_give({"chat_id": cid}, now=due - 1)
+    assert (state, result) == ("held", {"retry_sec": 1}) and not val[0]
+    assert _chat(conn, cid)["due"] == row["due"]
+    _no_child(conn, fake_launch)
+    assert tempsec.give(conn, cid, now=due) == "given"
+    assert (_chat(conn, cid)["due"], len(_temps(conn)), len(fake_launch["calls"])) == ("", 1, 1)
+    assert len(_logged(conn, sec, obj["mid"])) == 1
+    assert tempsec.run_give({"chat_id": cid})[1:] == ("done", {"state": "given"})
+    assert len(_temps(conn)) == 1 and len(_logged(conn, sec, obj["mid"])) == 1
+
+
+def test_temp_once_reply_carries_the_wait(conn, _no_temp_give_thread):
+    sec = _sec(conn)
+    _c, first = _wait_send(conn, sec)
+    _c, again = _wait_send(conn, sec)
+    assert (again["again"], again["due"], again["due_ms"]) == (True, first["due"], first["due_ms"])
+    assert _no_temp_give_thread == [first["chat_id"]]
+
+
+def test_temp_thread_sleeps_until_due_without_the_lock(conn, fake_launch, monkeypatch):
+    sec = _sec(conn)
+    _c, obj = _wait_send(conn, sec)
+    cid, naps = obj["chat_id"], []
+
+    def nap(sec_):
+        naps.append(sec_)
+        with open(f"{tracker.DB_PATH}.tempsec.lock", "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)          # 잠금을 쥐고 자면 여기서 진다
+        conn.execute("UPDATE issue_session_chat SET due=? WHERE id=?", (chathold._stamp(round(time.time() * 1000) - 1), cid))
+        conn.commit()
+    monkeypatch.setattr(tempsec, "_nap", nap)
+    tempsec._give_thread(cid, tracker.DB_PATH)
+    assert len(naps) == 1 and 0 < naps[0] <= 1
+    assert (_chat(conn, cid)["state"], len(fake_launch["calls"])) == ("given", 1)
+
+
+def test_temp_thread_stops_when_cancelled(conn, fake_launch, monkeypatch):
+    sec = _sec(conn)
+    _c, obj = _wait_send(conn, sec)
+    cid, naps = obj["chat_id"], []
+
+    def nap(sec_):
+        naps.append(sec_)
+        assert _op(conn, sec, obj["mid"])[1]["did"] == "cancel"
+    monkeypatch.setattr(tempsec, "_nap", nap)
+    tempsec._give_thread(cid, tracker.DB_PATH)
+    assert len(naps) == 1 and _chat(conn, cid)["state"] == "withdrawn"
+    _no_child(conn, fake_launch)
+
+
+@pytest.mark.parametrize("op", ["mine/undo", "mine/take"])
+def test_cancel_before_due_makes_no_child(conn, fake_launch, _no_temp_give_thread, op):
+    sec = _sec(conn)
+    env = _Env("busy")
+    _c, obj = _wait_send(conn, sec, files=[{"filename": "a.png", "content_type": "image/png", "data": PNG}], env=env)
+    cid = obj["chat_id"]
+    with tempsec.lock():                        # 다른 글을 띄우느라 잠금이 잡혀 있어도 제때 누른 취소는 바로 이긴다
+        code, got = _op(conn, sec, obj["mid"], op, env)
+    assert (code, got["did"], got["late"], got["text"], got["swap"]) == (200, "cancel", "", "타워 디스크 봐 줘", "")
+    (f,) = got["files"]
+    assert issue_file.read(conn, sec, f["id"]) is not None and f["img"]
+    assert _chat(conn, cid)["state"] == "withdrawn"
+    assert tempsec.give(conn, cid, now=time.time() + 60) == "withdrawn"
+    assert tempsec.run_give({"chat_id": cid})[1:] == ("done", {"state": "withdrawn"})
+    assert env.posts == [] and _logged(conn, sec, obj["mid"]) == [] and _jobs(conn, sessionchat.AFTER_KIND) == []
+    _no_child(conn, fake_launch)
+    assert _op(conn, sec, obj["mid"], op, env)[1]["did"] == "cancel"          # 두 번 눌러도 같은 답
+
+
+def test_cancel_past_due_without_child_still_wins(conn, fake_launch, _no_temp_give_thread):
+    sec = _sec(conn)
+    cid = _temp_row(conn, sec, due=chathold._stamp(round(time.time() * 1000) - 2000))
+    assert _op(conn, sec, _chat(conn, cid)["mid"])[1]["did"] == "cancel"
+    assert tempsec.give(conn, cid) == "withdrawn"
+    _no_child(conn, fake_launch)
+
+
+@pytest.mark.parametrize("at", ["create_child", "launch"])
+def test_cancel_during_give_loses(conn, fake_launch, monkeypatch, _no_temp_give_thread, at):
+    """띄우기로 잡은 뒤의 취소는 아무것도 안 바꾸고 사실대로 답한다 — 자식을 만들기 앞이든 띄우는 중이든."""
+    sec = _sec(conn)
+    _c, obj = _wait_send(conn, sec)
+    cid, mid, seen = obj["chat_id"], obj["mid"], []
+    real = tempsec.create_child if at == "create_child" else issues._launch_core
+
+    def during(*args):
+        with contextlib.closing(tracker.connect()) as c:
+            before = _chat(c, cid)
+            seen.append((_op(c, sec, mid), _op(c, sec, mid, "mine/take")))
+            assert _chat(c, cid) == before and before["state"] == "temp"
+        return real(*args)
+    monkeypatch.setattr(*((tempsec, "create_child") if at == "create_child" else (issues, "_launch_core")), during)
+    assert tempsec.give(conn, cid, now=_due(conn, cid)) == "given"
+    (undo, take), = seen
+    assert undo == take == (409, {"error": sentact.NO_TEMP})
+    assert len(_temps(conn)) == 1 and len(fake_launch["calls"]) == 1
+    assert _op(conn, sec, mid) == (409, {"error": sentact.GIVEN})
+    assert _op(conn, sec, mid, "mine/take")[1]["did"] == "copy"
+
+
+def test_zero_wait_row_keeps_todays_answer(conn, fake_launch, _no_temp_give_thread):
+    sec = _sec(conn)
+    _c, obj = _send(conn, sec)
+    assert set(obj) == {"ok", "state", "mode", "mid", "chat_id"} and _chat(conn, obj["chat_id"])["due"] == ""
+    assert len(_logged(conn, sec, obj["mid"])) == 1
+    assert _op(conn, sec, obj["mid"]) == (409, {"error": sentact.NO_TEMP})
+    assert _chat(conn, obj["chat_id"])["state"] == "temp"
+    assert tempsec.give(conn, obj["chat_id"]) == "given" and len(_logged(conn, sec, obj["mid"])) == 1
+
+
+@pytest.mark.parametrize("ago", [-3, 0, 30, 3500])
+def test_recover_keeps_waiting_row_and_starts_once(conn, fake_launch, _no_temp_give_thread, ago):
+    """콘솔이 5초 사이에 다시 떴다 — 때가 안 됐거나 지난 지 1시간 안이면 남겨 두고 다시 건다. 두 일이 다 돌아도 하나만 띄운다."""
+    sec = _sec(conn)
+    cid = _temp_row(conn, sec, due=chathold._stamp(round((time.time() - ago) * 1000)))
+    before = _chat(conn, cid)
+    assert tempsec.recover(conn) == 0
+    assert _chat(conn, cid) == before and _no_temp_give_thread == [cid]
+    (job,) = _jobs(conn, tempsec.GIVE_KIND)
+    assert job["not_before"] == before["due"]
+    now = max(time.time(), _due(conn, cid))
+    assert tempsec.give(conn, cid, now=now) == "given"                       # 스레드
+    assert tempsec.run_give({"chat_id": cid}, now=now)[1] == "done"          # 대기 일
+    assert tempsec.recover(conn) == 0 and len(_temps(conn)) == 1 and len(fake_launch["calls"]) == 1
+
+
+def test_recover_drops_a_wait_older_than_an_hour(conn, fake_launch, _no_temp_give_thread):
+    sec = _sec(conn)
+    cid = _temp_row(conn, sec, due=chathold._stamp(round((time.time() - 3601) * 1000)))
+    assert tempsec.recover(conn) == 1
+    assert (_chat(conn, cid)["state"], _chat(conn, cid)["reason"]) == ("after", "temp_fail")
+    assert _no_temp_give_thread == []
+    _no_child(conn, fake_launch)
+
+
+def test_recover_after_the_claim_makes_no_second_child(conn, fake_launch, monkeypatch, _no_temp_give_thread):
+    """자식 이슈를 만들고 행에 번호를 적기 전에 콘솔이 죽었다 — 다시 띄우지 않는다."""
+    sec = _sec(conn)
+    _c, obj = _wait_send(conn, sec)
+    cid, real = obj["chat_id"], tempsec.create_child
+
+    class Died(BaseException):
+        pass
+
+    def die(*args):
+        real(*args)
+        raise Died
+    monkeypatch.setattr(tempsec, "create_child", die)
+    with pytest.raises(Died):
+        tempsec.give(conn, cid, now=_due(conn, cid))
+    monkeypatch.setattr(tempsec, "create_child", real)
+    assert tempsec.recover(conn) == 1 and _chat(conn, cid)["state"] == "after"
+    assert len(_temps(conn)) == 1 and fake_launch["calls"] == []
+
+
+def test_give_from_waiting_is_immediate(conn, fake_launch, _no_temp_give_thread):
+    """말풍선의 「임시 조수에게 보내기」에는 5초가 없다 — 5초를 들던 글이 앞당겨 `after` 가 돼 `due` 가 남아 있어도."""
+    sec = _sec(conn)
+    env = _Env("busy")
+    _c, obj = _send(conn, sec, when="after", sid=sd.SID, once="", env=env)
+    conn.execute("UPDATE issue_session_chat SET due=? WHERE id=?",
+                 (chathold._stamp(round(time.time() * 1000) + 60000), obj["chat_id"]))
+    conn.commit()
+    code, got = tempsec.give_waiting(conn, sec, obj["mid"])
+    assert (code, got["state"]) == (200, "temp")
+    assert _chat(conn, obj["chat_id"])["due"] == ""
+    (job,) = _jobs(conn, tempsec.GIVE_KIND)
+    assert job["not_before"] <= work._now()
+    assert tempsec.give(conn, obj["chat_id"]) == "given" and len(fake_launch["calls"]) == 1
 
 
 # ── 재기동 복구 ─────────────────────────────────────────────────────────
 
 
-def _temp_row(conn, sec, child=None):
-    cid = tracker.add_session_chat(conn, sec, sd.SID, sessionchat.new_mid(), "socket", "남은 글", [], state="temp")
+def _temp_row(conn, sec, child=None, due=""):
+    cid = tracker.add_session_chat(conn, sec, sd.SID, sessionchat.new_mid(), "socket", "남은 글", [], state="temp", due=due)
     if child is not None:
         tracker.set_session_chat_state(conn, cid, "temp", child_id=child)
     return cid
@@ -483,8 +701,15 @@ def test_flow_draws_given_and_result_lines(conn, fake_launch, _no_temp_give_thre
     # 준 글은 사다리 자리에 「임시 조수에게 줌」과 그 대화 링크
     lad = sessionchat.transcript.ladders([], [_chat(conn, obj["chat_id"])], alive=True)[obj["mid"]]
     assert (lad["st"], lad["child"]) == ("given", child)
-    html = sessionchat._ladder_html(lad, None, "", False, mid=obj["mid"])
-    assert "임시 조수에게 줌" in html and f"/secretary/{child}" in html
+    html = _draw(_chat(conn, obj["chat_id"]), lad)
+    assert "임시 조수에게 줌" in html and f'data-sa="open" data-href="/secretary/{child}"' in html
+
+
+def _draw(c, lad):
+    """말풍선 하나의 HTML — 흐름이 그리는 길(`LogCtx.mine`) 그대로."""
+    c = {"text": "글", "fids": "", "sid": "", "via": "", "fate": "", **c}
+    ctx = sessionchat.LogCtx(iid=1, chats=[c], lads={c["mid"]: lad}, files={}, alive=True, keys=sessionchat._Keys())
+    return ctx.mine(c)[0].html
 
 
 def _gloss(state, reason="", child=None, sec=True, full=False):
@@ -493,7 +718,7 @@ def _gloss(state, reason="", child=None, sec=True, full=False):
     lad = sessionchat.transcript.ladders([], [c], alive=True)["c00000001"]
     if state == "after" and sec:
         lad["sec"], lad["full"] = True, full
-    return sessionchat._ladder_html(lad, None, "", False, mid="c00000001")
+    return _draw(c, lad)
 
 
 def test_temp_chat_links_carry_one_prefix_under_a_base_path():
@@ -501,29 +726,28 @@ def test_temp_chat_links_carry_one_prefix_under_a_base_path():
     import config
     config.set_request_base("/wd")
     try:
-        unsure = sessionchat._temp_gloss({"ctx": "unsure", "child": 5}, "m1")
-        given = sessionchat._given_html({"child": 5})
+        unsure, given = _gloss("unsure", child=5), _gloss("given", child=5)
     finally:
         config.set_request_base(None)
     for html in (unsure, given):
         assert 'href="/wd/secretary/5"' in html and "/wd/wd/" not in html
 
 
-def test_gloss_words_and_buttons():
+def test_words_and_menu_of_secretary_bubbles():
     t = _gloss("temp")
-    assert sessionchat.TEMP_GLOSS["temp"] in t and "data-act" not in t
-    u = _gloss("unsure", child=42)
-    assert sessionchat.TEMP_GLOSS["unsure"] in u and "/secretary/42" in u and 'data-act="pass"' in u
+    assert "임시 조수를 띄우는 중" in t and "data-act" not in t and 'data-sa="give"' not in t
+    u = _gloss("unsure", child=42)                                    # 떴는지 모르는 글은 지금 그대로다 — 그림이 없다
+    assert sessionchat.TEMP_GLOSS["unsure"] in u and "/secretary/42" in u and 'data-act="pass"' in u and "sa-one" not in u
     a = _gloss("after")
-    assert sessionchat.TEMP_GLOSS["after"] in a and 'data-act="withdraw"' in a and 'data-act="give"' in a
-    assert 'data-act="give"' not in _gloss("after", full=True)
-    for why in ("temp_fail", "temp_full"):
+    assert "하던 일이 끝나면 보냄" in a and 'data-look="undo"' in a and 'data-sa="give"' in a and "data-act" not in a
+    assert 'data-sa="give"' not in _gloss("after", full=True)
+    for why in ("temp_fail", "temp_full"):                            # 못 띄운 까닭은 점 셋의 흐린 줄이 말한다
         g = _gloss("after", why, sec=False)
-        assert sessionchat.TEMP_GLOSS["fail"] in g and 'data-act="withdraw"' in g and 'data-act="give"' not in g
+        assert "하던 일이 끝나면 보냄" in g and f'<p class="sa-foot">{sessionchat.TEMP_GLOSS["fail"]}</p>' in g and 'data-sa="give"' not in g
     p = _gloss("after", "temp_pass")
-    assert sessionchat.TEMP_GLOSS["after"] in p and 'data-act="give"' not in p and "temp_pass" not in p
-    plain = _gloss("after", sec=False)                                                 # 다른 이슈 대화는 그대로
-    assert "관제소가 들고 있다 — 이 턴이 끝나면 넘긴다" in plain and 'data-act="give"' not in plain
+    assert "하던 일이 끝나면 보냄" in p and 'data-sa="give"' not in p and "temp_pass" not in p
+    plain = _gloss("after", sec=False)                                # 조수 대화가 아니면 임시 조수에게 줄 길이 없다
+    assert "하던 일이 끝나면 보냄" in plain and 'data-sa="give"' not in plain
 
 
 def test_session_view_marks_secretary_after_rows(conn, tmp_path, _no_temp_give_thread):
@@ -591,6 +815,7 @@ def test_routes_send_temp_give_and_pass(conn, live, fake_launch, monkeypatch, tm
     helpers.write_session(str(tmp_path / "reg"), sd.SID, status="busy", sock=str(tmp_path / "s.sock"))
     monkeypatch.setattr(sessguard, "proc_start", {4242: "100"}.get)
     sec = _sec(conn)
+    tracker.setting_set(conn, "talk.hold_s", "0")                                             # 넘기기를 기다림 없이 잰다
     body, ctype = _multipart({"token": "tok", "when": "temp", "text": "타워 디스크 봐 줘", "once": ONCE})
     code, obj = _post_json(live, f"/issues/{sec}/sessionchat", body, ctype)
     assert (code, obj["state"]) == (200, "temp")
@@ -609,3 +834,109 @@ def test_routes_send_temp_give_and_pass(conn, live, fake_launch, monkeypatch, tm
     code, got = _post_json(live, f"/secretary/{sec}/pass", *form(token="tok", mid=o2["mid"]))
     assert (code, got["state"]) == (200, "after")
     assert _chat(conn, o2["chat_id"])["reason"] == "temp_pass"
+
+
+def test_route_send_temp_waits_the_set_seconds(conn, live, monkeypatch, tmp_path, _no_temp_give_thread):
+    monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(tmp_path / "reg"))
+    helpers.write_session(str(tmp_path / "reg"), sd.SID, status="busy", sock=str(tmp_path / "s.sock"))
+    monkeypatch.setattr(sessguard, "proc_start", {4242: "100"}.get)
+    sec = _sec(conn)
+    body, ctype = _multipart({"token": "tok", "when": "temp", "text": "타워 디스크 봐 줘", "once": ONCE})
+    before = time.time()
+    code, obj = _post_json(live, f"/issues/{sec}/sessionchat", body, ctype)
+    assert (code, obj["state"]) == (200, "temp")                                              # 공장값 5초
+    assert 4.9 < obj["due_ms"] / 1000 - before < 7 and _chat(conn, obj["chat_id"])["due"] == obj["due"]
+    code, got = _post_json(live, f"/issues/{sec}/sessionchat/mine/undo",
+                           urllib.parse.urlencode({"token": "tok", "mid": obj["mid"]}).encode(),
+                           "application/x-www-form-urlencoded")
+    assert (code, got["did"]) == (200, "cancel")
+
+
+# ── 접면 리뷰(이슈 #20705) ─────────────────────────────────────────────────────
+
+def _all_sec():
+    return [{"id": sd.BG, "sid": sd.SID, "pid": "", "cwd": "/tmp"}], ""
+
+
+@pytest.mark.parametrize("status, why", [("idle", "idle"), (None, "gone")])
+def test_fallback_to_an_ordinary_send_keeps_the_seconds(conn, _no_temp_give_thread, status, why):
+    sec = _sec(conn)
+    env = _Env(status)
+    code, obj = _wait_send(conn, sec, env=env, agents_all=_all_sec)
+    assert (code, obj["state"], obj["temp"]) == (200, "hold", why), obj
+    row = _chat(conn, obj["chat_id"])
+    assert (row["state"], row["reason"], row["once"]) == ("hold", "", ONCE) and env.posts == []
+    again = _wait_send(conn, sec, env=env, agents_all=_all_sec)[1]
+    assert again["again"] and (again["mid"], again["due_ms"]) == (obj["mid"], obj["due_ms"])
+
+
+def test_fallback_because_three_are_open_waits_for_nothing(conn, _no_temp_give_thread):
+    sec = _sec(conn)
+    for n in range(tempsec.CAP):
+        _temp_child(conn, sec, f"열린 것 {n}")
+    code, obj = _wait_send(conn, sec)
+    assert (code, obj["state"], obj["temp"]) == (200, "after", "temp_full") and "due" not in obj
+
+
+@pytest.mark.parametrize("status", ["busy", "idle"])
+def test_cancelled_message_can_be_given_again_with_the_same_key(conn, _no_temp_give_thread, status):
+    sec = _sec(conn)
+    env = _Env(status)
+    first = _wait_send(conn, sec, env=env)[1]
+    assert _op(conn, sec, first["mid"], env=env)[1]["did"] == "cancel"
+    code, again = _wait_send(conn, sec, env=env)
+    assert code == 200 and "again" not in again and again["mid"] != first["mid"], again
+    assert again["state"] == first["state"] and _chat(conn, again["chat_id"])["once"] == ONCE
+
+
+def test_waiting_messages_take_the_three_places(conn, _no_temp_give_thread):
+    sec = _sec(conn)
+    waiting = [_wait_send(conn, sec, once="")[1] for _n in range(tempsec.CAP)]
+    assert [o["state"] for o in waiting] == ["temp"] * tempsec.CAP
+    over = _wait_send(conn, sec, once="")[1]
+    assert (over["state"], over["temp"]) == ("after", "temp_full")
+    bubble = _send(conn, sec, when="after", sid=sd.SID, once="")[1]
+    code, got = tempsec.give_waiting(conn, sec, bubble["mid"])
+    assert (code, got.get("full")) == (409, 1), got
+    assert _op(conn, sec, waiting[0]["mid"])[1]["did"] == "cancel"              # 하나를 취소하면 자리가 난다
+    assert tempsec.give_waiting(conn, sec, bubble["mid"])[0] == 200
+
+
+def test_cancel_of_a_waiting_rewrite_keeps_what_it_replaced(conn, _no_temp_give_thread):
+    sec = _sec(conn)
+    a, b = (tracker.add_session_chat(conn, sec, sd.SID, mid, "socket", "같은 글", []) for mid in ("c0000000a", "c0000000b"))
+    cid = _temp_row(conn, sec, due=chathold._stamp(round((time.time() + 60) * 1000)))
+    conn.execute("UPDATE issue_session_chat SET text=? WHERE id=?", ("「같은 글」 대신 이 글을 따른다.\n\n고친 글", cid))
+    conn.commit()
+    tracker.set_session_chat_fate(conn, a, "swap", cid)
+    got = _op(conn, sec, _chat(conn, cid)["mid"])[1]
+    assert (got["did"], got["text"], got["swap"]) == ("cancel", "고친 글", "c0000000a"), got
+    assert _chat(conn, a)["fate"] == "" and _chat(conn, b)["fate"] == ""
+
+
+def test_recover_leaves_a_record_of_a_wait_it_gave_up_on(conn, _no_temp_give_thread):
+    sec = _sec(conn)
+    cid = _temp_row(conn, sec, due=chathold._stamp(round((time.time() - 3601) * 1000)))
+    old = _temp_row(conn, sec)                                                  # 기다림 없이 보낸 글은 보낼 때 이미 남겼다
+    assert tempsec.recover(conn) == 2
+    assert len(_logged(conn, sec, _chat(conn, cid)["mid"])) == 1 and _logged(conn, sec, _chat(conn, old)["mid"]) == []
+
+
+def test_timer_keeps_the_clock_of_waiting_temp_rows(conn, _no_temp_give_thread):
+    sec = _sec(conn)
+    cid = _wait_send(conn, sec)[1]["chat_id"]
+    done = _temp_row(conn, sec)
+    chathold._until[done] = 1.0
+    mine = chathold._until.setdefault(cid, 12345.0)
+    chathold.tick(deps=None, now=time.time())
+    assert chathold._until.get(cid) == mine and done not in chathold._until
+
+
+def test_mark_secretary_counts_waiting_rows_as_taken_places(conn):
+    sec = _sec(conn)
+    for n in range(tempsec.CAP):                       # 띄우기를 기다리는 글도 자리를 잡는다(`tempsec.full`)
+        tracker.add_session_chat(conn, sec, sd.SID, f"c0000000{n}", "socket", "기다림", [], state="temp",
+                                 due=chathold._stamp(round(time.time() * 1000) + 5000))
+    lads = {"c0000000a": {}}
+    sessionchat._mark_secretary(conn, sec, [{"mid": "c0000000a", "state": "after"}], lads)
+    assert lads["c0000000a"] == {"sec": True, "full": True}

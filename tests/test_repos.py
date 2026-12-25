@@ -845,6 +845,22 @@ def test_gate_ledger_must_be_bool(bad):
     assert m is None and "형식 오류: gate.ledger" in err, err
 
 
+def test_gate_bundle_into_spec():
+    """`[gate] bundle`(이슈 #20701) — 선언이 없으면 명세에 칸이 없어 거짓으로 읽힌다."""
+    for line, want in (("bundle = true", True), ("bundle = false", False)):
+        text = MINIMAL.replace('cmd = ["bin/t"]', f'cmd = ["bin/t"]\n{line}')
+        spec, err = repos.spec_of(*_rows(text, base="develop"), {})
+        assert err == "" and spec["gate_bundle"] is want
+    assert not repos.spec_of(*_rows(MINIMAL, base="develop"), {})[0].get("gate_bundle")
+
+
+@pytest.mark.parametrize("bad", ['"true"', "1", "0", "[true]"])
+def test_gate_bundle_must_be_bool(bad):
+    text = MINIMAL.replace('cmd = ["bin/t"]', f'cmd = ["bin/t"]\nbundle = {bad}')
+    m, err = repos.validate_manifest(text, base="develop")
+    assert m is None and "형식 오류: gate.bundle" in err, err
+
+
 def test_gate_ledger_default_false():
     spec, err = repos.spec_of(*_rows(MINIMAL, base="develop"), {})
     assert err == "" and spec["gate_ledger"] is False
@@ -1031,6 +1047,7 @@ def test_gate_quick_rejects_bad_shapes(old, new, where):
 @pytest.mark.parametrize("head,tail,other", [
     ("", '[gate.skip_check]\ncmd = ["c"]\nmarks = ["m"]\n', "skip_check"),
     ("ledger = true\n", "", "ledger"),
+    ("bundle = true\n", "", "bundle"),       # 짧은 점검으로 머지하면 묶을 게이트가 없다(이슈 #20701)
 ])
 def test_gate_quick_does_not_mix(head, tail, other):
     """짧은 점검으로 머지하는 저장소는 게이트를 건너뛰지도, 기록으로 갈음하지도, 원격에 맡기지도 않는다."""
@@ -1064,7 +1081,7 @@ def test_pcrun_kinds_into_spec():
     assert k == {"cmd": ["bin/claude-test", "--here"], "mem_mb": 6144, "needs": ("python>=3.11", "pytest", "xdist"),
                  "sync": ("personal_plugins", "pubgate_names"),
                  "env": {"WATCHDOG_PERSONAL_SRC": "sync:personal_plugins", "JAVA_HOME": "site:java_home"},
-                 "results": False, "tower": True, "here_lock": "", "usage": ""}
+                 "results": False, "tower": True, "here_lock": "", "here_cmd": [], "usage": ""}
     assert "pcrun" not in repos.spec_of(*_rows(MINIMAL, base="develop"), {})[0]
 
 
@@ -1104,6 +1121,20 @@ def test_pcrun_tower_and_here_lock_into_spec():
 def test_pcrun_tower_and_here_lock_shapes(extra, ok):
     m, err = repos.validate_manifest(MINIMAL + PCRUN_TAIL + extra, base="develop")
     assert (m is not None) is ok and (ok or "형식 오류: pcrun.kinds.claude-test." in err), err
+
+
+@pytest.mark.parametrize("extra,ok", [
+    ('here_cmd = ["bin/x", "--all"]\n', True), ('here_cmd = []\n', True), ('here_cmd = "bin/x"\n', False),
+    ('here_cmd = [""]\n', False), ('here_cmd = ["bin/x", 3]\n', False),
+    ('here_cmd = ["/usr/bin/x"]\n', False), ('here_cmd = ["../x"]\n', False), ('here_cmd = ["bin/../../x"]\n', False),
+    ('here_cmd = ["bin/x", "../y"]\n', True)])
+def test_pcrun_here_cmd_shapes(extra, ok):
+    """`here_cmd`(이슈 #20701) — 이 머신에서 도는 몫의 명령."""
+    m, err = repos.validate_manifest(MINIMAL + PCRUN_TAIL + extra, base="develop")
+    assert (m is not None) is ok and (ok or "형식 오류: pcrun.kinds.claude-test.here_cmd" in err), err
+    if ok:
+        spec = repos.spec_of(*_rows(MINIMAL + PCRUN_TAIL + extra, base="develop"), {})[0]
+        assert spec["pcrun"]["kinds"]["claude-test"]["here_cmd"] == m["pcrun"]["kinds"]["claude-test"]["here_cmd"]
 
 
 @pytest.mark.parametrize("need,ok", [("java>=17.0", True), ("java>=8.0", True), ("java>=17", False), ("java>=", False),

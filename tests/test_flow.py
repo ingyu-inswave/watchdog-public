@@ -390,9 +390,10 @@ def test_collect_and_build_from_db(monkeypatch):
         monkeypatch.setattr(sl, "_assembled", lambda more, now, wait=True: (([], [], 0), ""))
         got, notes, stale = flow.build(conn, now=NOW)
         mine = [r for r in got if r["iid"] in (root, child)]
-        # 닫힌 뿌리는 처음 이슈이고 열린 후속이 일을 막는다 — 사슬 행은 그대로 하나, 뿌리는 그 바로 위 「일 아직」 행(이슈 #20134 판단 45)
+        # 닫힌 뿌리는 처음 이슈이고 열린 후속이 일을 막는다 — 뿌리는 사슬 행 바로 위 「일 아직」 행(이슈 #20134 판단 45)이고 구성원도 제 행만 센다
+        # (이슈 #20657). 뿌리의 머지 요청은 사슬 행이 진다
         wait, chain = mine
-        assert chain["iid"] == child and chain["root_id"] == root and chain["member_ids"] == [root, child]
+        assert chain["iid"] == child and chain["root_id"] == root and chain["member_ids"] == [child]
         assert chain["bucket"] == "me" and chain["action"]["kind"] == "approve"
         assert wait["iid"] == root and wait["work_wait"] and wait["bucket"] == "me" and wait["member_ids"] == [root]
         assert got.index(wait) + 1 == got.index(chain)

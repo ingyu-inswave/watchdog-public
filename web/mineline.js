@@ -145,6 +145,8 @@
      `window._mineKit`(web/minememo.js), 짚기는 `window._mineLanded`(web/minedrag.js). 받아지면 칸을 비우고(데스크톱은 포커스가 칸에 남는다,
      폰은 시트를 닫는다) 알림 「#n …」에 10초 되돌리기(답의 `undo` 칸을 그대로 되보낸다). 거절·500·끊김이면 칸 글·조각·갈래는 그대로이고
      아래 빨간 한 줄(서버 글, 500 이거나 없으면 「담지 못했다. 친 글은 그대로 있다」).
+   - 친 글·글로 둔 조각·갈래는 이 기기에 남는다(web/keep.js `mine-line`, 이슈 #20683) — 화면을 떠났다 와도 칸과 시트에 다시 서고 「이어 쓰는 중 · 비우기」
+     줄이 선다. 담기면 지운다.
    - `window._mineLineOpen()` — 데스크톱은 칸에 포커스, 폰은 시트(`[data-mol-open]` — 빠른 액션 「할 일 담기」가 누르는 숨은 단추와 빈 탭 단추).
      키 `n` 은 web/keys.js `newIssue()` 가 이 칸을 먼저 찾는다.
    이벤트는 문서 위임만 쓰고 자리는 data 속성으로 찾는다 — 이 파일이 짓는 것(미리 보기 속)만 제 이름(mol-)을 단다(flow.js 머리 규칙). */
@@ -259,10 +261,40 @@
     });
   }
   function both(f){ var a = form(), b = sheet(); if (a) f(a); if (b) f(b); }
+  /* 기기의 글(`S.kept` 는 이 창이 마지막으로 보거나 적은 것, `S.from` 은 되살린 글을 쓴 때) */
+  var KEEP = 'mine-line';
+  function stash(){
+    var K = window.wdKeep, ok = true;
+    if (!K) return;
+    if (S.text.trim()) ok = K.set(KEEP, {text: S.text, lit: S.lit, gal: S.gal}); else K.del(KEEP);
+    S.kept = S.text;
+    both(function(x){ K.own(x, ok); });
+    if (!S.text.trim() && S.from) { S.from = 0; both(mark); }
+  }
+  function take(e){
+    var v = e && e.v || {};
+    S.text = S.kept = v.text || ''; S.lit = v.lit || []; S.gal = v.gal || 'todo'; S.from = S.text ? e.at : 0;
+    both(sync); both(paint); both(mark);
+  }
+  function mark(root){
+    var K = window.wdKeep, old = root.querySelector('.kp-line');
+    if (old) old.remove();
+    if (!K || !K.line) return;
+    K.own(root, true);
+    if (!S.from) return;
+    root.insertBefore(K.line(S.from, function(){ S.gal = 'todo'; setText(root, ''); }), root.firstChild);
+  }
+  function begin(){
+    var K = window.wdKeep, e = K && K.get && K.get(KEEP);
+    if (!K || !K.on) return;
+    if (e) take(e);
+    K.on(KEEP, function(x){ if (!S.busy && S.text === (S.kept || '')) take(x); });      /* 다른 창이 담았거나 더 썼다 — 여기서 따로 친 글은 두고 */
+  }
+  if (window.wdKeep || document.readyState !== 'loading') begin(); else document.addEventListener('DOMContentLoaded', begin);
   function setText(root, text){
     S.text = text;
     if (!S.text.trim()) S.lit = [];
-    both(sync);
+    both(sync); stash();
     var f = field(root);
     if (f) { f.focus(); try { f.setSelectionRange(f.value.length, f.value.length); } catch (e) {} }
     paint(root);
@@ -287,7 +319,7 @@
   function landed(root, j, url, token){
     var K = window._mineKit, phone = isSheet(root);
     addName(j.proj);
-    S.text = ''; S.lit = []; S.all = false; S.gal = 'todo'; S.open = false;
+    S.text = ''; S.lit = []; S.all = false; S.gal = 'todo'; S.open = false; stash();
     both(sync); both(function(x){ err(x, ''); paint(x); });
     if (phone) { if (window.esqSheet) window.esqSheet.close(); }
     else { var x = field(root); if (x) x.focus(); }
@@ -312,7 +344,7 @@
     if (!tpl || !window.esqSheet || !window.esqSheet.open(tpl.innerHTML, {label: SHEET})) return false;
     var sh = sheet();
     if (!sh) return false;
-    sync(sh); paint(sh);
+    sync(sh); paint(sh); mark(sh);
     var f = field(sh);
     if (f) { f.focus(); try { f.setSelectionRange(f.value.length, f.value.length); } catch (e) {} }
     return true;
@@ -332,12 +364,12 @@
     S.text = e.target.value;
     if (!S.text.trim()) S.lit = [];
     S.open = true;
-    paint(root);
+    paint(root); stash();
   });
   document.addEventListener('change', function(e){
     var t = e.target, root = rootOf(t);
     if (!root) return;
-    if (t.matches('select[data-mol-gal]')) { S.gal = t.value; return; }
+    if (t.matches('select[data-mol-gal]')) { S.gal = t.value; stash(); return; }
     if (t.matches('[data-mol-date]') && /^\d{4}-\d{2}-\d{2}$/.test(t.value)) {
       var v = t.value, b = {k: 'due', date: v, put: '~' + (+v.slice(5, 7)) + '/' + (+v.slice(8))};
       setText(root, L.put(S.text, b, read()));
@@ -384,7 +416,7 @@
     if (!root) return;
     var r, b;
     if (t.hasAttribute('data-mol-send')) { send(root); return; }
-    if (t.hasAttribute('data-mol-gal-b')) { S.gal = t.getAttribute('data-mol-gal-b'); both(sync); return; }
+    if (t.hasAttribute('data-mol-gal-b')) { S.gal = t.getAttribute('data-mol-gal-b'); both(sync); stash(); return; }
     if (t.hasAttribute('data-mol-lit')) {
       r = read();
       var raw = r.raw[t.getAttribute('data-mol-lit')];

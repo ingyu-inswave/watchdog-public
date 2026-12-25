@@ -1,10 +1,10 @@
 """미리 짓기 대상의 그리기 한 자리 `console.render_target`(이슈 #20060 판 3 작업 3).
 
-라우트가 낸 본문과 `render_target(열쇠, target_ctx(열쇠))` 본문이 같은 바이트인지 대상마다 잰다. 그리는 사이 시각이 넘어가
-(초·분 경계, 첫 라우트의 열람 기록·캐시 데우기) 갈릴 수 있어 A(직접) → B(라우트) → A′(직접)로 재고, A == A′ 일 때만 B 와 견준다(세 번까지).
+라우트가 낸 본문과 `render_target(열쇠, target_ctx(열쇠))` 본문이 같은 바이트인지 대상마다 잰다. 그리는 사이 상대 시각이 넘어가
+갈릴 수 있어 A(직접) → B(라우트) → A′(직접)로 재고, A == A′ 일 때만 B 와 견준다(`helpers.drawn_between`). 캐시는 `env` 가 한 번씩
+그려 채워 두고 나이를 세운다(이슈 #20719).
 그리고 — 심은 스레드 지역 값이 끝나면(예외여도) 심기 전으로 돌아가는지, ctx 가 JSON 을 오가도 같은 바이트인지."""
 import json
-import re
 import time
 
 import pytest
@@ -16,7 +16,7 @@ import console
 import flow_view
 import tracker
 import ui
-from helpers import LiveConsole
+from helpers import LiveConsole, drawn_between, freeze_ages, same_body, settle_caches, still
 
 ROW = {"id": "deadbeef", "kind": "background", "state": "working", "name": "#1 일"}
 
@@ -39,7 +39,8 @@ def _clean_thread_locals():
 
 @pytest.fixture
 def env(monkeypatch):
-    """이슈 하나, 데운 세션 캐시, 감시기 없음(번호 `(BOOT, 0)`), 갱신 걸기 막음."""
+    """이슈 하나, 데운 세션 캐시, 감시기 없음(번호 `(BOOT, 0)`), 갱신 걸기 막음. 대상마다 한 번씩 그려 캐시 파일이 찼고 뒤 갱신이
+    끝난 상태다(이슈 #20719) — 그 뒤로는 캐시가 나이를 먹지 않아 두 판 사이에 바뀌지 않는다."""
     monkeypatch.setattr(changes, "_W", None)
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
     monkeypatch.setattr(console, "_agents_refresh_bg", lambda min_gap=0.0: None)
@@ -49,9 +50,12 @@ def env(monkeypatch):
     finally:
         conn.close()
     saved = dict(console._agents_cache)
-    console._agents_cache.update(rows={ROW["id"]: ROW}, at=time.time(), err=None)
+    console._agents_cache.update(rows={ROW["id"]: ROW}, at=freeze_ages(monkeypatch), err=None)
     try:
         with LiveConsole() as lc:
+            for path in _targets(iid):
+                assert lc.get(path)[0] == 200, path
+            settle_caches()
             yield lc, iid
     finally:
         console._agents_cache.clear()
@@ -64,19 +68,13 @@ def _direct(path):
 
 
 def _still(got):
-    """머지 띠의 지금 시각(`data-mpnow`, epoch 초)만 지운 (코드, 본문) — 바쁜 기계에서는 그리기 한 번이 1초를 넘어 세 번 다 흔들린다."""
-    return got[0], re.sub(r'data-mpnow="\d+"', 'data-mpnow="0"', got[1])
+    return got[0], still(got[1])
 
 
-def _same(lc, path):
-    for _ in range(3):
-        a = _still(_direct(path))
-        code, body = _still(lc.get(path))
-        a2 = _still(_direct(path))
-        if a == a2:
-            assert (code, body) == a, path
-            return a
-    pytest.fail(f"직접 그리기가 세 번 다 흔들렸다: {path}")
+def _same(draw, other, what):
+    a, got = drawn_between(lambda: _still(draw()), lambda: _still(other()), what)
+    same_body(a, got, what)
+    return a
 
 
 def _targets(iid):
@@ -86,7 +84,7 @@ def _targets(iid):
 def test_route_body_is_render_target_body(env):
     lc, iid = env
     for path in _targets(iid):
-        code, body = _same(lc, path)
+        code, body = _same(lambda: _direct(path), lambda: lc.get(path), path)
         assert code == 200 and body, path
     assert "미리 짓기 이슈" in _direct(f"/issues/{iid}")[1]
 
@@ -96,12 +94,8 @@ def test_slot_form_is_the_slot_route_body(env):
     lc, iid = env
     for path in ("/issues", "/merge", f"/issues/{iid}"):
         key = (path, None, "slot", None)
-        for _ in range(3):
-            a = _still(console.render_target(key, console.target_ctx(key)))
-            got = _still(lc.get(path + "?wdslot=1"))
-            if a == _still(console.render_target(key, console.target_ctx(key))):
-                break
-        assert got == a and '<body class="slot"' in a[1] and '<body class="slot"' not in _direct(path)[1], path
+        a = _same(lambda: console.render_target(key, console.target_ctx(key)), lambda: lc.get(path + "?wdslot=1"), key)
+        assert '<body class="slot"' in a[1] and '<body class="slot"' not in _direct(path)[1], path
     assert not ui.slot_on()
 
 
@@ -121,20 +115,15 @@ def test_ctx_round_trips_through_json(env):
     for path in _targets(iid):
         key = (path, None, True, None)
         ctx = console.target_ctx(key)
-        want = console.render_target(key, ctx)
         key2, ctx2 = json.loads(json.dumps([key, ctx]))
         assert isinstance(key2, list) and isinstance(ctx2["stamp"], list)
-        got = console.render_target(key2, ctx2)
-        if got != want:                                    # 시각이 넘어갔으면 한 번 더
-            want = console.render_target(key, ctx)
-            got = console.render_target(key2, ctx2)
-        assert got == want, path
+        _same(lambda: console.render_target(key, ctx), lambda: console.render_target(key2, ctx2), path)
 
 
 def test_ctx_schema(env):
     _lc, iid = env
     ctx = console.target_ctx((f"/issues/{iid}", None, True, None))
-    assert set(ctx) == {"token", "stamp", "dv", "agents", "shell", "fails", "repos", "day"}
+    assert set(ctx) == {"token", "stamp", "dv", "agents", "shell", "fails", "repos", "day", "lost"}
     assert ctx["repos"] == {"gen": config.REPOS_GEN, "default": config.MERGE_REPO_DEFAULT}       # 등록 판(이슈 #20089)
     assert ctx["token"] == "tok" and ctx["stamp"] == [changes.BOOT, 0] and ctx["dv"] is None
     assert ctx["agents"]["rows"] == {ROW["id"]: ROW} and ctx["agents"]["error"] == ""
@@ -281,12 +270,11 @@ def test_relay_route_body_is_render_target_body(env):
     prefix = "/watchdog/c/alice"
     for path in ("/issues", "/merge", f"/issues/{iid}"):
         key = (path, prefix, True, None)
-        for _ in range(3):
-            a = console.render_target(key, console.target_ctx(key))
-            got = _relay_get(path, prefix)
-            if a == console.render_target(key, console.target_ctx(key)):
-                break
-        assert got == (a[0], _outside(a[1], prefix)), path
+
+        def direct(key=key):
+            code, body = console.render_target(key, console.target_ctx(key))
+            return code, _outside(body, prefix)
+        a = _same(direct, lambda: _relay_get(path, prefix), key)
         assert f"{prefix}/" in a[1], path
 
 

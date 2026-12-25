@@ -298,6 +298,9 @@ repo_dir = ""
 # DB 문 시험(이슈 #20676). true 면 관제소 PC 가 자기에게 다리를 놓고, 콘솔 같은 파일 곁의 프로그램 밖에는 DB 를 문으로 연다.
 # 켠 직후 bin/pc-link ensure 를 친다(문이 없으면 여는 프로그램이 60초 뒤 실패한다). 절차는 docs/deploy.md 「DB 문과 다리」.
 # loopback = false
+# true 면 그 다리로 이 PC 의 세션 파일을 ~/.watchdog/mirror/loopback 에도 받아 적는다(거울 시험). loopback 이 켜져 있어야 한다.
+# 이 칸을 아는 판을 배포한 뒤에 켠다. 켜거나 끈 뒤 bin/pc-link ensure 를 친다. 다리만 다시 뜨고, 끄면 받아 둔 것을 지운다.
+# loopback_mirror = false
 
 [pcrun.sync]
 # PC 로 함께 보낼 것(이슈 #20228) — 저장소 선언 [pcrun.kinds.<종류>] 의 sync 이름 → 이 머신의 파일·디렉터리 경로.

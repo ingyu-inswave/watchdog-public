@@ -106,6 +106,7 @@ def test_session_count(tmp_path, monkeypatch):
         {"bg": "c", "cwd": str(tmp_path / "repo-other"), "spare": False},
         {"bg": "d", "cwd": str(repo), "spare": True},
         {"bg": "e", "cwd": "", "spare": False},
+        {"bg": "f", "cwd": str(repo), "spare": False, "pc": "w1"},      # 다른 PC 의 같은 이름 폴더
     ]
     monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: rows)
     monkeypatch.setattr(sessionlist, "job_state", lambda bg: None)

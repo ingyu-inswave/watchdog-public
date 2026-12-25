@@ -199,7 +199,7 @@ def _form(token, f, errors, *, link_id="", stop=True, typed=False):
     fix_btn = (f'<button type="button" class="btn sm ghost" data-a="fix" data-u="{_as_is(fix)}">'
                f'{fix[:fix.index("://") + 3]} 붙이기</button>' if fix else "")
     return (f'<form class="lk-form" method="post" action="{ui.base()}/settings/links/{"edit" if link_id else "add"}" novalidate '
-            f'data-form="{slot}"{" data-fresh-hold" if typed else ""}>'
+            f'data-form="{slot}" data-draft="link:{slot}"{" data-fresh-hold data-draft-redrawn" if typed else ""}>'
             f'{ui.hidden("token", token)}{ui.hidden("id", link_id) if link_id else ""}'
             + _field(pre + "n", "이름", "name", f["name"], e.get("name"), f' maxlength="{mylinks.NAME_MAX}"')
             + _field(pre + "u", "주소", "url", f["url"], e.get("url"),

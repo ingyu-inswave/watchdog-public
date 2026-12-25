@@ -192,7 +192,7 @@
     send(key,{act:act}).then(function(r){
       delete busy[key];
       if(!r.ok&&!r.row)return failed(rowOf(key),key,'저장하지 못했다',why(r),function(){mine(key,act);});
-      /* 바로 거는 카드(보기·데스크톱 창)는 화면을 새로 그려야 팀 값이 걸린다 — 저장 전 칸이 있으면 줄만 바꾸고 다음에 여는 화면부터 선다 */
+      /* 바로 거는 카드(보기·데스크톱 창)는 화면을 새로 그려야 팀 값이 걸린다 — 이 기기에 못 남긴 칸이 있으면 줄만 바꾸고 다음에 여는 화면부터 선다 */
       if(r.ok&&act==='follow'&&live&&!(window.wdSetBar&&window.wdSetBar.n&&window.wdSetBar.n())){
         location.href=landUrl(location.pathname,location.search,key);return;
       }
@@ -215,7 +215,7 @@
     if(!row||!s||busy[key]||!window.wdTeamPanel)return;
     seen=seenOf(row);c=ctlOf(row);h=row.querySelector('.set-h div.meta');
     value=seen?seen.v:norm(s,c?valOf(c):s.f);
-    window.wdTeamPanel.open({title:(seen?'팀 값 바꾸기':'팀에 걸기')+' — '+s.l,field:field(s,value),facts:facts(s,seen,row.getAttribute('data-mine')),
+    window.wdTeamPanel.open({keep:'team-set:'+key,title:(seen?'팀 값 바꾸기':'팀에 걸기')+' — '+s.l,field:field(s,value),facts:facts(s,seen,row.getAttribute('data-mine')),
       help:h?h.innerHTML:'',def:'팀원이 고른 값이 먼저다',lock:'나까지 모두 이 값만 쓴다',value:value,mode:seen?seen.m:'default',
       effect:s.r?function(v){return effect(s,v);}:null,
       button:function(st){return button(s,{seen:seen,value:st.value,mode:st.mode,ack:st.ack,busy:st.busy});},

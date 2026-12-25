@@ -157,7 +157,7 @@ def test_pinned_repair_issue_is_not_a_pin_row_or_a_talk_top_line(cold_sessions):
 
 def test_pin_rows_chain_shows_open_member_and_orders_by_min_pinned_rank(cold_sessions, monkeypatch):
     """사슬(머지 전 리뷰) — 고정한 닫힌 시작점 a(차례 3) → 고정한 닫힌 a2(차례 1) → 열린 a3(고정 아님, 표시 이슈). 행은 a3 으로
-    서고 고정이며, 차례는 고정 구성원 최솟값(1)이라 단독 고정 b(차례 2)보다 앞이다."""
+    서고 고정이며, 차례는 고정 구성원 최솟값(1)이라 단독 고정 b(차례 2)보다 앞이다. 일이 안 끝난 시작점 a 는 제 행으로 선다(이슈 #20657)."""
     conn = tracker.connect()
     try:
         a = new_issue(conn, "사슬 시작")
@@ -173,9 +173,9 @@ def test_pin_rows_chain_shows_open_member_and_orders_by_min_pinned_rank(cold_ses
         got = fv.pin_rows(conn, now=NOW)
     finally:
         conn.close()
-    assert [r["iid"] for r in got] == [a3, b]
+    assert [r["iid"] for r in got] == [a3, b, a]
     chain = got[0]
-    assert chain["pin"] is True and chain["pin_rank"] == 1 and set(chain["member_ids"]) == {a, a2, a3}
+    assert chain["pin"] is True and chain["pin_rank"] == 1 and set(chain["member_ids"]) == {a2, a3}
 
 
 # ── flow_view.render_list ───────────────────────────────────────────────────

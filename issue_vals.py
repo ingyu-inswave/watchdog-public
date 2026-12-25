@@ -98,6 +98,8 @@ def _why_not(conn, row, *, will, capped) -> str:
         return "예약한 날에 뜬다"
     if tracker.NO_LAUNCH_TAG in tags:
         return "사람이 띄울 판이라 저절로 뜨지 않는다"
+    if far := launchgate.far(conn, iid):
+        return far
     if capped or (not tracker.team_auto_here(conn, iid) and not defaults.get(conn, "launch.team_auto")):
         return _OFF
     if will:            # 막는 것이 없는데 저장소만 비었다

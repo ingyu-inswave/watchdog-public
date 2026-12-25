@@ -1,6 +1,8 @@
 """다리(이슈 #20676 판 2) — 끊기면 다시 잇나, 거절과 끊김을 가르나, 끝날 때 아무것도 안 남기나. 그리고 유닛을 띄우고 걷는 `ensure`.
 
 유닛은 가짜 `systemctl`·`systemd-run` 으로만 잰다. ssh 도 가짜이고(`link_fake`) 마지막 시험 하나만 진짜 `ssh localhost` 를 쓴다."""
+import ast
+import contextlib
 import json
 import os
 import re
@@ -18,14 +20,17 @@ import time
 import pytest
 
 import dbdoor
+import helpers
+import mirror
 import owner
 import pcagent
 import pclink
 import pcs
+import sessfacts
 import sitecfg
 import tracker
 import wdhome
-from link_fake import WD, Far, ask, wait
+from link_fake import CODE, WD, Far, ask, wait
 
 HEAD = """
 import sys
@@ -47,12 +52,13 @@ def far():
 
 
 class Bridge:
-    def __init__(self, far, *, loopback=True, const=None, name="t", **env):
+    def __init__(self, far, *, loopback=True, const=None, name="t", feed=False, stale=0, **env):
         self.far, self.name = far, name
-        argv = ["run", "--name", name, "--target", "box"] + (["--loopback"] if loopback else ["--key", "/k", "--ssh-config", "/c"])
+        argv = ["run", "--name", name, "--target", "box"] + (["--loopback"] if loopback else ["--key", "/k", "--ssh-config", "/c"]) + ["--feed"] * feed
         if not loopback:
             env["FAKE_FAR"] = far.far
-        self.p = far.spawn([sys.executable, "-c", HEAD.format(wd=WD, const=dict(FAST, **(const or {})), argv=argv)], env=far.env(**env))
+        head = HEAD.replace("import pclink", f"import pclink, mirror; mirror.LOST_SEC = {stale}") if stale else HEAD
+        self.p = far.spawn([sys.executable, "-c", head.format(wd=WD, const=dict(FAST, **(const or {})), argv=argv)], env=far.env(**env))
 
     def row(self):
         try:
@@ -232,9 +238,242 @@ def test_pushed_bytes_arrive_whole(far):
     assert head["blob"] == "nope" and head["len"] == len(tail) == 300000
     said = []
     link.took = lambda *a: said.append(a)
-    link._heard(json.dumps({"blob": "nope", "ok": False, "code": "unknown-blob"}).encode())
-    link._heard(b"Welcome to box")
+    link._heard({"blob": "nope", "ok": False, "code": "unknown-blob"}, b"")
     assert said == [("nope", False, "unknown-blob")] and not link.linked
+
+
+# ── 거울 ──────────────────────────────────────────────────────────────────
+
+LIVE = "send({'feed': 'live'}, b'{\"rows\": [{\"sid\": \"s1-local\"}], \"boot\": \"b\"}')\n"
+
+
+@pytest.fixture
+def fed():
+    f = Far(more=CODE)
+    yield f
+    f.close()
+
+
+def live(far, pc):
+    try:
+        with open(os.path.join(far.home, "mirror", pc, "live.json"), encoding="utf-8") as f:
+            return json.load(f)["rows"]
+    except FileNotFoundError:
+        return None
+
+
+def test_the_door_only_loopback_has_no_mirror(fed):
+    """지금 운영에서 도는 꼴. 새 코드가 곁에 있어도 자식도 폴더도 상태 칸도 안 생긴다."""
+    fed.feeder(LIVE)
+    fed.door()
+    b = Bridge(fed)
+    b.until(pclink.LINKED)
+    wait(lambda: b.row().get("slim", {}).get("why"))                # 이어진 뒤 한참 — DB 가 없어 사본을 못 짓는다
+    time.sleep(0.5)
+    assert ask(fed.home) == b"PING" and fed.fed("pids") == [] and "mirror" not in b.row()
+    assert not os.path.exists(os.path.join(fed.home, "mirror")) and "feed" not in fed.calls()[0][-1]
+
+
+@pytest.mark.parametrize("loopback", [True, False])
+def test_the_mirror_stands(fed, loopback):
+    if not loopback:
+        fed.owner(fed.home, True, 1)
+        fed.owner(fed.far, False, 1)
+        os.mkdir(os.path.join(fed.far, "run"), 0o700)
+    data = b"x" * 70000
+    fed.feeder(LIVE + f"send({{'feed': 'add', 'f': 'projects/p/a.jsonl', 'at': 0, 'mtime': 5}}, {data!r})\n"
+               "send({'feed': 'add', 'f': 'projects/p/b.jsonl', 'at': 0, 'mtime': 5}, b'y')\nsend({'feed': 'ask', 'f': 'jobs/x/state.json'})\n")
+    b = Bridge(fed, loopback=loopback, feed=True, name="w1")
+    row = wait(lambda: (r := b.row()).get("mirror", {}).get("live") and r)
+    assert row["state"] == pclink.LINKED and row["mirror"]["why"] == "" and fed.calls()[0][-1].endswith(" feed=w1")
+    wait(lambda: {"at", "ack"} <= {x["feed"] for x in fed.fed("heard")} and max(x.get("n", 0) for x in fed.fed("heard")) == 70045)     # 마지막 한 바이트까지
+    assert live(fed, "w1") == [{"sid": "s1-local"}]
+    with open(os.path.join(fed.home, "mirror", "w1", "projects", "p", "a.jsonl"), "rb") as f:
+        assert f.read() == data
+    assert {"feed": "at", "f": "jobs/x/state.json", "size": 0, "tail": ""}.items() <= next(x for x in fed.fed("heard") if x["feed"] == "at").items()
+    b.p.terminate()
+    assert b.p.wait(10) == 0 and b.row()["mirror"]["bytes"] >= 0
+    wait(lambda: not fed.living())
+    assert live(fed, "w1")                              # 다리가 끝나도 받아 둔 것은 남는다
+
+
+def test_a_reborn_feeder_starts_counting_from_zero(fed):
+    fed.feeder(LIVE + "if len(open(os.path.join(D, 'pids')).readlines()) == 1: raise KeyError('비밀')\n")
+    b = Bridge(fed, feed=True)
+    wait(lambda: fed.fed("heard"))
+    assert [x["n"] for x in fed.fed("heard")] == [len(b'{"rows": [{"sid": "s1-local"}], "boot": "b"}')]
+    wait(lambda: b.row()["mirror"]["why"] == "")
+    assert b.row()["state"] == pclink.LINKED and len(fed.calls()) == 1
+
+
+def test_a_dead_feeder_is_told_and_the_link_stays(fed):
+    fed.door()
+    b = Bridge(fed, feed=True)                          # 코드가 없다
+    wait(lambda: "관제소 코드" in b.row().get("mirror", {}).get("why", ""))
+    assert b.row()["state"] == pclink.LINKED and ask(fed.home) == b"PING" and live(fed, "t") is None
+    fed.feeder(LIVE)
+    wait(lambda: b.row()["mirror"]["live"] and not b.row()["mirror"]["why"])
+
+
+def test_a_full_disk_is_told_and_the_link_stays(fed):
+    fed.door()
+    os.mkdir(os.path.join(fed.home, "mirror"), 0o500)
+    fed.feeder("while True:\n    " + LIVE + "    time.sleep(0.1)\n")
+    b = Bridge(fed, feed=True)
+    wait(lambda: "Permission denied" in b.row().get("mirror", {}).get("why", ""))
+    assert b.row()["state"] == pclink.LINKED and ask(fed.home) == b"PING" and b.row()["mirror"]["live"] == ""
+    os.chmod(os.path.join(fed.home, "mirror"), 0o700)
+    wait(lambda: not b.row()["mirror"]["why"] and b.row()["mirror"]["live"])
+    assert len(fed.calls()) == 1
+
+
+def test_a_stale_list_says_why_without_any_message(fed):
+    """feeder 가 산 채로 멎었다 — 아무 말도 안 온다. 산 목록이 다시 오면 까닭이 지워진다."""
+    fed.door()
+    fed.feeder(LIVE + "import signal\nos.kill(os.getpid(), signal.SIGSTOP)\nwhile True:\n    " + LIVE + "    time.sleep(0.1)\n")
+    b = Bridge(fed, feed=True, stale=0.7)
+    wait(lambda: "산 목록" in b.row().get("mirror", {}).get("why", ""))
+    row = b.row()
+    assert row["state"] == pclink.LINKED and row["mirror"]["live"] and row["mirror"]["live"] in row["mirror"]["why"] and ask(fed.home) == b"PING"
+    os.kill(fed.fed("pids")[0], signal.SIGCONT)
+    wait(lambda: b.row()["mirror"]["why"] == "")
+    assert len(fed.fed("pids")) == 1 == len(fed.calls())
+
+
+def test_a_list_that_never_comes_or_is_wrong_says_why(home, monkeypatch):
+    pclink._make_run()
+    link, now = pclink.Link("w1", "box", feed=True), [100.0]
+    monkeypatch.setattr(pclink.time, "monotonic", lambda: now[0])
+    link.linked, m = True, link.mirror
+    m.fresh()
+    link._heard({"feed": "up", "n": 1}, b"")
+    assert m.turn(100.0) == 100.0 + mirror.LOST_SEC and m.row["why"] == ""
+    now[0] = 111.0
+    link._heard({"feed": "live"}, b"[]")                # 꼴이 틀려 안 섰다
+    assert m.turn(111.0) > 1e9 and "산 목록" in m.row["why"] and m.row["live"] == ""
+    link._heard({"feed": "live"}, b"[]")
+    assert "산 목록" in m.row["why"]
+    link._heard({"feed": "live"}, b'{"rows": [], "boot": "b"}')
+    assert m.row["why"] == "" and m.row["live"] and m.turn(112.0) == 111.0 + mirror.LOST_SEC
+    now[0] = 115.0                                      # 틀린 행이 섞여도 산 목록은 섰고, 그 뒤에 안 오면 안 온다고 한다
+    link._heard({"feed": "live"}, b'{"rows": [{"sid": "a/b"}], "boot": "b"}')
+    assert "번호" in m.row["why"] and m.turn(116.0) == 115.0 + mirror.LOST_SEC
+    now[0] = 126.0
+    assert m.turn(126.0) > 1e9 and "안 온다" in m.row["why"]
+    link._heard({"feed": "down", "why": "까닭"}, b"")
+    m.turn(999.0)
+    assert m.row["why"] == "까닭"                       # 더 나은 까닭을 안 덮는다
+
+
+OLD = CODE + "import re\npcagent.AGENT_VERSION = 8\npcagent._LINK_FEED_RE = re.compile('(?!)')\n"
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_an_old_agent_is_linked_without_the_mirror(ready):
+    f = Far(more=OLD)
+    try:
+        f.owner(f.home, True, 1)
+        f.owner(f.far, False, 1)
+        f.door()
+        if ready:
+            os.mkdir(os.path.join(f.far, "run"), 0o700)
+        b = Bridge(f, loopback=False, feed=True, name="w1")
+        b.until(pclink.LINKED)
+        assert ask(f.far) == b"PING" and "판 8" in b.row()["mirror"]["why"] and not os.path.exists(os.path.join(f.home, "mirror"))
+        words = [(c[-1].endswith(" feed=w1"), "-R" in c) for c in f.calls()]
+        assert words == ([(True, True), (False, True)] if ready else [(True, True), (True, False), (False, False), (False, True)])
+        [sshd] = [p for p in f.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+        os.kill(sshd, signal.SIGKILL)
+        wait(lambda: len(f.calls()) >= len(words) + 2)  # 그사이 새것이 됐을 수 있어 다시 물어본다
+        assert f.calls()[len(words)][-1].endswith(" feed=w1") and not f.calls()[-1][-1].endswith(" feed=w1")
+        b.until(pclink.LINKED)
+    finally:
+        f.close()
+
+
+def test_the_flood_does_not_delay_pulses_and_the_small_copy(fed):
+    """feeder 가 5MB 를 쏟는 동안 작은 사본이 오가고 다리가 이어져 있다. 맥박이 막히면 1초 만에 끊긴다."""
+    fed.owner(fed.home, True, 1)
+    fed.owner(fed.far, False, 1)
+    os.mkdir(os.path.join(fed.far, "run"), 0o700)
+    tracker.connect(os.path.join(fed.home, "tracker.db")).close()
+    fed.feeder("go = os.path.join(D, 'go')\nwhile not os.path.exists(go): time.sleep(0.01)\n"
+               "for i in range(80):\n    send({'feed': 'add', 'f': 'projects/p/a.jsonl', 'at': i * 65536, 'mtime': 1}, b'x' * 65536)\n    time.sleep(0.02)\n"
+               "note('done', '1')\n")
+    b = Bridge(fed, loopback=False, feed=True, name="w1", const={"QUIET_SEC": 1, "SLIM_SEC": 0.1})
+    b.until(pclink.LINKED)
+    open(os.path.join(fed.d, "code", "go"), "w").close()
+    wait(lambda: b.row().get("slim", {}).get("at"))
+    slim_during = not fed.fed("done")
+    wait(lambda: fed.fed("done"))
+    path = os.path.join(fed.home, "mirror", "w1", "projects", "p", "a.jsonl")
+    wait(lambda: os.path.exists(path) and os.path.getsize(path) == 80 * 65536)
+    assert slim_during and len(fed.calls()) == 1 and os.path.exists(os.path.join(fed.far, "tracker.db"))
+
+
+@pytest.mark.parametrize("loose", [True, False])
+def test_words_before_the_link_may_be_anything(loose):
+    f = pcagent._Frames(loose=loose)
+    raw = b'Welcome to box\n[1]\n{"len": -1}\n{"ok": true, "link": 1}\n'
+    if loose:
+        assert list(f.feed(raw)) == [({"ok": True, "link": 1}, b"")]
+    else:
+        with pytest.raises(pcagent.Refusal):
+            list(f.feed(raw))
+
+
+def test_an_unwritable_reason_does_not_kill_the_link(home):
+    pclink._make_run()
+    link = pclink.Link("w1", "box", feed=True)
+    link._heard({"feed": "down", "why": "먼저"}, b"")    # 이어지기 전의 말은 안 받는다
+    assert link.mirror.row["why"] == ""
+    link.linked = True
+    link._heard({"feed": "live"}, b"{}")                # `up` 앞의 말도
+    link._heard({"feed": "down", "why": "a\ud800\n\nb" + "c" * 999}, b"")
+    assert json.loads((home / "run" / "link-w1.json").read_text())["mirror"]["why"].startswith("a? b") and len(link.mirror.row["why"]) == 300
+    assert not (home / "mirror").exists()
+
+
+def test_the_real_feeder_and_sink():
+    """진짜 `feeder.py` 가 가짜 세션 하나를 거울에 세운다. 다리가 끊겼다 이어져도 처음부터 다시 안 보내고 바이트까지 같다."""
+    far = Far()
+    try:
+        conf, sid = os.path.join(far.d, ".claude"), "aaaaaaaa-0000-4000-8000-000000000001"
+        proj = os.path.join(conf, "projects", "-home-x")
+        os.makedirs(proj)
+        rec = os.path.join(proj, sid + ".jsonl")
+        line = json.dumps({"type": "user", "uuid": "u", "message": {"role": "user", "content": "가" * 300}}, ensure_ascii=False).encode() + b"\n"
+        with open(rec, "wb") as f:
+            f.write(line * 3000)
+        proc = far.spawn(["sleep", "300"])
+        os.makedirs(os.path.join(conf, "sessions"))
+        helpers.write_session(os.path.join(conf, "sessions"), sid, pid=proc.pid, proc_start=pcagent._who(proc.pid)[2])
+        far.door()
+        b = Bridge(far, feed=True, name="loopback", HOME=far.d)
+        rows = wait(lambda: live(far, "loopback"))
+        assert [r["sid"] for r in rows] == [sid]
+        copy = os.path.join(far.home, "mirror", "loopback", "projects", "-home-x", sid + ".jsonl")
+
+        def same():
+            with open(rec, "rb") as x, contextlib.suppress(FileNotFoundError), open(copy, "rb") as y:
+                return x.read() == y.read()
+        wait(same)
+        wait(lambda: os.path.exists(os.path.join(far.home, "mirror", "loopback", "facts", sid + ".json")))
+        inode, got = os.stat(copy).st_ino, b.row()["mirror"]["bytes"]
+        [sshd] = [p for p in far.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+        os.kill(sshd, signal.SIGKILL)
+        with open(rec, "ab") as f:
+            f.write(line * 10)
+        wait(same)
+        assert os.stat(copy).st_ino == inode and len(far.calls()) == 2      # 제자리에 이어 붙였다
+        assert ask(far.home) == b"PING"
+        wait(lambda: b.row()["mirror"]["bytes"] >= got)
+        assert b.row()["mirror"]["bytes"] < 2 * len(line) * 3000
+        b.p.terminate()
+        assert b.p.wait(10) == 0
+        wait(lambda: not [p for p in far.living() if p != proc.pid])
+    finally:
+        far.close()
 
 
 # ── 유닛 ──────────────────────────────────────────────────────────────────
@@ -297,8 +536,9 @@ def home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def site(home, monkeypatch):
-    def put(on):
-        (home / "site.toml").write_text(f"[pc]\nloopback = {'true' if on else 'false'}\n", encoding="utf-8")
+    def put(on, mirror=None):
+        more = "" if mirror is None else f"loopback_mirror = {'true' if mirror else 'false'}\n"
+        (home / "site.toml").write_text(f"[pc]\nloopback = {'true' if on else 'false'}\n{more}", encoding="utf-8")
         monkeypatch.setattr(sitecfg, "_cache", None)    # 프로세스마다 한 번 읽는다
     return put
 
@@ -386,6 +626,111 @@ def test_deploy_leaves_an_unchanged_door_alone(home, site, sysd, tmp_path, monke
     assert pclink.restart(if_changed=True) == "" and not sysd.calls("systemd-run")
     site(False)
     assert pclink.restart(if_changed=True) == "" and not sysd.up()      # 배포가 설정을 껐으면 걷는다
+
+
+def test_mirror_on_and_off_touch_the_link_only(home, site, sysd, tmp_path, monkeypatch):
+    """문은 그대로 두고 다리만 다시 띄운다. 끄면 받아 둔 `mirror/loopback` 만 지운다."""
+    d = tmp_path / "deployed"
+    d.mkdir()
+    for f in (*pclink.UNIT_CODE, *pclink.FEED_CODE):
+        (d / f).parent.mkdir(parents=True, exist_ok=True)
+        (d / f).write_text(f + ' "--feed"')
+    monkeypatch.setattr("config.DEPLOY_DIR", str(d))
+    site(True)
+    pclink.ensure()
+    door, link = pclink.units()
+    mark = home / "run" / pclink.MARK
+    row = json.loads(mark.read_text())
+    assert row.pop("feed") == ""
+    mark.write_text(json.dumps(row))                    # 판 2 가 적은 표지에는 그 칸이 없다
+    sysd.clear()
+    for f in pclink.FEED_CODE:
+        (d / f).write_text(f + "새 코드")                # 거울이 꺼졌으면 아무 까닭도 아니다
+    assert pclink.ensure() == "" == pclink.restart(if_changed=True)
+    assert {c[2] for c in sysd.calls()} == {"is-active"}
+    site(True, False)
+    assert pclink.ensure() == "" and not sysd.calls("systemd-run")
+
+    def redone():
+        got = [c[3] if c[0] == "systemctl" else c[4][7:] for c in sysd.calls() if "is-active" not in c]
+        tail = [c[-1] for c in sysd.calls("systemd-run")]
+        sysd.clear()
+        return got, tail
+    redone()
+    site(True, True)
+    for w1 in ("loopback", "w1"):
+        (home / "mirror" / w1).mkdir(parents=True)
+        (home / "mirror" / w1 / "live.json").write_text("{}")
+    assert pclink.ensure() == "" and redone() == ([link, link], ["--feed"]) and (home / "mirror" / "loopback").exists()
+    assert pclink.ensure() == "" == pclink.restart(if_changed=True) and redone() == ([], [])
+    (d / "sessfacts.py").write_text("새 코드")
+    assert pclink.ensure() == "" and redone() == ([], [])                                # 다시 띄우는 것은 배포다
+    assert pclink.restart(if_changed=True) == "" and redone() == ([link, link], ["--feed"])
+    os.unlink(d / "claude-plugin/lib/asktext.py")       # 배포 사본에 없는 파일이 있어도 지문이 선다
+    assert pclink.restart(if_changed=True) == "" and redone() == ([link, link], ["--feed"])
+    assert pclink.restart(if_changed=True) == "" and redone() == ([], [])
+    (d / "dbdoor.py").write_text("새 코드")
+    assert pclink.restart(if_changed=True) == "" and redone()[0] == [door, door, link, link]
+    site(True, False)
+    (sysd.d / "fail-systemctl").write_text("Failed")
+    assert "못 멈췄다" in pclink.ensure() and (home / "mirror" / "loopback").exists()     # 아직 받고 있을 수 있다
+    (sysd.d / "fail-systemctl").unlink()
+    redone()
+    assert pclink.ensure() == "" and redone() == ([link, link], ["--loopback"])
+    assert os.listdir(home / "mirror") == ["w1"]
+    assert pclink.ensure() == "" and redone() == ([], [])
+
+
+def test_every_file_that_shapes_what_the_feeder_sends_restarts_the_link(monkeypatch):
+    """빠지면 고친 배포 뒤에 옛 feeder 가 계속 돌고, 그 사실은 판이 달라 콘솔이 모두 버린다."""
+    wd, read = os.path.dirname(os.path.abspath(pclink.__file__)), []
+
+    def spy(path, *a, **kw):
+        read.append(os.path.relpath(path, wd))
+        return open(path, *a, **kw)
+    monkeypatch.setattr(sessfacts, "open", spy, raising=False)
+    assert sessfacts._fingerprint() == sessfacts.VERSION and len(read) == 4
+    seen = {*pclink.UNIT_CODE, *pclink.FEED_CODE}
+    assert set(read) <= seen and all(os.path.isfile(os.path.join(wd, f)) for f in seen)
+    loaded = set()
+    for f in ("feeder.py", "sessfacts.py", "stuck.py"):
+        with open(os.path.join(wd, f), encoding="utf-8") as src:
+            loaded |= {f"{a.name}.py" for node in ast.parse(src.read()).body if isinstance(node, ast.Import) for a in node.names}
+    # `workledger` 는 떠 두기만 쓰고 자기 거울은 떠 두지 않는다
+    assert {f for f in loaded if os.path.isfile(os.path.join(wd, f))} - seen == {"workledger.py"}
+
+
+def test_an_older_deployed_copy_gets_no_new_word(home, site, sysd, tmp_path, monkeypatch):
+    """설정을 배포보다 먼저 켜고 저장소의 코드로 `ensure` 를 불렀다. 멀쩡한 다리를 안 건드리고, 배포하면 켜진다."""
+    d = tmp_path / "deployed"
+    d.mkdir()
+    for f in (*pclink.UNIT_CODE, *pclink.FEED_CODE):
+        (d / f).parent.mkdir(parents=True, exist_ok=True)
+        (d / f).write_text(f)
+    monkeypatch.setattr("config.DEPLOY_DIR", str(d))
+    site(True)
+    assert pclink.ensure() == ""
+    sysd.clear()
+    site(True, True)
+    assert "배포한 뒤" in pclink.ensure() and {c[2] for c in sysd.calls()} == {"is-active"}
+    assert "배포한 뒤" in pclink.restart() and sysd.calls("systemd-run")[-1][-1] == "--loopback"
+    sysd.clear()
+    (d / "pclink.py").write_text('ap.add_argument("--feed")')
+    assert pclink.restart(if_changed=True) == "" and sysd.calls("systemd-run")[-1][-1] == "--feed"
+
+
+def test_turning_everything_off_drops_the_mirror(home, site, sysd, monkeypatch):
+    site(True, True)
+    pclink.ensure()
+    (home / "mirror" / "loopback").mkdir(parents=True)
+    site(False, True)
+    monkeypatch.setattr(mirror, "forget", lambda pc: (_ for _ in ()).throw(OSError("바쁘다")))
+    assert "거울을 못 지웠다" in pclink.ensure() and (home / "run" / pclink.MARK).exists()
+    monkeypatch.undo()
+    monkeypatch.setenv("WATCHDOG_HOME", str(home))
+    monkeypatch.setenv("PATH", f"{sysd.d}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(sysd.d))
+    assert pclink.ensure() == "" and not (home / "mirror" / "loopback").exists() and not (home / "run" / pclink.MARK).exists()
 
 
 def test_off_waits_for_the_ones_still_connected(tmp_path, home, site, sysd, monkeypatch):
@@ -530,7 +875,7 @@ def db(home, monkeypatch):
     c.close()
 
 
-def test_status(home, site, capsys):
+def test_status(home, site, capsys, monkeypatch):
     rc, out = cli(capsys)
     assert rc == 0 and out == "[pc] loopback: 꺼짐\n"
     site(True)
@@ -539,6 +884,22 @@ def test_status(home, site, capsys):
     (home / "run" / "link-lg.json").write_text("{")
     rc, out = cli(capsys, "status")
     assert rc == 1 and "문(door.sock): 안 듣는다" in out and "프로세스 없음(마지막 말: 이어짐)" in out and "lg — " in out
+    assert "거울" not in out and "loopback_mirror" not in out
+    site(True, True)
+    (home / "run" / "link-loopback.json").write_text(json.dumps({"state": pclink.LINKED, "mirror": {
+        "live": "2026-12-28T10:00:07", "bytes": 12_340_000, "why": "No space left on device"}}))
+    out = cli(capsys, "status")[1]
+    assert "[pc] loopback_mirror: 켜짐" in out and "거울 — 산 목록 2026-12-28T10:00:07, 받은 것 12.3MB, No space left on device" in out
+    held = pclink._held
+    monkeypatch.setattr(pclink, "_held", lambda p: True)        # 꽉 찬 디스크에 까닭을 못 적은 다리 — 산 목록의 나이로 말한다
+    row = {"state": pclink.LINKED, "mirror": {"live": "2026-12-28T10:00:07", "bytes": 1, "why": ""}}
+    (home / "run" / "link-loopback.json").write_text(json.dumps(row))
+    (home / "mirror" / "loopback").mkdir(parents=True)
+    (home / "mirror" / "loopback" / "live.json").write_text('{"v": 1, "pc": "loopback", "rows": [], "boot": "", "at": 1}')
+    assert "초째 안 온다" not in cli(capsys, "status")[1]
+    os.utime(home / "mirror" / "loopback" / "live.json", (time.time() - 60,) * 2)
+    assert re.search(r"산 목록이 6\d초째 안 온다", cli(capsys, "status")[1])
+    monkeypatch.setattr(pclink, "_held", held)
     rc, out = cli(capsys, "status", "--json")
     assert rc == 1 and [x["alive"] for x in json.loads(out)["links"]] == [False, False]
 

@@ -2,11 +2,16 @@
 
 이 표는 문서 예시의 정본이다. 표와 답이 어긋나 지면: 칸을 **더한** 것이면 표만 고친다. 칸을 빼거나 뜻을 바꾼 것이면
 판을 올린다(`/api/tool/v2/`, 설계 5.4) — v1 을 쓰는 바깥 도구가 소리 없이 깨지기 때문이다."""
+import datetime as dt
+import hashlib
 import json
+import re
 
 import pytest
 
+import applink
 import menucount
+import phonefiles
 import tooldoor
 import tooltoken
 import tracker
@@ -23,6 +28,18 @@ SUCCESS = {
     "put_issue_again": ("POST", "/api/tool/v1/issues", 200, {"v": int, "id": int, "created": bool, "state": str, "url": str}),
     "notify": ("POST", "/api/tool/v1/notify", 200, {"v": int, "ok": bool}),
 }
+# 폰 파일 주소 셋(이슈 #20704) — 때는 `now` 의 `at` 과 같은 오프셋 포함 ISO 이거나 null 이다.
+PHONE_SUCCESS = {
+    "phone_files": ("GET", "/api/tool/v1/phone-files", 200, {"v": int, "phones": list}),
+    "phone_deletes": ("GET", "/api/tool/v1/phone-deletes", 200, {"v": int, "deletes": list}),
+}
+PHONE_ITEM = {"id": int, "label": str, "on": bool, "at": (str, NONE), "folders": list}
+FOLDER_ITEM = {"folder": str, "types": list, "keep": bool, "state": str, "count": int, "complete": bool, "at": (str, NONE), "files": list}
+FILE_ITEM = {"name": str, "size": int, "modified": (str, NONE)}
+ASK_ITEM = {"key": str, "folder": str, "name": str, "size": int, "sha256": str, "place": str, "state": str, "why": (str, NONE),
+            "asked_at": str, "done_at": (str, NONE), "keep_until": (str, NONE), "restored_at": (str, NONE), "phone": int}
+ASK_ANSWER = {"v": int, "created": bool, **ASK_ITEM}
+WHEN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\Z")
 ISSUE_ITEM = {"id": int, "title": str, "state": str, "size": (str, NONE), "due": (str, NONE), "url": str, "key": (str, NONE)}
 ERROR = {"v": int, "error": str, "code": str}
 # HTTP → 오류 코드(여덟). 머리를 다는 것은 405(`Allow`)·429(`Retry-After`)다.
@@ -66,7 +83,10 @@ def test_module_constants_match_contract():
         (LIMITS["title"], LIMITS["issue_body"], LIMITS["note_body"]), MSG
     assert tuple(tracker.SIZES) == LIMITS["sizes"], MSG
     assert tooldoor.ENDPOINTS == {"now": {"GET": "now"}, "issues": {"GET": "issues", "POST": "put_issue"},
-                                  "notify": {"POST": "notify"}}, MSG
+                                  "notify": {"POST": "notify"}, "phone-files": {"GET": "phone_files"},
+                                  "phone-deletes": {"GET": "phone_deletes", "POST": "put_phone_delete"}}, MSG
+    assert tooltoken.PHONES == ("off", "list", "delete"), MSG
+    assert (tooltoken.DELETE_DAY_MAX, phonefiles.RESULTS) == (500, ("deleted", "gone", "differs", "failed")), MSG
 
 
 def test_success_shapes(conn, monkeypatch):
@@ -111,6 +131,56 @@ def test_success_shapes(conn, monkeypatch):
     code, obj, _ = _go(m, p, raw, {"title": "t"})
     assert code == want
     _shape(obj, table, "notify")
+
+
+def test_phone_shapes(conn, monkeypatch):
+    applink._CODES.clear()
+    monkeypatch.setattr(applink.notify, "enabled_sinks", lambda env=None: [])
+    pid = applink.who(conn, applink.link(conn, applink.new_code(1000.0), "내 폰", 1000.0)["token"])["id"]
+    epoch, fid, files = "e1" * 8, "f1" * 8, [["a.mp4", 10, 1_700_000_000_000], ["b.mp4", 1, 0]]
+    fp = hashlib.sha256(repr(files).encode()).hexdigest()
+    phonefiles.beat(conn, pid, {"epoch": epoch, "folders": [{"id": fid, "path": "DCIM/Camera", "types": ["mp4"],
+                                                             "keep": True, "state": "ok", "n": 2, "fp": fp}]})
+    phonefiles.put_part(conn, pid, {"epoch": epoch, "folder": fid, "fp": fp, "part": 0, "last": True, "files": files})
+    raw = tooltoken.add(conn, "mover", "read", "delete")
+
+    ask = {"key": "k1", "folder": "DCIM/Camera", "name": "a.mp4", "size": 10, "sha256": "a" * 64}
+    code, obj, _ = _go("POST", "/api/tool/v1/phone-deletes", raw, ask)
+    assert code == 201 and obj["created"] is True
+    _shape(obj, ASK_ANSWER, "phone-deletes(새로)")
+    assert obj["why"] is None and WHEN.match(obj["asked_at"]) and obj["place"] == "", MSG
+    code, obj, _ = _go("POST", "/api/tool/v1/phone-deletes", raw, ask)
+    assert code == 200 and obj["created"] is False
+    _shape(obj, ASK_ANSWER, "phone-deletes(있던 것)")
+
+    m, p, want, table = PHONE_SUCCESS["phone_files"]
+    code, obj, _ = _go(m, p, raw)
+    assert code == want and obj["v"] == 1
+    _shape(obj, table, "phone-files")
+    (ph,) = obj["phones"]
+    _shape(ph, PHONE_ITEM, "phones[]")
+    (folder,) = ph["folders"]
+    _shape(folder, FOLDER_ITEM, "folders[]")
+    for f in folder["files"]:
+        _shape(f, FILE_ITEM, "files[]")
+    assert WHEN.match(ph["at"]) and WHEN.match(folder["at"]) and WHEN.match(folder["files"][0]["modified"]), MSG
+    assert folder["files"][1]["modified"] is None, MSG
+    assert folder["complete"] is True, MSG
+    assert WHEN.match(_go("GET", "/api/tool/v1/now", raw)[1]["at"]), MSG       # `now` 와 같은 꼴
+
+    m, p, want, table = PHONE_SUCCESS["phone_deletes"]
+    code, obj, _ = _go(m, p, raw)
+    assert code == want and obj["v"] == 1
+    _shape(obj, table, "phone-deletes(목록)")
+    for item in obj["deletes"]:
+        _shape(item, ASK_ITEM, "deletes[]")
+
+    phonefiles.beat(conn, pid, {"epoch": ""}, now=dt.datetime.now())              # 폰이 껐다
+    (item,) = _go(m, p, raw)[1]["deletes"]
+    assert (item["state"], item["why"]) == ("failed", "off") and WHEN.match(item["done_at"]), MSG
+    (ph,) = _go("GET", "/api/tool/v1/phone-files", raw)[1]["phones"]
+    assert (ph["on"], ph["folders"]) == (False, []), MSG
+    applink._CODES.clear()
 
 
 def test_error_shapes_all_eight(conn, monkeypatch):

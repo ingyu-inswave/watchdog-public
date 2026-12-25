@@ -63,7 +63,7 @@ def _issues(conn):
     """`{번호: 대화 하나}` — 이슈와 일반 대화 전부. `at` 은 내가 마지막으로 글을 보낸 때(기술지원과 대화는 만든 때도 친다), 없으면 빈 글이다.
     임시 조수는 뺀다. 팀으로 올려 봉한 옛 번호는 새 번호 하나로 접는다 — 내 글은 옛 번호에 남아 있어 그때를 새 번호가 잇는다."""
     sent = dict(conn.execute("SELECT issue_id, MAX(created) FROM issue_session_chat"
-                             f" WHERE {tracker.CHAT_NOT_PRE} AND state<>'withdrawn' GROUP BY issue_id").fetchall())
+                             f" WHERE {tracker.CHAT_MINE} AND state<>'withdrawn' GROUP BY issue_id").fetchall())
     out = {}
     for iid, title, state, tags, kind, created, updated, plain, arch in conn.execute(
             "SELECT i.id, i.title, i.state, i.tags, i.kind, i.created, i.updated, p.issue_id IS NOT NULL, COALESCE(p.archived_at,'')"
@@ -416,6 +416,7 @@ def render_page(token, now=None):
             f'<body class="nochrome sh-doc"><div id="share" data-token="{ui.esc(token)}">'
             f'{_bodies(first_html(got, now) if got else bad_html(), sec)}<template data-sh-bad>{bad_html()}</template></div>'
             # 몸 바로 뒤다 — 앱 안에서 첫 그림이 안내로 번쩍이지 않게 먼저 고른다
+            f'<script src="{ui.addr(ui.KEEP_JS_URL)}"></script>'            # 새 이슈 창의 쓰던 글이 사는 자리(이슈 #20683)
             f'<script src="{ui.addr(ui.SHARE_JS_URL)}"></script><script src="{ui.addr(ui.VIEW_JS_URL)}"></script>'
             f'<script src="{ui.addr(ui.SECRETARY_JS_URL)}"></script>'
             f'<script src="{ui.addr(ui.SECWIN_JS_URL)}"></script><script src="{ui.addr(ui.APPBRIDGE_JS_URL)}"></script></body></html>')

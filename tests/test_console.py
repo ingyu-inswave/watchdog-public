@@ -1,4 +1,4 @@
-import inspect, os, re, shlex, sys, threading
+import gc, inspect, os, re, shlex, sys, threading, weakref
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 import console
@@ -315,6 +315,78 @@ def test_live_agents_cache_and_invalidate(monkeypatch):
     console.live_agents()
     assert calls["n"] == 3
     console.invalidate_agents()               # 다른 테스트로 캐시를 흘리지 않는다
+
+
+class _Body:
+    """요청 하나가 쥔 본문 대역 — 약한 참조로 풀렸는지 본다."""
+
+
+@pytest.fixture()
+def _agents_always_fail(monkeypatch):
+    """조회가 늘 실패하는 콘솔(이슈 #20712). `calls` 는 실제로 물은 횟수, `clock` 은 콘솔이 보는 시각."""
+    st = {"calls": 0, "clock": 1000.0}
+
+    def fail():
+        st["calls"] += 1
+        raise RuntimeError(f"agents 조회 실패(rc=1): {st['calls']}")
+
+    monkeypatch.setattr(dispatch, "agents", fail)
+    monkeypatch.setattr(console.time, "time", lambda: st["clock"])
+    console.invalidate_agents()
+    yield st
+    console.invalidate_agents()
+
+
+def _failing_request(refs):
+    """화면 요청 하나 — 본문을 지역 변수로 쥔 채 `live_agents` 의 실패를 받는다. 사유 글을 돌려준다."""
+    body = _Body()
+    refs.append(weakref.ref(body))
+    try:
+        console.live_agents()
+    except Exception as e:  # noqa: BLE001
+        return str(e)
+    raise AssertionError("실패가 예외로 올라오지 않았다")
+
+
+def test_live_agents_failure_inside_window_keeps_no_request(_agents_always_fail):
+    """2초 창 안에서 되풀이해 던져도 앞 요청의 프레임이 남지 않는다 — 같은 예외 객체를 다시 던지면
+    traceback 이 이어 붙어 요청마다 본문이 쌓였다(이슈 #20712)."""
+    refs = []
+    said = {_failing_request(refs) for _ in range(5)}
+    assert _agents_always_fail["calls"] == 1                    # 창 안에서는 다시 묻지 않는다
+    assert said == {"agents 조회 실패(rc=1): 1"}                # 사유 글은 처음 그대로다
+    gc.collect()
+    assert [r() for r in refs] == [None] * 5
+
+
+def test_live_agents_failure_across_windows_keeps_no_chain(_agents_always_fail):
+    """창을 넘겨 새로 실패할 때마다 앞 실패를 쥔 사슬이 길어지지 않는다(이슈 #20712)."""
+    refs = []
+    for n in range(1, 6):
+        assert _failing_request(refs) == f"agents 조회 실패(rc=1): {n}"
+        _agents_always_fail["clock"] += console._AGENTS_ERR_TTL + 0.1
+    assert _agents_always_fail["calls"] == 5                    # 창이 지나면 다시 묻는다
+    gc.collect()
+    assert [r() for r in refs] == [None] * 5
+
+
+def test_live_agents_failure_force_invalidate_and_wordless_reason(_agents_always_fail, monkeypatch):
+    """`force` 와 무효화는 실패 기억을 건너뛰고, 글 없는 예외는 창 안에서도 종류 이름으로 읽힌다."""
+    st = _agents_always_fail
+    _failing_request([])
+    with pytest.raises(RuntimeError):
+        console.live_agents(force=True)
+    assert st["calls"] == 2
+    console.invalidate_agents()
+    _failing_request([])
+    assert st["calls"] == 3
+
+    def silent():
+        raise TimeoutError()
+
+    monkeypatch.setattr(dispatch, "agents", silent)
+    console.invalidate_agents()
+    assert [console._agents_or_none() for _ in range(2)] == [(None, "TimeoutError")] * 2
 
 
 # --- list_sessions: ssh 전송 실패와 tmux 빈 결과 구분 (2R finding 2) ---

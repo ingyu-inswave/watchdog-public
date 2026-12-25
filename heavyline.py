@@ -4,10 +4,11 @@
 
     {"id", "cls": "merge|batch|session", "repo", "kind", "came": epoch 초(처음 온 때), "bump": 당긴 정도,
      "pc": 도는·불린 PC(없으면 ""), "called": 부른 epoch(안 불렀으면 0), "running": 도나,
-     "can": 갈 수 있는 PC 이름들(`eligible`)}
+     "can": 갈 수 있는 PC 이름들(`eligible`), "same": 같은 시험인지 가르는 열쇠(없거나 "" 면 안 가른다)}
 
 규칙(설계 2.2): 머지, 배치, 세션 차례이고 같은 급은 온 차례다. PC 가 비면 줄의 앞에서부터 그 PC 에서 돌 수 있는 첫 시험이 간다.
-같은 저장소의 머지는 한 번에 하나다. 도는 시험은 멈추지 않는다. 부른 뒤 `CALL_S` 안에 시작하지 않은 행은 그만큼 뒤로 물러섰다가
+같은 저장소의 머지는 한 번에 하나다. 같은 시험(`same`)이 앞에서 기다리면 뒤 행은 안 불린다 — 앞 행이 시작할 때 그 결과에 매인다(`pcs.run_fix`).
+도는 시험은 멈추지 않는다. 부른 뒤 `CALL_S` 안에 시작하지 않은 행은 그만큼 뒤로 물러섰다가
 제자리로 돌아온다 — 안 물러서면 못 시작하는 맨 앞 행이 되풀이해 불려 줄이 막힌다."""
 
 CALL_S = 180            # 부르고 시작을 기다리는 한도. 설정이 아니다 — 풀면 맨 앞 하나가 줄을 막는다(설계 4.4)
@@ -56,6 +57,14 @@ def _waiting(rows, now, after_merge):
     return sorted((r for r in rows if not r["running"] and not holds(r, now)), key=lambda r: (_late(r, now), order_key(r, after_merge)))
 
 
+def _behind_same(row, rows, now, after_merge):
+    """같은 시험이 앞에서 아직 기다리나. 불려서 채비하는 행은 차례와 상관없이 앞이다 — 둘이 함께 불리면 두 번 돈다. 앞 행이 돌거나 사라지면
+    저절로 풀린다."""
+    return bool(row.get("same")) and any(
+        r is not row and r.get("same") == row["same"] and not r["running"]
+        and (holds(r, now) or order_key(r, after_merge) < order_key(row, after_merge)) for r in rows)
+
+
 def next_calls(rows, pcs, now, *, skip_ahead=True, after_merge="batch", speed=None):
     """지금 부를 것 → `{행 id: PC 이름}`. `pcs` 는 `open_pcs`. `speed` 는 `{(종류, PC): 분}` — 빈 PC 가 여럿이면 그 종류가 빨랐던 PC 로
     간다(잰 값이 없으면 등록부 차례가 뒤에서 가른다). `skip_ahead` 가 거짓이면 갈 데 없는 앞 행에서 멈춘다."""
@@ -65,7 +74,7 @@ def next_calls(rows, pcs, now, *, skip_ahead=True, after_merge="batch", speed=No
     lanes = {r["repo"] for r in held if r["cls"] == "merge"}
     out = {}
     for r in _waiting(rows, now, after_merge):
-        if r["cls"] == "merge" and r["repo"] in lanes:
+        if r["cls"] == "merge" and r["repo"] in lanes or _behind_same(r, rows, now, after_merge):
             continue
         free = [p for p in pcs if p in r["can"] and p not in busy]
         if not free:
@@ -89,6 +98,8 @@ def place(rid, rows, now, *, after_merge="batch"):
     ahead = line.index(me)
     if me["cls"] == "merge" and any(r["repo"] == me["repo"] and r["cls"] == "merge" and holds(r, now) for r in rows):
         return ahead, "같은 저장소의 앞 요청을 기다린다"
+    if _behind_same(me, rows, now, after_merge):
+        return ahead, "같은 시험이 앞에서 기다린다"
     if not me["can"]:
         return ahead, "받는 PC 가 없다"
     return ahead, "·".join(me["can"]) + " 가 비면 시작한다"

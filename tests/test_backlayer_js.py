@@ -178,3 +178,10 @@ def test_forward_onto_an_empty_entry_steps_back():
 
 def test_bundled():
     assert ui.BACKLAYER_JS in ui.SHELL_JS_PARTS
+
+
+def test_leave_closes_everything_and_waits_for_the_entries():
+    """바깥이 문서를 갈기 전(조수 시트의 대화 바꾸기, 이슈 #20705) — 열린 것을 모두 닫고 칸을 걷은 뒤에 부른다. 뜬 것이 없거나 데스크톱이면 바로."""
+    got = _run("var o = [], a = show('a'), b = show('b'); window.wdBack.leave(function(){ o.push(st()); }); var m = o.length; await rest(); var g = H.gos.slice();"
+               "window.wdBack.leave(function(){ o.push('now'); }); phone = false; show('c'); window.wdBack.leave(function(){ o.push('desk'); }); return [m, a.open, b.open, o, g];")
+    assert got == [0, False, False, [[0, 0, False], "now", "desk"], [-2]]

@@ -6,6 +6,7 @@
      `value`·`mode` 처음 값과 방식 · `select` 열 때 칸의 글을 고르나 · `effect(value)` 확인받는 칸의 결과 문장(있으면 확인 칸이 선다, 빈 글이면 앞 문장을 둔다) ·
      `under(value)` 칸 밑 한 줄 `{text, warn}` 이나 null
      `button(state)` 거는 단추 `{text, off}` · `send(state)` 보내기(늘 답을 주는 약속) · `why(답)` 못 한 까닭의 글 · `landed(답, state)` 걸린 뒤(판은 이미 닫혔다) ·
+     `keep` 이 기기에 남길 이름(web/keep.js) — 적은 값과 방식이 걸릴 때까지 남고 판을 다시 열면 선다 ·
      `from()` 초점이 돌아갈 자리 · `fall()` 그 자리가 없을 때
      `state` 는 `{value, mode, ack, busy}` 다.
    - 답에 `bad` 가 있으면 그 글을 칸 밑에 보이고 칸으로 초점을 보낸다(서버 400). 나머지 실패는 판 머리의 「걸지 못했다 — …」다. */
@@ -64,9 +65,30 @@
   /* 판을 연다 → 열었나. 열린 판이 있으면(보내는 중에 닫은 시트도) 그대로 둔다 */
   function open(o){
     if(p)return false;
-    p={o:o,value:o.value,mode:o.mode,ack:false,busy:false,err:'',bad:''};
+    var K=window.wdKeep,e=o.keep&&K&&K.get(o.keep),v=e&&e.v;
+    p={o:o,value:v?v.value:o.value,mode:v?v.mode:o.mode,ack:false,busy:false,err:'',bad:'',from:e||null};
     stand();
     return true;
+  }
+  /* 선 판에 지금 값을 넣고 되살린 줄을 세운다 — 칸의 HTML 은 부르는 쪽이 처음 값으로 그렸다 */
+  function fill(){
+    var K=window.wdKeep,v=q('#tp-v'),ln;
+    if(v.value!==p.value)v.value=p.value;
+    if(p.o.keep&&K)K.own(box,true);
+    if(!p.from||!K)return;
+    ln=K.line(p.from.at,function(){
+      p.value=v.value=p.o.value;p.mode=p.o.mode;p.from=null;p.ack=false;p.bad='';
+      [].forEach.call(box.querySelectorAll('input[name=tpm]'),function(x){x.checked=x.value===p.mode;});
+      K.del(p.o.keep);ln.remove();paint();focusTo(v);
+    },p.from.base===first()?'':'쓰는 사이 바뀌었다');
+    q('.tp-body').insertBefore(ln,q('.tp-body').firstChild);
+  }
+  function first(){return p.o.value+'\n'+p.o.mode;}
+  function stash(){
+    var K=window.wdKeep,o=p.o;
+    if(!o.keep||!K)return;
+    if(p.value===o.value&&p.mode===o.mode)K.del(o.keep);
+    else K.own(box,K.set(o.keep,{value:p.value,mode:p.mode},p.from?p.from.base:first()));
   }
   function stand(){
     var st=p,sheet=phone()&&window.esqSheet;
@@ -79,7 +101,7 @@
         back(st.o,layer);
       }});
       box=document.getElementById('tp-h').closest('.sheet');
-      paint();focusTo(q('#tp-h'));
+      fill();paint();focusTo(q('#tp-h'));
       return;
     }
     box=document.createElement('div');
@@ -87,7 +109,7 @@
     box.innerHTML='<div class="tp-scrim" data-tp="close"></div><div class="tp" role="dialog" aria-modal="true" aria-labelledby="tp-h">'+html()+'</div>';
     document.body.appendChild(box);
     q('.tp-scrim').addEventListener('wheel',function(e){e.preventDefault();},{passive:false});
-    paint();focusTo(q('#tp-v'));
+    fill();paint();focusTo(q('#tp-v'));
     if(p.o.select)q('#tp-v').select();
     if(!still()&&q('.tp').animate)q('.tp').animate([{transform:'translateX(100%)'},{transform:'none'}],{duration:300,easing:'cubic-bezier(0.05,0.7,0.1,1)'});
   }
@@ -115,6 +137,7 @@
       st.busy=false;
       if(r.ok){
         close(true);p=null;
+        if(st.o.keep&&window.wdKeep)window.wdKeep.del(st.o.keep);
         st.o.landed(r,st);
         if(phone()&&feel()&&feel().buzz)feel().buzz();
         return;
@@ -144,6 +167,7 @@
     else{
       p.ack=false;
       if(t.id==='tp-v'){p.value=t.value;p.bad='';}else if(t.name==='tpm')p.mode=t.value;
+      stash();
     }
     paint();
   });

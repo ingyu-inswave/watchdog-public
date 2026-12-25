@@ -1,8 +1,8 @@
 """`bin/pc-run` 의 줄 고리(`pcrun`, 이슈 #20701) — 차례를 받은 PC 에서만 돌고, 거절·끊김·콘솔 재시작에도 자리를 지킨다."""
-import base64, fcntl, json, os, threading
+import base64, fcntl, json, os, subprocess, threading
 import pytest
 import config, heavyline, pcrun, pcs
-from test_pcrun import World, _go, _pc, repo  # noqa: F401 — repo 는 fixture
+from test_pcrun import World, _git, _go, _pc, repo  # noqa: F401 — repo 는 fixture
 
 DOWN = pcrun.ApiDown("닿지 않는다")
 GONE = pcrun.ApiDown("HTTP 404 그런 실행이 없다")
@@ -514,3 +514,454 @@ def test_picked_pc_is_the_only_one_it_waits_for(repo):
     rc, out = _go(w, repo, "session", pick="nope")
     assert rc == 0 and w.forms("run-turn")[0]["skip"] == ""
     assert out.count("집은 PC nope — 지금 못 쓴다") == 1
+
+
+# ── 차례표(판 2) — 머지 워커·배치가 받아 둔 자리로 바로 돈다 ────────────────
+
+def _ticket(name, rid=7):
+    return {pcrun.TICKET_ENV: f"{rid}:{name}"}
+
+
+def test_ticket_runs_on_the_called_pc_without_asking(repo):
+    w = Line([tower(), far()])
+    rc, out = _go(w, repo, "merge", env=_ticket("pc-b"), deadline=600)
+    assert rc == 0 and w.ran() == ["pc-b"] and w.reqs[0]["line"] is True and w.reqs[0]["slots"] == 1
+    assert not w.forms("run-begin") and not w.forms("run-turn")
+    assert {f["id"] for f in w.forms("run-update")} == {"7"}
+    assert w.ledger["state"] == "done" and w.ledger["pc"] == "pc-b" and "PC-RUN 끝 — pc-b rc=0" in out
+
+
+@pytest.mark.parametrize("state", [{}, {"takes": False, "codes": ("off",)}])
+def test_ticket_on_the_tower_holds_the_heavy_lock(repo, state):
+    """빼 둔 타워로 온 차례표는 받는 PC 가 하나도 없어 차례 없이 띄운 것이다 — 똑같이 돈다."""
+    w = Line([tower(**state), far()])
+    rc, _out = _go(w, repo, "batch", env=_ticket("t"))
+    assert rc == 0 and w.ran() == ["t"] and w.locked and w.ledger["state"] == "done" and not w.forms("run-turn")
+    _locks_free()
+
+
+@pytest.mark.parametrize("value", ["", "7", "x:t", "7:T", ":t", "7:t:x", "-7:t"])
+def test_bad_ticket_is_ignored(repo, value):
+    assert pcrun.ticket({pcrun.TICKET_ENV: value}) is None
+    w = Line([tower()], [turn("t")])
+    assert _go(w, repo, "session", env={pcrun.TICKET_ENV: value})[0] == 0
+    assert len(w.forms("run-begin")) == 1 and w.ran() == ["t"]
+
+
+def test_ticket_without_a_name_runs_here(repo):
+    """이 머신이 등록부에 없는데 받는 PC 도 없어 차례 없이 띄운 자리다 — 잠금을 쥐고 여기서 돌고, 원장의 `pc` 는 비운다."""
+    w = Line([far(takes=False, codes=("down",))])
+    rc, out = _go(w, repo, "batch", env=_ticket(""))
+    assert rc == 0 and w.ran() == ["t"] and w.locked and "타워 에서 돈다" in out
+    assert w.ledger["state"] == "done" and w.ledger["pc"] == "" and not w.forms("run-turn") and not w.forms("run-begin")
+    _locks_free()
+
+
+def test_ticket_without_a_name_runs_here_when_the_console_is_down(repo):
+    w = Line([])
+    w.down = True
+    assert _go(w, repo, "batch", env=_ticket(""))[0] == 0 and w.ran() == ["t"] and w.locked
+
+
+def test_ticket_without_a_name_goes_back_when_the_lock_is_taken(repo):
+    heavy = pcrun.heavy_slot(wait_s=0)
+    w = Line([])
+    rc, out = _go(w, repo, "merge", env=_ticket(""))
+    heavy.close()
+    assert rc == 75 and w.ran() == [] and w.ledger["state"] == "queued"
+    assert out.splitlines()[-1] == "PC-RUN 줄로 돌아간다 — 타워 에 줄 밖에서 시작한 시험이 돌고 있다"
+
+
+def test_ticket_is_read_from_the_environment():
+    assert pcrun.ticket({pcrun.TICKET_ENV: "12:pc-b"}) == (12, "pc-b") and pcrun.ticket({}) is None
+    assert pcrun.ticket({pcrun.TICKET_ENV: "12:"}) == (12, "")
+
+
+def test_ticket_is_not_passed_to_the_test(repo):
+    w = Line([tower()])
+    seen = []
+    local = w.local
+
+    def spy(argv, cwd, env, *, low_prio):
+        seen.append(env)
+        return local(argv, cwd, env, low_prio=low_prio)
+    w.local = spy
+    env = {**_ticket("t"), "WATCHDOG_LINE_STEP": "publish", "WATCHDOG_LINE_JOB": "3", "KEEP": "1"}
+    assert _go(w, repo, "batch", env=env)[0] == 0
+    assert seen[0]["KEEP"] == "1" and not {pcrun.TICKET_ENV, "WATCHDOG_LINE_STEP", "WATCHDOG_LINE_JOB"} & set(seen[0])
+
+
+def test_merge_ticket_refused_goes_back_with_75(repo):
+    w = Line([far("pc-b"), tower()])
+    w.answers = {"pc-b": [{"ok": False, "code": "memory", "reason": "글"}]}
+    rc, out = _go(w, repo, "merge", env=_ticket("pc-b"))
+    assert rc == pcrun.BACK_RC == 75 and w.t == 0 and not w.forms("run-turn")
+    assert out.splitlines()[-1] == "PC-RUN 줄로 돌아간다 — pc-b memory"
+    assert w.ledger["state"] == "queued" and w.ledger["pc"] == ""
+
+
+def test_merge_ticket_goes_back_when_the_tower_is_taken(repo):
+    heavy = pcrun.heavy_slot(wait_s=0)
+    w = Line([tower()])
+    rc, out = _go(w, repo, "merge", env=_ticket("t"))
+    assert rc == 75 and w.ran() == [] and w.ledger["state"] == "queued" and w.ledger["pc"] == ""
+    assert out.splitlines()[-1] == "PC-RUN 줄로 돌아간다 — t 에 줄 밖에서 시작한 시험이 돌고 있다"
+    heavy.close()
+
+
+@pytest.mark.parametrize("answer", [[{"state": "running"}, {"state": "failed", "end_reason": "oom"}], None])
+def test_merge_ticket_pulled_mid_run_goes_back(repo, answer):
+    w = Line([far("pc-b"), tower()])
+    if answer:
+        w.polls = {"pc-b": answer}
+    else:                                   # 도는 중에 사람이 뺐다
+        w.polls = {"pc-b": [{"state": "running"}] * 20}
+        sleep = w.sleep
+        w.sleep = lambda s: (sleep(s), w.board.__setitem__(0, far("pc-b", takes=False, codes=("off",))) if w.t >= 30 else None)
+    rc, out = _go(w, repo, "merge", env=_ticket("pc-b"))
+    assert rc == 75 and w.ledger["state"] == "queued" and w.ledger["pc"] == ""
+    assert out.splitlines()[-1].startswith("PC-RUN 줄로 돌아간다 — pc-b ")
+
+
+def test_ticket_to_a_far_pc_with_remote_off_does_not_send(repo, monkeypatch, tmp_path):
+    (tmp_path / "off").write_text("")
+    monkeypatch.setattr(config, "PCRUN_OFF", str(tmp_path / "off"))
+    w = Line([far("pc-b"), tower()])
+    rc, out = _go(w, repo, "merge", env=_ticket("pc-b"))
+    assert rc == 75 and w.ran() == [] and "PC-RUN 줄로 돌아간다 — 원격을 꺼 뒀다" in out
+
+
+def test_batch_ticket_refused_waits_in_line(repo):
+    w = Line([far("pc-b"), tower()], [turn(ahead=1, why="x")] * 3 + [turn("t")])
+    w.answers = {"pc-b": [{"ok": False, "code": "closed", "reason": "닫힘"}]}
+    rc, _out = _go(w, repo, "batch", env=_ticket("pc-b"))
+    assert rc == 0 and w.ran() == ["pc-b", "t"] and not w.forms("run-begin") and w.ledger["state"] == "done"
+    api = [c[1:] for c in w.calls if c[0] == "api"]
+    back = api.index(("run-update", {"id": "7", "state": "queued", "pc": ""}))
+    assert back < [i for i, c in enumerate(api) if c[0] == "run-turn"][0]
+    assert {f["id"] for f in w.forms("run-turn")} == {"7"} and {f["skip"] for f in w.forms("run-turn")} == {"pc-b"}
+
+
+def test_ticket_time_back_in_line_is_free(repo):
+    """거절당해 줄에서 다시 기다린 시간은 다른 줄의 실행처럼 마감에서 뺀다."""
+    w = Line([far("pc-b"), tower()], [turn(ahead=1, why="x")] * 100 + [turn("t")])
+    w.answers = {"pc-b": [{"ok": False, "code": "closed", "reason": "닫힘"}]}
+    rc, _out = _go(w, repo, "batch", env=_ticket("pc-b"), deadline=600)
+    assert rc == 0 and w.t >= 1000 and w.ran() == ["pc-b", "t"]
+
+
+def test_ticket_reads_the_board_again_while_the_console_restarts(repo):
+    w = Line([tower()])
+    w.down = True
+    sleep = w.sleep
+    w.sleep = lambda s: (sleep(s), setattr(w, "down", w.t < 15))
+    rc, _out = _go(w, repo, "merge", env=_ticket("t"))
+    assert rc == 0 and 15 <= w.t < 30 and w.ran() == ["t"] and w.ledger["state"] == "done"
+
+
+@pytest.fixture
+def state(tmp_path, monkeypatch):
+    """콘솔이 적어 둔 PC 표(`pcs.json`) — 콘솔에 못 닿아도 타워의 이름은 안다."""
+    monkeypatch.setattr(config, "PCS_STATE_PATH", str(tmp_path / "pcs.json"))
+    pcs.write_state(config.PCS_STATE_PATH, [tower(), far()], 0)
+
+
+def test_tower_ticket_runs_when_the_console_never_answers(repo, state):
+    w = Line([tower()])
+    w.down = True
+    rc, _out = _go(w, repo, "merge", env=_ticket("t"))
+    assert rc == 0 and pcrun.TICKET_WAIT_S <= w.t < pcrun.TICKET_WAIT_S + pcrun.POLL_S and w.ran() == ["t"] and w.locked
+
+
+def test_far_ticket_with_the_console_down_ends_with_75(repo, state):
+    w = Line([tower(), far()])
+    w.down = True
+    rc, out = _go(w, repo, "batch", env=_ticket("pc-b"))
+    sent = [c for c in w.calls if c[0] == "down" and c[1] == "run-update"]
+    assert rc == 75 and w.ran() == [] and len(sent) == 1 + pcrun.BACK_TRIES
+    assert out.splitlines()[-1].startswith("PC-RUN 줄로 돌아간다 — 콘솔에 못 닿음")
+
+
+def test_return_that_does_not_arrive_is_sent_again(repo):
+    w = Line([far("pc-b"), tower()])
+    w.answers = {"pc-b": [{"ok": False, "code": "memory", "reason": "글"}]}
+    w.lose = 2
+    assert _go(w, repo, "merge", env=_ticket("pc-b"))[0] == 75
+    assert w.ledger["state"] == "queued" and len([c for c in w.calls if c[0] == "lost"]) == 2
+
+
+def test_batch_ends_with_75_when_the_return_never_arrives(repo):
+    w = Line([far("pc-b"), tower()], [turn("t")])
+    w.answers = {"pc-b": [{"ok": False, "code": "memory", "reason": "글"}]}
+    w.lose = 99
+    rc, out = _go(w, repo, "batch", env=_ticket("pc-b"))
+    assert rc == 75 and not w.forms("run-turn") and len([c for c in w.calls if c[0] == "lost"]) == 1 + pcrun.BACK_TRIES
+    assert out.splitlines()[-1] == "PC-RUN 줄로 돌아간다 — pc-b memory"
+
+
+def test_tower_ticket_never_runs_the_working_tree_for_a_ref(repo, monkeypatch):
+    monkeypatch.setattr(pcrun._Run, "resolve_ref", lambda self: setattr(self, "snap", {"sha": "c" * 40, "tree": "d" * 40}) or "")
+    w = Line([tower()])
+    rc, out = _go(w, repo, "merge", env=_ticket("t"), ref="c" * 40)
+    assert rc == 75 and w.ran() == [] and "PC-RUN 줄로 돌아간다 — --ref 는 PC 에만 보낸다" in out
+
+
+# ── 불린 때의 커밋(`--ref-late`·`--pin`)과 이 머신의 명령(`here_cmd`·`--only-here`) ─────
+
+BRANCH = "refs/heads/develop"
+PRIORITIES = ("session", "batch", "merge")
+OFF = "한 줄이 꺼져 있다"
+
+
+class Late(Line):
+    """이 머신에서 돈 명령의 환경을 남긴다. `then` 은 시각 → 그때 한 번 할 일이다(기다리는 사이 브랜치가 움직인다)."""
+    def __init__(self, board, turns=()):
+        super().__init__(board, turns)
+        self.envs, self.then = [], {}
+
+    def sleep(self, s):
+        super().sleep(s)
+        for at in [a for a in self.then if a <= self.t]:
+            self.then.pop(at)()
+
+    def local(self, argv, cwd, env, *, low_prio):
+        self.envs.append(env)
+        return super().local(argv, cwd, env, low_prio=low_prio)
+
+    def argvs(self):
+        return [c[1] for c in self.calls if c[0] == "local"]
+
+
+def _sha(repo, name=BRANCH):
+    return subprocess.run(["git", "rev-parse", name], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _move(repo):
+    """`develop` 에 커밋 하나를 얹는다 → 그 sha. 작업본의 브랜치(`main`)는 그대로다."""
+    new = subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit-tree", "-p", BRANCH, "-m", "다음",
+                          BRANCH + "^{tree}"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+    _git(repo, "update-ref", BRANCH, new)
+    return new
+
+
+@pytest.fixture
+def late(repo, tmp_path):
+    """`tower = false` 이고 `here_cmd` 가 있는 종류, 커밋 하나를 가리키는 `develop` → `_go` 에 줄 인자."""
+    toml = repo / ".watchdog" / "repo.toml"
+    toml.write_text(toml.read_text() + 'tower = false\nhere_cmd = ["bin/here", "--x"]\n')
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "c")
+    _git(repo, "branch", "develop")
+    return {"ref_late": BRANCH, "pin": str(tmp_path / "pin-sha")}
+
+
+def _pinned(late):
+    with open(late["pin"]) as f:
+        return f.read()
+
+
+def test_two_at_the_same_moment_make_one_pin(repo, late, tmp_path, monkeypatch):
+    """둘 다 파일이 없는 것을 보고 저마다 다른 커밋을 읽은 뒤 적는다 — 먼저 옮긴 쪽의 것 하나만 남고 둘이 그것을 쓴다."""
+    both, link, got = threading.Barrier(2, timeout=20), os.link, []
+    turn_ = threading.Lock()
+
+    def slow(src, dst):
+        both.wait()
+        link(src, dst)
+    monkeypatch.setattr(os, "link", slow)
+    commit = pcrun._commit
+
+    def moving(top, name):
+        with turn_:
+            if name == BRANCH:
+                _move(repo)
+            return commit(top, name)
+    monkeypatch.setattr(pcrun, "_commit", moving)
+    ts = [threading.Thread(target=lambda: got.append(pcrun.pin_commit(late["pin"], BRANCH, str(repo))["sha"])) for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(got) == 2 and got[0] == got[1] == _pinned(late)
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith("pin-sha")] == ["pin-sha"]      # 임시 파일이 안 남는다
+
+
+def test_the_commit_is_the_one_at_the_call(repo, late):
+    old, moved = _sha(repo), []
+    w = Late([far()], [turn(ahead=1, why="x")] * 10 + [turn("pc-b")])
+    w.then = {50: lambda: moved.append(_move(repo))}
+    assert _go(w, repo, "batch", deadline=600, **late)[0] == 0
+    assert moved[0] != old and w.reqs[0]["sha"] == moved[0] == _pinned(late)
+    assert w.reqs[0]["tree"] == _sha(repo, moved[0] + "^{tree}")
+    assert w.forms("run-begin")[0]["sha"] == old and w.ledger["sha"] == moved[0]       # 원장은 열 때의 것에서 정한 것으로
+
+
+def test_the_second_one_called_measures_the_first_commit(repo, late):
+    first = _sha(repo)
+    assert _go(Late([far()], [turn("pc-b")]), repo, "batch", **late)[0] == 0
+    _move(repo)
+    w = Late([tower(), far()], [turn("t")])
+    assert _go(w, repo, "batch", only_here=True, **late)[0] == 0
+    assert w.envs[0]["WATCHDOG_PCRUN_REF"] == first == w.ledger["sha"]
+
+
+@pytest.mark.parametrize("end", ["", "\n"])
+def test_a_pin_written_by_the_caller_is_followed(repo, late, end):
+    first = _sha(repo)
+    _move(repo)
+    with open(late["pin"], "w") as f:
+        f.write(first + end)
+    w = Late([far()], [turn("pc-b")])
+    assert _go(w, repo, "batch", **late)[0] == 0 and w.reqs[0]["sha"] == first and _pinned(late) == first + end
+
+
+def test_called_again_after_a_refusal_keeps_the_commit(repo, late):
+    first = _sha(repo)
+    w = Late([far("pc-b"), far("pc-c")], [turn("pc-b"), turn(ahead=1, why="x"), turn("pc-c")])
+    w.answers = {"pc-b": [{"ok": False, "code": "busy", "reason": "글"}]}
+    w.then = {5: lambda: _move(repo)}
+    assert _go(w, repo, "batch", **late)[0] == 0
+    assert _sha(repo) != first and [r["sha"] for r in w.reqs] == [first, first] and w.ran() == ["pc-b", "pc-c"]
+
+
+def test_a_run_that_never_got_the_machine_pins_nothing(repo, late):
+    """`heavy.lock` 을 못 쥔 부름은 커밋을 안 정한다 — 정하면 다른 몫이 오래전 커밋을 잰다. PC 도 씨앗이 없으면 같다."""
+    heavy = pcrun.heavy_slot(wait_s=0)
+    w, seen = Late([tower()], [turn("t"), turn(ahead=1, why="x"), turn("t")]), []
+    w.then = {pcrun.LINE_LOCK_S + 5: lambda: (seen.append(os.path.exists(late["pin"])), heavy.close(), _move(repo))}
+    assert _go(w, repo, "batch", **late)[0] == 0
+    assert seen == [False] and w.envs[0]["WATCHDOG_PCRUN_REF"] == _sha(repo) == _pinned(late)
+
+    os.remove(late["pin"])
+    w = Late([far()], [turn("pc-b"), {"off": True}])
+    w.seeds = {"pc-b": pcs.Reply("ok", {"ok": True, "has": False, "shas": []}, "")}
+    assert _go(w, repo, "batch", **late)[0] == 69 and not os.path.exists(late["pin"])
+
+
+@pytest.mark.parametrize("priority", PRIORITIES)
+def test_a_ref_run_uses_the_command_for_this_machine(repo, late, tmp_path, priority):
+    """`tower = false` 인 종류여도 `here_cmd` 가 있으면 커밋을 정해 부른 실행이 이 머신에서 돈다."""
+    want = _sha(repo)
+    for opts in ({"ref": want[:10]}, late):
+        w = Late([tower(), far()], [turn("t")])
+        assert _go(w, repo, priority, extra=["--y"], **opts)[0] == 0
+        assert (w.forms("run-turn")[0]["tower"], w.forms("run-turn")[0]["remote"]) == ("1", "1")
+        assert w.argvs() == [("bin/here", "--x", "--y")] and w.envs[0]["WATCHDOG_PCRUN_REF"] == want and w.locked
+    _locks_free()
+
+
+def test_a_plain_run_keeps_the_kind_command_and_no_ref(repo, late):
+    w = Late([tower()], [turn("t")])
+    assert _go(w, repo, "session", env={"WATCHDOG_PCRUN_REF": "f" * 40})[0] == 0
+    assert w.argvs() == [("bin/claude-test", "--here")] and "WATCHDOG_PCRUN_REF" not in w.envs[0]
+
+
+def test_late_without_a_command_for_this_machine_goes_to_a_pc_only(repo, late):
+    toml = repo / ".watchdog" / "repo.toml"
+    toml.write_text(toml.read_text().replace("here_cmd", "# here_cmd").replace("tower = false", "tower = true"))
+    w = Late([tower(), far()], [turn("pc-b")])
+    assert _go(w, repo, "session", **late)[0] == 0 and w.forms("run-turn")[0]["tower"] == "0" and w.ran() == ["pc-b"]
+    w = Late([tower()])
+    rc, out = _go(w, repo, "merge", env=_ticket("t"), **late)
+    assert rc == 75 and w.ran() == [] and "--ref-late 는 PC 에만 보낸다" in out
+
+
+def test_only_here_never_asks_for_another_pc(repo, late):
+    w = Late([tower(), far()], [turn(ahead=1, why="x"), turn("t")])
+    assert _go(w, repo, "batch", only_here=True, pick="pc-b", **late)[0] == 0
+    assert {(f["tower"], f["remote"]) for f in w.forms("run-turn")} == {("1", "0")} and w.ran() == ["t"]
+    w = Late([tower(), far()], [turn("t")])
+    rc, out = _go(w, repo, "batch", env=_ticket("pc-b"), only_here=True, **late)      # 다른 PC 의 차례표
+    assert rc == 0 and w.ran() == ["t"]
+
+
+@pytest.mark.parametrize("priority, rc", [("session", 2), ("batch", 2), ("merge", 69)])
+def test_only_here_needs_a_command_for_this_machine(repo, priority, rc):
+    w = Late([tower()], [turn("t")])
+    got, out = _go(w, repo, priority, only_here=True)
+    assert got == rc and "사용법" in out and "here_cmd" in out and not w.calls
+
+
+def test_a_branch_that_is_not_here_is_usage(repo, late):
+    w = Late([tower()], [turn("t")])
+    got, out = _go(w, repo, "batch", ref_late="refs/heads/none", pin=late["pin"])
+    assert got == 2 and "사용법" in out and "refs/heads/none" in out and not w.calls
+
+
+@pytest.mark.parametrize("name", ["t", "pc-b"])
+@pytest.mark.parametrize("text", ["", "abc1234\n", "0" * 40])
+def test_a_pin_that_is_not_a_commit_here_is_infra(repo, late, name, text):
+    with open(late["pin"], "w") as f:
+        f.write(text)
+    w = Late([tower(), far()], [turn(name)])
+    rc, out = _go(w, repo, "batch", **late)
+    assert rc == 69 and w.ran() == [] and w.ledger["state"] == "failed" and _pinned(late) == text
+    assert out.splitlines()[-1].startswith("PC-RUN 인프라 실패 — ") and late["pin"] in out.splitlines()[-1]
+    _locks_free()
+
+
+def test_a_pin_that_cannot_be_written_is_infra(repo, late, tmp_path):
+    w = Late([tower()], [turn("t")])
+    rc, out = _go(w, repo, "batch", ref_late=BRANCH, pin=str(tmp_path / "none" / "pin"))
+    assert rc == 69 and w.ran() == [] and "인프라 실패" in out.splitlines()[-1]
+
+
+def _off_line(out):
+    last = out.splitlines()[-1]
+    return last.startswith("PC-RUN 인프라 실패 — ") and OFF in last and last.endswith(". 빨강이 아니다. (exit 69)")
+
+
+@pytest.mark.parametrize("priority", PRIORITIES)
+def test_line_off_refuses_what_only_the_line_can_do(repo, late, priority):
+    sha = _sha(repo)
+    for opts in (late, {**late, "only_here": True}, {"only_here": True}, {"only_here": True, "ref": sha}):
+        w = Late([tower(), far()])
+        w.on = False
+        rc, out = _go(w, repo, priority, **opts)
+        assert rc == 69 and _off_line(out) and w.ran() == [] and not w.forms("run-begin") and not os.path.exists(late["pin"]), opts
+        w.down = True                                                      # 콘솔에 못 닿고 켜졌다는 표지도 없다
+        rc, out = _go(w, repo, priority, **opts)
+        assert rc == 69 and _off_line(out) and w.ran() == [], opts
+
+
+@pytest.mark.parametrize("priority", PRIORITIES)
+def test_line_turned_off_while_waiting_refuses_too(repo, late, priority):
+    for opts in (late, {"only_here": True}):
+        w = Late([tower(), far()], [turn(ahead=1, why="x"), {"off": True}])
+        rc, out = _go(w, repo, priority, **opts)
+        assert rc == 69 and _off_line(out) and w.ran() == [] and w.ledger["state"] == "failed" and not os.path.exists(late["pin"])
+
+
+def test_line_off_keeps_a_fixed_ref_on_the_pcs(repo, late):
+    """꺼진 줄의 `--ref` 는 `here_cmd` 가 있어도 전처럼 PC 에만 간다 — 이 머신의 자리는 옛 실행끼리 겹쳐 돈다."""
+    w = Late([tower(), far()])
+    w.on = False
+    assert _go(w, repo, "batch", ref=_sha(repo))[0] == 0 and w.ran() == ["pc-b"]
+    w = Late([tower()])
+    w.on = False
+    rc, out = _go(w, repo, "batch", ref=_sha(repo))
+    assert rc == 69 and w.ran() == [] and OFF not in out
+
+
+def test_blind_ref_run_goes_here_by_the_lock_when_the_line_was_on(repo, late):
+    pcrun.remember_line(True)
+    for opts in ({"ref": _sha(repo)}, late, {**late, "only_here": True}):
+        w = Late([tower()])
+        w.down = True
+        rc, out = _go(w, repo, "batch", **opts)
+        assert rc == 0 and "차례 없이" in out and w.locked and w.argvs() == [("bin/here", "--x")]
+        assert w.envs[0]["WATCHDOG_PCRUN_REF"] == _sha(repo)
+
+
+def test_tower_ticket_runs_a_ref_with_the_command_for_this_machine(repo, late):
+    w = Late([tower()])
+    assert _go(w, repo, "merge", env=_ticket("t"), ref=_sha(repo))[0] == 0 and w.argvs() == [("bin/here", "--x")]
+
+
+def test_a_vanished_row_is_opened_again_with_the_fixed_commit(repo, late):
+    first = _sha(repo)
+    w = Late([far()], [turn("pc-b"), GONE, turn("pc-b")])
+    w.answers = {"pc-b": [{"ok": False, "code": "busy", "reason": "글"}, {"ok": True, "state": "running"}]}
+    w.then = {5: lambda: _move(repo)}
+    assert _go(w, repo, "batch", **late)[0] == 0
+    assert [f["sha"] for f in w.forms("run-begin")] == [first, first]

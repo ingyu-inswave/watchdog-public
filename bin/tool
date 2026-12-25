@@ -6,20 +6,36 @@
     tool off <이름>
     tool put-issue --key K "제목" [--body B | --body-file F] [--due YYYY-MM-DD] [--size S|M|L] [--url U]
     tool notify "제목" [--body B] [--url U]
+    tool phone <이름> off|list|delete        # 있는 토큰의 폰 파일 권한(add 의 --phone 과 같은 값, 처음 값 off)
+    tool phone-files [--folder P] [--phone N] [--json]
+    tool phone-delete <폴더> <PC 로 옮긴 파일> [--name 폰의 이름] [--key K | --again] [--place 글] [--phone N]
+    tool phone-results [--key K] [--state S] [--json]
 
-관리 셋(add·list·off)은 공유 토큰(`bin/show` 와 같은 길)으로 부른다. 문 부르기 둘(put-issue·notify)은
+관리 넷(add·list·off·phone)은 공유 토큰(`bin/show` 와 같은 길)으로 부른다. 문 부르기(put-issue·notify·phone-*)는
 **도구 토큰**만 쓴다 — env `WATCHDOG_TOOL_TOKEN` 또는 `--token-file F`. 공유 토큰으로 대신하지 않는다.
 
 종료 코드: 0 성공 · 1 문이 거절했거나 닿지 못함(까닭 한 줄이 stderr) · 2 쓰는 법 오류."""
 import argparse
+import datetime
+import hashlib
 import json
 import os
+import re
+import stat
 import sys
 import urllib.error
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config  # noqa: E402
+
+CHUNK = 1024 * 1024        # 사본을 이만큼씩 읽어 잰다
+KEY_TRIES = 9              # 기본 열쇠 — `열쇠`, `열쇠:2` … `열쇠:9`
+# 폴더 상태의 말
+STATE_TEXT = {"ok": "보인다", "noaccess": "파일 접근이 꺼졌다", "missing": "폴더가 없다", "unreadable": "못 읽었다"}
+RESTORED_TEXT = "폰에서 되살렸다"
+BACK_TEXT = "폰에 같은 파일이 다시 있다"
+UNSURE_TEXT = "지금 목록으로는 확인하지 못했다"
 
 
 def _fail(code, obj, headers=None):
@@ -30,11 +46,11 @@ def _fail(code, obj, headers=None):
     return 1
 
 
-def _send(path, *, data, headers, resolved):
+def _send(path, *, data, headers, resolved, method="POST"):
     """`(HTTP 코드, 사전, 응답 머리)`. 닿지 못하면 코드 0."""
     base = resolved[1].rstrip("/")
     try:
-        with config.cli_request("tool", path, data=data, method="POST", headers=headers, timeout=60,
+        with config.cli_request("tool", path, data=data, method=method, headers=headers, timeout=60,
                                 resolved=resolved) as r:
             return r.status, json.loads(r.read().decode("utf-8", "replace") or "{}"), r.headers
     except urllib.error.HTTPError as e:
@@ -56,11 +72,16 @@ def manage(action, form):
                  headers={}, resolved=(token, base))
 
 
-def door(end, payload, token):
-    """문 부르기 — 빈 토큰이라 `X-Watchdog-Token` 은 실리지 않는다."""
-    return _send(f"/api/tool/v1/{end}", data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                 resolved=("", config.cli_base()))
+def door(end, payload, token, query=None):
+    """문 부르기 — 빈 토큰이라 `X-Watchdog-Token` 은 실리지 않는다. `payload` 가 None 이면 GET 이고 `query` 를 질의로 싣는다."""
+    path, headers, data = f"/api/tool/v1/{end}", {"Authorization": f"Bearer {token}"}, None
+    if query:
+        path += "?" + urllib.parse.urlencode(query)
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    return _send(path, data=data, headers=headers, resolved=("", config.cli_base()),
+                 method="GET" if payload is None else "POST")
 
 
 def _tool_token(token_file):
@@ -80,12 +101,281 @@ def _tool_token(token_file):
     return tok
 
 
+# ── 폰 파일(이슈 #20704) ────────────────────────────────────────────────────────────────────────
+
+def _clean(text):
+    """화면에 찍을 이름 — 제어 글자를 `?` 로 바꾼다. 폰의 파일 이름은 줄바꿈도 되어 줄을 지어낼 수 있다."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", "?", str(text))
+
+
+def _measure(path):
+    """사본의 `(크기, SHA-256)`. 보통 파일이 아니거나 비었거나 못 읽으면 ValueError(사람 글)."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):      # 여는 것보다 먼저 — FIFO 는 여는 데서 멎는다
+            raise ValueError("보통 파일이 아니다")
+        h, size = hashlib.sha256(), 0
+        with open(path, "rb") as f:
+            while chunk := f.read(CHUNK):
+                h.update(chunk)
+                size += len(chunk)
+    except OSError as e:
+        raise ValueError(e.strerror or "읽기 실패") from None
+    if not size:
+        raise ValueError("빈 파일이다")
+    return size, h.hexdigest()
+
+
+def _default_key(folder, name, size, sha, phone):
+    parts = [folder, name, str(size), sha] + ([str(phone)] if phone is not None else [])
+    return "del:" + hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:32]
+
+
+def _unmet(row):
+    """지우지 못하고 끝난 부탁인가 — 기본 열쇠면 다음 열쇠로 다시 부탁한다. 되살린 파일은 다시 부탁하지 않는다."""
+    return row.get("state") == "differs" or (row.get("state") == "failed" and row.get("why") != "restored")
+
+
+def _restored(row):
+    """폰에서 되살린 부탁인가 — 사람이 남기기로 한 파일이다."""
+    return bool(row.get("restored_at")) or row.get("why") == "restored"
+
+
+def _listed(obj, folder, name, size, phone):
+    """`phone-files` 답에 같은 폴더, 이름, 크기의 파일이 있나. 되살린 파일은 폰이 목록에서 뺀다. 부탁한 폰이 답에 있으면 그 폰만 본다."""
+    phones = obj.get("phones", [])
+    phones = [p for p in phones if p["id"] == phone] or phones
+    return any(f["name"] == name and f["size"] == size
+               for p in phones for d in p["folders"] if d["folder"] == folder for f in d["files"])
+
+
+def _sure(obj, folder):
+    """`phone-files` 답이 그 폴더의 지금 목록인가 — 꺼진 폰이 없고, 그 폴더가 있고, 모두 `complete` 다."""
+    phones = obj.get("phones", [])
+    folders = [d for p in phones for d in p["folders"] if d["folder"] == folder]
+    return all(p["on"] for p in phones) and bool(folders) and all(d["complete"] for d in folders)
+
+
+def _line(base, token):
+    """기본 열쇠 줄 `base`, `base:2` … 의 부탁을 처음 빈 열쇠까지 읽는다(GET 은 넣지 않는다) → `(부탁들, 빈 열쇠나 None, 오류 답이나 None)`."""
+    rows = []
+    for key in [base] + [f"{base}:{i}" for i in range(2, KEY_TRIES + 1)]:
+        code, obj, h = door("phone-deletes", None, token, {"key": key})
+        if code != 200:
+            return rows, None, (code, obj, h)
+        if not obj.get("deletes"):
+            return rows, key, None
+        rows.append(obj["deletes"][0])
+    return rows, None, None
+
+
+def _newest(rows):
+    """`(줄에서의 차례, 부탁)` 가운데 가장 늦게 넣은 것. 때는 초까지라 같으면 뒤 열쇠, 그다음은 새로 넣지 않는 쪽. 줄 밖의 부탁은 차례가 -1 이다."""
+    def rank(x):
+        i, row = x
+        return datetime.datetime.fromisoformat(row["asked_at"]), i, 2 if row["state"] == "wait" else 0 if _unmet(row) else 1
+    return max(rows, key=rank)[1] if rows else None
+
+
+def phone_delete(n, token):
+    name = n.name if n.name is not None else os.path.basename(n.copy)
+    place = n.place
+    if place is None:
+        place = os.path.abspath(n.copy).encode("utf-8", "replace").decode("utf-8")
+    try:
+        for text in (n.folder, name, place):
+            text.encode("utf-8")
+    except UnicodeEncodeError:
+        print("폴더, 이름, 자리는 UTF-8 로 읽히는 글이어야 한다", file=sys.stderr)
+        return 2
+    try:
+        size, sha = _measure(n.copy)
+    except ValueError as e:
+        print(f"사본을 못 잰다 {n.copy}: {e}", file=sys.stderr)
+        return 2
+    payload = {"folder": n.folder, "name": name, "size": size, "sha256": sha, "place": place}
+    if n.phone is not None:
+        payload["phone"] = n.phone
+
+    def put(key):
+        """넣는다 → 새로 만들었으면 None, 아니면 `(있던 부탁, rc)`."""
+        code, obj, h = door("phone-deletes", {"key": key, **payload}, token)
+        if code not in (200, 201):
+            return None, _fail(code, obj, h)
+        if obj.get("created"):
+            print(f"부탁했다 {_clean(name)}")
+            return None, 0
+        return obj, None
+
+    def look(phone):
+        """지금 목록 → `(답, rc)`."""
+        query = {"folder": n.folder} if phone is None else {"folder": n.folder, "phone": phone}
+        code, obj, h = door("phone-files", None, token, query)
+        return (obj, None) if code == 200 else (None, _fail(code, obj, h))
+
+    def said(obj, listing=None):
+        """있던 부탁을 말한다. 「지움」과 「이미 없음」은 지금 목록으로 확인한다."""
+        import phonefiles   # 결과 말은 설정 화면과 같은 표
+        note = ""
+        if obj.get("restored_at"):          # 「지움」만 말하면 폰에 없는 줄 안다
+            note = f" ({RESTORED_TEXT})"
+        elif obj.get("state") in ("deleted", "gone"):
+            if listing is None:
+                listing, rc = look(n.phone)
+                if rc is not None:          # 목록을 못 읽으면 「지움」이라고 말하지 않는다
+                    return rc
+            if _listed(listing, n.folder, name, size, obj.get("phone")):
+                note = f" ({BACK_TEXT})"
+            elif not _sure(listing, n.folder):
+                note = f" ({UNSURE_TEXT})"
+        elif obj.get("state") == "failed" and obj.get("why"):
+            note = f" ({phonefiles.WHY_TEXT.get(obj['why'], obj['why'])})"
+        print(f"이미 부탁했다 {_clean(name)} — {phonefiles.RESULT_TEXT.get(obj.get('state'), obj.get('state'))}{note}")
+        return 0
+
+    if n.key is not None:
+        obj, rc = put(n.key)
+        return rc if obj is None else said(obj)
+
+    # 폰 번호를 붙였다 뗐다 해도 앞 부탁을 놓치지 않게, 폰 없는 열쇠 줄과 그 폰의 열쇠 줄을 함께 본다
+    phone, watching = n.phone, None
+    if phone is None:
+        watching, rc = look(None)
+        if rc is not None:
+            return rc
+        ids = [p["id"] for p in watching.get("phones", []) if p["folders"]]
+        phone = ids[0] if len(ids) == 1 else None      # 모르면 폰 없는 줄만 읽고, 새 부탁은 문이 거절한다
+    rows, free = [], {}
+    for p in [None] if phone is None else [None, phone]:
+        got, free[p], bad = _line(_default_key(n.folder, name, size, sha, p), token)
+        if bad:
+            return _fail(*bad)
+        rows += enumerate(got)
+    if phone is not None:
+        # 다른 번호나 `--key` 로 지운 기록은 위의 두 줄에 없다 — 부탁 목록에서 같은 파일의 끝난 것을 더 읽는다
+        code, obj, h = door("phone-deletes", None, token)
+        if code != 200:
+            return _fail(code, obj, h)
+        seen = {r["key"] for _, r in rows}
+        rows += [(-1, r) for r in obj.get("deletes", []) if r["key"] not in seen
+                 and (r["folder"], r["name"], r["size"]) == (n.folder, name, size)
+                 and r.get("sha256") in (None, "", sha)          # 이름과 크기만 같은 새 파일이면 남의 기록이다. 해시를 모르면 같은 것으로 본다
+                 and (r["state"] in ("deleted", "gone") or _restored(r))]
+        if any(r.get("phone") not in (None, phone) for _, r in rows):
+            if watching is None:
+                watching, rc = look(None)
+                if rc is not None:
+                    return rc
+            linked = {p["id"] for p in watching.get("phones", [])}
+            # 이어져 있는 다른 폰의 부탁은 남이다. 끊긴 번호의 것은 같은 폰을 다시 이은 것일 수 있어 지운 기록과 되살림을 남긴다
+            rows = [(i, r) for i, r in rows if r.get("phone") in (None, phone) or (r["phone"] not in linked and not _unmet(r))]
+    obj = _newest(rows)
+    if obj is not None and obj["state"] != "wait":
+        # 이 폰에서 한 번이라도 되살린 파일은 --again 이어도 다시 부탁하지 않는다. 끊긴 번호의 되살림은 「지움」처럼 --again 을 받는다
+        kept = next((r for _, r in rows if _restored(r) and (phone is None or r.get("phone") in (None, phone))), None)
+        if kept is not None:
+            return said(kept)
+    if obj is not None and not _unmet(obj):
+        if obj["state"] == "wait":
+            return said(obj)
+        listing, rc = look(n.phone)
+        if rc is not None:
+            return rc
+        if not _listed(listing, n.folder, name, size, phone):
+            return said(obj, listing)
+        # 지웠다고 끝났는데 같은 파일이 또 있다 — 사람이 일부러 되돌려 놓은 것일 수 있어 저절로 부탁하지 않는다
+        if not n.again:
+            print(f"앞서 지웠는데 폰에 같은 파일이 다시 있다 {_clean(name)} — 또 지우려면 --again 을 준다", file=sys.stderr)
+            return 1
+    key = free[n.phone]
+    if key is None:
+        import phonefiles
+        last = "" if obj is None else f"(마지막 결과 {phonefiles.RESULT_TEXT.get(obj['state'], obj['state'])})"
+        print(f"부탁하지 못했다 {_clean(name)} — 기본 열쇠 {KEY_TRIES}개를 다 썼다{last}. 새 --key 를 주고 다시 부탁한다", file=sys.stderr)
+        return 1
+    obj, rc = put(key)
+    return rc if obj is None else said(obj)
+
+
+def phone_files(n, token):
+    query = {k: v for k, v in (("folder", n.folder), ("phone", n.phone)) if v is not None}
+    code, obj, h = door("phone-files", None, token, query)
+    if code != 200:
+        return _fail(code, obj, h)
+    if n.json:
+        print(json.dumps(obj, ensure_ascii=False))
+        return 0
+    for p in obj.get("phones", []):
+        who, told = f"폰 {p['id']} {_clean(p['label'])}", f"마지막으로 알린 때 {p['at'] or '-'}"
+        if not p["on"] or not p["folders"]:
+            print(f"# {who}  {'지켜보는 폴더 없음' if p['on'] else '꺼짐'}  {told}")
+        for d in p["folders"]:
+            # 안 보이는 파일이 「없다」로 읽히지 않게 말한다
+            if d["at"] is None:
+                note = "목록을 아직 못 받았다  "
+            elif d["complete"]:
+                note = ""
+            elif d["state"] != "ok":
+                note = "아래는 앞서 받은 목록이다  "
+            else:
+                note = f"폰의 지금 목록과 다를 수 있다(폰이 말한 수 {d['count']}, 여기 보이는 목록 {len(d['files'])}) — 다음 점검 뒤 맞춰진다  "
+            head = f"# {_clean(d['folder'])}  {STATE_TEXT.get(d['state'], d['state'])}  {note}{told}  {who}"
+            print(head)
+            for f in d["files"]:
+                print(f"{_clean(d['folder'])}  {_clean(f['name'])}  {f['size']}  {f['modified'] or '-'}")
+    if not obj.get("phones"):
+        print("지켜보는 폰이 없다", file=sys.stderr)
+    return 0
+
+
+def phone_results(n, token):
+    query = {k: v for k, v in (("key", n.key), ("state", n.state)) if v is not None}
+    code, obj, h = door("phone-deletes", None, token, query)
+    if code != 200:
+        return _fail(code, obj, h)
+    if n.json:
+        print(json.dumps(obj, ensure_ascii=False))
+        return 0
+    import phonefiles
+    for d in obj.get("deletes", []):
+        why = phonefiles.WHY_TEXT.get(d["why"], d["why"]) if d["why"] else (RESTORED_TEXT if d["restored_at"] else "")
+        line = (phonefiles.RESULT_TEXT.get(d["state"], d["state"]), f"{_clean(d['folder'])}/{_clean(d['name'])}", why)
+        print("  ".join(x for x in line if x))
+    return 0
+
+
+_PHONE_CMDS = {"phone-files": phone_files, "phone-delete": phone_delete, "phone-results": phone_results}
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="tool", description="바깥 도구 문의 토큰 관리와 문 부르기")
     sub = p.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("add", help="도구 토큰을 만든다(한 번만 보인다)")
     a.add_argument("name")
     a.add_argument("--scope", required=True, choices=("read", "write"))
+    a.add_argument("--phone", default="off", choices=("off", "list", "delete"), help="폰 파일 권한")
+    ph = sub.add_parser("phone", help="있는 토큰의 폰 파일 권한을 바꾼다")
+    ph.add_argument("name")
+    ph.add_argument("level", choices=("off", "list", "delete"))
+    pf = sub.add_parser("phone-files", help="폰이 알린 폴더와 파일 목록")
+    pf.add_argument("--folder")
+    pf.add_argument("--phone", type=int, help="폰 번호")
+    pf.add_argument("--json", action="store_true")
+    pf.add_argument("--token-file")
+    pd = sub.add_parser("phone-delete", help="PC 로 옮긴 파일을 폰에서 지워 달라고 부탁한다")
+    pd.add_argument("folder", help="폰의 폴더")
+    pd.add_argument("copy", help="PC 로 옮긴 파일")
+    pd.add_argument("--name", help="폰의 파일 이름(안 적으면 사본의 이름)")
+    again = pd.add_mutually_exclusive_group()
+    again.add_argument("--key")
+    again.add_argument("--again", action="store_true", help="앞서 지웠는데 폰에 다시 생긴 같은 파일을 또 지워 달라고 부탁한다")
+    pd.add_argument("--place", help="사본을 둔 자리(안 적으면 사본의 절대 경로)")
+    pd.add_argument("--phone", type=int, help="폰 번호 — 그 폴더를 지켜보는 폰이 둘 이상일 때")
+    pd.add_argument("--token-file")
+    pr = sub.add_parser("phone-results", help="넣은 부탁과 결과")
+    pr.add_argument("--key")
+    pr.add_argument("--state", choices=("wait", "deleted", "gone", "differs", "failed"))
+    pr.add_argument("--json", action="store_true")
+    pr.add_argument("--token-file")
     sub.add_parser("list", help="도구 토큰 목록")
     o = sub.add_parser("off", help="도구 토큰을 끈다")
     o.add_argument("name")
@@ -116,7 +406,7 @@ def main(argv):
         p.parse_args(argv[1:])   # argparse 가 도움말을 stdout 에 내고 0 으로 끝낸다
     n = p.parse_args(argv[1:])
     if n.cmd == "add":
-        code, obj, _h = manage("add", {"name": n.name, "scope": n.scope})
+        code, obj, _h = manage("add", {"name": n.name, "scope": n.scope, "phone": n.phone})
         if code not in (200, 201):
             return _fail(code, obj)
         print(obj["token"])
@@ -128,7 +418,8 @@ def main(argv):
             return _fail(code, obj)
         for t in obj.get("tools", []):
             print("  ".join((t["name"], t["scope"], "켜짐" if t.get("on") else "꺼짐", str(t.get("last_at") or "-"),
-                             f"이슈 {t.get('today_issues', 0)}", f"알림 {t.get('today_notes', 0)}")))
+                             f"이슈 {t.get('today_issues', 0)}", f"알림 {t.get('today_notes', 0)}",
+                             f"폰 {t.get('phone', 'off')}", f"지우기 {t.get('today_deletes', 0)}")))
         return 0
     if n.cmd == "off":
         code, obj, _h = manage("off", {"name": n.name})
@@ -136,6 +427,15 @@ def main(argv):
             return _fail(code, obj)
         print(f"껐다 {n.name}")
         return 0
+    if n.cmd == "phone":
+        code, obj, _h = manage("phone", {"name": n.name, "phone": n.level})
+        if code != 200:
+            return _fail(code, obj)
+        print(f"{n.name} 의 폰 파일 권한: {n.level}")
+        return 0
+    if n.cmd in _PHONE_CMDS:
+        tok = _tool_token(n.token_file)
+        return 2 if tok is None else _PHONE_CMDS[n.cmd](n, tok)
     body = n.body
     if n.cmd == "put-issue" and n.body_file:
         try:

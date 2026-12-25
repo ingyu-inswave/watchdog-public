@@ -95,6 +95,8 @@ _TABLE_OWNERS = {
         "dash_collect.py",
         # 화면 목록은 잡의 `id`·`name`·`catalog_key` 만 읽어 검색 창에 배치 이름을 싣는다(이슈 #20485 6-1).
         "findlist.py",
+        # 무거운 시험 줄의 펌프는 잡의 `enabled` 칸 하나만 읽어, 끄거나 지운 잡의 자리를 거둔다(이슈 #20701).
+        "linepump.py",
     },
     "batch_schedule": {"batch.py", "tracker.py"},
 }

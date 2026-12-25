@@ -29,7 +29,7 @@ def test_gchat_table_keeps_its_own_columns(conn):
     mine = {r[1] for r in conn.execute("PRAGMA table_info(issue_session_chat)")}
     assert mine == {"id", "issue_id", "sid", "mid", "mode", "text", "fids", "created",
                     "state", "reason", "resend_of", "updated", "child_id", "once", "due", "via",
-                    "voice_dur", "stt_then", "stt_ratio"}
+                    "voice_dur", "stt_then", "stt_ratio", "fate", "fate_row"}
 
 
 def test_issue_delete_keeps_session_chat_rows(conn):
@@ -66,6 +66,7 @@ def test_session_chat_resent_counts_only_later_copies_that_went(conn):
     assert not tracker.session_chat_resent(conn, iid, first)
     went = add("sent", first, sid="새-세대")
     assert tracker.session_chat_resent(conn, iid, first) and tracker.session_chat_resent(conn, iid, bad)
+    assert tracker.session_chat_resent(conn, iid, first) == went                  # 간 사본의 행 번호다
     assert not tracker.session_chat_resent(conn, iid, went)          # 간 사본이 읽히기 전에 멈췄으면 그것을 다시 보낸다
     assert not tracker.session_chat_resent(conn, iid, add("failed")) and not tracker.session_chat_resent(conn, other, first)
 
@@ -101,7 +102,7 @@ def test_pre_rows_are_not_session_chats(conn):
     assert tracker.pre_count(conn, iid) == 3
     assert tracker.session_chat_row(conn, iid, sched)["due"] == "2026-12-12T09:00:00"
     assert tracker.session_chat_row(conn, iid + 1, sched) is None
-    assert tracker.CHAT_NOT_PRE == "(state NOT IN ('kept','sched','stt') AND NOT (state='failed' AND voice_dur>0 AND text=''))"
+    assert tracker.CHAT_NOT_PRE == "(state NOT IN ('kept','sched','hold','stt') AND NOT (state='failed' AND voice_dur>0 AND text=''))"
 
 
 def test_claim_has_one_winner_and_moves_created(conn, monkeypatch):

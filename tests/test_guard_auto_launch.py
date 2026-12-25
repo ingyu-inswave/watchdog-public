@@ -235,6 +235,7 @@ def test_repair_launch_closes_the_connections_it_opens(conn, monkeypatch, tmp_pa
     수리 때마다 연결이 하나씩 새면 쌓인다."""
     iid = tracker.create(conn, "판", size="M")
     _repair_env(monkeypatch, tmp_path, [])
+    sessguard.has_far()                          # 다른 PC 의 세션이 있나는 프로세스마다 한 번 묻고 기억한다(이슈 #20676)
     opened, real = [], tracker.connect
 
     def spy():

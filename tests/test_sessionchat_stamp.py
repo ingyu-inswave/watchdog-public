@@ -15,7 +15,7 @@ def test_new_rows_are_sent_and_every_row_comes_back(conn):
     assert len(rows) == 10 and rows[0]["state"] == "sent" and rows[0]["updated"] == rows[0]["created"]
     assert [c for c, _ in tracker._MIGRATE_COLS["issue_session_chat"]] == ["state", "reason", "resend_of", "updated",
                                                                               "child_id", "once", "due", "via",
-                                                                              "voice_dur", "stt_then", "stt_ratio"]
+                                                                              "voice_dur", "stt_then", "stt_ratio", "fate", "fate_row"]
 
 
 def test_stamp_moves_on_each_source_and_keeps_still_otherwise(conn, tmp_path):

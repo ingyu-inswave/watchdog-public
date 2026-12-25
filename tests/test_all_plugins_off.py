@@ -42,6 +42,7 @@ def _off_env(tmp):
            if k not in ("WATCHDOG_PLUGINS", "WATCHDOG_PLUGIN_PATH", "PYTHONPATH")}
     env.update({"HOME": str(home), "WATCHDOG_TRACKER_DB": str(tmp / "t.db"),
                 "WATCHDOG_PLUGINS": "", "WATCHDOG_PLUGIN_PATH": "", "WATCHDOG_RELAY_SSH": "",
+                "XDG_RUNTIME_DIR": str(home),        # 사용자 systemd 없음 — 세션 조회가 진짜 scope 를 안 띄운다(이슈 #20710)
                 "PATH": f"{fake}{os.pathsep}{os.environ.get('PATH', '')}"})
     return env
 

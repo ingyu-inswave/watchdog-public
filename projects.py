@@ -187,7 +187,7 @@ def _new_form(token, again=None):
     return (f'<details class="pj-new" data-fresh-ok{" open" if again else ""}'
             ' ontoggle="var a=document.activeElement;if(this.open&&(a===document.body||this.contains(a)))this.querySelector(\'[name=key]\').focus()">'
             f'<summary class="btn sm ghost">{ui.icon("add")} 새 프로젝트</summary>'
-            f'<form action="{ui.base()}/projects/new" method="post">'
+            f'<form action="{ui.base()}/projects/new" method="post" data-draft="project-new"{" data-draft-redrawn" if again else ""}>'
             + ui.hidden("token", token)
             # pattern 은 서버 검증(PROJECT_KEY_RE)에서 파생 — 따로 적으면
             # 서버만 넓히고 폼이 제출을 막는 "초록인데 안 되는" 형태가 된다
@@ -305,7 +305,7 @@ def _brief_card(token, row, known=frozenset()):
     # 손으로 끼워 넣는 길밖에 없었다. 저장 경로는 편집 폼과 같아(brief_set)
     # 판본·되돌리기가 그대로 통한다.
     add = (f'<form action="{ui.base()}/projects/{ui.esc(row["key"])}/context" '
-           'method="post">'
+           f'method="post" data-draft="project-note:{ui.esc(row["key"])}">'
            + ui.hidden("token", token)
            + '<textarea name="text" rows="2" placeholder="맥락 한 덩이 — '
              '오늘 정해진 것·바뀐 것"></textarea>'
@@ -339,7 +339,7 @@ def _brief_card(token, row, known=frozenset()):
             '</div>' + support + add
             + '<input type="checkbox" class="edittog" id="edittog-brief">'
             + view + '<div class="pane edit">'
-            f'<form action="{ui.base()}/projects/{ui.esc(row["key"])}/edit" method="post">'
+            f'<form action="{ui.base()}/projects/{ui.esc(row["key"])}/edit" method="post" data-draft="project-brief:{ui.esc(row["key"])}">'
             + ui.hidden("token", token)
             + _edit_fields({"name": row["name"],
                             "app_id": row.get("app_id") or "",
@@ -414,7 +414,7 @@ def _milestones_card(token, row, ms, counts=None):
                           f'「{m["label"]}」 — 이 일정을 지울까요?')
             + '</div>')
     form = (f'<form action="{ui.base()}/projects/{ui.esc(row["key"])}/milestone"'
-            ' method="post">'
+            f' method="post" data-draft="project-ms:{ui.esc(row["key"])}">'
             + ui.hidden("token", token)
             + '<input type="text" name="label" placeholder="무엇 (개발·테스트·오픈·납품 약속…)"'
               ' autocomplete="off" required>'
@@ -483,7 +483,7 @@ def _persons_card(token, row, ppl, name_pool=()):
                           f'「{p["name"]}」 — 담당·이해관계자에서 뺄까요?')
             + '</div>')
     names = "".join(f'<option value="{ui.esc(n)}">' for n in name_pool)
-    form = (f'<form action="{ui.base()}/projects/{ui.esc(row["key"])}/person" method="post">'
+    form = (f'<form action="{ui.base()}/projects/{ui.esc(row["key"])}/person" method="post" data-draft="project-person:{ui.esc(row["key"])}">'
             + ui.hidden("token", token)
             + '<input type="text" name="name" placeholder="이름" '
               'list="pp-names" autocomplete="off">'
@@ -676,12 +676,15 @@ def handle_edit(key, form):
             if (brief != row["brief"]
                     and len(brief) > tracker.MAX_BRIEF_CHARS):
                 return 200, _edit_over_limit_page(row, form, brief), ""
-            tracker.project_update(conn, row["id"], name=_f(form, "name"),
-                                   state=_f(form, "state", row["state"]),
-                                   app_id=_f(form, "app_id"),
-                                   branch=_f(form, "branch"),
-                                   maint=_f(form, "maint", "0"),
-                                   support_url=_f(form, "support_url"))
+            if not tracker.project_update(conn, row["id"], name=_f(form, "name"),
+                                          state=_f(form, "state", row["state"]),
+                                          app_id=_f(form, "app_id"),
+                                          branch=_f(form, "branch"),
+                                          maint=_f(form, "maint", "0"),
+                                          support_url=_f(form, "support_url")):
+                # 돌려보내면 받아진 것으로 읽혀 쓰던 브리프까지 사라진다(이슈 #20683)
+                return 200, _edit_refused_page(row, form, brief, "저장하지 못했다", _why_not_saved(row, form),
+                                               "아래에서 고쳐 그대로 저장한다(친 글은 남아 있다)"), ""
             tracker.brief_set(conn, row["id"], brief,
                               note=_f(form, "note"), author="web")
         finally:
@@ -691,21 +694,37 @@ def handle_edit(key, form):
     return 200, "", f"/projects/{key}"
 
 
+def _why_not_saved(row, form):
+    """`tracker.project_update` 가 거절한 까닭 — 같은 문을 차례로 다시 본다."""
+    url = _f(form, "support_url").strip()
+    if url and not tracker.SUPPORT_URL_RE.match(url):
+        return "기술지원 URL 은 http:// 나 https:// 로 시작하고 빈칸이 없어야 한다"
+    if _f(form, "state", row["state"]) not in tracker.PROJECT_STATES:
+        return "모르는 상태다"
+    return "그 사이 프로젝트가 없어졌다"
+
+
 def _edit_over_limit_page(row, form, brief):
     """상한 초과 안내 — **입력을 되싣는 편집 폼**으로 돌려준다(이슈 #106 2항).
 
     종전엔 alert 한 장뿐인 막다른 페이지라, 방금 고쳐 쓴 브리프가 뒤로가기
     말고는 되찾을 길 없이 사라졌다(맥락 쌓기 경로는 이미 친 글을 되냈다 —
     같은 배려를 편집에도 준다). 여기서 줄여 다시 저장하면 바로 지나간다."""
+    return _edit_refused_page(row, form, brief, "브리프가 너무 길다",
+                              f"{len(brief)}자 > {tracker.MAX_BRIEF_CHARS}자 상한",
+                              "브리프는 현재 상태·다음 할 일만 — 이력은 판본이 맡는다. "
+                              "아래에서 줄여 그대로 저장해라(친 글은 안 사라졌다)")
+
+
+def _edit_refused_page(row, form, brief, title, detail, why):
+    """거절 화면 — 까닭과 친 글을 그대로 실은 편집 폼."""
     key = ui.esc(row["key"])
     return ui.page(
         "프로젝트",
-        ui.alert("브리프가 너무 길다",
-                 f"{len(brief)}자 > {tracker.MAX_BRIEF_CHARS}자 상한",
-                 "브리프는 현재 상태·다음 할 일만 — 이력은 판본이 맡는다. "
-                 "아래에서 줄여 그대로 저장해라(친 글은 안 사라졌다)")
+        ui.alert(title, detail, why)
         + '<div class="card">'
-        + f'<form action="{ui.base()}/projects/{key}/edit" method="post">'
+        # 거절된 글을 그대로 그린 폼이다 — 고쳐 저장하면 편집 폼의 초안과 함께 지워진다(이슈 #20683)
+        + f'<form action="{ui.base()}/projects/{key}/edit" method="post" data-draft="project-brief:{key}" data-draft-redrawn>'
         + ui.hidden("token", _f(form, "token"))
         + _edit_fields({"name": _f(form, "name"),
                         "app_id": _f(form, "app_id"),

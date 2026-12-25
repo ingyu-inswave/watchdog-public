@@ -3,15 +3,18 @@
 
     line-shadow                     # 쌓인 기록 전부
     line-shadow --since 2026-12-24  # 그날부터
+    line-shadow --overlap           # 원장에서 같은 PC 에 겹쳐 돈 구간(줄을 켠 뒤의 확인), `--since` 와 함께 쓴다
 
 콘솔이 실행이 시작될 때마다 `$WATCHDOG_HOME/heavyline/shadow.jsonl` 에 남긴 줄을 읽기만 한다(`lineshadow`) — 콘솔을 부르지 않고
-DB 를 열지 않는다. 급(머지·배치·세션)마다 건수, 같은 PC 에서 겹친 건수, 줄이었다면 바로 갔을 건수와 기다렸을 건수, 기다린 까닭 셋.
+DB 를 열지 않는다(`--overlap` 만 트래커 DB 를 읽기 전용으로 연다). 급(머지·배치·세션)마다 건수, 같은 PC 에서 겹친 건수, 줄이었다면 바로 갔을 건수와 기다렸을 건수, 기다린 까닭 셋.
 
 종료코드: 0 성공(기록이 없어도) · 1 기록을 못 읽었다 · 2 인자 오류."""
 import argparse
 import datetime
 import os
+import sqlite3
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import lineshadow  # noqa: E402
@@ -24,10 +27,25 @@ def _day(text):
         raise argparse.ArgumentTypeError("날짜는 YYYY-MM-DD 꼴이다") from None
 
 
+def overlap(since):
+    try:
+        rows, here = lineshadow.ledger()
+    except (OSError, sqlite3.Error) as exc:
+        print(f"원장을 못 읽었다: {exc}", file=sys.stderr)
+        return 1
+    pairs = lineshadow.overlaps(rows, here, time.time(), since)
+    print(f"겹쳐 돈 실행 {since or '처음'} 부터 · {len(pairs)}건")
+    print("\n".join(lineshadow.overlap_lines(pairs)))
+    return 0
+
+
 def main(argv):
     p = argparse.ArgumentParser(prog="line-shadow")
     p.add_argument("--since", type=_day, help="YYYY-MM-DD 부터")
+    p.add_argument("--overlap", action="store_true", help="원장에서 겹쳐 돈 구간을 센다")
     n = p.parse_args(argv[1:])
+    if n.overlap:
+        return overlap(n.since or "")
     path = lineshadow.default_path()
     try:
         records = lineshadow.read(path, n.since or "")

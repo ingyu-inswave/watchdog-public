@@ -1,4 +1,7 @@
 """게이트 밖 전체 시험의 자리 제한(`fullslots`, 루트 conftest 의 wrapper 훅) 그물."""
+import fcntl
+import importlib.machinery
+import importlib.util
 import os
 import subprocess
 import sys
@@ -11,7 +14,8 @@ import fullslots
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _GUARD_ENVS = (fullslots.GATE_ENV, fullslots.OUTER_ENV, fullslots.WAIT_ENV, fullslots.SLOTS_ENV,
-               fullslots.WORKERS_ENV, fullslots.DIR_ENV, "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT")
+               fullslots.WORKERS_ENV, fullslots.DIR_ENV, "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT",
+               "WATCHDOG_PCRUN_INSIDE", "WATCHDOG_LINE_TURN")
 
 
 def _clean_env(**extra):
@@ -157,7 +161,8 @@ def test_real_conftest_refuses_a_full_run_before_collecting(tmp_path):
     try:
         p = subprocess.run([sys.executable, "-m", "pytest", "tests/", "-q", "-p", "no:cacheprovider"],
                            cwd=ROOT, capture_output=True, text=True, timeout=120,
-                           env=_clean_env(**{fullslots.DIR_ENV: str(tmp_path), fullslots.SLOTS_ENV: "1"}))
+                           env=_clean_env(**{fullslots.DIR_ENV: str(tmp_path), fullslots.SLOTS_ENV: "1",
+                                            "WATCHDOG_PCRUN_SLOTS": str(tmp_path / "pcrun")}))
     finally:
         held.close()
     assert p.returncode == 4, p.stdout + p.stderr
@@ -191,9 +196,145 @@ def test_wrapper_runs_before_xdist_so_the_worker_cap_holds(tmp_path):
                 os.environ["PYTEST_XDIST_WORKER_COUNT"])
     """))
     env = _clean_env(**{fullslots.DIR_ENV: str(tmp_path / "slots"), fullslots.WORKERS_ENV: "2",
-                        "PYTHONPATH": ROOT})
+                        "PYTHONPATH": ROOT, "WATCHDOG_PCRUN_SLOTS": str(tmp_path / "pcrun")})
     p = subprocess.run([sys.executable, "-m", "pytest", "tests/", "-q", "-p", "no:cacheprovider", "-n", "5"],
                        cwd=tree, capture_output=True, text=True, timeout=120, env=env)
     assert p.returncode == 0, p.stdout + p.stderr
     seen = [open(out / f).read() for f in os.listdir(out)]
     assert seen and set(seen) == {"2"}
+
+
+# ── 무거운 시험 한 줄(이슈 #20701) ── 줄이 켜졌으면(`line-on` 표지) 게이트 밖 맨 전체 시험은 두 자리 대신 줄로 보낸다
+
+PCRUN_SLOTS = "WATCHDOG_PCRUN_SLOTS"
+
+
+def _line(tmp_path, *, on=True, **extra):
+    """자리 둘 다 임시 자리인 env — 표지가 있으면 줄이 켜진 것이다."""
+    d = tmp_path / "pcrun"
+    d.mkdir(exist_ok=True)
+    if on:
+        (d / "line-on").touch()
+    return {fullslots.DIR_ENV: str(tmp_path / "slots"), PCRUN_SLOTS: str(d), **extra}
+
+
+def _heavy_free(tmp_path, mode):
+    with open(tmp_path / "pcrun" / "heavy.lock", "a+") as f:
+        try:
+            fcntl.flock(f, mode | fcntl.LOCK_NB)
+        except OSError:
+            return False
+    return True
+
+
+def test_line_on_refuses_a_bare_full_run_and_says_where_to_send_it(tmp_path, held_reset):
+    env = _line(tmp_path)
+    cfg = _config(["tests"], ROOT)
+    msg = fullslots.guard(cfg, ROOT, env=env)
+    assert msg.startswith("[전체 시험 자리 없음]")
+    assert "bin/pc-run claude-test" in msg and fullslots.WAIT_ENV in msg and "바꾼 곳" in msg
+    assert cfg.option.maxprocesses is None
+    assert not (tmp_path / "slots").exists()                    # 자리는 안 잡는다
+
+
+def test_line_on_targeted_and_narrowed_runs_pass(tmp_path, held_reset):
+    env = _line(tmp_path)
+    assert fullslots.guard(_config(["tests/test_tracker.py"], ROOT), ROOT, env=dict(env)) is None
+    assert fullslots.guard(_config(["tests"], ROOT, keyword="x"), ROOT, env=dict(env)) is None
+    assert fullslots.guard(_config(["tests"], ROOT), ROOT, env={**env, fullslots.GATE_ENV: "1"}) is None
+
+
+def test_line_on_wait_takes_the_heavy_lock(tmp_path, held_reset, monkeypatch):
+    env = _line(tmp_path, **{fullslots.WAIT_ENV: "1"})
+    other = open(tmp_path / "pcrun" / "heavy.lock", "a+")
+    fcntl.flock(other, fcntl.LOCK_SH)                           # 옛 자리나 게이트가 함께 쥔 것도 기다린다
+    lines, sleeps = [], []
+
+    def fake_sleep(s):
+        sleeps.append(s)
+        other.close()
+    monkeypatch.setattr(fullslots.time, "sleep", fake_sleep)
+    cfg = _config(["tests"], ROOT)
+    assert fullslots.guard(cfg, ROOT, env=env, out=lines.append) is None
+    assert sleeps == [fullslots.WAIT_POLL_SEC]
+    assert lines and lines[0].startswith("[전체 시험 자리 대기]")
+    assert cfg.option.maxprocesses == fullslots.WORKERS
+    assert not _heavy_free(tmp_path, fcntl.LOCK_SH)             # 혼자 쥔 채 돈다
+    fullslots._held.close()
+    assert _heavy_free(tmp_path, fcntl.LOCK_EX)
+
+
+@pytest.mark.parametrize("mark", ["WATCHDOG_PCRUN_INSIDE", "WATCHDOG_LINE_TURN"])
+def test_inside_pcrun_passes(tmp_path, held_reset, mark):
+    """`pc-run` 이 돌리는 실행과 차례를 받고 도는 발행은 이미 `heavy.lock` 을 쥔 쪽 아래다 — 줄은 안 막고 옛 자리만 잡는다."""
+    env = _line(tmp_path, **{mark: "1"})
+    held = open(tmp_path / "pcrun" / "heavy.lock", "a+")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        assert fullslots.guard(_config(["tests"], ROOT), ROOT, env=env) is None
+        assert fullslots._held is not None
+    finally:
+        held.close()
+        fullslots._held.close()
+
+
+def test_line_off_is_the_old_two_slots(tmp_path, held_reset):
+    env = _line(tmp_path, on=False)
+    a = fullslots.try_acquire(str(tmp_path / "slots"), 2, "/x/wt-a")
+    b = fullslots.try_acquire(str(tmp_path / "slots"), 2, "/x/wt-b")
+    try:
+        msg = fullslots.guard(_config(["tests"], ROOT), ROOT, env=dict(env))
+        assert msg.startswith("[전체 시험 자리 없음]") and "2벌" in msg and "pc-run" not in msg
+        b.close()
+        assert fullslots.guard(_config(["tests"], ROOT), ROOT, env=dict(env)) is None
+    finally:
+        a.close(), b.close()
+        fullslots._held.close()
+
+
+@pytest.mark.parametrize("override", [True, False], ids=["override", "home"])
+def test_line_paths_are_the_ones_pcrun_uses(tmp_path, override):
+    env = _clean_env()
+    env.pop(PCRUN_SLOTS, None)
+    env.update({PCRUN_SLOTS: str(tmp_path / "s")} if override else {"WATCHDOG_HOME": str(tmp_path / "home")})
+    code = ("import os, fullslots, pcrun\n"
+            "print(pcrun.line_mark()); print(pcrun.slot_path('heavy'))\n"
+            "print(*fullslots.line_paths(os.environ), sep='\\n')")
+    p = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60, env=env)
+    assert p.returncode == 0, p.stderr
+    a, b, c, d = p.stdout.split()
+    assert (c, d) == (a, b) and a.startswith(str(tmp_path))
+
+
+def test_real_conftest_refuses_a_full_run_while_the_line_is_on(tmp_path):
+    p = subprocess.run([sys.executable, "-m", "pytest", "tests/", "-q", "-p", "no:cacheprovider"],
+                       cwd=ROOT, capture_output=True, text=True, timeout=120, env=_clean_env(**_line(tmp_path)))
+    assert p.returncode == 4, p.stdout + p.stderr
+    assert "bin/pc-run claude-test" in p.stdout
+    assert fullslots.WAIT_ENV in "\n".join(p.stdout.strip().splitlines()[-3:])
+    assert "passed" not in p.stdout and "collected" not in p.stdout
+
+
+def test_publish_pytest_runs_with_its_turn(tmp_path, monkeypatch):
+    """발행은 차례를 받은 `main-check` 가 `heavy.lock` 을 혼자 쥔 채 부른다 — 발행본의 전체 시험이 줄에 막히면 발행이 빨강이 된다."""
+    monkeypatch.setattr(sys, "dont_write_bytecode", sys.dont_write_bytecode)
+    loader = importlib.machinery.SourceFileLoader("publish_for_fullslots", os.path.join(ROOT, "bin", "publish"))
+    pub = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(pub)
+    seen = []
+
+    def fake_run(argv, **kw):
+        seen.append(kw["env"])
+        return types.SimpleNamespace(returncode=0, stdout="1 passed in 0.1s", stderr="")
+    monkeypatch.setattr(pub.subprocess, "run", fake_run)
+    ok, line = pub._pytest("core", str(tmp_path), ["tests/"], {}, str(tmp_path / "w"), 0)
+    assert ok, line
+    assert seen[0][fullslots.TURN_ENV] == "1"
+
+
+def test_the_turn_mark_of_a_publish_does_not_reach_the_tests():
+    """발행 도구는 표지를 걸고 pytest 를 띄운다. 그 밑의 시험은 표지를 못 본다 — 보면 발행본에서만 진다(이슈 #20723)."""
+    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "1",
+                        "tests/test_maincheck.py::test_green_in_the_line_leaves_publishing_for_its_own_turn"],
+                       cwd=ROOT, env={**os.environ, fullslots.TURN_ENV: "1"}, capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0 and "1 passed" in p.stdout, p.stdout[-1500:]

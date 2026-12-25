@@ -1155,6 +1155,7 @@ def test_wave_gap_follows_first_and_hurries_after_a_press():
     ("/api/pcs/run-update", {"X-Watchdog-Token": "t"}, False),                                   # 다른 PC 의 심박
     ("/webpush/seen", {}, False), ("/webpush/resolved", {}, False), ("/talk/7/seen", {}, False),
     ("/api/app/seen", {}, False), ("/api/app/push", {}, False),                                  # 모바일 앱의 기록
+    ("/api/app/files/beat", {}, False), ("/api/app/files/list", {}, False), ("/api/app/files/done", {}, False),     # 미리 짓는 화면에 안 선다
     ("/here/ask", {"X-Watchdog-Token": "t", "Sec-Fetch-Site": "same-origin"}, False),            # 답을 몇 분 흘린다
     ("/secretary/7/seen", {}, False), ("/issues/7/talk/seen", {}, False), ("/search/open?x=1", {}, False), ("/keys/used", {}, False),
     ("/issues/7/seen", {}, True),                                                                # 목록의 「봤음」 단추 — 행이 바뀐다

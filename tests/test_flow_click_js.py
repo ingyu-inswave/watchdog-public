@@ -642,10 +642,10 @@ try {
     await page.click('[data-pane=detail] [data-pl=log] > summary');
     await page.fill('[data-pane=detail] [data-pl=log] textarea', '쓰던 글');
     await page.evaluate(() => scrollTo(0, 600));
-    out.before = { ...(await look(page)), draft: await page.evaluate(() => sessionStorage.getItem('wd:pd:8')) };
+    out.before = { ...(await look(page)), draft: await page.evaluate(() => window.wdKeep.get('issue-log:8')) };
     await page.click('a[data-wtab=mine]');
     await page.waitForURL(tabIs('mine'), { timeout: 8000 }); await page.waitForTimeout(150);
-    out.switched = { at: where(page), ...(await look(page)), draft: await page.evaluate(() => sessionStorage.getItem('wd:pd:8')) };
+    out.switched = { at: where(page), ...(await look(page)), draft: await page.evaluate(() => window.wdKeep.get('issue-log:8')) };
     await page.click('a[data-wtab=work]');
     await page.waitForURL(tabIs('work'), { timeout: 8000 }); await page.waitForTimeout(400);
     out.back = { at: where(page), ...(await look(page)), gets };
@@ -697,7 +697,7 @@ def _tab_rows():
 def _tab_page(rows, tab, *, q="", head="", mines=None, base=""):
     """쪽과 같은 차례 — 머리 줄 탭, 탭 맞춤 스크립트, 목록과 판 자리, 스크립트들. 아래는 스크롤할 자리다."""
     nav = fv.tabs_html(fv.tab_counts(rows), tab, mines=fv.mine_ids(rows) if mines is None else mines, dones=fv.done_ids(rows))
-    scripts = (f"<script>{ui.FLOW_JS.based(base)}</script>" + "".join(f"<script>{s}</script>" for s in (ui.KBDBASE_JS, ui.KEYS_JS)))
+    scripts = (f"<script>{ui.FLOW_JS.based(base)}</script>" + "".join(f"<script>{s}</script>" for s in (ui.KBDBASE_JS, ui.KEYS_JS, ui.FRESH_JS, ui.KEEP_JS)))
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">{head}<style>{ui.CSS}</style>'
             f'{nav}{fv.tab_fit()}<div class="wf-cols">{fv.render_list(rows, token="T", now=NOW, tab=tab, q=q)}{fv.FOLD_OPEN_JS}{fv.DETAIL_SLOT}</div>'
             f'<div style="height:3000px"></div>{scripts}')
@@ -734,7 +734,7 @@ def test_last_tab_is_remembered_and_the_ways_back_keep_the_tab(tmp_path):
     assert (got["urlWork"]["at"], got["urlWork"]["tab"], got["urlWork"]["mem"]) == ("/issues?t=work", "work", "work")
     assert (got["urlMine"]["tab"], got["urlMine"]["mem"]) == ("mine", "mine")
     b, s, k = got["before"], got["switched"], got["back"]
-    assert (b["open"], b["panel"]) == (True, "8") and b["y"] > 0 and '"log":"쓰던 글"' in b["draft"], b
+    assert (b["open"], b["panel"]) == (True, "8") and b["y"] > 0 and b["draft"]["v"] == {"text": "쓰던 글"}, b
     assert (s["at"], s["tab"], s["open"], s["panel"], s["y"], s["mem"]) == ("/issues?t=mine", "mine", False, None, 0, "mine"), s
     assert s["draft"] == b["draft"]
     assert (k["at"], k["tab"], k["mem"], k["y"]) == ("/issues", "work", "work", 0) and k["gets"] == ["", "?t=mine", ""], k

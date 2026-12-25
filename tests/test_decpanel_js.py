@@ -18,7 +18,7 @@ def _node(js):
     node = shutil.which("node")
     if not node:
         pytest.skip("node 없음 — decpanel.js 동작 검사를 건너뛴다")
-    p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+    p = subprocess.run([node, "-"], input=js, capture_output=True, text=True, timeout=30)      # `-e` 인자 하나는 128KB 를 못 넘는다
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])
 
@@ -103,9 +103,49 @@ def test_posts_note_goes_where_the_server_reads_it():
     """덧붙인 글은 묶음이면 `note`, 나머지는 `text` — 끝점은 `note` 를 `b0…` 와 함께일 때만 읽는다."""
     free = {"did": "13", "kind": "free", "sug": "", "sq": "", "nq": 1}
     en = _TB + [["d11_b0", "1"], ["d11_b1", "0"], ["d12_opt", "2"], ["d13_text", "이렇게"], ["d15_sq", "3"], ["note", "왜"]]
-    (_a, data), = _posts([_M11, _M12, free, _M15], en)
+    (_a, data), = _posts([dict(m, touched=True) for m in (_M11, _M12, free, _M15)], en)
     assert ("d11_note", "왜") in data and ("d12_text", "왜") in data and ("d13_text", "이렇게 — 왜") in data
     assert ("d15_text", "왜") in data and "d12_note" not in dict(data)
+
+
+def test_posts_take_the_note_of_each_decision():
+    """이슈 #20683 — 결정이 여럿인 판은 글 칸이 결정마다 하나다(`d<id>_note`). 제 칸이 있으면 함께 쓰는 `note` 는 보지 않는다."""
+    en = _TB + [["d11_b0", "1"], ["d11_b1", "0"], ["d11_note", "첫째"], ["d12_opt", "2"], ["d12_note", ""], ["note", "공용"]]
+    (_a, data), = _posts([dict(_M11, touched=True), dict(_M12, touched=True)], en)
+    assert ("d11_note", "첫째") in data and "d12_text" not in dict(data)
+
+
+def test_posts_keep_the_text_of_a_free_decision_under_status_quo():
+    """자유 글 결정에서 현 상태 유지를 켜도 쓴 글은 함께 나간다 — 대화 카드와 같다(이슈 #20683)."""
+    m = {"did": "13", "kind": "free", "sug": "", "sq": "3", "nq": 1, "touched": True}
+    (_a, data), = _posts([m], _TB + [["d13_text", "이렇게"], ["d13_sq", "3"], ["d13_note", "덧"]])
+    assert _one(data) == [("d", "13"), ("d13_opt", "3"), ("d13_sq", "1"), ("d13_text", "이렇게 — 덧")]
+
+
+def test_text_instead_of_options_goes_alone():
+    """「보기 대신 이 글로」(`mode` 가 free)로 둔 초안은 판에서도 글만 나간다. 덧붙임(attach)은 손대지 않은 제안에도 보기를 싣는다(이슈 #20683)."""
+    en = _TB + [["d12_opt", "2"], ["note", "글"]]
+    (_a, data), = _posts([dict(_M12, mode="free")], en)
+    assert _one(data) == [("d", "12"), ("d12_text", "글")]
+    assert _call(f"P.label([P.state({json.dumps(dict(_M12, mode='free'))}, {json.dumps(en)})])") == {"text": "글·파일로 답하기", "disabled": False}
+    assert _img_posts([dict(_M12, imgs=1, mode="attach")], en) == [("/decisions/12/answer", [("token", "T"), ("opt", "2"), ("text", "글")], True)]
+    assert _call(f"P.label([P.state({json.dumps(dict(_M12, reading=True))}, {json.dumps(en)})])") == {"text": "붙인 파일을 읽는 중", "disabled": True}
+
+
+def test_text_on_an_untouched_proposal_or_a_half_picked_bundle_goes_alone():
+    """이슈 #20683 — 손대지 않은 제안과 덜 고른 묶음에 쓴 글은 글만 나간다(대화 카드와 같다). 사람이 고르면 보기에 덧붙는다."""
+    en = _TB + [["d12_opt", "2"], ["d11_b0", "0"], ["d12_note", "글"], ["d11_note", "덜 고른 글"]]
+    (_a, data), = _posts([_M12, dict(_M11, touched=True)], en)
+    assert _one(data) == [("d", "12"), ("d12_text", "글"), ("d", "11"), ("d11_text", "덜 고른 글")]
+    (_a, data), = _posts([dict(_M12, touched=True)], en)
+    assert _one(data) == [("d", "12"), ("d12_opt", "2"), ("d12_text", "글")]
+
+
+def test_note_on_the_suggested_option_is_not_just_the_suggestion():
+    """이슈 #20683 — 제안과 같은 보기를 고르고 글을 덧붙였으면 대화 카드처럼 「고른 대로 답하기」다."""
+    m, en = dict(_M12, touched=True), _TB + [["d12_opt", "2"]]
+    assert _call(f"P.label([{_state(m, en)}])")["text"] == "제안대로 답하기"
+    assert _call(f"P.label([{_state(m, en + [['d12_note', '덧붙인 글']])}])")["text"] == "고른 대로 답하기"
 
 
 def test_posts_leave_out_what_is_not_picked():
@@ -186,10 +226,10 @@ def test_decpanel_wiring():
 
 
 def test_sent_toast_points_at_the_issue_record_not_the_now_screen():
-    """답 알림의 되돌리기 안내(#20145 판 2) — 「지금」 화면과 그 「방금 처리」는 걷혔다. 사람이 답한 결정의 「다시 열기」는 이슈 정보 면
+    """답 알림의 되돌리기 안내(#20145 판 2) — 「지금」 화면과 그 「방금 처리」는 걷혔다. 사람이 답한 결정의 「답 고치기」는 이슈 정보 면
     기록에 있다(`timeline._reopen_form`). 그림 없는 답과 그림과 함께 보낸 답 두 알림이 같은 글이다."""
     js = str(ui.DECPANEL_JS)
-    assert js.count("+'되돌리려면 이슈 정보의 기록에서 「다시 열기」'") == 2
+    assert js.count("+'되돌리려면 이슈 정보의 기록에서 「답 고치기」'") == 2
     assert "「지금」 화면 " not in js and "「방금 처리」에서 「결정 다시 열기」" not in js
 
 
@@ -205,7 +245,7 @@ def test_decpanel_partial_failure_wiring():
     """리뷰 I2(a) — 엔진의 onFail({sent, left}) 를 받아 받아진 결정을 기억하고(`gone`), 손댈 것을 다시 받는다. 다시 누르면
     받아진 결정은 POST 목록에서 뺀다. 서버가 일부만 거절했으면(`refused`) 엔진의 「받지 않은 답이 있다」를 덮지 않는다(이슈 #20056)."""
     js = str(ui.DECPANEL_JS)
-    for s in ("onFail:function(r){", "gone[d]=1", "filter(function(m){return !gone[+m.did]&&!flying[+m.did];})",
+    for s in ("onFail:function(r){", "gone[d]=1", "return !gone[+m.did]&&!flying[+m.did]&&!shellHas(key,m.did);", "part(sh,function(m){return ok(m)&&",
               "dids:q.dids", "if(!ds.length&&!(r&&r.refused))S.toast(FAIL);", "window.nxRefetch(document.querySelector('.nw-todo[data-src]'))"):
         assert s in js, s
 
@@ -220,7 +260,7 @@ def test_answer_marks_and_keeps_row_until_saved():
         assert s in src, s
     assert "o.keep" in str(ui.SWIPE_JS)
     # 파일을 붙인 답(sendPhotos)도 같은 표지·칸 — 받아지면 「저장됨」 2초 뒤 알림, 실패·멈춤이면 표지를 걷고 칸을 비운다(fix 1)
-    send = src[src.index("function sendPhotos(key,form,go){"):src.index("/* 주 단추(원본·판·시트 어디든)")]
+    send = src[src.index("function sendPhotos(sh,go){"):src.index("/* 주 단추(원본·판·시트 어디든)")]
     for s in ("mark('sending')", "fr('pendPut',iid,d)", "fr('pendDone',did)", "mark('saved',new Date())", "},SAVED_MS);",
               "if(!keep)mark(null)", "toast(FAIL)"):
         assert s in send, s
@@ -251,8 +291,8 @@ def test_issue_root_wiring_leaves_the_now_screen_path_alone():
     """뿌리는 `.rp-row` 또는 `[data-dp-root]`(복제본 `.sheet`·`.rp-panel` 안은 아니다). 지금 쪽 행만 손댈 것을 다시 받고
     데스크톱 판을 다음 행으로 옮긴다 — 이슈 화면 뿌리는 flow.js `_wfAnswered` 를 부른다."""
     js = str(ui.DECPANEL_JS)
-    for s in ("var ROOT='.rp-row,[data-dp-root]';", "!r.closest('.sheet,.rp-panel')", "var rp=row.matches('.rp-row');",
-              "window._wfAnswered(row)", "if(rp&&!S.phone()&&window.esqRowPanel){", "formFor(key,root)"):
+    for s in ("var ROOT='.rp-row,[data-dp-root]';", "!r.closest('.sheet,.rp-panel')", "var rp=row.matches('.rp-row'),",
+              "window._wfAnswered(row)", "if(rp&&row.isConnected&&!S.phone()&&window.esqRowPanel){", "boxForm(go)"):
         assert s in js, s
 
 
@@ -476,7 +516,7 @@ def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions,
            f'<a class="wf-go" data-nav-main href="/issues/{iid}">#{iid}</a></div>'
            f'<div class="wf-row" data-nav-item data-key="issue-90"><a class="wf-go" data-nav-main href="/issues/90">#90</a></div></div>')
     # 셸 번들(web/fresh.js 포함)은 화면 스크립트 뒤에 실린다 — 진짜 차례대로
-    scripts = "".join(f"<script>{s}</script>" for s in (ui.FEEL_JS, ui.SWIPE_JS, ui.RECENT_DONE_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FLOW_JS, ui.FRESH_JS))
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.FEEL_JS, ui.SWIPE_JS, ui.RECENT_DONE_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FLOW_JS, ui.KEEP_JS, ui.FRESH_JS))
     desk = f'<!doctype html><meta charset="utf-8"><div>{lst}<div data-pane="detail" hidden></div></div>{scripts}'
     board = decision_panel.render("TOK", issue, rows, prior={}, back="flow") + decision_panel.go(iid, rows)
     phone_list = (f'<div data-pane="list"><div class="wf-row" data-nav-item '
@@ -505,7 +545,7 @@ def test_issue_panel_root_answers_folds_and_refetches_in_a_browser(_no_sessions,
     assert post["path"] == f"/issues/{iid}/decisions/answers"
     assert urllib.parse.parse_qsl(post["body"]) == [("token", "TOK"), ("back", "flow"), ("d", str(did)), (f"d{did}_opt", "2")]
     assert got["panelGets"] == 2 and got["listGets"] == 1
-    assert got["sentToast"] == f"#{iid} 답을 보냈다 — 되돌리려면 이슈 정보의 기록에서 「다시 열기」"
+    assert got["sentToast"] == f"#{iid} 답을 보냈다 — 되돌리려면 이슈 정보의 기록에서 「답 고치기」"
     assert got["recent"] == [[iid, "answer", [did]]]
     assert got["boardBack"] is True                               # 다시 받은 패널(사본 서버는 같은 판을 낸다)
     assert got["undo"] == {"posts": 0, "panelGets": 1, "shown": True, "marks": {"mark": [], "pills": 0, "pend": None}}
@@ -537,7 +577,7 @@ def test_photo_mode_is_by_rule():
     """갈래는 단추 없이 판단 15 규칙으로(대화 카드 `modeOf` 와 같다) — 보기를 다 고르지 않았으면 「보기 대신」('free'), 서버가 미리
     고른 제안을 손대지 않았으면 「보기 대신」, 사람이 그 결정의 보기를 직접 골랐으면(현 상태 유지 포함) 「덧붙임」('attach')."""
     def pm(m, en, touched=False):
-        return _call(f"P.photoMode(P.state({json.dumps(dict(m, imgs=1, touched=touched))}, {json.dumps(en)}))")
+        return _call(f"P.state({json.dumps(dict(m, imgs=1, touched=touched))}, {json.dumps(en)}).mode")
     assert pm(_M12, _TB + [["d12_opt", "2"]]) == "free"                    # 손대지 않은 제안(서버 미리 고름)
     assert pm(_M12, _TB + [["d12_opt", "2"]], touched=True) == "attach"    # 사람이 고름(같은 보기라도)
     assert pm(_M12, _TB + [["d12_opt", "1"]], touched=True) == "attach"
@@ -565,7 +605,8 @@ def test_label_photo_block_done_and_names():
     assert lb([st(_M12, _TB + [["d12_opt", "2"]], imgs=1, touched=True)]) == {"text": "고른 대로 답하기", "disabled": False}
     assert lb([st(_M11, _TB + [["d11_b0", "0"], ["d11_b1", "1"]], imgs=1, touched=True)]) \
         == {"text": "고른 대로 답하기 (물음 2)", "disabled": False}
-    assert lb([st(_M12, _TB + [["d12_sq", "3"]], imgs=1)]) == {"text": "현 상태 유지로 답하기", "disabled": False}
+    assert lb([st(_M12, _TB + [["d12_sq", "3"]], imgs=1)]) == {"text": "글·파일로 답하기", "disabled": False}      # 손대지 않은 현 상태 유지는 안 나간다
+    assert lb([st(_M12, _TB + [["d12_sq", "3"]], imgs=1, touched=True)]) == {"text": "현 상태 유지로 답하기", "disabled": False}
     assert lb([st(_M12, _TB, imgs=1, sending=True)]) == {"text": "보내는 중", "disabled": True}
     assert lb([st(_M12, _TB, imgs=1, failed=True)]) == {"text": "다시 보내기", "disabled": False}
     # 결정 여럿 — 그림만 붙인 블록도 다 된 것으로 센다, 그림 블록이 섞이면 「제안대로」가 아니다
@@ -614,10 +655,10 @@ def test_photo_wiring_skips_grace_and_uses_shared_sender():
     단계에서 먼저 받는다. 그림은 사람이 만진 폼에 매단다(복제본 — 파일 입력 값은 복제되지 않는다). XHR·받아짐 판정·실패 글은
     decsend.js 하나에만 있다(deccard.js 와 복사하지 않는다)."""
     js = str(ui.DECPANEL_JS)
-    for s in ("new WeakMap()", "PICS.get(form)", "window.esqDecSend", "X.upload({", "X.check(WDB+'/issues/'+iid+'/talk/deccard'",
+    for s in ("var PICS={};", "PICS[did]", "window.esqDecSend", "X.upload({", "X.check(WDB+'/issues/'+iid+'/talk/deccard'",
               "window.addEventListener('click',function(e){", "},true);", "filter(function(q){return q.img;})",
               "'보기 대신 이 글·파일로'", "'고른 보기에 덧붙임'", "data-dp-abort", "data-dp-x", "data-dp-clear",
-              "esqRowPanel.open(n,true)", "Sh.close('act')", "if(o)o.click();", "f.classList.toggle('dp-busy',lock);"):
+              "esqRowPanel.open(n,true)", "Sh.close('act')", "send(part(sh,", "f.classList.toggle('dp-busy',lock);"):
         assert s in js, s
     for s in ("XMLHttpRequest", "responseURL", "DOMParser", "보내지 못했다 — ", "sendBeacon"):
         assert s not in js, s
@@ -629,7 +670,7 @@ def test_photo_wiring_skips_grace_and_uses_shared_sender():
     # 리뷰 반영 — 열림 확인에서 모두 「이미 답했다」면 받은 척하지 않는다(토스트 GONE·판을 둔 채 목록만 다시 받는다), 일부면 토스트에
     # 그 수를 붙인다. 열림 확인 중 [그만]은 보내는 중 표식을 바로 걷는다(다시 누르면 다시 간다)
     aft = js[js.index("function after(){"):js.index("function halt(")]
-    gate = aft.index("if(!sent.length&&!rest.length){")
+    gate = aft.index("if(!sent.length&&!later.length){")
     assert "toast(X.GONE)" in aft[gate:aft.index("return;", gate)] and gate < aft.index("Sh.close('act')")
     assert "건은 이미 답해 보내지 않았다" in aft
     assert "q.sending=null;q.stopped=true;delete flying[+did];" in js and "if(!q.sending)delete flying[+did];" in js

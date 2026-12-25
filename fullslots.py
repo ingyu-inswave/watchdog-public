@@ -15,6 +15,11 @@ nice 는 걸지 않는다 — 시험이 띄운 브라우저까지 물려받는�
 
 자리는 `flock` 이라 쥔 프로세스가 죽으면 저절로 풀린다(묵은 잠금 정리가 필요 없다).
 
+**무거운 시험 한 줄이 켜졌으면**(`line-on` 표지, 이슈 #20701) 두 자리 대신 거절하고 `bin/pc-run claude-test` 로 줄에 서라고 한다.
+`WATCHDOG_FULL_TEST_WAIT=1` 이면 `heavy.lock` 을 혼자 쥘 때까지 기다려 돈다. `pc-run` 이 돌리는 실행(`WATCHDOG_PCRUN_INSIDE`)과
+차례를 받고 도는 발행(`WATCHDOG_LINE_TURN`)은 이미 그 잠금을 쥔 쪽 아래라 줄이 켜져도 두 자리 그대로다. 표지는 콘솔의
+펌프(`linepump`)가 10초마다 설정에 맞춘다.
+
 전체 시험이 아닌 것: 인자 경로가 `<루트>/tests` 와 같거나 그 조상인 것이 하나도 없을 때(파일·nodeid 지정),
 `--collect-only`·`-k`·`-m`·`--lf`(거의 안 돈다). 면제: 게이트(`bin/claude-test` 가 `WATCHDOG_GATE_RUN=1`),
 xdist 워커, 그리고 pytest 안에서 띄운 pytest(`WATCHDOG_TEST_OUTER` — 시험이 발행본 트리 등에 pytest 를 돌린다.
@@ -31,6 +36,8 @@ WAIT_ENV = "WATCHDOG_FULL_TEST_WAIT"
 SLOTS_ENV = "WATCHDOG_FULL_TEST_SLOTS"
 WORKERS_ENV = "WATCHDOG_FULL_TEST_WORKERS"
 DIR_ENV = "WATCHDOG_TEST_SLOT_DIR"
+INSIDE_ENV = "WATCHDOG_PCRUN_INSIDE"    # `pc-run` 이 돌리는 실행
+TURN_ENV = "WATCHDOG_LINE_TURN"         # 부른 쪽이 `heavy.lock` 을 쥐고 띄운 실행(`bin/publish`)
 SLOTS = 2
 WORKERS = 6
 WAIT_POLL_SEC = 5
@@ -115,6 +122,31 @@ def refusal(n, holders):
             f"꼭 전체를 돌려야 하면 {WAIT_ENV}=1 을 붙여 자리가 날 때까지 기다린다.")
 
 
+def line_paths(env):
+    """(`line-on` 표지, `heavy.lock`) — `pcrun.line_mark`·`slot_path` 와 같은 자리다. `pcrun` 은 안 싣는다: 모든 pytest 가 이 모듈을 싣는다."""
+    import config                       # 지연 import — 전체 시험일 때만 쓴다
+    d = env.get("WATCHDOG_PCRUN_SLOTS") or config.PCRUN_SLOT_DIR
+    return os.path.join(d, "line-on"), os.path.join(d, "heavy.lock")
+
+
+def _try_heavy(lock):
+    """`heavy.lock` 을 혼자 쥔 열린 파일, 남이 쥐고 있으면(함께 쥔 것도) None."""
+    f = open(lock, "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def line_refusal():
+    return ("[전체 시험 자리 없음] 무거운 시험 한 줄이 켜져 있어 여기서 바로 전체 시험을 돌지 않는다(이슈 #20701).\n"
+            "`bin/pc-run claude-test` 로 줄에 서라 — 차례가 오면 돈다. 바꾼 곳만 볼 것이면 시험 파일을 지정해 돌려라"
+            "(예: python3 -m pytest tests/test_<바꾼 모듈>.py -q).\n"
+            f"꼭 여기서 돌려야 하면 {WAIT_ENV}=1 을 붙여 도는 무거운 시험이 끝날 때까지 기다린다.")
+
+
 def cap_workers(option, cap):
     """xdist 의 `maxprocesses` 를 cap 으로 — xdist 는 `-n auto`·`-n N` 을 워커 목록으로 바꿀 때 이 값을 상한으로 쓴다."""
     if not hasattr(option, "maxprocesses"):
@@ -132,6 +164,20 @@ def guard(config, root, env=None, out=print):
     env[OUTER_ENV] = "1"  # 이 판이 띄우는 pytest 는 면제(모듈 머리말)
     if narrowed(config.option) or not is_full_run(config.args, config.invocation_params.dir, root):
         return None
+    if not env.get(INSIDE_ENV) and not env.get(TURN_ENV):
+        mark, lock = line_paths(env)
+        if os.path.exists(mark):
+            if not env.get(WAIT_ENV):
+                return line_refusal()
+            f = _try_heavy(lock)
+            if f is None:
+                out("[전체 시험 자리 대기] 무거운 시험이 돌고 있다 — 끝나면 시작한다.")
+                while f is None:
+                    time.sleep(WAIT_POLL_SEC)
+                    f = _try_heavy(lock)
+            _held = f
+            cap_workers(config.option, _int_env(env, WORKERS_ENV, WORKERS))
+            return None
     d, n = slot_dir(env), _int_env(env, SLOTS_ENV, SLOTS)
     cwd = str(config.invocation_params.dir)
     f = try_acquire(d, n, cwd)

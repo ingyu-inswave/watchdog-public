@@ -55,6 +55,61 @@ S.head = async () => {
   await f.fill('.ss textarea', '칸에서 보낸다'); await f.click('.ss .ss-pri'); await f.waitForSelector('.ss-toast.on');
   return { pic, top, inner, text: s.posts[0].f.text, n: s.posts.length, hold: await f.evaluate(() => wdScreenSend.hold()), x };
 };
+/* 셸 창 둘 — 칸 번호는 창마다 t1 부터다. 한 창의 칸에 쓴 글이 다른 창의 같은 번호 칸에 서지 않는다 */
+S.twowin = async () => {
+  const x = await shell(), { page, ctx } = x, a = await x.front(), f = await x.frame(a); await f.click('.topsend'); await x.up(f); await f.fill('.ss textarea', '첫 창의 글'); await x.esc(f);
+  const q = await ctx.newPage(); await q.goto(page.url()); await q.waitForFunction(() => window.wdDesk && wdDesk.tabs && wdDesk.tabs().length && wdDesk.tabs().every((t) => !t.loading));
+  const b = await q.evaluate(() => wdDesk.front()), g = await (await q.$(`#desk-slots iframe[data-id="${b}"]`)).contentFrame(); await g.click('.topsend'); await x.up(g);
+  return { same: a === b, text: await g.evaluate(() => document.querySelector('.ss textarea').value), x };
+};
+/* 셸 창이 닫힌 뒤의 칸 글(이슈 #20683) — `other` 는 같은 브라우저의 새 셸 창, `see` 는 그 창의 앞 칸에서 화면 보내기를 연다 */
+async function other(x) {
+  const q = await x.ctx.newPage(); await q.goto(O + A.url); await q.waitForFunction(() => window.wdDesk && wdDesk.tabs && wdDesk.tabs().length && wdDesk.tabs().every((t) => !t.loading));
+  return q;
+}
+async function see(x, q) { const b = await q.evaluate(() => wdDesk.front()), g = await (await q.$(`#desk-slots iframe[data-id="${b}"]`)).contentFrame(); await g.click('.topsend'); await x.up(g); return g; }
+const VAL = (g) => g.evaluate(() => [document.querySelector('.ss textarea').value, (document.querySelector('.ss .kp-line') || { textContent: '' }).textContent]);
+const LEFTS = (q) => q.evaluate(() => Object.keys(localStorage).filter((k) => k.includes('ss-left:')).length);
+const STOOD = (g) => g.waitForFunction(() => document.querySelector('.ss textarea').value, null, { timeout: 15000 });
+S.shellgone = async () => {
+  const x = await shell(), f = await x.frame(await x.front()), r = {}; await f.click('.topsend'); await x.up(f); await f.fill('.ss textarea', '닫힌 창의 글'); await x.esc(f); await x.page.close();
+  const q = await other(x), g = await see(x, q); await STOOD(g); r.first = await VAL(g); r.lefts = await LEFTS(q);
+  await q.reload(); await q.waitForFunction(() => window.wdDesk && wdDesk.tabs && wdDesk.tabs().length && wdDesk.tabs().every((t) => !t.loading));
+  const id = await q.evaluate(() => wdDesk.open('/decisions', 'link')); await q.waitForFunction(() => wdDesk.tabs().every((t) => !t.loading));
+  const h = await see(x, q); await sleep(6000); r.second = (await VAL(h))[0]; r.moved = id === await q.evaluate(() => wdDesk.front());
+  /* 셸 밖 — 창이 닫히면 맨 화면도 받고, 비우면 어디에도 안 남는다 */
+  await q.close(); const p = await x.ctx.newPage(); await p.goto(O + '/issues?desk=0&wdslot=1'); await p.click('.topsend'); await x.up(p); await STOOD(p); r.bare = (await VAL(p))[0];
+  await p.click('.ss .kp-x'); r.cleared = await VAL(p); r.keys = await p.evaluate(() => Object.keys(localStorage).filter((k) => /ss-(left|draft)/.test(k)).length);
+  return { ...r, x };
+};
+/* 살아 있는 창의 글은 안 온다 — 새로 읽는 사이에도 */
+S.shelllive = async () => {
+  const x = await shell(), { page } = x, f = await x.frame(await x.front()), r = {}; await f.click('.topsend'); await x.up(f); await f.fill('.ss textarea', '첫 창의 글'); await x.esc(f);
+  const q = await other(x), g = await see(x, q); await sleep(800); r.live = (await VAL(g))[0]; await g.click('.ss [data-a=close]');
+  await page.reload({ waitUntil: 'commit' }); await g.waitForFunction(() => document.querySelector('.ss').hidden); await g.click('.topsend'); await x.up(g); await sleep(6000); r.reload = (await VAL(g))[0];
+  await x.idle(); const k = await see(x, page); r.own = (await VAL(k))[0]; r.lefts = await LEFTS(page);
+  /* 복제한 탭은 탭 저장소를 베껴 온다 — 앞 창의 표를 함께 쓰지 않는다 */
+  const u = (w) => w.evaluate(() => sessionStorage.getItem('wd-ss-uid')), [w] = await Promise.all([x.ctx.waitForEvent('page'), page.evaluate((h) => { window.open(h); }, page.url())]);
+  const was = await u(page); r.copied = await w.waitForFunction((v) => { const n = sessionStorage.getItem('wd-ss-uid'); return n && n !== v; }, was, { timeout: 15000 }).then(() => true, () => false); r.kept = was === await u(page);
+  return { ...r, x };
+};
+/* 보내는 중에 셸 창이 닫혔다 — 갔는지 모르니 그렇게 말한다. 거절된 글은 안 간 것이 분명하다 */
+S.shellsend = async () => {
+  const x = await shell(), { page, s } = x, f = await x.frame(await x.front()), r = {}, flag = (p) => p.evaluate(() => Object.keys(localStorage).filter((k) => k.includes('ss-left:')).map((k) => !!JSON.parse(localStorage[k]).v.sent));
+  const bad = { status: 503, contentType: 'application/json', body: '{"error":"x"}' }; s.answer = { sessionchat: bad, new: bad };
+  await f.click('.topsend'); await x.up(f); await f.fill('.ss textarea', '가는 중인 글'); await f.click('.ss .ss-pri'); await f.waitForSelector('.ss [role=alert]'); r.refused = await flag(page);
+  let go; s.gate = new Promise((y) => { go = y; }); await sleep(1200); await f.click('.ss .ss-pri'); await f.waitForFunction(() => wdScreenSend.busy()); r.going = await flag(page); await page.close();
+  const q = await other(x), g = await see(x, q); await STOOD(g); r.val = await VAL(g); go(); return { ...r, x };
+};
+/* 치기 시작했으면 안 받는다. 보낸 글과 버린 글도 안 온다 */
+S.shelldone = async () => {
+  const x = await shell(), { page } = x, a = await x.front(), b = await x.add('/decisions', 'behind'), fa = await x.frame(a), fb = await x.frame(b), r = {};
+  await fa.click('.topsend'); await x.up(fa); await fa.fill('.ss textarea', '보낸 글'); r.before = await LEFTS(page); await fa.click('.ss .ss-pri'); await fa.waitForSelector('.ss-toast.on'); r.sent = await LEFTS(page);
+  await x.go(b); await fb.click('.topsend'); await x.up(fb); await fb.fill('.ss textarea', '버린 글'); await x.esc(fb); await x.shut(b); await page.click('#desk-ask .btn.danger'); r.shut = await LEFTS(page);
+  await x.go(a); await fa.click('.topsend'); await x.up(fa); await fa.fill('.ss textarea', '남은 글'); await x.esc(fa); await page.close();
+  const q = await other(x), g = await see(x, q); await g.fill('.ss textarea', '새로 친 글'); await sleep(6000); r.typed = (await VAL(g))[0]; r.lefts = await LEFTS(q);
+  return { ...r, x };
+};
 /* 셸 밖 — 칸 주소를 그냥 열어도, 셸을 끈 주소(`desk=0`)여도 적는 주소는 보통 주소다. 나머지 질의는 글자까지 그대로다 */
 S.plain = async () => { const x = await shell(), { page } = x; await page.goto(O + '/issues?wdslot=1&q=a%20b&desk=0&desks=2');
   const path = await page.evaluate(() => wdMark.where().path); await x.open(); await x.type('글'); await page.keyboard.press('Escape');
@@ -355,6 +410,42 @@ def test_moving_to_another_slot_while_sending_keeps_the_answer(scene):
     assert "쓰는 중" in r["pill"] and r["typed"] == r["typed2"] == "abcd"          # 답이 와도 쓰는 칸의 초점은 그대로다
     assert r["waits"] and r["back"] == "#2393 세션에 보냈다" and r["gone"]         # 10초는 본 때부터 센다
     assert r["err"] == ["보내지 못했다", "보내고 옮긴다", True] and r["n"] == 2
+
+
+@needs_browser
+def test_two_shell_windows_do_not_share_slot_text(scene):
+    r = scene("twowin")
+    assert r["same"] and r["text"] == ""
+
+
+@needs_browser
+def test_text_outlives_its_shell_window(scene):
+    """셸 창을 닫아도 남고, 받은 글은 한 번만 선다."""
+    r = scene("shellgone")
+    assert r["first"][0] == "닫힌 창의 글" and re.match(r"이어 쓰는 중 · \d\d-\d\d \d\d:\d\d · 비우기$", r["first"][1])
+    assert r["lefts"] == 1 and r["moved"] and r["second"] == ""
+    assert r["bare"] == "닫힌 창의 글" and r["cleared"] == ["", ""] and r["keys"] == 0
+
+
+@needs_browser
+def test_live_shell_windows_keep_their_own_text(scene):
+    r = scene("shelllive")
+    assert (r["live"], r["reload"], r["own"], r["lefts"]) == ("", "", "첫 창의 글", 1)
+    assert r["copied"] and r["kept"]
+
+
+@needs_browser
+def test_sent_and_discarded_text_does_not_come_back(scene):
+    r = scene("shelldone")
+    assert (r["before"], r["sent"], r["shut"]) == (1, 0, 0)
+    assert r["typed"] == "새로 친 글" and r["lefts"] == 2
+
+
+@needs_browser
+def test_text_left_while_sending_says_it_may_have_gone(scene):
+    r = scene("shellsend")
+    assert (r["refused"], r["going"]) == ([False], [True])
+    assert r["val"][0] == "가는 중인 글" and "보내졌는지 모른다" in r["val"][1]
 
 
 @needs_browser

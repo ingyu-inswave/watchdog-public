@@ -84,11 +84,11 @@ def merge_queue_busy(repo) -> bool | None:
 
 
 def session_count(path: str) -> int | None:
-    """저장소 폴더(또는 그 아래 워크트리)에서 도는 산 세션 수. 예비 세션은 뺀다. 읽기 실패는 None(모름)."""
+    """저장소 폴더(또는 그 아래 워크트리)에서 도는 산 세션 수. 예비 세션과 다른 PC 의 세션(그 폴더는 이 PC 의 것이 아니다)은 뺀다. 읽기 실패는 None(모름)."""
     import sessguard
     import sessionlist
     try:
-        rows = [r for r in sessguard.registry_rows() if not sessionlist._is_spare(r)]
+        rows = [r for r in sessguard.registry_rows() if not r.get("pc") and not sessionlist._is_spare(r)]
         root = os.path.realpath(str(path))
     except (sessguard.RegistryError, OSError):
         return None

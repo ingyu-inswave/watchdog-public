@@ -36,6 +36,8 @@ def test_shell_page_renders_without_data_or_side_effects(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail(f"셸 GET 이 프로세스를 띄웠다: {a!r}"))
     body = _body("tk")
     assert 'data-token="tk"' in body
+    import dbb_sql
+    assert f'data-cred-keys="{" ".join(dbb_sql.CRED_KEYS)}"' in body      # 쓰던 글에서 거르는 비밀 열쇠(이슈 #20683)
     m = re.search(r'<div id="dbb-band"[^>]*>', body)
     assert m and "hidden" in m.group(0)
     assert "dbbench.js?v=" in body

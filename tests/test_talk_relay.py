@@ -110,7 +110,7 @@ def test_resend_during_a_handover_goes_out_once(tmp_path):
     again = _resender(conn, iid, obj, up={new}, sock=sock, sent=sent)
     code, first = again()
     assert code == 200 and first["state"] == "sent" and first["retarget"]["sid"] == new
-    assert again() == (200, {"late": "resent"}) and len(sent) == 1
+    assert again() == (200, {"late": "resent", "mid": first["mid"]}) and len(sent) == 1
 
 
 def test_resend_that_failed_is_not_already_sent(tmp_path):
@@ -126,10 +126,11 @@ def test_resend_that_failed_is_not_already_sent(tmp_path):
     code, bad2 = again()                                    # 답이 끊겨 옛 mid 로 한 번 더 — 간 척하지 않는다
     assert (code, bad2["state"]) == (502, "failed") and bad2["mid"] != bad["mid"] and sent == []
     up.add(new)
-    assert _resender(conn, iid, bad, up=up, sock=sock, sent=sent)()[1]["state"] == "sent"
-    assert again() == (200, {"late": "resent"}) and len(sent) == 1
+    went = _resender(conn, iid, bad, up=up, sock=sock, sent=sent)()[1]
+    assert went["state"] == "sent"
+    assert again() == (200, {"late": "resent", "mid": went["mid"]}) and len(sent) == 1
     # 형제 사본(둘째 누름이 세운 행)으로 눌러도 같다
-    assert _resender(conn, iid, bad2, up=up, sock=sock, sent=sent)() == (200, {"late": "resent"}) and len(sent) == 1
+    assert _resender(conn, iid, bad2, up=up, sock=sock, sent=sent)() == (200, {"late": "resent", "mid": went["mid"]}) and len(sent) == 1
     # 거둔 사본만 있으면 다시 보낸다
     obj = _send(conn, iid, old, lookup=lambda s: None)[1]
     up.clear()
@@ -297,8 +298,8 @@ def test_gloss_while_relaying():
     assert sessionchat._now_html({"kind": "relay", "n": 4}).count("4회차가 뜨는 중") == 1
 
 
-def test_received_text_on_the_new_generation_says_held_for_reading(tmp_path, monkeypatch):
-    """새 세대 실의 받은 글 줄 — 인계 중이면 「받아 둠 — n회차가 읽기 시작하면 넘긴다」."""
+def test_received_text_on_the_new_generation_says_received(tmp_path, monkeypatch):
+    """새 세대 실의 받은 글 줄 — 세션에 이미 넘어갔으니 인계 중에도 「받음」이다(이슈 #20705 상태 표)."""
     conn = tracker.connect()
     iid, old, new = _two_gens(conn)
     tk.chat(conn, iid, 80, new, "c1a2b3c4d", "넘길 글")
@@ -310,4 +311,4 @@ def test_received_text_on_the_new_generation_says_held_for_reading(tmp_path, mon
     f = talkflow.build(conn, iid, frm=tk.loc(0), recv=new, relay=rel, registry=[sd.reg(sid=new, bg=new[:8])])
     assert f["relay"] is rel
     h = "".join(talkview.render_items(iid, f, token="t"))
-    assert "받아 둠 — 2회차가 읽기 시작하면 넘긴다" in h
+    assert '<div class="sa-line">받음</div>' in h

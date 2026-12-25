@@ -66,3 +66,44 @@ def test_form_fids_of_another_issue_are_400(conn):
     code, obj = _send(conn, iid, {"sid": [sd.SID], "text": ["x"], "fids": [str(fid)]})
     assert code == 400 and "이 이슈의 첨부가 아닌" in obj["error"]
     assert conn.execute("SELECT COUNT(*) FROM issue_session_chat").fetchone()[0] == 0
+
+
+# ── 팀으로 올려 번호가 바뀐 대화(이슈 #20705) — 파일 행은 옛 번호에 남는다 ────────
+
+def _promoted_with_file(conn):
+    import migrate
+    import teampromote
+    old = sd.issue_with_session(conn)
+    fid = issue_file.save(conn, old, "a.png", sd.PNG)
+    new = tracker.create(conn, "올린 것", size="S")
+    conn.execute(migrate.MAP_SCHEMA)
+    conn.commit()
+    teampromote.rebind_after_promote(conn, old, new)
+    migrate.seal_one(conn, old, new, f"/issues/{new}")
+    return old, new, fid
+
+
+def test_old_number_file_goes_again_from_the_new_number(conn):
+    old, new, fid = _promoted_with_file(conn)
+    posts = []
+    code, obj = _send(conn, new, {"sid": [sd.SID], "text": ["다시"], "fids": [str(fid)]}, posts=posts)
+    assert code == 200 and obj["state"] == "sent", obj
+    assert _last(conn)["fids"] == str(fid) and _last(conn)["issue_id"] == new
+    assert issue_file.path_for(old, fid) in posts[0][1] and issue_file.path_for(new, fid) not in posts[0][1]
+    info = sessionchat.chat_files(conn, new, [_last(conn)])
+    assert info[fid] == ("a.png", True)                                   # 새 행에서도 지워진 파일이 아니다
+
+
+def test_file_of_an_unrelated_issue_is_still_400_after_a_promotion(conn):
+    _old, new, _fid = _promoted_with_file(conn)
+    other = tracker.create(conn, "남의 이슈", size="S")
+    theirs = issue_file.save(conn, other, "x.png", sd.PNG)
+    code, obj = _send(conn, new, {"sid": [sd.SID], "text": ["x"], "fids": [str(theirs)]})
+    assert code == 400 and "이 이슈의 첨부가 아닌" in obj["error"]
+    assert sessionchat.chat_files(conn, new, [{"fids": str(theirs)}]) == {}
+
+
+def test_temp_secretary_copies_an_old_number_file(conn):
+    import tempsec
+    _old, new, fid = _promoted_with_file(conn)
+    assert tempsec._files(conn, new, {"fids": str(fid)}) == [("a.png", "image/", sd.PNG)]

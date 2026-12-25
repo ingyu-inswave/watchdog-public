@@ -26,6 +26,7 @@ import urllib.parse
 
 import claude_run
 import config
+import mirror
 import transcript
 import usagerole
 
@@ -432,13 +433,14 @@ def _kst_now(now):
 
 
 def scan_once(conn, root=None, *, workers=None, max_sec=RUN_MAX_SEC, now=None):
-    """기록 뿌리 아래를 한 번 훑어 바뀐 파일만 읽어 넣는다.
+    """기록 뿌리 아래를 한 번 훑어 바뀐 파일만 읽어 넣는다. `root` 를 안 주면 다른 PC 의 거울(이슈 #20676)까지다 — 같은 세션이 여러 곳에
+    있으면 하나만 읽는다(`transcript.one_copy`). 파일의 열쇠는 어느 PC 의 것이든 뿌리 아래 상대경로다.
     {"files": 디스크의 파일 수, "read": 연 파일 수, "requests": 새로 센 요청 수, "partial": 시간 안에 못 끝냈으면 1,
     "errors": 읽거나 넣다 실패한 파일 수, "took_s"}."""
     t0 = time.monotonic()
-    root = root or transcript.projects_root()
+    roots = [("", root or transcript.projects_root()), *((mirror.pc_at(d), d) for d in (() if root else mirror.walk_roots()))]
     workers = workers or min(8, os.cpu_count() or 1)
-    found = _list_files(root)
+    found = transcript.one_copy([(pc, [(x[1].partition(os.sep)[2], x[3], x) for x in _list_files(r)]) for pc, r in roots])
     found.sort(key=lambda x: (x[0], x[1]))           # 오래된 것부터 — 같은 요청은 먼저 읽은 파일이 임자다
     known = {r["path"]: r for r in conn.execute("SELECT path, size, mtime_ns, off, head, role_v FROM file")}
     tasks, rels, total = [], [], 0

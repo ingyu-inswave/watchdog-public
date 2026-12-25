@@ -12,6 +12,7 @@ import issuestage
 import mineact
 import sessionlist as sl
 import tracker
+import workspan
 from test_flow import _sess
 
 
@@ -127,8 +128,8 @@ def test_a_decision_of_the_hidden_sibling_reaches_my_turn(conn, sess):
 
 
 def test_the_panel_is_the_issue_itself(conn, sess):
-    root, wait, work = _split(conn, "open", "doing")
-    for iid, want in ((wait, {root, wait}), (work, {work})):
+    _root, wait, work = _split(conn, "open", "doing")
+    for iid, want in ((wait, {wait}), (work, {work})):          # 닫힌 앞 이슈는 일이 안 끝나 제 행에 선다(이슈 #20657)
         for exc in (True, False):
             row = flow.one(conn, iid, exc=exc)
             assert (row["iid"], set(row["member_ids"])) == (iid, want)
@@ -155,14 +156,20 @@ def test_booking_window_judges_the_issue_alone(conn, sess):
 
 # ── 「그 행의 구성원」에 쓰는 동작 ──────────────────────────────────────────
 
+def _listed(conn):
+    """이슈 목록이 접는 그대로 — 일이 안 끝난 닫힌 처음 이슈는 떼어 낸다(`flow.collect` 가 `keep` 을 준다)."""
+    return tracker.collapse_chains(conn, tracker.list_issues(conn), keep=frozenset(workspan.pending_ids(workspan.index(conn))))
+
+
 def test_unpin_and_pin_order_keep_siblings_apart(conn):
     root, a, b = _split(conn, "open", "doing")
     for i in (root, a, b):
         tracker.set_pinned(conn, i, 1)
     assert tracker.pin_order(conn, [b, a])                              # 형제끼리도 끈 차례가 남는다
-    rank = {r["id"]: r["_pin_rank"] for r in tracker.collapse_chains(conn, tracker.list_issues(conn))}
+    rank = {r["id"]: r["_pin_rank"] for r in _listed(conn)}
     assert rank[b] < rank[a]
-    assert set(tracker.unpin_chain(conn, a)) == {root, a}               # 접힌 앞 이슈까지만 — 형제의 고정은 남는다
+    assert set(tracker.unpin_chain(conn, a)) == {a}                     # 형제의 고정도, 제 행으로 선 앞 이슈의 고정도 남는다(이슈 #20657)
+    assert mineact._chain_pin(conn, root)[0]
     assert mineact._chain_pin(conn, b)[0] and not mineact._chain_pin(conn, a)[0]
 
 
@@ -172,7 +179,8 @@ def test_row_index_agrees_with_the_folded_list(conn):
     parked = new_issue(conn, "보관 중", parent_id=ids[0])
     conn.execute("UPDATE issue SET archived_until='2999-01-01' WHERE id=?", (parked,))
     conn.commit()
-    want = {m: r["id"] for r in tracker.collapse_chains(conn, tracker.list_issues(conn)) for m in r.get("_fold", {r["id"]})}
+    want = {m: r["id"] for r in _listed(conn) for m in r.get("_fold", {r["id"]})}
+    assert want[ids[0]] == ids[0] and want[ids[3]] == ids[1]            # 앞 이슈는 제 행, 닫힌 자식은 첫 열린 행에 접힌다
     at = tracker.row_index(conn)
     assert {i: at[i] for i in (*ids, parked)} == want
     for i in (*ids, parked):

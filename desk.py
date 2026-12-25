@@ -251,12 +251,13 @@ def render_shell(target, *, stamp=None, keep=False, solo=None):
             f'<link rel="stylesheet" href="{ui.addr(ui.DESK_CSS_URL)}">'
             f'{bar_css}{note_css}'
             # 표시줄 스크립트는 desk.js 뒤다 — `wdDesk.front()` 가 선 뒤에 뜬다
-            f'<script src="{ui.addr(ui.DESK_JS_URL)}"></script>{bar_js}'
+            f'<script src="{ui.addr(ui.DESK_JS_URL)}"></script>{bar_js}<script src="{ui.addr(ui.HOLD_JS_URL)}"></script>'
             # 조수(이슈 #20111 판 3) — 상태·누름 공용 스크립트. 셸 문서에서는 누름이 조수 창을 여닫고, 칸 문서의 누름은 셸(`wdDesk.sec`)로 넘어온다
             f'<script src="{ui.addr(ui.SECRETARY_JS_URL)}"></script>'
             # 조수 창(이슈 #20243 작업 7) — 공용 스크립트 뒤. 창 뼈대(`#secwin`)는 아래 격자 여섯째 열에 감춘 채 선다
             # 새 이슈 창 속 자산 주소(이슈 #20485 판 2) — 창 틀이 처음 열 때 싣는다. 셸 문서는 번들을 안 실어 따로 적는다
-            f'<script>{ui.NEWISSUE_URL_PART}</script>'
+            # 새 이슈 창의 쓰던 글은 기기 저장소(`wdKeep`)에 산다(이슈 #20683)
+            f'<script src="{ui.addr(ui.KEEP_JS_URL)}"></script><script>{ui.NEWISSUE_URL_PART}</script>'
             f'<script src="{ui.addr(ui.SECWIN_JS_URL)}"></script>'
             # 따로 창 공용 부품(이슈 #20297) — 창으로 떼기·다시 붙이기 답
             f'<script src="{ui.addr(ui.POPOUT_JS_URL)}" defer></script>'

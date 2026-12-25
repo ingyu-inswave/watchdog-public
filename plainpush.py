@@ -104,7 +104,7 @@ def _at_terminal(conn, iid):
                         (int(iid), sid)).fetchone()[0]
     if not sent:
         return True
-    path = transcript.path_for(sid)
+    path = transcript.path_sure(sid)
     rows = transcript.tail_rows(path, TYPED_BYTES) if path else []
     typed = next((r.get("timestamp") for r in reversed(rows) if plainoutside._human(r)), None)
     if typed is None:                    # 그 꼬리에 친 글이 없다 — 꼬리가 시작한 뒤에 보낸 글이면 그것이 마지막이다

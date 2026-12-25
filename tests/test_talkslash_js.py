@@ -97,7 +97,7 @@ def test_withdrawn_text_does_not_leave_the_list_open():
     r = _run("""var w = slashBoot(), o = {};
       w.type('앞 글'); w.emit(w.one.form, 'submit'); w.xhrs[0].fail(); await flush();
       w.type('/'); await w.give(); o.open = w.list().length;
-      w.clickPend('pend-withdraw'); o.text = w.one.ta.value; o.shut = w.list(); o.eaten = w.key('Enter');
+      w.clickPend('again'); o.text = w.one.ta.value; o.shut = w.list(); o.eaten = w.key('Enter');
       return o;""")
     assert r == {"open": 6, "text": "앞 글\n/", "shut": None, "eaten": False}
 

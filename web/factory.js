@@ -132,7 +132,7 @@
       var row=at.kind==='spec'?R.rowOf(at.key):null,mine,menu;
       if(act==='follow'&&r.prev)prevs[at.key]=r.prev.value;
       if(act==='unfollow')delete prevs[at.key];
-      /* 데스크톱 창 꼴은 화면을 새로 열어야 걸린다. 저장 전 칸이 있으면 줄만 바꾸고 다음에 여는 화면부터 선다 */
+      /* 데스크톱 창 꼴은 화면을 새로 열어야 걸린다. 이 기기에 못 남긴 칸이 있으면 줄만 바꾸고 다음에 여는 화면부터 선다 */
       if(act==='follow'&&r.prev&&at.key==='desk.window'&&!unsent()){location.href=landUrl(location.pathname,location.search,at.key);return;}
       if(row&&r.row){
         mine=!at.card&&ours(row);menu=!!q(row,'.set-tm')&&q(row,'.set-tm').contains(document.activeElement);

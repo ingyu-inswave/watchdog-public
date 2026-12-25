@@ -1869,6 +1869,42 @@
     });
   }
 
+  /* 자유 입력 칸의 글이 URL 이나 비밀 꼴인가(이슈 #20683) — 그런 글은 서버가 거절하는데, 저장소에 적으면 14일을 남는다.
+     열쇠 목록은 서버(`dbb_sql.CRED_KEYS`)가 쪽에 싣고, 첫 낱말로 끝나는 열쇠도 비밀이라는 규칙은 `dbb_store.parse_options` 와 같다.
+     서버가 거절할 글은 통째로 안 적는다 — `키=값` 꼴이 아닌 옵션 줄, `@` 없이 `:` 가 든 터널 글(치는 중인 `사람:값@곳`).
+     서버가 받는 글도 비밀일 수 있으면 안 적는다. 안 적은 칸은 나가기 전에 묻지만, 적은 비밀은 14일을 남는다 — 이름이 토큰이나 키인 옵션,
+     주소로 안 읽히는 `:` 가 든 호스트와 데이터베이스, `:` 나 `/` 가 든 사용자(`사람/값`). 서버의 거절 목록은 넓히지 않는다: 저장된 연결이 안 열린다 */
+  var CRED = (root.getAttribute('data-cred-keys') || '').split(' ');
+  var FREE = ['name', 'host', 'database', 'ssh', 'user', 'options'];
+  var KEYISH = /(secret|token|passphrase|credentials?|pwd|pass|(api|access|secret|private|account)[_-]?key)$/;
+  function ipv6(t){
+    var g = t.replace(/%[\w.-]+$/, '').split(':'), gap = t.split('::').length;
+    return gap <= 2 && (gap === 2 ? g.length <= 9 : g.length === 8) && g.every(function(x, i){ return /^[0-9a-f]{0,4}$/i.test(x) || (i === g.length - 1 && /^\d+(\.\d+){3}$/.test(x)); });
+  }
+  /* 이름, `이름:포트`, `이름:포트/서비스`, IPv6 — 쉼표로 여럿. 포트는 숫자 다섯 자리까지다 */
+  function placeish(t){
+    return t.split(',').every(function(p){
+      p = p.trim();
+      var m = /^\[([^\]]*)\](.*)$/.exec(p);
+      return m ? ipv6(m[1]) && /^(:\d{0,5}(\/[^:]*)?)?$/.test(m[2]) : ipv6(p) || /^[^:]*(:\d{0,5}(\/[^:]*)?)?$/.test(p);
+    });
+  }
+  function secretish(n, t){
+    if (FREE.indexOf(n) < 0 || typeof t !== 'string') return false;
+    if (t.indexOf('://') >= 0 || /^\s*jdbc:/i.test(t) || /[:\/][^@\n]*@/.test(t)) return true;   /* URL, 사람:값@ · 사람/값@ */
+    if (n === 'ssh' && t.indexOf(':') >= 0 && t.indexOf('@') < 0) return true;
+    if (n === 'user' && /[:\/]/.test(t)) return true;
+    if (n === 'host' && !placeish(t)) return true;
+    if (n === 'database' && !placeish(t) && !/^\s*[a-z]:[\\\/][^:]*$/i.test(t)) return true;      /* 윈도우 경로의 드라이브 글자 */
+    if (n === 'options' && t.split('\n').some(function(l){ l = l.trim(); return l !== '' && l.charAt(0) !== '#' && l.indexOf('=') < 1; })) return true;
+    var re = /([^\s=:?&;,]*)\s*[=:]/g, m, k;
+    while ((m = re.exec(t))) {
+      k = m[1].toLowerCase();
+      if (CRED.indexOf(k) >= 0 || k.slice(-CRED[0].length) === CRED[0] || KEYISH.test(k)) return true;
+    }
+    return false;
+  }
+
   /* ── 연결 상자(판단 37~40·45) ────────────────────────────────────── */
   var dlg = null;
   function field(label, input, hint, wide){
@@ -1952,11 +1988,97 @@
       urlView.textContent = u;
       return u;
     }
-    function urlMode(){
+    function urlMode(noFill){
       var on = F.urlMode.checked;
       F.host.disabled = on; F.port.disabled = on; F.database.disabled = on; F.ssh.disabled = on;
       F.url.hidden = !on; urlHint.hidden = !on; urlView.hidden = on;
-      if (on && !F.url.value.trim()) F.url.value = genUrl();
+      if (on && !noFill && !F.url.value.trim()) F.url.value = genUrl();
+    }
+
+    /* 쓰던 글을 이 기기에 남긴다(이슈 #20683) — 연결마다 하나. 적는 칸은 `snap` 에 이름으로 적은 것뿐이라 비밀번호와 URL 은
+       저장소에 가지 않고, 다른 칸도 비밀 꼴이면(`secretish`) 뺀다. 안 적은 칸은 남겼다고(`own`) 말하지 않아 셸이 나가기 전에
+       그대로 묻는다. `keep.js` 가 없으면 아무 일도 없다 */
+    var K = window.wdKeep, KEY = 'dbconn:' + (c ? c.id : 'new'), NOTE = '비밀번호와 URL 은 남기지 않는다';
+    var init = null, url0 = '', kline = null, saved = false;
+    var mine = null;                                 /* 이 창이 마지막으로 쓰거나 되살린 초안의 때 — 저장 뒤 이것만 지운다 */
+    var from = {};                                   /* 되살린 초안의 처음 값 — 치는 중이라 빠졌던 칸이 돌아와도 「쓰는 사이 바뀌었다」가 남게 */
+    function snap(){
+      return {name: F.name.value, engine: selEngine(), host: F.host.value, port: F.port.value, database: F.database.value,
+              ssh: F.ssh.value, user: F.user.value, options: F.options.value, repo: F.repo.value, url_mode: F.urlMode.checked ? '1' : ''};
+    }
+    function keepOwn(ok, out){
+      var els = Array.prototype.slice.call(engBox.querySelectorAll('input'));
+      Object.keys(init).forEach(function(n){ if (n !== 'engine') els.push(n === 'url_mode' ? F.urlMode : F[n]); });
+      els.forEach(function(x){ K.own(x, ok && !(out && out.indexOf(x.name) >= 0)); });
+    }
+    /* 값을 칸에 넣는다. 그새 없어진 엔진·저장소는 두고 간다. URL 칸은 채우지 않는다 — 저장소에 없는 글을 지어 넣지 않는다 */
+    function apply(v){
+      var str = function(n){ return typeof v[n] === 'string'; };
+      if (str('engine') && ENGINES.indexOf(v.engine) >= 0) {
+        engBox.querySelector('input[value="' + v.engine + '"]').checked = true;
+        setEngine(v.engine, false);                  /* 포트는 아래에서 넣는다 — 처음 값 그대로인 포트는 초안에 없다 */
+      }
+      ['name', 'host', 'port', 'database', 'ssh', 'user', 'options'].forEach(function(n){ if (str(n)) F[n].value = v[n]; });
+      if (str('repo') && repoOpts.some(function(o){ return o[0] === v.repo; })) F.repo.value = v.repo;
+      if (str('url_mode')) F.urlMode.checked = v.url_mode === '1';
+      urlMode(true);
+      genUrl();
+    }
+    function dropLine(){ if (kline) { kline.parentNode.removeChild(kline); kline = null; } }
+    function keepWrite(){
+      if (!K || saved) return;                       /* 저장된 뒤 늦게 오는 change 가 지운 초안을 되살리지 않는다 */
+      var cur = snap(), old = K.get(KEY), v = {}, base = {}, out = [];
+      Object.keys(cur).forEach(function(n){
+        if (cur[n] === init[n]) return;
+        if (secretish(n, cur[n])) { out.push(n); return; }
+        v[n] = cur[n];
+        /* 쓰기 시작한 때의 저장 값을 지킨다 — 이어 쓴다고 「쓰는 사이 바뀌었다」가 지워지지 않게 */
+        var has = Object.prototype.hasOwnProperty, was = old && old.base && has.call(old.base, n) ? old.base[n] :
+                  has.call(from, n) ? from[n] : init[n];
+        if (!secretish(n, was)) base[n] = was;
+      });
+      /* 그대로면 쓴 때를 당기지 않는다 — 보낸 뒤의 change 가 「그새 고친 글」로 읽히지 않게 */
+      var ok;
+      if (old && JSON.stringify(old.v) === JSON.stringify(v)) ok = K.kept(KEY);
+      else {
+        ok = K.set(KEY, v, c ? base : undefined);
+        /* 못 적었으면 저장소의 것은 다른 창의 초안일 수 있다 — 이 창의 글일 때만 제 것으로 삼는다 */
+        var now = K.get(KEY);
+        if (ok || (now && JSON.stringify(now.v) === JSON.stringify(v))) mine = now ? now.at : null;
+      }
+      keepOwn(ok, out);
+      if (!Object.keys(v).length && !out.length) dropLine();     /* 빠진 칸이 있으면 쓰던 글이 화면에 아직 있다 */
+    }
+    function keepClear(){
+      K.del(KEY);
+      mine = null;
+      from = {};
+      F.url.value = url0;
+      apply(init);
+      dropLine();
+      keepOwn(true);
+      /* 누른 단추가 사라졌다 — 초점을 칸으로. 터치에서는 자판이 올라와 두지 않는다 */
+      if (!(window.matchMedia && matchMedia('(pointer:coarse)').matches)) F.name.focus();
+    }
+    function keepRestore(){
+      var e = K.get(KEY), v = e && e.v;
+      if (!v || typeof v !== 'object') return;
+      var at = e.at, base = e.base || {}, cut = false;
+      /* 이미 적힌 비밀 꼴도 여기서 걷고 다시 적는다 */
+      FREE.forEach(function(n){
+        if (secretish(n, v[n])) { delete v[n]; delete base[n]; cut = true; }
+        else if (secretish(n, base[n])) { delete base[n]; cut = true; }
+      });
+      if (cut) { K.set(KEY, v, c ? base : undefined); e = K.get(KEY); if (!e) return; }
+      if (Object.keys(v).every(function(n){ return v[n] === init[n]; })) { K.del(KEY); return; }      /* 저장 값이 이미 초안과 같다 */
+      from = base;
+      apply(v);
+      keepOwn(K.kept(KEY));
+      var now = snap();
+      if (Object.keys(now).every(function(n){ return now[n] === init[n]; })) return;
+      mine = e.at;
+      kline = K.line(at, keepClear, (K.pure.stale(e, init) ? '쓰는 사이 바뀌었다 · ' : '') + NOTE);
+      form.insertBefore(kline, form.querySelector('.dbb-db'));
     }
     function showRes(kind, kids){
       res.className = 'dbb-res' + (kind === 'ok' ? '' : ' ' + kind);
@@ -2017,11 +2139,15 @@
           el('button', {type: 'button', 'class': 'dbb-b', onclick: function(){ closeDialog(); }}, '취소'),
           testBtn, saveBtn)));
     form.addEventListener('input', function(e){ if (e.target !== F.url) genUrl(); });
+    /* change 도 듣는다 — 엔진 라디오는 input 이 먼저 오고 포트는 change 손잡이가 바꾼다 */
+    form.addEventListener('input', keepWrite);
+    form.addEventListener('change', keepWrite);
     /* 반영 대기 중 연결의 다리에 닿는 칸을 고치면 서버가 409·need_confirm — 묻고 같은 폼에 `confirm_rollback=1` 을 실어 다시 보낸다 */
     function save(confirmed){
       var v = values();
       if (confirmed) v.confirm_rollback = '1';
       saveBtn.disabled = true;
+      var sent = mine;                               /* 다른 창이 쓴 초안은 이 창의 저장이 지우지 않는다 */
       api('conn-save', v).then(function(r){
         saveBtn.disabled = false;
         if (!r.ok && r.status === 409 && r.need_confirm && c && !confirmed) {
@@ -2032,6 +2158,10 @@
         }
         if (!r.ok) { showRes('bad', [el('b', {text: '저장하지 못했다'}), el('br'), el('span', {text: r.error || ''})]); return; }
         if (confirmed) loadTx(c.id);
+        /* 저장됐다 — 초안을 지운다. 보낸 뒤 고친 글(쓴 때가 다르다)은 새 글이라 둔다 */
+        saved = true;
+        var last = K && K.get(KEY);
+        if (last && last.at === sent) K.del(KEY);
         closeDialog();
         say('ok', (r.conn && r.conn.name ? r.conn.name : '연결') + ' — 저장했다');
         if (r.conn && r.conn.id) {
@@ -2049,6 +2179,7 @@
     root.appendChild(dlg);
     setEngine(engine, false);
     urlMode();
+    if (K) { init = snap(); url0 = F.url.value; keepOwn(true); keepRestore(); }
     showModal(dlg);
     F.name.focus();
   }

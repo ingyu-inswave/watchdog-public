@@ -163,7 +163,7 @@
         var el = els[i];
         if(el.closest && el.closest('[data-fresh-ignore]'))continue;
         if(el.hasAttribute && el.hasAttribute('data-wd-filter'))continue;      /* 필터 칸에 친 글은 쓰던 글이 아니다(이슈 #20485) */
-        if(F.dirty(el))return true;
+        if(F.dirty(el) && !(W.wdKeep && W.wdKeep.held && W.wdKeep.held(el)))return true;      /* 이 기기에 남겨 둔 칸은 떠나도 된다 */
       }
     }catch(e){}
     return false;

@@ -49,6 +49,7 @@ READ_OK = {
     ("tracker.py", "merge_req_bump"): "머지 줄: 줄 차례를 바꾼다",
     ("tracker.py", "merge_req_lanes"): "머지 줄: 일하는 줄 목록",
     ("merge_worker.py", "_repo_key"): "머지 줄: 요청 행의 빈 저장소 칸",
+    ("mergebundle.py", "_repo"): "머지 줄: 요청 행의 빈 저장소 칸(`merge_worker._repo_key` 와 같은 규칙, 순환 import 를 피해 따로 둔다)",
     ("merge_worker.py", "halt_key"): "정지 키: 기본 저장소의 정지 키는 접미사가 없다",
     ("merge_worker.py", "_quick_of"): "머지 줄: 저장소 선언의 짧은 점검",
     ("merge_worker.py", "repo_gate_budget"): "머지 줄: 저장소 선언의 게이트 시간",
@@ -56,6 +57,7 @@ READ_OK = {
     ("merge_worker.py", "pass_end_reserve"): "머지 줄: 저장소 선언의 배포 시간",
     ("merge_worker.py", "settle_uncertain"): "머지 줄: 불확실한 머지 일의 저장소 칸",
     ("merge_worker.py", "_measure"): "머지 줄: 머지 일의 저장소 선언",
+    ("linepump.py", "_useless"): "머지 줄: 불확실한 머지 일의 저장소 칸(`merge_worker.settle_uncertain` 과 같은 규칙)",
     ("updateinfo.py", "history_author"): "머지 줄: 업데이트 기록이 머지된 요청 행을 관제소 저장소로 거른다 — 빈 저장소 칸은 기본 저장소(`merge_queue._repo_of` 와 같은 규칙)",
 }
 

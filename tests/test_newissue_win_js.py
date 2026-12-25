@@ -21,7 +21,7 @@ def _run(js):
 
 def _pure(expr):
     return _run("var W = {}; (new Function('window', 'document', %s))(W, undefined);"
-                "console.log(JSON.stringify(W.WdNewIssuePure.%s));" % (json.dumps(ui.NEWISSUE_JS), expr))
+                "console.log(JSON.stringify(W.WdNewIssuePure.%s));" % (json.dumps(ui.NEWDRAFT_JS + ui.NEWISSUE_JS), expr))
 
 
 R = {"issue": 42, "title": "가" * 45, "talk": "/issues/42/talk"}
@@ -45,7 +45,7 @@ def test_done_lines_second_line_is_never_cut(kind, n, where, line, href, label):
 def _expr(expr):
     """`P` 가 순수 조각인 식 하나."""
     return _run("var W = {}; (new Function('window', 'document', %s))(W, undefined); var P = W.WdNewIssuePure;"
-                "console.log(JSON.stringify(%s));" % (json.dumps(ui.NEWISSUE_JS), expr))
+                "console.log(JSON.stringify(%s));" % (json.dumps(ui.NEWDRAFT_JS + ui.NEWISSUE_JS), expr))
 
 
 def test_swap_ok_only_for_an_untouched_form():
@@ -56,6 +56,9 @@ def test_swap_ok_only_for_an_untouched_form():
 
 
 def test_mark_lifetime_is_one_hour():
+    assert _expr("[P.sendsOf({at: 5, title: 'a'}, 9).length, P.sendsOf(null, 9), P.sendsOf([{at: 5}, null], 5 + 14 * 86400000), P.sending({up: 0}, 9), P.sending({up: 5}, 9), P.sending({up: 5}, 90005)]") \
+        == [1, [], [], False, True, False]
+    assert _expr("[P.grew('hello', 'hel'), P.grew('hel ', 'hel'), P.grew('다른 글', 'hel'), P.grew(null, 'hel')]") == [True, True, False, False]
     r = _expr("[P.fresh(1000, 1000), P.fresh(1000, 1000 + 3599999), P.fresh(1000, 1000 + 3600000), P.fresh(0, 5), P.fresh(2000, 1000), P.MARK_TTL_MS]")
     assert r == [True, True, False, False, False, 3600000]
 
@@ -87,7 +90,7 @@ setTimeout(function(){ console.log(JSON.stringify({first: first, after: slot.inn
 
 
 def test_attach_shows_loading_then_load_error_with_the_kept_draft():
-    got = _run(_FAKE.replace("SRC", json.dumps(ui.NEWISSUE_JS)))
+    got = _run(_FAKE.replace("SRC", json.dumps(ui.NEWDRAFT_JS + ui.NEWISSUE_JS)))
     assert "새 이슈 창을 받는 중" in got["first"] and "progress_activity" in got["first"]
     after = got["after"]
     assert "새 이슈 양식을 받지 못했다 — 연결을 확인한다" in after
@@ -118,7 +121,7 @@ var kept = function(){ return {'wd-new-left': JSON.stringify({q: 'new=shop', k: 
 def test_plain_open_returns_to_the_window_whose_draft_was_left():
     """「쓰던 글은 남겨 두었다 — 새 이슈로 다시 연다」가 빈 창을 열던 것(이슈 #20680 A20) — 글이 남은 창을 연다. 글이 없거나 다른 창을 청하면 그대로다."""
     head = _FAKE[:_FAKE.index("var slot = El();")]
-    got = _run((head + _LEFT).replace("SRC", json.dumps(ui.NEWISSUE_JS)) + r"""
+    got = _run((head + _LEFT).replace("SRC", json.dumps(ui.NEWDRAFT_JS + ui.NEWISSUE_JS)) + r"""
       var empty = kept(); delete empty['wd-new-draft:shop/:'];
       open(kept(), '', down)(function(html){
         open(empty, '', down)(function(){

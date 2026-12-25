@@ -336,10 +336,10 @@ def test_orphan_group_button_opens_its_entry(screen, tmp_path):
     got = _drive(tmp_path, r"""
       const { page } = await open(DESK);
       await page.click('details.ru-common > summary'); await page.click('details.ru-grp > summary');
-      await page.click('[data-ru-open="entry-orphan-1"]'); await page.clock.runFor(100);
+      await page.click('[data-ru-open^="entry-orphan-"]'); await page.clock.runFor(100);
       out.open = [await seen(page, PANEL), await page.evaluate(() => document.activeElement.matches('.rp-panel textarea[name=text]'))];
       await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await page.clock.runFor(400);   // 첫 Esc 는 글 칸에서 나온다
-      out.hidden = await page.evaluate(() => document.querySelector('.rp-row[data-key="entry-orphan-1"]').hidden);
+      out.hidden = await page.evaluate(() => document.querySelector('.rp-row[data-key^="entry-orphan-"]').hidden);
     """)
     assert got["open"] == [True, True] and got["hidden"] is True
 

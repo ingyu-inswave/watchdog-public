@@ -12,6 +12,7 @@ import subprocess
 
 import pytest
 
+import secretary_board
 import ui
 from helpers import inline_assets
 from test_shell_2308 import PW, needs_browser
@@ -218,6 +219,7 @@ g.send('다른 일', [], function(r){ res.push(r.status); }); next.ok({status: 2
 var empty = null; out.emptySent = g.send('  ', [], function(r){ empty = r; }); out.empty = M.pure.outcome(empty);
 out.sent = sent; out.res = res;
 out.fell = M.pure.outcome({status: 200, state: 'after', temp: 'gone'}); out.idle = M.pure.outcome({status: 200, state: 'sent', temp: 'idle'}); out.ok = M.pure.outcome({status: 200, state: 'temp'});
+out.held = M.pure.outcome({status: 200, state: 'hold', temp: 'idle', due_ms: 1});
 out.err = M.pure.outcome({status: 409, error: '세션이 없다'});""", setup="say = board();")
     assert r["first"] is True and r["second"] is False and r["during"] == ["k1"]
     assert r["sent"] == ["k1", "k1", "k2"]                               # 끊긴 뒤에도 같은 열쇠, 받아진 뒤 새 열쇠
@@ -225,7 +227,18 @@ out.err = M.pure.outcome({status: 409, error: '세션이 없다'});""", setup="s
     assert r["emptySent"] is True and r["empty"] == {"err": "맡길 일을 쓴다."}
     assert r["fell"] == {"fell": "임시 조수를 못 띄워 조수 차례에 넣었다."} and r["ok"] == {"ok": True}
     assert r["idle"] == {"fell": "조수가 쉬고 있어 바로 읽는다."}           # 고른 때 다시 쟀더니 쉬었다(결정 29) — 못 띄운 것이 아니다
+    assert r["held"] == {"fell": "조수가 쉬고 있어 곧 읽는다."}            # 몇 초 들고 있다 넘긴다(이슈 #20705)
     assert r["err"] == {"err": "세션이 없다"}
+
+
+def test_slip_words_after_an_unsure_or_moved_answer():
+    """들어갔는지 모른다는 답 뒤에는 같은 열쇠로 다시 눌러도 같은 답이다 — 다시 누르라 하지 않고 조수 대화를 가리킨다(이슈 #20705).
+    옮긴 글의 답은 「띄우는 중」 줄을 세우지 않는다."""
+    r = _flow("""
+out.unsure = M.pure.outcome({status: 502, unsure: true, state: 'failed', error: '들어갔는지 모른다: 답이 없다. 안 서면 다시 보낸다'});
+out.moved = M.pure.outcome({status: 200, moved: true, state: 'withdrawn'});""", setup="say = board();")
+    assert r["unsure"] == {"err": "들어갔는지 모른다. 조수 대화를 열어 보고, 안 갔으면 그 글의 「다시 보내기」로 보낸다."}
+    assert r["moved"] == {"fell": "다른 대화로 옮긴 글이다. 그 대화에서 본다."}
 
 
 # ── 누름 ─────────────────────────────────────────────────────────────────────
@@ -520,6 +533,9 @@ const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), ORIGIN = 'https:
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
 const DESK = { viewport: { width: 1280, height: 800 } };
 const b = await chromium.launch();
+/* 로그인이 풀렸다 — 돌려보내진 로그인 화면도 200 이다 */
+const out302 = (page, on) => page.evaluate((on) => { if (!on) { window.fetch = window.__fetch; return; } window.__fetch = window.fetch;
+  window.fetch = (u, o) => (o && o.method === 'POST' ? Promise.resolve({ ok: true, status: 200, redirected: true, url: location.origin + '/login?next=x', text: () => Promise.resolve('<h1>로그인</h1>') }) : window.__fetch(u, o)); }, on);
 async function open(o, board, posts){
   const ctx = await b.newContext(o);
   await ctx.route('**/*', async (route) => {
@@ -530,6 +546,7 @@ async function open(o, board, posts){
     if (req.method() === 'POST' && /\/sessionchat$/.test(u.pathname)) {
       posts.push([u.pathname, req.postData() || '']);
       await new Promise((r) => setTimeout(r, 300));
+      if (board.fail) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"못 보냈다"}' });
       return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true,"state":"temp","mid":"m1","chat_id":5}' });
     }
     return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: P[u.pathname] || '<p>away</p>' });
@@ -878,3 +895,305 @@ def test_dot_table_is_shared_with_the_window():
     words = list(secretary_board.DOT)
     got = _pure("[" + ", ".join(json.dumps(w) for w in words) + "].map(P.dot).concat([P.dot('모름')])")
     assert got == [secretary_board.DOT[w] for w in words] + ["mk open"]
+
+
+def test_slip_takes_a_new_key_when_the_text_is_changed():
+    """들어갔는지 모른다(502)·옮긴 글(409) 답은 같은 열쇠로는 다시 눌러도 그대로다. 글을 고쳤으면 다른 부탁이라 새 열쇠, 안 고쳤으면
+    같은 열쇠로 묻기만 한다(이슈 #20705). 답을 못 받은 글도 그렇다 — 옛 열쇠로 고친 글을 보내면 앞 글의 답이 와서 고친 글이 지워진다."""
+    r = _flow("""
+var sent = [], next = null, n = 0;
+var g = M.pure.giver(function(p){ sent.push(p.once); return new Promise(function(ok){ next = ok; }); }, function(){ return 'k' + (++n); });
+async function press(text, answer){ g.send(text, [], function(){}); next(answer); await flush(); }
+var unsure = {status: 502, unsure: true}, moved = {status: 409, moved: true};
+await press('할 일', unsure);
+await press('할 일\\n', unsure);
+await press('다른 일', moved);
+await press('다른 일', {status: 0});
+await press('다른 일', moved);
+await press('셋째 일', {status: 0});
+await press('넷째 일', {status: 200});
+out.sent = sent;""", setup="say = board();")
+    assert r["sent"] == ["k1", "k1", "k2", "k2", "k2", "k3", "k4"]
+
+
+_MEM = """
+var box = {}, heard = {}, sent = [], next = null, n = 0;
+global.wdKeep = window.wdKeep = {get: function(k){ return box[k] || null; }, set: function(k, v){ box[k] = {v: v, at: 1}; return true; },
+  del: function(k){ delete box[k]; }, on: function(k, f){ heard[k] = f; }};
+function open(){ return M.pure.giver(function(p){ sent.push(p.once); return new Promise(function(ok){ next = ok; }); },
+                                     function(){ return 'k' + (++n); }, M.pure.slipMem('sec-temp')); }
+async function press(g, text, answer){ g.send(text, [], function(){}); if (answer) next(answer); await flush(); }
+function why(t){ return M.pure.slipMem('sec-temp').why(t); }
+"""
+
+
+def test_reopened_slip_asks_with_the_former_key_when_the_answer_was_lost():
+    """남긴 글(이슈 #20683)을 다시 연 칸에서 누를 때의 열쇠(이슈 #20705) — 답을 못 받았거나 답 전에 떠났으면 앞 열쇠라 두 번 안 간다. 고친 글은
+    새 열쇠다. 받아졌으면 남은 것이 없어 똑같은 새 부탁도 새로 간다."""
+    r = _flow(_MEM + """
+await press(open(), '할 일');                         /* 답 전에 화면을 떠났다 */
+out.why = why('할 일');
+var g = open();
+await press(g, '할 일\\n', {status: 0});
+g = open();
+await press(g, '할 일', {status: 200});
+out.left = Object.keys(box);
+await press(open(), '할 일', {status: 0});
+await press(open(), '고친 일', {status: 502, error: '못 넣었다'});
+out.plain = why('고친 일');
+await press(open(), '고친 일', {status: 200});
+out.sent = sent;""", setup="say = board();")
+    assert r["sent"] == ["k1", "k1", "k1", "k5", "k6", "k6"]
+    assert "이미 갔을 수 있다" in r["why"] and "고치면 새로 간다" in r["why"] and r["left"] == [] and r["plain"] == ""
+
+
+def test_reopened_slip_is_not_refused_for_ever_after_an_unsure_answer():
+    """들어갔는지 모른다·옮긴 글이라고 이미 말한 글은 같은 열쇠로는 늘 같은 답이다 — 다시 연 칸은 그 까닭을 보이고, 그래도 누르면 새로 간다."""
+    r = _flow(_MEM + """
+await press(open(), '할 일', {status: 502, unsure: true});
+out.unsure = why('할 일'); out.other = why('다른 일');
+await press(open(), '할 일', {status: 409, moved: true});
+out.moved = why('할 일');
+heard['sec-temp'](null);                              /* 다른 창에서 글을 버렸다 */
+out.gone = Object.keys(box);
+var g = open();
+await press(g, '할 일', {status: 0});
+g.fresh();                                            /* 「비우기」 */
+out.cleared = Object.keys(box);
+await press(g, '할 일', {status: 200});
+out.sent = sent;""", setup="say = board();")
+    assert r["sent"][0] != r["sent"][1] and r["sent"][2] != r["sent"][3] and len(set(r["sent"])) == 4
+    assert "들어갔는지 모른다" in r["unsure"] and "새로 간다" in r["unsure"] and r["other"] == ""
+    assert "옮긴 글" in r["moved"] and r["gone"] == [] == r["cleared"]
+
+
+def test_lost_answer_is_not_called_a_failure():
+    """답을 못 받은 것(상태 0, 까닭 없는 5xx)은 「보내지 못했다」가 아니다 — 이미 갔을 수 있다. 앞단이 낸 502 도 다시 연 칸에 같은 말이 선다. 까닭이 적힌 5xx 는
+    그 까닭이다."""
+    r = _flow(_MEM + """
+out.say = [{status: 0}, {status: 502}, {status: 504}, {status: 500, error: '못 보냈다'}, {status: 404}].map(function(x){ return M.pure.outcome(x).err; });
+await press(open(), '할 일', {status: 502});
+out.why = why('할 일');
+await press(open(), '할 일', {status: 200});
+out.sent = sent;""", setup="say = board();")
+    lost = "답을 못 받았다. 이미 갔을 수 있다. 그대로 다시 누르면 간 글인지부터 보고, 고치면 새로 간다."
+    assert r["say"] == [lost, lost, lost, "못 보냈다", "보내지 못했다(404)"] and r["why"] == lost
+    assert r["sent"] == ["k1", "k1"]
+
+
+_TO = _MEM + """
+var tos = [];
+function to(sec){ return M.pure.giver(function(p){ sent.push(p.once); tos.push(p.to); return new Promise(function(ok){ next = ok; }); },
+                                      function(){ return 'k' + (++n); }, M.pure.slipMem('sec-temp'), sec); }
+"""
+
+
+def test_lost_text_is_asked_of_the_secretary_it_went_to():
+    """조수가 바뀐 뒤 다시 연 칸 — 답을 잃은 글은 앞 조수에게 같은 열쇠로 묻는다(서버는 이슈와 열쇠로 찾는다). 고친 글과, 앞 조수가 까닭을 적어 거절한 뒤의
+    누름은 지금 조수에게 새로 간다. 못 간 것이 분명한 글도 지금 조수다."""
+    r = _flow(_TO + """
+await press(to(10), '할 일', {status: 0});
+out.why = [M.pure.slipMem('sec-temp').why('할 일', 20), M.pure.slipMem('sec-temp').why('할 일', 10)];
+var g = to(20);
+await press(g, '할 일', {status: 409, error: '닫힌 대화다'});
+await press(g, '할 일', {status: 0});
+await press(to(30), '고친 일', {status: 500, error: '못 넣었다'});
+await press(to(40), '고친 일', {status: 200});
+await press(to(10), '셋째', {status: 0});
+g = to(20); var got = null;
+g.send('셋째', [], function(x){ got = M.pure.outcome(x); }); next({status: 200, state: 'temp'}); await flush();
+out.got = got; out.tos = tos; out.sent = sent;""", setup="say = board();")
+    assert r["tos"] == [10, 10, 20, 30, 40, 10, 10]
+    k = r["sent"]
+    assert k[0] == k[1] != k[2] and k[3] != k[4] and k[5] == k[6]
+    assert "#10" in r["why"][0] and "#10" not in r["why"][1] and "#10" in r["got"]["fell"]
+
+
+def test_late_answer_does_not_touch_the_key_of_another_text():
+    """앞 칸의 답이 늦게 왔다 — 그새 다시 연 칸에서 보낸 다른 글의 열쇠를 지우거나 덮지 않는다. 그새 지운 글의 열쇠도 되살리지 않는다."""
+    r = _flow(_MEM + """
+await press(open(), '앞 글'); var late = next;
+await press(open(), '뒤 글', {status: 0}); var k = box['sec-temp:once'].v.k;
+late({status: 200}); await flush(); out.ok = box['sec-temp:once'] && box['sec-temp:once'].v.k === k;
+await press(open(), '앞 글'); late = next;
+await press(open(), '뒤 글', {status: 0}); k = box['sec-temp:once'].v.k;
+late({status: 0}); await flush(); out.lost = box['sec-temp:once'].v.k === k;
+var g = open(); await press(g, '셋째'); late = next; g.fresh(); late({status: 0}); await flush();
+out.gone = Object.keys(box); await press(g, '셋째', {status: 200}); out.keys = sent.slice(-2);""", setup="say = board();")
+    assert r["ok"] is True and r["lost"] is True and r["gone"] == [] and r["keys"][0] != r["keys"][1]
+
+
+def test_text_cleared_by_another_window_renews_the_key_of_this_slip():
+    """이 창에서 답을 잃은 글을 다른 창이 끝냈다 — 나중에 똑같이 쓴 글은 새 부탁이라 새 열쇠다."""
+    r = _flow(_MEM + """
+var g = open(); await press(g, '할 일', {status: 0});
+heard['sec-temp'](null);
+await press(g, '할 일', {status: 200});
+out.sent = sent;""", setup="say = board();")
+    assert r["sent"][0] != r["sent"][1]
+
+
+def test_changed_files_are_another_request():
+    """글은 같아도 붙인 파일(이름, 크기)이 앞 누름과 다르면 새 열쇠다 — 옛 열쇠면 앞 글의 답만 오고 파일이 버려진다. 파일도 같으면 한 번만 간다. 다시 연 칸은
+    파일을 못 되살리니, 빈 채로 누르면 앞 글을 묻는다."""
+    r = _flow(_MEM + """
+var a = {name: 'a.png', size: 3}, a2 = {name: 'a.png', size: 3}, b = {name: 'a.png', size: 4};
+async function put(g, files, answer){ g.send('할 일', files, function(){}); next(answer); await flush(); }
+var g = open(); await put(g, [], {status: 0}); await put(g, [a], {status: 0}); await put(g, [a2], {status: 0}); await put(g, [b], {status: 0});
+await put(open(), [], {status: 0});
+await put(open(), [a], {status: 0});
+out.sent = sent;""", setup="say = board();")
+    k = r["sent"]
+    assert k[0] != k[1] == k[2] != k[3] == k[4] != k[5]
+
+
+_LATE_BJS = r"""
+  const key = (p) => (/name="once"\r\n\r\n([0-9a-f]+)/.exec(p[1]) || [])[1];
+  for (const [name, view] of [['desk', DESK], ['phone', PHONE]]) {
+    const posts = [], board = { v: { ...BUSY, sec: { ...BUSY.sec, id: 10 } } }, { ctx, page } = await open(view, board, []), hang = [];
+    await ctx.route(/\/sessionchat$/, (route) => { posts.push([new URL(route.request().url()).pathname, route.request().postData() || '']); hang.push(route); });
+    const ok = (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true,"state":"temp","mid":"m1"}' }).catch(() => {});
+    const pick = async () => { await page.evaluate(() => wdSec.pick('click', document.querySelector('[data-sec=""]'))); await page.waitForTimeout(500); };
+    const enter = async () => { await page.goto(ORIGIN + '/issues'); await painted(page); await pick(); };
+    const look = () => page.evaluate(() => { const w = document.querySelector('[data-sec-why]'); return [document.querySelector('[data-sec-text]').value, w.hidden ? '' : w.textContent, w.scrollWidth <= w.clientWidth]; });
+    const press = async () => { await page.click('[data-sec-go]'); await page.waitForTimeout(300); };
+    const r = out[name] = {};
+    /* 답을 잃고, 조수가 바뀐 뒤 다시 연다 */
+    await enter(); await page.fill('[data-sec-text]', '할 일'); await press();
+    board.v = BUSY; await enter(); r.other = await look(); await press(); await ok(hang[1]); await page.waitForTimeout(400); r.told = await look();
+    r.paths = posts.map((p) => p[0]); r.same = key(posts[0]) === key(posts[1]);
+    /* 답이 오기 전에 칸을 닫았다 다시 열어 고친다 — 늦은 답이 고친 글을 안 지운다 */
+    await page.fill('[data-sec-text]', '앞 글'); await press();
+    await page.click('[data-sec-x]'); await page.waitForTimeout(700); await pick(); await page.fill('[data-sec-text]', '고친 글');
+    await ok(hang[2]); await page.waitForTimeout(500); r.late = (await look())[0];
+    await enter(); r.kept = (await look())[0];
+    /* 안 고쳤으면 늦은 답이 다시 연 칸도 비운다 */
+    await press(); await page.click('[data-sec-x]'); await page.waitForTimeout(700); await pick(); r.wait = (await look())[0];
+    await ok(hang[3]); await page.waitForTimeout(500); r.done = (await look()).slice(0, 2);
+    await ctx.close(); }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_browser
+def test_reopened_slip_after_the_secretary_changed_or_a_late_answer(tmp_path):
+    """다시 연 칸(두 폭) — 조수가 바뀌었어도 답을 잃은 글은 앞 조수에게 묻고 누구에게 가는지 보인다. 앞 칸의 늦은 답은 그새 고친 글을 안 지운다."""
+    pages = {"/issues": inline_assets(ui.page("이슈", '<div class="card"><p>목록</p></div>', active="/issues"))}
+    (tmp_path / "pages.json").write_text(json.dumps(pages), encoding="utf-8")
+    js = tmp_path / "late.mjs"
+    js.write_text(_BJS.split("try {", 1)[0].replace("__PW__", os.path.join(PW, "index.mjs")) + "try {" + _LATE_BJS, encoding="utf-8")
+    p = subprocess.run(["node", str(js), str(tmp_path / "pages.json")], capture_output=True, text=True, timeout=180)
+    assert p.returncode == 0, p.stderr
+    for name, r in json.loads(p.stdout.strip().splitlines()[-1]).items():
+        assert r["paths"] == ["/issues/10/sessionchat"] * 2 and r["same"], (name, r)
+        assert r["other"][0] == "할 일" and "#10" in r["other"][1] and r["other"][2], (name, r)
+        assert r["told"][0] == "" and "#10" in r["told"][1], (name, r)
+        assert r["late"] == r["kept"] == r["wait"] == "고친 글" and r["done"] == ["", ""], (name, r)
+
+
+_KEEP_BJS = r"""
+  for (const [name, view] of [['desk', DESK], ['phone', PHONE]]) {
+    const posts = [], board = { v: BUSY }, { ctx, page } = await open(view, board, posts);
+    const pick = async () => { await page.evaluate(() => wdSec.pick('click', document.querySelector('[data-sec=""]'))); await page.waitForTimeout(400); };
+    const box = () => page.evaluate(() => { const t = document.querySelector('[data-sec-text]');
+      return t ? [t.value, !!t.form && !!t.form.querySelector('.kp-line')] : null; });
+    const go = async () => { await page.goto(ORIGIN + '/issues'); await painted(page); await pick(); };
+    const r = out[name] = {};
+    await go(); await page.fill('[data-sec-text]', '배포 로그 훑어 줘');
+    await go(); r.back = await box();
+    board.fail = true; await page.click('[data-sec-go]'); await page.waitForTimeout(700);
+    await go(); r.failed = await box();
+    await out302(page, true); await page.click('[data-sec-go]'); await page.waitForTimeout(300); r.login = await box(); await out302(page, false);
+    board.fail = false; await page.click('[data-sec-go]'); await page.waitForTimeout(700);
+    r.left = await box();
+    await go(); r.sent = await box();
+    r.posts = posts.length;
+    await ctx.close(); }
+  /* 스크립트 없이도 서는 `/secretary` 고르기 화면의 맡기는 칸 — 스크립트가 있으면 같은 값을 `fetch` 로 낸다 */
+  { const posts = [], board = { v: BUSY }, { ctx, page } = await open(DESK, board, posts);
+    const box = () => page.evaluate(() => { const t = document.querySelector('.sec-give textarea'); return [t.value, !!document.querySelector('.sec-give .kp-line')]; });
+    const go = async () => { await page.goto(ORIGIN + '/secretary-pick'); await page.waitForTimeout(300); };
+    const r = out.form = {};
+    await go(); await page.fill('.sec-give textarea', '빌드 다시 돌려 줘');
+    await go(); r.back = await box();
+    board.fail = true; await page.click('.sec-give button[type=submit]'); await page.waitForTimeout(700);
+    await go(); r.failed = await box();
+    await out302(page, true); await page.click('.sec-give button[type=submit]'); await page.waitForTimeout(300); r.login = await box(); await go();
+    board.fail = false; await page.click('.sec-give button[type=submit]'); await page.waitForTimeout(900);
+    r.sent = await box();
+    await go(); r.after = await box();
+    await ctx.close(); }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_browser
+def test_give_text_survives_leaving_and_goes_only_when_sent(tmp_path):
+    """「맡길 일」(이슈 #20683) — 대화 고르기 판·시트의 칸과 `/secretary` 의 칸. 화면을 떠나도 남고, 받아지면 지워지고, 실패하면 남는다."""
+    give = secretary_board._give_form("tok", {"sec": {"id": 7}, "busy": True, "full": False})
+    pages = {"/issues": inline_assets(ui.page("이슈", '<div class="card"><p>목록</p></div>', active="/issues")),
+             "/secretary-pick": inline_assets(ui.page("대화 고르기", give, active="/issues"))}
+    (tmp_path / "pages.json").write_text(json.dumps(pages), encoding="utf-8")
+    js = tmp_path / "keep.mjs"
+    js.write_text(_BJS.split("try {", 1)[0].replace("__PW__", os.path.join(PW, "index.mjs")) + "try {" + _KEEP_BJS, encoding="utf-8")
+    p = subprocess.run(["node", str(js), str(tmp_path / "pages.json")], capture_output=True, text=True, timeout=180)
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    for name in ("desk", "phone"):
+        r = got[name]
+        assert r["back"] == ["배포 로그 훑어 줘", True], name
+        assert r["failed"] == ["배포 로그 훑어 줘", True] and r["login"] == ["배포 로그 훑어 줘", True], name
+        assert r["left"] == ["", False] and r["sent"] == ["", False] and r["posts"] == 2, name
+    f = got["form"]
+    assert f["back"] == ["빌드 다시 돌려 줘", True] and f["failed"] == ["빌드 다시 돌려 줘", True] and f["login"] == ["빌드 다시 돌려 줘", True]
+    assert f["sent"] == ["", False] and f["after"] == ["", False]
+
+
+_ONCE_BJS = r"""
+  const key = (p) => (/name="once"\r\n\r\n([0-9a-f]+)/.exec(p[1]) || [])[1];
+  const forms = { slip: ['/issues', '[data-sec-text]', '[data-sec-go]'], form: ['/secretary-pick', '.sec-give textarea', '.sec-give button[type=submit]'] };
+  for (const [name, view] of [['desk', DESK], ['phone', PHONE]]) for (const [kind, [url, box, go]] of Object.entries(forms)) {
+    const posts = [], board = { v: BUSY }, { ctx, page } = await open(view, board, posts);
+    let mode = 'hang';
+    await ctx.route(/\/sessionchat$/, async (route) => {
+      posts.push(['', route.request().postData() || '']);
+      if (mode === 'hang') return;                          /* 답이 안 온다 — 그 사이 화면을 떠난다 */
+      if (mode === 'unsure') return route.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"답이 없다","unsure":true}' });
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true,"state":"temp","mid":"m1"}' });
+    });
+    const enter = async () => { await page.goto(ORIGIN + url); if (kind === 'slip') { await painted(page); await page.evaluate(() => wdSec.pick('click', document.querySelector('[data-sec=""]'))); } await page.waitForTimeout(400); };
+    const look = () => page.evaluate((b) => { const t = document.querySelector(b), w = t.form.querySelector('[data-sec-why]'); return [t.value, w && !w.hidden ? w.textContent : '']; }, box);
+    const press = async () => { await page.click(go); await page.waitForTimeout(400); };
+    const r = out[name + '-' + kind] = {};
+    await enter(); await page.fill(box, '빌드 봐 줘'); await press();
+    await enter(); r.lost = await look(); mode = 'unsure'; await press();
+    await enter(); r.unsure = await look(); await page.click('.kp-x'); r.cleared = await look();
+    await page.fill(box, '빌드 봐 줘'); mode = 'ok'; await press();
+    await enter(); r.sent = await look();
+    const k = posts.map(key); r.same = k[0] === k[1]; r.fresh = k[2] !== k[1]; r.n = k.length; r.keys = k.every(Boolean);
+    r.left = await page.evaluate(() => Object.keys(localStorage).filter((x) => /once/.test(x)));
+    await ctx.close(); }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_browser
+def test_kept_give_text_goes_once_and_is_never_stuck(tmp_path):
+    """남긴 「맡길 일」(이슈 #20683)과 보내기 열쇠(이슈 #20705) — 답을 못 받고 떠났다 돌아와 누르면 앞 열쇠라 서버가 한 번만 받는다. 모른다는 답을 받은 글은
+    다시 열면 까닭이 서고 새 열쇠다. 「비우기」 뒤 똑같이 쓴 글은 새 부탁이다. 고르기 판과 `/secretary` 의 칸이 같다."""
+    give = secretary_board._give_form("tok", {"sec": {"id": 7}, "busy": True, "full": False})
+    pages = {"/issues": inline_assets(ui.page("이슈", '<div class="card"><p>목록</p></div>', active="/issues")),
+             "/secretary-pick": inline_assets(ui.page("대화 고르기", give, active="/issues"))}
+    (tmp_path / "pages.json").write_text(json.dumps(pages), encoding="utf-8")
+    js = tmp_path / "once.mjs"
+    js.write_text(_BJS.split("try {", 1)[0].replace("__PW__", os.path.join(PW, "index.mjs")) + "try {" + _ONCE_BJS, encoding="utf-8")
+    p = subprocess.run(["node", str(js), str(tmp_path / "pages.json")], capture_output=True, text=True, timeout=180)
+    assert p.returncode == 0, p.stderr
+    for name, r in json.loads(p.stdout.strip().splitlines()[-1]).items():
+        assert r["same"] and r["fresh"] and r["keys"] and r["n"] == 3, (name, r)
+        assert r["lost"][0] == r["unsure"][0] == "빌드 봐 줘", name
+        assert "이미 갔을 수 있다" in r["lost"][1] and "들어갔는지 모른다" in r["unsure"][1], (name, r)
+        assert r["cleared"] == ["", ""] and r["sent"] == ["", ""] and r["left"] == [], (name, r)

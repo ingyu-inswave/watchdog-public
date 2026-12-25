@@ -61,19 +61,27 @@ def _at(raw, now):
     return t.strftime("%H:%M") if t.date() == now.date() else t.strftime("%m-%d %H:%M")
 
 
+def _own(text):
+    """고쳐 쓴 글의 대신 줄(「… 대신 이 글을 따른다.」, 이슈 #20705)을 뗀 글 — 한 줄로 보일 때는 사람이 쓴 글이다. 말풍선에는 남는다."""
+    import sentact                 # 늦은 import — 모듈 머리의 의존을 늘리지 않는다
+    return sentact.split_swap(text or "")[1]
+
+
 def _body(text):
-    """글머리 `HEAD` 를 뗀 글."""
-    t = (text or "").strip(_SPACE)
+    """대신 줄과 글머리 `HEAD` 를 뗀 글."""
+    t = _own(text).strip(_SPACE)
     return t[len(HEAD):].strip(_SPACE) if t.startswith(HEAD) else t
 
 
 def bare(text):
-    """마지막 글 한 줄(「나: …」)에 보일 글 — 화면 보내기·화면 마킹의 글머리를 뗀다. 그 자리는 좁고, 어느 길로 보냈는지는 대화 면의 말풍선 머리가 말한다."""
-    t = (text or "").strip(_SPACE)
+    """마지막 글 한 줄(「나: …」)에 보일 글 — 대신 줄과 화면 보내기·화면 마킹의 글머리를 뗀다. 그 자리는 좁고, 어느 길로 보냈는지는 대화
+    면의 말풍선 머리가 말한다."""
+    text = _own(text)
+    t = text.strip(_SPACE)
     for head in (HEAD, sessionchat.MARK_HEAD):
         if t.startswith(head):
             return t[len(head):].strip(_SPACE)
-    return text or ""
+    return text
 
 
 def _quote(text):
@@ -126,7 +134,7 @@ def _sessions(conn, ids):
 def _chats(conn, ids):
     """→ ({번호: 마지막 보낸 글 시각}, {번호: 10자 이상인 마지막 글}). 못 간·거둔 행과 보내기 전 행(이슈 #20289)은 안 본다. 질의는 이슈 수와 무관하게 둘이다."""
     q = _marks(len(ids))
-    live = f"issue_id IN ({q}) AND state NOT IN ('failed','withdrawn','kept','sched','stt')"
+    live = f"issue_id IN ({q}) AND {tracker.CHAT_MINE} AND state NOT IN ('failed','withdrawn')"
     last = {i: c for i, c in conn.execute(
         f"SELECT issue_id, created FROM issue_session_chat WHERE id IN"
         f" (SELECT MAX(id) FROM issue_session_chat WHERE {live} GROUP BY issue_id)", ids)}
@@ -146,7 +154,7 @@ def _last_sent(conn, ids):
     n = len(HEAD)
     r = conn.execute(
         f"SELECT issue_id FROM issue_session_chat WHERE issue_id IN ({_marks(len(ids))})"
-        f" AND state NOT IN ('failed','withdrawn','kept','sched','stt') AND substr(text,1,{n})=? ORDER BY id DESC LIMIT 1",
+        f" AND {tracker.CHAT_NOT_PRE} AND state NOT IN ('failed','withdrawn') AND substr(text,1,{n})=? ORDER BY id DESC LIMIT 1",
         [*ids, HEAD]).fetchone()
     return r[0] if r else None
 

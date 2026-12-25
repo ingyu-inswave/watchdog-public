@@ -253,7 +253,8 @@ def test_pane_iframe_allows_wake_lock():
 
 
 def test_stage_css_folds_bottom_row_on_kbd():
-    """자판이 뜨면(`body.sg-kbd`) 껍데기 하단 줄(하단 탭과 조수 단추)을 감추고 칸 자리 바닥을 0 으로, 알림 줄은 바닥 16px 로(판 3 정한 것 6)."""
+    """자판이 뜨면(`body.sg-kbd`) 껍데기 하단 줄(하단 탭과 조수 단추)을 감추고 칸 자리 바닥을 0 으로, 알림 줄은 바닥 16px 로(판 3 정한 것 6).
+    셸이 보낸 답을 들고 있으면(`--wd-hold`, 이슈 #20683) 그 줄 높이만큼 위다."""
     css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web", "stage.css"), encoding="utf-8").read()
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
     rules = re.findall(r"([^{}]*)\{([^{}]*)\}", css)
@@ -261,12 +262,12 @@ def test_stage_css_folds_bottom_row_on_kbd():
     sels = ",".join(hide)
     # 찾기 칸에 커서가 있으면(`findon`, 이슈 #20619) 하단 줄은 「검색」 칸만 남은 띠라 감추지 않고 칸 자리가 그 위까지다
     assert re.search(r"body\.stage-shell\.sg-kbd:not\(\.findon\)\s*>\s*nav:not\(\.sg-faces\)", sels), hide
-    assert any(sel.strip() == "body.stage-shell.sg-kbd.findon #sg-slots" and body.strip() == "bottom:45px" for sel, body in rules), rules
+    assert any(sel.strip() == "body.stage-shell.sg-kbd.findon #sg-slots" and body.strip() == "bottom:calc(45px + var(--wd-hold,0px))" for sel, body in rules), rules
     assert re.search(r"body\.stage-shell\.sg-kbd\s*>\s*a\.secbtn", sels), hide
-    assert any("sg-kbd" in sel and "#sg-slots" in sel and re.search(r"bottom\s*:\s*0(px)?\s*(;|$)", body.strip())
+    assert any("sg-kbd" in sel and "#sg-slots" in sel and body.strip() == "bottom:var(--wd-hold,0px)"
                for sel, body in rules), rules
     # 알림 줄도 하단 줄 없는 자리(바닥 16px + safe-area)로 — 하단 줄 위 자리(56 + 16)에 떠 있지 않게
-    assert any("sg-kbd" in sel and "#sg-note" in sel and re.search(r"bottom\s*:\s*calc\(\s*16px\s*\+\s*var\(--sab\)\s*\)", body)
+    assert any("sg-kbd" in sel and "#sg-note" in sel and re.search(r"bottom\s*:\s*calc\(\s*16px\s*\+\s*var\(--sab\)\s*\+\s*var\(--wd-hold,0px\)\s*\)", body)
                for sel, body in rules), rules
 
 

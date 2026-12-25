@@ -1,6 +1,8 @@
 """askdraft 저절로 뜨는 길과 상한(이슈 #20494 판 3 Task 5) — 설정 셋 × 보낸 사람 고름, 상한 다섯, 세대 바뀜, 계정 브레이크, tick 한 번에 하나.
 
 사본은 `ask_copy_fixture`(서버 일지 줄을 지어 넣는다)로 세운다. 서버·세션은 띄우지 않는다 — 여기는 판정과 행 넣기·집기만 잰다."""
+import datetime
+
 import pytest
 
 import askdraft
@@ -12,6 +14,7 @@ from ask_copy_fixture import apply_changes, at, console, pull_page, send_changes
 
 ASK = 6001
 NOW = at(0)
+YESTERDAY = (datetime.datetime.fromisoformat(NOW) - datetime.timedelta(days=1)).isoformat()      # `at` 은 부를 때 시계를 읽는다 — 자정을 넘기며 돌면 NOW 와 같은 날이 된다
 
 
 @pytest.fixture
@@ -190,7 +193,7 @@ def test_per_sender_cap_boundary(bob):
 def test_caps_count_auto_rows_of_today_only(bob):
     mode(bob, "auto")
     _fill(bob, 5, how="manual")                                   # 누른 것은 안 센다
-    _fill(bob, 5, day=at(0, days=-1), base=8000)                  # 어제 것은 안 센다
+    _fill(bob, 5, day=YESTERDAY, base=8000)                       # 어제 것은 안 센다
     put(bob)
     assert askdraft.auto_why(bob, ASK, now=NOW) is None
 

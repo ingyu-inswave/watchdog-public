@@ -44,12 +44,18 @@ def _link_line(x):
         line += f", 작은 사본: {slim['why']}"
     elif slim.get("at"):
         line += f", 작은 사본 {slim['at']}"
+    m = x.get("mirror")
+    if m:
+        line += (f"\n    거울 — 산 목록 {m.get('live') or '아직 없음'}, 받은 것 {(m.get('bytes') or 0) / 1e6:.1f}MB"
+                 + (f", {m['why']}" if m.get("why") else ""))
     return line
 
 
 def status_lines(s):
     yes = {True: "듣는다", False: "안 듣는다"}
     out = [f"[pc] loopback: {'켜짐' if s['loopback'] else '꺼짐'}"]
+    if s["mirror"]:
+        out.append("[pc] loopback_mirror: 켜짐")
     if s["error"]:
         out.append(f"관제소 PC 인지 알 수 없다: {s['error']}")
     elif not s["here"]:

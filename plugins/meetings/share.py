@@ -8,6 +8,7 @@ assist 의 gmail.py 호출과 같은 방식).
 이름→이메일 매핑(people.json)은 폼에서 채워 보내면 자동 저장된다 — 사전
 등록 화면을 따로 두지 않는 대신 첫 발송이 곧 등록이다.
 """
+import hashlib
 import json
 import os
 import re
@@ -60,17 +61,27 @@ def people_update(learned):
 
 # ── 수신자 파싱 ───────────────────────────────────────────────────────────
 
+_KEY_RE = re.compile(r"[0-9a-f]{12}\Z")
+
+
+def person_key(name):
+    """참석자 한 명의 칸 이름 꼬리(`pick:<꼬리>`·`name:`·`addr:`) — 이름에서 온다. 목록의 차례로 이름을 붙이면 정리가 다시 돌아 목록이 밀린 뒤
+    기기에 남은 고름과 주소(web/keep.js)가 다른 사람 칸에 되살아난다(이슈 #20683)."""
+    return hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+
+
 def parse_recipients(form):
     """체크된 참석자 + 추가 입력 → (수신자 목록, 학습할 매핑, 오류 목록).
 
     오류가 하나라도 있으면 보내지 않는다(부분 발송은 '누구에게 갔나'를
     불투명하게 만든다) — 호출자는 bad 를 화면으로 되돌린다."""
     recipients, learned, bad = [], {}, []
-    for i in form.get("pick") or []:
-        if not str(i).isdigit():
+    for field in form:
+        kind, _, k = str(field).partition(":")
+        if kind != "pick" or not _KEY_RE.match(k):
             continue
-        name = _one_line((form.get(f"name{i}") or [""])[0])
-        addr = _one_line((form.get(f"addr{i}") or [""])[0])
+        name = _one_line((form.get(f"name:{k}") or [""])[0])
+        addr = _one_line((form.get(f"addr:{k}") or [""])[0])
         if not _EMAIL_RE.match(addr):
             bad.append(f'{name or "참석자"}: {addr or "이메일 빈칸"}')
             continue
@@ -154,18 +165,18 @@ def send_mail(recipients, subject, txt_path, html_path):
 def render_card(mid, meta, names, token):
     people = people_load()
     rows = []
-    for i, raw_name in enumerate(names):
-        name = _one_line(raw_name)
+    for name in dict.fromkeys(_one_line(n) for n in names):
+        k = person_key(name)
         addr = people.get(name, "")
         checked = " checked" if addr else ""
         rows.append(
             '<div style="display:flex;gap:6px;align-items:center;margin:6px 0">'
             f'<label style="display:flex;gap:6px;align-items:center;flex:1">'
-            f'<input type="checkbox" name="pick" value="{i}"{checked}>'
+            f'<input type="checkbox" name="pick:{k}" value="1"{checked}>'
             f'<span>{ui.esc(name)}</span></label>'
-            f'<input type="text" name="addr{i}" value="{ui.esc(addr)}" '
+            f'<input type="text" name="addr:{k}" value="{ui.esc(addr)}" '
             'placeholder="이메일" style="flex:2">'
-            f'{ui.hidden(f"name{i}", name)}</div>')
+            f'{ui.hidden(f"name:{k}", name)}</div>')
     if not rows:
         rows.append('<p class="meta">식별된 참석자가 없다 — 추가 수신자로 입력</p>')
     subject = f'[회의록] {meta.get("title", "")} ({meta.get("created", "")})'
@@ -179,7 +190,7 @@ def render_card(mid, meta, names, token):
     return (
         '<details class="fold-inline mt-tool" id="share">'
         f'<summary>{ui.icon("mail")} <span>메일 공유{last}</span></summary><div class="mt-in">'
-        f'<form action="{ui.base()}/meetings/{mid}/share" method="post" '
+        f'<form action="{ui.base()}/meetings/{mid}/share" method="post" data-draft="share:{mid}" '
         "onsubmit=\"return confirm('선택한 수신자에게 발송할까요?')\">"
         f'{ui.hidden("token", token)}'
         + "".join(rows) +
@@ -262,6 +273,6 @@ def handle_share(mid, form):
         return 200, ui.page("회의록", ui.alert(
             "발송은 됐다 — 기록만 실패했다", str(e) or e.__class__.__name__,
             "메일은 이미 나갔다. 다시 보내면 중복 발송이 된다 — "
-            "공유 이력 표시만 빠졌을 뿐이다.") + _back_btn(mid),
+            "공유 이력 표시만 빠졌을 뿐이다.") + ui.draft_taken(f"share:{mid}") + _back_btn(mid),
             active="/meetings"), None
     return 200, "", f"/meetings/{mid}"

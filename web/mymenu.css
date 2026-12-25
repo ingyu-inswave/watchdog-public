@@ -265,10 +265,10 @@ button.mm-lb:focus-visible .pen{display:inline-flex}
 /* 터치 폭의 뜬 ＋(44~48px, `shell.css` `.fab`)는 하단 탭 위 오른쪽 끝에 서서 줄과 겹친다 — 그 자리를 비워 「저장」이 ＋ 밑에 안 들어간다. 제자리(`data-idle`)
    에서도 비운다(고치기 시작할 때 단추가 옆으로 안 튄다) */
 @media (max-width:1179px) and (pointer:coarse){.mm-bar{padding-right:56px}}
-.mm-err{flex:1 0 100%;display:flex;align-items:flex-start;gap:8px;margin-top:8px;padding:8px 12px;border-radius:8px;
+.mm-err,.mm-kept{flex:1 0 100%;display:flex;align-items:flex-start;gap:8px;margin-top:8px;padding:8px 12px;border-radius:8px;
   background:var(--danger-bg);color:var(--danger)}
 /* 고치는 사이 팀이 잠가 저장하지 않은 이름(이슈 #20622) — 다른 고침은 저장됐으니 붉은 띠가 아니다 */
-.mm-err.lk{align-items:center;background:var(--surface-2);color:var(--text)}
+.mm-err.lk,.mm-kept{align-items:center;background:var(--surface-2);color:var(--text)}
 .mm-err.lk span:nth-child(2){flex:1;min-width:0}
 .mm-err.lk a{flex:none;display:inline-flex;align-items:center;min-height:var(--mm-ctl);padding:0 4px;color:var(--accent);white-space:nowrap}
 /* 바뀐 것 없고 고치는 중이 아니면 제자리(판단 30) — 화면 스크립트가 `data-idle` 을 켜고 끈다 */

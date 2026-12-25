@@ -16,7 +16,6 @@ import re
 import time
 from typing import NamedTuple
 
-import machinewait
 import transcript
 
 PEER_MAX_S = 3600                # 이만큼 답이 없으면 사람이 봐야 한다. 안전 막이라 설정으로 빼지 않는다
@@ -195,5 +194,6 @@ def peer_wait(peer, registry, now=None):
     row = next((r for r in registry if (peer.sock and r.get("sock") == peer.sock) or (peer.name and r.get("name") == peer.name)), None)
     if row is None:
         return None
+    import machinewait      # 함수 안 — 트래커를 싣는다. 글만 읽는 자리(`sessfacts`)는 트래커 없는 PC 에서도 돈다
     num = _NUM.search(peer.name or row.get("name") or "")
     return machinewait.Wait("peer", (int(num.group(1)),) if num else ())

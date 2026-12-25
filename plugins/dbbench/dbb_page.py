@@ -11,6 +11,7 @@ import hashlib
 import os
 
 import ui
+import dbb_sql
 
 PATH = "/dbbench"
 JS_PATH = "/dbbench/dbbench.js"
@@ -87,7 +88,8 @@ def _body(token: str) -> str:
             '</aside>')
     work = '<section id="dbb-work" class="dbb-pane" aria-label="작업"></section>'
     return (f'<div id="dbb" class="dbb" data-token="{ui.esc(token)}" data-own-ptr data-relay="{relay}"'
-            f' data-repo-first="{ui.esc(first_repo())}" data-depth="0">'
+            f' data-repo-first="{ui.esc(first_repo())}" data-depth="0"'
+            f' data-cred-keys="{ui.esc(" ".join(dbb_sql.CRED_KEYS))}">'
             + head + _relay_note()
             + '<p id="dbb-msg" class="dbb-msg" role="status" aria-live="polite" hidden></p>'
             + '<div id="dbb-band" class="dbb-band" role="region" aria-label="반영 안 된 변경" hidden></div>'

@@ -40,7 +40,8 @@ def test_parses_and_runs_without_a_document():
          "nextKey", "groupClashes", "groupClashText", "groupProblem", "groupCount", "groupWhy", "groupEmpty", "groupLoss",
          "groupChanges", "orderMoved", "toolsBody", "restBadge", "groupCap", "keepAfter", "outTip", "msgGDel", "msgGMove",   # 묶음 고치기(이슈 #20514)
          "stand", "ownText", "markOf", "nameMenu", "keepText", "toolsClashes", "toolsTeamSide", "teamHits", "memberClash", "teamBand",
-         "skippedOf", "savedCount", "doneText", "lostText"])   # 팀에 건 이름(이슈 #20622)
+         "skippedOf", "savedCount", "doneText", "lostText",   # 팀에 건 이름(이슈 #20622)
+             "patch", "staleAt", "keptText"])                      # 이 기기에 남긴 초안(이슈 #20683)
 
 
 def test_josa():

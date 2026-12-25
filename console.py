@@ -74,6 +74,7 @@ import mineadd  # noqa: E402 — 「내가 할 일」 한 줄 담기 쓰기(이�
 import made_view  # noqa: E402 — 이슈 화면 「만든 순」 보기(이슈 #2344 판 2)
 import newissue  # noqa: E402 — 이슈 화면 「새 이슈 판」(이슈 #2344 판 3)
 import inbox  # noqa: E402
+import linepump  # noqa: E402 — 무거운 시험 줄의 펌프(이슈 #20701)
 import markbatch  # noqa: E402 — 팀원 콘솔의 보낼 마크 묶음(이슈 #20442)
 import markonce  # noqa: E402 — 같은 마크는 한 번만 담는다(이슈 #20568)
 import teammarks  # noqa: E402 — 팀 포털 화면 마크 불러오기(이슈 #2182)
@@ -90,6 +91,7 @@ import stagelog  # noqa: E402 — 단계 바뀜 기록 일꾼(이슈 #20328)
 import pcs  # noqa: E402 — PC 표본 스레드(이슈 #20228)
 import phoneslot  # noqa: E402 — 폰 하단 끝 단추에 둘 것 `/talk/slot`(이슈 #20544)
 import pc_view  # noqa: E402 — PC 등록 폼·값 길의 주소와 값 꼴(이슈 #20228 판 2)
+import pcmark  # noqa: E402 — 닿지 않는 PC 의 이름들(이슈 #20676)
 import statusbar  # noqa: E402 — 상태 표시줄 조각·`/statusbar`(이슈 #20109)
 import perf_view  # noqa: E402 — 현황 성능 탭 `/infra`·값 `/infra/perf/data`(이슈 #20163)
 import issueload  # noqa: E402 — 프로세스를 이슈로 매기기, 이슈 목록 행의 값 `/issues/load`(이슈 #20268)
@@ -163,12 +165,14 @@ import routes  # noqa: E402
 import secretary  # noqa: E402 — 조수 시작(이슈 #20111)
 import secretary_board  # noqa: E402 — 조수 판(이슈 #20111 판 3)
 import tempsec  # noqa: E402 — 임시 조수(이슈 #20111 판 3) — 넘기기 대기 일(`temp_give`) 처리기도 import 때 선다
+import chathold  # noqa: E402 — 보낸 글을 몇 초 들고 있기(이슈 #20705) — 대기 일 `chat_hold` 처리기가 import 때 선다
 import chatsched  # noqa: E402 — 예약 발송·임시저장(이슈 #20289) — 대기 일 `chat_sched` 처리기가 import 때 선다
 import chatstt  # noqa: E402 — 음성 메시지 받아쓰기(이슈 #20346) — 대기 일 `chat_stt` 처리기가 import 때 선다
 import forcerelay  # noqa: E402 — 새 세션으로 넘어가기(이슈 #20300) — 일 `force_relay` 처리기가 import 때 선다
 import search  # noqa: E402
 import searchpreview  # noqa: E402 — 검색 창 미리보기 몸통(이슈 #1409 T11)
 import searchstream  # noqa: E402
+import sentact  # noqa: E402 — 옮길 곳 목록 `/talk/dests`(이슈 #20705)
 import sessionacts  # noqa: E402
 import sessionchat  # noqa: E402
 import sessionctl  # noqa: E402
@@ -390,6 +394,9 @@ def _log(method, path, tok_hdr, code):
     if path.partition("?")[0] == changes.PATH:
         # 신선도 묻기는 질의를 적지 않는다 — 번호·기동 id 는 쓸모가 없고 재는 값은 꼬리로만 남긴다(이슈 #20060)
         path = changes.PATH
+    if path.startswith(tooldoor.PREFIX):
+        # 바깥 도구 문의 질의에는 폰 폴더 이름이 실린다 — 예외 갈래가 `self.path` 를 그대로 넘겨도 가린다(이슈 #20704)
+        path = path.partition("?")[0]
     path = share_page.redact(path)         # 공유한 파일의 열쇠와 찾기 글은 적지 않는다(이슈 #20652)
     path = permask.redact(path)            # 승인 화면 키(`/perm/<키>`)는 로그에도 남기지 않는다(이슈 #1992)
     if path.startswith(showroute.PREFIX):
@@ -557,6 +564,25 @@ def _temp_recover():
         return None
 
 
+def _hold_deps():
+    """들고 있던 글(이슈 #20705)을 넘기는 부수효과 — 보내기 라우트(`sessionchat_send`)와 같은 목록 캐시·가드·캐시 비우기다."""
+    agents, err = _agents_or_none()
+    registry, _why = _registry_or_none()
+    return chatsched.Deps(agents, err, _agents_all_or_none, registry, dispatch.resume_claude, peersock.lookup,
+                          dispatch.post_chat, os.path.exists, _wake_guard, invalidate_agents, None)
+
+
+def _hold_start():
+    """콘솔이 뜰 때 한 번 — 내려가기 전에 들고 있던 글이 있으면 타이머를 건다(`chathold.boot`). 실패해도 콘솔은 뜨고, 글은 대기 일
+    `chat_hold` 가 넘긴다."""
+    try:
+        with contextlib.closing(tracker.connect()) as conn:
+            return chathold.boot(conn)
+    except Exception:                                           # noqa: BLE001
+        traceback.print_exc()
+        return None
+
+
 def _voice_recover():
     """콘솔이 뜰 때 한 번 — 받아쓰거나 보내던 중에 내려간 음성 메시지의 일을 다시 넣는다(`chatstt.recover`, 이슈 #20346). 대기 일
     고리보다 먼저 돌아 같은 행의 일이 겹치지 않는다. 실패해도 콘솔은 뜬다."""
@@ -592,6 +618,7 @@ def _search_indexer():
 
 def _fresh_watcher():
     """화면 신선도 감시기 데몬 스레드(이슈 #20004 설계 2.3). 트래커 DB 의 커밋을 변경 번호로 바꿔 `/fresh` 긴 대기를 깨운다. 읽기만 한다."""
+    changes.lost_from(pcmark.lost_pcs)      # 다른 PC 가 끊기거나 돌아오면 이슈 목록도 다시 받는다(이슈 #20676)
     return changes.start_thread(tracker.DB_PATH)
 
 
@@ -613,6 +640,11 @@ def _issue_low():
 def _pc_sampler():
     """PC 표본 데몬 스레드(이슈 #20228 판 2). 30초마다 등록 PC 마다 pcagent stat 을 ssh 한 번으로 부른다."""
     return pcs.start_thread()
+
+
+def _line_pump():
+    """무거운 시험 줄의 펌프 스레드 `line-pump`(이슈 #20701). 붙어 기다릴 수 없는 쪽(머지 워커, 배치)의 자리를 대신해 차례를 묻고, 불리면 띄운다."""
+    return linepump.start_thread()
 
 
 def _mark_batch():
@@ -1677,6 +1709,8 @@ _AGENTS_TTL = 8.0
 # invalidate 를 무시하고 결과를 쓰면 **무효화가 되메움에 덮인다**. 그러면
 # 발사 직후 상세 화면이 발사 *전* 스냅샷을 보고 방금 띄운 세션에 '종료됨'을
 # 붙인다(리뷰 I1, 재현됨). 저장은 시작 시점 세대가 그대로일 때만 한다.
+# `err` 에는 예외 객체가 아니라 **사유 글**만 둔다(이슈 #20712) — 같은 객체를 다시 던지면 traceback 이 이어 붙어
+# 요청 프레임과 본문이 함께 남고, 조회가 계속 실패하는 동안 요청마다 메모리가 늘었다.
 _agents_cache = {"at": 0.0, "rows": None, "gen": 0, "err": None,
                  "err_at": 0.0}
 # 실패를 기억하는 창 — 한 페이지 로드 안의 형제 조회만 덮을 만큼 짧게.
@@ -1721,18 +1755,15 @@ def live_agents(force=False):
                 if (not force
                         and now - _agents_cache.get("err_at", 0)
                         < _AGENTS_ERR_TTL):
-                    raise err
-                # 창이 지났으면 **놓아 준다** — 안 그러면 ssh 가 계속 죽어 있는
-                # 동안 마지막 예외와 그 traceback 이 붙잡은 지역변수(subprocess
-                # 결과 포함)가 계속 살아 있다(재리뷰 Minor).
-                _agents_cache["err"] = None
+                    raise RuntimeError(err)      # 던질 때마다 새 예외다(이슈 #20712)
+                _agents_cache["err"] = None      # 창이 지났다 — 다시 묻는다
             gen0 = _agents_cache["gen"]
         try:
             rows = {a["id"]: a for a in dispatch.agents()}
         except Exception as e:
             with _agents_lock:
                 if _agents_cache["gen"] == gen0:
-                    _agents_cache["err"] = e
+                    _agents_cache["err"] = str(e) or e.__class__.__name__
                     _agents_cache["err_at"] = time.time()
             raise
         with _agents_lock:
@@ -1877,7 +1908,15 @@ def _agents_fresh_or_none():
 
 
 def _registry_or_none():
-    """세션 대화 조각이 읽는 등록부 — `(행들 | None, 못 읽은 사유)`. 이슈 상세(`issues._registry_once`)와 같은 접기다."""
+    """세션에 글을 넣거나 끄거나 멈추는 길이 읽는 등록부 — `(행들 | None, 못 읽은 사유)`. 그리는 자리는 `_registry_shown` 이다."""
+    try:
+        return forcerelay.sessguard.registry_rows(), ""
+    except forcerelay.sessguard.RegistryError as e:
+        return None, str(e) or "등록부를 못 읽었다"
+
+
+def _registry_shown():
+    """세션 대화 조각이 읽는 등록부 — 이슈 상세(`issues._registry_once`)와 같은 접기다."""
     return issues._registry_once()
 
 
@@ -1938,20 +1977,21 @@ def _agents_refresh_bg(min_gap=0.0):
 _WAIT_SLOTS = threading.BoundedSemaphore(sessionchat.WAIT_MAX)
 
 
-def _wait_reply(q, *, stamp, draw, valid=True):
+def _wait_reply(q, *, stamp, draw, look, valid=True):
     """기다릴 수 있는 조각 GET 의 세 갈래 → (코드, HTML) — 세션 대화 조각(`sessionchat`)과 대화 면 흐름(`talk/flow`, 이슈 #2245)이
     함께 쓴다(판정 C12). **아무것도 쓰지 않는다.** `stamp(conn, agents=, registry=)` 는 도장, `draw(conn, agents=, agents_err=,
-    registry=, reg_err=, stamp_in=, can_wait=)` 는 조각이다.
+    registry=, reg_err=, stamp_in=, can_wait=)` 는 조각, `look(conn, agents=, registry=)` 는 도장을 다시 잴지 정하는 앞 단이다
+    (`sessionchat.glance`).
 
     `wait=1`(이슈 #2112 Task 9)이 아니면 곧바로 그린다 — 받은 stamp 와 같으면
     `draw` 가 304. 기다림 갈래는 `valid` 가 거짓이면 404(자리·glob 앞에서 거른다), 자리(`_WAIT_SLOTS`, 두 화면이 8개를 나눠 쓴다)를
-    못 잡으면 곧바로 200 + `can_wait=False`(5초 폴링으로 내린다), 잡으면 도장이 바뀔 때까지 0.2초마다 다시 재고 최대 20초
+    못 잡으면 곧바로 200 + `can_wait=False`(5초 폴링으로 내린다), 잡으면 도장이 바뀔 때까지 0.2초마다 다시 보고 최대 20초
     기다린다(`sessionchat.wait_fragment`). 그 갈래는 agents 를 묻지 않고 캐시만 60초 지평으로 본다 — 캐시가 8초보다 낡았거나
     busy→idle 이면 요청 밖 스레드가 다시 묻는다(R23). 연결은 갈래마다 하나다."""
     stamp_in = (q.get("stamp") or [""])[0]
     if (q.get("wait") or [""])[0] != "1":
         agents, agents_err = _agents_shown()
-        reg, reg_err = _registry_or_none()
+        reg, reg_err = _registry_shown()
         conn = tracker.connect()
         try:
             return draw(conn, agents=agents, agents_err=agents_err, registry=reg, reg_err=reg_err,
@@ -1961,7 +2001,7 @@ def _wait_reply(q, *, stamp, draw, valid=True):
     if not valid:
         return 404, ""
     if not _WAIT_SLOTS.acquire(blocking=False):
-        reg, reg_err = _registry_or_none()
+        reg, reg_err = _registry_shown()
         conn = tracker.connect()
         try:
             return draw(conn, agents=peek_agents(max_age=PANEL_AGENTS_AGE)[0], agents_err="", registry=reg,
@@ -1973,8 +2013,8 @@ def _wait_reply(q, *, stamp, draw, valid=True):
         try:
             got = {}
 
-            def measure():
-                got["reg"], got["reg_err"] = _registry_or_none()
+            def glance():
+                got["reg"], got["reg_err"] = _registry_shown()
                 got["agents"], age = peek_agents(max_age=PANEL_AGENTS_AGE)
                 if got["agents"] is None:
                     # 깨우기 끝의 `invalidate_agents` 가 비운 캐시 — 8초 동안 빈 채로 두지 않는다. 단 조회가
@@ -1982,16 +2022,30 @@ def _wait_reply(q, *, stamp, draw, valid=True):
                     _agents_refresh_bg(min_gap=_AGENTS_ERR_TTL)
                 elif age >= _AGENTS_TTL:
                     _agents_refresh_bg(min_gap=_AGENTS_TTL)
+                return look(conn, agents=got["agents"], registry=got["reg"])
+
+            def measure():
                 return stamp(conn, agents=got["agents"], registry=got["reg"])
 
             def render():
                 return draw(conn, agents=got["agents"], agents_err="", registry=got["reg"], reg_err=got["reg_err"],
                             stamp_in="", can_wait=True)
-            return sessionchat.wait_fragment(measure, render, stamp_in=stamp_in, on_idle=_agents_refresh_bg)
+            return sessionchat.wait_fragment(measure, render, stamp_in=stamp_in, look=glance, on_idle=_agents_refresh_bg)
         finally:
             conn.close()
     finally:
         _WAIT_SLOTS.release()
+
+
+def _talk_look(conn, iid, sid, *, agents, registry, memo):
+    """`talkview.flow_stamp` 의 앞 단(`sessionchat.glance`) — 실과 받는 세션을 푸는 첫걸음은 도장의 것 그대로이고, 남이 커밋했을 때만 SQL 이
+    나간다. 찾아 둔 커밋과 계정 파일은 그 도장만 읽는 재료다."""
+    import limitcase                        # 늦은 import — `flow_stamp` 와 같다
+    ths, recv, _lock = talkview._recv(conn, iid, memo, sid, agents, registry, time.time())
+    paths = memo["paths"]
+    return (memo["dv"], [r["sha"] for r in commits.remembered(iid)], limitcase.files_key(),
+            sessionchat.glance([(t["sid"], t["bg"], paths.get(t["sid"])) for t in ths], recv=recv, path=paths.get(recv),
+                               registry=registry, agents=agents))
 
 
 def _agents_all_or_none():
@@ -2132,11 +2186,14 @@ def sessionchat_send(iid, fields, files):
     try:
         # 한도 중 짧게 누름(이슈 #20289 판단 27) — 받는 세션이 계정 한도면 이어 띄우지 않고 「계정 한도로 미룸」 행으로 둔다. 화면이
         # 그 응답(`state: "sched", reason: "limit"`)과 글 칸 안내를 그리는 판 2 에서 켰다
+        # 「화면 보내기」 창의 글은 들고 있지 않는다(이슈 #20705 설계 4.1) — 그 창에는 취소할 자리가 없다. 글머리로 가른다
+        screen = sessionchat._text_field(fields, "text").startswith(screensend.HEAD)
         return sessionchat.send(conn, iid, fields, files, agents=agents,
                                 agents_err=agents_err,
                                 agents_all=_agents_all_or_none,
                                 resume=dispatch.resume_claude,
-                                guard=_wake_guard, on_woke=invalidate_agents, hold_on_limit=True)
+                                guard=_wake_guard, on_woke=invalidate_agents, hold_on_limit=True,
+                                hold=0.0 if screen else float(defaults.get(conn, "talk.hold_s", auth.acting_user())))
     finally:
         conn.close()
 
@@ -2169,7 +2226,7 @@ def sessionchat_voice(iid, fields, audio):
         conn.close()
 
 
-def sessionchat_act(iid, op, fields):
+def sessionchat_act(iid, op, fields, files=()):
     """POST /issues/<id>/sessionchat/<op> 본문 처리(이슈 #2112 판 2) — 토큰 검증은 라우트가 이미 했다. 팀 모드 404·없는 조작·
     등록부를 못 읽었을 때의 502 는 `sessionacts.act` 가 한 자리에서 정한다(여기서 다시 가르지 않는다). 끄기·끄고 답 보내기·모델
     바꾸기가 성공하면 agents 캐시를 비운다 — 방금 끈 세션이 8초 캐시 뒤에 산 것으로 남지 않게. 깨우기 뒤 비우기는 일이 끝날 때(`on_woke`)."""
@@ -2179,7 +2236,7 @@ def sessionchat_act(iid, op, fields):
     try:
         code, obj = sessionacts.act(conn, iid, op, fields, agents=agents, agents_err=agents_err,
                                     agents_all=_agents_all_or_none, registry=registry,
-                                    resume=dispatch.resume_claude, guard=_wake_guard, on_woke=invalidate_agents)
+                                    resume=dispatch.resume_claude, guard=_wake_guard, on_woke=invalidate_agents, files=files)
     finally:
         conn.close()
     if code == 200 and op in ("kill", "kill-answer", "model"):
@@ -2319,6 +2376,9 @@ def handle_sessions_stop(form):
     try:
         back = flow.back_loc(form) or "/sessions?view=rounds"
         seen = (form.get("seen") or [""])[0]
+        away = sessguard.elsewhere_answer(bg=bg_id)
+        if away:                # 다른 PC 의 세션(이슈 #20676) — 끄기 요청을 보내지 않는다
+            return away[0], _page(f"끄지 않았다 — {away[1]['error']}", active="/sessions"), ""
         row = live_agents(force=True).get(bg_id)
         reg = next((r for r in sessguard.registry_rows() if r["bg"] == bg_id), None) if row is None else None
         if reg and reg["kind"] == "interactive":       # CLI 목록은 대화형 행에 id 가 없어 여기까지 온다 — 「끝났다」는 거짓말이다
@@ -2780,11 +2840,25 @@ def sessionchat_mark_iid(path):
 _SC_OP_RE = re.compile(r"/issues/(\d{1,9})/sessionchat/([^/]+(?:/[^/]+)?)")
 
 
+_SC_MOVE_RE = re.compile(r"/issues/(\d{1,9})/sessionchat/mine/move")
+
+
+def sessionchat_move_iid(path):
+    """POST /issues/<id>/sessionchat/mine/move(이슈 #20705, 다른 대화로 보내기) → 이슈 번호, 아니면 None. 새 파일이 실릴 수 있어
+    다른 조작과 달리 multipart 도 받고 상한이 보내기와 같다. 숫자는 ASCII 만."""
+    m = _SC_MOVE_RE.fullmatch(path or "")
+    return int(m.group(1)) if m and m.group(1).isascii() else None
+
+
+def is_sessionchat_move(path):
+    return sessionchat_move_iid(path) is not None
+
+
 def sessionchat_op(path):
     """POST /issues/<id>/sessionchat/<op>(이슈 #2112 판 2) → `(이슈 번호, 조작)`, 아니면 None. 4~5 세그먼트라
     `parse_issue_path` 허용목록 밖이다(`sessionchat_mark_iid` 와 같은 자리). 숫자는 ASCII 만."""
     m = _SC_OP_RE.fullmatch(path or "")
-    return (int(m.group(1)), m.group(2)) if m and m.group(1).isascii() and m.group(2) not in ("mark", "voice") else None
+    return (int(m.group(1)), m.group(2)) if m and m.group(1).isascii() and m.group(2) not in ("mark", "mine/move", "voice") else None
 
 
 _SC_VOICE_RE = re.compile(r"/issues/(\d{1,9})/sessionchat/voice(?:/(\d{1,15}))?")
@@ -3075,6 +3149,8 @@ GET_ROUTES = routes.Registry([
     routes.Route("GET", "exact", plainpage.LIST_PATH, "_get_plain_list", resp="html", name="/talk/list"),
     routes.Route("GET", "pred", plaindiff.is_panel_path, "_get_plain_panel", resp="html", name="/talk/<id>/<판>"),
     routes.Route("GET", "pred", plainpage.ITEM_RE.fullmatch, "_get_plain_item", resp="html", name="/talk/<id>"),
+    # 다른 대화로 보낼 곳(이슈 #20705) — 읽기만 한다
+    routes.Route("GET", "exact", "/talk/dests", "_get_talk_dests", resp="json", name="/talk/dests"),
     # 폰 공유로 온 파일을 넣을 자리 고르기(이슈 #20652). 하위는 CORE_SUBTREES 가 덮는다 — 파일 주소(`/app/share/file/…`)는 앱이 가로채고 여기는 404 다
     routes.Route("GET", "exact", share_page.PATH, "_get_share", resp="html", name=share_page.PATH),
     routes.Route("GET", "exact", share_page.LIST_PATH, "_get_share", resp="html", name=share_page.LIST_PATH),
@@ -3195,7 +3271,8 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "prefix", tooldoor.PREFIX, "_tool_door_post",
                  auth="tool", body="json", resp="json", max_bytes=lambda: tooldoor.MAX_BODY, name="/api/tool/<v>/<끝>"),
     # 모바일 앱 폰 잇기(이슈 #20594) — 코드는 화면이 받는다(화면 토큰 머리). 나머지는 앱 토큰 머리 `X-WD-App-Token` 을 `appdoor.handle` 이 잰다.
-    # 플러그인 POST 는 폼 토큰을 강제해 앱 토큰 문이 될 수 없으니 핵심 라우트다. 사외 길(중계)에서도 받는다 — 중계는 이 머리를 남긴다
+    # 플러그인 POST 는 폼 토큰을 강제해 앱 토큰 문이 될 수 없으니 핵심 라우트다. 사외 길(중계)에서도 받는다 — 중계는 이 머리를 남긴다. 폰 파일 끝
+    # (`files/`)만은 사외 길이면 403 `relay` 다 — 파일 이름은 팀 서버를 거치지 않는다(이슈 #20704)
     routes.Route("POST", "exact", "/api/app/code", "_post_api_app_code",
                  auth="header", body="none", resp="json", name="/api/app/code"),
     routes.Route("POST", "exact", "/api/app/qr", "_post_api_app_qr",
@@ -3203,6 +3280,13 @@ POST_ROUTES = routes.Registry([
     # 녹음 조각(판 3) — 날 바이트라 아래 접두 행(16KB)보다 먼저 맞는 정확 주소다. 토큰은 같은 `appdoor.handle` 이 잰다
     routes.Route("POST", "exact", "/api/app/rec/part", "_app_door_post",
                  auth="tool", body="raw", resp="json", max_bytes=lambda: appdoor.PART_MAX, name="/api/app/rec/part"),
+    # 폰 파일 끝 셋(이슈 #20704) — 셋 다 16KB 를 넘을 수 있어 정확 주소로 상한만 따로 준다
+    routes.Route("POST", "exact", "/api/app/files/beat", "_app_door_post",
+                 auth="tool", body="json", resp="json", max_bytes=lambda: appdoor.FILES_BEAT_MAX_BODY, name="/api/app/files/beat"),
+    routes.Route("POST", "exact", "/api/app/files/list", "_app_door_post",
+                 auth="tool", body="json", resp="json", max_bytes=lambda: appdoor.FILES_MAX_BODY, name="/api/app/files/list"),
+    routes.Route("POST", "exact", "/api/app/files/done", "_app_door_post",
+                 auth="tool", body="json", resp="json", max_bytes=lambda: appdoor.FILES_MAX_BODY, name="/api/app/files/done"),
     routes.Route("POST", "prefix", appdoor.PREFIX, "_app_door_post",
                  auth="tool", body="json", resp="json", max_bytes=lambda: appdoor.MAX_BODY, name="/api/app/<끝>"),
     # 도구 토큰 관리(이슈 #20434 판 2) — `bin/` 도구와 설정 화면이 부른다(add·list·off). 공유 토큰 머리, 본문은 urlencode 폼, 응답 JSON
@@ -3304,6 +3388,11 @@ POST_ROUTES = routes.Registry([
     routes.Route("POST", "pred", is_sessionchat_op, "_post_sessionchat_op",
                  auth="field", body="form", resp="json",
                  name="/issues/<id>/sessionchat/<op>"),
+    # 보낸 글이나 글 칸의 글을 다른 대화로(이슈 #20705) — 새 파일이 실리면 multipart, 아니면 urlencoded. 폼 토큰, JSON 응답.
+    routes.Route("POST", "pred", is_sessionchat_move, "_post_sessionchat_move",
+                 auth="field", body="multipart", resp="json",
+                 max_bytes=lambda: SESSIONCHAT_MAX_POST_BYTES,
+                 name="/issues/<id>/sessionchat/mine/move"),
     # 대화 ⋮ 메뉴의 고정·다음 회차 모델·되돌리기(이슈 #20061) — 폼 토큰, JSON 응답.
     routes.Route("POST", "pred", is_talk_op, "_post_talk_op",
                  auth="field", body="form", resp="json",
@@ -4183,6 +4272,7 @@ def screen_response(path, query):
 #   dv     — [연결 회차, data_version] 또는 None(`changes.dv_key()`)
 #   agents — {rows: {bg id: 행} | None, error: 사유, at: 캐시 시각, gen: 캐시 세대} 또는 None(캐시가 비었거나 낡았다 —
 #            상세·`/merge` 는 짓지 않는다, `target_ready`)
+#   lost   — [닿지 않는 PC 의 이름…](`pcmark.lost_pcs`)
 #   shell  — {hk: {map, on, promo}, mine: [경로…], home: 경로, domain: 도메인 주소, domain_up: 이어져 있나} — 셸이 읽는 프로세스 캐시
 #            (단축키·내 메뉴·첫 화면·도메인 주소)
 
@@ -4251,6 +4341,8 @@ def target_ctx(key, *, agents=None):
             # 관제소 머신의 오늘(이슈 #20242) — `/field` 폼의 날짜 기본값·지난 창 표시가 이 날짜로 그려지고, 그 화면의 미리 짓기
             # 번호(`_pb_state`)에 들어가 날이 바뀌면 다시 지어진다
             "day": datetime.date.today().isoformat(),
+            # 닿지 않는 PC 의 이름들(이슈 #20676) — 번호(`_pb_state`)에 들어가 드나들 때만 다시 지어진다. 그리기는 거울을 스스로 읽는다
+            "lost": pcmark.lost_pcs(),
             "shell": {"hk": {"map": dict(ui.hotkeys()), "on": ui.hotkeys_on(), "promo": ui.hotkeys_promo()},
                       "mine": list(ui._MINE), "home": ui._HOME, "domain": ui.domain(), "domain_up": ui.domain_up(),
                       # 이은 폰이 있나(이슈 #20594) — 「폰 녹음」 칸이 서는 조건이라 바뀌면 지은 화면이 다시 지어진다
@@ -4475,7 +4567,9 @@ _PB_OWN_SQL = (
     "SELECT s.mr_id, COUNT(*), COUNT(s.ended_at) FROM merge_stage s JOIN merge_request m ON m.id=s.mr_id WHERE m.issue_id=? GROUP BY s.mr_id",
     "SELECT p.mr_id, p.updated FROM merge_progress p JOIN merge_request m ON m.id=p.mr_id WHERE m.issue_id=? ORDER BY 1",
     "SELECT id, state FROM issue_summary WHERE issue_id=? ORDER BY id",
-    "SELECT MAX(id), COUNT(*), MAX(updated) FROM issue_session_chat WHERE issue_id=?",
+    # 글끼리의 관계(이슈 #20705)만 바뀌면 `updated` 는 그대로라 값으로 본다
+    "SELECT MAX(id), COUNT(*), MAX(updated), group_concat(CASE WHEN fate<>'' THEN id || ':' || fate || ':' || ifnull(fate_row,'') END)"
+    " FROM issue_session_chat WHERE issue_id=?",
     "SELECT MAX(id), COUNT(*), MAX(updated) FROM session_ctl WHERE issue_id=?",
     "SELECT MAX(id), COUNT(*), MAX(updated) FROM work WHERE issue_id=?",
     "SELECT MAX(id), COUNT(*), COUNT(done_at) FROM human_todo WHERE issue_id=?",
@@ -4518,7 +4612,7 @@ def _pb_state(ctx, epoch, key=None):
     ctx 에 행이 있으니, 세대가 번호에 없으면 옛 본문이 나간다(캐시 시각만 바뀐 10초 갱신은 `_pb_agents_gen` 몫 — 내고 다시 짓기)."""
     if ctx.get("dv") is None:
         return None
-    sig = hashlib.sha1(json.dumps([ctx.get("token"), ctx.get("shell"), ctx.get("repos")], sort_keys=True,
+    sig = hashlib.sha1(json.dumps([ctx.get("token"), ctx.get("shell"), ctx.get("repos"), ctx.get("lost") or []], sort_keys=True,
                                   ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
     gen = None
     kind = target_kind(key[0]) if key is not None else None
@@ -4633,7 +4727,7 @@ def _pb_first():
 # 모두 버려진다(이틀에 「봤다」 2,168번, 사람의 답 51번). 이슈 목록의 「봤음」 단추(`/issues/<번호>/seen`)는 사람이 누르고 행이 바뀌니 여기 없다.
 # 하나를 빠뜨려도 한 번 더 지을 뿐 옛 화면이 서지는 않는다. 「여기서 묻기」(`/here/ask`)는 답을 흘리는 몇 분 내내 처리 중이라 세면 그동안 아무 화면도
 # 먼저 못 나간다 — 문답은 그 판이 스스로 그리고 이 화면들에는 안 보인다
-_MARK_POST_RE = re.compile(r"/webpush/(?:seen|resolved)|/api/app/(?:seen|push)|/(?:talk|secretary)/\d+/seen|/issues/\d+/talk/seen|/search/open"
+_MARK_POST_RE = re.compile(r"/webpush/(?:seen|resolved)|/api/app/(?:seen|push|files/(?:beat|list|done))|/(?:talk|secretary)/\d+/seen|/issues/\d+/talk/seen|/search/open"
                            r"|/keys/used|/here/ask")
 
 
@@ -5965,6 +6059,7 @@ class Handler(BaseHTTPRequestHandler):
                 if fiid is not None:
                     conn = tracker.connect()
                     try:
+                        fiid = tracker.talk_file_home(conn, fiid, fid)    # 올리기 전 번호의 파일(이슈 #20705)
                         data = issue_file_view.body(conn, fiid, fid, timeout=issue_file_view.IMG_WAIT)
                     finally:
                         conn.close()
@@ -6002,7 +6097,7 @@ class Handler(BaseHTTPRequestHandler):
                 if fiid is not None:
                     conn = tracker.connect()
                     try:
-                        got = file_media(conn, fiid, fid)
+                        got = file_media(conn, tracker.talk_file_home(conn, fiid, fid), fid)
                     finally:
                         conn.close()
                 if got is None:
@@ -6028,6 +6123,7 @@ class Handler(BaseHTTPRequestHandler):
                 if fiid is not None:
                     conn = tracker.connect()
                     try:
+                        fiid = tracker.talk_file_home(conn, fiid, fid)
                         frow = tracker.get_file(conn, fiid, fid)
                         data = (issue_file_view.small_body if small else issue_file_view.body)(conn, fiid, fid)
                         if frow is None:
@@ -6285,13 +6381,16 @@ class Handler(BaseHTTPRequestHandler):
                                                    session=args["session"], registry=registry, agents=agents, memo=memo,
                                                    compact=ui.secwin_on())
 
+                    def talk_look(conn, *, agents, registry):
+                        return _talk_look(conn, iid, args["sid"], agents=agents, registry=registry, memo=memo)
+
                     def talk_draw(conn, *, agents, agents_err, registry, reg_err, stamp_in, can_wait):
                         del agents_err
                         return talkview.render_flow(conn, iid, sid=args["sid"], frm=args["from"], before=args["before"],
                                                     session=args["session"], token=token, agents=agents, registry=registry,
                                                     reg_err=reg_err, stamp_in=stamp_in, can_wait=can_wait,
                                                     memo=memo)
-                    code, html = _wait_reply(q, stamp=talk_stamp, draw=talk_draw)
+                    code, html = _wait_reply(q, stamp=talk_stamp, draw=talk_draw, look=talk_look)
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
                                      (("Cache-Control", "no-store"),))
                     _log("GET", self.path,
@@ -6303,7 +6402,7 @@ class Handler(BaseHTTPRequestHandler):
                     agents, _age = peek_agents(PANEL_AGENTS_AGE)
                     if agents is None:
                         agents, _agents_err = _agents_or_none()
-                    reg, _reg_err = _registry_or_none()
+                    reg, _reg_err = _registry_shown()
                     conn = tracker.connect()
                     try:
                         code, body = talkmine.render(conn, iid, v_in=(q.get("v") or [""])[0], agents=agents, registry=reg)
@@ -6320,7 +6419,7 @@ class Handler(BaseHTTPRequestHandler):
                     agents, _age = peek_agents(PANEL_AGENTS_AGE)
                     if agents is None:
                         agents, _agents_err = _agents_or_none()
-                    reg, _reg_err = _registry_or_none()
+                    reg, _reg_err = _registry_shown()
                     conn = tracker.connect()
                     try:
                         code, body = talkfind.render(conn, iid, (q.get("q") or [""])[0], (q.get("scope") or [""])[0],
@@ -6335,7 +6434,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif iid is not None and action == "talk/slash":
                     # 「/」 목록(이슈 #20099) — 기술지원 빠른 명령 + 받는 세션(`?sid=`)이 부를 수 있는 스킬·명령. 기다리지 않고
                     # **아무것도 쓰지 않는다**. 디스크 훑기는 `slashcmds` 캐시가 30초에 한 번 서명만 잰다
-                    reg, _reg_err = _registry_or_none()
+                    reg, _reg_err = _registry_shown()
                     conn = tracker.connect()
                     try:
                         code, body = talkview.render_slash(conn, iid, sid=(q.get("sid") or [""])[0], registry=reg)
@@ -6367,7 +6466,7 @@ class Handler(BaseHTTPRequestHandler):
                     agents, _age = peek_agents(PANEL_AGENTS_AGE)
                     if agents is None:
                         agents, _agents_err = _agents_or_none()
-                    reg, _reg_err = _registry_or_none()
+                    reg, _reg_err = _registry_shown()
                     conn = tracker.connect()
                     try:
                         code, html = (200, talkview.tab_state(conn, iid, registry=reg, agents=agents)) \
@@ -6398,7 +6497,7 @@ class Handler(BaseHTTPRequestHandler):
                     agents, _age = peek_agents(PANEL_AGENTS_AGE)
                     if agents is None:
                         agents, _agents_err = _agents_or_none()
-                    reg, _reg_err = _registry_or_none()
+                    reg, _reg_err = _registry_shown()
                     conn = tracker.connect()
                     try:
                         code, html = talkview.render_tool(conn, iid, sid=(q.get("sid") or [""])[0],
@@ -6416,7 +6515,7 @@ class Handler(BaseHTTPRequestHandler):
                     agents, _age = peek_agents(PANEL_AGENTS_AGE)
                     if agents is None:
                         agents, _agents_err = _agents_or_none()
-                    reg, _reg_err = _registry_or_none()
+                    reg, _reg_err = _registry_shown()
                     conn = tracker.connect()
                     try:
                         code, body = talkview.render_task(conn, iid, sid=(q.get("sid") or [""])[0], tid=(q.get("id") or [""])[0],
@@ -6434,7 +6533,7 @@ class Handler(BaseHTTPRequestHandler):
                     agents, _age = peek_agents(PANEL_AGENTS_AGE)
                     if agents is None:
                         agents, _agents_err = _agents_or_none()
-                    reg, _reg_err = _registry_or_none()
+                    reg, _reg_err = _registry_shown()
                     n_arg = (q.get("n") or [""])[0]
                     conn = tracker.connect()
                     try:
@@ -6455,16 +6554,20 @@ class Handler(BaseHTTPRequestHandler):
                     # 물어본 것이 「멈췄다」로 그려진다(#746 I4, 최종 리뷰 I-4). 기다림(`wait=1`)의 세 갈래는 `_wait_reply`.
                     sid = (q.get("sid") or [""])[0]
                     token = auth.page_token()
+                    memo = {}
 
                     def chat_stamp(conn, *, agents, registry):
                         return sessionchat.issue_stamp(conn, iid, sid, registry=registry, agents=agents)
+
+                    def chat_look(conn, *, agents, registry):
+                        return sessionchat.issue_glance(conn, iid, sid, registry=registry, agents=agents, memo=memo)
 
                     def chat_draw(conn, *, agents, agents_err, registry, reg_err, stamp_in, can_wait):
                         return sessionchat.render_fragment(conn, iid, sid, token=token, agents=agents,
                                                            agents_err=agents_err, stamp_in=stamp_in, registry=registry,
                                                            reg_err=reg_err, can_wait=can_wait)
                     # sid 꼴은 자리·glob·경로 메모를 쓰기 전에 거른다
-                    code, html = _wait_reply(q, stamp=chat_stamp, draw=chat_draw,
+                    code, html = _wait_reply(q, stamp=chat_stamp, draw=chat_draw, look=chat_look,
                                              valid=bool(peersock.SID_RE.match(sid)))
                     self._send_bytes(code, html.encode(), "text/html; charset=utf-8",
                                      (("Cache-Control", "no-store"),))
@@ -7928,7 +8031,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ClientGone(str(e)) from e
 
     def _app_door_post(self, u, length):
-        """POST /api/app/<link|push|seen|marks|unlink|rec/…> — 413 과 모르는 끝·틀린 토큰은 라우팅 앞에서 갈렸다(`_app_door_refused`).
+        """POST /api/app/<link|push|seen|marks|unlink|rec/…|files/…> — 413 과 모르는 끝·사외 길의 `files/`·틀린 토큰은 라우팅 앞에서 갈렸다(`_app_door_refused`).
         토큰·코드는 `appdoor.handle` 이 한 번 더 잰다(그 사이 끊긴 폰). DB 가 잠겨 못 열면 503. 감사 줄엔 경로와
         상태만 남긴다(토큰·코드·본문은 적지 않는다)."""
         data = self._app_door_read(u, lambda: self.rfile.read(length)) if length else b""
@@ -7972,7 +8075,7 @@ class Handler(BaseHTTPRequestHandler):
         self._app_door_send(code, obj, as_written=True)      # `url` 은 사람이 폰에 옮겨 적는 이 콘솔의 직접 주소다 — 도메인으로 열어도 그대로
 
     def _post_api_tooltoken(self, u, length):
-        """POST /api/tooltoken/<add|list|off> — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`). 원문 토큰은 `add` 의 201 답에만 실린다 —
+        """POST /api/tooltoken/<add|list|off|phone> — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`). 원문 토큰은 `add` 의 201 답에만 실린다 —
         `_log` 에는 경로만 남기고 본문·답은 적지 않는다."""
         form = self._read_form(length, '{"error": "본문이 끊겼다"}')
         if form is None:
@@ -7984,8 +8087,9 @@ class Handler(BaseHTTPRequestHandler):
             conn = tracker.connect()
             if action == "add":
                 try:
-                    raw = tooltoken.add(conn, one("name"), one("scope"))
-                    code, obj = 201, {"name": one("name"), "scope": one("scope"), "token": raw}
+                    phone = one("phone") or "off"
+                    raw = tooltoken.add(conn, one("name"), one("scope"), phone)
+                    code, obj = 201, {"name": one("name"), "scope": one("scope"), "phone": phone, "token": raw}
                 except ValueError as e:
                     code, obj = 400, {"error": str(e)}
             elif action == "list":
@@ -7995,6 +8099,14 @@ class Handler(BaseHTTPRequestHandler):
                     code, obj = 200, {"name": one("name"), "off": True}
                 else:
                     code, obj = 404, {"error": f"켜진 도구가 없다: {one('name')}"}
+            elif action == "phone":
+                try:
+                    if tooltoken.set_phone(conn, one("name"), one("phone")):
+                        code, obj = 200, {"name": one("name"), "phone": one("phone")}
+                    else:
+                        code, obj = 404, {"error": f"켜진 도구가 없다: {one('name')}"}
+                except ValueError as e:
+                    code, obj = 400, {"error": str(e)}
             else:
                 code, obj = 404, {"error": "모르는 동작이다"}
         except Exception as e:  # noqa: BLE001 — `/api/` 는 오류도 JSON 이다
@@ -8571,6 +8683,27 @@ class Handler(BaseHTTPRequestHandler):
                          "application/json; charset=utf-8",
                          (("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")))
         _log("POST", u.path, bool(self.headers.get("X-Watchdog-Token")), code)
+
+    def _post_sessionchat_move(self, u, length):
+        """POST /issues/<id>/sessionchat/mine/move — 토큰은 폼 필드라 여기서 잰다. 본문은 Content-Type 으로 가른다(`_post_inbox_mark`
+        와 같다): urlencoded(`mid`)나 multipart(글 칸의 글과 새 파일 `img`). 몸통은 `sentact.move` 다."""
+        data = self.rfile.read(length) if length else b""
+        ctype = self.headers.get("Content-Type", "")
+        files = []
+        if len(data) != length:
+            fields = None
+        elif ctype.startswith("multipart/"):
+            fields, files = issue_file.parse_multipart(data, ctype)
+        else:
+            fields = urllib.parse.parse_qs(data.decode("utf-8", "replace"))
+        if fields is None:
+            code, obj = 400, {"error": "본문이 끊겼거나 multipart 폼이 아니다 — 옮기지 않았다"}
+        elif not auth.form_ok((fields.get("token") or [""])[0]):
+            code, obj = 403, {"error": "토큰 불일치"}
+        else:
+            code, obj = sessionchat_act(sessionchat_move_iid(u.path), "mine/move", fields,
+                                        files=[f for f in files if f["name"] == "img"])
+        self._relay_json(u.path, code, obj)
 
     def _post_talk_op(self, u, length):
         """POST /issues/<id>/talk/<op> — `_post_sessionchat_op` 와 같은 꼴이다. 다른 점 하나: 빈 값을 살려 푼다
@@ -10252,7 +10385,7 @@ class Handler(BaseHTTPRequestHandler):
         받는다. 정보 면 GET 과 같은 자격으로 커밋을 한 번 찾아 메모를 채우고(`render_page`), 응답 뒤 열람을 적는다(이슈 #1327
         B4 — 대화 면을 연 것도 그 이슈를 본 것이다). `/issues/<id>/talk` 와 조수 대화 `/secretary/<id>`(이슈 #20111 판 3)가 같이 쓴다."""
         agents, _agents_err = _agents_shown()
-        reg, _reg_err = _registry_or_none()
+        reg, _reg_err = _registry_shown()
         code, body = talkview.render_page(auth.page_token(), iid, session=(q.get("session") or [""])[0],
                                           agents=agents, registry=reg)
         if code == 200:
@@ -10367,6 +10500,20 @@ class Handler(BaseHTTPRequestHandler):
                          (("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")))
         _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), code)
 
+    def _get_talk_dests(self, u, q):
+        """GET /talk/dests?q=&here= — 옮길 대화의 목록(이슈 #20705). 읽기만 한다. 직접 답했으니 None."""
+        here = (q.get("here") or [""])[0]
+        registry, _why = _registry_or_none()
+        agents, _age = peek_agents(PANEL_AGENTS_AGE)
+        if agents is None and registry is None:        # 글자마다 부르는 주소다 — 세션 목록은 등록부를 못 읽었을 때만 묻는다
+            agents, _err = _agents_or_none()
+        with contextlib.closing(tracker.connect()) as conn:
+            obj = sentact.dests(conn, agents=agents, registry=registry, q=(q.get("q") or [""])[0],
+                                here=int(here) if here.isascii() and here.isdecimal() and len(here) <= 9 else 0)
+        self._send_bytes(200, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8",
+                         (("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")))
+        _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 200)
+
     def _post_share_sent(self, u, length):
         """POST /app/share/sent `{"to": "<번호>"}` — 공유로 넣은 글이 나간 대화를 적는다. 헤더 토큰은 표가 이미 쟀다."""
         body = self.rfile.read(length) if length else b""
@@ -10399,7 +10546,7 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _secretary_board(conn):
-        reg, _reg_err = _registry_or_none()
+        reg, _reg_err = _registry_shown()
         return secretary_board.board(conn, next_action.reader(conn, auth.acting_user()), reg, time.time())
 
     def _secretary_home(self, repo=None):
@@ -10469,8 +10616,10 @@ def main():
     mymenu.apply_site_hide()
     _factory_sweep()    # 공장값과 같은 옛 설정 행·메뉴 이름 지우기(이슈 #20509) — 공장 이름을 알아야 해 플러그인을 실은 뒤, 요청 전
     _temp_recover()     # 임시 조수 「띄우는 중」 정리(이슈 #20111 판 3) — 대기 일 고리와 요청보다 먼저
+    chathold.DEPS = _hold_deps      # 들고 있던 글을 콘솔의 목록 캐시로 넘긴다(이슈 #20705) — 넘기기 정리가 글을 되돌리기 전에
     _voice_recover()    # 받아쓰던 음성 메시지의 일 다시 넣기(이슈 #20346) — 같은 까닭
     _relay_recover()    # 넘기는 중에 내려간 relay 행 정리·받아 둔 글 넘기기(이슈 #20300) — 같은 까닭으로 대기 일 고리보다 먼저
+    _hold_start()       # 내려가기 전에 들고 있던 글(이슈 #20705) — 넘기기 정리가 글의 자리를 정한 뒤
     _local_queue()
     _team_sync()
     _mark_batch()       # 팀 동기화 뒤(이슈 #20442) — 꺼지기 전에 보내던 묶음을 잇는다
@@ -10482,6 +10631,7 @@ def main():
     _issue_low()        # 낮춘 이슈 지키기(이슈 #20268) — 낮춘 이슈가 없으면 /proc 도 안 읽는다
     _stage_log()        # 단계 바뀜 기록(이슈 #20328) — 첫 회차에 표가 비었으면 지난 30일을 한 번 되살린다
     _pc_sampler()       # 등록 PC 표본(이슈 #20228) — pcs.json 을 쓴다
+    _line_pump()        # 무거운 시험 줄(이슈 #20701) — 표본 스레드 뒤. 줄이 꺼졌고 자리가 없으면 아무것도 안 읽는다
     _timerless()        # systemd 없는 자리에서만 타이머 유닛을 대신 돌린다(이슈 #20097)
     _prebuild_start()   # 미리 짓기(이슈 #20060 판 3) — 감시기의 「DB 바뀜」에 매단다. 짓기 프로세스는 관리 스레드가 띄운다
     _menu_count()       # 메뉴 숫자(이슈 #20115) — 이슈 셈을 위 짓기 프로세스에 맡긴다

@@ -1,12 +1,16 @@
 """떠 두기(`wipsnap`, 이슈 #20676) — 진짜 git 으로 잰다. 세션의 인덱스, HEAD, 파일을 안 건드리는 것이 첫째다."""
 import json
 import os
+import shutil
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
 import wipsnap
+import worktree_archive
 from helpers import GIT_TEST_ENV, git_commit, git_tester as git
 
 PC = "tower"
@@ -513,3 +517,328 @@ def test_command_line(repo):
     assert p.returncode == 0, p.stderr
     assert ref(repo, "w1")[:10] in p.stdout and p.stdout.splitlines()[-1].startswith("워크트리 2 · 못 뜬 것 0 · ")
     assert wipsnap.main([str(repo.parent), "--pc", PC]) == 2
+
+
+# ── 2분마다 뜨기(`only`, `ignored=False`, `halt`) ──────────────────────────────
+
+def put(wt, **content):
+    for name, text in content.items():
+        p = wt / name.replace("__", "/")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+
+def test_only_takes_the_named_worktrees(repo, tmp_path):
+    one, two = add_wt(repo, "one"), add_wt(repo, "two")
+    put(one, **{"a.txt": "하나\n"})
+    put(two, **{"a.txt": "둘\n"})
+    (tmp_path / "link").symlink_to(one)
+    got = snap(repo, only={str(tmp_path / "link")})
+    assert list(got) == ["one"] and got["one"]["commit"]
+    assert ref(repo, "one") and not ref(repo, "two") and not ref(repo, "_main")
+
+
+def test_partial_keeps_the_ignored_files_taken_before_without_looking_again(repo, monkeypatch):
+    wt = add_wt(repo, "one")
+    put(wt, **{"ig__keep.txt": "그때\n", "ig__gone.txt": "곧 지움\n", "ig__my-secret.txt": "비밀\n", "a.txt": "1\n"})
+    full = snap(repo)["one"]
+    before = files(repo, full["commit"])
+    assert "ig/keep.txt" in before and "ig/gone.txt" in before and why(full)["ig/my-secret.txt"] == "비밀값 이름"
+    put(wt, **{"ig__keep.txt": "지금\n", "ig__new.txt": "새로\n", "a.txt": "2\n", "n.txt": "새 파일\n"})
+    (wt / "ig" / "gone.txt").unlink()
+
+    real = worktree_archive._wtloss
+
+    def no_measure():
+        mod = real()
+        mod.measure = lambda *a, **k: pytest.fail("무시 파일을 새로 훑었다")
+        return mod
+    monkeypatch.setattr(worktree_archive, "_wtloss", no_measure)
+    was = state(wt)
+    part = snap(repo, ignored=False)["one"]
+    assert state(wt) == was and part["error"] is None
+    got = files(repo, part["commit"])
+    assert got["a.txt"][1] == b"2\n" and got["n.txt"][1] == "새 파일\n".encode()
+    assert got["ig/keep.txt"] == before["ig/keep.txt"]                       # 그때 것 그대로
+    assert "ig/gone.txt" not in got and "ig/new.txt" not in got and "ig/my-secret.txt" not in got
+    assert why(part)["ig/my-secret.txt"] == "비밀값 이름"
+
+
+def test_partial_and_full_do_not_churn_the_ref(repo):
+    wt = add_wt(repo, "one")
+    put(wt, **{"ig__keep.txt": "있음\n", "x.log": "로그\n"})
+    first = snap(repo)["one"]["commit"]
+    assert first
+    assert snap(repo, ignored=False)["one"]["commit"] == first
+    assert snap(repo)["one"]["commit"] == first and ref(repo, "one") == first
+
+
+def test_partial_does_not_bring_back_over_what_is_tracked_now(repo):
+    """앞서 무시 파일이던 것이 커밋됐거나 그 자리가 파일이 됐으면 지금 것이 이긴다."""
+    wt = add_wt(repo, "one")
+    put(wt, **{"ig__a.txt": "옛\n", "ig__b.txt": "옛 b\n", "x.log": "x\n"})
+    snap(repo)
+    put(wt, **{"ig__a.txt": "커밋함\n"})
+    git(wt, "add", "-f", "ig/a.txt")
+    git(wt, "commit", "-qm", "담음")
+    put(wt, **{"ig__a.txt": "더 고침\n"})
+    part = snap(repo, ignored=False)["one"]
+    got = files(repo, part["commit"])
+    assert got["ig/a.txt"][1] == "더 고침\n".encode() and got["ig/b.txt"][1] == "옛 b\n".encode() and "x.log" in got
+    git(wt, "rm", "-qrf", "ig/a.txt")
+    (wt / "ig" / "b.txt").unlink()
+    (wt / "ig").rmdir()
+    put(wt, ig="폴더 자리에 파일\n")
+    part = snap(repo, ignored=False)["one"]
+    assert part["error"] is None
+    got = files(repo, part["commit"])
+    assert got["ig"][1] == "폴더 자리에 파일\n".encode() and "ig/b.txt" not in got
+
+
+def test_partial_without_an_earlier_one_takes_no_ignored(repo):
+    wt = add_wt(repo, "one")
+    put(wt, **{"ig__keep.txt": "있음\n", "a.txt": "1\n"})
+    got = files(repo, snap(repo, ignored=False)["one"]["commit"])
+    assert "ig/keep.txt" not in got and got["a.txt"][1] == b"1\n"
+
+
+def test_locate_and_worktree_paths(repo, tmp_path):
+    wt = add_wt(repo, "one")
+    (wt / "d").mkdir(exist_ok=True)
+    common = os.path.realpath(repo / ".git")
+    assert wipsnap.locate(str(wt / "d")) == (common, os.path.realpath(wt))
+    assert wipsnap.locate(str(repo)) == (common, os.path.realpath(repo))
+    for odd in ("", "rel/path", str(tmp_path / "없음"), str(tmp_path)):
+        assert wipsnap.locate(odd) is None
+    assert sorted(wipsnap.worktree_paths(str(repo))) == sorted([str(repo), str(wt)])
+
+
+def slow_git(tmp_path, monkeypatch, match):
+    """`match` 가 든 git 만 멎는다 → 멎은 프로세스의 pid 를 적는 파일."""
+    real = shutil.which("git")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    mark = tmp_path / "hung"
+    (bin_ / "git").write_text(f'#!/bin/sh\ncase " $* " in *"{match}"*) echo $$ >> {mark}; exec sleep 600;; esac\n'
+                              f'exec {real} "$@"\n')
+    (bin_ / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
+    return mark
+
+
+@pytest.mark.parametrize("match", [" diff-tree ", "--ignored=matching"])      # 우리 git, `wtloss` 의 git
+def test_halt_stops_the_git_children_and_leaves_no_lock(repo, tmp_path, monkeypatch, match):
+    wt = add_wt(repo, "one")
+    put(wt, **{"a.txt": "1\n"})
+    monkeypatch.setattr(wipsnap, "_halted", threading.Event())
+    mark = slow_git(tmp_path, monkeypatch, match)
+    got = []
+
+    def run():
+        try:
+            got.append(wipsnap.snapshot_repo(str(repo), PC, only={str(wt)}))
+        except wipsnap.WipError as e:
+            got.append(e)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    end = time.monotonic() + 60
+    while not mark.exists() and time.monotonic() < end:
+        time.sleep(0.02)
+    pid = int(mark.read_text().split()[0])
+    wipsnap.halt()
+    t.join(60)
+    assert not t.is_alive() and got[0][0]["error"] and not ref(repo, "one")
+    assert not os.path.exists(f"/proc/{pid}/stat") or open(f"/proc/{pid}/stat").read().split()[2] == "Z"
+    assert [p for p in (repo / ".git").rglob("*.lock")] == []
+    with pytest.raises(wipsnap.WipError):                                    # 멈춘 뒤에는 git 을 새로 안 띄운다
+        wipsnap.snapshot_repo(str(repo), PC)
+
+
+def slow_filter(repo, tmp_path, pre=""):
+    """clean 필터가 오래 걸리는 워크트리 → (워크트리, 필터의 손자 pid 를 적는 파일). 필터는 git 의 손자로 표준 오류 관을 쥔다."""
+    git_commit(repo, "필터", **{".gitattributes": "*.dat filter=slow\n", "x.dat": "aaaa\n"})
+    wt = add_wt(repo, "one")
+    mark = tmp_path / "grand"
+    git(repo, "config", "filter.slow.clean", f"{pre}sleep 40 & echo $! >> '{mark}'; wait; cat")
+    os.utime(wt / "x.dat", (time.time() - 100,) * 2)         # 크기가 같아 git 이 내용을 다시 본다
+    return wt, mark
+
+
+def gone(pid):
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                if f.read().rsplit(")", 1)[1].split()[0] == "Z":
+                    return True
+        except FileNotFoundError:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def pids(mark):
+    return [int(x) for x in mark.read_text().split()]
+
+
+def test_wtloss_git_times_out_on_time_and_takes_its_grandchildren(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(wipsnap, "_halted", threading.Event())
+    wt, mark = slow_filter(repo, tmp_path, "trap '' TERM; ")
+    began = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        wipsnap._Tracked.run(["git", "-C", str(wt), "status"], capture_output=True, timeout=3)
+    assert time.monotonic() - began < 30 and mark.exists() and all(gone(p) for p in pids(mark))
+    assert not wipsnap._live
+
+
+@pytest.mark.parametrize("pre", ["", "trap '' TERM; "])
+def test_halt_takes_the_grandchildren_and_leaves_no_temp_dir(repo, tmp_path, monkeypatch, pre):
+    monkeypatch.setattr(wipsnap, "_halted", threading.Event())
+    wt, mark = slow_filter(repo, tmp_path, pre)
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(wipsnap.tempfile, "tempdir", str(tmp_path / "tmp"))
+    got = []
+    t = threading.Thread(target=lambda: got.append(wipsnap.snapshot_repo(str(repo), PC, only={str(wt)})), daemon=True)
+    t.start()
+    end = time.monotonic() + 30
+    while not (mark.exists() and mark.read_text().endswith("\n")) and time.monotonic() < end:
+        time.sleep(0.02)
+    began = time.monotonic()
+    wipsnap.halt(0.3)
+    t.join(60)
+    assert not t.is_alive() and time.monotonic() - began < 20 and got[0][0]["error"]
+    assert all(gone(p) for p in pids(mark)) and os.listdir(tmp_path / "tmp") == []
+
+
+def test_partial_when_a_folder_above_became_a_link(repo, tmp_path):
+    wt = add_wt(repo, "one")
+    put(wt, **{"ig__z__q.txt": "옛\n", "ig__keep.txt": "남음\n"})
+    snap(repo)
+    (wt / "ig" / "z").rename(tmp_path / "밖")
+    (wt / "ig" / "z").symlink_to(tmp_path / "밖")
+    put(wt, **{"a.txt": "1\n"})
+    part = snap(repo, ignored=False)["one"]
+    assert part["error"] is None
+    got = files(repo, part["commit"])
+    assert got["a.txt"][1] == b"1\n" and "ig/keep.txt" in got and "ig/z/q.txt" not in got
+
+
+def test_locate_reads_paths_with_newlines(repo):
+    wt = repo.parent / "줄\n바꿈"
+    git(repo, "worktree", "add", "-q", "-b", "nl", str(wt))
+    assert wipsnap.locate(str(wt)) == (os.path.realpath(repo / ".git"), os.path.realpath(wt))
+
+
+# ── 죽은 떠 두기가 남긴 임시 폴더 ──
+
+HOLD = "import sys, tempfile, wipsnap\ntempfile.tempdir = sys.argv[1]\nwith wipsnap._temp() as d:\n    print(d, flush=True)\n    input()\n"
+
+
+@pytest.fixture
+def temp(tmp_path, monkeypatch):
+    d = tmp_path / "tmp"
+    d.mkdir()
+    monkeypatch.setattr(wipsnap.tempfile, "tempdir", str(d))
+    return d
+
+
+def hold(temp):
+    """임시 폴더를 쥔 딴 프로세스."""
+    p = subprocess.Popen([sys.executable, "-c", HOLD, str(temp)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                         cwd=os.path.dirname(os.path.abspath(wipsnap.__file__)))
+    return p, p.stdout.readline().strip()
+
+
+def test_sweep_takes_only_what_a_dead_owner_left(temp):
+    live, kept = hold(temp)
+    dead, left = hold(temp)
+    try:
+        with open(os.path.join(left, "index"), "w") as f:
+            f.write("x")
+        dead.kill()
+        dead.wait()
+        (temp / "wipsnap.oldstyle").mkdir()             # 표식이 없다 — 임자를 모른다
+        (temp / "wipsnap.note").write_text("x")
+        (temp / "other.abcdefgh").mkdir()
+        (temp / "other.abcdefgh" / "lock").write_text("")
+        (temp / "real").mkdir()
+        (temp / "real" / "lock").write_text("")
+        (temp / "wipsnap.linklink").symlink_to(temp / "real")
+        with wipsnap._temp() as mine:
+            assert wipsnap.sweep_temp() == 1
+            assert os.path.isdir(mine) and os.path.isdir(kept) and not os.path.exists(left)
+        assert sorted(os.listdir(temp)) == sorted([os.path.basename(kept), "wipsnap.oldstyle", "wipsnap.note",
+                                                   "other.abcdefgh", "real", "wipsnap.linklink"])
+        assert (temp / "real" / "lock").exists() and wipsnap.sweep_temp() == 0
+        live.communicate("\n", timeout=30)
+        assert not os.path.exists(kept)
+    finally:
+        for p in (live, dead):
+            p.kill()
+
+
+def test_git_children_do_not_keep_the_owner_alive(temp):
+    """임자가 죽은 뒤에도 도는 git 이 잠금을 물려받으면 폴더가 안 치워진다."""
+    code = HOLD.replace("    input()", "    wipsnap._spawn(['sleep', '60'], stdin=-3, stdout=-3, stderr=-3); print('섰다', flush=True)\n    input()")
+    p = subprocess.Popen([sys.executable, "-c", code, str(temp)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                         cwd=os.path.dirname(os.path.abspath(wipsnap.__file__)))
+    p.stdout.readline()
+    p.stdout.readline()
+    kids = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()
+    try:
+        p.kill()
+        p.wait()
+        assert kids and wipsnap.sweep_temp() == 1 and os.listdir(temp) == []
+    finally:
+        for k in kids:
+            os.kill(int(k), 9)
+
+
+# ── 못 읽은 워크트리는 없어진 것이 아니다 ──
+
+@pytest.mark.parametrize("what", ["목록", "자리", "빈 자리"])
+def test_prune_skips_a_repo_it_cannot_read(repo, monkeypatch, what):
+    monkeypatch.setattr(wipsnap, "LOST_KEEP_S", -1)
+    for n in ("w1", "lost"):
+        (add_wt(repo, n) / "a.txt").write_text(n)
+    snap(repo)
+    git(repo, "worktree", "remove", "--force", str(repo.parent / "lost"))
+    top = repo / ".git" / "worktrees"
+    link = top / "w1" / "gitdir"
+    text = link.read_text()
+    if what == "빈 자리":
+        link.write_text("")
+    else:
+        os.chmod(top if what == "목록" else link, 0)
+    try:
+        with pytest.raises(wipsnap.WipError):
+            wipsnap.prune(str(repo), PC, "main")
+    finally:
+        os.chmod(top, 0o755)
+        os.chmod(link, 0o644)
+        link.write_text(text)
+    assert ref(repo, "w1") and ref(repo, "lost")
+    assert wipsnap.prune(str(repo), PC, "main") == [f"refs/wip/{PC}/lost"]
+
+
+def test_prune_keeps_a_worktree_on_an_unreadable_place(repo, monkeypatch):
+    monkeypatch.setattr(wipsnap, "LOST_KEEP_S", -1)
+    far = repo.parent / "far"
+    far.mkdir()
+    git(repo, "worktree", "add", "-q", "-b", "w1", str(far / "w1"))
+    (far / "w1" / "a.txt").write_text("고침")
+    snap(repo)
+    os.chmod(far, 0)
+    try:
+        assert wipsnap.prune(str(repo), PC, "main") == [] and ref(repo, "w1")
+    finally:
+        os.chmod(far, 0o755)
+
+
+def test_a_record_without_its_place_is_a_vanished_worktree(repo, monkeypatch):
+    """`gitdir` 가 없는 것은 못 읽은 것이 아니다 — 그것 하나로 걷기가 영영 멈추지 않는다."""
+    monkeypatch.setattr(wipsnap, "LOST_KEEP_S", -1)
+    (add_wt(repo, "w1") / "a.txt").write_text("고침")
+    snap(repo)
+    os.unlink(repo / ".git" / "worktrees" / "w1" / "gitdir")
+    assert wipsnap.prune(str(repo), PC, "main") == [f"refs/wip/{PC}/w1"]

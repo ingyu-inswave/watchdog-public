@@ -1,5 +1,6 @@
 """가상 PC — 한 PC 안에 홈과 프로세스 목록과 호스트 이름이 갈린 PC 여럿을 세워 관제소를 진짜 명령으로 돌린다
-(이슈 #20676 판 2, 설계서 11.1절). 쓰는 시험은 `tests/test_vpc_door.py` 다.
+(이슈 #20676 판 2, 설계서 11.1절). 쓰는 시험은 `tests/test_vpc_door.py`(문과 다리)와 `tests/test_vpc_mirror.py`(거울과 콘솔)다.
+안에서 도는 것 가운데 시험의 것은 셋이다: `writer.py`(DB 쓰기), `fakeclaude.py`(가짜 Claude 세션), `look.py`(판정이 바뀐 때와 타이머가 밀린 때).
 
     with vpc.Lab() as lab:
         tower, w1 = lab.pc("tower"), lab.pc("w1")
@@ -17,7 +18,9 @@
 - **코드는 `/mnt/wd` 에 읽기 전용으로 보인다.** 홈 안에 두면 홈이 빈 PC 라는 것이 거짓이 된다.
 - **환경변수는 하나도 안 물려받는다.** `PYTEST_CURRENT_TEST` 나 `WATCHDOG_*` 가 새면 시험용 길을 재게 된다.
 - **이 프로세스가 어떻게 끝나도 PC 는 남지 않는다.** PC 의 1번 프로세스가 우리 쪽 파이프의 EOF 를 보고 끝나고, 1번이 끝나면 커널이 그 PC 의
-  프로세스를 모두 죽인다. SIGKILL 이면 임시 폴더만 남는다.
+  프로세스를 모두 죽인다. 임시 폴더는 SIGKILL 이면 남고, `Lab(sweep=True)` 면 딸린 프로세스 하나가 그것까지 지운다.
+- **운영의 상태 폴더에 못 닿는다.** PC 안의 것은 모두 `WATCHDOG_HOME` 이 그 PC 의 임시 홈이고 바깥 플러그인이 꺼져 있다. 켤 때마다 안에서 홈의
+  표지(`MARK`)를 읽어 정말 임시 홈인지 보고, 아니면 던진다. 장면을 모는 이 프로세스도 `Lab` 이 서 있는 동안 `WATCHDOG_HOME` 이 임시 폴더다.
 - **상수를 줄이는 자리가 없다.** 안에서 도는 것은 운영의 명령 그대로다. 기다림이 긴 장면은 `together` 로 나란히 돌린다."""
 import contextlib
 import fcntl
@@ -46,12 +49,33 @@ PYTHON = "/usr/bin/python3" if any(os.path.realpath(x).startswith(os.path.realpa
                                    for x in (sys.executable, sys.prefix, sys.base_prefix)) else sys.executable
 ENV = {"HOME": HOME, "USER": _ME.pw_name, "LOGNAME": _ME.pw_name, "SHELL": "/bin/bash", "LANG": "C.UTF-8",
        "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}
+SEAL = {"WATCHDOG_HOME": HOME + "/.watchdog", "WATCHDOG_PLUGIN_PATH": ""}       # HOME 은 PC 안에서 임시 폴더다
+MARK = ".vpc"                           # 임시 홈의 표지. 이것이 안 보이는 홈에서는 관제소 모듈을 안 싣는다
 # 1번 프로세스. 파이프가 닫히면 끝나고, 부모를 잃은 프로세스를 거둔다(SIGCHLD 를 안 들으면 커널이 거둔다).
+_SWEEP = ("import os,shutil,sys,time\nwhile os.read(0,1): pass\nfor _ in range(100):\n shutil.rmtree(sys.argv[1],True)\n"
+          " if not os.path.lexists(sys.argv[1]): break\n time.sleep(0.1)")
 _INIT = "import os,signal\nsignal.signal(signal.SIGCHLD,signal.SIG_IGN)\nos.write(1,b'up')\nwhile os.read(0,1): pass"
+
+
+BUSY_SEC, AGAIN_SEC = 600, 60           # 앞의 한 벌을 기다리는 초: 한 실행의 두 파일이 서로를 기다리는 몫까지, 진 것만 다시 돌 때(시한 300)
+NOT_RUN = "시한 안에 차례가 안 와 못 쟀다"      # 건너뛴 까닭의 머리. `bin/claude-test --rerun` 이 이 글을 보고 「통과」로 안 센다
 
 
 class Dead(AssertionError):
     """꺼진 PC 에 말을 걸었다."""
+
+
+class Busy(Exception):
+    """앞의 한 벌이 안 끝나 가상 PC 를 못 세웠다."""
+
+
+def not_run(why):
+    """차례가 안 와 장면을 못 돌았다. 게이트의 첫 판이면 시간 초과로 진다 — 안 돈 장면이 초록에 묻히면 안 된다. 진 것만 다시 도는 판과
+    손으로 돌린 pytest 는 건너뛴다."""
+    if os.environ.get("WATCHDOG_GATE_RUN") == "1" and os.environ.get("WATCHDOG_GATE_RERUN") != "1":
+        raise TimeoutError(why)
+    import pytest               # 함수 안 — 재는 도구도 이 꾸러미를 쓴다
+    pytest.skip(why)
 
 
 def wait(fn, sec, what):
@@ -120,7 +144,7 @@ def missing():
                       (SSHD, "openssh-server")):
         if not shutil.which(name):
             return f"{os.path.basename(name)} 이 없다(꾸러미 {pkg})"
-    with tempfile.TemporaryDirectory(prefix="vpc-try-") as d:
+    with tempfile.TemporaryDirectory(prefix="vpc-try-", ignore_cleanup_errors=True) as d, _sweeper(d):
         try:
             p = subprocess.run(["bwrap", *_walls(d, "try"), "--", "/bin/true"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                timeout=30)
@@ -142,6 +166,12 @@ def missing():
     return ""
 
 
+def _sweeper(d):
+    """이 프로세스가 끝나거나 파이프를 닫으면 폴더 `d` 를 지우는 프로세스."""
+    return subprocess.Popen([sys.executable, "-ISc", _SWEEP, d], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True, cwd="/")
+
+
 def _walls(home, name):
     return ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run", "--tmpfs", "/mnt",
             "--ro-bind", WD, CODE, "--bind", home, HOME, "--unshare-user", "--unshare-pid", "--unshare-uts", "--unshare-ipc",
@@ -149,27 +179,73 @@ def _walls(home, name):
 
 
 def once(tmp_path_factory, name, fn):
-    """`fn()` 의 답(JSON 이 되는 값)을 한 pytest 실행에서 한 번만 만든다. xdist 가 한 파일의 시험을 여러 워커에 나눠도 PC 한 벌로 끝난다."""
+    """`fn()` 의 답(JSON 이 되는 값)을 한 pytest 실행에서 한 번만 만든다. xdist 가 한 파일의 시험을 여러 워커에 나눠도 PC 한 벌로 끝난다.
+    차례가 안 왔으면(`Busy`) 그것도 답이라 다시 안 기다리고, 부른 시험마다 `not_run` 이다."""
     base = tmp_path_factory.getbasetemp()
     base = base.parent if os.environ.get("PYTEST_XDIST_WORKER") else base
     with open(base / f"vpc-{name}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         done = base / f"vpc-{name}.json"
         if not done.exists():
-            done.write_text(json.dumps(fn(), ensure_ascii=False), encoding="utf-8")
-        return json.loads(done.read_text(encoding="utf-8"))
+            try:
+                got = fn()
+            except Busy as e:
+                got = {"busy": str(e)}
+            done.write_text(json.dumps(got, ensure_ascii=False), encoding="utf-8")
+        got = json.loads(done.read_text(encoding="utf-8"))
+    if "busy" in got:
+        not_run(got["busy"])
+    return got
+
+
+@contextlib.contextmanager
+def killed(args, code):
+    """`lab = vpc.Lab(<args>)` 뒤에 `code` 를 도는 프로세스를 띄운다 → `code` 가 찍은 첫 줄의 낱말들. 나갈 때 SIGKILL 로 죽인다."""
+    head = (f"import sys, time\nsys.path.insert(0, sys.argv[1])\nimport vpc\ntry:\n    lab = vpc.Lab({args})\n"
+            "except vpc.Busy as e:\n    sys.exit(print('busy', e))\n")
+    p = subprocess.Popen([sys.executable, "-c", head + code, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))],
+                         stdout=subprocess.PIPE, text=True)
+    try:
+        first = p.stdout.readline()
+        if first.startswith("busy "):
+            not_run(first[5:].strip())
+        yield first.split()
+    finally:
+        p.kill()
+        p.wait()
+        p.stdout.close()
+
+
+def _turn(f):
+    """자물쇠 `f` 를 쥔다. 시한 안에 못 쥐면 `Busy`. 커널의 줄에 서서 기다린다 — 짧게 거듭 두드리면, 잠깐 놓고 다시 쥐는 측정 사이에 못 든다."""
+    sec = AGAIN_SEC if os.environ.get("WATCHDOG_GATE_RERUN") == "1" else BUSY_SEC
+    t = threading.Thread(target=fcntl.flock, args=(f.fileno(), fcntl.LOCK_EX), daemon=True)
+    t.start()
+    t.join(sec)
+    if t.is_alive():            # 닫아 두면 뒤늦게 온 차례는 커널이 곧바로 놓는다
+        f.close()
+        raise Busy(f"{NOT_RUN} — 다른 가상 PC 한 벌이 {sec}초 넘게 {f.name} 을 쥐고 있다")
 
 
 # ── 한 벌 ─────────────────────────────────────────────────────────────────
 
 class Lab:
-    """가상 PC 한 벌. 이 PC 에서 한 번에 하나만 선다 — 전체 시험이 겹쳐도 `sshd` 와 PC 가 배로 늘지 않게 앞의 것을 기다린다."""
+    """가상 PC 한 벌. 이 PC 에서 한 번에 하나만 선다 — 전체 시험이 겹쳐도 `sshd` 와 PC 가 배로 늘지 않게 앞의 것을 기다린다.
+    시한 안에 차례가 안 오면 `Busy` 다."""
 
-    def __init__(self):
-        self.pcs, self.wires, self.closed = {}, {}, False
+    def __init__(self, sweep=False):
+        self.pcs, self.wires, self.closed, self._sweep = {}, {}, False, None
         self._lock = open(os.path.join(tempfile.gettempdir(), f"watchdog-vpc-{os.getuid()}.lock"), "w")
-        fcntl.flock(self._lock, fcntl.LOCK_EX)
+        _turn(self._lock)
         self.dir = tempfile.mkdtemp(prefix="vpc-")
+        self._env = {k: os.environ.get(k) for k in (*SEAL, "WATCHDOG_PLUGINS")}
+        os.environ.pop("WATCHDOG_PLUGINS", None)
+        os.environ.update(SEAL, WATCHDOG_HOME=os.path.join(self.dir, "driver"))
+        root = getattr(sys.modules.get("wdhome"), "root", lambda: self.dir)()
+        if not root.startswith(self.dir):
+            raise RuntimeError(f"장면을 모는 프로세스가 임시 폴더 밖의 상태 폴더를 본다: {root}")
+        if sweep:                       # 이 프로세스가 어떻게 끝나도 파이프의 EOF 를 보고 폴더를 지운다
+            self._sweep = _sweeper(self.dir)
 
     def __enter__(self):
         return self
@@ -201,10 +277,10 @@ class Lab:
                   + (f"  ProxyJump {via}\n" if via else ""), append=True)
         return w
 
-    def bridge(self, frm, name):
-        """`frm` 에서 `name` 으로 진짜 다리(`pclink.py run`)를 띄운다."""
+    def bridge(self, frm, name, feed=False):
+        """`frm` 에서 `name` 으로 진짜 다리(`pclink.py run`)를 띄운다. `feed` 면 거울도 나른다."""
         b = frm.spawn([PYTHON, f"{CODE}/pclink.py", "run", "--name", name, "--target", name, "--ssh-config",
-                       f"{HOME}/.ssh/config"], f"link-{name}", kind=Bridge)
+                       f"{HOME}/.ssh/config", *(["--feed"] if feed else [])], f"link-{name}", kind=Bridge)
         b.name = name
         return b
 
@@ -246,6 +322,12 @@ class Lab:
                 w.shut()
         finally:
             shutil.rmtree(self.dir, ignore_errors=True)
+            if self._sweep:
+                self._sweep.communicate()
+            for k, v in self._env.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
             self._lock.close()
 
 
@@ -280,6 +362,12 @@ class PC:
             self.box.wait()
             raise AssertionError(f"가상 PC {self.name} 이 안 켜졌다: {tail(os.path.join(self.logs, 'boot'))}")
         self.init = json.loads(info)["child-pid"]
+        key = os.urandom(8).hex()
+        self.write(MARK, key)
+        got = self.run(["sh", "-c", f'cat "$HOME/{MARK}"; echo " $WATCHDOG_HOME $HOME [$WATCHDOG_PLUGIN_PATH]"'], check=False).stdout
+        if got.split() != [key, HOME + "/.watchdog", HOME, "[]"]:
+            self.kill()
+            raise RuntimeError(f"가상 PC {self.name} 이 임시 홈을 안 쓴다: {got[:300]}")
 
     def alive(self):
         return self.box is not None and self.box.poll() is None
@@ -303,13 +391,28 @@ class PC:
             p.reap()
         self.box, self.init, self._sshd = None, 0, None
 
+    def running(self):
+        """이 PC 안에서 도는 것 전부 → `{번호(이 기계의 것): 명령줄}`, 1번과 `nsenter` 는 뺀다. 꺼져 있으면 빈 것."""
+        out = {}
+        if not self.alive():
+            return out
+        here = os.stat(f"/proc/{self.init}/ns/pid").st_ino
+        for p in map(int, filter(str.isdigit, os.listdir("/proc"))):
+            with contextlib.suppress(OSError):
+                if p != self.init and os.stat(f"/proc/{p}/ns/pid").st_ino == here:
+                    with open(f"/proc/{p}/cmdline", encoding="utf-8", errors="replace") as f:
+                        argv = f.read().split("\0")[:-1]
+                    if argv:
+                        out[p] = argv
+        return out
+
     # 안에서 돌리기
 
     def _argv(self, argv, env):
         if not self.alive():
             raise Dead(f"{self.name} 은 꺼져 있다")
         return ["nsenter", "--preserve-credentials", "-U", "-m", "-p", "-u", "-i", "-t", str(self.init), "--", "env", "-i", "-C", HOME,
-                *(f"{k}={v}" for k, v in {**ENV, **(env or {})}.items()), *argv]
+                *(f"{k}={v}" for k, v in {**ENV, **(env or {}), **SEAL}.items()), *argv]
 
     def spawn(self, argv, name="", env=None, kind=None):
         """뒤에서 돌린다 → `Proc`. 나온 글은 `Proc.text()`."""
@@ -342,7 +445,8 @@ class PC:
         return self.run(self.py_argv(code, *args), **kw).stdout.strip()
 
     def py_argv(self, code, *args):
-        return [PYTHON, "-c", f"import sys\nsys.path.insert(0, {CODE!r})\n{code}", *map(str, args)]
+        head = f"import os, sys\nassert os.path.exists({HOME + '/' + MARK!r}) and os.environ['WATCHDOG_HOME']\nsys.path.insert(0, {CODE!r})\n"
+        return [PYTHON, "-c", head + code, *map(str, args)]
 
     # 홈의 파일
 
@@ -391,7 +495,8 @@ class PC:
                 s.bind(("127.0.0.1", 0))
                 port = s.getsockname()[1]
             opts = {"ListenAddress": f"127.0.0.1:{port}", "HostKey": f"{HOME}/.ssh/host_key", "PidFile": "none", "UsePAM": "no",
-                    "PasswordAuthentication": "no", "KbdInteractiveAuthentication": "no"}
+                    "PasswordAuthentication": "no", "KbdInteractiveAuthentication": "no",
+                    "SetEnv": " ".join(f"{k}={v}" for k, v in SEAL.items())}
             p = self.spawn([SSHD, "-D", "-e", "-f", "/dev/null", *(x for k, v in opts.items() for x in ("-o", f"{k}={v}"))], "sshd")
             if wait(lambda: p.poll() is not None or _banner(port), 30, f"{self.name} 의 sshd"):
                 if p.poll() is None:

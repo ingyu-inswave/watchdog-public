@@ -36,6 +36,11 @@ if os.path.exists(os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expa
     atexit.register(shutil.rmtree, _xdg, ignore_errors=True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# 진짜 systemd 유닛 막이(이슈 #20710) — 관제소 모듈 import 보다 먼저 세운다. import 도중의 발사도 막는다.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests"))
+import unitguard  # noqa: E402
+
+unitguard.install()
 # 플러그인 환경 고정(결정 947.8·947.14) — 콘솔은 프로세스에서 한 번만 import 되고 그때
 # `WATCHDOG_PLUGIN_PATH` 아래 플러그인을 전부 켠다. 아래 모듈 import(console 을 끌어오는 것이
 # 있다)보다 먼저 세워야 한다.
@@ -120,6 +125,7 @@ import links  # noqa: E402
 import mainfix  # noqa: E402
 import merge_queue  # noqa: E402
 import merge_worker  # noqa: E402
+import mirror  # noqa: E402
 import notify  # noqa: E402
 import project_file  # noqa: E402
 import repos  # noqa: E402
@@ -136,6 +142,16 @@ import worktree_archive  # noqa: E402
 # 붙잡히도록 여기서 먼저 싣는다(이 import 가 fixture 보다 앞선다).
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests"))
 import helpers  # noqa: E402,F401
+
+
+# 세션 조회의 바닥 대역(이슈 #20710) — `_no_real_agents_query` 의 대역은 시험 하나가 끝나면 걷힌다. 모듈 범위로 띄운 콘솔에는 시험과
+# 시험 사이에도 열린 브라우저 화면의 요청이 들어와, 그 틈에 진짜 `claude agents` 가 사용자 scope 로 떴다(12-25 실측, 브라우저 시험 11건).
+# 걷힌 뒤 돌아가는 값을 대역으로 바꿔 틈을 없앤다. 진짜 구현은 위 `helpers` 가 이미 붙잡았다(`_REAL_AGENTS`).
+def _no_agents_between_tests():
+    raise RuntimeError("dispatch.agents stubbed — 시험과 시험 사이에도 세션 조회는 나가지 않는다")
+
+
+dispatch.agents = dispatch.agents_all = _no_agents_between_tests
 
 # 원격 실행기가 실제로 닿는 호스트(이슈 #1054) — `_isolate_remote_run` 이 설정 자리를 덮기 **전에**,
 # 수집 때 한 번 진짜 설정 파일(laptop-run 기본 자리)에서 읽는다. 주소를 글자로 적지 않는다 — 설정이 없는 머신에선 비는 벌이다.
@@ -235,6 +251,9 @@ def pytest_cmdline_main(config):
     (`-n` 을 워커 목록으로 바꾼다)보다 반드시 먼저 돈다 — 일반 tryfirst 끼리는 순서가 등록 순이다."""
     import fullslots
     fullslots.check(config, os.path.dirname(os.path.abspath(__file__)))
+    # 이 표지는 위 판정만 읽는다. 시험까지 물려받으면 발행본에서만 지는 시험이 생긴다 — 「줄의 환경이 새지 않는다」를 보는 시험 둘이 그래서
+    # 졌고 공개 발행이 막혔다(이슈 #20723)
+    os.environ.pop(fullslots.TURN_ENV, None)
     return (yield)
 
 
@@ -243,6 +262,7 @@ def pytest_configure(config):
                             " — helpers.needs_claude_home")
     config.addinivalue_line("markers", "needs_personal(*parts): 개인 묶음 자리가 있어야 도는 테스트"
                             " — helpers.needs_personal")
+    config.addinivalue_line("markers", "real_systemd(why): 진짜 systemd-run 을 부르는 테스트(까닭 필수) — tests/unitguard.py")
 
 
 # 안 닫은 DB 연결 거두기(이슈 #20552) — `sqlite3.Connection` 은 제 문장 캐시(`lru_cache`)와 서로 가리켜, `close()` 를 빠뜨리면 참조가 0 이
@@ -282,6 +302,40 @@ if os.environ.get("WATCHDOG_TEST_DOOR") == "1":
             return (yield)
         finally:
             testdoor.leave()
+
+
+# 진짜 `systemd-run` 을 부르려 한 시험을 지게 한다(이슈 #20710, `tests/unitguard.py`) — 발사 자리가 예외를 접어도 기록이 남아 여기서
+# 진다. 고정물이 아니라 훅인 까닭: 모듈 범위 고정물이 띄운 것도 보고, 시험 몸에서 띄운 것은 시험의 실패(F)로 선다. 떼어 띄운 자식의 늦은
+# 기록은 뒤 시험에서 나올 수 있어, 글이 부른 시험의 이름을 함께 말한다.
+def _refuse_real_units():
+    rows = unitguard.take()
+    if rows:
+        pytest.fail(unitguard.message(rows), pytrace=False)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item):
+    unitguard.open_for(item.get_closest_marker("real_systemd"))
+    res = yield
+    _refuse_real_units()
+    return res
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    res = yield                 # 시험이 스스로 졌으면 그 까닭이 먼저 선다 — 기록은 아래 치우기에서 나온다
+    _refuse_real_units()
+    return res
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    try:
+        res = yield
+    finally:
+        unitguard.open_for(None)
+    _refuse_real_units()
+    return res
 
 
 @pytest.fixture(autouse=True)
@@ -640,6 +694,18 @@ def _isolate_session_chat(tmp_path, monkeypatch):
     # 잡 폴더(`claude_run.jobs_dir`) — env 가 계정 문맥(`claudedirs`)보다 먼저라 계정 문맥 안에서 부르는 길도 라이브 잡 폴더를 안 읽는다.
     monkeypatch.setenv("WATCHDOG_CLAUDE_JOBS", str(tmp_path / "jobs"))
     monkeypatch.setattr(sessionchat, "_waking", {})
+
+
+# 시험이 상태 뿌리를 돌리기 전의 거울 자리 — 운영의 것이다
+_LIVE_MIRROR = mirror.root()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_mirror(tmp_path, monkeypatch):
+    """다른 PC 의 거울(이슈 #20676) — `sessguard`·`transcript`·`dispatch.agents` 가 부를 때마다 읽는다. 안 막으면 이 PC 에 거울이 선 날부터
+    그 세션들이 시험의 산 목록에 섞인다. `WATCHDOG_HOME` 이나 `HOME` 을 돌린 시험은 그 자리의 거울을 본다."""
+    real = mirror.root
+    monkeypatch.setattr(mirror, "root", lambda: r if (r := real()) != _LIVE_MIRROR else str(tmp_path / "no-mirror"))
 
 
 @pytest.fixture(autouse=True)
@@ -1452,6 +1518,19 @@ def _no_temp_give_thread(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_chat_hold_thread(monkeypatch):
+    """들고 있던 글을 넘기는 타이머(`chathold._spawn`, 이슈 #20705)를 띄우지 않고 받은 몸통만 쌓는다 — 진짜 스레드는 다음 시험의 임시
+    DB 를 열고 진짜 소켓에 보낸다. 넘기기를 재는 시험은 `chathold.tick` 을 직접 부른다. 타이머의 기억도 시험마다 비운다."""
+    import chathold                 # 늦은 import — `_no_temp_give_thread` 와 같은 까닭
+    got = []
+    monkeypatch.setattr(chathold, "_spawn", got.append)
+    for name, value in (("_alarm", None), ("_on", False), ("_watching", {}), ("_locks", {}), ("_until", {}), ("_giving", set()),
+                        ("_owed", {}), ("_pinned", {}), ("DEPS", None)):
+        monkeypatch.setattr(chathold, name, value)
+    return got
+
+
+@pytest.fixture(autouse=True)
 def _no_force_relay_thread(monkeypatch):
     """새 세션으로 넘어가기 스레드(`forcerelay._spawn`, 이슈 #20300)를 띄우지 않고 받은 relay 행 번호만 쌓는다. 진짜 스레드는
     시험이 끝난 뒤에도 돌 수 있고 그때는 대역이 풀려 진짜 세션을 끄고 띄운다. 넘기기를 재는 시험은 `forcerelay.run` 을 직접
@@ -1540,6 +1619,8 @@ def _no_console_threads(monkeypatch):
     monkeypatch.setattr(console, "_stage_log", lambda: started.append("stage-log"))
     # PC 표본 스레드(이슈 #20228) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 를 읽고 라이브 `pcs.json` 을 쓰고 진짜 PC 에 ssh 를 건다.
     monkeypatch.setattr(console, "_pc_sampler", lambda: started.append("pc-sampler"))
+    # 무거운 시험 줄의 펌프(이슈 #20701) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에서 자리를 부르고 머지 워커와 배치 작업을 띄운다.
+    monkeypatch.setattr(console, "_line_pump", lambda: started.append("line-pump"))
     # 줄 선 답 초안 띄우기(이슈 #20494 판 3) — 진짜 스레드가 남으면 뒤 시험의 임시 DB 에서 줄 선 행을 30초마다 집어 run_job 을 돌린다.
     monkeypatch.setattr(console, "_ask_draft", lambda: started.append("ask-draft"))
     # 보낼 마크 묶음(이슈 #20442) — 진짜 스레드가 남으면 뒤 시험과 `markbatch._WAKE`·`tick` 을 함께 써, 그 고리를 재는 시험이 깨우기를 빼앗겨 진다(이슈 #20552).

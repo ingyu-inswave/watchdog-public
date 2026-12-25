@@ -388,7 +388,10 @@
     frame.hidden = !url;
     if (to === src) { if (focusWant) landed(); return; }
     src = to;
-    goFrame(to);
+    /* 창 속에 뜬 것(옮길 대화 고르기, 메뉴)이 있으면 그 기록 칸부터 걷는다(이슈 #20705). 걷는 사이 또 옮겼으면 마지막 것만 싣는다 */
+    var b = null;
+    try { b = frame.contentWindow.wdBack; } catch (e) { b = null; }
+    if (b && b.leave) b.leave(function(){ if (src === to) goFrame(to); }); else goFrame(to);
   }
   function compose(){
     try { var d = frame && frame.contentDocument; return d && d.querySelector ? d.querySelector('textarea[data-wd-compose]') : null; }

@@ -393,15 +393,8 @@ def test_nothing_writes_a_database_on_a_worker(play):
 
 def test_nothing_is_left_when_the_test_is_killed(play):
     """시험이 SIGKILL 로 죽어도 PC 와 그 안에서 돌던 것이 함께 끝난다."""
-    code = ("import sys, time\nsys.path.insert(0, sys.argv[1])\nimport vpc\nlab = vpc.Lab()\npc = lab.pc('t')\np = pc.spawn(['sleep', '600'])\n"
-            "print(pc.init, *p.tree(), lab.dir, flush=True)\ntime.sleep(600)\n")
-    p = subprocess.Popen([sys.executable, "-c", code, os.path.dirname(os.path.abspath(__file__))], stdout=subprocess.PIPE, text=True)
-    try:
-        *pids, d = p.stdout.readline().split()
+    code = ("pc = lab.pc('t')\np = pc.spawn(['sleep', '600'])\nprint(pc.init, *p.tree(), lab.dir, flush=True)\ntime.sleep(600)\n")
+    with vpc.killed("", code) as (*pids, d):
         assert len(pids) == 2 and not any(vpc._gone(x) for x in pids)
-    finally:
-        p.kill()
-        p.wait()
-        p.stdout.close()
     vpc.wait(lambda: all(vpc._gone(x) for x in pids), 15, "PC 가 함께 끝나는 것")
     shutil.rmtree(d)

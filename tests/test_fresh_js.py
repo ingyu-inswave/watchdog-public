@@ -9,6 +9,9 @@ import pytest
 import ui
 
 
+_SRC = str(ui.KEEP_JS) + "\n" + str(ui.FRESH_JS)          # 셸 번들처럼 — 친 칸인지의 규칙은 `web/keep.js` 가 든다(이슈 #20683)
+
+
 def _node(js):
     node = shutil.which("node")
     if not node:
@@ -32,7 +35,7 @@ var sessionStorage = localStorage;
 
 
 def _call(expr):
-    return _node(_HARNESS + str(ui.FRESH_JS) + "\nvar P = window.wdFresh.pure;\nconsole.log(JSON.stringify(" + expr + "));")
+    return _node(_HARNESS + _SRC + "\nvar P = window.wdFresh.pure;\nconsole.log(JSON.stringify(" + expr + "));")
 
 
 def test_wants_filters_by_screen_words():
@@ -137,7 +140,7 @@ window.top = window;
 
 
 def _live(steps):
-    return _node(_LIVE + str(ui.FRESH_JS) + "\n(async function(){ var o = {};\n" + steps
+    return _node(_LIVE + _SRC + "\n(async function(){ var o = {};\n" + steps
                  + "\nconsole.log(JSON.stringify(o)); })();")
 
 
@@ -299,6 +302,17 @@ def test_stay_result_needs_a_real_redirect():
     assert _call(f'P.stayResult(null, "{post}")') == "fail"
 
 
+def test_stay_result_reads_the_login_page_as_not_received():
+    """팀 서버는 로그인이 끊긴 요청을 `302 /login` 으로 돌려보내고 그 화면은 200 이다(이슈 #20683). 관제소 주소 안으로 돌려보낸 것만 받아짐이다."""
+    def go(base, url):
+        return _call(f'(window.WD_BASE={json.dumps(base)}, P.stayResult({{ok:true, redirected:true, url:"https://h{url}"}}, "https://h{base}/issues/5/log"))')
+    assert [go("", u) for u in ("/login?next=%2Fissues%2F5", "/login", "/login/")] == ["native"] * 3
+    assert [go("", u) for u in ("/issues/5#log3", "/", "/loginfo", "/issues?back=/login")] == ["go"] * 4
+    b = "/w/c/kim"
+    assert [go(b, u) for u in ("/w/login?next=x", "/login", "/w/c/kimlee/issues/5", "/w/", b + "/login")] == ["native"] * 5
+    assert [go(b, u) for u in (b + "/issues/5?x=1", b, b + "/")] == ["go"] * 3
+
+
 def test_stay_wiring_strings():
     src = str(ui.FRESH_JS)
     for s in ("data-stay", "data-stay-native", "URLSearchParams", "redirect:'follow'", "location.replace(",
@@ -366,7 +380,7 @@ globalThis.fetch = window.fetch = function(u){ calls.push(u); return Promise.res
 
 
 def _live_move(pre, steps):
-    return _node(_LIVE + pre + str(ui.FRESH_JS) + "\n(async function(){ var o = {};\n" + steps
+    return _node(_LIVE + pre + _SRC + "\n(async function(){ var o = {};\n" + steps
                  + "\nconsole.log(JSON.stringify(o)); })();")
 
 
@@ -891,7 +905,7 @@ window.top = window;
 window.parent = """ + {"top": "window", "stage": "{wdStage: {how: function(){ return 'open'; }}}", "shell": "{wdStage: {}}",
                          "desk": "{}"}[parent] + r""";
 function show(v){ vis = v; fire(H.doc, 'visibilitychange'); }
-""" + str(ui.FRESH_JS) + "\nvar o = {};\n" + body + "\nconsole.log(JSON.stringify(o));")
+""" + _SRC + "\nvar o = {};\n" + body + "\nconsole.log(JSON.stringify(o));")
 
 
 def test_tick_waits_in_hidden_frame():
@@ -1013,7 +1027,7 @@ async function start(){
 
 
 def _own(steps):
-    return _node(_OWN + str(ui.FRESH_JS) + "\n(async function(){ var o = {}; await start();\n" + steps
+    return _node(_OWN + _SRC + "\n(async function(){ var o = {}; await start();\n" + steps
                  + "\nconsole.log(JSON.stringify(o)); process.exit(0); })();")
 
 

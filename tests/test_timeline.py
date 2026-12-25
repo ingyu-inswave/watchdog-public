@@ -454,7 +454,7 @@ def test_open_decision_line_jumps_to_the_card_and_keeps_the_source():
     assert asked.endswith(f'<a class="jump" href="#d{did}" data-jump="{did}">답하기</a></div>') and "답 대기 · 제안 2) 나" in asked
     assert "<form" not in asked and f'/decisions/{did}/' not in asked
     assert f'action="/decisions/{done}/reopen"' in answered and 'name="iback" value="/decisions"' in answered
-    assert answered.index("</summary>") < answered.index("다시 열기</button>") and '<span class="opt">1</span>다' in answered
+    assert answered.index("</summary>") < answered.index("답 고치기</button>") and '<span class="opt">1</span>다' in answered
 
 
 def test_locked_team_log_has_no_edit():
@@ -602,8 +602,8 @@ def test_open_decision_row_in_the_box_is_a_status_line_with_a_jump():
     answered = box[box.index('<div class="tdq-w">'):]
     assert f'/decisions/{done}/answer' not in answered                # 답한 결정엔 답 폼이 없다
     assert '<span class="opt">1</span>다' in answered
-    # 답한 결정엔 「다시 열기」(결정 25) — 종전 되돌림 끝점, 상세로 돌아오는 칸을 싣는다
-    assert f'action="/decisions/{done}/reopen"' in answered and "다시 열기</button>" in answered
+    # 답한 결정엔 「답 고치기」(결정 25, 이름은 이슈 #20683) — 종전 되돌림 끝점, 상세로 돌아오는 칸을 싣는다
+    assert f'action="/decisions/{done}/reopen"' in answered and "답 고치기</button>" in answered
     assert 'name="back" value="issue"' in answered and 'name="iback" value="/decisions"' in answered
 
 
@@ -760,3 +760,22 @@ def test_log_fold_setting_default_and_choices():
         def execute(self, *a, **k):
             raise RuntimeError("깨짐")
     assert timeline.log_fold(Broken()) is True
+
+
+def test_reopen_name_is_one():
+    """답한 결정을 여는 단추는 어디서나 「답 고치기」다(이슈 #20683) — 「다시 열기」가 결정 화면 글에 남지 않는다."""
+    import pathlib
+    conn = tracker.connect()
+    iid = tracker.create(conn, "이름", size="S")
+    did = tracker.add_decision(conn, iid, title="물음", body="b", options=["가", "나"])
+    tracker.answer_decision(conn, did, answer="1) 가", answer_opt=1, by="user")
+    evs = timeline.events(conn, iid)
+    conn.close()
+    for newest in (False, True):
+        html = timeline.render("TOK", iid, evs, log_item=lambda r: "", dec_log=lambda lid: "", newest=newest)
+        assert f"/decisions/{did}/reopen" in html and ">답 고치기</button>" in html
+        assert "다시 열기" not in html
+    for name in ("web/decide.js", "web/decpanel.js"):
+        assert "「다시 열기」" not in (pathlib.Path(__file__).resolve().parents[1] / name).read_text(encoding="utf-8"), name
+    import decision_panel
+    assert "「답 고치기」" in decision_panel.CARD_DONE_NOTE

@@ -346,7 +346,7 @@
         setText(q1(mrow, '.tk-mcur'), now);
         setText(q1(mrow, '.tk-mnext'), next);
       }
-      if (slm && 'disabled' in slm) slm.disabled = !p.model || p.model.rest;
+      if (slm && 'disabled' in slm) slm.disabled = !p.model || p.model.rest || !!st.away;
       var rl = q1(menu, '[data-act=relaunch]');
       hide(rl, !p.relaunch);
       if (rl && p.relaunch) { setText(q1(rl, '.l'), p.relaunch.label); setText(q1(rl, '.tk-mround'), p.relaunch.round + '회차'); }
@@ -356,6 +356,7 @@
       hide(q1(menu, '[data-act=sheet]'), !p.sid);
       hide(q1(menu, '[data-act=kill]'), !p.kill);
       hide(q1(menu, 'hr.tk-mg3'), !p.kill);
+      away(st.away || '');
       /* 조수 대화의 멈춤(이슈 #20111 결정 30) — 폰 보내기가 멈춤으로 바뀌지 않는 대신 「세션 끄기」 위에 선다. 턴이 도는 중이고 멈추는·
          끄는 중이 아닐 때만(넓은 창은 CSS 가 숨긴다 — 지금 줄의 멈춤이 그대로다). 다른 이슈 대화에는 이 줄이 없다 */
       hide(q1(menu, '[data-act=stop]'), !(st.kind === 'busy' && !st.sub && !st.lost));
@@ -365,6 +366,24 @@
         var pct = Math.round((tz && tz.get ? tz.get() : 14) / 14 * 100);
         setText(vs, tv.VIEWS[tv.get()][0] + ' · ' + pct + '%');
       }
+    }
+
+    /* 다른 PC 의 세션(이슈 #20676) — 세션을 건드리는 줄은 숨기지 않고 잠그고, 까닭을 메뉴 맨 위에 세운다 */
+    var awayEl = null, awayOn = false;
+    function away(why){
+      if (!why && !awayOn) return;
+      awayOn = !!why;
+      ['kill', 'stop', 'relay-now', 'model'].forEach(function(k){
+        var b = q1(menu, '[data-act=' + k + ']');
+        if (b && why) b.setAttribute('aria-disabled', 'true'); else if (b && k !== 'model') b.removeAttribute('aria-disabled');
+      });
+      if (!awayEl) {
+        awayEl = document.createElement('div');
+        awayEl.className = 'tk-maway';
+        menu.insertBefore(awayEl, menu.firstChild);
+      }
+      awayEl.hidden = !why;
+      setText(awayEl, why);
     }
 
     /* 작성 줄 위 알림 한 줄(결정 5·23) — `n` 은 `noteText` 의 꼴, `o` 는 {icon, fill, undo(), retry(), ms(머무는 시간, 없으면 `K.note`)}. 새 알림이 앞 것을 갈고, 붉지 않으면

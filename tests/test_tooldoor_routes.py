@@ -160,6 +160,41 @@ def test_off_token_is_401_at_the_door(lc):
     assert (code, obj["code"]) == (401, "token")
 
 
+def test_phone_paths_over_socket_keep_query_out_of_logs(lc, capfd, tmp_path, monkeypatch):
+    """폰 파일 주소는 질의에 폴더 이름이 실린다(이슈 #20704) — 감사 줄과 stderr 에 남지 않는다."""
+    log = tmp_path / "ops.log"
+    monkeypatch.setattr(console, "OPS_LOG", str(log))
+    form = {**SHARED, "Content-Type": "application/x-www-form-urlencoded"}
+    enc = lambda **kw: urllib.parse.urlencode(kw).encode()   # noqa: E731
+    raw = _mint(lc, "mover", "read")
+    assert _call(lc, "GET", "/api/tool/v1/phone-files", _bearer(raw))[0] == 403
+    code, _h, obj, _ = _call(lc, "POST", "/api/tooltoken/phone", form, enc(name="mover", phone="delete"))
+    assert code == 200 and obj == {"name": "mover", "phone": "delete"}
+    q = urllib.parse.urlencode({"folder": "비밀폴더"})
+    code, _h, obj, _ = _call(lc, "GET", f"/api/tool/v1/phone-files?{q}", _bearer(raw))
+    assert (code, obj["phones"]) == (200, [])
+    code, _h, obj, _ = _call(lc, "GET", f"/api/tool/v1/phone-deletes?key=abc123", _bearer(raw))
+    assert (code, obj["deletes"]) == (200, [])
+    console._log("GET", f"/api/tool/v1/phone-files?{q}", True, 500)      # 다른 갈래가 `self.path` 를 그대로 넘겨도 가린다
+    text = log.read_text() + "".join(capfd.readouterr())
+    assert "/api/tool/v1/phone-files " in text
+    assert q not in text and "비밀폴더" not in text and "abc123" not in text
+
+
+def test_tooltoken_phone_and_add_with_phone(lc):
+    form = {**SHARED, "Content-Type": "application/x-www-form-urlencoded"}
+    enc = lambda **kw: urllib.parse.urlencode(kw).encode()   # noqa: E731
+    code, _h, obj, _ = _call(lc, "POST", "/api/tooltoken/add", form, enc(name="memo", scope="read", phone="list"))
+    assert code == 201 and obj["phone"] == "list"
+    code, _h, obj, _ = _call(lc, "POST", "/api/tooltoken/add", form, enc(name="m2", scope="read"))
+    assert code == 201 and obj["phone"] == "off"
+    assert _call(lc, "POST", "/api/tooltoken/add", form, enc(name="m3", scope="read", phone="all"))[0] == 400
+    assert _call(lc, "POST", "/api/tooltoken/phone", form, enc(name="memo", phone="all"))[0] == 400
+    assert _call(lc, "POST", "/api/tooltoken/phone", form, enc(name="nope", phone="list"))[0] == 404
+    code, _h, obj, _ = _call(lc, "POST", "/api/tooltoken/list", form, b"")
+    assert {t["name"]: t["phone"] for t in obj["tools"]} == {"m2": "off", "memo": "list"}
+
+
 def test_route_rows_under_tool_prefix_are_auth_tool():
     rows = [r for t in (console.GET_ROUTES, console.POST_ROUTES) for r in t.routes()
             if isinstance(r.pattern, str) and r.pattern.startswith(tooldoor.PREFIX)]

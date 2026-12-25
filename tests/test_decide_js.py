@@ -179,7 +179,7 @@ def test_single_answer_without_pending_is_untouched():
 
 def test_after_beacon_no_undo_handle_remains():
     """리뷰 지적 2 — beacon 으로 이미 보냈으면 「되돌리기」가 남으면 안 된다(눌러도 아무 일 없이 답·세션 발사는 이미 나갔다).
-    줄은 「N건 보냈다 — 되돌리려면 아래 기록의 「다시 열기」」로 바뀐다."""
+    줄은 「N건 보냈다 — 되돌리려면 아래 기록의 「답 고치기」」로 바뀐다."""
     r = _run("""
       var w = boot(SRC); w.submit(w.form);
       var before = w.undoCount();
@@ -187,7 +187,7 @@ def test_after_beacon_no_undo_handle_remains():
       var line = w.bulk.children.filter(function(c){ return c.className === 'pendbar'; })[0];
       return {before: before, after: w.undoCount(), beacons: w.beacons.length, line: line && line.innerHTML};""")
     assert r["before"] >= 1 and r["after"] == 0 and r["beacons"] == 1
-    assert "2건 보냈다 — 되돌리려면 아래 기록의 「다시 열기」" in r["line"]
+    assert "2건 보냈다 — 되돌리려면 아래 기록의 「답 고치기」" in r["line"]
 
 
 def test_beacon_refused_falls_back_to_keepalive_fetch_not_form_submit():
@@ -295,7 +295,7 @@ def test_typed_answer_is_not_covered_by_bulk(tmp_path, monkeypatch):
     rows = conn.execute("SELECT * FROM issue_decision WHERE issue_id=? ORDER BY seq", (iid,)).fetchall()
     a, b = [r["id"] for r in rows]
     html = decisions.decision_area("TOK", iid, rows, on=False)
-    js = (pathlib.Path(__file__).parent.parent / "web/decide.js").read_text()
+    js = f"{ui.DECSEND_JS}</script><script>{ui.DECIDE_JS}"
     page = tmp_path / "p.html"
     page.write_text(f"<!doctype html><meta charset=utf-8><body>{html}<script>{js}</script></body>")
     run = tmp_path / "r.cjs"

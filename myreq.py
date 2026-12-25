@@ -68,6 +68,7 @@ def unsent(conn):
     붙인다. 예약을 보낼 시각 차례로 먼저, 임시저장을 id 차례로 뒤(`tracker.pre_chats` 와 같은 차례). 0건이면 빈 목록(화면이 안 그린다)."""
     # 일반 대화(`kind='chat'`, 이슈 #20544)의 보내기 전 글은 뺀다 — 그 대화는 이슈 목록에도 없고 이 묶음의 줄이 열 이슈 화면도 없다.
     # 대화 목록이 「계정 여유 기다림」으로 따로 보인다. 행 없음(지워진 이슈)은 그대로 둔다
+    import tracker                                       # 늦은 import — `clean` 처럼 순수 함수만 쓰는 쪽이 tracker 를 안 싣게
     return [dict(r) for r in conn.execute(
         "SELECT c.*, i.title FROM issue_session_chat c LEFT JOIN issue i ON i.id=c.issue_id"
-        " WHERE c.state IN ('kept','sched') AND COALESCE(i.kind,'')<>'chat' ORDER BY c.state='kept', c.due, c.id")]
+        f" WHERE c.{tracker.CHAT_DRAFT} AND COALESCE(i.kind,'')<>'chat' ORDER BY c.state='kept', c.due, c.id")]

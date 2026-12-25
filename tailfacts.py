@@ -7,6 +7,8 @@
 - 줄 자체는 쥐지 않는다. 기록 하나에 시각 글 하나와 작은 dict 하나다.
 - 콘솔은 배포로 하루에 여러 번 다시 뜬다. 답을 캐시 폴더 `tail-facts.json` 에 남겨 다시 뜬 뒤 첫 조립도 안 바뀐 기록을 읽지 않는다(`save` —
   세션 목록 조립(`sessionlist._list_fetch`)만 부른다). 판정 코드(`transcript.py`)가 한 글자라도 바뀌면 남긴 답을 버리고 다시 뽑는다.
+- 산 세션이 막힌 까닭(`block`)은 여기 기억하지 않고 `sessfacts` 에 묻는다 — 줄이 붙는 기록은 늘어난 몫만 읽는다. 처음 물은 기록을 통째로
+  읽으므로 끝난 회차 1,400여 개의 답(`last_at`·`limit_case`)은 거기 묻지 않고 꼬리만 읽는다.
 - 줄을 못 읽었으면(`tail_rows` 는 읽기 실패도 빈 목록으로 낸다) 기억하지 않는다. 파일 한도처럼 잠깐 막힌 것이 「한도 아님」으로 굳지 않게.
 """
 import hashlib
@@ -16,6 +18,7 @@ import threading
 import time
 
 import cache
+import sessfacts
 import transcript
 
 NAME = "tail-facts"
@@ -34,7 +37,6 @@ def _fingerprint():
 _CODE = _fingerprint()
 _LOCK = threading.Lock()         # 디스크에서 싣기와 저장. 기억을 읽고 쓰는 것은 dict 한 번이라 걸지 않는다
 _FACTS = {}                      # 기록 자리 → ((mtime_ns, 크기), 마지막 줄 시각 글, `transcript.limit_case` 의 답)
-_BLOCKS = {}                     # 산 세션의 기록 자리 → ((mtime_ns, 크기), `transcript.block` 의 인자, 답). 디스크에 남기지 않는다
 _USED = {}                       # 기록 자리 → 마지막으로 물은 때(monotonic)
 _STATE = {"loaded": False, "dirty": False}
 
@@ -64,14 +66,14 @@ def _stamp(path):
 
 
 def _read(path, stamp):
-    """꼬리를 읽어 `(줄, 마지막 줄 시각, 한도 답)`. 도장은 읽기 **전에** 잰 것이다 — 그새 줄이 붙으면 도장이 옛것이라 다음에 다시 읽는다."""
+    """꼬리를 읽어 `(마지막 줄 시각, 한도 답)`. 도장은 읽기 **전에** 잰 것이다 — 그새 줄이 붙으면 도장이 옛것이라 다음에 다시 읽는다."""
     rows = transcript.tail_rows(path)
     last = next((str(r["timestamp"]) for r in reversed(rows) if r.get("timestamp")), "")
     limit = transcript.limit_case(rows)
     if stamp is not None and rows:
         _FACTS[path] = (stamp, last, limit)
         _STATE["dirty"] = True
-    return rows, last, limit
+    return last, limit
 
 
 def _facts(path):
@@ -81,7 +83,7 @@ def _facts(path):
     hit = _FACTS.get(path)
     if stamp is not None and hit is not None and hit[0] == stamp:
         return hit[1], hit[2]
-    return _read(path, stamp)[1:]
+    return _read(path, stamp)
 
 
 def last_at(path):
@@ -96,17 +98,9 @@ def limit_case(path):
 
 def block(path, **args):
     """산 세션이 막힌 까닭과 마지막 줄 시각 — `(transcript.block(줄, **args), last_at)`. 답은 줄과 `args` 로만 정해진다."""
-    _load()
-    _USED[path] = time.monotonic()
-    stamp = _stamp(path)
-    hit, facts = _BLOCKS.get(path), _FACTS.get(path)
-    if stamp is not None and hit is not None and facts is not None and hit[0] == facts[0] == stamp and hit[1] == args:
-        return hit[2], facts[1]
-    rows, last, _limit = _read(path, stamp)
-    kind = transcript.block(rows, **args)
-    if stamp is not None and rows:
-        _BLOCKS[path] = (stamp, args, kind)
-    return kind, last
+    facts = sessfacts.get(path)
+    s = sessfacts.tail_of(facts) if facts else transcript.tail_state([])
+    return transcript.block_of(s, **args), str(s.last_ts or "")
 
 
 def save():
@@ -119,7 +113,7 @@ def save():
         since = time.monotonic() - KEEP_S
         for path in list(_FACTS):
             if _USED.get(path, float("-inf")) < since:
-                for d in (_FACTS, _BLOCKS, _USED):
+                for d in (_FACTS, _USED):
                     d.pop(path, None)
         if not _CODE:
             return

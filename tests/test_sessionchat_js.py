@@ -17,7 +17,7 @@ import ui
 
 # 대화 면이 싣는 차례 — 손맛(`esqFeel`, 모든 문서 머리)·판정(`WDBusy`)·작업 줄(`WDTalkBg`)이 먼저다. `feel.js` 는 `window.esqFeel` 이
 # 이미 있으면 물러서서, 시험이 대역(`win.esqFeel`)을 주면 그것이 쓰인다(이슈 #20186)
-SRC = ui.FEEL_JS + ui.BUSY_JS + ui.TALKBG_JS + ui.SESSIONCHAT_JS
+SRC = ui.FEEL_JS + ui.BUSY_JS + ui.TALKBG_JS + ui.SENTACT_JS + ui.SESSIONCHAT_JS
 
 
 def _node(js):
@@ -65,7 +65,7 @@ function parseFirst(html){
   var m = /^\s*<([a-zA-Z]+)([^>]*)>/.exec(html);
   if (!m) return null;
   var el = new El(m[1].toUpperCase()), re = /data-([a-z-]+)="([^"]*)"/g, a;
-  while ((a = re.exec(m[2]))) el.dataset[a[1]] = a[2];
+  while ((a = re.exec(m[2]))) el.dataset[a[1]] = el.dataset[a[1].replace(/-(\w)/g, function(_m, c){ return c.toUpperCase(); })] = a[2];      /* 진짜 이름(`lockWhy`)과 옛 시험이 읽는 이름 */
   return el;
 }
 function frag(live, asked, sent, stamp, block){
@@ -1146,7 +1146,7 @@ def test_op_error_shows_the_server_text():
 
 
 def test_unreachable_op_keeps_the_now_line():
-    """안 닿음(fetch 예외·5xx, 결정 59) — 지금 줄 노드는 그대로 두고 알림 줄 「멈춤 요청이 관제소에 닿지 못했다 — 세션은 하던 대로
+    """안 닿음(fetch 예외·5xx, 결정 59) — 지금 줄 노드는 그대로 두고 알림 줄 「모두 멈춤 요청이 관제소에 닿지 못했다 — 세션은 하던 대로
     일한다. 「멈춤」을 다시 누른다」. 다시 받지 않는다. 단추는 다시 열린다."""
     r = _run(_OPS + r"""
       var p = opsBoot(), w = p.w, o = {};
@@ -1162,18 +1162,18 @@ def test_unreachable_op_keeps_the_now_line():
       return o;
     """)
     note, same, loads, disabled = r["fail"]
-    assert "멈춤 요청이 관제소에 닿지 못했다 — 세션은 하던 대로 일한다. 「멈춤」을 다시 누른다" in note
+    assert "모두 멈춤 요청이 관제소에 닿지 못했다 — 세션은 하던 대로 일한다. 「모두 멈춤」을 다시 누른다" in note
     assert same is True and loads == 0 and disabled is False
     assert "멈춤 요청이 관제소에 닿지 못했다" in r["bad"][0] and r["bad"][1] == 0
 
 
 def _mine(h, step, gloss="관제소가 들고 있다 — 앞 글을 세션이 읽으면 넘긴다"):
     return (f'<div class="ln mine" data-k="m:c1" data-h="{h}"><div class="lad">{step}</div><div class="gloss">{gloss}'
-            '<button class="btn" type="button" data-act="withdraw" data-mid="c1">거두기</button></div></div>')
+            '<button class="btn" type="button" data-act="withdraw" data-mid="c1">취소</button></div></div>')
 
 
 def test_withdraw_late_prefixes_the_gloss():
-    """[거두기] → `POST …/withdraw`(`mid`). 응답 `late delivered` 면 그 `m:<mid>` 줄 뜻 줄 머리에 「거두지 못했다 — 이미 세션에
+    """[취소] → `POST …/withdraw`(`mid`). 응답 `late delivered` 면 그 `m:<mid>` 줄 뜻 줄 머리에 「취소하지 못했다 — 이미 세션에
     넘어갔다(<at>). 」(결정 59) — 줄이 다시 그려져도 붙고, 그 글 사다리가 「답함」이 되면 걷힌다."""
     sent = _mine("L1", '<span class="st cur">보냄</span>')
     recv = _mine("L2", '<span class="st cur">받음</span>', gloss="세션 큐에 있다")
@@ -1195,14 +1195,14 @@ def test_withdraw_late_prefixes_the_gloss():
       return o;
     """)
     assert r["req"] == ["/issues/8/sessionchat/withdraw", "c1"]
-    head = "거두지 못했다 — 이미 세션에 넘어갔다(13:52:14)."
-    assert r["first"].startswith(head) and r["first"].count("거두지 못했다") == 1
-    assert r["again"].startswith(head + " 세션 큐에 있다") and r["again"].count("거두지 못했다") == 1
-    assert "거두지 못했다" not in r["ans"]
+    head = "취소하지 못했다 — 이미 세션에 넘어갔다(13:52:14)."
+    assert r["first"].startswith(head) and r["first"].count("취소하지 못했다") == 1
+    assert r["again"].startswith(head + " 세션 큐에 있다") and r["again"].count("취소하지 못했다") == 1
+    assert "취소하지 못했다" not in r["ans"]
 
 
 def test_withdraw_on_a_failed_row_says_there_is_nothing_to_withdraw():
-    """Task 7 넘김 — 거두기가 `{"late":"failed"}`(그 글이 이미 전달 안 됨)면 넘어지지 않고 알림 줄로 거둘 것이 없다고 말한다.
+    """Task 7 넘김 — 취소가 `{"late":"failed"}`(그 글이 이미 전달 안 됨)면 넘어지지 않고 알림 줄로 취소할 것이 없다고 말한다.
     뜻 줄 머리는 붙이지 않는다. [다시 보내기](`POST …/resend`, `mid`)가 502 + `mid` 면 닿은 것이다 — 서버 글을 싣고 다시 받는다."""
     sent = _mine("L1", '<span class="st cur">보냄</span>')
     lost = ('<div class="ln mine" data-k="m:c1" data-h="L9"><div class="lad2 bad"><span class="why">끊김</span>'
@@ -1224,8 +1224,8 @@ def test_withdraw_on_a_failed_row_says_there_is_nothing_to_withdraw():
       o.resent = [p.note.textContent, w.loads().length - n];
       return o;
     """)
-    assert "거둘 것이 없다 — 이 글은 이미 전달 안 됨이다(13:52:20)" in r["failed"]
-    assert "거두지 못했다" not in r["gloss"]
+    assert "취소할 것이 없다 — 이 글은 이미 전달 안 됨이다(13:52:20)" in r["failed"]
+    assert "취소하지 못했다" not in r["gloss"]
     assert r["resend"] == ["/issues/8/sessionchat/resend", "c1"]
     assert "소켓에 못 넣었다: 끊김" in r["resent"][0] and "닿지 못했다" not in r["resent"][0] and r["resent"][1] == 1
 
@@ -1284,6 +1284,31 @@ def test_kill_answer_that_could_not_kill_puts_the_answer_in_the_composer():
     assert r["req"] == ["/issues/8/sessionchat/kill-answer", {"0": {"labels": ["A (Recommended)"]}}]
     assert r["after"] == ["질문 카드 「H」에 대한 사용자 답:\n- q → A", "못 보냈다 — 세션이 아직 꺼지지 않았다", False, True, 0]
 
+
+@pytest.mark.parametrize("act", ["answer", "answer-kill"])
+def test_a_card_answer_is_kept_until_it_is_taken(act):
+    """고르던 답은 카드마다 기기에 남는다(이슈 #20683) — 거절이면 남고 받아지면 없다. 끄고 답 보내기도 같다."""
+    r = _run(_OPS + r"""
+      var p = opsBoot(), w = p.w, o = {}, box = {}, K = 'card:c:t6';
+      w.win.wdKeep = {get: function(n){ return box[n] || null; }, set: function(n, v){ box[n] = {v: v, at: 1}; return true; }, del: function(n){ delete box[n]; }, own: function(){}, line: function(){ return {remove: function(){}}; },
+        pure: {away: function(u){ return /\/login/.test(u); }}};
+      await show(p, fr({block: 'card', stamp: 'card|1', mid: card('t6', [{labels: ['A (Recommended)', 'B']}], __ACT__) + killdata([])}));
+      choose(p, inp(p, 0, 'A (Recommended)'));
+      o.kept = box[K] && box[K].v;
+      var send = async function(code, j){
+        click(p, answerBtn(p));
+        var go = p.conf.querySelector('[data-act=kill-go]'); if (go) click(p, go);
+        var c = w.posts().slice(-1)[0]; w.reply(c, code, JSON.stringify(j)); await flush();
+      };
+      await send(500, {error: '안 된다'}); o.refused = !!box[K];
+      /* 로그인이 풀렸다 — 돌려보내진 로그인 화면도 200 이다 */
+      click(p, answerBtn(p)); var go = p.conf.querySelector('[data-act=kill-go]'); if (go) click(p, go);
+      w.posts().slice(-1)[0].res({ok: true, status: 200, redirected: true, url: 'http://a/login?next=x', text: function(){ return Promise.resolve('<h1>로그인</h1>'); }}); await flush(); o.login = !!box[K];
+      await send(200, {ok: true, mid: 3}); o.taken = !!box[K];
+      o.posts = w.posts().length;
+      return o;
+    """.replace("__ACT__", repr(act)))
+    assert r == {"kept": {"o": {}, "p": {"0": ["A (Recommended)"]}}, "refused": True, "login": True, "taken": False, "posts": 3}
 
 def test_card_node_swap_keeps_focus_and_caret_in_the_other_answer():
     """합격 측정 D1(T9a 잔여) — 「다른 답」에 쓰는 중 카드 노드가 갈리면(다른 패널이 보내 안 읽은 글이 바뀜) 초점이 BODY 로 갔다.

@@ -185,6 +185,9 @@ def events(conn, iid, *, found=(), ends=None, keep_logs=()):
             evs.append({"kind": "round_end", "at": ends[s["id"]], "round": n, "row": s, "rows": []})
     decs = [dict(r) for r in tracker.decisions(conn, iid)]
     import decisions as dmod        # decisions 는 issues 를 함수 안에서 부른다 — 여기도 늦게 묶는다
+    fixes = dmod.fixables(conn, decs)          # 「답 고치기」를 둘 결정 → 확인 글. 기록의 답 줄과 대화 흐름이 이 칸을 본다(이슈 #20683)
+    for d in decs:
+        d["fix"] = fixes.get(d["id"], "")
     # 답 그림의 지워진 첨부(이슈 #2403 판단 25) — 물음 상자의 그림 줄이 점선 칸으로 그린다. 렌더에는 conn 이 없어 여기서 잰다.
     # 이슈의 모든 답 그림을 한 번에(`gone_map`, 판 3 — 그림마다 따로 묻지 않는다)
     gone = dmod.gone_map(conn, decs)
@@ -357,7 +360,7 @@ def _answer_html(d):
                     ans = ans[len(pre):].lstrip()
                     break
         import decisions as dmod    # 답 꼬리는 「· 그림 n장 · 파일 m개」 글로 — 붙은 것은 곁의 줄(`_answer_strip`, 이슈 #2403 판단 25)
-        return f'{opt}{dmod.answer_parts(ans, d["issue_id"], esc=ui.esc, count=True)}'
+        return f'{opt}{dmod.answer_parts(ans, esc=ui.esc)}'
     return f'<span class="muted">{ui.esc(_DEC_STATE.get(d.get("state"), d.get("state") or ""))}</span>'
 
 
@@ -397,20 +400,13 @@ def _ask_jump(iid):
 
 
 def _reopen_form(token, d, keep, *, lock=None):
-    """답한 결정의 「다시 열기」(이슈 #1326 결정 25) — 종전 `POST /decisions/<id>/reopen` 에 진입점만 더한다. 상세로
-    돌아오는 칸(keep)을 싣는다. 사람이 그 자리에서 되돌릴 만한 최근 답(되돌림 구역과 같은 `REVERT_DAYS`)에만 선다 —
-    오래된 결정을 다시 여는 길은 `/decisions?f=all` 이 그대로 지킨다. 팀 이슈의 서버에 간 결정(`lock`,
-    `tracker.team_lock_check` 술어)은 되돌리기가 거절되므로(이슈 #2294 판 C 3.3) 그리지 않는다."""
+    """답한 결정의 「답 고치기」(이슈 #1326 결정 25, #20683) — 상세로 돌아오는 칸(keep)을 싣는다. 둘지는 `events` 가 달아 둔 `d["fix"]`
+    (`decisions.fixables` — 7일 안, 열린 이슈, 팀 서버에 안 간 것)이 정하고, `lock`(`tracker.team_lock_check` 술어)은 렌더를 부른 쪽이 더
+    가리는 것이다. 오래된 결정을 다시 여는 길은 없다."""
     import decisions as dmod
-    if d.get("state") != "answered" or (d.get("answered_at") or "") < dmod._cutoff_iso(dmod.REVERT_DAYS):
+    if not d.get("fix") or (lock and lock("issue_decision", d["id"])):
         return ""
-    if lock and lock("issue_decision", d["id"]):
-        return ""
-    kept = "".join(ui.hidden(k, v) for k, v in keep)
-    return (f'<form class="reo" action="{ui.base()}/decisions/{int(d["id"])}/reopen" method="post">'
-            + ui.hidden("token", token) + kept
-            + '<button type="submit" class="btn ghost sm"' + ui.tip("다시 열어 사람이 답하게 한다")
-            + '>다시 열기</button></form>')
+    return dmod.fix_form(token, d, d["fix"], keep=keep)
 
 
 def _dec_q(token, iid, e, dec_log, keep=(), lock=None):
@@ -418,7 +414,7 @@ def _dec_q(token, iid, e, dec_log, keep=(), lock=None):
     남긴 로그 원문(선택지까지)과 고치기 연필이 나온다. 그 로그 행을 따로 안 내는 대신(중복) 원문과
     딥링크 자리(`id="log<id>"`)를 여기서 지킨다 — 알림이 그 주소로 들어온다. `dec_log(log id)` 는 그
     원문 html 이고, 로그가 이미 따로 서는 경우(고치기 폼을 편 줄)는 빈 문자열이라 자리를 겹쳐 내지 않는다.
-    열린 결정은 상태 한 줄 + 「결정 대기에서 답하기」(`_dec_open`, 이슈 #1326). `keep` 은 「다시 열기」 폼의 복귀 갈래다."""
+    열린 결정은 상태 한 줄 + 「결정 대기에서 답하기」(`_dec_open`, 이슈 #1326). `keep` 은 「답 고치기」 폼의 복귀 갈래다."""
     rows = e["rows"]
     open_n = sum(1 for d in rows if d.get("state") == "open")
     items = []
@@ -772,7 +768,7 @@ def _newest(token, iid, evs, *, editlog, fold, **kw):
         since = f' · {d.strftime("%m-%d %H:%M" if d.year == _dt.date.today().year else "%Y-%m-%d %H:%M")} 부터' if d else ""
         nums = "".join(f'<span class="tlr-n" data-w="{w}">{n}</span>' for w, n in left.items())
         # `data-keep` 도 남긴다 — 딥링크나 `editlog` 로 펴진 접이는 누른 적이 없어 탭 기억(`data-keep-tab`)에 없는데, 그 안에서 폼을 내면
-        # 편 화면 기준 자리로 돌아가야 한다. `data-fresh-ok` 는 「다시 열기」 폼이 든 접이를 펴 두어도 화면이 스스로 바뀌게 한다.
+        # 편 화면 기준 자리로 돌아가야 한다. `data-fresh-ok` 는 「답 고치기」 폼이 든 접이를 펴 두어도 화면이 스스로 바뀌게 한다.
         fails = "".join(f'<span class="tlr-n warn" data-w="{w}"> · {ui.icon("warning")} 실패 {failed(w)}</span>' for w in left if failed(w))
         more = (f'<details class="ifo tlmore" data-none="{" ".join(str(w) for w, n in left.items() if not n)}" data-keep="tlmore" data-keep-tab="tlmore"'
                 f' data-fresh-ok{" open" if hit >= TL_OPEN_WIDE else ""}><summary>{_CHEV}<span>이전 기록 {nums}건{since}{fails}</span></summary>'
@@ -797,7 +793,7 @@ def render(token, iid, evs, *, log_item, dec_log=lambda lid: "", round_parts=Non
     - editlog: 고치기 폼을 편 로그 id — 그 줄을 담은 묶음과 접이를 연 채로 낸다(`newest`)
     - note: 커밋 자동 수집이 불완전할 때의 사유 한 줄(`commits.discover`) — 조용히 적게 내지 않는다
     - keep: 결정 상자의 답 폼마다 실을 숨은 칸 `(이름, 값)` — 답한 뒤 돌아올 화면(`decisions._back`)
-    - lock: `tracker.team_lock_check` 술어 — 팀 이슈의 서버에 간 리포트·결정의 지우기·「다시 열기」 단추를 가린다
+    - lock: `tracker.team_lock_check` 술어 — 팀 이슈의 서버에 간 리포트·결정의 지우기·「답 고치기」 단추를 가린다
       (이슈 #2294 판 C 3.3). None 이면 늘 그린다"""
     round_parts = round_parts or {}
     if newest:

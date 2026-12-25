@@ -18,8 +18,10 @@ import cache
 import claude_run
 import driver
 import machinewait
+import mirror
 import outpulse
 import pan_ledger
+import pcmark
 import sessguard
 import stuck
 import tailfacts
@@ -78,6 +80,7 @@ class Round(NamedTuple):
     start: str
     end: str
     label: str = ""          # 발사 기록의 표시 이름(`issue_session.tmux`) — 수리 세션은 `merge-<큐>-<브랜치>`(이슈 #20277)
+    pc: str = ""             # 그 세션이 있는 다른 PC, 이 PC 면 빈 글(이슈 #20676)
 
 
 def rounds_of(conn, iid):
@@ -109,7 +112,7 @@ def rounds_of(conn, iid):
         chain = chain + 1 if r.get("origin") == "inherit" else 0
         out.append(Round(iid, n, chain + 1, r.get("bg_id") or "", r.get("claude_sid") or "",
                          r.get("origin") or "launch", r["created"],
-                         mine[n]["created"] if n < len(mine) else "", r.get("tmux") or ""))
+                         mine[n]["created"] if n < len(mine) else "", r.get("tmux") or "", r.get("pc") or ""))
     return out
 
 
@@ -154,8 +157,7 @@ def job_state(bg):
     if path is None:
         return None
     try:
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
+        d = mirror.read_json(path)
     except FileNotFoundError:
         try:
             return driver.job_state(bg)
@@ -236,6 +238,7 @@ class Signals(NamedTuple):
     ref: object = None       # 그 세션이 「결정 답 대기」로 가리킨 이슈 번호, 없으면 None
     halt: bool = False       # 등록부가 쉰다 하고 백그라운드 명령·하위 작업도 줄에 선 글도 없다 — 턴을 닫고 아무것도 안 기다린다(이슈 #20699)
     needs: str = ""          # 막혀 쉬는 세션의 잡 state.json `needs`(Claude 가 요약한 「다음에 필요한 것」) — 있다고 물은 것은 아니다
+    pc: str = ""             # 산 세션이 도는 다른 PC(이슈 #20676), 이 PC 면 빈 글
 
 
 class Verdict(NamedTuple):
@@ -446,7 +449,8 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
                    rest, waits, free and ours and reg.get("kind") == "bg",
                    closed=_closed(conn, rnd, issue), limit_why=limit[1], limit_at=limit[2], limit_window=limit[3], idle=idle,
                    limit_human=bool(reg) and reg.get("kind") == "interactive", want=read.want, ref=read.issue, halt=halt,
-                   needs=str(job.get("needs") or "") if rests and isinstance(job, dict) else "")
+                   needs=str(job.get("needs") or "") if rests and isinstance(job, dict) else "",
+                   pc=(reg or {}).get("pc") or "")
 
 
 def _closed(conn, rnd, issue):
@@ -882,10 +886,10 @@ def _is_spare(r):
     return bool(r.get("spare")) and job_state(r["bg"]) is None
 
 
-def _registry(notes):
-    """산 세션의 등록부 행(예비 프로세스는 뺀다) — 못 읽으면 None 과 알림."""
+def _registry(notes, shown=False):
+    """산 세션의 등록부 행(예비 프로세스는 뺀다) — 못 읽으면 None 과 알림. `shown` 은 그리기만 하는 자리다(`sessguard.shown_rows`)."""
     try:
-        return [r for r in sessguard.registry_rows() if not _is_spare(r)]
+        return [r for r in (sessguard.shown_rows() if shown else sessguard.registry_rows()) if not _is_spare(r)]
     except sessguard.RegistryError as e:
         notes.append((REGISTRY_FAIL, str(e) or e.__class__.__name__,
                       "끝난 세션으로 보이는 것이 아니라 상태 모름 칸에 둔다"))
@@ -906,7 +910,8 @@ class _Ctx(NamedTuple):
 
 
 def _context(conn, rnd, issue, mine, *, registry, live_bgs, mangru, now, owner=None):
-    """`mine` 은 그 이슈의 회차 목록이고 `owner` 는 이 벌 세션 판정(`_mine`)이다 — 이름이 겹쳐 따로 둔다."""
+    """`mine` 은 그 이슈의 회차 목록이고 `owner` 는 이 벌 세션 판정(`_mine`)이다 — 이름이 겹쳐 따로 둔다. 모르는 PC 의 세션은 `now` 대신
+    마지막으로 들은 때로 잰다(`pcmark.as_of`). 행을 지을 때(`_row`)도 같은 때를 준다."""
     sig = collect(conn, rnd, registry=registry, now=now, issue=issue,
                   issue_live=any(r.bg in live_bgs for r in mine),
                   latest=bool(mine) and rnd.bg == mine[-1].bg, mine=owner)
@@ -1009,6 +1014,8 @@ def _row(conn, c, now, cwd="", name=""):
            # 회차의 출처와 발사 때 이름(이슈 #20277) — 머지 큐 수리 세션(`origin=repair`, `merge-<큐>-…`)을 이슈 행이 알아본다
            "origin": rnd.origin, "label": rnd.label,
            "pulse": c.pulse and dict(c.pulse, kind=v.kind)}        # `after` 행은 판정이 바뀐 뒤의 종류를 싣는다
+    if sig.pc or rnd.pc:
+        row["pc"] = sig.pc or rnd.pc        # 닿는지는 캐시 밖에서 잰다(`with_pcs`)
     if rnd.iid is None:
         import plainoutside        # 함수 안 — 대화 모듈을 끌고 온다
         row["cwd"] = cwd
@@ -1092,6 +1099,22 @@ def with_perms(conn, rows, now=None):
     return _ordered(out) if touched else rows
 
 
+def with_pcs(rows):
+    """다른 PC 의 세션 행에 지금 닿는지를 입힌 새 목록(이슈 #20676). **캐시 밖에서** 입힌다 — 행은 10초 넘게 묵는데 PC 는 그 사이에 끊기고
+    돌아온다. 닿지 않는 PC 의 산 세션은 `lost` 와 `pc_note`(「w1 이 3분째 닿지 않는다 · 마지막 값」)·`pc_short`(폰 한 줄의 글)를 달고 상태 글이 「모름」이다. 묶음(`group`)은
+    마지막 값 그대로 둔다 — 끝난 것으로 세지 않는다. 다른 PC 의 거울이 없으면 이름도 안 싣는다."""
+    pcs = {r["pc"] for r in rows if r.get("pc")}
+    if not pcs:
+        return rows
+    if not pcmark.far():
+        return [{k: v for k, v in r.items() if k != "pc"} for r in rows]
+    notes, short, out = {pc: pcmark.lost_text(pc) for pc in pcs}, {pc: pcmark.lost_short(pc) for pc in pcs}, []
+    for r in rows:
+        note = notes.get(r.get("pc")) if r.get("live") else ""
+        out.append(dict(r, lost=True, pc_note=note, pc_short=short[r["pc"]], said=r["status"], status=f"{pcmark.UNKNOWN} · {note}", g="unk", pulse=None) if note else r)
+    return out
+
+
 def _ordered(rows):
     order = {g: i for i, (g, _n, _m) in enumerate(GROUP_HEAD)}
     return sorted(rows, key=lambda r: (order[r["group"]], _sort_key(r)))
@@ -1116,7 +1139,7 @@ def list_rows_with_hidden(conn, *, now=None, more=False):
     같은 잣대로 거른다(레지스트리를 못 읽은 날 14일치 회차가 다 서지 않게). agents 는 부르지 않는다."""
     now = now or dt.datetime.now()
     notes = []
-    registry = _registry(notes)
+    registry = _registry(notes, shown=True)
     live_bgs = {r["bg"]: r for r in registry or ()}
     bgs = list(tracker.session_bgs_since(conn, _iso(now - dt.timedelta(days=MORE_DAYS))))
     bgs += [b for b in live_bgs if b not in bgs]
@@ -1143,20 +1166,21 @@ def list_rows_with_hidden(conn, *, now=None, more=False):
     owner = _mine(conn) if any(rnd.iid is None for rnd, _i, _m in cand) else None
     out, hid = [], []
     for rnd, issue, mine in cand:
-        c = _context(conn, rnd, issue, mine, registry=registry, live_bgs=live_bgs, mangru=mangru, now=now,
+        at = pcmark.as_of((live_bgs.get(rnd.bg) or {}).get("pc"), now)
+        c = _context(conn, rnd, issue, mine, registry=registry, live_bgs=live_bgs, mangru=mangru, now=at,
                      owner=owner)
         # 마치고 쉬는 산 세션은 며칠이 지나도 남긴다 — 프로세스가 자리를 쥐고 있고, 끌 자리가 이 행이다(이슈 #20052)
         if c.v.group in ("ended", "unknown") and c.v.kind != "rest" and c.end is not None and c.end < cutoff:
             if c.v in NEXT_ROUND:
                 # 열린 이슈의 최신 회차는 3일 칼을 받지 않는다(이슈 #1117, spec 1113 §4.1 f1) — 14일 후보 창 안이면
                 # 작업 흐름이 「최근 끝남」·대기에 싣는다. 세션 목록 화면은 지금처럼 그리지 않는다(`render_list`)
-                row = _row(conn, c, now, _cwd_of(rnd, live_bgs), _name_of(rnd, live_bgs))
+                row = _row(conn, c, at, _cwd_of(rnd, live_bgs), _name_of(rnd, live_bgs))
                 row["flow_only"] = True
                 out.append(row)
                 continue
             hid.append({"group": c.v.group, "iid": rnd.iid, "n": rnd.n})
             continue
-        out.append(_row(conn, c, now, _cwd_of(rnd, live_bgs), _name_of(rnd, live_bgs)))
+        out.append(_row(conn, c, at, _cwd_of(rnd, live_bgs), _name_of(rnd, live_bgs)))
     out = latest_ended_per_issue(out)
     # 「더 보기 N」은 `more=1` 에서 늘어나는 행 수다(이슈 #1040 리뷰) — 그 화면도 같은 묶기를 거치므로 셈도 묶기에
     # 맡긴다. 손으로 세면 숨긴 상태 모름 회차가 같은 이슈의 끝난 행을 밀어내는 경우(행이 바뀌기만 한다)를 놓친다.
@@ -1201,14 +1225,14 @@ def context_for(conn, key, *, now=None):
             rnd = rnd._replace(sid=sid)
             mangru = sessionref_by_id(mine_sids(mine, rnd))
             return _context(conn, rnd, issue, mine, registry=registry, live_bgs=live_bgs,
-                            mangru=mangru, now=now), notes
+                            mangru=mangru, now=pcmark.as_of((live_bgs.get(rnd.bg) or {}).get("pc"), now)), notes
     live = next((r for b, r in live_bgs.items() if b.startswith(key)), None)
     if live is None:
         return None
     rnd = Round(None, 0, 0, live["bg"], live["sid"], "", "", "")
     mangru = sessionref_by_id([rnd.sid] if rnd.sid else [])
     return _context(conn, rnd, None, [rnd], registry=registry, live_bgs=live_bgs,
-                    mangru=mangru, now=now, owner=_mine(conn)), notes
+                    mangru=mangru, now=pcmark.as_of(live.get("pc"), now), owner=_mine(conn)), notes
 
 
 def is_resting(bg):
@@ -1260,19 +1284,20 @@ def _row_html(r, open_html=None):
     dot = (f'<span class="sl-g {ui.esc(g)}" aria-hidden="true">'
            + ('<span class="sl-pulse"></span>' if g == "work" else "") + "</span>")
     status = ui.esc(r["status"])
-    if r["group"] == "wait":
+    lost = bool(r.get("lost"))
+    if r["group"] == "wait" and not lost:
         status = f'<span class="sl-hot">{status}</span>'
     tip = COST_PENDING_TITLE if r["cost"] == COST_PENDING else cost_tip(r.get("cost_total"), r.get("cost_round"))
     cost_title = f' title="{ui.esc(tip)}"' if tip else ""
     op = open_html is not None
-    still = " data-quiet" if r["group"] == "work" and r.get("kind") in STILL else ""     # 조용함은 안 움직인다(이슈 #20026)
-    return (f'<div class="sl-item{" open" if op else ""}" data-key="{ui.esc(r["key"])}"'
+    still = " data-quiet" if r["group"] == "work" and (lost or r.get("kind") in STILL) else ""     # 조용함은 안 움직인다(이슈 #20026)
+    return (f'<div class="sl-item{" lost" if lost else ""}{" open" if op else ""}" data-key="{ui.esc(r["key"])}"'
             f' data-grp="{ui.esc(r["group"])}"{still} data-ids="{"" if r["iid"] is None else int(r["iid"])}"'
             f' data-title="{ui.esc(_find_text(r))}">'
             f'<div class="sl-row" role="button" tabindex="0" aria-expanded="{"true" if op else "false"}">'
             f'{dot}<span class="sl-t" data-wd-name>{head}</span>'
             f'<span class="sl-cost"{cost_title}>{ui.esc(r["cost"])}</span>'
-            f'<span class="sl-s">{ui.esc(nth)}{status}</span>'
+            f'<span class="sl-s">{"" if lost else pcmark.label(r.get("pc"))}{ui.esc(nth)}{status}</span>'
             f'<span class="sl-run">{ui.esc(r["run"])}</span>'
             f'<span class="sl-bar">{bar}</span></div>'
             + (f'<div class="sl-ex">{open_html}</div></div>' if op else '<div class="sl-ex" hidden></div></div>'))
@@ -1311,6 +1336,12 @@ def _narrow(rows, hidden, more, q, now):
         return mine, unknown, None, state == "pending"
     n = sum(1 for r in wide if _matches(r, q))
     return mine, max(0, n - len(mine)), max(n, len(mine)), False
+
+
+def _lost_line():
+    """목록 머리의 닿지 않는 PC 한 줄(이슈 #20676) — 모두 닿거나 다른 PC 의 거울이 없으면 빈 글."""
+    text = pcmark.lost_line()
+    return f'<p class="sl-lost" role="status">{ui.icon("cloud_off")}<span>{ui.esc(text)}</span></p>' if text else ""
 
 
 def _mark(total, q, pending=False):
@@ -1370,7 +1401,7 @@ def _assembled(more, now, *, wait=True):
             rows = with_perms(conn, rows, now)
         finally:
             conn.close()
-    return (rows, notes, hidden), stale
+    return (with_pcs(rows), notes, hidden), stale
 
 
 def _list_fetch(more, now=None):
@@ -1583,7 +1614,7 @@ def render_list_fragment(q, *, now=None):
     except Exception as e:  # noqa: BLE001 — 조각 하나만 접는다
         return _mark(None, flt) + ui.alert("세션 목록을 만들 수 없다", str(e) or e.__class__.__name__)
     rows, hidden, total, pending = _narrow(rows, hidden, more, flt, now)
-    return _mark(total, flt, pending) + stale + render_list(rows, more_hidden=hidden, more=more, q=flt, total=total)
+    return _mark(total, flt, pending) + stale + _lost_line() + render_list(rows, more_hidden=hidden, more=more, q=flt, total=total)
 
 
 def _q1(q, k):
@@ -1628,9 +1659,13 @@ def stop_ask(row):
 
 def stop_form(row, token, *, back="", cls=""):
     """이슈 없는 백그라운드 세션의 끄기 폼(이슈 #20052) — 이슈 목록 시트와 세션 화면이 같이 쓴다. 끌 수 없는 행은 빈 글.
-    `seen` 은 확인 글이 말한 상태다 — 그린 뒤 다시 일을 시작했으면 서버가 끄지 않는다(`console.handle_sessions_stop`)."""
+    `seen` 은 확인 글이 말한 상태다 — 그린 뒤 다시 일을 시작했으면 서버가 끄지 않는다(`console.handle_sessions_stop`). 다른 PC 의 세션이면
+    잠근 단추와 그 까닭이다."""
     if not row.get("stop"):
         return ""
+    if row.get("pc"):
+        return (f'<p class="sl-stop sl-off"><button type="button" class="{cls or "btn sm"}" disabled>{ui.icon("stop_circle")} {STOP_LABEL}</button>'
+                f'{pcmark.why(row["pc"])}</p>')
     ask = ui.esc(json.dumps(stop_ask(row), ensure_ascii=False))
     btn = f' class="{cls}"' if cls else ""
     return (f'<form class="sl-stop" action="{ui.addr(STOP_PATH)}" method="post" onsubmit="return confirm({ask})">'
@@ -1658,8 +1693,9 @@ def _fragment_for(conn, c, notes, *, token, now, open_step=None):
     """판정 재료 하나 → (행, 펼친 조각 HTML). 웹 터미널 「터미널 ▸」·「답하기 ▸」 단추는 걷었다(이슈 #2395)."""
     import links
     import sessionsteps
-    row = with_perms(conn, [_row(conn, c, now)], now)[0]
-    head = "".join(ui.alert(*n) for n in notes) + _perm_box(row)
+    row = with_pcs(with_perms(conn, [_row(conn, c, pcmark.as_of(c.sig.pc, now))], now))[0]
+    last = f'<p class="sl-said">{pcmark.LAST} — {ui.esc(row["said"])}</p>' if row.get("lost") else ""
+    head = "".join(ui.alert(*n) for n in notes) + _perm_box(row) + last
     if c.rnd.iid is None:
         left = f'<p>{ui.esc(c.sig.detail)}</p>' if c.sig.detail else ""
         return row, head + left + ui.empty("이슈 없는 세션이라 단계가 없다") + open_form(row, token, cls="btn sm") + stop_form(row, token, cls="btn sm danger")
@@ -1826,7 +1862,7 @@ def render_page(token, q, *, now=None):
     body = (RM_NOTE + "".join(ui.alert(*n) for n in notes)
             + '<div class="fbox-bar">' + ui.filter_box("세션·이슈", "세션", q=flt, lst="[data-wd-sl]") + '</div>'
             + f'<div id="sl" data-wd-sl data-token="{ui.esc(token)}"'
-              f' data-list="{ui.base()}/sessions/list{"?more=1" if more else ""}">' + _mark(total, flt, pending) + stale + found
+              f' data-list="{ui.base()}/sessions/list{"?more=1" if more else ""}">' + _mark(total, flt, pending) + stale + _lost_line() + found
             + render_list(rows, more_hidden=hidden, more=more, open_key=open_key, open_html=open_html, q=flt, total=total)
             + f"</div><script>{ui.FILTERBOX_JS}</script><script>{ui.SESSIONS_JS}</script>")
     return ui.page("세션", body, active="/sessions")

@@ -371,6 +371,21 @@ def recent_of(conn, sids, *, now=None, limit=5):
         (*sids, *sids, int(limit)))]
 
 
+def recent_by(conn, sids, *, now=None, limit=5):
+    """세션마다의 `recent_of` → `{sid: 행들}`. 요청이 없는 세션도 빈 목록으로 든다. SQL 은 하나다 — 산 세션 전부를 5초마다 보는
+    상태 표시줄이 쓴다(이슈 #20676: 표에 세션 번호의 색인이 없어 세션마다 물으면 그때마다 표를 다 훑는다)."""
+    out = {s: [] for s in sids if s}
+    if out:
+        at = now or _now()
+        for r in conn.execute(
+                "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY id DESC) AS nth FROM perm_ask"
+                f" WHERE session_id IN ({','.join('?' * len(out))})) WHERE state='pending' OR nth<=? ORDER BY id DESC", (*out, int(limit))):
+            d = dict(r)
+            del d["nth"]
+            out[d["session_id"]].append(_effective(d, at))
+    return out
+
+
 def perm_path(conn, rid):
     """그 요청의 승인 화면 경로 `/perm/<키>`(콘솔 접두 없음) — 첫 알림이 원장(`notification.url`)에 실은 주소에서 읽는다. 키
     원문이 남은 자리가 거기뿐이다. 원장 행이 없거나 승인 화면 주소가 아니면(이슈 카드는 대화 면) 빈 글."""

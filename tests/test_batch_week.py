@@ -44,6 +44,8 @@ def seen(monkeypatch):
 def conn_w(conn, tmp_path, monkeypatch):
     """저장소 `rk` 에 매주 작업(스케줄 둘)과 머지 뒤 작업을 선언해 등록하고 `weekly` 를 켠다. 작업이 도는 날은 목요일이다."""
     monkeypatch.setattr(tracker, "today_str", lambda: THU)
+    # `run_due` 를 08:31 과 18:01 에 두 번 부르면 그 사이의 매시 50분 잡이 돌 차례다 — 진짜 유닛을 띄우지 않게 한다(이슈 #20710)
+    monkeypatch.setitem(batch.RUNNERS, "usage_scan", lambda: (True, "스텁"))
     _register(conn, tmp_path, _manifest(WEEKLY, AFTER))
     batch.sync_repo_jobs(conn, "2026-12-09T01:00:00")
     tracker.batch_set_enabled(conn, _job(conn, "repo.rk.weekly")["id"], True)

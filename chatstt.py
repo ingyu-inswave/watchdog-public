@@ -19,8 +19,10 @@ import sys
 import threading
 import time
 
+import chathold
 import chatsched
 import plugin_registry
+import sessguard
 import sessionchat
 import tracker
 import voicefile
@@ -169,7 +171,7 @@ def _notify(iid, row, why):
 
 
 def notify_if_failed(conn, chat_id):
-    """깨우기 일의 줄에 섰다 실패한 음성 메시지면 알림 한 통(`sessionwake`). 한도로 미뤘다 간 행은 예약 발송 알림이 맡고, 사람이 다시
+    """깨우기 일의 줄에 섰거나(`sessionwake`) 멈춘 턴이 끝나기를 기다리다(`sessionchat.run_after`) 실패한 음성 메시지면 알림 한 통. 한도로 미뤘다 간 행은 예약 발송 알림이 맡고, 사람이 다시
     보낸 행은 보통 다시 보내기처럼 화면으로만 알린다."""
     cur = conn.execute("SELECT issue_id, text, mid, reason FROM issue_session_chat WHERE id=? AND state='failed'"
                        " AND voice_dur>0 AND stt_then='send' AND via='' AND resend_of IS NULL", (int(chat_id),))
@@ -426,6 +428,8 @@ def finish(conn, cid, *, connect, deps, attempt, now, limit, notify):
     - `edit` 는 임시저장이다. 세션에 가지 않는다.
     - `send` 는 받는 세션을 지금 고른다. 계정 한도로 막히면 예약 발송의 한도 기다림(`sched`/`limit`)에 넘기고, 그 밖은 보낸다.
     - 인계 중이거나 깨우기 자리가 잡혀 있거나 팀으로 올린 이슈의 사본이 아직 없으면 실패가 아니다 — 1분 뒤 다시 본다(`run` 이 6시간에 끊는다).
+      먼저 보낸 글을 아직 넘기는 중이면 1초 뒤다. 받아쓰는 동안 취소할 수 있었으므로 「보내기 취소 시간」은 더 갖지 않는다(이슈 #20705).
+    - 사람이 건 멈춤이 서 있고 그 턴이 아직 돌면 그 턴이 끝난 뒤로 간다(`chatsched.deliver` 의 `human`).
     - 첫 실패는 1분 뒤 한 번 더, 둘째는 실패. 들어갔는지 모르는 글은 다시 보내지 않는다."""
     now = time.time() if now is None else now
     row = _row(conn, cid)
@@ -437,9 +441,9 @@ def finish(conn, cid, *, connect, deps, attempt, now, limit, notify):
     def fail(why, sid=""):
         return _fail(conn, row, why, notify, sid)
 
-    def later(why, sid, n):
+    def later(why, sid, n, sec=chatsched.RETRY_SEC):
         try:
-            enqueue(conn, iid, cid, not_before=_iso(now + chatsched.RETRY_SEC), attempt=n)
+            enqueue(conn, iid, cid, not_before=_iso(now + sec), attempt=n)
         except (sqlite3.Error, work.Refused) as e:
             return fail(f"{ENQUEUE_FAIL}: {e} — {why}", sid)
         return why
@@ -454,7 +458,8 @@ def finish(conn, cid, *, connect, deps, attempt, now, limit, notify):
     sid, why = chatsched.pick_sid(conn, iid, row["sid"], agents=d.agents, registry=d.registry)
     if not sid:
         return fail(why)
-    if (limit or chatsched.limit_held)(conn, sid, now):
+    # 다른 PC 의 세션은 한도를 기다려도 못 간다(이슈 #20676) — `deliver` 가 거절하고, 닿는 PC 면 바로 실패다
+    if (limit or chatsched.limit_held)(conn, sid, now) and sessguard.elsewhere_answer(sid) is None:
         due = _iso(now)
         try:            # 일을 먼저 넣는다 — 행을 먼저 바꾸고 콘솔이 내려가면 보낼 일이 없는 예약 행이 남는다
             chatsched.enqueue(conn, iid, cid, due, not_before=_iso(now + chatsched.LIMIT_RETRY_SEC))
@@ -462,16 +467,26 @@ def finish(conn, cid, *, connect, deps, attempt, now, limit, notify):
             return fail(f"{chatsched.ENQUEUE_FAIL}: {e}")
         tracker.stt_to_sched(conn, cid, due, chatsched.LIMIT)
         return chatsched.LIMIT_HELD
-    code, obj = chatsched.deliver(conn, iid, row, sid, d, now=now, via="", keep_on_fail=attempt < 2, notify=notify,
-                                  connect=connect)
+    # 이 음성보다 먼저 보내 들고 있는 글(이슈 #20705)이 먼저 간다. 넣기가 끝날 때까지 넘기는 자리를 잡는다 — 이 글을 빼라는 글이 본 글보다
+    # 먼저 들어가지 않게. 자리가 잡혀 있거나 앞 글이 남았으면 기다리지 않고 다시 본다(일 고리는 하나다)
+    spot = chathold.lock(iid)
+    if not spot.acquire(blocking=False):
+        return later(chatsched.HOLD_AHEAD, "", attempt, chathold.AGAIN_SEC)
+    try:
+        if chathold.clear(conn, iid, sid, before=cid, deps=d, now=now, connect=connect)[1]:
+            return later(chatsched.HOLD_AHEAD, "", attempt, chathold.AGAIN_SEC)
+        code, obj = chatsched.deliver(conn, iid, row, sid, d, now=now, mark=False, human=True, keep_on_fail=attempt < 2,
+                                      notify=notify, connect=connect)
+    finally:
+        spot.release()
     if code == 200:
-        return "보냈다"
+        return "멈춘 일이 끝나면 보낸다" if obj.get("state") == "after" else "보냈다"
     if obj.get("late"):
         return chatsched.LATE_ROW
     why = str(obj.get("error") or f"HTTP {code}")
     if obj.get("wait"):
         return later(why, sid, attempt)
-    if attempt < 2 and not obj.get("unsure"):
+    if attempt < 2 and not obj.get("unsure") and not obj.get("elsewhere"):
         return later(why, sid, 2)
     cur = _row(conn, cid) or {}
     if cur.get("state") == "failed":           # 소켓 실패 — `deliver` 가 이미 적었다

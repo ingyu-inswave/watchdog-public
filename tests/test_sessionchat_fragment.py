@@ -70,7 +70,7 @@ def test_fragment_puts_unread_my_text_last_and_counts_old_text_first(conn, tmp_p
     _file(tmp_path, monkeypatch, [td.answer("답", ts="2026-09-25T11:00:00.000Z")])
     _, html = _frag(conn, iid)
     assert html.index("옛 글 1건은 전체 기록에서") < html.index("답") < html.index("방금 보냄")
-    assert "옛 우편" not in html and "<time>20:30:05</time>" in html and "관제소가 세션에 넘기는 중" in html
+    assert "옛 우편" not in html and "<time>20:30:05</time>" in html and '<div class="sa-line">받음</div>' in html
 
 
 def test_fragment_same_stamp_is_304(conn, tmp_path, monkeypatch):
@@ -236,7 +236,7 @@ def test_fragment_root_carries_server_time_and_signal_outside_the_mid_fingerprin
     _code, a = _frag(conn, iid, **busy)
     now, sig = _sig(a)
     assert now == int(sd.NOW * 1000)
-    assert sig == {"kind": "busy", "sub": "", "row": 1790734803000, "turn": 1790734801000, "ended": None,
+    assert sig == {"kind": "busy", "sub": "", "hold": 5, "row": 1790734803000, "turn": 1790734801000, "ended": None,
                    "tools": [{"id": "b", "name": 'Ba"sh<>', "t0": 1790734803000}]}
     _file(tmp_path, monkeypatch, rows + [td.queued("끼운 글", ts=td.T(9), kind="task")])
     _code, b = _frag(conn, iid, **busy)
@@ -257,7 +257,7 @@ def test_fragment_clock_does_not_move_the_stamp(conn, tmp_path, monkeypatch):
 def test_fragment_signal_names_subagents_and_stays_when_nothing_is_readable(conn, tmp_path, monkeypatch):
     iid = sd.issue_with_session(conn)
     _code, html = _frag(conn, iid, registry=None)                                    # 등록부도 기록도 못 읽었다
-    assert _sig(html)[1] == {"kind": "unknown", "sub": "", "row": None, "turn": None, "ended": None, "tools": []}
+    assert _sig(html)[1] == {"kind": "unknown", "sub": "", "hold": 5, "row": None, "turn": None, "ended": None, "tools": []}
     _file(tmp_path, monkeypatch, [td.turn_user("일", "p1", ts=td.T(1)), td.tool_use("Bash", "b", ts=td.T(3))])
     p = td.subagent(tmp_path / "projects" / "-home-x", sd.SID, "a1", [td.tool_use("Bash", "s1", ts=td.T(4))])
     os.utime(p, (1790734805, 1790734805))

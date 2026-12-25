@@ -588,7 +588,28 @@
   /* 칸 하나 꼴의 칸 번호는 탭 꼴의 것과 같은 꼴(t1)이라, 같은 창에서 설정을 바꾸면 서로의 초안을 보고 지운다 — 칸 하나 꼴은 `s` 를 붙인다(`web/screensend.js` 의 `KEY` 도 같다) */
   function draftKey(t){ return DRAFT+(SOLO?'s':'')+t.id; }
   function left(t){ try{ return !!(JSON.parse(sessionStorage.getItem(draftKey(t))||'{}').text||'').trim(); }catch(e){ return false; } }
-  function forget(t){ try{ sessionStorage.removeItem(draftKey(t)); }catch(e){} }      /* 칸 번호는 다시 쓰일 수 있다 */
+  /* 칸 번호는 다시 쓰일 수 있다. 기기에 둔 여벌(`web/screensend.js` 의 `spare`)도 함께 버린다 */
+  function forget(t){
+    try{ sessionStorage.removeItem(draftKey(t));var u=sessionStorage.getItem(UID+base());if(u&&window.wdKeep)wdKeep.del('ss-left:'+u+':'+(SOLO?'s':'')+t.id); }catch(e){}
+  }
+  /* 이 셸 창의 표 — 살아 있는 동안 같은 이름의 잠금을 쥔다. 잠금이 없는 표의 여벌은 임자가 없어 다른 창이 받는다(`take`).
+     새로 읽으면 앞 문서가 놓을 때까지 기다린다. 끝내 안 놓으면 복제한 탭이 앞 창의 표를 베껴 온 것이라 새 표를 쓴다 */
+  var UID='wd-ss-uid';
+  function alive(){
+    var L=navigator.locks,u='';
+    if(!L||!L.request||!window.AbortController)return;
+    function put(v){ u=v;try{ sessionStorage.setItem(UID+base(), v); }catch(e){} }
+    function mint(){ put(Date.now().toString(36)+Math.random().toString(36).slice(2)); }
+    function hold(last){
+      var c=new AbortController(), t=setTimeout(function(){ c.abort(); }, 3000);
+      L.request('wd-ss:'+base()+':'+u, {signal:c.signal}, function(){ clearTimeout(t);return new Promise(function(){}); })
+        .catch(function(){ if(!last){ mint();hold(true); } });
+    }
+    try{ u=sessionStorage.getItem(UID+base())||''; }catch(e){ return; }
+    if(!u)mint();
+    hold(false);
+    window.addEventListener('pagehide', function(){ try{ localStorage.setItem('wd-ss-bye'+base(), u+' '+Date.now()); }catch(e){} });
+  }
   /* 지금 문서를 걷으면 안 되는 칸인가 — 쓰던 글, 화면 보내기의 hold, 떠남을 막는 화면. 새 칸으로 열기·쉬게 하지 않기·새로 읽기 미루기가 이 판정이다 */
   function writing(t){ return writingBy(t, false); }
   /* 닫으면 잃는 것이 있는 칸인가 — 쓰던 글, 화면 보내기의 kept, 떠남을 막는 화면. 닫기 확인·「쓰는 중」이 이 판정이다. 쉬는 칸도 잰다.
@@ -605,6 +626,9 @@
   function tossHeld(t){ return SOLO?writingBy(t, true):writing(t); }
   /* 못 보냈다는 알림이 서 있는 칸 — 안 본 채 쉬게 하거나 셸을 새로 읽으면 간 줄 안다 */
   function unsent(t){ try{ return !!win(t).document.querySelector('.ss-toast.ss-bad.on'); }catch(e){ return false; } }
+
+  /* 셸이 이어 세는 답(이슈 #20683, web/hold.js) — busy: 들고 있거나 보내는 중, unseen: 닫지 않은 알림이 섰다. 새로 읽으면 되돌릴 틈이나 알림이 사라진다 */
+  function answers(k){ return !!(window.wdHold&&window.wdHold[k]()); }
 
   /* ── 기억(판단 21·33·82) — 창마다 sessionStorage. 판 번호 v 를 달고 모르는 낱말은 무시한다. 판 2 는 묶음(groups)을 적고 본 때(saw)는 안 적는다. 뒤로 더미(back)도 적는다 — 배포 때마다 셸이 스스로
      새로 읽는다. 같은 문서에서 쌓은 것(past)은 문서와 함께 사라지니 안 적는다 ── */
@@ -838,10 +862,13 @@
     if(pickBox)span(pickBox, L.vis.indexOf('~pick'), n);             /* 빈 칸 판 — iframe 대신 그 자리(설계 4.4) */
     var ft=tabById(frontId);span(rim, ft?spotOf(L, ft):L.vis.indexOf(frontId), n);rim.hidden=n<2;
     lines.forEach(function(e, k){ e.hidden=k+2>n; e.style.left=100*(k+1)/n+'%'; });
-    var pens=stale&&tabs.some(tossHeld), miss=stale&&tabs.filter(unsent)[0];
-    bars.boot.hidden=!(pens||miss);
-    if(pens||miss)setText(bars.boot, '관제소가 새로 올라왔다 — '+(pens?'쓰던 글을 보내':'')+(miss?(pens?'고 ':'')+'「'+called(miss.id)+'」 칸의 못 보낸 알림을 확인하':'')+'면 새로 읽는다');
-    bars.login.hidden=!(nologin&&tabs.some(function(x){ return tossHeld(x)||unsent(x); }));
+    var pens=stale&&tabs.some(tossHeld), miss=stale&&tabs.filter(unsent)[0], todo=[];
+    if(pens)todo.push('쓰던 글을 보내');
+    if(miss)todo.push('「'+called(miss.id)+'」 칸의 못 보낸 알림을 확인하');
+    if(stale&&answers('unseen'))todo.push('아래 줄의 답 알림을 닫으');
+    bars.boot.hidden=!todo.length;
+    if(todo.length)setText(bars.boot, '관제소가 새로 올라왔다 — '+todo.join('고 ')+'면 새로 읽는다');
+    bars.login.hidden=!(nologin&&(answers('unseen')||tabs.some(function(x){ return tossHeld(x)||unsent(x); })));
     if(lesson&&!(lesson.split?many():tabById(lesson.from)&&tabById(lesson.to)))lesson=null;      /* 닫은 칸은 「남아 있다」가 아니다 */
     bars.hint.hidden=!lesson;
     if(nosend&&nosend.id!==frontId)nosend=null;
@@ -2055,6 +2082,8 @@
       t.pen=losing(t);
       pen=pen||t.pen;held=held||(leave&&(tossHeld(t)||unsent(t)));busy=busy||t.loading;wait=wait||t.posts>0||(going&&pending(t));
     });
+    if(going&&answers('busy'))wait=true;
+    if(leave&&answers('unseen'))held=true;
     if(off&&!off.sent&&!busy&&!wait)part();
     if(leave&&!off&&!held&&!busy&&!wait){ try{ sessionStorage.setItem(AUTO, 'desk'); }catch(e){} location.reload(); return; }
     if(ev&&!wait){ owed=null; share(ev); }
@@ -3545,6 +3574,7 @@
     strip=document.getElementById('desk-strip');
     slots=document.getElementById('desk-slots');
     if(!strip||!slots)return;
+    alive();
     seq=b.getAttribute('data-fresh-seq')||'';bootId=b.getAttribute('data-fresh-boot')||'';floor=+seq||0;
     build();
     if(SOLO){ secBoot();soloBoot();bootEnd();return; }

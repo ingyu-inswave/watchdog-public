@@ -127,8 +127,9 @@ details.mt-tool>summary,.mt-tool>button,.mt-note{display:flex;align-items:center
 .mt-in .rows{margin:0}
 .mt-in .row{padding:8px 0}
 .mt-in .rows>.row:first-child{border-top:0;padding-top:0}
-.mt-line{display:flex;align-items:center;gap:8px;margin-top:8px}
+.mt-line{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
 .mt-line input[type=text]{flex:1;min-width:0;margin:0}
+.mt-line>.kp-line{flex:0 0 100%;margin:0}      /* 되살린 줄은 제 줄에 — 옆에 서면 폰에서 칸이 한 글자 폭이 된다 */
 @media (hover:hover){.mt-tools>summary:hover,.mt-tool>summary:hover,.mt-tool>button:hover,.mt-more>summary:hover{background:var(--surface-2)}}
 .mt-tools summary:focus-visible,.mt-tool>button:focus-visible,.mt-more>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .mt-raw{padding:0 16px}

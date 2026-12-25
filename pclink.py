@@ -9,11 +9,13 @@
 - **맥박은 양쪽이 저마다 보낸다.** 한쪽이 `QUIET_SEC` 동안 아무것도 못 받으면 끊긴 것으로 보고 제 쪽을 닫는다. ssh 의 keepalive 는
   다리가 멎은 것(프로세스는 살았는데 안 도는 것)을 모른다. 오가는 말의 꼴은 `pcagent._Frames` 에 있다.
 - **작은 읽기 사본도 이 길로 간다**(`slimdb`). `SLIM_SEC` 마다 스레드에서 짓고 바뀌었을 때만 보낸다. 못 지어도 다리는 이어져 있다.
+- **거울도 이 길로 온다**(`feed`). 짝이 `feeder.py` 를 자식으로 띄워 그 말을 나르고, 받는 쪽은 `mirror.Sink` 다. 못 적어도 다리는
+  이어 두고 까닭을 상태 파일의 `mirror` 칸에 적는다. 이 말을 모르는 옛 짝에게는 빼고 다시 잇는다.
 - **거절은 끊김과 다르다.** 번호가 작거나 주인 파일이 없다는 답은 다시 두드려도 안 풀린다. 까닭을 적고 드물게 두드린다.
 
 **유닛.** 파일을 깔지 않는다. `ensure()` 가 `systemd-run --user` 로 이름 붙은 임시 유닛을 띄우고, 5분 점검과 배치와 콘솔이 DB 를 열기
 앞에서 부른다. 사이트 설정 `[pc] loopback` 이 꺼져 있고 띄운 적이 없으면 프로세스를 하나도 안 띄운다 — 띄운 적이 있나는 `run/units.json`
-이 말한다. 켜면 이 PC 가 자기에게 다리를 놓는다(설계서 11.2절).
+이 말한다. 켜면 이 PC 가 자기에게 다리를 놓는다(설계서 11.2절). 거울은 `[pc] loopback_mirror` 까지 켜야 붙고, 켜고 끌 때는 다리만 다시 띄운다.
 
 보고 다루는 명령은 `bin/pc-link` 다."""
 import argparse
@@ -35,6 +37,7 @@ import threading
 import time
 
 import dbdoor
+import mirror
 import owner
 import sitecfg
 import slimdb
@@ -45,7 +48,7 @@ RETRY_MIN_SEC, RETRY_MAX_SEC = 1, 30
 REFUSED_SEC = 60                        # 거절은 사람이 고쳐야 풀린다 — 드물게 두드린다
 GRACE_SEC = 2                           # 놓을 때 짝이 링크를 걷기를 기다리는 시간
 SLIM_SEC, SLIM_SLOW_SEC = 10, 30        # 작은 사본을 짓는 사이 · 이보다 오래 걸리면 상태에 적는다
-LINE_MAX = 1 << 16
+MIRROR_SAVE_SEC = 5                     # 거울이 받은 바이트와 때를 상태에 적는 사이. 까닭은 곧바로 적는다
 ERR_KEEP = 2000
 
 # `pcs.SSH_OPTS` 의 뜻과 같다(그 모듈은 트래커까지 싣는다). 다중화를 끄는 것이 여기서는 꼭 필요하다 — 짝이 제 `sshd` 를 끝낼 때
@@ -59,6 +62,10 @@ MARK = "units.json"
 UNIT_ENV = ("WATCHDOG_HOME", "WATCHDOG_SITE", "WATCHDOG_PLUGIN_PATH", "WATCHDOG_PLUGINS")
 # 문과 다리가 싣는 파일 — 배포가 이것이 바뀌었을 때만 둘을 다시 띄운다. 표 정의는 `tracker.py` 다.
 UNIT_CODE = ("dbdoor.py", "pclink.py", "pcagent.py", "slimdb.py", "owner.py", "tracker.py", "wdhome.py", "sitecfg.py", "config.py")
+# 거울이 보내는 것을 정하는 파일. 거울을 켰을 때만 보고, 바뀌면 다리만 다시 띄운다. 빠진 파일을 고치면 옛 feeder 의 사실을 새 콘솔이 모두
+# 버린다(`sessfacts.ours`) — 답은 맞아 아무 데도 안 남는다. 그물은 `tests/test_pclink.py`
+FEED_CODE = ("feeder.py", "mirror.py", "sessfacts.py", "transcript.py", "stuck.py", "claude-plugin/lib/asktext.py", "sessguard.py",
+             "claude_run.py", "bgtasks.py", "claudedirs.py", "codeinbox.py", "sessionctl.py")
 DOOR_SOCK = "door.sock"
 DRAIN_SEC = 3.0             # 걷기 앞에서 붙은 연결이 빠지기를 기다리는 시간. 콘솔이 뜨는 길에서도 불려 짧다
 _UP = ("active", "activating", "reloading", "refreshing")
@@ -158,15 +165,79 @@ class _Slim:
         self.link.save()
 
 
-class Link:
-    """이름 하나의 다리. `run()` 은 끝내라는 신호를 받거나 이 PC 가 관제소 PC 가 아니게 될 때까지 돈다."""
+class _Mirror:
+    """거울의 말을 `mirror.Sink` 에 넘기고, 지금을 다리의 상태 파일 `mirror` 칸에 적는다.
 
-    def __init__(self, name, target, *, loopback=False, key="", ssh_config="", ssh="ssh"):
+    `Sink` 는 짝이 feeder 를 새로 띄울 때마다 새것이다 — 바이트의 합을 양쪽이 0 부터 센다."""
+
+    def __init__(self, link):
+        self.link, self.sink, self.why, self.past = link, None, "", 0
+        self.row, self.saved = {"live": "", "bytes": 0, "why": ""}, 0.0
+        self.at = time.monotonic()                      # 산 목록이 마지막으로 선 때(없으면 기다리기 시작한 때)
+
+    def fresh(self):
+        """새 이음."""
+        self.past, self.sink, self.at = self.row["bytes"], None, time.monotonic()
+
+    def turn(self, now):
+        """이어진 동안 고리마다 — 아무 말도 안 와도 까닭을 적는다 → 다음에 볼 때."""
+        due = self.at + mirror.LOST_SEC
+        if self.why or self.sink and self.sink.stopped:
+            return float("inf")
+        if now >= due:
+            self.tell(f"산 목록이 {mirror.LOST_SEC:g}초 넘게 안 온다(마지막 {self.row['live'] or '없음'})")
+            return float("inf")
+        return due
+
+    def heard(self, head, data):
+        feed = head["feed"]
+        if feed == "up":
+            self.fresh()
+            self.sink = mirror.Sink(self.link.name, self.link._say)
+            self.link._say(head)                        # 짝은 이 되말 뒤의 답만 새 feeder 에게 준다
+        elif feed == "down":
+            self.tell(" ".join(str(head.get("why") or "까닭 없이 끝났다").split())[:300])
+        elif self.sink:
+            bad = self.sink.errors
+            self.sink.take(head, data)
+            if feed != "live" or self.sink.errors > bad and not self.sink.stopped:      # 꼴이 틀린 산 목록은 안 선다
+                self.tell(self.why)
+            elif self.sink.stopped:
+                self.tell("")
+            else:
+                self.at = time.monotonic()
+                self.tell("", live=_now())
+
+    def flush(self):
+        """받은 말을 다 넘겼다."""
+        if self.sink:
+            self.sink.flush()
+
+    def tell(self, why, **more):
+        """`why` 는 feeder 가 안 도는 까닭이고 다음 산 목록이 지운다. 없으면 못 적는 까닭(`Sink.why`)을 적는다."""
+        self.why = why = why.encode("utf-8", "replace").decode()       # 짝이 준 글이다 — 못 적는 글자에 다리가 죽지 않게
+        row = {**self.row, "bytes": self.past + (self.sink.bytes if self.sink else 0), "why": why or (self.sink.why if self.sink else ""), **more}
+        turned, now = row["why"] != self.row["why"], time.monotonic()
+        if turned:
+            print(f"[다리 {self.link.name}] 거울: {row['why'] or '다시 된다'}", file=sys.stderr, flush=True)
+        self.row = row
+        if turned or now - self.saved >= MIRROR_SAVE_SEC:
+            self.saved = now
+            self.link.save()
+
+
+class Link:
+    """이름 하나의 다리. `run()` 은 끝내라는 신호를 받거나 이 PC 가 관제소 PC 가 아니게 될 때까지 돈다. `feed` 면 거울도 받는다 —
+    다리의 이름이 거울의 PC 이름이다."""
+
+    def __init__(self, name, target, *, loopback=False, key="", ssh_config="", ssh="ssh", feed=False):
         self.name, self.target, self.loopback = name, target, loopback
         self.key, self.ssh_config, self.ssh = key, ssh_config, ssh
         self.proc, self.linked, self.gen = None, False, 0
         self.out, self.row = bytearray(), {}
         self.slim = _Slim(self)
+        self.mirror = _Mirror(self) if feed else None
+        self.plain = False                              # 짝이 옛것이라 이번에는 거울 없이 잇는다
 
     # 지금을 적기
 
@@ -182,7 +253,8 @@ class Link:
 
     def save(self):
         try:
-            _write_json(run_path(f"link-{self.name}.json"), {**self.row, "slim": self.slim.row})
+            _write_json(run_path(f"link-{self.name}.json"),
+                        {**self.row, "slim": self.slim.row, **({"mirror": self.mirror.row} if self.mirror else {})})
         except OSError as e:            # 디스크가 찼다고 DB 로 가는 길을 끊지 않는다
             print(f"[다리 {self.name}] 지금을 못 적었다: {e}", file=sys.stderr, flush=True)
 
@@ -194,6 +266,8 @@ class Link:
         if self.loopback:
             here = os.path.dirname(os.path.abspath(__file__))
             words = ["env", f"WATCHDOG_HOME={wdhome.root()}", sys.executable, os.path.join(here, "pcagent.py"), *words, LOOP]
+        if self.mirror and not self.plain:
+            words.append(f"feed={self.name}")
         a = [self.ssh, *SSH_OPTS]
         if self.ssh_config:
             a += ["-F", self.ssh_config]
@@ -221,6 +295,8 @@ class Link:
         """ssh 하나를 띄워 끝날 때까지 산다. 늘 `_End` 로 끝난다."""
         self.linked, self.out = False, bytearray()
         self.slim.fresh()
+        if self.mirror:
+            self.mirror.fresh()
         try:
             self.proc = p = subprocess.Popen(self.argv(os.urandom(4).hex(), bare), stdin=subprocess.PIPE,
                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -241,8 +317,9 @@ class Link:
             self._hang_up(0 if quiet else GRACE_SEC)
 
     def _talk(self, p, sel):
+        import pcagent
         heard, sent, count = time.monotonic(), 0.0, 0
-        lines, err, writing = b"", b"", False
+        frames, err, writing, stale = pcagent._Frames(loose=True), b"", False, float("inf")
         while True:
             now = time.monotonic()
             if now - heard >= QUIET_SEC:
@@ -255,10 +332,11 @@ class Link:
                 self._say({"pulse": count})
             if self.linked:
                 self.slim.turn(now)
+                stale = self.mirror.turn(now) if self.mirror and not self.plain else stale
             if bool(self.out) != writing:
                 writing = not writing
                 (sel.register(p.stdin, selectors.EVENT_WRITE) if writing else sel.unregister(p.stdin))
-            for key, _ in sel.select(max(0.0, min(sent + PULSE_SEC, heard + QUIET_SEC, now + (1 if self.slim.thread else PULSE_SEC)) - now)):
+            for key, _ in sel.select(max(0.0, min(sent + PULSE_SEC, heard + QUIET_SEC, stale, now + (1 if self.slim.thread else PULSE_SEC)) - now)):
                 if key.fileobj is p.stdin:
                     try:
                         del self.out[:os.write(p.stdin.fileno(), self.out[:1 << 16])]
@@ -276,18 +354,19 @@ class Link:
                 if not data:
                     raise self._gone(p, err)
                 heard = time.monotonic()
-                *full, lines = (lines + data).split(b"\n")
-                if len(lines) > LINE_MAX:
-                    raise _End("짝의 말이 너무 길다")
-                for ln in full:
-                    self._heard(ln)
+                try:
+                    for row, tail in frames.feed(data):
+                        self._heard(row, tail)
+                        frames.loose = not self.linked  # 이어진 뒤에 말이 어긋나면 어디까지가 말인지 모른다
+                except pcagent.Refusal as e:
+                    raise _End(f"짝의 말이 틀렸다({e.reason})") from None
+                if self.mirror:
+                    self.mirror.flush()
 
-    def _heard(self, line):
-        try:
-            row = json.loads(line)
-        except ValueError:
-            return                                      # 로그인 셸이 찍은 글일 수 있다
-        if not isinstance(row, dict):
+    def _heard(self, row, data):
+        if "feed" in row:
+            if self.mirror and self.linked:
+                self.mirror.heard(row, data)
             return
         why = f"{row.get('reason') or row.get('code') or row.get('end') or '까닭 없음'}"
         if "blob" in row:
@@ -301,6 +380,8 @@ class Link:
         elif row.get("ok") is True and row.get("link") == 1:
             self.linked = True
             self.tell(LINKED)
+            if self.plain:
+                self.mirror.tell(f"짝의 pcagent 가 판 {row.get('version')} 이라 거울을 모른다 — 새것으로 바꿔야 한다")
 
     def _gone(self, p, err):
         """표준 출력이 닫혔다 → 까닭을 담은 `_End`."""
@@ -390,6 +471,11 @@ class Link:
             if bare and end.code == "no-socket":        # 짝이 `run/` 을 갖췄다 — 이제 소켓을 넘겨 본다
                 bare = False
                 continue
+            if end.code == "bad-request" and self.mirror and not self.plain:    # `feed=` 를 모르는 옛 짝 — DB 로 가는 길은 잇는다
+                self.plain = True
+                continue
+            if self.linked or end.refused:              # 그사이 짝이 새것이 됐을 수 있다
+                self.plain = False
             if not owner.state().here:                  # 짝이 먼저 알고 「거절」로 끝냈다 — 드물게 두드리는 쉼 없이 놓는다
                 continue
             bare = end.code == "bind"
@@ -410,6 +496,21 @@ def units():
 
 def loopback():
     return sitecfg.get("pc.loopback") is True
+
+
+def loopback_mirror():
+    return loopback() and sitecfg.get("pc.loopback_mirror") is True
+
+
+def _feeding(code):
+    """그 자리의 코드로 거울을 켤 수 있나 — 옛 배포 사본의 다리는 모르는 인자에 끝나고, 그러면 DB 로 가는 길까지 끊긴다."""
+    if not loopback_mirror():
+        return False
+    try:
+        with open(os.path.join(code, "pclink.py"), encoding="utf-8") as f:
+            return '"--feed"' in f.read()
+    except OSError:
+        return False
 
 
 def _code_dir():
@@ -443,7 +544,8 @@ def unit_states():
 
 def _start(name, code):
     door = name == units()[0]
-    script = ["dbdoor.py", "serve"] if door else ["pclink.py", "run", "--name", LOOP, "--target", "localhost", "--loopback"]
+    script = ["dbdoor.py", "serve"] if door else ["pclink.py", "run", "--name", LOOP, "--target", "localhost", "--loopback",
+                                                                   *(["--feed"] if _feeding(code) else [])]
     argv = ["systemd-run", "--user", "--quiet", "--collect", f"--unit={name}",
             f"--description=관제소 {'DB 문' if door else '다리(자기에게)'}", f"--working-directory={code}",
             # 다리만 신호를 받아야 짝이 링크를 걷을 틈이 있다. 되살리기에 상한을 두지 않는다 — 문이 없으면 배치와 머지가 모두 선다.
@@ -497,13 +599,16 @@ def _turn_off():
     bad = [w for w in (_stop(link), _stop(door)) if w]
     if bad:
         return "; ".join(bad)
+    if why := _drop_mirror():
+        return why
     with contextlib.suppress(FileNotFoundError):
         os.unlink(run_path(MARK))
     return ""
 
 
-def _turn_on(again=False):
-    """둘이 떠 있게 한다. `again` 이면 떠 있어도 새로 띄운다 — `systemctl restart` 는 옛 명령줄을 되풀이해 새 배포의 인자를 모른다."""
+def _turn_on(again=False, refeed=False):
+    """둘이 떠 있게 한다. `again` 이면 떠 있어도 새로 띄운다 — `systemctl restart` 는 옛 명령줄을 되풀이해 새 배포의 인자를 모른다.
+    거울을 켜거나 껐으면, 그리고 `refeed` 인데 거울의 코드가 바뀌었으면 다리만 다시 띄운다."""
     import claude_run
     if not claude_run.systemd_user_ok():
         return "systemd 사용자 인스턴스가 없어 DB 문과 다리를 못 띄운다 — site.toml 의 [pc] loopback 을 꺼라"
@@ -513,7 +618,13 @@ def _turn_on(again=False):
     door, link = units()
     if again or not os.path.exists(run_path(MARK)):     # 띄우기 앞에 적는다 — 띄우다 죽어도 끌 때 걷는다
         _make_run()
-        _write_json(run_path(MARK), {"units": [door, link], "at": _now(), "code": _code_print(code)})
+        _write_json(run_path(MARK), {"units": [door, link], "at": _now(), "code": _code_print(code), "feed": _marked().get("feed", "")})
+    was, feed = _marked(), _feed_print(code)
+    old = was.get("feed", "")
+    if bool(old) != bool(feed) or (again or refeed) and old != feed:
+        if why := _stop(link):                          # 표지를 그대로 둬 다음 점검이 다시 한다
+            return why
+        _write_json(run_path(MARK), {**was, "feed": feed})
     states, bad = {} if again else unit_states(), []
     for name in (door, link):
         if states.get(name) in _UP:
@@ -523,13 +634,41 @@ def _turn_on(again=False):
     if not why and not os.path.exists(run_path(dbdoor.ON_MARK)):
         with open(run_path(dbdoor.ON_MARK), "w", encoding="utf-8"):
             pass
+    if not why and not feed:
+        why = _drop_mirror() or ("배포 사본의 다리가 거울을 모른다 — 배포한 뒤에 켜진다" if loopback_mirror() else "")
     return why
 
 
-def _code_print(code):
+def _drop_mirror():
+    """거울을 껐으면 받아 둔 것을 지운다. 다리를 멈췄거나 거울 없이 다시 띄운 뒤에 부른다."""
+    if not os.path.lexists(os.path.join(mirror.root(), LOOP)):
+        return ""
+    try:
+        mirror.forget(LOOP)
+    except (OSError, ValueError) as e:
+        return f"자기 거울을 못 지웠다: {e}"
+    return ""
+
+
+def _marked():
+    """`units.json` 의 내용. 못 읽으면 빈 사전."""
+    try:
+        with open(run_path(MARK), encoding="utf-8") as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _feed_print(code):
+    """거울이 싣는 파일의 지문. 거울을 껐으면 빈 글이다 — 그 파일이 바뀌어도 아무것도 다시 안 띄운다."""
+    return _code_print(code, FEED_CODE) if _feeding(code) else ""
+
+
+def _code_print(code, names=UNIT_CODE):
     """문과 다리가 싣는 파일의 지문. 플러그인 표는 안 본다 — 새 표는 그것을 쓰는 여는 쪽이 깐다."""
     h = hashlib.sha256()
-    for name in UNIT_CODE:
+    for name in names:
         with contextlib.suppress(OSError), open(os.path.join(code, name), "rb") as f:
             h.update(name.encode() + b"\0" + f.read())
     return h.hexdigest()
@@ -537,12 +676,7 @@ def _code_print(code):
 
 def _same_code():
     """떠 있는 문과 다리가 지금 배포 사본과 같은 코드인가."""
-    try:
-        with open(run_path(MARK), encoding="utf-8") as f:
-            was = json.load(f).get("code")
-    except (OSError, ValueError, AttributeError):
-        return False
-    states = unit_states()
+    was, states = _marked().get("code"), unit_states()
     return bool(was) and was == _code_print(_code_dir()) and all(states.get(u) in _UP for u in units())
 
 
@@ -561,7 +695,7 @@ def _units_lock(wait):
         os.close(fd)
 
 
-def _apply(wait, again=False):
+def _apply(wait, again=False, refeed=False):
     if wdhome.in_pytest() and wdhome.is_default():
         return ""                                       # 시험이 이 PC 의 진짜 유닛에 닿지 않게
     want = loopback() and owner.state().here
@@ -570,7 +704,7 @@ def _apply(wait, again=False):
     with _units_lock(wait) as mine:
         if not mine:
             return ""
-        return _turn_on(again) if want else _turn_off()
+        return _turn_on(again, refeed) if want else _turn_off()
 
 
 def ensure():
@@ -588,9 +722,9 @@ def ensure():
 def restart(if_changed=False):
     """띄워 둔 것이 있으면 둘 다 새 코드로 다시 띄운다(문 먼저) → 못 한 까닭. 띄운 적이 없으면 아무것도 안 한다.
 
-    `if_changed` 면 문과 다리의 코드가 그대로일 때 두고 간다. 배포가 이렇게 부른다 — 배포마다 도는 프로그램의 연결을 끊지 않는다."""
+    `if_changed` 면 문과 다리의 코드가 그대로일 때 두고 간다(거울의 코드만 바뀌었으면 다리만). 배포가 이렇게 부른다 — 배포마다 도는 프로그램의 연결을 끊지 않는다."""
     if if_changed and loopback() and owner.state().here and os.path.exists(run_path(MARK)) and _same_code():
-        return ""
+        return _apply(wait=True, refeed=True)
     return _apply(wait=True, again=True)
 
 
@@ -625,7 +759,13 @@ def links():
         except (OSError, ValueError):
             row = None
         row = row if isinstance(row, dict) else {"why": "상태 파일을 못 읽었다"}
-        out.append({"name": f[5:-5], "state": "", "why": "", "since": "", **row, "alive": _held(run_path(f[:-5] + ".lock"))})
+        row = {"name": f[5:-5], "state": "", "why": "", "since": "", **row, "alive": _held(run_path(f[:-5] + ".lock"))}
+        m = row.get("mirror")
+        if isinstance(m, dict) and not m.get("why") and row["alive"] and row["state"] == LINKED:
+            got = mirror.live(f[5:-5])                  # 디스크가 차면 다리가 까닭을 이 파일에도 못 적는다
+            if got.lost and got.age is not None:
+                row["mirror"] = {**m, "why": f"산 목록이 {got.age:.0f}초째 안 온다"}
+        out.append(row)
     return out
 
 
@@ -643,7 +783,7 @@ def status():
     """지금. `ok` 는 켜졌으면 문과 loopback 다리가 다 되는 것, 껐으면 걷을 것이 안 남은 것이다."""
     o, on = owner.state(), loopback()
     marked = os.path.exists(run_path(MARK))
-    got = {"loopback": on, "here": o.here, "gen": o.gen, "owner": o.owner, "error": o.error,
+    got = {"loopback": on, "mirror": loopback_mirror(), "here": o.here, "gen": o.gen, "owner": o.owner, "error": o.error,
            "units": unit_states() if marked else {}, "door": _listening("door.sock"), "db": _listening("db.sock"), "links": links()}
     loop = next((x for x in got["links"] if x["name"] == LOOP), None)
     got["ok"] = bool(got["door"] and got["db"] and loop and loop["alive"] and loop["state"] == LINKED) if on and o.here else not marked
@@ -726,18 +866,22 @@ def report(since=""):
 def main(argv):
     """`python3 pclink.py run --name <이름> --target <ssh 자리> …` 다리 하나. 유닛이 부른다."""
     import config
+    import pcagent
     ap = argparse.ArgumentParser(prog="pclink.py")
     ap.add_argument("what", choices=["run"])
     ap.add_argument("--name", required=True)
     ap.add_argument("--target", required=True)
     ap.add_argument("--loopback", action="store_true")
+    ap.add_argument("--feed", action="store_true", help="그 PC 의 세션 파일을 거울로 받는다")
     ap.add_argument("--key", default="")
     ap.add_argument("--ssh-config", default="")
     a = ap.parse_args(argv)
     if not a.name.replace("-", "").replace("_", "").isalnum() or not a.name.isascii():
         ap.error("이름은 영문자와 숫자와 - _ 만 쓴다")
+    if a.feed and not pcagent._LINK_FEED_RE.fullmatch("feed=" + a.name):
+        ap.error("거울을 받는 다리의 이름은 PC 이름의 꼴이다(소문자와 숫자와 -)")
     dbdoor.beside("다리")                                # 작은 사본을 DB 파일에서 바로 짓는다
-    return Link(a.name, a.target, loopback=a.loopback, key=a.key, ssh_config=a.ssh_config, ssh=config.PC_SSH_BIN).run()
+    return Link(a.name, a.target, loopback=a.loopback, key=a.key, ssh_config=a.ssh_config, ssh=config.PC_SSH_BIN, feed=a.feed).run()
 
 
 if __name__ == "__main__":

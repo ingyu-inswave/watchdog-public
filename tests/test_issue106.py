@@ -415,3 +415,17 @@ def test_registry_failure_is_fail_closed(conn, monkeypatch, tmp_path):
     assert line.startswith("launch-blocked") and "레지스트리" in line
     assert any("[재발사 차단]" in e["text"] for e in tracker.logs(conn, iid))
     assert len(sent) == 1
+
+
+def test_unsavable_value_is_refused_in_place_and_keeps_the_input(conn):
+    """저장소가 거절하는 값(기술지원 주소의 꼴, 모르는 상태)은 말없이 돌려보내지 않고 까닭과 친 글을 그린다 — 브리프도 안 바뀐다."""
+    pid = tracker.project_create(conn, "pj-url", "이름")
+    good = dict(token="T", name="새 이름", app_id="", brief="새 브리프", note="메모")
+    for bad, why in ((dict(state="active", support_url="ftp://x/1"), "기술지원"), (dict(state="없는상태", support_url=""), "상태")):
+        code, page, loc = projects.handle_edit("pj-url", _form(**good, **bad))
+        assert (code, loc) == (200, "") and why in page and "저장하지 못했다" in page
+        assert "새 브리프" in page and 'value="새 이름"' in page and 'value="메모"' in page and "data-draft-redrawn" in page
+        assert ui.hidden("token", "T") in page
+        row = tracker.project_get(conn, "pj-url")
+        assert row["name"] == "이름" and not row["brief"]
+    assert tracker.project_revs(conn, pid) == []

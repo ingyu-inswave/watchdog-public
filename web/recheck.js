@@ -39,11 +39,17 @@
     var g=go(f),b=q(f,'[data-rc-go]'),busy={},at=chosen(f),d=q(f,'[data-rc-day]');
     try{busy=JSON.parse(f.getAttribute('data-busy')||'{}');}catch(e){}
     if(d)d.textContent=q(f,'input[value=pick]').checked&&at?(busy[at]?'그날 챙길 것 '+busy[at]+'건 · ':'')+say(at):'';
+    var s=q(f,'input[name=since]'),in_=q(f,'[data-rc-sn-in]');
+    if(in_.hidden&&s.value!==s.defaultValue){in_.hidden=false;q(f,'[data-rc-sn]').parentNode.hidden=true;}      /* 되살린 첫날 — 고친 날이 숨지 않게 */
     q(f,'[data-rc-lab]').textContent=g[0];
     b.disabled=!!f._busy||!g[1];
   }
   function up(e){var f=e.target.closest&&e.target.closest('form[data-rc-do=set]');if(f)sync(f);}
   document.addEventListener('input',up);document.addEventListener('change',up);
+  /* 기기에 남은 글(web/keep.js)은 사건 없이 서고 걷힌다 — 되살린 뒤(창은 web/resv.js `fill` 이, 화면 한 장은 `pageshow`)와 「비우기」 뒤에 다시 맞춘다 */
+  function all(){[].forEach.call(document.querySelectorAll('form[data-rc-do=set]'),sync);}
+  document.addEventListener('click',function(e){if(e.target.closest&&e.target.closest('form[data-rc-do=set] .kp-x'))setTimeout(all,0);},true);
+  window.addEventListener('pageshow',function(){setTimeout(all,0);});
   document.addEventListener('click',function(e){
     var t=e.target;if(!t.closest)return;
     var sn=t.closest('[data-rc-sn]');
@@ -128,6 +134,7 @@
     }).then(function(x){
       lock(f,false);
       if(x.j.page){HTMLFormElement.prototype.submit.call(f);return;}      /* 판 밖 등록 경고 — 폼 그대로 보내 경고 화면을 거친다 */
+      if(x.j.ok&&window.wdKeep)window.wdKeep.done(f);
       if(!x.j.ok){refuse(f,head,x.j.said,x.code===409);return;}
       land(n,x.j.head||head,kind==='done'?DONE:x.j.said,x.j.undo,f.action,token,!!root);
     },function(){
@@ -135,5 +142,5 @@
     });
   });
 
-  window.wdRecheck={sync:sync,go:go};
+  window.wdRecheck={sync:sync,go:go,all:all};
 })();

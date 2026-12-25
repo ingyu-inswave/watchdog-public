@@ -247,7 +247,8 @@ def test_menu_admin_and_publisher_has_both_sections_everywhere(team, pub):
     defaults.put(c, EFFORT, "high")
     html = _page()
     rows = len(re.findall(r'<div class="field set-row[^>]* data-fk="', html))
-    assert len(_menus(html)) == rows - 1 > 100 and "<summary" not in _row(html, "copy.pc")      # PC 이름은 관제소마다 다르다(`defaults.per_console`)
+    assert len(_menus(html)) == rows - 2 > 100      # 팀이 못 내려 주는 두 칸에는 ⋯ 가 없다(`defaults.per_console`)
+    assert "<summary" not in _row(html, "copy.pc") and "<summary" not in _row(html, "app.files_scope")
     menu = _menu(_row(html, EFFORT))
     assert 'aria-label="effort — 팀에 걸기 · 공장값으로 담기 메뉴"' in menu
     assert ui.tip("팀에 걸기 · 공장값으로 담기") in menu
@@ -312,7 +313,7 @@ def test_section_hooks_and_states(conn, pub):
 
 def test_every_asked_cell_is_off_with_its_reason(conn, pub):
     ctx = fv.context(conn)
-    assert len(teamset_notes.ASK) == 47
+    assert len(teamset_notes.ASK) == 48
     for key in teamset_notes.ASK:
         sec = fv.section(ctx, conn, "spec", key, force=True)
         btn = re.search(r'<button[^>]*data-fa="put"[^>]*>', sec).group(0)

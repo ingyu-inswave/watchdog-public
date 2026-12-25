@@ -13,6 +13,8 @@
 - 권한 요청 변경(이슈 #20020): 열린 요청 집합(`perm_ask` 의 권한 요청 가운데 마감 전이고 훅의 맥박이 `PERM_STALE_S` 안인 것)을 앞
   것과 비교한다 → 낱말 `perms` 와 그 세션의 이슈 번호. 맥박이 끊기는 것은 쓰기가 아니라 시간이 지나는 일이라, 아는 요청이 있는 동안은
   커밋이 없어도 회차마다 시계로 다시 본다. 맥박을 적는 커밋은 집합을 안 바꾸니 낱말이 없다.
+- 닿지 않는 PC 변경(이슈 #20676): `lost_from` 으로 건 함수가 내는 이름의 모음이 앞 것과 다르면 낱말 `issues` 와, 드나든 PC 에 세션이 있는
+  안 끝난 이슈의 번호다. 끊기는 것은 쓰기가 아니라 시간이 지나는 일이라 커밋이 없어도 회차마다 본다. 끊겨 있는 동안은 모음이 그대로라 조용하다.
 - 로그만 바뀐 것(`tbl='log'`)은 낱말을 만들지 않는다 — 세션이 쉼 없이 로그를 써서 화면이 쉼 없이 다시 받게 된다.
 
 바뀐 것이 있으면 `seq` 를 하나 올리고 고리(최근 `KEEP` 건)에 `(seq, kinds, iids)` 를 넣고 기다리는 요청을 깨운다.
@@ -24,11 +26,12 @@
 
 미리 짓기 손잡이(이슈 #20060 판 3, 계획 작업 2) — 지어 둔 본문이 낡았는지는 `seq` 가 아니라 DB 번호 `dv_key()` =
 (연결 회차, `data_version`)로 가른다. `seq` 는 로그·열람·머지 요청 쓰기에 오르지 않는다. `fail` 뒤 새 연결의 dv 는 옛 값과
-겹칠 수 있어 연결을 열 때마다 회차(`_gen`)를 올린다. dv 가 바뀐 회차마다 `on_dv` 콜백(모듈 `on_change`)을 부른다.
+겹칠 수 있어 연결을 열 때마다 회차(`_gen`)를 올린다. dv 나 닿지 않는 PC 가 바뀐 회차마다 `on_dv` 콜백(모듈 `on_change`)을 부른다.
 
 재는 줄(이슈 #20060 설계 2.1) — `GET /fresh?move=` 는 화면이 자기 이동 시간을 싣는 질의다. `move_mark` 가 정해진
 낱말과 범위 안 정수로 다시 짓고 콘솔 `_log` 가 `ops.log` 꼬리 ` move=` 로 남긴다. 답(`reply`)은 그대로다.
 """
+import json
 import os
 import sqlite3
 import threading
@@ -66,12 +69,17 @@ _MOVE_KEYS = ["page", "how", "bf", "paint", "ttfb"]
 _PERM_SQL = ("SELECT id, session_id, COALESCE(seen_at, created_at), expires_at FROM perm_ask"
              " WHERE can_answer=0 AND state='pending'")
 _PERM_IID_SQL = "SELECT issue_id FROM issue_session WHERE claude_sid=? OR bg_id=? ORDER BY id DESC LIMIT 1"
+# 그 PC 들의 세션이 붙은 이슈 — 끝난 이슈만 뺀다. 일반 대화는 `issue_task` 에 없으니 「끝난 것에 없다」로 물어야 함께 온다.
+_PC_IID_SQL = ("SELECT DISTINCT s.issue_id FROM issue_session s WHERE s.pc IN (SELECT value FROM json_each(?))"
+               " AND NOT EXISTS (SELECT 1 FROM issue_task t WHERE t.id=s.issue_id AND t.state='done')")
 _DEC_SQL = "SELECT id, issue_id, deferred_at IS NULL FROM issue_decision WHERE state='open'"
 
 
 class Watcher:
-    def __init__(self, path, *, keep=KEEP, boot=BOOT, clock=time.time, on_dv=None):
+    def __init__(self, path, *, keep=KEEP, boot=BOOT, clock=time.time, on_dv=None, lost=None):
         self._clock = clock
+        self._lost = [] if lost is None else lost       # 닿지 않는 PC 의 이름들을 내는 함수(`lost_from`) — 없으면 안 본다
+        self._gone = None               # 앞 회차의 그 이름들
         # dv 가 바뀐 회차마다 부르는 콜백 `fn(dv_key)` — 예외는 삼킨다. `start_thread` 는 모듈의 `_ON` 을 그대로 넘긴다.
         self.on_dv = [] if on_dv is None else on_dv
         self._gen = 0                   # 연결 회차 — 연결을 열 때마다 +1
@@ -110,15 +118,32 @@ class Watcher:
     def poll(self):
         """한 회차. 바뀐 것이 있어 `seq` 를 올렸으면 True. 첫 회차(또는 `fail` 뒤 첫 회차)는 바탕만 잡는다.
 
-        dv 가 바뀌었으면(바탕을 잡는 회차도) `on_dv` 를 부른다 — `_lock` 을 놓은 뒤에 부른다. 콜백이 감시기를 다시
+        dv 나 닿지 않는 PC 가 바뀌었으면(dv 는 바탕을 잡는 회차도) `on_dv` 를 부른다 — `_lock` 을 놓은 뒤에 부른다. 콜백이 감시기를 다시
         불러도(`stamp(sync=True)`) 막히지 않고, 요청 스레드의 들머리 sync 를 붙잡지 않게."""
         with self._lock:
             was = self._key
             moved = self._poll()
+            gone = self._pcs()
             key = self._key
-        if key is not None and key != was:
+        if key is not None and (key != was or gone):
             self._fire(key)
-        return moved
+        return moved or gone
+
+    def _pcs(self):
+        """닿지 않는 PC 의 모음이 앞 회차와 달라졌나 — 달라졌으면 `seq` 를 올린다. 못 읽은 회차는 앞 값을 둔다."""
+        try:
+            now = frozenset(x for fn in self._lost for x in fn())
+        except Exception:  # noqa: BLE001 — DB 감시까지 세우지 않는다
+            return False
+        was, self._gone = self._gone, now
+        if was is None or was == now:
+            return False
+        try:
+            iids = {x[0] for x in self._conn.execute(_PC_IID_SQL, (json.dumps(sorted(was ^ now)),))}
+        except sqlite3.Error:
+            iids = ()
+        self._push({"issues"}, iids)
+        return True
 
     def _fire(self, key):
         for fn in list(self.on_dv):
@@ -134,16 +159,17 @@ class Watcher:
     def snap(self):
         """`begin` 몫 — 한 회차를 돌린 그 순간의 ((boot, seq), dv_key). `stamp(sync=True)` 와 같은 회차에서 둘을 함께 잡는다."""
         with self._lock:
-            was = self._key
+            was, gone = self._key, False
             ok = True
             try:
                 self._poll()
+                gone = self._pcs()
             except Exception:  # noqa: BLE001 — 그리기를 막지 않는다. 다음 회차가 다시 잰다
                 ok = False
             key = self._key
             with self._cond:
                 st = self.boot, self.seq
-        if key is not None and key != was:
+        if key is not None and (key != was or gone):
             self._fire(key)
         # 못 잰 회차의 DB 번호는 None 이다 — 앞 회차 값을 내면 그 뒤 커밋을 못 본 채 지어 둔 본문이 「같은 DB」로 나간다
         return st, (key if ok else None)
@@ -253,6 +279,7 @@ _IDLE = Watcher("", boot=BOOT)   # 감시기를 안 띄운 프로세스(시험·
 _W = None
 # `on_change` 로 건 콜백. 띄운 감시기는 이 목록 자체를 `on_dv` 로 쥔다 — 감시기 앞뒤 어느 쪽에서 걸어도 닿는다.
 _ON = []
+_LOST = []                       # `lost_from` 으로 건 함수 — `_ON` 과 같이 감시기가 목록 자체를 쥔다
 # 요청 들머리에 잡은 번호(`begin`). 화면은 DB 를 다 읽은 뒤에 `<body>` 를 그리므로, 그 끝에서 재면 그리는 사이에
 # 커밋된 쓰기를 「본 것」으로 싣고도 그리지 않는다 — 첫 긴 대기가 그 쓰기를 영영 안 민다.
 _REQ = threading.local()
@@ -302,8 +329,14 @@ def dv_key():
 
 
 def on_change(fn):
-    """dv 가 바뀐 회차마다 `fn(dv_key)` 를 부르게 건다. 감시기를 띄우기 전에 걸어도 된다. 예외는 감시기가 삼킨다."""
+    """dv 나 닿지 않는 PC 가 바뀐 회차마다 `fn(dv_key)` 를 부르게 건다. 감시기를 띄우기 전에 걸어도 된다. 예외는 감시기가 삼킨다."""
     _ON.append(fn)
+    return fn
+
+
+def lost_from(fn):
+    """닿지 않는 PC 의 이름들을 내는 `fn()` 을 건다(이슈 #20676). 회차마다(0.5초, 요청 들머리) 부르니 싸야 한다."""
+    _LOST.append(fn)
     return fn
 
 
@@ -320,7 +353,7 @@ def _loop(w, *, sleep=time.sleep):
 def start_thread(path):
     """감시기를 세우고 데몬 스레드 `fresh-watcher` 로 돌린다."""
     global _W
-    _W = Watcher(path, on_dv=_ON)
+    _W = Watcher(path, on_dv=_ON, lost=_LOST)
     th = threading.Thread(target=_loop, args=(_W,), name="fresh-watcher", daemon=True)
     th.start()
     return th

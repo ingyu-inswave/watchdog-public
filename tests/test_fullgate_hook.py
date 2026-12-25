@@ -1,4 +1,4 @@
-"""이슈 #20708 — 같은 이슈의 하루 둘째 전체 시험에 까닭을 묻는 Bash 훅(`lib/fullgate.py`, `worktree-archive-guard.py` 가 부른다).
+"""이슈 #20708 — 같은 이슈가 24시간 안에 다시 부르는 전체 시험에 까닭을 묻는 Bash 훅(`lib/fullgate.py`, `worktree-archive-guard.py` 가 부른다).
 
 여기의 명령 글은 `full_run` 이 가를 글일 뿐이고 실행하지 않는다. 관제소는 대역이다 — 진짜 콘솔에 닿지 않는다."""
 import importlib.machinery
@@ -51,6 +51,10 @@ def _load_guard():
     'bash -c "cd /w && bin/pc-run claude-test --pc lg"',
     "systemd-run --user --unit x bash -c 'bin/pc-run claude-test > /tmp/l 2>&1'",
     'systemd-run --user --collect -- bash -lc "python3 bin/pc-run claude-test --ref $H --label \\"i1 full\\""',
+    # 변수는 pc-run 몫의 인자와 방향 바꾸기에만 있다 — 시험 도구에 넘기는 인자는 다 읽힌다
+    'bin/pc-run claude-test --pc lg --ref $(git rev-parse HEAD) --label "$LBL" -- --no-stop > $L 2>&1; echo rc=$?',
+    "WATCHDOG_PERSONAL_SRC=$HOME/p python3 bin/claude-test > $CLAUDE_JOB_DIR/tmp/full.txt 2>&1",
+    "(date +%s; bin/pc-run claude-test --pc lg --label base; echo rc=$?; date +%s) > $L 2>&1",
 ])
 def test_full_run_commands(cmd):
     assert fg.full_run(cmd)
@@ -80,6 +84,14 @@ def test_full_run_commands(cmd):
     "env | grep claude-test",
     "echo \"bash -c 'bin/claude-test'\"",
     "bash -c 'true' bin/claude-test",
+    # 시험 도구 인자를 변수·명령 치환으로 지었다 — `--rerun` 인지 알 수 없어 막지 않는다(2026-12-24 밤 실제 세션에서 막힌 두 꼴)
+    'A=(); while read -r n; do A+=(--rerun "pytest=$n"); done < f; for i in 1 2 3; do timeout 110 ~/w/bin/pc-run claude-test '
+    '--pc lg --ref $(git rev-parse HEAD) --label "#1 다시" -- "${A[@]}" > $L 2>&1; rc=$?; break; done',
+    'bin/pc-run claude-test --ref $(git rev-parse HEAD) --label "i1 rerun" -- $(for t in "tests/test_a.py::test_b" '
+    '"tests/test_c.py::test_d[x-y]"; do echo "--rerun pytest=$t"; done) > $T/rerun.log 2>&1; cat $T/rerun.log',
+    'python3 bin/claude-test "$@"',
+    "bin/pc-run claude-test --pc lg -- $ARGS",
+    "bin/pc-run claude-test -- `cat args.txt`",
 ])
 def test_not_full_run_commands(cmd):
     assert not fg.full_run(cmd)
@@ -138,7 +150,7 @@ def test_decide_denies_on_ask_with_the_three_ways_out():
     out = fg.decide(_data(), NO_TREE, _answer(ASK))["hookSpecificOutput"]
     assert out["hookEventName"] == "PreToolUse" and out["permissionDecision"] == "deny"
     text = out["permissionDecisionReason"]
-    assert text.startswith("Blocked: issue #7 already finished a full test run today (10:31, 32 min, rc=1).")
+    assert text.startswith("Blocked: issue #7 already finished a full test run in the last 24 hours (12-24 10:31, 32 min, rc=1).")
     for part in ("--rerun", "--only precheck", "WATCHDOG_FULL_WHY='<one sentence saying why, at least 10 characters>'"):
         assert part in text
 

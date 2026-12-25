@@ -3,6 +3,8 @@
 - 폰 목록은 `applink.phones` 가 주는 꼴이다 — 토큰 해시·허가증·잠그는 열쇠는 거기서 이미 빠져 있어 이 모듈은 받은 칸만 그린다.
 - 알림이 안 오는 폰은 까닭을 사람 말로 적는다(`push_err` 낱말 → `WHY`). 모르는 낱말은 낱말을 싣지 않고 한 줄로 갈음한다.
 - 폰 줄 아래 「쓰면서 확인된 것」은 앱이 스스로 잰 것(`marks`)을 접어 보인다.
+- 그 아래 「옮긴 파일 지우기」 한 줄(이슈 #20704, `files_line`)은 `phonefiles.summary` 를 접어 보인다. 누르는 것은 없다. 도메인으로 연 화면
+  (`direct=False`)에는 수와 때만 싣는다 — 폴더, 파일, 도구 이름과 사본 자리는 여기서 빼야 팀 서버를 안 지난다.
 - 끊기는 제 폼으로 `POST /settings/app/off` 를 쏜다(토큰은 본문 필드, 처리는 `console._post_app_off`) — 이미 끊긴 폰이어도 같은 데로 돌아온다.
 - 「폰 잇기」(판 2, 장면 12): 단추 하나와 닫힌 칸을 그린다. QR·코드·남은 초는 `web/appqr.js` 가 펼칠 때 `POST /api/app/qr` 로 받아 채운다 —
   카드를 그릴 때는 그림도 코드도 싣지 않는다. 주소가 못 잇는 꼴이면(`applink.join_info` 의 `why`) 단추 대신 까닭과 고치는 길을 서버가 그린다.
@@ -12,6 +14,7 @@
 """
 import datetime
 
+import phonefiles
 import ui
 
 OFF_PATH = "/settings/app/off"
@@ -91,6 +94,121 @@ def _marks_html(phone, now):
             f'<ul>{lines}</ul>{late}</details>')
 
 
+# ── 「옮긴 파일 지우기」 한 줄(이슈 #20704 판 1) ─────────────────────────────────────────────
+
+FILES_NAME = "옮긴 파일 지우기"
+FILES_LATE = datetime.timedelta(hours=72)         # 이보다 오래 안 보냈으면 때 조각이 경고다
+FILES_NOACCESS = "폰의 파일 접근이 꺼져 멈춤"
+FILES_OFF = "폰에서 껐거나 보낼 곳을 바꿨다"
+FILES_UNREAD = "지금 못 읽었다"
+# 그 폰의 `summary` 를 못 읽었을 때 `settings_page._app_card` 가 싣는 값
+UNREAD = {"unread": True}
+FILES_RELAYED = "폴더와 파일 이름은 관제소를 도메인이 아닌 직접 주소로 열어야 보인다"
+# 못 읽는 폴더 — 개수 대신 까닭. 파일 접근이 꺼진 것은 접힌 줄이 말한다
+FOLDER_BAD = {"missing": "폰에 이 폴더가 없다", "unreadable": "폰이 이 폴더를 못 읽었다"}
+
+
+def _local(raw):
+    """`phonefiles` 가 주는 오프셋 붙은 때 → 지역 시각(오프셋 없이). `now` 와 빼고 날짜를 견주려면 같은 꼴이어야 한다."""
+    return datetime.datetime.fromisoformat(raw).astimezone().replace(tzinfo=None)
+
+
+def _clock(raw, now):
+    """오늘이면 시각만, 그 앞은 월일과 시각(해가 다르면 해까지)."""
+    at = _local(raw)
+    return at.strftime("%H:%M") if at.date() == now.date() else ui.fmt_dt(raw, now=now)
+
+
+def _size(n):
+    """파일 크기 — 폰 화면과 같은 셈(1MB = 1,000,000바이트, 10MB 아래는 소수 한 자리)."""
+    mb = n / 1e6
+    if mb >= 999.5:
+        return f"{mb / 1000:.1f}GB"
+    return f"{max(mb, 0.1):.1f}MB" if mb < 9.95 else f"{round(mb)}MB"
+
+
+def _warn(text):
+    return f'<span class="wn">{ui.esc(text)}</span>'
+
+
+def _sent_piece(got, now):
+    """「폰이 16:10 에 보냄」 — 72시간을 넘겼으면 며칠 전인지까지 경고로 말한다. 때를 못 읽는 값이면 빈 글."""
+    if not got["beat_at"]:
+        return ""
+    at = _local(got["beat_at"])
+    gap = now - at
+    if gap > FILES_LATE:
+        return _warn(f"폰이 마지막으로 보낸 때 {gap.days}일 전({ui.fmt_dt(got['beat_at'], now=now)})")
+    day = (now.date() - at.date()).days
+    when = _clock(got["beat_at"], now) if day != 1 else f"어제 {at:%H:%M}"
+    return ui.esc(f"폰이 {when} 에 보냄")
+
+
+def _head_pieces(got, now):
+    """접힌 줄의 조각들(이미 이스케이프했다) — 수와 때만이라 도메인으로 연 화면에도 그대로 간다."""
+    pieces = [FILES_NAME, _warn(FILES_NOACCESS) if got["noaccess"] else "", f"폴더 {got['n_folders']}개",
+              "" if got["noaccess"] else f"파일 {got['n_files']}개", _sent_piece(got, now),
+              f"부탁 {got['wait']}건 기다림" if got["wait"] else ""]
+    return " · ".join(f'<span class="pt">{x}</span>' for x in pieces if x)
+
+
+def _li(a, b, c="", d=""):
+    """펼친 줄의 네 칸(이름, 말, 수나 크기, 때) — 넘기는 값은 이미 이스케이프했다."""
+    return f'<li><span>{a}</span><span>{b}</span><span class="r num">{c}</span><span class="r num">{d}</span></li>'
+
+
+def _folder_li(f, noaccess):
+    path = ui.esc(f["path"])
+    if f["state"] in FOLDER_BAD:
+        return _li(path, _warn(FOLDER_BAD[f["state"]]))
+    kind = f'{", ".join(f["types"])} · {"7일 보관" if f["keep"] else "바로 지움"}'
+    return _li(path, ui.esc(kind), "" if noaccess else f'{int(f["n"])}개')
+
+
+def _ask_word(a):
+    """결과 한 낱말과 그림 — 남긴 것(「달라서 남김」·「못 지움」)은 경고색."""
+    state = a["state"]
+    text = ui.esc(phonefiles.RESULT_TEXT.get(state, state))
+    if state == "differs":
+        return f'<span class="wn">{ui.icon("info")}{text}</span>'
+    if state == "failed":
+        return f'<span class="wn">{ui.icon("warning")}{text}</span>'
+    if state == "gone":
+        return ui.icon("remove") + text
+    return ui.icon("delete") + text + (" · 폰에서 되살림" if a["restored_at"] else "")
+
+
+def _ask_li(a, now):
+    name = ui.esc(a["name"])
+    if a["place"]:
+        name += f'<span class="pl">PC 사본 {ui.esc(a["place"])}</span>'      # 받은 글자 그대로 — 링크가 아니다
+    why = f' · {ui.esc(phonefiles.WHY_TEXT.get(a["why"], a["why"]))}' if a["why"] else ""
+    return _li(name, f'{_ask_word(a)}{why} · {ui.esc(a["tool"])}', _size(a["size"]),
+               ui.esc(_clock(a["done_at"], now)) if a["done_at"] else "")
+
+
+def files_line(got, direct, now):
+    """폰 줄 아래의 「옮긴 파일 지우기」 — `got` 은 `phonefiles.summary` 의 값이고 None(한 번도 안 켰다)이면 빈 글이다. `direct` 가 거짓이면
+    (도메인으로 연 화면) 수와 때만 든 펴지지 않는 줄이다. 끈 폰과 못 읽은 폰(`UNREAD`)도 펴지지 않는 한 줄이다."""
+    if got is None:
+        return ""
+    if got.get("unread"):
+        return f'<span class="app-fl-off num">{FILES_NAME} · {FILES_UNREAD}</span>'
+    now = now or datetime.datetime.now()
+    if not got["on"]:
+        at = f'({ui.fmt_dt(got["off_at"], now=now)})' if got["off_at"] else ""
+        return f'<span class="app-fl-off num">{FILES_NAME} · {FILES_OFF}{ui.esc(at)}</span>'
+    head = _head_pieces(got, now)
+    if not direct:
+        return f'<span class="app-fl-off num">{head}<span class="nt2">{FILES_RELAYED}</span></span>'
+    folders = "".join(_folder_li(f, got["noaccess"]) for f in got["folders"])
+    body = f'<p class="hd2">폴더</p><ul>{folders}</ul>' if folders else ""
+    if got["last"]:
+        rows = "".join(_ask_li(a, now) for a in got["last"])
+        body += f'<p class="hd2">최근 결과 {len(got["last"])}건</p><ul>{rows}</ul>'
+    return f'<details class="app-marks app-files"><summary class="num">{head}</summary>{body}</details>'
+
+
 def rec_page():
     """`/app/rec`(이슈 #20594 판 4) — 관제소 앱은 이 주소를 가로채 녹음 화면을 연다. 여기까지 온 것은 브라우저라 어디서 여는지만 말한다."""
     body = ('<div class="card apprec"><p class="empty">폰 녹음은 관제소 앱에서 연다</p>'
@@ -130,7 +248,7 @@ def _key_link():
     return f'<a class="app-fix" href="{ui.esc(ui.url(_doc(KEY_DOC)))}">놓는 방법</a>'
 
 
-def _row(token, p, now):
+def _row(token, p, now, direct):
     name = ui.esc(p.get("label") or "폰")
     made = ui.esc(ui.fmt_dt(p.get("created"), now=now))
     last = ui.esc(ui.ago(p.get("last_at"), now=now) or "아직 안 썼다")
@@ -150,7 +268,7 @@ def _row(token, p, now):
             f'<form method="post" action="{ui.esc(ui.addr(OFF_PATH))}">'
             f'<input type="hidden" name="token" value="{ui.esc(token)}"><input type="hidden" name="id" value="{int(p["id"])}">'
             f'<button class="app-btn dg" type="submit" aria-label="{name} 끊기">{ui.icon("link_off")}끊기</button></form></div></details>'
-            f'{_marks_html(p, now)}</li>')
+            f'{_marks_html(p, now)}{files_line(p.get("files"), direct, now)}</li>')
 
 
 def push_line(phones, own):
@@ -204,7 +322,7 @@ def _join_html(token, join):
             '<div class="app-jrow"><b class="app-k">폰 잇기</b>'
             f'<button type="button" class="app-btn pri" data-app-open aria-expanded="false" aria-controls="app-panel" hidden>{ui.icon("qr_code_2")}QR 띄우기</button>'
             '<noscript><p class="app-note">QR 띄우기는 스크립트가 켜져 있어야 한다</p></noscript>'
-            '<p class="app-note">팀에서 쓰는 관제소는 앱에서 로그인하면 되니 안 해도 된다</p></div>'
+            '<p class="app-note">팀에서 쓰는 관제소는 앱에서 로그인하면 이어진다. 「옮긴 파일 지우기」를 쓰려면 이 QR 도 한 번 찍는다</p></div>'
             '<div class="app-panel" id="app-panel" data-app-panel hidden>'
             '<div class="app-qrb" data-app-qr></div>'
             '<div class="app-jbody">'
@@ -220,10 +338,11 @@ def _join_html(token, join):
             '</div></div></div>')
 
 
-def settings_card(token, phones, now=None, head_tail="", join=None, own=False, team=""):
+def settings_card(token, phones, now=None, head_tail="", join=None, own=False, team="", direct=False):
     """설정 화면 「폰 앱」 카드(`settings_page._app_card` 가 「PC」 카드 뒤에 싣는다) — `<div class="card" id="sec-app">` 로 시작한다
     (절 이동 칩 시험이 그 꼴만 센다). `head_tail` 은 머리 제목 뒤에 붙는 조각(이미 이스케이프한 것). `join` 은 `applink.join_info()` 의 값,
-    `own` 은 이 관제소가 직접 보낼 키를 가졌나(`applink.own_push()`), `team` 은 팀 서버 주소(`teamapi.url()`)."""
+    `own` 은 이 관제소가 직접 보낼 키를 가졌나(`applink.own_push()`), `team` 은 팀 서버 주소(`teamapi.url()`). `direct` 는 도메인이 아닌
+    직접 주소로 연 화면인가 — 참일 때만 폰의 줄(`p["files"]`)에 폴더와 파일 이름을 싣는다. 안 주면 안 싣는다."""
     head = f'<div class="card" id="sec-app"><div class="card-head"><span class="card-title">폰 앱</span>{head_tail}</div>'
     import settings_page                                     # 함수 안 — 설정 화면이 이 모듈을 부른다
     lead = f'<p class="app-lead">{settings_page.card_lead("sec-app")}</p>'
@@ -231,7 +350,7 @@ def settings_card(token, phones, now=None, head_tail="", join=None, own=False, t
         body = ('<p class="app-empty"><b>아직 이은 폰이 없다.</b></p>'
                 '<p class="app-lead">폰의 관제소 앱에서 GitHub 로 로그인하거나, 위 「폰 잇기」의 QR 을 앱으로 찍으면 이어진다.</p>')
     else:
-        body = '<ul class="app-list">' + "".join(_row(token, p, now) for p in phones) + "</ul>"
+        body = '<ul class="app-list">' + "".join(_row(token, p, now, direct) for p in phones) + "</ul>"
     done = f'<p class="app-done" role="status" data-app-done hidden>{ui.icon("check_circle")}<span data-app-done-text></span></p>'
     return (head + lead + f'<div class="appset">{done}{_get_html(team)}{_join_html(token, join)}'
             f'<div class="app-phones" data-app-phones>{body}</div>{_push_html(phones, own)}</div></div>')

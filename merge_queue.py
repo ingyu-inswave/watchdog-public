@@ -3305,6 +3305,10 @@ def render_page(token, pushed=False, raced=False, show_all=False, agents=None, p
 
 def handle_run(rid, _form):
     ok, detail = run(rid)
+    if not ok and detail.startswith(merge_worker.LINE_WAIT):          # 실패가 아니다 — 불리면 워커가 잇는다(이슈 #20701)
+        return 200, ui.page(
+            "머지 큐", ui.alert("줄에 섰다", detail, "차례가 오면 저절로 머지한다")
+            + f'<p class="meta"><a href="{ui.base()}/merge">← 머지 큐로 돌아가기</a></p>', active="/merge"), ""
     if not ok:
         return 200, ui.page(
             "머지 큐", ui.alert("머지하지 못했다", detail,

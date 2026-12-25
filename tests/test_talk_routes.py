@@ -27,6 +27,7 @@ def env(monkeypatch):
     # 기다림 갈래는 캐시만 본다 — 두 갈래가 같은 목록을 봐야 agents `state` 가 도장을 흔들지 않는다
     monkeypatch.setattr(console, "peek_agents", lambda max_age=None: (sd.live(), 0))
     monkeypatch.setattr(console, "_registry_or_none", lambda: ([], ""))
+    monkeypatch.setattr(console, "_registry_shown", lambda: ([], ""))
     monkeypatch.setattr(console, "_agents_refresh_bg", lambda min_gap=0.0: None)
 
 
@@ -395,6 +396,7 @@ def task(env, tmp_path, monkeypatch):
                                                          *td.shell("b1", tk.z(10), cmd="python3 bench.py > a.log", out=str(out))])
     reg = [sd.reg(status="shell", started_at=tk.ms(0))]
     monkeypatch.setattr(console, "_registry_or_none", lambda: (reg, ""))
+    monkeypatch.setattr(console, "_registry_shown", lambda: (reg, ""))
     return iid, path, out, reg
 
 
@@ -462,6 +464,7 @@ def test_task_detail_is_scoped_to_this_issue_and_process(task, tmp_path, monkeyp
         del reg[0]                                                                 # 세션이 꺼졌다
         assert ask(iid, sd.SID, "b1") == (404, "")
         monkeypatch.setattr(console, "_registry_or_none", lambda: (None, "못 읽음"))
+        monkeypatch.setattr(console, "_registry_shown", lambda: (None, "못 읽음"))
         assert ask(iid, sd.SID, "b1") == (404, "")
 
 

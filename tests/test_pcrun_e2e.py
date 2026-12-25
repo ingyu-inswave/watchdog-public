@@ -3,7 +3,7 @@ import importlib.machinery
 import importlib.util
 import os, signal, subprocess, sys, time
 import pytest
-import config, console, pcs, pcagent, tracker
+import config, console, lineseat, pcs, pcagent, tracker
 from helpers import LiveConsole
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -113,6 +113,27 @@ def _rows():
         return [dict(r) for r in c.execute("SELECT * FROM pc_run ORDER BY id")]
     finally:
         c.close()
+
+@pytest.mark.parametrize("taken", [False, True])      # 부른 쪽이 자리를 집었으면(`running`) 도는 행으로 넘어온다
+def test_ticket_from_the_line_runs_on_the_called_pc(world, taken):
+    """자리를 받아 둔 쪽(머지 워커·배치)이 차례표를 주면 `pc-run` 은 줄을 다시 서지 않고 그 행으로 불린 PC 에서 돈다."""
+    conn = tracker.connect()
+    try:
+        now = time.time()
+        rid = lineseat.stand(conn, "merge:7", repo="demo", kind="demo-test", caller="merge", label="merge #7 feature",
+                             issue_id=None, now=now, tower=False, remote=True)
+        turn = pcs.run_turn(conn, rid, now=now, board=pcs.current_board(now), tower=False, remote=True, skip=[])
+        if taken:
+            assert lineseat.take(conn, rid, now=now) == "pc-a"
+    finally:
+        conn.close()
+    assert turn["pc"] == "pc-a"
+    env = {**world["env"], "WATCHDOG_LINE_TICKET": f"{rid}:pc-a"}
+    p = _pcrun({**world, "env": env}, "--priority", "merge", "--deadline", "100")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "job ran --here" in p.stdout
+    assert [(r["id"], r["pc"], r["state"], r["rc"]) for r in _rows()] == [(rid, "pc-a", "done", 0)]
+
 
 def test_green_and_red_go_to_the_pc_and_land_in_the_ledger(world):
     p = _pcrun(world, "--priority", "batch", "--deadline", "100", "--", "--no-stop")
@@ -307,6 +328,24 @@ def test_ref_is_parsed_into_opts():
     mod = _load_cli()
     assert mod.parse(["demo", "--ref", "abc1234"]).ref == "abc1234"
     assert mod.parse(["demo"]).ref == ""
+
+
+def test_late_ref_and_only_here_are_parsed_into_opts(monkeypatch, tmp_path):
+    mod = _load_cli()
+    monkeypatch.chdir(tmp_path)
+    o = mod.parse(["demo", "--ref-late", "refs/heads/develop", "--pin", "o/pin-sha", "--only-here", "--", "--x"])
+    assert (o.ref_late, o.pin, o.only_here, o.ref, o.extra) == ("refs/heads/develop", str(tmp_path / "o/pin-sha"), True, "", ["--x"])
+    o = mod.parse(["demo"])
+    assert (o.ref_late, o.pin, o.only_here) == ("", "", False)
+
+
+@pytest.mark.parametrize("argv", [["--ref-late", "refs/heads/main"], ["--pin", "p"], ["--ref", "abc1234", "--pin", "p"],
+                                  ["--ref", "abc1234", "--ref-late", "refs/heads/main", "--pin", "p"],
+                                  *(["--ref-late", bad, "--pin", "p"] for bad in ("main", "refs/tags/v1", "refs/heads/", "refs/heads/a~1", "refs/heads/a b"))])
+def test_late_ref_goes_only_with_a_pin_and_a_branch(argv, capsys):
+    mod = _load_cli()
+    assert mod.main(["pc-run", "demo", *argv]) == 2 and mod.main(["pc-run", "demo", "--priority", "merge", *argv]) == 69
+    assert "PC-RUN 사용법 — --" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("argv, rc", [(["--priority", "merge"], 69), (["demo", "--priority=merge", "--bogus"], 69),

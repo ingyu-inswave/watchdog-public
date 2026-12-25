@@ -207,6 +207,7 @@ def off_console(tmp_path_factory):
            if k not in ("WATCHDOG_PLUGINS", "WATCHDOG_PLUGIN_PATH")}
     env.update({"HOME": str(home), "WATCHDOG_TRACKER_DB": str(tmp / "t.db"),
                 "WATCHDOG_PLUGINS": "meetings", "WATCHDOG_PLUGIN_PATH": "",
+                "XDG_RUNTIME_DIR": str(home),        # 사용자 systemd 없음 — 세션 조회가 진짜 scope 를 안 띄운다(이슈 #20710)
                 "CHAT_SQL": chat.SCHEMA})
     p = subprocess.run([sys.executable, "-c", _OFF_PROBE], cwd=ghelpers.WD, env=env,
                        capture_output=True, text=True, timeout=180)

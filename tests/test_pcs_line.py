@@ -1,10 +1,12 @@
 """무거운 시험 한 줄의 원장 쪽(이슈 #20701, 설계 4.1·4.4) — 새 칸, 차례 주기(`run_turn`), API, 설정. 판정 자체는 `test_heavyline.py`."""
+import json
 import sqlite3
 import threading
 
 import pytest
 
 import config
+import defaults
 import heavyline
 import pcs
 import tracker
@@ -41,7 +43,7 @@ def _row(conn, rid):
 
 def test_old_db_gets_the_line_columns(tmp_path):
     path = str(tmp_path / "old.db")
-    new = ("came", "called", "waited", "line")
+    new = ("came", "called", "waited", "line", "waiter", "fired", "same", "rides")
     old = sqlite3.connect(path)
     old.execute("CREATE TABLE pc_run (id INTEGER PRIMARY KEY AUTOINCREMENT, pc TEXT NOT NULL DEFAULT '', "
                 "run_id TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL, kind TEXT NOT NULL, issue_id INTEGER, "
@@ -57,8 +59,8 @@ def test_old_db_gets_the_line_columns(tmp_path):
     finally:
         c.close()
     assert len(rows) == 1 and rows[0]["repo"] == "demo"
-    assert list(rows[0])[-4:] == list(new)
-    assert [rows[0][k] for k in new] == [0, 0, 0, ""]
+    assert list(rows[0])[-len(new):] == list(new)
+    assert [rows[0][k] for k in new] == [0, 0, 0, "", "", 0, "", 0]
 
 
 def test_came_is_when_the_merge_request_was_made(conn, monkeypatch, tmp_path):
@@ -213,6 +215,15 @@ def test_line_settings_reach_the_decision(conn):
     assert _turn(conn, back, board=BOARD)["pc"] == "tower"
 
 
+def test_bundle_and_join_settings(conn):
+    """묶기 두 칸(판 3) — 공장값은 넷까지 묶기와 같은 시험 한 번이고, 수는 1~4 만 받는다."""
+    assert defaults.get(conn, "line.bundle") == 4 and defaults.get(conn, "line.join") is True
+    assert all(defaults.accepts("line.bundle", v) for v in ("1", "4"))
+    assert not any(defaults.accepts("line.bundle", v) for v in ("0", "5", "x"))
+    tracker.setting_set(conn, "line.join", "0")
+    assert defaults.get(conn, "line.join") is False
+
+
 def test_after_merge_came_mixes_batch_and_session(conn):
     board = [_pc("lg")]
     old = _begin(conn)
@@ -276,6 +287,37 @@ def test_run_turn_api(conn, monkeypatch):
     assert (row["line"], row["called"], row["pc"], row["state"]) == ("", 0, "", "queued") and turn(id="999999")[0] == 404
 
 
+def test_asking_makes_the_row_an_attached_one(conn, monkeypatch):
+    """`pc-run` 이 붙어 묻기 시작한 자리는 펌프의 것이 아니다 — 줄이 켜졌든 꺼졌든 `waiter` 를 비운다."""
+    monkeypatch.setattr(pcs, "current_board", lambda now=None: BOARD)
+    for on in ("1", "0"):
+        tracker.setting_set(conn, "line.on", on)
+        rid = _begin(conn, "batch")
+        conn.execute("UPDATE pc_run SET waiter='job:3' WHERE id=?", (rid,))
+        conn.commit()
+        assert pcs.handle_api("run-turn", {"id": str(rid), "tower": "1", "remote": "1", "skip": ""}, "", now=NOW)[0] == 200
+        assert _row(conn, rid)["waiter"] == ""
+
+
+def test_a_bumped_merge_request_goes_first_for_everyone(conn):
+    """당긴 정도는 원장이 아니라 머지 요청에 있다 — 자리(`waiter`)로 섰든 `pc-run` 이 라벨로 섰든 같은 차례를 본다."""
+    board = [_pc("lg")]
+    ids = [conn.execute("INSERT INTO merge_request(issue_id,repo,branch,base,state,created,updated,bump) "
+                        "VALUES(1,?,'b','main','approved','','',?)", (f"r{b}", b)).lastrowid for b in (0, 2, 1)]
+    running = _begin(conn)
+    pcs.run_update(conn, running, now=NOW, pc="lg", state="running")
+    rows = []
+    for n, (mr, bump) in enumerate(zip(ids, (0, 2, 1))):
+        rid = pcs.run_begin(conn, repo=f"r{bump}", kind="k", caller="merge", label="t" if bump == 2 else f"merge #{mr} b", sha="",
+                            issue_id=None, now=NOW, came=NOW - 100 + n)
+        rows.append(rid)
+    conn.execute("UPDATE pc_run SET waiter=? WHERE id=?", (f"merge:{ids[1]}", rows[1]))
+    conn.commit()
+    for _ in range(2):
+        ahead = [_turn(conn, rid, board=board)["ahead"] for rid in rows]
+    assert ahead == [2, 0, 1]
+
+
 def test_speed_takes_the_median_of_green_runs(conn):
     def ran(minutes, *, ago_days=1, rc=0, state="done", pc="lg", kind="k"):
         end = NOW - ago_days * 86400
@@ -294,3 +336,12 @@ def test_speed_takes_the_median_of_green_runs(conn):
     for _ in range(pcs.SPEED_KEEP):
         ran(20, ago_days=0.5)
     assert pcs.line_speed(conn, NOW)[("k", "lg")] == 20.0              # 최근 것만 본다
+
+
+def test_a_tower_only_share_does_not_pull_its_kind_to_the_tower(conn):
+    """배치 게이트의 두 몫은 종류가 같다 — 짧은 타워 몫의 시간이 섞이면 다른 PC 로 갈 몫이 타워를 받고 타워 몫이 그 뒤에 선다."""
+    for pc, minutes, line in (("lg", 24, {"tower": True, "remote": True, "skip": []}), ("tower", 15, {"tower": True, "remote": False, "skip": []})):
+        conn.execute("INSERT INTO pc_run(pc, repo, kind, caller, state, rc, queued, started, ended, line) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     (pc, "demo", "nightly", "batch", "done", 0, "x", pcs._stamp(NOW - 86400 - minutes * 60), pcs._stamp(NOW - 86400), json.dumps(line)))
+    conn.commit()
+    assert pcs.line_speed(conn, NOW) == {("nightly", "lg"): 24.0}

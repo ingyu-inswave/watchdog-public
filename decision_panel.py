@@ -327,7 +327,15 @@ def _block(row, m, iid, prior, many, flow=False):
     parked = ' data-parked="1"' if _g(row, "deferred_at") else ""
     return (f'<fieldset class="dp-d" data-did="{did}"{_fix_mark(m)} data-kind="{_kind(m)}" data-sug="{m["sug"]}" '
             f'data-sq="{int(m["sq"]) if m["sq"] else ""}" data-seq="{int(_g(row, "seq", 0))}" data-nq="{_nq(m)}"{parked}>'
-            f'{head}{(_what_flow if flow else _what)(row, m, iid, prior)}{qs}{_pics(many or flow)}</fieldset>')
+            f'{head}{(_what_flow if flow else _what)(row, m, iid, prior)}{qs}{_pics(many or flow)}'
+            f'{_note(f"d{did}_note") if many and not m["free"] else ""}</fieldset>')
+
+
+def _note(name):
+    """접힌 「글 덧붙이기」. 글이 어느 결정에 붙나를 자리로 답한다(이슈 #20683) — 결정이 여럿이면 블록마다 하나(`d<결정>_note`), 하나면 판에
+    하나(`note`)다. 여럿인 판의 자유 글 결정은 답 칸이 곧 글 칸이라 두지 않는다."""
+    return (f'<details class="dp-note"><summary>{ui.icon("edit_note")} 글 덧붙이기</summary>'
+            f'<textarea name="{name}" aria-label="덧붙일 글"></textarea></details>')
 
 
 PANEL_PICS = "파일"
@@ -355,7 +363,7 @@ def _pics(many):
     """블록 끝 파일 줄(이슈 #2403 판 2, 판단 27 덧붙임) — 파일이 어느 결정에 붙나를 자리로 답한다: 결정이 하나면 판에 줄 하나,
     여럿이면 블록마다 접힌 「파일 붙이기」(그 블록 안에서 펴진다). 상한 막는 줄·HEIC 알림 줄(판 3, 상한 값은 `limit_attrs`)·
     고른 것의 칸·「n / 20개 · x MB · 모두 빼기」·갈래 한 줄(보기 대신 /
-    덧붙임 — 단추 없이 규칙으로)·막대·알림 줄은 자리만 두고 `web/decpanel.js` 가 채운다. 글은 판의 「글 덧붙이기」(`note`) 그대로다."""
+    덧붙임 — 단추 없이 규칙으로)·막대·알림 줄은 자리만 두고 `web/decpanel.js` 가 채운다. 글은 그 아래 「글 덧붙이기」(`_note`)다."""
     body = (f'<div class="dp-pick">{pick_tiles("dp", "data-dp-pick")}</div>'
             f'<div class="dp-tray" data-dp-tray hidden{limit_attrs()}>'
             f'<p class="dp-alert bad dp-lim" data-dp-lim role="alert" tabindex="-1" hidden>{ui.icon("warning")}<span></span></p>'
@@ -395,7 +403,7 @@ def _send(rows, ms):
 def render(token, issue, rows, *, prior, live=False, wait_tag=False, deferred=False, back="flow", flow=False, own=False):
     """판 덧줄(`.rp-info` 안) — 한 이슈의 열린 결정들을 폼 하나로. issue: 이슈 행(`id`·`title`), rows: 그 이슈의 결정 행들
     (`seq` 순), prior: {결정 id: `prior_lines` 결과}, back: 보낸 뒤 돌아올 화면(`flow.BACK` 값 — 이슈 화면). 폼은
-    `POST /decisions` 꼴이지만 실제 보내기는 `web/decpanel.js` 가 값을 읽어 POST 목록으로 바꾼다(묶음은 `note`, 한 물음은 `text`
+    `POST /decisions` 꼴이지만 실제 보내기는 `web/decpanel.js` 가 값을 읽어 POST 목록으로 바꾼다(덧붙인 글은 묶음이면 `note`, 한 물음이면 `text`
     로 — 판단 80). `data-word` 는 토스트가 읽는 세션 낱말이다.
 
     flow: 이슈 화면의 동작 판과 시트 꼴(이슈 #20145 판단 36) — 결정이 하나여도 제목이 서고, 물음은 다섯 줄에서 잘리며, 열린 결정 곁의 밀어 둔
@@ -411,8 +419,7 @@ def render(token, issue, rows, *, prior, live=False, wait_tag=False, deferred=Fa
         if flow and not deferred and _g(r, "deferred_at"):
             b = (f'<details class="dp-dfr" data-wf-fold="dp-{int(_g(r, "id"))}"><summary>{parked_line(_g(r, "title", ""))}</summary>{b}</details>')
         blocks += b
-    note = ('<details class="dp-note"><summary>' + ui.icon("edit_note") + ' 글 덧붙이기</summary>'
-            '<textarea name="note" aria-label="덧붙일 글"></textarea></details>')
+    note = _note("note") if len(rows) == 1 else ""
     head = f'<p class="dp-it" data-fr-head>{"" if own else "#%d %s" % (iid, ui.esc(_g(issue, "title", "")))}</p>'
     n = fill_n(rows, ms)
     if n:
@@ -467,7 +474,7 @@ def go(issue_id, rows):
 CARD_FOLD = "결정 카드 접기"
 CARD_FOLD_TIP = "접기(Esc) — 쓰던 답은 남는다"
 CARD_PARKED = "밀어 둠"
-CARD_DONE_NOTE = "이 결정은 답했다 — 바꾸려면 정보 면 기록에서 「다시 열기」"
+CARD_DONE_NOTE = "이 결정은 답했다 — 바꾸려면 정보 면 기록에서 「답 고치기」"
 CARD_QNOTE = "세션이 질문 카드로 기다린다 — 이 답을 보내거나 카드를 접으면 보인다"
 # 하나짜리 글 칸의 안 글(이슈 #20562 판단 11) — 무엇을 하면 되는지를 여기서 말하고 칸 아래 안내 줄은 두지 않는다
 CARD_HINT = "보기를 고르거나 글로 답한다"
@@ -611,7 +618,7 @@ def _card_article(token, iid, row, m, *, cur, rest, wait_tag=False, same_goal=Fa
             ans = f'{int(_g(row, "answer_opt"))}번'
         return (f'<article {attrs}><div class="dc-body">{title}'
                 f'<p class="dc-done">{ui.icon("check_circle")}<span>답함 — '
-                f'{decisions.answer_parts(ans, iid, esc=ui.esc, count=True)}</span></p>'
+                f'{decisions.answer_parts(ans, esc=ui.esc)}</span></p>'
                 f'{decisions.answer_got_html(iid, ans)}<p class="dc-send">{CARD_DONE_NOTE}</p></div></article>')
     qs = ""
     if m["bundle"]:

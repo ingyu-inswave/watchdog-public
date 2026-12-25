@@ -38,13 +38,15 @@ _ACCT_CALL_AGAIN_TAIL = " (맡기지 않았다 — 여유가 돌아온 뒤 다�
 # 구동기 표식(`pin`, 이슈 #20637)은 사람이 누른 띄우기(`hand`)만 지나간다. 사람의 답은 답이지 띄우기가 아니라서 `answer` 도 본다 — 물음과
 # 보기를 상자가 썼다.
 #   askdraft  팀원 요청의 답 초안 세션이다(#20494 판 3). 이슈 세션이 아니라 이 표의 이슈 까닭은 안 보고 계정 여유만 본다 — 누를 때도 막는다
+# 다른 PC 의 세션(`far`, 이슈 #20676)도 `hand` 만 안 본다 — 누른 사람에게는 `sessguard.check_start` 가 같은 까닭으로 거절한다. 여기서 먼저
+# 막아야 자동 길이 발사 실패로 세지 않고, 산 세션에 글을 넣는 것(`live_block`)도 멈춘다(그 소켓은 여기서 못 닿는다). SQL 을 더 쓰는 까닭이라 맨 뒤다.
 _SEES = {
-    "queue": ("hold", "arch", "manual", "ask", "dblock", "dep", "resv", "pin"),
-    "date": ("hold", "arch", "manual", "ask", "dblock", "dep", "pin"),
-    "event": ("hold", "arch", "manual", "dblock", "resv", "pin"),
-    "own": ("hold", "arch", "manual", "dblock", "pin"),
-    "answer": ("hold", "arch", "dblock", "pin"),
-    "daily": ("hold", "arch", "manual", "pin"),
+    "queue": ("hold", "arch", "manual", "ask", "dblock", "dep", "resv", "pin", "far"),
+    "date": ("hold", "arch", "manual", "ask", "dblock", "dep", "pin", "far"),
+    "event": ("hold", "arch", "manual", "dblock", "resv", "pin", "far"),
+    "own": ("hold", "arch", "manual", "dblock", "pin", "far"),
+    "answer": ("hold", "arch", "dblock", "pin", "far"),
+    "daily": ("hold", "arch", "manual", "pin", "far"),
     "hand": (),
 }
 
@@ -87,6 +89,8 @@ def _why(key, conn, row, by, today):
         return "기한 넘긴 결정이 발사를 막고 있다" if decision_blocked(conn, row) else ""
     if key == "pin":
         return driver.pin_refusal(conn, row)
+    if key == "far":
+        return far(conn, iid)
     if key == "dep":
         deps = tracker.open_blockers_map(conn, [iid]).get(iid)
         return f"선행 {', '.join(f'#{d}' for d in deps)} 가 안 끝났다" if deps else ""
@@ -94,6 +98,16 @@ def _why(key, conn, row, by, today):
     if r is None or (r.past and by != "queue"):         # 지난 예약은 사람이 누를 차례다 — 대기열만 이것까지 막는다
         return ""
     return f"지난 예약이다({r.at[5:]})" if r.past else f"{r.at[5:]} 예약이다"
+
+
+def far(conn, iid):
+    """다른 PC 의 세션 때문에 여기서 새로 띄우면 안 되는 까닭 — `sessguard.check_start` 와 같은 판정이다. 못 읽었으면 빈 글이다: 발사 앞의
+    가드가 까닭과 함께 거절한다."""
+    import sessguard            # 함수 안 — sessguard 가 싣는 모듈이 많아 읽기만 하는 이 모듈은 쓸 때 싣는다
+    try:
+        return sessguard.far_block(conn, iid)
+    except sessguard.RegistryError:
+        return ""
 
 
 # 새 세션만 막는 까닭(이슈 #20419) — 산 세션에 깨우기 글을 넣는 것은 띄우기가 아니라서 이것들은 그 전달을 막지 않는다. 착지
@@ -178,11 +192,20 @@ def is_pin(why: str | None) -> bool:
     return bool(why) and why.startswith(driver.PIN_HEAD)
 
 
+def is_far(why: str | None) -> bool:
+    """까닭이 다른 PC 에 있는 세션인가(이슈 #20676) — 「발사는 관제소에서」가 안 맞는 까닭이다."""
+    import sessguard            # 함수 안 — `far` 와 같다
+    return sessguard.is_far_why(why)
+
+
 def held_line(why: str, *, requeued: bool = True) -> str:
     """막힌 발사의 응답 한 줄(`issues._auto_launch` 의 반환). 계정 여유면 관제소가 다시 띄운다는 꼬리를 단다.
 
     `requeued=False` 는 그 줄을 받은 자리가 맡기지도(`wait:acct`) 다시 고르지도(승인 대기열 tick·`wait:slot`) 않을 때다 — 그때
-    계정 여유 꼬리는 「다시 불러라」다. 계정 여유가 아닌 까닭은 어느 쪽이든 「발사는 관제소에서」다."""
+    계정 여유 꼬리는 「다시 불러라」다. 계정 여유가 아닌 까닭은 어느 쪽이든 「발사는 관제소에서」다.
+    세션이 다른 PC 에 있으면 꼬리가 없다 — 관제소에서 눌러도 안 뜬다."""
+    if is_far(why):
+        return f"{HELD_HEAD} {why}"
     if not is_acct(why):
         return f"{HELD_HEAD} {why}{_HELD_TAIL}"
     return f"{HELD_HEAD} {why}{_ACCT_TAIL if requeued else _ACCT_CALL_AGAIN_TAIL}"

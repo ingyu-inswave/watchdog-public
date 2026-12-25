@@ -555,10 +555,11 @@ def test_orphan_group_opens_its_hidden_entry():
               "dir": "~/.claude/projects/p/memory", "orphans": ["a.md", "b.md"], "where": "프로젝트 메모리"}
     body = rules_page.render_body(_got(common=_cc_global(), repo=_part(problems=[orphan])), token="tok")
     grp = body.split('<details class="ru-grp">')[1].split("</details>")[0]
-    assert 'data-ru-open="entry-orphan-1"' in grp and 'class="btn sm"' in grp
-    entry = _form_of(body, "entry-orphan-1")
+    ekey = re.search(r'data-ru-open="(entry-orphan-[0-9a-f]+)"', grp).group(1)
+    assert 'class="btn sm"' in grp
+    entry = _form_of(body, ekey)
     assert 'name="problem" value="orphan"' in entry and "- a.md" in entry
-    assert re.search(r'<div class="rp-row[^"]*ru-entry[^"]*"[^>]*data-key="entry-orphan-1"[^>]*\bhidden\b', body)
+    assert re.search(rf'<div class="rp-row[^"]*ru-entry[^"]*"[^>]*data-key="{ekey}"[^>]*\bhidden\b', body)
 
 
 def test_entry_rows_are_hidden_full_and_keyless_for_filter():
@@ -625,3 +626,35 @@ def test_two_links_in_one_file_each_prefill_their_own_link():
     other = _form_of(body, "p-link:~/git/aa/docs/d.md:709").split("<textarea")[1].split("</textarea>")[0]
     assert "79행 링크 ../x/minors.md" in first and "709" not in first
     assert "709행 링크 ../../hr/CLAUDE.md" in other and "79행" not in other
+
+
+def _drafts(problems):
+    """문제마다 폼의 (경로, 초안 이름, 줄 열쇠)."""
+    body = rules_page.render_body(_got(common=_cc_global(), repo=_part(problems=problems, layers=[_layer("linked", [D_ROW])])))
+    out = []
+    for f in re.findall(r"<form[^>]*data-ru-fix.*?</form>", body, re.S):
+        path = re.search(r'name="path" value="([^"]*)"', f).group(1)
+        if path and not re.search(r'name="problem" value=""', f):      # 공통 몫의 파일 줄은 뺀다
+            out.append((path, re.search(r'data-draft="([^"]*)"', f).group(1), re.search(r'data-row-key="([^"]*)"', f).group(1)))
+    return out
+
+
+def test_draft_name_follows_the_target_not_its_place():
+    """앞 묶음이 풀려 자리가 당겨져도 초안은 제 폴더의 것이다 — 순번으로 지으면 남의 글이 선다(이슈 #20683)."""
+    def orphan(d):
+        return {"id": f"orphan:{d}", "kind": "orphan", "st": "look", "title": "목차에 없는 메모리 1개", "sub": "", "path": None, "fixpath": d, "dir": d,
+                "where": "프로젝트 메모리", "orphans": ["a.md"]}
+
+    def link(line, target):
+        return dict(LINK_P, id=f"link:{LINK_P['path']}:{line}:{target}", line=line, target=target)
+    deep = "~/" + "긴폴더/" * 60 + "m"
+    both, one = _drafts([orphan("~/m1"), orphan("~/m2"), orphan(deep)]), _drafts([orphan("~/m2"), orphan(deep)])
+    assert len(both) == 3 and both[1:] == one
+    assert len({n for _p, n, _k in both}) == 3 and len({k for _p, _n, k in both}) == 3
+    assert all(len(n) < 160 for _p, n, _k in both)
+    # 한 파일의 끊긴 링크 둘은 다른 문제고, 위에 줄이 늘어 행이 밀려도 같은 문제다
+    two = [n for _p, n, _k in _drafts([link(3, "x.md"), link(9, "y.md")])]
+    assert len(set(two)) == 2 and [n for _p, n, _k in _drafts([link(10, "y.md")])] == two[1:]
+    # 한 파일이 같은 대상을 두 번 가리켜도 글은 따로다
+    again = [n for _p, n, _k in _drafts([link(3, "x.md"), link(9, "x.md"), link(12, "y.md")])]
+    assert len(set(again)) == 3 and [again[0], again[2]] == two

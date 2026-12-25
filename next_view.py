@@ -335,6 +335,7 @@ LOOK_TEXT = {
     "lease": "앞 세대에서 다음 세대로 넘기는 중이라 띄우지 않았다 — 넘김이 끝나면 다시 누른다",
     "regerr": "세션이 살았는지 못 물어봐 띄우지 않았다",
     "stopfail": "쉬는 세션을 멈추지 못해 띄우지 않았다",
+    "far": "이 이슈의 세션이 다른 PC 에 있어 띄우지 않았다 — 그 PC 에서 이어서 한다",
     "taken": "같은 이슈를 띄우는 일이 먼저 돌고 있어 이번 누름은 띄우지 않았다 — 잠시 뒤 다시 열어 확인한다",
 }
 
@@ -1345,9 +1346,9 @@ def close_box(iid, token, *, was, tip, note, said="", cls="", btn="btn sm ghost"
     카드(`issues._propose_card`, 이슈 #20619)가 같은 꼴을 쓴다. 폼은 상태 폼이고 「절단」으로 닫은 뒤 그 이슈에 머문다. `fields` 는 더 실을 칸이다."""
     return (f'<details class="rq-close{" " + cls if cls else ""}"><summary class="{btn}"{summary}' + ui.tip(tip)
             + f'>{ui.icon(CLOSE_ICON)} {CLOSE_LABEL}</summary>'
-            f'<form class="rq-form" action="{ui.addr(f"/issues/{iid}/state")}" method="post">'
+            f'<form class="rq-form" action="{ui.addr(f"/issues/{iid}/state")}" method="post" data-draft="close-why:{fid}:{iid}">'
             + ui.hidden("token", token) + ui.hidden("state", "done") + ui.hidden("end", "절단") + ui.hidden("was", was)
-            + ui.hidden("stay", "1") + ui.hidden("back", "/issues") + "".join(ui.hidden(k, v) for k, v in fields)
+            + ui.hidden("stay", "1") + ui.hidden("back", "/issues") + ui.hidden("draft", f"close-why:{fid}:{iid}") + "".join(ui.hidden(k, v) for k, v in fields)
             + f'<label for="{fid}-{iid}">안 하는 까닭 <span class="s">{ui.esc(note)}</span></label>'
             f'<input id="{fid}-{iid}" name="why" type="text" maxlength="{issues.WHY_MAX}" autocomplete="off">{said}'
             f'<span class="rq-g"><button type="submit" class="btn sm">{CLOSE_LABEL}</button>'
@@ -1717,7 +1718,7 @@ def render_chainact(conn, iid, *, token, now=None, registry=None):
         return None
     if registry is None:
         try:
-            rows, err = sessguard.registry_rows(), ""
+            rows, err = sessguard.shown_rows(), ""
         except sessguard.RegistryError as e:
             rows, err = None, str(e) or "등록부를 못 읽었다"
     else:

@@ -63,7 +63,10 @@ def _booked(conn, iid):
 
 def _form(conn, iid, token, act, p, back, inner, attrs=""):
     was = resvact.now_was(conn, p.c.row, p.old)
-    return (f'<form class="rsv-f" action="{ui.addr(f"/issues/{iid}/{next_view.RESV_ACTION}")}" method="post" data-rs-do="{act}"{attrs}>'
+    # 쓰던 예약은 이 기기에 남는다(이슈 #20683). 취소와 지우기 폼에는 쓸 것이 없다
+    name = f"resv:{int(iid)}" + (f":{p.old.pan}" if p.old is not None and p.old.pan else "")
+    return (f'<form class="rsv-f" action="{ui.addr(f"/issues/{iid}/{next_view.RESV_ACTION}")}" method="post" data-rs-do="{act}"'
+            + (f' data-draft="{ui.esc(name)}"' if act == "book" else "") + f"{attrs}>"
             + ui.hidden("token", token) + ui.hidden("act", act) + ui.hidden("was", was) + ui.hidden("back", back)
             + inner + "</form>")
 

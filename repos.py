@@ -1419,6 +1419,13 @@ def _tasks(items, where, *, extra=()):
                 raise _Bad(f"형식 오류: {w}.detach 는 action=command 에만 쓴다")
             if t["detach"] and t.get("lock"):
                 raise _Bad(f"형식 오류: {w}.detach 와 lock = true 는 함께 쓰지 않는다")
+        if "line" in t:
+            # 무거운 시험 한 줄(이슈 #20701) — `[[jobs]]` 만 받는다(`extra`). 줄에 서는 동안 머지 락을 쥐고 있을 수 없어 `lock` 과 못 쓴다.
+            _type(isinstance(t["line"], str) and bool(_PCRUN_KIND_RE.fullmatch(t["line"])), f"{w}.line", "pc-run 종류 이름")
+            if action != "command":
+                raise _Bad(f"형식 오류: {w}.line 은 action=command 에만 쓴다")
+            if t.get("lock"):
+                raise _Bad(f"형식 오류: {w}.line 과 lock = true 는 함께 쓰지 않는다")
 
 
 _PCRUN_HERE_LOCK_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")                        # 「여기서 돈다」 잠금 파일 이름(`here-<이름>.lock`)
@@ -1437,7 +1444,7 @@ def _pcrun(pc):
     for name, k in ks.items():
         _type(bool(_PCRUN_KIND_RE.fullmatch(name)), "pcrun.kinds", "[a-z0-9][a-z0-9-]{0,31} 꼴 종류 이름의 표")
         w = f"pcrun.kinds.{name}"
-        _keys(k, w, ("cmd", "mem_mb", "needs", "sync", "env", "results", "tower", "here_lock", "usage"),
+        _keys(k, w, ("cmd", "mem_mb", "needs", "sync", "env", "results", "tower", "here_lock", "here_cmd", "usage"),
               ("cmd", "mem_mb"))
         c = k["cmd"]
         _type(_str_list(c, nonempty=True) and not c[0].startswith("/") and ".." not in c[0].split("/"),
@@ -1453,6 +1460,11 @@ def _pcrun(pc):
         if "here_lock" in k:
             _type(isinstance(k["here_lock"], str) and bool(_PCRUN_HERE_LOCK_RE.fullmatch(k["here_lock"])),
                   f"{w}.here_lock", "[A-Za-z0-9_-]{1,32} 꼴 문자열")
+        if "here_cmd" in k:
+            # 이 머신에서 도는 몫은 `cmd` 대신 이 명령이다(이슈 #20701) — 빈 목록은 없는 것과 같다
+            h = k["here_cmd"]
+            _type(_str_list(h) and all(h) and (not h or not h[0].startswith("/") and ".." not in h[0].split("/")),
+                  f"{w}.here_cmd", "빈 글 없는 문자열 목록 — 첫 단어는 저장소 상대 경로(`..` 없이)")
         if "usage" in k:
             _type(isinstance(k["usage"], str) and 0 < len(k["usage"]) <= 300 and "\n" not in k["usage"],
                   f"{w}.usage", "한 줄 문자열(1~300자) — 발사문에 `pc-run <종류> --out <자리> -- ` 뒤로 실리는 쓰는 법")
@@ -1485,7 +1497,7 @@ def _check(m, base):
 
     g = m["gate"]
     _keys(g, "gate", ("cmd", "cwd", "marks", "slots", "remote", "timeout", "ledger", "skip_check", "all", "rerun", "quick",
-                      "all_kind"), ("cmd",))
+                      "all_kind", "bundle"), ("cmd",))
     _type(_str_list(g["cmd"], nonempty=True), "gate.cmd", "비지 않은 문자열 목록")
     if "cwd" in g:
         _type(isinstance(g["cwd"], str), "gate.cwd", "문자열")
@@ -1499,6 +1511,9 @@ def _check(m, base):
     if "ledger" in g:
         # 트리 단위 게이트 기록·생략을 켠다(이슈 #1527). 없으면 꺼짐
         _type(isinstance(g["ledger"], bool), "gate.ledger", "참·거짓")
+    if "bundle" in g:
+        # 줄에서 기다리던 머지를 한 게이트로 묶게 한다(이슈 #20701, `mergebundle`). 없으면 꺼짐
+        _type(isinstance(g["bundle"], bool), "gate.bundle", "참·거짓")
     if "remote" in g:
         r = g["remote"]
         _keys(r, "gate.remote", ("client", "args", "local_share"), ("client", "args"))
@@ -1541,7 +1556,7 @@ def _check(m, base):
             if k not in g:
                 raise _Bad(f"필수 키 없음: gate.{k}(gate.quick 이 쓴다)")
         # `remote` 는 함께 쓴다(이슈 #20228 판 3) — 짧은 점검이 로컬이든 PC 든 같은 `[gate.quick]` 이다.
-        for k in ("skip_check", "ledger"):
+        for k in ("skip_check", "ledger", "bundle"):     # 짧은 점검으로 머지하면 묶을 게이트가 없다
             if g.get(k):
                 raise _Bad(f"형식 오류: gate.quick 은 gate.{k} 와 함께 쓰지 않는다")
     if "pcrun" in m:
@@ -1621,7 +1636,10 @@ def _check(m, base):
             _type(_str_list(m["code"]["snapshot_exclude"]), "code.snapshot_exclude", "문자열 목록")
 
     if "jobs" in m:
-        _tasks(m["jobs"], "jobs", extra=("when",))
+        _tasks(m["jobs"], "jobs", extra=("when", "line"))
+        for i, t in enumerate(m["jobs"]):
+            if "line" in t:
+                _type(t["line"] in m.get("pcrun", {}).get("kinds", {}), f"jobs[{i}].line", "pcrun.kinds 에 선언한 종류 이름")
     if "on" in m:
         _keys(m["on"], "on", ("merge", "push"))
         if "merge" in m["on"]:
@@ -1911,7 +1929,7 @@ def _overrides_remote(overrides):
 
 def spec_of(repo_row, er_row, overrides):
     """등록 행 + 실행기 행(선언 사본) + 덮기 → 지금 명세 사전 모양(`label`·`path`·`github`·`base`·
-    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`remote`(`local_share` 는 선언에 있을 때만)·`skip_check`(선언에 있을 때만, 이슈 #2285)·`sync`(선언에 있을 때만, 이슈 #2420)·`hold_paths`(선언에 있을 때만, 이슈 #20114)·`gate_all`·`gate_rerun`·`quick`(선언에 있을 때만, 이슈 #20121)·`slots`·`submit`·`push`·`deploy`). `(명세, "")` 또는 `(None, 사유)`.
+    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`gate_bundle`(선언에 있을 때만, 이슈 #20701)·`remote`(`local_share` 는 선언에 있을 때만)·`skip_check`(선언에 있을 때만, 이슈 #2285)·`sync`(선언에 있을 때만, 이슈 #2420)·`hold_paths`(선언에 있을 때만, 이슈 #20114)·`gate_all`·`gate_rerun`·`quick`(선언에 있을 때만, 이슈 #20121)·`slots`·`submit`·`push`·`deploy`). `(명세, "")` 또는 `(None, 사유)`.
     `code`·`jobs`·`on` 은 명세에 넣지 않는다(P1 은 검증만)."""
     repo_row = dict(repo_row)
     er_row = dict(er_row) if er_row else None
@@ -1946,6 +1964,8 @@ def spec_of(repo_row, er_row, overrides):
     }
     if "timeout" in g:
         spec["gate_timeout"] = g["timeout"]
+    if "bundle" in g:
+        spec["gate_bundle"] = g["bundle"]
     if "remote" in g:
         spec["remote"] = {"client": g["remote"]["client"], "args": list(g["remote"]["args"])}
         if "local_share" in g["remote"]:
@@ -1966,7 +1986,7 @@ def spec_of(repo_row, er_row, overrides):
                                        "sync": tuple(k.get("sync", ())), "env": dict(k.get("env", {})),
                                        "results": bool(k.get("results", False)),
                                        "tower": bool(k.get("tower", True)), "here_lock": k.get("here_lock", ""),
-                                       "usage": k.get("usage", "")}
+                                       "here_cmd": list(k.get("here_cmd", [])), "usage": k.get("usage", "")}
                                    for n, k in m["pcrun"]["kinds"].items()}}
     if m.get("merge", {}).get("hold_paths"):
         spec["hold_paths"] = tuple(m["merge"]["hold_paths"])

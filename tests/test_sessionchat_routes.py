@@ -84,6 +84,11 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(console, "_agents_or_none",
                         lambda: (st["agents"], "" if st["agents"] is not None else "ssh 시간 초과"))
     monkeypatch.setattr(console, "_agents_all_or_none", lambda: st["all"])
+    conn = tracker.connect()                          # 여기는 바로 넘어가는 길을 잰다 — 5초 들고 있기는 test_chathold.py(이슈 #20705)
+    try:
+        tracker.setting_set(conn, "talk.hold_s", "0")
+    finally:
+        conn.close()
     return st
 
 
@@ -533,3 +538,27 @@ def test_send_route_no_longer_invalidates_on_resume_reply(env, monkeypatch, _iso
     assert len(held) == 1 and hits == []
     held[0]["on_done"]()
     assert hits == [1]
+
+
+def test_new_number_serves_an_old_number_file_and_nothing_else(env):
+    import migrate
+    import teampromote
+    conn = tracker.connect()
+    try:
+        old = tracker.create(conn, "올리기 전", size="M")
+        fid = issue_file.save(conn, old, "a", sd.PNG)
+        wav = issue_file.save(conn, old, "a.wav", b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 32)
+        other = tracker.create(conn, "남의 이슈", size="M")
+        theirs = issue_file.save(conn, other, "b", sd.PNG)
+        new = tracker.create(conn, "올린 것", size="M")
+        conn.execute(migrate.MAP_SCHEMA)
+        conn.commit()
+        teampromote.rebind_after_promote(conn, old, new)
+        migrate.seal_one(conn, old, new, f"/issues/{new}")
+    finally:
+        conn.close()
+    with LiveConsole() as c:
+        for tail in (f"{fid}/img", f"{fid}", f"{fid}/small", f"{wav}/media"):
+            assert c.get(f"/issues/{new}/file/{tail}")[0] == 200, tail
+        for tail in (f"{theirs}/img", f"{theirs}", f"{theirs}/small", f"{theirs}/media"):
+            assert c.get(f"/issues/{new}/file/{tail}")[0] == 404, tail

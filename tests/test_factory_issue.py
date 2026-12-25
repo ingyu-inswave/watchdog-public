@@ -458,7 +458,7 @@ setTimeout(function(){
 def _send(preset=True, reply=None, screen="function(){ return screenDoc; }", act=""):
     reply = {"ok": True, "issue": 77, "title": "공장값 바꾸기", "uploaded": [], "failed": []} if reply is None else reply
     js = (_FAKE.replace("SCREEN_FN", screen).replace("REPLY", json.dumps(reply))
-          .replace("PRESET", "true" if preset else "false").replace("ACT", json.dumps(act)).replace("SRC)", json.dumps(ui.NEWISSUE_JS) + ")"))
+          .replace("PRESET", "true" if preset else "false").replace("ACT", json.dumps(act)).replace("SRC)", json.dumps(ui.NEWDRAFT_JS + ui.NEWISSUE_JS) + ")"))
     return _run(js)
 
 

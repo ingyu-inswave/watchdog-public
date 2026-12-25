@@ -77,14 +77,22 @@ def parent_coord(conn, iid, row=None):
     return pid if is_coord(tracker.get(conn, pid)) else None
 
 
+class Elsewhere(sessguard.RegistryError):
+    """칸의 조정자가 다른 PC 에 있다(이슈 #20676). 글은 `sessguard.elsewhere_why` 다."""
+
+
 def slot_state(slot, *, registry=None, agents_all=None):
     """칸의 세션 — ('live', 레지스트리 행) · ('stopped', agents --all 행) · ('gone', 사유).
-    조회 실패는 예외로 올린다 — 부르는 쪽이 '못 물어봤다'로 거절한다."""
+    조회 실패는 예외로 올린다 — 부르는 쪽이 '못 물어봤다'로 거절한다. 다른 PC 에 있는 조정자(이슈 #20676)는 끝났어도 그렇다:
+    여기서 글을 넣을 수 없고, 「사라짐」으로 접으면 조정자가 둘이 된다."""
     registry = registry or sessguard.registry_rows
     agents_all = agents_all or dispatch.agents_all
     sid = slot.get("sid") or ""
     r = next((x for x in registry()
               if x["bg"] == slot["bg_id"] or (sid and x["sid"] == sid)), None)
+    away = r.get("pc", "") if r is not None else sessguard.home_pc(sid=sid, bg=slot["bg_id"])
+    if away:
+        raise Elsewhere(sessguard.elsewhere_why(away))
     if r is not None:
         return "live", r
     # 보관 자리로 옮긴 끝난 조정자는 `--all` 목록에 없다 — 되돌린 뒤 묻는다(이슈 #2134). 안 그러면 「사라짐」으로
@@ -156,7 +164,7 @@ def build_prompt(conn, gen, *, lead="", pending=None):
 def _attach(conn, iid, bg, sid):
     """조정자를 그 조정 이슈에 붙인다 — 멱등(`attach_session`)."""
     tracker.attach_session(conn, iid, bg, {"name": "이슈 조정 세션", "sid": sid or ""},
-                           origin="attach")
+                           origin="attach", pc=sessguard.row_pc(sid or "", bg))
 
 
 def _sid_of(bg, registry=None):
@@ -208,6 +216,7 @@ def _reach_slot(conn, slot, msg, *, registry, agents_all, post, resume):
     (갈래, 값) 하나를 돌려준다. 새 세대 발사는 부르는 쪽이 한다(무엇을 실어 띄울지가 다르다).
 
     - ("unknown", 사유) 칸 세션의 상태를 못 물어봤다 — 「없다」로 접지 않는다.
+    - ("elsewhere", 사유) 칸의 조정자가 다른 PC 에 있다 — 글도 안 넣고 깨우지도 새로 띄우지도 않는다(이슈 #20676).
     - ("starting", None) 띄운 지 `sessionchat.RESUME_GRACE_S` 안인데 레지스트리에 아직 없다
       (`_launched_just_now`). 그때의 멈춤은 시작 중인 세션이라 이어 깨우면 `--resume` 사본이
       뜨고(#746), 사라짐은 아직 안 보이는 것이라 새로 띄우면 조정자가 둘이 된다.
@@ -221,6 +230,8 @@ def _reach_slot(conn, slot, msg, *, registry, agents_all, post, resume):
     유예가 다시 시작되면 안 된다)."""
     try:
         state, x = slot_state(slot, registry=registry, agents_all=agents_all)
+    except Elsewhere as e:
+        return "elsewhere", str(e)
     except Exception as e:  # noqa: BLE001 — 못 물어본 것을 '없다'로 접지 않는다
         return "unknown", _err(e)
     seen = (x.get("sid") or "") if state != "gone" else ""    # gone 이면 x 는 사유 글
@@ -291,6 +302,8 @@ def _call_locked(conn, iid, *, who, text, model, effort, registry, agents_all, p
         _attach(conn, iid, bg, x)
         tracker.add_log(conn, iid, f"{CALL_LOG_TAG} {gen}세대 이슈 조정 세션 {bg} {did}({who})")
         return True, f"launched · {bg} ({gen}세대 이슈 조정 세션 — {how})"
+    if way == "elsewhere":
+        return False, f"launch-blocked: {gen}세대 이슈 조정 세션 {bg} — {x}"
     if way == "unknown":
         return False, f"launch-blocked: 이슈 조정 세션 상태를 못 물어봤다 — {x}"
     if way == "starting":
@@ -355,7 +368,7 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
     sid = _sid_of(bg, registry)
     tracker.coord_slot_set(conn, sid, bg, gen)
     tracker.add_session(conn, iid, name, sid, bg, model=model, effort=effort,
-                        skip_perms=1, notify=1, auto=True)
+                        skip_perms=1, notify=1, auto=True, pc=sessguard.row_pc(sid, bg))
     for r in tracker.coord_issues_open(conn):
         if r["id"] != int(iid):
             _attach(conn, r["id"], bg, sid)
@@ -540,7 +553,7 @@ def _deliver_locked(conn, *, registry, agents_all, post, resume, run, alert):
             # 결정 재개가 띄운 새 세대가 발사문에 싣는다.
             return "held"
         return "launched" if ok else _failed(conn, ids, alert, line)
-    why = {"unknown": "이슈 조정 세션 상태를 못 물어봤다", "post-failed": "소켓",
+    why = {"unknown": "이슈 조정 세션 상태를 못 물어봤다", "elsewhere": "이슈 조정 세션", "post-failed": "소켓",
            "wake-failed": "이어 깨우기"}[way]
     return _failed(conn, ids, alert, f"{why} — {x}")
 

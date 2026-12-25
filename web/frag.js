@@ -4,10 +4,10 @@
   function typing(el){
     var a=document.activeElement;
     if(a&&a!==document.body&&el.contains(a)&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))return true;
-    var d=window.wdFresh&&window.wdFresh.pure&&window.wdFresh.pure.dirty;
+    var K=window.wdKeep,d=window.wdFresh&&window.wdFresh.pure&&window.wdFresh.pure.dirty;
     if(!d)return false;
     var els=el.querySelectorAll('input, textarea, select');
-    for(var i=0;i<els.length;i++)if(d(els[i]))return true;
+    for(var i=0;i<els.length;i++)if(d(els[i])&&!(K&&K.held&&K.held(els[i])))return true;      /* 이 기기에 남긴 글은 갈아 낀 뒤 되살아난다 */
     return false;
   }
   /* 자리 안 행의 ⋯ 메뉴가 열려 있거나 10초 유예 중인 줄이 있나(이슈 #20619) — 갈아 끼우면 누르려던 메뉴가 사라지고 접어 둔 줄이 되살아난다.
@@ -15,6 +15,25 @@
   function held(el){
     var S=window.esqSwipe;
     return !!(el.isConnected&&el.querySelector&&(el.querySelector('details.rowmenu[open]')||(el.querySelector('details.ra')&&S&&S.pending&&S.pending())));
+  }
+  /* 사람이 편 접이를 갈아 끼운 뒤에도 편다(이슈 #20683) — 남긴 글이 있어도 갈아 끼우니, 닫히면 쓰던 글이 사라진 듯 보인다. 머리글로 짝을 찾고,
+     머리글이 바뀌었으면(개수가 든 말) 접이 수가 같을 때만 자리로 찾는다 */
+  function folds(root){
+    var l=[].slice.call(root.querySelectorAll?root.querySelectorAll('details'):[]),seen={};
+    if(root.tagName==='DETAILS')l.unshift(root);
+    return l.map(function(d){
+      var s=d.querySelector('summary'),k=d.id||(s?s.textContent.replace(/\s+/g,' ').trim():'');
+      seen[k]=(seen[k]||0)+1;
+      return {d:d,k:k+'\n'+seen[k],open:d.open};
+    });
+  }
+  function reopen(was,node){
+    var now=folds(node);
+    was.forEach(function(w,i){
+      if(!w.open)return;
+      var hit=now.filter(function(x){return x.k===w.k;})[0]||(now.length===was.length?now[i]:null);
+      if(hit)hit.d.open=true;
+    });
   }
   /* 고정 간격 다시 읽기 한 번 예약(이슈 #20494 답 초안 세션) — 탭이 가려져 있거나 자리 안에 쓰던 글·포커스가 있으면 그 번은 건너뛴다
      (가려진 탭이 팀 서버를 계속 읽지 않게, 갈아 끼우면 친 글을 잃지 않게). n 은 1 + 잇단 실패 수다 */
@@ -42,7 +61,10 @@
       if(!node){el.remove();return;}
       /* 포커스가 이 자리 안에 있었으면 같은 항목으로 되돌린다(#1077) */
       var fk=window._focusKeep&&window._focusKeep.key(el);
+      var was=folds(el);
       el.replaceWith(node);
+      reopen(was,node);
+      if(window.wdKeep)window.wdKeep.restore(node);
       if(fk)window._focusKeep.restore(node,fk);
       var again=node.getAttribute('data-refetch');
       if(!again)return;

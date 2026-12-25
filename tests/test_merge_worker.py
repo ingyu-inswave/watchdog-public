@@ -1646,6 +1646,20 @@ def test_live_session_on_other_issue_does_not_keep(conn, tmp_path, monkeypatch):
     assert not wt.exists()
 
 
+def test_닿지_않는_PC_의_세션이_걸린_이슈의_워크트리는_남긴다(conn, tmp_path, monkeypatch):
+    """그 세션이 도는지 모르는 것이지 없는 것이 아니다(이슈 #20676)."""
+    import mirror
+    iid, row, wt = _landed_worktree(conn, tmp_path, monkeypatch)
+    conn.execute("UPDATE issue_session SET pc='w1' WHERE issue_id=?", (iid,))
+    conn.commit()
+    _registry(monkeypatch, [])
+    monkeypatch.setattr(mirror, "live", lambda pc: mirror.Live(pc, [], 60, True, ""))
+    assert merge_worker.archive_after_merge(conn, row, "abc1234") == "kept: 세션 확인 실패"
+    assert wt.exists() and any("w1 이 닿지 않는다" in l["text"] for l in tracker.logs(conn, iid))
+    monkeypatch.setattr(mirror, "live", lambda pc: mirror.Live(pc, [], 1, False, "b1"))
+    assert merge_worker.archive_after_merge(conn, row, "abc1234", retry=True) == "removed"
+
+
 def test_registry_error_keeps_worktree(conn, tmp_path, monkeypatch):
     """레지스트리를 못 읽으면 「없다」가 아니라 「못 물어봤다」다 — 지우지 않는다."""
     import sessguard

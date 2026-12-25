@@ -1,6 +1,6 @@
 """PC 등록부가 팀 갈래로 새지 않는 그물(이슈 #20228 판 2, 작업 10).
 
-자기 PC 에 일을 나누는 모듈 열둘(`pcs`·`pcagent`·`pc_view`·`bin/pc`, 판 3 의 `pcrun`·`pcsnap`·`bin/pc-run`, 다리 `pclink`·`bin/pc-link`·`slimdb`, 한 줄의 기록 `lineshadow`·`bin/line-shadow`)은
+자기 PC 에 일을 나누는 모듈 열넷(`pcs`·`pcagent`·`pc_view`·`bin/pc`, 판 3 의 `pcrun`·`pcsnap`·`bin/pc-run`, 다리 `pclink`·`bin/pc-link`·`slimdb`, 한 줄의 기록 `lineshadow`·`bin/line-shadow`, 한 줄의 자리와 펌프 `lineseat`·`linepump`)은
 팀 모드가 아니다 — 관제소 하나가 자기 PC 를 자기 ssh 키로 부른다(`docs/console-paths.md` 「팀 서버」 절 끝 문단).
 그래서 두 가지가 0건이어야 한다. 팀 서버 쪽 모듈(`teamapi`·`server`)을 import 하는 줄,
 그리고 걷은 표(`session_token`·`session_status`·`transcript_mirror`)를 읽고 쓰는 글.
@@ -18,7 +18,8 @@ from helpers import imports_of
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILES = ("pcs.py", "pcagent.py", "pc_view.py", "bin/pc", "pcrun.py", "pcsnap.py", "bin/pc-run",
-         "pclink.py", "bin/pc-link", "slimdb.py", "lineshadow.py", "bin/line-shadow")
+         "pclink.py", "bin/pc-link", "slimdb.py", "lineshadow.py", "bin/line-shadow",
+         "lineseat.py", "linepump.py")
 TEAM_MODULES = frozenset({"teamapi", "server"})
 GONE_TABLES = ("session_token", "session_status", "transcript_mirror")
 

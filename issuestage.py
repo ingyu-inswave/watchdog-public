@@ -34,7 +34,9 @@ MARKS = {"bad": ("warning", "문제", "bad"), "me": ("person", "내 차례", "wa
          # 막힘(이슈 #20361) — 닫혔는데 일이 안 끝났거나(「일 아직」) 인계로 닫혔는데 받은 이슈를 못 찾은 행. 색은 글 색(`text`)이라 채움 없다
          "block": ("block", "막힘", "text"), "done": ("check", "끝남", "mute"),
          # 관제소가 깨울 한도 세션(이슈 #20290 시안 판단 25) — 흐린 `token`. 사람 몫 한도 행은 빨간 `warning`(bad)이다
-         "lim": ("token", "계정 한도", "mute")}
+         "lim": ("token", "계정 한도", "mute"),
+         # 닿지 않는 PC 의 세션(이슈 #20676) — 일하는 중이던 행의 표지. 세션 목록 머리의 한 줄과 같은 아이콘이다
+         "lost": ("cloud_off", "모름", "mute")}
 NOT_CLOSED = "안 닫힘"
 WORKING = "일하는 중"
 # 머지 요청이 실패했고 그 요청의 수리 세션이 일하는 중인 이슈 행의 까닭(이슈 #20277) — 「머지 실패」 글을 대신한다. 표지는 그대로 빨강이다
@@ -381,7 +383,7 @@ def finish(row):
     shipped = bool(worst) and worst.get("fix") != "merge" and worst.get("k") in ("fail", "run", "wait") \
         and code.get("k") == worst.get("k") and st.get("name") == "내보내기"
     closed_text = row.get("closed_text") or ""
-    if shipped and row.get("lead") in ("done", "", "work", "quiet", "wait"):
+    if shipped and row.get("lead") in ("done", "", "work", "quiet", "wait", "lost"):
         k, word = worst["k"], code.get("word") or ""
         tail = code.get("det") or word
         if k == "fail" and live:

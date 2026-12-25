@@ -35,7 +35,8 @@ class Task(NamedTuple):
     """선언 작업 하나. `run` 은 `command` 면 문자열 목록, `plugin` 이면 `<플러그인>.<잡 키>`, `session` 이면
     None. `when` 은 `((요일 쉼표 목록, "HH:MM"), …)` — 요일은 `parse_dow` 를 거친 꼴이다. `after` 는
     `on.push` 가 적었을 때만 정수다(빠지면 None — plugin 동작은 카탈로그 항목의 값을 쓴다, 결정 6). `detach` 는
-    `on.merge` 만 참일 수 있다 — 머지 줄 락 밖 분리 실행(이슈 #2380, `batch.run_merge_hooks`)."""
+    `on.merge` 만 참일 수 있다 — 머지 줄 락 밖 분리 실행(이슈 #2380, `batch.run_merge_hooks`). `line` 은 무거운 시험 줄에 설 때의
+    pc-run 종류다(주기 작업만, 빈 글이면 줄에 안 선다 — 이슈 #20701)."""
     trigger: str
     key: str
     name: str
@@ -47,6 +48,7 @@ class Task(NamedTuple):
     lock: bool
     after: object
     detach: bool = False
+    line: str = ""
 
 
 def parse_dow(s):
@@ -95,7 +97,8 @@ def _task(trigger, t):
                 run=t.get("run"), prompt=t.get("prompt", ""), when=when,
                 timeout=t.get("timeout", DEFAULT_TIMEOUT), lock=bool(t.get("lock", False)),
                 after=t.get("after") if trigger == "push" else None,
-                detach=bool(t.get("detach", False)) if trigger == "merge" else False)
+                detach=bool(t.get("detach", False)) if trigger == "merge" else False,
+                line=t.get("line", "") if trigger == "schedule" else "")
 
 
 def tasks_of(manifest):

@@ -60,6 +60,8 @@ def verdicts_of(sl_rows):
     out = {}
     for r in sl_rows:
         iid, g = r.get("iid"), r.get("group")
+        if g == "work" and r.get("lost"):           # 닿지 않는 PC 의 세션은 일하는 중이라 하지 않는다(이슈 #20676)
+            g = "unknown"
         if iid is None:
             continue
         if iid not in out or RANK.get(g, len(RANK)) < RANK.get(out[iid], len(RANK)):
@@ -71,7 +73,7 @@ def work_kinds(sl_rows):
     """세션 목록 행 → {이슈 번호: [일하는 중 세션의 판정 종류]} — 조용함은 세션 목록의 판정(15분)을 그대로 읽는다(이슈 #20026)."""
     out = {}
     for r in sl_rows:
-        if r.get("iid") is not None and r.get("group") == "work":
+        if r.get("iid") is not None and r.get("group") == "work" and not r.get("lost"):
             out.setdefault(r["iid"], []).append(r.get("kind"))
     return out
 
@@ -121,7 +123,7 @@ def _latest(conn):
         " WHERE kind IN ('close','report') AND issue_id IS NOT NULL GROUP BY issue_id")}
     chat = {iid: (_kst(at), screensend.bare(text)) for iid, at, text in conn.execute(
         "SELECT issue_id, created, text FROM issue_session_chat"
-        f" WHERE id IN (SELECT MAX(id) FROM issue_session_chat WHERE {tracker.CHAT_NOT_PRE} GROUP BY issue_id)")}
+        f" WHERE id IN (SELECT MAX(id) FROM issue_session_chat WHERE {tracker.CHAT_MINE} GROUP BY issue_id)")}
     return ev, chat
 
 

@@ -231,7 +231,24 @@ def where_set(sid, cwd, event, pid=0):
 
 
 def where_all():
-    d = os.path.join(root(), "where")
+    """세션 → 그 세션이 지금 있는 폴더의 기록. 다른 PC 의 세션(이슈 #20676)은 거울에서 읽고 그 기록에만 `pc` 가 있다 — 같은 번호면 이
+    PC 의 것이다. 못 읽는 것은 빠진다."""
+    import mirror               # 함수 안 — 이 모듈은 세션마다 도는 훅이 싣는다
+    out = {}
+    try:
+        pcs = [pc for pc in mirror.pcs() if pc != mirror.LOOP]
+    except mirror.Unreadable:
+        pcs = []
+    for pc in pcs:
+        for sid, rec in _where_in(os.path.join(mirror.root(), pc, "code-inbox", "where")).items():
+            if isinstance(rec, dict):
+                out[sid] = {**rec, "pc": pc}
+    out.update(_where_in(os.path.join(root(), "where")))
+    return out
+
+
+def _where_in(d):
+    import mirror               # 함수 안 — `where_all` 과 같다
     out = {}
     try:
         names = os.listdir(d)
@@ -242,8 +259,7 @@ def where_all():
         if not SID_RE.match(sid):
             continue
         try:
-            with open(os.path.join(d, n), encoding="utf-8") as f:
-                out[sid] = json.load(f)
+            out[sid] = mirror.read_json(os.path.join(d, n))
         except (OSError, ValueError):
             continue
     return out

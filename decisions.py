@@ -185,22 +185,15 @@ def count_label(n_img, n_file):
     return " · ".join(([f"그림 {n_img}장"] if n_img else []) + ([f"파일 {n_file}개"] if n_file else []))
 
 
-def answer_parts(answer, iid, esc=textlinks.esc, *, count=False):
-    """답 표시 조각 — 글은 `esc` 로, 꼬리는 경로 대신 첨부 링크 「그림 N」·파일 이름으로(폰 화면에 긴 경로를 펴지 않는다).
-    꼬리를 링크로 못 읽으면 원문 전체를 그대로 낸다. 결정 화면(`answer_html`)과 이슈 기록(`timeline._answer_html`)이 쓴다.
-    `count` 면 꼬리를 「· 그림 n장 · 파일 m개」 글 하나로 줄인다 — 붙은 것은 곁의 줄(`answer_got_html`)이 보인다(이슈 #2403
-    판단 24, 대화 흐름의 「결정 답함」 줄과 대화 결정 카드의 답한 장)."""
+def answer_parts(answer, esc=textlinks.esc):
+    """답 표시 조각 — 글은 `esc` 로, 꼬리는 경로 대신 「· 그림 n장 · 파일 m개」 글 하나로. 붙은 것은 곁의 줄(`answer_got_html`)이 보이고 누르는
+    자리도 그 줄이다 — 그림은 크게 뜨고 파일은 내려받는다(이슈 #2403 판단 24·25, 답 글 안에 첨부 링크를 두지 않는다 #20647).
+    꼬리를 못 읽으면 원문 전체를 그대로 낸다. 결정 화면·이슈 기록·대화 흐름·대화 결정 카드가 쓴다."""
     text, imgs, files = _cut_tail(answer)
     imgs, files = _items(imgs), _items(files)
     if not imgs and not files:
         return esc(answer or "")
-    if count:
-        return f"{esc(text)} · {count_label(len(imgs), len(files))}"
-    # 꼬리에서 긁는 `#N` 은 첨부 번호(fid)지 이슈 번호가 아니다 — 이슈 자리는 부른 쪽이 준 `iid` 이고, 첨부 라우트가 그 이슈의 첨부인지
-    # 가린다. 그래서 이슈 실존 그물(`tests/test_issue_link_net.py`)의 대상이 아니다
-    names = [(f"그림 {k}", fid) for k, (_n, fid) in enumerate(imgs, 1)] + files
-    return esc(text) + " · " + " ".join(f'<a href="{ui.base()}/issues/{int(iid)}/file/{int(fid)}" target="_blank" rel="noopener">{ui.esc(n)}</a>'
-                                        for n, fid in names)
+    return f"{esc(text)} · {count_label(len(imgs), len(files))}"
 
 
 GOT_SHOWN = 5   # 답한 그림 줄에 다 보이는 칸 수 — 여섯 장부터 다섯째 칸에 「+N」(#2403 2회차 판단 22)
@@ -273,23 +266,27 @@ TYPED_BY = "user"           # 사람이 화면에서 답한 행만 — 세션이
 _BUNDLE_SEL_MAX = 4096      # 묶음 답 조합을 견줄 때 상한 — 물음 다섯·보기 넷이면 1024 조합이다
 
 
-def _bundle_match(b, text):
-    """묶음 결정의 답 글 → (고른 조합 `sel`, 「이 조합으로 답」이 엮은 글(`bundle_text`)을 뗀 나머지 — 「 — 」 뒤 덧붙일 글, 없으면
-    ''), 엮은 꼴이 아니면 None. 조합을 다 견주되 `_BUNDLE_SEL_MAX` 를 넘으면 견주지 않는다(None)."""
+def _bundle_matches(b, text):
+    """묶음 결정의 답 글에 맞는 것을 모두 — (고른 조합 `sel`, 「이 조합으로 답」이 엮은 글(`bundle_text`)을 뗀 나머지 — 「 — 」 뒤 덧붙일
+    글, 없으면 ''). 조합을 다 견주되 `_BUNDLE_SEL_MAX` 를 넘으면 견주지 않는다."""
     import itertools
     sizes = [len(s["opts"]) for s in b["subs"]]
     n = 1
     for k in sizes:
         n *= max(k, 1)
     if not sizes or n > _BUNDLE_SEL_MAX:
-        return None
+        return
     for sel in itertools.product(*(range(k) for k in sizes)):
         made = bundle_text(b, sel)
         if text == made:
-            return sel, ""
-        if text.startswith(made + " — "):
-            return sel, text[len(made) + 3:].strip()
-    return None
+            yield sel, ""
+        elif text.startswith(made + " — "):
+            yield sel, text[len(made) + 3:].strip()
+
+
+def _bundle_match(b, text):
+    """`_bundle_matches` 의 첫 것 — 엮은 꼴이 아니면 None."""
+    return next(_bundle_matches(b, text), None)
 
 
 def _bundle_rest(b, text):
@@ -377,9 +374,89 @@ def picked_label(row):
     return f"{int(opt)}) {split_label(opts[int(opt) - 1])['head']}"
 
 
+# ── 답 고치기(이슈 #20683) ── 답한 지 `REVERT_DAYS` 안의 답을 앞 보기와 글을 들고 다시 연다. 단추는 결정 「전체」의 행, 대화 기록의 답
+# 줄(「결정 답함」 줄과 내 말풍선), 이슈 정보의 기록이 같은 `fix_form` 을 쓰고, 누르면 `web/decsend.js` 가 앞 답을 초안에 넣은 뒤 연다.
+
+FIX_LABEL = "답 고치기"
+FIX_NOTE = "세션이 앞 답대로 한 일은 되돌리지 않는다."
+FIX_NOTE_OK = "이 승인으로 머지를 기다리던 요청이 있으면 내려간다."
+FIX_NOTE_FILES = "붙였던 그림·파일은 다시 오지 않는다."
+
+
+def fixables(conn, rows):
+    """`rows` 가운데 「답 고치기」를 둘 결정 → {결정 id: 누르기 전에 확인받는 글}. 답한 지 `REVERT_DAYS` 안이고, 이슈가 열려 있고(닫힌
+    이슈에 열린 결정이 붙지 않게), 팀 서버에 가지 않았고(서버에 되돌리기가 없다), 팀 번호로 옮겨 가지 않았고, 팀원 요청(답은 요청
+    카드 하나다)이 아닌 것이다. 이슈마다 한 번만 묻는다."""
+    cutoff = _cutoff_iso(REVERT_DAYS)
+    picks = [r for r in rows if r["state"] == "answered" and (r["answered_at"] or "") >= cutoff]
+    shut = {}
+    for iid in {r["issue_id"] for r in picks}:
+        issue = tracker.get(conn, iid)
+        if not (issue is None or issue["state"] == "done" or tracker.is_ask(conn, iid) or _moved_issue(conn, iid) is not None):
+            shut[iid] = tracker.team_lock_check(conn, iid)
+    picks = [r for r in picks if r["issue_id"] in shut and not shut[r["issue_id"]]("issue_decision", r["id"])]
+    if not picks:
+        return {}
+    marks = ",".join("?" * len(picks))
+    ok = {r[0] for r in conn.execute(f"SELECT did FROM launch_ok WHERE did IN ({marks})", [r["id"] for r in picks])}
+    return {r["id"]: " ".join([FIX_NOTE] + ([FIX_NOTE_OK] if r["id"] in ok else [])
+                              + ([FIX_NOTE_FILES] if any(answer_attached(r["answer"])) else []))
+            for r in picks}
+
+
+def prev_pick(row):
+    """답한 결정의 저장 글 → {"sel": 초안의 고른 것(`{"opt"}`·`{"sq"}`·`{"b0", …}`) 또는 None, "text": 사람 글}. `_save_answer` 가 적은
+    꼴을 되읽는다 — 보기만 고른 답은 `N) 보기`, 덧붙인 글이 있으면 그 글, 묶음은 `bundle_text` 와 「 — 덧붙일 글」, 파일만이면 서버가
+    넣은 글(`ONLY_TEXTS`). 보기를 못 읽거나 맞는 조합이 둘 이상이면 sel 없이 글 전부를 둔다(답을 잃지 않고, 안 고른 보기를 세우지 않는다)."""
+    whole = split_answer_tail(row["answer"] or "")[0].strip()
+    if whole in ONLY_TEXTS:
+        whole = ""
+    opts = tracker.decision_options(row)
+    sq = next((i for i, o in enumerate(opts, 1) if o.startswith(tracker.STATUS_QUO_PREFIX)), None)
+    unread = {"sel": None, "text": whole}
+
+    def pick(n, text):
+        return {"sel": {("sq" if n == sq else "opt"): str(n)}, "text": text}
+
+    b = parse_bundle(row)
+    n = row["answer_opt"]
+    if n:
+        n = int(n)
+        if not 1 <= n <= len(opts) or (b and n != sq):      # 묶음 화면에는 물음별 보기뿐이라 번호를 걸 자리가 없다
+            return unread
+        return pick(n, "" if whole in (f"{n}) {opts[n - 1]}".strip(), opts[n - 1].strip()) else whole)
+    if b:
+        m = list(_bundle_matches(b, whole))
+        return {"sel": {f"b{i}": str(k) for i, k in enumerate(m[0][0])}, "text": m[0][1]} if len(m) == 1 else unread
+    for i, o in enumerate(opts, 1):         # 옛 답은 번호 없이 보기 글만 적혔다
+        if whole in (f"{i}) {o}".strip(), o.strip()):
+            return pick(i, "")
+    return unread
+
+
+def fix_form(token, row, note, *, keep=()):
+    """「답 고치기」 폼. 스크립트는 `data-pick`(앞 답)을 초안에 넣고 이 POST 를 보낸 뒤, 답할 자리(`data-land`)로 간다. `data-pick` 은 사람이
+    한 답(`sessionsteps.PERSON`)일 때만 싣는다 — 세션이 정한 답과 기본값 적용은 사람이 고른 적이 없어 빈 카드로 연다. `fix` 칸(답한 시각)이
+    `handle_reopen` 에 「답 고치기」임을 알리고, 화면을 연 뒤 바뀐 답을 가리게 한다. `data-at` 은 같은 시각의 밀리초로, 스크립트가 그보다 새
+    초안을 덮지 않는 데 쓴다. 이슈 정보에서 눌렀으면 그 상세의 결정 카드(`#d<id>`), 그 밖은 대화 결정 카드(`#dec-<id>`). `token` 이 빈 값이면 칸을 안 싣는다(대화 흐름 줄은
+    창끼리 나눠 쓰는 캐시에 담겨 토큰을 넣지 않고, 스크립트가 작성 줄의 것을 싣는다). `onsubmit` 확인은 스크립트가 안 돌 때의 그물이다."""
+    import sessionsteps  # 지연 import — sessionsteps 가 화면 모듈을 여럿 싣는다
+    did, pick = int(row["id"]), None
+    if row["answered_by"] in sessionsteps.PERSON:
+        p = prev_pick(row)
+        pick = dict(p, mode="free" if p["sel"] is None and p["text"] else "attach" if p["text"] else "")
+    land = ("d" if dict(keep).get("back") == "issue" else "dec-") + str(did)
+    return (f'<form class="redo" action="{ui.base()}/decisions/{did}/reopen" method="post" data-redo="{did}"'
+            f' data-iid="{int(row["issue_id"])}" data-land="{land}" data-pick="{ui.esc(json.dumps(pick, ensure_ascii=False))}"'
+            f' data-at="{int((_iso_sec(row["answered_at"]) or 0) * 1000)}"'
+            f' data-note="{ui.esc(note)}" onsubmit="return confirm(this.dataset.note)">'
+            + ui.hidden("fix", row["answered_at"] or "") + (ui.hidden("token", token) if token else "") + "".join(ui.hidden(k, v) for k, v in keep)
+            + f'<button type="submit" class="btn ghost sm">{FIX_LABEL}</button></form>')
+
+
 def answer_html(row):
     """답한 결정 행의 답 글 — 꼬리는 「· 그림 n장 · 파일 m개」 글 하나로(붙은 것은 곁의 `answer_strip` 줄이 보인다, 이슈 #2403 판단 25)."""
-    return answer_parts(row["answer"], row["issue_id"], count=True)
+    return answer_parts(row["answer"])
 
 
 def answer_strip(row, gone=()):
@@ -1156,8 +1233,21 @@ def handle_defer(did, form):
         conn.close()
 
 
+def _fix_refusal(conn, row, seen):
+    """「답 고치기」를 거절할 까닭, 없으면 ''. 화면이 단추를 두는 조건(`fixables`)을 누른 순간에 다시 잰다 — `seen` 은 화면이 본 답한 시각이다.
+    그 뒤로 답이 바뀌었으면 화면이 든 앞 답은 옛것이라, 그것을 채워 열면 새 답을 덮는다."""
+    if (row["answered_at"] or "") != seen:
+        return "화면을 연 뒤 이 결정의 답이 바뀌었다"
+    issue = tracker.get(conn, row["issue_id"])
+    if issue is None or issue["state"] == "done":
+        return "이슈가 닫혀 있어 답을 고칠 수 없다 — 먼저 이슈를 다시 열어라"
+    if seen < _cutoff_iso(REVERT_DAYS):
+        return f"답한 지 {REVERT_DAYS}일이 지나 고칠 수 없다"
+    return ""
+
+
 def handle_reopen(did, form):
-    """되돌림. 자동 확정을 사람이 뒤집는 자리 — 7일 구역의 존재 이유다.
+    """되돌림. 자동 확정을 사람이 뒤집는 자리 — 7일 구역의 존재 이유다. 「답 고치기」(이슈 #20683)도 이 길로 온다.
 
     최종 리뷰 finding 2 — 상태를 안 가리면 두 사고가 난다: ① `carried` 를
     되돌리면 부모 자리엔 열린 결정이 되살아나는데 자식 이슈엔 이월된
@@ -1165,7 +1255,11 @@ def handle_reopen(did, form):
     되돌려야 한다) ② `expired`/`dropped` 인데 이슈가 이미 `done` 이면
     되돌려도 답할 자리(그 이슈 화면)가 닫혀 있어 열린 결정이 닫힌 이슈에
     붙는다 — 이슈가 아직 열려 있을 때만 허용한다. `answered` → `open` 은
-    오늘 그대로(자동 확정을 사람이 뒤집는 정상 경로, 이슈 상태 무관)."""
+    이슈 상태와 무관하다(자동 확정을 사람이 뒤집는 정상 경로이고, 자동
+    확정은 대부분 닫힌 이슈에 남는다).
+
+    `fix` 칸(`fix_form` 이 싣는 답한 시각)이 있는 「답 고치기」 요청만 더
+    가린다(`_fix_refusal`)."""
     conn = tracker.connect()
     try:
         row = tracker.get_decision(conn, did)
@@ -1185,6 +1279,15 @@ def handle_reopen(did, form):
                 return 409, (
                     "이슈가 닫혀 있어 되돌릴 수 없다 — 먼저 이슈를 다시 "
                     "열어라"), None
+        seen = _f(form, "fix")
+        # 팀 서버에 간 것은 아래 `reopen_decision` 이 제 까닭(400)으로 거절한다 — 그보다 앞서 다른 까닭을 말하지 않는다
+        if seen and not tracker.team_locked(conn, "issue_decision", row["issue_id"], did):
+            if row["state"] == "open":
+                # 묵은 화면에서 온 요청 — 리다이렉트 없는 200 을 스크립트가 「이미 열렸다」로 읽고 초안을 그대로 둔 채 카드로 간다
+                return 200, "이 결정은 이미 열려 있다", None
+            why = _fix_refusal(conn, row, seen)
+            if why:
+                return 409, why, None
         try:
             tracker.reopen_decision(conn, did)
         except tracker.TeamRecordLocked as e:
@@ -1194,7 +1297,7 @@ def handle_reopen(did, form):
                         f'[결정 되돌림] {row["title"]} — 다시 열림')
         import sessionlist  # 지연 import — handle_answer 와 같은 이유
         sessionlist.drop_list_cache()
-        # 이슈 상세 타임라인의 「다시 열기」(이슈 #1326 결정 25)는 `back=issue` 를 실어 그 상세로 돌아온다 — 답과 같은 복귀
+        # 이슈 상세 타임라인의 「답 고치기」(이슈 #1326 결정 25)는 `back=issue` 를 실어 그 상세로 돌아온다 — 답과 같은 복귀
         return 200, "", _back(form, did, row["issue_id"])
     finally:
         conn.close()
@@ -2149,14 +2252,15 @@ def decision_area(token, iid, rows, *, on, keep=(), data_key="", anchor=True, to
         rows_z = "".join(_open_row(token, r, m, af="", dk=dk, kept=kept, ctx=ctx.get(r["id"], ())) for r, m in z)
         out.append(f'<h3 class="sec-h">밀어 둔 결정 {len(z)}</h3><div class="decs">{rows_z}</div>')
     aid = ' id="idec"' if anchor else ""
-    return (f'<div class="card dz"{aid} data-iid="{int(iid)}" data-grace="{BULK_GRACE_SECONDS}"'
+    # `data-dec-open` — 이 이슈의 열린 결정이 여기 다 있다. 여기 없는 결정의 초안은 걷는다(`web/decide.js`)
+    return (f'<div class="card dz"{aid} data-dec-open data-iid="{int(iid)}" data-grace="{BULK_GRACE_SECONDS}"'
             f' data-wait="{1 if on else 0}" aria-label="{ui.esc(title)}">'
             f'<div class="card-head"><span class="card-title">{ui.esc(title)}</span>'
             f'<span class="pill warn">{len(rows)}</span>' + _wait_toggle(token, iid, on, toggle_back) + '</div>'
             '<div class="resbox" role="status" aria-live="polite"></div>' + "".join(out) + '</div>')
 
 
-def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", keep=(), data_key="", ctx=(), gone=()):
+def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", keep=(), data_key="", ctx=(), gone=(), fix=""):
     """결정 한 건. `.row`/`.row-name`/`.meta` 는 이 파일이 새로 만든 이름이
     아니라 다른 화면이 이미 쓰는 목록 관용구다 — 새 접두를 지어내면 이
     화면만 다른 모양이 된다. (본을 뜬 자리는 판정 화면이었는데 그 화면은
@@ -2197,11 +2301,15 @@ def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", ke
             pill = (f'→ {answer_html(row)} '
                     f'({ui.ts(row["answered_at"])}{by})')
             strip = answer_strip(row, gone)   # 48px 그림 줄은 `<p>` 밖(블록 요소다, 이슈 #2403 판단 25)
+            if fix:
+                strip += fix_form(token, row, fix)
         elif st == "carried":
             pill = f'→ {ui.esc(carried_ref or "#" + str(row["carried_to"]))} 로 이월'
         else:
             pill = ui.esc(_DECISION_STATE_KO.get(st, st))
-        return (f'<div class="row drow" id="d{row["id"]}" tabindex="-1"{af}>'
+        # 답할 수 없게 된 결정 — 남은 초안을 `web/decide.js` 가 걷는다(이슈 #20683). 팀원 요청은 열려 있어도 여기로 온다
+        shut = f' data-dgone="{row["id"]}"' if st != "open" else ""
+        return (f'<div class="row drow" id="d{row["id"]}" tabindex="-1"{af}{shut}>'
                 '<div class="row-main">'
                 f'<div class="row-name">{row["seq"]}. {textlinks.esc(row["title"])}</div>'
                 f'{body_p}'
@@ -2219,7 +2327,7 @@ def waiting_cards(conn):
     import permask
     import sessguard
     try:
-        live = {r["sid"] for r in sessguard.registry_rows()}
+        live = {r["sid"] for r in sessguard.shown_rows()}
     except Exception:  # noqa: BLE001 — 못 읽으면 가리지 않는다
         live = None
     return permask.card_waits(conn, live=live)
@@ -2331,7 +2439,7 @@ def _live_issues(conn, ids):
     「산 세션」을 말하지 않을 뿐 목록은 선다)."""
     try:
         import sessguard
-        reg = sessguard.registry_rows()
+        reg = sessguard.shown_rows()
         return {i for i in ids if sessguard.live_bound(conn, i, reg)}
     except Exception:  # noqa: BLE001 — 낱말 하나가 결정 목록을 죽이면 안 된다
         return set()
@@ -2612,7 +2720,7 @@ def scope_empty(sc, others=0):
             f'{ui.esc(scope.name(sc))}에 답할 결정 0건</h3>{more}</div></div>')
 
 
-def _group_card(token, iid, items, *, titles, f, focus_did, carried_ref, ctx, gone=None, ask=False):
+def _group_card(token, iid, items, *, titles, f, focus_did, carried_ref, ctx, gone=None, ask=False, fixes=None):
     """`/decisions` 기록 보기(「전체」·「만료」)의 이슈 묶음 카드 한 장. 열림 보기는 목록만이라(이슈 #2403 판단 1) 이 카드를
     쓰지 않는다 — 그 보기에 있던 밀어두기 단추·「제안대로 n건 보내기」 줄(#2389)·이어 발사 스위치는 대화 결정 카드와 정보 면 결정
     카드로 갔다. 머리에는 그 이슈 대화 면 입구가 선다. `ask`(팀원 요청, `tracker.is_ask`)면 행은 모두 읽기만이고 답 폼 대신
@@ -2633,7 +2741,8 @@ def _group_card(token, iid, items, *, titles, f, focus_did, carried_ref, ctx, go
             + "".join(_decision_row(
                 token, r, focus=(r["id"] == focus_did),
                 readonly=ask or (f in ("all", "expired") and r["state"] != "open"),
-                carried_ref=carried_ref.get(r["id"], ""), ctx=ctx.get(r["id"], ()), gone=(gone or {}).get(r["id"], ()))
+                carried_ref=carried_ref.get(r["id"], ""), ctx=ctx.get(r["id"], ()), gone=(gone or {}).get(r["id"], ()),
+                fix=(fixes or {}).get(r["id"], ""))
                       for r in items)
             + '</div>')
 
@@ -2727,10 +2836,12 @@ def render_page(token, q):
                 (r for r in tracker.unpicked_answers(conn, cutoff) if inside(r["issue_id"])),
                 key=lambda r: ((r["answered_at"] or ""), r["issue_id"],
                                r["seq"]), reverse=True)
-        # 팀 이슈의 서버에 간 결정은 되돌리기가 거절된다(이슈 #2294 판 C 3.3) — 되돌림 단추를 그리지 않는다.
+        # 팀 이슈의 서버에 간 결정은 되돌리기가 거절된다(이슈 #2294 판 C 3.3) — 되돌림 단추를 그리지 않는다. 닫힌 이슈의 것은 그린다:
+        # 「답 고치기」의 거절(`_fix_refusal`)은 이 단추에 걸리지 않는다.
         locked_reverts = {r["id"] for r in reverts
                           if tracker.team_locked(conn, "issue_decision", r["issue_id"], r["id"])
                           or _moved_issue(conn, r["issue_id"]) is not None}
+        fixes = fixables(conn, rows) if f == "all" else {}
         # 최종 리뷰 finding 2 — `all` 보기에 섞이는 `carried` 행의 이월
         # 주소를 conn 이 살아 있는 여기서 미리 구한다(닫힌 뒤엔 못 뗀다).
         # `f=""`(열림) 보기는 rows 가 늘 open 이라 이 목록이 비고, 렌더
@@ -2774,7 +2885,7 @@ def render_page(token, q):
 
     def _cards(gs):
         return [_group_card(token, iid, items, titles=titles, f=f, focus_did=focus_did,
-                            carried_ref=carried_ref, ctx=ctx, gone=gone, ask=iid in asks)
+                            carried_ref=carried_ref, ctx=ctx, gone=gone, ask=iid in asks, fixes=fixes)
                 for iid, items in sorted(gs.items(), key=_group_key, reverse=True)]
 
     body = []
@@ -2897,7 +3008,7 @@ def render_page(token, q):
     bar = ui.row_find_bar("이슈 번호·물음", "결정", q=fq, total=total)
     return ui.page("결정", f'<div data-fresh-root><div class="chips" data-dl-tools data-viewbar data-app-name-room>{chips}{bar}</div>'
                    f'<div data-wd-rows{paged}>{inner}</div>{zero}</div>'
-                   + ui.ROWFIND_SCRIPTS + (f'<script>{ui.DECIDE_JS}</script>' if rows and f else "")
+                   + ui.ROWFIND_SCRIPTS + (f'<script>{ui.DECSEND_JS}</script><script>{ui.DECIDE_JS}</script>' if rows and f else "")
                    + (f'<script>{ui.TALKMEDIA_JS}</script>' if f else "")
                    + (f"<style>{ui.ASKCARD_CSS}</style>" if f and asks else ""),     # 기록 묶음의 「요청 카드에서 답하기」 누르는 자리
                    active="/decisions", fresh="decisions perms", acts=(ui.SCOPE_ACT, ui.FIND_ACT))

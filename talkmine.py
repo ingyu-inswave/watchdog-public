@@ -13,7 +13,7 @@ import timeline
 import tracker
 
 MINE = "내 글"
-_LIVE = "(state NOT IN ('withdrawn','kept','sched','stt') AND NOT (state='failed' AND voice_dur>0 AND text=''))"
+_LIVE = f"{tracker.CHAT_MINE} AND state<>'withdrawn'"
 
 
 DEC_WHO = "결정 {iid}.{seq} 답"     # 결정 카드에 쓴 글의 이름표(이슈 #20260) — 흐름 말풍선 머리(`talkview.DEC_MINE_WHO`)와 같다
@@ -57,7 +57,7 @@ def version(conn, iid):
 
 def _keys(conn, iid, issue, chats, threads):
     """{mid: (흐름 열쇠, 이름표)} — 흐름(`talkflow.build`)이 그 글을 그리는 규칙을 따른다(12절 9). 글 행의 sid 가 첫 같은 sid 실에서
-    그려지면(`talkflow.drawable`) 말풍선 `m:<mid>`, 아니면 짝 1·5 가 맞춘 로그가 이력 줄로 남아 그 이력 열쇠(`talkview._hist_key`).
+    그려지거나(`talkflow.drawable`) 기록이 아직 없으면(`talkflow.unwritten`) 말풍선 `m:<mid>`, 아니면 짝 1·5 가 맞춘 로그가 이력 줄로 남아 그 이력 열쇠(`talkview._hist_key`).
     로그도 없으면 흐름에 없는 글이라 `m:<mid>` 그대로 둔다. 이름표는 `talkflow.pair` 의 `who`(없으면 「내 글」)."""
     import talkview                # 늦은 import — talkview 가 조각 뿌리 수를 이 모듈에서 읽는다
     logs = list(reversed(tracker.logs(conn, iid)))
@@ -74,7 +74,7 @@ def _keys(conn, iid, issue, chats, threads):
     for c in chats:
         mid, t = c["mid"], first.get(c["sid"])
         key = "m:" + mid
-        if (t is None or not talkflow.drawable(t)) and mid in log_of:
+        if (t is None or not (talkflow.drawable(t) or talkflow.unwritten(t))) and mid in log_of:
             key = talkview._hist_key({"kind": "log", "row": log_of[mid]})
         out[mid] = (key, paired["who"].get(mid, MINE))
     return out
@@ -87,7 +87,8 @@ def items(conn, iid, *, threads):
     (`[{"id", "name", "img"}]` — `img` 는 `sessionchat.chat_files` 의 그림 판정, 첨부 표에서 지워진 파일은 뺀다) · `who` · `key`
     (흐름의 `data-k`, `_keys`) · `gone`(그 회차가 보관 지남 `seam == "expired"`) · `round_at`(그 실의 `at`, 회차를 못 찾으면 None)."""
     allrows = tracker.talk_chats(conn, iid)
-    chats = [c for c in allrows if c.get("state") != "withdrawn"]
+    chats = [c for c in allrows if c.get("state") != "withdrawn"        # 빼라는 글은 내가 쓴 글이 아니다(`tracker.CHAT_MINE`)
+             and c.get("via") != "drop" and not (c.get("via") == "relay" and c.get("reason") == "drop")]
     # 짝 맞추기는 흐름과 같은 재료(거둔 행 포함 전부)로 돌린다 — 짝 5 의 1:1 차례가 흐름과 같아야 이름표·열쇠가 같다
     keys = _keys(conn, iid, tracker.get(conn, iid) or {}, allrows, threads)
     files = sessionchat.chat_files(conn, iid, chats)

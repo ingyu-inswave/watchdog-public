@@ -1533,7 +1533,8 @@ _ISSUE_JS = ui.BasedJS("""
   var cal=document.querySelector('.cal');
   var pop=document.getElementById('ci-pop');
   if(!cal||!pop)return;
-  var pend=null,opener=null,cellEl=null;
+  /* 쓰던 제목은 이 기기에 남는다(이슈 #20683, web/keep.js) — 어느 칸을 눌러 열어도 다시 서고, 등록하거나 「취소」를 누르면 지운다 */
+  var KEEP='cal-issue',pend=null,opener=null,cellEl=null;
   function hm(m){return ('0'+Math.floor(m/60)).slice(-2)+':'+('0'+m%60).slice(-2);}
   function iso(day,m){return day+'T'+hm(m)+':00+09:00';}
   function hide(){pop.style.display='none';pend=null;}
@@ -1558,7 +1559,11 @@ _ISSUE_JS = ui.BasedJS("""
     var w=pop.offsetWidth||240,h=pop.offsetHeight||120;
     pop.style.left=Math.max(6,Math.min(x,innerWidth-w-6))+'px';
     pop.style.top=Math.max(6,Math.min(y,innerHeight-h-6))+'px';
-    var t=document.getElementById('ci-title');t.value='';t.focus();
+    var t=document.getElementById('ci-title'),K=window.wdKeep,e=K&&K.get(KEEP),ln=pop.querySelector('.kp-line');
+    t.value=e?e.v:'';if(ln)ln.remove();
+    if(K)K.own(pop,true);
+    if(e){ln=K.line(e.at,function(){K.del(KEEP);t.value='';ln.remove();t.focus();});pop.insertBefore(ln,pop.firstChild);}
+    t.focus();
   }
   /* 드래그 뒤 합성 click 방어 두 겹 — 시간 그리드는 CALDRAG_JS 의
      swallowNextClick(capture)이 먼저 삼키지만, 월 그리드 이슈 블록 드래그의
@@ -1608,20 +1613,23 @@ _ISSUE_JS = ui.BasedJS("""
     fetch('/calendar/issue/new',{method:'POST',
       headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b})
       .then(function(r){return r.text().then(function(x){
-        if(r.ok){
+        var K=window.wdKeep,off=!!(r.redirected&&K&&K.pure.away(r.url));      /* 로그인 화면으로 돌려보낸 답도 200 이다 */
+        if(r.ok&&!off){
           /* 부분 성공(전용 캘린더 없음 등)은 서버가 괄호 note 로 알린다 —
              조용히 reload 하면 "시간 슬롯이 안 생겼는데 아무 말 없음"이
              된다(독립 리뷰 I1). */
+          if(K)K.del(KEEP);
           if(x.indexOf('(')!==-1)alert(x);
           location.reload();
         }else{
           pend._busy=false;
-          alert(x.replace(/<[^>]*>/g,' ').replace(/\\s+/g,' ').slice(0,300));
+          alert(off?'저장하지 못했다 — 로그인이 풀렸다. 화면을 다시 연다':x.replace(/<[^>]*>/g,' ').replace(/\\s+/g,' ').slice(0,300));
         }});})
       .catch(function(){pend._busy=false;alert('저장 실패 — 네트워크');});
   }
   document.getElementById('ci-save').addEventListener('click',save);
-  document.getElementById('ci-cancel').addEventListener('click',close);
+  document.getElementById('ci-cancel').addEventListener('click',function(){if(window.wdKeep)wdKeep.del(KEEP);close();});
+  document.getElementById('ci-title').addEventListener('input',function(){if(window.wdKeep)wdKeep.own(pop,wdKeep.set(KEEP,this.value));});
   document.getElementById('ci-title').addEventListener('keydown',
     function(e){
       /* isComposing — 한국어 IME 조합 종료 Enter 가 등록을 쏘면 중복 이슈가

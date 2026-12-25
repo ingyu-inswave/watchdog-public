@@ -30,6 +30,7 @@ import claude_run
 import codeinbox
 import driver
 import work
+import sessguard
 import dispatch     # 우편 경로(`post_code_mail`, 이슈 #1153) — dispatch 는 codesend 를 모른다
 import sessionchat   # 이어 깨우기 자리(이슈 #841) — sessionchat 은 codesend 를 모른다
 
@@ -185,7 +186,7 @@ def _mail_refusal(sid):
     return f"{driver.LABELS[d.NAME]} 구동기의 세션에는 아직 코드 코멘트를 보낼 수 없다 — 이슈 대화로 보내라"
 
 
-def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), agents_all=()):
+def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), agents_all=(), away=()):
     """보낼 수 있는 세션 — 가까운 순.
 
     agents    : `claude agents --json` 을 다듬은 bg 세션 행(`claude_run.parse_agents`), None 이면 조회 실패
@@ -202,7 +203,8 @@ def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), age
                 세션까지 실린다. **살았음의 판정은 여기서도 pid 다** — pid 있는
                 행은 이미 `agents`(살아있는 목록)에 있어야 할 세션이라 절대 여기서
                 새로 얹지 않는다. pid 없고 이 워크트리 안인 행만, 이미 나온 sid·bg
-                와 안 겹칠 때, 최신 `ENDED_MAX`개까지 이어 띄우기 후보로 얹는다."""
+                와 안 겹칠 때, 최신 `ENDED_MAX`개까지 이어 띄우기 후보로 얹는다.
+    away      : `issue_bgs` 가운데 다른 PC 의 세션(이슈 #20676) — 끝났어도 여기서 이어 띄우지 않는다."""
     now = time.time() if now is None else now
     root = os.path.realpath(wt_path) if wt_path else ""
     others = {os.path.realpath(p) for p in other_worktrees if p}
@@ -231,6 +233,8 @@ def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), age
         stopped = not a.get("pid")      # P51 — 살았음은 pid 다, state 철자가 아니다
         seen_sid.add(sid)
         seen_bg.add(bg)
+        if a.get("pc"):
+            continue          # 다른 PC 의 세션(이슈 #20676)은 여기 우편함을 안 읽는다
         if stopped and not RESUME_OK:
             continue          # 이어 띄우기도 못 하면 대상으로 내놔도 우편만 쌓인다
         rows.append({"sid": sid, "bg": bg,
@@ -272,14 +276,14 @@ def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), age
             seen_bg.add(bg)
 
     for sid, rec in (where or {}).items():
-        if (sid in seen_sid or not inside(rec.get("cwd")) or not _fresh(rec, now)
+        if (sid in seen_sid or rec.get("pc") or not inside(rec.get("cwd")) or not _fresh(rec, now)
                 or sid in ended_all_pidless_sids):
             continue          # P51 — agents_all 이 이미 pid 없다고 밝힌 sid 는
                                # session 으로 내놔도 우편이 영원히 「대기 중」이다
         rows.append({"sid": sid, "bg": "", "name": sid[:8], "state": "?",
                      "why": "이 워크트리에서 최근 본 세션(목록 밖)", "mode": "session"})
     newest = next((b for b in issue_bgs if b), "")
-    if RESUME_OK and newest and newest not in seen_bg:
+    if RESUME_OK and newest and newest not in seen_bg and newest not in away:
         rows.append({"sid": "", "bg": newest, "name": f"{newest}{_STOPPED_SUFFIX}",
                      "state": _STOPPED_STATE, "why": _why(False, True, True), "mode": "resume"})
     rows = [r for r in rows if not _other_driver(r)]
@@ -289,12 +293,15 @@ def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), age
 
 def targets_response(ref, wt_path, agents, where, conn, other_worktrees=(), agents_all=()):
     iid = issue_of(ref, wt_path)
-    bgs = []
+    bgs, away = [], set()
     if iid and conn is not None:
         import tracker
-        bgs = [r.get("bg_id") or "" for r in tracker.sessions_for(conn, iid)]
+        for r in tracker.sessions_for(conn, iid):
+            bgs.append(r.get("bg_id") or "")
+            if r.get("pc"):
+                away.add(r.get("bg_id") or "")
     return {"rows": targets(wt_path, agents, where, bgs, other_worktrees=other_worktrees,
-                            agents_all=agents_all),
+                            agents_all=agents_all, away=away),
             "issue": iid,
             # P50·P51 — agents_all 도 못 물어봤으면(None) "다 못 물어봤다"다:
             # live 목록만 됐어도 이어 띄우기 후보(끝난 세션)를 못 실었으니
@@ -365,6 +372,9 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
         sid = t["sid"]
         if not codeinbox.SID_RE.match(sid):
             return 400, {"error": "세션 ID 꼴이 아니다"}
+        away = sessguard.elsewhere_answer(sid)      # 우편함도 그 PC 의 것이다(이슈 #20676)
+        if away:
+            return away
         why = _mail_refusal(sid)
         if why:
             return 409, {"error": why}
@@ -392,6 +402,10 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
         given_sid = t.get("sid") or ""
         if not codeinbox.SID_RE.match(given_sid) and not BG_RE.match(t["bg"] or ""):
             return 400, {"error": "bg id 꼴이 아니다"}
+        away = (sessguard.elsewhere_answer(given_sid) if codeinbox.SID_RE.match(given_sid)     # 못 찾은 까닭이 다른 PC 라서일 수 있다
+                else sessguard.elsewhere_answer(bg=t["bg"]))
+        if away:
+            return away
         if agents_all is None:
             # I4(리뷰 재라운드) — `claude agents --all` 조회 자체가 실패한 것과
             # 「물어봤는데 없다」 는 다른 사실이다. P50 부터는 sid 를 이미 알아도

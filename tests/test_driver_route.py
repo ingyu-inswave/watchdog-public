@@ -501,7 +501,7 @@ def test_stopped_turn_of_an_api_session_reads_like_a_claude_one(fake, conn):
     assert _stop_button(conn, iid, sid)[0] == 200
     html = _dock(conn, iid, sid)
     assert re.search(r"턴 멈춤 · [\d.]+초 · 도구 0회", html), html[-3000:]
-    assert "턴이 끊겼다" not in html and "턴을 멈췄다 — " in html
+    assert "턴이 끊겼다" not in html and re.findall(r'class="sa-line[^>]*>([^<]*)', html) == ["멈췄다"]
 
     dispatch.post_chat(fake.live()[0]["sock"], "바쁘게 또")
     assert fake.interrupt(sid[:8])[0] is True

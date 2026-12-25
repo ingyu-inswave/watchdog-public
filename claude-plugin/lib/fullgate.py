@@ -1,4 +1,4 @@
-"""전체 시험 막이(이슈 #20708) — 같은 이슈의 하루 둘째 관제소 전체 시험에 까닭을 묻는 `PreToolUse(Bash)` 판정.
+"""전체 시험 막이(이슈 #20708) — 같은 이슈가 24시간 안에 다시 부르는 관제소 전체 시험에 까닭을 묻는 `PreToolUse(Bash)` 판정.
 
 부르는 곳은 `hooks/worktree-archive-guard.py` 의 `main` 이다. 세는 것과 판정(`pass`·`ask`·`tell`)은 관제소의
 `POST /api/pcs/full-ask` 가 하고, 여기는 명령 글이 전체 시험인지 가르고 답을 훅 출력으로 바꾸기만 한다. 모든 세션의
@@ -13,6 +13,11 @@
 
 지금 못 보는 꼴: `{ bin/claude-test; }`, `case … in y) bin/claude-test;;`, `time -p`, `ionice`, `ssh '…'`, `xargs`, 두 겹 감싸기.
 `bash -c '…'` 안에서 `'\\''` 로 따옴표를 친 까닭은 읽지 못하므로, 까닭은 바깥 명령 앞머리에 붙여야 한다.
+
+시험 도구에 넘기는 인자를 변수나 명령 치환으로 지은 호출(`-- "${A[@]}"`, `-- $(for t in …; do echo "--rerun pytest=$t"; done)`)은
+전체 시험으로 보지 않는다. 펴 보지 못하는 글 안에 `--rerun` 이 들었는지 알 수 없어서다 — 배포 첫 밤(2026-12-24)에 실제 세션에서
+막힌 넷 가운데 둘이 진 시험만 다시 돌리려던 이 꼴이었다. `pc-run` 은 `--` 뒤(시험 도구 몫)만 보므로 `--ref $(git rev-parse HEAD)`
+나 `> $L` 은 여기에 걸리지 않는다.
 
 워크트리 지우기가 같이 든 명령에는 부르는 쪽이 이 판정을 건너뛴다(그 훅의 머리말)."""
 import json
@@ -42,6 +47,9 @@ _RUN = re.compile(
     r"(?:\S*/)?(claude-test|pc-run)(?![\w.-])([^;&|\n]*)", re.M)
 _RUNS_TEST = re.compile(r"(?:^|\s)(?:\S*/)?claude-test(?![\w.-])")
 _PARTIAL = re.compile(r"(?:^|\s)(?:--help|-h|--only|--rerun)(?![\w-])")
+_TO_FILE = re.compile(r"\d*(?:>>?|<)[ \t]*\S+")     # 방향 바꾸기의 대상은 시험 도구의 인자가 아니다
+_PASS_ON = re.compile(r"(?:^|\s)--(?=\s|$)")        # `pc-run … -- <시험 도구 인자>`
+_UNREAD = re.compile(r"[$`]")                       # 변수·명령 치환 — 무엇으로 펴질지 여기서는 모른다
 _WHY = re.compile(r"""(?<![\w$])WATCHDOG_FULL_WHY=(?:'([^']*)'|"((?:\\.|[^"\\])*)"|([^\s;&|)]*))""")
 
 
@@ -108,6 +116,16 @@ def _flatten(text, unwrap=True):
     return "".join(out)
 
 
+def _unread(tool, args):
+    """시험 도구에 넘기는 인자에 펴 보지 못하는 글이 있나 — 있으면 부분 실행(`--rerun` 따위)일 수 있어 막지 않는다."""
+    if tool == "pc-run":
+        parts = _PASS_ON.split(args, 1)
+        if len(parts) < 2:
+            return False
+        args = parts[1]
+    return bool(_UNREAD.search(_TO_FILE.sub(" ", args)))
+
+
 def full_run(cmd):
     """명령이 관제소 전체 시험을 부르나."""
     if "claude-test" not in cmd:
@@ -116,7 +134,7 @@ def full_run(cmd):
         tool, args = m.group(1), m.group(2)
         if tool == "pc-run" and not _RUNS_TEST.search(args):
             continue
-        if not _PARTIAL.search(args):
+        if not _PARTIAL.search(args) and not _unread(tool, args):
             return True
     return False
 
@@ -135,7 +153,7 @@ def _text(answer, env):
     tree = wdtree.tree(env)
     bin_ = os.path.join(tree, "bin") if tree else "<watchdog>/bin"
     return (
-        f"Blocked: issue #{issue} already finished a full test run today ({last['ended'][11:16]}, {last['mins']} min, "
+        f"Blocked: issue #{issue} already finished a full test run in the last 24 hours ({last['ended'][5:16].replace('T', ' ')}, {last['mins']} min, "
         f"rc={last['rc']}). The full suite belongs to the merge gate and the 3-hourly main check; a session runs the "
         "tests of what it changed plus the short check.\n"
         f"- Re-run only what failed: {bin_}/pc-run claude-test -- --rerun pytest=<nodeid> [...]   "

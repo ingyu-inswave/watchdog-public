@@ -307,7 +307,7 @@ def test_flow_box_scales_inherited_text_and_shell_md_and_anchors_floats():
     css = ui.TALK_CSS
     rule = css.split("#sessionchat.talk>.sc-body,#sessionchat.talk>.tk-pend{")[1].split("}")[0]
     assert "font-size:calc(var(--fz,14px) * 15 / 14)" in rule
-    assert ("#sessionchat.talk>.sc-body .md,#sessionchat.talk>.sc-body .ln.mine .txt,"
+    assert ("#sessionchat.talk>.sc-body .md,#sessionchat.talk>:is(.sc-body,.tk-pend) .ln.mine .txt,"
             "#sessionchat.talk>.sc-body .ln.other .txt{font-size:var(--fs-body)}") in css   # 이슈 2414 — 본문 한 단계
     assert "#sessionchat.talk>.sc-body .md pre{font-size:var(--fs-meta)}" in css
     assert "#sessionchat.talk{position:relative}" in css
@@ -509,9 +509,9 @@ def test_width_rule_is_wide_window_only_and_keeps_the_phone_bubble():
     block = next(b for b in blocks if "--talkw" in b)
     assert sum("--talkw" in b for b in blocks) == 1
     assert block.count("}") == 2                                              # 질의 안 규칙 둘 — 질의가 비거나 일찍 닫히면 깨진다
-    assert "{max-width:var(--talkw,160ch)}" in block and "#sessionchat.talk .ln.mine>div{max-width:min(85%,var(--talkw,160ch))}" in block
+    assert "{max-width:var(--talkw,160ch)}" in block and "#sessionchat.talk .ln.mine>div:not([class^=sa-]){max-width:min(85%,var(--talkw,160ch))}" in block
     assert css.count("{max-width:var(--talkw,160ch)}") == 1 and css.count("min(85%,var(--talkw,160ch))") == 1
-    phone = "#sessionchat.talk .ln.mine>div{justify-self:end;min-width:0;max-width:min(85%,560px);"
+    phone = "#sessionchat.talk .ln.mine>div:not([class^=sa-]){justify-self:end;min-width:0;max-width:min(85%,560px);"
     assert phone in css and css.index(phone) < css.index(q)
 
 
@@ -559,14 +559,15 @@ def test_flow_file_pill_and_leftover_fixed_text_follow_the_font_size():
     본문 속 코드·「백그라운드 작업 끝 알림」·[다 보기] 글자를 `--zk`(100% 에서 1px) 비율로 — 터치 누름 높이는 24px 아래로 안 내린다."""
     css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
     flow = "#sessionchat.talk>.sc-body "
-    assert flow + ".pill{font-size:calc(var(--zk) * 11.5);padding:calc(var(--zk) * 2) calc(var(--zk) * 8)}" in css
-    chip = css.split(flow + ".tm-file{", 1)[1].split("}")[0]
+    both = "#sessionchat.talk>:is(.sc-body,.tk-pend) "            # 올리는 중 말풍선도 같은 칸이다(이슈 #20705)
+    assert both + ".pill{font-size:calc(var(--zk) * 11.5);padding:calc(var(--zk) * 2) calc(var(--zk) * 8)}" in css
+    chip = css.split(both + ".tm-file{", 1)[1].split("}")[0]
     assert "padding:calc(var(--zk) * 6) calc(var(--zk) * 11)" in chip and "gap:calc(var(--zk) * 4)" in chip
     # 커진 알약의 긴 이름은 줄 폭을 넘을 때만 접는다(첨부 칸 320px 상한은 그림·영상 몫)
     assert "max-width:100%;white-space:normal;overflow-wrap:anywhere" in chip
     assert flow + ".tm-att:has(>.tm-file){width:auto}" in css
     # 같은 무게라 알약 기본 줄보다 뒤여야 누르는 알약 여백(6·11)이 이긴다
-    assert css.index(flow + ".pill{") < css.index(flow + ".tm-file{")
+    assert css.index(both + ".pill{") < css.index(both + ".tm-file{")
     coarse = css.split("@media (pointer:coarse){")[1:]
     tap = flow + ":is(.tm-file,.older .btn,.more200>.btn,.ho>summary){min-height:max(var(--hit),calc(var(--zk) * 44))}"
     assert any(tap in blk for blk in coarse)
@@ -599,3 +600,15 @@ def test_locked_size_turns_the_buttons_off_and_nothing_moves():
               " console.log(JSON.stringify([btn('down').disabled, btn('reset').disabled, btn('up').disabled, attr('up', 'title'),"
               " vcalls, root.querySelector('.tk-zind').textContent]));")
     assert r == [True, True, True, "팀이 잠갔다", [], ""]
+
+
+def test_pictures_stay_small_until_the_message_is_answered():
+    """답하기 전의 내 글과 올리는 중 말풍선은 그림이 같은 64px 칸이고 상자의 아래 여백도 같다(이슈 #20705) — 말풍선이 바뀌거나 그림을 받아도 옆의
+    취소·멈춤 그림이 제자리다. 메뉴를 연 올리는 중 칸은 자르지 않는다."""
+    css = re.sub(r"/\*.*?\*/", "", ui.TALK_CSS, flags=re.S)
+    wait = "#sessionchat.talk .ln.mine:has(>div>.sa-line:not(.ok)) .files"
+    assert "width:64px;height:64px" in css.split(wait + " a.tm-shot{", 1)[1].split("}")[0]
+    assert "width:64px;height:64px" in css.split("#sessionchat.talk .tk-fc,#sessionchat.talk .tk-pend .pf{", 1)[1].split("}")[0]
+    log = re.search(r"\.sc-log\{padding:[^}]* (calc\([^}]*\))\}", css).group(1)
+    assert f"padding-bottom:{log}" in css.split("#sessionchat.talk>.tk-pend{flex:none", 1)[1].split("}")[0]
+    assert "#sessionchat.talk>.tk-pend.tk-out{overflow:visible}" in css

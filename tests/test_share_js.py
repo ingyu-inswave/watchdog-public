@@ -59,7 +59,7 @@ async function settle(){ await flush(); await new Promise(function(x){ setTimeou
 
 
 def _run(scenario):
-    return _node(f"globalThis.SRC = {json.dumps(ui.SHARE_JS)};\n" + _DOC + "(async function(){\n" + scenario
+    return _node(f"globalThis.SRC = {json.dumps(ui.DECSEND_JS + ui.SHARE_JS)};\n" + _DOC + "(async function(){\n" + scenario
                  + "\n})().then(function(r){ console.log(JSON.stringify(r)); process.exit(0); }, function(e){"
                    " console.error(e && e.stack || e); process.exit(3); });")
 
@@ -77,6 +77,21 @@ def test_talk_appends_after_the_draft_and_back_takes_only_that_out():
     assert r["went"] == "/go/12" and r["files"] == ["old.txt", "a.png", "b.pdf"] and r["text"] == "쓰던 글\n\n이 줄"
     assert (r["rec"]["no"], r["rec"]["to"], r["rec"]["text"]) == (7, "12", "이 줄") and [m[:2] for m in r["rec"]["marks"]] == [["a.png", 3], ["b.pdf", 3]]
     assert r["back"] == [["old.txt"], "쓰던 글", False]
+
+
+def test_new_issue_undo_takes_only_what_was_lent_out_of_the_kept_draft():
+    """새 이슈 창을 둔 채 문서를 새로 읽었다 — 기기에 남은 새 이슈 초안(web/newdraft.js)에서 공유로 넣은 글과 파일 수만 뺀다."""
+    keep = ("window.wdKeep = {get: function(k){ var v = window.localStorage.getItem('k:' + k); return v === null ? null : {v: v, at: 1}; },"
+            " set: function(k, v){ window.localStorage.setItem('k:' + k, v); return true; }, del: function(k){ window.localStorage.removeItem('k:' + k); }};\n")
+    r = _run(f"globalThis.SRC = {json.dumps(keep + ui.NEWDRAFT_JS + ui.DECSEND_JS + ui.SHARE_JS)};" + """
+      var one = async function(text, n){
+        var o = origin(); o.ls['k:wd-new-draft'] = text; o.ls['k:wd-new-files'] = n;
+        o.ss = {'wd:share': JSON.stringify({no: 7, to: 'newissue', text: '이 줄', marks: [['a.png', 3, 1], ['b.pdf', 3, 1]]})};
+        doc(o, {share: held({text: '이 줄'})}); await settle();
+        return [o.ls['k:wd-new-draft'] || null, o.ls['k:wd-new-files'] || null, 'wd:share' in o.ss];
+      };
+      return [await one('쓰던 글\\n\\n이 줄', '3'), await one('이 줄', '2')];""")
+    assert r == [["쓰던 글", "1", False], [None, None, False]]
 
 
 def test_same_file_already_there_stays_when_undone():
@@ -103,14 +118,27 @@ def test_edited_text_stays_and_sent_share_is_not_undone():
 
 
 def test_decision_draft_keeps_the_other_decisions():
+    """결정의 글은 결정 카드와 행 판이 읽는 기기의 초안에 들어간다(이슈 #20683). 탭에 남은 옛 초안도 그리로 옮겨 가고, 파일이 바뀐 표가 붙는다."""
     r = _run("""var o = origin(), w = doc(o, {share: held({text: '캡처'})});
-      o.pics['talk:dc:4'] = {'9': [old('nine.txt')]}; o.ss = o.ss || {}; o.ss['talk:dc:4'] = JSON.stringify({'9': {sel: null, touched: false, fill: {}, mode: 'free', text: '아홉'}});
+      o.pics['talk:dc:4'] = {'9': [old('nine.txt')]}; o.ss['talk:dc:4'] = JSON.stringify({'9': {sel: null, touched: false, fill: {}, mode: 'free', text: '아홉'}});
       await w.press(w.row('4.1', '2'));
-      var put = o.pics['talk:dc:4'], out = {files: [names(put['9']), names(put['2'])], text: JSON.parse(o.ss['talk:dc:4'])['2'].text};
+      var put = o.pics['talk:dc:4'], d = JSON.parse(o.ls['talk:dc:4']), out = {files: [names(put['9']), names(put['2'])], text: d['2'].text, nine: d['9'].text, pic: [!!d['2'].pic, !!d['9'].pic], tab: 'talk:dc:4' in o.ss};
       doc(o, {share: held({text: '캡처'})}); await settle();
-      out.back = [Object.keys(o.pics['talk:dc:4']), Object.keys(JSON.parse(o.ss['talk:dc:4']))];
+      out.back = [Object.keys(o.pics['talk:dc:4']), Object.keys(JSON.parse(o.ls['talk:dc:4']))];
       return out;""")
-    assert r == {"files": [["nine.txt"], ["a.png", "b.pdf"]], "text": "캡처", "back": [["9"], ["9"]]}
+    assert r == {"files": [["nine.txt"], ["a.png", "b.pdf"]], "text": "캡처", "nine": "아홉", "pic": [True, False], "tab": False, "back": [["9"], ["9"]]}
+
+
+def test_decision_text_that_fits_nowhere_is_said():
+    """기기에 못 적으면 탭에 둔다. 탭에도 못 적으면 자리로 옮긴 문서에는 글이 없으니 넣지 못했다고 말하고 그대로 있는다."""
+    r = _run("""var out = [];
+      for (const tab of [false, true]) {
+        var o = origin(), w = doc(o, {share: held({text: '캡처', files: [], total: 0}), ssFull: tab}); o.full = true;
+        var row = await w.press(w.row('4.1', '2'));
+        out.push([w.went, 'talk:dc:4' in o.ss, !!w.sub(row)]);
+      }
+      return out;""")
+    assert r == [["/go/4.1", True, False], ["", False, True]]
 
 
 def test_new_talk_gets_a_new_send_key_and_keeps_its_draft():
@@ -171,7 +199,7 @@ def test_draft_store_name_follows_the_console_path():
         assert r == [f"watchdog-talk{base} 1", [f"wd:share{base}"], True]
     assert ui.SESSIONCHAT_JS.based("").count("indexedDB.open('watchdog-talk', 1)") == 1
     assert ui.SESSIONCHAT_JS.based("/c/kim").count("""indexedDB.open('watchdog-talk' + "/c/kim", 1)""") == 1
-    for js in (ui.DECCARD_JS, ui.PLAINCHAT_JS, ui.APPBRIDGE_JS):
+    for js in (ui.DECSEND_JS, ui.PLAINCHAT_JS, ui.APPBRIDGE_JS):
         assert re.findall(r"indexedDB\.open\((.*?),\s*1\)", str(js).replace(" ", "")) == ["'watchdog-talk'+(window.WD_BASE||'')"]
 
 
@@ -248,9 +276,10 @@ def test_sent_speaks_once_for_the_held_share_only():
 def test_decision_answer_names_its_place_without_the_card():
     """답이 받아졌을 때 부르는 자리는 줄이 보낼 때 적어 둔 것이다 — 응답보다 실시간 갱신이 먼저면 그 장은 이미 카드에 없다."""
     js = str(ui.DECCARD_JS)
-    fin = js[js.index("function finish(did, gone, addr){"):js.index("/* 다 답함 줄을 이미 보인")]
+    fin = js[js.index("function finish(did, gone, addr, unheard){"):js.index("/* 다 답함 줄을 이미 보인")]
     got = _node("""var D = {'2': {imgs: []}}, said = [], window = {wdShare: {sent: function(t){ said.push(t); }}};
-      function fr(){} function told(){} function store(){} function keepImgs(){} function blank(){ return {imgs: []}; } function artOf(){ return null; }
+      function fr(){} function told(){} function store(){} function letGo(){} function forget(){} function blank(){ return {imgs: []}; } function artOf(){ return null; }
+      var iid = 4, X = {settled: function(){}}, T = {newer: function(){ return false; }, save: function(){}}; function sigOf(){ return ''; }
       """ + fin + """finish('2', false, '4.1'); finish('2', true); finish('2', false, ''); console.log(JSON.stringify(said));""")
     assert got == ["4.1"]
-    assert js.count("finish(did, false, name(did).addr)") == 2 and "finish(did, false)" not in js
+    assert js.count("finish(did, false, name(did).addr") == 3 and "finish(did, false)" not in js

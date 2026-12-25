@@ -142,7 +142,7 @@ const S = {
     await t.hit(`[data-dc-to="${D[1]}"]`); r.page = await t.st(); await t.pick(1, 'opt', 1); r.back = await t.st();
     await t.tap(ALL); r.cleared = await t.st();
     await t.hit(`[data-dc-to="${D[1]}"]`); await t.page.fill('[data-dc-text]', '덧붙일 글'); r.typed = await t.st();
-    await t.hit('[data-dc-wipe]'); r.wiped = await t.st(); r.store = await t.page.evaluate((k) => sessionStorage.getItem(k), 'talk:dc:' + P.iid);
+    await t.hit('[data-dc-wipe]'); r.wiped = await t.st(); r.store = await t.page.evaluate((k) => localStorage.getItem(k), 'talk:dc:' + P.iid);
     await t.tap(STEP); r.next = await t.st(); return t;
   },
   async one(r) {                                   /* 하나만 남으면 하나짜리로(기본값 미리 고름), 다시 여럿이 되면 손대지 않은 것은 비운다 */
@@ -243,7 +243,7 @@ const S = {
     for (const how of ['hide', 'pagehide']) {
       const t = await open(); for (let i = 0; i < 3; i++) { await t.page.fill('[data-dc-text]', how + String(i).repeat(25000)); await t.tap(STEP); }
       t.log.cut = true; await t.hit(SEND); await t.page.evaluate((h) => { window.__no = [2]; if (h === 'hide') window.__hide(true); else window.dispatchEvent(new Event('pagehide')); }, how); await wait(250);
-      const x = r[how] = { st: await t.st(), posts: t.log.posts.length }; x.store = await t.page.evaluate((k) => Object.keys(JSON.parse(sessionStorage.getItem(k) || '{}')), 'talk:dc:' + P.iid);
+      const x = r[how] = { st: await t.st(), posts: t.log.posts.length }; x.store = await t.page.evaluate((k) => Object.keys(JSON.parse(localStorage.getItem(k) || '{}')), 'talk:dc:' + P.iid);
       t.log.cut = false; await t.run(700); await t.hit('[data-dc-reopen]'); x.again = await t.st();
       if (how === 'pagehide') { await t.hit(x.again.rev ? SEND : '[data-dc-go]'); await t.run(10100); await wait(200); x.sent = t.log.posts.map((p) => p[0]); return t; }
       await t.ctx.close();
@@ -581,11 +581,13 @@ def test_the_browsers_own_beacon_limit_loses_nothing(seed):
 
 
 def test_answers_that_could_not_be_handed_over_are_kept(seed):
+    """브라우저가 안 받은 답은 고른 것과 글이 남는다. 받은 답도 닿았는지는 못 들으니 기기의 초안은 두고, 답한 결정으로 보일 때 지운다(이슈
+    #20683) — 화면에는 남은 것 하나만 선다."""
     r = seed.run("refusedcut", [R1, R2, R3])
     c = seed.ids[2]
     for how, posts in (("hide", 1), ("pagehide", 0)):
         x = r[how]
-        assert x["posts"] == posts and x["store"] == [str(c)] and "못 보냈다" in x["st"]["outs"][1]
+        assert x["posts"] == posts and x["store"] == [str(d) for d in seed.ids] and "못 보냈다" in x["st"]["outs"][1]
         assert (x["again"]["did"], x["again"]["text"]) == (c, how + "2" * 25000)
     assert len(r["pagehide"]["sent"]) == 1 and seed.got()[2] == "pagehide" + "2" * 25000
 

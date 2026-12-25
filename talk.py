@@ -44,6 +44,7 @@ mangru FTS 에도 없다. 캐시를 만들 때 안 적어 두면 "누가 시킨 
 없는 기록이라, 지우면 영영 없다. 대신 스캔 행도 남아 있어 쓸데없이 다시 읽지는
 않는다.
 """
+import contextlib
 import fcntl
 import json
 import os
@@ -51,6 +52,8 @@ import re
 import sqlite3
 import sys
 import time
+
+import mirror
 import wdhome
 
 PROJECTS_DIR = os.environ.get("WATCHDOG_PROJECTS_DIR",
@@ -208,6 +211,7 @@ def cache_rel(src):
     `<슬러그>/<부모 sid>/subagents/workflows/<wf>/agent-….jsonl`
                                        → `<슬러그>/<부모 sid>/workflows/<wf>/agent-….txt`
     `PROJECTS_DIR` 밖의 `<세션 UUID>.jsonl`(다른 구동기의 기록)   → `api/<세션id>.txt`
+    거울의 `projects/` 아래(다른 PC 의 기록, 이슈 #20676)는 `PROJECTS_DIR` 아래와 같다.
 
     마지막 꼴도 경로만 보고 정한다 — 대화 목록 찾기(`plainlist`)가 행마다 부르는데 구동기에 물으면 그만큼 늦는다.
     부모를 경로에 담으므로 검색 히트 하나만 있으면 계보가 나온다 — 표를 한 번
@@ -217,11 +221,18 @@ def cache_rel(src):
     띄운 서브에이전트는 `subagents/workflows/<wf_…>/` 밑에 산다. 한 겹만 받으면
     그 84개가 캐시에서 통째로 빠지는데, 빠진 것은 세어지지 않아 아무도 모른다.
     가운데 칸은 그대로 옮겨 담는다 — 접으면 같은 이름이 부딪힌다."""
-    try:
-        rel = os.path.relpath(src, PROJECTS_DIR)
-    except ValueError:
-        return None
-    parts = rel.split(os.sep)
+    top = mirror.root() + os.sep
+    if src.startswith(top):
+        parts = src[len(top):].split(os.sep)
+        if len(parts) < 3 or parts[1] != "projects":
+            return None
+        parts = parts[2:]
+    else:
+        try:
+            rel = os.path.relpath(src, PROJECTS_DIR)
+        except ValueError:
+            return None
+        parts = rel.split(os.sep)
     if parts[0] == ".." and _SID_FILE.fullmatch(parts[-1]):
         return os.path.join(DRIVER_SLUG, parts[-1][:-len(".jsonl")] + ".txt")
     if ".." in parts or not parts[-1].endswith(".jsonl"):
@@ -266,12 +277,26 @@ def cache_path(src):
 
 
 def sources():
-    """훑을 전사 파일 목록(절대경로, 정렬). 캐시 자리를 못 잡는 꼴은 뺀다."""
+    """훑을 전사 파일 목록(절대경로, 정렬). 캐시 자리를 못 잡는 꼴은 뺀다. 다른 PC 의 거울(이슈 #20676)도 훑고, 같은 세션이 여러 곳에
+    있으면 하나만 낸다(`transcript.one_copy`)."""
+    far = [(mirror.pc_at(d), _walk(d)) for d in mirror.walk_roots()]
+    if not far:
+        return sorted(_walk(PROJECTS_DIR) + _driver_sources())
+    import transcript                                   # 늦게 — 검색 경로가 이 모듈을 싣는다
+    roots = [(pc, [(_after_slug(cache_rel(p)), _size(p), p) for p in files]) for pc, files in (("", _walk(PROJECTS_DIR)), *far)]
+    return sorted(transcript.one_copy(roots) + _driver_sources())
+
+
+def _after_slug(rel):
+    return rel.partition(os.sep)[2]
+
+
+def _walk(top):
     import herask_db                                    # 늦게 — 이 모듈은 평소 트래커를 안 싣는다
     # 「여기서 묻기」의 기록에는 읽던 글 전문이 든다 — 검색에 들어가면 두는 날이 지나도 캐시에 남는다(이슈 #20628)
     skip = os.path.basename(herask_db.transcript_dir())
     out = []
-    for root, dirs, files in os.walk(PROJECTS_DIR):
+    for root, dirs, files in os.walk(top):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d != skip]
         for name in files:
             if not name.endswith(".jsonl"):
@@ -279,7 +304,7 @@ def sources():
             p = os.path.join(root, name)
             if cache_rel(p):
                 out.append(p)
-    return sorted(out + _driver_sources())
+    return out
 
 
 def _driver_sources():
@@ -305,6 +330,44 @@ def _size(path):
 
 def _scan_rows(con):
     return {r["path"]: r for r in con.execute("SELECT * FROM talk_scan")}
+
+
+def _copies(rows):
+    """스캔 행들 → `{프로젝트 폴더를 뺀 자리: [(원본 경로, 캐시 자리)]}`. 거울을 담은 적도 없고 지금도 없으면 빈 표다."""
+    if not mirror.walk_roots() and not any(mirror.pc_at(p) for p in rows):
+        return {}
+    out = {}
+    for path, r in rows.items():
+        out.setdefault(_after_slug(r["cache"] or ""), []).append((path, r["cache"] or ""))
+    return out
+
+
+def _kept(srcs, copies):
+    """`srcs` 가운데 안 담을 것 — 다른 PC 에서 담은 같은 자리의 캐시가 있고 그 원본은 이미 없는데, 그 세션이 이 기록의 PC 에 산다고 세션 행이
+    말하지 않는 것이다. 원본이 정리된 세션은 캐시가 하나뿐인 사본이라, 같은 번호로 올라온 남의 글에 내주면 되찾을 데가 없다."""
+    if not copies:
+        return set()
+    import transcript                                   # 늦게 — 검색 경로가 이 모듈을 싣는다
+    asked = {}
+    for src in srcs:
+        key = _after_slug(cache_rel(src))
+        if any(mirror.pc_at(p) != mirror.pc_at(src) and not os.path.exists(p) for p, _cache in copies.get(key, ())):
+            asked[src] = transcript.key_sid(key)
+    home = transcript.homes(set(asked.values()))
+    return {src for src, sid in asked.items() if home[sid] != mirror.pc_at(src)}
+
+
+def _drop_other_copies(con, src, copies):
+    """`src` 를 캐시에 담은 뒤, 다른 뿌리(이 PC 또는 다른 PC)에서 담았던 같은 세션의 스캔 행과 캐시를 지운다 — 남으면 한 세션이 둘로
+    세어지고, 그 PC 의 것으로 되돌아올 때 옛 오프셋에서 이어 붙는다."""
+    rel = cache_rel(src)
+    for path, old in copies.get(_after_slug(rel), ()):
+        if mirror.pc_at(path) == mirror.pc_at(src):
+            continue
+        con.execute("DELETE FROM talk_scan WHERE path = ?", (path,))
+        if old and old != rel:
+            with contextlib.suppress(OSError):
+                os.unlink(os.path.join(TALK_DIR, old))
 
 
 def _one(src, row):
@@ -379,9 +442,14 @@ def refresh(now=None):
         con = connect()
         try:
             rows = _scan_rows(con)
+            copies = _copies(rows)
             seen = touched = added = 0
-            for src in sources():
+            srcs = sources()
+            kept = _kept(srcs, copies)
+            for src in srcs:
                 seen += 1
+                if src in kept:
+                    continue
                 try:
                     res = _one(src, rows.get(src))
                 except OSError:
@@ -396,6 +464,8 @@ def refresh(now=None):
                     " VALUES(?,?,?,?,?,?,?,?)",
                     (src, st.st_mtime, st.st_size, off, cache_rel(src), cbytes,
                      total, now))
+                if copies:
+                    _drop_other_copies(con, src, copies)
                 touched += 1
                 added += new
                 if touched % COMMIT_EVERY == 0:

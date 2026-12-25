@@ -272,12 +272,33 @@ def test_plus_button_steps_above_the_save_bar_only_while_they_overlap():
     assert got == ["87px", "0px", "87px", "0px"]                      # 줄이 제자리(500)에 서면 안 비키고, 되돌리면 내려온다
 
 
-def test_beforeunload_only_when_pending():
-    got = _run("""start(); function ask(){ return fire(D.body, 'beforeunload').defaultPrevented; }
+# 남기는 조각(`web/keep.js`)의 대역 — `SET` 이 `set` 의 답이다. 조각이 아예 없는 문서는 남기지 못한 것과 같다
+_KEEP = """var SET = true, PUT = [], OWN = {}, s0 = start; start = function(a, b){ var n = Function; Function = function(){ var f = n.apply(null, arguments);
+      return function(w){ w.wdKeep = {get: function(){ return null; }, set: function(k, v){ PUT.push([k, JSON.parse(JSON.stringify(v))]); return SET; }, on: function(){},
+          own: function(e, ok){ OWN[e.getAttribute('data-set')] = ok; }}; return f.apply(this, arguments); }; };
+    try { return s0(a, b); } finally { Function = n; } };
+"""
+
+
+def test_beforeunload_only_when_the_change_was_not_kept():
+    ask = """function ask(){ return fire(D.body, 'beforeunload').defaultPrevented; }
       var r = [ask()]; type('set-a_model', '나'); r.push(ask());
       fire(D.querySelector('.set-form'), 'submit'); r.push(ask());
-      fire(D.body, 'pageshow'); r.push(ask()); return r;""")
-    assert got == [False, True, False, True]                          # 뒤로 돌아오면 다시 묻는다
+      fire(D.body, 'pageshow'); r.push(ask()); return r;"""
+    assert _run(_KEEP + "start(); " + ask) == [False, False, False, False]                 # 남겼다 — 묻지 않는다
+    assert _run(_KEEP + "SET = false; start(); " + ask) == [False, True, False, True]      # 못 남겼다 — 뒤로 돌아오면 다시 묻는다
+    assert _run("start(); " + ask) == [False, True, False, True]                           # 조각이 없는 문서
+
+
+def test_only_changed_rows_are_kept_and_a_secret_never_is():
+    got = _run(_KEEP + """start(); D.getElementById('set-a_ctx').type = 'password'; D.getElementById('set-a_ctx').defaultValue = '';
+      type('set-a_model', '나'); type('set-a_model', '나'); type('set-a_ctx', '비밀'); tick('set-search_find_todos', true);
+      var ask = fire(D.body, 'beforeunload').defaultPrevented, n = WIN.wdSetBar.n(), own = JSON.parse(JSON.stringify(OWN));
+      type('set-a_ctx', ''); return {put: PUT, ask: ask, n: n, own: own, after: [fire(D.body, 'beforeunload').defaultPrevented, WIN.wdSetBar.n()]};""")
+    assert got["put"] == [["settings", {"a_model": {"v": "나", "base": "가"}}],
+                          ["settings", {"a_model": {"v": "나", "base": "가"}, "search_find_todos": {"v": "1", "base": "0"}}]]
+    assert got["own"]["a_ctx"] is False and got["own"]["a_model"] is True
+    assert got["ask"] is True and got["n"] == 3 and got["after"] == [False, 0]      # 비밀 칸은 못 남기니 그것이 있을 때만 묻는다
 
 
 def test_beforeunload_comes_back_when_the_submit_was_blocked():

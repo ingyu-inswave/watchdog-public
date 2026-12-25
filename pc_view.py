@@ -450,7 +450,8 @@ def _form(token, row, *, new, rank):
     브라우저가 먼저 막는다 — 범위·꼴이 `pcs.validate` 와 같다(결정 39). 쓰이지 않는 칸도 잠그지 않는다(결정 22)."""
     v = {**_NEW_DEFAULTS, "rank": rank, **(row or {})}
     p = "pcf_new" if new else "pcf-" + row["name"]
-    h = (f'<form class="pc-form" method="post" action="{ui.esc(ui.addr(FORM_PATHS[FORM_OPS.index("add" if new else "update")]))}">'
+    h = (f'<form class="pc-form" method="post" action="{ui.esc(ui.addr(FORM_PATHS[FORM_OPS.index("add" if new else "update")]))}"'
+         f' data-draft="{"pc-new" if new else "pc:" + ui.esc(row["name"])}">'
          + _hid(token))
     if new:
         h += _fld("이름", _text_input(f"{p}-name", "name", "", pat=_PAT_NAME, req=True, extra=' maxlength="24"'),

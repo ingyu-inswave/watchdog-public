@@ -267,9 +267,11 @@ def _row(conn, iid):
 
 
 def _chain(conn):
-    a, b = new_issue(conn, "앞 판"), new_issue(conn, "뒤 판")
-    conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (a, b))
-    conn.execute("UPDATE issue SET state='done', done_at=? WHERE id=?", ("2026-10-14T10:00:00", a))
+    """닫힌 앞 판 a 가 열린 뒤 판 b 의 행에 접힌 사슬. 맨 앞의 처음 이슈는 일이 안 끝나 제 행으로 떨어져 나간다(이슈 #20657) — a 는 가운데다."""
+    root, a, b = new_issue(conn, "처음"), new_issue(conn, "앞 판"), new_issue(conn, "뒤 판")
+    for up, down in ((root, a), (a, b)):
+        conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (up, down))
+    conn.execute("UPDATE issue SET state='done', done_at=? WHERE id IN (?,?)", ("2026-10-14T10:00:00", root, a))
     conn.commit()
     return a, b
 

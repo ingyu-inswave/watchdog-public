@@ -33,11 +33,14 @@
 |---|---|
 | 화면 작업은 폰과 데스크톱을 한 판에서 함께 만들고, 데스크톱 폭(1280px)과 폰 폭(390px) 두 캡처로 확인한다. 한쪽만 만들면 그 까닭을 합격선에 적는다 | 증거 도구 거절 7 — `.watchdog/repo.toml` `[proof] widths` 를 선언한 저장소에서 화면 항목은 두 폭(`widths`)을 적고 폭마다 그 폭으로 찍은 PNG 를 후 증거에 두거나(PNG 머리 폭으로 잰다) 한쪽만인 까닭(`one_width`)을 적어야 리포트가 선다. 독립 확인자도 두 폭으로 찍는다(`diff-report/PROOF.md`) |
 | 둘 다 1차 사용처다. 기능 차이를 두지 않고 배치만 달리한다 | 사실의 정본은 `docs/ux-profile.md` 「1. 누가 어느 기기로 쓰나」 |
+| 닿지 않는 PC 의 세션은 빼거나 끝난 것으로 세지 않고 「모름」으로 그린다 | `tests/test_mirror_screens.py` — 정본 `docs/console-screens.md` 「다른 PC 의 세션(이슈 #20676)」의 「모르는 PC 의 화면 규칙」 |
 | 폰 판정은 `web/sheet.js` 의 media 질의 하나로만 한다 | 없음 — 정본 `docs/ux-profile.md` |
 | 폰 위쪽은 보는 자리다. 누르는 것은 `ui.page(acts=…)` 로 넣는다 | `tests/test_page_acts.py`, `tests/test_phone_top.py` — 정본 `docs/console-screens.md` 「머리 줄 — 제목·화면 보내기·검색」 |
 | 터치 대상은 44px 이상, 마우스 대상은 32px 이상이다 | 없음 — 정본 `docs/ux-profile.md` 「5. 기기 판정과 크기」 |
 | 뒤로 한 번은 맨 위에 뜬 것 하나를 닫는다. 뜬 것이 없으면 방금 보던 화면으로 간다. 더 갈 곳이 없을 때만 관제소를 떠난다(이슈 #20682). 폰에서 뜨는 창을 새로 만들면 `wdBack.modal(창)` 을 함께 부른다 | `tests/test_modal_back.py`, `tests/test_stage_js.py`, `tests/test_desk_js.py` — 정본 `docs/console-screens.md` 「폰 단계 껍데기」의 뒤로 사다리와 「뒤로가기와 첫 바이트」 |
+| 대화 위에 뜨는 안내를 새로 만들지 않는다. 누른 결과는 그 글의 상태 줄이나 사람이 연 창 안에 적는다(이슈 #20705) | `tests/live/sent-undo.mjs` (짧은 점검 밖) — 정본 `docs/console-screens.md` 「보낸 글」 |
 | 손맛 값은 `web/feel.js` 의 `esqFeel.K` 한 곳에만 둔다 | 정본 `docs/ux-profile.md` 「손맛 상수」 |
+| 사람이 쓰거나 고른 것은 보내거나 스스로 버릴 때까지 이 기기에 남는다. 나갈 때 묻지 않고, 돌아오면 이어 쓴다. 기기에 남기지 못한 때만 데스크톱이 나가기 전에 묻는다(이슈 #20683) | `tests/test_draft_ratchet.py`, `tests/test_keep_js.py`, `tests/test_decision_draft_js.py`, `tests/test_hold_js.py` — 화면 실측은 `tests/live/keep-draft.mjs` |
 
 예외(결정 20485.14, 판단 42) — 보관 현황 비우기의 「지우기 확인으로」와 확인 화면의 위험 단추는 `acts` 에 넣지 않고 목록·확인 흐름 끝에 둔다. 떠 있는 판은 목록을 다 보기 전에 누를 수 있다. 그 화면의 「다시 재기」는 규칙대로 `acts` 다.
 

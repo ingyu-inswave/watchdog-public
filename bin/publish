@@ -64,7 +64,7 @@ SHA), 그 SHA 를 커밋 메시지와 `release.json` 에 적는다. 미커밋 �
 6. 브랜치 만들기, push, 머지 큐 등록은 하지 않는다.
 
 덮어쓰기 인자(테스트가 라이브 상태를 건드리지 않게): `--source`(관제소 디렉터리, 기본은 이 파일의 부모),
-`--ref`(기본 `main`), `--repo-dir`, `--customer-names`, `--state-file`(기본 `~/.watchdog/publish-last`),
+`--ref`(기본 `main`), `--tests-within`(pytest 전체의 시한, `bin/main-check` 이 제 차례에 남은 시간으로 준다), `--repo-dir`, `--customer-names`, `--state-file`(기본 `~/.watchdog/publish-last`),
 `--site`(site.toml — 없으면 `WATCHDOG_SITE`, 그다음 기본 자리).
 
 종료코드: 0 초록(「변경 없음」 포함), 1 게이트·pytest 빨강, 2 인자·설정·원본 오류, 3 원격 보호·태그 겹침·클론 상태로
@@ -82,6 +82,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True      # 원본 저장소에 __pycache__ 를 남기지 않는다(--dry-run 은 아무것도 안 쓴다)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -93,9 +94,9 @@ import wdhome  # noqa: E402
 
 PLUGINS_DEST = "tools/watchdog-plugins"   # 프로젝트 레포에서 플러그인이 서는 자리
 CACHE_NAMES = frozenset({"__pycache__", ".pytest_cache", "node_modules"})
-# 레인 하나의 시한(안전 상수) — 매달린 시험을 끊는다. core 는 바쁘지 않을 때 1,090~1,550초(12-19~12-21 실측)이고, 부하가 코어 수를
-# 넘은 저녁에는 1,800 을 넘겨 진 시험 없이 빨강이 났다(이슈 #20602). `bin/main-check` 작업 시한(5400) 안에 앞의 전체 시험과 함께 든다.
-PYTEST_TIMEOUT_SEC = 2400
+# 레인 하나의 시한(안전 상수) — 매달린 시험을 끊는다. 부르는 쪽에 제 시한이 있으면(`bin/main-check`) `--tests-within` 이 이것을 대신한다(이슈
+# #20689). core 는 시험 4.3만 건인 한밤에 2,064초(12-24), 부하가 코어 수의 세 배인 낮에 3,847초였다. 시험은 날마다 는다.
+PYTEST_TIMEOUT_SEC = 4500
 DEFAULT_STATE = wdhome.path("publish-last")
 RELEASE_FILE = "release.json"       # 발행 트리 뿌리의 발행 번호 파일(`release.py` 가 읽는다)
 KST = datetime.timezone(datetime.timedelta(hours=9))     # 발행 날짜는 한국 날짜
@@ -530,6 +531,14 @@ def _alone(gate, cwd, ids, env, work, idx):
     return ok, f"재실행 초록(흔들림 {len(ids)}건)" if ok else "재실행도 빨강"
 
 
+_tests_end = None        # `--tests-within` 이 정한 끝(단조 시각). 모든 레인이 나눠 쓴다
+
+
+def _lane_limit():
+    """지금 시작하는 레인의 시한(초)."""
+    return PYTEST_TIMEOUT_SEC if _tests_end is None else max(1, int(_tests_end - time.monotonic()))
+
+
 def _pytest(name, cwd, targets, env, work, idx):
     """(초록?, 한 줄). 자식의 임시 자리(`--basetemp`·TMPDIR)는 작업 디렉터리 안 — 같이 지워진다. 진 시험은 머지 게이트와 같은 상한 안에서
     혼자 한 번 더 돌아, 통과하면 흔들림으로 보고 초록이다(이슈 #20687 — 부하 80 에서 8건이 져 발행이 막혔고 모두 전체 시험에서는 통과했다)."""
@@ -537,15 +546,17 @@ def _pytest(name, cwd, targets, env, work, idx):
     base = os.path.join(work, f"b{idx}")
     tmp = os.path.join(work, f"t{idx}")
     os.makedirs(tmp, exist_ok=True)
-    full = {**os.environ, **env, "TMPDIR": tmp, "PYTHONDONTWRITEBYTECODE": "1"}
+    # 발행은 차례를 받고 `heavy.lock` 을 쥔 채 불린다(이슈 #20701) — 표지가 없으면 줄이 켜진 동안 발행본의 전체 시험이 `fullslots` 에 막힌다
+    full = {**os.environ, **env, "TMPDIR": tmp, "PYTHONDONTWRITEBYTECODE": "1", "WATCHDOG_LINE_TURN": "1"}
+    limit = _lane_limit()
     try:
         # 머지 게이트와 같은 낮은 우선순위(이슈 #20121) — 발행도 배경 일이라 대화형 세션에 자리를 내준다
         p = subprocess.run([*claude_run.low_prio_prefix(),
                             sys.executable, "-m", "pytest", *targets, *parallel_args(name), "-q", "-rfE",
                             "--color=no", "-p", "no:cacheprovider", f"--basetemp={base}"],
-                           cwd=cwd, env=full, capture_output=True, text=True, timeout=PYTEST_TIMEOUT_SEC)
+                           cwd=cwd, env=full, capture_output=True, text=True, timeout=limit)
     except subprocess.TimeoutExpired:
-        return False, f"pytest {name} · 빨강 · 타임아웃({PYTEST_TIMEOUT_SEC}초)"
+        return False, f"pytest {name} · 빨강 · 타임아웃({limit}초)"
     text = (p.stdout or "") + (p.stderr or "")
     lines = [l for l in text.strip().splitlines() if l.strip()]
     # 요약 줄(「N passed … in M초」)을 찾아 싣는다 — 시험이 흘린 서버 로그가 출력 끝에 올 수 있다
@@ -857,7 +868,11 @@ def parse(argv):
                     help="고객사 이름 목록(기본 site.toml [publish] customer_names_file)")
     ap.add_argument("--state-file", metavar="FILE", help=f"마지막 push SHA 기록(기본 {DEFAULT_STATE})")
     ap.add_argument("--site", metavar="FILE", help="site.toml(기본 WATCHDOG_SITE, 그다음 $WATCHDOG_HOME/site.toml(기본 ~/.watchdog/site.toml))")
+    ap.add_argument("--tests-within", metavar="SEC", type=int,
+                    help=f"pytest 가 지금부터 이 초 안에 다 끝나야 한다(기본은 레인마다 {PYTEST_TIMEOUT_SEC}초)")
     a = ap.parse_args(argv)
+    if a.tests_within is not None and a.tests_within <= 0:
+        ap.error("--tests-within 은 1 이상이다")
     if a.plugin:
         if a.plugin not in pubgate.PROJECT_PLUGINS:
             ap.error(f"--plugin 은 프로젝트 플러그인({', '.join(pubgate.PROJECT_PLUGINS)}) 중 하나다 — {a.plugin}")
@@ -989,7 +1004,9 @@ def _on_term(*_):
 
 
 def main(argv=None):
+    global _tests_end
     a = parse(argv)
+    _tests_end = time.monotonic() + a.tests_within if a.tests_within else None
     try:
         return run(a)
     except Stop as e:

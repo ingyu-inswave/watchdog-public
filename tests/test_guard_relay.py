@@ -99,7 +99,7 @@ def test_permit_passes_the_relay_time_budget(conn, alive, monkeypatch):
                         lambda c, iid, caller="", **kw: seen.append(kw) or (True, ""))
     _came_back(conn, alive, monkeypatch)
     assert issues.handle_relay_api("permit", "bbbbbbbb")[0] == 200
-    assert seen == [{"budget_s": sessguard.RELAY_STOP_BUDGET_S}] and sessguard.RELAY_STOP_BUDGET_S < 15
+    assert seen == [{"there": "", "budget_s": sessguard.RELAY_STOP_BUDGET_S}] and sessguard.RELAY_STOP_BUDGET_S < 15
 
 
 def test_permit_refusal_alerts_a_person_once(conn, alive, monkeypatch):

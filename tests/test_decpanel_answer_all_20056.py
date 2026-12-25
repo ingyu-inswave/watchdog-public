@@ -147,7 +147,7 @@ console.log(JSON.stringify(out));
 
 
 def _page(body):
-    scripts = "".join(f"<script>{s}</script>" for s in (ui.FEEL_JS, ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FRESH_JS))
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.FEEL_JS, ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.KEEP_JS, ui.FRESH_JS))
     return f'<!doctype html><meta charset="utf-8"><style>{ui.CSS}</style><body>{body}{scripts}</body>'
 
 

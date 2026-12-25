@@ -117,6 +117,10 @@ def test_team_accepts():
     # PC 이름은 관제소마다 다르다 — 「없음」도 못 내려 준다(이슈 #20676)
     pc = defaults._BY_KEY["copy.pc"]
     assert not defaults.team_accepts(pc, "lg") and not defaults.team_accepts(pc, "")
+    # 받을 폴더는 관제소마다 따로 정한다(이슈 #20704)
+    scope = defaults._BY_KEY["app.files_scope"]
+    assert defaults.per_console(scope)
+    assert not defaults.team_accepts(scope, "all") and not defaults.team_accepts(scope, "test")
 
 
 def test_secret_never_takes_team_value(conn):

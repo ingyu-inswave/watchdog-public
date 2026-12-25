@@ -3,7 +3,9 @@
 공유 토큰(`~/.watchdog/token`)과 따로다. 도구마다 토큰이 하나이고(이름이 곧 열쇠), 어느 도구가 이슈·알림을 넣었는지
 남아야 해서 문(`/api/tool/v1/`)은 이 토큰만 받는다. 원문(`wdt_…`)은 만들 때 답 한 번에만 실리고 DB 에는 sha256 16진만 든다.
 
-하루 몫(`ISSUE_DAY_MAX`·`NOTE_DAY_MAX`)은 안전 막이라 코드 상수다 — 설정으로 빼지 않는다. 모듈 상수는 호출 때 읽는다(시험이 갈아 끼운다).
+폰 파일 권한(`PHONES`, 이슈 #20704)은 판(`scope`)과 따로인 칸이다 — `write` 토큰이어도 `off` 면 폰 파일을 못 본다.
+
+하루 몫(`ISSUE_DAY_MAX`·`NOTE_DAY_MAX`·`DELETE_DAY_MAX`)은 안전 막이라 코드 상수다 — 설정으로 빼지 않는다. 모듈 상수는 호출 때 읽는다(시험이 갈아 끼운다).
 `take` 는 UPDATE 한 줄이라 요청 스레드 여럿이 동시에 와도 몫을 넘지 않는다."""
 import datetime
 import hashlib
@@ -16,11 +18,13 @@ import tracker
 
 PREFIX = "wdt_"
 SCOPES = ("read", "write")
+PHONES = ("off", "list", "delete")     # 폰 파일 권한 — 없음, 목록과 결과 보기, 지우기 부탁까지
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}\Z")
 KEY_RE = re.compile(r"^[A-Za-z0-9._~:/@#+-]{1,120}\Z")
 ISSUE_DAY_MAX = 50
 NOTE_DAY_MAX = 200
-_COLS = {"issue": "n_issue", "note": "n_note"}
+DELETE_DAY_MAX = 500
+_COLS = {"issue": "n_issue", "note": "n_note", "delete": "n_ask"}
 
 
 def _today():
@@ -47,13 +51,19 @@ def _hash(raw):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def add(conn, name, scope):
+def _check_phone(phone):
+    if phone not in PHONES:
+        raise ValueError(f"폰 파일 권한은 {'·'.join(PHONES)} 중 하나다: {phone!r}")
+
+
+def add(conn, name, scope, phone="off"):
     """도구 토큰을 만들고 원문을 돌려준다(이 답 한 번뿐 — 표엔 해시만). 꼴이 틀리거나 켜진 같은 이름이 있으면 ValueError.
     꺼진 이름이면 그 행에 새 해시·판을 적고 다시 켠다(토큰 갈기) — 하루 몫 셈은 그대로 두어 갈아서 몫을 되찾지 못하게 한다."""
     if not isinstance(name, str) or not NAME_RE.match(name):
         raise ValueError(f"도구 이름 꼴이 아니다: {name!r}")
     if scope not in SCOPES:
         raise ValueError(f"판은 {'·'.join(SCOPES)} 중 하나다: {scope!r}")
+    _check_phone(phone)
     raw = PREFIX + secrets.token_urlsafe(32)
     h = _hash(raw)
     row = conn.execute("SELECT off_at FROM tool_token WHERE name=?", (name,)).fetchone()
@@ -61,13 +71,14 @@ def add(conn, name, scope):
         raise ValueError(f"이미 있는 도구다: {name}")
     if row is None:
         try:
-            conn.execute("INSERT INTO tool_token(name,scope,hash,created) VALUES(?,?,?,?)", (name, scope, h, _now()))
+            conn.execute("INSERT INTO tool_token(name,scope,hash,created,phone) VALUES(?,?,?,?,?)",
+                         (name, scope, h, _now(), phone))
         except tracker.sqlite3.IntegrityError:        # 동시에 같은 이름을 만든 쪽이 먼저 섰다
             conn.rollback()
             raise ValueError(f"이미 있는 도구다: {name}") from None
     else:
-        cur = conn.execute("UPDATE tool_token SET scope=?, hash=?, created=?, off_at='', last_at='' "
-                           "WHERE name=? AND off_at<>''", (scope, h, _now(), name))
+        cur = conn.execute("UPDATE tool_token SET scope=?, hash=?, created=?, off_at='', last_at='', phone=? "
+                           "WHERE name=? AND off_at<>''", (scope, h, _now(), phone, name))
         if cur.rowcount != 1:
             conn.rollback()
             raise ValueError(f"이미 있는 도구다: {name}")
@@ -81,10 +92,18 @@ def rows(conn):
     out = []
     for r in conn.execute("SELECT * FROM tool_token ORDER BY name"):
         same = r["day"] == today
-        out.append({"name": r["name"], "scope": r["scope"], "on": r["off_at"] == "", "created": r["created"],
+        out.append({"name": r["name"], "scope": r["scope"], "phone": r["phone"], "on": r["off_at"] == "", "created": r["created"],
                     "last_at": r["last_at"], "today_issues": r["n_issue"] if same else 0,
-                    "today_notes": r["n_note"] if same else 0})
+                    "today_notes": r["n_note"] if same else 0, "today_deletes": r["n_ask"] if same else 0})
     return out
+
+
+def set_phone(conn, name, phone):
+    """켜진 도구의 폰 파일 권한만 바꾼다. 켜진 행이 없으면 False, 모르는 값이면 ValueError."""
+    _check_phone(phone)
+    cur = conn.execute("UPDATE tool_token SET phone=? WHERE name=? AND off_at=''", (phone, name))
+    conn.commit()
+    return cur.rowcount == 1
 
 
 def off(conn, name):
@@ -95,43 +114,45 @@ def off(conn, name):
 
 
 def who(conn, raw):
-    """`Bearer` 뒤 원문이 켜진 도구 토큰이면 `{"name","scope"}`, 아니면 None. `wdt_` 로 안 시작하면(공유 토큰 꼴 포함)
+    """`Bearer` 뒤 원문이 켜진 도구 토큰이면 `{"name","scope","phone"}`, 아니면 None. `wdt_` 로 안 시작하면(공유 토큰 꼴 포함)
     DB 를 열지 않는다. 해시로 찾고 상수 시간 비교를 한 번 더 한다. 찾으면 `last_at` 을 적되 60초 안에 적은 값이 있으면 다시 쓰지 않는다."""
     if not isinstance(raw, str) or not raw.startswith(PREFIX):
         return None
     h = _hash(raw)
-    row = conn.execute("SELECT name, scope, hash, last_at FROM tool_token WHERE hash=? AND off_at=''", (h,)).fetchone()
+    row = conn.execute("SELECT name, scope, phone, hash, last_at FROM tool_token WHERE hash=? AND off_at=''", (h,)).fetchone()
     if row is None or not hmac.compare_digest(row["hash"], h):
         return None
     if _stale(row["last_at"]):
         conn.execute("UPDATE tool_token SET last_at=? WHERE name=?", (_now(), row["name"]))
         conn.commit()
-    return {"name": row["name"], "scope": row["scope"]}
+    return {"name": row["name"], "scope": row["scope"], "phone": row["phone"]}
+
+
+def _col(what):
+    if what not in _COLS:
+        raise ValueError(f"몫 갈래는 {'·'.join(_COLS)} 다: {what!r}")
+    return _COLS[what]
 
 
 def take(conn, name, what):
-    """오늘 몫(`what` 은 `issue`·`note`)이 남았으면 한 칸 잡고 True. UPDATE 한 줄이라 동시 요청에도 몫을 안 넘는다.
-    날짜가 바뀌면 이쪽 칸은 1 로, 다른 쪽 칸은 0 으로 새로 센다(같은 줄에서 `day` 가 오늘로 가므로 다른 쪽을 안 비우면
+    """오늘 몫(`what` 은 `issue`·`note`·`delete`)이 남았으면 한 칸 잡고 True. UPDATE 한 줄이라 동시 요청에도 몫을 안 넘는다.
+    날짜가 바뀌면 이쪽 칸은 1 로, 다른 두 칸은 0 으로 새로 센다(같은 줄에서 `day` 가 오늘로 가므로 다른 칸을 안 비우면
     어제 수가 오늘 수로 읽힌다)."""
-    col = _COLS[what] if what in _COLS else None
-    if col is None:
-        raise ValueError(f"몫 갈래는 issue·note 다: {what!r}")
-    other = "n_note" if col == "n_issue" else "n_issue"
-    cap = ISSUE_DAY_MAX if what == "issue" else NOTE_DAY_MAX
+    col = _col(what)
+    cap = {"issue": ISSUE_DAY_MAX, "note": NOTE_DAY_MAX, "delete": DELETE_DAY_MAX}[what]
+    others = [c for c in _COLS.values() if c != col]
     today = _today()
+    reset = "".join(f"{c} = CASE WHEN day=? THEN {c} ELSE 0 END, " for c in others)
     cur = conn.execute(
-        f"UPDATE tool_token SET {col} = CASE WHEN day=? THEN {col}+1 ELSE 1 END, "
-        f"{other} = CASE WHEN day=? THEN {other} ELSE 0 END, day=? "
-        f"WHERE name=? AND off_at='' AND (day<>? OR {col}<?)", (today, today, today, name, today, cap))
+        f"UPDATE tool_token SET {col} = CASE WHEN day=? THEN {col}+1 ELSE 1 END, {reset}day=? "
+        f"WHERE name=? AND off_at='' AND (day<>? OR {col}<?)", (today, *[today] * len(others), today, name, today, cap))
     conn.commit()
     return cur.rowcount == 1
 
 
 def give_back(conn, name, what):
-    """잡은 칸을 돌린다(만들고 보니 있던 이슈였을 때). 오늘 칸만, 0 밑으론 안 내려간다."""
-    if what not in _COLS:
-        raise ValueError(f"몫 갈래는 issue·note 다: {what!r}")
-    col = _COLS[what]
+    """잡은 칸을 돌린다(만들고 보니 있던 것이었거나 넣기가 졌을 때). 오늘 칸만, 0 밑으론 안 내려간다."""
+    col = _col(what)
     conn.execute(f"UPDATE tool_token SET {col}={col}-1 WHERE name=? AND day=? AND {col}>0", (name, _today()))
     conn.commit()
 

@@ -68,6 +68,7 @@ SCOPES = {
     "issues.order_stall": "person", "issues.order_urgent": "person", "issues.order_human": "person",
     "issues.open_in": "person",
     "issues.layout": "person",
+    "talk.hold_s": "person",                                          # 보내기 취소 시간(이슈 #20705)
     "talk.width": "person", "view.talk_gap": "person", "view.talk_font": "person",   # 대화 글 줄 길이·줄 간격·글꼴(이슈 #20662)
     "issues.next_at": "person",
     "issues.pulse_quiet_min": "person",                         # 진행 중 줄의 「출력 없음」 기준(이슈 #20699)
@@ -95,10 +96,12 @@ SCOPES = {
     "stagemap.wall_replay_s": "team", "mark.to": "team", "mark.quiet": "team",
     "mark.portal": "team", "pc.busy_load": "team", "pc.keep_for_merge": "team", "pc.batch_wait": "team", "pc.procs": "team",
     "line.on": "team", "line.skip": "team", "line.after_merge": "team", "line.hot_wait": "team",   # 무거운 시험 한 줄(#20701)
-    "test.session_full": "team",                                 # 세션의 하루 둘째 전체 시험(이슈 #20708)
+    "line.bundle": "team", "line.join": "team",
+    "test.session_full": "team",                                 # 세션이 다시 부르는 전체 시험(이슈 #20708)
     "ask.draft_mode": "person", "ask.draft_from": "person", "ask.draft_model": "person", "ask.draft_effort": "person",   # 답 초안 세션(#20494 판 3)
     "mark.shot": "team",                                        # 마킹 자리의 그림(이슈 #20485 판 2)
     "copy.pc": "team",                                          # 사본을 둘 PC(이슈 #20676)
+    "app.files_scope": "team",                                  # 폰에서 받을 폴더(이슈 #20704)
     "resv.default_time": "team", "resv.first_pick": "team",     # 예약 시각·처음 고를 줄(이슈 #20485 3-2, 계정 여유 기준과 같은 묶음)
 }
 

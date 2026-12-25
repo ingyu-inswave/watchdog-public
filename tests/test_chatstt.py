@@ -216,7 +216,7 @@ def test_transcribed_message_goes_once_with_the_mark_only_in_the_body(conn, env)
 
 def test_human_voice_message_lifts_a_stop(conn, env, monkeypatch):
     seen = []
-    monkeypatch.setattr(sessionchat.sessionctl, "release", lambda c, sid: seen.append(sid))
+    monkeypatch.setattr(sessionchat.sessionctl, "release", lambda c, sid, *a, **kw: seen.append(sid))
     _cid, p = _voice(conn, env)
     _run(env, p)
     assert seen == [sd.SID]

@@ -794,6 +794,7 @@ NOT_REFS = {
     "issue_seen.user_id", "issue_session.bg_id", "issue_session.user_id", "issue_session.executor_id",
     "key_use.user_id", "login_session.user_id", "merge_flaky.mr_id", "merge_progress.mr_id",
     "merge_request.work_id", "merge_stage.mr_id", "merge_submission.work_id", "notification.user_id",
+    "phone_ask.phone_id", "phone_file.phone_id", "phone_folder.phone_id", "phone_watch.phone_id",
     "app_mark.phone_id", "notification_read.notification_id", "notification_read.user_id", "perm_ask.session_id", "project.app_id",
     "project_file.project_id", "project_milestone.project_id", "project_person.project_id",
     "project_rev.project_id", "repo.project_id", "search_click.user_id", "search_open.user_id",

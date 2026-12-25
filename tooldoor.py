@@ -1,11 +1,15 @@
-"""바깥 도구 문 `/api/tool/v1/`(이슈 #20434 판 2) — 팀원이 자기 도구에서 관제소를 읽고 이슈·알림을 넣는 끝점 넷의 순수 함수.
+"""바깥 도구 문 `/api/tool/v1/`(이슈 #20434 판 2) — 팀원이 자기 도구에서 관제소를 읽고 이슈·알림을 넣고, 폰에서 옮긴 파일의 지우기를
+부탁하는(이슈 #20704) 끝점 일곱의 순수 함수.
 
 입구는 `handle` 하나다. 차례는 ① 사외 길(중계)이면 404 ② 경로 판정(`v1` 밖·모르는 끝은 404, 메서드가 틀리면 405)
-③ `Authorization: Bearer` 도구 토큰(`tooltoken.who`) — 없거나 모르면 401 ④ 판(read·write) ⑤ 끝점이다. ③ 앞에서는 DB 를
+③ `Authorization: Bearer` 도구 토큰(`tooltoken.who`) — 없거나 모르면 401 ④ 판(read·write) ⑤ 끝점이다. 폰 파일 끝점 셋의 ④는
+판이 아니라 폰 파일 권한(`tooltoken.PHONES`)만 본다. ③ 앞에서는 DB 를
 열지 않고 끝점 함수도 부르지 않는다. 공유 토큰(`~/.watchdog/token`)은 `wdt_` 꼴이 아니라 401 이다 — 이슈와 알림마다
 어느 도구인지 남아야 해서다. 그래서 이 모듈은 `console` 을 싣지 않는다.
 
 답은 늘 `(HTTP 코드, JSON 객체, 덧붙일 머리)` 다. 오류 꼴은 `{"v":1,"error":<사람 글>,"code":<낱말>}` 이고 낱말은 `ERRORS` 여덟이다.
+폰 파일의 이름·폴더·자리·해시는 로그와 오류 글에 싣지 않는다.
+
 v1 꼴은 `tests/test_tooldoor_contract.py` 가 박는다 — 칸을 빼거나 뜻을 바꾸면 판을 올린다(설계 5.4).
 
 도구 이름은 늘 `who` 가 돌려준 토큰 행의 이름이다 — 요청 본문에서 읽지 않는다(이슈 출처·알림 제목·로그가 이 값을 쓴다).
@@ -24,6 +28,7 @@ import defaults
 import menucount
 import next_action
 import notify as notify_mod
+import phonefiles
 import tooltoken
 import tracker
 
@@ -38,8 +43,15 @@ ERRORS = {401: "token", 403: "scope", 400: "input", 404: "path", 405: "method", 
 # 모든 답에 다는 머리 — 콘솔 핸들러가 단다(이 모듈의 `extra_headers` 에는 오류 머리만 든다).
 HEADERS = {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 # 끝 → {메서드: 이 모듈의 함수 이름}. 함수는 부를 때 이름으로 찾는다(시험이 갈아 끼운다).
-ENDPOINTS = {"now": {"GET": "now"}, "issues": {"GET": "issues", "POST": "put_issue"}, "notify": {"POST": "notify"}}
+ENDPOINTS = {"now": {"GET": "now"}, "issues": {"GET": "issues", "POST": "put_issue"}, "notify": {"POST": "notify"},
+             "phone-files": {"GET": "phone_files"}, "phone-deletes": {"GET": "phone_deletes", "POST": "put_phone_delete"}}
 _WRITE = {"put_issue", "notify"}
+# 폰 파일 끝점 → 받는 폰 파일 권한. 여기 든 끝점은 `scope` 를 안 본다. 표에 없는 권한 값은 거절이다.
+_PHONE = {"phone_files": ("list", "delete"), "phone_deletes": ("list", "delete"), "put_phone_delete": ("delete",)}
+_QUERY = {"issues", "phone_files", "phone_deletes"}     # 본문이 아니라 질의를 받는 끝점
+_PHONE_NO_RE = re.compile(r"[0-9]{1,15}")
+# 부탁 한 건의 v1 칸 — 저장의 번호(`rid`)와 도구 이름은 내보내지 않는다.
+_ASK_FIELDS = ("key", "folder", "name", "size", "sha256", "place", "state", "why", "asked_at", "done_at", "keep_until", "restored_at", "phone")
 _FORBIDDEN = ("<!--", "(바깥 도구 글 끝)")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _DUE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
@@ -246,6 +258,71 @@ def notify(conn, tool, data):
     return 200, {"v": API_VERSION, "ok": True}
 
 
+# ── 폰 파일(이슈 #20704) ────────────────────────────────────────────────────────────────────────
+
+def _only_test(conn):
+    """설정 「폰에서 받을 폴더」가 「시험 폴더만」인가."""
+    return defaults.get(conn, "app.files_scope") == "test"
+
+
+def _ask_out(row):
+    return {k: row[k] for k in _ASK_FIELDS}
+
+
+def phone_files(conn, tool, query):
+    """폰마다 지켜보는 폴더와 파일 목록(`phonefiles.listing`). `folder` 와 `phone` 으로 거른다. 「시험 폴더만」이면 시험 폴더만 나온다."""
+    query = query or {}
+    phone = query.get("phone") or None
+    if phone is not None:
+        if not _PHONE_NO_RE.fullmatch(phone) or int(phone) < 1:
+            raise _Bad("phone 은 폰 번호다")
+        phone = int(phone)
+    only_test = _only_test(conn)
+    # 읽기 트랜잭션 하나로 읽는다 — 폴더를 읽고 파일을 읽는 사이에 폰이 새 목록을 다 보내면 그 폴더가 빈 것으로 나가고,
+    # 도구는 그것을 「파일이 없다」로 읽는다.
+    conn.execute("BEGIN")
+    try:
+        phones = phonefiles.listing(conn, folder=query.get("folder") or None, phone=phone, only_test=only_test)
+    finally:
+        conn.rollback()
+    return 200, {"v": API_VERSION, "phones": phones}
+
+
+def phone_deletes(conn, tool, query):
+    """이 도구가 넣은 지우기 부탁과 결과, 새것부터 500건. `key` 와 `state` 로 거른다."""
+    query = query or {}
+    key = None if query.get("key") is None else _key(query["key"])
+    state = query.get("state") or None
+    states = ("wait", *phonefiles.RESULTS)
+    if state is not None and state not in states:
+        raise _Bad(f"state 는 {'·'.join(states)} 중 하나다")
+    return 200, {"v": API_VERSION, "deletes": [_ask_out(r) for r in phonefiles.asks(conn, tool["name"], key=key, state=state)]}
+
+
+def put_phone_delete(conn, tool, data):
+    """지우기 부탁 넣기 — 같은 열쇠가 있으면 몫을 안 쓰고 그 부탁으로 200(다른 파일·다른 폰이면 400), 없으면 몫을 잡고 넣어 201.
+    넣기가 지면 몫을 돌려준다. 「시험 폴더만」이면 다른 폴더의 새 부탁은 400 이다."""
+    name = tool["name"]
+    key = _key(data.get("key"))
+    phonefiles.sweep(conn)          # 기한이 지난 부탁을 「기다림」으로 답하지 않는다
+    only_test = _only_test(conn)
+    if phonefiles.find(conn, name, key) is not None:
+        row, created = phonefiles.ask(conn, name, data, only_test=only_test)
+    else:
+        if not tooltoken.take(conn, name, "delete"):
+            return _cap()
+        try:
+            row, created = phonefiles.ask(conn, name, data, only_test=only_test)
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            tooltoken.give_back(conn, name, "delete")
+            raise
+        if not created:             # 같은 열쇠가 동시에 왔다 — 먼저 선 것을 준다
+            tooltoken.give_back(conn, name, "delete")
+    return (201 if created else 200), {"v": API_VERSION, "created": created, **_ask_out(row)}
+
+
 # ── 입구 ────────────────────────────────────────────────────────────────────────────────────────
 
 def _route(method, path):
@@ -296,18 +373,21 @@ def handle(method, path, headers, body=b"", query=None):
         tool = tooltoken.who(conn, raw)
         if tool is None:
             return _err(401, "도구 토큰이 없거나 모른다")
-        if fname in _WRITE and tool["scope"] != "write":
+        if fname in _PHONE:
+            if tool["phone"] not in _PHONE[fname]:
+                return _err(403, "폰 파일 권한이 없는 토큰이다")
+        elif fname in _WRITE and tool["scope"] != "write":
             return _err(403, "읽기 토큰으로는 쓸 수 없다")
         fn = globals()[fname]
         if fname == "now":
             res = fn(conn, tool)
-        elif fname == "issues":
+        elif fname in _QUERY:
             res = fn(conn, tool, query)
         else:
             res = fn(conn, tool, _json_body(body))
         code, obj = res
         return code, obj, ({"Retry-After": str(secs_to_midnight())} if code == 429 else {})
-    except _Bad as e:
+    except (_Bad, phonefiles.Bad) as e:          # 두 예외의 글은 칸 이름만 말한다
         return _err(400, str(e))
     except sqlite3.OperationalError as e:
         if "locked" in str(e) or "busy" in str(e):

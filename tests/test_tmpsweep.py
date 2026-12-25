@@ -601,9 +601,10 @@ def test_conftest_drops_the_places_it_named(tmp_path):
                            capture_output=True, text=True, timeout=120)
         assert p.returncode == 0, p.stderr[-2000:]
         return p.stdout.split(), [n for n in os.listdir(d) if n.startswith("watchdog-test-")]
-    assert run() == (["True", "3"], [])
+    # 「없는 파일」 자리 셋(받은 DB 자리가 있으면 둘)과 유닛 막이 폴더 하나(`unitguard`, 이슈 #20710)
+    assert run() == (["True", "4"], [])
     given = tmp_path / "given" / "tracker.db"
-    assert run(WATCHDOG_TEST_TRACKER_DB=str(given)) == (["True", "2"], []) and given.exists()
+    assert run(WATCHDOG_TEST_TRACKER_DB=str(given)) == (["True", "3"], []) and given.exists()
 
 
 # ── 보관 현황 비우기의 실행기 계약(이슈 #20485 6-2) ────────────────────

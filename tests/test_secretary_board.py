@@ -223,6 +223,7 @@ def test_pick_page_give_box_only_while_busy_and_says_why_when_full(conn):
     busy = sbd.render_pick("tok", sbd.board(conn, None, [_reg(status="busy")], 0))
     assert "임시 조수에게 바로 맡기기" in busy and 'placeholder="임시 조수에게 맡길 일"' in busy
     assert f'action="/issues/{sec}/sessionchat"' in busy and 'name="when" value="temp"' in busy
+    assert f'data-draft="temp:{sec}"' in busy                                            # 쓰던 글을 남긴다(이슈 #20683)
     assert re.search(r'name="once" value="[0-9a-f]{20}"', busy)
     _temp(conn, sec, "둘")
     _temp(conn, sec, "셋")
@@ -461,3 +462,12 @@ def test_secretary_entry_repo_query_route(conn, live):
     assert live.get_raw("/secretary?repo=edge")[:2] == (302, "/secretary/start?repo=edge")
     ed = _sec_at(conn, "edge")
     assert live.get_raw("/secretary?repo=edge")[:2] == (302, f"/secretary/{ed}")
+
+
+def test_tail_skips_drop_messages_and_the_swap_line(conn):
+    sec = _sec(conn)
+    since = time.time() - 5
+    tracker.add_session_chat(conn, sec, SID, "c0000000a", "socket", "「앞 글」 대신 이 글을 따른다.\n\n고친 글", [])
+    tracker.add_session_chat(conn, sec, SID, "c0000000b", "socket", "「고친 글」는 잘못 보냈다. 이 글의 일은 하지 말고 다른 일은 이어 간다.", [],
+                             via="drop")
+    assert sbd._tail(conn, sec, since) == "고친 글"

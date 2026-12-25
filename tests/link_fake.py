@@ -112,6 +112,35 @@ sys.exit(pcagent.main(sys.argv, dict(os.environ)))
 """
 
 
+FEEDER = """import json, os, sys, time
+D = os.path.dirname(os.path.abspath(__file__))
+def note(name, text):
+    with open(os.path.join(D, name), "a") as f:
+        f.write(text + "\\n")
+def send(head, data=b""):
+    sys.stdout.buffer.write(json.dumps(dict(head, len=len(data)) if data else head).encode() + b"\\n" + data)
+    sys.stdout.buffer.flush()
+note("args", json.dumps(sys.argv[1:]))
+note("pids", str(os.getpid()))
+try:
+    how = open(os.path.join(D, "how")).read()
+except FileNotFoundError:
+    how = ""
+exec(how)
+for ln in sys.stdin:
+    note("heard", ln.strip())
+"""
+
+
+# 짝이 진짜 `feeder.py` 말고 `Far.feeder` 가 놓은 것을 찾게 한다(`Far(more=CODE)`)
+CODE = """
+_code = os.path.join(os.path.dirname(os.path.abspath(__file__)), "code")
+pcagent.feed_code = lambda root: _code if os.path.isfile(os.path.join(_code, "feeder.py")) else ""
+pcagent.LINK_FEED_MIN_S, pcagent.LINK_FEED_GAP_S = 0.1, 0.4
+pcagent.LINK_FEED_QUIET_S = float(os.environ.get("FEED_QUIET", 30))
+"""
+
+
 class Far:
     """짧은 임시 폴더 하나 — `home`(관제소 PC 의 상태 뿌리), `far`(작업자의 것), 가짜 프로그램 `bin`."""
 
@@ -131,6 +160,22 @@ class Far:
                 f.write(text.format(**names))
             os.chmod(p, 0o755)
         self.procs, self.ears = [], []
+
+    def feeder(self, how=""):
+        """가짜 `feeder.py` 를 놓는다 — `how` 를 돌리고 표준 입력이 닫힐 때까지 받은 말을 적는다. 짝이 이 폴더만 보게 하려면 `CODE`."""
+        d = os.path.join(self.d, "code")
+        os.makedirs(d, exist_ok=True)
+        for name, text in (("how", how), ("feeder.py", FEEDER)):
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write(text)
+
+    def fed(self, name):
+        """가짜 feeder 가 적은 줄들 — `args`·`pids`·`heard`."""
+        try:
+            with open(os.path.join(self.d, "code", name), encoding="utf-8") as f:
+                return [json.loads(x) for x in f]
+        except FileNotFoundError:
+            return []
 
     def env(self, **more):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHDOG_", "SSH_"))}

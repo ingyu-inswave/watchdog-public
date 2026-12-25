@@ -14,7 +14,7 @@ def settings_card(token):
     return (
         '<div class="card set-sec" id="sec-connect"><div class="card-head"><span class="card-title">내 도구 잇기</span></div>'
         f'<p class="set-lead meta">{settings_page.card_lead("sec-connect")}</p>'
-        f'<form class="set-row cn-row" method="post" action="{ui.addr(connectstart.PATH)}" data-launch>'
+        f'<form class="set-row cn-row" method="post" action="{ui.addr(connectstart.PATH)}" data-launch data-draft="connect">'
         + ui.hidden("token", token)
         + '<label class="flabel cn-lb" for="cn-folder">도구 폴더</label>'
         '<input type="text" id="cn-folder" name="folder" required maxlength="400" placeholder="~/my-tool" '

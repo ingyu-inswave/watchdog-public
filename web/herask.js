@@ -361,7 +361,7 @@
   function take(s, x){
     var t = lastTurn(s), first = s.step === 'wait';
     if (x.t === 'begin') {
-      s.id = x.id; s.root = x.root; s.repo = x.repo || ''; Object.assign(t, x.turn); allow(s, x.wait);
+      s.id = x.id; s.root = x.root; landed(s); s.repo = x.repo || ''; Object.assign(t, x.turn); allow(s, x.wait);
       if (t.kind !== 'web') s.read = x.read;       /* 웹의 「읽은것」은 검색어만 말한다 — 묶음 이름표는 첫 물음의 것이다 */
       halt(s); paint(s); return false;
     }
@@ -374,6 +374,7 @@
     if (x.t === 'none') { t.none = true; return false; }
     if (x.t === 'thread') {
       s.root = x.root; s.repo = x.repo || ''; s.quote = x.quote || ''; s.read = x.read; s.old = x.old; s.turns = x.turns; t = lastTurn(s); s.id = t.id;
+      landed(s);                                    /* 받았다는 줄을 못 듣고 다시 붙었다 — 묶음이 왔으니 서버에 있다 */
       s.near = s.near || x.near;
       if (!s.url) { s.from = x.from; s.url = x.from ? x.url : ''; }        /* 다른 글에서 물은 것은 다시 물을 때도 그 글로 묻는다 */
       s.saved = x.at;
@@ -388,7 +389,7 @@
     }
     if (x.t === 'end') {
       Object.assign(t, {state: x.state, src: x.src || [], at: x.at});
-      if (x.state === 'stopped' && !said(t)) { s.turns.pop(); s.next = ''; if (!s.turns.length) { finish(s, 'ans'); if (S === s) close(); return true; } }
+      if (x.state === 'stopped' && !said(t)) { s.turns.pop(); if (s.next) { delete sending[s.nid]; s.next = ''; s.put = true; } if (!s.turns.length) { finish(s, 'ans'); if (S === s) close(); return true; } }
       verdict(s, '', WHY[x.state]);
       return true;
     }
@@ -409,12 +410,14 @@
     finish(s, !t || t.state === 'done' || (t.state === 'stopped' && said(t)) ? 'ans' : why === 'limit' || why === 'cap' ? why : said(t) ? 'cut' : 'fail');
   }
   function finish(s, step){
-    var q = s.next;
+    var q = s.next, rid = s.nid;
     clearTimeout(s.late);
+    if (s.req) delete sending[s.req.rid];          /* 못 받아졌으면 남겨 둔 물음을 칸에 다시 세워도 된다 */
     runs = runs.filter(function(r){ return r !== s; });
-    s.step = step; s.next = ''; s.till = 0; s.halt = false;
-    if (q && step === 'ans') { ask(s, q); return; }        /* 판이 닫혔어도 묻는다 — 다시 열면 있다 */
-    if (q) { s.draft = q; s.put = true; }          /* 앞 답이 끊겼거나 못 받았다 — 줄 선 물음은 칸에 되돌린다 */
+    s.step = step; s.till = 0; s.halt = false;
+    if (q && step === 'ans') { s.next = ''; ask(s, q, {rid: rid}); return; }        /* 판이 닫혔어도 묻는다 — 다시 열면 있다 */
+    /* 앞 답이 끊겼거나 못 받았다 — 줄 선 물음은 칸에 되돌린다. 그새 친 글이 있으면 덮지 않고 줄에 둔다(다시 물은 답이 오면 묻는다) */
+    if (q && !typing(s)) { s.next = ''; s.draft = q; s.put = true; hold(s, {value: q}); took(rid); }
     if (q || (step !== 'ans' && s.turns.length > 1)) runs.push(s);
     paint(s);
   }
@@ -437,9 +440,10 @@
     o = o || {};
     var n = s.near || ['', ''];
     s.turns.push(blank(o.web ? 'web' : 'ask', o.web || q || (s.quote.length > LONG ? EASY : WORD)));
-    s.step = 'wait'; s.saved = ''; s.old = false; s.typed = s.typed && s.turns.length === 1; s.menu = s.ctx = false; s.next = ''; s.sized = false; s.jump = s.turns.length > 1; s.full = false;
+    s.step = 'wait'; s.saved = ''; s.old = false; s.typed = s.typed && s.turns.length === 1; s.menu = s.ctx = false; s.sized = false; s.jump = s.turns.length > 1; s.full = false;
     s.id = null; s.till = 0; s.halt = false;
     s.req = {q: q || '', web: o.web || null, again: !!o.again, rid: o.rid || ticket()};
+    sending[s.req.rid] = 1;
     waiting(s);
     stream(s, '/here/ask', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(Object.assign({
       url: s.url || A.url(), quote: s.quote, before: n[0], after: n[1], root: s.turns.length > 1 ? s.root : null}, s.req))}, 0);
@@ -625,7 +629,56 @@
       panel.append(h('form', {'class': 'ask-f', 'data-kind': kind, 'data-a': 'ask'}, inp, h('button', {'class': 'ask-btn', type: 'submit'}, '묻기')));
       s.put = true;
     }
-    if (inp && s.put) { s.put = false; if (s.draft) inp.value = s.draft; s.draft = ''; }
+    if (inp && s.put) {
+      s.put = false;
+      if (s.draft) inp.value = s.draft; else if (!inp.value) inp.value = left(s, kind);
+      s.draft = ''; hold(s, inp);
+      if (!inp.value) claim(s, kind, inp);
+    }
+  }
+  /* 치던 물음은 이 기기에 남는다(web/keep.js) — 물음 묶음마다 하나, 아직 묶음이 없으면 `new`. 판의 쓰는 칸은 한 줄이라 되살린 줄은 세우지 않는다 */
+  function keepName(s){ return 'ask-here:' + (s.root || 'new'); }
+  function left(s, kind){ var W = window.wdKeep, e = W && (s.root || kind === 'home') && W.get(keepName(s)); return e ? String(e.v) : ''; }
+  function hold(s, inp){
+    var W = window.wdKeep, k = keepName(s);
+    if (!W) return;
+    if (s.lent) { s.lent(); s.lent = null; }        /* 칸에 되세운 물음을 사람이 고치거나 보냈다 — 이제 치던 글이다 */
+    if (s.kept && s.kept !== k) W.del(s.kept);      /* 물음을 보내 묶음이 섰다 */
+    if (inp.value) { s.kept = k; W.own(inp, W.set(k, inp.value)); }
+    else if (s.kept) { W.del(k); s.kept = ''; }
+  }
+  function typing(s){ var W = window.wdKeep, i = panel && S === s && panel.querySelector('.ask-f input'); return !!(i && i.value || s.draft || W && W.get(keepName(s))); }
+  /* 보낸 물음과 줄 선 물음은 서버가 받았다고 할 때까지(`begin`) 따로 남는다 — 이름이 물음표(rid)라 그새 치는 글과 섞이지 않는다.
+     `sending` 은 이 문서가 아직 들고 있는 물음이다 */
+  var sending = {}, SENT = 'ask-sent:';
+  function park(s, q, rid){ sending[rid] = 1; if (window.wdKeep) window.wdKeep.set(SENT + rid, {k: keepName(s), q: q}); return rid; }
+  function took(rid){ delete sending[rid]; if (window.wdKeep) window.wdKeep.del(SENT + rid); }
+  function landed(s){ if (s.req) took(s.req.rid); if (s.next) park(s, s.next, s.nid); }        /* 줄 선 물음은 이제 선 묶음의 것이다 */
+  /* 못 받아진 물음을 빈 칸에 세운다. 떠난 문서가 보내던 것은 서버에 닿았는지 모르니 그 표로 먼저 묻는다 — 받았으면 지우고, 모른다는 것만 세운다 */
+  function claim(s, kind, inp){
+    var W = window.wdKeep, k = keepName(s), name, rid, q;
+    if (!W || !(s.root || kind === 'home')) return;
+    name = W.names(SENT).filter(function(n){ var e = W.get(n); return e && e.v.k === k && !sending[n.slice(SENT.length)]; })[0];
+    if (!name) return;
+    rid = name.slice(SENT.length); q = W.get(name).v.q; sending[rid] = 1;
+    call('/here/' + rid + '?url=' + encodeURIComponent(A.url())).then(function(r){
+      var rd = r.ok && r.body && r.body.getReader(), dec = new TextDecoder(), buf = '';
+      if (!rd) throw 0;
+      return (function pull(){ return rd.read().then(function(c){      /* 도는 물음이면 흐름이 안 끝난다 — 첫 줄만 읽고 놓는다 */
+        buf += dec.decode(c.value || new Uint8Array(), {stream: !c.done});
+        if (!c.done && buf.indexOf('\n') < 0) return pull();
+        rd.cancel().catch(function(){});
+        return JSON.parse(buf.split('\n')[0]);
+      }); })();
+    }).then(function(x){
+      if (x.t === 'thread') { took(rid); if (inp.isConnected && !inp.value) claim(s, kind, inp); return; }
+      delete sending[rid];
+      if (x.why !== 'gone' || !inp.isConnected || inp.value || S !== s) return;
+      inp.value = q; W.own(inp, true);
+      /* 고치기 전에는 옮기지 않는다 — 다른 창이 아직 보내는 중이던 것이면 그 창이 지우는 대로 칸도 비운다 */
+      var off = W.on(name, function(e){ if (!e && s.lent) { s.lent = null; off(); if (inp.value === q) inp.value = ''; } });
+      s.lent = function(){ off(); W.del(name); };
+    }).catch(function(){ delete sending[rid]; });
   }
   function focused(){ return panel.getRootNode().activeElement; }
   function draw(){
@@ -865,7 +918,7 @@
       if (hist) { then = go2; close(); } else { close(); go2(); }
       return;
     }
-    try { sessionStorage.setItem('wd-new-draft', '\n\n' + text); } catch (e) {}
+    window.wdNewDraft.add(text);
     close('move'); leave(/*app*/'/issues#new');
   }
 
@@ -900,14 +953,15 @@
     var s = S, inp = f.querySelector('input'), v = inp.value.trim();
     if (!v) return;
     if (f.dataset.a === 'webgo') { s.step = 'ans'; if (lastTurn(s) && lastTurn(s).kind === 'web' && !lastTurn(s).w) s.turns.pop(); ask(s, '', {web: v.slice(0, 80)}); focusIn(); return; }
-    inp.value = ''; s.draft = '';
+    var rid = park(s, v, ticket());
+    inp.value = ''; s.draft = ''; hold(s, inp);
     if (phone()) inp.blur();
-    if (busy(s)) { s.next = v; draw(); panel.querySelector('.ask-b').scrollTop = 1e6; return; }        /* 하나만 선다. 또 치면 갈아 낀다 */
+    if (busy(s)) { if (s.next) took(s.nid); s.next = v; s.nid = rid; draw(); panel.querySelector('.ask-b').scrollTop = 1e6; return; }        /* 하나만 선다. 또 치면 갈아 낀다 */
     if (s.step === 'home') {
       if (v.length <= LONG && !/[?？]|[까나]$/.test(v)) { s.quote = v; s.typed = true; v = ''; }
-      ask(s, v); return;
+      ask(s, v, {rid: rid}); return;
     }
-    ask(s, v);
+    ask(s, v, {rid: rid});
   }
   function wire(p){
     p.addEventListener('click', function(e){
@@ -916,6 +970,7 @@
       if (S && S.menu) { S.menu = false; draw(); }
     });
     p.addEventListener('submit', function(e){ e.preventDefault(); submit(deep(e)); });
+    p.addEventListener('input', function(e){ var x = deep(e); if (S && x.closest && x.closest('.ask-f')) hold(S, x); });
     p.addEventListener('animationend', function(e){ if (e.target === p) p.classList.remove('in'); });
     /* 손잡이와 머리 — 아래로 밀면 닫고 위로 밀면 키운다 */
     var d = null;

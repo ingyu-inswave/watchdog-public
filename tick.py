@@ -132,7 +132,7 @@ def _stop_of(conn, c):
         return Stop(ASKED, _WAIT_GIST[v.kind])
     want, ref = sig.want, sig.ref
     if sig.live is False:                    # 막힌 채 끝난 세션은 화면이 물음을 안 잰다. 묻고 꺼졌으면 그 물음은 남아 있다
-        want, _p, ref = stuck.of_path(transcript.path_for(c.rnd.sid) if c.rnd.sid else None)
+        want, _p, ref = stuck.of_path(transcript.path_sure(c.rnd.sid) if c.rnd.sid else None)
     asks = tracker.decisions(conn, ref, state="open") if ref else ()
     if asks and not stuck.asktext.asks(want):          # 가리킨 결정이 열려 있으면 글 속의 부탁보다 그 카드가 답할 자리다
         return Stop(ASKED, asks[0]["title"], f"/issues/{ref}")
@@ -468,7 +468,7 @@ def _stuck_repairs(conn, live, here):
             continue
         name = (batch.job_by_key(conn, job) or {}).get("name") or job
         if asked:
-            want = stuck.of_path(transcript.path_for(sess["sid"])).want
+            want = stuck.of_path(transcript.path_sure(sess["sid"])).want
             why = want or ("묻지 않고 멈췄다" if want == "" else "세션이 묻고 답을 기다린다")
             out[f"q{sess['bg']}"] = {
                 "state": "ask", "lane": "result" if want == "" else "ask", "sess": sess, "iid": None, "path": autorepair.job_href(conn, job),

@@ -1681,6 +1681,80 @@ def test_trusted_cd_replaces_the_recorded_folder(tmp_path):
     assert hit('cd sub && curl -s -d @../../2/x http://h/')
 
 
+@pytest.mark.parametrize('cmd', [
+    r'cat \../2/result.json',
+    r'cat .\./2/result.json',
+    r'cat \.\./2/result.json',
+    'cat .\\\n./2/result.json',                                  # 줄 잇기
+    r'cat {rd}/\../2/result.json',
+    r'cat {rd}/../\2/result.json',
+    r'cat {root}/\after/1.json',
+    r'\cd \../2 && cat result.json',
+    r'wc -l <\../2/result.json',
+    r'git -C \../2 log',
+    r'echo "$(cat \../2/result.json)"',
+    'echo "`cat \\../2/result.json`"',
+    r"bash -c 'cat \../2/result.json'",
+    r'bash -c "cat \../2/result.json"',
+    r'bash -c "echo \"\$(cat \../2/result.json)\""',
+    r"""bash -c 'bash -c '"'"'cat \../2/result.json'"'"''""",
+    r"/opt/capture run --out {rd}/a.json -- bash -lc 'cat .\./2/result.json'",
+    r"eval 'cat \../2/result.json'",
+    "bash <<'E'\ncat \\../2/result.json\nE",
+    "cat <<E\nit's $(cat \\../2/result.json)\nE",
+    'cat <<\'E\'\nit\'s\nE\ncat \\../2/result.json',             # here-doc 몸의 홑따옴표가 뒤를 따옴표 안으로 만들지 않는다
+    'ls # it\'s\ncat \\../2/result.json',
+    'n=$((1<<2))\ncat \\../2/result.json',
+    r'n=$(case x in x) cat \../2/result.json;; esac)',
+    r'python3 -c "print(open(\"../2/result.json\").read())"',    # 큰따옴표 안에서는 따옴표 앞의 역슬래시를 뗀다
+    r'bash -c "cat \"../2/result.json\""',
+])
+@pytest.mark.parametrize('split', [False, True])
+def test_backslash_the_shell_drops_does_not_hide_a_path(tmp_path, cmd, split):
+    """셸은 따옴표 밖의 역슬래시를 떼고 경로를 연다 — `cat \\../2/…` 도 회차 밖이다(#20650)."""
+    root, rd = _round_paths(tmp_path)
+    cmd = cmd.replace('{rd}', str(rd)).replace('{root}', str(root))
+    cmds = [f'cd {rd}', cmd] if split else [f'cd {rd} && {cmd}']
+    # 호출을 나누면 작업 폴더가 회차로 기록된다
+    rec = {'uses': [('Bash', {'command': c}, str(rd) if split else '/opt') for c in cmds]}
+    assert P._touches_outside(rec, str(root), 1)
+
+
+@pytest.mark.parametrize('cmd', [
+    r"grep '\.\./' {rd}/a.json",
+    r'grep -E "\.\./" {rd}/a.json',
+    r"sed 's/\.\.//' {rd}/a.json",
+    r"""bash -c "grep '\.\./' {rd}/a.json" """,
+    r"""bash -c 'grep "\.\./" {rd}/a.json'""",
+    r"""P='\.\./'; grep "$P" {rd}/a.json""",
+    r"""echo "$(grep -c '\.\./' {rd}/a.json)" """,
+    "python3 - {rd}/a.json <<'E'\nimport re  # it's\nre.compile(r'\\.\\./')\nE",
+    "cat > {rd}/a.js <<'E'\nx.match(/\\.\\.\\/2/)\nE",
+    r'ls {rd} # \../2 는 안 본다',
+    r"find {rd} \( -name '*.png' -o -name '*.json' \) -exec ls {} \;",
+    r'cat {rd}/\a.json',
+    r'node -e "p.locator(\"xpath=..\");s=\"{rd}/a.png\""',
+    r'bash -c "node -e \"p.locator(\\\"xpath=..\\\")\"; ls {rd}"',
+    r'node -e "q(\"a[href^=\\\"../\\\"]\");s=\"{rd}/a.png\""',
+    r'node -e "s=\"{rd}\""',                                     # 자기 회차 `1\` 가 다른 폴더로 읽히던 꼴
+])
+def test_backslash_that_stays_a_letter_keeps_independence(tmp_path, cmd):
+    """따옴표 글·here-doc 몸·주석 속 역슬래시는 글자다 — 정규식 `\\.\\./` 는 경로가 아니다(#20650)."""
+    root, rd = _round_paths(tmp_path)
+    rec = {'uses': [('Bash', {'command': cmd.replace('{rd}', str(rd))}, '/opt')]}
+    assert P._touches_outside(rec, str(root), 1) is None
+
+
+def test_drop_slashes_survives_odd_input():
+    """짝이 안 맞는 글도 끝까지 읽고, 너무 깊은 괄호에서는 모두 뗀다(#20650)."""
+    for t in ("a\\", "'\\.", '"\\.', '$(\\.', '`', "$'\\", 'x) \\.', '<<E\n\\.', 'bash -c "', "bash -c '"):
+        assert isinstance(P._drop_slashes(t), str)
+    assert P._drop_slashes('x) \\../2') == 'x) ../2'
+    assert P._drop_slashes('(' * 5000 + '\\../2').endswith('../2')
+    t = r'''echo 'a\.b' "c\.d" $'e\.f' g\ h \$x \* it\'s'''
+    assert P._drop_slashes(t) == t
+
+
 @pytest.mark.parametrize('path, pattern, broken', [
     ('{rd}', 'l*/../2/*', True),
     ('{rd}', 'l?/../2/*', True),
@@ -1691,6 +1765,10 @@ def test_trusted_cd_replaces_the_recorded_folder(tmp_path):
     ('{rd}', '+(a|b)/../2/*', True),
     ('{rd}', 'l*/..', True),
     (None, '{rd}/l*/../2/*', True),
+    ('{rd}', '*/\\../2/*', True),                         # 역슬래시는 뒤 글자를 글자로 읽으라는 표지다(#20650)
+    ('{rd}', '\\../2/*', True),
+    ('{rd}', '.\\./2/*', True),
+    ('{rd}', '\\a*.png', False),
     ('{up}', '**/../../{name}/check/2/*', True),       # 글자로 접으면 증거 자리를 비껴간다
     ('{rd}', '**/*.png', False),
     ('{rd}', 'l*/2/*', False),
@@ -1996,3 +2074,45 @@ def test_summary_length_is_measured_after_strip(tmp_path):
     it = _tool(d)
     it['after']['summary'] = '   ' + '가' * 120 + '  \n'
     assert P.validate(_doc([it]), str(d))
+
+
+@pytest.mark.parametrize('cmd', ['git ' + ' '.join(f'-C a{i} b' for i in range(40)),
+                                 'env -C x ls; ' + '; '.join(f'cd a{i}; env -C b{i} ls' for i in range(40))],
+                         ids=['-C 40번', 'cd 와 -C 40번'])
+def test_many_dir_flags_do_not_multiply_the_places(tmp_path, monkeypatch, cmd):
+    # `-C` 마다 기준 자리가 배로 늘어 기록 하나를 재는 데 몇 분이 걸렸다(#20648) — 시간 대신 잰 횟수로 본다
+    root, seen = tmp_path / 'session-proof' / '1-x', []
+    judge = P._Reach.judge
+
+    def counted(self, path, deep=False):
+        seen.append(path)
+        assert len(seen) < 5000, '기준 자리가 배로 는다'
+        return judge(self, path, deep)
+    monkeypatch.setattr(P._Reach, 'judge', counted)
+    assert P._touches_outside({'uses': [('Bash', {'command': cmd}, str(tmp_path))] * 2}, str(root), 1) is None
+
+
+@pytest.mark.parametrize('made', [True, False], ids=['증거 자리가 있다', '증거 자리가 없다'])
+def test_thinned_places_judge_the_same(tmp_path, made):
+    # 솎은 기준 자리에 어떤 낱말을 붙여도 다 재는 것과 판정이 같다 — 심링크 너머, 없는 자리, 글롭, `..` 를 섞는다
+    root = tmp_path / 'real' / '1-x'
+    (tmp_path / 'app').mkdir()
+    if made:
+        (root / 'check' / '1' / 'sub').mkdir(parents=True)
+        (root / 'check' / '2').mkdir()
+    (tmp_path / 'lnk').symlink_to(tmp_path / 'real')
+    (tmp_path / 'app' / 'ev').symlink_to(root)
+    heads = [tmp_path, tmp_path / 'app', tmp_path / 'app' / 'ev', tmp_path / 'lnk' / '1-x', root,
+             root / 'check', root / 'check' / '1', root / 'check' / '1' / 'sub', root / 'check' / '2']
+    tails = ['', 'a', 'b', 'a/b', 'b/a', 'a/b/c', 'a*', 'a*/b', 'b/a*', '1', '1*', '7', 'ev', 'a/ev']
+    bases = {os.path.normpath(os.path.join(h, t)) for h in heads for t in tails}
+    words = [u + w for u in ('', '../', '../../', '../../../', '../a/../../')
+             for w in ('x', 'r*', '1/x', '2/x', 'check/2/x', '1-x/check/2', 'ev/check/1/x', 'real/1-x/after')]
+    reach = P._Reach(str(root), 1)
+    assert len(reach.thin(bases)) < len(bases)
+    for h in heads:
+        some = {b for b in bases if b.startswith(str(h))}
+        for w in words:
+            full = {reach.judge(os.path.join(b, w)) for b in some}
+            assert {reach.judge(os.path.join(b, w)) for b in reach.thin(some)} == full, (h, w)
+            assert {reach.judge(os.path.join(b, w)) for b in reach.thin(some, w.count('..'))} == full, (h, w)

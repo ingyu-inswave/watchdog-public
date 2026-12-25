@@ -36,7 +36,7 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 | [`docs/sessions.md`](docs/sessions.md) | `claude --bg` 세션 CLI 계약 — 발사 출력 id8·`stop` rc 함정·`agents --json` 캐시·정리 화이트리스트·env 2종 |
 | [`docs/console-paths.md`](docs/console-paths.md) | 명령 경로(token·soft·hard)·웹 콘솔 입력 경로·일일 브리핑·팀 서버와 자기 PC 경계·위치 글자 자리표시자 — 본체에서 옮긴 세부(이슈 #20344) |
 | [`docs/coordinator.md`](docs/coordinator.md) | 이슈 조정자(이슈 #841) — 관제소에 하나뿐인 이슈 조정자가 계획 원장으로 조정 하위 이슈를 쪼개 띄우고 하위 이슈 사건을 받는다. 모든 이슈에 「산 세션은 하나」 가드(`sessguard`)와 인계 잠금 |
-| [`docs/connect.md`](docs/connect.md) | 이미 자기 도구가 있는 팀원이 읽는 안내(이슈 #20434) — 겹침 보기, 메뉴에 링크로 달기, 함께 돌 때 부딪치는 것, 끄는 법, 관제소가 안 뜰 때, 바깥 도구 문(도구 토큰·주소 넷·예시) |
+| [`docs/connect.md`](docs/connect.md) | 이미 자기 도구가 있는 팀원이 읽는 안내(이슈 #20434) — 겹침 보기, 메뉴에 링크로 달기, 함께 돌 때 부딪치는 것, 끄는 법, 관제소가 안 뜰 때, 바깥 도구 문(도구 토큰·주소 일곱·예시) |
 | [`docs/install-app.md`](docs/install-app.md) | 설치형 앱(이슈 #716·#732) — manifest·Chrome 정책·아이콘 재생성, https 전환 뒤 데스크톱·폰 재설치와 링크가 앱 창에 모이는 길, 알려진 결과 |
 | [`docs/icons.md`](docs/icons.md) | 아이콘 폰트 self-host subset — 없는 이름은 글자로 노출, 재생성·2겹 그물(이슈 #34) |
 | [`docs/ux-profile.md`](docs/ux-profile.md) | 관제소 UX 프로필 — `ui-ux-expert` 에이전트가 읽는 제품 사실(사용자·기기, 사용 기록 읽는 법, 목표 그림, 아이콘, 크기·토큰, 손맛 상수, 사용자 반응). 발사 절차는 `~/.claude/notes/ux-agent.md`(이슈 #1215) |
@@ -86,9 +86,10 @@ python3 bin/claude-test --only precheck          # 머지 큐에 올리기 전 �
 
 **머지 큐는 요청마다 짧은 점검만 돌고, 전체 시험은 3시간마다 main 에 한 번 돈다**(이슈 #20121, `bin/main-check`). 머지 워커와 배포 파일,
 DB 스키마를 고친 요청만 전체 시험을 먼저 받는다(`.watchdog/repo.toml` `[gate.quick]`). 그래서 바꾼 곳의 시험은 올리기 전에 직접 돌린다.
-세션은 전체 시험을 돌리지 않는다 — 중심 모듈이나 셸처럼 넓게 바꾼 일만 머지 등록 전에 한 번 `bin/pc-run claude-test` 로 보내고, 진 것은 `--rerun` 으로 그 시험만 다시 돈다(이슈 #20708, 같은 이슈의 하루 둘째부터는 훅이 까닭을 묻는다 — 설정 `test.session_full`). 스킬이 전체 시험 스위트를 돌리라고 해도 이 저장소에서는 바꾼 곳의 시험과 짧은 점검으로 읽는다.
+세션은 전체 시험을 돌리지 않는다 — 중심 모듈이나 셸처럼 넓게 바꾼 일만 머지 등록 전에 한 번 `bin/pc-run claude-test` 로 보내고, 진 것은 `--rerun` 으로 그 시험만 다시 돈다(이슈 #20708, 같은 이슈가 24시간 안에 다시 부르면 훅이 까닭을 묻는다 — 설정 `test.session_full`). 스킬이 전체 시험 스위트를 돌리라고 해도 이 저장소에서는 바꾼 곳의 시험과 짧은 점검으로 읽는다.
 점검에 드는 시험은 `bin/claude-test` 의 `PRECHECK`, 빨강과 끄는 법은 [`docs/deploy.md`](docs/deploy.md) 「머지와 전체 시험」에 있다.
 루트 conftest 를 빼고 돌리면(`-c /dev/null`, 다른 디렉터리에서 `PYTHONPATH` 로 싣기) 운영 트래커 DB·토큰 파일에 닿는 순간 `wdhome.LiveStateInTest` 로 진다(이슈 #20411).
+시험 안에서 진짜 `systemd-run` 을 부르면 그 시험이 진다(이슈 #20710, `tests/unitguard.py`). 꼭 필요한 시험만 `@pytest.mark.real_systemd("<까닭>")` 로 연다.
 게이트 밖 전체 시험은 루트 conftest 가 기계 전체 동시 2벌·워커 6으로 묶고 자리가 없으면 rc=4 로 거절한다(`fullslots.py`).
 
 루트 conftest 의 바깥(개인) 플러그인 경로 기본값은 빈 값이다. 핵심

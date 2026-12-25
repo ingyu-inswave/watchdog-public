@@ -212,3 +212,13 @@ def test_page_has_the_nav_slot_and_the_wide_buttons(tmp_path, monkeypatch):
     empty = tracker.create(conn, "글 없음", size="S")
     _code, page0 = talkview.render_page("t", empty, agents={}, registry=[])
     assert '<div class="tk-mined" hidden>' in page0
+
+
+def test_drop_messages_are_not_listed_as_mine(conn):
+    """빼라는 글(`via='drop'`, 받아 두는 동안은 `relay`/`drop`)은 내가 쓴 글이 아니다 — 수(`count`)와 목록이 같다(이슈 #20705)."""
+    iid = sd.issue_with_session(conn)
+    tracker.add_session_chat(conn, iid, sd.SID, "c0000000a", "socket", "내 글", [])
+    tracker.add_session_chat(conn, iid, sd.SID, "c0000000b", "socket", "빼라는 글", [], via="drop")
+    tracker.add_session_chat(conn, iid, "", "c0000000c", "socket", "받아 둔 빼라는 글", [], state="held", via="relay", reason="drop")
+    got = talkmine.items(conn, iid, threads=talkflow.threads(conn, iid, agents={}, registry=[]))
+    assert [x["mid"] for x in got] == ["c0000000a"] and talkmine.count(conn, iid) == len(got)

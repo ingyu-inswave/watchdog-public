@@ -12,10 +12,11 @@
 뿌리는 `<div class="ru" data-ru-list>` 하나이고 다시 재는 중이면 뿌리가 조각을 다시 받는다(`data-refetch`, SWR).
 
 행 열쇠(`data-key`): 문제 `p-<문제 id>`, 파일 `f-<겹 id>-<실린 자리>`(묶음 안은 `n-<실린 자리>`), 묶음 머리 `near-…`·
-`orphan-…`, 공통 몫 접이 `common`, 숨은 입구 줄 `entry-add`·`entry-audit`·`entry-orphan-<n>`(도구 줄·묶음의 `data-ru-open` 이 연다). 같은 줄에 같은 끊긴 대상이 두 번이면 문제 id 가 겹치므로 열쇠는 한 화면에서 늘 새로 짓는다
+`orphan-…`, 공통 몫 접이 `common`, 숨은 입구 줄 `entry-add`·`entry-audit`·`entry-orphan-<폴더 해시>`(도구 줄·묶음의 `data-ru-open` 이 연다). 같은 줄에 같은 끊긴 대상이 두 번이면 문제 id 가 겹치므로 열쇠는 한 화면에서 늘 새로 짓는다
 (`_Keys`). 판단 번호와 글은 `specs/2026-12-11-rules-view-20293-mockups/decisions.md` 가 정본이고 꼴은 같은 폴더 `proto.html`·
 `work/app.css` 를 옮겼다.
 """
+import hashlib
 import os
 import re
 import urllib.parse
@@ -48,14 +49,13 @@ ACTS = (("refresh", "다시 읽기", "refresh", "refresh"), ("filter", "파일 �
 
 class _Fix:
     """한 화면의 맡기기 재료 — 재기 결과, 토큰, 범위 낱말(폼의 `repo`), 「맡김」 표지(`rules_fix.marks`), 설정 「띄운다」,
-    재기 기준(미리 채우는 글의 메모리 목차 목표 %). `orphans` 는 묶음 입구 줄 번호를 센다."""
+    재기 기준(미리 채우는 글의 메모리 목차 목표 %)."""
 
     def __init__(self, got, token, marks, launch, lim):
         self.got, self.token, self.launch = got, token or "", bool(launch)
         self.marks = marks or {"open": {}, "done": {}}
         self.lim = lim or {"target": defaults.factory("rules")["rules.memory_index_target"]}
         self.word = scope.word_of(got.get("scope")) or ""
-        self.orphans = 0
 
 
 class _Keys:
@@ -66,9 +66,12 @@ class _Keys:
         self.seen = {}
         self.fx = fx
 
+    def nth(self, key):
+        self.seen[key] = self.seen.get(key, 0) + 1
+        return self.seen[key]
+
     def take(self, key):
-        n = self.seen.get(key, 0) + 1
-        self.seen[key] = n
+        n = self.nth(key)
         return key if n == 1 else f"{key}~{n}"
 
 
@@ -110,16 +113,30 @@ def _to_line(to_name, title_hint, launch):
             f'{" — 세션이 뜬다" if launch else ""}</p>')
 
 
+def _short(text):
+    """긴 이름을 줄인 해시 — 경로와 문제로 짓는 열쇠가 저장소와 속성에 길게 서지 않게."""
+    return hashlib.sha1(text.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+
+
+def _draft_name(word, row_key, kind, path, problem, target, nth=1):
+    """맡기기 폼의 초안 이름(이슈 #20683) — 맡길 대상(경로와 문제, 끊긴 링크면 그 대상)으로 짓는다. 줄 열쇠에는 순번과 행 번호가 들어 앞 문제가
+    풀리면 다른 문제가 그 이름을 물려받는다. 한 파일이 같은 대상을 두 번 가리키면 그 안의 차례(`nth`)를 붙인다. 경로가 없는 입구
+    줄(`entry-add`·`entry-audit`)은 범위마다 하나라 줄 열쇠를 쓴다. 다른 저장소로 옮겼을 때 글이 따라가지 않게 범위를 앞에 둔다."""
+    what = f"{problem or kind}:{path}" + (f":{target}" if target else "") + (f"~{nth}" if nth > 1 else "") if path else row_key
+    return f"rule:{word}:" + (what if len(what) <= 120 else f"{problem or kind}:{_short(what)}")
+
+
 def _fix_form(token, word, *, kind, to_name, title_hint, launch=True, path="", problem="", text="", row_key="", extra="",
-              label="세션에게 보낼 글"):
+              target="", nth=1, label="세션에게 보낼 글"):
     """맡기기 폼 하나(주 동작 칸) — 글이 비면 단추가 꺼진다(판단 56). 이슈를 둘 저장소를 모르면 늘 꺼진다(눌러서 거절받는
     단추는 사람을 속인다, 설계 빈 곳 17). 보내기는 web/rules.js 가 10초 유예로(판단 20)."""
+    draft = _draft_name(word, row_key, kind, path, problem, target, nth)
     off = "" if text.strip() and to_name else " disabled"
     hint = "" if off and to_name and not text.strip() else " hidden"
     hid = "".join(f'<input type="hidden" name="{n}" value="{ui.esc(v)}">'
                   for n, v in (("token", token), ("kind", kind), ("repo", word), ("path", path), ("problem", problem)))
     return (f'<form class="ru-form" method="post" action="{ui.esc(ui.addr(rules_fix.PATH))}" data-ru-fix'
-            f' data-row-key="{ui.esc(row_key)}">{hid}{extra}{_to_line(to_name, title_hint, launch)}'
+            f' data-row-key="{ui.esc(row_key)}" data-draft="{ui.esc(draft)}">{hid}{extra}{_to_line(to_name, title_hint, launch)}'
             f'<label class="ru-lab">{ui.esc(label)}<textarea name="text" rows="4" data-wd-compose>{ui.esc(text)}</textarea></label>'
             f'<div class="ru-go"><button type="submit" class="btn sm" data-ru-go{off}>{ui.icon("tools_wrench")}맡기기</button>'
             f'<span class="ru-m" data-ru-empty{hint}>글을 적으면 켜진다</span>'
@@ -156,7 +173,7 @@ def _owned(fx, path, problem):
     return None if owner is None else (part, p, row, owner)
 
 
-def _problem_fix(fx, p, row_key):
+def _problem_fix(fx, p, row_key, nth=1):
     """문제 줄(과 목차 밖 메모리 묶음)의 맡기기 폼 — 표지 경로 `fixpath(p)`, 종류 `p["kind"]`, 글은 `rules_fix.prefill`.
     글은 이 줄의 문제 `p` 로 짓는다 — `find` 는 같은 (경로, 종류)의 첫 문제를 내므로(한 파일에 끊긴 링크 둘이면 첫째) 그 `q` 로
     지으면 둘째 줄 글 칸이 첫째 링크를 말한다. 몫·줄·주인은 경로가 같아 `q` 의 것과 같다."""
@@ -167,7 +184,7 @@ def _problem_fix(fx, p, row_key):
     part, q, row, owner = got
     return _fix_form(fx.token, fx.word, kind="fix", to_name=rules_fix.repo_name(owner),
                      title_hint=rules_fix.fix_title(q, row, path), launch=fx.launch, path=path, problem=p["kind"],
-                     text=rules_fix.prefill(p, row, part, fx.lim), row_key=row_key)
+                     text=rules_fix.prefill(p, row, part, fx.lim), row_key=row_key, target=p.get("target") or "", nth=nth)
 
 
 def _file_fix(fx, r, row_key, problem):
@@ -382,7 +399,8 @@ def _problem_row(p, rows, part_rows, keys):
     key = keys.take(f"p-{p['id']}")
     r = rows.get(p.get("path")) if p.get("path") else None
     pill, said = _mark_html(fx, (rules_fix.fixpath(p), p["kind"]))
-    form = _problem_fix(fx, p, key)
+    nth = keys.nth(("target", p.get("path"), p["target"])) if p.get("target") else 1
+    form = _problem_fix(fx, p, key, nth)
     info = _evidence(p, part_rows) + said
     if not form:
         info += '<p class="ru-m">등록 밖 저장소 — 보기만 한다</p>'
@@ -429,11 +447,11 @@ def _group(p, rows, scope_key, keys):
 def _orphan_entry(p, said, keys):
     """목차 밖 메모리 묶음의 맡기기(설계 빈 곳 5) — 펼친 몸통 끝 단추 + 그 단추가 여는 숨은 입구 줄. 주인을 모르면 없다."""
     fx = keys.fx
-    ekey = f"entry-orphan-{fx.orphans + 1}"
+    # 순번으로 지으면 앞 묶음이 풀렸을 때 web/rules.js 가 고친 글을 다음 폴더의 폼에 얹는다
+    ekey = f"entry-orphan-{_short(rules_fix.fixpath(p) or '')}"
     form = _problem_fix(fx, p, ekey)
     if not form:
         return ""
-    fx.orphans += 1
     btn = (f'<p class="ru-crit"><button type="button" class="btn sm" data-ru-open="{ekey}">'
            f'{ui.icon("tools_wrench")}맡기기</button></p>')
     row = rowpanel.row(key=keys.take(ekey), icon="", icon_html=_ic(p["st"]), title_html=ui.esc(p["title"]),

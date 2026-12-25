@@ -289,7 +289,7 @@ def render_page(token, *, errors=(), values=None, enabled=None, promo=None, chan
     body += _fixed_card(today or _dt.date.today(), ((query or {}).get("at") or [""])[0][:200])
     body += ('<div class="card"><h2>알아 둘 것</h2><ul>'
              + "".join(f"<li>{ui.esc(n)}</li>" for n in NOTES) + "</ul></div>")
-    body = (f'<form method="post" action="{ui.base()}/keys/save">'
+    body = (f'<form method="post" action="{ui.base()}/keys/save" data-draft="keys"{" data-draft-redrawn" if errors else ""}>'
             f'{ui.hidden("token", token)}{ui.hidden(*FORM_MARKER)}'
             + body + f'</form><script>{ui.FILTERBOX_JS}</script><script>{ui.LANDING_JS}</script><script>{ui.KEYS_PAGE_JS}</script>')
     return ui.page("단축키", body, active="/keys",

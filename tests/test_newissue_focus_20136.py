@@ -52,7 +52,7 @@ console.log(JSON.stringify(out));
 @needs_browser
 def test_주소_조각으로_온_이슈_화면은_새_이슈_창_글_칸에_초점을_준다(tmp_path):
     data = {"block": newissue.block("TOK", "/issues"), "frag": newissue.frag("TOK", {"back": ["/issues"]})[1],
-            "ni": ui.NEWISSUE_JS, "secwin": ui.SECWIN_JS, "css": ui.SHELL_CSS}
+            "ni": ui.NEWDRAFT_JS + ui.NEWISSUE_JS, "secwin": ui.SECWIN_JS, "css": ui.SHELL_CSS}
     (tmp_path / "p.json").write_text(json.dumps(data), encoding="utf-8")
     js = tmp_path / "s.mjs"
     js.write_text(_JS.replace("__PW__", PW + "/index.mjs"), encoding="utf-8")

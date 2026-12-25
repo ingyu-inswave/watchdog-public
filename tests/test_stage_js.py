@@ -980,8 +980,8 @@ def test_covered_pane_same_document_back_is_one_os_back():
 # ── 작업 8 — 칸 안 변경 받기와 재는 줄 ─────────────────────────────────────────────
 
 def _pane_with_fresh():
-    """가짜 칸 창 — `fresh.js` 의 순수 판정(`wdFresh.pure`)만 싣는다(`_wdFresh` 를 먼저 세워 DOM 부분 앞에서 멈춘다)."""
-    return ("var pw={_wdFresh:true};\n(function(window){\n" + str(ui.FRESH_JS) + "\n})(pw);\n"
+    """가짜 칸 창 — `fresh.js` 의 순수 판정(`wdFresh.pure`)과 그것이 부르는 `keep.js` 만 싣는다(`_wdFresh` 를 먼저 세워 DOM 부분 앞에서 멈춘다)."""
+    return ("var pw={_wdFresh:true,addEventListener:function(){},location:{pathname:'/',search:''}};\n(function(window,document){\n" + str(ui.KEEP_JS) + "\n" + str(ui.FRESH_JS) + "\n})(pw,{readyState:'loading',referrer:'',addEventListener:function(){},querySelectorAll:function(){return [];}});\n"
             "var sent=[]; globalThis.fetch=function(u){ sent.push(u); return {catch:function(){}}; };\n")
 
 

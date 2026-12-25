@@ -415,6 +415,11 @@ def _agent(cwd, **kw):
     return row
 
 
+def test_다른_PC_의_세션은_같은_이름의_폴더에_안_붙는다(wt):
+    _repo, work = wt
+    assert livediff.sessions_by_worktree({"a": _agent(str(work), pc="w1", lost=False)}, livediff.worktrees()) == {}
+
+
 def test_session_matches_worktree_root_and_subdirectory(wt):
     repo, work = wt
     m = livediff.worktrees()

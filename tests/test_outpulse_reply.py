@@ -368,7 +368,7 @@ def test_session_list_carries_the_base(conn, monkeypatch):
         conn.execute("INSERT INTO issue_session (issue_id, tmux, claude_sid, created, bg_id, origin, attached_at)"
                      " VALUES (?,?,?,?,?,'launch','')", (iid, bg, sid, start, bg))
     conn.commit()
-    monkeypatch.setattr(sl, "_registry", lambda notes: [])
+    monkeypatch.setattr(sl, "_registry", lambda notes, shown=False: [])
     monkeypatch.setattr(sl, "sessionref_by_id", lambda sids: {
         "s1": {"output_tokens": 700, "sub_output_tokens": 50, "last_activity_at": utc(hours=4)}})
     rows, _notes = sl.list_rows(conn, now=NOW)

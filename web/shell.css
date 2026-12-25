@@ -3,7 +3,7 @@
    font-display:block — lazy fetch 완료 전 ligature 텍스트("delete" 등) 노출 회피. */
 @font-face{
   font-family:'Material Symbols Rounded';font-style:normal;font-weight:100 700;
-  src:url(/assets/msr.woff2?v=428a50109d) format('woff2');font-display:block;
+  src:url(/assets/msr.woff2?v=89d21c4144) format('woff2');font-display:block;
 }
 .msr{
   font-family:'Material Symbols Rounded';font-weight:normal;font-style:normal;
@@ -608,6 +608,9 @@ kbd{display:inline-flex;align-items:center;justify-content:center;box-sizing:bor
 a.btn,label.btn{display:inline-flex;align-items:center;justify-content:center;gap:5px}
 .btn.ghost{background:var(--surface-2);color:var(--text);
   border:1px solid var(--border)}
+/* 되살린 글 위의 한 줄(이슈 #20683, web/keep.js `line`) — 「비우기」는 글 줄 안의 단추라 채우지 않고 글자색과 밑줄로 선다 */
+.kp-line{display:flex;flex-wrap:wrap;align-items:center;column-gap:4px;margin:0 0 4px;color:var(--muted);font-size:calc(12px * var(--uz, 1));line-height:1.5}
+.kp-x{min-height:32px;min-width:32px;padding:0 4px;border:0;background:none;color:var(--accent);font-family:inherit;font-size:inherit;line-height:inherit;text-decoration:underline;cursor:pointer}
 /* 체크박스는 숨기되 화면 밖으로만 민다 — `hidden` 이면 키보드 포커스가
    안 가 마우스 없이는 편집을 열 길이 사라진다. */
 .edittog{position:absolute;width:1px;height:1px;opacity:0}
@@ -1511,7 +1514,7 @@ form input[type=checkbox]{width:auto;margin-top:0}
 .dmore{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:2px}
 .dmore>form{margin:0}
 /* 타임라인 결정 상자(이슈 #1326 결정 13·25) — 열린 결정은 상태 한 줄 + 「결정 대기에서 답하기」(`timeline._dec_open`),
-   답한 결정은 접힌 줄(`details.tdq`) 옆 「다시 열기」. 줄 사이 선은 줄을 감싼 `.tq`·`.tdq-w` 가 진다. */
+   답한 결정은 접힌 줄(`details.tdq`) 옆 「답 고치기」. 줄 사이 선은 줄을 감싼 `.tq`·`.tdq-w` 가 진다. */
 .tq,.tdq-w{border-top:1px solid var(--border)}
 .tq:first-child,.tdq-w:first-child{border-top:0}
 .tdq-w>details.tdq{border-top:0}
@@ -1522,7 +1525,7 @@ form input[type=checkbox]{width:auto;margin-top:0}
 .tq .jump{display:inline-flex;align-items:center;min-height:32px;font-weight:650;color:var(--accent)}
 .tdq-w{display:flex;align-items:center;gap:8px}
 .tdq-w>details{flex:1;min-width:0}
-.tdq-w>.reo{flex:none;margin:0}
+.tdq-w>.redo{flex:none;margin:0}
 /* 답한 그림 줄(이슈 #2403 판단 25) — 접이 밖 다음 줄, 주소 칸(62px·좁은 창 52px) 뒤에 맞춘다 */
 .tdq-w{flex-wrap:wrap}
 .tdq-w>.dgot,.tdq-w>.dgot-gone,.tdq-w>.dgot-fs{order:3;flex:0 0 100%;box-sizing:border-box;padding-left:62px}
@@ -1635,6 +1638,13 @@ details.tdq-src>summary::before{margin-right:2px}
 .dz .head .dtag{margin-left:8px}
 .dz .dtag.prop{color:var(--accent);border:1px solid var(--accent)}
 .dz .dtag.rec{color:var(--muted);border:1px solid var(--control-border)}
+/* 다른 화면에서 고르던 보기(이슈 #20683) — `web/decide.js` 가 단다. 묶음은 라디오가 켜진 것으로 보인다 */
+.dz .dtag.pick{color:var(--text);border:1px solid var(--accent)}
+.dz .ch:has(.dtag.pick){border-color:var(--accent)}
+.dz .drow>.kp-line{margin:4px 0 0}
+.dz .dalso,.dz .dfile{flex:1 1 100%;margin:4px 0 0;color:var(--muted);font-size:var(--fs-3)}
+/* 고친 묶음은 「제안대로 답」이 숨어 그 곁의 말도 숨긴다 */
+.dz .drow.edited .quick+.dalso{display:none}
 .dz .pill{font-size:var(--fs-4);font-weight:650}
 .dz .edpill{display:none}
 /* 고친 묶음(결정 27) — `web/decide.js` 가 `.edited` 를 단다. 「제안대로 답」 대신 알약이 선다 */
@@ -2457,6 +2467,7 @@ code{
    맨 <button> 은 안 넣는다 — /plan 「제외」 같은 행 안 미니 버튼은 그 화면이
    간격까지 함께 정한다(E3-19). */
 @media (pointer:coarse){
+  .kp-x{min-height:44px;min-width:44px;padding:0 8px}      /* 되살린 글의 「비우기」(web/keep.js) */
   /* 화면 마킹 띠는 손가락 높이로. 빠른 액션의 글쇠는 자판 없는 기기에서 뺀다(이슈 #20110) */
   .markbar .btn{min-height:44px}
   /* 팀원 마킹(이슈 #20442) — 누름 자리 44px */
@@ -2532,6 +2543,9 @@ code{
 .btn.sm{flex:none;width:auto;min-height:34px;padding:5px 11px;font-size:calc(13.5px * var(--uz, 1));border-radius:7px}
 .btns>.btn.sm{flex:none;width:auto}
 @media (pointer:coarse){.btn.sm,.cs-act .btn.sm{min-height:44px}}
+/* 답 고치기(이슈 #20683) — 답 줄 아래 따로 한 줄. 터치 44px 는 위 coarse 줄이 지고, 마우스는 32px(문서 끝 `.btn.sm` 28 을 특이도로 넘는다) */
+form.redo{margin:4px 0 0}
+@media not (pointer:coarse){form.redo .btn.sm{min-height:32px}}
 /* 계보 카드 일 층(이슈 #20134)의 터치 표적 — 위 `.wk-*` 규칙의 coarse 줄을 한곳에 모았다(첫 `@media (pointer:coarse)` 블록이 셸 전체의 44px 하한이라 그 앞에 두지 않는다) */
 @media (pointer:coarse){.wk-span a.first{padding:12px 0;margin:-12px 0}.wk-sec .row{min-height:48px}.wk-why>summary{min-height:44px}}
 .btn.danger{background:var(--surface-2);color:var(--danger);border:1px solid var(--border)}
@@ -4030,8 +4044,6 @@ details.kvr .tag{border:1px solid var(--border);border-radius:999px;padding:0 7p
 #sessionchat .opt .other{display:block;width:100%;margin-top:4px;min-height:var(--tap);padding:0 8px;border:1px solid var(--control-border);
   border-radius:8px;background:var(--surface)}
 #sessionchat .opt .other[hidden]{display:none}
-/* 거둔 글 사다리 — 위험이 아니라 사람이 거둔 것이라 흐린 글 */
-#sessionchat .lad2.drop .k{color:var(--muted)}
 /* 붙박이 알림 줄(결정 59 — 경합·실패) · 끄기 확인 칸(결정 21). 빈 자리는 붙박이 간격을 먹지 않는다 */
 #sessionchat .sc-noteslot:empty,#sessionchat .sc-confirmslot:empty{display:none}
 #sessionchat .dnote{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:4px 8px;margin-bottom:4px;border-left:2px solid var(--danger);
@@ -4952,6 +4964,7 @@ html:not(.ni-js) .ni:target,.ni.on{display:flex}
 .wf-au,.wf-pi{display:inline-block;margin-right:4px;color:var(--muted);vertical-align:1px;line-height:0}
 .wf-au>.msr,.wf-pi>.msr{font-size:calc(15px * var(--uz, 1));line-height:1}
 .wf-row.au .wf-t{color:var(--muted)}   /* 세션이 연 행은 제목도 흐리게 — 내가 바란 일 제목이 먼저 눈에 든다(결정 20413.3) */
+.wf-row.lost .wf-t{color:var(--muted)}   /* 닿지 않는 PC 의 마지막 값(이슈 #20676) */
 /* 그 이슈 몫 CPU 알약(이슈 #20268, web/issueload.js) — 번호 바로 뒤. 글은 `::after` 라 제목 칸 `textContent` 에 안 든다. 줄 높이를 15px 로 눌러
    한 줄 40px·폰 48/64px 행의 제목 줄(18px 안팎)을 알약이 키우지 않게 한다. 2코어 이상(`.wr`)은 주의 색 */
 .wf-ld{display:inline-block;margin-left:4px;padding:0 4px;border-radius:4px;background:var(--surface-2);color:var(--muted);font-size:calc(11px * var(--uz, 1));
@@ -4996,7 +5009,7 @@ html[data-big] .wf-row.d .wf-go>.wf-rep{min-width:auto}
 .wf-mk.m-bad{color:var(--danger)}
 .wf-mk.m-me{color:var(--warn)}
 .wf-mk.m-work{color:var(--ok)}
-.wf-mk.m-quiet,.wf-mk.m-wait,.wf-mk.m-done,.wf-mk.m-lim{color:var(--muted)}
+.wf-mk.m-quiet,.wf-mk.m-wait,.wf-mk.m-done,.wf-mk.m-lim,.wf-mk.m-lost{color:var(--muted)}
 /* 한도 행 꼬리 맨 앞 깨울 때(이슈 #20290 시안 판단 21) — 14px 굵게 본문 색. 사람 몫 빨간 행은 문제 색(.st-bad)이 그대로 이긴다 */
 .nw-k.wf-lim{font-size:calc(14px * var(--uz, 1));font-weight:600}
 .nw-k.st-mute.wf-lim{color:var(--text)}
@@ -5205,6 +5218,10 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:calc(12px * var(-
      첫 값이 말줄임으로 자리를 내주고, 모델 뒤 값은 그리지 않는다(시트 값 표에 다 있다) */
   .wf-row:not(.mb-row)>.wf-go>.wf-st:has(>.wf-v.xf){flex-wrap:nowrap}      /* 위 꼬리 칸 규칙(0,3,1)을 이겨야 한다 */
   .wf-st>.wf-v.xf~.wf-v{display:none}
+  /* 닿지 않는 PC 의 행(이슈 #20676) — 「모름 · w2 5분째 안 닿음」을 한 줄에 두고 긴 PC 이름은 말줄임이 된다(둘째 줄로 밀리면 안 보인다) */
+  .wf-row.lost:not(.mb-row)>.wf-go>.wf-st{flex-wrap:nowrap}
+  .wf-row.lost>.wf-go>.wf-st>.wf-v[data-v=why]{flex:none}
+  .wf-row.lost>.wf-go>.wf-st>.wf-v[data-v=pc]{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
   .wf-st>.wf-v.m1::before,.wf-st>.wf-v:not(.xm)~.wf-v:not(.xm)::before{content:"·";margin:0 4px;color:var(--muted);font-weight:400}
   .wf-cost{display:none}
   .wf-row+.wf-row::before{left:12px}      /* 행 사이 선은 본문 여백 뒤부터 */
@@ -7698,7 +7715,21 @@ a.tm-shot.tm-fail>img{display:none}
 .sl-g.done,.sl-g.pass,.sl-g.unk{opacity:.7}
 .sl-t{grid-column:2;grid-row:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
 .sl-t a{color:var(--muted);text-decoration:none;font-variant-numeric:tabular-nums}
-.sl-free{font-size:calc(11px * var(--uz, 1));font-weight:500;color:var(--muted);border:1px dashed var(--border);border-radius:5px;padding:0 5px}
+.sl-free,.pc-n{font-size:calc(11px * var(--uz, 1));font-weight:500;color:var(--muted);border:1px dashed var(--border);border-radius:5px;padding:0 5px}
+/* 세션이 있는 다른 PC(이슈 #20676) — 이름은 「이슈 없음」과 같은 작은 표지, 닿지 않는 PC 의 행은 끝난 세션처럼 흐린 글이다 */
+.pc-n{white-space:nowrap}
+.sl-s>.pc-n{margin-right:6px;-webkit-text-fill-color:var(--muted)}
+.sl-item.lost .sl-row{color:var(--muted)}
+.sl-item.lost .sl-t{font-weight:500}
+.sl-item.lost .sl-g.unk{grid-row:2}
+.sl-item.lost[data-grp] .sl-bar i:is(.c,.w){background:var(--sl-seg-done);animation:none}
+.sl-lost{display:flex;align-items:flex-start;gap:6px;margin:4px 2px 10px;font-size:calc(13px * var(--uz, 1));line-height:1.5;color:var(--muted)}
+.sl-lost .msr{flex:none;font-size:calc(18px * var(--uz, 1));line-height:calc(19px * var(--uz, 1))}
+.sl-lost span:last-child{min-width:0;word-break:keep-all;overflow-wrap:anywhere}
+.sl-said{margin:4px 0;color:var(--muted)}
+.sl-off>button[disabled]{opacity:.5;cursor:not-allowed}
+.sl-off{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:8px 0}
+.pc-why{min-width:0;word-break:keep-all;font-size:calc(12.5px * var(--uz, 1));line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
 .sl-cost{grid-column:3;grid-row:1;text-align:right;font-variant-numeric:tabular-nums;font-size:calc(13px * var(--uz, 1));white-space:nowrap}
 .sl-s{grid-column:2;grid-row:2;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:calc(12.5px * var(--uz, 1));color:var(--muted)}
 .sl-hot{color:var(--warn);font-weight:600}

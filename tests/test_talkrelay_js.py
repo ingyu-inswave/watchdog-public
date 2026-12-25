@@ -316,3 +316,19 @@ def test_go_sends_the_refetched_fids():
       x.fids = post.o.body.get('fids');
       return x;""")
     assert r["fids"] == "9,12"
+
+
+def test_go_takes_the_composer_so_its_text_goes_one_way():
+    """글 칸의 글이 다른 길(다른 대화로, 임시저장)로 나가는 중이면 안 넘어가고 까닭을 말한다. 넘어가는 동안에는 잡고, 어느 답이든 놓는다.
+    실을 글이 없으면 안 잡는다(이슈 #20705)."""
+    r = _bind("""var o = rig(), x = {locks: []}, held = true;
+      o.api.lock = function(on){ x.locks.push(on); return !(on && held); };
+      function go(){ emit(o.slot, 'click', {target: {closest: function(){ return o.slot.querySelector('[data-rl="go"]'); }}}); }
+      function sent(){ return calls.filter(function(c){ return c.o.method === 'POST'; }); }
+      o.ta.value = '첫 글'; o.R.open(); go(); x.no = [sent().length, o.slot.textContent.indexOf('앞서 누른 것의 답을 기다리는 중이다') >= 0];
+      held = false; go(); reply(sent()[0], 500, {error: 'x'}); await flush(); x.fail = x.locks.slice();
+      go(); reply(sent()[1], 202, {ok: 1, id: 3, n_new: 7}); await flush(); x.ok = x.locks.length;
+      o.ta.value = ''; o.R.open(); go(); x.none = [sent().length, x.locks.length]; return x;""")
+    assert r["no"] == [0, True]
+    assert r["fail"] == [True, True, False] and r["ok"] == 5
+    assert r["none"] == [3, 5]

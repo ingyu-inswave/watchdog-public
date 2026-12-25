@@ -305,6 +305,8 @@ CHAT_JS = ui.BasedJS("""
     setTimeout(restore,0);
   }
   if(form)form.addEventListener('submit',trim);
+  /* 「비우기」(web/keep.js)는 사건 없이 고른 것을 되돌린다 */
+  if(form)form.addEventListener('click',function(e){if(up(e.target,'.kp-x'))setTimeout(recount,0);},true);
   window.addEventListener('pageshow',function(){restore();setTimeout(recount,0);});
 
   function low(s){

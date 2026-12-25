@@ -52,6 +52,13 @@ def push(monkeypatch, tmp_path):
     return {"jid": jid, "write": write, "stops": stops, "notes": notes, "rows": rows}
 
 
+def test_다른_PC_의_세션도_끝났으면_끝난_것이다(push):
+    push["rows"][0].update(state="done", pc="w1", lost=False)
+    assert batch.push_session_state(push["jid"]) == ("", "")
+    push["rows"][0].update(state="working")
+    assert batch.push_session_state(push["jid"]) == ("deadbeef", "running")
+
+
 def test_live_session_without_limit_text_stays_running(push):
     """한도 글이 아닌 산 세션은 그대로 진행 중이다 — 끄지 않고 접는다."""
     assert batch.push_session_state(push["jid"]) == ("deadbeef", "running")

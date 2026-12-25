@@ -110,7 +110,7 @@ def test_kill_still_kills_a_background_session(conn):
 def test_stop_without_a_gate_in_a_terminal_is_refused_not_offered_a_kill(conn, monkeypatch):
     """멈춤 문이 없을 때의 다음 길은 끄기 확인이다 — 터미널 세션은 그 길 대신 한 문장을 받는다. 문이 있으면 표식으로 턴만 세운다."""
     iid = sd.issue_with_session(conn)
-    monkeypatch.setattr(sessionctl, "has_gate", lambda sid: False)
+    monkeypatch.setattr(sessionctl, "has_gate", lambda sid, here=False: False)
     reg = dict(TERM, status="busy")
     assert sessionctl.stop(conn, iid, sd.SID, reg_row=reg, rows=[], path="") == (409, {"error": sessionctl.TERMINAL_NOSTOP})
     assert sessionctl.stop(conn, iid, sd.SID, reg_row=dict(BGROW, status="busy"), rows=[], path="")[1] == {"ok": False, "nogate": True}
@@ -119,7 +119,7 @@ def test_stop_without_a_gate_in_a_terminal_is_refused_not_offered_a_kill(conn, m
 
 def test_stop_with_a_gate_in_a_terminal_only_stops_the_turn(conn, monkeypatch, tmp_path):
     iid = sd.issue_with_session(conn)
-    monkeypatch.setattr(sessionctl, "has_gate", lambda sid: True)
+    monkeypatch.setattr(sessionctl, "has_gate", lambda sid, here=False: True)
     monkeypatch.setenv("WATCHDOG_SESSION_CTL", str(tmp_path))
     code, obj = sessionctl.stop(conn, iid, sd.SID, reg_row=dict(TERM, status="busy"), rows=[], path="")
     assert code == 200 and obj["ok"] and sessionctl.marker(sd.SID) is not None

@@ -45,6 +45,7 @@ text 를 비울 수 없다 — 비우기는 화면 폼(전체)으로.
 """
 import re
 import sqlite3
+import sys
 import time
 import urllib.parse
 
@@ -745,15 +746,24 @@ def _app_card(token):
     try:
         import app_view                                         # 함수 안 — 설정 화면을 열 때만 싣는다
         import applink
+        import phonefiles
         import teamapi
         import tracker
         conn = tracker.connect()
         try:
             phones = applink.phones(conn)
+            only_test = defaults.get(conn, "app.files_scope") == "test"
+            for p in phones:
+                try:
+                    p["files"] = phonefiles.summary(conn, p["id"], only_test=only_test)
+                except Exception as e:  # noqa: BLE001 — 한 폰의 줄만 잃는다(끊기·폰 잇기는 남는다). 예외 글엔 파일 이름이 섞일 수 있어 종류만 적는다
+                    print(f"설정 폰 파일 줄 실패: {e.__class__.__name__}", file=sys.stderr)
+                    p["files"] = app_view.UNREAD
         finally:
             conn.close()
         return _mark_card(app_view.settings_card(token, phones, head_tail=LIVE_TAG + HEAD_N,
-                                                 join=applink.join_info(), own=applink.own_push(), team=teamapi.url()), "sec-app")
+                                                 join=applink.join_info(), own=applink.own_push(), team=teamapi.url(),
+                                                 direct=not config.request_is_relay()), "sec-app")
     except Exception as e:  # noqa: BLE001
         return ('<div class="card" id="sec-app"><div class="card-head"><span class="card-title">폰 앱</span></div>'
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')

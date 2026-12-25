@@ -464,7 +464,7 @@ def test_handler_and_notify_kind_are_registered():
     import notify
     assert chatsched.KIND in work._HANDLERS
     assert "sched_fail" in notify.KINDS and "sched_fail" not in notify.NOTICE_KINDS
-    assert notifications.KIND_LABEL["sched_fail"] == "예약 발송 실패"
+    assert notifications.KIND_LABEL["sched_fail"] == "글 보내기 실패"      # 들고 있던 글(이슈 #20705)도 이 종류다
 
 
 # ── 지금 보내기·한도 중 짧게 누름(Task 8) ────────────────────────────────────
@@ -649,7 +649,7 @@ def test_wake_job_gone_between_check_and_hold_falls_back_to_the_plain_path(conn,
     iid = _ready(conn, tmp_path, monkeypatch)
     cid, p = _sched(conn, iid)
     monkeypatch.setattr(sessionwake, "running", lambda sid: True)
-    monkeypatch.setattr(sessionwake, "hold", lambda sid, cid, body: False)
+    monkeypatch.setattr(sessionwake, "hold", lambda sid, cid, body, **kw: False)
     env = _Env(tmp_path)
     _val, state, result = _run(env, p)
     assert (state, result["state"]) == ("done", "sent") and len(env.posts) == 1

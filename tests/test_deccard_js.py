@@ -137,7 +137,7 @@ def _plan(m, entries, mode, text="", imgs=0):
 def test_plan_matches_the_shared_panel_post(meta, entries, note):
     """덧붙임(또는 글 없는 답)의 칸은 공유 판 `posts` 의 결정 한 건과 같다 — 현 상태 유지 `opt+sq=1(+text)`, 묶음 `b0..(+note)`,
     한 물음 `opt(+text)`."""
-    assert _plan(meta, entries, "attach", note) == ("answer", _panel(meta, entries, note))
+    assert _plan(meta, entries, "attach", note) == ("answer", _panel(dict(meta, mode="attach"), entries, note))
     if not note:   # 글이 없으면 갈래는 쓰이지 않는다
         assert _plan(meta, entries, "free") == ("answer", _panel(meta, entries))
 
@@ -464,7 +464,7 @@ def test_fold_key_a_is_free_in_shell_and_listed():
 
 def test_card_script_pan3_taskd_pieces():
     """상한은 조각 값(`limitsOf(card)`)으로 재고 넘으면 보내기를 잠근다, 숫자 키·끌어 놓기는 잡기 단계(작성 줄 놓기·셸 키보다 먼저),
-    단축키를 끈 화면(`_keyActs` 없음)에서는 숫자 키를 받지 않는다, 그림 보존은 대화 작성 줄과 같은 IndexedDB 칸에 이 카드 열쇠로."""
+    단축키를 끈 화면(`_keyActs` 없음)에서는 숫자 키를 받지 않는다, 그림 보존은 결정의 초안과 함께 공용 저장으로."""
     js = ui.DECCARD_JS
     assert "X.limitsOf(card)" in js and "go.disabled = lock || k.L.off || !!ov;" in js
     assert "if (over(d)) { toLimit(); return; }" in js
@@ -472,9 +472,10 @@ def test_card_script_pan3_taskd_pieces():
     assert "if (!window._keyActs" in keys and "dialog[open]" in keys and keys.rstrip().endswith("}, true);")
     drop = js[js.index("/* 끌어 놓기(판단 22"):]
     assert "document.addEventListener('drop'" in drop and "'Files'" in drop and "dc-drop" in drop
-    assert "indexedDB.open('watchdog-talk' + (window.WD_BASE || ''), 1)" in js and "os.put(out, KEY)" in js and "os['delete'](KEY)" in js
-    fin = js[js.index("function finish(did, gone, addr){"):js.index("/* 탭 기억(판단 32)")]
-    assert "keepImgs();" in fin
+    # 초안의 저장은 web/decsend.js `draft` 하나다(이슈 #20683) — 카드가 따로 여는 저장소는 없고, 끝난 결정의 것은 파일까지 지운다
+    assert "indexedDB" not in js and "T.putFiles(" in js and "localStorage" not in js
+    fin = js[js.index("function finish(did, gone, addr, unheard){"):js.index("/* 다 답함 줄을 이미 보인")]
+    assert "forget(did, unheard || left || newer);" in fin      # 못 읽은 파일만 남긴다
 
 
 def test_number_key_drops_a_chosen_free_mode_before_sending():
@@ -605,7 +606,7 @@ def test_the_shared_panel_holds_the_fix_choice_until_there_is_text():
     src = _HARNESS + str(ui.DECSEND_JS) + str(ui.DECPANEL_JS) + "\nvar P = window.esqDecPanel;\n"
     body = """var m = %s, look = function(e){ var b = P.state(m, e); return {L: P.label([b]),
       posts: P.posts([m], e, 'T', 7, 'now').map(function(p){ return p.data; })}; };
-console.log(JSON.stringify([look([['d14_opt', '2']]), look([['d14_opt', '2'], ['note', 'x']]), look([['d14_opt', '1']])]));""" % json.dumps(_FIX)
+console.log(JSON.stringify([look([['d14_opt', '2']]), look([['d14_opt', '2'], ['note', 'x']]), look([['d14_opt', '1']])]));""" % json.dumps(dict(_FIX, touched=True))
     empty, noted, yes = _node(src + body)
     assert empty == {"L": {"text": "고칠 곳을 적는다", "disabled": True}, "posts": []}
     assert noted["L"]["disabled"] is False and "d14_opt=2&d14_text=x" in noted["posts"][0]

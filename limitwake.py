@@ -331,7 +331,7 @@ def collect_live(conn, *, registry, agents_all, batch_runs=None, catalog, live_o
         return None
 
     def hit_of(sid):
-        path = transcript.path_for(sid)
+        path = transcript.path_sure(sid)
         try:
             if not path or now - os.path.getmtime(path) > MAX_AGE_S:
                 return None
@@ -367,6 +367,8 @@ def collect_live(conn, *, registry, agents_all, batch_runs=None, catalog, live_o
             if r is not None and r.get("status") == "busy":
                 continue
             if r is not None and not r.get("sock"):
+                continue
+            if sessguard.elsewhere_answer(sid, bg):        # 다른 PC 의 세션은 여기서 못 깨운다(이슈 #20676)
                 continue
             live = ({"bg": r.get("bg") or bg, "sid": sid, "sock": r["sock"], "status": r.get("status", "")}
                     if r is not None else None)

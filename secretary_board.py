@@ -182,10 +182,11 @@ def _tail(conn, iid, since):
     (`sent`) 가운데 가장 늦은 것. 사람 글로 시작하지 않았거나 언제 시작했는지 모르면 빈 글이다."""
     if since is None:
         return ""
-    r = conn.execute("SELECT text FROM issue_session_chat WHERE issue_id=? AND state='sent' AND updated>=?"
+    import screensend                  # 늦은 import — `screensend` 가 이 모듈을 부른다
+    r = conn.execute(f"SELECT text FROM issue_session_chat WHERE issue_id=? AND state='sent' AND updated>=? AND {tracker.CHAT_MINE}"
                      " ORDER BY updated DESC, id DESC LIMIT 1",
                      (int(iid), time.strftime(_TS, time.localtime(since - 10)))).fetchone()
-    return _first_line(r["text"]) if r else ""
+    return _first_line(screensend.bare(r["text"])) if r else ""
 
 
 def _ask(row):
@@ -407,7 +408,7 @@ def _give_form(token, b):
         return f'<div class="card sec-give">{head}<p class="meta">{ui.esc(tempsec.FULL_TEXT)}</p></div>'
     iid = int(sec["id"])
     return (f'<form class="card fd sec-give" action="{ui.esc(ui.url(f"/issues/{iid}/sessionchat"))}" method="post"'
-            ' enctype="multipart/form-data">' + head
+            f' enctype="multipart/form-data" data-draft="temp:{iid}">' + head
             + ui.hidden("token", token) + ui.hidden("when", "temp") + ui.hidden("once", secrets.token_hex(10))
             + f'<textarea name="text" rows="3" required placeholder="{ui.esc(TEMP_NAME)}에게 맡길 일"></textarea>'
             '<input type="file" name="img" multiple>'

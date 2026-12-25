@@ -30,7 +30,7 @@ def test_add_returns_secret_once_and_stores_hash_only(conn):
             assert raw not in " ".join(str(v) for v in tuple(r)), t
     row = conn.execute("SELECT * FROM tool_token WHERE name='board'").fetchone()
     assert len(row["hash"]) == 64 and row["scope"] == "read" and row["off_at"] == ""
-    assert tooltoken.who(conn, raw) == {"name": "board", "scope": "read"}
+    assert tooltoken.who(conn, raw) == {"name": "board", "scope": "read", "phone": "off"}
 
 
 def test_add_refuses_bad_name_scope_and_live_duplicate(conn):
@@ -54,7 +54,7 @@ def test_off_then_add_rotates(conn):
     new = tooltoken.add(conn, "board", "write")
     assert new != old
     assert tooltoken.who(conn, old) is None
-    assert tooltoken.who(conn, new) == {"name": "board", "scope": "write"}
+    assert tooltoken.who(conn, new) == {"name": "board", "scope": "write", "phone": "off"}
     assert conn.execute("SELECT COUNT(*) FROM tool_token").fetchone()[0] == 1
 
 
@@ -80,7 +80,7 @@ def test_who_marks_last_at_and_rows_hide_hash(conn):
     tooltoken.who(conn, raw)
     r = tooltoken.rows(conn)[0]
     assert r["last_at"] and r["on"] is True and "hash" not in r
-    assert set(r) == {"name", "scope", "on", "created", "last_at", "today_issues", "today_notes"}
+    assert set(r) == {"name", "scope", "phone", "on", "created", "last_at", "today_issues", "today_notes", "today_deletes"}
 
 
 def _last_at(conn):
@@ -172,6 +172,73 @@ def test_give_back_ignores_other_day(conn, monkeypatch):
     tooltoken.give_back(conn, "board", "note")       # 어제 칸은 오늘 몫이 아니다
     monkeypatch.setattr(tooltoken, "_today", lambda: "2026-12-15")
     assert tooltoken.rows(conn)[0]["today_notes"] == 1
+
+
+# ── 폰 파일 권한(이슈 #20704) ────────────────────────────────────────────────────────────────────
+
+def test_phone_level_defaults_off_and_old_rows_are_off(conn, tmp_path, monkeypatch):
+    raw = tooltoken.add(conn, "board", "write")
+    assert tooltoken.who(conn, raw)["phone"] == "off" and tooltoken.rows(conn)[0]["phone"] == "off"
+    # 이 칸이 없던 DB 를 그대로 연다 — 있던 토큰은 모두 off 이고 몫 칸은 0 이다
+    path = str(tmp_path / "old.db")
+    old = tracker.sqlite3.connect(path)
+    old.executescript("CREATE TABLE tool_token (name TEXT PRIMARY KEY, scope TEXT NOT NULL, hash TEXT NOT NULL UNIQUE,"
+                      " created TEXT NOT NULL, off_at TEXT NOT NULL DEFAULT '', last_at TEXT NOT NULL DEFAULT '',"
+                      " day TEXT NOT NULL DEFAULT '', n_issue INTEGER NOT NULL DEFAULT 0, n_note INTEGER NOT NULL DEFAULT 0);"
+                      "INSERT INTO tool_token(name,scope,hash,created) VALUES('old','write','h','c');")
+    old.commit()
+    old.close()
+    monkeypatch.setattr(tracker, "DB_PATH", path)
+    c = tracker.connect()
+    try:
+        r = tooltoken.rows(c)[0]
+        assert (r["name"], r["phone"], r["today_deletes"]) == ("old", "off", 0)
+    finally:
+        c.close()
+
+
+def test_add_and_set_phone(conn):
+    raw = tooltoken.add(conn, "mover", "read", "delete")
+    assert tooltoken.who(conn, raw)["phone"] == "delete"
+    assert tooltoken.set_phone(conn, "mover", "list") is True
+    assert tooltoken.who(conn, raw)["phone"] == "list"
+    assert tooltoken.set_phone(conn, "nope", "list") is False
+    for bad in ("", "on", None):
+        with pytest.raises(ValueError):
+            tooltoken.set_phone(conn, "mover", bad)
+        with pytest.raises(ValueError):
+            tooltoken.add(conn, "other", "read", bad)
+    tooltoken.off(conn, "mover")
+    assert tooltoken.set_phone(conn, "mover", "delete") is False      # 꺼진 도구는 안 바꾼다
+    assert tooltoken.rows(conn)[0]["phone"] == "list"
+    again = tooltoken.add(conn, "mover", "read")                       # 갈아 끼우면 새로 준 값(안 주면 off)
+    assert tooltoken.who(conn, again)["phone"] == "off"
+
+
+def test_day_change_resets_all_three(conn, monkeypatch):
+    tooltoken.add(conn, "board", "write", "delete")
+    monkeypatch.setattr(tooltoken, "_today", lambda: "2026-12-15")
+
+    def three():
+        r = tooltoken.rows(conn)[0]
+        return r["today_issues"], r["today_notes"], r["today_deletes"]
+
+    for day, first in (("2026-12-16", "issue"), ("2026-12-17", "note"), ("2026-12-18", "delete")):
+        for what in ("issue", "note", "delete"):
+            assert tooltoken.take(conn, "board", what) is True
+        monkeypatch.setattr(tooltoken, "_today", lambda day=day: day)
+        assert three() == (0, 0, 0)
+        assert tooltoken.take(conn, "board", first) is True
+        assert three() == tuple(int(w == first) for w in ("issue", "note", "delete"))
+
+
+def test_delete_quota_cap_and_give_back(conn, monkeypatch):
+    tooltoken.add(conn, "board", "read", "delete")
+    assert tooltoken.DELETE_DAY_MAX == 500
+    monkeypatch.setattr(tooltoken, "DELETE_DAY_MAX", 2)
+    assert [tooltoken.take(conn, "board", "delete") for _ in range(3)] == [True, True, False]
+    tooltoken.give_back(conn, "board", "delete")
+    assert tooltoken.rows(conn)[0]["today_deletes"] == 1
 
 
 def test_source_roundtrip():

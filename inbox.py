@@ -40,7 +40,7 @@ def _split(text):
 
 def throw_form(token):
     """던지기 상자. 저장 뒤 같은 화면으로 돌아온다 — 연속 투입이 되어야 한다."""
-    return (f'<div class="card"><form action="{ui.base()}/inbox/new" method="post">'
+    return (f'<div class="card"><form action="{ui.base()}/inbox/new" method="post" data-draft="inbox">'
             + ui.hidden("token", token)
             + f'<textarea name="text" rows="{THROW_ROWS}" '
               'placeholder="지금 머릿속에 있는 것 — 첫 줄이 제목이 된다. '
@@ -1351,7 +1351,7 @@ def render_detail(token, iid):
             for c in children) + '</div>'
 
     body += ('<div class="card"><form action="' + f"{ui.base()}/inbox/{iid}/add"
-             + '" method="post">' + ui.hidden("token", token)
+             + f'" method="post" data-draft="inbox-add:{int(iid)}">' + ui.hidden("token", token)
              + f'<textarea name="text" rows="{THROW_ROWS}" '
                'placeholder="더 생각난 것 — 있는 그대로 이어 붙인다" '
                'autocomplete="off"></textarea>'

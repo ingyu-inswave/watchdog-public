@@ -189,7 +189,9 @@
        동안 더 쓴 글은 남는다, `schedSend` 와 같은 규칙) */
     function go(){
       if (!cf || cf.going) return;
-      var c = cf, s = api.state(), p = api.parts(), fd = new FormData();
+      var p = api.parts(), some = !!(p.text.trim() || p.files.length || p.kf.length);
+      if (some && api.lock && !api.lock(true)) { cf.err = '앞서 누른 것의 답을 기다리는 중이다'; draw(); return; }      /* 글 칸의 글이 다른 길로 나가는 중이다(이슈 #20705) */
+      var c = cf, s = api.state(), fd = new FormData();
       fd.append('token', tok());
       fd.append('sid', s.sid || '');
       fd.append('text', p.text);
@@ -205,6 +207,7 @@
         .then(function(res){
           var a = answer(res.status, res.j);
           c.going = false;
+          if (some && api.lock) api.lock(false);
           /* 받아들였다 — 그새 칸이 닫혔어도(조각이 단계를 먼저 그렸다) 보낸 글은 걷는다 */
           /* 초점은 취소처럼 글 칸으로 — 눌렀던 확인 단추가 없어지며 body 로 떨어지지 않게 */
           if (a.act === 'stage') { api.clearSent(p); if (cf === c) close(); api.refresh(); return; }

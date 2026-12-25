@@ -25,7 +25,8 @@ def _pure(expr):
     node = shutil.which("node")
     if not node:
         pytest.skip("node 없음 — screensend.js 조각 검사를 건너뛴다")
-    p = subprocess.run([node, "-e", "var window={};" + ui.FEEL_JS + "\n" + ui.SCREENSEND_JS + "\nvar P=window.wdScreenSendPure;console.log(JSON.stringify(" + expr + "))"],
+    # 인자 하나는 128KB 를 못 넘는다 — 스크립트는 표준 입력으로 건넨다
+    p = subprocess.run([node, "-"], input="var window={};" + ui.FEEL_JS + "\n" + ui.SCREENSEND_JS + "\nvar P=window.wdScreenSendPure;console.log(JSON.stringify(" + expr + "))",
                        capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout)
@@ -297,7 +298,7 @@ async function fresh(opt = {}) {
     main: '.ss .ss-pri', side: '.ss-f .ss-btn:not(.ss-pri)',
     toast: () => page.waitForSelector('.ss-toast.on').then(() => page.evaluate(() => { const t = document.querySelector('.ss-toast'); return [...t.querySelectorAll('.ss-m span,button')].map((e) => e.textContent); })),
     err: () => page.waitForSelector('.ss [role=alert]').then(() => x.st()),
-    draft: () => page.evaluate(() => sessionStorage.getItem('wd-ss-draft')),
+    draft: () => page.evaluate(() => { const e = window.wdKeep.get('wd-ss-draft'); return e ? JSON.stringify(e.v) : null; }),
     st: () => page.evaluate(() => { const q = (z) => document.querySelector(z), t = (z) => { const e = q(z); return e && e.getClientRects().length ? e.textContent.trim() : null; }, ic = /^[a-z_]+(?=[^a-z_])/;
       const f = (z) => { const v = t(z); return v && v.replace(ic, '').trim(); };
       return { open: wdScreenSend.isOpen(), busy: wdScreenSend.busy(), main: f('.ss .ss-pri'), off: q('.ss .ss-pri')?.disabled, side: f('.ss-f .ss-btn:not(.ss-pri)'), err: t('.ss [role=alert] b'), why: t('.ss [role=alert] .ss-m span'),
@@ -359,6 +360,12 @@ for (const phone of [false, true]) S['newoff' + (phone ? '390' : '')] = async ()
   await sleep(700); await x.hit(x.main); const toast = await x.toast();
   return { before: !!before, on, mainOn, off, mainOff, held, again, plan, e, retry, locked, toast, posts: s.posts, x };
 };
+/* 멈춘 턴이 아직 돌아 서버가 뒤로 들었다(이슈 #20705) */
+S.afterturn = async () => {
+  const x = await fresh({}), { s } = x; s.answer.sessionchat = J({ ok: true, state: 'after', mid: 'm-1' });
+  await x.open(); await x.type('멈춘 뒤에 보낸다'); await x.hit(x.main); const toast = await x.toast();
+  return { toast, cls: await x.page.$eval('.ss-toast', (e) => e.className), x };
+};
 S.newbare = async () => {
   const x = await fresh({}), { page, s } = x; s.dests = { ...A.dests, repo: '', default: null };
   s.answer.new = J({ ok: true, issue: 20112, title: '첫 줄 제목', uploaded: ['a'], failed: [], launched: false, talk: '' });
@@ -414,7 +421,7 @@ S.revived = async () => {
   await page.goto(at + '/issues'); await open(); await page.fill('.ss textarea', '첫 문장'); await pick('new'); await shut();
   await page.goto(at + '/infra'); await open(); await page.fill('.ss textarea', '첫 문장. 덧붙인 문장'); await pick('field:2431'); await shut();
   await back(); await open(); out.added = [await val(), await cur()]; await page.focus('.ss textarea'); await page.keyboard.press('End'); await page.keyboard.type('!');
-    out.kept = await page.evaluate(() => JSON.parse(sessionStorage.getItem('wd-ss-draft')).text); await shut();
+    out.kept = await page.evaluate(() => window.wdKeep.get('wd-ss-draft').v.text); await shut();
   /* 다른 화면에서 이미 보냈다 */
   await page.goto(at + '/infra'); await open(); await page.click('.ss .ss-pri'); await sent(); out.n = posts.length;
   await back(); await open(); out.gone = [await val(), await cur()]; await page.click('.ss .ss-pri'); await page.waitForSelector('.ss [role=alert]'); await sleep(300); out.n2 = posts.length;
@@ -497,6 +504,37 @@ S.draft = async () => {
     await page.reload(); await x.open(); const moved = (await x.st()).cur;
   await x.hit(x.main); await x.toast(); const gone = await x.draft(); await sleep(400); await page.reload(); await x.open();
   return { kept, here, moved, gone, blank: await x.st(), gets: s.gets, x };
+};
+S.window = async () => {
+  const x = await fresh({}), { page, ctx } = x, KEY = 'wd.draft::wd-ss-draft';
+  const other = await ctx.newPage(); await other.goto(O + '/issues?view=made');          /* 새 창 — 탭 저장소가 비어 있다 */
+  const open = async (p) => { await p.evaluate(() => wdScreenSend.open(document.querySelector('.topsend')));
+    await p.waitForFunction(() => wdScreenSend.isOpen() && !document.querySelector('.ss .spin') && !document.querySelector('.ss-box').getAnimations().length); };
+  const val = (p) => p.$eval('.ss textarea', (e) => e.value), out = {};
+  await x.open(); await x.type('창을 바꿔도 남는 글'); await x.hit('.ss [data-a=close]');
+  await open(other); out.other = await val(other);
+  await other.evaluate(() => { localStorage.clear(); sessionStorage.setItem('wd-ss-draft', JSON.stringify({ text: '옛 탭 초안', dest: null })); });
+  await other.reload(); await open(other);
+  out.old = [await val(other), await other.evaluate(() => sessionStorage.getItem('wd-ss-draft')), await other.evaluate((k) => !!localStorage.getItem(k), KEY)];
+  await other.evaluate((k) => localStorage.setItem(k, JSON.stringify({ v: { text: '오래된 글', dest: null }, at: Date.now() - 15 * 86400000 })), KEY);
+  await other.reload(); await open(other); out.stale = await val(other);
+  /* 이 창은 펴 두기만 했고 다른 창이 보냈다 */
+  await other.fill('.ss textarea', '저쪽에서 보낼 글'); await x.open(); out.same = await x.st().then((t) => t.text);
+  await sleep(650); await other.click('.ss .ss-pri'); await other.waitForSelector('.ss-toast.on'); await sleep(300);
+  out.gone = (await x.st()).text;
+  /* 이 창에서 따로 고치는 글은 다른 창이 갈아 끼우지 않는다 */
+  await x.type('이쪽에서 쓰는 글'); await open(other); await other.fill('.ss textarea', '저쪽에서 쓰는 글'); await sleep(300);
+  out.mine = (await x.st()).text;
+  /* 보낼 곳만 고르고 보낸다 — 저쪽이 나중에 쓴 글은 남는다 */
+  await x.hit('.ss-cur'); await x.hit('.ss-opt[data-k="field:2431"]'); const now = () => page.evaluate((k) => JSON.parse(localStorage.getItem(k) || '{"v":{}}').v.text, KEY); out.later = [await now()];
+  await sleep(650); await x.hit(x.main); await x.toast(); out.later.push(await now(), await val(other));
+  /* 저쪽이 이 창의 글을 이어 써서 보냈다 — 보낼 곳만 골라서는 앞부분이 되살아나지 않는다. 다 지우고 딴 글을 보냈으면 이 창의 글이 다시 적힌다 */
+  const send2 = async (...t) => { await other.evaluate(() => window.wdKeep.del('wd-ss-draft')); await other.reload(); await x.open(); await x.type('이 창의 글'); await open(other);
+    for (const v of t) { await other.fill('.ss textarea', v); await sleep(150); }
+    await sleep(650); await other.click('.ss .ss-pri'); await other.waitForSelector('.ss-toast.on'); await sleep(300);
+    await x.hit('.ss-cur'); await x.hit('.ss-opt[data-k="new"]'); const r = [(await x.st()).text, (await now()) || null]; await x.hit('.ss [data-a=close]'); return r; };
+  out.sent = await send2('이 창의 글을 이어 쓴 것'); out.unsent = await send2('', '딴 글');
+  return { ...out, x };
 };
 S.back = async () => {
   const x = await fresh({ phone: true }), { page, s } = x, r = []; await page.goto(O + '/issues?second=1');
@@ -753,6 +791,13 @@ def scene(harness):
 
 
 @needs_browser
+def test_a_message_held_behind_a_stopped_turn_is_not_called_sent(scene):
+    r = scene("afterturn")
+    assert r["toast"] == ["#2393 하던 일이 끝나면 보낸다", "그림과 화면 주소를 함께 보낸다", "대화 열기"]
+    assert r["cls"] == "ss-toast on ss-wait"
+
+
+@needs_browser
 def test_send_to_field_posts_once_with_image_and_text(scene):
     r = scene("field")
     assert r["first"]["open"] and r["first"]["main"] == "#2393 세션에 보내기" and r["first"]["focus"] == "TEXTAREA"
@@ -905,6 +950,18 @@ def test_draft_survives_reload_and_clears_after_send(scene):
     # 지금 보는 이슈는 창을 닫았다 열면 남고, 새로 실은 화면에서는 기본값이다
     assert r["here"] == "#7 세션" and r["moved"] == "관제소2 #2393"
     assert r["gone"] is None and r["blank"]["text"] == "" and set(r["gets"]) == {"/screensend/dests?iid=7"}
+
+
+@needs_browser
+def test_draft_is_kept_on_the_device(scene):
+    """쓰던 글은 기기에 남는다(이슈 #20683) — 탭 저장소가 빈 새 창에도 서고, 옛 탭 초안은 한 번 옮겨 오고, 14일 지난 것은 버리고, 보낸 글은
+    다른 창에서도 빈다."""
+    r = scene("window")
+    assert r["other"] == "창을 바꿔도 남는 글"
+    assert r["old"] == ["옛 탭 초안", None, True] and r["stale"] == ""
+    assert r["same"] == "저쪽에서 보낼 글" and r["gone"] == ""
+    assert r["mine"] == "이쪽에서 쓰는 글" and r["later"] == ["저쪽에서 쓰는 글"] * 3
+    assert r["sent"] == ["이 창의 글", None] and r["unsent"] == ["이 창의 글"] * 2
 
 
 @needs_browser

@@ -666,7 +666,7 @@ def _room_card(token, space, label, issue_pref, target, at):
                      '</button></div>')
     log = (render_messages(msgs, already) if msgs
            else '<p class="meta chat-empty-log">메시지가 없다.</p>')
-    form = (f'<form method="post" action="{ui.base()}/chat/pick" class="chat-form">'
+    form = (f'<form method="post" action="{ui.base()}/chat/pick" class="chat-form" data-draft="chat-pick:{ui.esc(space)}">'
             f'{ui.hidden("token", token)}{ui.hidden("space", space)}{ui.hidden("space_label", label)}'
             # 구독 버튼(같은 폼의 formaction)이 읽는 커서 — 렌더 이후의 새 메시지부터 싣는다
             f'{ui.hidden("since", datetime.datetime.now(KST).isoformat(timespec="seconds"))}'

@@ -359,7 +359,7 @@
         var el = els[i];
         if (el.closest && (el.closest('[data-fresh-ignore]') || el.matches('#sessionchat textarea'))) continue;
         if (el.hasAttribute && el.hasAttribute('data-wd-filter')) continue;      /* 필터 칸에 친 글은 쓰던 글이 아니다(이슈 #20485) */
-        if (F.dirty(el)) return el;
+        if (F.dirty(el) && !(w.wdKeep && w.wdKeep.held && w.wdKeep.held(el))) return el;      /* 이 기기에 남겨 둔 칸은 떠나도 된다 */
       }
     } catch (e) { /* 다른 출처·비운 판 — 쓰던 글 없음 */ }
     return null;
@@ -818,7 +818,7 @@
      이전·다음은 같은 면 보통 주소로 `location.replace`(폰은 판이 없다)라 뒤로 가기 한 번이면 목록이다. 쓰던 글을 잃게 되면 먼저 묻는다(대화 글 칸 초안은
      기기에 남아 뺀다) — 묻는 줄(`.iw-dock`)만 물을 때 바닥에 선다. 판정과 글은 따로 창과 같다.
      넘긴 문서는 referrer 가 앞 이슈라 머리 뒤로 단추(web/stageback.js `load`)가 그 이슈 이름을 단다 — 실제 뒤로 가기는 목록이다. 넘길 때
-     갈 이슈를 `wd.iw.hop` 에 적고, 선 문서가 그 이슈이고 앞 이슈에서 왔으면 뒤로 단추를 목록 이름·주소로 다시 칠한다(`relabel`). 단계 칸 안이면 셸이 칸 문서의
+     「넘기는 이슈>갈 이슈」를 `wd.iw.hop` 에 적고, 선 문서가 그 이슈이고 그 앞 이슈에서 왔으면 뒤로 단추를 목록 이름·주소로 다시 칠한다(`relabel`). 그 뒤 면을 바꿔도 replace 라 목록 그대로다(이슈 #20658). 단계 칸 안이면 셸이 칸 문서의
      이동을 받아(web/stage.js `navigate` — replace 는 그 칸을 바꾼다) 따로 부를 것이 없다 ── */
   var HOP_KEY = 'wd.iw.hop';
   function phoneOn(){ var l = list(), m = l && l.getAttribute('data-open-in'); return phone() && (m === 'pane' || m === 'window'); }
@@ -827,6 +827,7 @@
     try { var u = new URL(location.href); u.searchParams.delete('wdstage'); return u.pathname + u.search; } catch (e) { return here(); }
   }
   function phoneSnap(){
+    try { W.sessionStorage.removeItem(HOP_KEY); } catch (e) { /* 막힌 저장소 */ }   /* 목록에서 새로 열면 넘겨 온 기록 칸은 없다 — 남기면 같은 두 이슈를 링크로 오간 것을 넘긴 것으로 읽는다 */
     try { W.sessionStorage.setItem(ORDER_KEY, JSON.stringify({list: listAddr(), order: rowsOrder(), at: Date.now()})); } catch (e) { /* 막힌 저장소 — 넘김 자리가 안 선다 */ }
   }
   function onPhoneClick(e){
@@ -874,11 +875,13 @@
     host.appendChild(el);
     el.addEventListener('click', onBar);
   }
-  /* 이전·다음으로 넘어온 문서의 머리 뒤로 단추 — 이름은 목록이 적어 둔 화면 이름(`wd.stage.names`, 접두 뗀 앱 주소 열쇠), 없으면 「목록」 */
+  /* 이전·다음으로 넘어온 문서의 머리 뒤로 단추 — 이름은 목록이 적어 둔 화면 이름(`wd.stage.names`, 접두 뗀 앱 주소 열쇠), 없으면 「목록」.
+     앞 화면은 `wdStage.ref`(web/stageback.js — 면을 replace 로 바꾸면 앞 면의 들어온 곳을 물려받는다)로 본다. 문서 referrer 는 면을 바꾼 뒤 형제 면이라
+     넘어온 것을 잊는다(이슈 #20658). 기록을 쌓고 온 형제 면이면 그 면이 앞 화면이라 두고, 그 값이 없을 때만 referrer 를 본다 */
   function relabel(iid){
-    var hop = null, ref = P.faceOf(D.referrer), names = null, key, name;
+    var hop = null, ref = P.faceOf((W.wdStage && W.wdStage.ref) || D.referrer), names = null, key, name;
     try { hop = W.sessionStorage.getItem(HOP_KEY); names = JSON.parse(W.sessionStorage.getItem('wd.stage.names') || 'null'); } catch (e) { hop = null; }
-    if (hop !== String(iid) || !ref || ref.iid === String(iid)) return;
+    if (!ref || hop !== ref.iid + '>' + iid || ref.iid === String(iid)) return;
     key = S.bar.list.indexOf(base()) === 0 ? S.bar.list.slice(base().length) || '/' : S.bar.list;
     name = (names && typeof names[key] === 'string' && names[key]) || '목록';
     Array.prototype.forEach.call(D.querySelectorAll('[data-stage-back]'), function(a){
@@ -894,7 +897,7 @@
     var to = S.bar && S.bar[k];
     if (!to) return;
     before('step', function(){
-      try { W.sessionStorage.setItem(HOP_KEY, to); } catch (e) { /* 뒤로 단추 이름만 앞 이슈로 남는다 */ }
+      try { W.sessionStorage.setItem(HOP_KEY, S.iid + '>' + to); } catch (e) { /* 뒤로 단추 이름만 앞 이슈로 남는다 */ }
       location.replace(plainUrl(to, S.face));
     });
   }

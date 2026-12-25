@@ -47,7 +47,7 @@ def _fake_stat(monkeypatch, text=None, exc=None):
         seen.append(path)
         if exc is not None:
             raise exc
-        return io.StringIO(text)
+        return io.BytesIO(text.encode())
     monkeypatch.setattr(sessguard, "open", fake_open, raising=False)
     return seen
 

@@ -203,7 +203,7 @@ def test_repo_probe_handler_reloads(conn, monkeypatch):
 
 def test_callers_default_to_dispatch():
     """대화·우편의 기본 경로가 dispatch 를 지난다 — 주입한 `post=` 는 그대로 이긴다."""
-    assert inspect.signature(sessionchat.send).parameters["post"].default is dispatch.post_chat
+    assert inspect.signature(sessionchat._send).parameters["post"].default is dispatch.post_chat      # `send` 는 그대로 넘긴다
     for name in ("batch.py", "coord.py", "sessionchat.py"):
         assert "peersock.post" not in (WD / name).read_text(encoding="utf-8"), name
     assert "codeinbox.post(" not in (WD / "codesend.py").read_text(encoding="utf-8")

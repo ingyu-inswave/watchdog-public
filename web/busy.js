@@ -106,7 +106,7 @@ function judge(s, lim){
   if (sub) old = null;
   o.work = true; o.tool = old;
   o.turn = k === 'busy' && !done && s.sub !== 'stop' && s.sub !== 'kill';
-  if (done) o.ph = '보내면 바로 읽는다';
+  if (done) o.ph = s.hold ? '보내면 ' + s.hold + '초 뒤 읽는다' : '보내면 바로 읽는다';      /* `hold` 보내기 취소 시간(이슈 #20705) */
   if (sub) {                                                     /* 하위 작업 기록이 신호다(여럿이면 서버가 가장 최근에 쓴 것을 싣는다) */
     name = '하위 작업'; dur = age; age = t - sub.sig;
     alive = (!!sub.tool && known(sub.tool.t0) && t - sub.tool.t0 < limOf(sub.tool.name, L)) || waits(s.bg, t, L);

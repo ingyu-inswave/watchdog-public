@@ -89,10 +89,12 @@ def test_pin_order_rejects_bad_ids_without_writing():
 def test_pin_order_reaches_the_pinned_member_folded_in_the_row():
     """접힌 행에 든 이슈 어느 번호로 와도 그 행의 고정 구성원에 pin_rank 가 써진다."""
     conn = _conn()
-    root = new_issue(conn, "뿌리")
+    first = new_issue(conn, "처음")                         # 일이 안 끝난 처음 이슈는 제 행이라(이슈 #20657) 접힌 것은 가운데 이슈다
+    root = new_issue(conn, "뿌리", parent_id=first)
     child = new_issue(conn, "후속", parent_id=root)
     other = new_issue(conn, "딴것")
-    tracker.update(conn, root, state="done")
+    for i in (first, root):
+        tracker.update(conn, i, state="done")
     tracker.set_pinned(conn, other, 1)
     tracker.set_pinned(conn, child, 1)
     assert (_pr(conn, other), _pr(conn, child)) == (1, 2)
@@ -176,10 +178,12 @@ def test_reorder_without_pin_flag_leaves_pin_rank_alone():
 def test_chain_unpin_from_sheet_unpins_every_pinned_member():
     """사슬 구성원 any 로 「고정 해제」를 보였으면 해제도 사슬 전체다 — 표시 행만 토글하면 그 행까지 고정되어 영영 못 빠진다."""
     conn = _conn()
-    root = new_issue(conn, "뿌리")
+    first = new_issue(conn, "처음")                         # 일이 안 끝난 처음 이슈는 제 행이라(이슈 #20657) 접힌 것은 가운데 이슈다
+    root = new_issue(conn, "뿌리", parent_id=first)
     tracker.set_pinned(conn, root, 1)
     child = new_issue(conn, "후속", parent_id=root)
-    tracker.update(conn, root, state="done")
+    for i in (first, root):
+        tracker.update(conn, i, state="done")
     conn.close()
     code, _b, loc = issues.handle_pin(child, {"back": ["flow"], "on": ["0"]})
     assert (code, loc) == (200, "/issues")

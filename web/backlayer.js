@@ -2,7 +2,7 @@
    - `modal(창)` 은 `showModal()` 바로 뒤에, `fold(details)` 는 접이에 한 번, `panel(판, 닫기, 열렸나)` 는 `hidden` 으로 여닫는 판에 여닫을 때마다 부른다. 열리면 `{bk:<깊이>}` 를 쌓고, 뒤로면 닫고, 다른 길로
      닫히면(단추·Esc·안드로이드가 스스로 닫음 — `close`·`toggle` 만 온다) 그 칸을 걷는다. 폰(`esqFeel.phone`)이 아니면 아무 일도 안 한다.
    - `after(fn)` 은 걷는 중이면 그 popstate 뒤에, 아니면 바로 부른다 — 닫자마자 제출하거나 `history.back()` 하는 자리가 쓴다. 안 기다리면
-     되감기가 새 이동을 되돌린다.
+     되감기가 새 이동을 되돌린다. `leave(fn)` 은 열린 것을 모두 닫고서 그렇게 한다.
    - 걷기는 한 틱 모아 `history.go(-n)` 한 번이다. 그 틱 앞에 선 창은 남은 칸을 물려받고(새로 쌓지 않는다), `go` 를 낸 뒤에 선 창은 popstate 를
      기다렸다 쌓는다 — 바로 쌓으면 앞 창의 되감기가 새 창까지 닫는다.
    - 열린 것이 있는 동안 뿌리에 `bk-open` 이 붙는다(폰 껍데기의 겹침 표 `web/stage.js` `OPEN_SEL.bk`). 칸이 껍데기 안이면 `history.go` 는
@@ -141,6 +141,12 @@
       if(up())add(el, shut, true, up);else closed();
     },
     after:after,
+    /* 바깥이 이 문서를 갈기 전에 부른다(web/secwin.js) — 열린 것을 모두 닫고 그 칸을 걷은 뒤 `fn`. 연 채 갈면 칸이 남아 다음 뒤로가 헛돈다 */
+    leave:function(fn){
+      sweep();
+      L.slice().forEach(function(x){ x.shut(x.el); });
+      after(fn);
+    },
     pure:{plan:plan}
   };
 })();

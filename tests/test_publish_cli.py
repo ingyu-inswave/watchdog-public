@@ -1266,6 +1266,33 @@ def test_pytest_runs_at_low_priority(tmp_path, monkeypatch):
         assert calls[-1][:len(prefix) + 3] == [*prefix, sys.executable, "-m", "pytest"]
 
 
+def test_lanes_share_the_time_the_caller_gave(tmp_path, monkeypatch, capsys):
+    """`--tests-within` 은 모든 레인이 나눠 쓰는 시한이다(이슈 #20689). 안 주면 레인마다 안전 상수다."""
+    import types
+    publish = _load_publish()
+    now, given = [1000.0], []
+    monkeypatch.setattr(publish, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+
+    def lanes(_a):
+        for i, took in enumerate((500, 400, 0)):
+            def run(argv, took=took, **kw):
+                given.append(kw["timeout"])
+                now[0] += took
+                return subprocess.CompletedProcess(argv, 0, "1 passed in 0.01s\n", "")
+            with monkeypatch.context() as m:
+                m.setattr(publish.subprocess, "run", run)
+                publish._pytest("diff-report", str(tmp_path), ["t"], {}, str(tmp_path), i)
+        return 0
+    monkeypatch.setattr(publish, "run", lanes)
+    assert publish.main(["--dry-run", "--tests-within", "800"]) == 0
+    assert given == [800, 300, 1]
+    given.clear()
+    assert publish.main(["--dry-run"]) == 0
+    assert given == [publish.PYTEST_TIMEOUT_SEC] * 3
+    with pytest.raises(SystemExit):
+        publish.main(["--dry-run", "--tests-within", "0"])
+
+
 def test_pytest_line_carries_summary_not_server_noise(tmp_path, monkeypatch):
     """결과 줄은 pytest 요약(건수와 걸린 시간)이다 — 시험이 stderr 로 흘린 서버 로그가 끝에 와도(이슈 #20016)."""
     publish = _load_publish()
@@ -1310,9 +1337,10 @@ _SHAKY = ("import os\nimport pytest\nHERE = os.path.dirname(os.path.abspath(__fi
     (2, True, "재실행 초록(흔들림 2건)"),                      # 혼자 돌리면 통과한다
     (4, False, "첫 실패 test_s.py::test_shaky[0] 외 3건"),    # 상한(3)을 넘으면 다시 돌지 않는다
 ])
-def test_shaky_tests_are_run_once_more_alone(tmp_path, capsys, count, ok, told):
+def test_shaky_tests_are_run_once_more_alone(tmp_path, capsys, monkeypatch, count, ok, told):
     """이슈 #20687 — 12-24 부하 80 에서 8건이 흔들려 발행이 막혔다. 머지 게이트처럼 진 시험만 혼자 한 번 더 돈다."""
     publish = _load_publish()
+    monkeypatch.setattr("claude_run.low_prio_prefix", lambda: [])       # 진짜 scope 를 안 만든다(이슈 #20710)
     (tmp_path / "test_s.py").write_text(_SHAKY % count, encoding="utf-8")
     got, line = publish._pytest("diff-report", str(tmp_path), ["test_s.py"], {}, str(tmp_path / "w"), 0)
     out = capsys.readouterr().out
@@ -1320,8 +1348,9 @@ def test_shaky_tests_are_run_once_more_alone(tmp_path, capsys, count, ok, told):
     assert ("흔들림 · diff-report test_s.py::test_shaky[0]" in out) is ok and ("FAILED " in out) is not ok
 
 
-def test_a_test_that_fails_again_alone_stays_red(tmp_path, capsys):
+def test_a_test_that_fails_again_alone_stays_red(tmp_path, capsys, monkeypatch):
     publish = _load_publish()
+    monkeypatch.setattr("claude_run.low_prio_prefix", lambda: [])       # 진짜 scope 를 안 만든다(이슈 #20710)
     (tmp_path / "test_s.py").write_text("def test_bad():\n    assert 1 == 2\ndef test_fine():\n    pass\n", encoding="utf-8")
     got, line = publish._pytest("diff-report", str(tmp_path), ["test_s.py"], {}, str(tmp_path / "w"), 0)
     assert got is False and "재실행도 빨강 · 첫 실패 test_s.py::test_bad" in line and "FAILED test_s.py::test_bad" in capsys.readouterr().out

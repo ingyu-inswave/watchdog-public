@@ -219,7 +219,7 @@ def _session_marks():
     잡 상태를 함께 읽는 까닭: 글로 물은 세션은 등록부가 먼저 `idle` 이 되고 `tempo=blocked` 는 그 뒤에 잡 파일에만 적힌다 — 등록부만
     보면 그 사이에 모은 목록이 물음을 놓치고 60초를 기다린다."""
     try:
-        rows = [r for r in sessguard.registry_rows() if not sessionlist._is_spare(r)]
+        rows = [r for r in sessguard.shown_rows() if not sessionlist._is_spare(r)]
     except sessguard.RegistryError:
         return None
     out = set()

@@ -16,6 +16,7 @@
 | 배치 세션을 알아보는 길이나 막힌 자동 수리·배치 세션의 폰 알림을 고친다 | 「배치 세션과 자동 수리 막힘 알림(이슈 #20277)」 |
 | 손으로 띄운 세션을 이슈에 붙이거나 뗀다, 커밋 훅을 고친다 | 「세션을 이슈에 붙이기(`bin/issue-attach`, 이슈 #378)」 |
 | 이슈에 세션이 이미 떠 있어 새 발사가 거절된 이유를 찾는다 | 「한 이슈에 산 세션은 하나(이슈 #841)」 |
+| 세션 파일을 읽거나 세션을 끄고, 잇고, 띄우는 코드를 새로 만든다, 다른 PC 의 세션이라 거절된 이유를 찾는다 | 「다른 PC 의 세션(이슈 #20676)」 |
 | 여러 판으로 승인된 계획서를 한 이슈의 판 장부로 잇는다 | 「트랙 하나는 이슈 하나 — 판 장부(이슈 #1779)」 |
 | 이슈 화면의 멈춤이 걸리거나 안 풀리는 이유를 찾는다, 표식 디렉터리가 쌓인다 | 「멈춤 표식과 cap 자리(이슈 #2112)」 |
 | 세션 CLI 가 사람 글과 한 일을 잇는 번호를 싣거나 받는 길을 고친다 | 「사람 글과 한 일을 잇는 번호(`--src-mid`, 이슈 #20161)」 |
@@ -754,7 +755,7 @@ DB 를 열지 않고 `relay-guard` 로만 콘솔에 닿습니다)는 옛 콘솔�
 
 표식은 Stop 훅으로 지우지 않습니다. 풀림은 넷뿐입니다.
 
-1. 사람 행동 라우트(보내기, 카드 답의 새 글, 다시 보내기, 끄고 답 보내기) — `sessionctl.release`, 요청 행 `cleared`
+1. 사람 행동 라우트(보내기, 카드 답의 새 글, 다시 보내기, 끄고 답 보내기) — `sessionctl.release`, 요청 행 `cleared`. 글을 넣기 전에 본 표식(`seen`)만 풉니다. 넣는 사이에 누른 멈춤은 남고, 「이 글은 빼라」 글은 풀지 않습니다. 멈춤을 건 턴이 아직 도는 동안 온 글은 넣지 않고 끝난 뒤로 넘깁니다
 2. 문이 본 「표식 offset 뒤에 사람이 친 글로 연 턴」 — 문이 지운다, 행은 안 고친다
 3. 멈춤 취소 — `sessionctl.cancel`, 행 `cancelled`. 기록에 그 요청 id 의 `hook_stopped_continuation` 이 이미 있으면 「늦었다 — 턴은 hh:mm:ss 에 이미 섰다」
 4. 세션 끝 — 끄기 성공(`sessionctl.kill`)이 표식을 지우고, 세션 정리(`/sessions/cleanup` 끝)가 레지스트리에도 `claude agents --all` 에도
@@ -823,6 +824,63 @@ DB 를 열지 않고 `relay-guard` 로만 콘솔에 닿습니다)는 옛 콘솔�
 - 승인 대기열의 상한은 fail-closed 입니다. 세션 수를 모르면 띄우지 않습니다(이슈 #914).
 - 바로 띄우기의 상한만 일부러 조회 실패를 통과시킵니다(fail-open). 발사를 막는 자리가 아니라 몇 개 띄울지 세는 자리라서,
   못 세었을 때의 손해가 상한 몇 개로 묶입니다.
+
+## 다른 PC 의 세션(이슈 #20676)
+
+작업자 PC 의 세션은 거울(`~/.watchdog/mirror/<PC>/`)로 봅니다. 관제소는 그 세션을 읽기만 합니다. 말 걸기, 멈추기, 끄기, 이어 띄우기는
+거절하고, 관제소 PC 에서 대신 새로 띄우지도 않습니다. 다른 PC 의 거울도 없고 세션 행에 다른 PC 이름도 없으면 아래 판정의 답은 한 PC 구성과
+같습니다. 거울을 지워도 행에 이름이 남아 있으면 다른 PC 가 있는 것으로 봅니다(`sessguard.has_far`).
+관제소 PC 자신의 시험 거울(`loopback`)은 다른 PC 가 아닙니다. 행에 PC 이름이 안 붙고 조작도 그대로 됩니다.
+
+- **산 목록의 행.** 다른 PC 의 행은 이 PC 의 행 뒤에 서고 `pc`, `lost`, `sock_ok` 가 있습니다. `pid` 는 0, `proc_start` 와 `sock` 은 빈 글이라
+  그 값으로 신호나 글을 보낼 수 없습니다. 같은 세션 번호는 이 PC, 닿는 PC, 닿지 않는 PC 순으로 하나만 냅니다. `dispatch.agents()` 도 `pc` 와
+  `lost` 를 단 행을 내고, 물음을 남기고 꺼진 세션은 `pid` 가 빈 행으로 남습니다. `dispatch.agents_all()` 은 이 PC 만입니다.
+- **모름.** 산 목록이 10초(`mirror.LOST_SEC`) 넘게 안 온 PC 는 모르는 PC 입니다. 그 행은 빼지 않고 `lost` 를 답니다. 산 목록을 한 번도 못 읽은
+  PC 는 `issue_session.pc` 가 그 PC 인 이슈마다의 가장 새 세션을 행으로 냅니다. 빈 목록이면 「다 끝났다」로 읽혀 종료 알림이 나갑니다.
+  `mirror/` 자체를 못 훑으면 `sessguard.RegistryError` 입니다.
+
+### 세션 파일을 읽는 목
+
+새 코드는 `~/.claude` 아래를 직접 열지 않고 아래를 지납니다. 그리거나 읽기만 하는 자리는 왼쪽, 파일을 고치거나 그 파일로 무엇을 할지 정하는
+자리는 오른쪽입니다.
+
+| 자료 | 읽기(거울까지) | 정하기·고치기(이 PC) |
+|---|---|---|
+| 산 세션 목록 | `sessguard.shown_rows`(그리기만) | `sessguard.registry_rows` — 이 PC 의 행은 늘 등록부에서 읽고, 다른 PC 의 행도 `pc` 를 달고 섭니다 |
+| 대화 기록 자리 | `transcript.path_for` | 읽은 것으로 무엇을 정하면 `transcript.path_sure`(자기 loopback 거울만 안 봅니다), 파일을 고치면 `transcript.path_here` |
+| 잡 파일 | `claude_run.job_path` | `claude_run.job_here` |
+| 멈춤 표식과 문 | `sessionctl.marker`·`has_gate` | 같은 함수에 `here=True` |
+| 상태 줄 입력 | `sessionchat.statusline_of` | — |
+| 백그라운드 작업의 출력 | `bgtasks` 의 `running`·`find`·`detail` | — |
+| 세션이 지금 있는 폴더(코드 우편함) | `codeinbox.where_all`(다른 PC 의 기록에만 `pc`) | 보내기는 `dispatch` 의 처리기 |
+| 기록 폴더 전체 훑기 | 이 PC 의 뿌리에 `mirror.walk_roots()` 를 더해 `transcript.one_copy` 로 한 번만 셉니다. 여러 PC 에 있으면 이 PC 와 세션 행이 말하는 PC 가운데 큰 파일입니다. 원본이 정리된 대화 캐시는 세션 행이 말하는 PC 의 기록만 갈아 끼웁니다 | — |
+
+거울에서 읽는 JSON 은 `mirror.read_json` 으로 엽니다. 너무 깊은 값과 긴 수에 넘어지지 않습니다.
+
+### 조작하기 전
+
+세션을 끄거나, 잇거나, 글을 넣거나, 잡 파일을 고치기 전에 `sessguard.elsewhere(sid, bg)` 를 묻습니다. 끝난 세션도 답합니다. 못 읽으면
+`RegistryError` 이고, 「이 PC 의 것」으로 접지 않습니다. 있는 도우미를 씁니다.
+
+| 하는 일 | 도우미와 답 |
+|---|---|
+| 화면 처리기 | `sessguard.elsewhere_answer` — 409 `{"error", "elsewhere": PC}`, 못 읽었으면 502. 「새 세션으로 넘어가기」는 `code: "elsewhere"` 도 답니다 |
+| 이슈의 산 세션을 모두 끄거나 이슈를 닫는다 | `sessguard.stop_elsewhere` — 하나라도 다른 PC 면 아무것도 안 끕니다 |
+| 끄고 새로 띄운다 | `sessguard.start_elsewhere` 를 **끄기 앞에** 묻습니다. 「새 세션으로 넘어가기」는 산 세션이 안 보여도 먼저 물어, 못 띄울 이슈를 「산 세션이 없다」로 돌려보내지 않습니다 |
+| `dispatch` 의 정지·이어 띄우기·우편 처리기 | `dispatch.Elsewhere`. `stop_session`·`resume_claude` 는 `(False, 까닭)` 입니다 |
+| 소켓 찾기(`peersock.lookup`) | 다른 PC 에서 돌거나 모르는 PC 의 세션이면 `peersock.Elsewhere`. 닿는 PC 에서 **끝난** 세션은 `None` 이라 `elsewhere` 를 따로 묻습니다 |
+| 기록·첨부를 산 세션에 넘긴다(`sessionchat.forward`) | 다른 PC 의 세션은 건너뛰고 이 PC 의 산 회차에 넣습니다. 그런 회차가 없으면 「[대화] 전달 실패」를 까닭과 함께 남깁니다 |
+| 때가 된 예약 발송 | 받는 세션이 닿지 않는 PC 에 있으면 실패로 세지 않고 다시 봅니다. 닿는 다른 PC 면 거절입니다 |
+| 착지 뒤 깨우기 | 다른 PC 때문이면 버리지 않고 적어 두고 5분 점검이 말없이 다시 봅니다 |
+| 사람 없이 도는 그 밖의 일(한도 깨우기, 늦은 임시 조수 정리 따위) | 말없이 건너뜁니다 |
+
+### 새로 띄울 때
+
+`check_start` 는 두 가지를 더 거절합니다. 이슈에 묶인 세션이 모르는 PC 에 있으면 그 이슈만 거절합니다. 가장 새 묶인 세션이 다른 PC 에 있으면
+끝났어도 거절합니다. 그 세션의 워크트리와 하던 일이 그 PC 에 있기 때문입니다. 둘째 판정은 새로 띄우는 것이 아닌 `wake=True` 에는 없습니다. 자동 발사 문(`launchgate`)에는
+까닭 `far` 로, 화면의 한 번 누름에는 `look=far` 로 섭니다. 이슈 조정자가 다른 PC 에 있으면 `coord.slot_state` 가 `coord.Elsewhere` 를 던집니다.
+닫힌 조수의 산 세션 찾기(`secretary._hidden`)와 팀으로 올리기(`teampromote._ready`)도 모르는 PC 를 `sessguard.lost_hold` 로 묻습니다. 닫힌 조수는 가장
+새 행 하나만 묻습니다. 세션 행을 쓰는 자리(`tracker.add_session`·`attach_session`)는 `pc=sessguard.row_pc(…)` 를 넘깁니다(그물 `tests/test_elsewhere.py`).
 
 ## 트랙 하나는 이슈 하나 — 판 장부(이슈 #1779)
 

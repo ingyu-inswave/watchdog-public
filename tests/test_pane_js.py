@@ -187,6 +187,16 @@ out([WP.writing(win({els:[el(false), el(true)]})), WP.writing(win({els:[el(true,
     assert got == [True, False, True, False, True, False, False, True, True, False]
 
 
+def test_typing_skips_what_this_device_keeps():
+    """기기에 남겨 둔 칸(web/keep.js `held`)은 떠나도 되는 칸이다 — 남기지 못한 칸이 하나라도 있으면 그대로 묻는다."""
+    got = _run(_FAKE_WIN + r"""
+var a=el(true), c=el(true);
+function keep(held, els){ var w=win({els:els}); w.wdKeep={held:held}; return [WP.typing(w), WP.writing(w)]; }
+out([keep(function(){ return true; }, [a]), keep(function(x){ return x===a; }, [a, c]), keep(function(){ return false; }, [a])]);
+""")
+    assert got == [[False, False], [True, True], [True, True]]
+
+
 def test_typing_mild_skips_filter_boxes_and_get_form_inputs_only():
     """칸 하나 꼴 셸이 「떠나면 잃는 글」을 물을 때(mild)는 거르기 칸과 GET 폼 입력을 뺀다(이슈 #20445 판 2 리뷰 I-1).
     그냥 재면(쉬게 할지 가르는 판정) 그대로 센다. POST 폼 입력은 이름 있는 거르기 칸이어도·textarea 는 GET 폼 안이어도 글이다."""

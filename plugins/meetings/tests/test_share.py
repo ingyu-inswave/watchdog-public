@@ -4,6 +4,7 @@
 """
 import json
 import os
+import re
 import subprocess
 
 import sys
@@ -21,6 +22,12 @@ def _use_tmp(monkeypatch, tmp_path):
     monkeypatch.setattr(share, "PEOPLE_PATH", str(tmp_path / "people.json"))
 
 
+def _pick(name, addr, key=None):
+    """참석자 한 명을 고른 폼 칸 — 칸 이름은 사람 이름에서 온다."""
+    k = key or share.person_key(name.split("\n")[0])
+    return {f"pick:{k}": ["1"], f"name:{k}": [name], f"addr:{k}": [addr]}
+
+
 def _mk_meeting(notes="## 정리\n- 내용\n"):
     mid = meetings.create_meeting("원문", "주간회의", "paste")
     if notes is not None:
@@ -33,7 +40,7 @@ def _mk_meeting(notes="## 정리\n- 내용\n"):
 # ── parse_recipients ──────────────────────────────────────────────────────
 
 def test_parse_recipients_picked_valid_learns_mapping():
-    form = {"pick": ["0"], "name0": ["김철수"], "addr0": ["kim@example.com"]}
+    form = _pick("김철수", "kim@example.com")
     to, learned, bad = share.parse_recipients(form)
     assert to == ["kim@example.com"]
     assert learned == {"김철수": "kim@example.com"}
@@ -41,44 +48,42 @@ def test_parse_recipients_picked_valid_learns_mapping():
 
 
 def test_parse_recipients_invalid_email_is_bad_not_sent():
-    form = {"pick": ["0"], "name0": ["김철수"], "addr0": ["kim@잘못"]}
+    form = _pick("김철수", "kim@잘못")
     to, learned, bad = share.parse_recipients(form)
     assert to == [] and learned == {}
     assert bad and "김철수" in bad[0]
 
 
 def test_parse_recipients_empty_addr_is_bad():
-    form = {"pick": ["0"], "name0": ["김철수"], "addr0": [""]}
+    form = _pick("김철수", "")
     to, _, bad = share.parse_recipients(form)
     assert to == [] and bad
 
 
 def test_parse_recipients_newline_injection_first_line_only():
     """개행 뒤 텍스트가 이메일 헤더·매핑으로 새면 안 된다 — 첫 줄만 쓴다."""
-    form = {"pick": ["0"], "name0": ["김철수\n악성"],
-            "addr0": ["kim@example.com\nevil@example.net"]}
+    form = _pick("김철수\n악성", "kim@example.com\nevil@example.net")
     to, learned, _ = share.parse_recipients(form)
     assert to == ["kim@example.com"]
     assert learned == {"김철수": "kim@example.com"}
 
 
 def test_parse_recipients_extra_commas_and_invalid_token():
-    form = {"pick": [], "extra": ["a@example.com, c@example.net,, 잘못된값"]}
+    form = {"extra": ["a@example.com, c@example.net,, 잘못된값"]}
     to, _, bad = share.parse_recipients(form)
     assert to == ["a@example.com", "c@example.net"]
     assert bad and "잘못된값" in bad[0]
 
 
 def test_parse_recipients_dedup_case_insensitive():
-    form = {"pick": ["0"], "name0": ["김"], "addr0": ["A@example.com"],
-            "extra": ["a@example.com"]}
+    form = {**_pick("김", "A@example.com"), "extra": ["a@example.com"]}
     to, _, bad = share.parse_recipients(form)
     assert to == ["A@example.com"] and bad == []
 
 
-def test_parse_recipients_nondigit_pick_ignored():
-    """pick 값을 폼 밖에서 조작해도 name{i} 키 접근이 이상 경로로 안 샌다."""
-    form = {"pick": ["../x"], "extra": [""]}
+def test_parse_recipients_odd_key_ignored():
+    """칸 이름을 폼 밖에서 조작하거나 옛 화면의 차례 번호로 보내면 고른 사람으로 치지 않는다."""
+    form = {**_pick("김철수", "kim@example.com", key="../x"), "pick": ["0"], "name0": ["김"], "addr0": ["a@example.com"], "extra": [""]}
     to, learned, bad = share.parse_recipients(form)
     assert (to, learned, bad) == ([], {}, [])
 
@@ -103,7 +108,7 @@ def test_people_update_merges_not_replaces(monkeypatch, tmp_path):
 # ── handle_share ──────────────────────────────────────────────────────────
 
 def _ok_form():
-    return {"pick": ["0"], "name0": ["김철수"], "addr0": ["kim@example.com"],
+    return {**_pick("김철수", "kim@example.com"),
             "subject": ["[회의록] 주간회의"], "extra": [""]}
 
 
@@ -129,7 +134,7 @@ def test_handle_share_bad_email_sends_nothing(monkeypatch, tmp_path):
     called = []
     monkeypatch.setattr(share, "send_mail", lambda *a: called.append(a) or (0, ""))
     form = _ok_form()
-    form["addr0"] = ["엉터리"]
+    form.update(_pick("김철수", "엉터리"))
     code, body, loc = share.handle_share(mid, form)
     assert loc is None and called == []
     assert "발송하지 않았다" in body
@@ -217,6 +222,15 @@ def test_render_card_prefills_mapped_and_unchecked_unmapped(monkeypatch, tmp_pat
     assert html.count("checked") == 1          # 매핑 없는 박영희는 체크 해제
     assert 'type="text"' in html               # 폰 확대 방지 — type 명시 필수
     assert "박영희" in html
+
+
+def test_render_card_fields_belong_to_the_person_not_the_row(monkeypatch, tmp_path):
+    """칸 이름은 사람을 따른다 — 목록이 밀려도 기기에 남은 고름과 주소가 다른 사람 칸에 서지 않게(이슈 #20683)."""
+    _use_tmp(monkeypatch, tmp_path)
+    names = lambda who: re.findall(r'name="((?:pick|addr|name)[^"]*)"', share.render_card("x", {"title": "t", "created": "d"}, who, "tok"))  # noqa: E731
+    kim = names(["김"])
+    assert len(kim) == 3 and names(["이", "김"])[3:] == kim and not set(names(["이"])) & set(kim)
+    assert names(["김", "김"]) == kim
 
 
 def test_render_card_escapes_hostile_name(monkeypatch, tmp_path):

@@ -169,10 +169,12 @@ def test_panel_log_form_returns_to_flow(no_sessions):
 def test_panel_for_chain_member_draws_the_representative_and_member_decisions(no_sessions):
     conn = tracker.connect()
     try:
+        first = new_issue(conn, "처음")                     # 일이 안 끝난 처음 이슈는 제 행이라(이슈 #20657) 접힌 것은 가운데 이슈다
         root = new_issue(conn, "뿌리")
         child = new_issue(conn, "후속")
-        conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (root, child))
-        conn.execute("UPDATE issue SET state='done', done_at=? WHERE id=?", ("2026-10-01T10:00:00", root))
+        for up, down in ((first, root), (root, child)):
+            conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (up, down))
+        conn.execute("UPDATE issue SET state='done', done_at=? WHERE id IN (?,?)", ("2026-10-01T10:00:00", first, root))
         conn.commit()
         text = f"{tracker.DECISION_PREFIX} 뿌리의 물음 — 1) 예 2) 아니오"
         issues.decision_from_log(conn, root, tracker.add_log(conn, root, text), text)
@@ -258,7 +260,7 @@ def test_panel_of_a_closed_parent_offers_its_followups(no_sessions):
     finally:
         conn.close()
     code, h = fv.render_panel("TOK", a, now=NOW)
-    assert code == 200 and h.startswith(f'<div class="wf-panel" data-panel="{a}">')
+    assert code == 200 and h.startswith(f'<div class="wf-panel" data-panel="{a}" data-dec-none>')
     line = re.search(rf'<a data-pl="fu-{b}"[^>]* href="/issues/{b}#launch">(.*?)</a>', h).group(1)
     assert f"후속 #{b} 띄우러 가기" in line and "<small>후속 &lt;i&gt;기울임&lt;/i&gt;</small>" in line and "<i>기울임</i>" not in h
     assert '<p class="wf-si">세션 1번 띄움 · 나: 이어서 &lt;b&gt;해&lt;/b&gt;</p>' in h

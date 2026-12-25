@@ -217,13 +217,13 @@ def rename(conn, iid, title):
 
 def archive_refusal(conn, row, what="보관할"):
     """대화 한 줄(`get` 의 칸)을 보관할(`what`) 수 없는 까닭, 할 수 있으면 빈 글 — 일하는 중(`work`)이거나 열린 결정이 있거나 「여유가
-    돌아오면 보내기」·예약 발송·받아쓰는 중인 음성 글이 남아 있다. 글로 묻고 쉬는 것(`wait`)은 막지 않는다 — 볼일이 끝난 대화를 답 없이 치울 길이 없었다."""
+    돌아오면 보내기」·예약 발송·막 보내 들고 있는 글·받아쓰는 중인 음성 글이 남아 있다. 글로 묻고 쉬는 것(`wait`)은 막지 않는다 — 볼일이 끝난 대화를 답 없이 치울 길이 없었다."""
     if row["turn"] == "work":
         return f"지금 일하는 중인 대화는 {what} 수 없다"
     if any(not d["deferred_at"] for d in tracker.decisions(conn, row["issue_id"], state="open")):
         return ASKING_TEXT.format(what=what)
     if row["hold_at"] or conn.execute(
-            "SELECT 1 FROM issue_session_chat WHERE issue_id=? AND state IN ('sched','held','after','stt')",
+            "SELECT 1 FROM issue_session_chat WHERE issue_id=? AND state IN ('sched','hold','held','after','stt')",
             (row["issue_id"],)).fetchone():
         return f"보내려고 기다리는 글이 있는 대화는 {what} 수 없다"
     # 방금 보낸 글이 멈춘 세션을 깨우는 중 — 기록이 자라기 전이라 턴은 아직 「마침」이다. 행(`waking`)이 아니라 도는 일을 본다: 묵은 행이 영영 막지 않게
@@ -282,7 +282,16 @@ def delete(conn, iid, agents):
         unseen = sessguard._broken_driver_hold(conn, iid, set())      # 못 실은 구동기의 산 세션은 `agents` 에 없다(이슈 #20632)
         if unseen:
             raise Refused(unseen)
-        for bg in _own_live(conn, row, agents):
+        bgs = _own_live(conn, row, agents)
+        try:                    # 하나라도 끄기 전에 — 다른 PC 의 세션은 여기서 못 끄고, 대화만 지우면 그 세션이 홀로 돈다(이슈 #20676)
+            rows = sessguard.registry_rows() if sessguard.has_far() else None
+            away = "" if rows is None else sessguard.stop_elsewhere(
+                conn, iid, rows, [r for r in rows if r["bg"] in bgs])[1]
+        except sessguard.RegistryError as e:
+            raise Refused(f"세션이 어느 PC 의 것인지 읽지 못해 지우지 않았다 — {e}") from e
+        if away:
+            raise Refused(f"{away}. 지우지 않았다")
+        for bg in bgs:
             try:
                 ok, out = dispatch.stop_session(bg)
             except Exception as e:  # noqa: BLE001 — 끄는 길의 탈은 여럿이고 모두 「못 껐다」다(`_stop_old` 와 같다)
@@ -933,6 +942,7 @@ def _record(conn, issue, bg, opts):
     effort 는 그 세션의 구동기가 받았을 값이다(`driver.fit` — 원장의 빈 값은 Claude)."""
     import dispatch
     import issues
+    import sessguard
     name, blank = tracker.driver_of_bg(conn, bg) or driver.CLAUDE, ("", "-")
     asked = tuple(None if opts[k] in blank else opts[k] for k in ("model", "effort"))
     note = ""
@@ -943,7 +953,8 @@ def _record(conn, issue, bg, opts):
         pass            # 목록을 못 물으면 고른 값을 적는다 — 세션은 이미 떠 있다
     try:
         tracker.add_session(conn, issue["id"], session_name(issue["title"]), issues._resolve_sid(bg), bg, auto_next=0,
-                            **{k: opts[k] for k in ("ctx_max", "model", "effort", "skip_perms", "perm_mode", "notify")})
+                            **{k: opts[k] for k in ("ctx_max", "model", "effort", "skip_perms", "perm_mode", "notify")},
+                            pc=sessguard.row_pc(bg=bg))
     except sqlite3.Error as e:
         return issues.LaunchResult("fail", bg=bg, maybe=True, reason=f"세션 {bg} 은 떴는데 기록하지 못했다 — {e}")
     issues._log_swap(conn, issue["id"], note)
@@ -969,6 +980,23 @@ def _owners(conn, me, name, at_ms, bg):
     return out, theirs
 
 
+def _elsewhere(conn, iid):
+    """이 대화의 세션이 다른 PC 에 있어 여기서 새로 띄우면 안 되는 까닭, 아니면 빈 글(이슈 #20676). 기록이 거울에 아직 안 왔거나 그 PC 가 닿지
+    않으면 기록만 보고는 「지워졌다」로 읽힌다 — 그래서 세션 행의 PC 로 잰다. 어느 PC 의 것인지 못 읽어도 까닭이다. 다른 PC 의 거울이 없으면
+    SQL 이 없다."""
+    import sessguard
+    try:
+        if not sessguard.has_far():
+            return ""
+    except sessguard.RegistryError as e:
+        return f"세션이 어느 PC 의 것인지 못 읽었다 — {e}"
+    for s in tracker.sessions_for(conn, int(iid)):
+        away = s["origin"] != "commit" and sessguard.elsewhere_answer(s["claude_sid"] or "", s["bg_id"] or "")
+        if away:
+            return away[1]["error"]
+    return ""
+
+
 def _running(conn, issue, skip=()):
     """다시 띄우기 전에 앞서 띄운 세션을 찾는다 → `("on", "")` 붙은 세션이 살아 있거나 기록을 남겼다, `("lost", bg)` 떴는데 기록되지
     못한 세션이 살아 있다, `("", "")` 없다, `("?", "")` 세션 목록을 못 읽어 모른다, `("amb", "")` 기록 없는 산 세션이 있는데 이 대화의 것인지
@@ -989,13 +1017,14 @@ def _running(conn, issue, skip=()):
     if agents is None:
         return "?", ""
     live = [a for a in agents.values() if a.get("pid")]
+    # 이름으로 찾을 때 다른 PC 의 세션은 뺀다 — 여기서 띄운 것이 아니다
     if any(ours(a["sid"]) or a["id"] in {bg for _m, bg in mine} for a in live):
         return "on", ""
     made, name = _parse(issue["created"]), session_name(issue["title"])
     found = []
     for a in live:
         at = str(a.get("startedAt") or "")
-        if (a["id"] not in skip and a.get("name") == name and made and at.isdecimal() and int(at) >= made.timestamp() * 1000
+        if (a["id"] not in skip and not a.get("pc") and a.get("name") == name and made and at.isdecimal() and int(at) >= made.timestamp() * 1000
                 and not conn.execute("SELECT 1 FROM issue_session WHERE bg_id=? OR claude_sid=?", (a["id"], a["sid"] or a["id"])).fetchone()):
             others, theirs = _owners(conn, issue["id"], name, int(at), a["id"])
             if not theirs:
@@ -1032,6 +1061,8 @@ def _start(conn, iid, *, launch=None, held=False, fresh=False, skip=()):
         raise Refused("이슈가 된 대화는 이슈 화면에서 띄운다")
     if tracker.sessions_for(conn, int(iid)) and not (row["fail_kind"] or row["hold_at"] or fresh):
         return _result(iid)
+    if away := _elsewhere(conn, iid):
+        raise Refused(away)
     _set(conn, iid, turn="work", turn_at=_ts(), fail_kind="", fail_text="", hold_at="", recalled_at="", archived_at="")
     try:
         issue = tracker.get(conn, int(iid))
@@ -1370,6 +1401,8 @@ def _stop_old(conn, iid, row):
     세션이 떠 있거나, 세션 목록을 못 읽었거나, 끄지 못했으면 `Refused`(폴더는 그대로다)."""
     import dispatch
     import issues
+    if away := _elsewhere(conn, iid):
+        raise Refused(f"{away}. 폴더는 그대로다")
     issue, agents, olds = tracker.get(conn, int(iid)), issues._launch_agents(), []
     if agents is None:
         raise Refused(UNSURE_TEXT)
@@ -1407,6 +1440,8 @@ def restart(conn, iid, text, files=(), *, later=False):
             raise Refused("이슈가 된 대화는 이슈 화면에서 띄운다")
         if row["hold_at"] or row["fail_kind"] or row["turn"] == "work" or not tracker.sessions_for(conn, int(iid)):
             raise Refused("새로 시작할 대화가 아니다 — 이미 시작했거나 기다리는 글이 있다")
+        if away := _elsewhere(conn, iid):
+            raise Refused(away)
         if not _expired(conn, iid, row):
             raise Refused("앞 대화가 남아 있다 — 여기서 이어 보낸다")        # 기록을 새로 봐도 있으면 새로 시작하지 않는다(갓 뜬 대화를 지워졌다고 오인하지 않게)
         seen = _running(conn, tracker.get(conn, int(iid)))[0]

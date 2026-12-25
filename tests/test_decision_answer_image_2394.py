@@ -244,20 +244,20 @@ def test_timeline_answer_counts_and_strip_shows_tiles_not_paths(conn):
 
 
 def test_answer_parts_count_shortens_the_tail_and_got_row_opens_in_overlay(conn):
-    """이슈 #2403 판단 24 — 대화 흐름·대화 결정 카드는 꼬리를 「· 그림 n장」 하나로 줄이고, 곁의 48px 그림 줄이 `[data-flow]`
-    로 묶인 `a.tm-shot[data-shot]` 이라 대화 면 덮개가 그 답의 그림만 넘긴다. 기록 보기(`count` 없음)는 링크 그대로다."""
+    """이슈 #2403 판단 24 — 답 글은 어디서나 꼬리를 「· 그림 n장」 하나로 줄이고(글 안에 첨부 링크가 없다, #20647), 곁의 48px 그림 줄이 `[data-flow]`
+    로 묶인 `a.tm-shot[data-shot]` 이라 대화 면 덮개가 그 답의 그림만 넘긴다. 칸의 주소는 내려받기가 아니라 그림을 여는 `/img` 다."""
     iid, did = _decision(conn)
     dmod.handle_answer(did, {"opt": ["1"]}, [_img(f"p{i}.png", PNG) for i in range(7)])
     ans = tracker.get_decision(conn, did)["answer"]
     fids = [f["id"] for f in tracker.files_for(conn, iid)]
-    assert dmod.answer_parts(ans, iid, count=True) == "1) 가 · 그림 7장"
-    assert "그림 1</a>" in dmod.answer_parts(ans, iid)
+    assert dmod.answer_parts(ans) == "1) 가 · 그림 7장"
     assert [f for _n, f in dmod.answer_attached(ans)[0]] == sorted(fids)
     got = dmod.answer_got_html(iid, ans)
     assert got.startswith('<div class="dgot" data-flow>') and got.count('class="tm-shot"') == 7
     assert f'data-shot="/issues/{iid}/file/{min(fids)}/img"' in got and issue_file.path_for(iid, min(fids)) not in got
+    assert got.count('/img" data-shot="') == 7
     assert got.count(" hidden") == 2 and '<span class="n">+3</span>' in got      # 다섯째 칸에 「+N」, 나머지는 숨은 채 목록에
-    assert dmod.answer_got_html(iid, "그냥 답") == "" and dmod.answer_parts("그냥 답", iid, count=True) == "그냥 답"
+    assert dmod.answer_got_html(iid, "그냥 답") == "" and dmod.answer_parts("그냥 답") == "그냥 답"
 
 
 def test_pasted_image_gets_answer_name(conn):

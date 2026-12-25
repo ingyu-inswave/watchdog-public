@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -36,12 +38,15 @@ def _values(tmp_path, site_text=None, **extra):
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
+real_scope = pytest.mark.real_systemd("로컬 발사의 접두를 진짜 scope 로 한 번 돌린다 — 명령은 tmp 의 가짜 wrapper 다")
+
+
 def _runnable(argv, env):
     """systemd 사용자 인스턴스가 없는 자리(CI 컨테이너)는 scope 겹을 떼고 돌린다 — 재는 것은 그 뒤
     셸 겹의 join 의미다. scope 겹 자체는 아래 모양 단언과 파일럿 VM 실측이 잰다."""
     if argv[0] != "systemd-run":
         return argv          # 사용자 인스턴스가 없는 자리의 접두(이슈 #20089) — 이미 셸 겹부터다
-    ok =subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", "true"],
+    ok = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", "true"],
                         env=env, capture_output=True, timeout=30).returncode == 0 \
         if shutil.which("systemd-run") else False
     return argv if ok else argv[argv.index("--") + 1:]
@@ -89,6 +94,7 @@ def test_site_wrapper_overrides_default(tmp_path):
     assert v["wrapper"] == "/opt/x/run"
 
 
+@real_scope
 def test_local_argv_runs_wrapper_with_ssh_semantics(tmp_path):
     """로컬 접두로 만든 argv 를 실제로 돌려, wrapper 가 ssh 때와 같은 인자를 받는지 잰다
     (`~` 는 HOME 으로 펴지고 b64 프롬프트는 깨지지 않는다)."""
@@ -108,6 +114,7 @@ def test_local_argv_runs_wrapper_with_ssh_semantics(tmp_path):
     assert got[3:] == ["-", "bg", "-", "-", "-", "-"]
 
 
+@real_scope
 def test_local_agents_query_runs_claude_bin(tmp_path):
     """콘솔의 세션 조회(`claude agents --json`)도 같은 접두로 돈다 — 파일럿에서 먼저 터진 자리."""
     fake = tmp_path / "fake-claude"
@@ -120,6 +127,7 @@ def test_local_agents_query_runs_claude_bin(tmp_path):
     assert p.stdout.strip() == "agents --json"
 
 
+@real_scope
 def test_local_ignores_profiles_and_puts_local_bin_on_path(tmp_path):
     """프로필은 읽지 않는다 — 출력이 조회 JSON 에 섞이거나(`bash -l` 첫 판) `exec` 가 명령을 rc=0 으로
     삼킨다(source 둘째 판). PATH 에는 `~/.local/bin` 이 앞에 선다(install 이 `watchdog` 을 까는 자리)."""

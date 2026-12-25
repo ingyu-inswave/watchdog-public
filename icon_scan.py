@@ -62,6 +62,7 @@ def _constant_icons(nav=True):
     import retention_clean_page
     import rules_page
     import searchui
+    import sessionchat
     import settings_page
     import skyline_page
     import talkview
@@ -86,6 +87,8 @@ def _constant_icons(nav=True):
             # 대화 면 도구 보기 셋(이슈 #2245) — `VIEWS` 튜플의 셋째 열을 `ui.icon(ic)` 로
             # 돌려 쓴다. 리터럴이 아니라 위 정규식이 못 본다(재생성이 떨구면 글자로 찍힌다).
             | {ic for _v, _n, ic in talkview.VIEWS}
+            # 내 말풍선의 그림 셋과 「다른 대화로」(이슈 #20705) — `SA_ONE` 딕트의 첫 열과 상수라 정규식이 못 본다
+            | {ic for ic, _f, _n in sessionchat.SA_ONE.values()} | {sessionchat.MOVE_ICON}
             # 통합검색 창의 아이콘 표(이슈 #1409, UX 10절) — 딕트 값이라 같은 성격이다.
             | set(searchui.ICONS.values())
             # 알림 갈래 아이콘(이슈 #20415 판 2) — `LANE_ICON` 딕트의 (이름, 아이콘) 둘째 열.

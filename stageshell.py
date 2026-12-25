@@ -160,6 +160,7 @@ def render_shell(target, *, stamp=None, menu_rows=False):
             f'<script src="{ui.addr(ui.NAVVIEWS_JS_URL)}"></script>'
             f'<script src="{ui.addr(ui.FINDPRESS_JS_URL)}"></script>'      # 하단 「검색」 칸의 꼴(이슈 #20619)
             f'<script src="{ui.addr(ui.PHONESLOT_JS_URL)}"></script>'
+            f'<script src="{ui.addr(ui.HOLD_JS_URL)}"></script>'
             f'<body class="stage-shell"{body_attr}>'
             # 머리 ⋯(이슈 #20420 ③, 그림은 가로 점 셋 `more_horiz` — 이슈 #20278 규칙 3-1) — 맨 칸이 `data-stage-more` 를 달면 `web/stage.js` `drawHead` 가 켠다(저장소 칩이 있던 오른쪽 자리)
             f'<header id="sg-head">{back}<h1 class="sg-t"></h1><p class="sg-s"></p>'

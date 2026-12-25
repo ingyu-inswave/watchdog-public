@@ -14,12 +14,15 @@ import datetime
 import glob
 import html
 import json
+import math
 import os
 import re
 import time
+from typing import NamedTuple
 
 import claudedirs
 import driver
+import mirror
 
 TAIL_BYTES = 512 * 1024
 DEFAULT_PROJECTS = "~/.claude/projects"
@@ -64,9 +67,145 @@ def path_for(sid):
     """기록 파일 자리. 찾은 자리는 기억하고 파일이 그대로 있는지만 확인한다 — 세션 목록이 회차마다 물어
     프로젝트 폴더 230여 개를 훑던 glob(2.3ms)이 목록 한 번에 0.15초였다(#1024 spec 6.4).
     못 찾은 것은 기억하지 않는다(곧 생길 수 있다). 파일이 옮겨졌으면 다시 훑는다.
-    Claude 에 없을 때만 그 세션의 구동기에 묻고, 찾은 자리는 같은 기억에 담는다(이슈 #20632)."""
-    hit = _claude_path(sid)
+    Claude 에 없을 때만 그 세션의 구동기에 묻고, 찾은 자리는 같은 기억에 담는다(이슈 #20632).
+
+    이 PC 에 없으면 다른 PC 의 거울(이슈 #20676)이고, 두 곳에 있으면 그 번호가 산 목록에 있는 PC 의 것이다(이 PC 의 등록부가 먼저다). 거울의 자리는 기억하지
+    않는다 — 색인은 `mirror` 가 든다. **그리는 자리만 쓴다** — 자기 자신의 거울은 1초쯤, 밀리면 더 늦다. 읽은 것으로 무엇을 정하는 자리는
+    `path_sure`, 이 PC 에서 그 세션을 이어 띄우려고 자리를 찾는 곳은 `path_here` 다."""
+    return _path(sid, *_mirror_paths(sid))
+
+
+def path_sure(sid):
+    """`path_for` 인데 자기 자신의 거울을 안 본다(이슈 #20676) — 읽은 것으로 무엇을 정하는 자리(멈춤 표식의 위치, 글이 닿았나, 안 읽은 글, 한도로
+    섰나, 끝났나)가 쓴다. 늦은 사본으로 정하면 멈춤이 풀리고 글을 잃는다. 늦은 사본에는 없는 줄이 이 PC 의 기록에는 있다."""
+    if not sid or not os.path.isdir(os.path.join(mirror.root(), mirror.LOOP)):
+        return path_for(sid)
+    return _path(sid, *_mirror_paths(sid, loop=False))
+
+
+def _path(sid, first, last):
+    if first is not None:
+        return first
+    hit = path_here(sid)
+    if hit is None:
+        hit = last
     return hit if hit is not None else _driver_path(sid)
+
+
+def path_here(sid):
+    """이 PC 에 있는 Claude 기록의 자리 또는 None — 거울을 안 본다."""
+    return _claude_path(sid)
+
+
+def one_copy(roots):
+    """기록 폴더 전체를 훑는 자리(`talk`·`usagescan`)에서 같은 세션을 한 번만 세게 고른다(이슈 #20676). `roots` 는 뿌리마다 `(PC, [(열쇠,
+    크기, 값)])` 이고 이 PC(빈 글)가 맨 앞이다. 열쇠는 프로젝트 폴더를 뺀 자리다 — PC 마다 저장소 폴더가 달라 그 이름이 다를 수 있다. 여러 뿌리에
+    있으면 이 PC 와 그 세션이 사는 PC(`homes`) 가운데 가장 큰 파일이 있는 뿌리의 것만, 크기가 같으면 앞 뿌리의 것을 남긴다. 사는 데가 아닌 PC 가
+    같은 번호로 올린 것은 아무리 커도 못 이긴다. 둘 다에 없을 때만 남은 PC 에서 고른다. 한 뿌리 안에서는 고르지 않는다."""
+    if len(roots) == 1:
+        return [x for _key, _size, x in roots[0][1]]
+    at = {}
+    for i, (_pc, files) in enumerate(roots):
+        for key, size, _x in files:
+            sizes = at.setdefault(key, {})
+            sizes[i] = max(size, sizes.get(i, -1))
+    home = homes({key_sid(key) for key, sizes in at.items() if len(sizes) > 1})
+    best = {}
+    for key, sizes in at.items():
+        ours = [i for i in sizes if roots[i][0] in ("", home[key_sid(key)])] if len(sizes) > 1 else ()
+        best[key] = max(ours or sizes, key=lambda i: (sizes[i], -i))
+    return [x for i, (_pc, files) in enumerate(roots) for key, _size, x in files if best[key] == i]
+
+
+def key_sid(key):
+    """프로젝트 폴더를 뺀 자리(`<sid>.jsonl`, `<sid>/…`) → 세션 번호."""
+    return os.path.splitext(key.partition(os.sep)[0])[0]
+
+
+def homes(sids):
+    """`{세션 번호: 사는 PC}` — 세션 행과 발사 원장이 말하는 것이다(빈 글은 이 PC). 거기 없거나 못 읽었으면 None 이고, 부르는 쪽은 이 PC 에 있는
+    것을 지킨다. 여러 PC 에 같은 번호가 있을 때만 묻는다."""
+    if not sids:
+        return {}
+    import tracker              # 함수 안 — 트래커가 없는 PC 에서도 이 모듈이 실린다
+    try:
+        conn = tracker.connect()
+        try:
+            return {sid: tracker.pc_of_session(conn, sid=sid, unknown=None) for sid in sids}
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 — 훑기는 끝까지 간다
+        driver.say(f"[transcript] 세션이 사는 PC 를 못 읽었다: {e}")
+        return dict.fromkeys(sids)
+
+
+def _mirror_pcs():
+    """거울이 있는 PC 들. 못 훑으면 빈 목록이다 — 기록이 「없다」와 「모른다」는 산 목록을 읽는 쪽(`sessguard`)이 가른다."""
+    try:
+        return mirror.pcs()
+    except mirror.Unreadable:
+        return []
+
+
+def _mirror_paths(sid, loop=True):
+    """거울의 기록 → `(이 PC 것보다 먼저 쓸 자리, 이 PC 에 없을 때 쓸 자리)`, 없으면 None 이다.
+
+    자기 자신의 거울(`mirror.LOOP`)은 이 PC 기록의 사본이라 산 세션이면 먼저 쓰고, 끝난 세션이면 크기가 같을 때만 쓴다 — 처음 한 번 다
+    옮기는 동안에는 덜 온 기록이 있고, 여기서 지운 기록은 거기에 남아 있다. 산 세션이어도 `SHORT_S` 넘게 이 PC 것보다 짧은 채 안 자라면 안
+    쓴다(`_stuck_copy`). `loop=False` 면 자기 자신의 거울을 안 본다."""
+    if not sid or not os.path.isdir(mirror.root()):         # 거울 폴더를 훑는 것은 아래 한 번이다 — 세션마다 부른다
+        return None, None
+    hit = mirror.transcript(sid, loop=loop)
+    if hit is not None and hit[0] != mirror.LOOP and _alive_here(sid):
+        return None, None               # 같은 번호를 올린 다른 PC 의 글이다 — 여기서 도는 세션은 이 PC 의 기록이다
+    if loop and (hit is None or hit[0] != mirror.LOOP) and mirror._tier(mirror.LOOP, sid) == 0 and _claude_path(sid) is not None:
+        mirror.miss(f"transcript {sid}")
+    if hit is None:
+        return None, None
+    pc, path = hit
+    if mirror._tier(pc, sid) == 0 and not (pc == mirror.LOOP and _stuck_copy(sid, path)):
+        return path, None
+    if pc != mirror.LOOP:
+        return None, path
+    try:
+        same = os.path.getsize(path) == os.path.getsize(_claude_path(sid) or "")
+    except OSError:
+        same = False
+    if same:
+        return path, None
+    hit = mirror.transcript(sid, loop=False)        # 옛 사본이 다른 PC 의 기록을 가렸을 수 있다
+    return None, None if hit is None else hit[1]
+
+
+SHORT_S = 5             # 자기 자신의 거울이 이만큼 안 따라오면 이 PC 의 기록을 그린다
+_SHORT = {}             # 거울의 기록 자리 → (짧은 크기, 그 크기를 처음 본 때)
+
+
+def _stuck_copy(sid, path):
+    """자기 자신의 거울에 있는 산 세션의 기록이 이 PC 것보다 짧은 채 `SHORT_S` 넘게 안 자랐나 — 그러면 `mirror.miss` 에 적는다. 산 목록은 계속
+    오는데 그 기록만 밀리거나 못 적히면 화면이 옛 줄을 끝없이 그린다."""
+    try:
+        size, now = os.path.getsize(path), time.monotonic()
+        if size >= os.path.getsize(_claude_path(sid) or ""):
+            _SHORT.pop(path, None)
+            return False
+    except OSError:
+        return False
+    was = _SHORT.get(path)
+    if was is None or was[0] != size:
+        if len(_SHORT) >= _PATH_MEMO_MAX:
+            _SHORT.clear()
+        _SHORT[path] = (size, now)
+        return False
+    if now - was[1] < SHORT_S:
+        return False
+    mirror.miss(f"transcript {sid}")
+    return True
+
+
+def _alive_here(sid):
+    import sessguard            # 함수 안 — sessguard 가 이 모듈을 싣는다
+    return sessguard.alive_here(sid)
 
 
 def _driver_path(sid):
@@ -108,8 +247,9 @@ def home_cwd(sid):
     """그 세션을 이어 띄울 폴더, 모르면 빈 글. CLI 는 `--resume` 을 **세션이 시작한 폴더**의 프로젝트 자리에서만 찾는다.
 
     기록 머리(64KB)의 `cwd` 가운데 프로젝트 폴더 이름(영문·숫자 밖을 `-` 로 바꾼 꼴)이 기록 파일의 부모 폴더
-    이름과 같은 첫 값이다. 세션 중간에 `cd` 한 줄이 먼저 와도 시작 폴더를 고르려는 것이고, 같은 값이 없으면 첫 `cwd` 다."""
-    path = path_for(sid)
+    이름과 같은 첫 값이다. 세션 중간에 `cd` 한 줄이 먼저 와도 시작 폴더를 고르려는 것이고, 같은 값이 없으면 첫 `cwd` 다.
+    기록이 다른 PC 에만 있는 세션은 여기서 이어 띄울 수 없어 모르는 것이다."""
+    path = path_here(sid) or _driver_path(sid)
     if not path:
         return ""
     slug = os.path.basename(os.path.dirname(path))
@@ -142,8 +282,8 @@ def sid_names(ttl=60):
     """기록 파일이 남은 세션 이름 집합 — `projects/*/<sid>.jsonl` 의 sid(확장자 뺀 이름). 「그 이슈의 대화가
     남았나」는 날짜가 아니라 파일 유무가 정본이다(이슈 #2348 판단 80 — 날짜 칼은 30~90일에 남은 기록을 놓친다).
     디렉터리 훑기 한 번이라 프로세스 안에서 `ttl` 초 기억한다(`ttl=0` 이면 늘 다시 읽는다).
-    다른 구동기의 기록(`row_names`)을 더한다(이슈 #20632) — 그쪽은 기억하지 않는다."""
-    names, extra = _claude_names(ttl), _driver_names()
+    다른 구동기의 기록(`row_names`)과 다른 PC 의 거울에 있는 기록(이슈 #20676)을 더한다 — 그쪽은 여기서 기억하지 않는다."""
+    names, extra = _claude_names(ttl), _driver_names() | _mirror_names()
     return names | extra if extra else names
 
 
@@ -155,6 +295,14 @@ def _driver_names():
     except Exception as e:  # noqa: BLE001 — `_driver_path` 와 같다
         driver.say(f"[transcript] 구동기에 기록 목록을 못 물었다: {e}")
     return names
+
+
+def _mirror_names():
+    """다른 PC 의 거울에 기록이 있는 세션 이름. 자기 자신의 거울은 뺀다 — 거기에만 있는 것은 여기서 지운 기록이다."""
+    pcs = _mirror_pcs()
+    if mirror.LOOP not in pcs:
+        return mirror.sids() if pcs else frozenset()
+    return frozenset().union(*(mirror._sessions(pc)[1] for pc in pcs if pc != mirror.LOOP))
 
 
 def _claude_names(ttl=60):
@@ -195,7 +343,7 @@ def look_fresh(sid="", bg="", young=False):
         if hits:
             found = os.path.basename(hits[0])[:-len(".jsonl")]
     if not found:
-        names = _driver_names()
+        names = _driver_names() | _mirror_names()
         found = sid if sid in names else next((n for n in sorted(names) if bg and n[:8] == bg), "")
     if found:
         _NAMES_MEMO.pop(root, None)
@@ -219,16 +367,16 @@ def tail_rows(path, limit=TAIL_BYTES):
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as f:
-            cut = size > limit
-            if cut:
-                f.seek(size - limit)
-            data = f.read()
+            return tail_upto(f, size, limit)
     except OSError:
         return []
-    lines = data.split(b"\n")
-    if cut:
-        lines = lines[1:]                 # 잘린 첫 줄
-    return _rows(lines)
+
+
+def tail_upto(f, size, limit=TAIL_BYTES):
+    """연 파일의 `size` 앞 `limit` 바이트의 줄 — 그 뒤에 붙은 것은 안 읽는다. 못 읽으면 던진다."""
+    f.seek(max(size - limit, 0))
+    lines = f.read(min(size, limit)).split(b"\n")
+    return _rows(lines[1:] if size > limit else lines)       # 잘린 첫 줄은 버린다
 
 
 def _rows(lines):
@@ -238,15 +386,23 @@ def _rows(lines):
             continue
         try:
             r = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(r, dict):
             out.append(r)
     return out
 
 
+# 줄을 읽는 함수들은 꼴이 깨진 칸을 없는 셈 친다 — 답이 그 칸에 안 기대는 물음까지 던지면 안 된다
+
 def _content(row):
-    return (row.get("message") or {}).get("content")
+    m = row.get("message")
+    return m.get("content") if isinstance(m, dict) else None
+
+
+def _attachment(row):
+    a = row.get("attachment")
+    return a if isinstance(a, dict) else {}
 
 
 SYNTHETIC = "<synthetic>"          # CLI 가 모델 없이 쓴 assistant 행의 `message.model`(실측 — 이어 띄울 때의 「No response requested.」)
@@ -265,10 +421,11 @@ def _ctx_of(row):
     u = m.get("usage") if isinstance(m, dict) else None
     if not isinstance(u, dict) or _content_model(row) == SYNTHETIC:
         return None
-    its = [i for i in (u.get("iterations") or []) if isinstance(i, dict) and i.get("type") == "message"]
+    its = u.get("iterations")
+    its = [i for i in (its if isinstance(its, list) else []) if isinstance(i, dict) and i.get("type") == "message"]
     src = its[-1] if its else u
     n = sum(v for v in (src.get(k) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-            if isinstance(v, (int, float)) and not isinstance(v, bool))
+            if isinstance(v, int) and not isinstance(v, bool) or isinstance(v, float) and math.isfinite(v))
     return int(n) if n > 0 else None
 
 
@@ -312,6 +469,19 @@ def _texts(row):
 def _blocks(row, kind):
     c = _content(row)
     return [b for b in (c if isinstance(c, list) else []) if isinstance(b, dict) and b.get("type") == kind]
+
+
+def _paired(row, kind):
+    """`_blocks` 가운데 호출과 결과의 짝을 맞출 수 있는 것 — id 가 객체나 목록인 블록은 뺀다."""
+    key = "id" if kind == "tool_use" else "tool_use_id"
+    return [b for b in _blocks(row, kind) if not isinstance(b.get(key), (dict, list))]
+
+
+def well_formed(row):
+    """메시지와 첨부가 객체이거나 없고, 도구 블록의 id 와 입력이 제 꼴인 줄인가."""
+    return (all(isinstance(row.get(k) or {}, dict) for k in ("message", "attachment"))
+            and all(len(_paired(row, k)) == len(_blocks(row, k)) for k in ("tool_use", "tool_result"))
+            and all(isinstance(b.get("input") or {}, dict) for b in _blocks(row, "tool_use")))
 
 
 def _mark_of(text):
@@ -364,7 +534,7 @@ def items(rows):
         ts = str(r.get("timestamp") or "")
         t = r.get("type")
         if t == "attachment":
-            a = r.get("attachment") or {}
+            a = _attachment(r)
             mid = _mark_of(a.get("prompt")) if a.get("type") == "queued_command" else ""
             if mid and mid not in seen:
                 flush()
@@ -399,15 +569,38 @@ def items(rows):
     return out
 
 
+def talk_lines(rows, last_was_tool):
+    """기록 행 → (대화 면에 더해질 줄 수, 마지막이 도구 묶음이었나). 줄 하나는 사람 글 하나, 답 글 하나, 글이 끊지 않은 도구 묶음 하나다
+    (`items` 와 같은 행 고르기 — 도구 묶음은 assistant 의 tool_use 와 user 의 tool_result 를 건너 이어지고 글이 나오면 끝난다).
+    관제소 표지 글의 중복(전달 행과 첨부 행)과 이력·이음매 줄은 안 센다 — 「새 줄 n개」는 어림이다. `last_was_tool` 은 앞 조각에서
+    도구 묶음이 열려 있었나다."""
+    added = 0
+    for r in rows:
+        if not _wanted(r):
+            continue
+        kind = r.get("type")
+        if kind == "user":
+            if r.get("toolUseResult") is not None or _blocks(r, "tool_result"):
+                continue
+            if "\n".join(_texts(r)).strip() and not r.get("isMeta"):
+                added, last_was_tool = added + 1, False
+        elif kind == "assistant":
+            if _blocks(r, "tool_use"):
+                added, last_was_tool = added + (not last_was_tool), True
+            if "\n".join(x for x in _texts(r) if x.strip()).strip():
+                added, last_was_tool = added + 1, False
+    return added, last_was_tool
+
+
 def _open_tool(rows):
     """결과가 없는 마지막 tool_use → (이름, input) 또는 None."""
     done, last = set(), None
     for r in rows:
         if not _wanted(r):
             continue
-        for b in _blocks(r, "tool_result"):
+        for b in _paired(r, "tool_result"):
             done.add(b.get("tool_use_id"))
-        for b in _blocks(r, "tool_use"):
+        for b in _paired(r, "tool_use"):
             last = (b.get("id"), str(b.get("name") or ""), b.get("input") or {})
     if last and last[0] not in done:
         return last[1], last[2]
@@ -470,9 +663,9 @@ def _tool_uses(rows, sidechain):
                 continue
         elif not _wanted(r):
             continue
-        for b in _blocks(r, "tool_result"):
+        for b in _paired(r, "tool_result"):
             done.add(b.get("tool_use_id"))
-        for b in _blocks(r, "tool_use"):
+        for b in _paired(r, "tool_use"):
             uses.append({"id": b.get("id"), "name": str(b.get("name") or ""), "input": b.get("input") or {},
                          "ts": str(r.get("timestamp") or "")})
     return uses, done
@@ -539,7 +732,7 @@ def hook_stops(rows):
     for r in rows:
         if not (_wanted(r) and r.get("type") == "attachment"):
             continue
-        a = r.get("attachment") or {}
+        a = _attachment(r)
         if isinstance(a, dict) and a.get("type") == "hook_stopped_continuation":
             msg = a.get("message")
             out.append({"msg": msg if isinstance(msg, str) else "", "ts": str(r.get("timestamp") or "")})
@@ -688,7 +881,7 @@ def turns(rows):
             elif r.get("subtype") == "turn_duration" and cur is not None and cur["end"] is None:
                 cur["end"] = {"ts": ts, "ms": r.get("durationMs"), "uuid": uid}
         elif t == "attachment":
-            a = r.get("attachment") or {}
+            a = _attachment(r)
             if a.get("type") == "hook_stopped_continuation":
                 # 훅이 세운 턴(`hook_stops` 와 같은 행) — 실측은 그 턴의 `turn_duration` 바로 앞이다. 열린 턴에만 단다
                 if cur is not None and cur["end"] is None:
@@ -711,7 +904,7 @@ def turns(rows):
         elif t == "user":
             blocks = _blocks(r, "tool_result")
             if r.get("toolUseResult") is not None or blocks:
-                for b in blocks:
+                for b in _paired(r, "tool_result"):
                     e = by_id.get(b.get("tool_use_id"))
                     if e is not None and b.get("tool_use_id") not in dead:
                         e["end_ts"], e["error"], e["result"] = ts, bool(b.get("is_error")), _result_text(b)
@@ -761,7 +954,7 @@ def turns(rows):
                             e["ctx_d"] = ctx - last_ctx
                         last_ctx = ctx
                     live(ts)["entries"].append(e)
-                elif b.get("type") == "tool_use":
+                elif b.get("type") == "tool_use" and not isinstance(b.get("id"), (dict, list)):
                     e = {"t": "tool", "id": b.get("id"), "name": str(b.get("name") or ""),
                          "input": b.get("input") or {}, "ts": ts, "end_ts": "", "error": False, "result": "", "imgs": 0}
                     live(ts)["entries"].append(e)
@@ -778,7 +971,7 @@ def _epoch(ts):
         return None
     try:
         return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
-    except ValueError:
+    except (ValueError, OverflowError, OSError):
         return None
 
 
@@ -803,6 +996,7 @@ def read_mids(rows):
 
 
 WHY_HELD_LOST = "받아 둔 글을 못 넘겼다 — 관제소가 다시 떴다"
+WHY_KILLED = "세션이 꺼졌다"          # 끄기가 거둔 글의 행 까닭(`sessionctl.kill`) — 사람이 취소한 글과 가른다(이슈 #20705)
 WHY_WAKE_LOST = "이어 띄운 세션이 이 글을 읽기 전에 사라졌다"
 
 
@@ -839,6 +1033,11 @@ def _killed_at(kills, mid):
     return None
 
 
+def cancelled(c):
+    """사람이 취소한 글인가 — 다른 대화로 옮긴 글 칸의 글(`fate='move'`)과 끄기가 거둔 글(`WHY_KILLED`)은 아니다."""
+    return c.get("state") == "withdrawn" and c.get("fate") != "move" and c.get("reason") != WHY_KILLED
+
+
 def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
     """보낸 글마다 사다리(보냄 → 받음 → 읽음 → 답) 또는 「전달 안 됨」을 기록에서 계산한다(이슈 #2112 설계 5.3).
     저장하지 않는다 — 그릴 때마다 `turns`·`queue_ops` 를 한 번씩 읽는다. `chats` 는 `issue_session_chat` 행
@@ -848,9 +1047,9 @@ def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
     → `{mid: {st, recv, read, ans, first, branch, why, turn, base, ctx, resent}}`. 시각은 UTC `…Z`, 없으면 None.
     `st` 는 sent·recv·read·ans·old·lost 에 거둔 글 `drop`, 임시 조수에게 준 글 `given`(#20111 판 3, `child` 에 자식 이슈)이 더해진다.
     `ctx` 는 보냄에 붙는 까닭(`waking` 깨우는 중 · `held` 받아 둠 · `after` 턴 끝을 기다림(#2395, `why` 에 행 reason) · `temp` 임시
-    조수를 띄우는 중 · `unsure` 임시 조수가 떴는지 모름(`child`) · ""), `resent` 는 다른 글의 `resend_of` 가 이 행 id 다(「아래에 다시 보냈다」).
+    조수를 띄우는 중 · `unsure` 임시 조수가 떴는지 모름(`child`) · ""), `resent` 는 취소하지 않은 다른 글의 `resend_of` 가 이 행 id 다(「아래에 다시 보냈다」).
     꼬리 첫 행보다 먼저 만든 withdrawn·failed·held(일 없음) 행은 다른 글처럼 `old` 다 — 도는 일의 held·waking 은 아니다.
-    행 상태가 읽음 판정보다 먼저다(설계 5.8): withdrawn → drop · 기록에 읽힌 적 없는 failed → lost(행 reason) · held 는 넘기기 일이 있으면 받아 둠,
+    행 상태가 읽음 판정보다 먼저다(설계 5.8): withdrawn → drop(끄기가 거뒀으면 lost) · 기록에 읽힌 적 없는 failed → lost(행 reason) · held 는 넘기기 일이 있으면 받아 둠,
     없으면 lost(콘솔이 다시 떴다 — 메모리 사건이라 `alive` 를 보지 않는다) · waking 은 일이 있을 때만 깨우는 중이고, 일이
     없는 waking 은 판 1 판정으로 떨어진다.
     받음은 첫 `enqueue`(깨우기 글은 행 시각), 읽음은 `turns` 의 첫 `mine` 이다 — `popAll`·`delivered_to_agent` 는 읽음이 아니다.
@@ -871,7 +1070,7 @@ def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
     stamps = [str(r["timestamp"]) for r in rows if isinstance(r, dict) and r.get("timestamp")]
     first_e = _epoch(first_ts(rows))
     last_row = _epoch(stamps[-1]) if stamps else None
-    resent = {c.get("resend_of") for c in chats if c.get("resend_of") is not None}
+    resent = {c.get("resend_of") for c in chats if c.get("resend_of") is not None and not cancelled(c)}     # 취소한 사본은 아래에 없다
     out = {}
     for c in chats:
         mid = c.get("mid")
@@ -890,7 +1089,9 @@ def ladders(rows, chats, *, alive, waking=False, forwarding=False, kills=()):
         if aged and state in ("withdrawn", "failed", "held", "given") and not live_job:
             lad["st"] = "old"                   # 꼬리 밖 행 상태 글도 개수로 접는다 — 끝 턴 뒤에 영영 남지 않게(9a 리뷰 I2)
         elif state == "withdrawn":
-            lad["st"], lad["recv"] = "drop", None
+            # 끄기가 거둔 글은 사람이 취소한 것이 아니다 — 글이 말없이 사라지지 않게 못 보낸 글로 선다(이슈 #20705)
+            killed = c.get("reason") == WHY_KILLED
+            lad["st"], lad["recv"], lad["why"] = "lost" if killed else "drop", None, WHY_KILLED if killed else ""
         elif state == "failed" and mid not in reads:       # 못 넣었다고 적었어도 읽힌 글은 읽힌 것이다
             lad["st"], lad["recv"], lad["why"] = "lost", None, str(c.get("reason") or "")
         elif state == "held":
@@ -1054,7 +1255,7 @@ def delivery(rows, text):
 
 def delivery_mark(sid):
     """보내기 직전 받는 세션 기록의 끝 — `(경로, 크기)`, 기록 파일을 못 찾으면 None(판정하지 않는다)."""
-    path = path_for(sid) if sid else None
+    path = path_sure(sid) if sid else None
     if not path:
         return None
     try:
@@ -1174,41 +1375,44 @@ def login_now(path=None):
         return _NO_LOGIN
 
 
-def acct_dialog(rows, status, waiting_for, login):
+def acct_dialog(owner, status, waiting_for, login):
     """세션이 계정 확인 창(「This session belongs to another account」)에 걸렸나(관제소 이슈 #20450). 등록부가 창을 열고
-    기다린다고 말하고(`waiting` + `dialog …`), 세션을 연 계정(`owner_of`)이 지금 로그인(`login`, `login_now` 꼴)과 다르며, 그
+    기다린다고 말하고(`waiting` + `dialog …`), 세션을 연 계정(`owner`, `owner_of` 의 답)이 지금 로그인(`login`, `login_now` 꼴)과 다르며, 그
     이동이 승인돼 있지 않을 때다 — 승인된 이동이면 그 창은 안 뜨니 열린 창은 다른 창이다. 어느 하나를 모르면 아니다."""
     if status != "waiting" or not str(waiting_for or "").startswith("dialog") or not login:
         return False
-    own, oorg = owner_of(rows)
+    own, oorg = owner
     if not (own and login.get("uuid")) or own == login["uuid"]:
         return False
     return f"login:{own}:{oorg}>login:{login['uuid']}:{login.get('org') or ''}" not in (login.get("moves") or ())
 
 
 def block(rows, *, live, status, state, asked, waiting_for="", login=None):
-    """spec 7.3. 위에서부터 먼저 맞는 것이 이긴다. asked 가 거짓이면 파일 근거(held·limit·card)만. `waiting_for` 는 등록부가
-    말한 기다림의 까닭(`sessguard.registry_rows`)이다. `login` 은 지금 로그인(`login_now` 꼴) — 주면 계정 확인 창
+    """줄에서 바로 재는 `block_of`."""
+    return block_of(tail_state(rows), live=live, status=status, state=state, asked=asked, waiting_for=waiting_for, login=login)
+
+
+def block_of(s, *, live, status, state, asked, waiting_for="", login=None):
+    """spec 7.3. `s` 는 `TailState`. 위에서부터 먼저 맞는 것이 이긴다. asked 가 거짓이면 파일 근거(held·limit·card)만. `waiting_for` 는
+    등록부가 말한 기다림의 까닭(`sessguard.registry_rows`)이다. `login` 은 지금 로그인(`login_now` 꼴) — 주면 계정 확인 창
     갈래(`acct`, 이슈 #20450)를 잰다."""
     if asked and not live:
         return "gone"
-    if _held(rows):
+    if s.held:
         return "held"
-    if limit_case(rows) and not (status == "busy" and _spoken_after_limit(rows)):
+    if s.limit and not (status == "busy" and s.spoken):
         return "limit"
-    t = _open_tool(rows)
-    if (t and t[0] == ASK_TOOL) or (t is None and late_card(rows)):
+    if s.open_name == ASK_TOOL or (s.open_name is None and s.late):
         return "card"                   # 마감으로 닫힌 카드도 답을 기다린다(이슈 #2391)
     if not asked:
         return "idle"
     if status == "busy":
         return "busy"
-    if acct_dialog(rows, status, waiting_for, login):
+    if acct_dialog(s.owner, status, waiting_for, login):
         return "acct"
-    if status == "waiting" and (t or perm_wait(status, waiting_for)):
+    if status == "waiting" and (s.open_name is not None or perm_wait(status, waiting_for)):
         return "perm"
-    last = next((r for r in reversed(rows) if _wanted(r) and r.get("type") in ("user", "assistant")), None)
-    if state == "blocked" and last is not None and last.get("type") == "assistant" and _texts(last):
+    if state == "blocked" and s.last_text:
         return "ask"
     return "idle"
 
@@ -1226,15 +1430,172 @@ def _last_ts(rows, pred=None):
     return None
 
 
+def _last_texts(rows):
+    """user·assistant 행만 놓고 마지막이 assistant 행이면 그 text 블록들, 아니면 빈 목록."""
+    last = next((r for r in reversed(rows) if _wanted(r) and r.get("type") in ("user", "assistant")), None)
+    return _texts(last) if last is not None and last.get("type") == "assistant" else []
+
+
 def _ends_with_say(rows):
     """user·assistant 행만 놓고 마지막이 글(비지 않은 text 블록)을 단 assistant 행인가."""
-    last = next((r for r in reversed(rows) if _wanted(r) and r.get("type") in ("user", "assistant")), None)
-    return bool(last and last.get("type") == "assistant" and any(t.strip() for t in _texts(last)))
+    return any(t.strip() for t in _last_texts(rows))
+
+
+class TailState(NamedTuple):
+    """`now_line` 과 `block` 이 기록의 줄에서 읽는 것 전부(이슈 #20676). 줄만 보고 정해져, 기록이 안 바뀌었으면 다시 안 읽고 다른 PC 가
+    뽑은 것도 쓴다. 여러 곳이 함께 쥐므로 `tool` 과 `limit` 을 고치지 마라."""
+    last_ts: object          # 시각이 있는 마지막 줄의 그 글(온갖 갈래의 줄을 센다), 없으면 None
+    tool: object             # `open_tool_at` 의 답
+    open_name: object        # `_open_tool` 의 도구 이름 — 프로세스가 끊은 도구도 센다. 없으면 None(이름 없는 도구는 "")
+    turn_start: object       # 마지막 턴(`turns`)을 연 시각 글. 턴이 없거나 `turn_kind` 가 있으면 None — 꼬리의 시작은 읽은 창을 따라 움직인다
+    turn_end: object         # 그 턴이 닫힌 시각 글, 안 닫혔으면 None(닫혔는데 시각이 없으면 "")
+    turn_kind: str           # "" · `tail`(꼬리에서 시작해 여는 줄을 모른다) · `cut`(프로세스 끝이 끊었다)
+    say: bool                # 마지막 user·assistant 줄이 비지 않은 글을 단 답인가
+    last_text: bool          # 같은 줄에 text 블록이 있나 — 빈 글도 센다(`block` 의 `ask` 가 그렇다)
+    held: bool               # `_held`
+    limit: object            # `limit_case` 의 답
+    spoken: bool             # `_spoken_after_limit`
+    late: bool               # `late_card` 가 있나
+    owner: tuple             # `owner_of` 의 답
+
+    def to_json(self):
+        return dict(self._asdict(), owner=list(self.owner))
+
+    @classmethod
+    def from_json(cls, d):
+        return cls(**dict(d, owner=tuple(d["owner"])))
+
+
+def tail_state(rows):
+    t, tn, texts = _open_tool(rows), (turns(rows) or [None])[-1], _last_texts(rows)
+    end = tn["end"] if tn else None
+    kind = "" if not tn else "tail" if tn["key"] == "tail" else "cut" if tn["proc_end"] else ""
+    return TailState(last_ts=_last_ts(rows), tool=open_tool_at(rows), open_name=t[0] if t else None,
+                     turn_start=tn["start"] if tn and not kind else None, turn_end=end["ts"] if end else None, turn_kind=kind,
+                     say=any(x.strip() for x in texts), last_text=bool(texts), held=_held(rows), limit=limit_case(rows),
+                     spoken=_spoken_after_limit(rows), late=late_card(rows) is not None, owner=owner_of(rows))
+
+
+def _shape(r):
+    """`tail_next` 가 가르는 줄의 꼴 → (user·assistant 줄인가, tool_use 블록들, 비지 않은 글이 있나)."""
+    if not _wanted(r) or r.get("type") not in ("user", "assistant"):
+        return False, [], False
+    return True, _paired(r, "tool_use"), any(t.strip() for t in _texts(r))
+
+
+def _stray(r):
+    """도구 짝을 이어서는 못 맞추는 줄인가 — user·assistant 가 아닌 줄에 든 호출과 결과, 글이 아니거나 빈 id."""
+    if not _wanted(r):
+        return False
+    ids = [b.get("id") for b in _blocks(r, "tool_use")] + [b.get("tool_use_id") for b in _blocks(r, "tool_result")]
+    return bool(ids) and (r.get("type") not in ("user", "assistant") or not all(isinstance(i, str) and i for i in ids))
+
+
+def tail_marks(s, rows, ats):
+    """`tail_state(rows)` 의 답 `s` 가 기대는 줄들의 자리 `{이름: 파일 안 위치}` — `ats` 는 줄마다의 위치다. 읽는 창의 머리가 이 가운데 하나라도
+    지나가면 답이 달라질 수 있다. 뒤에 붙은 줄만으로 답을 이을 수 없는 상태(붙들림, 한도, 질문 카드, 끊긴 턴)면 None 이다."""
+    if s.held or s.limit or s.late or s.turn_kind == "cut" or s.open_name == ASK_TOOL or (s.tool is None) != (s.open_name is None):
+        return None
+    out = {}
+    last = pin = None                           # 꼬리에서 시작한 턴 — 앞의 `entry` 줄이 창을 나가면 그 뒤의 사람 글이 턴을 여는 줄이 된다
+    closed = loose = vague = False              # 큐 글이 연 꼬리의 턴에 사람 글이 이어졌나 — 그 큐 글이 정말 열었는지는 안 가린다
+    for r, at in zip(rows, ats):
+        talk, uses, said = _shape(r)
+        if r.get("timestamp"):
+            out["ts"] = at
+        if _stray(r):
+            return None
+        if talk:
+            out["talk"] = at
+            if uses and s.open_name is not None:
+                out["use"] = at
+            if r["type"] == "assistant" and (uses or said):
+                out["entry"] = last = at
+                if closed:
+                    pin, closed, vague = None, False, False
+            elif r["type"] == "user" and r.get("toolUseResult") is None and not _blocks(r, "tool_result"):
+                if closed or last is None:
+                    last, pin, closed, vague = at, None, False, loose
+                elif pin is None:
+                    pin = last
+                if s.turn_start is not None and "turn" not in out and str(r.get("timestamp") or "") == s.turn_start:
+                    out["turn"] = at
+        elif r.get("type") == "session-owner":
+            out["owner"] = at
+        elif _wanted(r) and r.get("subtype") == "turn_duration":
+            closed, loose = True, False
+        elif _attachment(r).get("type") == "queued_command" or r.get("reason") == "absorbed_mid_turn":
+            loose = True
+    if s.turn_start is not None and "turn" not in out or s.turn_kind and (vague or "entry" not in out):
+        return None
+    if s.turn_kind and pin is not None:
+        out["turn"] = pin
+    return out
+
+
+def tail_next(s, marks, rows, ats):
+    """`tail_state` 의 답 `s` 와 `tail_marks` 의 답 `marks` 에 그 뒤에 붙은 `rows`(위치 `ats`)를 이은 `(답, 자리)` — 꼬리를 처음부터 다시 읽은
+    것과 같다. 흔한 줄(도는 턴의 도구 호출과 결과와 글, 턴의 끝, 닫힌 턴 뒤의 새 글)만 잇고, 그 밖의 줄이 있으면 None 이다(다시 읽는다)."""
+    if marks is None:
+        return None
+    start, end, turn = s.turn_start, s.turn_end, s.turn_kind
+    last_ts, tool, say, last_text, spoken, owner, marks = s.last_ts, s.tool, s.say, s.last_text, s.spoken, s.owner, dict(marks)
+    for r, at in zip(rows, ats):
+        kind, ts, going = r.get("type"), str(r.get("timestamp") or ""), end is None and (start is not None or turn != "")
+        if r.get("timestamp"):
+            last_ts, marks["ts"] = r["timestamp"], at
+        if kind == PROCESS_END or kind == "queue-operation" and not going and r.get("reason") == "absorbed_mid_turn":
+            return None
+        if kind == "session-owner":
+            owner, marks["owner"] = owner_of([r]), at
+        if _stray(r):
+            return None
+        if not _wanted(r):
+            continue
+        if kind == "system":
+            if r.get("subtype") in ("informational", DRIVER_NOTE):
+                return None                     # 붙들림 표지, 턴 밖에서 한 말
+            if r.get("subtype") == "turn_duration" and going:
+                end = ts
+            continue
+        if kind == "attachment":
+            if not going and _attachment(r).get("type") == "queued_command":
+                return None                     # 턴을 열 수 있다
+            continue
+        _talk, uses, said = _shape(r)
+        results = _blocks(r, "tool_result")
+        if kind == "user" and r.get("toolUseResult") is None and not results:
+            if going or uses or "\n".join(_texts(r)).strip().startswith(INTERRUPT_HEAD):
+                return None                     # 도는 턴에 온 글은 새 턴일 수도 아닐 수도 있다
+            start, end, turn, marks["turn"] = ts, None, "", at
+        elif not going or kind == "assistant" and (
+                results or r.get("isApiErrorMessage") is True or any(str(b.get("name") or "") == ASK_TOOL for b in uses)):
+            return None
+        if tool is not None and any(b.get("tool_use_id") == tool["id"] for b in results):
+            tool = None
+            del marks["use"]
+        if uses:
+            b = uses[-1]
+            tool = {"id": b.get("id"), "name": str(b.get("name") or ""), "input": b.get("input") or {}, "ts": ts}
+            marks["use"] = at
+        mine = kind == "assistant"
+        say, last_text, spoken, marks["talk"] = mine and said, mine and bool(_texts(r)), not mine, at
+        if mine and (uses or said):
+            marks["entry"] = at
+    return s._replace(last_ts=last_ts, tool=tool, open_name=tool["name"] if tool else None, turn_start=start, turn_end=end, turn_kind=turn,
+                      say=say, last_text=last_text, spoken=spoken, owner=owner), marks
 
 
 def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm_open=False, perm_answered=False, pending=False,
              waking_t0=None, stop=False, killing=False, machine=None, want=None):
-    """세션이 지금 하는 일 한 줄의 판정(이슈 #2112 설계 5.2). 위에서부터 먼저 맞는 것이 이긴다.
+    """줄에서 바로 재는 `now_of`."""
+    return now_of(tail_state(rows), reg=reg, has_file=has_file, ask_state=ask_state, perm_pending=perm_pending, perm_open=perm_open,
+                  perm_answered=perm_answered, pending=pending, waking_t0=waking_t0, stop=stop, killing=killing, machine=machine, want=want)
+
+
+def now_of(s, *, reg, has_file=True, ask_state="", perm_pending=False, perm_open=False, perm_answered=False, pending=False,
+           waking_t0=None, stop=False, killing=False, machine=None, want=None):
+    """세션이 지금 하는 일 한 줄의 판정(이슈 #2112 설계 5.2). `s` 는 `TailState`. 위에서부터 먼저 맞는 것이 이긴다.
     `perm_open` 은 이 세션(그 안의 subagent 포함)의 권한 요청이 승인 화면에서 답을 기다리나 — 등록부가 `busy` 여도 `perm` 이다(이슈
     #20020). `perm_pending` 은 그 요청이 닫혔어도 보기를 그릴 행이 있나, `perm_answered` 는 방금 답을 받아 등록부의 기다림이 늦었나다.
     `reg` 는 그 세션 레지스트리 행(`status`·`status_at`·`waiting_for`), `{}` 는 산 행 없음, None 은 못 읽음. `waking_t0` 는 이 세션의
@@ -1250,8 +1611,7 @@ def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm
                 **kw}
 
     def busy(sub):
-        tn = (turns(rows) or [None])[-1]
-        t0 = _ms(tn["start"]) if tn and tn["end"] is None and tn["key"] != "tail" and not tn["proc_end"] else None
+        t0 = _ms(s.turn_start) if s.turn_end is None and not s.turn_kind else None
         return K("busy", tool=t, turn_t0=t0 if t0 is not None else (reg.get("status_at") or None), sub=sub)
 
     if reg is None:
@@ -1259,10 +1619,10 @@ def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm
     if not reg:
         if waking_t0 is not None:
             return K("waking", at=waking_t0)
-        return K("gone", at=_ms(_last_ts(rows))) if has_file else K("new")
+        return K("gone", at=_ms(s.last_ts)) if has_file else K("new")
     if waking_t0 is not None:
         return K("waking", at=waking_t0)
-    t, st = open_tool_at(rows), reg.get("status") or ""
+    t, st = s.tool, reg.get("status") or ""
     if t and t["name"] == ASK_TOOL:
         return K("card", tool=t)
     if perm_open:
@@ -1273,16 +1633,15 @@ def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm
         if t:
             return K("perm" if perm_pending else "perm_term", tool=t)
         return K("perm_term" if perm_wait(st, reg.get("waiting_for")) else "wait")
-    if st == "idle" and ask_state == "blocked" and _ends_with_say(rows):
-        if (machine or want == "") and not (_held(rows) or limit_case(rows) or late_card(rows)):
+    if st == "idle" and ask_state == "blocked" and s.say:
+        if (machine or want == "") and not (s.held or s.limit or s.late):
             return busy("kill") if killing else K(machine.kind, wait=machine) if machine else K("still")
-        if not limit_case(rows):          # 한도·로그인 끊김 글로 선 세션은 물음이 아니라 아래 한도 갈래다(이슈 #20290, `block` 차례)
+        if not s.limit:                   # 한도·로그인 끊김 글로 선 세션은 물음이 아니라 아래 한도 갈래다(이슈 #20290, `block` 차례)
             return K("ask")
-    if _held(rows):
+    if s.held:
         return K("held")
-    lim = limit_case(rows)          # 로그인 끊김도 같은 갈래(이슈 #20290)
-    if lim and not (st == "busy" and _spoken_after_limit(rows)):
-        return K("limit", limit=lim)
+    if s.limit and not (st == "busy" and s.spoken):          # 로그인 끊김도 같은 갈래(이슈 #20290)
+        return K("limit", limit=s.limit)
     if st == "busy" and stop:
         return busy("stop")
     if killing:
@@ -1292,9 +1651,7 @@ def now_line(rows, *, reg, has_file=True, ask_state="", perm_pending=False, perm
     if st == "idle":
         # 마지막 턴이 닫혔을 때만(turn_duration 또는 Esc 행) 그 끝 시각 — 끝 행이 아직 안 쓰였으면(등록부가 먼저 idle)
         # 앞 턴의 끝 시각이 아니라 시각 없음이다(R29·Task 11 (b)). 끝 행이 오면 기록 stat 이 도장을 움직여 다시 그린다.
-        tn = (turns(rows) or [None])[-1]
-        return K("idle", at=_ms(tn["end"]["ts"]) if tn and tn["end"] else None, pending=pending,
-                 sub="stopped" if stop else "")
+        return K("idle", at=_ms(s.turn_end), pending=pending, sub="stopped" if stop else "")
     return K("shell" if st == "shell" else "unknown")
 
 
@@ -1408,44 +1765,55 @@ def scan(path):
         f = open(path, encoding="utf-8", errors="replace")
     except (OSError, TypeError):
         return None
-    cards, opened, skills, agents, writes = [], {}, [], [], []
-    first = last = ""
     with f:
-        for line in f:
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            if not _wanted(r):
-                continue
-            ts = str(r.get("timestamp") or "")
-            if ts:
-                first = first or ts
-                last = ts
-            for b in _blocks(r, "tool_use"):
-                name, inp = str(b.get("name") or ""), b.get("input") or {}
-                if name == ASK_TOOL and b.get("id") and b["id"] not in opened \
+        return scan_more(None, f)
+
+
+def scan_more(got, lines):
+    """앞서 읽은 답 `got`(`scan` 꼴, 처음이면 None)에 그 뒤의 줄 글 `lines` 를 더한 답 — 처음부터 읽은 답과 같다. `got` 은 고치지 않는다."""
+    got = got or {"cards": [], "skills": [], "agents": [], "writes": [], "first": "", "last": ""}
+    skills, agents, writes, first, last = *(list(got[k]) for k in ("skills", "agents", "writes")), got["first"], got["last"]
+    # 열린 카드는 답도 되물음도 없는 것이다. 닫은 줄에 시각이 없으면 `close` 가 비어 그것으로는 못 가른다
+    cards = [c for c in got["cards"] if c["rejected"] or c["answers"] is not None]
+    opened = {c["id"]: dict(c) for c in got["cards"] if not c["rejected"] and c["answers"] is None}
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not _wanted(r):
+            continue
+        ts = str(r.get("timestamp") or "")
+        if ts:
+            first = first or ts
+            last = ts
+        for b in _blocks(r, "tool_use"):
+            name, inp = str(b.get("name") or ""), b.get("input") or {}
+            if name == ASK_TOOL:
+                if b.get("id") and not isinstance(b["id"], (dict, list)) and b["id"] not in opened \
                         and all(c["id"] != b["id"] for c in cards):
                     opened[b["id"]] = {"id": b["id"], "open": ts, "close": "", "input": inp,
                                        "answers": None, "rejected": False}
-                elif name == SKILL_TOOL:
-                    skills.append({"at": ts, "name": str(inp.get("skill") or "")})
-                elif name == AGENT_TOOL:
-                    agents.append({"at": ts, "type": str(inp.get("subagent_type") or ""),
-                                   "bg": bool(inp.get("run_in_background"))})
-                elif name == WRITE_TOOL and inp.get("file_path"):
-                    writes.append({"at": ts, "path": str(inp["file_path"])})
-            for b in _blocks(r, "tool_result"):
-                c = opened.pop(b.get("tool_use_id"), None)
-                if c is None:
-                    continue
-                c["close"] = ts
-                tur = r.get("toolUseResult")
-                if b.get("is_error") or not isinstance(tur, dict):
-                    c["rejected"] = True
-                else:
-                    c["answers"] = tur.get("answers") or {}
-                cards.append(c)
+            elif not isinstance(inp, dict):
+                continue
+            elif name == SKILL_TOOL:
+                skills.append({"at": ts, "name": str(inp.get("skill") or "")})
+            elif name == AGENT_TOOL:
+                agents.append({"at": ts, "type": str(inp.get("subagent_type") or ""),
+                               "bg": bool(inp.get("run_in_background"))})
+            elif name == WRITE_TOOL and inp.get("file_path"):
+                writes.append({"at": ts, "path": str(inp["file_path"])})
+        for b in _paired(r, "tool_result"):
+            c = opened.pop(b.get("tool_use_id"), None)
+            if c is None:
+                continue
+            c["close"] = ts
+            tur = r.get("toolUseResult")
+            if b.get("is_error") or not isinstance(tur, dict):
+                c["rejected"] = True
+            else:
+                c["answers"] = tur.get("answers") or {}
+            cards.append(c)
     cards.extend(opened.values())
     cards.sort(key=lambda c: c["open"])
     return {"cards": cards, "skills": skills, "agents": agents, "writes": writes,

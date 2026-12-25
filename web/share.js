@@ -82,18 +82,20 @@
   }
   function isPic(f){return /^image\//.test(f.type||'')&&!/hei[cf]/i.test(f.type||'');}
   function ext(name){var m=/\.([A-Za-z0-9]{1,5})$/.exec(name);return m?m[1].toUpperCase():'';}
-  /* 자리의 글자 → 갈래와 초안 열쇠 */
+  /* 자리의 글자 → 갈래와 초안 열쇠(결정이면 이슈 번호) */
   function place(to){
     var m;
     if(to==='newtalk'||to==='newissue')return {k:to};
     if(/^file:/.test(to))return {k:'file'};
-    if((m=/^(\d+)\.\d+$/.exec(to)))return {k:'dec',key:'talk:dc:'+m[1]};
+    if((m=/^(\d+)\.\d+$/.exec(to)))return {k:'dec',key:m[1]};
     return {k:'talk',key:String(to)};
   }
   window.wdSharePick={_p:{addText:addText,cutText:cutText,marksOf:marksOf,dropMarks:dropMarks,leftText:leftText,sayText:sayText,tiles:tiles,josa:josa,place:place}};
 
   var root=document.getElementById('share');
   if(!root)return;
+
+  var DR=window.esqDecSend.draft;
 
   /* ── 저장소 ── */
   function local(){try{return window.localStorage;}catch(e){return null;}}
@@ -149,14 +151,11 @@
     if(!o.f.length)delete o.f;
     write(NEWK,o.t||o.f||o.g?JSON.stringify(o):null);
   }
-  function setDec(key,did,f){
-    var S=tab(),all=null,d;
-    try{all=JSON.parse(S.getItem(key)||'null');}catch(e){}
-    if(!all||typeof all!=='object')all={};
-    d=all[did]||{sel:null,touched:false,fill:{},mode:'',text:''};
+  /* 결정 — 초안은 결정 카드와 행 판이 읽는 하나다(web/decsend.js `draft`). 저장소에 못 적으면 자리로 옮긴 뒤 사라지니 던진다 */
+  function setDec(iid,did,f){
+    var d=DR.load(iid)[did]||{sel:null,touched:false,fill:{},mode:''};
     d.text=f(String(d.text||''));
-    if(d.sel||d.mode||d.text)all[did]=d;else delete all[did];
-    if(Object.keys(all).length)S.setItem(key,JSON.stringify(all));else S.removeItem(key);
+    if(DR.save(iid,did,d)===false)throw new Error('full');
   }
   function putFiles(r,files){
     var p=place(r.to);
@@ -164,7 +163,7 @@
     if(p.k==='file')return store('readwrite',function(st){st.put({to:r.to,at:Date.now(),files:files},'share:file');});
     /* 글 초안에 이름이 없으면 새 대화 화면이 안 되살린 옛 파일이다 — 그 뒤에 잇지 않는다 */
     if(p.k==='newtalk')return turn('new',function(v){return {at:Date.now(),files:(freshOf(read(NEWK),Date.now()).f&&v?list(v.files):[]).concat(files)};});
-    if(p.k==='dec')return turn(p.key,function(v){v=v&&typeof v==='object'?v:{};v[r.did]=list(v[r.did]).concat(files);return v;});
+    if(p.k==='dec')return DR.putFiles(p.key,r.did,function(v){return v.concat(files);});
     return turn(p.key,function(v){return list(v).concat(files);});
   }
   function putText(r,files,text){
@@ -187,12 +186,7 @@
     }
     if(p.k==='file')done=store('readwrite',function(st){st['delete']('share:file');}).catch(fail);
     else if(marks.length&&p.k==='newtalk')done=turn('new',function(v){left=dropMarks(v&&list(v.files),marks);return left.length?{at:v.at,files:left}:undefined;}).catch(fail);
-    else if(marks.length&&p.k==='dec')done=turn(p.key,function(v){
-      if(!v||typeof v!=='object')return undefined;
-      v[r.did]=dropMarks(list(v[r.did]),marks);
-      if(!v[r.did].length)delete v[r.did];
-      return Object.keys(v).length?v:undefined;
-    }).catch(fail);
+    else if(marks.length&&p.k==='dec')done=DR.putFiles(p.key,r.did,function(v){return dropMarks(v,marks);}).catch(fail);
     else if(marks.length)done=turn(p.key,function(v){return some(dropMarks(list(v),marks));}).catch(fail);
     return done.then(function(){
       try{
@@ -204,15 +198,11 @@
     });
   }
   function unlend(){var N=window.WdNewIssue;return !N||N.unlend();}
-  /* 새 이슈 창 — 이 문서에서 닫은 것은 창 속(web/newissue.js `lent`)이 이미 뺐다. 창을 둔 채 문서를 새로 읽었으면 탭에 남은 글과 개수에서 뺀다 */
+  /* 새 이슈 창 — 이 문서에서 닫은 것은 창 속(web/newissue.js `lent`)이 이미 뺐다. 창을 둔 채 문서를 새로 읽었으면 남겨 둔 글과 개수(web/newdraft.js)에서 뺀다 */
   function dropNew(r){
-    var S=tab(),t,n;
-    try{
-      t=cutText(S.getItem('wd-new-draft'),r.text);
-      if(t.trim())S.setItem('wd-new-draft',t);else S.removeItem('wd-new-draft');
-      n=(+S.getItem('wd-new-files')||0)-(r.marks||[]).length;
-      if(n>0)S.setItem('wd-new-files',String(n));else S.removeItem('wd-new-files');
-    }catch(e){}
+    var N=window.wdNewDraft,t=cutText(N.get(N.TEXT),r.text);
+    N.set(N.TEXT,t.trim()?t:null);
+    N.set(N.FILES,Math.max(0,(+N.get(N.FILES)||0)-(r.marks||[]).length)||null);
   }
 
   /* ── 앱이 든 것 ── */

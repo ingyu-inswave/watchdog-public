@@ -5,6 +5,7 @@
 뿌리 class 에 `talk` 가 있고 `data-flow` 가 흐름 주소인 변형(`bootTalk`)만 여기 둔다. node 가 없으면 건너뛴다.
 """
 import json
+import re
 
 import sessionchat_data as sd
 import ui
@@ -25,11 +26,12 @@ function bootTalk(src, opts){
   if (opts.pre) opts.pre(o);                         // 묶기 전에 자리를 더 둔다(시트 등)
   w.win.scBind(o.root);
   w.one = o;
-  /* 올리는 중·실패 말풍선 — `.tk-pend` 의 자식 수, 첫 말풍선의 손잡이 누르기(`data-p` 가 그 말풍선 차례) */
+  /* 올리는 중·실패 말풍선 — `.tk-pend` 의 자식 수, 첫 말풍선의 조작(`undo`·`again`·`resend`). 누름과 메뉴는 `web/sentact.js` 몫이라
+     (`tests/test_sentact_js.py`) 여기서는 그것이 부르는 손을 바로 부른다 */
   w.pendCount = function(){ return o.pend.children.length; };
   w.clickPend = function(act){
     var p = (o.pend.children[0].dataset.k || '').replace(/^p:/, '');
-    return press(w, {'data-act': act, 'data-p': p});
+    return w.one.root.scApi.pend(p, act);
   };
   return w;
 }
@@ -308,6 +310,33 @@ def test_lock_swaps_send_for_launch_link_and_back():
     assert r["open"] == [False, False, False, True, "다음 회차에 보낼 글"]
 
 
+def test_other_pc_session_locks_the_composer_with_the_reason():
+    """다른 PC 의 세션(이슈 #20676) — 띄우기 링크 없이 까닭만 서고 보내기도 끌어 놓기도 안 간다. 닿지 않게 되면 잠긴 채 까닭 글이 바뀌고,
+    이 PC 의 세션으로 바뀌면 모두 풀린다. 세션이 없는 잠금으로 바뀌면 그 안내와 띄우기 링크가 선다."""
+    r = _run("""var w = bootTalk(SRC), o = {};
+      function away(stamp, pc, why){ return tfrag(stamp, '', 'away').replace(' data-lock=', ' data-at-pc="' + pc + '" data-lock-why="' + why + '" data-ph="보낼 수 없다" data-lock='); }
+      function links(){ return w.one.form.children.filter(function(c){ return c.tagName === 'A' && !c.hidden; }).length; }
+      function note(){ var n = w.one.form.children.filter(function(c){ return /tk-lock/.test(c.className || ''); })[0]; return n && !n.hidden ? n.textContent : null; }
+      function shot(){ return [w.one.ta.disabled, w.one.pick.disabled, w.one.btn.hidden, links(), note()]; }
+      w.reply(w.lastLoad(), 200, away('s1', 'w1', '볼 수만 있다')); await flush();
+      o.away = shot();
+      w.one.ta.value = '글'; w.emit(w.one.form, 'submit'); o.posts = w.posts().length + w.xhrs.length;
+      w.reply(w.lastLoad(), 200, away('s2', 'w1', 'w1 이 닿지 않는다')); await flush();
+      o.lost = shot();
+      w.reply(w.lastLoad(), 200, tfrag('s3', '', 'none')); await flush();
+      o.none = shot();
+      w.reply(w.lastLoad(), 200, away('s4', 'w1', '볼 수만 있다')); await flush();
+      o.again = shot();
+      w.reply(w.lastLoad(), 200, tfrag('s5')); await flush();
+      o.open = shot();
+      return o;""")
+    assert r["away"] == [True, True, True, 0, "볼 수만 있다"] and r["posts"] == 0
+    assert r["lost"] == [True, True, True, 0, "w1 이 닿지 않는다"]
+    assert r["none"] == [True, True, True, 1, "보낼 세션이 없다"]
+    assert r["again"] == [True, True, True, 0, "볼 수만 있다"]
+    assert r["open"] == [False, False, False, 0, None]
+
+
 def test_relay_confirm_holds_the_composer_and_stage_placeholder():
     """새 세션으로 넘어가기(이슈 #20300 판단 7·9) — 확인 칸이 선 동안(`scApi.relayConfirm`) 보내기는 POST 없이 확인 단추로 초점만 옮기고
     (`tkRelay.focusGo`), 보내기 단추는 `aria-disabled`·`tk-off`, 글 칸 안내는 확인 칸이 준 글이다. 걷히면 되돌린다. 넘기는 단계
@@ -325,13 +354,13 @@ def test_relay_confirm_holds_the_composer_and_stage_placeholder():
       o.parts = api.parts();
       api.relayConfirm(false);
       o.off = [w.one.btn.getAttribute('aria-disabled'), w.one.btn.classList.contains('tk-off'), w.one.ta.placeholder];
-      api.clearSent({text: '첫 글', files: [], kf: []}); o.cleared = w.one.ta.value;
+      api.clearSent({text: '첫 글', files: [], kf: [], swap: ''}); o.cleared = w.one.ta.value;
       w.reply(w.lastLoad(), 200, tfrag('s2').replace('data-block="idle"', 'data-block="frelay"')); await flush();
       o.stage = w.one.ta.placeholder;
       return o;""")
     assert r["on"] == [0, 1, "true", True, "3회차의 첫 글 — 안 써도 된다"]
     assert r["ctrlS"] == [0, 2, True, "첫 글"]
-    assert r["parts"] == {"text": "첫 글", "files": [], "kf": []}
+    assert r["parts"] == {"text": "첫 글", "files": [], "kf": [], "swap": ""}
     assert r["off"] == [None, False, "세션에 보낼 글"] and r["cleared"] == ""
     assert r["stage"] == "다음 회차에 보낼 글"
 
@@ -641,7 +670,7 @@ def test_pending_bubble_survives_repaint_and_leaves_when_the_server_line_lands()
 def test_withdraw_puts_text_back():
     r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
       w.one.ta.value = '돌아올 글'; w.emit(w.one.form, 'submit'); w.xhrs[0].fail(); await flush();
-      w.clickPend('pend-withdraw'); return {ta: w.one.ta.value, n: w.pendCount()};""")
+      w.clickPend('again'); return {ta: w.one.ta.value, n: w.pendCount()};""")
     assert r == {"ta": "돌아올 글", "n": 0}
 
 
@@ -688,21 +717,22 @@ def test_chips_show_preview_or_size_with_a_remove_button_and_a_total():
 
 def test_send_posts_by_xhr_and_shows_the_upload_bubble_at_once():
     """판단 36 — 보내기는 XMLHttpRequest 로 같은 POST(`Accept: application/json`). 누르는 즉시 `.tk-pend` 에 말풍선(열쇠 `p:<n>`,
-    「올리는 중 0.0MB / 7.0MB」, 그림마다 막대, [올리기 그만]), 입력칸과 칩은 곧바로 빈다. fetch POST 는 없다."""
+    「올리는 중 0%」, 그림마다 막대, 취소 그림), 입력칸과 칩은 곧바로 빈다. fetch POST 는 없다."""
     r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
       w.one.ta.value = '오류 화면'; pickFiles(w, pics()); w.emit(w.one.form, 'submit');
       var x = w.xhrs[0], b = w.one.pend.children[0];
       var o = {req: [x.method, x.url, x.headers.Accept], parts: x.body.parts.map(function(p){ return p[0] + '=' + p[1]; }),
                posts: w.posts().length, ta: w.one.ta.value, prev: w.one.prev.children.length, k: b.dataset.k, cls: b.className,
-               up: b.innerHTML.indexOf('올리는 중 <span class="tk-upn">0.0MB</span> / 7.0MB') >= 0,
-               bars: b.innerHTML.split('class="bar"').length - 1, abort: b.innerHTML.indexOf('data-act="pend-abort"') >= 0,
+               up: b.innerHTML.indexOf('올리는 중 <span class="tk-upn">0</span>%') >= 0,
+               bars: b.innerHTML.split('class="bar"').length - 1, abort: b.innerHTML.indexOf('data-sa="undo"') >= 0,
                txt: b.innerHTML.indexOf('오류 화면') >= 0};
       x.progress(4 * MB, 7 * MB + 1000);
       x.respond(200, JSON.stringify({ok: true, mid: 'c1', state: 'sent'})); await flush();
-      o.sent = [w.pendCount(), b.innerHTML.indexOf('7.0MB</span> / 7.0MB') >= 0, b.innerHTML.indexOf('pend-abort') < 0,
+      o.sent = [w.pendCount(), b.innerHTML.indexOf('<div class="sa-line">보내는 중</div>') >= 0, b.innerHTML.indexOf('data-sa="stop"') >= 0,
                 b.innerHTML.split('width:100%').length - 1];
       return o;""", _FILES)
     assert r["req"] == ["POST", "/issues/7/sessionchat", "application/json"]
+    assert re.fullmatch("once=[0-9a-f]{20}", r["parts"].pop(3))                  # 답을 못 받으면 같은 열쇠로 되묻는다(이슈 #20705)
     assert r["parts"] == ["token=tok", f"sid={sd.SID}", "text=오류 화면", "img=a.jpg", "img=b.jpg"]
     assert r["posts"] == 0 and r["ta"] == "" and r["prev"] == 0
     assert r["k"] == "p:1" and r["cls"] == "ln mine pend"
@@ -711,22 +741,22 @@ def test_send_posts_by_xhr_and_shows_the_upload_bubble_at_once():
 
 
 def test_failure_without_mid_offers_resend_with_the_same_form_and_withdraw():
-    """판단 37 — mid 없는 실패(4xx·5xx·네트워크)는 그 말풍선이 「전달 안 됨 · {까닭}」 + [다시 보내기]·[거두기](테두리 `--danger` 는
+    """판단 37 — mid 없는 실패(4xx·5xx·네트워크)는 그 말풍선이 「전달 안 됨 · {까닭}」 + 점 셋(다시 쓰기·다른 대화로·다시 보내기, 테두리 `--danger` 는
     `bad`). 다시 보내기는 같은 FormData 를 새 요청으로 올린다. 1초 갱신이 와도 말풍선은 남는다."""
     r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
       w.one.ta.value = '글'; pickFiles(w, pics()); w.emit(w.one.form, 'submit');
       w.xhrs[0].respond(400, JSON.stringify({error: '파일이 너무 크다'})); await flush();
       var b = w.one.pend.children[0], o = {};
-      o.bad = [b.className, b.innerHTML.indexOf('전달 안 됨 · <span class="why">파일이 너무 크다</span>') >= 0,
-               b.innerHTML.indexOf('data-act="pend-resend"') >= 0, b.innerHTML.indexOf('data-act="pend-withdraw"') >= 0,
+      o.bad = [b.className, b.innerHTML.indexOf('<div class="sa-line bad">전달 안 됨 · 파일이 너무 크다</div>') >= 0,
+               b.innerHTML.indexOf('role="menuitem" data-sa="resend"') >= 0, b.innerHTML.indexOf('role="menuitem" data-sa="again"') >= 0,
                b.innerHTML.indexOf('class="bar"') < 0];
       w.reply(w.lastLoad(), 200, tfrag('s2')); await flush();
       o.kept = w.pendCount();
       w.xhrs[0].fail();
-      w.clickPend('pend-resend');
-      o.again = [w.xhrs.length, w.xhrs[1].body === w.xhrs[0].body, b.className, b.innerHTML.indexOf('pend-abort') >= 0];
+      w.clickPend('resend');
+      o.again = [w.xhrs.length, w.xhrs[1].body === w.xhrs[0].body, b.className, b.innerHTML.indexOf('data-sa="undo"') >= 0];
       w.xhrs[1].fail(); await flush();
-      o.net = b.innerHTML.indexOf('전달 안 됨 · <span class="why">관제소에 닿지 못했다</span>') >= 0;
+      o.net = b.innerHTML.indexOf('<div class="sa-line bad">전달 안 됨 · 관제소에 닿지 못했다</div>') >= 0;
       return o;""", _FILES)
     assert r["bad"] == ["ln mine pend bad", True, True, True, True]
     assert r["kept"] == 1
@@ -740,7 +770,7 @@ def test_abort_returns_text_and_files_in_front_of_what_was_typed_since():
     r = _run("""var w = bootTalk(SRC); w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
       w.one.ta.value = '먼저 글'; pickFiles(w, pics()); w.emit(w.one.form, 'submit');
       w.one.ta.value = '새 글';
-      w.clickPend('pend-abort');
+      w.clickPend('undo');
       var o = {aborted: w.xhrs[0].aborted, n: w.pendCount(), ta: w.one.ta.value, chips: w.one.prev.children.length};
       w.xhrs[0].respond(200, JSON.stringify({ok: true, mid: 'c2'})); await flush();
       o.late = w.pendCount();
@@ -935,7 +965,7 @@ def test_sheet_pick_wins_over_the_fragment_sid():
 
 
 def test_failed_with_mid_turns_red_stays_and_resends_by_mid():
-    """최종 리뷰 I3 — 502 `failed` + mid(인계 중 새 세대 소켓 없음)는 곧바로 「전달 안 됨 · 까닭」 + [다시 보내기]·[거두기]. 그 실이
+    """최종 리뷰 I3 — 502 `failed` + mid(인계 중 새 세대 소켓 없음)는 곧바로 「전달 안 됨 · 까닭」 + 점 셋(다시 보내기·다시 쓰기). 그 실이
     대화를 안 그려 서버 줄이 안 서도 30초 뒤에 걷히지 않는다. [다시 보내기]는 같은 FormData 를 다시 올리지 않고 #2112 `resend`
     (그 글을 쓴 sid·mid)로 보낸다. 다시 보낸 글이 받히면 그 새 mid 의 줄이 설 때 걷힌다."""
     r = _run("""var w = bootTalk(SRC), o = {};
@@ -943,14 +973,14 @@ def test_failed_with_mid_turns_red_stays_and_resends_by_mid():
       w.one.ta.value = '다음 회차에'; w.emit(w.one.form, 'submit');
       w.xhrs[0].respond(502, JSON.stringify({error: '다음 회차가 아직 안 떴다', mid: 'c3', state: 'failed'})); await flush();
       var b = w.one.pend.children[0];
-      o.bad = [b.className, b.innerHTML.indexOf('전달 안 됨 · <span class="why">다음 회차가 아직 안 떴다</span>') >= 0,
-               b.innerHTML.indexOf('data-act="pend-resend"') >= 0, b.innerHTML.indexOf('data-act="pend-withdraw"') >= 0];
+      o.bad = [b.className, b.innerHTML.indexOf('<div class="sa-line bad">전달 안 됨 · 다음 회차가 아직 안 떴다</div>') >= 0,
+               b.innerHTML.indexOf('role="menuitem" data-sa="resend"') >= 0, b.innerHTML.indexOf('role="menuitem" data-sa="again"') >= 0];
       w.tick(31000); w.reply(w.lastLoad(), 200, sfrag('s2', SID, '')); await flush();
       o.kept = w.pendCount();
-      w.clickPend('pend-resend');
+      w.clickPend('resend');
       var post = w.posts()[w.posts().length - 1];
       o.resend = [post.o.method, post.url, post.o.body.indexOf('sid=' + SID) >= 0, post.o.body.indexOf('mid=c3') >= 0,
-                  w.xhrs.length, b.className, b.innerHTML.indexOf('pend-abort') < 0];
+                  w.xhrs.length, b.className, b.innerHTML.indexOf('data-sa="undo"') >= 0];
       w.reply(post, 200, JSON.stringify({ok: true, state: 'sent', mid: 'c8'})); await flush();
       o.sent = [w.pendCount(), b.className];
       w.reply(w.lastLoad(), 200, sfrag('s3', SID, '').replace('<div class="sc-log">',
@@ -971,7 +1001,7 @@ def test_failed_bubble_resends_to_the_sid_the_server_wrote_the_row_under():
       w.reply(w.lastLoad(), 200, sfrag('s1', SID, '')); await flush();
       w.one.ta.value = '인계 중'; w.emit(w.one.form, 'submit');
       w.xhrs[0].respond(502, JSON.stringify({error: '세션에 못 보냈다: 끊김', mid: 'c9', state: 'failed', sid: SID2})); await flush();
-      w.clickPend('pend-resend');
+      w.clickPend('resend');
       var post = w.posts()[w.posts().length - 1];
       return {url: post.url, sid: post.o.body.split('&').filter(function(x){ return /^sid=/.test(x); })[0],
               mid: post.o.body.indexOf('mid=c9') >= 0, recv: w.one.sel.value};""", _SIDF)
@@ -1165,7 +1195,7 @@ def test_send_button_turns_to_stop_while_busy_and_back_when_typing_and_its_tap_s
       var typed = [b.innerHTML, b.classList.contains('tk-stopbtn'), b.getAttribute('data-tip')];
       return {stop: stop, prevented: ev.defaultPrevented, posted: posted, typed: typed};""")
     assert "stop" in r["stop"][0] and "멈춤" in r["stop"][0] and r["stop"][1] is True
-    assert r["stop"][2] == "멈춤 — 도는 도구가 끝나면 세운다"
+    assert r["stop"][2] == "모두 멈춤 — 도는 도구가 끝나면 세운다"
     assert r["prevented"] is True and r["posted"] == ["/issues/7/sessionchat/stop"]      # 지금 줄 [멈춤]과 같은 조작
     assert "send" in r["typed"][0] and "보내기" in r["typed"][0] and r["typed"][1] is False
     assert r["typed"][2] == "이 세션에 글과 파일을 보낸다"                                 # 툴팁도 되돌린다
@@ -1360,7 +1390,7 @@ def test_talk_root_exposes_the_menu_api():
     r = _run("""var w = bootTalk(SRC); var a = w.one.root.scApi;
       return {keys: Object.keys(a).sort(), view: w.win.talkView.get()};""")
     assert r == {"keys": ["body", "clearSent", "compose", "composeHold", "confirmSlot", "earlier", "fill", "fold", "from", "keepCompose",
-                          "kill", "op", "parts", "pends", "post", "reading", "ready", "refresh", "relayConfirm", "state", "toEnd", "toLine", "unfold"],
+                          "kill", "lock", "op", "parts", "pend", "pends", "post", "reading", "ready", "refresh", "relayConfirm", "state", "toEnd", "toLine", "unfold"],
                  "view": "b"}
 
 
@@ -1524,6 +1554,23 @@ def test_model_row_rests_with_the_state_word_while_waking():
     assert r["rest"] == ["true", "깨우는 중", ""]
     assert r["idle"] == [None, "다음 회차 Sonnet high"]
     assert r["off"] == "Sonnet high"
+
+
+def test_other_pc_session_rests_the_menu_rows_and_names_the_reason_on_top():
+    """다른 PC 의 세션(이슈 #20676) — 끄기와 모델 줄은 숨지 않고 쉬며 까닭이 메뉴 맨 위에 선다. 누르면 아무것도 안 간다. 이 PC 의 세션이면 앞과 같다."""
+    r = _menu_run("""var top = null, w = bootMenu({}, {pre: function(o){ o.menu.insertBefore = function(n){ top = n; }; }}), o = w.one, out = {};
+      function shot(){ return [o.kill.hidden, o.kill.getAttribute('aria-disabled'), o.model.getAttribute('aria-disabled'), top && !top.hidden ? top.textContent : null]; }
+      w.reply(w.lastLoad(), 200, mfrag('s0', 'idle', '')); await flush(); o.root.tkMenu.sync();
+      out.here = shot();
+      w.fire(); w.reply(w.lastLoad(), 200, mfrag('s1', 'idle', '').replace('data-lock=""', 'data-at-pc="w1" data-lock="away" data-lock-why="볼 수만 있다"'));
+      await flush(); o.root.tkMenu.sync();
+      out.away = shot();
+      press(w, {'data-act': 'kill'}); await flush(); out.posts = w.posts().length;
+      w.fire(); w.reply(w.lastLoad(), 200, mfrag('s2', 'idle', '')); await flush(); o.root.tkMenu.sync();
+      out.back = shot();
+      return out;""")
+    assert r["here"] == r["back"] == [False, None, None, None]
+    assert r["away"] == [False, "true", "true", "볼 수만 있다"] and r["posts"] == 0
 
 
 def test_model_row_names_the_reserved_round_as_it_will_run():
@@ -2060,7 +2107,7 @@ def test_menu_opens_on_tap_when_turn():
     assert r["closed"] == [True, False]
     assert r["key"] == [False, 0]
     assert r["long"] is True
-    assert r["sent"] == [1, "after", "이것도 봐 줘", True, False]
+    assert r["sent"] == [1, "after", "이것도 봐 줘", True, True]          # 열쇠는 어느 때로 보내든 싣는다(이슈 #20705)
 
 
 def test_menu_not_opened_when_unknown():
@@ -2333,30 +2380,23 @@ def test_given_moves_only_when_front_and_empty():
     assert r["typing"] == [] and r["hidden"] == []
 
 
-def test_give_and_pass_buttons_post_to_the_secretary():
-    """결정 33·34 — 들고 있는 글 말풍선의 「임시 조수에게 보내기」(`data-act="give"`)와 떴는지 모를 때의 「조수에게 넘기기」
-    (`data-act="pass"`)는 `POST /secretary/<조수>/give|pass`(mid)이고, 답이 오면 흐름을 다시 받고 조수 판을 다시 묻는다. 준 글은
-    뜨면 그 대화로 넘어간다(결정 31)."""
+def test_pass_button_posts_to_the_secretary():
+    """결정 34 — 떴는지 모를 때의 「조수에게 넘기기」(`data-act="pass"`)는 `POST /secretary/<조수>/pass`(mid)이고, 답이 오면 흐름을 다시
+    받고 조수 판을 다시 묻는다. 「임시 조수에게 보내기」는 점 셋의 줄이다(`tests/test_sentact_js.py` `test_give_from_the_menu_goes_to_the_temp_talk`)."""
     r = _sec_run("""var w = secBoot('sec'), o = w.one, out = {};
       w.reply(w.lastLoad(), 200, sfrag('s1', 'busy')); await flush();
-      press(w, {'data-act': 'give', 'data-mid': 'm5'}); await flush();
+      press(w, {'data-act': 'pass', 'data-mid': 'm5'}); await flush();
       var p = w.posts()[0];
-      out.give = [p.url, String(p.o.body)];
+      out.pass = [p.url, String(p.o.body)];
       var n = w.loads().length;
       w.reply(p, 200, JSON.stringify({ok: true, state: 'temp', mid: 'm5', chat_id: 4})); await flush();
       out.after = [w.loads().length > n, w.S.asks];
       press(w, {'data-act': 'pass', 'data-mid': 'bad mid'});
       out.bad = w.posts().length;
-      press(w, {'data-act': 'pass', 'data-mid': 'm6'}); await flush();
-      out.pass = w.posts()[1].url;
-      w.fire(); w.reply(w.lastLoad(), 200, sfrag('s2', 'busy', 'data-lock="" data-given="m5:44"')); await flush();
-      out.moved = w.L.replaced.slice();
       return out;""")
-    assert r["give"] == ["/secretary/7/give", "token=tok&mid=m5"]
+    assert r["pass"] == ["/secretary/7/pass", "token=tok&mid=m5"]
     assert r["after"] == [True, 1]
     assert r["bad"] == 1
-    assert r["pass"] == "/secretary/7/pass"
-    assert r["moved"] == ["/secretary/44"]
 
 
 def test_drawer_row_plus_count_and_picker_follow_the_board():

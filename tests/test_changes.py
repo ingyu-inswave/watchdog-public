@@ -412,3 +412,35 @@ def test_log_tail_order_and_fresh_query_strip(tmp_path, monkeypatch):
     a, b = log.read_text().splitlines()
     assert a.endswith("GET /fresh hdr_token=N -> 500 via=relay move=page:now,how:open,bf:0,paint:9,ttfb:3"), a
     assert b.endswith("GET /issues?q=1 hdr_token=N -> 200"), b             # 다른 경로는 질의를 그대로 적는다
+
+
+# ── 닿지 않는 PC(이슈 #20676) ───────────────────────────────────────────────
+
+def test_a_pc_going_silent_calls_the_list_once_and_rebuilds(db):
+    p, c = db
+    gone, fired = [], []
+    a, b, done = (tracker.create(c, t, size="S") for t in "가나다")
+    for iid, pc in ((a, "w1"), (b, ""), (done, "w1")):
+        tracker.add_session(c, iid, "t", claude_sid=f"s{iid}", bg_id=f"0000000{iid}", pc=pc)
+    tracker.update(c, done, state="done")
+    c.commit()
+    w = changes.Watcher(p, boot="b0", on_dv=[fired.append], lost=[lambda: list(gone)])
+    assert w.poll() is False
+    n = len(fired)
+    gone.append("w1")
+    assert w.poll() is True and w.since(0, "b0") == {"boot": "b0", "seq": 1, "kinds": ["issues"], "iids": [a]} and len(fired) == n + 1
+    assert not w.poll() and not w.poll() and len(fired) == n + 1          # 끊겨 있는 동안은 조용하다
+    gone.clear()
+    assert w.snap()[0] == ("b0", 2) and len(fired) == n + 2 and w.since(1, "b0")["iids"] == [a]
+
+
+def test_an_unreadable_mirror_does_not_stop_the_db_watch(db):
+    p, c = db
+    iid = tracker.create(c, "가", size="S")
+
+    def bad():
+        raise OSError("못 읽는다")
+    w = changes.Watcher(p, boot="b0", lost=[bad])
+    assert w.poll() is False
+    tracker.update(c, iid, state="doing")
+    assert w.poll() is True and w.stamp()[1] == 1

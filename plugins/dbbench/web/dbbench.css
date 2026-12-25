@@ -268,6 +268,9 @@
 .dbb .dbb-dlg.sm{width:min(420px,calc(100vw - 32px))}
 .dbb .dbb-dh{display:flex;align-items:center;gap:8px;padding:16px 16px 8px}
 .dbb .dbb-dh h2{font-size:var(--dbb-fs-title);font-weight:600;margin:0;flex:1}
+/* 되살린 글의 줄(web/keep.js) — `.dbb button` 의 글자 크기·색이 「비우기」를 덮지 않게 한 번 더 */
+.dbb .dbb-dlg .kp-line{margin:0;padding:0 16px}
+.dbb .dbb-dlg .kp-x{font-size:inherit;color:var(--accent)}
 .dbb .dbb-db{padding:8px 16px 16px;display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
 .dbb .dbb-fl{display:flex;flex-direction:column;gap:4px;min-width:0;margin:0;padding:0;border:0}
 .dbb .dbb-fl.w{grid-column:1/-1}

@@ -191,6 +191,10 @@
       var d=q(f,'input[name=day]');d.focus({preventScroll:true});try{d.showPicker();}catch(x){}
     });
     sync(f);
+    /* 「비우기」는 사건 없이 칸을 되돌린다(web/keep.js) — 되살린 줄이 서고 걷힐 때 단추와 표를 다시 맞춘다 */
+    if(window.MutationObserver)new MutationObserver(function(ms){
+      if(ms.some(function(m){return [].concat([].slice.call(m.addedNodes),[].slice.call(m.removedNodes)).some(function(x){return x.nodeType===1&&x.classList.contains('kp-line');});})){f._tmBad=f._earlyBad=false;sync(f);}
+    }).observe(f,{childList:true});
     setTimeout(function(){f._filling=false;},0);      /* 갈아 끼운 칸이 내는 change 는 거른다(시안 15절) */
   }
 
@@ -212,7 +216,7 @@
   function focusFirst(){
     var i=q(D,'input[name=at]:checked')||q(D,'#rsv-t');if(i)i.focus({preventScroll:true});
   }
-  function fill(html){clearTimeout(slow);D.innerHTML=html;init(D);focusFirst();}
+  function fill(html){clearTimeout(slow);D.innerHTML=html;if(window.wdKeep)window.wdKeep.restore(D);init(D);if(window.wdRecheck&&window.wdRecheck.all)window.wdRecheck.all();focusFirst();}      /* 쓰던 것을 먼저 세워야 창이 그 값으로 말을 맞춘다 */
   function fail(html){
     fill('<div class="rsv-in"><div class="rsv-h"><h2 id="rsv-t" tabindex="-1">예약</h2><a class="rsv-x" data-rs-x href="'+esc(src)+'">닫기</a></div>'
       +(html||'<p class="dgn-fail">예약 창을 읽지 못했다 — 관제소에 닿지 않는다</p>')
@@ -335,6 +339,7 @@
     fetch(f.action,{method:'POST',credentials:'same-origin',body:new URLSearchParams(fd)}).then(function(r){
       return r.json().then(function(j){return {code:r.status,j:j};});
     }).then(function(x){
+      if(x.j.ok&&window.wdKeep)window.wdKeep.done(f);      /* 받아졌다 — 남겨 둔 것을 지운다 */
       if(x.j.ok&&root.closest('.rsv-pg')){location.href=q(root,'[data-rs-x]').href;return;}
       if(x.j.ok||!root.isConnected){said(n,x.j);return;}      /* 답이 오기 전에 창을 닫았으면 거절도 머리 줄에 남긴다 */
       lock(root,false);refuse(f,x.j.said,x.j.field||'');

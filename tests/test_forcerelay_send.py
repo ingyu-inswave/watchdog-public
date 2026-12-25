@@ -157,7 +157,7 @@ def test_scheduled_send_waits_during_mark(conn, tmp_path):
                        resume=lambda *a: pytest.fail("깨웠다"), lookup=lambda sid: {"sock": "/s", "status": "idle"},
                        post=lambda s, b: posts.append(s), sock_exists=lambda p: True, guard=None, on_woke=None,
                        spawn=lambda fn: pytest.fail("깨우기 일"))
-    code, obj = chatsched.deliver(conn, iid, row, sd.SID, d, now=sd.NOW + 3605, via=chatsched.VIA)
+    code, obj = chatsched.deliver(conn, iid, row, sd.SID, d, now=sd.NOW + 3605)
     assert (code, obj) == (409, {"error": forcerelay.MARK_WAIT, "wait": True})
     assert posts == [] and tracker.session_chat_row(conn, iid, row["id"])["state"] == "sched"
 
@@ -425,12 +425,12 @@ def test_resend_during_mark_parks_once(conn):
     (row,) = tracker.parked_chats(conn, iid)
     assert (row["resend_of"], row["text"]) == (old, "잃은 글")
     assert tracker.session_chat_resent(conn, iid, old)
-    assert _resend(conn, iid, "c0000000f", rec) == (200, {"late": "resent"})
+    assert _resend(conn, iid, "c0000000f", rec) == (200, {"late": "resent", "mid": row["mid"]})
     assert len(tracker.parked_chats(conn, iid)) == 1
 
 
 def test_fire_now_during_mark_asks_to_press_again(conn, tmp_path, monkeypatch):
-    """사람이 누른 「지금 보내기」(`via=""`)는 그 행이 저절로 가지 않으니 「다시 눌러라」 글이고 `wait` 가 없다."""
+    """사람이 누른 「지금 보내기」는 그 행이 저절로 가지 않으니 「다시 눌러라」 글이고 `wait` 가 없다."""
     import transcript_data as td
     iid = sd.issue_with_session(conn)
     sd.rows_file(tmp_path, monkeypatch, [td.user("시작"), td.answer("했다")])   # 받는 세션 고르기가 「보관 지남」으로 잠그지 않게

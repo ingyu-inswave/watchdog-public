@@ -362,7 +362,9 @@ def handle_event(form):
     """일정 생성. 실패를 302 로 삼키면 '만들었다'로 읽힌다 — 실패는 화면으로 낸다."""
     argv = build_event_argv(form)
     if argv is None:
-        return 200, "", "/assist"
+        # 돌려보내면 받아진 것으로 읽혀 쓰던 글이 지워진다(web/keep.js) — 빈칸뿐인 제목은 `required` 를 지난다
+        return 200, ui.page("비서·메모", ui.alert("일정을 만들지 않았다", "제목이나 날짜가 비었다.",
+                                              "비서로 돌아가 채워라. 적던 것은 남아 있다."), active="/assist"), ""
     try:
         _run(argv)
     except Exception as e:  # noqa: BLE001 — 어떤 실패든 사람이 보게 낸다
@@ -478,9 +480,9 @@ def _event_form(token):
     종일 칸은 체크박스 줄 관용구 `label.cbline` 이다(#760 G1-3) — 인라인 `label.meta`
     에선 20px 상자와 12px 글자의 기준선이 ~5px 어긋났다. 폰 폭 날짜 줄 규칙(`_EVENT_CSS`)은 비서 화면이 싣는다 — 판·시트로
     복제된 폼도 같은 `.formrow.evwhen` 이라 같이 먹는다."""
-    return (f'<form action="{ui.base()}/assist/event" method="post">'
+    return (f'<form action="{ui.base()}/assist/event" method="post" data-draft="event">'
             f'{ui.hidden("token", token)}'
-            '<input type="text" name="title" placeholder="일정 제목">'
+            '<input type="text" name="title" placeholder="일정 제목" required>'
             '<div class="formrow evwhen">'
             f'<input type="date" name="date" value="{ui.esc(tracker.today_str())}">'
             '<input type="time" name="time_start">'
@@ -735,7 +737,7 @@ def _memo_card(token):
     없어졌을 뿐 여전히 산다)."""
     return ('<div class="card"><div class="card-head">'
             f'<span class="card-title">{ui.icon("sticky_note_2")} 메모</span></div>'
-            f'<form action="{ui.base()}/inbox/new" method="post">'
+            f'<form action="{ui.base()}/inbox/new" method="post" data-draft="inbox">'
             f'{ui.hidden("token", token)}'
             f'<textarea name="text" rows="8" '
             f'placeholder="지금 머릿속에 있는 것 — 인박스에 조각으로 담긴다">'

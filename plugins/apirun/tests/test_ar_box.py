@@ -23,7 +23,8 @@ import ar_box  # noqa: E402
 import ar_conf  # noqa: E402
 import wdhome  # noqa: E402
 
-pytestmark = pytest.mark.skipif(bool(ar_box.why_not()), reason=f"상자를 못 쓰는 머신 — {ar_box.why_not()}")
+REAL_SCOPE = pytest.mark.real_systemd("상자의 메모리 상한이 진짜 scope 에 걸린다 — 자리는 tmp 이고 명령은 가짜 OpenCode 다")
+pytestmark = [pytest.mark.skipif(bool(ar_box.why_not()), reason=f"상자를 못 쓰는 머신 — {ar_box.why_not()}"), REAL_SCOPE]
 
 GIT = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C.UTF-8"}
 PW = dict([("OPENCODE_PASSWORD", "pw")])        # 사전 꼴로 쓰면 커밋 때 비밀값 가림이 값을 바꾼다

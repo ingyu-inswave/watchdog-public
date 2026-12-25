@@ -391,3 +391,27 @@ def test_launch_text_names_the_model_that_really_launches(monkeypatch, tmp_path)
     finally:
         c.close()
     assert got == {"claude": "opus", "api": "fake-big · turbo"}
+
+
+# ── 이슈 #20705 ───────────────────────────────────────────────────────────────
+
+def test_screen_send_is_not_held(monkeypatch):
+    import console
+    got = []
+    monkeypatch.setattr(console.sessionchat, "send", lambda conn, iid, fields, files, **kw: got.append(kw["hold"]) or (200, {}))
+    monkeypatch.setattr(console, "_agents_or_none", lambda: ([], ""))
+    console.sessionchat_send(1, {"sid": [sd.SID], "text": [f"{screensend.HEAD} 봐 줘\n\n화면: /x"]}, [])
+    console.sessionchat_send(1, {"sid": [sd.SID], "text": ["봐 줘"]}, [])
+    assert got == [0.0, 5.0]                                                   # 설계 4.1 — 화면 보내기는 뺀다
+
+
+@pytest.mark.parametrize("text, want", [
+    ("「앞 글」 대신 이 글을 따른다.\n\n고친 글", "고친 글"),
+    ("「앞 글」 대신 이 글을 따른다.\n\n" + screensend.HEAD + " 고친 글", "고친 글"),
+    (screensend.HEAD + " 화면 글", "화면 글"),
+    ("「앞 글」 대신 이 글을 따른다.", ""),
+    ("그냥 글\n둘째 줄", "그냥 글\n둘째 줄"),
+])
+def test_one_line_previews_skip_the_swap_line(text, want):
+    assert screensend.bare(text) == want
+    assert screensend._quote(text) == want.split("\n")[0]

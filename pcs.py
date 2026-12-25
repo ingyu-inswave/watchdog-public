@@ -55,12 +55,14 @@ KIND_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")                        # `fullm
 RUN_ID_RE = re.compile(r"r[0-9]{6}-[0-9]{6}-[0-9a-f]{6}")               # PC 위 실행 id — `fullmatch` 로 쓴다
 _RC_RE = re.compile(r"-?[0-9]{1,3}")
 _SHA_RE = re.compile(r"[0-9a-f]{0,64}")
+_SAME_RE = re.compile(r"[0-9a-f]{32}")                                      # `pc_run.same` — `pcrun` 이 짓는 sha256 앞 32자
 _RUN_NOTE_MAX = 300
 _RUN_LABEL_MAX = 200
 SPEED_DAYS = 14             # 종류·PC 의 빠르기(`line_speed`)는 이 날수 안의 초록 실행으로 잰다
 SPEED_KEEP = 20             # (종류, PC)마다 최근 이만큼
 SPEED_MIN_S = 540           # 이보다 오래 돈 것만 — 짧은 실행은 골라 돈 표적 시험이라 전체 시험의 빠르기가 아니다
 FULL_KIND = "claude-test"   # 세션의 전체 시험으로 세는 `pc_run.kind`(이슈 #20708)
+FULL_WINDOW_S = 86400       # 이 안에 끝까지 돈 전체 시험이 있으면 다시 부를 때 묻는다 — 달력 날짜가 아니다(결정 20708.8: 자정을 넘기면 묻지 않던 것)
 FULL_MIN_S = 480            # 이만큼 돌아야 끝까지 돈 전체 시험이다 — 짧은 점검이나 `--only` 에서 멈춘 것은 안 센다
 WHY_MIN, WHY_MAX = 10, 200  # 다시 도는 까닭의 글자 수 — 모자라면 까닭으로 안 치고, 넘치면 자른다
 WHY_HEAD = "다시 도는 까닭: "
@@ -195,21 +197,23 @@ def is_off(row, now):
 
 # ── 무거운 실행 원장(`pc_run`, 이슈 #20228 판 3) ─────────────────────────────────
 
-def run_begin(conn, *, repo, kind, caller, label, sha, issue_id, now, came=None):
+def run_begin(conn, *, repo, kind, caller, label, sha, issue_id, now, came=None, waiter="", line="", same=""):
     """새 실행 한 행(`queued`, 아직 PC 를 안 고름) → 그 행 id. 호출하는 쪽이 `repo`·`kind`·`caller` 꼴을 먼저 거른다.
-    `came` 은 한 줄에서 차례를 재는 처음 온 때다(없으면 `now`) — 머지는 요청을 만든 때를 준다."""
+    `came` 은 한 줄에서 차례를 재는 처음 온 때다(없으면 `now`) — 머지는 요청을 만든 때를 준다. `waiter`·`line` 은 자리(`lineseat.stand`)만 준다.
+    `same` 은 같은 워크트리의 같은 시험인지 가르는 열쇠다(`pcrun` 이 짓는다, `run_fix`)."""
     cur = conn.execute(
-        "INSERT INTO pc_run(repo, kind, issue_id, caller, label, sha, queued, beat, came) VALUES (?,?,?,?,?,?,?,?,?)",
-        (repo, kind, issue_id, caller, label, sha, _stamp(now), int(now), int(now if came is None else came)))
+        "INSERT INTO pc_run(repo, kind, issue_id, caller, label, sha, queued, beat, came, waiter, line, same) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (repo, kind, issue_id, caller, label, sha, _stamp(now), int(now), int(now if came is None else came), waiter, line, same))
     conn.commit()
     return cur.lastrowid
 
 
-def run_update(conn, rid, *, now, pc=None, run_id=None, state=None, rc=None, note=None):
+def run_update(conn, rid, *, now, pc=None, run_id=None, state=None, rc=None, note=None, sha=None):
     """준 칸만 고친다 → 행이 있으면 True. `note` 는 앞 글 뒤에 ` · ` 로 잇는다(앞 글이 비면 그대로). `beat` 는 늘 `now` 로 — 부른 쪽이 살아 있다는 표지.
     `queued` 인 행의 `pc` 는 자리를 기다리는 PC 다 — 다른 PC 로 바뀔 때만 `queued` 칸을 그때로 고친다(기다리기 시작한 시각, 이슈 #20631).
-    `queued` 행의 `pc` 를 비우면 부른 때(`called`)도 지운다 — PC 가 거절해 줄로 돌아온 행이 제 탓도 없이 뒤로 물러서지 않게(`came` 은 그대로)."""
-    row = conn.execute("SELECT pc, state, started, note, came, line FROM pc_run WHERE id=?", (rid,)).fetchone()
+    `queued` 행의 `pc` 를 비우면 부른 때(`called`)도 지운다 — PC 가 거절해 줄로 돌아온 행이 제 탓도 없이 뒤로 물러서지 않게(`came` 은 그대로).
+    자리(`waiter`)면 돌려보낸 PC 와 그때를 `line` 의 `refused` 에 남긴다 — 펌프가 그 PC 를 잠깐 뺀다."""
+    row = conn.execute("SELECT pc, state, started, note, came, line, waiter FROM pc_run WHERE id=?", (rid,)).fetchone()
     if row is None:
         return False
     sets = {"beat": int(now)}
@@ -219,10 +223,14 @@ def run_update(conn, rid, *, now, pc=None, run_id=None, state=None, rc=None, not
         sets["run_id"] = run_id
     if rc is not None:
         sets["rc"] = rc
+    if sha is not None:                 # 줄에서 불린 때에야 잴 커밋을 정하는 실행(`pc-run --ref-late`)
+        sets["sha"] = sha
     if note:
         sets["note"] = f"{row['note']} · {note}" if row["note"] else note
     if state is not None:
         sets["state"] = state
+        if state == "running":
+            sets["rides"] = 0           # 제가 돈다 — 콘솔에 못 닿아 매인 채 혼자 돌기 시작한 행
         if state == "running" and not row["started"]:
             sets["started"] = _stamp(now)
             if row["came"]:                                  # 0 은 이 칸이 생기기 전 행 — 기다린 시간을 모른다
@@ -234,6 +242,9 @@ def run_update(conn, rid, *, now, pc=None, run_id=None, state=None, rc=None, not
             sets["called"] = 0
             if row["line"]:                 # 돌다가 줄로 돌아왔다 — 다시 돌 때의 시각으로 재야 빠르기(`line_speed`)와 기다린 초가 맞다
                 sets.update(started="", waited=0)
+                if row["waiter"] and row["pc"]:
+                    line = json.loads(row["line"])
+                    sets["line"] = json.dumps({**line, "refused": {**line.get("refused", {}), row["pc"]: int(now)}})
         elif pc and pc != row["pc"]:
             sets["queued"] = _stamp(now)
     conn.execute(f"UPDATE pc_run SET {', '.join(k + '=?' for k in sets)} WHERE id=?", (*sets.values(), rid))
@@ -242,10 +253,14 @@ def run_update(conn, rid, *, now, pc=None, run_id=None, state=None, rc=None, not
 
 
 def live_runs(conn, now):
-    """도는 것으로 세는 행 — `queued`·`running` 이고 `beat` 가 `RUN_STALE_S` 안인 것, id 순."""
+    """도는 것으로 세는 행 — `queued`·`running` 이고 `beat` 가 `RUN_STALE_S` 안인 것, id 순. 머지의 행엔 그 요청을 당긴 정도(`bump`)를
+    붙인다(다른 행은 0) — 펌프가 묻든 `pc-run` 이 묻든 같은 차례를 봐야 한다. 요청 번호는 자리(`waiter`)나 라벨 `merge #<n>` 에 있다."""
     marks = ",".join("?" * len(RUN_LIVE))
     return [dict(r) for r in conn.execute(
-        f"SELECT * FROM pc_run WHERE state IN ({marks}) AND beat >= ? ORDER BY id", (*RUN_LIVE, int(now) - RUN_STALE_S))]
+        "SELECT r.*, COALESCE(m.bump, 0) AS bump FROM pc_run r LEFT JOIN merge_request m ON m.id = CASE "
+        "WHEN r.waiter LIKE 'merge:%' THEN CAST(substr(r.waiter, 7) AS INTEGER) "
+        "WHEN r.caller = 'merge' AND r.label LIKE 'merge #%' THEN CAST(substr(r.label, 8) AS INTEGER) END "
+        f"WHERE r.state IN ({marks}) AND r.beat >= ? ORDER BY r.id", (*RUN_LIVE, int(now) - RUN_STALE_S))]
 
 
 def live_waits(conn, now):
@@ -283,14 +298,14 @@ def _checkout_repo(root):
     return config.self_repo(root, config.MERGE_REPOS)[0]
 
 
-def full_runs_today(conn, issue_id, repo, now):
-    """그 이슈의 세션이 직접 부른 전체 시험 가운데 `now` 의 날짜(이 머신 시각)에 끝까지 돈 것, 끝난 차례.
+def full_runs_recent(conn, issue_id, repo, now):
+    """그 이슈의 세션이 직접 부른 전체 시험 가운데 `now` 앞 `FULL_WINDOW_S`(24시간) 안에 끝까지 돈 것, 끝난 차례.
     시한 초과(rc 124)·취소·`FULL_MIN_S` 보다 짧게 끝난 것은 뺀다. 항목은 `{"id", "pc", "rc", "ended", "mins"}`."""
     out = []
     for r in conn.execute(
             "SELECT id, pc, rc, started, ended FROM pc_run WHERE issue_id=? AND repo=? AND kind=? AND caller='session'"
-            " AND state='done' AND rc IS NOT NULL AND rc<>124 AND substr(ended, 1, 10)=? ORDER BY ended, id",
-            (issue_id, repo, FULL_KIND, _stamp(now)[:10])):
+            " AND state='done' AND rc IS NOT NULL AND rc<>124 AND ended>=? ORDER BY ended, id",
+            (issue_id, repo, FULL_KIND, _stamp(now - FULL_WINDOW_S))):     # 같은 꼴의 시각 글이라 글자 비교가 시각 비교다
         try:
             secs = (datetime.datetime.fromisoformat(r["ended"])
                     - datetime.datetime.fromisoformat(r["started"])).total_seconds()
@@ -432,18 +447,19 @@ def _text(flat, key, limit=None):
 
 # ── 무거운 시험 한 줄(이슈 #20701) — 원장 행을 `heavyline` 에 물어 차례를 준다 ─────────────────
 
-def line_rows(runs, board, now, *, hot_wait):
+def line_rows(runs, board, now, *, hot_wait, join=False):
     """`live_runs` 행 → `heavyline` 행. 도는 행은 모두 든다(옛 방식도 PC 를 쥔다). 기다리는 행은 줄에 선 것(`line` 이 있는 것)만 —
-    옛 방식의 기다림은 아무도 막지 않는다. `hot_wait` 은 초."""
+    옛 방식의 기다림은 아무도 막지 않는다. 앞 호출에 매인 행(`rides`)도 빠진다 — PC 를 쓰지 않으니 줄에 선 것이 아니다. `hot_wait` 은 초.
+    `join` 은 설정 `line.join` 이다 — 거짓이면 같은 시험도 저마다 불린다."""
     here = next((p["name"] for p in board if p.get("ssh") == "local"), "")
     out = []
     for r in runs:
         running = r["state"] == "running"
-        if not running and not r["line"]:
+        if not running and (not r["line"] or r["rides"]):
             continue
         pc = r["pc"] or (here if running else "")            # 등록 이름 없이 도는 행은 「여기서 돈다」 — 이 머신을 쥔다
         row = {"id": r["id"], "cls": r["caller"], "repo": r["repo"], "kind": r["kind"], "came": r["came"],
-               "bump": r.get("bump") or 0, "pc": pc, "called": r["called"], "running": running, "can": ()}
+               "bump": r.get("bump") or 0, "pc": pc, "called": r["called"], "running": running, "can": (), "same": r["same"] if join else ""}
         if not running:
             ask = json.loads(r["line"])
             row["can"] = heavyline.eligible(row, board, now, tower=ask["tower"], remote=ask["remote"], skip=ask["skip"],
@@ -453,10 +469,13 @@ def line_rows(runs, board, now, *, hot_wait):
 
 
 def line_speed(conn, now):
-    """`{(종류, PC): 분}` — 최근 초록 실행이 돈 시간의 가운데값. 빈 PC 가 여럿일 때 빨랐던 곳으로 보내는 데 쓴다."""
+    """`{(종류, PC): 분}` — 최근 초록 실행이 돈 시간의 가운데값. 빈 PC 가 여럿일 때 빨랐던 곳으로 보내는 데 쓴다.
+    이 머신에만 설 수 있던 실행(`line` 의 `remote` 가 거짓 — 배치 게이트의 타워 몫)은 안 센다. 종류 이름은 같아도 도는 일이 달라, 세면
+    다른 PC 로 갈 몫이 그 짧은 시간을 보고 이 머신으로 온다."""
     took = collections.defaultdict(list)
     for r in conn.execute(
             "SELECT kind, pc, started, ended FROM pc_run WHERE state='done' AND rc=0 AND pc != '' AND started != '' "
+            "AND NOT (json_valid(line) AND json_extract(line, '$.remote') = 0) "
             "AND ended >= ? ORDER BY ended DESC, id DESC", (_stamp(now - SPEED_DAYS * 86400),)):
         secs = (datetime.datetime.fromisoformat(r["ended"]) - datetime.datetime.fromisoformat(r["started"])).total_seconds()
         key = (r["kind"], r["pc"])
@@ -465,27 +484,78 @@ def line_speed(conn, now):
     return {k: statistics.median(v) for k, v in took.items()}
 
 
-def run_turn(conn, rid, *, now, board, tower, remote, skip):
+# ── 같은 워크트리의 같은 시험에 붙는다 ── 앞 호출이 코드를 읽기 바로 앞에 기다리던 같은 시험을 매고(`run_fix`), 매인 쪽은 차례를 물을 때마다
+# 앞 호출의 상태를 듣는다(`run_turn`). 앞 호출이 결과 없이 끝나거나 줄로 돌아가면 다음 물음이 풀어(`_untie`) 제 온 때의 차례로 선다.
+
+RESULT_RCS = (0, 1)      # 함께 받는 판정은 초록과 빨강뿐이다 — 시한 초과(124), 신호로 죽음(128+n, 음수), 인프라(69), 사용법(2)은 `done` 이어도 판정이 아니다
+
+
+def _untie(conn, now, *, join):
+    """앞 호출의 결과를 받을 수 없게 된 행들을 푼다(커밋은 부른 쪽). 앞 호출이 도는 것도, 불려서 싣는 중도, 판정을 낸 것도 아니면 못 받는다 —
+    취소·실패·소식 끊김·줄로 돌아감(부름이 지워진다)이 모두 여기 든다."""
+    conn.execute(
+        "UPDATE pc_run SET rides=0 WHERE state='queued' AND rides != 0 AND (? OR NOT EXISTS (SELECT 1 FROM pc_run f WHERE f.id = pc_run.rides "
+        "AND ((f.state='running' OR f.state='queued' AND f.called > 0) AND f.beat >= ? "
+        f"OR f.state='done' AND f.rc IN ({','.join('?' * len(RESULT_RCS))}))))",
+        (int(not join), int(now) - RUN_STALE_S, *RESULT_RCS))
+
+
+def run_fix(conn, rid, *, now):
+    """불린 행 `rid` 가 이제 코드를 읽는다(스냅숏을 뜨거나 이 머신에서 시작한다) → 지금 줄에서 기다리는 같은 시험을 매고 그 수, 그런 `queued` 행이 없으면
+    None. 부른 쪽은 이 답을 받은 **뒤에** 코드를 읽는다 — 그래서 매인 호출은 모두 그 코드보다 먼저 왔고, 뒤에 온 호출은 제 차례를 기다린다.
+    줄이나 설정 `line.join` 이 꺼졌으면 0 이다."""
+    import defaults
+    on = defaults.get(conn, "line.on") and defaults.get(conn, "line.join")
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        me = conn.execute("SELECT same FROM pc_run WHERE id=? AND state='queued'", (rid,)).fetchone()
+        n = None if me is None else 0
+        if on and me and me["same"]:
+            _untie(conn, now, join=True)
+            n = conn.execute(
+                "UPDATE pc_run SET rides=?, called=0, pc='' WHERE state='queued' AND same=? AND id != ? AND rides=0 AND line != '' "
+                "AND beat >= ?", (rid, me["same"], rid, int(now) - RUN_STALE_S)).rowcount
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return n
+
+
+def run_turn(conn, rid, *, now, board, tower, remote, skip, extra=None, seat=None, unread=0):
     """기다리는 행 `rid` 가 제 차례를 묻는다 → `{"pc", "ahead", "why"}`, 그런 `queued` 행이 없으면 None.
 
     소식(`beat`)과 갈 수 있는 곳(`line`)을 적고 판정하는 것까지 `BEGIN IMMEDIATE` 하나다 — 같은 순간에 물은 둘이 한 PC 를 받지
-    않는다. 불렸으면 `called` 와 `pc` 를 적는다. `board` 는 부르는 쪽이 읽어 넘긴다(등록부 읽기가 다른 접속을 연다)."""
+    않는다. 불렸으면 `called` 와 `pc` 를 적는다. `board` 는 부르는 쪽이 읽어 넘긴다(등록부 읽기가 다른 접속을 연다).
+    `extra` 는 `line` 에 함께 남길 칸이다(펌프가 다음 회차에 읽는다). `seat` 는 펌프가 읽은 그 행이다 — 그새 `pc-run` 이 붙었거나
+    거절이 적혀 `waiter`·`line` 이 달라졌으면 묵은 물음이라 아무것도 안 바꾸고 None 이다.
+    앞 호출에 매인 행의 답은 `{"pc": "", "rides": 앞 행 id, "state": 앞 행 상태, "rc"}` 이고 PC 를 주지 않는다. `unread` 는 결과 파일을 못 읽은
+    앞 행의 id 다 — 거기서 풀려 제 차례로 선다."""
     import defaults
     skip_ahead = defaults.get(conn, "line.skip") == "next"
     after_merge = defaults.get(conn, "line.after_merge")
     hot_wait = defaults.get(conn, "line.hot_wait") * 60
+    join = defaults.get(conn, "line.join")
     speed = line_speed(conn, now)
-    ask = json.dumps({"tower": bool(tower), "remote": bool(remote), "skip": list(skip)})
+    ask = json.dumps({"tower": bool(tower), "remote": bool(remote), "skip": list(skip), **(extra or {})})
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     try:
         out = None
-        if conn.execute("UPDATE pc_run SET beat=?, line=? WHERE id=? AND state='queued'", (int(now), ask, rid)).rowcount:
+        same, was = (" AND waiter=? AND line=?", (seat["waiter"], seat["line"])) if seat else ("", ())
+        if conn.execute(f"UPDATE pc_run SET beat=?, line=? WHERE id=? AND state='queued'{same}", (int(now), ask, rid, *was)).rowcount:
             if skip:        # 부른 PC 가 거절했는데 줄로 되돌린다는 알림(`run-update`)이 사라졌다 — 여기서 부름을 거둔다
                 conn.execute(f"UPDATE pc_run SET called=0, pc='' WHERE id=? AND pc IN ({','.join('?' * len(skip))})", (rid, *skip))
-            rows = line_rows(live_runs(conn, now), board, now, hot_wait=hot_wait)
-            me = next(r for r in rows if r["id"] == rid)
-            if heavyline.holds(me, now):
+            if unread:
+                conn.execute("UPDATE pc_run SET rides=0 WHERE id=? AND rides=?", (rid, unread))
+            _untie(conn, now, join=join)
+            front = conn.execute("SELECT f.id, f.state, f.rc FROM pc_run r JOIN pc_run f ON f.id = r.rides WHERE r.id=?", (rid,)).fetchone()
+            rows = line_rows(live_runs(conn, now), board, now, hot_wait=hot_wait, join=join)
+            me = next((r for r in rows if r["id"] == rid), None)            # 매인 행은 줄에 없다
+            if front:
+                out = {"pc": "", "rides": front["id"], "state": front["state"], "rc": front["rc"]}
+            elif heavyline.holds(me, now):
                 # 이미 불린 행이 다시 물었다(답을 잃었다) — 같은 PC 를 말한다. 부른 때는 안 옮긴다(옮기면 맨 앞이 자리를 계속 쥔다).
                 out = {"pc": me["pc"], "ahead": 0, "why": ""}
             else:
@@ -516,12 +586,15 @@ def _api_run_begin(flat, session, now):
         raise Refused(f"caller 는 {'·'.join(RUN_CALLERS)} 중 하나여야 한다")
     if not _SHA_RE.fullmatch(sha):
         raise Refused("sha 꼴이 맞지 않는다")
+    same = _text(flat, "same")
+    if same and not _SAME_RE.fullmatch(same):
+        raise Refused("same 꼴이 맞지 않는다")
     label = _text(flat, "label", _RUN_LABEL_MAX)
     conn = tracker.connect()
     try:
         issue = _run_issue(conn, {**flat, "label": label}, session)
         rid = run_begin(conn, repo=repo, kind=kind, caller=caller, label=label, sha=sha, issue_id=issue, now=now,
-                        came=_came(conn, label))
+                        came=_came(conn, label), same=same)
     finally:
         conn.close()
     return {"id": rid, "repo": repo}
@@ -558,6 +631,10 @@ def _api_run_update(flat, now):
         if len(note) > _RUN_NOTE_MAX:
             raise Refused(f"note 는 {_RUN_NOTE_MAX}자 이하여야 한다")
         fields["note"] = note
+    if "sha" in flat:
+        fields["sha"] = _text(flat, "sha")
+        if not _SHA_RE.fullmatch(fields["sha"]):
+            raise Refused("sha 꼴이 맞지 않는다")
     conn = tracker.connect()
     try:
         first = fields.get("state") == "running" and conn.execute(
@@ -579,6 +656,19 @@ def _shadow(conn, rid, now):
         print(f"lineshadow: 한 줄 기록을 못 남겼다({type(exc).__name__}: {exc})", file=sys.stderr)
 
 
+def _api_run_fix(flat, now):
+    import tracker
+    rid = _text(flat, "id")
+    if not _INT_RE.fullmatch(rid):
+        raise Refused("id 는 숫자여야 한다")
+    conn = tracker.connect()
+    try:
+        n = run_fix(conn, int(rid), now=now)
+    finally:
+        conn.close()
+    return None if n is None else {"ok": True, "riders": n}
+
+
 def _api_run_turn(flat, now):
     import tracker
     rid = _text(flat, "id")
@@ -594,22 +684,29 @@ def _api_run_turn(flat, now):
     skip = raw.split(",") if raw else []
     if not all(_NAME_RE.fullmatch(n) for n in skip):
         raise Refused("skip 은 PC 이름을 쉼표로 이은 글이어야 한다")
+    unread = _text(flat, "unread")
+    if unread and not _INT_RE.fullmatch(unread):
+        raise Refused("unread 는 숫자여야 한다")
     import defaults
     board = current_board(now)          # 차례를 주는 트랜잭션 앞에서 읽는다
     conn = tracker.connect()
     try:
         if not defaults.get(conn, "line.on"):       # 기다리는 사이 줄이 꺼졌다 — 줄의 표시를 떼고 옛 방식으로 보낸다
-            cur = conn.execute("UPDATE pc_run SET beat=?, line='', called=0, pc='' WHERE id=? AND state='queued'", (int(now), int(rid)))
+            cur = conn.execute("UPDATE pc_run SET beat=?, line='', called=0, pc='', waiter='', rides=0 WHERE id=? AND state='queued'",
+                               (int(now), int(rid)))
             conn.commit()
             return {"pc": "", "ahead": 0, "why": "", "off": True} if cur.rowcount else None
-        return run_turn(conn, int(rid), now=now, board=board, skip=skip, **flags)
+        # `pc-run` 이 붙어 기다린다 — 펌프의 자리가 아니다. 차례를 받기 앞에 비워야 펌프가 그 부름으로 또 띄우지 않는다
+        conn.execute("UPDATE pc_run SET waiter='' WHERE id=? AND state='queued' AND waiter != ''", (int(rid),))
+        conn.commit()
+        return run_turn(conn, int(rid), now=now, board=board, skip=skip, unread=int(unread or 0), **flags)
     finally:
         conn.close()
 
 
 def _api_full_ask(flat, session, now):
     """세션이 전체 시험을 또 부를 때의 판정 → `{"verdict", "issue", "runs", "noted"}`. 등록 밖 저장소·설정 `off`·
-    이슈 없는 세션·오늘 끝까지 돈 것이 없으면 `pass`. 까닭(`why`)이 `WHY_MIN` 자 이상이면 마지막 행의 `note` 에
+    이슈 없는 세션·지난 24시간에 끝까지 돈 것이 없으면 `pass`. 까닭(`why`)이 `WHY_MIN` 자 이상이면 마지막 행의 `note` 에
     적고 `pass`, 그 밖은 설정 `test.session_full` 값(`ask`·`tell`)이다."""
     import defaults
     import tracker
@@ -629,7 +726,7 @@ def _api_full_ask(flat, session, now):
         out["issue"] = int(raw) if raw else tracker.issue_of_sid(conn, session)
         if out["issue"] is None:
             return out
-        out["runs"] = full_runs_today(conn, out["issue"], repo, now)
+        out["runs"] = full_runs_recent(conn, out["issue"], repo, now)
         if not out["runs"]:
             return out
         if len(why) < WHY_MIN:
@@ -647,8 +744,8 @@ def _api_full_ask(flat, session, now):
 
 def handle_api(action, form, session, *, now):
     """`POST /api/pcs/<동작>` → `(코드, 사전)`. `list`(`root` 를 주면 그 저장소 키도, `merge_soon` 은 머지 몫으로 비워 둘 때인가, `batch_wait` 는 배치가 자리를 기다리는 초, 실행마다 `yields` 는 머지 게이트에 비켜 줄 실행인가) · `off`(`name`·`for`) · `on`(`name`) ·
-    `run-begin`(`repo`|`root`·`kind`·`caller`·`label`·`sha`·`issue`) · `run-update`(`id`·고칠 칸) · `full-ask`(`root`·`why`·`issue`, 답은 `_api_full_ask`) · `run-turn`(`id`·`tower`·`remote`·
-    `skip` — 한 줄의 차례, `run_turn`. 줄이 꺼졌으면 `off` 가 참이고 부른 쪽은 옛 방식으로 돈다). `list` 의 `line` 은 한 줄이 켜졌나(설정 `line.on`). 거절 400·없는 이름·행 404·모르는 동작 404.
+    `run-begin`(`repo`|`root`·`kind`·`caller`·`label`·`sha`·`issue`·`same`) · `run-update`(`id`·고칠 칸) · `run-fix`(`id` — 이제 코드를 읽는다, 답의 `riders` 는 맨 수, `run_fix`) · `full-ask`(`root`·`why`·`issue`, 답은 `_api_full_ask`) · `run-turn`(`id`·`tower`·`remote`·
+    `skip`·`unread` — 한 줄의 차례, `run_turn`. 줄이 꺼졌으면 `off` 가 참이고 부른 쪽은 옛 방식으로 돈다). `list` 의 `line` 은 한 줄이 켜졌나(설정 `line.on`). 거절 400·없는 이름·행 404·모르는 동작 404.
 
     빼 둔 이를 남기는 `by` 는 `cli:<세션>` 이다(세션 머리가 비면 `cli`)."""
     if action == "list":
@@ -668,13 +765,13 @@ def handle_api(action, form, session, *, now):
             r["yields"] = keep and r["caller"] != "merge" and not r["line"] and can_use_tower(r["repo"], r["kind"])
         return 200, {"ts": int(now), "pcs": current_board(now), "runs": runs, "merge_soon": keep, "batch_wait": wait,
                      "line": line, "repo": repo_key_at(root) if isinstance(root, str) else ""}
-    if action in ("run-begin", "run-update", "run-turn", "full-ask"):
+    if action in ("run-begin", "run-update", "run-fix", "run-turn", "full-ask"):
         flat = _flat(form)
         try:
             if action == "run-begin":
                 return 200, _api_run_begin(flat, session, now)
-            if action == "run-turn":
-                got = _api_run_turn(flat, now)
+            if action in ("run-fix", "run-turn"):
+                got = (_api_run_fix if action == "run-fix" else _api_run_turn)(flat, now)
                 return (200, got) if got else (404, {"error": "그런 실행이 없다"})
             if action == "full-ask":
                 return 200, _api_full_ask(flat, session, now)
@@ -1450,7 +1547,7 @@ def prompt_section(board, kinds, now):
            + ". 한 PC 를 집으려면 `--pc <이름>`. 오래 돌았으면 보내기 전에 `{wd_bin}/pc` 로 다시 본다."
            + (" 전체 시험은 머지 뒤 main 에서 3시간마다 돈다. 세션은 바꾼 곳의 시험과 짧은 점검(`claude-test --only precheck`)을 돌린다. "
               "중심 모듈이나 셸처럼 넓게 바꾼 일만 머지 등록 전에 한 번 `{wd_bin}/pc-run claude-test` 로 보내고, 진 것은 `--rerun` 으로 "
-              "그 시험만 다시 돈다. 같은 이슈가 하루에 전체 시험을 다시 부르면 까닭을 묻는다." if "claude-test" in kinds else "")]
+              "그 시험만 다시 돈다. 같은 이슈가 24시간 안에 전체 시험을 다시 부르면 까닭을 묻는다." if "claude-test" in kinds else "")]
     for kind, spec in kinds.items():          # 캡처를 돌려주는 종류(`results`)는 쓰는 법 한 줄 — 인자는 그 종류의 `usage` 가 든다
         if (spec or {}).get("results"):       # (칸이 없는 옛 명세는 거짓. `usage` 없는 종류에 다른 종류의 인자를 박지 않는다)
             args, _, note = ((spec.get("usage") or "").strip()).partition(" — ")      # `<인자> — <덧말>` 꼴

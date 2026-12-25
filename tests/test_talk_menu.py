@@ -60,7 +60,7 @@ def test_send_when_menu_relay_row():
     m = chatsched_view.menu_html("compose", now=now, relay=True)
     first = re.search(r'<[a-z]+ [^>]*role="menuitem"[^>]*>', m)[0]
     assert 'data-lp="relay"' in first and "data-when" not in first
-    assert "새 세션으로" in m[:m.index('data-lp="relay"')] and "새 세션으로 넘어가기" in m and '<span class="tk-lprn"></span>' in m
+    assert "다른 곳으로" in m[:m.index('data-lp="relay"')] and "새 세션으로 넘어가기" in m and '<span class="tk-lprn"></span>' in m
     assert '<span class="tk-lprn">쓴 글은 7회차 첫 글로</span>' in chatsched_view.menu_html("compose", now=now, relay=True, relay_n=6)
     assert '<span class="tk-lprn">쓴 글은 3회차 첫 글로</span>' in talkview._sec_when_html(now, relay_n=2)
     assert 'data-lp="relay"' not in chatsched_view.menu_html("compose", now=now)

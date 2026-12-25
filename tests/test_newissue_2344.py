@@ -573,7 +573,7 @@ def _pure(expr):
     if not node:
         pytest.skip("node 없음 — newissue.js 순수 함수 검사를 건너뛴다")
     js = ("var W = {}; (new Function('window', 'document', %s))(W, undefined);"
-          "console.log(JSON.stringify(W.WdNewIssuePure.%s));") % (json.dumps(ui.NEWISSUE_JS), expr)
+          "console.log(JSON.stringify(W.WdNewIssuePure.%s));") % (json.dumps(ui.NEWDRAFT_JS + ui.NEWISSUE_JS), expr)
     p = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout.strip().splitlines()[-1])

@@ -270,6 +270,10 @@ TRAY_JS = _web_based("tray.js")
 # 싣는다(TRAY_JS 가 codeview 에 실리는 방식과 같다). 세션 카드가 있는 이슈 상세만 쓴다.
 SESSIONCHAT_JS = _web_based("sessionchat.js")
 
+# 보낸 글의 취소·멈춤·다시 쓰기(이슈 #20705) — `window.WDSent`: 남은 초와 글쇠의 순수 판단, 내 말풍선 옆 그림과 점 셋 메뉴의 누름.
+# `SESSIONCHAT_JS` 가 묶을 때 `WDSent.bind` 를 부르니 그 앞에 인라인으로 싣는다. 주소는 묶는 쪽이 줘 `_web` 이다.
+SENTACT_JS = _web("sentact.js")
+
 # 대화 화면의 「작업 중」 판정(이슈 #20026) — `window.WDBusy`: 판정·부제 글·점 클래스의 순수 함수. `SESSIONCHAT_JS` 가 묶을 때 읽으니
 # 그 **앞**에 인라인으로 싣는다. 주소를 안 지어 `_web` 이다.
 BUSY_JS = _web("busy.js")
@@ -356,6 +360,7 @@ TABROW_JS = _web("tabrow.js")
 # 덧입힌다(첨부 줄, 한 번 보내기와 실패 이어 하기, 쓰던 글, 두 줄 알림) — 창 틀(`SECWIN_JS`)이 처음 열 때 `NEWISSUE_JS_URL` 로 싣는다.
 # 갈고리 `NEWISSUE_HOOK_JS` 는 이슈 화면 세 보기·저장소 채운 쪽 끝 인라인(`newissue.block`)이고 쪽 폼(JS 없는 길)을 걷고 `#new` 로 창을 부른다.
 # 둘 다 주소는 폼 `action`·`WD_BASE` 에서 접두를 읽어 `_web` 이다.
+NEWDRAFT_JS = _web("newdraft.js")       # 쓰던 글이 사는 자리와 그 열쇠(이슈 #20683) — 창 속보다 먼저 서는 `NEWISSUE_URL_PART` 가 싣는다
 NEWISSUE_JS = _web("newissue.js")
 NEWISSUE_HOOK_JS = _web("newissue_hook.js")
 
@@ -3159,6 +3164,10 @@ _JS_CTYPE = "text/javascript; charset=utf-8"
 # 스크롤하는 사람과 싸운다 — 이 콘솔은 로컬이라 load 가 금방 온다.
 SCROLL_KEEP_JS = _web("scroll_keep.js")
 
+# 쓰던 글을 이 기기에 남긴다(이슈 #20683) — `form[data-draft]` 를 기기 저장소에 적고 되살리는 `window.wdKeep`. 판과 시트, 새로 받기,
+# 셸의 묻는 셈이 읽으니 셸 번들에 싣는다. 처음 값과 달라졌나의 규칙도 여기 있고 `FRESH_JS` 가 부른다.
+KEEP_JS = _web("keep.js")
+
 # 늘 실리는 키 바탕(이슈 #2345 판단 26·27·28) — 행 모집단·Esc 복귀·거르기 칸 ↓/Enter·`a.kjump`·키 글자 읽기·Shift 두 번.
 # 단축키를 꺼도 남아야 하므로 켬일 때만 실리는 키 자산(KEYS_JS)이 아니라 셸 번들 **끝 쪽**(뒤는 Ctrl+K 의 PALETTE_JS 하나)에
 # 둔다 — 키 자산보다 먼저 돌고(`window._kb0` 를 keys.js·palette.js 가 받는다), 그 문서 keydown 듣개보다 먼저 달린다.
@@ -3203,9 +3212,9 @@ MARK_KEEPER_PART = f"window.wdBakeUrl={json.dumps(BAKE_JS_URL)};\n" + MARK_KEEPE
 # 새 이슈 창 속(이슈 #20485 판 2 3-1) — 셸 번들에 넣지 않는 따로 자산이다(넣으면 셸 해시가 바뀌어 모든 화면의 바이트가 바뀐다, `ISSUEWIN_JS_URL` 과 같은 논거).
 # 창 틀(`SECWIN_JS`)이 처음 열 때 이 주소로 한 번 싣는다. 주소는 창 틀 앞에 적는다(접두는 `WD_BASE`). 셸 문서는 `desk.render_shell` 이 같은 줄을 싣는다
 NEWISSUE_JS_URL = _register_asset("newissue", "js", _JS_CTYPE, NEWISSUE_JS)
-NEWISSUE_URL_PART = f"window.wdNewIssueUrl={json.dumps(NEWISSUE_JS_URL)};\n"
+NEWISSUE_URL_PART = f"window.wdNewIssueUrl={json.dumps(NEWISSUE_JS_URL)};\n" + NEWDRAFT_JS
 
-SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SCROLL_KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
+SHELL_JS_PARTS = (VIEW_JS, SUBMIT_GUARD_JS, SCROLL_KEEP_JS, KEEP_JS, FRAG_JS, CODE_JS, TOAST_URL_JS, RECENT_JS,
                   REORDER_JS, PEEK_JS, ZOOM_JS,
                   BACKLAYER_JS, FAB_JS, FABLOAD_JS, LAYERKEYS_JS, TIP_JS, NAVFOLD_JS, MARK_STORE_JS, MARK_JS, MARK_KEEPER_PART, SEARCH_JS, INFIND_JS, SEARCHWIN_JS, KBDBASE_JS,
                   PALETTE_JS, NOTEOVER_JS, NOTEBACK_JS, APPBRIDGE_JS, SECRETARY_JS, NEWISSUE_URL_PART, SECWIN_JS, NAVPICK_JS, NAVVIEWS_JS, PHONESLOT_JS, FINDPRESS_JS, STAGEBACK_JS, FRESH_JS)
@@ -3235,7 +3244,7 @@ SWIPE_JS_URL = _register_asset("swipe", "js", _JS_CTYPE, SWIPE_JS)
 SHARE_CSS = _web("share.css")
 SHARE_JS = _web("share.js")
 SHARE_CSS_URL = _register_asset("share", "css", "text/css; charset=utf-8", SHARE_CSS)
-SHARE_JS_URL = _register_asset("share", "js", _JS_CTYPE, NEWISSUE_URL_PART + SHARE_JS)   # 셸 번들이 없는 문서라 새 이슈 창 속 자산의 주소를 여기 싣는다(접두는 `web/secwin.js` 가 붙인다)
+SHARE_JS_URL = _register_asset("share", "js", _JS_CTYPE, NEWISSUE_URL_PART + DECSEND_JS + SHARE_JS)   # 셸 번들이 없는 문서라 새 이슈 창 속 자산의 주소를 여기 싣는다(접두는 `web/secwin.js` 가 붙인다). DECSEND 는 결정의 초안을 넣는 저장이다
 # 보관 현황 비우기 화면(이슈 #20485 6-2, `retention_clean_page`) — 목록 칸을 끄고 켤 때 요약·단추 수와 숨은 `skip` 을 고치고,
 # 확인 화면 제목에 첫 초점을 둔다. 그 화면만 싣는다.
 RETENTION_CLEAN_JS = _web("retention_clean.js")
@@ -3286,6 +3295,8 @@ STAGE_JS_URL = _register_asset("stage", "js", _JS_CTYPE, PANE_JS + "\n;\n" + STA
 # 폰 단계 껍데기의 보는 저장소 이름표·「다른」 칩(이슈 #20283, `window.wdStageScope`) — 맨 칸 문서의 머리 칩을 베껴 그리고, 누르면 맨 칸의
 # 고르개를 연다. `stage.js` 와 따로 둔 까닭은 그 파일을 다른 판이 고치고 있어서다(겹침 줄이기). 껍데기 문서만 싣는다.
 STAGESCOPE_JS = _web("stagescope.js")
+HOLD_JS = _web("hold.js")
+HOLD_JS_URL = _register_asset("hold", "js", _JS_CTYPE, DECSEND_JS + "\n;\n" + HOLD_JS)   # 보낸 답의 10초(이슈 #20683) — 셸 문서 둘만. 받아진 초안을 지우는 저장이 앞에 붙는다
 STAGESCOPE_JS_URL = _register_asset("stagescope", "js", _JS_CTYPE, STAGESCOPE_JS)
 # 폰 단계 갈아타기 부트(`web/stageboot.js`) — 사내는 쿠키가 `wd_stage=0` 이 아닌 크롬 문서 이동에, 사외 길은 크롬 문서마다 머리에 싣는다
 # (`set_stage_boot`). 위층 창·폰 판정·켬 판정이 모두 맞을 때만 껍데기 주소(`stage=1`)로 갈아탄다.
@@ -3305,6 +3316,8 @@ STATUSBAR_JS_URL = _register_asset("statusbar", "js", _JS_CTYPE, STATUSBAR_JS)
 SECRETARY_JS_URL = _register_asset("secretary", "js", _JS_CTYPE, SECRETARY_JS)
 # 조수 창(이슈 #20243 작업 7) — 셸 문서가 따로 싣는 주소(셸 문서는 셸 번들을 안 싣는다).
 SECWIN_JS_URL = _register_asset("secwin", "js", _JS_CTYPE, SECWIN_JS)
+# 쓰던 글을 남기는 조각(이슈 #20683) — 셸 번들이 없는데 새 이슈 창이 뜨는 문서 둘(`desk`·`share_page`)이 싣는다
+KEEP_JS_URL = _register_asset("keep", "js", _JS_CTYPE, KEEP_JS)
 NAVPICK_JS_URL = _register_asset("navpick", "js", _JS_CTYPE, NAVPICK_JS)            # 단계 껍데기 문서(`stageshell`)가 싣는다
 NAVVIEWS_JS_URL = _register_asset("navviews", "js", _JS_CTYPE, NAVVIEWS_JS)         # 단계 껍데기 문서(`stageshell`)가 싣는다
 FINDPRESS_JS_URL = _register_asset("findpress", "js", _JS_CTYPE, FINDPRESS_JS)      # 단계 껍데기 문서(`stageshell`)가 싣는다
@@ -3324,6 +3337,13 @@ def issuewin_tags():
 # 여기서 묻기(이슈 #20628) — 글을 고른 자리의 묻기 단추와 아래 끝 판. 셸 번들에 안 넣는 까닭은 위 이슈 창과 같다.
 HERASK_JS_URL = _register_asset("herask", "js", _JS_CTYPE, HERASK_JS)
 HERASK_CSS_URL = _register_asset("herask", "css", "text/css; charset=utf-8", HERASK_CSS)
+
+
+def draft_taken(name):
+    """받아졌는데 돌려보내지 않고 그 자리에서 그리는 답(뒷일만 실패했다)에 싣는다 — 그 폼의 쓰던 글을 기기에서 지운다(이슈 #20683). 그 자리에서
+    그린 답을 web/keep.js 는 거절로 읽어, 이것이 없으면 이미 받아진 글이 다시 서서 또 보내게 한다."""
+    n = json.dumps(name).replace("<", "\\u003c")
+    return f"<script>document.addEventListener('DOMContentLoaded',function(){{if(window.wdKeep)wdKeep.del({n});}});</script>"
 
 
 def herask_tags(face, token=""):
@@ -4469,7 +4489,8 @@ def ask_float(nonce, where=""):
     key = ' data-here-key="q"' if hotkeys_on() else ""
     return (f'<div id="wd-here-host"><style>{_HERE_DOC_CSS}</style></div>'
             f'<script nonce="{esc(nonce)}"{_herask_attrs("report")}{key} data-here-where="{esc(where)}">'
-            f'window.wdHereCss={css};\n{HERASK_ICONS_JS}\n{HERASK_JS}</script>')
+            # 「새 이슈로」가 글을 적는 자리(이슈 #20683) — 이 문서는 셸 번들을 안 싣는다
+            f'window.wdHereCss={css};\n{KEEP_JS}\n{NEWDRAFT_JS}\n{HERASK_ICONS_JS}\n{HERASK_JS}</script>')
 
 
 def message_page(msg, *, title=BRAND, active=""):

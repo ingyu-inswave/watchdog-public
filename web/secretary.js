@@ -12,7 +12,7 @@
      3. 고르기 — 폰은 아래 시트(`esqSheet.open`), 그 밖은 400px 판(칸 줄 쪽에서 열면 그 아래, 표시줄에서 열면 그 위). 조수가 첫 줄이고
         임시 조수는 맡긴 차례다. 키로 열면 첫 줄에 초점, 위 화살표 한 번이 맡기는 칸, Esc 로 닫는다. 지금 보는 대화는 바탕색과 「보는 중」.
         조수가 작업 중이면 맨 아래 「임시 조수에게 바로 맡기기」 칸이 선다(셋이 찼으면 까닭 한 줄). 보내면 목록에 「띄우는 중」 줄이 서고
-        보던 화면은 그대로다. 같은 칸의 맡기기 열쇠(`once`)는 성공할 때까지 그대로라 다시 보내도 서버가 하나만 띄운다. 연 동안 바뀐
+        보던 화면은 그대로다. 맡기기 열쇠(`once`)는 그 글이 받아질 때까지 그대로라(칸을 닫거나 화면을 떠나도, `slipMem`) 다시 보내도 서버가 하나만 띄운다. 연 동안 바뀐
         상태는 줄만 고치고 칸은 연 때 그대로 둔다(결정 29 — 고른 때 서버가 다시 잰다).
      4. 뒤로 한 번은 한 겹이다 — 폰 시트는 sheet.js 의 기록 칸 하나를 쓰고, 줄을 누르면 그 칸을 먼저 걷고(시트 닫기) 떠난다. 남의 기록
         칸(검색 창 `{sw:1}`)이 걷히는 중이면 그 뒤에 연다.
@@ -141,12 +141,13 @@
     if (!b.sec || !b.busy) return '';
     if (b.full || b.temps.length >= CAP)
       return '<p class="secpk-why">' + esc(temp) + ' 셋이 아직 안 끝났다. 하나가 끝나거나 하나를 접으면 더 맡길 수 있다.</p>';
-    return '<div class="secpk-toss" data-sec-toss><p class="secpk-th">' + esc(temp) + '에게 바로 맡기기</p>'
+    /* 폼은 쓰던 글을 남기는 표식 때문이다(web/keep.js, 이슈 #20683) — 내는 길은 `giveNow` 하나다 */
+    return '<form class="secpk-toss" data-sec-toss data-draft="sec-temp"><p class="secpk-th">' + esc(temp) + '에게 바로 맡기기</p>'
       + '<p class="secpk-why" role="status" data-sec-why hidden></p><p class="secpk-files" data-sec-files hidden></p>'
       + '<div class="secpk-form"><button type="button" class="secpk-ib" data-sec-att aria-label="파일 붙이기">' + ic('attach_file') + '</button>'
       + '<input type="file" multiple hidden data-sec-file>'
-      + '<textarea rows="1" data-sec-text aria-label="' + esc(temp) + '에게 맡길 일" placeholder="' + esc(temp) + '에게 맡길 일"></textarea>'
-      + '<button type="button" class="secpk-ib secpk-go" data-sec-go aria-label="' + esc(temp) + '에게 맡기기">' + ic('send') + '</button></div></div>';
+      + '<textarea rows="1" name="text" data-sec-text aria-label="' + esc(temp) + '에게 맡길 일" placeholder="' + esc(temp) + '에게 맡길 일"></textarea>'
+      + '<button type="button" class="secpk-ib secpk-go" data-sec-go aria-label="' + esc(temp) + '에게 맡기기">' + ic('send') + '</button></div></form>';
   }
   function pickHtml(b, here, name, base, pend, phone){
     return '<div class="secpk' + (phone ? '' : ' secpop') + '" data-sec-pick role="dialog" aria-label="' + PICK + '" tabindex="-1">'
@@ -160,36 +161,125 @@
     else for (i = 0; i < 20; i++) a.push(Math.floor(Math.random() * 16).toString(16));
     return a.join('');
   }
-  /* 맡기는 칸의 보내기 — 보내는 동안의 둘째 누름은 요청을 안 낸다. 열쇠는 성공할 때까지 그대로라 끊긴 뒤 다시 보내도 서버가 같은 행으로
-     답한다(작업 2 의 `once`). `post({once, text, files})` 는 {status, ...답} 을 내는 약속이다 */
-  function giver(post, mk){
+  /* 답을 못 받았나 — 닿지 않았거나, 까닭이 안 적힌 5xx(앞단이 낸 502·504)다. 서버가 받았을 수 있다(대화의 글 칸과 같은 규칙, web/sessionchat.js `landed`) */
+  var LOST = '답을 못 받았다. 이미 갔을 수 있다. 그대로 다시 누르면 간 글인지부터 보고, 고치면 새로 간다.';
+  function lost(r){ return !r.status || r.status >= 500 && !r.error && !r.unsure; }
+  function pics(files){ return files.map(function(f){ return (f.name || '') + ':' + f.size; }).join('\n'); }
+  /* 맡기는 칸의 보내기 — 보내는 동안의 둘째 누름은 요청을 안 낸다. 열쇠는 그 부탁의 것이다: 성공할 때까지 그대로라 끊긴 뒤 다시 보내도
+     서버가 같은 행으로 답하고(작업 2 의 `once`), 못 간 글이었으면 새로 간다. 글이나 붙인 파일을 고쳤으면 다른 부탁이라 새 열쇠다 — 옛 열쇠로
+     보내면 서버가 앞 글의 답을 주어 고친 것이 안 간 채 지워진다(이슈 #20705). `post({once, text, files, to})` 는 {status, ...답} 을 내는 약속이다.
+     `to` 는 지금 조수의 이슈 번호다. 서버는 이슈와 열쇠로 찾으니, 답을 잃은 글은 그 글을 받은 조수에게 묻고 답에 `other`(그 번호)를 단다.
+     `mem`(없어도 된다, `slipMem`)은 답이 정해지지 않은 글의 열쇠를 글과 함께 남긴다 — 다시 연 칸과 다른 창이 이어 쓴다 */
+  function giver(post, mk, mem, to){
     mk = mk || newOnce;
-    var once = mk(), busy = false;
-    return {
+    mem = mem || {key: function(){ return null; }, put: function(){}, end: function(){}, drop: function(){}, live: function(){}};
+    var once = mk(), dest = to, busy = false, last = null, over = false;      /* last: 이 열쇠로 보낸 {t: 글, f: 파일}, over: 보내는 사이 글을 지웠다 */
+    function renew(){ once = mk(); last = null; dest = to; }
+    var api = {
       once: function(){ return once; },
       busy: function(){ return busy; },
+      fresh: function(){ if (busy) over = true; else renew(); mem.drop(); },
       send: function(text, files, done){
         if (busy) return false;
         files = files || [];
         if (!String(text || '').trim() && !files.length) { done({empty: true}); return true; }
-        busy = true;
-        post({once: once, text: String(text || ''), files: files}).then(function(r){
+        busy = true; over = false;
+        var said = String(text || ''), f = pics(files), kept;
+        if (last && (last.t !== said.trim() || last.f !== f)) renew();
+        if (!last && (kept = mem.key(said, f, to))) { once = kept.k; dest = kept.s || to; }
+        last = {t: said.trim(), f: f};
+        mem.put(once, said, 'lost', f, dest);            /* 답이 오기 전에 화면을 떠날 수 있다 */
+        function end(r){
+          var w = r.unsure ? 'unsure' : r.status === 409 && r.moved ? 'moved' : lost(r) ? 'lost' : '';
           busy = false;
-          if (r && r.status >= 200 && r.status < 300) once = mk();
-          done(r || {status: 0});
-        }, function(){ busy = false; done({status: 0}); });
+          if (r.status >= 200 && r.status < 300) { if (dest !== to) r.other = dest; mem.end(once, null); renew(); }
+          else {
+            mem.end(once, w);
+            if (over || !w && dest !== to) renew();      /* 앞 조수가 안 받았다 — 다음 누름은 지금 조수에게 간다 */
+          }
+          done(r);
+        }
+        post({once: once, text: said, files: files, to: dest}).then(function(r){ end(r || {status: 0}); }, function(){ end({status: 0}); });
         return true;
       }
     };
+    mem.live(api);
+    return api;
+  }
+  /* 맡기는 칸의 글(`data-draft` 의 이름, web/keep.js)에 딸린 열쇠 — `<이름>:once` 에 {k: 열쇠, t: 글, w: 까닭, f: 파일, s: 조수}. 답을 못 받은
+     글(`lost`)은 다시 열어도 앞 열쇠로 물어 두 번 가지 않는다. 서버가 모른다고 이미 말한 글(`unsure`·`moved`)은 같은 열쇠로는 늘 같은 답이라
+     열쇠를 안 남긴다: 다시 연 칸은 그 까닭을 보이고, 그래도 누르면 새로 간다. 글이 지워지면(받아짐, 「비우기」, 손으로 지움, 다른 창) 함께
+     지운다 — 남으면 나중에 똑같이 쓴 새 부탁이 앞 글의 답만 받고 안 간다. 늦은 답(`end`)은 제 열쇠가 든 것만 고친다 */
+  var LEFT = {lost: LOST,
+              unsure: '앞서 맡긴 글이 들어갔는지 모른다. 다시 누르면 새로 간다 — 먼저 그 대화를 본다.',
+              moved: '앞서 다른 대화로 옮긴 글이다. 다시 누르면 여기서 새로 간다.'};
+  function slipMem(name){
+    var K = W.wdKeep, KEY = name + ':once';
+    if (!K || !K.get || !K.set) return undefined;
+    function rec(){ var e = K.get(KEY); return e && e.v || null; }
+    function left(text){ var v = rec(); return v && String(v.t).trim() === String(text || '').trim() ? v : null; }
+    var m = {
+      /* 파일은 칸을 다시 열면 못 되살린다 — 빈 채로 누른 것은 앞 글을 묻는 것이고, 앞과 다른 파일을 붙였으면 다른 부탁이다. 못 간 것이 분명한
+         글은 조수가 바뀌었으면 지금 조수에게 새로 간다 */
+      key: function(text, f, to){ var v = left(text); return v && v.k && (!f || f === v.f) && (v.w === 'lost' || !v.s || v.s === to) ? v : null; },
+      why: function(text, to){
+        var v = left(text);
+        if (v && v.w === 'lost' && v.s && to && v.s !== to)
+          return '앞 ' + NAME() + '(#' + v.s + ')에게 맡긴 답을 못 받았다. 이미 갔을 수 있다. 그대로 다시 누르면 #' + v.s + ' 에 묻고, 고치면 지금 ' + NAME() + '에게 새로 간다.';
+        return v && LEFT[v.w] || '';
+      },
+      put: function(k, t, w, f, s){ if (t.trim()) K.set(KEY, {k: k, t: t, w: w, f: f, s: s}); else K.del(KEY); },
+      end: function(k, w){
+        var v = rec();
+        if (!v || v.k !== k) return;
+        if (w === null) K.del(KEY); else K.set(KEY, {k: w === 'unsure' || w === 'moved' ? '' : k, t: v.t, w: w, f: v.f, s: v.s});
+      },
+      drop: function(){ K.del(KEY); },
+      live: function(g){ slips[name] = g; }
+    };
+    if (K.on && !(name in slips)) { slips[name] = null; K.on(name, function(e){ if (!e) { if (slips[name]) slips[name].fresh(); else m.drop(); } }); }
+    return m;
+  }
+  var slips = {};      /* 이름 → 이 문서에서 마지막으로 연 칸의 `giver` */
+  /* 이 문서에서 글을 지웠다 — `wdKeep.on` 은 다른 창의 것만 알린다. 「비우기」는 누름을 막으니 잡는 단계에서 듣는다 */
+  function slipGone(e){
+    var t = e.target, f = t && t.closest ? t.closest('[data-sec-toss],.sec-give') : null, p;
+    if (!f || (e.type === 'click' ? !t.closest('.kp-x') : !t.name || t.name !== 'text' || t.value.trim())) return;
+    var g = f.hasAttribute('data-sec-toss') ? pk && pk.give : f._give, m = slipMem(f.getAttribute('data-draft') || '');
+    if (g) g.fresh(); else if (m) m.drop();
+    p = f.querySelector('[data-sec-why]');
+    if (p) p.hidden = true;
+  }
+  D.addEventListener('click', slipGone, true);
+  D.addEventListener('input', slipGone, true);
+  function slipWhy(p, mem, text, to){
+    var t = mem ? mem.why(text, to) : '';
+    if (!p || !t) return;
+    p.hidden = false; p.textContent = t;
+  }
+  /* 답을 읽는다. 로그인 화면으로 돌려보낸 답도 200 이라 가려야 한다 — 받아진 것으로 읽으면 맡기던 글이 지워진다(이슈 #20683) */
+  function said(r){
+    var K = W.wdKeep, off = !!(r.redirected && K && K.pure.away(r.url));
+    return r.text().then(function(t){
+      var j = {};
+      if (off) return {status: 403, error: '보내지 못했다 — 로그인이 풀렸다. 화면을 다시 연다'};
+      try { j = JSON.parse(t) || {}; } catch (e) {}
+      j.status = r.status;
+      return j;
+    });
   }
   /* 보낸 답 → 화면에 할 일. ok: 「띄우는 중」 줄, fell: 조수 차례로 갔다, err: 글 */
   function outcome(r){
     if (!r || r.empty) return {err: EMPTY};
     if (r.status >= 200 && r.status < 300) {
-      if (r.temp) return {fell: r.temp === 'idle' ? NAME() + '가 쉬고 있어 바로 읽는다.' : '임시 ' + NAME() + '를 못 띄워 ' + NAME() + ' 차례에 넣었다.'};
+      if (r.moved) return {fell: '다른 대화로 옮긴 글이다. 그 대화에서 본다.'};
+      if (r.other) return {fell: '앞 ' + NAME() + '(#' + r.other + ')에게 간 글이다. 그 대화에서 본다.'};
+      if (r.temp) return {fell: r.temp === 'idle' ? NAME() + '가 쉬고 있어 ' + (r.due_ms ? '곧' : '바로') + ' 읽는다.' : '임시 ' + NAME() + '를 못 띄워 ' + NAME() + ' 차례에 넣었다.'};
       return {ok: true};
     }
-    return {err: r.error || (r.status ? '보내지 못했다(' + r.status + ')' : '보내지 못했다 — 연결을 확인한다')};
+    /* 같은 열쇠로는 다시 눌러도 같은 답이다 — 다시 보내는 곳은 그 글이 선 대화다 */
+    if (r.unsure) return {err: '들어갔는지 모른다. ' + NAME() + ' 대화를 열어 보고, 안 갔으면 그 글의 「다시 보내기」로 보낸다.'};
+    return {err: r.error || (lost(r) ? LOST : '보내지 못했다(' + r.status + ')')};
   }
 
   /* ── 든 값 ── */
@@ -367,7 +457,10 @@
       pk = {root: root, phone: isPhone, origin: origin, sec: b.sec ? b.sec.id : 0, pend: [], give: null, html: rowsHtml(b, here(), NAME(), WDB, [])};
       if (!root) return;
       var sec = pk.sec;
-      if (sec) pk.give = giver(function(p){ return postGive(sec, p); });
+      var mem = slipMem('sec-temp'), ta = root.querySelector('[data-sec-text]');
+      if (sec) pk.give = giver(function(p){ return postGive(p.to, p); }, null, mem, sec);
+      if (W.wdKeep) W.wdKeep.restore(root);
+      if (ta) slipWhy(root.querySelector('[data-sec-why]'), mem, ta.value, sec);
       var first = rows()[0];
       if (how === 'key' && first) first.focus(); else if (!isPhone && root.focus) root.focus();
       ask();
@@ -427,7 +520,7 @@
     fd.append('token', token()); fd.append('when', 'temp'); fd.append('once', p.once); fd.append('text', p.text);
     p.files.forEach(function(f){ fd.append('img', f, f.name); });
     return W.fetch(WDB + '/issues/' + sec + '/sessionchat', {method: 'POST', body: fd, credentials: 'same-origin', headers: {Accept: 'application/json'}})
-      .then(function(r){ return r.text().then(function(t){ var j = {}; try { j = JSON.parse(t) || {}; } catch (e) {} j.status = r.status; return j; }); });
+      .then(said);
   }
   function giveNow(){
     var root = popOf(), ta = root && root.querySelector('[data-sec-text]'), inp = root && root.querySelector('[data-sec-file]');
@@ -436,11 +529,22 @@
     var text = ta.value, me = pk;
     pk.give.send(text, files, function(r){
       var o = outcome(r);
-      if (o.ok || o.fell) { ta.value = ''; if (inp) inp.value = ''; showFiles(); }
+      if (o.ok || o.fell) {
+        if (ta.value === text) { ta.value = ''; settled(ta.form, text); }      /* 보내는 사이 고친 글은 새 글이다 */
+        if (inp) inp.value = ''; showFiles();
+      }
       if (o.ok) { me.pend.push({ask: gist(text, files), given: hhmm(Date.now()), t: Date.now()}); if (pk === me) redraw(); ask(); }
       if (why) { why.hidden = !(o.err || o.fell); why.textContent = o.err || o.fell || ''; why.className = 'secpk-why' + (o.err ? ' err' : ''); }
       if (o.err && ta.focus) ta.focus();
     });
+  }
+  /* 받아진 글의 초안을 지운다 — 칸을 닫았다 다시 열어 고쳤으면 저장된 것은 새 글이라 둔다. 안 고쳤으면 다시 연 칸도 비고, 그 칸의 까닭도 걷는다 */
+  function settled(form, text){
+    var K = W.wdKeep, e = K && form && K.get(form.getAttribute('data-draft')), root = popOf(), ta = root && root.querySelector('[data-sec-text]'), w;
+    if (!K || !form || e && e.v && e.v.text !== text) return;
+    K.done(form);
+    w = ta && !ta.value && root.querySelector('[data-sec-why]');
+    if (w) w.hidden = true;
   }
   function showFiles(){
     var root = popOf(), inp = root && root.querySelector('[data-sec-file]'), el = root && root.querySelector('[data-sec-files]'), n = inp && inp.files ? inp.files.length : 0;
@@ -491,7 +595,7 @@
     state: function(){ return held; },
     on: function(f){ if (typeof f === 'function') fns.push(f); },
     pure: {appPath: appPath, isSec: isSec, parse: parse, say: say, label: label, decide: decide, fromName: fromName, dur: dur, gist: gist,
-           rowsHtml: rowsHtml, tossHtml: tossHtml, giver: giver, outcome: outcome, tipLast: tipLast,
+           rowsHtml: rowsHtml, tossHtml: tossHtml, giver: giver, slipMem: slipMem, outcome: outcome, tipLast: tipLast,
            dot: function(word){ return DOT[word] || 'mk open'; }}      /* 조수 창(web/secwin.js, 이슈 #20243)이 같은 표로 칠한다 */
   };
 
@@ -552,18 +656,33 @@
     var f = e.target;
     if (!f || !f.classList || !f.classList.contains('sec-give') || !W.fetch || !W.FormData) return;
     e.preventDefault();
-    if (f._sending) return;
-    f._sending = true;
-    W.fetch(f.action, {method: 'POST', body: new FormData(f), credentials: 'same-origin', headers: {Accept: 'application/json'}})
-      .then(function(r){ return r.text().then(function(t){ var j = {}; try { j = JSON.parse(t) || {}; } catch (x) {} j.status = r.status; return j; }); })
-      .then(function(r){ var o = outcome(r); if (o.err) failed(o.err); else location.reload(); }, function(){ failed(outcome({status: 0}).err); });
-    function failed(msg){
-      var p = f.querySelector('[data-sec-why]');
-      f._sending = false;
-      if (!p) { p = D.createElement('p'); p.className = 'meta secpk-why err'; p.setAttribute('role', 'status'); p.setAttribute('data-sec-why', ''); f.appendChild(p); }
-      p.textContent = msg;
-    }
+    if (f._gone) return;
+    var o0 = f.elements.once, inp = f.querySelector('input[type=file]'), ta = f.elements.text;
+    var files = inp && inp.files ? Array.prototype.slice.call(inp.files) : [];
+    if (!f._give) f._give = giver(function(p){
+      if (o0) o0.value = p.once;
+      return W.fetch(f.action, {method: 'POST', body: new FormData(f), credentials: 'same-origin', headers: {Accept: 'application/json'}}).then(said);
+    }, null, slipMem(f.getAttribute('data-draft') || ''));
+    f._give.send(ta ? ta.value : '', files, function(r){
+      var o = outcome(r);
+      if (o.err) { var w = formWhy(f); w.hidden = false; w.textContent = o.err; return; }
+      f._gone = true;                                  /* 다시 그릴 때까지 또 안 낸다 */
+      if (W.wdKeep) W.wdKeep.done(f);
+      location.reload();
+    });
   });
+  function formWhy(f){
+    var p = f.querySelector('[data-sec-why]');
+    if (!p) { p = D.createElement('p'); p.className = 'meta secpk-why err'; p.setAttribute('role', 'status'); p.setAttribute('data-sec-why', ''); f.appendChild(p); }
+    return p;
+  }
+  function formLeft(){
+    var f = D.querySelector && D.querySelector('.sec-give[data-draft]'), mem = f && slipMem(f.getAttribute('data-draft'));
+    if (!mem) return;
+    W.wdKeep.restore(f);
+    if (mem.why(f.elements.text.value)) slipWhy(formWhy(f), mem, f.elements.text.value);
+  }
+  if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', formLeft); else formLeft();
   W.addEventListener('wd:ask', ask);
   W.addEventListener('wd:slot', paint);          /* 폰 하단 끝 단추가 조수로 바뀌었다(web/phoneslot.js) */
   W.addEventListener('wd:secwin', paint);        /* 창을 여닫으면 눌린 꼴을 다시 칠한다(web/secwin.js `tell`) */

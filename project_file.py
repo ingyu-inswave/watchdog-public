@@ -151,7 +151,7 @@ def handle_note(key, fid, form):
             if row is None:
                 return 404, ui.page("프로젝트", ui.empty("없는 프로젝트다"),
                                     active="/projects"), ""
-            tracker.set_project_file_note(conn, row["id"], fid, note)
+            saved = tracker.set_project_file_note(conn, row["id"], fid, note)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -159,6 +159,8 @@ def handle_note(key, fid, form):
             "프로젝트", ui.alert("저장하지 못했다", str(e) or e.__class__.__name__,
                              "다시 시도해라 — 아무것도 바뀌지 않았다.")
             + _back(key), active="/projects"), ""
+    if not saved:
+        return 404, ui.page("프로젝트", issue_file_view.note_gone(note) + _back(key), active="/projects"), ""
     return 200, "", f"/projects/{key}#file{int(fid)}"
 
 
@@ -197,7 +199,7 @@ def render_card(token, key, rows):
         f'{ui.icon("delete")}</button>'
         '</form></div>' for r in rows)
     form = (f'<form data-share-at="file:p:{k}" action="{ui.base()}/projects/{k}/file" method="post" '
-            'enctype="multipart/form-data">'
+            f'enctype="multipart/form-data" data-draft="file-up:p:{k}">'
             f'{ui.hidden("token", token)}'
             '<input type="file" name="file">'
             f'<input type="text" name="note" maxlength="{tracker.FILE_NOTE_MAX}" '

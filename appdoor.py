@@ -9,8 +9,12 @@
 (`part` 의 본문은 바이트 그대로, 나머지는 JSON). 제공자가 없으면 409 `off`, 제공자가 낸 예외는 500 `fail` 이고 예외 글은 답에도 로그에도
 싣지 않는다. 디스크가 다 차 못 쓴 것(ENOSPC·EDQUOT, DB 의 「disk is full」)은 507 `disk` 다.
 
-바깥 도구 문(`tooldoor`)과 달리 사외 길(중계)로 와도 받는다 — 폰은 집 밖에서 팀 서버 중계를 거쳐 오고, 중계는 `Cookie`·`Authorization` 머리를
-떼지만 `X-WD-App-Token` 은 남긴다. 그래서 `Authorization` 이 아니라 이 머리에 토큰을 싣는다. 틀린 코드·지난 코드·쓴 코드의 답은 글자까지 같다."""
+폰 파일 끝 셋(`files/beat`·`files/list`·`files/done`, 이슈 #20704 판 1)은 `phonefiles` 를 부른다. 꼴이 틀리면 400 `input`, 지난 목록 조각이면
+409 `stale` 이다. 파일 이름은 사람의 것이라 팀 서버 중계에 실을 수 없어, 사외 길로 온 셋은 토큰 꼴보다도 먼저 403 `relay` 로 갈라 본문을
+읽지 않는다. 파일·폴더 이름은 로그와 예외 글에도 싣지 않는다(500 은 녹음 끝처럼 예외 종류와 자리만).
+
+바깥 도구 문(`tooldoor`)과 달리 `files/` 셋을 뺀 끝은 사외 길(중계)로 와도 받는다 — 폰은 집 밖에서 팀 서버 중계를 거쳐 오고, 중계는
+`Cookie`·`Authorization` 머리를 떼지만 `X-WD-App-Token` 은 남긴다. 그래서 `Authorization` 이 아니라 이 머리에 토큰을 싣는다. 틀린 코드·지난 코드·쓴 코드의 답은 글자까지 같다."""
 import errno
 import json
 import re
@@ -19,6 +23,9 @@ import traceback
 import urllib.parse
 
 import applink
+import config
+import defaults
+import phonefiles
 import plugin_registry
 import sitecfg
 import teamapi
@@ -32,11 +39,16 @@ SERVER_MAX = 300
 PERMIT_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}\Z")
 ADDR_RE = re.compile(r"^[A-Za-z0-9:_-]{1,512}\Z")
 PART_MAX = 4 * 1024 * 1024      # 녹음 조각 하나(`rec/part` 의 413 문턱)
+FILES_MAX_BODY = 256 * 1024     # `files/list`(500행)·`files/done` 의 413 문턱
+FILES_BEAT_MAX_BODY = 64 * 1024  # `files/beat` — 폴더 10개의 1000자 한글 경로가 `\u` 꼴(글자당 6바이트)로 와도 든다
 _REC = "rec/"
-_ENDS = ("link", "push", "seen", "marks", "unlink", "rec/new", "rec/part", "rec/state", "rec/kind", "rec/drop")
+_FILES = "files/"
+_ENDS = ("link", "push", "seen", "marks", "unlink", "rec/new", "rec/part", "rec/state", "rec/kind", "rec/drop",
+         "files/beat", "files/list", "files/done")
 _MSG = {"code": "코드가 맞지 않거나 지났다", "token": "앱 토큰이 없거나 끊겼다", "path": "모르는 주소다",
         "input": "요청 본문이 맞지 않는다", "server": "서버 주소가 맞지 않는다", "disk": "관제소의 남은 자리가 모자랍니다",
-        "off": "회의록 기능이 꺼져 있다 — 관제소 PC 의 site.toml [plugins] enabled 에 meetings 를 넣고 콘솔을 다시 띄우면 켜진다"}
+        "off": "회의록 기능이 꺼져 있다 — 관제소 PC 의 site.toml [plugins] enabled 에 meetings 를 넣고 콘솔을 다시 띄우면 켜진다",
+        "relay": "파일 목록은 관제소에 직접 닿을 때만 받는다", "stale": "목록이 그새 바뀌었다"}
 
 
 class _Bad(Exception):
@@ -148,8 +160,18 @@ def _unlink(conn, phone, data):
     return 200, {}
 
 
+def _failed(exc, end):
+    """녹음·파일 끝이 낸 예외 → `(코드, 객체)`. 500 은 종류와 자리만 stderr 에 남긴다 — 예외 글에 녹음·파일·폴더 이름이 비칠 수 있어 콘솔의
+    자취로 넘기지 않는다."""
+    code, obj = error_for(exc)
+    if code == 500:
+        print(f"[appdoor] 500 {end} {type(exc).__name__}", file=sys.stderr)
+        traceback.print_tb(exc.__traceback__, file=sys.stderr)
+    return code, obj
+
+
 def _rec(end, query, phone, body):
-    """녹음 끝 하나를 제공자에게 넘긴다. 예외는 종류와 자리만 stderr 에 남긴다(예외 글에 녹음 이름이 비칠 수 있다)."""
+    """녹음 끝 하나를 제공자에게 넘긴다."""
     door = plugin_registry.PROVIDERS.get("app_rec")
     if door is None:
         return _err(409, "off")
@@ -157,20 +179,37 @@ def _rec(end, query, phone, body):
     try:
         return door.call(end, data, dict(urllib.parse.parse_qsl(query, keep_blank_values=True)), phone["id"])
     except Exception as e:  # noqa: BLE001 — 문은 늘 JSON 으로 답한다
-        code, obj = error_for(e)
-        if code == 500:
-            print(f"[appdoor] 500 {_REC}{end} {type(e).__name__}", file=sys.stderr)
-            traceback.print_tb(e.__traceback__, file=sys.stderr)
-        return code, obj
+        return _failed(e, _REC + end)
+
+
+def _files(conn, end, phone, body):
+    """폰 파일 끝 하나."""
+    data = _json_body(body)
+    try:
+        if end == "done":
+            return 200, {"got": phonefiles.done(conn, phone["id"], data)}
+        only_test = defaults.get(conn, "app.files_scope") == "test"
+        if end == "beat":
+            return 200, phonefiles.beat(conn, phone["id"], data, only_test=only_test)
+        phonefiles.put_part(conn, phone["id"], data, only_test=only_test)
+        return 200, {}
+    except phonefiles.Bad as e:         # 글은 칸 이름만 말한다
+        return _err(400, "input", str(e))
+    except phonefiles.Stale:
+        return _err(409, "stale")
+    except Exception as e:  # noqa: BLE001 — 문은 늘 JSON 으로 답한다
+        return _failed(e, _FILES + end)
 
 
 def precheck(path, headers):
-    """DB 를 열기 전에 가를 수 있는 것 — 모르는 끝(404 `path`)과 토큰 머리가 없거나 `wdp_` 꼴이 아닌 것(401 `token`). 걸리면 `(코드, 객체)`,
-    아니면 None. 콘솔 입구가 DB 를 열기 전에 부른다(`tooldoor.handle` 이 토큰 앞에서 DB 를 안 여는 것과 같다)."""
+    """DB 를 열기 전에 가를 수 있는 것 — 모르는 끝(404 `path`), 사외 길로 온 `files/`(403 `relay`)와 토큰 머리가 없거나 `wdp_` 꼴이 아닌 것(401 `token`).
+    걸리면 `(코드, 객체)`, 아니면 None. 콘솔 입구가 DB 를 열기 전에 부른다(`tooldoor.handle` 이 토큰 앞에서 DB 를 안 여는 것과 같다)."""
     end = (path or "").partition("?")[0]
     end = end[len(PREFIX):] if end.startswith(PREFIX) else None
     if end not in _ENDS:
         return _err(404, "path")
+    if end.startswith(_FILES) and config.request_is_relay():
+        return _err(403, "relay")
     if end != "link":
         raw = _header(headers, applink.TOKEN_HEADER)
         if not isinstance(raw, str) or not raw.startswith(applink.PREFIX) or not raw.isascii():
@@ -226,6 +265,8 @@ def handle(conn, path, headers, body, query=""):
             return _err(401, "token")
         if end.startswith(_REC):
             return _rec(end[len(_REC):], query, phone, body)
+        if end.startswith(_FILES):
+            return _files(conn, end[len(_FILES):], phone, body)
         data = {} if end == "unlink" else _json_body(body)
         return {"push": _push, "seen": _seen, "marks": _marks, "unlink": _unlink}[end](conn, phone, data)
     except _Bad as e:

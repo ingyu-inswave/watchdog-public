@@ -117,7 +117,7 @@ def _my_last(conn):
     """{대화 번호: (보낸 때, 글)} — 관제소에서 세션에 보낸 마지막 글."""
     return {r["issue_id"]: (r["created"], screensend.bare(r["text"])) for r in conn.execute(
         "SELECT issue_id, created, text FROM issue_session_chat WHERE id IN (SELECT MAX(id) FROM issue_session_chat"
-        f" WHERE {tracker.CHAT_NOT_PRE} AND issue_id IN (SELECT issue_id FROM plain_chat) GROUP BY issue_id)")}
+        f" WHERE {tracker.CHAT_MINE} AND issue_id IN (SELECT issue_id FROM plain_chat) GROUP BY issue_id)")}
 
 
 def _asks(conn, sess, merge=True):
@@ -472,7 +472,7 @@ def _find(conn, rows, sess, q, now):
     words = list(dict.fromkeys(q.split()))
     my_texts = collections.defaultdict(list)
     for r in conn.execute("SELECT issue_id, text FROM issue_session_chat WHERE issue_id IN (SELECT issue_id FROM plain_chat)"
-                          f" AND {tracker.CHAT_NOT_PRE} AND state<>'withdrawn' ORDER BY id DESC"):
+                          f" AND {tracker.CHAT_MINE} AND state<>'withdrawn' ORDER BY id DESC"):
         my_texts[r["issue_id"]].append(r["text"] or "")
     names, rels = transcript.sid_names(), {}
     for iid, ss in sess.items():

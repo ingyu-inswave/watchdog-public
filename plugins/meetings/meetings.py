@@ -590,7 +590,7 @@ def _terms_card(mid, token):
         hints = f'<div class="row-detail">확인할 말(?): {chips}</div>'
     return _tool("terms", ui.icon("spellcheck"), f"용어 교정 {len(load_glossary())}쌍" + (f" · 확인할 말 {len(marks)}" if marks else ""), (
         f'{hints}'
-        f'<form class="mt-line" action="{ui.base()}/meetings/{mid}/terms/add" method="post">'
+        f'<form class="mt-line" action="{ui.base()}/meetings/{mid}/terms/add" method="post" data-draft="terms:{mid}">'
         f'{ui.hidden("token", token)}'
         '<input type="text" name="wrong" placeholder="잘못된 표기">'
         '<input type="text" name="right" placeholder="맞는 표기">'
@@ -904,7 +904,7 @@ def _upload_card(token, close):
     closer = f'<a class="mt-x" href="{ui.base()}/meetings">닫기</a>' if close else ""
     return (
         f'<div class="card"><div class="card-head"><span class="card-title">{ui.icon("mic")} STT 업로드</span>{closer}</div>'
-        f'<form action="{ui.base()}/meetings/upload" method="post">'
+        f'<form action="{ui.base()}/meetings/upload" method="post" data-draft="meeting-paste">'
         f'{ui.hidden("token", token)}'
         '<input type="hidden" name="source" id="src" value="paste">'
         '<input type="hidden" name="orig_name" id="oname" value="">'
@@ -1100,7 +1100,8 @@ def _speakers_card(mid, token):
     disp = _display_names(sp)
 
     def name_form(c, hint, act):
-        return (f'<form class="mt-line" action="{ui.base()}/meetings/{mid}/speakers/name" method="post">'
+        return (f'<form class="mt-line" action="{ui.base()}/meetings/{mid}/speakers/name" method="post"'
+                f' data-draft="speaker:{mid}:{c["cid"]}">'
                 f'{ui.hidden("token", token)}{ui.hidden("cid", str(c["cid"]))}'
                 f'<input type="text" name="name" placeholder="{hint}">'
                 f'<button type="submit" class="btn sm">{act}</button></form>')

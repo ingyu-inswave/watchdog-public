@@ -301,9 +301,13 @@ def push_results(conn, results):
 
 
 def off(conn, phone_id):
-    """폰을 끊는다 — 끊은 때를 적고 허가증·폰 주소·잠그는 열쇠를 비운다. 산 폰이 아니었으면 False. 행 고침과 스위치는 한 트랜잭션이다."""
+    """폰을 끊는다 — 끊은 때를 적고 허가증·폰 주소·잠그는 열쇠를 비우고, 그 폰이 알린 파일 목록을 지운다(`phonefiles.forget`). 산 폰이 아니었으면
+    False. 행 고침과 스위치, 목록 지우기는 한 트랜잭션이다."""
+    import phonefiles      # 지연 — 그 모듈이 이 모듈을 싣는다
     with tx(conn):
         cur = conn.execute("UPDATE app_phone SET off_at=?, permit='', addr='', seal_key='' WHERE id=? AND off_at=''", (_now(), phone_id))
+        if cur.rowcount == 1:
+            phonefiles.forget(conn, phone_id)
         _write_switch(conn)
     _menu_sync(conn)
     return cur.rowcount == 1

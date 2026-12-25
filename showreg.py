@@ -483,10 +483,10 @@ def get(conn, key):
     return dict(row) if row else None
 
 
-def find_target(conn, target):
-    """대상 글자(`scheme://호스트(소문자):포트` 또는 폴더·파일 경로)로 행 하나 또는 None(이슈 #20059 판 3). 지우기(`purge`)는
+def find_target(conn, target, pc=""):
+    """`pc`(''=관제소 PC)의 대상 글자(`scheme://호스트(소문자):포트` 또는 폴더·파일 경로)로 행 하나 또는 None(이슈 #20059 판 3). 지우기(`purge`)는
     하지 않는다 — 낡은 행은 다음 등록·목록이 지운다. `/offsite/<스킴>/…` 안내 화면과 결정 카드가 이미 등록된 대상인지 본다."""
-    row = conn.execute("SELECT * FROM show WHERE target=?", (target,)).fetchone()
+    row = conn.execute("SELECT * FROM show WHERE pc=? AND target=?", (pc, target)).fetchone()
     return dict(row) if row else None
 
 
@@ -496,7 +496,9 @@ def register(conn, target, *, issue, title, session, now):
 
     포트는 **같은 대상이고 지금 잰 작업 폴더도 같아야** 있던 행이다(R-T11-1). 폴더가 다르면 다른 프로그램이다 — 옛 행을 끄고
     (`off`, 옛 주소는 없는 주소 — 「물려받으면 닫힌다」) 새 열쇠로 넣고, 돌려주는 행에 `replaced`(옛 열쇠)를 붙인다. 옛 열쇠를 쓰던
-    내 링크는 새 열쇠로 옮긴다(이슈 #20434)."""
+    내 링크는 새 열쇠로 옮긴다(이슈 #20434).
+
+    여는 자리와 포트를 이 PC 에서 재므로 관제소 PC 의 행(`pc=''`)만 찾고 넣는다(이슈 #20676)."""
     purge(conn, now)
     target = (target or "").strip()
     pid, sub = 0, ""
@@ -508,13 +510,14 @@ def register(conn, target, *, issue, title, session, now):
         kind, norm, workdir = "file", check_file(target), ""
     title = (title or "").strip()
     replaced = ""
-    old = conn.execute("SELECT key, workdir FROM show WHERE target=?", (norm,)).fetchone()
+    old = conn.execute("SELECT key, workdir FROM show WHERE pc='' AND target=?", (norm,)).fetchone()
     if old is not None and kind == "port" and old["workdir"] != workdir:
         off(conn, old["key"])
         replaced = old["key"]
+    # 충돌 대상은 안 적는다 — 유일함이 `target` 인 표와 `(pc, target)` 인 표(이슈 #20676) 둘 다에서 돈다.
     cur = conn.execute(
         "INSERT INTO show(key, kind, target, workdir, title, issue, session, created, pid, sub)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(target) DO NOTHING",
+        " VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
         (secrets.token_hex(16), kind, norm, workdir, title, issue, session or "", now, pid, sub))
     existing = cur.rowcount == 0
     if existing:
@@ -532,9 +535,9 @@ def register(conn, target, *, issue, title, session, now):
             sets.append("pid=?")              # 방금 관제소가 아니라고 잰 pid
             args.append(pid)
         if sets:
-            conn.execute(f"UPDATE show SET {', '.join(sets)} WHERE target=?", (*args, norm))
+            conn.execute(f"UPDATE show SET {', '.join(sets)} WHERE pc='' AND target=?", (*args, norm))
     conn.commit()
-    row = dict(conn.execute("SELECT * FROM show WHERE target=?", (norm,)).fetchone())
+    row = dict(conn.execute("SELECT * FROM show WHERE pc='' AND target=?", (norm,)).fetchone())
     if existing:
         forget(row["key"])
     if replaced:

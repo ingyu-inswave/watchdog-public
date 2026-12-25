@@ -108,6 +108,7 @@ def _child_env(tmp, port, *, plugins=None, token=True, host="127.0.0.1"):
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONUNBUFFERED": "1",   # 「console on …」 줄이 파일 버퍼에 갇히지 않게
         "WATCHDOG_SITE": str(tmp / "no-site" / "site.toml"),
+        "XDG_RUNTIME_DIR": str(home),       # 사용자 systemd 없음 — 세션 조회가 진짜 scope 를 안 띄운다(이슈 #20710)
         "OPS_SVC_HOST": host,
         "OPS_SVC_PORT": str(port),
     }

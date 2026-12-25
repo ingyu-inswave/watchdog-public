@@ -215,17 +215,17 @@ def _human(text, **kw):
 def test_talk_lines_counts_what_the_talk_face_draws():
     """사람 글 하나·답 글 하나·이어진 도구 한 묶음이 각각 한 줄이다. 도구 묶음은 글이 나오면 끝난다."""
     rows = [_human("시작"), _use(), _result(), _use("Read"), _result(), _say("됐다"), _use(), _result()]
-    assert sb.talk_lines(rows, False) == (4, True)
-    assert sb.talk_lines([_use(), _result()], True) == (0, True)          # 앞 조각에서 이어진 도구 묶음이다
-    assert sb.talk_lines([_say("끝"), _use()], True) == (2, True)         # 글이 묶음을 끊어 새 묶음이 선다
-    assert sb.talk_lines([_use(), _say("글"), _use()], False) == (3, True)
+    assert sb.transcript.talk_lines(rows, False) == (4, True)
+    assert sb.transcript.talk_lines([_use(), _result()], True) == (0, True)          # 앞 조각에서 이어진 도구 묶음이다
+    assert sb.transcript.talk_lines([_say("끝"), _use()], True) == (2, True)         # 글이 묶음을 끊어 새 묶음이 선다
+    assert sb.transcript.talk_lines([_use(), _say("글"), _use()], False) == (3, True)
 
 
 def test_talk_lines_skips_what_is_not_a_line():
     rows = [_human("메타", isMeta=True), _human("   "), _result(), _say("  "), _row("attachment", attachment={"type": "queued_command"}),
             _row("system"), _row("assistant", isSidechain=True, message={"content": [{"type": "text", "text": "곁가지"}]}), "깨진 줄"]
-    assert sb.talk_lines(rows, False) == (0, False)
-    assert sb.talk_lines([_human("글"), _say("답")], True) == (2, False)
+    assert sb.transcript.talk_lines(rows, False) == (0, False)
+    assert sb.transcript.talk_lines([_human("글"), _say("답")], True) == (2, False)
 
 
 def _append(path, rows):
@@ -234,32 +234,41 @@ def _append(path, rows):
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
-def test_turns_counts_only_changed_transcripts(monkeypatch, tmp_path):
-    """같은 기록은 다시 읽지 않고, 늘어난 뒤쪽만 읽어 더한다. 반쯤 쓰인 마지막 줄은 다음에 읽는다. 줄었거나 자리가 바뀌면 처음부터 센다."""
-    calls = []
-    real = sb.talk_lines
-    monkeypatch.setattr(sb, "talk_lines", lambda rows, last: calls.append(len(rows)) or real(rows, last))
-    f, memo = str(tmp_path / "a.jsonl"), {}
-    _append(f, [_human("하나"), _use(), _result()])
-    assert sb._count_of(memo, "s1", f) == 2 and calls == [3]
-    assert sb._count_of(memo, "s1", f) == 2 and calls == [3]            # 안 바뀌었다 — 파서를 다시 안 부른다
-    _append(f, [_use(), _say("답")])
-    assert sb._count_of(memo, "s1", f) == 3 and calls == [3, 2]         # 뒤쪽 둘만 읽었다 — 이어진 도구 묶음은 더하지 않는다
-    with open(f, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(_say("반쪽"), ensure_ascii=False)[:20])      # 줄바꿈 없이 쓰다 만 줄
-    assert sb._count_of(memo, "s1", f) == 3 and calls == [3, 2]
-    with open(f, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(_say("반쪽"), ensure_ascii=False)[20:] + "\n")
-    assert sb._count_of(memo, "s1", f) == 4 and calls == [3, 2, 1]
-    g = str(tmp_path / "b.jsonl")
-    _append(g, [_human("작다")])
-    assert sb._count_of(memo, "s1", g) == 1                              # 자리가 바뀌었다 — 처음부터
-    open(g, "w").close()
-    assert sb._count_of(memo, "s1", g) == 0                              # 줄었다 — 처음부터
-
-
 def test_count_of_missing_file_is_zero(tmp_path):
-    assert sb._count_of({}, "s1", str(tmp_path / "없다.jsonl")) == 0
+    assert sb._count_of(str(tmp_path / "없다.jsonl")) == 0
+
+
+def test_unreadable_transcript_keeps_the_last_count(monkeypatch, conn, tmp_path):
+    a, b = _two_live(monkeypatch, conn, tmp_path)
+    memo, bad, real = {}, str(tmp_path / f"{SID_B}.jsonl"), sb.sessfacts.get
+    first = sb._turns(conn, NOW, memo, {})
+    monkeypatch.setattr(sb.sessfacts, "get", lambda p, **k: None if p == bad else real(p, **k))
+    assert sb._turns(conn, NOW, memo, {}) == first and set(memo["failed"]) == {b}
+
+
+def test_unreadable_transcript_without_a_previous_value_still_tells_the_state(monkeypatch, conn, tmp_path):
+    """줄 수를 못 읽어도 잰 상태는 싣는다(수는 0) — 빼면 셸이 「산 세션 없음」으로 읽는다."""
+    a, b = _two_live(monkeypatch, conn, tmp_path)
+    bad = tmp_path / f"{SID_B}.jsonl"
+    bad.chmod(0)
+    memo = {}
+    got = sb._turns(conn, NOW, memo, {})
+    assert got[b] == {"sid": SID_B[:8], "state": got[a]["state"], "n": 0} and set(memo["failed"]) == {b}
+
+
+def test_unreadable_transcript_still_follows_the_registry(monkeypatch, conn, tmp_path):
+    """못 읽는 동안에도 등록부의 busy → waiting 은 상태에 보이고, 수만 앞 값이다."""
+    a, b = _two_live(monkeypatch, conn, tmp_path)
+    rows = [_Reg(SID_A, SID_A[:8], "idle").row, _Reg(SID_B, SID_B[:8], "busy").row]
+    _registry(monkeypatch, rows)
+    memo = {}
+    assert sb._turns(conn, NOW, memo, {})[b] == {"sid": SID_B[:8], "state": "run", "n": 2}
+    bad = tmp_path / f"{SID_B}.jsonl"
+    _append(str(bad), [_say("셋")])                                          # 늘었는데 못 읽는다
+    bad.chmod(0)
+    rows[1] = _Reg(SID_B, SID_B[:8], "waiting").row
+    assert sb._turns(conn, NOW, memo, {})[b] == {"sid": SID_B[:8], "state": "halt", "n": 2}
+    assert set(memo["failed"]) == {b}
 
 
 class _Reg:
@@ -307,10 +316,10 @@ def _break_count(monkeypatch, bad):
     """`bad` 에 든 기록 자리를 셀 때 던지게 덧댄다 — 줄 수 세기가 깨진 기록 하나를 만난 것."""
     real = sb._count_of
 
-    def count(memo, sid, path):
+    def count(path, *facts):
         if path in bad:
             raise ValueError("깨진 기록")
-        return real(memo, sid, path)
+        return real(path, *facts)
     monkeypatch.setattr(sb, "_count_of", count)
 
 
@@ -362,13 +371,81 @@ def test_failing_issue_is_told_once_and_cleared_when_it_recovers(monkeypatch, co
     assert capsys.readouterr().err.count(f"turns.{b}:") == 1                  # 다시 깨지면 다시 적는다
 
 
-def test_talk_lines_survives_a_malformed_row_only_per_issue(monkeypatch, conn, tmp_path):
-    """깨진 행(`message` 가 글) — 셈이 던져도 그 이슈만 접고 오프셋은 안 나아간다. 나머지 이슈는 선다."""
+def test_an_issue_whose_db_read_fails_hides_only_itself(monkeypatch, conn, tmp_path):
+    """한 이슈를 읽는 사이 DB 가 잠겨 던져도 그 이슈만 접는다 — 먼저 짓는 이슈가 던져도 뒤의 이슈는 선다."""
     a, b = _two_live(monkeypatch, conn, tmp_path)
-    _append(str(tmp_path / f"{SID_B}.jsonl"), [_row("user", message="글")])
+    real = sb.sessionchat.head_kind
+
+    def locked(c, iid, *args, **kw):
+        if iid == a:
+            raise sqlite3.OperationalError("database is locked")
+        return real(c, iid, *args, **kw)
+    monkeypatch.setattr(sb.sessionchat, "head_kind", locked)
     memo = {}
     got = sb._turns(conn, NOW, memo, {})
-    assert a in got and b not in got and "AttributeError" in memo["failed"][b]
+    assert list(got) == [b] and got[b]["n"] == 2 and memo["failed"] == {a: "OperationalError: database is locked"}
+
+
+def test_rows_read_at_once_are_the_rows_read_one_by_one(monkeypatch, conn, tmp_path):
+    """산 이슈의 행을 한꺼번에 읽은 것(`_Read`)은 이슈마다, 세션마다 묻는 함수의 답과 글자까지 같다 — 회차 여럿, 요청 없음, 여섯 넘는 요청,
+    오래 열려 있는 요청, 방금 답한 요청."""
+    import permask
+    a, b = _two_live(monkeypatch, conn, tmp_path)
+    c = tracker.create(conn, "세션 없는 이슈", size="S")
+    tracker.add_session(conn, a, "둘째", claude_sid="0" * 8 + SID_A[8:], bg_id="00000000")
+    tracker.lease_add(conn, b, "relay", SID_B[:8], "")
+    for sid, n in ((SID_A, 8), (SID_B, 2), ("남의 세션", 3)):
+        for i in range(n):
+            permask.open_request(conn, {"tool_name": "Bash", "tool_input": {"command": f"echo {i}"}, "session_id": sid, "watch": True})
+    conn.execute("UPDATE perm_ask SET state='allow', answered_at=? WHERE id%3=2", (NOW.isoformat(timespec="seconds"),))
+    for sid in (SID_A, SID_A, SID_B):
+        tracker.add_session_ctl(conn, a, sid, "stop")
+    conn.commit()
+    at, sids = NOW.timestamp(), [SID_A, SID_B, "0" * 8 + SID_A[8:]]
+    got = sb._Read(conn, [a, b, c], at)
+    got.of(sids)
+    assert got.sessions == {i: [{k: r[k] for k in ("id", "issue_id", "claude_sid", "bg_id")} for r in tracker.sessions_for(conn, i)]
+                            for i in (a, b, c)} and len(got.sessions[a]) == 2
+    assert got.leased == {i for i in (a, b, c) if tracker.leases_open(conn, i)}
+    assert got.ctls == {s: tracker.session_ctls(conn, s) for s in sids} and len(got.ctls[SID_A]) == 2
+    assert got.perms == {s: sb.sessionchat._perm_rows(conn, [s], at) for s in sids} and len(got.perms[SID_A]) >= 5
+
+
+def test_finding_the_live_issues_does_not_scan_the_session_table(conn):
+    said = []
+    conn.set_trace_callback(said.append)
+    sb._issue_ids(conn, [{"sid": SID_A, "bg": SID_A[:8]}, {"sid": SID_B, "bg": SID_B[:8]}])
+    conn.set_trace_callback(None)
+    plan = " ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + said[0]))
+    assert "idx_sess_sid" in plan and "idx_sess_bg" in plan and "SCAN" not in plan, plan
+
+
+def test_more_live_issues_do_not_ask_more_sql(monkeypatch, conn, tmp_path):
+    """산 이슈가 늘어도 상태를 재는 SQL 의 수는 그대로다(이슈 #20676)."""
+    def asked(n):
+        said = []
+        iids = [tracker.create(conn, f"이슈 {i}", size="S") for i in range(n)]
+        reg = []
+        for iid in iids:
+            sid = f"{iid:08x}-1111-4111-8111-{iid:012x}"
+            tracker.add_session(conn, iid, f"t-{iid}", claude_sid=sid, bg_id=sid[:8])
+            reg.append(_Reg(sid, sid[:8], "idle").row)
+        monkeypatch.setattr(sb.sessguard, "registry_rows", lambda **k: reg)
+        conn.set_trace_callback(said.append)
+        got = sb._turns(conn, NOW, {}, {})
+        conn.set_trace_callback(None)
+        assert sorted(got) == iids
+        return len(said)
+    assert asked(2) == asked(9)
+
+
+def test_a_malformed_row_does_not_drop_its_issue(monkeypatch, conn, tmp_path):
+    """깨진 행(`message` 가 글)은 없는 셈이다 — 그 이슈도 나머지 이슈도 선다."""
+    a, b = _two_live(monkeypatch, conn, tmp_path)
+    _append(str(tmp_path / f"{SID_B}.jsonl"), [_row("user", message="글"), _say("셋")])
+    memo = {}
+    got = sb._turns(conn, NOW, memo, {})
+    assert (got[a]["n"], got[b]["n"], memo["failed"]) == (2, 3, {})
 
 
 def _registry(monkeypatch, rows, broken=()):
@@ -391,8 +468,7 @@ def test_broken_registry_file_is_unknown_not_gone(monkeypatch, conn, tmp_path):
     _registry(monkeypatch, rows, broken=[f"{SID_B}.json"])
     got = sb._turns(conn, NOW, memo, {})
     assert got[b] == first[b] and got[a] == first[a]
-    assert SID_B in memo["count"]                                            # 깨진 짓기 뒤에도 줄 수 기억이 남는다
-    _append(str(tmp_path / f"{SID_B}.jsonl"), [_say("셋")])                 # 다시 읽히면 새 값 — 줄 수 기억도 살아 있다
+    _append(str(tmp_path / f"{SID_B}.jsonl"), [_say("셋")])                 # 다시 읽히면 새 값
     rows.append(_Reg(SID_B, SID_B[:8], "idle").row)
     _registry(monkeypatch, rows)
     healed = sb._turns(conn, NOW, memo, {})
@@ -407,6 +483,24 @@ def test_ended_session_drops_out_when_nothing_is_broken(monkeypatch, conn, tmp_p
     _registry(monkeypatch, [_Reg(SID_A, SID_A[:8], "idle").row])
     got = sb._turns(conn, NOW, memo, {})
     assert list(got) == [a] and b not in memo["last"]
+
+
+def test_statusbar_does_not_reread_an_unchanged_transcript(monkeypatch, conn, tmp_path):
+    """안 바뀐 기록은 열지 않고, 도는 턴에 줄이 붙은 기록은 꼬리를 다시 안 읽는다."""
+    a, b = _two_live(monkeypatch, conn, tmp_path)
+    mine, opened, tails = {str(tmp_path / f"{s}.jsonl") for s in (SID_A, SID_B)}, [], []
+    real_open, real_tail = open, sb.sessfacts._tail
+    monkeypatch.setattr("builtins.open", lambda f, *x, **k: (str(f) in mine and opened.append(str(f)), real_open(f, *x, **k))[1])
+    monkeypatch.setattr(sb.sessfacts, "_tail", lambda f, size: tails.append(f.name) or real_tail(f, size))
+    first = sb._turns(conn, NOW, {}, {})
+    assert sorted(opened) == sorted(mine) and len(tails) == 2
+    opened.clear()
+    assert sb._turns(conn, NOW, {}, {}) == first and opened == []
+    grown = str(tmp_path / f"{SID_A}.jsonl")
+    with real_open(grown, "a", encoding="utf-8") as f:
+        f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in (_use(), _result(), _say("또")))
+    got = sb._turns(conn, NOW, {}, {})
+    assert opened == [grown] and len(tails) == 2 and got[a]["n"] == first[a]["n"] + 2 and got[b] == first[b]
 
 
 def test_turns_empty_when_nothing_lives(monkeypatch, conn):

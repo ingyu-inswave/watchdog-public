@@ -71,12 +71,18 @@ def _merged_agents(claude, ended):
 
 def agents():
     """살아 있는 세션(대화형+백그라운드) 목록. claude_run.parse_agents 형태. 모든 구동기를 합친다(`_merged_agents`).
+    다른 PC 의 세션(이슈 #20676)은 뒤에 서고 `pc`·`lost` 칸이 있다(`sessguard.far_agents`). 그 PC 가 닿지 않으면 빼지 않고 `lost` 다.
 
     **못 물어본 것을 '없다'로 접지 않는다** — rc≠0 이거나 출력이 JSON 배열이
     아니면 예외를 던진다. 여기서 조용히 빈 목록을 내면 살아 있는 세션이 전부
     '종료됨' 뱃지로 뒤집히고, 사람은 발사가 실패한 줄 안다(tmux 시절
     list_sessions 의 rc==255 계약과 같은 이유, 2R finding 2)."""
-    return _merged_agents(_claude_agents, False)
+    import sessguard        # 함수 안 — sessguard 가 이 모듈을 싣는다
+    rows = _merged_agents(_claude_agents, False)
+    try:
+        return rows + sessguard.far_agents(rows)
+    except sessguard.RegistryError as e:
+        raise RuntimeError(f"agents 조회 실패: {e}") from e
 
 
 def _claude_agents():
@@ -93,7 +99,7 @@ def agents_all():
     """`claude agents --json --all`(이슈 #746 P23) — 이어 띄우기가 bg id8 을
     sessionId 로 푸는 자리 하나뿐이다. **생존 판정에는 쓰지 않는다**(`agents()`
     문서 그대로 — 종료된 세션까지 수백 건 실린다). 못 물어본 것을 '없다'로
-    접지 않는다(`agents()` 와 같은 계약)."""
+    접지 않는다(`agents()` 와 같은 계약). 여기서 이어 띄울 수 있는 세션을 찾는 자리라 다른 PC 의 것은 싣지 않는다."""
     return _merged_agents(_claude_agents_all, True)
 
 
@@ -124,13 +130,36 @@ def tmux_sessions():
     return claude_run.parse_tmux_ls(p.stdout)
 
 
+class Elsewhere(work.Refused):
+    """다른 PC 에 있는 세션이라 여기서 끄거나 잇거나 우편을 넣지 않는다(이슈 #20676). 글은 `sessguard.elsewhere_why` 이고 `pc` 가 그 PC 다."""
+
+    def __init__(self, pc):
+        import sessguard        # 함수 안 — sessguard 가 이 모듈을 싣는다
+        super().__init__(sessguard.elsewhere_why(pc))
+        self.pc = pc
+
+
+def _only_here(sid="", bg=""):
+    """다른 PC 의 세션이면 `Elsewhere`, 어느 PC 의 것인지 못 읽었으면 까닭을 든 `work.Refused` 를 던진다. 처리기가 맨 앞에서 부른다."""
+    import sessguard            # 함수 안 — sessguard 가 이 모듈을 싣는다
+    try:
+        pc = sessguard.elsewhere(sid, bg)
+    except sessguard.RegistryError as e:
+        raise work.Refused(f"어느 PC 의 세션인지 몰라 그대로 둔다 — {e}") from e
+    if pc:
+        raise Elsewhere(pc)
+
+
 TERMINAL_KEEP = "터미널에서 연 세션이라 여기서 끄지 않는다"
 
 
 def stop_session(bg_id):
     """세션 종료. (멈췄나, 출력요약). 일 종류 `stop` 으로 `work` 를 지난다(이슈 #1153) — 몸통은
-    그 세션의 구동기 `stop`, Claude 면 `_stop_now`(`_h_stop`)."""
-    return work.run("stop", {"bg_id": bg_id})
+    그 세션의 구동기 `stop`, Claude 면 `_stop_now`(`_h_stop`). 처리기가 거절하면(다른 PC 의 세션 등) `(False, 까닭)` 이다."""
+    try:
+        return work.run("stop", {"bg_id": bg_id})
+    except work.Refused as e:
+        return False, str(e)
 
 
 def _stop_now(bg_id):
@@ -140,7 +169,8 @@ def _stop_now(bg_id):
     (실측) — rc 만 보면 안 멈춘 것을 멈췄다고 말한다. 출력까지 봐야 판정이다.
 
     **사람 터미널에 켜져 있는 세션은 끄지 않는다**(이슈 #20544). 화면의 끄기, 자동 정리, 이어달리기가 모두 이 자리를 지나므로 마지막
-    막이를 여기 둔다. 등록부를 못 읽으면 터미널인지 모르니 끄지 않는다 — 나중에 다시 끄는 쪽이 싸다."""
+    막이를 여기 둔다. 등록부를 못 읽으면 터미널인지 모르니 끄지 않는다 — 나중에 다시 끄는 쪽이 싸다.
+    다른 PC 의 세션은 처리기(`_h_stop`)가 앞에서 거른다."""
     import sessguard            # 함수 안 — sessguard 가 이 모듈을 싣는다
     try:
         if sessguard.terminal_bg(bg_id):
@@ -343,7 +373,8 @@ def resume_claude(session_id, prompt, cwd, *, issue_id=None):
     몸통과 그 계약은 `_resume_now`. 처리기가 거절하면(채우지 않은 자리표시) `(False, "refused: <사유>")`.
     `issue_id` 를 주면 발사와 같은 담당 문턱을 지난다(이슈 #2294 판 C 3.9) — 거절은 `(False, "refused: <사유>")`.
     사람 발사가 넘겨받는 담당은 발사가 성공한 뒤에 쓴다(이월 결함 7) — 실패·거절된 발사는 담당을 바꾸지 않는다.
-    그 세션의 구동기(`driver.for_resume`)가 Claude 가 아니면 페이로드에 `driver` 를 싣는다. 구동기를 못 정하면 거절이다."""
+    그 세션의 구동기(`driver.for_resume`)가 Claude 가 아니면 페이로드에 `driver` 를 싣는다. 구동기를 못 정하면 거절이다.
+    다른 PC 의 세션이면 `(False, sessguard.elsewhere_why 의 글)` 이다."""
     why, take = _launch_gate(issue_id)
     if why:
         return (False, f"refused: {why}")
@@ -353,6 +384,8 @@ def resume_claude(session_id, prompt, cwd, *, issue_id=None):
         if name != driver.CLAUDE:
             payload["driver"] = name
         res = work.run("resume", payload, **_lease(name))
+    except Elsewhere as e:
+        return (False, str(e))
     except (driver.Refused, driver.DriverError, work.Refused) as e:
         return (False, f"refused: {e}")
     if res[0]:
@@ -362,7 +395,7 @@ def resume_claude(session_id, prompt, cwd, *, issue_id=None):
 
 def _job_dir_exists(id8):
     """그 id8 의 잡 폴더가 `jobs/` 나 보관 자리에 있나 — 있으면 CLI 가 저장한 옵션이 있는 세션이다."""
-    path = claude_run.job_path(id8, "state.json")
+    path = claude_run.job_here(id8, "state.json")
     return bool(path) and os.path.isdir(os.path.dirname(path))
 
 
@@ -417,7 +450,7 @@ def _resume_now(session_id, prompt, cwd):
     claude_run.unarchive(session_id[:8])
     # 설정은 저장된 옵션이 없는 세션의 첫 이어 띄우기에만 싣는다(이슈 #20544 — 관제소 밖 터미널 세션). 있는 세션에
     # 플래그를 주면 사본이 뜬다. 그래서 되돌린 **뒤에** 잡 폴더(`jobs/`·보관 자리)를 본다 — 보관에서 막 나온 세션은 있는 쪽이다.
-    first = bool(transcript.path_for(session_id)) and not _job_dir_exists(session_id[:8])
+    first = bool(transcript.path_here(session_id)) and not _job_dir_exists(session_id[:8])
     argv, _name = claude_run.build_argv(prompt, int(time.time()), cwd=cwd, resume=session_id,
                                         extra_env=(instance_env() or {}) if first else None)
     p = subprocess.run(argv, capture_output=True, text=True, timeout=20)
@@ -619,7 +652,9 @@ def _h_launch(p):
 
 
 def _h_resume(p):
-    """이어 띄우기. 결과 `{"ok","out","id8","stray"}` — `_resume_now` 의 깨운 id8 과 고아 id8(다른 구동기면 `driver` 도)."""
+    """이어 띄우기. 결과 `{"ok","out","id8","stray"}` — `_resume_now` 의 깨운 id8 과 고아 id8(다른 구동기면 `driver` 도).
+    다른 PC 의 세션이면 `Elsewhere` 다 — 띄우면 같은 세션이 둘이 되거나 기록 없이 뜬다."""
+    _only_here(sid=p["session_id"])
     ok, out, woke, stray = _driver_of(p).resume(p["session_id"], _fill(p["prompt"]), p["cwd"])
     return ((ok, out), ("done" if ok else "failed"),
             {"ok": ok, "out": out, "id8": woke, "stray": stray, **_driver_tag(p)})
@@ -635,7 +670,11 @@ def _h_stop(p):
 
     `idle_by`(이슈 #2117)가 아직 안 왔는데 옛 세션이 목록에서 일하는 중(`status` 가 idle 이 아님)이면 멈추지 않고
     `held` 로 `IDLE_POLL_SEC` 뒤 같은 일을 다시 낸다 — 이어달리기를 부른 옛 세대가 마지막 보고를 쓰는 중이다.
-    턴 끝 판정은 `state` 가 아니라 `status` 다 — 쉬는 세션도 `state` 가 `working` 으로 남는다(sessguard `_bound` 와 같은 잣대)."""
+    턴 끝 판정은 `state` 가 아니라 `status` 다 — 쉬는 세션도 `state` 가 `working` 으로 남는다(sessguard `_bound` 와 같은 잣대).
+
+    다른 PC 의 세션이면 맨 먼저 `Elsewhere` 다(이슈 #20676) — 여기서 일하다 옮겨 간 세션이면 이 PC 에 남은 잡 기록만 멈추고
+    「멈췄다」가 나온다."""
+    _only_here(bg=p["bg_id"])
     after = p.get("if_alive") or ""
     rows = None
     if after:
@@ -677,6 +716,7 @@ def _h_chat(p):
 
 def _h_code_mail(p):
     # 채우지 않는다 — 본문은 사람 코멘트와 코드 조각뿐이고 콘솔이 짓는 기계 경로가 없다.
+    _only_here(sid=p["sid"])        # 다른 PC 의 세션이면 우편함도 그 PC 의 것이다
     # 우편은 Claude 의 훅이 배달한다 — 다른 구동기의 세션 앞으로는 쌓지 않는다. 보내는 쪽(`codesend.send`)이 먼저 거른다.
     try:
         d = driver.owner(p["sid"])

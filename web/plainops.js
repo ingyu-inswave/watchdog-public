@@ -26,6 +26,14 @@
     if (r && r.j && r.j.error) return String(r.j.error);
     return r && r.status ? '하지 못했다(' + r.status + ')' : '관제소에 닿지 않아 하지 못했다';
   }
+  /* 「계정 여유가 생기면」으로 거는 글의 칸 — `p` 는 글 칸의 것(`scApi.parts()`). 고쳐 쓴 글이면 대신할 앞 글(`swap`, 이슈 #20705)도 싣는다. 기다리는
+     첫 글에 보태거나 새로 시작하는 길에는 없다: 그 세션은 앞 글을 모른다 */
+  function roomParts(p, sid) {
+    var l = [['sid', sid || ''], ['when', 'sched'], ['due', 'room']];
+    if (p.kf.length) l.push(['fids', p.kf.map(function (f) { return f.id; }).join(',')]);
+    if (p.swap) l.push(['swap', p.swap]);
+    return l;
+  }
   /* 요청 시한 — 콘솔이 답 없이 붙들어도 단추가 브라우저 기본 시한(분 단위)까지 걸려 있지 않게 한다. 발사는 20초까지 걸리니 그 위로 둔다.
      시한이 지나면 요청이 끊겨 `fetch` 가 거절되고 부르는 쪽은 「닿지 않았다」로 다룬다. 돌려주는 함수를 부르면 시한을 거둔다 */
   var FETCH_MS = 45000;
@@ -209,6 +217,7 @@
       var f = box && box.querySelector('form.po-pf');
       if (!f) return !!box;
       var i = f.elements.title, err = f.querySelector('.po-err'), go = f.querySelector('[type=submit]');
+      if (W.wdKeep) W.wdKeep.restore(f);                          /* 고치던 제목 — 폼의 `data-draft`(web/keep.js) */
       i.setSelectionRange(i.value.length, i.value.length);
       f.addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) e.preventDefault(); });
       f.addEventListener('submit', function (e) {
@@ -219,7 +228,7 @@
         if (!v) { bad('제목이 비었다'); return; }
         go.disabled = true;
         c.note = function (t, o) { if (o && o.bad) bad(t); else ctx.note(t, o); };
-        c.done = function (op, j) { c.note = ctx.note; c.done = ctx.done; shut(); if (ctx.done) ctx.done(op, j); };      /* 판을 닫는 것은 바꾼 한 번뿐 — 되돌릴 때 떠 있는 다른 판을 닫지 않는다 */
+        c.done = function (op, j) { c.note = ctx.note; c.done = ctx.done; if (W.wdKeep) W.wdKeep.done(f); shut(); if (ctx.done) ctx.done(op, j); };      /* 판을 닫는 것은 바꾼 한 번뿐 — 되돌릴 때 떠 있는 다른 판을 닫지 않는다 */
         toIssue(c, v).then(function () { go.disabled = false; });
       });
       return true;
@@ -285,12 +294,17 @@
     f.innerHTML = '<input type="text" aria-label="대화 이름" maxlength="' + NAME_MAX + '" autocomplete="off" enterkeyhint="done">'
       + (ctx.buttons ? '<button type="button" class="btn ghost" data-po-no>그만두기</button><button type="submit" class="btn pri">이름 바꾸기</button>' : '');
     i = f.querySelector('input');
-    i.value = old;
+    /* 쓰던 이름을 이 기기에 남긴다 — 그새 이름이 바뀌었으면 버린다 */
+    var K = W.wdKeep, KEY = 'plain-name:' + ctx.id, left = K && K.get(KEY);
+    i.value = left && left.base === old ? left.v : old;
+    i.addEventListener('input', function () { if (K) K.own(f, i.value === old ? (K.del(KEY), true) : K.set(KEY, i.value, old)); });
+    if (K) K.own(f, true);
     host.appendChild(f);
     host.classList.add('po-on');
     function close() {
       if (over) return;
       over = true;
+      if (K) K.del(KEY);
       var had = f.contains(D.activeElement);
       f.remove();
       host.classList.remove('po-on');
@@ -322,7 +336,7 @@
   }
 
   var API = W.wdPlainOps = { OPS: OPS, run: run, post: post, edit: edit, panel: openPanel, framed: false, send: function () {}, mirror: function () {}, undo: function () { return false; }, MSG: MSG, UNDO_MS: UNDO_MS,
-    _p: { opUrl: opUrl, refusal: refusal, archiveRests: archiveRests, seenKey: seenKey, undoLeft: undoLeft, keepLeft: keepLeft, became: became, retitle: retitle, undoGoes: undoGoes, sendKey: sendKey, guard: guard } };
+    _p: { opUrl: opUrl, refusal: refusal, archiveRests: archiveRests, seenKey: seenKey, undoLeft: undoLeft, keepLeft: keepLeft, became: became, retitle: retitle, undoGoes: undoGoes, sendKey: sendKey, guard: guard, roomParts: roomParts } };
 
   /* 칸 문서 `w` 의 Esc 가운데 그 문서의 층들이 안 먹은 것만 `send('esc')` */
   function escKey(w, send) {
@@ -631,8 +645,19 @@
       });
     }
     /* 고치다 만 글 `{old, t}` — 바깥 누름, Esc, 시트 끌어 닫기는 판만 닫고 글은 다음에 열 때 되살린다. 「그만두기」와 저장이 비우고, 바탕 글이 그새 바뀌었으면
-       버린다 */
-    var left = null;
+       버린다. 화면을 떠나도 남게 기기에 적는다(web/keep.js, 이슈 #20683) — `left` 는 못 적었을 때만 든다 */
+    var left = null, KEEP = 'plain-send:' + ctx.id;
+    function saved() {
+      var e = W.wdKeep && W.wdKeep.get(KEEP);
+      return e ? { old: e.base, t: e.v, at: e.at } : left;
+    }
+    function forget() { left = null; if (W.wdKeep) W.wdKeep.del(KEEP); }
+    function stash(old, t) {
+      if (t === old) { forget(); return true; }
+      var ok = !!W.wdKeep && W.wdKeep.set(KEEP, t, old);
+      left = ok ? null : { old: old, t: t };
+      return ok;
+    }
     function rewrite(b) {
       var mine = root.querySelector('[data-pc-mine]'), old = mine ? mine.textContent : '';
       var box = panel('<div class="po-pn"><form class="po-pf"><label class="po-fl"><span>보낼 글</span><textarea name="text" rows="6"></textarea></label><p class="po-err" role="alert" hidden></p>'
@@ -640,18 +665,32 @@
       var f = box && box.querySelector('form'), t, err, go;
       if (!f) return;
       t = f.elements.text; err = f.querySelector('.po-err'); go = f.querySelector('[type=submit]');
-      left = keepLeft(left, old);
-      t.value = left ? left.t : old; t.focus(); t.setSelectionRange(t.value.length, t.value.length);
-      t.addEventListener('input', function () { left = { old: old, t: t.value }; });
-      box.querySelector('[data-po-close]').addEventListener('click', function () { left = null; });
+      var was = keepLeft(saved(), old);
+      if (!was) forget();
+      t.value = was ? was.t : old; t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+      if (W.wdKeep) {
+        W.wdKeep.own(f, true);                                              /* 남긴 칸 — 화면을 떠날 때 묻지 않는다 */
+        if (was && was.at) {
+          var ln = W.wdKeep.line(was.at, function () { forget(); t.value = old; ln.remove(); W.wdKeep.own(f, true); if (!coarse()) t.focus(); });
+          f.insertBefore(ln, f.firstChild);
+        }
+      }
+      t.addEventListener('input', function () { var ok = stash(old, t.value); if (W.wdKeep) W.wdKeep.own(f, ok); });
+      box.querySelector('[data-po-close]').addEventListener('click', forget);
       t.addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); f.requestSubmit(); } });
       f.addEventListener('submit', function (e) {
-        var c = Object.create(ctx);
+        var c = Object.create(ctx), sent = t.value;
         e.preventDefault();
         if (go.disabled) return;
         go.disabled = true;
         c.note = function (x) { err.textContent = x; err.hidden = false; };      /* 거절은 판 안에 — 고친 글이 남는다 */
-        run('edit', c, { text: t.value }).then(function (ok) { go.disabled = false; if (ok) { left = null; shut(); api.refresh(); } });
+        run('edit', c, { text: sent }).then(function (ok) {
+          go.disabled = false;
+          if (!ok) return;
+          var now = saved();
+          if (now && now.t === sent) forget();                                /* 보내는 사이 고친 글은 새 글이다 */
+          shut(); api.refresh();
+        });
       });
     }
     function recall() {
@@ -672,11 +711,11 @@
       var d = frag(), p = api.parts(), fd = new FormData(), url = form.getAttribute('action'), sched = !d.card;
       if (going) return;
       if (!p.text.trim() && !p.files.length && !p.kf.length) { ctx.note('보낼 글이나 파일이 없다', { bad: true }); return; }
+      if (api.lock && !api.lock(true)) { ctx.note('앞서 누른 것의 답을 기다리는 중이다', { bad: true }); return; }      /* 글 칸의 글이 다른 길로 나가는 중이다(이슈 #20705) */
       fd.append('token', ctx.token); fd.append('text', p.text);
       p.files.forEach(function (f) { fd.append(sched ? 'img' : 'files', f, f.name || 'image.png'); });
       if (sched) {
-        fd.append('sid', d.sid || ''); fd.append('when', 'sched'); fd.append('due', 'room');
-        if (p.kf.length) fd.append('fids', p.kf.map(function (f) { return f.id; }).join(','));
+        roomParts(p, d.sid).forEach(function (x) { fd.append(x[0], x[1]); });
       } else {
         url = opUrl(ctx.url, d.card === 'gone' ? 'restart' : 'add'); if (d.later === '1') fd.append('hold', '1');
         /* 열쇠 — 못 받은 답을 사람이 다시 눌러도 서버가 한 번만 하게. 같은 내용이면 앞 열쇠를 쓴다 */
@@ -692,6 +731,7 @@
       }, function () { done(); return { status: 0, j: {} }; }).then(function (r) {
         going = false;
         root.classList.remove('pc-going');
+        if (api.lock) api.lock(false);
         if (r.status === 200 && (r.j.ok || r.j.fail_kind)) { sentKey = null; api.clearSent(p); changed(); } else ctx.note(refusal(r) + '. 글은 글 칸에 그대로 있다', { bad: true });
         api.refresh();
       });

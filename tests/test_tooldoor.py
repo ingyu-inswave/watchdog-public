@@ -1,15 +1,20 @@
-"""바깥 도구 문 `/api/tool/v1/` 의 끝점 넷(이슈 #20434 판 2 Task 3) — `tooldoor.handle` 을 소켓 없이 바로 부른다."""
+"""바깥 도구 문 `/api/tool/v1/` 의 끝점(이슈 #20434 판 2 Task 3, 폰 파일 셋은 #20704) — `tooldoor.handle` 을 소켓 없이 바로 부른다."""
 import ast
 import datetime as dt
+import hashlib
 import json
 import os
 import sqlite3
+import urllib.parse
 
 import pytest
 
+import applink
 import config
+import defaults
 import menucount
 import notify
+import phonefiles
 import tooldoor
 import tooltoken
 import tracker
@@ -56,11 +61,13 @@ def _boom(*a, **k):
 
 
 def test_no_token_401_and_endpoint_not_called(monkeypatch):
-    for name in ("now", "issues", "put_issue", "notify"):
+    for name in ("now", "issues", "put_issue", "notify", "phone_files", "phone_deletes", "put_phone_delete"):
         monkeypatch.setattr(tooldoor, name, _boom)
     monkeypatch.setattr(tooltoken, "take", _boom)
     for method, path in (("GET", "/api/tool/v1/now"), ("GET", "/api/tool/v1/issues"),
-                         ("POST", "/api/tool/v1/issues"), ("POST", "/api/tool/v1/notify")):
+                         ("POST", "/api/tool/v1/issues"), ("POST", "/api/tool/v1/notify"),
+                         ("GET", "/api/tool/v1/phone-files"), ("GET", "/api/tool/v1/phone-deletes"),
+                         ("POST", "/api/tool/v1/phone-deletes")):
         code, obj, _ = tooldoor.handle(method, path, {}, b"{}")
         assert (code, obj["code"]) == (401, "token"), path
         code, obj, _ = tooldoor.handle(method, path, {"Authorization": "Bearer wdt_nope"}, b"{}")
@@ -422,3 +429,245 @@ def test_same_key_concurrent_one_issue_one_quota(conn, wtok):
     assert len({o["id"] for _, o, _ in got}) == 1
     assert conn.execute("SELECT COUNT(*) FROM issue WHERE source='tool:board:same'").fetchone()[0] == 1
     assert _quota(conn, "board") == 1
+
+
+# ── 폰 파일 주소 셋(이슈 #20704) ─────────────────────────────────────────────────────────────────
+
+EPOCH, FID = "e1" * 8, "f1" * 8
+FOLDER, FILE, PLACE, SHA = "DCIM/Camera", "비밀회의.mp4", "/srv/옮긴것/비밀회의.mp4", "c" * 64
+PHONE_PATHS = (("GET", "/api/tool/v1/phone-files"), ("GET", "/api/tool/v1/phone-deletes"), ("POST", "/api/tool/v1/phone-deletes"))
+
+
+def _fp(files):
+    return hashlib.sha256(repr(files).encode("utf-8")).hexdigest()
+
+
+def _watch(conn, pid, files, epoch=EPOCH, now=None):
+    """폰이 폴더 하나를 알리고 목록을 한 조각으로 보낸다."""
+    out = phonefiles.beat(conn, pid, {"epoch": epoch, "folders": [
+        {"id": FID, "path": FOLDER, "types": ["mp4"], "keep": True, "state": "ok", "n": len(files), "fp": _fp(files)}]}, now=now)
+    if out["want"]:
+        phonefiles.put_part(conn, pid, {"epoch": epoch, "folder": FID, "fp": _fp(files), "part": 0, "last": True,
+                                        "files": files}, now=now)
+
+
+@pytest.fixture
+def phone(conn, monkeypatch):
+    applink._CODES.clear()
+    monkeypatch.setattr(applink.notify, "enabled_sinks", lambda env=None: [])
+    token = applink.link(conn, applink.new_code(1000.0), "내 폰", 1000.0)["token"]
+    pid = applink.who(conn, token)["id"]
+    _watch(conn, pid, [[FILE, 10, 1_700_000_000_000]])
+    yield pid
+    applink._CODES.clear()
+
+
+@pytest.fixture
+def mover(conn):
+    return tooltoken.add(conn, "mover", "read", "delete")
+
+
+def _ask(raw, key="k1", **kw):
+    return _call("POST", "/api/tool/v1/phone-deletes", raw,
+                 {"key": key, "folder": FOLDER, "name": FILE, "size": 10, "sha256": SHA, "place": PLACE, **kw})
+
+
+def _used(conn, name="mover"):
+    return conn.execute("SELECT n_ask FROM tool_token WHERE name=?", (name,)).fetchone()[0]
+
+
+def test_write_scope_does_not_open_phone_files(conn, phone, wtok):
+    for method, path in PHONE_PATHS:
+        code, obj, _ = _call(method, path, wtok, {"key": "k"})
+        assert (code, obj["code"], obj["error"]) == (403, "scope", "폰 파일 권한이 없는 토큰이다"), (method, path)
+
+
+def test_read_scope_with_delete_can_ask(conn, phone, mover):
+    code, obj, _ = _ask(mover)
+    assert (code, obj["created"], obj["state"], obj["why"], obj["key"]) == (201, True, "wait", None, "k1")
+    assert "rid" not in obj and "tool" not in obj
+    assert obj["asked_at"][-6] in "+-" and obj["done_at"] is None
+
+
+def test_ask_row_carries_phone_number(conn, phone, mover):
+    code, obj, _ = _ask(mover)
+    assert (code, obj["phone"]) == (201, phone)
+    assert [d["phone"] for d in _call("GET", "/api/tool/v1/phone-deletes?key=k1", mover)[1]["deletes"]] == [phone]
+
+
+def test_list_level_cannot_ask(conn, phone):
+    raw = tooltoken.add(conn, "looker", "write", "list")
+    code, obj, _ = _call("GET", "/api/tool/v1/phone-files", raw)
+    assert code == 200 and obj["phones"][0]["folders"][0]["files"][0]["name"] == FILE
+    assert _call("GET", "/api/tool/v1/phone-deletes", raw)[0] == 200
+    code, obj, _ = _ask(raw)
+    assert (code, obj["code"]) == (403, "scope")
+
+
+def test_unknown_phone_level_is_closed(conn, phone, mover):
+    conn.execute("UPDATE tool_token SET phone='admin' WHERE name='mover'")
+    conn.commit()
+    assert _call("GET", "/api/tool/v1/phone-files", mover)[0] == 403
+
+
+def test_phone_files_filters_and_bad_phone_is_400(conn, phone, mover):
+    q = urllib.parse.urlencode({"folder": FOLDER, "phone": phone})
+    code, obj, _ = _call("GET", f"/api/tool/v1/phone-files?{q}", mover)
+    assert code == 200 and [p["id"] for p in obj["phones"]] == [phone] and len(obj["phones"][0]["folders"]) == 1
+    assert _call("GET", "/api/tool/v1/phone-files?folder=Movies", mover)[1]["phones"][0]["folders"] == []
+    assert _call("GET", f"/api/tool/v1/phone-files?phone={phone + 1}", mover)[1]["phones"] == []
+    assert _call("GET", "/api/tool/v1/phone-files?folder=&phone=", mover)[1]["phones"][0]["folders"]
+    for bad in ("x", "0", "-1", "%C2%B2", "9" * 40):
+        code, obj, _ = _call("GET", f"/api/tool/v1/phone-files?phone={bad}", mover)
+        assert (code, obj["code"]) == (400, "input"), bad
+
+
+def test_listing_is_one_moment_while_the_phone_swaps_the_list(conn, phone, mover, monkeypatch):
+    """목록을 읽는 사이에 폰이 새 목록을 다 보내도 빈 목록이 나오지 않는다 — 빈 목록은 「파일이 없다」로 읽힌다."""
+    real = phonefiles._folder_rows
+
+    def swap_under(c, pid, *a):
+        rows = real(c, pid, *a)
+        other = tracker.connect()
+        try:
+            _watch(other, pid, [[FILE, 10, 1_700_000_000_000], ["b.mp4", 1, 0]])
+        finally:
+            other.close()
+        return rows
+
+    monkeypatch.setattr(phonefiles, "_folder_rows", swap_under)
+    code, obj, _ = _call("GET", "/api/tool/v1/phone-files", mover)
+    assert code == 200 and [f["name"] for f in obj["phones"][0]["folders"][0]["files"]] == [FILE]
+
+
+def test_same_key_other_file_is_400(conn, phone, mover):
+    assert _ask(mover)[0] == 201
+    code, obj, _ = _ask(mover, size=11)
+    assert (code, obj["code"]) == (400, "input") and _used(conn) == 1
+
+
+def test_same_key_again_is_200_without_quota(conn, phone, mover, monkeypatch):
+    monkeypatch.setattr(tooltoken, "DELETE_DAY_MAX", 1)
+    assert _ask(mover)[0] == 201 and _used(conn) == 1
+    code, obj, _ = _ask(mover)                                  # 몫을 다 쓴 뒤에도 있던 것을 준다
+    assert (code, obj["created"], obj["state"]) == (200, False, "wait") and _used(conn) == 1
+
+
+def test_same_key_concurrent_one_ask_one_quota(conn, phone, mover, monkeypatch):
+    """넷이 모두 「없다」를 읽고 몫을 잡은 뒤 넣는다 — 하나만 서고 나머지 셋은 몫을 돌려준다."""
+    import threading
+    got, looked, real = [], threading.Barrier(4, timeout=30), phonefiles.find
+
+    def find(c, tool, key):
+        out = real(c, tool, key)
+        looked.wait()
+        return out
+
+    monkeypatch.setattr(phonefiles, "find", find)
+    ts = [threading.Thread(target=lambda: got.append(_ask(mover, "same"))) for _ in range(4)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert sorted(c for c, _, _ in got) == [200, 200, 200, 201]
+    assert conn.execute("SELECT COUNT(*) FROM phone_ask").fetchone()[0] == 1
+    assert _used(conn) == 1
+
+
+def test_501st_delete_is_429_and_retry_after(conn, phone, mover):
+    assert tooltoken.DELETE_DAY_MAX == 500
+    conn.execute("UPDATE tool_token SET day=?, n_ask=499 WHERE name='mover'", (dt.date.today().isoformat(),))
+    conn.commit()
+    assert _ask(mover, "k500")[0] == 201
+    code, obj, extra = _ask(mover, "k501")
+    assert (code, obj["code"]) == (429, "cap") and int(extra["Retry-After"]) >= 1
+    assert _call("GET", "/api/tool/v1/phone-deletes?key=k501", mover)[1]["deletes"] == []
+
+
+def test_failed_insert_gives_quota_back(conn, phone, mover, monkeypatch):
+    for bad in ({"folder": "Movies"}, {"name": "a.txt"}, {"size": 0}, {"sha256": "z"}):
+        code, obj, _ = _ask(mover, **bad)
+        assert (code, obj["code"]) == (400, "input") and _used(conn) == 0, bad
+
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(phonefiles, "ask", boom)
+    assert _ask(mover)[0] == 503 and _used(conn) == 0
+
+
+def test_bad_key_is_400_before_quota(conn, phone, mover):
+    for bad in (None, {"a": 1}, "", "a b", "x" * 121):
+        code, obj, _ = _ask(mover, key=bad)
+        assert (code, obj["code"]) == (400, "input") and _used(conn) == 0, bad
+
+
+def test_test_folder_scope_closes_asks_and_list(conn, phone, mover):
+    assert _ask(mover)[0] == 201
+    defaults.put(conn, "app.files_scope", "test")
+    code, obj, _ = _ask(mover, "k2")
+    assert (code, obj["code"]) == (400, "input") and FOLDER not in json.dumps(obj, ensure_ascii=False)
+    assert _used(conn) == 1                                                      # 안 넣은 부탁은 몫을 돌려준다
+    code, obj, _ = _call("GET", "/api/tool/v1/phone-files", mover)
+    assert code == 200 and [p["folders"] for p in obj["phones"]] == [[]]
+    assert _ask(mover)[0] == 200                                                 # 이미 넣은 부탁의 결과는 읽힌다
+    assert [d["key"] for d in _call("GET", "/api/tool/v1/phone-deletes", mover)[1]["deletes"]] == ["k1"]
+    defaults.put(conn, "app.files_scope", "all")
+    assert _ask(mover, "k2")[0] == 201
+    assert _call("GET", "/api/tool/v1/phone-files", mover)[1]["phones"][0]["folders"][0]["folder"] == FOLDER
+
+
+def test_expired_ask_is_not_answered_as_waiting(conn, phone, mover):
+    assert _ask(mover)[0] == 201
+    conn.execute("UPDATE phone_ask SET asked_at=?",
+                 ((dt.datetime.now() - dt.timedelta(days=31)).isoformat(timespec="seconds"),))
+    conn.commit()
+    code, obj, _ = _ask(mover)
+    assert (code, obj["state"], obj["why"]) == (200, "failed", "expired")
+
+
+def test_results_only_mine(conn, phone, mover):
+    other = tooltoken.add(conn, "other", "read", "delete")
+    assert _ask(mover, "a")[0] == 201 and _ask(mover, "b")[0] == 201 and _ask(other, "a")[0] == 201
+    code, obj, _ = _call("GET", "/api/tool/v1/phone-deletes", mover)
+    assert code == 200 and [d["key"] for d in obj["deletes"]] == ["b", "a"]     # 새것부터
+    assert [d["key"] for d in _call("GET", "/api/tool/v1/phone-deletes?key=a", mover)[1]["deletes"]] == ["a"]
+    assert _call("GET", "/api/tool/v1/phone-deletes?state=deleted", mover)[1]["deletes"] == []
+    assert len(_call("GET", "/api/tool/v1/phone-deletes?state=wait", mover)[1]["deletes"]) == 2
+    for bad in ("state=nope", "key=a%20b", "key="):
+        code, obj, _ = _call("GET", f"/api/tool/v1/phone-deletes?{bad}", mover)
+        assert (code, obj["code"]) == (400, "input"), bad
+    assert [d["key"] for d in _call("GET", "/api/tool/v1/phone-deletes", other)[1]["deletes"]] == ["a"]
+
+
+def test_phone_paths_404_over_relay(conn, phone, mover, monkeypatch):
+    monkeypatch.setattr(config, "request_is_relay", lambda: True)
+    for method, path in PHONE_PATHS:
+        code, obj, _ = _call(method, path, mover, {"key": "k"})
+        assert (code, obj["code"]) == (404, "path"), (method, path)
+
+
+def test_error_text_has_no_file_name(conn, phone, mover, capfd, monkeypatch):
+    secrets_ = (FILE, FOLDER, PLACE, SHA, "비밀")
+
+    def clean(res, code):
+        assert res[0] == code, res[1]
+        text = res[1].get("error", "")
+        out, err = capfd.readouterr()
+        for s in secrets_:
+            assert s not in text and s not in out and s not in err, s
+
+    assert _ask(mover)[0] == 201
+    clean(_ask(mover, size=11), 400)
+    clean(_ask(mover, "k2", folder=FOLDER + "/비밀"), 400)
+    clean(_ask(mover, "k3", name="비밀.txt"), 400)
+    clean(_ask(mover, "k4", name="비/밀"), 400)
+    clean(_ask(mover, "k5", sha256="비밀"), 400)
+    clean(_ask(mover, "k6", place="비밀" * 300), 400)
+    clean(_ask(mover, "k7", phone=999), 400)
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(phonefiles, "ask", boom)
+    clean(_ask(mover, "k8"), 500)

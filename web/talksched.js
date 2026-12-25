@@ -14,7 +14,7 @@
   var T = {
     deleted: '지웠다', kept: '쓰던 글은 임시저장했다', edit: '글 칸으로 옮겼다 — 고쳐서 보낸다',
     late: '그새 바뀌었다 — 화면을 다시 그렸다', lost: '관제소에 닿지 않았다', fail: '예약을 걸지 못했다',
-    pickBad: '보낼 시각은 5분 뒤부터 7일 안이다', sent: '보냈다', waking: '세션을 깨우는 중이다 — 깨면 이 글을 읽는다',
+    pickBad: '보낼 시각은 5분 뒤부터 7일 안이다', sent: '보냈다', after: '하던 일이 끝나면 보낸다', waking: '세션을 깨우는 중이다 — 깨면 이 글을 읽는다',
     gone: '이미 지웠다', limit: '계정 한도로 미뤘다 — 계정 여유가 생기면 보낸다',
     sched: '예약을 걸었다', keep: '임시저장했다'
   };
@@ -97,7 +97,7 @@
   /* 응답 → 알림 줄 글(성공) — 「지금 보내기」가 한도로 미뤄졌으면 그 말 */
   function okText(op, j){
     if (op === 'send') return j && j.state === 'sched' && j.reason === 'limit' ? T.limit
-      : j && (j.state === 'waking' || j.state === 'held') ? T.waking : T.sent;     /* 깨우는 중은 아직 안 보냈다 */
+      : j && (j.state === 'waking' || j.state === 'held') ? T.waking : j && j.state === 'after' ? T.after : T.sent;     /* 깨우는 중은 아직 안 보냈다 */
     if (op === 'when') return j && j.state === 'kept' ? T.keep : T.sched;
     return '';
   }

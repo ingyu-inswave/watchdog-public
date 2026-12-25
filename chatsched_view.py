@@ -36,8 +36,9 @@ TODAY18_BEFORE = 17                              # 「오늘 18:00」은 17시 �
 PH_HOLD = "보낼 글 · 길게 눌러 예약"               # 폰 빈 글 칸 안내(판단 5)
 PH_LIMIT = "계정 여유가 생기면 보낸다"              # 받는 세션이 계정 한도일 때 글 칸 안내(판단 27)
 DRAWER = "보내는 때"                              # ＋ 서랍 끝 칸(판단 20)
-# 새 세션으로 넘어가기(이슈 #20300 판단 2) — 묶음 머리·줄 이름·덧글. 덧글의 회차 번호는 메뉴를 열 때 JS 가 쓴다(`WDTalkRelay.sendDim`)
-G_RELAY, RELAY, RELAY_NOTE = "새 세션으로", "새 세션으로 넘어가기", "쓴 글은 {n}회차 첫 글로"
+# 새 세션으로 넘어가기(이슈 #20300 판단 2) — 묶음 머리(아래 「다른 대화로 보내기」와 함께 쓴다)·줄 이름·덧글. 덧글의 회차 번호는 메뉴를 열 때 JS 가 쓴다(`WDTalkRelay.sendDim`)
+G_RELAY, RELAY, RELAY_NOTE = "다른 곳으로", "새 세션으로 넘어가기", "쓴 글은 {n}회차 첫 글로"
+TO = "다른 대화로 보내기"     # 넘어가기 줄 아래(이슈 #20705)
 
 # 보내기 전 말풍선(판단 9~13)
 AT = "{md} 에 보낸다"
@@ -133,6 +134,14 @@ def relay_row(icon=True, n=None):
             f'<span class="l"><b>{RELAY}</b><span class="tk-lprn">{note}</span></span></button>')
 
 
+def to_row(icon=True):
+    """「다른 대화로 보내기」 줄(이슈 #20705) — 넘어가기처럼 길이라 `data-lp="to"` 다. 누르면 옮길 대화를 고르는 창(`web/sentact.js`)이 선다."""
+    if not icon:
+        return f'<button type="button" class="tk-lpi" role="menuitem" data-lp="to"><b>{TO}</b></button>'
+    return (f'<button type="button" class="tk-lpi tk-lpr" role="menuitem" data-lp="to">{ui.icon("move_item")}'
+            f'<span class="l"><b>{TO}</b></span></button>')
+
+
 def menu_html(kind="compose", *, now, mode="idle", lim=False, cls="", relay=False, relay_n=None):
     """「보내는 때」 메뉴(판단 3~7·18·35·37·41). `kind`:
 
@@ -141,7 +150,7 @@ def menu_html(kind="compose", *, now, mode="idle", lim=False, cls="", relay=Fals
       (`idle`·`busy`)로 처음 숨김만 정한다 — 열 때마다 JS 가 지금 상태로 다시 가른다.
     - `pre`(보내기 전 말풍선·이슈 목록 묶음) — 지금 보내기 / 예약 발송 / 임시저장 / 빨간 지우기.
 
-    `relay`(대화 작성 줄, 조정 이슈 아님 — 이슈 #20300 판단 2)면 맨 위에 묶음 「새 세션으로」와 「새 세션으로 넘어가기」 줄이 선다 — 산
+    `relay`(대화 작성 줄, 조정 이슈 아님 — 이슈 #20300 판단 2)면 맨 위에 묶음 「다른 곳으로」와 「새 세션으로 넘어가기」 줄이 선다 — 산
     세션이 있을 때만 보이는 것은 열 때 JS 가 가른다. `pre` 에는 없다. `relay_n` 은 받는 세션 회차(덧글 처음 값, `relay_row`).
 
     `lim`(받는 세션이 계정 한도, `chatsched.limit_held`)이면 머리 아래 노랑 띠와 「계정 여유가 생기면」이 선다. 아이콘은 모두
@@ -155,8 +164,8 @@ def menu_html(kind="compose", *, now, mode="idle", lim=False, cls="", relay=Fals
                 + _hr() + _row("delete", ui.icon("delete"), DELETE, cls=" risk"))
     else:
         kw = {"mode": mode, "lim": lim}
-        body = ((_g(G_RELAY) + relay_row(n=relay_n) + _hr()) if relay else "") + (_g(G_STOP, "busy", **kw)
-                + _row("stop", ui.icon("pause"), STOP, STOP_NOTE, cls=" risk", inn="busy", **kw) + _hr("busy", **kw)
+        body = (_g(G_RELAY) + relay_row(n=relay_n) if relay else "") + to_row() + _hr() + (_g(G_STOP, "busy", **kw)
+                + _row("stop", ui.icon("stop"), STOP, STOP_NOTE, cls=" risk", inn="busy", **kw) + _hr("busy", **kw)
                 + _g(G_BUSY, "busy", **kw)
                 + _row("now", ui.icon("send"), INSERT, INSERT_NOTE, inn="busy", **kw)
                 + _row("after", ui.icon("schedule"), AFTER, AFTER_NOTE, inn="busy", **kw)

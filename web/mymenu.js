@@ -3,7 +3,8 @@
    목록 안 행의 차례 그 자체다 — 따로 든 배열이 없어 화면과 초안이 갈릴 자리가 없다. 저장값은 뿌리 `data-saved`.
 
    맡는 동작(decisions.md 판단 번호):
-   - 초안과 저장값을 견줘 「바꾼 것 버리기」·저장 단추·저장 줄 글을 맞춘다, 떠날 때 `beforeunload` 경고(54).
+   - 초안과 저장값을 견줘 「바꾼 것 버리기」·저장 단추·저장 줄 글을 맞춘다. 초안은 이 기기에 남아 돌아오면 다시 선다(이슈 #20683) —
+     떠날 때 `beforeunload` 경고(54)는 남기지 못한 때만이다.
    - 넣기는 내 메뉴 끝, 넣은 행 `.mm-just`(다음 동작 때 걷힘), 초점은 「도구 모두 안」의 같은 차례 「넣기」(59).
      빼기는 행을 `data-i` 차례로 제 묶음에 돌려놓고(꺼진 행은 떼어 메모리에 둔다 — 「바꾼 것 버리기」가 되살린다),
      초점은 내 메뉴의 같은 차례 「빼기」, 목록이 비면 빈 상태 첫 단추(59).
@@ -539,7 +540,34 @@
     var what = emptied ? (more ? ' 이름 비우기를' : ' 이름 비우기는') : more ? '' : eun(names[0]);
     return '「' + names[0] + '」' + more + what + ' 저장하지 않았다';
   }
-  window._mymenu = { jo: jo, suggest: suggest, sugCopy: sugCopy, msgIn: msgIn, msgOut: msgOut, msgHome: msgHome, badge: badge,
+  /* ── 이 기기에 남긴 초안(이슈 #20683) — 조각마다 `{열쇠: 값}` 이고 바뀐 조각만 적는다. 열쇠는 `mine`·`home`·`order`(묶음마다 화면 차례)·`reset`(「기본 차례로」)·
+     `hide:<경로>`·`name:<경로>`·`tab:<경로>`·`group:<묶음 열쇠>`(내 이름)·`edit`(적용 전 이름 칸) ── */
+  function eq(a, b){ return JSON.stringify(a) === JSON.stringify(b); }
+  function patch(now, base){
+    var v = {};
+    Object.keys(now).forEach(function(k){ if (!eq(now[k], base[k])) v[k] = now[k]; });
+    // 새 묶음의 이름은 늘 싣는다 — 다른 곳에서 그 묶음을 지웠어도 다시 세울 수 있게
+    if (v.order) Object.keys(now).forEach(function(k){ if (/^group:\+/.test(k)) v[k] = now[k]; });
+    return v;
+  }
+  // 그새 저장값이 바뀌었나 — `b` 는 고치기 시작한 때의 조각, `now` 는 지금 저장값의 조각. 차례는 두 쪽에 다 있는 화면과 묶음으로만 견준다(새 화면이 생긴 것은 바뀐 것이 아니다)
+  function staleAt(v, b, now){
+    function only(o, q){
+      var ps = {}, gs = {};
+      q.forEach(function(e){ gs[e[0]] = 1; e[1].forEach(function(p){ ps[p] = 1; }); });
+      return o.filter(function(e){ return gs[e[0]]; }).map(function(e){ return [e[0], e[1].filter(function(p){ return ps[p]; })]; });
+    }
+    return Object.keys(v).some(function(k){
+      if (!(k in b) || k === 'edit') return false;
+      if (k === 'order') return !eq(only(b[k], now[k]), only(now[k], b[k]));
+      if (!(k in now)) return k.indexOf('group:') === 0 && b[k] !== null;      // 없어진 화면은 「뺐다」가 말한다
+      return !eq(b[k], now[k]);
+    });
+  }
+  function keptText(stale, lost){
+    return [stale ? '쓰는 사이 바뀌었다' : '', lost ? lost + '건은 메뉴가 바뀌어 뺐다' : ''].filter(Boolean).join(' · ');
+  }
+  window._mymenu = { patch: patch, staleAt: staleAt, keptText: keptText, jo: jo, suggest: suggest, sugCopy: sugCopy, msgIn: msgIn, msgOut: msgOut, msgHome: msgHome, badge: badge,
     failConn: failConn, failReject: failReject, body: body, reason: reason, msgHide: msgHide, msgShow: msgShow, msgGroup: msgGroup,
     msgReset: msgReset, between: between, normName: normName, iga: iga, ro: ro, nameProblem: nameProblem, fitNote: fitNote,
     shortNote: shortNote, pvTail: pvTail, clashList: clashList, fold: fold, autoOn: autoOn, cuts: cuts, changes: changes, statText: statText,
@@ -1707,8 +1735,10 @@
      저장이 막히면 늘 그 까닭을 말한다. 마지막 동작 글(`msg`)은 읽기 칸 `.mm-say` 가 읽어 준다(상태 글 자리에는 서지 않는다).
      붙은 줄의 높이는 4의 배수로 올려 `--mm-barh` 로 내린다 — 행이 초점을 받아 굴러올 때 줄 밑에 숨지 않는 여백이다 */
   function bar(){
+    keep();
+    hold();
     var ch = changed(), n = narrow(), list = changes(base0, shape());
-    var idle = !ch && !edit && !failed && !busy && !lostBar;
+    var idle = !ch && !edit && !failed && !busy && !lostBar && !noteBar;
     revertB.hidden = !ch;
     if (barEl) { if (idle) barEl.setAttribute('data-idle', ''); else barEl.removeAttribute('data-idle'); }
     var spoken = msg ? (n ? msg.short : msg.long) : '';
@@ -1730,12 +1760,179 @@
     var nv = document.querySelector('body > nav');
     root.style.setProperty('--mm-navh', nv && nv.offsetHeight ? nv.offsetHeight + 'px' : '');
   }
+
+  /* ── 이 기기에 남기기(이슈 #20683, `web/keep.js` 이름 `mymenu`) ── */
+  var K = null, KEEP = 'mymenu';                          // 셸 묶음은 문서 끝에 서서 이 스크립트보다 늦다 — `begin` 이 잡는다
+  var piece0 = {}, mem = {}, memB = {}, memT = '{}';      // 저장값의 조각, 마지막으로 적었거나 받은 초안과 그 바탕, 그 글
+  var kept = false, noteBar = null, behind = false;       // behind: 다른 창이 저장해 이 화면의 저장값이 옛것이다
+  function editSeat(){ return edit.g ? ['group', gKey(edit.g)] : ['name', pOf(edit.r)]; }
+  function pieces(){
+    var o = { mine: draft(), home: homeP, order: arrange('data-g', 'data-i'), reset: greset ? 1 : 0 };
+    all('.mm-row').forEach(function(r){
+      var p = pOf(r);
+      if (r.hasAttribute('data-g')) o['hide:' + p] = r.getAttribute('data-hid') === '1' ? 1 : 0;
+      if (named(r)) { o['name:' + p] = ownOf(r); o['tab:' + p] = r.getAttribute('data-tab') || ''; }
+    });
+    groups.forEach(function(ul){ o['group:' + gKey(ul)] = ownOf(gHead(ul)); });
+    if (editDirty()) o.edit = editSeat().concat(edit.inp.value, edit.tin ? edit.tin.value : null);
+    else if (newBlank()) {                          // 이름을 한 글자도 안 적은 새 묶음은 남길 것이 없다
+      var k = gKey(edit.g);
+      delete o['group:' + k];
+      o.order = o.order.filter(function(e){ return e[0] !== k; });
+    }
+    return o;
+  }
+  // 초안이 달라졌으면 적는다 — 그대로면 안 적는다(다른 창의 초안을 덮지 않고, 두 창이 서로 되받아 적지 않게)
+  function keep(first){
+    if (leaving || !K) return;
+    var v = changed() || editDirty() ? patch(pieces(), piece0) : {}, b = {}, t = JSON.stringify(v);
+    if (first || t !== memT) {
+      Object.keys(v).forEach(function(k){ b[k] = k in mem && k in memB ? memB[k] : k in piece0 ? piece0[k] : null; });
+      mem = v; memB = b; memT = t;
+      kept = K.set(KEEP, v, b);
+    }
+    if (edit) [edit.inp, edit.tin].forEach(function(x){ if (x) K.own(x, kept); });
+  }
+  // 되살린 초안에 붙는 한 줄 — 저장 줄 맨 위
+  function sayKept(stale, lost){
+    var t = keptText(stale, lost);
+    if (!t) { if (noteBar) noteBar.parentNode.removeChild(noteBar); noteBar = null; return; }
+    if (!barEl) return;
+    if (!noteBar) { noteBar = mk('div', 'mm-kept'); noteBar.setAttribute('role', 'status'); barEl.insertBefore(noteBar, barEl.firstChild); }
+    noteBar.textContent = t;
+  }
+  function boxOf(k){ return groups.filter(function(ul){ return gKey(ul) === k; })[0] || null; }
+  // 묶음과 화면 차례를 초안대로 세운다. `v` 의 새 묶음 열쇠를 그새 다른 곳이 썼으면 새 열쇠로 바꿔 돌려준다(`{옛 열쇠: 새 열쇠}`)
+  function takeOrder(v, was, miss){
+    var key = {}, list = [], have = {}, at = {}, cur = gKeys(), old = was.map(function(e){ return e[0]; });
+    var from = {}, by = {}, rs = all('.mm-row[data-g]'), cap = groupCap(GMAX, snap0.boxes.length);
+    var held = gkeep.order.map(function(e){ return e[0]; }).concat(Object.keys(gkeep.names), gkeep.gone);
+    was.forEach(function(e){ e[1].forEach(function(p){ from[p] = e[0]; }); });
+    rs.forEach(function(r){ by[pOf(r)] = 1; });
+    boxes().concat(snap0.boxes).forEach(function(x){ var k = x[0].getAttribute('data-group-box'); have[k] = have[k] || x[0]; });
+    v.order.forEach(function(e){
+      var k = e[0], own = v['group:' + k] || '', custom = /^\+/.test(k), fresh = old.indexOf(k) < 0, nk = k;
+      if (cur.indexOf(k) >= 0 && !(custom && fresh)) list.push([have[k], ownOf(one('.mm-ghead', have[k]))]);
+      else {
+        var typed = custom && v.edit && v.edit[0] === 'group' && v.edit[1] === k;
+        if (held.indexOf(k) >= 0 || !(custom ? own || typed : k in gfac) || list.length >= cap) { if (fresh) miss('group:' + k); return; }
+        if (custom && cur.indexOf(k) >= 0) nk = nextKey(gUsed);
+        gUsed.push(nk);
+        list.push([nk === k && have[k] || makeBox(nk, ''), own]);
+      }
+      key[k] = nk;
+      e[1].forEach(function(p, i){
+        at[p] = [nk, i];
+        if (!by[p] && from[p] !== k) miss(p);          // 옮긴 화면이 없어졌다. 차례에만 든 화면은 사람이 고친 것이 아니라 안 센다
+      });
+    });
+    groups.forEach(function(ul){ var k = gKey(ul); if (old.indexOf(k) < 0 && !list.some(function(x){ return x[0] === have[k]; })) list.push([have[k], ownOf(gHead(ul))]); });   // 그새 생긴 묶음
+    if (!list.length) return key;
+    setBoxes(list);
+    rs.forEach(function(r){
+      var a = at[pOf(r)];
+      if (a) r.setAttribute('data-g', a[0]);
+      r.setAttribute('data-i', String(a ? a[1] : 1e4 + iOf(r)));      // 그새 생긴 화면은 제 묶음 끝에
+    });
+    rs = rs.filter(function(r){ return r.parentNode !== mine && r.parentNode !== hidList; });
+    rs.forEach(function(r){ if (r.parentNode) r.parentNode.removeChild(r); });
+    rs.sort(function(a, b){ return iOf(a) - iOf(b); }).forEach(putBack);
+    return key;
+  }
+  // 저장값 그대로인 화면에 초안을 놓는다 → 메뉴가 바뀌어 못 놓은 것의 수. 팀이 잠근 이름은 덮지 않는다
+  function take(v, b){
+    var lost = {}, by = {}, key = {}, ed = v.edit;
+    function miss(k){ lost[k.replace(/^(hide|name|tab):/, '')] = 1; }
+    all('.mm-row').forEach(function(r){ by[pOf(r)] = r; });
+    if (v.reset) greset = true;
+    if (v.order) key = takeOrder(v, b.order || v.order, miss);
+    Object.keys(v).forEach(function(k){
+      var m = /^(hide|name|tab|group):(.*)$/.exec(k), r = m && by[m[2]], h;
+      if (!m) return;
+      if (m[1] === 'group') {
+        h = boxOf(key[m[2]] || m[2]);
+        h = h && gHead(h);
+        if (h && !isLocked(h)) setOwn(h, v[k]); else if (!eq(b[k], v[k]) && (h || k in b && b[k] !== null)) miss(k);
+      } else if (!r || (m[1] === 'hide' ? !hidList || !r.hasAttribute('data-g') : !named(r) || isLocked(r))) miss(k);
+      else if (m[1] === 'name') setOwn(r, v[k]);
+      else if (m[1] === 'tab') r.setAttribute('data-tab', v[k]);
+      else if (v[k]) { r.setAttribute('data-hid', '1'); if (r.parentNode !== mine || isAuto(r)) { unauto(r); hidList.appendChild(r); } }
+      else { r.removeAttribute('data-hid'); if (r.parentNode === hidList) putBack(r); }
+    });
+    if (v.mine) restore(v.mine.filter(function(p){ var ok = !!by[p] && !by[p].hasAttribute('data-nofirst'); if (!ok) miss(p); return ok; }));
+    if ('home' in v) { if (!v.home || draft().indexOf(v.home) >= 0) homeP = v.home; else miss(v.home); }
+    if (ed && ed[0] === 'group') ed[1] = key[ed[1]] || ed[1];
+    return lost;
+  }
+  // 적용 전이던 이름 칸 — 다시 열어 그 글을 넣고 적용한다(칸을 떠난 것과 같다). 못 쓰는 이름이면 까닭과 함께 연 채로 남는다
+  function takeEdit(ed){
+    var g = ed[0] === 'group' ? boxOf(ed[1]) : null, y = window.scrollY;
+    var s = g ? gHead(g) : ed[0] === 'name' ? nameRows().filter(function(r){ return pOf(r) === ed[1]; })[0] : null;
+    if (!s || isLocked(s)) return false;
+    if (g) startGroupEdit(g); else startEdit(s);
+    if (!edit || edit.r !== s) return false;
+    edit.inp.value = ed[2];
+    if (edit.tin && ed[3] !== null) edit.tin.value = ed[3];
+    live();
+    if (apply(true)) window.scrollTo(0, y);
+    return true;
+  }
+  function toSaved(){ restore(saved); restoreTools(); homeP = savedHome; restoreNames(); }
+  function returnDraft(){
+    var e = K.get(KEEP), v = e && e.v, own, lost;
+    if (!v || typeof v !== 'object') { keep(changed() || editDirty()); return; }
+    if (changed() || editDirty()) {                  // 되살리기 전에 이미 고쳤다 — 그 조각이 이긴다
+      own = patch(pieces(), piece0);
+      Object.keys(own).forEach(function(k){ v[k] = own[k]; });
+      if (edit) close();
+      toSaved();
+    }
+    mem = v; memB = e.base || {};
+    lost = take(v, memB);
+    draw();
+    if (v.edit && !takeEdit(v.edit)) lost[v.edit[1]] = 1;
+    keep(true);
+    sayKept(staleAt(mem, memB, piece0), Object.keys(lost).length);
+    bar();
+  }
+  // 지금 다시 받으면 잃는 것이 있다 — 보내는 중, 끄는 중, 이 기기에 못 남긴 고침. `wdFresh` 가 이 표지를 보고 미룬다(행은 입력 칸이 아니라 스스로는 모른다)
+  function hold(){
+    if (busy || drag || !kept && (changed() || editDirty())) root.setAttribute('data-fresh-hold', ''); else root.removeAttribute('data-fresh-hold');
+  }
+  // 다른 창이 저장했다 — 서버에서 다시 받는다. 여기서 고친 것은 초안에 남아 새 저장값 위에 다시 선다
+  function renew(now){
+    behind = true;
+    hold();
+    if (window.wdFresh && window.wdFresh.check) window.wdFresh.check('keep', now);
+  }
+  // 다른 창이 초안을 바꿨다(저장했거나 버렸으면 null). 여기서 이름을 적거나 끄는 중이면 두고, 여기 것은 남기지 못한 것으로 친다 — 떠나기 전에 묻고, 다음 바꿈이 다시 적는다
+  function followDraft(e){
+    if (leaving) return;
+    if (busy || drag || editDirty() || !kept && changed()) {
+      kept = false; memT = '';
+      if (edit) [edit.inp, edit.tin].forEach(function(x){ if (x) K.own(x, false); });
+      if (!e) renew();
+      return;
+    }
+    var v = e && e.v || {};
+    if (edit) close();
+    quiet();
+    toSaved();
+    mem = v; memB = e && e.base || {};
+    take(v, memB);
+    draw();
+    kept = true; memT = JSON.stringify(changed() ? patch(pieces(), piece0) : {});
+    sayKept(staleAt(mem, memB, piece0), 0);
+    bar();
+    if (!e) renew();
+  }
   function quiet(){
     msg = null;
     all('.mm-just').forEach(function(r){ r.classList.remove('mm-just'); });
     all('li.mm-whyli').forEach(closeWhy);
     closeLocks();
     if (lostBar) { lostBar.parentNode.removeChild(lostBar); lostBar = null; }
+    if (noteBar) sayKept(staleAt(mem, memB, piece0), 0);       // 「뺐다」는 한 번 읽히면 되고, 「쓰는 사이 바뀌었다」는 저장하거나 버릴 때까지 남는다
     if (failed) { failed = false; err.hidden = true; }
   }
 
@@ -1778,6 +1975,7 @@
     draw();
     flip(before);
     bar();
+    if (noteBar && !changed()) { sayKept(false, 0); bar(); }
     return true;
   }
 
@@ -2066,7 +2264,7 @@
       putName(r, a === 'tname' ? '' : facOwn(r));
     } else if (a === 'revert') {
       if (edit) close();                               // 버리기는 고치던 칸도 버린다
-      if (act(function(){ restore(saved); restoreTools(); homeP = savedHome; restoreNames(); })) focusFirst([]);   // 「내 메뉴」 머리로
+      if (act(toSaved)) focusFirst([]);   // 「내 메뉴」 머리로
     }
   });
 
@@ -2172,6 +2370,7 @@
       if (box !== mine) restCard.classList.add('mm-dropping');       // 빈 묶음 줄이 놓을 자리 꼴로 선다(높이는 그대로)
       order0 = draft().join('\n');
       r.classList.add('mm-drag');
+      hold();
       try { box.setPointerCapture(pid); } catch (_) {}
       hap();
       e.preventDefault();
@@ -2191,6 +2390,7 @@
     restCard.classList.remove('mm-dropping');
     stopScroll();
     r.classList.remove('mm-drag');
+    hold();
     return r;
   }
   window.addEventListener('pointerup', function(e){
@@ -2382,15 +2582,21 @@
     var refocus = document.activeElement === saveB;
     if (edit && !apply(true)) return;                  // 고치는 중이면 적용하고 저장한다 — 잘못이면 칸이 남고 저장은 쉰다
     if (blockers().length || newHits().length) { bar(); return; }
+    keep();
+    if (behind && kept) {                              // 메뉴는 통째로 저장된다 — 옛 저장값 위에서 보내면 다른 창의 저장이 되돌아간다
+      if (window.wdFresh.note) window.wdFresh.note('다른 창이 바꾼 메뉴를 먼저 받았다 — 다시 저장해라');
+      renew(true);
+      return;
+    }
     var now = shape();
     busy = true;
     bar();
     post(draft(), homeP, toolsSend(), namesSend()).then(function(a){
-      if (a.why === null) reopen('1', a.skipped, savedCount(base0, now, a.skipped)); else fail(failReject(a.why), refocus);
+      if (a.why === null) { if (K) K.del(KEEP); reopen('1', a.skipped, savedCount(base0, now, a.skipped)); } else fail(failReject(a.why), refocus);
     }, function(){ fail(failConn(), refocus); });
   }, true);
   window.addEventListener('beforeunload', function(e){
-    if (leaving || !(changed() || editDirty())) return;
+    if (leaving || kept || !(changed() || editDirty())) return;       // 이 기기에 남긴 초안은 돌아오면 다시 선다
     e.preventDefault();
     e.returnValue = '';
   });
@@ -2522,6 +2728,8 @@
   all('.mm-row').forEach(function(r){ fl0[pOf(r)] = r.getAttribute('data-fl') || r.getAttribute('data-label'); });
   var base0 = { mine: saved.slice(), home: savedHome, name: savedNames.name, tab: savedNames.tab, hide: hiddenPaths(),
     order: arrange('data-g', 'data-i'), groups: groupShape(boxes()), label: {}, fl: fl0, slots: [] };
+  piece0 = pieces();
+  piece0.mine = saved.slice();
   rebase();
   draw();
   bar();
@@ -2557,14 +2765,20 @@
     tell: tellShells,
     fit: fitTab
   };
-  if (renameP) {
-    var rr = nameRows().filter(function(r){ return pOf(r) === renameP && nameBtn(r); })[0];
-    if (rr) {
-      rr.scrollIntoView({ block: 'center' });
-      startEdit(rr);
-      if (isLocked(rr)) focusFirst([nameBtn(rr)]);
+  // 되살리기가 먼저다 — 이름 칸 열기(`?rename=`)와 착지는 초안이 선 화면에서 한다
+  function begin(){
+    K = window.wdKeep || null;
+    if (K) { kept = true; returnDraft(); K.on(KEEP, followDraft); }
+    if (renameP) {
+      var rr = nameRows().filter(function(r){ return pOf(r) === renameP && nameBtn(r); })[0];
+      if (rr) {
+        rr.scrollIntoView({ block: 'center' });
+        startEdit(rr);
+        if (isLocked(rr)) focusFirst([nameBtn(rr)]);
+      }
     }
+    if (atK) landOn(all('[data-tk]').filter(function(s){ return s.getAttribute('data-tk') === atK; })[0]);
+    tellSkipped();
   }
-  if (atK) landOn(all('[data-tk]').filter(function(s){ return s.getAttribute('data-tk') === atK; })[0]);
-  tellSkipped();
+  if (window.wdKeep || document.readyState !== 'loading') begin(); else document.addEventListener('DOMContentLoaded', begin);
 })();

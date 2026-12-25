@@ -369,8 +369,8 @@ def _history(conn, iid, issue, ths, shown, ws, add):
 
 def _mine(conn, iid, issue, ths, ws, add):
     """내 글(말풍선 `m:<mid>`)을 찾아 `add` → 그려지는 글 mid 집합. 첫 같은 sid 실이 그려지는 글만 든다 — 그렇지 않은 글은 흐름에
-    말풍선이 없다(로그가 남으면 `_history` 가 그 로그로 맞춘다). 열쇠·이름표는 내 글 목록과 같은 `talkmine._keys` 다. 거둔 글도
-    흐름은 「거둠」 말풍선으로 그리니 찾는다(내 글 목록만 뺀다, #20071 결정 13). 찾을 글은 `web/talkmine.js` `match` 와 같이 글과
+    말풍선이 없다(로그가 남으면 `_history` 가 그 로그로 맞춘다). 열쇠·이름표는 내 글 목록과 같은 `talkmine._keys` 다. 취소한 글은
+    말풍선도 로그도 흐름에 안 서서(이슈 #20705) 안 찾는다. 찾을 글은 `web/talkmine.js` `match` 와 같이 글과
     첨부 이름이다."""
     rows = tracker.talk_chats(conn, iid)
     keys = talkmine._keys(conn, iid, issue, rows, ths)
@@ -385,6 +385,8 @@ def _mine(conn, iid, issue, ths, ws, add):
         if t is None or not talkflow.drawable(t):
             continue
         shown.add(c["mid"])
+        if sessionchat.cancelled(c):
+            continue
         key, label = keys[c["mid"]]
         fids = [int(f) for f in (c.get("fids") or "").split(",") if f.isdecimal()]
         hay = "\n".join([c.get("text") or ""] + [files[f][0] for f in fids if f in files])

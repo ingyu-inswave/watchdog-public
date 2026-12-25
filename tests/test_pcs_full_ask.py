@@ -1,4 +1,4 @@
-"""세션의 하루 둘째 전체 시험을 묻는 `full-ask`(이슈 #20708) — 원장에서 세는 행, 판정, 까닭 적기."""
+"""세션이 24시간 안에 다시 부르는 전체 시험을 묻는 `full-ask`(이슈 #20708) — 원장에서 세는 행, 판정, 까닭 적기."""
 import time
 
 import pytest
@@ -43,7 +43,7 @@ def _note(conn, rid):
     return conn.execute("SELECT note FROM pc_run WHERE id=?", (rid,)).fetchone()[0]
 
 
-def test_full_runs_today_counts_only_long_finished_session_runs(conn):
+def test_full_runs_recent_counts_only_long_finished_session_runs(conn):
     green = _row(conn, mins=30, ago=3600)
     red = _row(conn, mins=12, rc=1, ago=1800)
     _row(conn, mins=50, rc=124)                       # 시한 초과
@@ -53,24 +53,32 @@ def test_full_runs_today_counts_only_long_finished_session_runs(conn):
     _row(conn, mins=30, issue=8)
     _row(conn, mins=30, state="running", rc=None)
     _row(conn, mins=30, kind="live")
-    _row(conn, mins=30, ago=DAY)                      # 어제 끝남
+    _row(conn, mins=30, ago=DAY + 60)                 # 24시간보다 앞서 끝남
     _row(conn, mins=30, repo="other")
     _row(conn, mins=30, rc=None)                      # rc 를 못 받은 끝
-    got = pcs.full_runs_today(conn, 7, "watchdog", NOW)
+    got = pcs.full_runs_recent(conn, 7, "watchdog", NOW)
     assert [r["id"] for r in got] == [green, red]
     assert got[1] == {"id": red, "pc": "pc-a", "rc": 1, "ended": pcs._stamp(NOW - 1800), "mins": 12}
 
 
-def test_run_that_started_yesterday_and_ended_today_counts(conn):
-    ago = 11 * 3600 + 40 * 60                          # NOW 는 이 머신의 낮 12시 — 00:20 에 끝났다
-    _row(conn, mins=30, ago=ago)
-    assert len(pcs.full_runs_today(conn, 7, "watchdog", NOW)) == 1
+def test_midnight_does_not_reset_the_count(conn):
+    """달력 날짜가 아니라 지난 24시간으로 센다(결정 20708.8) — 어제 23시대에 끝난 실행이 자정 뒤에도 세어진다."""
+    late = _row(conn, mins=35, ago=12 * 3600 + 16 * 60)      # NOW 는 이 머신의 낮 12시 — 어제 23:44 에 끝났다
+    assert pcs._stamp(NOW)[:10] != pcs._stamp(NOW - 12 * 3600 - 16 * 60)[:10]
+    assert [r["id"] for r in pcs.full_runs_recent(conn, 7, "watchdog", NOW)] == [late]
+
+
+def test_twenty_four_hours_is_the_edge(conn):
+    inside = _row(conn, mins=30, ago=pcs.FULL_WINDOW_S - 60)
+    _row(conn, mins=30, ago=pcs.FULL_WINDOW_S + 60)
+    assert pcs.FULL_WINDOW_S == 86400
+    assert [r["id"] for r in pcs.full_runs_recent(conn, 7, "watchdog", NOW)] == [inside]
 
 
 def test_eight_minutes_is_the_edge(conn):
     at = _row(conn, mins=8)
     _row(conn, mins=7.9)
-    assert [r["id"] for r in pcs.full_runs_today(conn, 7, "watchdog", NOW)] == [at]
+    assert [r["id"] for r in pcs.full_runs_recent(conn, 7, "watchdog", NOW)] == [at]
 
 
 def test_ask_passes_without_a_finished_run(conn_api, tmp_path):

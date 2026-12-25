@@ -7,6 +7,7 @@
      본문)으로 먼저 보낸다. 세션 재개는 서버가 「마지막 열린 결정이 답해질 때」 한 번 하므로 순서와 상관없다.
    - 단건 답(이걸로 답·제안대로 답·이 조합으로 답·이 글로 답·다시 보내기)은 종전 전체 POST 다 — 가로채지 않는다.
    모든 듣기는 document 에 위임한다 — 작업 흐름 상세 패널처럼 나중에 끼워 넣는 카드에도 그대로 걸린다.
+   고른 묶음과 쓴 글은 `esqDecSend.draft`(web/decsend.js, 이슈 #20683)에 적고 거기서 되살린다 — 대화 카드, 행 판, 폰 「공유」와 같은 초안 하나다.
    JS 가 없으면 일괄 폼은 그냥 POST 되고 서버가 303 으로 상세를 다시 그린다. */
 (function(){
   'use strict';
@@ -45,43 +46,220 @@
     for(var i=0;i<a.length;i++)if((a[i].value||'').trim())return true;
     return false;
   }
-  /* 일괄을 보낸 뒤 화면을 다시 읽어도 빠진 결정에 쓰던 글과 고친 조합이 남게 한다 — 칸이 autocomplete=off 라 브라우저는 안 되살린다 */
-  function keepTouched(card,skip){
-    var out={},rs=card.querySelectorAll('.drow');
-    for(var i=0;i<rs.length;i++){
-      var r=rs[i];if(skip.indexOf(r)>=0||!(wrote(r)||r.classList.contains('edited')))continue;
-      var v={},a=r.querySelectorAll(WROTE),c=r.querySelectorAll('input[type=radio]:checked');
-      for(var j=0;j<a.length;j++)if(a[j].value)v[a[j].name]=a[j].value;
-      for(var k=0;k<c.length;k++)v[c[k].name]=c[k].value;
-      out[r.getAttribute('data-did')]=v;
-    }
-    return out;
+  /* ---- 쓰던 답을 이 기기에(이슈 #20683) ----
+     행에 다는 것: `_d` 마지막으로 적었거나 받은 초안 · `_pick` 고르던 보기 번호(한 물음 결정과 「현 상태 유지」는 여기서 켜 둘 칸이 없어 표지로만 보인다) ·
+     `_none` 사람이 보기를 비웠다(`sel` 이 {}) · `_file` 붙인 파일의 표(여기서는 못 싣는다) · `_from` 되살린 때.
+     kept: 결정마다 마지막으로 적었거나 받은 초안 — 이것과 다르게 온 것만 받는다(web/deccard.js 와 같다). busy: 나가는 중인 결정, hand: 여기서 만진 결정 */
+  var S=null,T=null,kept={},busy={},hand={},heard={},joltAt=0;
+  function each(l,f){Array.prototype.forEach.call(l||[],f);}
+  function didOf(r){return r.getAttribute('data-did');}
+  function iidOf(el){var c=el.closest('.dz');return c&&c.getAttribute('data-iid')||'';}
+  function rowsOf(iid){return document.querySelectorAll('.dz[data-iid="'+iid+'"] .drow[data-did]');}
+  function radios(r){return r.querySelectorAll('.bund input[type=radio]');}
+  function noteOf(r){return r.querySelector('.bund input[name="note"]');}
+  function freeOf(r){return r.querySelector('.dfree input[name="text"]');}
+  function val(x){return x?x.value.trim():'';}
+  function put(x,v){if(x&&x.value!==v)x.value=v;}
+  /* 묶음의 고른 것 — `esqDecSend.modeOf`·`fields` 가 읽는 꼴 */
+  function shape(r,pick){
+    var f={},names={},n=0;
+    each(radios(r),function(x){names[x.name]=1;if(x.checked)f[x.name]=x.value;});
+    n=Object.keys(names).length;
+    return {kind:n?'bundle':'opt',n:n||1,picked:Object.keys(f).length,sq:!!pick,sqv:pick||'',fields:f};
   }
-  function putTouched(card,t){
-    Object.keys(t||{}).forEach(function(did){
-      var r=rowOf(card,did);if(!r)return;
-      Object.keys(t[did]).forEach(function(n){
-        var v=t[did][n];
-        if(n==='text'||n==='note'){var x=r.querySelector('input[name="'+n+'"]');if(x)x.value=v;return;}
-        var c=r.querySelector('input[name="'+n+'"][value="'+v+'"]');
-        if(c){c.checked=true;onRadio(c);}
+  function out(r){return !!(busy[didOf(r)]||r.classList.contains('pend'));}
+  /* 받은 초안(없으면 null — 서버가 그린 처음 상태)을 행에 그린다. typing: 여기서 치는 중인 글은 두고 보기만 따른다 */
+  function apply(r,g,typing){
+    var sel=g&&g.sel||null,rs=radios(r),nt=noteOf(r),fr=freeOf(r),to=fr;
+    r._d=g;r._pick=sel&&(sel.sq||sel.opt)||'';r._none=!!sel&&!Object.keys(sel).length;r._file=g&&g.pic||'';
+    each(rs,function(x){x.checked=sel&&!r._pick?sel[x.name]===x.value:x.defaultChecked;});
+    if(rs.length)onRadio(rs[0]);
+    if(!typing){
+      if(nt&&g&&(g.mode==='attach'||S.modeOf(shape(r,r._pick),{chosen:g.mode,touched:g.touched})==='attach'))to=nt;
+      put(nt,'');put(fr,'');put(to,g?g.text:'');
+    }
+  }
+  function tagPick(r){
+    each(r.querySelectorAll('.dtag.pick'),function(x){x.remove();});
+    var b=r._pick&&(r.querySelector('.chs [name=opt][value="'+r._pick+'"],.chs [data-dfix="'+r._pick+'"]')||r.querySelector('.dtail [name=opt][value="'+r._pick+'"]'));
+    if(!b)return;
+    var t=document.createElement('span'),h=b.closest('.ch');
+    t.className='dtag pick';t.textContent='고르던 보기';
+    if(h)h.querySelector('.head').appendChild(t);else b.parentNode.insertBefore(t,b);
+  }
+  /* 있어야 하면(on) 한 줄을 세우고 아니면 걷는다. kind: 같은 말을 여러 자리에 세울 때의 공통 이름 */
+  function line(r,cls,on,text,place,kind){
+    var el=r.querySelector('.'+cls);
+    if(!on){if(el)el.remove();return;}
+    if(el)return;
+    el=document.createElement('p');el.className=(kind?kind+' ':'')+cls;el.textContent=text;place(el);
+  }
+  /* 초안이 있는 행의 덧그림 — 표지, 되살린 줄(web/keep.js `line`, 대화 카드·행 판과 같은 꼴), 파일, 글이 함께 나간다는 말 */
+  function paint(r){
+    var K=window.wdKeep,h=r.querySelector('.dec-h'),el=r.querySelector('.kp-line'),fr=freeOf(r),talk=r.querySelector('.totalk'),n,any=!!(val(fr)||val(noteOf(r)));
+    tagPick(r);
+    if(el&&el._at!==r._from){el.remove();el=null;}
+    if(!el&&r._from&&h&&K&&K.line){n=K.line(r._from,function(){wipe(r);});n._at=r._from;h.insertAdjacentElement('afterend',n);}
+    line(r,'dfile',r._file,'대화에서 붙인 파일이 있다 — 여기서 답하면 그 파일은 빠지고 이 기기에 남는다',function(p){if(talk)talk.insertAdjacentElement('beforebegin',p);else r.appendChild(p);});
+    /* 글 칸은 행의 맨 아래라 폰에서는 위쪽 단추를 누를 때 안 보인다 — 답 단추가 선 자리마다 그 곁에서 말한다 */
+    [['.quick','afterend',r.querySelector('form.def')],['.chs','beforebegin',r.querySelector('.chs button[name=opt]')],['.bund .bfoot','beforebegin',true]].forEach(function(p,i){
+      var at=r.querySelector(p[0]);
+      line(r,'dalso-'+i,any&&at&&p[2],'보기로 답해도 쓰던 글이 함께 나간다',function(el){at.insertAdjacentElement(p[1],el);},'dalso');
+    });
+    line(r,'dalso-f',val(fr)&&val(noteOf(r)),'덧붙일 글도 함께 나간다',function(el){fr.form.insertAdjacentElement('afterend',el);},'dalso');
+  }
+  function open(r){var d=r.querySelector('details.more');if(d)d.open=true;}
+  function some(g){return !!g&&(!!String(g.text||'').trim()||!!(g.sel&&Object.keys(g.sel).length));}
+  function keep(r,ok){var K=window.wdKeep;if(K&&K.own)K.own(r,ok);}
+  function recount(card){if(card&&!(pend&&pend.card===card))refresh(card);}
+  /* 기기의 초안을 따라간다. 여기서는 적지 않는다(두 창이 되받아 맴돈다). fresh: 행이 새로 섰다 — 같은 초안이라도 다시 그린다 */
+  function follow(iid,all,fresh){
+    var cards=[];
+    if(pend&&pend.card.getAttribute('data-iid')===iid)return;      /* 유예 중에는 나갈 목록이 정해졌다 — 되돌리면 그때 받는다 */
+    each(rowsOf(iid),function(r){
+      var d=didOf(r),g=all[d]||null,s=T.sig(g,d)+'|'+(g&&g.pic||''),a=document.activeElement;
+      if(out(r)||(fresh?!g:s===(kept[d]||'|')))return;
+      apply(r,g,!!a&&r.contains(a)&&a.matches(WROTE)&&document.hasFocus()&&!!val(a));
+      if(!hand[d])r._from=some(g)?g.at:0;else if(!some(g))r._from=0;
+      kept[d]=s;keep(r,true);
+      paint(r);if(some(g))open(r);
+      if(cards.indexOf(r.closest('.dz'))<0)cards.push(r.closest('.dz'));
+    });
+    cards.forEach(recount);
+  }
+  /* 다른 화면에서 보내 셸이 든 답(web/hold.js) — 이 화면이 새로 실렸거나 대화 카드, 행 판이 보냈다. 끝날 때까지 나가는 중으로 접어 다시 답하지
+     않게 한다. 여기서 건넨 일괄(`handed`)은 제 줄이 있다. done: 방금 끝난 결정 → 할 말 */
+  function stand(done){
+    var H=S&&S.hold&&S.hold();
+    each(document.querySelectorAll('.dz[data-iid]'),function(c){
+      var l=H?H.answers(c.getAttribute('data-iid')):[],hit=false;
+      each(c.querySelectorAll('.drow[data-did]'),function(r){
+        var d=didOf(r),a=l.filter(function(x){return x.did===d;})[0],say=a?(a.sending?'답함 · 보내는 중':'답함 · 곧 보냄'):done&&done[d]||'',p;
+        if(!r._held&&(!say||out(r)))return;
+        if(!say&&r._held==='done')return;
+        hit=true;p=r.querySelector('.pendline');
+        if(!say){r._held='';r.classList.remove('pend');if(p)p.remove();return;}
+        r._held=a?'wait':'done';r.classList.add('pend');
+        if(!p){p=document.createElement('p');p.className='pendline';p.innerHTML=ico('check_circle')+'<span class="st"></span>';r.appendChild(p);}
+        setSt(r,say);
       });
-      var d=r.querySelector('details.more');if(d)d.open=true;
+      if(hit){recount(c);catchUp(c);}
     });
   }
+  function catchUp(card){var iid=card.getAttribute('data-iid');if(T)follow(iid,T.load(iid));}
+  function looks(iid){return JSON.stringify([].map.call(rowsOf(iid),function(r){return [r._pick||'',!!r._none,shape(r).fields,val(noteOf(r)),val(freeOf(r))];}));}
+  /* 다른 창이 고친 직후라 받지 않는 누름인가 */
+  function jolted(el){return Date.now()-joltAt<againMs()&&!!el.closest('.dz')&&!el.closest('[data-undo]');}
+  function seat(){
+    if(!T)return;
+    each(document.querySelectorAll('.dz[data-iid]'),function(c){
+      var iid=c.getAttribute('data-iid');
+      if(!heard[iid]){heard[iid]=1;T.on(iid,function(all){if(S.moved(function(){return looks(iid);},function(){follow(iid,all);}))joltAt=Date.now();});}
+      follow(iid,T.load(iid),true);
+    });
+    stand();
+  }
+  /* 사람이 고치거나 썼다 — what: 'pick'(묶음의 라디오)·'note'(덧붙일 글)·'text'(선택지 밖 답). 두 칸에 다 썼으면 초안에는 이어 붙인다.
+     갈래는 쓴 칸이 정한다. 한 물음 결정은 글 칸이 하나라, 덧붙이던 글을 고치는 것이면 갈래를 그대로 두고(`modeOf`) 새로 쓴 글만 「보기 대신」이다 */
+  function touch(el,what){
+    var r=el.closest('.drow[data-did]'),iid=r&&iidOf(r);if(!T||!iid||out(r))return;
+    var d=didOf(r),g=r._d||{},sel=g.sel||null,fill=g.fill||{},mode=g.mode||'',nt=val(noteOf(r)),fr=val(freeOf(r)),now,s;
+    if(what==='pick'){
+      now=shape(r).fields;s={};
+      Object.keys(fill).forEach(function(k){if(sel&&sel[k]===now[k])s[k]=1;});
+      fill=s;sel=now;r._pick='';r._none=false;if(mode==='free')mode='';
+    }else if(noteOf(r))mode=what==='note'?(nt?'attach':fr?'free':''):(fr?'free':nt?'attach':'');
+    else if(!fr)mode='';
+    else if(r._pick&&!(String(g.text||'').trim()&&S.modeOf(shape(r,r._pick),{chosen:mode,touched:g.touched})==='attach'))mode='free';
+    g={sel:sel,touched:what==='pick'||!!g.touched,fill:fill,mode:mode,text:nt&&fr?nt+' — '+fr:nt?noteOf(r).value:fr?freeOf(r).value:''};
+    hand[d]=1;
+    keep(r,T.save(iid,d,g)===true);
+    if(r._file)g.pic=r._file;
+    r._d=g;kept[d]=T.sig(g,d)+'|'+r._file;
+    if(!some(g))r._from=0;
+    paint(r);
+  }
+  /* 보낸 초안의 [`sig`, 파일 표] */
+  function sent(did){var k=kept[did]||'|',i=k.lastIndexOf('|');return [k.slice(0,i),k.slice(i+1)];}
+  /* 받아졌다 — 초안을 지운다. 보내는 사이 다른 창이 고친 것은 남긴다(`kept` 는 나가는 동안 멎어 있다). 여기서 못 실은 파일은 남기고, 결정이 다시 열리면 대화 카드가 붙인다 */
+  function drop(iid,did){
+    if(!T||!iid)return;
+    if(S.settled)S.settled([did]);
+    var g=T.load(iid)[did],k=sent(did);
+    if(T.newer(iid,did,k[0],k[1]))return;
+    T.save(iid,did,g&&g.pic?{sel:null,text:'',again:true}:null);
+  }
+  function wipe(r){
+    var d=didOf(r);if(out(r))return;
+    T.save(iidOf(r),d,null);delete kept[d];delete hand[d];
+    apply(r,null);r._from=0;keep(r,true);paint(r);recount(r.closest('.dz'));
+    r.focus({preventScroll:true});
+  }
+  /* 답하는 폼에 그 행의 글을 함께 싣는다 — 안 실으면 답이 받아지면서 쓰던 글이 사라진다. 칸 이름은 대화 카드와 같은 규칙(`fields`)이다.
+     글로 답하는 폼(`.dfree`)은 파일 칸이 없는데도 multipart 라 셸(web/fresh.js)이 비켜선다 — 받아짐을 들으려고 그 길로 보낸다 */
+  function along(f){
+    var r=f.closest('.drow[data-did]');if(!S||!r||!/\/answer$/.test(f.action))return;
+    var nt=noteOf(r),fr=freeOf(r),t=[val(nt),val(fr)].filter(Boolean).join(' — '),b=f.querySelector('[name=opt]'),bund=!!f.querySelector('[name=b0]'),x;
+    each(f.querySelectorAll('[data-along]'),function(y){y.remove();});
+    if(f.classList.contains('dfree')){f.setAttribute('enctype','application/x-www-form-urlencoded');f.setAttribute('data-stay','');if(val(nt)){r._was={to:t,note:nt.value,free:fr.value};put(fr,t);put(nt,'');}return;}
+    if(!t||!(b||bund))return;
+    if(nt&&f.contains(nt)){put(nt,t);put(fr,'');return;}
+    S.fields(bund?{kind:'bundle',n:0,picked:0,fields:{}}:{kind:'opt',n:1,picked:1,fields:{opt:b.value}},{mode:'attach',text:t}).forEach(function(kv){
+      if(kv[0]==='opt')return;
+      x=document.createElement('input');x.type='hidden';x.name=kv[0];x.value=kv[1];x.setAttribute('data-along','');f.appendChild(x);
+    });
+  }
+  /* 못 보냈다 — 한 칸으로 모았던 글을 쓰던 칸으로 돌린다. 그새 고쳤으면 둔다 */
+  function unmove(r){
+    var w=r._was,nt=noteOf(r),fr=freeOf(r);r._was=null;
+    if(!w||!nt||!fr||fr.value!==w.to||val(nt))return;
+    put(nt,w.note);put(fr,w.free);paint(r);
+  }
+  /* 단건 답의 시작과 끝 — 셸의 보내기(web/fresh.js)가 부르는 자리에 이어 단다 */
+  function hear(){
+    S=window.esqDecSend||null;T=S&&S.draft||null;
+    var H=window.wdFresh&&window.wdFresh._stayHooks;if(!T||!H)return;
+    function tap(name,fn){var was=H[name];H[name]=function(f,how){if(was)was.apply(H,arguments);var r=f.closest&&f.closest('.drow[data-did]');if(r&&iidOf(r))fn(r,how);};}
+    tap('before',function(r){busy[didOf(r)]=1;});
+    tap('after',function(r,how){
+      if(how==='go'){drop(iidOf(r),didOf(r));return;}
+      delete busy[didOf(r)];unmove(r);catchUp(r.closest('.dz'));
+    });
+  }
+  /* 답한 결정의 초안을 걷는다. 문서를 청한 때를 알 때만이다 — 「뒤로」가 캐시의 옛 화면을 냈으면 그 목록을 믿지 않는다 */
+  function first(){
+    var P=window.wdFresh&&window.wdFresh.pure,at=window.performance&&performance.timeOrigin||0,nav=null;
+    try{nav=performance.getEntriesByType('navigation')[0];}catch(x){nav=null;}
+    if(!T||!at||!P||!P.cachedBack||P.cachedBack(nav))return;
+    each(document.querySelectorAll('.dz[data-iid]'),function(c){
+      var iid=c.getAttribute('data-iid'),opens=[].map.call(c.querySelectorAll('.drow[data-did]'),didOf);
+      T.sweep(iid,opens,c.hasAttribute('data-dec-open')?T.known(iid,opens):[].map.call(c.querySelectorAll('[data-dgone]'),function(x){return x.getAttribute('data-dgone');}),at);
+    });
+    each(document.querySelectorAll('i[data-dec-none]'),function(n){
+      var iid=n.getAttribute('data-dec-none');T.sweep(iid,[],T.known(iid,[],+n.getAttribute('data-top')),at);
+    });
+  }
+  window.addEventListener('click',function(e){
+    if(e.target&&e.target.closest&&jolted(e.target)){e.preventDefault();e.stopImmediatePropagation();}
+  },true);
 
   /* 일괄에 드는 결정 수와 빠지는 이유를 다시 센다(결정 7·19·27) — 고친 묶음·쓰던 글이 있는 결정·못 보낸 결정은 폼에서 빠진다. */
   function refresh(card){
     var f=card.querySelector('form.bulkf');if(!f)return;
-    var ins=bulkInputs(card),n=0,ed=[],bad=[],wr=[];
+    var ins=bulkInputs(card),n=0,ed=[],bad=[],wr=[],pk=[],fl=[],no=[];
     for(var i=0;i<ins.length;i++){
       var r=rowOf(card,ins[i].getAttribute('data-did'));
-      var out=!!(r&&(r.classList.contains('edited')||r.classList.contains('failed')||wrote(r)));
+      var other=!!(r&&r._pick)&&r._pick!==String(ins[i].value).split(':')[1];      /* 다른 화면에서 제안과 다른 보기를 고르던 참이다 */
+      var out=!!(r&&(r.classList.contains('edited')||r.classList.contains('failed')||wrote(r)||other||r._none||r._file||r._held));
       ins[i].disabled=out;
       if(!out)n++;
+      else if(r._held);
       else if(r.classList.contains('failed'))bad.push(r);
+      else if(r._none&&!wrote(r))no.push(r);
       else if(r.classList.contains('edited'))ed.push(r);
-      else wr.push(r);
+      else if(wrote(r))wr.push(r);
+      else if(other)pk.push(r);
+      else fl.push(r);
     }
     var btn=f.querySelector('button[type=submit]');
     /* 글은 서버(decisions._bulk_html)와 같다 — 「보내기」는 나가는 단추, 건수는 나갈 답의 수다(#20056 판단 14·31) */
@@ -95,6 +273,9 @@
     var x='';
     if(ed.length)x+=' · '+link(ed)+'은 고친 조합이라 빠진다 — 「이 조합으로 답」으로 보낸다';
     if(wr.length)x+=' · '+link(wr)+'은 쓰던 글이 있어 빠진다 — 그 결정에서 보낸다';
+    if(pk.length)x+=' · '+link(pk)+'은 고르던 보기가 제안과 달라 빠진다 — 그 결정에서 보낸다';
+    if(no.length)x+=' · '+link(no)+'은 비워 둔 결정이라 빠진다 — 그 결정에서 보낸다';
+    if(fl.length)x+=' · '+link(fl)+'은 붙인 파일이 있어 빠진다 — 대화에서 보낸다';
     if(bad.length)x+=' · '+link(bad)+'은 「다시 보내기」로';
     var bx=m.querySelector('.bx');if(bx)bx.innerHTML=x;
   }
@@ -173,12 +354,39 @@
     if(p.line&&p.line.parentNode)p.line.parentNode.removeChild(p.line);
     p.form.hidden=false;
     var meta=p.card.querySelector('.bulkm');if(meta)meta.hidden=false;
+    catchUp(p.card);
   }
+  /* 셸이 있으면 남은 초를 셸이 이어 센다(이슈 #20683, web/hold.js) — 되돌리기도 셸의 줄에 선다. 끝은 `wd:hold` 로 듣는다 */
+  var handed=null;
+  function give(p){
+    var X=window.esqDecSend,H=X&&X.hold&&X.hold(),ok=false;if(!H||p.beamed)return false;
+    try{ok=H.put({iid:p.card.getAttribute('data-iid'),dids:p.rows.map(function(r){return r.getAttribute('data-did');}),
+      addrs:p.rows.map(function(r){return r.getAttribute('data-addr')||'';}),how:'제안대로',
+      sigs:p.rows.map(function(r){return sent(didOf(r))[0];}),pics:p.rows.map(function(r){return sent(didOf(r))[1];}),
+      posts:[{action:p.form.action,data:String(new URLSearchParams(new FormData(p.form)))}],until:p.at+graceOf(p.card)*1000});}catch(e){ok=false;}
+    if(!ok)return false;
+    handed=p;p.line.hidden=true;
+    return true;
+  }
+  document.addEventListener('wd:hold',function(e){
+    var m=e.detail||{},p=handed;
+    if(!p||!p.rows.some(function(r){return (m.dids||[]).indexOf(r.getAttribute('data-did'))>=0;})){
+      var done={},say=m.state==='sent'?'답함 · 저장됨':m.state==='gone'?'다른 곳에서 이미 답했다':'';
+      if(say)(m.dids||[]).forEach(function(d){done[d]=say;});
+      stand(done);return;
+    }
+    if(m.state==='held'||m.state==='sending')return;
+    handed=null;
+    if(m.state==='sent'||m.state==='gone'){pendAll(p,false);location.reload();return;}
+    p.line.hidden=false;pend=p;
+    if(m.state==='left'){p.beamed=true;beacon();}else undo();
+  });
   /* 화면이 가려지거나 다른 답이 나갈 때 — 보류분을 beacon 으로 먼저 보낸다(결정 28, 계약). */
   function beacon(){
     var p=clear();if(!p)return;
-    var ok=false;
-    try{ok=navigator.sendBeacon&&navigator.sendBeacon(p.form.action,new FormData(p.form));}catch(e){ok=false;}
+    if(give(p))return;
+    var ok=!!p.beamed;                    /* 셸이 이미 beacon 으로 냈다 — 줄만 바꾼다 */
+    if(!ok)try{ok=navigator.sendBeacon&&navigator.sendBeacon(p.form.action,new FormData(p.form));}catch(e){ok=false;}
     if(!ok){
       /* beacon 이 못 실렸다 — keepalive fetch 로 보낸다. 폼을 submit() 하면 지금 나가는 단건 답 제출과 부딪혀
          한쪽(보류분)이 조용히 사라질 수 있다. keepalive 는 화면이 떠나도 요청을 끝까지 보낸다. */
@@ -187,7 +395,7 @@
     }
     /* 기기를 떠났다 — 보내는 중 칸에서 뺀다(가려진 채 남는 화면이 「보내는 중」으로 영영 바쁘지 않게) */
     pendAll(p,false);
-    /* 이미 보냈다 — 「되돌리기」를 남기지 않는다. 되돌리는 길은 기록의 「다시 열기」다(결정 25). */
+    /* 이미 보냈다 — 「되돌리기」를 남기지 않는다. 되돌리는 길은 기록의 「답 고치기」다(결정 25). */
     p.rows.forEach(function(r){
       var pl=r.querySelector('.pendline'),q=r.querySelector('.qs');
       if(pl)pl.innerHTML=ico('check_circle')+'<span>제안대로 답함 — 보냈다 · '+esc(q?q.textContent:'')+'</span>';
@@ -195,7 +403,7 @@
     if(p.line){
       if(p.line.style)p.line.style.marginTop='';
       p.line.innerHTML='<span class="meta">'+ico('check_circle')+' '+p.rows.length
-        +'건 보냈다 — 되돌리려면 아래 기록의 「다시 열기」</span>';
+        +'건 보냈다 — 되돌리려면 아래 기록의 「답 고치기」</span>';
     }
   }
   function send(){
@@ -212,12 +420,13 @@
         if(!r.ok){var er=new Error((j&&j.error)||('HTTP '+r.status));er.server=true;throw er;}return j;});})
       .then(function(j){
         pendAll(p,false);
+        (j.ok||[]).forEach(function(id){drop(p.card.getAttribute('data-iid'),id);});
         var now=Date.now();
         var addr={};p.rows.forEach(function(r){addr[r.getAttribute('data-did')]=r.getAttribute('data-addr')||'';});
         var res={iid:p.card.getAttribute('data-iid'),at:now,saved:now,wait:p.card.getAttribute('data-wait'),
                  ok:(j.ok||[]).map(function(id){return addr[id]||String(id);}),
                  fail:(j.fail||[]).map(function(x){return {id:x.id,why:x.why,addr:addr[x.id]||''};}),
-                 left:j.open_left,resume:j.resume||'',touched:keepTouched(p.card,p.rows)};
+                 left:j.open_left,resume:j.resume||''};
         try{sessionStorage.setItem(KEY,JSON.stringify(res));}catch(e){}
         location.reload();
       })
@@ -230,7 +439,7 @@
         if(p.line&&p.line.parentNode)p.line.parentNode.removeChild(p.line);
         p.form.hidden=false;var mm=p.card.querySelector('.bulkm');if(mm)mm.hidden=false;
         result(p.card,{ok:[],fail:p.rows.map(function(r){return {addr:r.getAttribute('data-addr')};})});
-        refresh(p.card);
+        refresh(p.card);catchUp(p.card);
       });
   }
 
@@ -290,7 +499,6 @@
       if(tl)tl.parentNode.insertBefore(card,tl);else chips.parentNode.insertBefore(card,chips.nextSibling);
     }
     (res.fail||[]).forEach(function(x){var r=rowOf(card,x.id);if(r)markFail(r,x.why||'');});
-    putTouched(card,res.touched);
     result(card,res);
     refresh(card);
   }
@@ -308,7 +516,7 @@
     var tag=r.querySelector('.qprop .dtag');if(tag)tag.textContent=edited?'고침':'제안';
     var qs=r.querySelector('.qs');
     if(qs){if(!qs.hasAttribute('data-orig'))qs.setAttribute('data-orig',qs.textContent);
-      qs.textContent=edited?parts.join(' · '):qs.getAttribute('data-orig');}
+      qs.textContent=edited?parts.filter(Boolean).join(' · ')||'고른 것 없음':qs.getAttribute('data-orig');}
     var card=r.closest('.dz');if(card)refresh(card);
   }
 
@@ -321,9 +529,11 @@
   document.addEventListener('submit',function(e){
     var f=e.target;
     if(!f||!f.closest)return;
+    if(jolted(f)){e.preventDefault();e.stopImmediatePropagation();return;}
     if(f.matches('form.bulkf')){e.preventDefault();start(f);return;}
     /* 유예 중 다른 답(전체 POST)이 나간다 — 보류분을 먼저 보낸다(결정 28) */
     if(pend&&f!==pend.form&&f.closest('.dz'))beacon();
+    along(f);
   },true);
   document.addEventListener('click',function(e){
     var u=e.target.closest&&e.target.closest('[data-undo]');
@@ -334,10 +544,11 @@
     if(j)openDec(j.getAttribute('data-jump'));
   });
   document.addEventListener('change',function(e){
-    var t=e.target;if(t&&t.type==='radio'&&/^b\d+$/.test(t.name||''))onRadio(t);
+    var t=e.target;if(t&&t.type==='radio'&&/^b\d+$/.test(t.name||'')){onRadio(t);touch(t,'pick');}
   });
   document.addEventListener('input',function(e){
     var t=e.target;if(!t||!t.matches||!t.matches(WROTE))return;
+    touch(t,t.name);
     /* 유예 중에는 보낼 목록이 이미 정해졌다 — 바꾸면 줄이 말한 건수와 나가는 답이 어긋난다 */
     var card=t.closest('.dz');if(card&&!(pend&&pend.card===card))refresh(card);
   });
@@ -360,7 +571,9 @@
   if(/^#d\d+$/.test(location.hash))openDec(location.hash.slice(2));
   window.addEventListener('hashchange',function(){if(/^#d\d+$/.test(location.hash))openDec(location.hash.slice(2));});
   /* 뿌리를 간 뒤(web/fresh.js F.regrow)에도 조각의 결정 접이를 다시 편다 — 다시 싣던 때와 같게 */
-  document.addEventListener('wd:regrown',function(){if(/^#d\d+$/.test(location.hash))openDec(location.hash.slice(2));});
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',restore);else restore();
+  document.addEventListener('wd:regrown',function(){seat();if(/^#d\d+$/.test(location.hash))openDec(location.hash.slice(2));});
+  /* 저장은 이 파일보다, 셸 번들(`wdKeep`·`wdFresh`)은 문서 끝에 실린다 */
+  function begin(){hear();first();seat();restore();}
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',begin);else begin();
   window._wdDecideApi={start:start,undo:undo,beacon:beacon,send:send,refresh:refresh,restore:restore,onRadio:onRadio};
 })();

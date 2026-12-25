@@ -486,6 +486,14 @@ def pending_ids(works):
     return {i for i, b in works.items() if pill_word(b, i)}
 
 
+def pending_in(conn, chain):
+    """사슬 구성원 행들 가운데 닫혔는데 일이 안 끝난 처음 이슈 번호 묶음 — `pending_ids(index(conn))` 와 같은 판정을 닫힌 구성원만 재어 낸다
+    (라이브 자료의 가장 큰 사슬 23건에서 1ms 아래, 색인은 32ms — 이슈 #20657). 다 닫힌 사슬은 떼어 낼 것이 없어 재지 않는다."""
+    if all(m["state"] == "done" for m in chain):
+        return set()
+    return {m["id"] for m in chain if m["state"] == "done" and pending_word(conn, m["id"])}
+
+
 def warn(where, exc):
     """일 층이 터진 것을 stderr 한 줄로 남긴다 — 부르는 화면은 일 없이 산다(「일 아직」이 조용히 「완료」로 떨어진 까닭을 로그에서 찾게)."""
     print(f"[workspan] {where}: 일 층 실패(일 없이 그린다): {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)

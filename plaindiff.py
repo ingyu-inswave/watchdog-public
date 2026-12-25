@@ -358,7 +358,7 @@ def promote_panel(conn, iid):
     points = "".join(f"<li>{ui.esc(p)}</li>" for p in f["points"])
     return 200, _panel(
         "이슈로 바꾸기", "대화와 세션은 그대로 이어지고, 다음 글부터 세션이 합격선과 리포트를 챙긴다.",
-        f'<form class="po-pf" novalidate><label class="po-fl"><span>이슈 제목</span><input type="text" name="title" autocomplete="off" '
+        f'<form class="po-pf" novalidate data-draft="plain-promote:{int(iid)}"><label class="po-fl"><span>이슈 제목</span><input type="text" name="title" autocomplete="off" '
         f'enterkeyhint="done" value="{ui.esc(f["title"])}"></label><ul class="po-pts">{points}</ul><p class="po-err" role="alert" hidden></p>'
         '<div class="po-acts"><button type="button" class="btn ghost" data-po-close>그대로 대화</button>'
         '<button type="submit" class="btn pri">이슈로 바꾸기</button></div></form>')

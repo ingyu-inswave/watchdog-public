@@ -97,8 +97,9 @@ def _issue_path(iid, frag=""):
 
 
 def _form(token, iid, op, back, inner, cls="rq-form"):
-    """`POST /issues/<id>/req` 폼 하나 — `data-rq` 가 `web/req_card.js` 의 가로채기 표식이다."""
-    return (f'<form class="{cls}" data-rq action="{ui.base()}/issues/{int(iid)}/req" method="post">'
+    """`POST /issues/<id>/req` 폼 하나 — `data-rq` 가 `web/req_card.js` 의 가로채기 표식이다. 쓸 칸이 있는 동작의 글은 기기에 남는다(web/keep.js)."""
+    return (f'<form class="{cls}" data-rq action="{ui.base()}/issues/{int(iid)}/req" method="post"'
+            + (f' data-draft="req:{int(iid)}:{op}"' if op in ("attach", "set") else "") + ">"
             + ui.hidden("token", token) + ui.hidden("back", back) + ui.hidden("op", op) + inner + '</form>')
 
 

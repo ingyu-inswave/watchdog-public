@@ -454,6 +454,7 @@ def card(ask, *, me, token, back, names=None, draft=None, down=False, err=None, 
     `typed` 는 다시 그릴 때 친 글(`answers`·`texts`·`items`·`kind`), `local_sum` 은 사람이 이미 「비밀값이 아니다」로 넘긴 글의 지문,
     `run` 은 답 초안 세션 줄의 재료(`draft_run` — `row`·`why`·`model`, None 이면 줄이 없다)."""
     iid, state = int(ask.get("issue_id") or 0), ask.get("state") or ""
+    redrawn = " data-draft-redrawn" if typed else ""      # 친 글을 처음 값으로 다시 그린 화면 — 초안을 지우지 않게 알린다(web/keep.js)
     names, typed = names or {}, typed or {}
     role = _role(ask, me)
     acts = _acts(ask, role)
@@ -534,7 +535,7 @@ def card(ask, *, me, token, back, names=None, draft=None, down=False, err=None, 
     drow, poll = ("", False)
     if run is not None and role == "to" and state == "waiting" and _open_facts(ask):
         drow, poll = _draft_row(ask, run, token=token, back=back, down=down)
-    form = (drow + f'<form class="ak-form" method="post" action="{ui.base()}/issues/{iid}/{TURN_ACTION}">'
+    form = (drow + f'<form class="ak-form" method="post" action="{ui.base()}/issues/{iid}/{TURN_ACTION}" data-draft="ask:{iid}"{redrawn}>'
             + ui.hidden("token", token) + ui.hidden("back", back) + ui.hidden("op", op_id)
             + (ui.hidden("local_sum", local_sum) if local_sum else "") + _refusal(err, down)
             + f'<div class="ak-grid"><div class="ak-main">{rounds}{"".join(folds)}</div>{side}</div>'

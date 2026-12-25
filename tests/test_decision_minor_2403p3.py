@@ -107,9 +107,9 @@ def test_decisions_record_view_batches_the_lookup(conn, monkeypatch):
 def test_wiring_redrawn_panel_adopts_upload_state_and_enter_asks_rowpanel():
     js = ui.DECPANEL_JS
     # 1 — 판이 다시 그려지면(watch 가 새 폼을 본다) 올리기를 거친 그림 상태를 새 폼으로 옮기고, 올리기 콜백은 지금 폼(fm)에 칠한다
-    assert "fs.forEach(function(f){adopt(f);" in js and "function adopt(nf){" in js
-    send = js[js.index("function sendPhotos(key,form,go){"):js.index("/* 주 단추(원본·판·시트 어디든)")]
-    for s in ("paintPics(form,", "paintProg(form,", "refresh(form)", "look(form)", "pic(form,"):
+    assert "fs.forEach(function(f){seat(f);" in js and "function seat(nf){" in js
+    send = js[js.index("function sendPhotos(sh,go){"):js.index("/* 주 단추(원본·판·시트 어디든)")]
+    for s in ("paintPics(form,", "paintProg(form,", "refresh(form)", "look(", "pic(form,"):
         assert s not in send, s
     # 2 — Enter 가로채기는 rowpanel 의 판정(`enterIsPrimary`)을 묻는다
     key = js[js.index("window.addEventListener('keydown'"):]
@@ -209,7 +209,7 @@ def test_redrawn_panel_keeps_upload_state_and_enter_follows_rowpanel(tmp_path):
                        info_html=decision_panel.render("TOK", ISSUE, rows, prior={}),
                        attrs=f' data-kind="ask" data-iid="{iid}"' + rowpanel.FULL + rowpanel.KEEP)
     # 셸 번들(web/fresh.js 포함)은 화면 스크립트 뒤에 실린다
-    scripts = "".join(f"<script>{s}</script>" for s in (ui.FEEL_JS, ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FRESH_JS))
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.FEEL_JS, ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.KEEP_JS, ui.FRESH_JS))
     page = f'<!doctype html><meta charset="utf-8"><body><section class="nw-todo">{row}</section>{scripts}</body>'
     (tmp_path / "p.json").write_text(json.dumps({"iid": iid, "did": did, "page": page,
                                                  "png": base64.b64encode(PNG).decode()}), encoding="utf-8")
@@ -237,3 +237,41 @@ def test_redrawn_panel_keeps_upload_state_and_enter_follows_rowpanel(tmp_path):
     assert got["openPanel"]["go"] == ["다시 보내기", False] and got["openPanel"]["tiles"] == 1
     assert got["modalChecks"] == 0
     assert got["liveChecks"] == 1 and got["livePosts"] == 2 and got["panelOpen"] is True
+
+
+_ENTER_JS = r"""
+import { chromium } from '__PW__';
+import fs from 'fs';
+const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), ORIGIN = 'https://wd.test', out = { posts: [] }, b = await chromium.launch();
+try {
+  const page = await (await b.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+  await page.route('**/*', async (r) => { const q = r.request(); if (q.method() !== 'POST') return r.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: P.page });
+    out.posts.push([...new URLSearchParams(q.postData())].filter(([k]) => k !== 'token' && k !== 'back')); await r.abort(); });
+  await page.goto(ORIGIN + '/now'); await page.click('.rp-row .rp-cue');
+  await page.click(`.rp-panel fieldset[data-did="${P.ids[1]}"] .dp-opt:has(input[value="1"])`);
+  /* 목록이 다시 왔다 — 숨은 원본은 첫 결정의 제안을 미리 켠 꼴이다 */
+  await page.evaluate((d) => { const x = document.querySelector(`.nw-todo .rp-row fieldset[data-did="${d}"] input[value="2"]`); x.defaultChecked = x.checked = true; }, P.ids[0]);
+  out.go = await page.locator('.rp-panel [data-dp-go]').innerText();
+  await page.evaluate(() => { document.activeElement.blur(); }); await page.keyboard.press('Enter'); await page.waitForTimeout(800);
+  await page.click('.nx-toast [data-now]'); for (let i = 0; i < 60 && !out.posts.length; i++) await page.waitForTimeout(50);
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_browser
+def test_panel_enter_sends_what_the_panel_showed(tmp_path):
+    """이슈 #20683 — 오른쪽 판의 Enter 는 판을 닫고 원래 단추를 누르지만, 나가는 것은 숨은 원본이 아니라 판에 보인 답이다."""
+    rows = [_row(f"[결정 필요] {t} — 1) 그대로 2) 강조색 · 기본값(답 없으면): 2", did=i) for i, t in ((71, "머리 색"), (72, "바닥 색"))]
+    iid = ISSUE["id"]
+    row = rowpanel.row(key=f"nw-ask-{iid}", icon="", icon_html="", title_html=f"#{iid} 결정", tail_html="",
+                       acts_html=rowpanel.acts(decision_panel.lines("TOK", iid, rows), decision_panel.go(iid, rows)),
+                       info_html=decision_panel.render("TOK", ISSUE, rows, prior={}),
+                       attrs=f' data-kind="ask" data-iid="{iid}"' + rowpanel.FULL + rowpanel.KEEP)
+    scripts = "".join(f"<script>{s}</script>" for s in (ui.FEEL_JS, ui.SWIPE_JS, ui.ROWPANEL_JS, ui.DECSEND_JS, ui.DECPANEL_JS, ui.FRESH_JS))
+    (tmp_path / "p.json").write_text(json.dumps({"ids": [71, 72], "page": f'<!doctype html><meta charset="utf-8"><body><section class="nw-todo">{row}</section>{scripts}</body>'}), encoding="utf-8")
+    (tmp_path / "e.mjs").write_text(_ENTER_JS.replace("__PW__", f"{PW}/index.mjs"), encoding="utf-8")
+    p = subprocess.run([shutil.which("node"), str(tmp_path / "e.mjs"), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0, p.stderr
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    assert got == {"go": "답하기 (결정 2 중 1)", "posts": [[["d", "72"], ["d72_opt", "1"]]]}

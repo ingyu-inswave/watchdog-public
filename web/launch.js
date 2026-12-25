@@ -118,6 +118,39 @@
     open(f,e.submitter);
   },true);
 
+  /* ── ⑤ 접이의 쓰던 글(이슈 #20683) ─────────────────────────────────── */
+  /* 띄우지 못한 답도 다른 주소로 돌려보내져 web/keep.js 는 받아짐으로 읽고 초안을 지운다. 보낼 때 한 벌 적어 두고 돌아온 주소로 가른다 —
+     `launched=` 면 지우고(발사 전 확인 화면을 거친 성공은 초안이 남아 있다) 아니면 되돌린다. 그새 고친 글은 새 글이라 건드리지 않는다 */
+  var SLIP='wd.launch.kept:'+(window.WD_BASE||'');
+  function slip(v){
+    try{
+      if(v===undefined){v=JSON.parse(sessionStorage.getItem(SLIP)||'null');sessionStorage.removeItem(SLIP);return v;}
+      sessionStorage.setItem(SLIP,JSON.stringify(v));
+    }catch(e){}
+    return null;
+  }
+  document.addEventListener('submit',function(e){
+    var f=e.target,K=window.wdKeep,n=f&&f.getAttribute?f.getAttribute('data-draft')||'':'';
+    if(e.defaultPrevented||!K||n.indexOf('launch:')!==0)return;
+    var d=K.get(n);
+    if(d)slip({n:n,p:location.pathname,d:d});else slip();
+  });
+  function kept(){
+    var K=window.wdKeep,m=slip();
+    if(!K||!m||!m.d||m.p!==location.pathname)return;
+    /* 연 때의 주소로 본다 — `launched=`·`look=` 는 셸이 곧 걷는다(web/toast_url.js) */
+    var now=K.get(m.n),nav=null,q=location.search;
+    try{nav=performance.getEntriesByType('navigation')[0];if(nav)q+='&'+nav.name.split('#')[0];}catch(e){}
+    if(/[?&]launched=/.test(q)){if(now&&now.at===m.d.at)K.del(m.n);return;}
+    if(!now&&(/[?&]look=/.test(q)||location.hash==='#launch')){
+      K.set(m.n,m.d.v,m.d.base);K.restore(document);
+      /* 닫힌 접이 안이면 남은 줄 모르고 다시 쓴다 */
+      [].forEach.call(document.querySelectorAll('form[data-draft]'),function(f){
+        if(f.getAttribute('data-draft')===m.n)for(var d=f.closest('details');d;d=d.parentElement&&d.parentElement.closest('details'))d.open=true;
+      });
+    }
+  }
+
   /* ── ② 진동·토스트 ─────────────────────────────────────────────────── */
   document.addEventListener('submit',function(e){
     var f=e.target;
@@ -175,6 +208,8 @@
   }
 
   syncFold();
+  /* 셸 번들(web/keep.js)이 이 조각보다 늦게 도는 화면이 있다 */
+  if(window.wdKeep||document.readyState!=='loading')kept();else document.addEventListener('DOMContentLoaded',kept);
   toast();
   /* 문서 끝에서 한 번, load 뒤 한 번 더 — 브라우저의 조각 스크롤이 늦게 오면 그 뒤에 다시 맞춘다 */
   if(arrive())window.addEventListener('load',function(){setTimeout(arrive,0);},{once:true});

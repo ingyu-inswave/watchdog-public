@@ -96,7 +96,7 @@ def test_upload_form_has_note_field_and_per_file_script():
     assert re.search(r'<input type="text" name="note" class="fnote-one"', form)
     assert '<div class="fnote-each"></div>' in form
     # 여러 파일이면 한 칸을 끄고(disabled 라 안 실린다) 파일마다 칸을 세운다
-    assert "one.disabled" in issue_file_view.NOTE_JS and "t.name='note'" in issue_file_view.NOTE_JS
+    assert "one.disabled" in issue_file_view.NOTE_JS and "e.formData.append('note',x.value)" in issue_file_view.NOTE_JS
 
 
 # ── 화면 ──────────────────────────────────────────────────────────────────
@@ -135,7 +135,7 @@ def test_note_panel_opens_under_its_row_without_script():
     """⋯ 의 「설명 고치기」는 `#fnote-<id>` 링크이고 그 칸은 행 바로 다음 형제다 — `:target` 이 편다."""
     html = issue_file_view.render_card("tok", 7, [_row()])
     assert '<a class="mi" href="#fnote-5">' in html
-    assert re.search(r'</details></div><form class="att-note" id="fnote-5" action="/issues/7/file/5/note" method="post">', html)
+    assert re.search(r'</details></div><form class="att-note" id="fnote-5" action="/issues/7/file/5/note" method="post" data-draft="file-note:7:5">', html)
     css = open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "web", "idinfo.css"), encoding="utf-8").read()
     assert ".att-note{display:none" in css and ".att-note:target{display:flex}" in css
 

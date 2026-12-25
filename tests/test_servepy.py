@@ -86,7 +86,8 @@ if mode == "die" and moved: os._exit(9)
 if mode == "die-all": os._exit(9)
 if mode == "wait" and moved:
     print("wait", flush=True)
-    import time; time.sleep(60)
+    import time
+    for _ in range(1200): time.sleep(0.05)      # 길게 한 번 자지 않는다 — 까닭은 test_restart_while_booting_is_not_a_death
 import http.server, json, subprocess, time
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -157,6 +158,12 @@ def test_broken_code_is_not_blamed_on_the_python(fake, monkeypatch):
 
 
 def test_restart_while_booting_is_not_a_death(fake):
+    """뜨는 중에 받은 SIGTERM 은 죽음이 아니다.
+
+    작은 콘솔이 짧은 잠을 되풀이하는 까닭(이슈 #20709): 파이썬 신호 처리기는 바이트코드 사이에서만 돈다. 신호가 잠의 시스템 콜에
+    들어가기 바로 앞에 오면 표시만 남고 그 잠은 깨지 않아, 60초를 한 번에 자던 때는 20초 시한에 졌다. 머지 게이트는
+    `PYTHONUNBUFFERED=1` 이라 `print` 가 글과 줄바꿈을 따로 써서 이 시험이 먼저 깨어 있고, 신호가 그 틈에 자주 닿았다. 진짜 콘솔은
+    `serve_forever` 가 0.5초마다 깨어나 처리기를 돌린다."""
     p = fake("wait", want_popen=True)
     try:
         assert p.stdout.readline().strip() == "wait"

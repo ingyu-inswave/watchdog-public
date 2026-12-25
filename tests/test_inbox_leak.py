@@ -314,6 +314,11 @@ def test_no_new_raw_list_queries():
         # 무관)에 부딪히지 않으려는 단건 조회라 조각으로 바뀐 도구 이슈도 봐야 한다. 정확성은
         # `test_tooldoor.py::test_same_key_after_issue_became_idea` 가 지킨다.
         ("tools/watchdog/tracker.py", "row_by_source_any_kind"),
+        # 이슈 #20705 — 옮긴 글의 말풍선에 받는 대화의 이름을 붙이는 조인과, 그 이름이 바뀐 것을 아는 도장. 목록이 아니라 받는 쪽 글
+        # 행(`fate_row`)이 가리키는 이슈를 번호로 짚어 이름만 읽는다. 뷰로 붙이면 그 이슈가 조각으로 바뀐 글이 「다른 대화로 옮겼다」로
+        # 이름을 잃는다. 정확성은 `test_sentact_view.py` 의 옮긴 글 시험이 지킨다.
+        ("tools/watchdog/sentact.py", "moved_all"),
+        ("tools/watchdog/sessionchat.py", "links_stamp"),
     }
     bad = []
     for path in _leak_scan_files():

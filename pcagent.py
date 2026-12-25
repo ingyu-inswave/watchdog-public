@@ -38,7 +38,8 @@ ssh 키의 `command=` 로 이 파일을 묶어 두면 관제소는 아래 ssh �
 
 관제소 PC 의 다리가 부르는 동사(판 7, 이슈 #20676). 상태 뿌리의 `run/` 안에만 쓴다::
 
-    link <번호> <이음> [loopback]  예  —  ssh 가 넘긴 소켓 `run/db.<이음>.sock` 을 `run/db.sock` 으로 가리키고, 맥박이 이어지는 동안 산다
+    link <번호> <이음> [loopback] [feed=<PC 이름>]  예  —  ssh 가 넘긴 소켓 `run/db.<이음>.sock` 을 `run/db.sock` 으로 가리키고, 맥박이
+                    이어지는 동안 산다. `feed=` 가 있으면 관제소 코드의 `feeder.py` 를 자식으로 띄워 그 말을 나른다(`_Feed`)
 
 `link` 는 이 PC 의 `owner.json` 을 스스로 읽는다. 아는 번호보다 작은 다리(되살아난 옛 관제소)와 주인이 아닌 줄 모르는 PC
 (파일이 없거나 `here` 가 참)는 거절한다. 맥박이 `LINK_QUIET_S` 동안 없거나 표준 입력이 닫히면 제 링크를 걷고 ssh 세션(부모
@@ -63,6 +64,7 @@ PC 에서는 `submit` 으로 명령을 돌릴 수 있는 열쇠다). `close` 는
 from __future__ import annotations
 
 import base64
+import collections
 import contextlib
 import datetime
 import fcntl
@@ -88,7 +90,7 @@ import time
 import urllib.request
 import zlib
 
-AGENT_VERSION = 8                                    # 8: submit 의 `line`(한 줄의 실행, 이슈 #20701). 7: 관제소 PC 의 다리 `link`(이슈 #20676). 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
+AGENT_VERSION = 9                                    # 9: `link` 의 `feed=`(거울, 이슈 #20676). 8: submit 의 `line`(한 줄의 실행, 이슈 #20701). 7: 관제소 PC 의 다리 `link`(이슈 #20676). 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
 PROTO = 1
 PROTO_RUN = 1                                        # submit 요청 꼴의 판
 MEM_FLOOR_MB = 2048
@@ -140,8 +142,17 @@ LINK_PULSE_S = 5
 LINK_QUIET_S = 20
 LINK_SOCK_S = 5                                      # ssh 가 넘긴 소켓이 보이기를 기다리는 시간
 LINK_LAST_S = 0.3
-LINK_LINE_MAX = 4096
+LINK_LINE_MAX = 1 << 16                              # 자리 이름 1,024자가 이스케이프로 열두 배까지 붇는다
 LINK_BLOB_MAX = 64 << 20
+LINK_FLUSH_S = 1                                     # 끝낼 때 마지막 줄이 나가기를 기다리는 시간 — 저쪽이 멎었으면 안 나간다
+LINK_OUT_MAX = 256 << 10                             # 보낼 줄이 이보다 길면 feeder 의 말을 안 읽는다
+LINK_FEED_MAX = 16 << 20                             # feeder 의 말 하나
+LINK_FEED_TODO_MAX = 1 << 20                         # feeder 가 안 읽는 답이 이만큼 쌓이면 멎은 것이다
+LINK_FEED_MIN_S, LINK_FEED_GAP_S = 1, 30             # 끝난 feeder 를 다시 띄우기까지. 거듭되면 두 배씩
+LINK_FEED_WELL_S = 60                                # 이만큼 살았으면 처음 간격부터 다시 센다
+LINK_FEED_QUIET_S = 30                               # 산 feeder 는 3초마다 말한다(`feeder.LIVE_REPEAT_SEC`)
+LINK_FEED_STOP_S = 1
+LINK_FEEDS = ("live", "ask", "add", "put", "drop", "facts", "wip")      # feeder 가 할 수 있는 말
 # 다리가 보내는 덩어리의 이름 → 받는 함수 `fn(run, data, loopback)`. 여기 없는 이름은 바이트를 읽어 버리고 거절한다.
 LINK_BLOBS = {}
 SLIM_MARK = b"WDSL"                                  # 작은 사본의 표지(`slimdb.APP_ID`) — SQLite 머리의 application_id 자리
@@ -150,7 +161,7 @@ SLIM_MARK = b"WDSL"                                  # 작은 사본의 표지(`
 VERB_ARGS = {"version": (0, 0), "stat": (0, 0), "perf": (0, 1), "probe": (0, 1), "submit": (1, 1), "poll": (1, 1), "cancel": (1, 1),
              "log": (1, 2), "results": (1, 1), "sync-has": (3, 3), "sync-put": (3, 3), "seed-has": (1, 1),
              "copy-begin": (0, 0), "copy-rsync": (4, 24), "copy-keep": (1, 1), "copy-put": (1, 1), "copy-done": (0, 0),
-             "copy-tidy": (0, 0), "link": (2, 3)}
+             "copy-tidy": (0, 0), "link": (2, 4)}
 VERBS_SSH = tuple(VERB_ARGS)
 VERBS_LOCAL = VERBS_SSH + ("open", "close", "_run", "_maint", "_copy-tidy")
 _LOCAL_ARGS = {"open": (0, 0), "close": (0, 0), "_run": (1, 1), "_maint": (1, 1), "_copy-tidy": (0, 0)}
@@ -177,6 +188,7 @@ _DAY_RE = re.compile(r"[0-9]{8}")
 _LINK_GEN_RE = re.compile(r"0|[1-9][0-9]{0,8}")
 _LINK_NONCE_RE = re.compile(r"[0-9a-f]{8,16}")
 _LINK_SOCK_RE = re.compile(r"db\.[0-9a-f]{8,16}\.sock")
+_LINK_FEED_RE = re.compile(r"feed=([a-z0-9][a-z0-9-]{0,23})")         # 등록 PC 이름 — `mirror` 의 폴더 이름이 된다
 _LINK_BLOB_RE = re.compile(r"[a-z0-9][a-z0-9.-]{0,31}")
 _SECRET_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
 # `-a`(파일 목록을 주면 r 이 빠지고 R 이 붙는다)와 `-b` 뿐이다. `e.` 뒤는 원격 셸이 아니라 보내는 쪽이 할 줄 아는 것의 글자다.
@@ -332,9 +344,11 @@ def _args_ok(verb, args, table):
         raise Refusal("bad-request", "때는 YYYYmmdd-HHMMSS 꼴이다")
     if verb == "copy-put" and not _SECRET_RE.fullmatch(args[0]):
         raise Refusal("bad-request", "비밀값 이름 모양이 아니다")
-    if verb == "link" and not (_LINK_GEN_RE.fullmatch(args[0]) and _LINK_NONCE_RE.fullmatch(args[1])
-                               and args[2:] in ([], ["loopback"])):
-        raise Refusal("bad-request", "link 인자는 번호와 이음 이름이다")
+    if verb == "link":
+        more = args[3:] if args[2:3] == ["loopback"] else args[2:]
+        if not (_LINK_GEN_RE.fullmatch(args[0]) and _LINK_NONCE_RE.fullmatch(args[1])
+                and (not more or len(more) == 1 and _LINK_FEED_RE.fullmatch(more[0]))):
+            raise Refusal("bad-request", "link 인자는 번호와 이음 이름이다")
 
 
 def parse_ssh(cmd):
@@ -1824,20 +1838,27 @@ class _Frames:
 
         {"pulse": <번호>}                                         LINK_PULSE_S 마다
         {"blob": "<이름>", "len": <바이트>, "sha256": "<64자>"}   뒤에 바이트
+        {"feed": "up", "n": <몇째>}                               그 feeder 의 말을 받기 시작했다. 이 뒤의 `feed` 부터 그 feeder 에게 준다
+        {"feed": "at"·"ack", …}                                   `mirror.Sink` 의 답 — 그대로 feeder 에게
 
-    이 PC → 관제소 PC(바이트는 안 붙는다)::
+    이 PC → 관제소 PC(바이트는 `feed` 에만 붙는다)::
 
         {"ok": true, "link": 1, "gen": …, "version": …}           첫 줄 — 이어졌다. 못 받으면 {"ok": false, "code", "reason"}
         {"pulse": <번호>}                                         LINK_PULSE_S 마다(받은 맥박의 답이 아니라 제 맥박이다)
         {"blob": "<이름>", "ok": true}                            또는 {"blob", "ok": false, "code": unknown-blob·bad-digest·error}
                                                                   `slim` 은 not-slim·old-wal·bad-slim 도(`_blob_slim`)
+        {"feed": "up", "n": <몇째>}                               feeder 를 새로 띄웠다 — 바이트의 합을 양쪽이 0 부터 센다
+        {"feed": "down", "why": "<까닭>"}                         feeder 가 없거나 끝났다
+        {"feed": "live"·"ask"·"add"·…, …}                         feeder 의 말 그대로(`LINK_FEEDS`)
         {"end": "<코드>", "reason": "<까닭>"}                     스스로 끝낼 때의 마지막 줄
 
     모르는 사전은 넘긴다(`len` 이 있으면 바이트까지 읽어 버린다) — 새 관제소가 새 말을 보태도 옛 PC 가 끊지 않는다.
-    받은 바이트는 무엇이든 살아 있다는 뜻이라, 큰 덩어리가 오는 동안 맥박이 늦어도 끊지 않는다."""
+    받은 바이트는 무엇이든 살아 있다는 뜻이라, 큰 덩어리가 오는 동안 맥박이 늦어도 끊지 않는다.
 
-    def __init__(self):
-        self.buf, self.head = bytearray(), None
+    `loose` 면 말이 아닌 줄을 넘긴다 — 관제소 PC 가 첫 줄을 받기 전까지 쓴다(로그인 셸이 찍은 글이 앞에 올 수 있다)."""
+
+    def __init__(self, loose=False, cap=LINK_BLOB_MAX):
+        self.buf, self.head, self.loose, self.cap = bytearray(), None, loose, cap
 
     def feed(self, data):
         """받은 바이트를 보태고, 다 온 말을 `(사전, 뒤의 바이트)` 로 하나씩 낸다. 꼴이 틀리면 `Refusal("bad-frame")`."""
@@ -1853,9 +1874,13 @@ class _Frames:
                     head = json.loads(bytes(self.buf[:cut]).decode("utf-8"))
                 except (ValueError, RecursionError):
                     head = None
-                if not isinstance(head, dict) or not ("len" not in head or _is_int(head["len"], 0, LINK_BLOB_MAX)):
-                    raise Refusal("bad-frame", "말의 꼴이 아니다")
+                if not isinstance(head, dict) or not ("len" not in head or _is_int(head["len"], 0, self.cap)):
+                    if not self.loose:
+                        raise Refusal("bad-frame", "말의 꼴이 아니다")
+                    head = None
                 del self.buf[:cut + 1]
+                if head is None:
+                    continue
                 self.head = head
             size = self.head.get("len", 0)
             if len(self.buf) < size:
@@ -2119,7 +2144,237 @@ def _link_blob(run, head, data, loopback):
     return {"blob": name, "ok": False, "code": code} if code else {"blob": name, "ok": True}
 
 
-def _link_talk(root, run, gen, loopback, inp, say):
+class _Out:
+    """보낼 줄. 안 막히게 쓴다 — 관제소가 안 읽어도 고리가 돌고, 쌓인 바이트는 `size` 로 본다.
+
+    `say` 의 줄(맥박, 답)은 `carry` 의 말(거울)을 앞지른다. 이미 나가기 시작한 말은 끝까지 간 뒤다."""
+
+    def __init__(self, fd):
+        self.fd, self.now, self.first, self.rest, self.size = fd, b"", collections.deque(), collections.deque(), 0
+        os.set_blocking(fd, False)
+
+    def say(self, row):
+        self._put(self.first, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8", "replace"))
+        self.flush()
+
+    def carry(self, raw):
+        self._put(self.rest, raw)
+
+    def _put(self, where, raw):
+        where.append(raw)
+        self.size += len(raw)
+
+    def flush(self):
+        while self.size:
+            if not self.now:
+                self.now = memoryview((self.first or self.rest).popleft())
+            try:
+                n = os.write(self.fd, self.now[:1 << 16])
+            except BlockingIOError:
+                return
+            self.now, self.size = self.now[n:], self.size - n
+
+    def forget(self):
+        """아직 안 나가기 시작한 `carry` 의 말을 버린다."""
+        self.size -= sum(map(len, self.rest))
+        self.rest.clear()
+
+    def last(self, row):
+        self.forget()
+        self.say(row)
+        until = time.monotonic() + LINK_FLUSH_S
+        while self.size and time.monotonic() < until:
+            select.select([], [self.fd], [], max(0.0, until - time.monotonic()))
+            self.flush()
+
+
+def feed_code(root):
+    """`feeder.py` 가 있는 폴더 — 제 곁(관제소의 코드로 도는 `loopback`), 그다음 `<PC 쪽 자리>/code`. 없으면 빈 글."""
+    for d in (os.path.dirname(os.path.abspath(__file__)), os.path.join(root, "code")):
+        if os.path.isfile(os.path.join(d, "feeder.py")):
+            return d
+    return ""
+
+
+_ERR_PLACE_RE = re.compile(r'\s*File "(?:[^"\n]*/)?([A-Za-z0-9_.-]{1,64})", line ([0-9]{1,7})')
+_ERR_NAME_RE = re.compile(r"((?:[A-Za-z0-9_]{1,40}\.){0,3}[A-Z][A-Za-z0-9_]{0,40}(?:Error|Exception|Interrupt|Exit))(?::.*)?")
+_ERR_MODULE_RE = re.compile(r"ModuleNotFoundError: No module named '([A-Za-z0-9_.]{1,64})'")
+
+
+def _err_brief(text):
+    """표준 오류의 끝 → 오류의 이름과 자리만. 오류의 글에는 대화나 비밀값이 섞일 수 있어 싣지 않는다."""
+    name = place = ""
+    for ln in text.splitlines():
+        at, what, mod = _ERR_PLACE_RE.match(ln), _ERR_NAME_RE.fullmatch(ln), _ERR_MODULE_RE.fullmatch(ln)
+        if at:
+            place = "%s:%s" % at.groups()
+        elif mod:
+            name = "ModuleNotFoundError " + mod.group(1)
+        elif what and place:
+            name = what.group(1)
+    return ", ".join(x for x in (name, name and place) if x)
+
+
+def _parent_tie():
+    """→ `preexec_fn`: 부모가 `SIGKILL` 로 죽어도 함께 죽는다(PR_SET_PDEATHSIG). 표준 입력이 닫히는 것만으로는 멎은 자식이 남는다."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None)                         # 갈라진 뒤에 싣지 않게 미리
+        libc.prctl
+    except (ImportError, OSError, AttributeError):
+        return None
+    return lambda: libc.prctl(1, int(signal.SIGKILL), 0, 0, 0)
+
+
+def _feed_raw(head, data):
+    """feeder 의 말 하나 → 다리로 보낼 바이트. 관제소가 못 읽을 말이면 `Refusal` — 그대로 보내면 DB 문이 함께 쓰는 다리가 끊긴다."""
+    if head.get("feed") not in LINK_FEEDS:
+        raise Refusal("bad-frame", "모르는 말이다")
+    if not all(v is None or isinstance(v, (str, float)) or isinstance(v, int) and abs(v) < 1 << 63 for v in head.values()):
+        raise Refusal("bad-frame", "머리의 값이 글이나 수가 아니다")
+    line = json.dumps(head).encode("ascii")
+    if len(line) > LINK_LINE_MAX:                        # 받을 때는 UTF-8 이라 짧았어도 이스케이프로 붇는다
+        raise Refusal("bad-frame", "줄이 너무 길다")
+    return line + b"\n" + data
+
+
+class _Feed:
+    """거울을 올려 보내는 자식(`feeder.py`) 하나를 돌보고 그 말을 나른다. 자식이 죽거나 틀린 말을 해도 다리는 이어진다.
+
+    자식을 새로 띄울 때마다 `up` 을 말하고, 관제소가 같은 번호로 되말하기 전의 답은 앞 자식의 것이라 버린다."""
+
+    def __init__(self, pc, loopback, out):
+        self.pc, self.loopback, self.out, self.tie = pc, loopback, out, _parent_tie()
+        self.p, self.n, self.open, self.born = None, 0, False, 0.0
+        self.due, self.gap = 0.0, LINK_FEED_MIN_S
+        self.frames, self.todo, self.err = None, bytearray(), b""
+        self.quiet, self.last, self.asked = 0.0, 0.0, False         # 말이 없던 초 · 앞 고리의 때 · 그 고리에서 자식의 말을 기다렸나
+
+    def turn(self, now):
+        """고리마다. 끝났거나 멎은 자식을 걷고 때가 됐으면 띄운다.
+
+        조용한 시간은 자식의 말을 기다린 고리에서만, 고리마다 많아야 맥박 하나만큼 센다 — 관제소가 안 읽어 우리가 안 읽은 동안과 이 PC 가
+        통째로 멎어 있던 동안은 자식 탓이 아니다."""
+        if self.asked:
+            self.quiet += min(now - self.last, LINK_PULSE_S)
+        self.last, self.asked = now, False
+        if self.p is not None and self.p.poll() is not None:
+            self._over("")
+        elif self.p is not None and self.quiet >= LINK_FEED_QUIET_S:
+            self._over("가 %g초 동안 말이 없어 다시 띄운다" % LINK_FEED_QUIET_S)
+        if self.p is None and now >= self.due:
+            self._start(now)
+
+    def _start(self, now):
+        code = feed_code(ROOT)
+        if not code:
+            self._down("이 PC 에 관제소 코드(feeder.py)가 없다")
+            return
+        argv = [sys.executable, os.path.join(code, "feeder.py"), "--pc", self.pc] + (["--loopback"] if self.loopback else [])
+        try:
+            self.p = p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+                                          cwd=code, preexec_fn=self.tie)
+        except (OSError, subprocess.SubprocessError) as exc:
+            self._down("feeder 를 못 띄웠다: %s" % type(exc).__name__)
+            return
+        for f in (p.stdin, p.stdout, p.stderr):
+            os.set_blocking(f.fileno(), False)
+        self.n, self.open, self.born, self.quiet = self.n + 1, False, now, 0.0
+        self.frames, self.todo, self.err = _Frames(cap=LINK_FEED_MAX), bytearray(), b""
+        self.out.say({"feed": "up", "n": self.n})
+
+    def _down(self, why):
+        self.due = time.monotonic() + self.gap
+        self.gap = min(self.gap * 2, LINK_FEED_GAP_S)
+        self.out.say({"feed": "down", "why": why})
+
+    def _over(self, why):
+        """자식이 끝났거나 끝내야 한다. 안 나간 말은 버린다 — 새 자식의 말과 섞이면 바이트의 합이 어긋난다."""
+        p = self.p
+        with contextlib.suppress(OSError, ValueError):   # 까닭이 표준 출력보다 늦게 온다
+            self.err = (self.err + (os.read(p.stderr.fileno(), 1 << 16) or b""))[-4096:]
+        rc = self.stop()
+        if time.monotonic() - self.born >= LINK_FEED_WELL_S:
+            self.gap = LINK_FEED_MIN_S
+        self.out.forget()
+        brief = _err_brief(self.err.decode("utf-8", "replace"))
+        self._down("feeder %s" % (why or "가 끝났다(종료 코드 %s%s)" % (rc, ", " + brief if brief else "")))
+
+    def stop(self):
+        """자식을 끝내고 걷는다 → 종료 코드. 관을 닫으면 스스로 끝나고, 안 끝나면 죽인다 — 원본을 읽기만 해 잃을 것이 없다."""
+        p, self.p = self.p, None
+        if p is None:
+            return None
+        for f in (p.stdin, p.stdout, p.stderr):
+            with contextlib.suppress(OSError):
+                f.close()
+        try:
+            return p.wait(LINK_FEED_STOP_S)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            return p.wait()
+
+    def hear(self, head):
+        """관제소의 `feed` 말 하나."""
+        if self.p is None:
+            return
+        if head["feed"] == "up":
+            self.open = head.get("n") == self.n
+        elif self.open:
+            self.todo += json.dumps(head).encode("ascii") + b"\n"
+            self._give()
+            if len(self.todo) > LINK_FEED_TODO_MAX:
+                self._over("가 답을 안 읽어 다시 띄운다")
+
+    def _give(self):
+        try:
+            while self.todo:
+                del self.todo[:os.write(self.p.stdin.fileno(), self.todo[:1 << 16])]
+        except BlockingIOError:
+            pass
+        except OSError:                                  # 끝나는 중이다 — 표준 출력이 닫히면 걷는다
+            self.todo.clear()
+
+    def watch(self):
+        """→ `select` 에 더할 `(읽을 것, 쓸 것)`. 보낼 줄이 길면 자식의 말을 안 읽는다 — 자식이 관에서 기다린다."""
+        if self.p is None:
+            return [], []
+        self.asked = self.out.size < LINK_OUT_MAX
+        return ([self.p.stdout] if self.asked else []) + ([] if self.p.stderr.closed else [self.p.stderr]), \
+            [self.p.stdin] if self.todo else []
+
+    def move(self, ready, can):
+        p = self.p
+        if p is None:
+            return
+        if p.stdin in can:
+            self._give()
+        if p.stderr in ready:
+            data = self._read(p.stderr)
+            self.err = (self.err + (data or b""))[-4096:]
+            if data == b"":
+                p.stderr.close()
+        if p.stdout in ready:
+            data, self.quiet = self._read(p.stdout), 0.0
+            if data == b"":
+                self._over("")
+                return
+            try:
+                for head, tail in self.frames.feed(data or b""):
+                    self.out.carry(_feed_raw(head, tail))
+            except Refusal as exc:
+                self._over("의 말이 틀렸다(%s)" % exc.reason)
+
+    @staticmethod
+    def _read(f):
+        """→ 바이트, 끝이면 `b""`, 아직 없으면 None."""
+        try:
+            return os.read(f.fileno(), 1 << 16)
+        except BlockingIOError:
+            return None
+
+
+def _link_talk(root, run, gen, loopback, inp, out, feed):
     """이어진 동안의 고리. 끝낼 까닭이 생기면 `(코드, 까닭)` 을 돌려준다."""
     frames, heard, sent, count = _Frames(), time.monotonic(), 0.0, 0
     while True:
@@ -2129,9 +2384,19 @@ def _link_talk(root, run, gen, loopback, inp, say):
         if now - sent >= LINK_PULSE_S:
             link_allowed(root, gen, loopback)            # 이어진 동안 더 큰 번호를 알게 되면 옛 다리를 놓는다
             sent, count = now, count + 1
-            say({"pulse": count})
-        ready, _, _ = select.select([inp], [], [], max(0.0, min(sent + LINK_PULSE_S, heard + LINK_QUIET_S) - now))
-        if not ready:
+            out.say({"pulse": count})
+        until, reads, writes = min(sent + LINK_PULSE_S, heard + LINK_QUIET_S), [inp], []
+        if feed:
+            feed.turn(now)
+            reads, writes = (a + b for a, b in zip((reads, writes), feed.watch()))
+            until = until if feed.p else min(until, feed.due)
+        if out.size:
+            out.flush()
+            writes = writes + ([out.fd] if out.size else [])
+        ready, can, _ = select.select(reads, writes, [], max(0.0, until - now))
+        if feed:
+            feed.move(ready, can)
+        if inp not in ready:
             continue
         data = os.read(inp, 1 << 16)
         if not data:
@@ -2140,14 +2405,14 @@ def _link_talk(root, run, gen, loopback, inp, say):
         for head, tail in frames.feed(data):
             if "blob" in head:
                 link_allowed(root, gen, loopback)        # 그사이 관제소가 이 PC 로 왔으면 그 자리는 원본이다
-                say(_link_blob(run, head, tail, loopback))
+                out.say(_link_blob(run, head, tail, loopback))
+            elif feed and "feed" in head:
+                feed.hear(head)
 
 
-def link(root, gen, nonce, loopback, inp, out):
-    """다리를 받아 맥박이 이어지는 동안 산다 → 종료 코드. 못 받으면 `Refusal`(이때 ssh 가 넘긴 소켓 파일도 치운다)."""
-    def say(row):
-        os.write(out, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
-
+def link(root, gen, nonce, loopback, inp, out, feed=""):
+    """다리를 받아 맥박이 이어지는 동안 산다 → 종료 코드. 못 받으면 `Refusal`(이때 ssh 가 넘긴 소켓 파일도 치운다).
+    `feed` 는 이 PC 의 이름이다 — 있으면 거울을 올려 보내는 자식을 띄운다."""
     def stop(sig, _frame):
         raise _LinkEnd(sig)
 
@@ -2163,12 +2428,14 @@ def link(root, gen, nonce, loopback, inp, out):
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, stop)
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-    linked, code, reason = False, "error", ""
+    linked, code, reason, line, child = False, "error", "", None, None
     try:
         _link_take(run, mine, gen, loopback)
         linked = True
-        say({"ok": True, "link": 1, "gen": gen, "version": AGENT_VERSION})
-        code, reason = _link_talk(root, run, gen, loopback, inp, say)
+        line = _Out(out)
+        line.say({"ok": True, "link": 1, "gen": gen, "version": AGENT_VERSION})
+        child = _Feed(feed, loopback, line) if feed else None
+        code, reason = _link_talk(root, run, gen, loopback, inp, line, child)
     except Refusal as exc:
         if not linked:
             raise
@@ -2182,9 +2449,12 @@ def link(root, gen, nonce, loopback, inp, out):
             signal.signal(sig, signal.SIG_IGN)           # 걷는 가운데 또 받으면 링크가 남는다
         with contextlib.suppress(OSError):
             _link_leave(run, mine)
+        if child:
+            child.stop()
     with contextlib.suppress(OSError):
-        say({"end": code, "reason": reason})
-        time.sleep(LINK_LAST_S)                          # sshd 가 마지막 줄을 넘길 틈 — 곧바로 끝내면 까닭이 함께 사라진다
+        if line:
+            line.last({"end": code, "reason": reason})
+            time.sleep(LINK_LAST_S)                      # sshd 가 마지막 줄을 넘길 틈 — 곧바로 끝내면 까닭이 함께 사라진다
     end_session(session)
     return 0 if code == "eof" else 1
 
@@ -2273,8 +2543,9 @@ def _do(verb, rest, env, stdin, stdout):
     if verb == "link":
         try:
             _need("SSH_CONNECTION" in env and "SSH_TTY" not in env, "link 는 관제소 PC 의 다리가 ssh 로 부른다")
-            _need(len(rest) == 2 or "SSH_ORIGINAL_COMMAND" not in env, "loopback 은 열쇠로 묶인 길에서 받지 않는다")
-            return None, link(_state_root(env), int(rest[0]), rest[1], len(rest) > 2, stdin.fileno(), stdout.fileno())
+            loopback, feed = "loopback" in rest, rest[-1][5:] if rest[-1].startswith("feed=") else ""
+            _need(not loopback or "SSH_ORIGINAL_COMMAND" not in env, "loopback 은 열쇠로 묶인 길에서 받지 않는다")
+            return None, link(_state_root(env), int(rest[0]), rest[1], loopback, stdin.fileno(), stdout.fileno(), feed)
         except Refusal as exc:
             return _refused(exc)
     _prepare_user_manager()                              # 아래는 systemctl·systemd-run 을 부른다

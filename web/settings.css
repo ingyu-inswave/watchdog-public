@@ -515,6 +515,26 @@
 .app-marks li.no{color:var(--muted)}
 .app-mk-late{display:flex;gap:12px;justify-content:space-between;align-items:baseline;max-width:480px;margin:4px 0 0;color:var(--muted)}
 .app-mk-at{flex:none;color:var(--muted)}
+/* 「옮긴 파일 지우기」(이슈 #20704) — .app-marks 의 접힌 줄에 더한다. 요약 줄 두 선택자는 뒤의 `pointer:coarse` 규칙을 이기려고 두 클래스다 */
+.app-marks.app-files>summary{line-height:calc(24px * var(--uz, 1));padding:4px 0}
+.app-files ul{max-width:720px}
+.app-files li{display:grid;grid-template-columns:minmax(0,1fr) 184px 64px 88px;gap:0 12px;align-items:baseline}
+.app-files li>.r{text-align:right;color:var(--muted)}
+.app-files li>span{overflow-wrap:anywhere}
+.app-files .hd2{margin:8px 0 2px;color:var(--muted);font-weight:600}
+.app-files .wn,.app-fl-off .wn{color:var(--warn);font-weight:600}
+.app-files .msr{font-size:calc(16px * var(--uz, 1));vertical-align:text-bottom;margin-right:4px}
+.app-files .pt,.app-fl-off .pt{display:inline-block}
+.app-files .pl{display:block;color:var(--muted);word-break:break-all}
+.app-fl-off{grid-column:1/-1;font-size:calc(12px * var(--uz, 1));line-height:calc(20px * var(--uz, 1));padding:4px 0;color:var(--muted)}
+.app-fl-off .nt2{display:block;margin-top:2px}
+@media (max-width:719px){
+  .app-files li{grid-template-columns:minmax(0,1fr) auto;padding:4px 0}
+  .app-files li>:nth-child(2){grid-row:2;grid-column:1}
+  .app-files li>:nth-child(3){grid-row:1;grid-column:2}
+  .app-files li>:nth-child(4){grid-row:2;grid-column:2}
+}
+@media (pointer:coarse){.app-marks.app-files>summary{line-height:calc(20px * var(--uz, 1));padding:12px 0}}
 .app-off{grid-column:2;grid-row:1/4;align-self:start;justify-self:end}
 .app-off[open]{grid-column:1;grid-row:auto;justify-self:start;margin-top:4px;position:relative}      /* 펴면 줄 아래로 내려 행이 늘어지지 않게 */
 /* 펴면 「그만」(요약)이 확인 상자 맨 아래 줄에 「끊기」와 나란히 선다(시안 장면 12) — 폼이 그 자리를 비워 둔다 */

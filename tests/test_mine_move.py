@@ -73,9 +73,11 @@ def test_move_wait_unpins_and_starts(conn):
 
 def test_move_unpins_hidden_chain_member(conn):
     """고정은 행 단위로 보인다 — 접힌 구성원만 고정이어도 기다림에 놓으면 그 행의 고정이 풀린다(#20011 과 같은 자)."""
-    root = new_issue(conn, "사슬 시작", owner="me")
+    first = new_issue(conn, "사슬 처음", owner="me")        # 일이 안 끝난 처음 이슈는 제 행이라(이슈 #20657) 접힌 것은 가운데 이슈다
+    root = new_issue(conn, "사슬 시작", owner="me", parent_id=first)
     a = new_issue(conn, "사슬 다음", owner="me", parent_id=root)
-    tracker.update(conn, root, state="done")
+    for i in (first, root):
+        tracker.update(conn, i, state="done")
     tracker.set_pinned(conn, root, 1)
     code, got = _post(a, to="wait", was=_was(conn, a))
     assert code == 200 and got["ok"] is True

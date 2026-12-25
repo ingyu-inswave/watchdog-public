@@ -107,7 +107,7 @@ class FakePC:
         (self.base / "fails.json").write_text(json.dumps(rows))
 
     def patch_agent(self, old, new):
-        """깔린 프로그램의 글을 바꾼다 — 낡은 판(`AGENT_VERSION = 8` → 5)이나 디스크 모자람을 꾸밀 때."""
+        """깔린 프로그램의 글을 바꾼다 — 낡은 판(`AGENT_VERSION = 9` → 5)이나 디스크 모자람을 꾸밀 때."""
         src = self.agent.read_text(encoding="utf-8")
         assert src.count(old) == 1, (src.count(old), old)
         self.agent.write_text(src.replace(old, new), encoding="utf-8")

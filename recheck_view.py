@@ -80,7 +80,8 @@ def _radio(value, name, right, on, attr=""):
 
 
 def _form(iid, token, act, was, back, inner, attrs=""):
-    return (f'<form class="rsv-f" action="{ui.addr(f"/issues/{iid}/{ACTION}")}" method="post" data-rc-do="{act}"{attrs}>'
+    return (f'<form class="rsv-f" action="{ui.addr(f"/issues/{iid}/{ACTION}")}" method="post" data-rc-do="{act}"'
+            + (f' data-draft="recheck:{int(iid)}"' if act == "set" else "") + f"{attrs}>"
             + ui.hidden("token", token) + ui.hidden("act", act) + ui.hidden("was", was) + ui.hidden("back", back) + inner + "</form>")
 
 

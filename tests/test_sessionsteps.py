@@ -4,6 +4,7 @@ import datetime as dt
 import pytest
 
 import config
+import sessfacts
 import sessionlist as sl
 import sessionsteps as ss
 import workledger as wl
@@ -222,6 +223,29 @@ def test_summary_remaining_and_soon():
     assert ss.summary_of(ss.assemble(_inp()))["remaining"] is None     # 원장이 없으면 숫자를 안 낸다
     busy = wl.Ledger((wl.Task("1", "구현", "c", "sdd"), wl.Task("2", "머지 등록", "t", "sdd")), (), "sdd")
     assert ss.summary_of(ss.assemble(_inp(ledger=busy)))["soon"] is False   # 구현이 남았으면 곧 끝남이 아니다
+
+
+def test_live_round_scans_only_what_was_added(monkeypatch, conn, tmp_path):
+    """도는 회차의 단계 재료는 통째로 훑은 것(`transcript.scan`)과 같고, 다시 물으면 늘어난 몫만 읽는다. 끝난 회차는 기억에 안 든다."""
+    import tracker
+    import transcript
+    import transcript_data as td
+    import test_sessfacts as facts
+    iid = tracker.create(conn, "도는 회차", size="M")
+    path = tmp_path / "s.jsonl"
+    path.write_text(td.lines(facts.LONG[:5]), encoding="utf-8")
+    monkeypatch.setattr(transcript, "path_for", lambda sid: str(path))
+    monkeypatch.setattr(sessfacts, "_MEMO", {})
+    read, real = [], sessfacts._scan
+    monkeypatch.setattr(sessfacts, "_scan", lambda f, got, at, size: read.append(at) or real(f, got, at, size))
+    rnd = RND._replace(iid=iid)
+    assert ss.load_inputs(conn, rnd, live=False, now=NOW).scan == transcript.scan(str(path)) and sessfacts._MEMO == {}
+    for i in range(5, len(facts.LONG)):
+        at = path.stat().st_size
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(td.lines([facts.LONG[i]]))
+        assert ss.load_inputs(conn, rnd, live=True, now=NOW).scan == transcript.scan(str(path))
+        assert read[-1] == (0 if i == 5 else at)
 
 
 def test_steps_for_caches_ended_round_and_never_caches_failures(monkeypatch):

@@ -25,6 +25,10 @@ ASK = {
         "": "팀원 관제소가 사본을 보내지 않는다.",
         "*": "팀원의 대화 기록과 저장소가 {v} PC 로 간다.",
     },
+    "app.files_scope": {    # 팀 값으로는 못 건다(`defaults.per_console`) — 공장값으로 담지 못하는 칸이라 여기 선다
+        "all": "팀원 관제소가 폰의 모든 폴더에서 파일 이름을 받아 적는다.",
+        "test": "팀원 관제소가 시험 폴더의 파일 이름만 받아 적는다.",
+    },
     "usage.team_share": {
         "send": "팀원의 토큰 사용량 합계가 팀 서버로 간다.",
         "off": "팀원의 사용량이 팀 서버로 안 간다.",
@@ -269,7 +273,9 @@ PLAIN = frozenset((
     "launch.spawn_effort",
     "launch.spawn_model",
     "line.after_merge",
+    "line.bundle",
     "line.hot_wait",
+    "line.join",
     "line.on",
     "line.skip",
     "mark.portal",
@@ -332,6 +338,7 @@ PLAIN = frozenset((
     "subagent.model_uiux",
     "subagent.read_rule",
     "subagent.ux_round",
+    "talk.hold_s",
     "talk.width",
     "test.session_full",
     "tool.notify",

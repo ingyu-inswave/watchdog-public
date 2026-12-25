@@ -254,7 +254,7 @@ def found(conn, registry=None, now=None):
 
 def _one(conn, sid, registry=None, now=None):
     """그 세션 하나를 `found` 와 같은 규칙으로 잰다(설정은 안 본다) → `Out`, 후보가 아니면 None."""
-    path = transcript.path_for(sid)
+    path = transcript.path_sure(sid)
     known = conn.execute("SELECT EXISTS(SELECT 1 FROM issue_session WHERE claude_sid=? OR bg_id=?) OR EXISTS(SELECT 1 FROM bg_launch"
                          " WHERE bg_id=?)", (sid, sid[:8], sid[:8])).fetchone()[0]
     if not path or known:
@@ -325,7 +325,7 @@ def adopt(conn, sid, registry=None, now=None):
                                      now=plainchat._parse(out.started), rules=_rules())
         try:
             row = tracker.attach_session(conn, iid, sid[:8], {"sid": sid, "name": plainchat.session_name(out.title), "started": out.started},
-                                         origin="attach")
+                                         origin="attach", pc=sessguard.row_pc(sid))
         except sqlite3.Error:
             conn.rollback()
             tracker.delete(conn, iid)

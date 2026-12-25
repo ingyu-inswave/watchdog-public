@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+import defaults
 import sessionchat
 import sessionchat_data as sd
 import sessionctl
@@ -39,30 +40,34 @@ def test_log_rows_carry_keys_and_hashes_and_ladder_reaches_answered(conn, tmp_pa
     html = _frag(conn, iid)
     assert re.search(r'data-k="t:t1" data-h="[0-9a-f]{10}"', html) and 'data-k="m:c1a2b3c4d"' in html
     assert "턴 끝 · 18초 · 도구 1회" in html and "sleep 8" in html
-    # 사다리의 지금 단계가 답함이다 — 단계 이름 넷은 늘 쓰이니 지금 단계 칸(`st cur`)을 잰다
-    assert _cur_step(html, "m:c1a2b3c4d") == ("st cur ok", "check_circle", "답함")
+    cls, line, icon = _look_of(html, "m:c1a2b3c4d")
+    assert (cls, icon) == ("sa-line ok", "more") and line.startswith("답함")
     assert html == _frag(conn, iid)
 
 
-def _cur_step(html, key):
-    """그 내 글 줄 사다리의 지금 단계 → (class, 아이콘, 단계 이름). 지금 단계는 하나뿐이어야 한다."""
+def _look_of(html, key):
+    """그 내 글 줄의 겉 → (상태 줄 class, 상태 줄 글, 그림). 상태 줄도 그림도 하나뿐이어야 한다(이슈 #20705)."""
+    row = _bubble(html, key)
+    line = re.findall(r'<div class="(sa-line[^"]*)">([^<]*)</div>', row)
+    one = re.findall(r'class="sa-one" data-sa="([a-z]+)"', row)
+    assert (len(line), len(one)) == (1, 1), (line, one)
+    return (*line[0], one[0])
+
+
+def _bubble(html, key):
     row = html[html.index(f'data-k="{key}"'):]
-    row = row[:row.index("</time>")]
-    cur = re.findall(r'<span class="(st cur(?: ok)?)" title="[^"]*">'
-                     r'<span class="msr" aria-hidden="true">([a-z_]+)</span>([^<\s]+)', row)
-    assert len(cur) == 1, cur
-    return cur[0]
+    return row[:row.index("data-k=", 10)] if "data-k=" in row[10:] else row
 
 
 def test_ladder_stops_at_received_while_the_text_waits_in_the_queue(conn, tmp_path, monkeypatch):
-    """세션 큐에 들어갔지만(enqueue) 아직 안 읽힌 글 — 산 세션이면 지금 단계가 받음이고 답함은 지금 단계가 아니다."""
+    """세션 큐에 들어갔지만(enqueue) 아직 안 읽힌 글 — 산 세션이면 「받음」이다."""
     iid = sd.issue_with_session(conn)
     tracker.add_session_chat(conn, iid, sd.SID, "c1a2b3c4d", "socket", "글", [])
     sd.rows_file(tmp_path, monkeypatch, [td.turn_user("일", "p1", ts=T(0)), td.tool_use("Bash", "t1", ts=T(1)),
                                          td.queue_op("enqueue", _mk(iid), ts=T(2))])
     html = _frag(conn, iid, "busy")
-    assert _cur_step(html, "m:c1a2b3c4d") == ("st cur", "check", "받음")
-    assert 'class="st cur ok"' not in html and "지금 도구가 끝나면 이 턴에 끼어 읽힌다" in html
+    assert _look_of(html, "m:c1a2b3c4d")[:2] == ("sa-line", "받음")
+    assert "아직 안 읽었다. 다른 일은 계속한다" in html
 
 
 def test_log_folds_nineteen_turns_and_counts_the_older(conn, tmp_path, monkeypatch):
@@ -74,14 +79,14 @@ def test_log_folds_nineteen_turns_and_counts_the_older(conn, tmp_path, monkeypat
 
 
 def test_gone_session_shows_lost_message_with_resend(conn, tmp_path, monkeypatch):
-    """판 1 은 「다시 보내기」가 없었다 — 판 2 는 전달 안 됨 글에 [다시 보내기](`data-mid`)를 단다(설계 5.8, 결정 23)."""
+    """판 1 은 「다시 보내기」가 없었다 — 판 2 는 전달 안 됨 글에 [다시 보내기]를 단다(설계 5.8, 결정 23). 점 셋 메뉴에 있다."""
     iid = sd.issue_with_session(conn)
     tracker.add_session_chat(conn, iid, sd.SID, "c1a2b3c4d", "socket", "못 간 글", [])
     sd.rows_file(tmp_path, monkeypatch, [td.turn_user("일", "p1", ts=T(0)), td.turn_end(ts=T(2)),
                                          td.queue_op("enqueue", _mk(iid), ts=T(3))])
     html = _frag(conn, iid, None)
     assert "전달 안 됨" in html and "세션이 이 글을 읽기 전에 멈췄다(" in html
-    assert 'data-act="resend" data-mid="c1a2b3c4d"' in html
+    assert 'data-sa="resend"' in _bubble(html, "m:c1a2b3c4d")
 
 
 def _hash_of(html, key):
@@ -186,7 +191,7 @@ def test_ladder_without_a_receive_counts_from_created_and_says_so():
 
 
 def test_live_session_turn_cut_by_terminal_escape_reads_as_cut(conn, tmp_path, monkeypatch):
-    """R29(I2) — 산 세션(idle): Esc 행으로 선 턴의 내 글 사다리는 「턴이 끊겼다」, 결과 없는 도구는 「끊김」, Esc 행은
+    """R29(I2) — 산 세션(idle): Esc 행으로 선 턴의 내 글 상태는 「끊겼다」, 결과 없는 도구는 「끊김」, Esc 행은
     「발사 프롬프트」 줄이 아니고 턴 끝 줄은 「턴이 끊겼다」다."""
     iid = sd.issue_with_session(conn)
     tracker.add_session_chat(conn, iid, sd.SID, "c1a2b3c4d", "socket", "글", [])
@@ -197,15 +202,17 @@ def test_live_session_turn_cut_by_terminal_escape_reads_as_cut(conn, tmp_path, m
             td.tool_use("Bash", "t1", {"command": "sleep 8"}, ts=T(3))]
     sd.rows_file(tmp_path, monkeypatch, head + [esc])
     html = _frag(conn, iid)
-    assert "턴이 끊겼다 — 이 글의 답은 없다" in html and "일하는 중" not in html
+    assert _look_of(html, "m:c1a2b3c4d") == ("sa-line", "끊겼다 · 답이 없다", "more")
     tool = html[html.index('data-k="t:t1"'):]
     assert '<span class="dur">끊김</span>' in tool[:tool.index("</div>") + 200] and "도는 중" not in html
     assert "Request interrupted" not in html and "턴이 끊겼다 · 도구 1회" in html
-    assert "11:20:05 턴 끝 — 보내면 바로 읽는다" in html
+    assert "11:20:05 턴 끝 — 보내면 5초 뒤 읽는다" in html
+    defaults.put(conn, "talk.hold_s", "0", "")
+    assert "11:20:05 턴 끝 — 보내면 바로 읽는다" in _frag(conn, iid)               # 들고 있지 않으면 옛말 그대로다(이슈 #20705)
 
 
 def test_live_session_turn_superseded_by_another_prompt_reads_as_cut(conn, tmp_path, monkeypatch):
-    """R31 — 산 세션(idle): 끝 행 없이 다른 프롬프트가 다음 턴을 연 앞 턴의 내 글 사다리는 「턴이 끊겼다」, 결과 없는
+    """R31 — 산 세션(idle): 끝 행 없이 다른 프롬프트가 다음 턴을 연 앞 턴의 내 글 상태는 「끊겼다」, 결과 없는
     도구는 「끊김」, 끝 줄은 「턴이 끊겼다 · 도구 1회」다."""
     iid = sd.issue_with_session(conn)
     tracker.add_session_chat(conn, iid, sd.SID, "c1a2b3c4d", "socket", "글", [])
@@ -214,7 +221,7 @@ def test_live_session_turn_superseded_by_another_prompt_reads_as_cut(conn, tmp_p
         td.queue_op("enqueue", _mk(iid), ts=T(2)), td.peer_turn(_mk(iid), "p1", 1, T(2)),
         td.tool_use("Bash", "t1", {"command": "sleep 8"}, ts=T(3)), td.turn_user("다음", "p2", pi=2, ts=T(6))])
     html = _frag(conn, iid)
-    assert "턴이 끊겼다 — 이 글의 답은 없다" in html and "일하는 중" not in html
+    assert _look_of(html, "m:c1a2b3c4d") == ("sa-line", "끊겼다 · 답이 없다", "more")
     tool = html[html.index('data-k="t:t1"'):]
     assert '<span class="dur">끊김</span>' in tool[:tool.index("</div>") + 200] and "도는 중" not in html
     assert "턴이 끊겼다 · 도구 1회" in html
@@ -234,18 +241,18 @@ def test_bang_command_split_into_two_turns_gets_no_cut_end_line(conn, tmp_path, 
     assert "턴이 끊겼다" not in html and "밀었다" in html
 
 
-def test_cut_gloss_says_no_answered_step_when_the_session_spoke(conn, tmp_path, monkeypatch):
-    """재리뷰 ② — 끊긴 턴에 세션이 말을 했으면(`first` 있음) 「이 글의 답은 없다」가 거짓이다: 「답함」 단계만 없다."""
+@pytest.mark.parametrize("said,line", [(True, "끊겼다"), (False, "끊겼다 · 답이 없다")], ids=["말한 뒤", "말 없이"])
+def test_cut_turn_says_no_answer_only_when_the_session_said_nothing(conn, tmp_path, monkeypatch, said, line):
+    """끊긴 턴의 글은 세션이 말한 뒤면 「끊겼다」, 말이 없었으면 「끊겼다 · 답이 없다」다(이슈 #20705)."""
     iid = sd.issue_with_session(conn)
     tracker.add_session_chat(conn, iid, sd.SID, "c1a2b3c4d", "socket", "글", [])
     esc = {"type": "user", "timestamp": T(5), "uuid": "esc-1",
            "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}}
     head = [td.turn_user("발사", "p0", ts=T(0)), td.turn_end(ts=T(0)),
-            td.queue_op("enqueue", _mk(iid), ts=T(2)), td.peer_turn(_mk(iid), "p1", 1, T(2)),
-            td.answer("말", ts=T(4))]
-    sd.rows_file(tmp_path, monkeypatch, head + [esc])
+            td.queue_op("enqueue", _mk(iid), ts=T(2)), td.peer_turn(_mk(iid), "p1", 1, T(2))]
+    sd.rows_file(tmp_path, monkeypatch, head + ([td.answer("말", ts=T(4))] if said else []) + [esc])
     html = _frag(conn, iid)
-    assert "턴이 끊겼다 — 「답함」 없이 끝났다" in html and "이 글의 답은 없다" not in html
+    assert _look_of(html, "m:c1a2b3c4d") == ("sa-line", line, "more")
 
 
 # ── 판 2 그리기(Task 9a) — 지금 줄 갈래·사다리 손잡이·턴 끝 이름·끄기 자료 ─────────────────────────────
@@ -290,8 +297,8 @@ def test_held_row_offers_withdraw_and_lost_offers_resend(conn, tmp_path, monkeyp
     tracker.add_session_chat(conn, iid, sd.SID, "c00000002", "resume", "들고 있는 글", [], state="held")
     monkeypatch.setattr(sessionwake, "running", lambda sid: True)
     html = _frag(conn, iid, "idle")
-    assert 'data-act="resend" data-mid="c00000001"' in html and 'data-act="withdraw" data-mid="c00000002"' in html
-    assert "관제소가 들고 있다 — 앞 글을 세션이 읽으면 넘긴다" in html
+    assert _look_of(html, "m:c00000001") == ("sa-line bad", "전달 안 됨", "more") and 'data-sa="resend"' in _bubble(html, "m:c00000001")
+    assert _look_of(html, "m:c00000002") == ("sa-line", "깨우는 중", "undo") and 'data-sa="resend"' not in _bubble(html, "m:c00000002")
     assert 'data-wait="1"' in _frag(conn, iid, None)                 # 산 행이 없어도 받아 둔 글이 있으면 기다린다
 
 
@@ -313,7 +320,7 @@ def test_resent_lost_row_says_so_instead_of_a_button(conn, tmp_path, monkeypatch
     old = tracker.add_session_chat(conn, iid, sd.SID, "c00000001", "socket", "실패한 글", [], state="failed")
     tracker.add_session_chat(conn, iid, sd.SID, "c00000002", "socket", "실패한 글", [], resend_of=old)
     html = _frag(conn, iid, "idle")
-    assert '<span class="meta">아래에 다시 보냈다</span>' in html and 'data-act="resend"' not in html
+    assert '<p class="sa-foot">아래에 다시 보냈다</p>' in html and 'data-sa="resend"' not in html
 
 
 def test_stopped_turn_without_a_hook_row_says_the_press_came_before_a_quiet_end(conn, tmp_path, monkeypatch):
@@ -381,7 +388,7 @@ def test_resent_lost_row_sits_right_before_its_copy(conn, tmp_path, monkeypatch)
     html = _frag(conn, iid, "idle")
     o, c, e, other = _at(html, "m:c00000001"), _at(html, "m:c1a2b3c4d"), _at(html, "e:p1"), _at(html, "m:c00000009")
     assert c < e and o < c and html[o:c].count('class="ln ') == 1      # 옛 행과 사본 사이에 다른 줄이 없다
-    assert e < other and 'data-act="resend" data-mid="c00000009"' in html
+    assert e < other and 'data-sa="resend"' in _bubble(html, "m:c00000009")
     assert html.count('data-k="m:c00000001"') == 1
 
 
@@ -398,24 +405,19 @@ def test_resent_rows_do_not_keep_a_gone_sessions_last_turn_open(conn, tmp_path, 
     assert 'data-k="u:p1"' in html and _at(html, "m:c00000001") < _at(html, "m:c1a2b3c4d")
 
 
-def test_withdrawn_row_draws_a_drop_ladder_and_keeps_the_last_turn_open(conn, tmp_path, monkeypatch):
-    """Task 6 넘김 — 거둔 글(`withdrawn` → st drop)은 보냄 사다리가 아니라 「거둠」 한 줄이고, 읽기 전 글 목록에 들어
-    종료된 세션의 끝 턴도 편다(설계 5.5)."""
+def test_cancelled_row_is_not_drawn_and_does_not_open_the_last_turn(conn, tmp_path, monkeypatch):
+    """취소한 글(`withdrawn`)은 안 그리고, 읽기 전 글로도 안 쳐서 종료된 세션의 끝 턴을 펴지 않는다(이슈 #20705)."""
     iid = sd.issue_with_session(conn)
     sd.rows_file(tmp_path, monkeypatch, [td.turn_user("일", "p1", ts=T(0)), td.answer("a", ts=T(0)),
                                          td.turn_end(ts=T(1))])
     cid = tracker.add_session_chat(conn, iid, sd.SID, "c00000003", "resume", "거둔 글", [], state="held")
     tracker.set_session_chat_state(conn, cid, "withdrawn", only_from="held")
     html = _frag(conn, iid, None)
-    row = html[html.index('data-k="m:c00000003"'):]
-    row = row[:row.index("</time>")]
-    assert 'class="lad2 drop"' in row and "거둠" in row and "세션에 넘기지 않았다 — 글은 여기에만 남는다" in row
-    assert 'class="lad"' not in row and "관제소가 세션에 넘기는 중" not in row
-    assert 'data-k="u:' not in html                                  # 끝 턴이 접히지 않았다
+    assert "거둔 글" not in html and 'data-k="u:' in html
 
 
 def test_waking_row_and_now_line_count_up_from_the_row_created(conn, tmp_path, monkeypatch):
-    """깨우는 중 — 사다리 뜻 줄과 지금 줄 모두 행 `created` 를 `data-t0` 로 싣고 글은 비운다(R20)."""
+    """깨우는 중 — 지금 줄이 행 `created` 를 `data-t0` 로 싣고 글은 비운다(R20). 말풍선은 「깨우는 중」 한 줄이다."""
     iid = sd.issue_with_session(conn)
     sd.rows_file(tmp_path, monkeypatch, [td.turn_user("일", "p1", ts=T(0)), td.turn_end(ts=T(1))])
     tracker.add_session_chat(conn, iid, sd.SID, "c00000004", "resume", "깨우는 글", [], state="waking")
@@ -426,7 +428,7 @@ def test_waking_row_and_now_line_count_up_from_the_row_created(conn, tmp_path, m
     monkeypatch.setitem(sessionchat._waking, sd.SID, float("inf"))      # 보내기가 잡은 깨우기 자리(일이 끝날 때 놓는다)
     html = _frag(conn, iid, None)
     assert 'data-block="waking"' in html and "깨우는 중" in html and "뜬 뒤 30초쯤 지나야 글을 읽는다" in html
-    assert html.count(tick) == 2 and "세션을 깨우는 중 — 뜨면 읽는다 · " + tick in html
+    assert html.count(tick) == 1 and _look_of(html, "m:c00000004") == ("sa-line", "깨우는 중", "stop")
     assert 'data-wait="1"' in html
     monkeypatch.setattr(sessionwake, "running", lambda sid: False)
     assert 'data-block="gone"' in _frag(conn, iid, None)
@@ -434,7 +436,7 @@ def test_waking_row_and_now_line_count_up_from_the_row_created(conn, tmp_path, m
 
 def test_woken_session_keeps_waking_and_the_killed_tool_stays_cut_until_it_reads(conn, tmp_path, monkeypatch):
     """D7(확인 1회차 4번) — 도는 Bash 를 끈 세션을 글로 깨우면, 등록부에 다시 서서(busy) 행이 `sent` 가 된 뒤에도 그 글을
-    읽기 전까지 지금 줄은 「깨우는 중」이고, 끈 Bash 는 「끊김」이며, 글 뜻 줄은 「지금 도구가 끝나면」이 아니다."""
+    읽기 전까지 지금 줄은 「깨우는 중」이고, 끈 Bash 는 「끊김」이며, 글 상태도 「깨우는 중」이다."""
     iid = sd.issue_with_session(conn)
     sd.rows_file(tmp_path, monkeypatch, [td.turn_user("일", "p1", ts=T(0)),
                                          td.tool_use("Bash", "b", {"command": "timeout 45 tail -f /dev/null"}, ts=T(1)),
@@ -447,8 +449,7 @@ def test_woken_session_keeps_waking_and_the_killed_tool_stays_cut_until_it_reads
     monkeypatch.setattr(sessionwake, "running", lambda sid: True)     # 넘기기 일이 첫 글 읽힘을 기다린다
     html = _frag(conn, iid, "busy")
     assert 'data-block="waking"' in html and "도는 중" not in html and "끊김" in html
-    assert "지금 도구가 끝나면" not in html and "세션을 깨우는 중 — 뜨면 읽는다 · " + tick in html
-    assert _cur_step(html, "m:c00000005")[2] == "받음"
+    assert tick in html and _look_of(html, "m:c00000005") == ("sa-line", "깨우는 중", "stop")
     monkeypatch.setattr(sessionwake, "running", lambda sid: False)    # 일이 없으면 판 1 판정(받음)으로 떨어진다
     html = _frag(conn, iid, "busy")
     assert 'data-block="busy"' in html and "도는 중" not in html and "끊김" in html

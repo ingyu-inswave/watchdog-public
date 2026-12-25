@@ -188,12 +188,12 @@
     try{
       var F=w.wdFresh&&w.wdFresh.pure;
       if(!F||!F.dirty)return false;
-      var els=w.document.querySelectorAll('input, textarea, select');
+      var K=w.wdKeep,els=w.document.querySelectorAll('input, textarea, select');
       for(var i=0;i<els.length;i++){
         var el=els[i];
         if(el.closest&&el.closest('[data-fresh-ignore]'))continue;
         if(mild&&(mild==='filter'?WP.filter(el):WP.plain(el)))continue;
-        if(F.dirty(el))return true;
+        if(F.dirty(el)&&!(K&&K.held&&K.held(el)))return true;      /* 이 기기에 남겨 둔 칸은 떠나도 되는 칸이다(web/keep.js) */
       }
       /* 칸 안 이슈 창(web/issuewin.js, 이슈 #20445)의 글 칸은 또 다른 문서에 있다 */
       var iw=w.wdIssueWin;

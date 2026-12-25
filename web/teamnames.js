@@ -112,7 +112,7 @@
     t=M.team(at[0],at[1]);
     if(!t)return;
     value=t.tn||t.label;
-    window.wdTeamPanel.open({title:(t.tn?'팀 값 바꾸기':'팀에 걸기')+' — '+t.fac+word,
+    window.wdTeamPanel.open({keep:'team-name:'+idOf(at),title:(t.tn?'팀 값 바꾸기':'팀에 걸기')+' — '+t.fac+word,
       field:'<input type="text" id="tp-v" aria-label="팀에 걸 이름" aria-describedby="tp-vh" value="'+esc(value)
         +'" maxlength="40" autocomplete="off" spellcheck="false" enterkeyhint="done">',
       facts:facts(t,max),def:'팀원이 지은 이름이 먼저다',lock:'나까지 모두 이 이름만 쓴다',value:value,mode:t.tmode||'default',select:true,

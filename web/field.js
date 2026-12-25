@@ -39,6 +39,7 @@
   }
   form.addEventListener('input',draw);
   form.addEventListener('change',draw);
+  form.addEventListener('click',function(e){if(e.target.closest('.kp-x'))setTimeout(draw,0);},true);      /* 「비우기」(web/keep.js)는 사건 없이 되돌린다 */
   window.addEventListener('pageshow',function(){setTimeout(draw,0);});
   draw();
 })();

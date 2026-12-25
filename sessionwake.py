@@ -10,36 +10,44 @@
   읽히면 줄을 차례로 소켓에 넘긴다 — 행마다 `held → sent` 전이가 1행일 때만 보낸다(거두기와의 경합은 그 한 문장이 가른다).
   첫 글이 읽히기 전에 세션이 레지스트리에서 사라지면(기록 성장으로만 확인돼 등록부엔 안 보였으면 잡이 깨우기 뒤 멈춘 것으로) 남은
   줄은 `failed`(「이어 띄운 세션이 사라졌다」)다.
+- 멈춤(이슈 #20705): 깨우는 중인 글을 멈추면 표식을 미리 걸 수 없다 — 깨운 글은 기록에 사람 글로 서서 표식을 푼다. 그래서 메모리에
+  걸어 두고(`halt`), 첫 글이 읽힌 것을 본 순간 이 일이 `sessionctl.stop` 을 부른다. 행의 `fate` 가 아니라 메모리를 보는 까닭은 둘이다:
+  멈춘 글을 고쳐 보내면 `fate` 가 바뀌고, 읽힘을 본 것과 누름을 한 잠금이 갈라야 아무도 안 거는 틈이 없다. 멈춤이 서 있으면 줄에 선
+  글은 소켓에 넣지 않고 「끝난 뒤」로 돌린다.
 - 상한(`WAKE_CAP_S`·`FORWARD_CAP_S`)은 스레드 누수 막이일 뿐 판정이 아니다. 닿으면 행을 그대로 두고 끝난다 — 렌더가 「일이 없는
   waking·held」로 가른다(결정 24, 전달 안 됨은 사건으로만).
 
 깨우기 자리(`sessionchat._claim_wake`)는 보내는 쪽이 잡고, 이 일이 끝날 때 `_release_wake(sid, 받음 여부)` 로 놓는다.
 부수효과(이어 띄우기·레지스트리·기록·소켓·DB 연결)는 `run` 이 인자로 받는다 — 시험이 가짜 시계와 함께 같은 스레드에서 돈다.
 """
-import json
 import os
+import sys
 import threading
 import time
 
 import claude_run
 import dispatch
 import driver
+import mirror
 import peersock
 import plainchat
 import sessguard
 import sessionchat
+import sessionctl
 import tracker
 import transcript
 
 WAKE_EVERY_S = 0.5
 WAKE_CAP_S = 1800                  # 스레드 누수 막이 — 판정이 아니다(설계 5.8)
 FORWARD_CAP_S = 1800               # 넘기기 일의 같은 막이
+STOP_TRY_S = 30                    # 걸어 둔 멈춤을 다시 거는 상한 — 첫 글이 막 읽힌 때는 등록부가 아직 「쉬는 중」일 수 있다
 WHY_RESUME_FAIL = "이어 띄우기 실패 — {msg}"
 WHY_NOT_UP = "이어 띄운 세션이 뜨지 못하고 멈췄다"
 WHY_GONE = "이어 띄운 세션이 사라졌다"
 _STOPPED = ("stopped", "done")
 
-_jobs = {}                         # sid → {"job": job, "held": [(chat_id, 본문)]}
+_jobs = {}                         # sid → {"job": job, "held": [(chat_id, 본문)], "alert": {실패하면 알릴 chat_id},
+                                   # "halt": 걸어 둔 멈춤, "read": 첫 글이 읽힌 것을 봤나}
 _lock = threading.Lock()
 _version = 0
 
@@ -68,14 +76,57 @@ def version():
         return _version
 
 
-def hold(sid, chat_id, body):
-    """도는 일의 줄에 받아 둔 글 하나를 세운다 → 섰으면 True. 일이 이미 내려갔으면 False(보내는 쪽이 보통 길로 간다, F13)."""
+def hold(sid, chat_id, body, *, alert=False):
+    """도는 일의 줄에 받아 둔 글 하나를 세운다 → 섰으면 True. 일이 이미 내려갔으면 False(보내는 쪽이 보통 길로 간다, F13). `alert` 면
+    줄에서 실패할 때 알림 한 통이 간다 — 관제소가 들고 있다가 넘긴 글(이슈 #20705)은 보는 사람이 없다."""
     with _lock:
         entry = _jobs.get(sid)
         if entry is None:
             return False
         entry["held"].append((chat_id, body))
+        if alert:
+            entry["alert"].add(chat_id)
         return True
+
+
+def halt(sid, chat_id):
+    """깨우는 중인 글 `chat_id` 에 멈춤을 걸어 둔다 → 걸었나. 그 글을 깨우는 일이 없거나 이미 읽힌 것을 봤으면 False — 부른 쪽이 지금 멈춘다."""
+    with _lock:
+        entry = _jobs.get(sid)
+        if entry is None or entry["read"] or entry["job"]["chat_id"] != chat_id:
+            return False
+        entry["halt"] = True
+        return True
+
+
+def wakes(sid, chat_id):
+    """그 글을 깨우는 일이 돌고 아직 안 읽혔나(`halt` 를 걸 수 있나) — 읽기만 한다."""
+    with _lock:
+        entry = _jobs.get(sid)
+        return entry is not None and not entry["read"] and entry["job"]["chat_id"] == chat_id
+
+
+def halting(sid):
+    """도는 깨우기 일에 멈춤이 걸려 있나 — 읽기만 한다."""
+    with _lock:
+        return bool((_jobs.get(sid) or {}).get("halt"))
+
+
+def unhalt(sid):
+    """걸어 둔 멈춤을 거둔다 → 그 글의 행 번호, 없었으면 None. 표식이 이미 섰으면 부른 쪽이 푼다."""
+    with _lock:
+        entry = _jobs.get(sid)
+        if entry is None or not entry.get("halt"):
+            return None
+        entry["halt"] = False
+        return entry["job"]["chat_id"]
+
+
+def _read(entry):
+    """첫 글이 읽힌 것을 봤다고 적는다 → 걸어 둔 멈춤이 있나. 이 뒤의 `halt` 는 False 다."""
+    with _lock:
+        entry["read"] = True
+        return entry["halt"]
 
 
 def _take(sid, entry, *, drop):
@@ -97,7 +148,7 @@ def start(job, *, spawn=None):
     cwd, path, on_done} 이고, 보내는 쪽이 주입받은 `resume`·`lookup`·`post` 를 실으면 그것이 기본값을 이긴다. spawn 이 실패하면
     메모리에서 내리고 예외를 올린다(행과 자리는 보내는 쪽이 정리한다)."""
     sid = job["sid"]
-    entry = {"job": job, "held": []}
+    entry = {"job": job, "held": [], "alert": set(), "halt": False, "read": False}
     with _lock:
         _jobs[sid] = entry
         _bump()
@@ -131,8 +182,7 @@ def job_state(id8):
     if path is None:
         return None
     try:
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
+        d = mirror.read_json(path)
     except FileNotFoundError:
         try:
             d = driver.job_state(id8)
@@ -156,20 +206,21 @@ def _registered(registry, sid):
         return None
 
 
-def _sched_failed(db, chat_id):
-    """줄 서 있다 실패한 글이 예약 발송이면(`via='sched'`) 실패 알림 한 통(#20289 — 예약 발송은 실패만 알린다).
-    음성 메시지(이슈 #20346)도 같다 — 받아쓴 뒤 저절로 간 글이라 실패를 볼 사람이 화면에 없다.
+def _sched_failed(db, chat_id, alert=()):
+    """줄 서 있다 실패한 글이 예약 발송이거나(`via='sched'`) 관제소가 들고 있다가 넘긴 글(`alert` 에 든 행)이면 실패 알림 한 통(#20289·#20705).
+    음성 메시지(이슈 #20346)도 같다 — 받아쓴 뒤 저절로 간 글이라 실패를 볼 사람이 화면에 없다. 그 행은 `alert` 에 안 들고 `chatstt` 가 행을 보고
+    가른다(한 글에 한 통).
     `chatsched`·`chatstt` 가 이 모듈을 import 하므로 늦은 import. 알림 실패가 깨우기 일을 막지 않는다."""
     try:
         import chatsched
         import chatstt
-        chatsched.notify_if_sched_failed(db, chat_id)
+        chatsched.notify_if_sched_failed(db, chat_id, alert=chat_id in alert)
         chatstt.notify_if_failed(db, chat_id)
     except Exception:  # noqa: BLE001
         pass
 
 
-def _forward(db, sid, items, lookup, post):
+def _forward(db, sid, items, lookup, post, alert=()):
     """받아 둔 글을 id 차례로 소켓에 넘긴다. `held → sent` 가 1행일 때만 보낸다(거두기가 먼저 쳤으면 0행 — 안 보낸다)."""
     for cid, body in sorted(items, key=lambda x: x[0]):
         if tracker.set_session_chat_state(db, cid, "sent", only_from="held") != 1:
@@ -182,7 +233,41 @@ def _forward(db, sid, items, lookup, post):
         except Exception as e:  # noqa: BLE001 — 한 글의 실패를 행에 남기고 다음 글로 간다
             if tracker.set_session_chat_state(db, cid, "failed", reason=sessionchat.post_why(e),
                                               only_from="sent") == 1:
-                _sched_failed(db, cid)
+                _sched_failed(db, cid, alert)
+
+
+def _to_after(db, items, alert):
+    """멈춤이 선 턴 뒤에 줄 선 글 — 지금 넣으면 그 글의 도구까지 막힌다. 그 턴이 끝난 뒤로 넘긴다(이슈 #20705)."""
+    for cid, body in sorted(items, key=lambda x: x[0]):
+        if sessionchat.held_to_after(db, cid, body) is False:
+            _sched_failed(db, cid, alert)
+
+
+def _stop_first(db, job, registry, read_rows, down):
+    """걸어 둔 멈춤을 건다 → 걸었거나 답이 먼저 끝났거나 사람이 거뒀으면 True, 아직 못 걸었으면(등록부에 아직 안 섰거나 쉬는 중이라 하거나
+    못 읽었다) False — 잠시 뒤 다시 부른다. 걸 턴이 없으면(끊겼다, `down()` — 잡이 멈췄다) None. 거는 사이 사람이 멈춤을 취소했으면 방금
+    건 것을 푼다."""
+    import sentact                 # 늦은 import — sentact 가 이 모듈을 부른다
+    sid, path = job["sid"], job.get("path") or ""
+    if not halting(sid):
+        return True
+    try:
+        row = next((r for r in registry() if r.get("sid") == sid), None)
+        rows = read_rows(path)
+        # 등록부에 없는 것은 사라진 것이 아닐 수 있다 — 기록이 자란 것만으로 떴다고 본 세션은 등록부에 늦게 선다
+        if row is None or not sessionctl.stop(db, job["iid"], sid, reg_row=row, rows=rows, path=path)[1].get("ok"):
+            turns = transcript.turns(rows)
+            if sentact.over(turns, job["mid"]):
+                return None if sentact.cut_off(turns, job["mid"]) else True
+            return None if row is None and down() else False
+        if not halting(sid):
+            sessionctl.cancel(db, job["iid"], sid, rows=rows)
+        return True
+    except Exception as e:  # noqa: BLE001 — 멈춤 실패가 깨우기 일을 죽이지 않는다
+        if db.in_transaction:
+            db.rollback()
+        print(f"[sessionwake] {sid[:8]} 걸어 둔 멈춤을 못 걸었다 — {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return False
 
 
 def run(job, *, resume, registry, size_of, job_state, read_rows, lookup, post, connect,
@@ -192,14 +277,19 @@ def run(job, *, resume, registry, size_of, job_state, read_rows, lookup, post, c
     sid, cid, path = job["sid"], job["chat_id"], job.get("path") or ""
     with _lock:
         entry = _jobs.get(sid)
-    got, fail, db = False, None, None
+    got, fail, db, t_start = False, None, None, time.time()
+
+    def down():
+        """이 일이 띄운 잡이 멈췄나(문서 밖 계약 — 모르면 아니다)."""
+        st = job_state(sid[:8])
+        return bool(st) and st.get("state") in _STOPPED and st.get("updatedAt", 0) >= t_start
     try:
         # 연결도 try 안이다 — `tracker.connect()` 는 스키마·이전을 쓰다 바쁜 DB 에서 던질 수 있고, 그때도 아래 finally 가 일을
         # 메모리에서 내리고 깨우기 자리를 놓아야 한다(안 그러면 그 세션은 콘솔 재시작까지 영영 held·WAKING_BUSY). 행은 그대로
         # 두어 렌더가 일 없는 waking 으로 가른다.
         db = connect()
         size0 = size_of(path)
-        t_start = time.time()
+        t_start = time.time()              # 이어 띄우기 바로 앞 — `down` 이 본다
         # 이슈가 된 대화(이슈 #20544)면 세션이 아직 못 받은 이슈 글을 사람 글 뒤에 붙인다 — 세션이 뜬 것을 본 뒤에만 건넸다고 적는다
         with plainchat.wake_note(db, job.get("iid")) as (extra, told):
             ok, msg = sessionchat._call_resume(resume, sid, job["body"] + extra, job["cwd"])
@@ -215,8 +305,7 @@ def run(job, *, resume, registry, size_of, job_state, read_rows, lookup, post, c
                         got = True
                         told()
                         break
-                    st = job_state(sid[:8]) if reg is False else None
-                    if st and st.get("state") in _STOPPED and st.get("updatedAt", 0) >= t_start:
+                    if reg is False and down():
                         fail = WHY_NOT_UP
                         break
                     if clock() - t0 >= WAKE_CAP_S:
@@ -228,26 +317,38 @@ def run(job, *, resume, registry, size_of, job_state, read_rows, lookup, post, c
         if on_done:
             on_done()
         if got and entry is not None:
-            t1, first_read = clock(), False
+            t1, first_read, stop_by = clock(), False, None
             while True:
                 if not first_read:
                     first_read = job["mid"] in transcript.read_mids(read_rows(path))
+                    if first_read and _read(entry):
+                        stop_by = clock() + STOP_TRY_S
+                if stop_by is not None:
+                    stood = _stop_first(db, job, registry, read_rows, down)
+                    if stood is False and clock() < stop_by:
+                        sleep(WAKE_EVERY_S)
+                        continue
+                    if not stood:
+                        unhalt(sid)             # 못 멈췄다 — 「멈추는 중」이라고 계속 말하지 않는다. 사람이 다시 누를 수 있다
+                        tracker.set_session_chat_fate(db, cid, "", only_from="stop")
+                    stop_by = None
                 if first_read:
                     items, gone = _take(sid, entry, drop=True)
                     if gone:
                         break
-                    _forward(db, sid, items, lookup, post)
+                    if sessionctl.marker(sid) is not None:
+                        _to_after(db, items, entry["alert"])
+                    else:
+                        _forward(db, sid, items, lookup, post, entry["alert"])
                     continue
                 reg = _registered(registry, sid)
                 seen = seen or bool(reg)
                 if reg is False and seen:
                     fail = WHY_GONE         # 첫 글이 읽히기 전에 사라졌다 — 남은 줄은 아래 끝에서 failed
                     break
-                if reg is False:            # 기록 성장으로만 확인된 세션 — 등록부엔 안 보였어도 잡이 멈췄으면 사라졌다(T6)
-                    st = job_state(sid[:8])
-                    if st and st.get("state") in _STOPPED and st.get("updatedAt", 0) >= t_start:
-                        fail = WHY_GONE
-                        break
+                if reg is False and down():   # 기록 성장으로만 확인된 세션 — 등록부엔 안 보였어도 잡이 멈췄으면 사라졌다(T6)
+                    fail = WHY_GONE
+                    break
                 if clock() - t1 >= FORWARD_CAP_S:
                     break                   # 줄을 그대로 둔다 — 렌더가 일 없는 held 로 가른다
                 sleep(WAKE_EVERY_S)
@@ -265,7 +366,7 @@ def run(job, *, resume, registry, size_of, job_state, read_rows, lookup, post, c
             for held_id, _body in left:
                 if fail and db is not None:
                     if tracker.set_session_chat_state(db, held_id, "failed", reason=fail, only_from="held") == 1:
-                        _sched_failed(db, held_id)
+                        _sched_failed(db, held_id, entry["alert"])
         finally:
             if db is not None:
                 db.close()

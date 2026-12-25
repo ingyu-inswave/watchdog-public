@@ -54,31 +54,8 @@
     return false;
   }
   var NOVAL={hidden:1,submit:1,button:1,file:1,reset:1,image:1};
-  /* 서버가 selected 를 안 단 홑 고르기 칸에서 브라우저가 대신 고르는 보기 — 첫 고를 수 있는 것, 대신 고르지 않는 칸은 -1(이슈 #20045) */
-  function autoPick(el,op){
-    if(el.multiple||el.size>1)return -1;
-    var first=-1;
-    for(var i=0;i<op.length;i++){
-      if(op[i].defaultSelected)return -1;
-      var g=op[i].parentNode;
-      if(first<0&&!op[i].disabled&&!(g&&g.tagName==='OPTGROUP'&&g.disabled))first=i;
-    }
-    return first;
-  }
-  /* 입력란에 친 것이 있는가 — 기본값(서버가 그린 값)과 다르면 친 것이다 */
-  function dirty(el){
-    if(!el)return false;
-    var tag=String(el.tagName||'').toUpperCase();
-    if(tag==='SELECT'){
-      var op=el.options||[],base=autoPick(el,op);
-      for(var i=0;i<op.length;i++)if(!!op[i].selected!==(!!op[i].defaultSelected||i===base))return true;
-      return false;
-    }
-    var type=String(el.type||'').toLowerCase();
-    if(tag==='INPUT'&&NOVAL[type])return false;
-    if(type==='checkbox'||type==='radio')return !!el.checked!==!!el.defaultChecked;
-    return String(el.value==null?'':el.value)!==String(el.defaultValue==null?'':el.defaultValue);
-  }
+  /* 입력란에 친 것이 있는가 — 규칙은 셸 번들에 함께 드는 `web/keep.js` 가 든다. 남길 칸과 친 칸의 셈이 갈리면 남기지 않은 글을 남겼다고 말한다 */
+  function dirty(el){var K=window.wdKeep;return !!(K&&K.pure.dirty(el));}
   /* 바쁜 까닭 하나(차례대로 첫 것), 한가하면 빈 글 */
   function busyWhy(s){
     if(!s)return '';
@@ -116,10 +93,12 @@
      #idec·#req 같은 절 앵커나 데스크톱의 #iset(옆 칸)은 시트가 아니다 */
   function sheetTarget(marked,position){return !!marked&&position==='fixed';}
   /* data-stay 폼의 fetch 답(설계 2.5) — 성공은 POST 주소와 다른 곳으로 리다이렉트됐을 때뿐이다. 리다이렉트 없는 200 은
-     서버가 그린 실패·게이트 경고 화면이라 원래 제출로 다시 보여 준다('native'). 4xx·5xx·답 없음은 'fail'. */
+     서버가 그린 실패·게이트 경고 화면이라 원래 제출로 다시 보여 준다('native'). 로그인 화면으로 돌려보낸 것(`wdKeep.pure.away`)도 그렇다 —
+     서버는 그 POST 를 받지 않았으니 다시 내도 두 번이 아니다. 4xx·5xx·답 없음은 'fail'. */
   function stayResult(resp,postUrl){
     if(!resp||!resp.ok)return 'fail';
-    if(resp.redirected&&resp.url&&resp.url!==postUrl)return 'go';
+    var K=window.wdKeep;
+    if(resp.redirected&&resp.url&&resp.url!==postUrl&&!(K&&K.pure.away(resp.url)))return 'go';
     return 'native';
   }
 
@@ -309,10 +288,12 @@
       var el=els[i];
       if(el.closest&&el.closest('[data-fresh-ignore]'))continue;
       if(ownBox(el))continue;
-      if(dirty(el))return true;
+      if(dirty(el)&&!kept(el))return true;
     }
     return false;
   }
+  /* 이 기기에 남겨 둔 칸(web/keep.js) — 다시 받은 뒤 그 자리에서 되살리니 바쁨이 아니다. 치는 중이면 `focused` 가 미룬다 */
+  function kept(el){var K=window.wdKeep;return !!(K&&K.held&&K.held(el));}
   function focused(){
     var a=document.activeElement;
     if(!a||!a.tagName)return false;
@@ -482,6 +463,7 @@
       try{fk=K&&K.key?K.key(old):null;}catch(e){fk=null;}
       var node=document.importNode(nu,true);
       swapRoot(old,node);
+      if(window.wdKeep)window.wdKeep.restore(node);
       try{if(fk)K.restore(node,fk);}catch(e){}
       unstale();hideBar();
       try{document.dispatchEvent(new CustomEvent('wd:regrown',{detail:{sel:sel}}));}
@@ -756,6 +738,7 @@
       var res=stayResult(r,post);
       if(res==='go'){
         done();
+        if(window.wdKeep)window.wdKeep.done(form);   /* 받아졌다 — 남겨 둔 글을 지운다 */
         hook('after',form,'go',r.url);
         window.location.replace(r.url);
         return;

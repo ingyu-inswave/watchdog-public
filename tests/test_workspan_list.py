@@ -214,7 +214,7 @@ def test_chain_member_first_is_unfolded_above_the_open_child(conn, cold):
     _close(conn, a, 50)
     rows = _build(conn)
     ra, rb = _row(rows, a), _row(rows, b)
-    assert ra["work_wait"] and ra["member_ids"] == [a] and rb["member_ids"] == [a, b] and rb["root_id"] == a
+    assert ra["work_wait"] and ra["member_ids"] == [a] and rb["member_ids"] == [b] and rb["root_id"] == a
     assert rows.index(ra) + 1 == rows.index(rb) and not [r for r in rows if r.get("exc")]
     assert _frag(ra) == workspan.list_frag(workspan.index(conn)[a], a)
     # 사슬 접기는 keep 을 안 주면 지금 그대로다

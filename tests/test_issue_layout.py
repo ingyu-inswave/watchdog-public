@@ -70,7 +70,7 @@ def test_decision_title_only_on_detail():
     """이 면은 「답할 결정」, 흐름의 동작 판은 옛 이름이다. 스크립트와 앵커가 읽는 이름은 그대로다."""
     iid = _issue(decision=True)
     html = _page(iid)
-    assert re.search(r'<div class="card dz" id="idec" data-iid="\d+" data-grace="\d+" data-wait="\d" aria-label="답할 결정">'
+    assert re.search(r'<div class="card dz" id="idec" data-dec-open data-iid="\d+" data-grace="\d+" data-wait="\d" aria-label="답할 결정">'
                      r'<div class="card-head"><span class="card-title">답할 결정</span><span class="pill warn">1</span>', html)
     assert '<span class="card-title">결정 대기</span>' not in html
     panel = issues.decision_card("T", iid, "/issues", keep=(("back", flow.BACK),), anchor=False)

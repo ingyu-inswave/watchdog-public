@@ -625,6 +625,8 @@ def test_phone_list_records_order_without_taking_the_press():
     assert _phonelist("(function(){click('/issues/13', 'sheet'); return order().order.length;})()") == 3
     assert _phonelist("(function(){lift(true); return order().order.length;})()") == 3
     assert _phonelist("(function(){click('/inbox'); lift(false); return order();})()") is None
+    # 목록에서 새로 열면 앞서 넘긴 표시는 지운다(이슈 #20658) — 이슈로 안 가는 누름은 그대로 둔다
+    assert _phonelist("(click('/inbox'), [SS['wd.iw.hop'], (click('/issues/12'), 'wd.iw.hop' in SS)])", ss={"wd.iw.hop": "11>12"}) == ["11>12", False]
     # 단계 칸 문서의 목록 주소는 칸 표지를 뗀다 — 넘긴 뒤 머리 뒤로 단추가 그 주소로 간다
     assert _phonelist("order() || (click('/issues/12'), order().list)", search="?wdstage=1&q=x") == "/issues?q=x"
 
@@ -633,7 +635,8 @@ _PHONE_ORDER = {"wd.iw.order": json.dumps({"list": "/issues?q=x", "order": [{"ii
                                                                           {"iid": "13", "key": "issue-13"}], "at": 1})}
 
 
-def _phonedoc(path, expr, ss=None, dirty=False, phone=True, body_cls=(), referrer=""):
+def _phonedoc(path, expr, ss=None, dirty=False, phone=True, body_cls=(), referrer="", came=None):
+    # `came` 은 stageback 이 세우는 들어온 곳(`wdStage.ref`)
     # 폰 이슈 화면 문서(표지 없음) — 몸 끝에 붙는 묻는 줄을 `APP` 에, 머리(`HOST`)에 붙는 넘김 자리를 `STEP` 에 모은다. `HQ` 는 그 머리를 고른 선택자다
     path, _, hash = path.partition("#")
     js = (_STUB + "var WL = {}, DL = {}, REPL = [], ASSIGN = [], APP = [];\n"
@@ -655,6 +658,7 @@ def _phonedoc(path, expr, ss=None, dirty=False, phone=True, body_cls=(), referre
           " localStorage: Store({}), sessionStorage: Store(SS), isSecureContext: true, fetch: function(){ throw new Error('no prefetch on phone'); },"
           " wdFresh: {pure: {dirty: function(el){ return !!el.dirty; }}}};\n"
           "window.document = document; window.top = window; window.parent = window;\n"
+          + ("" if came is None else "window.wdStage = {ref: %s};\n" % json.dumps(came))
           + ui.ISSUEWIN_JS +
           "\nvar DOCK = APP[0], H = STEP[0] ? STEP[0].innerHTML : '';\n"
           "function tap(k){ (STEP[0] && (k === 'prev' || k === 'next') ? STEP[0] : DOCK).L.click.forEach(function(f){"
@@ -721,19 +725,34 @@ def test_phone_bar_only_on_phone_issue_docs():
 
 
 def test_phone_bar_hop_relabels_header_back_to_the_list():
-    # 이전·다음으로 넘기면 갈 이슈를 wd.iw.hop 에 적는다
-    assert _phonedoc("/issues/12#info", "(tap('next'), SS['wd.iw.hop'])", ss=_PHONE_ORDER) == "13"
+    # 이전·다음으로 넘기면 「넘기는 이슈>갈 이슈」를 wd.iw.hop 에 적는다
+    assert _phonedoc("/issues/12#info", "(tap('next'), SS['wd.iw.hop'])", ss=_PHONE_ORDER) == "12>13"
     # 넘어온 문서(앞 이슈가 referrer, hop 이 이 이슈)는 머리 뒤로 단추를 목록 이름·주소로 다시 칠한다 — 이름은 wd.stage.names, 없으면 「목록」
     look = "[BACK.querySelector('.stg-bl').textContent, BACK.getAttribute('aria-label'), BACK.getAttribute('title'), BACK.getAttribute('href')]"
-    ss = dict(_PHONE_ORDER, **{"wd.iw.hop": "13", "wd.stage.names": json.dumps({"/issues?q=x": "이슈"})})
+    ss = dict(_PHONE_ORDER, **{"wd.iw.hop": "12>13", "wd.stage.names": json.dumps({"/issues?q=x": "이슈"})})
     assert _phonedoc("/issues/13#info", look, ss=ss, referrer="https://wd.test/issues/12") == ["이슈", "뒤로 — 이슈", "뒤로 — 이슈", "/issues?q=x"]
-    ss = dict(_PHONE_ORDER, **{"wd.iw.hop": "13"})
+    ss = dict(_PHONE_ORDER, **{"wd.iw.hop": "12>13"})
     assert _phonedoc("/issues/13#info", look, ss=ss, referrer="https://wd.test/issues/12")[:2] == ["목록", "뒤로 — 목록"]
     # 목록에서 들어왔거나(referrer 가 이슈 아님)·hop 이 다른 이슈·같은 이슈 다른 면이면 stageback 이 단 그대로 둔다
     keep = ["#12 정보", "뒤로 — #12 정보", None, "/issues"]
     assert _phonedoc("/issues/13#info", look, ss=ss, referrer="https://wd.test/issues?q=x") == keep
-    assert _phonedoc("/issues/13#info", look, ss=dict(_PHONE_ORDER, **{"wd.iw.hop": "11"}), referrer="https://wd.test/issues/12") == keep
+    assert _phonedoc("/issues/13#info", look, ss=dict(_PHONE_ORDER, **{"wd.iw.hop": "12>11"}), referrer="https://wd.test/issues/12") == keep
     assert _phonedoc("/issues/13/talk", look, ss=ss, referrer="https://wd.test/issues/13") == keep
+
+
+def test_phone_hop_keeps_the_list_label_after_switching_face():
+    """이슈 #20658 — 면 바꾸기는 replace 라 넘어온 뒤 면을 바꿔도 뒤로 가기는 목록이다. 앞 화면은 stageback 이 물려받은 `wdStage.ref` 로 본다."""
+    look = "[BACK.querySelector('.stg-bl').textContent, BACK.getAttribute('aria-label'), BACK.getAttribute('title'), BACK.getAttribute('href')]"
+    ss = dict(_PHONE_ORDER, **{"wd.iw.hop": "12>13", "wd.stage.names": json.dumps({"/issues?q=x": "이슈"})})
+    listed, keep = ["이슈", "뒤로 — 이슈", "뒤로 — 이슈", "/issues?q=x"], ["#12 정보", "뒤로 — #12 정보", None, "/issues"]
+    for path, ref in (("/issues/13/talk", "/issues/13"), ("/issues/13#info", "/issues/13/talk")):
+        assert _phonedoc(path, look, ss=ss, referrer="https://wd.test" + ref, came="/issues/12") == listed
+        # 기록을 쌓고 온 형제 면이면 뒤로 가기가 그 면이라 stageback 이 단 그대로 둔다
+        assert _phonedoc(path, look, ss=ss, referrer="https://wd.test" + ref, came=ref) == keep
+    # 넘긴 적이 없으면(다른 이슈의 링크로 들어와 면을 바꿨다) 그 이슈가 앞 화면이다
+    assert _phonedoc("/issues/13/talk", look, ss=dict(ss, **{"wd.iw.hop": "12>11"}), referrer="https://wd.test/issues/13", came="/issues/12") == keep
+    # 넘겼던 이슈라도 다른 이슈의 링크로 다시 들어왔으면 그 이슈가 앞 화면이다
+    assert _phonedoc("/issues/13#info", look, ss=ss, referrer="https://wd.test/issues/11", came="/issues/11") == keep
 
 
 # ── 판 2 작업 4 — 칸 하나 꼴 셸(「한 화면씩」)의 칸 문서에서 이슈 창이 선다 ──────────────────────────────────

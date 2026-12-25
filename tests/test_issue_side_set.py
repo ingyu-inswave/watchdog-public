@@ -391,4 +391,4 @@ def test_every_settings_row_can_be_redrawn_alone(conn):
     block, _ = _kv_forms(_detail(iid))
     for key in ("state", "prio", "size", "kind", "owner", "tags", "proj", "dates"):
         assert block.count(f'<span class="v" data-rk-part="{key}-v">') == 1, key
-        assert len(re.findall(rf'<form class="kvform"[^>]* data-rk-part="{key}">', block)) == 1, key
+        assert len(re.findall(rf'<form class="kvform"[^>]* data-rk-part="{key}" data-draft="issue-set:{iid}:{key}">', block)) == 1, key

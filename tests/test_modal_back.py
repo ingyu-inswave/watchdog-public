@@ -82,3 +82,9 @@ def test_menu_sheet_keeps_an_entry_like_the_detail_sheet():
         assert "claim();" in body, name
     assert s.count("history.pushState(") == 2                     # claim 하나와 걸음(stepIn) 하나
     assert "esqSheet:'.sheet.on'" in _code(ROOT / "web/stage.js")
+
+
+def test_sheet_swaps_the_conversation_after_its_layers_left():
+    """조수 시트가 창 속 대화를 바꿀 때는 그 문서에 뜬 것(옮길 대화 고르기, 메뉴)의 칸부터 걷는다(이슈 #20705) — 바로 갈면 뒤로 한 번이 헛돈다."""
+    body = _code(ROOT / "web/secwin.js").split("function load(url){", 1)[1].split("\n  function ", 1)[0]
+    assert "contentWindow.wdBack" in body and body.index("b.leave(") < body.index("else goFrame(to)")

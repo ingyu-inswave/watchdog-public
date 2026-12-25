@@ -5,14 +5,16 @@ import hashlib
 import json
 import os
 import socket
+import signal
 import subprocess
 import sys
+import time
 
 import pytest
 
 import owner
 import pcagent
-from link_fake import WD, Far, ask, wait
+from link_fake import CODE, WD, Far, ask, wait
 
 N1, N2 = "0a0a0a0a", "0b0b0b0b"
 
@@ -27,10 +29,10 @@ def far():
 class Side:
     """관제소 PC 가 보는 짝 하나 — 줄로 주고받는다."""
 
-    def __init__(self, far, gen=3, nonce=N1, loopback=False, forced=True, sock=True):
+    def __init__(self, far, gen=3, nonce=N1, loopback=False, forced=True, sock=True, feed=""):
         self.far, self.root = far, far.far
         run = os.path.join(self.root, "run")
-        words = f"link {gen} {nonce}" + (" loopback" if loopback else "")
+        words = f"link {gen} {nonce}" + (" loopback" if loopback else "") + (f" feed={feed}" if feed else "")
         env = far.env(SSH_CONNECTION="x")
         env["WATCHDOG_HOME"] = self.root
         if forced:
@@ -44,6 +46,18 @@ class Side:
     def say(self, row, tail=b""):
         self.p.stdin.write(json.dumps(row).encode() + b"\n" + tail)
         self.p.stdin.flush()
+
+    def frame(self):
+        """다음 말과 뒤의 바이트, 맥박까지."""
+        row = json.loads(self.p.stdout.readline())
+        return row, self.p.stdout.read(row.get("len", 0))
+
+    def feed(self, *kinds):
+        """그 갈래의 다음 거울 말."""
+        while True:
+            head, data = self.frame()
+            if head.get("feed") in kinds:
+                return head, data
 
     def hear(self, *keys):
         """그 칸이 든 다음 줄. 맥박은 넘긴다."""
@@ -206,7 +220,7 @@ def test_known_blob_is_checked_and_handed_over():
         f.close()
 
 
-@pytest.mark.parametrize("bad", [b"x\n", b"[]\n", b'{"len": -1}\n', b'{"len": true}\n', b'{"len": 99999999999}\n', b"a" * 5000])
+@pytest.mark.parametrize("bad", [b"x\n", b"[]\n", b'{"len": -1}\n', b'{"len": true}\n', b'{"len": 99999999999}\n', b"a" * 70000])
 def test_bad_frames(bad):
     with pytest.raises(pcagent.Refusal) as e:
         list(pcagent._Frames().feed(bad))
@@ -222,14 +236,16 @@ def test_frames_come_in_any_pieces():
 
 
 @pytest.mark.parametrize("words", ["link", "link 1", "link 01 " + N1, "link -1 " + N1, "link 1 ../../x", "link 1 0a0a", "link 1 " + N1 + " x",
-                                   "link 1 " + N1 + " loopback y", "link 1 " + N1.upper(), "link ١ " + N1])
+                                   "link 1 " + N1 + " loopback y", "link 1 " + N1 + " feed=", "link 1 " + N1 + " feed=../x",
+                                   "link 1 " + N1 + " feed=W1", "link 1 " + N1 + " feed=w1 loopback", "link 1 " + N1 + " feed=w1 feed=w2", "link 1 " + N1.upper(), "link ١ " + N1])
 def test_arguments_are_strict(words):
     with pytest.raises(pcagent.Refusal):
         pcagent.parse_ssh(words)
 
 
 @pytest.mark.parametrize("env,words", [({}, ["1", N1]), ({"SSH_CONNECTION": "x", "SSH_TTY": "/dev/pts/1"}, ["1", N1]),
-                                       ({"SSH_CONNECTION": "x", "SSH_ORIGINAL_COMMAND": "…"}, ["1", N1, "loopback"])])
+                                       ({"SSH_CONNECTION": "x", "SSH_ORIGINAL_COMMAND": "…"}, ["1", N1, "loopback"]),
+                                       ({"SSH_CONNECTION": "x", "SSH_ORIGINAL_COMMAND": "…"}, ["1", N1, "loopback", "feed=loopback"])])
 def test_only_the_bridge_calls_it(env, words, far):
     got, rc = pcagent._do("link", words, dict(env, WATCHDOG_HOME=far.far), sys.stdin, sys.stdout)
     assert rc == 1 and got["code"] == "bad-request"
@@ -264,3 +280,263 @@ def test_end_session_never_touches_another_process():
     finally:
         p.kill()
         p.wait()
+
+
+# ── 거울 나르기 ───────────────────────────────────────────────────────────
+
+@pytest.fixture
+def fed():
+    f = Far(more=CODE)
+    f.owner(f.far, False, 3)
+    yield f
+    f.close()
+
+
+def gone(pid):
+    return wait(lambda: pcagent._who(pid) is None or "zombie" in open(f"/proc/{pid}/status").read())
+
+
+def rss(pid):
+    with open(f"/proc/{pid}/status") as f:
+        return int(next(x for x in f if x.startswith("VmRSS")).split()[1])
+
+
+def test_no_feed_word_starts_nothing(fed):
+    """옛 관제소. 코드가 곁에 있어도 자식이 없고 오가는 말이 판 8 과 같다."""
+    fed.feeder("send({'feed': 'live'}, b'{}')")
+    s = Side(fed)
+    assert s.hear()["ok"] is True
+    seen = [s.frame()[0] for _ in range(5)]
+    assert all(set(x) == {"pulse"} for x in seen) and fed.fed("pids") == []
+
+
+@pytest.mark.parametrize("loopback", [False, True])
+def test_the_feeder_talks_through_the_link(fed, loopback):
+    if loopback:
+        fed.owner(fed.far, True, 3)
+    data = bytes(range(256)) * 100 + b'\n{"end": "x"}\n'
+    fed.feeder(f"send({{'feed': 'live'}}, b'{{}}'); send({{'feed': 'add', 'f': 'projects/가/a.jsonl', 'at': 0}}, {data!r}); send({{'feed': 'ask', 'f': 'x'}})")
+    s = Side(fed, loopback=loopback, forced=not loopback, feed="w1")
+    assert s.hear()["ok"] is True
+    assert s.feed("up", "live") == ({"feed": "up", "n": 1}, b"")
+    assert s.feed("live", "add", "ask") == ({"feed": "live", "len": 2}, b"{}")
+    assert s.feed("live", "add", "ask") == ({"feed": "add", "f": "projects/가/a.jsonl", "at": 0, "len": len(data)}, data)
+    assert s.feed("live", "add", "ask") == ({"feed": "ask", "f": "x"}, b"")
+    assert fed.fed("args") == [["--pc", "w1"] + (["--loopback"] if loopback else [])]
+    s.say({"feed": "ack", "n": 99})             # 앞 feeder 의 답일 수 있다
+    s.say({"feed": "up", "n": 2})
+    s.say({"feed": "ack", "n": 98})
+    s.say({"feed": "up", "n": 1})
+    s.say({"feed": "at", "f": "projects/가/a.jsonl", "size": 3, "tail": ""})
+    s.say({"feed": "ack", "n": 5})
+    wait(lambda: len(fed.fed("heard")) == 2)
+    assert fed.fed("heard") == [{"feed": "at", "f": "projects/가/a.jsonl", "size": 3, "tail": ""}, {"feed": "ack", "n": 5}]
+    s.p.stdin.close()
+    assert s.hear("end")["end"] == "eof"
+    gone(fed.fed("pids")[0])
+
+
+def test_a_dead_feeder_comes_back_and_the_link_stays(fed):
+    """까닭에는 오류의 이름과 자리만 — 오류의 글에는 대화가 섞일 수 있다."""
+    fed.feeder("send({'feed': 'live'}, b'{}')\nif len(open(os.path.join(D, 'pids')).readlines()) < 3: raise ValueError('sk-ant-SECRET 비밀')")
+    s = Side(fed, feed="w1")
+    said = [s.feed("up", "down")[0] for _ in range(5)]
+    assert [x["feed"] for x in said] == ["up", "down"] * 2 + ["up"] and [x["n"] for x in said[::2]] == [1, 2, 3]
+    assert said[1]["why"].startswith("feeder 가 끝났다(종료 코드 1, ValueError, ") and "SECRET" not in json.dumps(said, ensure_ascii=False)
+    assert s.feed("live")[1] == b"{}" and "db.sock" in files(fed)
+    s.say({"feed": "up", "n": 1})               # 늦게 온 앞 feeder 의 답
+    s.say({"feed": "ack", "n": 500})
+    s.say({"feed": "up", "n": 3})
+    s.say({"feed": "ack", "n": 2})
+    wait(lambda: fed.fed("heard"))
+    assert fed.fed("heard") == [{"feed": "ack", "n": 2}]
+
+
+def test_restarts_wait_longer_each_time(monkeypatch):
+    f = pcagent._Feed("w1", False, type("Out", (), {"say": lambda *a: None})())
+    gaps = []
+    for _ in range(7):
+        t = time.monotonic()
+        f._down("x")
+        gaps.append(round(f.due - t))
+    assert gaps == [1, 2, 4, 8, 16, 30, 30]
+
+
+@pytest.mark.parametrize("bad", ["send({'end': 'eof'})", "send({'feed': 'up', 'n': 7})", "send({'feed': 'down', 'why': 'x'})", "print('안녕', flush=True)",
+                                 "sys.stdout.buffer.write(json.dumps({'feed': 'ask', 'f': '가' * 20000}, ensure_ascii=False).encode() + b'\\n'); sys.stdout.flush()",
+                                 "send({'feed': 'ask', 'f': [[]]})", "send({'feed': 'ask', 'n': 1 << 70})", "print('x' * 70000, flush=True)",
+                                 "send({'feed': 'live', 'len': 1 << 40})"])
+def test_bad_words_end_the_feeder_only(fed, bad):
+    fed.feeder(bad)
+    s = Side(fed, feed="w1")
+    got = [s.feed("up", "down")[0] for _ in range(3)]
+    assert [x.get("n") for x in got] == [1, None, 2] and "말이 틀렸다" in got[1]["why"]
+    assert "db.sock" in files(fed)
+
+
+def test_no_code_is_said_and_picked_up_when_it_comes(fed):
+    s = Side(fed, feed="w1")
+    assert "관제소 코드" in s.feed("up", "down")[0]["why"]
+    fed.feeder()
+    assert s.feed("up")[0]["n"] == 1
+
+
+FLOOD = "for i in range({n}):\n    send({{'feed': 'add', 'f': 'projects/p/a.jsonl', 'at': i * 65536}}, b'x' * 65536)\n    note('wrote', str(i))\n"
+
+
+def test_an_unread_link_does_not_grow(fed):
+    """관제소가 안 읽는다(맥박은 보낸다). 자식이 관에서 기다리고 짝의 메모리는 그대로다."""
+    fed.feeder(FLOOD.format(n=2000))            # 125MB
+    s = Side(fed, feed="w1")
+    s.hear()
+    [pid] = fed.agents()
+    before, wrote = rss(pid), -1
+    until = time.monotonic() + 4
+    while time.monotonic() < until:
+        s.say({"pulse": 1})
+        time.sleep(0.2)
+        wrote = len(fed.fed("wrote"))
+    assert 0 < wrote < 20 and rss(pid) - before < 3000
+    n = 0
+    while n < 2000:                             # 다시 읽으면 남김없이 온다
+        s.say({"pulse": 1})
+        assert s.feed("add")[0]["at"] == n * 65536
+        n += 1
+
+
+def test_pulses_and_answers_overtake_the_flood(fed):
+    fed.feeder(FLOOD.format(n=80))              # 5MB
+    s = Side(fed, feed="w1")
+    s.feed("add")
+    s.say({"blob": "nope", "len": 3, "sha256": ""}, b"abc")
+    after = 1                                   # 답 앞에 온 거울 조각 — 이미 관에 든 것(64KB)과 나가던 말뿐이다
+    pulses = []
+    until = time.monotonic() + 60
+    while after < 80 and time.monotonic() < until:
+        head, _ = s.frame()
+        if head.get("feed") == "add":
+            after += 1
+            time.sleep(0.02)                    # 초당 3MB 로 읽는 관제소 — 다 받는 데 1.6초
+        elif "blob" in head:
+            answered = after
+        elif "pulse" in head:
+            pulses.append(time.monotonic())
+    assert answered <= 8 and max(b - a for a, b in zip(pulses, pulses[1:])) < 0.6
+
+
+STUCK = "import signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nsend({'feed': 'live'}, b'{}')\nwhile True: time.sleep(1)\n"
+
+
+@pytest.mark.parametrize("how", ["eof", "kill", "term"])
+def test_no_orphan_feeder(fed, how):
+    """표준 입력을 안 보는(멎은) feeder 도 짝과 함께 없어진다."""
+    fed.feeder(STUCK)
+    s = Side(fed, feed="w1")
+    s.feed("live")
+    [pid], [agent] = fed.fed("pids"), fed.agents()
+    if how == "eof":
+        s.p.stdin.close()
+    else:
+        os.kill(agent, signal.SIGKILL if how == "kill" else signal.SIGTERM)
+    gone(pid)
+    s.p.wait(10)
+    if how != "kill":
+        assert "db.sock" not in files(fed)
+
+
+def test_a_feeder_that_reads_no_answers_is_replaced(fed):
+    fed.feeder(STUCK)
+    s = Side(fed, feed="w1")
+    s.feed("live")
+    s.say({"feed": "up", "n": 1})
+    row = {"feed": "at", "f": "x" * 1000, "size": 0, "tail": ""}
+    for _ in range(1300):
+        s.say(row)
+    got = s.feed("down", "up")[0]
+    assert "안 읽어" in got["why"] and s.feed("up")[0]["n"] == 2
+    pid = fed.fed("pids")[0]
+    wait(lambda: s.say({"pulse": 1}) or pcagent._who(pid) is None)
+    assert "db.sock" in files(fed)                      # 다리가 끝나며 함께 죽은 것이 아니다
+
+
+@pytest.mark.parametrize("how", ["", "send({'feed': 'live'}, b'{}')", "sys.stdout.write('{\"feed\": \"li'); sys.stdout.flush()"])
+def test_a_stopped_feeder_is_replaced(fed, how, monkeypatch):
+    """산 채로 멎은 feeder. SIGTERM 은 멎은 프로세스에 안 닿는다."""
+    monkeypatch.setenv("FEED_QUIET", "2")
+    fed.feeder("if len(open(os.path.join(D, 'pids')).readlines()) == 1:\n    " + how + "\n    os.kill(os.getpid(), 19)\n"
+               "while True: send({'feed': 'live'}, b'{}'); time.sleep(0.1)\n")
+    s = Side(fed, feed="w1")
+    pid = None
+
+    def on(kind):
+        while True:
+            s.say({"pulse": 1})
+            head = s.frame()[0]
+            if head.get("feed") == kind:
+                return head
+            assert time.monotonic() < end
+    end = time.monotonic() + 30
+    assert on("up")["n"] == 1 and "말이 없어" in on("down")["why"] and on("up")["n"] == 2
+    pid = fed.fed("pids")[0]
+    assert pcagent._who(pid) is None
+    until = time.monotonic() + 2                # 새것은 멀쩡하니 안 건드린다
+    while time.monotonic() < until:
+        on("live")
+    assert len(fed.fed("pids")) == 2 and "db.sock" in files(fed)
+
+
+def test_waiting_for_the_console_is_not_silence(fed, monkeypatch):
+    """관제소가 안 읽어 짝이 자식의 말을 안 읽는 동안은 자식이 조용한 것이 아니다."""
+    monkeypatch.setenv("FEED_QUIET", "2")
+    fed.feeder(FLOOD.format(n=100) + "while True: send({'feed': 'live'}, b'{}'); time.sleep(0.1)\n")
+    s = Side(fed, feed="w1")
+    s.hear()
+    for _ in range(20):
+        s.say({"pulse": 1})
+        time.sleep(0.2)
+    assert len(fed.fed("wrote")) < 20
+    for n in range(100):
+        assert s.feed("add", "down")[0].get("at") == n * 65536
+    assert len(fed.fed("pids")) == 1
+
+
+def test_silence_is_counted_by_turns_not_by_the_clock(monkeypatch):
+    """짝이 통째로 멎었다 깨면 시계만 뛴다. 그 틈은 맥박 하나로만 친다."""
+    f = pcagent._Feed("w1", False, type("Out", (), {"say": lambda *a: None, "forget": lambda *a: None, "size": 0})())
+    f.p = type("P", (), {"poll": lambda *a: None, "stdin": None, "stdout": 1, "stderr": type("E", (), {"closed": True})})()
+    over = []
+    monkeypatch.setattr(f, "_over", over.append)
+    f.turn(100.0)
+    f.watch()
+    f.turn(100000.0)
+    assert not over
+    for i in range(1, 6):
+        f.watch()
+        f.turn(100000.0 + 5 * i)
+    assert len(over) == 1
+    f.quiet = 0
+    f.out.size = pcagent.LINK_OUT_MAX
+    for i in range(6, 60):
+        f.watch()
+        f.turn(100000.0 + 5 * i)
+    assert len(over) == 1
+
+
+def test_where_the_code_is(tmp_path, monkeypatch):
+    assert pcagent.feed_code(str(tmp_path)) == WD
+    here = tmp_path / "pc"
+    here.mkdir()
+    monkeypatch.setattr(pcagent, "__file__", str(here / "pcagent.py"))
+    assert pcagent.feed_code(str(tmp_path)) == ""
+    (tmp_path / "v1").mkdir()
+    (tmp_path / "code").symlink_to(tmp_path / "v1")
+    (tmp_path / "v1" / "feeder.py").touch()
+    assert pcagent.feed_code(str(tmp_path)) == str(tmp_path / "code")
+
+
+@pytest.mark.parametrize("text,want", [
+    ("", ""), ("sk-ant-SECRET", ""), ("ValueError: 앞줄이 없다", ""),
+    ('  File "/a/b c/feeder.py", line 7, in x\nKeyError: \'비밀\'\nAbcTOKEN', "KeyError, feeder.py:7"),
+    ('  File "/a/x.py", line 7\nModuleNotFoundError: No module named \'a.b\'', "ModuleNotFoundError a.b, x.py:7")])
+def test_the_reason_has_no_text_of_the_error(text, want):
+    assert pcagent._err_brief(text) == want

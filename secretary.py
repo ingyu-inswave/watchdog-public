@@ -125,7 +125,7 @@ def _texts(conn, iid, caller):
         "SELECT * FROM issue_session_chat WHERE issue_id=? AND (substr(sid,1,8)=? OR sid IN"
         " (SELECT claude_sid FROM issue_session WHERE issue_id=? AND bg_id=? AND claude_sid<>'')) ORDER BY id",
         (int(iid), caller, int(iid), caller))]
-    unread = sum(r["state"] == "after" or (r["state"] in ("held", "waking") and sessionwake.running(r["sid"])) for r in rows)
+    unread = sum(r["state"] in ("after", "hold") or (r["state"] in ("held", "waking") and sessionwake.running(r["sid"])) for r in rows)
     sent = [r for r in rows if r["state"] == "sent"]
     read, queued = {}, set()
     try:
@@ -133,7 +133,7 @@ def _texts(conn, iid, caller):
     except sessguard.RegistryError:
         born = {}                       # 모르면 큐를 다 본다 — 거절 쪽으로 틀린다
     for sid in {r["sid"] for r in sent}:
-        tail = transcript.tail_rows(transcript.path_for(sid) or "")
+        tail = transcript.tail_rows(transcript.path_sure(sid) or "")
         queued |= {q["mid"] for q in transcript.unread_queue(
             [r for r in tail if (transcript._epoch(r.get("timestamp")) or math.inf) >= born.get(sid, 0)])}
         for turn in transcript.turns(tail):
@@ -215,8 +215,8 @@ def title_for(conn, key):
 
 
 def _open_rows(conn):
-    """열린 조수 이슈 전부(태그 `조수`, `done` 아님) — 새것부터."""
-    return [r for r in conn.execute("SELECT id, tags FROM issue_task WHERE state<>'done' AND instr(tags, ?) ORDER BY id DESC",
+    """열린 조수 이슈 전부(태그 `조수`, `done` 아님) — 새것부터. 상태를 묻는 꼴은 `tempsec.open_rows` 와 같은 까닭이다."""
+    return [r for r in conn.execute("SELECT id, tags FROM issue_task WHERE (state<'done' OR state>'done') AND instr(tags, ?) ORDER BY +id DESC",
                                     (secretary_ledger.TAG,)) if secretary_ledger.is_secretary(r)]
 
 
@@ -268,9 +268,14 @@ def _generations(conn, iid, live):
     """산 세션(`sessguard.live_bound` 의 행) 가운데 조수 세대의 bg id — 새것부터. 이슈에 붙기만 한 세션은 뺀다. 잣대는
     `issues._secretary_generation` 과 같고 태그는 안 본다 — 태그를 뗀 이슈의 조수도 살아 있다. 넘겨받아 살려 둠이 켜진 행도 세대로
     친다 — 교체 때 발사 원장에 올리는 것만 실패했어도 조수다(`issues.schedule_prior_stop` 과 같다)."""
-    ours = {s["bg_id"] for s in tracker.sessions_for(conn, iid)
-            if sessionchat._forwardable(conn, s, True) or (s["origin"] == "inherit" and s["keep"])}
+    ours = _ours(conn, iid)
     return [s["bg"] for s in live if s["bg"] in ours]
+
+
+def _ours(conn, iid):
+    """이슈의 세션 행 가운데 조수 세대의 bg id 모음 — 잣대는 `_generations` 의 설명이다."""
+    return {s["bg_id"] for s in tracker.sessions_for(conn, iid)
+            if sessionchat._forwardable(conn, s, True) or (s["origin"] == "inherit" and s["keep"])}
 
 
 def _hidden(conn, rows, key):
@@ -279,16 +284,33 @@ def _hidden(conn, rows, key):
     또는 "". 화면에서 닫아도 세션은 멈추지 않고 살려 둠도 그대로다. `rows` 는 등록부의 산 세션이다.
 
     보는 행은 같은 열쇠(`key_of`)의 행이고, 태그 `조수` 를 달았거나 제목이 `title_for(conn, key)` 인 것이다(갈림길 F2). `repo:` 태그까지
-    바뀐 이슈의 산 조수는 다른 열쇠의 조수라 이 열쇠의 시작을 막지 않는다."""
+    바뀐 이슈의 산 조수는 다른 열쇠의 조수라 이 열쇠의 시작을 막지 않는다.
+
+    다른 PC 의 조수(이슈 #20676)는 거기서 멈추라고 한다. 닿지 않는 PC 면 마지막 값에 그 세션이 없어도 막는데(`sessguard.lost_hold` 와 같다),
+    가장 새 행 하나만 그렇게 묻는다 — 뒤의 조수는 만들 때 앞 조수를 묻고 났고, 옛 행마다 물으면 꺼 둔 PC 하나가 조수를 영영 못 만들게 한다."""
     title = title_for(conn, key)
-    for r in conn.execute("SELECT id, title, tags, state FROM issue_task WHERE title=? OR instr(tags, ?) ORDER BY id DESC",
+    newest = True
+    for r in conn.execute("SELECT id, title, tags, state FROM issue_task WHERE title=? OR instr(tags, ?) ORDER BY +id DESC",
                           (title, secretary_ledger.TAG)).fetchall():
         if key_of(r) != key or (r["title"] != title and not secretary_ledger.is_secretary(r)):
             continue
-        bgs = _generations(conn, r["id"], sessguard.live_bound(conn, r["id"], rows))
+        live = sessguard.live_bound(conn, r["id"], rows)
+        bgs = _generations(conn, r["id"], live)
         if bgs:
+            who = f"#{r['id']} 의 조수(세션 {', '.join(bgs)})"
+            pc = next((s["pc"] for s in live if s["bg"] in bgs and s.get("pc")), "")
+            if pc and (lost := sessguard.lost_why(pc)):
+                return f"{who}가 아직 살아 있을 수 있다 — {lost}"
+            if pc:
+                return f"{who}가 {pc} 에 아직 살아 있다 — 여기서는 볼 수만 있다. {pc} 에서 그 세션을 멈춰라"
             how = "이슈를 다시 열거나" if r["state"] == "done" else "제목과 태그를 되돌리거나"
-            return f"#{r['id']} 의 조수(세션 {', '.join(bgs)})가 아직 살아 있다 — {how} 그 세션을 멈춰라"
+            return f"{who}가 아직 살아 있다 — {how} 그 세션을 멈춰라"
+        if newest:
+            newest = False
+            ours = _ours(conn, r["id"])
+            bound = [s for s in tracker.sessions_for(conn, r["id"]) if s["bg_id"] and s["bg_id"] in ours]
+            if why := sessguard.lost_hold(conn, r["id"], rows, bound):
+                return f"#{r['id']} 의 조수가 아직 도는지 모른다 — {why}"
     return ""
 
 
@@ -448,11 +470,11 @@ def _fold_day(conn, iid):
 def _human_first(conn, sid):
     """이 세션에 사람 글이 걸려 있나 — 「끝난 뒤 보내기」로 들고 있거나 방금 넣었다. 등록부는 글을 넣은 직후에도 잠깐 「쉬는 중」이라
     이것을 안 보면 사람 부탁과 새벽 글이 한 턴에 겹쳐, 부탁이 원장의 행으로만 남고 그 세대가 끝난다. 임시 조수에게 준 글(`temp`·
-    `given`·`unsure`, 이슈 #20111 판 3)은 이 세션에 가지 않으므로 세지 않는다 — 조수 차례로 돌아오면 `after` 로 선다. 보내기 전 글
-    (이슈 #20289)도 아직 안 걸렸으니 세지 않는다."""
-    return conn.execute("SELECT 1 FROM issue_session_chat WHERE sid=? AND (state='after'"
-                        " OR (updated>=? AND state NOT IN ('temp','given','unsure','kept','sched','stt')"
-                        " AND NOT (state='failed' AND voice_dur>0 AND text=''))) LIMIT 1",
+    `given`·`unsure`, 이슈 #20111 판 3)은 이 세션에 가지 않으므로 세지 않는다 — 조수 차례로 돌아오면 `after` 로 선다. 임시저장과 예약
+    (이슈 #20289), 받아쓰는 중인 음성(이슈 #20346)도 아직 안 걸렸으니 세지 않는다. 몇 초 들고 있는 글(`hold`, 이슈 #20705)은 곧 이 세션에
+    가니 센다."""
+    return conn.execute("SELECT 1 FROM issue_session_chat WHERE sid=? AND (state IN ('after','hold')"
+                        f" OR (updated>=? AND {tracker.CHAT_NOT_PRE} AND state NOT IN ('temp','given','unsure'))) LIMIT 1",
                         (sid, work._now(-dispatch.IDLE_POLL_SEC))).fetchone() is not None
 
 
@@ -499,6 +521,8 @@ def renew(conn, *, iid=None, only="", launch=None, post=None):
         return "fail", f"#{iid} 조수를 띄우지 못했다 — {got['reason']}{maybe}", ""
     if v.lease:
         return "ok", f"#{iid} 이미 세대를 바꾸는 중이다", ""
+    if launchgate.is_far(v.reason) or any(s.get("pc") for s in v.live):       # 다른 PC 의 조수는 거기서 바꾼다 — 실패가 아니다(이슈 #20676)
+        return "ok", f"#{iid} 조수를 여기서 바꾸지 않는다 — {v.reason}", ""
     gens = _generations(conn, iid, v.live)
     if not gens:
         return "fail", f"#{iid} 산 조수를 못 찾았다 — {v.reason}", ""
@@ -656,7 +680,7 @@ def _swap_why(conn, row, *, at, idle_min, now):
     quiet = int((now - reg["status_at"] / 1000) // 60)
     if now - reg["status_at"] / 1000 < idle_min * 60:
         return None, f"{max(quiet, 0)}분 조용하다({idle_min}분부터)"
-    path = transcript.path_for(s["sid"])
+    path = transcript.path_sure(s["sid"])
     rows = transcript.tail_rows(path) if path else []
     ctx = next((c for c in (transcript.ctx_of(r) for r in reversed(rows) if r.get("type") == "assistant") if c is not None), None)
     if ctx is None:

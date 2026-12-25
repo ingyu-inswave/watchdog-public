@@ -26,6 +26,7 @@ import traceback
 from typing import Callable, NamedTuple
 
 import chain_state
+import chathold
 import coord
 import dispatch
 import driver
@@ -141,7 +142,7 @@ def _decision_titles(conn, iid):
     return out
 
 
-def gather(conn, iid, old, *, tail=transcript.tail_rows, path_for=transcript.path_for, git=None, handoff=None,
+def gather(conn, iid, old, *, tail=transcript.tail_rows, path_for=transcript.path_sure, git=None, handoff=None,
            current=None):
     """인계문 재료 — `old` 는 `sessguard.live_bound` 행(끌 옛 세션). 읽기만 한다. 칸 하나가 실패해도 빈 값으로 지어진다.
     `n` 은 옛 세션의 회차 번호(정보 면 타임라인과 같은 수, `sessionchat._round_n`)다."""
@@ -338,12 +339,30 @@ def _refuse(code):
     return 409, {"error": REFUSE[code], "code": code}
 
 
+def _away(conn, iid, registry):
+    """이 이슈의 산 세션 가운데 하나라도 다른 PC 에 있거나, 끈 뒤에 `check_start` 가 다른 PC 때문에 띄우기를 거절할 이슈면 (코드, 응답), 아니면
+    None(이슈 #20676). 하나라도 끄기 전에 묻는다 — 끄고 나서 거절을 받으면 세션만 잃는다. 다른 PC 의 거울이 없으면 SQL 이 없다."""
+    try:
+        if not sessguard.has_far():
+            return None
+        rows = (registry or sessguard.registry_rows)()
+        pc, why = sessguard.stop_elsewhere(conn, iid, rows, sessguard.live_bound(conn, iid, rows))
+        if not why:
+            pc, why = sessguard.start_elsewhere(conn, iid, rows)
+    except sessguard.RegistryError as e:
+        return 503, {"error": f"세션 레지스트리를 못 읽었다 — {e}"}
+    return (409, {"error": why, "elsewhere": pc, "code": "elsewhere"}) if why else None
+
+
 def refusal(conn, iid, issue, live, *, owned, waking, registry=None):
-    """넘길 수 없는 까닭 → (409, {error, code}), 넘길 수 있으면 None. 차례는 조정 이슈 → 산 세션 없음 → 사람이 띄운 세션 →
-    인계 잠금 → 깨우는 중 → 이미 넘기는 중(설계 3.1 의 1단계). 잠금을 보기 전에 `check_start` 와 같이 열린 잠금을 먼저 정리한다
+    """넘길 수 없는 까닭 → (409, {error, code}), 넘길 수 있으면 None. 차례는 조정 이슈 → 다른 PC 의 세션(`_away`) → 산 세션 없음 →
+    사람이 띄운 세션 → 인계 잠금 → 깨우는 중 → 이미 넘기는 중(설계 3.1 의 1단계). 잠금을 보기 전에 `check_start` 와 같이 열린 잠금을 먼저 정리한다
     (`resolve_leases`) — 지난 넘기기가 연 `force` 잠금은 옛 세대가 꺼졌으면 여기서 닫혀 다음 누름을 막지 않는다."""
     if coord.is_coord(issue):
         return _refuse("coord")
+    away = _away(conn, iid, registry)      # 「산 세션이 없다」보다 앞이다 — 다시 띄우기도 거절되는데 그걸 쓰라고 하게 된다
+    if away:
+        return away
     if not live:
         return _refuse("none")
     # 관제소가 이어 띄웠던 세션도 사람이 터미널에서 다시 열었으면 그 사람의 것이다(이슈 #20544)
@@ -549,7 +568,7 @@ class Deps(NamedTuple):
     post: Callable = lambda sock, body: dispatch.post_chat(sock, body)
     lookup: Callable = lambda sid: peersock.lookup(sid)
     tail: Callable = lambda path: transcript.tail_rows(path)
-    path_for: Callable = lambda sid: transcript.path_for(sid)
+    path_for: Callable = lambda sid: transcript.path_sure(sid)
     git: Callable = lambda cwd, args: _git(cwd, args)
     sock_exists: Callable = lambda path: os.path.exists(path)
 
@@ -586,7 +605,7 @@ def _enqueue_after(conn, cid):
     if row is None:
         return
     try:
-        sessionchat.enqueue_after(conn, row)
+        sessionchat.enqueue_after(conn, row, turn=sessionchat.turn_only(conn, cid))
     except (sqlite3.Error, work.Refused) as e:
         tracker.set_session_chat_state(conn, cid, "failed", reason=f"{sessionchat.AFTER_ENQUEUE_FAIL}: {e}",
                                        only_from="after")
@@ -641,11 +660,26 @@ def _olds(d):
     return got or ([(d.get("old_bg") or "", d.get("old_sid") or "")] if d.get("old_bg") else [])
 
 
+def _hold_kind(row):
+    """들고 있던 글(이슈 #20705)을 받아 둘 갈래 — 「끝난 뒤」 바람이 적힌 글만 `after`, 나머지는 틈 글이다."""
+    return "after" if row.get("reason") == "after" else "gap"
+
+
 def _move_old(conn, iid, old_sid, deps):
-    """옛 세션 앞으로 걸린 글(끝난 뒤 보내기 `after` 행, 옛 큐의 안 읽은 `sent` 행)을 받아 둔다 → [[cid, 원래 상태, old_sid]]."""
-    out = []
+    """옛 세션 앞으로 걸린 글(몇 초 들고 있는 `hold` 행, 끝난 뒤 보내기 `after` 행, 옛 큐의 안 읽은 `sent` 행)을 받아 둔다 → [[cid, 원래 상태, old_sid]].
+    들고 있던 글을 넘기는 자리(`chathold.lock`)를 잡고 고른다 — 소켓에 넣는 도중인 글은 다 들어간 뒤에 옛 큐에서 보인다. 이 자리를 잡은
+    쪽은 넘기기 일을 기다리지 않는다(끄기는 상한이 있고, 넘기기는 이 표식을 보면 받아 두고 돌아온다)."""
     if not old_sid:
-        return out
+        return []
+    with chathold.lock(iid):
+        return _move_old_rows(conn, iid, old_sid, deps)
+
+
+def _move_old_rows(conn, iid, old_sid, deps):
+    out = []
+    for r in tracker.hold_chats(conn, iid, old_sid):       # 두면 끈 옛 세션을 깨운다(이슈 #20705)
+        if tracker.repark_chat(conn, r["id"], kind=_hold_kind(r), only_from="hold"):
+            out.append([int(r["id"]), "hold", old_sid])
     for r in conn.execute("SELECT id FROM issue_session_chat WHERE issue_id=? AND sid=? AND state='after' ORDER BY id",
                           (int(iid), old_sid)).fetchall():
         if tracker.repark_chat(conn, r["id"], kind="after", only_from="after"):
@@ -668,7 +702,11 @@ def _alive(deps, bg):
 
 
 def _stop_one(bg, deps, setst):
-    """세션 하나를 끈다 — 끄기 요청(15초) → 프로세스 끝내기 → 작업 기록 지우기. 실패면 그 까닭, 꺼졌으면 None."""
+    """세션 하나를 끈다 — 끄기 요청(15초) → 프로세스 끝내기 → 작업 기록 지우기. 실패면 그 까닭, 꺼졌으면 None. 다른 PC 의 세션이면
+    끄기 요청도 안 보내고 그 까닭이다."""
+    away = sessguard.elsewhere_answer(bg=bg)
+    if away:
+        return away[1]["error"]
     ok, why = sessguard.stop_confirm(bg, stop=deps.stop, registry=deps.registry, wait_s=sessguard.STOP_WAIT_S,
                                      sleep=deps.sleep, clock=deps.clock)
     if ok:
@@ -797,13 +835,18 @@ def _fail_stop(conn, iid, rid, d, why, deps, *, fail="stop"):
     stored = _guarded("표식 내리기", tracker.relay_set, conn, rid, "failed", fail=fail, why=why, keep=keep)
     if first and stored:
         _guarded("첫 글 거두기", tracker.drop_parked_chat, conn, iid, first)
+    held = False
     for cid, st, sid in d.get("moved") or ():
         if st == "after":
             if _guarded("끝난 뒤 보내기 되돌리기", tracker.unpark_chat, conn, cid, sid=sid, state="after"):
                 _guarded("끝난 뒤 보내기 다시 걸기", _enqueue_after, conn, cid)
+        elif st == "hold":
+            held = _guarded("들고 있던 글 되돌리기", chathold.restore, conn, iid, cid, sid) or held
         else:
             _guarded("큐 글 되돌리기", tracker.unpark_chat, conn, cid, sid=sid, state="sent")
     _guarded("기록 줄", tracker.add_log, conn, iid, f"{FAIL_TAG} {STAGE_NAME[fail]} — {why}")
+    if held and tracker.parked_chats(conn, iid):           # 틈 글보다 먼저 보낸 글이다
+        _guarded("들고 있던 글 먼저 넘기기", chathold.flush, conn, iid)
     for _bg, sid in _olds(d):              # 틈 글 — 산 세션이 하나라도 있으면 그리로
         try:
             reg = deps.lookup(sid) if sid else None
@@ -866,6 +909,8 @@ def _run(conn, row, deps):
                 setst(stage[0], brief=brief, brief_len=len(brief))
             if why := driver.refusal(conn, iid):     # 누른 뒤에 구동기가 깨졌다 — 끄기 앞에서 한 번 더 묻는다(이슈 #20632)
                 raise _Fail("stop", why)
+            if away := _away(conn, iid, deps.registry):     # 누른 뒤에 그 PC 가 끊겼거나 세션이 거기서 떴다
+                raise _Fail("stop", away[1]["error"])
             d["moved"] = []
             for _bg, sid in olds:
                 d["moved"] += _move_old(conn, iid, sid, deps)
@@ -942,7 +987,7 @@ MARK_RETRY = "새 세션으로 넘기는 중 — 새 세션이 뜬 뒤 다시 �
 RECOVER_WHY = "콘솔이 다시 떴다"
 
 
-def park_send(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=(), *, resend_of=None):
+def park_send(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=(), *, resend_of=None, once=""):
     """넘기는 중에 보낸 글(`sessionchat.send`) → (코드, 응답). 옛 세션을 깨우거나 그 소켓에 보내지 않고 첨부를 저장해 받아 둔
     `gap` 행으로 둔다 — 넘기기 일이 새 세션에 넘긴다. 받아 두는 사이에 넘기기가 끝났으면(끝난 뒤 훑기를 지났을 수 있다) 지금
     넘긴다(못 넘기면 5분 점검이 넘긴다). `resend_of`(다시 보내기)는 받아 둔 행에 실린다 — 옛 행이 「다시 보냈다」가 되어 한 번
@@ -951,10 +996,20 @@ def park_send(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=(), *, re
         row_fids = sessionchat._attach(conn, iid, mid, text, ok_imgs, ok_files, old, now, reuse=reuse)[0]
     except sessionchat._SAVE_ERRORS as e:
         return sessionchat._save_fail(e)
-    cid = tracker.park_chat(conn, iid, mid, text, row_fids, kind="gap", resend_of=resend_of)
+    cid = tracker.park_chat(conn, iid, mid, text, row_fids, kind="gap", resend_of=resend_of, once=once)
     if not tracker.relay_active(conn, iid):
         _guarded("늦은 틈 글 넘기기", _deliver_issue, conn, iid, Deps())
     return 200, {"ok": True, "state": "held", "mid": mid, "chat_id": cid, "parked": 1}
+
+
+def park_row(conn, iid, row):
+    """넘기는 중에 때가 된 들고 있던 글(이슈 #20705)을 받아 둔다 → 받아 뒀나(그새 취소했으면 False). `park_send` 와 같이 그 사이
+    넘기기가 끝났으면 지금 넘긴다."""
+    if not tracker.repark_chat(conn, row["id"], kind=_hold_kind(row), only_from="hold"):
+        return False
+    if not tracker.relay_active(conn, iid):
+        _guarded("늦은 틈 글 넘기기", _deliver_issue, conn, iid, Deps())
+    return True
 
 
 def _deliver_issue(conn, iid, deps):
@@ -1062,7 +1117,7 @@ def _spawn_deliver(iid, bg):
 
 def preview(conn, iid, *, registry=None, deps=None):
     """확인 칸 재료(`GET /issues/<id>/relay-now/preview`) → (코드, 응답). 지금 지을 인계문과 칸 표, 옛·새 회차, 일하는 중인지,
-    새 세션이 뜰 모델 라벨. 읽기만 한다 — 표식도 행도 쓰지 않는다. 산 세션이 없으면 409 `none`."""
+    새 세션이 뜰 모델 라벨. 읽기만 한다 — 표식도 행도 쓰지 않는다. 산 세션이 없으면 409 `none`, 다른 PC 의 세션이면 409 `elsewhere`."""
     import talkacts                # 늦은 import — 화면 라벨 자리에서만
     deps = deps or Deps()
     if registry is not None:
@@ -1075,6 +1130,9 @@ def preview(conn, iid, *, registry=None, deps=None):
     except sessguard.RegistryError as e:
         return 503, {"error": f"세션 레지스트리를 못 읽었다 — {e}"}
     live = sessguard.live_bound(conn, iid, rows)
+    away = _away(conn, iid, deps.registry)
+    if away:
+        return away
     if not live:
         return _refuse("none")
     old = live[0]                      # `handle_post` 와 같은 세션으로 짓는다

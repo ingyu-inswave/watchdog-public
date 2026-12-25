@@ -106,7 +106,7 @@ def test_deccard_hash_reads_option():
                "var window = {addEventListener: noop};\n")
     expr = ("['#dec', '#dec-12', '#dec-12-o2', '#dec-12-o', '#deck', '#dec-12-o2x', '']"
             ".map(function(h){ return window.esqDecCard.hashOf(h); })")
-    p = subprocess.run([node, "-"], input=harness + str(ui.DECCARD_JS) + "\nconsole.log(JSON.stringify(" + expr + "));",
+    p = subprocess.run([node, "-"], input=harness + str(ui.DECSEND_JS) + "\n" + str(ui.DECCARD_JS) + "\nconsole.log(JSON.stringify(" + expr + "));",
                        capture_output=True, text=True, timeout=30)
     assert p.returncode == 0, p.stderr
     assert json.loads(p.stdout.strip().splitlines()[-1]) == [

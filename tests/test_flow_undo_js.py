@@ -1,7 +1,7 @@
 """동작 판이 열린 동안(이슈 #20145 작업 4, 판단 40·41·42) — 서버가 그린 진짜 판과 행을 실제 브라우저에서 web/flow.js 로 돌린다.
 
-- 안 낸 글: 기록 칸의 글과 고른 결정 보기는 닫기·Esc·다른 행의 점 셋·들어갔다 오기를 묻지 않고 넘어 이슈마다 그 탭에 남는다
-  (`sessionStorage['wd:pd:<번호>']`). 다시 열면 그대로이고 「기록 쓰기」 줄에 「쓰던 글 있음」이 선다. 기록을 내면 그 글이 지워진다. 폰 시트의
+- 안 낸 글: 기록 칸의 글과 고른 결정 보기는 닫기·Esc·다른 행의 점 셋·들어갔다 오기를 묻지 않고 넘어 이슈마다 이 기기에 남는다
+  (글은 web/keep.js 의 `issue-log:<번호>`, 보기는 web/decsend.js 의 `talk:dc:<번호>`, 이슈 #20683). 다시 열면 그대로이고 「기록 쓰기」 줄에 「쓰던 글 있음」이 선다. 기록이 거절되면 그 글이 남는다. 폰 시트의
   고른 보기도 같다.
 - 되돌리기: 판에서 누른 완료·보관은 행을 빼고 판을 닫고 10초 「되돌리기」 알림을 세운다. 고정·해제와 상태 바꾸기는 판이 그 행을 따라간다.
   「다음으로」는 폼대로 낸다(되돌리기 없음). 서버가 거절하면 그 글이 알림으로 서고 행과 판이 그대로다. 폰 시트의 완료도 같다.
@@ -89,7 +89,8 @@ async function write(page, text){
   await page.evaluate(() => { document.querySelector('[data-pane=detail] [data-pl=log]').open = true; });
   await page.fill(LOG + ' textarea', text);
 }
-const stored = (page, id) => page.evaluate((id) => JSON.parse(sessionStorage.getItem('wd:pd:' + id) || 'null'), id);
+const stored = (page, id) => page.evaluate((id) => { const g = window.wdKeep.get('issue-log:' + id); return g && g.v; }, id);
+const picks = (page, id) => page.evaluate((id) => Object.values(JSON.parse(localStorage.getItem('talk:dc:' + id) || '{}')).map((d) => d.sel), id);
 const toast = (page) => page.evaluate(() => { const t = document.querySelector('.nx-toast'); return t ? [t.querySelector('span').textContent, !!t.querySelector('button')] : null; });
 const shown = (page, id) => page.evaluate((id) => { const r = document.querySelector(`[data-pane=list] [data-key="issue-${id}"]`); return !!r && r.getClientRects().length > 0; }, id);
 const sel = (page) => page.evaluate(() => [...document.querySelectorAll('[data-pane=list] .sel[data-key]')].map((r) => r.getAttribute('data-key')));
@@ -119,7 +120,7 @@ try {
     /* 거르기가 빼면 글이 있어도 닫는다 — 글은 남는다 */
     await panel(page, P.plain); await write(page, '거르기 앞');
     await page.evaluate((id) => { document.querySelector(`[data-key="issue-${id}"]`).hidden = true; window._wfFollow(); }, P.plain);
-    out.filtered = [await isOpen(page), (await stored(page, P.plain)).log];
+    out.filtered = [await isOpen(page), (await stored(page, P.plain)).text];
     await page.evaluate((id) => { document.querySelector(`[data-key="issue-${id}"]`).hidden = false; }, P.plain);
     /* 들어갔다 오기(리뷰 초점 1) */
     await panel(page, P.plain); await write(page, '들어갔다 와도');
@@ -128,10 +129,11 @@ try {
     await page.goBack(); await page.waitForSelector('[data-pane=list]'); await wait(500);
     if (!(await isOpen(page))) await panel(page, P.plain);
     out.back = await draft(page);
-    /* 기록을 내면 그 글이 지워진다 — 고른 보기는 그 이슈 몫이라 남는다 */
+    /* 기록을 냈는데 그 자리에서 그린 답이 왔다(여기 가짜 서버) — 받아진 것이 아니라 글이 남는다. 받아져 지워지는 쪽은 진짜 콘솔로 잰다
+       (tests/test_decision_draft_js.py). 고른 보기는 그 이슈 몫이라 어느 쪽이든 남는다 */
     await page.evaluate(() => { document.querySelector('[data-pane=detail] [data-pl=log]').open = true; });
     await page.click(LOG + ' button[type=submit]'); await page.waitForLoadState('load'); await page.waitForSelector('[data-pane=list]');
-    out.sent = [await stored(page, P.plain), !!(await stored(page, P.ask))];
+    await wait(200); out.sent = [await stored(page, P.plain), await picks(page, P.ask)];
     out.errs = errs; await ctx.close(); }
 
   /* 완료 — 행이 빠지고 판이 닫히고 되돌리기, 되돌리면 행이 돌아온다 */
@@ -253,12 +255,12 @@ def test_panel_keeps_drafts_and_undoes_what_it_did_in_a_browser(scene):
     plain, ask, other = ids["plain"], ids["ask"], ids["other"]
     assert got["errs"] == [] and got["sheetErrs"] == []
     # 안 낸 글(판단 40)
-    assert got["escClosed"] and got["esc"] == ["쓰던 기록", True] and got["storedLog"] == {"log": "쓰던 기록"}
+    assert got["escClosed"] and got["esc"] == ["쓰던 기록", True] and got["storedLog"] == {"text": "쓰던 기록"}
     assert got["otherClean"] == ["", False] and got["other"] == got["x"] == ["쓰던 기록", True]
     assert got["dec"][1] and sum(got["dec"]) == 1 and got["decGo"] == "고른 대로 답하기"         # decpanel.js 가 되살린 보기를 읽었다
     assert got["filtered"] == [False, "거르기 앞"]
     assert got["went"] == f"/issues/{plain}/talk" and got["back"] == ["들어갔다 와도", True]
-    assert got["sent"] == [None, True]
+    assert got["sent"] == [{"text": "들어갔다 와도"}, [{"opt": "2"}]]
     # 완료(판단 41·42) — 보낸 칸은 끝난 방식과 그릴 때의 상태다
     post = got["done"].pop("post")
     assert post[0] == f"/issues/{plain}/state" and {k: post[1][k] for k in ("state", "end", "was", "fmt", "token")} == {

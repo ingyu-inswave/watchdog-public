@@ -1,7 +1,8 @@
 """미리 짓기 프로세스 `prebuild_worker.py`(이슈 #20060 판 3 작업 4).
 
-- 같은 본문 — 대상 화면마다 콘솔 안 `render_target` A → 짓기 프로세스 B → 다시 A′. A == A′ 일 때만 B 와 견준다(분 경계·
-  첫 그리기의 캐시 데우기로 A 가 흔들리면 한 번 더). 짓기 프로세스는 이 시험과 같은 임시 DB·캐시 자리를 보고, 시험 격리
+- 같은 본문 — 대상 화면마다 콘솔 안 `render_target` A → 짓기 프로세스 B → 다시 A′. A == A′ 일 때만 B 와 견준다(분 경계로
+  A 가 흔들리면 다시). 캐시는 데워 두고 두 프로세스의 캐시 시계를 같은 때에 세운다(이슈 #20719 — 세션 목록의 신선 기한 10초가
+  콘솔 그리기와 짓기 사이에 지나 짓기 쪽만 `stale` 을 냈다). 짓기 프로세스는 이 시험과 같은 임시 DB·캐시 자리를 보고, 시험 격리
   (루트 conftest 의 autouse 가 이 프로세스에서 덮은 값)를 같은 값으로 덮은 채 뜬다(`_BOOT`) — 덮는 값은 그리기 입력의 몫이지
   짓기 프로세스의 동작이 아니다.
 - 틀 — 첫 틀은 지문, 꼴이 틀린 요청은 `ok: false` 로 답하고 계속 받는다, EOF 면 0 으로 나간다. 이것들은 덮지 않은 진짜
@@ -12,7 +13,6 @@
 import copy
 import json
 import os
-import re
 import sqlite3
 import struct
 import subprocess
@@ -31,7 +31,7 @@ import prebuild_worker
 import repos
 import tracker
 import ui
-from helpers import LiveConsole
+from helpers import LiveConsole, drawn_between, freeze_ages, other_lines, same_body, settle_caches, still
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(REPO, "prebuild_worker.py")
@@ -46,8 +46,10 @@ sys.path.insert(0, os.environ["PB_REPO"])
 import prebuild_worker as pw
 fin, fout = pw._claim_stdio()
 pw.isolate()
-import importlib
-import config, links, merge_queue, merge_worker, notify, ui
+import importlib, time, types
+import cache, config, links, merge_queue, merge_worker, notify, ui
+if os.environ.get("PB_CACHE_NOW"):       # 부른 시험이 캐시 시계를 세웠으면(`helpers.freeze_ages`) 여기도 같은 때에 세운다
+    cache.time = types.SimpleNamespace(time=lambda now=float(os.environ["PB_CACHE_NOW"]): now, sleep=time.sleep, monotonic=time.monotonic)
 ui._page_token = lambda: ""
 notify.sink_health = lambda conn, now=None: None
 notify._now = lambda: "2026-08-27T12:00:00"
@@ -96,6 +98,7 @@ class Worker:
         env = dict(os.environ, WATCHDOG_TRACKER_DB=tracker.DB_PATH, WATCHDOG_CACHE_DIR=cache.CACHE_DIR,
                    PB_REPO=REPO)
         if boot:
+            env["PB_CACHE_NOW"] = "" if cache.time is time else repr(cache.time.time())
             env["PB_PATCH"] = json.dumps(_patch_values())
             env["PB_MERGE_REPOS"] = json.dumps(copy.deepcopy(dict(config.MERGE_REPOS)))
             argv = [sys.executable, "-c", _BOOT]
@@ -150,7 +153,7 @@ class Worker:
 
 @pytest.fixture
 def env(monkeypatch):
-    """`test_render_target.env` 와 같은 바탕 — 이슈 하나, 데운 세션 캐시, 감시기 없음, 갱신 걸기 막음. 내 메뉴 manifest 는
+    """`test_render_target.env` 와 같은 바탕 — 이슈 하나, 데운 세션 캐시, 감시기 없음, 갱신 걸기 막음, 나이를 안 먹는 캐시. 내 메뉴 manifest 는
     플러그인을 실은 뒤의 모집단으로 맞춘다(기동의 `mymenu.warm` 꼴 — 짓기 프로세스도 `warm` 에서 그렇게 한다)."""
     monkeypatch.setattr(changes, "_W", None)
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
@@ -164,7 +167,7 @@ def env(monkeypatch):
     finally:
         conn.close()
     saved = dict(console._agents_cache)
-    console._agents_cache.update(rows={ROW["id"]: ROW}, at=time.time(), err=None)
+    console._agents_cache.update(rows={ROW["id"]: ROW}, at=freeze_ages(monkeypatch), err=None)
     try:
         yield iid
     finally:
@@ -180,21 +183,13 @@ def _keys(iid):
     return plain + slots + [("/issues", "/watchdog/c/alice", True, None), ("/merge", "/watchdog/c/alice", False, None)]
 
 
-def _still(body):
-    """머지 띠의 지금 시각(`data-mpnow`, epoch 초)만 지운 본문 — 바쁜 기계에서는 그리기 한 번이 1초를 넘어 세 번 다 흔들린다."""
-    return re.sub(r'data-mpnow="\d+"', 'data-mpnow="0"', body)
-
-
-def _first_diff(a, b):
-    i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
-    return f"@{i}: 콘솔 {a[max(0, i - 80):i + 120]!r}\n짓기 {b[max(0, i - 80):i + 120]!r}"
-
-
 def _warm_routes(iid):
-    """라우트를 한 번씩 지나 캐시 파일을 채운다(콘솔의 첫 방문 꼴 — 짓기 프로세스는 캐시를 채우지 않는다)."""
+    """라우트를 한 번씩 지나 캐시 파일을 채운다(콘솔의 첫 방문 꼴 — 짓기 프로세스는 캐시를 채우지 않는다). 뒤에서 채우는 것은
+    끝날 때까지 기다린다."""
     with LiveConsole() as lc:
         for path, _p, _c, _s in _keys(iid):
             assert lc.get(path)[0] == 200, path
+    settle_caches()
 
 
 def test_worker_body_is_console_body(env, tmp_path):
@@ -204,18 +199,20 @@ def test_worker_body_is_console_body(env, tmp_path):
     try:
         assert w.first == {"fp": prebuild_worker.fingerprint()}
         for key in _keys(iid):
-            for _ in range(3):
-                ctx = console.target_ctx(key)
-                a = console.render_target(key, ctx)
-                b = w.ask(key, ctx)
-                a2 = console.render_target(key, ctx)
-                if (a[0], _still(a[1])) == (a2[0], _still(a2[1])):
-                    break
-            else:
-                pytest.fail(f"직접 그리기가 세 번 다 흔들렸다: {key}")
-            assert b["ok"], (key, b.get("error"), w.stderr())
-            assert (b["code"], b["fp"], b["stale"]) == (a[0], w.first["fp"], []), key
-            assert _still(b["body"]) == _still(a[1]), f"{key}\n{_first_diff(_still(a[1]), _still(b['body']))}"
+            answers = []
+
+            def direct(key=key):
+                code, body = console.render_target(key, console.target_ctx(key))
+                return code, still(body)
+
+            def built(key=key, answers=answers):
+                b = w.ask(key, console.target_ctx(key))
+                assert b["ok"], (key, b.get("error"), w.stderr())
+                answers.append(b)
+                return b["code"], still(b["body"])
+            a, got = drawn_between(direct, built, key)
+            assert (answers[-1]["fp"], answers[-1]["stale"]) == (w.first["fp"], []), key
+            same_body(a, got, key)
         rss = w.rss_kb()
         print(f"\n[짓기 프로세스 RSS] 대상 {len(_keys(iid))}개를 지은 뒤 VmRSS {rss} kB ({rss / 1024:.1f} MB)")
         assert rss < RSS_LIMIT_KB
@@ -264,7 +261,7 @@ def test_worker_follows_first_registration_without_restart(env, tmp_path, monkey
         assert got["ok"], (got.get("error"), w.stderr())
         # 본문 전체 같음은 재지 않는다 — 상대 시각(「n분 전」)이 두 번 그리는 사이 분을 넘기면 갈린다(부하 아래 흔들림 실측)
         assert f"first <code>{link}</code>" in got["body"] and "등록되지 않은 저장소" not in got["body"], \
-            _first_diff(want, got["body"])
+            other_lines(want, got["body"], ("콘솔", "짓기"))
     finally:
         w.kill()
 

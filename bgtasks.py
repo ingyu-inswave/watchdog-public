@@ -18,6 +18,7 @@ import threading
 import time
 import zlib
 
+import mirror
 import transcript
 
 FILES_MAX = 256                    # 기억하는 기록 파일 수 — 넘으면 오래 안 본 세션부터 통째로 버린다
@@ -433,12 +434,12 @@ _CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _UTF8_REST = bytes(range(0x80, 0xc0))      # 여러 바이트 글자의 둘째 바이트부터
 
 
-def _open_at(sid, name, path):
-    """`path` 의 실제 자리가 `TMP_ROOT/<프로젝트>/<sid>/tasks/<name>` 인 보통 파일이면 연 fd, 아니면 None. 자리를 본 뒤 여는 사이에
+def _open_at(sid, name, path, top=None):
+    """`path` 의 실제 자리가 `<top>/<프로젝트>/<sid>/tasks/<name>`(`top` 의 기본은 `TMP_ROOT`)인 보통 파일이면 연 fd, 아니면 None. 자리를 본 뒤 여는 사이에
     링크로 바뀌어도 안 따라가게, 뿌리부터 한 칸씩 앞 폴더의 fd 에서 링크를 안 따라가며 열고 보통 파일인지는 연 fd 로 본다."""
     fd = None
     try:
-        root = os.path.realpath(TMP_ROOT)
+        root = os.path.realpath(top or TMP_ROOT)
         parts = os.path.relpath(os.path.realpath(path), root).split(os.sep)
         if len(parts) != 4 or parts[0] == os.pardir or parts[1:] != [sid, "tasks", name]:
             return None
@@ -460,23 +461,40 @@ def _open_at(sid, name, path):
 
 def _open_out(task):
     """작업의 출력 파일 fd 또는 None. 기록에 자리가 없으면(지켜보기) 세션 번호로 찾는다 — 워크트리로 옮긴 세션은 임시 폴더의 프로젝트
-    이름이 기록 폴더의 이름과 다르다."""
+    이름이 기록 폴더의 이름과 다르다. 이 PC 에 없으면 다른 PC 의 거울에서 찾는다(이슈 #20676)."""
     name = task["id"] + ".output"
     paths = [task["out"]]
     if not task["out"]:
-        try:
-            paths = [os.path.join(TMP_ROOT, d, task["sid"], "tasks", name) for d in sorted(os.listdir(TMP_ROOT))]
-        except OSError:
-            return None
-        paths = [p for p in paths if os.path.lexists(p)]
-    return next((fd for fd in (_open_at(task["sid"], name, p) for p in paths) if fd is not None), None)
+        paths = [p for p in _under(TMP_ROOT, task["sid"], "tasks", name) if os.path.lexists(p)]
+    fd = next((fd for fd in (_open_at(task["sid"], name, p) for p in paths) if fd is not None), None)
+    if fd is not None:
+        return fd
+    return next((fd for top in _far_tmps(task["sid"]) for p in _under(top, task["sid"], "tasks", name)
+                 if (fd := _open_at(task["sid"], name, p, top)) is not None), None)
+
+
+def _under(top, *parts):
+    """`<top>/<프로젝트>/<parts…>` 들, 프로젝트 이름 순. `top` 을 못 읽으면 빈 목록."""
+    try:
+        return [os.path.join(top, d, *parts) for d in sorted(os.listdir(top))]
+    except OSError:
+        return []
+
+
+def _far_tmps(sid):
+    """다른 PC 의 거울에서 작업 출력이 있는 자리들(`<거울>/<PC>/tasks`, 그 아래는 `TMP_ROOT` 와 같은 꼴). 이 PC 에서 도는 세션이면 없다."""
+    try:
+        tops = [os.path.join(mirror.root(), pc, "tasks") for pc in mirror.pcs() if pc != mirror.LOOP]
+    except mirror.Unreadable:
+        return []
+    if tops:
+        import sessguard        # 함수 안 — 다른 PC 가 있을 때만 쓴다
+        tops = [] if sessguard.alive_here(sid) else tops
+    return tops
 
 
 def _has_tmp(sid):
-    try:
-        return any(os.path.isdir(os.path.join(TMP_ROOT, d, sid)) for d in os.listdir(TMP_ROOT))
-    except OSError:
-        return False
+    return any(os.path.isdir(p) for p in _under(TMP_ROOT, sid)) or any(os.path.isdir(p) for top in _far_tmps(sid) for p in _under(top, sid))
 
 
 def _out_text(raw, mid):
@@ -491,7 +509,7 @@ def _out_text(raw, mid):
 
 
 def _out_of(task):
-    """→ `(out 칸 또는 None, 판 표시 재료)`. 지켜보기의 파일은 첫 줄을 쓸 때 생긴다 — 세션의 임시 폴더가 이 컴퓨터에 있으면 없는 파일은
+    """→ `(out 칸 또는 None, 판 표시 재료)`. 지켜보기의 파일은 첫 줄을 쓸 때 생긴다 — 세션의 임시 폴더가 이 컴퓨터나 거울에 있으면 없는 파일은
     아직 아무것도 안 찍은 것이다."""
     fd = _open_out(task)
     if fd is None:

@@ -7,6 +7,7 @@
      `defaultValue` 는 사람이 적은 글이라 쓸 수 없다. 저장된 값과 다른 폼에는 `data-fresh-hold` 를 달아 화면이 스스로 다시 받지 않게 한다.
    - 포커스: 답이 일러 준 자리로 간다. 답을 기다리는 사이 사람이 다른 칸으로 갔으면 뺏지 않는다.
    - 상태(`look`): 실린 뒤와 카드를 간 뒤에 물어 `.lk-slot` 을 채운다. 답 없는 서버가 있으면 몇 초 걸린다 — 그동안 화면은 다 쓸 수 있다.
+   - 기기에 남은 글(`data-draft="link:<행>"`, web/keep.js): 되살아난 폼은 행을 펴고 「여는 길」을 다시 묻는다. 받아지면 `done`, 「그만」이면 지운다.
    - `Esc`: 펼친 행을 닫고 포커스를 그 행으로 돌린다(적던 글은 남는다). 글 칸 안의 첫 `Esc` 는 셸 몫이다(칸에서 나온다). 「그만」은 적던 글을 버린다. */
 (function () {
   if (window._mylinks) return; window._mylinks = 1;
@@ -16,6 +17,7 @@
   var LOST = '관제소의 답을 받지 못했다. 잠시 뒤 다시 누른다.';
   var base = {}, ways = {}, sending = {}, tail = Promise.resolve(), lookNo = 0, lookT = 0, typeT = {};
 
+  function keep(fn) { if (window.wdKeep) fn(window.wdKeep); }           // 셸 번들은 이 파일보다 늦게 실린다
   function each(list, f) { Array.prototype.forEach.call(list, f); }
   function links() { return document.getElementById('sec-links'); }
   function slotOf(f) { return f.getAttribute('data-form'); }
@@ -36,7 +38,10 @@
       r.checked = r.value === via;
     });
   }
-  function put(f, v, saved) { f.elements.name.value = v.name; f.elements.url.value = v.url; setVia(f, v.via, saved); }
+  function put(f, v, saved) {
+    ['name', 'url'].forEach(function (n) { if (saved) f.elements[n].defaultValue = v[n]; f.elements[n].value = v[n]; });
+    setVia(f, v.via, saved);
+  }
   function getWay(f) { return {hidden: f.querySelector('.lk-wayf').hidden, plain: f.querySelector('.lk-plain').textContent}; }
   function putWay(f, w) { f.querySelector('.lk-wayf').hidden = w.hidden; f.querySelector('.lk-plain').textContent = w.plain; }
   function judged(f, got) {
@@ -143,7 +148,9 @@
         if (old) { carry(old, now, was, at); keepUndo(old, now, at.undo && out.ok); }
         lookNo++;                                                         // 가는 중이던 상태 답은 옛 카드 것이다
       }
+      if (old && out.ok && at.slot) keep(function (K) { K.done(formOf(old, at.slot)); });      // 받아졌다
       if (old) old.replaceWith(now);
+      if (now.id === 'sec-links') revive();
     } else {
       var gone = document.getElementById(at.id), chip = document.querySelector('[data-set-toc] a[href="#' + at.id + '"]');
       if (gone) gone.remove();
@@ -204,7 +211,7 @@
     var f = b.closest('.lk-form'), u = f.elements.url;
     u.value = b.getAttribute('data-u');
     b.closest('.lk-err').remove(); cleanErr(u);
-    typed(f); u.focus();
+    u.dispatchEvent(new Event('input', {bubbles: true})); u.focus();      // 손으로 친 것과 같은 길 — 기기에도 적힌다
   }
   function cancel(f) {
     var slot = slotOf(f), d = f.closest('details');
@@ -212,6 +219,7 @@
     each(f.querySelectorAll('.lk-err'), function (n) { n.remove(); });
     cleanErr(f.elements.name); cleanErr(f.elements.url);
     if (base[slot]) put(f, base[slot], true);
+    keep(function (K) { K.del(f.getAttribute('data-draft')); });
     putWay(f, ways[slot] || {hidden: true, plain: f.querySelector('.lk-plain').textContent});
     hold(f);
     shut(d);
@@ -236,6 +244,23 @@
     if (!f) return;
     if (e.target.name === 'url') typed(f); else hold(f);
   });
+
+  /* 되살아난 폼 — 접힌 행에 글이 숨지 않게 펴고, 사건 없이 바뀐 칸에 붙들기와 「여는 길」을 맞춘다 */
+  function revive() {
+    var card = links();
+    if (!card) return;
+    keep(function (K) { K.restore(card); });
+    each(card.querySelectorAll('.lk-form'), function (f) {
+      if (!f.querySelector('.kp-line')) return;
+      typed(f);
+      var d = f.closest('details');
+      if (d && !card.querySelector('details[open]')) d.open = true;
+    });
+  }
+  root.addEventListener('click', function (e) {                           // 「비우기」 — 단추가 사건을 멈춰서 먼저 듣는다
+    var x = e.target.closest && e.target.closest('.lkc .kp-x'), f = x && x.closest('.lk-form');
+    if (f) setTimeout(function () { typed(f); }, 0);
+  }, true);
 
   /* ── 실린 뒤 채우기 ── */
   function setSlot(li, name, html) {
@@ -281,5 +306,8 @@
     if (K0.takeEsc(e)) shut(d);
   });
 
-  if (links()) { learn(links()); look(0); }
+  if (links()) {
+    learn(links()); look(0);
+    if (window.wdKeep || document.readyState !== 'loading') revive(); else document.addEventListener('DOMContentLoaded', revive);
+  }
 })();

@@ -26,9 +26,9 @@ def iid(conn):
 
 
 def test_old_db_gets_voice_columns_at_the_end():
-    """옛 DB 도 connect 한 번으로 세 칸이 끝에 같은 차례로 붙는다."""
+    """옛 DB 도 connect 한 번으로 세 칸이 같은 차례로 붙는다. 뒤의 둘은 나중에 더한 글끼리의 관계다(이슈 #20705)."""
     c = tracker.connect()
-    for col in reversed(NEW):
+    for col in reversed((*NEW, "fate", "fate_row")):
         c.execute(f"ALTER TABLE issue_session_chat DROP COLUMN {col}")
     c.commit()
     c.close()
@@ -37,8 +37,9 @@ def test_old_db_gets_voice_columns_at_the_end():
         info = list(c.execute("PRAGMA table_info(issue_session_chat)"))
     finally:
         c.close()
-    assert [(r["name"], r["type"], r["notnull"]) for r in info[-4:]] == [
-        ("via", "TEXT", 1), ("voice_dur", "INTEGER", 1), ("stt_then", "TEXT", 1), ("stt_ratio", "REAL", 1)]
+    assert [(r["name"], r["type"], r["notnull"]) for r in info[-6:]] == [
+        ("via", "TEXT", 1), ("voice_dur", "INTEGER", 1), ("stt_then", "TEXT", 1), ("stt_ratio", "REAL", 1),
+        ("fate", "TEXT", 1), ("fate_row", "INTEGER", 0)]
 
 
 def test_plain_text_row_has_empty_voice_columns(conn, iid):
@@ -53,8 +54,8 @@ def test_stt_row_is_not_sent_nor_kept(conn, iid):
     assert tracker.session_chats(conn, iid, sd.SID) == [] == tracker.talk_chats(conn, iid)
     assert tracker.pre_chats(conn, iid) == []
     assert tracker.pre_count(conn, iid) == 1
-    assert tracker.CHAT_PRE_STATES == ("kept", "sched", "stt") and chatsched.PRE == ("kept", "sched")
-    assert tracker.CHAT_NOT_PRE == "(state NOT IN ('kept','sched','stt') AND NOT (state='failed' AND voice_dur>0 AND text=''))"
+    assert tracker.CHAT_PRE_STATES == ("kept", "sched", "hold", "stt") and chatsched.PRE == ("kept", "sched")
+    assert tracker.CHAT_NOT_PRE == "(state NOT IN ('kept','sched','hold','stt') AND NOT (state='failed' AND voice_dur>0 AND text=''))"
     assert tracker.set_session_chat_pre(conn, cid, iid, state="kept", due="", reason="", only_from="stt",
                                         only_due="") == 0
 

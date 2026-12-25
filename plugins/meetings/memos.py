@@ -369,7 +369,7 @@ def render_list_page(token):
     form = (
         f'<details class="card"{"" if items else " open"}>'
         f'<summary>{ui.icon("edit_note")} 텍스트로 메모 등록</summary>'
-        f'<form action="{ui.base()}/memos/upload" method="post">'
+        f'<form action="{ui.base()}/memos/upload" method="post" data-draft="memo-paste">'
         f'{ui.hidden("token", token)}'
         '<input type="hidden" name="source" value="paste">'
         '<input type="text" name="title" placeholder="제목 (비우면 음성 메모)">'

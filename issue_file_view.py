@@ -127,13 +127,13 @@ def _upload(iid, form_fields, form_files, once=False):
 
 def handle_note(iid, fid, form):
     """POST /issues/<id>/file/<fid>/note — 첨부 설명 고치기(이슈 #1288). 빈 값은
-    설명 지우기다(이름만 보이던 예전 모양으로 돌아간다). 없는 fid 는 조용히
-    상세로 — 삭제와 같은 계약(이미 지워진 첨부를 다른 탭에서 고친 경우)."""
+    설명 지우기다(이름만 보이던 예전 모양으로 돌아간다). 그새 지워진 첨부면
+    적은 글을 보이며 거절한다 — 상세로 돌려보내면 받아진 것으로 읽혀 글이 말없이 사라진다(이슈 #20683)."""
     note = (form.get("note") or [""])[0]
     try:
         conn = tracker.connect()
         try:
-            tracker.set_file_note(conn, iid, fid, note)
+            saved = tracker.set_file_note(conn, iid, fid, note)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -141,7 +141,14 @@ def handle_note(iid, fid, form):
             "이슈", ui.alert("저장하지 못했다", str(e) or e.__class__.__name__,
                            "다시 시도해라 — 아무것도 바뀌지 않았다.")
             + _back(iid), active="/issues"), ""
+    if not saved:
+        return 404, ui.page("이슈", note_gone(note) + _back(iid), active="/issues"), ""
     return 200, "", f"/issues/{int(iid)}#file{int(fid)}"
+
+
+def note_gone(note):
+    """그새 지워진 첨부의 설명을 저장하려 했다 — 적은 글을 보여 베껴 갈 수 있게 한다. 프로젝트 첨부도 쓴다."""
+    return ui.alert("그새 지워진 첨부다", "설명을 저장하지 않았다." + (f" 적은 글: {note.strip()}" if note.strip() else ""), "")
 
 
 def _result_page(iid, results):
@@ -157,7 +164,7 @@ def _result_page(iid, results):
         f"{len(results)}개 중 {len(ok)}개 저장 · {len(bad)}개 거절",
         "거절된 파일만 다시 고르면 된다 — 저장된 파일은 그대로 남아 있다.")
     items = "".join(
-        '<div class="row"><div class="row-main"><div class="row-name">'
+        '<div class="row"' + (f' data-up="{ui.esc(name)}"' if saved else "") + '><div class="row-main"><div class="row-name">'
         f'{ui.icon("check_circle") if saved else ui.icon("warning")} '
         f'{ui.esc(name)}'
         + (ui.pill("ok", "저장됨") if saved else ui.pill("bad", "거절")) +
@@ -265,6 +272,7 @@ UPLOAD_JS = """
     try{fd=new FormData(f);x=new XMLHttpRequest();}catch(err){return;}
     if(!x.upload)return;
     e.preventDefault();
+    var noted=f._notes&&f._notes();                  /* 지금 보내는 파일과 그 설명 — 올라간 것만 지운다 */
     var btn=f.querySelector('button[type=submit]');
     if(btn)btn.disabled=true;
     bar.hidden=false;bar.value=0;note.textContent='올리는 중… 0%';
@@ -275,7 +283,8 @@ UPLOAD_JS = """
       note.textContent='올리는 중… '+pct+'% ('+mb(ev.loaded)+'/'+mb(ev.total)+'MB)';
     };
     x.onload=function(){
-      if(x.responseURL&&x.responseURL!==f.action){if(window.wdShare&&new URL(x.responseURL).pathname===new URL(f.action).pathname.replace(/[/]file$/,''))wdShare.sent(f.getAttribute('data-share-at'));location.href=x.responseURL;return;}
+      if(x.responseURL&&x.responseURL!==f.action){if(window.wdKeep&&!wdKeep.pure.away(x.responseURL)){noted&&noted();wdKeep.done(f);}if(window.wdShare&&new URL(x.responseURL).pathname===new URL(f.action).pathname.replace(/[/]file$/,''))wdShare.sent(f.getAttribute('data-share-at'));location.href=x.responseURL;return;}
+      if(noted&&x.status===200)noted([].map.call(new DOMParser().parseFromString(x.responseText,'text/html').querySelectorAll('[data-up]'),function(r){return r.getAttribute('data-up');}));      /* 일부만 올랐다 */
       try{document.open();document.write(x.responseText);document.close();}
       catch(err){location.href=f.action;}
     };
@@ -293,7 +302,9 @@ UPLOAD_JS = """
 
 # 여러 파일 설명 칸(이슈 #1288) — **점진적 향상**이다. 파일을 둘 이상 고르면 한 칸짜리
 # 설명(`.fnote-one`)을 끄고 파일마다 칸을 세운다(`.fnote-each`). 끈 칸은 `disabled` 라
-# 제출에 안 실리므로 서버(`upload_notes`)는 파일 수와 같은 개수의 값을 받는다. JS 가
+# 제출에 안 실리므로 서버(`upload_notes`)는 파일 수와 같은 개수의 값을 받는다. 파일마다의
+# 칸은 이름이 없고 `formdata` 때 실린다 — 고른 파일은 화면을 떠나면 사라져, 그 칸의 글은 폼의
+# 초안이 아니라 파일 이름마다 기기에 남겼다가 같은 이름의 파일을 다시 고르면 세운다(이슈 #20683). JS 가
 # 없으면 한 칸이 그대로 실려 이번 제출 전부에 붙는다. 프로젝트 첨부는 한 파일씩이라
 # 이 스크립트가 없다. UPLOAD_JS 와 같은 위임 한 벌·창 표식 규칙이다.
 NOTE_JS = """
@@ -306,16 +317,39 @@ NOTE_JS = """
     var one=i.form.querySelector('input.fnote-one'),box=i.form.querySelector('.fnote-each');
     if(!one||!box)return;
     box.textContent='';
-    var n=i.files?i.files.length:0;
+    var n=i.files?i.files.length:0,K=window.wdKeep,key='file-notes:'+(i.form.getAttribute('data-draft')||'');
+    function kept(){var e=K&&K.get(key),v={};if(e)Object.keys(e.v).forEach(function(f){v[f]=e.v[f];});return v;}
+    /* 낼 때 부르면 그 순간의 파일과 설명을 쥔 함수를 준다. 그것을 부르면 올라간 파일(`up`, 없으면 모두)의 설명을 지운다 — 안 올린 파일의 것과
+       보내는 사이 고친 것은 남는다 */
+    i.form._notes=function(){
+      var was=kept(),sent=[].map.call(i.files||[],function(f){return f.name;});
+      return function(up){
+        var v=kept();
+        sent.forEach(function(f){if((!up||up.indexOf(f)>=0)&&v[f]===was[f])delete v[f];});
+        if(K)K.set(key,v);
+      };
+    };
     one.hidden=one.disabled=n>1;
     if(n<2)return;
+    var old=kept();
     for(var k=0;k<n;k++){
       var t=document.createElement('input');
-      t.type='text';t.name='note';t.maxLength=one.maxLength;
+      t.type='text';t.maxLength=one.maxLength;t.setAttribute('data-file',i.files[k].name);
       t.placeholder=i.files[k].name+' — 설명 (선택)';
-      t.value=one.value;
+      t.value=Object.prototype.hasOwnProperty.call(old,i.files[k].name)?old[i.files[k].name]:one.value;
       box.appendChild(t);
     }
+    if(K)K.own(box,true);
+    box.oninput=function(){
+      if(!K)return;
+      var v=kept();                                  /* 앞서 고른 파일의 설명도 남긴다 */
+      box.querySelectorAll('input[data-file]').forEach(function(x){var f=x.getAttribute('data-file');if(x.value)v[f]=x.value;else delete v[f];});
+      K.own(box,K.set(key,v));
+    };
+  });
+  document.addEventListener('formdata',function(e){
+    if(e.target.classList&&e.target.classList.contains('upload-form'))
+      e.target.querySelectorAll('.fnote-each input[data-file]').forEach(function(x){e.formData.append('note',x.value);});
   });
   /* 설명 칸(`#fnote-<id>`, 이슈 #20621) — 펴지면 ⋯ 를 닫고 초점을 칸에 둔다. Esc 는 접고 그 행으로 돌아간다.
      펴고 접기 자체는 `:target` 이라 스크립트가 없어도 된다 */
@@ -344,7 +378,7 @@ def note_form(action, token, note):
     label = "설명 고치기" if note else "설명 달기"
     return ('<details class="fold-inline fnote">'
             f'<summary aria-label="{label}"{ui.tip(label)}>{ui.icon("edit_note")} 설명</summary>'
-            f'<form action="{ui.url(action)}" method="post">' + ui.hidden("token", token)
+            f'<form action="{ui.url(action)}" method="post" data-draft="file-note:{ui.esc(action)}">' + ui.hidden("token", token)
             + f'<input type="text" name="note" value="{ui.esc(note)}" '
             f'maxlength="{tracker.FILE_NOTE_MAX}" '
             'placeholder="무슨 파일인지 한 줄 — 비우면 파일 이름만 보인다">'
@@ -393,7 +427,8 @@ def _card_row(token, iid, r, locked):
     return (f'<div class="att" id="file{fid}">{ui.icon("attach_file")}'
             f'<a class="att-t" href="{ui.url(f"/issues/{iid}/file/{fid}")}" download>'
             f'<span class="att-n">{ui.esc(note or r["name"])}</span><span class="att-m">{meta}</span></a>{menu}</div>'
-            f'<form class="att-note" id="fnote-{fid}" action="{ui.url(f"/issues/{iid}/file/{fid}/note")}" method="post">'
+            f'<form class="att-note" id="fnote-{fid}" action="{ui.url(f"/issues/{iid}/file/{fid}/note")}" method="post"'
+            f' data-draft="file-note:{iid}:{fid}">'
             + ui.hidden("token", token)
             + f'<input type="text" name="note" value="{ui.esc(note)}" maxlength="{tracker.FILE_NOTE_MAX}" '
             'aria-label="첨부 설명" placeholder="무슨 파일인지 한 줄 — 비우면 파일 이름만 보인다">'
@@ -414,7 +449,7 @@ def render_card(token, iid, rows, *, lock=None, alert=""):
     form = ('<details class="upw">'
             f'<summary class="btn sm ghost">{ui.icon("add")}올리기</summary>'
             f'<form class="upload-form" data-share-at="file:{int(iid)}" action="{ui.base()}/issues/{int(iid)}/file" '
-            'method="post" enctype="multipart/form-data">'
+            f'method="post" enctype="multipart/form-data" data-draft="file-up:{int(iid)}">'
             f'{ui.hidden("token", token)}'
             '<input type="file" name="file" multiple>'
             f'<input type="text" name="note" class="fnote-one" maxlength="{tracker.FILE_NOTE_MAX}" '

@@ -204,7 +204,10 @@ def test_pref_absent_fields_keep_values():
 
 
 def test_pref_digest_at_is_normalized_by_the_load_parser():
-    notifications.handle_pref({"digest_at": ["18:00,9:5,bad"]})
+    """읽는 쪽과 같은 파서로 다듬어 적는다. 못 읽는 조각이 섞이면 나머지만 적지 않고 거절한다 — 친 시각이 말없이 빠지지 않게(이슈 #20683)."""
+    assert notifications.handle_pref({"digest_at": [" 18:00 ,,18:00"]})[0] == 200
+    code, html, _to = notifications.handle_pref({"digest_at": ["12:00,9:5,bad"]})
+    assert code == 400 and "「9:5」, 「bad」" in html
     conn = tracker.connect()
     try:
         assert tracker.setting_get(conn, "notify.digest_at", None) == "18:00"

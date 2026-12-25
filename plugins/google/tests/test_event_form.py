@@ -90,3 +90,16 @@ def test_handle_event_delete_invalidates(monkeypatch):
     monkeypatch.setattr(assist, "_run", lambda argv: "ok")
     assist.handle_event_delete({"id": ["e1"], "token": ["t"]})
     assert cache.load(assist.CAL3_FRAG) is None
+
+
+def test_blank_title_is_refused_on_the_spot():
+    """돌려보내면 저장된 것처럼 보이고, 쓰던 글도 받아진 것으로 읽혀 지워진다(이슈 #20683)."""
+    code, body, loc = assist.handle_event(_f(title="  ", date="2026-08-20", location="사무실"))
+    assert code == 200 and loc == "" and "일정을 만들지 않았다" in body
+
+
+def test_event_form_keeps_what_was_typed_and_wants_a_title():
+    html = assist._event_form("tok")
+    assert 'data-draft="event"' in html
+    assert '<input type="text" name="title" placeholder="일정 제목" required>' in html
+    assert 'data-draft="inbox"' in assist._memo_card("tok")

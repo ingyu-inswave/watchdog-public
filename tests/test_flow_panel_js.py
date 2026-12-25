@@ -363,9 +363,11 @@ def seen_scene(monkeypatch, tmp_path):
     conn.commit()
 
     # 접힌 행 — 닫힌 앞 판 ca 가 열린 cb 의 행에 접힌다. 둘 다 리포트가 있고 안 봤다
-    ca, cb = new_issue(conn, "앞 판"), new_issue(conn, "뒤 판")
-    conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (ca, cb))
-    conn.execute("UPDATE issue SET state='done', done_at=? WHERE id=?", (NOW.strftime("%Y-%m-%dT%H:%M:%S"), ca))
+    # (맨 앞의 처음 이슈는 일이 안 끝나 제 행으로 떨어져 나간다, 이슈 #20657 — ca 는 가운데다)
+    c0, ca, cb = new_issue(conn, "처음"), new_issue(conn, "앞 판"), new_issue(conn, "뒤 판")
+    for up, down in ((c0, ca), (ca, cb)):
+        conn.execute("UPDATE issue SET parent_id=? WHERE id=?", (up, down))
+    conn.execute("UPDATE issue SET state='done', done_at=? WHERE id IN (?,?)", (NOW.strftime("%Y-%m-%dT%H:%M:%S"), c0, ca))
     for i in (ca, cb):
         tracker.add_report(conn, i, "구현", 1, at=(NOW - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"))
     conn.commit()

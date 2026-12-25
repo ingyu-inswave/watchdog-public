@@ -133,6 +133,24 @@ def test_log_edit_form_and_update():
     conn.close()
 
 
+def test_log_edit_of_a_deleted_log_is_refused_with_the_typed_text():
+    """그 사이 지워진 기록을 고쳐 저장했다(이슈 #20683) — 돌려보내면 받아진 것으로 읽혀 친 글이 사라진다. 그 자리에서 까닭과 글을 보인다."""
+    conn = _conn()
+    iid = _mk(conn, "댓글이슈")
+    lid = tracker.add_log(conn, iid, "원문")
+    other = tracker.add_log(conn, _mk(conn, "딴 이슈"), "딴 이슈의 기록")
+    tracker.log_delete(conn, iid, lid)
+    for gone, i, text, again in ((lid, iid, "길게 <고친> 글", True), (other, iid, "길게 <고친> 글", True), (lid, 99999, "길게 <고친> 글", False),
+                                 (lid, iid, f"{tracker.DECISION_PREFIX} <고친> 결정", False)):
+        code, body, loc = issues.handle_log_edit(i, gone, {"token": ["tok"], "text": [text]})
+        assert loc == "" and code == 200 and "저장하지 못했다" in body, (gone, i)
+        form = body[body.index(f'data-draft="log-edit:{gone}"'):]
+        assert "data-draft-redrawn" in form[:form.index(">")] and ui.esc(text) + "</textarea>" in form[:form.index("</form>")]
+        assert ("<button" in form[:form.index("</form>")]) is again, (gone, i, text)
+    assert tracker.logs(conn, iid) == []
+    conn.close()
+
+
 def test_log_edit_empty_keeps_and_returns_to_form():
     conn = _conn()
     iid = _mk(conn, "댓글이슈")

@@ -59,7 +59,7 @@ def test_entries_say_the_one_name(page):
     assert ui.icon("dictionary") in row and '<span class="l">여기서 묻기</span>' in row and "<kbd>q</kbd>" in row and 'role="menuitem"' in row
     tile = re.search(r'<button[^>]*data-d="ask"[^>]*>.*?</button>', body)[0]
     assert ui.icon("dictionary") in tile and "<span>여기서 묻기</span>" in tile and ENTRY in tile
-    assert talkdrawer.TILES[-1] == "ask", "쓰던 칸의 자리를 안 바꾼다"
+    assert talkdrawer.TILES[-2:] == ("ask", "to"), "쓰던 칸의 자리를 안 바꾼다 — 새 칸은 뒤에 붙는다"
 
 
 def test_menu_letter_hides_when_shortcuts_are_off(page, monkeypatch):

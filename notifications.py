@@ -55,7 +55,7 @@ KIND_LABEL = {"watch_fail": "감시", "watch_ok": "복구", "blocked": "막힘",
               "team_link": "팀 연결",
               "recheck": "챙길 차례",
               "work_done": "일 끝남",
-              "sched_fail": "예약 발송 실패", "voice_fail": "음성 메시지 실패",
+              "sched_fail": "글 보내기 실패", "voice_fail": "음성 메시지 실패",
               "merge_fail": "머지 실패", "notice_digest": "통지 묶음",
               "report_done": "완료 리포트", "report_ask": "확인 요청 리포트",
               "quiet_digest": "밤사이", "other": "기타"}
@@ -954,7 +954,7 @@ def _pref_form(token, pref):
         + _deliver_table(pref))
     return (
         "<details><summary>알림 설정</summary>"
-        f'<form method="post" action="{ui.base()}/notifications/pref">'
+        f'<form method="post" action="{ui.base()}/notifications/pref" data-draft="notify-pref">'
         f'{ui.hidden("token", token)}'
         f'{_lane_fieldset(pref)}'
         '<label>조용시간 <input type="time" name="quiet_from"'
@@ -1009,6 +1009,7 @@ def handle_pref(form):
     def _f(key):
         return (form.get(key) or [""])[0].strip()
 
+    bad = []
     conn = tracker.connect()
     me = auth.acting_user()          # 알림 거르기는 사람 설정이다 — 개인 모드는 같은 `setting` 표(`people.pref_set`)
     try:
@@ -1025,16 +1026,16 @@ def handle_pref(form):
         # 낮 묶음(이슈 #1231)은 **폼에 칸이 있을 때만** 쓴다 — 조용시간만 보내는 옛 탭·
         # `bin/console post` 가 저장값을 기본으로 되돌리면 안 된다. 묶음 시각은 `load_pref` 와 같은
         # 파서로 걸러 정규화해 두고, 빈 값은 「묶음 끔」으로 그대로 저장한다(없음=기본 두 칸과 다르다).
-        # 쳤는데 한 칸도 못 살리면(`bad`) 안 쓴다 — 오타가 묶음을 끄면 위 조용시간과 같은 갈래의 소실이다.
+        # 못 읽은 조각이 하나라도 있으면(`bad`) 안 쓰고 그 조각을 짚는다 — 나머지만 저장하면 친 시각이 말없이 사라진다(이슈 #20683).
         # 갈래별 받는 방식(이슈 #20415 판 2) — 칸이 실렸고 그 갈래가 받을 수 있는 방식일 때만 쓴다(나쁜 값은 버린다).
         # 통지 폰 발송(`phone_notice`) 칸은 갈래 칸이 대신해 걷었다 — 옛 탭이 실어 보내도 저장하지 않는다.
         for ln in notify.LANES:
             if f"lane_{ln}" in form and _f(f"lane_{ln}") in notify.LANE_CHOICES[ln]:
                 people.pref_set(conn, notify.LANE_KEYS[ln], me, _f(f"lane_{ln}"))
         if "digest_at" in form:
-            slots = notify.parse_digest_at(_f("digest_at"))
-            if slots or not _f("digest_at"):
-                people.pref_set(conn, "notify.digest_at", me, ",".join(slots))
+            bad = [p for p in (x.strip() for x in _f("digest_at").split(",")) if p and not notify.parse_digest_at(p)]
+            if not bad:
+                people.pref_set(conn, "notify.digest_at", me, ",".join(notify.parse_digest_at(_f("digest_at"))))
         if "deliver_form" in form:
             # 종류별 받는 방식 표(이슈 #1236, 개인 모드) — 「기본」이 아닌 줄만 적는다. 값은 줄마다 거른다(이어 붙인
             # 뒤 파싱하면 `off,merge=banner` 같은 값이 남의 줄을 만든다). 옛 음소거는 비운다 — 표가 음소거 종류를
@@ -1054,4 +1055,8 @@ def handle_pref(form):
             people.pref_set(conn, "notify.mute_kinds", me, ",".join(muted))
     finally:
         conn.close()
+    if bad:      # 돌려보내면 저장된 것으로 보인다 — 친 글은 기기에 남아 설정을 다시 펴면 선다(web/keep.js)
+        return 400, ui.page("알림", ui.alert("낮 묶음 시각만 저장하지 않았다", ", ".join(f"「{p}」" for p in bad) + " 을 시각으로 못 읽었다. 다른 칸은 저장했다.",
+                                           "12:00,18:00 처럼 적는다.")
+                            + f'<p class="meta"><a href="{ui.addr("/notifications")}">← 알림으로 돌아가기</a></p>', active="/notifications"), ""
     return 200, "", "/notifications"

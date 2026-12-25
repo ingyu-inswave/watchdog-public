@@ -18,7 +18,7 @@
      미루고 간 직후의 누름을 먹는다(이슈 #20145 판단 33).
      판은 열려 있을 때만 다시 받고, 작성칸에 안 낸 글이 남아 있으면 그대로 둔다. 판에는 세션 대화가 없다(대화 면, 이슈 #2245).
    - 거르기가 판을 연 행을 빼면 판을 닫는다(`follow`). 30초 갱신으로 빠지면 판을 두고 「목록에서 빠졌다」를 세운다(`left`).
-   - 판·시트에 쓴 기록 글과 고른 결정 보기는 이슈마다 그 탭에 남는다(`keep`·`redraft`, 판단 40). 완료·보관·고정·상태 줄은 JSON 으로 내고
+   - 판·시트에 쓴 기록 글과 고른 결정 보기는 이슈마다 이 기기에 남는다(web/keep.js·web/decpanel.js, 이슈 #20683). 완료·보관·고정·상태 줄은 JSON 으로 내고
      10초 되돌리기 알림을 세운다(판단 41·42).
    - 제목 줄 탭(작업·내가 할 일, 이슈 #20145 판 3 → #20243 판 3 → #20152 판 1)은 링크다. 갱신이 조각 뿌리의 `data-tabcount` 로 탭 옆 수를
      고치고(`tabNums`), 조각 주소는 지금 탭을 싣는다(`fq`). 탭 위 ← → 는 옆 탭으로 포커스를 옮긴다. 걷은 기술지원 탭(`/field` 로 옮겼다)의
@@ -155,7 +155,7 @@
       if (then) then();
       return true;
     }
-    var ok = false, kept = false;
+    var ok = false, kept = false, t0 = Date.now();
     /* 30초 갱신(force, 같은 행)은 사람이 패널에 들어와 있거나 쓰기 시작했거나 이미지·보기를 골랐으면 갈지 않는다 — 받기 전과
        응답 사이에 패널 조회가 수 초 걸릴 수 있어 응답 때 다시 본다(이슈 #1181 리뷰). 그런 패널은 실패해도 경고 상자로 갈지 않는다.
        방금 진단에서 닫아 「취소」가 선 판도 그렇다. force 가 'hard' 면 판 안에서 한 일이라 포커스가 있어도 간다 */
@@ -170,9 +170,10 @@
         /* 갈지 않는 패널 — 받은 것이 성한 패널 조각일 때만 결정 판이 그새 답해졌는지 본다(오류 쪽·경고 상자는 「없음」이 아니다) */
         if (held()) { kept = true; if (ok && okPanel(t)) gone(t); return; }
         var was = key === loaded ? snap(p) : null;
+        p.__asked = t0;                                   /* 청한 때 — 결정 판이 답한 결정의 초안을 가려 지운다(web/decpanel.js `sweep`) */
         p.innerHTML = t; loaded = key; p.hidden = false;
         fill(p, was);
-        if (ok && okPanel(t)) redraft(p.querySelector('[data-panel]'), id);
+        if (ok && okPanel(t)) redraft(p.querySelector('[data-panel]'));
         if (then) then();
       })
       .catch(function(){
@@ -727,84 +728,42 @@
     }
     return false;
   }
-  /* ── 안 낸 글(이슈 #20145 판단 40) ── 기록 칸의 글과 사람이 고른 결정 보기는 이슈마다 그 탭에 둔다(`wd:pd:<번호>` =
-     {log, dec: {결정 id: {on: ['이름=값'], text: {이름: 글}, note}}}). 판·시트 안에서 치거나 고를 때마다 적어 두므로 닫기·Esc·다른 행의
-     판 옮기기·들어가기·거르기가 묻지 않고 지나가도 잃지 않는다. 판이나 시트를 채울 때 되살리고, 기록을 내면 그 글을 지운다. 결정은 사람이
-     만진 폼(`data-dirty`, web/decpanel.js)만 적는다 — 서버가 미리 고른 제안은 사람이 고른 것이 아니다. 그림(파일)은 되살리지 못한다 */
-  var PD = 'wd:pd:', redrafting = false;
+  /* ── 안 낸 글(이슈 #20145 판단 40) ── 여기서 따로 적지 않는다(이슈 #20683). 기록 칸의 글은 폼의 `data-draft`(web/keep.js), 고른 결정 보기와 글과
+     파일은 결정의 초안(web/decpanel.js → `esqDecSend.draft`)이 이 기기에 남긴다. 그래서 닫기·Esc·다른 행의 판 옮기기·들어가기·거르기가 묻지 않고
+     지나간다. 여기 몫은 판을 끼운 뒤 되살리라고 이르는 것과 「기록 쓰기」 줄의 「쓰던 글 있음」이다 */
   function ssGet(k){ try { return JSON.parse(window.sessionStorage.getItem(k) || 'null'); } catch (x) { return null; } }
   function ssSet(k, v){
     try { if (v) window.sessionStorage.setItem(k, JSON.stringify(v)); else window.sessionStorage.removeItem(k); } catch (x) { /* 막힌 저장소 — 이 쪽에서만 산다 */ }
   }
   function each(box, sel, f){ Array.prototype.forEach.call(box.querySelectorAll(sel), f); }
-  function logBox(box){ return box.querySelector('[data-pl=log] textarea'); }
-  /* 지금 판·시트(box)에 쓴 것을 이슈 id 의 열쇠에 적는다. 기록 칸이 없는 시트는 적어 둔 기록 글을 그대로 둔다 */
-  function keep(box, id){
-    if (redrafting || !box || !id) return;
-    var k = PD + id, was = ssGet(k) || {}, lg = logBox(box), o = {}, dec = {};
-    each(box, 'form.dp[data-dirty]', function(f){
-      var head = null;
-      each(f, 'fieldset.dp-d[data-did]', function(d){
-        var e = {on: [], text: {}};
-        each(d, 'input[type=radio],input[type=checkbox]', function(i){ if (i.checked) e.on.push(i.name + '=' + i.value); });
-        each(d, 'textarea[name]', function(t){ if (t.value) e.text[t.name] = t.value; });
-        dec[d.getAttribute('data-did')] = e;
-        head = head || e;
-      });
-      var nt = f.querySelector('textarea[name=note]');
-      if (head && nt && nt.value) head.note = nt.value;
-    });
-    var log = lg ? lg.value : was.log;
-    if (log) o.log = log;
-    if (Object.keys(dec).length) o.dec = dec;
-    ssSet(k, o.log || o.dec ? o : null);
-    drafted(box, !!o.log);
-  }
-  /* 「기록 쓰기」 줄의 「쓰던 글 있음」 */
-  function drafted(box, on){
-    var s = box.querySelector('[data-pl=log] > summary'), m = s && s.querySelector('[data-wf-draft]');
+  function drafted(box){
+    var ta = box.querySelector('[data-pl=log] textarea'), s = box.querySelector('[data-pl=log] > summary'), m = s && s.querySelector('[data-wf-draft]'),
+        on = !!ta && !!ta.value.trim();
     if (on && s && !m) s.querySelector('.g').insertAdjacentHTML('afterend', '<small data-wf-draft>쓰던 글 있음</small>');
     else if (!on && m) m.remove();
   }
-  function fire(el, type){ el.dispatchEvent(new Event(type, {bubbles: true})); }
-  /* 적어 둔 것을 새로 그린 판·시트에 되살린다 — 고른 보기는 change 를 내어 decpanel.js 가 단추 글·고른 표지를 맞추게 한다. 그 뒤 다시
-     적어 그새 답해져 판에 없는 결정을 걷는다 */
-  function redraft(box, id){
-    var e = ssGet(PD + id);
-    if (e) {
-      redrafting = true;
-      try {
-        var lg = logBox(box);
-        if (lg && e.log && !lg.value) lg.value = e.log;
-        Object.keys(e.dec || {}).forEach(function(did){
-          var d = box.querySelector('fieldset.dp-d[data-did="' + String(did).replace(/\D/g, '') + '"]'), x = e.dec[did];
-          if (!d || !x) return;
-          each(d, 'input[type=radio],input[type=checkbox]', function(i){
-            var want = (x.on || []).indexOf(i.name + '=' + i.value) >= 0;
-            if (i.checked !== want) { i.checked = want; fire(i, 'change'); }
-          });
-          Object.keys(x.text || {}).forEach(function(n){
-            each(d, 'textarea[name]', function(t){ if (t.name === n && !t.value) { t.value = x.text[n]; fire(t, 'input'); } });
-          });
-          var f = d.closest('form'), nt = x.note && f && f.querySelector('textarea[name=note]');
-          if (nt && !nt.value) { nt.value = x.note; if (nt.closest('details')) nt.closest('details').open = true; fire(nt, 'input'); }
-        });
-      } finally { redrafting = false; }
+  /* 이 이슈 앞의 화면이 탭에 둔 기록 글(`wd:pd:<이슈>` 의 `log`)을 기기의 초안으로 한 번 옮긴다. 기기에 다른 글이 이미 있으면 덮지 않고 탭에
+     그대로 둔다 — 그 글이 받아지거나 비워진 뒤 판을 열 때 옮긴다 */
+  function carry(box){
+    var K = window.wdKeep, f = box.querySelector('[data-pl=log] form[data-draft^="issue-log:"]'), n = f && f.getAttribute('data-draft'),
+        k = n && 'wd:pd:' + n.slice(10), o = k && ssGet(k), e, t;
+    if (!k) return;
+    t = o && typeof o.log === 'string' && o.log.trim() ? o.log : '';
+    if (t) {
+      if (!K.get(n)) K.set(n, {text: t});
+      e = K.get(n);
+      if (!e || !e.v || e.v.text !== t) return;
     }
-    keep(box, id);
+    ssSet(k, null);
   }
-  ['input', 'change'].forEach(function(n){
-    document.addEventListener(n, function(e){
-      var t = e.target;
-      if (keyIid(cur) && pane().contains(t)) keep(pane().querySelector('[data-panel]'), keyIid(cur));
-      else if (sbox && sbox.contains(t)) keep(sbox, sid);
-    });
-  });
-  /* 기록을 냈다 — 그 글을 지운다(고른 결정 보기는 남는다) */
-  document.addEventListener('submit', function(e){
-    var f = e.target, id = e.defaultPrevented || !f.closest || !f.closest('[data-pl=log]') ? '' : pane().contains(f) ? keyIid(cur) : '';
-    var o = id ? ssGet(PD + id) : null;
-    if (o) { delete o.log; ssSet(PD + id, o.dec ? o : null); }
+  function redraft(box){
+    if (!box) return;
+    if (window.wdKeep) { carry(box); window.wdKeep.restore(box); }
+    drafted(box);
+  }
+  document.addEventListener('input', function(e){
+    var b = e.target.closest && e.target.closest('[data-pane=detail] [data-panel]');
+    if (b) drafted(b);
   });
 
   /* 갈지 않고 둔 패널의 결정 판 가운데 새로 받은 패널 조각(t)에 없는 것 — 그 사이 다른 곳에서 답했다(#2280 판단 85, 지금 쪽은
@@ -888,13 +847,16 @@
     });
   }
   function frag(url){
+    var t0 = Date.now();
     return fetch(url, {credentials: 'same-origin'}).then(function(res){
       if (!res.ok) throw new Error(res.status);
       return res.text();
     }).then(function(h){
-      var t = document.createElement('template');
+      var t = document.createElement('template'), n;
       t.innerHTML = h;
-      return t.content.firstElementChild;
+      n = t.content.firstElementChild;
+      if (n) n.__asked = t0;                              /* 청한 때(`load` 와 같다) */
+      return n;
     });
   }
   /* 조각 주소의 쿼리 — 거르기 칸의 글(`q`)과 지금 탭(`t`, 목록 뿌리의 서버가 그린 `data-tab`). 작업 탭이고 칸이 없거나 비면 빈 글이라
@@ -1224,7 +1186,6 @@
     if (sbox.querySelector('.sd-foot [data-dp-go]')) sbox.setAttribute('data-pri', 'answer');
     diag(sbox);
     unseenLine(sbox, sid);
-    if (sid) redraft(sbox, sid);
   }
   /* 시트는 내려가는 동안 보이므로 그 뒤에 진단을 뗀다 — 남으면 같은 id 의 폼이 둘이 되고 고른 칸이 화면 신선도(web/fresh.js)를 붙든다 */
   function sheetClose(){

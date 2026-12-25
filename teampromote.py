@@ -724,8 +724,8 @@ def mark_confirmed(conn, iid, how):
 
 
 def _ready(conn, iid, rows):
-    """올려도 되나 — 팀 조건이 사라졌거나 못 닿아 기다리던 보낸 요청(화면 보내기·화면 마킹 보내기)을 사람이 닫았으면(이슈 #20442) 줄을 지우고 거짓, 산 세션이 묶였으면 거짓(사람이 확인한 줄 `confirmed` 은
-    산 세션을 기다리지 않는다 — 이슈 #20080). 서버에 새 팀 이슈를 이미 만든
+    """올려도 되나 — 팀 조건이 사라졌거나 못 닿아 기다리던 보낸 요청(화면 보내기·화면 마킹 보내기)을 사람이 닫았으면(이슈 #20442) 줄을 지우고 거짓, 산 세션이 묶였거나 닿지 않는 PC 에 묶인 세션이 있으면 거짓(이슈 #20676,
+    사람이 확인한 줄 `confirmed` 은 산 세션을 기다리지 않는다 — 이슈 #20080). 서버에 새 팀 이슈를 이미 만든
     줄(`new_id`)은 조건과 상관없이 마저 올린다 — 지우면 서버 팀 이슈는 고아로 남고 옛 번호는 봉하지 않아 둘이 된다
     (판 5 결함 5). 지우기도 `new_id IS NULL` 로 걸어 그새 다른 스레드가 `new_id` 를 적은 줄은 건드리지 않는다."""
     import sessguard  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
@@ -739,7 +739,7 @@ def _ready(conn, iid, rows):
     line = conn.execute("SELECT confirmed FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
     if line is not None and line[0]:
         return True
-    return not sessguard.live_bound(conn, iid, rows)
+    return not (sessguard.live_bound(conn, iid, rows) or sessguard.lost_hold(conn, iid, rows))
 
 
 def _registry():

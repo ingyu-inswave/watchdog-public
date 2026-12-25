@@ -119,7 +119,7 @@ Playwright `Timeout 30000ms exceeded`, 단문 요약이 자른 `TimeoutErr...`)�
 `[claude-test] 다시 · <레인>=<이름> · 짐|통과|없음` 한 줄을 받은 차례로 찍는다. 레인은 레인 줄의 이름이고(발행 게이트는
 시험이 아니라 뺀다) 이름은 그 레인이 찍는 nodeid 다 — 첫 `=` 에서 가르고 줄은 받은 인자를 그대로 되울린다. 파라미터의
 한글은 pytest 가 찍는 이스케이프 꼴이든 풀어 쓴 꼴이든 같은 시험이다(이슈 #20363). 플러그인 훅
-레인은 파일 하나가 단위다. 꺼진 플러그인 레인(`off-plugins`)은 이름의 `plugins/<이름>/` 하나만 켜고 잰다. 픽스처 오류와 모듈 import 오류는 `짐`, 건너뛴 시험은 `통과`(안 진 것이다), 이 트리에 그 시험이
+레인은 파일 하나가 단위다. 꺼진 플러그인 레인(`off-plugins`)은 이름의 `plugins/<이름>/` 하나만 켜고 잰다. 픽스처 오류와 모듈 import 오류는 `짐`, 건너뛴 시험은 `통과`(안 진 것이다. 차례가 안 와 못 돌았다고 건너뛴 것(`NOT_RUN`)은 못 잰 것이다), 이 트리에 그 시험이
 없으면 `없음` 이다. 종료코드는 다 쟀으면 0, 하나라도 못 쟀으면 2 이고 못 잰 것은 줄이 없다(까닭은 stderr). 이 줄로 머지
 워커와 main 전체 시험이 누구 탓인지 정하므로 **짐작으로 찍지 않는다** — 수집이 깨져 있고 없고를 못 가리거나 이름을 못 읽으면
 못 잰 것이다. 파라미터 이름에 체크아웃 경로가 드는 시험도 다른 워크트리에서는 못 잰다(`ids=` 로 이름을 고정해라).
@@ -442,6 +442,9 @@ REASON_MAX = 200
 _SECTION = re.compile(r"^(?![_ ]+$)_+ (?:ERROR at (?:setup|teardown) of )?(?P<head>.+?) _+$")
 
 
+_RAISED = re.compile(r"[\w.]*(?:Error|Exception|Expired)\b")       # 역추적의 마지막 줄 — `AssertionError: …`
+
+
 def _head(nodeid):
     """nodeid → pytest 실패 절 머리줄(`head_line`). `f.py::Cls::test_x[1]` → `Cls.test_x[1]`."""
     return nodeid.split("::", 1)[1].replace("::", ".") if "::" in nodeid else nodeid
@@ -463,10 +466,11 @@ def first_reasons(text, failed):
     **`-rfE` 단문 요약의 ` - <이유>` 를 먼저 쓰지 않는다** — pytest 는 그 이유를 터미널 폭(캡처 중엔 80칸)에 맞춰
     자르고, nodeid 가 길면 이유를 통째로 뺀다(게이트 로그 1693·1698 의 #1971 nodeid 가 그랬다). 그래서 실패 절
     (`____ <머리줄> ____` 아래)의 첫 `E` 묶음을 쓰고, 그 절을 못 찾을 때만 단문 요약 이유로 물러난다. 진 것들 가운데
-    머리줄이 같은 것(다른 파일의 같은 이름)은 절을 가를 수 없어 단문 요약 이유를 쓴다."""
+    머리줄이 같은 것(다른 파일의 같은 이름)은 절을 가를 수 없어 단문 요약 이유를 쓴다. `E` 줄이 없는 절(`pytest.fail(…, pytrace=False)`)은
+    그 글에서 예외를 말한 첫 줄을, 없으면 첫 줄을 쓴다(이슈 #20723 — 가상 PC 시험이 이 꼴이라 까닭이 로그에 안 남았다)."""
     ids = [_nodeid(l) for l in failed]
     heads = [_head(i) for i in ids]
-    blocks, head, cur = {}, None, None
+    blocks, bare, head, cur = {}, {}, None, None
     for raw in text.splitlines():
         line = _ANSI.sub("", raw).rstrip()
         m = _SECTION.match(line)
@@ -484,12 +488,20 @@ def first_reasons(text, failed):
             cur.append(line[1:])
         elif cur is not None:
             head, cur = None, None          # 첫 E 묶음만 — 절 안의 다음 묶음(연쇄 예외)은 버린다
+        elif line.startswith("---"):        # 그 시험이 찍은 글(`Captured …`)
+            head = None
+        elif line and not line.startswith("[gw"):
+            was = bare.get(head)
+            if was is None or _RAISED.match(line) and not _RAISED.match(was):
+                bare[head] = line
     out = {}
     for line, nid, h in zip(failed, ids, heads):
         if nid in out:
             continue
         if heads.count(h) == 1 and blocks.get(h):
             out[nid] = _one_line(blocks[h])
+        elif heads.count(h) == 1 and bare.get(h):
+            out[nid] = _one_line([bare[h]])
         else:
             rest = line.split(" ", 1)[1] if " " in line else ""
             out[nid] = _one_line([rest.split(" - ", 1)[1]]) if " - " in rest else ""
@@ -517,10 +529,30 @@ def _rerun_targets(failed, text="", reasons=None):
     return ids if len(hard) <= RERUN_MAX else None
 
 
-def _gate_env(env):
+def _gate_env(env, again=False):
     """자식 pytest 의 env(`env` 가 None 이면 물려받은 값)에 게이트 표지를 붙인다 — 루트 conftest 의 `fullslots` 가
-    이 판을 전체 시험 자리 제한(동시 벌수·워커 상한)에서 뺀다. 게이트가 전체 시험을 도는 정본이다."""
-    return {**(os.environ if env is None else env), "WATCHDOG_GATE_RUN": "1"}
+    이 판을 전체 시험 자리 제한(동시 벌수·워커 상한)에서 뺀다. 게이트가 전체 시험을 도는 정본이다. `again` 은 진 것만 다시 도는
+    판이다 — 시한이 짧아, 한 기계에 한 벌만 서는 시험(`tests/vpc`)이 앞의 것을 덜 기다린다."""
+    env = {**(os.environ if env is None else env), "WATCHDOG_GATE_RUN": "1", "WATCHDOG_GATE_RERUN": "1"}
+    if not again:
+        del env["WATCHDOG_GATE_RERUN"]
+    return env
+
+
+def _short_base():
+    """PC 안(`WATCHDOG_PCRUN_PC=1`)이면 짧은 `--basetemp` 인자, 아니면 빈 목록(이슈 #20723). PC 의 임시 자리는 실행 이름까지 들어 길다.
+    거기에 pytest 기본 자리(`pytest-of-<사용자>/pytest-0`)가 붙으면 `tmp_path / "s.sock"` 도 유닉스 소켓 경로 상한(107자)을 넘는다 —
+    타워에서는 통과하는 시험이 PC 에서만 늘 져서 main 점검이 12-25 내내 초록을 못 냈다. 지우기는 하지 않는다: 자리째 사라진다."""
+    if os.environ.get("WATCHDOG_PCRUN_PC") != "1":
+        return []
+    n = 0
+    while True:
+        place = os.path.join(tempfile.gettempdir(), f"b{n}")
+        try:
+            os.mkdir(place, 0o700)
+            return [f"--basetemp={place}"]
+        except FileExistsError:
+            n += 1
 
 
 def _rerun(cwd, nodeids, env, python=None):
@@ -529,9 +561,9 @@ def _rerun(cwd, nodeids, env, python=None):
     파라미터 묶음을 덜 가리키거나 수집이 어긋나 덜 돈 판을 초록으로 읽지 않는다."""
     try:
         p = subprocess.run(
-            [python or sys.executable, "-m", "pytest", *nodeids, "-q", "-rfE", "--color=no"],
+            [python or sys.executable, "-m", "pytest", *nodeids, "-q", "-rfE", "--color=no", *_short_base()],
             cwd=cwd, capture_output=True, text=True,
-            timeout=RERUN_TIMEOUT_SEC, env=_gate_env(_plugin_env(env)))
+            timeout=RERUN_TIMEOUT_SEC, env=_gate_env(_plugin_env(env), again=True))
     except subprocess.TimeoutExpired:
         return False, f"재실행 타임아웃({RERUN_TIMEOUT_SEC}초)"
     text = (p.stdout or "") + (p.stderr or "")
@@ -616,7 +648,7 @@ def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None):
     물려받는다). `timeout` 은 처음 판의 시한(초), 없으면 `lane_timeout`(PC 안 — `WATCHDOG_PCRUN_PC=1` — 이면 `PYTEST_TIMEOUT_PC_SEC`, 타워 pc-run 을 포함해 그 밖은 `PYTEST_TIMEOUT_SEC`)이다.
     `python` 은 자식 인터프리터다(없으면 이 파이썬) — `spk` 레인만 제 venv 를 준다.
 
-    넷째 값은 재실행이 초록이면 넘긴 것 전부다. 재실행도 졌으면 진 줄이 처음 사유를 다 못 말한 것만이다(이슈 #20621) — 단문 요약이
+    넷째 값은 재실행이 초록이면 넘긴 것 전부다. 졌으면(많이 져서 재실행하지 않은 판도, 이슈 #20723) 진 줄이 처음 사유를 다 못 말한 것만이다(이슈 #20621) — 단문 요약이
     사유를 자르거나 빼는데 출력은 여기서 버려진다. 진 줄에 사유를 이어 붙이지 않는다: `gatefail._nodeid` 가 사유 속 `]` 를
     파라미터의 끝으로 읽어 이름을 놓친다. 요약에도 섞지 않는다: `merge_halts`·`gatefail` 이 거기서 「타임아웃」을 찾는다.
 
@@ -633,7 +665,7 @@ def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None):
         try:
             p = subprocess.run(
                 [python or sys.executable, "-m", "pytest", *targets, "-q", "-rfE",
-                 "--color=no", "-p", TIMELINE_MODULE, f"--wd-gate-timeline={timeline}"],
+                 "--color=no", "-p", TIMELINE_MODULE, f"--wd-gate-timeline={timeline}", *_short_base()],
                 cwd=cwd, capture_output=True, text=True,
                 timeout=timeout, env=_gate_env(_plugin_env(env)))
         except subprocess.TimeoutExpired:
@@ -644,15 +676,15 @@ def _pytest_lane(cwd, *targets, env=None, timeout=None, python=None):
     if p.returncode != 0:
         why = first_reasons(text, failed) if p.returncode == 1 else {}
         ids = _rerun_targets(failed, text, reasons=why) if p.returncode == 1 else None
+        said = {_nodeid(l): l for l in failed}
+        untold = [(i, w) for i, w in why.items() if w and w.split(" / ")[0] not in said.get(i, "")]
         if ids is None:
-            return False, f"rc={p.returncode} · {summary}", failed, []
+            return False, f"rc={p.returncode} · {summary}", failed, untold[:FAILED_LINES_MAX]
         ok, last = _rerun(cwd, ids, env, python)
         if ok:
             return (True, f"{summary} · 재실행 초록(flaky {len(ids)}건)", [],
                     [(i, why.get(i, "")) for i in ids])
-        said = {_nodeid(l): l for l in failed}
-        return (False, f"rc={p.returncode} · {summary} · 재실행도 빨강({last})",
-                failed, [(i, why[i]) for i in ids if why.get(i) and why[i].split(" / ")[0] not in said[i]])
+        return (False, f"rc={p.returncode} · {summary} · 재실행도 빨강({last})", failed, [u for u in untold if u[0] in ids])
     if "passed" not in text:
         return False, (f"통과 건수를 못 읽었다 — 수집 0건일 수 있다 · "
                        f"{summary}"), failed, []
@@ -983,6 +1015,7 @@ def _print_pytest_lane(name, ok, summary, failed, flaky=()):
 # 꼴의 글을 찍을 수 있고 이름에 ` - ` 가 들 수 있다. nodeid 를 pytest 인자로 주지 않는 까닭: 없는 이름 하나가 사용법
 # 오류(rc=4)로 판 전체를 세운다 — 파일을 모은 뒤 고른다. 시험을 파일(실제 경로)과 `::` 뒤로 가리키므로 rootdir 과 무관하다.
 # 판정은 정해지는 대로 한 줄씩 덧붙인다 — 도중에 죽거나 시한을 넘겨도 그때까지 잰 것은 남고, 안 적힌 것이 못 잰 것이다.
+NOT_RUN = "시한 안에 차례가 안 와 못 쟀다"      # 이 글로 건너뛴 시험은 안 돈 것이다(`tests/vpc` 의 `NOT_RUN` 과 같은 글)
 _RERUN_CHILD = r"""
 import json, os, sys
 if sys.path[:1] == [""]:
@@ -990,7 +1023,7 @@ if sys.path[:1] == [""]:
 import pytest
 
 with open(sys.argv[1], encoding="utf-8") as f:
-    files, want, tree = json.load(f)
+    files, want, tree, late = json.load(f)
 want, out = {tuple(w) for w in want}, sys.argv[2]
 # pytest 는 파라미터 이름의 ASCII 밖 글자를 이스케이프한다
 tree = {form for p in (tree, os.path.realpath(tree)) for form in (p, p.encode("unicode_escape").decode("ascii"))}
@@ -1063,14 +1096,15 @@ class Judge:
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_protocol(self, item):
-        self.cur = {"failed": False, "ended": False}
+        self.cur = {"failed": False, "ended": False, "late": False}
         yield
         if self.cur["ended"]:
-            say(key(item), "짐" if self.cur["failed"] else "통과")
+            say(key(item), "짐" if self.cur["failed"] else late if self.cur["late"] else "통과")
 
     def pytest_runtest_logreport(self, report):
         if self.cur is not None:
             self.cur["failed"] |= report.failed
+            self.cur["late"] |= report.skipped and late in str(report.longrepr)
             self.cur["ended"] |= report.when == "teardown"
 
 
@@ -1124,10 +1158,10 @@ def _rerun_pytest(lane, names, plugin=None, limit=None):
     with tempfile.TemporaryDirectory(prefix="claude-test-rerun-") as tmp:
         req, out = os.path.join(tmp, "want.json"), os.path.join(tmp, "got.jsonl")
         with open(req, "w", encoding="utf-8") as f:
-            json.dump([list(files.values()), [w[:2] for w in want.values()], WD], f)
+            json.dump([list(files.values()), [w[:2] for w in want.values()], WD, NOT_RUN], f)
         try:
             # 자식 출력은 버린다 — 시험이 판정 줄과 같은 꼴을 찍으면 그 줄이 판정으로 읽힌다
-            p = subprocess.run([python, "-c", _RERUN_CHILD, req, out], cwd=cwd, env=_gate_env(_plugin_env(env)),
+            p = subprocess.run([python, "-c", _RERUN_CHILD, req, out], cwd=cwd, env=_gate_env(_plugin_env(env), again=True),
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                timeout=RERUN_TIMEOUT_SEC if limit is None else limit)
             why += f"(pytest rc={p.returncode})"
@@ -1140,8 +1174,9 @@ def _rerun_pytest(lane, names, plugin=None, limit=None):
                     if line.endswith("\n"):         # 쓰다 죽은 줄은 버린다
                         path, rest, verdict = json.loads(line)
                         said[path, rest] = verdict
-    got.update({name: said[w[:2]] for name, w in want.items() if w[:2] in said})
-    return got, why
+    blind = {said.get(w[:2]) for w in want.values()} - {"짐", "통과", "없음"}
+    got.update({name: said[w[:2]] for name, w in want.items() if said.get(w[:2], NOT_RUN) != NOT_RUN})
+    return got, NOT_RUN if blind == {NOT_RUN} else why
 
 
 def _rerun_off(names):

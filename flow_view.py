@@ -27,6 +27,7 @@ import urllib.parse
 from typing import NamedTuple
 
 import issuestage
+import pcmark
 import pcwait
 import mine
 import oldissues
@@ -684,7 +685,7 @@ def _why_notes(row, *, keep_closed=False):
         late, _sep, what = rc_tail.partition(" · ")
         notes.remove(rc_tail)
         late_note = ("note", f'<span class="nw-k st-warn">{ui.esc(late)}</span> · {ui.esc(what)}', rc_tail)
-    tone = lead_tone(row)
+    tone = issuestage.MARKS["me"][2] if own_ask(row) and row.get("lead") != "bad" else lead_tone(row)     # 답할 결정은 막힘 행에서도 내 차례 색
     head = flow.RECV_WORD + " · "
     if row.get("recv") and why.startswith(head):
         out.append(("why", f'<span class="nw-k st-{tone}">{flow.RECV_WORD}</span><span class="wf-who"> · {ui.esc(why[len(head):])}</span>',
@@ -695,6 +696,11 @@ def _why_notes(row, *, keep_closed=False):
         out.append(("why", f'<span class="nw-k st-{tone}{lim}">{ui.esc(why)}</span>', why))
     out += [("note", ui.esc(n), n) for n in notes]
     return out + ([late_note] if late_note else [])
+
+
+def own_ask(row):
+    """막힌 행이 제 열린 결정을 졌나(이슈 #20657) — 사람이 답할 것이라 막힘 칸에서도 접지 않고, 꼬리 맨 앞이 그 까닭이다."""
+    return bool(row.get("blocked")) and row.get("ask_iid") is not None
 
 
 def _values(row):
@@ -713,7 +719,9 @@ def _values(row):
         if row.get("age") is not None:
             t = age_word(row["age"])
             out.append(("age", ui.esc(t), t))
-    out += _cause_value(row) + list(why)
+    first = list(why) if own_ask(row) else []       # 막힌 행 자신의 결정은 막는 이슈보다 앞이다 — 폰 한 줄 꼬리에서 잘리지 않게
+    out += (first + _cause_value(row) + ([] if row.get("lost") else _pc_value(row)) + ([] if first else list(why))
+            + (_pc_value(row) if row.get("lost") else []))
     # 형편을 아는 막힌 행은 첫 값(「막는 이슈 #N …」)이 이미 막는 것을 말한다 — 「일 아직」·「막는 것 #N」은 형편을 모를 때만
     if parts and parts["wait"] and not row.get("cause"):
         out.append(("wait", WAIT_WORD, WAIT_WORD))
@@ -745,6 +753,18 @@ def _values(row):
     elif ct and fully_done(row):
         out.append(("closed", ui.esc(ct), ct))
     return out
+
+
+def _pc_value(row):
+    """세션이 있는 다른 PC(이슈 #20676) — 닿으면 이름 표지, 안 닿으면 「모름 · w1 이 3분째 닿지 않는다 · 마지막 값」(까닭이 「모름」이면 그 낱말은
+    빼고). 이 PC 의 세션이면 []."""
+    pc = row.get("pc")
+    if not pc:
+        return []
+    if not row.get("lost"):
+        return [("pc", pcmark.label(pc), pc)]
+    t = row["pc_note"] if row.get("why") == pcmark.UNKNOWN else f'{pcmark.UNKNOWN} · {row["pc_note"]}'
+    return [("pc", ui.esc(t), t)]
 
 
 def _closed_day(row):
@@ -824,6 +844,8 @@ def _phone(row, k, text):
     if k == "why":
         w = pcwait.gate_words(text)
         return (f'<span class="nw-k st-{lead_tone(row)}">{ui.esc(w)}</span>' if w else None), text == issuestage.WORKING
+    if k == "pc" and row.get("lost"):          # 폰 한 줄에는 전체 글이 안 선다 — 어느 PC 가 얼마나 안 닿았나만
+        return ("" if row.get("why") == pcmark.UNKNOWN else f"{pcmark.UNKNOWN} · ") + ui.esc(row["pc_short"]), False
     if k == "note":
         return None, text.startswith("뜨면 먼저") or text == issuestage.NOT_CLOSED
     if k == "closed":
@@ -856,7 +878,7 @@ def _cells(row, skip=None):
         at = next((i for i, c in enumerate(cells) if c["k"] not in ("human", "age")), len(cells))
         cells.insert(at, {"k": "repo", "vf": row["repo_note"], "vm": None, "xm": False, "xf": False})
     md = row.get("model")
-    if md and not row.get("model_dflt"):
+    if md and not row.get("model_dflt") and not row.get("lost"):          # 폰에서 모델 뒤 값은 숨는다 — 닿지 않는 PC 의 글이 먼저다
         at = next((i + 1 for i, c in enumerate(cells) if not c["xm"]), 0)
         cells.insert(at, {"k": "model", "vf": "", "vm": f"<b>{ui.esc(model_text(md))}</b>", "xm": False, "xf": True})
     return cells
@@ -904,7 +926,7 @@ def row_tail(row, skip=None):
 # 길게 누른 시트(`_sheet` 덧줄 맨 앞)와 데스크톱 판 머리(제목 다음)에 행의 값을 한 줄에 하나씩, 줄 제한 없이 적는다. 차례는 단계 · 지금 ·
 # 그다음 꼬리와 같은 차례(점검 A-13). 행 안에는 링크를 두지 않지만 시트·판 안은 되므로 번호는 그 이슈로 가는 링크다. 판정은 다시 하지 않는다.
 
-VT_NAMES = (("stage", "단계"), ("now", "지금"), ("out", "출력 토큰"), ("outlast", "마지막 응답"), ("acct", "계정"), ("halt", "멈춘 때"), ("wake", "깨울 때"), ("autowake", "자동 깨우기"),
+VT_NAMES = (("stage", "단계"), ("now", "지금"), ("pc", "PC"), ("out", "출력 토큰"), ("outlast", "마지막 응답"), ("acct", "계정"), ("halt", "멈춘 때"), ("wake", "깨울 때"), ("autowake", "자동 깨우기"),
             ("block", "막는 것"), ("report", "리포트"), ("merge", "머지"), ("first", "처음 이슈"),
             ("left", "남겨 둔 것"), ("closed", "닫힌 때"), ("model", "모델"), ("repo", "저장소"), ("note", "덧말"))
 BLOCK_GLOSS = "이것들이 닫혀야 일이 끝난다"
@@ -993,10 +1015,11 @@ def value_table(row, *, names=False, now=None):
         tip = workspan.PILL_CLOSED_PENDING if wait else (stg or {}).get("tip") or ""
         word = BLOCK_WORD if blocked else WAIT_STAGE if wait else stg["w"]
         got["stage"] = (f'{bar}<b>{ui.esc(word)}</b>' + (f'<span class="wf-vn">{ui.esc(tip)}</span>' if tip else ""))
-    why = next((h for k, h, _t in vals if k == "why"), "")
+    why = next((h for k, h, _t in vals if k == "why"), "") if row.get("lead") != "lost" else ""      # 표지의 이름과 같은 낱말이다
     mk = lead_mark(row, named=False)
     head = f"{mk}{ui.esc(mark_name(row))}" if mk else ""
     got["now"] = ui.link_refs(" · ".join(x for x in (head, why) if x), known)
+    got["pc"] = next((ui.esc(t) for _k, _h, t in _pc_value(row)), "")
     if row.get("tk"):
         got.update(pulse_view.table(row["tk"], _epoch(now)))
     got.update(_lim_values(row.get("lim")))
@@ -1582,6 +1605,7 @@ def row_html(row, *, token="", now=None, pin=False, hide=False, names=False, by_
            + (" bad" if row.get("lead") == "bad" and not row.get("pending") else "") + (" au" if row.get("auto") and not row["free"] else ""))
     # 다시 챙길 날이 돌아온 행(이슈 #20147 판단 25) — 제목이 진하다
     cls += " rc" if row.get("rc") else ""
+    cls += " lost" if row.get("lost") else ""              # 닿지 않는 PC 의 세션 — 흐린 글(이슈 #20676)
     cls += " wwait" if row.get("work_wait") else ""        # 「일 아직」 행 — 앞자리 시계를 흐리지 않는다(판단 45)
     # 내 차례·진행 중·최근 끝남 이슈 행은 폰에서 밀어 대화·정보 탭으로 간다(이슈 #2376 → #2417 판단 11·25). 대화 주소는 가장
     # 나중 세션 자리까지(`talk_href`). 세션을 띄운 적이 있는 행은 대기 행이어도 민다 — 누르면 대화인 행은 정보로, 누르면
@@ -1788,7 +1812,8 @@ def under_html(row, *, token="", now=None, names=False, by_iid=None, parent=None
     parent: 바로 위 줄의 이슈 번호 — 꼬리에서 그 번호만 되풀이하는 값을 뺀다."""
     n, title = int(row["iid"]), row["title"]
     cls = ("wf-row kid wf-under" + (" done" if row["bucket"] == "done" and not (row.get("session") or {}).get("live") else "")
-           + (" wwait" if row.get("work_wait") else "") + (" bad" if row.get("lead") == "bad" and not row.get("pending") else ""))
+           + (" wwait" if row.get("work_wait") else "") + (" bad" if row.get("lead") == "bad" and not row.get("pending") else "")
+           + (" lost" if row.get("lost") else ""))
     lp, sheet = _sheet(row, token=token, now=now, names=names, rel=rel_items(row, by_iid or {}))
     ask_n = _ask_iid(row)
     ask = f' data-ask-iid="{int(ask_n)}"' if ask_n is not None else ""
@@ -2369,7 +2394,7 @@ def _log_line(token, iid, live, nav):
     import flow
     note = "도는 세션에는 안 간다. 말하려면 대화" if live else "다음에 뜨는 세션이 읽는다"
     return (f'<details data-pl="log" data-wf-fold="log"><summary{nav}>{ui.icon("edit_note")} <span class="g">{LOG_LINE}</span>'
-            f'{_small(LOG_LIVE if live else "")}</summary><form class="wf-plog" action="{ui.base()}/issues/{iid}/log" method="post">'
+            f'{_small(LOG_LIVE if live else "")}</summary><form class="wf-plog" action="{ui.base()}/issues/{iid}/log" method="post" data-draft="issue-log:{int(iid)}">'
             + ui.hidden("token", token) + ui.hidden("back", flow.BACK)
             + '<textarea name="text" rows="3" placeholder="기록에 남길 글 — 여러 줄 가능" aria-label="기록"'
               ' autocomplete="off" data-wd-compose></textarea>'
@@ -2780,9 +2805,10 @@ UNDER_MORE = "막는 이슈 밑에 {n}건 더"      # 짜임 `under` 의 막힘 
 
 
 def _blocked_sorted(rows):
-    """막힌 행 차례(설계 7.3) — 형편 차례(`cause.rank`, 작은 쪽이 앞) → 닫힌 때 늦은 순. 정렬이 안정적이라 같으면 받은 차례다."""
+    """막힌 행 차례(설계 7.3) — 제 열린 결정이 있는 행(`own_ask`) → 형편 차례(`cause.rank`, 작은 쪽이 앞) → 닫힌 때 늦은 순. 정렬이 안정적이라
+    같으면 받은 차례다."""
     late = sorted(rows, key=lambda r: r.get("done_at") or "", reverse=True)
-    return sorted(late, key=lambda r: (r.get("cause") or {}).get("rank", 99))
+    return sorted(late, key=lambda r: (not own_ask(r), (r.get("cause") or {}).get("rank", 99)))
 
 
 def _slot_section(key, cnt, body, *, bad=0, end="", right="", more="", tab="work"):
@@ -2849,10 +2875,10 @@ def _sfold(key, label, rows, *, filtering, cap=None, kw):
 
 def _blocked_body(blocked, *, filtering, kw):
     """막힘 칸 행(설계 7.3) — 막는 것이 급한 행(`cause.rank` 3 이하, 형편 없는 「일 아직」 행도 3 으로 친다)과 제 표지가 문제(`lead=="bad"`, 머지 실패
-    따위)인 행은 펼친 채, 나머지는 접이 「막힘 k건 더」 — 문제 행을 접으면 칸 머리 「문제 1」은 서는데 빨간 행은 숨는다(이슈 #20361 머지 리뷰)."""
+    따위)이거나 제 열린 결정이 있는(`own_ask`) 행은 펼친 채, 나머지는 접이 「막힘 k건 더」 — 문제 행을 접으면 칸 머리 「문제 1」은 서는데 빨간 행은 숨는다(이슈 #20361 머지 리뷰)."""
     hot, calm = [], []
     for r in blocked:
-        hot_r = r.get("lead") == "bad" or (r.get("cause") or {}).get("rank", SF_HOT_RANK) <= SF_HOT_RANK   # 제가 문제인 행은 막는 것이 느긋해도 편다
+        hot_r = r.get("lead") == "bad" or own_ask(r) or (r.get("cause") or {}).get("rank", SF_HOT_RANK) <= SF_HOT_RANK   # 제가 문제인 행은 막는 것이 느긋해도 편다
         (hot if hot_r else calm).append(r)
     return "".join(row_html(r, **kw) for r in hot) + _sfold("block", f"막힘 {len(calm)}건 더", calm, filtering=filtering, kw=kw)
 
@@ -3101,9 +3127,10 @@ def render_list(rows, *, token="", notes="", sub="", q="", halts=(), now=None, m
         out = _sections(rows, token=token, now=now, filtering=filtering, stops=stops, halts=halts, ends=ends, wait_n=wait_n, names=names, by_iid=by_iid, tab=tab, order=order,
                         layout=layout)
     # 거를 때 서는 층(판단 28·이슈 #20243 판단 3) — 친 번호와 똑같은 이슈는 어느 행이든 맨 앞, 다른 탭에서 맞은 행은 그 탭 층,
-    # 맞은 조수·기술지원 행은 끝 층. 한 행은 `list_tab` 으로 한 층에만 든다
+    # 맞은 조수·기술지원 행은 끝 층. 한 행은 `list_tab` 으로 한 층에만 든다. `data-same` 의 값 `tab` 은 이 탭의 행이라는 뜻이다 — 화면이 칸 안
+    # 수를 셀 때 본다(`issuefind.js`, 이슈 #20659)
     if same is not None:
-        out.insert(0, f'<section class="wf-b" id="wf-g-same" aria-label="{SAME_NAME}" data-same>'
+        out.insert(0, f'<section class="wf-b" id="wf-g-same" aria-label="{SAME_NAME}" data-same="{"tab" if list_tab(same) == tab else ""}">'
                       f'<div class="wf-bl"><h2 class="wf-g" title="친 번호와 똑같은 이슈 — 어느 탭이나 조수·기술지원 이슈여도 맨 앞에 선다">{SAME_NAME}</h2>'
                       # 조수·기술지원 행이면 끝 층과 같은 꼴(그 창 대화 링크, 조수는 창 표지) — 친 글에 따라 누름 결과가 갈리지 않게(판 3 리뷰 M1)
                       f'{row_html(same, token=token, now=now, hide=tab_of(same) in WINDOW_TABS, names=names, by_iid=by_iid)}</div></section>')
@@ -3538,7 +3565,7 @@ def _week_live():
     """산 세션 번호 앞 8자 집합(예비 세션은 뺀다), 등록부를 못 읽었으면 None(→ 초안 상태는 `make`, 선행 점검 F16). `launch_bg_id` 가 낸 8자와 견준다."""
     import sessguard
     try:
-        return {str(x["bg"])[:8] for x in sessguard.registry_rows() if not x.get("spare")}
+        return {str(x["bg"])[:8] for x in sessguard.shown_rows() if not x.get("spare")}
     except sessguard.RegistryError:
         return None
 
@@ -4333,6 +4360,8 @@ def render_panel(token, iid, *, agents=None, now=None, own=False):
             tl = _recent_events(conn, token, rid)
             key, pri = panel_primary(row, token=token)
             decs = _panel_decisions(conn, token, row, answer=key == "answer")
+            # 열린 결정이 정말 없나 — 폼이 없는 것만으로는 모른다(남의 요청의 물음은 열려 있어도 안 그린다). web/decpanel.js `swept` 가 읽는다
+            none = "" if tracker.decisions(conn, rid, state="open") else " data-dec-none"
             mark = talkview.live_mark(rid, tracker.sessions_for(conn, rid), agents)
             band = _panel_band(conn, token, row, now)
         finally:
@@ -4352,7 +4381,7 @@ def render_panel(token, iid, *, agents=None, now=None, own=False):
             + f'<h3 class="wf-sub">{RUN_DID}</h3>{big_cells(row, now=shown_now)}{band}'
             + usage_link(rid))
     ask = key == "answer"
-    return 200, (f'<div class="wf-panel" data-panel="{rid}"{ANSWER if ask else ""}><div class="wf-pb" data-wf-body>{body}</div>'
+    return 200, (f'<div class="wf-panel" data-panel="{rid}"{ANSWER if ask else ""}{none}><div class="wf-pb" data-wf-body>{body}</div>'
                  f'<div class="wf-pf" data-wf-foot>{"" if ask else pri}</div></div>')
 
 

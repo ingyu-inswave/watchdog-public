@@ -166,6 +166,7 @@
     });
     P.foot.hidden=!P.foot.firstChild;P.lines.hidden=!P.lines.firstChild;P.info.hidden=!P.info.firstChild;
     cur={row:row,units:us,key:keyOf(row)};
+    if(window.wdKeep)window.wdKeep.restore(P.el);      /* 판의 폼은 열 때마다 새로 베낀 것이다 — 쓰던 글을 되살린다 */
     lateOpen(P.el,row,P.tail,P.lines,P.foot);
   }
   function isOpen(){return !!(P&&!P.el.hidden&&cur);}

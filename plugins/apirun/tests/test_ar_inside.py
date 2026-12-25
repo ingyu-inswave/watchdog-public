@@ -19,8 +19,9 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
 import ar_box  # noqa: E402
 import ar_inside  # noqa: E402
-from test_ar_box import Running, inside, sid, world  # noqa: E402,F401
+from test_ar_box import REAL_SCOPE, Running, inside, sid, world  # noqa: E402,F401
 
+pytestmark = REAL_SCOPE
 box_only = pytest.mark.skipif(bool(ar_box.why_not()), reason=f"상자를 못 쓰는 머신 — {ar_box.why_not()}")
 x86_only = pytest.mark.skipif(platform.machine() != "x86_64", reason="x86_64 기계어를 쓴다")
 

@@ -76,7 +76,8 @@ def test_wait_asks_agents_once_on_busy_to_idle():
 
 def _route(monkeypatch, reg):
     monkeypatch.setattr(console, "_read_token", lambda: "tok")
-    monkeypatch.setattr(console, "_registry_or_none", lambda: (reg(), ""))
+    for name in ("_registry_or_none", "_registry_shown"):       # 글을 넣는 길과 그리는 길
+        monkeypatch.setattr(console, name, lambda: (reg(), ""))
     monkeypatch.setattr(console, "peek_agents", lambda max_age=None: (None, None))
     monkeypatch.setattr(console, "_agents_or_none", lambda: (_ for _ in ()).throw(AssertionError("asked")))
     conn = tracker.connect()

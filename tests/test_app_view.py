@@ -16,7 +16,7 @@ import settings_page
 import teamapi
 import tracker
 import ui
-from helpers import LiveConsole
+from helpers import LiveConsole, relay_request
 
 NOW = dt.datetime(2026, 12, 21, 18, 0, 0)
 TOKEN = "app-view-token"
@@ -290,7 +290,7 @@ def test_join_row_has_a_button_and_a_closed_panel_with_the_scene_12_texts(conn):
     assert 'role="timer"' in html and "카메라를 못 쓰면 앱에 이것을 적는다" in html
     for label in ("주소", "코드", "확인 글자"):
         assert f"<dt>{label}</dt>" in html
-    assert "팀에서 쓰는 관제소는 앱에서 로그인하면 되니 안 해도 된다" in html
+    assert "팀에서 쓰는 관제소는 앱에서 로그인하면 이어진다. 「옮긴 파일 지우기」를 쓰려면 이 QR 도 한 번 찍는다" in html
     assert ">qr_code_2<" in html and "새 그림 띄우기" in html and ">그만<" in html
     assert 'data-token="app-view-token"' in html                       # 펼칠 때 부르는 `POST /api/app/qr` 의 머리값
 
@@ -610,3 +610,230 @@ def test_prebuild_process_follows_the_linked_phone(conn, monkeypatch):
     monkeypatch.setattr(ui, "_APP_PHONE", False)                              # 짓기 프로세스는 제 캐시가 비어 있다
     console.render_target(key, ctx, adopt_shell=True)
     assert ui.app_phone() is True
+
+
+# ── 「옮긴 파일 지우기」 한 줄(이슈 #20704 판 1 Task 4, 시안 D1~D7) ────────────────────────────
+
+def _off(at):
+    """`phonefiles.summary` 의 때 꼴 — 오프셋이 붙은 ISO 초."""
+    return None if at is None else at.astimezone().isoformat(timespec="seconds")
+
+
+def _files(**kw):
+    """`phonefiles.summary` 의 값 — 도는 폰(폴더 둘, 파일 37개, 기다리는 부탁 1건, 16:10 에 보냄)."""
+    base = {"on": True, "off_at": None, "beat_at": _off(NOW.replace(hour=16, minute=10)), "noaccess": False,
+            "n_folders": 2, "n_files": 37, "wait": 1,
+            "folders": [{"path": "DCIM/Camera", "types": ["mp4"], "keep": True, "state": "ok", "n": 12},
+                        {"path": "Documents/Scans", "types": ["pdf"], "keep": False, "state": "ok", "n": 25}],
+            "last": []}
+    return {**base, **kw}
+
+
+def _ask(**kw):
+    base = {"rid": "r1", "tool": "video-mover", "key": "k", "folder": "DCIM/Camera", "name": "a.mp4", "size": 2_100_000_000,
+            "place": "", "state": "deleted", "why": None, "asked_at": _off(NOW), "done_at": _off(NOW.replace(hour=15, minute=55)),
+            "keep_until": None, "restored_at": None}
+    return {**base, **kw}
+
+
+def _line(got, direct=True):
+    return app_view.files_line(got, direct, NOW)
+
+
+def _summary_text(html):
+    return _text(re.search(r"<summary[^>]*>(.*?)</summary>", html, re.S).group(1))
+
+
+def test_line_running():
+    html = _line(_files())
+    assert html.startswith('<details class="app-marks app-files">')
+    assert _summary_text(html) == "옮긴 파일 지우기 · 폴더 2개 · 파일 37개 · 폰이 16:10 에 보냄 · 부탁 1건 기다림"
+    body = _text(html)
+    for word in ("DCIM/Camera", "mp4 · 7일 보관", "12개", "Documents/Scans", "pdf · 바로 지움", "25개"):
+        assert word in body, word
+    assert "최근 결과" not in body and 'class="wn"' not in html
+
+
+def test_line_without_wait_has_no_last_piece():
+    assert _summary_text(_line(_files(wait=0))).endswith("폰이 16:10 에 보냄")
+
+
+@pytest.mark.parametrize("beat,want", [(NOW - dt.timedelta(hours=19, minutes=50), "폰이 어제 22:10 에 보냄"),
+                                       (dt.datetime(2026, 12, 19, 9, 30), "폰이 12-19 09:30 에 보냄")])
+def test_line_time_of_an_earlier_day(beat, want):
+    assert want in _summary_text(_line(_files(beat_at=_off(beat))))
+
+
+def test_line_late_after_72h():
+    at = NOW - dt.timedelta(hours=72)
+    plain = _line(_files(beat_at=_off(at)))
+    assert "폰이 마지막으로" not in plain and 'class="wn"' not in plain
+    late = _line(_files(beat_at=_off(at - dt.timedelta(seconds=1))))
+    assert '<span class="wn">폰이 마지막으로 보낸 때 3일 전(12-18 17:59)</span>' in late
+    long = _line(_files(beat_at=_off(NOW - dt.timedelta(days=20))))
+    assert "20일 전(12-01 18:00)" in long
+
+
+def test_line_noaccess():
+    got = _files(noaccess=True, wait=0, folders=[{"path": "DCIM/Camera", "types": ["mp4"], "keep": True, "state": "noaccess", "n": 12}])
+    html = _line(got)
+    assert _summary_text(html) == "옮긴 파일 지우기 · 폰의 파일 접근이 꺼져 멈춤 · 폴더 2개 · 폰이 16:10 에 보냄"
+    assert '<span class="wn">폰의 파일 접근이 꺼져 멈춤</span>' in html
+    assert "12개" not in html and "37개" not in html and "mp4 · 7일 보관" in _text(html)
+
+
+@pytest.mark.parametrize("state,want", [("missing", "폰에 이 폴더가 없다"), ("unreadable", "폰이 이 폴더를 못 읽었다")])
+def test_folder_that_cannot_be_read_says_so_instead_of_a_count(state, want):
+    got = _files(folders=[{"path": "Documents/Scans", "types": ["pdf"], "keep": False, "state": state, "n": 25}])
+    html = _line(got)
+    assert f'<span class="wn">{want}</span>' in html and "25개" not in html and "바로 지움" not in html
+
+
+def test_line_off_is_flat():
+    got = _files(on=False, off_at=_off(dt.datetime(2026, 12, 20, 11, 5)), n_folders=0, n_files=0, wait=0, folders=[], last=[_ask()])
+    html = _line(got)
+    assert "<details" not in html and "a.mp4" not in html
+    assert html.startswith('<span class="app-fl-off num">')
+    assert _text(html) == "옮긴 파일 지우기 · 폰에서 껐거나 보낼 곳을 바꿨다(12-20 11:05)"
+    assert _text(_line(got, direct=False)) == _text(html)
+
+
+def test_never_on_has_no_line(conn):
+    assert _line(None) == "" and _line(None, direct=False) == ""
+    _phone(conn, permit="wdn_a")
+    card = _card(conn, direct=True)
+    assert "app-files" not in card and "app-fl-off" not in card
+
+
+def test_results_words_icons_and_order():
+    last = [_ask(name="new.mp4", place="D:\\영상\\new.mp4"),
+            _ask(name="d.mp4", state="differs", size=1_400_000_000, done_at=_off(NOW - dt.timedelta(days=1))),
+            _ask(name="f.pdf", state="failed", why="io", size=18_000_000, tool="scan-box"),
+            _ask(name="g.mp4", state="gone", size=410_000_000),
+            _ask(name="s.pdf", size=3_200_000)]
+    html = _line(_files(last=last))
+    text = _text(html)
+    assert "최근 결과 5건" in text and "PC 사본 D:\\영상\\new.mp4" in text
+    assert "지움 · video-mover" in text and "이미 없음 · video-mover" in text
+    assert '<span class="wn"><span class="msr" aria-hidden="true">info</span>달라서 남김</span> · video-mover' in html
+    assert "warning</span>못 지움</span> · 폰이 지우기를 받아 주지 않았다 · scan-box" in html
+    assert "2.1GB" in text and "3.2MB" in text and "18MB" in text and "410MB" in text and "1.4GB" in text
+    assert "15:55" in text and "12-20 18:00" in text and "어제" not in text
+    assert text.index("new.mp4") < text.index("d.mp4") < text.index("f.pdf")
+
+
+def test_restored_word():
+    html = _line(_files(last=[_ask(restored_at=_off(NOW))]))
+    assert "지움 · 폰에서 되살림 · video-mover" in _text(html) and "delete</span>지움 · 폰에서 되살림" in html
+
+
+def test_results_twenty_newest(conn):
+    import phonefiles as pf
+    pid = _phone(conn, permit="wdn_a")
+    epoch, fid = "e1" * 8, "f1" * 8
+    pf.beat(conn, pid, {"epoch": epoch, "folders": [{"id": fid, "path": "DCIM/Camera", "types": ["mp4"], "keep": True, "state": "ok",
+                                                   "n": 0, "fp": "0" * 64}]}, now=NOW)
+    ids = [pf.ask(conn, "mover", {"key": f"k{i}", "folder": "DCIM/Camera", "name": f"v{i:02}.mp4", "size": 10, "sha256": "b" * 64},
+                  now=NOW)[0]["rid"] for i in range(25)]
+    pf.done(conn, pid, {"items": [{"id": rid, "result": "deleted", "at": _off(NOW - dt.timedelta(minutes=30 - i))}
+                                  for i, rid in enumerate(ids)]}, now=NOW)
+    html = app_view.files_line(pf.summary(conn, pid, now=NOW), True, NOW)
+    text = _text(html)
+    assert "최근 결과 20건" in text and "v24.mp4" in text and "v05.mp4" in text and "v04.mp4" not in text
+    assert text.index("v24.mp4") < text.index("v05.mp4")
+
+
+_SECRETS = ("DCIM/Camera", "Documents/Scans", "mp4", "secret-name", "video-mover", "secret-place", "최근 결과", "PC 사본")
+
+
+def test_relay_has_counts_only(conn):
+    got = _files(last=[_ask(name="secret-name.mp4", place="secret-place")])
+    html = _line(got, direct=False)
+    assert "<details" not in html and html.startswith('<span class="app-fl-off num">')
+    assert _text(html).startswith("옮긴 파일 지우기 · 폴더 2개 · 파일 37개 · 폰이 16:10 에 보냄 · 부탁 1건 기다림")
+    assert "폴더와 파일 이름은 관제소를 도메인이 아닌 직접 주소로 열어야 보인다" in html
+    for word in _SECRETS:
+        assert word not in html, word
+    pid = _phone(conn, permit="wdn_a")
+    phones = applink.phones(conn)
+    phones[0]["files"] = got
+    card = app_view.settings_card(TOKEN, phones, now=NOW)                      # `direct` 를 안 주면 이름을 안 싣는다
+    assert pid and "폴더 2개" in card
+    for word in _SECRETS:
+        assert word not in card, word
+
+
+def test_escape():
+    got = _files(folders=[{"path": "a<b>", "types": ["mp4"], "keep": True, "state": "ok", "n": 1}],
+                 last=[_ask(name="<img src=x>.mp4", place="<b>x</b>", tool="t<i>")])
+    html = _line(got)
+    assert "<img" not in html and "<b>" not in html and "<i>" not in html
+    assert "&lt;img src=x&gt;.mp4" in html and "&lt;b&gt;x&lt;/b&gt;" in html and "a&lt;b&gt;" in html and "t&lt;i&gt;" in html
+    assert "<a " not in html                                                    # `place` 는 링크가 아니다
+
+
+def test_live_settings_page_direct_and_relay(conn, monkeypatch, relay_srv):
+    import phonefiles as pf
+    monkeypatch.setattr(console, "_read_token", lambda: TOKEN)
+    pid = _phone(conn, permit="wdn_a")
+    epoch, fid, sha = "e1" * 8, "f1" * 8, "b" * 64
+    out = pf.beat(conn, pid, {"epoch": epoch, "folders": [{"id": fid, "path": "Secret/Folder", "types": ["mp4"], "keep": True,
+                                                          "state": "ok", "n": 1, "fp": sha}]})
+    assert out["want"] == [fid]
+    pf.put_part(conn, pid, {"epoch": epoch, "folder": fid, "fp": sha, "part": 0, "last": True, "files": [["secret-file.mp4", 10, 0]]})
+    rid = pf.ask(conn, "secret-tool", {"key": "k", "folder": "Secret/Folder", "name": "secret-file.mp4", "size": 10, "sha256": sha,
+                                       "place": "secret-place"})[0]["rid"]
+    pf.done(conn, pid, {"items": [{"id": rid, "result": "differs", "at": dt.datetime.now().astimezone().isoformat()}]})
+    with LiveConsole() as c:
+        status, page = c.get("/settings")
+    assert status == 200
+    for word in ("Secret/Folder", "secret-file.mp4", "secret-tool", "secret-place"):
+        assert word in page, word
+    status, _h, raw = relay_request(relay_srv, "GET", "/settings")
+    relayed = raw.decode()
+    assert status == 200 and "옮긴 파일 지우기" in relayed and "직접 주소로 열어야 보인다" in relayed
+    for word in ("Secret/Folder", "secret-file", "secret-tool", "secret-place"):
+        assert word not in relayed, word
+
+
+def test_settings_card_follows_the_test_folder_scope(conn):
+    import defaults
+    import phonefiles as pf
+    pid = _phone(conn, permit="wdn_a")
+    folders = [{"id": fid, "path": path, "types": ["mp4"], "keep": True, "state": "ok", "n": 0, "fp": "0" * 64}
+               for fid, path in (("f1" * 8, "Secret/Folder"), ("f2" * 8, "Download/watchdog-test"))]
+    pf.beat(conn, pid, {"epoch": "e1" * 8, "folders": folders})
+    for key, folder in (("a", "Secret/Folder"), ("b", "Download/watchdog-test")):
+        rid = pf.ask(conn, "mover", {"key": key, "folder": folder, "name": f"file-{key}.mp4", "size": 10, "sha256": "b" * 64})[0]["rid"]
+        pf.done(conn, pid, {"items": [{"id": rid, "result": "deleted", "at": dt.datetime.now().astimezone().isoformat()}]})
+    card = settings_page._app_card(TOKEN)
+    assert "폴더 2개" in card and "Secret/Folder" in card and "file-a.mp4" in card
+    defaults.put(conn, "app.files_scope", "test")
+    card = settings_page._app_card(TOKEN)
+    assert "폴더 1개" in card and "Download/watchdog-test" in card and "file-b.mp4" in card
+    assert "Secret" not in card and "file-a.mp4" not in card
+
+
+def test_app_lead_names_the_files_feature(conn):
+    assert "「옮긴 파일 지우기」를 쓰려면 이 QR 도 한 번 찍는다" in _card(conn)
+
+
+def test_a_failing_summary_only_costs_that_phones_line(conn, monkeypatch, capsys):
+    import phonefiles as pf
+    bad, good = _phone(conn, "지는 폰", permit="wdn_a"), _phone(conn, "되는 폰", permit="wdn_b")
+    pf.beat(conn, good, {"epoch": "e1" * 8, "folders": []})
+
+    real = pf.summary
+
+    def summary(c, phone_id, **kw):
+        if phone_id == bad:
+            raise RuntimeError("secret-file.mp4")
+        return real(c, phone_id, **kw)
+
+    monkeypatch.setattr(pf, "summary", summary)
+    card = settings_page._app_card(TOKEN)
+    assert "못 읽었다: " not in card and "지는 폰" in card and "되는 폰" in card
+    assert card.count('action="/settings/app/off"') == 2 and "폰 잇기" in card and "data-app-push" in card
+    assert card.count("옮긴 파일 지우기 · 지금 못 읽었다") == 1 and "폴더 0개" in card
+    err = capsys.readouterr().err
+    assert "RuntimeError" in err and "secret-file" not in err and "secret-file" not in card

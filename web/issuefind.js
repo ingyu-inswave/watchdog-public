@@ -22,9 +22,9 @@
      `/issues/flow?q=`)을, 만든 순은 madelist.js 의 몸통 맞춤(`window._mvRefresh` — `/issues/made/rows?<지금 쿼리>`, 뿌리
      `[data-pane=made]`)을 받아 갈아 낀다(화면에 없던 행도 온다). 서버가 거른 목록은 뿌리에 `data-q` 가 선다. 칸은 갈지 않으니 포커스가 남는다. 몸통 밖 폼의 돌아올 자리(`input[name=back]`)도 지금 글로 고친다.
    - 목록 밖 층(이슈 #20145 판 3 16절 → #20243 판 3 → #20525) — 글로 거른 서버 조각은 앞에 「번호가 같은 이슈」(`data-same`)와 끝에 「조수·기술지원에서 n」
-     (`data-xtab`)·「본문·대화·결정에서 맞은 이슈 n건」(`data-xbody`) 층을 싣는다. 치는 순간 거르기·수는 목록(작업) 행만 본다: 그 층은 뿌리
-     `data-q` 가 지금 글일 때만 서고(서버가 맞춘 행이라 다시 안 거르고 수에도 안 든다 — 어느 보기에서든 `beside`), 글이 바뀌면 새 조각이
-     올 때까지 숨는다. Enter 는 `data-same` 행이 있으면 그 행으로, 목록 행이 없으면 층 첫 행(DOM 차례)으로 간다. 0건 줄은 목록 행과 층 행이
+     (`data-xtab`)·「본문·대화·결정에서 맞은 이슈 n건」(`data-xbody`) 층을 싣는다. 치는 순간 거르기는 목록(작업) 행만 본다: 그 층은 뿌리
+     `data-q` 가 지금 글일 때만 서고(서버가 맞춘 행이라 다시 안 거른다), 글이 바뀌면 새 조각이 올 때까지 숨는다. 칸 안 수에는 「번호가 같은
+     이슈」 행이 든다(이슈 #20659 — 그 층 머리에는 수가 없다). 제 머리가 수를 말하는 뒤의 두 층은 안 든다(`beside`). Enter 는 `data-same` 행이 있으면 그 행으로, 목록 행이 없으면 층 첫 행(DOM 차례)으로 간다. 0건 줄은 목록 행과 층 행이
      모두 0일 때만 선다. 내 글로 맞은 목록 행(`data-said`, 행 아래 줄 `data-said-line`)은 서버가 그 글로 거른 목록이면 다시 안 거르고, 치는
      동안은 제목 + 그 줄 글로 거른다.
    - 차례별에서 화면 거르기가 동작 판을 연 행을 숨기면 flow.js 의 `window._wfFollow` 가 판을 닫는다
@@ -100,7 +100,7 @@
     a.hidden = x.hidden || c.getAttribute('aria-expanded') !== 'true';
   }
   /* ── 거르기 전 목록(이슈 #20685) ── 떼어 낸 뿌리를 그대로 든다(펼친 자리·「다음 100건」까지 남는다) */
-  var plain = null, seen = null, lost = null, LAYER = '[data-same],[data-xtab],[data-xname],[data-xbody],[data-xpart]';
+  var plain = null, seen = null, lost = null, sameN = 0, LAYER = '[data-same],[data-xtab],[data-xname],[data-xbody],[data-xpart]';
   function dq(r){ return r.getAttribute('data-q') || ''; }
   /* 목록을 갈기 직전에 받는 쪽(flow.js·madelist.js)이 부른다. 거짓이면 갈지 않는다 — 글을 지운 뒤에 온 앞 글의 목록이다 */
   window._wfindKeep = function(old, node){
@@ -164,11 +164,11 @@
     each(r.querySelectorAll('[data-sfq]'), function(b){ b.removeAttribute('data-sfq'); });
     if (window._wfFolds) window._wfFolds(r);
   }
-  /* 화면 거르기(머리말) — 서버 조각이 오면 그것이 정본으로 갈린다. 걸린(목록) 행 수를 돌려주고, 수 밖에 선 두 층의 행
-     수는 `aside` 에 둔다 */
+  /* 화면 거르기(머리말) — 서버 조각이 오면 그것이 정본으로 갈린다. 걸린(목록) 행 수를 돌려주고, 목록 밖 층의 보이는 행 수는 `aside` 에,
+     그 가운데 칸 안 수에 드는 「번호가 같은 이슈」 행 수는 `sameN` 에 둔다 */
   function localFilter(q){
     var r = root();
-    aside = 0;
+    aside = sameN = 0;
     if (!r) return 0;
     /* 거르는 중(`on`) — 글이 있거나 「내 요청」 칩을 켠 목록이다 */
     var hit = 0, shownRows = [], on = !!q || chipped(r), fresh = on && (r.getAttribute('data-q') || '') === q;
@@ -180,13 +180,15 @@
       /* 목록 밖 서버 층(「번호가 같은 이슈」 `data-same`·「조수·기술지원에서 n」 `data-xtab`, 판단 28·16절) — 그 글로 서버가 거른
          조각일 때만 서 있고(서버가 이미 맞춘 행이라 다시 안 거른다), 글이 바뀌면 새 조각이 올 때까지 숨긴다. 단 「번호가 같은 이슈」
          행은 고친 글에도 맞으면 선 채 둔다 — 서버도 그 행을 어딘가(구획이나 끝 층)에 싣는다(이슈 #20145 판 3 리뷰). 「조수·
-         기술지원에서 n」은 머리의 n 이 옛 글의 수라 숨긴다. 어느 쪽이든 센 수에 들지 않는다 — 치는 순간 세는 건 보이는 목록 행뿐이다 */
+         기술지원에서 n」은 머리의 n 이 옛 글의 수라 숨긴다. 「번호가 같은 이슈」 행은 칸 안 수에 든다(이슈 #20659). 고친 글에도 맞아 남은
+         행은 이 탭의 행(`data-same="tab"`)일 때만 든다 — 다른 탭·조수·기술지원 행은 새 조각에서 수 밖의 층으로 간다 */
       var lay = x.closest ? x.closest(LAYER) : null;
       if (lay) {
         var up = fresh || (!!q && !!lay.hasAttribute && lay.hasAttribute('data-same')
           && F.match(q, (x.getAttribute('data-ids') || '').split(' ').filter(Boolean), x.getAttribute('data-title')));
         lay.hidden = !up; x.hidden = !up;
         relFollow(x);
+        if (up && lay.hasAttribute('data-same') && (fresh || lay.getAttribute('data-same') === 'tab')) sameN++;
         if (up) { aside++; shownRows.push(x); }   /* 일 한 줄의 「목록에 k건」은 보이는 층 행도 센다(서버 `work_filter` 와 같은 셈) */
         return;
       }
@@ -271,9 +273,10 @@
     if (q) r.setAttribute('data-lq', q); else r.removeAttribute('data-lq');
     return hit;
   }
-  /* 칸 안 수(판단 45) — 차례별은 화면 수(0건이면 서버가 그 글로 거르기 전엔 「+」), 더 받는 목록은 그 글로 센 서버 수(아니면 화면 수 + 「+」). 어느 보기에서든 수 밖 층(같은 번호·
-     기술지원·본문)에 보이는 행이 있으면 `beside` 를 달아 모듈이 0건 줄을 켜지 않게 한다 — 수는 목록 행 그대로다(이슈 #20145 판 3 리뷰) */
+  /* 칸 안 수(판단 45) — 차례별은 화면 수(0건이면 서버가 그 글로 거르기 전엔 「+」), 더 받는 목록은 그 글로 센 서버 수(아니면 화면 수 + 「+」). 「번호가 같은
+     이슈」 행(`sameN`)은 함께 센다(이슈 #20659). 목록 밖 층에 보이는 행이 있으면 `beside` 를 달아 모듈이 0건 줄을 켜지 않게 한다 */
   function count(q, hit){
+    hit += sameN;
     var r = root(), t = view === 'turn' || !r ? null : r.getAttribute('data-wd-total'), o;
     if (chipped(r) && r.querySelector('[data-asked-fail]')) return {n: null};      /* 못 읽은 목록이다 — 0건이 아니다 */
     if (t !== null && (r.getAttribute('data-q') || '') === q) o = {n: parseInt(t, 10) || 0};

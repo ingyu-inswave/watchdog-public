@@ -326,7 +326,7 @@
 </button>
 </div>
 <p class="tk-lpband" data-in="lim" hidden>지금 계정 한도 — 고른 시각에 계정 여유가 없으면 여유가 생길 때 보낸다</p>
-<div class="tk-lpg" role="presentation">새 세션으로</div>
+<div class="tk-lpg" role="presentation">다른 곳으로</div>
 <button type="button" class="tk-lpi tk-lpr" role="menuitem" data-lp="relay">
 <span class="msr" aria-hidden="true">forward</span>
 <span class="l">
@@ -334,10 +334,16 @@
 <span class="tk-lprn">쓴 글은 2회차 첫 글로</span>
 </span>
 </button>
+<button type="button" class="tk-lpi tk-lpr" role="menuitem" data-lp="to">
+<span class="msr" aria-hidden="true">move_item</span>
+<span class="l">
+<b>다른 대화로 보내기</b>
+</span>
+</button>
 <hr>
 <div class="tk-lpg" role="presentation" data-in="busy" hidden>세션을 세우고</div>
 <button type="button" class="tk-lpi tk-lpr risk" role="menuitem" data-when="stop" data-in="busy" hidden>
-<span class="msr" aria-hidden="true">pause</span>
+<span class="msr" aria-hidden="true">stop</span>
 <span class="l">
 <b>멈추고 보내기</b>
 <span>지금 도구가 끝나면 세우고 넘긴다</span>
@@ -382,7 +388,7 @@
 </div>
 <div class="tk-dhint" role="status">
 </div>
-<div class="tk-drawer" id="tk-drawer-1" role="group" aria-label="첨부와 도구" data-order="[]" data-save="/talk/drawer" data-dflt="pic,cam,file,sid,fz,info,menu,find,list,last,wake,screen,when,ask" hidden>
+<div class="tk-drawer" id="tk-drawer-1" role="group" aria-label="첨부와 도구" data-order="[]" data-save="/talk/drawer" data-dflt="pic,cam,file,sid,fz,info,menu,find,list,last,wake,screen,when,ask,to" hidden>
 <label class="tk-dt" data-d="pic">
 <span class="msr" aria-hidden="true">image</span>
 <span>사진</span>
@@ -444,6 +450,10 @@
 <button type="button" class="tk-dt" data-d="ask" data-pact="ask" aria-haspopup="dialog">
 <span class="msr" aria-hidden="true">dictionary</span>
 <span>여기서 묻기</span>
+</button>
+<button type="button" class="tk-dt" data-d="to" data-pkopen aria-haspopup="dialog" aria-disabled="true">
+<span class="msr" aria-hidden="true">move_item</span>
+<span>다른 대화로</span>
 </button>
 <button type="button" class="tk-dt" data-d="edit" data-act="drawer-edit">
 <span class="msr" aria-hidden="true">drag_indicator</span>
@@ -539,7 +549,7 @@
 </body>
 </html>
 === 흐름 ===
-<div class="sc-frag" data-stamp="" data-block="gone" data-live="0" data-mine="0" data-mine-v="0::" data-decs="" data-lim="0" data-pre="0" data-asked="1" data-wait="1" data-sent="" data-lock="" data-ph="1회차는 <때> 에 꺼졌다 — 보내면 이어 띄운다 · Ctrl+Enter 로 보낸다" data-ph-n="보내면 이어 띄운다" data-sid="00000001-2222-4333-8444-<수>" data-from="<날>" data-opts="0" data-relaunch="next" data-ilive="0" data-fr="" data-sm="opus" data-se="" data-now="<수>" data-sig="{&quot;kind&quot;:&quot;gone&quot;,&quot;sub&quot;:&quot;&quot;,&quot;turn&quot;:null,&quot;row&quot;:<수>,&quot;ended&quot;:null,&quot;tools&quot;:[]}">
+<div class="sc-frag" data-stamp="" data-block="gone" data-live="0" data-mine="0" data-mine-v="0::" data-decs="" data-lim="0" data-pre="0" data-asked="1" data-wait="1" data-sent="" data-lock="" data-ph="1회차는 <때> 에 꺼졌다 — 보내면 이어 띄운다 · Ctrl+Enter 로 보낸다" data-ph-n="보내면 이어 띄운다" data-sid="00000001-2222-4333-8444-<수>" data-sa-tail="" data-from="<날>" data-opts="0" data-relaunch="next" data-ilive="0" data-fr="" data-sm="opus" data-se="" data-now="<수>" data-sig="{&quot;kind&quot;:&quot;gone&quot;,&quot;sub&quot;:&quot;&quot;,&quot;turn&quot;:null,&quot;row&quot;:<수>,&quot;ended&quot;:null,&quot;tools&quot;:[],&quot;hold&quot;:5}">
 <div class="sc-headx" data-k="head" data-h="">
 </div>
 <div class="sc-mid" data-k="mid" data-h="">

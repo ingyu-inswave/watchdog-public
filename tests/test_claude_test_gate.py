@@ -4,11 +4,14 @@
 래퍼면 이 파일의 절반이 통과한다 — `bin/esq-test` 가 gradle 에서 겪은 것과
 같은 함정이라(`test SKIPPED` + `BUILD SUCCESSFUL`) 같은 모양으로 막는다.
 """
+import fcntl
 import glob
 import importlib.machinery
 import importlib.util
 import os
+import pathlib
 import re
+import shutil
 import subprocess
 import sys
 
@@ -882,6 +885,8 @@ def test_work_repo_declaration_validates(gate):
     assert quick["cmd"] == ["bin/claude-test", "--only", "precheck"]
     # 부하로 시한을 넘긴 짧은 점검은 워커가 끊어야 보류다 — 안쪽 시한이 먼저 터지면 빨강으로 읽혀 수리 세션이 뜬다
     assert quick["timeout"] < gate.PRECHECK_ONLY_TIMEOUT_SEC
+    # 머지 워커가 싣거나 차례를 주는 파일 — 깨지면 큐가 선다(이슈 #20701)
+    assert {"merge_worker.py", "lineseat.py", "linepump.py", "pcrun.py", "pcs.py", "heavyline.py"} <= set(quick["full_paths"])
     for p in quick["full_paths"]:           # 이름이 바뀐 파일은 조용히 짧은 점검만 받는다
         assert glob.glob(os.path.join(gate.WD, p), recursive=True), f"full_paths 에 맞는 파일이 없다: {p}"
     import repo_jobs
@@ -924,10 +929,16 @@ def test_main_check_fits_its_job_and_the_push_slots(gate):
     m, _err = repos.validate_manifest(_work_repo_decl(gate), base="main")
     pub = repo_jobs.find(m, "schedule", "public-publish")
     assert pub.timeout == maincheck.MAINCHECK_WALL_SEC
+    run = 'run = ["bin/main-check"]\n'
+    decl = _work_repo_decl(gate)                            # `line` 은 이 코드가 배포된 뒤의 머지가 단다(이슈 #20701, docs/deploy.md) — 달아도 선다
+    lined, err = repos.validate_manifest(decl if pub.line else decl.replace(run, run + 'line = "claude-test"\n'), base="main")
+    assert err == "" and repo_jobs.find(lined, "schedule", "public-publish").line == m["gate"]["all_kind"]     # 자리와 도는 시험이 같은 종류다
     assert gate.PYTEST_TIMEOUT_PC_SEC + 200 <= maincheck.MAINCHECK_PC_DEADLINE_S
     starts = [int(at[:2]) * 60 + int(at[3:]) for _, at in pub.when]
     for push in (7 * 60, 12 * 60, 18 * 60):
         assert max(s for s in starts if s < push) * 60 + pub.timeout <= push * 60
+    import pcrun
+    assert maincheck.PCRUN_WAIT_S == pcrun.GATE_WAIT_S      # pc-run 이 마감 밖에서 기다리는 몫을 보낸 명령의 시한이 담는다(이슈 #20687)
     late = maincheck.here_timeout(m["gate"]["timeout"], maincheck.MAINCHECK_PC_DEADLINE_S + maincheck.PCRUN_GRACE_S)
     assert 22 * 60 < late < m["gate"]["timeout"]
     assert maincheck.here_timeout(m["gate"]["timeout"], 60) == m["gate"]["timeout"]
@@ -940,6 +951,40 @@ def test_lane_timeout_grows_only_inside_a_pc_run(gate):
     # 되보내기 막이만 있는 실행(타워 자리·부른 자리의 `pcrun.run_local`)은 타워 시한 — 머지 게이트 예산(`[gate] timeout`) 안이다
     assert gate.lane_timeout({"WATCHDOG_PCRUN_INSIDE": "1"}) == gate.PYTEST_TIMEOUT_SEC == 2100
     assert gate.lane_timeout({"WATCHDOG_PCRUN_INSIDE": "1", "WATCHDOG_PCRUN_PC": "1"}) == 2700   # `pcagent.run_env` 꼴
+
+
+def test_pc_runs_keep_tmp_path_short_enough_for_a_socket(gate, tmp_path, monkeypatch):
+    """PC 의 긴 임시 자리에서도 `tmp_path / "s.sock"` 에 소켓을 묶을 수 있다(이슈 #20723) — 처음 판과 다시 돌기, 워커 안에서도."""
+    import tempfile
+    room = pathlib.Path(tempfile.mkdtemp(prefix="pc-", dir="/tmp"))
+    try:
+        t = tmp_path / "t"
+        t.mkdir()
+        (t / "test_x.py").write_text(
+            "import os, socket\n\n"
+            "def test_a_name_that_is_longer_than_thirty_letters(tmp_path):\n"
+            "    with open(os.environ['SEEN'], 'a') as f:\n        f.write(str(tmp_path) + '\\n')\n"
+            "    with socket.socket(socket.AF_UNIX) as s:\n        s.bind(str(tmp_path / 's.sock'))\n")
+        monkeypatch.setenv("WATCHDOG_PCRUN_PC", "1")
+        monkeypatch.setenv("TMPDIR", str(room))
+        monkeypatch.setattr(gate.tempfile, "tempdir", None)
+        monkeypatch.setenv("SEEN", str(tmp_path / "seen"))
+        ok, summary, *_ = gate._pytest_lane(str(t), "test_x.py")
+        assert ok, summary
+        ok, last = gate._rerun(str(t), ["test_x.py::test_a_name_that_is_longer_than_thirty_letters"], None)
+        assert ok, last
+        one, two = (tmp_path / "seen").read_text().split()
+        assert one != two and all(p.startswith(f"{room}/b") for p in (one, two))
+        # 워커(`popen-gwNN`) 안에서, 재 본 가장 긴 PC 자리에서도 소켓 이름에 여덟 글자가 남는다
+        deep = len("/tmp/watchdog-pc-1000/r261225-133006-9d626c") + len(one) - len(str(room)) + len("/popen-gw10")
+        assert deep + len("/12345678") <= 107
+    finally:
+        gate.tempfile.tempdir = None
+        shutil.rmtree(room, ignore_errors=True)
+
+
+def test_runs_on_this_machine_keep_the_default_tmp_place(gate):
+    assert gate._short_base() == []
 
 
 def test_work_repo_green_output_carries_every_declared_mark(gate, monkeypatch, capsys):
@@ -1578,6 +1623,75 @@ def test_rerun_counts_errors_as_failed_and_skips_as_passed(gate, tree, capfd):
     assert _again(gate, capfd, *[a for a, _v in pairs]) == (0, _lines(*pairs))
 
 
+_BUSY_SUITE = """
+import sys
+sys.path.insert(0, {tests!r})
+import tempfile
+import pytest
+import vpc
+vpc.BUSY_SEC = vpc.AGAIN_SEC = 0.3
+tempfile.tempdir = {tmp!r}
+
+
+@pytest.fixture(scope="module")
+def play(tmp_path_factory):
+    return vpc.once(tmp_path_factory, "t", vpc.Lab)
+
+
+def test_a(play):
+    pass
+
+
+def test_b(play):
+    pass
+
+
+def test_killed(monkeypatch):
+    # 자식은 이 기계의 진짜 자물쇠를 본다 — 차례를 못 받은 자식의 말만 흉내 낸다
+    real, said = vpc.subprocess.Popen, "print('busy', " + repr(vpc.NOT_RUN + " — 다른 가상 PC 한 벌이") + ")"
+    monkeypatch.setattr(vpc.subprocess, "Popen", lambda argv, **k: real([sys.executable, "-c", said], **k))
+    with vpc.killed("", "print(1)"):
+        pass
+
+
+def test_ok():
+    pass
+"""
+
+
+@pytest.fixture
+def busy(tree, tmp_path):
+    """남이 가상 PC 의 자물쇠를 쥔 채 도는 시험 파일."""
+    (tmp_path / "tmp").mkdir()
+    (tree / "tests" / "test_v.py").write_text(_BUSY_SUITE.format(tests=os.path.dirname(os.path.abspath(__file__)), tmp=str(tmp_path / "tmp")))
+    with open(tmp_path / "tmp" / f"watchdog-vpc-{os.getuid()}.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield tree
+
+
+def test_a_scene_that_never_got_its_turn_is_not_called_passed(gate, busy, capfd):
+    """「통과」로 읽으면 main 점검이 흔들림으로 넘기고 머지 워커가 요청 탓으로 돌린다."""
+    names = [f"pytest=tests/test_v.py::test_{n}" for n in ("a", "b", "ok")]
+    assert gate.main(["--rerun", *names]) == 2
+    out, err = capfd.readouterr()
+    assert out.splitlines() == _lines((names[2], "통과"))
+    assert [ln.partition(" · 시한 ")[0] for ln in err.splitlines()] == [f"[claude-test] 못 잼 · {n!r}" for n in names[:2]]
+
+
+def test_a_scene_that_never_got_its_turn_turns_the_first_gate_run_red(gate, busy):
+    ok, summary, failed, flaky = gate._pytest_lane(str(busy), "tests/test_v.py::test_a", "tests/test_v.py::test_ok")
+    assert not ok and "재실행도 빨강" in summary and len(failed) == 1 and "test_a" in failed[0]
+    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/test_v.py"], cwd=busy, capture_output=True, text=True,
+                       env=gate._gate_env(None))
+    assert p.stdout.count("TimeoutError: 시한 안에 차례가 안 와 못 쟀다") >= 2 and "1 passed" in p.stdout, p.stdout
+
+
+def test_a_scene_that_never_got_its_turn_is_skipped_with_its_reason_by_hand(busy):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("WATCHDOG_GATE_")}
+    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rs", "tests/test_v.py"], cwd=busy, capture_output=True, text=True, env=env)
+    assert "1 passed" in p.stdout and "다른 가상 PC 한 벌이" in p.stdout and p.returncode == 0, p.stdout
+
+
 def test_rerun_takes_names_with_spaces_korean_equals_and_brackets(gate, tree, capfd):
     """`<레인>=<이름>` 은 첫 `=` 에서 가르고 줄은 받은 인자를 그대로 되울린다. 파라미터를 뗀 이름(`test_p`)은 그 시험이
     아니다 — 묶음으로 읽으면 다른 파라미터의 실패가 이 시험의 것이 된다."""
@@ -1782,7 +1896,8 @@ def test_rerun_uses_the_cwd_and_env_of_that_lane(gate, monkeypatch, tmp_path, ca
     by_lane = saw()
     arg = f"{lane}={os.path.relpath(place[lane] / 'test_e.py', by_lane[0])}::test_env"
     assert _again(gate, capfd, arg) == (0, _lines((arg, "통과")))
-    assert saw() == by_lane
+    again = saw()
+    assert again[2].pop("WATCHDOG_GATE_RERUN") == "1" and again == by_lane
 
 
 def test_rerun_finds_a_personal_test_named_from_another_worktree(gate, monkeypatch, tmp_path, capfd):
@@ -2090,8 +2205,9 @@ def test_rerun_uses_the_same_cwd_and_env_without_xdist(gate, monkeypatch):
     ok, summary, failed, flaky = gate._pytest_lane(gate.WD, "tests/", "-n", "auto", env=env)
     assert ok and flaky == [("tests/t.py::a", "boom")] and failed == [], "실패 절이 없으면 단문 요약 이유로 물러난다"
     (_a1, c1, e1), (a2, c2, e2) = calls
-    # 게이트 표지(fullslots 면제)와 끊긴 판의 시험 기록 플러그인 자리(이슈 #20218) — 둘 다 처음 판과 재실행이 같다
-    assert c1 == c2 == gate.WD and e1 == e2 == {**env, "WATCHDOG_GATE_RUN": "1", "PYTHONPATH": gate._timeline_dir()}
+    # 게이트 표지(fullslots 면제)와 끊긴 판의 시험 기록 플러그인 자리(이슈 #20218) — 둘 다 처음 판과 재실행이 같다. 재실행은 표지 하나를 더 든다
+    assert c1 == c2 == gate.WD and e1 == {**env, "WATCHDOG_GATE_RUN": "1", "PYTHONPATH": gate._timeline_dir()}
+    assert e2 == {**e1, "WATCHDOG_GATE_RERUN": "1"}
     assert a2[3:4] == ["tests/t.py::a"] and "-n" not in a2 and "tests/" not in a2
     assert "-rfE" in a2 and "--color=no" in a2
 
@@ -2133,7 +2249,7 @@ def test_a_failed_subtest_is_named_and_blocks_the_flaky_rerun(gate, tmp_path, ki
     with open(os.path.join(cwd, "tests", "test_sub.py"), "w", encoding="utf-8") as f:
         f.write(_SUBS[kind])
     ok, summary, failed, flaky = gate._pytest_lane(cwd, "tests/")
-    assert ok is False and flaky == [] and "재실행" not in summary
+    assert ok is False and "재실행" not in summary          # `flaky` 는 진 까닭뿐이다(이슈 #20723)
     subs = [l for l in failed if l.startswith("SUBFAILED")]
     assert len(subs) == 2 and all("tests/test_sub.py::" in l for l in subs), failed
     assert len(failed) == (3 if kind == "unittest" else 4)
@@ -2465,6 +2581,29 @@ def _first_run(tmp_path, body):
                        cwd=cwd, capture_output=True, text=True, timeout=120)
     text = p.stdout + p.stderr
     return text
+
+
+def test_first_reasons_reads_a_failure_told_without_a_traceback(gate, tmp_path):
+    """`pytest.fail(…, pytrace=False)` 의 절에는 `E` 줄이 없다(이슈 #20723)."""
+    text = _first_run(tmp_path, (
+        "\nimport pytest\n\n\n"
+        f"def {_LONG}():\n    print('noise Error: printed')\n"
+        "    pytest.fail('[cut]\\nTraceback (most recent call last):\\n  File x\\nAssertionError: 17.2\\n── log', pytrace=False)\n\n\n"
+        f"def {_LONG}_w():\n    print('noise Error: printed')\n    pytest.fail('just words', pytrace=False)\n"))
+    got = gate.first_reasons(text, gate.failed_lines(text))
+    assert got == {f"tests/test_s.py::{_LONG}": "AssertionError: 17.2", f"tests/test_s.py::{_LONG}_w": "just words"}
+
+
+def test_too_many_failures_still_tell_their_reasons(gate, tmp_path, monkeypatch, capsys):
+    """많이 져서 다시 돌지 않은 판도 까닭을 남긴다(이슈 #20723) — 그 출력은 여기서 버려져 다시 볼 자리가 없다."""
+    n = gate.RERUN_MAX + 1
+    cwd = _suite(tmp_path, "\nimport pytest\n\n\n"
+                 f"@pytest.mark.parametrize('i', range({n}))\ndef {_LONG}(i):\n    assert i == -1\n")
+    ok, _summary, failed, why = gate._pytest_lane(cwd, "tests/")
+    assert not ok and len(failed) == n
+    assert why == [(f"tests/test_s.py::{_LONG}[{i}]", f"assert {i} == -1") for i in range(n)]
+    gate._print_pytest_lane("pytest", ok, _summary, failed, why)
+    assert f"[claude-test] pytest 처음 사유 · tests/test_s.py::{_LONG}[0] · assert 0 == -1" in capsys.readouterr().out
 
 
 def test_first_reasons_reads_class_param_and_teardown_sections(gate, tmp_path):

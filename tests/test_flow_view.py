@@ -1320,10 +1320,12 @@ def test_same_number_secretary_row_opens_its_window():
     h = fv.render_list(rows, token="T", now=NOW, q="8")
     assert h.index(fv.SAME_NAME) < h.index('data-key="issue-8"')
     assert 'data-sec-open="8" data-sec-repo="edge"' in row(h, 8).group(0) and row(h, 8).group(1) == "/issues/8/talk"
+    assert 'data-same=""' in h                       # 이 탭의 행이 아니다 — 글을 고치는 동안 칸 안 수에 안 든다(이슈 #20659)
     h = fv.render_list(rows, token="T", now=NOW, q="7")
     assert row(h, 7).group(1) == "/issues/7/talk" and "data-sec-open" not in row(h, 7).group(0)
     h = fv.render_list(rows, token="T", now=NOW, q="5")
     assert "data-sec-open" not in row(h, 5).group(0)
+    assert 'data-same="tab"' in h
 
 
 # ── 보는 저장소로 거르기(이슈 #20179 판 4 작업 5 — r1 판단 15·16, r2 판단 56·59·65·85·89, r2 5절) ──────────────

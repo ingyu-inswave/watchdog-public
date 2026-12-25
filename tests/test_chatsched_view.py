@@ -145,7 +145,7 @@ def test_via_marker_only_for_scheduler_sent_rows():
     assert "09:00 예약 발송" in h and "실제로 보낸 때 2026-12-12 09:00:14" in h
     assert cv.via_html({**c, "created": "2026-12-13T00:10:00"}).count("12-12 09:00 예약 발송") == 1
     assert cv.via_html({**c, "via": ""}) == ""
-    html = sessionchat._mine_html(7, {**c, "mid": "x1", "text": "글", "fids": "", "sid": "s"}, {"st": "drop"}, {}, key="m:x1")
+    html = sessionchat._mine_html(7, {**c, "mid": "x1", "text": "글", "fids": "", "sid": "s"}, None, {}, key="m:x1")
     assert "09:00 예약 발송" in html
 
 
@@ -215,3 +215,14 @@ def test_console_send_route_holds_on_limit(monkeypatch):
     monkeypatch.setattr(console, "_agents_or_none", lambda: ([], ""))
     assert console.sessionchat_send(1, {}, []) == (200, {"ok": True})
     assert got.get("hold_on_limit") is True
+
+
+def test_menu_row_under_relay():
+    """「다른 대화로 보내기」는 「새 세션으로 넘어가기」 바로 아래 줄이다(이슈 #20705). 넘어가기가 없는 이슈에도 선다. 말풍선 메뉴에는 없다."""
+    h = cv.menu_html("compose", now=AM, relay=True)
+    a, b, c = h.index('data-lp="relay"'), h.index('data-lp="to"'), h.index("<hr", h.index('data-lp="relay"'))
+    assert a < b < c and "다른 대화로 보내기" in h and ">move_item<" in h
+    assert '<div class="tk-lpg" role="presentation">다른 곳으로</div>' in h and ">새 세션으로<" not in h      # 두 줄에 다 맞는 머리
+    alone = cv.menu_html("compose", now=AM, relay=False)
+    assert 'data-lp="to"' in alone and "다른 곳으로" not in alone
+    assert 'data-lp="to"' not in cv.menu_html("pre", now=AM)

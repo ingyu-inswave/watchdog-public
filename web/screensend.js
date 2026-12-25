@@ -8,6 +8,7 @@
    화면에 서는 뿌리는 셋이다 — `.ss`(막과 창), `.ss-view`(크게 보기), `.ss-toast`(알림). 셋 다 `wdBake` 가 그림에서 뺀다.
    지금 화면의 주소(접두를 뗀 앱 경로)·머리 제목·이슈 번호는 화면 마킹이 읽는 것과 같다(`wdMark.where`, web/mark.js — 크롬 화면에는 늘 함께 실린다).
    한 창 여러 칸(#20088)의 칸 안이면(`SLOT`) 그 칸을 찍고 창도 그 칸에 선다. 쓰던 글은 칸마다 따로다(탭에 적는 이름에 칸 번호가 붙고 셸이 칸을 닫을 때 지운다).
+   기기에는 여벌을 하나 둔다(`spare`) — 셸 창이 닫히면 다음에 여는 빈 창이 받는다(`take`).
    칸이 뒤에 있는 동안은(`D.hidden`) 초점을 안 옮긴다 — 앞 칸에서 치던 글이 이리로 온다. 알림의 10초도 앞에 선 때부터 센다.
    지키는 것
      · 답을 못 받으면 저절로 다시 보내지 않는다. 서버에 이미 담긴 글(`S.kept`)은 새로 보내지 않고 그 글을 이어 보낸다.
@@ -120,7 +121,7 @@
   var D = document, H = D.documentElement, WDB = W.WD_BASE || '';
   /* 칸 하나 꼴 셸의 칸이면 열쇠에 `s` 를 붙인다 — 같은 창에서 설정을 바꾸면 두 꼴의 칸 번호(t1)가 겹쳐 서로의 초안을 보고 지운다(web/desk.js `draftKey`) */
   function soloShell() { try { return !!(W.parent && W.parent !== W && W.parent.wdDesk && W.parent.wdDesk.solo); } catch (e) { return false; } }
-  var SLOT = W.__wdDeskAdopted ? W.frameElement.getAttribute('data-id') : '', KEY = 'wd-ss-draft' + (SLOT ? ':' + (soloShell() ? 's' : '') + SLOT : '');
+  var SLOT = W.__wdDeskAdopted ? W.frameElement.getAttribute('data-id') : '', PART = SLOT ? (soloShell() ? 's' : '') + SLOT : '', KEY = 'wd-ss-draft' + (PART ? ':' + PART : '');
   /* 목록을 못 읽었을 때 남는 보낼 곳 — 새 이슈 하나. 관제소 저장소 키를 몰라 저장소를 안 싣고, 그러면 서버가 등록의 기본 태그로 저장소를
      정한다. 못 정하면 「안 정함」으로 만들고 띄우기는 거절한다.
      그 저장소의 이슈가 팀 이슈가 되는지도 모른다(`new_team` null) */
@@ -142,21 +143,109 @@
   function starts(list){ return launches(list) && S.start; }          /* 새 이슈를 띄우기까지 하나 */
   function listNow(){ return S.list === 'ok' ? S.data : S.list === 'fail' ? BARE : null; }
 
-  /* ── 쓰던 글 — 탭 동안(sessionStorage). 그림은 안 남긴다(판단 36) ── */
-  function load(){ try { var d = JSON.parse(sessionStorage.getItem(KEY) || 'null'); return d && typeof d.text === 'string' ? d : null; } catch (e) { return null; } }
-  function save(){
-    var d = load(), k = S.dest || (d && d.dest) || null;
-    try { if (S.text || S.picked) sessionStorage.setItem(KEY, JSON.stringify({text: S.text, dest: k})); else sessionStorage.removeItem(KEY); memo = false; } catch (e) { memo = true; }
+  /* ── 쓰던 글 — 기기에 남는다(web/keep.js, 이슈 #20683. 탭 저장소는 폰 앱이 창을 바꾸면 사라진다). 그림은 안 남긴다(판단 36) ── */
+  var last = '', own = '', typed = false;      /* last: 마지막으로 본 저장 글, own: 그중 이 창이 읽어 들였거나 적은 글, typed: 연 뒤 이 창에서 손댔나 */
+  /* 한 창 여러 칸의 칸은 탭 저장소에 둔다 — 칸 번호는 창마다 t1 부터라 기기에 두면 다른 창의 칸에 이 글이 선다. 셸도 거기서 읽어 닫을 때 묻고
+     지운다(web/desk.js `left`·`forget`) */
+  var KEEP = SLOT ? null : W.wdKeep;
+  function oldTab(){ try { return JSON.parse(sessionStorage.getItem(KEY) || 'null'); } catch (e) { return null; } }
+  function dropTab(){ try { sessionStorage.removeItem(KEY); } catch (e) {} }
+  function load(){
+    var K = KEEP, d = oldTab(), e = K && K.get(KEY);
+    if (K && !e && d && K.set(KEY, d)) { dropTab(); e = K.get(KEY); }          /* 옛 탭 초안은 한 번 옮겨 온다 */
+    if (e) d = e.v;
+    return d && typeof d.text === 'string' ? d : null;
   }
-  /* 창의 글과 고른 곳을 탭에 적힌 것으로 맞춘다 — 뒤로 가기로 되살아난 문서는 떠날 때의 글을 들고 있는데, 그새 다른 화면에서 고쳤거나 보냈을
-     수 있다. 적힌 것이 없으면 빈 글이다. 탭에 못 적는 브라우저(`memo`)에서는 이 문서의 것이 정본이다 */
+  /* 다른 창이 쓴 더 새 글을 밀어내는 것은 여기서 글을 칠 때(typing)뿐이다 — 보낼 곳만 고른 것은 새 글이 아니라, 이미 나간 글을 되살리지도 않는다 */
+  function save(typing){
+    var d = load(), k = S.dest || (d && d.dest) || null, K = KEEP, v = S.text || S.picked ? {text: S.text, dest: k} : null, had = d ? d.text : '';
+    if (!typing && had !== own && had !== S.text) return;
+    last = own = S.text;
+    spare(v);
+    if (K) {
+      if (!v) K.del(KEY);
+      if (!v || K.set(KEY, v)) { dropTab(); memo = false; return; }
+      K.del(KEY);                              /* 기기에 못 적었다 — 남은 옛 글이 이 글을 이기지 않게 */
+    }
+    try { if (v) sessionStorage.setItem(KEY, JSON.stringify(v)); else sessionStorage.removeItem(KEY); memo = false; } catch (e) { memo = true; }
+  }
+  /* 창의 글과 고른 곳을 적힌 것으로 맞춘다 — 뒤로 가기로 되살아난 문서는 떠날 때의 글을 들고 있는데, 그새 다른 화면에서 고쳤거나 보냈을
+     수 있다. 적힌 것이 없으면 빈 글이다. 못 적는 브라우저(`memo`)에서는 이 문서의 것이 정본이다 */
   function adopt(){
     var d = load();
     if (memo) return;
-    S.text = d ? d.text : '';
+    S.text = last = own = d ? d.text : '';
     if (!d || d.dest !== S.dest) { S.dest = null; S.picked = false; }
   }
-  function forget(){ try { sessionStorage.removeItem(KEY); } catch (e) {} }
+  /* 보냈다 — 그새 다른 창이 고친 글은 새 글이라 둔다 */
+  function forget(text){
+    var d = load();
+    if (d && d.text !== text) return;
+    if (KEEP) KEEP.del(KEY);
+    dropTab(); spare(null);
+  }
+  /* 칸 글의 여벌 — 이름은 `ss-left:<셸 창의 표>:<칸>` 이다. 표는 셸이 탭 저장소에 적고, 살아 있는 동안 같은 이름의 잠금을 쥔다(web/desk.js `alive`) */
+  var LEFT = 'ss-left:', GAP = 5000;           /* GAP: 새로 읽는 셸은 잠깐 잠금이 없다 — 방금 떠난 창의 글은 이만큼 기다렸다 다시 묻는다 */
+  function uid(){ try { return sessionStorage.getItem('wd-ss-uid' + WDB) || ''; } catch (e) { return ''; } }
+  function spare(v){
+    var u = SLOT && W.wdKeep ? uid() : '';
+    if (!u) return;
+    /* v.sent — 보냈는데 답을 모른다. 이 글을 받는 창이 그렇게 말한다 */
+    if (v && v.text.trim()) W.wdKeep.set(LEFT + u + ':' + PART, v); else W.wdKeep.del(LEFT + u + ':' + PART);
+  }
+  /* 임자 없는 여벌 가운데 가장 새 것을 빈 창에 세우고 제 것으로 옮긴다. 두 창이 함께 받지 않게 잠금 안에서 한다 */
+  function take(){
+    var K = W.wdKeep, L = navigator.locks, me = S;
+    if (!K || !L || !L.query) return;
+    function free(){ return S === me && S.open && !typed && !S.text && !memo && !S.sending && !S.err && !(load() || {text: ''}).text; }
+    function look(){
+      if (free()) L.request('wd-ss-take:' + WDB, function(){ return L.query().then(pick); }).catch(function(){});
+    }
+    function pick(q){
+      var live = {}, best = null, bye = [];
+      if (!free()) return;
+      (q.held || []).concat(q.pending || []).forEach(function(l){ live[l.name] = 1; });
+      K.names(LEFT).forEach(function(n){
+        var u = n.split(':')[1], e = !live['wd-ss:' + WDB + ':' + u] && !(SLOT && u === uid()) && K.get(n);
+        if (e && e.v && typeof e.v.text === 'string' && (!best || e.at > best.at)) best = {name: n, uid: u, at: e.at, v: e.v};
+      });
+      if (!best) return;
+      try { bye = (localStorage.getItem('wd-ss-bye' + WDB) || '').split(' '); } catch (e) {}
+      var gone = Date.now() - bye[1];
+      if (bye[0] === best.uid && gone >= 0 && gone < GAP) { setTimeout(look, GAP - gone + 50); return; }
+      S.text = best.v.text;
+      if (!S.picked) S.dest = best.v.dest || null;
+      save(true);
+      if (!memo) {
+        K.del(best.name);
+        /* 셸을 떠난 같은 탭이다 — 탭 저장소의 원본도 걷어야 셸로 돌아갔을 때 두 번 서지 않는다 */
+        if (best.uid === uid()) try { sessionStorage.removeItem('wd-ss-draft:' + best.name.split(':')[2]); } catch (e) {}
+      }
+      if (!S.picked) S.dest = S.data ? pickDest(S.data, load()) : null;
+      ta.value = S.text; back(best.at, best.v.sent && '보내졌는지 모른다'); render(); grow();
+      if (D.activeElement === ta) ta.setSelectionRange(ta.value.length, ta.value.length);
+    }
+    look();
+  }
+  function back(at, note){
+    R.back.textContent = '';
+    if (at) R.back.appendChild(W.wdKeep.line(at, function(){ S.text = ta.value = ''; typed = true; save(true); back(0); render(); grow(); focus(ta); }, note));
+  }
+  /* 다른 창이 고치거나 보냈다. 펴 둔 창에서 손댄 글은 갈아 끼우지 않는다. 저장된 글이 사라졌을 때 이 창의 글이 그 글이거나 앞부분이면 나간
+     것이라 두고, 아니면 화면에만 있는 글이라 다시 적는다(web/newissue.js 와 같은 규칙) */
+  function follow(e){
+    var now = e && e.v ? String(e.v.text || '') : '', was = last;
+    last = now;
+    if (memo || (S.err && S.err.lock)) return;
+    if (typed && was && !now && was.indexOf(S.text.replace(/\s+$/, '')) !== 0) { save(true); return; }
+    if (S.sending || (S.open && (typed || ta.value !== was))) return;
+    adopt();
+    if (!S.open) return;
+    ta.value = S.text;
+    if (S.data && !S.dest) S.dest = pickDest(S.data, load());
+    render(); grow();
+  }
+  if (KEEP) KEEP.on(KEY, follow);
 
   /* ── 짓기 — 처음 열 때 한 번 ── */
   function build(){
@@ -167,7 +256,7 @@
       + '<div class="ss-top"><div class="ss-grip"><i></i></div><div class="ss-h"><div class="ss-modes" role="group" aria-label="무엇을 할까" data-r="modes"></div>'
       + '<button class="ss-ib" type="button" data-a="close" aria-label="닫기" title="닫기 (Esc) — 쓴 글은 남는다">' + icon('close') + '</button></div></div>'
       + '<div class="ss-body"><div data-r="pic"></div><div class="ss-meta" data-r="meta"></div><div class="ss-full" data-r="cap"></div>'
-      + '<div class="ss-full"><label class="ss-lbl" for="ssText">요청</label><textarea id="ssText" rows="3" maxlength="' + MAX + '"></textarea></div>'
+      + '<div class="ss-full"><label class="ss-lbl" for="ssText">요청</label><div data-r="back"></div><textarea id="ssText" rows="3" maxlength="' + MAX + '"></textarea></div>'
       + '<div class="ss-full" data-r="dest"></div><div class="ss-full" data-r="err"></div></div><div class="ss-f" data-r="foot"></div></section>';
     view = D.createElement('div'); view.className = 'ss-view'; view.hidden = true;
     view.setAttribute('role', 'dialog'); view.setAttribute('aria-modal', 'true'); view.setAttribute('aria-label', '그림 크게 보기');
@@ -183,7 +272,7 @@
       });
     });
     ta.addEventListener('input', function(){
-      S.text = ta.value; grow(); save();
+      typed = true; S.text = ta.value; grow(); save(true);
       if (S.err && S.err.code === 'empty') S.err = null;
       render();
     });
@@ -301,14 +390,15 @@
   function dur(){ return W.matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 300; }
   function show(){
     build(); clearTimeout(hideT); hush(); stopDrag();
-    S.open = true; S.view = S.destOpen = false;
-    root.hidden = false; ta.value = S.text; place();
+    S.open = true; S.view = S.destOpen = false; typed = false;
+    root.hidden = false; ta.value = S.text; back(0); place();
     void root.offsetWidth;                               /* 처음 꼴을 한 번 재게 한 뒤 켜야 들어오는 전환이 돈다 */
     root.classList.add('on'); H.classList.add('ss-open');
     if (S.list === 'fail') S.destOpen = true;
     render(); grow(); fit(); box.scrollTop = S.err ? 1e5 : 0;
     if (coarse()) focus(box);                            /* 폰은 자판이 그림을 가리기 전에 본다(판단 37) */
     else { focus(ta); ta.setSelectionRange(ta.value.length, ta.value.length); }
+    take();
   }
   function hide(){
     if (!S.open) return;
@@ -325,7 +415,7 @@
     if (back && back.isConnected) focus(back.control || back);   /* 여는 단추가 label(＋)이면 그 토글이 초점 앵커다 */
     if (box.contains(D.activeElement)) D.activeElement.blur();
   }
-  function reset(){ drop(S.shot); S = blank(); forget(); }
+  function reset(){ var t = S.text; drop(S.shot); S = blank(); forget(t); }
   /* 맨 위 층 하나 — 크게 보기, 보낼 곳 목록, 창 차례(판단 39) */
   function closeTop(){
     if (S.view) unview();
@@ -459,6 +549,7 @@
     S.tap = now;
     if (!S.kept && !S.text.trim()) { S.err = errorOf({empty: true}); render(); box.scrollTop = 1e5; ta.focus(); return; }
     S.sending = true; S.err = null; S.destOpen = false; render();
+    if (!S.kept) spare({text: S.text, dest: S.dest, sent: 1});      /* 답이 오기 전에 셸 창이 닫힐 수 있다 */
     ask().then(function(x){ S.sending = false; got(x); });
   }
   function got(x){
@@ -468,7 +559,8 @@
     if (S.err.code === 'relay') { sid = b.sid || (S.kept && S.kept.sid) || rowOf(S.data, S.dest).sid; S.kept = {iid: iidOf(S.dest), sid: sid, mid: b.mid}; }
     if (S.err.code === 'launch' || S.err.code === 'upload') S.kept = {iid: b.issue, up: S.err.code === 'upload'};
     if (S.err.code === 'refused' || S.err.code === 'nopic') S.kept = {iid: b.issue};
-    if (S.err.lock) forget();                            /* 새로고침한 뒤 같은 글로 또 보내지 않게 */
+    if (S.err.lock) forget(S.text);                      /* 새로고침한 뒤 같은 글로 또 보내지 않게 */
+    else spare({text: S.text, dest: S.dest, sent: S.err.code === 'lost' ? 1 : 0});
     if (S.open) { render(); box.scrollTop = 1e5; }
     else say(icon('report_problem'), ' ss-bad', S.err.title, S.err.lock ? '' : '글은 남아 있다', '열기', show);
   }
@@ -489,6 +581,7 @@
     else if (b.state === 'held') say(icon('hourglass_top'), ' ss-wait', '#' + iid + ' 세션을 깨우는 중', '앞 글 다음에 읽는다. 못 깨우면 대화에 표시된다.', '대화 열기', go);
     /* 받는 세션이 계정 한도라 보내지 않고 들고 있다(이슈 #20289 판단 27) — 보냈다고 하지 않는다 */
     else if (b.state === 'sched' && b.reason === 'limit') say(icon('token'), ' ss-wait', '#' + iid + ' 계정 한도로 미뤘다', '계정 여유가 생기면 보낸다', '대화 열기', go);
+    else if (b.state === 'after') say(icon('schedule'), ' ss-wait', '#' + iid + ' 하던 일이 끝나면 보낸다', pic ? '그림과 화면 주소를 함께 보낸다' : '화면 주소를 함께 보낸다', '대화 열기', go);      /* 멈춘 턴이 아직 돈다(이슈 #20705) */
     else say(icon('check_circle', 'msr--fill'), '', '#' + iid + ' 세션에 보냈다', pic ? '그림과 화면 주소를 함께 보냈다' : '화면 주소를 함께 보냈다', '대화 열기', go);
   }
 
@@ -645,7 +738,7 @@
     return true;
   }
   function busy(){ return shooting || S.sending; }
-  /* 닫은 창에 남은 글은 화면을 붙들지 않는다 — 탭에 적혀 있어 다시 읽어도 돌아온다 */
+  /* 닫은 창에 남은 글은 화면을 붙들지 않는다 — 기기에 적혀 있어 다시 읽어도 돌아온다 */
   function hold(){ return S.open || busy(); }
   /* 보내는 중이거나 안 보낸 글이 있다. 빈 창과, 글이 이미 서버에 담긴 뒤(`lock`)는 잃을 것이 없다 */
   function kept(){ return S.sending || (!(S.err && S.err.lock) && !!(S.text || (load() || {text: ''}).text).trim()); }

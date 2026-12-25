@@ -37,6 +37,7 @@
 
   /* 쪽 안 메모리 — 번호(글) → 값 */
   var rowOpen = {}, prevOpen = {}, drafts = {}, asking = {}, sheetDrafts = {}, memFold = {};
+  var restored = {}, seen = {}, heard = {};                        /* restored: 되살린 때, seen: 마지막으로 본 저장 글, heard: 다른 창을 듣는 번호 */
 
   function each(box, sel, f){ Array.prototype.forEach.call(box.querySelectorAll(sel), f); }
   function esc(t){ return String(t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
@@ -66,6 +67,63 @@
   function paintFold(btn, on){
     btn.setAttribute('aria-expanded', on ? 'true' : 'false');
     btn.textContent = on ? FOLD_SHUT : FOLD_OPEN;
+  }
+
+  /* ── 쓰던 글 ── 기기에 남긴다(web/keep.js, 이슈 #20683) — 데스크톱 칸과 폰 시트가 같은 이름을 쓴다. 조각이 없으면 쪽 메모리만 산다 */
+  function kn(id){ return 'minememo:' + id; }
+  function kept(id){
+    var e = window.wdKeep && window.wdKeep.get(kn(id));
+    if (!e || typeof e.v !== 'string') return null;
+    follow(id);
+    seen[id] = e.v;
+    return e;
+  }
+  function stash(ta, id, text){
+    var K = window.wdKeep;
+    if (!K) return;
+    follow(id);
+    var ok = K.set(kn(id), text);
+    seen[id] = text;
+    if (!text) unline(ta, id);
+    if (ta) K.own(ta.parentNode, ok);                                /* 남긴 칸 — 화면을 떠날 때 묻지 않는다 */
+  }
+  function unline(ta, id){
+    delete restored[id];
+    var l = ta && ta.parentNode ? ta.parentNode.querySelector('.kp-line') : null;
+    if (l) l.remove();
+  }
+  function forget(id){
+    if (window.wdKeep) window.wdKeep.del(kn(id));
+    delete restored[id]; delete seen[id];
+  }
+  /* 되살린 칸 위에 한 줄 — 「비우기」는 글과 저장을 함께 걷는다 */
+  function mark(ta, id){
+    var w = ta.parentNode;
+    if (!window.wdKeep || !restored[id] || !ta.value) return;
+    window.wdKeep.own(w, true);
+    if (w.querySelector('.kp-line')) return;
+    w.insertBefore(window.wdKeep.line(restored[id], function(){
+      ta.value = '';
+      if (w.closest('[data-mb-sheet]')) delete sheetDrafts[id]; else drafts[id] = '';
+      unline(ta, id); forget(id);
+    }), w.firstChild);
+  }
+  function taOf(id){
+    var sh = document.querySelector('[data-mb-sheet="' + id + '"] textarea'), r = rowById(id);
+    return sh || (r ? r.querySelector('textarea[data-mb-text]') : null);
+  }
+  /* 다른 창이 같은 메모를 고치거나 보냈다 — 손대지 않은 칸은 따르고, 여기서 따로 쓴 글은 둔다 */
+  function follow(id){
+    if (heard[id] || !window.wdKeep) return;
+    heard[id] = window.wdKeep.on(kn(id), function(e){
+      var ta = taOf(id), was = seen[id], now = e && typeof e.v === 'string' ? e.v : '';
+      var cur = ta ? ta.value : id in drafts ? drafts[id] : sheetDrafts[id];
+      seen[id] = now;
+      if (cur !== undefined && cur !== was) return;
+      if (id in drafts) drafts[id] = now;
+      if (id in sheetDrafts) sheetDrafts[id] = now;
+      if (ta) { ta.value = now; if (!now) unline(ta, id); }
+    });
   }
 
   /* ── 펴기 ── */
@@ -103,6 +161,7 @@
     }
     var t = w.querySelector('textarea');
     if (text != null && t.value !== text) t.value = text;
+    mark(t, id);
     return t;
   }
   function errLine(ta, text){
@@ -118,12 +177,18 @@
     if (phone()) return sheetWrite(r);
     var id = iidOf(r);
     rowOpen[id] = true; show(r, true);
-    if (!(id in drafts)) drafts[id] = '';
+    if (!drafts[id]) seed(id);
     var t = box(r, drafts[id]);
     if (!t) return false;
     t.focus({preventScroll: true});
     t.scrollIntoView({block: 'nearest'});
     return true;
+  }
+  /* 처음 서는 칸 — 남긴 글이 있으면 그것으로 */
+  function seed(id){
+    var e = kept(id);
+    drafts[id] = e ? e.v : '';
+    if (e) restored[id] = e.at;
   }
   /* 폰 — 글 칸에 포커스를 준 시트. 시트 꼴은 밀기 엔진의 상세 시트(web/swipe.js build)와 같은 이름을 쓴다 */
   function sheetWrite(r){
@@ -136,7 +201,9 @@
       + '<div class="sd-foot"><button type="button" class="sd-b sd-pri" data-mb-send>' + icon('edit_note') + ' 남기기</button></div></div>';
     if (!window.esqSheet.open(html, {label: '메모 쓰기'})) return false;
     var ta = document.querySelector('[data-mb-sheet="' + esc(id) + '"] textarea');
-    if (ta) { ta.value = sheetDrafts[id] || ''; ta.focus(); }
+    var e = kept(id);
+    if (e && !(id in sheetDrafts)) { sheetDrafts[id] = e.v; restored[id] = e.at; }
+    if (ta) { ta.value = sheetDrafts[id] || ''; mark(ta, id); ta.focus(); }
     return true;
   }
 
@@ -201,16 +268,17 @@
     var b = board(), sh = ta.closest('[data-mb-sheet]'), r = sh ? null : rowOf(ta);
     var id = sh ? sh.getAttribute('data-mb-sheet') : r ? iidOf(r) : '';
     if (!b || !id || ta._mbBusy || !ta.value.trim()) return;
-    var url = addr(b, 'data-log', id), token = b.getAttribute('data-token');
+    var url = addr(b, 'data-log', id), token = b.getAttribute('data-token'), sent = ta.value;
     ta._mbBusy = true;
     errLine(ta, '');
-    post(url, {token: token, text: ta.value, fmt: 'json'}).then(function(j){
+    post(url, {token: token, text: sent, fmt: 'json'}).then(function(j){
       ta._mbBusy = false;
       if (!j || j.ok !== true) { errLine(ta, (j && j.said) || NOT_KEPT); return; }
       var had = document.activeElement === ta;
-      ta.value = '';
-      if (sh) { delete sheetDrafts[id]; if (window.esqSheet) window.esqSheet.close(); }
-      else drafts[id] = '';
+      /* 보낸 글 그대로면 걷는다 — 보내는 사이 고친 글은 새 글이라 남긴다 */
+      if (ta.value === sent) { ta.value = ''; unline(ta, id); if ((kept(id) || {}).v === sent) forget(id); }
+      if (sh) { if (ta.value) sheetDrafts[id] = ta.value; else delete sheetDrafts[id]; if (window.esqSheet) window.esqSheet.close(); }
+      else drafts[id] = ta.value;
       say('#' + id + ' ' + (j.said || KEPT), j.undo ? function(){ unkeep(id, url, token, j.undo); } : null);
       again(true).then(function(){
         var nr = had && !sh ? rowById(id) : null, t = nr && box(nr, null);
@@ -302,6 +370,8 @@
       var id = iidOf(r);
       show(r, id in rowOpen ? rowOpen[id] : secOpen(secOf(r)));
       if (prevOpen[id]) prev(r, true);
+      /* 남긴 글이 있는 행은 칸을 편다(데스크톱 — 폰은 행에 글 칸이 없다) */
+      if (!(id in drafts) && openOf(r) && !phone() && kept(id)) { seed(id); rowOpen[id] = true; show(r, true); }
       if (id in drafts && openOf(r)) box(r, drafts[id]);
       if (asking[id] && asks(r)) ask(r, false);
     });
@@ -378,6 +448,8 @@
     var sh = t.closest('[data-mb-sheet]'), r = sh ? null : rowOf(t);
     if (sh) sheetDrafts[sh.getAttribute('data-mb-sheet')] = t.value;
     else if (r) drafts[iidOf(r)] = t.value;
+    var id = sh ? sh.getAttribute('data-mb-sheet') : r ? iidOf(r) : '';
+    if (id) stash(t, id, t.value);
   });
 
   /* ── 폰 밀기 ── 왼쪽 「완료」(정할 것·기다리는 것은 펴서 한 줄), 오른쪽 정보. 밀어서 한 바깥 영향 동작은 10초 뒤에 보낸다(엔진 `defer`).
@@ -449,6 +521,8 @@
   window._mineMove = move;
 
   apply(document);
+  /* 쓰던 글 조각은 셸 번들이라 이 스크립트 뒤에 선다 — 선 뒤에 한 번 더 건다 */
+  if (!window.wdKeep) document.addEventListener('DOMContentLoaded', function(){ apply(document); });
   if (!bindSwipe()) document.addEventListener('DOMContentLoaded', bindSwipe);
   hint();
 })();

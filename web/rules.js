@@ -175,6 +175,22 @@
     placeUi(f, t);
     refresh(f); if (inCopy(f)) mirror(f);
   });
+  /* 되살리기와 「비우기」(web/keep.js)는 사건 없이 값을 바꾼다 — 되살린 줄이 서고 걷히는 것을 보고 단추·자리 말·원본을 맞춘다(이슈 #20683) */
+  function kept(f){
+    var t = field(f, 'textarea[name=text]'), dir = field(f, 'input[name=folder]'), r = field(f, 'input[name=place]:checked'), key = keyOf(f);
+    if (t) note(key, 'text', t.value);
+    if (dir) note(key, 'folder', dir.value);
+    if (r) { note(key, 'place', r.value); placeUi(f, r); }
+    refresh(f); if (inCopy(f)) mirror(f);
+  }
+  if (window.MutationObserver) new MutationObserver(function(ms){
+    ms.forEach(function(m){
+      var f = m.target;
+      function line(l){ return Array.prototype.some.call(l, function(x){ return x.nodeType === 1 && x.classList.contains('kp-line'); }); }
+      if (!f.isConnected) return;      /* 보낸 폼은 카드로 바뀌며 떼어졌다 — 그 글을 적으면 갈려 온 새 폼에 보낸 글이 선다 */
+      if (f.matches && f.matches(FORM) && (line(m.addedNodes) || line(m.removedNodes))) kept(f);
+    });
+  }).observe(document.body, {childList: true, subtree: true});
   /* 글 칸에 초점이 있던 자리 — 조각이 갈리며 칸이 새로 지어지면 초점을 새 칸으로 되돌린다 */
   document.addEventListener('focusin', function(e){
     var t = e.target, f = t && t.closest ? t.closest(FORM) : null;
@@ -242,7 +258,7 @@
     if (blocked(f)) return;
     var p = S.defer(f, {
       json: true, keep: true, now: true, text: '맡긴다 — {s}초 뒤 보낸다', back: '글은 그대로 두었다',
-      onSent: function(how, obj){ sent(key, obj); },        /* beacon 으로 나가면 obj 가 없다 */
+      onSent: function(how, obj){ if (obj && window.wdKeep) window.wdKeep.done(f); sent(key, obj); },        /* beacon 으로 나가면 obj 가 없다 */
       onFail: function(){ restore(key); },
       onUndo: function(){ restore(key); }
     });
