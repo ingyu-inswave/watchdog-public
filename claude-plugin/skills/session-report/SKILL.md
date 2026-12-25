@@ -475,7 +475,8 @@ watchdog issue-ask <이슈번호> --approve merge --branch <브랜치> --goal "<
 ```
 
 `issue-launch` 가 「위임대기」 이슈라 거절했고 요약을 기다릴 수 없으면 띄우기 승인을 같은 꼴로 청한다. 여러 번호를 한 카드로 묻고,
-승인된 번호만 `issue-launch` 로 한 번 띄울 수 있다.
+승인된 번호만 `issue-launch` 로 한 번 띄울 수 있다. 이미 보통 카드로 물어 사람이 띄우라고 답했으면 `issue-launch <번호> --decision
+<이슈>.<순번>` 으로 그 답을 댄다(글로 답했으면 `--reading "<읽은 뜻>"` 도). 제목이 「#<번호> 을 띄울까」 꼴이고 보기가 「띄운다」·「#<번호>만 띄운다」 꼴이어야 받는다.
 
 ```bash
 watchdog issue-ask <이슈번호> --approve launch --issues <번호,번호> --goal "<이 이슈가 하려는 것>" --bg "<왜 요약을 안 기다리고 지금 띄우나>"

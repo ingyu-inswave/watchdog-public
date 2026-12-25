@@ -9,6 +9,7 @@
 import os
 import shlex
 import sqlite3
+import sys
 
 import config
 import defaults
@@ -383,19 +384,44 @@ def _answer_launch(conn, a, yes, addr):
 
 
 def launch_ok(conn, iid):
-    """사람이 이 이슈를 세션이 띄워도 된다고 승인했고 아직 안 썼나."""
-    return conn.execute("SELECT 1 FROM launch_ok WHERE issue_id=? AND kind='launch'", (iid,)).fetchone() is not None
+    """사람이 이 이슈를 세션이 띄워도 된다고 승인했고 아직 안 썼나. 결정 답으로 연 행(`open_answer`)은 연 요청만의 것이라 안 센다 —
+    발사 도중 콘솔이 죽어 남았거나 그 사이 온 다른 발사가 결정을 안 대고 지나가면 안 된다."""
+    return conn.execute("SELECT 1 FROM launch_ok WHERE issue_id=? AND kind='launch' AND branch<>?", (iid, ANSWER)).fetchone() is not None
+
+
+ANSWER = "answer"                      # `launch_ok.branch` 표식 — 승인 카드가 아니라 보통 결정의 답으로 연 행
+
+
+def open_answer(conn, iid, did, note):
+    """보통 결정 `did` 의 답으로 이번 발사를 연다(이슈 #20724, 확인은 `launch_answer.check`) → 행 번호. 승인 카드와 달리 이 요청에서만
+    산다: 부른 쪽이 끝에 `close_answer` 를 부른다. `note` 는 뜬 이슈에 남길 답 글이다. 커밋한다."""
+    with conn:
+        conn.execute("DELETE FROM launch_ok WHERE issue_id=? AND branch=?", (iid, ANSWER))    # 발사 도중 콘솔이 죽어 남은 행
+        return conn.execute("INSERT INTO launch_ok(issue_id, kind, repo, branch, did, tip, at) VALUES(?, 'launch', '', ?, ?, ?, ?)",
+                            (iid, ANSWER, did, note, tracker._now())).lastrowid
+
+
+def close_answer(conn, rid):
+    """`open_answer` 의 행을 거둔다 — 떴으면 이미 없다. 남기면 결정을 대지 않은 다음 발사가 지나간다. 세션이 이미 떴을 수 있어 던지지 않는다."""
+    try:
+        with conn:
+            conn.execute("DELETE FROM launch_ok WHERE id=? AND branch=?", (rid, ANSWER))
+    except sqlite3.Error as e:
+        print(f"[launchmode] 띄우기에 댄 결정 {rid} 을 못 거뒀다: {e}", file=sys.stderr, flush=True)
 
 
 def spend_launch(conn, iid, *, commit=True):
-    """이 이슈의 띄우기 승인을 쓴다(지운다) → 승인한 결정을 대는 글(「결정 7.2 로 」), 승인이 없었으면 None."""
-    r = conn.execute("SELECT did FROM launch_ok WHERE issue_id=? AND kind='launch' ORDER BY id DESC LIMIT 1", (iid,)).fetchone()
+    """이 이슈의 띄우기 승인을 쓴다(지운다) → 어느 결정의 어떤 답으로 떴는지 한 줄, 승인이 없었으면 None."""
+    r = conn.execute("SELECT did, branch, tip FROM launch_ok WHERE issue_id=? AND kind='launch' ORDER BY id DESC LIMIT 1", (iid,)).fetchone()
     if r is None:
         return None
     conn.execute("DELETE FROM launch_ok WHERE issue_id=? AND kind='launch'", (iid,))
     if commit:
         conn.commit()
-    return _cite(conn, r["did"])
+    cite = _cite(conn, r["did"])
+    if r["branch"] == ANSWER:
+        return f"{KIND_TAG['launch']} {cite}세션이 띄웠다 — {r['tip']}"
+    return f"{KIND_TAG['launch']} {cite}사람이 승인해 세션이 띄웠다"
 
 
 # ── 머지 등록의 막이 ──────────────────────────────────────────────────

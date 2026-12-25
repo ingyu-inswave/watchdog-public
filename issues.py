@@ -45,7 +45,8 @@ import issue_report
 import issue_summary
 import issuestage  # 단계 낱말(이슈 #20356 단계 상한) — 순수 모듈
 import launchgate
-import launchmode   # 승인을 받는 방향의 「멈추는 자리」 절(이슈 #20611) — launchmode 는 issues 를 안 부른다
+import launch_answer   # 보통 결정 카드의 답으로 띄워도 되나(이슈 #20724)
+import launchmode   # 승인을 받는 방향의 「멈추는 자리」 절(이슈 #20611) — launch_answer, launchmode 는 issues 를 안 부른다
 import ledger
 import links
 import merge_band  # 머지 진행 띠(이슈 #1328) — merge_band 는 issues 를 안 부른다
@@ -12216,6 +12217,7 @@ def handle_session_launch(iid, form, preflight_origin=None):
     로그). 옮기는 중·조정 이슈·조각 거절은 이 갈래 앞이라 지금 그대로다. 인박스 문(`preflight_origin`)은 이 갈래를
     타지 않는다. 띄우는 알맹이(`_launch_core`)는 두 갈래가 같다. 「옵션 바꿔 띄우기」 접이(`fold=1`)가 그려지지 않은
     경고를 만나면 302 대신 고친 값을 되싣는 확인 화면(200)이다 — 접이에서 고친 값을 버리지 않는다(결정 5 기준)."""
+    opened = None                # 이번 요청이 결정 답으로 연 행(`launchmode.open_answer`)
     try:
         conn = tracker.connect()
         try:
@@ -12249,6 +12251,14 @@ def handle_session_launch(iid, form, preflight_origin=None):
             if not _launch_ok("effort", effort, conn):
                 effort = d["launch.effort"]   # 밖 값은 설정 기본(model 과 같은 계약)
             refused = _held_session_refusal(conn, iid, row)
+            if refused is not None and _f(form, "decision").strip():
+                # 세션이 어느 결정의 사람 답으로 띄우는지 댔다(이슈 #20724) — 확인되면 이번 요청에서만 지나간다.
+                did, said, why = launch_answer.check(conn, row, _f(form, "decision"), _f(form, "reading"))
+                if why:
+                    return 409, ui.page("이슈", ui.alert("그 결정의 답으로는 띄우지 못한다", why,
+                                                                 f"승인 카드로 묻는다: {disposition.approve_command(iid)}")
+                                        + _back_card(iid), active="/issues"), ""
+                opened, refused = launchmode.open_answer(conn, iid, did, said), None
             if refused is not None:
                 # 위임 처분 「등록만」 판(이슈 #1963 설계 6.3) — 세션 손 발사(`issue-launch`·`bin/console post`)는 사람 승인이 없으면 거절한다.
                 # 표식 `hold:no-launch` 는 자동 길만 막고 이 손 발사 길은 지나가서, 세션이 등록하자마자 띄우면 위임
@@ -12379,6 +12389,8 @@ def handle_session_launch(iid, form, preflight_origin=None):
             if res.kind != "ok":
                 return res.code, ui.page("이슈", res.html + _back_card(iid), active="/issues"), ""
         finally:
+            if opened is not None:
+                launchmode.close_answer(conn, opened)
             conn.close()
     except sqlite3.Error as e:
         return _db_fail(e)

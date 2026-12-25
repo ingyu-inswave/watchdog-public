@@ -635,9 +635,14 @@ def _read_answer(row, form, *, has_file=False):
 
 def _answer_log(conn, iid, text):
     """답을 저장한 뒤의 로그 한 줄 — 실패해도 던지지 않는다. 답은 이미 커밋됐다: 여기서 던지면 그 답이 「못 받은 것」이 되어 세션 재개가 안
-    불리고, 다시 보내면 「이미 답했다」라 세션이 그 답을 영영 못 듣는다(이슈 #20056 리뷰)."""
+    불리고, 다시 보내면 「이미 답했다」라 세션이 그 답을 영영 못 듣는다(이슈 #20056 리뷰).
+
+    세션이 화면 길(`bin/console post`)로 넣은 답은 출처를 `session` 으로 적는다 — 그대로 두면 사람이 화면에서 한 답과 출처가 같아
+    `launch_answer.by_person` 이 못 가른다(이슈 #20724)."""
+    import auth  # 지연 import — 답할 때만 쓴다
+    src = ("session", tracker.src_planted()[1]) if auth.session_caller() else None
     try:
-        tracker.add_log(conn, iid, text)
+        tracker.add_log(conn, iid, text, src=src)
     except sqlite3.Error as e:
         if conn.in_transaction:
             conn.rollback()

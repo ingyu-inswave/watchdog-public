@@ -98,12 +98,19 @@ def from_session():
     return auth.session_caller() or bool(tracker.src_planted()[2])
 
 
+def approve_command(iid):
+    """사람에게 띄우기 승인을 청하는 명령과 그 뒤에 되는 일 — 거절 글 둘이 같이 쓴다."""
+    return (f'{config.CLI_BIN}/issue-ask <이 세션의 이슈 번호> --approve launch --issues {iid} --goal "<이 이슈가 하려는 것>" '
+            f'--bg "<왜 요약을 안 기다리고 지금 띄우나>" — 사람이 관제소 화면에서 「승인한다」를 고르면 {config.CLI_BIN}/issue-launch {iid} 가 한 번 된다.')
+
+
 def session_refusal(iid):
     """세션 손 거절 글 — 이슈 화면 409·CLI 평문 409 가 같은 글을 쓴다. 사람 승인을 받는 명령을 함께 알려 준다(이슈 #20693)."""
     return (f"#{iid} 은 위임 처분으로 등록돼 다음 위임 처분 요약 뒤에 풀린다 — 세션은 사람 승인 없이 띄우지 않는다. "
             "아무것도 바꾸지 않았다(이슈 #1963). 그 전에 띄워야 하면 결정 카드로 승인을 청한다(번호는 쉼표로 여럿): "
-            f'{config.CLI_BIN}/issue-ask <이 세션의 이슈 번호> --approve launch --issues {iid} --goal "<이 이슈가 하려는 것>" '
-            f'--bg "<왜 요약을 안 기다리고 지금 띄우나>" — 사람이 관제소 화면에서 「승인한다」를 고르면 {config.CLI_BIN}/issue-launch {iid} 가 한 번 된다.')
+            f'{approve_command(iid)} '
+            f'이미 보통 카드로 물어 사람이 띄우라고 답했으면 {config.CLI_BIN}/issue-launch {iid} --decision <이슈>.<순번> '
+            '(사람이 글로 답했으면 --reading "<읽은 뜻>" 도).')
 
 
 SESSION_REFUSAL_HINT = "사람이 이슈 화면에서 띄우면 풀린다"
@@ -116,16 +123,16 @@ def release_by_hand(conn, iid, *, commit=True):
     둘 다 불러도 줄은 하나다. 사람 손이 아닌 발사(배치 tick·결정 답 재개)는 표식만 떼고 되돌림으로 세지 않는다
     — 그 발사의 방아쇠(판정·답)는 이미 사람 손에서 지나갔다. 날짜를 잡은 것도 띄우기로 친다(`resvact`, `commit=False`).
 
-    세션 손이면 사람의 띄우기 승인(이슈 #20693)으로 온 발사라 어느 결정으로 풀렸는지 한 줄을 남긴다. 승인은 누가 띄웠든, 표식이 이미
+    세션 손이면 사람의 띄우기 승인(이슈 #20693)이나 결정 답(이슈 #20724)으로 온 발사라 어느 결정으로 풀렸는지 한 줄을 남긴다. 승인은 누가 띄웠든, 표식이 이미
     풀렸어도 여기서 지운다 — 남으면 다시 막힌 이슈를 옛 승인으로 띄운다."""
     import launchmode  # 함수 안 — launchmode 가 이 모듈을 부른다
-    cite = launchmode.spend_launch(conn, iid, commit=commit)
+    line = launchmode.spend_launch(conn, iid, commit=commit)
     if not tracker.claim_issue_tag(conn, iid, HOLD_TAG, commit=commit):
         return False
     if by_hand():
         tracker.add_log(conn, iid, REVERT_LINE, commit=commit)
-    elif cite is not None and session_hand():
-        tracker.add_log(conn, iid, f"{launchmode.KIND_TAG['launch']} {cite}사람이 승인해 세션이 띄웠다", commit=commit)
+    elif line is not None and session_hand():
+        tracker.add_log(conn, iid, line, commit=commit)
     return True
 
 

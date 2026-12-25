@@ -214,7 +214,7 @@ TABLE = {
                                     max_body=48 * 1024 * 1024),
     "POST /issues/<n>/req": Rule(form=_f("op", "req", "requester", "recipient", "set", "back"), many=_f("set"), check=_req_why),
     "POST /issues/<n>/scope": Rule(raw=(TEXT,), check=lambda a: _wait_text_why(a.text)),
-    "POST /issues/<n>/session": Rule(form=_f("notify", "skip_perms", "pf_force"), launch=True, timeout=120),
+    "POST /issues/<n>/session": Rule(form=_f("notify", "skip_perms", "pf_force", "decision", "reading"), launch=True, timeout=120),
     "POST /issues/<n>/wait-decision": Rule(form=_f("on", "by", "back"), check=_wait_decision_why),
     "POST /decisions/<d>/answer": Rule(form=_f("opt", "text", "via", "sq"), check=_answer_why),
     "POST /decisions/<d>/reopen": Rule(form=_f()),
