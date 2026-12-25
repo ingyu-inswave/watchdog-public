@@ -55,6 +55,7 @@ import docsections
 import findlist
 import gitlog
 import issue_report
+import malloctune
 import nameindex
 import namesrc
 import plugin_registry
@@ -1267,6 +1268,8 @@ def _sync_names(conn):
         ix = namesrc.build(_NAMES, asof=_now())
         nameindex.publish(ix)
         _gc_park()
+        if GC_FREEZE:                    # 콘솔에서만(시험 프로세스는 건드리지 않는다)
+            malloctune.trim()
         note["built"] = _now()
         note["build_ms"] = round((time.monotonic() - t1) * 1000, 1)
         note["items"] = len(ix)

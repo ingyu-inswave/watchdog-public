@@ -57,9 +57,21 @@ def _read(path):
         return None
 
 
-def main():
+def text_for(ev):
+    """그 사건에 실을 글(머리 줄까지). 싣지 않을 때면 빈 글. Claude Code 가 아닌 세션을 띄우는 쪽도 이것을 부른다."""
     if os.environ.get("WATCHDOG_TEAM_RULES", "").strip().lower() == "off":
-        return
+        return ""
+    text, label = None, ""
+    if ev == "SubagentStart":
+        text, label = _read(RULES_SUBAGENT), ", subagent 짧은 판"
+    if not text:
+        text, label = _read(RULES), ""
+    if not text or PENDING_MARK in text:
+        return ""
+    return f"관제소 팀 규칙(플러그인 {_version()}{label})\n\n{text}"
+
+
+def main():
     try:
         data = json.load(sys.stdin)
     except Exception:
@@ -69,16 +81,12 @@ def main():
     ev = data.get("hook_event_name")
     if ev not in EVENTS:
         return
-    text, label = None, ""
-    if ev == "SubagentStart":
-        text, label = _read(RULES_SUBAGENT), ", subagent 짧은 판"
+    text = text_for(ev)
     if not text:
-        text, label = _read(RULES), ""
-    if not text or PENDING_MARK in text:
         return
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": ev,
-        "additionalContext": f"관제소 팀 규칙(플러그인 {_version()}{label})\n\n{text}",
+        "additionalContext": text,
     }}, ensure_ascii=False))
 
 

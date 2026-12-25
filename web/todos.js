@@ -25,6 +25,11 @@
   var STALL={resume:{label:'다시 띄우기',icon:'play_arrow',cls:'go',word:'다시 띄우기 — 10초 뒤 다음 회차를 띄운다'},
              park:{label:'대기로',icon:'pause',cls:'put',word:'대기로 둔다'},
              archive:{label:'보관',icon:'inventory_2',cls:'put',word:'보관한다'}};
+  /* 다른 PC 에 뜰 행이면 밀기의 글도 그 PC 를 말한다 — 폼의 `pc` 칸이 그 이름이다(이슈 #20676) */
+  function atPc(a,f){
+    var p=a&&f&&f.querySelector('input[name="pc"]');
+    return p&&p.value?{label:p.value+' 에 '+a.label,icon:a.icon,cls:a.cls,word:p.value+' 에 '+a.word}:a;
+  }
   function json(s,d){try{return JSON.parse(s);}catch(e){return d;}}
   function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 
@@ -275,6 +280,7 @@
     if(name==='seen'){f=row.querySelector('form[data-seen]');if(!f)return null;
       return {label:'봤음',icon:'visibility',cls:'go',run:function(){seen(f,row);}};}
     var a=STALL[name];f=a?row.querySelector('form[data-sw="'+name+'"]'):null;if(!f)return null;
+    a=atPc(a,f);
     return {label:a.label,icon:a.icon,cls:a.cls,run:function(){stall(f,row,a);}};
   });
 

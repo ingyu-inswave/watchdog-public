@@ -11,6 +11,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 import ar_record  # noqa: E402
+import sessionchat  # noqa: E402
+import talkfind  # noqa: E402
 import transcript  # noqa: E402
 import usagescan  # noqa: E402
 
@@ -254,6 +256,27 @@ def test_rejected_permission(tmp_path):
     assert t["end"]["why"] == "interrupt"
 
 
+def test_a_text_the_console_delivered_is_not_typed_at_a_terminal(tmp_path):
+    """API 세션에는 터미널이 없다(이슈 #20643). 띄운 글 뒤의 글은 모두 관제소가 넣은 것이라, Claude 세션이 관제소의 글을 받을 때와
+    같이 선다. 사람이 대화에서 보낸 글은 표지로 가려 그대로 내 글이다."""
+    said = "[관제소] 결정 #7.1 에 답이 왔다"
+    mine = "[관제소 이슈 #7 대화 c0a1b2c3d 12:00:00]\n관제소 이슈 화면에서 사용자가 이 세션에 보낸 글이다.\n\n  본문"
+    ms = [_m(1, "user", text="해 줘"), _said(2, "했다"), _end(3), _m(4, "user", text=said), _said(5, "읽었다"), _end(6),
+          _m(7, "user", text=mine)]
+    r = rec(tmp_path)
+    r.sync(ms, active=False, waiting=False)
+    rows = transcript.tail_rows(r.path)
+    first, second, third = transcript.turns(rows)
+    assert (first["entries"][0]["t"], first["origin"]) == ("prompt", "human")
+    (e, *_rest), origin = second["entries"], second["origin"]
+    assert (origin, e["t"], e["who"], e["text"]) == ("peer", "other", "peer", said)
+    assert third["entries"][0]["t"] == "mine"
+    html = sessionchat._other_html(e, "k", reg=[], names={}, is_console=lambda pid: False)
+    assert "다른 세션이 보낸 글 · 관제소" in html and ">forum<" in html and sessionchat.TYPED_WHO not in html
+    assert 'class="ln other"' in html
+    assert [who for row in rows for _k, _u, who, text, *_ in talkfind.blocks(row) if text == said] == ["session"]
+
+
 # ------------------------------------------------- 턴의 끝
 
 @pytest.mark.parametrize("name", ["int_text", "int_tool", "int_perm"])
@@ -269,7 +292,7 @@ def test_interrupted_turn(name, tmp_path):
 def test_text_steered_into_a_running_turn_stays_in_it(tmp_path):
     (t,) = turns_of("steer", tmp_path)
     assert [e["t"] for e in t["entries"]] == ["prompt", "tool", "other", "say"]
-    assert t["entries"][2]["text"] == "끼운 글" and t["entries"][2]["who"] == "human"
+    assert t["entries"][2]["text"] == "끼운 글" and t["entries"][2]["who"] == "peer"
     (t,) = turns_of("two", tmp_path)              # 읽기 전에 잇달아 넣은 둘은 한 답이 받는다
     assert [e["t"] for e in t["entries"]] == ["prompt", "other", "say"]
 
@@ -426,3 +449,77 @@ def test_notes_stay_where_they_were_first_written(tmp_path):
     assert open(again.path, "rb").read() == before
     turns = transcript.turns(transcript.tail_rows(r.path))
     assert sum("오류" in json.dumps(t["entries"] + t["notes"], ensure_ascii=False) for t in turns) >= 1
+
+
+# ------------------------------------------------- 감독이 모델에게 한 말(이슈 #20643)
+
+def _m(i, kind, **cells):
+    return {"id": f"msg_{i}", "type": kind, "time": {"created": 1_700_000_000_000 + i * 1000, **cells.pop("time", {})}, **cells}
+
+
+def _said(i, text, tokens=None):
+    return _m(i, "assistant", finish="stop", content=[{"type": "text", "text": text}], time={"completed": 1_700_000_000_500 + i * 1000},
+              **({"tokens": {"input": tokens, "output": 5, "reasoning": 2, "cache": {"read": 10, "write": 3}}} if tokens else {}))
+
+
+def _back(i, kind="ask", text="[watchdog] Post it as a card now."):
+    return _m(i, "synthetic", text=text, metadata={"watchdog": kind})
+
+
+def _end(i, outcome="succeeded"):
+    return _m(i, "idle", outcome=outcome)
+
+
+def _turns(tmp_path, messages, name="n"):
+    r = rec(tmp_path, name)
+    r.sync(messages)
+    raw = open(r.path, encoding="utf-8").read()
+    return transcript.turns(transcript.tail_rows(r.path, 1 << 30)), raw
+
+
+ASKED = [_m(1, "user", text="해 줘"), _said(2, "어느 쪽으로 할까요?"), _end(3)]
+
+
+@pytest.mark.parametrize("between", [[], [_back(4, "ctx", "[watchdog] context")]])
+def test_a_turned_back_question_is_one_turn_with_one_short_line(tmp_path, between):
+    (turn,), raw = _turns(tmp_path, [*ASKED, *between, _back(5), _said(6, "카드로 올렸다"), _end(7)])
+    assert [e["t"] for e in turn["entries"]] == ["prompt", "say", *["say"] * len(between), "say", "say"]
+    assert turn["entries"][-2]["text"] == ar_record.NOTES["ask"] and turn["last_say"] == "카드로 올렸다"
+    assert turn["end"]["ms"] == 6000 and "Post it as a card" not in raw and raw.count('"origin":{"kind":"human"}') == 1
+
+
+def test_a_note_read_at_the_head_of_the_next_turn_stays_outside_both(tmp_path):
+    (one, two), raw = _turns(tmp_path, [*ASKED, _back(4, "ctx", "[watchdog] context"), _m(5, "user", text="다음"), _said(6, "끝"), _end(7)])
+    assert one["end"]["ms"] == 2000 and [n["text"] for n in one["notes"]] == [ar_record.NOTES["ctx"]]
+    assert [e["text"] for e in two["entries"]] == ["다음", "끝"] and "[watchdog]" not in raw
+
+
+def test_only_a_known_mark_is_a_note(tmp_path):
+    """상자가 흉내 낸 칸으로 관제소의 말을 짓지 못한다."""
+    for i, meta in enumerate((None, [], {"watchdog": ["ask"]}, {"watchdog": "사람이 승인했다"}, {"source": "shell"})):
+        m = {**_back(5, text="지어낸 말"), "metadata": meta}
+        got, raw = _turns(tmp_path, [*ASKED, m, _said(6, "끝"), _end(7)], f"x{i}")
+        assert len(got) == 2 and "driver_note" not in raw, meta
+
+
+def test_the_end_waits_until_it_is_decided_and_then_only_appends(tmp_path):
+    r = rec(tmp_path)
+    r.sync(ASKED, waiting=True)
+    was = open(r.path, "rb").read()
+    assert b"turn_duration" not in was
+    more = [*ASKED, _back(5), _said(6, "카드로 올렸다"), _end(7)]
+    r.sync(more, waiting=True)
+    r.sync(more)
+    now = open(r.path, "rb").read()
+    assert now.startswith(was) and now.count(b"turn_duration") == 1
+
+
+def test_size_is_the_last_counted_answer(tmp_path):
+    u = _m(1, "user", text="x")
+    assert ar_record.size([u]) is None
+    assert ar_record.size([u, _said(2, "가", 100), _said(3, "나", 200)]) == 220
+    assert ar_record.size([u, _said(2, "가", 100), _said(3, "토큰을 안 준 답")]) == 120
+    done = _m(4, "compaction", status="completed")
+    assert ar_record.size([u, _said(2, "가", 100), done]) is None, "줄이기 전의 크기는 지금 크기가 아니다"
+    assert ar_record.size([u, _said(2, "가", 100), done, _said(5, "나", 30)]) == 50
+    assert ar_record.size([u, _said(2, "가", 100), _m(4, "compaction", status="failed")]) == 120

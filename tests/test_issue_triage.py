@@ -18,6 +18,8 @@ import pytest
 
 import claude_run
 import defaults
+import driver
+import helpers
 import issue_summary
 import issue_triage
 import tracker
@@ -589,6 +591,18 @@ def test_real_spawn_uses_systemd_run_not_setsid(monkeypatch):
     assert any(a.startswith("--property=StandardError=append:") for a in spawn_argv)
 
 
+def test_real_spawn_hands_over_where_the_plugins_are(monkeypatch):
+    """유닛은 환경을 안 물려받는다 — 자식이 플러그인을 못 찾으면 API 로 도는 관제소의 분류가 「구동기가 없다」로 멈춘다."""
+    calls = []
+    monkeypatch.setattr(issue_triage.claude_run, "systemd_user_ok", lambda: True)
+    monkeypatch.setattr(issue_triage.subprocess, "run", lambda argv, **kw: calls.append(argv) or _CP(stdout="inactive\n"))
+    monkeypatch.setenv("WATCHDOG_SITE", "/x/site.toml")
+    monkeypatch.setenv("WATCHDOG_PLUGIN_PATH", "/x/ext")
+    monkeypatch.setenv("WATCHDOG_PLUGINS", "")          # 빈 값은 「하나도 안 켠다」라 그대로 넘긴다
+    assert _REAL_ISSUE_TRIAGE_SPAWN([1])[0] is True
+    assert {"--setenv=WATCHDOG_SITE=/x/site.toml", "--setenv=WATCHDOG_PLUGIN_PATH=/x/ext", "--setenv=WATCHDOG_PLUGINS="} <= set(calls[-1])
+
+
 def test_real_spawn_skips_when_unit_already_active(monkeypatch):
     """콘솔의 「지금 실행」이 08:10 tick 과 겹치면 같은 유닛 이름으로 두 번
     뜨려다 "unit already exists" 로 죽는다 — 이미 도는 중이면 아예 새로
@@ -725,3 +739,78 @@ def test_run_all_goes_on_after_a_failure_of_one_issue(conn, monkeypatch):
     assert outs == []
     heads = [[r["text"][:7] for r in tracker.logs(conn, i) if r["text"].startswith("[분류")] for i in ids]
     assert heads == [["[분류 실패]"[:7]], ["[분류 실패]"[:7]], ["[분류 제안]"[:7]]]
+
+
+# ── Claude 가 아닌 구동기로 분류한다(이슈 #20643) ──
+_SUG = json.dumps({"size": "M", "owner_hint": "claude", "deps": [], "reason": "표식QX7"}, ensure_ascii=False)
+
+
+@pytest.fixture
+def api(conn, monkeypatch, tmp_path):
+    """새 세션이 가짜 구동기로 가는 관제소. `_run` 은 conftest 가 막아 Claude 를 부르면 진다."""
+    fake = helpers.fake_driver(monkeypatch, tmp_path)
+    defaults.put(conn, "driver.on", "api")
+    return fake
+
+
+def _triage_runs(conn):
+    return tracker.batch_runs(conn, job_id=tracker.batch_job_by_key(conn, "issue-triage")["id"])
+
+
+def test_api_driver_gets_the_same_prompt_and_its_own_model(conn, api, monkeypatch):
+    monkeypatch.setenv("FAKEDRV_SHORT", _SUG)
+    defaults.put(conn, "triage.effort", "max")
+    iid = tracker.create(conn, "분류 대상", body="본문표식QX7", size="M")
+    text = issue_summary.summary_input(issue_summary.snapshot(conn, iid))[0]
+    assert issue_triage.run_job(iid) == ""
+    (got,) = api.shorts
+    assert got == {"system": issue_triage.SYSTEM_PROMPT, "text": text, "what": "triage", "model": "fake-small", "effort": "low",
+                   "timeout": 360}
+    assert tracker.get(conn, iid)["owner_hint"] == "claude"
+
+
+def test_api_failure_of_one_issue_stays_on_that_issue(conn, api, monkeypatch):
+    monkeypatch.setenv("FAKEDRV_FAIL", "short")
+    ids = [tracker.create(conn, f"이슈 {n}", size="M") for n in range(2)]
+    issue_triage._run_all(ids)
+    assert len(api.shorts) == 2
+    for i in ids:
+        assert [r["text"] for r in tracker.logs(conn, i) if r["text"].startswith("[분류")] == ["[분류 실패] 답이 길어 잘렸다"]
+
+
+def test_api_stop_ends_the_round_and_leaves_issues_alone(conn, api, monkeypatch):
+    import batch
+    batch.ensure_catalog_seed(conn, "2026-12-24T08:10:00")
+    monkeypatch.setenv("FAKEDRV_FAIL", "short-stop")
+    ids = [tracker.create(conn, f"이슈 {n}", size="M") for n in range(3)]
+    before = conn.execute("SELECT COUNT(*) FROM issue_log").fetchone()[0]
+    issue_triage._run_all(ids)
+    assert len(api.shorts) == 1
+    assert conn.execute("SELECT COUNT(*) FROM issue_log").fetchone()[0] == before
+    (run,) = _triage_runs(conn)
+    assert not run["ok"] and "분류 멈춤 — 잔액이 없다 · 0건 하고 3건 남김" in run["detail"]
+
+
+def test_missing_driver_stops_the_round_and_never_calls_claude(conn, monkeypatch):
+    import batch
+    batch.ensure_catalog_seed(conn, "2026-12-24T08:10:00")
+    defaults.put(conn, "driver.on", "api")          # 플러그인은 꺼져 있다
+    with pytest.raises(driver.Refused) as why:
+        driver.pick(conn)
+    ids = [tracker.create(conn, f"이슈 {n}", size="M") for n in range(2)]
+    before = conn.execute("SELECT COUNT(*) FROM issue_log").fetchone()[0]
+    calls = []
+    monkeypatch.setattr(issue_triage, "_run", lambda a, s, limit=None: calls.append(a) or (0, _OK, ""))
+    issue_triage._run_all(ids)
+    assert calls == [] and conn.execute("SELECT COUNT(*) FROM issue_log").fetchone()[0] == before
+    (run,) = _triage_runs(conn)
+    assert str(why.value) in run["detail"] and "0건 하고 2건 남김" in run["detail"]
+
+
+def test_claude_call_is_unchanged_with_an_api_driver_on(conn, api):
+    defaults.put(conn, "driver.on", "both")
+    defaults.put(conn, "triage.model", "haiku")
+    iid = tracker.create(conn, "Claude 분류", size="M")
+    text, seen = issue_summary.summary_input(issue_summary.snapshot(conn, iid))[0], []
+    issue_triage.run_job(iid, run=lambda a, s: seen.append((a, s)) or (0, _OK, ""))
+    assert seen == [(issue_triage.build_argv("haiku"), text)] and api.shorts == ()

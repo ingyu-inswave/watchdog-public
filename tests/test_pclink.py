@@ -2,7 +2,11 @@
 
 유닛은 가짜 `systemctl`·`systemd-run` 으로만 잰다. ssh 도 가짜이고(`link_fake`) 마지막 시험 하나만 진짜 `ssh localhost` 를 쓴다."""
 import ast
+import base64
 import contextlib
+import fcntl
+import hashlib
+import http.server
 import json
 import os
 import re
@@ -14,23 +18,29 @@ import socket
 import sqlite3
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 
 import pytest
 
 import dbdoor
+import errand
 import helpers
 import mirror
 import owner
 import pcagent
+import pccode
 import pclink
 import pcs
 import sessfacts
+import shortdir
 import sitecfg
 import tracker
 import wdhome
-from link_fake import CODE, WD, Far, ask, wait
+from link_fake import CODE, FEEDER, PLACED, WD, Far, ask, wait
+from test_pcagent_code import CLAUDE, pack, print_of
+from test_pcagent_link import ASKED, ERRAND, errander, gone, permit
+from test_work_permit import DATA, HOOKS, SID, _boot, _up
 
 HEAD = """
 import sys
@@ -52,19 +62,21 @@ def far():
 
 
 class Bridge:
-    def __init__(self, far, *, loopback=True, const=None, name="t", feed=False, stale=0, **env):
+    def __init__(self, far, *, loopback=True, const=None, name="t", feed=False, errand=False, stale=0, out=None, **env):
         self.far, self.name = far, name
-        argv = ["run", "--name", name, "--target", "box"] + (["--loopback"] if loopback else ["--key", "/k", "--ssh-config", "/c"]) + ["--feed"] * feed
+        argv = ["run", "--name", name, "--target", "box"] + (["--loopback"] if loopback else ["--key", "/k", "--ssh-config", "/c"]) + ["--feed"] * feed + ["--errand"] * errand
         if not loopback:
             env["FAKE_FAR"] = far.far
+        env.setdefault("HOME", os.path.join(far.d, "me"))          # 다리는 이 사용자의 배포 락을 본다
         head = HEAD.replace("import pclink", f"import pclink, mirror; mirror.LOST_SEC = {stale}") if stale else HEAD
-        self.p = far.spawn([sys.executable, "-c", head.format(wd=WD, const=dict(FAST, **(const or {})), argv=argv)], env=far.env(**env))
+        self.p = far.spawn([sys.executable, "-c", head.format(wd=WD, const=dict(FAST, **(const or {})), argv=argv)], env=far.env(**env),
+                           **({"stderr": out} if out else {}))
 
     def row(self):
         try:
             with open(os.path.join(self.far.home, "run", f"link-{self.name}.json"), encoding="utf-8") as f:
                 return json.load(f)
-        except FileNotFoundError:
+        except (FileNotFoundError, ValueError):
             return {"state": "", "why": ""}
 
     def until(self, state, why=""):
@@ -234,7 +246,7 @@ def test_pushed_bytes_arrive_whole(far):
     """작은 사본(판 2 의 다음 일)이 지날 길 — 큰 덩어리를 보내는 동안에도 이어져 있다."""
     link = pclink.Link("t", "box")
     link.push("nope", b"\n" * 300000)
-    head, tail = next(pcagent._Frames().feed(bytes(link.out)))
+    head, tail = next(pcagent._Frames().feed(b"".join(x.raw for x in link.out.lines[pcagent.OUT_FILE])))
     assert head["blob"] == "nope" and head["len"] == len(tail) == 300000
     said = []
     link.took = lambda *a: said.append(a)
@@ -392,15 +404,15 @@ def test_an_old_agent_is_linked_without_the_mirror(ready):
 
 
 def test_the_flood_does_not_delay_pulses_and_the_small_copy(fed):
-    """feeder 가 5MB 를 쏟는 동안 작은 사본이 오가고 다리가 이어져 있다. 맥박이 막히면 1초 만에 끊긴다."""
+    """feeder 가 5MB 를 쏟는 동안 작은 사본이 오가고 다리가 이어져 있다. 쏟는 것이 4초라 그동안 맥박이 막히면 3초에 끊긴다."""
     fed.owner(fed.home, True, 1)
     fed.owner(fed.far, False, 1)
     os.mkdir(os.path.join(fed.far, "run"), 0o700)
     tracker.connect(os.path.join(fed.home, "tracker.db")).close()
     fed.feeder("go = os.path.join(D, 'go')\nwhile not os.path.exists(go): time.sleep(0.01)\n"
-               "for i in range(80):\n    send({'feed': 'add', 'f': 'projects/p/a.jsonl', 'at': i * 65536, 'mtime': 1}, b'x' * 65536)\n    time.sleep(0.02)\n"
+               "for i in range(80):\n    send({'feed': 'add', 'f': 'projects/p/a.jsonl', 'at': i * 65536, 'mtime': 1}, b'x' * 65536)\n    time.sleep(0.05)\n"
                "note('done', '1')\n")
-    b = Bridge(fed, loopback=False, feed=True, name="w1", const={"QUIET_SEC": 1, "SLIM_SEC": 0.1})
+    b = Bridge(fed, loopback=False, feed=True, name="w1", const={"QUIET_SEC": 3, "SLIM_SEC": 0.1})
     b.until(pclink.LINKED)
     open(os.path.join(fed.d, "code", "go"), "w").close()
     wait(lambda: b.row().get("slim", {}).get("at"))
@@ -409,6 +421,1270 @@ def test_the_flood_does_not_delay_pulses_and_the_small_copy(fed):
     path = os.path.join(fed.home, "mirror", "w1", "projects", "p", "a.jsonl")
     wait(lambda: os.path.exists(path) and os.path.getsize(path) == 80 * 65536)
     assert slim_during and len(fed.calls()) == 1 and os.path.exists(os.path.join(fed.far, "tracker.db"))
+
+
+# ── 부탁 ──────────────────────────────────────────────────────────────────
+
+NEWS = "1" * 32, "2" * 32, "3" * 32
+
+
+# 코드가 이미 맞는 작업자. 코드를 놓는 것은 「코드 맞추기」 절이 본다
+SAME = """
+pcagent.code_at = lambda root: "c0de"
+os.environ["E_CODE"] = "c0de"
+pcagent.code_conf = lambda *a: {"ok": True, "wrote": [], "site": pcagent.site_print(open(os.path.join(a[1], "site.toml"), "rb").read())}
+pcagent.code_plugin = lambda *a: {"ok": True, "registered": True, "said": "", "bin": ""}
+"""
+
+
+def same(f, port=8097):
+    """관제소가 보낼 것도 짝의 것도 `c0de` 다."""
+    d = os.path.join(f.home, "run", "pc-code")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(os.path.dirname(d), 0o700)
+    with open(os.path.join(d, "want.json"), "w", encoding="utf-8") as fh:
+        json.dump({"code": "c0de", "facts": {"url": "http://127.0.0.1:8097", "bind": "127.0.0.1", "port": port}, "deploy": f.pchome, "src": WD,
+                   "mark": pccode.placed(f.pchome, WD)}, fh)
+    open(os.path.join(d, "c0de.tgz"), "w").close()
+    open(os.path.join(f.far, "site.toml"), "a").close()
+    with open(os.path.join(f.home, "token"), "w", encoding="utf-8") as fh:
+        fh.write("tok\n")
+    top = os.path.join(f.pchome, ".local/share/watchdog-pc")
+    os.makedirs(top, exist_ok=True)
+    open(os.path.join(top, "code-plugin.ok"), "w").close()
+
+
+@pytest.fixture
+def asked(monkeypatch):
+    """`WATCHDOG_HOME` 이 이 다리의 관제소다 — `errand.call` 을 이 프로세스에서 부른다."""
+    f = Far(more=ASKED + SAME)
+    same(f)
+    monkeypatch.setenv("WATCHDOG_HOME", f.home)
+    f.owner(f.home, True, 1)
+    f.owner(f.far, False, 1)
+    os.mkdir(os.path.join(f.far, "run"), 0o700)
+    yield f
+    f.close()
+
+
+def bridge(far, **kw):
+    return Bridge(far, **{"loopback": False, "errand": True, "name": "w1", **kw})
+
+
+def up(b):
+    """부탁을 받을 때까지. 코드를 맞추는 ssh 도 다 끝난 뒤다."""
+    return wait(lambda: (r := b.row()).get("errand", {}).get("up") and not r.get("code", {}).get("now"))
+
+
+def drop(id, timeout=20, **kw):
+    """아무 데도 안 닿는 부탁 하나 → `(어떻게 끝났나, 답이나 까닭)`."""
+    try:
+        return "done", errand.call("w1", "mark", {"op": "drop", "sid": "x", **kw}, id=id, timeout=timeout)
+    except errand.Refused as e:
+        return e.code, e.reason
+    except errand.Unsure as e:
+        return "unsure", str(e)
+
+
+def together(*fns):
+    """함께 부르고 답을 차례대로."""
+    got = [None] * len(fns)
+
+    def go(i):
+        got[i] = fns[i]()
+    ts = [threading.Thread(target=go, args=(i,), daemon=True) for i in range(len(fns))]
+    for t in ts:
+        t.start()
+
+    def end():
+        for t in ts:
+            t.join(60)
+        return got
+    return end
+
+
+ECHO = """up("c0de")
+def hear(head, tail):
+    say({"errand": "got", "id": head["id"]})
+    end(head, json.dumps({"id": head["id"], "len": len(tail), "turn": turns()}).encode())
+"""
+
+
+def test_an_errand_goes_and_the_answer_comes_back(asked):
+    errander(asked, ECHO)
+    b = bridge(asked)
+    up(b)
+    sock = os.path.join(asked.home, "run", "ask", "w1.sock")
+    assert os.stat(sock).st_mode & 0o777 == 0o600 and os.stat(os.path.dirname(sock)).st_mode & 0o777 == 0o700
+    at = time.monotonic()
+    assert drop(NEWS[0])[1]["id"] == NEWS[0]
+    assert time.monotonic() - at < 1
+    row = wait(lambda: (x := b.row())["errand"]["running"] == 0 and x)
+    assert row["errand"] == {"up": True, "code": "c0de", "running": 0, "why": "", "at": ""} and "mirror" not in row
+    assert asked.calls()[-1][-1].endswith(" errand=w1")
+    b.p.terminate()
+    assert b.p.wait(10) == 0
+    assert not os.path.lexists(sock) and b.row()["errand"]["up"] is False and drop(NEWS[1])[0] == "away"
+    wait(lambda: not asked.living())
+
+
+def test_the_link_without_errands_is_the_one_we_had(asked):
+    """지금 운영의 꼴(문과 거울). 부탁의 코드가 곁에 있어도 폴더도 자식도 상태 칸도 새 낱말도 없다."""
+    errander(asked, ECHO)
+    asked.feeder(LIVE)
+    b = bridge(asked, errand=False, feed=True)
+    wait(lambda: b.row().get("mirror", {}).get("live"))
+    time.sleep(0.5)
+    assert not os.path.exists(os.path.join(asked.home, "run", "ask")) and asked.fed("e-pids") == [] and "errand" not in b.row()
+    assert asked.calls()[0][-1].endswith(" feed=w1") and drop(NEWS[0])[0] == "away"
+    assert len(forwards(asked.calls()[0])) == 1 and "permit" not in b.row()
+    assert not {"work-permit", "pc-name", "console.sock"} & set(os.listdir(os.path.join(asked.far, "run")))
+
+
+def forwards(argv):
+    return [argv[i + 1].partition(":")[::2] for i, x in enumerate(argv) if x == "-R"]
+
+
+@pytest.mark.parametrize("bind,at", [("192.0.2.7", "192.0.2.7:8097"), ("0.0.0.0", "127.0.0.1:8097"), ("", "127.0.0.1:8097"), ("::", "[::1]:8097"),
+                                     ("[::]", "[::1]:8097"), ("fd00::7", "[fd00::7]:8097"), ("localhost", "localhost:8097")])
+def test_where_the_console_socket_leads(home, monkeypatch, bind, at):
+    monkeypatch.setattr("config.CONSOLE_BIND", bind)
+    monkeypatch.setattr("config.CONSOLE_PORT", 8097)
+    link = pclink.Link("w1", "box", errand=True)
+    assert forwards(link.argv("0a0a0a0a")) == [(f"{home}/run/db.0a0a0a0a.sock", f"{home}/run/door.sock"), (f"{home}/run/console.0a0a0a0a.sock", at)]
+    assert forwards(link.argv("0a0a0a0a", bare=True)) == []
+    link.mute = True                                    # 부탁을 모르는 옛 짝은 그 소켓을 안 치운다
+    assert len(forwards(link.argv("0a0a0a0a"))) == 1
+
+
+@pytest.mark.parametrize("kw", [{"loopback": True, "errand": True, "feed": True}, {"loopback": True, "feed": True}, {"feed": True}, {}])
+def test_no_console_socket_for_this_pc_or_without_errands(home, kw):
+    assert len(forwards(pclink.Link("w1", "box", **kw).argv("0a0a0a0a"))) == 1
+
+
+CALL = """
+import sys, urllib.request
+sys.path.insert(0, {wd!r})
+import config, owner
+o = config.console_opener({url!r})
+try:
+    print(owner.pc_name(), o.open({url!r} + "/x", timeout=10).read().decode() if o else "없다")
+except OSError as e:
+    print(owner.pc_name(), e)
+"""
+
+
+def test_a_command_on_the_worker_reaches_the_console(asked):
+    """작업자의 명령이 여는 주소는 어디에도 없는 주소다. 답이 오면 다리의 소켓으로 온 것이다."""
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(f"콘솔 {self.headers['Host']}{self.path}".encode())
+
+        def log_message(self, *a):
+            pass
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    try:
+        port = web.server_address[1]
+        url = f"http://198.51.100.7:{port}"
+        with open(os.path.join(asked.far, "site.toml"), "w", encoding="utf-8") as f:
+            f.write(f'[console]\nurl = "{url}"\n')
+
+        def call():
+            env = {**asked.env(), "WATCHDOG_HOME": asked.far, "WATCHDOG_PLUGIN_PATH": "", "WATCHDOG_PLUGINS": ""}
+            return subprocess.run([sys.executable, "-c", CALL.format(wd=WD, url=url)], env=env, capture_output=True, text=True, timeout=60).stdout.strip()
+        assert call() == "없다"                         # 아직 이은 적이 없다
+        errander(asked, ECHO)
+        same(asked, port)
+        b = bridge(asked)
+        up(b)
+        assert call() == f"w1 콘솔 198.51.100.7:{port}/x"
+        b.p.terminate()
+        b.p.wait(10)
+        assert call().startswith("w1 ") and "다리가 끊겼다" in call()
+    finally:
+        web.shutdown()
+        web.server_close()
+
+
+def epoch(text):
+    return time.mktime(time.strptime(text, "%Y-%m-%dT%H:%M:%S"))
+
+
+def test_the_worker_gets_a_permit_and_the_console_knows_when(asked):
+    """허가는 5초마다 새로워지고, 관제소가 적은 때는 작업자가 쥔 허가보다 이르지 않다(판 7 이 그때부터 20분을 센다)."""
+    errander(asked, ECHO)
+    b = bridge(asked)
+    first = wait(lambda: permit(asked))
+    assert first[0] == _boot() and len(first) == 2 and 0 <= _up() - int(first[1]) <= 3
+    wait(lambda: int(permit(asked)[1]) > int(first[1]))
+    b.p.send_signal(signal.SIGSTOP)
+    time.sleep(0.5)
+    with open("/proc/uptime", encoding="ascii") as f:
+        asked_at = time.time() - float(f.read().split()[0]) + int(permit(asked)[1])
+    assert epoch(b.row()["permit"]) >= asked_at - 0.05 and "permit_why" not in b.row()
+    b.p.send_signal(signal.SIGCONT)
+
+
+def linked(name="w1", **kw):
+    """이어진 다리 하나와 짝에게 나간 말. 프로세스는 없다."""
+    pclink._make_run()
+    link, said = pclink.Link(name, "box", errand=True, **kw), []
+    link.linked, link.row = True, {"name": name, "state": pclink.LINKED, "why": "", "since": ""}
+    link._say = lambda row, level=pcagent.OUT_NOW: said.append((row, level))
+    if link.code:                                       # 코드가 맞은 뒤다
+        c = link.code
+        c.want, c.has, c.site, c.hooks, c.conf, c.done = pccode.Want("c0de", "", {}), "c0de", "51te", True, True, True
+    return link, said
+
+
+def test_the_time_is_written_before_the_answer_leaves(home, monkeypatch):
+    """적기 앞에 보내면 그 틈에 죽은 다리가 관제소가 모르는 허가를 남긴다. 못 적었으면 답도 안 한다."""
+    link, said = linked()
+    real, order = pclink._write_json, []
+    monkeypatch.setattr(pclink, "_write_json", lambda p, row: (real(p, row), order.append((row["permit"], len(said)))))
+    at = time.time()
+    link._heard({"permit": 7, "why": "No space\n\ud800 left"}, b"")
+    [(when, before)] = order
+    assert before == 0 and said == [({"permit": 7}, pcagent.OUT_NOW)] and at <= epoch(when) <= at + 2
+    assert json.loads((home / "run" / "link-w1.json").read_text())["permit_why"] == "No space ? left"
+    monkeypatch.setattr(pclink, "_write_json", lambda *a: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    link._heard({"permit": 8}, b"")
+    assert len(said) == 1
+    monkeypatch.setattr(pclink, "_write_json", real)
+    link._heard({"permit": 9}, b"")
+    assert said[-1][0] == {"permit": 9} and "permit_why" not in json.loads((home / "run" / "link-w1.json").read_text())
+
+
+def test_who_gets_no_answer(home):
+    link, said = linked()
+    for n in (True, None, "1", [1]):
+        link._heard({"permit": n}, b"")
+    link.linked = False
+    link._heard({"permit": 1}, b"")
+    link.linked = True
+    owner.write(False, 5, "lg")                          # 관제소가 옮겨 갔다 — 다음 맥박 앞이라도 허가를 안 준다
+    with pytest.raises(pclink._End):
+        link._heard({"permit": 1}, b"")
+    plain = pclink.Link("w2", "box")
+    plain.linked, plain._say = True, lambda *a: said.append(a)
+    plain._heard({"permit": 1}, b"")
+    assert said == [] and not link.permit and not plain.permit
+
+
+def test_the_time_outlives_the_bridge(asked):
+    """배포가 다리를 다시 띄우는 사이에 닿지 않게 된 작업자도 마지막 허가부터 센다."""
+    errander(asked, ECHO)
+    b = bridge(asked)
+    wait(lambda: b.row().get("permit"))
+    b.p.terminate()
+    b.p.wait(10)
+    was, path = b.row()["permit"], os.path.join(asked.home, "run", "link-w1.json")
+    with open(asked.mode, "w", encoding="utf-8") as f:
+        f.write("refused")
+    b = bridge(asked)
+    b.until(pclink.CUT, "Connection refused")
+    assert b.row()["permit"] == was
+    b.p.kill()
+    b.p.wait()
+    with open(path, "w", encoding="utf-8") as f:        # 짝이 한 번도 못 적었으면 그 PC 의 세션은 안 선다 — 그 까닭도 이어진다
+        json.dump({"state": "", "why": "", "permit": was, "permit_why": "Permission denied"}, f)
+    b = bridge(asked)
+    b.until(pclink.CUT, "Connection refused")
+    assert (b.row()["permit"], b.row()["permit_why"]) == (was, "Permission denied")
+    b.p.kill()
+    b.p.wait()
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("{")                                    # 못 읽는 것은 「준 적이 없다」가 아니다. 지금부터 센다
+    at = time.time()
+    b = bridge(asked)
+    b.until(pclink.CUT, "Connection refused")
+    assert epoch(b.row()["permit"]) >= at
+
+
+def test_a_worker_whose_agent_asks_no_permit_is_not_counted(monkeypatch):
+    """옛 짝의 세션은 허가를 안 본다. 앞의 때가 남으면 판 7 이 도는 세션을 끊긴 것으로 센다."""
+    f = Far(more=NINE)
+    try:
+        monkeypatch.setenv("WATCHDOG_HOME", f.home)
+        f.owner(f.home, True, 1)
+        f.owner(f.far, False, 1)
+        for d in (f.home, f.far):
+            os.mkdir(os.path.join(d, "run"), 0o700)
+        with open(os.path.join(f.home, "run", "link-w1.json"), "w", encoding="utf-8") as fh:
+            json.dump({"state": "", "why": "", "permit": "2026-12-25T00:00:00"}, fh)
+        b = bridge(f)
+        b.until(pclink.LINKED)
+        time.sleep(1)
+        assert "permit" not in b.row() and permit(f) is None
+    finally:
+        f.close()
+
+
+def test_a_cut_off_session_waits_and_goes_on(asked):
+    """두 반을 잇는다: 진짜 다리가 적은 허가를 진짜 훅이 읽는다."""
+    errander(asked, ECHO)
+    env = {**asked.env(), "WATCHDOG_HOME": asked.far, "CLAUDE_CODE_SESSION_ID": SID, "CLAUDE_JOB_DIR": os.path.join(asked.d, "job")}
+    env.pop("WATCHDOG_SESSION_CTL", None)
+
+    def tool():
+        p = asked.spawn(["bash", os.path.join(HOOKS, "session-stop-gate.sh")], stderr=subprocess.PIPE, env=env)
+        with contextlib.suppress(BrokenPipeError):          # 안 서는 훅은 표준 입력을 안 읽고 끝난다
+            p.stdin.write(json.dumps(DATA).encode())
+            p.stdin.flush()
+        with contextlib.suppress(BrokenPipeError):
+            p.stdin.close()
+        return p
+
+    def passed(p):
+        assert (p.wait(20), p.stdout.read(), p.stderr.read()) == (0, b"", b"")
+    b = bridge(asked)
+    boot, at = wait(lambda: permit(asked))
+    passed(tool())
+    b.p.terminate()
+    b.p.wait(10)
+    wait(lambda: not asked.living())
+    passed(tool())                                      # 배포가 다리를 다시 띄우는 만큼의 틈에는 안 선다
+    with open(os.path.join(asked.far, "run", "work-permit"), "w", encoding="utf-8") as f:
+        f.write(f"{boot} {int(at) - 600}\n")
+    held = tool()
+    with pytest.raises(subprocess.TimeoutExpired):
+        held.wait(2.5)
+    bridge(asked)
+    passed(held)
+    assert int(permit(asked)[1]) >= int(at)
+
+
+def test_twenty_callers_each_get_their_own(asked):
+    errander(asked, """up()
+lock = threading.Lock()
+def one(head):
+    time.sleep(0.3)
+    with lock:
+        end(head, json.dumps({"id": head["id"]}).encode())
+def hear(head, tail):
+    threading.Thread(target=one, args=(head,)).start()
+""")
+    b = bridge(asked)
+    up(b)
+    ids = [f"{i:032x}" for i in range(20)]
+    at = time.monotonic()
+    got = together(*[lambda i=i: drop(i) for i in ids])()
+    assert got == [("done", {"id": i}) for i in ids] and time.monotonic() - at < 5
+    assert together(lambda: drop(NEWS[0]), lambda: drop(NEWS[0]))() == [("done", {"id": NEWS[0]})] * 2       # 같은 번호를 기다리는 모두에게
+
+
+def test_no_child_means_not_sent(asked):
+    """코드가 없는 짝 — 곧바로 까닭을 단 거절이다. 코드가 오면 되고, 까닭은 남는다."""
+    b = bridge(asked)
+    wait(lambda: "관제소 코드" in b.row().get("errand", {}).get("why", ""))
+    at = time.monotonic()
+    code, why = drop(NEWS[0])
+    assert code == "away" and "관제소 코드" in why and time.monotonic() - at < 1
+    with pytest.raises(errand.Unsure):
+        errand.ask_what("w1", NEWS[0])
+    errander(asked, ECHO)
+    up(b)
+    assert drop(NEWS[1])[0] == "done" and "관제소 코드" in b.row()["errand"]["why"] and b.row()["errand"]["at"]
+
+
+@pytest.mark.parametrize("how", ["sshd", "bridge", "term"])
+def test_not_sent_and_not_known_are_told_apart(asked, how):
+    """저쪽이 안 읽는 동안 큰 것 하나는 나가다 멈추고 작은 것은 그 뒤에 섰다. 끊기면 앞엣것은 「모른다」, 뒤엣것은 「안 했다」다."""
+    errander(asked, ECHO)
+    b = bridge(asked)
+    up(b)
+    [sshd] = [p for p in asked.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+    os.kill(sshd, signal.SIGSTOP)
+    big = together(lambda: drop(NEWS[0], pad="x" * 3_000_000))
+    wait(lambda: b.row()["errand"]["running"] == 1)
+    small = together(lambda: drop(NEWS[1]), lambda: drop(NEWS[2]))
+    wait(lambda: b.row()["errand"]["running"] == 3)
+    if how == "sshd":
+        os.kill(sshd, signal.SIGKILL)
+    else:
+        b.p.terminate() if how == "term" else b.p.kill()
+    if how == "bridge":                                 # 다리가 통째로 죽으면 가를 이가 없다 — 모두 「모른다」다
+        assert [x[0] for x in big() + small()] == ["unsure"] * 3
+        return
+    assert [x[0] for x in big() + small()] == ["unsure", "away", "away"]
+    assert asked.fed("e-heard") == []
+
+
+def test_a_child_that_changes_leaves_its_errands_unknown(asked):
+    errander(asked, "up()\ndef hear(head, tail):\n    os._exit(3) if turns() == 1 else end(head)")
+    b = bridge(asked)
+    up(b)
+    code, why = drop(NEWS[0])
+    assert code == "unsure" and "됐는지 모른다" in why
+    wait(lambda: "종료 코드 3" in b.row()["errand"]["why"])
+    up(b)
+    assert drop(NEWS[1])[0] == "done" and [h["id"] for h, _ in asked.fed("e-heard")] == list(NEWS[:2])      # 앞엣것을 다시 안 보냈다
+    assert len(asked.calls()) == 1
+
+
+def test_the_caller_may_leave_first(asked):
+    errander(asked, "up()\ndef hear(head, tail):\n    time.sleep(1)\n    end(head)\n    note('e-done', head['id'])")
+    b = bridge(asked)
+    up(b)
+    assert drop(NEWS[0], timeout=0.3)[0] == "unsure"
+    assert wait(lambda: asked.fed("e-done")) == [NEWS[0]]
+    wait(lambda: b.row()["errand"]["running"] == 0)
+    assert drop(NEWS[1])[0] == "done"
+
+
+def test_a_dead_bridge_leaves_a_socket_and_the_next_one_replaces_it(asked):
+    errander(asked, ECHO)
+    a = bridge(asked)
+    up(a)
+    sock = os.path.join(asked.home, "run", "ask", "w1.sock")
+    a.p.kill()
+    a.p.wait()
+    assert os.path.exists(sock) and drop(NEWS[0])[0] == "away"
+    first = os.stat(sock).st_ino
+    b = bridge(asked)
+    wait(lambda: b.row()["pid"] == b.p.pid and up(b))
+    assert os.stat(sock).st_ino != first and drop(NEWS[1])[0] == "done" and os.listdir(os.path.dirname(sock)) == ["w1.sock"]
+
+
+@pytest.mark.parametrize("what", ["file", "link", "folder"])
+def test_a_place_that_is_not_ours_is_told_and_the_link_stays(asked, what):
+    d, away = os.path.join(asked.home, "run", "ask"), os.path.join(asked.d, "away")
+    if what == "folder":
+        os.mkdir(away)
+        os.symlink(away, d)
+    else:
+        os.mkdir(d)
+        os.symlink(away, os.path.join(d, "w1.sock")) if what == "link" else open(os.path.join(d, "w1.sock"), "w").close()
+    asked.door()
+    errander(asked, ECHO)
+    b = bridge(asked)
+    wait(lambda: "들을 자리" in b.row().get("errand", {}).get("why", ""))
+    assert b.row()["state"] == pclink.LINKED and ask(asked.far) == b"PING" and drop(NEWS[0])[0] == "away"
+    assert (os.listdir(away) == []) if what == "folder" else os.path.lexists(os.path.join(d, "w1.sock"))
+
+
+def test_the_answer_comes_within_a_second_while_the_mirror_pours(asked):
+    asked.feeder("go = os.path.join(D, 'go')\nwhile not os.path.exists(go): time.sleep(0.01)\n"
+                 "for i in range(80):\n    send({'feed': 'add', 'f': 'projects/p/a.jsonl', 'at': i * 65536, 'mtime': 1}, b'x' * 65536)\nnote('done', '1')\n")
+    errander(asked, ECHO)
+    b = bridge(asked, feed=True, const={"QUIET_SEC": 2})
+    up(b)
+    path = os.path.join(asked.home, "mirror", "w1", "projects", "p", "a.jsonl")
+    size = lambda: os.path.getsize(path) if os.path.exists(path) else 0         # noqa: E731
+    open(os.path.join(asked.d, "code", "go"), "w").close()
+    took, during = [], 0
+    while size() < 80 * 65536:
+        n, at = size(), time.monotonic()
+        assert drop(f"{len(took):032x}")[0] == "done"
+        took.append(time.monotonic() - at)
+        during += 0 < n < 80 * 65536
+    print(f"부탁 {len(took)}번(쏟는 가운데 {during}번), 가장 오래 {max(took) * 1000:.0f}ms")
+    assert during and max(took) < 1 and len(asked.calls()) == 1
+
+
+def rss(pid):
+    with open(f"/proc/{pid}/status") as f:
+        return int(next(x for x in f if x.startswith("VmRSS")).split()[1]) >> 10
+
+
+def test_big_values_wait_outside_when_the_child_does_not_read(asked, monkeypatch):
+    """16MB 열이 함께 왔는데 자식이 멎어 있다. 둘만 받아 두고 나머지는 부르는 쪽의 관에서 기다린다 — 맥박과 거울은 그대로 간다."""
+    asked.feeder("while True:\n    " + LIVE + "    time.sleep(0.1)\n")
+    asked.door()
+    errander(asked, ECHO + "os.kill(os.getpid(), 19)\n")
+    b = bridge(asked, feed=True, const={"QUIET_SEC": 2}, stale=1.5)
+    up(b)
+    before, peak = [rss(p) for p in (b.p.pid, asked.agents()[0])], [0, 0]
+    end = together(*[lambda i=i: drop(f"{i:032x}", pad="x" * (16 << 20), timeout=4) for i in range(10)])
+    until = time.monotonic() + 4
+    while time.monotonic() < until:
+        peak = [max(a, rss(p)) for a, p in zip(peak, (b.p.pid, asked.agents()[0]))]
+        time.sleep(0.05)
+    got = [x[0] for x in end()]
+    print("다리와 짝의 메모리(MB)", before, "→", peak, got)
+    assert set(got) == {"away", "unsure"} and got.count("unsure") <= 3
+    assert all(p - a < 220 for a, p in zip(before, peak))
+    row = b.row()
+    assert len(asked.calls()) == 1 and row["mirror"]["why"] == "" and ask(asked.far) == b"PING"
+
+
+def test_a_small_errand_passes_the_waiting_big_ones(asked):
+    errander(asked, "up()\nseen = 0\ndef hear(head, tail):\n    global seen\n    seen += 1\n    len(tail) > 1 << 20 or end(head)\n")
+    b = bridge(asked)
+    up(b)
+    end = together(*[lambda i=i: drop(f"{i:032x}", pad="x" * (16 << 20), timeout=6) for i in range(5)])
+    wait(lambda: b.row()["errand"]["running"] == 2)
+    at = time.monotonic()
+    assert drop(NEWS[0])[0] == "done" and time.monotonic() - at < 2
+    assert sorted(x[0] for x in end()) == ["away"] * 3 + ["unsure"] * 2
+
+
+def test_a_waiting_big_errand_is_not_overtaken_by_a_smaller_one(home):
+    """덜 큰 것이 이어지면 앞에 선 큰 것이 끝내 자리를 못 잡는다."""
+    asks = pclink.Link("w1", "box", errand=True).asks
+    asks._watch = lambda c: None
+
+    def come(mb):
+        c = pclink._Caller(None, 0.0)
+        asks.calls[c], c.frames.head = None, {"len": mb << 20}
+        asks._reserve(c)
+        return c
+    first, big, less = come(40), come(16), come(4)
+    assert [c.paused for c in (first, big, less)] == [False, True, True]
+    del asks.calls[first]
+    asks.turn(0.0)
+    assert not big.paused and not less.paused
+
+
+def test_callers_that_stand_still_lose_their_seats(asked):
+    """말을 안 하는 이음, 자리를 못 잡는 큰 부탁, 답을 안 읽는 이음. 시한이 없으면 그런 것들이 자리를 다 쥐어 아무 부탁도 못 간다."""
+    errander(asked, """up()
+def hear(head, tail):
+    len(tail) > 1 << 20 or end(head, b"x" * 900000 if head["id"][0] == "9" else b"{}")
+""")
+    b = bridge(asked, const={"ASK_CALLERS": 3, "ASK_READ_SEC": 2, "ASK_SEND_SEC": 1})
+    up(b)
+    sock = os.path.join(asked.home, "run", "ask", "w1.sock")
+    with contextlib.ExitStack() as held:
+        for _ in range(3):
+            held.enter_context(socket.socket(socket.AF_UNIX)).connect(sock)
+        assert drop(NEWS[0])[0] == "done"
+        for i in range(3):
+            s = held.enter_context(socket.socket(socket.AF_UNIX))
+            s.connect(sock)
+            s.sendall(json.dumps({"errand": "do", "id": "9" * 31 + str(i), "name": "mark", "v": 1, "len": 2}).encode() + b"\n{}")
+        time.sleep(0.3)
+        assert drop(NEWS[1])[0] == "done"
+    end = together(*[lambda i=i: drop(f"{i:032x}", pad="x" * (16 << 20), timeout=8) for i in range(3)])
+    got = sorted(end())
+    assert [x[0] for x in got] == ["away", "unsure", "unsure"] and "밀려" in got[0][1]
+
+
+def test_callers_in_line_hear_not_done_when_the_link_dies(asked):
+    """줄에 선 부탁은 부르는 쪽에서는 다 보낸 것이다. 답 없이 닫으면 안 한 것을 「모른다」로 듣는다."""
+    errander(asked, "up()\ndef hear(head, tail):\n    pass\n")
+    b = bridge(asked, const={"ASK_CALLERS": 1})
+    up(b)
+    with socket.socket(socket.AF_UNIX) as idle:
+        idle.connect(os.path.join(asked.home, "run", "ask", "w1.sock"))
+        end = together(*[lambda i=i: drop(NEWS[i]) for i in range(2)])
+        time.sleep(0.5)
+        [sshd] = [p for p in asked.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+        os.kill(sshd, signal.SIGKILL)
+        assert [x[0] for x in end()] == ["away"] * 2 and asked.fed("e-heard") == []
+
+
+@pytest.mark.parametrize("code", ["\ud800", "../x", "a" * 65, 7, ["a"], None])
+def test_a_code_that_is_no_print_is_refused_and_the_link_stays(home, code):
+    link = linked()[0]
+    link._heard({"errand": "up", "code": code}, b"")
+    row = json.loads((home / "run" / "link-w1.json").read_text())["errand"]
+    assert (row["up"], row["code"]) == (False, "") and "지문" in row["why"] and not link.asks.up
+    link._heard({"errand": "up", "code": "c0de", "site": "51te"}, b"")
+    assert link.asks.up and link.asks.row["code"] == "c0de"
+    link._heard({"errand": "up"}, b"")                   # 작업자에서는 빈 글도 다른 코드다
+    assert not link.asks.up and link.asks.no.startswith("코드가 다르다")
+    here = linked("loopback", loopback=True)[0]
+    here._heard({"errand": "up"}, b"")
+    assert here.asks.up and here.asks.row["code"] == "" and here.code is None
+
+
+def test_a_place_too_long_to_reach_is_told(tmp_path, monkeypatch):
+    """묶을 때의 이름이 끝 이름보다 짧으면 묶기만 되고 아무도 못 붙는다."""
+    base = str(tmp_path / "h")
+    base += "h" * (106 - len(base) - len("/run/ask/.w1"))
+    monkeypatch.setenv("WATCHDOG_HOME", base)
+    pclink._make_run()
+    asks = pclink.Link("w1", "box", errand=True).asks
+    assert len(asks.path) > 107
+    asks.open()
+    assert asks.ear is None and "자리를 못 놓았다" in asks.row["why"]
+
+
+def test_more_callers_than_seats_wait_in_line(asked):
+    """자리보다 많이 와도 다리가 헛돌지 않고, 자리가 나면 차례로 받는다."""
+    errander(asked, ECHO)
+    b = bridge(asked, const={"ASK_CALLERS": 3})
+    up(b)
+    sock = os.path.join(asked.home, "run", "ask", "w1.sock")
+    idle = [socket.socket(socket.AF_UNIX) for _ in range(5)]
+    try:
+        for s in idle:
+            s.connect(sock)
+        end = together(lambda: drop(NEWS[0]))
+        time.sleep(0.3)
+        ticks = lambda: sum(int(x) for x in open(f"/proc/{b.p.pid}/stat").read().rpartition(")")[2].split()[11:13])      # noqa: E731
+        before = ticks()
+        time.sleep(1)
+        assert ticks() - before < 30 and asked.fed("e-heard") == []
+        for s in idle:
+            s.close()
+        assert end()[0][0] == "done"
+    finally:
+        for s in idle:
+            s.close()
+
+
+@pytest.mark.parametrize("raw", [b"hello\n", b'{"errand": "do"}\n', b'{"errand": "do", "id": "../x", "len": 2}\n{}', b'{"errand": "end", "id": "' + b"1" * 32 + b'"}\n',
+                                 b'{"errand": "do", "id": "' + b"1" * 32 + b'", "len": 99999999999}\n', b"x" * 100000,
+                                 b'{"errand": "do", "id": "' + b"1" * 32 + b'", "name": "' + b"n" * 9000 + b'"}\n'])
+def test_a_wrong_word_reaches_nobody(asked, raw):
+    errander(asked, ECHO)
+    b = bridge(asked)
+    up(b)
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(5)
+        s.connect(os.path.join(asked.home, "run", "ask", "w1.sock"))
+        with contextlib.suppress(OSError):
+            s.sendall(raw)
+        with contextlib.suppress(ConnectionResetError):
+            assert s.recv(100) == b""
+    assert drop(NEWS[0])[0] == "done" and len(asked.fed("e-heard")) == 1 and len(asked.calls()) == 1
+
+
+NINE = ASKED + ("import re\npcagent.AGENT_VERSION = 9\npcagent._LINK_ERRAND_RE = re.compile('(?!)')\n"
+                "pcagent._LINK_SOCK_RE = re.compile(r'db\\.[0-9a-f]{8,16}\\.sock')\n")
+
+
+@pytest.mark.parametrize("more,words,mirror", [(NINE, ["errand=w1", "feed=w1"], True), (NINE + OLD, ["errand=w1", "feed=w1", ""], False)])
+def test_an_old_agent_is_linked_without_errands(more, words, mirror, monkeypatch):
+    f = Far(more=more)
+    try:
+        monkeypatch.setenv("WATCHDOG_HOME", f.home)
+        f.owner(f.home, True, 1)
+        f.owner(f.far, False, 1)
+        os.mkdir(os.path.join(f.far, "run"), 0o700)
+        f.door()
+        f.feeder(LIVE)
+        errander(f, ECHO)
+        b = bridge(f, feed=True)
+        b.until(pclink.LINKED)
+        wait(lambda: "새것으로 바꿔야" in b.row().get("errand", {}).get("why", ""))
+        code, why = drop(NEWS[0])
+        assert ask(f.far) == b"PING" and code == "away" and f"판 {8 if words[-1] == '' else 9}" in why
+        assert [c[-1].split()[-1] if "=" in c[-1] else "" for c in f.calls()] == words
+        if mirror:
+            wait(lambda: b.row()["mirror"]["live"])
+        else:
+            assert "판 8" in b.row()["mirror"]["why"]
+        [sshd] = [p for p in f.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+        os.kill(sshd, signal.SIGKILL)
+        wait(lambda: len(f.calls()) > len(words))       # 그사이 새것이 됐을 수 있어 다시 물어본다
+        assert f.calls()[len(words)][-1].endswith(" errand=w1") and f.fed("e-pids") == []
+        wait(lambda: len(f.calls()) >= 2 * len(words))
+        b.until(pclink.LINKED)
+        left = [x for x in os.listdir(os.path.join(f.far, "run")) if x.startswith("console.")]
+        assert len(left) == 1, left                     # 다시 물어볼 때마다 치울 이가 없는 소켓이 쌓이지 않는다
+    finally:
+        f.close()
+
+
+def test_an_old_agent_that_became_new_gets_errands(monkeypatch):
+    """옛 짝에게는 콘솔의 소켓 없이 물어본다. 그 물음을 새 짝이 받으면 소켓을 넘겨 다시 잇는다."""
+    f, new = Far(more=NINE), Far(more=ASKED + SAME)
+    try:
+        same(f)
+        monkeypatch.setenv("WATCHDOG_HOME", f.home)
+        f.owner(f.home, True, 1)
+        f.owner(f.far, False, 1)
+        os.mkdir(os.path.join(f.far, "run"), 0o700)
+        errander(f, ECHO)
+        b = bridge(f)
+        b.until(pclink.LINKED)
+        with open(os.path.join(new.d, "agent.py"), encoding="utf-8") as fh:
+            text = fh.read().replace(new.d, f.d)
+        with open(os.path.join(f.d, "agent.py"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        [sshd] = [p for p in f.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+        os.kill(sshd, signal.SIGKILL)
+        up(b)
+        assert os.path.lexists(os.path.join(f.far, "run", "console.sock"))
+    finally:
+        f.close()
+        new.close()
+
+
+def test_the_real_errand_child(monkeypatch):
+    """진짜 `errand.py` 로 첨부 하나를 loopback 다리 너머에 놓는다. 끝난 부탁의 답은 다시 물어도 같다."""
+    far = Far(more="os.umask(0o022)")                   # 가짜 sshd 의 umask 를 물려받으면 폴더를 못 연다
+    try:
+        monkeypatch.setenv("WATCHDOG_HOME", far.home)
+        b = Bridge(far, errand=True, name="loopback")
+        up(b)
+        data = os.urandom(300000)
+        args = {"path": "7/9", "off": 0, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "data": base64.b64encode(data).decode()}
+        placed = {"done": True, "at": len(data), "file": os.path.join(far.home, "files", "7/9")}
+        assert errand.call("loopback", "put", args, id=NEWS[0]) == placed
+        assert errand.ask_what("loopback", NEWS[0]) == ("done", placed)
+        assert errand.ask_what("loopback", NEWS[1]) == ("none", {})
+        found = [os.path.join(d, n) for d, _, names in os.walk(far.home) for n in names if n == "9"]
+        assert len(found) == 1 and open(found[0], "rb").read() == data
+        with pytest.raises(errand.Refused) as e:
+            errand.call("loopback", "put", {**args, "path": "../9"}, id=NEWS[2])
+        assert e.value.code == "args"
+        b.p.terminate()
+        assert b.p.wait(10) == 0
+        wait(lambda: not far.living())
+    finally:
+        far.close()
+
+
+# ── 코드 맞추기 ────────────────────────────────────────────────────────────
+
+SHIP = """up(os.path.basename(D)[5:])
+def hear(head, tail):
+    say({"errand": "got", "id": head["id"]})
+    if head["id"][0] == "9":
+        time.sleep(3)
+    note("did", D)
+    end(head, json.dumps({"at": D}).encode())
+"""
+SECRET = "tok-" + "5e1f" * 8
+
+
+class Works:
+    """코드가 하나도 없는 작업자 w1 과 그 다리. 짝은 `<PC 쪽 자리>/pcagent.py` 로 깔린 꼴이고 홈은 임시 폴더다."""
+
+    def __init__(self, monkeypatch, more=""):
+        self.f = f = Far(more=PLACED + "os.umask(0o022)\n" + more)
+        monkeypatch.setenv("WATCHDOG_HOME", f.home)
+        f.owner(f.home, True, 1)
+        f.owner(f.far, False, 1)
+        f.door()
+        os.mkdir(os.path.join(f.far, "run"), 0o700)
+        with open(os.path.join(f.home, "token"), "w", encoding="utf-8") as fh:
+            fh.write(SECRET + "\n")
+        self.top, self.said = os.path.join(f.pchome, ".local/share/watchdog-pc"), os.path.join(f.d, "bridge.out")
+        self.dep = os.path.join(f.d, "dep")             # 배포 사본인 셈 치는 폴더
+
+    def ship(self, mark, how=SHIP, plugin="echo x >> $HOME/plug\n", data=None, port=8097, url="http://192.0.2.7:8097", **more):
+        """배포가 보낼 것을 새로 적는다 → 지문. 묶음은 작은 것이고 부탁의 자식은 가짜다."""
+        rows = {**{n: (t.encode(), False) for n, t in {"errand.py": ERRAND, "e-how": how, "feeder.py": FEEDER, "mark": mark, "plugin-register.sh": plugin}.items()},
+                "bin/watchdog": (b"#!/bin/sh\n", True), **more}
+        code, d = print_of(rows), os.path.join(self.f.home, "run", "pc-code")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        os.chmod(os.path.dirname(d), 0o700)
+        with open(os.path.join(d, code + ".tgz"), "wb") as fh:
+            fh.write(pack(rows) if data is None else data)
+        os.makedirs(self.dep, exist_ok=True)
+        with open(os.path.join(self.dep, "errand.py"), "w", encoding="utf-8") as fh:
+            fh.write(mark)
+        with open(os.path.join(d, "want.new"), "w", encoding="utf-8") as fh:
+            json.dump({"code": code, "facts": {"url": url, "bind": "192.0.2.7", "port": port}, "deploy": self.dep, "src": WD,
+                       "mark": pccode.placed(self.dep, WD)}, fh)
+        os.replace(os.path.join(d, "want.new"), os.path.join(d, "want.json"))
+        return code
+
+    def bridge(self, sec=None, gap=0.3, const=None, **kw):
+        out = open(self.said, "ab")
+        with out:
+            return bridge(self.f, const={"CODE_SEC": {**pclink.CODE_SEC, **(sec or {})}, "CODE_GAP_SEC": gap, "CODE_SAME_SEC": 0.5, **(const or {})}, out=out, **kw)
+
+    def words(self):
+        return [c[-1].split()[0] for c in self.f.calls(".code")]
+
+    def text(self):
+        with open(self.said, encoding="utf-8") as fh:
+            return fh.read()
+
+
+@pytest.fixture
+def works(monkeypatch):
+    made = []
+
+    def make(more=""):
+        made.append(Works(monkeypatch, more))
+        return made[-1]
+    yield make
+    for w in made:
+        if os.path.exists(w.said):
+            print("다리의 말:", w.text()[-3000:])           # 졌을 때만 보인다
+        w.f.close()
+
+
+def coded(b, code):
+    """그 코드로 부탁을 받고 걸음이 다 끝날 때까지 → 상태."""
+    return wait(lambda: (r := b.row()).get("code", {}).get("at") == code and not r["code"]["now"] and r["errand"]["up"] and r, 20)
+
+
+def stuck(b, why):
+    return wait(lambda: (r := b.row()).get("code") and why in r["code"]["why"] and why in r["errand"]["why"] and r, 20)
+
+
+def test_a_worker_without_code_gets_all_of_it(works):
+    w = works()
+    code = w.ship("one")
+    b = w.bridge()
+    row = coded(b, code)
+    assert row["code"] == {"at": code, "now": "", "why": "", "note": ""} and row["errand"]["code"] == code
+    assert w.words() == ["code-conf", "code-put", "code-plugin"]
+    assert drop(NEWS[0]) == ("done", {"at": os.path.join(w.top, "code-" + code)})
+    with open(os.path.join(w.f.far, "site.toml"), encoding="utf-8") as f:
+        site = f.read()
+    assert site.startswith(pcagent.CODE_SITE_HEAD + "\n") and 'url = "http://192.0.2.7:8097"' in site
+    with open(os.path.join(w.f.far, "token"), encoding="utf-8") as f:
+        assert f.read() == SECRET + "\n"
+    assert os.readlink(os.path.join(w.f.pchome, ".local/bin/watchdog")) == os.path.join(w.top, "code/bin/watchdog")
+    # 토큰은 두 PC 의 토큰 파일에만 있다. 인자, 다리의 말, 상태 파일, 가짜 ssh 의 기록 어디에도 없다
+    b.p.terminate()
+    assert b.p.wait(10) == 0
+    out = b.p.stdout.read().decode()
+    holds = []
+    for d, _, names in os.walk(w.f.d):
+        for n in names:
+            with contextlib.suppress(OSError), open(os.path.join(d, n), "rb") as f:
+                if SECRET.encode() in f.read():
+                    holds.append(os.path.join(d, n))
+    assert sorted(holds) == sorted([os.path.join(w.f.home, "token"), os.path.join(w.f.far, "token")]) and SECRET not in out and f"코드: {code[:8]} 을 놓았다" in out
+
+
+def test_the_same_code_is_not_sent_again(works):
+    w = works()
+    code = w.ship("one")
+    b = w.bridge()
+    coded(b, code)
+    b.p.terminate()
+    b.p.wait(10)
+    coded(w.bridge(), code)
+    assert w.words() == ["code-conf", "code-put", "code-plugin", "code-conf", "code-plugin"]
+
+
+def test_a_deploy_while_linked_moves_the_worker(works):
+    """다리는 그대로인데 보낼 것이 바뀌었다. 돌던 부탁은 옛 폴더에서 끝나고 다음 것은 새 폴더에서 돈다. 바뀌는 사이의 것은 「안 했다」다."""
+    w = works()
+    one = w.ship("one")
+    b = w.bridge()
+    coded(b, one)
+    long = together(lambda: drop("9" * 32))
+    wait(lambda: b.row()["errand"]["running"] == 1)
+    two = w.ship("two")
+    code, why = wait(lambda: (x := drop(os.urandom(16).hex()))[0] == "away" and x)
+    assert "코드가 다르다" in why
+    coded(b, two)
+    assert drop(NEWS[1]) == ("done", {"at": os.path.join(w.top, "code-" + two)})
+    assert long()[0][0] == "unsure"                     # 자식이 바뀌어 답을 못 듣는다. 진짜 자식이면 장부가 답한다(`test_vpc_door`)
+    old = os.path.join(w.top, "code-" + one, "did")
+    wait(lambda: os.path.exists(old) and open(old, encoding="utf-8").read().count(one) >= 1)
+    assert len(w.f.calls()) == 1                        # 다리는 한 번도 안 끊겼다
+
+
+def test_a_worker_that_cannot_take_the_code_keeps_everything_else(works):
+    """나쁜 묶음 — 부탁만 닫히고 문과 콘솔의 소켓과 허가는 그대로다. 고친 것을 적으면 저절로 열린다."""
+    w = works()
+    one = w.ship("one")
+    b = w.bridge()
+    coded(b, one)
+    w.ship("two", data=b"broken")
+    row = stuck(b, "묶음을 풀 수 없다")
+    assert row["state"] == pclink.LINKED and not row["errand"]["up"] and row["errand"]["why"].startswith("코드가 다르다 — ")
+    assert drop(NEWS[0])[0] == "away"
+    was = row["permit"]
+    assert ask(w.f.far) == b"PING" and os.path.lexists(os.path.join(w.f.far, "run", "console.sock"))
+    wait(lambda: b.row()["permit"] > was)
+    assert os.readlink(os.path.join(w.top, "code")) == "code-" + one        # 옛 코드는 그대로 놓여 있다
+    coded(b, w.ship("three"))
+
+
+@pytest.mark.parametrize("say", ['up("")', 'up("c0de")'])
+def test_a_child_that_says_another_code_gets_no_errand(works, say):
+    w = works()
+    code = w.ship("one", how=say)
+    b = w.bridge()
+    row = wait(lambda: (r := b.row()).get("code", {}).get("now") == "" and w.words()[-1:] == ["code-plugin"] and "코드가 다르다" in r["errand"]["why"] and r)
+    assert not row["errand"]["up"] and row["code"]["at"] != code
+    assert drop(NEWS[0])[0] == "away"
+
+
+def test_a_pc_with_its_own_console_gets_nothing(works):
+    w = works()
+    w.ship("one")
+    with open(os.path.join(w.f.far, "site.toml"), "w", encoding="utf-8") as f:
+        f.write("[me]\n")
+    b = w.bridge()
+    row = stuck(b, "제 관제소의 site.toml")
+    assert row["state"] == pclink.LINKED and set(w.words()) == {"code-conf"} and not os.path.lexists(os.path.join(w.top, "code"))
+    assert not os.path.exists(os.path.join(w.f.far, "token")) and ask(w.f.far) == b"PING"
+
+
+def test_a_worker_that_became_a_console_of_its_own_gets_no_errand(works):
+    """코드는 맞는데 사이트 설정이 남의 것이 됐다. 그 PC 의 세션은 다른 관제소를 본다."""
+    w = works()
+    code = w.ship("one")
+    b = w.bridge()
+    coded(b, code)
+    with open(os.path.join(w.f.far, "site.toml"), "w", encoding="utf-8") as f:
+        f.write("[me]\n")
+    w.ship("one")                                       # 같은 것을 다시 배포했다
+    row = stuck(b, "제 관제소의 site.toml")
+    wait(lambda: b.row()["code"]["at"] == code)         # 사이트 설정이 바뀌어 새로 뜬 자식도 같은 코드다
+    assert not b.row()["errand"]["up"] and row["errand"]["why"].startswith("작업자의 사이트 설정을") and drop(NEWS[0])[0] == "away"
+
+
+def test_a_push_cut_with_the_link_is_not_repeated_at_once(home):
+    """보내기가 회선을 채워 다리가 끊기는 곳에서는 다시 이어도 곧바로 보내지 않는다. 짧은 걸음은 미루지 않는다."""
+    for step, later in (("put", True), ("conf", False)):
+        c = linked()[0].code
+        c.p, c.step = subprocess.Popen(["sleep", "60"], stdout=subprocess.PIPE, stderr=subprocess.PIPE), step
+        p, t0 = c.p, time.monotonic()
+        c.cut()
+        assert p.poll() is not None and (c.due > t0 + pclink.CODE_GAP_SEC - 1) == later and not c.conf
+
+
+class Kit:
+    """`pccode` 대신. 묶음도 토큰도 없다."""
+
+    Failed = pccode.Failed
+
+    def __init__(self, path):
+        self.want, self.at, self.busy = pccode.Want("new", str(path), None), 1, False
+        path.write_bytes(b"x")
+
+    def wanted(self):
+        return self.want
+
+    def stamp(self):
+        return self.at
+
+    def deploying(self):
+        return self.busy
+
+    def handover(self, _facts):
+        return b"{}"
+
+
+@pytest.fixture
+def steps(home, tmp_path, monkeypatch):
+    """`_Code` 하나를 시계를 쥐고 돌린다. `conf` 는 바로 되고 `put` 은 `say` 대로다."""
+    link, clock, say = pclink.Link("w1", "box", errand=True), [1000.0], {
+        "code-conf": """echo '{"ok": true, "wrote": [], "site": "51te"}'""", "code-put": "sleep 60", "code-plugin": """echo '{"ok": true, "registered": true}'"""}
+    c, link.linked = link.code, True
+    c.kit = Kit(tmp_path / "x.tgz")
+    pclink._make_run()
+    monkeypatch.setattr(pclink.time, "monotonic", lambda: clock[0])
+    link.ssh_argv = lambda words, more=(): ["sh", "-c", say[words[0]]]
+
+    def go():
+        """지금 할 수 있는 걸음을 다 한다. 안 끝나는 것이 돌면 그대로 둔다."""
+        c.turn(clock[0])
+        while c.p and (c.step != "put" or say["code-put"] != "sleep 60"):
+            c.p.wait()
+            c.turn(clock[0])
+        return c.step if c.p else ""
+    yield c, clock, say, go
+    c.cut()
+
+
+def test_the_wait_grows_while_every_push_cuts_the_link(steps):
+    """작은 걸음이 됐다고 미룸이 처음으로 돌아가면, 보내기가 다리를 끊는 회선에서 5초마다 문과 거울이 함께 끊긴다."""
+    c, clock, say, go = steps
+    waits = []
+    for _ in range(9):
+        c.open({"code": "old", "version": 10})
+        assert go() == "put"
+        clock[0] += 20
+        c.cut()
+        waits.append(c.due - clock[0])
+        assert "보내는 중에 다리가 끊겼다" in c.row["why"] and f"{waits[-1]:g}초" in c.row["why"]
+        c.open({"code": "old", "version": 10})              # 곧바로 다시 이어진다. 그동안은 아무것도 안 보낸다
+        assert "다리가 끊겼다" in c.no(None, "") and go() == ""
+        clock[0] = c.due - 0.1
+        assert go() == ""
+        clock[0] = c.due
+        c.cut()
+    assert waits == [5, 10, 20, 40, 80, 160, 320, 600, 600]
+    say["code-put"] = """echo '{"ok": true, "code": "new"}'"""
+    c.open({"code": "old", "version": 10})
+    go()
+    assert c.done and c.gap == pclink.CODE_GAP_SEC and c.row["why"] == ""
+
+
+def test_what_was_newly_written_is_not_put_off(steps):
+    """끊긴 사이에 새로 적힌 것도 새것이다."""
+    c, clock, _say, go = steps
+    for _ in range(4):
+        c.open({"code": "old", "version": 10})
+        go()
+        c.cut()
+        clock[0] = c.due
+    c.open({"code": "old", "version": 10})
+    go()
+    c.cut()
+    assert c.due > clock[0] + 60
+    c.kit.at, c.kit.want = 2, c.kit.want._replace(code="newer")
+    c.open({"code": "old", "version": 10})
+    assert go() == "put" and c.gap == pclink.CODE_GAP_SEC
+
+
+def test_a_child_on_another_code_after_the_push_gets_one_more(steps):
+    """앞 다리의 늦은 보내기가 링크를 되돌렸다. 한 번 더 놓고, 그래도 다르면 부탁만 닫아 둔다."""
+    c, _clock, say, go = steps
+    sent = []
+    say["code-put"] = """echo '{"ok": true, "code": "new"}'"""
+    real = c.link.ssh_argv
+    c.link.ssh_argv = lambda words, more=(): (sent.append(words[0]), real(words))[1]
+    c.open({"code": "old", "version": 10})
+    go()
+    for said, more in (("new", []), ("old", ["code-put", "code-plugin"]), ("old", []), ("", []), ("new", [])):
+        sent.clear()
+        c.link.asks.heard({"errand": "up", "code": said, "site": "51te"}, b"")
+        go()
+        assert sent == more and c.link.asks.up == (said == "new"), said
+
+
+def test_the_bridge_does_not_pack_while_a_deploy_runs(steps):
+    c, clock, _say, go = steps
+    c.kit.want, c.kit.at, c.kit.busy = None, None, True
+    c.open({"code": "old", "version": 10})
+    assert go() == "" and "배포가 도는 중" in c.no(None, "")
+    clock[0] += pclink.CODE_SAME_SEC
+    assert go() == ""
+
+
+def test_the_child_must_run_with_the_site_that_is_placed(home):
+    """코드가 같아도 앞의 사이트 설정으로 뜬 자식에게는 부탁을 안 보낸다. 말이 어느 차례로 오든 같다."""
+    link, _said = linked()
+    a, c = link.asks, link.code
+    a.heard({"errand": "up", "code": "c0de", "site": "51te"}, b"")
+    assert a.up
+    c.site = "0ther"                                    # `code-conf` 가 새로 썼다고 답했다
+    a.gate()
+    assert not a.up and "사이트 설정" in a.no
+    a.heard({"errand": "up", "code": "c0de", "site": "0ther"}, b"")
+    assert a.up
+    for odd in ({}, {"site": None}, {"site": ""}, {"site": 3}):
+        a.heard({"errand": "up", "code": "c0de", **odd}, b"")
+        assert not a.up and "pcagent" in a.no
+        c.site = ""                                     # 둘 다 모르는 것은 맞는 것이 아니다
+        a.gate()
+        assert not a.up
+        c.site = "0ther"
+
+
+def test_a_new_site_never_reaches_the_old_child(works):
+    """코드는 같고 주소만 바뀐 배포. 열린 뒤의 첫 부탁은 새 설정으로 뜬 자식이 받는다."""
+    w = works(f"pcagent.LINK_PULSE_S = {pclink.PULSE_SEC}")
+    code = w.ship("one")
+    b = w.bridge(const={"PULSE_SEC": 4, "QUIET_SEC": 20})
+    coded(b, code)
+    for n in range(3):
+        at = f"http://192.0.2.7:8097/{n}"
+        w.ship("one", url=at)
+        wait(lambda: at in open(os.path.join(w.f.far, "site.toml"), encoding="utf-8").read())
+        got = wait(lambda: (x := drop(os.urandom(16).hex()))[0] != "away" and x, 20)
+        assert got == ("done", {"at": os.path.join(w.top, "code-" + code)}), n
+
+
+def test_a_push_that_cuts_the_link_leaves_the_door_alone_for_longer_and_longer(works):
+    """보낼 때마다 다리가 죽는 회선. 문은 그 사이사이에 답하고, 보내기는 점점 드물다."""
+    w = works("""if os.environ.get('SSH_ORIGINAL_COMMAND', '').startswith('code-put'):
+    import signal, subprocess, time
+    time.sleep(0.2)
+    subprocess.run(["pkill", "-KILL", "-f", os.path.join(%r, "sshd-session")])
+    time.sleep(60)
+""" % "BIN")
+    text = os.path.join(w.f.d, "agent.py")
+    with open(text, encoding="utf-8") as f:
+        got = f.read().replace("'BIN'", repr(w.f.bin))
+    with open(text, "w", encoding="utf-8") as f:
+        f.write(got)
+    w.ship("one")
+    b = w.bridge(gap=0.5)
+    puts, cut = lambda: w.words().count("code-put"), []
+
+    def answers():
+        with contextlib.suppress(OSError):
+            return ask(w.f.far) == b"PING"
+    for n in range(1, 5):                                   # 끊긴 뒤 0.5, 1, 2, 4초를 쉰다
+        wait(lambda: puts() >= n)
+        why = wait(lambda: b.row()["code"]["why"])
+        cut.append(time.monotonic())
+        assert "다리가 끊겼다" in why or "ssh 가 끝났다" in why          # 다리와 보내기 가운데 먼저 알아챈 쪽의 말이다
+        if n > 2:
+            wait(answers)
+            assert puts() == n                              # 문은 다음 보내기 앞에 돌아온다
+    assert cut[3] - cut[2] > 1.7
+    time.sleep(max(0, cut[3] + 3 - time.monotonic()))
+    assert puts() == 4 and answers()
+
+
+@pytest.mark.parametrize("when", ["before", "linked"])
+def test_code_of_an_older_deploy_is_not_the_code(works, when):
+    """배포 사본이 바뀌었는데 보낼 것은 그대로다 — 묶기가 진 배포, 걷었다가 다시 붙인 작업자, 팀 설치의 업데이트가 모두 이 꼴이다. 다리가 다시 짓는다."""
+    w = works()
+    claude = os.path.join(w.f.pchome, ".local/bin/claude")
+    os.makedirs(os.path.dirname(claude))
+    with open(claude, "w", encoding="utf-8") as f:
+        f.write(CLAUDE)
+    os.chmod(claude, 0o755)
+    one = w.ship("one")
+    lock = os.path.join(w.f.d, "me/.watchdog/merge-deploy.lock")
+    os.makedirs(os.path.dirname(lock))
+    held = open(lock, "w")
+
+    def deploy():
+        with open(os.path.join(w.dep, "errand.py"), "a", encoding="utf-8") as f:
+            f.write("# 새 배포\n")
+    with held:
+        if when == "before":
+            deploy()
+            b = w.bridge()
+        else:
+            b = w.bridge()
+            coded(b, one)
+            fcntl.flock(held, fcntl.LOCK_EX)            # 배포가 도는 동안은 가만히 둔다
+            deploy()
+            time.sleep(1.5)
+            assert b.row()["errand"]["up"] and b.row()["code"]["at"] == one
+            fcntl.flock(held, fcntl.LOCK_UN)
+            wait(lambda: not b.row()["errand"]["up"])
+        row = wait(lambda: (r := b.row()).get("errand", {}).get("up") and r, 60)
+    assert row["errand"]["code"] != one and (when == "linked" or os.listdir(w.top).count("code-" + one) == 0)
+
+
+BAD_PLUGIN = 'echo "주의: claude 명령이 없다" >&2\n'
+
+
+def test_a_worker_never_registered_gets_no_errand_until_it_is(works):
+    w = works()
+    code = w.ship("one", plugin=BAD_PLUGIN)
+    b = w.bridge()
+    row = stuck(b, "claude 명령이 없다")
+    assert row["code"]["at"] == code and not row["errand"]["up"] and "플러그인이 등록되지 않아" in row["errand"]["why"]
+    coded(b, w.ship("two"))
+    three = w.ship("three", plugin=BAD_PLUGIN)          # 등록된 적이 있으면 갱신이 져도 막지 않는다
+    row = wait(lambda: (r := b.row())["code"]["at"] == three and "claude 명령이 없다" in r["code"]["why"] and r["errand"]["up"] and r)
+    assert drop(NEWS[0])[0] == "done"
+
+
+def test_an_agent_that_knows_no_code_is_told_apart(works):
+    """부탁은 아는데 코드를 못 받는 짝. 첫 줄에 `code` 칸이 없다."""
+    w = works("real = pcagent._Out.say\ndef say(self, row, *a):\n    row.pop('code', None) if 'link' in row else None\n    return real(self, row, *a)\npcagent._Out.say = say")
+    w.ship("one")
+    b = w.bridge()
+    row = stuck(b, "새것으로 바꿔야 한다")
+    assert "pcagent.py" in row["code"]["why"] and f"판 {pcagent.AGENT_VERSION}" in row["code"]["why"] and w.words() == []
+    assert drop(NEWS[0])[0] == "away" and ask(w.f.far) == b"PING"
+
+
+HANG = "if os.environ.get('SSH_ORIGINAL_COMMAND', '').startswith('%s'):\n    import time\n    time.sleep(300)\n"
+
+
+@pytest.mark.parametrize("verb,step", [("code-put", "put"), ("code-conf", "conf")])
+def test_a_hung_push_does_not_hold_the_bridge_and_backs_off(works, verb, step):
+    w = works(HANG % verb)
+    w.ship("one", big=(os.urandom(4 << 20), False))
+    b = w.bridge(sec={step: 1.5}, gap=0.5)
+    wait(lambda: b.row().get("code", {}).get("now") == step)
+    slow, until = 0.0, time.monotonic() + 8
+    was = b.row().get("permit", "")
+    while time.monotonic() < until:
+        t0 = time.monotonic()
+        assert ask(w.f.far) == b"PING" and drop(os.urandom(16).hex())[0] == "away"
+        slow = max(slow, time.monotonic() - t0)
+        time.sleep(0.1)
+    assert slow < 1 and b.row()["permit"] > was and b.row()["state"] == pclink.LINKED and len(w.f.calls()) == 1
+    assert "1.5초 안에 안 끝나" in b.row()["code"]["why"]
+    assert 2 <= w.words().count(verb) <= 4              # 1.5+0.5, 1.5+1, 1.5+2 …
+    b.p.terminate()
+    assert b.p.wait(10) == 0
+    wait(lambda: not [p for p in w.f.living() if (pcagent._who(p) or [""])[0] == "ssh"])
+
+
+@pytest.mark.parametrize("sig", [signal.SIGKILL, signal.SIGTERM])
+def test_a_bridge_that_dies_while_sending_is_finished_by_the_next(works, sig):
+    """배포가 다리를 다시 띄우는 때가 바로 이때다."""
+    slow = "if os.environ.get('SSH_ORIGINAL_COMMAND', '').startswith('code-put') and not os.path.exists(%r):\n    open(%r, 'w').close()\n    import time\n    time.sleep(1.5)\n"
+    w = works()
+    mark = os.path.join(w.f.d, "slowed")
+    with open(os.path.join(w.f.d, "agent.py"), encoding="utf-8") as f:
+        text = f.read()
+    with open(os.path.join(w.f.d, "agent.py"), "w", encoding="utf-8") as f:
+        f.write(text.replace("sys.exit(pcagent.main", slow % (mark, mark) + "sys.exit(pcagent.main"))
+    code = w.ship("one", big=(os.urandom(4 << 20), False))
+    b = w.bridge()
+    wait(lambda: os.path.exists(mark))
+    b.p.send_signal(sig)
+    b.p.wait(10)
+    coded(w.bridge(), code)
+    wait(lambda: not [n for n in os.listdir(w.top) if n.endswith(".new")])
+
+
+def test_the_reason_and_the_pace_outlive_the_link(works):
+    """보내기가 다리를 끊는 회선에서 이을 때마다 곧바로 다시 보내지 않는다."""
+    w = works()
+    w.ship("one", data=b"broken")
+    b = w.bridge(gap=30)
+    stuck(b, "묶음을 풀 수 없다")
+    for n in (2, 3):
+        [sshd] = [p for p in w.f.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+        os.kill(sshd, signal.SIGKILL)
+        wait(lambda: len(w.f.calls()) == n and b.row()["state"] == pclink.LINKED)
+        time.sleep(0.5)
+        assert "묶음을 풀 수 없다" in b.row()["code"]["why"]
+    assert w.words().count("code-put") == 1
+
+
+def test_nothing_prepared_yet_is_prepared_by_the_bridge(works):
+    """팀 설치는 배포 스크립트를 안 거친다. 진짜 묶음을 짓고, 진짜 부탁의 자식이 그 코드로 뜬다."""
+    w = works()
+    claude = os.path.join(w.f.pchome, ".local/bin/claude")
+    os.makedirs(os.path.dirname(claude))
+    with open(claude, "w", encoding="utf-8") as f:
+        f.write(CLAUDE)
+    os.chmod(claude, 0o755)
+    b = w.bridge()
+    row = wait(lambda: (r := b.row()).get("errand", {}).get("up") and r, 60)
+    assert len(row["code"]["at"]) == 32 and w.words()[:2] == ["code-conf", "code-put"]
+    data = b"x" * 1000
+    args = {"path": "7/9", "off": 0, "size": 1000, "sha256": hashlib.sha256(data).hexdigest(), "data": base64.b64encode(data).decode()}
+    got = errand.call("w1", "put", args, id=NEWS[0])
+    assert (got["done"], got["at"]) == (True, 1000) and got["file"].endswith("/files/7/9")
+    print("진짜 묶음:", [ln for ln in w.text().splitlines() if "코드" in ln])
+
+
+def test_the_console_socket_follows_what_the_deploy_wrote(works):
+    """다리의 유닛은 콘솔의 환경변수를 모른다. 배포가 적은 자리를 쓰고, 그 자리가 바뀌면 다시 잇는다."""
+    w = works()
+    w.ship("one", port=9001)
+    b = w.bridge()
+    b.until(pclink.LINKED)
+    assert w.f.calls()[0][:-1].count("-R") == 2 and any(x.endswith(".sock:192.0.2.7:9001") for x in w.f.calls()[0])
+    w.ship("one", port=9002)
+    wait(lambda: len(w.f.calls()) == 2)
+    assert any(x.endswith(".sock:192.0.2.7:9002") for x in w.f.calls()[1])
+
+
+def test_this_pc_itself_gets_no_code(far):
+    """운영의 꼴. 더 띄우는 것도, 적는 것도, 싣는 것도 없다."""
+    far.door()
+    b = Bridge(far, loopback=True, errand=True, feed=True, name="loopback")
+    row = up(b) and b.row()
+    assert "code" not in row and far.calls(".code") == [] and row["errand"] == {**row["errand"], "up": True, "code": ""}
+    assert not os.path.exists(os.path.join(far.home, "run", "pc-code")) and "note" not in json.dumps(row)
+    assert not os.path.exists(os.path.join(far.home, "site.toml"))
+
+
+def test_status_says_the_code(home):
+    import importlib.machinery
+    import importlib.util
+    path = os.path.join(WD, "bin", "pc-link")
+    spec = importlib.util.spec_from_loader("pc_link_cmd", importlib.machinery.SourceFileLoader("pc_link_cmd", path))
+    cmd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cmd)
+
+    def line(**code):
+        return cmd._link_line({"name": "w1", "state": pclink.LINKED, "alive": True, "why": "", "since": "", "code": {"at": "", "now": "", "why": "", "note": "", **code}})
+    assert "코드 — ab12cd34" in line(at="ab12cd34" * 4) and "아직 못 맞췄다, 새 코드를 보내는 중" in line(now="put")
+    assert "디스크가 찼다" in line(why="디스크가 찼다") and "두었다" in line(at="a" * 32, note="두었다")
+    assert "코드" not in cmd._link_line({"name": "loopback", "state": pclink.LINKED, "alive": True, "why": "", "since": ""})
+
+
+def test_errand_numbers():
+    assert pclink.ASK_FRAME_MAX == errand.FRAME_MAX and errand.FRAME_MAX * 2 < pclink.ASK_ROOM < pcagent.LINK_ASK_TODO_MAX
+    assert pclink._ASK_ID.pattern == errand._ID.pattern
 
 
 @pytest.mark.parametrize("loose", [True, False])
@@ -536,8 +1812,8 @@ def home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def site(home, monkeypatch):
-    def put(on, mirror=None):
-        more = "" if mirror is None else f"loopback_mirror = {'true' if mirror else 'false'}\n"
+    def put(on, mirror=None, errand=None):
+        more = "".join(f"loopback_{k} = {'true' if v else 'false'}\n" for k, v in (("mirror", mirror), ("errand", errand)) if v is not None)
         (home / "site.toml").write_text(f"[pc]\nloopback = {'true' if on else 'false'}\n{more}", encoding="utf-8")
         monkeypatch.setattr(sitecfg, "_cache", None)    # 프로세스마다 한 번 읽는다
     return put
@@ -700,6 +1976,51 @@ def test_every_file_that_shapes_what_the_feeder_sends_restarts_the_link(monkeypa
     assert {f for f in loaded if os.path.isfile(os.path.join(wd, f))} - seen == {"workledger.py"}
 
 
+def test_errands_on_and_off_touch_the_link_only(home, site, sysd, tmp_path, monkeypatch):
+    d = tmp_path / "deployed"
+    d.mkdir()
+    for f in {*pclink.UNIT_CODE, *pclink.FEED_CODE, *pclink.ERRAND_CODE}:
+        (d / f).parent.mkdir(parents=True, exist_ok=True)
+        (d / f).write_text(f + ' "--feed"')             # 부탁을 모르는 앞의 배포
+    monkeypatch.setattr("config.DEPLOY_DIR", str(d))
+    door, link = pclink.units()
+
+    def redone():
+        got = [c[3] if c[0] == "systemctl" else c[4][7:] for c in sysd.calls() if "is-active" not in c]
+        tail = [c[c.index("--loopback") + 1:] for c in sysd.calls("systemd-run") if "--loopback" in c]
+        sysd.clear()
+        return got, tail
+    site(True, True)
+    pclink.ensure()
+    assert redone()[1] == [["--feed"]]
+    (d / "errand.py").write_text("새 코드")              # 부탁을 껐으면 아무 까닭도 아니다
+    assert pclink.restart(if_changed=True) == "" and redone() == ([], [])
+    site(True, True, True)
+    assert "부탁을 모른다" in pclink.ensure() and redone() == ([], [])
+    (d / "pclink.py").write_text('"--feed" "--errand"')
+    assert pclink.restart(if_changed=True) == "" and redone() == ([link, door, door, link, link], [["--feed", "--errand"]])
+    assert pclink.ensure() == "" == pclink.restart(if_changed=True) and redone() == ([], [])
+    (d / "errand.py").write_text("더 새 코드")
+    assert pclink.ensure() == "" and redone() == ([], [])
+    assert pclink.restart(if_changed=True) == "" and redone() == ([link, link], [["--feed", "--errand"]])
+    site(True, False, True)
+    assert pclink.ensure() == "" and redone() == ([link, link], [["--errand"]])
+    site(True, False, False)
+    assert pclink.ensure() == "" and redone() == ([link, link], [[]])
+    site(False, False, True)                            # 다리가 없으면 부탁도 없다
+    assert pclink.ensure() == "" and not sysd.up() and not pclink.loopback_errand()
+
+
+def test_every_file_the_errand_child_calls_restarts_the_link():
+    """빠지면 고친 배포 뒤에 옛 자식이 옛 방식으로 띄우고 보낸다."""
+    wd = os.path.dirname(os.path.abspath(pclink.__file__))
+    with open(os.path.join(wd, "errand.py"), encoding="utf-8") as f:
+        used = {f"{a.name}.py" for node in ast.walk(ast.parse(f.read())) if isinstance(node, ast.Import) for a in node.names}
+    used = {f for f in used if os.path.isfile(os.path.join(wd, f))} - {"sessionchat.py"}       # 관제소의 정산만 부른다. 넣으면 화면을 고친 배포마다 부탁이 끊긴다
+    assert {"dispatch.py", "driver.py", "claude_run.py"} <= used
+    assert used - {*pclink.UNIT_CODE} == set(pclink.ERRAND_CODE) - {"errand.py"} and "errand.py" in pclink.ERRAND_CODE
+
+
 def test_an_older_deployed_copy_gets_no_new_word(home, site, sysd, tmp_path, monkeypatch):
     """설정을 배포보다 먼저 켜고 저장소의 코드로 `ensure` 를 불렀다. 멀쩡한 다리를 안 건드리고, 배포하면 켜진다."""
     d = tmp_path / "deployed"
@@ -717,6 +2038,28 @@ def test_an_older_deployed_copy_gets_no_new_word(home, site, sysd, tmp_path, mon
     sysd.clear()
     (d / "pclink.py").write_text('ap.add_argument("--feed")')
     assert pclink.restart(if_changed=True) == "" and sysd.calls("systemd-run")[-1][-1] == "--feed"
+
+
+def test_turning_the_loopback_off_drops_the_permit(home, site, sysd):
+    """재기만 하던 허가를 남기지 않는다. 그사이 작업자가 된 PC 의 진짜 허가는 둔다 — 걷으면 끊긴 세션이 이어 간다."""
+    path = home / "run" / owner.PERMIT
+
+    def off(text):
+        site(True, None, True)
+        pclink.ensure()
+        path.write_text(text)
+        site(False)
+        assert pclink.ensure() == "" and not (home / "run" / pclink.MARK).exists()
+        return path.exists()
+    assert not off("b 1 watch\n") and not off("b 1\n")
+    site(True)
+    pclink.ensure()
+    owner.write(False, 2, "lg")
+    path.write_text("b 1\n")
+    assert pclink.ensure() == "" and path.read_text() == "b 1\n"
+    (home / "run" / pclink.MARK).write_text("{}")
+    path.write_text("b 1 watch\n")
+    assert pclink.ensure() == "" and not path.exists()
 
 
 def test_turning_everything_off_drops_the_mirror(home, site, sysd, monkeypatch):
@@ -738,7 +2081,7 @@ def test_off_waits_for_the_ones_still_connected(tmp_path, home, site, sysd, monk
     monkeypatch.setattr(pclink, "DRAIN_SEC", 0.2)
     site(True)
     pclink.ensure()
-    on, short = home / "run" / dbdoor.ON_MARK, tempfile.mkdtemp(prefix="wdl")
+    on, short = home / "run" / dbdoor.ON_MARK, shortdir.make()
     assert on.exists()
     monkeypatch.setattr(pclink, "run_path", lambda *a, real=pclink.run_path: os.path.join(short, "s") if a == (pclink.DOOR_SOCK,) else real(*a))
     with socket.socket(socket.AF_UNIX) as ear, socket.socket(socket.AF_UNIX) as guest:
@@ -884,7 +2227,7 @@ def test_status(home, site, capsys, monkeypatch):
     (home / "run" / "link-lg.json").write_text("{")
     rc, out = cli(capsys, "status")
     assert rc == 1 and "문(door.sock): 안 듣는다" in out and "프로세스 없음(마지막 말: 이어짐)" in out and "lg — " in out
-    assert "거울" not in out and "loopback_mirror" not in out
+    assert not any(x in out for x in ("거울", "loopback_mirror", "부탁", "loopback_errand"))
     site(True, True)
     (home / "run" / "link-loopback.json").write_text(json.dumps({"state": pclink.LINKED, "mirror": {
         "live": "2026-12-28T10:00:07", "bytes": 12_340_000, "why": "No space left on device"}}))
@@ -899,7 +2242,18 @@ def test_status(home, site, capsys, monkeypatch):
     assert "초째 안 온다" not in cli(capsys, "status")[1]
     os.utime(home / "mirror" / "loopback" / "live.json", (time.time() - 60,) * 2)
     assert re.search(r"산 목록이 6\d초째 안 온다", cli(capsys, "status")[1])
+    row["errand"] = {"up": True, "code": "", "running": 2, "why": "errand 가 끝났다(종료 코드 1)", "at": "2026-12-28T10:00:07"}
+    (home / "run" / "link-loopback.json").write_text(json.dumps(row))
+    site(True, True, True)
+    out = cli(capsys, "status")[1]
+    assert "[pc] loopback_errand: 켜짐" in out
+    assert "    부탁 — 받는다, 도는 것 2개, 마지막 까닭 2026-12-28T10:00:07 errand 가 끝났다(종료 코드 1)\n" in out + "\n"
+    assert "허가" not in out
+    row.update(permit="2026-12-28T10:00:09", permit_why="No space left on device")
+    (home / "run" / "link-loopback.json").write_text(json.dumps(row))
+    assert "    작업 허가 — 마지막으로 준 때 2026-12-28T10:00:09, 짝이 못 적었다: No space left on device\n" in cli(capsys, "status")[1] + "\n"
     monkeypatch.setattr(pclink, "_held", held)
+    assert "부탁 — 못 받는다" in cli(capsys, "status")[1]        # 죽은 다리의 「받는다」는 옛말이다
     rc, out = cli(capsys, "status", "--json")
     assert rc == 1 and [x["alive"] for x in json.loads(out)["links"]] == [False, False]
 
@@ -1039,3 +2393,43 @@ def test_real_ssh_end_to_end():
         raw.close()
     finally:
         far.close()
+
+
+def test_real_ssh_cut_in_the_middle_of_an_errand(monkeypatch):
+    """진짜 ssh 를 부탁이 도는 가운데 죽인다. 부르는 쪽은 「모른다」를 듣고, 떼어진 자식이 마저 해 장부에 적은 답을 새 다리가 찾아 준다."""
+    if why := _ssh_works():
+        pytest.skip(f"ssh localhost 가 묻지 않고는 안 된다: {why}")
+    far = Far()
+    try:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHDOG_", "PYTEST_"))}
+        env.update(WATCHDOG_HOME=far.home, WATCHDOG_PLUGIN_PATH="", WATCHDOG_PLUGINS="")
+        monkeypatch.setenv("WATCHDOG_HOME", far.home)
+        b = Bridge.__new__(Bridge)
+        b.far, b.name = far, "loopback"
+        b.p = far.spawn([sys.executable, os.path.join(WD, "pclink.py"), "run", "--name", "loopback", "--target", "localhost", "--loopback", "--errand"],
+                        env=env)
+        up(b)
+        deaf = far.spawn([sys.executable, "-c", "import signal, time; signal.signal(15, signal.SIG_IGN); print(1, flush=True); time.sleep(300)"])
+        deaf.stdout.readline()                          # SIGTERM 을 안 듣는다 — 부탁이 몇 초 걸린다
+        end = together(lambda: _kill(deaf.pid, NEWS[0]))
+        time.sleep(1)
+        [ssh] = [p for p in far.living() if (pcagent._who(p) or [""])[0] == "ssh"]
+        assert deaf.poll() is None
+        os.kill(ssh, signal.SIGKILL)
+        assert end() == ["unsure"] and deaf.poll() is None
+        wait(lambda: deaf.poll() is not None)           # 다리가 끊긴 뒤에도 하던 일은 끝까지 갔다
+        up(b)
+        state, got = wait(lambda: (x := errand.ask_what("loopback", NEWS[0]))[0] != "started" and x)
+        assert state in ("done", "failed") and "gone" in got       # 답이 있다. 걷히는 것을 언제 봤나는 시험의 `poll` 이 정한다
+        b.p.terminate()
+        assert b.p.wait(15) == 0
+        wait(lambda: not far.living())
+    finally:
+        far.close()
+
+
+def _kill(pid, id):
+    try:
+        return errand.call("loopback", "kill", {"pid": pid, "start": pcagent._who(pid)[2]}, id=id)
+    except errand.Unsure:
+        return "unsure"

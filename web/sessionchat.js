@@ -162,7 +162,7 @@ function nowLost(at){
 var TAB_OFF = '<span class="st idle" data-kind="unknown" data-word="상태 모름"></span>';
 /* 잠긴 입력칸(판단 26, 서버 `talkview.LOCK_FORM`) — 보내기 자리의 띄우기 링크 글과 안내 */
 var LOCK_FORM = {none: ['세션 띄우기', '보낼 세션이 없다'], expired: ['새 회차 띄우기', '새 회차로 시작한다'],
-                 away: ['', '']};       /* 다른 PC 의 세션(이슈 #20676) — 띄우기 링크 없이 조각의 `data-lock-why` 만 선다 */
+                 away: ['', '']};       /* 닿지 않는 PC 의 세션(이슈 #20676) — 띄우기 링크 없이 조각의 `data-lock-why` 만 선다 */
 
 /* 조작(판 2) — 손잡이 이름(알림 줄이 「<손잡이> 요청이 …」로 부른다), 알림 줄 글(결정 59), 끄기 확인 칸(시안 `confirmKill`) */
 var HANDLE = {stop: '모두 멈춤', 'stop/cancel': '멈춤 취소', kill: '세션 끄기', 'kill-answer': '끄고 답 보내기', card: '답 보내기',
@@ -733,7 +733,7 @@ function bind(root){
       slot(midslot, nf.querySelector('.sc-mid'));
       slot(subslot, nf.querySelector('.sc-subx'));
       if (talk) talkSlots(nf);
-      ['data-at-pc', 'data-lock-why'].forEach(function(k){ if (nf.getAttribute(k) === null && frag.getAttribute(k) !== null) frag.removeAttribute(k); });      /* 이 PC 의 세션에는 없는 칸 */
+      ['data-at-pc', 'data-lock-why', 'data-relaunch-pc'].forEach(function(k){ if (nf.getAttribute(k) === null && frag.getAttribute(k) !== null) frag.removeAttribute(k); });      /* 이 PC 의 세션에는 없는 칸 */
       Array.prototype.forEach.call(nf.attributes, function(a){ frag.setAttribute(a.name, a.value); });
     } else full(html);
     track();
@@ -879,7 +879,11 @@ function bind(root){
     if (lk === lockNow) return;
     lockNow = lk;
     var on = locked(), lf = on ? LOCK_FORM[lk] : null, box = form.querySelector('.btns') || form;
-    ta.disabled = on;
+    /* 쓰는 중에 끊겼으면 읽기만 되게 한다 — 못 쓰는 칸은 초점을 잃어 다음 글쇠가 화면의 단축키로 간다 */
+    var hold = lk === 'away' && (document.activeElement === ta || ta.readOnly === true);
+    ta.disabled = on && !hold;
+    if (ta.readOnly !== hold && (hold || ta.readOnly)) ta.readOnly = hold;
+    if (hold && bar) quickReset();
     if (pick) pick.disabled = on;
     var clip = pick && pick.closest ? pick.closest('label') : null;
     if (clip) { if (on) clip.setAttribute('aria-disabled', 'true'); else clip.removeAttribute('aria-disabled'); }
@@ -904,7 +908,7 @@ function bind(root){
     closedSet(lk === 'closed');
     ph();
   }
-  /* 다른 PC 의 세션(이슈 #20676) — 까닭 글은 끊긴 시간이 들어 조각마다 바뀐다. 멈춤·끄기 단추를 잠그고, 넓은 창 머리의 제목 앞에 그 PC 이름을
+  /* 닿지 않는 PC 의 세션(이슈 #20676) — 까닭 글은 끊긴 시간이 들어 조각마다 바뀐다. 멈춤·끄기 단추를 잠그고, 넓은 창 머리의 제목 앞에 그 PC 이름을
      세운다(폰은 부제가 말한다). 이 PC 의 세션이면 만들지 않는다 */
   function awaySync(lk){
     var pc = frag.dataset.atPc || '', hd = q1(root, '.hd'), at = q1(hd, '.tk-title'), was = awayWhy;
@@ -1606,7 +1610,7 @@ function bind(root){
       p.told = j.state === 'sent' || j.state === 'waking';                  /* 세션이 이미 받았다 — 그림은 멈춤이다 */
       p.due = +j.due_ms || 0; p.to = j.state === 'temp' ? root.dataset.tname || '' : '';
       pendDraw(p);
-      say(j.error || j.note || j.stop_note || '');     /* 멈추고 보내기의 멈춤이 안 걸렸다(#2395) — 글은 들고 있다 */
+      say(j.error || j.note || j.stop_note || '');     /* 멈춤이 안 걸렸거나(#2395) 안 풀렸다(#20676) */
       pendSweep();
       refresh();
       if (want && root.tkSent) root.tkSent.undo(p.mid);      /* 올리는 중에 누른 취소 — 이제 서버가 판정한다 */
@@ -1622,6 +1626,7 @@ function bind(root){
   /* 못 보냈다. 올리는 중에 취소를 눌렀던 글이면 글 칸으로 돌려준다. 들어갔는지 모르면(`lost`) 돌려주지 않는다 — 세션이 받았으면 같은 글이 글
      칸에도 있어 두 번 간다. 말풍선에 남기고 사람이 고른다 */
   function failed(p, why, lost){
+    why = String(why).replace(/^들어갔는지 모른다 · /, '');   /* 다른 PC 의 모름 까닭(`sessionchat.UNSURE_FAR`) — 줄 머리가 이미 말한다 */
     p.state = 'bad'; p.why = why; p.due = 0;
     if (p.want && !lost) { pendBack(p); if (root.tkSent) root.tkSent.gave(p.unsure); return; }
     p.want = false;
@@ -1766,7 +1771,7 @@ function bind(root){
         // 기다리는 중이면 끊고 곧바로 다시 건다(load 가 끊는다). 폴링 갈래는 즉시·2초·5초. 실패(`state` failed)도 mid 가
         // 있으면 비운다 — 그 글은 기록에 「전달 안 됨」으로 서고 거기서 다시 보낸다
         if (j.mid) { ta.value = ''; files = []; draw(); widen(); refresh(); }
-        var msg = j.error || j.note || (j.mid ? '' : 'HTTP ' + res.status);
+        var msg = j.error || j.note || j.stop_note || (j.mid ? '' : 'HTTP ' + res.status);
         if (j.files) msg += ' — ' + j.files.map(function(f){ return f.name + ': ' + f.reason; }).join(' · ');
         say(msg);
       })
@@ -1796,6 +1801,7 @@ function bind(root){
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(e);
     });
     ta.addEventListener('paste', function(e){
+      if (awayWhy) { e.preventDefault(); return; }     /* 읽기만 되는 칸도 이 일은 받는다 — 파일이 붙지 않게 */
       var cd = e.clipboardData;
       if (!cd || !cd.files || !cd.files.length) return;
       add(cd.files);
@@ -2162,7 +2168,7 @@ function bind(root){
     else if (why !== foldWhy && !unfolded && (String(ta.value || '').trim() || files.length || document.activeElement === ta))
       unfolded = true;                                /* 쓰던 글을 숨기지 않는다 — 카드가 서는 순간 쓰고 있었다 */
     foldWhy = why;
-    if (awayWhy) why = '';                             /* 다른 PC 의 세션(이슈 #20676) — 펴도 쓸 수 없다. 잠근 칸과 까닭이 그대로 선다 */
+    if (awayWhy) why = '';                             /* 닿지 않는 PC 의 세션(이슈 #20676) — 펴도 쓸 수 없다. 잠근 칸과 까닭이 그대로 선다 */
     var shut = !!why && !unfolded && !relayOn;         /* 넘어가기 확인 칸 동안 글 칸은 첫 글을 쓰는 자리다(이슈 #20300 판단 7) */
     if (form.hidden !== shut) form.hidden = shut;
     if (unfoldBtn.hidden !== !shut) unfoldBtn.hidden = !shut;
@@ -2364,7 +2370,7 @@ function bind(root){
   function stateTell(){
     if (!talk || !verdict) return;
     var d = frag ? frag.dataset : {};
-    var k = [verdict.kind, verdict.w, sig && sig.sub, sid(), d.relaunch, d.opts, d.term, d.ilive, bgCount()].join('|');
+    var k = [verdict.kind, verdict.w, sig && sig.sub, sid(), d.relaunch, d.relaunchPc, d.opts, d.term, d.ilive, bgCount(), !!awayWhy].join('|');
     if (k === stateKey) return;
     stateKey = k;
     if (typeof root.dispatchEvent === 'function' && typeof win.CustomEvent === 'function') root.dispatchEvent(new win.CustomEvent('tk:state'));
@@ -2891,6 +2897,7 @@ function bind(root){
     if (!bar.lp) return;
     if (lpOpen) { lpSet(false); return; }
     if (relayOn) { relayFocus(); return; }             /* 넘어가기 확인 칸 동안 펼침 칸은 쉰다(판단 7) */
+    if (awayWhy) return;                               /* 까닭은 글 칸 위에 서 있다 */
     if (!hasSome() || locked()) { sayEmpty(); return; }
     if (noWhen()) { say(NOWHEN_NOTE); return; }
     if (schedBusy === 'move') { busySay(); return; }
@@ -3057,7 +3064,7 @@ function bind(root){
     return String(c.desc || '').toLowerCase().indexOf(q) >= 0 ? 3 : -1;
   }
   function quickSync(){
-    if (!bar.quick || !ta) return;
+    if (!bar.quick || !ta || ta.readOnly) return;
     var t = slashTok(), was = qTok, at = qList[qAt], fresh = !was || !t || was.s !== t.s;
     if (!t || t.s !== qOffAt) qOffAt = -1;
     qTok = t;
@@ -3089,6 +3096,7 @@ function bind(root){
     var c = qList[i], t = qTok;
     if (!c || !t) return;
     quickShut();
+    if (locked()) return;
     var v = String(ta.value || ''), text = String(c.text || ''), at = t.s + text.length, e = t.e;
     /* 커서 뒤에 이어진 글자가 고른 이름의 나머지면 함께 바꾼다(「/gri|lling」, 「:」 뒤 이름도 — 「/brain|storming」).
        아니면, 그리고 「/」만 끼웠으면 사람이 쓴 글이니 둔다(「/|고쳐 줘」, 「/|code 봐줘」) */
@@ -3244,7 +3252,7 @@ function bind(root){
   /* 대화 ⋮ 메뉴가 쓰는 손(이슈 #20061, `web/talkmenu.js`) — 대화 면 뿌리에만. `post` 는 폼 토큰을 싣는 POST, `op` 는 받는 세션의
      조작(`…/sessionchat/<name>`), `kill` 은 있는 끄기 확인 칸(첫 초점 [취소]), `state` 는 메뉴가 판단할 지금 사실이다 — 판정
      (`kind`·`w`·`lost`), 신호 덧말(`sub` — 끄는 중·멈추는 중), 받는 세션, 받는 세션 칩의 회차 수(`round`), 조각 뿌리 사실(저장 옵션
-     `opts`·띄우기 갈래 `relaunch`·세션 모델 `sm`·`se`·이슈에 산 세션 `ilive`), 바닥 모델 글(`head`), 도는 도구 이름(`tools`), 백그라운드
+     `opts`·띄우기 갈래 `relaunch`·그 회차가 뜰 다른 PC `relaunchPc`·세션 모델 `sm`·`se`·이슈에 산 세션 `ilive`), 바닥 모델 글(`head`), 도는 도구 이름(`tools`), 백그라운드
      작업 수(`bgN` — 작업 줄과 같은 수, 목록을 모르면 하위 작업만), 백그라운드 작업 중(`shell`), 안 읽은 글 수(`unread`) */
   function menuState(){
     var v = verdict || {}, d = frag ? frag.dataset : {};
@@ -3252,7 +3260,7 @@ function bind(root){
     var slm = q1(subslot, '.sl-m'), kd = q1(midslot, '.sc-killdata'), unread = [];
     if (kd && typeof kd.getAttribute === 'function') { try { unread = JSON.parse(kd.getAttribute('data-unread') || '[]'); } catch (x) { unread = []; } }
     return {kind: v.kind || '', w: v.w || '', sub: (sig && sig.sub) || '', lost: !!v.lost, sid: sid(), round: isNaN(rn) ? 0 : rn,
-            opts: d.opts || '', term: d.term === '1', plain: !!root.dataset.place, relaunch: d.relaunch || '', away: awayWhy, sm: d.sm || '', se: d.se || '', ilive: d.ilive === '1',
+            opts: d.opts || '', term: d.term === '1', plain: !!root.dataset.place, relaunch: d.relaunch || '', relaunchPc: d.relaunchPc || '', away: awayWhy, sm: d.sm || '', se: d.se || '', ilive: d.ilive === '1',
             head: slm ? String(slm.textContent || '').trim() : '',
             tools: ((sig && sig.tools) || []).map(function(t){ return t.name; }),
             bgN: bgCount(),

@@ -466,6 +466,12 @@ watchdog notify "<요약 줄>" --url "<리포트 URL>" --kind done --issue <이�
 watchdog issue-ask <이슈번호> --short "어느 사이트에서 본 증상인가요?"
 ```
 
+**비밀번호·토큰·열쇠는 결정 카드로 묻지 않는다.** `watchdog issue-secret <이슈번호> <이름> --why "<어디에 쓰나>"` 로 청한다. 사람은 값 넣는
+화면에서 넣거나 「안 넣는다」를 누르고, 그 답이 결정 답으로 온다 — 멈춰 기다릴 때는 다른 결정처럼 `issue-wait-decision` 을 부른다. 들어온 값은
+`watchdog secret-run <이슈번호> <이름> -- <명령>` 으로 명령에만 넘긴다(환경변수가 기본이고 표준 입력, 파일, askpass 는
+`watchdog secret-run --help`). 같은 이름의 값이 이미 들어 있으면 새 카드를 만들지 않고 그렇게 알린다. 그 값이 틀렸으면 `--again` 으로 다시
+청한다. 값을 찍거나 파일로 꺼내 읽지 않는다. 막는 것과 못 막는 것은 관제소 `docs/console-paths.md` 「비밀값 넘기기」에 있다.
+
 **설계 승인과 머지 승인**은 발사문의 「멈추는 자리」 절이나 `merge-request` 의 거절 글이 시킬 때 `--approve` 로 올린다. 보기는
 「승인한다」·「고칠 곳을 적는다」 둘로 정해져 있어 `--opt`·`--pick`·`--why`·`--wait` 를 주지 않는다.
 

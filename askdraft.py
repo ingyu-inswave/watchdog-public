@@ -26,6 +26,7 @@ import askweb
 import claude_run
 import config
 import defaults
+import driver
 import launchgate
 import repos
 import teamsync
@@ -207,6 +208,7 @@ ABANDONED = "중단됨 — 콘솔 재시작 추정"
 BUSY = "이미 초안 세션이 돈다"
 SWITCHED_OFF = "설정이 꺼졌다"                 # 줄 선 뒤 설정 `ask.draft_mode` 가 꺼져 띄우지 않고 닫은 행
 REPLACED = "누른 실행이 대신했다"               # 줄 선 뒤 사람이 눌러 띄워서(같은 요청) 닫은 행
+NO_CLAUDE = "이 관제소는 Claude 를 쓰지 않아(설정 「구동기」) 답 초안을 띄우지 않는다"      # 초안 세션은 아직 Claude 로만 돈다(이슈 #20643)
 NOT_THIS_TURN = "요청이 더는 이 차례가 아니다"       # 띄우는 사이 요청이 waiting 이 아니거나 공이 새로 넘어온 행
 GIT_TIMEOUT = 120                   # fetch·worktree·checkout·clean 한 번의 상한(초)
 FILE_TIMEOUT = 300                  # 첨부 하나 내려받기 상한(초) — `bin/team-ask file` 과 같다
@@ -440,7 +442,10 @@ def fetch_files(conn, iid, files, folder):
 # ── 한 판 ────────────────────────────────────────────────────────────────
 
 def _stop_why(conn, iid):
-    """띄우면 안 되는 까닭(자리 → 계정 브레이크 차례) 또는 None — 행을 쓰지 않는다."""
+    """띄우면 안 되는 까닭(Claude 를 안 씀 → 자리 → 계정 브레이크 차례) 또는 None — 행을 쓰지 않는다.
+    Claude 를 쓰는지는 설정으로 묻는다. `driver.uses_claude` 는 구동기 플러그인이 안 실리면 설정이 API 여도 참이라 Claude 를 부르게 된다."""
+    if driver.CLAUDE not in driver.enabled(conn):
+        return NO_CLAUDE
     _p, why = _place(conn, iid)
     return why or launchgate.acct_block(conn, "askdraft") or None
 
@@ -451,7 +456,7 @@ def _busy(conn, now=None):
 
 
 def blocked_why(conn, iid):
-    """지금 못 띄우는 까닭 또는 None — 차례는 자리(`where`) → 계정 브레이크(`launchgate.acct_block(conn, "askdraft")`) → 살아 있는
+    """지금 못 띄우는 까닭 또는 None — 차례는 Claude 를 안 씀 → 자리(`where`) → 계정 브레이크(`launchgate.acct_block(conn, "askdraft")`) → 살아 있는
     running 행(`BUSY`). 카드가 단추를 끄고 까닭을 다는 데 쓴다. 행을 쓰지 않는다(묵은 running 도 닫지 않는다 — 그것은 `start` 몫)."""
     why = _stop_why(conn, iid)
     if why:
@@ -460,7 +465,7 @@ def blocked_why(conn, iid):
 
 
 def start(conn, iid, *, how, runner=None):
-    """누름(또는 배치) 한 번 → 실행 번호. 못 띄우는 까닭(자리·계정 브레이크, `blocked_why` 의 앞 둘)이 있으면 그 까닭의 error 행을
+    """누름(또는 배치) 한 번 → 실행 번호. 못 띄우는 까닭(`_stop_why`)이 있으면 그 까닭의 error 행을
     남기고 번호를 돌려준다(띄우지 않는다). 살아 있는 running 행이 있으면 `RuntimeError(BUSY)` — 동시에 하나. 스레드를 못 띄우면
     방금 연 행을 error 로 닫는다."""
     if how not in HOWS:
@@ -628,12 +633,12 @@ def _open_fact_seqs(conn, iid, items):
 
 def _auto_today(conn, now, frm=None):
     """오늘 저절로 뜬 행 수(상한이 센다). 띄우기 전에 닫힌 행은 안 센다 — 계정 브레이크(`launchgate.ACCT_HEAD` 로 시작하는 까닭)·`SWITCHED_OFF`·
-    `REPLACED`·`NOT_THIS_TURN` 의 error 행은 세션을 안 띄웠으니 상한을 먹지 않는다. 줄 서 있는 행(`queued`)과 돌았거나 돌다 실패한 행은 센다.
+    `NO_CLAUDE`·`REPLACED`·`NOT_THIS_TURN` 의 error 행은 세션을 안 띄웠으니 상한을 먹지 않는다. 줄 서 있는 행(`queued`)과 돌았거나 돌다 실패한 행은 센다.
     기준이 까닭 글인 까닭: 띄우기 전 닫힘과 돌다 실패가 같은 `error` 상태라 칸만으로는 못 가르고, 칸을 더하면 스키마를 또 고친다."""
     head = launchgate.ACCT_HEAD
     sql = ("SELECT COUNT(*) FROM ask_draft_run WHERE how='auto' AND started LIKE ?"
-           " AND NOT (state='error' AND (substr(COALESCE(error,''),1,?)=? OR COALESCE(error,'') IN (?,?,?)))")
-    args = [now[:10] + "%", len(head), head, SWITCHED_OFF, REPLACED, NOT_THIS_TURN]
+           " AND NOT (state='error' AND (substr(COALESCE(error,''),1,?)=? OR COALESCE(error,'') IN (?,?,?,?)))")
+    args = [now[:10] + "%", len(head), head, SWITCHED_OFF, NO_CLAUDE, REPLACED, NOT_THIS_TURN]
     if frm is not None:
         sql += " AND from_login=?"
         args.append(frm)
@@ -641,11 +646,13 @@ def _auto_today(conn, now, frm=None):
 
 
 def auto_why(conn, iid, *, now):
-    """저절로 띄우지 않을 까닭 또는 None. 차례: 설정 `manual` → 고른 사람 밖 → 내 차례 아님 → 사실 물음 없음 → 이 차례에 이미 띄움 →
+    """저절로 띄우지 않을 까닭 또는 None. 차례: 설정 `manual` → Claude 를 안 씀 → 고른 사람 밖 → 내 차례 아님 → 사실 물음 없음 → 이 차례에 이미 띄움 →
     하루 상한 → 한 사람 상한 → 계정 브레이크. `now` 는 `tracker._now()` 꼴 글(상한은 그 날짜로 센다)."""
     mode = defaults.get(conn, "ask.draft_mode")
     if mode not in ("picked", "auto"):
         return "설정이 누를 때만이다"
+    if driver.CLAUDE not in driver.enabled(conn):
+        return NO_CLAUDE
     r = askcopy.row(conn, iid)
     frm = (r or {}).get("from_login") or ""
     picked = [x.strip().lower() for x in defaults.get(conn, "ask.draft_from").split(",") if x.strip()]
@@ -700,16 +707,18 @@ def take_queued(conn, now=None):
 
 
 def tick(conn, now=None):
-    """줄 선 행 하나 띄우기(콘솔 상주 스레드 `askdraft` 가 `step` 으로 부른다) — 설정이 `manual` 이면 줄 선 행을 모두 `SWITCHED_OFF` 로 닫고 0, 계정 브레이크가 걸려 있으면 `queued` 를 그대로 두고, 아니면 하나 집어 `spawn` 한다 → 띄운 수(0 또는 1)."""
+    """줄 선 행 하나 띄우기(콘솔 상주 스레드 `askdraft` 가 `step` 으로 부른다) — 설정이 `manual` 이면 줄 선 행을 모두 `SWITCHED_OFF` 로, Claude 를 안 쓰는 관제소면 `NO_CLAUDE` 로 닫고 0, 계정 브레이크가 걸려 있으면 `queued` 를 그대로 두고, 아니면 하나 집어 `spawn` 한다 → 띄운 수(0 또는 1)."""
     if not has_table(conn):
         return 0
-    if defaults.get(conn, "ask.draft_mode") not in ("picked", "auto"):
+    off = (SWITCHED_OFF if defaults.get(conn, "ask.draft_mode") not in ("picked", "auto") else
+           "" if driver.CLAUDE in driver.enabled(conn) else NO_CLAUDE)
+    if off:
         # 줄 선 뒤에 설정이 꺼졌다 — 화면에서 언제든 끌 수 있어야 하니 줄 선 것을 닫는다(두면 다시 켜는 순간 한꺼번에 뜬다).
         # 줄 선 행이 없으면 쓰지 않는다 — 공장값(manual) 콘솔에서 30초마다 쓰기 잠금을 잡지 않게.
         if conn.execute("SELECT 1 FROM ask_draft_run WHERE state='queued' LIMIT 1").fetchone() is None:
             return 0
         now = now or tracker._now()
-        conn.execute("UPDATE ask_draft_run SET state='error', error=?, ended=? WHERE state='queued'", (SWITCHED_OFF, now))
+        conn.execute("UPDATE ask_draft_run SET state='error', error=?, ended=? WHERE state='queued'", (off, now))
         conn.commit()
         return 0
     if launchgate.acct_block(conn, "askdraft"):

@@ -14,11 +14,12 @@
    받아짐은 둘뿐이다 — 낸 폼의 답이 다른 주소로 돌려보내져 새 문서가 섰거나(`settle`), 스크립트가 성공 답을 받아 `done` 을 불렀거나.
    그 자리에서 그린 답과 끊긴 것, 로그인 화면으로 돌려보낸 것(`pure.away`)은 거절이라 글이 남는다. 거절하며 친 글을 처음 값으로 다시 그린 폼에는 서버가 `data-draft-redrawn` 을
    단다 — 처음 값이 초안과 같아도 받아진 것이 아니다(`again`). 받아졌는데 그 자리에서 그리는 답(뒷일만 실패)에는 서버가 `ui.draft_taken` 을
-   싣는다. 값의 꼴은 폼이면 {이름: 값}이고, 스스로 부르는 화면은 마음대로다. */
+   싣는다. 고르는 칸의 `data-draft-must="<값 없는 보기의 글>"` 은 초안이 고른 보기가 잠겼거나 없어졌을 때 처음 값으로 두지 않고 다시 고르게 한다(`ask`).
+   숨은 칸 `<글 칸>_raw` 는 그 글의 표지라 글과 함께 적고 되살린다(`raw`). 값의 꼴은 폼이면 {이름: 값}이고, 스스로 부르는 화면은 마음대로다. */
 (function(){
   var W=window,D=document;
   if(W.wdKeep)return;                       /* 셸 번들과 따로 실은 자산이 한 문서에서 만나면 손잡이가 두 벌이 된다 */
-  var DAYS=14,MAX=40,BIG=200000;            /* 저장소가 커지지 않게 하는 안전 막이 — 대화 글(web/sessionchat.js)과 같은 기한과 수 */
+  var asks=0,DAYS=14,MAX=40,BIG=200000;            /* 저장소가 커지지 않게 하는 안전 막이 — 대화 글(web/sessionchat.js)과 같은 기한과 수 */
   function each(l,fn){Array.prototype.forEach.call(l||[],fn);}
   function same(a,b){return JSON.stringify(a)===JSON.stringify(b);}
   function has(o,k){return !!o&&Object.prototype.hasOwnProperty.call(o,k);}
@@ -95,6 +96,36 @@
     return g;
   }
   function picked(el){return Array.prototype.filter.call(el.options||[],function(o){return o.selected;}).map(function(o){return o.value;});}
+  /* 초안이 고른 보기 v 를 지금 못 고른다 — 값 없는 첫 보기로 세워(`required` 가 제출을 막는다) 까닭을 붙인다. 사람이 다시 고를 때까지 이 칸의
+     값은 여전히 v 라(`value`) 초안에 남고, 다음에 열 때 고를 수 있으면 되돌아온다 */
+  function ask(el,v){
+    var o=el.options[0]&&el.options[0].value===''?el.options[0]:null,own=!o,p=D.createElement('span'),at=el.closest('label')||el,had=Array.prototype.filter.call(el.options,function(x){return x.value===v;})[0];
+    if(own){o=D.createElement('option');o.value='';o.disabled=true;o.textContent=el.getAttribute('data-draft-must')||'다시 고르기';el.insertBefore(o,el.firstChild);}
+    p.className='pc-why';p.id='kp-ask-'+(++asks);
+    p.textContent='쓰던 글의 선택('+(had?had.textContent:v)+')은 '+(had?'지금 고를 수 없다':'목록에서 없어졌다')+' — 다시 골라라';
+    el.selectedIndex=0;
+    el.setAttribute('aria-describedby',p.id);
+    at.parentNode.insertBefore(p,at.nextSibling);
+    el.__kpAsk={v:v,o:own?o:null,p:p};
+  }
+  function unask(el){
+    var a=el.__kpAsk;if(!a)return;
+    el.__kpAsk=null;if(a.o)a.o.remove();a.p.remove();el.removeAttribute('aria-describedby');
+  }
+  /* 글 칸 n 의 표지(이슈 #20676 — 발사문의 자리표시가 안 채워졌다). on 이 null 이면 서버가 그린 대로 돌린다. 표지는 글을 따라다녀야 한다:
+     채운 글을 안 채운 폼에, 안 채운 글을 채운 폼에 되살리면 명령 자리가 틀린 채 뜬다 */
+  function rawOf(form,n){return Array.prototype.filter.call(form.elements,function(x){return x.name===n+'_raw'&&type(x)==='hidden';})[0]||null;}
+  function raw(form,n,on){
+    var el=rawOf(form,n);
+    if(on===null)on=!!el&&!el.__kpNew;
+    if(!el){
+      if(!on)return;
+      el=D.createElement('input');el.type='hidden';el.name=n+'_raw';el.value='1';el.__kpNew=true;form.appendChild(el);
+    }
+    el.disabled=!on;
+  }
+  /* 초안의 열쇠 n 이 이 폼의 글 칸의 표지인가 */
+  function isRaw(g,n){return /_raw$/.test(n)&&!has(g,n)&&has(g,n.slice(0,-4));}
   /* 한 이름의 값 — 라디오는 고른 값, 체크 하나는 켬·끔, 같은 이름이 여럿이면 목록 */
   function value(l){
     var t=type(l[0]);
@@ -102,9 +133,10 @@
     if(t==='checkbox')return l.length>1?l.filter(function(x){return x.checked;}).map(function(x){return x.value;}):!!l[0].checked;
     if(l.length>1)return l.map(function(x){return x.value;});
     if(t==='select-multiple')return picked(l[0]);
+    if(l[0].__kpAsk&&l[0].value==='')return l[0].__kpAsk.v;
     return String(l[0].value==null?'':l[0].value);
   }
-  function changed(l){return l.some(dirty);}
+  function changed(l){return l.some(function(x){return dirty(x)||!!x.__kpAsk&&x.value==='';});}
   function fields(els){
     var g=groups(els),v={};
     Object.keys(g).forEach(function(n){if(changed(g[n]))v[n]=value(g[n]);});
@@ -208,6 +240,11 @@
       l.forEach(function(x){x.checked=Array.isArray(v)?v.indexOf(x.value)>=0:!!v;});
     }else if(tag(l[0])==='SELECT'&&l.length===1){
       var want=Array.isArray(v)?v:[v],op=Array.prototype.slice.call(l[0].options);
+      if(l[0].hasAttribute('data-draft-must')&&v){
+        var hit=op.filter(function(o){return o.value===v;})[0];
+        unask(l[0]);
+        if(!hit||hit.disabled){ask(l[0],v);return true;}
+      }
       if(!want.every(function(w){return op.some(function(o){return o.value===w;});}))return false;
       if(t==='select-multiple')op.forEach(function(o){o.selected=want.indexOf(o.value)>=0;});else l[0].value=v;
     }else if(l.length>1){
@@ -219,6 +256,7 @@
   function reset(l){
     l.forEach(function(x){
       if(tag(x)==='SELECT'){
+        unask(x);
         var op=Array.prototype.slice.call(x.options),any=op.some(function(o){return o.defaultSelected;});
         op.forEach(function(o){o.selected=o.defaultSelected;});
         if(!any&&type(x)!=='select-multiple')x.selectedIndex=op.findIndex(function(o){return !o.disabled&&!(o.parentNode&&o.parentNode.tagName==='OPTGROUP'&&o.parentNode.disabled);});
@@ -229,10 +267,10 @@
   /* 저장된 글(e, 없으면 null)에 폼을 맞춘다. 화면의 글이 마지막으로 본 저장 글과 같으면 여기서 따로 쓴 것이 없으니 따르고, 다르면
      (적지 못한 글, 이 조각보다 먼저 친 글) 그대로 둔다 — 화면에 보이는 글을 말없이 바꾸지 않는다. 따로 쓴 것이 있으면 참 */
   function fill(form,e){
-    var kp=form.__kp,g=groups(form.elements),v=e&&e.v&&typeof e.v==='object'?e.v:{},mine=false,shown=false,lost=false,still=false;
+    var kp=form.__kp,g=groups(form.elements),v=e&&e.v&&typeof e.v==='object'?e.v:{},mine=false,shown=false,lost=false,still=false,left={};
     Object.keys(g).forEach(function(n){
       var l=g[n],cur=changed(l)?value(l):undefined;
-      if(cur!==undefined&&!same(cur,v[n])&&!same(cur,kp.seen[n])){mine=true;return;}
+      if(cur!==undefined&&!same(cur,v[n])&&!same(cur,kp.seen[n])){mine=true;left[n]=1;return;}
       if(has(v,n)){
         if(same(cur,v[n])){if(kp.first)shown=true;still=true;return;}      /* 이미 그 글이다 — 다시 넣으면 캐럿이 끝으로 튄다 */
         if(!put(l,v[n]))lost=true;
@@ -240,9 +278,10 @@
       }
       else if(cur!==undefined)reset(l);
     });
+    Object.keys(g).forEach(function(n){if(!has(left,n))raw(form,n,has(v,n)&&changed(g[n])?has(v,n+'_raw'):null);});
     kp.seen=v;kp.first=false;
     if(!e)letgo(kp);                        /* 다른 창이 보냈거나 버렸다 */
-    if(e&&!kp.again&&!shown&&!still&&!mine&&!lost&&Object.keys(v).every(function(n){return has(g,n);})&&Object.keys(v).some(function(n){return baseOf(g[n])!==undefined;})){
+    if(e&&!kp.again&&!shown&&!still&&!mine&&!lost&&Object.keys(v).every(function(n){return has(g,n)||isRaw(g,n);})&&Object.keys(v).some(function(n){return has(g,n)&&baseOf(g[n])!==undefined;})){
       /* 처음 값이 이미 초안과 같다 — 남길 것이 없다(받아졌는데 그 답을 못 본 고치기 폼). 날짜뿐이면 날이 바뀐 것일 수 있어 둔다 */
       kp.seen={};del(kp.name);e=null;
     }
@@ -273,6 +312,7 @@
   /* 폼의 바뀐 칸을 적는다. 그대로면 쓴 때를 당기지 않는다 — 보낸 뒤 늦은 change 가 「그새 고친 글」로 읽히지 않게 */
   function write(form){
     var kp=form.__kp;if(!kp)return;
+    each(form.elements,function(x){if(x.__kpAsk&&x.value!=='')unask(x);});      /* 다시 골랐다 */
     var cur=fields(form.elements),g=groups(form.elements),old=get(kp.name),v={},b={};
     if(kp.gone&&kp.gone===JSON.stringify(cur))return;      /* 받아진 글 그대로다 — 되살리지 않는다 */
     kp.gone='';
@@ -289,6 +329,7 @@
       var x=old&&has(old.v,n)&&has(old.base,n)?old.base[n]:kp.again&&has(kp.again,n)?undefined:baseOf(g[n]);
       if(x!==undefined)b[n]=x;
     });
+    Object.keys(v).forEach(function(n){var r=rawOf(form,n);if(r&&!r.disabled)v[n+'_raw']='1';});
     if(old&&same(old.v,v)&&read(store('localStorage'),kp.name)){kp.seen=v;return;}
     var was=writing;writing=form;
     try{set(kp.name,v,b);}finally{writing=was;}
@@ -330,7 +371,7 @@
   function calm(form){var kp=form.__kp;kp.seen={};kp.sent=null;letgo(kp);mark(form,null);}
   function clear(form){
     var g=groups(form.elements),kp=form.__kp,first=null;
-    Object.keys(g).forEach(function(n){if(!first&&changed(g[n]))first=g[n][0];reset(g[n]);});
+    Object.keys(g).forEach(function(n){if(!first&&changed(g[n]))first=g[n][0];reset(g[n]);raw(form,n,null);});
     var had=kp.line&&kp.line.contains(D.activeElement),was=writing;
     kp.gone='';calm(form);
     writing=form;try{del(kp.name);}finally{writing=was;}

@@ -10,7 +10,8 @@
 위치 자리표시자(이슈 #1052, 3단계 판 C): 정적 글(배치 payload, 조정자 지시문)은 관제소 경로를 글자로
 적지 않고 `{wd_bin}`(세션이 부를 CLI 디렉터리, `config.CLI_BIN`)과 `{wd_dir}`(배치 세션이 쓸 관제소 코드
 자리, `config.DEPLOY_DIR or config.WD_DIR`)을 쓴다. 세션 도구 명령은 `{wd_ctx}`(컨텍스트 측정,
-`config.CTX_CMD` — 5단계 판 B)다.
+`config.CTX_CMD` — 5단계 판 B)다. 세션에게 콘솔을 `curl` 로 부르게 하는 줄은 `{wd_curl} -s …` 로 적는다(`config.curl_cmd` — 작업자
+PC 의 세션은 다리의 소켓으로 간다, 이슈 #20676).
 두 번 채운다(이슈 #1153): 발사문·대화 글은 f-string 이든 정적 글이든 `{wd_bin}`·`{wd_dir}`·`{wd_ctx}` 를
 쓰고(f-string 이면 `bin_ = "{wd_bin}"` 처럼 값으로 잇는다), 콘솔 쪽 `fill` 은 알림 표식만 바꾸고 이 셋을
 남긴다. 실행기(개인 모드는 `dispatch` 의 처리기)가 실행 직전 `fill_machine` 으로 채운다 — 팀 모드에서는
@@ -23,6 +24,7 @@
 머지 워커는 조각을 싣지 않으므로, 처음 불릴 때 조각이 없으면 프로세스당 한 번 지연 적재한다."""
 import re
 import sys
+from collections import Counter
 
 import config
 
@@ -32,7 +34,7 @@ PIECES = {}     # 이름 → fn — 콘솔은 load_all, 배치는 load_headless(
 _LAZY_LOADED = False
 _MARK = re.compile(r"\{notify_cmd\|(alert|link=[^|}]*|)\|([^}]*)\}")
 # 기계 자리표시 — 콘솔은 남기고 실행기가 실행 직전에 채운다(이슈 #1153). `wd_home` 은 상태 뿌리(이슈 #20204).
-MACHINE = ("wd_bin", "wd_dir", "wd_ctx", "wd_home")
+MACHINE = ("wd_bin", "wd_dir", "wd_ctx", "wd_home", "wd_curl")
 _MACHINE_RE = re.compile(r"(?<!\{)\{(" + "|".join(MACHINE) + r")\}(?!\})")
 _ESCAPED_RE = re.compile(r"\{\{(wd_\w+)\}\}")
 _LEFT_RE = re.compile(r"(?<!\{)\{wd_\w+\}(?!\})")
@@ -109,9 +111,10 @@ def issue_chat(iid):
 
 def paths():
     """위치 자리표시자의 값 — `{wd_bin}` 은 `CLI_BIN`, `{wd_dir}` 은 `DEPLOY_DIR`(없으면 `WD_DIR`),
-    `{wd_ctx}` 는 `CTX_CMD`, `{wd_home}` 은 상태 뿌리(`WATCHDOG_HOME`, 이슈 #20204)."""
+    `{wd_ctx}` 는 `CTX_CMD`, `{wd_home}` 은 상태 뿌리(`WATCHDOG_HOME`, 이슈 #20204),
+    `{wd_curl}` 은 이 PC 에서 콘솔을 부르는 `curl`(`config.curl_cmd`)."""
     return {"wd_bin": config.CLI_BIN, "wd_dir": config.DEPLOY_DIR or config.WD_DIR,
-            "wd_ctx": config.CTX_CMD, "wd_home": config.wdhome.path()}
+            "wd_ctx": config.CTX_CMD, "wd_home": config.wdhome.path(), "wd_curl": config.curl_cmd()}
 
 
 def fill(text):
@@ -142,3 +145,52 @@ def protect(text):
     if not text:
         return text
     return _HUMAN_RE.sub(lambda m: "{" + m.group(0) + "}", text)
+
+
+# 자리표시와 뒤따르는 글 — 붙은 글(`{wd_bin}/issue-log`), 없으면 다음 낱말(`{wd_curl} -s`)
+_USED_RE = re.compile(r"(\{+wd_\w+\}+)(?=([\w./-]+|\s+\S+|\S)?)")
+
+
+def _used(m):
+    return m.group(1), " ".join((m.group(2) or "").split())
+
+
+def protect_new(text, sources):
+    """`sources`(자리표시가 안 채워진 발사문들)를 사람이 고친 글 → 거기서 온 자리표시와 겹중괄호는 두고, 사람이 새로 적은 것만 `protect` 처럼 감싼다.
+    뒤따르는 글까지 같은 것이 `sources` 에 있으면 거기서 온 것이다."""
+    known = {_used(m) for s in sources for m in _USED_RE.finditer(s)}
+    return _USED_RE.sub(lambda m: m.group(0) if _used(m) in known else "{" + m.group(1) + "}", text)
+
+
+def _places_re():
+    """이 PC 의 자리 값을 찾는 식과 {값: 이름} — 긴 값부터 본다. 값 뒤가 `/`·빈칸·따옴표·끝일 때만이다(`…/watchdog-personal` 은 다른 자리다). 폴더가 안
+    든 값(`curl`)은 어느 PC 에서나 같은 글자라 빼 둔다."""
+    vals = {}
+    for name, v in paths().items():
+        if "/" in v:
+            vals.setdefault(v, name)
+    if not vals:
+        return None, vals
+    alt = "|".join(re.escape(v) for v in sorted(vals, key=len, reverse=True))
+    return re.compile(r"(?<![\w.~{-])(" + alt + r""")(?=([/\s"'`][\w./-]*|$))"""), vals
+
+
+def console_places(text, sources=()):
+    """글에 적힌 이 PC 의 자리 → [(시작, 끝, 자리표시 이름)]. `sources`(자리표시를 안 채운 발사문들)에 뒤따르는 글까지 같은 것이 있으면 이슈 본문이
+    본디 적은 경로라 뺀다."""
+    pat, vals = _places_re()
+    if pat is None:
+        return []
+    known = set()
+    for s in sources:
+        own = Counter(m.groups() for m in pat.finditer(s))
+        full = Counter(m.groups() for m in pat.finditer(fill_machine(s))) if own else own
+        known |= {k for k, n in own.items() if full[k] == n}        # 채우면 같은 글이 또 나오는 것은 어느 쪽인지 몰라 센다
+    return [(m.start(1), m.end(1), vals[m.group(1)]) for m in pat.finditer(text) if m.groups() not in known]
+
+
+def to_places(text, sources=()):
+    """`console_places` 가 찾은 자리를 자리표시로 바꾼 글. 사람 글의 중괄호는 부르는 쪽이 먼저 감싼다."""
+    for a, b, name in reversed(console_places(text, sources)):
+        text = text[:a] + "{" + name + "}" + text[b:]
+    return text

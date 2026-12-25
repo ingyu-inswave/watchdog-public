@@ -774,6 +774,18 @@ def test_driver_card_visibility(monkeypatch, tmp_path):
     assert _driver_card()[0]
 
 
+def test_the_context_line_speaks_of_api_sessions_only_where_they_run(monkeypatch, tmp_path):
+    """API 세션의 % 는 그 모델의 맥락 크기로 센다(이슈 #20643). 안 쓰는 관제소에서는 도움말이 정한 글 그대로다."""
+    plain = settings_page.render_page("T")
+    assert defaults.spec("launch.ctx_max").help + "</div>" in plain and settings_page.API_CTX_NOTE not in plain
+    for on in ("both", "api"):
+        _seed(**{"driver.on": on})
+        assert settings_page.render_page("T").count(defaults.spec("launch.ctx_max").help + settings_page.API_CTX_NOTE) == 1
+    _seed(**{"driver.on": "claude"})
+    helpers.fake_driver(monkeypatch, tmp_path)           # 실려 있어도 켜지 않았으면 그대로다
+    assert settings_page.API_CTX_NOTE not in settings_page.render_page("T")
+
+
 # ---- 모델과 effort 칸의 보기(이슈 #20644) ------------------------------------
 
 def _select_of(html, key):

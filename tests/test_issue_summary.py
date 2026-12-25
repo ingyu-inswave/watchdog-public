@@ -14,6 +14,8 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest
 import defaults
+import driver
+import helpers
 import tracker
 
 # 과제 1 의 저장 계층은 시계를 안 읽는다 — now·cutoff 를 둘 다 주입하므로 절대
@@ -956,3 +958,77 @@ def test_time_limit_follows_the_effort(conn, monkeypatch, effort, limit):
     issue_summary.run_job(sid, iid, "sonnet")
     assert seen == [limit]
     assert f"{limit}초 상한을 넘겨" in conn.execute("SELECT error FROM issue_summary WHERE id=?", (sid,)).fetchone()[0]
+
+
+# ── Claude 가 아닌 구동기로 요약한다(이슈 #20643) ──
+@pytest.fixture
+def api(conn, monkeypatch, tmp_path):
+    """새 세션이 가짜 구동기로 가는 관제소. `_run` 은 conftest 가 막아 Claude 를 부르면 진다."""
+    fake = helpers.fake_driver(monkeypatch, tmp_path)
+    defaults.put(conn, "driver.on", "api")
+    return fake
+
+
+def test_api_summary_records_the_model_it_called(conn, api, monkeypatch):
+    monkeypatch.setenv("FAKEDRV_SHORT", "### 무엇을\n요약 본문")
+    iid = tracker.create(conn, "API 요약", size="M")
+    sid = _open(iid)
+    issue_summary.run_job(sid, iid, "sonnet")
+    text = issue_summary.summary_input(issue_summary.snapshot(conn, iid))[0]
+    assert api.shorts == ({"system": issue_summary.SYSTEM_PROMPT, "text": text, "what": "summary", "model": "fake-small",
+                           "effort": None, "timeout": 180},)
+    r = tracker.summaries_for(conn, iid)[0]
+    assert (r["state"], r["body"], r["model"], r["cost_usd"], r["duration_ms"]) == (
+        "done", "### 무엇을\n요약 본문", "fake-small", 0.001, 7)
+    html = _card(conn, iid)
+    assert "fake-small" in html and "sonnet" not in html.lower()
+
+
+def test_api_summary_with_unknown_cost_does_not_say_zero(conn, api, monkeypatch):
+    monkeypatch.setattr(api, "short", lambda *a, **k: driver.Short("요약", "", "", None, None), raising=False)
+    iid = tracker.create(conn, "금액 모름", size="M")
+    issue_summary.run_job(_open(iid), iid, "sonnet")
+    assert tracker.summaries_for(conn, iid)[0]["cost_usd"] is None
+    assert "$" not in _card(conn, iid)
+
+
+@pytest.mark.parametrize("fail, word, cost", [("short", "답이 길어 잘렸다", 0.002), ("short-stop", "잔액이 없다(402)", None)])
+def test_api_summary_failure_is_an_error_row(conn, api, monkeypatch, fail, word, cost):
+    monkeypatch.setenv("FAKEDRV_FAIL", fail)
+    iid = tracker.create(conn, "질 요약", size="M")
+    issue_summary.run_job(_open(iid), iid, "sonnet")
+    r = tracker.summaries_for(conn, iid)[0]
+    assert (r["state"], r["error"], r["cost_usd"], r["model"]) == ("error", word, cost, "fake-small")
+    assert word in _card(conn, iid)
+
+
+def test_missing_driver_is_an_error_row_in_its_own_words(conn):
+    defaults.put(conn, "driver.on", "api")          # 플러그인은 꺼져 있다
+    with pytest.raises(driver.Refused) as why:
+        driver.pick(conn)
+    iid = tracker.create(conn, "구동기 없음", size="M")
+    assert str(why.value) in _card(conn, iid)
+    calls = []
+    issue_summary.run_job(_open(iid), iid, "sonnet", run=lambda a, s: calls.append(a) or (0, _OK, ""))
+    r = tracker.summaries_for(conn, iid)[0]
+    assert (r["state"], r["error"]) == ("error", str(why.value)) and calls == []
+
+
+def test_card_names_the_api_model_before_the_first_call(conn, api):
+    html = _card(conn, tracker.create(conn, "요약 안내", size="M"))
+    assert "fake-small 모델이 읽고" in html and "Sonnet" not in html and "계정 사용량" not in html
+    assert "30초 안팎" not in html and "API 금액" in html.split("</summary>")[0]
+
+
+def test_claude_call_is_unchanged_with_an_api_driver_on(conn, api):
+    """API 구동기를 켜 두고 Claude 로 띄우는 관제소 — 명령과 넣는 글을 글자까지 고정한다."""
+    defaults.put(conn, "driver.on", "both")
+    iid = tracker.create(conn, "Claude 요약", body="본문", size="M")
+    seen = []
+    issue_summary.run_job(_open(iid), iid, "haiku", run=lambda a, s: seen.append((a, s)) or (0, _OK, ""))
+    ((argv, text),) = seen
+    assert argv[:-1] == claude_run.SSH and shlex.split(argv[-1]) == [
+        CLAUDE_BIN, "-p", "--model", "haiku", "--output-format", "json", "--no-session-persistence", "--setting-sources", "",
+        "--tools", "", "--max-budget-usd", "0.50", "--system-prompt", issue_summary.SYSTEM_PROMPT]
+    assert text == issue_summary.summary_input(issue_summary.snapshot(conn, iid))[0]
+    assert api.shorts == () and tracker.summaries_for(conn, iid)[0]["model"] == "haiku"

@@ -3114,3 +3114,54 @@ def test_lane_extras_carry_each_repos_batch_wait(monkeypatch):
         assert merge_queue._lane_extras(conn, now)["batch_wait"] == {}
     finally:
         conn.close()
+
+
+def test_queue_facts_carry_the_line_only_when_it_is_on(monkeypatch):
+    """저장소별 머지 표는 시험 줄과 같은 자료를 읽는다(이슈 #2669) — 꺼졌으면 없고, 못 읽으면 그 말만 싣고, 받은 것은 다시 안 읽는다."""
+    import defaults
+    import linestate
+    conn = tracker.connect()
+    now = _dt1217.datetime(2026, 12, 25, 7, 0)
+    calls = []
+    monkeypatch.setattr(linestate, "safe", lambda *a, **k: calls.append(1))
+    try:
+        assert merge_queue.queue_facts(conn, now)["line"] is None and not calls
+        defaults.put(conn, "line.on", "1")
+        conn.commit()
+        assert merge_queue.queue_facts(conn, now)["line"] == {"unread": True} and calls == [1]
+        given = {"on": True, "now": 0.0, "halted": 0, "pcs": [], "speed": {}, "running": [], "waiting": []}
+        assert merge_queue.queue_facts(conn, now, line=given)["line"] is given and calls == [1]
+        assert merge_queue.queue_facts(conn, now, line=None)["line"] == {"unread": True} and calls == [1]
+    finally:
+        conn.close()
+
+
+def test_the_line_is_read_once_per_fragment_and_per_page(monkeypatch):
+    import defaults
+    import linestate
+    import merge_band
+    conn = tracker.connect()
+    defaults.put(conn, "line.on", "1")
+    conn.commit()
+    conn.close()
+    calls, real = [], linestate.safe
+    monkeypatch.setattr(linestate, "safe", lambda *a, **k: calls.append(1) or real(*a, **k))
+    merge_band.render_fragment(["queue", "line"], "T")
+    assert len(calls) == 1
+    merge_queue.render_page("T")
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("on,after,want", [
+    ("0", "batch", ""),                                   # 줄이 꺼지면 차례가 없다 — 그 말을 안 한다
+    ("1", "batch", "무거운 시험은 PC 마다 하나씩, 머지·배치·세션 차례로 돈다. 같은 급은 온 차례다."),
+    ("1", "came", "무거운 시험은 PC 마다 하나씩 돈다. 머지가 먼저이고 나머지는 온 차례다."),
+])
+def test_help_says_the_turn_rule_only_while_the_line_is_on(conn, on, after, want):
+    import defaults
+    defaults.put(conn, "line.on", on)
+    defaults.put(conn, "line.after_merge", after)
+    conn.commit()
+    html = merge_queue.render_page("T")
+    got = re.findall(r"무거운 시험은 [^<]*", html[html.index('data-fold="help"'):])
+    assert got == ([want] if want else [])

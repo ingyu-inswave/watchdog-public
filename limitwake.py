@@ -13,6 +13,8 @@ import 하면 순환이다. 진짜 호출은 batch 가 넘긴다. `sessguard` �
 - 되풀이 막이: 같은 세션은 같은 한도 줄(uuid)로 한 번만 깨운다(깨운 기록 `config.LIMIT_WAKE_PATH`, 8일 보관). 같은 세션은 하루
   3번(**실패한 시도 포함**)까지고 넘으면 그 이슈 로그에 한 줄을 남기고 사람에게 넘긴다. 한도 글이 7일보다 오래면 건너뛴다.
   실패한 시도는 「깨운 줄」이 아니라서 다음 tick 에 다시 하되, 하루 상한이 되풀이 로그를 막는다.
+  떴는지 모르는 것은 실패가 아니라 깨운 것으로 적는다 — 저절로 다시 하면 둘이 뜰 수 있다.
+- 다른 PC(이슈 #20676): 닿는 PC 의 세션은 부탁으로 깨운다. 길이 닫혔거나 그새 살아난 세션은 아무것도 안 적고 다음 tick 에 다시 본다.
 - 한 tick 의 몫: 산 세션 글은 모두, 이어 띄우기는 5건까지(`RESUME_PER_TICK` — 한 건이 20초까지 걸려 배치 tick 3분 안에 끝내려고).
 - 로그인 끊김(이슈 #20290, 설계서 4.3): 마지막 assistant 줄이 `Please run /login` 오류인 세션(`transcript.login_hit`, 후보 `hit["why"]
   == "login"`)은 끊긴 뒤 이 머신 로그인이 바뀌었고(`switched_at` > 끊긴 시각) 지금 활성 계정에 오류·재로그인 표시가 없을 때만
@@ -184,6 +186,32 @@ def _one_line(why, n=120):
     return " ".join(str(why).split())[:n]
 
 
+class _Later(Exception):
+    """지금은 못 깨운다 — 실패로 안 세고 다음 tick 에 다시 본다."""
+
+
+def _wake_dead(c, text, resume):
+    """꺼진 세션을 이어 띄운다 → `(셈의 이름, 기록 글)`. 못 띄웠으면 던진다."""
+    import sessionchat           # 함수 안 — sessionchat 쪽이 이 모듈을 부르는 batch 를 싣는다
+    got = ok, out = sessionchat._call_resume(lambda *a: resume(*a, issue_id=c["issue_id"]), c["sid"], text, c["cwd"], here=not c.get("pc"))
+    if isinstance(got, sessionchat.dispatch.Shut):          # 보내는 순간에 길이 닫혔다 — 하루 몫을 안 쓴다
+        raise _Later(out)
+    if ok is None:
+        at = f"{c['pc']} 에서 " if c.get("pc") else ""
+        return "unsure", f"{at}떴는지 모름({_one_line(out)}) — 저절로 다시 깨우지 않는다"
+    if ok == sessionchat.RUNS:
+        raise _Later(out)
+    if not ok:
+        raise RuntimeError(out)
+    return "resume", "이어 띄움"
+
+
+def _shut(c, e):
+    """이 실패가 그 PC 의 길이 닫힌 때문인가."""
+    import sessionchat           # 함수 안 — `_wake_dead` 와 같다
+    return sessionchat.put_off(e) or bool(sessionchat.shut_why(c["sid"], c["bg"]))
+
+
 def _active_error(now):
     """스냅숏의 활성 행에 오류·재로그인 표시가 있나(`acctroom.rows`). 못 읽으면 거짓 — `active` 가 이미 읽은 뒤라 드물다."""
     snap = acctroom.rows(now=now)
@@ -200,8 +228,8 @@ def run(conn, *, now, collect, post_live, resume, check_wake, log_issue, notify,
     `skip_jobs` 는 `skip_jobs_of(batch.CATALOG)` 를 호출부가 넘긴다(이 모듈은 잡 이름을 모른다).
 
     `card(결과)` 가 주어지면 `notify` 대신 그것을 부른다 — 깨우려 한 것이 있거나 상한이 새로 걸린 tick 마다 한 번. 결과는
-    `{"woken", "live", "resume", "held", "failed", "later", "cap": [sid…], "failed_sids": [sid…], "marked_live", "acct",
-    "stuck": [{"sid", "issue_id", "bg", "why": "failed"|"cap"}]}` — `stuck` 은 카드 본문 첫머리(멈춘 것의 이름과 갈 곳)의 재료다."""
+    `{"woken", "live", "resume", "held", "unsure"(다른 PC 에서 떴는지 모른다 — `woken` 에 안 든다), "failed", "later", "cap": [sid…], "failed_sids": [sid…], "marked_live", "acct",
+    "stuck": [{"sid", "issue_id", "bg", "why": "failed"|"cap"|"unsure"}]}` — `stuck` 은 카드 본문 첫머리(멈춘 것의 이름과 갈 곳)의 재료다."""
     mode = defaults.get(conn, "launch.limit_wake")
     if mode == "off":
         return 0, ""
@@ -226,7 +254,8 @@ def run(conn, *, now, collect, post_live, resume, check_wake, log_issue, notify,
     weekly = room["weekly"]
     acct = room["name"] + (f"(주간 {weekly}%)" if weekly is not None else "")
     texts = {False: WAKE_TEXT.format(acct=acct), True: LOGIN_WAKE_TEXT.format(acct=acct)}
-    count = {"live": 0, "resume": 0, "held": 0, "failed": 0}
+    count = {"live": 0, "resume": 0, "held": 0, "unsure": 0, "failed": 0}
+    waits = 0
     failed_sids, cap_sids, stuck = [], [], []
     stamp = int(now)
     added = state["woken"]
@@ -241,19 +270,21 @@ def run(conn, *, now, collect, post_live, resume, check_wake, log_issue, notify,
         try:
             if c["live"]:
                 held = post_live(c["live"], text)
-                how = "held" if held else "live"
+                how = ("unsure" if held == "unsure" and c.get("pc") else "held") if held else "live"
                 line = {"unsure": "들어갔는지 모름"}.get(held, "승인 창에 걸림") if held else "산 세션에 글"
             else:
                 why = "" if c["cwd"] else "cwd 를 모른다"
                 if not why and c["issue_id"] is not None:
                     why = check_wake(conn, c["bg"])
+                    if sessguard.waits(why):
+                        raise _Later(why)
                 if why:
                     raise RuntimeError(why)
-                ok, out = resume(c["sid"], text, c["cwd"], issue_id=c["issue_id"])
-                if not ok:
-                    raise RuntimeError(out)
-                how, line = "resume", "이어 띄움"
+                how, line = _wake_dead(c, text, resume)
         except Exception as e:                      # 한 세션의 실패가 나머지를 막지 않는다
+            if isinstance(e, _Later) or _shut(c, e):
+                waits += 1
+                continue
             count["failed"] += 1
             failed_sids.append(c["sid"])
             stuck.append({"sid": c["sid"], "issue_id": c["issue_id"], "bg": c["bg"], "why": "failed"})
@@ -261,6 +292,8 @@ def run(conn, *, now, collect, post_live, resume, check_wake, log_issue, notify,
             added.append({"sid": c["sid"], "uuid": key, "at": stamp, "ok": False})
             continue
         count[how] += 1
+        if how == "unsure":                         # 다른 PC 의 것 — 깨운 것으로 안 세고 알림에 이름과 PC 를 싣는다
+            stuck.append({"sid": c["sid"], "issue_id": c["issue_id"], "bg": c["bg"], "why": "unsure", "pc": c.get("pc", "")})
         note(c, line)
         added.append({"sid": c["sid"], "uuid": key, "at": stamp})
     for c, why in skipped:
@@ -273,23 +306,32 @@ def run(conn, *, now, collect, post_live, resume, check_wake, log_issue, notify,
     if picked or cap_sids:
         save_state(state_path, state)
     n = count["live"] + count["resume"] + count["held"]
-    later = sum(1 for _, w in skipped if w == "later")
+    later = waits + sum(1 for _, w in skipped if w == "later")
     push = sum(1 for c, w in skipped if w == "marked" and c["live"])
-    if card is not None and (picked or cap_sids):
+    if card is not None and (any(count.values()) or cap_sids):
         card({"woken": n, **count, "later": later, "cap": cap_sids, "failed_sids": failed_sids, "marked_live": push,
               "acct": room["name"], "stuck": stuck})
-    if not n:
+    unsure = count["unsure"]
+    if not n + unsure:
         return 0, ""
     parts = (f"산 세션 {count['live']} · 이어 띄움 {count['resume']} · 승인 창에 걸림 {count['held']}"
-             f" · 실패 {count['failed']} · 다음으로 미룸 {later}")
-    title = f"한도로 선 세션 {n}개를 깨웠다"
+             + (f" · 떴는지 모름 {unsure}" if unsure else "") + f" · 실패 {count['failed']} · 다음으로 미룸 {later}")
+    title = f"한도로 선 세션 {n}개를 깨웠다" if n else f"한도로 선 세션 {unsure}개는 깨웠는지 모른다"
     if card is None:
         body = f"({parts})" + (f"\n깨우지 않은 push 세션 {push}" if push else "")
         notify("limit_wake", title, body)
-    return n, f"{title}({parts})"
+    return n + unsure, f"{title}({parts})"
 
 
 # ---- 수집 ----------------------------------------------------------------------
+
+def _pc_of(bg):
+    """그 잡이 있는 다른 PC, 이 PC 의 것이거나 못 읽었으면 빈 글."""
+    try:
+        return sessguard.elsewhere(bg=bg)
+    except sessguard.RegistryError:
+        return ""
+
 
 def collect_live(conn, *, registry, agents_all, batch_runs=None, catalog, live_of, now=None):
     """실제 후보 수집 — 한도 줄로 끝난 세션 목록(`run` 의 `collect` 로 호출부가 감싸 넘긴다).
@@ -305,7 +347,10 @@ def collect_live(conn, *, registry, agents_all, batch_runs=None, catalog, live_o
     표식·기한 넘긴 결정·판 기다림 보류)면 뺀다 — `check_wake`·`resume_claude` 는 그것을 안 보므로 여기서 거른다. 배치 세션은 이슈가 없어 해당 없다.
 
     배치가 띄운 세션이 이슈에도 붙어 있으면 **배치 몫**이다 — 잡 표지(`limit_wake: False`)를 이슈 쪽으로 돌아 피해 가면 안 된다.
-    산 세션이 일하는 중(`busy`)이면 뺀다. 산 것으로 보이는데 소켓이 없으면 깨울 길이 없으니 뺀다(이어 띄우면 둘이 된다)."""
+    산 세션이 일하는 중(`busy`)이면 뺀다. 산 것으로 보이는데 소켓이 없으면 깨울 길이 없으니 뺀다(이어 띄우면 둘이 된다).
+    닿지 않는 PC 의 세션(이슈 #20676)은 뺀다 — 이어지면 다음 tick 이 잡는다. 닿는 PC 에서 꺼진 세션의 폴더는 거울의 잡 상태에서 오고, 행의 `pc` 가
+    그 PC 다."""
+    import sessionchat           # 함수 안 — `_wake_dead` 와 같다
     now = time.time() if now is None else now
     if batch_runs is None:
         def batch_runs(c, key):
@@ -347,16 +392,19 @@ def collect_live(conn, *, registry, agents_all, batch_runs=None, catalog, live_o
         a = agent_of(sid=sid)
         return bool(a and a.get("kind") == "interactive")
 
-    def cwd_of(sid, bg):
-        return (agent_of(sid=sid, bg=bg) or {}).get("cwd") or ""
+    def sid_of(bg):
+        """배치가 띄운 꺼진 세션의 sid — 이 PC 의 목록에 없으면 거울의 잡 상태에서."""
+        return (agent_of(bg=bg) or {}).get("sid") or next((sessionchat.far_job(p, bg=bg)["sid"] for p in [_pc_of(bg)] if p), "")
+
+    def cwd_of(sid, bg, pc):
+        return (sessionchat.far_job(pc, sid, bg) if pc else agent_of(sid=sid, bg=bg) or {}).get("cwd") or ""
 
     out, taken = [], set()
     for key, item in (catalog or {}).items():
         if not isinstance(item, dict) or item.get("action") != "session":
             continue
         for bg in batch_runs(conn, key):
-            sid = (next((r["sid"] for r in reg if r.get("bg") == bg and r.get("sid")), "")
-                   or (agent_of(bg=bg) or {}).get("sid") or "")
+            sid = next((r["sid"] for r in reg if r.get("bg") == bg and r.get("sid")), "") or sid_of(bg)
             if not sid or sid in taken or sid in interactive:
                 continue
             hit = hit_of(sid)
@@ -368,14 +416,18 @@ def collect_live(conn, *, registry, agents_all, batch_runs=None, catalog, live_o
                 continue
             if r is not None and not r.get("sock"):
                 continue
-            if sessguard.elsewhere_answer(sid, bg):        # 다른 PC 의 세션은 여기서 못 깨운다(이슈 #20676)
+            pc, shut = sessguard.where(sid, bg)
+            if shut:
                 continue
             live = ({"bg": r.get("bg") or bg, "sid": sid, "sock": r["sock"], "status": r.get("status", "")}
                     if r is not None else None)
-            if live is None and agents() is None:
+            if live is None and not pc and agents() is None:
                 continue
-            out.append({"sid": sid, "bg": bg, "kind": "batch", "issue_id": None, "job_key": key, "live": live,
-                        "cwd": "" if live else cwd_of(sid, bg), "hit": hit})
+            cwd = "" if live else cwd_of(sid, bg, pc)
+            if pc and not live and not cwd:
+                continue                            # 잡이 없다 — 사람 터미널 세션이다
+            out.append({"sid": sid, "bg": bg, "kind": "batch", "issue_id": None, "job_key": key, "live": live, "cwd": cwd,
+                        "hit": hit, **({"pc": pc} if pc else {})})
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now - KEEP_S))
     when = "COALESCE(NULLIF(attached_at,''), created)"
     rows = conn.execute(
@@ -411,9 +463,13 @@ def collect_live(conn, *, registry, agents_all, batch_runs=None, catalog, live_o
             continue
         if live is not None and live.get("status") == "busy":
             continue
-        if live is None and agents() is None:
+        pc, shut = sessguard.where(sid, bg)
+        if shut or live is None and not pc and agents() is None:
             continue
+        cwd = "" if live else cwd_of(sid, bg, pc)
+        if pc and not live and not cwd:
+            continue                                # 잡이 없다 — 사람 터미널 세션이다
         out.append({"sid": sid, "bg": (live or {}).get("bg") or bg or (agent_of(sid=sid) or {}).get("id") or sid[:8],
                     "kind": "issue", "issue_id": row["issue_id"], "job_key": "", "live": live,
-                    "cwd": "" if live else cwd_of(sid, bg), "hit": hit})
+                    "cwd": cwd, "hit": hit, **({"pc": pc} if pc else {})})
     return out

@@ -780,6 +780,18 @@ def main(now=None):
             conn.close()
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 대화 알림 실패: {type(e).__name__}: {e}", file=sys.stderr)
+    # 비밀값 쓸어 지우기(이슈 #20726) — 이슈를 닫는 길이 여럿이라 닫기 처리기에 걸지 않고 여기서 닫힌 이슈와 시한 지난 값을 지운다.
+    try:
+        import secretask
+        conn = tracker.connect()
+        try:
+            n = secretask.sweep(conn)
+            if n:
+                print(f"[watch] 비밀값 {n}건 지움", file=sys.stderr)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 비밀값 지우기 실패: {type(e).__name__}: {e}", file=sys.stderr)
     # 일 끝남 그물(이슈 #20134 판 B) — 닫기 처리기 밖의 닫기 길(동기화·관리인·화면 상태 바꾸기)로 일이 끝났을 때 「일 끝남」을
     # 보낸다. 같은 세대(다시 열림)는 dedup 이 막는다. 자리는 조용시간 digest 앞이다(계획서 Task 7). 실패가 감시기를 죽이면 안 된다.
     try:
@@ -810,6 +822,18 @@ def main(now=None):
             conn.close()
     except Exception as e:  # noqa: BLE001
         print(f"[watch] 통지 묶음 실패: {e}", file=sys.stderr)
+    # 다른 PC 에 시키고 답을 못 들은 일(이슈 #20676) — 잠금 정리 앞이다. 뜬 것으로 밝혀진 새 세대의 잠금이 여기서 선다.
+    try:
+        import batch
+        conn = tracker.connect()
+        try:
+            for line in batch.settle_asks(conn):
+                print(f"[watch] 정산: {line}", file=sys.stderr)
+            batch.fill_far_sids(conn)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        print(f"[watch] 다른 PC 에 시킨 일 정산 실패: {e}", file=sys.stderr)
     # 인계 잠금 정리(이슈 #841 spec 9.3, sessguard.resolve_leases) — 옛 세대가 사라졌으면 닫는다.
     # 120초가 지나도 새 세대가 살아 있지 않으면 정지·알림 없이 잠금만 닫고 옛 세대는 그대로 둔다.
     # 새 세대가 살아 있으면: 관제소가 띄운 옛 세대는 120초 지나 살아 있을 때 정지를 한 번, 정지 뒤

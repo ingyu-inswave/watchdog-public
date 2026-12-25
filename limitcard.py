@@ -226,13 +226,17 @@ def step_after_wake(state, result, *, names, now):
         st = _new(now, st.get("aged") or ())
     a, failed = int(result.get("woken") or 0), int(result.get("failed") or 0)
     cap, push = len(result.get("cap") or ()), int(result.get("marked_live") or 0)
-    bits = ([f"{a}개 다시 돎"] if a else []) + ([f"{cap + push}개는 멈춘 채"] if cap + push else []) \
+    unsure = int(result.get("unsure") or 0)
+    bits = ([f"{a}개 다시 돎"] if a else []) + ([f"{unsure}개는 깨웠는지 모른다"] if unsure else []) \
+        + ([f"{cap + push}개는 멈춘 채"] if cap + push else []) \
         + ([f"{failed}개는 다시 깨운다"] if failed else [])
     if not bits:
         return st, None
     stuck = sorted(result.get("stuck") or (), key=lambda s: s.get("why") != "cap")
     first = _names_line([names.get(s.get("issue_id")) or (s.get("bg") or s.get("sid") or "")[:8] for s in stuck])
-    body = "\n".join(b for b in (first, f"push 세션 {push}개는 배치 화면에서 본다" if push else "") if b)
+    pcs = "·".join(sorted({s["pc"] for s in stuck if s.get("why") == "unsure" and s.get("pc")}))
+    body = "\n".join(b for b in (first, f"{pcs} 에서 떴는지 모른다 — 저절로 다시 깨우지 않는다" if pcs else "",
+                                  f"push 세션 {push}개는 배치 화면에서 본다" if push else "") if b)
     title = ("내 손이 필요" if cap else "계정 한도") + " — " + " · ".join(bits)
     return _advance(st, HELP, title, body, URL_ME if cap else URL_LIM, bool(cap))
 

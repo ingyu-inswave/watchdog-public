@@ -5222,6 +5222,10 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:calc(12px * var(-
   .wf-row.lost:not(.mb-row)>.wf-go>.wf-st{flex-wrap:nowrap}
   .wf-row.lost>.wf-go>.wf-st>.wf-v[data-v=why]{flex:none}
   .wf-row.lost>.wf-go>.wf-st>.wf-v[data-v=pc]{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  /* 닿는 PC 의 행 — 둘째 줄로 밀리면 상태 낱말이 안 보이니 한 줄에 두고 PC 이름이 먼저 자리를 내준다 */
+  .wf-row:not(.mb-row)>.wf-go>.wf-st:has(>.wf-v[data-v=pc]>.pc-n){flex-wrap:nowrap}
+  .wf-st>.wf-v[data-v=pc]:has(>.pc-n){display:flex;align-items:center;flex:0 9 auto;min-width:3em}
+  .wf-st>.wf-v[data-v=pc]>.pc-n{min-width:0;max-width:100%;line-height:1.25}
   .wf-st>.wf-v.m1::before,.wf-st>.wf-v:not(.xm)~.wf-v:not(.xm)::before{content:"·";margin:0 4px;color:var(--muted);font-weight:400}
   .wf-cost{display:none}
   .wf-row+.wf-row::before{left:12px}      /* 행 사이 선은 본문 여백 뒤부터 */
@@ -5336,6 +5340,13 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:calc(12px * var(-
 @media (pointer:coarse){.wf-nx-t{min-height:calc(44px * var(--uz, 1))}}
 .wf-nx-r>form,.wf-nx-r>.btn{grid-column:2;grid-row:1 / span 2;margin:0}
 .wf-nx-ask{display:none}
+/* 뜰 PC 나 못 띄우는 말이 걸린 행(이슈 #20676) — 말이 길면 동작이 아랫줄로 내려가 제목 자리를 지킨다. 못 띄우는 말은 단추가 아니라 흐린 글이다 */
+.wf-nx-r.far{display:flex;flex-wrap:wrap}
+.wf-nx-r.far>.wf-nx-t{flex:1 1 calc(150px * var(--uz, 1))}
+.wf-nx-r.far>form,.wf-nx-r.far>.btn,.wf-nx-r.far>.wf-nx-shut{margin:0 0 0 auto}
+.wf-nx-shut,.sl-shut,.nw-shut{display:inline-flex;align-items:center;gap:4px;min-height:calc(32px * var(--uz, 1));color:var(--muted);font-size:calc(12.5px * var(--uz, 1))}
+@media (pointer:coarse){.wf-nx-shut,.sl-shut,.nw-shut{min-height:calc(44px * var(--uz, 1))}}
+a[data-pl].wf-shut,a[data-pl].wf-shut .msr{color:var(--muted)}
 .wf-nx-all{display:flex;align-items:center;min-height:calc(32px * var(--uz, 1));padding:0 12px;border-top:1px solid var(--border);font-size:calc(12px * var(--uz, 1))}
 @media (max-width:1179px) and (pointer:coarse){
 .wf-nx-h{display:none}
@@ -5665,6 +5676,7 @@ html[data-wd-solo][data-wd-menu] body.slot>.wf-cols>.wf-detail{bottom:calc(53px 
 :is(.wf-panel,.sd-body):has(.dg-foot :is(form[data-launch],[data-dg-dead="launch"])) [data-pl="launch"],:is(.wf-panel,.sd-body):has(.dg-foot a[data-resv]) [data-pl="resv"]{display:none!important}
 :is(.wf-panel,.sd-body):has(.dg-foot :is(form[data-launch],[data-dg-dead="launch"])) .wf-gap:has(+[data-wf-dgl]:empty+[data-pl="launch"]+.wf-gap),
 :is(.wf-panel,.sd-body):has(.dg-foot a[data-resv]) .wf-gap:has(+[data-wf-dgl]:empty+[data-pl="resv"]+[data-pl="resv"]+.wf-gap){display:none}
+:is(.wf-panel,.sd-body):has(.dg-foot [data-dg-dead="now"]) [data-pl="launch"].wf-shut{display:none!important}   /* 잠긴 「지금 띄우기」가 선 판 — 잠긴 띄우기 줄은 겹말이다 */
 .wf-sub{margin:20px 0 4px;font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted)}
 .wf-usp{margin:12px 0 0}
 .wf-us{display:inline-flex;align-items:center;gap:2px;min-height:32px;font-size:calc(13px * var(--uz, 1))}
@@ -6364,7 +6376,8 @@ b.danger{color:var(--danger);font-weight:600}
 .lform textarea{min-height:120px;line-height:1.5;resize:vertical;margin-bottom:12px}
 .lform .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 16px}
 /* 「방향」 칸 아래 두 줄(이슈 #20611, `ui.mode_why`) — 발사 폼과 설정 화면이 같이 쓴다. 폼에서는 한 줄을 다 써서 설명이 좁은 칸에 접히지 않는다 */
-.lform .mode-f{grid-column:1/-1}
+.lform .mode-f,.lform .pc-f{grid-column:1/-1}
+.lform .pc-f{display:flex;flex-direction:column;gap:4px}
 .mode-why{margin-top:8px;color:var(--text);font-size:calc(14px * var(--uz, 1));line-height:1.6;word-break:keep-all;overflow-wrap:anywhere}
 .mode-why>div{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 12px}
 .mode-why span:first-child{color:var(--muted)}
@@ -7501,6 +7514,12 @@ tr.rp-row.rp-sel>td:first-child{box-shadow:inset 4px 0 0 var(--accent),inset 0 -
 .dp-d{margin:0;padding:0;border:0;min-width:0}
 .dp-d+.dp-d{margin-top:16px}
 .dp-dt{padding:0;font-weight:600}
+/* 비밀값 카드(이슈 #20726) — 값 넣는 화면으로 가는 링크 하나. 판(.dp-sec)·이슈 상세(.sec-a)·세션 단계(.sl-dec) */
+.dp-sec{margin:0 0 16px}
+.dp-sec>.dp-dt{margin:0 0 4px}
+.dp-sec>.btn,.dz .sec-a>.btn,.sl-dec>.btn{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;min-height:36px;margin:8px 0 0}
+.dp-sec>.dp-secn,.dz .sec-a>.meta{margin:4px 0 0;font-size:calc(12px * var(--uz, 1));color:var(--muted)}
+@media (pointer:coarse){.dp-sec>.btn,.dz .sec-a>.btn,.sl-dec>.btn{min-height:44px}}
 .dp .dp-pre{margin:0 0 4px}
 .dp-more summary{font-size:calc(12px * var(--uz, 1));color:var(--muted);cursor:pointer}
 .dp-act{display:flex;align-items:center;gap:12px;min-height:40px;padding:0 4px;border-top:1px solid var(--border);color:var(--text);text-decoration:none}
@@ -7718,6 +7737,8 @@ a.tm-shot.tm-fail>img{display:none}
 .sl-free,.pc-n{font-size:calc(11px * var(--uz, 1));font-weight:500;color:var(--muted);border:1px dashed var(--border);border-radius:5px;padding:0 5px}
 /* 세션이 있는 다른 PC(이슈 #20676) — 이름은 「이슈 없음」과 같은 작은 표지, 닿지 않는 PC 의 행은 끝난 세션처럼 흐린 글이다 */
 .pc-n{white-space:nowrap}
+/* 이슈 행의 긴 PC 이름은 말줄임이고 뒤의 상태 낱말이 남는다 — 전체 이름은 올림 글 */
+.wf-v[data-v=pc]>.pc-n{display:inline-block;max-width:12em;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
 .sl-s>.pc-n{margin-right:6px;-webkit-text-fill-color:var(--muted)}
 .sl-item.lost .sl-row{color:var(--muted)}
 .sl-item.lost .sl-t{font-weight:500}

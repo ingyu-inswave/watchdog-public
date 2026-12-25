@@ -14,6 +14,7 @@
 인계문 짓기 → 옛 세션 앞 글 옮기기 → 끄기(15초) → 프로세스 끝내기(SIGTERM, 5초 뒤 SIGKILL, 시작 시각 대조) → 다시 재기 →
 띄우기(보통 이슈 또는 조수 원장 길) → 등록 기다리기(60초) → `force` 잠금 → 받아 둔 글 넘기기 → 기록 줄."""
 import argparse
+import contextlib
 import datetime as _dt
 import os
 import signal
@@ -30,6 +31,7 @@ import chathold
 import coord
 import dispatch
 import driver
+import errand
 import issue_file
 import issues
 import peersock
@@ -53,7 +55,9 @@ LOG_LINES = issues.PROMPT_LOG_MAX          # 이슈 기록 마지막 줄
 LAST_TEXTS = 12                            # 옛 세션 마지막 사람·세션 글
 TEXT_EACH = 600                            # 글마다 상한
 HELD_TEXTS = "없음 — 대화 때의 글은 팀 기록에 싣지 않는다. 필요하면 아래 「더 읽기」의 옛 대화 기록을 읽어라"
+HELD_IN_BOX = "없음 — 대화 때의 글은 팀 기록에 싣지 않는다"
 FIRST_SOON = "사람의 첫 글이 곧 온다 — 인계문 다음 글로 받는다."
+BOX_HAND_MAX = 4000                        # 상자의 세션이 저장한 인계문 — 가림이 늘려도 `BRIEF_MAX` 안에 드는 길이다
 GIT_TIMEOUT_S = 5
 ROLE_NAME = {"user": "사람", "assistant": "세션"}
 # 이슈 기록 창을 채우지 않는 줄 — `issues._logs_block` 과 같은 거르기(결정 재개·대화·조정 사건·조수 원장).
@@ -142,10 +146,29 @@ def _decision_titles(conn, iid):
     return out
 
 
+def _box_hand(id8, since):
+    """API 세션이 저장해 원래 저장소에 와 있는 가장 새 인계문 → {"branch", "at", "text", "size"}, 없으면 None. `since`(`plainchat.team_since`)가
+    있으면 그 뒤에 저장한 것만이다 — 이 글은 팀 기록으로 간다."""
+    got, _rest = chain_state.box_handoffs({id8}, 1)
+    if not got:
+        return None
+    _bg, branch, at, text, size = got[0]
+    if since is not None:
+        import plainchat    # 함수 안 — `last_texts` 와 같은 까닭
+        if not plainchat.after_ts(at + "+09:00", since):
+            return None
+    return {"branch": branch, "at": at, "text": text, "size": size}
+
+
 def gather(conn, iid, old, *, tail=transcript.tail_rows, path_for=transcript.path_sure, git=None, handoff=None,
            current=None):
     """인계문 재료 — `old` 는 `sessguard.live_bound` 행(끌 옛 세션). 읽기만 한다. 칸 하나가 실패해도 빈 값으로 지어진다.
-    `n` 은 옛 세션의 회차 번호(정보 면 타임라인과 같은 수, `sessionchat._round_n`)다."""
+    `n` 은 옛 세션의 회차 번호(정보 면 타임라인과 같은 수, `sessionchat._round_n`)다. 다른 PC 의 세션(`pc`, 이슈 #20676)이면 git 과 HANDOFF.md 를 안
+    찾는다 — 이 PC 의 같은 이름은 다른 폴더다. 인계문은 못 본 것과 까닭을 말하고, 새 세션은 그 PC 에서 떠 직접 본다.
+
+    API 구동기의 세션(이슈 #20643)은 상자 안의 클론에서 일한다. 행의 `cwd` 는 원래 저장소라, 거기서 읽은 브랜치와 고친 파일은 다른 사람의
+    것이다. 읽지 않고 `box` 에 가져온 브랜치의 자리를 적는다. `handoff`(이슈 번호로 찾은 워크트리의 `HANDOFF.md`)도 남의 것이라 묻지 않고,
+    그 세션이 저장한 인계문을 `box_hand` 에 글로 싣는다."""
     git = git or _git
     handoff = handoff or chain_state.find_handoff
     current = current or issues._current_handoff
@@ -160,28 +183,52 @@ def gather(conn, iid, old, *, tail=transcript.tail_rows, path_for=transcript.pat
     if cur:
         r = conn.execute("SELECT at FROM issue_log WHERE id=?", (cur["id"],)).fetchone()
         at = r[0] if r else ""
-    try:
-        hand = handoff(iid) or ""
-    except Exception:  # noqa: BLE001
-        hand = ""
     path = (path_for(sid) or "") if sid else ""
     rows = tail(path) if path else []
     import plainchat    # 함수 안 — 위 `last_texts` 와 같은 까닭
     since = plainchat.team_since(conn, iid)     # 대화였던 팀 번호면 바꾼 뒤의 글만 — 이 인계문은 팀 기록으로 간다
+    id8, pc = old.get("bg") or sid[:8], old.get("pc") or ""
+    box = f"api/{id8}/" if not pc and tracker.driver_of_bg(conn, id8) == driver.API else ""
+    try:
+        hand, box_hand = ("", _box_hand(id8, since)) if box else ("" if pc else handoff(iid) or "", None)
+    except Exception:  # noqa: BLE001
+        hand, box_hand = "", None
+    ask = (lambda args: "") if pc or box else (lambda args: _ask(git, cwd, args))
     return {
         "iid": int(iid), "n": _round_n(conn, iid, old), "sid8": sid[:8] or old.get("bg") or "",
         "busy": bool(old.get("busy")),
-        "directive": (cur or {}).get("body") or "", "directive_at": at, "handoff": hand,
-        "cwd": cwd, "branch": _ask(git, cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).strip(),
-        "dirty": [ln for ln in _ask(git, cwd, ["status", "--porcelain"]).splitlines() if ln.strip()],
+        "directive": (cur or {}).get("body") or "", "directive_at": at, "handoff": hand, "box_hand": box_hand,
+        "pc": pc, "cwd": cwd, "box": box, "branch": ask(["rev-parse", "--abbrev-ref", "HEAD"]).strip(),
+        "dirty": [ln for ln in ask(["status", "--porcelain"]).splitlines() if ln.strip()],
         "decisions": _decision_titles(conn, iid),
         "logs": _log_lines(conn, iid, cur["id"] if cur else None),
         "texts": last_texts(rows, since=since), "texts_held": since is not None, "transcript": path,
         "more": "{wd_bin}/session-tail " + sid + " --n 40",
+        "to_box": not driver.launches_claude(conn),     # 새 세션이 상자에서 돌면 이 머신의 대화 기록을 못 연다. 옛 세션이 어디서 돌았나와 상관없다
     }
 
 
 # ── 짓기 ──────────────────────────────────────────────────────────────────
+
+def box_work(box, cwd):
+    """API 세션이 한 일이 어디 있나 — 줄들. 새 세션의 클론에서 옛 세션의 브랜치는 원격 이름으로만 선다."""
+    return [f"옛 세션은 상자 안의 클론에서 일했다. 커밋한 것은 {prompt_pieces.protect(cwd or '?')} 저장소의 `{box}<브랜치>` 에 있다.",
+            f"이 세션도 상자의 클론에서 돌면 그 브랜치는 `origin/` 아래에 있다. `git branch -r --format='%(refname:short)' --list 'origin/{box}*'` 로 이름을 보고 "
+            f"`git switch -c <브랜치> origin/{box}<브랜치>` 로 이어 간다.",
+            "커밋하지 않은 것은 옛 상자에만 있어 여기서 읽지 못했다. 무엇이 남았는지는 아래 마지막 글로 가늠한다."]
+
+
+def _box_hand_text(hand):
+    """상자의 세션이 저장한 인계문 칸 — 새 상자는 그 ref 를 못 봐 글을 싣는다."""
+    if not hand:
+        return "옛 세션이 저장한 인계문이 없다"
+    p, text = prompt_pieces.protect, hand["text"]
+    out = f"옛 세션이 {hand['at'][:16].replace('T', ' ')} 에 브랜치 `{p(hand['branch'])}` 에서 저장한 인계문이다. 먼저 읽어라.\n\n"
+    if len(text) <= BOX_HAND_MAX and len(text.encode()) >= hand["size"]:
+        return out + p(text)
+    return (out + p(tooltoken.close_cut(text[:BOX_HAND_MAX]))
+            + f"\n…(전체 {hand['size']:,}바이트에서 {BOX_HAND_MAX}자 뒤를 잘랐다. 전문은 이슈의 HANDOFF 화면에 있고 상자 안에서는 못 읽는다)")
+
 
 def _sections(f, first_msg, cut):
     """칸마다 글 — {이름: 글}. `cut` 은 자르기 상태(뺀 수·지시 길이)."""
@@ -190,7 +237,8 @@ def _sections(f, first_msg, cut):
     sid8 = f.get("sid8") or "?"
     head = [f"# #{f['iid']} 강제 이어달리기 — {n}회차({sid8})를 사람이 끄고 {n + 1}회차로 넘겼다",
             f"사람이 대화 면에서 강제로 넘겼다 — 옛 세션 {sid8} 은 {'일하는 중에' if f.get('busy') else '쉬는 중에'}"
-            " 끊겼고 인계문을 쓰지 않았다. 아래는 관제소가 기록에서 모은 것이다."]
+            + (" 끊겼다. 아래는 관제소가 기록에서 모은 것이고, 인계문은 그 세션이 전에 저장한 것이다." if f.get("box_hand") else
+               " 끊겼고 인계문을 쓰지 않았다. 아래는 관제소가 기록에서 모은 것이다.")]
     if first_msg:
         head.append(FIRST_SOON)
     s = {"head": "\n".join(head)}
@@ -208,8 +256,10 @@ def _sections(f, first_msg, cut):
         d += f" …({why} 뒤 {cut_n}자를 잘랐다 — 전문은 이슈 기록의 앞 `[잔여 본문]`)"
     s["directive"] = "## 이번 회차 지시\n" + (p(d) if d else "없음 — 이 회차는 인계문 없이 떴다")
 
-    hand = f.get("handoff") or ""
-    s["handoff"] = "## HANDOFF.md\n" + (f"{hand} — 먼저 읽어라" if hand else "없음")
+    hand, pc = f.get("handoff") or "", f.get("pc") or ""
+    s["handoff"] = "## HANDOFF.md\n" + (f"{pc} 의 폴더라 관제소가 못 찾아봤다 — 작업 폴더에 있으면 먼저 읽어라" if pc
+                                        else _box_hand_text(f.get("box_hand")) if f.get("box")
+                                        else f"{hand} — 먼저 읽어라" if hand else "없음")
 
     dirty = list(f.get("dirty") or [])
     shown = dirty[:max(0, DIRTY_LINES - cut["dirty"])]
@@ -217,6 +267,10 @@ def _sections(f, first_msg, cut):
     lines += [p(x) for x in shown]
     if len(dirty) > len(shown):
         lines.append(f"(외 {len(dirty) - len(shown)}줄 — 작업 폴더에서 `git status`)")
+    if pc:
+        lines = [f"{p(f.get('cwd') or '?')} · {pc} — 그 PC 의 폴더라 관제소가 브랜치와 커밋 안 한 파일을 못 봤다. 먼저 `git status` 로 확인해라"]
+    elif f.get("box"):
+        lines = box_work(f["box"], f.get("cwd"))
     s["work"] = "## 작업 폴더\n" + "\n".join(lines)
 
     decs = list(f.get("decisions") or [])[:DECISIONS_MAX]
@@ -238,13 +292,16 @@ def _sections(f, first_msg, cut):
     shown = texts[cut["texts"]:]
     body = []
     if len(texts) > len(shown):
-        body.append(f"(오래된 {len(texts) - len(shown)}개는 자리가 모자라 뺐다 — 아래 「더 읽기」 명령으로 읽는다)")
+        body.append(f"(오래된 {len(texts) - len(shown)}개는 자리가 모자라 뺐다" + (")" if f.get("to_box") else " — 아래 「더 읽기」 명령으로 읽는다)"))
     body += [f"[{ROLE_NAME.get(role, role)}]\n{p(text[:TEXT_EACH])}" for role, text in shown]
-    s["texts"] = f"## {n}회차 마지막 글\n" + ("\n\n".join(body) if texts else (HELD_TEXTS if f.get("texts_held") else "없음"))
+    s["texts"] = f"## {n}회차 마지막 글\n" + ("\n\n".join(body) if texts else "없음" if not f.get("texts_held") else HELD_IN_BOX if f.get("to_box") else HELD_TEXTS)
 
-    s["more"] = ("## 더 읽기\n"
-                 f"옛 대화 기록: {f.get('transcript') or '없음'}\n"
-                 f"더 읽는 명령: {f.get('more') or ''}")
+    if f.get("to_box"):
+        s["more"] = "## 더 읽기\n옛 대화 기록은 새 세션의 상자에서 열 수 없다. 위에 없는 것이 꼭 필요하면 결정 카드로 묻는다."
+    else:
+        s["more"] = ("## 더 읽기\n"
+                     f"옛 대화 기록: {f'{pc} 에 있다 — 아래 명령이 찾는다' if pc else f.get('transcript') or '없음'}\n"
+                     f"더 읽는 명령: {f.get('more') or ''}")
     return s
 
 
@@ -281,17 +338,20 @@ def build_brief(f, *, first_msg):
     n = f.get("n") or 0
     at = f.get("directive_at") or ""
     dirty = f.get("dirty") or []
+    far = f"{f['pc']} 의 폴더라 못 봤다" if f.get("pc") else ""
     decs = f.get("decisions") or []
     parts = [
         ("이번 회차 지시", f"이슈 기록 [잔여 본문] {at[11:16]}" if f.get("directive") else "없음",
          len(s["directive"]) if f.get("directive") else 0),
-        ("HANDOFF.md", f.get("handoff") or "없음", len(s["handoff"]) if f.get("handoff") else 0),
-        ("작업 폴더", f"{f.get('cwd') or '?'} · 커밋 안 한 파일 {len(dirty)}개", len(s["work"])),
+        ("HANDOFF.md", far or f.get("handoff") or (f"옛 세션이 저장한 글 · 브랜치 {f['box_hand']['branch']}" if f.get("box_hand") else "없음"),
+         len(s["handoff"]) if f.get("handoff") or f.get("box_hand") else 0),
+        ("작업 폴더", f"커밋한 것은 {f['box']}<브랜치> · 커밋 안 한 것은 옛 상자에만" if f.get("box")
+         else f"{f.get('cwd') or '?'} · 커밋 안 한 파일{far and '은 ' + far or f' {len(dirty)}개'}", len(s["work"])),
         ("열린 결정", f"{len(decs)}건" if decs else "없음", len(s["decisions"]) if decs else 0),
         ("이슈 기록", f"마지막 {len((f.get('logs') or [])[:LOG_LINES])}줄", len(s["logs"]) if f.get("logs") else 0),
         (f"{n}회차 마지막 글", f"나·세션 {len((f.get('texts') or [])[-LAST_TEXTS:])}개 원문",
          len(s["texts"]) if f.get("texts") else 0),
-        ("옛 대화 기록", "경로와 더 읽는 명령", len(s["more"])),
+        ("옛 대화 기록", "새 세션이 못 연다" if f.get("to_box") else "경로와 더 읽는 명령", len(s["more"])),
         ("새 세션에 줄 말", "글 칸의 글" if first_msg else "없음", None),
     ]
     return text, parts
@@ -308,6 +368,7 @@ AUDIT_TAG = "[강제 이어달리기]"
 FAIL_TAG = "[강제 이어달리기 실패]"
 CUT_BUSY = " · 일하는 중에 끊음"
 HELD_LEFT = " · 새 세션 소켓이 아직 없어 받아 둔 글 {n}개는 다음에 넘긴다"
+HELD_SHUT = " · {pc} 의 길이 닫혀 받아 둔 글 {n}개는 다음에 넘긴다"
 FAIL_BEGIN = "begin"                 # 표식은 섰는데 끄기 전에 멈췄다(첨부 저장·스레드 띄우기) — 옛 세션은 그대로다
 STAGE_NAME = {FAIL_BEGIN: "시작", "stop": "끄기", "launch": "띄우기"}
 REFUSE = {
@@ -340,23 +401,36 @@ def _refuse(code):
 
 
 def _away(conn, iid, registry):
-    """이 이슈의 산 세션 가운데 하나라도 다른 PC 에 있거나, 끈 뒤에 `check_start` 가 다른 PC 때문에 띄우기를 거절할 이슈면 (코드, 응답), 아니면
-    None(이슈 #20676). 하나라도 끄기 전에 묻는다 — 끄고 나서 거절을 받으면 세션만 잃는다. 다른 PC 의 거울이 없으면 SQL 이 없다."""
+    """이 이슈의 산 세션을 다 끌 수 없거나, 끈 뒤에 `check_start` 가 다른 PC 나 떴는지 모르는 띄우기 때문에 거절할 이슈면 (코드, 응답), 아니면
+    None(이슈 #20676). 하나라도 끄기 전에 묻는다 — 끄고 나서 거절을 받으면 세션만 잃는다. 새 회차는 앞 회차가 돈 PC 에 뜨니(`issues._launch_core`)
+    그 자리(`there=None`)로 묻고, 끌 세션들이 사라진 목록으로 묻는다. 다른 PC 가 없고 이 PC 의 띄우기도 다리를 안 지나면 SQL 이 없다."""
     try:
-        if not sessguard.has_far():
+        if not sessguard.may_block():
             return None
         rows = (registry or sessguard.registry_rows)()
-        pc, why = sessguard.stop_elsewhere(conn, iid, rows, sessguard.live_bound(conn, iid, rows))
+        live = sessguard.live_bound(conn, iid, rows)
+        pc, why = sessguard.stop_elsewhere(conn, iid, rows, live)
         if not why:
-            pc, why = sessguard.start_elsewhere(conn, iid, rows)
+            off = {s["bg"] for s in live} | {s["sid"] for s in live if s["sid"]}
+            pc, why = sessguard.start_elsewhere(conn, iid, [r for r in rows if r["bg"] not in off and r["sid"] not in off], None)
     except sessguard.RegistryError as e:
         return 503, {"error": f"세션 레지스트리를 못 읽었다 — {e}"}
     return (409, {"error": why, "elsewhere": pc, "code": "elsewhere"}) if why else None
 
 
+def _no_place(conn, iid):
+    """새 회차가 뜰 PC 에 띄울 자리가 없으면(`issues._place` — 저장소의 묶음, 폴더 신뢰) (코드, 응답), 있으면 None. 다른 PC 가 있을 때만 끄기 앞에서
+    묻는다: 그 PC 가 폴더를 아직 안 알렸을 수 있다."""
+    try:
+        refused = issues._place(conn, iid)[2] if sessguard.has_far() else None
+    except sessguard.RegistryError as e:
+        return 503, {"error": f"세션 레지스트리를 못 읽었다 — {e}"}
+    return (409, {"error": refused.reason, "code": "place"}) if refused is not None else None
+
+
 def refusal(conn, iid, issue, live, *, owned, waking, registry=None):
-    """넘길 수 없는 까닭 → (409, {error, code}), 넘길 수 있으면 None. 차례는 조정 이슈 → 다른 PC 의 세션(`_away`) → 산 세션 없음 →
-    사람이 띄운 세션 → 인계 잠금 → 깨우는 중 → 이미 넘기는 중(설계 3.1 의 1단계). 잠금을 보기 전에 `check_start` 와 같이 열린 잠금을 먼저 정리한다
+    """넘길 수 없는 까닭 → (409, {error, code}), 넘길 수 있으면 None. 차례는 조정 이슈 → 닿지 않는 PC(`_away`) → 산 세션 없음 →
+    사람이 띄운 세션 → 인계 잠금 → 깨우는 중 → 이미 넘기는 중(설계 3.1 의 1단계) → 띄울 자리(`_no_place`). 잠금을 보기 전에 `check_start` 와 같이 열린 잠금을 먼저 정리한다
     (`resolve_leases`) — 지난 넘기기가 연 `force` 잠금은 옛 세대가 꺼졌으면 여기서 닫혀 다음 누름을 막지 않는다."""
     if coord.is_coord(issue):
         return _refuse("coord")
@@ -375,7 +449,7 @@ def refusal(conn, iid, issue, live, *, owned, waking, registry=None):
         return _refuse("waking")
     if tracker.relay_active(conn, iid):
         return _refuse("busy_relay")
-    return None
+    return _no_place(conn, iid)
 
 
 def _waking(sid):
@@ -570,7 +644,7 @@ class Deps(NamedTuple):
     tail: Callable = lambda path: transcript.tail_rows(path)
     path_for: Callable = lambda sid: transcript.path_sure(sid)
     git: Callable = lambda cwd, args: _git(cwd, args)
-    sock_exists: Callable = lambda path: os.path.exists(path)
+    sock_exists: Callable = lambda sock: peersock.there(sock)
 
 
 def terminate(pid, start, *, kill, read_start, sleep, clock, grace=KILL_GRACE_S):
@@ -595,6 +669,38 @@ def terminate(pid, start, *, kill, read_start, sleep, clock, grace=KILL_GRACE_S)
     return read_start(pid) != start
 
 
+def _end(row, deps):
+    """등록부 행의 프로세스를 끝낸다(`terminate`) → 못 끝낸 까닭, 끝냈으면 빈 글. 다른 PC 의 세션이면 그 PC 에 시킨다 — 그 pid 로 여기 `/proc` 을
+    보지 않는다. 거울이 따라올 때까지(`STOP_WAIT_S`) 기다린다. 안 그러면 끝낸 세션이 산 목록에 남아 보인다."""
+    pc = row.get("pc")
+    at = row.get("proc") or {} if pc else {"pid": row.get("pid"), "start": row.get("proc_start")}
+    pid, start = at.get("pid"), at.get("start") or ""
+    if not start:
+        return f"시작 시각을 못 읽어 프로세스를 끝내지 않았다(pid {pid})"
+    if not pc:
+        gone = terminate(pid, start, kill=deps.kill, read_start=deps.read_start, sleep=deps.sleep, clock=deps.clock)
+        return "" if gone else f"프로세스를 끝내지 못했다(pid {pid})"
+    try:
+        if not errand.call(pc, "kill", {"pid": pid, "start": start})["gone"]:
+            return f"{pc} 에서 프로세스를 끝내지 못했다(pid {pid})"
+    except errand.Refused as e:
+        return f"프로세스를 끝내지 않았다 — {e}"
+    except errand.Unsure as e:
+        return f"프로세스를 끝냈는지 모른다 — {e}"
+    end = deps.clock() + sessguard.STOP_WAIT_S
+    while _alive(deps, row["bg"]) and deps.clock() < end:
+        deps.sleep(0.5)
+    return ""
+
+
+def _sock_up(deps, sock):
+    """지금 그 소켓에 넣을 수 있나. 닿지 않는 PC 의 것이면 거짓이다 — 두 자리 모두 받아 둔 글을 그대로 두고 다음에 다시 본다."""
+    try:
+        return deps.sock_exists(sock)
+    except peersock.RegistryError:
+        return False
+
+
 def _chat_row(conn, cid):
     r = conn.execute("SELECT * FROM issue_session_chat WHERE id=?", (int(cid),)).fetchone()
     return dict(r) if r is not None else None
@@ -616,6 +722,8 @@ def deliver(conn, iid, *, sid, sock, post, n_new):
     `queue` 는 소켓으로 보내고 `sent` + `[대화]` 기록 줄, `after` 는 그 세션의 끝난 뒤 보내기로 다시 건다. 소켓 실패면 그 행은
     받는 세션 앞 `failed` + 까닭이다(다시 보내기가 산다). `sock` 이 비면 아무것도 안 하고 0 이다. `n_new` 는 받는 세션의 회차 번호다(기록 줄의 받는 이 이름이 없을 때).
 
+    보내는 순간에 다른 PC 의 길이 닫혔으면 그 글부터 받아 둔 채 둔다.
+
     행마다 **먼저 집고(`unpark_chat` 한 문장) 그다음 보낸다** — 넘기는 길이 셋(넘기기 일·발사 길의 `adopt`·5분 점검과 재기동
     복구의 `deliver_orphans`)이라 둘이 겹쳐도 한 행은 한 번만 간다. 집은 뒤 보내기가 실패하면 그 행을 `failed` 로 내린다."""
     if not sock:
@@ -630,11 +738,17 @@ def deliver(conn, iid, *, sid, sock, post, n_new):
                 _enqueue_after(conn, r["id"])
                 n += 1
             continue
+        if peersock.split(sock)[0]:        # 첨부는 「보냄」으로 잡기 전에 — 올리는 동안 콘솔이 죽어도 받아 둔 채다
+            with contextlib.suppress(OSError):
+                issue_file.place_ahead(sock, sessionchat.body_of(conn, iid, r))
         if not tracker.unpark_chat(conn, r["id"], sid=sid, state="sent"):
             continue                       # 다른 넘기기가 이미 집었다
         try:
             post(sock, sessionchat.body_of(conn, iid, r))
         except (peersock.PeerError, OSError) as e:
+            if sessionchat.put_off(e):     # 안 들어간 것을 안다(그 PC 의 길이 그새 닫혔다) — 받아 둔 채 5분 점검이 다시 넘긴다
+                tracker.repark_chat(conn, r["id"], kind=r["reason"], only_from="sent")
+                break
             tracker.set_session_chat_state(conn, r["id"], "failed", reason=sessionchat.post_why(e),
                                            only_from="sent", sid=sid)
             continue
@@ -702,8 +816,8 @@ def _alive(deps, bg):
 
 
 def _stop_one(bg, deps, setst):
-    """세션 하나를 끈다 — 끄기 요청(15초) → 프로세스 끝내기 → 작업 기록 지우기. 실패면 그 까닭, 꺼졌으면 None. 다른 PC 의 세션이면
-    끄기 요청도 안 보내고 그 까닭이다."""
+    """세션 하나를 끈다 — 끄기 요청(15초) → 프로세스 끝내기 → 작업 기록 지우기. 실패면 그 까닭, 꺼졌으면 None. 닿지 않는 PC 의
+    세션이면 끄기 요청도 안 보내고 그 까닭이다."""
     away = sessguard.elsewhere_answer(bg=bg)
     if away:
         return away[1]["error"]
@@ -719,12 +833,9 @@ def _stop_one(bg, deps, setst):
     if sessguard.in_terminal(row):          # 확인 칸을 지난 뒤 사람이 터미널에서 열었다 — 그 프로세스를 끝내지 않는다
         return f"{why} · 사람 터미널에 켜져 있어 프로세스를 끝내지 않았다"
     if row is not None:
-        start = row.get("proc_start") or ""
-        if not start:
-            return f"{why} · 시작 시각을 못 읽어 프로세스를 끝내지 않았다(pid {row.get('pid')})"
-        if not terminate(row.get("pid"), start, kill=deps.kill, read_start=deps.read_start, sleep=deps.sleep,
-                         clock=deps.clock):
-            return f"{why} · 프로세스를 끝내지 못했다(pid {row.get('pid')})"
+        left = _end(row, deps)
+        if left:
+            return f"{why} · {left}"
     try:
         deps.stop(bg)              # 작업 기록 지우기 — 턴 도중에 죽은 세션이 `blocked` 로 남지 않게
     except Exception:  # noqa: BLE001
@@ -742,7 +853,7 @@ def _stop(conn, iid, olds, deps, setst, done):
         if why:
             raise _Fail("stop", _stop_why(bg, why, done))
         done.append(bg)
-    v = sessguard.check_start(conn, iid, relay_ok=True, registry=deps.registry, stop=deps.stop)
+    v = sessguard.check_start(conn, iid, relay_ok=True, registry=deps.registry, stop=deps.stop, there=None)
     if not v.ok:
         raise _Fail("stop", _stop_why("", v.reason, done))
 
@@ -764,7 +875,7 @@ def _sec_launch(conn, iid, issue, deps):
         prompt = secretary.build_prompt(conn, row, gen=gen)
         res = deps.launch(conn, iid, row, dict(secretary.LAUNCH_OPTS), prompt)
         if res.kind != "ok" or not res.bg:
-            raise _Fail("launch", _first_line(res.reason) or "조수를 띄우지 못했다")
+            raise _Fail("launch", _not_up(conn, iid, _first_line(res.reason) or "조수를 띄우지 못했다", res.maybe, deps))
         return res.bg, prompt
     cur = secretary.find_open(conn, key)
     if cur is None or int(cur["id"]) != iid:
@@ -773,14 +884,14 @@ def _sec_launch(conn, iid, issue, deps):
     try:
         res = deps.sec_start(conn, repo=key,
                              guard=lambda c, i, k: sessguard.check_start(c, i, relay_ok=True, registry=deps.registry,
-                                                                         stop=deps.stop),
+                                                                         stop=deps.stop, there=None),
                              before=secretary._fold_day)
     except secretary.Refused as e:
         raise _Fail("launch", _first_line(str(e))) from None
     if res.get("issue") != iid:
         raise _Fail("launch", f"조수 시작이 다른 이슈 #{res.get('issue')} 를 골랐다 — 새 세대로 치지 않는다")
     if not res.get("launched") or not res.get("bg"):
-        raise _Fail("launch", _first_line(res.get("reason") or "조수를 띄우지 못했다"))
+        raise _Fail("launch", _not_up(conn, iid, _first_line(res.get("reason") or "조수를 띄우지 못했다"), res.get("maybe"), deps))
     # 띄울 때와 같은 발사문 — 하루 접기 뒤 본문, 띄우기 전에 잰 세대
     return res["bg"], secretary.build_prompt(conn, tracker.get(conn, iid) or issue, gen=gen)
 
@@ -801,8 +912,15 @@ def _launch(conn, iid, issue, d, brief, deps, setst):
     opts = issues.manual_launch_opts(conn, iid, row, carry=True)
     res = deps.launch(conn, iid, row, opts, issues.session_prompt(row, opts["mode"]))
     if res.kind != "ok" or not res.bg:
-        raise _Fail("launch", _first_line(res.reason) or "띄우지 못했다")
+        raise _Fail("launch", _not_up(conn, iid, _first_line(res.reason) or "띄우지 못했다", res.maybe, deps))
     return res.bg, brief
+
+
+def _not_up(conn, iid, why, maybe, deps):
+    """새 회차가 안 뜬 까닭 `why` — 다리로 보내 떴는지 모르면(`maybe`) 가드가 그동안 새로 안 띄운다는 말을 잇는다. 뜬 것으로 밝혀지면 정산
+    (`issues.bind_settled`)이 회차로 세우고, 받아 둔 글은 5분 점검이 넘긴다."""
+    held = _away(conn, iid, deps.registry) if maybe else None
+    return f"{why} · {held[1]['error']}" if held else why
 
 
 def _wait_registered(bg, deps):
@@ -817,11 +935,12 @@ def _wait_registered(bg, deps):
         except sessguard.RegistryError:
             pass
         sock = (hit or {}).get("sock") or ""
-        if sock and deps.sock_exists(sock):
+        if sock and _sock_up(deps, sock):
             return hit, sock
         if deps.clock() >= end:
             if hit is None:
-                raise _Fail("launch", NOT_REGISTERED)
+                shut = sessionchat.shut_why(bg=bg)          # 떴다는 답은 왔다 — 그 PC 가 끊겨 여기서 안 보인다
+                raise _Fail("launch", NOT_REGISTERED + (f" — {shut}" if shut else ""))
             return hit, ""
         deps.sleep(1)
 
@@ -902,14 +1021,14 @@ def _run(conn, row, deps):
                 except sessguard.RegistryError:
                     rows = []
                 old = next((s for s in sessguard.live_bound(conn, iid, rows) if s["bg"] == old_bg),
-                           {"bg": old_bg, "sid": old_sid, "busy": d.get("busy"), "cwd": ""})
+                           {"bg": old_bg, "sid": old_sid, "busy": d.get("busy"), "cwd": "", "pc": sessguard.row_pc(old_sid, old_bg)})
                 old = {**old, "busy": bool(d.get("busy"))}
                 brief, _parts = build_brief(gather(conn, iid, old, tail=deps.tail, path_for=deps.path_for,
                                                    git=deps.git), first_msg=bool(d.get("first")))
                 setst(stage[0], brief=brief, brief_len=len(brief))
             if why := driver.refusal(conn, iid):     # 누른 뒤에 구동기가 깨졌다 — 끄기 앞에서 한 번 더 묻는다(이슈 #20632)
                 raise _Fail("stop", why)
-            if away := _away(conn, iid, deps.registry):     # 누른 뒤에 그 PC 가 끊겼거나 세션이 거기서 떴다
+            if away := _away(conn, iid, deps.registry) or _no_place(conn, iid):     # 누른 뒤에 그 PC 가 끊겼거나 세션이 거기서 떴다
                 raise _Fail("stop", away[1]["error"])
             d["moved"] = []
             for _bg, sid in olds:
@@ -925,10 +1044,12 @@ def _run(conn, row, deps):
             deliver(conn, iid, sid=new_sid, sock=sock, post=deps.post, n_new=d.get("n_new") or 0)
             setst("done", new_bg=new_bg, new_sid=new_sid)
             deliver(conn, iid, sid=new_sid, sock=sock, post=deps.post, n_new=d.get("n_new") or 0)
-            left = len(tracker.parked_chats(conn, iid)) if not sock else 0
+            far = peersock.split(sock)[0]
+            left = len(tracker.parked_chats(conn, iid)) if far or not sock else 0
+            wait = (HELD_SHUT if far else HELD_LEFT).format(n=left, pc=far) if left else ""
             tracker.add_log(conn, iid, f"{AUDIT_TAG} 옛 {old_sid[:8] or old_bg} → 새 {new_sid[:8] or new_bg}"
                                        f" · 인계문 {len(brief)}자" + (CUT_BUSY if d.get("busy") else "")
-                                       + (f"{HELD_LEFT.format(n=left)}" if left else ""))
+                                       + wait)
             return "done"
         except _Fail as f:
             if f.stage == "stop":
@@ -1022,7 +1143,7 @@ def _deliver_issue(conn, iid, deps):
     except sessguard.RegistryError:
         return 0
     live = [s for s in sessguard.live_bound(conn, iid, rows)
-            if s.get("sid") and s.get("sock") and deps.sock_exists(s["sock"])]
+            if s.get("sid") and s.get("sock") and _sock_up(deps, s["sock"])]
     if not live:
         return 0
     order = [r.get("bg_id") for r in tracker.sessions_for(conn, iid)]      # 가장 새 세션이 앞
@@ -1117,7 +1238,8 @@ def _spawn_deliver(iid, bg):
 
 def preview(conn, iid, *, registry=None, deps=None):
     """확인 칸 재료(`GET /issues/<id>/relay-now/preview`) → (코드, 응답). 지금 지을 인계문과 칸 표, 옛·새 회차, 일하는 중인지,
-    새 세션이 뜰 모델 라벨. 읽기만 한다 — 표식도 행도 쓰지 않는다. 산 세션이 없으면 409 `none`, 다른 PC 의 세션이면 409 `elsewhere`."""
+    새 세션이 뜰 모델 라벨. 읽기만 한다 — 표식도 행도 쓰지 않는다. 산 세션이 없으면 409 `none`, 닿지 않는 PC 때문이면 409
+    `elsewhere`. 다른 PC 의 폴더면 `dirty` 는 null 이다."""
     import talkacts                # 늦은 import — 화면 라벨 자리에서만
     deps = deps or Deps()
     if registry is not None:
@@ -1130,7 +1252,8 @@ def preview(conn, iid, *, registry=None, deps=None):
     except sessguard.RegistryError as e:
         return 503, {"error": f"세션 레지스트리를 못 읽었다 — {e}"}
     live = sessguard.live_bound(conn, iid, rows)
-    away = _away(conn, iid, deps.registry)
+    with tracker.hand_press(preview=True):      # 누르면 될 것을 여기서 거절하지 않는다
+        away = _away(conn, iid, deps.registry)
     if away:
         return away
     if not live:
@@ -1145,7 +1268,7 @@ def preview(conn, iid, *, registry=None, deps=None):
     model, eff = driver.launch_values(opts.get("model"), opts.get("effort"))     # `-` 는 「effort 기본」 자리 값이다(tracker·coord 와 같이 빈 값으로)
     return 200, {"ok": 1, "n_old": f["n"], "n_new": len(tracker.sessions_for(conn, iid)) + 1,
                  "busy": state == "busy", "state": state, "sec": sec, "cwd": old.get("cwd") or "",
-                 "dirty": len(f["dirty"]), "model": talkacts.label(model, None if eff in ("", "-") else eff),
+                 "dirty": None if f["pc"] else len(f["dirty"]), "box": f["box"], "model": talkacts.label(model, None if eff in ("", "-") else eff),
                  "parts": [list(p) for p in parts], "len": len(text), "text": text}
 
 
@@ -1219,7 +1342,9 @@ def tail_main(argv):
     a = ap.parse_args(argv)
     path = transcript.path_for(a.sid)
     if not path:
-        print(f"전사가 없다 — {a.sid}", file=sys.stderr)
+        import owner            # 함수 안 — 이 명령만 쓴다
+        where = " (이 PC 에서 찾았다. 다른 PC 에서 돈 세션의 기록은 관제소 화면에서 본다)" if owner.worker() else ""
+        print(f"전사가 없다 — {a.sid}{where}", file=sys.stderr)
         return 1
     want = max(0, a.n) + max(0, a.before)
     try:

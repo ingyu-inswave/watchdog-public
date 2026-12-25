@@ -8,6 +8,8 @@
   단추 없는 꼴(`panel`)을 쓰되 `.mp-slot` 자리로 감싸지 않는다 — 그 쪽 받기는 `gate.json` 하나다.
 - 머지 큐의 줄 · 손댈 것 · 도는 중 · 차례(이슈 #2413 — 옛 맨 위 요약 카드 #1217 마크 2 를 갈음)도 같은 자리 `queue`
   하나다 — 그리기는 `merge_queue.live_slot_html` 이고 도는 행의 단계 칸은 이 모듈의 `_track` 이다.
+- 시험 줄에서 기다리는 승인된 요청(`attach_spot`)의 띠는 앞 건 수와 예상 시각 대신 줄의 말을 한다(이슈 #2669).
+- 머지 큐 맨 위 「무거운 시험 줄」(이슈 #2669)도 자리 `line` 이다 — 그리기는 `line_view`.
 - 띠 자리는 `.mp-slot[data-mpk]` 다. 이 자리를 `web/merge_band.js` 가 훑어 쪽마다 받기 하나로(`GET /merge/bands?k=…`)
   묶어 새로 받는다(구현자 검토 12~14·23). 살아 있는 요청(승인 대기·자동 차례·도는 중)이 있으면 `data-mppoll="4"`,
   없으면 `"30"`(새 요청이 생겼나만 본다). 경과는 `data-mpel`(시작 epoch)로 화면이 1초마다 센다.
@@ -17,8 +19,11 @@
 
 아이콘 이름은 `ui.icon("이름")` 글자 그대로 쓴다(`icon_scan` 이 줍는다)."""
 import datetime as dt
+import functools
 import json
+import sys
 
+import defaults
 import merge_progress as mp
 import tracker
 import ui
@@ -194,14 +199,17 @@ def _ahead_txt(b):
 
 def _wait_body(b, place):
     approved = b["state"] == "approved"
+    spot = b.get("spot")            # 시험 줄의 자리(`attach_spot`) — 있으면 앞 건 수와 예상 시각 대신 줄의 말만 한다
     st = (f'{ui.icon("schedule")} 자동 차례' if approved else f'{ui.icon("priority_high")} 승인 대기')
-    head = (f'<div class="mp-head">{_repo(b)}<span class="mp-st wait mp-on">{st}</span>'
-            f'<span class="mp-sub mp-on">{_ahead_txt(b)}</span>{_stale_head()}</div>')
+    ahead = "" if spot else f'<span class="mp-sub mp-on">{_ahead_txt(b)}</span>'
+    head = f'<div class="mp-head">{_repo(b)}<span class="mp-st wait mp-on">{st}</span>{ahead}{_stale_head()}</div>'
     acts = ""
     if place == "head":
         acts = (f'<div class="mp-acts">{_log_btn(b)}</div>' if approved else
                 f'<div class="mp-acts"><a class="mp-btn" href="{ui.addr("/merge")}">머지 큐에서 승인</a></div>')
-    if not approved:
+    if spot:
+        eta = ui.esc(f"{spot[1]} · {spot[2]}")
+    elif not approved:
         eta = "자동 처리가 꺼져 있어 승인해야 차례에 든다"
     elif b.get("start_unknown"):
         why = "앞 건이 보통보다 늦어 시작 시각 모름" if (b.get("ahead") or {}).get("late") else "시작 시각 모름"
@@ -296,6 +304,28 @@ def issue_bands(conn, iid, now=None):
     return bands
 
 
+def line_reader(conn, now=None):
+    """시험 줄을 처음 물을 때 한 번만 읽는 함수 — 한 번 그리는 동안 자리 여럿이 나눠 쓴다. 못 읽으면 None."""
+    def read():
+        import linestate
+        return linestate.safe(conn, _now_epoch(now))
+    return functools.cache(read)
+
+
+def attach_spot(conn, bands, read):
+    """승인된 요청의 띠에 시험 줄의 자리 `spot`(`merge_queue.line_spot`)을 싣는다(이슈 #2669). 줄이 꺼졌거나 못 읽었거나 진짜 보류면
+    띠는 그대로다. `read` 는 `line_reader` 의 것이다."""
+    try:
+        waiting = [b for b in bands if b["state"] == "approved"]
+        if not waiting or not defaults.get(conn, "line.on"):
+            return
+        import merge_queue
+        for b in waiting:
+            b["spot"] = merge_queue.line_spot(tracker.merge_req(conn, b["rid"]), read())
+    except Exception as e:                                  # noqa: BLE001 — 줄의 말 하나가 띠를 죽이면 안 된다
+        print(f"merge_band.attach_spot: 시험 줄 글을 못 지었다({type(e).__name__}: {e})", file=sys.stderr)
+
+
 # ── 자리(slot) ────────────────────────────────────────────────────────────────
 
 def _now_epoch(now):
@@ -308,11 +338,12 @@ def _slot(key, inner, live, now, cls=""):
             f'data-mpnow="{_now_epoch(now):.0f}" data-mpsrc="{ui.addr(FRAG_PATH)}">{inner}</div>')
 
 
-def issue_slot(conn, iid, *, place="head", token="", now=None):
+def issue_slot(conn, iid, *, place="head", token="", now=None, read=None):
     """이슈 하나의 띠 자리 — 띠는 저장소마다 하나씩 쌓인다(결정 34). 띠가 없어도 빈 자리는 선다(30초마다 새 요청을
-    본다). 못 읽으면 「머지 진행을 못 읽었다」 띠 하나(4초마다 다시 받는다)."""
+    본다). 못 읽으면 「머지 진행을 못 읽었다」 띠 하나(4초마다 다시 받는다). `read` 는 부른 쪽과 나눠 쓰는 `line_reader` 다."""
     try:
         bands = issue_bands(conn, iid, now)
+        attach_spot(conn, bands, read or line_reader(conn, now))
         inner = "".join(band_html(b, place=place, token=token) for b in bands)
         live = any(b["state"] in LIVE_STATES for b in bands)
     except Exception as e:                                  # noqa: BLE001 — 띠 하나가 화면을 죽이면 안 된다
@@ -320,22 +351,71 @@ def issue_slot(conn, iid, *, place="head", token="", now=None):
     return _slot(f"{place}:{int(iid)}", inner, live, now)
 
 
-def queue_slot(conn, *, token="", now=None):
+def queue_slot(conn, *, token="", now=None, line=...):
     """머지 큐의 줄 · 손댈 것 · 도는 중 · 차례 자리(이슈 #2413) — 그리기는 `merge_queue.live_slot_html` 이 한다(정지·워커·
     대기 이유·수리 상태가 거기 있다). 조각이라 행 몸통은 빈 자리다 — 브라우저가 옛 몸통을 옮겨 심는다. 함수 안 import 는
     순환 회피다(merge_queue 가 이 모듈을 부른다). 못 그리면 「머지 진행을 못 읽었다」 띠 하나(4초마다 다시 받는다)."""
     try:
         import merge_queue
-        return merge_queue.live_slot_html(conn, now, token=token)
+        return merge_queue.live_slot_html(conn, now, token=token, line=line)
     except Exception as e:                                  # noqa: BLE001 — 요약 하나가 화면을 죽이면 안 된다
         return _slot("queue", err_html(e), True, now)
 
 
-_SOLO_KEYS = ("queue",)                # 이슈 id 없이 쪽에 하나뿐인 자리(옛 「지금」 자리 `now` 는 #20192 로 걷었다)
+def _line_wrap(inner, live, now):
+    """「갱신 끊김」 줄을 곁들인 `line` 자리 — 받기가 끊기면 `web/merge_band.js` 가 `.mq-live` 에 `is-stale` 를 단다."""
+    import merge_rows_view   # 지연 import — 머지 큐 그리기 모듈이 이 모듈을 부른다
+    return _slot("line", f'<div class="mq-live" data-mplive>{merge_rows_view.stale_line()}{inner}</div>', live, now)
+
+
+def line_unread(now=None):
+    """줄 자료를 못 읽었거나 못 그린 때의 자리 — 블록만 「못 읽음」이고 4초마다 다시 받는다."""
+    import line_view
+    return _line_wrap(line_view.block_html(None, now=_now_epoch(now)), True, now)
+
+
+def line_slot(conn, *, asked=0, user_id=None, now=None, line=...):
+    """머지 큐 맨 위 「무거운 시험 줄」 자리(이슈 #2669). `asked` 는 주소로 온 이슈(`#line-<이슈>`), `user_id` 는 부른 쪽이
+    아는 사람(`auth.acting_user()`)이고 `next_action.reader` 에 넘긴다. 그 함수는 지금 이 값을 보지 않고 개인 사람 하나를 고른다(열람을
+    적는 `next_action.record_view` 와 같은 규칙) — 누가 열었든 그 사람이 방금 연 이슈를 표시한다.
+    도는 것이나 기다림이 있거나 못 읽었으면 4초, 아니면 30초. 읽기나 그리기가 터져도 화면은 선다. `line` 은 부른 쪽이 이미 읽은
+    `linestate.safe` 의 것이다(None 이면 못 읽음) — 안 넘기면 여기서 읽는다."""
+    try:
+        import line_view   # 지연 import — 순환 피하기
+        import linestate
+        import merge_queue
+        import next_action
+        epoch = _now_epoch(now)
+        if line is ...:
+            line = linestate.safe(conn, epoch)
+        mine, ended = asked, None
+        if line is not None:
+            try:
+                mine = linestate.mine(conn, line, next_action.reader(conn, user_id), epoch, asked)
+            except Exception as e:                          # noqa: BLE001 — 표시 하나가 블록을 지우면 안 된다
+                print(f"merge_band.line_slot: 표시할 이슈를 못 골랐다({type(e).__name__}: {e})", file=sys.stderr)
+            if asked and not any(asked in r["issue_ids"] for r in line["running"] + line["waiting"]):
+                ended = linestate.ended(conn, asked, epoch)
+        inner = line_view.block_html(line, only=merge_queue.lane_scope() or "", mine=mine, asked=bool(asked), ended=ended,
+                                     now=epoch)
+        live = line is None or bool(line["running"] or line["waiting"])
+    except Exception as e:                                  # noqa: BLE001 — 블록 하나가 화면을 죽이면 안 된다
+        print(f"merge_band.line_slot: 줄을 못 그렸다({type(e).__name__}: {e})", file=sys.stderr)
+        return line_unread(now)
+    return _line_wrap(inner, live, now)
+
+
+def _issue_no(raw):
+    """`mine` 값 → 이슈 번호. 십진수 9자리까지만 받고 그 밖은 0."""
+    s = str(raw or "")
+    return int(s) if s.isdecimal() and len(s) <= 9 else 0
+
+
+_SOLO_KEYS = ("queue", "line")         # 이슈 id 없이 쪽에 하나뿐인 자리(옛 「지금」 자리 `now` 는 #20192 로 걷었다)
 
 
 def parse_keys(raw):
-    """`k` 값들 → 중복 없는 [(자리, 이슈 id | None)] — `head:<n>`·`panel:<n>`·`queue` 만, `KEYS_MAX` 개까지."""
+    """`k` 값들 → 중복 없는 [(자리, 이슈 id | None)] — `head:<n>`·`panel:<n>`·`queue`·`line` 만, `KEYS_MAX` 개까지."""
     out = []
     for k in raw or ():
         k = str(k).strip()
@@ -353,9 +433,9 @@ def parse_keys(raw):
     return out
 
 
-def render_fragment(raw_keys, token, now=None):
+def render_fragment(raw_keys, token, now=None, mine=0, user_id=None):
     """`GET /merge/bands?k=…` — 쪽에 보이는 띠 자리들을 한 번에 다시 그린다(구현자 검토 12~14). 뿌리
-    `<div class="mp-batch">` 아래 자리마다 `.mp-slot[data-mpk]` 하나다. DB 를 못 열면 자리마다 못 읽음 띠."""
+    `<div class="mp-batch">` 아래 자리마다 `.mp-slot[data-mpk]` 하나다. DB 를 못 열면 자리마다 못 읽음 띠. `mine`·`user_id` 는 `line` 자리의 것이다."""
     keys = parse_keys(raw_keys)
     if not keys:
         return '<div class="mp-batch"></div>'
@@ -363,10 +443,15 @@ def render_fragment(raw_keys, token, now=None):
         conn = tracker.connect()
     except Exception as e:                                  # noqa: BLE001
         return ('<div class="mp-batch">' + "".join(
-            _slot(p if p in _SOLO_KEYS else f"{p}:{i}", err_html(e), True, now) for p, i in keys) + "</div>")
+            line_unread(now) if p == "line" else _slot(p if p in _SOLO_KEYS else f"{p}:{i}", err_html(e), True, now)
+            for p, i in keys) + "</div>")
     try:
-        out = [queue_slot(conn, token=token, now=now) if p == "queue" else
-               issue_slot(conn, i, place=p, token=token, now=now)
+        read, line = {}, line_reader(conn, now)                 # 자리 여럿이 같은 시험 줄을 그린다 — 한 번만 읽는다
+        if {"queue", "line"} <= {p for p, _i in keys}:
+            read["line"] = line()
+        out = [queue_slot(conn, token=token, now=now, **read) if p == "queue" else
+               line_slot(conn, asked=_issue_no(mine), user_id=user_id, now=now, **read) if p == "line" else
+               issue_slot(conn, i, place=p, token=token, now=now, read=line)
                for p, i in keys]
     finally:
         conn.close()

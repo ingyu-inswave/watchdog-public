@@ -58,6 +58,24 @@ while True:
 c.commit()
 """
 
+# 콘솔 대신 서는 것. 작업자가 부르는 주소는 어디에도 없는 주소라, 답이 오면 다리의 소켓으로 온 것이다.
+CONSOLE = """
+import http.server
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"console " + self.path.encode())
+web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+print("port", web.server_address[1], flush=True)
+web.serve_forever()
+"""
+COMMAND = """
+import config, owner
+url = config.sitecfg.get("console.url")
+print(owner.pc_name(), config.console_opener(url).open(url + "/x", timeout=20).read().decode())
+"""
+
 
 class Stage:
     """장면들이 함께 쓰는 한 벌."""
@@ -77,7 +95,12 @@ class Stage:
         for n in WORKERS:
             self.own(self.w[n], False, GEN)
             os.mkdir(self.w[n].path(".watchdog/run"), 0o700)    # 첫 이음이 폴더를 만드는 길은 `new` 가 본다
-        self.link = {n: lab.bridge(self.tower, n) for n in WORKERS}
+        web = self.tower.spawn(self.tower.py_argv(CONSOLE), "console")
+        vpc.wait(lambda: web.text().startswith("port "), 30, "콘솔 대신 서는 것")
+        port = web.text().split()[1]
+        self.tower.write(".watchdog/site.toml", f'[console]\nbind = "127.0.0.1"\nport = {port}\n')
+        self.w["w2"].write(".watchdog/site.toml", f'[console]\nurl = "http://198.51.100.7:{port}"\n')
+        self.link = {n: lab.bridge(self.tower, n, errand=n == "w2") for n in WORKERS}       # 부탁은 w2 만 — 나머지에 새것이 안 생기나 본다
         for b in self.link.values():
             b.until(pclink.LINKED)
         self.writers = {}
@@ -113,6 +136,25 @@ class Stage:
         self.lab.wires[n].lose_answers()
 
     # 장면
+
+    def permit(self):
+        """w2 의 허가가 몇 초 묵었나."""
+        with open("/proc/uptime", encoding="ascii") as f:
+            up = float(f.read().split()[0])
+        boot, at = self.w["w2"].read(".watchdog/run/work-permit").split()
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+            assert boot == f.read().strip()
+        return up - int(at)
+
+    def commands(self):
+        """w2 의 명령이 콘솔에 닿고 허가가 새로워지나. 부탁을 안 켠 작업자에는 아무것도 안 생긴다."""
+        w2 = self.w["w2"]
+        assert w2.py(COMMAND) == "w2 console /x"
+        vpc.wait(lambda: w2.exists(".watchdog/run/work-permit") and self.permit() < 3 * pclink.PULSE_SEC, 30, "w2 의 허가")
+        run = os.listdir(w2.path(".watchdog/run"))
+        assert len([f for f in run if f.startswith("console.")]) == 2, run        # 링크와 지금 소켓
+        for n in ("w1", "w4"):
+            assert not {"work-permit", "pc-name", "console.sock"} & set(os.listdir(self.w[n].path(".watchdog/run"))), n
 
     def restarts(self):
         """넷이 쓰는 동안 문을 거듭 죽이고, 문은 커밋했는데 그 답이 망에서 사라지게도 한다."""
@@ -207,6 +249,7 @@ class Stage:
         sec = time.monotonic() - t0
         assert "database is locked" in p.text(), p.text()
         self.link["w2"].until(pclink.CUT, sec=QUIET + LATE)
+        assert self.permit() > QUIET - 2 * pclink.PULSE_SEC, "끊긴 동안 허가가 새로워졌다"
         other.join(60)
         assert got.get("sec", 99) < QUIET + LATE, f"다른 작업자가 쓴 때: {got}"
         wire.restore()                  # 여기까지 모두 망이 죽은 채로 풀렸다
@@ -318,11 +361,12 @@ def _play():
         s.frozen, s.others_done = threading.Event(), threading.Event()
         jump = [p for p in s.link["w4"].tree() if f"-W [127.0.0.1]:{lab.wires['w4'].port} w1".split() == _args(p)[-3:]]
         s.told["jump"] = len(jump)
+        scene("commands", s.commands)
         scene("restarts", s.restarts)
         s.w["w3"].kill()                # 쓰는 가운데 전원이 나간다
         got.update(lab.together({n: getattr(s, n) for n in ("dead", "others", "freeze", "silent", "strangers", "key")}))
         marks["wide"] = round(time.monotonic() - t0, 1)
-        got.update(lab.together({n: getattr(s, n) for n in ("ledger", "local")}))
+        got.update(lab.together({"ledger": s.ledger, "local": s.local, "commands-again": s.commands}))
         s.told["marks"] = marks
         tails = lab.tails() if any(got.values()) else ""
     s.told["whole"] = round(time.monotonic() - t0, 1)
@@ -381,6 +425,11 @@ def test_an_old_or_unknown_console_is_refused(play):
 def test_a_worker_is_reached_through_another(play):
     """w4 는 w1 을 거친 ssh 하나로만 이어져 있고, 그 길로 쓴다."""
     assert play("restarts", "others")["jump"] == 1
+
+
+def test_a_command_on_a_worker_reaches_the_console_and_the_permit_renews(play):
+    """진짜 sshd 의 강제 명령 열쇠로도 콘솔의 소켓이 놓이고, 망이 말없이 끊겼다 이어진 뒤에도 그대로다."""
+    play("commands", "commands-again")
 
 
 def test_the_key_opens_only_what_it_says(play):

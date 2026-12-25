@@ -151,6 +151,25 @@ def _frozen(d):
     return {k: tuple(v) for k, v in d.items()}
 
 
+_NUMS = ()          # 0부터 차례로 든 번호 — 표마다 같은 번호를 새로 만들지 않고 이 한 벌을 나눠 쓴다
+
+
+def _nums(n):
+    """0..n-1 이상이 든 번호 튜플(이슈 #20670). 표 여섯이 항목 35만 개의 번호를 저마다 새로 만들면 정수만 100MB 였다. 모자라면 뒤를
+    이어 붙인 새 튜플로 바꿔 끼운다 — 두 스레드가 함께 늘려도 값이 같아 잠그지 않는다. 다시 지은 색인도 같은 번호를 쓴다."""
+    global _NUMS
+    t = _NUMS
+    if len(t) < n:
+        t = _NUMS = t + tuple(range(len(t), n))
+    return t
+
+
+def _lower(s):
+    """소문자 이름 — 이미 소문자면 같은 객체를 낸다(`str.lower` 는 늘 새로 만든다, 이슈 #20670)."""
+    l = s.lower()
+    return s if l == s else l
+
+
 def _iter_bits(x):
     """큰 정수의 켜진 비트 번호를 오름차순으로."""
     if not x:
@@ -337,7 +356,8 @@ class Segment:
         n = self.n = len(its)
         names = self._names = tuple([it.name for it in its])
         self._keys = tuple([it.key for it in its])
-        lows = self._low = tuple([s.lower() for s in names])
+        lows = self._low = tuple([_lower(s) for s in names])
+        nums = _nums(n)
         self._heads = [None] * n
 
         chars, first, hump, kinds, subs, pairs = {}, {}, {}, {}, {}, {}
@@ -345,7 +365,7 @@ class Segment:
         copy = [False] * n
         cps = self.copy_places
         hfind = _HUMP.findall
-        for i, it in enumerate(its):
+        for i, it in zip(nums, its):
             l = lows[i]
             for c in set(l):
                 chars.setdefault(c, []).append(i)
@@ -380,7 +400,7 @@ class Segment:
         self.partner_of = partner_of
         self.copy_bits = _bits([i for i in range(n) if copy[i]], n)
 
-        srt = sorted(range(n), key=lows.__getitem__)
+        srt = sorted(nums[:n], key=lows.__getitem__)
         self._slow = tuple([lows[i] for i in srt])
         self._sid = tuple(srt)
         self._bitcache = {}
@@ -426,7 +446,7 @@ class Segment:
         t = self._dirs
         if t is None:
             groups, odd = {}, []
-            for i, it in enumerate(self.items):
+            for i, it in zip(_nums(self.n), self.items):
                 d = _dirpart(it.path, self._low[i])
                 groups.setdefault(d, []).append(i)
                 if (it.path or "").endswith("/"):
@@ -445,7 +465,7 @@ class Segment:
         t = self._cho
         if t is None:
             t, by = [], {}
-            for i, s in enumerate(self._names):
+            for i, s in zip(_nums(self.n), self._names):
                 if _HANGUL.search(s):
                     cs = hangul.chosung(s)
                     for c in set(cs):
@@ -479,7 +499,7 @@ class Segment:
         t = self._bylen
         if t is None:
             t = {}
-            for i, l in enumerate(self._low):
+            for i, l in zip(_nums(self.n), self._low):
                 t.setdefault(len(l), []).append(i)
                 dot = l.rfind(".")
                 if dot > 0:
@@ -493,7 +513,7 @@ class Segment:
         t = self._by_path
         if t is None:
             t, acts = {}, []
-            for i, it in enumerate(self.items):
+            for i, it in zip(_nums(self.n), self.items):
                 p = scope_path(it)
                 if p is not None:
                     t.setdefault(p, []).append(i)
@@ -632,6 +652,7 @@ class NameIndex:
         # (이름, 크기) 사본 묶음 — 둘 이상인 것만(결정 52). 지을 때는 번호 → 묶음(`_gid`)과 묶음 → 열쇠(`_gkeys`)만 두고
         # 구성원은 처음 쓸 때 조각들에서 모은다(`_members`). 조각 둘 이상에 걸친 열쇠는 해시를 품은 열쇠 집합의 교집합으로 찾는다
         self._gid = gid = {}
+        nums = _nums(p)                 # 전역 번호도 같은 한 벌에서 집는다
         self._gkeys = gkeys = []
         self._gmembers = {}
         fsegs = self._fsegs = [(s, o) for s, o in live if s.size_groups]
@@ -648,7 +669,7 @@ class NameIndex:
                 g = len(gkeys)
                 gkeys.append(k)
                 for j in ids:
-                    gid[o + j] = g
+                    gid[nums[o + j]] = g
         if cross:
             gno = {}
             for s, o in fsegs:
@@ -659,7 +680,7 @@ class NameIndex:
                         g = gno[k] = len(gkeys)
                         gkeys.append(k)
                     for j in sg[k]:
-                        gid[o + j] = g
+                        gid[nums[o + j]] = g
         # 접기 짝: edge .java·.xml 파일 → 같은 경로의 타입(이름 = 파일 줄기)·화면 항목(결정 13). 짝 후보 가운데
         # 전역 순서로 첫째 — 조각 안에서는 로컬 순서로 첫째, 조각을 건너면 그 가운데 전역 순서가 앞인 것
         self._fold = {}

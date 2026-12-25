@@ -6,6 +6,9 @@
 - **작업자는 제 거울 폴더 안만 쓴다.** 자리의 칸마다 검사하고 가는 길의 심링크는 따라가지 않는다.
 - **「없다」는 `ENOENT` 뿐이다.** 그 밖의 못 읽음은 「모른다」다 — `mirror/` 를 못 훑으면 `Unreadable`, PC 하나를 못 읽으면 그 PC 만 모른다.
 - `mirror/` 가 없으면 읽는 함수는 아무것도 안 만들고 `stat` 한 번으로 끝난다.
+- **크기에 한도가 있다** — PC 마다 `LIMIT_BYTES`, 디스크에는 `FREE_PART` 를 남긴다(loopback 도 같다). `trim` 은 `KEEP_SEC` 넘게 안 바뀐 것
+  가운데 안 도는 이슈의 증거와 임시 자리를 먼저, 끝난 세션의 기록을 그다음 지우고, 그래도 넘으면 `Sink` 가 큰 갈래(`BULK`)를 안 받는다.
+  안전 막이라 설정이 아니다.
 
 표준 라이브러리와 `wdhome` 만 싣는다."""
 import collections
@@ -34,6 +37,7 @@ PATH_LEN_MAX, NAME_BYTES_MAX = 1024, 255
 FORGET_TRIES = 5
 ROWS_MAX = 4096                 # 산 목록 한 벌의 행 — 이보다 길면 통째로 안 받는다(잘라 받으면 빠진 세션이 「끝났다」로 읽힌다)
 TEXT_MAX = 1000                 # 산 행의 글 한 칸
+PLACES_MAX = 1000               # 산 목록의 머리가 나르는 폴더(`places`)
 FACTS_MAX = 8 << 20             # 사실 한 벌의 바이트
 MISS_MAX = 1 << 20              # `run/mirror-miss.jsonl` 이 이보다 크면 `.1` 로 밀어낸다 — 화면마다 적힐 수 있다
 
@@ -52,9 +56,25 @@ _WRITE = os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC
 _PATH_ERRNO = frozenset((errno.ELOOP, errno.ENOTDIR, errno.EISDIR, errno.ENAMETOOLONG, errno.EEXIST))
 _FULL_ERRNO = frozenset((errno.ENOSPC, errno.EDQUOT))
 
+LIMIT_BYTES = 60 << 30          # PC 하나의 거울
+FREE_PART = 0.10                # 거울이 선 디스크에 남기는 몫
+KEEP_SEC = 14 * 86400           # 이 안의 것은 feeder 가 다시 보낸다(`feeder.SWEEP_DAYS`) — 안 지운다
+SPARE_BYTES = 3 << 30           # 정리가 한도 아래로 더 비우는 몫 — 다음 정리까지 받을 자리
+RESUME_BYTES = 64 << 20         # 멈춘 뒤 이만큼 비어야 다시 받는다 — 문턱에서 켜졌다 꺼졌다 하지 않게
+ROOM_SEC, ROOM_FULL_SEC = 600, 30       # 거울의 크기를 다시 재는 사이 — 받는 때, 멈춘 때
+TRIM_SEC, RETRY_SEC = 86400, 3600      # 정리의 사이, 던진 뒤 다시 하기까지
+_ISSUE = re.compile(r"#([0-9]+)\b")      # 세션 이름의 이슈 — `feeder._ISSUE` 와 같다
+# 이슈의 증거와 임시 자리 폴더 — `consolecopy._issue_dirs` 와 같다
+_ISSUE_DIRS = {"proof": re.compile(r"([0-9]+)(?:-.*)?", re.S), "scratch": re.compile(r"i([0-9]+)")}
+BULK = frozenset(("projects", "tasks", "proof", "scratch"))     # 자리가 없으면 안 받는 갈래. 나머지는 작고, 끊기면 화면이 거짓이 된다
+_TRIMMED = ".trimmed"           # 마지막으로 정리한 때(수정 시각)
+
+# removed: 지운 `(pc, sid 또는 #이슈, 바이트)` · skipped: 손을 안 댄 PC → 까닭
+Trimmed = collections.namedtuple("Trimmed", "removed skipped")
+
 # rows: 산 행(모르면 마지막 값, 한 번도 못 읽었으면 None) · age: 마지막으로 들은 뒤 초(파일이 없으면 None) · boot: 부팅 번호
 Live = collections.namedtuple("Live", "pc rows age lost boot")
-_Heard = collections.namedtuple("_Heard", "rows boot sids bgs")
+_Heard = collections.namedtuple("_Heard", "rows boot sids bgs places")
 
 _live = {}          # live.json 경로 → (파일 지문, _Heard 또는 None, 깨졌나)
 _index = {}         # <PC>/projects 경로 → (폴더 지문, {sid: [기록 경로]})
@@ -208,14 +228,16 @@ class Sink:
     """PC 하나의 말을 받아 적는다. `say(dict)` 로 답한다. 한 스레드에서만 부른다.
 
     `bytes` 받은 바이트의 합 · `errors` 버린 말의 수 · `why` 지금 못 받거나 못 적는 까닭(없으면 빈 글).
-    못 적는 까닭은 산 목록을 다시 적을 수 있을 때 지우고, 그때까지 산 목록을 들은 것으로 안 친다."""
+    못 적는 까닭은 산 목록을 다시 적을 수 있을 때 지우고, 그때까지 산 목록을 들은 것으로 안 친다.
+    한도에 차서 큰 갈래를 안 받는 것은 `why` 에만 든다 — 산 목록은 서서 그 PC 는 아는 PC 다. 자리가 나면 저절로 다시 받는다."""
 
     def __init__(self, pc, say):
         if not isinstance(pc, str) or not _PC.fullmatch(pc):
             raise ValueError(f"PC 이름의 꼴이 아니다: {pc!r}")
         self.pc, self.say = pc, say
         self.bytes = self.errors = self._acked = 0
-        self._disk = self._down = ""
+        self._disk = self._down = self._full = ""
+        self._used, self._measure = None, 0.0       # 이 PC 거울의 크기와 다시 잴 때
         self._odd = {}              # 꼴이 틀려 버리거나 고친 것 — 산 목록은 빈 글, 사실은 세션 번호 → 까닭
         self._puts = {}             # 자리 → [임시 이름, 적은 바이트, 전체]
         self._need = 0              # 자리가 없어 못 적은 가장 큰 파일
@@ -231,7 +253,30 @@ class Sink:
 
     @property
     def why(self):
-        return self.stopped or next(iter(self._odd.values()), "")
+        return self.stopped or self._full or next(iter(self._odd.values()), "")
+
+    def _room(self, n):
+        """큰 갈래를 `n` 바이트 더 받을 자리 → 못 받는 까닭(자리가 있으면 빈 글). 멈춘 동안은 다시 잴 때까지 그대로다."""
+        now, was = time.monotonic(), self._full
+        if was and now < self._measure:
+            return was
+        if self._used is None or now >= self._measure:
+            self._used = _size(self._base())
+            self._measure = now + ROOM_SEC
+        need = max(n, RESUME_BYTES) if was else n
+        free, total = _disk_free()
+        if self._used + need > LIMIT_BYTES:
+            self._full = f"거울이 {LIMIT_BYTES / (1 << 30):g}GB 에 차서 기록을 안 받는다"
+        elif free - need < total * FREE_PART:
+            self._full = f"디스크 남은 몫이 {FREE_PART:.0%} 아래라 기록을 안 받는다"
+        else:
+            self._full = ""
+        if self._full:
+            self._measure = now + ROOM_FULL_SEC
+            if not was:                 # 지울 것이 있으면 다음 배치 차례에 지운다
+                with contextlib.suppress(OSError):
+                    os.unlink(os.path.join(root(), _TRIMMED))
+        return self._full
 
     def take(self, head, data):
         """말 하나. 어떤 `head`·`data` 가 와도 던지지 않는다(`say` 가 던지는 것은 올라간다). 틀린 것은 그 말만 버리고, 버리거나 못 적은
@@ -375,11 +420,15 @@ class Sink:
             st = None if dfd is None else _regular(dfd, name)
             if at != (st.st_size if st else 0):
                 return self._at(head["f"], dfd, name, st)
+        if parts[0] in BULK and (why := self._room(len(data))):
+            return self._refused("add", head, why)
         with self._dir(parts, True) as (dfd, name):
             fd = os.open(name, _WRITE | os.O_CREAT, 0o600, dir_fd=dfd)
             try:
                 _write(fd, data, at)
                 os.utime(fd, ns=(mtime, mtime))
+                if self._used is not None:
+                    self._used += len(data)
             except OSError:
                 if st is None and not os.fstat(fd).st_size:     # 이름만 섰다 — 두면 「모른다」가 「빈 대화」로 읽힌다
                     os.unlink(name, dir_fd=dfd)
@@ -404,6 +453,8 @@ class Sink:
         if at == 0:
             self._abandon(f)
         put = self._puts.get(f)
+        if not put and parts[0] in BULK and (why := self._room(size)):     # 받기 시작한 것은 마저 받는다
+            return self._refused("put", head, why)
         if (at and (not put or put[1:] != [at, size])) or at + len(data) > size:
             self._abandon(f)
             raise _Bad("조각이 어긋났다")
@@ -426,6 +477,8 @@ class Sink:
                     return
                 os.replace(put[0], name, src_dir_fd=dfd, dst_dir_fd=dfd)
                 del self._puts[f]
+                if self._used is not None and parts[0] in BULK:
+                    self._used += size
                 self._fresh(parts)
         except (OSError, ValueError):
             self._abandon(f)
@@ -479,7 +532,10 @@ class Sink:
         for f in list(self._left):
             with contextlib.suppress(OSError, _Bad):
                 self._on_drop({"f": f}, b"")
-        key = json.dumps([rows, boot], sort_keys=True)
+        if self._full:
+            self._room(0)               # 기록이 안 와도 자리가 난 것을 안다
+        at = {k: d[k] for k in ("repos", "trust") if _folders(d.get(k)) is not None}
+        key = json.dumps([rows, boot, at], sort_keys=True)
         with self._dir(["live.json"], True) as (dfd, name):
             st = _regular(dfd, name)
             if self._disk:
@@ -488,7 +544,7 @@ class Sink:
                 os.utime(name, dir_fd=dfd, follow_symlinks=False)      # 「마지막으로 들은 때」
                 self._disk, self._down, self._need = "", "", 0
                 return
-        body = {"v": 1, "pc": self.pc, "rows": rows, "boot": boot, "at": time.time()}
+        body = {"v": 1, "pc": self.pc, "rows": rows, "boot": boot, "at": time.time(), **at}
         self._replace(["live.json"], json.dumps(body).encode())
         self._last = (key, os.lstat(os.path.join(self._base(), "live.json")).st_ino)
         self._disk, self._down, self._need = "", "", 0
@@ -571,7 +627,14 @@ def _parse_live(path):
         raise _Bad("산 목록의 꼴이 아니다")
     rows = tuple(r for r, _why in map(_row, rows) if r is not None)       # `Sink` 가 이미 봤지만 옛 코드가 적은 거울도 있다
     ids = [frozenset(r[k] for r in rows if isinstance(r.get(k), str) and r[k]) for k in ("sid", "bg")]
-    return _Heard(rows, boot, *ids)
+    return _Heard(rows, boot, *ids, (_folders(d.get("repos")), _folders(d.get("trust"))))
+
+
+def _folders(v):
+    """산 목록의 머리에 실린 폴더들, 없거나 꼴이 아니면 None(모른다)."""
+    if not isinstance(v, list) or len(v) > PLACES_MAX or not all(isinstance(p, str) and p == text(p) for p in v):
+        return None
+    return frozenset(v)
 
 
 def _heard(pc):
@@ -607,6 +670,13 @@ def live(pc):
     got, mtime, gone = _heard(pc)
     return Live(pc, None if got is None else [dict(r) for r in got.rows],
                 None if mtime is None else time.time() - mtime, gone, got.boot if got else "")
+
+
+def places(pc):
+    """그 PC 에 있는 등록 저장소의 폴더와 그 가운데 Claude 가 신뢰하는 폴더 → `(집합, 집합)`. 등록 표에 적힌 글자 그대로다. 그 PC 가 못 읽었거나
+    아직 안 알려 왔거나(옛 코드의 feeder) 거울을 못 읽었으면 그 자리가 None 이다 — 「없다」가 아니다. 새것인지는 `live` 가 말한다."""
+    got = _heard(pc)[0] if _PC.fullmatch(pc) else None
+    return (None, None) if got is None else got.places
 
 
 def lost():
@@ -796,3 +866,219 @@ def forget(pc):
             time.sleep(0.05)
     _live.pop(os.path.join(d, "live.json"), None)
     _index.pop(os.path.join(d, "projects"), None)
+
+
+# ── 크기 ───────────────────────────────────────────────────────────────────
+
+def _raise(e):
+    if not isinstance(e, FileNotFoundError):    # 훑는 새에 `Sink` 가 걷은 폴더는 없는 것이다
+        raise e
+
+
+def _files(top):
+    """`top` 아래 파일의 `(칸들, 경로, stat)`. 없으면 빈 것, 못 읽는 것이 있으면 `OSError`. 심링크는 안 따라간다."""
+    if not os.path.lexists(top):
+        return
+    for base, _, names in os.walk(top, onerror=_raise):
+        for n in names:
+            p = os.path.join(base, n)
+            try:
+                st = os.lstat(p)
+            except FileNotFoundError:
+                continue
+            yield os.path.relpath(p, top).split(os.sep), p, st
+
+
+def _size(d):
+    """폴더의 바이트. 못 읽는 것은 빠진다."""
+    total = 0
+    for base, _, names in os.walk(d):
+        for n in names:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(base, n)).st_size
+    return total
+
+
+def _disk_free():
+    """거울이 선(설) 디스크의 `(남은 바이트, 전체)`."""
+    d = root()
+    u = shutil.disk_usage(d if os.path.isdir(d) else os.path.dirname(d))
+    return u.free, u.total
+
+
+def _session_files(base):
+    """PC 하나의 거울에서 세션마다의 파일 → `{sid: [(경로, stat)]}` — 기록과 그 하위, 작업 출력, 사실, 상태 줄."""
+    out = {}
+    for kind in ("projects", "tasks", "facts", "statusline"):
+        for parts, p, st in _files(os.path.join(base, kind)):
+            if kind in ("facts", "statusline"):
+                sid = parts[0][:-5] if len(parts) == 1 and parts[0].endswith(".json") else ""
+            elif len(parts) > 2:
+                sid = parts[1]
+            else:
+                sid = parts[1][:-6] if kind == "projects" and len(parts) == 2 and parts[1].endswith(".jsonl") else ""
+            if _ID.fullmatch(sid):
+                out.setdefault(sid, []).append((p, st))
+    return out
+
+
+def _jobs(base):
+    """거울의 잡 → `[(bg, 그 잡의 sid, 붙들 것인가, 수정 시각)]`. 답을 기다리는 잡은 feeder 가 아무리 묵어도 다시 보내고, 상태를 못 읽은 잡은
+    끝났는지 모른다 — 둘 다 붙든다."""
+    seen = {}
+    for parts, p, st in _files(os.path.join(base, "jobs")):
+        if len(parts) == 2:
+            seen.setdefault(parts[0], {})[parts[1]] = (p, st.st_mtime)
+    out = []
+    for bg, files in seen.items():
+        sid, held = "", False
+        if "state.json" in files:
+            try:
+                d = read_json(files["state.json"][0])
+                sid, held = d.get("sessionId"), d.get("state") == "blocked"
+            except (OSError, ValueError, AttributeError):
+                held = True
+        out.append((bg, sid, held, max(m for _, m in files.values())))
+    return out
+
+
+def _issue_files(base):
+    """PC 하나의 거울에서 이슈마다의 증거와 임시 자리 → `{이슈: [(경로, stat)]}`."""
+    out = {}
+    for kind, pat in _ISSUE_DIRS.items():
+        for parts, p, st in _files(os.path.join(base, kind)):
+            m = len(parts) > 1 and pat.fullmatch(parts[0])
+            if m:
+                out.setdefault(int(m[1]), []).append((p, st))
+    return out
+
+
+def _live_issues(rows):
+    """산 목록에서 도는 이슈들. 이름이 없는 행이 있으면 None — 어느 이슈인지 모른다. 예비 프로세스는 세션이 아니다."""
+    out = set()
+    for r in rows:
+        if r.get("spare"):
+            continue
+        if not r.get("name"):
+            return None
+        m = _ISSUE.match(r["name"])
+        if m:
+            out.add(int(m[1]))
+    return out
+
+
+def _issue_busy(got, n):
+    live = _live_issues(got.rows)
+    return live is None or n in live
+
+
+def _session_busy(got, sid):
+    return sid in got.sids or sid[:8] in got.bgs
+
+
+def _ended(pc, cutoff):
+    """그 PC 에서 `cutoff` 뒤로 안 바뀐 끝난 것 → `[(차례, 마지막으로 바뀐 때, pc, 이름, 파일, 도는지 보는 함수)]`. 차례는 이슈 폴더가 0, 세션이
+    1 이다. 산 목록을 모르면(다리가 끊겼다) `Unreadable` — 어느 것이 끝났는지 모르고, 그 PC 를 잃었으면 거울이 하나뿐인 사본이다."""
+    got, _, gone = _heard(pc)
+    if got is None or gone:
+        raise Unreadable(errno.EAGAIN, "산 목록이 안 와서 끝난 세션을 모른다")
+    base = os.path.join(root(), pc)
+    jobs = _jobs(base)
+    out = []
+    for n, files in _issue_files(base).items():
+        newest = max(st.st_mtime for _, st in files)
+        if newest < cutoff and not _issue_busy(got, n):
+            out.append((0, newest, pc, f"#{n}", files, lambda g, n=n: _issue_busy(g, n)))
+    for sid, files in _session_files(base).items():
+        mine = [j for j in jobs if j[0] == sid[:8] or j[1] == sid]
+        if _session_busy(got, sid) or any(held or bg in got.bgs for bg, _, held, _ in mine):
+            continue
+        newest = max([st.st_mtime for _, st in files] + [j[3] for j in mine])
+        if newest < cutoff:
+            out.append((1, newest, pc, sid, files, lambda g, sid=sid: _session_busy(g, sid)))
+    return out
+
+
+def _remove(pc, files, cutoff, busy):
+    """세션이나 이슈 하나의 파일을 지운다 → 지운 바이트. 훑은 새에 되살아났으면(산 목록, 새 수정 시각) 하나도 안 지운다."""
+    got, _, gone = _heard(pc)
+    if got is None or gone or busy(got):
+        return 0
+    base = os.path.join(root(), pc)
+    try:
+        if any(os.lstat(p).st_mtime >= cutoff for p, _ in files):
+            return 0
+    except OSError:
+        return 0
+    freed = 0
+    for p, st in files:
+        try:
+            os.unlink(p)
+        except OSError:
+            continue
+        freed += st.st_size
+        d = os.path.dirname(p)
+        floor = 1 if os.path.relpath(p, base).split(os.sep)[0] in _ISSUE_DIRS else 2
+        while len(os.path.relpath(d, base).split(os.sep)) > floor:     # 갈래와 프로젝트 폴더는 둔다 — `Sink` 가 막 만든 것일 수 있다
+            try:
+                os.rmdir(d)
+            except OSError:
+                break
+            d = os.path.dirname(d)
+    now = time.time_ns()
+    with contextlib.suppress(OSError):          # 읽는 쪽이 다시 훑게(`Sink._bump`)
+        os.utime(os.path.join(base, "projects"), ns=(now, now), follow_symlinks=False)
+    return freed
+
+
+def trim(now=None):
+    """거울을 한도 안으로 — PC 마다 `LIMIT_BYTES`, 디스크에 `FREE_PART`(각각 `SPARE_BYTES` 를 더 비운다). `KEEP_SEC` 넘게 안 바뀐 것 가운데
+    안 도는 이슈의 증거와 임시 자리를 먼저, 끝난 세션의 기록을 그다음, 오래된 것부터 지운다. 그 안의 기록은 feeder 가 다시 보내 안 지운다.
+    지운 이슈가 다시 돌면 feeder 가 다 다시 보낸다. 산 세션을 모르는 PC 는 손을 안 댄다."""
+    now = time.time() if now is None else now
+    done = Trimmed([], {})
+    try:
+        names = pcs()
+    except Unreadable as e:
+        done.skipped["mirror"] = str(e)
+        return done
+    if not names:
+        return done
+    over = {pc: _size(os.path.join(root(), pc)) - (LIMIT_BYTES - SPARE_BYTES) for pc in names}
+    free, total = _disk_free()
+    short = total * FREE_PART + SPARE_BYTES - free
+    found = []
+    for pc in names:
+        if over[pc] > 0 or short > 0:
+            try:
+                found += _ended(pc, now - KEEP_SEC)
+            except OSError as e:
+                done.skipped[pc] = e.strerror or str(e)
+    for _rank, _newest, pc, name, files, busy in sorted(found, key=lambda x: x[:4]):
+        if over[pc] > 0 or short > 0:
+            n = _remove(pc, files, now - KEEP_SEC, busy)
+            if n:
+                done.removed.append((pc, name, n))
+                over[pc] -= n
+                short -= n
+    return done
+
+
+def daily_trim(now=None):
+    """배치 tick 이 부른다 — 하루 한 번 `trim`. 받기를 멈춘 `Sink` 가 도장을 걷으면 다음 tick 에, `trim` 이 던졌으면 `RETRY_SEC` 뒤에 다시
+    한다. 거울이 없으면 아무것도 안 만든다."""
+    if not os.path.isdir(root()):
+        return None
+    now = time.time() if now is None else now
+    stamp = os.path.join(root(), _TRIMMED)
+    with contextlib.suppress(FileNotFoundError):
+        if 0 <= now - os.stat(stamp).st_mtime < TRIM_SEC:
+            return None
+    with open(stamp, "w"):
+        pass
+    again = now - TRIM_SEC + RETRY_SEC
+    os.utime(stamp, (again, again))             # 던지면 이 도장이 남는다
+    done = trim(now)
+    with contextlib.suppress(FileNotFoundError):     # 그새 걷힌 도장은 다시 안 세운다
+        os.utime(stamp, (now, now))
+    return done

@@ -372,7 +372,7 @@ def _merge_scene(conn, monkeypatch):
                             tags="wait:merge")
     launched = []
     monkeypatch.setattr(issues, "_auto_launch", lambda c, iid, opts, **kw: launched.append(iid) or "launched (가짜)")
-    monkeypatch.setattr(batch, "_wake_waiter_live", lambda c, iid, text: ("", "", ""))
+    monkeypatch.setattr(batch, "_wake_waiter_live", lambda c, iid, text, **_kw: ("", "", ""))
 
     def no_self(*a, **kw):
         raise AssertionError("받기 길이 머지된 남의 이슈 자신을 깨웠다")

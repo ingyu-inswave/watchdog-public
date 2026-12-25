@@ -10,6 +10,15 @@
 턴을 가르는 법. OpenCode 는 줄에 선 글과 하위 일꾼의 결과를 `idle` 없이 이어 돌린다. 앞의 답이 다 끝난 뒤(`finish` 가 `tool-calls` 가
 아니다) 온 글은 새 턴이고, 도구를 부르는 사이에 온 글은 같은 턴이다. 서버가 죽어 끊긴 턴은 다음 글이 올 때 OpenCode 가 그 답을
 `aborted` 로 닫는다. 이때는 끝 줄을 쓰지 않는다 — 새 턴이 열리면서 `transcript` 가 앞 턴을 끊긴 턴으로 읽는다.
+
+API 세션에는 터미널이 없다(이슈 #20643). 첫 글(세션을 띄운 글) 뒤에 받은 글은 모두 관제소가 넣은 것이라 `CONSOLE` 로 적는다 — Claude
+세션이 관제소의 글을 받을 때와 같은 꼴(`peer`, 이름 「관제소」)이라 화면이 「터미널에서 친 글」이나 내 글로 칠하지 않는다. 사람이 대화에서
+보낸 글은 표지(`transcript.MARK_RE`)로 먼저 가려 그대로 내 글이다.
+
+감독이 모델에게 한 말(`NOTES`, 이슈 #20643)은 `synthetic` 메시지로 들어오고 `metadata` 의 `NOTE_KEY` 칸으로 가린다. 모델이 읽은 글은 싣지
+않고 짧은 한 줄만 `DRIVER_NOTE` 로 적는다. 사람이 쓴 글로 보이지 않고 턴도 열지 않는다. 물음을 되돌린 말(`ask`)은 앞의 `idle` 을 지나 같은
+턴을 잇는다. 앞에서 끝내면 화면에 끝난 턴과 물음 없는 새 턴이 따로 선다. 줄은 뒤에 붙기만 하므로, 감독은 되돌릴지 정하기 전에는 끝 줄을
+쓰지 않는다(`sync` 의 `waiting`).
 """
 import contextlib
 import datetime
@@ -28,6 +37,7 @@ if _WD not in sys.path:
 import transcript  # noqa: E402
 
 _NS = uuid.UUID("6f0b1c52-20c6-4f37-9a3e-206370206370")
+CONSOLE = {"kind": "peer", "name": "관제소"}       # 띄운 글 뒤에 받은 글의 `origin`
 # OpenCode 의 도구 → (Claude 의 이름, {칸: Claude 의 칸}). 표에 없는 칸이 오면 이름과 입력을 그대로 둔다 — 화면은 Claude 의 이름이면
 # 아는 칸만 그리므로, 옮기면 그 칸이 안 보인다(예: `shell` 의 `workdir`)
 TOOLS = {
@@ -42,6 +52,9 @@ TOOLS = {
 }
 # 적으나 안 적으나 같은 값 — 옮길 칸이 없어도 버려도 된다
 _NOOP = {("grep", "literal"): False, ("grep", "caseSensitive"): True, ("glob", "hidden"): False}
+NOTE_KEY = "watchdog"
+NOTES = {"ask": "관제소가 세션을 한 번 되돌렸다. 대화 글로만 물어서 결정 카드로 올리라고 했다.",
+         "ctx": "관제소가 세션에 말했다. 맥락이 정한 선을 넘었으니 하던 일을 마무리하고 넘기라고 했다."}
 _READ_HEAD = re.compile(r"Read file .*, lines \d+-\d+.*\n")
 _READ_LINE = re.compile(r"^(\d+): ", re.M)
 _DATA_IMAGE = re.compile(r"data:(image/[\w.+-]+);base64,([A-Za-z0-9+/=]+)\Z")
@@ -114,6 +127,33 @@ def _usage(tokens):
     return {"input_tokens": inp, "cache_creation_input_tokens": write, "cache_read_input_tokens": read, "output_tokens": out + think}
 
 
+def note_kind(m):
+    """감독이 넣은 말이면 그 갈래(`NOTES` 의 이름), 아니면 빈 글. 상자가 흉내 낼 수 있으니 화면에는 정해 둔 글만 낸다."""
+    kind = _dict(m.get("metadata")).get(NOTE_KEY) if m.get("type") == "synthetic" else None
+    return kind if isinstance(kind, str) and kind in NOTES else ""
+
+
+def answer_text(m):
+    """답 메시지의 글."""
+    return "\n".join(_str(b.get("text")) for b in _blocks(m) if b.get("type") == "text")
+
+
+def size(messages):
+    """지금 맥락의 토큰 수 — 토큰을 센 마지막 답이 읽은 것과 쓴 것을 더한다. 센 답이 없거나 그 뒤에 대화를 줄였으면 모른다(None)."""
+    for m in reversed(messages):
+        if m.get("type") == "compaction" and m.get("status") != "failed":
+            return None
+        usage = _usage(m.get("tokens")) if m.get("type") == "assistant" else None
+        if usage:
+            return sum(usage.values())
+    return None
+
+
+def least(messages):
+    """토큰을 센 답들의 크기 가운데 가장 작은 것. 없으면 None. 선 이상이면 첫 답부터 한 번도 선 밑에 있은 적이 없는 세션이다."""
+    return min((sum(u.values()) for m in messages if m.get("type") == "assistant" and (u := _usage(m.get("tokens")))), default=None)
+
+
 def _result(name, state):
     """끝난 도구의 결과 → (`content`, 실패인가)."""
     parts = _blocks(state)
@@ -178,7 +218,9 @@ class _Lines:
         if at is None:
             return
         if kind == "user":
-            self.got(m, at, {"kind": "human"})
+            self.got(m, at, {"kind": "human"} if self.first else CONSOLE)
+        elif said := note_kind(m):
+            self.add("system", at, m["id"], "note", subtype=transcript.DRIVER_NOTE, content=NOTES[said])
         elif kind == "synthetic":
             self.got(m, at, {"kind": "task-notification"})
         elif kind == "assistant":
@@ -189,7 +231,7 @@ class _Lines:
             self.idle(m, at)
 
     def got(self, m, at, origin):
-        """받은 글과 하위 일꾼·뒤로 보낸 명령의 결과. 뒤의 것은 사람이 쓴 글로 안 보이게 `isMeta` 와 `task-notification` 을 단다."""
+        """받은 글과 하위 일꾼·뒤로 보낸 명령의 결과. 띄운 글이 아닌 것은 사람이 친 글로 안 보이게 `isMeta` 를 단다(Claude 의 `peer` 줄과 같다)."""
         mid = m["id"]
         if self.turn:
             done = self.turn.answered()
@@ -295,7 +337,12 @@ class _Lines:
 def lines(messages, *, sid, cwd, model_name):
     """메시지 목록 → 기록 줄(dict)들."""
     b = _Lines(sid, cwd, model_name)
-    for m in messages:
+    for i, m in enumerate(messages):
+        if m.get("type") == "idle" and m.get("outcome") == "succeeded":
+            # 다음 턴을 기다리던 다른 말이 되돌린 말보다 먼저 읽힐 수 있다
+            after = next((k for k in map(note_kind, messages[i + 1:i + 1 + len(NOTES)]) if k != "ctx"), "")
+            if after == "ask":
+                continue                      # 되돌린 턴이다. 이어 돈 끝에서 닫는다
         b.message(m)
     return b.rows
 

@@ -13,6 +13,7 @@ import time
 import pytest
 
 import claude_run
+import codeinbox
 import codesend
 import console
 import defaults
@@ -275,14 +276,21 @@ def test_card_answer_reaches_driver(fake, conn, monkeypatch):
                                                 "answers": {"A?": "a"}}]
 
 
-def test_code_mail_skips_driver_sessions(fake, tmp_path):
+def test_code_comment_targets_offer_driver_sessions_by_the_folder_of_their_row(fake, tmp_path, monkeypatch):
+    """이슈 #20643 — API 세션도 Claude 세션과 같은 자리에 선다. 주인을 못 물은 행만 빠진다."""
     _launch()
     row, = fake.live()
-    theirs = driver.agent_row(row)
-    mine = {"sid": "0a1b2c3d-0000-4000-8000-000000000000", "id": "0a1b2c3d", "name": "내것", "cwd": "/tmp", "pid": "1"}
-    theirs["cwd"] = "/tmp"
-    rows = codesend.targets("/tmp", [theirs, mine], {}, [theirs["id"]])
-    assert [r["bg"] for r in rows] == ["0a1b2c3d"]
+    wt, other = tmp_path / "wt", tmp_path / "other"
+    theirs = {**driver.agent_row(row), "cwd": str(wt)}
+    far = {**theirs, "sid": driver.new_sid(), "id": "ffffffff", "cwd": str(other)}
+    mine = {"sid": "0a1b2c3d-0000-4000-8000-000000000000", "id": "0a1b2c3d", "name": "내것", "cwd": str(wt), "pid": "1"}
+    rows = codesend.targets(str(wt), [theirs, mine, far], {}, [])
+    assert {r["bg"]: (r["why"], r["mode"]) for r in rows} == {
+        theirs["id"]: ("이 워크트리에서 도는 중", "session"), "0a1b2c3d": ("이 워크트리에서 도는 중", "session"), "ffffffff": ("다른 세션", "session")}
+    ended = codesend.targets(str(wt), [], {}, [], agents_all=[{**theirs, "pid": ""}])
+    assert [(r["bg"], r["mode"]) for r in ended] == [(theirs["id"], "resume")]
+    monkeypatch.setattr(fake, "owns", lambda x: (_ for _ in ()).throw(OSError("디스크")))
+    assert codesend.targets(str(wt), [theirs], {}, []) == []
 
 
 # ── 전하는 사이 닫힌 요청 ──────────────────────────────────────────────
@@ -540,25 +548,85 @@ def _basket(mode, sid):
                            "note": "고쳐라", "target": {"mode": mode, "sid": sid, "bg": sid[:8]}})
 
 
-@pytest.mark.parametrize("mode", ["session", "resume"])
-def test_code_mail_is_refused_for_driver_sessions(fake, monkeypatch, tmp_path, mode):
-    sid = _api_sid(fake)
-    monkeypatch.setattr(dispatch, "post_code_mail", lambda *a: pytest.fail("우편이 나갔다"))
-    agents_all = [{"sid": sid, "id": sid[:8], "cwd": str(tmp_path), "pid": ""}]
-    code, obj = codesend.send(_basket(mode, sid), agents=None, where={}, conn=None, launch=None,
-                              resume=lambda *a: pytest.fail("이어 띄웠다"), agents_all=agents_all)
-    assert code == 409 and "코드 코멘트" in obj["error"] and "API" in obj["error"]
+def _send(mode, sid, conn=None, agents_all=None, basket=None, resume=lambda *a, **k: pytest.fail("이어 띄웠다"), **kw):
+    return codesend.send(basket or _basket(mode, sid), agents=None, where={}, conn=conn, launch=None, resume=resume, agents_all=agents_all, **kw)
 
+
+@pytest.fixture
+def no_mail(monkeypatch):
+    monkeypatch.setattr(codeinbox, "post", lambda *a: pytest.fail("아무도 안 집을 우편이 쌓였다"))
+
+
+def test_code_comment_goes_straight_into_a_driver_session(fake, monkeypatch, no_mail):
+    sid = _api_sid(fake)
+    got = []
+    monkeypatch.setattr(fake, "send", lambda sock, text, **kw: got.append((sock, text)))
+    basket = _basket("session", sid)
+    basket["items"][0].update(snippet="return '{wd_bin}'", note="이름을 바꿔라")     # 관제소 코드의 자리표시는 채우지 않는다
+    code, obj = _send("session", sid, basket=basket)
+    assert (code, obj) == (200, {"ok": True, "mode": "session", "sid": sid, "mid": "", "note": "보냄"})
+    (sock, text), = got
+    assert sock == fake.session_row(sid[:8])["sock"]
+    assert "고쳐라" in text and "src/a.py:2-3" in text and "return '{wd_bin}'" in text and "이름을 바꿔라" in text
+    assert "같은 머신" not in text and "조각 전문" not in text and "뺐다" not in text
+
+
+def test_code_comment_that_may_have_landed_is_unknown_and_not_repeated(fake, monkeypatch, no_mail):
+    sid, sent = _api_sid(fake), []
+
+    def send(sock, text, **kw):
+        sent.append(text)
+        raise driver.Unsure("시한을 넘겼다")
+    monkeypatch.setattr(fake, "send", send)
+    code, obj = _send("session", sid)
+    assert code == 502 and obj["unsure"] is True and obj["error"].startswith("들어갔는지 모른다") and "mid" not in obj and len(sent) == 1
+    monkeypatch.setattr(fake, "send", lambda *a, **k: (_ for _ in ()).throw(driver.DriverError("닿지 못했다")))
+    code, obj = _send("session", sid)
+    assert code == 502 and "unsure" not in obj and "닿지 못했다" in obj["error"]
+
+
+def test_code_comment_to_a_rested_driver_session_is_what_wakes_it(fake, monkeypatch, tmp_path, no_mail):
+    sid = _api_sid(fake)
+    fake.stop(sid[:8])
+    code, obj = _send("session", sid)
+    assert code == 409 and "이어 띄우기" in obj["error"]
+    agents_all = [{"sid": sid, "id": sid[:8], "cwd": str(tmp_path), "pid": ""}]
+    basket = _basket("resume", sid)
+    basket["items"][0]["snippet"] = "return '{wd_bin}'"
+    got = []
+    monkeypatch.setattr(fake, "resume", lambda s, prompt, cwd: got.append((s, prompt)) or driver.Resumed(True, "이어 띄웠다", s[:8], ""))
+    code, obj = _send("resume", sid, agents_all=agents_all, basket=basket, resume=dispatch.resume_claude)
+    assert code == 200 and obj["mid"] == "" and got[0][0] == sid and "고쳐라" in got[0][1] and "return '{wd_bin}'" in got[0][1]
+    sessionchat._release_wake(sid, False)
+    monkeypatch.setattr(fake, "resume", lambda s, *a: driver.Resumed(False, "상자를 치운 세션이다", "", ""))
+    code, obj = _send("resume", sid, agents_all=agents_all, resume=dispatch.resume_claude)
+    assert code == 502 and "상자를 치운 세션이다" in obj["error"] and "mid" not in obj and "우편" not in str(obj)
+    assert sid not in sessionchat._waking
+
+
+@pytest.mark.parametrize("mode", ["session", "resume"])
+def test_code_comment_is_refused_when_the_driver_cannot_say(fake, monkeypatch, tmp_path, mode, no_mail):
+    sid = _api_sid(fake)
     monkeypatch.setattr(fake, "owns", lambda x: (_ for _ in ()).throw(OSError("디스크")))
-    code, obj = codesend.send(_basket(mode, sid), agents=None, where={}, conn=None, launch=None,
-                              resume=lambda *a: pytest.fail("이어 띄웠다"), agents_all=agents_all)
+    code, obj = _send(mode, sid, agents_all=[{"sid": sid, "id": sid[:8], "cwd": str(tmp_path), "pid": ""}])
     assert code == 409 and "디스크" in obj["error"]
 
 
-def test_code_mail_work_is_refused_for_driver_sessions(fake):
-    sid = _api_sid(fake)
-    with pytest.raises(work.Refused, match="API"):
-        dispatch.post_code_mail(sid, "전문", "짧게", {})
+def test_long_code_comment_drops_snippets_from_the_end_and_says_so(fake, monkeypatch, no_mail):
+    """이슈 #20643 — 상자 안에서는 전문 파일을 못 연다. 참조와 메모는 남기고 조각만 뒤에서 뺀다."""
+    sid, got = _api_sid(fake), []
+    monkeypatch.setattr(fake, "send", lambda sock, text, **kw: got.append(text))
+
+    def basket(n, snippet, note=""):
+        return codesend.clean({"items": [{"repo": "edge", "ref": "feat", "path": f"src/f{i}.py", "start": 1, "end": 2, "snippet": snippet,
+                                          "note": f"메모{i}" + note} for i in range(n)], "note": "", "target": {"mode": "session", "sid": sid}})
+    _code, obj = _send("session", sid, basket=basket(4, "가" * 3500))
+    text = got.pop()
+    assert obj["note"] == "글이 길어 뒤쪽 2곳의 코드 조각을 뺐다" and obj["note"] in text and len(text) <= codeinbox.CONTEXT_MAX
+    assert text.count("가" * 3500) == 2 and all(f"메모{i}" in text and f"src/f{i}.py" in text for i in range(4))
+    _code, obj = _send("session", sid, basket=basket(4, "x", "나" * 3000))
+    text = got.pop()
+    assert "잘랐다" in obj["note"] and obj["note"] in text and len(text) == codeinbox.CONTEXT_MAX
 
 
 def test_stray_session_is_recorded_with_its_driver(fake, monkeypatch):
@@ -717,7 +785,7 @@ def test_finished_session_state(fake):
     bg = _api_sid(fake)[:8]
     assert sessionlist.job_state(bg)["state"] == "working"
     assert bg not in {a["id"] for a in claude_run.finished(dispatch.agents_all())}
-    assert fake.stop(bg)[0]
+    assert fake.rest(bg)[0]
     job = sessionlist.job_state(bg)
     assert job["state"] == "done" and job["updatedAt"].endswith("Z")
     woke = sessionwake.job_state(bg)
@@ -906,15 +974,16 @@ def test_claude_answer_is_recorded_while_the_driver_is_broken(conn, broken, card
 
 # ── 사라진 API 세션, 한 세션만 읽기, 한 번 도는 세션, 일하는 중 ──
 
-def test_killed_session_is_cut_and_stopped_one_is_done(fake):
-    died, stopped = _api_sid(fake), _start_api(fake)
+def test_killed_stopped_and_rested_sessions_end_differently(fake):
+    died, stopped, rested = _api_sid(fake), _start_api(fake), _start_api(fake)
     s = _core().session(died)
     assert _core()._kill(s["pid"], s["proc_start"])
-    assert fake.stop(stopped[:8])[0]
+    assert fake.stop(stopped[:8])[0] and fake.rest(rested[:8])[0]
     assert sessionlist.ended_shape(sessionlist.job_state(died[:8])) == sessionlist.ENDED_CUT
-    assert sessionlist.ended_shape(sessionlist.job_state(stopped[:8])) == sessionlist.ENDED_DONE
+    assert sessionlist.ended_shape(sessionlist.job_state(stopped[:8])) == sessionlist.ENDED_STOPPED
+    assert sessionlist.ended_shape(sessionlist.job_state(rested[:8])) == sessionlist.ENDED_DONE
     rows = {r["sid"]: (r["pid"], r["state"]) for r in driver.live_rows(ended=True)}
-    assert rows == {died: (0, "working"), stopped: (0, "done")}
+    assert rows == {died: (0, "working"), stopped: (0, "stopped"), rested: (0, "done")}
 
 
 def test_job_state_reads_only_its_session(fake, monkeypatch):

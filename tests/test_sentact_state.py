@@ -220,6 +220,12 @@ def test_unsure_failure_is_not_called_undelivered():
     assert got["line"].startswith("들어갔는지 모름 · ")
 
 
+def test_far_unsure_reason_says_the_word_once():
+    """다른 PC 의 모름 까닭은 말풍선 줄에서 「들어갔는지」를 한 번만 말한다(이슈 #20676)."""
+    got = _look(_row(state="failed"), _lad("lost", why=f"{sessionchat.UNSURE_FAR}w1: 보낸 뒤에 끊겼다. 다시 닿으면 관제소가 확인해 이 줄을 고친다"))
+    assert got["line"] == "들어갔는지 모름 · w1: 보낸 뒤에 끊겼다. 다시 닿으면 관제소가 확인해 이 줄을 고친다"
+
+
 def test_given_to_temp_secretary():
     got = _look(_row(state="given"), _lad("given"))
     assert (got["line"], got["menu"]) == ("임시 조수에게 줌", BASE_MENU + ["open"])

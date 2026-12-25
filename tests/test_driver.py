@@ -122,7 +122,8 @@ def test_only_claude_without_plugins():
 def test_contract_shape(name, fake):
     d = driver.get(name)
     assert d.NAME == name and isinstance(d.FEATURES, frozenset)
-    assert [m for m in driver.METHODS if not callable(getattr(d, m, None))] == []
+    lacks = [m for m in driver.METHODS if not callable(getattr(d, m, None))]
+    assert lacks == (list(driver.NOT_CLAUDE) if name == "claude" else [])
     m = d.models()
     assert m.default in m.names and m.efforts
     assert driver.loaded() == ("claude", "api") and driver.others() == (fake,)
@@ -229,10 +230,63 @@ def _until(ok):
     assert ok()
 
 
+def test_short_is_required_of_a_plugin_driver():
+    class NoShort(Stub):
+        short = None
+    with pytest.raises(ValueError, match="메서드가 없다.*short"):
+        driver.check([("p", NoShort())])
+
+
+def _drive_with(on, default="claude"):
+    conn = tracker.connect()
+    try:
+        defaults.put(conn, "driver.on", on)
+        defaults.put(conn, "driver.default", default)
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("on, default, want", [
+    ("claude", "claude", ("claude", "haiku", "-")), ("both", "claude", ("claude", "haiku", "-")),
+    ("both", "api", ("api", "fake-small", None)), ("api", "claude", ("api", "fake-small", None))])
+def test_short_route_follows_the_session_rule(fake, on, default, want):
+    """Claude 로 가면 받은 값에 손대지 않는다 — argv 가 한 글자도 바뀌면 안 된다."""
+    _drive_with(on, default)
+    assert driver.short_route("haiku", "-") == want
+
+
+def test_short_route_leaves_claude_values_even_if_another_driver_has_that_name(fake, monkeypatch):
+    """haiku 는 Claude 의 세션 목록에 없다 — 세션처럼 `fit` 을 거치면 다른 구동기의 모델로 보고 갈아 끼운다."""
+    monkeypatch.setattr(fake, "models", lambda: driver.Models(("haiku",), ("low",), "haiku"), raising=False)
+    _drive_with("both")
+    assert driver.fit("claude", "haiku", None)[0] != "haiku"
+    assert driver.short_route("haiku", "-") == ("claude", "haiku", "-")
+
+
+def test_short_route_steps_the_effort_down_to_what_the_model_takes(fake):
+    _drive_with("api")
+    assert driver.short_route("fake-big", "max") == ("api", "fake-big", "high")
+    assert driver.short_route("sonnet", "max") == ("api", "fake-small", "low")
+
+
+def test_short_route_refuses_when_the_driver_has_no_model(fake, monkeypatch):
+    """켠 곳이 하나도 없는 구동기는 빈 목록과 빈 기본값을 낸다."""
+    monkeypatch.setattr(fake, "models", lambda: driver.Models((), (), ""), raising=False)
+    _drive_with("api")
+    with pytest.raises(driver.Refused, match="모델이 없다"):
+        driver.short_route("sonnet", "-")
+
+
+def test_short_route_refuses_instead_of_falling_back():
+    _drive_with("api")
+    with pytest.raises(driver.Refused, match="API"):
+        driver.short_route("sonnet", "-")
+
+
 def test_limits_cover_the_contract():
-    """새 메서드는 시한을 두거나(`READS`·`ACTS`) 제 몫이 있는 둘(`start`·`resume`)이어야 한다."""
+    """새 메서드는 시한을 두거나(`READS`·`ACTS`) 시한이 없는 셋(`start`·`resume`·`short`)이어야 한다."""
     assert (driver.READ_SEC, driver.ACT_SEC) == (2, 30)
-    assert sorted([*driver.READS, *driver.ACTS, "start", "resume"]) == sorted(driver.METHODS)
+    assert sorted([*driver.READS, *driver.ACTS, "start", "resume", "short"]) == sorted(driver.METHODS)
 
 
 @pytest.mark.parametrize("ask, name", [(lambda: driver.owner("a" * 8), "owns"), (lambda: driver.live_rows(), "live")])

@@ -101,11 +101,12 @@ def _why(key, conn, row, by, today):
 
 
 def far(conn, iid):
-    """다른 PC 의 세션 때문에 여기서 새로 띄우면 안 되는 까닭 — `sessguard.check_start` 와 같은 판정이다. 못 읽었으면 빈 글이다: 발사 앞의
-    가드가 까닭과 함께 거절한다."""
+    """다른 PC 때문에 지금 새로 띄우면 안 되는 까닭 — `sessguard.check_start` 와 같은 판정이다. 그 PC 가 닿지 않아서면 「w1 이 닿지 않아
+    기다린다」다. 못 읽었으면 빈 글이다: 발사 앞의 가드가 까닭과 함께 거절한다."""
     import sessguard            # 함수 안 — sessguard 가 싣는 모듈이 많아 읽기만 하는 이 모듈은 쓸 때 싣는다
     try:
-        return sessguard.far_block(conn, iid)
+        pc, why = sessguard.far_hold(conn, iid)
+        return sessguard.wait_why(pc) if pc else why
     except sessguard.RegistryError:
         return ""
 
@@ -193,7 +194,7 @@ def is_pin(why: str | None) -> bool:
 
 
 def is_far(why: str | None) -> bool:
-    """까닭이 다른 PC 에 있는 세션인가(이슈 #20676) — 「발사는 관제소에서」가 안 맞는 까닭이다."""
+    """까닭이 다른 PC 인가(이슈 #20676) — 그 PC 가 돌아오거나 정산되면 풀려, 「발사는 관제소에서」가 안 맞는다."""
     import sessguard            # 함수 안 — `far` 와 같다
     return sessguard.is_far_why(why)
 

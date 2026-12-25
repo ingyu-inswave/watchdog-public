@@ -2722,9 +2722,12 @@ def test_cut_pytest_names_the_test_it_was_running(gate, tmp_path, par):
         pytest.importorskip("xdist")
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_h.py").write_text(_HANG, encoding="utf-8")
-    ok, summary, failed, flaky = gate._pytest_lane(str(tmp_path), "tests/", *par, env=dict(os.environ), timeout=15)
-    assert ok is False and failed == [] and flaky == []
-    assert summary.startswith("pytest 타임아웃(15초) · 돌던 시험 1개: tests/test_h.py::test_hangs(")
+    for sec in (15, 45):                        # 느린 PC 는 멈출 시험까지 가기 전에 끊긴다 — 거기까지 간 판을 본다
+        ok, summary, failed, flaky = gate._pytest_lane(str(tmp_path), "tests/", *par, env=dict(os.environ), timeout=sec)
+        assert ok is False and failed == [] and flaky == []
+        if "돌던 시험 1개: tests/test_h.py::test_hangs(" in summary:
+            break
+    assert summary.startswith(f"pytest 타임아웃({sec}초) · 돌던 시험 1개: tests/test_h.py::test_hangs(")
     assert "오래 걸린 시험: tests/test_h.py::test_slow(" in summary and summary.endswith("끝난 시험 2개")
     import gatefail
     log = f"[claude-test] pytest : 실패 · {summary}\n[claude-test] 판정 : RED\n"

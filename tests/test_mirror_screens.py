@@ -1,7 +1,8 @@
 """화면이 세션의 PC 와 「모름」을 말한다(이슈 #20676 판 3) — 세션 목록, 이슈 목록, 대화의 머리와 작성칸, 상태 표시줄.
 
-`w1` 은 닿는 다른 PC, `w2` 는 190초째 닿지 않는 PC, 나머지는 이 PC 다. 거울은 진짜 `mirror.Sink` 로 짓는다(`test_mirror_read.Pc`)."""
+`w1` 은 닿는 다른 PC(부탁의 길이 열렸다, `Link`), `w2` 는 190초째 닿지 않는 PC, 나머지는 이 PC 다. 거울은 진짜 `mirror.Sink` 로 짓는다(`test_mirror_read.Pc`)."""
 import datetime as dt
+import fcntl
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import dispatch
 import helpers
 import flow_view
 import mirror
+import pclink
 import pcmark
 import sessguard
 import sessionlist
@@ -29,7 +31,8 @@ AGENTS = helpers._REAL_AGENTS
 HERE, NEAR, LOST, FREE, GONE = (f"{c * 8}-1111-4222-8333-944455556666" for c in "abcde")
 LOST_FOR = 190
 LOST_SAY = "w2 가 3분째 닿지 않는다 · 마지막 값"
-AWAY_SAY = "이 세션은 w1 에 있다 — 여기서는 볼 수만 있다"
+LOST_WHY = "w2 가 3분째 닿지 않는다 — 다시 닿으면 풀린다"
+SHUT_WHY = "w1 에 지금 일을 시킬 수 없다 — 부탁을 받을 준비가 안 됐다(코드를 맞추는 중이다)"
 
 
 def z(ago):
@@ -44,6 +47,21 @@ def record(sid, *, ended=False):
 
 def busy(sid, **kw):
     return far_row(sid, status="busy", status_at=int((time.time() - 20) * 1000), started_at=int((time.time() - 600) * 1000), **kw)
+
+
+class Link:
+    """`w1` 로 가는 다리의 상태 파일과 그것을 쥔 잠금 — `sessguard.away_why` 가 읽는 것 전부다."""
+
+    def __init__(self, pc):
+        self.pc = pc
+        os.makedirs(pclink.run_path(), exist_ok=True)
+        self.lock = os.open(pclink.run_path(f"link-{pc}.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        self.tell()
+
+    def tell(self, up=True, why=""):
+        with open(pclink.run_path(f"link-{self.pc}.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": self.pc, "state": pclink.LINKED, "errand": {"up": up, "why": why}}, f)
 
 
 class Scene:
@@ -99,7 +117,7 @@ class Scene:
         return flow_view.render_list_fragment("t", now=dt.datetime.now())
 
     def flow(self, key, **kw):
-        code, h = talkview.render_flow(self.conn, self.iid[key], sid="", token="t", agents={a["id"]: a for a in dispatch.agents()}, registry=sessguard.registry_rows(), **kw)
+        code, h = talkview.render_flow(self.conn, self.iid[key], sid="", token="t", agents={a["id"]: a for a in dispatch.agents()}, **{"registry": sessguard.registry_rows(), **kw})
         assert code == 200
         return h
 
@@ -114,7 +132,7 @@ def scene(conn, tmp_path, monkeypatch):
     d = tmp_path / "wd"
     d.mkdir()
     monkeypatch.setenv(wdhome.ENV, str(d))
-    for memo in (mirror._live, mirror._index, sessguard._JOBS):
+    for memo in (mirror._live, mirror._index, sessguard._JOBS, sessguard._LATE):
         memo.clear()
     s = Scene(conn, tmp_path, monkeypatch)
     s.issue("here", HERE, "여기서 도는 일")
@@ -127,7 +145,9 @@ def three(scene):
     scene.issue("near", NEAR, "다른 PC 의 일", pc="w1")
     scene.issue("lost", LOST, "모르는 PC 의 일", pc="w2")
     scene.pcs = scene.far()
-    return scene
+    scene.link = Link("w1")
+    yield scene
+    os.close(scene.link.lock)
 
 
 def item(html, sid):
@@ -221,10 +241,62 @@ def test_여럿이_닿지_않으면_머리_한_줄이_모두_말한다(three):
     assert pcmark.lost_line() == "w1 이 1분째, w2 가 3분째 닿지 않는다 · 마지막 값 · w3 이 닿지 않는다 · 받은 값이 없다"
 
 
-def test_다른_PC_의_이슈_없는_세션은_끄기가_잠기고_까닭이_선다(three):
-    row = three.rows()[FREE[:8]]
-    h = sessionlist.stop_form(dict(row, stop=True), "t")
-    assert "disabled" in h and "<form" not in h and AWAY_SAY in h
+def test_이슈_없는_세션의_끄기는_닿는_PC_면_이_PC_와_같고_닿지_않으면_잠기고_까닭이_선다(three):
+    row = dict(three.rows()[FREE[:8]], stop=True)
+    assert sessionlist.stop_form(row, "t") == sessionlist.stop_form({**row, "pc": ""}, "t") and "<form" in sessionlist.stop_form(row, "t")
+    three.link.tell(up=False, why="코드를 맞추는 중이다")
+    h = sessionlist.stop_form(row, "t")
+    assert "disabled" in h and "<form" not in h and SHUT_WHY in h
+    assert LOST_WHY in sessionlist.stop_form({**row, "pc": "w2"}, "t")
+
+
+def test_끊긴_PC_에서_이미_끝난_세션은_끝남이고_돌던_것은_모름이다(three):
+    three.issue("gone", GONE, "끊긴 PC 에서 끝난 일", pc="w2")
+    three.pcs[1].record(GONE, record(GONE, ended=True))
+    three.pcs[1].put(f"jobs/{GONE[:8]}/state.json", json.dumps({"state": "done", "createdAt": z(600), "updatedAt": z(39)}))
+    rows = three.rows()
+    assert rows[GONE[:8]]["group"] == "ended" and "lost" not in rows[GONE[:8]] and "모름" not in rows[GONE[:8]]["status"]
+    assert rows[LOST[:8]]["lost"] and rows[LOST[:8]]["status"].startswith("모름")
+    gone, lost = three.flow("gone"), three.flow("lost")
+    assert (attr(gone, "data-block"), attr(gone, "data-lock"), attr(gone, "data-lock-why")) == ("gone", "away", LOST_WHY)
+    assert "에 꺼졌다" in text(gone) and "이어 띄운다" not in text(gone)            # 지금은 못 보낸다
+    assert "종료됨" in text(gone) and "모름" not in text(gone) and attr(gone, "data-relaunch") == ""
+    assert attr(lost, "data-block") == "unknown"
+
+
+@pytest.mark.parametrize("how", ["launch", "resume", "old"])
+def test_끊기기_바로_앞에_뜬_세션은_산_목록에_없어도_모름이다(three, how):
+    """w2 의 마지막 산 목록(190초 앞)에 아직 안 선 것이지 끝난 것을 본 적이 없다. 그보다 한참 앞에 떴는데 목록에 없으면 끝난 것이다."""
+    three.issue("gone", GONE, "막 띄운 일", pc="w2", ago=LOST_FOR + (3 if how == "launch" else 400))
+    three.pcs[1].record(GONE, record(GONE, ended=how != "launch"))
+    if how == "resume":
+        at = (dt.datetime.now() - dt.timedelta(seconds=LOST_FOR + 2)).isoformat(timespec="seconds")
+        three.conn.execute("INSERT INTO work(executor_id,kind,payload,state,created,updated) VALUES('local','resume',?,'done',?,?)",
+                           (json.dumps({"session_id": GONE, "prompt": "x", "cwd": "/w", "pc": "w2"}), at, at))
+        three.conn.commit()
+    sessguard._LATE.clear()
+    row, h = three.rows()[GONE[:8]], three.flow("gone", registry=sessguard.shown_rows())
+    if how == "old":
+        assert not row["live"] and "lost" not in row and "모름" not in row["status"] and attr(h, "data-block") == "gone"
+    else:
+        assert row["lost"] and row["status"].startswith("모름") and attr(h, "data-block") == "unknown" and "종료됨" not in text(h)
+    assert GONE not in {r["sid"] for r in sessguard.registry_rows()}            # 띄우고 끄는 길의 목록은 그대로다
+
+
+def test_끝난_세션의_대화는_뜰_PC_의_길이_바뀌면_도장이_바뀐다(three):
+    """세션 행에 PC 가 안 적혔거나 뜰 PC 가 다른 곳이어도 열어 둔 화면이 깬다."""
+    three.issue("ended", GONE, "끝난 일", pc="w1")
+    three.pcs[0].record(GONE, record(GONE, ended=True))
+    three.conn.execute("UPDATE issue_session SET pc='' WHERE bg_id=?", (GONE[:8],))
+    three.conn.commit()
+    def look():
+        h = three.flow("ended", now=1_800_000_000)
+        return attr(h, "data-stamp"), attr(h, "data-lock")
+    first = look()
+    three.link.tell(up=False, why="코드를 맞추는 중이다")
+    shut = look()
+    three.link.tell()
+    assert first[1] == "" and shut[1] == "away" and shut[0] != first[0] and look() == first
 
 
 # ── 이슈 목록 ──────────────────────────────────────────────────────────────
@@ -232,7 +304,7 @@ def test_다른_PC_의_이슈_없는_세션은_끄기가_잠기고_까닭이_선
 def test_이슈_행이_닿는_PC_는_이름을_닿지_않는_PC_는_모름을_말한다(three):
     h = three.issues()
     near, lost, here = (flow_row(h, three.iid[k]) for k in ("near", "lost", "here"))
-    assert '<span class="pc-n">w1</span>' in near and "모름" not in near
+    assert '<span class="pc-n" title="w1">w1</span>' in near and "모름" not in near
     assert "모름" in lost and LOST_SAY in lost and re.match(r'<div class="wf-row[^"]* lost[ "]', lost) and "pc-n" not in lost
     assert "pc-n" not in here and "모름" not in here
     assert '<span class="vm">w2 3분째 안 닿음</span>' in lost                     # 폰 한 줄에도 어느 PC 인지가 남는다
@@ -240,7 +312,7 @@ def test_이슈_행이_닿는_PC_는_이름을_닿지_않는_PC_는_모름을_�
     assert text(re.search(r'data-vt="now">.*?</dd>', lost, re.S)[0].split(">", 1)[1]) == "지금 cloud_off 모름"      # 같은 낱말을 두 번 안 쓴다
 
 
-def test_이슈_없는_다른_PC_의_세션도_대화로_열리고_잠긴다(three):
+def test_이슈_없는_다른_PC_의_세션도_대화로_열린다(three):
     """「대화로 열기」 — 번호를 받고, 세션 행에 그 PC 가 적힌다."""
     import plainoutside
     p = three.pcs[0].record(FREE, lines([dict(turn_user("로그 봐 줘", "p-f", ts=z(600)), entrypoint="cli", cwd="/srv/app"),
@@ -249,23 +321,77 @@ def test_이슈_없는_다른_PC_의_세션도_대화로_열리고_잠긴다(thr
     assert plainoutside.can(three.conn, FREE)
     three.iid["free"] = plainoutside.adopt(three.conn, FREE)
     assert [s["pc"] for s in tracker.sessions_for(three.conn, three.iid["free"])] == ["w1"]
-    assert (attr(three.flow("free"), "data-at-pc"), attr(three.flow("free"), "data-lock")) == ("w1", "away")
+    assert (attr(three.flow("free"), "data-at-pc"), attr(three.flow("free"), "data-lock")) == ("w1", "")
 
 
 # ── 대화 ───────────────────────────────────────────────────────────────────
 
-def test_닿는_다른_PC_의_대화는_PC_와_까닭을_싣고_잠근다(three):
-    h = three.flow("near")
-    assert (attr(h, "data-at-pc"), attr(h, "data-lock"), attr(h, "data-lock-why"), attr(h, "data-ph")) == ("w1", "away", AWAY_SAY, "보낼 수 없다")
-    assert "상태 모름" not in text(h)
-    page = three.page("near")
-    assert re.search(rf'<span class="meta tk-lock">{AWAY_SAY}</span>', page) and "#launch" not in page.split("tk-lock")[0][-400:]
+def dock(page):
+    """페이지의 작성 폼 — 이슈 번호와 난수는 뺀다."""
+    return re.sub(r'data-draft-key="[^"]*"', "", re.search(r'<form id="sc-form-.*?</form>', page, re.S)[0])
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_닿는_다른_PC_의_대화는_이름_말고는_이_PC_의_것과_같다(scene, ended):
+    """같은 이슈의 세션이 이 PC 에 있을 때와 w1 에 있을 때의 작성 폼, 지금 줄, 뿌리 값을 견준다."""
+    now = time.time()
+    scene.issue("near", NEAR, "다른 PC 의 일")
+    f = scene.projects / "-home-here" / f"{NEAR}.jsonl"
+    if ended:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(record(NEAR, ended=True), encoding="utf-8")
+    else:
+        scene.here(NEAR, 12)
+
+    def shots():
+        h = scene.flow("near", now=now)
+        root = re.search(r'<div class="sc-frag"[^>]*>', h)[0]
+        root = re.sub(r' data-(stamp|at-pc|relaunch-pc|bgs|sig|now)="[^"]*"', "", root)
+        return dock(scene.page("near")), re.sub(r'data-fp="[^"]*"', "", h.split("sc-mid")[1].split("sc-subx")[0]), root
+    here = shots()
+    data = f.read_text(encoding="utf-8")
+    f.unlink()
+    if not ended:
+        os.unlink(os.path.join(sessguard.root(), "12.json"))
+        del scene.mine[1:]
+    scene.conn.execute("UPDATE issue_session SET pc='w1' WHERE bg_id=?", (NEAR[:8],))
+    scene.conn.commit()
+    w1, link = Pc("w1"), Link("w1")
+    w1.record(NEAR, data)
+    w1.live(*([] if ended else [busy(NEAR)]))
+    try:
+        assert shots() == here
+        h = scene.flow("near", now=now)
+        assert (attr(h, "data-at-pc"), attr(h, "data-lock"), attr(h, "data-lock-why")) == ("w1", "", None)
+        assert (attr(h, "data-relaunch"), attr(h, "data-relaunch-pc")) == (("next", "w1") if ended else ("", None))
+    finally:
+        os.close(link.lock)
+
+
+def test_부탁의_길만_닫혀도_잠기고_도장이_바뀌고_열리면_풀린다(three):
+    """배포 뒤 코드를 맞추는 몇 초 — 산 목록은 온다."""
+    def look():
+        h = three.flow("near", now=1_800_000_000)
+        return attr(h, "data-lock"), attr(h, "data-lock-why"), attr(h, "data-stamp")
+    first = look()
+    three.link.tell(up=False, why="코드를 맞추는 중이다")
+    shut = look()
+    assert shut[:2] == ("away", SHUT_WHY) and shut[2] != first[2] and "상태 모름" not in text(three.flow("near"))
+    three.link.tell()
+    assert look() == first and first[:2] == ("", None)
+
+
+def test_잠긴_채_연_화면에도_풀리면_보일_단추가_다_있다(three):
+    form = dock(three.page("lost"))
+    assert re.search(r'<button type="submit" class="btn pri" hidden', form) and "tk-lpchev" in form
+    assert re.search(rf'<span class="meta tk-lock">{LOST_WHY}</span>', form) and "#launch" not in form
+    assert "tk-lock" not in dock(three.page("near")) and "hidden" not in re.search(r'<button type="submit"[^>]*>', dock(three.page("near")))[0]
 
 
 def test_닿지_않는_PC_의_대화는_일하는_중이라_하지_않는다(three):
     h = three.flow("lost")
     assert (attr(h, "data-at-pc"), attr(h, "data-lock"), attr(h, "data-block")) == ("w2", "away", "unknown")
-    assert attr(h, "data-lock-why") == "w2 가 3분째 닿지 않는다 — 여기서는 볼 수만 있다" and LOST_SAY in text(h)
+    assert attr(h, "data-lock-why") == LOST_WHY and LOST_SAY in text(h)
     assert "작업 중" not in text(h.split("sc-mid")[1].split("sc-subx")[0])
 
 
@@ -278,22 +404,15 @@ def test_이_PC_의_대화는_다른_PC_가_있어도_앞과_같다(scene):
     assert scene.flow("here", now=now) == before
 
 
-def test_끝난_다른_PC_의_세션도_잠기고_다시_띄우기가_안_선다(three):
-    three.issue("gone", GONE, "다른 PC 에서 끝난 일", pc="w1")
-    three.pcs[0].record(GONE, record(GONE, ended=True))
-    h = three.flow("gone")
-    assert (attr(h, "data-at-pc"), attr(h, "data-lock"), attr(h, "data-relaunch")) == ("w1", "away", "")
-    assert attr(h, "data-lock-why") == "이 세션은 w1 에서 끝났다 — 여기서는 볼 수만 있다. 이어서 하려면 w1 에서 잇는다"
-
-
-def test_다른_PC_의_질문_카드는_어디서_답하나를_말하고_끄고_답하기가_없다(three):
+def test_질문_카드는_닿지_않는_동안만_어디서_답하나를_말하고_끄고_답하기가_없다(three):
     ask = tool_use("AskUserQuestion", "t-q", {"questions": [{"question": "갈까?", "header": "길", "options": [{"label": "예"}, {"label": "아니오"}]}]}, ts=z(60))
     three.pcs[0].record(NEAR, lines([turn_user("일 해 줘", "p-q", ts=z(600)), ask]))
-    mid = three.flow("near").split("sc-mid")[1].split("sc-subx")[0]
-    assert "<b>이 질문은 w1 에서 답한다.</b>" in mid and "끄고 답" not in mid and "data-act=" not in mid
-    p = three.projects / "-home-here" / f"{HERE}.jsonl"
-    p.write_text(lines([turn_user("일 해 줘", "p-q", ts=z(600)), ask]), encoding="utf-8")
-    assert "answer-kill" in three.flow("here")                  # 이 PC 의 세션은 앞과 같다
+
+    def mid():
+        return three.flow("near").split("sc-mid")[1].split("sc-subx")[0]
+    assert "answer-kill" in mid() and "에서 답한다" not in mid()
+    three.link.tell(up=False)
+    assert "<b>이 질문은 w1 에서 답한다.</b>" in mid() and "끄고 답" not in mid() and "data-act=" not in mid()
 
 
 def test_끊긴_시간이_흐르면_대화_도장이_바뀐다(three):
@@ -326,7 +445,8 @@ def test_코드_화면은_다른_PC_에서_끝난_세션을_이어_띄울_후보
 # ── SQL ────────────────────────────────────────────────────────────────────
 
 def test_세션이_다른_PC_에_있어도_화면이_묻는_SQL_수가_같다(scene, monkeypatch):
-    """세 이슈의 세션이 모두 이 PC 에 있을 때와 견준다 — PC 를 말하느라 더 묻는 SQL 이 없다."""
+    """세 이슈의 세션이 모두 이 PC 에 있을 때와 견준다 — PC 를 말하느라 더 묻는 SQL 이 없다. 이슈 목록만 어느 PC 에 뜰지를 묻는 여섯
+    (`sessguard.launch_spots` — 세션·인계 잠금과 떴는지 모르는 띄우기 셋씩)이 더 있고, 행이 늘어도 그대로다."""
     scene.issue("near", NEAR, "다른 PC 의 일")
     scene.issue("lost", LOST, "모르는 PC 의 일")
     scene.here(NEAR, 12)
@@ -346,4 +466,10 @@ def test_세션이_다른_PC_에_있어도_화면이_묻는_SQL_수가_같다(sc
     w2.record(LOST, record(LOST))
     w1.live(busy(NEAR))
     w2.live(busy(LOST), age=LOST_FOR)
-    assert counts() == local
+    link = Link("w1")
+    try:
+        far = counts()
+        assert far["이슈 목록"] <= local["이슈 목록"] + 6
+        assert dict(far, **{"이슈 목록": local["이슈 목록"]}) == local
+    finally:
+        os.close(link.lock)

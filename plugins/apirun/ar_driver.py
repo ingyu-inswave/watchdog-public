@@ -19,6 +19,9 @@ import driver
 SUPER = os.path.join(ar_conf.HERE, "ar_super.py")       # 시험은 가짜 OpenCode 를 쓰는 감독으로 갈아 끼운다
 SEND_SEC, ANSWER_SEC, CUT_SEC, STOP_SEC = 15, 20, 24, 22        # 핵심의 시한(30초)보다 짧다
 KILL_SEC = 3
+# 이어달리기(`heir`) 하나의 시한. 부른 상자는 120초를 기다린다(`ar_routes` 의 `relay`). 그 안에 옛 상자의 브랜치를 가져오고(FETCH), 클론하고,
+# 띄운다. 띄우는 데 적어도 BOOT_LEAST 를 남긴다. 셋이 이 안에 안 되면 못 띄운 것이다
+HEIR_SEC, HEIR_FETCH_SEC, HEIR_BOOT_LEAST = 100, 45, 15
 
 
 def scope(sid):
@@ -38,13 +41,13 @@ def why_not():
     return ""
 
 
-def _spawn(sid, prompt, resume):
-    """감독을 띄우고 첫 글이 들어갈 때까지 기다린다 → (됐나, 까닭)."""
+def _spawn(sid, prompt, resume, sec=None):
+    """감독을 띄우고 첫 글이 들어갈 때까지 기다린다 → (됐나, 까닭). `sec` 를 주면 상자가 준비되기를 그만큼만 기다린다."""
     try:
         p = subprocess.Popen([*scope(sid), sys.executable, SUPER, sid], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, cwd="/", start_new_session=True)
         # 표준에러는 떨어져 나가기 전의 것뿐이다. 감독은 떨어져 나오며 로그로 돌린다
-        out, err = p.communicate(json.dumps({"prompt": prompt, "resume": resume}, ensure_ascii=False).encode())
+        out, err = p.communicate(json.dumps({"prompt": prompt, "resume": resume, **({"boot_sec": sec} if sec else {})}, ensure_ascii=False).encode())
     except OSError as e:
         return False, f"감독을 못 띄웠다 — {e}"
     try:
@@ -111,12 +114,17 @@ class ApiDriver:
     # ------------------------------------------------ 띄우고 잇고 끝내기
 
     def start(self, prompt, seq, *, cwd="~", model=None, once=False, display="", effort=None, skip_perms=False,
-              perm_mode=None):
+              perm_mode=None, heir=None):
         label = display or claude_run.session_name(seq, prompt)
         sid = driver.new_sid()
         try:
-            ok, out = self._start(sid, label, prompt, cwd=cwd, model=model, once=once, effort=effort, skip_perms=skip_perms,
-                                  perm_mode=perm_mode)
+            if heir:
+                sid, ok, out = self._start_heir(sid, label, prompt, *heir)
+            else:
+                ok, out = self._start(sid, label, prompt, cwd=cwd, model=model, once=once, effort=effort, skip_perms=skip_perms,
+                                      perm_mode=perm_mode)
+        except driver.DriverError as e:
+            ok, out = False, str(e)
         except Exception as e:  # noqa: BLE001 — 실패는 rc 와 글로 말한다
             ok, out = False, f"{type(e).__name__}: {e}"
         if not ok:
@@ -124,7 +132,32 @@ class ApiDriver:
             return driver.Started(label, 1, f"API 세션을 못 띄웠다 — {out}", "")
         return driver.Started(label, 0, out, "" if once else sid[:8])
 
-    def _start(self, sid, label, prompt, *, cwd, model, **opts):
+    def _start_heir(self, sid, label, prompt, old, branch, head, handoff):
+        """옛 세션 `old` 를 잇는 세션 → (sid, 됐나, 까닭). 브랜치와 커밋은 상자가 말한 것이라, 옛 감독에게 가져오게 한 뒤 원래 저장소에
+        선 것과 견준다. 모델, effort, 권한, 폴더는 옛 세션 파일의 것이다."""
+        end = time.monotonic() + HEIR_SEC
+        old, s = _mine(old)
+        for x in ar_state.sids():
+            with contextlib.suppress(ValueError, OSError):
+                got = ar_state.read(x)
+                if not got or (got.get("heir_of") or [""])[0] != old:      # 커밋은 안 본다. 옛 세션이 더 커밋하고 다시 불러도 하나다
+                    continue
+                if got["phase"] == "up" and ar_state.alive(got):
+                    return x, True, "이미 이어받은 세션이 떠 있다"
+                if got["phase"] == "boot" and not ar_state.abandoned(got):
+                    return x, False, "이어받는 세션이 뜨는 중이다. 잠시 뒤 다시 부른다"
+        ok, why = _ask(old, "fetch", HEIR_FETCH_SEC, branch=branch)
+        if not ok:
+            return sid, False, f"옛 세션의 브랜치를 못 가져왔다 — {why}"
+        box = ar_box.load(old)
+        if why := ar_box.not_brought(box, branch, head):
+            return sid, False, why
+        ok, why = self._start(sid, label, prompt, cwd=s["cwd"], model=s["model"], once=False, effort=s["effort"], skip_perms=s["skip_perms"],
+                              perm_mode=s["perm_mode"], heir_of=(old, branch, head), end=end,
+                              heir=ar_box.Heir(box.repo, branch, head, handoff, end - HEIR_BOOT_LEAST))
+        return sid, ok, why
+
+    def _start(self, sid, label, prompt, *, cwd, model, heir_of=(), end=0.0, heir=None, **opts):
         if why := why_not():
             return False, why
         model = model or self.models().default
@@ -136,14 +169,15 @@ class ApiDriver:
         if not ar_state.create({
                 "sid": sid, "name": label, "cwd": os.path.realpath(os.path.expanduser(cwd or "~")), "model": model, **opts, "phase": "boot",
                 "pid": 0, "proc_start": "", "by": [os.getpid(), ar_state.proc_start(os.getpid())], "end": "done", "status": "busy", "status_at": now, "started_at": now, "asks": {}, "oc": "",
-                "notes": [], "branches": [], "fetch_why": "", "stuck": {}, "kept": "", "note": ""}):
+                "notes": [], "branches": [], "fetch_why": "", "stuck": {}, "kept": "", "note": "",
+                "heir_of": list(heir_of), "asked_back": "", "ctx_pct": 0, "ctx_told": False}):
             return False, "세션 id 가 겹쳤다. 다시 띄운다"
         ok = False
         try:
-            box = ar_box.prepare(sid, cwd)
+            box = ar_box.prepare(sid, cwd, *([heir] if heir else []))
             with ar_state.edit(sid) as s:
                 s["note"] = box.note
-            ok, out = _spawn(sid, prompt, False)
+            ok, out = _spawn(sid, prompt, False, *([max(1, end - time.monotonic())] if heir else []))
             return ok, (out if not ok else box.note or "띄웠다")
         finally:
             if not ok:
@@ -172,7 +206,7 @@ class ApiDriver:
                     self.send(ar_state.sock_path(sid), prompt)
                     return driver.Resumed(True, "살아 있는 세션에 글을 넣었다", sid[:8], "")
                 except driver.Unsure as e:          # 다시 넣으면 두 번 들어갈 수 있다
-                    return driver.Resumed(False, f"글이 들어갔는지 모른다. 세션의 대화를 보고 없을 때만 다시 보낸다 — {e}", "", "")
+                    raise driver.Unsure(f"글이 들어갔는지 모른다. 세션의 대화를 보고 없을 때만 다시 보낸다 — {e}") from None
                 except driver.DriverError as e:
                     out = str(e)        # 끝나는 중이거나 아직 뜨는 중이다
                     end = time.monotonic() + 20
@@ -275,6 +309,10 @@ class ApiDriver:
 
     def row_names(self):
         return frozenset(ar_state.recorded())
+
+    def short(self, system, text, *, what, model, effort, timeout):
+        import ar_short             # 콘솔이 뜰 때 중계까지 싣지 않는다
+        return ar_short.short(system, text, what=what, model=model, effort=effort, timeout=timeout)
 
     def models(self):
         on = [p for p in ar_conf.places() if not p.why_off]

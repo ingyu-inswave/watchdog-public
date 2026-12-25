@@ -30,6 +30,7 @@ import tomllib
 
 import config
 import driver
+import mirror
 import repo_jobs
 import teamrange
 import tracker
@@ -877,6 +878,11 @@ class NoLaunchRepo(RuntimeError):
         self.why = why or text
 
 
+class FarUnready(NoLaunchRepo):
+    """다른 PC 에 지금 못 띄우지만 기다리면 풀릴 수 있다(이슈 #20676) — 닿지 않거나, 제 폴더를 아직 안 알려 왔거나, 앞의 띄우기가 됐는지
+    모른다. 저절로 띄우는 자리는 실패로 세지 않고 다음 차례에 다시 본다 — `why` 가 그 줄에 적을 까닭이다."""
+
+
 class UndecidedRepo(NoLaunchRepo):
     """이슈의 저장소를 안 정했다(판정이 빈 키 — 「안 정함」, 이슈 #20179 판 2). 사이트 기본으로 떨어지지 않으니 사람이 고를 때까지
     못 띄운다 — 발사 자리가 이 갈래를 따로 알아본다. `asked` 는 무인 발사 자리(`dispatch.launch_place(kind="auto")`)가 저장소를 묻는
@@ -915,7 +921,7 @@ def _neutral_path(conn, executor_id, claude_json, make=True):
     재니 폴더가 없어도 답이 같다, 이슈 #20332)."""
     path = config.NEUTRAL_DIR
     if executor_id != "local":
-        raise NoLaunchRepo(f"저장소 없는 세션은 이 PC 에서만 뜬다 — 실행기 {executor_id} 에는 중립 작업 폴더가 없다",
+        raise NoLaunchRepo(f"{executor_id} 에는 중립 작업 폴더가 없다 — 저장소 없는 세션은 관제소 PC 에서만 뜬다",
                            "중립 폴더는 이 PC 에만 있다")
     if make:
         try:
@@ -935,7 +941,9 @@ def launch_path(conn, key, *, executor_id="local", claude_json=None, make=True):
     발사가 Claude 로 갈 때만 묻는다(`untrusted`).
     `claude_json` 은 `.claude.json` 자리(없으면 기본 자리). 「저장소 없음」(`NO_REPO`)은 등록 표를 보지 않고 중립 작업 폴더다.
     빈 키는 「안 정함」이라 등록 표와 상관없이 `UndecidedRepo` 다(이슈 #20179 판 2). `make=False` 는 뜰 수 있나만 재는 읽기 길이다 —
-    중립 작업 폴더가 없어도 만들지 않는다(`_neutral_path`)."""
+    중립 작업 폴더가 없어도 만들지 않는다(`_neutral_path`).
+    다른 PC 의 이름(이슈 #20676)이면 그 PC 에 따로 묶은 경로, 없으면 이 PC 의 것과 같은 자리이고, 폴더와 신뢰는 그 PC 가 알려 온 것(`mirror.places`)을
+    본다. 까닭은 PC 이름으로 시작한다."""
     if key == NO_REPO:
         return _neutral_path(conn, executor_id, claude_json, make)
     if not key:
@@ -949,6 +957,8 @@ def launch_path(conn, key, *, executor_id="local", claude_json=None, make=True):
         raise NoLaunchRepo(f"저장소 {key} 가 꺼져 있다", "꺼져 있다")
     er = _er(conn, key, executor_id)
     path = ((er or {}).get("local_path") or "").strip()
+    if executor_id != "local":
+        return _far_path(conn, key, executor_id, path or ((_er(conn, key, "local") or {}).get("local_path") or "").strip())
     where = executor_label(executor_id)
     if not path:
         raise NoLaunchRepo(f"이 실행기({where})에 {key} 저장소가 없다 — watchdog repo bind <경로>", "이 PC 에 묶은 폴더가 없다")
@@ -958,6 +968,21 @@ def launch_path(conn, key, *, executor_id="local", claude_json=None, make=True):
         if untrusted(conn, path, claude_json):
             raise NoLaunchRepo(f"저장소 {key} 의 폴더 신뢰가 없다({where}): {path} — PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 골라라",
                                "폴더 신뢰가 없다")
+    return path
+
+
+def _far_path(conn, key, pc, path):
+    if not path:
+        raise NoLaunchRepo(f"{pc} 에 {key} 저장소가 없다 — watchdog repo bind <경로>", f"{pc} 에 묶은 폴더가 없다")
+    there, trust = mirror.places(pc)
+    asks = driver.launches_claude(conn)
+    if there is None or asks and trust is None:
+        raise FarUnready(f"{pc} 의 저장소 폴더와 폴더 신뢰를 아직 못 들어 기다린다", f"{pc} 의 폴더를 아직 몰라 기다린다")
+    if path not in there:
+        raise NoLaunchRepo(f"{pc} 에 {key} 저장소가 없다: {path}", f"{pc} 에 폴더가 없다")
+    if asks and path not in trust:
+        raise NoLaunchRepo(f"{pc} 에 {key} 저장소의 폴더 신뢰가 없다: {path} — 그 PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 골라라",
+                           f"{pc} 에 폴더 신뢰가 없다")
     return path
 
 
@@ -1797,19 +1822,25 @@ def trusted(path, claude_json):
     오르되 git 저장소 안이면 그 루트에서 멈춘다. `hasTrustDialogAccepted is True` 만 신뢰다.
     파일이 없거나 깨졌으면 False. DB 를 열지 않는다.
     깨져 보이면 잠깐 뒤 한 번 더 읽는다 — 쓰는 중에 읽은 것을 「신뢰 없음」으로 보면 무인 발사가 거절된다."""
-    projects = {}
+    return trusted_by(trusts(claude_json) or {}, path)
+
+
+def trusts(claude_json):
+    """`.claude.json` 의 폴더별 기록 — 파일이 없으면 빈 사전이고, 못 읽었으면 None 이다. `trusted_by` 에 준다."""
     for wait in (TRUST_RETRY_S, 0):
         try:
             with open(claude_json or _default_claude_json(), encoding="utf-8") as f:
                 projects = json.load(f).get("projects") or {}
-            break
+            return projects if isinstance(projects, dict) else None
         except FileNotFoundError:
-            break
+            return {}
         except (OSError, ValueError, AttributeError):
             time.sleep(wait)
-    if not isinstance(projects, dict):
-        projects = {}
+    return None
 
+
+def trusted_by(projects, path):
+    """`trusted` 의 판정 — `projects` 는 `trusts` 의 답이다."""
     def walk(start):
         root, q = None, start
         while True:

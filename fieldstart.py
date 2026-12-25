@@ -181,7 +181,7 @@ def recent_sites(conn, limit=RECENT_SITES):
 def _guard(conn, iid):
     """산 세션 가드(`sessguard.check_start`)의 답. 아직 이슈가 없으면(`iid` None) 세션 등록부를 읽을 수 있는지만 본다."""
     if iid is not None:
-        return sessguard.check_start(conn, iid)
+        return sessguard.check_start(conn, iid, there=None)      # 발사(`issues._launch_core`)가 앞 회차가 돈 PC 를 고른다(이슈 #20676)
     try:
         sessguard.registry_rows()
     except sessguard.RegistryError as e:
@@ -319,7 +319,7 @@ def _start_locked(conn, site, date, repo, open_only, launch, guard):
         return out
     res = launch(conn, iid, row, dict(LAUNCH_OPTS), issues.session_prompt(row, LAUNCH_OPTS["mode"]))
     if res.kind != "ok":
-        issues._log_launch_fail(conn, iid, res.reason, res.maybe)
+        issues._log_launch_fail(conn, iid, res.reason, res.maybe, res.unsure)
         key = "refused" if res.kind == "refuse" else "failed"
         # 떠 있을 수도 있으면 세션 id 를 싣는다 — 기록이 없어 가드가 못 보니, 다시 누르면 중복이다.
         return {**out, key: True, "reason": res.reason, "maybe": res.maybe, "bg": res.bg or ""}

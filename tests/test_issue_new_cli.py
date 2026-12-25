@@ -1324,3 +1324,52 @@ def test_cli_attach_writes_one_attach_row_through_the_live_route(_token, _quiet_
     assert p.stdout.count("\n") == 1
     assert "붙였다" in p.stderr and "직접 할 일이면" not in p.stderr
     assert _session_rows("3368d7d6") == [(n, "attach")]
+
+
+# ── API 구동기의 상자 안(이슈 #20643) ──────────────────────────────────────
+
+def _box(monkeypatch, body=b"added=42\n"):
+    """상자의 환경과, 중계처럼 번호만 적힌 200 을 주는 오프너. 부른 주소를 돌려준다."""
+    calls = []
+
+    class _Resp:
+        headers = {}
+
+        def read(self, n=-1):
+            return body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class _Opener:
+        def open(self, req, timeout=None):
+            calls.append(req.full_url)
+            return _Resp()
+
+    monkeypatch.setenv("WATCHDOG_DRIVER", "api")
+    monkeypatch.setenv("WATCHDOG_TOKEN", "box")
+    monkeypatch.setenv("WATCHDOG_OPS", "http://ops.example")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "0a1b2c3d-1111-4222-8333-444455556666")
+    monkeypatch.setattr(cli.urllib.request, "build_opener", lambda *a: _Opener())
+    monkeypatch.setattr(cli.urllib.request, "urlopen", lambda req, **k: pytest.fail(f"등록 뒤의 부름이다: {req.full_url}"))
+    return calls
+
+
+def test_in_the_box_it_registers_and_stops_there(monkeypatch, capsys):
+    calls = _box(monkeypatch)
+    cli.main(["issue-new", "상자가 찾은 일", "--size", "S"])
+    got = capsys.readouterr()
+    assert got.out.strip().startswith("#42 ") and calls == ["http://ops.example/issues/new"]
+    assert "사람이 관제소에서 띄운다" in got.err and "issue-launch" not in got.err and "issue-attach" not in got.err
+
+
+@pytest.mark.parametrize("extra", [["--now"], ["--attach"], ["--parent", "7"], ["--owner", "claude"], ["--dep", "7"],
+                                   ["--model", "opus"], ["--effort", "high"], ["--project", "x"], ["--src-mid", "c12345678"]])
+def test_in_the_box_options_are_refused_before_registering(monkeypatch, extra):
+    calls = _box(monkeypatch)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["issue-new", "제목", "--size", "S", *extra])
+    assert "상자에서 못 쓴다" in str(e.value) and calls == []

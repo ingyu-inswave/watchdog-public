@@ -6,6 +6,10 @@
 끝점마다 칸의 허용 목록을 둔다. 콘솔의 끝점은 이슈 번호 말고도 다른 이슈(받은 이슈, 선행, 요건), 저장소, 다른 세션을 가리키는 칸을 받고,
 글 속의 표지가 다른 이슈를 바꾸기도 한다(`[인계]` 줄의 번호는 기다리던 이슈의 선행을 옮긴다). 그래서 모르는 칸은 버리지 않고 거절한다.
 
+새 이슈는 등록만 넘긴다(`POST /issues/new`, 위임 처분의 「등록만」, 새 번호를 따는 `handoff`, 이슈 #20643). 주소에 이슈가 없는 것은 `new=True` 인 줄뿐이고,
+「사람이 띄울 판」과 구동기 표식, 태그와 팀 검사, 하루 상한은 저장소와 원장을 아는 콘솔이 한다(`disposition.box_*`). 만든 이슈는 이
+세션에 붙지 않아 상자에서 다시 읽지 못한다.
+
 세션을 띄울 수 있는 끝점(`launch=True`)은 그 발사가 API 로 갈 때만 넘긴다. 닫기도 여기 든다 — 다음 판을 이어 띄운다. 때를 정해 나중에
 띄우는 길은 그때의 구동기를 지금 알 수 없어 거절한다.
 
@@ -33,6 +37,7 @@ class Call(NamedTuple):
     form: bool
     done302: bool               # 302 를 200 으로 바꿔 돌려준다(부르는 명령이 302 를 따라가 화면을 읽는 자리)
     timeout: int
+    added: bool = False         # 302 의 주소에서 새 이슈 번호만 뽑아 `added=<번호>` 로 돌려준다
 
 
 class Rule(NamedTuple):
@@ -47,6 +52,9 @@ class Rule(NamedTuple):
     done302: bool = False
     timeout: int = 60
     max_body: int = TEXT_MAX
+    no: "dict | None" = None                # 받지 않는 칸 → 대신 할 일을 말하는 까닭
+    new: bool = False                       # 새 이슈를 만드는 주소 — 주소에 이슈가 없다
+    added: bool = False
 
 
 class Ask(NamedTuple):
@@ -142,15 +150,36 @@ def _pan_why(a):
 
 
 def _dispose_why(a):
-    if a.q.get("kind", "").strip() not in ("이어서", "기록만"):
-        return "새 이슈는 상자에서 만들지 못한다 — 「이어서」나 「기록만」으로 처분하거나 결정으로 묻는다"
-    if a.q.get("dep", "") not in ("", "0"):
+    kind = a.q.get("kind", "").strip()
+    if kind not in ("이어서", "등록만", "기록만"):
+        return "처분은 「이어서」·「등록만」·「기록만」이다"
+    if a.q.get("dep", "") not in ("", "0") and kind != "등록만":
         return "선행은 새 이슈에만 단다"
     cov = a.q.get("covered", "").strip()
     if cov and not (cov.isdecimal() and int(cov) in a.issues):
         return "다른 이슈가 맡았다고 못 적는다"
     addr = a.q.get("for", "").strip()
     return "" if not addr or re.fullmatch(rf"{a.n}\.[0-9]{{1,9}}", addr) else "이 이슈의 결정이 아니다"
+
+
+# 새 이슈의 칸 가운데 상자가 못 쓰는 것과 대신 할 일(이슈 #20643). 상자는 등록만 하고 띄우는 것은 사람이다
+_BY_PERSON = "담당, 선행, 모델은 사람이 정한다 — 원하는 것은 본문에 적는다"
+_NEW_NO = {
+    "now": "상자에서는 새 이슈를 띄우지 못한다 — --now 를 빼고 등록만 한다",
+    "parent": "조정 하위 이슈는 상자에서 만들지 못한다 — --parent 를 빼고 본문에 관계를 적는다",
+    "project": "프로젝트는 사람이 묶는다 — --project 를 빼고 본문에 적는다",
+    "to_claude": _BY_PERSON, "owner": _BY_PERSON, "dep": _BY_PERSON, "model": _BY_PERSON, "effort": _BY_PERSON,
+    "refine": "재해석 세션은 상자에서 띄우지 못한다 — 등록만 한다",
+}
+
+
+def _new_why(a):
+    if not a.q.get("title", "").strip():
+        return "제목이 비었다"
+    req = a.q.get("req", "").strip().lstrip("#")
+    if req in ("", "none", "new") or (req.isdecimal() and int(req) in a.issues):
+        return ""
+    return "이 세션의 이슈가 아닌 요건에는 못 단다 — --req 를 빼거나 none 을 준다"
 
 
 def _req_why(a):
@@ -184,8 +213,8 @@ def _answer_why(a):
 # 값이 글이면 거절하는 끝점과 그 까닭이다 — `bin/issue-*` 가 부르는 주소는 어느 쪽이든 여기 있어야 한다(tests/test_ar_routes.py).
 
 _LOG = Rule(form=_f("text"), check=_log_why)
-_NEW = "새 이슈는 상자에서 만들지 못한다 — 남은 일은 이 이슈의 로그나 결정으로 남긴다"
 _MERGE = "머지는 상자에서 등록하지 못한다. 게이트가 이 브랜치의 코드를 상자 밖에서 돌린다 — 사람이 상자 밖에서 올린다"
+_SECRET = "비밀값은 상자에서 청하거나 꺼내지 못한다 — 이 판은 API 구동기 세션에 값을 넘기지 않는다"
 _QUEUE = "머지 큐에는 다른 이슈의 일이 함께 있다 — 상자에서 보지 못한다"
 
 TABLE = {
@@ -193,6 +222,10 @@ TABLE = {
     "GET /api/decisions": Rule(query=_f("issue", "pending")),
     "GET /api/session/<s>/issues": Rule(),
     "POST /api/issues/<n>/keep-session": Rule(query=_f("bg"), me="bg", fill_me=True),
+    # 이어달리기 — 옛 세션의 id 는 중계가 채우고, 모델과 권한은 콘솔이 옛 세션의 것을 쓴다
+    "POST /api/issues/<n>/relay": Rule(query=_f("old_id8"), form=_f("branch", "head", "prompt", "handoff"), me="old_id8",
+                                       fill_me=True, launch=True, timeout=120,
+                                       no={"name": "다음 세션의 이름은 관제소가 이슈 제목으로 짓는다 — --name 을 빼라"}),
     "POST /issues/<n>/log": _LOG._replace(done302=True),
     "POST /issues/<n>/log/check": _LOG,
     "POST /issues/<n>/approve-ask": Rule(form=_f("kind", "repo", "branch", "issues", "text", "check"), check=_approve_why),
@@ -202,7 +235,8 @@ TABLE = {
     "POST /issues/<n>/commits": Rule(query=_f("branch", "source", "gh"), raw=(TEXT,),
                                      check=lambda a: "" if a.q.get("source", "cli") == "cli" else "source 는 cli 만 받는다"),
     "POST /issues/<n>/decided": Rule(form=_f("title", "chose", "why", "step", "over"), many=_f("over"), check=_decided_why),
-    "POST /issues/<n>/dispose": Rule(form=_f("kind", "title", "why", "size", "body", "dep", "covered", "for"), check=_dispose_why),
+    "POST /issues/<n>/dispose": Rule(form=_f("kind", "title", "why", "size", "body", "dep", "covered", "for"), check=_dispose_why,
+                                     no={"repo": "새 이슈의 저장소는 이 이슈의 것을 잇는다 — --repo 를 빼라"}),
     "POST /issues/<n>/handoff": Rule(query=_f("title", "outside", "replace", "launch", "size", "bg"), raw=(TEXT,), me="bg",
                                      fill_me=True, launch=True, check=_handoff_why, timeout=120),
     "POST /issues/<n>/ledger": Rule(raw=(TEXT,)),
@@ -219,8 +253,14 @@ TABLE = {
     "POST /decisions/<d>/answer": Rule(form=_f("opt", "text", "via", "sq"), check=_answer_why),
     "POST /decisions/<d>/reopen": Rule(form=_f()),
 
-    "POST /issues/new": _NEW,
-    "POST /issues/<n>/spawn": "새 이슈의 세션은 상자에서 띄우지 못한다",
+    "POST /issues/<n>/secret-ask": _SECRET,
+    "POST /api/secret/take": _SECRET,
+    "GET /secret/<d>": _SECRET,
+    "POST /secret/<d>": _SECRET,
+    # 등록만 한다 — 콘솔이 「사람이 띄울 판」과 구동기 표식을 달고 위임 처분의 하루 상한으로 센다(`disposition.box_*`)
+    "POST /issues/new": Rule(form=_f("title", "body", "size", "tags", "req", "requester", "recipient"), no=_NEW_NO, check=_new_why,
+                             new=True, added=True),
+    "POST /issues/<n>/spawn": "새 이슈의 세션은 상자에서 띄우지 못한다 — 사람이 띄운다",
     "POST /issues/<n>/split": "이슈 나누기는 새 이슈를 만들어 상자에서 하지 못한다",
     "POST /issues/<n>/promote": "팀으로 올리기 확인은 사람이 한다",
     "POST /issues/<n>/file": "첨부 올리기는 상자에서 쓰는 명령이 없어 열지 않았다",
@@ -228,6 +268,8 @@ TABLE = {
     "POST /issues/merge": "이슈 합치기는 다른 이슈를 닫아 상자에서 하지 못한다",
     "GET /api/issues": "이슈 목록에는 다른 이슈가 있다 — 상자에서는 이 세션의 이슈만 번호로 읽는다",
     "POST /api/issues/<n>": "담당, 선행, 발사 옵션은 사람이 정한다",
+    "POST /api/guard/relay": "인계 허가는 새 세션을 스스로 띄우는 쪽이 묻는다. 상자에서는 `handoff-relay` 를 옵션 없이 부르면 관제소가 띄운다",
+    "GET /api/issues/<n>/relay-facts": "다음 세션의 이름은 관제소가 짓는다",
     "GET /api/merge": _QUEUE,
     "GET /api/merge/<m>": _QUEUE,
     "GET /merge/<m>/log": _QUEUE,
@@ -238,8 +280,8 @@ TABLE = {
 CLI_NAMES = frozenset({"issue", "issue-answer", "issue-ask", "issue-attach", "issue-close", "issue-commit", "issue-decided",
                        "issue-decisions", "issue-dispose", "issue-followup", "issue-launch", "issue-ledger", "issue-log",
                        "issue-merge", "issue-milestone", "issue-new", "issue-owner-hint", "issue-pan", "issue-promote-ask",
-                       "issue-report", "issue-req", "issue-scope", "issue-split", "issue-wait-decision",
-                       "merge-bump", "merge-request", "merge-status"})
+                       "issue-report", "issue-req", "issue-scope", "issue-secret", "issue-split", "issue-wait-decision",
+                       "merge-bump", "merge-request", "merge-status", "relay-guard"})
 SRC_BOX = "apirun-box"
 
 _PART = {"<n>": r"(?P<n>[1-9][0-9]{0,8})", "<d>": r"(?P<d>[1-9][0-9]{0,11})", "<m>": r"[1-9][0-9]{0,11}",
@@ -289,11 +331,11 @@ def _pairs(raw, where):
     return out
 
 
-def _fields(pairs, allow, many, where):
+def _fields(pairs, allow, many, where, no=None):
     out = {}
     for k, v in pairs:
         if k not in allow:
-            raise _Bad(f"상자에서 쓸 수 없는 칸이다: {k[:40]!r}({where})")
+            raise _Bad((no or {}).get(k) or f"상자에서 쓸 수 없는 칸이다: {k[:40]!r}({where})")
         if k in out and k not in many:
             raise _Bad(f"같은 칸이 두 번 왔다: {k}({where})")
         out.setdefault(k, v)
@@ -356,7 +398,7 @@ def _plan(method, raw_path, headers, body, id8, issues, decision_issue, launches
     at = hit.groupdict()
     n = int(at.get("n") or 0)
     q = _pairs(query, "질의")
-    fields = _fields(q, rule.query, (), "질의")
+    fields = _fields(q, rule.query, (), "질의", rule.no)
     if at.get("s") and at["s"] != id8:
         raise _Bad("다른 세션의 일은 상자에서 보지 못한다")
     if at.get("d"):
@@ -368,7 +410,7 @@ def _plan(method, raw_path, headers, body, id8, issues, decision_issue, launches
         if not re.fullmatch(r"[1-9][0-9]{0,8}", want):
             raise _Bad("이슈 번호를 준다 — 상자에서는 이 세션의 이슈의 결정만 읽는다")
         n = int(want)
-    if not at.get("s") and n not in issues:
+    if not at.get("s") and not rule.new and n not in issues:
         mine = " · ".join(f"#{i}" for i in sorted(issues)) or "없음"
         raise _Bad(f"#{n} 은 이 세션의 이슈가 아니다. 상자에서는 이 세션의 이슈만 읽고 쓴다(지금 {mine})")
     if rule.me:
@@ -390,7 +432,7 @@ def _plan(method, raw_path, headers, body, id8, issues, decision_issue, launches
             pairs = _pairs(body.decode("ascii"), "본문")
         except UnicodeDecodeError:
             raise _Bad("본문에 ASCII 가 아닌 글자가 있다") from None
-        form = _fields(pairs, rule.form | {"token"}, rule.many, "본문")
+        form = _fields(pairs, rule.form | {"token"}, rule.many, "본문", rule.no)
         both = set(form) & set(fields)
         if both:
             raise _Bad(f"같은 칸이 질의와 본문에 있다: {sorted(both)[0]}")
@@ -419,7 +461,7 @@ def _plan(method, raw_path, headers, body, id8, issues, decision_issue, launches
         raise _Bad("지금 새 세션은 상자 밖에서 뜬다. 상자 안의 글이 그 세션의 지시문이 되지 않게 넘기지 않는다 — 결정으로 올려 "
                    "사람에게 맡긴다")
     return Call(method, path + ("?" + urllib.parse.urlencode(q) if q else ""), out, ctype, rule.form is not None, rule.done302,
-                rule.timeout)
+                rule.timeout, rule.added)
 
 
 def _api(launches_api):

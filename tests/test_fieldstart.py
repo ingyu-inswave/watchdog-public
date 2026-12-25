@@ -915,3 +915,11 @@ def test_pick_form_prechecks_the_pick_windows(conn):
     boxes = re.findall(r'<input type="checkbox" class="fw-cb"[^>]*>', page)
     assert len(boxes) == 3 and sum(" checked" in b for b in boxes) == 2
     assert "data-fw-confirm" in page and "data-fw-pick" in page
+
+
+def test_띄웠는지_모르면_실패가_아니라_모름으로_적는다(conn):
+    def lost(conn, iid, row, opts, prompt):
+        return issues.LaunchResult("fail", code=500, maybe=True, unsure=True, reason=f"{issues.LAUNCH_UNSURE_VERB} — w1: 끊겼다")
+    got = fieldstart.start(conn, "한빛", "2026-11-24", launch=lost, guard=_free)
+    texts = [r[0] for r in conn.execute("SELECT text FROM issue_log WHERE issue_id=?", (got["issue"],))]
+    assert f"{issues.LAUNCH_UNSURE_HEAD} w1: 끊겼다" in texts and not any(t.startswith(issues.LAUNCH_FAIL_HEAD) for t in texts)

@@ -660,7 +660,7 @@ ONE_MEANING = {
     "call_split": ("결정", ["<상수 테이블>", "decision_panel.py", "next_view.py", "statusbar.py", "talkview.py", "web/keys.js"]),
     "account_tree": ("머지 큐", ["<상수 테이블>", "codestage_view.py", "flow_view.py", "merge_queue.py", "next_view.py", "sessionchat.py", "statusbar.py"]),
     "tag": ("이슈 번호(#)", ["<상수 테이블>"]),
-    "sync": ("맞추기(갱신·끊김·불러오는 중)", ["issues.py", "merge_band.py", "merge_rows_view.py", "sessionchat.py", "statusbar.py",
+    "sync": ("맞추기(갱신·끊김·불러오는 중)", ["issues.py", "line_view.py", "merge_band.py", "merge_rows_view.py", "sessionchat.py", "statusbar.py",
                                               "team_page.py", "web/sessionchat.js", "web/talkbg.js"]),
     "vertical_align_top": ("화면 맨 위로", ["ui.py"]),
     "update": ("업데이트 확인", ["<상수 테이블>", "batch.py", "update_page.py"]),

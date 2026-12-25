@@ -77,6 +77,7 @@
 | 실행은 웹 콘솔이 사용자 행동에만 한다. 예외 `batch` 는 세 조건을 지킨다 | 없음 |
 | 새 CLI 는 POST 마다 `config.cli_src_headers()` 를 싣는다 | `tests/test_cli_src_headers.py` |
 | 검색 경로는 색인을 짓거나 갱신하지 않는다 | `tests/test_talk.py` |
+| 비밀값은 대화·결정 답·파일로 받지 않고 `issue-secret` 으로 청해 `secret-run` 으로 명령에만 넘긴다. 값은 DB·기록·알림·주소에 싣지 않는다 | `tests/test_secretask.py`, `tests/test_secret_page.py`, `tests/test_secret_run.py`, `tests/live/secret-leak.mjs` |
 | 발사문·문서에 관제소 위치 글자를 적지 않는다(자리표시자 `{wd_bin}`·`{wd_dir}`·`{wd_ctx}`) | `tests/test_prompt_paths.py`, `tests/test_personal_literals.py` |
 | 상태 경로는 `~/.watchdog` 글자로 박지 않고 `wdhome` 에서 얻는다 | `tests/test_wdhome_literals.py` |
 

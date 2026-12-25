@@ -224,6 +224,11 @@ def _txt(h):
     return re.sub(r"<[^>]+>", "", h)
 
 
+def _errrow(line):
+    """머리의 실패 줄 글 — 진단의 「마지막 기록」은 뺀다."""
+    return _txt(re.search(r'<p class="errrow">.*?</p>', line, re.S)[0])
+
+
 def _rnd(n, bg, created="2026-10-02T08:00:00"):
     return {"n": n, "bg": bg, "sid": "", "created": created}
 
@@ -793,6 +798,40 @@ def test_registry_failure_says_unknown_with_the_fold(conn, alive):
     line, fold = _head(conn, a, registry=(None, "/x: 없음"))
     assert _first(line) == "모른다 — 세션이 살았는지 못 읽었다" and "<form" not in line and fold
     assert '<details class="dg-d" data-fresh-ok open>' in line and "data-dg-again" in line and "/x: 없음" in line
+
+
+@pytest.mark.parametrize("text", [
+    "[띄우기 실패] 띄우기를 확정하지 못했다 — ssh 20초 · 떠 있을 수도 있다",
+    "[띄웠는지 모름] w1: 보낸 뒤에 끊겼다. 됐는지 모른다",
+    "[띄웠는지 모름] w1: 답이 없다 — 그 PC 에 이 이슈의 세션이 있는지 본 뒤 다시 띄워라",
+])
+def test_fail_line_says_unknown_launch_once(conn, alive, text):
+    """띄웠는지 모르는 줄은 「그래도 띄우기」로 낮추고 「확정하지 못했다」를 한 번만 말한다 — 머리 「띄웠는지 모름」(첫 누름과 정산)도 읽는다."""
+    a = tracker.create(conn, "모름", size="M")
+    tracker.add_log(conn, a, text)
+    line, _f = _head(conn, a)
+    assert _errrow(line).count("확정하지 못했다") == 1 and "> 그래도 띄우기</button>" in line
+    assert (">모름</b>" if text.startswith(issues.LAUNCH_UNSURE_HEAD) else ">실패</b>") in line
+    assert 'href="/sessions?view=rounds">세션 목록</a>에서 먼저 본다' in line
+
+
+@pytest.mark.parametrize("said", ["[안 떴음 확인] w1 에 물어보니 띄우지 않았다 — 다시 띄우면 된다", "[늦게 확인] 떴는지 모르던 세션 a 이 w1 에 떴다"])
+def test_settled_unknown_leaves_the_head_and_a_new_one_returns(conn, alive, said):
+    a = tracker.create(conn, "모름", size="M")
+    tracker.add_log(conn, a, "[띄웠는지 모름] w1: 보낸 뒤에 끊겼다. 됐는지 모른다")
+    tracker.add_log(conn, a, said)
+    line, _f = _head(conn, a)
+    assert "확정하지 못했다" not in line and "그래도" not in line
+    tracker.add_log(conn, a, "[띄웠는지 모름] w1: 또 끊겼다")
+    line, _f = _head(conn, a)
+    assert "확정하지 못했다" in line and "그래도 띄우기" in line
+
+
+def test_fail_line_says_not_launched_once(conn, alive):
+    a = tracker.create(conn, "실패", size="M")
+    tracker.add_log(conn, a, f"{issues.LAUNCH_FAIL_HEAD} 띄우지 못했다(rc=1) — ssh: refused")
+    line, _f = _head(conn, a)
+    assert _errrow(line).count("띄우지 못했다") == 1 and "rc=1" in _errrow(line)
 
 
 @pytest.mark.parametrize("tail,maybe", [(" · 떠 있을 수도 있다", True), ("", False)])

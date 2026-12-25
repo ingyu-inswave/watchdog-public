@@ -26,10 +26,14 @@ multipart 파서를 직접 든다 — 브라우저 파일 업로드는 multipart
 `MAX_FILE_BYTES`·제출 총량 `MAX_UPLOAD_BYTES`·제출 개수 `MAX_UPLOAD_FILES`)이고,
 부분 실패는 파일별로 저장/거절을 가른 뒤 **결과 화면이 파일마다 사유를 말한다**
 — 조용히 빠지는 파일이 이 기능의 유일한 실패 양식이라 거기에 그물을 걸었다."""
+import base64
+import contextlib
+import hashlib
 import os
 import re
 import shutil
 import sqlite3
+import stat
 
 import tracker
 import voicefile
@@ -193,7 +197,7 @@ def _cd_value(m):
     return raw.replace('\\"', '"').replace("\\\\", "\\")
 
 
-def parse_multipart(body, content_type):
+def parse_multipart(body, content_type, errors="replace"):
     """multipart/form-data 본문 → (fields, files). 형식이 아니면 (None, None).
 
     fields 는 {name: [값, …]}(parse_qs 와 같은 꼴 — 호출자가 _f 헬퍼를 그대로
@@ -203,7 +207,10 @@ def parse_multipart(body, content_type):
 
     파트 헤더는 latin-1 로 읽는다 — 브라우저(Chrome·Safari)는 filename 을
     UTF-8 바이트 그대로 싣는다(RFC 5987 filename* 는 form 업로드에선 안 쓴다).
-    그래서 latin-1 디코드 후 UTF-8 로 되감는다(깨지면 원문 유지)."""
+    그래서 latin-1 디코드 후 UTF-8 로 되감는다(깨지면 원문 유지).
+
+    errors 는 글 칸의 깨진 UTF-8 을 읽는 법이다. 비밀값 화면(이슈 #20726)만 `surrogateescape` 를 준다 — 고쳐 읽으면 다른 값이
+    저장되므로 깨진 자리를 남겨 `secretstore.clean` 이 거절하게 한다."""
     m = _BOUNDARY_RE.search(content_type or "")
     if not m or not (content_type or "").lstrip().startswith("multipart/"):
         return None, None
@@ -252,7 +259,7 @@ def parse_multipart(body, content_type):
                 files.append({"name": name, "filename": filename, "data": data})
             continue
         fields.setdefault(name, []).append(
-            data.decode("utf-8", "replace"))
+            data.decode("utf-8", errors))
     return fields, files
 
 
@@ -361,3 +368,188 @@ def _sq(s):
     """셸 작은따옴표 이스케이프 — 이름에 ' 가 있으면 curl 명령이 깨지거나
     주입된다(독립 리뷰 Minor)."""
     return "'" + str(s).replace("'", "'\\''") + "'"
+
+
+# ── 다른 PC 로 가는 글의 첨부(이슈 #20676) ──────────────────────────────────
+
+PIECE = 1 << 20     # 한 번에 보내는 조각 — 다리의 말 하나가 길면 그동안 맥박과 허가의 답이 못 나간다
+
+
+def _refs():
+    """글이 가리키는 첨부 자리 `<첨부 폴더>/<이슈>/(small/)<첨부>` 의 꼴."""
+    base = re.escape(FILES_DIR.rstrip("/"))
+    return re.compile(rf"(?<![0-9A-Za-z_./-]){base}/([0-9]{{1,18}})/(small/)?([0-9]{{1,18}})(?![0-9A-Za-z_/]|\.[0-9A-Za-z])")
+
+
+def place(pc, text):
+    """`pc` 로 보낼 글 → 그 PC 에서 열리는 글. `text` 가 가리키는 첨부(`<첨부 폴더>/<이슈>/<첨부>`, 줄인 사본 `…/small/<첨부>`)를 거기에 먼저
+    놓고(`errand` 의 `put`, 같은 크기와 지문이면 안 보낸다) 그 경로만 그 PC 의 자리로 바꾼다. 줄인 사본은 원본과 원본 폴더 안내
+    (`imgcap.swap`)도 같이다. 하나라도 못 놓으면 `errand.Refused`(`attach` 가 참)이고 글을 보내면 안 된다. `pc` 가 관제소 PC 거나 가리키는 첨부가
+    없으면 글 그대로이고 아무것도 안 한다. 이 PC 에도 없고 첨부 표에도 없는 자리(지운 첨부)는 그대로 둔다."""
+    import mirror              # 늦은 import — 서버도 이 모듈을 싣는다
+    if not pc or pc == mirror.LOOP:
+        return text
+    base = FILES_DIR.rstrip("/")
+    ref = _refs()
+    wanted = {}
+    for m in ref.finditer(text or ""):
+        iid, small, fid = m[1], m[2] or "", m[3]
+        wanted[f"{iid}/{small}{fid}"] = (int(iid), int(fid), bool(small))
+        if small:
+            wanted[f"{iid}/{fid}"] = (int(iid), int(fid), False)
+    there, folders = {}, {}
+    for rel, (iid, fid, small) in wanted.items():
+        got = _put(pc, rel, iid, fid, small)
+        if got:
+            there[f"{base}/{rel}"] = got
+            folders[str(iid)] = f"{got[:-len(rel) - 1]}/{iid}"
+    if not there:
+        return text
+    text = ref.sub(lambda m: there.get(m[0], m[0]), text)
+    # 「원본은 <폴더> · <폴더>/<같은 번호>」
+    return re.sub(rf"{re.escape(base)}/([0-9]{{1,18}})(?=/<같은 번호>| · )", lambda m: folders.get(m[1], m[0]), text)
+
+
+def place_ahead(sock, text):
+    """받는 소켓이 다른 PC 면 글이 가리키는 첨부를 지금 놓는다 → 놓느라 시간을 썼나(글이 첨부를 가리키나 — 첨부 폴더의 자리가 같은 PC 면
+    놓고도 글이 그대로다). 행을 「보냄」으로 잡기 **전에** 부른다 — 올리는 동안 콘솔이
+    죽어도 글이 안 간 채 「보냄」으로 남지 않는다. 못 놓는 까닭은 보낼 때(`dispatch.post_chat`) 선다."""
+    import mirror              # 늦은 import — 서버도 이 모듈을 싣는다
+    import peersock
+    pc = peersock.split(sock or "")[0]
+    if not pc or pc == mirror.LOOP or not _refs().search(text or ""):
+        return False
+    import errand
+    with contextlib.suppress(errand.Refused):
+        place(pc, text)
+    return True
+
+
+def far_prompt(pc, prompt):
+    """`pc` 로 가는 발사문 — 첨부를 내려받는 줄(`- … → curl … -o <이름> '<관제소>/issues/<iid>/file/<fid>'`, `issue_file_view.prompt_block`)의
+    명령을 첨부 자리로 바꾸고 `place` 한다. 줄은 주소로 알아본다: 발사문은 채운 `curl` 이거나 사람이 고친 글로도 온다(`inbox`, 확인 화면).
+    이 관제소의 주소만이고, 사람의 문장에 든 주소와 첨부 표에도 디스크에도 없는 첨부의 줄은 그대로 둔다. 관제소 PC 면 아무것도 안 한다."""
+    import mirror
+    if not pc or pc == mirror.LOOP:
+        return prompt
+    import imgcap                   # 늦은 import — imgcap·issue_file_view 가 이 모듈을 싣는다
+    import issue_file_view
+    import prompt_pieces
+    line = re.compile(r"(?m)^(- [^\n]*? → )(?:\{wd_curl\}|curl) [^\n]*?-o (?:'[^'\n]*'|\\'|[^\s'\\])+ "
+                      rf"'{re.escape(issue_file_view.OPS_SVC_BASE)}/issues/([0-9]{{1,18}})/file/([0-9]{{1,18}})(?:/small)?'[ \t]*$")
+    there = [ids for ids in dict.fromkeys((int(m[2]), int(m[3])) for m in line.finditer(prompt)) if _listed(pc, *ids)]
+    if there:
+        paths, small = imgcap.swap([path_for(*ids) for ids in there])
+        at = dict(zip(there, paths))
+        prompt = line.sub(lambda m: m[1] + prompt_pieces.protect(at[ids]) if (ids := (int(m[2]), int(m[3]))) in at else m[0], prompt)
+        head = f"첨부 파일(참고자료 — 저장 이름에 확장자가 없다. 형식을 확인하고 읽어라{f'. 큰 그림은 {small}' if small else ''}):"
+        prompt = re.sub(r"(?m)^첨부 파일\(참고자료 — 내려받아 확인하라[^\n]*\):$", lambda m: head, prompt)
+    return place(pc, prompt)
+
+
+def _listed(pc, iid, fid):
+    """그 첨부가 있나 — 디스크에 있거나 첨부 표에 있다. 본문이 안 온 팀 첨부는 여기서 받아 둔다(줄인 사본을 지을 수 있게)."""
+    path = path_for(iid, fid)
+    if os.path.lexists(path):
+        return True
+    try:
+        conn = tracker.connect()
+        try:
+            if tracker.get_file(conn, iid, fid) is None:
+                return False
+            tracker.fetch_team_blob(conn, "file", iid, fid, path)
+            return True
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        raise _cannot(pc, iid, fid, "attach", f"첨부 표를 못 읽었다({e})") from e
+
+
+def _refused(code, why):
+    import errand
+    e = errand.Refused(code, why)
+    e.attach = True                     # 화면이 소켓 실패가 아니라 첨부의 까닭으로 적는다(`sessionchat.post_why`)
+    return e
+
+
+def _cannot(pc, iid, fid, code, why):
+    name = ""
+    with contextlib.suppress(Exception):            # 이름을 못 읽어도 까닭은 나가야 한다
+        conn = tracker.connect()
+        try:
+            name = f"「{tracker.get_file(conn, iid, fid)['name']}」"
+        finally:
+            conn.close()
+    return _refused(code, f"{pc}: 첨부 {name}(#{iid}/{fid}) 를 못 놓았다 — {why}")
+
+
+def _open(pc, rel, iid, fid, small):
+    """놓을 파일을 연다. 첨부 폴더 안의 보통 파일만이고 링크는 따라가지 않는다. 본문이 안 온 팀 첨부는 팀 서버에서 받고, 없는 줄인 사본(백업에서
+    빠진다)은 다시 짓는다. 첨부 표에도 없으면 None."""
+    path = os.path.join(FILES_DIR, rel)
+    for again in (False, True):
+        if os.path.realpath(path) != os.path.join(os.path.realpath(FILES_DIR), rel):
+            raise _cannot(pc, iid, fid, "link", "첨부의 자리에 링크가 있다")
+        try:
+            f = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb")
+        except FileNotFoundError:
+            try:
+                conn = tracker.connect()
+                try:
+                    if tracker.get_file(conn, iid, fid) is None:
+                        return None
+                    if not again and not small and tracker.fetch_team_blob(conn, "file", iid, fid, path):
+                        continue
+                finally:
+                    conn.close()
+            except sqlite3.Error as e:
+                raise _cannot(pc, iid, fid, "attach", f"첨부 표를 못 읽었다({e})") from e
+            if not again and small:
+                import imgcap           # 늦은 import — imgcap 이 이 모듈을 싣는다
+                if imgcap.small(iid, fid):
+                    continue
+            break
+        except OSError as e:
+            raise _cannot(pc, iid, fid, "attach", f"파일을 못 열었다({e.strerror})") from e
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            f.close()
+            raise _cannot(pc, iid, fid, "link", "보통 파일이 아니다")
+        return f
+    raise _cannot(pc, iid, fid, "attach", "본문이 관제소 PC 에 없다")
+
+
+def _put(pc, rel, iid, fid, small):
+    """첨부 하나를 `pc` 에 놓는다 → 그 PC 의 경로, 첨부가 아닌 자리면 None. 놓기는 두 번 해도 한 번이라 모르면 한 번 더 한다."""
+    import errand
+
+    def ask(value):
+        try:
+            try:
+                return errand.call(pc, "put", value)
+            except errand.Unsure:
+                return errand.call(pc, "put", value)
+        except (errand.Unsure, errand.Refused) as e:            # 글은 아직 안 갔다 — 「모른다」가 아니라 「이번엔 못 했다」다
+            code = "away" if isinstance(e, errand.Unsure) else e.code
+            raise _cannot(pc, iid, fid, code, e.reason.removeprefix(f"{pc}: ")) from e
+
+    f = _open(pc, rel, iid, fid, small)
+    if f is None:
+        return None
+    with f:
+        try:
+            size = os.fstat(f.fileno()).st_size
+            if size > MAX_FILE_BYTES:
+                raise _cannot(pc, iid, fid, "attach", f"{size // 1048576}MB — 파일 하나 상한 {MAX_FILE_BYTES // 1048576}MB 초과")
+            head = {"path": rel, "size": size, "sha256": hashlib.file_digest(f, "sha256").hexdigest()}
+            got = ask({**head, "off": 0, "data": ""})                # 얼마나 와 있나
+            for _ in range(2 * (size // PIECE) + 8):
+                if got.get("done"):
+                    if not str(got.get("file") or "").endswith(f"/{rel}"):
+                        break
+                    return got["file"]
+                at = got["at"]
+                f.seek(at)
+                got = ask({**head, "off": at, "data": base64.b64encode(f.read(PIECE)).decode()})
+        except OSError as e:
+            raise _cannot(pc, iid, fid, "attach", f"파일을 못 읽었다({e.strerror})") from e
+    raise _cannot(pc, iid, fid, "attach", "다 놓지 못했다")

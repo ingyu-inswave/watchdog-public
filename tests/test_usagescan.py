@@ -3,10 +3,12 @@
 작은 가짜 기록만 쓴다. 진짜 `~/.claude/projects` 와 `~/.watchdog` 는 읽지 않는다(루트 conftest 가 DB 자리를 임시로 돌린다)."""
 import json
 import os
+import shutil
 import sqlite3
 
 import pytest
 
+import transcript
 import usagerole
 import usagescan
 
@@ -419,3 +421,153 @@ def test_connect_기본_자리는_설정의_USAGE_DB_PATH(tmp_path, monkeypatch)
     monkeypatch.setattr(config, "USAGE_DB_PATH", str(target))
     usagescan.connect().close()
     assert target.exists()
+
+
+# ── 다른 PC 의 거울(이슈 #20676) ──────────────────────────
+
+REL = "-home-a-proj/s1.jsonl"
+THREE = (line("r1", "2026-12-01T01:00:00.000Z", inp=1) + line("r2", "2026-12-01T01:01:00.000Z", inp=10)
+         + line("r3", "2026-12-01T01:02:00.000Z", inp=100))
+
+
+@pytest.fixture
+def far(tmp_path, monkeypatch):
+    """이 PC 의 기록 뿌리와 다른 PC 의 거울 → `(이 PC, 거울 뿌리 만들기, conn)`."""
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "wd"))
+    here = tmp_path / "projects"
+    here.mkdir()
+    monkeypatch.setattr(transcript, "projects_root", lambda: str(here))
+
+    def mirrored(pc="w1"):
+        d = tmp_path / "wd" / "mirror" / pc / "projects"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    return here, mirrored, usagescan.connect(str(tmp_path / "u.db"))
+
+
+def inp(conn):
+    return sums(conn)[:2]
+
+
+def test_원본이_없어진_세션의_수는_더_짧은_거울이_갈아_끼우지_않는다(far):
+    here, mirrored, conn = far
+    p = write(here, REL, THREE)
+    usagescan.scan_once(conn)
+    p.unlink()
+    write(mirrored(), REL, line("r1", "2026-12-01T01:00:00.000Z", inp=1))
+    usagescan.scan_once(conn)
+    usagescan.scan_once(conn)
+    assert inp(conn) == (3, 111)
+
+
+def far_rows(conn):
+    return [r["pc"] for r in conn.execute("SELECT pc FROM far")]
+
+
+def test_앞이_다른_거울은_옛_수를_두고_못_센_것만_더한다(far):
+    here, mirrored, conn = far
+    p = write(here, REL, THREE)
+    usagescan.scan_once(conn)
+    p.unlink()
+    write(mirrored(), REL, "".join(line("x%d" % i, "2026-12-01T02:00:00.000Z", inp=7) for i in range(9))
+          + line("r2", "2026-12-01T01:01:00.000Z", inp=10))           # 겹친 요청은 다시 안 센다
+    usagescan.scan_once(conn)
+    usagescan.scan_once(conn)
+    assert inp(conn) == (12, 174) and far_rows(conn) == []
+
+
+def test_이어진_거울은_늘어난_몫만_더하고_그_뒤에도_이_PC_의_것이다(far):
+    here, mirrored, conn = far
+    p = write(here, REL, THREE)
+    usagescan.scan_once(conn)
+    p.unlink()
+    q = write(mirrored(), REL, THREE + line("r4", "2026-12-01T01:03:00.000Z", inp=1000))
+    usagescan.scan_once(conn)
+    assert inp(conn) == (4, 1111) and far_rows(conn) == []
+    q.write_text("".join(line("x%d" % i, "2026-12-01T02:00:00.000Z", inp=7) for i in range(9)), encoding="utf-8")
+    usagescan.scan_once(conn)
+    assert inp(conn) == (13, 1174)
+
+
+def test_그_PC_에서_센_것은_그_PC_가_고쳐_쓰면_다시_센다(far):
+    here, mirrored, conn = far
+    q = write(mirrored(), REL, THREE)
+    usagescan.scan_once(conn)
+    q.write_text("".join(line("x%d" % i, "2026-12-01T02:00:00.000Z", inp=7) for i in range(9)), encoding="utf-8")
+    usagescan.scan_once(conn)
+    assert inp(conn) == (9, 63)
+
+
+def test_다시_받는_중인_짧은_거울은_수를_줄이지_않는다(far):
+    here, mirrored, conn = far
+    q = write(mirrored(), REL, THREE)
+    usagescan.scan_once(conn)
+    q.write_text(line("r1", "2026-12-01T01:00:00.000Z", inp=1), encoding="utf-8")
+    usagescan.scan_once(conn)
+    assert inp(conn) == (3, 111)
+
+
+def test_다른_PC_에서_센_것은_또_다른_PC_의_다른_것이_갈아_끼우지_않는다(far):
+    """앞이 다르면 못 센 것만 더하고, 그 뒤로 그 행은 방금 읽은 PC 의 것이다."""
+    here, mirrored, conn = far
+    q = write(mirrored("w1"), REL, THREE)
+    usagescan.scan_once(conn)
+    q.unlink()
+    write(mirrored("w2"), REL, "".join(line("x%d" % i, "2026-12-01T02:00:00.000Z", inp=7) for i in range(9)))
+    usagescan.scan_once(conn)
+    assert inp(conn) == (12, 174) and far_rows(conn) == ["w2"]
+
+
+def test_원본이_돌아오면_이_PC_의_것으로_센다(far):
+    here, mirrored, conn = far
+    q = write(mirrored(), REL, THREE)
+    usagescan.scan_once(conn)
+    q.unlink()
+    p = write(here, REL, "".join(line("x%d" % i, "2026-12-01T02:00:00.000Z", inp=7) for i in range(9)))
+    usagescan.scan_once(conn)
+    assert inp(conn) == (9, 63) and far_rows(conn) == []
+    p.unlink()
+    write(mirrored(), REL, THREE)                   # 더 짧은 것은 안 읽는다
+    usagescan.scan_once(conn)
+    assert inp(conn) == (9, 63) and far_rows(conn) == []
+
+
+def test_이어_읽은_PC_가_그_행의_PC_다(far):
+    here, mirrored, conn = far
+    q = write(mirrored("w1"), REL, THREE)
+    usagescan.scan_once(conn)
+    q.unlink()
+    q = write(mirrored("w2"), REL, THREE + line("r4", "2026-12-01T01:03:00.000Z", inp=1000))
+    usagescan.scan_once(conn)
+    assert inp(conn) == (4, 1111) and far_rows(conn) == ["w2"]
+    q.write_text("".join(line("x%d" % i, "2026-12-01T02:00:00.000Z", inp=7) for i in range(20)), encoding="utf-8")
+    usagescan.scan_once(conn)
+    assert inp(conn) == (20, 140)
+
+
+def test_거울이_다_없어진_뒤_이_PC_가_다시_세면_옛_표시를_지운다(far, tmp_path):
+    here, mirrored, conn = far
+    write(mirrored(), REL, THREE)
+    usagescan.scan_once(conn)
+    shutil.rmtree(tmp_path / "wd" / "mirror")
+    write(here, REL, "".join(line("x%d" % i, "2026-12-01T02:00:00.000Z", inp=7) for i in range(9)))
+    usagescan.scan_once(conn)
+    assert inp(conn) == (9, 63) and far_rows(conn) == []
+
+
+def test_제_거울_loopback_은_훑지_않아_원본이_없어져도_그대로다(far):
+    here, mirrored, conn = far
+    p = write(here, REL, THREE)
+    usagescan.scan_once(conn)
+    p.unlink()
+    write(mirrored("loopback"), REL, line("r1", "2026-12-01T01:00:00.000Z", inp=1))
+    usagescan.scan_once(conn)
+    assert inp(conn) == (3, 111)
+
+
+def test_거울이_없으면_표가_늘지_않는다(far):
+    here, _mirrored, conn = far
+    write(here, REL, THREE)
+    usagescan.scan_once(conn)
+    assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='far'").fetchone()

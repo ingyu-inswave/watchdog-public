@@ -18,6 +18,7 @@ import disposition
 import driver
 import launchgate
 import pan_ledger
+import farwait
 import reserve
 import resvtime
 import tracker
@@ -248,7 +249,7 @@ def put_room(conn, iid, cond, *, k=0, bg=""):
 
 def _write(conn, row, old, rm, day, hm, cond, now, *, bg=""):
     """예약을 적고 그때의 발사를 막을 표식을 뗀다 — 커밋하지 않는다. 정한 때는 계정 여유 예약과 엔진이 맡긴 대기를 이긴다
-    (`wait:acct` 를 늘 뗀다, 설계 5.4 — 막이는 새 때에도 걸린다)."""
+    (`wait:acct` 를 늘 뗀다, 설계 5.4 — 막이는 새 때에도 걸린다). 다른 PC 를 기다리며 맡긴 회차도 이긴다(이슈 #20676)."""
     iid, cond = row["id"], clean_cond(cond)
     gone = chain_state._b4(conn, row, _dt.datetime.fromisoformat(now))       # 안 올 사건을 기다리던 이슈 — 낡은 태그가 뜬 뒤에도 남지 않게
     pan = reserve.target_pan(pan_ledger.parse_ledger(row["body"] or ""), old)
@@ -263,6 +264,7 @@ def _write(conn, row, old, rm, day, hm, cond, now, *, bg=""):
             return code, said
     for tag in (tracker.NO_LAUNCH_TAG, tracker.WAIT_ACCT_TAG, *(chain_state.WAIT_TAGS if gone else ())):
         tracker.claim_issue_tag(conn, iid, tag, commit=False)
+    farwait.no_launch(conn, iid, "때를 새로 정해", commit=False)
     disposition.release_by_hand(conn, iid, commit=False)
     tracker._event(conn, pan_ledger.RESV_ON_EV, iid, bg, f"{pan.k if pan else 0}:{at}")
     prev = ROOM_WORD if rm else resvtime.short(reserve.stamp(old)) if old else ""
@@ -307,6 +309,7 @@ def _write_room(conn, row, old, rm, cond, now, *, bg="", cli=False, k=0, key="")
     gone = chain_state._b4(conn, row, _dt.datetime.fromisoformat(now))
     for tag in (tracker.NO_LAUNCH_TAG, *(t for t in (chain_state.WAIT_TAGS if gone else ()) if t != tracker.WAIT_ACCT_TAG)):
         tracker.claim_issue_tag(conn, iid, tag, commit=False)
+    farwait.no_launch(conn, iid, "계정 여유가 돌아오면 띄우기로 해", commit=False)
     disposition.release_by_hand(conn, iid, commit=False)
     tracker.add_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG, commit=False)
     detail = {"by": "date", "why": ROOM_WHY, "wake": {"k": k, "date": key, "room": 1, "cond": base}}
@@ -352,7 +355,9 @@ def cancel(conn, iid, *, was):
                 return code, said
         tracker.resv_clear(conn, iid, commit=False)                           # 장부 예약에 가린 칸도 걷는다 — 장부만 걷으면 그 날짜가 되살아난다
         for tag in waits:
-            tracker.claim_issue_tag(conn, iid, tag, commit=False)
+            if tag != tracker.WAIT_PC_TAG:
+                tracker.claim_issue_tag(conn, iid, tag, commit=False)
+        farwait.no_launch(conn, iid, "예약을 취소해", commit=False)             # 산 세션에 넣을 답은 남는다(이슈 #20676)
         what = [resvtime.short(reserve.stamp(old))] if old else []
         what += [chain_state.WAIT_WORD[t].removeprefix("예약 · ") for t in waits]
         tracker.add_log(conn, iid, f"{CANCEL_HEAD} {' · '.join(what)}", commit=False)

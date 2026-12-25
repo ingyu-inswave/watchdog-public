@@ -1,10 +1,12 @@
 """코드 코멘트 보내기(이슈 #746) — 다듬기·글·받는 쪽·전달 갈래."""
+import subprocess
 import time
 
 import pytest
 
 import codeinbox
 import codesend
+import dispatch
 import sessionchat
 from test_codecache import _g  # noqa: E402,F401 — 헬퍼 재사용(git 커맨드)
 from test_codeview import changes_wt  # noqa: E402,F401 — fixture 재사용(저장소+워크트리)
@@ -451,6 +453,38 @@ def test_send_resume_failure_is_502_but_the_mail_stays_pending(monkeypatch, tmp_
                               agents_all=[{"id": "abcd1234", "sid": SID, "cwd": str(folder)}])
     assert code == 502 and obj["mid"]
     assert codeinbox.status(SID, obj["mid"])[0] == "pending"
+
+
+def _resumed(monkeypatch, tmp_path, resume):
+    monkeypatch.setattr(codesend, "RESUME_OK", True)
+    sessionchat._waking.clear()
+    p = codesend.clean(_payload(target={"mode": "resume", "sid": SID, "bg": "abcd1234"}))
+    return codesend.send(p, agents=[], where={}, conn=None, launch=None, resume=resume,
+                         agents_all=[{"id": "abcd1234", "sid": SID, "cwd": str(tmp_path)}])
+
+
+def test_send_resume_that_may_have_happened_is_not_a_failure(monkeypatch, tmp_path):
+    """떴는지 모르는 것과 이미 도는 것(이슈 #20676). 우편은 어느 쪽이든 들어 있다."""
+    def unsure(*a):
+        raise subprocess.TimeoutExpired(["claude"], 20)
+    code, obj = _resumed(monkeypatch, tmp_path, unsure)
+    assert code == 502 and obj["unsure"] and obj["mid"] and "모른다" in obj["note"] and "실패" not in obj["note"]
+    assert sessionchat.waking(SID)                      # 곧바로 또 띄우지 않는다
+    code, obj = _resumed(monkeypatch, tmp_path, lambda *a: dispatch.Awake((False, "이미 돈다")))
+    assert code == 200 and obj["ok"] and codeinbox.status(SID, obj["mid"])[0] == "pending"
+
+
+@pytest.mark.parametrize("mode", ["session", "resume"])
+def test_mail_that_may_be_in_says_so_and_does_not_wake(monkeypatch, tmp_path, mode):
+    def unsure(*a):
+        raise dispatch.errand.Unsure("code_mail", 10, "w1: 보낸 뒤에 끊겼다. 됐는지 모른다")
+    monkeypatch.setattr(dispatch, "post_code_mail", unsure)
+    if mode == "resume":
+        code, obj = _resumed(monkeypatch, tmp_path, lambda *a: pytest.fail("읽을 것이 있는지 모르는데 깨웠다"))
+        assert not sessionchat.waking(SID)
+    else:
+        code, obj = codesend.send(codesend.clean(_payload()), agents=[{"sid": SID, "pid": 1}], where={}, conn=None, launch=None, resume=None)
+    assert code == 502 and obj["unsure"] and obj["error"].startswith(sessionchat.UNSURE_FAIL)
 
 
 def test_send_resume_exception_folds_to_502_with_sid_and_mid(monkeypatch, tmp_path):

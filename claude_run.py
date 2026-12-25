@@ -186,7 +186,8 @@ def job_path(id8, name):
 
 
 def _away(bg_id):
-    """다른 PC 에 있는 세션인가(이슈 #20676) — 잡 파일을 고치는 다섯이 맨 앞에서 묻고, 그러면 「못 고쳤다」(False)로 답한다. 여기 남은 옛 사본을
+    """다른 PC 에 있는 세션인가(이슈 #20676) — 부탁이 없는 잡 파일 고치기 둘(`set_session_name`·`strip_issue_tag`)이 맨 앞에서 묻고, 그러면
+    「못 고쳤다」(False)로 답한다. 여기 남은 옛 사본을
     고쳐도 그 PC 에 안 닿는다. 어느 PC 의 것인지 못 읽어도 True 다. 다른 PC 의 거울이 없으면 폴더 하나만 본다."""
     import sessguard            # 함수 안 — sessguard 가 dispatch 를 거쳐 이 모듈을 싣는다
     try:
@@ -195,21 +196,40 @@ def _away(bg_id):
         return True
 
 
-def unarchive(id8):
+def _by_errand(op, bg_id, **more):
+    """다른 PC 에 있는 세션의 잡 파일 고치기 하나를 거기에 시킨다(이슈 #20676) → 답. 이 PC 의 세션이면 `...` 이고 부르는 쪽이 제 손으로 고친다.
+    안 했으면(닿지 않는다, 어느 PC 인지 못 읽었다) False, 됐는지 모르면 None 이다 — 셋 다 다시 해도 같은 일이다."""
+    import dispatch             # 함수 안 — dispatch 가 이 모듈을 싣는다
+    try:
+        pc = dispatch._where(bg=bg_id)
+        return dispatch.errand.call(pc, "job", {"op": op, "bg_id": bg_id, **more})["ok"] if pc else ...
+    except dispatch.errand.Unsure:
+        return None
+    except dispatch.work.Refused:
+        return False
+
+
+def unarchive(id8, *, here=False):
     """보관 자리의 잡 폴더를 `jobs/` 로 되돌린다(이슈 #2134) — 끝난 세션을 깨우는 길(조정자 칸 `coord.slot_state`·
     `/code` 이어 띄우기·세션 대화 `sessionchat._resolve`·이어 띄우기 몸통 `dispatch._resume_now`)이 `claude agents
     --json --all` 조회나 `claude --bg --resume` **앞에서** 부른다. 그 둘은 `jobs/` 만 본다 — 보관 자리에 있는 세션은
     목록에 없어 「사라졌다」로 접히고, 이어 띄우기는 저장된 잡 상태(`respawnFlags`)를 못 찾아 새 id 의 사본을 띄운다.
 
-    True: 이미 `jobs/` 에 있거나 되돌렸다. False: id8 꼴이 아님·다른 PC 의 세션(`_away`)·보관 자리에도 없음·옮기기 실패(삼킨다). 둘 다 있으면
+    True: 이미 `jobs/` 에 있거나 되돌렸다. False: id8 꼴이 아님·보관 자리에도 없음·옮기기 실패(삼킨다). 다른 PC 의 세션이면 거기에
+    시킨다(`_by_errand`, 됐는지 모르면 None). 둘 다 있으면
     손대지 않고 True(`jobs/` 가 이긴다, `job_path` 와 같은 규칙). 되돌린 폴더의 mtime 을 지금으로 찍는다 — 옮기는
     배치(`jobs_archive.py`)가 「방금 되돌림」을 보고 이어 띄우기가 끝나기 전에 다시 옮기지 않게. 되돌린 뒤 tmp 안 스냅샷
     워크트리의 저장소 쪽 등록을 새 자리로 고친다(`repair_job_worktrees`).
 
+    `here` 면 어느 PC 의 세션인지 안 묻고 이 PC 의 폴더만 고친다(`rename_session`·`set_respawn_opts` 도 같다) — 관제소가 그 PC 를 찾아 시킨
+    일(`errand`)이고, 거기서 물으면 DB 를 열어 제 세션을 다른 PC 의 것으로 읽는다.
+
     **콘솔과 잡 폴더가 같은 머신이라고 가정한다**(`job_here`·`archived_agent_rows` 도 같다). 원격(ssh) 실행기의 잡 폴더는
     그 머신에 있어 여기서 못 본다 — 보관 배치는 개인 플러그인으로 이 머신 잡 폴더만 옮기므로 그 갈래는 생기지 않는다."""
-    if not BG_ID_RE.match(id8 or "") or _away(id8):
+    if not BG_ID_RE.match(id8 or ""):
         return False
+    if not here and (got := _by_errand("unarchive", id8)) is not ...:
+        return got
     live = os.path.join(jobs_dir(), id8)
     if os.path.isdir(live):
         return True
@@ -369,7 +389,8 @@ def finished(rows):
     (working, blocked)`)로 쓰면 모르는 상태가 전부 '끝난 것'이 된다 —
     `parse_agents` 는 형식이 바뀌어도 화면이 안 깨지게 `state` 를 `""` 로
     채우고, CLI 가 상태를 하나 더 추가하면(기동 직후 `starting` 류) 그 관용이
-    곱해져 **일하는 세션을 쓸어간다**. 모르는 것은 안 죽인다. 다른 PC 의 세션(`pc`, 이슈 #20676)은 여기서 멈출 수 없어 고르지 않는다."""
+    곱해져 **일하는 세션을 쓸어간다**. 모르는 것은 안 죽인다. 다른 PC 의 세션(`pc`, 이슈 #20676)은 고르지 않는다 — 닿는 PC 의 것은 무인 정리가
+    `batch._sweep_rows` 로 그 칸을 비워 넘긴다."""
     return [a for a in rows
             if a.get("kind") == BG_KIND and a.get("state") == DONE_STATE and not a.get("pc")]
 
@@ -855,7 +876,7 @@ def session_meta(bg_id, agents=None, days=JOBS_FRESH_DAYS):
 _ISSUE_TAG = re.compile(r"\A#\d+\s+")
 
 
-def rename_session(bg_id, issue_no, jobs_dir=None):
+def rename_session(bg_id, issue_no, jobs_dir=None, *, here=False):
     """세션 목록에 이슈를 드러낸다 — `state.json` 의 `name` 앞에 `#N ` 을 박는다.
 
     **비지원 경로다.** 이 파일은 CLI 소유이고 우리는 읽기만 하는 것이 원칙인데,
@@ -869,9 +890,11 @@ def rename_session(bg_id, issue_no, jobs_dir=None):
     실패는 삼키고 False 를 낸다. 이름이 안 붙는 것과 연결이 없는 것은 다르다 —
     붙이기 자체는 이미 DB 에 남았다. **이미 그 이름이면 파일을 안 건드리고
     True** 다(`strip_issue_tag` 와 같은 계약) — 커밋 훅이 `[#N]` 커밋마다
-    붙이기를 부르므로 무조건 쓰면 남의 파일을 하루에도 수십 번 갈아 끼운다."""
-    if not BG_ID_RE.match(bg_id or "") or not jobs_dir and _away(bg_id):
+    붙이기를 부르므로 무조건 쓰면 남의 파일을 하루에도 수십 번 갈아 끼운다. 다른 PC 의 세션이면 거기에 시킨다(`_by_errand`)."""
+    if not BG_ID_RE.match(bg_id or ""):
         return False
+    if not jobs_dir and not here and (got := _by_errand("rename_session", bg_id, issue_no=issue_no)) is not ...:
+        return got
     # 인자가 없으면 보관 자리까지 본다(`job_here`, 이슈 #2134) — 인자를 준 부름은 그 폴더만이다.
     path = os.path.join(jobs_dir, bg_id, "state.json") if jobs_dir else job_here(bg_id, "state.json")
     try:
@@ -1001,20 +1024,22 @@ def _with_pair(flags, name, value):
     return out
 
 
-def set_respawn_opts(bg_id, model, effort):
+def set_respawn_opts(bg_id, model, effort, *, here=False):
     """멈춘 세션의 저장 옵션에서 `--model`·`--effort` 두 짝만 고친다 — 나머지 플래그와 `state.json` 의 다른 칸은 그대로.
     `None` 은 그 짝을 뺀다(계정 기본값). 값이 `MODELS`·`EFFORT_LEVELS` 밖이면 쓰기 전에 `ValueError`. 못 읽으면 False
     (파일 그대로), 썼으면 True. 이미 있는 짝은 그 자리 그 꼴로 값만 바꾸고, 없는 짝은 끝에 붙인다.
 
     **비지원 경로다**(`rename_session` 과 같은 예외) — 이슈 #20061 실측: 멈춘 세션의 이 두 칸을 고치고
     `--bg --resume <uuid> <글>` 로 깨우면 같은 id·같은 맥락으로 새 모델이 답한다. 인자로 옵션을 주면 새 id 사본이 뜬다.
-    `--model` 없이 띄운 세션도 `["--model","opus"]` 가 저장돼 있고, 짝을 끝에 붙여도 같은 id 로 깨어난다(실측)."""
+    `--model` 없이 띄운 세션도 `["--model","opus"]` 가 저장돼 있고, 짝을 끝에 붙여도 같은 id 로 깨어난다(실측).
+
+    다른 PC 의 세션이면 거기에 시킨다(`_by_errand`)."""
     if model is not None and model not in MODELS:
         raise ValueError(f"model {model!r} not in {MODELS}")
     if effort is not None and effort not in EFFORT_LEVELS:
         raise ValueError(f"effort {effort!r} not in {EFFORT_LEVELS}")
-    if _away(bg_id):
-        return False
+    if not here and (got := _by_errand("set_respawn_opts", bg_id, model=model, effort=effort)) is not ...:
+        return got
     got = _read_respawn_flags(bg_id, job_here)
     if got is None:
         return False

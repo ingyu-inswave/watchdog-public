@@ -81,9 +81,100 @@ VOICE_TAG = "음성 메시지"                 # 그 글의 `[대화]` 로그 �
 UNSURE_DO = "이 글이 대화에 서면 들어간 것이다. 잠시 기다려도 안 서면 다시 보낸다"
 
 
-def post_why(e):
-    """소켓에 넣다 진 까닭 — 행·응답·로그에 적는 글."""
-    return f"{UNSURE_FAIL}: {e}. {UNSURE_DO}" if isinstance(e, peersock.Unsure) else f"{SOCKET_FAIL}: {e}"
+UNSURE_FAR = f"{UNSURE_FAIL} · "          # 다른 PC 에 시킨 글의 까닭 머리 — 화면은 떼고 보인다(「들어갔는지 모름」이 이미 말한다)
+
+
+class FarUnsure(str):
+    """다리로 보낸 이어 띄우기의 모름 까닭(`_call_resume`) — 글은 그대로이고 `unsure_why` 가 다른 PC 의 말을 쓴다."""
+
+
+def _far_because(e):
+    """`errand.Unsure` 의 글에서 「됐는지 모른다」 꼬리를 뗀 것 — 「w1: 보낸 뒤에 끊겼다」."""
+    return str(e).removesuffix(". 됐는지 모른다")
+
+
+def unsure_why(e, row=True):
+    """보냈는데 들어갔는지 모르는 글의 까닭. 다른 PC 에 시킨 것은 관제소가 다시 물어 행을 고치니(`errand.settle`) 다시 보내라 하지 않는다. `row=False` 는
+    고칠 행이 없는 길(마킹, 기술지원·조수에게 넘기기)이다."""
+    if isinstance(e, FarUnsure) or isinstance(e, dispatch.errand.Unsure) or isinstance(getattr(e, "__cause__", None), dispatch.errand.Unsure):
+        after = "다시 닿으면 관제소가 확인해 이 줄을 고친다" if row else "이 글이 대화에 서면 들어간 것이다"
+        return f"{UNSURE_FAR}{_far_because(e)}. {after}"
+    return f"{UNSURE_FAIL}: {e}. {UNSURE_DO}"
+
+
+def never_settled(conn, payload, name):
+    """정산이 끝내 못 물은 글(`errand._never_known`) — 「확인해 이 줄을 고친다」를 거둔다. 대화의 글이 아니면 SQL 이 없다."""
+    m = _BODY_HEAD_RE.match(payload.get("text") or payload.get("prompt") or "")
+    r = m and conn.execute("SELECT id, state, reason FROM issue_session_chat WHERE issue_id=? AND mid=?", (int(m[1]), m[2])).fetchone()
+    if r and (r["state"] == "waking" or r["state"] == "failed" and (r["reason"] or "").startswith(UNSURE_FAIL)):
+        tracker.set_session_chat_state(conn, r["id"], "failed", only_from=r["state"],
+                                       reason=f"{UNSURE_FAR}{name} 에 끝내 확인하지 못했다. 이 글이 대화에 서면 들어간 것이다")
+
+
+def post_why(e, row=True):
+    """소켓에 넣다 진 까닭 — 행·응답·로그에 적는 글. `row` 는 `unsure_why` 의 것이다."""
+    if getattr(e.__cause__, "attach", False):      # 다른 PC 에 첨부를 못 놓아 안 넣었다(`issue_file.place`)
+        return str(e.__cause__)
+    return unsure_why(e, row) if isinstance(e, peersock.Unsure) else f"{SOCKET_FAIL}: {e}"
+
+
+_BODY_HEAD_RE = re.compile(r"\[관제소 이슈 #(\d{1,7}) 대화 (c[0-9a-f]{8}) · ")      # `chat_body` 의 머리
+
+
+def settled(conn, payload, went, name, why=""):
+    """들어갔는지 모르던 글의 끝을 그 PC 가 말했다(`errand.settle` 이 부른다) — 그 글의 행을 보낸 것(`went`)이나 「전달 안 됨」으로 고친다. 아직 모른다고 적힌
+    행과 깨우는 중인 행을 바꾸니 두 번 불러도, 사람이 그사이 다시 보냈어도 한 번이다. 안 들어갔으면 「보냄」인 행도 고친다: 끝난 뒤 보내기와 예약과 받아
+    둔 글은 먼저 「보냄」으로 잡고 넣어, 넣는 동안 콘솔이 죽으면 그대로 남는다. 글을 보내지는 않는다. 대화의 글이 아니면(표지, 관제소 알림) SQL 이 없다."""
+    m = _BODY_HEAD_RE.match(payload.get("text") or payload.get("prompt") or "")
+    r = m and conn.execute("SELECT id, state, reason FROM issue_session_chat WHERE issue_id=? AND mid=?", (int(m[1]), m[2])).fetchone()
+    if not r:
+        return
+    if went:
+        if _unsettled(r):
+            tracker.set_session_chat_state(conn, r["id"], "sent", reason="", only_from=r["state"])
+        return
+    no = f"{name} 에 물어보니 이 글은 안 들어갔다" + (f" — {why}" if why else "")
+    if _unsettled(r):
+        tracker.set_session_chat_state(conn, r["id"], "failed", only_from=r["state"], reason=no)
+    elif r["state"] == "sent" and not _asked_again(conn, m[2]):
+        _after_fail(conn, r["id"], no, "sent")
+
+
+def _unsettled(r):
+    return r["state"] == "waking" or r["state"] == "failed" and (r["reason"] or "").startswith(UNSURE_FAIL)
+
+
+def _asked_again(conn, mid):
+    """같은 글을 나른 다른 일이 있나 — 끈 세션의 줄에 있던 글은 새 세션에 같은 번호로 다시 넣는다(`forcerelay`). 「보냄」이 그쪽의 것일 수 있다.
+    안 들어간 것을 아는 일은 빼고(「했는지 모른다」로 접힌 `failed` 는 센다), 지금 정산하는 일은 아직 `uncertain` 이라 하나로 세인다."""
+    return conn.execute("SELECT COUNT(*) FROM work WHERE kind IN ('chat','resume') AND (state NOT IN ('failed','refused','cancelled')"
+                        " OR state='failed' AND CASE WHEN json_valid(result) THEN json_extract(result,'$.unknown') END) AND instr(payload, ?)", (f"대화 {mid} · ",)).fetchone()[0] > 1
+
+
+def shut_why(sid="", bg=""):
+    """그 세션이 지금 닿지 않는 PC 에 있는 까닭(PC 이름으로 시작한다), 아니면 빈 글(이슈 #20676). 저절로 가는 글은 이때 실패가 아니라 다음 차례를
+    기다리고, 기다림이 끝나면 이 글을 사람에게 보인다. 어느 PC 의 것인지 못 읽은 것은 빈 글이다 — 그 말은 부르는 길이 따로 한다."""
+    got = sessguard.elsewhere_answer(sid, bg)
+    return got[1]["error"] if got is not None and got[1].get("elsewhere") else ""
+
+
+def put_off(e):
+    """글을 못 넣은 예외 `e` 가 닫힌 길 때문이라 안 들어간 것을 아나 — 보내는 순간에 끊겼거나 배포 뒤 코드를 맞추는 중이다. 다음 차례에 다시 한다."""
+    why = e if isinstance(e, peersock.Elsewhere) else e.__cause__
+    return isinstance(why, (peersock.Elsewhere, dispatch.Elsewhere)) or isinstance(why, dispatch.errand.Refused) and why.code in dispatch.NOT_NOW
+
+
+def far_job(pc, sid="", bg=""):
+    """다른 PC(`pc`)에서 끝난 세션의 번호와 시작 폴더 `{"sid", "cwd"}`, 모르는 칸은 빈 글이다. 거울의 잡 상태이고, 거기에 폴더가 없으면(터미널
+    세션) 거울 기록 머리의 것이다(`transcript.home_cwd`). 그 폴더가 있는지는 여기서 안 본다: 이 PC 의 같은 이름은 다른 폴더이고, 없으면 그 PC 의
+    이어 띄우기가 진다."""
+    cwd = ""
+    try:
+        d = sessguard._read_job(os.path.join(mirror.root(), pc, "jobs", bg or sid[:8], "state.json"))
+        sid, cwd = sid or d["sessionId"], d["cwd"]
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {"sid": sid, "cwd": cwd or (transcript.home_cwd(sid) if sid else "")}
 
 
 def unsure_mark(e):
@@ -332,7 +423,7 @@ def _who(row, sid):
 
 
 def _asked_fail(err):
-    """세션 목록을 못 물은 것은 502, 다른 PC 의 세션(`peersock.Elsewhere`)이면 `sessguard.elsewhere_answer` 와 같은 409. `err` 는 글이나 예외다."""
+    """세션 목록을 못 물은 것은 502, 닿지 않는 PC 의 세션(`peersock.Elsewhere`)이면 `sessguard.elsewhere_answer` 와 같은 409. `err` 는 글이나 예외다."""
     if isinstance(err, peersock.Elsewhere):
         return 409, {"error": str(err), "elsewhere": err.pc}
     return 502, {"error": f"세션 목록을 못 물어봤다: {str(err or '') or '알 수 없음'}"}
@@ -364,7 +455,11 @@ def _resolve(sid, lookup, sock_exists, agents_all):
     except peersock.RegistryError as e:
         return None, _asked_fail(e)
     if row is not None:
-        if not sock_exists(row["sock"]):
+        try:
+            up = sock_exists(row["sock"])
+        except peersock.RegistryError as e:
+            return None, _asked_fail(e)
+        if not up:
             return None, (502, {"error": f"{SOCKET_FAIL}: 소켓 파일이 없다({row['sock']})"})
         return "socket", row["sock"]
     # 터미널에 켜져 있는데 소켓을 아직 안 적은 세션이다(막 떴거나 소켓을 안 여는 CLI). 이어 띄우면 사람이 쓰는 폴더에서 사본이 돈다
@@ -373,12 +468,14 @@ def _resolve(sid, lookup, sock_exists, agents_all):
             return None, (409, {"error": "터미널에 켜져 있는데 아직 글을 받지 못한다 — 잠시 뒤 다시 보내거나 그 터미널에 쓴다"})
     except sessguard.RegistryError as e:
         return None, _asked_fail(e)
-    away = sessguard.elsewhere_answer(sid)      # 닿는 PC 에서 끝난 세션은 `lookup` 이 None 이다 — 되돌리거나 이어 띄우기 전에 거절한다
+    pc, away = sessguard.where(sid)
     if away:
         return None, away
-    # 보관 자리로 옮긴 끝난 세션은 `--all` 목록에 없다 — 되돌린 뒤 묻는다(이슈 #2134). id8 은 세션 uuid 앞 8자다.
-    claude_run.unarchive((sid or "")[:8])
-    rows_all, err = agents_all()
+    rows_all = [{"sid": sid, "cwd": far_job(pc, sid)["cwd"]}] if pc else None       # 보관에서 되돌리는 것도 그 PC 의 이어 띄우기가 한다
+    if not pc:
+        # 보관 자리로 옮긴 끝난 세션은 `--all` 목록에 없다 — 되돌린 뒤 묻는다(이슈 #2134). id8 은 세션 uuid 앞 8자다.
+        claude_run.unarchive((sid or "")[:8])
+        rows_all, err = agents_all()
     if rows_all is None:
         return None, _asked_fail(err)
     r = next((a for a in rows_all if a.get("sid") == sid), None)
@@ -394,7 +491,7 @@ def _resolve(sid, lookup, sock_exists, agents_all):
     if not claude_run.RESUME_CWD_RE.match(cwd):
         return None, (409, {"error": f"그 세션의 작업 폴더 이름({cwd})은 이어 띄우기에 넘길 수"
                                      " 없다 — 영문·숫자·._@+-/ 밖의 문자가 있다"})
-    if not os.path.isdir(cwd):
+    if not pc and not os.path.isdir(cwd):
         return None, (409, {"error": f"그 세션의 작업 폴더가 없다({cwd}) — 이어 띄울 수 없다"})
     return "resume", cwd
 
@@ -478,9 +575,20 @@ def waking(sid):
         return _waking.get(sid, 0.0) > time.monotonic()
 
 
-def _call_resume(resume, sid, prompt, cwd):
+RUNS = "runs"
+
+
+def _call_resume(resume, sid, prompt, cwd, *, here=False):
+    """이어 띄운다 → (어떻게 됐나, 글). True 는 떴다, False 는 안 떴다, None 은 떴는지 모른다(글이 들어갔을 수 있다), `RUNS` 는 이미 돌고 있어 안
+    띄웠다(글은 안 들어갔다 — 그 세션에 바로 보낸다). `here` 는 이 PC 의 세션이다: 제 `claude --bg` 의 시한은 실패로 접는다 — 떴으면 등록부가 바로
+    읽혀 다음에 산 것으로 보인다. 다리로 보낸 것(`errand.Unsure`)은 늘 모름이다."""
     try:
-        return resume(sid, prompt, cwd)
+        got = resume(sid, prompt, cwd)
+        return (RUNS, got[1]) if isinstance(got, dispatch.Awake) else got
+    except subprocess.TimeoutExpired as e:      # 이 PC 의 것은 글에 명령줄이 통째로 든다
+        if isinstance(e, dispatch.errand.Unsure):
+            return None, FarUnsure(e)
+        return (False, str(e)) if here else (None, f"{e.timeout:g}초 안에 답이 없다")
     except Exception as e:  # noqa: BLE001 — 첨부는 호출자가 거둔다. HTML 500 으로 새지 않게
         # (False, 사유) 로 접는다(codesend.send 의 I3 와 같은 판단).
         return False, str(e) or e.__class__.__name__
@@ -551,9 +659,14 @@ def _fail_held(conn, held_id, err):
 def _human_ok(conn, sid, obj, seen):
     """성공한 사람 보내기 — 넣기 전에 본 멈춤(`stop_look` 의 둘째 값)이 아직 서 있으면 풀고(풀림 1, 설계 5.7) 응답에 `unstopped`. 그 뒤에
     누른 멈춤은 사람에게 「멈춘다」고 답한 것이라 둔다. `ANY` 면 깨우는 중인 글에 걸어 둔 멈춤도 거둔다.
-    도는 턴의 멈춤을 풀었으면 그 글들의 `fate` 도 비운다(이슈 #20705) — 안 비우면 끝난 뒤 「멈춤은 늦었다」로 선다."""
+    도는 턴의 멈춤을 풀었으면 그 글들의 `fate` 도 비운다(이슈 #20705) — 안 비우면 끝난 뒤 「멈춤은 늦었다」로 선다. 못 풀었거나 모르면
+    (`sessionctl.Stuck`) 응답의 `stop_note` 에 그 한 줄을 싣는다 — 글은 갔는데 첫 도구에서 막힌다."""
     m, cid = sessionctl.marker(sid), sessionwake.unhalt(sid) if seen is sessionctl.ANY else None
-    if sessionctl.release(conn, sid, seen) or cid is not None:
+    try:
+        freed = sessionctl.release(conn, sid, seen)
+    except sessionctl.Stuck as e:
+        freed, obj["stop_note"] = False, str(e)
+    if freed or cid is not None:
         import sentact             # 늦은 import — sentact 가 이 모듈을 부른다
         obj["unstopped"] = True
         try:
@@ -561,6 +674,11 @@ def _human_ok(conn, sid, obj, seen):
         except Exception as e:  # noqa: BLE001 — 글은 이미 갔다
             print(f"[chat] {sid[:8]} 멈춤 자국을 못 비웠다 — {_exc(e)}", file=sys.stderr, flush=True)
     return 200, obj
+
+
+def stuck_line(sid, why):
+    """저절로 보낸 글이 멈춤을 못 풀었다는 이슈 기록 한 줄. `why` 는 `sessionctl.Stuck` 의 글이다."""
+    return f"{LOG_TAG} 세션 {sid[:8]} 에 글을 보내며 {why}"
 
 
 def stop_stands(sid, lookup):
@@ -572,11 +690,12 @@ def stop_stands(sid, lookup):
 def stop_look(sid, lookup):
     """→ (멈춤이 걸린 턴이 아직 도나 — `stop_stands`, 넣은 뒤 `_human_ok` 가 풀어도 되는 멈춤). 글을 넣기 바로 앞에서 부른다. 둘째 값은
     지금 본 표식(끝난 턴의 남은 표식 포함), 없으면 None, 깨우는 중인 글에 걸어 둔 멈춤이면 `ANY` 다 — 그 일이 곧 표식을 건다. 턴이 끝나고
-    백그라운드 명령만 도는 세션(`turn_runs`)에는 되살아날 일이 없다."""
+    백그라운드 명령만 도는 세션(`turn_runs`)에는 되살아날 일이 없다. 표식을 못 읽었으면(`sessionctl.MAYBE`) 서 있는 쪽으로 보고, 그때는
+    등록부를 못 읽은 것도 도는 쪽이다."""
     if sessionwake.halting(sid):
         return True, sessionctl.ANY
     seen = sessionctl.seen(sid)
-    return seen is not None and _busy_now(lookup, sid, turn_runs), seen
+    return seen is not None and _busy_now(lookup, sid, turn_runs, unread=seen is sessionctl.MAYBE), seen
 
 
 # ── 인계 중 받는 세션 바꾸기(이슈 #2245 설계 6.7, 계획 Task 9) ──────────────────
@@ -637,10 +756,10 @@ def _send_relay(conn, iid, sid, target, *, mid, text, ok_imgs, ok_files, old, no
     if new_sid:
         try:
             reg = lookup(new_sid)
+            if reg is not None and sock_exists(reg["sock"]):
+                sock = reg["sock"]
         except peersock.RegistryError as e:
             return _asked_fail(e)
-        if reg is not None and sock_exists(reg["sock"]):
-            sock = reg["sock"]
     if sock is None:
         if not wake_async:
             return 502, {"error": RELAY_NOT_UP}
@@ -670,7 +789,7 @@ def _send_relay(conn, iid, sid, target, *, mid, text, ok_imgs, ok_files, old, no
     try:
         post(sock, body)
     except peersock.PeerError as e:
-        why = post_why(e)
+        why = post_why(e, row=wake_async)
         if not wake_async:
             if not unsure_mark(e):              # 들어갔으면 그 글이 이 파일들을 가리킨다
                 _drop(conn, iid, saved)
@@ -794,7 +913,7 @@ def _linked(conn, link, *args):
 
 
 def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
-         lookup=peersock.lookup, post=dispatch.post_chat, sock_exists=os.path.exists,
+         lookup=peersock.lookup, post=dispatch.post_chat, sock_exists=peersock.there,
          convert=heif_to_jpeg, now=None, guard=None, fids=None, resend_of=None, on_woke=None, spawn=None,
          wake_async=True, registry=None, stop=None, hold_on_limit=False, limit=None, text_max=TEXT_MAX,
          hold=0.0, via="", once=""):
@@ -931,7 +1050,7 @@ def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
         # (`sched`/`limit`, `due`=지금)으로 둔다. 헛 이어 띄우기가 곧바로 다시 한도 글을 남기기 때문이다
         import chatsched           # 늦은 import — chatsched 가 이 모듈을 싣는다
         if (limit or chatsched.limit_held)(conn, sid, now):
-            away = sessguard.elsewhere_answer(sid)          # 다른 PC 의 세션은 기다려도 못 간다 — 예약으로 받지 않는다
+            away = sessguard.elsewhere_answer(sid)          # 닿지 않는 PC 의 세션이면 예약으로 받지 않는다 — 누른 사람에게 바로 말한다
             if away:
                 return away
             ahead()
@@ -1047,6 +1166,8 @@ def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
             got = line_up()        # 앞 글이 그 세션을 깨웠다 — 거절하지 않고 그 줄에 선다
             if got is not None:
                 return got
+    if held_id is not None and mode == "socket":
+        issue_file.place_ahead(x, body)        # 행을 「보냄」으로 잡기 전에
     claimed = mode == "resume"
     if claimed and not _claim_wake(sid):
         return _fail_held(conn, held_id, (409, {"error": WAKING_BUSY}))
@@ -1070,7 +1191,7 @@ def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
             try:
                 post(x, body)
             except peersock.PeerError as e:
-                why = post_why(e)
+                why = post_why(e, row=wake_async)
                 if not wake_async:
                     if not unsure_mark(e):
                         _drop(conn, iid, saved)
@@ -1084,7 +1205,12 @@ def _send(conn, iid, fields, files, *, agents, agents_err, agents_all, resume,
         elif not wake_async:
             # 마킹(`send_mark`, F2) — 판 1 약속 그대로: 동기 이어 띄우기, 실패면 첨부를 거두고 행이 없다
             ok, msg = _call_resume(resume, sid, body, x)
-            woke = ok
+            woke = ok is not False      # 떴는지 모르거나 이미 도는 것도 자리를 쥔다 — 곧바로 또 띄우지 않게
+            if ok is None:              # 떴으면 그 글이 이 파일들을 가리킨다
+                return 502, {"error": unsure_why(msg, row=False), "unsure": True}
+            if ok == RUNS:
+                _drop(conn, iid, saved)
+                return 409, {"error": WAKING_BUSY}
             if not ok:
                 _drop(conn, iid, saved)
                 return 502, {"error": f"이어 띄우기 실패 — 아무것도 보내지 않았다: {msg}"}
@@ -1131,6 +1257,7 @@ AFTER_MAX_SEC = 6 * 3600
 AFTER_STOPPED = "멈춤을 걸었다"           # 멈추고 보내기로 멈춤이 선 행의 `reason` — 뜻 줄이 붙여 읽는다
 AFTER_GONE = "세션이 꺼졌다 — 다시 보내기로 이어 띄운다"
 AFTER_TIMEOUT = "6시간 안에 턴이 끝나지 않았다"
+AFTER_SHUT = "6시간 안에 못 넘겼다 — {why}"           # 닿지 않는 PC 의 세션(이슈 #20676)
 DROP_GONE = "세션이 꺼졌다 — 빼라고 보낼 곳이 없다"
 AFTER_ENQUEUE_FAIL = "끝난 뒤 보내기 일을 못 넣었다"
 STOP_NOTE = {"idle": "세션이 이미 쉬고 있다 — 멈추지 않았다", "waiting": "세션이 답을 기다린다 — 멈추지 않았다",
@@ -1149,12 +1276,12 @@ def turn_runs(status):
     return turn_busy(status) and status != "shell"
 
 
-def _busy_now(lookup, sid, runs=turn_busy):
-    """그 세션이 지금 턴을 도나(`runs` — 상태 낱말의 판정) — 등록부에 없거나 못 읽으면 아니다."""
+def _busy_now(lookup, sid, runs=turn_busy, unread=False):
+    """그 세션이 지금 턴을 도나(`runs` — 상태 낱말의 판정) — 등록부에 없으면 아니고, 못 읽으면 `unread` 다."""
     try:
         up = lookup(sid)
     except peersock.RegistryError:
-        return False
+        return unread
     return up is not None and runs(up.get("status"))
 
 
@@ -1193,6 +1320,8 @@ def _send_after(conn, iid, sid, who, when, up, *, mid, text, ok_imgs, ok_files, 
             note = _stop_note(*(stop or _stop_now)(conn, iid, sid, up))
         except (OSError, sqlite3.Error, ValueError) as e:
             note = f"멈춤 실패 — {str(e) or e.__class__.__name__}"
+    # 넘기는 일은 콘솔의 대기 일 고리 하나가 차례로 돈다 — 큰 첨부는 누른 요청에서 미리 놓는다
+    issue_file.place_ahead((up or {}).get("sock"), body)
     reason = AFTER_STOPPED if when == "stop" and not note else ""
     chat_id = tracker.add_session_chat(conn, iid, sid, mid, "socket", text, row_fids, state="after", reason=reason,
                                        resend_of=resend_of, via=via, once=once)
@@ -1470,22 +1599,27 @@ def _after_claim(db, p, sid, cid, late, registry, clock):
         _after_fail(db, cid, why, "after")
         return _after_done(why)
 
-    def wait(why):
-        return (fail(AFTER_TIMEOUT) if late else _after_held(why)), None
+    def wait(why, shut=False):
+        return (fail(AFTER_SHUT.format(why=why) if shut else AFTER_TIMEOUT) if late else _after_held(why)), None
     broken = []
     try:
         row = next((x for x in registry(broken=broken) if x.get("sid") == sid), None)
-        lost = sessguard.lost_why(sessguard.home_pc(sid=sid)) if row is None else ""
+        pc = sessguard.home_pc(sid=sid) if row is None else row.get("pc") or ""
+        shut = sessguard.away_why(pc)
     except (sessguard.RegistryError, peersock.RegistryError, OSError) as e:
         return wait(f"등록부를 못 읽었다 — {e}")
-    if lost:                                    # 닿지 않는 PC 의 세션 — 「없다」가 아니라 「모른다」다(이슈 #20676)
-        return wait(lost)
+    if shut:                                    # 닿지 않는 PC 의 세션 — 「없다」가 아니라 「모른다」다(이슈 #20676)
+        return wait(shut, shut=True)
     if row is None and broken:
         # 쓰는 중·깨진 등록부 파일이 있으면 「없다」가 아니라 「모른다」다(이슈 #1159 — 실행기 맥박의 끝남 판정과 같은 갈래)
         return wait(f"등록부 파일 {len(broken)}개를 못 읽었다 — 다음에 다시 본다")
-    if row is not None and row.get("pc"):       # 꺼진 것이 아니다 — 「다시 보내기로 이어 띄운다」고 말하면 세션이 둘이 된다(이슈 #20676)
-        return wait(f"세션 {sid[:8]} 은 {row['pc']} 에서 돈다 — 여기서는 못 넘긴다")
-    if row is None or not row.get("sock") or not os.path.exists(row["sock"]):
+    if pc and row is not None and not row["sock"]:      # 도는 세션이다 — 「꺼졌다, 다시 보내기로 이어 띄운다」고 말하면 세션이 둘이 된다
+        return wait(f"{pc} 의 세션 {sid[:8]} 이 아직 글을 받지 못한다", shut=True)
+    try:
+        up = row is not None and peersock.there(row.get("sock"))
+    except peersock.RegistryError as e:         # 그새 그 PC 가 끊겼다 — 「꺼졌다」가 아니다
+        return wait(str(e), shut=isinstance(e, peersock.Elsewhere))
+    if not up:
         return fail(AFTER_GONE), None
     if (turn_runs if p.get("turn") else turn_busy)(row.get("status")):
         return wait(f"세션 {sid[:8]} 이 아직 일한다")
@@ -1494,6 +1628,11 @@ def _after_claim(db, p, sid, cid, late, registry, clock):
         return wait(f"세션 {sid[:8]} 에 방금 앞 글을 넘겼다 — 그 턴이 끝나면 넘긴다")
     if not drop and _after_older(db, sid, cid, turn_busy(row.get("status"))):
         return _after_held(f"세션 {sid[:8]} 에 먼저 건 글이 있다 — 그 글이 먼저 간다"), None
+    # 첨부는 「보냄」으로 잡기 전에 올린다 — 올리는 동안 콘솔이 죽어도 `after` 로 남아 다시 넘긴다
+    if issue_file.place_ahead(row["sock"], p["body"]):
+        fresh = next((x for x in registry() if x.get("sid") == sid), None)      # 올리는 사이 턴이 다시 돌 수 있다
+        if fresh is not None and (turn_runs if p.get("turn") else turn_busy)(fresh.get("status")):
+            return wait(f"세션 {sid[:8]} 이 아직 일한다")
     import chathold                # 늦은 import — chathold 가 이 모듈을 싣는다
     moved, left = (0, False) if drop else chathold.clear(db, int(p["iid"]), sid, before=cid)
     if left:
@@ -1515,6 +1654,8 @@ def run_after(p, *, connect=None, registry=None, post=None, release=None, clock=
       뒤 다시) — `give_up` 이 지났으면 행 `failed` + `AFTER_TIMEOUT`.
     - 쉬면 `after → sent`(1행일 때만 — 거두기와의 경합)·쉴 때 본 멈춤의 풀림(`sessionctl.release`) 뒤 소켓에 넘긴다(`dispatch.post_chat`).
       못 넘기면 행 `failed` + 까닭(다시 보내기가 지금처럼 산다). 멈춤 풀림이 실패해도 넘긴다.
+    - 닿지 않는 PC 의 세션이면(이슈 #20676) `held` 이고, 기한이 지나면 행 `failed` 에 그 PC 의 까닭이 선다(`AFTER_SHUT`). 넣는 순간에
+      길이 닫혔으면(`put_off`) 행을 `after` 로 되돌린다.
     등록부를 못 읽으면 모름이라 `held` 다. 넘기기 전(`after → sent` 전)의 뜻밖 예외도 `held`(기한이 지났으면 `failed`), 그 뒤의
     예외는 행 `failed` — 행이 「관제소가 들고 있다」·「넘기는 중」에 갇히지 않는다. 제 DB 연결(`connect`, 기본
     `tracker.connect`)을 연다 — 콘솔 대기 일 고리에서 돈다. 여러 번 돌아도 한 번만 넘긴다(`after → sent` 한 문장) — 그래서
@@ -1564,9 +1705,12 @@ def _run_after(p, sid, cid, late, connect, registry, post, release, clock):
             return (False, why), "failed", {"error": why}
         if got is not None:
             return got
+        stuck_why = ""
         try:
             if not row["drop"]:
                 release(db, sid) if release else sessionctl.release(db, sid, row["seen"])
+        except sessionctl.Stuck as e:
+            stuck_why = str(e)
         except Exception as e:  # noqa: BLE001 — 멈춤 풀림 실패가 글을 막지 않는다
             print(f"[chat_after] {sid[:8]} 멈춤 풀림 실패 — {_exc(e)}", file=sys.stderr, flush=True)
         try:
@@ -1574,11 +1718,17 @@ def _run_after(p, sid, cid, late, connect, registry, post, release, clock):
         except Exception as e:  # noqa: BLE001 — 소켓 실패든 뜻밖 예외든 행을 `failed` 로(다시 보내기가 산다)
             why = post_why(e) if isinstance(e, peersock.PeerError) else f"{SOCKET_FAIL}: {_exc(e)}"
             try:
+                if put_off(e) and not late and tracker.set_session_chat_state(db, cid, "after", reason="", only_from="sent") == 1:
+                    return _after_held(why)
                 _after_fail(db, cid, why, "sent")
             except Exception as e2:  # noqa: BLE001
                 print(f"[chat_after] {sid[:8]} 실패 기록도 못 했다 — {_exc(e2)}", file=sys.stderr, flush=True)
             return (False, why), "failed", {"error": why}
         _after_mark(sid, clock())
+        if stuck_why:                # 응답을 볼 화면이 없다 — 이슈 기록이 말한다
+            import chatsched         # 늦은 import — chatsched 가 이 모듈을 싣는다
+            chatsched.log_quiet(db, int(p["iid"]), stuck_line(sid, stuck_why))
+            return (True, "넘겼다"), "done", {"sent": True, "stop_note": stuck_why}
         return (True, "넘겼다"), "done", {"sent": True}
     finally:
         db.close()
@@ -1650,12 +1800,12 @@ def forward(conn, iid, *, text="", files=(), lookup=None, post=None, sock_exists
 
     `files` 의 원소는 (이름, 경로, 설명, fid) 다 — fid 는 대화 패널에 보이게 남기는 글 행(`add_session_chat`)에 싣는다.
     이슈 세션(새것부터) 가운데 관제소가 띄운 세션(`_forwardable`)으로 등록부 행(`peersock.lookup`)이 있고 소켓 파일이
-    있는 첫 세션에 `dispatch.post_chat` 으로 보낸다. 다른 PC 의 세션(`peersock.Elsewhere`)은 건너뛰고, 넣을 데가 끝내 없으면 그것이 전달
+    있는 첫 세션에 `dispatch.post_chat` 으로 보낸다. 닿지 않는 PC 의 세션(`peersock.Elsewhere`)은 건너뛰고, 넣을 데가 끝내 없으면 그것이 전달
     실패의 까닭이다. 없으면 보내지 않는다 — 사람이 붙인 산 세션만 있으면
     `[대화] 넘기지 않음 — …` 로그 한 줄을 남긴다(이슈 #2029). 실패(등록부·소켓 오류)는 `[대화] 전달 실패 — <사유>` 로그 한 줄이다. 부수효과 자리는 시험이 갈아 끼운다(부를 때 푼다)."""
     lookup = lookup or peersock.lookup
     post = post or dispatch.post_chat
-    sock_exists = sock_exists or os.path.exists
+    sock_exists = sock_exists or peersock.there
     if registry is None:
         import sessguard               # 늦은 import — 모듈 머리의 의존을 늘리지 않는다
         registry = sessguard.registry_rows
@@ -1674,10 +1824,10 @@ def forward(conn, iid, *, text="", files=(), lookup=None, post=None, sock_exists
                 continue
             try:
                 reg = lookup(sid)
-            except peersock.Elsewhere as e:     # 다른 PC 의 세션에는 못 넣는다 — 이 PC 의 옛 회차가 살아 있으면 거기에 넣는다
+                if reg is None or not sock_exists(reg["sock"]):
+                    continue
+            except peersock.Elsewhere as e:     # 닿지 않는 PC 의 세션에는 못 넣는다 — 닿는 옛 회차가 살아 있으면 거기에 넣는다
                 away = away or e
-                continue
-            if reg is None or not sock_exists(reg["sock"]):
                 continue
             if not _forwardable(conn, s, secretary_ledger.is_secretary(row)):
                 held = held or (sid, s)
@@ -1707,7 +1857,7 @@ def forward(conn, iid, *, text="", files=(), lookup=None, post=None, sock_exists
                                        f"({mid}) — {_one_line(e)}")
         return "sent", f"세션 {_who(srow, sid)} ({mid})"
     except Exception as e:  # noqa: BLE001 — 넘기기 실패가 본 동작(기록·업로드 저장)을 막으면 안 된다
-        why = f"{e.__class__.__name__}: {e}" if not isinstance(e, peersock.PeerError) else post_why(e)
+        why = f"{e.__class__.__name__}: {e}" if not isinstance(e, peersock.PeerError) else post_why(e, row=False)
         try:
             tracker.add_log(conn, iid, f"{FORWARD_FAIL} {_one_line(why)}")
         except Exception:  # noqa: BLE001
@@ -1962,7 +2112,7 @@ def send_mark(conn, iid, payload, *, base, agents, agents_err, pin="", capture=N
                      agents=agents, agents_err=agents_err, now=now, **send_kw)
     if obj.get("ok"):
         how = "하던 일이 끝나면 보낸다" if obj.get("state") == "after" else "세션에 보냈다"
-        obj = {**obj, "shot": shot, "note": f"{how} — {SHOT_NOTE[shot].format(n=len(data))}"}
+        obj = {**obj, "shot": shot, "note": " · ".join(x for x in (f"{how} — {SHOT_NOTE[shot].format(n=len(data))}", obj.get("stop_note")) if x)}
     return code, obj
 
 
@@ -2126,7 +2276,7 @@ def state_stamp(conn, iid, agent, *, path="", registry=None):
 
 # 다음 회차를 붙든 태그(이슈 #20467) — 계정 여유가 지금 막는 것이라 먼저다(`chain_state.WAIT_WORD` 와 같은 차례). 글은 세션 목록의
 # 까닭 낱말(`sessionlist._WAIT_WORD`)을 그대로 쓴다 — 이슈 상세·세션 목록과 같은 말이어야 사람이 한 가지로 읽는다
-HELD_FIRST = (tracker.WAIT_ACCT_TAG,)
+HELD_FIRST = (tracker.WAIT_ACCT_TAG, tracker.WAIT_PC_TAG)
 
 
 def held_why(conn, iid):
@@ -2190,8 +2340,8 @@ def fragment_stamp(conn, iid, sid, *, path, reg, sids, agents=None, now=None):
     parts = (src, regs, (n, last, top, [tuple(r) for r in states]), perms, transcript.subagent_stamp(path) if path else (),
              state_stamp(conn, iid, agent, path=path, registry=reg), (tuple(ctl), [tuple(r) for r in ctl_states]), sessionctl.stamp(sid),
              sessionwake.version(), statusline_key(sid), links_stamp(conn, iid, ("hold",), ids=ids))
-    if mine and mine.get("pc"):                     # 그 PC 가 닿지 않게 되면 다른 재료는 하나도 안 바뀐다(이슈 #20676)
-        parts += ((mine["pc"], mine.get("lost")),)
+    if mine and mine.get("pc"):                     # 그 PC 가 닿지 않게 되면 다른 재료는 하나도 안 바뀐다(이슈 #20676). 까닭의 글은 초마다 달라 안 싣는다
+        parts += ((mine["pc"], mine.get("lost"), bool(sessguard.away_why(mine["pc"]))),)
     return f"{head}|{hashlib.sha1(repr(parts).encode()).hexdigest()[:16]}"
 
 
@@ -2466,7 +2616,7 @@ def _ladder_html(lad, base, around, mid_turn, by_recv=False, *, mid="", t0=None,
                     f'{ui.icon("send")}다시 보내기</button>')
         word = "들어갔는지 모름" if lad["why"].startswith(UNSURE_FAIL) else "전달 안 됨"
         return ('<div class="lad2 bad" role="status"><span class="k">' + ui.icon("report_problem") + f'{word}</span>'
-                f'<span class="why">{ui.esc(lad["why"])}</span>{tail}</div>')
+                f'<span class="why">{ui.esc(lad["why"].removeprefix(UNSURE_FAR))}</span>{tail}</div>')
 
     def off(iso):
         e = transcript._epoch(iso) if iso else None
@@ -2516,7 +2666,7 @@ def acts_of(conn, sid, reg, *, job, path, moved):
     if not job and reg is not None and not reg:
         return Acts(moved=moved)
     status = (reg or {}).get("status")
-    if (reg or {}).get("pc"):                      # 다른 PC 의 세션(이슈 #20676) — 누르면 409 인 멈춤과 끄기를 그리지 않는다
+    if sessguard.away_why((reg or {}).get("pc")):      # 닿지 않는 PC 의 세션(이슈 #20676) — 누르면 409 인 멈춤과 끄기를 그리지 않는다
         return Acts(busy=turn_runs(status) and status != "waiting", moved=moved)
     stopping = sessionwake.halting(sid) or (sessionctl.marker(sid) is not None and (reg is None or turn_runs(status)))
     return Acts(stopping=stopping, can_stop=sessionctl.stoppable(conn, sid), can_kill=bool(reg) and not sessguard.in_terminal(reg),
@@ -3310,7 +3460,7 @@ CARD_NOTE_NOHOOK = ("<b>이 세션은 관제소 답을 바로 못 받는다.</b>
 CARD_NOTE_LATE = ("<b>마감이 지나 세션이 이 카드 없이 턴을 끝냈다.</b> 지금 답하면 새 글로 들어가 세션이 새 턴에서 "
                   "잇는다.")                                                              # 결정 19
 CARD_NOTE_TERM = "<b>터미널에 켜져 있는 세션이다.</b> 이 질문은 그 터미널에서 답한다."      # 답을 받는 훅이 없고 끄고 보낼 수도 없다(이슈 #20544)
-CARD_NOTE_AWAY = "<b>이 질문은 {pc} 에서 답한다.</b> 여기서는 볼 수만 있다."        # 다른 PC 의 세션이고 훅의 행이 없다(이슈 #20676)
+CARD_NOTE_AWAY = "<b>이 질문은 {pc} 에서 답한다.</b> 지금은 그 PC 에 닿지 않아 볼 수만 있다."        # 훅의 행이 없다(이슈 #20676)
 CARD_PICK = "보기를 고르면 「답 보내기」가 열린다"          # 패널 JS 가 고른 답 글로 바꾼다
 CARD_WHY_HOOK = "고른 답으로 세션이 이 턴을 바로 잇는다"
 CARD_CUE = "카드 안에서 아래로 내리면 보기가 더 있다"
@@ -3395,12 +3545,13 @@ def _now_html(nl):
     기다림·권한 요청(터미널)·승인 대기 줄의 웹 터미널 [답하기]·[터미널] 단추는 걷었다(이슈 #2395).
     작업 중 갈래(`sub`)는 이름과 글만 바꾼다: 끄는 중은 단추 없음, 멈추는 중은 [멈춤 취소]·[세션 끄기], 그 밖 작업 중은
     [멈춤]. 사람 터미널에 켜져 있는 세션(`term`, 이슈 #20544)에는 [세션 끄기]가 없고, 멈춤 문이 없으면(`nogate`) [멈춤]도 없다 — 문이 없을 때
-    [멈춤]의 다음 길이 끄기라서다. 깨우는 중은 행 created 부터 센 초(`at`, 패널 JS 가 센다 — R20)다."""
+    [멈춤]의 다음 길이 끄기라서다. 닿지 않는 PC 의 세션(`shut`, 이슈 #20676)이면 보내면 어떻게 된다는 말을 뺀다. 깨우는 중은 행 created 부터 센 초(`at`, 패널 JS 가 센다 — R20)다."""
     kind, sub = nl["kind"], nl.get("sub") or ""
     if kind == "limit" or (kind == "gone" and (nl.get("case") is not None or nl.get("limit"))):
         return _limit_now_html(nl)
     if nl.get("rest"):          # `data-kind` 는 `idle` 이다 — 끝난 세션도 대화 면 CSS 의 「종료됨 지금 줄 숨김」에 안 걸린다
         ic, label, text = PLAIN_REST[nl["rest"]]
+        text = "" if nl.get("shut") else text
         return (f'<div class="now" data-kind="idle" data-rest="{nl["rest"]}"><span class="k idle">{ic}{label}</span>'
                 f'<span class="d"><span class="txt">{text}</span></span></div>')
     tone, ic, label = NOW_KIND.get(kind, NOW_KIND["unknown"])
@@ -3453,6 +3604,8 @@ def _now_html(nl):
     elif kind == "gone":
         if nl.get("at"):
             text = f'{time.strftime("%H:%M:%S", time.localtime(nl["at"] / 1000))} 에 꺼졌다 — {text}'
+    if nl.get("shut") and kind in ("idle", "gone", "ask", "still") and not nl.get("pending"):
+        text = text.rpartition(" — ")[0]            # 「보내면 …」은 지금 못 하는 일이다
     if not d:
         d = f'<span class="txt">{ui.esc(text)}</span>'
     acts = [a for a in acts if a]
@@ -3728,7 +3881,7 @@ def _card_html(tool, prow, *, now, mode, pc=""):
     """질문 카드(시안 `cardBlock`·`cardAct`). `mode`(`card_mode`) — `hook`: [답 보내기](채운 단추) · `late`: 머리 「마감 지남」,
     알림 줄 `CARD_NOTE_LATE`, [답을 새 글로 보내기](같은 `data-act="answer"`, F17 — 서버가 새 글로 가른다) · `nohook`: 알림 줄
     `CARD_NOTE_NOHOOK`, 붉은 테두리 [끄고 답 보내기] · `term`: 사람 터미널에 켜져 있고 훅도 없다 — 보기만 하고 단추가 없다 ·
-    `away`: 다른 PC(`pc`)의 세션이라 끄거나 글을 보내 답할 수 없다 — 역시 보기만 한다(이슈 #20676).
+    `away`: 닿지 않는 PC(`pc`)의 세션이라 끄거나 글을 보내 답할 수 없다 — 역시 보기만 한다(이슈 #20676).
     단추는 닫혀 그리고(`disabled`) 패널 JS 가 물음마다 답이 서면 연다. 여러 개 고름 끝에 「하나도 안 고름」(`__none`), 물음마다
     「다른 답」(`__other` + 글 칸). 보기 값은 원래 이름이다(결정 44). `prow` 는 이 카드의 답을 받는 행이고 그 행이 있을 때만
     마감을 단다. 늦은 답이 행을 잡은 카드(`answered_ua='panel-msg'`)는 단추 없이 보낸 시각을 적는다(Task 7 넘김)."""
@@ -3864,15 +4017,16 @@ def render_mid(conn, nl, *, prow, now, keys, killdata=None, late=None, extra="")
     행(`_card_row`), 권한 요청이면 `_open_perm` 행이다. `late`(`_late_card`)가 있으면 지금 줄이 카드가 아니고
     `LATE_HIDDEN_KINDS`(종료됨·새 세션·깨우는 중)도 「끄는 중」도 아닐 때 그 카드를 `late` 꼴로 그린다(결정 19, R8).
     `extra`(HTML)는 그 아래 같은 자리에 붙는다 — 새 세션으로 넘어가기의 끄기 실패 줄(이슈 #20300, 옛 세션이 살아 있다)."""
+    shut = nl["pc"] if nl.get("pc") and sessguard.away_why(nl["pc"]) else ""
     if nl["kind"] == "card" and nl.get("tool"):
-        mode, pc = "term" if nl.get("ask_term") else card_mode(prow), nl.get("pc") or ""
+        mode, pc = "term" if nl.get("ask_term") else card_mode(prow), shut
         view = _card_html(nl["tool"], prow, now=now, mode="away" if pc and mode != "hook" else mode, pc=pc)     # 훅의 행에는 어느 PC 든 답한다
     elif late is not None and nl["kind"] not in LATE_HIDDEN_KINDS and nl.get("sub") != "kill":
-        view = _card_html(late[0], late[1], now=now, mode="away" if nl.get("pc") else "late", pc=nl.get("pc") or "")
+        view = _card_html(late[0], late[1], now=now, mode="away" if shut else "late", pc=shut)
     elif nl["kind"] == "perm" and prow:
         view = _perm_html(conn, prow, now=now)
     else:
-        view = _now_html(nl)
+        view = _now_html(dict(nl, shut=True) if shut else nl)
     return _keyed(keys("mid"), "div", "sc-mid", view + extra + (_killdata_html(killdata) if killdata is not None else ""))
 
 

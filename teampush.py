@@ -40,7 +40,7 @@ HTML_CTYPE = "text/html"
 # (`test_reference_columns_inventory`)이 빨갛게 된다. 보낼 칸 줄(`sync_outbox.row_id`)은 entity 마다 손으로 고친다.
 RENUMBER_REFS = frozenset({"issue_decision.log_id", "issue_decision.carried_from", "issue_decision.carried_to",
                            "human_todo.report_id", "issue_session_chat.fids", "issue_stage_log.ref",
-                           "launch_ask.did", "launch_ok.did"})
+                           "launch_ask.did", "launch_ok.did", "secret_ask.did"})
 
 _LIVE = ("pending", "sending")
 _FOLD_BY_ROW = ("decision_state",)                 # 같은 행의 줄을 하나로 접는다
@@ -802,6 +802,7 @@ def renumber_decision(conn, iid, old_id, new_row):
         conn.execute("UPDATE issue_decision SET carried_to=? WHERE carried_to=?", (new_id, old_id))
         conn.execute("UPDATE OR REPLACE launch_ask SET did=? WHERE did=?", (new_id, old_id))   # 승인 카드와 승인(이슈 #20611)
         conn.execute("UPDATE launch_ok SET did=? WHERE did=?", (new_id, old_id))
+        conn.execute("UPDATE OR REPLACE secret_ask SET did=? WHERE did=?", (new_id, old_id))   # 비밀값 카드(이슈 #20726)
         conn.execute("UPDATE sync_outbox SET row_id=? WHERE row_id=? AND entity IN ('decision_answer','decision_state')",
                      (new_id, old_id))
     row, local = dict(new_row), tracker.get_decision(conn, new_id)

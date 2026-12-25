@@ -21,6 +21,7 @@ import repo_state
 import repos
 import issue_file
 import issue_report
+import prompt_pieces
 import textlinks
 import tracker
 import ui
@@ -938,7 +939,7 @@ def _mark_files_block(conn, iid, row):
     rows = tracker.files_for(conn, iid)
     if not is_mark_group(row) and not any(_MARK_PIC_NAME.fullmatch(r["name"] or "") for r in rows):
         return ""
-    return issue_file_view.prompt_block(iid, rows)
+    return prompt_pieces.fill_machine(issue_file_view.prompt_block(iid, rows))      # 이 글은 폼의 글로 들어가 통째로 감싸진다
 
 
 def settle_promotion(conn, iid, marks, tail):
@@ -1084,7 +1085,7 @@ def _launch_team_idea(iid, f, marks):
             if marks and is_mark_group(tracker.get(conn, run_id)):
                 # 그림은 `settle_promotion` 안의 옮기기가 이미 묶음에 붙였고 `promote_now` 가 첨부를 함께 올렸다(이슈 #20485 판 2)
                 import issue_file_view
-                f["prompt"] = [f["prompt"][0] + issue_file_view.prompt_block(run_id, tracker.files_for(conn, run_id))]
+                f["prompt"] = [f["prompt"][0] + prompt_pieces.fill_machine(issue_file_view.prompt_block(run_id, tracker.files_for(conn, run_id)))]
         except sqlite3.Error as e:
             return 500, ui.page("인박스", ui.empty(f"이슈로 올리지 못했다: {e}"), active="/inbox"), ""
     finally:

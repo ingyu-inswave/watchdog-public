@@ -254,7 +254,7 @@ def test_non_numeric_psi_is_unread_not_a_crash():
 
 
 def test_version_three_is_taken_out_but_four_still_takes_work():
-    assert pcagent.AGENT_VERSION == 9 and pcs.AGENT_MIN == 4     # 5 는 `perf`, 6 은 `copy-*` 동사, 7 은 `link` 동사, 8 은 submit 의 `line`, 9 는 `link` 의 `feed=` — 일 경로는 4 와 같다
+    assert pcagent.AGENT_VERSION == 10 and pcs.AGENT_MIN == 4     # 5 는 `perf`, 6 은 `copy-*` 동사, 7 은 `link` 동사, 8 은 submit 의 `line`, 9 는 `link` 의 `feed=`, 10 은 `errand=` — 일 경로는 4 와 같다
     assert pcs.LINE_AGENT_MIN == 8
     assert codes(ROW, _st(version=6)) == []                      # 판 6 PC 는 옛 방식 일을 그대로 받는다
     assert codes(ROW, _st(version=3)) == ["agent"] and codes(ROW, _st(version=2)) == ["agent"] and codes(ROW, _st()) == []

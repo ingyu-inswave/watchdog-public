@@ -137,12 +137,16 @@ def model(row, *, pre=False):
         has_prop = sq_prop = False
     m["sq_prop"] = sq_prop
     m["qs"] = qs
-    m["free"] = not qs
+    m["free"] = not qs and not m["secret"]
     m["has_prop"] = has_prop
     m["has_pre"], m["sq_pre"] = give and has_prop, give and sq_prop
     m["sug"] = "" if not has_prop else str(chosen) if picks is None else ",".join(map(str, picks))
     m["sq_head"] = decisions.split_label(m["opts"][m["sq"] - 1])["head"] if m["sq"] else ""
     return m
+
+
+def _secret(row):
+    return tracker.is_secret_opts(tracker.decision_options(row))
 
 
 def models(rows):
@@ -151,17 +155,21 @@ def models(rows):
     결정 하나뿐이면 그것도 하나짜리라 미리 고른다. 대화 카드는 답이 나갈 때마다 `web/deccard.js` `solo` 가 같은 규칙으로 다시 잰다."""
     opn = [r for r in rows if _g(r, "state", "open") == "open"]
     live = [r for r in opn if not _g(r, "deferred_at")] or opn
+    if any(_secret(r) for r in live):      # 비밀값 카드는 여기서 답하지 않는다. 그것만 살아 있으면 밀어 둔 결정을 미리 고르지도 않는다
+        live = [r for r in live if not _secret(r)]
     return [model(r, pre=len(live) == 1 and r is live[0]) for r in rows]
 
 
 def fill_n(rows, ms):
     """「제안대로 n건 고르기」의 처음 n(판단 15·32, 문항 12) — 밀어 두지 않았고 제안이 있는 결정 수. 밀어 두지 않은 결정이 둘 이상일
     때만 있다(그때는 모두 빈 채라 이 수가 그대로 채울 수다). 고를수록 줄이는 것은 `web/decpanel.js` `fills`."""
-    live = [m for r, m in zip(rows, ms) if not _g(r, "deferred_at")]
+    live = [m for r, m in zip(rows, ms) if not _g(r, "deferred_at") and not m["secret"]]
     return sum(1 for m in live if m["has_prop"]) if len(live) > 1 else 0
 
 
 def _kind(m):
+    if m["secret"]:
+        return "secret"
     return "bundle" if m["bundle"] else ("free" if m["free"] else "opt")
 
 
@@ -307,10 +315,15 @@ def _fix_mark(m):
     return ' data-fix="2"' if tracker.is_approve_opts(m["opts"]) else ""
 
 
-def _block(row, m, iid, prior, many, flow=False):
+def _block(row, m, iid, prior, many, flow=False, titled=False, link=True):
     did = int(_g(row, "id"))
+    if m["secret"]:
+        # 답 블록(`fieldset.dp-d`)이 아니다 — `web/decpanel.js` 가 「보낼 답」·잠금·보내기에서 세지 않는다(이슈 #20726)
+        return (f'<div class="dp-sec" data-secret="{did}"><p class="dp-dt">{"결정 — " if flow else ""}{ui.esc(_g(row, "title", ""))}</p>'
+                f'{(_what_flow if flow else _what)(row, m, iid, prior)}'
+                f'{decisions.secret_go(did, "btn") if link else ""}<p class="dp-secn">{decisions.SECRET_NOTE}</p></div>')
     title = ui.esc(_g(row, "title", ""))
-    head = f'<legend class="dp-dt">{"결정 — " if flow else ""}{title}</legend>' if many or flow else ""
+    head = f'<legend class="dp-dt">{"결정 — " if flow else ""}{title}</legend>' if many or flow or titled else ""
     qs = ""
     off = " off" if m["sq_pre"] else ""     # 현 상태 유지를 켠 결정의 다른 물음은 흐린다(decpanel.js `touched` 와 같은 꼴)
     for q in m["qs"]:
@@ -400,6 +413,7 @@ def _send(rows, ms):
     return f'<p class="dp-send" data-send>{"<br>".join(body)}</p>'
 
 
+@textlinks.one_text()
 def render(token, issue, rows, *, prior, live=False, wait_tag=False, deferred=False, back="flow", flow=False, own=False):
     """판 덧줄(`.rp-info` 안) — 한 이슈의 열린 결정들을 폼 하나로. issue: 이슈 행(`id`·`title`), rows: 그 이슈의 결정 행들
     (`seq` 순), prior: {결정 id: `prior_lines` 결과}, back: 보낸 뒤 돌아올 화면(`flow.BACK` 값 — 이슈 화면). 폼은
@@ -411,15 +425,20 @@ def render(token, issue, rows, *, prior, live=False, wait_tag=False, deferred=Fa
     중」 표지가 설 빈 자리만 남긴다."""
     iid = int(_g(issue, "id"))
     rows = list(rows)
+    # 비밀값 카드는 답 칸이 없는 블록이라 맨 앞에 세우고(그 아래가 답할 결정과 「보낼 답」이다) 수에 넣지 않는다. 하나뿐이면 주 단추가
+    # 그 링크라 블록 안에는 링크를 되풀이하지 않는다
+    rows.sort(key=lambda r: not _secret(r) or bool(_g(r, "deferred_at")))
     ms = models(rows)
+    ask = [(r, m) for r, m in zip(rows, ms) if not m["secret"]]
+    lone = not ask and len(rows) == 1
     snz = ('<p class="dp-snz">밀어 둔 결정 — 답하지 않으면 결정 화면 맨 아래 「밀어 둔 결정」에 남는다</p>' if deferred else "")
     blocks = ""
     for r, m in zip(rows, ms):
-        b = _block(r, m, iid, (prior or {}).get(int(_g(r, "id")), ()), len(rows) > 1, flow)
+        b = _block(r, m, iid, (prior or {}).get(int(_g(r, "id")), ()), len(ask) > 1, flow, len(rows) > len(ask), not lone)
         if flow and not deferred and _g(r, "deferred_at"):
             b = (f'<details class="dp-dfr" data-wf-fold="dp-{int(_g(r, "id"))}"><summary>{parked_line(_g(r, "title", ""))}</summary>{b}</details>')
         blocks += b
-    note = _note("note") if len(rows) == 1 else ""
+    note = _note("note") if len(ask) == 1 else ""
     head = f'<p class="dp-it" data-fr-head>{"" if own else "#%d %s" % (iid, ui.esc(_g(issue, "title", "")))}</p>'
     n = fill_n(rows, ms)
     if n:
@@ -429,9 +448,12 @@ def render(token, issue, rows, *, prior, live=False, wait_tag=False, deferred=Fa
     # 다시 챙길 날이 걸린 이슈(이슈 #20147 규칙 다) — 답해도 세션이 안 뜬다고 보내기 위에서 말한다
     rc = recheck.answer_note(issue, live)
     rc = f'<p class="dp-snz">{ui.esc(rc)}</p>' if rc else ""
+    if not ask:
+        # 보낼 답이 없으니 폼이 아니다 — 폼이면 `web/decpanel.js` 가 주 단추 `[data-dp-go]` 가 없는 것을 「이미 답했다」로 읽는다
+        return f'<div class="dp"{" data-flow" if flow else ""}>{snz}{head}{blocks}{rc}</div>'
     return (f'<form class="dp" data-dkey="dec-{iid}" data-iid="{iid}" data-word="{ui.esc(word)}" '
             f'action="{ui.base()}/decisions" method="post"{" data-flow" if flow else ""}>' + ui.hidden("token", token) + ui.hidden("back", back)
-            + snz + head + blocks + note + rc + _send(rows, ms) + "</form>")
+            + snz + head + blocks + note + rc + _send([r for r, _m in ask], [m for _r, m in ask]) + "</form>")
 
 
 TALK_ANSWER = decisions.TALK_ANSWER   # 「글·파일로 답하기 — 대화에서」(이슈 #2403 판단 26·27)
@@ -447,8 +469,10 @@ def lines(token, issue_id, rows, *, deferred=False, back="flow", issue_link=True
     ic = ui.icon("undo") if deferred else ui.icon("snooze")
     out = (f'<form method="post" action="{ui.base()}/decisions/{did}/defer">' + ui.hidden("token", token)
            + ui.hidden("back", back) + ui.hidden("on", on) + f'<button type="submit">{ic} {word}</button></form>'
-           # 글·파일 답은 대화 결정 카드에서(이슈 #2403 판단 27) — `#dec` 는 그 이슈의 첫 열린 결정에서 카드를 편다
-           + f'<a href="{ui.base()}/issues/{int(issue_id)}/talk#dec">{ui.icon("image")} {TALK_ANSWER}</a>'
+           # 글·파일 답은 대화 결정 카드에서(이슈 #2403 판단 27) — `#dec` 는 그 이슈의 첫 열린 결정에서 카드를 편다. 비밀값 카드는
+           # 글로 답하지 않으니 그것뿐이면 이 줄이 없다
+           + ("" if all(_secret(r) for r in rows) else
+              f'<a href="{ui.base()}/issues/{int(issue_id)}/talk#dec">{ui.icon("image")} {TALK_ANSWER}</a>')
            + f'<a href="{ui.base()}/decisions?d={did}">{ui.icon("call_split")} 결정 화면에서 보기</a>')
     if issue_link:
         out += f'<a href="{ui.base()}/issues/{int(issue_id)}">{ui.icon("article")} 이슈 열기</a>'
@@ -456,8 +480,14 @@ def lines(token, issue_id, rows, *, deferred=False, back="flow", issue_link=True
 
 
 def go(issue_id, rows):
-    """주 동작 단추 `[data-dp-go]`(글은 `go_label`) — 누르면 `web/decpanel.js` 가 판 폼의 값으로 보낸다."""
-    label, locked = go_label(models(list(rows)))
+    """주 동작 단추 `[data-dp-go]`(글은 `go_label`) — 누르면 `web/decpanel.js` 가 판 폼의 값으로 보낸다. 비밀값 카드는 세지 않고,
+    그것만 남았으면 값 넣는 화면으로 가는 링크다(이슈 #20726)."""
+    rows = list(rows)
+    ms = [m for m in models(rows) if not m["secret"]]
+    if not ms:
+        first = next((r for r in rows if not _g(r, "deferred_at")), rows[0])
+        return decisions.secret_go(_g(first, "id"), "dp-go", " data-wf-pri")
+    label, locked = go_label(ms)
     return (f'<button type="button" class="dp-go" data-dp-go data-dkey="dec-{int(issue_id)}"'
             f'{" disabled" if locked else ""}>{ui.esc(label)}</button>')
 
@@ -588,12 +618,13 @@ def card_fill(opn, oms, cur_m):
     n = fill_n(opn, oms)
     if n:
         return FILL.format(n=n), FILL_TIP.format(n=n)
-    solo = sum(1 for r in opn if not _g(r, "deferred_at")) == 1
+    solo = sum(1 for r, m in zip(opn, oms) if not _g(r, "deferred_at") and not m["secret"]) == 1
     if solo and cur_m["bundle"] and cur_m["has_prop"] and not cur_m["has_pre"]:
         return FILL_ONE, FILL_ONE_TIP
     return None
 
 
+@textlinks.one_text()
 def _card_article(token, iid, row, m, *, cur, rest, wait_tag=False, same_goal=False):
     """카드 한 장(`article.dc-d`) — 열린 결정은 머리·배경·보기·아래 줄, 답한 결정은 「답함 — 답」과 그림 줄만(판단 12).
     `data-dflt` 는 제안이 숫자 기본값이라는 표다 — 하나만 남으면 스크립트가 그것을 미리 고른다. same_goal: 목적 줄이 앞 장과 같다 —
@@ -616,11 +647,14 @@ def _card_article(token, iid, row, m, *, cur, rest, wait_tag=False, same_goal=Fa
         ans = str(_g(row, "answer", "") or "")
         if not ans and _g(row, "answer_opt") is not None:
             ans = f'{int(_g(row, "answer_opt"))}번'
+        fix = "" if m["secret"] else f'<p class="dc-send">{CARD_DONE_NOTE}</p>'      # 비밀값 답에는 「답 고치기」가 없다
         return (f'<article {attrs}><div class="dc-body">{title}'
                 f'<p class="dc-done">{ui.icon("check_circle")}<span>답함 — '
                 f'{decisions.answer_parts(ans, esc=ui.esc)}</span></p>'
-                f'{decisions.answer_got_html(iid, ans)}<p class="dc-send">{CARD_DONE_NOTE}</p></div></article>')
+                f'{decisions.answer_got_html(iid, ans)}{fix}</div></article>')
     qs = ""
+    if m["secret"]:
+        qs = f'<div class="dc-put">{decisions.secret_go(did, "btn")}<p class="dc-send">{decisions.SECRET_NOTE}</p></div>'
     if m["bundle"]:
         for i, q in enumerate(m["qs"], 1):
             qs += (f'<fieldset class="dc-q"><legend>{i}) {ui.esc(q["name"])}</legend>{_q_see(q)}'
@@ -643,7 +677,7 @@ def _card_article(token, iid, row, m, *, cur, rest, wait_tag=False, same_goal=Fa
             + ui.hidden("token", token) + ui.hidden("on", on)
             + f'<button type="submit">{ui.icon(ic)}{word}</button></form>'
             # 보기·글·파일을 비운다(이슈 #20056 판단 12) — 여럿일 때만 스크립트가 보인다
-            + f'<button type="button" data-dc-wipe hidden>{ui.icon("clear_all")}{CARD_WIPE}</button>'
+            + ("" if m["secret"] else f'<button type="button" data-dc-wipe hidden>{ui.icon("clear_all")}{CARD_WIPE}</button>')
             # 이어 발사 스위치(판단 18) — 결정 화면·정보 면과 같은 폼(`_wait_toggle`)이고, 누르면 대화 화면 스크립트가 화면을 떠나지
             # 않고 fetch 로 보낸다(302 는 따라가지 않으니 `back` 은 JS 가 없을 때의 자리 — 이슈 상세)
             + decisions._wait_toggle(token, int(iid), wait_tag, "detail")
@@ -655,8 +689,14 @@ def _card_ans(iid, cur_row, m, rest, many=0):
     """답 줄 칸(판단 14·15·16·20·21·33) — 카드에 하나, 지금 보이는 장의 결정에 붙는다(처음 글은 첫 열린 결정 것). 자리만 두고
     동작은 대화 화면 스크립트가 단다: 질문 카드 알림·실패/경고 줄·고른 그림 칸·이미 답한 장의 한 줄·두 갈래·접기 줄·[+] 서랍.
     rest: 「남은 n건 · 세션 낱말」. many: 밀어 두지 않은 열린 결정 수(하나면 0) — 여럿이면 접기 줄 왼쪽이 고른 수이고, 둥근 보내기
-    자리에 「다음」이 선다(이슈 #20056 판단 6·11). 둘 다 그려 두고 하나를 숨긴다: 답하다 하나만 남으면 스크립트가 그 자리에서 바꾼다."""
+    자리에 「다음」이 선다(이슈 #20056 판단 6·11). m 이 None 이면 글로 답할 결정이 없다. 둘 다 그려 두고 하나를 숨긴다: 답하다 하나만 남으면 스크립트가 그 자리에서 바꾼다."""
     one, more = (" hidden", "") if many else ("", " hidden")
+    if m is None:       # 남은 것이 비밀값 카드뿐이다(이슈 #20726) — 글·파일 칸 없이 알림 자리와 접기 줄만
+        return ('<div class="dc-ans"><p class="dc-qn" data-dc-qnote hidden>'
+                f'{ui.icon("contact_support")}<span>{CARD_QNOTE}</span></p>'
+                '<div class="dc-msg" data-dc-msg role="status" aria-live="polite"></div>'
+                + _card_line(f'<div class="dc-now" data-dc-say role="status">{ui.icon("priority_high")}<span class="num">{ui.esc(rest)}</span></div>')
+                + '</div>')
     addr = f'{iid}.{int(_g(cur_row, "seq", 0))}'
     label, locked = card_go(m)
     out = card_send(m)
@@ -719,9 +759,9 @@ def talk_card(token, issue, rows, *, live=False, wait_tag=False, next_iid=None):
         return ""
     ms = models(rows)
     oms = [m for r, m in zip(rows, ms) if _g(r, "state") == "open"]
-    main = [r for r in opn if not _g(r, "deferred_at")]
+    main = [r for r in opn if not _g(r, "deferred_at") and not _secret(r)]     # 비밀값 카드는 고르는 수에 들지 않는다
     many = len(main) if len(main) > 1 else 0
-    first = (main or opn)[0]
+    first = (main if many else [r for r in opn if not _g(r, "deferred_at")] or opn)[0]
     cur = next(i for i, r in enumerate(rows) if r is first)
     word = session_word(live, wait_tag, parked_left(rows))
     rest = CARD_REST.format(n=len(opn), word=word)
@@ -750,7 +790,7 @@ def talk_card(token, issue, rows, *, live=False, wait_tag=False, next_iid=None):
             f' data-word="{ui.esc(word)}" data-live="{1 if live else 0}" data-wait="{1 if wait_tag else 0}"'
             f' data-next="{int(next_iid) if next_iid else ""}" data-grace="{decisions.BULK_GRACE_SECONDS}"{limit_attrs()}'
             f' aria-label="{CARD_LABEL.format(n=len(opn))}" hidden>' + ui.hidden("token", token)
-            + head + f'<div class="dc-cards">{arts}</div>' + _card_rc(issue, live) + _card_ans(iid, rows[cur], ms[cur], rest, many)
+            + head + f'<div class="dc-cards">{arts}</div>' + _card_rc(issue, live) + _card_ans(iid, rows[cur], None if all(m["secret"] for m in oms) else ms[cur], rest, many)
             + _card_review() + '</section>')
 
 

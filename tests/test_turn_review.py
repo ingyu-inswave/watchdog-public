@@ -34,7 +34,9 @@ def conn():
 
 @pytest.fixture
 def cached(monkeypatch):
-    """세션 목록 캐시를 손으로 쓴다 — `cached(rows, age_s)`. 배경 갱신은 걸지 않고 등록부도 읽지 않는다."""
+    """세션 목록 캐시를 손으로 쓴다 — `cached(rows, age_s)`. 배경 갱신은 걸지 않고 등록부도 읽지 않는다. 새 세션을 알아채는
+    것(`_look_for_new`)은 끈다 — 못 알아챈 낡은 목록으로 그릴 때(지어 둔 화면)의 판정을 본다."""
+    monkeypatch.setattr(sl, "_look_for_new", lambda: None)
     monkeypatch.setattr(cache, "_refresh_async", lambda *a, **k: None)
     monkeypatch.setattr(sessguard, "registry_rows", lambda *a, **k: pytest.fail("등록부를 다시 읽었다"))
 

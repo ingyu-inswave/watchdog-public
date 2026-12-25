@@ -2,6 +2,7 @@
 import json
 
 import myreq
+import tracker
 
 
 def test_clean():
@@ -13,6 +14,12 @@ def test_typed_answer_drops_picked_options():
     opts = json.dumps(["그대로 둔다", "새로 짓는다"])
     assert not myreq.typed_answer("1) 그대로 둔다", opts)
     assert myreq.typed_answer("둘 다 아니고 화면 머리만 고쳐 줘 — 이유는 폰에서 잘려서", opts)
+
+
+def test_typed_answer_is_never_true_for_a_secret_card():
+    """값 카드의 답은 관제소가 적은 글이다 — 사람이 친 글로 골라 내지 않는다."""
+    opts = json.dumps([tracker.SECRET_PUT_LABEL, tracker.SECRET_NO_LABEL], ensure_ascii=False)
+    assert not myreq.typed_answer(f"{tracker.SECRET_IN} — watchdog secret-run 7 DB_PW -- <명령> 으로 쓴다", opts)
 
 
 def _raw(*rows):

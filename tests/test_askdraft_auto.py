@@ -7,6 +7,8 @@ import pytest
 
 import askdraft
 import batch
+import defaults
+import helpers
 import launchgate
 import teamapply
 import tracker
@@ -445,3 +447,43 @@ def test_console_main_starts_the_draft_thread(monkeypatch, _no_console_threads):
     monkeypatch.setattr(askdraft, "start_thread", lambda: "th")
     assert helpers._REAL_ASK_DRAFT() == "th"                    # autouse `_no_console_threads` 가 덮은 진짜
     assert console_mod._ask_draft is not helpers._REAL_ASK_DRAFT
+
+
+# ── Claude 를 안 쓰는 관제소(이슈 #20643) ──────────────────────────────
+
+@pytest.fixture(params=[True, False], ids=["loaded", "plugin-off"])
+def api_only(request, bob, monkeypatch, tmp_path):
+    """설정은 API 뿐인 관제소. 구동기 플러그인이 꺼져 있어도 Claude 를 부르지 않는다."""
+    if request.param:
+        helpers.fake_driver(monkeypatch, tmp_path)
+    monkeypatch.setattr(askdraft, "spawn", lambda *a, **k: pytest.fail("초안 세션을 띄웠다"))
+    return lambda: defaults.put(bob, "driver.on", "api")
+
+
+def test_api_only_console_never_queues(bob, api_only):
+    mode(bob, "auto")
+    api_only()
+    put(bob)
+    assert askdraft.auto_why(bob, ASK, now=NOW) == askdraft.NO_CLAUDE
+    assert askdraft.offer_auto(bob, ASK, now=NOW) is False and rows(bob) == []
+
+
+def test_api_only_console_closes_what_was_queued(bob, api_only):
+    """줄 선 뒤에 구동기를 바꿨다 — 두면 30초마다 다시 보고, 되돌리는 순간 한꺼번에 뜬다."""
+    mode(bob, "auto")
+    put(bob)
+    assert askdraft.offer_auto(bob, ASK, now=NOW) is True
+    api_only()
+    assert askdraft.tick(bob, now=NOW) == 0
+    [r] = rows(bob)
+    assert (r["state"], r["error"], r["ended"]) == ("error", askdraft.NO_CLAUDE, NOW)
+    assert askdraft._auto_today(bob, NOW) == 0                    # 띄우지 않았으니 하루 상한을 안 먹는다
+
+
+def test_api_only_console_says_why_on_a_press(bob, api_only):
+    put(bob)
+    api_only()
+    assert askdraft.blocked_why(bob, ASK) == askdraft.NO_CLAUDE and rows(bob) == []
+    askdraft.start(bob, ASK, how="manual")
+    [r] = rows(bob)
+    assert (r["state"], r["error"]) == ("error", askdraft.NO_CLAUDE)

@@ -15,6 +15,7 @@ import os
 import pytest
 
 import merge_queue
+import merge_worker
 import merge_rows
 import tracker
 from helpers import LiveConsole
@@ -180,24 +181,32 @@ def test_rows_show_lane_position_button_and_bumped_mark(conn, monkeypatch):
     held = _req(conn, "edge", "h", detail="보류(1/3): 경합")
     html = merge_queue.render_page("T")
     first, second = _card(html, e1), _card(html, e2)
-    assert "줄 1째" in first and f"/merge/{e1}/bump" not in first
-    assert "줄 2째" in second and f'action="/merge/{e2}/bump"' in second and "다음 차례로" in second
+    assert "대기 1째" in first and f"/merge/{e1}/bump" not in first
+    assert "대기 2째" in second and f'action="/merge/{e2}/bump"' in second and "다음 차례로" in second
     assert "move_up" in second
-    assert "줄 1째" in _card(html, c1) and f"/merge/{c1}/bump" not in _card(html, c1)
+    assert "대기 1째" in _card(html, c1) and f"/merge/{c1}/bump" not in _card(html, c1)
     # 보류 행도 워커 차례에 든다(틱마다 다시 집힌다) — 번호가 서고 2째부터 단추도 선다
-    assert "줄 3째" in _card(html, held) and f'action="/merge/{held}/bump"' in _card(html, held)
+    assert "대기 3째" in _card(html, held) and f'action="/merge/{held}/bump"' in _card(html, held)
     merge_queue.bump(e2, "사람")
     html = merge_queue.render_page("T")
     first, second = _card(html, e2), _card(html, e1)
-    assert "줄 1째" in first and "당김 · 사람 · 방금" in first
+    assert "대기 1째" in first and "당김 · 사람 · 방금" in first
     conn.execute("UPDATE merge_request SET bumped_at='2026-01-01T00:00:00' WHERE id=?", (e2,))
     conn.commit()
     html = merge_queue.render_page("T")
     assert "당김 · 사람 · " in _card(html, e2) and "분 전" in _card(html, e2)
-    assert "줄 2째" in second and f'action="/merge/{e1}/bump"' in second and "당김" not in second.split("초록:")[0]
+    assert "대기 2째" in second and f'action="/merge/{e1}/bump"' in second and "당김" not in second.split("초록:")[0]
 
 
 # ── ⑤ GET /api/merge ────────────────────────────────────────────────────────────
+
+def test_api_held_is_not_a_line_wait(conn):
+    """`held` 는 `bin/merge-status` 가 「보류」로 적는 값이다 — 시험 줄에서 기다리기만 하는 행은 아니다(이슈 #2669)."""
+    waits = _req(conn, "edge", "lw", detail=merge_worker.LINE_WAIT)
+    kept = _req(conn, "edge", "kept", detail=merge_worker.LINE_WAIT + " · 보류 2/3 유지")
+    by = {r["id"]: r for r in json.loads(merge_queue.handle_api_list({"repo": ["edge"]})[1])["rows"]}
+    assert (by[waits]["held"], by[kept]["held"]) == (False, True)
+
 
 def test_api_list_lane_pos_and_counts_before_filters(conn):
     e1 = _req(conn, "edge", "e1")

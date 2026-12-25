@@ -208,6 +208,18 @@ def test_stop_solo(conn, env, iid, tmp_path, monkeypatch):
     assert sessionctl.marker(sd.SID) == m and len(tracker.session_ctls(conn, sd.SID)) == 1
 
 
+def test_a_stop_that_may_stand_is_not_followed_by_a_drop(conn, env, iid, tmp_path, monkeypatch):
+    """멈춤이 걸렸는지 모르면(다른 PC, 이슈 #20676) 그렇게 말한다 — 빼라는 글을 또 보내거나 새 번호로 또 멈추지 않는다."""
+    a = _shared(conn, iid, tmp_path, monkeypatch)
+
+    def press(sid):
+        raise sessionctl.Stuck(sessionctl.STOP_UNSURE)
+    monkeypatch.setattr(sessionctl, "press", press)
+    monkeypatch.setattr(sessionctl, "stop", lambda *a, **k: pytest.fail("또 멈췄다"))
+    assert _act(env, conn, iid, "mine/undo", a["mid"]) == (502, {"error": sessionctl.STOP_UNSURE})
+    assert _drops(conn) == [] and _row(conn, a["id"])["fate"] == ""
+
+
 def test_a_stopped_turn_answers_stop_again(conn, env, iid, tmp_path, monkeypatch):
     a = _solo(conn, iid, tmp_path, monkeypatch)
     _undo(env, conn, iid, a["mid"])

@@ -306,7 +306,8 @@ def python_defs(repo_path, sha, *, skip=()):
         if any(files for _r, _d, files in os.walk(tree)):
             for glob, pat, kind in lanes:
                 rows += symbols._parse(symbols._rg(tree, glob, pat), pat, kind)
-        return [r for r in rows if not any(r[2].startswith(s) for s in skip)]
+        one = {}.setdefault        # 같은 글자(경로·줄)는 한 벌만 든다(이슈 #20670)
+        return [tuple([one(x, x) for x in r]) for r in rows if not any(r[2].startswith(s) for s in skip)]
     finally:
         shutil.rmtree(tree, ignore_errors=True)
 

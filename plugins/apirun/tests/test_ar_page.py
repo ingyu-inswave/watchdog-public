@@ -353,6 +353,22 @@ def test_deleted_issues_have_their_own_line(conn):
     assert "내가 쓴 돈 $6.00" in text(html)                    # 1.00 + 4.50 + 0.50
 
 
+def test_short_calls_are_their_own_line(conn):
+    """세션이 아니므로 「이슈에 안 붙은 세션」이 아니고 이슈 링크도 없다. 합계에는 한 번 든다(이슈 #20643)."""
+    call(conn, sid="cccccccc-1", usd=1.0)
+    call(conn, 3, sid="short:triage", usd=0.25)
+    call(conn, 2, sid="short:summary", usd=0.5)
+    call(conn, sid="short:<i>x</i>", usd=None, why="fail")
+    html = detail()
+    issues = html[html.index("<h2>이슈마다"):].partition("</section>")[0]
+    assert "짧은 호출 이슈 요약 2번 $1.00 · 이슈 분류 3번 $0.75 · &lt;i&gt;x&lt;/i&gt; 1번 모름 · 모두 6번 6 $1.75 이상" in text(issues)
+    assert "이슈 없이 부른 것 이슈에 안 붙은 세션 · 1번 1 $1.00" in text(issues) and "/issues/" not in issues
+    assert "내가 쓴 돈 $2.75 이상" in text(html)
+    with conn:
+        conn.execute("DELETE FROM llm_call WHERE sid NOT LIKE 'short:%'")
+    assert "이슈 없이" not in detail() and "짧은 호출" in detail()
+
+
 def test_detail_last_month(conn):
     call(conn, usd=2.0)
     assert "지난달에는 API 모델을 부르지 않았다." in detail(m="prev")
@@ -405,6 +421,23 @@ def test_usage_real(conn):
     assert real(one) == "API 모델로 실제로 낸 돈은 $1.74 다(1번). 환산 금액에는 넣지 않았다."
     assert real(two) == "" and real(two, since="2000-01-01T00") == "API 모델을 3번 불렀는데 실제로 낸 돈은 모른다. 환산 금액에는 넣지 않았다."
     assert real(999999) == ""
+
+
+def test_usage_real_names_the_short_calls(conn):
+    real = lambda iid=None: text(ar_page.usage_real("2026-12-15T09", "2026-12-24T11", iid, "최근 7일"))
+    at = "2026-12-20T00:00:00Z"
+    one = _issue(conn, "하나", "dddddddd-1", 1.0, at=at)
+    call(conn, 2, sid="short:triage", usd=0.25, at=at)
+    call(conn, sid="short:summary", usd=0.002, at=at)
+    assert "실제로 $1.50을 냈다. 그 가운데 짧은 호출(이슈 분류, 이슈 요약)이 3번, $0.50이다." in real()
+    assert "$1.00 이다(1번)" in real(one) and "짧은" not in real(one)
+    with conn:
+        conn.execute("DELETE FROM llm_call WHERE sid <> 'short:summary'")
+    assert "짧은 호출(이슈 요약)이 1번, 1센트 밑이다." in real()
+    with conn:
+        conn.execute("UPDATE llm_call SET usd=NULL, src='', why='fail'")
+    assert "짧은 호출(이슈 요약)이 1번, 금액은 모른다." in real()
+    assert ar_page.usage_told(conn, ["dddddddd"]) == set()
 
 
 def test_usage_real_says_when_the_ledger_is_broken(conn, monkeypatch):

@@ -73,42 +73,6 @@ def turn_of(path, prompt_id):
         return "", False
 
 
-def covered(kind, rows, ids, start):
-    """이 물음이 이미 카드로 서 있나 — `rows` 는 열린 결정 전부, `ids` 는 이 세션이 붙은 이슈."""
-    mine = [r for r in rows if isinstance(r, dict) and r.get("issue_id") in ids]
-    if start and any((r.get("created") or "") >= start for r in mine):
-        return True
-    return bool(mine) and (kind != "choices" or not start)
-
-
-def reason(bin_, iid, closed):
-    """세션에게 돌려줄 글."""
-    ask, wait = f"{bin_}/issue-ask", f"{bin_}/issue-wait-decision"
-    if closed:
-        where = (f"Issue #{iid} is already closed and a card on a closed issue expires within the hour. First make an open issue for "
-                 f'what is left: {bin_}/issue-new "<what is left>" --size S --attach. It prints the new number; use it as '
-                 "<new issue> below.")
-        iid = "<new issue>"
-        stop = f"- After posting, run {wait} {iid}: this session is about to be stopped, and the mark starts a new one when the user answers.\n"
-    else:
-        where = f"Put it on issue #{iid}."
-        stop = (f"- If you cannot continue without the answer, run {wait} {iid} and end with "
-                "`blocked: 관제소 결정 답 대기 — <issue address>`.\n")
-    return (
-        "[watchdog] Your last message asks the user something, but only as chat text. The user does not read session chat: they "
-        "answer from decision cards, so this question would be missed. Post it as a card now.\n"
-        f"- {where}\n"
-        f'- Short question (an answer is all you need): {ask} {iid} --short "<question>" [--bg "<one line of context>"] '
-        '[--opt "<choice>" --opt "<choice>"]. Keep the question to one sentence of at most 60 characters and each --bg to one sentence, '
-        'without "·" or "—".\n'
-        f'- A choice with consequences, an approval, or something only the user can do by hand: {ask} {iid} --title "<what is decided>" '
-        '--bg "<why now>" --opt "<choice> => <what happens>" --opt "<choice> => <what happens>" --pick <n> --why "<reason>" --wait\n'
-        "- One card per question. Write the card in Korean. Do not repeat the question in chat: end with one line that points to the card.\n"
-        f"{stop}"
-        "- If nothing in the message needs an answer (an optional offer, a report of finished work, or a pointer to a card that is "
-        "already up), post nothing and end with one line saying so. This check runs once per user message.")
-
-
 def run(data, env=None):
     """훅 본체 → 낼 출력(dict) 또는 None."""
     env = os.environ if env is None else env
@@ -146,21 +110,17 @@ def run(data, env=None):
     start, late = turn_of(data.get("transcript_path"), prompt_id)
     if late:
         return None
-    issues = get(f"/api/session/{bg}/issues").get("issues") or []
-    if not issues:
+    found = asktext.target(get(f"/api/session/{bg}/issues").get("issues") or [])
+    if found is None:
         return None
-    issues = [i for i in issues if i.get("origin") != "commit"] or issues
-    main_ = next((i for i in issues if i.get("state") != "done"), issues[0])
-    if main_.get("kind") == "chat":
-        return None
-    rows = get("/api/decisions?pending=1")
-    if covered(kind, rows, {i["id"] for i in issues}, start):
+    ids, main_ = found
+    if asktext.covered(kind, get("/api/decisions?pending=1"), ids, start):
         return None
     if prompt_id:
         os.makedirs(os.path.dirname(mark), exist_ok=True)
         with open(mark, "w", encoding="utf-8") as f:
             f.write(prompt_id + "\n")
-    return {"decision": "block", "reason": reason(os.path.join(tree, "bin"), main_["id"], main_.get("state") == "done")}
+    return {"decision": "block", "reason": asktext.reason(os.path.join(tree, "bin"), main_["id"], main_.get("state") == "done")}
 
 
 def main():

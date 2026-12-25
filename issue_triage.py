@@ -107,6 +107,7 @@ import sys
 
 import claude_run
 import defaults
+import driver
 import issue_summary
 import tracker
 import config
@@ -333,9 +334,13 @@ _STOP_RE = re.compile(r"Failed to authenticate|Please run /login|You've hit your
 _STOP_RC = (126, 127, 255)      # claude 를 못 부름(실행 불가·없음)과 ssh 연결 실패
 
 
+def _one_line(text):
+    return text.split("\n", 1)[0][:200]
+
+
 def stop_reason(rc, error):
     """회차를 멈출 실패면 까닭 한 줄, 이 이슈만의 실패면 `""`(이슈 #20690)."""
-    return error.split("\n", 1)[0][:200] if rc in _STOP_RC or _STOP_RE.search(error) else ""
+    return _one_line(error) if rc in _STOP_RC or _STOP_RE.search(error) else ""
 
 
 def run_job(iid, run=None):
@@ -357,6 +362,9 @@ def run_job(iid, run=None):
     issue_summary 같은 이력 표가 없으므로(브리프가 새로 만들지 말라고
     못박은 자리) `[분류 실패]` 로그 한 줄이 유일한 기록이다. `add_log` 는
     updated 를 안 올리므로 실패 기록도 이슈를 낡게 만들지 않는다.
+
+    **새 세션이 Claude 로 가지 않는 관제소면 같은 글을 그 구동기에 준다**(`driver.short_route`·`issue_summary.short_call`,
+    이슈 #20643). 구동기를 고르지 못한 것과 구동기가 `stop` 으로 말한 것은 아래 「이 관제소의 사정」이다.
 
     **로그인 끊김·계정 한도처럼 이 관제소의 사정으로 진 것은 이슈에 안 남긴다**(`stop_reason`, 이슈 #20690) — 팀 이슈면 그
     줄이 남이 못 고치는 오류로 모두에게 보인다. 그 까닭을 돌려주고, `_run_all` 이 회차를 멈추며 배치 이력에 한 줄로 남긴다.
@@ -383,15 +391,24 @@ def run_job(iid, run=None):
             return ""  # 그새 이슈가 사라졌다 — 붙일 곳이 없으니 조용히 건너뛴다
         text, _basis = issue_summary.summary_input(snap)
         limit = claude_run.short_limit(issue_summary.TIMEOUT_SEC, effort)
-        run = run or functools.partial(_run, limit=limit)
         try:
-            rc, out, err = run(build_argv(model, effort), text)
-        except subprocess.TimeoutExpired as e:
-            # issue_summary.run_job 과 같은 실측: encoding= 을 줘도
-            # TimeoutExpired.stderr 는 bytes 다.
-            rc, out, err = None, "", _as_text(e.stderr)
-        res = issue_summary.parse_output(rc, out, err, limit)
-        if res["state"] != "done" and (why := stop_reason(rc, res["error"])):
+            name, model, effort = driver.short_route(model, effort)
+        except (driver.DriverError, driver.Refused) as e:
+            return _one_line(str(e))
+        if name == driver.CLAUDE:
+            run = run or functools.partial(_run, limit=limit)
+            try:
+                rc, out, err = run(build_argv(model, effort), text)
+            except subprocess.TimeoutExpired as e:
+                # issue_summary.run_job 과 같은 실측: encoding= 을 줘도
+                # TimeoutExpired.stderr 는 bytes 다.
+                rc, out, err = None, "", _as_text(e.stderr)
+            res = issue_summary.parse_output(rc, out, err, limit)
+            why = stop_reason(rc, res["error"])
+        else:
+            res = issue_summary.short_call(name, SYSTEM_PROMPT, text, what="triage", model=model, effort=effort, limit=limit)
+            why = _one_line(res["stop"])
+        if res["state"] != "done" and why:
             return why
 
         conn = tracker.connect()
@@ -515,6 +532,8 @@ def _spawn(ids):
         f"--property=StandardError=append:{LOG_PATH}",
         f"--setenv=WATCHDOG_TRACKER_DB={db_path}",
         *([f"--setenv=WATCHDOG_HOME={os.environ['WATCHDOG_HOME']}"] if os.environ.get("WATCHDOG_HOME") else []),
+        # 어느 구동기로 부를지 자식이 고른다 — 플러그인 목록을 못 받으면 API 구동기를 못 찾아 멈춘다
+        *[f"--setenv={k}={os.environ[k]}" for k in ("WATCHDOG_SITE", "WATCHDOG_PLUGIN_PATH", "WATCHDOG_PLUGINS") if k in os.environ],
         f"--working-directory={workdir}",
         "--",
         sys.executable, os.path.abspath(__file__),

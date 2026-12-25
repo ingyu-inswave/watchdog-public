@@ -206,8 +206,8 @@ def test_unbound_executor_refuses(conn, monkeypatch, tmp_path):
     msg = _refused(repos.launch_cwd, conn, _issue(conn, "proj-b"))
     assert msg == f"이 실행기({socket.gethostname()})에 unbound 저장소가 없다 — watchdog repo bind <경로>"
     _reg(conn, "sitekey", _dir(tmp_path, "site"))
-    msg = _refused(repos.launch_cwd, conn, _tagged(conn, "sitekey"), executor_id="other")    # 다른 실행기엔 묶지 않았다
-    assert msg == "이 실행기(other)에 sitekey 저장소가 없다 — watchdog repo bind <경로>"
+    msg = _refused(repos.launch_cwd, conn, _tagged(conn, "unbound"), executor_id="other")    # 두 PC 어디에도 묶지 않았다
+    assert msg == "other 에 unbound 저장소가 없다 — watchdog repo bind <경로>"
 
 
 def test_blank_local_path_refuses(conn, monkeypatch):
@@ -239,8 +239,11 @@ def test_refusal_names_the_pc(conn, monkeypatch):
 
 
 def test_other_executor_path_is_not_checked_locally(conn, monkeypatch):
-    """원격 실행기의 경로는 그 머신 것이다 — 이 머신에 없다고 거절하지 않는다."""
+    """다른 PC 의 경로는 그 PC 가 알려 온 것으로 본다(이슈 #20676) — 이 머신에 없다고 거절하지 않고, 못 들었으면 「없다」가 아니라 기다린다."""
     _reg(conn, "sitekey", "/no/such/remote/path", executor="other")
+    with pytest.raises(repos.FarUnready):
+        repos.launch_cwd(conn, _tagged(conn, "sitekey"), executor_id="other")
+    monkeypatch.setattr(repos.mirror, "places", lambda pc: (frozenset({"/no/such/remote/path"}),) * 2)
     assert repos.launch_cwd(conn, _tagged(conn, "sitekey"), executor_id="other") == "/no/such/remote/path"
 
 

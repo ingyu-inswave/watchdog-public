@@ -67,6 +67,7 @@ class _Head(NamedTuple):
 
 
 _HEADS = {}                            # 기록 파일 → `_Head`
+_TALKED = set()                        # 사람 글이 있다고 읽은 기록 파일 — 한 번 있으면 안 없어진다
 _LAST = {}                             # 기록 파일 → (수정 시각, 마지막 답)
 
 
@@ -139,6 +140,30 @@ def _read_head(path, limit):
         if text:
             return entry, kind or "term", home or first, text, started
     return entry, kind or "term", home or first, "", started
+
+
+def _spoke(line):
+    row = next(iter(transcript._rows((line,))), None)
+    return row is not None and (row.get("type") == "assistant" or bool(row.get("isCompactSummary")) or bool(_human(row)))
+
+
+def talked(path):
+    """그 기록에 나눈 대화가 있나(이슈 #20729) — 사람이 쓴 글이나 Claude 의 답이 한 줄이라도 있다. 사람 글만 세면 다른 세션의 글로 일한
+    세션과 그림만 보낸 세션이 빈 세션이 된다. 못 읽었거나 머리에서 못 찾았는데 뒤가 더 남았으면 있다고 한다 — 없다고 잘못 말하면 사람이
+    대화를 빈 세션으로 알고 끈다."""
+    if path in _TALKED:
+        return True
+    try:
+        with open(path, "rb") as f:
+            head = f.read(DEEP_BYTES + 1)
+    except OSError:
+        return True
+    if len(head) <= DEEP_BYTES and not any(map(_spoke, head.split(b"\n"))):
+        return False
+    if len(_TALKED) >= _HEADS_MAX:
+        _TALKED.clear()
+    _TALKED.add(path)
+    return True
 
 
 def _head(path, size):

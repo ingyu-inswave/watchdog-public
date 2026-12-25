@@ -11,6 +11,7 @@
 아래쪽은 배치 진입점(`run_batch`, 카탈로그 `usage-scan` 이 매시 :50 에 부른다 — 별개 유닛을 띄우고 돌아온다)과
 CLI(`usagescan.py scan [--json]`, 자식 유닛이 돌리는 길이자 손으로 돌리는 길)다. `scan` 은 `lock_path()` 를 쥔 동안만 돈다.
 """
+import contextlib
 import datetime
 import fcntl
 import hashlib
@@ -292,8 +293,9 @@ _UPSERT = ("INSERT INTO use(file, hour, model, effort, band, fast, n, inp, cw5, 
            " cw5=cw5+excluded.cw5, cw1h=cw1h+excluded.cw1h, cr=cr+excluded.cr, out=out+excluded.out")
 
 
-def _apply(conn, rel, sc):
-    """파일 하나의 읽은 결과를 한 트랜잭션으로 넣는다. 새로 센 요청 수를 돌려준다."""
+def _apply(conn, rel, sc, far_pc=None):
+    """파일 하나의 읽은 결과를 한 트랜잭션으로 넣는다. 새로 센 요청 수를 돌려준다. `far_pc` 는 그 행을 어느 PC 의 것으로 적나 — 이름이면 `far`
+    에 적고, 빈 글이면 표시를 지우고(이 PC), None 이면 그대로 둔다."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = conn.execute("SELECT * FROM file WHERE path = ?", (rel,)).fetchone()
@@ -358,6 +360,11 @@ def _apply(conn, rel, sc):
         if sc.role is not None:
             sets.update(role=sc.role, role_v=usagerole.ROLE_V if sc.role_ok else 0, agent_type=sc.agent_type)
         conn.execute("UPDATE file SET %s WHERE id = ?" % ", ".join("%s = ?" % k for k in sets), (*sets.values(), fid))
+        if far_pc:
+            conn.execute("INSERT OR REPLACE INTO far(file, pc) VALUES (?,?)", (fid, far_pc))
+        elif far_pc == "":
+            with contextlib.suppress(sqlite3.OperationalError):     # 표가 없다 — 다른 PC 의 것을 센 적이 없다
+                conn.execute("DELETE FROM far WHERE file = ?", (fid,))
         conn.execute("COMMIT")
         return added
     except BaseException:
@@ -366,6 +373,26 @@ def _apply(conn, rel, sc):
 
 
 # ── 한 회차 ──────────────────────────────────────────────
+
+def _far_rows(conn):
+    """`{파일 id: 그 수를 센 다른 PC}` — 여기 없는 행은 이 PC 의 기록에서 셌다. 다른 PC 의 거울이 있을 때만 표를 만든다."""
+    conn.execute("CREATE TABLE IF NOT EXISTS far(file INTEGER PRIMARY KEY, pc TEXT NOT NULL)")
+    return {r["file"]: r["pc"] for r in conn.execute("SELECT file, pc FROM far")}
+
+
+def _far_from(path, r, pc, far):
+    """다른 PC(`pc`)의 거울에서 이 행을 어디부터 읽나 → None(안 읽는다), 0(처음부터 읽어 못 센 요청만 더한다), `r["off"]`(여느 때처럼).
+    거울이 더 짧으면(다시 받는 중) 안 읽는다. 앞이 다른데 그 PC 에서 센 행이 아니면 갈아 끼우지 않는다."""
+    try:
+        with open(path, "rb") as f:
+            if os.fstat(f.fileno()).st_size < r["off"]:
+                return None
+            if far.get(r["id"]) != pc and r["off"] and _head_hash(f, r["off"]) != r["head"]:
+                return 0
+            return r["off"]
+    except OSError:
+        return None
+
 
 def _list_files(root):
     """(mtime_ns, 상대경로, 절대경로, 크기) — 주 세션 `<프로젝트>/<sid>.jsonl` 과 하위 `<프로젝트>/<sid>/subagents/*.jsonl`."""
@@ -434,7 +461,8 @@ def _kst_now(now):
 
 def scan_once(conn, root=None, *, workers=None, max_sec=RUN_MAX_SEC, now=None):
     """기록 뿌리 아래를 한 번 훑어 바뀐 파일만 읽어 넣는다. `root` 를 안 주면 다른 PC 의 거울(이슈 #20676)까지다 — 같은 세션이 여러 곳에
-    있으면 하나만 읽는다(`transcript.one_copy`). 파일의 열쇠는 어느 PC 의 것이든 뿌리 아래 상대경로다.
+    있으면 하나만 읽는다(`transcript.one_copy`). 파일의 열쇠는 어느 PC 의 것이든 뿌리 아래 상대경로다. 거울의 것은 이 PC 나 딴 PC 에서 센 수를
+    갈아 끼우지 않는다(`_far_from`).
     {"files": 디스크의 파일 수, "read": 연 파일 수, "requests": 새로 센 요청 수, "partial": 시간 안에 못 끝냈으면 1,
     "errors": 읽거나 넣다 실패한 파일 수, "took_s"}."""
     t0 = time.monotonic()
@@ -442,7 +470,8 @@ def scan_once(conn, root=None, *, workers=None, max_sec=RUN_MAX_SEC, now=None):
     workers = workers or min(8, os.cpu_count() or 1)
     found = transcript.one_copy([(pc, [(x[1].partition(os.sep)[2], x[3], x) for x in _list_files(r)]) for pc, r in roots])
     found.sort(key=lambda x: (x[0], x[1]))           # 오래된 것부터 — 같은 요청은 먼저 읽은 파일이 임자다
-    known = {r["path"]: r for r in conn.execute("SELECT path, size, mtime_ns, off, head, role_v FROM file")}
+    known = {r["path"]: r for r in conn.execute("SELECT id, path, size, mtime_ns, off, head, role_v FROM file")}
+    far = _far_rows(conn) if len(roots) > 1 else {}
     tasks, rels, total = [], [], 0
     for mtime_ns, rel, path, size in found:
         r = known.get(rel)
@@ -451,6 +480,11 @@ def scan_once(conn, root=None, *, workers=None, max_sec=RUN_MAX_SEC, now=None):
             total += size
         elif r["size"] == size and r["mtime_ns"] == mtime_ns and r["role_v"] >= usagerole.ROLE_V:
             continue
+        elif mirror.pc_at(path) and (start := _far_from(path, r, mirror.pc_at(path), far)) != r["off"]:
+            if start is None:
+                continue
+            tasks.append((path, 0, "", False))       # `seen` 이 겹침을 거른다
+            total += size
         else:
             same = r["size"] == size and r["mtime_ns"] == mtime_ns
             tasks.append((path, r["off"], r["head"], r["role_v"] < usagerole.ROLE_V))
@@ -469,7 +503,13 @@ def scan_once(conn, root=None, *, workers=None, max_sec=RUN_MAX_SEC, now=None):
                 continue
             read += 1
             try:
-                requests += _apply(conn, rel, sc)
+                pc, r = mirror.pc_at(path), known.get(rel)
+                marked = r is not None and r["id"] in far
+                if pc:                       # 이 PC 에서 센 행은 다른 PC 것을 이어 읽어도 이 PC 것이다
+                    far_pc = pc if r is None or marked else None
+                else:
+                    far_pc = "" if sc.reset or marked else None
+                requests += _apply(conn, rel, sc, far_pc)
             except Exception as e:
                 errors += 1
                 print("usagescan: %s 넣기 실패 — %s: %s" % (rel, type(e).__name__, e), file=sys.stderr)

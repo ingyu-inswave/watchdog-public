@@ -20,6 +20,7 @@ import pytest
 import config
 import defaults
 import dispatch
+import errand
 import flow
 import issues
 import next_action as na
@@ -364,6 +365,18 @@ def test_quick_exception_may_be_running(conn, alive, monkeypatch):
     assert _logs(conn, iid, "[띄우기 실패]") == ["[띄우기 실패] 띄우기를 확정하지 못했다 — ssh 20초 · 떠 있을 수도 있다"]
 
 
+def test_quick_far_unsure_is_logged_as_unknown_not_failed(conn, alive, monkeypatch):
+    """다른 PC 에 시킨 뒤 끊긴 띄우기는 실패가 아니다 — 머리가 「띄웠는지 모름」이고 「확정하지 못했다」 말을 겹쳐 적지 않는다(이슈 #20676)."""
+    def boom(*a, **k):
+        raise errand.Unsure("launch", 30, "w1: 보낸 뒤에 끊겼다. 됐는지 모른다")
+    monkeypatch.setattr(dispatch, "run_claude", boom)
+    iid = tracker.create(conn, "모름", size="M")
+    code, _b, loc = issues.handle_session_launch(iid, _qform())
+    assert code == 500 and loc == f"/issues/{iid}#launch"
+    assert _logs(conn, iid, "[띄우기 실패]") == []
+    assert _logs(conn, iid, "[띄웠는지 모름]") == ["[띄웠는지 모름] w1: 보낸 뒤에 끊겼다. 됐는지 모른다"]
+
+
 def test_quick_record_failure_may_be_running(conn, alive, launches, monkeypatch):
     def locked(*a, **k):
         raise sqlite3.OperationalError("database is locked")
@@ -378,7 +391,7 @@ def test_quick_record_failure_may_be_running(conn, alive, launches, monkeypatch)
 def test_quick_no_launch_place_is_a_plain_failure(conn, alive, monkeypatch):
     import repos
 
-    def nowhere(conn, iid):
+    def nowhere(conn, iid, pc=None):
         raise repos.NoLaunchRepo("등록된 저장소가 없다")
     monkeypatch.setattr(dispatch, "launch_place", nowhere)
     _no_launch(monkeypatch)
@@ -917,7 +930,7 @@ def test_no_place_failure_row_points_where_to_fix(conn, alive, head_ok, monkeypa
     """발사 자리 거절 실패 줄은 고칠 자리를 잇는다 — 저장소 등록 안내(옛 거절 화면)."""
     import repos
 
-    def nowhere(conn, iid):
+    def nowhere(conn, iid, pc=None):
         raise repos.NoLaunchRepo("등록된 저장소가 없다")
     monkeypatch.setattr(dispatch, "launch_place", nowhere)
     _no_launch(monkeypatch)

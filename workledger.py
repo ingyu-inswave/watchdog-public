@@ -8,7 +8,10 @@
 
 워크트리는 잡 `state.json` 의 `cwd` 로 못 찾는다(발사 디렉터리다 — 2026-10-12 실측). 저장소마다
 `git worktree list --porcelain` 에서 폴더 이름이 `i<이슈>-…`·`i<이슈>x…` 인 것을 찾는다."""
+import codecs
+import collections
 import contextlib
+import fnmatch
 import glob
 import hashlib
 import os
@@ -154,28 +157,35 @@ _LOG_MEMO = {}                            # 저장소 경로 → ((base 커밋 S
 HANDOFF_REF_PREFIX = "refs/handoff/"
 SNAPSHOT_WALK_MAX = 500                   # ref 하나에서 거슬러 오르는 판 수 상한
 SNAPSHOT_CHUNK = 20                       # 사슬을 한 번의 log 로 읽는 판 수
+# API 구동기가 상자에서 가져온 인계문(이슈 #20643)은 `refs/handoff/api/<세션 id 앞 8자>/<브랜치>` 다. `<id8>` 은 관제소가 정한 자리이고
+# 그 아래 커밋(제목·날짜·글)은 모두 상자가 지었다. 그래서 어느 이슈의 것인지는 부른 쪽이 준 「붙은 세션」으로만 정한다.
+BOX_HANDOFF_PREFIX = HANDOFF_REF_PREFIX + "api/"
+BOX_HANDOFF_MAX = 64 * 1024               # 바이트. 상자의 판은 앞의 이만큼만 읽는다
+BOX_WALK_MAX = 20                         # 상자의 ref 하나에서 거슬러 오르는 판 수
+BOX_REFS_MAX = 10                         # 세션 하나에서 거슬러 오르는 상자의 ref 수(이름 차례)
 
 
-def _snapshot_lines(repo_path, tip):
-    """`refs/handoff/<브랜치>` 사슬의 판 → [(sha, %cI, 제목)] 옛것부터(끝에서 `SNAPSHOT_WALK_MAX` 판까지).
+def _snapshot_lines(repo_path, tip, most=0):
+    """`refs/handoff/<브랜치>` 사슬의 판 → [(sha, %cI, 제목)] 옛것부터(끝에서 `most` 판까지, 안 주면 `SNAPSHOT_WALK_MAX`).
     판 S 의 부모는 첫 판이면 하나(그때 브랜치 HEAD), 그 뒤 판이면 둘(앞 판, 그때 브랜치 HEAD)이다 — 부모 1 을
     따라가되 부모가 하나인 판(첫 판)에서 멈춘다. 그냥 `git log <ref>` 는 부모 2 로 브랜치 이력에 들어간다.
     ref 는 영구 보존이라 수가 계속 는다 — 사슬은 끝 sha 에 대해 불변이므로 **끝 sha 를 키로 영구 캐시**하고,
     거슬러 오르다 캐시된 판을 만나면 거기서 잇는다(새 판 하나면 log 한 번). log 는 `SNAPSHOT_CHUNK` 판씩
     끊어 읽는다 — 한 번에 상한만큼 뽑으면 첫 판 아래 브랜치 커밋까지 출력돼 그 비용을 그대로 낸다(리뷰 Important 3)."""
+    most = most or SNAPSHOT_WALK_MAX
     newest, sha = [], tip
-    while sha and len(newest) < SNAPSHOT_WALK_MAX:
-        hit = cache.load(f"wl-snapchain-{SNAPSHOT_WALK_MAX}-{sha}", ttl=float("inf"))
+    while sha and len(newest) < most:
+        hit = cache.load(f"wl-snapchain-{most}-{sha}", ttl=float("inf"))
         if hit is not None:
             newest += [tuple(x) for x in reversed(hit[0])]
             break
-        out = _git(repo_path, "log", "--first-parent", f"-n{min(SNAPSHOT_CHUNK, SNAPSHOT_WALK_MAX - len(newest))}",
+        out = _git(repo_path, "log", "--first-parent", f"-n{min(SNAPSHOT_CHUNK, most - len(newest))}",
                    "--format=%H%x09%P%x09%cI%x09%s", "--end-of-options", sha, "--")
         start, sha = sha, ""
         for line in out.splitlines():
             cur, parents, at, subj = (line.split("\t", 3) + ["", "", ""])[:4]
             if cur != start:                  # 조각 중간에서도 캐시된 판을 만나면 거기서 잇는다
-                hit = cache.load(f"wl-snapchain-{SNAPSHOT_WALK_MAX}-{cur}", ttl=float("inf"))
+                hit = cache.load(f"wl-snapchain-{most}-{cur}", ttl=float("inf"))
                 if hit is not None:
                     newest += [tuple(x) for x in reversed(hit[0])]
                     sha = ""
@@ -185,8 +195,8 @@ def _snapshot_lines(repo_path, tip):
             sha = ps[0] if len(ps) == 2 else ""
             if not sha:
                 break                         # 첫 판 — 그 아래는 브랜치 커밋이다
-    got = newest[:SNAPSHOT_WALK_MAX][::-1]
-    cache.save(f"wl-snapchain-{SNAPSHOT_WALK_MAX}-{tip}", [list(x) for x in got])
+    got = newest[:most][::-1]
+    cache.save(f"wl-snapchain-{most}-{tip}", [list(x) for x in got])
     return got
 
 
@@ -210,18 +220,92 @@ def shared_heads():
 
 
 def _heads(repo_path, base):
-    """(base 가 가리키는 커밋 SHA, `refs/handoff/*` 의 `이름 끝SHA` 줄들) — `shared_heads` 안이면 저장소마다 한 번만 묻는다."""
+    """(base 가 가리키는 커밋 SHA, `refs/handoff/*` 의 `이름 끝SHA` 줄들, 그 가운데 상자에서 가져온 줄들) — `shared_heads` 안이면 저장소마다
+    한 번만 묻는다. 상자의 줄은 둘째에 안 든다(이슈 #20643) — 제목의 `[#N]` 으로 고르면 남의 이슈에 설 수 있고, 끼면 상자가 판을 가져올
+    때마다 log 기억이 버려진다."""
+    import commits                            # 화면 모듈까지 딸려 온다
     memo = getattr(_SHARE, "heads", None)
     if memo is not None and (repo_path, base) in memo:
         return memo[repo_path, base]
-    got = (_git(repo_path, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").strip(),
-           _git(repo_path, "for-each-ref", "--format=%(refname) %(objectname)", HANDOFF_REF_PREFIX))
+    head = _git(repo_path, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").strip()
+    refs, box = [], []
+    for ln in _git(repo_path, "for-each-ref", "--format=%(refname) %(objectname)", HANDOFF_REF_PREFIX).splitlines(True):
+        (box if fnmatch.fnmatchcase(ln.partition(" ")[0], HANDOFF_REF_PREFIX + commits.BOX_REFS) else refs).append(ln)
+    got = (head, "".join(refs), "".join(box))
     if memo is not None:
         memo[repo_path, base] = got
     return got
 
 
-def handoff_versions(repo_path, base, iid):
+def _blob_head(repo_path, oid):
+    """그 파일의 앞 `BOX_HANDOFF_MAX` 바이트 — 상자가 큰 파일을 커밋해도 다 받지 않는다."""
+    try:
+        p = subprocess.Popen(["git", "-C", repo_path, "cat-file", "blob", oid], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL)
+    except OSError as e:
+        raise GitError(f"{e.__class__.__name__}: {e}") from e
+    stop = threading.Timer(GIT_TIMEOUT_S, p.kill)
+    stop.start()
+    try:
+        with p:
+            data = p.stdout.read(BOX_HANDOFF_MAX)
+            if len(data) == BOX_HANDOFF_MAX:
+                p.kill()                      # 뒤가 더 있어도 안 읽는다
+                return data
+        if p.returncode != 0:
+            raise GitError(f"rc={p.returncode}")
+        return data
+    finally:
+        stop.cancel()
+
+
+def box_head(repo_path, sha):
+    """상자의 판 하나의 `HANDOFF.md` → (앞 `BOX_HANDOFF_MAX` 바이트의 글, 전체 바이트). 없거나 안 읽을 것(파일 아님·UTF-8 아님)이거나 git 이
+    지면 None — 상자가 지은 판 하나가 화면 전체를 죽이지 않게 한다. 읽은 결과는 SHA 를 키로 영구 캐시한다."""
+    key = f"wl-boxhead-{BOX_HANDOFF_MAX}-{sha}"
+    hit = cache.load(key, ttl=float("inf"))
+    if hit is not None:
+        return tuple(hit[0]) if hit[0] else None
+    got = None
+    try:
+        row = _git(repo_path, "ls-tree", "-l", sha, "--", "HANDOFF.md").split()       # mode 종류 oid 크기 이름
+        if len(row) >= 5 and row[0] in ("100644", "100755"):
+            data, size = _blob_head(repo_path, row[2]), int(row[3])
+            # 자른 자리가 글자 한가운데일 수 있다 — 잘랐으면 끝의 덜 온 글자만 버린다
+            got = codecs.getincrementaldecoder("utf-8")().decode(data, final=size <= len(data)), size
+    except GitError:
+        return None
+    except ValueError:                        # UTF-8 이 아니다
+        pass
+    cache.save(key, got)
+    return got
+
+
+def _box_at(at):
+    """상자가 지은 커밋 날짜 → KST 시각, 이상한 날짜면 빈 글."""
+    try:
+        return _kst_of_offset(at)
+    except (ValueError, OverflowError):
+        return ""
+
+
+def box_tips(repo_path, boxed):
+    """`boxed`(세션 id 앞 8자들)가 상자에서 저장한 인계문의 ref 마다 끝 판 → [(id8, 브랜치, sha, KST 시각)] 새것부터. 글은 `box_head` 가 읽는다.
+    `boxed` 가 비면 git 을 부르지 않는다."""
+    if not boxed:
+        return []
+    out = _git(repo_path, "for-each-ref", "--format=%(refname:lstrip=3)%09%(objectname)%09%(committerdate:iso-strict)",
+               *(BOX_HANDOFF_PREFIX + bg for bg in sorted(boxed)))
+    got = []
+    for line in out.splitlines():
+        name, sha, at = (line.split("\t") + ["", ""])[:3]
+        bg, _sl, branch = name.partition("/")
+        if at := _box_at(at):
+            got.append((bg, branch, sha, at))
+    return sorted(got, key=lambda v: v[3], reverse=True)
+
+
+def handoff_versions(repo_path, base, iid, boxed=()):
     """제목에 `[#iid]` 가 든 인계 판 → [(sha, 커밋 시각 KST, 글)] 시각 순. 원천은 둘이다(이슈 #1136).
     ① 인계 스냅숏 ref `refs/handoff/*` — ref 마다 사슬을 거슬러(`_snapshot_lines`) 판 커밋의 `HANDOFF.md` 를 읽는다.
     ② 옛 방식 — `git log --full-history <base> -- HANDOFF.md`. `--full-history` 가 꼭 있어야 한다 — 기본 단순화는
@@ -229,8 +313,10 @@ def handoff_versions(repo_path, base, iid):
     커밋은 바뀌지 않으므로 판 글은 SHA 를 키로 영구 캐시한다. 지운 커밋(판 없음)은 조용히 건너뛴다.
     두 원천의 판 줄은 base 가 가리키는 커밋 SHA 와 `for-each-ref` 출력(ref 와 끝 SHA)을 키로 기억한다(저장소마다
     마지막 하나) — 이슈 번호는 출력을 읽은 뒤에 거르므로 회차마다 같은 log 를 다시 돌릴 까닭이 없다(목록 첫 조립의
-    log 90회·4.7초, #1024 실측). 새 판이 저장되면 ref 끝이 바뀌어 다시 읽는다. 실패(GitError)는 기억하지 않는다."""
-    head, refs = _heads(repo_path, base)
+    log 90회·4.7초, #1024 실측). 새 판이 저장되면 ref 끝이 바뀌어 다시 읽는다. 실패(GitError)는 기억하지 않는다.
+    `boxed` 는 `iid` 에 붙은 API 세션의 id 앞 8자들이다(`tracker.box_bgs`, 이슈 #20643). 그 세션의 상자 판은 제목과 상관없이 싣되,
+    세션마다 ref `BOX_REFS_MAX` 개에서 `BOX_WALK_MAX` 판씩만 거슬러 오르고 글은 앞부분(`box_head`)이다."""
+    head, refs, box = _heads(repo_path, base)
     memo = _LOG_MEMO.get(repo_path)
     if memo is not None and memo[0] == (head, refs):
         lines = memo[1]
@@ -264,6 +350,25 @@ def handoff_versions(repo_path, base, iid):
                 continue                      # 그 커밋이 판을 지웠다
             cache.save(key, text)
         got.append((sha, _kst_of_offset(at), text))
+    walked = collections.Counter()
+    for row in box.splitlines() if boxed else ():
+        name, _sp, tip = row.rpartition(" ")
+        bg = name[len(BOX_HANDOFF_PREFIX):].partition("/")[0]
+        if bg not in boxed or walked[bg] >= BOX_REFS_MAX:
+            continue
+        walked[bg] += 1
+        try:
+            chain = _snapshot_lines(repo_path, tip, BOX_WALK_MAX)
+        except (GitError, ValueError):
+            continue
+        for sha, at, _subj in chain:
+            if sha in seen:
+                continue
+            seen.add(sha)
+            at = _box_at(at)
+            head = box_head(repo_path, sha) if at else None
+            if head:
+                got.append((sha, at, head[0]))
     got.sort(key=lambda v: v[1])              # 안정 정렬 — 같은 초면 읽은 순서(ref 판 → 옛 커밋)를 지킨다
     return got
 

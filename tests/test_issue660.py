@@ -269,7 +269,7 @@ def test_do_design_probe_prompts_are_byte_identical_to_before():
 @pytest.mark.parametrize("mode", launchmode.GATED)
 def test_gated_body_is_the_do_body(monkeypatch, mode):
     """본문은 `do` 와 같다 — 화면 조각·받는 사람 점검·PC 절까지."""
-    monkeypatch.setattr(issues, "_pc_kinds_for", lambda row: {"x": {}})
+    monkeypatch.setattr(issues, "_pc_kinds_for", lambda row: ({"x": {}}, False))
     monkeypatch.setattr(issues.pcs, "prompt_section", lambda *a: "PC 절\n")
     monkeypatch.setattr(issues, "_req_check_instr", lambda row: "점검 지시\n")
     body = issues.session_prompt(_fixed_row(), mode)

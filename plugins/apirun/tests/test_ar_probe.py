@@ -33,7 +33,7 @@ def test_every_row_of_the_spec_table_has_a_check():
 def test_checks_beyond_the_table_say_so_and_run_with_the_rest(tmp_path, monkeypatch):
     """감독이 표에 없는 OpenCode 동작에도 기댄다. 그 점검은 표의 줄로 안 보이게 이름표를 달고, 함께 돈다."""
     names = [n for n, _fn in probe.BEYOND]
-    assert [n for n in names if not n.startswith("표 밖: ")] == [] and len(names) == 2
+    assert [n for n in names if not n.startswith("표 밖: ")] == [] and len(names) == 8
     assert probe.every() == probe.CHECKS + probe.BEYOND
     seen = []
     monkeypatch.setattr(probe, "prepare", lambda *a: None)

@@ -9,6 +9,7 @@
    `newest` 를 안 주면 시간 순 세로선이고 접지 않는다(작업 흐름의 동작 판 — 떠 둔 HTML 과 글자까지 같다).
 3. 절별 대조표(태스크 5) — #1049 꼴 픽스처에서 **옛 절이 보이던 글**(리포트 제목, 커밋 sha, 로그 본문, 회차
    대화 링크, 판정, 머지 큐 번호)이 새 상세 html 에 모두 있고, 사건이 새것부터 선다."""
+import datetime as dt
 import os
 import re
 import types
@@ -17,6 +18,7 @@ import pytest
 
 import commits
 import issues
+import sessguard
 import sessionref
 import timeline
 import tracker
@@ -227,6 +229,19 @@ def test_round_ends_only_with_a_real_time_and_not_while_alive(monkeypatch):
     # bg id 가 없는 최근 회차(커밋·붙이기로 들어온 대화형 세션)는 살았는지 물을 길이 없다
     nobg = sess[:2] + [dict(sess[2], bg_id="")]
     assert 3 not in timeline.round_ends(nobg, {})
+
+
+def test_round_ends_waits_for_a_far_round_to_reach_the_mirror(monkeypatch):
+    """다른 PC 에 막 띄운 회차는 산 목록(거울)에 아직 없을 수 있다 — 「끝남」이 아니라 모름이다. 거울에 설 때가 지나면 목록에 없는 것은 끝난 것이다."""
+    now = dt.datetime.now()
+    iso = lambda sec: (now - dt.timedelta(seconds=sec)).isoformat(timespec="seconds")
+    z = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    monkeypatch.setattr(sessionref, "get", lambda: type("P", (), {"by_id": lambda self, ids: {"sid-a": {"last_activity_at": z}}})())
+    far = [{"id": 1, "created": iso(2), "bg_id": "aa", "claude_sid": "sid-a", "pc": "w1"}]
+    assert timeline.round_ends(far, {}) == {}
+    assert 1 in timeline.round_ends([dict(far[0], created=iso(sessguard.SEEN_SEC + 5))], {})
+    assert 1 in timeline.round_ends(far, {"aa": {"state": "done"}})          # 거울에 섰고 끝났다
+    assert 1 in timeline.round_ends([dict(far[0], pc="")], {})               # 이 PC 의 회차는 지금처럼
 
 
 # ── 2. 렌더 ───────────────────────────────────────────────────────────────

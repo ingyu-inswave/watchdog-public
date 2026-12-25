@@ -205,12 +205,13 @@ def download_headers(row, fid):
 
 def prompt_label(r):
     """발사 프롬프트 첨부 줄의 머리(이슈 #1288) — 설명이 있으면 `설명 — 이름`,
-    없으면 이름만(종전 바이트 그대로). 설명은 사람 글이라 `protect` 로 감싼다 —
+    없으면 이름만(종전 바이트 그대로). 설명과 이름은 사람 글이라 `protect` 로 감싼다 —
     그 속 `{wd_…}` 를 실행기가 채우면 안 된다(CLAUDE.md 「배포」)."""
     note = (r.get("note") or "").strip()
+    name = prompt_pieces.protect(r["name"])
     if not note:
-        return r["name"]
-    return f"{prompt_pieces.protect(note)} — {r['name']}"
+        return name
+    return f"{prompt_pieces.protect(note)} — {name}"
 
 
 def prompt_block(iid, rows):
@@ -223,7 +224,7 @@ def prompt_block(iid, rows):
         pics = set()
     lines = "\n".join(
         f"- {prompt_label(r)} ({issue_file._size_label(r['bytes'])}) → "
-        f"curl -s -o {issue_file._sq(r['name'])} "
+        f"{{wd_curl}} -s -o {prompt_pieces.protect(issue_file._sq(r['name']))} "
         f"'{OPS_SVC_BASE}/issues/{int(iid)}/file/{r['id']}{'/small' if r['id'] in pics else ''}'"
         for r in rows)
     note = (". 주소가 /small 로 끝나는 그림은 큰 것을 줄인 사본이 온다. 글자가 안 읽히면 /small 을 떼고 원본을 받아 그 부분만 잘라 봐라"

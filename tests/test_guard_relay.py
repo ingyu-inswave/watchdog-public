@@ -203,7 +203,7 @@ def sec(conn, alive, monkeypatch, tmp_path):
     tracker.add_log(conn, iid, f"{secretary_ledger.LOG_HEAD} 갱신 — 열린 일 1개")
     write_session(sessguard.root(), SID_A, pid=11, status="busy")
     alive[11] = "100"
-    monkeypatch.setattr(issues, "_place", lambda c, i: (str(tmp_path), None))
+    monkeypatch.setattr(issues, "_place", lambda c, i: (str(tmp_path), "", None))
 
     def told(*a, **kw):
         raise AssertionError("사람에게 알리지 않는다 — 조수가 스스로 고친다")
@@ -276,14 +276,14 @@ def test_coordinator_refusal_comes_before_the_secretary_check(conn, sec, monkeyp
 def test_permit_gives_an_expanded_folder(conn, sec, monkeypatch, tmp_path):
     """묶인 경로는 `~/…` 글자 그대로일 수 있다 — handoff-relay 는 셸을 안 지나 그 글자를 폴더 이름으로 읽는다."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(issues, "_place", lambda c, i: ("~/repo", None))
+    monkeypatch.setattr(issues, "_place", lambda c, i: ("~/repo", "", None))
     assert issues.handle_relay_api("permit", "aaaaaaaa", ledger=str(sec))[1]["cwd"] == f"{tmp_path}/repo"
 
 
 def test_permit_refuses_when_the_folder_cannot_be_found(conn, sec, monkeypatch):
     """세션을 멈출 수도 있는 가드보다 앞이다 — 뒤에서 거절하면 멈춘 세션만 잃는다."""
     monkeypatch.setattr(sessguard, "clear_for_launch", lambda *a, **kw: pytest.fail("폴더를 못 찾으면 아무것도 안 멈춘다"))
-    monkeypatch.setattr(issues, "_place", lambda c, i: ("", issues.LaunchResult("refuse", code=409, reason="띄울 자리가 없다")))
+    monkeypatch.setattr(issues, "_place", lambda c, i: ("", "", issues.LaunchResult("refuse", code=409, reason="띄울 자리가 없다")))
     assert issues.handle_relay_api("permit", "aaaaaaaa", ledger=str(sec)) == (
         409, {"ok": False, "msg": f"refused: #{sec} 띄울 자리가 없다"})
 

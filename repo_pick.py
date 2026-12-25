@@ -106,6 +106,20 @@ def state(conn, row, judged, live=None):
             "merge": "" if merge is None else repos.names(conn).get(merge, merge) or "줄", "mismatch": _mismatch(conn, row, st["picked"])}
 
 
+def there(st, pc, path, why):
+    """`state` 의 값에서 저장소의 판정을 다른 PC `pc` 의 것으로 바꾼다(이슈 #20676) — `path` 는 거기서 뜰 폴더, `why` 는 거기서 못 띄우는 짧은 까닭
+    (띄울 수 있으면 빈 글)이다. 이 PC 의 폴더와 신뢰는 그 이슈와 상관없다. 등록되지 않은 저장소는 어디서나 못 띄우니 그대로다."""
+    j = st["repo"]
+    if j is None:
+        return st
+    if why:
+        j = {**j, "path": "", "can_launch": False, "state": "nolaunch", "word": repo_state.NO_LAUNCH, "caps": {**j["caps"], "session": {"text": why}}}
+    else:
+        j = {**j, "path": repo_state._short(path, os.path.expanduser("~")), "can_launch": True,
+             **({} if j["can_launch"] else {"state": "ok", "word": "", "tail": "", "more": 0})}
+    return {**st, "repo": j, "pc": pc}
+
+
 def repo_at(cwd, judged):
     """`cwd` 나 그 조상에 묶인 저장소의 판정 — 여럿이면 경로가 가장 긴 것, 없으면 None(결정 66). 견주기는 `repos.longest_match` 하나다."""
     return repos.longest_match(cwd, ((j, j["path"]) for j in judged))
@@ -292,6 +306,8 @@ def launch_line(st, change=""):
     else:
         said = f"<b>{ui.esc(j['name'])}</b>" + (" 폴더에서 뜬다" if j["can_launch"] else
                                                 repo_state.josa(j["name"], "으로", "로")[len(j["name"]):] + " 정해져 있다")
+    if st.get("pc") and j and j["can_launch"]:
+        said = f"{ui.esc(st['pc'])} 의 {said}"
     line = ("" if st["picked"] or not key else "안 고름 · ") + said + (f" · {ui.esc(j['path'])}" if j and j["path"] else "")
     return f'<div class="rk-line"><span class="rk-tail">{line}</span>{change}{state_note(st)}</div>'
 

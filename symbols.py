@@ -266,7 +266,8 @@ class Index:
         self.rows = rows          # [(name, kind, path, line)] — 상속 행(E)은 없다
         # 소문자 열을 한 번만 만든다 — 1단·3단이 질의마다 행 수만큼 `name.lower()`
         # 를 되풀이했다(28,061행 × 타이핑마다, 위생 25). rows 와 같은 순서·길이다.
-        self.low = [r[0].lower() for r in rows]
+        # 이미 소문자인 이름은 같은 객체를 쓴다(이슈 #20670).
+        self.low = [n if (lo := n.lower()) == n else lo for n in (r[0] for r in rows)]
         self.inherit = list(inherit)   # [(부모, "E", 경로, 줄)] — load 가 뗀 상속 행(이슈 #749)
         self.version = version         # 판 표지의 판(`MARK[3]`) — 옛 색인은 ""
         # 추적이 처음 부를 때 한 번 짓는 표(이 객체는 `_LOADED` 가 요청 사이에 들고 있다).
@@ -402,11 +403,13 @@ def load(path):
         _LOADED.move_to_end(key)
         return _LOADED[key]
     rows, inherit, version = [], [], ""
+    one = {}.setdefault       # 같은 글자는 한 벌만 든다(이슈 #20670) — 행마다 새로 만들면 경로가 심볼 수만큼 따로 산다
     with open(path, encoding="utf-8") as f:
         for ln in f:
             parts = ln.rstrip("\n").split("\x1f")
             if len(parts) != 4:
                 continue
+            parts = [one(x, x) for x in parts]
             if (parts[0], parts[1]) == MARK[:2]:
                 version = parts[3]
             elif parts[3].isdecimal():

@@ -29,6 +29,9 @@ for i in range(int(sys.argv[1]), int(sys.argv[1]) + 5):
 """
 
 
+RECEIVED = ("human", "peer")      # 받은 글의 `origin.kind`. 터미널이 없는 구동기는 띄운 글 뒤를 `peer` 로 적는다(`driver` 「기록의 줄」)
+
+
 def until(fn, sec=15, why=""):
     end = time.monotonic() + sec
     while time.monotonic() < end:
@@ -105,8 +108,9 @@ class Contract:
         self.at(d, got.id8, "idle")
         rows = transcript.tail_rows(d.rows(sid))
         assert rows[-1]["subtype"] == "turn_duration" and all(r["type"] and r["uuid"] and r["timestamp"].endswith("Z") for r in rows)
-        human = [r for r in rows if (r.get("origin") or {}).get("kind") == "human"]
-        assert [r["message"]["content"] for r in human] == ["안녕", "둘째"] and len({r["promptId"] for r in human}) == 2
+        got_rows = [r for r in rows if (r.get("origin") or {}).get("kind") in RECEIVED]
+        assert [r["message"]["content"] for r in got_rows] == ["안녕", "둘째"] and len({r["promptId"] for r in got_rows}) == 2
+        assert got_rows[0]["origin"]["kind"] == "human"      # 띄운 글은 사람 글이다
         assert all(t["last_say"] for t in self.turns(d, sid)) and d.row_names() == {sid}
         for x in (sid, got.id8, row["sock"]):
             assert driver.owner(x) == d
@@ -120,20 +124,31 @@ class Contract:
         assert d.owns(sid) and d.owns(got.id8) and d.owns(row["sock"])
         with pytest.raises(driver.DriverError, match="끝났다"):
             d.send(row["sock"], "셋째", timeout=1)
+        assert ended["resumable"] is True
         back = d.resume(sid, "다시", "/tmp")
         assert (back.ok, back.id8, back.stray) == (True, got.id8, "")
         assert [r["sid"] for r in driver.live_rows()] == [sid]
         self.at(d, got.id8, "idle")
         assert len(self.turns(d, sid)) == 3
 
+    def test_short_answers_or_says_why(self, d):
+        """던지지 않는다. 답과 까닭 가운데 하나만 차고, `stop` 이 있으면 까닭도 있다."""
+        got = d.short("짧게 답한다", "안녕", what="contract", model=d.models().default, effort=None, timeout=5)
+        assert isinstance(got, driver.Short) and all(isinstance(x, str) for x in got[:3])
+        assert bool(got.body) != bool(got.error) and (got.error or not got.stop)
+        assert got.cost_usd is None or got.cost_usd >= 0
+        assert got.ms is None or type(got.ms) is int
+
     def test_row_columns(self, d, tmp_path, monkeypatch):
-        """행의 칸은 Claude 등록부 행과 같고 `state` 만 더 있다. `agent_row` 는 CLI 의 꼴이 된다."""
+        """행의 칸은 Claude 등록부 행과 같고 `state`·`resumable` 과 이어받은 것 두 칸이 더 있다. `agent_row` 는 CLI 의 꼴이 된다."""
         reg = tmp_path / "claude-sessions"
         reg.mkdir()
         (reg / "1.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": driver.new_sid()}))
         monkeypatch.setenv("WATCHDOG_CLAUDE_SESSIONS", str(reg))
         got, row = self.start(d)
-        assert set(row) - {"state"} == set(sessguard.registry_rows()[0]) and set(driver.get("claude").live()[0]) == set(row)
+        assert set(driver.MORE_CELLS) == {"state", "resumable", "heir_of", "heir_head"} <= set(row) and row["resumable"] and (row["heir_of"], row["heir_head"]) == ("", "")
+        assert all(set(row) - set(driver.MORE_CELLS) == set(r) for r in sessguard.registry_rows())
+        assert set(driver.get("claude").live()[0]) == set(row) - {"resumable", "heir_of", "heir_head"}
         cli = claude_run.parse_agents(json.dumps([{
             "id": got.id8, "sessionId": row["sid"], "name": row["name"], "kind": "background", "cwd": "/tmp", "state": "working",
             "status": "idle", "pid": row["pid"], "startedAt": row["started_at"]}]))[0]
@@ -216,7 +231,7 @@ class Contract:
 
         def texts():
             return [r["message"]["content"] for r in transcript.tail_rows(d.rows(row["sid"]))
-                    if (r.get("origin") or {}).get("kind") == "human"]
+                    if (r.get("origin") or {}).get("kind") in RECEIVED]
         until(lambda: len(texts()) == 11)
         assert sorted(texts()) == sorted(["안녕"] + [f"글 {i}" for i in range(10)])
         out = run("import sys, driver; print(driver.owner(sys.argv[1]).stop(sys.argv[1])[0])", got.id8).communicate(timeout=60)

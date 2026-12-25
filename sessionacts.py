@@ -55,6 +55,8 @@ NONE_TEXT = "(하나도 안 고름)"
 # 모델 바꾸기(이슈 #20061)
 TERMINAL = "이 세션은 터미널에서 연 것이라 여기서 모델을 바꾸지 못한다"
 FLAGS_FAIL = "세션 저장 옵션을 못 고쳤다 — 모델은 그대로다"                    # 끄지 않았을 때만(이미 꺼진 세션)
+FLAGS_UNSURE = "모델을 고쳤는지 모른다 — 그 PC 의 답을 못 들었다. 다시 고르면 된다"
+FLAGS_UNSURE_KILLED = "세션은 꺼졌고 모델을 고쳤는지 모른다 — 그 PC 의 답을 못 들었다. 다시 고르면 된다"
 FLAGS_FAIL_KILLED = "세션은 꺼졌고 모델은 못 바꿨다 — 다음에 보내는 글이 전 모델로 깨운다."   # 끈 뒤 — 「그대로」가 아니다
 NO_SWAP = "이 구동기는 뜬 세션의 모델을 못 바꾼다"
 KILLING = "세션을 끄는 중이다 — 끝난 뒤 다시 누른다"
@@ -253,7 +255,7 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
             sentact.withdraw_drops(conn, iid, sid)      # 모두 멈춤 — 기다리던 빼라는 글이 새 턴을 열지 않게(이슈 #20705)
         return code, obj
     if op == "stop/cancel":
-        m, cid = sessionctl.marker(sid, here=True), sessionwake.unhalt(sid)
+        m, cid = sessionctl.marker(sid), sessionwake.unhalt(sid)
         code, obj = sessionctl.cancel(conn, iid, sid, rows=rows)
         if m is not None or cid is not None:
             try:
@@ -312,7 +314,10 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
             if obj.get("late") != "gone" and not wait_gone(sid, registry=sessguard.registry_rows):
                 # 끄라고는 했다 — 턴은 이미 끊겼을 수 있다. 「못 보냈다」가 아니라 모델이 그대로라고 말하고 화면을 다시 재게 한다
                 return 409, {"error": MODEL_NOT_GONE, "killed": True}
-        if not claude_run.set_respawn_opts(bg, model, effort):
+        wrote = claude_run.set_respawn_opts(bg, model, effort)
+        if wrote is None:                      # 다른 PC 에 시키고 답을 못 들었다(이슈 #20676)
+            return 502, {"error": FLAGS_UNSURE_KILLED if live else FLAGS_UNSURE, "killed": live}
+        if not wrote:
             return 502, {"error": FLAGS_FAIL_KILLED if live else FLAGS_FAIL, "killed": live}
         lab = talkacts.label(model, effort)
         was = " ".join(_one(fields, "was").split())[:40] or talkacts.label(flags["model"] or "", flags["effort"] or "")

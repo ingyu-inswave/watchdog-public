@@ -44,8 +44,12 @@ GOOD = {
     "GET /api/issues/<n>": (f"/api/issues/{ME}", b""),
     "GET /api/decisions": (f"/api/decisions?issue={ME}&pending=1", b""),
     "GET /api/session/<s>/issues": (f"/api/session/{SELF8}/issues", b""),
+    "POST /api/issues/<n>/relay": (f"/api/issues/{ME}/relay", {"branch": "feat", "head": "a" * 40, "prompt": "이어서",
+                                                               "handoff": "# HANDOFF — 이을 일"}),
     "POST /api/issues/<n>/keep-session": (f"/api/issues/{ME}/keep-session?bg={SELF8}", b""),
     "POST /issues/<n>/log": (f"/issues/{ME}/log", {"token": "box", "text": "쟀다"}),
+    "POST /issues/new": ("/issues/new", {"token": "box", "title": "새 일", "body": "글", "size": "S", "tags": "ui", "req": "none",
+                                         "requester": "가", "recipient": "나"}),
     "POST /issues/<n>/log/check": (f"/issues/{ME}/log/check", {"token": "box", "text": "[결정 필요] 무엇"}),
     "POST /issues/<n>/approve-ask": (f"/issues/{ME}/approve-ask", {"token": "box", "kind": "design", "repo": "", "branch": "",
                                                                   "text": "글"}),
@@ -91,7 +95,7 @@ def test_row_passes_for_own_issue(key):
     assert b"token" not in call.body
 
 
-@pytest.mark.parametrize("key", [k for k in RULES if "<s>" not in k])
+@pytest.mark.parametrize("key", [k for k in RULES if "<s>" not in k and not R.TABLE[k].new])
 def test_row_refuses_other_issue(key):
     path, body = GOOD[key]
     path = path.replace(str(ME), str(OTHER)).replace("/decisions/7/", "/decisions/8/")
@@ -104,7 +108,7 @@ def test_refused_row_says_why(key):
     assert no(method, path) == R.TABLE[key]
 
 
-@pytest.mark.parametrize("key", RULES)
+@pytest.mark.parametrize("key", [k for k in RULES if not R.TABLE[k].new])
 def test_unknown_query_field_is_refused(key):
     path, body = GOOD[key]
     assert "쓸 수 없는 칸" in no(key.split(" ")[0], path + ("&" if "?" in path else "?") + "parent=40002", body, HDR.get(key))
@@ -115,7 +119,7 @@ def test_unknown_and_doubled_form_fields_are_refused(key):
     path, body = GOOD[key]
     pairs = list(body.items()) if isinstance(body, dict) else body
     method = key.split(" ")[0]
-    assert "쓸 수 없는 칸" in no(method, path, pairs + [("prompt", "x")])
+    assert "쓸 수 없는 칸" in no(method, path, pairs + [("stop_first", "x")])
     assert "두 번" in no(method, path, [*pairs, ("token", "box"), ("token", "box")])
     assert "본문 형식" in no(method, path, urllib.parse.urlencode(pairs).encode(), {"Content-Type": "multipart/form-data; boundary=x"})
 
@@ -159,7 +163,8 @@ def test_body_where_none_belongs_and_too_large():
     assert "본문" in no("GET", f"/api/issues/{ME}", b"x")
     assert "본문" in no("POST", f"/issues/{ME}/owner-hint", b"x")
     assert "상한" in no("POST", f"/issues/{ME}/scope", b"x" * (R.TEXT_MAX + 1))
-    assert R.target("POST", f"/issues/{ME}/owner-hint") == 0 == R.target("POST", "/issues/new") == R.target("POST", "/x")
+    assert R.target("POST", f"/issues/{ME}/owner-hint") == 0 == R.target("POST", f"/issues/{ME}/spawn") == R.target("POST", "/x")
+    assert R.target("POST", "/issues/new") == R.TEXT_MAX
     assert R.target("POST", f"/issues/{ME}/scope") == R.TEXT_MAX
 
 
@@ -182,7 +187,7 @@ def test_session_identity_fields():
     no("POST", f"/issues/{ME}/attach?detach=1")
 
 
-@pytest.mark.parametrize("key", ["POST /issues/<n>/close", "POST /issues/<n>/handoff", "POST /issues/<n>/session"])
+@pytest.mark.parametrize("key", ["POST /issues/<n>/close", "POST /issues/<n>/handoff", "POST /issues/<n>/session", "POST /api/issues/<n>/relay"])
 def test_launching_rows_need_api(key):
     path, body = GOOD[key]
     assert "상자 밖" in no("POST", path, body, api=False)
@@ -195,7 +200,17 @@ def test_launching_rows_need_api(key):
 
 
 def test_only_launching_rows_ask_the_driver():
-    assert {k for k in RULES if R.TABLE[k].launch} == {"POST /issues/<n>/close", "POST /issues/<n>/handoff", "POST /issues/<n>/session"}
+    assert {k for k in RULES if R.TABLE[k].launch} == {"POST /issues/<n>/close", "POST /issues/<n>/handoff", "POST /issues/<n>/session",
+                                                       "POST /api/issues/<n>/relay"}
+
+
+def test_relay_names_only_this_session_and_chooses_nothing_else():
+    path, body = GOOD["POST /api/issues/<n>/relay"]
+    call = ok("POST", path, body)
+    assert call.path == f"{path}?old_id8={SELF8}" and call.timeout == 120      # 상자가 안 말해도 중계가 채운다
+    assert "다른 세션" in no("POST", f"{path}?old_id8=ffffffff", body)
+    for k in ("old_id8", "new_id8", "old_sid", "stop", "delay", "model", "effort", "cwd", "skip_perms", "perm_mode"):
+        assert "쓸 수 없는 칸" in no("POST", path, {**body, k: "1"})
 
 
 def test_session_launch_takes_no_prompt_or_choice():
@@ -256,17 +271,54 @@ def test_pan_cites_only_own_decisions():
     no("POST", f"/issues/{ME}/pan?k=x", "진행".encode())
 
 
-def test_merge_approval_and_new_issue_disposal_are_refused():
+def test_merge_approval_and_disposal_fields_are_refused():
     base = {"token": "box", "text": "글"}
     assert "머지" in no("POST", f"/issues/{ME}/approve-ask", {**base, "kind": "merge", "repo": "watchdog", "branch": "x"})
     assert "띄우기" in no("POST", f"/issues/{ME}/approve-ask", {**base, "kind": "launch", "repo": "", "branch": "", "issues": "7"})
     no("POST", f"/issues/{ME}/approve-ask", {**base, "kind": "design", "branch": "x"})
     d = {"kind": "기록만", "title": "가", "why": "나"}
-    assert "새 이슈" in no("POST", f"/issues/{ME}/dispose", {**d, "kind": "등록만"})
+    ok("POST", f"/issues/{ME}/dispose", {**d, "kind": "등록만", "size": "S", "body": "글", "dep": "1"})
+    no("POST", f"/issues/{ME}/dispose", {**d, "kind": "띄우기"})
     no("POST", f"/issues/{ME}/dispose", {**d, "covered": str(OTHER)})
     no("POST", f"/issues/{ME}/dispose", {**d, "for": f"{OTHER}.1"})
-    no("POST", f"/issues/{ME}/dispose", {**d, "repo": "watchdog"})
+    assert "--repo" in no("POST", f"/issues/{ME}/dispose", {**d, "repo": "watchdog"})
     no("POST", f"/issues/{ME}/dispose", {**d, "dep": "1"})
+
+
+def test_the_box_does_not_name_its_heir():
+    """이름의 머리로 배치 세션을 가른다. 상자가 `batch-…` 로 지으면 배치 세션인 척한다."""
+    path, form = GOOD["POST /api/issues/<n>/relay"]
+    for name in ("batch-edge-push", ""):
+        assert "관제소가 이슈 제목으로 짓는다" in no("POST", path, {**form, "name": name})
+
+
+NEW = {"token": "box", "title": "새 일", "size": "S"}
+
+
+def test_new_issue_is_marked_to_hand_back_only_the_number():
+    call = ok("POST", "/issues/new", NEW)
+    assert call.added and not call.done302 and call.form and b"token" not in call.body
+    assert ok("POST", "/issues/new", NEW, issues=()).added          # 묶인 이슈가 없으면 콘솔이 거절한다
+
+
+@pytest.mark.parametrize("field, word", [("now", "띄우지 못한다"), ("parent", "하위 이슈"), ("project", "프로젝트"),
+                                         ("owner", "사람이 정한다"), ("to_claude", "사람이 정한다"), ("dep", "사람이 정한다"),
+                                         ("model", "사람이 정한다"), ("effort", "사람이 정한다"), ("refine", "재해석")])
+def test_new_issue_refuses_each_field_and_says_what_to_do(field, word):
+    assert word in no("POST", "/issues/new", {**NEW, field: "1"})
+
+
+def test_new_issue_other_fields_and_query_are_refused():
+    assert "쓸 수 없는 칸" in no("POST", "/issues/new", {**NEW, "back": "/x"})
+    assert "프로젝트" in no("POST", "/issues/new", [*NEW.items(), ("project", "a"), ("project", "b")])
+    assert "띄우지 못한다" in no("POST", "/issues/new?now=1", NEW)
+    assert "제목" in no("POST", "/issues/new", {**NEW, "title": " "})
+
+
+@pytest.mark.parametrize("req", ["", "none", "new", str(ME), f"#{ME}"])
+def test_new_issue_requirement_may_not_point_elsewhere(req):
+    ok("POST", "/issues/new", {**NEW, "req": req})
+    assert "요건" in no("POST", "/issues/new", {**NEW, "req": str(OTHER)})
 
 
 def test_req_changes_only_this_issue():
@@ -335,7 +387,7 @@ def _known(method, path):
 
 
 def _commands():
-    return sorted(p for pat in ("issue", "issue-*", "merge-*") for p in glob.glob(os.path.join(_WD, "bin", pat)))
+    return sorted(p for pat in ("issue", "issue-*", "merge-*", "relay-guard") for p in glob.glob(os.path.join(_WD, "bin", pat)))
 
 
 @pytest.mark.parametrize("path", _commands(), ids=os.path.basename)

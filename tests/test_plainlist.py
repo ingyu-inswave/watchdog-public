@@ -1392,3 +1392,16 @@ def test_driver_note_is_not_a_new_answer(conn):
     r = _row(conn, iid)
     row = conn.execute("SELECT turn, turn_at, last_text FROM plain_chat WHERE issue_id=?", (iid,)).fetchone()
     assert tuple(row) == ("done", _loc(at), "답이다.") and r.state == "new"
+
+
+def test_start_that_may_have_launched_is_logged_as_unsure_and_not_retried(conn, monkeypatch):
+    import issues
+    iid, _ = _chat(conn, rows=(), turn="work", turn_at=_loc(_at(minutes=10)))
+    monkeypatch.setattr(dispatch, "agents", lambda: [])
+
+    def lost(*a):
+        return issues.LaunchResult("fail", code=500, maybe=True, unsure=True, reason=f"{issues.LAUNCH_UNSURE_VERB} — w1: 끊겼다")
+    assert not plainchat.start(conn, iid, launch=lost)["ok"]
+    texts = [r["text"] for r in tracker.logs(conn, iid)]
+    assert f"{issues.LAUNCH_UNSURE_HEAD} w1: 끊겼다" in texts and not any(t.startswith(issues.LAUNCH_FAIL_HEAD) for t in texts)
+    assert plainchat.start_held(conn) == 0

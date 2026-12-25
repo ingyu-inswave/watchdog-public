@@ -33,6 +33,7 @@
 틀림, 옛 본문 파일이 없음)은 같은 요청을 다시 보내도 같으므로 줄을 `held`(오류 글과 함께)로 막고 한 번 알린다.
 
 서버로 쓰는(GET 아닌) 요청은 모두 `teamsync.remote_first` 를 지나고, 요청은 `teampush.build_request` 가 짓는다."""
+import contextlib
 import hashlib
 import html
 import json
@@ -470,18 +471,53 @@ def _settle_quietly(conn, old, new):
 
 
 def _move_launch(conn, old, new):
-    """방향과 승인을 새 번호로(`launchmode.move`) — `_settle_quietly` 처럼 깨져도 올리기를 막지 않는다. 못 옮긴 승인은 없는
+    """방향과 승인(`launchmode.move`), 비밀값 카드(`secretask.move`, 이슈 #20726)를 새 번호로 — `_settle_quietly` 처럼 깨져도 올리기를 막지 않는다. 못 옮긴 승인은 없는
     것이 되어 머지 등록이 다시 묻는다. 갓 봉한 이슈는 동기화 바퀴가 다시 맞춘다."""
     import launchmode  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
+    import secretask
     try:
         dids = [r[0] for r in conn.execute("SELECT did FROM launch_ask WHERE issue_id=?1 UNION SELECT did FROM launch_ok"
-                                           " WHERE issue_id=?1", (old,))]
+                                           " WHERE issue_id=?1 UNION SELECT did FROM secret_ask WHERE issue_id=?1", (old,))]
         pairs = {d: _mapped(conn, "decision", d) for d in dids}
-        launchmode.move(conn, old, new, {d: int(m) for d, m in pairs.items() if m is not None})
+        did_map = {d: int(m) for d, m in pairs.items() if m is not None}
+        launchmode.move(conn, old, new, did_map)
+        secretask.move(conn, old, new, did_map)
     except sqlite3.Error as e:
         if conn.in_transaction:
             conn.rollback()
         _warn(f"#{old} 의 방향과 승인을 #{new} 로 못 옮겼다 — 다음 바퀴에", str(e))
+
+
+def _move_parked(conn, old, new):
+    """다른 PC 를 기다리며 맡겨 둔 답과 회차(`farwait`, 이슈 #20676)를 새 번호로 — 사건은 서버로 안 가 여기서 안 옮기면 새 번호에 표식만 남고 답은 영영 안
+    간다. 봉하며 표식이 떨어지니 있었나는 봉하기 직전 태그로 본다. 결정을 맞추고 세션을 묶은 뒤에 부른다. 멱등이고, 깨져도 올리기를 막지 않는다."""
+    import farwait  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
+    try:
+        r = conn.execute("SELECT data FROM migrate_map WHERE kind=? AND old_id=?", (migrate.SEAL_KIND, int(old))).fetchone()
+        if r is None or tracker.WAIT_PC_TAG not in (json.loads(r["data"] or "{}").get("tags") or "").split(","):
+            return
+        rows = {d["id"]: d["seq"] for d in tracker.decisions(conn, old)}
+        pairs = {d: m for d in rows if (m := _mapped(conn, "decision", d)) is not None}
+        farwait.move(conn, old, new, pairs, rows)
+    except (sqlite3.Error, ValueError) as e:
+        if conn.in_transaction:
+            conn.rollback()
+        _warn(f"#{old} 의 맡겨 둔 답을 #{new} 로 못 옮겼다 — 다음 바퀴에", str(e))
+
+
+def _move_asks(conn, old, new):
+    """떴는지 모르거나 회차가 안 선 띄우기(이슈 #20676)를 새 번호로 — 두면 새 번호의 가드가 열려 둘째가 뜨고, 정산은 산 세션을 봉한 번호에 붙인다.
+    멱등이고, 깨져도 올리기를 막지 않는다."""
+    import sessguard  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
+    try:
+        with contextlib.suppress(sessguard.RegistryError):       # 산 목록을 못 읽었으면 있을지 모르니 옮긴다
+            if not sessguard.may_block():
+                return
+        tracker.move_asks(conn, old, new)
+    except sqlite3.Error as e:
+        if conn.in_transaction:
+            conn.rollback()
+        _warn(f"#{old} 의 모르는 띄우기를 #{new} 로 못 옮겼다 — 다음 바퀴에", str(e))
 
 
 def promoted_from(conn, new):
@@ -609,6 +645,8 @@ def rescan_recent(conn, *, now=None):
                 sent += resend_stragglers(conn, int(m["old_id"]), int(m["new_id"]))
                 _settle_quietly(conn, int(m["old_id"]), int(m["new_id"]))
                 _move_launch(conn, int(m["old_id"]), int(m["new_id"]))
+                _move_asks(conn, int(m["old_id"]), int(m["new_id"]))
+                _move_parked(conn, int(m["old_id"]), int(m["new_id"]))
         except TeamPromoteBroken as e:
             _warn(f"#{m['old_id']} 늦은 기록 다시 훑기가 끊겼다 — 다음 바퀴에", str(e))
     return sent
@@ -633,7 +671,7 @@ def rebind_after_promote(conn, old, new):
     """옛 번호의 묶인 세션 행(`sessguard._bound` — bg 마다 최신 하나)을 새 번호에 `origin='promote'` 로 복사한다 →
     복사한 bg 목록. 나머지 칸(이름·세션 id·발사 옵션·사람 칸·시작 시각)은 그대로, `attached_at` 은 지금. 새 번호에 같은
     bg 행이 이미 있으면 건너뛴다(멱등). 옛 행은 그대로 둔다. `issue_session` 은 서버로 가지 않는 로컬 표다. 팀원 요청 기다림 줄
-    (`ask_wait`)은 복사가 아니라 새 번호로 옮긴다(`askcopy.wait_move`). 커밋한다."""
+    (`ask_wait`)은 복사가 아니라 새 번호로 옮긴다(`askcopy.wait_move`). 다른 PC 를 기다리며 맡겨 둔 것(`_move_parked`)과 떴는지 모르는 띄우기(`_move_asks`)도 옮긴다. 커밋한다."""
     import sessguard  # 함수 안 — 맨 위는 동기화 모듈과 뿌리 모듈만
     cols = [r[1] for r in conn.execute("PRAGMA table_info(issue_session)")
             if r[1] not in ("id", "issue_id", "origin", "attached_at")]
@@ -654,6 +692,8 @@ def rebind_after_promote(conn, old, new):
     import askcopy  # 함수 안 — 위와 같다
     askcopy.wait_move(conn, old, new)
     conn.commit()
+    _move_asks(conn, old, new)              # 맡겨 둔 회차보다 먼저 — 그 회차를 배치가 띄우기 전에 새 번호의 가드가 서야 한다
+    _move_parked(conn, old, new)
     return done
 
 
@@ -677,13 +717,14 @@ def announce_live(conn, old, new, registry_rows):
         if sessguard._bound(conn, new):
             tracker.add_log(conn, new, f"[팀으로 올림] 세션 등록부를 못 읽어 옛 #{old} 의 세션에 새 번호를 알리지 못했다")
         return []
-    text = prompt_pieces.fill_machine(NEW_NUMBER_NOTE.format(old=old, new=new))
+    note = NEW_NUMBER_NOTE.format(old=old, new=new)
     out = []
     for live in sessguard.live_bound(conn, new, registry_rows):
         if not live.get("sock"):
             continue
         try:
-            held = batch._post_live(live, text)
+            # 다른 PC 의 세션에는 채우지 않고 넣는다 — 그 PC 가 제 자리로 채운다(이슈 #20676)
+            held = batch._post_live(live, note if live.get("pc") else prompt_pieces.fill_machine(note))
         except Exception as e:                          # noqa: BLE001 — 소켓 실패는 결과 글로 남긴다
             out.append(f"{live['bg']} 소켓 실패: {e}")
             continue
@@ -724,7 +765,7 @@ def mark_confirmed(conn, iid, how):
 
 
 def _ready(conn, iid, rows):
-    """올려도 되나 — 팀 조건이 사라졌거나 못 닿아 기다리던 보낸 요청(화면 보내기·화면 마킹 보내기)을 사람이 닫았으면(이슈 #20442) 줄을 지우고 거짓, 산 세션이 묶였거나 닿지 않는 PC 에 묶인 세션이 있으면 거짓(이슈 #20676,
+    """올려도 되나 — 팀 조건이 사라졌거나 못 닿아 기다리던 보낸 요청(화면 보내기·화면 마킹 보내기)을 사람이 닫았으면(이슈 #20442) 줄을 지우고 거짓, 산 세션이 묶였거나 닿지 않는 PC 에 묶인 세션이 있거나 떴는지 모르는 띄우기가 있으면 거짓(이슈 #20676,
     사람이 확인한 줄 `confirmed` 은 산 세션을 기다리지 않는다 — 이슈 #20080). 서버에 새 팀 이슈를 이미 만든
     줄(`new_id`)은 조건과 상관없이 마저 올린다 — 지우면 서버 팀 이슈는 고아로 남고 옛 번호는 봉하지 않아 둘이 된다
     (판 5 결함 5). 지우기도 `new_id IS NULL` 로 걸어 그새 다른 스레드가 `new_id` 를 적은 줄은 건드리지 않는다."""
@@ -739,7 +780,10 @@ def _ready(conn, iid, rows):
     line = conn.execute("SELECT confirmed FROM team_pending WHERE issue_id=?", (iid,)).fetchone()
     if line is not None and line[0]:
         return True
-    return not (sessguard.live_bound(conn, iid, rows) or sessguard.lost_hold(conn, iid, rows))
+    try:
+        return not (sessguard.live_bound(conn, iid, rows) or sessguard.running_hold(conn, iid, rows))
+    except sessguard.RegistryError:                     # 없는 것이 아니라 모르는 것이다 — 다음 바퀴에
+        return False
 
 
 def _registry():

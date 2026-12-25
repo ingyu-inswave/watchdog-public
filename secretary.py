@@ -65,6 +65,7 @@ RENEW_HEAD = "[새벽 교체]"
 RENEW_KIND = "secretary_renew"
 RENEW_MAX_SEC = 6 * 3600            # 조수의 턴이 끝나기를 이만큼 기다린다(대화의 「끝난 뒤 보내기」와 같다)
 SWAP_HEAD = "[낮 교체]"             # 낮 교체 글의 머리이자 이슈 로그의 머리 — 세대마다 한 번·하루 상한을 이 로그로 센다
+UNSURE_NOTE = "글이 들어갔는지 모른다"     # 다른 PC 의 조수 — 기록이 「못 했다」로 안 적는다
 SWAP_PER_DAY = 6                    # 조수마다 하루 — 되풀이 막이라 설정으로 빼지 않는다(모의에서 12일에 16번이었다)
 SWAP_DAWN_SEC = 30 * 60             # 새벽 교체 앞뒤 이만큼은 시키지 않는다 — 낮 교체가 먼저 넘기면 하루 접기(`[조수 하루]`)가 빠진다
 SWAP_GROWTH = 1.3                   # 첫 요청의 이만큼을 넘어야 한다 — 갓 뜬 세대를 비슷한 크기로 되풀이해 바꾸지 않는다
@@ -286,7 +287,7 @@ def _hidden(conn, rows, key):
     보는 행은 같은 열쇠(`key_of`)의 행이고, 태그 `조수` 를 달았거나 제목이 `title_for(conn, key)` 인 것이다(갈림길 F2). `repo:` 태그까지
     바뀐 이슈의 산 조수는 다른 열쇠의 조수라 이 열쇠의 시작을 막지 않는다.
 
-    다른 PC 의 조수(이슈 #20676)는 거기서 멈추라고 한다. 닿지 않는 PC 면 마지막 값에 그 세션이 없어도 막는데(`sessguard.lost_hold` 와 같다),
+    지금 일을 시킬 수 없는 PC 의 조수(이슈 #20676)는 거기서 멈추라고 한다. 닿지 않는 PC 면 마지막 값에 그 세션이 없어도 막는데(`sessguard.lost_hold` 와 같다),
     가장 새 행 하나만 그렇게 묻는다 — 뒤의 조수는 만들 때 앞 조수를 묻고 났고, 옛 행마다 물으면 꺼 둔 PC 하나가 조수를 영영 못 만들게 한다."""
     title = title_for(conn, key)
     newest = True
@@ -301,10 +302,10 @@ def _hidden(conn, rows, key):
             pc = next((s["pc"] for s in live if s["bg"] in bgs and s.get("pc")), "")
             if pc and (lost := sessguard.lost_why(pc)):
                 return f"{who}가 아직 살아 있을 수 있다 — {lost}"
-            if pc:
+            if pc and sessguard.away_why(pc):
                 return f"{who}가 {pc} 에 아직 살아 있다 — 여기서는 볼 수만 있다. {pc} 에서 그 세션을 멈춰라"
             how = "이슈를 다시 열거나" if r["state"] == "done" else "제목과 태그를 되돌리거나"
-            return f"{who}가 아직 살아 있다 — {how} 그 세션을 멈춰라"
+            return f"{who}가 {pc and pc + ' 에 '}아직 살아 있다 — {how} 그 세션을 멈춰라"
         if newest:
             newest = False
             ours = _ours(conn, r["id"])
@@ -317,7 +318,7 @@ def _hidden(conn, rows, key):
 def _guard(conn, iid, key):
     """산 세션 가드의 답. 아직 이슈가 없으면(`iid` None) 세션 등록부를 읽어 그 열쇠의 다른 이슈에 산 조수가 있는지 본다(`_hidden`)."""
     if iid is not None:
-        return sessguard.check_start(conn, iid)
+        return sessguard.check_start(conn, iid, there=None)
     try:
         why = _hidden(conn, sessguard.registry_rows(), key)
     except sessguard.RegistryError as e:
@@ -390,12 +391,22 @@ def start(conn, *, repo=None, launch=None, guard=None, before=None):
     else:
         key = repo
     with _start_lock(key), tracker.manual_launch():   # 사람 발사 — 팀 번호 이슈의 담당을 넘겨받는다(세션이 부른 CLI 는 빼고)
-        if repo is not None:
+        if repo is not None and not _goes_far(conn, key):
             try:
                 repos.check_pick(conn, key)
             except repos.PickRefused as e:
                 raise Refused(repo_pick.refusal_text(e, "아무것도 만들지 않았다"), e.code) from None
         return _start_locked(conn, key, launch, guard, before)
+
+
+def _goes_far(conn, key):
+    """그 열쇠의 열린 조수가 다른 PC 에서 뜰 차례인가(이슈 #20676, `sessguard.launch_pc`) — 그러면 이 PC 의 폴더로 거절하지 않는다. 그 PC 의 폴더는
+    발사 알맹이(`issues._place`)가 본다. 다른 PC 가 없으면 SQL 이 없고, 못 읽었으면 거짓이다: 바로 뒤의 가드가 까닭을 말한다."""
+    try:
+        row = find_open(conn, key) if sessguard.has_far() else None
+        return row is not None and bool(sessguard.launch_pc(conn, row["id"]))
+    except sessguard.RegistryError:
+        return False
 
 
 def _start_locked(conn, key, launch, guard, before):
@@ -419,7 +430,7 @@ def _start_locked(conn, key, launch, guard, before):
         before(conn, iid)
     res = launch(conn, iid, row, dict(LAUNCH_OPTS), build_prompt(conn, row, gen=generation(conn, iid)))
     if res.kind != "ok":
-        issues._log_launch_fail(conn, iid, res.reason, res.maybe)
+        issues._log_launch_fail(conn, iid, res.reason, res.maybe, res.unsure)
         # 떠 있을 수도 있으면 세션 id 를 싣는다 — 기록이 없어 가드가 못 보니, 다시 누르면 중복이다
         return {**out, "refused" if res.kind == "refuse" else "failed": True, "reason": res.reason, "maybe": res.maybe,
                 "bg": res.bg or ""}
@@ -486,7 +497,7 @@ def _open_secretary(conn, iid):
 
 def renew(conn, *, iid=None, only="", launch=None, post=None):
     """새벽 교체 한 번 → (결과, 한 줄, bg). 결과는 `ok`(시켰거나 띄웠거나 할 일이 없다)·`busy`(조수가 일하는 중이거나 사람
-    글이 먼저라 아무것도 안 했다)·`fail` 이다. 교체는 조수가 자기 턴에서 한다 — 여기는 글을 넣고 돌아온다.
+    글이 먼저이거나 그 PC 에 닿지 않아 아무것도 안 했다)·`fail` 이다. 교체는 조수가 자기 턴에서 한다 — 여기는 글을 넣고 돌아온다.
 
     글은 사람이 보낸 글 표(`issue_session_chat`)에 남기지 않는다. 그 표는 알림과 내 글 찾기가 사람 말로 센다.
 
@@ -504,11 +515,15 @@ def renew(conn, *, iid=None, only="", launch=None, post=None):
         if row is None:
             return "ok", f"#{iid} 은 열린 조수가 아니다 — 할 일이 없다", ""
     iid = row["id"]
-    v = sessguard.check_start(conn, iid)
+    v = sessguard.check_start(conn, iid, there=None)
     if v.ok:
         why = launchgate.block(conn, row, by="daily")
         if why:
             return "ok", f"#{iid} 조수가 꺼져 있고 띄우지 않는다 — {why}", ""
+        # 새 세대가 뜰 PC 가 폴더를 아직 안 알렸다 — `start` 가 거절하면 다시 볼 때마다 실패 줄이 남는다
+        refused = issues._place(conn, iid)[2] if sessguard.has_far() else None
+        if refused is not None and launchgate.is_far(refused.reason):
+            return "busy", f"#{iid} 조수를 아직 못 띄운다 — {refused.reason}", ""
         try:                        # 올리면 `run_batch` 가 다른 조수를 못 돈다
             got = start(conn, repo=key_of(row), launch=launch, before=_fold_day)
         except Refused as e:
@@ -517,12 +532,17 @@ def renew(conn, *, iid=None, only="", launch=None, post=None):
             return "busy", f"#{iid} 조수(세션 {got['bg']})가 살아 있다 — 다시 본다", got["bg"]
         if got["launched"]:
             return "ok", f"#{iid} 조수가 꺼져 있어 원장으로 새 세대를 띄웠다 — 세션 {got['bg']}", got["bg"]
+        if not got["maybe"] and launchgate.is_far(got["reason"]):          # 띄우는 순간에 길이 닫혔다
+            return "busy", f"#{iid} 조수를 아직 못 띄운다 — {got['reason']}", ""
         maybe = " (떠 있을 수도 있다 — /sessions 에서 본다)" if got["maybe"] else ""
         return "fail", f"#{iid} 조수를 띄우지 못했다 — {got['reason']}{maybe}", ""
     if v.lease:
         return "ok", f"#{iid} 이미 세대를 바꾸는 중이다", ""
-    if launchgate.is_far(v.reason) or any(s.get("pc") for s in v.live):       # 다른 PC 의 조수는 거기서 바꾼다 — 실패가 아니다(이슈 #20676)
-        return "ok", f"#{iid} 조수를 여기서 바꾸지 않는다 — {v.reason}", ""
+    if launchgate.is_far(v.reason):           # 그 PC 에 닿을 때까지 기다린다(이슈 #20676)
+        why = v.reason
+        if sessguard.UNLISTED_TAIL in why:          # 돌아올 PC 가 아니다
+            return "ok", f"#{iid} 조수를 저절로 못 바꾼다 — {why}", ""
+        return "busy", f"#{iid} 조수를 아직 못 바꾼다 — {why}", next((s["bg"] for s in v.live), "")
     gens = _generations(conn, iid, v.live)
     if not gens:
         return "fail", f"#{iid} 산 조수를 못 찾았다 — {v.reason}", ""
@@ -539,18 +559,26 @@ def renew(conn, *, iid=None, only="", launch=None, post=None):
 
 def _tell(conn, iid, s, *, head, text, post=None, note=""):
     """산 조수 `s` 에 교체 글 `text` 를 넣고 로그를 남긴다 → (결과, 한 줄, bg) — 새벽 교체(`renew`)와 낮 교체(`swap_pass`)가 같이 쓴다.
-    한 줄은 `#이슈 ` 머리가 없다(부르는 쪽이 붙인다). 결과는 `ok`(시켰다)·`fail`(글을 못 넣었거나 승인 창에 걸렸다)이고 `fail` 은 로그를
+    한 줄은 `#이슈 ` 머리가 없다(부르는 쪽이 붙인다). 결과는 `ok`(시켰다)·`busy`(넣는 순간에 그 PC 의 길이 닫혔다)·`fail`(글을 못 넣었거나 승인 창에 걸렸다)이고 `busy` 와 `fail` 은 로그를
     남기지 않는다 — 부르는 쪽이 제 머리로 적는다. `note` 는 성공 로그 끝에 붙는 말(낮 교체가 시킨 까닭)이다."""
     try:
         if not s["sock"]:
             raise peersock.PeerError("수신 소켓이 없다")
-        sessionctl.release(conn, s["sid"])     # 사람이 멈춘 채 둔 세션이면 멈춤 표식이 이 턴의 첫 도구를 막는다
+        try:
+            sessionctl.release(conn, s["sid"])     # 사람이 멈춘 채 둔 세션이면 멈춤 표식이 이 턴의 첫 도구를 막는다
+        except sessionctl.Stuck as e:
+            shut = sessionchat.shut_why(s["sid"])
+            return "busy" if shut else "fail", f"조수(세션 {s['bg']})에 교체를 안 시켰다 — {shut or e}", s["bg"]
         mark = transcript.delivery_mark(s["sid"])
         (post or dispatch.post_chat)(s["sock"], text)
     except peersock.PeerError as e:
-        return "fail", f"조수(세션 {s['bg']})에 글을 못 넣었다 — {e}", s["bg"]
+        if s.get("pc") and isinstance(e, peersock.Unsure):
+            return "fail", f"조수(세션 {s['bg']})에 {UNSURE_NOTE} — {e}", s["bg"]
+        shut = sessionchat.put_off(e)
+        return "busy" if shut else "fail", f"조수(세션 {s['bg']})에 글을 못 넣었다 — {shut and sessionchat.shut_why(s['sid']) or e}", s["bg"]
     sessionchat._after_mark(s["sid"], time.monotonic())
-    if transcript.watch_delivery(mark, prompt_pieces.fill_machine(text)) == "held":
+    # 다른 PC 의 기록에는 그 PC 의 자리로 채운 글이 선다 — 안 채운 글이면 자리표시 앞까지로 찾는다
+    if transcript.watch_delivery(mark, text if s.get("pc") else prompt_pieces.fill_machine(text)) == "held":
         word = head.strip("[]").split()[0]
         return "fail", f"{word} 글이 조수(세션 {s['bg']})의 승인 창에 걸렸다 — 그 세션에서 승인하면 넘긴다", s["bg"]
     tracker.add_log(conn, iid, f"{head} 세션 {s['bg']} 에 원장 갱신과 교체를 시켰다" + (f" — {note}" if note else ""))
@@ -619,11 +647,11 @@ def run_renew(p):
         if how == "busy":
             if work._now() < p["give_up"]:
                 return (False, line), "held", {"retry_sec": dispatch.IDLE_POLL_SEC, "reason": line}
-            how, line = "fail", sessionchat.AFTER_TIMEOUT
+            how, line = "fail", line if launchgate.is_far(line) else sessionchat.AFTER_TIMEOUT
         if how == "fail":
             row = _open_secretary(conn, iid) if iid is not None else find_open(conn)
             if row is not None:
-                tracker.add_log(conn, row["id"], f"{RENEW_HEAD} 못 했다 — {line}")
+                tracker.add_log(conn, row["id"], f"{RENEW_HEAD} {'됐는지 모른다' if UNSURE_NOTE in line else '못 했다'} — {line}")
         return (how == "ok", line), "done" if how == "ok" else "failed", {"reason": line}
     finally:
         conn.close()
@@ -652,7 +680,7 @@ def _swap_why(conn, row, *, at, idle_min, now):
     why = launchgate.block(conn, row, by="daily")
     if why:
         return None, why
-    v = sessguard.check_start(conn, iid)
+    v = sessguard.check_start(conn, iid, there=None)
     if v.ok:
         return None, "꺼져 있다 — 새벽 교체가 맡는다"
     if v.lease:
@@ -661,6 +689,8 @@ def _swap_why(conn, row, *, at, idle_min, now):
     if not gens:
         return None, v.reason
     s = next(x for x in v.live if x["bg"] == gens[0])
+    if why := sessguard.away_why(s.get("pc") or ""):
+        return None, why
     if sessguard.in_terminal(s):
         return None, "사람 터미널에 켜져 있다"
     if sessionchat.turn_busy(s["status"]):
@@ -753,9 +783,12 @@ def swap_pass(conn, *, now=None, post=None, quiet=False):
                 if how == "ok":
                     sent += 1
                     lines.append(f"#{iid} {line} — {why}")
+                elif how == "busy":                 # 길이 닫혔다 — 다음 차례에 다시 본다
+                    lines += [] if quiet else [f"#{iid} {line}"]
                 else:
                     failed += 1
-                    tracker.add_log(conn, iid, f"{SWAP_HEAD} 세션 {bg} 에 못 시켰다 — {line}")
+                    told = "시켰는지 모른다" if UNSURE_NOTE in line else "못 시켰다"
+                    tracker.add_log(conn, iid, f"{SWAP_HEAD} 세션 {bg} 에 {told} — {line}")
                     lines.append(f"#{iid} {line}")
         except Exception as e:                  # DB 잠김 같은 조수 하나의 탈이 뒤 조수를 막지 않는다 — 로그를 못 남겼으니 다음 tick 이 다시 본다
             try:

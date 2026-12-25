@@ -68,6 +68,9 @@ def test_now_line_texts():
     assert "— 멈춤 요청도 프로세스 끝내기도 듣지 않았다. 3회차는 안 띄웠고 쓴 글은 글 칸에 돌려놓았다" in stop
     assert '<a class="btn ghost" href="/sessions?s=aaaaaaaa">' in stop and "세션 목록으로" in stop and "arrow_right_alt" in stop
     assert "report_problem" in stop
+    away = talkview.frelay_now_html({"st": "failed", "fail": "launch", "why": "x", "n_old": 2, "n_new": 3}, "w1", "w1 이 닿지 않는다")
+    assert "relaunch" not in away and "받는다. w1 이 닿지 않는다" in away
+    assert "w1 에 다시 띄우기" in talkview.frelay_now_html({"st": "failed", "fail": "launch", "why": "x", "n_old": 2, "n_new": 3}, "w1")
     launch = talkview.frelay_now_html({"st": "failed", "fail": "launch", "why": "60초 안에 새 세션이 등록되지 않았다",
                                        "n_old": 2, "n_new": 3, "old_bg": "aaaaaaaa"})
     assert 'class="now bad"' in launch and 'role="alert"' in launch and "3회차를 못 띄웠다" in launch

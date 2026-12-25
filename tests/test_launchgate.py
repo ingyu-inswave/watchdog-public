@@ -5,6 +5,7 @@
 import ast
 import datetime
 import glob
+import inspect
 import os
 import subprocess
 import sys
@@ -268,9 +269,10 @@ def _park_off_sites():
 
 def test_park_off_sites():
     """맡기지 않는 자리 넷 — 승인 대기열(tick 이 다시 고른다), 판 밖 발사(`wait:slot` 이 맡는다), 조각 발사(조정자가 다시 띄운다),
-    계정 여유 재개(다시 막히면 표식만 되달아 처음 맡긴 사건의 제자리를 지킨다)."""
+    계정 여유 재개(다시 막히면 표식만 되달아 처음 맡긴 사건의 제자리를 지킨다 — 맡긴 회차를 띄우는 `_launch_parked` 에 넘긴다)."""
     assert _park_off_sites() == {("issues", "launch_ready_now"), ("issues", "_spawn_fire"),
-                                 ("issues", "handle_coord_launch_api"), ("batch", "resume_on_acct")}
+                                 ("issues", "handle_coord_launch_api")}
+    assert "acct_park=False" in inspect.getsource(batch.resume_on_acct) and "acct_park=True" in inspect.getsource(batch._pc_round)
 
 
 def test_every_call_site_names_its_path():
@@ -281,7 +283,7 @@ def test_every_call_site_names_its_path():
         ("issues", "_spawn_fire"): "event", ("issues", "handle_coord_launch_api"): "own",
         ("batch", "resume_on_push"): "event", ("batch", "_launch_waiter"): "event",
         ("batch", "_wake_same_issue"): "by", ("batch", "_launch_round"): "answer",
-        ("batch", "resume_on_acct"): "by", ("console", "_launch_for_comment"): "hand",
+        ("batch", "_launch_parked"): "d.get('by') or 'event'", ("console", "_launch_for_comment"): "hand",
         ("issues", "_wake_unblocked"): "event"}
 
 

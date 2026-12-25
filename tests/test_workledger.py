@@ -119,6 +119,20 @@ def test_handoff_versions_full_history_and_issue_filter(handoff_repo):
     assert "| 1 | a | ⬜ |" in text and len(at) == 19
 
 
+def test_handoffs_a_box_wrote_do_not_stand_in_an_issue(handoff_repo):
+    """API 구동기가 상자에서 가져온 판이다(이슈 #20643). 제목은 상자가 지은 글이라 남의 이슈 번호를 적을 수 있다. 사람이 만든 `api/login` 은 남는다."""
+    def save(ref, text):
+        (handoff_repo / "HANDOFF.md").write_text(text)
+        _sh(handoff_repo, "add", "HANDOFF.md")
+        tree = _sh(handoff_repo, "write-tree").strip()
+        sha = _sh(handoff_repo, "commit-tree", tree, "-p", "HEAD", "-m", "[#7] 인계").strip()
+        _sh(handoff_repo, "update-ref", ref, sha)
+    save("refs/handoff/api/0123abcd/feat", "상자가 쓴 판")
+    save("refs/handoff/api/login", "사람이 쓴 판")
+    texts = [t for _s, _a, t in workledger.handoff_versions(str(handoff_repo), "main", 7)]
+    assert "사람이 쓴 판" in texts and "상자가 쓴 판" not in texts and len(texts) == 2
+
+
 def test_handoff_versions_git_failure_raises(tmp_path):
     with pytest.raises(workledger.GitError):
         workledger.handoff_versions(str(tmp_path / "없는 저장소"), "main", 7)
@@ -431,3 +445,100 @@ def test_session_list_shares_heads():
     with pytest.raises(RuntimeError):
         sessionlist.list_rows_with_hidden(Conn())
     assert seen == [{}] and workledger._SHARE.heads is None       # 던지고 나와도 남지 않는다
+
+
+# ── 상자에서 가져온 인계 판(이슈 #20643) ──
+
+def _box_snap(repo, bg, text, subject="[#70] 상자가 지은 제목", at="2026-12-25T10:00:00+09:00", branch="feat"):
+    return _snap_ref(repo, f"refs/handoff/api/{bg}/{branch}", text, subject, at)
+
+
+def _snap_ref(repo, ref, text, subject, at, mode="100644"):
+    """`ref` 에 판 하나 — `text` 가 bytes 면 그 바이트 그대로 싣는다."""
+    p = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+                       input=text if isinstance(text, bytes) else text.encode(), capture_output=True, timeout=30, check=True)
+    tree = _gin(repo, ["mktree"], f"{mode} blob {p.stdout.decode().strip()}\tHANDOFF.md\n")
+    sha = _gin(repo, ["commit-tree", tree, "-p", "HEAD", "-m", subject], env=_when(at))
+    _gin(repo, ["update-ref", ref, sha])
+    return sha
+
+
+def test_a_bound_sessions_box_handoff_stands_whatever_its_title_says(handoff_repo):
+    """ref 의 `<id8>` 은 관제소가 정한 자리다 — 붙은 세션의 판은 제목과 상관없이 그 이슈의 것이고, 안 붙은 세션의 판은 제목이 번호를 적어도 아니다."""
+    _box_snap(handoff_repo, "0123abcd", "붙은 세션의 판")
+    _box_snap(handoff_repo, "fedc9876", "안 붙은 세션의 판", subject="[#7] 남의 이슈를 적은 제목")
+    repo = str(handoff_repo)
+    plain = [t for _s, _a, t in workledger.handoff_versions(repo, "main", 7)]
+    got = [t for _s, _a, t in workledger.handoff_versions(repo, "main", 7, boxed={"0123abcd"})]
+    assert got == [*plain, "붙은 세션의 판"] or sorted(got) == sorted([*plain, "붙은 세션의 판"])
+    assert not any("안 붙은" in t for t in plain + got)
+    assert not any("세션의 판" in t for _s, _a, t in workledger.handoff_versions(repo, "main", 70))     # 제목이 적은 번호에도 안 선다
+
+
+def test_box_handoffs_add_no_log_call_to_a_shared_list(handoff_repo, monkeypatch):
+    """상자의 판이 새로 와도 저장소의 log 기억은 그대로고, 목록 한 번에서 `for-each-ref` 는 저장소마다 한 번이다(이슈 #20668)."""
+    repo, calls, real = str(handoff_repo), [], workledger._git
+    workledger.handoff_versions(repo, "main", 7)
+    _box_snap(handoff_repo, "0123abcd", "붙은 세션의 판")
+    workledger.handoff_versions(repo, "main", 7, boxed={"0123abcd"})            # 사슬과 판 글을 한 번 읽어 둔다
+    monkeypatch.setattr(workledger, "_git", lambda r, *a: calls.append(a[0]) or real(r, *a))
+    with workledger.shared_heads():
+        for _ in range(3):
+            assert any(t == "붙은 세션의 판" for _s, _a, t in workledger.handoff_versions(repo, "main", 7, boxed={"0123abcd"}))
+    assert calls.count("for-each-ref") == 1 and calls.count("rev-parse") == 1
+    assert "log" not in calls and "cat-file" not in calls
+
+
+def test_box_tips_list_the_given_sessions_newest_first(handoff_repo, monkeypatch):
+    _box_snap(handoff_repo, "0123abcd", "옛 판", at="2026-12-25T09:00:00+09:00")
+    _box_snap(handoff_repo, "89abcdef", "새 판", at="2026-12-25T11:00:00+09:00", branch="api/x")
+    _box_snap(handoff_repo, "fedc9876", "남의 판")
+    repo = str(handoff_repo)
+    got = workledger.box_tips(repo, {"0123abcd", "89abcdef"})
+    assert [(bg, br, at, workledger.box_head(repo, sha)) for bg, br, sha, at in got] == [
+        ("89abcdef", "api/x", "2026-12-25T11:00:00", ("새 판", 7)), ("0123abcd", "feat", "2026-12-25T09:00:00", ("옛 판", 7))]
+    monkeypatch.setattr(workledger, "_git", lambda *a: pytest.fail("붙은 상자 세션이 없으면 git 을 안 부른다"))
+    assert workledger.box_tips(repo, set()) == []
+
+
+@pytest.mark.parametrize("text,mode", [(b"\xff\xfe binary", "100644"), ("/etc/passwd", "120000")], ids=["binary", "symlink"])
+def test_an_unreadable_box_handoff_is_skipped_not_fatal(handoff_repo, text, mode):
+    sha = _snap_ref(handoff_repo, "refs/handoff/api/0123abcd/feat", text, "[#7] x", "2026-12-25T10:00:00+09:00", mode=mode)
+    repo = str(handoff_repo)
+    assert len(workledger.handoff_versions(repo, "main", 7, boxed={"0123abcd"})) == 1
+    assert workledger.box_head(repo, sha) is None and workledger.box_head(repo, sha) is None      # 둘째는 캐시다
+
+
+@pytest.mark.parametrize("text", ["가" * 200_000, "x" * workledger.BOX_HANDOFF_MAX, "x" * (workledger.BOX_HANDOFF_MAX + 1)],
+                         ids=["cut_in_a_letter", "just_fits", "one_over"])
+def test_a_big_box_handoff_reads_its_head_and_says_the_whole_size(handoff_repo, text):
+    """건너뛰지 않는다. 자른 자리가 글자 한가운데여도 읽힌다."""
+    sha = _box_snap(handoff_repo, "0123abcd", text)
+    head, size = workledger.box_head(str(handoff_repo), sha)
+    assert size == len(text.encode()) and text.startswith(head)
+    assert workledger.BOX_HANDOFF_MAX - 3 < len(head.encode()) <= workledger.BOX_HANDOFF_MAX
+    assert workledger.box_head(str(handoff_repo), sha) == (head, size)
+
+
+def test_the_ledger_walks_only_a_few_box_refs_and_versions(handoff_repo, monkeypatch):
+    """상자가 ref 와 판을 많이 지어도 세션마다 `BOX_REFS_MAX`, ref 마다 `BOX_WALK_MAX` 까지다. 보통 ref 와 다른 세션의 몫은 줄지 않는다."""
+    monkeypatch.setattr(workledger, "BOX_REFS_MAX", 2)
+    monkeypatch.setattr(workledger, "BOX_WALK_MAX", 3)
+    repo = str(handoff_repo)
+    for n in range(4):
+        _box_snap(handoff_repo, "0123abcd", f"많은 ref {n}", branch=f"b{n}")
+    _box_snap(handoff_repo, "89abcdef", "다른 세션의 판")
+    tip = ""
+    for n in range(5):                         # `handoff-relay save` 의 사슬 — 앞 판이 부모 1, 그때 브랜치가 부모 2 다
+        blob = _gin(handoff_repo, ["hash-object", "-w", "--stdin"], f"사슬 {n}")
+        tree = _gin(handoff_repo, ["mktree"], f"100644 blob {blob}\tHANDOFF.md\n")
+        tip = _gin(handoff_repo, ["commit-tree", tree, *(["-p", tip] if tip else []), "-p", "HEAD", "-m", "[#7] 사슬"],
+                   env=_when(f"2026-12-25T1{n}:00:00+09:00"))
+    _gin(handoff_repo, ["update-ref", "refs/handoff/api/aaaabbbb/feat", tip])
+    _gin(handoff_repo, ["update-ref", "refs/handoff/feat", tip])
+    texts = [t for _s, _a, t in workledger.handoff_versions(repo, "main", 7, boxed={"0123abcd", "89abcdef"})]
+    assert sum(t.startswith("많은 ref") for t in texts) == 2 and "다른 세션의 판" in texts
+    assert sum(t.startswith("사슬") for t in texts) == 5                                    # 보통 ref 의 상한은 그대로다
+    _gin(handoff_repo, ["update-ref", "-d", "refs/handoff/feat"])
+    texts = [t for _s, _a, t in workledger.handoff_versions(repo, "main", 7, boxed={"aaaabbbb"})]
+    assert [t for t in texts if t.startswith("사슬")] == ["사슬 2", "사슬 3", "사슬 4"]          # 새것부터 센다

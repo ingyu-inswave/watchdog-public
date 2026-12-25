@@ -547,9 +547,9 @@ def test_more_text_on_a_line_already_counted(tmp_path):
 
 
 @pytest.mark.parametrize("what", ["fifo", "symlink", "dir", "socket"])
-def test_only_a_plain_file_is_read(tmp_path, monkeypatch, what):
+def test_only_a_plain_file_is_read(short_dir, what):
     """재고 나서 여는 사이에 바뀐 자리일 수 있다. FIFO 를 그냥 열면 쓰는 쪽이 올 때까지 멈춘다."""
-    p, real = tmp_path / "s.jsonl", tmp_path / "real.jsonl"
+    p, real = short_dir / "s.jsonl", short_dir / "real.jsonl"
     real.write_bytes(RAW)
     if what == "fifo":
         os.mkfifo(p)
@@ -559,8 +559,7 @@ def test_only_a_plain_file_is_read(tmp_path, monkeypatch, what):
         p.mkdir()
     else:
         with contextlib.closing(socket.socket(socket.AF_UNIX)) as s:
-            monkeypatch.chdir(tmp_path)          # 소켓 경로는 107자까지다 — 긴 tmp_path 를 짧은 이름으로 묶는다
-            s.bind(p.name)
+            s.bind(str(p))
     got = []
     t = threading.Thread(target=lambda: got.append(sessfacts.compute(str(p))), daemon=True)
     t.start()

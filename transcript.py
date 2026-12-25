@@ -248,8 +248,8 @@ def home_cwd(sid):
 
     기록 머리(64KB)의 `cwd` 가운데 프로젝트 폴더 이름(영문·숫자 밖을 `-` 로 바꾼 꼴)이 기록 파일의 부모 폴더
     이름과 같은 첫 값이다. 세션 중간에 `cd` 한 줄이 먼저 와도 시작 폴더를 고르려는 것이고, 같은 값이 없으면 첫 `cwd` 다.
-    기록이 다른 PC 에만 있는 세션은 여기서 이어 띄울 수 없어 모르는 것이다."""
-    path = path_here(sid) or _driver_path(sid)
+    기록이 다른 PC 에만 있으면 거울의 것으로 답한다 — **그 PC 의** 폴더이니 이 PC 에서 있나를 보지 않는다."""
+    path = path_here(sid) or _driver_path(sid) or (mirror.transcript(sid, loop=False) or ("", ""))[1]
     if not path:
         return ""
     slug = os.path.basename(os.path.dirname(path))
@@ -993,6 +993,24 @@ def read_mids(rows):
     """세션이 읽은 내 글의 표지 → set — `turns` 의 `mine` 항목(표지 든 user 행·queued 첨부·absorbed 제거). 깨우기 일이 첫
     글이 읽혔는지 보는 자리다(설계 5.8)."""
     return {e["mid"] for tn in turns(rows) for e in tn["entries"] if e["t"] == "mine"}
+
+
+def heard(rows):
+    """세션이 읽은 바깥 글 전부(표지가 없는 것도) — user 행, 턴 중에 받은 `queued_command` 첨부, absorbed 제거. 도구 결과와 아직 줄에 선 글은
+    아니다."""
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        if r.get("type") == "queue-operation":
+            op = _queue_op(r)
+            out += [op["content"]] if op["op"] == "remove" and op["reason"] == "absorbed_mid_turn" else []
+        elif _wanted(r) and r.get("type") == "attachment":
+            a = _attachment(r)
+            out += [a["prompt"]] if a.get("type") == "queued_command" and isinstance(a.get("prompt"), str) else []
+        elif _wanted(r) and r.get("type") == "user" and not _blocks(r, "tool_result"):
+            out.append("\n".join(_texts(r)))
+    return out
 
 
 WHY_HELD_LOST = "받아 둔 글을 못 넘겼다 — 관제소가 다시 떴다"

@@ -24,7 +24,9 @@ import re
 
 import codestage
 import config
+import defaults
 import deploymark
+import linewords
 import links
 import pcs
 import pcwait
@@ -115,11 +117,25 @@ def _repo_facts(conn, key, reqs, now):
 
 def _gate_wait(conn, gate, key, now):
     """배치 게이트가 기다리는 PC 자리의 글을 `waiting` 에 싣는다(이슈 #20631). 산 기다림은 게이트가 도는 증거다 — `running_since` 는 미리
-    돌리기 작업이 띄운 회차만 알려서, 비었으면 기다리기 시작한 때를 회차 시작으로 친다."""
+    돌리기 작업이 띄운 회차만 알려서, 비었으면 기다리기 시작한 때를 회차 시작으로 친다. 시험 줄이 켜졌으면 PC 가 아니라 줄의 순번이다."""
+    if defaults.get(conn, "line.on"):
+        _line_wait(conn, gate, key, now)
+        return
     w = pcwait.batch_of(pcs.live_waits(conn, now.timestamp()), key)
     if w is not None:
         gate["waiting"] = pcwait.words(w)
         gate["running_since"] = gate["running_since"] or _naive(w["queued"])
+
+
+def _line_wait(conn, gate, key, now):
+    """`_gate_wait` 의 줄 몫(이슈 #2669) — 「시험 줄 4번째 · 11분째」. 기다리는 배치 행이 있을 때만 줄을 읽는다(화면이 자주 부른다)."""
+    if not conn.execute("SELECT 1 FROM pc_run WHERE repo=? AND caller='batch' AND state='queued' LIMIT 1", (key,)).fetchone():
+        return
+    import linestate                                  # 지연 import — 순환 피하기, 기다리는 배치가 있을 때만
+    got = linewords.gate_reason(linestate.safe(conn, now.timestamp()), key)
+    if got:
+        gate["waiting"], since = got
+        gate["running_since"] = gate["running_since"] or _dt.datetime.fromtimestamp(since).strftime(ISO)
 
 
 def _progress(conn, reqs, now):

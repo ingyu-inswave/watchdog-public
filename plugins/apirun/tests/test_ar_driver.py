@@ -88,12 +88,37 @@ def test_idle_session_goes_down_and_resumes_from_the_same_store(api, monkeypatch
     assert again["pid"] not in (0, pid) and again["started_at"] >= row["started_at"]
 
 
+def test_decision_answer_brings_a_rested_session_back(api, monkeypatch):
+    """핵심의 답 길이 진짜 구동기로 이어진다 — 쉬어 내려간 세션이 앞 대화 그대로 떠서 사람 답을 읽는다."""
+    import batch
+    import dispatch
+    import helpers
+    monkeypatch.setattr(dispatch, "resume_claude", helpers._REAL_RESUME_CLAUDE)
+    ar_helpers.set_knobs(monkeypatch, idle=0.3)
+    id8, sid = start(api)
+    until(lambda: (r := api.session_row(id8)) and r["pid"] == 0 and r["state"] == "done")
+    ar_helpers.set_knobs(monkeypatch)
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, "답을 기다리는 이슈", size="S")
+        tracker.add_session(conn, iid, "i1x1", claude_sid=sid, bg_id=id8)
+        did = tracker.add_decision(conn, iid, title="어느 쪽", body="본문", options=["가", "나"])
+        tracker.answer_decision(conn, did, answer="1) 가", answer_opt=1, by="user")
+        assert batch.resume_on_decision(conn, iid, by="user", source="answer")[0] == "delivered"
+    finally:
+        conn.close()
+    rest(api, id8)
+    first, answer = [str(r["message"]["content"]) for r in transcript.tail_rows(api.rows(sid)) if r["type"] == "user"]
+    assert "안녕" in first and f"{iid}.1 어느 쪽 → 1) 가" in answer
+
+
 def test_once_runs_one_turn_and_ends(api):
     got = api.start("안녕", "i1x1", cwd="/tmp", once=True)
     assert got.rc == 0 and got.id8 == ""
     sid, = until(ar_state.recorded)
     row = until(lambda: (r := api.session_row(sid[:8])) and r["pid"] == 0 and r)
     assert row["state"] == "done" and len(says(api, sid)) == 1
+    assert row["resumable"] is False            # 답을 받으려고 다시 뜨지 않는다
 
 
 def test_a_text_that_arrives_while_resting_keeps_it_up(api, monkeypatch):
@@ -371,6 +396,7 @@ def test_sweep_keeps_what_would_be_lost(api, monkeypatch, capsys):
     assert {n: ar_box.exists(s) for n, s in made.items()} == {"clean": False, "dirty": True, "young": True} and ar_box.exists(live)
     assert "커밋하지 않은" in ar_state.read(made["dirty"])["kept"] and "두었다" in capsys.readouterr().err
     assert api.rows(made["clean"]) and api.owns(made["clean"])          # 기록은 남는다
+    assert {n: api.session_row(s[:8])["resumable"] for n, s in made.items()} == {"clean": False, "dirty": True, "young": True}
     half = os.path.dirname(ar_box.load(made["dirty"]).work)
     os.unlink(os.path.join(half, "box.json"))                           # 지우다 죽은 꼴
     ar_super.sweep()

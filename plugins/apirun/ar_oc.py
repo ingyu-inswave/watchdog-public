@@ -5,6 +5,8 @@
 
 실물에서 확인한 것:
 - 메시지 목록은 한 쪽에 200개까지이고 기본 차례는 새것부터다. 마지막 쪽도 다음 쪽 표를 주므로 빈 쪽이 올 때까지 읽는다.
+- `synthetic` 으로 넣은 글은 모델에게 사람 글의 자리로 가고 목록에는 `type` 이 `synthetic` 인 줄로 선다. `metadata` 는 줄에 그대로 남고
+  모델에게는 안 간다. `resume: false` 면 턴을 열지 않는다. 도는 턴이 있으면 다음 도구 뒤에, 없으면 다음 턴의 첫머리에 읽힌다.
 - 줄에 선 글(`queue`·`steer`)은 세션이 읽기 전에는 목록에 없다. 읽은 때의 시각으로 목록에 선다.
 - 하위 일꾼의 권한 요청은 일꾼의 세션 id 를 달고 오고, `active` 에도 일꾼만 선다. 부모를 알려면 `session()` 의 `parentID` 를 본다.
 - 거절에 까닭을 주면 도구만 실패하고 턴이 이어진다. 까닭 없이 거절하면 턴이 거기서 끊긴다(`interrupted`).
@@ -126,6 +128,10 @@ class Client:
     def prompt(self, oc_sid, text, delivery="steer"):
         """글을 넣는다 → 그 글의 메시지 id. `steer` 는 도는 도구가 끝난 바로 뒤, `queue` 는 하던 턴이 끝난 뒤에 읽힌다."""
         return _id(self._data("POST", _s(oc_sid) + "/prompt", {"text": text, "delivery": delivery}))
+
+    def note(self, oc_sid, text, metadata, *, resume):
+        """사람이 쓰지 않은 글을 넣는다 → 그 글의 메시지 id. `resume` 이 거짓이면 쉬는 세션을 깨우지 않는다."""
+        return _id(self._data("POST", _s(oc_sid) + "/synthetic", {"text": text, "metadata": metadata, "delivery": "steer", "resume": resume}))
 
     def interrupt(self, oc_sid):
         """→ 끊었나. 쉬는 세션이면 거짓."""

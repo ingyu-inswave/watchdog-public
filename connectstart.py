@@ -164,7 +164,7 @@ def _start_locked(conn, folder, launch, guard):
     opts = dict(LAUNCH_OPTS, mode=launchmode.auto(conn, row))
     res = launch(conn, iid, row, opts, issues.session_prompt(row, opts["mode"]))
     if res.kind != "ok":
-        issues._log_launch_fail(conn, iid, res.reason, res.maybe)
+        issues._log_launch_fail(conn, iid, res.reason, res.maybe, res.unsure)
         key = "refused" if res.kind == "refuse" else "failed"
         return {**out, key: True, "reason": res.reason, "maybe": res.maybe, "bg": res.bg or ""}
     out.update(launched=True, bg=res.bg)

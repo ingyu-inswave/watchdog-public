@@ -315,7 +315,7 @@ def test_two_concurrent_gives_launch_one_session(conn, monkeypatch):
 
     monkeypatch.setattr(dispatch, "run_claude", run_claude)
     monkeypatch.setattr(dispatch, "agents", lambda: [])
-    monkeypatch.setattr(sessguard, "registry_rows", lambda read_start=None: [])
+    monkeypatch.setattr(sessguard, "registry_rows", lambda read_start=None, broken=None: [])
     monkeypatch.setattr(preflight, "check_body", lambda body: ([], ""))
     tracker.set_src("web", "t")
     iid = tracker.create(conn, "맡길 일", size="S")
@@ -364,7 +364,7 @@ def manual(monkeypatch):
         return (seq, *got)
     monkeypatch.setattr(dispatch, "run_claude", run_claude)
     monkeypatch.setattr(dispatch, "agents", lambda: [])
-    monkeypatch.setattr(sessguard, "registry_rows", lambda read_start=None: [])
+    monkeypatch.setattr(sessguard, "registry_rows", lambda read_start=None, broken=None: [])
     monkeypatch.setattr(preflight, "check_body", lambda body: ([], ""))
     return edge
 
@@ -457,9 +457,9 @@ def test_a_refused_place_releases_the_claim(conn, manual, monkeypatch):
     """발사 앞 거절(띄울 자리 없음)과 뜻밖의 예외 — 이슈는 그대로고 다음 누름이 뜬다."""
     iid = tracker.create(conn, "자리 없는 일", size="S")
     form, real = {"pf_force": ["1"], "quick": ["1"]}, issues._place
-    monkeypatch.setattr(issues, "_place", lambda c, i: ("", issues.LaunchResult("refuse", code=409, reason="자리 없음")))
+    monkeypatch.setattr(issues, "_place", lambda c, i, p: ("", "", issues.LaunchResult("refuse", code=409, reason="자리 없음")))
     assert issues.handle_session_launch(iid, form)[0] == 409
-    monkeypatch.setattr(issues, "_place", lambda c, i: 1 / 0)
+    monkeypatch.setattr(issues, "_place", lambda c, i, p: 1 / 0)
     with pytest.raises(ZeroDivisionError):
         issues.handle_session_launch(iid, form)
     assert tracker.get(conn, iid)["state"] == "open" and not issues._LAUNCHING

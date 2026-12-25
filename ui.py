@@ -1697,12 +1697,17 @@ _PATH_CH = r"[\w.\-+@]"
 # 쉼표는 조각 안에서만 경로 글자다(이슈 #1723, EdgeSquare 벤더 폴더 `db/ddl/oracle,tibero/`) — 끝 글자는 될 수 없어
 # `docs/a.md, bin/x` 는 종전대로 둘이다. 빈칸 없이 이은 `a/b,c/d` 는 한 후보가 되는데, 통째로 못 풀면 `_esc_paths` 가
 # 쉼표로 나눠 조각마다 다시 묻는다(종전 꼴).
+#
+# 마지막 갈래 `skip` 은 후보가 아니다(이슈 #20727) — 쉼표로 이었지만 「/」 로 안 끝난 줄(`a,a,a …`)을 마지막 조각 앞까지 한 번에 지나간다.
+# 앞에서 못 맞은 줄은 그 안의 어느 조각에서 시작해도 끝이 같아 못 맞는다. 이 갈래가 없으면 쉼표마다 줄 끝까지 다시 읽어 길이의 제곱이 걸린다.
+# 줄 번호가 붙은 이름(`a,X.java:3`)은 마지막 조각에만 설 수 있어 그 조각은 남긴다.
 _PATH_RE = re.compile(
     r"(?<![\w.\-+@/~:%=&#?\\])"
     rf"(?:(?P<p>(?:~|/{_PATH_CH}+)/(?:[\w.,\-+@/]*[\w\-+@/])?"
     rf"|{_PATH_CH}+(?:,{_PATH_CH}+)*/(?:[\w.,\-+@/]*[\w\-+@/])?)"
     r"(?::(?P<l>[0-9]{1,7})(?:-[0-9]{1,7})?)?"
-    r"|(?P<b>[\w\-+@]+(?:\.[\w\-+@]+)*\.[A-Za-z][A-Za-z0-9]{0,9}):(?P<bl>[0-9]{1,7})(?:-[0-9]{1,7})?(?![\w/:]))")
+    r"|(?P<b>[\w\-+@]+(?:\.[\w\-+@]+)*\.[A-Za-z][A-Za-z0-9]{0,9}):(?P<bl>[0-9]{1,7})(?:-[0-9]{1,7})?(?![\w/:])"
+    rf"|(?P<skip>(?:{_PATH_CH}+,)+))")
 # 경로 끝에 붙은 한글 조사(`docs/a.md를`) — ASCII 로 끝나는 앞부분으로 한 번 더 묻는다.
 _PATH_TAIL_RE = re.compile(r"^(.*[\x21-\x7e])[^\x00-\x7f]+$", re.S)
 
@@ -1713,6 +1718,8 @@ def _esc_paths(t, path_href):
         return esc(t)
     out, at = [], 0
     for m in _PATH_RE.finditer(t):
+        if m.group("skip"):
+            continue
         p, line = m.group("p") or m.group("b"), m.group("l") or m.group("bl")
         if p in ("~/", "/"):
             continue
@@ -3604,7 +3611,9 @@ PHONE_TOP = {
               (".calnav .fchips a", 4, "갈래 넷 — 남는다")),
     "/decisions": (("div.chips:not([data-subnav]) > a.chip", 4, "열림·되돌릴 수 있음·만료·전체 — 남는다. 지금 거르기를 말한다"),
                    (".fbox-bar input", 1, "이슈 번호·물음 필터 — " + _FILTER)),
-    "/merge": (("button.mq-row", 2, "저장소마다의 줄 — 남는다. 목록의 행이고 아래로 이어진다"),),
+    "/merge": (("button.mq-row", 2, "저장소마다의 줄 — 남는다. 목록의 행이고 아래로 이어진다"),
+               (".mq-line .ln-note a", 1, "설정에서 줄 켜기 — 남는다. 「무거운 시험 줄」 본문의 글 링크이고 줄이 꺼진 때만 선다. 도는 시험이 없으면 위로 "
+                                          "올라온다(이슈 #2669 시안)")),
     "/live": ((".fbox-bar input", 1, "워크트리·브랜치 필터 — " + _FILTER),),
     "/merge/<n>/gate": ((".gl-back a", 2, "이슈로·원문 — 남는다. 기기의 뒤로가 이슈로 돌아간다"),
                         (".gl-pick > summary", 1, "단계 고르기 — 남는다")),
@@ -3733,7 +3742,7 @@ _FAB_RING = ('<svg class="fabring" viewBox="0 0 48 48" aria-hidden="true">'
              f'<path class="t" d="{_FAB_RING_PATH}"/><path class="v" pathLength="100" d="{_FAB_RING_PATH}"/></svg>')
 
 
-def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None):
+def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None, send=True):
     """빠른 액션(이슈 #143) — 마크업과 까닭은 `page` 의 주석. 한 창 여러 칸 셸(`desk.render_shell`)도 같은 글자를 싣는다.
 
     폰 판정(`(max-width:1179px) and (pointer:coarse)`)에서는 같은 글자가 떠 있는 메뉴의 판이 된다(이슈 #20111 판 3, 시안 4.0·10절) —
@@ -3757,9 +3766,9 @@ def fab_html(sendkey=True, acts=(), search=False, on="", pressed=None):
             f'<a class="fabact" href="{base()}/talk#new" data-newtalk>{icon("add_comment")}<span class="fabn">새 대화</span></a>'
             f'<a class="fabact fabinbox" href="{base()}/inbox">{icon("inbox")}<span class="fabn">인박스에 던지기</span></a>'
             # 「화면 보내기」(이슈 #20110 판단 4) — 다이얼을 닫고 찍는다. 값은 찍는 동안 도는 단추(닫힌 다이얼 안은 안 보인다)
-            f'<button type="button" class="fabact" data-ss-open=".topsend">{icon("screenshot_monitor")}<span class="fabn">화면 보내기</span>'
-            f'{"<kbd>p</kbd>" if hotkeys_on() and sendkey else ""}</button>'
-            '<hr class="fabsep" aria-hidden="true">'
+            + ((f'<button type="button" class="fabact" data-ss-open=".topsend">{icon("screenshot_monitor")}<span class="fabn">화면 보내기</span>'
+                f'{"<kbd>p</kbd>" if hotkeys_on() and sendkey else ""}</button>') if send else "")
+            + '<hr class="fabsep" aria-hidden="true">'
             + (f'<a class="fabact fabsrch" href="{base()}/search" data-swopen>{icon("search")}<span class="fabn">통합 검색</span></a>'
                if search else "")
             # 「폰 녹음」(이슈 #20594 판 4) — 녹음을 쓰는 앱 안에서만 선다(`wdNative.rec === true`). 누르면 앱의 녹음 화면이 열린다
@@ -3855,7 +3864,7 @@ def slot_hotkeys(active):
     return f'<div id="slot-hk" hidden>{"".join(_HK_ANCHOR_RE.findall(drawer(active)))}</div>'
 
 
-def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, recent="", findbox=False, fresh="", acts=(), act_on="", act_pressed=None, sendkey=True, markkey=True, head=None, head_end="", head_tabs="", back=None, stage_name=""):
+def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, recent="", findbox=False, fresh="", acts=(), act_on="", act_pressed=None, sendkey=True, markkey=True, head=None, head_end="", head_tabs="", back=None, stage_name="", private=False):
     """화면 한 장. refresh 는 스스로 새로 고치는 초 단위 간격이다(넣지 않으면 자동 갱신 없음). 표지 `<meta name="wd-refresh">` 를 보고
     `web/fresh.js` 의 타이머가 새로 고친다 — 화면 보내기 창이 열려 있으면 건너뛴다(이슈 #20110). 스크립트가 꺼진 브라우저만 meta refresh 다.
 
@@ -3876,6 +3885,9 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
 
     back(이슈 #20436): 폰 뒤로 단추(`a.stg-back`)의 갈 곳 `(앱 주소, 이름)` — 단계 지도의 부모 대신 질의·조각까지 든 자리로 보낼 때
     (토큰 사용량 상세 → 온 목록의 그 줄). 안 주면 단계 지도의 부모다. 단계 2 이상의 크롬 문서에서만 쓰인다.
+
+    private(이슈 #20726): 비밀값을 치는 화면이면 True — 화면 마킹과 화면 보내기(머리 단추, 떠 있는 메뉴 칸, 스크립트)를 싣지 않는다. 마킹의
+    발췌는 칸에 친 값을 그대로 담는다(`web/mark.js` `excerpt`).
 
     recent(이슈 #390 보정 2): 최근 화면 칩에 쓸 이름. 안 주면 `RECENT_JS` 가 종전대로
     <h1> 을 읽는다 — 그래서 이 인자를 안 쓰는 화면의 `<body>` 는 글자 하나까지 같다.
@@ -3985,7 +3997,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # 이 이름이다. 다이얼 머리 「빠른 액션」과 만들기 둘·「맨위로」 사이 가름줄은 보이는 꾸밈이라 읽지 않는다(`aria-hidden`).
     # 폰은 같은 글자가 떠 있는 메뉴의 판이다(이슈 #20111 판 3) — 「이 화면」 절은 `acts`, 「검색」 칸은 하단 줄에 검색이 없는
     # 접히지 않은 메뉴에서만. 조수 단추(`sec_html`)는 하단 줄 뒤에 선다.
-    fab = fab_html(sendkey, acts, search=not folded(), on=act_on, pressed=act_pressed) if chrome and not slot else ""
+    fab = fab_html(sendkey, acts, search=not folded(), on=act_on, pressed=act_pressed, send=not private) if chrome and not slot else ""
     # 폰 메뉴 하단 시트(이슈 #522) — 빈 껍데기만 서고 내용은 SHEET_JS 가
     # **드로어 DOM 을 읽어** 채운다. `chrome=False`(iframe 패널)면 싣지 않는다:
     # 패널 안엔 드로어도 하단 탭도 없어 읽을 목록도 여는 손짓도 없다.
@@ -4001,7 +4013,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # 「저장소 고르기」 누름이 산다)
     scope_js = f'<script src="{addr(SCOPE_JS_URL)}"></script>' if slot else ""
     panel_js = "" if chrome else f'<script src="{addr(PANEL_JS_URL)}"></script>'
-    send_js = f'<script src="{addr(SCREENSEND_JS_URL)}" defer></script>' if chrome else ""
+    send_js = f'<script src="{addr(SCREENSEND_JS_URL)}" defer></script>' if chrome and not private else ""
     # 따로 창 공용 부품(이슈 #20297) — 크롬·칸·`chrome=0` 모든 문서. 따로 창이 아닌 문서에서는 다시 붙이기 단추를 감추고 셸 채널에 답하지 않는다
     pop_js = f'<script src="{addr(POPOUT_JS_URL)}" defer></script>'
     page_js = "".join(f'<script src="{addr(u)}"></script>' for u in PAGE_SCRIPT_URLS)
@@ -4090,7 +4102,14 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
     # 검색은 하단 줄 「검색」(내 메뉴를 안 고른 콘솔은 「어디서나」의 「검색」), 마킹을 끄는 일은 마킹 띠의 「끄기」다. DOM 은 남아 `p`·`m` 이 그대로
     # 누르고, 찍는 동안 도는 표시와 닫은 뒤 초점은 보이는 여는 단추로 간다(web/screensend.js `shown`).
     send_btn = (f'<button type="button" class="topsend tipdown" data-ss-open{"" if sendkey else " data-nokey"} data-pc aria-label="화면 보내기"{tip(send_tip)}>'
-                f'{icon("screenshot_monitor")}</button>') if chrome else ""
+                f'{icon("screenshot_monitor")}</button>') if chrome and not private else ""
+    mark_btn = "" if private else (
+        f'<button type="button" class="topmark tipdown" aria-label="화면 마킹"'
+        f' aria-pressed="false" data-pc{_token_attr()}{" hidden" if chrome else ""}{"" if markkey else " data-nokey"}'
+        # 단축키 m(이슈 #1132)은 keys.js 가 실릴 때(단축키 켬)만 살아 있으니 그때만 적는다. `m` 이 제 것인 화면(`markkey`)은 뗀다.
+        # 이름은 「화면 마킹 — 고칠 자리를 찍는다」(이슈 #2308 구현자 몫). 아이콘만 두고 글 이름표는 달지 않는다(#2280 판단 67).
+        f'{tip("화면 마킹 — 고칠 자리를 찍는다" + (" (m)" if hotkeys_on() and markkey else ""))}>'
+        f'{icon("ads_click")}</button>')
     # 따로 열기(이슈 #20297 설계 3.1) — 크롬 화면과 칸 문서의 머리, 화면 보내기 오른쪽. 링크라 스크립트가 없어도 이름 붙은 창(새 탭)으로 열리고,
     # `web/popout.js` 가 크기를 준 따로 창으로 띄운다(같은 이름 창이 있으면 다시 싣지 않고 앞으로만). 폰은 `data-pc` 로 걷는다. 단계 칸 문서
     # (머리를 껍데기가 그린다)·대화 면(자기 단추 `tk-win`)·설정에서 끈 콘솔에는 없다.
@@ -4150,12 +4169,7 @@ def page(title, body, *, active="", refresh=None, subtitle="", chrome=None, rece
             # 모를 때"라, 탭 하나로 가두면 정작 헤맬 때 못 찾는다. 그래서 머리에 상시로 둔다.
             # 화면 마킹 토글(이슈 #1120) — 검색 옆. 누르면 일어나는 일이 「이 화면의 자리를
             # 찍는다」라 상단 바에 둔다(패널 화면에도 상단 바는 선다 — FAB 는 없다).
-            f'{dock_btn}<button type="button" class="topmark tipdown" aria-label="화면 마킹"'
-            f' aria-pressed="false" data-pc{_token_attr()}{" hidden" if chrome else ""}{"" if markkey else " data-nokey"}'
-            # 단축키 m(이슈 #1132)은 keys.js 가 실릴 때(단축키 켬)만 살아 있으니 그때만 적는다. `m` 이 제 것인 화면(`markkey`)은 뗀다.
-            # 이름은 「화면 마킹 — 고칠 자리를 찍는다」(이슈 #2308 구현자 몫). 아이콘만 두고 글 이름표는 달지 않는다(#2280 판단 67).
-            f'{tip("화면 마킹 — 고칠 자리를 찍는다" + (" (m)" if hotkeys_on() and markkey else ""))}>'
-            f'{icon("ads_click")}</button>{sec_top}{send_btn}{pop_btn}'
+            f'{dock_btn}{mark_btn}{sec_top}{send_btn}{pop_btn}'
             # 검색 창을 여는 단추(이슈 #1409 UX 결정 4) — 입력이 아니라 창을 연다. 모든 마우스 창에서 돋보기 하나(이슈 #20278 판단 30, 규칙 1-9),
             # 단추 안에는 글자도 글쇠도 없다. 스크립트가 없으면 링크대로 /search 다.
             f'<a class="topsearch tipdown" href="{base()}/search" data-swopen data-pc{" data-nokey" if findbox else ""} aria-label="검색"'
@@ -4280,6 +4294,8 @@ UPDATE_CSS = _web("update.css")
 UPDATE_JS = _web("update.js")
 # 「보내기 전」 묶음의 꼴(이슈 #20289 → #20525 판 2) — 이슈 화면 세 보기(「내 요청」 칩의 묶음)가 싣는다.
 UNSENT_CSS = _web("unsent.css")
+SECRET_CSS = _web("secret.css")          # 비밀값 넣기(이슈 #20726, `secret_page.render`) — 그 화면만 인라인
+SECRET_JS = _web("secret.js")
 # 대화(`/talk`, 이슈 #20544) — `plainpage.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 — 두 칸 폭과 48px 행은 이
 # 화면 범위다). 주소는 화면 뿌리 `#pc` 의 `data-*`(접두가 붙은 채)에서 읽어 둘 다 `_web` 이다.
 PLAINCHAT_CSS = _web("plainchat.css")
@@ -4373,6 +4389,8 @@ APPQR_JS = _web("appqr.js")
 # 머지 큐(`/merge`, 이슈 #2413) — `merge_queue.render_page` 가 그 화면에만 인라인으로 싣는다(셸 CSS 에 섞지 않는다 —
 # 14px 경계 `.mq` 와 행·줄·절 꼴은 이 화면 범위다). 스타일이라 주소 글자가 없다 — `_web` 이다.
 MQ_CSS = _web("mq.css")
+LINE_CSS = _web("line.css")             # 머지 큐 맨 위 「무거운 시험 줄」(이슈 #2669) — `MQ_CSS` 다음에 인라인
+LINE_JS = _web("line.js")               # 그 블록의 누름·폰 시트·키·새로 받은 뒤 되살리기 — `MERGE_BAND_JS` 뒤, `MQ_JS` 앞 인라인
 AUTOREPAIR_CSS = _web("autorepair.css")     # 산 세션 표지·자동 수리 이슈 줄(이슈 #20277) — `autorepair.CSS` 로 배치·설정·머지 큐 화면이 인라인
 # 머지 큐 행 펼침과 주소 조각(이슈 #2413 판 1) — 펼친 행을 `#mq<id>`·`#lane-<키>` 로 남기고 로드·hashchange 때 다시 연다.
 # `merge_queue.render_page` 끝 인라인. 주소를 짓지 않아 `_web` 이다.

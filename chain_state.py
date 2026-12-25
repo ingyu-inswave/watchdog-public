@@ -58,10 +58,12 @@ B1_TEAM_LAUNCH_HEAD = "[발사 실패] 일 #"
 # 머지된 이슈 X 로그에 남지만 실패한 것은 남(#Y)이다 — 세면 X 가 거짓 끊김이 된다. 그 실패는 Y 로그에 `batch.resume_on_merge` 가
 # 따로 남기고(`[머지 재개 실패] #X … — launch-blocked: …`), X 자신의 깨우기 결과도 `batch.SELF_RESUME_TAG` 줄로 따로 남는다.
 B1_OTHERS_SUMMARY = re.compile(r"\[머지 재개 실패\] 대기 후속 \d+건 발사 — ")
-WAIT_TAGS = {"wait:merge": "머지", "wait:push": "push", "wait:slot": "자리", "wait:acct": "계정 여유"}
+WAIT_TAGS = {"wait:merge": "머지", "wait:push": "push", "wait:slot": "자리", "wait:acct": "계정 여유",
+             "wait:pc": "다른 PC"}
 # 계정 여유가 지금 막는 것이라 먼저다(이슈 #20259) — 맡긴 회차는 `wait:merge` 와 함께 붙는다
-WAIT_WORD = {"wait:acct": "예약 · 계정 여유가 돌아오면",
+WAIT_WORD = {"wait:acct": "예약 · 계정 여유가 돌아오면", "wait:pc": "다른 PC 대기",
              "wait:push": "예약 · 다음 push 뒤", "wait:merge": "예약 · 머지되면", "wait:slot": "예약 · 자리가 나면"}
+NOW_WAITS = {"wait:acct", "wait:pc"}        # 회차를 지금 막고 있어 맡긴 것 — 날짜와 다른 사건보다 먼저 말한다
 # 머지 대기의 사건 이름 — `issues` 의 것과 같은 글자(싣지 않으려고 사본을 두고 시험이 잰다). 셋 가운데 가장 최근 것이 지금 뜻이다
 SELF_WAIT_EV, SELF_WOKEN_EV, CONFLICT_WAIT_EV = "self_merge_wait", "self_merge_woken", "conflict_merge_wait"
 MERGE_WORD = {"waiting": "대기", "approved": "승인", "running": "게이트 중"}
@@ -275,7 +277,7 @@ def _waits_gone(conn, row):
     waits = [t for t in tags if t in WAIT_TAGS]
     if not waits or "wait:push" in waits:
         return None
-    if "wait:acct" in waits:                # 여유는 언젠가 돌아온다 — 끊김이 아니다(이슈 #20259)
+    if NOW_WAITS & set(waits):              # 여유도 PC 도 언젠가 돌아온다 — 끊김이 아니다(이슈 #20259·#20676)
         return None
     why, notes, moved, ids = "", [], row.get("updated") or "", []
     for t in waits:
@@ -429,7 +431,7 @@ def kind_of(conn, row, *, live, today=None):
     # 계정 여유 대기는 날짜보다 앞이다 — 계정 여유 예약을 건 장부 이슈와, 그날이 와 미뤄진 날짜 예약(이슈 #20485 3-2)
     if waits and resv is not None and not resv.past:
         own = "wait:merge" in waits and _self_awaited(conn, iid) is not None and _merge_gone(conn, row) is None
-        waits = ["wait:acct"] if "wait:acct" in waits else ["wait:merge"] if own else []    # 계정 여유가 지금 막는 것이다
+        waits = [t for t in waits if t in NOW_WAITS] or (["wait:merge"] if own else [])    # 앞의 것이 지금 막는 것이다
     if waits and not (resv is not None and _waits_gone(conn, row)):
         b4 = _b4(conn, row, _dt.datetime.now()) if judge else None
         if b4:
@@ -525,6 +527,42 @@ def find_handoff(iid):
                 if workledger.issue_of_folder(d) == int(iid) and os.path.isfile(path):
                     found.append(path)
     return sorted(found)[0] if found else ""
+
+
+def _box_tips(boxed):
+    """`boxed`(`tracker.box_bgs`)가 상자에서 저장해 둔 인계문(이슈 #20643)의 끝 판 → [(저장소 경로, id8, 브랜치, sha, KST 시각)] 새것부터.
+    비었으면 git 을 부르지 않는다. 못 읽은 저장소는 건너뛴다."""
+    got = []
+    for key in sorted(config.MERGE_REPOS) if boxed else ():
+        repo = (config.MERGE_REPOS[key].get("path") or "")
+        if repo:
+            try:
+                got += [(repo, *t) for t in workledger.box_tips(repo, boxed)]
+            except workledger.GitError:
+                continue
+    return sorted(got, key=lambda v: v[4], reverse=True)
+
+
+def box_handoffs(boxed, most):
+    """그 가운데 새것 `most` 개 → ([(id8, 브랜치, KST 시각, 글, 전체 바이트)], 안 읽고 남긴 수). 글은 앞부분이다(`workledger.box_head`).
+    읽을 수 없는 판은 세지 않고 다음 것을 읽는다."""
+    got, tips = [], _box_tips(boxed)
+    for i, (repo, bg, branch, sha, at) in enumerate(tips):
+        if len(got) >= most:
+            return got, len(tips) - i
+        head = workledger.box_head(repo, sha)
+        if head:
+            got.append((bg, branch, at, *head))
+    return got, 0
+
+
+def box_saved(boxed):
+    """`boxed` 가운데 읽을 수 있는 인계문을 저장한 세션들 — 이음매가 「HANDOFF 보기」를 걸지 정한다."""
+    got = set()
+    for repo, bg, _branch, sha, _at in _box_tips(boxed):
+        if bg not in got and workledger.box_head(repo, sha):
+            got.add(bg)
+    return got
 
 
 def _role(row, open_ids, children, is_root):

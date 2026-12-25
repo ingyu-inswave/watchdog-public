@@ -186,7 +186,10 @@ def test_console_main_starts_the_sampler(monkeypatch, _no_console_threads):
     _run_main(monkeypatch)
     assert "pc-sampler" in _no_console_threads
     monkeypatch.setattr(pcs, "start_thread", lambda: "th")
-    assert helpers._REAL_PC_SAMPLER() == "th"
+    import pccheck
+    checks = []
+    monkeypatch.setattr(pccheck, "start_thread", lambda: checks.append(1))      # 진짜를 부르면 고리가 뒤 시험의 DB 를 연다
+    assert helpers._REAL_PC_SAMPLER() == "th" and checks == [1]
 
 
 def test_rows_from_db_reads_the_registry():

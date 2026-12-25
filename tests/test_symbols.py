@@ -470,3 +470,15 @@ def test_decl_at_picks_the_enclosing_type(tmp_path):
     assert ix.decl_at("a/O.java", 12).name == "Inner"
     assert ix.decl_at("a/O.java", 0) is None
     assert [h.name for h in ix.exact("run")] == ["run"] and ix.exact("Run") == []
+
+
+def test_loaded_rows_share_equal_text(tmp_path):
+    """같은 경로·줄·이름은 행마다 새로 만들지 않는다(이슈 #20670). 값과 순서는 그대로다."""
+    rows = [(n, "F", "src/deep/one.js", str(700 + i % 3)) for i, n in enumerate(["setValue", "getvalue"] * 5)]
+    p = tmp_path / "a.sym"
+    p.write_text("".join("\x1f".join(r) + "\n" for r in [symbols.MARK, *rows]), encoding="utf-8")
+    ix = symbols.load(str(p))
+    assert ix.rows == rows and ix.low == [r[0].lower() for r in rows]
+    for col, kinds in ((0, 2), (2, 1), (3, 3)):
+        assert len({id(r[col]) for r in ix.rows}) == kinds
+    assert all(lo is r[0] for r, lo in zip(ix.rows, ix.low) if r[0] == "getvalue")

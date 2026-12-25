@@ -13,6 +13,8 @@
   먼저 끊는다 — 그래서 백그라운드다.
 - 표시: `render_card`·`api_field`·`handle_status`.
 
+새 세션이 Claude 로 가지 않는 관제소에서는 같은 글을 그 구동기에 준다(`short_call`, 이슈 #20643). Claude 의 명령은 그대로다.
+
 요약 작업은 `issue_log` 에 아무것도 쓰지 않고 `issue.updated` 도 건드리지 않는다.
 쓰면 요약이 자기 자신을 낡게 만든다."""
 import datetime
@@ -379,6 +381,15 @@ def _run(argv, stdin_text, limit=TIMEOUT_SEC):
     return p.returncode, p.stdout, p.stderr
 
 
+def short_call(name, system, text, *, what, model, effort, limit):
+    """Claude 가 아닌 구동기로 한 번(이슈 #20643) → `parse_output` 의 칸에 `stop` 을 더한 것. `issue_triage` 도 쓴다."""
+    got = driver.get(name).short(system, text, what=what, model=model, effort=effort, timeout=limit)
+    body = (got.body or "").strip()
+    error = got.error or got.stop or ("" if body else "답이 비었다")
+    return {"state": "error" if error else "done", "body": "" if error else body, "error": error, "stop": got.stop,
+            "cost_usd": got.cost_usd, "duration_ms": got.ms}
+
+
 def _finish(sid, **fields):
     conn = tracker.connect()
     try:
@@ -443,16 +454,24 @@ def run_job(sid, iid, model, run=None):
             return
         text, basis = summary_input(snap)
         limit = claude_run.short_limit(TIMEOUT_SEC, effort)
-        run = run or functools.partial(_run, limit=limit)
         try:
-            rc, out, err = run(build_argv(model, effort), text)
-        except subprocess.TimeoutExpired as e:
-            # 계획 실측: encoding 을 줘도 TimeoutExpired.stderr 는 bytes 다.
-            rc, out, err = None, "", _as_text(e.stderr)
-        res = parse_output(rc, out, err, limit)
+            name, model, effort = driver.short_route(model, effort)
+        except (driver.DriverError, driver.Refused) as e:
+            _finish(sid, state="error", error=str(e))
+            return
+        if name == driver.CLAUDE:
+            run = run or functools.partial(_run, limit=limit)
+            try:
+                rc, out, err = run(build_argv(model, effort), text)
+            except subprocess.TimeoutExpired as e:
+                # 계획 실측: encoding 을 줘도 TimeoutExpired.stderr 는 bytes 다.
+                rc, out, err = None, "", _as_text(e.stderr)
+            res = parse_output(rc, out, err, limit)
+        else:
+            res = short_call(name, SYSTEM_PROMPT, text, what="summary", model=model, effort=effort, limit=limit)
         _finish(sid, state=res["state"], body=res["body"], error=res["error"],
                 basis=basis, cost_usd=res["cost_usd"],
-                duration_ms=res["duration_ms"])
+                duration_ms=res["duration_ms"], model=model)
     except Exception as e:  # noqa: BLE001 — 데몬 스레드의 마지막 그물
         try:
             _finish(sid, state="error",
@@ -556,15 +575,23 @@ def render_card(token, iid, back, detail_url, rows, snap, now=None):
     st = display_state(latest, now) if latest else "none"
     head_pill, inner, hint = "", [], ""
     if st == "none":
-        hint = '<span class="d">전 기록을 읽고 복기용 요약을 쓴다 · 계정 사용량 씀</span>'
         model, effort = (defaults.get_or_factory(k) for k in ("brief.model", "brief.effort"))
+        name, refused = driver.CLAUDE, ""
+        try:
+            name, model, effort = driver.short_route(model, effort)
+        except (driver.DriverError, driver.Refused) as e:
+            refused = str(e)
+        use, costs = (("계정 사용량 씀", "계정 사용량을 쓴다") if name == driver.CLAUDE else ("API 금액 듦", "API 금액이 든다"))
+        hint = ('<span class="d">지금은 요약을 부르지 못한다</span>' if refused else
+                f'<span class="d">전 기록을 읽고 복기용 요약을 쓴다 · {use}</span>')
         factory = defaults.factory()
         # 「30초 안팎」은 공장값으로 잰 말이라 다르게 골랐으면 붙이지 않는다
         took = ("30초 안팎 걸린다" if (model, effort) == (factory["brief.model"], factory["brief.effort"])
                 else "걸리는 시간은 고른 모델과 effort 에 따라 다르다")
-        inner.append('<p class="meta">이 이슈의 전 기록(메타, 본문, 결정 로그, 결정, '
+        inner.append(f'<p class="meta">{ui.esc(refused)}</p>' if refused else
+                     '<p class="meta">이 이슈의 전 기록(메타, 본문, 결정 로그, 결정, '
                      f'리포트, 첨부, 커밋, 머지 요청, 세션, 계보)을 {ui.esc(driver.label(model))} 모델이 읽고 '
-                     '복기용 요약을 쓴다. 누를 때만 돌고 계정 사용량을 쓴다.</p>')
+                     f'복기용 요약을 쓴다. 누를 때만 돌고 {costs}.</p>')
         inner.append(_start_form(token, iid, back, "edit_note", "요약설명",
                                  f"전 기록을 읽혀 복기용 요약을 쓴다 — {took}"))
     elif st == "running":

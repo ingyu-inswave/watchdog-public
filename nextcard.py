@@ -107,6 +107,8 @@ def _button(p, token, cls):
     if kind in ("relaunch", "stall"):
         import flow_view
         path, fields = flow_view.launch_target(r)
+        if r.get("launch_shut"):                # 못 띄우는 행(이슈 #20676) — 단추가 아니라 까닭이 있는 상세로 가는 글
+            return f'<a class="wf-nx-shut" href="{ui.esc(ui.addr(path))}">{ui.icon("lock")}{word}</a>'
         if not fields:
             return f'<a class="{cls}" href="{ui.esc(ui.addr(path))}">{ui.icon("play_circle")}{word}</a>'
         return (f'<form method="post" action="{ui.esc(ui.addr(path))}">' + ui.hidden("token", token) + ui.hidden("back", flow.BACK)
@@ -134,7 +136,7 @@ def render(rows, prefs, *, token, layout="state"):
     fold = f'{NAME} {n} · #{int(first["row"]["iid"])} {first["label"]}' + (f" 외 {n - 1}" if n > 1 else "")
     gx = f'<span class="wf-gx">{ui.esc(_ask_word(k))}</span>' if k else ""
     body = "".join(
-        f'<div class="wf-nx-r"><a class="wf-nx-t" href="{ui.esc(ui.addr("/issues/" + str(int(p["row"]["iid"]))))}">'
+        f'<div class="wf-nx-r{" far" if p["row"].get("launch_pc") or p["row"].get("launch_shut") else ""}"><a class="wf-nx-t" href="{ui.esc(ui.addr("/issues/" + str(int(p["row"]["iid"]))))}">'
         f'<span class="wf-nx-ti">#{int(p["row"]["iid"])} {ui.esc(p["row"].get("title") or "")}</span>'
         f'<span class="wf-nx-why">{ui.esc(p["why"])}</span></a>'
         f'{_button(p, token, "btn sm" if i == 0 else "btn sm ghost")}</div>' for i, p in enumerate(got))

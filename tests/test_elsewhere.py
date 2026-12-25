@@ -15,6 +15,7 @@ from test_mirror_read import A, B, C, Pc, far_row, here, issue, local_record, wd
 # 루트 conftest 가 발사 함수를 대역으로 바꾼다 — 진짜는 모듈 머리에서 잡아 둔다
 STOP, RESUME = dispatch.stop_session, dispatch.resume_claude
 FAR = "이 세션은 w1 에 있다 — 여기서는 볼 수만 있다"
+AWAY = "w1 에 지금 일을 시킬 수 없다 — 다리가 이어지지 않았다"         # 이 파일의 w1 에는 다리가 없다. 다리가 있는 w1 은 `test_far_acts.py` 다
 
 
 @pytest.fixture
@@ -87,7 +88,7 @@ def test_처리기는_다른_PC_의_세션이면_아무것도_안_한다(wd, con
     issue(conn, A, pc="w1")
     local_record(A)                 # 여기서 일하다 옮겨 간 세션 — 이 PC 에도 기록이 있다
     Pc("w1").live(*([far_row(A)] if alive else []), age=age)
-    want = "닿지 않는다" if age else FAR
+    want = "닿지 않는다" if age else AWAY
     for fn, payload in ((dispatch._h_stop, {"bg_id": A[:8], "if_alive": B[:8], "idle_by": work._now(120)}),
                         (dispatch._h_resume, {"session_id": A, "prompt": "글", "cwd": "/w"}),
                         (dispatch._h_code_mail, {"sid": A, "full": "전문", "short": "짧게", "meta": {}})):
@@ -99,8 +100,8 @@ def test_처리기는_다른_PC_의_세션이면_아무것도_안_한다(wd, con
 def test_감싸는_함수는_지금의_계약으로_접는다(wd, conn, quiet):  # noqa: F811
     issue(conn, A, pc="w1")
     Pc("w1").live(far_row(A))
-    assert STOP(A[:8]) == (False, FAR)
-    assert RESUME(A, "글", "/w") == (False, FAR)
+    assert STOP(A[:8]) == (False, AWAY)
+    assert RESUME(A, "글", "/w") == (False, AWAY)
     with pytest.raises(dispatch.Elsewhere):
         dispatch.post_code_mail(A, "전문", "짧게", {})
     assert [r[0] for r in conn.execute("SELECT state FROM work ORDER BY id")] == ["refused"] * 3
@@ -129,7 +130,7 @@ def test_이_PC_의_세션은_다른_PC_가_있어도_그대로_된다(wd, conn,
 
 def test_소켓_찾기는_다른_PC_를_따로_말한다(wd, conn):  # noqa: F811
     w1 = Pc("w1").live(far_row(A))
-    with pytest.raises(peersock.Elsewhere, match=FAR) as e:
+    with pytest.raises(peersock.Elsewhere, match=AWAY) as e:
         peersock.lookup(A)
     assert e.value.pc == "w1" and isinstance(e.value, peersock.RegistryError)
     w1.age(60)
@@ -143,6 +144,7 @@ def test_소켓_찾기는_다른_PC_를_따로_말한다(wd, conn):  # noqa: F81
 # ── 새로 띄우기 ────────────────────────────────────────────────────────────
 
 FAR_START = "이 이슈의 마지막 세션이 w1 에 있어 여기서 새로 띄우지 않는다 — 이어서 하려면 w1 에서 그 세션을 잇고, 여기서 따로 하려면 새 이슈로 띄워라"
+WAIT = "w1 이 닿지 않아 기다린다"        # 저절로 띄우는 문은 그 PC 에서 띄울 참이라 닿기를 기다린다
 AUTO = [by for by in launchgate._SEES if by != "hand"]
 
 
@@ -167,8 +169,8 @@ def test_다른_PC_에서_끝난_세션의_이슈는_여기서_새로_안_뜬다
     assert sessguard.check_start(conn, held, wake=True).ok      # 있는 세션을 깨우는 것은 새로 띄우기가 아니다
     for iid in (mine, fresh):
         assert _launch(conn, iid) == (True, "") and [_gate(conn, iid, by) for by in launchgate._SEES] == [None] * len(launchgate._SEES)
-    assert {by: _gate(conn, held, by) for by in AUTO} == dict.fromkeys(AUTO, FAR_START) and _gate(conn, held, "hand") is None
-    assert launchgate.live_block(conn, tracker.get(conn, held), by="event") == FAR_START
+    assert {by: _gate(conn, held, by) for by in AUTO} == dict.fromkeys(AUTO, WAIT) and _gate(conn, held, "hand") is None
+    assert launchgate.live_block(conn, tracker.get(conn, held), by="event") == WAIT
     line = launchgate.held_line(FAR_START)
     assert line == f"launch-held: {FAR_START}" and launchgate.held_why(line) == FAR_START
 
@@ -177,7 +179,7 @@ def test_닿지_않는_PC_면_모른다고_말한다(wd, conn):  # noqa: F811
     iid = issue(conn, A, pc="w1")
     Pc("w1").live(age=180)
     why = "w1 이 닿지 않는다(3분 전 값) — 그 PC 의 세션이 도는지 모른다"
-    assert sessguard.check_start(conn, iid).reason == why == _gate(conn, iid, "own")
+    assert sessguard.check_start(conn, iid).reason == why and _gate(conn, iid, "own") == WAIT
     assert launchgate.held_line(why) == f"launch-held: {why}"
 
 
@@ -187,7 +189,7 @@ def test_PC_칸이_비었어도_기록이_거기에만_있으면_안_뜬다(wd, 
     w1 = Pc("w1").live()
     assert sessguard.check_start(conn, iid).ok
     w1.record(A)
-    assert sessguard.check_start(conn, iid).reason == FAR_START == _gate(conn, iid, "queue")
+    assert sessguard.check_start(conn, iid).reason == FAR_START and _gate(conn, iid, "queue") == WAIT
     local_record(A)
     assert sessguard.check_start(conn, iid).ok and _gate(conn, iid, "queue") is None
 
@@ -259,7 +261,7 @@ def test_조정자가_다른_PC_에서_끝났으면_새_세대를_안_띄운다(
     import coord
     issue(conn, A, pc="w1")
     Pc("w1").live()
-    with pytest.raises(sessguard.RegistryError, match=FAR):
+    with pytest.raises(sessguard.RegistryError, match="w1 에 지금 일을 시킬 수 없다"):
         coord.slot_state({"sid": A, "bg_id": A[:8]}, agents_all=lambda: pytest.fail("목록을 물었다"))
 
 
@@ -303,4 +305,4 @@ def test_세션_행을_쓰는_자리는_모두_PC_를_준다():
                     and isinstance(n.func.value, ast.Name) and n.func.value.id == "tracker"):
                 seen.append(name)
                 assert any(k.arg == "pc" for k in n.keywords), f"{name}:{n.lineno}"
-    assert len(seen) == 8, seen
+    assert len(seen) == 9, seen

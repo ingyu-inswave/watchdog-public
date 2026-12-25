@@ -566,11 +566,10 @@ def test_nothing_is_built_while_the_pipe_is_full(w):
 
 # ── 산 목록 ──
 
-def test_live_rows_carry_socket_and_job(w):
-    sock = str(w.tmp / "s.sock")
+def test_live_rows_carry_socket_and_job(w, short_dir):
+    sock = str(short_dir / "s.sock")
     s = socket.socket(socket.AF_UNIX)
-    w.mp.chdir(w.tmp)               # 소켓 경로는 107자까지다 — 긴 tmp_path 를 짧은 이름으로 묶는다
-    s.bind("s.sock")
+    s.bind(sock)
     w.session(A, 11, sock=sock)
     w.session(B, 12, sock=str(w.tmp / "none.sock"))
     d = w.tmp / "jobs" / A[:8]

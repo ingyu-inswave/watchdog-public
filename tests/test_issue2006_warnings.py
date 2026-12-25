@@ -17,6 +17,7 @@ import pytest
 import batch
 import decisions
 import issues
+import merge_worker
 import tracker
 from helpers import capture_notes
 
@@ -156,6 +157,18 @@ def test_close_warns_on_unlanded_requests_and_still_closes(conn):
     assert f"큐 {failed} i{iid}-b → " in w and " failed" in w
     assert f"/merge-status --issue {iid}" in w
     assert text.splitlines()[0].startswith(f"closed #{iid}")
+
+
+@pytest.mark.parametrize("tail, warned", [("", False), (" · 보류 2/3 유지", True)])
+def test_close_tells_a_line_wait_from_a_hold(conn, tail, warned):
+    """시험 줄에서 기다리기만 하는 요청은 저절로 착지한다(이슈 #2669) — 이어 온 보류가 붙으면 지금처럼 경고한다."""
+    iid = tracker.create(conn, "줄에서 기다림", size="M")
+    rid = tracker.merge_req_create(conn, iid, f"i{iid}-a", "초록")
+    _mark(conn, rid, "approved")
+    conn.execute("UPDATE merge_request SET detail=? WHERE id=?", (merge_worker.LINE_WAIT + tail, rid))
+    conn.commit()
+    code, text = issues.handle_close_api(iid, "끝", no_report="작음", end="완료")
+    assert code == 200 and ("warn: 저절로는 착지하지 않을" in text) is warned, text
 
 
 @pytest.mark.parametrize("state", ["merged", "canceled", "waiting", "running", "approved"])

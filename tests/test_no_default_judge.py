@@ -35,6 +35,8 @@ READ_OK = {
     # 머지 줄 — 요청 행의 빈 저장소 칸은 기본 저장소다(`repo` 컬럼 전 행은 전부 그 저장소였다)
     ("merge_queue.py", "<module>"): "머지 줄: `PUSH_REPO` — push 기준선의 저장소",
     ("merge_queue.py", "_repo_of"): "머지 줄: 요청 행의 빈 저장소 칸",
+    ("linestate.py", "_terms"): "머지 줄: 자리 없는 요청이 설 저장소의 정지·머지 뒤 작업을 볼 때 빈 저장소 칸",
+    ("linestate.py", "_ride"): "머지 줄: 함께 갈 요청을 고를 때 진 요청의 빈 저장소 칸",
     ("merge_halts.py", "_key"): "머지 줄: 요청 행의 빈 저장소 칸(merge_queue._repo_of 와 같은 규칙, 순환 import 를 피해 따로 둔다)",
     ("merge_queue.py", "handle_request_api"): "머지 줄: 요청 등록의 저장소 기본",
     ("merge_queue.py", "handle_resume"): "머지 줄: 정지 풀기의 저장소 기본",
@@ -58,6 +60,7 @@ READ_OK = {
     ("merge_worker.py", "settle_uncertain"): "머지 줄: 불확실한 머지 일의 저장소 칸",
     ("merge_worker.py", "_measure"): "머지 줄: 머지 일의 저장소 선언",
     ("linepump.py", "_useless"): "머지 줄: 불확실한 머지 일의 저장소 칸(`merge_worker.settle_uncertain` 과 같은 규칙)",
+    ("pccode.py", "<module>"): "설정 나르기: 작업자 PC 의 site.toml 에 이 칸을 그대로 옮긴다 — 값을 보고 정하는 것이 없다",
     ("updateinfo.py", "history_author"): "머지 줄: 업데이트 기록이 머지된 요청 행을 관제소 저장소로 거른다 — 빈 저장소 칸은 기본 저장소(`merge_queue._repo_of` 와 같은 규칙)",
 }
 

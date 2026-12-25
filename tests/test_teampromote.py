@@ -655,6 +655,20 @@ def test_announce_live_results(tmp_path, monkeypatch, srv, registry):
 
 
 
+def test_announce_live_leaves_paths_for_the_far_pc(tmp_path, monkeypatch, srv, registry):
+    """다른 PC 의 세션에는 자리표시를 채우지 않은 글을 넣는다 — 거기서 제 자리로 채운다(이슈 #20676)."""
+    import batch
+    conn, iid, new, _posted = _live_promoted(tmp_path, monkeypatch, srv)
+    try:
+        got = []
+        monkeypatch.setattr(batch, "_post_live", lambda live, text: got.append(text) or False)
+        teampromote.announce_live(conn, iid, new, LIVE_ROWS)
+        teampromote.announce_live(conn, iid, new, [dict(LIVE_ROWS[0], pc="w1", lost="", cwd="", kind="bg")])
+        assert len(got) == 2 and "{wd_bin}" not in got[0] and "{wd_bin}/commit-renumber" in got[1], got
+    finally:
+        conn.close()
+
+
 def test_last_launch_skips_attach_sourced_promote_rows(tmp_path, monkeypatch, srv, registry):
     """붙인 세션에서 온 복사 행은 발사 옵션이 아니다 — 발사분이 없는 이슈는 새 번호에서도 {}(결정 580.6)."""
     import batch
@@ -729,6 +743,104 @@ def test_promote_keeps_assignee_when_set(tmp_path, monkeypatch, srv, registry):
         assert tracker.get(conn, new)["assignee"] == "bob"
     finally:
         conn.close()
+
+# ── 다른 PC 를 기다리며 맡겨 둔 것(이슈 #20676) ─────────────────────────────────
+
+def _parked(tmp_path, monkeypatch, srv):
+    """닿지 않는 w1 의 세션에 갈 답 하나와 요청 답 하나를 맡겨 둔 쌓인 이슈 → (conn, 옛 번호, 결정, 세션에 넣은 글 목록)."""
+    import batch
+    import farwait
+    import sessguard
+    conn = _console(tmp_path, monkeypatch, srv)
+    iid, ids = _piled(conn)
+    did = ids["decision"][0]
+    tracker.add_session(conn, iid, "t", claude_sid="sid-1", bg_id="b1", model="opus", effort="high")
+    farwait.put(conn, iid, pc="w1", why="w1 이 닿지 않는다", at="2026-12-25T09:00:00", dids=[did], asks=[5001])
+    posted = []
+    monkeypatch.setattr(teampromote, "_registry_quiet", lambda: [])
+    monkeypatch.setattr(batch, "_pc_still", lambda *a: ("", ""))
+    monkeypatch.setattr(batch, "_again_ask", lambda c, i, a, at: posted.append((i, a)) or "delivered")
+    monkeypatch.setattr(sessguard, "away_why", lambda pc: "")
+    monkeypatch.setattr(batch, "_decision_live_session",
+                        lambda c, i, only=None: {"bg": "b1", "sid": "sid-1", "sock": "/x.sock", "status": "idle"}
+                        if c.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND bg_id='b1'", (i,)).fetchone() else None)
+    monkeypatch.setattr(batch, "_post_live", lambda live, text: posted.append((live["sock"], text)) or False)
+    return conn, iid, did, posted
+
+
+def test_promote_carries_what_waits_for_another_pc(tmp_path, monkeypatch, srv, registry):
+    import batch
+    import farwait
+    conn, iid, did, posted = _parked(tmp_path, monkeypatch, srv)
+    try:
+        new = teampromote.promote(conn, iid)
+        got = farwait.read(conn, new)
+        assert list(got.dids) == [str(teampromote._mapped(conn, "decision", did))] and list(got.asks) == ["5001"]
+        assert farwait.read(conn, iid) is None and tracker.WAIT_PC_TAG in tracker.get(conn, new)["tags"]
+        assert teampromote.promote(conn, iid) == new and teampromote.rescan_recent(conn) == 0      # 다시 돌아도 하나다
+        batch.resume_on_acct()
+        batch.resume_on_acct()
+        assert len(posted) == 2 and f"{new}.1 " in posted[0][1] and posted[1] == (new, 5001)
+        assert tracker.WAIT_PC_TAG not in tracker.get(conn, new)["tags"]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("sent", [True, False])
+def test_promote_while_a_batch_delivers_does_not_send_twice(tmp_path, monkeypatch, srv, registry, sent):
+    """배치가 옛 번호로 집은 채 올렸다 — 이미 넣은 답은 다시 안 가고, 못 넣은 답은 집은 때가 지난 뒤 한 번 간다."""
+    import batch
+    import farwait
+    conn, iid, did, posted = _parked(tmp_path, monkeypatch, srv)
+    try:
+        held = farwait.take(conn, iid)
+        text = batch._decision_answer_text(conn, iid, 0, [did])
+        new = teampromote.promote(conn, iid)
+        if sent:
+            conn.execute("INSERT INTO work(executor_id,kind,payload,state,created,updated) VALUES('local','chat',?,'done',?,?)",
+                         (json.dumps({"text": text}), held.taken["at"], held.taken["at"]))
+            conn.commit()
+        farwait.done(conn, iid, dids=[did])                                       # 옛 번호는 이미 봉해졌다
+        batch.resume_on_acct()
+        assert posted == []                                                       # 아직 다른 배치의 것이다
+        monkeypatch.setattr(farwait, "TAKE_SEC", -1)
+        batch.resume_on_acct()
+        batch.resume_on_acct()
+        assert [p for p in posted if p[0] == "/x.sock"] == ([] if sent else [("/x.sock", batch._decision_answer_text(
+            conn, new, 0, [teampromote._mapped(conn, "decision", did)]))])
+    finally:
+        conn.close()
+
+
+def test_promote_does_not_revive_what_was_dropped_before(tmp_path, monkeypatch, srv, registry):
+    """닫을 때는 표식만 떨어지고 사건이 남는다 — 다시 열어 올려도 옛 답은 안 간다."""
+    import farwait
+    conn, iid, _did, posted = _parked(tmp_path, monkeypatch, srv)
+    try:
+        tracker.update(conn, iid, state="done")
+        tracker.update(conn, iid, state="open")
+        new = teampromote.promote(conn, iid)
+        assert farwait.read(conn, new) is None and tracker.WAIT_PC_TAG not in tracker.get(conn, new)["tags"] and posted == []
+    finally:
+        conn.close()
+
+
+def test_rescan_carries_a_late_decision_answer(tmp_path, monkeypatch, srv, registry):
+    """짝이 늦게 생긴 결정의 답은 동기화 바퀴가 마저 옮긴다."""
+    import farwait
+    conn, iid, did, _posted = _parked(tmp_path, monkeypatch, srv)
+    try:
+        real = teampromote._mapped
+        with monkeypatch.context() as m:
+            m.setattr(teampromote, "_mapped", lambda c, kind, old: None if kind == "decision" else real(c, kind, old))
+            m.setattr(teampromote, "resend_stragglers", lambda *a: 0)
+            new = teampromote.promote(conn, iid)
+        assert farwait.read(conn, new).dids == {}
+        teampromote.rescan_recent(conn)
+        assert list(farwait.read(conn, new).dids) == [str(real(conn, "decision", did))]
+    finally:
+        conn.close()
+
 
 # ── bin/issue promote ────────────────────────────────────────────────
 

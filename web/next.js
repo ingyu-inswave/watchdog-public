@@ -105,6 +105,11 @@
      보관)은 엔진 `defer` 가 행을 접고 10초 뒤에 보낸다 — 그 안의 되돌리기면 아무것도 안 보낸다. */
   var STALL={resume:{label:'다시 띄우기',icon:'play_arrow',cls:'go',word:'다시 띄우기 — 10초 뒤 다음 회차를 띄운다'},
              archive:{label:'보관',icon:'inventory_2',cls:'put',word:'보관한다'}};
+  /* 다른 PC 에 뜰 행이면 밀기의 글도 그 PC 를 말한다 — 폼의 `pc` 칸이 그 이름이다(이슈 #20676) */
+  function atPc(a,f){
+    var p=a&&f&&f.querySelector('input[name="pc"]');
+    return p&&p.value?{label:p.value+' 에 '+a.label,icon:a.icon,cls:a.cls,word:p.value+' 에 '+a.word}:a;
+  }
   S.bind('.nw-todo','.rp-row[data-swipe-l],.rp-row[data-swipe-r]',function(row,dir){
     var name=row.getAttribute(dir==='l'?'data-swipe-l':'data-swipe-r');
     if(name==='seen'){
@@ -112,6 +117,7 @@
       return {label:'봤음',icon:'visibility',cls:'go',run:function(){seen(f);}};
     }
     var a=STALL[name],g=a?row.querySelector('form[data-sw="'+name+'"]'):null;if(!g)return null;
+    a=atPc(a,g);
     return {label:a.label,icon:a.icon,cls:a.cls,run:function(){stall(row,g,name,a);}};
   });
   function stall(row,f,name,a){

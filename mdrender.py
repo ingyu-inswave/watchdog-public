@@ -27,6 +27,10 @@ _MD_ANCHOR_RE = re.compile(r"\[([^\]]+)\]\((#[^)\s]+)\)")
 # 정한다. 글 칸은 인라인 코드를 품을 수 있다(`[`이름`](경로)` — 문서가 파일 이름을 코드 글씨로 쓴다). 맨 앞이 `#`·`/` 이거나
 # 주소 꼴(`이름:`)인 행선지는 이 규칙이 아니다.
 _MD_REL_RE = re.compile(r"\[([^\]]+)\]\(((?![#/])(?![A-Za-z][A-Za-z0-9+.-]*:)[^)\s]+)\)")
+# 세 링크 꼴마다 (글 칸이 끝나는 자리 `](…` 의 머리, 위 정규식) — `_sub_links` 가 머리부터 찾는다
+_LINKS = _HTTP, _ANCHOR, _REL = tuple((re.compile(r"\]\(" + head), rx) for head, rx in (
+    ("https?://", _MD_LINK_RE), ("#", _MD_ANCHOR_RE), (r"(?![#/])(?![A-Za-z][A-Za-z0-9+.-]*:)", _MD_REL_RE)))
+_LINK_STOP_RE = re.compile(r"[)\s]")
 # 머리글 줄(줄 앞뒤 공백을 걷은 뒤 본다). 공개 이름 — 절 가르기(`docsections.md_headings`)가 같은 판정을 쓴다.
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)")
 # 줄 전체가 주석 **하나**인 줄(#760 G2-4) — `<!-- a --> 글 <!-- b -->` 처럼 사이에
@@ -40,14 +44,35 @@ def is_marker_line(line):
     return bool(_MD_COMMENT_LINE_RE.match((line or "").strip()))
 
 
+def _sub_links(link, repl, s):
+    """`rx.sub(repl, s)` 와 같은 글을 글 길이에 비례하는 시간에 낸다(이슈 #20643).
+
+    그 정규식은 `[` 마다 다음 `]` 까지, 닫는 괄호가 없으면 끝까지 다시 읽어 `[` 만 이은 글에 길이의 제곱이 걸린다. 여기서는 `](` 머리를
+    찾은 뒤 글 칸의 처음(앞 `]` 뒤의 첫 `[`)과 닫는 괄호를 확인하고, 맞을 자리에서만 정규식을 부른다."""
+    head, rx = link
+    out, end, stop = [], 0, -1             # end: 앞 링크의 끝, stop: 다음 `)`·빈칸(지나가기 전까지 다시 찾지 않는다)
+    for m in head.finditer(s):
+        p = m.start()
+        at = s.find("[", max(end, s.rfind("]", end, p) + 1), p - 1) if p > end else -1     # 글 칸은 한 글자 이상이다
+        if at < 0:
+            continue
+        if stop < m.end():
+            hit = _LINK_STOP_RE.search(s, m.end())
+            stop = hit.start() if hit else len(s)
+        got = rx.match(s, at) if stop > m.end() and s[stop:stop + 1] == ")" else None
+        if got:
+            out += s[end:at], repl(got)
+            end = got.end()
+    return "".join(out) + s[end:] if out else s
+
+
 def _md_inline(escaped, email=False, local=False):
     # 코드 조각 안의 `*` 는 예시 글자다 — 굵게·기울임을 거는 동안 빼 두었다가 되돌린다(이슈 #20455). 조각 단위로 쪼개지
     # 않는 까닭은 `**글 `이름` 글**` 처럼 코드를 감싼 굵게가 그대로 서야 해서다.
     escaped = _MD_CODE_RE.sub(lambda m: f"<code>{m[1].replace('*', _STAR)}</code>", escaped)
     escaped = _MD_BOLD_RE.sub(r"<b>\1</b>", escaped)
     escaped = _MD_ITAL_RE.sub(r"<i>\1</i>", escaped).replace(_STAR, "*")
-    escaped = _MD_LINK_RE.sub(
-        r'<a href="\2" target="_blank" rel="noopener">\1</a>', escaped)
+    escaped = _sub_links(_HTTP, lambda m: m.expand(r'<a href="\2" target="_blank" rel="noopener">\1</a>'), escaped)
     if local:
         # 인라인 코드 안의 `[글](#닻)` 은 예시 글자라 링크로 걸지 않는다(#1619 리뷰 Minor 2). 글 칸 안의 코드는 받는다
         # (`[`이름`](#닻)`, 이슈 #20234) — 그래서 코드 조각으로 쪼개지 않고 맞은 자리가 코드 안인지를 본다.
@@ -66,9 +91,9 @@ def _md_inline(escaped, email=False, local=False):
             href = None if in_code(m) else rel(html.unescape(m.group(2)))
             return f'<a href="{ui.esc(ui.addr(href))}">{m.group(1)}</a>' if href else m.group(0)
         if not bare:
-            escaped = _MD_ANCHOR_RE.sub(anchor, escaped)
+            escaped = _sub_links(_ANCHOR, anchor, escaped)
         if rel is not None:
-            escaped = _MD_REL_RE.sub(relative, escaped)
+            escaped = _sub_links(_REL, relative, escaped)
     # 맨 URL·실재 경로를 새 창 링크로(이슈 #1638) — `[글](주소)`·`[글](#닻)` 앵커 안은 건드리지 않는다. 메일엔 걸지 않는다:
     # 경로 링크는 콘솔 안 상대 주소라 메일에선 갈 곳이 없고, 메일 본문은 종전과 글자 하나까지 같아야 한다.
     return escaped if email else textlinks.html(escaped)
@@ -142,8 +167,14 @@ md_cells = _md_cells
 md_is_sep = _md_is_sep
 
 
-def _md_table(lines, i, email, local=False):
-    """lines[i] 가 머리행, lines[i+1] 이 구분행. (html, 다음 인덱스) 를 낸다."""
+MD_PAD_MAX = 20_000      # 글 하나의 표들이 머리행에 맞추느라 채우는 빈 칸의 합. 넘기는 행부터는 표가 아니다
+
+
+def _md_table(lines, i, email, local=False, pad=None):
+    """lines[i] 가 머리행, lines[i+1] 이 구분행. (html, 다음 인덱스) 를 낸다.
+
+    `pad` 는 [더 채울 수 있는 빈 칸 수]다(글 하나가 나눠 쓴다). 머리행의 칸은 두 글자, 빈 행도 두 글자라 상한이 없으면 짧은 글이 수억 칸이
+    된다(이슈 #20643)."""
     head = _md_cells(lines[i])
     aligns = [_md_align(c) for c in _md_cells(lines[i + 1])]
     j = i + 2
@@ -153,7 +184,13 @@ def _md_table(lines, i, email, local=False):
         if (not s or "|" not in s or s.startswith("```")
                 or _MD_BLOCK_START_RE.match(s)):
             break
-        body.append(_md_cells(lines[j]))
+        row = _md_cells(lines[j])
+        short = max(0, len(head) - len(row))
+        if pad is not None:
+            if short > pad[0]:
+                break
+            pad[0] -= short
+        body.append(row)
         j += 1
 
     def cell(tag, text, idx):
@@ -181,6 +218,7 @@ def _md_table(lines, i, email, local=False):
     return (inner if email else f'<div class="mdt">{inner}</div>'), j
 
 
+@textlinks.one_text()
 def md_html(text, email=False, anchors=None, fence=None, links=None, line_ids=False):
     """markdown 부분집합 — 펜스·헤딩·목록·인용·수평선·표·인라인. 줄 전체가
     HTML 주석인 줄은 안 그린다(펜스 안은 그대로 글자다).
@@ -222,6 +260,7 @@ def md_html(text, email=False, anchors=None, fence=None, links=None, line_ids=Fa
     in_code, code_buf = False, []
     code_raw, code_lang = [], ""      # fence 고리용 — escape 하지 않은 원문 줄(escape 한 줄을 되돌리지 않는다)
 
+    pad = [MD_PAD_MAX]
     pend = 1          # 아직 줄 닻을 안 단 다음 줄 번호(`line_ids`)
     para_last = 0     # 지금 쌓는 문단의 마지막 줄 번호
 
@@ -299,7 +338,7 @@ def md_html(text, email=False, anchors=None, fence=None, links=None, line_ids=Fa
         if "|" in s and i < len(lines) and _md_is_sep(lines[i]):
             flush_para()
             close_lists()
-            tbl, i = _md_table(lines, i - 1, email, local)
+            tbl, i = _md_table(lines, i - 1, email, local, pad)
             out.append(claim(i) + tbl)
             continue
         m = HEADING_RE.match(s)

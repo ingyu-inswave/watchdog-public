@@ -7,9 +7,13 @@
 지키는 것:
 - 연결 하나에 요청 하나. 길이는 `Content-Length` 하나로만 받고, 같은 머리말이 두 번 오거나 `Transfer-Encoding` 이 오면 거절한다.
 - 상자가 보낸 머리말 가운데 읽는 것은 `Content-Type`·`Content-Length`·`X-Watchdog-Src`(명령 이름만)뿐이고, 그대로 옮기는 것은 없다.
-- 다른 주소로 넘기는 응답은 따라가지 않는다. 따라가면 키와 토큰이 그 주소로 간다. `Location`·`Set-Cookie` 는 상자에 주지 않는다.
+- 다른 주소로 넘기는 응답은 따라가지 않는다. 따라가면 키와 토큰이 그 주소로 간다. `Location`·`Set-Cookie` 는 상자에 주지 않는다(새 이슈만 그 주소에서 번호를
+  뽑아 `added=<번호>` 로 적는다).
 - 콘솔의 화면(HTML)은 옮기지 않는다. 폼마다 쓰기 토큰이 들어 있어, 명령이 읽는 사유 글만 뽑아 준다.
-- 모델 응답의 본문은 기록하지 않는다. 장부(`ar_ledger`)에 남는 것은 숫자와 이름뿐이다. 추론 서버로 떠난 부름은 어떻게 끝나든 한 줄이다."""
+- 모델 응답의 본문은 기록하지 않는다. 장부(`ar_ledger`)에 남는 것은 숫자와 이름뿐이다. 추론 서버로 떠난 부름은 어떻게 끝나든 한 줄이다.
+
+추론 서버에 닿는 손(`dial`·`post`·`unfit`·`call_row`)은 상자를 거치지 않는 짧은 부름(`ar_short`, 이슈 #20643)도 쓴다. 키를 붙이는 자리는
+`post` 하나다."""
 import copy
 import datetime
 import html
@@ -335,6 +339,54 @@ def _gen(v, key):
     return v
 
 
+# ── 추론 서버에 닿기(짧은 부름도 쓴다) ───────────────────────────────────
+
+def now_utc():
+    """장부의 `at`."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def dial(place):
+    """그 곳으로 이은 연결. 못 이으면 던지고 소켓을 남기지 않는다."""
+    import ssl
+    base = place.base_url
+    up = _connection(base, CONNECT_SEC, ssl.create_default_context() if base.lower().startswith("https:") else None)
+    try:
+        up.connect()
+    except BaseException:
+        up.close()
+        raise
+    return up
+
+
+def post(up, place, body, accept="application/json"):
+    """`dial` 한 연결로 대화 요청 하나를 보내고 응답의 머리까지 받는다. 키는 여기서만 붙는다."""
+    h = {"Content-Type": "application/json", "Accept": accept, "Accept-Encoding": "identity",
+         "User-Agent": "watchdog-apirun", "Connection": "close"}
+    if place.key:
+        h["Authorization"] = "Bearer " + place.key
+    up.request("POST", urllib.parse.urlsplit(place.base_url.rstrip("/")).path + "/chat/completions", body, h)
+    return up.getresponse()
+
+
+def unfit(a):
+    """이 응답의 본문을 읽지 않는 까닭, 없으면 빈 글."""
+    if 300 <= a.status < 400:
+        return "추론 서버가 다른 주소로 넘겼다. 키가 새지 않게 따라가지 않는다"
+    if (a.getheader("Content-Encoding") or "identity").lower() != "identity":
+        return "추론 서버가 압축한 답을 보냈다"
+    return ""
+
+
+def call_row(place, model_name, *, sid, at, code, sec, use, end, gen):
+    """장부의 한 줄. 금액은 지금의 단가로 정해 적는다."""
+    usd, src, why = ar_ledger.price(use, place.price, end)
+    name, _, model = model_name.partition("/")
+    return {"at": at, "sid": sid, "place": name, "model": model, "sec": round(sec, 2), "code": code,
+            "tok_in": use.get("in"), "tok_cached": use.get("cached"), "tok_out": use.get("out"),
+            "usd": usd, "src": src, "why": why, "gen": gen}
+
+
 # ── 중계 ─────────────────────────────────────────────────────────────────
 
 class Relay:
@@ -554,6 +606,7 @@ class Relay:
             a = up.getresponse()
             data = a.read(REPLY_MAX + 1)
             code, ctype = a.status, (a.getheader("Content-Type") or "").split(";")[0].strip().lower()
+            where = a.getheader("Location") or ""
         except (OSError, http.client.HTTPException, ValueError):
             raise Refuse(502, "관제소에 닿지 못했다 — 쓰기였다면 됐는지 먼저 확인한다") from None
         finally:
@@ -563,6 +616,11 @@ class Relay:
             raise Refuse(502, "관제소의 답이 너무 크다")
         if 300 <= code < 400 and call.done302:
             code, data, ctype = 200, b"ok", "text/plain"
+        if 300 <= code < 400 and call.added:
+            made = re.search(r"[?&]added=([0-9]{1,12})(?![0-9])", where)
+            if not made:
+                raise Refuse(502, "관제소가 새 번호를 알려 주지 않았다 — 만들어졌는지 사람에게 확인한다")
+            code, data, ctype = 200, f"added={made.group(1)}\n".encode(), "text/plain"
         if ctype == "text/html":
             data = reason_html(data.decode("utf-8", "replace")).encode("utf-8")
         elif ctype not in ("application/json", "text/plain"):
@@ -574,7 +632,6 @@ class Relay:
 
     def _model(self, conn, raw, minor):
         import ar_conf
-        import ssl
         try:
             place, model = ar_conf.resolve(self.model_name)
         except ar_conf.ConfError as e:
@@ -586,24 +643,18 @@ class Relay:
         except Refuse as e:
             return _error(conn, e.code, e.why)
         del raw
-        h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "Accept-Encoding": "identity",
-             "User-Agent": "watchdog-apirun", "Connection": "close"}
-        if place.key:
-            h["Authorization"] = "Bearer " + place.key
         t0, code, why, ok = time.monotonic(), 502, "", False
         at, tap, gen = None, None, ""       # `at` 이 서면 추론 서버로 떠난 것이다. 그 뒤의 모든 끝이 장부 한 줄이다
-        base, up, watch = place.base_url.rstrip("/"), None, None
+        up = watch = None
         try:
             try:
-                up = _connection(base, CONNECT_SEC, ssl.create_default_context() if base.lower().startswith("https:") else None)
-                up.connect()
+                up = dial(place)
                 watch = _Watch(conn, up.sock)   # 상자가 끊으면 추론 서버와의 연결도 끊는다 — 안 끊으면 답을 끝까지 만들어 값을 치른다
                 up.sock.settimeout(MODEL_IDLE_SEC)
-                at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                at = now_utc()
                 with self._lock:
                     self._calls += 1
-                up.request("POST", urllib.parse.urlsplit(base).path + "/chat/completions", body, h)
-                a = up.getresponse()
+                a = post(up, place, body, "application/json, text/event-stream")
             except (OSError, http.client.HTTPException, ValueError) as e:
                 if watch is not None and watch.gone:
                     code = 499
@@ -612,12 +663,9 @@ class Relay:
                 return _error(conn, 502, why)
             code = a.status
             gen = _gen(a.getheader("X-Generation-Id"), place.key)
-            if 300 <= code < 400:
+            if bad := unfit(a):
                 code = 502
-                return _error(conn, 502, "추론 서버가 다른 주소로 넘겼다. 키가 새지 않게 따라가지 않는다")
-            if (a.getheader("Content-Encoding") or "identity").lower() != "identity":
-                code = 502
-                return _error(conn, 502, "추론 서버가 압축한 답을 보냈다")
+                return _error(conn, 502, bad)
             kind = (a.getheader("Content-Type") or "").split(";")[0].strip().lower()
             if code >= 400:
                 data = scrub(a.read(ERROR_MAX), place.key)
@@ -679,14 +727,9 @@ class Relay:
                 self._bad = (self._bad[0] + 1, why or f"추론 서버가 HTTP {code} 로 답했다")
 
     def _record(self, place, at, code, sec, use, end, gen):
-        """장부에 한 줄을 맡긴다. 금액은 지금의 단가로 정해 적는다."""
-        if self.ledger is None:
-            return
-        usd, src, why = ar_ledger.price(use, place.price, end)
-        name, _, model = self.model_name.partition("/")
-        self.ledger.hold({"at": at, "sid": self.sid, "place": name, "model": model, "sec": round(sec, 2), "code": code,
-                          "tok_in": use.get("in"), "tok_cached": use.get("cached"), "tok_out": use.get("out"),
-                          "usd": usd, "src": src, "why": why, "gen": gen})
+        """장부에 한 줄을 맡긴다."""
+        if self.ledger is not None:
+            self.ledger.hold(call_row(place, self.model_name, sid=self.sid, at=at, code=code, sec=sec, use=use, end=end, gen=gen))
 
 
 class _Watch:

@@ -194,7 +194,7 @@ def test_stop_form_resubmits_the_launch_form_but_not_pf_force(setup):
     form = _form(token="T", prompt="내 프롬프트", prompt_base="ab" * 32, mode="design", model="sonnet",
                  effort="high",
                  perm_mode="plan", skip_perms="1", auto_next="1", notify="1", ctx_max="55",
-                 back="/issues?state=open", pf_force="1")
+                 back="/issues?state=open", pf_force="1", pc="-", prompt_raw="1", to_places="1")
     assert set(issues._LAUNCH_FORM_KEYS) <= set(form)     # 키가 늘면 이 입력도 늘려야 한다
     code, page, loc = issues.handle_session_launch(iid, form)
     assert f'action="/issues/{iid}/session"' in page

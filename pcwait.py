@@ -48,12 +48,18 @@ def doing(w):
 
 
 _GATE = re.compile(r"\S가 (\S+ 자리 기다림(?: · \d+분)?)")
+# 시험 줄이 켜진 까닭(이슈 #2669) — 「…가 시험 줄 4번째 · 11분째」. 폰은 이슈 행의 폰 꼴(「시험 4번째 · …」)로 줄인다
+_PLACE = re.compile(r"\S가 시험 (?:줄 (\d+번째)|(줄 멈춤))( · (?:방금|(?:\d+시간 ?)?(?:\d+분)?째))?")
 
 
 def gate_words(text):
-    """「EdgeSquare 배치 게이트가 lg 자리 기다림 · 3분」(`codestage._push`)에서 「lg 자리 기다림 · 3분」 — 그 꼴이 아니면 빈 글."""
+    """「EdgeSquare 배치 게이트가 lg 자리 기다림 · 3분」(`codestage._push`)에서 「lg 자리 기다림 · 3분」, 시험 줄의 것이면 「시험 4번째 ·
+    11분째」 — 둘 다 아니면 빈 글."""
     m = _GATE.search(text or "")
-    return m.group(1) if m else ""
+    if m:
+        return m.group(1)
+    m = _PLACE.search(text or "")
+    return f"시험 {m[1] or m[2]}{m[3] or ''}" if m else ""
 
 
 def _longest(ws):

@@ -49,6 +49,12 @@ blob 이 파일과 같다. 전환기라 옛 방식(브랜치가 추적 중이고
 이름·모델·effort 승계, 관제소 기록, 늦춘 정지는 같은 길이다. 관제소가 없거나 세션 id 가 없으면 rc 2, 거절이거나 답에 발사문·폴더가
 없으면(옛 관제소) rc 4 이고 아무것도 안 띄운다. 거꾸로 조수가 `--ledger` 없이 부르면 관제소가 거절한다.
 
+**API 구동기의 상자(이슈 #20643).** 환경변수 `WATCHDOG_DRIVER` 가 `api` 면 이 명령은 새 세션을 띄우지 않는다 — 상자 안에는 띄울 길이
+없다. 여기서 재는 것(저장한 인계문, 커밋 안 한 것 없음, 이름 있는 브랜치)을 재고 `relay-guard heir <주 이슈>` 를 한 번 부르면 관제소가
+허가, 띄우기, 기록, 늦춘 정지를 한 요청에 한다(`relay_box`). 다음 세션의 클론에는 커밋한 것만 건너가므로 커밋하지 않은 것이 있으면 rc 2 다.
+모델, effort, 폴더는 옛 세션의 것이고 이름은 관제소가 지어 `--model`·`--effort`·`--name`·`--ledger`·`--no-stop`·`--delay` 는 받지 않는다. 답을 못 들었으면 다시 부른다 —
+이미 뜬 세션이 있으면 관제소가 그것을 알려 준다. `save`·`measure`·`check` 는 상자에서도 같다.
+
 **판(이슈 #1136).** 인계문은 브랜치에 커밋하지 않는다 — 인계 전용 커밋이 --no-ff 머지로 팀 develop
 이력에 쌓였다. 살아남기(워크트리 삭제·reset 뒤에도 남는 것)는 공용 git 디렉터리의 ref 가 맡는다:
 `refs/handoff/<브랜치>` 의 판 하나가 `git commit-tree` 커밋 하나다(트리는 `HANDOFF.md` 한 항목,
@@ -131,6 +137,7 @@ CLAUDE = os.environ.get("HANDOFF_RELAY_CLAUDE") or shutil.which("claude") \
 # 늦춘 정지는 그 CLI 가 부르는 `POST /api/issues/<N>/relay` 가 한다(관제소 DB 는 관제소만 연다).
 GUARD_CLI = os.path.join(_TREE, "bin", "relay-guard") if _TREE else ""
 GUARD_TIMEOUT_SEC = 20
+RELAY_KEPT = 3          # `relay-guard relay` 가 못 닿아 기록을 남겼다 — 다음 훅이나 명령이 다시 보낸다(이슈 #20676)
 
 
 # ---------------------------------------------------------------- 순수 함수
@@ -1305,7 +1312,7 @@ def guard_permit(old_id, run=None, ledger=0):
 
 def console_relay(iid, old_id, *, run=None, old_sid="", new_id="", delay=STOP_DELAY_SEC, stop=False):
     """`bin/relay-guard relay <N> …` 한 번 — (됐나, 관제소가 준 줄 목록 또는 사유). `N` 은 주 이슈(묶인 이슈가
-    없으면 0). `new_id` 는 여기서 띄운 새 세대다."""
+    없으면 0). `new_id` 는 여기서 띄운 새 세대다. 못 닿아 기록을 남겨 뒀으면(`RELAY_KEPT`) 됐나가 None 이다."""
     args = ["relay", str(int(iid)), "--old-id8", old_id, "--delay", str(max(0, int(delay)))]
     for flag, val in (("--old-sid", old_sid), ("--new-id8", new_id)):
         if val:
@@ -1315,7 +1322,7 @@ def console_relay(iid, old_id, *, run=None, old_sid="", new_id="", delay=STOP_DE
     rc, out, said = _ask_guard(args, run or subprocess.run)
     if rc == 0:
         return True, [ln for ln in out.splitlines() if ln.strip()]
-    return False, said or f"관제소 답 없음(rc={rc})"
+    return None if rc == RELAY_KEPT else False, said or f"관제소 답 없음(rc={rc})"
 
 
 def _line_value(lines, head):
@@ -1344,6 +1351,130 @@ def append_log(line, path=LOG_PATH):
     stamp = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with open(path, "a", encoding="utf-8") as f:
         f.write(f"{stamp} {line}\n")
+
+
+# ---------------------------------------------------------------- API 구동기의 상자 안(이슈 #20643)
+
+HANDOFF_MAX = 64 * 1024         # 건네는 인계문의 상한(바이트). 콘솔이 같은 값으로 다시 잰다(`issues.HEIR_MAX`)
+HEIR_TIMEOUT_SEC = 140          # 관제소가 가져오기와 클론까지 하는 한 번의 부름. `relay-guard heir` 의 시한보다 길다
+
+
+def in_box(env=None):
+    return (os.environ if env is None else env).get("WATCHDOG_DRIVER", "") == "api"
+
+
+def box_refusal(a):
+    """상자에서 못 쓰는 옵션 → 거부 사유 또는 "". 값은 관제소가 옛 세션의 것을 쓴다."""
+    if a.ledger is not None:
+        return "--ledger 는 조수만 쓴다. 조수는 이 상자에서 돌지 않는다"
+    if a.model or a.effort:
+        return "--model·--effort 는 상자에서 못 쓴다. 다음 세션은 이 세션의 모델과 effort 로 뜬다"
+    if a.name:
+        return "--name 은 상자에서 못 쓴다. 다음 세션의 이름은 관제소가 이슈 제목으로 짓는다"
+    if a.no_stop or a.delay != STOP_DELAY_SEC:
+        return "--no-stop·--delay 는 상자에서 못 쓴다. 다음 세션이 뜨면 이 세션은 관제소가 멈춘다"
+    return ""
+
+
+def box_name(env=None):
+    """이 세션의 이름. 상자에는 잡 기록이 없어 감독이 적어 준 파일에서 읽는다. 없으면 ''."""
+    path = (os.environ if env is None else env).get("WATCHDOG_NAME_FILE", "")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return " ".join(f.read().split())[:200]
+    except (OSError, ValueError):
+        return ""
+
+
+def box_state(cwd):
+    """건너갈 것을 잰다 → (거부 사유, {"cwd", "branch", "head", "handoff"}). 다음 세션의 클론에는 커밋한 것만 있다."""
+    rc, top = _git(cwd, "rev-parse", "--show-toplevel")
+    if rc != 0 or not top:
+        return f"git 저장소가 아니다: {cwd}. 커밋으로 넘길 것이 없다", {}
+    branch = _branch(top)
+    if not branch:
+        return "떨어진 HEAD 다. `git switch -c <이름>` 으로 브랜치를 만들고 다시 저장한 뒤 부른다", {}
+    ok, why = handoff_gate(top)
+    if not ok:
+        return f"{top}/{HANDOFF_FILE} {why}. 먼저 `handoff-relay save` 를 실행하라", {}
+    _exists, tracked, clean = handoff_status(top)
+    if tracked and not clean:
+        return f"이 브랜치는 {HANDOFF_FILE} 를 추적하고 있고 고친 것이 커밋되지 않았다. 커밋하거나 추적을 푼다(`git rm --cached`)", {}
+    n = _dirty_count(top)
+    if n is None:
+        return "작업트리의 상태를 못 읽었다", {}
+    if n:
+        return f"커밋하지 않은 것이 {n}개 있다. 다음 세션에는 커밋한 것만 건너간다. 커밋하거나 치우고 다시 부른다", {}
+    rc, head = _git(top, "rev-parse", "--verify", "HEAD^{commit}")
+    if rc != 0:
+        return f"브랜치 {branch} 에 커밋이 없다", {}
+    try:
+        with open(os.path.join(top, HANDOFF_FILE), "rb") as f:
+            raw = f.read(HANDOFF_MAX + 1)
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return f"{HANDOFF_FILE} 를 UTF-8 글로 못 읽었다({type(e).__name__})", {}
+    if len(raw) > HANDOFF_MAX:
+        return f"{HANDOFF_FILE} 가 {HANDOFF_MAX // 1024}KB 를 넘는다. 줄이고 다시 저장한다", {}
+    return "", {"cwd": top, "branch": branch, "head": head, "handoff": text}
+
+
+def box_issue(old_id, run=None):
+    """이 세션의 주 이슈 → (번호 또는 0, 못 물었으면 그 까닭). 커밋 제목으로 붙은 것과 끝난 것은 세지 않는다."""
+    rc, out, said = _ask_guard(["mine", old_id], run or subprocess.run)
+    try:
+        rows = json.loads(out)["issues"] if rc == 0 else None
+        return next((int(r["id"]) for r in rows if r.get("origin") != "commit" and r.get("state") != "done"), 0), ""
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return 0, said or f"관제소에 못 물어봤다(rc={rc})"
+
+
+def relay_box(a, cwd, old_id, run=None):
+    """상자 안의 이어달리기. 거부는 rc 2(여기서 잰 것)나 4(관제소)이고, 그때 이 세션은 그대로 산다."""
+    def no(why, rc=2):
+        print(f"handoff-relay: 거부 — {why}. 이 세션은 그대로 둔다.", file=sys.stderr)
+        return rc
+
+    if not old_id:
+        return no("세션 id 가 없다")
+    if not GUARD_CLI:
+        return no("관제소를 찾지 못했다 — 다음 세션은 관제소가 띄운다")
+    why, got = box_state(cwd)
+    if why:
+        return no(why)
+    iid, why = box_issue(old_id, run)
+    if why:
+        return no(f"관제소에 못 물어봤다({why})", 4)
+    if not iid:
+        return no("이 세션에 붙은 열린 이슈가 없어 다음 세션이 설 자리가 없다. 넘기지 말고 하던 단계를 마무리하고 무엇이 됐고 무엇이 "
+                  "남았는지 보고한다")
+    old_name = box_name() or handoff_title(got["cwd"]) or f"#{iid}"
+    prompt = build_prompt(got["cwd"], old_id, old_name, generation_of(old_name) + 1, a.goal)
+    print(f"옛 세션  {old_id} 「{old_name}」")
+    print(f"새 세션  (이름은 관제소가 짓는다) cwd={got['cwd']}")
+    print(f"건네는 것  브랜치 {got['branch']} · 커밋 {got['head'][:9]} · 인계문 {len(got['handoff'])}자")
+    if stash_count(got["cwd"]):
+        print("주의    치워 둔 것(stash)은 건너가지 않는다. 필요하면 멈추기 전에 커밋한다")
+    if a.dry_run:
+        print("허가    (dry-run — 묻지 않음)")
+        return 0
+    form = {k: got[k] for k in ("branch", "head", "handoff")} | {"prompt": prompt}
+    try:
+        p = (run or subprocess.run)([GUARD_CLI, "heir", str(iid)], input=json.dumps(form, ensure_ascii=False), capture_output=True,
+                                    text=True, timeout=HEIR_TIMEOUT_SEC)
+        rc, out, said = p.returncode, p.stdout or "", " ".join(((p.stdout or "") + " " + (p.stderr or "")).split())[:400]
+    except (OSError, subprocess.SubprocessError) as e:
+        rc, out, said = 2, "", str(e)[:200]
+    if rc == 1:
+        append_log(f"REFUSED old={old_id} cwd={got['cwd']} {said}")
+        return no(f"관제소가 넘기지 않았다({said})", 4)
+    if rc != 0:
+        append_log(f"UNHEARD old={old_id} cwd={got['cwd']} {said}")
+        return no(f"관제소의 답을 못 들었다({said}). 새 세션이 떴을 수 있다. 잠시 뒤 `handoff-relay` 를 그대로 다시 부르면 떠 있는 것을 "
+                  "알려 주고 둘을 띄우지 않는다", 4)
+    append_log(f"old={old_id} cwd={got['cwd']} {' / '.join(out.splitlines())}")
+    print(out, end="")
+    return 0
 
 
 # ---------------------------------------------------------------- main
@@ -1378,6 +1509,10 @@ def main(argv=None):
               file=sys.stderr)
         return 2
     old_id = own_bg_id()
+    box = a.command == "relay" and in_box()
+    if box and (why := box_refusal(a)):
+        print(f"handoff-relay: 거부 — {why}", file=sys.stderr)
+        return 2
     by_ledger = a.ledger is not None
     why = ledger_refusal(a, old_id) if by_ledger else ""
     if why:
@@ -1424,6 +1559,8 @@ def main(argv=None):
         if handoff_status(cwd)[1]:
             print("주의     이 브랜치는 HANDOFF.md 를 추적 중이다(옛 방식) — 판을 닫을 때 삭제 커밋이 필요하다")
         return 0
+    if box:
+        return relay_box(a, cwd, old_id)
     ok, why = (True, "") if by_ledger else handoff_gate(cwd)
     if not ok:
         print(f"handoff-relay: 거부 — {cwd}/HANDOFF.md {why}. 먼저 `handoff-relay save` 를 실행하라.",
@@ -1518,6 +1655,9 @@ def main(argv=None):
             stop_line = _line_value(got, "정지") or stop_note
             keep_line = _line_value(got, "살려 둠")      # 이 줄과 다음 줄은 조수에만 온다
             left_line = _line_value(got, "남은 글")
+        elif ok is None:
+            ledger_why = why_inherit = why_lease = f"아직 못 적음 — {got}"
+            stop_line = "기록이 관제소에 닿으면 그때 예약한다 — 이 세션은 일을 더 하지 말고 턴을 끝내라" if will_stop else stop_note
         else:
             ledger_why = why_inherit = why_lease = f"관제소 기록 실패: {got}"
             stop_line = (f"예약 못 함 — 관제소 기록 실패({got}). 옛 세션은 손으로 닫아라" if will_stop

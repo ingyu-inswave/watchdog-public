@@ -13,7 +13,6 @@
 
 **부수효과는 주입받는다**(`Deps`) — 시험이 가짜 등록부·소켓·이어 띄우기로 돈다. GET 에서 부르지 않는다."""
 import collections
-import os
 import sqlite3
 import sys
 import time
@@ -58,6 +57,7 @@ NO_SESSION = "받을 세션이 없다 — 이 이슈에 세션이 없다"
 GONE_SESSION = "받을 세션이 없다 — 마지막 회차 기록이 보관 기한을 지났다"
 CLOSED = "이슈가 닫혔다"
 LATE = "예약 시각을 6시간 넘겨 지났다 — 콘솔이 그동안 꺼져 있었다"
+LATE_SHUT = "예약 시각을 6시간 넘겨 지났다 — {why}"         # 닿지 않는 PC 의 세션(이슈 #20676)
 LIMIT_HELD = "계정 한도로 미룸 — 계정 여유가 생기면 보낸다"
 RELAY_WAIT = "인계 중이다 — 다음 회차가 뜨면 보낸다"
 FAIL_TITLE = "예약 발송 못 함 — #{iid}"
@@ -244,7 +244,7 @@ def live_deps():
         except Exception as e:  # noqa: BLE001
             return None, str(e) or e.__class__.__name__
     return Deps(agents, err, agents_all, registry, dispatch.resume_claude, peersock.lookup, dispatch.post_chat,
-                os.path.exists, lambda conn, bg, resume: coord.check_wake(conn, bg, resume=resume), None, None)
+                peersock.there, lambda conn, bg, resume: coord.check_wake(conn, bg, resume=resume), None, None)
 
 
 # ── 보내기(`deliver`)와 때가 된 일(`run_sched`) ───────────────────────────────
@@ -268,7 +268,7 @@ def deliver(conn, iid, row, sid, d, *, now, mark=True, human=False, alert=True, 
     - 그 세션을 깨우는 중이면(`sessionwake.running`) 보통 보내기와 같이 행을 `held` 로 잡아 깨우기 일의 줄에 세운다
       (`sessionwake.hold`, 리뷰 I1). 일이 막 내려갔으면 잡기를 되돌리고 보통 길로 간다.
     - 인계 중인데 다음 회차 소켓이 없거나 깨우기 자리가 잡혀 있으면 409 + `wait` — 일(`run_sched`)은 실패로 세지 않고 다시 본다.
-      저절로 가는 글의 받는 세션이 닿지 않는 PC 에 있어도 같다(`elsewhere` 에 그 PC). 닿는 다른 PC 의 세션이면 `wait` 없는 409 다.
+      저절로 가는 글의 받는 세션이 닿지 않는 PC 에 있거나 보내는 순간에 그 길이 닫혀도 같다(`elsewhere` 에 그 PC, 이슈 #20676).
     - 소켓 실패는 `keep_on_fail` 이면 잡기를 통째로 되돌리고(`tracker.unclaim_session_chat` — 다음 시도가 있다), 아니면 `failed`.
       들어갔는지 모르면(`peersock.Unsure`) 늘 `failed` 이고 응답에 `unsure` 가 선다.
       소켓 실패가 아닌 예외도 들어갔는지 모르는 것이다(넣은 뒤 장부를 적다 났을 수 있다).
@@ -300,7 +300,10 @@ def deliver(conn, iid, row, sid, d, *, now, mark=True, human=False, alert=True, 
 
     def ok(obj, seen):
         try:
-            return sessionchat._human_ok(conn, sid, obj, seen) if human else (200, obj)
+            code, obj = sessionchat._human_ok(conn, sid, obj, seen) if human else (200, obj)
+            if obj.get("stop_note"):            # 저절로 간 글이면 응답을 볼 화면이 없다 — 이슈 기록이 말한다
+                log_quiet(conn, iid, sessionchat.stuck_line(sid, obj["stop_note"]))
+            return code, obj
         except Exception as e:  # noqa: BLE001 — 글은 이미 넘겼다
             if conn.in_transaction:
                 conn.rollback()
@@ -319,15 +322,19 @@ def deliver(conn, iid, row, sid, d, *, now, mark=True, human=False, alert=True, 
                 notify(iid, cur, cur.get("reason") or "")
 
     def far(x):
-        # 닿지 않는 PC 의 세션이면(이슈 #20676) 저절로 가는 글은 실패로 세지 않고 다시 본다 — 그 PC 가 돌아오면 갈 곳이 정해진다
-        lost = alert and sessguard.lost_why(x[1].get("elsewhere") or "")
-        return (x[0], {**x[1], "wait": True}) if lost else x
+        # 닿지 않는 PC 의 세션이면(이슈 #20676) 저절로 가는 글은 실패로 세지 않고 다시 본다. 배포 뒤 몇 초의 닫힌 길도 같다
+        return (x[0], {**x[1], "wait": True}) if alert and x[1].get("elsewhere") else x
+
+    def barred(why):
+        # 가드의 까닭이 기다리면 풀리는 PC 의 것이면(옛 회차의 끊긴 PC, 안 끝난 띄우기) 그것도 기다린다
+        far = alert and sessguard.waits(why)
+        return 409, {"error": why, **({"wait": True, "far": why} if far else {})}     # `far` 는 기다림의 끝이 댈 까닭
     if sessionwake.running(sid):
         # 받아 두기 — 이 세션의 깨우기 일이 돈다. 넘길 때는 산 세션 소켓이라 가드는 깨우기가 아니다(resume=False)
         if d.guard is not None:
             why = d.guard(conn, who, False)
             if why:
-                return 409, {"error": why}
+                return barred(why)
         _fids, _saved, n_img, n_file, body = sessionchat._attach(conn, iid, row["mid"], row["text"] or "", [], [],
                                                                 sessionchat._fid_list(row["fids"]), now, row=row)
         if tracker.claim_session_chat(conn, row["id"], state="held", mode="socket", sid=sid, via=via,
@@ -353,7 +360,7 @@ def deliver(conn, iid, row, sid, d, *, now, mark=True, human=False, alert=True, 
         try:
             up = d.lookup(sid)
         except peersock.RegistryError as e:
-            return sessionchat._asked_fail(str(e))
+            return far(sessionchat._asked_fail(e))
         if up is None:
             return 409, {"error": sessionchat.WAKING_BUSY, "wait": True}
     mode, x = sessionchat._resolve(sid, d.lookup, d.sock_exists, d.agents_all)
@@ -362,7 +369,7 @@ def deliver(conn, iid, row, sid, d, *, now, mark=True, human=False, alert=True, 
     if d.guard is not None:
         why = d.guard(conn, who, mode == "resume")
         if why:
-            return 409, {"error": why}
+            return barred(why)
     if mode == "resume" and not sessionchat._claim_wake(sid):
         return 409, {"error": sessionchat.WAKING_BUSY, "wait": True}
     started = False
@@ -370,6 +377,8 @@ def deliver(conn, iid, row, sid, d, *, now, mark=True, human=False, alert=True, 
         text = row["text"] or ""
         _fids, _saved, n_img, n_file, body = sessionchat._attach(conn, iid, row["mid"], text, [], [],
                                                                 sessionchat._fid_list(row["fids"]), now, row=row)
+        if mode == "socket":
+            issue_file.place_ahead(x, body)     # 행을 「보냄」으로 잡기 전에 — 올리는 동안 콘솔이 죽어도 행이 그대로다
         stands, seen = sessionchat.stop_look(sid, d.lookup)
         if human and stands and row["reason"] != "now":
             return _to_after(conn, iid, row, sid, body, sessionchat._log_line(who, text, n_img, n_file,
@@ -387,6 +396,9 @@ def deliver(conn, iid, row, sid, d, *, now, mark=True, human=False, alert=True, 
                     traceback.print_exc()
                     e = peersock.Unsure(f"{type(e).__name__}: {e}")
                 why, unsure = sessionchat.post_why(e), sessionchat.unsure_mark(e)
+                if alert and sessionchat.put_off(e):
+                    tracker.unclaim_session_chat(conn, row["id"], row, only_from="sent")
+                    return 409, {"error": why, "wait": True, "elsewhere": peersock.split(x)[0]}
                 if keep_on_fail and not unsure:
                     tracker.unclaim_session_chat(conn, row["id"], row, only_from="sent")
                 else:
@@ -467,15 +479,25 @@ def _chat_wait(conn, iid, sid, d, now):
     return plainchat.room_wait(conn, iid, talkview._alive({"sid": sid, "bg": bg}, d.registry, d.agents), now)
 
 
+def _any_far():
+    """다른 PC 가 있나 — 못 읽은 것도 있는 쪽이다(까닭을 물어볼 값어치가 있다)."""
+    try:
+        return sessguard.has_far()
+    except sessguard.RegistryError:
+        return True
+
+
 def run_sched(p, *, connect=None, deps=None, limit=None, notify_fail=None, now=None):
     """`chat_sched` 일 하나 → `(값, 끝 상태, 결과)`(`work.register` 꼴). 페이로드 `{iid, chat_id, due, try}`.
     - 행이 `sched` 가 아니거나(보냈다·지웠다·임시저장으로 돌렸다) `due` 가 페이로드와 다르면(시각을 바꿨다 — 새 일이 맡는다) `done`.
-    - 이슈가 닫혔거나 보관 중이면 `failed`(`CLOSED`). 한도로 미룬 행이 아닌데 예약 시각을 6시간 넘겨 지났으면 `failed`(`LATE`).
+    - 이슈가 닫혔거나 보관 중이면 `failed`(`CLOSED`). 한도로 미룬 행이 아닌데 예약 시각을 6시간 넘겨 지났으면 `failed`(`LATE`, 받는 세션이
+      닿지 않는 PC 에 있거나 가드가 다른 PC 때문에 기다리게 했으면 그 까닭 — 기다리는 동안 행의 `reason` 이 든다).
     - 받는 세션을 지금 고른다(`pick_sid`). 없으면 `failed`.
     - 받는 세션이 계정 한도로 서 있고 여유가 없으면(`limit_held`) 행 사유를 `limit` 로 두고 `held`(10분 뒤 같은 일).
     - 「계정 여유가 생기면」으로 보낸 글의 받는 쪽이 멈춘 대화면 계정 여유가 돌아올 때까지 `held`(`_chat_wait`).
     - 그 밖은 `deliver`. 깨우는 중인 세션이면 그 일 줄에 `held` 로 선다. 인계 중(다음 회차 소켓 없음)·깨우기 자리 잡힘이면 실패로
-      세지 않고 `held`(1분 뒤 같은 일 — 6시간을 넘기면 `LATE`). 첫 시도(`try`=1)가 실패하면 행은 `sched` 그대로 두고 1분 뒤 `try`=2
+      세지 않고 `held`(1분 뒤 같은 일 — 6시간을 넘기면 `LATE`). 닿지 않는 PC 의 세션과 가드의 PC 까닭도 같다(이슈 #20676). 한도로 미룬 행은 그 상한이 없으므로
+      이때 지금 시각의 보통 예약으로 바꾼다. 첫 시도(`try`=1)가 실패하면 행은 `sched` 그대로 두고 1분 뒤 `try`=2
       일을 넣는다(못 넣으면 `failed`). 둘째도 실패하면 `failed`. 이어 띄우기의 실패는 깨우기 일이 끝날 때 알린다(`deliver`).
     `failed` 로 끝난 행마다 알림 한 통(`notify_fail`). 행이 `failed` 여도 일의 끝 상태는 `done` 이다(일은 할 일을 했다 —
     `run_after` 와 같다). 여러 번 돌아도 한 번만 보낸다 — 그래서 콘솔 재기동 뒤 다시 넣어도 된다(`work._requeue_stale_stops`)."""
@@ -502,19 +524,23 @@ def run_sched(p, *, connect=None, deps=None, limit=None, notify_fail=None, now=N
         if closed(tracker.get(db, iid)):
             return fail(CLOSED)
         due_t = _epoch(row["due"])
-        if row["reason"] != LIMIT and due_t is not None and now - due_t > LATE_MAX_SEC:
+        late = row["reason"] != LIMIT and due_t is not None and now - due_t > LATE_MAX_SEC
+        waited = row["reason"] if sessguard.is_far_why(row["reason"]) else ""      # 앞 차례가 기다린 가드의 까닭
+        if late and not waited and not _any_far():
             return fail(LATE)
         d = deps if deps is not None else live_deps()
         sid, why = pick_sid(db, iid, row["sid"], agents=d.agents, registry=d.registry)
+        if late:
+            shut = sid and sessionchat.shut_why(sid) or waited
+            return fail(LATE_SHUT.format(why=shut) if shut else LATE)
         if not sid:
             return fail(why)
-        away = sessguard.elsewhere_answer(sid) is not None      # 다른 PC 의 세션은 한도를 기다려도 못 간다 — `deliver` 가 거절한다
-        if not away and limit(db, sid, now):
+        if limit(db, sid, now):
             if row["reason"] != LIMIT:
                 tracker.set_session_chat_pre(db, cid, iid, state="sched", due=row["due"], reason=LIMIT,
                                              only_from="sched", only_due=row["due"])
             return (False, LIMIT_HELD), "held", {"retry_sec": LIMIT_RETRY_SEC, "reason": LIMIT_HELD}
-        if not away and row["reason"] == LIMIT and (sec := _chat_wait(db, iid, sid, d, now)):
+        if row["reason"] == LIMIT and (sec := _chat_wait(db, iid, sid, d, now)):
             return (False, LIMIT_HELD), "held", {"retry_sec": sec, "reason": LIMIT_HELD}
         # 먼저 보내 들고 있는 글(이슈 #20705)을 먼저 넘긴다 — 예약 행은 번호가 앞서도 나가는 때가 지금이다. 아직 못 넘기면 이 글도 기다린다
         import chathold            # 늦은 import — chathold 가 이 모듈을 싣는다
@@ -527,10 +553,20 @@ def run_sched(p, *, connect=None, deps=None, limit=None, notify_fail=None, now=N
         if obj.get("late"):
             return _done(LATE_ROW)
         why = str(obj.get("error") or f"HTTP {code}")
-        if obj.get("wait"):                         # 인계 중·깨우기 자리 잡힘 — 실패가 아니다, 셈 없이 다시 본다(리뷰 I1)
+        far = obj.get("far", "")
+        if (far or obj.get("elsewhere")) and row["reason"] == LIMIT:      # 여유는 있는데 PC 때문에 못 간다 — 상한이 있는 보통 예약으로 바꾼다
+            due = _iso(now)
+            try:                                    # 일을 먼저 넣는다(`chatstt.finish` 와 같다)
+                enqueue(db, iid, cid, due, not_before=_iso(now + RETRY_SEC))
+            except (sqlite3.Error, work.Refused) as e:
+                return fail(f"{ENQUEUE_FAIL}: {e} — {why}")
+            tracker.set_session_chat_pre(db, cid, iid, state="sched", due=due, reason=far, only_from="sched", only_due=row["due"])
+            return _done(why, retry=True)
+        if obj.get("wait"):                         # 인계 중·깨우기 자리 잡힘·닫힌 길 — 실패가 아니다, 셈 없이 다시 본다(리뷰 I1)
+            if row["reason"] != LIMIT and (row["reason"] or "") != far:     # 6시간 끝의 글이 댄다. 다른 기다림이면 지난 까닭은 지운다
+                tracker.set_session_chat_pre(db, cid, iid, state="sched", due=row["due"], reason=far, only_from="sched", only_due=row["due"])
             return (False, why), "held", {"retry_sec": RETRY_SEC, "reason": why}
-        # 들어갔을 수 있는 글은 저절로 다시 보내지 않는다. 다른 PC 의 세션은 1분 뒤에도 거기 있으니 바로 실패다(이슈 #20676)
-        if attempt < 2 and not obj.get("unsure") and not obj.get("elsewhere"):
+        if attempt < 2 and not obj.get("unsure"):   # 들어갔을 수 있는 글은 저절로 다시 보내지 않는다
             try:
                 enqueue(db, iid, cid, row["due"], not_before=_iso(now + RETRY_SEC), attempt=2)
             except (sqlite3.Error, work.Refused) as e:     # 다시 볼 일이 없으면 행을 sched 로 버려 두지 않는다(리뷰 M1)
@@ -672,5 +708,5 @@ def act(conn, iid, op, fields, *, agents, agents_err, agents_all, registry, resu
         return 409, {"error": LATE_ROW, "late": row["state"]}
     if op == "keep/when":
         return _when(conn, iid, row, sessionchat._one(fields, "due"), now)
-    d = Deps(agents, agents_err, agents_all, registry, resume, lookup, post, os.path.exists, guard, on_woke, None)
+    d = Deps(agents, agents_err, agents_all, registry, resume, lookup, post, peersock.there, guard, on_woke, None)
     return fire_now(conn, iid, row, d, now=now, limit=limit or limit_held)

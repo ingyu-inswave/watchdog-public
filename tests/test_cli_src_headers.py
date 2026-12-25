@@ -262,6 +262,44 @@ def test_helper_with_src_mid(monkeypatch):
             "X-Watchdog-Src": "cli:issue-log", "X-Watchdog-Session": "0188aa9d"}
 
 
+def test_worker_pc_adds_its_name(monkeypatch, tmp_path):
+    """작업자 PC 에서만 넷째 열쇠가 선다(이슈 #20676) — 관제소 PC 의 머리는 이름 파일이 남아 있어도 그대로다."""
+    import owner
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "pc-name").write_text("w1\n")
+    plain = {"X-Watchdog-Src": "cli:issue-log", "X-Watchdog-Session": ""}
+    assert config.cli_src_headers("issue-log") == plain
+    owner.write(False, 1, "tower")
+    assert config.cli_src_headers("issue-log") == {**plain, "X-Watchdog-Pc": "w1"}
+
+
+def test_worker_pc_name_goes_on_the_wire(stub_console, monkeypatch, tmp_path):
+    import http.server
+    import runpy
+    import owner
+    base, _seen = stub_console
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path))
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "pc-name").write_text("w1\n")
+    owner.write(False, 1, "tower")
+    monkeypatch.setenv("WATCHDOG_OPS", base)
+    monkeypatch.setenv("WATCHDOG_TOKEN", "t0ken")
+    got = {}
+    orig = http.server.BaseHTTPRequestHandler.parse_request
+
+    def spy(self):
+        ok = orig(self)
+        if self.command == "POST":
+            got["pc"] = self.headers.get("X-Watchdog-Pc")
+        return ok
+    monkeypatch.setattr(http.server.BaseHTTPRequestHandler, "parse_request", spy)
+    monkeypatch.setattr(sys, "argv", ["issue-log", "97", "왕복 확인"])
+    runpy.run_path(os.path.join(BIN, "issue-log"), run_name="__main__")
+    assert got["pc"] == "w1"
+
+
 def test_no_cli_writes_the_mid_header_by_hand():
     """짝 헤더 글자도 `config` 에만 있다 — 손으로 적은 CLI 는 도우미의 꼴 검사를 건너뛴다."""
     hand = [n for n, src, _t in _writers() if "X-Watchdog-Src-Mid" in src]

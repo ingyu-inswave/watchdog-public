@@ -8,21 +8,26 @@ PC 마다 `<상태 뿌리>/owner.json` 하나가 「지금 주인이 누구인�
 
 표준 라이브러리와 `wdhome` 만 싣는다 — DB 를 열 때마다 지나는 길이다(`dbdoor.side`)."""
 import collections
+import contextlib
 import datetime
 import fcntl
 import json
 import os
+import re
 import sys
 import tempfile
 
 import wdhome
 
 NAME = "owner.json"
+PC_NAME = "pc-name"         # `run/` 아래. 이 작업자 PC 의 이름 — 다리가 이을 때 적는다
+PERMIT = "work-permit"      # `run/` 아래. 작업자 PC 의 짝이 새로 적는 작업 허가(`pcagent._Permit`)
 EXIT_NOT_OWNER = 3
 
 # here: 이 PC 가 관제소 PC 인가 · gen: 번호 · owner: 주인의 이름(없으면 빈 글) · error: 파일이 있는데 못 읽은 까닭(없으면 빈 글)
 Owner = collections.namedtuple("Owner", "here gen owner error")
 _ALONE = Owner(True, 0, "", "")
+_PC = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")      # `pcs._NAME_RE` 의 꼴
 
 _cache = {}         # 경로 → (파일 지문, Owner). 파일이 그대로면 stat 한 번으로 답한다
 
@@ -70,8 +75,27 @@ def state(root=None):
     return hit[1]
 
 
+def worker():
+    """이 PC 가 관제소 PC 가 아닌가(모르는 것도 참이다) — 콘솔에 다리로 가야 하는 쪽이다. 시험이 운영의 뿌리를 보면 거짓이다: 작업자 PC 에서
+    돌린 시험이 그 PC 의 다리로 운영 콘솔을 부르지 않게."""
+    return not state().here and not (wdhome.in_pytest() and wdhome.is_default())
+
+
+def pc_name():
+    """관제소가 이 작업자 PC 를 부르는 이름(`run/pc-name`). DB 의 `pc` 칸이 이 이름이면 이 PC 의 세션이다. 관제소 PC 면 파일이 남아 있어도 빈
+    글이고, 관제소 PC 인지 모르거나 이름을 아직 못 받았거나 꼴이 아니어도 빈 글이다."""
+    if not worker() or state().error:
+        return ""
+    try:
+        with open(wdhome.path("run", PC_NAME), encoding="utf-8") as f:
+            name = f.read(64).strip()
+    except (OSError, ValueError):
+        return ""
+    return name if _PC.fullmatch(name) else ""
+
+
 def write(here, gen, owner, root=None):
-    """주인 파일을 바꿔 끼운다 → 새 `Owner`. 지금보다 작은 번호와 못 읽는 파일 위에는 안 쓴다(`ValueError`).
+    """주인 파일을 바꿔 끼운다 → 새 `Owner`. 관제소 PC 가 되면 작업 허가도 지운다. 지금보다 작은 번호와 못 읽는 파일 위에는 안 쓴다(`ValueError`).
 
     같은 번호는 받는다 — 관제소의 번호가 아직 0 일 때 작업자에 처음 놓는 파일도 0 이다."""
     if type(here) is not bool or type(gen) is not int or gen < 0 or not isinstance(owner, str):
@@ -99,6 +123,9 @@ def write(here, gen, owner, root=None):
         except BaseException:
             os.unlink(tmp)
             raise
+        if here:            # 관제소 PC 에는 허가를 새로 적을 이가 없다 — 남으면 9분 뒤 이 PC 의 배경 세션이 모두 선다
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(os.path.join(d, "run", PERMIT))
     finally:
         os.close(lock)
     return state(root)

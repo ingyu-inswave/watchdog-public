@@ -9,6 +9,18 @@
 스레드 하나가, 브랜치 가져오기와 묵은 상자 치우기는 딴 스레드가 한다. `gate` 는 턴을 여닫는 일(글 넣기, 끊기, 끝내기)을 한 줄로 세우고
 `mu` 는 권한 요청 표를 지킨다. 둘 다 쥘 때는 `gate` 가 먼저다.
 
+세션에 실을 글(팀 규칙, 붙은 이슈, 낱말표)은 감독이 지어 `/run/wd` 에 적고 상자 안의 플러그인이 모델 요청마다 읽는다(`brief`). 이슈는
+세션이 뜬 뒤에 붙으므로 턴이 끝날 때마다 다시 짓고, 글이 바뀌었을 때만 쓴다. 바뀌면 모델 서버의 앞부분 캐시가 깨진다.
+
+턴이 끝났으면 행을 `idle` 로 적기 전에 마지막 글을 본다(`send_back`, 이슈 #20643). 이슈에 붙은 세션이 사람에게 묻는데 이번 턴에 올린 결정
+카드가 없으면, 카드로 올리라는 글(닫힌 이슈면 새 이슈로 남기라는 글)을 넣고 `busy` 를 잇는다. Claude 의 멈춤 훅과 같은 판정이고 사람 글 하나에 한 번이다. 정하기 전에는
+기록에 턴의 끝을 쓰지 않아 화면이 끝난 턴을 보지 않는다. DB 를 못 읽거나 글을 못 넣으면 그대로 끝낸다.
+
+감독이 모델에게 하는 말(되돌리는 글, 맥락이 선을 넘었다는 한마디)은 `prompt` 가 아니라 OpenCode 의 `synthetic` 으로 넣는다. 실물 2.6.7 로
+재었다: 모델은 사람 글의 자리로 읽고, 쉬는 세션이면 턴을 열고, 목록에는 `type` 이 `synthetic` 인 줄로 서서 사람 글(`user`)과 섞이지 않는다.
+그래서 「마지막 사람 글」은 `user` 줄만 보면 된다. `resume: false` 로 넣으면 턴을 열지 않고 도는 턴의 다음 도구 뒤나 다음 턴의 첫머리에
+읽힌다. 맥락의 한마디가 이 길이다 — 도는 턴에만 넣고, 그사이 턴이 끝나도 쉬는 세션을 깨우지 않는다.
+
 상자가 멎으면(메모리 상한에 닿은 빌드) 이미 보낸 요청은 나중에 처리된다. 그래서 넣는 글은 남은 시간이 모자라면 시작하지 않고, 시작한 것이
 시한을 넘기면 못 넣었다가 아니라 모른다고 답한다(답의 칸 `unsure`). 턴은 OpenCode 가 스스로 시작하기도 하므로(뒤로 보낸 명령이 끝났을 때)
 도는 턴이 없다는 말은 서버에 물은 뒤에만 한다.
@@ -37,6 +49,7 @@ import ar_ledger
 import ar_oc
 import ar_record
 import ar_relay
+import ar_rules
 import ar_state
 
 IDLE_SEC = 600                  # 이만큼 쉬면 스스로 내려간다. 글이 오면 `resume` 이 같은 저장 폴더로 다시 띄운다
@@ -54,6 +67,8 @@ CUT_SEC = 20                    # 끊은 턴이 멎기를 기다리는 시간
 BOX_STOP_SEC, FETCH_STOP_SEC = 6, 6     # 끝낼 때 상자와 마지막 브랜치 가져오기를 기다리는 시간. 합쳐 `stop` 의 시한(30초) 안이다
 BOOK_SEC = 2                    # 끝낼 때 금액 장부에 다시 적는 시한. 핵심의 DB 시한(15초)을 다 기다리면 `stop` 이 먼저 죽인다
 TROUBLE_N = 3                   # 모델 부름이 잇달아 이만큼 지면 기록에 까닭을 적는다
+BRIEF_DB_SEC = 2                # 붙은 이슈와 결정을 읽으며 잠긴 DB 를 기다리는 초
+SAY_IN_SEC = 5                  # 감독의 말을 넣는 시한. 그동안 주 스레드가 선다
 KEEP_SEC = 3 * 86400            # 끝난 상자를 이만큼 둔다
 ASK_TOOLS = ("shell", "edit")   # 사람이 앞에 앉은 대화에서 묻는 도구. 파일을 쓰는 도구는 모두 `edit` 으로 묻는다
 DENY_WHY = "사람이 이 요청을 거절했다. 같은 것을 다시 부르지 말고, 다른 길을 찾거나 무엇이 문제인지 묻는다."
@@ -71,11 +86,10 @@ def say(text):
 def ledger():
     """금액 장부(`ar_ledger`). 콘솔이 새 표를 아직 안 만들었을 수 있어 감독이 표를 싣는다(설계서 4절, 이슈 #20686).
     못 실어도 세션은 뜬다 — 그 줄은 `Ledger` 가 쥐고 있다가 끝내 못 적으면 로그에 남는다."""
-    import plugin_registry
     import tracker
     why = ""
     try:
-        plugin_registry.load_headless(("schema",), only={"apirun"})
+        ar_ledger.load_table()
     except Exception as e:  # noqa: BLE001
         why = f" — {e!r}"
     if not any(plugin == "apirun" for plugin, _sql in tracker.PLUGIN_SCHEMA):
@@ -119,8 +133,11 @@ class Supervisor:
         self.lines, self.messages = [], []      # 곧 기록에 끼울 (밀리초, 글), 마지막으로 읽은 메시지들
         self.top = ""                           # 쉬는 동안 새로 본 마지막 메시지의 id
         self.stuck = dict(self.s.get("stuck") or {})    # 못 가져온다고 기록에 말한 {브랜치: 갈래}. 풀리면 빠진다
-        self.fetching = threading.Lock()
+        self.fetching, self.briefing = threading.Lock(), threading.Lock()
+        self.linked = []                        # 마지막으로 읽은 붙은 이슈의 줄들
+        self.cut_at, self.sized = 0, ""         # 끊을 선(토큰, 0 이면 모른다), 마지막으로 적은 `ctx.json`
         self.child = self.relay = self.ledger = self.ctl = None
+        self.boot_sec = BOOT_SEC
 
     def save(self, **cells):
         with ar_state.edit(self.sid) as s:
@@ -135,9 +152,13 @@ class Supervisor:
         self.save(pid=os.getpid(), proc_start=ar_state.proc_start(os.getpid()), end=end, status="busy", status_at=ar_state.now_ms())
         try:
             place, _model = ar_conf.resolve(s["model"])
+            self.window = place.context
+            self.cut_at = self.window * self.cut_pct() // 100 if self.window else 0
             self.box = ar_box.load(self.sid)
             self.dir = ar_box.workdir(self.box, s["cwd"])
             ar_box.write_config(self.box, ar_box.opencode_config(self.box, s["model"], place))
+            ar_box.write_text(self.box, ar_box.NAME, s["name"])
+            self.brief()
             self.close_asks(list((s["asks"] or {}).values()))
             self.ledger = ledger()
             self.relay = ar_relay.Relay(os.path.join(self.box.run, "relay.sock"), sid=self.sid, model_name=s["model"],
@@ -150,6 +171,7 @@ class Supervisor:
                 self.read.session(self.oc)
             else:
                 self.oc = self.act.create(s["name"], s["model"], rules(s), {"watchdog": self.sid}, self.dir)
+            ar_box.write_text(self.box, ar_rules.MAIN_ID, self.oc)      # 첫 글보다 먼저. 없으면 플러그인은 모두를 주 세션으로 본다
             self.put(prompt)
             self.first_rows()
             self.ctl = ar_state.listen(ar_state.sock_path(self.sid))
@@ -183,7 +205,7 @@ class Supervisor:
         return ar_oc.Client(dial, self.word, timeout=timeout)
 
     def wait_ready(self):
-        end = time.monotonic() + BOOT_SEC
+        end = time.monotonic() + self.boot_sec
         while True:
             if self.child.poll() is not None:
                 raise BootError(f"상자가 뜨다 끝났다(rc {self.child.returncode}) — {self.box_tail()}")
@@ -192,7 +214,7 @@ class Supervisor:
                 return
             except ar_oc.OcError as e:
                 if time.monotonic() > end:
-                    raise BootError(f"OpenCode 가 {BOOT_SEC}초 안에 준비되지 않았다 — {e}") from None
+                    raise BootError(f"OpenCode 가 {self.boot_sec:.0f}초 안에 준비되지 않았다 — {e}") from None
             time.sleep(0.05)
 
     def box_tail(self):
@@ -209,15 +231,20 @@ class Supervisor:
         while time.monotonic() < end:
             messages = self.messages = self.read.messages(self.oc)
             if any(m["id"] in self.pending for m in messages):
-                self.recorder.sync(messages, active=True, notes=self.notes)
+                self.recorder.sync(messages, active=True, waiting=True, notes=self.notes)
                 return
             time.sleep(0.02)
 
     def put(self, text, sec=POST_SEC):
         """글을 넣는다. 도는 턴이 있으면 다음 도구 앞에서 읽힌다. 못 넣었으면 `OcError`, 들어갔는지 모르면 `Unsure` 다."""
+        self.post(lambda c: c.prompt(self.oc, text), sec, mark=True)
+        self.wake.set()
+
+    def post(self, call, sec, mark=False):
+        """턴을 여는 글을 `call` 로 넣고 도는 것으로 센다. `mark` 면 행에도 적는다."""
         left = []
         try:
-            mid = self.client(sec, lambda: left.append(1)).prompt(self.oc, text)
+            mid = call(self.client(sec, lambda: left.append(1)))
         except ar_oc.OcError as e:
             if not left or 400 <= e.status < 500:       # 안 떠났거나 서버가 거절했다
                 raise
@@ -230,10 +257,10 @@ class Supervisor:
             self.pending.add(mid)
             self.busy, self.quiet_ticks, self.turns = True, 0, self.turns + 1
             try:
-                self.save(status="busy", status_at=ar_state.now_ms())
+                if mark:
+                    self.save(status="busy", status_at=ar_state.now_ms())
             except Exception as e:  # noqa: BLE001 — 글은 들어갔다. 여기서 지면 부른 쪽이 못 넣은 줄 알고 또 보낸다
                 say(f"행의 상태를 못 적었다 — {type(e).__name__}: {e}")
-        self.wake.set()
 
     # ------------------------------------------------ 돌기
 
@@ -308,15 +335,22 @@ class Supervisor:
         self.trouble()
         self.settle()
         with self.mu:
-            waiting = bool(self.asks)
+            waiting = bool(self.asks) or self.busy      # 턴의 끝은 쉬는 것으로 적을 때 함께 쓴다. 되돌리면 같은 턴이 이어진다
         self.recorder.sync(messages, active=self.oc in active, waiting=waiting, notes=self.notes)
+        self.measure(messages, self.oc in active)
         seen = {m["id"] for m in messages}
         with self.mu:
             self.pending -= seen
             quiet = not (active or self.pending or self.asks) and turns == self.turns
             self.quiet_ticks = self.quiet_ticks + 1 if quiet else 0
             # 글이 읽힌 직후에는 아직 `active` 에 없을 수 있다. 두 번 이어 조용해야 쉬는 것이다
-            now_busy = self.quiet_ticks < 2
+            over = self.busy and self.quiet_ticks >= 2
+        if over:
+            if self.send_back(messages, turns):
+                return
+            self.recorder.sync(messages, notes=self.notes)
+        with self.mu:
+            now_busy = self.quiet_ticks < 2     # 그사이 글이 들어왔으면 `put` 이 0 으로 되돌렸다
             turned = self.busy and not now_busy
             if now_busy and not self.busy:      # OpenCode 가 스스로 시작한 턴이다. 넣은 글의 턴은 `put` 이 적는다
                 self.save(status="busy", status_at=ar_state.now_ms())
@@ -327,7 +361,96 @@ class Supervisor:
                 self.save(status="idle", status_at=ar_state.now_ms())
                 self.rest.notify_all()
         if turned:
-            threading.Thread(target=self.fetch, name="apirun-fetch", daemon=True).start()
+            threading.Thread(target=self.turn_over, name="apirun-fetch", daemon=True).start()
+
+    def send_back(self, messages, turns):
+        """사람에게 대화 글로만 묻고 끝난 턴이면 결정 카드로 올리라고 되돌린다 → 되돌렸나. 무엇이 잘못돼도 거짓이고, 그러면 턴은 그대로 끝난다.
+
+        끊긴 턴과 실패한 턴은 되돌리지 않는다. 누가 글을 넣거나 끊는 중이면(`gate`) 사람이 이미 앞에 있는 것이라 물러난다."""
+        end = messages[-1] if messages else {}
+        human = next((m for m in reversed(messages) if m["type"] == "user"), None)
+        answer = next((m for m in reversed(messages) if m["type"] == "assistant"), None)
+        if (self.s["once"] or not human or not answer or end.get("outcome") != "succeeded"      # `idle` 줄에만 있는 칸이다
+                or human["id"] == self.s.get("asked_back")):
+            return False
+        try:
+            start = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(human["time"]["created"] / 1000))
+            with _ro() as conn:
+                text = ar_rules.unasked(conn, self.sid[:8], ar_record.answer_text(answer), start)
+            if not text or not self.gate.acquire(blocking=False):
+                return False
+            try:
+                if self.closing or self.quit or turns != self.turns:
+                    return False
+                self.s["asked_back"] = human["id"]
+                self.save(asked_back=human["id"])       # 넣기 전에 적는다. 못 적으면 끝없이 되돌릴 수 있어 넣지 않는다
+                self.post(lambda c: c.note(self.oc, text, {ar_record.NOTE_KEY: "ask"}, resume=True), SAY_IN_SEC)
+            finally:
+                self.gate.release()
+        except Unsure as e:                             # 들어갔으면 곧 턴이 선다. 안 들어갔으면 두 바퀴 뒤 그대로 끝난다
+            say(f"물음을 되돌리는 글이 들어갔는지 모른다 — {e}")
+            with self.mu:
+                self.quiet_ticks = 0
+        except Exception as e:  # noqa: BLE001
+            say(f"턴 끝의 물음을 못 살폈다 — {type(e).__name__}: {e}")
+            return False
+        return True
+
+    def cut_pct(self):
+        """설정 「컨텍스트 상한」(%). 처음 띄울 때 읽은 값을 세션이 끝까지 쓴다. 못 읽었으면 공장값이고 다음에 이어 띄울 때 다시 읽는다."""
+        import defaults
+        if self.s.get("ctx_pct"):
+            return self.s["ctx_pct"]
+        try:
+            with _ro() as conn:
+                pct = int(defaults.resolve(conn, "launch.ctx_max").value)
+            self.save(ctx_pct=pct)
+            return pct
+        except Exception as e:  # noqa: BLE001
+            say(f"컨텍스트 상한을 못 읽어 {defaults.CTX_DEFAULT}% 로 한다 — {type(e).__name__}: {e}")
+            return defaults.CTX_DEFAULT
+
+    def measure(self, messages, running):
+        """맥락의 크기를 상자 안의 `ctx` 가 읽을 파일에 적고, 선을 넘었으면 세션에 한 번 말한다. 선을 모르면 말하지 않는다."""
+        used, cut = ar_record.size(messages), self.cut_at or None
+        text = json.dumps({"session": self.sid, "model": self.s["model"], "turns": sum(m["type"] == "user" for m in messages),
+                           "used": used, "limit": self.window or None, "cut": cut}, ensure_ascii=False)
+        told = bool(self.s.get("ctx_told"))
+        try:
+            if text != self.sized:
+                self.sized = text
+                ar_box.write_text(self.box, ar_box.CTX, text)
+            if not cut or used is None or told == (used >= cut) or not (told or running):
+                return
+            self.s["ctx_told"] = not told
+            self.save(ctx_told=not told)                # 넣기 전에 적는다. 넣다 져도 다시 말하지 않는다
+            if told:                                    # 대화를 줄여 선 밑으로 내려갔다. 다음에 넘으면 또 말한다
+                return
+            text = ar_rules.over_line(used, cut, not self.born_over(messages, cut) and self.can_relay())
+            self.client(SAY_IN_SEC).note(self.oc, text, {ar_record.NOTE_KEY: "ctx"}, resume=False)
+        except Exception as e:  # noqa: BLE001
+            say(f"맥락의 크기를 못 알렸다 — {type(e).__name__}: {e}")
+
+    def born_over(self, messages, cut):
+        """이어받은 세션이 첫 답부터 선을 넘어 있나. 앞 세션이 남긴 것만으로 넘은 것이라 다음 세션도 똑같고, 넘기라고 하면 이어달리기가
+        끝없이 돈다. 한 번이라도 선 밑에 있었으면(대화를 줄였어도) 그 뒤의 일로 넘은 것이다."""
+        return bool(self.s.get("heir_of")) and (ar_record.least(messages) or 0) >= cut
+
+    def can_relay(self):
+        """`handoff-relay` 를 권해도 되나 — 다음 세션이 설 이슈가 있고, 지금 새 세션이 API 로 뜬다. 한 번 도는 발사와 일반 대화는 넘기지
+        않는다. 권했는데 거절되면 선을 넘은 맥락으로 한 번 더 헤매므로, 모르면 권하지 않는다."""
+        if self.s["once"]:
+            return False
+        import driver
+        try:
+            with _ro() as conn:
+                return driver.pick(conn) == driver.API and any(
+                    i["kind"] != "chat" and i["state"] != "done" and i["origin"] != "commit" for i in ar_rules.issues(conn, self.sid[:8]))
+        except (driver.DriverError, driver.Refused):
+            return False
+        except Exception as e:  # noqa: BLE001
+            say(f"다음 세션을 띄울 수 있는지 못 읽었다 — {type(e).__name__}: {e}")
+            return False
 
     def trouble(self):
         """모델 서버가 오류를 되풀이하는 동안 OpenCode 는 아무 메시지도 안 낸다. 까닭을 기록에 한 번 적는다. 풀리면 다음에 또 적는다."""
@@ -353,8 +476,29 @@ class Supervisor:
             self.notes += [(self.recorder.count + i, ms, text) for i, (ms, text) in enumerate(lines)]
             self.save(notes=self.notes, stuck=stuck)
 
+    def turn_over(self):
+        self.brief()
+        self.fetch()
+
+    def brief(self):
+        """세션에 실을 글을 적는다. 못 적어도 세션은 돈다. 이슈를 못 읽었으면 지난번에 읽은 것으로 적는다.
+
+        읽기만 하는 연결로 잠깐만 기다린다. 띄울 때는 첫 글이, 턴 끝에는 브랜치 가져오기가 이 뒤에 선다."""
+        with self.briefing:
+            try:
+                with _ro() as conn:
+                    self.linked = ar_rules.links(conn, self.sid[:8])
+            except Exception as e:  # noqa: BLE001
+                say(f"붙은 이슈를 못 읽었다 — {type(e).__name__}: {e}")
+            try:
+                for name, text in ar_rules.texts(self.linked).items():
+                    ar_box.write_text(self.box, name, text)
+            except Exception as e:  # noqa: BLE001
+                say(f"세션에 실을 글을 못 적었다 — {type(e).__name__}: {e}")
+
     def fetch(self):
-        """턴이 끝날 때마다 브랜치를 원래 저장소로 가져온다. 끝낼 때 몰아 하면 `stop` 의 시한을 넘길 수 있다."""
+        """턴이 끝날 때마다 브랜치를 원래 저장소로 가져온다 → (까닭, 못 가져온 것 — `BoxError.stuck`). 끝낼 때 몰아 하면 `stop` 의 시한을
+        넘길 수 있다."""
         with self.fetching:
             why, got, stuck = "", [], {}
             try:
@@ -372,6 +516,7 @@ class Supervisor:
                     s["fetch_why"] = why
                     s["stuck"] = {n: k for n, k in self.stuck.items() if n not in fresh}    # 새것은 기록에 적으면서 남긴다(`settle`)
             self.wake.set()
+            return why, stuck
 
     def say_stuck(self, stuck):
         """새로 못 가져오게 된 브랜치를 기록에 말한다 → 그 이름들. 까닭의 갈래가 그대로면 다시 말하지 않는다."""
@@ -532,7 +677,8 @@ class Supervisor:
                         return
                     raw += got
                 q = json.loads(raw)
-                op = {"send": self.on_send, "interrupt": self.on_interrupt, "stop": self.on_stop, "answer": self.on_answer}[q["op"]]
+                op = {"send": self.on_send, "interrupt": self.on_interrupt, "stop": self.on_stop, "answer": self.on_answer,
+                      "fetch": self.on_fetch}[q["op"]]
                 more = {}
                 try:
                     out = op(q)
@@ -563,6 +709,15 @@ class Supervisor:
                 raise Late("남은 시간이 모자라 넣지 않았다")
             self.put(str(q["text"]), sec)
         return True, "넣었다"
+
+    def on_fetch(self, q):
+        """이어달리기의 앞 단계 — 브랜치를 지금 가져온다. 도는 턴이 이것을 시킨 셸이므로 `gate` 를 쥐지 않는다. 까닭은 부탁받은 브랜치의
+        것만 말한다. 다른 브랜치가 걸린 것은 이을 일과 상관없다."""
+        why, stuck = self.fetch()
+        if stuck is None:
+            return False, why
+        held = stuck.get(f"api/{self.sid[:8]}/{q['branch']}")
+        return (False, held[1]) if held else (True, "가져왔다")
 
     def on_answer(self, q):
         rid, decision = int(q["rid"]), str(q["decision"])
@@ -690,6 +845,7 @@ class Supervisor:
             except subprocess.TimeoutExpired:
                 self.child.kill()
                 self.child.wait()
+            ar_box.drop_code(self.box)
         if self.relay is not None:
             self.relay.close()
         for r in (held := self.ledger.left() if self.ledger is not None else []):
@@ -721,6 +877,12 @@ def _few(names, most):
 
 def _left(q):
     return float(q["until"]) - time.monotonic()
+
+
+def _ro():
+    """잠깐만 기다리는 읽기 연결."""
+    import tracker
+    return contextlib.closing(tracker.connect_ro(busy=BRIEF_DB_SEC))
 
 
 @contextlib.contextmanager
@@ -808,6 +970,7 @@ def main(argv=None):
             tell(False, ar_state.TAKEN)
             return 1
         sup = Supervisor(sid)
+        sup.boot_sec = q.get("boot_sec") or BOOT_SEC
         try:
             sup.boot(q["prompt"], q["resume"])
         except Exception as e:  # noqa: BLE001

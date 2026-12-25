@@ -488,8 +488,8 @@ def _team_repo(conn, iid):
 TOLD_HEAD = "[관제소] 이 대화는 이제 이슈 #{n} 다."
 
 
-def issue_text(conn, iid, *, write=True):
-    """이슈가 된 대화의 세션이 읽을 글 — 합격선, 리포트, 머지, 닫기. 명령 자리까지 채운 글이다. `write` 면 제목과 본문을 새로 쓰는 줄이
+def issue_text(conn, iid, *, write=True, fill=True):
+    """이슈가 된 대화의 세션이 읽을 글 — 합격선, 리포트, 머지, 닫기. 명령 자리까지 채운 글이고, `fill` 이 거짓이면 자리표시 그대로다. `write` 면 제목과 본문을 새로 쓰는 줄이
     앞에 선다(세션이 이미 썼으면 뺀다). 대화 글이나 이름은 싣지 않는다."""
     n, bin_ = int(iid), "{wd_bin}"
     if _team_repo(conn, n):
@@ -507,9 +507,9 @@ def issue_text(conn, iid, *, write=True):
         "watchdog:session-report 스킬에 있다.",
         "머지: " + merge,
         f'닫기: 다 끝냈으면 `{bin_}/issue-close {n} "<한 줄 요약>" --end <완료|절단|인계>` 로 닫는다. 중간에 막혔거나 답을 기다리면 닫지 않는다.']
-    return prompt_pieces.fill_machine(
-        TOLD_HEAD.format(n=n) + " 대화 때의 안내 대신 아래를 따른다. 하던 일은 이어서 한다.\n"
-        + "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1)))
+    text = (TOLD_HEAD.format(n=n) + " 대화 때의 안내 대신 아래를 따른다. 하던 일은 이어서 한다.\n"
+            + "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1)))
+    return prompt_pieces.fill_machine(text) if fill else text
 
 
 def _has_issue_body(row):
@@ -548,7 +548,9 @@ def tell(conn, iid, *, now=None):
         if not live:
             return False
         try:
-            held = batch._post_live(live, issue_text(conn, n, write=n == int(iid) and not _has_issue_body(row)))
+            note = issue_text(conn, n, write=n == int(iid) and not _has_issue_body(row), fill=False)
+            # 다른 PC 의 세션에는 채우지 않고 넣는다 — 그 PC 가 제 자리로 채운다(이슈 #20676)
+            held = batch._post_live(live, note if peersock.split(live["sock"])[0] else prompt_pieces.fill_machine(note))
         except (peersock.PeerError, LookupError) as e:
             print(f"[plainchat] #{iid} 세션 {live['bg']} 에 이슈 글을 못 넣었다: {e}", file=sys.stderr, flush=True)
             return False
@@ -602,7 +604,9 @@ def wake_note(conn, iid):
         if not mine or int(iid) not in promote_due(conn):
             yield "", lambda: None
             return
-        yield ("\n\n" + issue_text(conn, iid, write=not _has_issue_body(get(conn, iid))), lambda: promote_mark_told(conn, iid))
+        # 채우기는 이어 띄우기 처리기가 세션이 있는 PC 의 자리로 한다(이슈 #20676)
+        yield ("\n\n" + issue_text(conn, iid, write=not _has_issue_body(get(conn, iid)), fill=False),
+               lambda: promote_mark_told(conn, iid))
 
 
 # ── 팀에 올릴 때 대화 글 빼기 ───────────────────────────────────────────────
@@ -893,7 +897,7 @@ def wake_prompt(row):
     back = f"앞 대화는 `{{wd_bin}}/session-tail {sid}` 로 읽는다. " if sid else ""
     return (f"{WAKE_HEAD} 사람이 새로 보낸 글이 아니다. "
             f"{back}기다리던 일의 결과는 아래 기록에 있다(전부는 `{{wd_bin}}/issue show {iid}`). 하던 일을 이어서 한다.\n\n"
-            + P(f"사람의 첫 글:\n{body}\n" + issues._files_block(iid) + issues._logs_block(iid)))
+            + P(f"사람의 첫 글:\n{body}\n") + issues._files_block(iid) + P(issues._logs_block(iid)))
 
 
 # ── 띄우기 ──────────────────────────────────────────────────────────────────
@@ -941,6 +945,7 @@ def _record(conn, issue, bg, opts):
     """떴지만 기록하지 못한 세션 `bg` 를 대화에 적는다 → `LaunchResult`. 칸은 `issues._launch_core` 가 적는 것과 같다. 모델과
     effort 는 그 세션의 구동기가 받았을 값이다(`driver.fit` — 원장의 빈 값은 Claude)."""
     import dispatch
+    import errand
     import issues
     import sessguard
     name, blank = tracker.driver_of_bg(conn, bg) or driver.CLAUDE, ("", "-")
@@ -952,7 +957,7 @@ def _record(conn, issue, bg, opts):
     except (driver.DriverError, driver.Refused):
         pass            # 목록을 못 물으면 고른 값을 적는다 — 세션은 이미 떠 있다
     try:
-        tracker.add_session(conn, issue["id"], session_name(issue["title"]), issues._resolve_sid(bg), bg, auto_next=0,
+        tracker.add_session(conn, issue["id"], session_name(issue["title"]), issues._resolve_sid(bg), bg, auto_next=0, once=errand.used(),
                             **{k: opts[k] for k in ("ctx_max", "model", "effort", "skip_perms", "perm_mode", "notify")},
                             pc=sessguard.row_pc(bg=bg))
     except sqlite3.Error as e:
@@ -981,9 +986,9 @@ def _owners(conn, me, name, at_ms, bg):
 
 
 def _elsewhere(conn, iid):
-    """이 대화의 세션이 다른 PC 에 있어 여기서 새로 띄우면 안 되는 까닭, 아니면 빈 글(이슈 #20676). 기록이 거울에 아직 안 왔거나 그 PC 가 닿지
-    않으면 기록만 보고는 「지워졌다」로 읽힌다 — 그래서 세션 행의 PC 로 잰다. 어느 PC 의 것인지 못 읽어도 까닭이다. 다른 PC 의 거울이 없으면
-    SQL 이 없다."""
+    """이 대화의 세션이 다른 PC 에 있어 여기서 새로 띄우면 안 되는 까닭, 아니면 빈 글(이슈 #20676). 닿는 PC 여도 그렇다 — 여기서 띄우면 같은
+    대화의 세션이 둘이 된다. 기록이 거울에 아직 안 왔거나 그 PC 가 닿지 않으면 기록만 보고는 「지워졌다」로 읽힌다 — 그래서 세션 행의 PC 로 잰다.
+    어느 PC 의 것인지 못 읽어도 까닭이다. 다른 PC 의 거울이 없으면 SQL 이 없다."""
     import sessguard
     try:
         if not sessguard.has_far():
@@ -991,9 +996,10 @@ def _elsewhere(conn, iid):
     except sessguard.RegistryError as e:
         return f"세션이 어느 PC 의 것인지 못 읽었다 — {e}"
     for s in tracker.sessions_for(conn, int(iid)):
-        away = s["origin"] != "commit" and sessguard.elsewhere_answer(s["claude_sid"] or "", s["bg_id"] or "")
+        away = s["origin"] != "commit" and sessguard.here_only(s["claude_sid"] or "", s["bg_id"] or "")
         if away:
-            return away[1]["error"]
+            pc = away[1].get("elsewhere")
+            return away[1]["error"] if not pc else sessguard.away_why(pc) or f"이 대화의 세션은 {pc} 에 있다 — 여기서 새로 띄우지 않는다"
     return ""
 
 
@@ -1085,7 +1091,7 @@ def _start(conn, iid, *, launch=None, held=False, fresh=False, skip=()):
         return _result(iid)
     kind, text = _fail_kind(res), res.reason + (issues.LAUNCH_MAYBE_TAIL if res.maybe else "")
     _set(conn, iid, turn="", turn_at="", fail_kind=kind, fail_text=text, fail_bg=res.bg or row["fail_bg"])
-    issues._log_launch_fail(conn, int(iid), res.reason, res.maybe)
+    issues._log_launch_fail(conn, int(iid), res.reason, res.maybe, res.unsure)
     return _result(iid, kind, text)
 
 
@@ -1602,7 +1608,8 @@ def _from_own_session(conn, iid):
 
 def _op_promote(conn, iid, fields):
     """칸 `title`(빈 값이면 지금 이름)·`body`. `cli=1`(`bin/talk-to-issue`)이면 이미 이슈가 된 대화의 제목과 본문을 고치고, 답에 세션이
-    읽을 글 `text` 를 싣는다. 이 대화의 세션이 부른 것이 아니면 세션에는 10초 뒤에 따로 알린다(`tell`)."""
+    읽을 글 `text` 를 싣는다. 이 대화의 세션이 부른 것이 아니면 세션에는 10초 뒤에 따로 알린다(`tell`). `raw=1`(작업자 PC 의 명령, 이슈 #20676)이면
+    `text` 의 명령 자리를 안 채운다 — 부른 쪽이 제 자리로 채운다."""
     title, body = sessionchat._one(fields, "title"), sessionchat._text_field(fields, "body")
     told = False
     if sessionchat._one(fields, "cli") == "1":
@@ -1615,7 +1622,7 @@ def _op_promote(conn, iid, fields):
     row = get(conn, iid)
     out = {"title": row["title"], "loc": f"/issues/{int(iid)}", "undo_sec": 0 if told else UNDO_SEC}
     if sessionchat._one(fields, "cli") == "1":
-        out["text"] = issue_text(conn, iid, write=not _has_issue_body(row))
+        out["text"] = issue_text(conn, iid, write=not _has_issue_body(row), fill=sessionchat._one(fields, "raw") != "1")
     return out
 
 

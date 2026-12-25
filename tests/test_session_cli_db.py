@@ -18,7 +18,7 @@ WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SESSION_CLIS = tuple(f"bin/{n}" for n in (
     "issue", "issue-answer", "issue-attach", "issue-close", "issue-commit", "issue-decided", "issue-decisions",
     "issue-followup", "issue-ledger", "issue-log", "issue-merge", "issue-milestone", "issue-new",
-    "issue-owner-hint", "issue-report", "issue-scope", "issue-split", "issue-wait-decision",
+    "issue-owner-hint", "issue-report", "issue-scope", "issue-secret", "issue-split", "issue-wait-decision", "secret-run",
     "coord-launch", "coord-handover", "console", "merge-request", "merge-status", "merge-bump", "relay-guard",
     "project-brief", "steward", "repo", "notify", "show", "secretary-ledger", "secretary-start", "pc",
     "pc-run"))

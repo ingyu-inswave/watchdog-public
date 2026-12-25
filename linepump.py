@@ -88,7 +88,9 @@ def _release(conn, now, spawn_merge, launch_job):
 
 def _refused(line, now):
     """그 자리를 거절한 지 `pcrun.TIGHT_RETRY_S` 가 안 된 PC → 거절한 때. 바로 다시 부르면 메모리가 모자란 PC 를 회차마다 두드린다."""
-    return {pc: at for pc, at in (line.get("refused") or {}).items() if now - at < pcrun.TIGHT_RETRY_S}
+    said = line.get("refused")          # 꼴이 어긋난 칸은 거절이 없던 것으로 — 한 행 때문에 펌프와 화면이 터지지 않게
+    return {pc: at for pc, at in (said.items() if isinstance(said, dict) else ())
+            if isinstance(at, (int, float)) and now - at < pcrun.TIGHT_RETRY_S}
 
 
 def _unseen(p):
@@ -161,39 +163,46 @@ def _fire_alone(conn, row, now, repos, spawn_merge, launch_job):
     return _launch(row, row["id"], "", spawn_merge, launch_job)
 
 
-def _tell_stuck(conn, now, board, after_merge, hot_wait, emit):
-    """줄의 맨 앞이 온 지 `STUCK_S` 를 넘겼는데 도는 시험을 기다리는 것도 아니면 한 번 알린다. 알린 표지는 알림이 돌아온 뒤 그 행의
-    `note` 에 남긴다 — 그 사이에 죽어 또 부르는 것은 `dedup` 이 거른다."""
+def stuck(conn, now, board, after_merge, hot_wait):
+    """줄의 맨 앞이 온 지 `STUCK_S` 를 넘겼는데 도는 시험을 기다리는 것도 아니면 `{"row": 원장 행, "free": 비어 있는 갈 PC, "refused"}`,
+    아니면 None. 알림(`_tell_stuck`)과 화면(`linestate`)이 함께 읽는다 — 알렸다는 표지는 보지 않는다."""
     if any(_unseen(p) for p in board):
-        return                          # 갈 PC 가 없는 것인지 모른다
+        return None                     # 갈 PC 가 없는 것인지 모른다
     live = {r["id"]: r for r in pcs.live_runs(conn, now)}
     rows = pcs.line_rows(live.values(), board, now, hot_wait=hot_wait)
     front = min((r for r in rows if not r["running"]), key=lambda r: heavyline.order_key(r, after_merge), default=None)
     if front is None or now - front["came"] <= STUCK_S or heavyline.holds(front, now):
-        return
+        return None
     held = [r for r in rows if heavyline.holds(r, now)]
     free = [n for n in front["can"] if n not in {r["pc"] for r in held}]
     if front["can"] and not free or front["cls"] == "merge" and any(r["cls"] == "merge" and r["repo"] == front["repo"] for r in held):
-        return
+        return None
     me = live[front["id"]]
-    if TOLD in me["note"]:
-        return
     line = json.loads(me["line"])
     if any(line.get(k) and now - line[k] < pcrun.DOWN_GRACE_S for k in ("gone", "none")):
-        return                          # 곧 이 머신을 받거나 차례 없이 뜬다(`_ask`)
+        return None                     # 곧 이 머신을 받거나 차례 없이 뜬다(`_ask`)
     fresh = me["queued"] > pcs._stamp(now - STUCK_S)            # 오래된 요청이라도 줄에 선 지는 얼마 안 됐다
     here = next((p["name"] for p in board if p.get("ssh") == "local"), "")
     if line.get("alone") and (fresh or any(r["running"] and r["pc"] == here for r in rows)):
-        return                          # 차례 없이 띄우고 있다 — 이 머신에서 도는 시험이 끝나면 돈다
+        return None                     # 차례 없이 띄우고 있다 — 이 머신에서 도는 시험이 끝나면 돈다
     refused = _refused(line, now)
     if refused and fresh:
-        return                          # 거절 한 번은 멈춘 것이 아니다
+        return None                     # 거절 한 번은 멈춘 것이 아니다
     if free and conn.execute("SELECT 1 FROM pc_run WHERE pc != '' AND ended >= ? LIMIT 1", (pcs._stamp(now - FREED_S),)).fetchone():
+        return None
+    return {"row": me, "free": free, "refused": refused}
+
+
+def _tell_stuck(conn, now, board, after_merge, hot_wait, emit):
+    """`stuck` 이면 한 번 알린다. 알린 표지는 알림이 돌아온 뒤 그 행의 `note` 에 남긴다 — 그 사이에 죽어 또 부르는 것은 `dedup` 이 거른다."""
+    got = stuck(conn, now, board, after_merge, hot_wait)
+    if got is None or TOLD in got["row"]["note"]:
         return
+    me, free, refused = got["row"], got["free"], got["refused"]
     why = (f"{'·'.join(free)} 가 비었는데 시작하지 못했다" if free else f"{'·'.join(refused)} 가 거절했다" if refused else pcrun.NO_PC)
     try:
         emit("batch", "무거운 시험 줄이 멈췄다", prio=4, about="무거운 시험 줄", gist="무거운 시험 줄의 맨 앞이 한 시간 넘게 못 떠난다",
-             body=f"맨 앞 시험이 {int(now - front['came']) // 60}분째 못 떠난다 — {why} · {me['repo']} {me['label'] or me['kind']}",
+             body=f"맨 앞 시험이 {int(now - me['came']) // 60}분째 못 떠난다 — {why} · {me['repo']} {me['label'] or me['kind']}",
              url=f"{config.OPS_SVC_BASE.rstrip('/')}/infra/pc", dedup=f"line-stuck:{me['id']}")
     except Exception:  # noqa: BLE001 — 알림이 터져도 줄은 돈다. 표지를 안 남겨 다음 회차가 다시 알린다
         traceback.print_exc()

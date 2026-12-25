@@ -14,6 +14,10 @@
   I4). `resume()` 이 예외를 던져도(subprocess 시간 초과 등) 우편은 이미
   들어갔으니 (False, 사유) 로 접어 502+mid 로 낸다(재리뷰 I3) — HTML 500 으로
   새지 않는다.
+- API 세션(이슈 #20643) — 우편은 Claude 의 훅이 집으므로 우편함을 거치지 않고 글을 세션에 바로 넣는다(`driver.send`). 도는 중이면 다음
+  도구 뒤에, 쉬면 새 턴으로 읽힌다. 멈췄으면 그 글로 이어 띄운다. 상자 안에서는 바깥의 전문 파일이 안 보여 글에 다 싣고, 우편과 같은
+  상한을 넘으면 뒤쪽 코드 조각부터 빼고 글과 답에 그렇게 말한다(`fit`). 우편이 아니라 「대기 중」도 없다(`mid` 가 빈 글이다). 들어갔는지
+  모르면 모른다고 답하고 다시 보내지 않는다.
 - 이슈로 새 세션(`launch` 주입 — `issues._auto_launch`)
 - 이슈 로그(`tracker.add_log`)
 
@@ -21,6 +25,7 @@
 확인 없는 세션을 띄울 수 있으므로, 도는 세션에 글을 넣는 이 경로가 토큰의 상한을 올리지
 않는다. 받는 쪽 훅은 우편을 「사용자가 /code 에서 보냈다」는 머리와 함께 맥락으로만 붙인다.
 """
+import functools
 import os
 import re
 import sys
@@ -29,6 +34,7 @@ import time
 import claude_run
 import codeinbox
 import driver
+import peersock
 import work
 import sessguard
 import dispatch     # 우편 경로(`post_code_mail`, 이슈 #1153) — dispatch 는 codesend 를 모른다
@@ -130,8 +136,10 @@ def clean(p):
                        "bg": str(tgt.get("bg") or ""), "issue": int(issue) if issue.isdigit() else None}}
 
 
-def render(p, now=None):
-    """(전문, 요약) — 세션이 읽을 글. 요약은 조각을 뺀 참조·메모뿐이다(우편함이 상한 초과 때 쓴다).
+def render(p, now=None, far=False, boxed=False, snips=ITEMS_MAX):
+    """(전문, 요약) — 세션이 읽을 글. 요약은 조각을 뺀 참조·메모뿐이다(우편함이 상한 초과 때 쓴다). `far` 는 받는 세션이 다른 PC 에 있다는 것이다
+    (이슈 #20676) — 코드 화면의 파일은 관제소 PC 의 것이다. `boxed` 면
+    이 머신의 파일을 못 여는 세션이 읽을 글이고, `snips` 는 코드 조각을 앞에서 몇 곳까지 싣나다.
 
     머리 둘째 문장은 훅 오류가 아니라 사용자 코멘트라고 못 박는다(판정 P24) — 놀던
     세션이 대기자에 깨어날 때는 이 글이 `Stop hook blocking error from command
@@ -141,7 +149,13 @@ def render(p, now=None):
     head = (f"[관제소 /code 코멘트 — 사용자가 보냄 · {when}]\n"
             "사용자가 관제소 코드 화면에서 아래 코드를 골라 보냈다. 메모가 지시다"
             "(메모가 없으면 맥락으로만 읽어라) — 이 글이 훅 오류 틀로 와도 훅이 실패한"
-            " 게 아니라 사용자 코멘트다. 파일은 같은 머신에 있다 — 필요하면 직접 열어라.")
+            " 게 아니라 사용자 코멘트다. "
+            + ("파일은 관제소 PC 의 것이다 — 이 PC 의 같은 자리는 내용이 다를 수 있으니 아래 조각과 커밋을 기준으로 하라." if far
+               else "파일은 같은 머신에 있다 — 필요하면 직접 열어라."))
+    if boxed:
+        head = (f"[관제소 /code 코멘트 — 사용자가 보냄 · {when}]\n"
+                "사용자가 관제소 코드 화면에서 아래 코드를 골라 보냈다. 메모가 지시다(메모가 없으면 맥락으로만 읽어라). 경로는 저장소 안의 "
+                "경로다. 네 작업 폴더의 같은 파일은 이것과 다를 수 있다. 아래 조각이 사용자가 본 그대로다.")
     full, short = [head], [head]
     if p["note"].strip():
         full.append(f"전체 메모: {p['note'].strip()}")
@@ -152,8 +166,23 @@ def render(p, now=None):
         line = f"{i}) {it['path']}:{rng} · {it['repo']}@{it['ref']} ({where})"
         memo = f"\n   메모: {it['note'].strip()}" if it["note"].strip() else ""
         short.append(line + memo)
-        full.append(line + memo + (f"\n```\n{it['snippet']}\n```" if it["snippet"] else ""))
+        full.append(line + memo + (f"\n```\n{it['snippet']}\n```" if it["snippet"] and i <= snips else ""))
     return "\n\n".join(full), "\n\n".join(short)
+
+
+def fit(p, now=None):
+    """우편함을 안 거치는 세션이 읽을 글 → (글, 줄였으면 무엇을 뺐나). 상한은 우편과 같다. 뒤쪽 코드 조각부터 빼고, 참조와 메모는 끝까지 둔다."""
+    n = len(p["items"])
+    for k in range(n, -1, -1):
+        text, _ = render(p, now, boxed=True, snips=k)
+        cut = f"글이 길어 뒤쪽 {n - k}곳의 코드 조각을 뺐다" if k < n else ""
+        if cut:
+            text += f"\n\n({cut}. 그 파일이 작업 폴더에 없으면 사용자에게 묻는다.)"
+        if len(text) <= codeinbox.CONTEXT_MAX:
+            return text, cut
+    cut = f"글이 길어 코드 조각을 모두 빼고 {codeinbox.CONTEXT_MAX:,}자에서 잘랐다"
+    tail = f"\n\n({cut}. 뒤에 메모가 더 있었다.)"
+    return render(p, now, boxed=True, snips=0)[0][:codeinbox.CONTEXT_MAX - len(tail)] + tail, cut
 
 
 def _fresh(rec, now):
@@ -164,26 +193,23 @@ def _fresh(rec, now):
     return now - t <= WHERE_FRESH_S
 
 
-def _other_driver(row):
-    """코드 우편이 못 닿는 행인가 — 우편은 Claude 의 훅이 배달하므로 다른 구동기의 세션은 후보가 아니다. 주인을 못 물은 행도
-    뺀다(「모른다」를 Claude 로 접지 않는다)."""
+def _owner_known(row):
+    """그 행의 구동기를 물을 수 있나. 못 물은 행은 후보에서 뺀다 — 「모른다」를 Claude 로 접으면 아무도 안 집을 우편이 쌓인다."""
     try:
-        return any(driver.owner(x) is not None for x in (row["sid"], row["bg"]))
+        for x in (row["sid"], row["bg"]):
+            driver.owner(x)
+        return True
     except driver.DriverError as e:
         print(f"[codesend] 세션 주인을 못 물어 후보에서 뺀다({row['bg'] or row['name']}): {e}", file=sys.stderr, flush=True)
-        return True
+        return False
 
 
-def _mail_refusal(sid):
-    """코드 우편을 넣으면 안 되는 사유, 넣어도 되면 빈 글 — `_other_driver` 와 같은 잣대를 보내는 자리에서 다시 잰다
-    (바구니가 실어 온 대상은 후보 목록을 거치지 않았을 수 있다)."""
+def _direct(sid):
+    """(우편함을 거치지 않는 세션인가, 못 보내는 사유) — 보내는 자리에서 다시 잰다(바구니가 실어 온 대상은 후보 목록을 거치지 않았을 수 있다)."""
     try:
-        d = driver.owner(sid)
+        return driver.owner(sid) is not None, ""
     except driver.DriverError as e:
-        return f"세션 주인을 못 물어 코드 코멘트를 보내지 않았다 — {e}"
-    if d is None:
-        return ""
-    return f"{driver.LABELS[d.NAME]} 구동기의 세션에는 아직 코드 코멘트를 보낼 수 없다 — 이슈 대화로 보내라"
+        return False, f"세션 주인을 못 물어 코드 코멘트를 보내지 않았다 — {e}"
 
 
 def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), agents_all=(), away=()):
@@ -204,7 +230,9 @@ def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), age
                 행은 이미 `agents`(살아있는 목록)에 있어야 할 세션이라 절대 여기서
                 새로 얹지 않는다. pid 없고 이 워크트리 안인 행만, 이미 나온 sid·bg
                 와 안 겹칠 때, 최신 `ENDED_MAX`개까지 이어 띄우기 후보로 얹는다.
-    away      : `issue_bgs` 가운데 다른 PC 의 세션(이슈 #20676) — 끝났어도 여기서 이어 띄우지 않는다."""
+    away      : `issue_bgs` 가운데 닿지 않는 PC 의 세션(이슈 #20676) — 끝났어도 후보가 아니다.
+
+    닿는 PC 의 세션은 이 이슈의 것만 후보다. 폴더로는 안 고른다 — 다른 PC 의 같은 이름은 다른 워크트리다."""
     now = time.time() if now is None else now
     root = os.path.realpath(wt_path) if wt_path else ""
     others = {os.path.realpath(p) for p in other_worktrees if p}
@@ -229,16 +257,17 @@ def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), age
     for a in agents or []:
         sid, bg = a.get("sid") or "", a.get("id") or ""
         here = (where.get(sid) or {}).get("cwd") or a.get("cwd") or ""
-        in_wt, in_issue = inside(here), bg in issue_bgs
+        pc = a.get("pc") or ""
+        in_wt, in_issue = not pc and inside(here), bg in issue_bgs
         stopped = not a.get("pid")      # P51 — 살았음은 pid 다, state 철자가 아니다
         seen_sid.add(sid)
         seen_bg.add(bg)
-        if a.get("pc"):
-            continue          # 다른 PC 의 세션(이슈 #20676)은 여기 우편함을 안 읽는다
+        if pc and (not in_issue or bg in away or sessguard.away_why(pc)):       # 세션 행에 PC 가 아직 안 적혔을 수 있다
+            continue
         if stopped and not RESUME_OK:
             continue          # 이어 띄우기도 못 하면 대상으로 내놔도 우편만 쌓인다
         rows.append({"sid": sid, "bg": bg,
-                    "name": (a.get("name") or bg) + (_STOPPED_SUFFIX if stopped else ""),
+                    "name": (a.get("name") or bg) + (f" · {pc}" if pc else "") + (_STOPPED_SUFFIX if stopped else ""),
                     "state": _STOPPED_STATE if stopped else (a.get("state") or ""),
                     "why": _why(in_wt, in_issue, stopped),
                     "mode": "resume" if stopped else "session"})
@@ -286,7 +315,7 @@ def targets(wt_path, agents, where, issue_bgs, now=None, other_worktrees=(), age
     if RESUME_OK and newest and newest not in seen_bg and newest not in away:
         rows.append({"sid": "", "bg": newest, "name": f"{newest}{_STOPPED_SUFFIX}",
                      "state": _STOPPED_STATE, "why": _why(False, True, True), "mode": "resume"})
-    rows = [r for r in rows if not _other_driver(r)]
+    rows = [r for r in rows if _owner_known(r)]
     rows.sort(key=lambda r: (_RANK.get(r["why"], 9), r["name"]))
     return rows
 
@@ -298,7 +327,7 @@ def targets_response(ref, wt_path, agents, where, conn, other_worktrees=(), agen
         import tracker
         for r in tracker.sessions_for(conn, iid):
             bgs.append(r.get("bg_id") or "")
-            if r.get("pc"):
+            if r.get("pc") and sessguard.away_why(r["pc"]):
                 away.add(r.get("bg_id") or "")
     return {"rows": targets(wt_path, agents, where, bgs, other_worktrees=other_worktrees,
                             agents_all=agents_all, away=away),
@@ -320,6 +349,18 @@ def unarchive_target(t):
     조회(`_resolve_resume_row` 가 보는 행) **앞에서** 부른다. 보관 자리로 옮긴 세션은 그 목록에 없어 409 「못 찾았다」로
     접힌다. id8 은 bg, 없으면 sid 앞 8자다. → `claude_run.unarchive` 결과."""
     return claude_run.unarchive(t.get("bg") or (t.get("sid") or "")[:8])
+
+
+def _far_row(t, pc):
+    """다른 PC(`pc`)에서 끝난 이어 띄우기 대상의 `{"sid", "cwd"}`, 거울의 잡 상태로도 sid 를 모르면 None."""
+    sid = t.get("sid") or ""
+    row = sessionchat.far_job(pc, sid if codeinbox.SID_RE.match(sid) else "", t.get("bg") or "")
+    return row if codeinbox.SID_RE.match(row["sid"]) else None
+
+
+def _far_note(pc, note=""):
+    """다른 PC 의 우편함에 넣은 답 — 그 우편을 받았는지는 여기서 못 보므로 `mid` 를 안 싣고 글로 말한다."""
+    return {"mid": "", "note": f"{pc} 의 우편함에 넣었다{note and ' — ' + note}"}
 
 
 def _resolve_resume_row(t, agents_all):
@@ -364,18 +405,18 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
     세션 대화·조정자 호출(`coord.call`)과 같은 자리라, 둘이 같은 세션에 `--resume` 을 하나씩 내
     사본이 뜨지 않는다(#746). 잡혀 있으면 우편 없이 409 다. 깨웠으면 유예 동안 쥐고, 실패하면
     곧바로 놓는다(세션 대화와 같은 규칙)."""
-    full, short = render(p, now)
     t, n = p["target"], len(p["items"])
+    pc = ""
     iid = t["issue"]
     first = p["items"][0]
     if t["mode"] == "session":
         sid = t["sid"]
         if not codeinbox.SID_RE.match(sid):
             return 400, {"error": "세션 ID 꼴이 아니다"}
-        away = sessguard.elsewhere_answer(sid)      # 우편함도 그 PC 의 것이다(이슈 #20676)
+        pc, away = sessguard.where(sid)             # 우편함도 그 PC 의 것이다(이슈 #20676)
         if away:
             return away
-        why = _mail_refusal(sid)
+        direct, why = _direct(sid)
         if why:
             return 409, {"error": why}
         row = next((a for a in (agents or []) if a.get("sid") == sid), None)
@@ -390,23 +431,35 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
         why = guard(conn, sid[:8], False) if guard and conn is not None else ""
         if why:
             return 409, {"error": why}
+        full, short = render(p, now, bool(pc))
+        full, cut = fit(p, now) if direct else (full, "")
+        to = f"[코드 코멘트] {n}곳 → 세션 {t['bg'] or sid[:8]}"
         try:
             mid = dispatch.post_code_mail(sid, full, short, {"items": n, "repo": first["repo"], "ref": first["ref"]})
         except work.Refused as e:               # 앞 검사 뒤에 구동기를 못 물었을 수 있다 — `post_chat` 처럼 사유로 답한다
             return 409, {"error": str(e)}
-        _log_issue(conn, iid, f"[코드 코멘트] {n}곳 → 세션 {t['bg'] or sid[:8]} (우편 {mid})")
-        return 200, {"ok": True, "mode": "session", "sid": sid, "mid": mid}
+        except dispatch.errand.Unsure as e:
+            return _mail_unsure(e)
+        except peersock.PeerError as e:         # 우편은 이렇게 지지 않는다 — 세션에 바로 넣다 진 것이다. 다시 보내지 않는다
+            if isinstance(e, peersock.Unsure):
+                _log_issue(conn, iid, f"{to} · {sessionchat.UNSURE_FAIL}")
+            return 502, {"error": sessionchat.post_why(e), "sid": sid, **sessionchat.unsure_mark(e)}
+        if direct:
+            _log_issue(conn, iid, to + (f" · {cut}" if cut else ""))
+            return 200, {"ok": True, "mode": "session", "sid": sid, "mid": "", "note": cut or "보냄"}
+        _log_issue(conn, iid, f"{to} (우편 {mid})")
+        return 200, {"ok": True, "mode": "session", "sid": sid, "mid": mid, **(_far_note(pc) if pc else {})}
     if t["mode"] == "resume":
         if not RESUME_OK:
             return 409, {"error": "이어 띄우기를 쓸 수 없다 — 스파이크(Task 3)가 막았다"}
         given_sid = t.get("sid") or ""
         if not codeinbox.SID_RE.match(given_sid) and not BG_RE.match(t["bg"] or ""):
             return 400, {"error": "bg id 꼴이 아니다"}
-        away = (sessguard.elsewhere_answer(given_sid) if codeinbox.SID_RE.match(given_sid)     # 못 찾은 까닭이 다른 PC 라서일 수 있다
-                else sessguard.elsewhere_answer(bg=t["bg"]))
+        pc, away = (sessguard.where(given_sid) if codeinbox.SID_RE.match(given_sid)     # 못 찾은 까닭이 다른 PC 라서일 수 있다
+                    else sessguard.where(bg=t["bg"]))
         if away:
             return away
-        if agents_all is None:
+        if agents_all is None and not pc:
             # I4(리뷰 재라운드) — `claude agents --all` 조회 자체가 실패한 것과
             # 「물어봤는데 없다」 는 다른 사실이다. P50 부터는 sid 를 이미 알아도
             # 이 조회가 필요하다(cwd 를 몰라서다) — 그래서 이 게이트는 sid
@@ -414,14 +467,16 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
             # 것을 '없다'로 접지 않는다")을 여기서 깨면 ssh 시간 초과가 "이미
             # 지워졌다" 는 틀린 진단으로 둔갑한다.
             return 502, {"error": f"세션 목록을 못 물어봤다: {agents_all_err or '알 수 없음'}"}
-        row = _resolve_resume_row(t, agents_all)
+        row = _far_row(t, pc) if pc else _resolve_resume_row(t, agents_all)
+        if row is None and pc:
+            return 409, {"error": f"{pc} 에서 끝난 세션인데 그 번호를 모른다 — 이어 띄울 수 없다"}
         if row is None:
             return 409, {"error": f"그 세션을 못 찾았다({driver.agents_word(' --all')}) — 이미 지워졌을 수 있다"}
         sid = row.get("sid") or ""
-        why = _mail_refusal(sid)
+        direct, why = _direct(sid)
         if why:
             return 409, {"error": why}
-        if row.get("pid"):
+        if row.get("pid") or pc and any(a.get("sid") == sid and a.get("pid") for a in agents or ()):
             # P51 — 살아 있다(pid 있음). 이어 띄우기가 아니라 그 세션으로 바로
             # 보내야 한다 — 살아 있는 세션에 --resume 을 쓸 이유가 없다.
             return 409, {"error": "그 세션은 살아 있다 — 이어 띄우기 말고 그 세션으로 보내라"}
@@ -434,7 +489,7 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
             # 뒤 슬롯을 밀거나 임의 명령을 태운다.
             return 409, {"error": f"그 세션의 작업 폴더 이름({cwd})은 이어 띄우기에 넘길 수 없다"
                                   " — 영문·숫자·._@+-/ 밖의 문자가 있다"}
-        if not os.path.isdir(cwd):
+        if not pc and not os.path.isdir(cwd):         # 이 PC 의 같은 이름은 다른 폴더다
             return 409, {"error": f"그 세션의 작업 폴더가 없다({cwd}) — 이어 띄울 수 없다"}
         why = guard(conn, sid[:8], True) if guard and conn is not None else ""
         if why:
@@ -447,36 +502,49 @@ def send(p, *, agents, where, conn, launch, resume, now=None, agents_all=None, a
             return 409, {"error": why}
         if not sessionchat._claim_wake(sid):
             return 409, {"error": sessionchat.WAKING_BUSY}
-        ok = False
+        ok, mid, cut = False, "", ""
+        full, short = render(p, now, bool(pc))
         try:
+            if direct:                          # 우편함이 없다. 이어 띄우는 글이 곧 코멘트다
+                text, cut = fit(p, now)
             try:
-                mid = dispatch.post_code_mail(sid, full, short, {"items": n, "repo": first["repo"], "ref": first["ref"]})
+                mid = "" if direct else dispatch.post_code_mail(sid, full, short, {"items": n, "repo": first["repo"], "ref": first["ref"]})
             except work.Refused as e:
                 return 409, {"error": str(e)}
-            try:
-                ok, msg = resume(sid, RESUME_PROMPT, cwd)
-            except Exception as e:  # noqa: BLE001 — I3(리뷰 재라운드): resume() 은
-                # subprocess.TimeoutExpired(20초)·OSError·build_argv 의 ValueError 를
-                # 던질 수 있다. 우편은 이미 들어갔으니 여기서 HTML 500 으로 새면
-                # 트레이가 mid 를 못 받아 「전달됨」 을 못 쫓는다 — `_launch_for_comment`
-                # 와 같은 방식으로 (False, 사유) 로 접어 아래 502 갈래를 그대로 탄다.
-                ok, msg = False, str(e) or e.__class__.__name__
+            except dispatch.errand.Unsure as e:     # 우편 없이 깨우면 읽을 것이 없는 턴이 돈다
+                return _mail_unsure(e)
+            # 우편은 이미 들어갔으니 예외가 여기서 HTML 500 으로 새면 트레이가 mid 를 못 받아 「전달됨」 을 못 쫓는다 — `_call_resume` 이 접는다
+            ok, msg = sessionchat._call_resume(functools.partial(resume, raw=True) if direct else resume, sid, text if direct else RESUME_PROMPT, cwd)
         finally:
-            sessionchat._release_wake(sid, ok)
-        _log_issue(conn, iid, f"[코드 코멘트] {n}곳 → 멈춘 세션 {t['bg'] or sid[:8]} 이어 띄움 · "
-                             f"{'성공' if ok else '실패'} (우편 {mid})")
+            sessionchat._release_wake(sid, ok is not False)
+        did = {True: "성공", False: "실패", None: "떴는지 모름", sessionchat.RUNS: "이미 돌고 있다"}[ok]
+        _log_issue(conn, iid, f"[코드 코멘트] {n}곳 → 멈춘 세션 {t['bg'] or sid[:8]} 이어 띄움 · {did}"
+                             + (f" (우편 {mid})" if mid else f" · {cut}" if cut else ""))
+        if not ok and direct:                   # 남은 우편이 없다. `mid` 없이 답해야 화면이 바구니를 비우지 않는다
+            return 502, {"ok": False, "mode": "resume", "sid": sid, "error": f"이어 띄우지 못했다 — {msg}"}
+        if pc:                  # 우편은 들어갔다 — 502 면 화면이 바구니를 남겨 같은 우편이 또 간다
+            why = {True: "", None: f"이어 띄웠는지 모른다: {msg}", False: f"이어 띄우기 실패 — 다음에 깨면 받는다: {msg}"}.get(ok, "이미 돌고 있다")
+            return 200, {"ok": bool(ok), "mode": "resume", "sid": sid, **({"unsure": True} if ok is None else {}), **_far_note(pc, why)}
+        if ok is None:
+            return 502, {"ok": False, "mode": "resume", "sid": sid, "mid": mid, "unsure": True,
+                         "note": f"이어 띄웠는지 모른다 — 우편은 들어 있다. 떴으면 곧 받고, 아니면 다음에 깨면 받는다: {msg}"}
         if not ok:
             return 502, {"ok": False, "mode": "resume", "sid": sid, "mid": mid,
                         "note": f"이어 띄우기 실패 — 우편은 남는다, 다음에 깨면 받는다: {msg}"}
-        return 200, {"ok": True, "mode": "resume", "sid": sid, "mid": mid}
+        return 200, {"ok": True, "mode": "resume", "sid": sid, "mid": mid, **({"note": cut or "보냄"} if direct else {})}
     if not iid or conn is None:
         return 400, {"error": "이 브랜치의 이슈를 모른다 — 새 세션·로그는 이슈가 있어야 한다"}
-    body = full[:LOG_MAX]
+    body = render(p, now)[0][:LOG_MAX]
     _log_issue(conn, iid, body)
     if t["mode"] == "log":
         return 200, {"ok": True, "mode": "log", "issue": iid}
     ok, msg = launch(conn, iid, text=body)
     return (200 if ok else 409), {"ok": ok, "mode": "launch", "issue": iid, "note": msg}
+
+
+def _mail_unsure(e):
+    return 502, {"error": f"{sessionchat.UNSURE_FAR}{sessionchat._far_because(e)}. 그 세션이 우편을 받았는지 보고, 안 받았으면 다시 보낸다",
+                 "unsure": True}
 
 
 def status_of(keys):

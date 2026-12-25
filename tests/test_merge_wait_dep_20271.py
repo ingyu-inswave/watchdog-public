@@ -178,7 +178,7 @@ def test_live_session_wake_releases_dep(conn, monkeypatch, launches, first):
     rid = _req(conn, target, "t-a")
     assert _wait(conn, monkeypatch, me, target, rid, "t-a")[0] == 200
     outcome = [first]
-    monkeypatch.setattr(batch, "_wake_waiter_live", lambda conn, iid, text: (outcome[0], "산 세션에 넣었다", ""))
+    monkeypatch.setattr(batch, "_wake_waiter_live", lambda conn, iid, text, **_kw: (outcome[0], "산 세션에 넣었다", ""))
     monkeypatch.setattr(batch, "_missed_notify", lambda *a, **k: None)
     _land(conn, target, rid, "t-a")
     assert launches == []

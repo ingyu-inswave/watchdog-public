@@ -19,7 +19,7 @@ TABLE = [
     ("/assist/chat", 2, "/assist", "assist-chat"), ("/ai/s/ab12cd34", 2, "/sessions", "session"),
     ("/docs/console/x.md", 2, "/docs", "doc"), ("/code/edge/main/blob/a.py", 2, "/code", "code"),
     ("/meetings/2026-12-10", 2, "/meetings", "menu-child"), ("/projects/5", 2, "/issues", "project"),
-    ("/search", 2, "/issues", "search"),
+    ("/search", 2, "/issues", "search"), ("/secret/7", 2, "/decisions", "secret"),
 ]
 APART = ["/issues/12/report/3/a/x.html", "/code/edge/main/preview/a.html", "/show/k1/proto.html",
          "/screen/s/" + "0" * 40 + "/i.png", "/offsite/x"]

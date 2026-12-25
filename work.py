@@ -252,6 +252,43 @@ def current_id():
     return _CURRENT_ID.get()
 
 
+def _own_row(what, fn):
+    """지금 도는 일의 행을 장부처럼 제 접속으로 만진다 → `fn(접속, 번호)` 의 값, 못 하면 None."""
+    led = _Ledger(what)
+    try:
+        led.conn = led._open()[0]
+        return fn(led.conn, current_id())
+    except (sqlite3.Error, OSError, ValueError) as e:
+        led._fail(e)
+        return None
+    finally:
+        led.close()
+
+
+def strip(cells):
+    """이 스레드에서 도는 일의 값에서 그 칸들을 지운다 → 지웠나. 적힌 행이 없으면 지울 것도 없다."""
+    def go(conn, rid):
+        p = json.loads(conn.execute("SELECT payload FROM work WHERE id=?", (rid,)).fetchone()["payload"])
+        conn.execute("UPDATE work SET payload=? WHERE id=?", (_json({k: v for k, v in p.items() if k not in cells}), rid))
+        conn.commit()
+        return True
+    return current_id() is None or _own_row("strip", go) is True
+
+
+def rival():
+    """이 스레드에서 도는 띄우기보다 먼저 선, 같은 이슈의 끝나지 않았거나 떴는데 아직 회차가 아닌 띄우기가 있나. 못 읽으면 None 이다.
+    앞의 것만 보니 함께 선 둘 가운데 하나는 지나간다."""
+    from tracker import LOOSE_LAUNCH          # 함수 안 — tracker 가 이 모듈을 싣는다
+
+    def go(conn, rid):
+        now, asked = _now(), """payload LIKE '%"ask": "%'"""
+        return conn.execute(
+            "SELECT 1 FROM work WHERE issue_id=(SELECT issue_id FROM work WHERE id=?) AND kind IN ('launch','session') AND id<?"
+            f" AND (state='uncertain' AND {asked} OR {LOOSE_LAUNCH} AND {asked} OR state IN ('leased','started') AND (lease_until>=? OR {asked})"
+            " OR state='queued' AND updated>=?) LIMIT 1", (rid, rid, now, _now(-LEASE_SEC))).fetchone() is not None
+    return _own_row("rival", go)
+
+
 def requested_by_default():
     """호출자가 `requested_by` 를 안 적었을 때의 값 — 이 스레드에 심긴 요청의 사람 id 를 글로(`str(user_id)`),
     없으면 빈 값이다(팀 콘솔 P3, 이슈 #1157). 개인 모드는 사람을 안 심으므로 늘 빈 값이다.
@@ -392,6 +429,26 @@ def orphan(conn, *, kinds, executor_id=LOCAL_EXECUTOR, repo=None, default_repo="
     kf, kargs = _kind_filter(kinds)
     rf, rargs = _repo_filter(repo, default_repo)
     return _to_uncertain(conn, f"executor_id=?{kf}{rf}", (executor_id, *kargs, *rargs))
+
+
+def reopen(conn, ids):
+    """됐다고 적힌 띄우기 가운데 회차가 안 선 것(`tracker.loose_launches`)을 정산이 끝내게 `uncertain` 으로 되돌린다. 결과는 둔다."""
+    for i in ids:
+        conn.execute("UPDATE work SET state='uncertain', updated=? WHERE id=? AND state='done'", (_now(), i))
+    if ids:
+        conn.commit()
+
+
+def unsure_asks(conn, kinds, since):
+    """다리로 다른 PC 에 보냈고 끝을 모르는 행(이슈 #20676, id 순, `payload` 는 사전). 돌던 콘솔이 죽어 임대가 지난 채 남은 `leased`·`started` 도
+    먼저 내린다 — 때가 있는 일(`not_before`)은 대기 일 고리가 스스로 되돌리니 두고, 값에 번호(`ask`)가 없는 행은 `since` 뒤의 `uncertain` 만 낸다(번호는
+    `dispatch.ask_of` 가 짓는다)."""
+    kf, kargs = _kind_filter(kinds)
+    asked = """payload LIKE '%"ask": "%'"""
+    _call_uncertain(conn, _to_uncertain(conn, f"{asked} AND COALESCE(not_before,'')='' AND lease_until<?{kf}", (_now(), *kargs)))
+    return [_row_dict(r) for r in _dicts(
+        conn, f"SELECT * FROM work WHERE executor_id=? AND state='uncertain' AND ({asked} OR updated>=?){kf} ORDER BY id",
+        (LOCAL_EXECUTOR, since, *kargs))]
 
 
 def open_rows(conn, kind, *, executor_id=LOCAL_EXECUTOR, states=("uncertain",), repo=None, default_repo=""):

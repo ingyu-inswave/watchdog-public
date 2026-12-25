@@ -21,6 +21,7 @@ from test_mirror_read import A, B, C, Pc, far_row, here, issue, local_record, wd
 
 STOP, RESUME = dispatch.stop_session, dispatch.resume_claude
 AUTO_LAUNCH = issues._auto_launch
+WAIT = "w1 이 닿지 않아 기다린다"
 NEVER = "w1 이 닿지 않는다(받은 값이 없다) — 그 PC 의 세션이 도는지 모른다"
 
 
@@ -44,7 +45,7 @@ def gone(request, wd, conn):  # noqa: F811
 def test_거울이_없어져도_그_PC_의_세션이다(gone, conn, quiet, monkeypatch):  # noqa: F811
     assert sessguard.elsewhere(A) == sessguard.elsewhere(bg=A[:8]) == "w1" and sessguard.elsewhere(B) == ""
     v = sessguard.check_start(conn, gone)
-    assert (v.ok, v.reason) == (False, NEVER) and _gate(conn, gone, "own") == NEVER
+    assert (v.ok, v.reason) == (False, NEVER) and _gate(conn, gone, "own") == WAIT
     assert STOP(A[:8]) == (False, NEVER) and RESUME(A, "/w", "go") == (False, NEVER)
     with pytest.raises(sessguard.RegistryError, match="닿지 않는다"):
         coord.slot_state({"sid": A, "bg_id": A[:8]}, agents_all=lambda: pytest.fail("목록을 물었다"))
@@ -135,7 +136,10 @@ def test_옛_회차의_PC_가_막으면_문과_가드가_같은_말을_한다(wd
     w1 = Pc("w1").live(*map(far_row, alive), age=age)
     want = ("w1 의 세션은 여기서 볼 수만 있다" if not age else f"옛 회차({A[:8]})의 PC w1 이 닿지 않는다(3분 전 값)")
     why = sessguard.check_start(conn, iid).reason
-    assert want in why and _gate(conn, iid, "queue") == why and launchgate.is_far(why)
+    assert want in why and launchgate.is_far(why)
+    if age:                     # 닿지 않는 동안 문은 짧은 말로 기다린다
+        why = WAIT
+    assert _gate(conn, iid, "queue") == why
     before = _logs(conn, iid), tracker.get(conn, iid)["tags"]
     assert issues._auto_launch(conn, iid, None, by="queue") == f"launch-held: {why}"
     assert (_logs(conn, iid), tracker.get(conn, iid)["tags"]) == before and launched == []

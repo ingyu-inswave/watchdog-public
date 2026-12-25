@@ -227,7 +227,8 @@ def look(chat, lad, *, solo, did, stopping, can_stop, can_kill, busy, asks, move
     elif lost:
         why = lad.get("why") or chat.get("reason") or ""
         word = "들어갔는지 모름" if why.startswith(sessionchat.UNSURE_FAIL) else "전달 안 됨"
-        show(f"{word} · {why}" if why else word, *([] if lad.get("resent") else ["resend"]), foot=unsent, cls="bad")
+        said = why.removeprefix(sessionchat.UNSURE_FAR)          # 다른 PC 의 모름 까닭 — 낱말이 이미 말한다
+        show(f"{word} · {said}" if said else word, *([] if lad.get("resent") else ["resend"]), foot=unsent, cls="bad")
     elif state == "withdrawn":
         pass                                   # 취소한 글은 안 그린다
     elif state == "after":
@@ -678,7 +679,7 @@ def _let_go(conn, iid, row, w, how, late, *, dry=False):
         return copy(mid if unsure else "", idle=not unsure)
     away = sessguard.elsewhere_answer(sid) if sid else None
     if away:
-        return cannot(*away, fixed=True)                   # 다른 PC 의 세션(이슈 #20676) — 여기서는 멈추지도 빼지도 못한다
+        return cannot(*away, fixed=bool(sessguard.lost_why(away[1].get("elsewhere") or "")))      # 닿지 않는 PC 의 세션(이슈 #20676). 산 목록은 오는데 길만 닫힌 것은 배포 뒤 몇 초다 — 다시 누르면 된다
     if row["state"] == "held" and how == "move":
         return 409, {"error": RELAYING}                    # 옛 세션 큐의 글 — 그 세션이 아직 읽을 수 있어 옮기면 양쪽에 간다
     relaying = any(tracker.relay_active(conn, n) for n in tracker.talk_ids(conn, iid))
@@ -706,7 +707,11 @@ def _let_go(conn, iid, row, w, how, late, *, dry=False):
         return _out(conn, row, "", late="answered") if undo else copy("", idle=True)
     if dry:
         return 200, {}
-    if sessionctl.press(sid) is not None:
+    try:
+        pressed = sessionctl.press(sid)
+    except sessionctl.Stuck as e:
+        return cannot(*e.answer)
+    if pressed is not None:
         return stopped()                                   # 멈춤이 이미 서 있다 — 이 글의 도구도 막힌다. 빼라고 보내면 새 턴이 열린다
     if sure and solo(turns, tracker.talk_chats(conn, iid, sid), mid):
         code, obj = sessionctl.stop(conn, iid, sid, reg_row=reg, rows=rows, path=path)
@@ -924,6 +929,7 @@ def _dest(conn, to, w):
     세션 하나 가드). 새 세션으로 넘기는 중이면 넘기는 쪽이 받아 두므로 세션은 안 잰다. 계정 한도는 넘길 때 예약으로 바뀐다(`chathold`)."""
     import chatsched
     import donefacts
+    import peersock
     import secretary_ledger
     import sessionchat
     row = tracker.get(conn, to)
@@ -940,7 +946,7 @@ def _dest(conn, to, w):
     if err:
         return None, err
     if not tracker.relay_active(conn, to):
-        mode, x = sessionchat._resolve(sid, w.lookup, os.path.exists, w.agents_all)
+        mode, x = sessionchat._resolve(sid, w.lookup, peersock.there, w.agents_all)
         if mode is None:
             return None, x
         why = w.guard(conn, sessionchat._who(mine[sid], sid), mode == "resume") if w.guard is not None else ""
@@ -1001,7 +1007,7 @@ def _traces(conn, row):
     """그 글을 놓은 자취 → (행 상태, 빼라는 글들, 선 멈춤들, 깨우기 일에 건 멈춤). 놓다가 예외가 났을 때 앞뒤를 견준다."""
     import sessionctl
     import sessionwake
-    at = (sessionctl.marker(row["sid"], here=True) or {}).get("id") if row["sid"] else None
+    at = (sessionctl.marker(row["sid"]) or {}).get("id") if row["sid"] else None
     stops = {c["id"] for c in tracker.session_ctls(conn, row["sid"]) if c["kind"] == "stop" and (c["state"] == "done" or c["id"] == at)}
     state = (tracker.session_chat_row(conn, row["issue_id"], row["id"]) or row)["state"]
     return state, set(_drops_of(conn, row)), stops, sessionwake.halting(row["sid"])

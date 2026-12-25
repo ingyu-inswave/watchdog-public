@@ -3,7 +3,10 @@
 정본은 `plans/2026-11-10-text-links-1638.md` 「시험」 절이다. 저장소·자리는 tmp git 저장소와 monkeypatch 로
 세운다 — 실제 `~/git/EdgeSquare` 에 기대지 않는다."""
 import os
+import random
+import re
 import shutil
+import time
 
 import pytest
 
@@ -643,3 +646,129 @@ def test_worktree_rows_resolve_each_place_once(monkeypatch):
     assert sorted(r[3] for r in rows) == sorted(names) and {r[2] for r in rows} == {"r1"}
     assert asked == ["/x/r1"], "브랜치 표는 저장소마다 한 번"
     assert len(seen) == len(set(seen)) <= len(names) + 5, f"자리 {len(set(seen))}곳을 {len(seen)}번 풀었다"
+
+
+# --- 글 하나의 시간과 상한(이슈 #20727) ------------------------------------------------
+# 글은 이슈 로그와 API 세션의 상자로도 들어온다. 그리는 시간이 길이의 제곱으로 늘면 글 하나가 콘솔을 멈춘다.
+
+_PATH_BOMBS = {"commas": "a,", "words": "a.b-c,", "after_slash": "a/,.,.", "names": "x.py,", "hangul": "가,1", "slashes": "a/", "pieces": "a/b,"}
+
+
+@pytest.mark.parametrize("bomb", _PATH_BOMBS.values(), ids=_PATH_BOMBS)
+def test_path_scan_is_linear(bomb):
+    """제곱이던 때 `a,` 는 16KB 에 2초, 이 길이면 8분이다. 지금은 0.3초 안쪽이라 바쁜 기계에서도 상한이 넉넉하다."""
+    text = (bomb * (256 * 1024 // len(bomb) + 1))[:256 * 1024] + " /x:1"
+    t0 = time.process_time()
+    assert ui.esc_links(text, lambda p, line=None: None) == ui.esc(text)
+    assert time.process_time() - t0 < 8
+
+
+def test_skip_branch_changes_no_candidate():
+    """지나가는 갈래(`skip`)를 뺀 정규식과 후보가 같다 — 쉼표·점·쌍점이 뒤섞인 글 4만 개로 견준다."""
+    head, tail = ui._PATH_RE.pattern.split("|(?P<skip>")
+    assert tail.count(")") - tail.count("(") == 2             # 갈래와 바깥 묶음을 닫는 괄호
+    plain = re.compile(head + ")")
+    rnd = random.Random(20727)
+    bits = ["a", "b.py", ",", ",", "/", ":", ":1", "~", ".", "-", " ", "가", "~/", "x.java:3", "#", "\n"]
+    hits = after_skip = 0
+    for _ in range(40_000):
+        s = "".join(rnd.choice(bits) for _ in range(rnd.randint(1, 14)))
+        ms = list(ui._PATH_RE.finditer(s))
+        got = [(m.span(), m["p"], m["l"], m["b"], m["bl"]) for m in ms if not m["skip"]]
+        assert got == [(m.span(), m["p"], m["l"], m["b"], m["bl"]) for m in plain.finditer(s)], repr(s)
+        hits += bool(got)
+        after_skip += any(a["skip"] and not b["skip"] for a, b in zip(ms, ms[1:]))
+    assert hits > 5000 and after_skip > 500
+
+
+def _count(monkeypatch, mod, name):
+    seen, real = [], getattr(mod, name)
+    monkeypatch.setattr(mod, name, lambda *a, **k: seen.append(a) or real(*a, **k))
+    return seen
+
+
+def test_one_text_asks_each_candidate_once(world, monkeypatch):
+    """같은 후보와 저장소 표는 글 하나에 한 번만 읽는다. 다음 글은 새로 읽는다."""
+    asked, repos = _count(monkeypatch, textlinks, "_resolve"), _count(monkeypatch, config, "code_repo")
+    out = mdrender.md_html("docs/only1.md 와 q/w\n\n- docs/only1.md:3\n- q/w\n\n|a|\n|-|\n|q/w|")
+    assert out.count("<a ") == 2 and "#L3" in out
+    assert [a[0] for a in asked] == ["docs/only1.md", "q/w", "docs/only1.md"]      # 줄 번호가 붙은 것은 따로 푼다
+    assert len(repos) == 2                                                       # 저장소 둘
+    textlinks.esc("q/w")
+    assert len(asked) == 4 and len(repos) == 4
+
+
+def test_disk_lookups_stop_at_the_cap_and_base_links_stay(wt, monkeypatch):
+    """디스크를 봐야 하는 후보는 상한까지만 푼다. 그 뒤에도 base 판에 있는 경로는 링크가 선다."""
+    monkeypatch.setattr(textlinks, "DISK_MAX", 3)
+    looked = _count(monkeypatch, textlinks, "_relative_wt")
+    text = " ".join(f"docs/no{i}.md" for i in range(20)) + " new/made.py docs/only1.md " + str(wt / "new" / "made.py")
+    out = textlinks.esc(text + " docs/no19.md")
+    assert len(looked) == 3
+    assert out.count("<a ") == 1 and "/blob/docs/only1.md" in out
+    assert "feat-x/blob/new/made.py" in textlinks.esc("new/made.py")             # 몫은 글마다 새로 센다
+    out = mdrender.md_html("docs/no1.md\n\ndocs/no2.md\n\ndocs/no3.md\n\nnew/made.py")      # md 는 문단이 나뉘어도 글 하나다
+    assert "<a " not in out
+
+
+def test_too_many_asks_never_decide_unique(wt, world, monkeypatch):
+    """둘에 있는 파일을 하나만 보고 「하나뿐」이라 하지 않는다 — 묻는 상한에 걸리면 글자로 둔다."""
+    w2 = world["r1"] / ".worktrees" / "feat-y"
+    git(world["r1"], "worktree", "add", "-q", "-b", "feat-y", str(w2), "develop")
+    for w in (wt, w2):
+        (w / "docs" / "both.md").write_text("둘\n")
+    import codeview
+    codeview._BRANCH_MAP_CACHE.clear()
+    textlinks.clear()
+    monkeypatch.setattr(textlinks, "ASK_MAX", 1)
+    monkeypatch.setattr(textlinks, "ASK_WORKERS", 1)
+    assert "<a " not in textlinks.esc("docs/both.md")
+    (w2 / "docs" / "both.md").unlink()
+    textlinks.clear()
+    assert "feat-x/blob/docs/both.md" in textlinks.esc("docs/both.md")
+
+
+def test_absent_first_piece_needs_no_stat_and_ignored_folder_asks_only_itself(wt, monkeypatch):
+    """뿌리에 없는 이름(`a/b`)은 워크트리마다 찾지 않는다. base 판에 없는 폴더는 그 폴더만 묻는다."""
+    (wt / ".gitignore").write_text("ignored.log\nbuild/\n")
+    (wt / "build").mkdir()
+    (wt / "build" / "out.js").write_text("x\n")
+    textlinks.clear()
+    stats = _count(monkeypatch, textlinks.os.path, "exists")
+    textlinks.esc("읽기/쓰기")
+    assert not [a for a in stats if str(wt) in str(a[0])]
+    calls = _count(monkeypatch, gitlog, "_git")
+    assert "<a " not in textlinks.esc("build/out.js build/ .git/config")
+    assert [a[-1] for a in calls if "ls-files" in a] == [":(literal)build"]
+    assert "feat-x/blob/new/made.py" in textlinks.esc("new/made.py")
+
+
+def test_many_worktrees_are_asked_side_by_side(wt, world):
+    """셋이 넘는 워크트리에 있는 경로 — 나란히 물어도 무시된 것은 빼고 하나뿐인 것을 찾는다."""
+    for i in range(4):
+        w = world["r1"] / ".worktrees" / f"feat-z{i}"
+        git(world["r1"], "worktree", "add", "-q", "-b", f"feat-z{i}", str(w), "develop")
+        (w / ".gitignore").write_text("new/\n")
+        (w / "new").mkdir()
+        (w / "new" / "made.py").write_text("무시\n")
+    import codeview
+    codeview._BRANCH_MAP_CACHE.clear()
+    textlinks.clear()
+    assert len(textlinks._worktrees()) == 5
+    assert "feat-x/blob/new/made.py" in textlinks.esc("new/made.py")
+
+
+def test_path_longer_than_the_os_allows_is_text(world):
+    assert textlinks.path_href("/a" * textlinks.PATH_MAX) is None
+    assert textlinks.path_href(str(world["docs"] / "sub" / "note.txt")) is not None
+
+
+def test_worktree_is_asked_only_about_the_path(wt, monkeypatch):
+    """워크트리 전체 목록을 뜨지 않는다 — 큰 저장소에서 하나에 100ms 라, 워크트리마다 다른 파일을 적은 글이 2초를 썼다. 새 폴더 아래는 한 번만 묻는다."""
+    (wt / "docs" / "fresh.md").write_text("새\n")
+    textlinks.clear()
+    calls = _count(monkeypatch, gitlog, "_git")
+    out = textlinks.esc(f"docs/fresh.md new/made.py new/none.py new/ {wt}/docs {wt}/docs/only1.md {wt}/ignored.log")
+    asked = [a[a.index("--") + 1:] for a in calls if "ls-files" in a]
+    assert asked == [(":(literal)" + p,) for p in ("docs/fresh.md", "new", "docs", "docs/only1.md", "ignored.log")]
+    assert out.count("/feat-x/") - out.count(".worktrees/feat-x/") == 5

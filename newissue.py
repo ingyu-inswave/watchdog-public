@@ -36,6 +36,7 @@ import inbox
 import issue_file
 import issues
 import launchmode
+import pcgoes
 import repo_pick
 import repos
 import screensend
@@ -184,6 +185,8 @@ def preset(judged, key, want):
     j = next((x for x in judged if x["key"] == key), None) if key else None
     if j and not want:
         todo = {"title": "", "body": "", "pc": False} if j["can_launch"] else None
+    elif j and want == pcgoes.TODO_ID:              # PC 로 보낼 일을 정하는 이슈(이슈 #20730) — 손볼 것이 아니라 PC 화면의 단추가 연다
+        todo = {**pcgoes.todo(j["name"]), "pc": not j["can_launch"]}
     elif j:
         todo = next((f["todo"] for f in j["fixes"] if f["todo"] and f["todo"]["id"] == want), None)
     else:

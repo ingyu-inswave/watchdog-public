@@ -415,6 +415,7 @@ def _pace_note(key, cur):
 
 
 ASK_GROUP = "ask"                                # 「팀원 요청」 카드(이슈 #20494 판 3) — 합류 안 한 콘솔엔 한 줄이 붙는다
+API_CTX_NOTE = ". API 세션은 100만 토큰이 아니라 그 세션이 쓰는 모델의 맥락 크기의 %로 센다"      # API 를 쓰는 관제소에서만 붙는다(이슈 #20643)
 DRIVER_GROUP = "driver"                          # 「구동기」 카드(이슈 #20632) — `driver.visible` 일 때만 선다
 DRIVER_LEAD = ("Claude 를 끄면 Claude 에만 있는 설정 칸과 메뉴 「Claude 계정」을 감춘다. 메뉴는 콘솔을 다시 띄워야 감춰지고 "
                "돌아온다")
@@ -728,13 +729,16 @@ def _relay_card_live(token):
         return _relay_box(f'<p class="meta">상태를 못 읽었다: {ui.esc(e.__class__.__name__)}</p>', direct)
 
 
-def _pc_card(token):
+def _pc_card(token, pcck=""):
     """「PC」 카드(이슈 #20228 판 2) — 저장 폼 밖이다. 동작마다 제 폼으로 `/settings/pc/*` 를 바로 쏘고 `back` 으로 이 카드에 돌아온다.
     못 읽으면 이 카드만 한 줄로 바뀐다(`_relay_card_live`·`_merge_section` 과 같은 규칙 — 설정 화면 전체를 죽이지 않는다)."""
     try:
         import pc_view                                          # 함수 안 — PC 화면 모듈은 설정 화면을 열 때만 싣는다
+        import pccheck
         import pcs
-        return _mark_card(pc_view.settings_card(token, pcs.current_board(), head_tail=LIVE_TAG + HEAD_N), "sec-pc")
+        board, now = pcs.current_board(), time.time()
+        return _mark_card(pc_view.settings_card(token, board, now, head_tail=LIVE_TAG + HEAD_N, goes=pc_view.goes_of(board, now),
+                                                checks=pccheck.KEEPER.view(), pcck=pcck), "sec-pc")
     except Exception as e:  # noqa: BLE001
         return ('<div class="card" id="sec-pc"><div class="card-head"><span class="card-title">PC</span></div>'
                 f'<p class="meta">못 읽었다: {ui.esc(e.__class__.__name__)}</p></div>')
@@ -844,6 +848,7 @@ def _state(conn, bad=None, only=None):
     fctx = factory_view.context(conn, tctx and tctx["res"])
     keys = [] if not fctx.pub else [s.key for s in defaults.SPECS] if only is None else [only]
     st = {"vals": defaults.load(conn, user=auth.acting_user()), "drivers": driver.visible(conn), "mark": _mark_state(conn), "counts": _find_counts(conn),
+            "api": driver.API in driver.enabled(conn),
             "options": defaults.session_options(conn),
             "off": frozenset() if driver.uses_claude(conn) else defaults.CLAUDE_KEYS,
             "cur": pace.current(conn, time.time()), "tctx": tctx, "bad": bad, "fctx": fctx,
@@ -885,6 +890,8 @@ def _fielder(st, only=None, undo=None, followed=False):
         if not set(kw) - {"off", "options"}:
             src = k.removeprefix("search.find.") if s.group == "search" else ""
             kw = dict(kw, count=st["counts"].get(src), extra=_pace_note(k, st["cur"]) + _mode_note(k, st["vals"][k]) + _voice_note(k) + (st["copy"] if k == "copy.pc" else ""))
+        if k == "launch.ctx_max" and st["api"]:
+            kw["note"] = s.help + API_CTX_NOTE
         return _field(s, st["vals"][k], num, tm=tm, fc=fc, **kw)
     return fld
 
@@ -913,12 +920,13 @@ def factory_card(conn, st=None):
     return _mark_card(factory_view.card(st["fctx"], conn, n), factory_view.CARD)
 
 
-def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None, q="", c=False, at="", done=None, t=False):
+def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None, q="", c=False, at="", done=None, t=False, pcck=""):
     """`saved`·`raced`·`gated` 는 머지 큐 카드의 배너다(배치 처리기가 `/settings?saved=<잡>#merge-<키>` 로 돌려보낸다).
     `bad` 는 저장이 거절한 칸 `{칸 이름: 적은 글}`(`bad_from_query`) — 까닭은 여기서 `defaults.reject` 로 다시 잰다.
     `job` 은 착지할 카드 행이다(배치 화면 머지 큐 줄이 `/settings?job=<잡>#merge-<키>` 로 온다, 이슈 #20223 판 1).
     `q`·`c`·`at` 은 찾기다(이슈 #20485 6-1, 판단 31·42) — 친 글·「공장값과 다름」 켬·착지할 칸 열쇠(스펙 키나 카드 id). 서버는 거르지 않고
     글·켬을 찾기 줄에 되돌려 싣기만 한다(거르기는 `web/settingsfind.js`). `done` 은 저장 뒤 「저장했다 n건」의 n 이다.
+    `pcck` 는 방금 저장해 점검을 볼 PC 이름이다(`/settings?pcck=<이름>#sec-pc`, 이슈 #20730).
     `t` 는 「팀이 정한 칸」 보기 켬이다(이슈 #20575, 팀에 이어진 콘솔만 — 아니면 안 싣는다). 팀 줄·⋯ 메뉴·보기 단추는 `teamset_view` 가 그린다."""
     try:
         conn = tracker.connect()
@@ -1003,7 +1011,7 @@ def render_page(token, *, saved=None, raced=None, gated=None, bad=None, job=None
         # 도메인으로 열기(이슈 #2294 판 F) — 저장 폼 밖이다(폼 안에 폼을 못 둔다). 켜기·끄기는 제 폼으로 `/relay/on`·`/relay/off`.
         + _relay_card_live(token)
         # PC(이슈 #20228 판 2) — 저장 폼 밖, 알림 게이트 앞. 폼은 동작마다 따로고(즉시 저장) 성공하면 이 카드로 돌아온다.
-        + _pc_card(token)
+        + _pc_card(token, pcck)
         # 폰 앱(이슈 #20594) — 저장 폼 밖. 끊기는 제 폼으로 `/settings/app/off` 를 쏘고 이 카드로 돌아온다
         + _app_card(token)
         + _mark_card(stage_card(), "sec-stage")

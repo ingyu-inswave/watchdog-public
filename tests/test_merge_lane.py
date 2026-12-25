@@ -225,3 +225,13 @@ def test_batch_step_says_the_wait_and_who_holds_the_pc():
         assert "쓰는 실행" not in merge_lane.batch_html(ans, now, dict(w, holders=[]))
         assert "기다리는 중" not in merge_lane.batch_html(ans, now)
     assert merge_lane.batch_html({"push": {}}, now, w) == ""
+
+
+def test_batch_step_says_the_line_words():
+    """줄이 켜지면 단계 값은 줄 표 배치 칸과 같은 글이다(이슈 #2669) — 한 PC 를 말할 수 없어 쓰는 실행 줄은 없다."""
+    now = dt.datetime(2026, 12, 5, 9, 0)
+    for since in (None, "2026-12-05T06:20:00"):
+        h = merge_lane.batch_html(_gate_ans(running_since=since), now, said="줄 3·4번째")
+        assert '<span class="num">줄 3·4번째</span>' in h and "k-run" in h and "쓰는 실행" not in h
+    h = merge_lane.batch_html(_gate_ans(), now, said="못 읽음")
+    assert '<span class="num">못 읽음</span>' in h and "k-run" not in h

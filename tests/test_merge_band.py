@@ -14,13 +14,19 @@ from test_merge_progress import T0, _done_run, _history, _req, _running, iso
 
 import flow_view as fv
 import issues
+import linestate
 import merge_band as mb
+import merge_gate_view
 import merge_progress as mp
 import merge_queue
+import merge_worker
 import now_view
+import pcs
 import sessionlist as sl
 import tracker
 import ui
+from test_linepump import LG, NOW, TOWER
+from test_linestate import lead, w  # noqa: F401 — `w` 는 픽스처
 
 
 @pytest.fixture
@@ -407,3 +413,72 @@ def test_merge_band_fragment_url_keeps_the_peek():
                   " run('?xrepo=a')]));")
     assert got == [["/merge/bands?k=queue"], ["/merge/bands?k=queue&repo=edge"], ["/merge/bands?k=queue&repo=none"],
                    ["/merge/bands?k=queue"], ["/merge/bands?k=queue"]]
+
+
+# ── 시험 줄에서 기다리는 머지(이슈 #2669) — 띠는 시작 시각을 약속하지 않고 줄의 말을 한다 ────────────
+
+
+AT = dt.datetime.fromtimestamp(NOW)
+_PROMISE = ("쯤 시작", "앞에 ", "시작 시각 모름", "보통")
+
+
+def _line_req(w, monkeypatch, *, came=NOW - 4 * 60, behind=True):
+    """줄에 선(앞에 도는 게이트가 있는) 승인된 요청의 이슈 → `(이슈, 요청 번호)`."""
+    monkeypatch.setattr(pcs, "current_board", lambda now=None: [TOWER, LG])
+    front, iid = (tracker.create(w.conn, t, size="M") for t in ("앞", "줄에 선 것"))
+    if behind:
+        lead(w, issue=front)
+    _, rid = w.merge(issue=iid, came=came)
+    w.conn.execute("UPDATE merge_request SET created=?, updated=?, detail=? WHERE state='approved' AND id=?",
+                   (iso(AT), iso(AT), merge_worker.LINE_WAIT, rid))
+    w.conn.commit()
+    return iid, rid
+
+
+def _band(w, iid):
+    return _text(mb.issue_slot(w.conn, iid, now=AT))
+
+
+def test_a_waiting_merge_says_the_line_not_a_start_time(w, monkeypatch):
+    iid, _ = _line_req(w, monkeypatch)
+    t = _band(w, iid)
+    assert "schedule 자동 차례" in t and "게이트 로그 시험 줄 1번째 · 같은 저장소 앞 요청을 기다림 · 4분째" in t, t
+    assert not [x for x in _PROMISE if x in t], t
+
+
+def test_a_called_merge_says_it_is_starting(w, monkeypatch):
+    iid, _ = _line_req(w, monkeypatch, behind=False)
+    w.tick()
+    t = _band(w, iid)
+    assert "게이트 로그 시작하는 중 · " in t and not [x for x in _PROMISE if x in t], t
+
+
+@pytest.mark.parametrize("how", ["off", "unread", "held"])
+def test_off_unread_and_held_bands_are_todays(w, monkeypatch, how):
+    iid, rid = _line_req(w, monkeypatch)
+    if how == "off":
+        tracker.setting_set(w.conn, "line.on", "0")
+        monkeypatch.setattr(linestate, "safe", lambda *a, **k: pytest.fail("꺼진 줄은 안 읽는다"))
+    elif how == "unread":
+        monkeypatch.setattr(linestate, "safe", lambda *a, **k: None)
+    else:
+        w.conn.execute("UPDATE merge_request SET detail='대기: 메인 체크아웃이 dirty' WHERE id=?", (rid,))
+        w.conn.commit()
+    (b,) = mb.issue_bands(w.conn, iid, AT)
+    assert mb.band_html(b) in mb.issue_slot(w.conn, iid, now=AT)
+
+
+def test_one_render_reads_the_line_once(w, monkeypatch):
+    iid, _ = _line_req(w, monkeypatch)
+    calls, real = [], linestate.read
+    monkeypatch.setattr(linestate, "read", lambda *a, **k: calls.append(1) or real(*a, **k))
+    for keys in ([f"head:{iid}", f"panel:{iid}"], [f"head:{iid}", "queue", "line"]):
+        calls.clear()
+        h = mb.render_fragment(keys, "T", now=AT)
+        assert len(calls) == 1 and "시험 줄 1번째" in h, (keys, len(calls))
+
+
+def test_the_gate_view_head_says_the_line_too(w, monkeypatch):
+    _, rid = _line_req(w, monkeypatch)
+    t = _text(merge_gate_view.poll(w.conn, rid, now=AT)["band_html"])
+    assert "시험 줄 1번째" in t and not [x for x in _PROMISE if x in t], t

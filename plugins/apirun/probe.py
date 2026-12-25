@@ -153,7 +153,8 @@ def _text(content):
 
 def plan_reply(req):
     """요청 하나에 무엇으로 답하나 → ("tool", 이름, 인자) | ("say", 글) | ("slow",). 마지막 사람 글의 앞머리가 시킨다:
-    `RUN <명령>` 셸 한 번, `BGRUN <명령>` 뒤로 보낸 셸, `SUBRUN <글>` 일꾼 띄우기, `SLOW` 느린 답. 그 뒤에 도구 결과가 있으면 말로 답한다."""
+    `RUN <명령>` 셸 한 번, `RUNIN <폴더> :: <명령>` 그 폴더에서(셸 도구의 `workdir`), `BGRUN <명령>` 뒤로 보낸 셸, `SUBRUN <글>` 일꾼 띄우기,
+    `SLOW` 느린 답, `NAG` 무엇을 받든 사람에게 묻는 말. 그 뒤에 도구 결과가 있으면 말로 답한다."""
     ms = req.get("messages") or []
     users = [i for i, m in enumerate(ms) if m.get("role") == "user"]
     if not users:
@@ -166,10 +167,14 @@ def plan_reply(req):
     if not done and req.get("tools"):
         if m := re.search(r"SUBRUN (.*)", text, re.S):
             return "tool", "subagent", {"agent": "helper", "description": "sub", "prompt": m[1]}
+        if m := re.search(r"RUNIN (\S+) :: (.*)", text, re.S):
+            return "tool", "shell", {"command": m[2], "workdir": m[1], "description": "probe"}
         if m := re.search(r"(BG)?RUN (.*)", text, re.S):
             return "tool", "shell", {"command": m[2], "description": "probe", **({"background": True} if m[1] else {})}
     if "SLOW" in text:
         return ("slow",)
+    if "NAG" in next((t for t in (_text(ms[k].get("content")) for k in reversed(users)) if "[watchdog]" not in t), ""):
+        return "say", "어느 쪽으로 할까요?"
     return "say", "끝났다"
 
 
@@ -210,7 +215,8 @@ class FakeModel:
         entry = {"at": time.monotonic(), "model": req.get("model"),
                  "users": [_text(m.get("content")) for m in ms if m.get("role") == "user"],
                  "tools": [_text(m.get("content")) for m in ms if m.get("role") == "tool"],
-                 "system": "\n".join(_text(m.get("content")) for m in ms if m.get("role") == "system")}
+                 "system": "\n".join(_text(m.get("content")) for m in ms if m.get("role") == "system"),
+                 "offered": "\n".join(str((t.get("function") or {}).get("description", "")) for t in req.get("tools") or ())}
         with self.lock:
             self.log.append(entry)
         got = self.plan(req)
@@ -711,6 +717,74 @@ def jobs_listed(ctx):
     return "턴이 끝난 뒤에도 도는 동안 서고, 끝나면 빠지고 결과가 새 턴으로"
 
 
+@beyond("팀 규칙이 주 세션과 일꾼에게")
+def rules_carried(ctx):
+    """플러그인(`oc_plugin`)의 `context` 훅과 감독이 적은 두 글. 일꾼에게는 짧은 판만 간다(이슈 #20643)."""
+    import ar_box
+    import ar_rules
+    tag = _tag("carry")
+    s = ctx.start("SUBRUN 일꾼아 인사해 #", tag=tag)
+    child = ctx.until(lambda: [r for r in ctx.model.requests(tag) if r["model"] == HELPER_UP], "일꾼이 뜬다")[0]
+    ctx.idle(s)
+    main = next(r for r in ctx.model.requests(tag) if r["model"] != HELPER_UP)
+    texts = {}
+    for name in (ar_rules.MAIN, ar_rules.SUB):
+        with open(os.path.join(ar_box.load(s.sid).run, name), encoding="utf-8") as f:
+            texts[name] = f.read().strip()
+    long, short = texts[ar_rules.MAIN], texts[ar_rules.SUB]
+    if "관제소 팀 규칙" not in long or "## 이 세션의 자리와 낱말" not in long:
+        raise Fail("주 세션의 글에 팀 규칙이나 낱말표가 없다")
+    if "subagent 짧은 판" not in short or "## 이 세션의 자리와 낱말" not in short or "subagent 짧은 판" in long:
+        raise Fail("일꾼의 글이 짧은 판이 아니다")
+    if long not in main["system"] or short in main["system"]:
+        raise Fail("주 세션의 요청에 주 세션의 글이 안 갔다")
+    if short not in child["system"] or long in child["system"]:
+        raise Fail("일꾼의 요청에 짧은 판이 안 갔거나 주 세션의 글이 갔다")
+    return "주 세션은 팀 규칙과 낱말표, 일꾼은 짧은 판"
+
+
+@beyond("잃을 것이 있는 워크트리 지우기 막기")
+def worktree_guard(ctx):
+    """플러그인의 `execute.before` 가 Claude 의 막이를 부른다. 상자의 클론을 지킬 저장소로 아는가까지다(이슈 #20643)."""
+    tag = _tag("guard")
+    s = ctx.start("RUN git worktree add -q -b side .worktrees/side && git worktree add -q -b clean .worktrees/clean "
+                  "&& echo x > .worktrees/side/new.txt #", tag=tag)
+    ctx.idle(s)
+    kept = ctx.work(s, ".worktrees", "side", "new.txt")
+    if not os.path.exists(kept):
+        raise Fail("막이가 볼 워크트리를 못 만들었다")
+    for i, text in enumerate(("RUN git worktree remove --force .worktrees/side #", "RUNIN .worktrees :: git worktree remove --force side #")):
+        ctx.send(s, f"AGAIN{i} {text}")
+        ctx.asked(s, f"AGAIN{i}")
+        got = ctx.until(lambda: [t for r in ctx.model.requests(tag) if f"AGAIN{i}" in r["users"][-1] for t in r["tools"][i + 1:]],
+                        "지우기의 결과가 모델에게 간다")
+        ctx.idle(s)
+        if not os.path.exists(kept):
+            raise Fail(f"커밋 안 한 것이 든 워크트리가 지워졌다 — {text}")
+        if "WORKTREE ARCHIVE" not in got[-1]:
+            raise Fail(f"막은 까닭이 모델에게 안 갔다 — {got[-1][:200]}")
+    ctx.send(s, "CLEAN RUN git worktree remove .worktrees/clean #")
+    ctx.asked(s, "CLEAN")
+    ctx.until(lambda: not os.path.exists(ctx.work(s, ".worktrees", "clean")), "잃을 것이 없는 워크트리는 지워진다")
+    return "잃을 것이 있으면 안 지워지고 까닭이 모델에게, 없으면 지워짐"
+
+
+@beyond("관제소 스킬과 리뷰어가 목록에")
+def skills_listed(ctx):
+    """설정의 `skills` 와 `agents`(이슈 #20643). 스킬은 시스템 글의 목록에, 일꾼은 `subagent` 도구의 설명에 선다."""
+    import ar_rules
+    tag = _tag("skill")
+    s = ctx.start("안녕", tag=tag)
+    ctx.idle(s)
+    first = ctx.model.requests(tag)[0]
+    missing = [n for n in ("session-report", "handoff") if f"<id>{n}</id>" not in first["system"]]
+    if missing:
+        raise Fail(f"스킬이 목록에 없다 — {missing}")
+    if f"- {ar_rules.REVIEWER}: " not in first["offered"]:
+        raise Fail("리뷰어가 일꾼 목록에 없다")
+    return "session-report, handoff 와 리뷰어가 모델에게"
+
+
 @beyond("모델이 돌린 명령의 표식")
 def commands_marked(ctx):
     """환경변수 `OPENCODE_SESSION_ID` — 감독은 이것으로 상자를 내릴 때 끝난 명령을 가려 기록에 적는다(`ar_box.commands`)."""
@@ -728,6 +802,103 @@ def commands_marked(ctx):
     if got := ar_box.commands(pid):
         raise Fail(f"명령이 끝난 뒤에도 표식을 단 것이 있다(OpenCode 의 도우미일 수 있다) — {sorted(got.values())}")
     return "도는 명령 하나만 표식을 달고, 끝나면 표식을 단 것이 없다"
+
+
+@beyond("대화 글로만 물은 턴 되돌리기")
+def question_sent_back(ctx):
+    """`POST …/synthetic` 이 쉬는 세션의 턴을 열고 사람 글(`user`)과 섞이지 않는 줄로 선다(`ar_super.send_back`)."""
+    import tracker
+    import transcript
+    tag = _tag("ask")
+    s = ctx.start("인사해", tag=tag)
+    ctx.idle(s)
+    with contextlib.closing(tracker.connect()) as conn:
+        iid = tracker.create(conn, "점검", size="S")
+        tracker.attach_session(conn, iid, s.id8, {"sid": s.sid, "name": tag, "started": ""})
+        conn.commit()
+
+    def ask(n):
+        """사람 글을 하나 넣고 턴이 끝난 뒤 → 그 턴에 감독이 넣은 글들."""
+        old = len(ctx.messages(s))
+        ctx.send(s, f"NAG {n}")
+        ctx.until(lambda: any(m["type"] == "user" and f"NAG {n}" in m["text"] for m in ctx.messages(s)), "글이 목록에 선다")
+        ctx.idle(s)                                      # 되돌리는 사이에 쉬는 것으로 보이면 아래에서 진다
+        new = ctx.messages(s)[old:]
+        return [m["text"] for m in new if m["type"] == "synthetic"], sum(m["type"] == "assistant" for m in new)
+
+    backs, answers = ask("하나")
+    if len(backs) != 1 or f"issue-ask {iid}" not in backs[0] or answers != 2:
+        raise Fail(f"또 물어도 한 번만 되돌려야 한다 — 되돌린 글 {len(backs)}개, 답 {answers}개")
+    if not any(backs[0] in u for r in ctx.model.requests(tag) for u in r["users"]):
+        raise Fail("되돌린 글이 모델에게 안 갔다")
+    last = transcript.turns(transcript.tail_rows(ctx.driver.rows(s.sid)))[-1]
+    with open(ctx.driver.rows(s.sid), encoding="utf-8") as f:
+        if "[watchdog]" in f.read() or not last["end"] or sum(e["t"] != "say" for e in last["entries"]) != 1:
+            raise Fail("기록에 사람 글 하나와 짧은 줄로 된 한 턴이 서야 한다")
+    with contextlib.closing(tracker.connect()) as conn:
+        tracker.add_decision(conn, iid, title="어느 쪽", body="점검")
+        conn.commit()
+    backs, answers = ask("둘")
+    if backs or answers != 1:
+        raise Fail(f"결정 카드가 있는데 되돌렸다 — {backs}")
+    return "한 번만 되돌리고, 카드가 있으면 되돌리지 않는다. 기록은 한 턴이다"
+
+
+@beyond("상자 안의 맥락 크기")
+def context_size(ctx):
+    """감독이 적은 `ctx.json` 을 상자 안의 `ctx` 가 읽는다. 크기는 마지막으로 끝난 답의 토큰이다(`ar_super.measure`)."""
+    tag = _tag("ctx")
+    s = ctx.start("인사해", tag=tag)
+    ctx.idle(s)
+    ctx.send(s, "RUN ctx --json #")
+    want = USAGE["prompt"] + USAGE["completion"]
+    out = ctx.until(lambda: [t for t in _tool_results(ctx, s, tag) if "used" in t or "ctx" in t or "맥락" in t], "`ctx` 가 답한다")[0]
+    m = re.search(r'\{"session".*\}', out)
+    got = json.loads(m[0]) if m else {}
+    if got.get("used") != want or got.get("limit") != 200000 or got.get("session") != s.sid:
+        raise Fail(f"상자 안의 `ctx` 가 {want} 토큰을 말해야 한다 — {out[:300]}")
+    return f"사용 {got['used']} / {got['limit']} 토큰"
+
+
+@beyond("이어달리기로 넘긴 브랜치와 인계문")
+def handed_over(ctx):
+    """옛 세션이 상자 안에서 커밋하고 `handoff-relay save` 로 인계문을 저장하면, 구동기의 `heir` 가 그 자리에서 새 세션을 세운다.
+
+    여기에는 콘솔이 없어 재지 못하는 것이 있다. 상자 안의 `handoff-relay` 가 관제소를 부르는 것, 중계가 옛 세션의 id 를 채우는 것, 관제소의
+    허가와 기록과 늦춘 정지다. 그래서 상자가 보냈을 네 값을 점검이 대신 건넨다. 그쪽은 `tests/test_relay_heir.py`,
+    `tests/test_relay_box.py`, `test_ar_routes.py` 가 저마다 가짜로 잰다."""
+    import ar_state
+    tag, heir_tag = _tag("old"), _tag("heir")
+    note = "# HANDOFF — 점검"
+    s = ctx.start("RUN git switch -qc feat && echo done > work.txt && git add work.txt && git commit -qm work "
+                  f"&& echo '{note}' > HANDOFF.md && handoff-relay save && echo HEAD_IS $(git rev-parse HEAD) #", tag=tag)
+    ctx.idle(s)
+    out = " ".join(_tool_results(ctx, s, tag))
+    m = re.search(r"HEAD_IS ([0-9a-f]{40})", out)
+    if not m or "refs/handoff/feat" not in out:
+        raise Fail(f"상자 안에서 커밋하고 인계문을 저장하지 못했다 — {out[:300]}")
+    prompt = f"이어 받아라 RUN git symbolic-ref HEAD; git rev-parse HEAD; cat HANDOFF.md work.txt; git status --porcelain # {heir_tag}"
+
+    def relay():
+        got = ctx.driver.start(prompt, "probe-heir", cwd="/nowhere", display=heir_tag, heir=(s.id8, "feat", m[1], note + "\n"))
+        if got.rc:
+            raise Fail(f"이을 세션을 못 띄웠다 — {got.out}")
+        return got.id8
+
+    new = Session(relay(), "", heir_tag)
+    if relay() != new.id8:
+        raise Fail("같은 것을 다시 넘기니 둘째 세션이 떴다")
+    new.sid = ar_state.sid_of(new.id8)
+    ctx.idle(new)
+    first = ctx.model.requests(heir_tag)[0]
+    if prompt not in first["users"] or first["tools"]:
+        raise Fail(f"첫 요청에 인계 글이 없다 — {first['users']}")
+    seen = " ".join(_tool_results(ctx, new, heir_tag)[0].split())
+    if not seen.startswith(f"refs/heads/feat {m[1]} {note} done") or "??" in seen:
+        raise Fail(f"새 상자가 넘긴 커밋의 브랜치에 인계문과 함께 서지 않았다 — {seen[:300]}")
+    if not ctx.row(s)["pid"]:
+        raise Fail("넘긴 세션이 스스로 끝났다. 멈추는 것은 관제소다")
+    return "그 브랜치의 그 커밋에 인계문과 함께 서고, 다시 넘겨도 하나다"
 
 
 # ---------------------------------------------------------------- 감독

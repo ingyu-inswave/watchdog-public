@@ -73,3 +73,12 @@ def test_phone_tail_keeps_only_the_wait():
         assert f">{waiting}</span>" in html and not gone
     for other in ("lg 자리 기다림 · 3분", "EdgeSquare 17:20 시작", ""):
         assert pcwait.gate_words(other) == "" and flow_view._phone({"lead": "work"}, "why", other) == (None, False)
+
+
+def test_phone_tail_keeps_only_the_place_in_the_line():
+    """줄이 켜진 배치 게이트의 까닭(이슈 #2669) — 폰은 이슈 행 폰 꼴(「시험 N번째 · …」)만 남긴다."""
+    assert pcwait.gate_words("EdgeSquare 배치 게이트가 시험 줄 4번째 · 11분째 · 관제소 배포 전") == "시험 4번째 · 11분째"
+    assert pcwait.gate_words("EdgeSquare 배치 게이트가 시험 줄 2번째 · 2시간 5분째") == "시험 2번째 · 2시간 5분째"
+    assert pcwait.gate_words("EdgeSquare 배치 게이트가 시험 줄 1번째 · 방금") == "시험 1번째 · 방금"
+    assert pcwait.gate_words("EdgeSquare 배치 게이트가 시험 줄 멈춤 · 31분째") == "시험 줄 멈춤 · 31분째"
+    assert pcwait.gate_words("시험 줄 4번째 · 11분째") == ""

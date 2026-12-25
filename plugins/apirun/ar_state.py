@@ -13,6 +13,9 @@
 - `end`: 곱게 끝난 모양(`done`·`stopped`). 끊긴 세션을 이어 띄우다 만 것은 `working` 이다.
 - `status`(`busy`·`idle`)·`status_at`, `asks`({OpenCode 의 요청 id: {rid, oc}} — 있으면 `waiting`), `oc`(OpenCode 의 세션 id)
 - `notes`(기록에 끼운 줄), `branches`·`fetch_why`(가져온 브랜치와 못 가져온 까닭), `stuck`(못 가져온다고 기록에 말한 브랜치), `kept`(상자를 안 치운 까닭), `note`(띄울 때 알릴 것)
+- `heir_of`(이어달리기로 이어받은 [옛 sid, 브랜치, 커밋], 아니면 빈 목록)
+- `asked_back`(물음을 되돌린 마지막 사람 글의 메시지 id), `ctx_pct`(띄울 때 읽은 「컨텍스트 상한」 %, 0 이면 아직), `ctx_told`(맥락이 선을 넘었다고
+  말했나. 다시 선 밑으로 내려가면 거짓). 옛 파일에는 없다
 """
 import contextlib
 import fcntl
@@ -23,6 +26,7 @@ import socket
 import tempfile
 import time
 
+import ar_box
 import ar_conf
 
 _SID_RE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -212,6 +216,11 @@ def _drop_sock(sid):
             os.unlink(sock_path(sid))
 
 
+def _heir_cells(s):
+    old, _branch, head = s.get("heir_of") or ("", "", "")       # 옛 판이 쓴 파일에는 칸이 없다
+    return old[:8], head
+
+
 def row(sid, ended):
     """세션 하나의 `driver` 행. 없거나 처음 띄우는 중이거나, 산 것만 묻는데 끝났으면 None. 깨졌으면 `ValueError`."""
     s = read(sid)
@@ -229,7 +238,8 @@ def row(sid, ended):
     return {"sid": sid, "bg": sid[:8], "pid": s["pid"] if up else 0, "proc_start": s["proc_start"] if up else "",
             "status": ("waiting" if wait else s["status"]) if up else "", "status_at": s["status_at"], "started_at": s["started_at"],
             "waiting_for": "permission prompt" if wait else "", "sock": sock if up and there else "", "cwd": s["cwd"], "kind": "bg",
-            "spare": False, "name": s["name"],
+            "spare": False, "name": s["name"], "resumable": not s.get("once") and ar_box.exists(sid),
+            **dict(zip(("heir_of", "heir_head"), _heir_cells(s))),
             "state": ("blocked" if wait else "working") if up else s["end"] if s["pid"] == 0 else "working"}
 
 

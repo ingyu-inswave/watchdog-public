@@ -1,0 +1,923 @@
+{
+ "now": "2026-12-23T18:46:00",
+ "speed_min": {
+  "esq-test@lg": 21.1,
+  "claude-test@lg": 27.9,
+  "nightly-full@lg": 23.3,
+  "claude-test@tower": 18.8,
+  "esq-test@x1": 21.1,
+  "claude-test@x1": 26.6,
+  "live@lg": 21.0
+ },
+ "scenes": {
+  "busy": {
+   "what": "바쁜 때 — 도는 게이트 하나에 머지 셋이 묶였고, 급마다 기다린다",
+   "board": [
+    {
+     "name": "lg",
+     "ssh": "demo@lg",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "tower",
+     "ssh": "local",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "x1",
+     "ssh": "demo@x1",
+     "takes": false,
+     "reasons": [
+      {
+       "code": "off",
+       "text": "빼 둠 — 다시 켤 때까지"
+      }
+     ],
+     "slots": 1
+    }
+   ],
+   "running": [
+    {
+     "id": 1373,
+     "waiter": "merge:3247",
+     "caller": "merge",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "merge #3247 i2645-work",
+     "state": "running",
+     "rides": 0,
+     "issue_id": 2645,
+     "issue_title": "빌드 도구 새 판으로 올리기",
+     "came_min": 21,
+     "requests": [
+      {
+       "id": 3247,
+       "branch": "i2645-work",
+       "issue_id": 2645,
+       "title": "빌드 도구 새 판으로 올리기"
+      },
+      {
+       "id": 3248,
+       "branch": "i2647-work",
+       "issue_id": 2647,
+       "title": "받은 빌드로 메뉴 등록 통합 시험"
+      },
+      {
+       "id": 3251,
+       "branch": "i2644-work",
+       "issue_id": 2644,
+       "title": "취약점 있는 라이브러리만 올리기"
+      }
+     ],
+     "pc": "lg",
+     "ran_min": 9,
+     "called_sec": null,
+     "riders": 0
+    },
+    {
+     "id": 1374,
+     "waiter": "",
+     "caller": "session",
+     "repo": "watchdog",
+     "kind": "claude-test",
+     "label": "",
+     "state": "running",
+     "rides": 0,
+     "issue_id": 20653,
+     "issue_title": "진행 중인 이슈가 묶음 행에 가려 목록에서 안 보인다",
+     "came_min": 14,
+     "pc": "tower",
+     "ran_min": 12,
+     "called_sec": null,
+     "riders": 0
+    }
+   ],
+   "waiting": [
+    {
+     "id": 1375,
+     "waiter": "merge:3254",
+     "caller": "merge",
+     "repo": "watchdog",
+     "kind": "claude-test",
+     "label": "merge #3254 i20652-work",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 20652,
+     "issue_title": "캡처 이미지를 폰 공유 목록에서 바로 보내기",
+     "came_min": 6,
+     "requests": [
+      {
+       "id": 3254,
+       "branch": "i20652-work",
+       "issue_id": 20652,
+       "title": "캡처 이미지를 폰 공유 목록에서 바로 보내기"
+      }
+     ],
+     "can": [
+      "tower"
+     ],
+     "ahead": 0,
+     "why": "tower 가 비면 시작한다"
+    },
+    {
+     "id": 1376,
+     "waiter": "merge:3252",
+     "caller": "merge",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "merge #3252 i2653-work",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 2653,
+     "issue_title": "내려받기 막은 것 되돌리기",
+     "came_min": 4,
+     "requests": [
+      {
+       "id": 3252,
+       "branch": "i2653-work",
+       "issue_id": 2653,
+       "title": "내려받기 막은 것 되돌리기"
+      }
+     ],
+     "can": [
+      "lg"
+     ],
+     "ahead": 1,
+     "why": "같은 저장소의 앞 요청을 기다린다"
+    },
+    {
+     "id": 1377,
+     "waiter": "",
+     "caller": "batch",
+     "repo": "edge",
+     "kind": "nightly-full",
+     "label": "batch-gate 타워 몫",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": null,
+     "issue_title": "",
+     "came_min": 11,
+     "can": [
+      "tower"
+     ],
+     "ahead": 2,
+     "why": "tower 가 비면 시작한다"
+    },
+    {
+     "id": 1378,
+     "waiter": "",
+     "caller": "batch",
+     "repo": "edge",
+     "kind": "nightly-full",
+     "label": "batch-gate",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": null,
+     "issue_title": "",
+     "came_min": 11,
+     "can": [
+      "lg"
+     ],
+     "ahead": 3,
+     "why": "lg 가 비면 시작한다"
+    },
+    {
+     "id": 1379,
+     "waiter": "",
+     "caller": "batch",
+     "repo": "watchdog",
+     "kind": "claude-test",
+     "label": "main-check",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": null,
+     "issue_title": "",
+     "came_min": 3,
+     "can": [
+      "lg",
+      "tower"
+     ],
+     "ahead": 4,
+     "why": "lg·tower 가 비면 시작한다"
+    },
+    {
+     "id": 1380,
+     "waiter": "",
+     "caller": "session",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "esq-test i2636-work",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 2636,
+     "issue_title": "화면에서 버튼과 컬럼을 짚어 권한마다 감추기",
+     "came_min": 34,
+     "can": [
+      "lg",
+      "tower"
+     ],
+     "ahead": 5,
+     "why": "lg·tower 가 비면 시작한다"
+    },
+    {
+     "id": 1381,
+     "waiter": "",
+     "caller": "session",
+     "repo": "watchdog",
+     "kind": "claude-test",
+     "label": "",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 20651,
+     "issue_title": "화면 맨 아래의 빈 띠를 없애고 목록 자리를 넓히기",
+     "came_min": 27,
+     "can": [
+      "lg",
+      "tower"
+     ],
+     "ahead": 6,
+     "why": "lg·tower 가 비면 시작한다"
+    }
+   ]
+  },
+  "bundle_wait": {
+   "what": "앞 시험이 도는 동안 같은 저장소의 머지 넷이 모였다 — 다음 게이트 한 번에 함께 간다",
+   "board": [
+    {
+     "name": "lg",
+     "ssh": "demo@lg",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "tower",
+     "ssh": "local",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "x1",
+     "ssh": "demo@x1",
+     "takes": false,
+     "reasons": [
+      {
+       "code": "off",
+       "text": "빼 둠 — 다시 켤 때까지"
+      }
+     ],
+     "slots": 1
+    }
+   ],
+   "running": [
+    {
+     "id": 1382,
+     "waiter": "",
+     "caller": "session",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "esq-test i2645-work",
+     "state": "running",
+     "rides": 0,
+     "issue_id": 2645,
+     "issue_title": "빌드 도구 새 판으로 올리기",
+     "came_min": 16,
+     "pc": "lg",
+     "ran_min": 16,
+     "called_sec": null,
+     "riders": 0
+    }
+   ],
+   "waiting": [
+    {
+     "id": 1383,
+     "waiter": "merge:3247",
+     "caller": "merge",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "merge #3247 i2645-work",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 2645,
+     "issue_title": "빌드 도구 새 판으로 올리기",
+     "came_min": 9,
+     "requests": [
+      {
+       "id": 3247,
+       "branch": "i2645-work",
+       "issue_id": 2645,
+       "title": "빌드 도구 새 판으로 올리기"
+      }
+     ],
+     "can": [
+      "lg"
+     ],
+     "ahead": 0,
+     "why": "lg 가 비면 시작한다"
+    },
+    {
+     "id": 1384,
+     "waiter": "merge:3248",
+     "caller": "merge",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "merge #3248 i2647-work",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 2647,
+     "issue_title": "받은 빌드로 메뉴 등록 통합 시험",
+     "came_min": 7,
+     "requests": [
+      {
+       "id": 3248,
+       "branch": "i2647-work",
+       "issue_id": 2647,
+       "title": "받은 빌드로 메뉴 등록 통합 시험"
+      }
+     ],
+     "can": [
+      "lg"
+     ],
+     "ahead": 1,
+     "why": "lg 가 비면 시작한다"
+    },
+    {
+     "id": 1385,
+     "waiter": "merge:3251",
+     "caller": "merge",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "merge #3251 i2644-work",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 2644,
+     "issue_title": "취약점 있는 라이브러리만 올리기",
+     "came_min": 4,
+     "requests": [
+      {
+       "id": 3251,
+       "branch": "i2644-work",
+       "issue_id": 2644,
+       "title": "취약점 있는 라이브러리만 올리기"
+      }
+     ],
+     "can": [
+      "lg"
+     ],
+     "ahead": 2,
+     "why": "lg 가 비면 시작한다"
+    },
+    {
+     "id": 1386,
+     "waiter": "merge:3252",
+     "caller": "merge",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "merge #3252 i2653-work",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 2653,
+     "issue_title": "내려받기 막은 것 되돌리기",
+     "came_min": 1,
+     "requests": [
+      {
+       "id": 3252,
+       "branch": "i2653-work",
+       "issue_id": 2653,
+       "title": "내려받기 막은 것 되돌리기"
+      }
+     ],
+     "can": [
+      "lg"
+     ],
+     "ahead": 3,
+     "why": "lg 가 비면 시작한다"
+    }
+   ]
+  },
+  "called": {
+   "what": "lg 가 막 비어 묶음이 불렸고 시작하는 중이다",
+   "board": [
+    {
+     "name": "lg",
+     "ssh": "demo@lg",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "tower",
+     "ssh": "local",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "x1",
+     "ssh": "demo@x1",
+     "takes": false,
+     "reasons": [
+      {
+       "code": "off",
+       "text": "빼 둠 — 다시 켤 때까지"
+      }
+     ],
+     "slots": 1
+    }
+   ],
+   "running": [
+    {
+     "id": 1387,
+     "waiter": "merge:3251",
+     "caller": "merge",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "merge #3251 i2644-work",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 2644,
+     "issue_title": "취약점 있는 라이브러리만 올리기",
+     "came_min": 17,
+     "requests": [
+      {
+       "id": 3251,
+       "branch": "i2644-work",
+       "issue_id": 2644,
+       "title": "취약점 있는 라이브러리만 올리기"
+      },
+      {
+       "id": 3252,
+       "branch": "i2653-work",
+       "issue_id": 2653,
+       "title": "내려받기 막은 것 되돌리기"
+      }
+     ],
+     "pc": "lg",
+     "ran_min": null,
+     "called_sec": 40,
+     "riders": 0
+    },
+    {
+     "id": 1388,
+     "waiter": "",
+     "caller": "session",
+     "repo": "watchdog",
+     "kind": "claude-test",
+     "label": "",
+     "state": "running",
+     "rides": 0,
+     "issue_id": 20653,
+     "issue_title": "진행 중인 이슈가 묶음 행에 가려 목록에서 안 보인다",
+     "came_min": 14,
+     "pc": "tower",
+     "ran_min": 12,
+     "called_sec": null,
+     "riders": 0
+    }
+   ],
+   "waiting": [
+    {
+     "id": 1389,
+     "waiter": "",
+     "caller": "batch",
+     "repo": "edge",
+     "kind": "nightly-full",
+     "label": "batch-gate",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": null,
+     "issue_title": "",
+     "came_min": 5,
+     "can": [
+      "lg"
+     ],
+     "ahead": 0,
+     "why": "lg 가 비면 시작한다"
+    }
+   ]
+  },
+  "join": {
+   "what": "같은 워크트리의 세션 시험 셋이 한 번에 돈다. 하나는 시작한 뒤에 와서 다음 차례다",
+   "board": [
+    {
+     "name": "lg",
+     "ssh": "demo@lg",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "tower",
+     "ssh": "local",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "x1",
+     "ssh": "demo@x1",
+     "takes": false,
+     "reasons": [
+      {
+       "code": "off",
+       "text": "빼 둠 — 다시 켤 때까지"
+      }
+     ],
+     "slots": 1
+    }
+   ],
+   "running": [
+    {
+     "id": 1390,
+     "waiter": "",
+     "caller": "session",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "esq-test i2636-work",
+     "state": "running",
+     "rides": 0,
+     "issue_id": 2636,
+     "issue_title": "화면에서 버튼과 컬럼을 짚어 권한마다 감추기",
+     "came_min": 12,
+     "pc": "lg",
+     "ran_min": 5,
+     "called_sec": null,
+     "riders": 2
+    },
+    {
+     "id": 1394,
+     "waiter": "merge:3254",
+     "caller": "merge",
+     "repo": "watchdog",
+     "kind": "claude-test",
+     "label": "merge #3254 i20652-work",
+     "state": "running",
+     "rides": 0,
+     "issue_id": 20652,
+     "issue_title": "캡처 이미지를 폰 공유 목록에서 바로 보내기",
+     "came_min": 8,
+     "requests": [
+      {
+       "id": 3254,
+       "branch": "i20652-work",
+       "issue_id": 20652,
+       "title": "캡처 이미지를 폰 공유 목록에서 바로 보내기"
+      }
+     ],
+     "pc": "tower",
+     "ran_min": 7,
+     "called_sec": null,
+     "riders": 0
+    }
+   ],
+   "waiting": [
+    {
+     "id": 1393,
+     "waiter": "",
+     "caller": "session",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "esq-test i2636-work",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 2636,
+     "issue_title": "화면에서 버튼과 컬럼을 짚어 권한마다 감추기",
+     "came_min": 2,
+     "can": [
+      "lg",
+      "tower"
+     ],
+     "ahead": 0,
+     "why": "lg·tower 가 비면 시작한다"
+    }
+   ]
+  },
+  "hot": {
+   "what": "타워가 과부하라 머지 아닌 시험이 다른 PC 를 먼저 기다린다",
+   "board": [
+    {
+     "name": "lg",
+     "ssh": "demo@lg",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "tower",
+     "ssh": "local",
+     "takes": false,
+     "reasons": [
+      {
+       "code": "busy",
+       "text": "부하 1.9/코어 — 과부하"
+      }
+     ],
+     "slots": 1
+    },
+    {
+     "name": "x1",
+     "ssh": "demo@x1",
+     "takes": false,
+     "reasons": [
+      {
+       "code": "off",
+       "text": "빼 둠 — 다시 켤 때까지"
+      }
+     ],
+     "slots": 1
+    }
+   ],
+   "running": [
+    {
+     "id": 1395,
+     "waiter": "merge:3251",
+     "caller": "merge",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "merge #3251 i2644-work",
+     "state": "running",
+     "rides": 0,
+     "issue_id": 2644,
+     "issue_title": "취약점 있는 라이브러리만 올리기",
+     "came_min": 15,
+     "requests": [
+      {
+       "id": 3251,
+       "branch": "i2644-work",
+       "issue_id": 2644,
+       "title": "취약점 있는 라이브러리만 올리기"
+      }
+     ],
+     "pc": "lg",
+     "ran_min": 13,
+     "called_sec": null,
+     "riders": 0
+    }
+   ],
+   "waiting": [
+    {
+     "id": 1397,
+     "waiter": "",
+     "caller": "batch",
+     "repo": "watchdog",
+     "kind": "claude-test",
+     "label": "main-check",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": null,
+     "issue_title": "",
+     "came_min": 3,
+     "can": [
+      "lg"
+     ],
+     "ahead": 0,
+     "why": "lg 가 비면 시작한다"
+    },
+    {
+     "id": 1396,
+     "waiter": "",
+     "caller": "session",
+     "repo": "watchdog",
+     "kind": "claude-test",
+     "label": "",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 20651,
+     "issue_title": "화면 맨 아래의 빈 띠를 없애고 목록 자리를 넓히기",
+     "came_min": 6,
+     "can": [
+      "lg"
+     ],
+     "ahead": 1,
+     "why": "lg 가 비면 시작한다"
+    }
+   ]
+  },
+  "stuck": {
+   "what": "받는 다른 PC 가 없어 못 떠난다(lg 가 빠졌다)",
+   "board": [
+    {
+     "name": "lg",
+     "ssh": "demo@lg",
+     "takes": false,
+     "reasons": [
+      {
+       "code": "off",
+       "text": "빼 둠 — 다시 켤 때까지"
+      }
+     ],
+     "slots": 1
+    },
+    {
+     "name": "tower",
+     "ssh": "local",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "x1",
+     "ssh": "demo@x1",
+     "takes": false,
+     "reasons": [
+      {
+       "code": "off",
+       "text": "빼 둠 — 다시 켤 때까지"
+      }
+     ],
+     "slots": 1
+    }
+   ],
+   "running": [
+    {
+     "id": 1398,
+     "waiter": "merge:3254",
+     "caller": "merge",
+     "repo": "watchdog",
+     "kind": "claude-test",
+     "label": "merge #3254 i20652-work",
+     "state": "running",
+     "rides": 0,
+     "issue_id": 20652,
+     "issue_title": "캡처 이미지를 폰 공유 목록에서 바로 보내기",
+     "came_min": 11,
+     "requests": [
+      {
+       "id": 3254,
+       "branch": "i20652-work",
+       "issue_id": 20652,
+       "title": "캡처 이미지를 폰 공유 목록에서 바로 보내기"
+      }
+     ],
+     "pc": "tower",
+     "ran_min": 10,
+     "called_sec": null,
+     "riders": 0
+    }
+   ],
+   "waiting": [
+    {
+     "id": 1399,
+     "waiter": "merge:3251",
+     "caller": "merge",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "merge #3251 i2644-work",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 2644,
+     "issue_title": "취약점 있는 라이브러리만 올리기",
+     "came_min": 72,
+     "requests": [
+      {
+       "id": 3251,
+       "branch": "i2644-work",
+       "issue_id": 2644,
+       "title": "취약점 있는 라이브러리만 올리기"
+      }
+     ],
+     "can": [],
+     "ahead": 0,
+     "why": "받는 PC 가 없다"
+    },
+    {
+     "id": 1400,
+     "waiter": "merge:3252",
+     "caller": "merge",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "merge #3252 i2653-work",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": 2653,
+     "issue_title": "내려받기 막은 것 되돌리기",
+     "came_min": 31,
+     "requests": [
+      {
+       "id": 3252,
+       "branch": "i2653-work",
+       "issue_id": 2653,
+       "title": "내려받기 막은 것 되돌리기"
+      }
+     ],
+     "can": [],
+     "ahead": 1,
+     "why": "받는 PC 가 없다"
+    },
+    {
+     "id": 1401,
+     "waiter": "",
+     "caller": "batch",
+     "repo": "edge",
+     "kind": "nightly-full",
+     "label": "batch-gate",
+     "state": "queued",
+     "rides": 0,
+     "issue_id": null,
+     "issue_title": "",
+     "came_min": 40,
+     "can": [],
+     "ahead": 2,
+     "why": "받는 PC 가 없다"
+    }
+   ]
+  },
+  "one": {
+   "what": "하나만 돌고 기다리는 것이 없다",
+   "board": [
+    {
+     "name": "lg",
+     "ssh": "demo@lg",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "tower",
+     "ssh": "local",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "x1",
+     "ssh": "demo@x1",
+     "takes": false,
+     "reasons": [
+      {
+       "code": "off",
+       "text": "빼 둠 — 다시 켤 때까지"
+      }
+     ],
+     "slots": 1
+    }
+   ],
+   "running": [
+    {
+     "id": 1402,
+     "waiter": "merge:3251",
+     "caller": "merge",
+     "repo": "edge",
+     "kind": "esq-test",
+     "label": "merge #3251 i2644-work",
+     "state": "running",
+     "rides": 0,
+     "issue_id": 2644,
+     "issue_title": "취약점 있는 라이브러리만 올리기",
+     "came_min": 6,
+     "requests": [
+      {
+       "id": 3251,
+       "branch": "i2644-work",
+       "issue_id": 2644,
+       "title": "취약점 있는 라이브러리만 올리기"
+      }
+     ],
+     "pc": "lg",
+     "ran_min": 6,
+     "called_sec": null,
+     "riders": 0
+    }
+   ],
+   "waiting": []
+  },
+  "empty": {
+   "what": "아무것도 안 돈다",
+   "board": [
+    {
+     "name": "lg",
+     "ssh": "demo@lg",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "tower",
+     "ssh": "local",
+     "takes": true,
+     "reasons": [],
+     "slots": 1
+    },
+    {
+     "name": "x1",
+     "ssh": "demo@x1",
+     "takes": false,
+     "reasons": [
+      {
+       "code": "off",
+       "text": "빼 둠 — 다시 켤 때까지"
+      }
+     ],
+     "slots": 1
+    }
+   ],
+   "running": [],
+   "waiting": []
+  }
+ }
+}

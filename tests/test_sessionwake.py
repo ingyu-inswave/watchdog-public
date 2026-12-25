@@ -1,8 +1,14 @@
 """깨우기 일(이슈 #2112 설계 5.8) — 이어 띄우기 → 등록 확인 뒤 sent · 실패 행 · 받아 둔 글 넘기기."""
 import json
+import subprocess
 
+import pytest
+
+import dispatch
+import peersock
 import sessionchat
 import sessionchat_data as sd
+import sessionctl
 import sessionwake
 import tracker
 import transcript_data as td
@@ -90,6 +96,87 @@ def test_resume_failure_keeps_the_row_with_the_reason(conn):
     assert sessionchat._claim_wake(sd.SID)
     row = _run(conn, _job(conn, iid), regs=[[]], resume=lambda *a: (False, "rc=1"))
     assert (row["state"], row["reason"]) == ("failed", "이어 띄우기 실패 — rc=1")
+
+
+UNSURE = subprocess.TimeoutExpired(["claude", "비밀 글"], 20)
+
+
+def _unsure(*a):
+    raise UNSURE
+
+
+def test_unsure_resume_waits_for_the_registry_like_a_success(conn):
+    """떴는지 모르는 것은 실패가 아니다 — 「전달 안 됨」이라 하면 사람이 같은 글을 두 번 보낸다(이슈 #20676)."""
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    row = _run(conn, _job(conn, iid), regs=[[], [], [sd.reg(status="busy")]], resume=_unsure)
+    assert row["state"] == "sent" and sessionchat.waking(sd.SID)
+
+
+def test_unsure_resume_that_never_shows_says_unknown(conn, monkeypatch):
+    """먼저 간 글은 모르는 것이고, 줄에 서서 아직 안 넣은 글은 안 들어간 것이다."""
+    monkeypatch.setattr(sessionwake, "WAKE_CAP_S", 3)
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job = _job(conn, iid)
+    sessionwake.start(job, spawn=lambda fn: None)
+    a = tracker.add_session_chat(conn, iid, sd.SID, "c00000001", "socket", "가", [], state="held")
+    assert sessionwake.hold(sd.SID, a, "본문 가")
+    _run(conn, job, regs=[[]], resume=_unsure)
+    rows = {r["id"]: r for r in tracker.session_chats(conn, iid, sd.SID)}
+    row, held = rows[job["chat_id"]], rows[a]
+    assert row["state"] == "failed" and row["reason"].startswith(sessionchat.UNSURE_FAIL) and "비밀" not in row["reason"]
+    assert (held["state"], held["reason"]) == ("failed", sessionwake.WHY_BEFORE)
+    assert not sessionchat.waking(sd.SID)
+
+
+def _awake(conn, *, regs, post, marker=None, halt=False, monkeypatch, done=None):
+    iid = sd.issue_with_session(conn)
+    assert sessionchat._claim_wake(sd.SID)
+    job = _job(conn, iid)
+    job["on_done"] = done or job["on_done"]
+    sessionwake.start(job, spawn=lambda fn: None)
+    if halt:
+        tracker.set_session_chat_fate(conn, job["chat_id"], "stop")
+        assert sessionwake.halt(sd.SID, job["chat_id"])
+    monkeypatch.setattr(sessionctl, "marker", lambda sid: marker)
+    c, it = Clock(), iter(regs)
+    sessionwake.run(job, resume=lambda *a: dispatch.Awake((False, "이미 돈다")), registry=lambda: next(it, regs[-1]), size_of=lambda p, n=[0]: n.append(0) or len(n),
+                    job_state=lambda id8: None, read_rows=lambda p: [], lookup=lambda s: {"sock": "/s.sock"}, post=post,
+                    connect=tracker.connect, sleep=c.sleep, clock=c)
+    assert not sessionwake.running(sd.SID)
+    return tracker.session_chats(conn, iid, sd.SID)[0]
+
+
+def test_a_session_that_already_runs_gets_the_text_through_its_socket(conn, monkeypatch):
+    """기록이 자라는 것은 그 세션의 제 일이라 표가 아니다 — 등록부에 보인 뒤에 넣는다."""
+    posted, seen = [], []
+    row = _awake(conn, regs=[[], [], [sd.reg(status="busy")]], post=lambda *a: posted.append(a), monkeypatch=monkeypatch,
+                 done=lambda: seen.append(len(posted)))
+    assert posted == [("/s.sock", "본문")] and row["state"] == "sent" and seen == [1]
+
+
+def test_text_for_a_running_session_is_never_lost(conn, monkeypatch):
+    def refuse(*a):
+        raise peersock.PeerError("닫혔다")
+    row = _awake(conn, regs=[[sd.reg()]], post=refuse, monkeypatch=monkeypatch)
+    assert row["state"] == "failed" and row["reason"].startswith(sessionchat.SOCKET_FAIL)
+
+
+def test_text_for_a_running_session_with_a_stop_waits_for_the_turn(conn, monkeypatch):
+    row = _awake(conn, regs=[[sd.reg(status="busy")]], post=None, marker={"id": 3}, monkeypatch=monkeypatch)
+    assert row["state"] == "after"
+
+
+def test_a_running_session_that_never_shows_fails_as_not_delivered(conn, monkeypatch):
+    monkeypatch.setattr(sessionwake, "WAKE_CAP_S", 3)
+    row = _awake(conn, regs=[[]], post=None, monkeypatch=monkeypatch)
+    assert (row["state"], row["reason"]) == ("failed", "이어 띄우기 실패 — 이미 돈다")
+
+
+def test_a_stopped_text_does_not_go_into_someone_elses_turn(conn, monkeypatch):
+    row = _awake(conn, regs=[[sd.reg(status="busy")]], post=None, halt=True, monkeypatch=monkeypatch)
+    assert (row["state"], row["fate"]) == ("withdrawn", "") and not sessionwake.halting(sd.SID)
 
 
 def test_resume_exception_is_a_failure_too(conn):
@@ -299,3 +386,29 @@ def test_queued_scheduled_row_that_fails_sends_one_alert_and_a_plain_row_none(co
     st = {r["id"]: r["state"] for r in tracker.session_chats(conn, iid, sd.SID)}
     assert st[a] == "failed" and st[b] == "failed"
     assert sent == [("sched_fail", iid)]
+
+
+@pytest.mark.parametrize("ahead, asks", [(False, 1), (True, 2)])
+def test_forward_looks_the_session_up_again_only_after_an_upload(conn, monkeypatch, ahead, asks):
+    """이 PC 의 세션은 등록부를 한 번만 읽는다(이슈 #20676). 첨부를 올리느라 시간을 썼으면 그 뒤의 소켓으로 보낸다."""
+    iid = sd.issue_with_session(conn)
+    a = tracker.add_session_chat(conn, iid, sd.SID, "c00000001", "socket", "가", [], state="held")
+    monkeypatch.setattr(sessionwake.issue_file, "place_ahead", lambda sock, body: ahead)
+    seen, posted = [], []
+
+    def lookup(sid):
+        seen.append(sid)
+        return {"sock": f"/s{len(seen)}.sock"}
+    sessionwake._forward(conn, sd.SID, [(a, "본문")], lookup, lambda sock, body: posted.append(sock))
+    assert len(seen) == asks and posted == [f"/s{asks}.sock"]
+
+
+def test_forward_writes_why_when_the_registry_cannot_be_read(conn):
+    iid = sd.issue_with_session(conn)
+    a = tracker.add_session_chat(conn, iid, sd.SID, "c00000001", "socket", "가", [], state="held")
+
+    def lookup(sid):
+        raise OSError("못 읽는다")
+    sessionwake._forward(conn, sd.SID, [(a, "본문")], lookup, lambda *x: pytest.fail("보냈다"), None)
+    got = next(r for r in tracker.session_chats(conn, iid, sd.SID) if r["id"] == a)
+    assert got["state"] == "failed" and "못 읽는다" in got["reason"]

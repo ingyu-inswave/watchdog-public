@@ -1664,6 +1664,16 @@ class MainGuard(unittest.TestCase):
         self.assertIn("새 세션  「제목 3」", out)
         m["facts"].assert_not_called()
 
+    def test_main_says_the_record_is_kept(self):
+        """못 닿아 기록을 남겨 뒀으면(이슈 #20676) 실패라고도, 정지를 예약했다고도, 옛 세션을 손으로 닫으라고도 하지 않는다."""
+        with tempfile.TemporaryDirectory() as d:
+            _repo(d, HANDOFF)
+            rc, out, err, m = self._main(d, record=(None, "못 닿았다"))
+        self.assertEqual(rc, 0)
+        self.assertIn("잠금    아직 못 적음 — 못 닿았다\n", out)
+        self.assertIn("정지    기록이 관제소에 닿으면 그때 예약한다 — 이 세션은 일을 더 하지 말고 턴을 끝내라\n", out)
+        self.assertNotIn("손으로 닫아라", out)
+
     def test_main_keeps_going_when_the_record_fails(self):
         """새 세대는 이미 떴다 — 관제소 기록이 실패해도 이어달리기는 계속하고(rc 0) 사유를 보인다. 정지를 예약했다고
         말하지 않는다 — 옛 세션은 손으로 닫는다."""

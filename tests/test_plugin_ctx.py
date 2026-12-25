@@ -104,3 +104,54 @@ def test_cut_line_sources(tmp_path):
     for bad in ('{"cut": 0}', '{"session_cut": "400000"}', '{"session_cut": 40}', "[1]", "x"):
         f.write_text(bad)
         assert ctx.cut_line(env) == 250_000, bad
+
+
+# ── 관제소가 재어 준 크기(이슈 #20643) ───────────────────────────────────────
+
+FIELDS = {"session", "model", "turns", "used", "limit", "left", "used_pct", "limit_known", "guessed_session", "note", "cut_line",
+          "past_cut_line"}
+SID = "abcdef12-0000-4000-8000-000000000000"
+
+
+def _boxed(tmp_path, monkeypatch, capsys, *args, **cells):
+    import json as _j
+    f = tmp_path / "ctx.json"
+    if cells:
+        f.write_text(_j.dumps({"session": SID, "model": "lab/ds", "turns": 3, "used": None, "limit": None, "cut": None, **cells}))
+    monkeypatch.setenv("WATCHDOG_CTX_FILE", str(f))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    monkeypatch.setattr(ctx, "newest_transcript", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["ctx.py", *args])
+    rc = ctx.main()
+    got = capsys.readouterr()
+    return rc, got.out, got.err
+
+
+def test_given_file_answers_with_the_same_fields(tmp_path, monkeypatch, capsys):
+    import json as _j
+    rc, out, _ = _boxed(tmp_path, monkeypatch, capsys, "--json", used=50_000, limit=200_000, cut=140_000)
+    d = _j.loads(out)
+    assert rc == 0 and set(d) == FIELDS
+    assert (d["session"], d["used"], d["limit"], d["left"], d["used_pct"]) == (SID, 50_000, 200_000, 150_000, 25.0)
+    assert d["limit_known"] is True and d["past_cut_line"] is False and "상한" not in d["note"]
+    rc, out, _ = _boxed(tmp_path, monkeypatch, capsys, used=150_000, limit=200_000, cut=140_000)
+    assert rc == 0 and "75.0%" in out and "150,000 / 200,000" in out and "상한 140K 를 넘었다" in out
+
+
+def test_given_file_without_a_limit_says_it_does_not_know(tmp_path, monkeypatch, capsys):
+    import json as _j
+    rc, out, _ = _boxed(tmp_path, monkeypatch, capsys, used=50_000)
+    assert rc == 0 and "50,000" in out and "한도 모름" in out and "%" not in out
+    d = _j.loads(_boxed(tmp_path, monkeypatch, capsys, "--json", used=50_000)[1])
+    assert set(d) == FIELDS and d["limit"] is d["left"] is d["used_pct"] is None and d["limit_known"] is False
+
+
+def test_unmeasured_size_is_said_plainly(tmp_path, monkeypatch, capsys):
+    for cells in ({}, {"limit": 200_000, "cut": 140_000}):       # 파일이 없다, 아직 못 쟀다
+        rc, out, err = _boxed(tmp_path, monkeypatch, capsys, **cells)
+        assert rc == 1 and out == "" and "맥락 크기를 모른다" in err
+
+
+def test_another_session_is_not_answered_with_mine(tmp_path, monkeypatch, capsys):
+    rc, out, _ = _boxed(tmp_path, monkeypatch, capsys, "11111111-0000-4000-8000-000000000000", used=50_000, limit=200_000)
+    assert rc == 1 and out == ""

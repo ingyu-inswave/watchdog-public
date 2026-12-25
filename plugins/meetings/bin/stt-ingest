@@ -19,10 +19,16 @@ log(){ printf '%s %s\n' "$(date '+%F %T')" "$1" >> "$LOG"; }
 WD="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 CONSOLE="${WATCHDOG_OPS:-$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import config; print(config.OPS_SVC_BASE)' "$WD" 2>>"$LOG")}"
 [ -n "$CONSOLE" ] || { log "관제소 주소 없음(config 적재 실패)"; exit 1; }
+# 작업자 PC(주인 파일이 있고 관제소 PC 가 아니다, 이슈 #20676)면 다리의 소켓으로 잇는다. 주소와 인증서 확인은 그대로다.
+VIA=()
+if [ -e "$WD_HOME/owner.json" ]; then
+  SOCK="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import config; print(config._console_via(sys.argv[2]))' "$WD" "$CONSOLE" 2>>"$LOG")"
+  [ -z "$SOCK" ] || VIA=(--noproxy '*' --unix-socket "$SOCK")
+fi
 
 [ -d "$INBOX" ] || { log "inbox 없음: $INBOX"; exit 0; }
 TOKEN="$(cat "$TOKEN_FILE" 2>/dev/null)"
-[ -n "$TOKEN" ] || { log "토큰 없음"; exit 1; }
+[ -n "$TOKEN" ] || { log "토큰 없음"; exit 1; }   # curl 에는 파일로 준다 — 인자 목록은 그 PC 의 다른 사용자가 읽는다
 
 # find -print0 로 공백 파일명 안전 처리. .st* 메타는 -name '*.txt' 로 자연 배제.
 while IFS= read -r -d '' F; do
@@ -37,8 +43,8 @@ while IFS= read -r -d '' F; do
   else ENC="utf-16le"; iconv -f UTF-16LE -t UTF-8 "$F" > "$TMP" 2>/dev/null || { rm -f "$TMP"; log "인코딩 실패: $F"; continue; }
   fi
   B="$(basename "$F")"; T="${B%.txt}"; T="${T%.TXT}"; T="${T%_original}"; T="${T#음성 }"
-  CODE=$(curl -s -o /dev/null -w '%{http_code}' -m 30 \
-    --data-urlencode "token=$TOKEN" --data-urlencode "title=$T" \
+  CODE=$(curl ${VIA[@]+"${VIA[@]}"} -s -o /dev/null -w '%{http_code}' -m 30 \
+    --data-urlencode "token@"<(printf %s "$TOKEN") --data-urlencode "title=$T" \
     --data-urlencode "source=file" --data-urlencode "orig_name=$B" \
     --data-urlencode "orig_encoding=$ENC" --data-urlencode "text@$TMP" \
     "$CONSOLE/meetings/upload")

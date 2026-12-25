@@ -5,18 +5,20 @@
 상자 안에 보이는 것
 - `$HOME`: 그 세션의 빈 집(쓰기). OpenCode 의 저장소가 여기 쌓인다.
 - 원래 저장소 경로: 따로 뜬 클론(쓰기). 저장소가 아닌 폴더에서 띄웠으면 `/work` 의 빈 폴더다.
-- `/run/wd`: 바깥이 쓰고 상자는 읽기만 하는 폴더. 중계 소켓과 OpenCode 설정이 있다. 설정을 집이 아니라 여기 두는 까닭은 상자가
-  고치거나 링크를 심을 수 없는 자리라서다.
+- `/run/wd`: 바깥이 쓰고 상자는 읽기만 하는 폴더. 중계 소켓, OpenCode 설정, 플러그인(`oc_plugin/`), 세션에 실을 글(`ar_rules`)이 있다.
+  집이 아니라 여기 두는 까닭은 상자가 고치거나 링크를 심을 수 없는 자리라서다.
 - 관제소 코드: 맨 위 항목 가운데 점으로 시작하는 것과 링크를 뺀 것. 읽기 전용. 자리는 제 경로이고, 그 경로가 세션의 저장소와 같거나
-  그 안이면 클론이 이기고 코드는 `/run/wd-console` 에 선다. `PATH` 는 늘 이 읽기 전용 쪽을 가리킨다.
-  항목마다 따로 얹는다. 통째로 얹고 점으로 시작하는 것을 덮으면 나중에 생긴 `.env` 가 보인다. 대신 띄운 뒤 배포가 바꾼 맨 위 파일은
-  다음에 띄울 때 보인다.
+  그 안이면 클론이 이기고 코드는 `/run/wd-console` 에 선다. `PATH` 와 스킬, 막이 스크립트는 늘 이 읽기 전용 쪽을 가리킨다.
+  제자리를 얹지 않고 띄울 때마다 이 상자의 폴더에 뜬 사본을 얹는다(`_copy_code`). 배포는 `bin/` 같은 폴더를 새것으로 갈고 옛것을
+  지우므로, 제자리를 얹으면 배포 한 번에 도는 상자의 `issue-*` 가 모두 사라진다. 배포가 바꾼 것은 다음에 띄울 때 보인다.
 - `/usr`, 인증서, 글자판 없는 몇 파일(`_etc`), 읽기 전용 OpenCode 실행 파일.
 
 바깥이 지키는 것
 - 클론을 작업 폴더나 `GIT_DIR` 로 삼아 `git` 을 부르지 않는다. 클론의 `.git/config` 는 상자가 쓴다(`core.fsmonitor` 가 명령을 부른다).
   브랜치를 가져올 때 클론을 읽는 쪽(`git upload-pack`)은 그 클론만 읽기 전용으로 보이는 작은 상자 안에서 돈다. `.git` 자리에 다른
   저장소를 가리키는 글이나 링크를 심어도 그 안에서는 아무것도 없다.
+- 이어받는 세션(`Heir`, 이슈 #20643)의 커밋은 다른 상자가 쓴 것이다. 새 클론의 파일을 펴는 `git` 도 그 클론만 보이는 작은 상자 안에서
+  돈다(`_set_out`). 집의 git 설정에 있는 거름 명령이 그 파일들에 걸리지 않는다.
 - 상자의 집에 얹을 자리(중첩된 마운트 지점)는 링크를 따라가지 않고 만든다(`_mkdirs`). bwrap 은 있는 링크를 따라간다.
 - 시스템 콜 거름(`ar_inside.seccomp_program`)을 bwrap 에 `--seccomp` 로 준다. 그래야 상자의 1번 프로세스(bwrap)까지 걸린다. 1번이 거름
   밖이면 `ptrace` 를 안 막는 머신에서 상자가 1번에 붙어 막힌 호출을 시킨다. 클론을 읽는 작은 상자도 같다. 거기서도 클론의 설정이
@@ -46,23 +48,30 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections import namedtuple
 
 import ar_conf
 import ar_inside
+import ar_rules
 import claude_run
 import config
 import wdhome
 
 Box = namedtuple("Box", "sid home work run repo base note")
+Heir = namedtuple("Heir", "repo branch head handoff until")     # 이어받을 것(이슈 #20643). until 은 클론을 마칠 단조 시각이다
 
 NEUTRAL = "/work"                       # 저장소가 없을 때의 작업 폴더
 RUN = "/run/wd"
 OPENCODE = "/run/wd-opencode/opencode"
 INSIDE = "/run/wd-inside/ar_inside.py"
 CONSOLE_ALT = "/run/wd-console"
+CTX = "ctx.json"                        # 맥락의 크기. 감독이 재어 `/run/wd` 에 적고 상자 안의 `ctx` 가 읽는다
+NAME = "name"                           # 세션의 이름. 상자 안의 `handoff-relay` 가 몇째 세대인지 읽는다
+HANDOFF = "HANDOFF.md"
 RELAY_URL = "http://127.0.0.1:4097"
 CONFIG = "opencode.json"
+OC_PLUGIN = "oc_plugin"                 # 플러그인 폴더의 이름. 이 폴더에도, `/run/wd` 에도 같은 이름이다
 PROVIDER = "wd"
 ENV_OK = ("OPENCODE_PASSWORD", "LANG", "TZ")    # 부르는 쪽이 줄 수 있는 이름. 키나 토큰이 섞여 들 길을 이름으로 막는다
 DENY_TOOLS = ("question", "webfetch", "websearch")
@@ -334,19 +343,21 @@ def _repo_of(cwd):
     return top, ""
 
 
-def _clone(sid, repo, work, base):
+def _clone(sid, repo, work, base, heir=None):
     """따로 뜬 클론. 브랜치와 꼬리표에서 닿는 객체만 받는다(`--no-local`).
 
     객체 폴더를 파일째 베끼면 빠르지만(이 저장소에서 6초와 23초), 세션마다 닿지 않는 객체까지 들고 간다(1,027MB 와 643MB). 닿지 않는
     객체에는 커밋에서 뺀 비밀값이 남아 있을 수 있다. 객체를 다른 저장소에서 빌려 쓰는 원본도 이 길이면 온전하다. 하드링크로 뜨면 상자가
     원본의 객체 파일을 고칠 수 있다.
 
-    닿는 객체를 다시 꾸리느라 git 이 메모리를 크게 쓴다(이 저장소에서 1GB 남짓). 콘솔의 유닛에 물리지 않게 제 유닛에서 돌린다."""
-    rc, _, err = _git(["-c", "init.defaultRefFormat=files", "clone", "-q", "--no-local", "--template=", "--origin", "origin", "--no-recurse-submodules", "--", repo, work],
-                      timeout=600, apart=sid)
+    닿는 객체를 다시 꾸리느라 git 이 메모리를 크게 쓴다(이 저장소에서 1GB 남짓). 콘솔의 유닛에 물리지 않게 제 유닛에서 돌린다.
+
+    `heir` 면 파일은 펴지 않는다. 다른 상자가 쓴 커밋이라 작은 상자 안에서 편다(`_set_out`)."""
+    rc, _, err = _git(["-c", "init.defaultRefFormat=files", "clone", "-q", "--no-local", "--template=", "--origin", "origin", "--no-recurse-submodules",
+                       *(["--no-checkout"] if heir else []), "--", repo, work], timeout=_left(heir) if heir else 600, apart=sid)
     if rc:
         raise BoxError(f"클론하지 못했다 — {err[-500:]}")
-    if base and _git(["symbolic-ref", "-q", "HEAD"], cwd=repo)[0]:
+    if not heir and base and _git(["symbolic-ref", "-q", "HEAD"], cwd=repo)[0]:
         # 브랜치 없이 선 원본이면 git 은 같은 커밋의 브랜치를 짐작해 고른다. 원본과 같게 되돌린다.
         _write(os.path.join(work, ".git", "HEAD"), base + "\n")
     conf = os.path.join(work, ".git", "config")         # 상자가 아직 안 떴으니 방금 git 이 쓴 그 파일이다
@@ -358,6 +369,60 @@ def _clone(sid, repo, work, base):
         rc, out, _ = _git(["config", "--get", k], cwd=repo)
         if rc == 0 and out.strip():
             _git(["config", "-f", conf, k, out.strip("\n")])
+
+
+def _left(heir):
+    left = int(heir.until - time.monotonic())
+    if left < 1:
+        raise BoxError("이어받는 데 쓸 시간이 다 됐다")
+    return left
+
+
+# 이어받는 클론의 첫 손질. 로컬 브랜치를 모두 지우고(원본이 서 있던 브랜치다. 두면 이 상자의 것으로 가져온다) 받은 커밋에 그 이름의
+# 브랜치 하나만 세운다. 지우기 앞에 HEAD 를 커밋에 둬야 `a` 와 `a/b` 처럼 겹치는 이름도 선다.
+_SET_OUT = r"""set -e
+cd "$1"
+git update-ref --no-deref HEAD "$3"
+git for-each-ref --format='delete %(refname)' refs/heads | git update-ref --no-deref --stdin
+git -c core.hooksPath=/dev/null checkout -q -f -B "$2" "$3" --
+"""
+
+
+def _set_out(box_work, heir):
+    """받은 커밋을 그 이름의 브랜치로 펴고 인계문을 놓는다. 상자가 아직 안 떴고, 펴는 git 은 이 클론만 보이는 작은 상자 안에서 돈다."""
+    with wall() as fd:
+        rc, _, err = _run([*_reader(box_work, fd, write=True), "/bin/sh", "-c", _SET_OUT, "sh", box_work, heir.branch, heir.head],
+                          timeout=_left(heir), fds=(fd,))
+    if rc:
+        raise BoxError(f"원래 저장소에서 받은 클론을 {heir.head[:12]} 에 못 세웠다. 그사이 그 커밋이 저장소에서 빠졌을 수 있다 — {err[-300:]}")
+    info, at = os.path.join(box_work, ".git", "info"), os.path.join(box_work, HANDOFF)
+    os.makedirs(info, exist_ok=True)                    # `.git` 은 방금 우리 git 이 만들었다. 커밋은 `.git` 이라는 이름을 못 담는다
+    _write(os.path.join(info, "exclude"), f"/{HANDOFF}\n")
+    if os.path.lexists(at):
+        try:
+            with open(os.open(at, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), encoding="utf-8", newline="") as f:
+                same = f.read(len(heir.handoff) + 1) == heir.handoff
+        except (OSError, UnicodeDecodeError):
+            same = False
+        if not same:
+            raise BoxError(f"이 브랜치는 {HANDOFF} 를 커밋에 담고 있고 그 글이 건넨 인계문과 다르다. 추적을 풀거나 같은 글로 커밋하고 다시 넘긴다")
+        return
+    _write(at, heir.handoff)
+
+
+def not_brought(box, branch, head):
+    """상자가 말한 브랜치와 커밋이 원래 저장소에 섰나 → 아니면 까닭, 섰으면 빈 글. 새 커밋이 없는 브랜치는 가져오지 않으므로
+    (`fetch_back`), 이름이 없으면 그 커밋이 원래 저장소의 브랜치에 이미 들어 있어야 한다."""
+    if not box.repo:
+        return "저장소 없이 띄운 세션이라 넘길 브랜치가 없다"
+    if not _branch_ok(branch) or not _SHA_RE.fullmatch(head):
+        return "브랜치 이름이나 커밋 번호의 꼴이 아니다"
+    name = f"api/{box.sid[:8]}/{branch}"
+    have = _ours(box.repo, f"refs/heads/{name}").get("")
+    if have == head or not have and _merged(box.repo, head):
+        return ""
+    there = f"원래 저장소의 {name} 은 {have[:12]} 이다" if have else f"원래 저장소에 {name} 이 없다"
+    return f"상자가 말한 커밋은 {head[:12]} 인데 {there}. 그사이 커밋했으면 다시 저장하고 넘긴다"
 
 
 def _etc(d, home):
@@ -377,8 +442,9 @@ def _etc(d, home):
     _write(os.path.join(d, "hosts"), "127.0.0.1 localhost box\n")
 
 
-def prepare(sid, cwd):
-    """상자의 폴더를 만들고 `cwd` 의 저장소를 클론한다. 저장소를 못 쓰면 빈 작업 폴더이고 `note` 에 까닭이 있다."""
+def prepare(sid, cwd, heir=None):
+    """상자의 폴더를 만들고 `cwd` 의 저장소를 클론한다. 저장소를 못 쓰면 빈 작업 폴더이고 `note` 에 까닭이 있다. `heir`(`Heir`)를 주면 그
+    커밋의 그 브랜치에서 인계문을 갖고 시작한다. 그때는 빈 폴더로 물러서지 않고 진다."""
     d, home = _dir(sid), _home()
     if os.path.exists(os.path.join(d, "box.json")):
         raise BoxError(f"이미 있는 상자다 — {sid}")
@@ -388,7 +454,7 @@ def prepare(sid, cwd):
         os.makedirs(p, 0o700, exist_ok=True)
         os.chmod(p, 0o700)
     try:
-        box = _fill(sid, d, home, os.path.expanduser(cwd or "~"))
+        box = _fill(sid, d, home, os.path.expanduser(cwd or "~"), heir)
         _write(_fetched_path(box), "{}")        # 이 파일이 있으면 `api/<id8>/` 의 브랜치가 모두 여기서 센 것이다
         _write(os.path.join(d, "box.json"), json.dumps(box._asdict(), ensure_ascii=False))
         return box
@@ -397,12 +463,18 @@ def prepare(sid, cwd):
         raise
 
 
-def _fill(sid, d, home, cwd):
+def _fill(sid, d, home, cwd, heir=None):
     paths = {k: os.path.join(d, k) for k in ("home", "work", "run")}
     for p in paths.values():
         os.mkdir(p, 0o700)
     _etc(os.path.join(d, "etc"), home)
     repo, why = _repo_of(cwd)
+    if heir:
+        if repo != heir.repo:
+            raise BoxError(f"옛 세션의 저장소가 그 자리에 없다 — {heir.repo}{' (' + why + ')' if why else ''}")
+        _clone(sid, repo, paths["work"], heir.head, heir)
+        _set_out(paths["work"], heir)
+        return Box(sid, repo=repo, base=heir.head, note="", **paths)
     if not repo:
         return Box(sid, repo="", base="", note=f"{why}. 빈 작업 폴더({NEUTRAL})에서 시작한다", **paths)
     rc, out, _ = _git(["rev-parse", "--verify", "-q", "HEAD^{commit}"], cwd=repo)
@@ -455,7 +527,8 @@ def workdir(box, cwd=""):
 # ---------------------------------------------------------------- OpenCode 설정
 
 def opencode_config(box, model_name, place):
-    """OpenCode 설정. 모델은 하나이고 중계만 부른다. 곳의 주소와 키는 들지 않는다."""
+    """OpenCode 설정. 모델은 하나이고 중계만 부른다. 곳의 주소와 키는 들지 않는다. 스킬과 막이는 상자 안의 관제소 코드에서 읽는다."""
+    plug = _code_at(box.repo, _home()) + "/claude-plugin"
     model = {"name": model_name}
     if place.context:
         model["limit"] = {"context": place.context}
@@ -474,12 +547,35 @@ def opencode_config(box, model_name, place):
                      {"action": "provider.use", "resource": PROVIDER, "effect": "allow"}],
         "providers": {PROVIDER: {"name": "관제소", "package": "@opencode/ai/providers/openai-compatible",
                                  "settings": {"baseURL": RELAY_URL + "/v1", "apiKey": "box"}, "models": {model_name: model}}},
+        "skills": [plug + "/skills"],
+        "agents": ar_rules.agents(),
+        "plugins": [{"package": f"{RUN}/{OC_PLUGIN}",
+                     "options": {"dir": RUN, "guard": plug + "/hooks/worktree-archive-guard.py", "env": _guard_env(box.repo)}}],
     }
 
 
+def _guard_env(repo):
+    """막이가 지킬 저장소. 상자에는 사이트 설정이 없어 막이가 스스로는 하나도 못 찾고, 그러면 조용히 통과시킨다. 막이의 목록은 `:` 와
+    `=` 로 나누므로 그 글자가 든 경로는 못 싣는다. 그때는 빈 목록을 준다. 막이는 빈 목록을 「못 읽었다」로 보고 모든 저장소를 지킨다."""
+    return {"CLAUDE_WT_REPOS": "" if set(":=") & set(repo) else repo} if repo else {}
+
+
 def write_config(box, conf):
-    """`/run/wd/opencode.json` 에 둔다. 띄우기 전마다 부른다."""
+    """설정과 플러그인을 `/run/wd` 에 둔다. 띄우기 전마다 부른다."""
     _write(os.path.join(box.run, CONFIG), json.dumps(conf, ensure_ascii=False, indent=1))
+    os.makedirs(os.path.join(box.run, OC_PLUGIN), 0o700, exist_ok=True)
+    with open(os.path.join(ar_conf.HERE, OC_PLUGIN, "index.js"), encoding="utf-8") as f:
+        _write(os.path.join(box.run, OC_PLUGIN, "index.js"), f.read())
+
+
+def write_text(box, name, text):
+    """세션에 실을 글을 `/run/wd/<name>` 에 둔다 → 새로 썼나. 같은 글이면 그대로 둔다."""
+    p = os.path.join(box.run, name)
+    with contextlib.suppress(OSError, UnicodeDecodeError), open(p, encoding="utf-8") as f:
+        if f.read() == text:
+            return False
+    _write(p, text)
+    return True
 
 
 # ---------------------------------------------------------------- 띄우기
@@ -490,24 +586,51 @@ def _env_args(box, home, code, env):
         raise BoxError(f"상자에 넣지 않는 환경 이름이다 — {', '.join(bad)}")
     if not env.get("OPENCODE_PASSWORD"):
         raise BoxError("OPENCODE_PASSWORD 가 없다")
-    e = {"LANG": "C.UTF-8", **env, "HOME": home, "PATH": f"{os.path.dirname(OPENCODE)}:{code}/bin:/usr/bin:/bin",
+    e = {"LANG": "C.UTF-8", **env, "HOME": home, "PATH": f"{os.path.dirname(OPENCODE)}:{code}/bin:{code}/claude-plugin/bin:/usr/bin:/bin",
          "CLAUDE_CODE_SESSION_ID": box.sid, "WATCHDOG_OPS": RELAY_URL, "WATCHDOG_TOKEN": "box", "OPENCODE_CONFIG": f"{RUN}/{CONFIG}",
+         "WATCHDOG_CTX_FILE": f"{RUN}/{CTX}", "WATCHDOG_NAME_FILE": f"{RUN}/{NAME}",
+         "WATCHDOG_DRIVER": "api",      # `handoff-relay` 가 이것으로 상자 안임을 안다. 경계가 아니라 길 고르기다
          "WATCHDOG_LINK": config.OPS_SVC_BASE.rstrip("/"),      # `issue-*` 가 찍는 링크의 앞부분. 부르는 주소는 중계다
          "OPENCODE_DISABLE_MODELS_FETCH": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     return [x for k, v in e.items() for x in ("--setenv", k, v)]
 
 
-def _code_mounts(at):
-    """관제소 코드의 맨 위 항목. 점으로 시작하는 것(`.git` 등), 링크, 상태 폴더가 든 것은 뺀다."""
-    code, state = _code_root(), os.path.realpath(wdhome.root())
-    out = ["--tmpfs", at]
-    with os.scandir(code) as it:
-        for e in sorted(it, key=lambda e: e.name):
-            if e.name.startswith(".") or e.is_symlink() or _under(state, e.path):
-                continue
-            if e.is_dir(follow_symlinks=False) or e.is_file(follow_symlinks=False):
-                out += ["--ro-bind", e.path, f"{at}/{e.name}"]
-    return out
+CODE = "code"                           # 이 상자가 쓰는 관제소 코드의 사본. 띄울 때 새로 뜨고 끝나면 지운다
+CODE_SKIP = ("specs", "evidence", "tests")      # 저장소에만 있고 배포 사본에는 없는 큰 폴더. 상자 안의 명령은 쓰지 않는다
+
+
+def _copy_code(d):
+    """관제소 코드를 `<d>/code` 에 새로 뜬다 → 그 자리. 맨 위 항목 가운데 점으로 시작하는 것(`.git` 등), 링크, 상태 폴더가 든 것은 뺀다.
+    고친 때를 함께 옮긴다. 안 옮기면 `__pycache__` 가 묵은 것이 되어 명령마다 다시 컴파일한다."""
+    code, state, to = _code_root(), os.path.realpath(wdhome.root()), os.path.join(d, CODE)
+    for left in range(2, -1, -1):
+        shutil.rmtree(to, ignore_errors=True)
+        try:
+            os.mkdir(to, 0o700)
+            with os.scandir(code) as it:
+                for e in it:
+                    if e.name.startswith(".") or e.name in CODE_SKIP or e.is_symlink() or _under(state, e.path):
+                        continue
+                    if e.is_dir(follow_symlinks=False):
+                        shutil.copytree(e.path, os.path.join(to, e.name), symlinks=True)
+                    elif e.is_file(follow_symlinks=False):
+                        shutil.copy2(e.path, os.path.join(to, e.name), follow_symlinks=False)
+            return to
+        except OSError as e:            # 배포가 폴더를 갈아 끼우는 사이였을 수 있다(`shutil.Error` 도 `OSError` 다)
+            if not left:
+                raise BoxError(f"관제소 코드를 상자에 못 옮겼다 — {str(e)[:300]}") from e
+            time.sleep(1)
+
+
+def drop_code(box):
+    """끝난 상자의 코드 사본을 지운다. 이어 띄우면 다시 뜬다."""
+    shutil.rmtree(os.path.join(os.path.dirname(box.home), CODE), ignore_errors=True)
+
+
+def _code_mounts(at, d):
+    """관제소 코드의 사본을 항목마다 얹는다. 통째로 얹으면 그 안에 저장소가 설 자리를 만들 수 없다."""
+    code = _copy_code(d)
+    return ["--tmpfs", at, *(x for n in sorted(os.listdir(code)) for x in ("--ro-bind", os.path.join(code, n), f"{at}/{n}"))]
 
 
 def argv(box, *, listen_fd, wall_fd, env):
@@ -533,7 +656,7 @@ def argv(box, *, listen_fd, wall_fd, env):
     out += ["--bind", box.home, home]
     if literal != home and not _under(literal, home):
         out += ["--symlink", home, literal]
-    out += _code_mounts(code)
+    out += _code_mounts(code, d)
     out += ["--bind", box.work, at, "--remount-ro", code]
     out += ["--ro-bind", box.run, RUN, "--ro-bind", ar_conf.opencode_bin(), OPENCODE,
             "--ro-bind", os.path.join(ar_conf.HERE, "ar_inside.py"), INSIDE]
@@ -574,9 +697,9 @@ def _branch_ok(name):
         or any(p.startswith(".") or p.endswith(".lock") for p in name.split("/")))
 
 
-def _reader(work, wall_fd):
-    """클론을 읽는 명령을 가두는 앞머리. 그 클론만 보이고 읽기 전용이다."""
-    return [*_base(wall_fd), "--ro-bind", work, work, "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/nonexistent",
+def _reader(work, wall_fd, write=False):
+    """클론을 읽는 명령을 가두는 앞머리. 그 클론만 보이고 읽기 전용이다. `write` 는 상자가 뜨기 전에 파일을 펼 때만 준다."""
+    return [*_base(wall_fd), "--bind" if write else "--ro-bind", work, work, "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/nonexistent",
             "--setenv", "GIT_CONFIG_GLOBAL", "/dev/null", "--setenv", "GIT_CONFIG_NOSYSTEM", "1", "--setenv", "GIT_OPTIONAL_LOCKS", "0",
             "--setenv", "GIT_NO_LAZY_FETCH", "1", "--setenv", "GIT_PROTOCOL", "version=2", "--chdir", "/", "--"]
 
@@ -590,11 +713,11 @@ def _git_from(work, args, *rest, timeout, cwd="/"):
 
 
 def _heads(work):
-    """({브랜치: sha}, HEAD 의 sha)."""
-    rc, out, err = _git_from(work, ["ls-remote"], "HEAD", "refs/heads/*", timeout=60)
+    """({브랜치: sha}, {인계문을 저장한 브랜치: sha}, HEAD 의 sha)."""
+    rc, out, err = _git_from(work, ["ls-remote"], "HEAD", "refs/heads/*", "refs/handoff/*", timeout=60)
     if rc:
         raise BoxError(f"클론을 못 읽었다 — {err[-500:]}")
-    heads, head = {}, ""
+    heads, hands, head = {}, {}, ""
     for ln in out.splitlines():
         sha, _, ref = ln.partition("\t")
         if not _SHA_RE.fullmatch(sha):
@@ -603,7 +726,25 @@ def _heads(work):
             head = sha
         elif ref.startswith("refs/heads/") and _branch_ok(ref[11:]) and len(heads) < MAX_REFS:
             heads[ref[11:]] = sha
-    return heads, head
+        elif ref.startswith("refs/handoff/") and _branch_ok(ref[13:]) and len(hands) < MAX_REFS:
+            hands[ref[13:]] = sha
+    return heads, hands, head
+
+
+# 가져올 것의 이름 — 브랜치는 그 이름 그대로이고, 저장한 인계문(`handoff-relay save` 가 쓰는 `refs/handoff/<브랜치>`)은 앞에 `:` 가 붙는다.
+# `:` 은 브랜치 이름에 못 쓰는 글자라 둘이 겹치지 않는다. 장부(`fetched.json`)도 이 이름으로 적는다.
+HAND = ":"
+
+
+def _dest(box, n):
+    """가져온 것이 원래 저장소에 서는 ref."""
+    kind, name = ("handoff", n[1:]) if n[:1] == HAND else ("heads", n)
+    return f"refs/{kind}/api/{box.sid[:8]}/{name}"
+
+
+def _brought(box):
+    """{이름: sha} — 이 상자에서 가져와 원래 저장소에 지금 서 있는 것."""
+    return {**_ours(box.repo, _dest(box, "")), **{HAND + n: s for n, s in _ours(box.repo, _dest(box, HAND)).items()}}
 
 
 def _ours(repo, top):
@@ -637,7 +778,10 @@ def _merged(repo, sha):
 
 
 def fetch_back(box):
-    """클론의 브랜치를 원래 저장소의 `refs/heads/api/<id8>/` 로 가져온다. 바뀐 것의 짧은 이름을 준다. 새것이 없으면 빈 목록이다.
+    """클론의 브랜치를 원래 저장소의 `refs/heads/api/<id8>/` 로 가져온다. 바뀐 브랜치의 짧은 이름을 준다. 새것이 없으면 빈 목록이다.
+
+    저장한 인계문(`refs/handoff/<브랜치>`)도 같은 길로 `refs/handoff/api/<id8>/<브랜치>` 에 가져온다. 돌려주는 이름에는 넣지 않는다.
+    못 가져온 것은 브랜치와 같이 말한다.
 
     브랜치 없이 커밋했으면 `api/<id8>/detached` 다. 일부만 가져왔으면 `BoxError.updated` 에 가져온 것이 있다.
 
@@ -647,13 +791,11 @@ def fetch_back(box):
         return []
     if not os.path.isdir(box.repo):
         raise BoxError(f"원래 저장소가 없다 — {box.repo}")
-    pre = f"api/{box.sid[:8]}/"
-    top = f"refs/heads/{pre}"
-    heads, head = _heads(box.work)
-    seen = dict(heads)
+    heads, hands, head = _heads(box.work)
+    seen = {**heads, **{HAND + n: s for n, s in hands.items()}}
     if head and head not in heads.values() and "detached" not in heads:
         seen["detached"] = head
-    old = _ours(box.repo, top)
+    old = _brought(box)
     was, tried = _fetched(box)
     got = {**(was or {}), **{n: s for n, s in tried.items() if old.get(n) == s}}
     want, bad = {}, {}              # want: {브랜치: (sha, 고쳐 써도 되나)}, bad: {브랜치: (갈래, 까닭)}
@@ -669,8 +811,8 @@ def fetch_back(box):
             want[n] = sha, False                            # 상자가 새로 만든 브랜치
         elif _merged(box.repo, sha):
             got[n] = sha
-        elif have and mine:
-            bad[n] = HELD
+        elif have and (mine or n[0] == HAND):   # 인계문의 ref 는 뒤로 가도 git 이 안 막는다. 모르는 자리면 덮지 않는다
+            bad[n] = HELD_HAND if n[0] == HAND else HELD
         else:                       # 지운 뒤 나아갔거나 전에 가져온 자리를 모른다. 앞으로만 옮긴다
             want[n] = sha, False
 
@@ -696,20 +838,25 @@ def fetch_back(box):
             bad.update({n: ("other", why) for n in sorted(want) if (why := bring([n]))})
         for n in sorted(set(want) - set(bad)):
             sha, force = want[n]
-            if why := _move(box.repo, top + n, sha, old.get(n), force):
-                bad[n] = why
-            elif _ours(box.repo, top + n).get("") == sha:
+            if n[0] == HAND and _git(["cat-file", "-t", sha], cwd=box.repo)[1].strip() != "commit":     # 브랜치와 달리 아무 객체나 가리킬 수 있다
+                bad[n] = "other", "저장한 인계문이 아니다(커밋이 아니다)"
+            elif why := _move(box.repo, _dest(box, n), sha, old.get(n), force):
+                bad[n] = HELD_HAND if n[0] == HAND and why == HELD else why
+            elif _ours(box.repo, _dest(box, n)).get("") == sha:
                 got[n] = sha
-                updated.append(pre + n)
+                if n[0] != HAND:
+                    updated.append(_dest(box, n)[11:])
     note()
     if bad:
-        raise BoxError("브랜치를 못 가져왔다 — " + " / ".join(f"{pre}{n}: {why}" for n, (_, why) in sorted(bad.items())), updated,
-                       {pre + n: v for n, v in sorted(bad.items())})
+        stuck = {_dest(box, n).removeprefix("refs/heads/"): v for n, v in sorted(bad.items())}
+        raise BoxError("브랜치를 못 가져왔다 — " + " / ".join(f"{n}: {why}" for n, (_, why) in stuck.items()), updated, stuck)
     return updated
 
 
 HELD = "held", ("상자 밖에서 고친 브랜치라 덮지 않았다. 상자의 새 커밋은 상자에만 있다. 그 브랜치의 이름을 바꾸거나(git branch -m) 지우면 다음 턴이 끝날 때 "
                 "가져온다")
+HELD_HAND = "held", ("상자 밖에서 바뀐 인계문이라 덮지 않았다. 상자의 새 인계문은 상자에만 있다. 그 ref 를 지우면(git update-ref -d) 다음 턴이 끝날 때 "
+                     "가져온다")
 OPEN = "open", "원래 저장소에서 체크아웃돼 있어 옮기지 않았다. 상자의 새 커밋은 상자에만 있다. 다른 브랜치로 옮겨 가면 다음 턴이 끝날 때 가져온다"
 
 
@@ -814,7 +961,7 @@ def _loose(box, left, taken):
 def leftover(box):
     """이 상자를 지우면 잃을 것, 없으면 빈 글. 못 알아냈으면 그것도 잃을 것으로 친다. 상자가 떠 있지 않을 때 부른다.
 
-    브랜치마다 가져온 커밋이어야 하고(가져온 뒤 사람이 고치거나 지운 것은 가져온 것이다), 치워 둔 것(stash)과 커밋하지 않은 것, 클론에만
+    브랜치와 저장한 인계문마다 가져온 커밋이어야 하고(가져온 뒤 사람이 고치거나 지운 것은 가져온 것이다), 치워 둔 것(stash)과 커밋하지 않은 것, 클론에만
     있는 커밋이나 저장소(`_loose`·`_hidden`)가 없어야 한다. `.gitignore` 에 든 파일과 상자의 집에 둔 것은 안 센다."""
     if not box.repo:
         return "저장소 없는 작업 폴더에 파일이 있다" if os.listdir(box.work) else ""
@@ -831,10 +978,11 @@ def leftover(box):
         rc, out, _ = _git_from(box.work, ["ls-remote"], "HEAD", "refs/heads/*", "refs/stash", timeout=60)
         if rc:
             return "클론의 브랜치를 못 읽었다"
-        ours = _ours(box.repo, f"refs/heads/api/{box.sid[:8]}/")
+        ours = _brought(box)
     except BoxError as e:
         return str(e)
-    refs = [ln.partition("\t")[::2] for ln in out.splitlines()]
+    # `HEAD` 는 `refs/remotes/origin/HEAD` 에도 맞는다. 원본의 브랜치이고, 이어받은 상자에서는 떠 온 자리(base)와 다르다. 인계문은 `_loose` 가 본다
+    refs = [r for r in (ln.partition("\t")[::2] for ln in out.splitlines()) if not r[1].startswith(("refs/remotes/", "refs/handoff/"))]
     heads = {ref[11:]: sha for sha, ref in refs if ref.startswith("refs/heads/")}
     got = _fetched(box)[0] or {}
     for sha, ref in refs:
@@ -847,7 +995,7 @@ def leftover(box):
             return f"브랜치 {ref[11:][:80]} 를 못 가져왔다"
     try:
         why, left = _hidden(box)
-        return why or _loose(box, left, {ours.get("detached"), got.get("detached")})
+        return why or _loose(box, left, {ours.get("detached"), got.get("detached"), *(s for n, s in got.items() if n[0] == HAND)})
     except BoxError as e:
         return str(e)
 

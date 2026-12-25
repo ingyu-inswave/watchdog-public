@@ -10,20 +10,27 @@
 때마다 부른다). `send`·`stop`·`interrupt`·`answer` 는 30초보다 짧은 제 시간 제한을 갖고, 그것을 넘기면 나중에라도 하지 않는다 —
 핵심은 넘긴 부름을 못 한 것으로 적는다(늦게 전한 권한 답은 다시 `pending` 이 된 행과 어긋난다). 핵심은 읽기 2초, 나머지 30초에서
 기다리기를 그만두고 `DriverError` 를 낸다(`_Timed`). 그래서 이 열 메서드는 **부를 때마다 다른 스레드**에서 돈다 — sqlite 연결과
-스레드 지역 값을 부름 사이에 들고 있지 않는다. `start`·`resume` 은 부른 스레드에서 돌고 시한이 없다.
+스레드 지역 값을 부름 사이에 들고 있지 않는다. `start`·`resume`·`short` 는 부른 스레드에서 돌고 시한이 없다.
 
 - `start(prompt, seq, *, cwd, model, once, display, effort, skip_perms, perm_mode) -> Started` — 실패는 던지지 않고 `rc != 0` 과
   `out` 으로 말한다. Claude 만 몸통(`dispatch._launch_now`)의 예외를 그대로 올린다 — 지금 부르는 쪽이 그 예외를 읽는다.
   `ctx_max`(끊을 선의 %)는 Claude 에만 온다 — Claude 훅이 읽는 값이다.
+  `heir`(`(옛 세션 id, 브랜치, 커밋, 인계문)`, 이슈 #20643)는 이어달리기일 때만, Claude 밖의 구동기에만 온다. 새 세션은 그 커밋에 선 그
+  이름의 브랜치에서 `HANDOFF.md` 를 갖고 시작한다. 모델, effort, 권한, 폴더는 옛 세션의 것이고 함께 온 값은 안 쓴다. 네 값은 상자가 보낸
+  글이다 — 구동기가 옛 세션의 것인지 스스로 확인하고, 아니면 띄우지 않는다. 지면 옛 세션에는 아무 일도 없다. 같은 옛 세션을 이어받은
+  세션이 살아 있으면 커밋이 달라도 둘째를 띄우지 않고 그 `id8` 을 준다 — 답을 못 들은 옛 세션이 더 커밋하고 다시 부른다.
   `once=True` 는 한 턴을 돌고 끝나는 발사라 `id8` 이 빈 글이다. 그 밖에 `rc` 0 이면 `id8` 을 반드시 준다.
 - `send(sock, text, *, timeout)` — 못 넣으면 `DriverError`. 글이 떠났는데 들어갔는지 모르면 `Unsure` 다. 위 약속의 예외다: 멎은
   세션이 풀리면 그 글이 나중에 들어간다. 그래서 핵심은 `Unsure` 를 받으면 저절로 다시 보내지 않고, 사람에게 모른다고 말한다.
-- `resume(sid, prompt, cwd) -> Resumed`
+- `resume(sid, prompt, cwd) -> Resumed` — 끝난 세션을 앞 대화 그대로 다시 띄워 글을 넣는다. 그새 떠 있거나 뜨는 중이면 둘째를 띄우지 않고
+  그 세션에 넣는다(한꺼번에 불려도 글마다 한 번씩 들어간다). 글이 떠났는데 들어갔는지 모르면 `Unsure` 를 던진다.
 - `stop(id8) -> (멈췄나, 글)` — 세션을 끝낸다.
 - `interrupt(id8) -> (멈췄나, 글)` — 도는 턴만 끊고 세션은 살려 둔다(글을 이어 받는다). 참이면 돌아온 뒤 도는 턴이 없다(원래 없었어도
   참) — 행은 `idle` 이고 기록에는 「사람이 끊은 턴」 줄이 선다. 기다리던 권한 요청은 닫는다. 산 세션이 아니거나 못 끊으면 거짓과 까닭이다.
   Claude 만 다르다: 참은 멈춤 표식을 걸었다는 뜻이고 턴은 다음 도구 앞에서 선다(`sessionctl`).
-- `live(ended=False) -> [행]` — `sessguard.registry_rows` 의 칸에 `state`(`working`·`blocked`·`done`)를 더한다. 이 머신의 파일만
+- `live(ended=False) -> [행]` — `sessguard.registry_rows` 의 칸에 `state`(`working`·`blocked`·`done`)를 더한다. Claude 밖의 구동기는 세
+  칸을 더 낸다: `resumable`(끝난 뒤 이어 띄울 수 있나 — `once` 로 띄웠거나 상자를 치웠으면 거짓), `heir_of`(이어받은 옛 세션의 `id8`, 이어받지 않았으면 빈 글)와 `heir_head`(그때 이어받은 커밋, 같은 때 빈 글). 핵심은 이
+  칸으로 이미 뜬 이어받은 세션을 알아본다 — 세션이 스스로 바꿀 수 없는 값이어야 한다. 이 머신의 파일만
   읽고 네트워크에 나가지 않는다. 못 읽으면 던진다 — 빈 목록이 아니다. `ended=True` 면 끝난 세션도 싣고(`owns` 가 제 것이라고 하는
   것 모두) 그 행의 `pid` 는 0 이다. 끝난 행의 `state` 는 끝난 모양이다(`sessionlist.ended_shape`): `done` 은 턴을 마치고 끝남(쉬는
   서버를 구동기가 내린 것도 여기다), `stopped` 는 사람이나 세션이 일부러 세움, `working` 은 `stop` 밖에서 일하다 사라짐(끊김)이다.
@@ -37,6 +44,13 @@
   아니면 그 상태가 답이다(`allow` 만 승인).
 - `models() -> Models` — `by_model` 은 모델마다 받는 effort 다. None 이거나 적지 않은 모델은 `efforts` 전부를, 빈 튜플은 아무것도 안 받는다.
 - `owns(x) -> bool` — sid·id8·sock 어느 것이든 받는다. 끝난 세션도 제 것이면 참이다.
+- `short(system, text, *, what, model, effort, timeout) -> Short(body, error, stop, cost_usd, ms)` — 세션 없이 글을 한 번 주고 답을
+  받는다(이슈 분류와 요약, 이슈 #20643). `what` 은 무엇을 시켰는지의 영문 한 낱말(`triage`·`summary`)이고, `model`·`effort` 는
+  `short_route` 가 맞춘 값이다(`effort` 는 None 일 수 있다). 부른 스레드에서 돌고 핵심의 시한이 없으니 `timeout`(초) 안에 스스로
+  끝낸다. 던지지 않는다. 답을 받았으면 `body` 만 차고, 졌으면 `error` 에 사람이 읽을 그 부름의 까닭을 적는다. `stop` 은 이
+  관제소의 사정(키, 연결, 잔액)으로 져서 다음 것을 불러도 똑같이 질 때의 한 줄 까닭이고, 그때도 `error` 를 채운다. 여러 건을 도는
+  쪽은 `stop` 을 보면 회차를 멈춘다. 둘 다 화면과 기록에 그대로 실리므로 키를 적지 않는다. `cost_usd` 를 모르면 0 이 아니라 None 이다.
+  **Claude 에는 없다**(`NOT_CLAUDE`) — Claude 의 짧은 부름은 부르는 모듈마다 제 명령을 갖고 있고, 부르기 전에 `short_route` 로 가른다.
 
 산 행의 약속 셋: `kind` 는 `bg`, `sock` 은 글을 받을 수 있는 동안 있는 파일의 절대경로, `pid`·`proc_start` 는 그 세션 하나를 맡은
 프로세스의 것이다(`forcerelay.terminate` 가 그 pid 에 신호를 보낸다 — `live_rows` 가 0 이하와 관제소 자신을 거른다). 턴을 마치고
@@ -48,14 +62,17 @@
 `started_at` 은 epoch 밀리초이고 `status_at` 은 `stop` 에도 옮겨 간다.
 
 기록의 줄(`transcript.turns`·`now_line`·`block` 이 읽는 것). 모든 줄에 `type`, `uuid`, `timestamp`(`Z` 로 끝나는 UTC)가 있다.
-- 받은 글: `type` 이 `user`, `message.content` 는 글, `origin.kind` 는 `human`. `promptId`·`turnPromptId` 는 턴마다 새 값이다 — 같으면 두
+- 받은 글: `type` 이 `user`, `message.content` 는 글. 세션을 띄운 글은 `origin.kind` 가 `human` 이고 `turnPosition` 이
+  `{"promptIndex": 1, "turnIndex": 1}` 이다. 터미널이 없는 구동기는 그 뒤에 넣은 글을 `origin` `{"kind": "peer", "name": "관제소"}` 와
+  `isMeta` 로 적는다 — `human` 이면 화면이 「터미널에서 친 글」이라고 한다. `promptId`·`turnPromptId` 는 턴마다 새 값이다 — 같으면 두
   턴이 하나로 묶인다. 관제소가 넣은 글의 머리 줄은 그대로 둔다(그 번호로 「읽음」과 「답함」을 가린다).
 - 답: `type` 이 `assistant`, `message` 에 `id`, `model`, `content`(블록 목록), `usage`. 도구를 부르면 `tool_use` 블록이고 그 결과는
   `tool_use_id` 가 같은 `tool_result` 블록을 단 `user` 줄이다 — 결과 줄이 없으면 도는 도구로 보인다.
 - 턴의 끝: `type` 이 `system`, `subtype` 이 `turn_duration`, `durationMs`. 턴마다 마지막에 하나를 쓴다. 없으면 다음 글이 올 때 그 턴이
   「턴이 끊겼다」로 서고 보낸 글이 「답함」이 되지 않는다. 권한 답을 기다리는 동안에는 아직 쓰지 않는다.
 - 턴이 끝난 뒤에 구동기가 하는 말: `type` 이 `system`, `subtype` 이 `transcript.DRIVER_NOTE`, `content` 는 글. 끝 줄을 따로 쓰지 않는다 —
-  화면에 그 줄만 서고 앞 턴의 끝과 답은 그대로다. 턴이 도는 중의 말은 「답」 줄로 적는다.
+  화면에 그 줄만 서고 앞 턴의 끝과 답은 그대로다. 턴이 도는 중의 말은 「답」 줄로 적는다. 구동기가 모델에게 넣은 말(물음 되돌리기, 맥락
+  크기)은 도는 중이어도 이 줄로 적고 열린 턴 안에 선다. 모델이 읽은 글은 싣지 않는다.
 - 사람이 끊은 턴: 끝 줄 대신 `origin` 없는 `user` 줄이고 글이 `transcript.INTERRUPT_HEAD` 로 시작한다.
 
 모든 세션 id 는 소문자 UUID 이고 여덟 글자 id 는 `sid[:8]` 이다. API 쪽 id 는 관제소가 짓는다(`new_sid`).
@@ -82,13 +99,16 @@ CLAUDE, API = "claude", "api"
 NAMES = (CLAUDE, API)
 LABELS = {CLAUDE: "Claude", API: "API"}
 METHODS = ("start", "send", "resume", "stop", "interrupt", "live", "session_row", "rows", "answer", "models", "owns",
-           "row_names")
+           "row_names", "short")
+NOT_CLAUDE = ("short",)         # `METHODS` 가운데 Claude 에 없는 것 — 플러그인의 구동기는 모두 가져야 한다(`check`)
+MORE_CELLS = ("state", "resumable", "heir_of", "heir_head")      # `live` 의 행이 등록부 행보다 더 갖는 칸 — 등록부에 섞을 때 뺀다
 READS = ("live", "session_row", "owns", "rows", "row_names", "models")
 ACTS = ("send", "stop", "interrupt", "answer")
 READ_SEC, ACT_SEC = 2, 30       # 다른 구동기를 기다리는 시한(`_Timed`) — `READS` 와 `ACTS`
 Started = namedtuple("Started", "label rc out id8")
 Resumed = namedtuple("Resumed", "ok out id8 stray")
 Models = namedtuple("Models", "names efforts default by_model", defaults=(None,))   # default 는 names 가운데 하나, by_model 은 {모델: (effort, …)}
+Short = namedtuple("Short", "body error stop cost_usd ms")
 Row = namedtuple("Row", "name label driver efforts")       # 고르는 칸의 한 줄(`catalog`)
 USES = ("session", "short", "subagent")
 
@@ -190,7 +210,7 @@ _INSIDE = threading.local()     # .on — 시한을 재는 스레드 안이다. 
 
 
 class _Timed:
-    """플러그인 구동기를 감싸 `start`·`resume` 밖의 부름에 시한을 둔다. 실린 구동기는 모두 이 꼴로 나간다(`others`·`get`).
+    """플러그인 구동기를 감싸 `start`·`resume`·`short` 밖의 부름에 시한을 둔다. 실린 구동기는 모두 이 꼴로 나간다(`others`·`get`).
 
     부를 때마다 데몬 스레드 하나를 쓴다. 스레드를 돌려쓰면 막힌 부름 하나가 뒤의 부름을 줄 세우고, `ThreadPoolExecutor` 는 막힌
     스레드가 있으면 프로세스가 안 끝난다. 시한을 넘긴 스레드는 끊을 길이 없어 남는다. 넘긴 것이 읽기면 그것이 끝날 때까지 읽기가,
@@ -506,9 +526,8 @@ def agent_row(row):
             "pid": str(row.get("pid") or ""), "startedAt": str(row.get("started_at") or "")}
 
 
-def job_state(id8):
-    """claude 밖 구동기 세션의 상태 — Claude 의 잡 `state.json` 에서 읽는 두 칸(`state`, `updatedAt` 은 `Z` 로 끝나는 UTC 글).
-    어느 구동기의 것도 아니면 None 이고, 못 물으면 `DriverError` 다."""
+def session_row(id8):
+    """claude 밖 구동기의 세션 하나의 행(끝난 것도). 어느 구동기의 것도 아니면 None 이고, 못 물으면 `DriverError` 다."""
     d = owner(id8)
     if d is None:
         return None
@@ -518,9 +537,17 @@ def job_state(id8):
         raise
     except Exception as e:  # noqa: BLE001 — `live_rows` 와 같다
         raise DriverError(f"{_label(d)}: 세션을 못 읽었다 — {type(e).__name__}: {e}") from e
+    if row is not None:
+        _check_pid(d, row, True)
+    return row
+
+
+def job_state(id8):
+    """claude 밖 구동기 세션의 상태 — Claude 의 잡 `state.json` 에서 읽는 두 칸(`state`, `updatedAt` 은 `Z` 로 끝나는 UTC 글).
+    어느 구동기의 것도 아니면 None 이고, 못 물으면 `DriverError` 다."""
+    row = session_row(id8)
     if row is None:
         return None
-    _check_pid(d, row, True)
     at = datetime.datetime.fromtimestamp((row.get("status_at") or 0) / 1000, datetime.timezone.utc)
     return {"state": row.get("state") or "", "updatedAt": at.isoformat(timespec="milliseconds").replace("+00:00", "Z")}
 
@@ -872,6 +899,18 @@ def fit(name, model, effort):
         raise Refused(f"{_label(d)}: 모델 목록을 못 물었다 — {e}") from e
     model = model if model in m.names else m.default
     return model, step_down(effort, accepts(m, model))
+
+
+def short_route(model, effort, conn=None):
+    """짧은 부름(이슈 분류·요약)이 지금 갈 곳 → (구동기 이름, model, effort). 고르는 규칙은 세션과 같고(`pick`), 못 고르면 `Refused` 다 —
+    Claude 로 넘기지 않는다. Claude 로 가면 받은 값 그대로다: 짧은 부름은 `Models` 에 없는 haiku 도 받아 `fit` 을 거치면 바뀔 수 있다."""
+    name = pick(conn)
+    if name == CLAUDE:
+        return name, model, effort
+    model, effort = fit(name, model, effort)
+    if not model:
+        raise Refused(f"구동기 「{LABELS[name]}」 에 부를 모델이 없다")
+    return name, model, effort
 
 
 def launch_values(model, effort):

@@ -4,12 +4,17 @@
 - `<sid>.json` 세션 하나. 임시 이름으로 쓴 뒤 바꿔 끼우고, 읽고 고치는 일은 `.lock` 아래에서 한다.
 - `<sid>.jsonl` 대화 기록(줄의 꼴은 `driver` 머리말 「기록의 줄」), `<id8>.sock` 글을 받을 수 있는 동안 있는 빈 파일.
 
+칸 `cleaned` 는 상자를 치운 세션이다(이어 띄우기를 거절한다). 시험이 적는다.
+
 세션마다 `sleep` 프로세스 하나가 산 세션을 대신한다. 셸을 거쳐 띄워 부모를 끊는다 — 직접 자식이면 다른 프로세스가 껐을 때 좀비로
 남아 산 것으로 보인다. 끄는 것을 잊어도 `SLEEP_S` 뒤에는 스스로 끝난다.
 
 글에 `권한` 이 들면 권한 요청을 하나 열고 답이 올 때까지 `blocked` 로 선다. 글에 `바쁘게` 가 들면 다음 글이 올 때까지 일하는 중
 (`status` 가 `busy`)으로 남는다. `once` 발사는 한 턴을 적고 곧바로 끝난 세션이다. 환경변수 `FAKEDRV_FAIL`(쉼표 목록)에 `live`·`answer`·
 `interrupt` 가 들면 그 메서드가 던진다. 운영 상태 뿌리에서는 돌지 않는다.
+
+짧은 부름(`short`)은 `FAKEDRV_SHORT` 의 글로, 없으면 `받았다: <글>` 로 답한다. 던지지 않으므로 `FAKEDRV_FAIL` 의 `short` 는 그 부름만 진
+답이고 `short-stop` 은 다음 부름도 질 답이다. 받은 것은 `shorts` 에 쌓인다.
 """
 import contextlib
 import datetime
@@ -252,13 +257,17 @@ class FakeDriver:
     FEATURES = frozenset()
 
     def start(self, prompt, seq, *, cwd="~", model=None, once=False, display="", effort=None, skip_perms=False,
-              perm_mode=None):
+              perm_mode=None, heir=None):
         label = display or claude_run.session_name(seq, prompt)
         sid = driver.new_sid()
         try:
             s = {"sid": sid, "name": label, "cwd": os.path.expanduser(cwd), "model": model, "effort": effort,
-                 "once": once, "skip_perms": skip_perms, "perm_mode": perm_mode, "asks": [], "answers": []}
+                 "once": once, "skip_perms": skip_perms, "perm_mode": perm_mode, "asks": [], "answers": [], "end": "done",
+                 **({"heir": list(heir)} if heir else {})}
             with _locked():
+                twin = heir and next((x for x in map(_read, _stems(".json")) if x.get("heir", [""])[0] == heir[0] and _alive(x)), None)
+                if twin:                # 답을 못 들은 쪽이 다시 부른 것이다
+                    return driver.Started(label, 0, "이미 이어받은 세션이 떠 있다", twin["sid"][:8])
                 if once:                # 한 턴을 돌고 끝난다 — 프로세스도 소켓도 없다
                     s.update(pid=0, proc_start="", started_at=_ms(), status_at=_ms())
                     self._turn(s, prompt)
@@ -322,6 +331,8 @@ class FakeDriver:
         try:
             with _locked():
                 s = _read(sid)
+                if s.get("cleaned"):
+                    return driver.Resumed(False, "상자를 치운 세션이라 이어 띄울 수 없다", "", "")
                 if _alive(s):
                     self._turn(s, prompt)
                 else:                   # 밖에서 죽었으면 `stop` 이 비우지 못한 권한 요청이 남아 있다
@@ -333,7 +344,11 @@ class FakeDriver:
             return driver.Resumed(False, f"가짜 구동기가 못 이었다 — {type(e).__name__}: {e}", "", "")
         return driver.Resumed(True, "가짜 구동기가 이어 띄웠다", sid[:8], "")
 
-    def stop(self, id8):
+    def rest(self, id8):
+        """쉬어 스스로 내려간 꼴(`done`)로 만든다 — 계약에는 없고 시험이 부른다."""
+        return self.stop(id8, "done")
+
+    def stop(self, id8, end="stopped"):
         sid = _sid_of(id8)
         if not sid:
             return False, f"모르는 세션이다: {id8}"
@@ -342,7 +357,7 @@ class FakeDriver:
             if _alive(s) and not _kill(s["pid"], s["proc_start"]):
                 return False, f"세션 {id8} 의 프로세스 {s['pid']} 이 안 끝난다"
             asks = s["asks"]
-            s.update(pid=0, proc_start="", asks=[], busy=False, status_at=_ms())
+            s.update(pid=0, proc_start="", asks=[], busy=False, end=end, status_at=_ms())
             _write(s)
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(_sock(sid))
@@ -390,11 +405,13 @@ class FakeDriver:
             return None
         wait = up and bool(s["asks"])
         status = "waiting" if wait else "busy" if s.get("busy") else "idle"
-        state = ("blocked" if wait else "working") if up else "working" if s["pid"] > 0 else "done"
+        state = ("blocked" if wait else "working") if up else "working" if s["pid"] > 0 else s["end"]
         return {"sid": sid, "bg": sid[:8], "pid": s["pid"] if up else 0, "proc_start": s["proc_start"] if up else "",
                 "status": status if up else "", "status_at": s["status_at"], "started_at": s["started_at"],
                 "waiting_for": "permission prompt" if wait else "", "sock": _sock(sid) if up else "", "cwd": s["cwd"],
-                "kind": "bg", "spare": False, "name": s["name"], "state": state}
+                "kind": "bg", "spare": False, "name": s["name"], "state": state,
+                "resumable": not (s["once"] or s.get("cleaned")),
+                "heir_of": s["heir"][0] if s.get("heir") else "", "heir_head": s["heir"][2] if s.get("heir") else ""}
 
     def rows(self, sid):
         p = _file(sid, ".jsonl") if _SID_RE.fullmatch(str(sid or "")) else ""
@@ -417,6 +434,17 @@ class FakeDriver:
             _append(s, ("assistant", f"답을 받았다: {decision}"), *(() if s["asks"] or s["busy"] else [END]))
             _write(s)
         return True
+
+    shorts = ()
+
+    def short(self, system, text, *, what, model, effort, timeout):
+        self.shorts += ({"system": system, "text": text, "what": what, "model": model, "effort": effort, "timeout": timeout},)
+        fails = os.environ.get("FAKEDRV_FAIL", "").split(",")
+        if "short-stop" in fails:
+            return driver.Short("", "잔액이 없다(402)", "잔액이 없다", None, 3)
+        if "short" in fails:
+            return driver.Short("", "답이 길어 잘렸다", "", 0.002, 5)
+        return driver.Short(os.environ.get("FAKEDRV_SHORT") or f"받았다: {text}", "", "", 0.001, 7)
 
     def models(self):
         return MODELS

@@ -60,6 +60,9 @@
 .pc-opts{display:flex;flex-wrap:wrap;gap:4px 16px}
 .pc-o{display:inline-flex;align-items:center;gap:8px;min-height:32px}
 .pc-f input[type=radio],.pc-f input[type=checkbox]{margin:0;width:16px;height:16px}
+.pc-o.shut{color:var(--muted)}
+.pc-na{display:inline-flex;align-items:center;min-height:32px;color:var(--muted)}
+.pcset .pc-bad{color:var(--warn)}
 @container pcset (max-width:719px){
   .pc-f{grid-template-columns:minmax(0,1fr)}
   .pc-lb{padding-top:0}

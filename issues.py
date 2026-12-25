@@ -7,7 +7,9 @@
 입력 요소에 type="text" 를 반드시 쓴다 — 공통 CSS(web/shell.css)가 `input[type=text]` 로
 걸려 있어(속성 선택자는 명시된 것만 잡는다) 빼면 폰에서 글자가 16px 미만이 되고
 iOS 사파리가 포커스마다 화면을 확대한다."""
+import contextlib
 import datetime as _dt
+import glob
 import hashlib
 from html import unescape as _unescape
 import json
@@ -33,6 +35,7 @@ import defaults
 import dispatch
 import donefacts  # 인계 받은 이슈 표지·후속 찾기(이슈 #20414) — donefacts 는 issues 를 안 부른다
 import driver
+import errand
 import handdep      # 인계로 닫힌 선행을 받은 이슈로 옮기기(이슈 #20539) — issues 를 안 부른다
 import disposition  # 위임대기 판의 띄움 막기(이슈 #1963) — disposition 은 issues 를 함수 안에서만 부른다
 import inbox      # 화면 마킹 머리말(이슈 #1120) — inbox 는 issues 를 함수 안에서만 부른다(순환 없음)
@@ -51,7 +54,9 @@ import ledger
 import links
 import merge_band  # 머지 진행 띠(이슈 #1328) — merge_band 는 issues 를 안 부른다
 import migrate    # 옮긴 안내 행·옮기지 않은 부모(이슈 #1165 A10) — migrate 는 issues 를 안 부른다
+import mirror
 import oldissues
+import pcmark     # 다른 PC 가 있나(이슈 #20676) — pcmark 는 issues 를 안 부른다
 import plainchat      # 일반 대화(이슈 #20544) — 이름과 주소. 이 모듈이 부르는 그쪽 함수는 모두 함수 안에서 issues 를 싣는다
 import preflight
 import project_file
@@ -70,6 +75,7 @@ import notify
 import pace        # 처리량 단계(이슈 #20511 판 2) — 두 동시 상한을 늘이고 줄인다. pace 는 issues 를 안 부른다
 import pcs        # 발사문의 「쓸 수 있는 PC」 절(이슈 #20228 판 3) — pcs 는 issues 를 안 부른다
 import condwake  # 기다림의 깨울 대상 표지(이슈 #20348) — condwake 는 issues 를 안 부른다
+import farwait     # 다른 PC 를 기다리며 맡겨 둔 것(이슈 #20676) — farwait 는 tracker 만 싣는다
 import pan_ledger  # 판 장부(이슈 #1779) — 다시 등록 때 상태 줄을 옮긴다. pan_ledger 는 issues 를 안 부른다
 import plugin_registry  # 이슈 채팅 카드 조각(⑦ `issue.chat_card`, 판 G)
 import secretary_ledger  # 조수 원장(이슈 #20111) — 표준 라이브러리만 싣는다
@@ -1464,14 +1470,16 @@ def _pc_board_now():
 
 
 def _pc_kinds_for(row):
-    """이 이슈의 저장소가 선언한 `pcrun.kinds`(종류 → 명세) — 선언이 없거나 저장소를 못 골랐으면 `{}`."""
+    """`(kinds, line)` — 이 이슈의 저장소가 선언한 `pcrun.kinds`(종류 → 명세)와 한 줄(설정 `line.on`)이 켜졌나. 선언에 종류가 없으면 `{}`, 저장소를
+    못 골랐거나 선언을 못 읽었으면 None(「없다」가 아니라 「모른다」다, 이슈 #20730). 설정은 같은 연결로 읽는다 — 이슈 상세가 그릴 때마다 지난다."""
     conn = tracker.connect()
     try:
         key = repos.repo_key_for(conn, row["id"])
+        line = bool(defaults.get(conn, "line.on"))
     finally:
         conn.close()
     spec = config.merge_repo(key) if key else None
-    return ((spec or {}).get("pcrun") or {}).get("kinds") or {}
+    return (None if spec is None else (spec.get("pcrun") or {}).get("kinds") or {}), line
 
 
 def _pc_block(row, mode):
@@ -1480,9 +1488,12 @@ def _pc_block(row, mode):
     if mode == "probe":
         return ""
     try:
-        kinds = _pc_kinds_for(row)
-        if not kinds:
+        kinds, line = _pc_kinds_for(row)
+        if kinds is None:
             return ""
+        if not kinds:                       # 선언이 없는 저장소의 세션도 노는 PC 가 있다는 것은 안다(이슈 #20730)
+            import pcgoes
+            return pcgoes.prompt_hint(_pc_board_now(), line=line)
         return pcs.prompt_section(_pc_board_now(), kinds, time.time())
     except Exception:  # noqa: BLE001
         return ""
@@ -1629,11 +1640,11 @@ def session_prompt(row, mode="do"):
             '- 중간에 막혔거나 사용자 결정을 기다리는 상태면 닫지 말고 그대로 두어라.'
         )
     ctx, tail = _projects_context(row)
-    # 머리(제목·본문·태그)와 블록(첨부·로그·채팅·상류·의존·프로젝트 맥락)은 사람 글이다 — `protect` 로
-    # 감싸 그 속 `{wd_…}` 가 실행기의 채우기를 지나도 글자 그대로 남게 한다(이슈 #1153). 지침과 꼬리만
-    # 기계 자리표시를 담는다.
+    # 머리(제목·본문·태그)와 블록(로그·채팅·상류·의존)은 사람 글이다 — `protect` 로
+    # 감싸 그 속 `{wd_…}` 가 실행기의 채우기를 지나도 글자 그대로 남게 한다(이슈 #1153). 지침과 꼬리, 프로젝트 맥락과
+    # 첨부 절은 기계 자리표시를 담는다 — 뒤의 둘은 그 안의 사람 글을 스스로 감싼다.
     P = prompt_pieces.protect
-    return (P(ctx) + P(head) + P(_files_block(row["id"]) + _logs_block(row["id"], lifted=cur["id"] if cur else None)
+    return (ctx + P(head) + _files_block(row["id"]) + P(_logs_block(row["id"], lifted=cur["id"] if cur else None)
                                  + _chat_block(row["id"])
                                  + _upstream_block(row["id"]) + _deps_block(row["id"]))
             + instr + _pc_block(row, mode) + tail)
@@ -1846,7 +1857,7 @@ PROMPT_SIBS_MAX = 5
 
 def _files_block(iid):
     """발사 프롬프트의 첨부 절(이슈 #70 4항 — '' 또는 '\\n첨부 파일…\\n').
-    첨부를 올리는 목적이 "세션이 참고하라"는 것이라, 내려받기 명령을
+    사람 글(설명·이름)은 감싸져 나온다 — 받는 자리가 또 감싸면 `{wd_curl}` 이 안 채워진다. 첨부를 올리는 목적이 "세션이 참고하라"는 것이라, 내려받기 명령을
     프롬프트에 그대로 싣는다. 조회 실패는 '' — 첨부가 없어도 발사는 되어야
     한다(_logs_block 과 같은 격리 원칙)."""
     try:
@@ -2418,42 +2429,44 @@ def _projects_context(row):
 
 
 def _one_project_block(proj, sibs, ms, ppl, files=()):
+    """프로젝트 하나의 맥락 절 — 사람이 적은 칸은 여기서 `protect` 로 감싼다(명령 줄은 `{wd_curl}` 을 담는다)."""
+    P = prompt_pieces.protect
     # 브리프 **전문은 안 싣는다**(이슈 #68 3항) — 상한이 4000자라 발사할 때마다
     # 프롬프트가 이슈 본문보다 커지는 일이 잦았고, 그 대부분은 이번 이슈와
     # 무관한 과거 판이다. 첫 줄(무슨 프로젝트인지)과 크기·읽는 법만 준다:
     # 판단에 맥락이 필요한 세션은 스스로 읽고, 필요 없는 세션은 안 읽는다.
     raw = proj["brief"].strip()
     if raw:
-        brief = (f'브리프 첫 줄: {projects._first_line(raw)}\n'
+        brief = (f'브리프 첫 줄: {P(projects._first_line(raw))}\n'
                  f'전문({len(raw)}자)은 여기 안 싣는다 — 착수 전에 한 번 읽어라:\n'
-                 f'  curl -s {OPS_SVC_BASE}/projects/{proj["key"]}/brief')
+                 f'  {{wd_curl}} -s {OPS_SVC_BASE}/projects/{proj["key"]}/brief')
     else:
         brief = "(브리프 없음 — 마무리 때 처음 채워라)"
     sib_lines = "\n".join(
-        f'- #{r["id"]} {r["title"]} ({reserve.state_word(r)})'
+        f'- #{r["id"]} {P(r["title"])} ({P(reserve.state_word(r))})'
         for r in sibs[:PROMPT_SIBS_MAX]) or "(없음)"
     if len(sibs) > PROMPT_SIBS_MAX:
         sib_lines += (f'\n(외 {len(sibs) - PROMPT_SIBS_MAX}건 — '
                       f'{OPS_SVC_BASE}/projects/{proj["key"]})')
     meta = ""
     if proj.get("app_id"):
-        meta += f'appId: {proj["app_id"]}\n'
+        meta += f'appId: {P(proj["app_id"])}\n'
     # 브랜치(이슈 #124 1항) — 세션이 "어느 브랜치에서 작업하는지"를 발사
     # 시점에 안다. 빈 값은 줄 생략: 무프로젝트 프롬프트 바이트 동일 계약과
     # 같은 원칙(안 정한 것을 문구로 만들지 않는다).
     if proj.get("branch"):
-        meta += f'브랜치: {proj["branch"]}\n'
+        meta += f'브랜치: {P(proj["branch"])}\n'
     if ppl:
         names = ", ".join(f'{p["name"]}({p["role"]})' if p["role"] else p["name"]
                           for p in ppl)
-        meta += f'담당·이해관계자: {names}\n'
+        meta += f'담당·이해관계자: {P(names)}\n'
     if ms:
         spans = " · ".join(
             f'{m["label"]} {m["start"] + "~" if m["start"] else "~"}{m["due"]}'
             for m in ms)
-        meta += f'일정: {spans}\n'
+        meta += f'일정: {P(spans)}\n'
     return (
-        f'프로젝트 「{proj["name"]}」 맥락의 작업이다. '
+        f'프로젝트 「{P(proj["name"])}」 맥락의 작업이다. '
         f'({OPS_SVC_BASE}/projects/{proj["key"]})\n'
         f'{meta}'
         '\n'
@@ -2748,11 +2761,79 @@ def _launch_textarea(row, mode="do"):
         return ('<textarea name="prompt" rows="8" '
                 'placeholder="이슈 조정자에게 보낼 말 — 비우면 부르기만"></textarea>')
     # 미리보기는 세션이 받을 글(`fill_machine` 을 거친 글)을 보인다 — 개인 모드 화면 불변(이슈 #1153).
-    # 지문도 보인 글로 잰다 — 제출되는 것이 이 글이다.
-    text = prompt_pieces.fill_machine(session_prompt(row, mode))
+    # 지문도 보인 글로 잰다 — 제출되는 것이 이 글이다. 다른 PC 가 있으면 자리표시를 채우지 않고 보인다(이슈 #20676): 어느 PC 에서 뜰지
+    # 아직 모르고, 이 PC 의 명령 자리가 적힌 글을 고쳐 보내면 거기서 안 돈다. 채우는 것은 띄우는 PC 다
+    text, raw = session_prompt(row, mode), pcmark.far()
+    if not raw:
+        text = prompt_pieces.fill_machine(text)
     return ('<textarea name="prompt" rows="8" placeholder="세션 프롬프트">'
             f'{ui.esc(text)}</textarea>'
-            + ui.hidden("prompt_base", _prompt_digest(text)))
+            + ui.hidden("prompt_base", _prompt_digest(text)) + (ui.hidden("prompt_raw", "1") if raw else ""))
+
+
+def _edited_raw(row, text):
+    """자리표시가 안 채워진 폼에서 사람이 고친 글 → 보낼 발사문. 발사문에 있던 자리표시는 띄우는 PC 가 채우게 두고, 사람이 적은 `{wd_…}` 는 적은
+    글자 그대로 가게 감싼다. 둘은 뒤따르는 글로 가른다(`prompt_pieces.protect_new`) — 발사문의 명령 줄을 옮기거나 복사한 것은 발사문의 것이다."""
+    return prompt_pieces.protect_new(text, _prompts(row))
+
+
+def _prompts(row):
+    """이 이슈의 발사문(자리표시를 안 채운 것) — 방향마다 하나."""
+    return [session_prompt(row, m) for m in dict.fromkeys(("do", *defaults.SESSION_MODES))]
+
+
+def _untouched(form, row, text):
+    """폼의 글 칸을 안 고쳤나 — 비었거나, 지금 그린 전문과 같거나, 그린 때의 지문(`prompt_base`)과 같다."""
+    base = session_prompt(row) if _f(form, "prompt_raw") == "1" else prompt_pieces.fill_machine(session_prompt(row))
+    seen = _f(form, "prompt_base")
+    return bool(not text or text == base.strip() or (seen and _prompt_digest(text) == seen))
+
+
+_PLACE_WORD = {"wd_bin": "명령 폴더", "wd_dir": "관제소 코드 폴더", "wd_ctx": "맥락을 재는 명령", "wd_home": "상태 폴더", "wd_curl": "콘솔을 부르는 명령"}
+
+
+def _console_text_page(conn, iid, row, form, text, pick, origin=None):
+    """고친 글에 관제소 PC 의 자리가 적혀 있는데 다른 PC 에 뜰 참이면 그 자리를 바꿀지 묻는 화면, 아니면 빈 글(이슈 #20676). 거기에는 그 자리가 없어
+    명령이 하나도 안 돈다. 자리표시를 채워 보인 폼에서 고친 글과, 안 채운 폼에 그런 글을 붙인 것이다. 말없이 바꾸지 않는다: 바뀔 곳을 글에 표시해 보이고
+    누르면(`to_places=1`) 같은 폼을 다시 받는다. 발사문에 본디 있던 것(이슈 본문의 경로)은 세지 않는다. 그 자리에서 그린 답이라 기기의 초안은 뜰
+    때까지 남는다. 다른 PC 가 없으면 SQL 이 없다."""
+    try:
+        pc = sessguard.launch_pc(conn, iid, pick)
+    except sessguard.RegistryError:
+        return ""                       # 못 읽었다는 말은 뒤의 가드가 한다
+    if not pc or _untouched(form, row, text):
+        return ""
+    found = prompt_pieces.console_places(text, _prompts(row))
+    if not found:
+        return ""
+    many, marked, at = {}, "", 0
+    for a, b, name in found:
+        many[name, text[a:b]] = many.get((name, text[a:b]), 0) + 1
+        marked += ui.esc(text[at:a]) + f'<mark style="background:var(--mark-bg);color:var(--text)">{ui.esc(text[a:b])}</mark>'
+        at = b
+    marked += ui.esc(text[at:])
+    act, back_href, back_label, active, noun = origin or _issue_origin(iid)
+
+    stop = _f(form, "stop_first") == "1"           # 쉬는 세션을 멈추고 띄우던 폼이면 단추가 그렇게 말한다
+
+    def again(label, cls, **over):
+        f = {**form, **{k: [v] for k, v in over.items()}}
+        return (f'<form action="{ui.addr(ui.esc(act))}" method="post" style="margin:0">' + ui.hidden("token", _f(form, "token")) + _resubmit(f)
+                + "".join(ui.hidden(k, _f(f, k)) for k in ("quick", "fold", "stop_first", "pf_seen", "pf_force", "repo") if _f(f, k))
+                + f'<button type="submit" class="btn sm{cls}">{ui.icon("restart_alt" if stop else "play_arrow")} '
+                  f'{ui.esc(("멈추고 " if stop else "") + label)}</button></form>')
+
+    rows = "".join(f'<div class="row"><div class="row-main"><div class="row-detail" style="overflow-wrap:anywhere">{_PLACE_WORD[n]} '
+                   f'{ui.esc(v)} — {k}곳</div></div></div>' for (n, v), k in many.items())
+    return ui.page(noun, ui.alert(f"아직 {pc} 에 띄우지 않았다", f"고친 글에 관제소 PC 의 자리가 적혀 있다. {pc} 에는 그 자리가 없어 이대로는 명령이 안 돈다")
+                   + f'<div class="card"><div class="card-head"><span class="card-title">{ui.esc(pc)} 의 자리로 바뀔 것</span></div>{rows}'
+                     '<p class="meta">아래 글에 표시한 곳만 바뀌고 나머지는 적은 그대로 간다. 고른 PC 와 모델도 그대로다</p>'
+                     '<div class="btns end" style="flex-wrap:wrap">'
+                   + again("관제소 PC 에 그대로 띄우기", " ghost", pc=dispatch.CONSOLE_PC)
+                   + again(f"{pc} 의 자리로 바꿔 띄우기", "", pc=pc, to_places="1") + '</div></div>'
+                   + '<div class="card"><div class="card-head"><span class="card-title">고친 글</span></div>'
+                     f'<pre style="margin:0;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere">{marked}</pre></div>'
+                   + _back_card(iid, back_href, back_label), active=active)
 
 
 def _coord_form_fields(token, row, back, dflt):
@@ -2770,6 +2851,138 @@ def _coord_form_fields(token, row, back, dflt):
             + '<div class="btns"><button type="submit" class="btn wide"'
             + ui.tip("이슈 조정자를 부른다 — 적은 글은 사람 말로 가고, 비우면 부르기만 한다")
             + f'>{ui.icon("play_circle")} 이슈 조정자 부르기</button></div>')
+
+
+class LaunchPcs(NamedTuple):
+    """띄우기 자리가 말할 PC 의 사실(이슈 #20676). `home` 은 안 고르면 뜰 다른 PC(관제소 PC 면 빈 글), `why` 는 거기에 지금 못 띄우는 까닭,
+    `wall` 은 어느 PC 를 골라도 못 띄우는 까닭(앞의 띄우기가 됐는지 모른다, 앞 회차의 PC 가 닿지 않는다)이다. `opts` 는 「PC」 칸의 보기
+    `(폼 값, 이름, 못 고르는 까닭)` 이고 세션을 받는 다른 PC 가 없으면 비어 칸이 안 선다. `note` 는 빼 둔 PC 인데도 `home` 인 까닭이다."""
+    home: str = ""
+    why: str = ""
+    wall: str = ""
+    opts: tuple = ()
+    note: str = ""
+
+    @property
+    def blocked(self):
+        """한 번 누름이 못 띄우는 까닭 — 빈 글이면 띄울 수 있다."""
+        return self.wall or self.why
+
+
+CONSOLE_PC_NAME = "관제소 PC"
+
+
+def launch_pcs(conn, iid, rows=None):
+    """이 이슈의 띄우기 자리가 말할 `LaunchPcs`, 다른 PC 가 없으면 None — 그때는 SQL 도 등록부 읽기도 없다. 판정은 누른 뒤의 것과 같은
+    함수다(`sessguard.launch_pc`·`far_block`, `dispatch.pick_pc`, `repos.launch_cwd`). `rows` 는 이미 읽은 산 목록이다. 못 읽으면 None 이다 —
+    그 말은 등록부 알림과 누른 뒤의 가드가 한다."""
+    try:
+        if not sessguard.may_block():
+            return None
+        rows = sessguard.registry_rows() if rows is None else rows
+        with tracker.hand_press(preview=True):
+            wall = sessguard.far_block(conn, iid, rows, pick=dispatch.CONSOLE_PC)
+            home = sessguard.launch_pc(conn, iid)
+        names = [r["name"] for r in pcs.rows(conn) if r["jobs"] == "session"] if sessguard.has_far() else []
+        if home and home not in names:
+            names.append(home)
+        with tracker.hand_press(preview=True):
+            opts = ((dispatch.CONSOLE_PC, CONSOLE_PC_NAME, _pc_why(conn, iid, dispatch.CONSOLE_PC)),
+                    *((n, n, _pc_why(conn, iid, n)) for n in names)) if names else ()
+        off = home and (r := pcs.get(conn, home)) is not None and pcs.is_off(r, time.time())
+    except sessguard.RegistryError:
+        return None
+    return LaunchPcs(home, next((w for v, _n, w in opts if v == home), ""), wall, opts,
+                     f"{repo_state.josa(home, '은', '는')} 빼 둔 PC 지만 이 이슈의 앞 회차가 거기서 돌아 이어서 띄울 수 있다" if off else "")
+
+
+def _far_unread():
+    """`launch_pcs` 의 None 이 「다른 PC 가 없다」가 아니라 「못 읽었다」인가."""
+    try:
+        return sessguard.may_block()
+    except sessguard.RegistryError:
+        return True
+
+
+def _pc_why(conn, iid, pc):
+    """`pc` 를 골라도 못 띄우는 까닭(PC 이름으로 시작한다), 띄울 수 있으면 빈 글."""
+    try:
+        at = dispatch.pick_pc(conn, pc, iid)
+        if why := sessguard.away_why(at):
+            return why
+        repos.launch_cwd(conn, iid, executor_id=at or "local")
+    except repos.UndecidedRepo:
+        return ""                       # 저장소를 고르는 것은 다른 칸의 일이다
+    except repos.NoLaunchRepo as e:
+        return str(e) if pc != dispatch.CONSOLE_PC else f"{CONSOLE_PC_NAME} 에서 못 띄운다 — {e.why or e}"
+    return ""
+
+
+_PC_AFTER = re.compile(r"^(?:(?:그래도|지금|멈추고) )*")
+
+
+def at_pc(label, pc):
+    """띄우는 단추의 이름에 뜰 PC 를 넣는다 — 「그래도 다시 띄우기」 → 「그래도 w1 에 다시 띄우기」. `pc` 가 빈 글이거나 관제소 PC 면 그대로다."""
+    if not pc or pc == dispatch.CONSOLE_PC:
+        return label
+    cut = _PC_AFTER.match(label).end()
+    return f"{label[:cut]}{pc} 에 {label[cut:]}"
+
+
+def shut_word(pc=""):
+    """못 띄우는 동안 목록의 띄우기 자리에 서는 말 — 누르면 까닭이 있는 이슈로 간다."""
+    return f"{pc} 에 지금 못 띄운다" if pc else "지금 못 띄운다"
+
+
+def launch_marks(conn, iids, key_of):
+    """목록의 띄우기 자리가 읽을 칸 → {이슈: {`launch_pc`, `launch_shut`, `launch_unsure`}}(이슈 #20676). `launch_pc` 는 누르면 뜰 다른 PC(관제소 PC 면 빈
+    글), `launch_shut` 은 못 띄우는 말(띄울 수 있으면 빈 글), `launch_unsure` 는 그것이 앞의 띄우기 때문인가(됐는지 모른다, 보내는 중이다)다. 판정은
+    이슈 머리 줄과 누른 뒤의 가드와 같은 함수(`sessguard.launch_spots`, `repos.launch_path`)이고 이슈가 몇이든 한 번 읽는다. `key_of(이슈)` 는 그 이슈의
+    저장소 키다. 다른 PC 가 없으면 SQL 없이 빈 사전이고, 어디에서 도는지 못 읽으면 모두 잠근다 — 모르는 것을 다시 띄우라고 하지 않는다."""
+    iids, out, folder = list(iids), {}, {}
+    try:
+        spots = sessguard.launch_spots(conn, iids)
+        far = bool(spots) and sessguard.has_far()
+    except sessguard.RegistryError:
+        return {i: {"launch_pc": "", "launch_shut": shut_word(), "launch_unsure": False} for i in iids}
+    for iid, (pc, away) in spots.items():
+        shut, unsure = "", away.kind == "unsure"
+        if away.why:
+            shut = re.sub(r"세션 \S+ 를 ", "", away.why.split(" — ")[0]) if unsure else shut_word(pc if pc == away.pc else "")
+        elif pc or far:             # 관제소 PC 도 다른 PC 가 있으면 폴더를 묻는다 — 머리 줄이 잠근다
+            at = key_of(iid), pc or "local"
+            if at not in folder:
+                folder[at] = _no_folder(conn, *at)
+            shut = shut_word(pc) if folder[at] else ""
+        out[iid] = {"launch_pc": pc, "launch_shut": shut, "launch_unsure": unsure}
+    return out
+
+
+def _no_folder(conn, key, pc):
+    """저장소 `key` 의 세션을 `pc` 에서 못 띄우나. 「안 정함」은 까닭이 아니라 고를 일이다."""
+    try:
+        repos.launch_path(conn, key, executor_id=pc, make=False)
+    except repos.UndecidedRepo:
+        return False
+    except repos.NoLaunchRepo:
+        return True
+    return False
+
+
+PC_ASK = "PC 를 고른다"
+
+
+def _pc_field(p):
+    """발사 폼의 「PC」 칸 — 처음 값은 안 고르면 뜰 PC 다. 못 띄우는 PC 는 잠긴 보기로 서고 까닭이 칸 아래에 선다. 처음 값이 그러면 값 없는
+    첫 보기로 서서(`required`) 다른 PC 를 골라야 보낼 수 있다. 쓰던 글이 고른 PC 가 그새 잠겼거나 없어졌을 때도 같다(`data-draft-must`, `web/keep.js`)."""
+    if p is None or not p.opts:
+        return ""
+    here = p.home or dispatch.CONSOLE_PC
+    head = f'<option value="" disabled selected>{PC_ASK}</option>' if any(v == here and why for v, _n, why in p.opts) else ""
+    opts = "".join(f'<option value="{ui.esc(v)}"{" disabled" if why else " selected" if v == here else ""}>{ui.esc(name)}</option>'
+                   for v, name, why in p.opts)
+    whys = "".join(f'<span class="pc-why">{ui.esc(why)}</span>' for why in dict.fromkeys((p.note, *(w for _v, _n, w in p.opts))) if why)
+    return ('<div class="pc-f"><label class="f">PC<select name="pc" required data-draft-must="' + PC_ASK + '">' + head + opts + '</select></label>' + whys + '</div>')
 
 
 def launch_fold(token, row, opts, *, stop_first=False, pf_seen="", dflt=None, stop_bits=None, repo=None, pick=None):
@@ -2790,10 +3003,14 @@ def launch_fold(token, row, opts, *, stop_first=False, pf_seen="", dflt=None, st
     확인 창(`web/launch.js`)을 거치고, 스크립트가 안 돌면 네이티브 확인이 그물이다.
 
     repo: `repo_pick.state` — 그 저장소에서 세션을 못 띄우면 제출 단추가 잠기고 까닭과 「바꾸기」가 옆에 선다(이슈 #20028).
+    `opts["pcs"]`(`launch_pcs`)가 있으면 「PC」 칸이 서고, 어느 PC 에도 못 띄우는 동안은 단추가 잠기고 그 까닭이 선다(이슈 #20676).
     pick: `repo_pick.launch_pick` — 「안 정함」 이슈면 폼 안에 저장소 라디오(칸 `repo`)가 서고, 미리 고른 것이 없으면 단추가 「저장소를 고르면
     띄운다」로 잠겼다가 라디오를 고르면 풀린다(`web/repopick.js`, 이슈 #20179 판 5 작업 4)."""
     iid = int(row["id"])
-    lock = (not pick["pre"]) if pick is not None else (repo is not None and bool(repo_pick.blocked(repo)))
+    places = (opts or {}).get("pcs")
+    # 「PC」 칸이 서면 저장소의 까닭은 PC 마다 다르다 — 고를 PC 가 하나라도 있으면 안 잠근다
+    lock = (not pick["pre"]) if pick is not None else (all(w for _v, _n, w in places.opts) if places and places.opts else
+                                                       repo is not None and bool(repo_pick.blocked(repo)))
     summary = (f'<summary>{ui.icon("expand_more")} 옵션 바꿔 띄우기</summary>')
     if coord.is_coord(row):
         return (f'<details class="lfold" data-coord>{summary}'
@@ -2814,12 +3031,15 @@ def launch_fold(token, row, opts, *, stop_first=False, pf_seen="", dflt=None, st
     ctx_opts = [(str(c), f"컨텍스트 상한 {c}%") for c in sorted(set(CTX_CHOICES) | {ctx})]
     stop_attr, onsubmit = (stop_bits or (' data-stop-first="1"', "")) if stop_first else ("", "")
     own = ("멈추고 " if stop_first else "") + "이 옵션으로 띄우기"
-    if pick is not None and lock:
+    if places is not None and places.wall:
+        submit = (f'<button type="submit" class="btn sm rk-lock" disabled>{ui.icon("restart_alt" if stop_first else "play_arrow")} {own}</button>'
+                  f'<span class="pc-why">{ui.esc(places.wall)}</span>')
+    elif pick is not None and lock:
         submit = (f'<button type="submit" class="btn sm rk-lock" disabled data-pick-lock data-label="{ui.esc(own)}">'
                   f'{ui.icon("restart_alt" if stop_first else "play_arrow")} <span class="rk-lt">{ui.esc(repo_pick.LAUNCH_LOCKED)}</span></button>')
     elif lock:
         submit = (f'<button type="submit" class="btn sm rk-lock" disabled>{ui.icon("restart_alt" if stop_first else "play_arrow")} '
-                  + ("멈추고 " if stop_first else "") + "이 옵션으로 띄우기</button>" + repo_pick.launch_line(repo, REPO_CHANGE))
+                  + ("멈추고 " if stop_first else "") + "이 옵션으로 띄우기</button>" + (repo_pick.launch_line(repo, REPO_CHANGE) if repo is not None else ""))
     elif stop_first:
         submit = ('<button type="submit" class="btn sm ghost nx-b risk" data-stop-first="1"'
                   + ui.tip("쉬는 세션을 멈추고 이 칸의 값으로 새 회차를 띄운다 — 확인을 한 번 거친다")
@@ -2829,7 +3049,9 @@ def launch_fold(token, row, opts, *, stop_first=False, pf_seen="", dflt=None, st
         submit = ('<button type="submit" class="btn sm"'
                   + ui.tip("이 칸의 값으로 세션을 띄운다")
                   + f'>{ui.icon("play_arrow")} ' + (f'<span class="rk-lt">{own}</span>' if pick is not None else own) + '</button>')
-    form = (f'<form class="lform" action="{ui.base()}/issues/{iid}/session" method="post"{onsubmit} data-launch data-draft="launch:{iid}"'
+    # 다른 PC 가 있는데 못 읽어 칸이 안 섰다 — 쓰던 글이 고른 PC 를 「없어졌다」로 말하지 않게 한다(`web/launch.js`)
+    unread = " data-pc-unread" if places is None and _far_unread() else ""
+    form = (f'<form class="lform" action="{ui.base()}/issues/{iid}/session" method="post"{onsubmit} data-launch data-draft="launch:{iid}"{unread}'
             f' data-round="{int(o["round"])}" data-pf-seen="{ui.esc(pf_seen)}"{stop_attr}>'
             + ui.hidden("token", token) + ui.hidden("back", "")
             + ui.hidden("quick", "1") + ui.hidden("pf_seen", pf_seen) + ui.hidden("fold", "1")
@@ -2837,6 +3059,7 @@ def launch_fold(token, row, opts, *, stop_first=False, pf_seen="", dflt=None, st
             + '<label class="f">세션이 받을 글' + _launch_textarea(row, o["mode"]) + '</label>'
             + '<div class="grid">'
             + mode_field
+            + _pc_field(places)
             + '<label class="f">모델' + model_sel + '</label>'
             + '<label class="f">effort' + effort_sel + '</label>'
             + '<label class="f">권한 모드' + _select("perm_mode", SESSION_PERM_OPTIONS, o["perm_mode"] or "-")
@@ -3125,12 +3348,17 @@ def _handoff_secret(path):
     return False
 
 
+BOX_HANDOFFS_SHOWN = 5                      # 상자의 인계문을 한 화면에 싣는 수(이슈 #20643)
+
+
 def render_handoff(iid):
     """`GET /issues/<N>/handoff` — 그 이슈 워크트리의 HANDOFF.md 를 md 로 그리는 읽기 전용 화면(이슈 #1964 판단 20).
 
     경로는 `chain_state.find_handoff(N)` 값뿐이다 — 요청에서 경로를 받지 않는다. 머리 「HANDOFF.md — #N 제목」, 메타 줄
     「#N 계보로 돌아가기」 · 고친 때 · 바이트, 그 아래 절대 경로 한 줄, 본문은 이슈 본문과 같은 `md_html`. 응답 꼴:
     비밀 그물에 걸리면 403 + 상자, `fileview.TEXT_MAX_BYTES` 를 넘거나 UTF-8 이 아니면 200 + 상자, 파일·이슈가 없으면 404.
+    붙은 API 세션이 상자에서 저장한 인계문(`chain_state.box_handoffs`, 이슈 #20643)은 그 아래에 새것부터 `BOX_HANDOFFS_SHOWN` 개까지 잇고
+    나머지는 수로 말한다. 파일이 없어도 있으면 200 이다. 상자가 지은 글이라 md 로 그리지 않고 글자 그대로, 앞부분만 보인다.
     (code, html)."""
     import fileview
 
@@ -3140,34 +3368,49 @@ def render_handoff(iid):
     conn = tracker.connect()
     try:
         row = tracker.get(conn, iid)
+        boxed = tracker.box_bgs(conn, iid)
     finally:
         conn.close()
     if row is None:
         return 404, page(ui.empty("없는 이슈다"))
-    back = (f'<p class="meta"><a href="{ui.base()}/issues/{int(iid)}#lineage">#{int(iid)} 계보로 돌아가기</a></p>')
+    link = f'<a href="{ui.base()}/issues/{int(iid)}#lineage">#{int(iid)} 계보로 돌아가기</a>'
+    back = f'<p class="meta">{link}</p>'
+    title = f'HANDOFF.md — #{int(iid)} {row["title"]}'
+
+    def card(when, size, where, body):
+        return (f'<div class="card hf"><div class="card-head"><span class="card-title">{ui.esc(title)}</span></div>'
+                f'<p class="meta">{link} · {ui.esc(ui.fmt_dt(when))} · {size:,}바이트</p>'
+                f'<p class="meta hf-path">{ui.esc(where)}</p>{body}</div>')
+
+    def raw(text, size):
+        cut = (f'<p class="meta">앞 {len(text.encode()):,}바이트만 보인다. 나머지는 위 ref 의 HANDOFF.md 에 있다.</p>'
+               if size > len(text.encode()) else "")
+        return f'{cut}<div class="md"><pre style="white-space:pre-wrap;overflow-wrap:anywhere">{ui.esc(text)}</pre></div>'
+
+    shown, rest = chain_state.box_handoffs(boxed, BOX_HANDOFFS_SHOWN)
+    boxes = "".join(card(at, size, f"refs/handoff/api/{bg}/{branch}", raw(text, size)) for bg, branch, at, text, size in shown)
+    if rest:
+        boxes += f'<p class="meta">상자에서 저장한 더 오래된 인계문 {rest}개는 싣지 않았다. refs/handoff/api/ 아래에 있다.</p>'
     path = chain_state.find_handoff(iid)
     if not path:
+        if boxes:
+            return 200, page(boxes, title=title)
         return 404, page(ui.alert(HANDOFF_MISSING, f"#{int(iid)} 워크트리에서 HANDOFF.md 를 찾지 못했다") + back)
     if _handoff_secret(path):
-        return 403, page(ui.alert(HANDOFF_SECRET, path) + back)
+        return 403, page(ui.alert(HANDOFF_SECRET, path) + back + boxes)
     got = fileview.open_regular(os.path.realpath(path))
     if got is None:
-        return 404, page(ui.alert(HANDOFF_MISSING, path) + back)
+        return 404, page(ui.alert(HANDOFF_MISSING, path) + back + boxes)
     f, st = got
     with f:
         if st.st_size > fileview.TEXT_MAX_BYTES:
-            return 200, page(ui.alert(HANDOFF_BIG, f"{st.st_size:,}바이트 · {path}") + back)
+            return 200, page(ui.alert(HANDOFF_BIG, f"{st.st_size:,}바이트 · {path}") + back + boxes)
         data = f.read(fileview.TEXT_MAX_BYTES + 1)
     text = fileview._text(data, len(data))
     if text is None:
-        return 200, page(ui.alert(HANDOFF_NOT_TEXT, f"{st.st_size:,}바이트 · {path}") + back)
-    when = ui.fmt_dt(time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(st.st_mtime)))
-    title = f'HANDOFF.md — #{int(iid)} {row["title"]}'
-    body = (f'<div class="card hf"><div class="card-head"><span class="card-title">{ui.esc(title)}</span></div>'
-            f'<p class="meta"><a href="{ui.base()}/issues/{int(iid)}#lineage">#{int(iid)} 계보로 돌아가기</a>'
-            f' · {ui.esc(when)} · {st.st_size:,}바이트</p>'
-            f'<p class="meta hf-path">{ui.esc(path)}</p>{md_html(text)}</div>')
-    return 200, page(body, title=title)
+        return 200, page(ui.alert(HANDOFF_NOT_TEXT, f"{st.st_size:,}바이트 · {path}") + back + boxes)
+    when = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(st.st_mtime))
+    return 200, page(card(when, st.st_size, path, md_html(text)) + boxes, title=title)
 
 
 def _chain_member_pill(state, r):
@@ -3672,10 +3915,29 @@ def repo_facts(conn, row, rows=None):
     띄우기 줄만 빠지고 화면은 선다. 못 띄우는 저장소는 그때도 서버(`repos.launch_cwd`)가 거절한다."""
     try:
         judged = repo_state.judge_all(conn)
-        return repo_pick.state(conn, row, judged, sessguard.live_bound(conn, row["id"], rows or [])), judged
+        return _repo_there(conn, repo_pick.state(conn, row, judged, sessguard.live_bound(conn, row["id"], rows or []))), judged
     except Exception as e:  # noqa: BLE001
         print(f"[issues] 저장소 읽기 실패(#{row['id']}): {_exc_line(e)}", file=sys.stderr, flush=True)
         return None, []
+
+
+def _repo_there(conn, st):
+    """다른 PC 에 뜰 이슈면 저장소의 판정을 그 PC 의 것으로 바꾼다(이슈 #20676) — 관제소 PC 에 폴더가 없어도 거기서 뜬다. 관제소 PC 에 뜨거나 어디에 뜰지
+    못 읽었으면 그대로이고, 다른 PC 가 없으면 SQL 이 없다."""
+    path = why = ""
+    try:
+        if not sessguard.may_block():
+            return st
+        with tracker.hand_press(preview=True):
+            home = sessguard.launch_pc(conn, st["iid"])
+        if not home:
+            return st
+        path = repos.launch_cwd(conn, st["iid"], executor_id=home)
+    except (sessguard.RegistryError, repos.UndecidedRepo):
+        return st
+    except repos.NoLaunchRepo as e:
+        why = e.why or str(e)
+    return repo_pick.there(st, home, path, why)
 
 
 def _repo_sheet(token, st, judged):
@@ -4861,7 +5123,7 @@ def handle_create(form):
             iid, why, hint = create_core(conn, form)
             if why:
                 return _create_refused(why, hint)
-            if iid and _f(form, "refine") == "1":
+            if iid and _f(form, "refine") == "1" and not driver.pins():      # 상자는 등록만 한다(이슈 #20643)
                 row = tracker.get(conn, iid)
                 if row is not None:
                     _launch_reinterpret(conn, row)
@@ -4896,7 +5158,16 @@ def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None):
     `src_detail` 은 화면 폼이 심는 출처 글(`web`) — CLI 가 헤더로 심은 `cli` 는 덮지 않는다. `repo` 는 저장소를 정해 주는
     화면이 준 키다(이슈 #20028, 빈 글은 「어느 저장소도 아니다」) — 주면 폼의 태그가 빈 글이어도 등록 기본 태그로 안 돌아가고, 제목이 같아도
     저장소가 다른 이슈는 다른 일이라 10초 가드가 안 잡는다. None 이면 그런 화면이 아니다."""
-    to_claude = _f(form, "to_claude") == "1"
+    # API 구동기의 상자가 보낸 등록(이슈 #20643) — 띄우지 않는 새 이슈 하나만 만든다. 다른 요청은 `box` 가 거짓이라 그대로다
+    box = bool(driver.pins())
+    box_from = None
+    if box:
+        box_sid = tracker.src_planted()[2]
+        box_from, why = disposition.box_origin(conn, box_sid)
+        why = why or disposition.box_tags_why(conn, box_sid, _f(form, "tags"))
+        if why:
+            return None, why, ""
+    to_claude = _f(form, "to_claude") == "1" and not box
     parent_raw = _f(form, "parent").strip()
     parent = None
     if parent_raw:
@@ -4925,9 +5196,13 @@ def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None):
     pids, why = project_ids_of(conn, form.get("project") or [])
     if why:
         return None, why, "프로젝트 키를 확인해라"
+    if box and (why := disposition.box_team_why(conn, box_sid, tags)):
+        return None, why, ""
     iid = tracker.recent_by_title(conn, _f(form, "title"))
     if iid is not None and repo is not None and repos.issue_tag_repo(conn, iid) != repo:
         iid = None
+    if box and iid is not None:     # 이미 있는 이슈의 번호를 알려 주지도, 담당을 바꾸지도 않는다
+        return None, disposition.BOX_SAME_TITLE, ""
     if iid is None:
         # 출처(이슈 #619 A2) — `bin/issue-new` 가 헤더로 심어 둔 `cli`
         # 는 덮지 않는다. 이 라우트 하나를 브라우저 폼과 CLI 가 나눠
@@ -4936,20 +5211,22 @@ def create_core(conn, form, *, src_detail="빠른등록 폼", repo=None):
                else ("web", src_detail))
         iid = tracker.create(conn, _f(form, "title"),
                              body=_f(form, "body"),
-                             tags=tags,
+                             tags=disposition.box_hold_tags(tags) if box else tags,
                              prio=d["issue.prio"], kind=d["issue.kind"],
                              channel=d["issue.channel"],
                              size=(_f(form, "size")
                                    or d["issue.size"] or None),
-                             owner=("claude" if to_claude
+                             owner=("" if box else "claude" if to_claude
                                     else d["issue.owner"]),
-                             parent_id=parent, src=src,
+                             parent_id=parent, src=src, from_id=box_from,
                              is_req=(req_arg == "new" and not now), req_id=req_id,
                              inherit_req=inherit, requester=_f(form, "requester").strip(),
                              recipient=_f(form, "recipient").strip(), projects=pids,
                              assignee=(_bound_assignee(conn, sid) if parent is None and sid
                                        and (kind, detail) == ("cli", "issue-new") else None),
                              src_mid=tracker.src_mid_now())    # 짝 기록(이슈 #20161 판 2)
+        if box and iid:
+            disposition.box_record(conn, box_from, iid, _f(form, "title"), box_sid)
     elif to_claude:
         row = tracker.get(conn, iid)
         if row is not None and row["owner"] == "":
@@ -4974,6 +5251,17 @@ def _open_child(conn, iid):
     return None
 
 
+def _secret_only(rows):
+    """남은 결정이 비밀값 카드뿐인가(이슈 #20726) — 그때는 닫기 거절문이 `--via-session` 을 권하지 않는다. 그 카드의 답은 값 넣는
+    화면에서만 받고, 권하면 값을 명령줄에 붙이게 된다."""
+    return all(tracker.is_secret_opts(tracker.decision_options(r)) for r in rows)
+
+
+def _choices(*items):
+    """닫기 거절문의 택일 목록 — 빈 것은 빼고 번호를 매긴다."""
+    return "\n".join(f"  {n} {t}" for n, t in zip("①②③", filter(None, items)))
+
+
 def _talk_carry_refusal(conn, iid, kid_id, pending, bin_):
     """대화 때의 열린 결정이 있는데 열린 후속 `kid_id` 가 팀 이슈라 넘길 수 없으면 닫기 거절문, 아니면 빈 글(이슈 #20544)."""
     import plainchat    # 함수 안 — plainchat 이 이 모듈을 부른다
@@ -4984,13 +5272,15 @@ def _talk_carry_refusal(conn, iid, kid_id, pending, bin_):
     rest = len(pending) - len(held)
     return (f"대화 때 올린 미응답 결정 {len(held)}건을 후속 #{kid_id} 로 넘길 수 없다 — #{iid} 를 닫지 않았다.\n{heads}\n"
             "후속이 팀 이슈라, 넘기면 혼자 한 대화의 물음이 팀원에게 보이고 되돌릴 수 없다. 택일:\n"
-            "  ① 답이 필요하면 닫지 말고 표식을 달고 멈춰라 — 사람이 답하면 이 번호에 세션이 다시 뜬다:\n"
-            f"     {bin_}/issue-wait-decision {iid}\n"
-            "  ② 사용자가 대화로 답했으면 그 원문을 옮겨 적고 다시 닫아라:\n"
-            f'     {bin_}/issue-answer {iid}.<번호> <선택지번호> --via-session "<사용자 원문>"\n'
-            "  ③ 더는 필요 없으면 사유를 남기고 닫아라"
-            + (f"(이슈가 된 뒤의 미응답 {rest}건은 후속으로 넘어간다)" if rest else "") + ":\n"
-            f'     {bin_}/issue-close {iid} "<요약>" --drop-decisions "<사유>" --end <완료|절단|인계>')
+            + _choices(
+                "답이 필요하면 닫지 말고 표식을 달고 멈춰라 — 사람이 답하면 이 번호에 세션이 다시 뜬다:\n"
+                f"     {bin_}/issue-wait-decision {iid}",
+                None if _secret_only(held) else
+                "사용자가 대화로 답했으면 그 원문을 옮겨 적고 다시 닫아라:\n"
+                f'     {bin_}/issue-answer {iid}.<번호> <선택지번호> --via-session "<사용자 원문>"',
+                "더는 필요 없으면 사유를 남기고 닫아라"
+                + (f"(이슈가 된 뒤의 미응답 {rest}건은 후속으로 넘어간다)" if rest else "") + ":\n"
+                f'     {bin_}/issue-close {iid} "<요약>" --drop-decisions "<사유>" --end <완료|절단|인계>'))
 
 
 def _carry_decisions(conn, iid, kid_id, pending):
@@ -5055,6 +5345,8 @@ def _carry_decisions(conn, iid, kid_id, pending):
         # link 는 claim 뒤에만 부른다 — 새 행의 id 가 그때야 생긴다.
         tracker.link_decision_carried(conn, e["id"], new_id)
         launchmode.carry(conn, e["id"], new_id, kid_id)      # 승인 카드면 옮겨 간 카드의 답도 승인이다(이슈 #20611)
+        import secretask    # 함수 안 — secretask 가 decisions 를 싣는다
+        secretask.carry(conn, e["id"], new_id, kid_id)       # 비밀값 카드면 후속 이슈의 카드가 값을 받는다(이슈 #20726)
         carried_ids.append(e["id"])
     n = len(carried_ids)
     if n:
@@ -5847,7 +6139,8 @@ def _emit_unblocked(unblocked, by_iid):
     알림 전에 머지 없이 닫힌 선행 뒤의 `wait:merge` 대기자를 띄운다(`_wake_unblocked`, 이슈 #1763) — 띄운 이슈는
     알림 본문이 그 사실을 말한다. 그 실패도 닫기를 막지 않고 journal 에 한 줄만 남긴다."""
     try:
-        woke = _wake_unblocked(by_iid, {uid for uid, _ in unblocked})
+        with tracker.unattended():          # 사람이 누른 것은 선행을 닫는 것이지 대기자를 띄우는 것이 아니다
+            woke = _wake_unblocked(by_iid, {uid for uid, _ in unblocked})
     except Exception as e:  # noqa: BLE001
         print(f"[issues] 선행 해제 발사 실패(#{by_iid} 닫힘): {_exc_line(e)}", file=sys.stderr, flush=True)
         woke = set()
@@ -5919,10 +6212,10 @@ def _wake_unblocked(by_iid, uids):
             conn.commit()
             return woke
         for r in held:
-            if r["id"] in uids:
+            if r["id"] in uids and not sessguard.waits(r["hold_why"]):
                 tracker.add_log(conn, r["id"], f"{head} — {r['hold_why']} — 띄우지 않는다(태그 유지)")
         fired = 0
-        for r in waiting:
+        for r in waiting + [r for r in held if sessguard.waits(r["hold_why"])]:     # 뒤엣것은 띄울 차례인데 PC 가 닿지 않는다(이슈 #20676)
             uid = r["id"]
             if uid not in uids:
                 continue
@@ -5935,21 +6228,26 @@ def _wake_unblocked(by_iid, uids):
                 tracker.add_log(conn, uid, f"{head} — #{d} 의 머지(큐 {q['id']} {q['state']})가 아직 착지하지 않았다"
                                            " — 그 착지가 띄운다(태그 유지)")
                 continue
+            opts = batch._merge_resume_opts(conn, uid, by_iid)
+            how = {"why": "선행 해제 발사", "kind": ROUND_RESUME, "auto_next": bool(opts.get("auto_next"))}
+            if far := r.get("hold_why"):
+                tracker.add_log(conn, uid, f"[선행 해제 발사 보류] #{by_iid} 완료 — {far} — 태그 유지{_park_pc(conn, uid, far, opts, **how)}")
+                continue
             if fired >= batch.PUSH_RESUME_MAX:
                 tracker.add_log(conn, uid, f"{head} — 한 닫힘이 띄우는 상한 {batch.PUSH_RESUME_MAX}건을 넘었다"
                                            " — 띄우지 않는다(태그 유지, 발사는 관제소에서)")
                 continue
             fired += 1
-            opts = batch._merge_resume_opts(conn, uid, by_iid)
+            began = tracker._now()
             line = _auto_launch(conn, uid, opts, auto_next=bool(opts.get("auto_next")),
                                 why="선행 해제 발사", by="event", kind=ROUND_RESUME)
             if line.startswith("launched"):
                 woke.add(uid)
                 tracker.claim_issue_tag(conn, uid, batch.WAIT_MERGE_TAG)
                 tracker.add_log(conn, uid, f"{UNBLOCK_LAUNCH_HEAD} #{by_iid} 완료 — {line}")
-            elif (held_why := launchgate.held_why(line)) is not None:
-                tracker.add_log(conn, uid, f"[선행 해제 발사 보류] #{by_iid} 완료 — {held_why}"
-                                           " — 태그 유지")
+            elif (held_why := _held_in(conn, uid, line)) is not None:
+                tracker.add_log(conn, uid, f"[선행 해제 발사 보류] #{by_iid} 완료 — {held_why} — 태그 유지"
+                                           + _park_pc(conn, uid, held_why, opts, at=began, **how))
             else:
                 tracker.add_log(conn, uid, f"[선행 해제 발사 실패] #{by_iid} 완료 — {line[:150]}"
                                            " (태그 유지, 발사는 관제소에서)")
@@ -6093,7 +6391,7 @@ def unlanded_merge_warning(conn, iid, bin_):
         f"SELECT * FROM merge_request WHERE branch IN ({marks})", branches)]
     sup = merge_queue.superseded_fn(peers)
     left = [r for r in mine if not merge_queue.is_closed(r, sup)
-            and (r["state"] == "failed" or (r["state"] == "approved" and merge_queue.is_held(dict(r))))]
+            and (r["state"] == "failed" or (r["state"] == "approved" and merge_queue.real_hold(dict(r))))]
     if not left:
         return ""
     items = "; ".join(f'큐 {r["id"]} {r["branch"]} → {r["base"]} {r["state"]}'
@@ -6326,26 +6624,28 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                             "이대로 닫으면 결정이 어느 열린 이슈에도 남지 않고 "
                             "증발한다 — 조정 하위 이슈와 조정 이슈는 후속 이슈를 만들 수 "
                             "없어 이월할 길이 없다. 택일:\n"
-                            "  ① 사용자가 대화로 답했으면 그 원문을 옮겨 "
-                            "적어라(출처가 user-via-session 으로 박제된다 — "
-                            "맨 답으로 적으면 사람이 화면에서 누른 것으로 "
-                            "기록돼 이력이 거짓말한다):\n"
-                            f'     {bin_}/issue-answer '
-                            f'{iid}.<번호> <선택지번호> '
-                            '--via-session "<사용자 원문>"\n'
-                            "     답을 못 받아 기본값으로 진행했으면 번호 "
-                            "없이 --session-default 만 쓴다(번호와 못 섞인다 "
-                            "— 사람 답이 아니라는 기록이다).\n"
-                            "  ② 결정이 아직 사용자 몫이면 닫지 말고 표식을 "
-                            "달고 멈춰라 — 사람이 마지막 결정에 답하면 관제소가 "
-                            "이 이슈에 세션을 다시 띄운다:\n"
-                            f'     {bin_}/issue-wait-decision '
-                            f'{iid}\n'
-                            "  ③ 결정이 더는 유효하지 않으면 사유를 남기고 "
-                            "닫아라:\n"
-                            f'     {bin_}/issue-close '
-                            f'{iid} "<요약>" --drop-decisions "<사유>" '
-                            f'--end <완료|절단|인계>{keep}')
+                            + _choices(
+                                None if _secret_only(pending) else
+                                "사용자가 대화로 답했으면 그 원문을 옮겨 "
+                                "적어라(출처가 user-via-session 으로 박제된다 — "
+                                "맨 답으로 적으면 사람이 화면에서 누른 것으로 "
+                                "기록돼 이력이 거짓말한다):\n"
+                                f'     {bin_}/issue-answer '
+                                f'{iid}.<번호> <선택지번호> '
+                                '--via-session "<사용자 원문>"\n'
+                                "     답을 못 받아 기본값으로 진행했으면 번호 "
+                                "없이 --session-default 만 쓴다(번호와 못 섞인다 "
+                                "— 사람 답이 아니라는 기록이다).",
+                                "결정이 아직 사용자 몫이면 닫지 말고 표식을 "
+                                "달고 멈춰라 — 사람이 마지막 결정에 답하면 관제소가 "
+                                "이 이슈에 세션을 다시 띄운다:\n"
+                                f'     {bin_}/issue-wait-decision '
+                                f'{iid}',
+                                "결정이 더는 유효하지 않으면 사유를 남기고 "
+                                "닫아라:\n"
+                                f'     {bin_}/issue-close '
+                                f'{iid} "<요약>" --drop-decisions "<사유>" '
+                                f'--end <완료|절단|인계>{keep}'))
                     if same_issue_track(row["body"]):
                         # 판 장부만 있는 이슈도 이 갈래다(이슈 #1779 D2-3) — 그 후속도 같은 이슈에 잇는다.
                         # **합격선 이슈에서는 종전 ① 안내가 무한 루프다**
@@ -6365,26 +6665,28 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                             "**같은 이슈에 이어붙는다** — 그냥 부르면 이월할 "
                             "자식이 안 생겨 이 거절이 그대로 되풀이된다. "
                             "택일:\n"
-                            "  ① 사용자가 대화로 답했으면 그 원문을 옮겨 "
-                            "적어라(출처가 user-via-session 으로 박제된다 — "
-                            "맨 답으로 적으면 사람이 화면에서 누른 것으로 "
-                            "기록돼 이력이 거짓말한다):\n"
-                            f'     {bin_}/issue-answer '
-                            f'{iid}.<번호> <선택지번호> '
-                            '--via-session "<사용자 원문>"\n'
-                            "     답을 못 받아 기본값으로 진행했으면 번호 "
-                            "없이 --session-default 만 쓴다(번호와 못 섞인다 "
-                            "— 사람 답이 아니라는 기록이다).\n"
-                            "  ② 결정이 아직 사용자 몫이면 닫지 말고 표식을 "
-                            "달고 멈춰라 — 사람이 마지막 결정에 답하면 관제소가 "
-                            "이 이슈에 세션을 다시 띄운다:\n"
-                            f'     {bin_}/issue-wait-decision '
-                            f'{iid}\n'
-                            "  ③ 결정이 더는 유효하지 않으면 사유를 남기고 "
-                            "닫아라:\n"
-                            f'     {bin_}/issue-close '
-                            f'{iid} "<요약>" --drop-decisions "<사유>" '
-                            '--end <완료|절단|인계>')
+                            + _choices(
+                                None if _secret_only(pending) else
+                                "사용자가 대화로 답했으면 그 원문을 옮겨 "
+                                "적어라(출처가 user-via-session 으로 박제된다 — "
+                                "맨 답으로 적으면 사람이 화면에서 누른 것으로 "
+                                "기록돼 이력이 거짓말한다):\n"
+                                f'     {bin_}/issue-answer '
+                                f'{iid}.<번호> <선택지번호> '
+                                '--via-session "<사용자 원문>"\n'
+                                "     답을 못 받아 기본값으로 진행했으면 번호 "
+                                "없이 --session-default 만 쓴다(번호와 못 섞인다 "
+                                "— 사람 답이 아니라는 기록이다).",
+                                "결정이 아직 사용자 몫이면 닫지 말고 표식을 "
+                                "달고 멈춰라 — 사람이 마지막 결정에 답하면 관제소가 "
+                                "이 이슈에 세션을 다시 띄운다:\n"
+                                f'     {bin_}/issue-wait-decision '
+                                f'{iid}',
+                                "결정이 더는 유효하지 않으면 사유를 남기고 "
+                                "닫아라:\n"
+                                f'     {bin_}/issue-close '
+                                f'{iid} "<요약>" --drop-decisions "<사유>" '
+                                '--end <완료|절단|인계>'))
                     return 409, (
                         f"미응답 [결정 필요] {len(pending)}건이 남아 있다 — "
                         f"#{iid} 를 닫지 않았다.\n{heads}\n"
@@ -6643,8 +6945,10 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                     nxt_held = "" if nxt_has_sess or nxt_wait or nxt_arch or nxt_manual else (
                         recheck.held_why(nxt, tracker.today_str()) if nxt_rc else
                         launchgate.block(conn, tracker.get(conn, nxt["id"]), by="event") or "")
+                    began = ""
                     if (not nxt_has_sess and not nxt_wait and not nxt_arch
                             and not nxt_manual and not nxt_held and nxt["state"] == "open"):
+                        began = tracker._now()
                         try:
                             launched = _auto_launch(conn, nxt["id"],
                                                     last_launch0 or last0,
@@ -6652,6 +6956,9 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                         except sqlite3.Error as e:
                             launched = (f"launch-failed: DB 조회 실패({e}) — "
                                         "발사는 관제소에서")
+                    nxt_park = "" if nxt["state"] != "open" else _park_pc(
+                        conn, nxt["id"], nxt_held or _held_in(conn, nxt["id"], launched), last_launch0 or last0, why="다음 판 이어발사",
+                        kind=ROUND_NEXT, at=began)
                     next_line = (f'\nnext: #{nxt["id"]} {nxt["title"]} — '
                                  f'{OPS_SVC_BASE}/issues/{nxt["id"]}'
                                  + _preset_note(tracker.get(conn, nxt["id"])))
@@ -6670,9 +6977,9 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                             "보관 중이라 발사하지 않았다 — 기한이 차면 판정 "
                             "큐로 돌아온다")
                     if nxt_held:
-                        next_line += f"\nnext-held: {nxt_held} — 발사하지 않았다"
+                        next_line += f"\nnext-held: {nxt_held} — 발사하지 않았다{nxt_park}"
                     if launched:
-                        next_line += "\n" + launched
+                        next_line += "\n" + launched + nxt_park
                     # 알림 문구 분기(독립 리뷰 I1) — 이미 세션이 붙은 판에
                     # "발사해라"를 말하면 사람이 이중 세션을 만든다.
                     if launched.startswith("launched"):
@@ -6692,8 +6999,8 @@ def handle_close_api(iid, note, no_report="", drop_decisions="", end="", stop=""
                         # 일을 줄이는 대신 늘린다(`remind` 에 같은 판단이 있다).
                         note_body = (f"{nxt['archived_until']} 까지 보관 중이다 "
                                      "— 기한이 차면 판정 큐로 돌아온다")
-                    elif nxt_held:
-                        note_body = f"{nxt_held} — 띄우지 않았다"
+                    elif nxt_held or nxt_park:
+                        note_body = f"{nxt_held or launchgate.held_why(launched)} — 띄우지 않았다{nxt_park}"
                     else:
                         note_body = "이전 판이 닫혔다 — 확인 후 발사해라"
                     next_note = (nxt["id"], nxt["title"], note_body)
@@ -6816,7 +7123,7 @@ def handle_followup(iid, form):
                                                 tracker.WAIT_SLOT_TAG,
                                                 # 계정 여유 대기 표식(이슈 #20259) — 자식이 부모의 계정 대기를
                                                 # 물려받으면 여유 재개가 둘을 띄운다
-                                                tracker.WAIT_ACCT_TAG,
+                                                tracker.WAIT_ACCT_TAG, tracker.WAIT_PC_TAG,
                                                 *SPAWN_TAGS, tracker.COORD_TAG,
                                                 # 조수 표식(이슈 #20111) — 넘기면 후속이 둘째 조수로 뜬다
                                                 secretary_ledger.TAG,
@@ -6917,7 +7224,7 @@ issues, no mail.
 
 Current issue #{iid} 「{title}」 (태그: {tags}):
 {body}
-{P(_files_block(iid) + _logs_block(iid))}
+{_files_block(iid)}{P(_logs_block(iid))}
 Issue URL: {url}
 
 Steps:
@@ -8194,12 +8501,13 @@ def handle_file_delete(iid, fid, form):
 # 답과 닫힌 이슈 갈래도 같은 선점이다)·_mark_doing·완료 전이가 뗀다. 판 밖 발사
 # 대기 표식(tracker.WAIT_SLOT_TAG, 이슈 #768)은 batch.resume_on_slot 이 발사
 # 직전에 뗀다. 계정 여유 대기 표식(tracker.WAIT_ACCT_TAG, 이슈 #20259)은
-# batch.resume_on_acct·_mark_doing·완료 전이가 뗀다. 사슬 승계에서는 다섯 다 벗긴다(_strip_wait) — 부모의 대기가
+# batch.resume_on_acct·_mark_doing·완료 전이가 뗀다. 다른 PC 대기 표식(tracker.WAIT_PC_TAG, 이슈 #20676)은
+# farwait 가 뗀다. 사슬 승계에서는 여섯 다 벗긴다(_strip_wait) — 부모의 대기가
 # 자식으로 번지면 이벤트 한 번에 여러 판이 동시에 깨어난다. 완료 전이가 떼는
 # 집합(tracker.WAIT_TAGS_DROPPED_ON_DONE)과 같아야 한다
 # (tests/test_done_strips_wait_tags.py 가 잰다).
 WAIT_TAGS = ("wait:push", "wait:merge", tracker.WAIT_DECISION_TAG,
-             tracker.WAIT_SLOT_TAG, tracker.WAIT_ACCT_TAG)
+             tracker.WAIT_SLOT_TAG, tracker.WAIT_ACCT_TAG, tracker.WAIT_PC_TAG)
 
 # 판 밖 발사 표식(이슈 #768) — 이 이슈가 `issue-new --now` 경로로 들어왔다는
 # 뜻이다. 재귀 금지·동시 상한·대기 재개가 이 태그로 이슈를 고르고, 사람도
@@ -8548,20 +8856,23 @@ def _continue_round(conn, iid, bg, kind=None):
     sess = tracker.sessions_for(conn, iid)
     last = sess[0] if sess else {}
     row = tracker.get(conn, iid)
+    how = {"why": "합격선 안 이어달리기", "by": "own", "caller": bg, "lease_kind": "continue"}
     # 문(`launchgate`)이 맨 앞이다 — 보류나 보관 위로 띄우면 화면은 멈췄다고 하는데 세션은 돈다(`_mark_doing(auto=True)` 는
     # 보류를 안 덮는다). 회차 백스톱보다 앞인 것은 막힌 이슈에 백스톱 로그·알림(`backstop_skip`)을 남기지 않으려는 것이다.
     if held := launchgate.block(conn, row, by="own"):
         if launchgate.is_pin(held):
             tell_pin(conn, iid, held)
-        line = f"미발사 — {held}" + ("" if launchgate.is_far(held) else "(발사는 관제소에서)")
+        line = f"미발사 — {held}" + (_park_pc(conn, iid, held, last_launch or last, **how) or ("" if launchgate.is_far(held) else "(발사는 관제소에서)"))
     elif (rounds := rounds_since_landing(conn, iid)) >= MAX_AUTO_CHAIN:
         # 회차는 마지막 머지 착지 뒤만 센다(이슈 #1779 D5, `rounds_since_landing`).
         line = backstop_skip(conn, iid, rounds)
     else:
+        began = tracker._now()
         try:
             line = _auto_launch(conn, iid, last_launch or last,
                                 why="합격선 안 이어달리기", by="own",
                                 caller=bg, lease_kind="continue", kind=kind or ROUND_NEXT)
+            line += _park_pc(conn, iid, _held_in(conn, iid, line), last_launch or last, kind=kind or ROUND_NEXT, at=began, **how)
         except sqlite3.Error as e:
             line = (f"launch-failed: DB 조회 실패({e}) — 잔여는 기록됐다, "
                     "발사는 관제소에서")
@@ -8944,7 +9255,7 @@ def _handoff_wait_room(conn, iid, title, body, bg, cond: str, pan: str, preset=N
 def handle_handoff_api(iid, title, body, launch="", wait_push="",
                        wait_merge="", outside="", bg="", size="",
                        body_default="", model="", effort="", replace="",
-                       wait_until="", cond="", pan="", wait_room=""):
+                       wait_until="", cond="", pan="", wait_room="", told_pc=""):
     """POST /issues/<id>/handoff — 발사 세션이 잔여 작업을 후속 이슈로 넘기는
     평문 경로(CLI `bin/issue-followup`, 이슈 #30 추가요건). close API 와 같은
     계약(헤더 토큰·평문 응답)이고, 본문(raw)은 후속 이슈의 body 가 된다.
@@ -9028,6 +9339,9 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
     판이 남은 판 장부 이슈(`pan_ledger.unfinished` 가 비지 않음)에서는 새 분할이라(이슈 #1779 D10) 아무것도 남기기 전에
     409 다 — 거절 글은 `split_refusal` 의 장부 안내와 「남은 판을 끝남·안 함으로 적은 뒤 다시」다.
 
+    **API 구동기의 상자**(`driver.pins`, 이슈 #20643)가 새 번호를 따면 등록만 한다 — 태그, 하루 상한, 기록은 `disposition.box_*` 이고 사람이
+    띄워야 뜬다. 같은 이슈에 잇는 것은 지금대로 API 세션으로 뜬다.
+
     model·effort(이슈 #1400, `bin/issue-followup --model --effort`)는 **판에 정할 발사 옵션**이다 — 새 번호면
     그 새 이슈에, 합격선 안 이어붙이기면 같은 이슈에 저장한다. 저장은 `_auto_launch` 호출보다 **먼저**다 —
     바로 이어 뜨는 발사가 그 값을 써야 한다. `-` 는 지우기, 빈 값은 안 건드림이다. 목록 밖이면 아무것도 만들거나
@@ -9038,7 +9352,10 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
     새 번호를 따지 않는다. 다른 넘김 축(`wait_push`·`wait_merge`·`outside`·`replace`·`launch='0'`)과
     같이 주거나 wait_until 없이 cond·pan 만 주면 아무것도 남기기 전에 400 이다. wait_until 은 시각을 붙일 수 있다
     (`YYYY-MM-DDTHH:MM`, 이슈 #20485 3-2). wait_room='1'(`--wait-room`)은 때 대신 계정 여유가 돌아오면 띄운다(`_handoff_wait_room`) —
-    wait_until 과 같이 못 쓰고 다른 넘김 축과의 규칙은 같다."""
+    wait_until 과 같이 못 쓰고 다른 넘김 축과의 규칙은 같다.
+
+    다른 PC 의 세션이 부른 wait_merge 는 아무것도 남기기 전에 409 다(이슈 #20676) — 그 브랜치는 아직 여기서 머지하지 못해 깨울 착지가 안 온다.
+    가르는 것은 머지 요청과 같은 `merge_queue.far_caller` 이고 `told_pc` 는 `config.PC_HEADER` 머리다."""
     bin_ = cli_bin_for(auth.current())
     title = (title or "").strip()
     if not title:
@@ -9057,6 +9374,10 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
     if (wait_until or room) and (wait_push == "1" or wait_merge == "1" or outside.strip() or replace.strip() or launch == "0"):
         return 400, ("--wait-until(때 기다림)·--wait-room(계정 여유 기다림)은 --wait-push·--wait-merge·--outside·--replace·--no-launch 와 "
                      "같이 못 쓴다 — 아무것도 만들지 않았다")
+    if wait_merge == "1":
+        import merge_queue  # 함수 안 — merge_queue → batch → issues 순환
+        if why := merge_queue.far_caller(told_pc):
+            return 409, why
     try:
         conn = tracker.connect()
         try:
@@ -9144,6 +9465,14 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
                 # 띄우지 말라는 표식(이슈 #1481)은 만들 때 함께 박는다 — 따로 달면 그 사이 실패가 표식
                 # 없는 후속을 남겨 닫기 뒤 이어발사가 띄운다(#670 구멍, 머지 전 리뷰 Minor). fail-closed.
                 child_tags = tracker.norm_tags(",".join(t for t in (child_tags, tracker.NO_LAUNCH_TAG) if t))
+            box = bool(driver.pins())
+            if box:     # API 구동기의 상자(이슈 #20643) — 새 번호는 `issue-new` 와 같이 등록만 하고 사람이 띄운다
+                box_sid = tracker.src_planted()[2]
+                box_from, why = disposition.box_origin(conn, box_sid)
+                why = why or disposition.box_team_why(conn, box_sid, child_tags)
+                if why:
+                    return 409, f"{why}. 아무것도 만들지 않았다"
+                launch, child_tags = "0", disposition.box_hold_tags(child_tags)
             parent_spawned = _is_spawned(row)
             new_id = tracker.create(conn, title,
                                     body=((body or "").strip() or body_default),
@@ -9187,7 +9516,11 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
                 # 종전대로 `last` 로 떨어진다. 발사 여부는 발사분을 안 본다(이슈 #1481).
                 last_launch = tracker.last_launch_session(conn, iid)
                 do_launch = not do_push and not do_merge and launch != "0"
-                if launch == "0":
+                if box:
+                    disposition.box_record(conn, box_from, new_id, title, box_sid)
+                    out.append("미발사 — 상자 안의 세션이 만든 이슈는 등록만 한다. 사람이 띄워야 뜬다. 이 이슈의 일을 다음 세션이 이어 갈 "
+                               "것이면 `handoff-relay` 로 넘긴다")
+                elif launch == "0":
                     # 띄우지 말라고 넘겼다(이슈 #1481) — 표식은 위 `create(tags=)` 가 이미 박았다(fail-closed).
                     # 대기 표식과 함께 줘도 이 표식이 이긴다.
                     out.append(f"미발사 — 표식 {tracker.NO_LAUNCH_TAG}: 어느 자동 길도 "
@@ -9234,8 +9567,10 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
                     f"warn: 등록 후 마무리 실패({e}) — 승계·자동 발사가 안 "
                     "됐을 수 있다. 재등록하지 말고 관제소에서 확인해라"])
             if do_launch:
+                began = tracker._now()
                 try:
-                    out.append(_auto_launch(conn, new_id, last_launch or last, by="event", kind=landed_kind))
+                    line = _auto_launch(conn, new_id, last_launch or last, by="event", kind=landed_kind)
+                    out.append(line + _park_pc(conn, new_id, _held_in(conn, new_id, line), last_launch or last, why="자동 이어발사", kind=landed_kind, at=began))
                 except sqlite3.Error as e:
                     # _auto_launch 내부 SELECT 실패 — 발사 여부만 불명이다.
                     out.append(f"launch-failed: DB 조회 실패({e}) — 후속 "
@@ -9364,6 +9699,40 @@ def _park_acct(conn, iid, held: str, detail: dict) -> bool:
     return True
 
 
+PC_PARK_TAIL = f" ({farwait.TAIL})"
+
+
+def _held_in(conn, iid, line):
+    """자동 발사 줄이 막힌 까닭, 막힌 줄이 아니면 None. 조정자를 부른 줄은 `launch-blocked:` 라 칸의 PC 를 기다리라는 것만 까닭으로
+    읽는다(`batch._call_waits`, 이슈 #20676)."""
+    held = launchgate.held_why(line)
+    if held is not None or not (line.startswith("launch-blocked") and sessguard.waits(line)):
+        return held
+    import batch     # 지연 import — `_wake_unblocked` 와 같다
+    pc = batch._call_waits(conn, tracker.get(conn, iid), line)
+    return sessguard.wait_why(pc) if pc else None
+
+
+def _park_pc(conn, iid, held, last, *, why, by="event", kind=ROUND_NONE, auto_next=True, caller="", lease_kind="", at=""):
+    """다른 PC 때문에 막힌 자동 발사를 맡긴다(`farwait`, 이슈 #20676) → 그 줄에 붙일 꼬리, 맡길 까닭이 아니거나 못 맡겼으면 빈 글. 관제소가 다시 밀
+    자리가 따로 없는 길만 부른다: 이어달리기, 닫기 뒤 다음 판, 후속의 바로 발사, 선행이 풀린 대기자, push 재개. 기다려도 안 풀리는 까닭(`sessguard.waits`)은 안 맡긴다.
+    `at` 은 띄우기 시작한 때다 — 떴는지 모르던 것이 맡기기 전에 뜬 것으로 밝혀졌으면 그 회차가 맡긴 것보다 먼저가 아니어서 다시 안 띄운다
+    (`batch._pc_settled`). 띄우지 않고 막혔으면 비운다. 예외를 올리지 않는다."""
+    if not held or not sessguard.waits(held):
+        return ""
+    try:
+        pc = coord.slot_pc(conn) if coord.is_coord(tracker.get(conn, iid)) else sessguard.far_at(conn, iid)[0]
+    except (sessguard.RegistryError, sqlite3.Error):
+        pc = ""
+    try:
+        farwait.put(conn, iid, pc=pc, why=held, at=at or tracker._now(), round={
+            "by": by, "why": why, "last": _park_last(last), "auto_next": bool(auto_next), "caller": caller or "", "lease_kind": lease_kind or "",
+            "kind": kind or ROUND_NONE})
+    except (sqlite3.Error, TypeError, ValueError):
+        return ""
+    return PC_PARK_TAIL if tracker.WAIT_PC_TAG in (tracker.get(conn, iid)["tags"] or "").split(",") else ""
+
+
 def _auto_mode(conn, row, *, by, kind):
     """자동 발사 한 회차의 방향(이슈 #20611) — 권한 모드로 내리기 전 값이고, 이슈에 적히는 것이 이 값이다. 처음 뜨는 회차의 설정 칸은 승인 대기열(`by="queue"`)과 부탁받은 일(`ROUND_ASKED`)이
     「자동 발사 방향」, 세션이 찾아 띄운 일(`ROUND_SPAWN`)이 「세션이 찾아 띄울 때 방향」이고 나머지는 앞의 일을 잇는 것이라 안 본다.
@@ -9437,6 +9806,94 @@ def tell_pin(conn, iid, why):
                     about="", gist=f"#{iid} 자동 발사가 막혔다 — 상자 안에서 쓴 글이 있어 사람이 띄운다")
     except Exception:  # noqa: BLE001 — 알림이 발사 결과를 바꾸면 안 된다
         pass
+
+
+def _road(pc, row, *, user=None, **tie):
+    """`dispatch.run_claude` 에 더 주는 칸 — 발사가 다리를 지날 때만 있다(다른 PC, 또는 `[pc] loopback_errand` 를 켠 이 PC, 이슈 #20676).
+    `tie` 는 떴는지 모르게 된 띄우기가 뜬 것으로 밝혀졌을 때 회차를 세울 값이다(`bind_settled`). 띄울 때의 상태와 대기 표식도 싣는다."""
+    import pclink               # 함수 안 — 다리를 지날 때만 쓴다
+    if not pc and not pclink.loopback_errand():
+        return {}
+    tags = (row["tags"] or "").split(",")
+    return {"pc": pc, "tie": {**tie, "user": user if user is not None else tracker.src_user_now(), "state": row["state"],
+                              "waits": [t for t in ("wait:push", "wait:merge") if t in tags]}}
+
+
+def _picked_by_hand(conn, iid, pick):
+    """폼이 보낸 PC(`dispatch.pick_pc` 의 값)를 사람이 바꾼 것인가 — 「PC」 칸은 처음 값도 보내므로, 안 골라도 뜰 PC 와 같으면 고른 것이 아니다."""
+    if pick is None:
+        return False
+    try:
+        return pick != sessguard.launch_pc(conn, iid)
+    except sessguard.RegistryError:
+        return True
+
+
+def _log_pc(conn, iid, pc, picked=False):
+    """세션을 띄운 PC 와 고른 까닭 한 줄(이슈 #20676). 아무도 안 골라 관제소 PC 에 뜬 것은 안 적는다."""
+    if not pc and not picked:
+        return
+    try:
+        tracker.add_log(conn, iid, f"[띄운 PC] {pc or '관제소 PC'} — {'사람이 골랐다' if picked else '앞 회차가 돈 PC'}")
+    except sqlite3.Error:
+        pass
+
+
+def bind_settled(conn, r, got):
+    """떴는지 모르던 띄우기(`work` 행 `r`)가 뜬 것으로 밝혀졌을 때 그 세션을 이슈의 회차로 세운다 — `errand.settle` 의 `bind`, `got` 은 발사의
+    결과다. 발사 길(`_auto_launch`·`_launch_core`)이 뜬 뒤에 하는 일을 `tie`(`_road`)로 뒤늦게 한다. 두 번 불러도 한 번이고, 못 하면 예외가 올라 다음
+    정산이 다시 부른다.
+
+    그 사이에 바뀐 것을 덮지 않는다. 닫힌 이슈는 다시 열지 않고, 그 세션이 벌써 이 이슈에 적은 것이 있으면 상태와 표식은 그 세션이 고친
+    것이라 둔다. 닫힌 이슈의 세션이나 이 이슈의 다른 산 세션과 함께 돌고 있으면 사람에게 알린다 — 어느 것도 끄지 않는다."""
+    p, iid, bg = r["payload"], r["issue_id"], got.get("id8") or ""
+    row = tracker.get(conn, iid) if iid and bg else None
+    if row is None:
+        return
+    have = [s for s in tracker.sessions_for(conn, iid) if s["bg_id"] == bg]
+    if any(s["origin"] == "launch" for s in have):
+        return
+    tie, pc = p.get("tie") or {}, got.get("pc") or ""
+    auto, caller, where = bool(tie.get("by")), tie.get("caller") or "", sessguard.pc_label(pc or mirror.LOOP)
+    closed = row["state"] == "done"
+    rows = sessguard.registry_rows()
+    others = [s for s in sessguard.live_bound(conn, iid, rows) if s["bg"] not in (bg, caller)]
+    said = conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND src_session=? AND at>=? LIMIT 1", (iid, bg, r["created"])).fetchone()
+    if (closed or others) and any(x["bg"] == bg for x in rows):
+        notify.emit("launch_blocked", f"⛔ 떴는지 모르던 세션이 돌고 있다: #{iid} {row['title']}",
+                    body=f"{where} 의 세션 {bg} — " + ("이슈는 그 사이 닫혔다" if closed else f"그 사이 다른 세션도 떴다({sessguard.describe(others)})")
+                         + ". 아무것도 끄지 않았다, 필요 없는 쪽을 꺼라",
+                    url=f"{OPS_SVC_BASE}/issues/{iid}", prio=4, issue_id=iid, tags=["no_entry"], lane="alert",
+                    dedup=f"settled_live:{r['id']}", about="",
+                    gist=f"{where} 에 세션이 돌고 있다 — " + ("이슈는 닫혔다" if closed else "다른 세션도 떴다"))
+    if tie.get("lease") and caller and not closed and all(x["new_bg"] != bg for x in tracker.leases_open(conn, iid)):
+        sessguard.open_lease(conn, iid, tie["lease"], caller, bg)
+    farwait.covered(conn, iid, r["created"])     # 맡겨 둔 회차가 바로 이것이다. 띄운 뒤에 온 답만 남는다
+    if have:                    # 훅이나 명령이 먼저 붙였다 — 발사 칸이 빈 행이라 다시 세운다
+        tracker.detach_session(conn, bg, iid)
+    tracker.add_session(conn, iid, got.get("via") or p.get("display") or "", _resolve_sid(bg) or next((s["claude_sid"] for s in have), ""), bg,
+                        auto_next=tie.get("auto_next") or 0, ctx_max=tie.get("ctx_max") or p.get("ctx_max") or 70,
+                        model=p.get("model") or "-", effort=p.get("effort") or "-", skip_perms=p.get("skip_perms"),
+                        perm_mode=p.get("perm_mode") or "", notify=tie.get("notify"), auto=auto, user=tie.get("user"),
+                        launch_by=tie.get("by") or "", pc=pc, at=r["created"], once=True)
+    if any(s["keep"] for s in have):
+        _keep_session(conn, iid, bg)
+    tracker.add_log(conn, iid, f"{LAUNCH_LATE_HEAD} 떴는지 모르던 세션 {bg} 이 {where} 에 떴다 — 이 이슈의 회차로 세웠다")
+    _log_pc(conn, iid, pc, bool(tie.get("picked")))
+    if closed:
+        return
+    if said:
+        # 띄울 때 있던 `wait:push`·`wait:merge` 도 둔다 — 그 세션이 다시 건 것과 못 가린다. 옛것이었으면 이 회차가 끝난 뒤의 push 나 착지가 한 회차를
+        # 더 띄울 수 있다. 떼면 세션이 기다리는 깨우기를 잃는다
+        tracker.update(conn, iid, state="doing", expect={"state": "open"})
+    else:
+        _record_mode(conn, iid, tie.get("mode") or "")
+        _mark_doing(conn, iid, row, auto=auto or tie.get("state") != "hold", since=r["created"])
+        for tag in tie.get("waits") or () if auto else ():
+            tracker.claim_issue_tag(conn, iid, tag)
+    keep_if_secretary(conn, iid, row, bg)
+    if not tracker.is_chat(row):
+        plainchat.launched(conn, iid)
 
 
 def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
@@ -9594,11 +10051,14 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     # 「안 정함」 이슈(이슈 #20179 판 2): 사람 없는 길은 발사 자리가 저장소를 묻는 카드를 올리고 `asked` 를 세운다 — 그 카드 알림 하나만
     # 가게 거절 기록·`launch_blocked` 알림을 내지 않고 문에 막힌 줄(`launch-held`, 실패 아님)로 돌려준다. 사람이 보낸 코드 코멘트(`hand`)는
     # 카드 없이 「저장소를 먼저 고른다」로 아래 거절 갈래를 탄다.
+    # 다른 PC 가 지금 못 받으면(이슈 #20676) 기다리면 풀리는 막힘이라 문에 막힌 것과 같이 표식도 알림도 없다 — 아래의 셋도 같다.
     try:
-        launch_dir, _eid = dispatch.launch_place(conn, new_id, kind="launch" if by == "hand" else "auto")
+        launch_dir, pc = dispatch.launch_place(conn, new_id, kind="launch" if by == "hand" else "auto")
     except repos.NoLaunchRepo as e:
         if getattr(e, "asked", None):
             return f"{launchgate.HELD_HEAD} {e}"
+        if isinstance(e, repos.FarUnready) and by != "hand":
+            return launchgate.held_line(e.why)
         reason = str(e) or e.__class__.__name__
         try:
             tracker.add_log(conn, new_id, f"[발사 자리 거절] {reason[:200]}")
@@ -9630,9 +10090,9 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     # 실패를 통과시켜 쉬는 세션 위로 둘째 세션이 떴다, #691).
     # 결과를 `why` 로 받지 않는다 — 이 함수의 인자 `why`(발사 사유)가 아래 반환 줄에
     # 쓰여, 덮으면 「launched · … ()」로 사유가 사라진다.
-    cleared, blocked_by = sessguard.clear_for_launch(conn, new_id, caller)
+    cleared, blocked_by = sessguard.clear_for_launch(conn, new_id, caller, **({"there": pc} if pc else {}))
     if not cleared and by != "hand" and launchgate.is_far(blocked_by):
-        # 위의 문을 지난 뒤에 PC 가 끊겼다(이슈 #20676) — 돌아오면 풀리는 막힘이라 문에 막힌 것과 같이 표식도 알림도 없다
+        # 위의 문을 지난 뒤에 PC 가 끊겼다(이슈 #20676)
         return launchgate.held_line(blocked_by)
     if not cleared:
         try:
@@ -9747,6 +10207,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     # 사람이 고친 프롬프트는 통째로 사람 글이다 — `protect`(이슈 #1153).
     record_mode = _auto_mode(conn, new_row, by=by, kind=kind)
     mode = launchmode.with_perm(record_mode, perm_mode)
+    began = tracker._now()      # 발사문을 짓기 앞이다 — 짓는 동안 온 답은 발사문에 없을 수 있다(`farwait.covered`)
     prompt = prompt_pieces.protect(prompt_override) or session_prompt(new_row, mode)
     prompt += followup_block(
         new_id, ctx, bool(auto_next), next_pan=nxt["id"] if nxt else None,
@@ -9768,6 +10229,11 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
         display = _session_display(conn, new_id, new_row["title"])
     except sqlite3.Error as e:
         return f"launch-failed: 세션 이름을 못 지었다 — {e} (발사 안 함)"
+    road = _road(pc, new_row, ctx_max=ctx, notify=notify_flag, auto_next=1 if auto_next else 0, mode=record_mode, by=by,
+                 lease=lease_kind if caller else "", caller=caller, wake=acct_note, user=prev_user)
+    if road and not (again := sessguard.check_start(conn, new_id, caller, there=pc)).ok:
+        # 위의 가드를 지나 프리플라이트를 재는 사이 다른 프로세스가 띄웠거나 길이 닫혔다. 그 뒤의 틈은 `dispatch._h_launch` 가 본다
+        return launchgate.held_line(again.reason) if by != "hand" else f"launch-blocked: {again.reason[:160]}"
     try:
         # 표식을 다시 건다 — 문을 지난 뒤 사람이 구동기를 바꿔도 다른 구동기로 안 뜬다. 사람이 누른 띄우기는 표식을 안 본다
         with tracker.src_user_scope(prev_user), driver.requiring("" if by == "hand" else driver.pinned(new_row)):
@@ -9777,11 +10243,15 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
                 model=None if model == "-" else model, once=False,
                 display=display,
                 effort=None if effort == "-" else effort,
-                skip_perms=bool(skip_perms), perm_mode=perm_mode or None, issue_id=new_id, ctx_max=_cut_pct(new_row, ctx))
+                skip_perms=bool(skip_perms), perm_mode=perm_mode or None, issue_id=new_id, ctx_max=_cut_pct(new_row, ctx), **road)
             name, rc, launch_out = res
     except Exception as e:  # noqa: BLE001 — 떴는지 알 수 없는 상태를 그대로 말한다
+        if isinstance(e, errand.Unsure) and by != "hand":
+            return launchgate.held_line(sessguard.unsure_why(pc or mirror.LOOP))
         return (f"launch-failed: {_launch_exc(e)} — 후속 이슈는 "
                 "등록됐다, 세션은 떠 있을 수도 있다(시스템 탭 확인)")
+    if isinstance(res, dispatch.PutOff) and by != "hand":
+        return launchgate.held_line(res.why or sessguard.wait_why(pc))
     bg_id = claude_run.parse_bg_id(launch_out) if rc == 0 else ""
     if not bg_id:
         return (f"launch-failed: rc={rc} {(launch_out or '').strip()}"
@@ -9792,13 +10262,13 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
         ptail = (f" ({swap_note})" if swap_note else "") + (f" ({_cap_text(eff)})" if eff.get("capped") else "")
     _record_mode(conn, new_id, record_mode)
     # 이슈 #130 3항 — 수동 발사와 같은 자리. auto=True 라 hold 는 안 덮는다.
-    _mark_doing(conn, new_id, new_row, auto=True)
+    _mark_doing(conn, new_id, new_row, auto=True, since=began)
     try:
-        tracker.add_session(conn, new_id, name, _resolve_sid(bg_id), bg_id,
+        tracker.add_session(conn, new_id, name, "" if pc else _resolve_sid(bg_id), bg_id, once=bool(road),
                             auto_next=1 if auto_next else 0, ctx_max=ctx,
                             model=model, effort=effort, skip_perms=skip_perms,
                             perm_mode=perm_mode, notify=notify_flag, auto=True,
-                            user=prev_user, launch_by=by, pc=sessguard.row_pc(bg=bg_id))
+                            user=prev_user, launch_by=by, pc=pc or sessguard.row_pc(bg=bg_id))
     except sqlite3.Error:
         return (f"launched · {bg_id} ({why} — 기록은 실패, "
                 "/sessions?view=rounds 에서 확인해라. 재발사는 중복 세션을 만든다)")
@@ -9806,6 +10276,7 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
     if not tracker.is_chat(new_row):
         plainchat.launched(conn, new_id)    # `_launch_core` 와 같은 까닭
     _adopt_parked(conn, new_id, bg_id)
+    _log_pc(conn, new_id, pc)
     _log_launch_rule(conn, new_id, kind, model, effort, eff, "" if swap_note else ptail, ctx)
     _log_swap(conn, new_id, swap_note)
     if lease_kind and caller:
@@ -9817,7 +10288,10 @@ def _auto_launch(conn, new_id, last, auto_next=True, why="자동 이어발사",
         except sqlite3.Error:
             return (f"launched · {bg_id} ({why} — 인계 잠금 기록 실패, 옛 세대 "
                     f"정지는 손으로 확인해라){ptail}{wtail}")
+        _await_seen(conn, new_id, pc, bg_id)    # 옛 세대 정지는 새 세대가 산 목록에 있어야 돈다(`if_alive`)
         wtail += _schedule_continue_stop(conn, new_id, lease_kind, caller, bg_id)
+    else:
+        _await_seen(conn, new_id, pc, bg_id)
     return f"launched · {bg_id} ({why}){ptail}{wtail}"
 
 
@@ -10261,7 +10735,7 @@ def handle_coord_launch_api(frag, caller):
             if not ok:
                 return 409, {"ok": False, "msg": why}
             cid = coord.parent_coord(conn, frag)      # 판정이 본 부모 — 7단계 기록이 그 이슈에 간다
-            v = sessguard.check_start(conn, frag)
+            v = sessguard.check_start(conn, frag, there=None)
             if not v.ok:
                 return 409, {"ok": False, "msg": v.reason}
             # 원장의 model·effort 가 이긴다(`use_preset=False`, 이슈 #1400 결정) — 조정자가 조각마다 적은 발사
@@ -11169,6 +11643,44 @@ def handle_approve_ask(iid, form):
     return 200, f"asked #{iid}.{d['seq']} — 사람이 화면에서 「승인한다」를 고르면 승인이 된다{then}", ""
 
 
+def handle_secret_ask(iid, form):
+    """POST /issues/<id>/secret-ask — 세션이 비밀값 하나를 청한다(이슈 #20726, `bin/issue-secret`).
+
+    칸은 `name`(그 값의 이름)과 `why`(어디에 쓰나 한 줄)다. 같은 이름의 열린 카드가 있으면 새로 만들지 않고 그 주소를 낸다. 가장 최근
+    카드에 쓸 수 있는 값이 있어도 만들지 않는다 — 새 카드가 그 값을 가린다. 값이 틀렸으면 `again=1` 로 다시 청한다. 값은 이 길로
+    오지 않는다 — 사람이 `/secret/<번호>` 에서 넣는다(`secretask.fill`). 토큰은 console 라우팅 몫. 본문은 평문이다."""
+    import secretask    # 함수 안 — secretask 가 decisions 를 싣는다
+    name, why = _f(form, "name").strip(), _norm_text(_f(form, "why")).strip()
+    if refusal := secretask.ask_refusal(name, why):
+        return 400, f"청하지 않았다 — {refusal}", ""
+    try:
+        conn = tracker.connect()
+        try:
+            row = tracker.get(conn, iid)
+            if row is None:
+                return 404, "없는 이슈다", ""
+            if row["state"] == "done":
+                return 409, "닫힌 이슈다 — 비밀값은 열린 이슈에서만 청한다", ""
+            if tracker.is_ask(conn, iid):      # 그 물음은 요청 카드에서만 답해 값을 받을 수 없다
+                return 409, "팀원 요청 이슈에서는 비밀값을 청하지 못한다 — 일하는 이슈에서 청한다", ""
+            if _f(form, "again") != "1" and (kept := secretask.filled_card(conn, iid, name)) is not None:
+                return 200, (f"asked #{iid}.{tracker.get_decision(conn, kept)['seq']} — 이미 값이 들어 있다. "
+                             "값이 틀렸으면 --again 으로 다시 청한다"), ""
+            have = secretask.open_card(conn, iid, name)
+            did = secretask.ask(conn, iid, name, why)
+            d, title = tracker.get_decision(conn, did), row["title"]
+            if have is None:
+                _record_coord_event(conn, iid, "decision", lambda: d["title"])
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return 500, f"올리지 못했다 — {e}", ""       # `_db_fail` 은 200 화면이라 CLI 가 올린 것으로 읽는다
+    if have is not None:
+        return 200, f"asked #{iid}.{d['seq']} — 이미 청한 카드가 답을 기다린다", ""
+    _notify_new_decision(iid, did, title, d["body"])
+    return 200, f"asked #{iid}.{d['seq']} — 사람이 값 넣는 화면(/secret/{did})에서 넣으면 결정에 답이 온다", ""
+
+
 def _log_edit_refused(iid, lid, form, text, alive):
     """고치려던 기록이 그 사이 지워졌다(이슈 #20683) — 돌려보내면 브라우저가 받아진 것으로 읽어 친 글을 지우니, 까닭과 친 글을 그 자리에
     그린다. 이슈가 있으면 그 글을 새 기록으로 적을 수 있다. 결정 줄은 새로 적으면 결정이 또 생기니 글만 보인다."""
@@ -11285,7 +11797,12 @@ def handle_report_delete(iid, rid, form):
 # 프리플라이트 인터스티셜이 되싣는 발사 폼 키 — 여기 없는 키는 재제출에서
 # 사라진다(발사 폼과 함께 늘려야 하는 목록).
 _LAUNCH_FORM_KEYS = ("prompt", "prompt_base", "mode", "model", "effort", "perm_mode",
-                     "skip_perms", "notify", "ctx_max", "back")
+                     "skip_perms", "notify", "ctx_max", "back", "pc", "prompt_raw", "to_places")
+
+
+def _resubmit(form):
+    """받은 발사 폼을 다시 보낼 숨은 칸들. `pc`·`prompt_raw`·`to_places` 는 다른 PC 가 있는 폼에만 있다."""
+    return "".join(ui.hidden(k, _f(form, k)) for k in _LAUNCH_FORM_KEYS if k not in ("pc", "prompt_raw", "to_places") or _f(form, k))
 
 
 def _launch_agents():
@@ -11507,7 +12024,7 @@ def _preflight_page(iid, row, form, origin=None, *, pf=None, quick=False):
             + '</div><p class="meta">선행이 끝나기 전에 띄우면 부분 착수다 — '
             f'{ui.esc(ids)} 를 먼저 끝내거나, 걸린 부분은 건너뛰고 보고할 '
             '거면 「그래도 띄우기」를 눌러라.</p></div>')
-    resubmit = "".join(ui.hidden(k, _f(form, k)) for k in _LAUNCH_FORM_KEYS)
+    resubmit = _resubmit(form)
     stop = quick and _f(form, "stop_first") == "1"
     if quick:
         # 접이 재제출은 `pf_force` 를 싣지 않고 그린 종류(`pf_seen`)를 싣는다(이슈 #1487 재리뷰) — `pf_force` 면 정지 앞·뒤
@@ -11519,7 +12036,7 @@ def _preflight_page(iid, row, form, origin=None, *, pf=None, quick=False):
     else:
         resubmit += ui.hidden("pf_force", "1")
     label = (f'{ui.icon("restart_alt")} 그래도 멈추고 이 옵션으로 띄우기' if stop
-             else f'{ui.icon("play_arrow")} 그래도 띄우기')
+             else f'{ui.icon("play_arrow")} ' + ui.esc(at_pc("그래도 띄우기", _f(form, "pc"))))
     cards += (
         '<div class="card">'
         f'<form action="{ui.addr(ui.esc(act))}" method="post" style="margin:0">'
@@ -11529,7 +12046,7 @@ def _preflight_page(iid, row, form, origin=None, *, pf=None, quick=False):
     return ui.page(f"{noun} #{iid} 발사 전 확인", cards, active=active)
 
 
-def _stop_for_manual(conn, iid, *, wait_s=None, sleep=None, clock=None):
+def _stop_for_manual(conn, iid, *, pick=None, wait_s=None, sleep=None, clock=None):
     """수동 「멈추고 다시 띄우기」의 정지 — (정지했나, 못 한 사유)(이슈 #841 spec 9.2).
 
     사람이 화면에서 누른 정지라 관제소가 띄운 세션인지는 묻지 않는다(자동 발사의
@@ -11547,18 +12064,18 @@ def _stop_for_manual(conn, iid, *, wait_s=None, sleep=None, clock=None):
     사라졌으면 멈출 것이 없다 — `(True, "")` 이고 로그도 안 남긴다.
 
     판정은 `_stop_with_look` 이 한다 — 한 번 누름은 거기서 머리 줄로 돌려보낼 까닭(`look=`)도 받는다."""
-    ok, why, _look = _stop_with_look(conn, iid, wait_s=wait_s, sleep=sleep, clock=clock)
+    ok, why, _look = _stop_with_look(conn, iid, pick=pick, wait_s=wait_s, sleep=sleep, clock=clock)
     return ok, why
 
 
 def _guard_look(v, stop_first=False):
     """`sessguard.check_start` 의 거절 → 한 번 누름이 머리 줄로 실을 `look=` 값(이슈 #1487 「한 번 누름 계약」 서버
     갈래 2). 등록부 조회 실패는 `regerr`, 인계 잠금은 `lease`, 산 세션은 `live` — 다만 「멈추고 다시 띄우기」
-    (`stop_first`)에서 일하는 세션이 걸리면 멈추려는 사이 일을 다시 시작한 것이라 `busy` 다. 세션이 다른 PC 에 있거나 그 PC 가
-    닿지 않으면 `far` 다(이슈 #20676)."""
+    (`stop_first`)에서 일하는 세션이 걸리면 멈추려는 사이 일을 다시 시작한 것이라 `busy` 다. 다른 PC 가 닿지 않거나 거기 띄웠는지
+    모르면 `far` 다(이슈 #20676)."""
     if v.error:
         return "regerr"
-    if launchgate.is_far(v.reason) or any(s.get("pc") for s in v.live):
+    if launchgate.is_far(v.reason):
         return "far"
     if v.lease and not v.live:
         return "lease"
@@ -11567,11 +12084,11 @@ def _guard_look(v, stop_first=False):
     return "live"
 
 
-def _stop_with_look(conn, iid, *, wait_s=None, sleep=None, clock=None):
+def _stop_with_look(conn, iid, *, pick=None, wait_s=None, sleep=None, clock=None):
     """`_stop_for_manual` 의 알맹이 — (정지했나, 못 한 사유, look). look 은 못 했을 때 머리 줄로 실을 까닭
     (`_guard_look` 의 넷 또는 정지 실패 `stopfail`)이고, 했으면 멈춘 세션이 있을 때 `stopped`, 멈출 것이 없었으면
-    빈 값이다(한 번 누름이 정지 뒤 프리플라이트를 다시 잴지 가른다)."""
-    v = sessguard.check_start(conn, iid)
+    빈 값이다(한 번 누름이 정지 뒤 프리플라이트를 다시 잴지 가른다). `pick` 은 사람이 고른 PC 다(`dispatch.pick_pc`)."""
+    v = sessguard.check_start(conn, iid, there=None, pick=pick)
     if v.ok:
         return True, "", ""
     # 계획 승인 뒤 턴을 끝낸 설계 회차는 등록부가 쉬는 중이 아니어도 쉬는 세션처럼 멈춘다(이슈 #1537) — 판정은 서버가 다시 잰다
@@ -11579,7 +12096,7 @@ def _stop_with_look(conn, iid, *, wait_s=None, sleep=None, clock=None):
         return False, v.reason, _guard_look(v, stop_first=True)
     try:                        # 다른 PC 때문에 어차피 못 띄울 이슈면 하나도 멈추지 않는다(이슈 #20676)
         rows = sessguard.registry_rows()
-        away = sessguard.stop_elsewhere(conn, iid, rows, v.live)[1] or sessguard.start_elsewhere(conn, iid, rows)[1]
+        away = sessguard.stop_elsewhere(conn, iid, rows, v.live)[1] or sessguard.start_elsewhere(conn, iid, rows, None, pick=pick)[1]
     except sessguard.RegistryError as e:
         return False, f"세션 레지스트리를 못 읽었다 — {e}", "regerr"
     if away:
@@ -11588,7 +12105,7 @@ def _stop_with_look(conn, iid, *, wait_s=None, sleep=None, clock=None):
         ok, why = sessguard.stop_confirm(s["bg"], wait_s=wait_s, sleep=sleep, clock=clock)
         if not ok:
             return False, f"{s['bg']} 을 멈추지 못했다 — {why}", "stopfail"
-    after = sessguard.check_start(conn, iid)
+    after = sessguard.check_start(conn, iid, there=None, pick=pick)
     if not after.ok:
         return False, after.reason, _guard_look(after, stop_first=True)
     try:
@@ -11629,7 +12146,7 @@ def _guard_page(iid, row, form, v, origin=None, note=""):
         cards += card("세션 목록을 못 읽었다 — 아무것도 띄우지 않았다",
                       f'<p class="meta">{ui.esc(v.reason)}</p>')
     elif v.live:
-        far = any(s.get("pc") for s in v.live)      # 여기서는 말도 못 걸고 못 멈춘다(이슈 #20676) — 까닭만 보인다
+        far = launchgate.is_far(v.reason)           # 그 PC 가 닿지 않아 말도 못 걸고 못 멈춘다(이슈 #20676) — 까닭만 보인다
         rows = "".join(
             '<div class="row"><div class="row-main"><div class="row-detail">'
             f'{ui.esc(s["bg"])} — {ui.esc(s["pc"]) + " · " if s.get("pc") else ""}{"일하는 중" if s["busy"] else "쉬는 중"}'
@@ -11641,12 +12158,12 @@ def _guard_page(iid, row, form, v, origin=None, note=""):
                   f'<a href="{ui.base()}/issues/{iid}/talk">'
                   f'{ui.icon("chat")} {"그 세션의 대화 보기" if far else "그 세션에 말 걸기"}</a></p>')
         if not far and not v.lease and not any(s["busy"] for s in v.live):
-            resubmit = "".join(ui.hidden(k, _f(form, k)) for k in _LAUNCH_FORM_KEYS)
+            resubmit = _resubmit(form)
             body += (f'<form action="{ui.addr(ui.esc(act))}" method="post" style="margin:0">'
                      + ui.hidden("token", _f(form, "token")) + resubmit
                      + ui.hidden("stop_first", "1")
                      + '<div class="btns end"><button type="submit" class="btn sm danger">'
-                       f'{ui.icon("restart_alt")} 멈추고 다시 띄우기</button></div></form>')
+                       f'{ui.icon("restart_alt")} {ui.esc(at_pc("멈추고 다시 띄우기", _f(form, "pc") or v.live[0].get("pc")))}</button></div></form>')
         cards += card("이 이슈에 산 세션이 있다", body, ui.pill("warn", f"{len(v.live)}건"))
     elif v.lease:
         cards += card("인계 중", f'<p class="meta">{ui.esc(v.reason)}</p>')
@@ -11661,6 +12178,11 @@ def _guard_page(iid, row, form, v, origin=None, note=""):
 # 실패 줄을 찾고, 꼬리로 「그래도 띄우기」 낮춤을 가른다.
 LAUNCH_FAIL_HEAD = "[띄우기 실패]"
 LAUNCH_MAYBE_TAIL = " · 떠 있을 수도 있다"
+# 다른 PC 에 시킨 뒤 끊겨 떴는지 모르는 띄우기 — 실패가 아니다. 정산이 끝내 모를 때 `batch.settle_asks` 가 남기는 머리와 같다(이슈 #20676).
+LAUNCH_UNSURE_HEAD = "[띄웠는지 모름]"
+LAUNCH_UNSURE_VERB = "띄우기를 확정하지 못했다"
+# 그 모름을 정산이 푼 줄의 머리 — 떴다와 안 떴다. 머리 줄은 이보다 앞선 모름을 더 말하지 않는다(`next_view._fail_entry`).
+LAUNCH_LATE_HEAD, LAUNCH_NOT_HEAD = "[늦게 확인]", "[안 떴음 확인]"
 # 사람 글 때문에 띄웠다는 기록 줄 머리(이슈 #20161 판 2) — `issue-launch --src-mid <mid>` 가 성공하면 `[요청으로 띄움] 대화 <mid>`
 # 한 줄을 그 행의 `src_mid` 와 함께 남긴다. 짝 값이 없으면 줄도 없다(성공한 띄우기는 원래 기록 줄을 안 남긴다).
 LAUNCH_REQ_HEAD = "[요청으로 띄움]"
@@ -11687,6 +12209,7 @@ class LaunchResult(NamedTuple):
     reason: str = ""
     maybe: bool = False
     html: str = ""
+    unsure: bool = False   # 다른 PC 에 시켰고 답을 못 받았다(`errand.Unsure`) — 기록 머리가 `LAUNCH_UNSURE_HEAD` 다
 
 
 def _one_line(text, limit=200):
@@ -11696,6 +12219,8 @@ def _one_line(text, limit=200):
 def _launch_exc(e):
     """발사가 던진 예외 → 화면과 기록에 남길 글. `subprocess` 예외의 글은 명령줄 전체라(라벨에 발사문의 낱말, 뒤에 발사문 base64) 쓰지
     않는다 — 일반 대화의 발사문은 사람의 첫 글로 시작해 비밀값이 그대로 남는다(이슈 #20544). 그 밖의 예외는 명령 인자를 안 싣는다."""
+    if isinstance(e, errand.Unsure):
+        return e.reason
     if isinstance(e, subprocess.TimeoutExpired):
         return f"발사 명령이 {e.timeout:g}초 안에 답하지 않았다"
     if isinstance(e, subprocess.SubprocessError):
@@ -11703,20 +12228,20 @@ def _launch_exc(e):
     return str(e) or e.__class__.__name__
 
 
-def _place(conn, iid):
-    """(세션을 띄울 폴더, None) — 그 저장소에서 못 띄우면 ("", 거절 `LaunchResult`). 쉬는 세션을 멈추고 띄우는 길은 멈추기 **전에**
-    이것을 부른다 — 멈춘 뒤 거절하면 세션만 잃는다(이슈 #20028)."""
+def _place(conn, iid, pick=None):
+    """(세션을 띄울 폴더, 띄울 PC, None) — 그 저장소에서 못 띄우거나 그 PC 가 닿지 않으면 ("", "", 거절 `LaunchResult`). `pick` 은 사람이 고른
+    PC 다. 쉬는 세션을 멈추고 띄우는 길은 멈추기 **전에** 이것을 부른다 — 멈춘 뒤 거절하면 세션만 잃는다(이슈 #20028)."""
     try:
-        return dispatch.launch_place(conn, iid)[0], None
+        return *dispatch.launch_place(conn, iid, pc=pick), None
     except repos.NoLaunchRepo as e:
-        return "", LaunchResult("refuse", code=409, html=_no_place_alert(e),
-                                reason=f"{NO_PLACE_REASON} — {_one_line(str(e) or e.__class__.__name__)}")
+        return "", "", LaunchResult("refuse", code=409, html=_no_place_alert(e),
+                                    reason=f"{NO_PLACE_REASON} — {_one_line(str(e) or e.__class__.__name__)}")
 
 
-def _before_stop(conn, iid):
+def _before_stop(conn, iid, pick=None):
     """「멈추고 다시 띄우기」가 세션을 멈추기 **전에** 묻는 거절 `LaunchResult`, 띄울 수 있으면 None — 발사 자리(`_place`)와
     구동기(이슈 #20632)다. 어느 쪽이든 멈춘 뒤에 거절하면 세션만 잃는다."""
-    refused = _place(conn, iid)[1]
+    refused = _place(conn, iid, pick)[2]
     if refused is not None:
         return refused
     why = driver.refusal(conn, iid)
@@ -11755,7 +12280,7 @@ def _launch_once(conn, iid, row, opts, prompt):
             return _launch_taken()
         _LAUNCHING.add(key)
     try:
-        guard = sessguard.check_start(conn, iid)
+        guard = sessguard.check_start(conn, iid, there=None, pick=opts.get("pc"))
         if not guard.ok:
             return _launch_taken(guard.reason)
         if row["state"] != "open":
@@ -11833,26 +12358,33 @@ def _launch_core(conn, iid, row, opts, prompt):
                              ledger=_ledger_block(row))
     seq = f"i{iid}x{len(tracker.sessions_for(conn, iid)) + 1}"
     # 발사 자리 거절은 `run_claude` 앞이다 — 아무것도 안 떴다. 「떠 있을 수도 있다」로 흘리지 않는다.
-    launch_dir, refused = _place(conn, iid)
+    pick = opts.get("pc")
+    launch_dir, pc, refused = _place(conn, iid, pick)
     if refused is not None:
         return refused
+    picked = _picked_by_hand(conn, iid, pick)
     # 이름은 발사 `try` 앞에서 짓는다 — DB 조회 실패를 「떠 있을 수도 있다」로 흘리지 않는다.
     display = _session_display(conn, iid, row["title"])
+    began = tracker._now()
     try:
+        road = _road(pc, row, ctx_max=ctx_max, notify=notify_flag, mode=record_mode, picked=picked)
         res = dispatch.run_claude(
             prompt, seq,
             cwd=launch_dir,
             model=None if model == "-" else model, once=False,
             display=display,
             effort=None if effort == "-" else effort,
-            skip_perms=bool(skip_perms), perm_mode=perm_mode or None, issue_id=iid, ctx_max=_cut_pct(row, ctx_max))
+            skip_perms=bool(skip_perms), perm_mode=perm_mode or None, issue_id=iid, ctx_max=_cut_pct(row, ctx_max),
+            **road)
         name, rc, out = res
     except Exception as e:  # noqa: BLE001 — 떴는지 알 수 없는 상태를 그대로 말한다
         detail = _launch_exc(e)
-        return LaunchResult("fail", code=500, maybe=True,
-                            reason=f"띄우기를 확정하지 못했다 — {_one_line(detail)}",
+        return LaunchResult("fail", code=500, maybe=True, unsure=isinstance(e, errand.Unsure),
+                            reason=f"{LAUNCH_UNSURE_VERB} — {_one_line(detail)}",
                             html=ui.alert("발사를 확정하지 못했다", detail,
-                                          "세션이 떠 있을 수도 있다 — 시스템 탭 세션 목록에서 확인해라"))
+                                          "세션이 떠 있을 수도 있다 — " + (
+                                              "다시 이어지면 관제소가 확인한다. 그때까지 이 이슈는 새로 안 뜬다" if isinstance(e, errand.Unsure)
+                                              else "시스템 탭 세션 목록에서 확인해라")))
     if rc != 0:
         return LaunchResult("fail", code=502,
                             reason=f"띄우지 못했다(rc={rc}) — {_one_line(out) or '출력 없음'}",
@@ -11869,20 +12401,21 @@ def _launch_core(conn, iid, row, opts, prompt):
     _record_mode(conn, iid, record_mode)
     # 상태 전이는 add_session **앞**이다(이슈 #130 3항) — 기록이
     # 실패해도 세션은 이미 떠 있으니, 상태만이라도 사실을 말해야 한다.
-    _mark_doing(conn, iid, row)
+    _mark_doing(conn, iid, row, since=began)
     try:
-        tracker.add_session(conn, iid, name, _resolve_sid(bg_id), bg_id,
+        tracker.add_session(conn, iid, name, "" if pc else _resolve_sid(bg_id), bg_id, once=bool(road),
                             auto_next=auto_next, ctx_max=ctx_max,
                             model=model, effort=effort,
                             skip_perms=skip_perms,
                             perm_mode=perm_mode,
-                            notify=notify_flag, pc=sessguard.row_pc(bg=bg_id))
+                            notify=notify_flag, pc=pc or sessguard.row_pc(bg=bg_id))
     except sqlite3.Error as e:
         detail = str(e) or e.__class__.__name__
         return LaunchResult("fail", bg=bg_id, code=500, maybe=True,
                             reason=f"세션 {bg_id} 은 떴는데 기록하지 못했다 — {_one_line(detail)}",
                             html=ui.alert("세션은 떴는데 기록하지 못했다", detail,
                                           "세션 목록(/sessions?view=rounds)에서 확인해라 — 재발사는 중복 세션을 만든다"))
+    _log_pc(conn, iid, pc, picked)
     _log_swap(conn, iid, swap_note)
     mid = tracker.src_mid_now()
     if mid:
@@ -11895,7 +12428,17 @@ def _launch_core(conn, iid, row, opts, prompt):
     if not tracker.is_chat(row):
         plainchat.launched(conn, iid)       # 이슈가 된 대화면 이 발사문이 곧 이슈 글이다(이슈 #20544)
     _adopt_parked(conn, iid, bg_id)
+    _await_seen(conn, iid, pc, bg_id)
     return LaunchResult("ok", bg=bg_id)
+
+
+def _await_seen(conn, iid, pc, bg):
+    """다른 PC 에 띄운 세션이 산 목록에 서기를 기다리고(`dispatch.until_seen`) 회차에 빈 세션 번호를 채운다 — 회차를 적을 때는 거울이 아직 모른다.
+    이 PC 에 띄웠으면 아무것도 안 한다. 못 채우면 5분 점검(`batch.fill_far_sids`)이 채운다."""
+    if pc and (sid := dispatch.until_seen(pc, bg)):
+        with contextlib.suppress(sqlite3.Error):
+            conn.execute("UPDATE issue_session SET claude_sid=? WHERE issue_id=? AND bg_id=? AND claude_sid=''", (sid, iid, bg))
+            conn.commit()
 
 
 def _adopt_parked(conn, iid, bg_id):
@@ -11908,12 +12451,16 @@ def _adopt_parked(conn, iid, bg_id):
         print(f"[forcerelay] 받아 둔 글 넘기기를 못 띄웠다 #{iid} {bg_id}: {e!r}", file=sys.stderr, flush=True)
 
 
-def _log_launch_fail(conn, iid, reason, maybe=False):
+def _log_launch_fail(conn, iid, reason, maybe=False, unsure=False):
     """한 번 누름의 실패 로그 한 줄(결정 19 둘째 갈래) — `[띄우기 실패] <사유>`, 떠 있을 수도 있으면 꼬리
-    「 · 떠 있을 수도 있다」. 쓰기 실패는 삼킨다 — 머리 줄로 돌려보내는 일은 그대로 한다."""
+    「 · 떠 있을 수도 있다」. 다른 PC 에 시킨 뒤 모르는 것(unsure)은 `[띄웠는지 모름] <까닭>` 한 줄이다. 쓰기 실패는 삼킨다 — 머리 줄로 돌려보내는 일은
+    그대로 한다."""
+    if unsure:
+        line = f"{LAUNCH_UNSURE_HEAD} {_one_line(reason.removeprefix(LAUNCH_UNSURE_VERB + ' — '))}"
+    else:
+        line = f"{LAUNCH_FAIL_HEAD} {_one_line(reason)}" + (LAUNCH_MAYBE_TAIL if maybe else "")
     try:
-        tracker.add_log(conn, iid, f"{LAUNCH_FAIL_HEAD} {_one_line(reason)}"
-                                   + (LAUNCH_MAYBE_TAIL if maybe else ""))
+        tracker.add_log(conn, iid, line)
     except sqlite3.Error:
         pass
 
@@ -11957,6 +12504,7 @@ def _quick_launch(conn, iid, row, opts, prompt, *, back="/issues", stop_first=Fa
 
     `[프리플라이트 차단]`·`[재발사 차단]` 로그와 폰 알림은 자동 길(`_auto_launch`) 몫이라 내지 않는다."""
     seen = {k.strip() for k in (pf_seen or "").split(",") if k.strip()}
+    pick = opts.get("pc")
 
     def look(v, code=409):
         return code, _launch_loc(iid, back, look=v), None
@@ -11977,13 +12525,13 @@ def _quick_launch(conn, iid, row, opts, prompt, *, back="/issues", stop_first=Fa
         return look("pf", 200)
 
     def failed(res):
-        _log_launch_fail(conn, iid, res.reason, res.maybe)
+        _log_launch_fail(conn, iid, res.reason, res.maybe, res.unsure)
         return res.code, _launch_loc(iid, back, anchor=True), res
 
     pf = None
     did_stop = False
     if stop_first:
-        refused = _before_stop(conn, iid)
+        refused = _before_stop(conn, iid, pick)
         if refused is not None:
             return failed(refused)
     if stop_first and not pf_force:
@@ -11991,11 +12539,11 @@ def _quick_launch(conn, iid, row, opts, prompt, *, back="/issues", stop_first=Fa
         if any(k not in seen for k in preflight_shown(pf)):
             return unseen_warning(pf)
     if stop_first:
-        stopped, _why, kind = _stop_with_look(conn, iid)
+        stopped, _why, kind = _stop_with_look(conn, iid, pick=pick)
         if not stopped:
             return look(kind)
         did_stop = kind == "stopped"
-    guard = sessguard.check_start(conn, iid)
+    guard = sessguard.check_start(conn, iid, there=None, pick=pick)
     if not guard.ok:
         return look(_guard_look(guard, stop_first))
     if not pf_force:
@@ -12294,17 +12842,30 @@ def handle_session_launch(iid, form, preflight_origin=None):
                 _mark_doing(conn, iid, row, keep_decision_mark=True)
                 return 200, "", detail_loc(iid, safe_back(_f(form, "back")))
             # 다른 PC 의 세션(이슈 #20676) — 저장소를 고르고 폴더 신뢰를 재기 전에 묻는다. 뒤에 물으면 고쳐도 못 띄울 까닭을 먼저 댄다.
+            quick = _f(form, "quick") == "1" and preflight_origin is None
             try:
-                away = sessguard.far_block(conn, iid)
+                pick = dispatch.pick_pc(conn, _f(form, "pc"), iid)
+            except repos.NoLaunchRepo as e:
+                if quick:
+                    _log_launch_fail(conn, iid, str(e))
+                    return 409, "", _launch_loc(iid, safe_back(_f(form, "back")), anchor=True)
+                return 409, ui.page("이슈", ui.alert("그 PC 에는 못 띄운다", str(e), "세션은 뜨지 않았다") + _back_card(iid),
+                                    active="/issues"), ""
+            try:
+                away = sessguard.far_block(conn, iid, pick=pick)
             except sessguard.RegistryError:
                 away = ""               # 못 읽었다는 말은 아래의 가드가 한다
             if away:
                 if _f(form, "quick") == "1" and preflight_origin is None:
                     return 409, "", _launch_loc(iid, safe_back(_f(form, "back")), look="far")
-                v = sessguard.check_start(conn, iid)
+                v = sessguard.check_start(conn, iid, there=None, pick=pick)
                 if away != v.reason:    # 여기서 쉬는 옛 세션을 멈춰도 못 띄운다 — 그 단추를 내지 않는다
                     v = v._replace(ok=False, live=(), lease=None, reason=away)
                 return 409, _guard_page(iid, row, form, v, origin=preflight_origin), ""
+            to_places = _f(form, "to_places") == "1"        # 바뀔 자리를 보고 눌렀다(`_console_text_page`)
+            asked = "" if to_places else _console_text_page(conn, iid, row, form, raw_prompt, pick, preflight_origin)
+            if asked:                   # 저장소 꼬리표를 붙이기 앞이다
+                return 409, asked, ""
             # 「안 정함」 이슈의 띄우기 판(이슈 #20179 판 5 작업 4) — 고른 저장소를 발사 전에 꼬리표로 붙인다. 거절이면 띄우지 않는다
             # (아무것도 안 썼다). 빠른 길은 다른 거절처럼 `[띄우기 실패]` 로그를 남기고 머리 줄로, 접이·확인 화면 길은 거절 화면이다.
             why_pick = _pick_on_launch(conn, iid, form)
@@ -12332,12 +12893,12 @@ def handle_session_launch(iid, form, preflight_origin=None):
             # 지문은 제출된 글에서 다시 계산해 견주므로 맞지 않는 지문은 아무 일도 안 한다.
             # 견주기는 칸에 보인 글(`fill_machine` 을 거친 글)과 한다. 편집본은 통째로 사람 글이라
             # `protect` 로 감싼다 — 칸에서 본 글자 그대로 세션에 간다(이슈 #1153).
-            base_prompt = prompt_pieces.fill_machine(session_prompt(row))
-            seen = _f(form, "prompt_base")
-            untouched = (not raw_prompt or raw_prompt == base_prompt.strip()
-                         or (seen and _prompt_digest(raw_prompt) == seen))
-            prompt = (session_prompt(row, mode) if untouched
-                      else prompt_pieces.protect(raw_prompt))
+            # 자리표시를 안 채운 폼(`prompt_raw`, 이슈 #20676)이면 보인 글도 안 채운 글이고, 편집본의 자리표시는 띄우는 PC 가 채운다.
+            unfilled = _f(form, "prompt_raw") == "1"
+            prompt = (session_prompt(row, mode) if _untouched(form, row, raw_prompt)
+                      else _edited_raw(row, raw_prompt) if unfilled else prompt_pieces.protect(raw_prompt))
+            if to_places:               # 사람이 적은 중괄호를 감싼 뒤라 새로 넣는 자리표시만 띄우는 PC 가 채운다
+                prompt = prompt_pieces.to_places(prompt, _prompts(row))
             auto_next = 0   # 칸을 걷었다(이슈 #1481) — 넘기는 세 길은 이 값을 안 본다
             notify_flag = 1 if _f(form, "notify") == "1" else 0
             ctx_max = parse_ctx(_f(form, "ctx_max"),
@@ -12353,7 +12914,7 @@ def handle_session_launch(iid, form, preflight_origin=None):
             # 사유를 얹는다. 정지 뒤에도 프리플라이트는 한 번 더 탄다(단추가 `pf_force` 를
             # 안 싣는다).
             opts = {"model": model, "effort": effort, "ctx_max": ctx_max, "notify": notify_flag,
-                    "skip_perms": skip_perms, "perm_mode": perm_mode, "mode": mode, "record_mode": record_mode}
+                    "skip_perms": skip_perms, "perm_mode": perm_mode, "mode": mode, "record_mode": record_mode, "pc": pick}
             import flow     # 함수 안 — flow 가 이 모듈을 부른다(순환)
             here = flow.back_loc(form)          # 지금 화면의 진단 판에서 눌렀다(`back=now`, 이슈 #20018) — 뜨면 그 화면에 남는다
             back = here or safe_back(_f(form, "back"))
@@ -12370,11 +12931,11 @@ def handle_session_launch(iid, form, preflight_origin=None):
                 return code, "", here if here and res is not None and res.kind == "ok" else loc
             stopped, note = True, ""
             if _f(form, "stop_first") == "1":
-                refused = _before_stop(conn, iid)
+                refused = _before_stop(conn, iid, pick)
                 if refused is not None:
                     return refused.code, ui.page("이슈", refused.html + _back_card(iid), active="/issues"), ""
-                stopped, note = _stop_for_manual(conn, iid)
-            guard = sessguard.check_start(conn, iid)
+                stopped, note = _stop_for_manual(conn, iid, pick=pick)
+            guard = sessguard.check_start(conn, iid, there=None, pick=pick)
             if not stopped or not guard.ok:
                 return 409, _guard_page(iid, row, form, guard,
                                         origin=preflight_origin, note=note), ""
@@ -12399,7 +12960,7 @@ def handle_session_launch(iid, form, preflight_origin=None):
     return 200, "", detail_loc(iid, safe_back(_f(form, "back")))
 
 
-def _mark_doing(conn, iid, row=None, auto=False, keep_decision_mark=False):
+def _mark_doing(conn, iid, row=None, auto=False, keep_decision_mark=False, since=""):
     """발사에 성공한 이슈를 '진행' 으로 옮긴다(이슈 #130 3항).
 
     세션이 떠 있는데 목록에서 '대기' 구획에 남아 있으면 사람이 손으로 상태를
@@ -12456,6 +13017,9 @@ def _mark_doing(conn, iid, row=None, auto=False, keep_decision_mark=False):
         tracker.claim_issue_tag(conn, iid, tracker.WAIT_SLOT_TAG)
         # 계정 여유 대기 표식도 같은 까닭으로 뗀다(이슈 #20259) — 사람이 먼저 띄우면 `resume_on_acct` 를 안 거친다.
         tracker.claim_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG)
+        # 다른 PC 를 기다리며 맡겨 둔 것도 걷는다(이슈 #20676). 띄우기 시작한 때(`since`) 뒤에 온 답은 새 세션이 못 읽었을 수 있어 남긴다
+        if not keep_decision_mark:
+            farwait.covered(conn, iid, since)
         # 띄우지 말라고 넘긴 표식(이슈 #1481)도 뗀다 — 자동 길은 문(`launchgate`)이 막으므로 여기까지 온 발사는
         # 사람 손(이슈 상세 띄우기·결정 답·코드 코멘트·다시 띄우기)이다. 사람이 띄웠으면 그 판은 더는 사람 몫이 아니다.
         tracker.claim_issue_tag(conn, iid, tracker.NO_LAUNCH_TAG)
@@ -12509,8 +13073,8 @@ def _uncertain_alert(iid, title, detail, why):
                         active="/issues"), ""
 
 
-def _stop_and_withdraw(iid, bg_id):
-    """세션을 끄고 그 세션으로 갈 들고 있던 글을 거둔다 → `dispatch.stop_session` 의 답. 패널의 끄기(`sessionacts`)와 같다 — 끄는 동안
+def _stop_and_withdraw(iid, bg_id, stop=None):
+    """세션을 끄고 그 세션으로 갈 들고 있던 글을 거둔다 → `stop(bg_id)`(기본 `dispatch.stop_session`)의 답. 패널의 끄기(`sessionacts`)와 같다 — 끄는 동안
     글이 나가면 방금 끈 세션을 깨우므로 넘기는 자리(`chathold.lock`)를 잡고 끈다. 못 껐으면 글은 그대로다."""
     import chathold                # 늦은 import
     import sessionctl
@@ -12534,14 +13098,15 @@ def _stop_and_withdraw(iid, bg_id):
             sids |= {r["sid"] for r in sessguard.registry_rows() if r.get("bg") == bg_id and r.get("sid")}
         except (sqlite3.Error, sessguard.RegistryError) as e:
             print(f"[session] {bg_id} 의 세션 id 를 못 읽었다 — {e}", file=sys.stderr, flush=True)
-        ok, out = dispatch.stop_session(bg_id)
+        pc = sessguard.where(bg=bg_id)[0]
+        ok, out = (stop or dispatch.stop_session)(bg_id)
         if ok:
             try:
                 conn = tracker.connect()
                 try:
                     for sid in sids:
                         sessionctl.withdraw_killed(conn, sessionctl.held_chats(conn, iid, sid))
-                        sessionctl.drop_marker(sid)
+                        sessionctl.clear(sid, pc)
                         sessionchat.end_grace(sid)
                 finally:
                     conn.close()
@@ -13021,7 +13586,7 @@ def handle_api_update(iid, form):
     return _json(200, {**_api_row(row), "note": note} if note else _api_row(row))
 
 
-def _attach_core(iid, bg_id, origin, detach):
+def _attach_core(iid, bg_id, origin, detach, told_pc="", pc=""):
     """`POST /issues/<id>/attach` 의 알맹이 — **사실을 dict 로** 낸다(이슈 #378).
 
     반환:
@@ -13050,6 +13615,8 @@ def _attach_core(iid, bg_id, origin, detach):
     조각(kind='idea')도 여기서 거른다 — `tracker.attach_session` 머리말이 이
     호출자를 지목해 사전 확인을 맡긴다(저쪽 `None` 은 마지막 방어선일 뿐이고,
     그대로 두면 아무것도 안 붙은 채 200 「붙였다」가 나간다).
+
+    `pc` 는 부르는 쪽이 아는 그 세션의 PC 다(`relay_inherit`, 이슈 #20676) — 거울에 아직 없는 세션도 붙인다.
 
     `origin` 은 **닫힌 어휘**다(`tracker.ATTACH_ORIGINS`, spec §2.1). 쿼리
     문자열이 그대로 DB 로 가던 자리라, `origin=launch` 하나면 손으로 띄운
@@ -13103,7 +13670,9 @@ def _attach_core(iid, bg_id, origin, detach):
                     agents = {a["id"]: a for a in dispatch.agents()}
                 except Exception:                               # noqa: BLE001
                     agents = {}
-                meta = claude_run.session_meta(bg_id, agents)
+                meta, at = claude_run.session_meta(bg_id, agents), None
+                if meta is None and (pc or _told_by_itself(conn, bg_id, told_pc)):
+                    meta, at = {"sid": "", "name": "", "started": ""}, pc or told_pc
                 if meta is None:
                     return dict(
                         code=404, primary=None, renamed=None,
@@ -13112,7 +13681,7 @@ def _attach_core(iid, bg_id, origin, detach):
                              " 기록으로는 없다"))
                 if tracker.attach_session(conn, int(iid), bg_id, meta,
                                           origin=(origin or "attach"),
-                                          pc=sessguard.row_pc(meta.get("sid") or "", bg_id)) is None:
+                                          pc=sessguard.row_pc(meta.get("sid") or "", bg_id) if at is None else at) is None:
                     # 위 두 검사를 지나고도 None 이면 그 사이 이슈가 바뀐 것이다.
                     return dict(
                         code=409, primary=None, renamed=None,
@@ -13134,13 +13703,13 @@ def _attach_core(iid, bg_id, origin, detach):
         # 남은 것이 있으면 **새 주 이슈**를 따라가고, 없으면 접두를 내린다.
         renamed = bool(_name_session(bg_id, primary, chat_name) if primary
                        else claude_run.strip_issue_tag(bg_id)) if named else None
-        tail = " (세션 이름은 못 고쳤다 — 떼기는 됐다)" if renamed is False else ""
+        tail = f" (세션 이름은 못 고쳤다 — 떼기는 됐다{_far_name_why(bg_id)})" if renamed is False else ""
         head = f"뗐다 — #{iid} · {bg_id}"
         return dict(code=200, primary=primary, renamed=renamed,
                     msg=(head + (f" · 주 이슈 #{primary}" if primary
                                  else " · 남은 이슈 없다") + tail))
     renamed = _name_session(bg_id, primary, chat_name) if named else None
-    tail = " (세션 이름은 못 고쳤다 — 연결은 됐다)" if renamed is False else ""
+    tail = f" (세션 이름은 못 고쳤다 — 연결은 됐다{_far_name_why(bg_id)})" if renamed is False else ""
     return dict(code=200, primary=primary, renamed=renamed,
                 msg=(f"붙였다 — #{iid} 「{row['title']}」 · {bg_id} · "
                      f"주 이슈 #{primary}{tail}"))
@@ -13152,12 +13721,35 @@ def _chat_session_name(conn, primary):
     return _session_display(conn, primary, row["title"]) if tracker.is_chat(row) else ""
 
 
+def _far_name_why(bg_id):
+    """이름을 못 고친 세션이 다른 PC 의 것이면(이슈 #20676) 그 까닭, 이 PC 의 것이면 빈 글."""
+    pc, away = sessguard.where(bg=bg_id)
+    return f". {away[1]['error']}" if away else f". 세션이 {pc} 에 있다" if pc else ""
+
+
 def _name_session(bg_id, primary, chat_name):
     """붙이기·떼기 뒤의 세션 이름 — 대화면 대화 이름 그대로, 이슈면 `#번호` 접두."""
     return bool(claude_run.set_session_name(bg_id, chat_name) if chat_name else claude_run.rename_session(bg_id, primary))
 
 
-def handle_attach_api(iid, bg_id, origin, detach):
+def _told_by_itself(conn, bg_id, pc):
+    """작업자 PC `pc` 에서 도는 세션이 거울에 오르기 전에 스스로를 붙이나(이슈 #20676). 부른 세션이 곧 그 세션이라 있는 것은 확실하고, 어디
+    있는지는 `X-Watchdog-Pc` 머리만 안다. 등록된 작업자의 이름이어야 하고, 이미 다른 PC 의 것으로 알거나 그것을 못 읽거나 이 PC 에 그
+    세션의 흔적(산 등록, 잡 폴더, 기록)이 있으면 아니다. DB 의 빈 글은 흔적이 아니다 — 거울이 늦으면 작업자의 세션도 그렇게 적힌다."""
+    row = pcs.get(conn, pc) if pc and claude_run.BG_ID_RE.match(bg_id or "") else None
+    if row is None or row["ssh"] == "local" or tracker._src_now()[2].lower() != bg_id:
+        return False
+    try:
+        if sessguard.elsewhere(bg=bg_id) not in ("", pc):
+            return False
+    except sessguard.RegistryError:
+        return False
+    import transcript
+    records = os.path.join(glob.escape(transcript.projects_root()), "*", f"{bg_id}-*.jsonl")
+    return not (sessguard.alive_here(bg=bg_id) or dispatch._job_dir_exists(bg_id) or glob.glob(records))
+
+
+def handle_attach_api(iid, bg_id, origin, detach, told_pc=""):
     """POST /issues/<id>/attach — 세션을 이슈에 붙이거나 뗀다(이슈 #378).
 
     `bin/issue-attach` 전용 평문 계약이다(헤더 토큰) — `handle_close_api` 와
@@ -13169,10 +13761,12 @@ def handle_attach_api(iid, bg_id, origin, detach):
     **`inherit` 는 여기서 거절한다**(이슈 #1963). 위임 처분의 신원 검사(`disposition.check`)가 발사·승계 행
     (`requirement._bound_issues`)을 묶임 증거로 읽는데, 이 입구가 `inherit` 를 받으면 아무 세션이나 한 번 붙여
     증거를 만들 수 있다. 이어달리기 승계는 이 입구가 아니라 `_attach_core` 를 함수로 부른다(`relay_inherit`)
-    — 그래서 `_attach_core` 자체는 그대로 둔다."""
+    — 그래서 `_attach_core` 자체는 그대로 둔다.
+
+    `told_pc` 는 부른 명령이 댄 제 PC 이름(`config.PC_HEADER`)이다 — 쓰는 자리는 `_told_by_itself` 하나다."""
     if not detach and origin == "inherit":
         return 400, "inherit 는 이어달리기 승계만 쓴다 — 손으로 붙일 때는 attach·commit (#1963)"
-    res = _attach_core(iid, bg_id, origin, detach)
+    res = _attach_core(iid, bg_id, origin, detach, told_pc)
     return res["code"], res["msg"]
 
 
@@ -13262,6 +13856,8 @@ def handle_relay_api(phase, caller, new="", ledger=""):
       관제소 세션으로 있을 때다 — 정지를 확인하고 다시 판정한다(이슈 #1384). 거절이면 사람에게 한 번
       알리고(`sessguard.alert_relay_refused`) 답의 `alerted` 에 알렸나를 싣는다 — 거절당한 세션은 재시도
       없이 사람을 기다린다. 이어 깨우기가 아니라서 `wake` 는 기본값이다. 묶인 이슈가 없으면 그대로 통과다.
+      허가하면 묶인 이슈마다 새 세대를 비운 인계 잠금을 먼저 남긴다(이슈 #20676) — 띄운 뒤의 기록이 못 닿아도 그 이슈에 셋째가 안 뜬다. 기록이
+      끝내 안 오면 `sessguard.resolve_leases` 가 120초 뒤 닫는다. 옛 세대의 PC 가 끊긴 동안과 이 PC 에 못 보낸 기록이 남은 동안은 안 닫는다.
     - `lease`(발사 뒤): 묶인 이슈마다 인계 잠금(`kind="relay"`, 옛 세대 caller → 새 세대 `new`)을
       남긴다 — 옛 세대가 멎을 때까지 그 이슈의 다른 시작·깨움이 거절된다. 정지 확인과 잠금 닫기는
       `sessguard.resolve_leases`(tick.py 5분 점검·`check_start`) 몫이다.
@@ -13294,15 +13890,12 @@ def handle_relay_api(phase, caller, new="", ledger=""):
                 # 원장이 인계문이다. 칸의 세대(묶인 조정 이슈가 없어도)와, 끝나지 않은 조정 이슈에 묶인 세대
                 # 전부(칸에서 내려온 옛 세대)다. 옛 세대를 인계 잠금만 막으면, 새 세대가 일찍 죽어 잠금 정리가
                 # 잠금만 닫은 뒤 살아 있는 옛 세대가 조정 이슈에 relay 잠금과 조정자 아닌 세션을 남긴다.
-                slot = tracker.coord_slot(conn)
-                if ((slot is not None and slot["bg_id"] == caller)
-                        or any(coord.is_coord(tracker.get(conn, i)) for i in iids)):
-                    return 409, {"ok": False, "msg": "refused: 이슈 조정자는 coord-handover 로 "
-                                                     "넘긴다 — handoff-relay 는 쓰지 않는다"}
-                if tracker.driver_of_bg(conn, caller) == driver.API:       # relay 는 늘 Claude 를 띄운다(이슈 #20632)
-                    return 409, {"ok": False, "msg": "refused: API 구동기 세션은 handoff-relay 로 넘기지 않는다 — "
-                                                     "handoff-relay 는 Claude 세션만 띄운다. 이어서 할 일을 이슈 로그에 "
-                                                     "적고 턴을 마친다"}
+                why = _relay_coord(conn, iids, caller)
+                if why:
+                    return 409, {"ok": False, "msg": f"refused: {why}"}
+                if tracker.driver_of_bg(conn, caller) == driver.API:       # 허가를 받은 relay 는 Claude 를 띄운다(이슈 #20632)
+                    return 409, {"ok": False, "msg": "refused: API 구동기 세션의 다음 세션은 관제소가 띄운다 — 그 세션의 "
+                                                     "상자 안에서 handoff-relay 를 부른다"}
                 why = _relay_by_ledger(conn, iids, caller, ledger)
                 if why:
                     return 409, {"ok": False, "msg": f"refused: {why}"}
@@ -13310,9 +13903,10 @@ def handle_relay_api(phase, caller, new="", ledger=""):
                 if not iids:
                     return 200, {"ok": True, "msg": "ok: 묶인 이슈 없음", **seen}
                 if ledger:                                  # 아래 고리가 세션을 멈출 수 있다 — 폴더 거절은 그 앞이다
-                    cwd, refused = _place(conn, ledger)
+                    cwd, _pc, refused = _place(conn, ledger)
                     if refused is not None:
                         return 409, {"ok": False, "msg": f"refused: #{ledger} {refused.reason}"}
+                tracker.lease_blank_drop(conn, caller)      # 앞의 허가로 못 띄웠다 — 제 잠금에 제가 막히지 않게
                 try:            # 새 세대는 부른 세션의 PC 에서 뜬다(이슈 #20676)
                     there = sessguard.elsewhere(bg=caller)
                 except sessguard.RegistryError as e:
@@ -13328,14 +13922,23 @@ def handle_relay_api(phase, caller, new="", ledger=""):
                     seen |= {"prompt": secretary.handover_prompt(conn, tracker.get(conn, ledger), caller),
                              "ctx_budget": defaults.ctx_tokens(secretary.CUT_PCT),
                              "cwd": os.path.expanduser(cwd)}      # 묶인 글은 `~/…` 일 수 있고 relay 는 셸을 안 지난다
+                for iid in iids:            # 띄운 뒤의 기록이 못 닿아도 셋째가 안 뜬다. 기록이 오면 새 세대를 적은 것으로 바뀐다(`_relay_lock`)
+                    tracker.lease_add(conn, iid, "relay", caller, "")
                 return 200, {"ok": True, "msg": f"ok: 묶인 이슈 {len(iids)}건 — 인계해도 된다", **seen}
-            for iid in iids:
-                sessguard.open_lease(conn, iid, "relay", caller, new)
+            _relay_lock(conn, iids, caller, new)
             return 200, {"ok": True, "msg": f"lease: {len(iids)}건"}
         finally:
             conn.close()
     except sqlite3.Error as e:
         return 500, {"ok": False, "msg": f"저장소 오류: {e}"}
+
+
+def _relay_coord(conn, iids, caller):
+    """조정자 세대면 handoff-relay 를 거절하는 사유, 아니면 "". `iids` 는 그 세대에 묶인 열린 이슈다."""
+    slot = tracker.coord_slot(conn)
+    if (slot is not None and slot["bg_id"] == caller) or any(coord.is_coord(tracker.get(conn, i)) for i in iids):
+        return "이슈 조정자는 coord-handover 로 넘긴다 — handoff-relay 는 쓰지 않는다"
+    return ""
 
 
 def _relay_bound(conn, old):
@@ -13351,6 +13954,11 @@ def _relay_bound(conn, old):
     return iids, sum(1 for r in rows if r["issue_id"] not in iids)
 
 
+def _relay_pc(old, new):
+    """이어달리기로 뜬 새 세대의 PC(이슈 #20676). 새 세대는 옛 세대의 PC 에서 뜨므로, 막 떠서 거울에 아직 없으면 옛 세대의 것이다."""
+    return sessguard.row_pc(bg=new) or ("" if sessguard.alive_here(bg=new) else sessguard.row_pc(bg=old))
+
+
 def _relay_ledger(conn, old, new, bound=()):
     """원장 — 옛 세대가 관제소 소유 계보(`tracker.owned_bg_ids`)일 때만 새 세대를 `via="handoff-relay"` 로 등재한다.
     사람이 직접 띄운 세션을 관제소 정리 범위로 끌어들이지 않는다(옛 `relay.record_ledger`).
@@ -13361,12 +13969,12 @@ def _relay_ledger(conn, old, new, bound=()):
         if old not in tracker.owned_bg_ids(conn) and not any(_secretary_generation(conn, i, old) for i in bound):
             return "관제소 소유 아님"
         return "등재" if tracker.bg_launch_add(conn, new, via="handoff-relay",
-                                                pc=sessguard.row_pc(bg=new)) else "등재 거부"
+                                                pc=_relay_pc(old, new)) else "등재 거부"
     except sqlite3.Error as e:
         return f"원장 기록 실패: {e}"
 
 
-def relay_inherit(conn, old, new):
+def relay_inherit(conn, old, new, have=()):
     """앞 세대가 물던 관제소 이슈를 새 세대에 잇는다(이슈 #378 → #1159 Task 12 에 콘솔로) — (승계 건수, 사유).
 
     옛 `relay.inherit_issue` 의 계약 그대로다. 원장 등재(`_relay_ledger`)와 **따로 돈다** — 승계가 필요한 세션은
@@ -13374,7 +13982,7 @@ def relay_inherit(conn, old, new):
     bg_id 인 옛 행이 통째로 걸리거나, 옛 세대 자신이 붙는다). 묶음 거름은 허가·잠금과 같다(`_relay_bound`) — 건너뛴
     건수는 사유 끝에 붙는다. 붙이기는 `bin/issue-attach` 가 닿는 그 함수(`_attach_core`, 출처 `inherit`)다 — 기록점은
     한 곳이다(docs/sessions.md). 실패는 삼킨다(이어달리기를 막지 않는다) — 사유에 실패한 이슈 번호와 콘솔이 한 말을
-    실어 사람이 로그만 보고 손으로 이을 수 있게 한다."""
+    실어 사람이 로그만 보고 손으로 이을 수 있게 한다. `have` 는 앞의 부름이 이미 붙인 이슈다 — 다시 붙이지 않고 승계로 센다."""
     if not old:
         return 0, "옛 id 없음 — 승계 안 함"
     if not new:
@@ -13386,10 +13994,13 @@ def relay_inherit(conn, old, new):
     note = f" · 커밋 묶음·끝난 이슈 {skipped}건은 안 이음" if skipped else ""
     if not linked:
         return 0, f"앞 세션이 묶인 열린 이슈 없음{note}"
-    done, failed = 0, []
+    done, failed, pc = 0, [], _relay_pc(old, new)
     for iid in linked:
+        if iid in have:
+            done += 1
+            continue
         try:
-            res = _attach_core(iid, new, "inherit", "")
+            res = _attach_core(iid, new, "inherit", "", **({"pc": pc} if pc else {}))
         except Exception as e:                                  # noqa: BLE001 — 승계 실패가 이어달리기를 막지 않는다
             failed.append(f"#{iid}({_exc_line(e)})")
             continue
@@ -13438,22 +14049,34 @@ def _relay_left(conn, bound, old):
     return [f"남은 글    {n}건 — 새 세대에 넘겨라"] if n else []
 
 
+def _relay_lock(conn, iids, old, new):
+    """묶인 이슈마다 인계 잠금을 남기고, 허가 때 새 세대를 비워 둔 것을 걷는다. 같은 인계의 잠금이 이미 있던 이슈는 둔다 — 같은 기록이 두 번 왔다."""
+    for i in iids:
+        if not any(x["old_bg"] == old and x["new_bg"] == new for x in tracker.leases_of(conn, i)):
+            sessguard.open_lease(conn, i, "relay", old, new)
+    tracker.lease_blank_drop(conn, old)     # 새 잠금이 선 뒤다 — 사이가 안 비게
+
+
+_RELAY_ONE = threading.Lock()               # 끊긴 첫 요청이 아직 도는데 같은 기록이 다시 올 수 있다
 RELAY_DELAY_MAX = 3600      # 늦춘 정지 상한(초) — relay `--delay` 는 사람이 친다
 
 
-def _relay_record(conn, iid, old, new, bound, *, stop, delay):
-    """relay 가 이 머신에서 띄운 새 세대를 기록한다. 원장 → 승계 → 인계 잠금 → (조수면 살려 둠, 남은 글) → 늦춘 정지 순(옛 relay
+def _relay_record(conn, iid, old, new, bound, *, stop, delay, inherited=None):
+    """새 세대를 기록한다. 이미 이었으면 `inherited` 에 `relay_inherit` 의 답을 준다. 원장 → 승계 → 인계 잠금 → (조수면 살려 둠, 남은 글) → 늦춘 정지 순(옛 relay
     순서 그대로). 늦춘 정지는 내장 실행기의 `stop` 일(`not_before`)이고 콘솔의 대기 일 고리가 돈다 — 새 세대가 살아
-    있을 때만 멈춘다(`if_alive`). 줄 목록."""
-    lines = [f"원장    {_relay_ledger(conn, old, new, bound)}", f"승계    {relay_inherit(conn, old, new)[1]}"]
+    있을 때만 멈춘다(`if_alive`). 줄 목록. 같은 `old`·`new` 로 또 불러도 행이 안 는다 — 못 닿은 기록을 다시 보내는 쪽(`relaylate`)은 앞의 것이 닿았는지
+    모른다."""
+    lines = [f"원장    {_relay_ledger(conn, old, new, bound)}", f"승계    {(inherited or relay_inherit(conn, old, new))[1]}"]
     try:
-        for i in bound:
-            sessguard.open_lease(conn, i, "relay", old, new)
+        _relay_lock(conn, bound, old, new)
         lines.append("잠금    " + (f"lease: {len(bound)}건" if bound else "해당 없음"))
     except sqlite3.Error as e:
         lines.append(f"잠금    잠금 기록 실패: {e}")
     lines += _relay_keep(conn, bound, new) + _relay_left(conn, bound, old)
-    if stop:
+    if stop and conn.execute("SELECT 1 FROM work WHERE kind='stop' AND state NOT IN ('failed','refused') AND json_extract(payload,'$.bg_id')=?"
+                             " AND json_extract(payload,'$.if_alive')=? LIMIT 1", (old, new)).fetchone():      # 진 정지는 다시 건다 — 옛 세션이 남아 있다
+        lines.append(f"정지    옛 세션 {old} 의 정지는 이미 예약했다")
+    elif stop:
         try:
             wid = dispatch.schedule_stop(conn, old, issue_id=iid or None, delay=delay, if_alive=new)
             at = (_dt.datetime.now() + _dt.timedelta(seconds=delay)).strftime("%H:%M:%S")
@@ -13462,6 +14085,124 @@ def _relay_record(conn, iid, old, new, bound, *, stop, delay):
         except (LookupError, sqlite3.Error, work.Refused) as e:
             lines.append(f"정지    예약 못 함 — {_exc_line(e)}. 옛 세션은 손으로 닫아라")
     return lines
+
+
+# API 구동기 세션의 이어달리기(이슈 #20643). 상자 안에는 세션을 띄울 길이 없어, `handoff-relay` 가 인계문과 커밋을 실어 한 번 부르면
+# 관제소가 허가, 띄우기, 기록을 한 요청에 한다. 부르는 쪽의 시한은 120초다(중계의 `ar_routes.TABLE`).
+HEIR_MAX = {"prompt": 32 * 1024, "handoff": 64 * 1024}      # 바이트. handoff 는 `relay.HANDOFF_MAX` 와 같다
+HEIR_POST_MAX = 3 * sum(HEIR_MAX.values()) + 16 * 1024      # 폼 본문 — UTF-8 한 바이트가 셋(`%XX`)이 된다
+_HEIRS, _HEIRS_LOCK = set(), threading.Lock()               # 지금 넘기는 중인 옛 세대
+
+
+def _heir_form(form):
+    """상자가 보낸 칸 → (거절 사유, 칸 사전). 브랜치와 커밋이 정말 그 세션의 것인지는 구동기가 잰다.
+    이름은 받지 않는다. 화면과 배치가 이름의 머리로 세션을 가르므로(`batch-…` 는 배치 세션이다) 늘 관제소가 짓는다."""
+    got = {k: (form.get(k) or [""])[0] for k in ("branch", "head", "prompt", "handoff")}
+    if form.get("new_id8"):
+        return "API 구동기 세션의 다음 세션은 관제소가 띄운다 — new_id8 을 받지 않는다", got
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", got["head"]):
+        return "head 가 커밋 번호가 아니다", got
+    if not got["branch"] or len(got["branch"]) > 200:
+        return "branch 가 비었거나 너무 길다", got
+    for k, most in HEIR_MAX.items():
+        if not got[k].strip() or len(got[k].encode("utf-8", "replace")) > most:
+            return f"{k} 이 비었거나 {most // 1024}KB 를 넘는다", got
+    if not got["branch"].isprintable():
+        return "branch 에 줄바꿈이나 제어 문자가 있다", got
+    return "", got
+
+
+def _relay_heir(conn, iid, old, form):
+    """API 세션 `old` 를 새 API 세션으로 잇는다 → `handle_relay_issue_api` 의 답. 거절이면 아무것도 안 떴고 옛 세션은 그대로 산다.
+
+    답을 못 들은 상자는 다시 부른다. 넘기는 중이면 거절하고, 옛 세션을 이어받은 세션이 이미 살아 있으면 띄우지 않고 앞의 부름이 적다
+    만 기록을 마저 한 뒤 그 세션을 말한다."""
+    why, got = _heir_form(form)
+    if why:
+        return 400, {"ok": False, "msg": f"bad: {why}"}
+    with _HEIRS_LOCK:
+        if old in _HEIRS:
+            return 409, {"ok": False, "msg": "refused: 이미 넘기는 중이다 — 1~2분 뒤 다시 부르면 뜬 세션을 알려 준다"}
+        _HEIRS.add(old)
+    try:
+        with driver.requiring(driver.API):
+            return _heir_launch(conn, iid, old, got)
+    finally:
+        with _HEIRS_LOCK:
+            _HEIRS.discard(old)
+
+
+def _heir_launch(conn, iid, old, got):
+    def no(why, **more):
+        return 409, {"ok": False, "msg": f"refused: {why}", **more}
+
+    bound, _skipped = _relay_bound(conn, old)
+    if not bound:
+        return no("이 세션에 묶인 열린 이슈가 없다. 넘기지 말고 하던 일을 마무리하고 보고한다")
+    if iid != bound[0]:
+        return no(f"이 이어달리기의 주 이슈는 #{bound[0]} 다(받은 #{iid})")
+    why = _relay_coord(conn, bound, old) or _relay_by_ledger(conn, bound, old, 0)
+    ts = tracker.teamsync_for_issue(conn, iid)
+    why = why or (ts.launch_gate(iid, conn=conn) if ts is not None else "")
+    if why:
+        return no(why)
+    try:
+        rows = {r["bg"]: r for r in sessguard.registry_rows()}
+        there = sessguard.elsewhere(bg=old)
+    except sessguard.RegistryError as e:
+        return no(str(e))
+    if old not in rows:
+        return no(f"세션 {old} 이 살아 있지 않다")
+    # 산 이어받은 세션은 구동기의 행이 말한다. 기록을 보면, 띄운 뒤 적기 전에 콘솔이 죽은 것을 남의 세션으로 읽어 거절하고 둘 다 남긴다
+    try:
+        heir = next((r for r in driver.live_rows() if r.get("heir_of") == old), None)
+    except driver.DriverError as e:
+        return no(str(e))
+    if heir:
+        lines = [f"발사    {heir['bg']} · 앞의 부름이 이미 띄웠다"]
+        if heir["heir_head"] != got["head"]:        # 커밋이 같으면 브랜치 이름이 달라도 건너갈 것은 다 건너갔다
+            lines.append(f"커밋    그 세션은 앞의 부름이 보낸 {heir['heir_head'][:9]} 과 그때의 인계문으로 떴다. 그 뒤의 커밋은 "
+                         f"`api/{old}/{got['branch']}` 에 있다")
+        return _heir_record(conn, iid, old, heir["bg"], bound, lines, again=True)
+    why = driver.refusal(conn, iid)         # 아래가 쉬는 세션을 멈출 수 있다 — 못 띄울 것이면 그 앞에서 거절한다
+    if why:
+        return no(why)
+    for i in bound:
+        ok, why = sessguard.clear_for_launch(conn, i, old, there=there, budget_s=sessguard.RELAY_STOP_BUDGET_S)
+        if not ok:
+            return no(f"#{i} {why}", alerted=sessguard.alert_relay_refused(i, old, why))
+    row = tracker.get(conn, iid)
+    seq = f"i{iid}x{len(tracker.sessions_for(conn, iid)) + 1}"
+    display = _session_display(conn, iid, row["title"])
+    try:
+        # 상자가 쓴 글이라 자리표시를 채우지 않는다 — 채우면 관제소의 경로가 상자로 들어가고, 모르는 이름이면 발사가 거절된다
+        _name, rc, out = dispatch.run_claude(prompt_pieces.protect(got["prompt"]), seq, cwd=rows[old]["cwd"], display=display, issue_id=iid,
+                                             perm_mode=None,        # 권한은 구동기가 옛 세션의 것을 그대로 잇는다
+                                             heir=(old, got["branch"], got["head"], got["handoff"]))
+    except Exception as e:  # noqa: BLE001 — 떴을 수 있다. 다시 부르면 산 이어받은 세션을 찾아 마저 적는다
+        return 500, {"ok": False, "msg": f"띄우기를 확정하지 못했다 — {_exc_line(e)}"}
+    new = claude_run.parse_bg_id(out) if rc == 0 else ""
+    if not new:
+        return no(f"다음 세션을 못 띄웠다 — {_one_line(out) or f'rc={rc}'}")
+    return _heir_record(conn, iid, old, new, bound, [f"발사    {new} 「{display}」"])
+
+
+def _heir_record(conn, iid, old, new, bound, lines, *, again=False):
+    """뜬 `new` 를 기록한다 → `handle_relay_issue_api` 의 답. 어디서 끊겨도 다시 부르면(`again`) 남은 것만 마저 한다."""
+    # 발사 원장의 구동기는 띄운 쪽이 적는다. 그 앞에서 콘솔이 죽었으면 이 줄이 없어 Claude 세션으로 읽힌다
+    tracker.bg_launch_add(conn, new, via="handoff-relay", driver=driver.API)
+    have = {r["issue_id"] for r in tracker.issues_of_session(conn, new)} if again else ()
+    inherited = relay_inherit(conn, old, new, have)
+    if not inherited[0]:                    # 이슈 없는 세션은 상자에서 아무것도 못 한다. 옛 세션까지 멈추면 일이 끊긴다
+        stopped = dispatch.stop_session(new)[0]
+        return 409, {"ok": False, "msg": f"refused: 새 세션 {new} 에 이슈를 못 붙여 "
+                                         f"{'도로 멈췄다' if stopped else '멈추려 했지만 못 멈췄다'} — {inherited[1]}"}
+    try:
+        driver.pin_launch(conn, iid)
+    except Exception as e:  # noqa: BLE001 — 표식 하나 때문에 잠금과 정지를 못 적으면 두 세션이 함께 돈다
+        lines = [*lines, f"표식    구동기 표식을 못 달았다 — {_exc_line(e)}"]
+    return 200, {"ok": True, "new_id8": new, "lines": [
+        *lines, *_relay_record(conn, iid, old, new, bound, stop=True, delay=dispatch.STOP_DELAY_SEC, inherited=inherited)]}
 
 
 def handle_relay_issue_api(iid, form):
@@ -13473,7 +14214,9 @@ def handle_relay_issue_api(iid, form):
     옛 세대를 늦춰 멈춘다 — relay 가 bg 세션일 때만 싣는다).
 
     `N` 은 옛 세대의 주 이슈다(묶인 이슈가 없으면 0) — 허가 답(`handle_relay_api` 의 `issues`)이 준 값이다. 그 사이
-    묶음이 바뀌었으면 409 다(남의 이슈에 새 세대를 넣지 않는다). relay 가 이미 띄웠다(`_relay_record`)."""
+    묶음이 바뀌었으면 409 다(남의 이슈에 새 세대를 넣지 않는다). relay 가 이미 띄웠다(`_relay_record`).
+
+    옛 세대가 API 구동기의 세션이면(발사 원장이 말한다 — 폼의 칸으로 가르지 않는다) 띄우기까지 여기서 한다(`_relay_heir`)."""
     def f(key, strip=True):
         v = (form.get(key) or [""])[0]
         return v.strip() if strip else v
@@ -13481,6 +14224,15 @@ def handle_relay_issue_api(iid, form):
     old, new, sid, raw_delay = f("old_id8").lower(), f("new_id8").lower(), f("old_sid").lower(), f("delay")
     if not claude_run.is_bg_id(old):
         return 400, {"ok": False, "msg": f"bad: 옛 세대 id 가 bg 꼴이 아니다 — {old[:40]!r}"}
+    try:
+        conn = tracker.connect()
+        try:
+            if tracker.driver_of_bg(conn, old) == driver.API:
+                return _relay_heir(conn, iid, old, form)
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        return 500, {"ok": False, "msg": f"저장소 오류: {e}"}
     if new and not claude_run.is_bg_id(new):
         return 400, {"ok": False, "msg": f"bad: 새 세대 id 가 bg 꼴이 아니다 — {new[:40]!r}"}
     if sid and sid[:8] != old:
@@ -13497,6 +14249,9 @@ def handle_relay_issue_api(iid, form):
         try:
             bound, _skipped = _relay_bound(conn, old)
             want = bound[0] if bound else 0
+            if iid and want and iid != want:            # 기록이 늦는 사이 팀으로 올라 번호가 바뀌었다
+                import teampromote      # 함수 안 — 올린 이슈에만 쓴다
+                iid = want if teampromote.promoted_to(conn, iid) == want else iid
             if iid != want:
                 why = (f"이 이어달리기의 주 이슈는 #{want} 다(받은 #{iid})" if want
                        else f"옛 세대 {old} 는 묶인 열린 이슈가 없다 — 0 으로 부른다(받은 #{iid})")
@@ -13506,7 +14261,8 @@ def handle_relay_issue_api(iid, form):
             if why:
                 # 담당 문턱(이슈 #2294 판 C 3.9) — 남이 담당인 팀 이슈에 이 PC 의 새 세대를 넣지 않는다.
                 return 409, {"ok": False, "msg": f"refused: {why}"}
-            return 200, {"ok": True, "lines": _relay_record(conn, iid, old, new, bound, stop=stop, delay=delay)}
+            with _RELAY_ONE:
+                return 200, {"ok": True, "lines": _relay_record(conn, iid, old, new, bound, stop=stop, delay=delay)}
         finally:
             conn.close()
     except sqlite3.Error as e:

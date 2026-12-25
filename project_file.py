@@ -19,6 +19,7 @@ import sqlite3
 
 import issue_file
 import issue_file_view
+import prompt_pieces
 import tracker
 import ui
 from config import OPS_SVC_BASE
@@ -176,7 +177,7 @@ def prompt_block(key, rows):
         return ""
     lines = "\n".join(
         f"- {issue_file_view.prompt_label(r)} ({_size_label(r['bytes'])}) → "
-        f"curl -s -o {_sq(r['name'])} "
+        f"{{wd_curl}} -s -o {prompt_pieces.protect(_sq(r['name']))} "
         f"'{OPS_SVC_BASE}/projects/{key}/file/{r['id']}'"
         for r in rows)
     return f'\n프로젝트 첨부 파일(참고자료 — 내려받아 확인하라):\n{lines}\n'

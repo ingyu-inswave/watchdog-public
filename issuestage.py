@@ -242,7 +242,7 @@ def _lead(x):
       wait_min · relaunch · asked(물음으로 세웠다)·ask_age · answer·dc·deferred(열린 결정, 모두 밀어 뒀나) · lstate(최신 요청)
       fail_word(「머지 실패 · 큐 N 까닭」, 없으면 "") · repair_rid(그 요청의 수리 세션이 일하는 중이면 그 큐 번호) · approved_rid · recv(보낸 사람) · tk·bcode·turn_word·turn_short·turn_min(사슬 갈래와 그
       시각에서 지난 분) · round_text(「띄울 차례 · n회차 끝남」) · round_old(7일 넘어 대기에 섰다) · blockers · tag_word · hold_text ·
-      stopped_text · quiet_resv(조용한 세션 뒤에 걸린 예약의 글) · waits_on(그 예약이 기다리는 대상) · pc_wait(그 이슈의 시험이나 머지 게이트가 기다리는 PC 자리의 글, 이슈 #20631) · manual · closed_text(「닫힘 n 전」) · layer"""
+      stopped_text · quiet_resv(조용한 세션 뒤에 걸린 예약의 글) · waits_on(그 예약이 기다리는 대상) · pc_wait(그 이슈의 시험이나 머지 게이트가 기다리는 PC 자리의 글, 이슈 #20631 — 줄이 켜졌으면 줄의 순번·까닭이나 도는 글, 이슈 #2669) · pc_run(그 글이 도는 시험의 것인가) · manual · closed_text(「닫힘 n 전」) · layer"""
     if x.get("pending"):
         return "", x.get("pending_text") or "", []
     problems = _problems(x)
@@ -257,7 +257,8 @@ def _lead(x):
         return "lim", x.get("wait_text") or "", []
     group = x.get("group")
     if x.get("pc_wait"):                   # 세션은 시험을 기다릴 뿐이라 무엇을 기다리나가 까닭, 하는 일은 덧말이다
-        return "wait", x["pc_wait"], [work_words(x.get("work_text"))] if group == "work" else []
+        mark = "work" if x.get("pc_run") else "wait"       # 줄이 켜졌으면 도는 시험도 여기로 온다(이슈 #2669)
+        return mark, x["pc_wait"], [work_words(x.get("work_text"))] if group == "work" else []
     if group == "work":
         w = x.get("work_text") or ""
         if x.get("quiet_resv"):             # 세션은 조용하고 남은 일은 예약뿐 — 무엇을 기다리나가 까닭, 조용한 시간은 덧말이다(이슈 #20537)

@@ -339,8 +339,11 @@ def test_팀을_떠난_콘솔의_팀_이슈는_까닭을_말한다(w, monkeypatc
     assert code == 409 and got["toast"] == "저장하지 못했다 — 팀 이슈는 고칠 수 없다. 아무것도 바꾸지 않았다"
 
 
-def test_다른_실행기의_신뢰는_여기서_안_잰다(w):
+def test_다른_PC_의_신뢰는_여기서_안_잰다(w, monkeypatch):
+    """그 PC 가 알려 온 것으로 본다(이슈 #20676)."""
     repos.bind(w, "nt", "other", "/no/such/remote")
+    monkeypatch.setattr(repos, "trusted", lambda *a: pytest.fail("이 PC 의 신뢰를 쟀다"))
+    monkeypatch.setattr(repos.mirror, "places", lambda pc: (frozenset({"/no/such/remote"}),) * 2)
     assert repos.launch_cwd(w, issue(w, "repo:nt"), executor_id="other") == "/no/such/remote"
 
 

@@ -337,6 +337,31 @@ def test_other_pc_session_locks_the_composer_with_the_reason():
     assert r["open"] == [False, False, False, 0, None]
 
 
+def test_typing_while_the_pc_drops_keeps_focus_and_files():
+    """쓰는 중에 그 PC 가 끊기면 글 칸은 읽기만 되고 초점을 쥔 채다(이슈 #20676) — 못 쓰는 칸은 초점을 잃어 다음 글쇠가 화면의 단축키로 간다. 붙여넣기는
+    안 붙고, 끊기기 앞에 연 파일 고르개로 고른 것은 남는다. 돌아오면 그대로 쓴다."""
+    r = _run("""var w = bootTalk(SRC), o = {}, ta = w.one.ta;
+      function away(stamp){ return tfrag(stamp, '', 'away').replace(' data-lock=', ' data-at-pc="w1" data-lock-why="안 닿는다" data-lock='); }
+      function shot(){ return [ta.disabled, ta.readOnly === true, ta.value]; }
+      w.reply(w.lastLoad(), 200, tfrag('s1')); await flush();
+      ta.value = '쓰던 글'; w.doc.activeElement = ta;
+      w.reply(w.lastLoad(), 200, away('s2')); await flush();
+      o.held = shot();
+      var ev = w.emit(ta, 'paste', {clipboardData: {files: [{name: 'a.png', type: 'image/png', size: 1}], getData: function(){ return ''; }}});
+      w.emit(ta, 'keydown', {key: 'Enter', ctrlKey: true});
+      o.sent = w.posts().length + w.xhrs.length;
+      w.doc.activeElement = null;
+      w.reply(w.lastLoad(), 200, away('s3')); await flush();
+      o.left = shot();
+      w.reply(w.lastLoad(), 200, tfrag('s4')); await flush();
+      o.open = shot();
+      w.emit(w.one.form, 'submit');
+      o.sent2 = [w.xhrs.length, w.xhrs[0].body.parts.filter(function(p){ return p[0] === 'img'; }).length];
+      return o;""")
+    assert r["held"] == r["left"] == [False, True, "쓰던 글"] and r["sent"] == 0
+    assert r["open"] == [False, False, "쓰던 글"] and r["sent2"] == [1, 0]
+
+
 def test_relay_confirm_holds_the_composer_and_stage_placeholder():
     """새 세션으로 넘어가기(이슈 #20300 판단 7·9) — 확인 칸이 선 동안(`scApi.relayConfirm`) 보내기는 POST 없이 확인 단추로 초점만 옮기고
     (`tkRelay.focusGo`), 보내기 단추는 `aria-disabled`·`tk-off`, 글 칸 안내는 확인 칸이 준 글이다. 걷히면 되돌린다. 넘기는 단계
@@ -1638,6 +1663,17 @@ def test_pin_failures_say_what_happened():
     assert r["retry"] == "token=tok&on=1"
     assert r["err"] == "report_problem없는 이슈다"
     assert r["undo"] == "report_problem되돌리지 못했다 — 쓰다 실패"
+
+
+def test_relaunch_sends_the_pc_the_button_named():
+    """「w1 에 다시 띄우기」는 그 이름을 폼에 싣고, 다른 PC 를 말하지 않은 단추는 칸을 만들지 않는다(이슈 #20676)."""
+    r = _menu_run("""var w = bootMenu({rounds: '1'}), o = w.one, out = {}, named = function(){ return o.launchf.children.map(function(x){ return x.name + '=' + x.value; }); };
+      w.reply(w.lastLoad(), 200, mfrag('s1', 'gone', 'next')); await flush(); o.root.tkMenu.sync();
+      press(w, {'data-act': 'relaunch'}); out.here = [o.rel.sel['.l'].textContent, named()];
+      w.fire(); w.reply(w.lastLoad(), 200, mfrag('s2', 'gone', 'next').replace('data-relaunch=', 'data-relaunch-pc="w1" data-relaunch=')); await flush(); o.root.tkMenu.sync();
+      w.tick(700); press(w, {'data-act': 'relaunch'}); out.w1 = [o.rel.sel['.l'].textContent, named(), o.sent.length];
+      return out;""")
+    assert r == {"here": ["다시 띄우기", []], "w1": ["w1 에 다시 띄우기", ["pc=w1"], 2]}
 
 
 def test_relaunch_submits_the_hidden_form_once_and_find_opens_the_page_search():

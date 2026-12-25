@@ -132,10 +132,14 @@ def test_a_short_turn_between_two_looks_is_recorded(api, monkeypatch):
 def test_cut_sees_a_turn_the_row_does_not_show_yet(api, monkeypatch, op):
     ar_helpers.set_knobs(monkeypatch, IDLE_POLL_SEC=30)
     id8, sid = start(api)
-    rest(api, id8)
     oc, ses = inside(sid)
-    oc.prompt(ses, "SLOW")
-    until(oc.active)
+    for _ in range(5):      # 앞 턴의 브랜치 가져오기가 끝나며 감독을 한 번 깨운다. 바쁠 때 그것이 늦어 새 턴을 보면 끊고 다시 한다
+        rest(api, id8)
+        oc.prompt(ses, "SLOW")
+        until(oc.active)
+        if api.session_row(id8)["status"] == "idle":
+            break
+        api.interrupt(id8)
     assert api.session_row(id8)["status"] == "idle"             # 감독이 아직 못 봤다
     ok, said = getattr(api, op)(id8)
     assert ok is True, said
@@ -637,3 +641,377 @@ def test_rows_are_logged_before_the_last_try(book, monkeypatch):
 def test_nothing_held_says_nothing(book, capsys):
     ar_super.Supervisor.close_box(ending(book[0]))
     assert capsys.readouterr().err == ""
+
+
+# ------------------------------------------------- 세션에 실을 글
+
+def text_file(sid, name):
+    return os.path.join(ar_box.load(sid).run, name)
+
+
+def read_text(sid, name):
+    with open(text_file(sid, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def turn(d, sid, text):
+    """글 하나를 넣고 턴 끝 손질까지 끝나기를 기다린다. 손질은 글을 적고 나서 브랜치를 가져온다."""
+    at = os.path.join(os.path.dirname(ar_box.load(sid).home), "fetched")
+    count = lambda: os.path.getsize(at) if os.path.exists(at) else 0       # noqa: E731
+    was = count()
+    d.send(ar_state.sock_path(sid), text)
+    until(lambda: count() > was, why="턴 끝 손질")
+
+
+def attach(id8, title):
+    conn = tracker.connect()
+    try:
+        iid = tracker.create(conn, title, size="M")
+        tracker.attach_session(conn, iid, id8, {"sid": "", "name": "x", "started": ""})
+        conn.commit()
+        return iid
+    finally:
+        conn.close()
+
+
+def test_the_texts_are_there_from_the_start_and_say_who_is_the_main_session(api):
+    id8, sid = start(api, "SLOW")                               # 첫 턴이 안 끝난 동안이다. 턴 끝 손질이 적은 것이 아니다
+    assert api.session_row(id8)["status"] == "busy"
+    assert read_text(sid, "main-session") == ar_state.read(sid)["oc"]
+    main, sub = read_text(sid, "rules-main.md"), read_text(sid, "rules-sub.md")
+    for text in (main, sub):
+        assert "관제소 팀 규칙" in text and "## 이 세션의 자리와 낱말" in text
+    assert "subagent 짧은 판" in sub and "subagent 짧은 판" not in main
+    assert "관제소 이슈에 붙어 있다" not in main
+
+
+def test_an_issue_attached_later_shows_up_after_the_turn_and_the_same_text_is_not_rewritten(api):
+    id8, sid = start(api)
+    rest(api, id8)
+    iid = attach(id8, "나중에 붙인 이슈")
+    turn(api, sid, "다음")
+    main = read_text(sid, "rules-main.md")
+    assert f"#{iid} [" in main and "나중에 붙인 이슈" in main and "관제소 이슈에 붙어 있다" in main
+    assert "나중에 붙인 이슈" not in read_text(sid, "rules-sub.md")
+    rest(api, id8)
+    was = {n: os.stat(text_file(sid, n)) for n in ("rules-main.md", "rules-sub.md")}
+    turn(api, sid, "또")
+    for name, st in was.items():
+        now = os.stat(text_file(sid, name))
+        assert (now.st_ino, now.st_mtime_ns) == (st.st_ino, st.st_mtime_ns), name
+
+
+def test_a_tracker_that_cannot_be_read_neither_stops_the_session_nor_drops_what_was_read(api, monkeypatch, tmp_path):
+    flag = tmp_path / "db_broken"
+    flag.write_text("x")
+    ar_helpers.set_knobs(monkeypatch, db_flag=str(flag))
+    id8, sid = start(api)
+    rest(api, id8)                                              # 띄울 때 못 읽어도 뜬다
+    assert "관제소 팀 규칙" in read_text(sid, "rules-main.md")
+    flag.unlink()
+    attach(id8, "읽어 둔 이슈")
+    turn(api, sid, "다음")
+    assert "읽어 둔 이슈" in read_text(sid, "rules-main.md")
+    rest(api, id8)
+    flag.write_text("x")
+    turn(api, sid, "또")                                        # 못 읽은 턴도 끝까지 간다
+    rest(api, id8)
+    assert "읽어 둔 이슈" in read_text(sid, "rules-main.md")
+    with open(ar_state.path(sid, ".log"), encoding="utf-8") as f:
+        assert "붙은 이슈를 못 읽었다" in f.read()
+
+
+def _bare_supervisor(tmp_path):
+    (tmp_path / "run").mkdir()
+    return types.SimpleNamespace(briefing=threading.Lock(), sid="abcdef12-0000-0000-0000-000000000000", linked=[],
+                                 box=types.SimpleNamespace(run=str(tmp_path / "run")))
+
+
+def test_a_locked_tracker_holds_the_turn_end_only_briefly(tmp_path, monkeypatch):
+    """잠긴 DB 를 `BUSY_TIMEOUT_SEC` 만큼 기다리면 띄울 때의 첫 글과 턴 끝의 브랜치 가져오기가 그만큼 늦는다."""
+    db = str(tmp_path / "locked.db")
+    holder = sqlite3.connect(db, isolation_level=None)          # 옛 저널 방식이라야 쓰는 쪽이 읽는 쪽을 막는다
+    holder.execute("CREATE TABLE t(x)")
+    holder.execute("BEGIN EXCLUSIVE")
+    monkeypatch.setattr(tracker, "DB_PATH", db)
+    me = _bare_supervisor(tmp_path)
+    try:
+        began = time.monotonic()
+        ar_super.Supervisor.brief(me)
+        took = time.monotonic() - began
+    finally:
+        holder.close()
+    assert ar_super.BRIEF_DB_SEC * 0.5 <= took < 8, took
+    assert os.path.exists(os.path.join(me.box.run, "rules-main.md"))
+
+
+def test_brief_never_raises_when_the_texts_cannot_be_built(tmp_path, monkeypatch):
+    import ar_rules
+
+    def broken(_linked):
+        raise OSError("규칙 파일이 없다")
+    monkeypatch.setattr(ar_rules, "texts", broken)
+    me = _bare_supervisor(tmp_path)
+    ar_super.Supervisor.brief(me)
+    assert os.listdir(me.box.run) == []
+
+
+# ------------------------------------------------- 턴 끝의 물음과 맥락의 크기(이슈 #20643)
+
+def with_db(fn):
+    conn = tracker.connect()
+    try:
+        got = fn(conn)
+        conn.commit()
+        return got
+    finally:
+        conn.close()
+
+
+def heard(sid):
+    """모델에게 간 감독의 말들 (갈래, 글)."""
+    oc, ses = inside(sid)
+    return [(m["metadata"]["watchdog"], m["text"]) for m in oc.messages(ses) if m["type"] == "synthetic" and "watchdog" in (m.get("metadata") or {})]
+
+
+def asking(api, title="물을 이슈", **cells):
+    """이슈에 붙어 쉬는 세션."""
+    id8, sid = start(api)
+    rest(api, id8)
+    iid = attach(id8, title)
+    for k, v in cells.items():
+        query(f"UPDATE issue SET {k}=? WHERE id=?", v, iid)
+    return id8, sid, iid
+
+
+def test_a_question_in_chat_is_sent_back_once_before_the_row_rests(api):
+    id8, sid, iid = asking(api)
+    seen = os.path.getsize(fetched := os.path.join(os.path.dirname(ar_box.load(sid).home), "fetched"))
+    ino = os.stat(api.rows(sid)).st_ino
+    api.send(ar_state.sock_path(sid), "NAG")                    # 되돌려도 또 묻는 모델
+    rest(api, id8)
+    (kind, text), = heard(sid)                                  # 처음 쉬는 것을 본 때에 벌써 되돌린 뒤다
+    assert kind == "ask" and f"issue-ask {iid} --short" in text and "/issue-ask" not in text and os.sep + "home" not in text
+    assert os.stat(api.rows(sid)).st_ino == ino, "정하기 전에 턴의 끝을 적어 파일을 다시 지었다"
+    last = turns(api, sid)[-1]
+    assert [e["text"] for e in last["entries"]][0] == "NAG" and last["end"] and len(turns(api, sid)) == 2
+    assert sum(e["t"] == "say" and "되돌렸다" in e["text"] for e in last["entries"]) == 1
+    assert "[watchdog]" not in open(api.rows(sid), encoding="utf-8").read()
+    until(lambda: os.path.getsize(fetched) == seen + 1, why="턴 끝 손질은 한 번이다")
+    api.send(ar_state.sock_path(sid), "NAG 또")                 # 새 사람 글에는 다시 한 번
+    rest(api, id8)
+    assert len(heard(sid)) == 2
+
+
+def test_an_open_card_covers_the_question(api):
+    id8, sid, iid = asking(api)
+    with_db(lambda c: tracker.add_decision(c, iid, title="어느 쪽", body="본문"))
+    turn(api, sid, "QUIZ")
+    rest(api, id8)
+    assert heard(sid) == []
+
+
+def test_a_closed_issue_is_told_to_register_one(api):
+    id8, sid, iid = asking(api, state="done")
+    turn(api, sid, "QUIZ")
+    (_, text), = heard(sid)
+    assert f"Issue #{iid} is already closed" in text and "--size S --body" in text and "--attach" not in text and "issue-ask" not in text
+
+
+@pytest.mark.parametrize("cells", [None, {"kind": "chat"}])
+def test_a_session_nobody_answers_by_card_is_left_alone(api, cells):
+    if cells is None:
+        id8, sid = start(api)
+        rest(api, id8)
+    else:
+        id8, sid, _ = asking(api, **cells)
+    turn(api, sid, "QUIZ")
+    rest(api, id8)
+    assert heard(sid) == []
+
+
+def test_a_tracker_that_cannot_be_read_ends_the_turn_as_usual(api, monkeypatch, tmp_path):
+    flag = tmp_path / "db_broken"
+    ar_helpers.set_knobs(monkeypatch, db_flag=str(flag))
+    id8, sid, _ = asking(api)
+    flag.write_text("x")
+    turn(api, sid, "QUIZ")
+    rest(api, id8)
+    assert heard(sid) == [] and turns(api, sid)[-1]["end"]
+
+
+def test_a_sent_back_session_is_not_stopped_by_the_idle_clock(api, monkeypatch):
+    """쉼 끄기가 짧아도 되돌린 턴을 다 돌고 나서 내려간다."""
+    ar_helpers.set_knobs(monkeypatch, idle=2)       # 첫 턴이 끝나고 글을 넣기까지는 살아 있어야 한다. 바쁘면 그 사이가 1초에 가깝다
+    id8, sid, _ = asking(api)
+    api.send(ar_state.sock_path(sid), "QUIZ")
+    until(lambda: (r := api.session_row(id8)) and not r["pid"], why="쉬어 내려간다")
+    last = turns(api, sid)[-1]
+    assert last["last_say"] == "끝났다" and last["end"]
+
+
+class Oc:
+    """글을 받는 손만 있는 서버."""
+
+    def __init__(self, error=None):
+        self.got, self.error = [], error
+
+    def note(self, _oc, text, metadata, *, resume):
+        assert self.saved, "적기 전에 말했다"
+        self.got.append((text, metadata, resume))
+        if self.error:
+            raise self.error
+        return "msg_new"
+
+
+def _sup(monkeypatch, tmp_path, oc, dialed=True, **s):
+    me = object.__new__(ar_super.Supervisor)
+    run = tmp_path / "run"
+    run.mkdir(exist_ok=True)
+
+    def client(_sec, on=lambda: None):
+        if dialed:
+            on()
+        return oc
+    me.__dict__.update(sid="abcdef12-0000-0000-0000-000000000000", oc="ses_1", s={"once": False, "model": "lab/ds", **s}, gate=threading.Lock(),
+                       mu=threading.RLock(), turns=3, closing=False, quit="", busy=True, quiet_ticks=2, pending=set(), posted=True, quiet_at=0.0,
+                       window=1000, cut_at=700, sized="", linked=[], client=client, saved=[], box=types.SimpleNamespace(run=str(run)))
+    me.save = lambda **cells: me.saved.append(cells)
+    monkeypatch.setattr(ar_super.ar_rules, "unasked", lambda *a: "[watchdog] Post it")
+    monkeypatch.setattr(ar_super, "_ro", contextlib.nullcontext)
+    oc.saved = me.saved
+    return me
+
+
+def _msgs(outcome="succeeded", **answer):
+    t = {"created": 1_700_000_000_000}
+    return [{"id": "u1", "type": "user", "text": "해 줘", "time": t},
+            {"id": "a1", "type": "assistant", "content": [{"type": "text", "text": "할까요?"}], "time": t, **answer},
+            {"id": "i1", "type": "idle", "outcome": outcome, "time": t}]
+
+
+def test_send_back_marks_the_human_message_before_it_speaks(monkeypatch, tmp_path):
+    oc = Oc()
+    me = _sup(monkeypatch, tmp_path, oc)
+    assert me.send_back(_msgs(), 3) is True
+    assert oc.got == [("[watchdog] Post it", {"watchdog": "ask"}, True)] and me.saved == [{"asked_back": "u1"}]
+    assert me.pending == {"msg_new"} and me.quiet_ticks == 0 and me.busy and not me.gate.locked()
+    assert me.send_back(_msgs(), 4) is False
+    again = _sup(monkeypatch, tmp_path, oc, asked_back="u1")    # 이어 띄운 감독
+    assert again.send_back(_msgs(), 3) is False and len(oc.got) == 1
+
+
+@pytest.mark.parametrize("what", ["interrupted", "failed", "cut", "once", "gate", "closing", "newer", "unsaved"])
+def test_send_back_stays_out_of_the_way(monkeypatch, tmp_path, what):
+    oc = Oc()
+    me = _sup(monkeypatch, tmp_path, oc, once=what == "once")
+    messages, turns_ = _msgs(what if what in ("interrupted", "failed") else "succeeded"), 3
+    if what == "cut":
+        messages.pop()
+    elif what == "gate":
+        me.gate.acquire()                                       # 글이 들어오거나 사람이 끊는 중이다
+    elif what == "closing":
+        me.closing = True
+    elif what == "newer":
+        turns_ = 2
+    elif what == "unsaved":
+        me.save = lambda **_: (_ for _ in ()).throw(OSError("디스크가 찼다"))
+    assert me.send_back(messages, turns_) is False
+    assert oc.got == [] and me.gate.locked() == (what == "gate")
+
+
+def test_send_back_that_may_have_landed_waits_and_never_repeats(monkeypatch, tmp_path):
+    oc = Oc(ar_oc.OcError(0, "시한을 넘겼다"))
+    me = _sup(monkeypatch, tmp_path, oc)
+    assert me.send_back(_msgs(), 3) is True and me.quiet_ticks == 0 and me.pending == set()
+    assert me.send_back(_msgs(), 3) is False and len(oc.got) == 1
+    for refused in (_sup(monkeypatch, tmp_path, Oc(ar_oc.OcError(404, "없다"))), _sup(monkeypatch, tmp_path, Oc(ar_oc.OcError(0, "닿지 못했다")), dialed=False)):
+        assert refused.send_back(_msgs(), 3) is False
+
+
+def test_measure_speaks_once_until_the_size_falls_below_the_line(monkeypatch, tmp_path):
+    oc = Oc()
+    me = _sup(monkeypatch, tmp_path, oc)
+    me.can_relay = lambda: True
+
+    def at(n, running=True):
+        me.measure(_msgs(tokens={"input": n, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}), running)
+        return len(oc.got)
+    assert at(699) == 0
+    assert at(700, running=False) == 0                          # 쉬는 세션은 깨우지 않는다. 다음 턴에 말한다
+    assert at(700) == 1 and at(900) == 1
+    text, meta, resume = oc.got[0]
+    assert "700 tokens" in text and "HANDOFF.md" in text and "`handoff-relay`" in text and meta == {"watchdog": "ctx"} and resume is False
+    assert at(100, running=False) == 1 and at(800) == 2         # 대화를 줄인 뒤 다시 넘었다
+    assert me.saved == [{"ctx_told": True}, {"ctx_told": False}, {"ctx_told": True}]
+    assert json.loads((tmp_path / "run" / "ctx.json").read_text()) == {
+        "session": me.sid, "model": "lab/ds", "turns": 1, "used": 800, "limit": 1000, "cut": 700}
+
+
+@pytest.mark.parametrize("heir, sizes, want", [
+    ((), [800], "handoff-relay"),                                       # 처음 띄운 세션은 한 번 넘겨 볼 수 있다
+    (("old", "feat", "c0"), [800], "wrap up"),
+    (("old", "feat", "c0"), [None, 800, 900], "wrap up"),               # 토큰을 안 준 답은 첫 답으로 세지 않는다
+    (("old", "feat", "c0"), [699, 800], "handoff-relay"),
+    (("old", "feat", "c0"), [800, 300, 900], "handoff-relay")])
+def test_an_heir_that_was_never_under_the_line_is_told_to_wrap_up(monkeypatch, tmp_path, heir, sizes, want):
+    oc = Oc()
+    me = _sup(monkeypatch, tmp_path, oc, heir_of=list(heir))
+    me.can_relay = lambda: True
+    messages = [{"id": f"a{n}", "type": "assistant", "content": [], "time": {"created": n}, **({} if size is None else {"tokens": {"input": size}})}
+                for n, size in enumerate(sizes)]
+    me.measure(messages, True)
+    (text, _meta, _resume), = oc.got
+    assert [w for w in ("handoff-relay", "wrap up") if w in text] == [want]
+
+
+@pytest.mark.parametrize("on, default, given, want", [
+    ("api", "claude", {}, True), ("both", "api", {}, True), ("both", "claude", {}, False), ("claude", "api", {}, False),
+    ("api", "claude", {"once": True}, False), ("api", "claude", {"kind": "chat"}, False), ("api", "claude", {"state": "done"}, False),
+    ("api", "claude", {"origin": "commit"}, False), ("api", "claude", {"broken": True}, False)])
+def test_relay_is_advised_only_when_the_console_would_start_an_api_session(api, monkeypatch, tmp_path, on, default, given, want):
+    """새 세션이 Claude 로 뜨는 관제소는 `handoff-relay` 를 거절한다. 권하면 선을 넘은 맥락으로 헤맨다."""
+    import defaults
+    oc = Oc()
+    me = _sup(monkeypatch, tmp_path, oc, once=given.get("once", False))
+    monkeypatch.setattr(ar_super, "_ro", lambda: contextlib.closing(tracker.connect_ro()))
+
+    def seed(c):
+        defaults.put(c, "driver.on", on)
+        defaults.put(c, "driver.default", default)
+        iid = tracker.create(c, "일", size="M")
+        tracker.attach_session(c, iid, me.sid[:8], {"sid": "", "name": "x", "started": ""})
+        c.execute("UPDATE issue SET kind=?, state=? WHERE id=?", (given.get("kind", "normal"), given.get("state", "doing"), iid))
+        c.execute("UPDATE issue_session SET origin=? WHERE issue_id=?", (given.get("origin", "attach"), iid))
+    with_db(seed)
+    if given.get("broken"):
+        monkeypatch.setattr(ar_super.ar_rules, "issues", lambda *a: 1 / 0)
+    me.measure(_msgs(tokens={"input": 800, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}), True)
+    (text, _meta, _resume), = oc.got
+    assert ("handoff-relay" in text, "wrap up" in text) == (want, not want)
+
+
+def test_measure_without_a_window_says_unknown_and_never_speaks(monkeypatch, tmp_path):
+    oc = Oc()
+    me = _sup(monkeypatch, tmp_path, oc)
+    me.window = me.cut_at = 0
+    me.measure(_msgs(tokens={"input": 10 ** 7}), True)
+    got = json.loads((tmp_path / "run" / "ctx.json").read_text())
+    assert got["used"] == 10 ** 7 and got["limit"] is got["cut"] is None and oc.got == []
+
+
+def test_the_line_follows_the_setting_and_a_session_without_an_issue_wraps_up(api, tmp_path, monkeypatch):
+    import defaults
+    site = tmp_path / "site.toml"
+    site.write_text(ar_helpers.SITE + "context = 1000\n", encoding="utf-8")
+    with_db(lambda c: defaults.put(c, "launch.ctx_max", "50"))
+    id8, sid = start(api, "TOK 600 SHELL")
+    rest(api, id8)
+    assert json.loads(read_text(sid, "ctx.json"))["cut"] == 500 and ar_state.read(sid)["ctx_pct"] == 50
+    n = len(turns(api, sid))
+    api.send(ar_state.sock_path(sid), "TOK 700 SHELL")
+    rest(api, id8)
+    assert len(turns(api, sid)) == n + 1
+    (kind, text), = heard(sid)
+    assert kind == "ctx" and "500 token line" in text and "wrap up" in text and "handoff-relay" not in text
+    assert ar_state.read(sid)["ctx_told"] is True

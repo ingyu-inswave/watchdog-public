@@ -19,6 +19,7 @@ import config
 import gate_stages
 import merge_band
 import merge_worker
+import linewords
 import pcwait
 import statusline_merge
 import ui
@@ -276,17 +277,19 @@ def _holders_html(wait):
     return f'<p class="meta">지금 {ui.esc(wait["pc"])} 를 쓰는 실행: {", ".join(seen)}</p>' if seen else ""
 
 
-def batch_html(lane_ans, now, wait=None):
+def batch_html(lane_ans, now, wait=None, said=""):
     """「<배치 게이트> — push 전 시험」 단계(판단 14, §9-6) — 마지막 회차 판정·레인·겹침 메모·최근 8회·다음 시각.
     `merge.lane` 답에 `gate` 가 없는 저장소는 빈 글. `wait` 는 그 게이트가 기다리는 PC 자리(`pcwait.batch_of`, 이슈 #20631) — 있으면
-    `running_since` 가 비어도(push 회차가 띄운 게이트) 도는 중이다."""
+    `running_since` 가 비어도(push 회차가 띄운 게이트) 도는 중이다. `said` 는 시험 줄의 글(`linewords.gate_cell`, 줄 표 배치 칸과 같다)."""
     gate = (lane_ans or {}).get("gate")
     if not gate:
         return ""
     runs = gate.get("runs") or []
     last = gate.get("last") or None
     r = runs[-1] if runs else None
-    if wait:
+    if said:
+        kind, value = "" if said == linewords.UNREAD else "run", said
+    elif wait:
         kind, value = "run", pcwait.doing(wait)
     elif gate.get("running_since"):
         kind, value = "run", f"{codestage.when_long(gate['running_since'], now)}부터 도는 중"
@@ -356,11 +359,12 @@ def out_html(key, push_how, pending, push_next, hooks, now, pending_err=""):
 
 
 def steps_html(key, spec, *, normal, band, hosts, lane_ans, pending, push_next, hooks, load, now, pace="",
-               normal_text="", push_how="", pending_err="", batch_wait=None):
+               normal_text="", push_how="", pending_err="", batch_wait=None,
+               batch_said=""):
     """줄 판 단계 목록 — 장비 · 머지 게이트 · 배치 게이트 · push/머지 뒤."""
     return ('<ol class="mq-steps">' + machine_html(key, hosts, band, load, now, pace=pace)
             + gate_html(key, spec, normal, band, hosts, lane_ans, now, normal_text=normal_text, pace=pace)
-            + batch_html(lane_ans, now, batch_wait) + out_html(key, push_how, pending, push_next, hooks, now, pending_err) + "</ol>")
+            + batch_html(lane_ans, now, batch_wait, batch_said) + out_html(key, push_how, pending, push_next, hooks, now, pending_err) + "</ol>")
 
 
 def before_html(label, *, halted, band, host, pace, merged_id):

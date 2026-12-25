@@ -85,7 +85,7 @@ SID = "0f0e0d0c-1111-4222-8333-944455556666"
 # 옛 개인 settings.json 의 배치(판 B Task 0 실측 표) — (이벤트, matcher, 스크립트, 인자, timeout, asyncRewake).
 # 플러그인은 이 줄들을 그대로 싣는다. 판 C 가 settings.json 의 같은 줄을 빼므로 여기가 정본이 된다.
 SETTINGS_LAYOUT = sorted([
-    ("SessionStart", None, "session-issue-context.py", "", 5, False),
+    ("SessionStart", None, "session-issue-context.py", "2", 5, False),       # 멈춤 문의 판 번호(이슈 #20676)
     ("SessionStart", None, "code-inbox.py", "", 5, False),
     ("CwdChanged", None, "code-inbox.py", "", 5, False),
     ("PostToolUse", None, "code-inbox-gate.sh", "", 5, False),
@@ -96,8 +96,8 @@ SETTINGS_LAYOUT = sorted([
     # 이슈 #1992 — 옛 settings.json 에는 없던 두 줄(권한 요청 폰 답, heredoc 안 `$$(` 막기)
     ("PreToolUse", "Bash", "heredoc-dollar-guard.py", "", 5, False),
     ("PermissionRequest", None, "perm-ask.py", "", 259260, False),
-    # 이슈 #2112 판 2 — 멈춤 문(매처 없음: 서브에이전트·모든 도구)
-    ("PreToolUse", None, "session-stop-gate.sh", "", 5, False),
+    # 이슈 #2112 판 2 — 멈춤 문(매처 없음: 서브에이전트·모든 도구). 작업 허가를 기다리는 자리라 시한이 사흘이다(이슈 #20676)
+    ("PreToolUse", None, "session-stop-gate.sh", "", 259200, False),
     # 이슈 #2294 판 D — 팀 규칙 한 겹(새 세션·/clear·압축 뒤, subagent)
     ("SessionStart", "startup|clear|compact", "team-rules.py", "", 5, False),
     ("SubagentStart", None, "team-rules.py", "", 5, False),

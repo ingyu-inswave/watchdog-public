@@ -75,8 +75,11 @@ def decide(hits):
 
 
 def launch_word(r):
-    """멈춤 행의 띄우는 동작 이름 — 머리 줄과 같은 말이다(`diagnose._fix_launch`). 돈 회차가 있으면 「다시 띄우기」, 없으면 「띄우기」."""
-    return flow.ACTION_LABEL["relaunch" if r.get("rerun") or (r.get("stall") or "none") != "none" else "launch"]
+    """멈춤 행의 띄우는 동작 이름 — 머리 줄과 같은 말이다(`diagnose._fix_launch`). 돈 회차가 있으면 「다시 띄우기」, 없으면 「띄우기」. 다른 PC 에
+    뜰 이슈면 「w1 에 다시 띄우기」이고, 못 띄우면 그 말이다(이슈 #20676, `flow.attach_launch`)."""
+    import issues               # 함수 안 — issues 가 next_view 를 거쳐 이 모듈을 싣는다
+    word = flow.ACTION_LABEL["relaunch" if r.get("rerun") or (r.get("stall") or "none") != "none" else "launch"]
+    return r.get("launch_shut") or issues.at_pc(word, r.get("launch_pc") or "")
 
 
 def _action(h):

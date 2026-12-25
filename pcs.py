@@ -27,10 +27,12 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 
 import boxstat
 import config
 import heavyline
+import mirror
 import pcagent
 import pcperf
 import pcwait
@@ -316,7 +318,7 @@ def full_runs_recent(conn, issue_id, repo, now):
     return out
 
 
-FORM_OPS = ("add", "update", "delete", "off", "on")
+FORM_OPS = ("add", "update", "delete", "off", "on", "check")
 FORM_BACKS = {"/settings": "/settings#sec-pc", "/infra/pc": "/infra/pc"}     # `pc_view.BACKS` 와 같다 — 폼의 `back` 칸이 열쇠
 _BACK_DEFAULT = "/settings#sec-pc"
 
@@ -354,6 +356,8 @@ def _write(op, flat, conn, by, now):
         return 200, None
     if op == "on":
         set_on(conn, name, now)
+        return 200, None
+    if op == "check":                       # 적는 것이 없다 — 점검은 `handle_form` 이 띄운다
         return 200, None
     if op == "off":
         text = flat.get("for", "")
@@ -394,7 +398,8 @@ def _dispatch(op, form, by, now):
 def handle_form(op, form, *, by, now):
     """`POST /settings/pc/<op>` → `(303, 돌아갈 곳)` · `(400, 까닭)` · `(404, 까닭)`. `form` 은 `parse_qs(keep_blank_values=True)` 사전.
 
-    `back` 칸이 `FORM_BACKS` 의 열쇠면 그 값으로, 아니면 `/settings#sec-pc` 로 돌아간다(열린 리다이렉트 없음)."""
+    `back` 칸이 `FORM_BACKS` 의 열쇠면 그 값으로, 아니면 `/settings#sec-pc` 로 돌아간다(열린 리다이렉트 없음). 더하기·고치기·점검은 그 PC 의
+    점검을 띄우고 결과 칸이 서는 `/settings?pcck=<이름>#sec-pc` 로 간다."""
     if op not in FORM_OPS:
         return 404, f"모르는 동작: {op}"
     code, res = _dispatch(op, form, by, now)
@@ -402,6 +407,10 @@ def handle_form(op, form, *, by, now):
         return code, res
     flat = _flat(form)
     back = flat.get("back", "")
+    if op in ("add", "update", "check"):        # 저장한 그 자리에서 점검 결과를 본다(이슈 #20730)
+        import pccheck                          # 함수 안 — pccheck 가 이 모듈을 부른다
+        pccheck.KEEPER.kick(flat["name"])
+        return 303, f"/settings?pcck={urllib.parse.quote(flat['name'], safe='')}#sec-pc"
     if not isinstance(back, str):
         return 303, _BACK_DEFAULT
     if back == "/infra/pc" and op in ("off", "on"):
@@ -743,7 +752,7 @@ def _api_full_ask(flat, session, now):
 
 
 def handle_api(action, form, session, *, now):
-    """`POST /api/pcs/<동작>` → `(코드, 사전)`. `list`(`root` 를 주면 그 저장소 키도, `merge_soon` 은 머지 몫으로 비워 둘 때인가, `batch_wait` 는 배치가 자리를 기다리는 초, 실행마다 `yields` 는 머지 게이트에 비켜 줄 실행인가) · `off`(`name`·`for`) · `on`(`name`) ·
+    """`POST /api/pcs/<동작>` → `(코드, 사전)`. `list`(`root` 를 주면 그 저장소 키도, `goes=1` 이면 저장소마다 갈 일도 — `pcgoes.look`, `merge_soon` 은 머지 몫으로 비워 둘 때인가, `batch_wait` 는 배치가 자리를 기다리는 초, 실행마다 `yields` 는 머지 게이트에 비켜 줄 실행인가) · `off`(`name`·`for`) · `on`(`name`) ·
     `run-begin`(`repo`|`root`·`kind`·`caller`·`label`·`sha`·`issue`·`same`) · `run-update`(`id`·고칠 칸) · `run-fix`(`id` — 이제 코드를 읽는다, 답의 `riders` 는 맨 수, `run_fix`) · `full-ask`(`root`·`why`·`issue`, 답은 `_api_full_ask`) · `run-turn`(`id`·`tower`·`remote`·
     `skip`·`unread` — 한 줄의 차례, `run_turn`. 줄이 꺼졌으면 `off` 가 참이고 부른 쪽은 옛 방식으로 돈다). `list` 의 `line` 은 한 줄이 켜졌나(설정 `line.on`). 거절 400·없는 이름·행 404·모르는 동작 404.
 
@@ -763,8 +772,16 @@ def handle_api(action, form, session, *, now):
             conn.close()
         for r in runs:
             r["yields"] = keep and r["caller"] != "merge" and not r["line"] and can_use_tower(r["repo"], r["kind"])
-        return 200, {"ts": int(now), "pcs": current_board(now), "runs": runs, "merge_soon": keep, "batch_wait": wait,
-                     "line": line, "repo": repo_key_at(root) if isinstance(root, str) else ""}
+        shown = current_board(now)
+        out = {"ts": int(now), "pcs": shown, "runs": runs, "merge_soon": keep, "batch_wait": wait,
+               "line": line, "repo": repo_key_at(root) if isinstance(root, str) else ""}
+        if flat.get("goes") == "1":                 # 청할 때만 — `pc-run` 이 몇 초마다 부르는 길이다
+            import pcgoes
+            try:
+                out["goes"] = pcgoes.look(shown, now)
+            except Exception:  # noqa: BLE001 — 곁들이는 값이다. 목록은 나간다
+                traceback.print_exc()
+        return 200, out
     if action in ("run-begin", "run-update", "run-fix", "run-turn", "full-ask"):
         flat = _flat(form)
         try:
@@ -1072,12 +1089,33 @@ def alerting(p):
     return "off" not in codes and "unseen" not in codes
 
 
-def board(rows, states, now, busy=None, runs=None, busy_load=0):
+def session_pcs(rows):
+    """세션이 뜰 수 있는 PC 의 이름들 — 이 머신과, 작업자로 이어진 적이 있는 PC(거울 폴더가 있다, 이슈 #20676). 지금 끊겨 있어도 든다.
+    「세션까지」로 저장한 것만으로는 안 된다: 이어지기 전에는 아무 세션도 그 PC 에 안 뜬다(이슈 #20730). 거울을 못 읽으면 이 머신만이다."""
+    try:
+        linked = set(mirror.pcs()) - {mirror.LOOP}
+    except OSError:
+        linked = set()
+    return {r["name"] for r in rows if r["ssh"] == "local" or r["name"] in linked}
+
+
+def tower_sample(board_rows):
+    """관제소 PC 의 표본 — 등록부의 `local` 행 것, 등록하지 않았으면 여기서 잰다(작업 PC 만 등록한 관제소가 그렇다). 못 재면 None."""
+    for p in board_rows:
+        if p["ssh"] == "local":
+            return p.get("sample")
+    try:
+        return local_sample(boxstat.SAMPLER.view(), pcagent.stat())
+    except Exception:  # noqa: BLE001 — 까닭 한 줄의 재료다. 못 재면 그 줄이 빠질 뿐이다
+        return None
+
+
+def board(rows, states, now, busy=None, runs=None, busy_load=0, session_up=()):
     """등록 행마다 판정을 붙인 목록(차례는 `rows` 그대로) — 화면·알림·발사 고르기가 같이 읽는다.
     `runs`(`live_runs` 행들)를 주면 `busy` 는 그 PC 의 `state == "running"` 행 수이고 항목에 `"runs"`(그 도는 행들)가 붙는다 —
     `queued` 는 아직 PC 에 안 올라가 자리를 안 쓴다. 안 주면 `busy` 는 `{이름: 지금 도는 일 수}` 그대로(없으면 0)이고 `"runs"` 는 빈 목록.
     `"waits"` 는 그 PC 의 자리를 기다리는 행들(`pcwait.waits`, 이슈 #20631)이다.
-    `crowded` 는 바쁜 PC 인가다(`crowded`, 문턱 `busy_load` % — 안 주면 늘 거짓).
+    `crowded` 는 바쁜 PC 인가다(`crowded`, 문턱 `busy_load` % — 안 주면 늘 거짓). `session_up` 은 세션이 뜰 수 있는 PC 인가다(`session_pcs`).
     `at` 은 그 PC 를 마지막으로 부른 벽시계 시각(안 쟀으면 None) — 닿지 않은 PC 도 언제 쟀는지 화면이 말한다(K1)."""
     out = []
     waiting = [{k: v for k, v in w.items() if k != "holders"} for w in pcwait.waits(runs or (), now)]
@@ -1089,7 +1127,7 @@ def board(rows, states, now, busy=None, runs=None, busy_load=0):
         out.append({**row, "takes": not why, "reasons": why, "reach": bool(st) and st["kind"] == "ok",
                     "kind": st["kind"] if st else None, "err": st["err"] if st else "", "at": st.get("at") if st else None,
                     "last_ok_at": st.get("last_ok_at") if st else None, "sample": st.get("sample") if st else None,
-                    "crowded": crowded(st.get("sample") if st else None, busy_load),
+                    "crowded": crowded(st.get("sample") if st else None, busy_load), "session_up": row["name"] in session_up,
                     "busy": taken, "runs": running, "waits": [w for w in waiting if w["pc"] == row["name"]], "free": 0 if why else max(0, row["slots"] - taken)})
     return out
 
@@ -1336,7 +1374,7 @@ class Sampler:
                         self._rest[n] = now + BACKOFF_S
         wall = self._wall()
         runs = self._runs_fn(wall) if self._runs_fn else None
-        write_state(self._state_path or config.PCS_STATE_PATH, board(rows, new, wall, runs=runs), wall)
+        write_state(self._state_path or config.PCS_STATE_PATH, board(rows, new, wall, runs=runs, session_up=session_pcs(rows)), wall)
 
     def fast(self, now):
         """빠른 회차 — 때가 된 PC 를 띄우기만 하고 답을 기다리지 않는다. → 다음에 볼 때까지 초, 보는 이가 없으면 None."""
@@ -1420,7 +1458,8 @@ SAMPLER = Sampler(rows_fn=rows_from_db, runs_fn=runs_from_db)     # 스레드를
 def current_board(now=None):
     """지금 등록 행 + 표본 상태로 낸 판정 목록 — 콘솔 화면·API 가 읽는다."""
     now = time.time() if now is None else now
-    return board(rows_from_db(), SAMPLER.view(), now, runs=runs_from_db(now), busy_load=_setting("pc.busy_load"))
+    rows = rows_from_db()
+    return board(rows, SAMPLER.view(), now, runs=runs_from_db(now), busy_load=_setting("pc.busy_load"), session_up=session_pcs(rows))
 
 
 def _setting(key):
@@ -1499,10 +1538,19 @@ def start_thread():
 
 # ── `bin/pc` 의 글 — 목록 줄과 `check` 보고(순수 함수, 이 머신 일은 `bin/pc` 몫) ───────────────────
 
-_JOBS_TEXT = {"run": "무거운 실행만", "session": "세션까지"}
+SESSION_NOT_YET = "「세션까지」는 아직 안 된다"
+CHECK_SESSION_NOTE = ("· 세션은 아직 이 PC 에 안 뜬다 — claude · 토큰 파일 · ANTHROPIC_API_KEY · 관제소 API 는 세션이 뜨게 될 때 필요하다. "
+                      "무거운 실행은 이 넷 없이도 받는다")
 _DISK_FREE_MIN = 20 << 30       # 홈 디스크 여유 하한 — 이 밑이면 `check` 가 ✘
 _AGENT_DIR = "~/.local/share/watchdog-pc"
 _TOKEN_FILE = "~/.config/watchdog/claude-token"
+
+
+def jobs_text(p):
+    """보드 항목의 「받는 일」 글 — `bin/pc`·발사문·PC 카드가 같은 말을 한다. 「세션까지」로 저장했어도 세션이 뜰 수 없는 PC 면 그렇다고 적는다."""
+    if p.get("jobs") != "session":
+        return "무거운 실행만"
+    return "세션까지" if p.get("session_up") else f"무거운 실행만({SESSION_NOT_YET})"
 
 
 def suggest_slots(nproc, mem_total):
@@ -1517,7 +1565,7 @@ def list_lines(board, now):
     taking = [p for p in board if p["takes"]]
     out = [f"PC {len(board)}대 — 일을 받는 PC {len(taking)} · 빈 자리 {sum(p['free'] for p in taking)}"]
     for p in board:
-        jobs = _JOBS_TEXT.get(p["jobs"], p["jobs"])
+        jobs = jobs_text(p)
         if not p["takes"]:
             out.append(f"{p['name']}  안 받는다 — {' · '.join(r['text'] for r in p['reasons'])}  {jobs}")
             continue
@@ -1559,7 +1607,7 @@ def prompt_section(board, kinds, now):
         load = (p.get("sample") or {}).get("load15_core")
         if load is not None:
             parts.append(f"부하 {load:.2f}/코어")
-        parts.append(_JOBS_TEXT.get(p.get("jobs"), p.get("jobs")))
+        parts.append(jobs_text(p))
         out.append(f"- {p['name']} — " + " · ".join(parts))
     if not taking:
         out.append("지금 일을 받는 PC 가 없다 — 무거운 실행은 이 자리에서 돈다")
@@ -1698,16 +1746,19 @@ def check_report(row, reply, probe, *, key_path, pub_key, wd_dir, console_url):
     """`bin/pc check` 의 보고 → `(줄들, 모두 ✔ 인가)`. 순수 — ssh·파일은 부른 쪽이 이미 했다.
 
     `reply` 는 `call(…, ["stat"])` 의 답(`reply.data` 는 `pcagent.stat` 원본), `probe` 는 `probe` 동사의 답 사전이거나
-    못 받았으면 None. 줄 머리는 `✔ `·`✘ `·`  $ `(사람이 칠 명령). 맡길 일이 `session` 이면 세션 몫 점검이 더해진다."""
+    못 받았으면 None. 줄 머리는 `✔ `·`✘ `·`  $ `(사람이 칠 명령)·`  → `(고치는 법)이고, ✘ 마다 그 아래에 둘 가운데 하나가 있다. 맡길 일이
+    `session` 이면 세션 몫 점검이 더해진다."""
     lines, bad = [], []
     target = row["ssh"]
 
     def ok(text):
         lines.append(f"✔ {text}")
 
-    def no(text):
+    def no(text, fix=""):
         lines.append(f"✘ {text}")
         bad.append(text)
+        if fix:
+            lines.append(f"  → {fix}")
 
     if target == "local":
         ok("이 머신이다 — ssh 를 쓰지 않는다")
@@ -1750,16 +1801,17 @@ def check_report(row, reply, probe, *, key_path, pub_key, wd_dir, console_url):
         if _scp_line(target, wd_dir) not in lines:
             lines.append(_scp_line(target, wd_dir))
     if probe is None:
-        no("probe 답을 못 받았다")
+        no("probe 답을 못 받았다", f"bin/pc check {row['name']} 을 다시 돌린다 — 되풀이되면 PC 쪽 프로그램을 다시 복사한다(docs/deploy.md 「PC 등록」)")
     else:
         if probe.get("python_ok"):
             ok(f"Python {probe.get('python')}")
         else:
-            no(f"Python 3.11 이상이 필요하다 — 지금 {probe.get('python') or '모름'}")
+            no(f"Python 3.11 이상이 필요하다 — 지금 {probe.get('python') or '모름'}",
+               "그 PC 의 python3 이 3.11 이상이 되게 깐다 — 관제소는 python3 으로 부른다")
         if probe.get("git"):
             ok("git")
         else:
-            no("git 이 없다")
+            no("git 이 없다", "그 PC 에 git 을 깐다 — Debian·Ubuntu 는 sudo apt install git")
         if probe.get("user_manager"):
             ok("사용자 매니저")
         else:                                        # 받는 일과 상관없이 — 실행은 모두 사용자 유닛으로 돈다
@@ -1768,9 +1820,10 @@ def check_report(row, reply, probe, *, key_path, pub_key, wd_dir, console_url):
             lines.append(f"  $ sudo loginctl enable-linger {user}")
     free = s.get("home_free")
     if free is None:
-        no("홈 디스크 여유를 못 읽었다")
+        no("홈 디스크 여유를 못 읽었다", "그 PC 에서 df -h ~ 가 답하는지 본다")
     elif free < _DISK_FREE_MIN:
-        no(f"홈 디스크 여유가 모자라다 — {free / (1 << 30):.0f} GiB (20 GiB 이상 필요)")
+        no(f"홈 디스크 여유가 모자라다 — {free / (1 << 30):.0f} GiB (20 GiB 이상 필요)",
+           "그 PC 에서 큰 것을 찾아 비운다 — du -xh --max-depth=2 ~ | sort -h | tail")
     else:
         ok(f"홈 디스크 여유 {free / (1 << 30):.0f} GiB")
     if s.get("nproc") and s.get("mem_total"):
@@ -1778,6 +1831,9 @@ def check_report(row, reply, probe, *, key_path, pub_key, wd_dir, console_url):
         ok(f"제안 자리 수 {want}" + (f" (등록은 {row['slots']})" if want != row["slots"] else ""))
     else:
         ok("제안 자리 수 — 코어·메모리를 못 읽어 못 낸다")
+    if target != "local" and int(row["slots"]) == 1:
+        lines.append("· 실행 자리가 1 이면 머지 게이트 몫뿐이라 세션과 배치가 부른 것은 안 온다 — 2 이상으로 올린다"
+                     "(설정 「무거운 시험을 한 줄로 세우기」가 켜져 있으면 상관없다)")
     if row.get("only_on_power"):
         if s.get("mains") is True:
             ok("지금 전원에 꽂혀 있다")
@@ -1791,29 +1847,36 @@ def check_report(row, reply, probe, *, key_path, pub_key, wd_dir, console_url):
             no(f"사내망 밖이다({row['only_on_net']}) — 주소 {', '.join(s.get('addrs') or []) or '없음'}")
             lines.append("  → 사내망에 붙인다 — 늘 받게 하려면 설정 › PC 에서 사내망 대역을 비운다")
     if row["jobs"] == "session" and probe is not None:
+        if not row.get("session_up"):
+            lines.append(CHECK_SESSION_NOTE)
         if probe.get("claude"):
             ok(f"claude {probe['claude']}")
         else:
-            no("claude 실행 파일이 없다")
+            no("claude 실행 파일이 없다", "그 PC 에 Claude Code 를 깐다 — ssh 로 들어가 claude --version 이 답하면 된 것이다")
         tok = probe.get("token") or {}
         if not tok.get("exists"):
-            no(f"토큰 파일이 없다 — 사람이 `claude setup-token` 으로 만든 값을 {_TOKEN_FILE} 에 둔다")
+            no(f"토큰 파일이 없다({_TOKEN_FILE})",
+               "그 PC 에서 사람이 claude setup-token 으로 만든 값을 그 파일에 적고 chmod 600 한다")
         elif tok.get("mode") != "0600":
             no(f"토큰 파일 권한이 {tok.get('mode')} 이다")
             lines.append(f"  $ chmod 600 {_TOKEN_FILE}")
         else:
             ok("토큰 파일 0600")
         if probe.get("api_key_env"):
-            no("ANTHROPIC_API_KEY 가 PC 환경에 있다 — 지운다(토큰 파일과 겹친다)")
+            no("ANTHROPIC_API_KEY 가 PC 환경에 있다(토큰 파일과 겹친다)",
+               "그 PC 의 셸 설정(~/.bashrc·~/.profile)과 ~/.config/environment.d 에서 그 줄을 지운다")
         else:
             ok("ANTHROPIC_API_KEY 없음")
         cons = probe.get("console")
         if cons is None:
-            no("관제소 API 닿기를 못 쟀다")
+            no("관제소 API 닿기를 못 쟀다", f"bin/pc check {row['name']} 을 다시 돌린다")
         elif cons.get("ok"):
             ok(f"관제소 API·인증서 {console_url}")
         else:
-            no(f"관제소 API·인증서에 못 닿는다({console_url}) — {cons.get('err')}")
+            err = str(cons.get("err") or "")
+            no(f"관제소 API·인증서에 못 닿는다({console_url}) — {err}",
+               f"관제소 인증서를 서명한 루트 인증서를 그 PC 의 {pcagent.CA_PATH} 에 둔다" if "CERTIFICATE" in err.upper()
+               else f"그 PC 에서 {console_url} 이 열리는지 본다 — 주소·방화벽·사내망")
     if target != "local" and isinstance(probe, dict) and probe.get("live") is not None:
         lines += _live_lines(target, probe["live"])
     if target != "local" and isinstance(probe, dict) and "java" in probe:       # 판 3 이하 프로그램은 칸이 없다

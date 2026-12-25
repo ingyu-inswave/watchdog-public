@@ -31,6 +31,7 @@ EXCUSED = {
     ("decision_panel.py", "_block"): (1, "결정의 답은 결정 화면의 스크립트가 결정마다 남긴다"),
     ("decision_panel.py", "_note"): (1, "결정에 덧붙일 글도 결정 화면의 스크립트가 남긴다"),
     ("decision_panel.py", "_card_ans"): (1, "결정 카드의 답은 web/deccard.js 가 남긴다"),
+    ("secret_page.py", "_put_form"): (1, "비밀값은 이 기기에도 남기지 않는다(이슈 #20726)"),
     ("askcard.py", "copy_line"): (1, "읽기만 하는 칸 — 베껴 갈 한 줄이다"),
     ("console.py", "render_relay"): (1, "이 화면을 그리는 라우트가 없다(`/relay` 는 옮겨졌다)"),
     ("console.py", "claude_run_form"): (1, "이 폼을 그리는 라우트가 없다(`/claude-run` 은 옮겨졌다)"),

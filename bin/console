@@ -47,7 +47,7 @@ import sys
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import PREFLIGHT_ADVICE, PREFLIGHT_UNREACHABLE, cli_token, ssl_context  # noqa: E402
+from config import PREFLIGHT_ADVICE, PREFLIGHT_UNREACHABLE, cli_token, console_conn, console_unlinked, ssl_context  # noqa: E402
 from auth import CALLER_HEADER, CALLER_SESSION  # noqa: E402
 
 USAGE = "usage: console post <경로> [키=값 ...] [--dry-run]"
@@ -124,10 +124,11 @@ def send(url, headers, body, timeout=30):
     """(status, location, 본문, Content-Type). 리다이렉트를 **따라가지 않는다** —
     302 의 Location 이 곧 "어디로 돌아갔나" 라는 결과다. 본문은 `BODY_MAX` 까지 읽는다."""
     u = urllib.parse.urlsplit(url)
-    if u.scheme == "https":
+    conn = console_conn(url, timeout)       # 작업자 PC 면 다리의 소켓으로 간다(이슈 #20676)
+    if conn is None and u.scheme == "https":
         conn = http.client.HTTPSConnection(u.hostname, u.port, timeout=timeout,
                                            context=ssl_context(url))
-    else:
+    elif conn is None:
         conn = http.client.HTTPConnection(u.hostname, u.port, timeout=timeout)
     try:
         target = u.path + (f"?{u.query}" if u.query else "")
@@ -240,7 +241,8 @@ def main(argv):
     try:
         status, loc, head, ctype = send(url, headers, body)
     except OSError as e:
-        sys.exit(f"관제소에 닿지 못했다({base}): {e}")
+        why = console_unlinked(base)
+        sys.exit(f"관제소에 닿지 못했다({base}): {e}" + (f" — {why}" if why else ""))
     # 307·308 은 실패다 — 콘솔 핸들러는 302 만 내므로(이슈 #732), 308 은
     # https 콘솔이 평문 포트로 잘못 갔다는 신호다. head 대신 Location 을 낸다
     # — 리다이렉트 응답 본문은 요청자에게 의미가 없다.

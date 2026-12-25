@@ -50,6 +50,7 @@ BASELINE = {
     "projects.py": (6, 6),
     "retention_clean_page.py": (1, 0),   # 결정 20485.14 — 목록 화면의 유일한 채운 단추 「지우기 확인으로」
     "search.py": (1, 0),
+    "secret_page.py": (1, 0),   # 이슈 #20726 — 비밀값 넣는 화면의 유일한 채운 단추 「넣기」(승인 시안 2·4)
     # 이슈 #2112 판 2 — 질문 카드의 「답 보내기」(.pri). 승인 시안(specs/…-2112-mockups `cardAct`)이 카드의 유일한 채운 단추로
     # 그린 주 동작이다. 멈춤·다시 보내기·거두기는 ghost, 끄기는 danger 로 셌다
     "sessionchat.py": (1, 0),

@@ -12,6 +12,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import types
 
 import pytest
 
@@ -23,6 +24,21 @@ from helpers import LiveConsole
 TOKEN = "keyuse-token"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TODAY = datetime.date.today()
+
+
+class _Day(datetime.date):
+    @classmethod
+    def today(cls):
+        return TODAY
+
+
+_CLOCK = types.SimpleNamespace(date=_Day, timedelta=datetime.timedelta)
+
+
+@pytest.fixture(autouse=True)
+def _one_day(monkeypatch):
+    """코드의 「오늘」을 이 파일을 읽은 날로 못박는다 — 자정을 넘겨 도는 전체 시험에서 `TODAY` 와 하루 어긋난다(이슈 #20730 의 게이트)."""
+    monkeypatch.setattr(keyuse, "datetime", _CLOCK)
 
 
 def _d(n):
@@ -147,6 +163,7 @@ def _cli():
     spec = importlib.util.spec_from_loader("key_days_cli", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
+    mod.datetime = _CLOCK
     return mod
 
 

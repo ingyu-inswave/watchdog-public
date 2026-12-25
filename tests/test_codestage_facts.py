@@ -534,3 +534,22 @@ def test_repo_without_a_gate_gains_none(conn, monkeypatch, tmp_path):
     _wait_row(conn)
     a, _b, rf = judge()
     assert rf["gate"] is None and a["word"] == "push 대기"
+
+
+def test_batch_wait_says_the_place_in_the_line(conn, monkeypatch, tmp_path):
+    """줄이 켜지면 내보내기 까닭은 PC 가 아니라 시험 줄의 순번을 말한다(이슈 #2669)."""
+    import defaults
+    import pcs
+    judge = _edge_gate(conn, monkeypatch, tmp_path)
+    plain = judge()
+    defaults.put(conn, "line.on", "1")
+    assert judge()[:2] == plain[:2]                          # 줄에 게이트가 없으면 오늘 글
+    ts = NOW.timestamp()
+    rid = pcs.run_begin(conn, repo="edge", kind="nightly-full", caller="batch", label="batch-gate develop", sha="a" * 40,
+                        issue_id=None, now=ts - 660)
+    conn.execute("UPDATE pc_run SET state='queued', line=?, came=?, beat=? WHERE id=?",
+                 ('{"tower": true, "remote": true}', ts - 660, ts, rid))
+    conn.commit()
+    a, b, rf = judge()
+    assert (a["k"], a["det"]) == ("run", "EdgeSquare 배치 게이트가 시험 줄 1번째 · 11분째")
+    assert rf["gate"]["waiting"] == "시험 줄 1번째 · 11분째" and b == plain[1]

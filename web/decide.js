@@ -467,6 +467,7 @@
   function resumeText(res){
     var s=res.resume||'';
     if(/^(launched|delivered)$/.test(s))return '마지막 답이 나가 세션을 이어 띄웠다';
+    if(s==='waking')return '쉬던 세션을 이어 띄워 답을 전하는 중이다 — 결과는 아래 기록에 남는다';
     if(res.wait!=='1')return '이어 발사가 꺼져 있어 세션은 띄우지 않았다';
     if(/^(failed|capped|no-opts)$/.test(s))return '세션을 띄우지 못했다 — 아래 기록을 본다';
     return '이어 발사는 아래 기록에 사정이 남았다';

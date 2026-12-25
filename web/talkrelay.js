@@ -19,7 +19,7 @@
   function known(v){ return v !== null && v !== undefined; }
 
   /* 확인 칸(시안 `confirmHtml`) — st = {n(끌 회차), busy, tool(끊기는 것의 이름), since(HH:MM), sec(조수), dirty(커밋 안 한 파일 수 —
-     모르면 null), cwd, model(새 회차 모델 라벨), textLen(글 칸의 글자 수), pv(미리 보기 응답 | null 받는 중 | false 못 받음), detOpen,
+     모르면 null), box(API 세션이면 가져온 브랜치의 앞부분, 아니면 빈 글), cwd, model(새 회차 모델 라벨), textLen(글 칸의 글자 수), pv(미리 보기 응답 | null 받는 중 | false 못 받음), detOpen,
      fullOpen, moved(그새 바뀜 줄), err(붉은 줄), going(보내는 중 — 확인 단추를 쉰다)}. 첫 초점이 될 [취소]가 확인 단추 앞이다(판단 5) */
   function confirmHtml(st){
     st = st || {};
@@ -29,7 +29,9 @@
     li.push('<li><span>' + (st.sec ? '원장(조수 이슈 본문 표)은 관제소가 접어 ' + m + '회차 발사문에 싣는다. 조수에게 묻지 않는다.'
       : '인계문은 관제소가 기록으로 짓는다. ' + n + '회차에게 묻지 않는다.') + '</span></li>');
     /* 미리 보기를 못 받았으면(pv === false) 「…」 자리표시를 남기지 않는다 — 수를 뺀 꼴, 모델 줄은 없다 */
-    if (!st.sec) li.push('<li><span>커밋 안 한 파일' + (known(st.dirty) ? ' ' + (st.dirty | 0) + '개는' : pv === false ? '은' : ' …개는')
+    if (!st.sec && st.box) li.push('<li><span>옛 세션이 커밋한 것은 원래 저장소의 ' + esc(st.box) + '… 브랜치에 있다. 커밋 안 한 것은 옛 상자에만 남아 '
+      + m + '회차가 잇지 못한다</span></li>');      /* API 구동기의 세션(이슈 #20643) — 원래 저장소의 고친 파일은 이 세션의 것이 아니다 */
+    else if (!st.sec) li.push('<li><span>커밋 안 한 파일' + (known(st.dirty) ? ' ' + (st.dirty | 0) + '개는' : pv === false ? '은' : ' …개는')
       + ' 작업 폴더에 그대로 남아 ' + m + '회차가 잇는다' + (st.cwd ? ' <span class="dim">' + esc(st.cwd) + '</span>' : '') + '</span></li>');
     li.push('<li><span>' + (st.textLen > 0 ? '쓴 글 ' + num(st.textLen) + '자는 ' + m + '회차의 첫 글로 간다.'
       : '글 칸에 쓰면 ' + m + '회차의 첫 글로 간다. 비워 두면 인계문만.') + '</span></li>');
@@ -131,7 +133,7 @@
     function facts(){
       var s = api.state(), c = cf, pv = c.pv || null, comp = api.compose ? api.compose() : {text: ''}, busy = c.state === 'busy';
       return {n: n(), busy: busy, tool: busy ? M.cutWhat(s.tools, s.bgN, s.shell) : '', since: busy && s.turn ? hhmm(s.turn) : '',
-              sec: pv ? !!pv.sec : c.sec, dirty: pv ? pv.dirty : null, cwd: pv ? pv.cwd : '', model: pv ? pv.model : '',
+              sec: pv ? !!pv.sec : c.sec, dirty: pv ? pv.dirty : null, box: pv ? pv.box : '', cwd: pv ? pv.cwd : '', model: pv ? pv.model : '',
               textLen: String(comp.text || '').trim().length, pv: c.pv, detOpen: c.detOpen, fullOpen: c.fullOpen, moved: c.moved,
               err: c.err, going: c.going};
     }

@@ -207,12 +207,30 @@ def test_unknown_source_is_not_passed_on(rig, src):
 
 def test_other_issue_never_reaches_the_console(rig):
     for method, path, body in (("GET", f"/api/issues/{rig.other}", b""), ("GET", f"/api/decisions?issue={rig.other}", b""),
-                               ("POST", f"/issues/{rig.other}/log", {"text": "가"}), ("POST", "/issues/new", {"title": "가"}),
+                               ("POST", f"/issues/{rig.other}/log", {"text": "가"}), ("POST", f"/issues/{rig.mine}/spawn", b""),
                                ("POST", f"/issues/{rig.mine}/merge-request?branch=x", b""), ("GET", "/api/merge", b""),
                                ("POST", "/op", {"name": "x"}), ("GET", "/", b"")):
         code, _head, why = rig.ask(method, path, body)
         assert code == 403 and why, path
     assert not rig.console.seen
+
+
+def test_new_issue_number_comes_back_without_the_address(rig):
+    rig.console.reply = lambda h, r: say(h, 302, "", Location="/watchdog/c/alice/issues?added=4321", Set_Cookie="s=1")
+    code, head, body = rig.ask("POST", "/issues/new", {"token": "box", "title": "새 일", "size": "S"},
+                               "application/x-www-form-urlencoded", "X-Watchdog-Src: cli:issue-new")
+    assert (code, body) == (200, b"added=4321\n")
+    assert "alice" not in head and "Location" not in head and "Set-Cookie" not in head
+    (r,) = rig.console.seen
+    assert r.headers["X-Watchdog-Require-Driver"] == "api" and r.headers["X-Watchdog-Src"] == "cli:issue-new"
+    assert rig.ask("GET", "/api/issues/4321")[0] == 403          # 만든 이슈는 이 세션의 것이 아니다
+    assert len(rig.console.seen) == 1
+
+
+def test_new_issue_without_a_number_is_not_reported_as_made(rig):
+    rig.console.reply = lambda h, r: say(h, 302, "", Location="/issues")
+    code, _head, body = rig.ask("POST", "/issues/new", {"token": "box", "title": "새 일"})
+    assert code == 502 and "확인한다" in body.decode()
 
 
 def test_binding_is_read_each_time_and_commit_binding_does_not_count(rig):

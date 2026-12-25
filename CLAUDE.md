@@ -58,6 +58,7 @@ Python 표준 라이브러리만 쓴다. **Python ≥ 3.11**(`fromisoformat` 의
 - 동작은 `ops` 허용 목록의 이름→명령으로만, token 은 `~/.watchdog/token`(URL 에 두지 않는다, 빈 토큰은 403). soft(relay 셋·보관 현황 지울 것 재기 `retention-plan`)는 즉시, hard(slot-down·계정 전환·update-now·보관 현황 지우기 `retention-clean`)는 확인 폼을 거친다.
 - 웹 콘솔은 https(wg0:8097, `tlsserve.py`)다. CLI 를 새로 만들면 `config.cli_src_headers()` 를 POST 마다 실어라(그물 `tests/test_cli_src_headers.py`). 검색 경로는 색인을 짓거나 갱신하지 않는다(그물 `tests/test_talk.py`).
 - 세션에 글을 넣는 경로는 `codesend`·`sessionchat` 둘이고 사용자 행동(보내기)에만 쓴다.
+- 비밀값은 `watchdog issue-secret` 으로 청해 `watchdog secret-run` 으로 명령에만 넘긴다 → [`docs/console-paths.md`](docs/console-paths.md) 「비밀값 넘기기」.
 - token·soft·hard 세부, 웹 콘솔 화면·입력 경로 → [`docs/console-paths.md`](docs/console-paths.md) SOT.
 
 ## 일일 브리핑

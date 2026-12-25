@@ -19,7 +19,7 @@ import batch
 import issues
 import tracker
 
-WAITS = ("wait:decision", "wait:push", "wait:merge", "wait:slot", "wait:acct")
+WAITS = ("wait:decision", "wait:push", "wait:merge", "wait:slot", "wait:acct", "wait:pc")
 
 
 def _tags(conn, iid):
@@ -39,7 +39,7 @@ def test_the_names_match_the_resume_paths():
     tracker 가 이름의 주인이다(이슈 #768 — batch.resume_on_slot 이 이 상수를 읽는다)."""
     assert set(tracker.WAIT_TAGS_DROPPED_ON_DONE) == {
         tracker.WAIT_DECISION_TAG, batch.WAIT_PUSH_TAG, batch.WAIT_MERGE_TAG,
-        tracker.WAIT_SLOT_TAG, tracker.WAIT_ACCT_TAG, tracker.NO_LAUNCH_TAG}
+        tracker.WAIT_SLOT_TAG, tracker.WAIT_ACCT_TAG, tracker.WAIT_PC_TAG, tracker.NO_LAUNCH_TAG}
 
 
 def test_done_strip_set_equals_the_inheritance_wait_set():

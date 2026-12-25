@@ -15,7 +15,6 @@ import json
 import os
 import re
 import signal
-import socket
 import statistics
 import subprocess
 import sys
@@ -27,17 +26,14 @@ import pytest
 
 import vpc
 from vpc import fakeclaude
+from vpc.stage import Office
 
 WORKERS = ("w1", "w2", "w3", "w4")
-GEN = 3
 LINE_SEC, LOST_SEC = 1, 15      # 합격선 1과 2
 STEADY, AFTER = 15, 22          # 늦음을 재는 초: 다 이어져 있을 때, 둘이 끊긴 뒤
 WIP_SEC = 120                   # 합격선 5
 MARK = re.compile(r"\[(w\d)-0 \d+ ([\d.]+)\]")        # 세션이 다시 뜨면 번호는 1 부터다 — 글은 쓴 시각으로 가른다
 STAMP = re.compile(r'data-stamp="([^"]*)"')
-TOKEN = "vpc-token"
-# 화면 미리보기 포트만 바꿔 끼운다. 루프백을 이 기계와 함께 써서 8100 은 남의 것일 수 있다
-CONSOLE = "import runpy, sys\nimport config\nconfig.PREVIEW_PORT = int(sys.argv[1])\nrunpy.run_path({!r}, run_name='__main__')"
 # 가짜 CLI. 부른 것을 적고, 목록에는 빈 목록을 답한다
 CLAUDE = """#!/bin/sh
 echo "$(date +%s) $*" >> "$HOME/claude-calls"
@@ -54,12 +50,6 @@ HOME_HAS = frozenset("""
 .watchdog/subagent-brake.json .watchdog/tracker.db .watchdog/tracker.db-shm .watchdog/tracker.db-wal .watchdog/tracker.db.tempsec.lock
 """.split())
 LINK_HAS = {".watchdog/run/link-w4.json", ".watchdog/run/link-w4.lock"}      # 문만 이은 다리가 더하는 것
-
-
-def _port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _digest(path):
@@ -136,7 +126,7 @@ class Listing(threading.Thread):
         return next((t for t, who, x in self.turns if who == n and x is lost and t >= since), None)
 
 
-class Stage:
+class Stage(Office):
     """장면들이 함께 쓰는 한 벌."""
 
     def __init__(self, lab):
@@ -145,10 +135,7 @@ class Stage:
         self.w = {n: lab.pc(n) for n in WORKERS}
         self.issue, self.free = self.seed()
         self.link, self.linked = {}, self.tower.py("import pclink\nprint(pclink.LINKED)")     # 이 프로세스는 관제소 모듈을 안 싣는다
-        self.tower.write(".watchdog/token", TOKEN)
-        self.port, self.preview = _port(), _port()
-        self.tower.write(".watchdog/site.toml", f'[console]\nbind = "127.0.0.1"\nport = {self.port}\nurl = "http://127.0.0.1:{self.port}"\n'
-                                                '[claude]\nrun_ssh = "local"\n')
+        self.site()
         for pc in (self.tower, *self.w.values()):
             pc.write(".local/bin/claude", CLAUDE, mode=0o755)
         for n, pc in self.w.items():
@@ -160,14 +147,14 @@ class Stage:
         self.tower.spawn([vpc.PYTHON, vpc.CODE + "/dbdoor.py", "serve"], "door")
         self.start_console()
 
-    @staticmethod
-    def own(pc, here):
-        pc.py("import owner\nowner.write(sys.argv[1] == 'True', int(sys.argv[2]), 'tower')", here, GEN)
-
     def seed(self):
         got = json.loads(self.tower.py(
-            "import json, tracker\nc = tracker.connect()\nprint(json.dumps([tracker.create(c, t, state='doing', size='M') for t in sys.argv[1:]]))",
-            *(f"가상 이슈 {n}" for n in WORKERS), "세션 없는 이슈"))
+            "import json, pcs, repos, tracker\nc = tracker.connect()\nrepos.add(c, 'proj', github='own/proj', base='main')\n"
+            "repos.bind(c, 'proj', 'local', '~/git/proj')\n"
+            "for n in sys.argv[1].split(): pcs.add(c, pcs.validate({'name': n, 'ssh': n, 'jobs': 'session', 'on_mode': 'always', 'slots': '0',"
+            " 'session_slots': '4', 'rank': '9'}), 0)\n"
+            "print(json.dumps([tracker.create(c, t, state='doing', size='M', tags='repo:proj') for t in sys.argv[2:]]))",
+            " ".join(WORKERS), *(f"가상 이슈 {n}" for n in WORKERS), "세션 없는 이슈"))
         return dict(zip(WORKERS, got)), got[-1]
 
     def repo(self, pc):
@@ -182,36 +169,6 @@ class Stage:
     @staticmethod
     def cwd(n):
         return vpc.HOME + "/git/proj" + ("" if n == "w4" else "/.claude/worktrees/work")
-
-    # 콘솔
-
-    def start_console(self):
-        self.console = self.tower.spawn(self.tower.py_argv(CONSOLE.format(vpc.CODE + "/console.py"), self.preview), "console", env={
-            "WATCHDOG_TIMERLESS": "0", "WATCHDOG_PLUGINS": "", "PYTHONPYCACHEPREFIX": vpc.HOME + "/.cache/pyc"})
-        t0 = time.monotonic()
-
-        def up():
-            assert self.console.poll() is None, f"콘솔이 죽었다\n{self.console.text()[-3000:]}"
-            with contextlib.suppress(OSError, http.client.HTTPException):
-                return self.get("/issues")[0] == 200
-        vpc.wait(up, 90, "콘솔이 첫 화면을 내는 것")
-        return time.monotonic() - t0
-
-    def _ask(self, method, path, body=None, head=()):
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
-        try:
-            c.request(method, path, body, {"User-Agent": "HeadlessChrome vpc", **dict(head)})
-            r = c.getresponse()
-            return r.status, r.read().decode("utf-8", "replace")
-        finally:
-            c.close()
-
-    def get(self, path):
-        return self._ask("GET", path)
-
-    def post(self, path, **form):
-        return self._ask("POST", path, urllib.parse.urlencode({"token": TOKEN, **form}), {
-            "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
 
     # 작업자
 
@@ -339,7 +296,7 @@ class Stage:
         rows = self.rows()
         for n in WORKERS:
             r, a = rows["registry"].get(self.sid(n)), rows["agents"].get(self.sid(n))
-            assert r and r["pc"] == n and not r["lost"] and r["pid"] == 0 and r["sock"] == "" and r["sock_ok"] is True, (n, r)
+            assert r and r["pc"] == n and not r["lost"] and r["pid"] == 0 and r["sock"].startswith(f"{n}!/") and r["sock_ok"] is True, (n, r)
             assert a and a["pc"] == n and not a["lost"], (n, a)
         self.on_screen(WORKERS)
 
@@ -531,10 +488,7 @@ class Stage:
         iid, sid, bg = self.issue[n], self.sid(n), self.fake[n]["bg"]
         out = {op: self.post(f"/issues/{iid}/sessionchat/{op}", sid=sid, **more) for op, more in {
             "stop": {}, "stop/cancel": {}, "kill": {}, "resend": {"mid": "x"}, "model": {"how": "swap", "model": "opus", "effort": "high"}}.items()}
-        rows = "".join(f'--vpc\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in (
-            ("token", TOKEN), ("sid", sid), ("text", "안녕"))) + "--vpc--\r\n"
-        out["send"] = self._ask("POST", f"/issues/{iid}/sessionchat", rows.encode(), {
-            "Content-Type": "multipart/form-data; boundary=vpc", "Accept": "application/json"})
+        out["send"] = (got := self.send(iid, sid, "안녕"))[0], json.dumps(got[1], ensure_ascii=False)
         for mode in ("session", "resume"):
             out["code " + mode] = self.post("/code-inbox/send", payload=json.dumps({
                 "items": [{"path": "a.py", "start": 1, "end": 1}], "note": "봐라", "target": {"mode": mode, "sid": sid, "bg": bg, "issue": str(iid)}}))
@@ -559,7 +513,7 @@ class Stage:
         self.told.setdefault("acts", {})[n] = {k: c for k, (c, _) in got.items()}
         again = got.pop("again")
         assert again[0] in (302, 409), again
-        bad = {k: (c, re.sub(r"<[^>]+>|\s+", " ", b)[:300]) for k, (c, b) in got.items() if c != 409 or n not in b}
+        bad = {k: (c, re.sub(r"(?s)<(script|style).*?</\1>|<[^>]+>|\s+", " ", b)[-600:]) for k, (c, b) in got.items() if c != 409 or n not in b}
         assert not bad, bad
         for k in ("stop", "stop/cancel", "kill", "resend", "model", "send", "code session", "code resume"):
             d = json.loads(got[k][1])
@@ -572,7 +526,7 @@ class Stage:
         assert not [w for w in self.w if self.w[w].exists("fake/heard")]
 
     def posts(self):
-        self.refused("w3", "여기서는 볼 수만 있다")
+        self.refused("w3", "부탁을 받을 준비가 안 됐다")
 
     # 커밋 안 한 변경
 

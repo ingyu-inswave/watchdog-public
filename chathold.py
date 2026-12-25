@@ -22,7 +22,7 @@ import time
 import traceback
 
 import chatsched
-import sessguard
+import peersock
 import sessionchat
 import tracker
 import work
@@ -34,6 +34,7 @@ NAP_SEC = 30                       # 한 번에 자는 상한 — 벽시계가 �
 WATCH_SEC = 600                    # `after` 글을 1초마다 보는 상한 — 넘으면 15초 고리만 본다
 LATE_MAX_SEC = 3600                             # 몇 초 들고 있을 글이다 — 되돌렸다 다시 올려도 몇 시간 묵은 글은 안 보낸다
 LATE = "보낸 지 1시간이 지났다 — 콘솔이 그동안 꺼져 있었거나 세션이 받을 수 없었다"
+LATE_SHUT = "보낸 지 1시간이 지났다 — {why}"         # 닿지 않는 PC 의 세션(이슈 #20676)
 OOPS = "넘기다 예외가 났다 — {why}"
 SRC = ("web", "들고 있던 글 넘기기")        # 기록 줄의 출처 — 보내기와 같은 `web` 이다
 SLIP_SEC = 1                       # 벽시계로 남은 때가 실제로 흐른 때보다 이만큼 넘게 길면 벽시계가 뒤로 간 것이다
@@ -273,7 +274,10 @@ def _target(conn, row, d):
     와 같은 판정). 새 세대가 아직 안 떴으면 `deliver` 가 기다리라고 답한다."""
     iid, sid = row["issue_id"], row["sid"]
     to = sessionchat._relay_target(conn, iid, sid, agents=d.agents, registry=lambda: d.registry or [])
-    return to[0] if to is not None and to[0] and d.lookup(sid) is None else sid
+    try:
+        return to[0] if to is not None and to[0] and d.lookup(sid) is None else sid
+    except peersock.RegistryError:      # 꺼졌는지 모른다(닿지 않는 PC, 이슈 #20676) — `deliver` 가 그 까닭으로 기다리라고 답한다
+        return sid
 
 
 def _to_sched(conn, row, now):
@@ -309,6 +313,11 @@ def _to_after(conn, row, sid, d, now):
     return True
 
 
+# 행 번호 → 가드가 다른 PC 때문에 기다리게 한 까닭. 행의 `reason` 은 넘기는 법(`after`·`now`)이라 못 싣는다. 콘솔이 다시 뜨면 비고, 그때의 「꺼져
+# 있었다」는 맞는 말이다
+_BARRED = {}
+
+
 def _hand(conn, row, d, now, connect):
     """들고 있는 글 하나를 넘긴다 → 더 들고 있지 않으면 True, 잠시 뒤 다시 볼 것이면 False. 지금 보내기와 같은 차례로 가른다 —
     닫힌 임시 조수, 새 세션으로 넘기는 중(받아 둔다), 계정 한도(예약), 끝난 뒤 바람, 그 밖은 `chatsched.deliver`. 멈춤이 걸린 턴이 아직
@@ -316,7 +325,8 @@ def _hand(conn, row, d, now, connect):
     `reason='now'` 는 멈춤이 선 때에 사람이 「지금 끼워 넣기」를 고른 글이다."""
     iid = row["issue_id"]
     if now - due_ms(row) / 1000 > LATE_MAX_SEC:
-        return _fail(conn, row, LATE)
+        shut = sessionchat.shut_why(row["sid"]) or _BARRED.pop(row["id"], "")
+        return _fail(conn, row, LATE_SHUT.format(why=shut) if shut else LATE)
     closed = sessionchat.closed_temp(tracker.get(conn, iid))
     if closed is not None:
         return _fail(conn, row, closed[1]["error"])
@@ -325,15 +335,17 @@ def _hand(conn, row, d, now, connect):
         forcerelay.park_row(conn, iid, row)
         return True
     sid = _target(conn, row, d)
-    # 다른 PC 의 세션은 한도를 기다려도 못 간다(이슈 #20676) — `deliver` 가 거절한다
-    if chatsched.limit_held(conn, sid, now) and sessguard.elsewhere_answer(sid) is None:
+    if chatsched.limit_held(conn, sid, now):
         return _to_sched(conn, row, now)
     if row["reason"] == "after" and sessionchat._busy_now(d.lookup, sid, sessionchat.turn_runs):
         return _to_after(conn, row, sid, d, now)
     code, obj = chatsched.deliver(conn, iid, row, sid, d, now=now, mark=False, human=True, notify=_notify, connect=connect)
     if code == 200 or obj.get("late"):                 # 넘겼거나 그새 취소했다
         return True
+    _BARRED.pop(row["id"], None)
     if obj.get("wait"):
+        if obj.get("far"):
+            _BARRED[row["id"]] = obj["far"]
         return False
     why = str(obj.get("error") or f"HTTP {code}")
     cur = tracker.session_chat_row(conn, iid, row["id"]) or {}

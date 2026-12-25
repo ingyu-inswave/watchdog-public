@@ -76,9 +76,10 @@ import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import owner  # noqa: E402 — 이 PC 가 작업자인가(이슈 #20676)
 import pubgate  # noqa: E402 — 발행 빠른 검사(이슈 #20102)
 from config import (_GIT_LOCATION_ENV, MERGE_REPOS,  # noqa: E402
-                    cli_request, cli_token, self_repo)
+                    cli_request, cli_token, here_headers, self_repo)
 
 USAGE = ('usage: merge-request <이슈번호> <브랜치> --green "<무엇이 초록인지>"'
          " [--repo <키>] [--check|--wait|--anyway] [--pan <판>]\n"
@@ -344,9 +345,11 @@ def main(argv):
     if parsed is None:
         sys.exit(USAGE)
     iid, branch, green, repo, mode, pan = parsed
-    repo = choose_repo(repo, branch)
-    if MERGE_REPOS:
-        refuse_on_publish_hits(repo, branch)
+    pc = owner.pc_name()
+    if not pc:              # 작업자의 요청은 콘솔이 거절한다 — 여기서 저장소를 고르다 지면 엉뚱한 까닭이 보인다
+        repo = choose_repo(repo, branch)
+        if MERGE_REPOS:
+            refuse_on_publish_hits(repo, branch)
     token, base = cli_token()
     if not token:
         sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")
@@ -359,7 +362,8 @@ def main(argv):
     params = urllib.parse.urlencode(query)
     try:
         with cli_request("merge-request", f"/issues/{iid}/merge-request?{params}", data=b"",
-                         method="POST", timeout=30, resolved=(token, base)) as resp:
+                         method="POST", timeout=30, resolved=(token, base),
+                         headers=here_headers()) as resp:
             body = resp.read().decode("utf-8", "replace").strip()
             print(body)
             if mode and body.startswith("merge-request 등록") and mode != "anyway":

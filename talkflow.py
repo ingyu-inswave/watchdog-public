@@ -613,13 +613,15 @@ def _hm(ms):
     return time.strftime("%H:%M", time.localtime(ms / 1000))
 
 
-def _handoff_place(iid, issue, last):
+def _handoff_place(iid, issue, last, saved=False):
     """`[잔여 본문]` 로그 없는 인계 이음매가 가리킬 것(이슈 #20640) — `last` 는 이 이슈의 마지막 인계인가(지금 있는 파일·원장이 그 인계의 것이다).
     조수는 `ledger`(원장 자리로 가는 링크) 또는 `told`(원장으로 넘겼다는 글), 그 밖은 `file`(HANDOFF.md 가 지금 있다) 또는 `gone`. 파일은
-    읽기 화면(`issues.render_handoff`)과 같은 `chain_state.find_handoff` 로 찾는다 — 링크가 섰는데 화면이 404 인 일이 없게."""
+    읽기 화면(`issues.render_handoff`)과 같은 `chain_state.find_handoff` 로 찾는다 — 링크가 섰는데 화면이 404 인 일이 없게.
+    `saved` 는 앞 세션이 이 이슈에 붙은 API 세션이고 상자에서 저장한 인계문이 있다는 뜻이다(이슈 #20643). 그 글은 워크트리가 아니라
+    ref 에 남아 있어 마지막 인계가 아니어도 `file` 이다."""
     if secretary_ledger.is_secretary(issue):
         return "ledger" if last and secretary_ledger.section(issue["body"]) else "told"
-    return "file" if last and chain_state.find_handoff(iid) else "gone"
+    return "file" if saved or (last and chain_state.find_handoff(iid)) else "gone"
 
 
 def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, registry=(), now=None,
@@ -741,6 +743,8 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
     # 실 — 창 안 실마다 이음매와 세션 줄
     logs_by_id = {lg["id"]: lg for lg in logs}
     last_handoff = next((t for t in reversed(ths) if t["seam"] == "handoff"), None)
+    boxed = tracker.box_bgs(conn, iid)      # 상자에 인계문을 남겼을 수 있는 세션(이슈 #20643)
+    saved = None                            # 그 가운데 남긴 세션 — 필요할 때 한 번 묻는다(이음매마다 git 을 부르지 않는다)
     views, cuts, drawn, seams, last_line, shown = {}, {}, set(), [], {}, set()
     bare = {}                       # sid → 기록이 아직 없는 실(`unwritten`)
     last_ms = {}                   # sid → 그 기록에서 그린 마지막 줄의 때(epoch ms). 보낸 글은 뺀다 — 끝난 세션에도 보낼 수 있다
@@ -829,7 +833,10 @@ def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, reg
             d = forced.get(t["bg"]) or {}
             seam["force"] = {"len": int(d.get("brief_len") or len(d.get("brief") or "")), "sec": bool(d.get("sec"))}
         elif t["seam"] == "handoff" and seam["text_log"] is None:
-            seam["ho"] = _handoff_place(iid, issue, t is last_handoff)
+            old = (t["lease"] or {}).get("old_bg") or (ths[t["from_n"] - 1]["bg"] if t["from_n"] else "")
+            if old in boxed and saved is None:
+                saved = chain_state.box_saved(boxed)
+            seam["ho"] = _handoff_place(iid, issue, t is last_handoff, old in (saved or ()))
         seams.append(seam)
         entries.append((_order(seam["ms"], SEAM_RANK, t["n"], -1), seam))
         for k, ln in enumerate(lines):

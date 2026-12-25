@@ -8,7 +8,9 @@
 import datetime as dt
 import json
 import os
+import sqlite3
 import sys
+import threading
 import time
 import urllib.parse
 from typing import NamedTuple
@@ -25,6 +27,7 @@ import pcmark
 import sessguard
 import stuck
 import tailfacts
+import termend
 import tracker
 import transcript
 import ui
@@ -227,7 +230,7 @@ class Signals(NamedTuple):
     sub_min: object = None   # 하위 작업을 기다리는 세션의 마지막 신호 뒤 분(`_sub_min`), 안 쟀거나 모르면 None
     rest: bool = False       # 이슈 없는 산 세션이 일을 마치고 쉰다(잡 `done`, 등록부 `idle`, 이슈 #20052. 다른 구동기는 `idle` 만)
     machine: object = None   # 막혀 쉬는 산 세션이 기다리는 기계 일이나 다른 세션(`machinewait.Wait`, 이슈 #20142·#20698), 사람 몫이면 None
-    stop: bool = False       # 화면에서 끌 수 있다 — 이슈 없는 산 백그라운드 세션(대화형은 사람이 터미널에서 쓰는 것이라 아니다)
+    stop: bool = False       # 화면에서 끌 수 있다 — 이슈 없는 산 백그라운드 세션이거나, 이 PC 의 터미널에서 연 산 세션(이슈 #20729)
     closed: bool = False     # 회차의 이슈가 닫혔다(`done`, 이슈 #20158) — 사람이 지난 회차를 열어 살아 있어도 기다림·일함이 아니다
     limit_why: str = ""      # 마지막 assistant 줄이 한도 갈래면 까닭 — "limit"(계정 한도)·"login"(로그인 끊김), 아니면 ""(이슈 #20290)
     limit_at: str = ""       # 그 줄의 시각(기록의 UTC 글 그대로), 아니면 "" — 끝난 세션도 싣는다
@@ -239,6 +242,7 @@ class Signals(NamedTuple):
     halt: bool = False       # 등록부가 쉰다 하고 백그라운드 명령·하위 작업도 줄에 선 글도 없다 — 턴을 닫고 아무것도 안 기다린다(이슈 #20699)
     needs: str = ""          # 막혀 쉬는 세션의 잡 state.json `needs`(Claude 가 요약한 「다음에 필요한 것」) — 있다고 물은 것은 아니다
     pc: str = ""             # 산 세션이 도는 다른 PC(이슈 #20676), 이 PC 면 빈 글
+    term: object = None      # 터미널에서 연 산 세션의 확인 글 재료(`termend.facts`, 이슈 #20729), 아니면 None
 
 
 class Verdict(NamedTuple):
@@ -406,7 +410,9 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
     if rnd.iid is not None and not askcopy.not_to_answer(conn, [rnd.iid]):     # 남의 요청의 물음은 세션의 결정 대기가 아니다(M-3)
         open_dec = tuple((d["id"], d["created"]) for d in tracker.decisions(conn, rnd.iid, state="open")
                          if rnd.start <= d["created"] and (not rnd.end or d["created"] < rnd.end))
-    job = job_state(rnd.bg) if rnd.bg else None
+    free = bool(live) and rnd.iid is None
+    # 터미널에서 다시 연 백그라운드 세션에는 옛 잡이 남아 있다 — 지금 상태는 등록부만 말한다(이슈 #20729)
+    job = job_state(rnd.bg) if rnd.bg and not (free and sessguard.in_terminal(reg)) else None
     tempo = JOB_BROKEN if job == JOB_BROKEN else str((job or {}).get("tempo") or "")
     detail = str((job or {}).get("detail") or "") if isinstance(job, dict) else ""
     block, block_min = "", None
@@ -433,7 +439,6 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
     waits = machinewait.of(conn, issue) if rests and machine and not stuck.asks(read) else None
     if waits is None:
         waits = stuck.peer_wait(read.peer, registry, now.timestamp())
-    free = bool(live) and rnd.iid is None
     # 「마치고 쉰다」는 누구 세션이든 참이다 — 다른 벌 세션을 「일하는 중」으로 바꿔 읽지 않게 단추(`stop`)에서만 가른다
     ours = mine is None or mine(rnd.bg)
     idle = bool(live) and reg.get("status") == "idle" and driver.name_of(conn, rnd.sid or rnd.bg) != driver.CLAUDE
@@ -441,16 +446,33 @@ def collect(conn, rnd, *, registry, now, issue, issue_live, latest, mine=None):
     flight = (job.get("inFlight") or {}) if isinstance(job, dict) else {}
     halt = bool(live) and isinstance(job, dict) and reg.get("status") == "idle" and not flight.get("tasks") and not flight.get("queued")
     rest = free and (idle or (jst == "done" and halt))
+    term = _term_of(rnd, reg) if live and sessguard.in_terminal(reg) else None
+    if term and free:
+        # 기록이 아직 없는 것은 못 읽은 것이 아니라 말을 안 건 것이다
+        rest = term["state"] == "rest"
+        if block is None and term["state"] and not transcript.path_for(rnd.sid):
+            block = "idle"
     limit = _limit_info(rnd.sid) if (block == "limit" or live is False) else ("", "", "", "")
     return Signals(live, open_dec, block, block_min, tempo, detail, relaunch, sub, quiet, machine,
-                   ended, t_state, jst, job_at, utc_to_kst(t_at) if t_at else None,
+                   ended, t_state, jst, job_at, utc_to_kst(t_at) if t_at else kst(term["moved"]) if term and free else None,
                    limit[0], turn,
                    _sub_min(rnd.sid, quiet, now) if live and sub else None,
-                   rest, waits, free and ours and reg.get("kind") == "bg",
+                   rest, waits, ours and (free and reg.get("kind") == "bg" or bool(term) and not reg.get("pc")),
                    closed=_closed(conn, rnd, issue), limit_why=limit[1], limit_at=limit[2], limit_window=limit[3], idle=idle,
                    limit_human=bool(reg) and reg.get("kind") == "interactive", want=read.want, ref=read.issue, halt=halt,
                    needs=str(job.get("needs") or "") if rests and isinstance(job, dict) else "",
-                   pc=(reg or {}).get("pc") or "")
+                   pc=(reg or {}).get("pc") or "", term=term)
+
+
+def _term_of(rnd, reg):
+    """터미널에서 연 산 세션의 재료(`termend.facts`) — 나눈 대화가 있는지는 기록에서 읽는다."""
+    import plainoutside            # 함수 안 — 대화 모듈을 끌고 온다
+    path = transcript.path_for(rnd.sid) if rnd.sid else None
+    try:
+        wrote = os.stat(path).st_mtime if path else None
+    except OSError:
+        wrote = None
+    return termend.facts(reg, plainoutside.talked(path) if path else bool(reg.get("pc")), wrote)      # 다른 PC 의 기록은 늦게 온다
 
 
 def _closed(conn, rnd, issue):
@@ -467,7 +489,7 @@ def _closed(conn, rnd, issue):
 # 이슈 상세 까닭 줄과 같은 말로 적게 둔다(이슈 #1487).
 _WAIT_WORD = {"wait:merge": "머지 기다림", "wait:push": "push 기다림",
               "wait:decision": "결정 기다림", "wait:slot": "자리 기다림",
-              "wait:acct": "계정 여유 기다림",
+              "wait:acct": "계정 여유 기다림", "wait:pc": "다른 PC 대기",
               tracker.NO_LAUNCH_TAG: "사람이 띄울 판"}
 ENDED_DAYS, MORE_DAYS = 3, 14
 LIST_TTL_S = 10
@@ -886,10 +908,10 @@ def _is_spare(r):
     return bool(r.get("spare")) and job_state(r["bg"]) is None
 
 
-def _registry(notes, shown=False):
-    """산 세션의 등록부 행(예비 프로세스는 뺀다) — 못 읽으면 None 과 알림. `shown` 은 그리기만 하는 자리다(`sessguard.shown_rows`)."""
+def _registry(notes, shown=False, broken=None):
+    """산 세션의 등록부 행(예비 프로세스는 뺀다) — 못 읽으면 None 과 알림. `shown` 은 그리기만 하는 자리다(`sessguard.shown_rows`, `broken` 도 거기 준다)."""
     try:
-        return [r for r in (sessguard.shown_rows() if shown else sessguard.registry_rows()) if not _is_spare(r)]
+        return [r for r in (sessguard.shown_rows(broken) if shown else sessguard.registry_rows()) if not _is_spare(r)]
     except sessguard.RegistryError as e:
         notes.append((REGISTRY_FAIL, str(e) or e.__class__.__name__,
                       "끝난 세션으로 보이는 것이 아니라 상태 모름 칸에 둔다"))
@@ -964,6 +986,8 @@ def _dot(c):
     g = c.v.group
     if g in ("wait", "work"):
         return g
+    if g == "ended" and c.sig.term and c.sig.rest:
+        return "unk"                # 쉴 뿐 켜져 있다(이슈 #20729)
     if g == "ended":
         return "pass" if c.rnd.iid is not None and c.mine and c.rnd.bg != c.mine[-1].bg else "done"
     return "unk"
@@ -1007,7 +1031,7 @@ def _row(conn, c, now, cwd="", name=""):
            "last_at": _iso(sig.last_at), "detail": sig.detail, "want": sig.want, "flow_only": False,
            # 권한 요청(이슈 #20020) — `perm` 은 열린 요청(`with_perms` 가 캐시 밖에서 입힌다), `at` 은 이 행을 만든 시각, `after` 는
            # 권한 요청이 풀린 뒤의 이 행(등록부만 보고 perm 이라 한 행에만)
-           "perm": None, "at": _iso(now), "after": None, "stop": sig.stop,
+           "perm": None, "at": _iso(now), "after": None, "stop": sig.stop, "term": sig.term,
            # 한도 갈래의 까닭·시각(이슈 #20290) — 「계정 한도」 구획·세션 줄·알림 카드가 같은 판정을 읽는 근거
            "limit_why": sig.limit_why, "limit_at": sig.limit_at, "limit_resets": sig.limit_resets,
            "limit_window": sig.limit_window, "limit": None,
@@ -1020,6 +1044,8 @@ def _row(conn, c, now, cwd="", name=""):
         import plainoutside        # 함수 안 — 대화 모듈을 끌고 온다
         row["cwd"] = cwd
         row["name"] = name or title
+        if sig.term:                   # 잡이 없어 제목이 번호뿐이다
+            row["title"] = sig.term["name"]
         row["talk"] = plainoutside.can(conn, rnd.sid)        # 「대화로 열기」(`open_form`)가 서나
     info = {"stop_min": _mins(now, c.end) if c.end else 0}
     asked = [d for d in (kst(t) for _d, t in sig.open_decisions) if d]
@@ -1052,6 +1078,9 @@ def _row(conn, c, now, cwd="", name=""):
         row["limit"] = _limit_case(conn, c, row, now)
         info["limit_line"] = limit_line(row["limit"]) if row["limit"] else ""
     row["status"] = status_line(v, sig, info)
+    if sig.term and rnd.iid is None:
+        row["status"] = (termend.rest_text(sig.term, now) if v.kind == "rest" else f"{termend.who(sig.term)} · "
+                         + ("일하는지 모른다" if v.group == "unknown" else row["status"]))
     row["wait_min"] = _wait_min(v, sig, info)
     if v == ("wait", "perm"):
         s2 = sig._replace(block="busy", tempo="active" if sig.tempo == "blocked" else sig.tempo)
@@ -1435,6 +1464,36 @@ def refresh_list():
     cache.refresh("sl-list-0", _list_fetch(False), LIST_TTL_S, LIST_LAG_S)
 
 
+_KNOWN = (None, frozenset(), 0)  # 지난번 본 (DB 자리, 산 세션 번호들, 마지막 회차 행 번호)
+_KNOWN_LOCK = threading.Lock()
+
+
+def _look_for_new():
+    """지난번 본 뒤로 돌기 시작한 세션이나 새 회차가 있으면 캐시를 비운다(이슈 #20676) — 띄운 사람이 10초 기한과 늦춤을 기다리지 않게. 뜬 것이
+    없으면 등록부와 행 번호 하나만 읽고 만다(1ms). 등록부에 서는 때와 이슈에 붙는 때가 달라 둘 다 본다. 못 읽은 것은 지난번 값으로 친다.
+    누른 자리에서 비우지 않는 까닭: 배치나 명령이 띄운 것은 다른 프로세스라 여기 쥔 옛 목록(`_KEPT`)을 못 만진다. 다른 PC 가 없으면 SQL 이 안 는다는
+    약속의 정한 예외다 — 목록이 새 세션을 바로 아는 것은 이 PC 에도 이롭다."""
+    global _KNOWN
+    with _KNOWN_LOCK:
+        where, bgs, last = _KNOWN
+        first = where != tracker.DB_PATH
+        rows = _registry([], shown=True, broken=(torn := []))
+        live = bgs if rows is None else frozenset(r["bg"] for r in rows) | (bgs if torn else frozenset())      # 쓰는 중인 파일의 세션은 빠져 있다
+        try:
+            conn = tracker.connect_ro(busy=1)
+            try:
+                top = conn.execute("SELECT COALESCE(MAX(id), 0) FROM issue_session").fetchone()[0]
+            finally:
+                conn.close()
+        except (OSError, sqlite3.Error):
+            top = last
+        if first and rows is None:
+            return                      # 기준이 없다 — 다음에 읽은 것을 기준으로 삼는다
+        _KNOWN = (tracker.DB_PATH, live, top)
+        if not first and (live - bgs or top > last):
+            drop_list_cache(keep=True)
+
+
 def _assembled_base(more, now, *, wait=True):
     """((행, 알림, 숨긴 수), 낡음 알림 HTML). `now` 를 준 호출(시험)은 캐시를 건너뛴다. 캐시 10초(spec 6.2) —
     만료 뒤 갱신은 백그라운드 스레드라 fetch 가 자기 연결을 열고 닫는다. 실패는 캐시하지 않는다.
@@ -1450,6 +1509,7 @@ def _assembled_base(more, now, *, wait=True):
     if now is not None:
         return fetch(), ""
     name = f"sl-list-{int(more)}"
+    _look_for_new()
     if not wait:
         hit = cache.cached_nowait(name, fetch, ttl=LIST_TTL_S, lag=LIST_LAG_S)
         if hit is None:
@@ -1639,8 +1699,10 @@ STOP_LABEL = "세션 끄기"
 STOP_PATH = "/sessions/stop"
 
 
-def stop_ask(row):
-    """끄기 전에 묻는 글 — 세션이 지금 무엇을 하는지부터 말한다."""
+def stop_ask(row, now=None):
+    """끄기 전에 묻는 글 — 세션이 지금 무엇을 하는지부터 말한다. 터미널에서 연 세션은 판단할 거리를 더 적는다(`termend.ask`)."""
+    if row.get("term"):
+        return termend.ask(row["term"], now or dt.datetime.now())
     g, k = row.get("group"), row.get("kind")
     if k == "rest":
         what = "일을 마친 세션이다."
@@ -1658,19 +1720,22 @@ def stop_ask(row):
 
 
 def stop_form(row, token, *, back="", cls=""):
-    """이슈 없는 백그라운드 세션의 끄기 폼(이슈 #20052) — 이슈 목록 시트와 세션 화면이 같이 쓴다. 끌 수 없는 행은 빈 글.
-    `seen` 은 확인 글이 말한 상태다 — 그린 뒤 다시 일을 시작했으면 서버가 끄지 않는다(`console.handle_sessions_stop`). 다른 PC 의 세션이면
-    잠근 단추와 그 까닭이다."""
+    """이슈 없는 백그라운드 세션(이슈 #20052)과 터미널에서 연 세션(이슈 #20729)의 끄기 폼 — 이슈 목록 시트와 세션 화면이 같이 쓴다. 끌 수 없는
+    행은 빈 글. 터미널 세션은 확인 글이 말한 프로세스와 상태의 때(`start`·`was`)를 함께 보내, 그새 바뀌었으면 서버가 끄지 않는다.
+    `seen` 은 확인 글이 말한 상태다 — 그린 뒤 다시 일을 시작했으면 서버가 끄지 않는다(`console.handle_sessions_stop`). 닿지 않는 PC 의
+    세션이면 잠근 단추와 그 까닭이다."""
     if not row.get("stop"):
         return ""
-    if row.get("pc"):
+    if away := pcmark.talk_why(row.get("pc") or ""):
         return (f'<p class="sl-stop sl-off"><button type="button" class="{cls or "btn sm"}" disabled>{ui.icon("stop_circle")} {STOP_LABEL}</button>'
-                f'{pcmark.why(row["pc"])}</p>')
-    ask = ui.esc(json.dumps(stop_ask(row), ensure_ascii=False))
+                f'{pcmark.why(away)}</p>')
+    ask, term = ui.esc(json.dumps(stop_ask(row), ensure_ascii=False)), row.get("term")
+    rest = term["state"] == "rest" if term else row.get("kind") == "rest"
     btn = f' class="{cls}"' if cls else ""
     return (f'<form class="sl-stop" action="{ui.addr(STOP_PATH)}" method="post" onsubmit="return confirm({ask})">'
             + ui.hidden("token", token) + ui.hidden("bg_id", row["bg"]) + (ui.hidden("back", back) if back else "")
-            + ui.hidden("seen", "rest" if row.get("kind") == "rest" else "live")
+            + ui.hidden("seen", "rest" if rest else "live")
+            + (ui.hidden("start", term["start"]) + ui.hidden("was", str(term["at"])) if term else "")
             + f'<button type="submit"{btn}>{ui.icon("stop_circle")} {STOP_LABEL}</button></form>')
 
 
@@ -1709,11 +1774,17 @@ def _fragment_for(conn, c, notes, *, token, now, open_step=None):
         # 묶음에 관전이 없으면 이슈 폴더로 한 번 더(리뷰 반영) — 가장 늦은 요청의 브랜치가 머지돼 워크트리가 없어도
         # 회차는 이슈 폴더에서 일한다(#1123). 폴더가 정확히 하나일 때만이다(#893 은 둘이라 없다)
         watch = watch or links.folder_watch(probe, c.rnd.iid)
+    # 정상 종료·세움 회차도 다음 회차 후보다(이슈 #1117) — 「나를 기다림」에서 빠졌을 뿐 띄우기 폼은 그대로
+    relaunch, spot = c.v in NEXT_ROUND, None
+    if relaunch:
+        import issues
+        import repos
+        spot = issues.launch_marks(conn, [c.rnd.iid], lambda iid: repos.repo_key_for(conn, iid)).get(c.rnd.iid)
     return row, head + sessionsteps.render_steps(
         row["steps"], c.rnd, token=token, rounds=c.mine, watch=watch,
-        # 정상 종료·세움 회차도 다음 회차 후보다(이슈 #1117) — 「나를 기다림」에서 빠졌을 뿐 띄우기 폼은 그대로
-        relaunch=c.v in NEXT_ROUND, quiet=c.v == ("work", "quiet"),
-        open_step=open_step, cost_text=row["cost"], cost_total=as_cost_total(row.get("cost_total")))
+        relaunch=relaunch, spot=spot, quiet=c.v == ("work", "quiet"),
+        open_step=open_step, cost_text=row["cost"], cost_total=as_cost_total(row.get("cost_total"))
+    ) + (stop_form(row, token, cls="btn sm danger") if row["term"] else "")      # 백그라운드 세션은 이슈 대화에서 끈다
 
 
 def render_steps_fragment(q, *, token, now=None):
@@ -1794,6 +1865,7 @@ def handle_launch(form):
     띄운다(이슈 상세 한 번 누름과 같은 `_quick_launch`, 옵션은 `manual_launch_opts`). 띄울 수 있는 갈래 판정은
     `talkacts.relaunch_kind` 하나다 — 회차가 없으면 열린 이슈만, 있으면 `next_round_ok`."""
     import coord
+    import dispatch
     import issues
     raw = (form.get("iid") or [""])[0]
     s = (form.get("s") or [""])[0]
@@ -1820,6 +1892,11 @@ def handle_launch(form):
             # 옮기는 중(이슈 #1165 A8) — 어느 발사 길로도 띄우지 않는다. 글 한 줄은 지금 그대로다.
             return 409, held, ""
         opts = issues.manual_launch_opts(conn, iid, issue, carry=True)
+        try:                    # 단추가 말한 PC(이슈 #20676) — 칸이 없으면 앞 회차가 돈 PC 다
+            opts["pc"] = dispatch.pick_pc(conn, (form.get("pc") or [""])[0], iid)
+        except issues.repos.NoLaunchRepo as e:
+            issues._log_launch_fail(conn, iid, str(e))
+            return 409, "", issues._launch_loc(iid, "/issues", anchor=True)
         if coord.is_coord(issue):
             # 조정 이슈는 현재 조정자를 부른다(이슈 #841 spec 6절) — 지금 그대로다(실패는 그 줄 한 줄).
             msg = issues._coord_launch(conn, iid, issue, opts, "세션 목록에서 띄우기")

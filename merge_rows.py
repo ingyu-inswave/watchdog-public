@@ -27,6 +27,7 @@ import merge_band
 import merge_progress
 import merge_queue
 import merge_worker
+import linewords
 import pcwait
 import tracker
 import ui
@@ -35,11 +36,11 @@ WORD = {"wait": "승인 대기", "fail": "실패", "run": "도는 중", "queue":
         "unc": "확인 불가", "fix": "수리 중", "fixw": "머지 기다림",
         "fixh": "수리 보류", "stop": "멈춤"}
 # 지금 선 줄의 도는 행 꼬리와 「도는 중 · 차례」 머리 끝(이슈 #20179 판단 84)
-STOP_TAIL = "멈춤 — 줄 정지"
-STOP_HEAD = "줄 정지로 멈춤"
-LANE_WORD = {"halt": "정지", "unc": "확인 불가", "run": "도는 중", "post": "머지 뒤 작업", "queue": "차례 기다림",
+STOP_TAIL = "멈춤 — 저장소 정지"
+STOP_HEAD = "저장소 정지로 멈춤"
+LANE_WORD = {"halt": "정지", "unc": "확인 불가", "call": "시작하는 중", "run": "도는 중", "post": "머지 뒤 작업", "queue": "차례 기다림",
              "ok": "쉼"}
-UNC_TAIL = "워커가 머지 도중 멈춰 결과를 못 쟀다 · 풀기 전엔 이 줄이 안 민다"
+UNC_TAIL = "워커가 머지 도중 멈춰 결과를 못 쟀다 · 풀기 전엔 이 저장소가 안 민다"
 # 해소 안 된 실패가 설 절은 머지 큐의 판정 하나가 가른다 — 사람 손이 필요하면(`merge_queue.needs_hand`) 손댈 것(판단 38), 저절로
 # 이어지면(`merge_queue.self_heals`) 도는 중 · 차례(이슈 #20030 — 판단 38 은 수리 중을 오늘 끝남에 두었는데, 끝난 일 목록이라
 # 사람이 못 찾고 CPU 와 프로세스를 보고 있었다). 이 표는 도는 중 · 차례에 선 실패의 kind 이고, 적힌 차례로 선다.
@@ -115,13 +116,16 @@ def row_sig(facts, r, pos=None):
     parts = [state, _rep_sig((facts.get("repairs") or {}).get(rid))]
     if halts.get(repo):
         parts.append("h")
-    if state == "approved" and merge_queue.is_held(r):
+    if state == "approved" and merge_queue.real_hold(r):
         parts.append("held")
+    spot = merge_queue.line_spot(r, facts.get("line"))
+    if spot:
+        parts.append(spot[0])         # 번호와 까닭은 안 잇는다 — 앞 차례 수처럼 30초 화면이 새 몸통으로 고친다
     if pos is not None and pos.get(rid, 1) > 1:
         parts.append("b")
     if state == "approved" and merge_queue.wait_reason(
             r, facts["rows"], halts.get(repo, ""), merge_queue._alive_for(facts.get("alive") or {}, repo),
-            facts["now"], halts)[1]:
+            facts["now"], halts, facts.get("line"))[1]:
         parts.append("k")
     if rid in (facts.get("uncertain") or {}):
         parts.append("u")
@@ -263,11 +267,16 @@ def _run_item(facts, r, pos=None):
 
 def _queue_item(facts, r, pos, sigpos=None):
     repo = _repo(r)
+    halted = _halt_held(facts, r)
+    # 시험 줄에 있는 요청은 맨 위 블록과 같은 말만 한다 — 시작·머지 시각은 줄이 정하지 않은 것이라 적지 않는다(이슈 #2669 판단 11)
+    held = any(x["cls"] == "merge" and x["repo"] == repo for x in (facts.get("line") or {}).get("running") or ())
+    post = None if halted or held else _post_why(facts, repo)       # 불린 머지를 모는 워커는 머지 뒤 작업이 아니다
+    spot = None if halted else merge_queue.line_spot(r, facts.get("line"))
+    if spot and not (post and spot[0] == "wait"):       # 머지 뒤 작업 동안 기다림의 까닭은 그 작업이다 — 표의 「지금」 칸과 같다
+        return _item(facts, r, "queue", spot[1], spot[2], sig=row_sig(facts, r, sigpos))
     b = (facts.get("bands") or {}).get(r["id"]) or {}
     unknown = bool(b.get("start_unknown")) or not b.get("expect_start_hm")
     parts = []
-    halted = _halt_held(facts, r)
-    post = None if halted else _post_why(facts, repo)
     if halted:
         if repair_row(facts, repo) is None:
             parts.append(f"정지 — 풀려야 {pos}째")
@@ -279,7 +288,7 @@ def _queue_item(facts, r, pos, sigpos=None):
         unknown = True
     else:
         parts.append("다음 차례" if pos == 1 else f"{pos}째")
-        if merge_queue.is_held(r):
+        if merge_queue.real_hold(r):
             parts.append(f"보류 — {(r.get('detail') or '')[:HELD_CUT]}")
         elif pos == 1:
             text, can = merge_queue.wait_reason(r, facts["rows"], "", (facts.get("alive") or {}).get(repo, False),
@@ -366,7 +375,7 @@ def live_items(facts):
     live = ([run(r) for r in running] + [_fail_item(facts, r, pos) for r in fixing]
             + [_queue_item(facts, r, pos.get(int(r["id"]), 1), pos) for r in queued])
     for it in live:
-        # 머리 끝 「줄 정지로 멈춤」(판단 84)이 세는 행 — 멈춘 도는 행(`stop`)과 정지 줄의 차례 행. 수리 중 실패 행은 돌고 있어 안 센다
+        # 머리 끝 「저장소 정지로 멈춤」(판단 84)이 세는 행 — 멈춘 도는 행(`stop`)과 정지 줄의 차례 행. 수리 중 실패 행은 돌고 있어 안 센다
         it["halted"] = it["kind"] == "stop" or (it["kind"] == "queue" and _halt_held(facts, it["row"]))
     return {"needs": [need(r) for r in needs], "live": live}
 
@@ -378,14 +387,14 @@ def _halt_held(facts, r):
 
 
 def _stop_item(facts, r, pos=None):
-    """지금 선 줄의 도는 행(판단 84) — 「도는 중」 대신 「멈춤 — 줄 정지」와 빨간 아이콘. 시각 칸은 등록 시각이다(도는 시각을 셀 수 없다)."""
+    """지금 선 줄의 도는 행(판단 84) — 「도는 중」 대신 「멈춤 — 저장소 정지」와 빨간 아이콘. 시각 칸은 등록 시각이다(도는 시각을 셀 수 없다)."""
     return _item(facts, r, "stop", STOP_TAIL, _when(r["created"], facts["now"]), sig=row_sig(facts, r, pos))
 
 
 def live_head(live):
     n = {k: sum(1 for x in live if x["kind"] == k) for k in ("run", "queue")}
     fix = sum(1 for x in live if x["kind"] in LIVE_FAIL_KIND.values())   # 수리 중과 기다리는 수리를 한 수로 — 폰에서 절 제목이 접히지 않게
-    # 지금 선 줄에 묶인 행이 있으면 머리 끝 「줄 정지로 멈춤」(판단 84) — 아래 행이 「도는 중」·「n째」로만 읽히지 않게
+    # 지금 선 줄에 묶인 행이 있으면 머리 끝 「저장소 정지로 멈춤」(판단 84) — 아래 행이 「도는 중」·「n째」로만 읽히지 않게
     return " · ".join([f"도는 중 {n['run']}"] + ([f"수리 {fix}"] if fix else [])
                       + [f"차례 {n['queue']}", "보통 시간으로 셈" if fix else "시각은 보통 시간으로 셈"]
                       + ([STOP_HEAD] if any(x.get("halted") for x in live) else []))
@@ -663,28 +672,38 @@ def _halt_lane(facts, key, rep):
 def _queue_lane(facts, key, queued):
     """차례 기다림 줄의 꼬리와 「지금 처리」 큐 번호(옛 요약 카드 `_sum_idle` 의 판정을 줄마다로). 「다음」은 워커가
     집는 순서(`tracker.merge_lane_key`)의 첫 행이고 **보류 행도 든다**(이슈 #2366). 맨 앞이 보류면 같은 줄의 보류 아닌
-    행을 「그 뒤」로 잇고 「지금 처리」도 그 행 몫이다. 모두 보류면 단추가 없다(깨워도 같은 보류다)."""
+    행을 「그 뒤」로 잇고 「지금 처리」도 그 행 몫이다. 모두 보류면 단추가 없다(깨워도 같은 보류다). 셋째 값은 「지금」 칸의 글이다 —
+    말하는 요청이 시험 줄에 있으면 줄의 말이 붙고 단추가 없다(이슈 #2669)."""
+    def said(r):
+        """→ (꼬리 끝 글, 「지금 처리」 큐 번호, 「지금」 칸)."""
+        spot = merge_queue.line_spot(r, facts.get("line"))
+        if spot:
+            return spot[1], None, LANE_WORD["queue"]
+        text, can = merge_queue.wait_reason(r, rows, "", alive, now)
+        return text.split(" · ", 1)[-1], (int(r["id"]) if can else None), "워커 기다림" if can else "곧 집는다"
     rows, now = facts["rows"], facts["now"]
     alive = (facts.get("alive") or {}).get(key, False)
     first = queued[0]
     head = f"다음은 큐 {int(first['id'])}"
-    if not merge_queue.is_held(first):
-        text, can = merge_queue.wait_reason(first, rows, "", alive, now)
-        return f"{head} · {text.split(' · ', 1)[-1]}", (int(first["id"]) if can else None), can
-    plain = next((r for r in queued if not merge_queue.is_held(r)), None)
+    # `plain` 은 보류를 말하지 않을 행이다 — 줄로 돌아간 글(`line_talk`)은 자리가 줄에 있을 때만 보류가 아니다
+    plain = next((r for r in queued if not merge_queue.real_hold(r) or merge_queue.line_spot(r, facts.get("line"))), None)
     if plain is None:
-        return f"{head}(보류 중) · 자동 차례가 모두 보류 중이라 사유를 정리해야 민다", None, None
-    text, can = merge_queue.wait_reason(plain, rows, "", alive, now)
-    return (f"{head}(보류 중 — 워커가 다시 집는다) · 그 뒤 큐 {int(plain['id'])} · {text.split(' · ', 1)[-1]}",
-            (int(plain["id"]) if can else None), can)
+        return f"{head}(보류 중) · 자동 차례가 모두 보류 중이라 사유를 정리해야 민다", None, "보류 중"
+    text, kick, cell = said(plain)
+    if plain is first:
+        return f"{head} · {text}", kick, cell
+    return f"{head}(보류 중 — 워커가 다시 집는다) · 그 뒤 큐 {int(plain['id'])} · {text}", kick, cell
 
 
-def batch_word(ans, now, wait=None):
+def batch_word(ans, now, wait=None, said=""):
     """배치 게이트 짧은 글(판 3 — 줄 칸·꼬리) — 「14:20부터 도는 중」·「11:20 통과」·「11:20 실패」·「11:20 판정 못 함」·
-    「회차 없음」, PC 자리를 기다리면(`wait`, 이슈 #20631) 「lg 자리 기다림 · 3분」. `merge.lane` 답이 없거나 `gate` 가 없으면 None."""
+    「회차 없음」, PC 자리를 기다리면(`wait`, 이슈 #20631) 「lg 자리 기다림 · 3분」. `merge.lane` 답이 없거나 `gate` 가 없으면 None.
+    시험 줄이 켜졌으면 `said`(`linewords.gate_cell` — 「lg 8분째」·「줄 3·4번째」·「못 읽음」)가 앞서고, 비었으면 위 글이다."""
     gate = (ans or {}).get("gate")
     if not gate:
         return None
+    if said:
+        return said
     if wait:
         return pcwait.words(wait)
     if gate.get("running_since"):
@@ -751,10 +770,19 @@ def lane_rows(facts):
     out = []
     lx = facts.get("lanex") or {}
     only = facts.get("only")          # 보는 저장소의 줄 하나(이슈 #20179 판 4 — `merge_queue.queue_facts`), None 이면 등록 표 전부
+    # 시험 줄(이슈 #2669, `linestate.for_view`) — 꺼졌으면 None, 못 읽었으면 `{"unread": True}`. 값은 맨 위 블록과 같은 것을 읽는다
+    line = facts.get("line")
     for key in (k for k in config.MERGE_REPOS if only is None or k == only):
         host = ((lx.get("hosts") or {}).get(key) or {}).get("short") or ""
-        bw = batch_word((lx.get("lane") or {}).get(key), facts["now"], (lx.get("batch_wait") or {}).get(key))
-        queued = sorted((r for r in facts["rows"] if r["state"] == "approved" and _repo(r) == key),
+        wait = None if line else (lx.get("batch_wait") or {}).get(key)     # 줄이 켜지면 옛 PC 기다림 말은 안 쓴다
+        bw = batch_word((lx.get("lane") or {}).get(key), facts["now"], wait, linewords.gate_cell(line, key))
+        # 불렸거나 도는 게이트의 머지(태운 것까지)는 대기가 아니다
+        held = [x for x in (line or {}).get("running", ()) if x["cls"] == "merge" and x["repo"] == key]
+        aboard = {q["id"] for x in held for q in x["reqs"]}
+        called = any(x["state"] == "called" for x in held)
+        # 자리가 running 이 된 뒤 잠깐은 앞 요청이 approved 로 남는다 — 그 틈도 「시작하는 중」이다
+        opening = any(r["state"] == "approved" and r["id"] in aboard for r in facts["rows"])
+        queued = sorted((r for r in facts["rows"] if r["state"] == "approved" and _repo(r) == key and r["id"] not in aboard),
                         key=tracker.merge_lane_key)
         running = _running_in(facts, key)
         run = running[0] if running else None
@@ -781,6 +809,12 @@ def lane_rows(facts):
             state = f"#{int(u['issue_id'])}(큐 {int(u['id'])}) 확인 불가 — 눌러서 풀기"
             now_cell = ("unc", f"확인 불가 — 큐 {int(u['id'])}")
             gate = norm_cell
+        elif (called and (run is None or run["id"] in aboard)) or (run is None and opening):
+            # 불렸고 아직 시작 전 — 게이트 칸은 보통 시간이다. 다른 요청의 짧은 점검이 도는 중이면 도는 것을 말한다
+            kind = "call"
+            state = f"게이트 {host} {_normal_text(normal)}" if host else f"게이트 {_normal_text(normal)}"
+            now_cell = ("call", LANE_WORD[kind])
+            gate = norm_cell
         elif run is not None:
             kind = "run"
             issue = int(run["issue_id"])
@@ -801,8 +835,8 @@ def lane_rows(facts):
             now_cell = ("post", "머지 뒤 작업")
         elif queued:
             kind = "queue"
-            state, kick, can = _queue_lane(facts, key, queued)
-            now_cell = ("queue", "보류 중" if can is None else ("워커 기다림" if can else "곧 집는다"))
+            state, kick, now_txt = _queue_lane(facts, key, queued)
+            now_cell = ("queue", now_txt)
         else:
             kind = "ok"
             state = f"게이트 {host} {_normal_text(normal)}" if host else f"게이트 {_normal_text(normal)}"

@@ -79,6 +79,7 @@ GROUPS = (("desk", "데스크톱 창"),       # 고르면 바로 거는 카드(`
           ("steward", "이슈 정리"),
           ("dispose", "위임 처분"),
           ("tmpsweep", "임시 폴더 정리"),
+          ("secret", "비밀값"),          # 세션이 청한 값을 언제 지우나(이슈 #20726)
           ("rules", "규칙 화면"),
           ("update", "업데이트"),
           ("stagemap", "이슈 스카이라인"),
@@ -878,6 +879,12 @@ SPECS = (
     Spec("tmpsweep.pressure_days", "tmpsweep", "급할 때 나머지를 지우는 나이",
          "사용률이 위 값을 넘은 동안만 쓴다",
          "int", tuple((n, f"{n}일") for n in (1, 2, 3)), 1, TMP_DAYS_RANGE),
+    # 비밀값(이슈 #20726) — 독자는 `secretask.fill` 이다. 보기는 `secretstore.KEEP_SEC` 와 같고, 최장 7일과 「이슈를 닫으면 지운다」는 상수다.
+    Spec("secret.keep", "secret", "비밀값을 지우는 때",
+         "세션이 청해 사람이 넣은 비밀값을 언제 지울지. 값을 넣는 순간의 설정을 쓰고, 이슈를 닫으면 이 설정과 상관없이 지운다. "
+         "어느 것을 골라도 7일을 넘기지 않는다",
+         "select", (("once", "한 번 쓰면"), ("1h", "1시간 뒤"), ("8h", "8시간 뒤"), ("24h", "24시간 뒤"), ("close", "이슈를 닫을 때")),
+         "8h", None),
     # 규칙 화면(이슈 #20293) — 독자는 rules.limits. 팀 규칙 8,000·메모리 목차 25,000 은 외부 계약이라 상수(rules.py)다
     Spec("rules.claude_md_limit", "rules", "규칙 파일 글자 상한",
          "규칙 화면이 CLAUDE.md 꼴 규칙 파일의 글자 수를 이 값과 견준다. 넘으면 고칠 것이다. "

@@ -131,7 +131,7 @@ def build_prompt(conn, row):
     body = (tracker.get(conn, iid) or row)["body"] or ""
     return (f"관제소 이슈 #{iid} 「{protect(row['title'])}」 — {NAME}({secretary.NAME} 이슈 #{parent} 의 부탁 하나).\n\n"
             f"{guide.strip()}\n\n## 부탁(사람이 보낸 글 원문)\n\n{protect(body.strip())}\n"
-            + protect(issues._files_block(iid)))
+            + issues._files_block(iid))
 
 
 def launch(conn, child_iid, *, launch=None):
@@ -210,13 +210,14 @@ def _check_lost(conn, row, rows, seen):
     """열린 임시 조수 하나 — 세션이 붙은 적이 있는데 등록부에 `LOST_MISSES` 번 이어 없으면 `LOST_HEAD` 를 한 번 남긴다.
 
     결정 재개 표식(`tracker.WAIT_DECISION_TAG`, `issue-wait-decision` 이 단다)이 달린 것은 건너뛴다 — 결정을 올리고 턴을 끝낸
-    임시 조수는 살려 둠이 없어 정리 쓸기가 멈추지만, 사람이 답하면 관제소가 다시 띄운다. 끊긴 것이 아니다."""
+    임시 조수는 살려 둠이 없어 정리 쓸기가 멈추지만, 사람이 답하면 관제소가 다시 띄운다. 끊긴 것이 아니다. 닿지 않는 PC 의 세션(이슈 #20676)은
+    도는지 모르는 것이라 안 센다."""
     bgs = [s["bg_id"] for s in tracker.sessions_for(conn, row["id"]) if s["bg_id"]]
     if not bgs or tracker.WAIT_DECISION_TAG in (row["tags"] or "").split(","):
         return
     key = (int(row["id"]), bgs[0])
     seen.add(key)
-    if sessguard.live_bound(conn, row["id"], rows):
+    if sessguard.live_bound(conn, row["id"], rows) or sessguard._far_in(rows) and sessguard.lost_hold(conn, row["id"], rows):
         _MISSING.pop(key, None)
         return
     _MISSING[key] = _MISSING.get(key, 0) + 1
@@ -226,9 +227,9 @@ def _check_lost(conn, row, rows, seen):
 
 
 def _stop_late(conn, row, rows, stop):
-    """닫힌 임시 조수에 아직 산 세션(이름이 `#<자식> ` 로 시작하거나 그 이슈에 묶인 것)을 끄고 `LATE_HEAD` 를 한 번 남긴다. 다른 PC 의
-    세션은 말없이 건너뛴다."""
-    iid, rows = int(row["id"]), [r for r in rows if not r.get("pc")]
+    """닫힌 임시 조수에 아직 산 세션(이름이 `#<자식> ` 로 시작하거나 그 이슈에 묶인 것)을 끄고 `LATE_HEAD` 를 한 번 남긴다. 닿지 않는 PC 의
+    세션은 말없이 건너뛴다 — 이어지면 다음 쓸기가 본다."""
+    iid, rows = int(row["id"]), [r for r in rows if not (r.get("pc") and sessguard.away_why(r["pc"]))]
     bgs = {r["bg"] for r in rows if (r.get("name") or "").startswith(f"#{iid} ")}
     bgs |= {s["bg"] for s in sessguard.live_bound(conn, iid, rows)}
     for bg in sorted(bgs):

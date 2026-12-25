@@ -485,10 +485,11 @@ def _ledger_for(conn, rnd, issue, *, live, notes, merges=()):
                 notes.append(f"git 기록을 못 읽었다 — {c.get('repo')}: {e}")
                 return ""
         return _sdd(c["content"], c["file_path"], plan_of)
+    boxed = tracker.box_bgs(conn, rnd.iid)
     for key in _repo_order(merges):
         spec = config.MERGE_REPOS[key]
         try:
-            vers = wl.handoff_versions(spec.get("path") or "", spec.get("base") or "HEAD", rnd.iid)
+            vers = wl.handoff_versions(spec.get("path") or "", spec.get("base") or "HEAD", rnd.iid, boxed=boxed)
         except wl.GitError as e:
             notes.append(f"git 기록을 못 읽었다 — {key}: {e}")
             continue
@@ -538,7 +539,9 @@ def _fingerprint(conn, rnd):
     m = conn.execute("SELECT COUNT(*) n, MAX(updated) u FROM merge_request WHERE issue_id=?",
                      (rnd.iid,)).fetchone()
     r = conn.execute("SELECT COUNT(*) n FROM issue_report WHERE issue_id=?", (rnd.iid,)).fetchone()
-    return f"{st}|{d['n']}:{d['m']}|{m['n']}:{m['u']}|{r['n']}|{rnd.end}"
+    boxed = tracker.box_bgs(conn, rnd.iid)          # 붙은 상자 세션이 늘면 읽을 인계 판이 는다(이슈 #20643). 없으면 옛 열쇠 그대로다
+    tail = f"|box:{','.join(sorted(boxed))}" if boxed else ""
+    return f"{st}|{d['n']}:{d['m']}|{m['n']}:{m['u']}|{r['n']}|{rnd.end}{tail}"
 
 
 def steps_for(conn, rnd, *, live, now=None, mrow=_ASK):
@@ -609,7 +612,11 @@ def _opt_form(action, keep, n, label):
 def _decision_body(st, ctx):
     dec = st.get("decision") or {}
     did = dec.get("id")
-    body = f'<p class="sl-one">{ui.esc(dec.get("body") or "")}</p>' if dec.get("body") else ""
+    import decisions    # 함수 안 — decisions 는 결정 화면 전부를 싣는다
+    opts = _opts(dec)
+    secret = tracker.is_secret_opts(opts)       # 비밀값 카드는 보기 글을 뺀 까닭과 값 넣는 화면 링크만 낸다(이슈 #20726)
+    text = decisions.secret_why(dec) if secret else dec.get("body") or ""
+    body = f'<p class="sl-one">{ui.esc(text)}</p>' if text else ""
     if st["state"] != "w":
         ans = dec.get("answer") or ""
         return (f'<p class="sl-one"><b>{ui.esc(dec.get("title") or "")}</b></p>{body}'
@@ -617,8 +624,9 @@ def _decision_body(st, ctx):
     keep = (ui.hidden("token", ctx["token"]) + ui.hidden("back", "sessions")
             + ui.hidden("s", ctx["key"]) + ui.hidden("step", str(st["i"])))
     action = f"/decisions/{int(did)}/answer"
-    import decisions    # 함수 안 — decisions 는 결정 화면 전부를 싣는다
-    opts = _opts(dec)
+    if secret:
+        return (f'<div class="sl-dec"><p class="sl-q">{ui.esc(dec.get("title") or "")}</p>{body}'
+                f'{decisions.secret_go(did, "btn primary")}<p class="sl-note">{decisions.SECRET_NOTE}</p></div>' + _links(st["links"]))
     approve = tracker.is_approve_opts(opts)     # 승인 카드의 둘째 보기는 답 단추가 아니라 글 칸으로 간다(이슈 #20611)
     forms = "".join(decisions.fix_link(f"slfix{int(did)}", "sl-opt") if approve and n == 2 else
                     _opt_form(action, keep, n, label) for n, label in enumerate(opts, 1))
@@ -761,11 +769,13 @@ def _free_decided(free):
             f'<ul class="sl-picks">{items}</ul></details>')
 
 
-def render_steps(steps, rnd, *, token, rounds, watch="", relaunch=False, quiet=False,
+def render_steps(steps, rnd, *, token, rounds, watch="", relaunch=False, spot=None, quiet=False,
                  open_step=None, cost_text=None, cost_total=None):
     """회차 하나의 펼친 조각(spec 4.4) — 지난 회차 줄 · 알림 · 띄우기 · 큰 단계와 단계 줄 ·
     세션이 정한 것 · 단계를 모르는 결정·카드 · 관전 링크 · 요약.
-    watch: 관전 주소 — 호출부가 브랜치 바로가기 묶음(`links.branch_entries`)에서 얻는다(이슈 #1119). 비면 링크가 없다."""
+    watch: 관전 주소 — 호출부가 브랜치 바로가기 묶음(`links.branch_entries`)에서 얻는다(이슈 #1119). 비면 링크가 없다.
+    spot: 「다시 띄우기」가 뜰 PC 와 못 띄우는 말(`issues.launch_marks` 의 값, 이슈 #20676). 다른 PC 가 없으면 None 이다."""
+    import issues       # 함수 안 — issues 가 sessionlist 를 거쳐 이 모듈을 싣는다
     key = rnd.bg[:8]
     ctx = {"token": token, "key": key, "open_step": open_step}
     html = "".join(ui.alert("단계 일부를 못 읽었다", n) for n in steps.get("notes") or [])
@@ -774,10 +784,14 @@ def render_steps(steps, rnd, *, token, rounds, watch="", relaunch=False, quiet=F
         html += ('<p class="sl-rds">' + " → ".join(
             f'<a href="{ui.base()}/sessions?s={ui.esc(r.bg[:8])}">회차 {r.n}</a>' for r in prev)
             + f' → <b>회차 {rnd.n}</b></p>')
-    if relaunch:
+    pc, shut = (spot or {}).get("launch_pc", ""), (spot or {}).get("launch_shut", "")
+    if relaunch and shut:
+        html += (f'<p class="sl-launch"><a class="sl-shut" href="{ui.base()}/issues/{int(rnd.iid)}#launch">{ui.icon("lock")} '
+                 f'{ui.esc(shut)}</a></p>')
+    elif relaunch:
         html += (f'<form class="sl-launch" action="{ui.base()}/sessions/launch" method="post">'
-                 f'{ui.hidden("token", token)}{ui.hidden("iid", str(rnd.iid))}{ui.hidden("s", key)}'
-                 f'<button type="submit" class="sl-go">{ui.icon("play_arrow")} 다시 띄우기</button></form>')
+                 f'{ui.hidden("token", token)}{ui.hidden("iid", str(rnd.iid))}{ui.hidden("s", key)}{ui.hidden("pc", pc) if pc else ""}'
+                 f'<button type="submit" class="sl-go">{ui.icon("play_arrow")} {ui.esc(issues.at_pc("다시 띄우기", pc))}</button></form>')
     phases = ""
     for p in visible_phases(steps.get("phases")):
         lis = "".join(_step_li(st, ctx) for st in p["steps"])

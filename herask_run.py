@@ -25,6 +25,7 @@ import uuid
 import claude_run
 import config
 import defaults
+import driver
 import herask
 import herask_db
 import herask_src
@@ -50,6 +51,7 @@ _HERE = {"file": "이 글", "docs": "이 글", "talk": "이 대화", "report": "
 _READ = ("face", "name", "here", "part", "items", "missing")
 _BUSY = "앞 답이 끝나면 묻는다"
 _NO_ANSWER = "답을 받지 못했다"
+NO_CLAUDE = "이 관제소는 Claude 를 쓰지 않아(설정 「구동기」) 새로 묻지 못한다"       # 묻기는 아직 Claude 로만 돈다(이슈 #20643)
 
 # 행을 넣고 여기 올리기 전에 다른 요청이 `close_lost` 나 상한을 재면 산 부름이 「끊김」이 되거나 셋이 돈다. 그래서 재고 넣고 올리는 것은
 # `_GATE` 안에서 한 번에 한다. 닫을 때는 행을 먼저 닫고 뺀다. 그 사이에 읽는 쪽은 아직 도는 것으로 보고 흐름을 끝까지 받는다.
@@ -327,6 +329,8 @@ def _web(conn, a, now):
 
 def _launch(conn, now, *, rid, root, kind, src, quote, q, model, read, stdin, sid=None, sides=None, resend=None):
     """상한을 재고 행을 넣고 띄운다. `_GATE` 안에서 부른다. `src` 는 원문(`herask_src.Src`)이거나 묶음의 첫 행이다. `sid` 를 주면 그 세션을 잇는다."""
+    if driver.CLAUDE not in driver.enabled(conn):       # `uses_claude` 는 구동기 플러그인이 안 실리면 설정이 API 여도 참이다
+        raise _No("error", NO_CLAUDE)
     if herask_db.over_cap(conn, now):
         raise _No("cap", f"오늘 물을 몫({herask_db.DAY_CALLS}번 또는 {herask_db.DAY_USD:g}달러)을 다 썼다. 내일 0시에 다시 열린다")
     src = src if isinstance(src, dict) else {**src._asdict(), "src_hash": src.hash}

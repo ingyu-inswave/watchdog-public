@@ -57,6 +57,7 @@ STYLES = {"CSS": "shell.css",
           "ASKCARD_CSS": "askcard.css",         # 이슈 #20494 판 2 — 팀원 요청 카드(askcard 가 인라인, 이슈 상세 첫머리)
           "FIELD_CSS": "field.css",             # 이슈 #20028 판 2 — 기술지원 시작(fieldstart 가 인라인)
           "MQ_CSS": "mq.css",                   # 이슈 #2413 — 머지 큐 화면(merge_queue.render_page 가 인라인)
+          "LINE_CSS": "line.css",               # 이슈 #2669 — 무거운 시험 줄(merge_queue.render_page 가 인라인)
           "AUTOREPAIR_CSS": "autorepair.css",   # 이슈 #20277 — 산 세션 표지·자동 수리 이슈 줄(배치·설정·머지 큐 화면이 인라인)
           "DESK_CSS": "desk.css",               # 이슈 #20088 — 한 창 여러 칸 셸(셸 문서·칸 모드 문서가 싣는 자산)
           "DOMAINNOTE_CSS": "domainnote.css",   # 이슈 #20149 — 「이 주소는 예비 길이다」 줄(그 줄이 서는 문서만 싣는 자산)
@@ -76,6 +77,7 @@ STYLES = {"CSS": "shell.css",
           "HERASK_CSS": "herask.css",           # 이슈 #20628 — 여기서 묻기(따로 자산)
           "HERASK_FLOAT_CSS": "herask_float.css",  # 이슈 #20628 — 그 리포트 열람 몫(ui.ask_float 가 섀도 뿌리에 넣는다)
           "ISSUEWIN_CSS": "issuewin.css",       # 이슈 #20445 판 1 — 이슈 창·따로 창(따로 자산)
+          "SECRET_CSS": "secret.css",           # 이슈 #20726 — 비밀값 넣는 화면(secret_page.render 가 인라인)
           "SHARE_CSS": "share.css",             # 이슈 #20652 — 공유한 파일을 넣을 자리 고르기(그 화면만 싣는 따로 자산)
           "STAGE_CSS": "stage.css"}             # 이슈 #20200 판 2 — 폰 단계 이동(칸 문서·껍데기만 싣는 자산)
 
@@ -83,6 +85,7 @@ ADDED = (
     "KEEP_JS",           # 이슈 #20683 — 쓰던 글을 이 기기에 남기는 조각(`window.wdKeep`)
     "FABLOAD_JS",        # 이슈 #20679 — 폰 ＋ 단추의 타워 부하(고리·낱말·눈금)
     "CODELATE_JS",       # 이슈 #20668 — 안 푼 판으로 먼저 그린 파일 화면의 빈자리 채우기(그 화면만 인라인)
+    "SECRET_JS",         # 이슈 #20726 — 비밀값 넣는 화면의 「보기」·여러 줄 칸(그 화면만 인라인)
     "SHARE_JS",          # 이슈 #20652 — 「어디에 넣을까」 화면(그 화면만 싣는 따로 자산)
     "CLOSEASK_JS",       # 이슈 #20619 — 닫기 전 경고 화면의 「그래도 완료」
     "ROWACTS_JS",        # 이슈 #20619 — 목록 행의 ⋯ 메뉴와 「맡기기」
@@ -151,6 +154,7 @@ ADDED = (
          "IDVALS_JS",           # 이슈 #20621 판 2 — 꼬리 줄에서 값 바꾸기(고르는 판·저장·되돌리기·못 바꾼 까닭)
          "FIELD_JS",            # 이슈 #20028 판 2 — 기술지원 시작의 안내 칸과 되말하는 단추
          "INBOX_JS",            # 이슈 #20028 판 2 — 인박스 「띄우기」의 저장소 고르기
+         "LINE_JS",             # 이슈 #2669 — 머지 큐 「무거운 시험 줄」의 누름·시트·키·되살리기
          "MQ_JS",               # 이슈 #2413 — 머지 큐 행 펼침·주소 조각(#mq<id>·#lane-<키>)
          "FACETAB_JS",          # 이슈 #2245 — 정보 면 대화 탭 상태 30초 받기
          "TALKZOOM_JS",         # 이슈 #2245 판 2 — 대화 면 흐름 글자 크기(머리 단추·Ctrl+휠·두 손가락·기기 기억)

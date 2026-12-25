@@ -85,7 +85,7 @@ def test_정하는_자리도_다른_PC_의_기록은_거울에서_읽는다(lag)
 DRAWS = {
     "forcerelay.tail_main", "merge_queue._session_last", "next_action._transcript_rows", "outpulse.facts", "permask.card_waits",
     "plainlist._path", "secretary_board._tail_rows", "sessionchat.issue_glance", "sessionchat.render_fragment", "sessionchat.head_kind", "sessionchat.issue_stamp",
-    "sessionchat.session_view", "sessionlist._block_of", "sessionlist._limit_info", "sessionlist._sub_min", "sessionlist._transcript_last",
+    "sessionchat.session_view", "sessionlist._block_of", "sessionlist._limit_info", "sessionlist._sub_min", "sessionlist._term_of", "sessionlist._transcript_last",
     "sessionlist.collect",
     "sessionsteps._fingerprint", "sessionsteps.load_inputs", "statusbar._head_of", "talkfind.find", "talkflow.build", "talkflow.threads", "talkview._path_fn",
     "talkview._resolve", "transcript.path_sure",

@@ -147,16 +147,16 @@ def _decision_groups(conn, since, pref):
         return {}
     out = {}
     skip = askcopy.not_to_answer(conn)       # 남의 요청의 물음은 맨 위 카드에 안 선다(이슈 #20494 판 2, M-3)
-    for r in conn.execute("SELECT id, issue_id, created FROM issue_decision WHERE state='open' AND deferred_at IS NULL"):
+    for r in conn.execute("SELECT id, issue_id, created, options FROM issue_decision WHERE state='open' AND deferred_at IS NULL"):
         if r["issue_id"] in skip:
             continue
         key = f"decision:{r['issue_id']}"
         g = out.setdefault(key, {"cat": "decision", "key": key, "issue": r["issue_id"], "at": "", "ats": [],
                                  "tag": "", "title": "", "marks": [], "n": 0, "did": 0, "url": ""})
-        g["did"] = max(g["did"], r["id"])
+        if r["id"] > g["did"]:
+            g["did"], g["url"] = r["id"], tracker.decision_path(r)
         g["ats"].append(_local(r["created"]) or r["created"])
         g["at"], g["n"] = max(g["ats"]), len(g["ats"])
-        g["url"] = f"/decisions?d={g['did']}"
     if out:
         ids = [g["issue"] for g in out.values()]
         for r in conn.execute(f"SELECT id, at, issue_id, sent FROM notification WHERE kind='decision' AND at>=?"

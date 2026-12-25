@@ -96,7 +96,9 @@ def test_list_lines_taking_and_empty():
     assert pcs.list_lines(board, 0.0) == [
         "PC 2대 — 일을 받는 PC 1 · 빈 자리 1",
         "pc-a  받는다  빈 자리 1/2 · 부하 0.20/코어 · 메모리 50%  무거운 실행만",
-        "pc-b  안 받는다 — 빼 둠 — 다시 켤 때까지 · 아직 안 쟀다  세션까지"]
+        "pc-b  안 받는다 — 빼 둠 — 다시 켤 때까지 · 아직 안 쟀다  무거운 실행만(「세션까지」는 아직 안 된다)"]
+    board[1]["session_up"] = True                                     # 작업자로 이어진 PC 면 저절로 풀린다
+    assert pcs.list_lines(board, 0.0)[2].endswith("아직 안 쟀다  세션까지")
 
 def test_list_lines_carry_running_run_count():
     sample = pcs.normalize(dict(STAT, load=[0.1, 0.2, 1.6]))

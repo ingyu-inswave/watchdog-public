@@ -316,6 +316,8 @@ PRECHECK = {
     "tests/test_defaults_writers.py": "설정 칸을 직접 읽고 써 팀 기본값·잠금을 지나치는 코드가 새로 생겼는지(트리 전체, 이슈 #20575)",
     "tests/test_driver.py": "구동기 계약과 고르는 규칙 — 저절로 Claude 로 넘기지 않고 「못 물어봤다」를 「없다」로 접지 않는지(이슈 #20632)",
     "plugins/apirun/tests/test_ar_contract.py": "같은 계약을 API 구동기로 — 진짜 감독 프로세스에 가짜 OpenCode 를 물려 띄우기·끊기·이어 띄우기·권한(이슈 #20637)",
+    "plugins/apirun/tests/test_ar_routes.py": "상자가 콘솔에서 부를 수 있는 끝점과 칸 — 새 `issue-*` 끝점이 갈래 없이 생겼는지, 남의 이슈에 닿지 않는지(이슈 #20643)",
+    "tests/test_relay_heir.py::test_a_console_death_between_any_two_steps_is_finished_by_one_retry": "이어달리기를 다시 불러도 한 이슈에 산 세션이 둘 남지 않는지(이슈 #20643)",
     "tests/test_driver_literals.py": "Claude Code 의 자리·명령을 쓰는 코드와 모델 목록을 바로 읽는 코드가 새로 생겼는지(트리 전체, 이슈 #20632)",
     "tests/test_driver_smoke.py": "구동기 길 — 플러그인 없는 발사 페이로드 그대로, 가짜로 발사·글 넣기·끝내기, 꺼짐 표식은 안 실림(이슈 #20632)",
     "tests/test_issue149.py::TestNoScreenSlipsBack": "pointercancel 을 거는 소스 전부가 아는 꼴인지(main 빨강 3번, 이슈 #20708)",

@@ -53,7 +53,7 @@ def _row(name):
 
 def test_form_add_off_on_delete_roundtrip(lc):
     code, loc, _ = lc.post("/settings/pc/add", FORM, token=TOKEN)
-    assert (code, loc) == (303, "/settings#sec-pc")
+    assert (code, loc) == (303, "/settings?pcck=pc-a#sec-pc")
     code, loc, _ = lc.post("/settings/pc/off", {"name": "pc-a", "for": "3h", "back": "/infra/pc"}, token=TOKEN)
     assert (code, loc) == (303, "/infra/pc#pc-pc-a")
     r = _row("pc-a")
@@ -92,7 +92,7 @@ def test_form_refuses_bad_token_and_bad_fields(lc):
     assert _row("pc-a") is None
     code, _loc, body = lc.post("/settings/pc/add", {**FORM, "ssh": "-oProxyCommand=x"}, token=TOKEN)
     assert code == 400 and "저장 못 했다" in body
-    assert lc.post("/settings/pc/add", {**FORM, "back": "https://evil.example/"}, token=TOKEN)[1] == "/settings#sec-pc"
+    assert lc.post("/settings/pc/add", {**FORM, "back": "https://evil.example/"}, token=TOKEN)[1] == "/settings?pcck=pc-a#sec-pc"
     code, _loc, body = lc.post("/settings/pc/add", FORM, token=TOKEN)          # 같은 이름 — 거절이지 500 이 아니다
     assert code == 400 and "이미 있는 이름" in body
 
@@ -168,6 +168,17 @@ def test_data_answers_json_without_audit(lc, tmp_path, monkeypatch):
     assert pc_view.DATA_PATH not in log.read_text()      # 주기로 묻는 값이라 감사 줄을 남기지 않는다
 
 
+def test_check_fragment_for_a_known_pc_only(lc):
+    lc.post("/settings/pc/add", FORM, token=TOKEN)
+    with urllib.request.urlopen(lc.base + pc_view.CHECK_PATH + "?name=pc-a", timeout=10) as r:
+        assert r.status == 200 and "pc-a 점검" in r.read().decode() and r.headers["Cache-Control"] == "no-store"
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(lc.base + pc_view.CHECK_PATH + "?name=nope", timeout=10)
+    assert e.value.code == 404
+    assert lc.post("/settings/pc/check", {"name": "pc-a"}, token=TOKEN)[:2] == (303, "/settings?pcck=pc-a#sec-pc")
+    assert lc.post("/settings/pc/check", {"name": "nope"}, token=TOKEN)[0] == 404
+
+
 def test_reply_copies_and_leaves_out_hist():
     board = [{"name": "pc-a", "reasons": [], "hist": [1, 2]}]
     got = pc_view.reply(board, 1796796674.9)
@@ -177,14 +188,15 @@ def test_reply_copies_and_leaves_out_hist():
 
 
 def test_constants():
-    assert pc_view.FORM_PATHS == tuple(f"/settings/pc/{op}" for op in ("add", "update", "delete", "off", "on"))
+    assert pc_view.FORM_PATHS == tuple(f"/settings/pc/{op}" for op in ("add", "update", "delete", "off", "on", "check"))
     assert pc_view.BACKS == {"/settings": "/settings#sec-pc", "/infra/pc": "/infra/pc"}
 
 
 @pytest.mark.parametrize("who", [{relayproto.H_TICKET: "0123456789abcdef" * 2}, {relayproto.H_GUEST: "1"}])
 def test_data_is_closed_to_tickets_and_guests(relay_srv, who):
-    code, headers, body = helpers.relay_request(relay_srv, "GET", pc_view.DATA_PATH, who)
-    assert code == 404 and body == b""
+    for path in (pc_view.DATA_PATH, pc_view.CHECK_PATH + "?name=pc-a"):
+        code, headers, body = helpers.relay_request(relay_srv, "GET", path, who)
+        assert code == 404 and body == b"", path
 
 
 _WHO = [{relayproto.H_TICKET: "0123456789abcdef" * 2}, {relayproto.H_GUEST: "1"}]

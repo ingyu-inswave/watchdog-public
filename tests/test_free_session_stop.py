@@ -127,12 +127,6 @@ def test_stop_form_on_sheet_and_session_screen(conn):
     assert frag.count('action="/sessions/stop"') == 1 and 'name="back"' not in frag and "초안을 보냈다" in frag
 
 
-def test_interactive_session_has_no_stop(conn):
-    _live(kind="interactive", job=None, status="busy")
-    assert "/sessions/stop" not in flow_view.row_html(_flow(conn)[0], token="tok", now=NOW)
-    assert "/sessions/stop" not in sl.render_steps_fragment({"s": [BG]}, token="tok", now=NOW)
-
-
 def test_stop_ask_says_what_the_session_is_doing():
     ask = {k: sl.stop_ask({"title": "x", "group": g, "kind": k}) for g, k in
            (("work", "working"), ("work", "quiet"), ("wait", "ask"), ("ended", "rest"), ("unknown", "transcript"))}
@@ -178,12 +172,6 @@ def test_stop_refuses_while_a_background_shell_runs(monkeypatch):
     """턴은 끝났고 백그라운드 셸이 도는 세션 — CLI 목록은 `done` 이라 해도 「마친 세션」으로 묻고 끄지 않는다(리뷰 지적)."""
     _live(status="shell")
     assert _post(monkeypatch, state="done", seen="rest")[0::3] == (409, [])
-
-
-def test_server_refuses_an_interactive_session_missing_from_the_cli_list(monkeypatch):
-    _live(kind="interactive", job=None, status="busy")
-    code, body, loc, stopped, _d = _post(monkeypatch, agents=False, seen="live", back="flow")
-    assert (code, loc, stopped) == (403, "", []) and "대화형" in body
 
 
 def test_finished_free_rows_get_their_own_head_below_issue_layers(conn):
@@ -247,7 +235,6 @@ def test_free_session_row_carries_the_same_verdict_as_the_adopt_rule(conn, monke
     assert ("/talk/open" in sheet and "대화로 열기" in sheet) is can
     frag = sl.render_steps_fragment({"s": [BG]}, token="tok", now=NOW)
     assert ("/talk/open" in frag) is can
-    assert "/sessions/stop" not in sheet                     # 대화형이라 끄기 폼은 어느 쪽에도 없다
 
 
 def test_a_session_with_an_issue_gets_no_open_button(conn, monkeypatch):

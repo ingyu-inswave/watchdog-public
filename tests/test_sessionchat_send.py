@@ -1,9 +1,12 @@
 """이슈 화면 세션 대화 — 보내기(이슈 #807 spec 6절). 소켓·resume 갈래와 원자성."""
 import json
+import os
 import sqlite3
+import subprocess
 
 import pytest
 
+import dispatch
 import issue_file
 import peersock
 import sessionchat
@@ -119,6 +122,26 @@ def test_send_stopped_session_answers_waking_and_resumes_in_the_job(conn, tmp_pa
     assert sid == sd.SID and cwd == str(tmp_path) and prompt.startswith(f"[관제소 이슈 #{iid} 대화 {obj['mid']} ")
     assert "이어서" in prompt and calls["post"] == [] and woke == [1]
     assert _chat_row(conn)["state"] == "sent" and not sessionwake.running(sd.SID)
+
+
+@pytest.mark.parametrize("runs", [False, True])
+def test_sync_resume_that_is_not_a_failure(conn, tmp_path, runs):
+    """떴는지 모르면 첨부를 두고 모른다고 하고, 이미 돌고 있으면 아무것도 안 들어갔으니 거두고 기다리라고 한다(이슈 #20676)."""
+    iid = sd.issue_with_session(conn)
+
+    def resume(*a):
+        if runs:
+            return dispatch.Awake((False, "이미 돈다"))
+        raise subprocess.TimeoutExpired(["claude"], 20)
+    rows_all = [{"id": sd.BG, "sid": sd.SID, "pid": "", "cwd": str(tmp_path)}]
+    code, obj = _send(conn, iid, _form(text="이어서"), [_img()], lookup=lambda s: None, post=None, resume=resume, agents={},
+                      agents_all=lambda: (rows_all, ""), wake_async=False)
+    kept = os.path.exists(issue_file.path_for(iid, 1))
+    if runs:
+        assert (code, obj["error"], kept) == (409, sessionchat.WAKING_BUSY, False)
+    else:
+        assert code == 502 and obj["unsure"] and obj["error"].startswith(sessionchat.UNSURE_FAIL) and kept
+    assert sessionchat.waking(sd.SID)
 
 
 def test_send_socket_failure_keeps_a_failed_row_and_the_files(conn):

@@ -602,7 +602,7 @@ def _ok(c):
     if k == "wait":
         tag = c.turn["wait"]["tag"]
         return "" if c.turn.get("unassigned") or _pf_block(c) else {"wait:push": "기다리는 push 가 아직 안 끝났다", "wait:slot": "자리가 아직 안 났다",
-                                                                            "wait:acct": "계정 여유를 기다린다"}.get(
+                                                                            "wait:acct": "계정 여유를 기다린다", "wait:pc": "다른 PC 가 돌아오기를 기다린다"}.get(
             tag, "기다리는 머지가 아직 들어가지 않았다")
     if k == "held":
         mine = "내가 세운 보류가 예약보다 앞선다" if c.turn["short"] else "보류는 풀 때까지 그대로 선다"
@@ -648,8 +648,8 @@ def _fix_launch(c):
     label = ("그래도 " if warned else "") + ("다시 띄우기" if ctx["rounds"] else "띄우기")
     take = c.refusal.startswith(_NOT_MINE) and bool(tracker.teamsync_for_issue(c.conn, row["id"]).login(c.conn))
     # 세션을 못 띄우는 저장소(이슈 #20028) — 단추가 잠긴다. 「안 정함」 이슈(`ctx["pick"]`)는 잠그지 않는다: 띄우기 판의 라디오를 고르면 풀리는
-    # 단추를 머리 줄이 그린다(이슈 #20179 판 5 작업 4)
-    locked = "" if ctx.get("pick") is not None else repo_pick.blocked(ctx["repo"]) if ctx.get("repo") else ""
+    # 단추를 머리 줄이 그린다(이슈 #20179 판 5 작업 4). 다른 PC 에 뜰 이슈의 까닭은 그 PC 의 것이고 단추 곁에 선다(`next_view._pc_shut`)
+    locked = "" if ctx.get("pick") is not None or getattr((ctx.get("opts") or {}).get("pcs"), "home", "") else repo_pick.blocked(ctx["repo"]) if ctx.get("repo") else ""
     stop = issues._migrate_hold_line(row) or ("" if take else c.refusal) or locked
     if stop:
         return Fix("launch", label, (), "", stop)
@@ -668,7 +668,7 @@ def _fix_launch(c):
 
 def _launched_row(c):
     """손으로 띄운 뒤의 이슈 행 — `issues._mark_doing` 이 바꾸는 상태와 떼는 꼬리표, 비우는 장부 없는 예약."""
-    gone = {tracker.WAIT_DECISION_TAG, tracker.WAIT_SLOT_TAG, tracker.WAIT_ACCT_TAG, tracker.NO_LAUNCH_TAG}
+    gone = {tracker.WAIT_DECISION_TAG, tracker.WAIT_SLOT_TAG, tracker.WAIT_ACCT_TAG, tracker.WAIT_PC_TAG, tracker.NO_LAUNCH_TAG}
     if issues.self_merge_landed(c.conn, c.row["id"]):
         gone.add("wait:merge")
     return dict(c.row, state="doing", resv_at="", resv_cond="", resv_woke="",

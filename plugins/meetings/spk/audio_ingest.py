@@ -443,12 +443,14 @@ def route_for_name(name, keyword=None):
 
 
 def _post(path, **fields):
-    """관제소에 폼을 보낸다 → (HTTP 상태, 도착한 주소). 302 는 따라간다. 4xx·5xx 는 예외(HTTPError)다."""
+    """관제소에 폼을 보낸다 → (HTTP 상태, 도착한 주소). 302 는 따라간다. 4xx·5xx 는 예외(HTTPError)다. 작업자 PC 에서는 다리의 소켓으로 간다
+    (`config.console_opener`, 이슈 #20676)."""
     with open(TOKEN_FILE, encoding="utf-8") as f:
         token = f.read().strip()
     data = urllib.parse.urlencode({"token": token, **fields}).encode()
     req = urllib.request.Request(f"{CONSOLE}{path}", data=data)
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    opener = identify._wd_config().console_opener(req.full_url)
+    with (opener.open if opener else urllib.request.urlopen)(req, timeout=30) as resp:
         got = resp.status, resp.url or ""
     _token_taken()
     return got

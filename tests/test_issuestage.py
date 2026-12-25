@@ -401,3 +401,13 @@ def test_pc_wait_of_a_live_session_is_not_replaced_by_the_shipped_code():
            "closed_text": "", "stage": {"name": "내보내기"}, "own_code": code}
     assert issuestage.finish(dict(row))["why"] == "lg 자리 기다림 · 3분"
     assert issuestage.finish(dict(row, pc_wait="", why="선행 #7 기다림"))["why"] == "EdgeSquare 17:20 시작"
+
+
+@pytest.mark.parametrize("running,lead", [(True, "work"), (False, "wait")])
+def test_line_words_stand_where_the_pc_wait_stood(running, lead):
+    """시험 줄의 글(이슈 #2669)은 `pcwait` 글 자리에 선다 — 도는 시험이면 표지가 일하는 중이다."""
+    words = {"text": "시험 줄의 글", "phone": "폰 글", "work": running, "iid": 1}
+    r = _one([_issue(1, "doing")], [_sess(1, "work", "working", status="시험을 돌리는 중")], pc_waits={1: words})
+    assert L(r) == (lead, "시험 줄의 글", ["시험을 돌리는 중"]) and r["line_words"] == words
+    asked = _one([_issue(1, "doing")], [_sess(1, "wait", "ask", wait_min=17)], pc_waits={1: words})
+    assert (asked["lead"], asked["why"]) == ("me", "물음 17분")

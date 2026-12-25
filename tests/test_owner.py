@@ -99,3 +99,15 @@ def test_require_says_one_line_and_exits_3(home, capsys):
     with pytest.raises(SystemExit) as e:
         owner.require("콘솔")
     assert e.value.code == 3 and "알 수 없다" in capsys.readouterr().err
+
+
+def test_the_console_pc_keeps_no_permit(home):
+    """작업자이던 PC 가 관제소가 되면 아무도 새로 안 적는 허가가 남아 그 PC 의 배경 세션이 모두 선다."""
+    p = os.path.join(owner.wdhome.root(), "run", owner.PERMIT)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, "w").close()
+    owner.write(False, 1, "tower")
+    assert os.path.exists(p)
+    owner.write(True, 2, "lg")
+    assert not os.path.exists(p)
+    owner.write(True, 2, "lg")

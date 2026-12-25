@@ -9,6 +9,7 @@ import atexit
 import gc
 import importlib.util
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -142,6 +143,7 @@ import worktree_archive  # noqa: E402
 # 붙잡히도록 여기서 먼저 싣는다(이 import 가 fixture 보다 앞선다).
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests"))
 import helpers  # noqa: E402,F401
+import shortdir  # noqa: E402
 
 
 # 세션 조회의 바닥 대역(이슈 #20710) — `_no_real_agents_query` 의 대역은 시험 하나가 끝나면 걷힌다. 모듈 범위로 띄운 콘솔에는 시험과
@@ -171,6 +173,14 @@ _GUARD_HOSTS = _REAL_REMOTE_HOSTS | _TEAM_HOSTS
 # 옛 관제소 주소(이슈 #1050) — 사이트 설정이 없는 스위트에선 `config.LEGACY_OPS_BASES` 가 비어 있다.
 # 접기(`config.upgrade_console_url`)를 재는 테스트는 이 fixture 로 문서용 대역의 옛 origin 하나를 세운다.
 LEGACY_TEST_BASE = helpers.LEGACY_TEST_BASE
+
+
+@pytest.fixture
+def short_dir():
+    """유닉스 소켓을 둘 짧은 폴더(`tests/shortdir.py`). 끝나면 지운다."""
+    d = shortdir.make()
+    yield pathlib.Path(d)
+    shutil.rmtree(d, ignore_errors=True)
 
 
 @pytest.fixture
@@ -419,6 +429,14 @@ def _clear_halt_memo():
 
 
 @pytest.fixture(autouse=True)
+def _pc_check_off():
+    """등록 PC 의 점검(`pccheck.KEEPER`, 이슈 #20730)을 꺼 둔다 — 앞 시험이 켜 두면 뒤 시험의 PC 저장이 진짜 ssh 를 부른다."""
+    yield
+    if (mod := sys.modules.get("pccheck")) is not None:
+        mod.KEEPER.on = False
+
+
+@pytest.fixture(autouse=True)
 def _reset_sitecfg():
     """테스트마다 사이트 설정 캐시를 비운다 — `WATCHDOG_SITE` 를 바꾼 테스트가 다음 테스트에 새지 않게."""
     sitecfg.reset_for_tests()
@@ -462,6 +480,12 @@ def _no_low_prio_prefix(monkeypatch):
     이 머신에서 가짜가 아닌 게이트를 돌리는 테스트는 진짜 사용자 scope 를 만든다. 접두 자체를 재는 테스트는
     `helpers._REAL_LOW_PRIO_PREFIX` 를 부르거나 이 이름을 제 몸에서 다시 setattr 한다."""
     monkeypatch.setattr(merge_worker, "_low_prio_prefix", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _mirror_disk_has_room(monkeypatch):
+    """거울의 받기와 정리(이슈 #20676)가 이 머신 디스크의 남은 몫에 갈리지 않게 한다."""
+    monkeypatch.setattr(mirror, "_disk_free", lambda: (1 << 50, 1 << 50))
 
 
 @pytest.fixture(autouse=True)
@@ -706,6 +730,13 @@ def _isolate_mirror(tmp_path, monkeypatch):
     그 세션들이 시험의 산 목록에 섞인다. `WATCHDOG_HOME` 이나 `HOME` 을 돌린 시험은 그 자리의 거울을 본다."""
     real = mirror.root
     monkeypatch.setattr(mirror, "root", lambda: r if (r := real()) != _LIVE_MIRROR else str(tmp_path / "no-mirror"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_secret_dir(tmp_path, monkeypatch):
+    """비밀값 폴더(이슈 #20726, `secretstore.root`)를 임시로 돌린다 — 안 돌리면 그 자리를 찾는 시험이 진다.
+    env 라 자식 프로세스(`bin/secret-run`)에도 닿는다."""
+    monkeypatch.setenv("WATCHDOG_SECRET_DIR", str(tmp_path / "secret-in"))
 
 
 @pytest.fixture(autouse=True)

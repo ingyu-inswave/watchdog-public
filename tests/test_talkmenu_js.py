@@ -85,6 +85,11 @@ def test_plan_edges():
     assert r[1]["relaunch"] is None and r[1]["sid"] is False
 
 
+def test_relaunch_names_the_pc_it_runs_on():
+    r = _js("""['launch', 'next'].map(function(k){ return M.plan({c: 'off', relaunch: k, pc: 'w1', rounds: 1}).relaunch.label; })""")
+    assert r == ["w1 에 띄우기", "w1 에 다시 띄우기"]
+
+
 def test_plan_hides_relaunch_while_a_registry_session_is_alive():
     """회차가 없어도 등록부에 산 세션이 있으면 서버가 look=live 로 거절한다 — 메뉴에 「띄우기」를 세우지 않는다."""
     r = _js("""[M.plan({c: 'off', pinned: false, coord: false, relaunch: 'launch', rounds: 0, live: true}),

@@ -5,6 +5,7 @@
 
 - **그리는 길은 네트워크를 타지 않는다.** 마지막 한도(`ar_limit.last`)로 그리고, 카드가 제 조각(`/fragment/api-models`)으로 새 값을 받는다.
 - **모르는 금액은 0달러가 아니다**: 금액 글은 `money`, 그 아래 덧글은 `source` 하나로 짓는다. 값이 없는 칸은 「모름」과 「안 불렀다」뿐이다.
+- **짧은 부름은 세션이 아니다**(이슈 #20643): `sid` 가 `short:<무엇>` 인 줄은 이슈나 세션을 찾지 않고 「짧은 호출」로 모은다. 합계에는 한 번 든다.
 - 장부를 못 읽으면 금액만 「모름」이고 서버와 한도는 남는다.
 - 키, 키의 이름표, 키의 누계는 어디에도 싣지 않는다(뒤의 둘은 `ar_limit` 이 버린다).
 """
@@ -28,6 +29,7 @@ TITLE = "API 모델"
 TOP = 5                                     # 「이슈마다」에 이름을 적는 수
 ANCHOR = "api-models"
 WHY = (("norate", "단가를 안 적었다"), ("cut", "중간에 끊겼다"), ("fail", "실패했다"), ("nousage", "사용량을 안 줬다"))
+SHORTS = {"triage": "이슈 분류", "summary": "이슈 요약"}      # 짧은 부름이 시킨 일. 여기 없는 것은 온 이름 그대로다
 EXAMPLE = """[plugins.apirun.places.openrouter]
 base_url = "https://openrouter.ai/api/v1"
 models = ["모델 이름"]
@@ -89,6 +91,15 @@ def _cap(v):
     return f"${v:,.2f}".removesuffix(".00")
 
 
+def _shorts(rows):
+    """짧은 부름들을 시킨 일마다 — `[(일, Bucket)]`, 많이 쓴 차례."""
+    by = {}
+    for b in rows:
+        if what := ar_ledger.short_what(b.sid):
+            by.setdefault(SHORTS.get(what, what), []).append(b)
+    return sorted(((k, ar_ledger.total(v)) for k, v in by.items()), key=lambda kv: (_rank(kv[1]), kv[0]))
+
+
 # ── 읽기 ────────────────────────────────────────────────
 
 class Facts:
@@ -106,7 +117,7 @@ class Facts:
             got = [ar_limit.last(p) for p in asks]
         self.limits = {p.name: x for p, x in zip(asks, got)}    # 묻는 서버만. 물어본 적이 없으면 None
         self.on, self.rows, self.today, self.earlier, self.told = True, None, None, False, {}
-        self.issues, self.gone, self.loose = [], (0, None), None
+        self.issues, self.gone, self.loose, self.shorts = [], (0, None), None, []
         with contextlib.suppress(sqlite3.Error), contextlib.closing(tracker.connect()) as conn:
             self.on = "api" in driver.enabled(conn)
             since, until = month(self.now, back)
@@ -116,7 +127,7 @@ class Facts:
             self.rows = rows
 
     def details(self):
-        """자세히에만 쓰는 것 — 토큰을 준 부름 수와 이슈마다의 합. 이슈를 지워도 세션 행은 남으므로 지운 이슈의 몫을 이슈에 안
+        """자세히에만 쓰는 것 — 토큰을 준 부름 수, 이슈마다의 합, 짧은 부름(`shorts`). 이슈를 지워도 세션 행은 남으므로 지운 이슈의 몫을 이슈에 안
         붙은 것과 가른다(`gone` 은 (이슈 수, 합), `loose` 는 합. 없으면 합이 None). 못 읽으면 장부를 못 읽은 것으로 친다."""
         if not self.rows:
             return
@@ -127,7 +138,10 @@ class Facts:
                     "GROUP BY place, model", month(self.now, self.back))}
                 shared, by, gone, loose = uc.Shared(), {}, [], []
                 dead = {}
+                self.shorts = _shorts(self.rows)
                 for b in self.rows:
+                    if ar_ledger.short_what(b.sid):
+                        continue
                     bg = b.sid[:8]
                     if r := shared.primary(conn, bg):
                         by.setdefault(r["issue_id"], []).append(b)
@@ -403,6 +417,9 @@ def _by_issue(f):
     n, gone = f.gone
     if gone:
         body += line("지운 이슈에서 부른 것", f"이슈 {n}건", gone, " · ")
+    if f.shorts:
+        what = " · ".join(f"{esc(name)} {b.calls:,}번 {money(b)}" for name, b in f.shorts)
+        body += line("짧은 호출", what, ar_ledger.total(b for _n, b in f.shorts), " · 모두 ")
     if f.loose:
         body += line("이슈 없이 부른 것", "이슈에 안 붙은 세션", f.loose, " · ")
     return _table("이슈마다", ("이슈", "부른 수", "금액"), body)
@@ -482,6 +499,11 @@ def usage_real(since, until, iid, label):
                 else f"API 모델로 실제로 낸 돈은 <b>{m}</b>{up.josa(m, '이다', '다')}({b.calls:,}번).")
         return f"<p>{said} {apart}</p>"
     said = f"API 모델을 {b.calls:,}번 불렀는데 실제로 낸 돈은 모른다." if b.usd is None else f"API 모델로는 실제로 {_paid(b)}."
+    if shorts := _shorts(rows):
+        few = ar_ledger.total(x for _n, x in shorts)
+        m = money(few)
+        cost = "금액은 모른다" if few.usd is None else f"{m}{up.josa(m, '이다', '다')}"
+        said += f" 그 가운데 짧은 호출({esc(', '.join(n for n, _b in shorts))})이 {few.calls:,}번, {cost}."
     return f'<p class="us-fine">{esc(label)}에 {said} {apart} <a href="{ui.addr(PATH)}">API 모델 보기</a></p>'
 
 

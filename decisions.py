@@ -386,9 +386,10 @@ FIX_NOTE_FILES = "붙였던 그림·파일은 다시 오지 않는다."
 def fixables(conn, rows):
     """`rows` 가운데 「답 고치기」를 둘 결정 → {결정 id: 누르기 전에 확인받는 글}. 답한 지 `REVERT_DAYS` 안이고, 이슈가 열려 있고(닫힌
     이슈에 열린 결정이 붙지 않게), 팀 서버에 가지 않았고(서버에 되돌리기가 없다), 팀 번호로 옮겨 가지 않았고, 팀원 요청(답은 요청
-    카드 하나다)이 아닌 것이다. 이슈마다 한 번만 묻는다."""
+    카드 하나다)이 아닌 것이다. 비밀값 카드도 뺀다 — 바꾸고 지우는 일은 값 넣는 화면 몫이다. 이슈마다 한 번만 묻는다."""
     cutoff = _cutoff_iso(REVERT_DAYS)
-    picks = [r for r in rows if r["state"] == "answered" and (r["answered_at"] or "") >= cutoff]
+    picks = [r for r in rows if r["state"] == "answered" and (r["answered_at"] or "") >= cutoff
+             and not tracker.is_secret_opts(tracker.decision_options(r))]
     shut = {}
     for iid in {r["issue_id"] for r in picks}:
         issue = tracker.get(conn, iid)
@@ -678,6 +679,16 @@ def ask_refusal(iid):
     return f"{ASK_ANSWER_HERE} — {askcard.card_loc(iid)}"
 
 
+SECRET_HEAD = "비밀값은 값 넣는 화면에서만 받는다"
+
+
+def secret_refusal(row):
+    """비밀값 카드(이슈 #20726)에 글로 온 답과 되돌리기의 거절 글, 그 카드가 아니면 ''. 온 글은 값일 수 있어 어디에도 적지 않는다."""
+    if not tracker.is_secret_opts(tracker.decision_options(row)):
+        return ""
+    return f"{SECRET_HEAD} — /secret/{row['id']}"
+
+
 def handle_answer(did, form, files=()):
     """결정 한 건에 답한다. 빈 답·범위 밖 번호는 400 으로 거절한다 —
     오타 제출이 결정을 닫는 자리를 만들면 판정이 다시 못 믿을 것이 된다.
@@ -693,6 +704,8 @@ def handle_answer(did, form, files=()):
         if row is None:
             return 404, "그런 결정이 없다", None
         moved = _moved(conn, did)
+        if secret := secret_refusal(moved or row):
+            return 409, secret, None
         if moved is not None:
             did, row = moved["id"], moved
             if row["state"] != "open":
@@ -732,31 +745,39 @@ def handle_answer(did, form, files=()):
         saved = _save_answer(conn, row, opt, text, by=by, tail=tail, expect_state="open" if moved is not None else None)
         if moved is not None and not saved:
             return 409, _moved_closed(row), None
-        _clear_soon()
-        import sessionlist  # 지연 import — 순환 회피(이슈 #20004 설계 2.4, 쓰기 뒤 세션 목록 캐시 비우기)
-        sessionlist.drop_list_cache()
-        if saved:
-            _approve_on_answer(conn, did, opt, by)       # 올리기보다 먼저 — 승인을 이 번호에 적어야 새 번호로 함께 옮겨진다
-        # 올리기 결정(이슈 #20080) — 사람이 화면에서 「올린다」를 골랐으면 재개보다 먼저 올린다. 산 세션이 답보다 새 번호
-        # 알림을 먼저 받고, 재개는 새 번호로 간다.
-        new = _promote_on_answer(conn, did, opt, by) if saved else None
-        new_dids = _new_dids(conn, [did]) if new else []
-        # 결정 재개(이슈 #580) — 답은 이미 저장됐다. 재개가 무슨 이유로 실패해도
-        # 답 요청은 302 여야 한다(`merge_worker._resume_waiters` 가 "재개 실패는
-        # 머지 실패가 아니다" 로 둔 것과 같은 판단). 사유는 stderr 로 남긴다.
-        try:
-            import batch as bmod  # 지연 import — 두 모듈은 서로 함수 안에서만 부른다
-            # 안 올렸으면 재개 인자는 #20056 단건 길 그대로(`dids` 없음) — 올렸을 때만 새 번호 결정을 싣는다.
-            bmod.resume_on_decision(conn, new or row["issue_id"], by=by, source="answer",
-                                    **({"dids": new_dids} if new else {}))
-        except Exception as e:  # noqa: BLE001
-            print(f"[decisions] 결정 재개 실패 #{row['issue_id']}: {e}",
-                  file=sys.stderr, flush=True)
+        new, new_dids = after_answer(conn, row, opt, by, saved=saved)
         if new:                                    # 올렸다 — 카드 길처럼 새 이슈로 돌아간다
             return 200, "", _back(form, (new_dids or [did])[0], new)
         return 200, "", _back(form, did, row["issue_id"])
     finally:
         conn.close()
+
+
+def after_answer(conn, row, opt, by, *, saved=True):
+    """결정 `row` 에 답을 저장한 뒤의 일 — 알림과 목록 캐시 비우기, 승인 적기, 팀으로 올리기, 세션 재개 → (올린 새 번호 또는 None, 새
+    번호의 결정 번호들). 한 건 답(`handle_answer`)과 비밀값 넣기(`secretask`)가 함께 쓴다."""
+    did = row["id"]
+    _clear_soon()
+    import sessionlist  # 지연 import — 순환 회피(이슈 #20004 설계 2.4, 쓰기 뒤 세션 목록 캐시 비우기)
+    sessionlist.drop_list_cache()
+    if saved:
+        _approve_on_answer(conn, did, opt, by)       # 올리기보다 먼저 — 승인을 이 번호에 적어야 새 번호로 함께 옮겨진다
+    # 올리기 결정(이슈 #20080) — 사람이 화면에서 「올린다」를 골랐으면 재개보다 먼저 올린다. 산 세션이 답보다 새 번호
+    # 알림을 먼저 받고, 재개는 새 번호로 간다.
+    new = _promote_on_answer(conn, did, opt, by) if saved else None
+    new_dids = _new_dids(conn, [did]) if new else []
+    # 결정 재개(이슈 #580) — 답은 이미 저장됐다. 재개가 무슨 이유로 실패해도
+    # 답 요청은 302 여야 한다(`merge_worker._resume_waiters` 가 "재개 실패는
+    # 머지 실패가 아니다" 로 둔 것과 같은 판단). 사유는 stderr 로 남긴다.
+    try:
+        import batch as bmod  # 지연 import — 두 모듈은 서로 함수 안에서만 부른다
+        # 안 올렸으면 재개 인자는 #20056 단건 길 그대로(`dids` 없음) — 올렸을 때만 새 번호 결정을 싣는다.
+        bmod.resume_on_decision(conn, new or row["issue_id"], by=by, source="answer",
+                                **({"dids": new_dids} if new else {}))
+    except Exception as e:  # noqa: BLE001
+        print(f"[decisions] 결정 재개 실패 #{row['issue_id']}: {e}",
+              file=sys.stderr, flush=True)
+    return new, new_dids
 
 
 def _approve_on_answer(conn, did, opt, by):
@@ -851,6 +872,8 @@ def _bulk_row(conn, iid, did, *, moved=False):
     row = (_moved(conn, did) if moved else None) or tracker.get_decision(conn, did)
     if row is None or row["issue_id"] != iid:
         return None, "이 이슈의 결정이 아니다"
+    if secret := secret_refusal(row):
+        return None, secret
     if row["state"] != "open":
         return None, "이미 답했다"
     return row, ""
@@ -995,9 +1018,12 @@ def handle_answers(iid, form):
         to = _moved_issue(conn, iid)          # 열어 둔 옛 화면 — 팀 이슈 쪽 결정에 답한다(이슈 #20431)
         at = to or iid
         ok, fail, picked, new = [], [], [], None
+        secret = 0
         for did in ids:
             row, why = _bulk_row(conn, at, did, moved=to is not None)
-            if row is not None:
+            if row is None:
+                secret += why.startswith(SECRET_HEAD)
+            else:
                 head = f"d{did}_"
                 why, opt, text = _read_answer(row, {k[len(head):]: v for k, v in form.items() if k.startswith(head)})
                 if not why:
@@ -1007,6 +1033,8 @@ def handle_answers(iid, form):
             else:
                 ok.append(did)
                 picked.append((row["id"], opt))
+        if secret == len(ids):               # 받을 수 있는 것이 하나도 없다 — 한 건 답과 같이 거절한다
+            return 409, {"error": fail[0]["why"], "ok": [], "fail": fail}, None
         # 올리기 결정(이슈 #20080) — 한 건 답과 같은 판정(요청 출처). 답을 **모두 저장한 뒤** 판정한다: 고리 안에서 올리면
         # 옛 번호가 봉해진 뒤 저장한 답은 옛 행에만 남고 새 팀 사본에 가지 않는다(대응표에 오른 행은 다시 보내지 않는다).
         # 올리기 결정이 아닌 것은 `promote_on_answer` 가 그대로 지나간다 — 실제로 오르는 것은 그 하나다.
@@ -1270,6 +1298,8 @@ def handle_reopen(did, form):
         row = tracker.get_decision(conn, did)
         if row is None:
             return 404, "그런 결정이 없다", None
+        if secret := secret_refusal(row):
+            return 409, secret, None
         if row["state"] == "carried":
             return 409, (
                 f"이 결정은 {_carried_to_ref(conn, row['carried_to'])} 로 "
@@ -1877,12 +1907,16 @@ def decision_model(row):
     metrics(판 밖 등록 수치 칸 — `reg_metrics` 의 dict 또는 None, 이슈 #2373) · goal(목적 칸 글 또는 '') ·
     see(볼 것 칸 [(라벨, 주소)…]) — 두 칸은 `ctx_fields` 가 배경에서 뗀다(이슈 #2416) ·
     see_q(묶음의 물음별 볼 것 {물음 번호: [(라벨, 주소)…]}, 이슈 #20571 — 묶음이 아니면 {} 이고 번호 붙은 것도 see 에 든다) ·
-    bulk(「제안대로」 일괄에 드는가 — 제안이 있고 팀으로 올리기 결정이 아니다, `is_promote_ask`, 이슈 #20302)."""
+    bulk(「제안대로」 일괄에 드는가 — 제안이 있고 팀으로 올리기 결정이 아니다, `is_promote_ask`, 이슈 #20302) ·
+    secret(비밀값 카드인가, 이슈 #20726 — 참이면 opts 는 빈 목록이고 글 답도 없다: 화면은 `secret_go` 링크 하나만 낸다)."""
     opts = tracker.decision_options(row)
+    secret = tracker.is_secret_opts(opts)
+    if secret:
+        opts = []
     sq = next((i + 1 for i, o in enumerate(opts) if o.startswith(tracker.STATUS_QUO_PREFIX)), None)
     rec = next((i + 1 for i, o in enumerate(opts) if _REC_RE.search(o)), None)
     body, _clause = _cut_default(_strip_head(row))
-    b = parse_bundle(row)
+    b = None if secret else parse_bundle(row)
     dflt = row["default_opt"]
     dflt = dflt if dflt and 1 <= dflt <= len(opts) else None
     note = (row["default_note"] or "").strip()
@@ -1898,7 +1932,23 @@ def decision_model(row):
     sug = suggestion(opts, b, proposal)
     return {"opts": opts, "sq": sq, "bundle": b, "rec": rec, "proposal": proposal,
             "suggest": sug, "bulk": sug is not None and not is_promote_ask(row),
-            "memo": memo, "pre": pre, "note": note, "metrics": metrics, "goal": goal, "see": see, "see_q": see_q}
+            "memo": memo, "pre": pre, "note": note, "metrics": metrics, "goal": goal, "see": see, "see_q": see_q,
+            "secret": secret}
+
+
+# 비밀값 카드(이슈 #20726) — 네 자리(이슈 상세·결정 판·대화 카드·세션 단계)가 같은 링크와 안내 줄을 쓴다
+SECRET_GO = "값 넣기"
+SECRET_NOTE = "글로 답하는 칸은 없다. 값은 다음 화면에서만 받는다."
+
+
+def secret_why(row):
+    """비밀값 카드의 까닭 — 본문에서 제목과 보기를 뗀 글."""
+    return _preamble(row, _cut_default(_strip_head(row))[0])
+
+
+def secret_go(did, cls, attrs=""):
+    """값 넣는 화면으로 가는 링크 단추. 답이 아니라 이동이라 폼도 초안도 없다."""
+    return f'<a class="{cls}" href="{ui.base()}/secret/{int(did)}"{attrs}>{SECRET_GO}</a>'
 
 
 # ------------------------------------------------------------ 결정과 함께 남긴 글(이슈 #1498 §5.3)
@@ -2173,6 +2223,11 @@ def _open_row(token, row, m, *, af, dk, kept, ctx=()):
     picks =(f' data-picks="{",".join(str(k) for k in p["picks"])}"' if p and p["kind"] == "bundle" else "")
     attrs = (f'class="row drow" id="d{did}" tabindex="-1"{dk}{af} data-did="{did}"'
              f' data-addr="{row["issue_id"]}.{row["seq"]}"{picks}')
+    if m["secret"]:
+        return (f'<div {attrs}><div class="dec-h" data-fr-head><h3 class="dec-t">{head}</h3>'
+                + ui.pill("warn", "직접 답할 결정", "priority_high") + '</div>' + ctx_html(m) + nums
+                + _ctx_block(ctx, open_=True) + (_bg_html(pre, label=True) if pre else "")
+                + f'<div class="sec-a">{secret_go(did, "btn primary")}<p class="meta">{SECRET_NOTE}</p></div></div>')
     if p:
         rec = p["src"] == "rec"
         # 펼친 자리의 `.bgfull` 이 링크 실은 전문이다 — summary 안에는 링크를 못 넣는다(§5.2). 펼치면 clamp 줄은 숨는다.
@@ -2265,6 +2320,7 @@ def decision_area(token, iid, rows, *, on, keep=(), data_key="", anchor=True, to
             '<div class="resbox" role="status" aria-live="polite"></div>' + "".join(out) + '</div>')
 
 
+@textlinks.one_text()
 def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", keep=(), data_key="", ctx=(), gone=(), fix=""):
     """결정 한 건. `.row`/`.row-name`/`.meta` 는 이 파일이 새로 만든 이름이
     아니라 다른 화면이 이미 쓰는 목록 관용구다 — 새 접두를 지어내면 이
@@ -3468,6 +3524,8 @@ def lint_decision(text, *, approve=""):
     (`APPROVE_CARDS`)다 — 그 길 밖에서 온 승인 머리표는 거절한다. 답해도 승인으로 적히지 않는 카드라 사람이 헛답한다."""
     if approve:
         return _lint_approve(text, approve) + _lint_fields(text, ask=False) + _lint_links(text)
+    if tracker.is_secret_opts(tracker.parse_decision(text)["options"]):
+        return ["비밀값 카드: issue-secret 으로만 올린다 — 다른 길로 올린 카드는 값을 받을 자리가 없어 아무도 답하지 못한다."]
     if is_short_text(text):
         return _lint_short(text) + _lint_links(text, short=True)
     title = tracker.parse_decision(text)["title"] or ""

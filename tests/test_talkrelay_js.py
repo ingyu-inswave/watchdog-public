@@ -91,6 +91,13 @@ def test_confirm_table_from_preview():
     assert "<details open" in h2 and '<pre class="hand">' in h2 and "# 인계문\n본문" in h2
 
 
+def test_confirm_for_an_api_session_does_not_promise_the_uncommitted_files():
+    """상자 안의 클론에서 일한 세션이다(이슈 #20643). 원래 저장소의 고친 파일은 이 세션의 것이 아니다."""
+    t = _text(_cf(box="api/0a1b2c3d/", dirty=0))
+    assert "커밋한 것은 원래 저장소의 api/0a1b2c3d/… 브랜치에 있다" in t and "7회차가 잇지 못한다" in t
+    assert "작업 폴더에 그대로 남아" not in t and "/w/i1" not in t
+
+
 def test_confirm_table_before_preview_and_on_failure():
     t = _text(_cf(pv=None))
     assert "인계문에 드는 것 · 약 …자" in t

@@ -5181,7 +5181,8 @@ _REPAIR_TITLE = {
 # 구동기의 거절로 남긴 보류 줄의 꼬리 — 머리는 산 세션 보류와 같아 `sweep_held_repairs` 가 함께 집고, 사람이 누른 띄우기의
 # 결과 화면(`merge_queue.handle_repair`)이 이 꼬리로 둘을 가른다
 HELD_DRIVER_TAIL = "구동기가 돌아오면 tick 이 다시 띄운다"
-HELD_FAR_TAIL = "그 PC 에서 이어서 고쳐야 한다"
+HELD_FAR_TAIL = "그 세션이 끝난 것을 알게 되면 tick 이 다시 띄운다"
+HELD_GONE_TAIL = "저절로는 안 뜬다 — 머지 큐에서 「수리 세션 띄우기」를 눌러라"          # 등록에서 지운 PC — 기다려도 알 길이 없다
 
 
 def _driver_alert(why, iid):
@@ -5211,6 +5212,9 @@ def launch_repair(row, verdict, detail):
     쪽이 더 비싸다. 띄우면 `repair` 묶음 행을 남긴다 — 그 행이 있어야 다음 가드가 이
     세션을 산 세션으로 센다.
 
+    **브랜치가 있는 이 PC 에서 띄운다**(이슈 #20676) — 앞 회차가 다른 PC 에서 돌았어도 끝난 것이 확실하면 여기서 고친다. 거기서 돌거나 끝났는지
+    모르면 보류다(`clear_for_launch(here=)`).
+
     **구동기의 거절(이슈 #20632)은 가드보다 앞에서 묻는다** — 가드가 쉬는 세션을 멈추므로 그 뒤에 거절을 받으면 세션만 잃는다.
     거절이면 산 세션 때와 같은 머리의 보류 줄을 남겨 구동기가 돌아온 tick 이 띄운다."""
     title = _REPAIR_TITLE.get(verdict, f"머지 실패({verdict})")
@@ -5237,12 +5241,13 @@ def launch_repair(row, verdict, detail):
         conn = tracker.connect()
         try:
             refused = driver.refusal(conn, row["issue_id"])
-            cleared, reason = (False, refused) if refused else sessguard.clear_for_launch(conn, row["issue_id"])
+            cleared, reason = (False, refused) if refused else sessguard.clear_for_launch(conn, row["issue_id"], here=True)
             far = launchgate.is_far(reason)
             if not cleared:
                 # 큐 번호와 판정을 박는다 — 막은 것이 풀린 뒤 `sweep_held_repairs` 가
                 # 이 줄로 행과 판정을 되찾아 다시 띄운다(이슈 #959, 형식은 `_HELD_RE`).
-                tail = HELD_DRIVER_TAIL if refused else HELD_FAR_TAIL if far else "산 세션이 끝나면 tick 이 다시 띄운다"
+                tail = HELD_DRIVER_TAIL if refused else (HELD_FAR_TAIL if sessguard.waits(reason) else HELD_GONE_TAIL) if far \
+                    else "산 세션이 끝나면 tick 이 다시 띄운다"
                 _log(conn, row["issue_id"],
                      f'[머지 수리 보류] {row["branch"]} (큐 {row["id"]} · {title}) — {reason[:150]} — {tail}')
         finally:
@@ -5256,7 +5261,7 @@ def launch_repair(row, verdict, detail):
     if not cleared:
         if refused:
             _driver_alert(refused, row["issue_id"])
-        why = "구동기를 못 써" if refused else "세션이 다른 PC 에 있어" if far else "산 세션이 있어"
+        why = "구동기를 못 써" if refused else "세션이 끝났는지 몰라" if far else "산 세션이 있어"
         _notify(row, title, f'{detail[:100]} / 수리 세션 미발사 — {reason[:120]}',
                 about="", gist=f"{title} — {why} 수리 세션을 안 띄웠다")
         return
@@ -5761,7 +5766,7 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
             out["reasons"].append(f"{branch}: {why[:120]}")
             continue
         try:
-            cleared, reason = sessguard.clear_for_launch(conn, row["issue_id"])
+            cleared, reason = sessguard.clear_for_launch(conn, row["issue_id"], here=True)
         except Exception as e:  # noqa: BLE001 — 못 물었으면 띄우지 않는다
             cleared, reason = False, f"가드 확인 실패({e.__class__.__name__})"
         if not cleared:

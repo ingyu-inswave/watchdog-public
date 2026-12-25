@@ -15,7 +15,8 @@
 - 본 세션의 요청인데 세션 등록부의 상태가 `waiting` 을 벗어났다(`DialogWatch`) — `answered`. 터미널에서 승인한 명령이 몇 분 돌면
   그동안 기록에는 결과가 없다. subagent 의 요청은 훅이 기다리는 내내 `busy` 라 이것을 안 본다.
 서버의 답(승인·거절)을 내기 직전에도 한 번 더 본다 — 이미 끝났으면 답을 내지 않고 같은 길로 알려, 화면이 답이 먹었다고 말하지 않게
-한다. 등록부가 막 `waiting` 을 벗어나 아직 확실하지 않으면 몇 초 더 보고 정한다.
+한다. 등록부가 막 `waiting` 을 벗어나 아직 확실하지 않으면 몇 초 더 보고 정한다. 승인이면 작업 허가(`lib/permit.py`)도 보고, 관제소와
+끊긴 작업자 PC 면 이어질 때까지 기다렸다 낸다. 거절은 안 기다린다.
 
 멈춤 신호(이슈 #20020): 터미널에서 Esc 로 거절하면 하네스가 이 훅에 SIGTERM 을 보낸다(2.1.337 실측). 권한 요청 행이 있으면 한 번 더
 기록을 보고 `/terminal` 을 짧게 친 뒤(까닭 `answered`·`denied`, 아직 결과가 없으면 `gone`) 출력 없이 0 으로 끝난다(`StopGuard`,
@@ -468,6 +469,24 @@ def run(data, env=None, guard=None):
             time.sleep(min(poll, 1.0))
         return got
 
+    def hand_out(got):
+        """`settle` 을 지난 답 → 낼 답. 승인은 작업 허가가 살아 있을 때만 낸다(이슈 #20676) — 이 호출은 PreToolUse 의 문을 이미
+        지났다. 기다렸으면 그사이 끝난 호출인지 다시 본다. 훅의 상한까지 안 풀리면 아무것도 내지 않는다(터미널 창이 남는다)."""
+        while True:
+            got = settle(got)
+            if got is None or got["hookSpecificOutput"]["decision"]["behavior"] != "allow":
+                return got
+            try:
+                import permit
+            except ImportError:         # 배포 도중 `lib` 이 없다 — 허가를 모르는 옛 훅처럼 낸다
+                return got
+            how = permit.wait(sid=sid, tool=tool_name, limit=min(permit.HOLD_SEC, start + cap - time.monotonic()),
+                              stop=lambda: already_done() or os.getppid() != PARENT)
+            if how == permit.PASS:
+                return got
+            if how != permit.WAITED:
+                return None
+
     card_wait = card and made.get("wait") is True      # 이슈 카드 — 마감에 턴을 끝내라는 deny 를 낸다
     end = _deadline(start, made, cap)
     if already_done():                  # 첫 잠 앞에서도 본다 — 권한 창이 곧바로 닫히면 `waiting` 을 못 본 채 지나간다
@@ -492,20 +511,20 @@ def run(data, env=None, guard=None):
         except Exception:  # noqa: BLE001 — 일시 실패는 건너뛰고 다음 차례에 다시 친다
             continue
         if got is not None:
-            return settle(got)
+            return hand_out(got)
     try:
         closed = call(f"/api/perm/{rid}/expire", b"")
     except Exception:  # noqa: BLE001
         return None
     if not card_wait:
-        return settle(_answer_of(closed))
+        return hand_out(_answer_of(closed))
     if isinstance(closed, dict) and closed.get("state") == "allow" and _card_answers(closed) is None:
         try:    # 마감 직전 패널 답이 이겼다 — 마감 응답엔 답이 없어 한 번 더 읽는다
             closed = call(f"/api/perm/{rid}")
         except Exception:  # noqa: BLE001
             pass
     if isinstance(closed, dict) and closed.get("state") == "allow" and _card_answers(closed) is not None:
-        return _answer_of(closed, tool_input)
+        return hand_out(_answer_of(closed, tool_input))
     return {"hookSpecificOutput": {"hookEventName": EVENT,
                                    "decision": {"behavior": "deny", "message": CARD_DEADLINE_MSG}}}
 

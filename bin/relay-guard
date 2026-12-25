@@ -16,7 +16,14 @@
                           [--prompt-file <파일>] [--name <이름>] [--model <m>] [--effort <e>]
                           [--delay <초>] [--stop]
         # POST /api/issues/<N>/relay — 원장·승계·잠금·늦춘 정지(개인 모드, --new-id8) 또는 새 세대 넣기(팀 모드).
-        # N 은 옛 세션의 주 이슈, 묶인 이슈가 없으면 0. 0 이면 stdout 이 관제소가 준 줄들이다.
+        # N 은 옛 세션의 주 이슈, 묶인 이슈가 없으면 0. 0 이면 stdout 이 관제소가 준 줄들이다. 못 물어봤으면(2·3)
+        # 기록을 `run/relay-late/` 에 남긴다(3 = 남겼다). 새 세대는 이미 떠 있다(`relaylate`, 이슈 #20676)
+    bin/relay-guard late [--wait <초>]       # 남은 기록을 오래된 것부터 다시 보낸다. 비면 0, 아직 못 닿으면 2.
+                                             # --wait 는 그동안 1초마다 다시 한다(다리가 막 이어졌을 때)
+    bin/relay-guard mine <id8>               # 그 세션에 붙은 이슈 — GET /api/session/<id8>/issues 의 답 전체(JSON 한 줄)
+    bin/relay-guard heir <N>                 # API 구동기의 상자 안에서(이슈 #20643) — 표준입력의 JSON {branch, head, prompt, handoff}
+                                             # 를 POST /api/issues/<N>/relay 로. 관제소가 띄우기까지 한다. 옛 세션의 id 는
+                                             # 상자의 중계가 채운다. 0 이면 stdout 이 관제소가 준 줄들이다
 
 판정은 전부 관제소(`issues.handle_relay_api`·`handle_relay_issue_api`)가 한다 — 이 스크립트는 묻고 답을
 종료 코드로 옮길 뿐이다. 종료 코드: 0 허가·기록, 1 거절(관제소가 4xx 로 답했다), 2 못 물어봄(토큰 없음·
@@ -30,16 +37,20 @@ import http.client
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import relaylate  # noqa: E402
 from config import cli_request, cli_token  # noqa: E402
 
 USAGE = ("usage: relay-guard permit <옛 bg> [--ledger <N>] [--json] | relay-guard lease <옛 bg> <새 bg>"
-         " | relay-guard relay <N> --old-id8 <옛 bg> […] | relay-guard facts <N>")
+         " | relay-guard relay <N> --old-id8 <옛 bg> […] | relay-guard facts <N> | relay-guard mine <id8> | relay-guard heir <N>"
+         " | relay-guard late [--wait <초>]")
 # handoff-relay 가 이 프로세스를 20초(GUARD_TIMEOUT_SEC)에 끊는다 — 그 안에 끝나야 사유가 남는다.
 TIMEOUT_SEC = 15
+HEIR_TIMEOUT_SEC = 130      # `heir` 만 — 관제소가 가져오기와 클론을 마칠 때까지. 중계의 시한(120초)이 먼저 말하게 그보다 길다
 
 
 def parse_args(argv):
@@ -89,6 +100,17 @@ def parse_relay(args):
     return int(a.iid), form
 
 
+def parse_heir(raw):
+    """`heir` 의 표준입력 → 폼 사전. 꼴이 틀리면 `_Usage`. 빈 칸은 싣지 않는다."""
+    try:
+        obj = json.loads(raw)
+    except ValueError as e:
+        raise _Usage(f"표준입력이 JSON 이 아니다: {e}") from e
+    if not isinstance(obj, dict) or not all(isinstance(v, str) for v in obj.values()):
+        raise _Usage("표준입력은 글 칸만 든 JSON 이다")
+    return {k: v for k, v in obj.items() if v}
+
+
 def cannot_ask(why):
     print(why, file=sys.stderr)
     return 2
@@ -100,18 +122,90 @@ def _pan_ok(pan):
             and all(isinstance(x, int) and not isinstance(x, bool) for x in pan[:2]))
 
 
+def send_late(iid, form):
+    """남은 기록 하나를 보낸다 → `(코드, 글)`, 닿지 못했으면 None. 출처는 그때 부른 옛 세대다 — 지금 이 명령을 부른 세션이 아니다."""
+    token, base = cli_token()
+    if not token:
+        return None
+    mine = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    os.environ["CLAUDE_CODE_SESSION_ID"] = str(form.get("old_sid") or form.get("old_id8") or "")
+    try:
+        with cli_request("relay-guard", f"/api/issues/{iid}/relay", data=urllib.parse.urlencode(form).encode(), method="POST",
+                         timeout=TIMEOUT_SEC, resolved=(token, base.rstrip("/"))) as resp:
+            code, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        code, raw = e.code, e.read()
+    except (urllib.error.URLError, http.client.HTTPException, OSError):
+        return None
+    finally:
+        os.environ.pop("CLAUDE_CODE_SESSION_ID")
+        if mine is not None:
+            os.environ["CLAUDE_CODE_SESSION_ID"] = mine
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        return None
+    return (code, " ".join(str(obj.get("msg") or obj.get("error") or "").split())[:200]) if isinstance(obj, dict) else None
+
+
+def late(args):
+    if args and not (len(args) == 2 and args[0] == "--wait" and args[1].isdecimal()):
+        return cannot_ask(USAGE)
+    until = time.monotonic() + (int(args[1]) if args else 0)
+    while True:
+        with relaylate.sole(max(0, until - time.monotonic())) as mine:
+            if mine and relaylate.flush(send_late):
+                return 0
+        if time.monotonic() >= until:
+            return 2
+        time.sleep(1)
+
+
 def main(argv):
-    as_json = len(argv) >= 4 and argv[1] == "permit" and argv[-1] == "--json"
-    relay = len(argv) > 1 and argv[1] == "relay"
+    """`relay` 는 보내기 앞에서 적어 둔다 — handoff-relay 가 이 프로세스를 끊어도 남는다. 남기고 못 물어봤으면 3 이다."""
+    if len(argv) > 1 and argv[1] == "late":
+        return late(argv[2:])
+    if len(argv) < 2 or argv[1] != "relay":
+        if len(argv) > 1 and argv[1] == "permit" and relaylate.waiting():       # 앞 세대의 기록이 먼저다 — 안 적힌 세대는 묶인 이슈가 없다고 답한다
+            with relaylate.sole(5) as mine:
+                if mine:
+                    relaylate.flush(send_late)
+        return ask(argv)
+    try:
+        iid, form = parse_relay(argv[2:])
+    except _Usage as e:
+        return cannot_ask(f"{USAGE}\n{e}")
+    with relaylate.sole(2):             # 못 잡아도 보낸다 — 두 번 가도 한 번 적힌다
+        try:
+            path = relaylate.put(iid, form) if form.get("new_id8") and cli_token()[0] else ""
+        except OSError as e:
+            print(f"기록을 남겨 두지 못했다: {e}", file=sys.stderr)
+            path = ""
+        rc = ask(argv, (iid, form))
+        if path and rc in (0, 1):
+            relaylate.drop(path)
+        elif path:
+            print("기록을 남겨 두었다 — 다음 훅이나 관제소 명령이 다시 보낸다", file=sys.stderr)
+            return 3
+        return rc
+
+
+def ask(argv, given=None):
+    mine = len(argv) == 3 and argv[1] == "mine"
+    heir = len(argv) == 3 and argv[1] == "heir" and argv[2].isdecimal()
+    as_json = mine or len(argv) >= 4 and argv[1] == "permit" and argv[-1] == "--json"
+    relay = heir or len(argv) > 1 and argv[1] == "relay"
     facts = len(argv) > 1 and argv[1] == "facts"
     method = "POST"
     if facts:
         if len(argv) != 3 or not argv[2].isdecimal():
             return cannot_ask(USAGE)
         path, data, method = f"/api/issues/{int(argv[2])}/relay-facts", None, "GET"
+    elif mine:
+        path, data, method = f"/api/session/{urllib.parse.quote(argv[2], safe='')}/issues", None, "GET"
     elif relay:
         try:
-            iid, form = parse_relay(argv[2:])
+            iid, form = (int(argv[2]), parse_heir(sys.stdin.read())) if heir else given
         except _Usage as e:
             return cannot_ask(f"{USAGE}\n{e}")
         path, data = f"/api/issues/{iid}/relay", urllib.parse.urlencode(form).encode()
@@ -126,7 +220,7 @@ def main(argv):
     base = base.rstrip("/")
     try:
         with cli_request("relay-guard", path, data=data, method=method,
-                         timeout=TIMEOUT_SEC, resolved=(token, base)) as resp:
+                         timeout=HEIR_TIMEOUT_SEC if heir else TIMEOUT_SEC, resolved=(token, base)) as resp:
             code, raw = resp.status, resp.read()
     except urllib.error.HTTPError as e:
         code, raw = e.code, e.read()
@@ -137,10 +231,13 @@ def main(argv):
         obj = json.loads(text)
     except ValueError:
         obj = None
+    if not isinstance(obj, dict) and (heir or mine) and 400 <= code < 500:
+        print(" ".join(text.split()))       # 상자의 중계가 넘기지 않은 것은 글로 답한다
+        return 1
     if not isinstance(obj, dict):
         return cannot_ask(f"관제소 답이 JSON 이 아니다(HTTP {code}): {text.strip()[:200]}")
     msg = " ".join(str(obj.get("msg") or obj.get("error") or "").split())
-    if code == 200 or 400 <= code < 500:
+    if code == 200 or 400 <= code < 500 and not (relay and code not in relaylate.REFUSED):
         if facts and code == 200:
             pos, root = obj.get("pos"), obj.get("root")
             name, pan = obj.get("next_name"), obj.get("pan")

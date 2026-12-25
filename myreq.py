@@ -17,13 +17,17 @@ def clean(text):
 
 def typed_answer(answer, options_json):
     """결정 답이 사람이 친 글인가 — 보기 글을 그대로 고른 답, `N) 라벨: ` 묶음 꼴, 보기 글과 표지를 걷고
-    남은 한글·영문이 8자 미만이면 False. 그림·파일 꼬리(`decisions.split_answer_tail`)는 먼저 뗀다."""
+    남은 한글·영문이 8자 미만이면 False. 그림·파일 꼬리(`decisions.split_answer_tail`)는 먼저 뗀다. 비밀값 카드(이슈 #20726)의 답은
+    관제소가 적은 글이라 늘 False 다."""
     import decisions                                     # 늦은 import — decisions 가 ui 를 싣는다
+    import tracker
     ans, _tail = decisions.split_answer_tail(answer or "")
     try:
         opts = json.loads(options_json or "[]")
     except ValueError:
         opts = []
+    if isinstance(opts, list) and tracker.is_secret_opts(opts):
+        return False
     flat = []
 
     def walk(o):

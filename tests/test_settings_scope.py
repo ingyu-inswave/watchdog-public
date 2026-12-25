@@ -57,6 +57,7 @@ SCOPES = {
     "tmpsweep.pytest_hours": "team", "tmpsweep.days": "team", "tmpsweep.pressure_pct": "team", "tmpsweep.pressure_days": "team",
     "rules.claude_md_limit": "team", "rules.near_ratio": "team", "rules.memory_index_target": "team",
     "rules.fix_launch": "team",
+    "secret.keep": "team",                                               # 비밀값을 지우는 때(이슈 #20726)
     "update.auto_check": "team", "update.check_every": "team",
     "subagent.brake_cut": "team", "subagent.brake_step": "team", "subagent.brake_scope": "team",   # subagent 맥락(이슈 #20341)
     "subagent.read_rule": "team", "subagent.ux_round": "team",

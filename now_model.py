@@ -174,6 +174,7 @@ def build(conn, *, now=None, viewer=None):
     stall_ids = [m for r in rows if r.get("now") == "stall" for m in r.get("member_ids") or ()]
     stall_iids = [r["iid"] for r in rows if r.get("now") == "stall" and r.get("iid") is not None]
     m = partition(rows, now=got["now"], last_sess=last_sessions(conn, stall_ids), updated=_updated(conn, stall_iids))
+    flow.attach_launch(conn, m["stall"])
     for r in m["run"]:
         r["next"] = next_pans(conn, r["iid"]) if r.get("iid") is not None else []
     m.update(sess=sess, note=note, old=bool(stale), at=at, now_of=now_of(rows))

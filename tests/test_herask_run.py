@@ -22,6 +22,7 @@ import claude_run  # noqa: E402
 import console  # noqa: E402
 import defaults  # noqa: E402
 import docs_page  # noqa: E402
+import helpers  # noqa: E402
 import herask  # noqa: E402
 import herask_db  # noqa: E402
 import herask_run as hr  # noqa: E402
@@ -971,3 +972,20 @@ def test_사용량이_호출로_센다(fake, conn, tmp_path):
         assert [o.who for o in usagecalc.owners(conn, cells).values()] == [usagecalc.WHO_CALL]
     finally:
         u.close()
+
+
+@pytest.mark.parametrize("loaded", [True, False], ids=["loaded", "plugin-off"])
+def test_console_without_claude_says_why_and_calls_nothing(fake, conn, tmp_path, monkeypatch, loaded):
+    """받아 둔 답은 그대로 보인다 — 새로 부르는 것만 거절한다(이슈 #20643). 구동기 플러그인이 꺼져 있어도 같다."""
+    kept = _rows(hr.ask(_body()))
+    assert kept[-1]["t"] != "fail" and len(fake.calls()) == 1
+    if loaded:
+        helpers.fake_driver(monkeypatch, tmp_path)
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "wd"))
+    defaults.put(conn, "driver.on", "api")
+    again = _rows(hr.ask(_body()))
+    assert again[0]["t"] == "thread" and again[-1]["t"] != "fail"
+    n = conn.execute("SELECT COUNT(*) FROM here_ask").fetchone()[0]
+    (bad,) = _rows(hr.ask(_body("실행기")))
+    assert (bad["t"], bad["text"]) == ("fail", hr.NO_CLAUDE)
+    assert len(fake.calls()) == 1 and conn.execute("SELECT COUNT(*) FROM here_ask").fetchone()[0] == n

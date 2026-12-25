@@ -15,13 +15,16 @@
 보낸다(정지는 관제소가 띄운 옛 세대에만). `clear_for_launch` 는 자동 발사 앞에서 쉬는 관제소
 세션만 정지하고 통과시킨다.
 
-**다른 PC 의 세션은 거울(`mirror`)에서 읽는다(이슈 #20676).** 여기서는 볼 수만 있다 — 그 행에는 쓸 수 있는 pid 와 소켓이 없다. 닿지
-않는 PC 의 세션은 「없다」가 아니라 「모른다」이고, 그 세션이 묶인 이슈만 거절한다.
+**다른 PC 의 세션은 거울(`mirror`)에서 읽는다(이슈 #20676).** 닿는 PC(`away_why`)면 이 PC 의 것처럼 끄고 띄우고, 닿지
+않는 PC 의 세션은 「없다」가 아니라 「모른다」이고, 그 세션이 묶인 이슈만 거절한다. 작업자 PC 에서 돌 때는 DB 에 제 이름(`owner.pc_name`)으로
+적힌 세션이 이 PC 의 것이다.
 
 이 모듈은 조정자를 모른다. 조정자에게만 붙는 규칙은 `coord` 가 이 위에 얹는다."""
 import datetime as _dt
 import json
 import os
+import sqlite3
+import threading
 import time
 from typing import NamedTuple
 
@@ -31,6 +34,9 @@ import dispatch
 import driver
 import mirror
 import notify
+import owner
+import peersock
+import relaylate
 import tracker
 from config import OPS_SVC_BASE
 
@@ -116,8 +122,9 @@ def registry_rows(read_start=None, broken=None):
     쪽 — 실행기 맥박의 끝남 판정, 이슈 #1159).
 
     **다른 PC 의 행**(이슈 #20676)은 이 PC 의 것 뒤에 선다. 그 행에만 `pc`(PC 이름)·`lost`(그 PC 가 닿지 않아 마지막 값이다)·`sock_ok`
-    (그 PC 에서 잰 소켓 유무, 모르면 None)가 있고, `pid` 는 0, `proc_start`·`sock` 은 빈 글이다 — 그 PC 의 pid 와 소켓 경로로 이 PC 의
-    남의 프로세스를 끄거나 거기 글을 넣지 못하게 여기서 지운다. 같은 세션 번호는 하나만 낸다: 이 PC, 닿는 PC, 닿지 않는 PC 순이다.
+    (그 PC 에서 잰 소켓 유무, 모르면 None)·`proc`(그 PC 의 `{"pid", "start"}`, 강제 종료 부탁에만 쓴다)가 있다. `pid` 는 0, `proc_start` 는 빈
+    글이다 — 그 PC 의 pid 로 이 PC 의 남의 프로세스를 보거나 끄지 못하게. `sock` 은 `peersock.far` 의 글이고 `lost` 면 빈 글이다. 같은 세션
+    번호는 하나만 낸다: 이 PC, 닿는 PC, 닿지 않는 PC 순이다.
     `mirror/` 를 못 훑으면 `RegistryError` 다.
 
     이 PC 의 행은 늘 등록부에서 읽는다. 자기 자신의 거울(`mirror.LOOP`)은 1초쯤 늦어 갓 뜬 세션을 못 본다 — 시작·정지·글 넣기를 정하는 자리가
@@ -148,12 +155,13 @@ class _Rows(list):
 def _joined(own, pcs, maybe=None):
     """이 PC 의 행에 다른 PC 와 다른 구동기의 행을 더한다. `maybe` 는 산 목록을 한 번도 못 읽은 PC 의 행을 내는 함수다(기본 `_maybe_alive`)."""
     far = _mirrored(pcs, maybe)
-    rows = own + [{**r, "pid": 0, "proc_start": "", "sock": "", **more} for r, more, _job in _fresh_only(far, own)]
+    rows = own + [{**r, "pid": 0, "proc_start": "", "sock": "" if more["lost"] else peersock.far(more["pc"], r["sock"]), **more,
+                   "proc": {"pid": r["pid"], "start": r["proc_start"]}} for r, more, _job in _fresh_only(far, own)]
     try:
         others = driver.live_rows()
     except driver.DriverError as e:
         raise RegistryError(str(e)) from e
-    out = _Rows(rows + [{k: v for k, v in r.items() if k != "state"} for r in others])
+    out = _Rows(rows + [{k: v for k, v in r.items() if k not in driver.MORE_CELLS} for r in others])
     out.pcs = pcs
     return out
 
@@ -192,11 +200,43 @@ def _maybe_shown(pc):
     return hit[1]
 
 
+LATE_S = 10         # 갓 뜬 세션이 그 PC 의 산 목록에 서기까지
+_LATE = {}          # 상태 뿌리, PC, 마지막으로 들은 때 → (잰 때, 행들)
+
+
+def _late(pc, age):
+    """그리는 자리 — 닿지 않는 PC 에서 마지막으로 들은 때(`age` 초 앞)쯤이나 그 뒤에 띄우거나 이어 띄운 세션의 행. 산 목록에 아직 없을 뿐 끝난 것을 본 적이
+    없다. 닿지 않는 동안에는 새로 뜨지 않으니 끊긴 지 오래면 가끔만 다시 읽는다."""
+    heard, now = time.time() - age, time.monotonic()
+    key = (mirror.root(), pc, round(heard))
+    hit = _LATE.get(key)
+    if hit is None or now - hit[0] >= (MAYBE_S if age < 120 else 60):
+        since = _dt.datetime.fromtimestamp(heard - LATE_S).isoformat(timespec="seconds")
+        try:
+            conn = tracker.connect()
+            try:
+                got = tracker.sessions_started_on(conn, pc, since)
+            finally:
+                conn.close()
+        except Exception as e:  # noqa: BLE001
+            raise RegistryError(f"{pc} 에서 갓 뜬 세션이 있는지 못 읽었다 — {e}") from e
+        for old in [k for k in _LATE if k[:2] == key[:2]]:
+            _LATE.pop(old, None)
+        hit = _LATE[key] = (now, [{"sid": r["claude_sid"], "bg": r["bg_id"], "kind": "bg"} for r in got])
+    return hit[1]
+
+
 def _pcs():
     try:
-        return mirror.pcs()
+        got = mirror.pcs()
     except mirror.Unreadable as e:
         raise RegistryError(f"거울을 못 읽었다({mirror.root()}) — {e.strerror or e}") from e
+    return [pc for pc in got if _far(pc)] if got and owner.pc_name() else got
+
+
+def _far(pc):
+    """DB 나 거울이 댄 PC 이름 → 그것이 이 PC 면 빈 글(작업자 PC 의 제 이름, `owner.pc_name`), 아니면 그대로."""
+    return "" if pc and pc == owner.pc_name() else pc
 
 
 def has_far():
@@ -218,8 +258,10 @@ def _any_far(pcs):
 
 def _told_far(key):
     """세션 행이나 발사 원장에 다른 PC 가 적혀 있나. SQL 은 프로세스에 한 번이고, `mirror/` 안의 폴더가 생기거나 없어졌을 때(폴더의 지문) 다시
-    묻는다. 이 프로세스가 그런 행을 적었으면(`tracker.PC_WRITTEN`) 묻지 않고 참이다."""
-    if tracker.DB_PATH in tracker.PC_WRITTEN:
+    묻는다. 이 프로세스가 그런 행을 적었으면(`tracker.PC_WRITTEN`) 묻지 않고 참이다. 작업자 PC 는 제 이름의 행을 안 세고, 「없다」는 기억하지
+    않는다 — 거기에는 새 PC 를 알려 줄 거울이 없다."""
+    me = owner.pc_name()
+    if not me and tracker.DB_PATH in tracker.PC_WRITTEN:
         return True
     try:
         st = os.stat(key[0])
@@ -227,24 +269,36 @@ def _told_far(key):
     except OSError:
         mark = None
     hit = _TOLD.get(key)
-    if hit is None or hit[0] != mark:
+    if hit is None or hit[0] != mark or me and not hit[1]:
         try:
-            hit = _TOLD[key] = (mark, tracker.any_far_session())
+            hit = _TOLD[key] = (mark, tracker.any_far_session() and (not me or _told_besides(me)))
         except Exception as e:  # noqa: BLE001 — 못 읽은 것은 「없다」가 아니다
             raise RegistryError(f"다른 PC 의 세션이 있는지 못 읽었다 — {e}") from e
     return hit[1]
 
 
+def _told_besides(me):
+    conn = tracker.connect()
+    try:
+        return any(conn.execute(f"SELECT 1 FROM {t} WHERE pc NOT IN ('', ?) LIMIT 1", (me,)).fetchone() for t in ("issue_session", "bg_launch"))
+    finally:
+        conn.close()
+
+
 def _mirrored(pcs=None, maybe=None):
     """다른 PC 들의 산 목록 → `[(행, {"pc", "lost", "sock_ok"}, 잡 상태)]`. 행은 그 PC 가 말한 그대로다(pid 포함) — 밖으로 낼 때 지운다.
-    닿는 PC 의 것이 앞이다. 산 목록을 한 번도 못 읽은 PC 는 거기서 돌고 있을 수 있는 세션을 `lost` 로 낸다(`_maybe_alive`). `pcs` 는 이미
+    닿는 PC 의 것이 앞이다. 그리는 자리(`_maybe_shown`)면 닿지 않는 PC 에서 갓 뜬 세션도 `lost` 로 낸다(`_late`). 산 목록을 한 번도 못 읽은 PC 는 거기서 돌고 있을 수 있는 세션을 `lost` 로 낸다(`_maybe_alive`). `pcs` 는 이미
     읽은 `_pcs` 의 값이다."""
     far, maybe = [], maybe or _maybe_alive
     for pc in _pcs() if pcs is None else pcs:
         if pc == mirror.LOOP:
             continue
         got = mirror.live(pc)
-        for r in maybe(pc) if got.rows is None else got.rows:
+        rows = maybe(pc) if got.rows is None else got.rows
+        if maybe is _maybe_shown and got.lost and got.rows is not None and got.age is not None:
+            has = {r.get("bg") or (r.get("sid") or "")[:8] for r in rows}
+            rows = rows + [r for r in _late(pc, got.age) if r["bg"] not in has]
+        for r in rows:
             row, ok, job = _cells(r), r.get("sock_ok"), r.get("job_state")
             if row["bg"]:
                 far.append((row, {"pc": pc, "lost": got.lost, "sock_ok": ok if isinstance(ok, bool) else None},
@@ -360,11 +414,16 @@ def far_agents(rows):
 
 
 LOST_TAIL = " — 그 PC 의 세션이 도는지 모른다"
+UNSURE_TAIL = " — 다시 이어지면 확인한다"
+WAIT_TAIL = " 기다린다"
+UNLISTED_TAIL = " — 이 이슈는 사람이 띄워야 뜬다"
+FAR_MERGE = " 의 브랜치는 아직 여기서 머지하지 못한다"          # 앞에 PC 이름. 머지 요청과 머지를 기다리는 후속이 같은 글을 쓴다
+_CLOSED = " 에 지금 일을 시킬 수 없다"
 
 
 def lost_why(pc):
-    """`pc` 가 모르는 PC 면 그 까닭(사람에게 보일 글), 닿으면 빈 글. 이 PC(빈 글)는 늘 빈 글이다."""
-    if not pc:
+    """`pc` 가 모르는 PC 면 그 까닭(사람에게 보일 글), 닿으면 빈 글. 이 PC(빈 글이나 제 이름)는 늘 빈 글이다."""
+    if not _far(pc):
         return ""
     got = mirror.live(pc)
     if not got.lost:
@@ -374,6 +433,98 @@ def lost_why(pc):
     at = ("받은 값이 없다" if age is None else f"{age}초 전 값" if age < 60 else f"{age // 60}분 전 값" if age < 3600
           else f"{age // 3600}시간 전 값")
     return f"{repo_state.josa(pc, '이', '가')} 닿지 않는다({at}){LOST_TAIL}"
+
+
+class _Page:
+    """목록 하나가 이슈마다의 판정(`launch_spots`)을 내는 동안 나눠 쓰는 것 — 한 번에 읽은 세션, 인계, 부탁, PC 의 형편과 폴더."""
+
+    def __init__(self, conn, iids):
+        self.sessions, self.leases = tracker.sessions_by_issue(conn, iids), tracker.leases_by_issue(conn, iids)
+        self.asks, self.away, self.unlisted = None, {}, {}
+        self.pcs, self.here, self.known = None, None, None
+
+    def mirrored(self, sid, bg):
+        """거울(자기 자신의 것은 빼고)이 그 세션을 아나 — 모르면 `mirror.pc_of` 의 답은 빈 글이다. 잡 폴더를 못 훑으면 아는 것으로 치고 하나씩
+        묻는다. 거울을 못 읽으면 `mirror.Unreadable`."""
+        if self.known is None:
+            self.known = _known(mirror.pcs())
+        return self.known is False or bool(sid and sid in self.known or bg and bg in self.known)
+
+
+def _known(pcs):
+    """PC 들의 거울에 산 행, 기록, 잡이 있는 세션의 sid 와 bg. 잡 폴더를 못 훑으면 False."""
+    out = set()
+    for pc in pcs:
+        if pc == mirror.LOOP:
+            continue
+        for r in mirror.live(pc).rows or ():
+            out.update((r.get("sid"), r.get("bg")))
+        out.update(mirror._sessions(pc)[1])
+        try:
+            out.update(os.listdir(os.path.join(mirror.root(), pc, "jobs")))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+    return out
+
+
+_PAGE = threading.local()
+
+
+def _page():
+    return getattr(_PAGE, "now", None)
+
+
+def _leases(iid):
+    """목록이 이미 읽은 그 이슈의 인계 잠금, 이슈 하나를 볼 때는 None(그때그때 읽는다)."""
+    page = _page()
+    return None if page is None else page.leases.get(iid, [])
+
+
+def away_why(pc):
+    """`pc` 에 지금 일을 시킬 수 없는 까닭(PC 이름으로 시작한다), 시킬 수 있으면 빈 글 — 「닿는 PC」의 잣대다. 산 목록이 새것이어도(`lost_why`)
+    부탁의 길은 닫혀 있을 수 있다: 배포 뒤 코드를 맞추는 몇 초, 부탁을 모르는 짝. 길은 다리의 상태 파일(`pclink.links`)이 말한다."""
+    page = _page()
+    if page is None:
+        return _away_why(pc)
+    if pc not in page.away:
+        page.away[pc] = _away_why(pc)
+    return page.away[pc]
+
+
+def _away_why(pc):
+    why = lost_why(pc)
+    if why or not _far(pc):
+        return why
+    import pclink               # 함수 안 — 다른 PC 를 만질 때만 쓴다
+    row = next((r for r in pclink.links() if r["name"] == pc), None)
+    head = f"{pc}{_CLOSED}"
+    if row is None or not row["alive"] or row["state"] != pclink.LINKED:
+        why = row and row["alive"] and not row["state"] and row["why"]          # 도는 다리의 상태 파일이 깨졌다
+        return f"{head} — {why or '다리가 이어지지 않았다'}"
+    road = row["errand"] if isinstance(row.get("errand"), dict) else {}
+    return "" if road.get("up") is True else f"{head} — 부탁을 받을 준비가 안 됐다" + (f"({road['why']})" if road.get("why") else "")
+
+
+def unlisted(conn, pc):
+    """`pc` 가 등록 표에 없나 — 표를 읽고만 답한다. 못 읽으면 `RegistryError` 다. 닿는지는 `away_why` 에 따로 묻는다."""
+    import pcs                  # 함수 안 — `away_why` 와 같다
+    page = _page()
+    try:
+        if page is None:
+            return pcs.get(conn, pc) is None
+        if pc not in page.unlisted:
+            page.unlisted[pc] = pcs.get(conn, pc) is None
+        return page.unlisted[pc]
+    except Exception as e:  # noqa: BLE001 — 못 읽은 것은 「지웠다」가 아니다
+        raise RegistryError(f"{pc} 이 등록된 PC 인지 못 읽었다 — {e}") from e
+
+
+def unlisted_why(pc):
+    """등록에서 지운 PC 에서 마지막 회차가 돈 이슈를 저절로 띄우지 않는 까닭."""
+    import repo_state           # 함수 안 — 조사 도우미만 쓴다
+    return f"{repo_state.josa(pc, '은', '는')} 등록에서 지운 PC 다{UNLISTED_TAIL}"
 
 
 def home_pc(sid="", bg=""):
@@ -387,24 +538,72 @@ def home_pc(sid="", bg=""):
             pc = tracker.pc_of_session(conn, sid=sid, bg=bg)
         finally:
             conn.close()
-        return pc or _record_pc(sid, bg)
+        return _far(pc) if pc else _record_pc(sid, bg)
     except Exception as e:  # noqa: BLE001 — 거울이든 DB 든 못 읽은 것은 「이 PC 의 것」이 아니다
         raise RegistryError(f"세션이 어느 PC 의 것인지 못 읽었다 — {e}") from e
 
 
-def _record_pc(sid, bg):
-    """기록과 잡이 거울에만 있는 PC, 이 PC 에도 있으면 빈 글."""
+def _record_here(sid):
     import transcript           # 함수 안 — 이 갈래만 쓴다
-    mine = transcript.path_here(sid) is not None if sid else dispatch._job_dir_exists(bg)
-    return "" if mine else mirror.pc_of(sid, bg)
+    return transcript.path_here(sid) is not None
+
+
+def _records_here():
+    """이 PC 에 Claude 기록이 있는 세션 번호 전부. 폴더를 못 훑으면 `OSError` 다 — 「없다」가 아니다."""
+    import transcript           # 함수 안 — `_record_here` 와 같다
+    found = set()
+    try:
+        with os.scandir(transcript.projects_root()) as projects:
+            dirs = [p.path for p in projects if not p.name.startswith(".") and p.is_dir()]
+    except FileNotFoundError:
+        return found
+    for d in dirs:
+        try:
+            with os.scandir(d) as entries:
+                found.update(e.name[:-6] for e in entries if e.name.endswith(".jsonl"))
+        except FileNotFoundError:
+            pass                # 그새 지워졌다
+    return found
+
+
+def _mine(sid, bg):
+    """그 세션의 기록(번호를 모르면 잡)이 이 PC 에 있나. 못 훑으면 `OSError`. 목록은 폴더를 한 번만 훑어 나눠 쓴다(`_Page`)."""
+    if not sid:
+        return dispatch._job_dir_exists(bg)
+    page = _page()
+    if page is None:
+        return _record_here(sid) or sid in _records_here()
+    if page.here is None:
+        page.here = _records_here()
+    return sid in page.here
+
+
+def _record_pc(sid, bg):
+    """기록과 잡이 거울에만 있는 PC, 이 PC 에도 있으면 빈 글. 거울에 먼저 묻는다 — 거울에 없으면 이 PC 에 있든 없든 답이 빈 글이라 이 PC 의
+    폴더를 안 훑는다. 거울을 못 읽어도 이 PC 에 기록이 있으면 이 PC 의 것이다."""
+    page = _page()
+    try:
+        if page is not None and not page.mirrored(sid, bg):
+            return ""
+        pc = _far(mirror.pc_of(sid, bg))
+    except mirror.Unreadable:
+        if _mine(sid, bg):
+            return ""
+        raise
+    return "" if not pc or _mine(sid, bg) else pc
 
 
 def elsewhere(sid="", bg=""):
     """그 세션이 있는 다른 PC, 이 PC 의 것이거나 모르는 번호면 빈 글(이슈 #20676) — 끝난 세션도 답한다. 이 PC 에서 도는 것이 먼저이고, 그다음 다른
     PC 의 산 목록(닿는 PC 가 앞), 끝으로 `home_pc` 다. 끄기·이어 띄우기·우편 앞에서 묻는다. 다른 PC 가 없으면 폴더 하나만 보고
-    끝난다(`has_far`). 못 읽으면 `RegistryError` 다. 다른 구동기에는 안 묻는다 — 거기가 깨졌다고 이 PC 의 Claude 세션까지 막지 않는다."""
-    if not (sid or bg) or not has_far():
-        return ""
+    끝난다(`has_far`). 못 읽으면 `RegistryError` 인데, 거울을 못 읽어도 이 PC 에서 도는 것은 이 PC 의 것이다. 다른 구동기에는 안 묻는다 — 거기가 깨졌다고 이 PC 의 Claude 세션까지 막지 않는다."""
+    try:
+        if not (sid or bg) or not has_far():
+            return ""
+    except RegistryError:
+        if alive_here(sid, bg):
+            return ""
+        raise
     s = {"bg_id": bg or sid[:8], "claude_sid": sid}
     if _row_of(s, _claude_rows()) is not None:
         return ""
@@ -415,11 +614,16 @@ def elsewhere(sid="", bg=""):
 
 def row_pc(sid="", bg=""):
     """세션 행과 발사 원장의 `pc` 칸에 적을 값 — `elsewhere` 이고, 못 읽었으면 빈 글이다. 적기가 발사나 붙이기를 지게 하지 않는다. 빈 글로 적힌
-    다른 PC 의 세션은 뒤에 `home_pc`·`far_home` 이 기록으로 다시 찾는다."""
+    다른 PC 의 세션은 뒤에 `home_pc`·`far_home` 이 기록으로 다시 찾는다. 작업자 PC 에서 부르면 거기 있는 세션의 값은 그 PC 의 이름이다(칸의 빈
+    글은 관제소 PC 다)."""
     try:
-        return elsewhere(sid, bg)
+        pc = elsewhere(sid, bg)
     except RegistryError:
         return ""
+    if pc:
+        return pc
+    me = owner.pc_name()
+    return me if me and (alive_here(sid, bg) or dispatch._job_dir_exists(bg or sid[:8]) or sid and _record_here(sid)) else ""
 
 
 def elsewhere_why(pc):
@@ -427,9 +631,25 @@ def elsewhere_why(pc):
     return pc and (lost_why(pc) or f"이 세션은 {pc} 에 있다 — 여기서는 볼 수만 있다")
 
 
+def where(sid="", bg=""):
+    """→ `(그 세션이 있는 PC, 거절)`. 이 PC 면 `("", None)`, 닿는 PC 면 `(이름, None)` 이고 부탁(`errand.call`)으로 시킨다. 거절은 `(코드, 응답)`
+    이다: 닿지 않는 PC(`away_why`)면 409 `{"error": 글, "elsewhere": PC}`, 어느 PC 의 것인지 못 읽었으면 502."""
+    try:
+        pc = elsewhere(sid, bg)
+    except RegistryError as e:
+        return "", (502, {"error": f"세션 목록을 못 물어봤다: {e}"})
+    why = away_why(pc)
+    return pc, (409, {"error": why, "elsewhere": pc}) if why else None
+
+
 def elsewhere_answer(sid="", bg=""):
-    """세션을 건드리는 화면 처리기의 거절 `(코드, 응답)`, 이 PC 의 세션이면 None(이슈 #20676). 다른 PC 에 있으면 409
-    `{"error": 글, "elsewhere": PC}`, 어느 PC 의 것인지 못 읽었으면 502 다. 무엇이든 쓰거나 끄기 전에 묻는다."""
+    """세션을 건드리는 화면 처리기의 거절 `(코드, 응답)`, 이 PC 나 닿는 PC 의 세션이면 None(이슈 #20676, `where`). 무엇이든 쓰거나 끄기 전에
+    묻는다. 뒤에서 이 PC 의 파일이나 프로세스를 바로 만지는 자리는 `here_only` 로 묻는다."""
+    return where(sid, bg)[1]
+
+
+def here_only(sid="", bg=""):
+    """이 PC 의 세션에만 하는 일의 거절 `(코드, 응답)`, 이 PC 의 세션이면 None — 닿는 PC 의 것이어도 거절한다. 꼴은 `where` 와 같다."""
     try:
         pc = elsewhere(sid, bg)
     except RegistryError as e:
@@ -450,64 +670,252 @@ def _far_in(rows):
 
 
 def stop_elsewhere(conn, iid, rows, live):
-    """이 이슈의 산 세션을 끄거나 이슈를 닫기 전에 묻는다 → (PC, 까닭), 여기서 해도 되면 ("", ""). `live` 는 `live_bound` 의 값이다. 하나라도
-    다른 PC 에 있거나 묶인 세션이 닿지 않는 PC 에 있으면 까닭이 있다 — 부르는 쪽은 하나도 끄지 않는다. 다른 PC 가 없으면 SQL 이 없다."""
-    pc = next((s["pc"] for s in live if s.get("pc")), "")
-    if pc:
-        return pc, elsewhere_why(pc)
-    return _lost(conn, iid, rows) if _far_in(rows) else ("", "")
+    """이 이슈의 산 세션을 끄거나 이슈를 닫기 전에 묻는다 → (PC, 까닭), 다 끌 수 있으면 ("", ""). `live` 는 `live_bound` 의 값이다. 산 세션이나
+    묶인 세션이 하나라도 닿지 않는 PC(`away_why`)에 있으면 까닭이 있다 — 부르는 쪽은 하나도 끄지 않는다. 다른 PC 가 없으면 SQL 이 없다.
+    사람이 누른 띄우기면 등록에서 지운 PC 의 세션은 안 센다(`_kept`)."""
+    for pc in dict.fromkeys(s["pc"] for s in live if s.get("pc")):
+        if why := away_why(pc):
+            return pc, why
+    if not _far_in(rows):
+        return "", ""
+    bound = _bound(conn, iid)
+    return _lost(conn, iid, rows, _kept(conn, iid, rows, bound)[0] if tracker.pressed() else bound)
 
 
 class _Away(NamedTuple):
     """다른 PC 때문에 여기서 새로 띄우면 안 되는 까닭 — `kind` 는 `live`(거기 산 세션이 있다)·`lost`(모르는 PC)·`home`(가장 새 세션이 거기서
-    끝났다)·`error`(어느 PC 의 것인지 못 읽었다), 그런 것이 없으면 빈 글이다."""
+    끝났다)·`unlisted`(그 PC 를 등록에서 지웠다)·`unsure`(앞의 띄우기가 됐는지 모른다, `_sent`)·
+    `away`(앞 회차가 돈 PC 나 고른 PC 에 지금 일을 못 시킨다)·`error`(어느 PC 의 것인지 못 읽었다), 그런 것이 없으면 빈 글이다. `left` 는 산 세션을 셀 묶인 세션들이다(`_kept`) — None 이면 다 센다."""
     kind: str = ""
     pc: str = ""
     why: str = ""
+    left: list = None
 
 
-def _away(conn, iid, rows, there="", *, bound=None, skip=(), wake=False):
-    """이 이슈의 새 세션을 `there`(빈 글이면 이 PC)에서 띄우는 것을 다른 PC 가 막나 → `_Away`. 발사 문(`launchgate`)과 가드(`check_start`)와
+def launch_pc(conn, iid, pick=None, rows=None):
+    """이 이슈의 새 세션이 뜰 PC(빈 글이면 관제소 PC) — 사람이 고른 `pick`(None 이면 안 골랐다), 앞 회차가 돈 PC(`far_home`), 관제소 PC 차례다.
+    닿지 않는 PC 여도 그 이름이다. 사람이 누른 띄우기는 등록에서 지운 PC 의 회차를 건너뛴다(`_kept`). 다른 PC 가 없으면 SQL 이 없다. 못 읽으면
+    `RegistryError`. `rows` 는 이미 읽은 산 등록부 행이다."""
+    if pick is not None:
+        return _picked(pick)
+    pc = far_home(conn, iid, rows)
+    if not pc or not tracker.pressed() or not away_why(pc) or not unlisted(conn, pc):
+        return pc
+    rows = registry_rows() if rows is None else rows
+    return far_home(conn, iid, rows, _kept(conn, iid, rows, _bound(conn, iid))[0])
+
+
+def launch_spots(conn, iids):
+    """목록의 띄우기 단추가 쓰는 판정 → {이슈: (뜰 PC, `_Away`)} — 사람이 누르면 `launch_pc` 가 고를 자리와 그때 막을 까닭이다. 이슈 화면과 누른 뒤의
+    가드와 같은 함수이고, 읽는 것은 이슈가 몇이든 한 번씩이다. 다른 PC 가 없으면 SQL 도 등록부 읽기도 없이 빈 사전이다. 못 읽으면 `RegistryError`."""
+    if not iids or not may_block():
+        return {}
+    rows, out = registry_rows(), {}
+    try:
+        _PAGE.now = _Page(conn, iids)
+        with tracker.hand_press(preview=True):
+            for iid in iids:
+                out[iid] = launch_pc(conn, iid, rows=rows), _away(conn, iid, rows, None)
+    except sqlite3.Error as e:
+        raise RegistryError(f"이슈의 세션을 못 읽었다 — {e}") from e
+    finally:
+        _PAGE.now = None
+    return out
+
+
+def _picked(pc):
+    """고른 PC 의 이름(`dispatch.pick_pc` 의 값이나 폼의 글자) → 관제소 PC 면 빈 글."""
+    return "" if pc == dispatch.CONSOLE_PC else _far(pc)
+
+
+def _kept(conn, iid, rows, bound):
+    """→ (`bound` 에서 닿지 않고 등록에서도 지운 PC 의 세션을 뺀 것, 저절로 띄우는 길을 막는 그런 PC). 그 PC 는 돌아올 일이 없어 기다릴 수 없다:
+    사람이 누르면 띄우고(`tracker.pressed`), 저절로는 그 뒤에 관제소가 띄운 회차가 있을 때만 띄운다 — 그 회차는 가드가 옛 세션이 끝난 것을 봤거나
+    사람이 눌러서 떴다. 인계로 넘긴 세대는 안 막는다(`far_home` 과 같다). 못 읽으면 `RegistryError`."""
+    def at(s):
+        r = _row_of(s, rows)
+        return r.get("pc", "") if r is not None else _far(s["pc"]) if s["pc"] else _record_pc(s.get("claude_sid") or "", s["bg_id"])
+    page = _page()
+    if page is not None and page.pcs is None:
+        page.pcs = _pcs()
+    gone = {pc for pc in {*(_pcs() if page is None else page.pcs), *(_far(s["pc"]) for s in bound)} - {"", mirror.LOOP}
+            if away_why(pc) and unlisted(conn, pc)}
+    if not gone or not bound:
+        return bound, ""
+    over = tracker.lease_handed_off(conn, iid, to={s["bg_id"] for s in bound}, leases=_leases(iid))
+    left, block, ran = [], "", False
+    try:
+        for s in bound:                 # 새것부터다
+            if (pc := at(s)) not in gone:
+                left.append(s)
+                ran = ran or s["origin"] == "launch"
+            elif not ran and s["bg_id"] not in over:
+                block = block or pc
+    except Exception as e:  # noqa: BLE001 — `home_pc` 와 같다
+        raise RegistryError(f"세션이 어느 PC 의 것인지 못 읽었다 — {e}") from e
+    return left, block
+
+
+def _away(conn, iid, rows, there="", *, bound=None, skip=(), wake=False, pick=None):
+    """이 이슈의 새 세션을 `there`(빈 글이면 이 PC, None 이면 `launch_pc` 가 고를 자리)에서 띄우는 것을 다른 PC 가 막나 → `_Away`. `pick` 은 사람이
+    고른 PC 이고 앞 회차의 PC 와 달라도 된다. 닿는 PC 의 산 세션은 이 PC 의 것과 같이 `live_bound` 가 센다. 발사 문(`launchgate`)과 가드(`check_start`)와
     끄기 앞의 물음(`start_elsewhere`)이 모두 이 하나로 판정한다. 갈리면 문은 지나가고 가드가 거절해, 잠깐 끊긴 PC 하나가 이슈에 「사람이 띄울
     판」을 단다(이슈 #20676). `skip` 은 안 세는 산 세션이고 `wake` 면 `home` 을 안 본다. 다른 PC 가 없으면 이슈의 SQL 이 없다."""
+    pick, there = pick and _picked(pick), there and _picked(there)
     try:
-        if not _far_in(rows):
-            return _Away()
+        far = _far_in(rows)
     except RegistryError as e:
         return _Away("error", "", str(e))
-    bound = _bound(conn, iid) if bound is None else bound
+    if not far:
+        return _sent(conn, iid, rows, bound, skip, wake) if _asking() else _Away()
+    every = _bound(conn, iid) if bound is None else bound
+    try:
+        left, gone = (every, "") if wake else _kept(conn, iid, rows, every)
+    except RegistryError as e:
+        return _Away("error", "", str(e))
+    return _away_of(conn, iid, rows, there, every, left, gone, skip, wake, pick)._replace(left=left)
+
+
+def _away_of(conn, iid, rows, there, every, bound, gone, skip, wake, pick):
+    """`_away` 의 몸 — 다른 PC 가 있을 때. `every` 는 묶인 세션 전부, `bound`·`gone` 은 `_kept` 의 값이다."""
     live = [s for s in live_bound(conn, iid, rows, bound) if s["bg"] not in skip]
-    pc = next((s["pc"] for s in live if s.get("pc") and not s["lost"]), "")
+    pc = next((s["pc"] for s in live if s.get("pc") and not s["lost"] and away_why(s["pc"])), "")
     if pc:                      # 눈에 보이는 산 세션이 먼저다 — 옛 회차의 끊긴 PC 를 대면 어디서 이을지 못 찾는다
         return _Away("live", pc, _live_why(live))
     pc, why = _lost(conn, iid, rows, bound)
     if why:
         return _Away("lost", pc, why)
-    if wake or not bound:
+    sent = _sent(conn, iid, rows, every, skip, wake)
+    if sent.why or wake:
+        return sent
+    if gone and not tracker.pressed():
+        return _Away("unlisted", gone, unlisted_why(gone))
+    if pick is None and bound:
+        try:
+            home = far_home(conn, iid, rows, bound)
+        except RegistryError as e:
+            return _Away("error", "", str(e))
+        if there is not None:
+            repairing = bool(skip) and not tracker.repair_line(conn, iid, every).isdisjoint(skip)     # 수리 세션(과 그 세대) 자신의 인계
+            return _Away() if home == there or repairing else _Away("home", home, _home_why(home, there))
+        pick = home
+    why = away_why(pick or "")
+    return _Away("away", pick, why) if why else _Away()
+
+
+SEEN_SEC = 15           # 방금 띄운 세션이 거울에 보일 때까지. 보통 1~3초다
+
+
+def _looped():
+    """이 PC 의 띄우기도 다리를 지나나(`[pc] loopback_errand`) — 그러면 이 PC 의 것도 떴는지 모를 수 있다."""
+    import pclink               # 함수 안 — `away_why` 와 같다
+    return pclink.loopback_errand()
+
+
+def _asking():
+    """다른 PC 가 없는 지금도 떴는지 모르는 띄우기가 있을 수 있나 — 자기 다리를 지나거나, 다리를 끄고 다른 PC 를 지우기 전에 보낸 것이다."""
+    return _looped() or dispatch.errand.used()
+
+
+def _sent(conn, iid, rows, bound, skip, wake):
+    """다리로 보낸 띄우기 가운데 떴는지 모르는 것(`unsure`), 도는 중인 것, 떴는데 아직 이 이슈의 회차가 아닌 것(거울에 보여도 산 세션으로 못
+    센다. 부른 쪽이 적거나 정산이 끝낼 때까지다), 막 떠서 아직 거울에 안 보이는 것 → `_Away`. 거울에 없다는 것만으로는 「안 떴다」가 아니다. 이어 띄우기는 이 이슈의 세션을 깨운 것만 센다. `wake` 면 새로 띄우기만 본다 — 같은 세션을 다시 깨우는 것은 그 PC 가
+    제 등록부로 가른다."""
+    now, just = _dt.datetime.now(), (_dt.datetime.now() - _dt.timedelta(seconds=SEEN_SEC)).isoformat(timespec="seconds")
+    if (page := _page()) is None:
+        got = tracker.errands_open(conn, iid, just)
+    else:
+        if page.asks is None:
+            page.asks = tracker.errands_open(conn, None, just)
+        got = [r for r in page.asks if r["kind"] == "resume" or r["issue_id"] == iid]
+    if not got:
         return _Away()
-    try:
-        home = far_home(conn, iid, rows, bound)
-    except RegistryError as e:
-        return _Away("error", "", str(e))
-    return _Away() if home == there else _Away("home", home, _home_why(home, there))
+    bound = _bound(conn, iid) if bound is None else bound
+    mine = {s["bg_id"] for s in bound} | {(s.get("claude_sid") or "")[:8] for s in bound}
+    seen = {r["bg"] for r in rows or ()}
+    for r in got:
+        p, woke = r["payload"], r["kind"] == "resume"
+        bg = (p.get("session_id") or "")[:8] if woke else str(r["result"].get("id8") or "")
+        if not p.get("pc") or woke and (wake or bg not in mine) or bg and bg in skip:
+            continue
+        name = pc_label(p["pc"])
+        did = f"세션 {bg} 를 이어 띄" if woke else "띄"
+        if r["state"] == "done":
+            if not woke and r["loose"] and bg not in mine:
+                return _Away("unsure", p["pc"], f"{name} 에 방금 띄웠다 — 이 이슈의 회차로 적을 때까지{WAIT_TAIL}")
+            if bg in seen or p["pc"] == mirror.LOOP:
+                continue
+            return _Away("unsure", p["pc"], f"{name} 에 방금 {did}웠다 — 산 목록에 보일 때까지{WAIT_TAIL}")
+        if r["state"] != "uncertain" and (r["lease_until"] or "") > now.isoformat(timespec="seconds"):
+            return _Away("unsure", p["pc"], f"{name} 에 {did}우는 중이라{WAIT_TAIL}")
+        return _Away("unsure", p["pc"], unsure_why(p["pc"], did))
+    return _Away()
 
 
-def start_elsewhere(conn, iid, rows, there="", *, skip=()):
+def unsure_why(pc, did="띄"):
+    """다리로 보낸 띄우기가 됐는지 몰라 정산(`errand.settle`) 전에는 새로 안 띄우는 까닭."""
+    return f"{pc_label(pc)} 에 {did}웠는지 모른다{UNSURE_TAIL}"
+
+
+def pc_label(pc):
+    """사람에게 보일 PC 이름 — 자기 자신에게 놓은 다리는 이 PC 다."""
+    return "이 PC" if pc == mirror.LOOP else pc
+
+
+def start_elsewhere(conn, iid, rows, there="", *, skip=(), pick=None):
     """산 세션을 다 끈 뒤에도 `check_start` 가 다른 PC 때문에 거절할 이슈인가 → (PC, 까닭), 아니면 ("", ""). 끄고 띄우는 길이 끄기 **앞에서** 묻는다 —
     끈 뒤에 거절을 받으면 세션만 잃는다. 못 읽으면 `RegistryError`. `skip` 은 안 세는 산 세션(부른 세션)이다. 다른 PC 가 없으면 SQL 이 없다."""
-    got = _away(conn, iid, rows, there, skip=skip)
+    got = _away(conn, iid, rows, there, skip=skip, pick=pick)
     if got.kind == "error":
         raise RegistryError(got.why)
     return got.pc, got.why
 
 
-def far_block(conn, iid, rows=None):
-    """발사 문이 묻는 `start_elsewhere` 의 까닭 — `rows` 를 안 주면 다른 PC 가 있을 때만 산 목록을 읽는다. 못 읽으면 `RegistryError`."""
+def far_block(conn, iid, rows=None, pick=None):
+    """발사 문이 묻는 까닭 — `launch_pc` 가 고를 자리(`pick` 은 사람이 고른 PC)에서 띄우면 안 되는 까닭이다. `rows` 를 안 주면 다른 PC 가 있을 때만 산
+    목록을 읽는다. 못 읽으면 `RegistryError`."""
+    return far_hold(conn, iid, rows, pick)[1]
+
+
+def far_hold(conn, iid, rows=None, pick=None):
+    """→ `far_block` 의 `(닿지 않아 기다릴 PC, 까닭)`. 닿지 않아서가 아니면 PC 가 빈 글이다."""
+    got = _gate(conn, iid, rows, pick)
+    return got.pc if got.kind in ("lost", "away") else "", got.why
+
+
+def running_hold(conn, iid, rows):
+    """이 이슈의 세션이 다른 PC 에서 돌고 있을지 모르는 까닭, 없으면 빈 글 — 띄우지 않고 세션이 끝나기만 기다리는 쪽이 묻는다. 거기서 끝난 것을 알면 그 PC 에
+    지금 일을 못 시켜도(`away`) 기다릴 것이 없다. 못 읽으면 `RegistryError`."""
+    got = _gate(conn, iid, rows)
+    return "" if got.kind == "away" else got.why
+
+
+def far_at(conn, iid):
+    """→ `far_block` 의 `(PC, 까닭)` — 어떤 까닭이든 그 PC 를 댄다. 맡겨 둔 것(`farwait`)이 무엇을 기다리나다."""
+    got = _gate(conn, iid)
+    return got.pc, got.why
+
+
+def may_block():
+    """다른 PC 나 떴는지 모르는 띄우기가 이슈를 막을 수 있나 — 거짓이면 산 목록도 SQL 도 볼 것이 없다. 못 읽으면 `RegistryError`."""
+    return has_far() or _asking()
+
+
+def _gate(conn, iid, rows=None, pick=None):
     if rows is None:
-        if not has_far():
-            return ""
+        if not may_block():
+            return _Away()
         rows = registry_rows()
-    return start_elsewhere(conn, iid, rows)[1]
+    got = _away(conn, iid, rows, None, pick=pick)
+    if got.kind == "error":
+        raise RegistryError(got.why)
+    return got
+
+
+def wait_why(pc):
+    """`pc` 가 닿을 때까지 줄에 세워 두는 까닭."""
+    import repo_state           # 함수 안 — 조사 도우미만 쓴다
+    return f"{repo_state.josa(pc, '이', '가')} 닿지 않아{WAIT_TAIL}"
 
 
 def lost_hold(conn, iid, rows, bound=None):
@@ -525,7 +933,7 @@ def _lost(conn, iid, rows, bound=None):
         pc = r.get("pc") if r is not None else s.get("pc")
         why = lost_why(pc) if pc else ""
         if why and r is None:
-            gone = tracker.lease_handed_off(conn, iid) if gone is None else gone
+            gone = tracker.lease_handed_off(conn, iid, leases=_leases(iid)) if gone is None else gone
         if why and (r is not None or s["bg_id"] not in gone):
             return pc, why if i == 0 else f"옛 회차({s['bg_id']})의 PC {why}"
     return "", ""
@@ -535,16 +943,21 @@ def far_home(conn, iid, rows=None, bound=None):
     """이 이슈의 **가장 새** 묶인 세션이 있는 다른 PC, 이 PC 면 빈 글(이슈 #20676). 끝난 세션도 답한다: 그 세션의 워크트리와 하던 일이 그 PC 에
     있어, 여기서 새로 띄우면 같은 일이 두 곳에서 갈린다. 묶인 새 세대에게 인계로 넘긴 세대는 뺀다(뒤에 다시 살아나 붙을 수 있다). 새 세대가
     안 뜬 인계는 넘긴 것이 아니다. `rows` 는 이미 읽은 산 등록부 행이고 안 주면 다른 PC 가 나왔을 때만 이 PC 의 등록부를 읽는다. 다른 PC 가
-    없으면 SQL 도 없이 빈 글이다. 못 읽으면 `RegistryError`."""
+    없으면 SQL 도 없이 빈 글이다. 못 읽으면 `RegistryError`.
+
+    머지 수리 세션과 그 인계 세대(`tracker.repair_line`)는 앞 회차로 안 친다 — 수리는 브랜치가 있는 PC 에서 뜰 뿐 하던 일의 자리가 아니다.
+    산 수리 세션은 `live_bound` 가 그대로 센다."""
     if not _far_in(rows):
         return ""
     bound = _bound(conn, iid) if bound is None else bound
+    repair = tracker.repair_line(conn, iid, bound, _leases(iid))
+    bound = [s for s in bound if s["bg_id"] not in repair]
     if not bound:
         return ""
-    gone = tracker.lease_handed_off(conn, iid, to={s["bg_id"] for s in bound})
+    gone = tracker.lease_handed_off(conn, iid, to={s["bg_id"] for s in bound}, leases=_leases(iid))
     s = next((s for s in bound if s["bg_id"] not in gone), bound[0])
     try:
-        pc = s["pc"] or _record_pc(s.get("claude_sid") or "", s["bg_id"])
+        pc = _far(s["pc"]) if s["pc"] else _record_pc(s.get("claude_sid") or "", s["bg_id"])
     except Exception as e:  # noqa: BLE001 — `home_pc` 와 같다
         raise RegistryError(f"세션이 어느 PC 의 것인지 못 읽었다 — {e}") from e
     if rows is None and not pc:
@@ -559,14 +972,20 @@ LIVE_TAIL = " 에서 이어라"
 
 def _live_why(live):
     """산 세션이 있어 새로 안 띄우는 까닭. `live` 는 `live_bound` 의 값이고, 다른 PC 의 것이 있으면 어디서 이을지를 붙인다."""
-    far = next((s["pc"] for s in live if s.get("pc")), "")
+    far = next((s["pc"] for s in live if s.get("pc") and away_why(s["pc"])), "")
     return f"이 이슈에 산 세션이 있다 — {describe(live)}" + (
         f". {far} 의 세션은 여기서 볼 수만 있다. 이어서 하려면 {far}{LIVE_TAIL}" if far else "")
 
 
 def is_far_why(why):
-    """`_away` 가 낸 까닭인가."""
-    return bool(why) and (why.startswith(FAR_HEAD) or why.endswith((LOST_TAIL, LIVE_TAIL)))
+    """다른 PC 때문인 까닭인가 — `_away`·`away_why`·`wait_why`·`repos.FarUnready` 의 글이다."""
+    return bool(why) and (why.startswith(FAR_HEAD) or _CLOSED in why or why.endswith((LOST_TAIL, LIVE_TAIL, UNSURE_TAIL, WAIT_TAIL, UNLISTED_TAIL)))
+
+
+def waits(why):
+    """`is_far_why` 가운데 두고 기다리면 풀리는 까닭인가 — 저절로 하는 자리가 실패로 세지 않고 다음 차례를 기다린다. 거기서 끝난 세션(`FAR_HEAD`)과
+    등록에서 지운 PC(`UNLISTED_TAIL`)는 기다려도 안 풀린다."""
+    return is_far_why(why) and FAR_HEAD not in why and UNLISTED_TAIL not in why
 
 
 def far_start_why(pc):
@@ -688,7 +1107,8 @@ def alive_here(sid="", bg=""):
 
 
 def in_terminal(row):
-    """등록부 행이 사람 터미널에 켜져 있는 세션인가(이슈 #20544) — 관제소는 이런 세션을 끄지 않는다. 사람이 그 앞에 앉아 있다."""
+    """등록부 행이 사람 터미널에 켜져 있는 세션인가(이슈 #20544) — 관제소는 이런 세션을 스스로 끄지 않는다. 사람이 그 앞에
+    앉아 있을 수 있다. 사람이 화면에서 확인하고 끄는 길은 `termend` 하나다(이슈 #20729)."""
     return bool(row) and row.get("kind") == "interactive"
 
 
@@ -700,8 +1120,8 @@ def terminal_bg(bg, registry=None):
 
 def _bound(conn, iid):
     """이슈에 묶인 세션 행 — bg 마다 최신 하나. commit 묶음은 뺀다(커밋 메시지로 우연히 붙음)."""
-    seen, out = set(), []
-    for r in tracker.sessions_for(conn, iid):
+    seen, out, page = set(), [], _page()
+    for r in tracker.sessions_for(conn, iid) if page is None else page.sessions.get(iid, ()):
         bg = r.get("bg_id") or ""
         if not bg or r.get("origin") not in BOUND_ORIGINS or bg in seen:
             continue
@@ -712,7 +1132,7 @@ def _bound(conn, iid):
 
 def live_bound(conn, iid, rows, bound=None):
     """묶인 세션 가운데 레지스트리에 산 것 — [{bg, sid, status, busy, cwd, sock, kind}]. 대화형 세션도 센다. 다른 PC 의 세션에만
-    `pc`·`lost` 가 더 있고 그 `sock` 은 빈 글이다(여기서 글을 넣을 수 없다).
+    `pc`·`lost` 가 더 있고 그 `sock` 은 `<PC>!<그 PC 의 자리>` 다(`peersock.far` — 글은 그 PC 에 시켜 넣는다).
     쉬는 중은 status 가 `idle` 일 때뿐이다 — 다른 값이면 일하는 중으로 친다(spec 9.1).
     `cwd` 는 세션이 도는 폴더, `sock` 은 세션 수신 소켓이다 — `rows` 에 없으면(`sessionlist.live_rows`) 빈 글이다. `bound` 는 이미 읽은
     `_bound` 의 값이다."""
@@ -802,7 +1222,7 @@ def _stop_unseen_why(bg):
 
 
 def check_start(conn, iid, caller="", *, wake=False, registry=None, now=None, stop=None, alert=None, relay_ok=False,
-                there=""):
+                there="", pick=None):
     """이 이슈에 세션을 시작하거나 깨워도 되나 — Verdict.
 
     caller 는 시작·깨우기의 당사자(이어 깨울 세션, 인계를 부른 세션)의 bg id 다 — 자기는
@@ -827,7 +1247,10 @@ def check_start(conn, iid, caller="", *, wake=False, registry=None, now=None, st
     본다: 닿지 않는 PC 의 세션은 이어 깨울 수도 없다.
 
     가장 새 묶인 세션이 새 세션이 뜰 PC(`there`, 빈 글이면 이 PC)가 아닌 데 있으면 끝났어도 거절한다(`far_home`, 이슈 #20676). 있는 세션을
-    깨우는 `wake=True` 는 새로 띄우는 것이 아니라 안 본다 — 다른 PC 의 세션을 깨우는 것은 `dispatch` 의 처리기가 막는다.
+    깨우는 `wake=True` 는 새로 띄우는 것이 아니라 안 본다 — 다른 PC 의 세션을 깨우는 것은 `dispatch` 의 처리기가 막는다. `there=None` 은
+    `dispatch.launch_place` 가 고를 자리에서 띄운다는 뜻이고(`run_claude` 에 그 PC 를 주는 쪽만 쓴다), `pick` 은 사람이 고른 PC 다. 그때는 그 PC 가
+    닿는지만 본다. 앞의 띄우기가 됐는지 모르면 어느 PC 든 거절한다(`_sent`). 가장 새 세션의 PC 가 닿지 않고 등록에도 없으면 사람이 누른 것
+    (`tracker.pressed`)만 지나간다.
 
     넘기는 중 표식(`tracker.relay_active`, 이슈 #20300 새 세션으로 넘어가기)이 서 있으면 잠금 판정 앞에서
     `RELAY_MARK_WHY` 로 거절한다 — 끄고 띄우는 사이의 틈에 다른 입구(자동 발사·깨우기·조수 시작)가 세션을 띄우지 않게.
@@ -850,10 +1273,10 @@ def check_start(conn, iid, caller="", *, wake=False, registry=None, now=None, st
                        lease=lease)
     bound = _bound(conn, iid)
     skip = {caller} | ({lease["old_bg"]} if lease else set())
-    away = _away(conn, iid, rows, there, bound=bound, skip=skip, wake=wake)
+    away = _away(conn, iid, rows, there, bound=bound, skip=skip, wake=wake, pick=pick)
     if away.kind == "lost":     # 산 세션 목록보다 먼저 — 멈추고 띄우는 길(`clear_for_launch`)이 모르는 세션에 정지를 보내지 않게
         return Verdict(False, away.why, lease=lease)
-    live = tuple(s for s in live_bound(conn, iid, rows, bound) if s["bg"] not in skip)
+    live = tuple(s for s in live_bound(conn, iid, rows, bound if away.left is None else away.left) if s["bg"] not in skip)
     if live:
         return Verdict(False, _live_why(live), live=live, lease=lease)
     if away.why:
@@ -976,8 +1399,9 @@ def resolve_leases(conn, *, iid=None, registry=None, stop=None, alert=None, now=
     함께 찍으므로(`tracker.lease_mark_old`) 같은 회차의 나머지 잠금도, 이 이슈만 정리한 `check_start` 뒤의
     5분 점검도 같은 옛 세대에 다시 보내지 않는다. 닫기는 잠금마다 따로다.
 
-    다른 PC 의 옛 세대(이슈 #20676)에는 여기서 정지를 보낼 수 없어 관제소 밖 옛 세대처럼 180초에 한 번 알린다. 옛 세대나 새 세대의 PC 가
-    닿지 않으면 도는지 모르니 잠금을 그대로 둔다."""
+    다른 PC 의 옛 세대(이슈 #20676)는 일을 시킬 수 있으면(`away_why`) 이 PC 의 것과 같고, 없으면 관제소 밖 옛 세대처럼 180초에 한 번 알린다. 옛 세대나
+    새 세대의 PC 가 닿지 않으면 도는지 모르니 잠금을 그대로 둔다. 새 세대가 비어 있고(허가만 받았다) 이 PC 에 못 보낸 그 옛 세대의 이어달리기
+    기록(`relaylate`)이 남아 있어도 둔다. 기록 폴더를 못 읽으면 있는지 모르니 두되, 잠금이 기록의 수명(`relaylate.KEEP_SEC`, 사흘)을 넘으면 더 안 기다린다."""
     leases = tracker.leases_open(conn, iid)
     if not leases:
         return []
@@ -987,7 +1411,7 @@ def resolve_leases(conn, *, iid=None, registry=None, stop=None, alert=None, now=
     except RegistryError as e:
         return [f"잠금 정리 못 함 — 레지스트리: {e}"]
     alive = {r["bg"] for r in rows}
-    away = {r["bg"]: r["pc"] for r in rows if r.get("pc")}
+    away = {r["bg"]: r["pc"] for r in rows if r.get("pc") and away_why(r["pc"])}
     lost = {r["bg"] for r in rows if r.get("lost")}
     stop = stop or dispatch.stop_session
     alert = alert or _alert_lease
@@ -995,13 +1419,23 @@ def resolve_leases(conn, *, iid=None, registry=None, stop=None, alert=None, now=
     done = []
     for L in leases:
         old, new = L["old_bg"], L["new_bg"]
+        unread = ""
+        if not new:
+            kept = relaylate.waiting(old)
+            if kept:            # 이 PC 의 새 세대가 떴는데 기록만 못 왔다 — 보내고 나서 정리한다
+                relaylate.kick()
+                continue
+            if kept is None:
+                if _age_s(L["started"], now) < relaylate.KEEP_SEC:
+                    continue
+                unread = " — 못 보낸 이어달리기 기록 폴더를 사흘째 못 읽어 더 안 기다린다"
         if old not in alive:
             if _unseen_why(conn, old):      # 못 실은 구동기의 세션 — 끝났는지 모르니 잠금을 둔다
                 continue
             # 동시에 닫은 쪽이 있으면 건너뛴다
             if tracker.lease_mark(conn, L["id"], "closed_at", at=now):
                 tracker.add_log(conn, L["issue_id"],
-                                f"[인계 잠금] 닫음 — 옛 세대 {old or '?'} 정지 확인")
+                                f"[인계 잠금] 닫음 — 옛 세대 {old or '?'} 정지 확인{unread}")
                 done.append(f"#{L['issue_id']} 잠금 닫음")
             continue
         if old in lost or new in lost:
@@ -1012,8 +1446,8 @@ def resolve_leases(conn, *, iid=None, registry=None, stop=None, alert=None, now=
                 continue
             if tracker.lease_mark(conn, L["id"], "closed_at", at=now):
                 tracker.add_log(conn, L["issue_id"],
-                                "[인계 잠금] 새 세대가 살아 있지 않아 잠금을 닫는다 — 옛 세대는 그대로"
-                                f"({old} → {new or '?'})")
+                                f"[인계 잠금] 새 세대가 {'살아 있지' if new else '기록되지'} 않아 잠금을 닫는다 — 옛 세대는 그대로"
+                                f"({old} → {new or '?'}){unread}")
                 done.append(f"#{L['issue_id']} 잠금 닫음(새 세대 없음)")
             continue
         sent = L["stop_sent_at"]    # 이 라운드가 읽은 값 — 이 라운드에 보내는 정지는 안 보인다
@@ -1041,12 +1475,12 @@ def resolve_leases(conn, *, iid=None, registry=None, stop=None, alert=None, now=
 
 def in_the_way(live, owned, gone=None):
     """산 세션 `live`(`live_bound`)가 자동 발사를 막나 — 모두 쉬는 관제소 세션(`owned`, `tracker.owned_bg_ids`)이면 멈추고 띄우므로
-    막지 않는다. `gone` 을 주면(인계) 넘겨준 옛 세대이기도 해야 한다. 다른 PC 의 세션은 여기서 멈출 수 없어 늘 막는다."""
-    return any(s["busy"] or s.get("pc") or s["bg"] not in owned or (gone is not None and s["bg"] not in gone) for s in live)
+    막지 않는다. `gone` 을 주면(인계) 넘겨준 옛 세대이기도 해야 한다. 닿지 않는 PC 의 세션은 멈출 수 없어 늘 막는다."""
+    return any(s["busy"] or s.get("pc") and away_why(s["pc"]) or s["bg"] not in owned or (gone is not None and s["bg"] not in gone) for s in live)
 
 
 def clear_for_launch(conn, iid, caller="", *, owned=None, registry=None, stop=None, now=None,
-                     wait_s=None, sleep=None, clock=None, budget_s=None, there=""):
+                     wait_s=None, sleep=None, clock=None, budget_s=None, there="", pick=None, here=False):
     """자동 발사 앞 가드 — (통과?, 사유). spec 9.2 자동 발사 줄.
 
     `caller` 가 빈 진짜 자동 발사는 산 세션이 모두 **쉬는 관제소 세션**(`tracker.owned_bg_ids`)이면
@@ -1066,12 +1500,17 @@ def clear_for_launch(conn, iid, caller="", *, owned=None, registry=None, stop=No
 
     `there` 는 새 세션이 뜰 PC 다(`check_start`). 부른 세션의 PC 에서 새 세대를 띄우는 handoff-relay 허가만 준다.
 
+    `here` 는 앞 회차가 어느 PC 에서 돌았든 관제소 PC 에서 띄우는 것이다(머지 수리 — 고칠 브랜치가 여기 있다, 이슈 #20676). 다른 PC 의 회차는
+    끝난 것이 확실해야 한다: 닿지 않아 모르거나 떴는지 모르면 거절이고, 거기 산 세션은 쉬고 있어도 끄지 않고 거절이다.
+
     정지를 다 확인한 뒤 같은 인자로 `check_start` 를 다시 불러, 아직 산 세션이 있으면 그
     사유로 거절한다. `stop_confirm` 은 bg id 로만 사라졌는지 보는데 산 세션 판정은
     sessionId 로도 잇는다(spec 9.1) — DB 의 bg id 와 레지스트리 jobId 가 어긋난 세션은
     정지 확인이 통과해도 살아 있다. 가드는 닫히는 쪽으로 틀려야 한다."""
+    pick = dispatch.CONSOLE_PC if here else pick
+
     def verdict():
-        return check_start(conn, iid, caller, registry=registry, stop=stop, now=now, there=there)
+        return check_start(conn, iid, caller, registry=registry, stop=stop, now=now, there=there, pick=pick)
 
     v = verdict()
     if v.ok:
@@ -1080,10 +1519,10 @@ def clear_for_launch(conn, iid, caller="", *, owned=None, registry=None, stop=No
         return False, v.reason
     owned = tracker.owned_bg_ids(conn) if owned is None else owned
     gone = tracker.lease_handed_off(conn, iid) if caller else None
-    if in_the_way(v.live, owned, gone):
+    if in_the_way(v.live, owned, gone) or here and any(s.get("pc") for s in v.live):
         return False, v.reason
     try:
-        away = start_elsewhere(conn, iid, (registry or registry_rows)(), there, skip={caller})[1]
+        away = start_elsewhere(conn, iid, (registry or registry_rows)(), there, skip={caller}, pick=pick)[1]
     except RegistryError as e:
         return False, f"세션 레지스트리를 못 읽었다 — {e}"
     if away:                    # 끄고 나서 아래의 `verdict` 가 거절하면 세션만 잃는다(이슈 #20676)

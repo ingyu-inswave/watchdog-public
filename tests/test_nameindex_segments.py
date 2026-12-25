@@ -404,3 +404,24 @@ def test_long_lived_tables_are_not_gc_tracked():
     n = _tracked_containers(roots, Item)
     # 남는 것은 조각마다 몇 개인 사전·캐시뿐이다(이 시험 크기에서 117 — 목록으로 두던 때는 5,750)
     assert sum(len(p) for p in _PARTS) > 2000 and n < 300, n
+
+
+def _numbers(seg):
+    """조각의 표들이 든 번호 객체 전부."""
+    seg.warm()
+    out = list(seg._sid)
+    for d in (*seg._tables.values(), seg._by_path, seg._bylen, seg.size_groups):
+        out += [i for ids in d.values() for i in ids]
+    return out + [i for ids in seg._dirs[2] for i in ids]
+
+
+def test_tables_share_one_object_per_number_and_lower_name():
+    """표마다 번호를, 이미 소문자인 이름마다 소문자 이름을 새로 만들지 않는다(이슈 #20670) — 다시 지은 조각도 같은 번호를 쓴다."""
+    items = [Item(f"f:edge:d{i % 7}/n{i}.md", "file", "edge", f"n{i}.md" if i % 2 else f"N{i}.md", f"d{i % 7}/n{i}.md",
+                  size=i % 5) for i in range(900)]
+    a, b = Segment(items), Segment(list(items))
+    nums = _numbers(a) + _numbers(b)
+    assert max(nums) == 899
+    assert len({id(i) for i in nums}) == 900
+    assert all(l is n for n, l in zip(a._names, a._low) if n == l) and "n1.md" in a._names
+    assert [l for l in a._low] == [n.lower() for n in a._names]

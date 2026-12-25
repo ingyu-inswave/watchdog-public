@@ -22,7 +22,6 @@ import time
 import chathold
 import chatsched
 import plugin_registry
-import sessguard
 import sessionchat
 import tracker
 import voicefile
@@ -51,6 +50,7 @@ SILENT = "들린 말이 없다 — 다시 녹음한다"
 TIMED_OUT = f"{TIMEOUT_S // 60}분 안에 받아쓰지 못했다 — 다시 받아쓰기를 누른다"
 STT_FAIL = "받아쓰기에 실패했다"
 WAIT_OVER = "6시간 동안 받아쓰지도 보내지도 못했다"
+WAIT_OVER_SHUT = "6시간 동안 못 보냈다 — {why}"         # 닿지 않는 PC 의 세션(이슈 #20676)
 MOVING = "팀으로 올린 이슈가 이 관제소에 들어오기를 기다린다"
 USE_RESEND = "이 글은 세션을 골라 보내다 실패했다 — 「다시 보내기」로 보낸다"
 STT_TITLE = "음성 메시지를 못 받아썼다 — #{iid}"
@@ -138,9 +138,10 @@ def sound(conn, iid, cid):
 
 # ── 일 넣기와 실패 ────────────────────────────────────────────────────────────
 
-def enqueue(conn, iid, cid, *, not_before, attempt=1):
-    """받아쓰기(글이 이미 있으면 보내기) 일 하나를 넣는다. 못 넣으면 `sqlite3.Error`·`work.Refused` 가 오른다."""
-    return work.enqueue(conn, KIND, {"iid": int(iid), "chat_id": int(cid), "try": int(attempt)},
+def enqueue(conn, iid, cid, *, not_before, attempt=1, far=""):
+    """받아쓰기(글이 이미 있으면 보내기) 일 하나를 넣는다. 못 넣으면 `sqlite3.Error`·`work.Refused` 가 오른다. `far` 는 가드가 다른 PC 때문에
+    기다리게 한 까닭이다 — 기다림의 끝(`run`)이 댄다."""
+    return work.enqueue(conn, KIND, {"iid": int(iid), "chat_id": int(cid), "try": int(attempt), **({"far": far} if far else {})},
                         executor_id=work.LOCAL_EXECUTOR, issue_id=int(iid), not_before=not_before)
 
 
@@ -312,7 +313,9 @@ def run(p, *, connect=None, deps=None, provider=None, spawn=None, limit=None, no
             return _done("받아쓰거나 보낼 음성이 아니다 — 보냈거나 지웠다")
         t = time.time() if now is None else now
         if t - (chatsched._epoch(row["created"]) or t) > chatsched.LATE_MAX_SEC:
-            return _done(_fail(db, row, WAIT_OVER, kw["notify"]))
+            shut = sessionchat.shut_why(row["sid"]) if row["text"] and row["sid"] else ""
+            shut = shut or p.get("far", "")                # 가드가 다른 PC 때문에 기다리게 했다
+            return _done(_fail(db, row, WAIT_OVER_SHUT.format(why=shut) if shut else WAIT_OVER, kw["notify"]))
         if row["text"]:
             return _done(finish(db, cid, attempt=attempt, now=now, **kw))
         if not _BUSY.acquire(blocking=False):
@@ -427,7 +430,7 @@ def finish(conn, cid, *, connect, deps, attempt, now, limit, notify):
     """받아쓴 행을 할 일대로 끝낸다 → 한 줄. 행을 다시 읽어 `stt` 가 아니거나 지움 대기면 아무것도 안 한다.
     - `edit` 는 임시저장이다. 세션에 가지 않는다.
     - `send` 는 받는 세션을 지금 고른다. 계정 한도로 막히면 예약 발송의 한도 기다림(`sched`/`limit`)에 넘기고, 그 밖은 보낸다.
-    - 인계 중이거나 깨우기 자리가 잡혀 있거나 팀으로 올린 이슈의 사본이 아직 없으면 실패가 아니다 — 1분 뒤 다시 본다(`run` 이 6시간에 끊는다).
+    - 인계 중이거나 깨우기 자리가 잡혀 있거나 받는 세션의 PC 가 닿지 않거나(이슈 #20676) 팀으로 올린 이슈의 사본이 아직 없으면 실패가 아니다 — 1분 뒤 다시 본다(`run` 이 6시간에 끊는다).
       먼저 보낸 글을 아직 넘기는 중이면 1초 뒤다. 받아쓰는 동안 취소할 수 있었으므로 「보내기 취소 시간」은 더 갖지 않는다(이슈 #20705).
     - 사람이 건 멈춤이 서 있고 그 턴이 아직 돌면 그 턴이 끝난 뒤로 간다(`chatsched.deliver` 의 `human`).
     - 첫 실패는 1분 뒤 한 번 더, 둘째는 실패. 들어갔는지 모르는 글은 다시 보내지 않는다."""
@@ -441,9 +444,9 @@ def finish(conn, cid, *, connect, deps, attempt, now, limit, notify):
     def fail(why, sid=""):
         return _fail(conn, row, why, notify, sid)
 
-    def later(why, sid, n, sec=chatsched.RETRY_SEC):
+    def later(why, sid, n, sec=chatsched.RETRY_SEC, far=""):
         try:
-            enqueue(conn, iid, cid, not_before=_iso(now + sec), attempt=n)
+            enqueue(conn, iid, cid, not_before=_iso(now + sec), attempt=n, far=far)
         except (sqlite3.Error, work.Refused) as e:
             return fail(f"{ENQUEUE_FAIL}: {e} — {why}", sid)
         return why
@@ -458,8 +461,7 @@ def finish(conn, cid, *, connect, deps, attempt, now, limit, notify):
     sid, why = chatsched.pick_sid(conn, iid, row["sid"], agents=d.agents, registry=d.registry)
     if not sid:
         return fail(why)
-    # 다른 PC 의 세션은 한도를 기다려도 못 간다(이슈 #20676) — `deliver` 가 거절하고, 닿는 PC 면 바로 실패다
-    if (limit or chatsched.limit_held)(conn, sid, now) and sessguard.elsewhere_answer(sid) is None:
+    if (limit or chatsched.limit_held)(conn, sid, now):
         due = _iso(now)
         try:            # 일을 먼저 넣는다 — 행을 먼저 바꾸고 콘솔이 내려가면 보낼 일이 없는 예약 행이 남는다
             chatsched.enqueue(conn, iid, cid, due, not_before=_iso(now + chatsched.LIMIT_RETRY_SEC))
@@ -485,8 +487,8 @@ def finish(conn, cid, *, connect, deps, attempt, now, limit, notify):
         return chatsched.LATE_ROW
     why = str(obj.get("error") or f"HTTP {code}")
     if obj.get("wait"):
-        return later(why, sid, attempt)
-    if attempt < 2 and not obj.get("unsure") and not obj.get("elsewhere"):
+        return later(why, sid, attempt, far=obj.get("far", ""))
+    if attempt < 2 and not obj.get("unsure"):
         return later(why, sid, 2)
     cur = _row(conn, cid) or {}
     if cur.get("state") == "failed":           # 소켓 실패 — `deliver` 가 이미 적었다

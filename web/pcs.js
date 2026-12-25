@@ -109,6 +109,20 @@
     if (done) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 
+  // 점검 칸(이슈 #20730) — 도는 동안(`data-busy`) 서버가 그린 조각을 다시 받아 속만 바꾼다. 2분이 지나면 그만 묻는다(「다시 보기」 링크가 남는다)
+  Array.prototype.forEach.call(root.querySelectorAll('[data-pcck]'), function (box) {
+    var left = 80;
+    function again() {
+      if (!box.querySelector('[data-busy]') || left-- <= 0 || !document.contains(box)) return;
+      setTimeout(function () {
+        fetch(box.getAttribute('data-pcck'), {credentials: 'same-origin', cache: 'no-store'}).then(function (r) {
+          return r.ok ? r.text() : null;
+        }).then(function (h) { if (h && h.indexOf('data-busy') < 0) box.innerHTML = h; }).catch(function () {}).then(again);
+      }, 1500);
+    }
+    again();
+  });
+
   // 빼 두기·다시 쓰기 뒤 `/infra/pc#pc-<이름>` 으로 다시 그린 쪽 — 그 카드로 포커스(스크롤은 브라우저가 이미 했다)
   if (!settings) {
     var h = (location.hash || '').slice(1);

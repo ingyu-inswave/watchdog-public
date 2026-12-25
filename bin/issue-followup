@@ -113,7 +113,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import condwake  # noqa: E402 — 깨울 대상 표지의 정본(이슈 #20348)
 import driver  # noqa: E402 — 발사 옵션 값 검사(이슈 #20632)
 import resvtime  # noqa: E402 — 예약 때 꼴의 정본(이슈 #20485 3-2)
-from config import (CLI_BIN, SRC_MID_HELP, cli_option_shaped, cli_request, cli_token, cli_wants_help,  # noqa: E402
+from config import (CLI_BIN, SRC_MID_HELP, cli_option_shaped, cli_request, cli_token, cli_wants_help, here_headers,  # noqa: E402
                     split_src_mid)
 
 USAGE = ('usage: issue-followup <부모이슈> "<후속 제목>" '
@@ -463,7 +463,8 @@ def main(argv):
         # 자동 이어발사가 붙으면 서버가 ssh 발사(최대 20초)까지 하고 답한다 —
         # close(30초)보다 여유를 둔다.
         with cli_request("issue-followup", path, data=body.encode("utf-8"), method="POST",
-                         timeout=60, resolved=(token, base), src_mid=src_mid) as resp:
+                         timeout=60, resolved=(token, base), src_mid=src_mid,
+                         headers=here_headers() if wait_merge else None) as resp:
             text = resp.read().decode("utf-8", "replace").strip()
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace").strip()

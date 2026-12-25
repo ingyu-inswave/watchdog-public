@@ -13,6 +13,7 @@ import console
 import issue_file
 import issues
 import project_file
+import prompt_pieces
 import projects
 import tracker
 from helpers import LiveConsole
@@ -155,7 +156,7 @@ def test_prompt_block_empty_when_no_rows():
 
 def test_prompt_block_escapes_single_quote_in_name():
     rows = [{"id": 3, "name": "o'neil.txt", "bytes": 12}]
-    block = project_file.prompt_block("pj", rows)
+    block = prompt_pieces.fill_machine(project_file.prompt_block("pj", rows))
     assert "curl -s -o 'o'\\''neil.txt'" in block
     assert "/projects/pj/file/3" in block
 
@@ -172,7 +173,7 @@ def test_session_prompt_includes_project_curl_only_when_present():
     after = issues.session_prompt(row)
     conn.close()
     assert "프로젝트 첨부 파일" not in before
-    assert "프로젝트 첨부 파일" in after and "curl -s -o" in after
+    assert "프로젝트 첨부 파일" in after and "curl -s -o" in prompt_pieces.fill_machine(after)
     assert f"/projects/esq-x/file/{fid}" in after
     # 프로젝트 블록 안(닫는 === 앞)에 실린다 — 이슈 본문 앞에 맥락으로 읽힌다
     assert after.index("프로젝트 첨부 파일") < after.index("관제소 이슈 #")

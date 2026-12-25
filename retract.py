@@ -40,7 +40,7 @@ FROM_KEY = "notify.clear_from_id"     # 쓸기 시작점 — 이 id 뒤 행부�
 REPAIR_KEY = "notify.repair_stuck"
 REPAIR_HEAD = "repair_stuck:"
 
-_DECISION_URL = re.compile(r"/decisions\?d=(\d+)\Z")
+_DECISION_URL = re.compile(r"/(?:decisions\?d=|secret/)(\d+)\Z")     # 비밀값 카드의 알림은 값 넣는 화면으로 간다(`tracker.decision_path`)
 _MERGE_TITLE = re.compile(r"(.+?): #(\d+) (\S+)\Z")     # merge_worker `_notify` 꼴 `<라벨>: #<iid> <branch>`
 # 머지된 **뒤의** 실패(merge_worker `_deploy_after_drain`·`_push_after_drain`) — 머지 요청은 이미 merged 라 머지
 # 판정으로는 바로 「해소」로 읽힌다. 그래서 머지 판정을 안 타고, 발송 때 실은 머지 요청(`refs.merge_request`)의 머지

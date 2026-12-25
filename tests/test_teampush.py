@@ -783,7 +783,7 @@ NOT_REFS = {
     "issue_merge_src.issue_id", "issue_milestone.issue_id", "issue_project.issue_id", "issue_repeat.issue_id",
     "issue_report.issue_id",
     "issue_seen.issue_id", "issue_session.issue_id", "issue_session_chat.issue_id", "issue_session_chat.child_id", "issue_summary.issue_id",
-    "launch_sched.issue_id", "launch_ask.issue_id", "launch_ok.issue_id", "ledger_copy.issue_id", "merge_flaky_issue.issue_id", "merge_request.issue_id",
+    "launch_sched.issue_id", "launch_ask.issue_id", "launch_ok.issue_id", "secret_ask.issue_id", "ledger_copy.issue_id", "merge_flaky_issue.issue_id", "merge_request.issue_id",
     "notification.issue_id", "session_ctl.issue_id", "session_event.issue_id", "session_lease.issue_id",
     "session_status.issue_id", "session_token.issue_id", "work.issue_id", "sync_outbox.issue_id", "issue_stage_log.issue_id",
     "team_fetch.issue_id", "team_pending.issue_id", "team_pending.new_id", "pc_run.issue_id",
@@ -837,7 +837,7 @@ def test_reference_columns_inventory(conn):
     assert set(teampush.RENUMBER_REFS) <= found
     assert teampush.RENUMBER_REFS == {"issue_decision.log_id", "issue_decision.carried_from",
                                       "issue_decision.carried_to", "human_todo.report_id",
-                                      "issue_session_chat.fids", "issue_stage_log.ref", "launch_ask.did", "launch_ok.did"}
+                                      "issue_session_chat.fids", "issue_stage_log.ref", "launch_ask.did", "launch_ok.did", "secret_ask.did"}
 
 
 # ── 커밋·다시 보내기·버리기 ───────────────────────────────────────────

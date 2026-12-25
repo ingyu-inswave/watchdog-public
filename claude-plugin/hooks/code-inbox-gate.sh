@@ -8,6 +8,10 @@
 # "막아라" 다(리뷰 I1 실측: 되돌리기 도중 모든 Stop 이 "can't open file" 로 세션을 깨우는
 # 무한 루프가 생긴다). 파일이 없으면 그냥 exit 0.
 WD_HOME="${WATCHDOG_HOME:-$HOME/.watchdog}"
+# 관제소에 못 적은 이어달리기 기록이 있으면 떼어 놓고 다시 보낸다(이슈 #20676). 폴더는 남은 것이 있을 때만 있다.
+if [ -d "$WD_HOME/run/relay-late" ]; then
+  ( t="$(python3 "$(dirname "$0")/../lib/wdtree.py")" && [ -x "$t/bin/relay-guard" ] && exec setsid "$t/bin/relay-guard" late ) </dev/null >/dev/null 2>&1 &
+fi
 d="${WATCHDOG_CODE_INBOX:-$WD_HOME/code-inbox}/${CLAUDE_CODE_SESSION_ID:-none}/pending"
 for f in "$d"/*.json; do
   [ -e "$f" ] || break

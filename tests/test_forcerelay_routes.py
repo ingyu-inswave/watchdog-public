@@ -137,6 +137,19 @@ def test_preview_writes_nothing(conn):
     assert tracker.relay_row(conn, iid) is None
 
 
+def test_preview_tells_an_api_session_apart(conn):
+    iid = _issue(conn)
+    deps = forcerelay.Deps(registry=lambda: [_reg()], git=lambda cwd, args: " M a.py\n" if "status" in args else "main\n", tail=lambda path: [],
+                           path_for=lambda sid: "")
+    got = forcerelay.preview(conn, iid, deps=deps)[1]
+    assert (got["box"], got["dirty"]) == ("", 1)
+    bg = _reg()["bg"]
+    conn.execute("INSERT OR REPLACE INTO bg_launch(bg_id,at,via,driver) VALUES(?,?,'x','api')", (bg, tracker._now()))
+    conn.commit()
+    got = forcerelay.preview(conn, iid, deps=deps)[1]
+    assert (got["box"], got["dirty"]) == (f"api/{bg}/", 0)
+
+
 def test_preview_and_brief_fill_the_place_holders(conn):
     """보기 글(확인 칸 「전문 보기」·이음매 「인계문 보기」)은 위치 자리표시를 채워 낸다 — `{wd_bin}` 꼴이 보이지 않는다(최종 리뷰
     Minor C). 사람 글의 겹중괄호는 글자 그대로(홑중괄호) 보인다. 적어 둔 인계문(`brief`)은 채우지 않은 채 둔다."""

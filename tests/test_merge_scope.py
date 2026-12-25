@@ -53,11 +53,11 @@ def test_page_shows_only_the_shown_lane(db):
     _conn, r = db
     html = merge_queue.render_page("T")
     assert _lanes(html) == {"edge", "claude"} and {r["a"], r["b"]} <= _items(html)
-    assert '<div class="mq-sec-h" data-app-name-room>줄</div>' in html and 'class="mq-doc"' not in html          # 「전체」에서는 없다(판단 63)
+    assert '<div class="mq-sec-h" data-app-name-room>저장소별 머지</div>' in html and 'class="mq-doc"' not in html          # 「전체」에서는 없다(판단 63)
     ui.set_scope("claude", None)
     html = merge_queue.render_page("T")
     assert _lanes(html) == {"claude"} and r["b"] in _items(html) and r["a"] not in _items(html)
-    assert '<div class="mq-sec-h" data-app-name-room>claude-home 줄' in html
+    assert '<div class="mq-sec-h" data-app-name-room>claude-home 머지' in html
     ui.set_scope("claude", "edge")                                  # 잠시 보기가 이긴다
     html = merge_queue.render_page("T")
     assert _lanes(html) == {"edge"} and r["a"] in _items(html) and r["b"] not in _items(html)
@@ -127,7 +127,7 @@ def test_branch_absent_failure_resolved_in_another_lane_stays_resolved_when_scop
 
 
 def test_fixing_row_in_a_halted_lane_does_not_raise_the_stop_marker():
-    """판단 84 의 머리 끝 「줄 정지로 멈춤」은 멈춘 도는 행(`stop`)과 정지 줄의 차례 행만 센다 — 정지한 줄의 수리 중 실패 행은 「수리 중」으로
+    """판단 84 의 머리 끝 「저장소 정지로 멈춤」은 멈춘 도는 행(`stop`)과 정지 줄의 차례 행만 센다 — 정지한 줄의 수리 중 실패 행은 「수리 중」으로
     돌고 있어 멈춘 것이 아니다."""
     import datetime as dt
     import merge_rows
@@ -146,7 +146,7 @@ def test_fixing_row_in_a_halted_lane_does_not_raise_the_stop_marker():
 
 
 def test_running_row_in_a_halted_lane_reads_stopped(db):
-    """판단 84 — 지금 선 줄의 도는 행은 「도는 중」 대신 「멈춤 — 줄 정지」와 빨간 아이콘, 절 머리 끝 「줄 정지로 멈춤」. 수리 행은 그대로 돈다."""
+    """판단 84 — 지금 선 줄의 도는 행은 「도는 중」 대신 「멈춤 — 저장소 정지」와 빨간 아이콘, 절 머리 끝 「저장소 정지로 멈춤」. 수리 행은 그대로 돈다."""
     conn, r = db
     red_i = tracker.create(conn, "정지 건 일", size="S")
     red = tracker.merge_req_create(conn, red_i, "i-red", "초록", repo="edge")
@@ -156,15 +156,15 @@ def test_running_row_in_a_halted_lane_reads_stopped(db):
     tracker.merge_req_mark(conn, run, "running", "")
     conn.commit()
     before = merge_queue.render_page("T")
-    assert "멈춤 — 줄 정지" not in before and "줄 정지로 멈춤" not in before
+    assert "멈춤 — 저장소 정지" not in before and "저장소 정지로 멈춤" not in before
     _halt(conn, "edge", red_i, red)
     html = merge_queue.render_page("T")
     item = html.split(f'id="mq{run}"', 1)[1].split("</button>", 1)[0]
-    assert "멈춤 — 줄 정지" in item and 'class="mq-ic k-halt"' in item and "report_problem" in item
+    assert "멈춤 — 저장소 정지" in item and 'class="mq-ic k-halt"' in item and "report_problem" in item
     live = html.split('data-sec="live"', 1)[1].split("</div>", 1)[0]
-    assert live.endswith(" · 줄 정지로 멈춤</span>")
+    assert live.endswith(" · 저장소 정지로 멈춤</span>")
     ui.set_scope("claude", None)                                     # 다른 줄을 보면 그 머리 끝도 없다
-    assert "줄 정지로 멈춤" not in merge_queue.render_page("T")
+    assert "저장소 정지로 멈춤" not in merge_queue.render_page("T")
 
 
 @pytest.mark.parametrize("label, anchor", [("관제소", "13-관제소-저장소"), ("EdgeSquare", "14-edgesquare-저장소"),
@@ -189,4 +189,4 @@ def test_scoped_lane_head_links_the_deploy_doc(db, monkeypatch):
     assert re.search(rf'<a class="mq-doc" href="{re.escape(href)}"[^>]*>.*?머지·배포 정본</a>', html)
     monkeypatch.setitem(merge_queue.config.MERGE_REPOS["edge"], "label", "새저장소")
     html = merge_queue.render_page("T")
-    assert '<div class="mq-sec-h" data-app-name-room>새저장소 줄' in html and 'class="mq-doc"' not in html
+    assert '<div class="mq-sec-h" data-app-name-room>새저장소 머지' in html and 'class="mq-doc"' not in html

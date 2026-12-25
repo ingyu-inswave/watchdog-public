@@ -1,6 +1,10 @@
 """mdrender 검사 — 마크다운 미니 렌더러(escape-first·표·목록). ai_sessions 에서 올라왔다."""
 import os
+import random
 import sys
+import time
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import mdrender  # noqa: E402
@@ -339,3 +343,47 @@ def test_line_ids_ignored_for_email():
 def test_line_ids_with_anchors_heading_keeps_id_and_span_inside():
     out = mdrender.md_html("## 가나\n본문", anchors=lambda t: "g-" + t, line_ids=True)
     assert f'<h4 id="g-가나">{_LN % 1}가나</h4>' in out
+
+
+# ── 링크 찾기의 시간(이슈 #20643) ─────────────────────────────────────────
+# API 세션의 상자가 이슈 본문·로그·결정으로 보내는 글도 이 렌더러를 지난다. 글 길이의 제곱이 걸리면 글 하나가 콘솔을 멈춘다.
+
+_LINK_BOMBS = {"open": "[", "open_words": "[a ", "no_close": "[a](http://x", "no_close_anchor": "[a](#x", "no_close_rel": "[a](x"}
+
+
+@pytest.mark.parametrize("bomb", _LINK_BOMBS.values(), ids=_LINK_BOMBS)
+def test_link_scan_is_linear(bomb):
+    """제곱이던 때는 16KB 에 0.09~0.7초여서 이 길이면 짧은 것도 20초를 넘는다. 지금은 0.1초 안쪽이라 바쁜 기계에서도 상한이 넉넉하다."""
+    text = (bomb * (256 * 1024 // len(bomb) + 1))[:256 * 1024]
+    t0 = time.process_time()
+    out = mdrender.md_html(text, anchors=lambda raw: "", links=lambda target: None)
+    assert time.process_time() - t0 < 8 and len(out) > len(text)
+
+
+def test_link_scan_matches_the_regex():
+    """`_sub_links` 는 같은 정규식의 `sub` 와 글자 하나까지 같다 — 괄호가 겹치거나 덜 닫힌 글 2만 개로 견준다."""
+    rnd = random.Random(20643)
+    bits = ["[", "]", ")", "[a", "](https://x", "](http://", "](#n", "](#", "](a.md", "](/", "](z:", "b", " ", "\u3000", "\x00"]
+    hits = 0
+    for _ in range(20_000):
+        s = "".join(rnd.choice(bits) for _ in range(rnd.randint(1, 14)))
+        for head, rx in mdrender._LINKS:
+            want = rx.sub(lambda m: f"<{m[1]}|{m[2]}|{m.span()}>", s)
+            assert mdrender._sub_links((head, rx), lambda m: f"<{m[1]}|{m[2]}|{m.span()}>", s) == want, repr(s)
+            hits += want != s
+    assert hits > 500
+
+
+def test_a_short_text_cannot_become_a_huge_table():
+    """머리행 2천 칸에 빈 행 2천 개는 8KB 인데 칸으로는 4백만이다. 채우는 칸은 글 하나에 상한이 있고 남은 줄은 글자로 남는다."""
+    for text in ("|" * 2000 + "\n|-|\n" + "|\n" * 2000,                          # 표 하나
+                 ("|" * 100 + "\n|-|\n" + "|\n" * 200 + "\n") * 40):             # 작은 표 여럿
+        out = mdrender.md_html(text)
+        assert out.count("<td") <= mdrender.MD_PAD_MAX + text.count("\n") * 2
+
+
+def test_rows_past_the_pad_cap_stay_as_text(monkeypatch):
+    monkeypatch.setattr(mdrender, "MD_PAD_MAX", 3)
+    out = mdrender.md_html("|a|b|c|\n|-|-|-|\n|1|\n|2|3|\n|4|\n끝")
+    assert out.count("<tr>") == 3 and "<td>3</td><td></td>" in out and "<p>|4|<br>끝</p>" in out
+    assert "<td>4</td><td></td><td></td>" in mdrender.md_html("|a|b|c|\n|-|-|-|\n|4|")         # 글마다 새로 센다

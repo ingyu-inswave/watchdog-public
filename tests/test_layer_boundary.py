@@ -60,6 +60,8 @@ NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 CORE_MODULES = frozenset({
     # 핵심 — 화면 뼈대·설정·인증
     "config", "sitecfg", "wdhome", "ui", "tlsserve", "routes",
+    "secretstore", "secretmask",        # 비밀값 보관·출력 가리기 — 콘솔과 `bin/secret-run` 이 함께 쓴다(이슈 #20726)
+    "secretask", "secret_page",          # 비밀값 카드 — 청하기·넣기·꺼내기·쓸어 지우기와 값 넣는 화면(이슈 #20726)
     "instances",                         # 벌 이름·벌 목록 판정 — 한 계정 여러 벌(이슈 #20204 판 2)
     "installrec",                        # 설치 기록의 갈래(팀·공개)와 떠난 뒤 클론 자리(이슈 #20573)
     "installjoin",                       # `bin/install --join` 의 합류 준비 — 토큰·팀 버전·마지막 줄(이슈 #20573)
@@ -89,10 +91,14 @@ CORE_MODULES = frozenset({
     "pcperf",                            # 다른 PC 의 성능 값 — 받은 /proc·/sys 글을 boxstat 으로 셈한다(#20559)
     "pcagent",                           # PC 쪽 프로그램 — PC 에 한 파일만 복사된다, 표준 라이브러리만(#20228)
     "heavyline",                         # 무거운 시험 한 줄의 판정(순수) — `pcs` 가 차례를 준다(#20701)
+    "linewords",                         # 무거운 시험 줄의 글(순수) — 머지 큐·이슈 행·PC 카드가 함께 읽는다(#2669)
     "lineseat",                          # 무거운 시험 줄의 자리 — 붙어 기다릴 수 없는 쪽이 두고 가는 원장 행(#20701)
     "linepump",                          # 그 자리들의 펌프 — 콘솔 스레드가 차례를 묻고 띄운다(#20701)
+    "line_view",                         # 머지 큐 맨 위 「무거운 시험 줄」 블록 그리기(#2669)
+    "linestate",                         # 그 줄의 모습을 원장에서 읽는다 — 머지 큐·이슈 행·PC 카드의 재료(#2669)
     "mergebundle",                       # 한 게이트로 묶을 머지 요청 고르기(순수, #20701)
     "lineshadow",                        # 한 줄이 꺼진 동안의 「줄이었다면」 기록 — `bin/line-shadow` 가 센다(#20701)
+    "pcgoes", "pccheck",                 # 등록한 PC 로 갈 일과 점검(이슈 #20730)
     "pcwait",                            # PC 자리를 기다리는 실행 읽기 — 화면 네 자리가 같은 글을 낸다(#20631)
     "pcsnap",                            # 작업본 스냅숏·PC 로 push·sync 묶음(#20228)
     "copystate",                         # 사본 상태 파일 — 화면과 점검이 읽는다(#20676)
@@ -213,6 +219,8 @@ CORE_MODULES = frozenset({
     "requirement",                       # 요건 줄 — 새 이슈를 어느 요건에 달지 정한다(#1556)
     "req_card",                          # 요건 — 이슈 상세 「관계」 칸의 요건 접이 속·폼·지정 제안 줄(#1556)
     "pan_ledger",                        # 판 장부 — 읽기·상태 줄·문지기(#1779)
+    "farwait",                            # 다른 PC 를 기다리며 맡겨 둔 답과 회차(#20676)
+    "relaylate",                          # 관제소에 못 적은 이어달리기 기록(#20676)
     "condwake",                          # 기다림의 깨울 대상 표지 — 읽기·검사(#20348)
     "reserve",                           # 예약 판정과 낱말 — 판 장부에서 계산(#20018)
     "resvtime",                          # 예약 때(날짜·시각) 글과 판정 — 순수 함수(#20485 3-2)
@@ -247,6 +255,7 @@ CORE_MODULES = frozenset({
     "sessfacts",                         # 대화 기록 하나에서 나오는 사실 — 작업자 PC 와 함께 쓴다(#20676)
     "mirror",                            # 작업자 PC 가 올려 보낸 기록·산 목록·사실을 적고 읽는다(#20676)
     "feeder",                            # 작업자 PC 의 세션 파일을 관제소 PC 로 올려 보낸다(#20676)
+    "errand",                            # 관제소 PC 가 시킨 일을 작업자 PC 에서 돌린다(#20676)
     "subbrake",                          # subagent 맥락 브레이크 설정 → 훅이 읽는 파일(#20341)
     "disposition",                       # 판 밖 위임 처분 — 검사·효과·요약(#1963)
     # 핵심 — 머지 큐와 워크트리 백업
@@ -324,6 +333,7 @@ CORE_MODULES = frozenset({
     "secretary",                         # 조수 — 발사문(지침·원장·세대)(#20111)
     "secretary_ledger",                  # 조수 원장 — 조수 이슈 본문 구획의 읽기·형식 검사(#20111)
     "tempsec",                           # 임시 조수 — 만들기·띄우기·접기·끊김과 늦은 세션 쓸기(#20111 판 3)
+    "termend",                           # 터미널에서 연 세션을 사람이 화면에서 끄는 길(#20729)
     "secretary_board",                   # 조수 판 — 낱말·목록·볼 것 수·`/secretary` 행선지(#20111 판 3)
     "coord", "ledger", "preflight",
     "workledger", "sessionlist", "sessionsteps",
@@ -343,6 +353,7 @@ CORE_MODULES = frozenset({
     "owner",                             # 이 PC 가 관제소 PC 인가 — owner.json(#20676)
     "dbdoor",                            # DB 문 — 다른 PC 의 `tracker.connect` 가 여는 것(#20676)
     "pclink",                            # 다리 — 작업자 PC 에 ssh 를 이어 DB 문을 놓는다(#20676)
+    "pccode",                            # 작업자 PC 에 줄 코드 묶음과 사이트 설정(#20676)
     "slimdb",                            # 작은 읽기 사본 — 상태 줄·삭제 막이·subagent 모델 훅이 작업자 PC 에서 읽는다(#20676)
     # 핵심 — 배치 엔진
     "batch",

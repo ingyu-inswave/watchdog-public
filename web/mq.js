@@ -58,7 +58,7 @@
   function keyOf(el){return el?el.getAttribute('data-mpkeep')||'':'';}
   function goOf(el){return el?el.getAttribute('data-mqlane')||keyOf(el):'';}   /* 이 행을 누르면 고르는 열쇠 */
   function vis(el){return !el.hidden&&!el.closest('[hidden]')&&!el.closest('[data-wd-fout]')&&el.style.display!=='none';}   /* 필터가 숨긴 행(web/rowfind.js)도 안 보이는 행이다 */
-  function rows(){return [].filter.call(root.querySelectorAll('.mq-col [data-mpkeep]'),function(el){return vis(el)&&!pend[keyOf(el)]});}
+  function rows(){return [].filter.call(root.querySelectorAll('.mq-col [data-mpkeep]'),function(el){return vis(el)&&!pend[keyOf(el)]&&!el.closest('.mq-line')});}   /* 시험 줄의 행은 web/line.js 몫이다 */
   function rowOf(k){
     if(!k)return null;
     var r=rows();
@@ -135,6 +135,7 @@
   function pendN(){return Object.keys(pend).length;}
   function sheetOurs(){return !!(opened&&window.esqSheet&&window.esqSheet.isOpen());}
   function fromHash(){
+    if(/^#line(-\d+)?$/.test(location.hash)&&cur&&rowOf(cur))return;   /* 시험 줄의 주소다(web/line.js) — 고른 것을 지킨다 */
     if(mode()==='panel'){select(pick(model()),'auto');return;}
     var k=key(location.hash);if(k&&rowOf(k))select(k,'user');
   }
@@ -216,7 +217,7 @@
     });
     if(slot){
       root.querySelectorAll('.mq-col .mq-item[id]').forEach(function(el){
-        if(ids[el.id]&&!slot.contains(el)&&!el.hidden){el.hidden=true;el.setAttribute('data-mqhid','dup')}
+        if(ids[el.id]&&!slot.contains(el)&&!el.closest('.mq-line')&&!el.hidden){el.hidden=true;el.setAttribute('data-mqhid','dup')}
       });
     }
     root.querySelectorAll('.mq-col .mq-sec[data-sec="needs"],.mq-col .mq-sec[data-sec="live"]').forEach(function(sec){
@@ -241,6 +242,9 @@
     landAbove(sq);
     window.esqMq.now=function(){return {cf:cfOpen(),pend:pendN(),editing:editing()};};   /* 점검기가 갱신 미룸을 읽는다 */
     window.addEventListener('hashchange',fromHash);
+    /* 시험 줄 시트의 「큐 N」(web/line.js) — 그 행이 이 쪽에 있나, 열린 시트를 그 요청으로 갈아 끼운다 */
+    window.esqMq.has=function(k){return !!rowOf(k);};
+    window.esqMq.open=function(k){from='';select(k,'user');};
     window.addEventListener('popstate',function(){
       if(mode()==='sheet'&&!sheetOurs()&&key(location.hash))setHash('');
     });
@@ -263,7 +267,7 @@
     }
     document.addEventListener('click',function(e){
       var b=e.target.closest&&e.target.closest('.mq .mq-item > .mq-row');
-      if(!b||!root.contains(b))return;
+      if(!b||!root.contains(b)||b.closest('.mq-line'))return;
       from=keyOf(b.parentElement);
       select(goOf(b.parentElement),'user');
     });
@@ -276,7 +280,7 @@
     document.addEventListener('keydown',function(e){
       if(e.key!=='Enter'||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
       var a=document.activeElement;
-      if(!a||!a.matches||!a.matches('.mq .mq-item')||!root.contains(a))return;
+      if(!a||!a.matches||!a.matches('.mq .mq-item')||a.closest('.mq-line')||!root.contains(a))return;
       var k=goOf(a);
       if(mode()==='sheet'){e.preventDefault();from=keyOf(a);select(k,'user');return;}
       if(k!==cur)select(k,'keys');

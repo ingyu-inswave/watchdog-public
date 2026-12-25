@@ -28,6 +28,7 @@ import issue_report_view
 import reserve
 import sessionlist
 import sessionref
+import sessguard
 import tracker
 import ui
 import verdict
@@ -52,6 +53,7 @@ TL_OPEN_WIDE = 14
 # 기록 줄의 아이콘(같은 이슈 시안 결정 7절) — 표에 없는 머리표는 `label_outline`, 실패는 `warning`, 머리표 없는 글은 `edit_note`.
 TAG_ICON = {"[완료]": "check_circle", "[절단]": "do_not_disturb_alt", "[인계]": "forward", "[잔여]": "forward", "[잔여 본문]": "forward",
             "[결정]": "check", "[결정 필요]": "priority_high", "[판 장부]": "checklist", "[예약]": "schedule", "[예약 깨움]": "schedule",
+            "[다른 PC 대기]": "schedule", "[띄운 PC]": "play_arrow", "[늦게 확인]": "play_arrow", "[안 떴음 확인]": "do_not_disturb_alt",
             "[진행]": "edit_note", "[현장]": "edit_note", "[현장 메모]": "edit_note", "[메모]": "edit_note"}
 # 뒷정리 — 제 줄을 앞세우지 않고 바로 앞 시각의 뜻 있는 사건에 딸리는 로그 머리표와 사건 종류(이슈 #20621 결정 8, 답 7).
 # 목록에 없는 새 머리표는 펴진 채로 선다.
@@ -80,6 +82,11 @@ def _ev(kind, at, row, rnd=None, rows=None):
     return {"kind": kind, "at": norm(at), "round": rnd, "row": row, "rows": rows or []}
 
 
+def _ago(sec):
+    """지금에서 `sec` 초 앞 — `norm` 과 견주는 꼴."""
+    return (_dt.datetime.now() - _dt.timedelta(seconds=sec)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def round_ends(sess, agents=None):
     """회차(세션 행 id) → 끝난 시각(지역 시각 문자열). **끝 시각을 아는 회차만** 든다(계획서 §5.3).
 
@@ -88,6 +95,7 @@ def round_ends(sess, agents=None):
     여기서는 쓰지 않는다). 아직 도는 세션은 끝이 아니다: `agents`(bg id → 행)에 있고 상태가 done 이
     아니면 뺀다. `agents` 가 None(조회 실패)이거나 bg id 가 없는 행(커밋·붙이기로 들어온 대화형 세션)이면
     가장 최근 회차는 살았는지 모르니 뺀다 — 모르는 것을 "끝남"으로 그리면 사람은 세션이 멈췄다고 읽는다.
+    다른 PC 에 막 띄운 가장 최근 회차도 거울에 설 때까지(`sessguard.SEEN_SEC`)는 목록에 없다는 것이 모름이다(이슈 #20676).
 
     같은 세션이 행 여럿으로 붙었으면(승계·붙이기) 끝은 그 세션의 마지막 행 한 번만 낸다."""
     asc = sorted(sess, key=lambda s: (s["created"], s["id"]))
@@ -107,6 +115,8 @@ def round_ends(sess, agents=None):
             continue
         if s["id"] == latest and (agents is None or not bg):
             # 조회가 실패했거나, bg id 가 없어(커밋·붙이기로 들어온 대화형 세션) 살았는지 물을 길이 없다
+            continue
+        if s["id"] == latest and s.get("pc") and bg not in agents and norm(s["created"]) > _ago(sessguard.SEEN_SEC):
             continue
         if agents is not None and bg and bg in agents and (agents[bg] or {}).get("state") != "done":
             continue
@@ -262,9 +272,9 @@ def cleanup_failed(e):
 
 
 def is_alarm(e):
-    """머리표가 실패나 되돌림을 말하는 로그인가 — 접지 않고 경고로 선다."""
+    """머리표가 실패나 되돌림, 띄웠는지 모름(이슈 #20676)을 말하는 로그인가 — 접지 않고 경고로 선다."""
     head = _head(e)
-    return "실패" in head or "되돌림" in head
+    return "실패" in head or "되돌림" in head or head == "[띄웠는지 모름]"
 
 
 def units(evs, fold=True):

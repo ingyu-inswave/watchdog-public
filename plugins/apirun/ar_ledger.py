@@ -1,7 +1,10 @@
-"""API 모델 장부(이슈 #20686, 설계서 4절) — 중계가 추론 서버를 한 번 부를 때마다 표 `llm_call` 에 한 줄. 숫자와 이름뿐이고 대화 글은 없다.
+"""API 모델 장부(이슈 #20686, 설계서 4절) — 중계나 짧은 부름이 추론 서버를 한 번 부를 때마다 표 `llm_call` 에 한 줄. 숫자와 이름뿐이고 대화 글은 없다.
 
 금액(`price`)은 부른 때에 정해 적는다. 곳이 준 청구액(`usage.cost`)이 먼저이고(`bill`), 없으면 적어 둔 단가로 센다(`rate`).
 둘 다 안 되면 `usd` 는 NULL 이고 `why` 가 까닭이다 — 모르는 금액은 0달러가 아니다.
+
+세션 없는 짧은 부름(`ar_short`, 이슈 #20643)의 `sid` 는 `SHORT` 뒤에 무엇을 시켰는지다(`short:triage`). 세션 id 가 아니므로 이슈나 세션을
+찾기 전에 `short_what` 으로 가른다.
 
 `sid` 만 적고 이슈는 읽는 쪽이 찾는다. 이슈 삭제 훅은 두지 않는다: 이슈를 지워도 나간 돈은 남는다.
 """
@@ -9,6 +12,8 @@ import math
 import sqlite3
 import threading
 from typing import NamedTuple
+
+SHORT = "short:"
 
 SQL = """
 CREATE TABLE IF NOT EXISTS llm_call (
@@ -22,6 +27,17 @@ CREATE INDEX IF NOT EXISTS llm_call_sid ON llm_call(sid);
 
 _COLS = ("at", "sid", "place", "model", "sec", "code", "tok_in", "tok_cached", "tok_out", "usd", "src", "why", "gen")
 _INSERT = f"INSERT INTO llm_call ({','.join(_COLS)}) VALUES ({','.join(':' + c for c in _COLS)})"
+
+
+def load_table():
+    """콘솔 밖 프로세스에서 이 표를 싣는다. 다음 `tracker.connect` 가 만든다. 콘솔에서는 이미 실려 있어 아무것도 하지 않는다."""
+    import plugin_registry
+    plugin_registry.load_headless(("schema",), only={"apirun"})
+
+
+def short_what(sid):
+    """짧은 부름이면 무엇을 시켰는지, 세션의 부름이면 빈 글."""
+    return sid[len(SHORT):] if sid.startswith(SHORT) else ""
 
 
 def _cost(v):

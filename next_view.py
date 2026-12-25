@@ -187,8 +187,9 @@ def _main_action(d, *, token, filled=False, back=flow.NOW_BACK):
 
 
 def _stall_resumes(r):
-    """멈춤 행의 「다시 띄우기」가 `/sessions/launch` 폼인가(아니면 상세 링크 — 밀기 동작이 아니다). 닫을 차례 행은 아니다."""
-    return (r.get("stall") or "none") in ("cut", "next", "stopped") and not now_view.stall_closing(r)
+    """멈춤 행의 「다시 띄우기」가 `/sessions/launch` 폼인가(아니면 상세 링크 — 밀기 동작이 아니다). 닫을 차례 행과 못 띄우는 이슈
+    (`launch_shut`, 이슈 #20676)는 아니다."""
+    return (r.get("stall") or "none") in ("cut", "next", "stopped") and not now_view.stall_closing(r) and not r.get("launch_shut")
 
 
 def _stall_main(r, token, *, filled=False, back=flow.NOW_BACK, sw=False):
@@ -197,11 +198,15 @@ def _stall_main(r, token, *, filled=False, back=flow.NOW_BACK, sw=False):
     iid = r["iid"]
     if now_view.stall_closing(r):
         return _link(f"/issues/{iid}", "열기", ui.icon("open_in_new"), "이슈를 열어 결과를 보고 닫는다", filled=filled, main=True)
+    pc, word = r.get("launch_pc") or "", na.launch_word(r)
+    if r.get("launch_shut"):
+        return (f'<a class="nw-shut" data-nav-main href="{ui.addr(f"/issues/{int(iid)}#launch")}"{ui.tip("이슈를 열어 못 띄우는 까닭을 본다")}>'
+                f'{ui.icon("lock")} {ui.esc(word)}</a>')
     if _stall_resumes(r):
-        return _post("/sessions/launch", token, na.launch_word(r), ui.icon("play_arrow"), "멈춘 회차의 다음 회차를 띄운다",
-                     fields=(("iid", str(iid)), ("s", r.get("bg8") or ""), ("back", back)),
+        return _post("/sessions/launch", token, word, ui.icon("play_arrow"), "멈춘 회차의 다음 회차를 띄운다",
+                     fields=(("iid", str(iid)), ("s", r.get("bg8") or ""), ("back", back), *((("pc", pc),) if pc else ())),
                      filled=filled, main=True, form_attrs=' data-sw="resume"' if sw else "")
-    return _link(f"/issues/{iid}#launch", na.launch_word(r), ui.icon("play_arrow"),
+    return _link(f"/issues/{iid}#launch", word, ui.icon("play_arrow"),
                  "세션을 띄워 이 이슈를 맡긴다 — 상세의 발사 폼", filled=filled, main=True)
 
 
@@ -323,7 +328,7 @@ AUTO_MISS_HEADS = (
     "[머지 재개 보류]", "[머지 재개 실패]", "[머지 수리 보류]", "[머지 수리 미발사]", issues.BACKSTOP_TAG,
     "[계정 여유 재개 실패]")
 # 진행 + 이 꼬리표면 기다리는 자동 재개가 이어 띄운다 — 띄우기는 접이에서만(builder check 2). 사슬 판정이 끊김이면 띄우기 갈래다(#1969)
-RESUME_WAITS = ("wait:merge", "wait:push", "wait:slot", "wait:acct")
+RESUME_WAITS = ("wait:merge", "wait:push", "wait:slot", "wait:acct", "wait:pc")
 LAUNCH_BRANCHES = ("first", "ended", "stall", "broken", "past", "idle", "design")     # 경고 줄을 늘 그리는 갈래
 WEEKDAYS = "월화수목금토일"
 # 한 번 누름이 띄우지 않고 돌려보낸 까닭(`?look=`) — 그 응답 한 번만 선다(결정 19 첫째, 계획 빈칸 1)
@@ -335,7 +340,7 @@ LOOK_TEXT = {
     "lease": "앞 세대에서 다음 세대로 넘기는 중이라 띄우지 않았다 — 넘김이 끝나면 다시 누른다",
     "regerr": "세션이 살았는지 못 물어봐 띄우지 않았다",
     "stopfail": "쉬는 세션을 멈추지 못해 띄우지 않았다",
-    "far": "이 이슈의 세션이 다른 PC 에 있어 띄우지 않았다 — 그 PC 에서 이어서 한다",
+    "far": "다른 PC 때문에 띄우지 않았다",          # 까닭은 `_look_row` 가 PC 이름부터 댄다
     "taken": "같은 이슈를 띄우는 일이 먼저 돌고 있어 이번 누름은 띄우지 않았다 — 잠시 뒤 다시 열어 확인한다",
 }
 
@@ -535,16 +540,22 @@ def _miss_reason(logs, since, heads=AUTO_MISS_HEADS):
 
 
 def _fail_entry(logs, since):
-    """실패 줄(결정 19 둘째) — 가장 새 `[띄우기 실패]` 로그가 마지막 세션 행보다 새것이면 {text, maybe, at}."""
-    head, tail = issues.LAUNCH_FAIL_HEAD, issues.LAUNCH_MAYBE_TAIL
-    e = next((x for x in logs if (x.get("text") or "").startswith(head)), None)
+    """실패 줄(결정 19 둘째) — 가장 새 `[띄우기 실패]`·`[띄웠는지 모름]` 로그가 마지막 세션 행보다 새것이면 {text, maybe, unsure, at}. 모름은
+    정산이 뒤에 확인한 줄을 적었으면 더 말하지 않는다."""
+    heads, tail = (issues.LAUNCH_FAIL_HEAD, issues.LAUNCH_UNSURE_HEAD), issues.LAUNCH_MAYBE_TAIL
+    e = next((x for x in logs if (x.get("text") or "").startswith(heads)), None)
     if e is None or (e.get("at") or "") <= since:
         return None
+    head = next(h for h in heads if e["text"].startswith(h))
+    if head == issues.LAUNCH_UNSURE_HEAD:                   # 새것부터라 먼저 나오는 쪽이 뒤에 적힌 것이다
+        known = (issues.LAUNCH_LATE_HEAD, issues.LAUNCH_NOT_HEAD)
+        if next(x for x in logs if x is e or (x.get("text") or "").startswith(known)) is not e:
+            return None
     text = e["text"][len(head):].strip()
-    maybe = text.endswith(tail.strip()) or e["text"].endswith(tail)
+    maybe = head == issues.LAUNCH_UNSURE_HEAD or text.endswith(tail.strip()) or e["text"].endswith(tail)
     if maybe and text.endswith(tail.strip()):
         text = text[:-len(tail.strip())].rstrip(" ·")
-    return {"text": text, "maybe": maybe, "at": e.get("at") or ""}
+    return {"text": text, "maybe": maybe, "unsure": head == issues.LAUNCH_UNSURE_HEAD, "at": e.get("at") or ""}
 
 
 def _branch(ctx, got):
@@ -657,6 +668,8 @@ def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=
                    and not ctx["ask"])     # 팀원 요청은 이슈 세션을 띄울 자리가 아니다 — 「옵션 바꿔 띄우기」도 없다
     ctx["fold_stop"] = bool(rest)
     ctx["opts"] = issues.manual_launch_opts(conn, iid, row)
+    if places := issues.launch_pcs(conn, iid, rows):
+        ctx["opts"]["pcs"] = places     # 어느 PC 에 뜨나(이슈 #20676) — 단추 이름, 「PC」 칸, 못 띄우는 까닭
     since = ctx["rounds"][-1]["created"] if ctx["rounds"] else ""
     flow_row = got.get("row") or {}
     ctx["ended_at"] = flow_row.get("last_at") or since
@@ -716,7 +729,9 @@ def opt_words(o, *, html=True):
     (결정 23). html=False 면 확인 창 글처럼 맨 글. 모델과 effort 는 지금 띄우면 실제로 쓸 값이다(`driver.launch_values` — 다른
     구동기가 없으면 `o` 의 값 그대로)."""
     model, effort = driver.launch_values(o["model"], o["effort"])
-    parts = [ui.esc("기본 모델" if model in ("-", "") else model),
+    places = o.get("pcs")
+    parts = [*([ui.esc(f"{places.home} 에서")] if places and places.home else []),
+             ui.esc("기본 모델" if model in ("-", "") else model),
              ui.esc("effort 기본" if effort in ("-", "") else effort),
              f'컨텍스트 {int(o["ctx_max"])}%']
     if o.get("perm_mode"):
@@ -790,6 +805,25 @@ def _talk(iid):
             + ui.tip("세션과 주고받은 대화를 본다") + f'>{ui.icon("chat")} 대화 열기</a>')
 
 
+def _places(ctx):
+    """이 이슈가 뜰 PC 의 사실(`issues.LaunchPcs`), 다른 PC 가 없으면 None."""
+    return (ctx.get("opts") or {}).get("pcs")
+
+
+def _pc_shut(ctx):
+    """PC 때문에 한 번 누름이 못 띄우는 까닭 — 닿지 않거나, 앞의 띄우기가 됐는지 모른다. 없으면 빈 글."""
+    p = _places(ctx)
+    return p.blocked if p else ""
+
+
+def _with_wall(d, places):
+    """어느 PC 에도 못 띄우는 동안은 「N회차를 띄울 차례」 대신 그 까닭이 결론의 둘째 문장이다(이슈 #20676) — 앞의 띄우기가 됐는지 모르는데 띄우라고
+    하지 않는다."""
+    if places and places.wall and any(f.kind == "launch" and f.changes for f in d.fixes):
+        return d._replace(second=places.wall)
+    return d
+
+
 def stop_bits(ctx, rnd, line):
     """「멈추고 …」 폼의 확인 재료 — (폼 속성, 네이티브 확인 `onsubmit`). 확인 창 스크립트(`web/launch.js`)가 속성
     (`data-stop-first`·`data-bg8`·`data-cur-round`·`data-next-opts`·`data-nolaunch`)을 읽어 창을 그리고, 스크립트가 돌면
@@ -810,8 +844,11 @@ def _launch_btn(ctx, token, label, *, filled=True, stop=False, back=""):
     """한 번 누름 단추(결정 18) — `POST /issues/N/session` 폼, 숨은 칸은 `manual_launch_opts` 값 + `prompt`(빈 값)·
     `prompt_base`·`quick=1`·`pf_seen`(그린 경고 종류)·`back`. 「멈추고 다시 띄우기」는 `stop_first=1` 이고, 확인 창(덩이 3)이
     읽는 값을 `data-*` 로 싣는다 — 스크립트가 안 돌면 네이티브 확인이 그물이다(제품 관례 `_post`). 세션을 못 띄우는 저장소면
-    단추가 잠긴다(이슈 #20028 결정 64) — 까닭은 아래 칸(`_where`)이고 바꾸는 자리는 꼬리 줄의 「저장소」다."""
+    단추가 잠긴다(이슈 #20028 결정 64) — 까닭은 아래 칸(`_where`)이고 바꾸는 자리는 꼬리 줄의 「저장소」다.
+    다른 PC 에 뜰 회차면 이름이 그 PC 를 말하고(「w1 에 다시 띄우기」) 그 이름을 `pc` 로 보낸다. 거기에 못 띄우면 잠기고 까닭이 곁에 선다(이슈 #20676)."""
     iid, o = ctx["iid"], ctx.get("opts") or {}
+    places, shut = _places(ctx), _pc_shut(ctx)
+    label = issues.at_pc(label, places.home if places else "")
     rnd = int(o.get("round") or len(ctx["rounds"]) + 1)
     fields = []
     if o:
@@ -821,6 +858,8 @@ def _launch_btn(ctx, token, label, *, filled=True, stop=False, back=""):
                    ("mode", o.get("record_mode") or o["mode"])]     # 권한 모드로 내리기 전 방향 — 내리는 것은 서버다
     fields += [("prompt", ""), ("prompt_base", ""), ("quick", "1"), ("pf_seen", ctx.get("pf_seen") or ""),
                ("back", back)]
+    if places and places.home:
+        fields.append(("pc", places.home))
     attrs = f' data-launch data-round="{rnd}" data-pf-seen="{ui.esc(ctx.get("pf_seen") or "")}"'
     pk = ctx.get("pick")
     if pk is not None:          # 「안 정함」 이슈 — 아래 칸(`_where`)의 라디오가 이 폼에 딸린다
@@ -840,7 +879,9 @@ def _launch_btn(ctx, token, label, *, filled=True, stop=False, back=""):
         cls, ic = ("btn sm" if filled else "btn sm ghost nx-b"), ui.icon("play_arrow")
         tip = f"{rnd}회차 세션을 이 옵션으로 띄운다"
     word = '<span class="rk-lt">{}</span>' if pk is not None else "{}"      # 「안 정함」 이슈는 글을 스크립트가 바꾼다(`web/repopick.js`)
-    if pk is not None and not pk["pre"]:        # 저장소를 고르면 풀린다 — 라디오를 고르면 스크립트가 글을 `data-label` 로, 단추를 열린 꼴로 돌린다
+    if shut:
+        btn = f'<button type="submit" class="btn sm rk-lock" disabled>{ic} ' + word.format(ui.esc(label)) + "</button>"
+    elif pk is not None and not pk["pre"]:        # 저장소를 고르면 풀린다 — 라디오를 고르면 스크립트가 글을 `data-label` 로, 단추를 열린 꼴로 돌린다
         btn = (f'<button type="submit" class="{cls} rk-lock" disabled data-pick-lock data-label="{ui.esc(label)}">'
                f'{ic} ' + word.format(ui.esc(repo_pick.LAUNCH_LOCKED)) + "</button>")
     elif _lock(ctx):
@@ -848,7 +889,8 @@ def _launch_btn(ctx, token, label, *, filled=True, stop=False, back=""):
     else:
         btn = f'<button type="submit" class="{cls}" data-nav-main{ui.tip(tip)}>{ic} ' + word.format(ui.esc(label)) + "</button>"
     return (f'<form class="nw-f" action="{ui.addr(f"/issues/{iid}/session")}" method="post"{onsubmit}{attrs}>'
-            + ui.hidden("token", token) + "".join(ui.hidden(k, v) for k, v in fields) + btn + "</form>")
+            + ui.hidden("token", token) + "".join(ui.hidden(k, v) for k, v in fields) + btn + "</form>"
+            + (f'<span class="dg-hint">{ui.esc(shut)}</span>' if shut and shut != getattr(ctx.get("diag"), "second", "") else ""))
 
 
 def _look_row(ctx):
@@ -856,6 +898,11 @@ def _look_row(ctx):
     if not lk:
         return ""
     text = LOOK_TEXT.get(lk, "")
+    if lk == "far" and (p := _places(ctx)):
+        whys = [w for _v, _n, w in p.opts[1:]]
+        why = p.blocked or (whys[0] if len(whys) == 1 else "")      # 폼에서 고른 PC 의 까닭일 수 있다. 둘 이상이면 어느 것이었는지 모른다
+        text = (f"{why}. 그래서 띄우지 않았다" if why else f"{text}. PC 마다의 까닭은 아래 「PC」 칸에 있다" if any(whys)
+                else f"{text}. 지금은 닿으니 다시 누른다")
     if ctx.get("look_tail"):
         text += f' — {ctx["look_tail"]}'
     if lk == "busy":
@@ -867,19 +914,22 @@ def _fail_row(ctx):
     f = ctx.get("fail")
     if not f:
         return ""
-    verb = "띄우기를 확정하지 못했다" if f["maybe"] else "띄우지 못했다"
-    html = ui.esc(f'{_hm(f["at"])} {verb} — {f["text"]}')
+    verb = issues.LAUNCH_UNSURE_VERB if f["maybe"] else "띄우지 못했다"
+    said = f["text"] if f["text"].startswith(verb) else f'{verb} — {f["text"]}'       # 기록 글이 이미 말하면 한 번만
+    html = ui.esc(f'{_hm(f["at"])} {said}')
     if f["maybe"]:
         html += (f'. 세션이 떠 있을 수도 있으니 <a href="{ui.addr("/sessions?view=rounds")}">세션 목록</a>에서 먼저 본다')
     elif f["text"].startswith(issues.NO_PLACE_REASON):
         # 발사 자리 거절 — 옛 거절 화면(`issues._no_place_alert`)을 잇는다. 무엇을 할지는 까닭 글에 있다
         html += ". 까닭을 고친 뒤 다시 띄운다"
-    return _err_row("실패", html)
+    return _err_row("모름" if f.get("unsure") else "실패", html)      # 다른 PC 에 시킨 뒤 모르는 것은 실패가 아니다
 
 
 def _lock(ctx):
-    """이 이슈의 세션을 못 띄우는 까닭 — 띄울 수 있거나 저장소를 못 쟀으면 빈 글. 「안 정함」 이슈는 까닭이 아니라 고를 일이다: 띄우기 판의
+    """이 이슈의 세션을 못 띄우는 까닭 — 띄울 수 있거나 저장소를 못 쟀으면 빈 글. PC 의 까닭(`_pc_shut`)이 먼저다. 「안 정함」 이슈는 까닭이 아니라 고를 일이다: 띄우기 판의
     라디오(`ctx["pick"]`)를 고르면 풀리므로 미리 고른 것이 없을 때만 잠금 글(`LAUNCH_LOCKED`)이다."""
+    if shut := _pc_shut(ctx):
+        return shut
     pk = ctx.get("pick")
     if pk is not None:
         return "" if pk["pre"] else repo_pick.LAUNCH_LOCKED
@@ -956,6 +1006,8 @@ def turn_text(ctx, today=None):
             return "다음 push 뒤에 돈다", f"push 가 끝나는 대로 {n}회차가 뜬다. 지금 할 일은 없다"
         if tag == "wait:acct":
             return "계정 여유가 돌아오면 돈다", f"여유가 돌아오는 대로 {n}회차가 뜬다. 지금 할 일은 없다"
+        if tag == "wait:pc":
+            return "다른 PC 대기", "그 PC 가 돌아오면 못 전한 답이나 못 띄운 회차를 관제소가 잇는다. 지금 할 일은 없다"
         if tag == "wait:slot":
             return "자리가 나면 돈다", f"자리가 나는 대로 {n}회차가 뜬다. 지금 할 일은 없다"
         who = ", ".join(f"#{i}" for i in ids)
@@ -1103,10 +1155,11 @@ def window_link(iid, do, label="", *, back="", cls="btn sm ghost nx-b"):
             f'{_fix_icon(do)} {ui.esc(label or diagnose.WINDOW[do])}</a>')
 
 
-def resv_links(iid, kind, *, back, cls):
-    """목록의 행 메뉴와 폰 시트가 예약 행에 다는 두 줄 — 날짜 예약은 변경, 사건 예약은 취소이고 둘 다 「지금 띄우기」가 선다. 예약이 아니면 ""."""
+def resv_links(iid, kind, *, back, cls, now=True):
+    """목록의 행 메뉴와 폰 시트가 예약 행에 다는 두 줄 — 날짜 예약은 변경, 사건 예약은 취소이고 둘 다 「지금 띄우기」가 선다. 예약이 아니면 "".
+    `now=False`(못 띄우는 PC 를 기다리는 행)면 「지금 띄우기」를 빼고 부른 쪽이 잠긴 줄을 세운다."""
     first = {"resv": "edit", "wait": "cancel"}.get(kind)
-    return "".join(window_link(iid, do, back=back, cls=cls) for do in (first, "now")) if first else ""
+    return "".join(window_link(iid, do, back=back, cls=cls) for do in ((first, "now") if now else (first,))) if first else ""
 
 
 def _dg_close(ctx, fix, token, *, many, back, filled=True, foot=False):
@@ -1167,13 +1220,17 @@ def _dg_fixes(ctx, d, token, *, filled=True, back=("/issues", ""), foot=False):
         elif unpicked and f.kind == "book":
             continue
         if f.kind in diagnose.WINDOW:
-            go += window_link(ctx["iid"], f.kind, f.label, back=back[0] if back[1] else "") if f.changes else _dg_dead(f)
+            if f.kind == "now" and (shut := _pc_shut(ctx)):       # 창 안의 띄우기처럼 여기서도 까닭과 함께 잠근다(이슈 #20676)
+                go += _dg_dead(f._replace(hint=shut))
+            else:
+                go += window_link(ctx["iid"], f.kind, f.label, back=back[0] if back[1] else "") if f.changes else _dg_dead(f)
             continue
         if f.kind == "close":
             form, btn = _dg_close(ctx, f, token, many=many, back=back[0], filled=filled, foot=foot)
             body, go = body + form, go + btn
             continue
-        body += dg_changes(ctx, f, many)
+        if f.kind != "launch" or not _pc_shut(ctx):         # 못 띄우는 동안은 띄우면 바뀔 것을 말하지 않는다
+            body += dg_changes(ctx, f, many)
         if f.kind == "unhold":
             go += _dg_unhold(ctx, f, token, back=back[0])
         elif not f.changes:
@@ -1554,7 +1611,7 @@ def _prep(conn, iid, *, now=None, seen_override=None, look="", fresh=False, meas
             got["launch"]["span"] = _span(conn, iid)
     if diag:
         try:
-            got["launch"]["diag"] = diagnose.of(conn, got["issue"], got["launch"], head=head)
+            got["launch"]["diag"] = _with_wall(diagnose.of(conn, got["issue"], got["launch"], head=head), _places(got["launch"]))
         except Exception as e:                              # noqa: BLE001 — 진단 하나가 머리 줄과 띄우기를 죽이면 안 된다
             print(f"[next_view] 진단 실패(#{iid}): {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             got["launch"]["diag_err"] = type(e).__name__

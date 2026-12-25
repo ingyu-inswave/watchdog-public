@@ -32,10 +32,10 @@ import tempsec
 import tracker
 import transcript
 import test_chatsched as cs
-from test_elsewhere import FAR, FAR_START, quiet, smash_root  # noqa: F401 — 픽스처
+from test_elsewhere import AWAY, FAR, FAR_START, quiet, smash_root  # noqa: F401 — 픽스처
 from test_mirror_read import A, B, C, Pc, bound_agent, far_row, here, issue, local_record, wd  # noqa: F401 — 픽스처
 
-NO = {"error": FAR, "elsewhere": "w1"}
+NO = {"error": AWAY, "elsewhere": "w1"}
 LOST = "w1 이 닿지 않는다(3분 전 값) — 그 PC 의 세션이 도는지 모른다"
 
 
@@ -209,12 +209,12 @@ def _sched_far(conn, tmp_path, monkeypatch, **pc):
 
 
 @pytest.mark.parametrize("limited", [True, False])
-def test_예약_발송은_다른_PC_면_한_번에_실패한다(wd, conn, quiet, tmp_path, monkeypatch, limited):  # noqa: F811
+def test_예약_발송은_길이_없는_PC_면_실패하지_않고_기다린다(wd, conn, quiet, tmp_path, monkeypatch, limited):  # noqa: F811
     iid, cid, _w1, env, notes, run = _sched_far(conn, tmp_path, monkeypatch)
     n = len(cs._jobs(conn))
     _val, state, _got = run(limit=lambda *a: limited)
     row = tracker.session_chat_row(conn, iid, cid)
-    assert (state, row["state"], row["reason"]) == ("done", "failed", FAR) and notes == [(iid, FAR)]
+    assert (state, row["state"], row["reason"]) == ("held", "sched", chatsched.LIMIT if limited else "") and not notes
     assert len(cs._jobs(conn)) == n and not env.posts and not env.resumes and not env.spawned
 
 
@@ -226,7 +226,7 @@ def test_예약_발송은_모르는_PC_면_다시_본다(wd, conn, quiet, tmp_pa
         assert (state, got) == ("held", {"retry_sec": chatsched.RETRY_SEC, "reason": LOST})
     assert tracker.session_chat_row(conn, iid, cid)["state"] == "sched" and not notes and len(logs(conn, iid)) == n
     w1.live(far_row(SID))
-    assert run()[1] == "done" and notes == [(iid, FAR)]
+    assert run()[1:] == ("held", {"retry_sec": chatsched.RETRY_SEC, "reason": AWAY}) and not notes     # 거울은 새것인데 부탁의 길이 없다
 
 
 def test_지금_보내기는_409_이고_글은_그대로다(wd, conn, quiet, still, tmp_path, monkeypatch):  # noqa: F811
@@ -239,7 +239,7 @@ def test_지금_보내기는_409_이고_글은_그대로다(wd, conn, quiet, sti
 
 
 @pytest.mark.parametrize("limited", [True, False])
-def test_받아쓴_음성도_한_번에_실패한다(wd, conn, quiet, tmp_path, monkeypatch, limited):  # noqa: F811
+def test_받아쓴_음성도_길이_없는_PC_면_기다린다(wd, conn, quiet, tmp_path, monkeypatch, limited):  # noqa: F811
     import test_chatstt as ct
     env = cs._Env(tmp_path, live=False)
     env.iid, env.notes = cs._ready(conn, tmp_path, monkeypatch), []
@@ -248,7 +248,8 @@ def test_받아쓴_음성도_한_번에_실패한다(wd, conn, quiet, tmp_path, 
     n = len(ct._jobs(conn))
     ct._run(env, p, limit=lambda *a: limited, lookup=peersock.lookup, registry=sessguard.registry_rows())
     row = ct._row(conn, cid)
-    assert (row["state"], row["reason"]) == ("failed", FAR) and env.notes == [(env.iid, cid, FAR)] and len(ct._jobs(conn)) == n
+    assert (row["state"], row["reason"]) == (("sched", chatsched.LIMIT) if limited else ("stt", "")) and not env.notes
+    assert len(ct._jobs(conn)) == n + (0 if limited else 1)
 
 
 # ── /code 보내기 ───────────────────────────────────────────────────────────
@@ -309,7 +310,7 @@ def test_넘어가기는_다른_PC_의_세션이면_거절한다(wd, conn, quiet
     assert not tracker.relay_active(conn, iid) and not tracker.parked_chats(conn, iid)
 
 
-@pytest.mark.parametrize("age, why", [(180, LOST), (0, FAR_START)])
+@pytest.mark.parametrize("age, why", [(180, LOST), (0, AWAY)])
 def test_넘어가기는_다른_PC_때문에_못_띄울_이슈를_산_세션이_없다고_하지_않는다(wd, conn, quiet, still, age, why):  # noqa: F811
     """w1 의 마지막 값에 세션이 없어도 「다시 띄우기를 쓴다」는 거짓이다 — 다시 띄우기도 거절된다."""
     iid = far(conn, age=age)
@@ -318,12 +319,12 @@ def test_넘어가기는_다른_PC_때문에_못_띄울_이슈를_산_세션이_
 
 
 def test_넘어가기는_끈_뒤에_못_띄울_이슈면_끄기_전에_거절한다(wd, conn, quiet, here):  # noqa: F811
-    """옛 세션은 여기 살아 있고 가장 새 세션은 w1 에서 끝났다."""
+    """옛 세션은 여기 살아 있고 가장 새 세션은 w1 에서 끝났다. 다리가 없어 w1 에 못 띄운다."""
     iid = issue(conn, B)
     tracker.add_session(conn, iid, "t", claude_sid=A, bg_id=A[:8], pc="w1")
     here(B)
     Pc("w1").live()
-    assert _relay(conn, iid) == (409, {"error": FAR_START, "elsewhere": "w1", "code": "elsewhere"})
+    assert _relay(conn, iid) == (409, {"error": AWAY, "elsewhere": "w1", "code": "elsewhere"})
 
 
 def test_누른_뒤에_옮겨_갔으면_하나도_안_끈다(wd, conn, here):  # noqa: F811
@@ -336,8 +337,8 @@ def test_누른_뒤에_옮겨_갔으면_하나도_안_끈다(wd, conn, here):  #
     deps = forcerelay.Deps()._replace(stop=never("정지를 보냈다"), kill=never("끝냈다"), launch=never("띄웠다"), lookup=lambda sid: None)
     assert forcerelay.run(rid, deps=deps, conn=conn) == "failed"
     d = tracker.relay_by_id(conn, rid)["d"]
-    assert (d["fail"], d["why"]) == ("stop", FAR)
-    assert forcerelay._stop_one(A[:8], deps, never("단계를 바꿨다")) == FAR
+    assert (d["fail"], d["why"]) == ("stop", AWAY)
+    assert forcerelay._stop_one(A[:8], deps, never("단계를 바꿨다")) == AWAY
 
 
 def test_다른_PC_가_있어도_이_PC_의_이슈는_넘어간다(wd, conn, here):  # noqa: F811
@@ -367,7 +368,7 @@ def test_자동_발사는_어차피_못_띄울_이슈의_쉬는_세션을_안_�
     here(B)
     w1 = Pc("w1").live()
     assert sessguard.clear_for_launch(conn, iid, owned={B[:8]}, stop=never("정지를 보냈다")) == (False, FAR_START)
-    assert issues._stop_with_look(conn, iid) == (False, FAR_START, "far")
+    assert issues._stop_with_look(conn, iid) == (False, "w1 에 지금 일을 시킬 수 없다 — 다리가 이어지지 않았다", "far")
     conn.execute("UPDATE issue_session SET pc=''")
     conn.commit()
     w1.live(far_row(C))
@@ -434,7 +435,7 @@ def test_이슈와_세션_목록의_끄기는_409_다(wd, conn, quiet, still, mo
     monkeypatch.setattr(console, "live_agents", never("목록을 물었다"))
     clean = still()
     for code, page, loc in (issues.handle_session_kill(iid, {"bg_id": [A[:8]]}), console.handle_sessions_stop({"bg_id": [A[:8]]})):
-        assert code == 409 and FAR in page and loc == ""
+        assert code == 409 and AWAY in page and loc == ""
     assert clean()
 
 
@@ -452,15 +453,15 @@ def test_이_PC_의_세션은_끄기_단추로_꺼진다(wd, conn, here, monkeyp
 def test_한도로_선_push_세션이_다른_PC_면_말없이_접는다(wd, conn, quiet, sent, monkeypatch):  # noqa: F811
     far(conn, far_row(A))
     ok, why = batch.stop_limit_stopped(A[:8], "edge-push")
-    assert not ok and FAR in why and not sent
+    assert not ok and AWAY in why and not sent
     monkeypatch.setattr(dispatch, "stop_session", lambda bg: (True, "stopped"))
     assert batch.stop_limit_stopped(B[:8], "edge-push")[0] and len(sent) == 1
 
 
-def test_머지_대기자가_다른_PC_면_글을_안_넣는다(wd, conn, quiet, monkeypatch):  # noqa: F811
+def test_머지_대기자의_PC_가_닿지_않으면_글을_안_넣는다(wd, conn, quiet, monkeypatch):  # noqa: F811
     monkeypatch.setattr(batch, "_post_to_live", never("글을 넣었다"))
     how, why, caller = batch._wake_waiter_live(conn, far(conn, far_row(A)), "착지했다")
-    assert (how, caller) == ("far", "") and FAR in why
+    assert (how, caller) == ("far", "") and "w1 이 닿지 않아 기다린다" in why
 
 
 def test_한도_깨우기는_다른_PC_의_배치_세션을_뺀다(wd, conn, local_record, monkeypatch):  # noqa: F811
@@ -474,8 +475,8 @@ def test_한도_깨우기는_다른_PC_의_배치_세션을_뺀다(wd, conn, loc
     assert [x["sid"] for x in got] == [B]
 
 
-def test_수리_세션은_안_뜨고_한_번만_말한다(wd, conn, quiet, sent, monkeypatch, tmp_path):  # noqa: F811
-    iid = far(conn)
+def test_수리_세션은_닿지_않는_동안_안_뜨고_한_번만_말한다(wd, conn, quiet, sent, monkeypatch, tmp_path):  # noqa: F811
+    iid = far(conn, age=180)
     monkeypatch.setattr(merge_worker, "_spec", lambda row: {"path": str(tmp_path)})
     monkeypatch.setattr(merge_worker, "_worktree_for", lambda *a, **k: str(tmp_path))
     monkeypatch.setattr(dispatch, "run_claude", never("띄웠다"))
@@ -493,7 +494,7 @@ def test_수리_세션은_안_뜨고_한_번만_말한다(wd, conn, quiet, sent,
 
 def test_이어달리기_줄에_관제소에서_띄우라는_말이_없다(wd, conn, quiet):  # noqa: F811
     iid = far(conn)
-    assert issues._continue_round(conn, iid, A[:8]) == f"미발사 — {FAR_START}"
+    assert issues._continue_round(conn, iid, A[:8]) == "미발사 — w1 이 닿지 않아 기다린다" + issues.PC_PARK_TAIL
 
 
 # ── 조수와 조정자 ──────────────────────────────────────────────────────────
@@ -507,7 +508,7 @@ def _temp(conn):
     return sec, cid
 
 
-@pytest.mark.parametrize("age,want", [(0, FAR), (180, LOST)])
+@pytest.mark.parametrize("age,want", [(0, AWAY), (180, LOST)])
 def test_임시_조수_접기는_닫지도_않는다(wd, conn, quiet, still, age, want):  # noqa: F811
     _sec, cid = _temp(conn)
     Pc("w1").live(far_row(A), age=age)
@@ -523,7 +524,7 @@ def test_임시_조수_넘기기는_409_다(wd, conn, still):  # noqa: F811
     conn.execute("UPDATE issue_session_chat SET child_id=? WHERE id=?", (cid, c))
     conn.commit()
     clean = still()
-    assert tempsec.pass_back(conn, sec, "m-1", stop=never("껐다")) == (409, {"error": f"{FAR}. 넘기지 않았다", "elsewhere": "w1"}) and clean()
+    assert tempsec.pass_back(conn, sec, "m-1", stop=never("껐다")) == (409, {"error": f"{AWAY}. 넘기지 않았다", "elsewhere": "w1"}) and clean()
 
 
 def test_늦은_임시_조수_쓸기는_다른_PC_의_것을_건너뛴다(wd, conn, here):  # noqa: F811
@@ -535,33 +536,33 @@ def test_늦은_임시_조수_쓸기는_다른_PC_의_것을_건너뛴다(wd, co
     assert did == [B[:8]]
 
 
-def test_조수_교체는_다른_PC_면_할_일이_없다(wd, conn, quiet, monkeypatch):  # noqa: F811
+def test_조수_교체는_닿지_않는_PC_면_기다린다(wd, conn, quiet, monkeypatch):  # noqa: F811
     iid = far(conn, far_row(A))
     monkeypatch.setattr(secretary, "_open_secretary", lambda c, i: tracker.get(c, i))
     for alive in ([far_row(A)], []):
         Pc("w1").live(*alive)
         how, line, bg = secretary.renew(conn, iid=iid, launch=never("띄웠다"), post=never("글을 넣었다"))
-        assert (how, bg) == ("ok", "") and "w1" in line
+        assert (how, bg) == ("busy", A[:8] if alive else "") and "w1" in line
 
 
 def test_조정자가_다른_PC_면_그렇게_말한다(wd, conn, quiet, sent):  # noqa: F811
     far(conn, far_row(A))
     slot = {"bg_id": A[:8], "sid": A, "gen": 1, "since": ""}
     got = coord._reach_slot(conn, slot, "글", registry=None, agents_all=never("목록을 물었다"), post=never("글을 넣었다"), resume=never("깨웠다"))
-    assert got == ("elsewhere", FAR)
+    assert got == ("elsewhere", AWAY)
 
 
 def test_조정자_부르기와_배달의_글(wd, conn, quiet, monkeypatch):  # noqa: F811
     far(conn, far_row(A))
     iid = tracker.create(conn, "조정", size="M", tags=tracker.COORD_TAG)
     monkeypatch.setattr(tracker, "coord_slot", lambda c: {"bg_id": A[:8], "sid": A, "gen": 1, "since": ""})
-    assert coord.call(conn, iid, who="시험") == (False, f"launch-blocked: 1세대 이슈 조정 세션 {A[:8]} — {FAR}")
+    assert coord.call(conn, iid, who="시험") == (False, f"launch-blocked: 1세대 이슈 조정 세션 {A[:8]} — {AWAY}")
     frag = tracker.create(conn, "하위", size="S")
     tracker.coord_event_add(conn, iid, frag, "close", "닫혔다")
     told = []
     for _tick in range(coord.DELIVER_ALERT_TRIES + 3):
         assert coord.deliver_all(conn=conn, alert=lambda rows, why: told.append(why)) == "failed"
-    assert told == [f"이슈 조정 세션 — {FAR}"]
+    assert told == [f"이슈 조정 세션 — {AWAY}"]
 
 
 # ── 일반 대화 ──────────────────────────────────────────────────────────────
@@ -573,7 +574,7 @@ def _chat(conn, **cols):
     return iid
 
 
-@pytest.mark.parametrize("age,want", [(0, FAR), (180, LOST)])
+@pytest.mark.parametrize("age,want", [(0, AWAY), (180, LOST)])
 def test_대화는_기록이_아직_안_왔어도_여기서_새로_안_뜬다(wd, conn, monkeypatch, age, want):  # noqa: F811
     monkeypatch.setattr(issues, "_launch_core", never("띄웠다"))
     monkeypatch.setattr(issues, "_launch_agents", lambda *a, **k: {})
@@ -605,7 +606,7 @@ def test_대화_지우기는_하나도_안_끄고_거절한다(wd, conn, here, m
     here(B)
     Pc("w1").live(far_row(A))
     agents = {B[:8]: bound_agent(B), A[:8]: bound_agent(A, pid="w1:4242", pc="w1")}
-    with pytest.raises(plainchat.Refused, match=FAR):
+    with pytest.raises(plainchat.Refused, match=AWAY):
         plainchat.delete(conn, iid, agents)
     assert plainchat.get(conn, iid) is not None
 
@@ -666,7 +667,7 @@ def test_기록_넘기기는_다른_PC_의_세션을_건너_이_PC_의_세션에
 
     def lookup(sid):
         if sid == A:
-            raise peersock.Elsewhere("w1")
+            raise peersock.Elsewhere("w1", AWAY)
         return {"sock": "/tmp/mine.sock"}
 
     def forward():
@@ -677,5 +678,5 @@ def test_기록_넘기기는_다른_PC_의_세션을_건너_이_PC_의_세션에
     assert (res, got) == ("sent", ["/tmp/mine.sock"]), why
     with conn:
         conn.execute("DELETE FROM issue_session WHERE issue_id=? AND claude_sid=?", (iid, B))
-    assert forward() == ("fail", f"Elsewhere: {FAR}") and got == ["/tmp/mine.sock"]
-    assert logs(conn, iid)[-1] == f"{sessionchat.FORWARD_FAIL} Elsewhere: {FAR}"
+    assert forward() == ("fail", f"Elsewhere: {AWAY}") and got == ["/tmp/mine.sock"]
+    assert logs(conn, iid)[-1] == f"{sessionchat.FORWARD_FAIL} Elsewhere: {AWAY}"

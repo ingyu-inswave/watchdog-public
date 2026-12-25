@@ -716,6 +716,10 @@ def answer_decision(ctx, iid, seq):
 
     def work(j, cleanup):
         did = _decision_by_seq(conn, iid, seq)
+        if (tracker.is_secret_opts(tracker.decision_options(tracker.get_decision(conn, did)))
+                and not tracker.secret_answer_ok(answer_opt, answer)):
+            # 비밀값 카드(이슈 #20726) — 옛 판 관제소는 보통 카드로 보여 사람이 값을 글로 적을 수 있다. 온 글은 되돌려 주지 않는다.
+            raise rejected("비밀값은 청한 관제소의 값 넣는 화면에서만 받는다")
         if not tracker.answer_decision(conn, did, answer=answer, answer_opt=answer_opt, by=by, at=at,
                                        expect_state="open"):
             raise _closed(conn, did)

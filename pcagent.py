@@ -38,8 +38,21 @@ ssh 키의 `command=` 로 이 파일을 묶어 두면 관제소는 아래 ssh �
 
 관제소 PC 의 다리가 부르는 동사(판 7, 이슈 #20676). 상태 뿌리의 `run/` 안에만 쓴다::
 
-    link <번호> <이음> [loopback] [feed=<PC 이름>]  예  —  ssh 가 넘긴 소켓 `run/db.<이음>.sock` 을 `run/db.sock` 으로 가리키고, 맥박이
-                    이어지는 동안 산다. `feed=` 가 있으면 관제소 코드의 `feeder.py` 를 자식으로 띄워 그 말을 나른다(`_Feed`)
+    link <번호> <이음> [loopback] [feed=<PC 이름>] [errand=<PC 이름>]  예  —  ssh 가 넘긴 소켓 `run/db.<이음>.sock` 을 `run/db.sock` 으로 가리키고, 맥박이
+                    이어지는 동안 산다. `feed=` 가 있으면 관제소 코드의 `feeder.py` 를 자식으로 띄워 그 말을 나르고(`_Feed`),
+                    `errand=` 가 있으면 `errand.py` 를 띄워 부탁과 답을 나른다(`_Errand`). `loopback` 이 아닌데 `errand=` 가 있으면
+                    ssh 가 콘솔로 가는 소켓 `run/console.<이음>.sock` 도 넘긴다. `run/pc-name` 에 이 PC 의 이름을 적고
+                    `run/console.sock` 을 함께 바꿔 끼운다. `errand=` 면 맥박마다 작업 허가도 묻는다(`_Permit`)
+
+관제소의 코드를 받는 동사(판 10, 이슈 #20676). 다리가 따로 부르고 번호는 `link` 의 것이다. 쓰는 자리는 `<PC 쪽 자리>/code*` 와 상태 뿌리의 두 파일이다::
+
+    code-conf <번호>          예  —  표준 입력의 `{"site", "token"}` 을 `site.toml` 과 `token` 으로. 다를 때만 쓰고 답에는 쓴 이름과
+                                     놓인 `site.toml` 의 지문 `site` 만 싣는다
+    code-put <번호> <지문>    예  —  표준 입력의 tar.gz 를 `code-<지문>/` 에 풀고 지문을 견준 뒤 `code` 링크를 바꾼다
+    code-plugin <번호>        예  —  그 코드의 `plugin-register.sh` 로 세션 쪽 플러그인을 등록하고 `~/.local/bin/watchdog` 을 놓는다
+
+**이 파일은 그 길로 안 바뀐다.** 열쇠가 묶인 하나뿐인 문이라, 잘못된 것이 놓이면 관제소가 고치러 들어올 길까지 없어진다. 사람이 다시 복사하고, 관제소는
+판과 첫 줄의 `code` 칸으로 옛것을 알아본다.
 
 `link` 는 이 PC 의 `owner.json` 을 스스로 읽는다. 아는 번호보다 작은 다리(되살아난 옛 관제소)와 주인이 아닌 줄 모르는 PC
 (파일이 없거나 `here` 가 참)는 거절한다. 맥박이 `LINK_QUIET_S` 동안 없거나 표준 입력이 닫히면 제 링크를 걷고 ssh 세션(부모
@@ -69,8 +82,10 @@ import contextlib
 import datetime
 import fcntl
 import glob
+import gzip
 import hashlib
 import importlib.util
+import io
 import ipaddress
 import json
 import os
@@ -86,11 +101,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import termios
 import time
 import urllib.request
 import zlib
 
-AGENT_VERSION = 9                                    # 9: `link` 의 `feed=`(거울, 이슈 #20676). 8: submit 의 `line`(한 줄의 실행, 이슈 #20701). 7: 관제소 PC 의 다리 `link`(이슈 #20676). 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
+AGENT_VERSION = 10                                   # 10: `link` 의 `errand=`(부탁과 작업 허가, 이슈 #20676). 9: `link` 의 `feed=`(거울, 이슈 #20676). 8: submit 의 `line`(한 줄의 실행, 이슈 #20701). 7: 관제소 PC 의 다리 `link`(이슈 #20676). 6: 관제소의 사본 받기 `copy-*`. 5: `perf` 동사(성능 탭). 4: `java>=M.N` needs 낱말, 유닛 환경 `WATCHDOG_PCRUN_PC_NAME`
 PROTO = 1
 PROTO_RUN = 1                                        # submit 요청 꼴의 판
 MEM_FLOOR_MB = 2048
@@ -153,15 +169,31 @@ LINK_FEED_WELL_S = 60                                # 이만큼 살았으면 �
 LINK_FEED_QUIET_S = 30                               # 산 feeder 는 3초마다 말한다(`feeder.LIVE_REPEAT_SEC`)
 LINK_FEED_STOP_S = 1
 LINK_FEEDS = ("live", "ask", "add", "put", "drop", "facts", "wip")      # feeder 가 할 수 있는 말
+LINK_ASKS = ("up", "got", "end", "is")                # 부탁의 자식이 할 수 있는 말
+LINK_ASK_ANSWER_MAX = 1 << 20                        # `errand.ANSWER_MAX`
+LINK_ASK_TODO_MAX = 64 << 20                         # 안 읽는 부탁이 이만큼 쌓이면 멎은 것이다. 관제소는 이보다 적게 보내 놓고 기다린다(`pclink.ASK_ROOM`)
+LINK_ASK_LAST_S = 0.1                                # 관을 닫은 자식의 종료 코드를 기다리는 시간
+LINK_ASK_LEAVE_S = 35                                # 걷은 자식이 이만큼 지나도 있으면 죽인다. `errand.DRAIN_SEC` 보다 길다
+OUT_NOW, OUT_ASK, OUT_LIVE, OUT_FILE = range(4)      # 다리에 나가는 차례: 맥박과 답(작업 허가도 여기) · 부탁 · 산 목록과 사실 · 기록과 덩어리
 # 다리가 보내는 덩어리의 이름 → 받는 함수 `fn(run, data, loopback)`. 여기 없는 이름은 바이트를 읽어 버리고 거절한다.
 LINK_BLOBS = {}
+PERMIT = "work-permit"                               # `run/` 아래. 읽는 쪽은 `claude-plugin/lib/permit.py`
+LINK_PERMIT_S = 540                                  # `permit.FRESH_SEC` — 이보다 묵은 물음의 답은 죽은 허가라 잊는다
+CODE_SITE_HEAD = "# 관제소 PC 가 적는다(pccode.py). 고쳐도 다음에 이어질 때 덮인다."      # 첫 줄이 이것인 site.toml 만 덮는다
+CODE_UPDATE_FAILED = "플러그인 갱신 실패"            # `bin/deploy-console` 의 등록 울타리가 하는 말 — 등록은 돼 있다
+CODE_CONF_MAX = 1 << 20
+CODE_MAX, CODE_FILES_MAX = 512 << 20, 50000          # 푼 크기와 파일 수
+CODE_KEEP = 3                                        # 지금 것까지
+CODE_LOCK_S = 30                                     # 앞의 놓기가 끝나기를 기다리는 시간
+CODE_QUIET_S = 30                                    # 보내는 쪽이 이만큼 조용하면 끊긴 것이다
+CODE_PLUGIN_S = 360                                  # 울타리의 claude 호출 다섯이 저마다 60초까지다
 SLIM_MARK = b"WDSL"                                  # 작은 사본의 표지(`slimdb.APP_ID`) — SQLite 머리의 application_id 자리
 
 # 동사 → (최소, 최대) 인자 수. ssh 로 부르는 동사만 든다 — open·close·_run 은 사람과 유닛만.
 VERB_ARGS = {"version": (0, 0), "stat": (0, 0), "perf": (0, 1), "probe": (0, 1), "submit": (1, 1), "poll": (1, 1), "cancel": (1, 1),
              "log": (1, 2), "results": (1, 1), "sync-has": (3, 3), "sync-put": (3, 3), "seed-has": (1, 1),
              "copy-begin": (0, 0), "copy-rsync": (4, 24), "copy-keep": (1, 1), "copy-put": (1, 1), "copy-done": (0, 0),
-             "copy-tidy": (0, 0), "link": (2, 4)}
+             "copy-tidy": (0, 0), "link": (2, 5), "code-conf": (1, 1), "code-put": (2, 2), "code-plugin": (1, 1)}
 VERBS_SSH = tuple(VERB_ARGS)
 VERBS_LOCAL = VERBS_SSH + ("open", "close", "_run", "_maint", "_copy-tidy")
 _LOCAL_ARGS = {"open": (0, 0), "close": (0, 0), "_run": (1, 1), "_maint": (1, 1), "_copy-tidy": (0, 0)}
@@ -187,8 +219,12 @@ _WHEN_RE = re.compile(r"[0-9]{8}-[0-9]{6}")
 _DAY_RE = re.compile(r"[0-9]{8}")
 _LINK_GEN_RE = re.compile(r"0|[1-9][0-9]{0,8}")
 _LINK_NONCE_RE = re.compile(r"[0-9a-f]{8,16}")
-_LINK_SOCK_RE = re.compile(r"db\.[0-9a-f]{8,16}\.sock")
+_LINK_SOCK_RE = re.compile(r"(db|console)\.[0-9a-f]{8,16}\.sock")
 _LINK_FEED_RE = re.compile(r"feed=([a-z0-9][a-z0-9-]{0,23})")         # 등록 PC 이름 — `mirror` 의 폴더 이름이 된다
+_LINK_ERRAND_RE = re.compile(r"errand=([a-z0-9][a-z0-9-]{0,23})")
+_ERRAND_ID_RE = re.compile(r"[0-9a-f]{32}")
+_CODE_RE = re.compile(r"[0-9a-f]{32}")
+_CODE_TOKEN_RE = re.compile(r"[!-~]{1,4096}")
 _LINK_BLOB_RE = re.compile(r"[a-z0-9][a-z0-9.-]{0,31}")
 _SECRET_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
 # `-a`(파일 목록을 주면 r 이 빠지고 R 이 붙는다)와 `-b` 뿐이다. `e.` 뒤는 원격 셸이 아니라 보내는 쪽이 할 줄 아는 것의 글자다.
@@ -344,10 +380,13 @@ def _args_ok(verb, args, table):
         raise Refusal("bad-request", "때는 YYYYmmdd-HHMMSS 꼴이다")
     if verb == "copy-put" and not _SECRET_RE.fullmatch(args[0]):
         raise Refusal("bad-request", "비밀값 이름 모양이 아니다")
+    if verb.startswith("code-") and not (_LINK_GEN_RE.fullmatch(args[0]) and all(_CODE_RE.fullmatch(x) for x in args[1:])):
+        raise Refusal("bad-request", "code 인자는 번호와 지문이다")
     if verb == "link":
-        more = args[3:] if args[2:3] == ["loopback"] else args[2:]
-        if not (_LINK_GEN_RE.fullmatch(args[0]) and _LINK_NONCE_RE.fullmatch(args[1])
-                and (not more or len(more) == 1 and _LINK_FEED_RE.fullmatch(more[0]))):
+        more = args[2:]
+        for word in ("loopback".__eq__, _LINK_FEED_RE.fullmatch, _LINK_ERRAND_RE.fullmatch):        # 저마다 많아야 하나, 이 차례로
+            more = more[1:] if more and word(more[0]) else more
+        if more or not (_LINK_GEN_RE.fullmatch(args[0]) and _LINK_NONCE_RE.fullmatch(args[1])):
             raise Refusal("bad-request", "link 인자는 번호와 이음 이름이다")
 
 
@@ -1840,16 +1879,27 @@ class _Frames:
         {"blob": "<이름>", "len": <바이트>, "sha256": "<64자>"}   뒤에 바이트
         {"feed": "up", "n": <몇째>}                               그 feeder 의 말을 받기 시작했다. 이 뒤의 `feed` 부터 그 feeder 에게 준다
         {"feed": "at"·"ack", …}                                   `mirror.Sink` 의 답 — 그대로 feeder 에게
+        {"errand": "do", "id": "<32자>", "name", "v", "len"}      부탁. 뒤에 값의 JSON — 그대로 부탁의 자식(`errand.py`)에게
+        {"errand": "what", "id": "<32자>"}                        그 번호를 했나 — 그대로 자식에게
+        {"permit": <번호>}                                        그 물음의 답 — 이 PC 의 세션은 일해도 된다(`_Permit`)
 
-    이 PC → 관제소 PC(바이트는 `feed` 에만 붙는다)::
+    이 PC → 관제소 PC(바이트는 `feed` 와 `errand` 에만 붙는다)::
 
         {"ok": true, "link": 1, "gen": …, "version": …}           첫 줄 — 이어졌다. 못 받으면 {"ok": false, "code", "reason"}
+                                                                  부탁을 받는 작업자면 놓인 코드의 지문 "code"(없으면 빈 글)와 플러그인을
+                                                                  등록해 봤나 "plugin" 도. 이 칸이 없는 짝은 코드를 못 받는다
         {"pulse": <번호>}                                         LINK_PULSE_S 마다(받은 맥박의 답이 아니라 제 맥박이다)
         {"blob": "<이름>", "ok": true}                            또는 {"blob", "ok": false, "code": unknown-blob·bad-digest·error}
                                                                   `slim` 은 not-slim·old-wal·bad-slim 도(`_blob_slim`)
         {"feed": "up", "n": <몇째>}                               feeder 를 새로 띄웠다 — 바이트의 합을 양쪽이 0 부터 센다
         {"feed": "down", "why": "<까닭>"}                         feeder 가 없거나 끝났다
         {"feed": "live"·"ask"·"add"·…, …}                         feeder 의 말 그대로(`LINK_FEEDS`)
+        {"errand": "up", "code": "<지문>", "site": "<지문>"}      부탁의 자식이 새로 떴다 — 이 말 앞의 부탁은 앞 자식의 것이라 안 준다. "site" 는
+                                                                  그 자식이 읽고 뜬 site.toml 의 지문(`site_print`)이고 짝이 단다(없으면 빈
+                                                                  글. loopback 에는 이 칸이 없다). `code-conf` 의 답의 "site" 와 같아야 연다
+        {"errand": "down", "why": "<까닭>"}                       그 자식이 없거나 끝났다
+        {"errand": "got"·"end"·"is", "id", …}                     자식의 말 그대로(`LINK_ASKS`) — 뜻은 `errand.py` 에 있다
+        {"permit": <번호>}                                        `errand=` 로 이었으면 맥박마다 — 일해도 되나. 앞의 답을 못 적었으면 "why" 도
         {"end": "<코드>", "reason": "<까닭>"}                     스스로 끝낼 때의 마지막 줄
 
     모르는 사전은 넘긴다(`len` 이 있으면 바이트까지 읽어 버린다) — 새 관제소가 새 말을 보태도 옛 PC 가 끊지 않는다.
@@ -1932,6 +1982,9 @@ def _link_seen(root):
     return int(text)
 
 
+_NO_WORKER = ("is-owner", "no-owner")                # 이 PC 가 관제소 PC 이거나 한 PC 짜리다 — `link_allowed` 의 코드
+
+
 def link_allowed(root, gen, loopback):
     """이 번호의 다리를 받아도 되나 — 안 되면 `Refusal`. 이을 때 한 번, 이어진 동안 맥박마다 본다."""
     got = _link_owner(root)
@@ -1969,11 +2022,11 @@ def _link_place(root):
 
 
 @contextlib.contextmanager
-def _link_lock(run):
-    """링크를 바꾸는 동안 — 새 다리가 바꿔 끼운 것을 앞 다리가 제 것인 줄 알고 걷지 않게."""
+def _link_lock(run, wait=True):
+    """링크를 바꾸는 동안 — 새 다리가 바꿔 끼운 것을 앞 다리가 제 것인 줄 알고 걷지 않게. `wait` 가 거짓이면 남이 쥔 때 `OSError` 다."""
     fd = os.open(os.path.join(run, "link.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         yield
     finally:
         os.close(fd)
@@ -1999,43 +2052,141 @@ def _dead_sock(path):
     return False
 
 
-def _link_points(run):
+def _link_points(run, kind="db"):
     try:
-        return os.readlink(os.path.join(run, "db.sock"))
+        return os.readlink(os.path.join(run, kind + ".sock"))
     except OSError:
         return ""
 
 
-def _link_take(run, mine, gen, loopback):
-    """`db.sock` 을 이 이음의 소켓으로 바꿔 끼우고 앞의 소켓 파일을 치운다. ssh 가 끊겨도 받는 쪽에 소켓 파일은 남는다."""
-    until = time.monotonic() + LINK_SOCK_S
-    while not _own_sock(os.path.join(run, mine)):
-        if time.monotonic() >= until:
-            raise Refusal("no-socket", "ssh 가 넘긴 소켓이 없다(%s)" % mine)
-        time.sleep(0.05)
+def _socks(nonce, name=""):
+    """이 이음이 놓는 소켓 — `{링크의 갈래: 소켓 파일}`. 콘솔의 것은 부탁을 받는 작업자(`name` 이 그 이름)에만 온다."""
+    return {kind: "%s.%s.sock" % (kind, nonce) for kind in (("db", "console") if name else ("db",))}
+
+
+def _link_take(run, nonce, gen, loopback, name=""):
+    """`db.sock` 과 `console.sock` 을 이 이음의 소켓으로 함께 바꿔 끼우고 앞의 소켓 파일을 치운다. ssh 가 끊겨도 받는 쪽에 소켓 파일은
+    남는다. 이 PC 의 이름은 그 앞에 적는다 — 콘솔에 닿는 명령이 제 세션을 남의 것으로 읽지 않게. 못 적으면 아무것도 안 바꾼다."""
+    mine, until = _socks(nonce, name), time.monotonic() + LINK_SOCK_S
+    for sock in mine.values():
+        while not _own_sock(os.path.join(run, sock)):
+            if time.monotonic() >= until:
+                raise Refusal("no-socket", "ssh 가 넘긴 소켓이 없다(%s)" % sock)
+            time.sleep(0.05)
     with _link_lock(run):
-        old = _link_points(run)
-        tmp = os.path.join(run, mine + ".new")
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(tmp)
-        os.symlink(mine, tmp)
-        os.replace(tmp, os.path.join(run, "db.sock"))
+        if name:
+            _put_name(run, name)
+        old = [_link_points(run, kind) for kind in mine]
+        for kind, sock in mine.items():
+            tmp = os.path.join(run, sock + ".new")
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+            os.symlink(sock, tmp)
+            os.replace(tmp, os.path.join(run, kind + ".sock"))
         if not loopback and gen > _link_seen(os.path.dirname(run)):
             _write_atomic(os.path.join(run, "link-gen"), b"%d\n" % gen)
-        for name in os.listdir(run):
-            path = os.path.join(run, name)
-            if name != mine and _LINK_SOCK_RE.fullmatch(name) and _own_sock(path) and (name == old or _dead_sock(path)):
+        for found in os.listdir(run):
+            path = os.path.join(run, found)
+            if found not in mine.values() and _LINK_SOCK_RE.fullmatch(found) and _own_sock(path) and (found in old or _dead_sock(path)):
                 with contextlib.suppress(OSError):
                     os.unlink(path)
 
 
-def _link_leave(run, mine):
-    """제 소켓 파일을 지우고, `db.sock` 이 아직 제 것이면 그것도 걷는다."""
+def _put_name(run, name):
+    """`run/pc-name`(`owner.pc_name` 이 읽는다). 그대로면 안 쓴다 — 디스크가 꽉 찬 PC 도 다시 이어지게."""
+    path, line = os.path.join(run, "pc-name"), name + "\n"
+    with contextlib.suppress(OSError, ValueError):
+        if _read(path) == line:
+            return
+    try:
+        _write_atomic(path, line.encode("ascii"))
+    except OSError as exc:
+        raise Refusal("error", "이 PC 의 이름을 %s 에 못 적었다(%s)" % (path, exc.strerror))
+
+
+def _link_leave(run, nonce, name=""):
+    """제 소켓 파일을 지우고, `db.sock` 이 아직 제 것이면 그것도 걷는다. `console.sock` 링크와 `pc-name` 은 남긴다 — 링크가 없으면 명령이
+    말없이 직접 주소로 가고, 가리키는 곳이 없는 링크면 「다리가 끊겼다」고 말한다."""
     with _link_lock(run):
-        if _link_points(run) == mine:
+        if _link_points(run) == _socks(nonce)["db"]:
             os.unlink(os.path.join(run, "db.sock"))
-        if _own_sock(os.path.join(run, mine)):
-            os.unlink(os.path.join(run, mine))
+        for sock in _socks(nonce, name).values():
+            if _own_sock(os.path.join(run, sock)):
+                os.unlink(os.path.join(run, sock))
+
+
+def _no_console(run):
+    """부탁 없이 이어졌다 — 콘솔의 소켓은 다시 안 온다. 끊긴 링크가 남으면 이 PC 의 명령이 모두 「다리가 끊겼다」로 진다."""
+    with _link_lock(run), contextlib.suppress(FileNotFoundError):
+        path = os.path.join(run, "console.sock")
+        if os.path.islink(path) and not _own_sock(os.path.join(run, _link_points(run, "console"))):
+            os.unlink(path)
+
+
+def _uptime():
+    """부팅 뒤 초, 아래는 버린다. 훅이 읽는 파일을 똑같이 읽는다 — 컨테이너에서는 시계 함수와 다르고, 올리면 앞날이 되어 묵은 것으로 읽힌다."""
+    return int(_read("/proc/uptime").split()[0].split(".")[0])
+
+
+def _boot_id():
+    return _read("/proc/sys/kernel/random/boot_id").split()[0]
+
+
+class _Permit:
+    """작업 허가를 맥박마다 관제소에 묻고 답을 `run/work-permit` 에 적는다. 이 PC 의 배경 세션은 그 파일이 9분 묵으면 다음 도구 앞에서 선다
+    (`claude-plugin/hooks/session-stop-gate.sh`).
+
+    - 적는 것은 답이 온 때가 아니라 **그 번호를 물은 때**다. 왕복이 얼마나 길든 허가는 관제소가 살아 있던 때보다 늦어지지 않고, 왕복이 늘
+      맥박보다 길어도 허가는 이어서 새로워진다. 안 물은 번호와 이미 받은 것보다 앞선 번호의 답은 버린다.
+    - 물은 때는 이음마다 새로 센다. 앞 이음의 답이 건너오지 못하고, 다른 이음에 자리를 내준 다리는 안 적는다.
+    - **못 적으면 옛 허가를 그대로 둔다.** 디스크가 꽉 찬 PC 의 세션은 9분 뒤에 선다. 반쯤 쓴 줄이나 확인 못 한 때를 적는 것보다 낫고, 까닭은 다음
+      물음에 실려 `pc-link status` 에 보인다. 자리가 나면 다음 답에 풀린다.
+    - 다리가 끊겨도 안 지운다. 지우는 것은 이 PC 가 허가를 안 보는 곳이 됐을 때뿐이다(`_no_permit`)."""
+
+    def __init__(self, root, run, nonce, gen, loopback):
+        self.root, self.run, self.sock, self.gen, self.loopback = root, run, _socks(nonce)["db"], gen, loopback
+        self.asked, self.why = {}, ""                    # 번호 → 물은 때
+
+    def ask(self, n):
+        """→ 관제소에 보낼 말. 때는 보내기 앞에 잰다."""
+        try:
+            now = _uptime()
+            self.asked = {k: at for k, at in self.asked.items() if now - at < LINK_PERMIT_S}
+            self.asked[n] = now
+        except _FOLDED as exc:
+            self._cannot(exc)
+        return dict({"permit": n}, **({"why": self.why} if self.why else {}))
+
+    def heard(self, n):
+        """관제소의 답. 이 PC 가 그사이 작업자가 아니게 됐으면 `Refusal`."""
+        at = self.asked.get(n) if type(n) is int else None
+        if at is None:
+            return
+        self.asked = {k: t for k, t in self.asked.items() if k > n}
+        link_allowed(self.root, self.gen, self.loopback)
+        path = os.path.join(self.run, PERMIT)
+        try:
+            line = "%s %d%s\n" % (_boot_id(), at, " watch" if self.loopback else "")      # 관제소 PC 자신은 재기만 한다
+            with _link_lock(self.run, wait=False):
+                if _link_points(self.run) != self.sock:
+                    return
+                fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "w", encoding="ascii") as fh:       # fsync 는 안 한다 — 다시 켠 PC 에서는 어차피 묵은 허가다
+                    fh.write(line)
+                os.replace(path + ".new", path)
+            self.why = ""
+        except _FOLDED as exc:
+            self._cannot(exc)
+        link_allowed(self.root, self.gen, self.loopback)     # 바꿔 끼우는 사이에 관제소 PC 가 됐으면 `owner.write` 가 지운 것을 되살렸다
+
+    def _cannot(self, exc):
+        self.why = getattr(exc, "strerror", None) or type(exc).__name__
+
+
+def _no_permit(root):
+    """허가 파일을 지운다. 새로 적을 이가 없는 허가가 남으면 이 PC 의 배경 세션이 모두 선다."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.path.join(root, "run", PERMIT))
 
 
 def _who(pid):
@@ -2144,56 +2295,97 @@ def _link_blob(run, head, data, loopback):
     return {"blob": name, "ok": False, "code": code} if code else {"blob": name, "ok": True}
 
 
-class _Out:
-    """보낼 줄. 안 막히게 쓴다 — 관제소가 안 읽어도 고리가 돌고, 쌓인 바이트는 `size` 로 본다.
+class _Line:
+    """보낼 말 하나. 나가기 시작하면 줄에서 빠진다(`_Out.recall` 이 그것으로 안다)."""
 
-    `say` 의 줄(맥박, 답)은 `carry` 의 말(거울)을 앞지른다. 이미 나가기 시작한 말은 끝까지 간 뒤다."""
+    __slots__ = ("raw",)
+
+    def __init__(self, raw):
+        self.raw = raw
+
+
+class _Out:
+    """보낼 줄. 안 막히게 쓴다 — 저쪽이 안 읽어도 고리가 돌고, 쌓인 바이트는 `size` 로 본다. 양쪽이 함께 쓴다(관제소 쪽은 `pclink.Link`).
+
+    앞선 줄(`OUT_NOW` 가 맨 앞)의 말이 뒤엣것을 앞지른다. 같은 줄의 말은 온 차례대로다. 이미 나가기 시작한 말은 끝까지 간 뒤다."""
 
     def __init__(self, fd):
-        self.fd, self.now, self.first, self.rest, self.size = fd, b"", collections.deque(), collections.deque(), 0
-        os.set_blocking(fd, False)
+        self.fd, self.now, self.lines, self.size = fd, b"", tuple(collections.deque() for _ in range(4)), 0
+        if fd >= 0:
+            os.set_blocking(fd, False)
 
-    def say(self, row):
-        self._put(self.first, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8", "replace"))
+    def say(self, row, level=OUT_NOW):
+        self.put(level, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8", "replace"))
         self.flush()
 
-    def carry(self, raw):
-        self._put(self.rest, raw)
-
-    def _put(self, where, raw):
-        where.append(raw)
+    def put(self, level, raw):
+        line = _Line(raw)
+        self.lines[level].append(line)
         self.size += len(raw)
+        return line
 
     def flush(self):
         while self.size:
+            line = None
             if not self.now:
-                self.now = memoryview((self.first or self.rest).popleft())
+                queue = next(q for q in self.lines if q)
+                line = queue.popleft()                   # 쓰기 앞에 뺀다 — 쓰다가 신호로 끊겨도 「안 나갔다」고 하지 않게
+                self.now = memoryview(line.raw)
             try:
                 n = os.write(self.fd, self.now[:1 << 16])
             except BlockingIOError:
+                if line:
+                    self.now = b""
+                    queue.appendleft(line)
                 return
+            if line:
+                line.raw = b""
             self.now, self.size = self.now[n:], self.size - n
 
+    def depth(self, level):
+        """그 줄에서 아직 안 나가기 시작한 바이트."""
+        return sum(len(line.raw) for line in self.lines[level])
+
+    def recall(self, line):
+        """아직 한 바이트도 안 나간 말을 거둔다 → 거뒀나."""
+        for queue in self.lines:
+            for i, x in enumerate(queue):
+                if x is line:
+                    del queue[i]
+                    self.size -= len(line.raw)
+                    return True
+        return False
+
     def forget(self):
-        """아직 안 나가기 시작한 `carry` 의 말을 버린다."""
-        self.size -= sum(map(len, self.rest))
-        self.rest.clear()
+        """아직 안 나가기 시작한 거울의 말을 버린다."""
+        for level in (OUT_LIVE, OUT_FILE):
+            self.size -= self.depth(level)
+            self.lines[level].clear()
 
     def last(self, row):
+        """마지막 줄. 이미 나온 부탁의 답은 그 앞에 보낸다 — 관제소는 이 줄을 읽으면 못 들은 답을 「모른다」로 끝낸다."""
         self.forget()
-        self.say(row)
+        self.say(row, OUT_ASK)
         until = time.monotonic() + LINK_FLUSH_S
         while self.size and time.monotonic() < until:
             select.select([], [self.fd], [], max(0.0, until - time.monotonic()))
             self.flush()
 
 
-def feed_code(root):
-    """`feeder.py` 가 있는 폴더 — 제 곁(관제소의 코드로 도는 `loopback`), 그다음 `<PC 쪽 자리>/code`. 없으면 빈 글."""
+def _code_with(root, script):
+    """그 파일이 있는 폴더 — 제 곁(관제소의 코드로 도는 `loopback`), 그다음 `<PC 쪽 자리>/code`. 없으면 빈 글."""
     for d in (os.path.dirname(os.path.abspath(__file__)), os.path.join(root, "code")):
-        if os.path.isfile(os.path.join(d, "feeder.py")):
+        if os.path.isfile(os.path.join(d, script)):
             return d
     return ""
+
+
+def feed_code(root):
+    return _code_with(root, "feeder.py")
+
+
+def errand_code(root):
+    return _code_with(root, "errand.py")
 
 
 _ERR_PLACE_RE = re.compile(r'\s*File "(?:[^"\n]*/)?([A-Za-z0-9_.-]{1,64})", line ([0-9]{1,7})')
@@ -2226,34 +2418,33 @@ def _parent_tie():
     return lambda: libc.prctl(1, int(signal.SIGKILL), 0, 0, 0)
 
 
-def _feed_raw(head, data):
-    """feeder 의 말 하나 → 다리로 보낼 바이트. 관제소가 못 읽을 말이면 `Refusal` — 그대로 보내면 DB 문이 함께 쓰는 다리가 끊긴다."""
-    if head.get("feed") not in LINK_FEEDS:
-        raise Refusal("bad-frame", "모르는 말이다")
-    if not all(v is None or isinstance(v, (str, float)) or isinstance(v, int) and abs(v) < 1 << 63 for v in head.values()):
-        raise Refusal("bad-frame", "머리의 값이 글이나 수가 아니다")
-    line = json.dumps(head).encode("ascii")
+def _line(head):
+    line = json.dumps(head).encode("ascii") + b"\n"
     if len(line) > LINK_LINE_MAX:                        # 받을 때는 UTF-8 이라 짧았어도 이스케이프로 붇는다
         raise Refusal("bad-frame", "줄이 너무 길다")
-    return line + b"\n" + data
+    return line
 
 
-class _Feed:
-    """거울을 올려 보내는 자식(`feeder.py`) 하나를 돌보고 그 말을 나른다. 자식이 죽거나 틀린 말을 해도 다리는 이어진다.
+class _Child:
+    """다리 곁의 자식 하나를 돌보고 그 말을 나른다. 자식이 죽거나 멎거나 틀린 말을 해도 다리와 다른 자식은 이어진다.
 
-    자식을 새로 띄울 때마다 `up` 을 말하고, 관제소가 같은 번호로 되말하기 전의 답은 앞 자식의 것이라 버린다."""
+    `tell` 은 자식이 새로 뜨거나 끝난 것을 말하고, `raw` 는 자식의 말을 관제소가 읽을 말로 고르고, `free` 는 지금 자식의 말을 읽을 자리가
+    있나, `stop` 은 걷는 법이다. 관제소가 못 읽을 말을 그대로 보내면 DB 문이 함께 쓰는 다리가 끊긴다."""
+
+    script, cap, todo_max = "", 0, 0
 
     def __init__(self, pc, loopback, out):
-        self.pc, self.loopback, self.out, self.tie = pc, loopback, out, _parent_tie()
-        self.p, self.n, self.open, self.born = None, 0, False, 0.0
+        self.pc, self.loopback, self.out = pc, loopback, out
+        self.p, self.n, self.open, self.born = None, 0, False, 0.0          # `open` 이 거짓이면 관제소의 말이 앞 자식의 것이다
         self.due, self.gap = 0.0, LINK_FEED_MIN_S
         self.frames, self.todo, self.err = None, bytearray(), b""
-        self.quiet, self.last, self.asked = 0.0, 0.0, False         # 말이 없던 초 · 앞 고리의 때 · 그 고리에서 자식의 말을 기다렸나
+        self.at, self.site = None, ""                    # 지금 자식이 싣고 뜬 것(`_loads`) · 그 `site.toml` 의 지문
+        self.quiet, self.last, self.asked = 0.0, 0.0, False         # 말이 없던 초 · 앞 고리의 때 · 그 고리에서 자식을 기다렸나
 
     def turn(self, now):
         """고리마다. 끝났거나 멎은 자식을 걷고 때가 됐으면 띄운다.
 
-        조용한 시간은 자식의 말을 기다린 고리에서만, 고리마다 많아야 맥박 하나만큼 센다 — 관제소가 안 읽어 우리가 안 읽은 동안과 이 PC 가
+        조용한 시간은 자식을 기다린 고리에서만, 고리마다 많아야 맥박 하나만큼 센다 — 관제소가 안 읽어 우리가 안 읽은 동안과 이 PC 가
         통째로 멎어 있던 동안은 자식 탓이 아니다."""
         if self.asked:
             self.quiet += min(now - self.last, LINK_PULSE_S)
@@ -2261,70 +2452,75 @@ class _Feed:
         if self.p is not None and self.p.poll() is not None:
             self._over("")
         elif self.p is not None and self.quiet >= LINK_FEED_QUIET_S:
-            self._over("가 %g초 동안 말이 없어 다시 띄운다" % LINK_FEED_QUIET_S)
+            self._over(self.silent % LINK_FEED_QUIET_S)
+        if not self.loopback and self.at not in (None, self._loads()):
+            if self.p is not None:
+                self.stop()
+                self.tell("관제소의 코드나 사이트 설정이 바뀌어 새로 띄운다")
+            self.due, self.gap = now, LINK_FEED_MIN_S
         if self.p is None and now >= self.due:
             self._start(now)
 
+    def _loads(self):
+        """지금 뜨는 자식이 싣는 것 — 코드의 진짜 폴더와 사이트 설정 파일. 자식은 둘 다 뜰 때 읽으니 달라지면 새로 띄운다."""
+        code, site = self.code(), None
+        with contextlib.suppress(OSError):
+            st = os.stat(os.path.join(_state_root(os.environ), "site.toml"))
+            site = st.st_ino, st.st_mtime_ns, st.st_size
+        return code and os.path.realpath(code), site
+
     def _start(self, now):
-        code = feed_code(ROOT)
+        code = self.code()
+        if not self.loopback:                            # 링크의 자리로 띄우면 늦게 싣는 모듈이 새 폴더에서 온다
+            self.at, self.site = self._loads(), ""       # 띄우기 앞에 잰다. 그 틈에 바뀌면 지문이 옛것이라 안 열리고 다음 고리가 새로 띄운다
+            code = self.at[0]
+            with contextlib.suppress(OSError), open(os.path.join(_state_root(os.environ), "site.toml"), "rb") as fh:
+                self.site = site_print(fh.read())
         if not code:
-            self._down("이 PC 에 관제소 코드(feeder.py)가 없다")
+            self._down("이 PC 에 관제소 코드(%s)가 없다" % self.script)
             return
-        argv = [sys.executable, os.path.join(code, "feeder.py"), "--pc", self.pc] + (["--loopback"] if self.loopback else [])
         try:
-            self.p = p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
-                                          cwd=code, preexec_fn=self.tie)
+            self.p = p = subprocess.Popen([sys.executable, os.path.join(code, self.script)] + self.args(), stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, cwd=code, **self.how())
         except (OSError, subprocess.SubprocessError) as exc:
-            self._down("feeder 를 못 띄웠다: %s" % type(exc).__name__)
+            self._down("%s 를 못 띄웠다: %s" % (self.script[:-3], type(exc).__name__))
             return
         for f in (p.stdin, p.stdout, p.stderr):
             os.set_blocking(f.fileno(), False)
         self.n, self.open, self.born, self.quiet = self.n + 1, False, now, 0.0
-        self.frames, self.todo, self.err = _Frames(cap=LINK_FEED_MAX), bytearray(), b""
-        self.out.say({"feed": "up", "n": self.n})
+        self.frames, self.todo, self.err = _Frames(cap=self.cap), bytearray(), b""
+        self.tell(None)
 
     def _down(self, why):
         self.due = time.monotonic() + self.gap
         self.gap = min(self.gap * 2, LINK_FEED_GAP_S)
-        self.out.say({"feed": "down", "why": why})
+        self.tell(why)
 
     def _over(self, why):
-        """자식이 끝났거나 끝내야 한다. 안 나간 말은 버린다 — 새 자식의 말과 섞이면 바이트의 합이 어긋난다."""
+        """자식이 끝났거나 끝내야 한다."""
         p = self.p
         with contextlib.suppress(OSError, ValueError):   # 까닭이 표준 출력보다 늦게 온다
             self.err = (self.err + (os.read(p.stderr.fileno(), 1 << 16) or b""))[-4096:]
         rc = self.stop()
         if time.monotonic() - self.born >= LINK_FEED_WELL_S:
             self.gap = LINK_FEED_MIN_S
-        self.out.forget()
         brief = _err_brief(self.err.decode("utf-8", "replace"))
-        self._down("feeder %s" % (why or "가 끝났다(종료 코드 %s%s)" % (rc, ", " + brief if brief else "")))
+        self._down("%s %s" % (self.script[:-3], why or "가 끝났다(종료 코드 %s%s)" % (rc, ", " + brief if brief else "")))
 
-    def stop(self):
-        """자식을 끝내고 걷는다 → 종료 코드. 관을 닫으면 스스로 끝나고, 안 끝나면 죽인다 — 원본을 읽기만 해 잃을 것이 없다."""
+    def _shut(self):
+        """관을 모두 닫고 놓는다 → 그 프로세스. 없으면 None."""
         p, self.p = self.p, None
-        if p is None:
-            return None
-        for f in (p.stdin, p.stdout, p.stderr):
+        for f in (p.stdin, p.stdout, p.stderr) if p else ():
             with contextlib.suppress(OSError):
                 f.close()
-        try:
-            return p.wait(LINK_FEED_STOP_S)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            return p.wait()
+        return p
 
-    def hear(self, head):
-        """관제소의 `feed` 말 하나."""
-        if self.p is None:
-            return
-        if head["feed"] == "up":
-            self.open = head.get("n") == self.n
-        elif self.open:
-            self.todo += json.dumps(head).encode("ascii") + b"\n"
-            self._give()
-            if len(self.todo) > LINK_FEED_TODO_MAX:
-                self._over("가 답을 안 읽어 다시 띄운다")
+    def give(self, raw):
+        """자식에게 줄 말."""
+        self.todo += raw
+        self._give()
+        if len(self.todo) > self.todo_max:
+            self._over(self.deaf)
 
     def _give(self):
         try:
@@ -2339,7 +2535,7 @@ class _Feed:
         """→ `select` 에 더할 `(읽을 것, 쓸 것)`. 보낼 줄이 길면 자식의 말을 안 읽는다 — 자식이 관에서 기다린다."""
         if self.p is None:
             return [], []
-        self.asked = self.out.size < LINK_OUT_MAX
+        self.asked = self.free()
         return ([self.p.stdout] if self.asked else []) + ([] if self.p.stderr.closed else [self.p.stderr]), \
             [self.p.stdin] if self.todo else []
 
@@ -2361,7 +2557,7 @@ class _Feed:
                 return
             try:
                 for head, tail in self.frames.feed(data or b""):
-                    self.out.carry(_feed_raw(head, tail))
+                    self.out.put(*self.raw(head, tail))
             except Refusal as exc:
                 self._over("의 말이 틀렸다(%s)" % exc.reason)
 
@@ -2374,7 +2570,149 @@ class _Feed:
             return None
 
 
-def _link_talk(root, run, gen, loopback, inp, out, feed):
+class _Feed(_Child):
+    """거울을 올려 보내는 자식(`feeder.py`).
+
+    새로 띄울 때마다 `up` 을 말하고, 관제소가 같은 번호로 되말하기 전의 답은 앞 자식의 것이라 버린다."""
+
+    script, cap, todo_max = "feeder.py", LINK_FEED_MAX, LINK_FEED_TODO_MAX
+    silent, deaf = "가 %g초 동안 말이 없어 다시 띄운다", "가 답을 안 읽어 다시 띄운다"
+
+    def __init__(self, pc, loopback, out):
+        super().__init__(pc, loopback, out)
+        self.tie = _parent_tie()
+
+    def code(self):
+        return feed_code(ROOT)
+
+    def args(self):
+        return ["--pc", self.pc] + (["--loopback"] if self.loopback else [])
+
+    def how(self):
+        return {"preexec_fn": self.tie}
+
+    def tell(self, why):
+        self.out.say({"feed": "up", "n": self.n} if why is None else {"feed": "down", "why": why})
+
+    def free(self):
+        return self.out.size < LINK_OUT_MAX
+
+    def raw(self, head, data):
+        if head.get("feed") not in LINK_FEEDS:
+            raise Refusal("bad-frame", "모르는 말이다")
+        if not all(v is None or isinstance(v, (str, float)) or isinstance(v, int) and abs(v) < 1 << 63 for v in head.values()):
+            raise Refusal("bad-frame", "머리의 값이 글이나 수가 아니다")
+        return OUT_LIVE if head["feed"] in ("live", "facts") else OUT_FILE, _line(head) + data
+
+    def stop(self):
+        """자식을 끝내고 걷는다 → 종료 코드. 관을 닫으면 스스로 끝나고, 안 끝나면 죽인다 — 원본을 읽기만 해 잃을 것이 없다.
+        안 나간 말은 버린다 — 새 자식의 말과 섞이면 바이트의 합이 어긋난다."""
+        p = self._shut()
+        if p is None:
+            return None
+        self.out.forget()
+        try:
+            return p.wait(LINK_FEED_STOP_S)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            return p.wait()
+
+    def hear(self, head, tail):
+        """관제소의 `feed` 말 하나."""
+        if self.p is None:
+            return
+        if head["feed"] == "up":
+            self.open = head.get("n") == self.n
+        elif self.open:
+            self.give(json.dumps(head).encode("ascii") + b"\n")
+
+
+class _Errand(_Child):
+    """부탁을 돌리는 자식(`errand.py serve`).
+
+    앞 자식에게 못 준 말은 새 자식에게 안 준다 — 관제소는 자식이 바뀐 것을 듣고 그 부탁을 「모른다」로 끝냈다. 가르는 것은 이 PC 에 닿은
+    때다: 회선에 있는 사이 자식이 바뀐 말은 새 자식이 한다. 그것도 부르는 쪽은 「모른다」로 들었다. 걷을 때는 관만 닫는다. 돌던
+    부탁은 자식이 장부에 답을 적고 스스로 끝나며, 다리가 끝나도 이어 돈다."""
+
+    script, cap, todo_max = "errand.py", LINK_ASK_ANSWER_MAX, LINK_ASK_TODO_MAX
+    silent, deaf = "가 %g초 동안 부탁을 안 읽어 다시 띄운다", "가 부탁을 안 읽어 다시 띄운다"
+
+    def __init__(self, pc, loopback, out):
+        super().__init__(pc, loopback, out)
+        self.given = self.eaten = 0                      # 지금 자식에게 줄 바이트의 합과 그가 읽은 바이트
+        self.left = []                                   # 걷었는데 아직 도는 자식과 그 시한
+
+    def turn(self, now):
+        for p, until in list(self.left):
+            if p.poll() is not None:
+                self.left.remove((p, until))
+            elif now >= until:
+                p.kill()
+        super().turn(now)
+
+    def code(self):
+        return errand_code(ROOT)
+
+    def args(self):
+        return ["serve", "--pc", self.pc]
+
+    def how(self):
+        """ssh 가 끊길 때 함께 안 죽게 제 세션으로 띄우고, 띄운 세션이 이 ssh 의 것인 줄 알게 하는 환경은 뺀다."""
+        _prepare_user_manager()                          # 세션 띄우기가 `systemd-run --user` 를 부른다
+        gone = ("SSH_CLIENT", "SSH_CONNECTION", "SSH_ORIGINAL_COMMAND", "SSH_TTY")
+        return {"start_new_session": True, "env": {k: v for k, v in os.environ.items() if k not in gone}}
+
+    def tell(self, why):
+        """`up` 은 자식이 스스로 말한다. 앞 자식의 답과 같은 줄에 세워 그 뒤에 간다."""
+        if why is None:
+            self.given = self.eaten = 0
+        else:
+            self.out.say({"errand": "down", "why": why}, OUT_ASK)
+
+    def free(self):
+        return self.out.depth(OUT_ASK) < LINK_OUT_MAX
+
+    def watch(self):
+        """조용한 것은 준 말을 안 읽는 것이다 — 부탁이 없으면 자식은 말이 없다."""
+        got = super().watch()
+        if self.p is not None:
+            wait = len(self.todo)
+            with contextlib.suppress(OSError):           # 관에 든 채 안 읽힌 바이트
+                wait += int.from_bytes(fcntl.ioctl(self.p.stdin.fileno(), termios.FIONREAD, b"\0" * 4), sys.byteorder)
+            if self.given - wait != self.eaten:
+                self.eaten, self.quiet = self.given - wait, 0.0
+            self.asked = self.asked and wait > 0
+        return got
+
+    def raw(self, head, data):
+        kind = head.get("errand")
+        if kind not in LINK_ASKS or kind != "up" and not (isinstance(head.get("id"), str) and _ERRAND_ID_RE.fullmatch(head["id"])):
+            raise Refusal("bad-frame", "모르는 말이다")
+        self.open = self.open or kind == "up"
+        if kind == "up" and not self.loopback:
+            head = dict(head, site=self.site)
+        return OUT_ASK, _line(head) + data
+
+    def stop(self):
+        """→ 종료 코드. 아직 돌면 None 이고 기다리지 않는다."""
+        p = self._shut()
+        if p is None:
+            return None
+        try:
+            return p.wait(LINK_ASK_LAST_S)
+        except subprocess.TimeoutExpired:
+            self.left.append((p, time.monotonic() + LINK_ASK_LEAVE_S))
+            return None
+
+    def hear(self, head, tail):
+        """관제소의 `errand` 말 하나. 이번 자식의 `up` 을 나르기 앞에 온 것은 앞 자식에게 한 말이다."""
+        if self.p is not None and self.open and head["errand"] in ("do", "what"):
+            raw = _line(head) + tail
+            self.given += len(raw)
+            self.give(raw)
+
+
+def _link_talk(root, run, gen, loopback, inp, out, kids, permit):
     """이어진 동안의 고리. 끝낼 까닭이 생기면 `(코드, 까닭)` 을 돌려준다."""
     frames, heard, sent, count = _Frames(), time.monotonic(), 0.0, 0
     while True:
@@ -2385,17 +2723,19 @@ def _link_talk(root, run, gen, loopback, inp, out, feed):
             link_allowed(root, gen, loopback)            # 이어진 동안 더 큰 번호를 알게 되면 옛 다리를 놓는다
             sent, count = now, count + 1
             out.say({"pulse": count})
+            if permit:
+                out.say(permit.ask(count))
         until, reads, writes = min(sent + LINK_PULSE_S, heard + LINK_QUIET_S), [inp], []
-        if feed:
-            feed.turn(now)
-            reads, writes = (a + b for a, b in zip((reads, writes), feed.watch()))
-            until = until if feed.p else min(until, feed.due)
-        if out.size:
-            out.flush()
-            writes = writes + ([out.fd] if out.size else [])
+        for kid in kids.values():
+            kid.turn(now)
+        out.flush()                                      # 자식의 말을 읽을 자리는 내보낸 뒤에 잰다 — 앞에 재면 줄이 비었는데도 다음 맥박까지 안 읽는다
+        for kid in kids.values():
+            reads, writes = (a + b for a, b in zip((reads, writes), kid.watch()))
+            until = until if kid.p else min(until, kid.due)
+        writes = writes + ([out.fd] if out.size else [])
         ready, can, _ = select.select(reads, writes, [], max(0.0, until - now))
-        if feed:
-            feed.move(ready, can)
+        for kid in kids.values():
+            kid.move(ready, can)
         if inp not in ready:
             continue
         data = os.read(inp, 1 << 16)
@@ -2406,40 +2746,60 @@ def _link_talk(root, run, gen, loopback, inp, out, feed):
             if "blob" in head:
                 link_allowed(root, gen, loopback)        # 그사이 관제소가 이 PC 로 왔으면 그 자리는 원본이다
                 out.say(_link_blob(run, head, tail, loopback))
-            elif feed and "feed" in head:
-                feed.hear(head)
+            elif "permit" in head:
+                if permit:
+                    permit.heard(head["permit"])
+            else:
+                if "errand" in head and "errand" in kids:
+                    link_allowed(root, gen, loopback)    # 옛 관제소의 부탁을 맥박 하나 동안이라도 돌리지 않는다
+                for word, kid in kids.items():
+                    if word in head:
+                        kid.hear(head, tail)
 
 
-def link(root, gen, nonce, loopback, inp, out, feed=""):
+def link(root, gen, nonce, loopback, inp, out, feed="", errand=""):
     """다리를 받아 맥박이 이어지는 동안 산다 → 종료 코드. 못 받으면 `Refusal`(이때 ssh 가 넘긴 소켓 파일도 치운다).
-    `feed` 는 이 PC 의 이름이다 — 있으면 거울을 올려 보내는 자식을 띄운다."""
+    `feed` 와 `errand` 는 이 PC 의 이름이다 — 있으면 거울을 올려 보내는 자식과 부탁을 돌리는 자식을 띄운다."""
     def stop(sig, _frame):
         raise _LinkEnd(sig)
 
-    mine, session = "db.%s.sock" % nonce, ssh_session()
+    session, name = ssh_session(), "" if loopback else errand       # 관제소 PC 자신은 콘솔의 소켓도 이름도 안 쓴다
     try:
         link_allowed(root, gen, loopback)
         run = _link_place(root)
-    except Refusal:                                      # 거절할 때마다 ssh 가 놓은 소켓 파일이 하나씩 쌓이지 않게
-        left = os.path.join(root, "run", mine)
-        if not os.path.islink(os.path.dirname(left)) and _own_sock(left):
-            os.unlink(left)
+    except Refusal as exc:                               # 거절할 때마다 ssh 가 놓은 소켓 파일이 하나씩 쌓이지 않게
+        for sock in _socks(nonce, name).values():
+            left = os.path.join(root, "run", sock)
+            if not os.path.islink(os.path.dirname(left)) and _own_sock(left):
+                os.unlink(left)
+        if exc.code in _NO_WORKER and not os.path.islink(os.path.join(root, "run")):
+            with contextlib.suppress(OSError):
+                _no_permit(root)
         raise
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, stop)
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-    linked, code, reason, line, child = False, "error", "", None, None
+    linked, code, reason, line, kids = False, "error", "", None, {}
     try:
-        _link_take(run, mine, gen, loopback)
+        _link_take(run, nonce, gen, loopback, name)
         linked = True
         line = _Out(out)
-        line.say({"ok": True, "link": 1, "gen": gen, "version": AGENT_VERSION})
-        child = _Feed(feed, loopback, line) if feed else None
-        code, reason = _link_talk(root, run, gen, loopback, inp, line, child)
+        line.say(dict({"ok": True, "link": 1, "gen": gen, "version": AGENT_VERSION},
+                      **({"code": code_at(ROOT), "plugin": os.path.exists(os.path.join(ROOT, "code-plugin.ok"))} if name else {})))
+        if not errand:                                   # 이 관제소는 허가를 안 준다 — 앞의 다리가 받아 둔 것을 걷는다
+            _no_permit(root)
+            if not loopback:
+                _no_console(run)
+        kids = {word: kind(pc, loopback, line) for word, kind, pc in (("errand", _Errand, errand), ("feed", _Feed, feed)) if pc}
+        code, reason = _link_talk(root, run, gen, loopback, inp, line, kids,
+                                  _Permit(root, run, nonce, gen, loopback) if errand else None)
     except Refusal as exc:
         if not linked:
             raise
         code, reason = exc.code, exc.reason
+        if code in _NO_WORKER:
+            with contextlib.suppress(OSError):
+                _no_permit(root)
     except _LinkEnd:
         code, reason = "signal", "끝내라는 신호를 받았다"
     except OSError as exc:                               # 답할 곳이 없어졌거나 자리에 못 쓴다
@@ -2448,15 +2808,328 @@ def link(root, gen, nonce, loopback, inp, out, feed=""):
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             signal.signal(sig, signal.SIG_IGN)           # 걷는 가운데 또 받으면 링크가 남는다
         with contextlib.suppress(OSError):
-            _link_leave(run, mine)
-        if child:
-            child.stop()
+            _link_leave(run, nonce, name)
+        for kid in kids.values():
+            kid.stop()
     with contextlib.suppress(OSError):
         if line:
             line.last({"end": code, "reason": reason})
             time.sleep(LINK_LAST_S)                      # sshd 가 마지막 줄을 넘길 틈 — 곧바로 끝내면 까닭이 함께 사라진다
     end_session(session)
     return 0 if code == "eof" else 1
+
+
+# ── 관제소의 코드 받기(이슈 #20676 판 4) ──────────────────────────────────
+#
+#     <PC 쪽 자리>/code → code-<지문>/        도는 것은 이 링크가 가리키는 폴더다
+#     <PC 쪽 자리>/code-<지문>.new/           받는 중. 끊기면 남고 다음 놓기가 치운다
+#     <PC 쪽 자리>/code-plugin.ok             세션 쪽 플러그인을 등록해 본 적이 있다
+#
+# 폴더의 이름은 그 안의 것이 다 맞고 디스크에 내린 뒤에만 생기고, 링크는 그 뒤에만 바뀐다. 어디서 죽어도 도는 것은 앞의 것이나 새것 통째다.
+
+class _Steady(io.RawIOBase):
+    """표준 입력. `CODE_QUIET_S` 동안 한 바이트도 안 오면 거절이다 — 망이 말없이 죽으면 이 PC 의 sshd 는 모르고, 받던 프로세스가 잠금을 쥔 채 남는다."""
+
+    def __init__(self, fd):
+        super().__init__()
+        self.fd = fd
+
+    def readable(self):
+        return True
+
+    def readinto(self, room):
+        if not select.select([self.fd], [], [], CODE_QUIET_S)[0]:
+            raise Refusal("quiet", "보내는 쪽이 %g초 동안 한 바이트도 안 온다" % CODE_QUIET_S)
+        data = os.read(self.fd, len(room))
+        room[:len(data)] = data
+        return len(data)
+
+
+class _Capped:
+    """푼 바이트를 세며 읽는다. 몇 KB 가 수십 GB 로 붇는 묶음을 다 풀기 앞에 멈춘다."""
+
+    def __init__(self, f):
+        self.f, self.left = f, CODE_MAX
+
+    def read(self, n):
+        data = self.f.read(min(n, self.left + 1))
+        self.left -= len(data)
+        if self.left < 0:
+            raise Refusal("too-big", "묶음을 푼 것이 %d MiB 를 넘는다" % (CODE_MAX >> 20))
+        return data
+
+
+@contextlib.contextmanager
+def _code_lock(root, name="code"):
+    """코드를 놓고 플러그인을 등록하는 것은 한 번에 하나다. 등록하는 동안 링크가 바뀌면 두 판이 섞인 플러그인이 깔린다. 사이트 설정은 제 잠금(`conf`)을
+    쥔다 — 등록이 그 둘을 안 읽고, 등록은 6분까지 간다."""
+    d = os.path.join(root, "locks")
+    os.makedirs(d, exist_ok=True)
+    fd, until = os.open(os.path.join(d, name), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), time.monotonic() + CODE_LOCK_S
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise Refusal("busy", "이 PC 에서 앞의 코드 놓기가 아직 안 끝났다")
+                time.sleep(0.1)
+        yield
+    finally:
+        os.close(fd)
+
+
+def code_print(rows):
+    """`(이름, 실행 비트, 바이트의 sha256)` 들의 지문. 보내는 쪽(`pccode.fingerprint`)도 이것으로 센다."""
+    h = hashlib.sha256()
+    for name, exe, digest in sorted(rows):
+        h.update(b"%s\0%d\0%s\n" % (name.encode("utf-8"), exe, digest.encode("ascii")))
+    return h.hexdigest()[:32]
+
+
+def code_rows(top, ran=True):
+    """놓인 폴더의 `(이름, 실행 비트, 바이트의 sha256)` 들. `ran` 이면 돌며 생긴 `__pycache__` 를 안 센다. 보통 파일과 폴더가 아닌 것이 있으면 거절이다."""
+    def broken(exc):
+        raise exc
+
+    rows = []
+    for at, dirs, names in os.walk(top, onerror=broken):
+        if ran:
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for name in names + [d for d in dirs if os.path.islink(os.path.join(at, d))]:
+            path = os.path.join(at, name)
+            st = os.lstat(path)
+            if not stat_mod.S_ISREG(st.st_mode):
+                raise Refusal("bad-bundle", "보통 파일이 아닌 것이 있다: " + ascii(name)[:200])
+            h = hashlib.sha256()
+            with open(path, "rb") as fh:
+                for part in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(part)
+            rows.append((os.path.relpath(path, top), bool(st.st_mode & 0o111), h.hexdigest()))
+    return rows
+
+
+def site_print(data):
+    """`site.toml` 한 벌의 지문. 그 파일에는 비밀값이 없다."""
+    return hashlib.sha256(data).hexdigest()[:32]
+
+
+def _code_name(root):
+    """`code` 링크가 가리키는 폴더의 이름. 없거나 우리 꼴이 아니면 빈 글."""
+    try:
+        name = os.readlink(os.path.join(root, "code"))
+    except OSError:
+        return ""
+    return name if name.startswith("code-") and _CODE_RE.fullmatch(name[5:]) and os.path.isdir(os.path.join(root, name)) else ""
+
+
+def code_at(root):
+    """놓인 코드의 지문. 없으면 빈 글."""
+    return _code_name(root)[5:]
+
+
+def _code_unpack(stream, stage):
+    """묶음을 흘려 받으며 `stage` 에 푼다. 구성원은 `code/` 아래의 보통 파일뿐이다 — 하나라도 어긋나면 거절이고, 푼 것은 부른 쪽이 치운다."""
+    size = count = 0
+    raw = _Capped(gzip.GzipFile(fileobj=stream))
+    with tarfile.open(fileobj=raw, mode="r|") as tf:
+        for m in tf:
+            parts, count, size = m.name.split("/"), count + 1, size + m.size
+            if not m.isreg() or m.issparse() or parts[0] != "code" or len(parts) < 2 or any(p in ("", ".", "..") for p in parts):
+                raise Refusal("bad-bundle", "묶음에 받을 수 없는 구성원이 있다: " + ascii(m.name)[:200])
+            if size > CODE_MAX or count > CODE_FILES_MAX:
+                raise Refusal("too-big", "묶음이 너무 크다(%d MiB 나 파일 %d개 넘음)" % (CODE_MAX >> 20, CODE_FILES_MAX))
+            path = os.path.join(stage, *parts)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "xb") as fh:
+                shutil.copyfileobj(tf.extractfile(m), fh, 1 << 16)
+            os.chmod(path, 0o755 if m.mode & 0o111 else 0o644)
+    while raw.read(1 << 16):                             # gzip 의 끝까지 읽어야 잘린 것과 깨진 것이 드러난다
+        pass
+
+
+def _code_receive(root, code, stream):
+    """묶음을 `code-<지문>.new/` 에 풀어 견준 뒤 `code-<지문>/` 으로 이름을 바꾼다. 그 이름의 상한 것은 새것이 다 온 뒤에 비킨다 — 지금 도는 것일 수 있다."""
+    place = os.path.join(root, "code-" + code)
+    stage = place + ".new"
+    os.mkdir(stage, 0o700)
+    try:
+        _code_unpack(stream, stage)
+        got = os.path.join(stage, "code")
+        if not os.path.isdir(got) or code_print(code_rows(got, ran=False)) != code:
+            raise Refusal("bad-print", "받은 코드의 지문이 다르다")
+        os.sync()                                        # 이름이 먼저 디스크에 남으면 전원이 나간 뒤 빈 파일이 온전한 이름을 갖는다
+        if os.path.lexists(place):
+            os.rename(place, os.path.join(stage, "old"))
+        os.rename(got, place)
+    except OSError as exc:
+        if exc.errno is None:                            # gzip 이 깨졌다는 것도 OSError 다
+            raise Refusal("bad-bundle", "묶음을 풀 수 없다(%s)" % type(exc).__name__)
+        raise Refusal("error", "코드를 못 놓았다(%s)" % exc.strerror)
+    except (tarfile.TarError, EOFError, zlib.error, ValueError, OverflowError) as exc:
+        raise Refusal("bad-bundle", "묶음을 풀 수 없다(%s)" % type(exc).__name__)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _code_rest(root):
+    """끊긴 회차의 자투리. 잠금 안이라 받는 중인 것이 아니다."""
+    for name in os.listdir(root):
+        if name == "code.new" or name.startswith("code-") and name.endswith(".new"):
+            _remove(os.path.join(root, name))
+
+
+def _code_used(names):
+    """그 이름의 폴더에서 도는 프로세스가 있는 것들."""
+    left, used = {n: b"/" + n.encode("ascii") for n in names}, set()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        text = b""
+        with contextlib.suppress(OSError):
+            text = os.fsencode(os.readlink("/proc/%s/cwd" % pid))
+        with contextlib.suppress(OSError), open("/proc/%s/cmdline" % pid, "rb") as fh:
+            text += b"\0" + fh.read()
+        used |= {n for n, mark in left.items() if mark in text}
+    return used
+
+
+def _code_sweep(root):
+    """지금 것까지 `CODE_KEEP` 벌만 둔다. 그 폴더에서 도는 것이 있으면 이번에는 두고 다음 놓기가 다시 본다."""
+    now = _code_name(root)
+    with contextlib.suppress(OSError):
+        olds = [n for n in os.listdir(root) if n.startswith("code-") and _CODE_RE.fullmatch(n[5:]) and n != now]
+        olds.sort(key=lambda n: os.stat(os.path.join(root, n)).st_mtime_ns, reverse=True)
+        gone = olds[CODE_KEEP - 1:]
+        used = _code_used(gone) if gone else ()
+        for name in gone:
+            if name not in used:
+                shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+
+
+def _code_whole(place, code):
+    try:
+        return os.path.isdir(place) and not os.path.islink(place) and code_print(code_rows(place)) == code
+    except (Refusal, OSError, ValueError):
+        return False
+
+
+def code_put(root, state, gen, code, stream):
+    """관제소의 코드 한 벌을 놓고 `code` 링크를 그리로 바꾼다. 온전한 것이 이미 있으면 받지 않고 링크만 바꾼다(`same`)."""
+    link_allowed(state, gen, False)
+    if sys.version_info < (3, 11):
+        raise Refusal("old-python", "이 PC 의 파이썬이 %s 이라 관제소의 코드가 못 돈다 — 3.11 이상이 있어야 한다" % _python())
+    link, place = os.path.join(root, "code"), os.path.join(root, "code-" + code)
+    with _code_lock(root):
+        if os.path.lexists(link) and not os.path.islink(link):
+            raise Refusal("bad-place", "%s 가 링크가 아니다 — 치워야 놓는다" % link)
+        _code_rest(root)
+        same = _code_whole(place, code)
+        if not same:
+            _code_receive(root, code, stream)
+        link_allowed(state, gen, False)                  # 받는 사이에 새 관제소가 이어졌거나 이 PC 가 관제소가 됐을 수 있다
+        os.utime(place)                                  # 마지막으로 쓴 때 — 치울 차례를 이것으로 정한다
+        os.symlink("code-" + code, link + ".new")
+        os.replace(link + ".new", link)
+        _code_sweep(root)
+    return {"ok": True, "code": code, "same": same}
+
+
+def _own_text(path):
+    """이 자리의 글. 없으면 None, 보통 파일이 아니면 거절이다."""
+    try:
+        if not stat_mod.S_ISREG(os.lstat(path).st_mode):
+            raise Refusal("own-console", "%s 가 보통 파일이 아니다 — 덮어쓰지 않는다" % path)
+        with open(path, "rb") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return None
+
+
+def _put_own(path, data):
+    """0600 으로 바꿔 끼운다. 임시 이름이 하나라, 죽으며 남긴 것(토큰일 수 있다)을 다음 회차가 덮어 쌓이지 않는다."""
+    fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        os.fchmod(fh.fileno(), 0o600)
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(path + ".new", path)
+
+
+def code_conf(root, state, gen, stream):
+    """관제소가 준 사이트 설정과 토큰을 놓는다. 이 PC 에 제 관제소의 것이 있으면 둘 다 손대지 않는다.
+
+    `site.toml` 부터 놓는다. 그래서 `site.toml` 없이 있는 다른 토큰은 우리가 쓰다 만 것이 아니라 남의 것이다. 받은 글은 까닭에 싣지 않는다."""
+    link_allowed(state, gen, False)
+    data = stream.read(CODE_CONF_MAX + 1)
+    try:
+        got = json.loads(data.decode("utf-8"))
+        site, token = got["site"].encode("utf-8"), got["token"]
+        good = site.split(b"\n", 1)[0] == CODE_SITE_HEAD.encode("utf-8") and bool(_CODE_TOKEN_RE.fullmatch(token))
+    except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
+        good = False
+    if not good or len(data) > CODE_CONF_MAX:
+        raise Refusal("bad-request", "사이트 설정과 토큰의 꼴이 아니다")
+    token, wrote = token.encode("ascii"), []
+    site_at, token_at = os.path.join(state, "site.toml"), os.path.join(state, "token")
+    with _code_lock(root, "conf"):
+        link_allowed(state, gen, False)
+        _link_place(state)                               # 상태 뿌리가 이 사용자의 진짜 폴더인가
+        have, old = _own_text(site_at), _own_text(token_at)
+        for theirs, name in ((have is not None and have.split(b"\n", 1)[0] != CODE_SITE_HEAD.encode("utf-8"), "site.toml"),
+                             (have is None and old is not None and old.strip() != token, "token")):
+            if theirs:
+                raise Refusal("own-console", "이 PC 에 제 관제소의 %s 이 있다(%s) — 덮어쓰지 않는다" % (name, state))
+        for path, was, new in ((site_at, have, site), (token_at, old, token + b"\n")):
+            if was != new or stat_mod.S_IMODE(os.stat(path).st_mode) != 0o600:
+                _put_own(path, new)
+                wrote.append(os.path.basename(path))
+    return {"ok": True, "wrote": wrote, "site": site_print(site)}
+
+
+def _code_bin(root):
+    """`~/.local/bin/watchdog` 을 `code` 링크 아래의 것으로 놓는다. 훅은 이 링크로 관제소를 찾는다 → 못 놓은 까닭. 남의 것이면 두고 말한다."""
+    place, want = os.path.expanduser("~/.local/bin/watchdog"), os.path.join(root, "code", "bin", "watchdog")
+    try:
+        if not os.path.lexists(place):
+            os.makedirs(os.path.dirname(place), exist_ok=True)
+            os.symlink(want, place)
+        elif not os.path.islink(place) or os.readlink(place) != want:
+            return "~/.local/bin/watchdog 이 이 관제소의 것이 아니라 두었다 — 이 PC 의 훅과 명령은 그 자리의 것을 쓴다"
+    except OSError as exc:
+        return "~/.local/bin/watchdog 을 못 놓았다(%s)" % exc.strerror
+    return ""
+
+
+def code_plugin(root, state, gen, env):
+    """놓인 코드로 세션 쪽 플러그인을 등록한다. `registered` 는 이번에 졌더라도 등록된 적이 있나다 — 없으면 이 PC 의 세션은 관제소와 끊겨도 안 멈춘다."""
+    link_allowed(state, gen, False)
+    done, env = os.path.join(root, "code-plugin.ok"), {k: v for k, v in env.items() if not k.startswith("SSH_")}
+    with _code_lock(root), tempfile.TemporaryFile() as said:
+        name = _code_name(root)
+        if not name:
+            raise Refusal("no-code", "이 PC 에 아직 관제소의 코드가 없다")
+        link = os.path.join(root, "code")
+        p = subprocess.Popen(["bash", os.path.join(root, name, "plugin-register.sh"), link], stdin=subprocess.DEVNULL, stdout=said,
+                             stderr=subprocess.STDOUT, start_new_session=True, env=env)
+        try:
+            why = "" if p.wait(CODE_PLUGIN_S) == 0 else "플러그인 등록이 종료 코드 %d 로 끝났다" % p.returncode
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            why = "플러그인 등록이 %g초 안에 안 끝나 그만뒀다" % CODE_PLUGIN_S
+        said.seek(0)
+        lines = [ln.strip() for ln in said.read(1 << 16).decode("utf-8", "replace").splitlines() if ln.strip()]
+        bad = next((ln for ln in lines if ln.startswith("주의:")), "")
+        last = (bad or (lines[-1] if lines else ""))[:300]
+        out = {"ok": not (bad or why), "said": last, "bin": _code_bin(root)}
+        if out["ok"]:
+            _write_atomic(done, (name[5:] + "\n").encode("ascii"))
+        else:
+            out["reason"] = why or last
+        out["registered"] = os.path.exists(done) or CODE_UPDATE_FAILED in bad
+    return out
 
 
 def b64_decode(text):
@@ -2540,12 +3213,20 @@ def _do(verb, rest, env, stdin, stdout):
         return _answer(copy_put(ROOT, rest[0], stdin))
     if verb == "copy-done":
         return _answer(copy_done(ROOT, stdin))
+    if verb.startswith("code-"):
+        try:
+            state, gen, steady = _state_root(env), int(rest[0]), io.BufferedReader(_Steady(stdin.fileno()))
+            if verb == "code-conf":
+                return _answer(code_conf(ROOT, state, gen, steady))
+            return _answer(code_put(ROOT, state, gen, rest[1], steady) if verb == "code-put" else code_plugin(ROOT, state, gen, env))
+        except Refusal as exc:
+            return _refused(exc)
     if verb == "link":
         try:
             _need("SSH_CONNECTION" in env and "SSH_TTY" not in env, "link 는 관제소 PC 의 다리가 ssh 로 부른다")
-            loopback, feed = "loopback" in rest, rest[-1][5:] if rest[-1].startswith("feed=") else ""
+            loopback, more = "loopback" in rest, dict(x.split("=") for x in rest if "=" in x)
             _need(not loopback or "SSH_ORIGINAL_COMMAND" not in env, "loopback 은 열쇠로 묶인 길에서 받지 않는다")
-            return None, link(_state_root(env), int(rest[0]), rest[1], loopback, stdin.fileno(), stdout.fileno(), feed)
+            return None, link(_state_root(env), int(rest[0]), rest[1], loopback, stdin.fileno(), stdout.fileno(), **more)
         except Refusal as exc:
             return _refused(exc)
     _prepare_user_manager()                              # 아래는 systemctl·systemd-run 을 부른다

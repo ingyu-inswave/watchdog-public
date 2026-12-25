@@ -151,15 +151,15 @@ def test_lane_html_cells_and_tail():
     assert c2.index("push 대기 3") < c2.index(">3<")
     assert cells.endswith('<span class="mq-c r num" title="—"><span class="tx">—</span></span>'
                           '<span class="mq-c num" title="—"><span class="tx">—</span></span>')
-    assert '<span class="mq-tm num">차례 2</span>' in s
+    assert '<span class="mq-tm num">대기 2</span>' in s
     assert '<span class="w">EdgeSquare</span>' in s and '<span class="w">정지</span>' in s
-    assert 'aria-label="EdgeSquare 줄 정지"' in s
+    assert 'aria-label="EdgeSquare 머지 정지"' in s
     assert '<button type="button" class="mq-row"' in h
     sh = _sheet(h)
-    assert 'class="mq-sh-t" title="EdgeSquare 줄 · 정지">EdgeSquare 줄 · 정지</h3>' in sh
+    assert 'class="mq-sh-t" title="EdgeSquare 머지 · 정지">EdgeSquare 머지 · 정지</h3>' in sh
     assert 'class="mq-sh-m">#2351 jsTest 실패로 정지 · 수리 없음 — 눌러서 정지 해제 · push 대기 3</p>' in sh
     ok = V.lane_html(_lane(key="claude", label="claude-home", kind="ok", word="쉼", q=0))
-    assert 'class="mq-item mq-lane"' in ok and "차례 0" in ok
+    assert 'class="mq-item mq-lane"' in ok and "대기 0" in ok
     assert 'data-mpbody="1">B</div>' in V.lane_html(_lane(), "B")
 
 
@@ -176,9 +176,9 @@ def test_sections_drop_when_empty_and_lanes_are_not_walkable():
     assert 'data-sec="lanes"' in lanes and 'id="lane-edge"' in lanes and 'id="lane-claude"' in lanes
     assert 'data-mpbody="1"><b>C</b>' in lanes
     assert 'class="mq-lanehead" aria-hidden="true"' in lanes
-    assert V.CELL_HEAD == ("줄", "지금", "차례", "머지 게이트", "배치 게이트", "내보내기", "오늘 머지", "오늘 정지")
+    assert V.CELL_HEAD == ("저장소", "지금", "대기", "머지 게이트", "배치 게이트", "내보내기", "오늘 머지", "오늘 정지")
     head = re.search(r'<div class="mq-lanehead" aria-hidden="true">(.*?)</div>', lanes).group(1)
-    assert head == ('<span>줄</span><span>지금</span><span class="r">차례</span><span>머지 게이트</span>'
+    assert head == ('<span>저장소</span><span>지금</span><span class="r">대기</span><span>머지 게이트</span>'
                     '<span>배치 게이트</span><span>내보내기</span><span class="r">오늘 머지</span>'
                     '<span title="오늘 서 있었던 횟수와 시간 — 지금 상태는 「지금」 칸">오늘 정지</span>')
 

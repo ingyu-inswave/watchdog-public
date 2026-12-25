@@ -18,6 +18,7 @@
 `one` 이 표시 이슈 dict 에 `_turn` 으로 싣고 `_row_for_issue` 가 그 값만 읽는다. 행의 예약은 표시 이슈 자신의 것이다."""
 import datetime as dt
 import re
+import sys
 
 import askcopy
 import chain_state
@@ -26,6 +27,8 @@ import defaults
 import donefacts
 import driver
 import issuestage
+import linestate
+import linewords
 import links
 import merge_queue
 import mine as mine_model          # `rows` 안의 지역 이름 `mine`(그 사슬의 세션 행)과 갈라 둔다
@@ -141,7 +144,7 @@ _WAIT_TEXT = {"decision": "결정 답 기다림", "card": "질문 카드", "perm
               "held": "글 승인 기다림", "limit": "계정 한도", "blocked": "막힘", "relaunch": "끊김",
               "acct": sl.ACCT_LINE}
 _TAG_WORD = {"wait:merge": "머지 기다림", "wait:push": "push 기다림", "wait:decision": "결정 기다림",
-             "wait:slot": "자리 기다림", "wait:acct": "계정 여유 기다림"}
+             "wait:slot": "자리 기다림", "wait:acct": "계정 여유 기다림", "wait:pc": "다른 PC 대기"}
 _STILL = re.compile(r"((?:\d+일 )?(?:\d+시간 )?\d+(?:분|시간|일))째")
 
 # 행 동작 폼의 `back` 값(태스크 5). 받는 쪽 넷(`decisions._back`, `merge_queue._transition`, `sessionlist.handle_launch`,
@@ -816,8 +819,9 @@ def _sess(srow):
         return None
     # detail: 세션이 남긴 상태 한 줄 — 「다음 할 일」의 막힘 행이 물은 말 줄로 쓴다(이슈 #1327 결정 30). want: 세션이 글로 물은 문장
     # (이슈 #20698). perm: 열린 권한 요청
-    # stop: 화면에서 끌 수 있는 이슈 없는 백그라운드 세션(이슈 #20052). talk: 대화로 열 수 있는 이슈 없는 세션(이슈 #20544)
-    return {**{k: srow.get(k) for k in ("key", "iid", "bg", "sid", "n", "group", "kind", "live", "start", "ended_at", "detail", "want", "perm", "stop", "talk")},
+    # stop: 화면에서 끌 수 있는 이슈 없는 세션(이슈 #20052·#20729). talk: 대화로 열 수 있는 이슈 없는 세션(이슈 #20544)
+    # term: 터미널에서 연 세션의 확인 글 재료(`termend.facts`)
+    return {**{k: srow.get(k) for k in ("key", "iid", "bg", "sid", "n", "group", "kind", "live", "start", "ended_at", "detail", "want", "perm", "stop", "talk", "term")},
             **_pc_cells(srow)}
 
 
@@ -842,7 +846,10 @@ def _free_row(srow, now=None):
     kind = srow.get("kind", "")
     rest = kind == "rest"
     end = (srow.get("ended_at") or "") if rest else ""
-    if rest:
+    term = srow.get("term")
+    if term and not me:                 # 터미널에서 연 세션(이슈 #20729) — 무엇인지와 쉰 때를 목록 줄이 이미 말한다
+        status = srow.get("status") or ""
+    elif rest:
         status = _join("끝남", _ago(end, now), srow.get("detail") or "")
     elif me:
         status = _join("단계 모름", _wait_text(srow))
@@ -851,13 +858,14 @@ def _free_row(srow, now=None):
     bg = srow.get("bg") or ""
     act = "terminal" if not me else "perm" if _perm_href(srow) else "reply"
     # 배치 세션(이슈 #20277) — 표시 이름이 `batch-` 로 시작한다. 제목은 요약으로 바뀔 수 있어 등록부의 원래 이름(`name`)으로 안다
-    job = "batch" if str(srow.get("name") or "").startswith(BATCH_HEAD) else ""
+    # (터미널에서 연 세션의 이름은 폴더에서 나와 우연히 같을 수 있다)
+    job = "batch" if str(srow.get("name") or "").startswith(BATCH_HEAD) and not term else ""
     return {"key": "bg-" + bg[:8], "iid": None, "title": srow.get("title") or bg[:8], "free": True, "cwd": srow.get("cwd") or "", "job": job,
             "other": "dec" if kind == "perm" and srow.get("perm") else "",            # 결정 칸이 센다(이슈 #20151)
             "root_id": None, "state": "", "done_at": end, "bucket": "me" if me else "done" if rest else "run",
             "slices": [_cell(n, "d", "세션 끝남") for n in SESSION_PHASES] if rest else slices_of(srow, has_req=False), "arcs": None, "arcs_none": NO_MERGE_FREE,
             "center": "w" if me else "", "prior_fails": 0, "req_n": 0, "req": None, "fail_rid": None,
-            "decisions": 0, "step": "끝남" if rest else "단계 모름", "status": status, "hot": me,
+            "decisions": 0, "step": "쉼" if rest and term else "끝남" if rest else "단계 모름", "status": status, "hot": me,
             # 내 차례(물음에 걸린 산 세션)면 이슈 행처럼 「답하기」(독립 확인 지적), 권한 요청이면 승인 화면
             "action": {"kind": act, "label": ACTION_LABEL[act], "iid": None, "bg": bg, "href": _perm_href(srow),
                        "rid": None, "report": None, "report_iid": None, "dec_iid": None},
@@ -1104,7 +1112,8 @@ def rows(issues, sess_rows, merges, dcounts, *, today, now, reports=None, blocke
     stages: 이슈 id → 단계 재료(`_stage_facts` — `issuestage.judge` 의 f 에서 sess_n·live·closed 를 뺀 것). 주면 행의 이슈가 든 것마다
       `stage`(단계)와 `own_code`(그 이슈 자신의 끝남 뒤 단계)를 싣는다(이슈 #20145 r2 4절). 행마다 앞자리 표지 `lead`·까닭 `why`·덧말 `note`
       는 재료와 상관없이 싣는다(6·7절).
-    pc_waits: 이슈 id → 그 이슈의 실행이 기다리는 PC 자리(`pcwait.by_issue`, 이슈 #20631 — `collect`·`one` 이 싣는다). 구성원의 것도 행의 까닭이 된다.
+    pc_waits: 이슈 id → 그 이슈의 시험이나 머지 게이트의 PC 기다림(`_pc_waits` — `collect`·`one` 이 싣는다, 이슈 #20631·#2669). 구성원의
+      것도 행의 까닭이 된다.
     repo_of: 이슈 id → 범위 키(`repos.scopes_of`, 이슈 #20179 판 3 — `collect` 가 모은다). 행마다 `repo` 를 단다 — 이슈 행은 그 이슈
       (`iid`)의 범위, 이슈 없는 세션 행은 `repos.NO_ISSUE`. 안 주면(시험) 이슈 행의 `repo` 는 None 이고 범위로 세는 쪽(`menucount`)이 던진다.
     free_scope: 이슈 없는 세션 행의 작업 폴더(`cwd`) → 범위 키 함수(`repos.dir_scope_fn`, 이슈 #20179 판 4 — `collect` 가 꽂는다). 안 주면 이슈 없는 행은
@@ -1300,8 +1309,25 @@ def _place_waits(rest, waits):
 
 
 def _pc_waits(conn, now):
-    """이슈 id → PC 자리 기다림 — `rows` 의 `pc_waits` 재료. 목록과 상세가 같은 값을 받는다."""
-    return pcwait.by_issue(pcs.live_waits(conn, now.timestamp()))
+    """이슈 id → PC 기다림 — `rows` 의 `pc_waits` 재료. 목록과 상세가 같은 값을 받는다.
+
+    줄이 켜졌으면 값이 `linewords.issue_words` 에 그 이슈 번호 `iid` 를 더한 사전이다(도는 것도 든다, 이슈 #2669). 줄은 여기서 한 번만 읽고,
+    못 읽으면 비운다 — 행은 다음 까닭을 말한다. 줄이 꺼졌으면 `pcwait.by_issue` 의 기다림 그대로다."""
+    if not defaults.get(conn, "line.on"):
+        return pcwait.by_issue(pcs.live_waits(conn, now.timestamp()))
+    line = linestate.safe(conn, now.timestamp())
+    if line is None:
+        return {}
+    try:
+        # 사슬 행은 이슈 여럿을 한 줄로 말한다(`_attach_lead`) — 도는 시험, 불린 것, 앞 번호가 먼저다
+        rank = {}
+        for r in sorted(line["running"], key=lambda r: r["state"] != "run") + line["waiting"]:
+            for i in r["issue_ids"]:
+                rank.setdefault(i, len(rank))
+        return {i: {**linewords.issue_words(i, line), "iid": i, "rank": n} for i, n in rank.items()}
+    except Exception as e:                              # noqa: BLE001 — 꼬리 글 하나가 이슈 화면을 죽이면 안 된다
+        print(f"flow._pc_waits: 시험 줄 글을 못 지었다({type(e).__name__}: {e})", file=sys.stderr, flush=True)
+        return {}
 
 
 def _attach_lead(out, stages, pc_waits=None):
@@ -1314,6 +1340,8 @@ def _attach_lead(out, stages, pc_waits=None):
                 "quiet" if (r.get("sstatus") or "").startswith("조용함") else "work")
             st = r.get("status") or ""
             why = st[len("단계 모름 · "):] if st.startswith("단계 모름 · ") else st
+            if k == "done" and (r.get("session") or {}).get("term"):
+                k = ""                      # 터미널에서 연 세션은 쉬어도 켜져 있다(이슈 #20729) — 「끝남」 표지를 달지 않는다
             r.update(lead=k, why=issuestage.work_words(why) if k == "work" else why, note=[], closed=False, field=False,
                      sec=False, sec_key=None, asks=k == "me")
             if r.get("lost"):
@@ -1322,8 +1350,10 @@ def _attach_lead(out, stages, pc_waits=None):
         x["deferred"] = bool(r.get("deferred"))
         # 미완 선행·기다림 꼬리표는 다음 처리 카드(`nextcard._cands`)도 읽는다 — 앞자리 재료와 함께 버리지 않고 행에 남긴다(이슈 #20421)
         r["blockers"], r["tag_word"] = list(x.get("blockers") or ()), x.get("tag_word") or ""
-        w = next((pc_waits[m] for m in r["member_ids"] if m in pc_waits), None) if pc_waits else None
-        x["pc_wait"] = r["pc_wait"] = pcwait.words(w) if w else ""
+        w = min((pc_waits[m] for m in r["member_ids"] if m in pc_waits), key=lambda w: w.get("rank", 0), default=None) if pc_waits else None
+        r["line_words"] = {k: v for k, v in w.items() if k != "rank"} if w and "text" in w else None      # `pcwait` 의 기다림에는 `text` 가 없다
+        x["pc_wait"] = r["pc_wait"] = r["line_words"]["text"] if r["line_words"] else pcwait.words(w) if w else ""
+        x["pc_run"] = bool(r["line_words"]) and r["line_words"]["work"]
         r["lead"], r["why"], r["note"] = issuestage.lead(x)
         r["asks"] = issuestage.asks(x)
         if r.get("lost"):
@@ -1564,6 +1594,21 @@ def attach_shortcuts(out, probe):
     for r in out:
         r["shortcuts"] = links.shortcuts(r.get("branch"), probe)
         r["low"] = not r.get("free") and r.get("iid") in low
+    return out
+
+
+def attach_launch(conn, out):
+    """안 끝난 이슈의 행마다 띄우기 단추가 읽을 칸(`issues.launch_marks` — 어느 PC 에 뜨나, 못 띄우는 말)을 단다(이슈 #20676). 행의 `pc` 는 세션이 있는
+    PC 라 여기 안 쓴다. 다른 PC 가 없으면 아무것도 안 단다. 읽다 터지면 안 달고 누른 뒤의 가드가 막는다."""
+    import issues
+    todo = [r for r in out if not r.get("free") and r.get("iid") is not None and (r.get("issue") or {}).get("state") != "done"]
+    keys = {r["iid"]: r.get("repo") or "" for r in todo}
+    try:
+        got = issues.launch_marks(conn, keys, keys.get)
+    except Exception:  # noqa: BLE001 — 단추 하나 때문에 목록이 죽지 않는다
+        got = {}
+    for r in todo:
+        r.update(got.get(r["iid"], {}))
     return out
 
 
@@ -1906,7 +1951,7 @@ def build(conn, *, now=None, viewer=None, works=None):
     probe = links.Probe()
     got = collect(conn, now=now, probe=probe, viewer=viewer, done_facts=True, stages=True, works=works)
     notes, stale = got.pop("notes"), got.pop("stale")
-    return attach_shortcuts(rows(**got), probe), notes, stale
+    return attach_launch(conn, attach_shortcuts(rows(**got), probe)), notes, stale
 
 
 def _panel_works(conn, iid, exc):
@@ -1990,4 +2035,4 @@ def one(conn, iid, *, now=None, viewer=None, exc=False, probe=None, own=False):
                    works=wk, **_model_material(conn, ids + [rep["id"]], wk), kids=kids_of(conn, [rep["id"]]),
                    repo_of=repos.scopes_of(conn, [rep["id"]]), **common, **mat)
         row = next((r for r in got if r["iid"] == rep["id"]), None)
-    return attach_shortcuts([row], probe)[0] if row is not None else None
+    return attach_launch(conn, attach_shortcuts([row], probe))[0] if row is not None else None

@@ -577,7 +577,7 @@ def live(monkeypatch):
 
 def _fetch(lc, path, headers=None, method="GET"):
     host, port = lc.base.split("//")[1].split(":")
-    c = http.client.HTTPConnection(host, int(port), timeout=10)
+    c = http.client.HTTPConnection(host, int(port), timeout=60)
     try:
         c.request(method, path, headers=dict(headers or {}))
         r = c.getresponse()

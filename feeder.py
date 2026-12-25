@@ -11,6 +11,8 @@
 - **거울은 원본 한 벌의 앞부분이다.** 조각마다 파일 번호와 바로 앞 바이트를 다시 보고, 어긋나면 처음부터 `put` 으로 보낸다.
 - **「모른다」를 「없다」로 보내지 않는다.** 등록부나 프로세스 하나라도 못 읽은 차례에는 산 목록을 안 보낸다.
 - **산 목록을 내는 고리는 트래커 DB 를 열지 않는다.** 도는 이슈는 산 세션의 이름(`#<이슈> …`)에서 읽는다.
+- **산 목록의 머리에 폴더 둘을 싣는다**(`repos` 이 PC 에 있는 등록 저장소, `trust` 그 가운데 Claude 가 신뢰하는 것). 관제소가 여기서 띄울 수
+  있나를 그것으로 정한다. 옆 스레드(`Places`)가 재고, 못 읽은 칸은 안 싣는다. loopback 은 안 잰다.
 - **커밋 안 한 변경은 옆 스레드(`Wip`)가 뜬다**(`wipsnap`). 이 고리는 산 세션의 폴더를 넘기고 요약(`wip`)을 받아 보낼 뿐이라
   git 이 오래 걸려도 안 밀린다. loopback 은 안 뜬다 — 관제소 PC 의 10분 사본 배치가 이미 뜬다.
 """
@@ -49,6 +51,7 @@ SMALL_SEC, META_SEC = 1.0, 5.0  # 하위 기록의 이름표는 한 번 쓰이�
 TASK_SEC = 2.0
 TASK_MAX = 5 << 20              # 넘으면 끝의 절반만 남기고 다시 세운다 — 넘을 때마다 5MB 를 다시 안 보내게
 TASK_DIR_SEC = 60
+PLACES_SEC = 20
 KEEP_SEC, KEEP_MAX_SEC = 600, 1800      # 끝난 세션을 더 보는 시간, 덜 보냈어도 놓는 시간
 FACT_SEC, SCAN_SEC = 1.0, 10.0
 FACT_REST = 2                   # 사실을 뽑은 시간의 이 곱만큼 쉰다 — 바쁜 세션이 많아도 코어의 셋 중 하나까지
@@ -608,8 +611,9 @@ class Feeder:
 
     `step(now)` 의 `now` 는 단조 시계이고 `clock` 은 파일 시각과 견줄 벽시계다."""
 
-    def __init__(self, pc, out, *, loopback=False, clock=time.time, read_start=None, wip=None):
+    def __init__(self, pc, out, *, loopback=False, clock=time.time, read_start=None, wip=None, places=None):
         self.pc, self.out, self.loopback, self.clock = pc, out, loopback, clock
+        self.places = places
         self.wip = wip
         self.read_start = read_start or sessguard.proc_start
         self.now = 0.0
@@ -832,7 +836,7 @@ class Feeder:
                 ok = False
             out.append(dict(r, sock_ok=ok, tempo=tempo, job_state=state))
         self.rows = out
-        self.live_due = out != self.live_last or self.live_at is None or now - self.live_at >= LIVE_REPEAT_SEC - 0.1
+        self.live_due = (out, self._at()) != self.live_last or self.live_at is None or now - self.live_at >= LIVE_REPEAT_SEC - 0.1
         bgs = {r["bg"] for r in rows}
         for bg in [b for b in self.jobs if b not in bgs]:
             del self.jobs[bg]
@@ -1118,11 +1122,15 @@ class Feeder:
     def _fits(self, window=WINDOW):
         return self.sent - self.acked + PIECE <= window
 
+    def _at(self):
+        return self.places.got if self.places else {}
+
     def _first(self, now):
         """한도를 안 따지는 것 — 산 목록, 떠 둔 것의 요약, 다 뽑아 둔 사실."""
         if self.live_due:
-            self.live_due, self.live_at, self.live_last = False, now, self.rows
-            self._send({"feed": "live"}, json.dumps({"rows": self.rows, "boot": self.boot}).encode())
+            at = self._at()
+            self.live_due, self.live_at, self.live_last = False, now, (self.rows, at)
+            self._send({"feed": "live"}, json.dumps({"rows": self.rows, "boot": self.boot, **at}).encode())
             return True
         if self.blind and now - self.said >= LIVE_REPEAT_SEC:       # 말이 없으면 짝이 죽은 줄 알고 다시 띄운다
             self._send({"feed": "ask", "f": "facts/-.json"}, None)
@@ -1649,6 +1657,35 @@ def _registered():
         return None
 
 
+class Places:
+    """여기서 세션을 띄울 수 있는 폴더 — `got` 이 산 목록의 머리에 실릴 `{"repos": [...], "trust": [...]}` 이고 못 읽은 칸은 없다. 폴더는 등록 표에
+    적힌 글자 그대로다. 등록 표와 `.claude.json` 은 옆 스레드만 읽는다."""
+
+    def __init__(self, registered=_registered):
+        self.registered, self.got = registered, {}
+
+    def look(self):
+        import repos
+        rows = self.registered()
+        if rows is None:
+            return {}
+        here = sorted({path for path, _base in rows if os.path.isdir(os.path.expanduser(path))})[:mirror.PLACES_MAX]
+        known = repos.trusts(None)
+        return {"repos": here, **({} if known is None else {"trust": [p for p in here if repos.trusted_by(known, p)]})}
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        while True:
+            try:
+                self.got = self.look()
+            except Exception as e:                      # noqa: BLE001 — 모르는 채로 둔다
+                self.got = {}
+                _fault("폴더 재기", e)
+            time.sleep(PLACES_SEC)
+
+
 def _why(e):
     return " ".join(str(e).split())[:WIP_WHY_MAX]
 
@@ -1904,6 +1941,10 @@ def _now():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _places_for(loopback):
+    return None if loopback else Places()
+
+
 def _wip_for(pc, loopback):
     return None if loopback else Wip(pc)
 
@@ -2048,9 +2089,11 @@ def main(argv=None):
     out = os.dup(1)
     os.dup2(2, 1)                   # 딴 모듈의 print 가 말 사이에 끼지 않게
     pipe = _Pipe(out)
-    wip = _wip_for(a.pc, a.loopback)
+    wip, places = _wip_for(a.pc, a.loopback), _places_for(a.loopback)
     try:
-        feeder = Feeder(a.pc, pipe, loopback=a.loopback, wip=wip)
+        feeder = Feeder(a.pc, pipe, loopback=a.loopback, wip=wip, places=places)
+        if places:
+            places.start()
         if wip:
             wip.start()
         run(feeder, pipe, 0)

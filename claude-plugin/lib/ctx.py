@@ -7,6 +7,9 @@ transcript 에는 매 assistant 메시지의 usage 가 그대로 기록되므로
 
 한계: transcript 는 *직전 턴까지*만 기록돼 있어 항상 한 턴 뒤처진다.
 판정에는 충분하지만(한 턴이 수만 토큰씩 뛰지는 않는다) 정확한 실시간 값은 아니다.
+
+`WATCHDOG_CTX_FILE` 이 있으면 transcript 대신 그 파일을 읽는다(이슈 #20643). 제 기록을 못 보는 세션에 관제소가 재어 적어 주는 것이다:
+`{"session", "model", "turns", "used", "limit", "cut"}`, 모르는 칸은 null.
 """
 import argparse
 import glob
@@ -132,6 +135,46 @@ def read_usage(path):
     return last_usage, model, turns
 
 
+def boxed(path, limit=None, as_json=False):
+    """관제소가 적어 준 크기를 낸다. 모르는 것은 모른다고 말하고 어림하지 않는다."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = None
+    d = d if isinstance(d, dict) else {}
+    used, model, turns, cut = d.get("used"), d.get("model"), d.get("turns") or 0, d.get("cut")
+    if type(used) is not int:
+        print("맥락 크기를 모른다 — 아직 끝난 답이 없거나 모델 서버가 토큰 수를 주지 않았다. 어림해 적지 마라", file=sys.stderr)
+        return 1
+    limit = limit or d.get("limit")
+    past = bool(cut) and used >= cut
+    pct = 100.0 * used / limit if limit else None
+    left = max(0, limit - used) if limit else None
+    notes = [f"⚠ 이 세션에 정한 상한 {cut // 1000}K 를 넘었다(handoff 스킬 「절단」)"] if past else []
+    if not limit:
+        notes.append("이 모델의 맥락 한도를 모른다 — 관제소 설정의 그 곳에 `context` 가 없다. 남은 양을 어림해 적지 마라")
+    notes.append("마지막으로 끝난 답까지의 크기다 — 한 답 뒤처진다")
+    if as_json:
+        print(json.dumps({"session": d.get("session"), "model": model, "turns": turns, "used": used, "limit": limit, "left": left,
+                          "used_pct": None if pct is None else round(pct, 1), "limit_known": bool(limit), "guessed_session": False,
+                          "note": " · ".join(notes), "cut_line": cut, "past_cut_line": past}, ensure_ascii=False))
+        return 0
+    if limit:
+        print(f"{bar_of(pct)}  {pct:.1f}%")
+        print(f"사용 {used:,} / {limit:,} 토큰 · 남음 {left:,} ({100 - pct:.1f}%)")
+    else:
+        print(f"사용 {used:,} 토큰 · 한도 모름")
+    print(f"{str(d.get('session') or '?')[:8]} · {model or '?'} · 사용자 턴 {turns}")
+    print("\n".join(notes))
+    return 0
+
+
+def bar_of(pct, n=24):
+    filled = min(n, int(round(n * pct / 100)))
+    return "█" * filled + "·" * (n - filled)
+
+
 def main():
     ap = argparse.ArgumentParser(description="현재 세션의 컨텍스트 사용량 실측")
     ap.add_argument("session", nargs="?", help="세션 ID (생략 시 $CLAUDE_CODE_SESSION_ID, 그것도 없으면 최근 세션)")
@@ -140,6 +183,9 @@ def main():
     args = ap.parse_args()
 
     sid = args.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    box = os.environ.get("WATCHDOG_CTX_FILE")
+    if box and (not args.session or args.session == os.environ.get("CLAUDE_CODE_SESSION_ID")):
+        return boxed(box, args.limit, args.json)
     path = find_transcript(sid) if sid else None
     guessed = False
     if not path:
@@ -188,10 +234,7 @@ def main():
         print(json.dumps(out, ensure_ascii=False))
         return 0
 
-    bar_n = 24
-    filled = min(bar_n, int(round(bar_n * pct / 100)))
-    bar = "█" * filled + "·" * (bar_n - filled)
-    print(f"{bar}  {pct:.1f}%")
+    print(f"{bar_of(pct)}  {pct:.1f}%")
     print(f"사용 {used:,} / {limit:,} 토큰 · 남음 {left:,} ({100-pct:.1f}%)")
     tail = "  ⚠ 세션 추정(env 없음)" if guessed else ""
     print(f"{os.path.basename(path)[:8]} · {model or '?'} · 사용자 턴 {turns}{tail}")

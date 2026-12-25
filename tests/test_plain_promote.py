@@ -12,11 +12,13 @@ import urllib.error
 import pytest
 
 import batch
+import config
 import console
 import issue_file
 import issue_report
 import issues
 import plainchat
+import prompt_pieces
 import sessionwake
 import team_fixture
 import teampromote
@@ -488,6 +490,23 @@ def test_cli_from_its_own_session_is_told_by_stdout(conn, web, _quiet, monkeypat
     assert plainchat.get(conn, iid)["promoted_told"] == 1 and _quiet == []
     row = tracker.get(conn, iid)
     assert (row["title"], row["body"], row["kind"]) == ("이슈 제목", "무엇을 왜 고쳤나", "normal")
+
+
+def test_cli_on_a_worker_fills_the_places_with_its_own(conn, web, _quiet, monkeypatch, capsys):
+    """작업자 PC 의 명령은 자리표시 그대로 받아(`raw`) 제 자리로 채운다. 안 보낸 명령(이 PC, 옛 판)의 답은 콘솔이 채운 글 그대로다."""
+    iid = _chat(conn, "첫 글이다", repo="none")
+    filled = _post(web, iid, "promote", cli="1", title="제목")[1]["text"]
+    assert filled == plainchat.issue_text(conn, iid) and "{wd_bin}" not in filled
+    assert _post(web, iid, "promote", cli="1", raw="1", title="제목")[1]["text"] == plainchat.issue_text(conn, iid, fill=False)
+    monkeypatch.setenv("WATCHDOG_OPS", web.base)
+    mine = {**prompt_pieces.paths(), "wd_bin": "/worker/bin"}
+    cli = _cli()
+    monkeypatch.setattr(cli.owner, "worker", lambda: True)
+    monkeypatch.setattr(config, "_console_via", lambda url: None)        # 시험의 콘솔은 소켓 너머에 없다
+    monkeypatch.setattr(prompt_pieces, "paths", lambda: mine)
+    assert cli.main(["talk-to-issue", str(iid), "제목"]) == 0
+    out = capsys.readouterr().out
+    assert f"/worker/bin/issue-scope {iid}" in out and "{wd_" not in out
 
 
 def test_cli_from_elsewhere_leaves_telling_to_the_console(conn, web, _quiet, monkeypatch, capsys):

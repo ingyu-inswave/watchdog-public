@@ -1,4 +1,4 @@
-"""다리 시험의 가짜 `ssh` 와 `sshd`(이슈 #20676) — `-R` 의 유닉스 소켓을 이어 주고 명령을 돌린다. `sshd-session` 은 진짜처럼 따로 도는
+"""다리 시험의 가짜 `ssh` 와 `sshd`(이슈 #20676) — `-R` 의 유닉스 소켓들을 그 너머의 소켓이나 `주소:포트` 에 이어 주고 명령을 돌린다. `sshd-session` 은 진짜처럼 따로 도는
 프로세스이고 이름도 같다. 죽어도 소켓 파일은 남는다(실물이 그렇다)."""
 import contextlib
 import json
@@ -8,9 +8,10 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
+
+import shortdir
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAST = {"LINK_PULSE_S": 0.2, "LINK_QUIET_S": 3, "LINK_SOCK_S": 1}
@@ -18,7 +19,7 @@ FAST = {"LINK_PULSE_S": 0.2, "LINK_QUIET_S": 3, "LINK_SOCK_S": 1}
 SSH = """#!{python}
 import json, os, subprocess, sys
 a, far = sys.argv[1:], os.environ.get("FAKE_FAR", "")
-with open({log!r}, "a") as f:
+with open({log!r} + (".code" if a[-1].startswith("code-") else ""), "a") as f:
     f.write(json.dumps(a) + "\\n")
 try:
     mode = open({mode!r}).read()
@@ -26,21 +27,24 @@ except FileNotFoundError:
     mode = ""
 if mode == "refused":
     sys.exit("ssh: connect to host x port 22: Connection refused")
-remote, _, local = a[a.index("-R") + 1].partition(":") if "-R" in a else ("-", "", "-")
-if far:
-    remote = remote.replace(os.environ["WATCHDOG_HOME"], far)
-if remote != "-" and not os.path.isdir(os.path.dirname(remote)):
-    sys.exit("Error: remote port forwarding failed for listen path " + remote)
+pairs = []
+for i, x in enumerate(a):
+    if x == "-R":
+        remote, _, local = a[i + 1].partition(":")
+        remote = remote.replace(os.environ["WATCHDOG_HOME"], far) if far else remote
+        if not os.path.isdir(os.path.dirname(remote)):
+            sys.exit("Error: remote port forwarding failed for listen path " + remote)
+        pairs += [remote, local]
 env = dict(os.environ, SSH_CONNECTION="127.0.0.1 1 127.0.0.1 22")
 if far:
-    env.update(WATCHDOG_HOME=far, SSH_ORIGINAL_COMMAND=a[-1])
-p = subprocess.Popen([{sshd!r}, remote, local, a[-1]], env=env, start_new_session=True)
+    env.update(WATCHDOG_HOME=far, HOME={pchome!r}, SSH_ORIGINAL_COMMAND=a[-1])
+p = subprocess.Popen([{sshd!r}, a[-1], *pairs], env=env, start_new_session=True)
 sys.exit(p.wait() and "Connection to localhost closed by remote host." or 0)
 """
 
 SSHD = """#!{python}
 import os, socket, subprocess, sys, threading
-remote, local, words = sys.argv[1:]
+words, pairs = sys.argv[1], sys.argv[2:]
 def pump(a, b):
     try:
         while True:
@@ -55,23 +59,30 @@ def pump(a, b):
             s.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
-def serve(ear):
+def dial(local):
+    if not local.startswith("/"):
+        host, _, port = local.rpartition(":")
+        return socket.create_connection((host.strip("[]"), int(port)))
+    d = socket.socket(socket.AF_UNIX)
+    d.connect(local)
+    return d
+def serve(ear, local):
     while True:
         c, _ = ear.accept()
-        d = socket.socket(socket.AF_UNIX)
         try:
-            d.connect(local)
+            d = dial(local)
         except OSError:
             c.close()
             continue
         for x, y in ((c, d), (d, c)):
             threading.Thread(target=pump, args=(x, y), daemon=True).start()
-if remote != "-":
-    ear = socket.socket(socket.AF_UNIX)
+if pairs:
     os.umask(0o177)
+for remote, local in zip(pairs[::2], pairs[1::2]):
+    ear = socket.socket(socket.AF_UNIX)
     ear.bind(remote)
     ear.listen()
-    threading.Thread(target=serve, args=(ear,), daemon=True).start()
+    threading.Thread(target=serve, args=(ear, local), daemon=True).start()
 agent = {python!r} + " " + {agent!r}
 if "SSH_ORIGINAL_COMMAND" in os.environ:
     words = agent
@@ -106,8 +117,9 @@ for k, v in {const!r}.items():
     assert hasattr(pcagent, k)
     setattr(pcagent, k, v)
 {more}
-with open({pids!r}, "a") as f:
-    f.write(str(os.getpid()) + "\\n")
+if not os.environ.get("SSH_ORIGINAL_COMMAND", "").startswith("code-"):
+    with open({pids!r}, "a") as f:
+        f.write(str(os.getpid()) + "\\n")
 sys.exit(pcagent.main(sys.argv, dict(os.environ)))
 """
 
@@ -141,17 +153,25 @@ pcagent.LINK_FEED_QUIET_S = float(os.environ.get("FEED_QUIET", 30))
 """
 
 
+# 짝이 `<PC 쪽 자리>/pcagent.py` 로 깔린 꼴 — 제 곁에 관제소 코드가 없어 `code` 링크의 것을 띄운다
+PLACED = """
+pcagent.__file__ = os.path.join(pcagent.ROOT, "pcagent.py")
+pcagent.LINK_FEED_MIN_S, pcagent.LINK_FEED_GAP_S = 0.1, 30
+"""
+
+
 class Far:
     """짧은 임시 폴더 하나 — `home`(관제소 PC 의 상태 뿌리), `far`(작업자의 것), 가짜 프로그램 `bin`."""
 
     def __init__(self, const=None, more=""):
-        self.d = tempfile.mkdtemp(prefix="wdlk-")
+        self.d = shortdir.make("wdlk-")
         self.home, self.far, self.bin = (os.path.join(self.d, x) for x in ("h", "f", "bin"))
-        for d in (self.home, self.far, self.bin):
+        self.pchome = os.path.join(self.d, "pc")         # 작업자의 홈. 코드를 놓는 자리가 여기서 나온다
+        for d in (self.home, self.far, self.bin, self.pchome):
             os.mkdir(d, 0o700)
         self.log, self.mode, self.pids, agent = (os.path.join(self.d, x) for x in ("ssh.log", "mode", "pids", "agent.py"))
         names = dict(python=sys.executable, log=self.log, mode=self.mode, sshd=os.path.join(self.bin, "sshd-session"),
-                     agent=agent, real=os.path.join(WD, "pcagent.py"))
+                     agent=agent, pchome=self.pchome, real=os.path.join(WD, "pcagent.py"))
         with open(agent, "w", encoding="utf-8") as f:
             f.write(AGENT.format(wd=WD, const=dict(FAST, **(const or {})), pids=self.pids, more=more))
         for name, text in (("ssh", SSH), ("sshd-session", SSHD)):
@@ -216,9 +236,10 @@ class Far:
         except FileNotFoundError:
             return []
 
-    def calls(self):
+    def calls(self, more=""):
+        """부른 ssh 의 인자들. `more` 가 `.code` 면 코드를 놓는 것들이다."""
         try:
-            with open(self.log, encoding="utf-8") as f:
+            with open(self.log + more, encoding="utf-8") as f:
                 return [json.loads(x) for x in f]
         except FileNotFoundError:
             return []
@@ -249,12 +270,12 @@ class Far:
         return out
 
 
-def ask(home, text=b"ping"):
-    """`db.sock` 으로 한 마디 — 다리가 이어졌고 문이 있으면 `PING` 이 온다. 아니면 빈 글."""
+def ask(home, text=b"ping", name="db.sock"):
+    """`db.sock`(이나 그 곁의 `name`) 으로 한 마디 — 다리가 이어졌고 문이 있으면 `PING` 이 온다. 아니면 빈 글."""
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(5)
         try:
-            s.connect(os.path.join(home, "run", "db.sock"))
+            s.connect(os.path.join(home, "run", name))
             s.sendall(text)
             return s.recv(100)
         except OSError:

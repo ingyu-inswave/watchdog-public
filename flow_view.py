@@ -756,15 +756,18 @@ def _values(row):
 
 
 def _pc_value(row):
-    """세션이 있는 다른 PC(이슈 #20676) — 닿으면 이름 표지, 안 닿으면 「모름 · w1 이 3분째 닿지 않는다 · 마지막 값」(까닭이 「모름」이면 그 낱말은
+    """앞의 띄우기가 됐는지 모르면 그 말(`flow.attach_launch`), 아니면 세션이 있는 다른 PC(이슈 #20676) — 닿으면 이름 표지, 안 닿으면 「모름 · w1 이 3분째 닿지 않는다 · 마지막 값」(까닭이 「모름」이면 그 낱말은
     빼고). 이 PC 의 세션이면 []."""
+    if row.get("launch_unsure"):
+        t = row["launch_shut"]
+        return [("pc", ui.esc(t), t)]
     pc = row.get("pc")
     if not pc:
         return []
     if not row.get("lost"):
-        return [("pc", pcmark.label(pc), pc)]
+        return [("pc", f'<span class="pc-n" title="{ui.esc(pc)}">{ui.esc(pc)}</span>', pc)]
     t = row["pc_note"] if row.get("why") == pcmark.UNKNOWN else f'{pcmark.UNKNOWN} · {row["pc_note"]}'
-    return [("pc", ui.esc(t), t)]
+    return [("pc", f'<span title="{ui.esc(t)}">{ui.esc(t)}</span>', t)]
 
 
 def _closed_day(row):
@@ -834,7 +837,7 @@ _AGE = re.compile(r"^닫힘 (\d+(?:일|시간|분))(?: .+)? 전$")     # 끝남 
 def _phone(row, k, text):
     """꼬리 값의 폰 몫 `(폰 html 또는 None, 폰에서 뺄까)`(이슈 #20361 판단 9) — None 이면 데스크톱과 같은 글. 뺄 값: 처음 이슈·일 끝남·까닭
     「일하는 중」(표지 「진행 중」이 같은 말)·「뜨면 먼저」·「안 닫힘」, 막는 이슈 형편을 아는 막힌 행의 「일 아직」·「막는 것」(그 형편이 이미
-    첫 값이다). 배치 게이트의 자리 기다림은 저장소 이름과 게이트 이름을 뗀다 — 폰 한 줄에서 기다리는 까닭이 잘린다(이슈 #20631). 빠진 값은
+    첫 값이다). 시험 줄의 글은 `line_words["phone"]` 이다(이슈 #2669). 배치 게이트의 자리 기다림은 저장소 이름과 게이트 이름을 뗀다 — 폰 한 줄에서 기다리는 까닭이 잘린다(이슈 #20631). 빠진 값은
     시트 값 표에 다 있다."""
     if k in ("first", "end"):
         return None, True
@@ -842,6 +845,9 @@ def _phone(row, k, text):
         shaped = bool(row.get("blocked") and row.get("cause"))        # 형편(첫 값)이 있으면 그 값이 막는 것을 말한다
         return None, shaped or (k == "wait" and not row.get("blocked"))
     if k == "why":
+        line = row.get("line_words")
+        if line and text == line["text"]:           # 시험 줄의 폰 글(이슈 #2669)
+            return f'<span class="nw-k st-{lead_tone(row)}">{ui.esc(line["phone"])}</span>', False
         w = pcwait.gate_words(text)
         return (f'<span class="nw-k st-{lead_tone(row)}">{ui.esc(w)}</span>' if w else None), text == issuestage.WORKING
     if k == "pc" and row.get("lost"):          # 폰 한 줄에는 전체 글이 안 선다 — 어느 PC 가 얼마나 안 닿았나만
@@ -1019,6 +1025,9 @@ def value_table(row, *, names=False, now=None):
     mk = lead_mark(row, named=False)
     head = f"{mk}{ui.esc(mark_name(row))}" if mk else ""
     got["now"] = ui.link_refs(" · ".join(x for x in (head, why) if x), known)
+    if row.get("line_words"):       # 행에는 안 넣는다 — 행을 누르면 이슈로 간다(이슈 #2669)
+        to = f'<a href="{ui.esc(ui.addr("/merge#line-%d" % row["line_words"]["iid"]))}">줄에서 보기</a>'
+        got["now"] = " · ".join(x for x in (got["now"], to) if x)
     got["pc"] = next((ui.esc(t) for _k, _h, t in _pc_value(row)), "")
     if row.get("tk"):
         got.update(pulse_view.table(row["tk"], _epoch(now)))
@@ -2248,11 +2257,14 @@ def _rc_lines(row, iid, iss, st, token, nav):
 
 def launch_target(row):
     """행의 띄우기 길(이슈 #20421) — 띄울 세션 id 가 있으면 POST `("/sessions/launch", fields)`, 없으면 상세 발사 칸 링크 `(경로, ())`.
-    `_session_lines` 의 띄우기 줄과 `nextcard` 단추가 같이 쓴다 — 두 벌을 두지 않는다."""
+    `_session_lines` 의 띄우기 줄과 `nextcard` 단추가 같이 쓴다 — 두 벌을 두지 않는다. 다른 PC 에 뜰 이슈면 그 PC 를 함께 보내고, 못 띄우는
+    동안(`launch_shut`)은 까닭이 있는 상세로 간다(이슈 #20676, `flow.attach_launch`)."""
     a = row.get("action") or {}
     bg = (a.get("bg") or "")[:8] if a.get("kind") == "relaunch" else row.get("next_bg") or ""
-    iid = int(row["iid"])
-    return ("/sessions/launch", (("iid", str(iid)), ("s", bg))) if bg else (f"/issues/{iid}#launch", ())
+    iid, pc = int(row["iid"]), row.get("launch_pc") or ""
+    if not bg or row.get("launch_shut"):
+        return f"/issues/{iid}#launch", ()
+    return "/sessions/launch", (("iid", str(iid)), ("s", bg), *((("pc", pc),) if pc else ()))
 
 
 def can_launch(row):
@@ -2262,8 +2274,10 @@ def can_launch(row):
 
 
 def launch_word(row):
-    """띄우기 단추 이름 — 세션을 띄운 적 있거나 돈 회차가 있으면 「다시 띄우기」, 아니면 「띄우기」(`can_launch` 와 같이 쓴다)."""
-    return "다시 띄우기" if had_session(row) or row.get("rerun") else "띄우기"
+    """띄우기 단추 이름 — 세션을 띄운 적 있거나 돈 회차가 있으면 「다시 띄우기」, 아니면 「띄우기」(`can_launch` 와 같이 쓴다). 다른 PC 에 뜰
+    이슈면 「w1 에 다시 띄우기」이고, 못 띄우면 그 말이다(`flow.attach_launch`)."""
+    import issues
+    return row.get("launch_shut") or issues.at_pc("다시 띄우기" if had_session(row) or row.get("rerun") else "띄우기", row.get("launch_pc") or "")
 
 
 def _session_lines(row, token, nav, now):
@@ -2271,14 +2285,19 @@ def _session_lines(row, token, nav, now):
     import flow
     iid, a, turn = int(row["iid"]), row.get("action") or {}, row.get("turn") or {}
     resv = turn.get("kind") in flow.TURN_RESV
+    locked = bool(row.get("launch_shut")) and turn.get("kind") in ("resv", "wait")      # 「지금 띄우기」 대신 잠긴 띄우기 줄
     if resv:
         import next_view
-        yield "resv", next_view.resv_links(iid, turn["kind"], back="/issues", cls="wf-l").replace("<a ", f'<a data-pl="resv"{nav} ')
-    elif can_launch(row):
+        links = next_view.resv_links(iid, turn["kind"], back="/issues", cls="wf-l", now=not locked)
+        yield "resv", links.replace("<a ", f'<a data-pl="resv"{nav} ')
+    if (not resv or locked) and can_launch(row):
         word = launch_word(row)
         path, fields = launch_target(row)
-        yield "launch", (_lf("launch", path, token, ui.icon("play_circle"), word, nav=nav, back=flow.BACK, fields=fields) if fields
-                         else _la("launch", path, ui.icon("play_circle"), word, nav=nav))
+        if row.get("launch_shut"):              # 못 띄우는 행(이슈 #20676) — 누르는 줄이 아니라 까닭으로 가는 흐린 줄
+            yield "launch", _la("launch", path, ui.icon("lock"), word, nav=nav, attrs=' class="wf-shut"')
+        else:
+            yield "launch", (_lf("launch", path, token, ui.icon("play_circle"), word, nav=nav, back=flow.BACK, fields=fields) if fields
+                             else _la("launch", path, ui.icon("play_circle"), word, nav=nav))
     code, req, fail = row.get("code"), row.get("req") or {}, row.get("fail_rid")
     if code and row["bucket"] == "done":                     # 끝남 뒤 단계(이슈 #2415) — 다음 걸음이 어느 머지 줄인지는 단계가 안다
         import codestage_view

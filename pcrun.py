@@ -1645,7 +1645,7 @@ class _Run:
             else:
                 code, text = reply.kind, reply.err
             self.say(f"PC-RUN {name} 거절 — {code}" + (f"({text.strip()[-120:]})" if text and text.strip() else ""))
-            self.drop(name, code)
+            self.drop(name, f"needs({' '.join(text.split())[:80]})" if code == "needs" and text else code)      # 원장이 무엇이 없었는지 든다(`pcgoes`)
             if code == "memory":
                 self.tight.add(name)
             if code in ("memory", "busy"):

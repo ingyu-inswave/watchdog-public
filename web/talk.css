@@ -410,6 +410,9 @@ body:has(#sessionchat.talk) :is(.markchip,.markbar,.fabgauge){bottom:calc(128px 
    작성 줄은 sessionchat.js 가 `hidden` 을 다루니 속성 대신 여기서 가린다). 펴진 동안 화면 높이는 흐름과 바닥 칸이 나누고 바닥 칸이
    먼저다: 흐름은 120px 를 지키고, 화면이 640px 보다 낮으면 흐름과 카드 몸이 0까지 줄어 답 줄은 늘 보인다(판단 36) */
 #sessionchat.talk.dc-on>.sc-dockwrap>.sc-form,#sessionchat.talk.dc-on>.sc-dockwrap>.sc-unfold{display:none}
+/* 비밀값 장(이슈 #20726) — 단추는 이 카드의 채운 단추 하나다 */
+#sessionchat.talk .dc-put{display:flex;flex-direction:column;gap:4px}
+#sessionchat.talk .dc-put .btn{display:flex;align-items:center;justify-content:center;width:100%;box-sizing:border-box;min-height:44px;margin:0;font-size:var(--fs-body)}
 #sessionchat.talk.dc-on>.sc-dockwrap>.sc-midslot:has(.cq){display:none}
 #sessionchat.talk.dc-on>.sc-body{flex:1 1 0;min-height:120px}
 #sessionchat.talk.dc-on>.sc-dockwrap{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}
@@ -869,7 +872,8 @@ body:has(#sessionchat.talk){--colcap:none}
 #sessionchat.talk .sc-form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;margin:0}
 #sessionchat.talk .sc-form textarea{flex:1 1 0;min-width:0;width:auto;min-height:var(--tap);max-height:30vh;margin:0;resize:none;
   field-sizing:content;font-size:var(--fs-body)}
-#sessionchat.talk .sc-form textarea[disabled]{opacity:.6;cursor:not-allowed}
+#sessionchat.talk .sc-form textarea[disabled],#sessionchat.talk .sc-form textarea[readonly]{opacity:.6;cursor:not-allowed}
+#sessionchat.talk .sc-form textarea[readonly]~.cmphint{display:none}
 /* 빈 글 칸은 한 줄(#2291) — `field-sizing:content` 는 빈 칸을 안내 글 높이로 키운다(안내가 감기면 두세 줄). 빈 동안은 단추 높이
    (`--tap`)에 묶고 안내 글은 감지 않는다. 글을 치거나 붙이면 다시 내용 높이로 자라고, 비우면(보낸 뒤 포함) 한 줄로 돌아온다 */
 #sessionchat.talk .sc-form textarea:placeholder-shown{height:var(--tap);overflow:hidden}
@@ -880,6 +884,8 @@ body:has(#sessionchat.talk){--colcap:none}
 #sessionchat.talk .sc-form label.btn[aria-disabled=true]{opacity:.5;pointer-events:none}
 /* 잠금(판단 26)이 바뀌면 JS 가 보내기 단추와 띄우기 링크·안내 가운데 하나를 `hidden` 으로 숨긴다 — `.btn` 의 display 가 이긴다 */
 #sessionchat.talk .sc-form .btn[hidden],#sessionchat.talk .sc-form .tk-lock[hidden]{display:none}
+/* 잠긴 동안에는 펼침 칸도 없다 — 짝인 보내기 단추가 숨어 홀로 선다 */
+#sessionchat.talk .sc-form:has(.tk-lock:not([hidden])) .tk-lpchev{display:none}
 #sessionchat.talk .sc-prev,#sessionchat.talk .sc-err,#sessionchat.talk .sc-form .tk-lock{order:-2;flex:1 0 100%;margin:0}
 #sessionchat.talk .sc-prev:empty,#sessionchat.talk .sc-err:empty{display:none}
 #sessionchat.talk .sc-form .tk-lock{font-size:var(--fs-meta);color:var(--muted)}

@@ -110,7 +110,8 @@ def write_now(conn, iid, model, effort, was):
 
 def undo(conn, iid, fields, *, registry):
     """되돌리기 — 이슈 값을 전 값(`model`·`effort`)으로, 세션을 바꿨다면(`sid`) 세션 옵션도 전 값(`fm`·`fe`)으로.
-    `session` 은 `none`(세션 안 건드림)·`restored`·`live`(산 세션이라 안 건드림)·`unknown`(등록부를 못 읽음)·`failed`."""
+    `session` 은 `none`(세션 안 건드림)·`restored`·`live`(산 세션이라 안 건드림)·`unknown`(등록부를 못 읽음)·`failed`·
+    `unsure`(다른 PC 에 시키고 답을 못 들어 고쳤는지 모른다)."""
     model, effort = _one(fields, "model"), _one(fields, "effort")
     fm, fe = _one(fields, "fm"), _one(fields, "fe")
     sid = _one(fields, "sid")
@@ -135,7 +136,7 @@ def undo(conn, iid, fields, *, registry):
             # 저장 옵션의 전 값이 목록 밖(CLI 가 쓴 `opus[1m]` 등)이면 세션 옵션만 못 되돌린다 — 이슈 값까지 400 으로 막지 않는다
             ok = (_blank_or_listed(fm, fe) and driver.fit(driver.CLAUDE, fm, fe) == (fm, fe)       # Claude 의 저장 옵션이다
                   and claude_run.set_respawn_opts(bg, fm or None, fe or None))
-            session = "restored" if ok else "failed"
+            session = "restored" if ok else "unsure" if ok is None else "failed"
     _write(conn, iid, model, effort)
     tracker.add_log(conn, iid, f"{TAG} 되돌림 · {label(model, effort)}")
     return 200, {"ok": True, "session": session}

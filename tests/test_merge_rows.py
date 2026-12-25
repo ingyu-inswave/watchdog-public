@@ -14,6 +14,8 @@ import pytest  # noqa: E402
 
 import config  # noqa: E402
 import merge_rows  # noqa: E402
+import merge_rows_view  # noqa: E402
+import merge_queue  # noqa: E402
 import merge_worker  # noqa: E402
 import tracker  # noqa: E402
 
@@ -644,7 +646,7 @@ def test_uncertain_item_and_lane():
     assert 5 not in [x["id"] for x in out["live"]]
     it = _by_id(out["needs"], 5)
     assert (it["kind"], it["word"], it["time"]) == ("unc", "확인 불가", "14:40")
-    assert it["tail"] == "워커가 머지 도중 멈춰 결과를 못 쟀다 · 풀기 전엔 이 줄이 안 민다"
+    assert it["tail"] == "워커가 머지 도중 멈춰 결과를 못 쟀다 · 풀기 전엔 이 저장소가 안 민다"
     assert it["sig"].endswith("|u")
     lane = _lane(f, "edge")
     assert (lane["kind"], lane["word"]) == ("unc", "확인 불가")
@@ -783,3 +785,143 @@ def test_lane_batch_cell_says_the_pc_wait():
         assert ln["cells"]["batch"] == "lg 자리 기다림 · 3분" and "배치 게이트 lg 자리 기다림 · 3분" in ln["tail"]
     assert lane(_ans(), {"claude": w})["cells"]["batch"] == lane(_ans(), {})["cells"]["batch"] == "11:20 통과"
     assert lane(None, {"edge": w})["cells"]["batch"] == "—"
+
+
+# ── 시험 줄과 같은 자료(이슈 #2669) ──
+
+def _line(running=(), waiting=(), **kw):
+    from test_linewords import line_of
+    return line_of(running=running, waiting=waiting, **kw)
+
+
+def _held(q=1, state="called", **kw):
+    from test_linewords import NOW as AT, merge, run
+    reqs = [{"id": i, "issue_id": 7, "title": ""} for i in (q, *kw.pop("riders", ()))]
+    return merge(q, reqs=reqs, pc="lg", state=state, called=AT - 5, **kw)
+
+
+def test_called_merge_is_starting_and_leaves_the_waiting_count():
+    rows = [_mr(1, "approved"), _mr(2, "approved"), _mr(3, "approved")]
+    ln = _lane(_facts(rows=rows, line=_line(running=[_held(1, riders=(2,))])), "edge")
+    assert (ln["word"], ln["kind"], ln["cells"]["now"]) == ("시작하는 중", "call", ("call", "시작하는 중"))
+    assert ln["q"] == 1 and ln["kick"] is None
+    assert merge_rows_view.lane_html(ln).count("play_arrow") == 2
+
+
+def test_running_gate_keeps_its_word_and_drops_the_bundle_from_the_count():
+    rows = [_mr(1, "running"), _mr(2, "approved"), _mr(3, "approved")]
+    ln = _lane(_facts(rows=rows, bands={1: _run_band()}, line=_line(running=[_held(1, "run", riders=(2,))])), "edge")
+    assert (ln["kind"], ln["q"]) == ("run", 1)
+
+
+@pytest.mark.parametrize("seat", ["called", "run"])
+def test_a_seat_that_stands_before_its_request_turns_running_is_starting(seat):
+    # 자리가 running 이 된 뒤 잠깐은 앞 요청이 approved 다 — 블록은 「도는 중」인데 표가 「쉼 · 대기 0」이면 두 말이다
+    ln = _lane(_facts(rows=[_mr(1, "approved")], line=_line(running=[_held(1, seat)])), "edge")
+    assert (ln["kind"], ln["word"], ln["q"]) == ("call", "시작하는 중", 0)
+
+
+def test_a_seat_whose_request_already_ended_is_not_starting():
+    ln = _lane(_facts(rows=[_mr(1, "merged")], line=_line(running=[_held(1, "run")])), "edge")
+    assert ln["kind"] != "call"
+
+
+def test_line_off_counts_every_approved_row():
+    rows = [_mr(1, "approved"), _mr(2, "approved")]
+    off = _facts(rows=rows, line=None)
+    assert _lane(off, "edge") == _lane(_facts(rows=rows), "edge") and _lane(off, "edge")["q"] == 2
+
+
+def test_batch_cell_follows_the_line():
+    from test_linewords import gate, merge, run, NOW as AT
+    w = {"pc": "lg", "mins": 3, "holders": []}
+
+    def cell(line, ans=None):
+        f = _facts(lanex={"lane": {"edge": _ans() if ans is None else ans}, "batch_wait": {"edge": w}}, line=line)
+        ln = _lane(f, "edge")
+        assert f"배치 게이트 {ln['cells']['batch']}" in ln["tail"] or ln["cells"]["batch"] == "—"
+        return ln["cells"]["batch"]
+    assert cell(_line(waiting=[merge(), merge(), gate(), gate()])) == "줄 3·4번째"
+    assert cell(_line(running=[run(cls="batch", label="batch-gate x", ran=480)])) == "lg 8분째"
+    assert cell(_line()) == "11:20 통과"                        # 줄에 게이트가 없으면 옛 PC 기다림 말은 안 쓴다
+    assert cell({"unread": True}) == "못 읽음"
+    assert cell({"unread": True}, ans={"push": {}}) == "—"      # 게이트가 없는 저장소
+
+
+# ── 줄에서 기다리는 머지는 보류가 아니다(최종 리뷰 Important 1) ──
+
+def _waits(detail, q=2, **kw):
+    from test_linewords import merge
+    ln = _line(running=[_held(1, "run")], waiting=[merge(q, repo="edge")])
+    return _facts(rows=[_mr(1, "running"), _mr(q, "approved", detail=detail)], bands={1: _run_band(), q: _q_band()}, line=ln,
+                  alive={"edge": False}, **kw)
+
+
+LINE_WORDS = "시험 줄 1번째 · 같은 저장소 앞 요청을 기다림"
+
+
+@pytest.mark.parametrize("detail", ["자동 처리 대기", merge_worker.LINE_WAIT, merge_worker.LINE_BACK + "lg 가 꺼졌다"])
+def test_a_merge_waiting_in_the_line_says_the_lines_words(detail):
+    f = _waits(detail)
+    it, r = _live(f, 2), _by_id(f["rows"], 2)
+    assert (it["tail"], it["time"]) == (LINE_WORDS, "4분째")
+    assert merge_queue.wait_reason(r, f["rows"], alive=False, now=NOW, line=f["line"]) == (LINE_WORDS, False)
+    assert "k" not in it["sig"].split("|")
+
+
+def test_the_repository_row_waits_for_its_turn():
+    f = _waits(merge_worker.LINE_WAIT)
+    f["rows"] = [r for r in f["rows"] if r["id"] == 2]
+    f["line"]["running"] = []
+    ln = _lane(f, "edge")
+    assert (ln["cells"]["now"], ln["kick"]) == (("queue", "차례 기다림"), None)
+    assert ln["tail"][0].startswith("다음은 큐 2 · 시험 줄 1번째 · ") and "보류" not in ln["tail"][0] and "타이머" not in ln["tail"][0]
+
+
+def test_a_called_merge_is_starting_in_the_list_too():
+    f = _facts(rows=[_mr(1, "approved", detail=merge_worker.LINE_WAIT)], bands={1: _q_band()}, line=_line(running=[_held(1)]))
+    assert (_live(f, 1)["tail"], _live(f, 1)["time"]) == ("시작하는 중", "방금")
+
+
+@pytest.mark.parametrize("detail", ["보류(1/3): 까닭", merge_worker.LINE_WAIT + " · 보류 2/3 유지"])
+def test_a_real_hold_stays_a_hold_in_the_line(detail):
+    f = _waits(detail)
+    off = {**f, "line": None}
+    assert _live(f, 2) == _live(off, 2) and "보류 — " in _live(f, 2)["tail"]
+    assert _lane(f, "edge")["tail"][0] == _lane(off, "edge")["tail"][0]
+
+
+@pytest.mark.parametrize("line", [None, {"unread": True}])
+def test_line_wait_is_no_hold_without_the_line(line):
+    f = _facts(rows=[_mr(2, "approved", detail=merge_worker.LINE_WAIT)], bands={2: _q_band()}, line=line, alive={"edge": False})
+    assert "보류" not in _live(f, 2)["tail"] and _lane(f, "edge")["cells"]["now"] == ("queue", "워커 기다림")
+    assert merge_queue.is_held(f["rows"][0]), "워커와 당기기의 판정은 그대로다"
+
+
+def test_a_running_quick_check_keeps_the_now_cell():
+    f = _facts(rows=[_mr(1, "running"), _mr(2, "approved")], bands={1: _run_band()}, line=_line(running=[_held(2)]))
+    assert _lane(f, "edge")["kind"] == "run"
+    f = _facts(rows=[_mr(2, "running")], bands={2: _run_band()}, line=_line(running=[_held(2)]))
+    assert _lane(f, "edge")["kind"] == "call"
+
+
+def test_post_merge_work_wins_over_the_line_in_the_list():
+    """머지 뒤 작업이 도는 동안 목록은 표와 같은 까닭을 말한다(재검토 R3) — 줄이 꺼진 때와 같다."""
+    f = _waits(merge_worker.LINE_WAIT, owned={"edge"})
+    f["rows"] = [r for r in f["rows"] if r["id"] == 2]
+    f["line"]["running"] = []
+    it, off = _live(f, 2), _live({**f, "line": None}, 2)
+    assert (it["tail"], it["time"]) == (off["tail"], off["time"]) and "머지 뒤 작업이 끝나면" in it["tail"]
+    assert _lane(f, "edge")["kind"] == "post"
+    called = _facts(rows=[_mr(1, "approved", detail=merge_worker.LINE_WAIT)], bands={1: _q_band()},
+                    line=_line(running=[_held(1)]), owned={"edge"})
+    assert _live(called, 1)["tail"] == "시작하는 중"            # 불린 것은 머지 뒤 작업보다 앞이다
+
+
+
+def test_a_called_merge_is_not_post_merge_work_for_the_ones_behind_it():
+    """앞 요청이 불려 워커만 떴고 아직 도는 행이 없는 동안, 뒤 요청의 까닭은 줄의 말이다."""
+    f = _waits(merge_worker.LINE_WAIT, owned={"edge"})
+    f["rows"] = [r for r in f["rows"] if r["id"] == 2]
+    f["line"]["running"] = [_held(1)]
+    assert "머지 뒤 작업" not in _live(f, 2)["tail"] and "시험 줄" in _live(f, 2)["tail"]

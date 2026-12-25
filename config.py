@@ -1,10 +1,13 @@
 """watchdog 점검 대상·임계·env 상수. Task 0 검증 결과를 여기 반영한다."""
 import collections.abc
 import copy
+import errno
+import http.client
 import importlib.util
 import os
 import re
 import shlex
+import socket
 import ssl
 import sys
 import threading
@@ -39,6 +42,8 @@ def _load_sitecfg():
 sitecfg = _load_sitecfg()
 # 상태 뿌리(이슈 #20204) — `WATCHDOG_HOME`, 기본 `~/.watchdog`. 아래 상태 경로 기본값은 모두 여기서 끌어낸다.
 wdhome = _load_sibling("wdhome")
+# 이 PC 가 관제소 PC 인가(이슈 #20676). `wdhome` 뒤에 싣는다 — 그 모듈을 이름으로 부른다.
+owner = _load_sibling("owner")
 # 벌 이름·벌 목록(이슈 #20204 판 2) — 판정은 `instances.py` 한 곳이다.
 instances = _load_sibling("instances")
 # 깨진 site.toml 은 여기서 기동 거부다(`sitecfg.SiteError`) — 어느 상수가 읽기 전에 한 번 연다.
@@ -1062,6 +1067,123 @@ def ssl_context(console):
     return ssl.create_default_context()
 
 
+# ── 작업자 PC 에서 관제소로(이슈 #20676 판 4) ──────────────────────────────────
+#
+# 작업자의 명령과 훅은 다리가 넘긴 유닉스 소켓 `run/console.sock` 으로 콘솔에 닿는다. 소켓이 바꾸는 것은 잇는 자리뿐이다: `Host` 와 인증서
+# 확인은 원래 주소 그대로다. 소켓이 있으면 죽었어도 그리로만 간다 — 직접 주소로 돌아가면 끊긴 것을 아무도 모른다.
+
+def _console_sock_path():
+    return wdhome.path("run", "console.sock")
+
+
+def _copy_console(url):
+    """관제소가 아닌 다른 콘솔(시험용 사본)의 주소인가. 소켓으로 보내면 사본에 쓸 것이 운영 콘솔에 적힌다. 포트가 관제소 주소의 것과 다르면
+    사본이고(포트는 인증서에 안 들어간다), 포트가 같으면 관제소 주소가 루프백이 아닌데 루프백을 부를 때만 사본이다."""
+    def at(u):
+        u = urllib.parse.urlsplit(u)
+        return (u.hostname or "").lower(), u.port or {"http": 80, "https": 443}.get(u.scheme)
+    (host, port), (own, own_port) = at(url), at(_site("console.url", None) or _default_base())
+    return port != own_port or sitecfg.is_loopback(host) and not sitecfg.is_loopback(own)
+
+
+def _console_via(url):
+    """이 주소를 부를 때 지날 소켓의 자리, 직접 부르면 빈 글. 관제소 PC 는 주인 파일의 `stat` 한 번으로 끝난다."""
+    if not owner.worker() or _copy_console(url):
+        return ""
+    p = _console_sock_path()
+    return p if os.path.lexists(p) else ""          # 가리키는 곳이 없는 링크도 「있다」다
+
+
+def _sock_dial(path, timeout):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+            s.settimeout(timeout)
+        s.connect(path)
+    except OSError as e:
+        s.close()
+        raise OSError(e.errno or errno.ECONNREFUSED, f"관제소로 가는 소켓이 안 받는다({path}) — 다리가 끊겼다: {e.strerror or e}") from e
+    return s
+
+
+class _SockHTTP(http.client.HTTPConnection):
+    def __init__(self, host, port=None, *, via, **kw):
+        super().__init__(host, port, **kw)
+        self._via = via
+
+    def connect(self):
+        self.sock = _sock_dial(self._via, self.timeout)
+
+
+class _SockHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host, port=None, *, via, context, **kw):
+        super().__init__(host, port, context=context, **kw)
+        self._via, self._tls = via, context
+
+    def connect(self):
+        s = _sock_dial(self._via, self.timeout)
+        try:
+            self.sock = self._tls.wrap_socket(s, server_hostname=self.host)
+        except (ssl.SSLEOFError, ConnectionError) as e:
+            s.close()
+            raise OSError(errno.ECONNRESET, f"소켓({self._via}) 너머의 관제소가 답 없이 끊었다 — 콘솔이 안 떠 있거나 다리가 끊겼다") from e
+        except BaseException:
+            s.close()
+            raise
+
+
+class _SockHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, via):
+        super().__init__()
+        self._via = via
+
+    def http_open(self, req):
+        return self.do_open(_SockHTTP, req, via=self._via)
+
+
+class _SockHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, via):
+        self._via, self._tls = via, ssl.create_default_context()
+        super().__init__(context=self._tls)
+
+    def https_open(self, req):
+        return self.do_open(_SockHTTPS, req, via=self._via, context=self._tls)
+
+
+def console_opener(url, *handlers):
+    """작업자 PC 에서 콘솔 주소 `url` 을 여는 opener — 넘어간 곳까지 모두 `run/console.sock` 으로 잇고 환경의 프록시는 안 본다. 관제소
+    PC 이거나 소켓이 아직 없으면 None 이고, 부르는 쪽은 지금 길로 간다. `handlers` 는 함께 묶을 처리기(예: 302 를 안 따라가는 것)다."""
+    via = _console_via(url)
+    if not via:
+        return None
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _SockHTTPHandler(via), _SockHTTPSHandler(via), *handlers)
+
+
+def console_conn(url, timeout):
+    """`http.client` 로 부르는 쪽(`bin/console`)의 `console_opener` — 소켓으로 잇는 연결, 지금 길이면 None."""
+    via = _console_via(url)
+    if not via:
+        return None
+    u = urllib.parse.urlsplit(url)
+    if u.scheme == "https":
+        return _SockHTTPS(u.hostname, u.port, timeout=timeout, context=ssl_context(url), via=via)
+    return _SockHTTP(u.hostname, u.port, timeout=timeout, via=via)
+
+
+def curl_cmd():
+    """이 PC 의 세션이 콘솔을 부를 `curl` — 관제소 PC 면 `curl`, 작업자면 다리의 소켓을 지나는 꼴이다. 발사문에는 `{wd_curl}` 로 적는다:
+    글은 관제소가 짓고 채우기는 세션이 도는 PC 가 한다(`prompt_pieces.fill_machine`)."""
+    via = _console_via(OPS_SVC_BASE)
+    return f"curl --noproxy '*' --unix-socket {shlex.quote(via)}" if via else "curl"
+
+
+def console_unlinked(url):
+    """직접 주소로 불렀다가 진 까닭에 붙일 글 — 관제소 PC 가 아닌데 다리의 소켓이 아직 없으면 그 말, 아니면 빈 글."""
+    if not owner.worker() or _copy_console(url) or _console_via(url):
+        return ""
+    return f"{owner.why_not(owner.state())}. 관제소로 가는 소켓({_console_sock_path()})이 없다 — 다리가 이어지면 다시 한다"
+
+
 def cli_request(name, path, *, data=None, method=None, headers=None, timeout=15, opener=None, resolved=None,
                 src_mid=""):
     """세션 CLI 의 콘솔 요청 한 자리. `cli_token` 의 토큰을 `X-Watchdog-Token` 에, `cli_src_headers(name)` 를
@@ -1072,7 +1194,14 @@ def cli_request(name, path, *, data=None, method=None, headers=None, timeout=15,
     `resolved` 는 스크립트가 이미 찾은 `cli_token()` 의 `(토큰, 주소)` 다 — 주면 다시 찾지 않는다. 한 실행 안의
     폼 본문 토큰·헤더 토큰·출력 주소가 한 출처에서 오고, 실행기 발사 중 표식 기다림도 한 번뿐이다.
 
-    `src_mid` 는 이 요청을 하게 한 사람 글의 번호다(이슈 #20161 판 2) — 꼴에 맞으면 `X-Watchdog-Src-Mid` 로 싣는다."""
+    작업자 PC 에서는 `console_opener` 로 간다. `.open` 을 가진 `opener` 를 준 부르기만 그대로 그것을 쓴다.
+
+    `src_mid` 는 이 요청을 하게 한 사람 글의 번호다(이슈 #20161 판 2) — 꼴에 맞으면 `X-Watchdog-Src-Mid` 로 싣는다.
+
+    못 적은 이어달리기 기록이 남아 있으면 다시 보내기를 띄운다(`relaylate`, 이슈 #20676)."""
+    if name != "relay-guard" and os.path.isdir(wdhome.path("run", "relay-late")):
+        import relaylate        # 함수 안 — 남은 것이 있을 때만 싣는다
+        relaylate.kick()
     token, base = resolved if resolved is not None else cli_token()
     if isinstance(data, dict):
         data = urllib.parse.urlencode(data).encode("utf-8")
@@ -1081,7 +1210,9 @@ def cli_request(name, path, *, data=None, method=None, headers=None, timeout=15,
         h["X-Watchdog-Token"] = token
     h.update(headers or {})
     req = urllib.request.Request(console_url(base, path), data=data, method=method, headers=h)
-    ctx = ssl_context(base)
+    if opener is None or not hasattr(opener, "open"):
+        opener = console_opener(base, *(() if opener is None else (opener,))) or opener
+    ctx = None if hasattr(opener, "open") else ssl_context(base)
     try:
         if opener is None:
             # 평문 주소(문맥 None)는 지금까지 세션 CLI 들이 부르던 꼴 그대로 부른다 — `context=None` 과 같은 뜻이다.
@@ -1096,6 +1227,11 @@ def cli_request(name, path, *, data=None, method=None, headers=None, timeout=15,
             resp = opener.open(req, timeout=timeout)
     except urllib.error.HTTPError as e:
         cli_forward_note(getattr(e, "headers", None))   # 가짜 오류(시험)·헤더 없는 오류도 그대로 다시 던진다
+        raise
+    except urllib.error.URLError as e:
+        why = console_unlinked(base)
+        if why:
+            raise urllib.error.URLError(f"{e.reason} — {why}") from e
         raise
     if not cli_forward_note(getattr(resp, "headers", None)):
         _cli_forward_note_url(resp)                      # 302 를 따라간 응답 — 머리는 잃고 주소의 `fwd` 만 남는다
@@ -1850,6 +1986,7 @@ PREFLIGHT_UNREACHABLE = "도달성 검사 실패"
 # 이름이 `--req` 가 아닌 까닭: `issue-new --req` 는 이미 요건 번호다(`REQ_FIELDS`) — 출처 칸 가족(`src_*`)으로 둔다.
 SRC_MID_RE = re.compile(r"^(c[0-9a-f]{8}|dec-[0-9]{1,9})$")
 SRC_MID_HEADER = "X-Watchdog-Src-Mid"
+PC_HEADER = "X-Watchdog-Pc"         # 부른 작업자 PC 의 이름(이슈 #20676)
 
 
 def cli_driver(text):
@@ -1882,12 +2019,22 @@ def cli_src_headers(name, src_mid=""):
 
     토큰과 달리 URL 에 안 실린다.
 
-    `src_mid`(이슈 #20161 판 2)가 꼴(`SRC_MID_RE`)에 맞을 때만 셋째 열쇠 `X-Watchdog-Src-Mid` 를 싣는다."""
+    `src_mid`(이슈 #20161 판 2)가 꼴(`SRC_MID_RE`)에 맞을 때만 셋째 열쇠 `X-Watchdog-Src-Mid` 를 싣는다.
+    작업자 PC 에서는 그 PC 의 이름을 `X-Watchdog-Pc` 로 더 싣는다(이슈 #20676) — 갓 뜬 세션이 거울에 아직 없을 때 어디 것인지 알린다."""
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
     h = {"X-Watchdog-Src": f"cli:{name}", "X-Watchdog-Session": sid[:8]}
     if isinstance(src_mid, str) and SRC_MID_RE.match(src_mid):
         h[SRC_MID_HEADER] = src_mid
+    pc = owner.pc_name()
+    if pc:
+        h[PC_HEADER] = pc
     return h
+
+
+def here_headers():
+    """부른 PC 를 꼭 대는 명령(머지 요청, 머지를 기다리는 후속)이 `cli_src_headers` 에 더 싣는 머리(이슈 #20676). 이름 있는 작업자는 거기 이미
+    실려 빈 것이고, 관제소 PC 는 `-`(`dispatch.CONSOLE_PC`), 이름을 아직 못 받은 작업자는 `?`(모른다)다."""
+    return {} if owner.pc_name() else {PC_HEADER: "?" if owner.worker() else "-"}
 
 
 SRC_MID_ERROR = "--src-mid 는 대화 번호(c 로 시작하는 9자) 또는 dec-<번호>다"

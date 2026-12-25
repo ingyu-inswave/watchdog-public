@@ -5,7 +5,7 @@
      자리는 매 틱 문서에서 다시 찾는다 — 작업 흐름 패널은 flow.js 가 통째로 바꿔 끼운다.
      data-frag 는 frag.js 의 이름이라 쓰지 않는다(console-screens.md 폴링과 지문). */
   if(window._mpBand)return;window._mpBand=1;
-  var FAIL_MAX=2,fails=0,busy=false,last=Date.now(),seen=Date.now();
+  var FAIL_MAX=2,fails=0,busy=false,turn=0,last=Date.now(),seen=Date.now();
   function slots(){return Array.prototype.slice.call(document.querySelectorAll('.mp-slot[data-mpk]'))}
   function dur(s){
     s=Math.max(0,Math.round(s));var m=Math.floor(s/60),r=s%60;
@@ -65,18 +65,20 @@
     });
   }
   /* 자리 안 포커스 — 행 머리(summary·.mq-row 단추)·행(.mq-item)이면 새 자리의 같은 자리로 옮길 선택자, 그 밖(단추·링크)이면
-     false(그 자리는 이번에 안 바꾼다), 자리 밖이면 null */
+     false(그 자리는 이번에 안 바꾼다), 자리 밖이면 null. 시험 줄 자리의 초점은 web/line.js 가 `mp:swapped` 때 스스로 되살린다 */
   function focusAt(old){
     var a=document.activeElement;
     if(!a||!old.contains(a))return null;
+    if(window.esqLine&&old.getAttribute('data-mpk')==='line')return null;
     var p=a.parentElement&&a.parentElement.getAttribute('data-mpkeep');
     if(p&&a.matches&&a.matches('.mq-row'))return '[data-mpkeep="'+p+'"]>.mq-row';
     if(p&&a.matches&&a.matches('summary'))return 'details[data-mpkeep="'+p+'"]>summary';
     if(a.matches&&a.matches('.mq-item[id]'))return '[id="'+a.id+'"]';
     return false;
   }
-  /* 자리를 하나라도 바꿨으면 끝에 mp:swapped 를 한 번 낸다 — 머지 큐(web/mq.js)가 고른 것·숨긴 것·판을 다시 맞춘다 */
-  function swap(h){
+  /* 자리를 하나라도 바꿨으면 끝에 mp:swapped 를 한 번 낸다 — 머지 큐(web/mq.js)가 고른 것·숨긴 것·판을, 시험 줄(web/line.js)이 펼침과
+     초점을 다시 맞춘다. `mine` 은 이 받기에 실은 표시다 */
+  function swap(h,mine){
     var t=document.createElement('template');t.innerHTML=h;
     var fresh=Array.prototype.slice.call(t.content.querySelectorAll('.mp-slot[data-mpk]')),changed=0;
     slots().forEach(function(old){
@@ -92,7 +94,7 @@
         }
       }
     });
-    if(changed)document.dispatchEvent(new CustomEvent('mp:swapped'));
+    if(changed)document.dispatchEvent(new CustomEvent('mp:swapped',{detail:{mine:mine}}));
   }
   function pull(){
     var keys=[],src='';
@@ -101,16 +103,20 @@
       src=src||sl.getAttribute('data-mpsrc');
     });
     if(!keys.length||!src)return;
-    busy=true;last=Date.now();
+    var me=++turn;busy=true;last=Date.now();
     var q=keys.map(function(k){return 'k='+encodeURIComponent(k)}).join('&');
     /* 잠시 보기(이슈 #20179 판 4) — 지금 주소의 repo= 를 글 그대로 잇는다. 기억한 범위는 쿠키가 싣는다 */
     var rp=/[?&]repo=([^&#]*)/.exec(location.search||'');if(rp&&rp[1])q+='&repo='+rp[1];
+    /* 시험 줄의 이슈 표시 — 주소(`#line-<이슈>`)로 온 것만 싣는다. 서버가 고른 표시는 받을 때마다 서버가 다시 고른다 */
+    var L=window.esqLine,mine=L&&L.asked&&keys.indexOf('line')>=0?L.asked():0;if(mine)q+='&mine='+mine;
     fetch(src+'?'+q,{cache:'no-store',credentials:'same-origin'}).then(function(r){
       if(!r.ok)throw new Error(r.status);
       return r.text();
     }).then(function(h){
-      busy=false;fails=0;seen=Date.now();swap(h);tick();
+      if(me!==turn)return;      /* 그 사이 새로 받기 시작했다 — 옛 표시로 그린 답이다 */
+      busy=false;fails=0;seen=Date.now();swap(h,mine);tick();
     }).catch(function(){
+      if(me!==turn)return;
       busy=false;fails++;
       if(fails>=FAIL_MAX)freeze();
     });
@@ -122,6 +128,7 @@
     if(Date.now()-last>=p*1000)pull();
   }
   setInterval(loop,1000);
+  document.addEventListener('mp:pull',pull);      /* 표시가 바뀌었다(web/line.js) — 간격을 기다리지 않는다 */
   document.addEventListener('visibilitychange',function(){
     if(document.visibilityState==='visible'){last=0;loop()}
   });

@@ -5,10 +5,14 @@
 """
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 
+import pytest
+
+import sessionctl
 import transcript_data as td
 from transcript_data import T
 
@@ -95,9 +99,28 @@ def test_broken_marker_still_denies(tmp_path):
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-def test_session_start_writes_cap(tmp_path):
+def _cap(tmp_path, args):
+    """`args`(명령에 붙는 글)로 SessionStart 훅을 돌린 뒤의 cap."""
     env = dict(os.environ, WATCHDOG_SESSION_CTL=str(tmp_path / "ctl"), CLAUDE_CODE_SESSION_ID=SID, WATCHDOG_TREE=WD,
                WATCHDOG_OPS="http://127.0.0.1:9", WATCHDOG_TOKEN="t")        # issue-attach 가 라이브 콘솔에 닿지 않게
-    subprocess.run([sys.executable, os.path.join(HOOKS, "session-issue-context.py")], env=env, input="{}",
+    subprocess.run([sys.executable, os.path.join(HOOKS, "session-issue-context.py"), *args], env=env, input="{}",
                    capture_output=True, text=True, timeout=20)
-    assert (tmp_path / "ctl" / SID / "cap").read_text().strip() == "1"
+    return (tmp_path / "ctl" / SID / "cap").read_text()
+
+
+@pytest.mark.parametrize("args, cap", [([], "1\n"), (["2"], "2\n"), (["x"], "1\n"), ([""], "1\n"), (["-2"], "1\n"), (["2\n"], "1\n"), (["２"], "1\n")])
+def test_session_start_writes_cap(tmp_path, monkeypatch, args, cap):
+    """판 번호는 `hooks.json` 의 인자다 — 앞서 뜬 세션은 제 옛 등록대로 인자 없이 부르고 1 을 적는다."""
+    assert _cap(tmp_path, args) == cap
+    monkeypatch.setenv("WATCHDOG_SESSION_CTL", str(tmp_path / "ctl"))
+    assert sessionctl.has_gate(SID)             # 멈춤이 듣는 가장 낮은 판은 1 그대로다
+
+
+def test_registered_version_travels_with_the_gate_timeout(tmp_path):
+    """cap 2 는 「시한이 사흘이라 허가를 기다릴 수 있다」는 말이다 — 둘은 같은 `hooks.json` 에 함께 있어야 한다."""
+    with open(os.path.join(HOOKS, "hooks.json"), encoding="utf-8") as f:
+        hooks = json.load(f)["hooks"]
+    ctx, = [h for g in hooks["SessionStart"] for h in g["hooks"] if "session-issue-context.py" in h["command"]]
+    gate, = [h for g in hooks["PreToolUse"] for h in g["hooks"] if "session-stop-gate.sh" in h["command"]]
+    args = shlex.split(ctx["command"])[2:]
+    assert (args, gate["timeout"]) == (["2"], 259200) and _cap(tmp_path, args) == "2\n"

@@ -1,4 +1,4 @@
-"""세션의 마지막 글이 사람에게 묻는 글인가 — `hooks/ask-card.py` 가 쓴다(이슈 #20153).
+"""세션의 마지막 글이 사람에게 묻는 글인가, 그렇다면 무엇이라고 되돌리나 — `hooks/ask-card.py` 가 쓴다(이슈 #20153).
 
 관제소 이슈에 붙은 세션이 대화 글로만 물으면 그 물음은 세션을 열어 봐야 보인다. 이 모듈은 글만 보고(네트워크 없이) 물음 꼴을 가른다.
 2026-11-25 12시 ~ 12-09 이슈 세션의 턴 끝 글 가운데 446개를 가려 놓고 맞춘 낱말 규칙이다. 놓치는 쪽보다 잘못 잡는 쪽이 비싸다 — 잘못
@@ -57,6 +57,53 @@ def detect(text):
         if _REQUEST.search(s) and not _IF.search(s) and not _POINTS.search(s):
             return "request"
     return ""
+
+
+# ── 멈춘 턴 되돌리기 ──────────────────────────────────────────────────────
+# Claude 의 멈춤 훅(`hooks/ask-card.py`)과 제 세션의 턴 끝을 스스로 보는 구동기가 함께 쓴다(이슈 #20643). 어떤 때 묻는지는 훅의 머리말에 있다
+
+def target(issues):
+    """세션에 붙은 이슈 행들(`tracker.issues_of_session` 의 칸) → (셀 이슈 번호들, 카드를 올릴 이슈 행), 되돌릴 세션이 아니면 None."""
+    issues = [i for i in issues if i.get("origin") != "commit"] or issues
+    main = next((i for i in issues if i.get("state") != "done"), issues[0]) if issues else None
+    return None if main is None or main.get("kind") == "chat" else ({i["id"] for i in issues}, main)
+
+
+def covered(kind, rows, ids, start):
+    """이 물음이 이미 카드로 서 있나 — `rows` 는 열린 결정 전부, `ids` 는 이 세션이 붙은 이슈."""
+    mine = [r for r in rows if isinstance(r, dict) and r.get("issue_id") in ids]
+    if start and any((r.get("created") or "") >= start for r in mine):
+        return True
+    return bool(mine) and (kind != "choices" or not start)
+
+
+def reason(bin_, iid, closed):
+    """세션에게 돌려줄 글. `bin_` 은 명령이 있는 폴더이고, 빈 글이면 명령을 이름으로만 적는다(PATH 에 있는 세션)."""
+    bin_ = f"{bin_}/" if bin_ else ""
+    ask, wait = f"{bin_}issue-ask", f"{bin_}issue-wait-decision"
+    if closed:
+        where = (f"Issue #{iid} is already closed and a card on a closed issue expires within the hour. First make an open issue for "
+                 f'what is left: {bin_}issue-new "<what is left>" --size S --attach. It prints the new number; use it as '
+                 "<new issue> below.")
+        iid = "<new issue>"
+        stop = f"- After posting, run {wait} {iid}: this session is about to be stopped, and the mark starts a new one when the user answers.\n"
+    else:
+        where = f"Put it on issue #{iid}."
+        stop = (f"- If you cannot continue without the answer, run {wait} {iid} and end with "
+                "`blocked: 관제소 결정 답 대기 — <issue address>`.\n")
+    return (
+        "[watchdog] Your last message asks the user something, but only as chat text. The user does not read session chat: they "
+        "answer from decision cards, so this question would be missed. Post it as a card now.\n"
+        f"- {where}\n"
+        f'- Short question (an answer is all you need): {ask} {iid} --short "<question>" [--bg "<one line of context>"] '
+        '[--opt "<choice>" --opt "<choice>"]. Keep the question to one sentence of at most 60 characters and each --bg to one sentence, '
+        'without "·" or "—".\n'
+        f'- A choice with consequences, an approval, or something only the user can do by hand: {ask} {iid} --title "<what is decided>" '
+        '--bg "<why now>" --opt "<choice> => <what happens>" --opt "<choice> => <what happens>" --pick <n> --why "<reason>" --wait\n'
+        "- One card per question. Write the card in Korean. Do not repeat the question in chat: end with one line that points to the card.\n"
+        f"{stop}"
+        "- If nothing in the message needs an answer (an optional offer, a report of finished work, or a pointer to a card that is "
+        "already up), post nothing and end with one line saying so. This check runs once per user message.")
 
 
 # ── 막힌 세션의 물음 문장(이슈 #20698) ──────────────────────────────────────

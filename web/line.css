@@ -1,0 +1,111 @@
+/* 머지 큐 맨 위 「무거운 시험 줄」(이슈 #2669) — 마크업은 `line_view`, 꼴의 정본은 `specs/2026-12-25-heavy-line-2669-mockups/`.
+   `web/mq.css` 다음에 인라인으로 실려 `.mq-sec`·`.mq-item`·`.mq-row`·`.mq-ic`·`.mq-tm` 은 있는 것을 쓴다. 마크업 하나를 폭(`.mq`
+   컨테이너 860)으로 가른다 — 좁은 꼴은 두 줄 행에 셋까지, 넓은 꼴은 표 한 행에 여덟까지 편다. 색은 `web/shell.css` 토큰만. */
+.mq .mq-line{scroll-margin-top:16px}
+.mq .ln-head{display:none}
+.mq .mq-row.ln-row{grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr) auto;grid-template-areas:"k a t" "k b b";row-gap:0;min-height:56px;padding:8px 16px}
+.mq .ln-k{grid-area:k;align-self:stretch;display:flex;justify-content:center;font-size:calc(14px * var(--uz, 1));line-height:calc(21px * var(--uz, 1));font-weight:600;font-variant-numeric:tabular-nums}
+.mq .ln-1{grid-area:a;display:flex;gap:8px;min-width:0;line-height:calc(21px * var(--uz, 1))}
+.mq .ln-pc{flex:none;font-weight:600}
+.mq .ln-pc.go{display:none}
+.mq .ln-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mq .ln-n{color:var(--muted);font-variant-numeric:tabular-nums}
+.mq .ln-t.many .ln-n{color:var(--text)}
+.mq .ln-2{grid-area:b;font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));color:var(--muted)}
+.mq .ln-y{color:var(--text)}
+.mq .ln-y b{font-weight:600}
+.mq .ln-c{display:inline-block}
+.mq .ln-c::before{content:"·";margin:0 4px}
+.mq .ln-row .mq-tm{grid-area:t}
+.mq .ln-ex{display:none}
+.mq .ln-vf{display:none}
+/* 막힌 행 — 받는 PC 가 없다 */
+.mq .mq-item.stuck .ln-y{font-weight:600}
+/* 함께 갈 수 있는 머지 — 번호 사이를 점선으로 잇는다(정해지지 않아 점선이다). 뜻은 글이 말하고 선은 거든다 */
+.mq .ln-k.tie{position:relative}
+.mq .ln-k.tie-d::after,.mq .ln-k.tie-u::before{content:"";position:absolute;left:50%;border-left:2px dotted var(--control-border)}
+.mq .ln-k.tie-d::after{top:24px;bottom:-8px}
+.mq .ln-k.tie-u::before{top:-8px;height:8px}
+.mq .ln-row[aria-expanded=true] .ln-k.tie-d::after,.mq .ln-det+.mq-item .ln-k.tie-u::before{display:none}
+/* 방금 본 이슈 */
+.mq .mq-item.is-mine>.mq-row{background:var(--sel-bg);box-shadow:inset 4px 0 0 var(--accent)}
+.mq .is-mine .ln-n,.mq .is-mine .ln-2{color:var(--text)}
+.mq .is-mine .ln-t .ln-n.me{font-weight:600}
+/* 나머지 PC 한 줄 · 차례 머리 · 더 보기 · 알림 · 줄 꺼짐 */
+.mq .ln-rest{display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr);column-gap:12px;align-items:center;min-height:40px;padding:8px 16px;border-top:1px solid var(--border);
+  color:var(--muted);text-decoration:none;font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1))}
+.mq .ln-rest b{color:var(--text);font-weight:600}
+.mq .ln-rest .mq-ic{line-height:1}
+.mq .ln-rest .mq-ic:not(.k-wait,.k-run){color:var(--muted)}
+.mq .ln-rest:focus-visible,.mq .ln-more:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.mq .ln-sub{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:32px;padding:4px 16px;border-top:1px solid var(--border);background:var(--surface-2);
+  font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));font-weight:600}
+.mq .ln-sub span+span{font-weight:400;color:var(--muted)}
+.mq .ln-more{display:none;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr);column-gap:12px;align-items:center;width:100%;min-height:40px;padding:8px 16px;margin:0;border:0;border-top:1px solid var(--border);
+  background:transparent;color:var(--muted);font:inherit;font-size:calc(14px * var(--uz, 1));line-height:calc(21px * var(--uz, 1));text-align:left;cursor:pointer}
+.mq .ln-more .msr{font-size:calc(20px * var(--uz, 1));line-height:1}
+.mq .mq-line.is-open .ln-more .msr{transform:rotate(180deg)}
+.mq .ln-more b{color:var(--text);font-weight:600}
+.mq .ln-more .ln-in{font-size:calc(12px * var(--uz, 1));font-variant-numeric:tabular-nums}
+.mq .ln-more .nb{white-space:nowrap}
+.mq .ln-note{margin:0;padding:8px 16px 12px;font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));color:var(--muted)}
+.mq .ln-note a{color:var(--accent);font-weight:600}
+.mq .ln-al{display:grid;grid-template-columns:calc(20px * var(--uz, 1)) minmax(0,1fr);column-gap:12px;padding:8px 16px;border-top:1px solid var(--border);background:var(--danger-bg);color:var(--text)}
+.mq .ln-al b{font-weight:600}
+.mq .ln-al p{margin:0;line-height:calc(21px * var(--uz, 1))}
+.mq .ln-al p+p{font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1))}
+.mq .ln-al a{color:var(--text);font-weight:600}
+.mq .ln-al:not(.quiet) a{display:inline-flex;align-items:center;min-height:32px;margin-right:16px;font-size:calc(14px * var(--uz, 1))}
+.mq .ln-al.quiet{background:var(--surface-2)}
+.mq .ln-al.quiet .mq-ic{color:var(--muted)}
+/* 펼친 자리(넓은 꼴) — 폰은 시트 */
+.mq .ln-det{padding:4px 16px 16px 48px}
+.mq .ln-det .mq-sh-top,.mq .ln-det .mq-sh-m{display:none}
+.mq .ln-li{list-style:none;margin:4px 0 0;padding:0}
+.mq .ln-li li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;align-items:center;min-height:32px;border-top:1px solid var(--border)}
+.mq .ln-li li:first-child{border-top:0}
+.mq .ln-li.pc li{grid-template-columns:72px minmax(0,1fr)}
+.mq .ln-li.pc span{text-align:left}
+.mq .ln-li a{color:var(--text);text-decoration:none;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:max(32px,calc(21px * var(--uz, 1)))}
+.mq .ln-li a.ln-q{color:var(--accent);font-size:calc(12px * var(--uz, 1))}
+.mq .ln-li span{color:var(--muted);font-size:calc(12px * var(--uz, 1));text-align:right}
+.mq .ln-h{margin:12px 0 0;font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));font-weight:600;color:var(--muted)}
+.mq .ln-w{margin:8px 0 0;font-size:calc(12px * var(--uz, 1));line-height:calc(18px * var(--uz, 1));color:var(--muted)}
+.mq .ln-w a{color:var(--accent)}
+.mq .ln-p{margin:4px 0 0;line-height:calc(21px * var(--uz, 1))}
+@media (pointer:fine){.mq .ln-rest:hover,.mq .ln-more:hover,.mq .ln-row:hover{background:var(--surface-2)}.mq .ln-li a:hover{text-decoration:underline}}
+.mq :is(.ln-w,.ln-note,.ln-al.quiet) a{display:inline-flex;align-items:center;min-height:32px}
+@media (pointer:coarse){.mq :is(.ln-w,.ln-note,.ln-al.quiet) a{min-height:44px}.mq .ln-al:not(.quiet) a{min-height:44px}.mq .ln-al.quiet{align-items:center;min-height:44px}.mq .ln-rest,.mq .ln-more{min-height:44px}.mq .ln-li li{min-height:44px}.mq .ln-li a{line-height:max(44px,calc(21px * var(--uz, 1)))}.mq .ln-li a.ln-q{min-width:44px;text-align:right}}
+/* 접는 수 — 좁은 꼴 셋, 넓은 꼴 여덟. 보던 이슈의 행은 접히지 않는다 */
+@container (max-width:859px){
+  .mq .mq-line:not(.is-open) .mq-item[data-at]:not(.top3,.is-mine){display:none}
+  .mq .ln-more.m3{display:grid}
+}
+@container (min-width:860px){
+  .mq .mq-line:not(.is-open) .mq-item[data-at]:not(.top8,.is-mine){display:none}
+  .mq .ln-more.m8{display:grid}
+  .mq .ln-head,.mq .mq-row.ln-row{display:grid;grid-template-areas:none;grid-template-columns:40px 88px minmax(0,1fr) 168px minmax(0,1fr) 72px 20px;column-gap:12px;align-items:center}
+  .mq .ln-head{height:32px;padding:0 12px;border-top:1px solid var(--border);font-size:calc(12px * var(--uz, 1));font-weight:600;color:var(--muted)}
+  .mq .ln-head .r{text-align:right}
+  .mq .ln-head span:first-child{text-align:center}
+  .mq .mq-row.ln-row{min-height:40px;padding:8px 12px}
+  .mq .ln-k,.mq .ln-row .mq-tm{grid-area:auto}
+  .mq .ln-1,.mq .ln-2{display:contents}
+  .mq .ln-pc,.mq .ln-t,.mq .ln-y,.mq .ln-c{font-size:calc(14px * var(--uz, 1));line-height:calc(21px * var(--uz, 1));min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mq .ln-pc.go{display:block;font-weight:400;color:var(--muted)}
+  .mq .ln-c{order:1;color:var(--muted)}
+  .mq .ln-c::before{content:none}
+  .mq .ln-y{order:2;white-space:normal;overflow:visible;text-overflow:clip}   /* 까닭은 자르지 않는다 — 길면 둘째 줄 */
+  .mq .ln-row .mq-tm{order:3;font-size:calc(14px * var(--uz, 1))}
+  .mq .ln-vf{display:inline}
+  .mq .ln-ex{order:4;display:block;font-size:calc(20px * var(--uz, 1));line-height:1;color:var(--muted);opacity:0}
+  .mq .ln-row:is(:hover,:focus-visible,[aria-expanded=true]) .ln-ex{opacity:1}
+  .mq .ln-row[aria-expanded=true] .ln-ex{transform:rotate(180deg)}
+  .mq .ln-rest,.mq .ln-more,.mq .ln-al{grid-template-columns:40px minmax(0,1fr);padding-left:12px;padding-right:12px}
+  .mq .ln-rest .mq-ic,.mq .ln-more .msr,.mq .ln-al .mq-ic{justify-self:center}
+  .mq .ln-sub{padding:4px 44px 4px 12px}
+  .mq .ln-det{padding:4px 12px 16px 64px;max-width:840px}
+  .mq .ln-k{align-items:center}
+  .mq .ln-k.tie-d::after{top:24px;bottom:-8px}
+  .mq.mq-side .mq-sec[data-sec="line"]{margin-right:-376px}
+}

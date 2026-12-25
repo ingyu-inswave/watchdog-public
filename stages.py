@@ -31,6 +31,7 @@ _FIXED = (
     (re.compile(r"/code/.+"), "/code", "code"),
     (re.compile(r"/projects/\d+"), "/issues", "project"),
     (re.compile(r"/search"), "/issues", "search"),
+    (re.compile(r"/secret/\d+"), "/decisions", "secret"),
 )
 _HOME = "/issues"
 # 토큰 사용량(이슈 #20436) — 메뉴 밖 화면이라 부모를 메뉴 등록으로 정한다. Claude 계정 칸이 메뉴에 있으면 그 칸, 없으면 대시보드

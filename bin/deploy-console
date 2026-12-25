@@ -780,6 +780,32 @@ write_deployed_from() {
     fi
 }
 
+# 작업자 PC 의 코드(이슈 #20676) — 다리가 이어 둔 PC 가 있을 때만 돈다. `prepare` 가 배포 사본과 원본의 bin/ 을 묶어 「이것을 보낸다」고
+# 적고, 다리가 그것을 놓고, `watch` 가 놓였나 60초까지 본다. 짓기는 새 콘솔이 답한 뒤라야 한다 — 앞에서 지으면 되돌린 배포의 코드가
+# 작업자에 남는다. 못 맞춰도 배포는 됐다(다음에 이어질 때 놓는다). 이 배포가 안 지었으면 앞 배포가 적은 것을 지운다 — 다리는 적은 것이
+# 없으면 스스로 짓고, 그때까지 부탁을 안 보낸다.
+# >>> worker-code — tests/test_deploy_worker_code.py 가 이 줄부터 `<<< worker-code` 까지를 떼어 가짜 python3 으로 돌린다
+worker_code_ready=0
+worker_code_prepare() {
+    local f any=0 want="$WD_HOME/run/pc-code/want.json"
+    for f in "$WD_HOME"/run/link-*.json; do
+        [ ! -e "$f" ] || [ "${f##*/}" = link-loopback.json ] || any=1
+    done
+    if [ "$any" -eq 1 ]; then
+        if timeout -k 5 120 python3 "$SRC/pccode.py" prepare --deploy "$DST" --src "$SRC"; then
+            worker_code_ready=1
+            return 0
+        fi
+        echo "주의: 작업자 PC 에 줄 코드를 못 지었다 — 다리가 다시 짓고, 그때까지 작업자에 일을 안 맡긴다" >&2
+    fi
+    [ ! -e "$want" ] || rm -f -- "$want" || echo "주의: $want 를 못 지웠다" >&2
+}
+worker_code_watch() {
+    [ "$worker_code_ready" -eq 1 ] || return 0
+    timeout -k 5 90 python3 "$SRC/pccode.py" watch || echo "주의: 작업자 PC 의 코드가 맞았나 못 봤다 — $SRC/bin/pc-link status 로 본다" >&2
+}
+# <<< worker-code
+
 # 미완 표식이 있으면 앞 배포가 복사·재시작 뒤에 멈췄다(헬스체크 실패·재시작 실패·중단) — 파일은 같아도 상주 프로세스는
 # 옛 코드일 수 있다. 「변경 없음」으로 빠지면 재시작·확인 없이 표만 「배포됨」이 되므로 끝까지 다시 탄다.
 if [ "$changed" -eq 0 ] && [ -e "$deploy_pending" ]; then
@@ -790,6 +816,8 @@ fi
 if [ "$changed" -eq 0 ]; then
     write_published_sha
     write_deployed_from
+    worker_code_prepare                                 # 원본의 bin/ 만 바뀐 배포는 여기로 온다
+    worker_code_watch
     echo "변경 없음 — 복사·재시작 생략"
     exit 0
 fi
@@ -1325,6 +1353,7 @@ done
 # 새 콘솔이 떴다 — 아래 둘이 져도 되돌리지 않는다(콘솔은 답하고 있다).
 rb_disarm
 
+worker_code_prepare
 # DB 문과 다리(이슈 #20676) — 띄워 둔 것이 있을 때만 새 코드로 다시 띄운다. 새 콘솔이 답한 뒤라야 한다. 앞에서 띄우면 되돌린 배포에
 # 새 문이 남는다. 못 띄워도 배포는 됐다 — 5분 점검이 다시 본다.
 # >>> pc-link-restart — tests/test_pclink.py 가 이 줄부터 `<<< pc-link-restart` 까지를 떼어 가짜 python3 으로 돌린다
@@ -1333,6 +1362,7 @@ if [ -e "$WD_HOME/run/units.json" ]; then
         || echo "주의: DB 문과 다리를 다시 못 띄웠다 — 옛 코드로 돌거나 멈춰 있다. $SRC/bin/pc-link status 로 본다" >&2
 fi
 # <<< pc-link-restart
+worker_code_watch
 
 # ⑤ 옛 링크(이슈 #732): 평문 `:8097/infra`가 https 로 308 돌아오는지 — 북마크·
 #    지난 알림·기록 문서 속 옛 `http://` 링크가 사는 유일한 길이다. `curl`이

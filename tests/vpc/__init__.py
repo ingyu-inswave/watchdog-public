@@ -1,6 +1,7 @@
 """가상 PC — 한 PC 안에 홈과 프로세스 목록과 호스트 이름이 갈린 PC 여럿을 세워 관제소를 진짜 명령으로 돌린다
-(이슈 #20676 판 2, 설계서 11.1절). 쓰는 시험은 `tests/test_vpc_door.py`(문과 다리)와 `tests/test_vpc_mirror.py`(거울과 콘솔)다.
-안에서 도는 것 가운데 시험의 것은 셋이다: `writer.py`(DB 쓰기), `fakeclaude.py`(가짜 Claude 세션), `look.py`(판정이 바뀐 때와 타이머가 밀린 때).
+(이슈 #20676 판 2, 설계서 11.1절). 쓰는 시험은 `tests/test_vpc_door.py`(문과 다리), `tests/test_vpc_mirror.py`(거울과 콘솔), `tests/test_vpc_code.py`(코드 놓기),
+`tests/test_vpc_launch.py`(띄우기와 말 걸기)다. 안에서 도는 것 가운데 시험의 것은 넷이다: `writer.py`(DB 쓰기), `fakeclaude.py`(가짜 Claude 세션의
+기록), `fakecli.py`(명령줄로 뜨고 훅을 부르는 가짜 `claude`), `look.py`(판정이 바뀐 때와 타이머가 밀린 때). 콘솔을 모는 몸통은 `stage.py` 다.
 
     with vpc.Lab() as lab:
         tower, w1 = lab.pc("tower"), lab.pc("w1")
@@ -37,6 +38,8 @@ import tempfile
 import threading
 import time
 import traceback
+
+import shortdir
 
 WD = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CODE = "/mnt/wd"
@@ -237,7 +240,7 @@ class Lab:
         self.pcs, self.wires, self.closed, self._sweep = {}, {}, False, None
         self._lock = open(os.path.join(tempfile.gettempdir(), f"watchdog-vpc-{os.getuid()}.lock"), "w")
         _turn(self._lock)
-        self.dir = tempfile.mkdtemp(prefix="vpc-")
+        self.dir = shortdir.make("vpc-")
         self._env = {k: os.environ.get(k) for k in (*SEAL, "WATCHDOG_PLUGINS")}
         os.environ.pop("WATCHDOG_PLUGINS", None)
         os.environ.update(SEAL, WATCHDOG_HOME=os.path.join(self.dir, "driver"))
@@ -260,12 +263,12 @@ class Lab:
         pc.boot()
         return pc
 
-    def wire(self, frm, to, *, via=None, permitopen=(), permitlisten=()):
+    def wire(self, frm, to, *, via=None, permitopen=(), permitlisten=(), agent=CODE + "/pcagent.py"):
         """`frm` 에서 `to` 로 가는 ssh 길. `frm` 의 `~/.ssh/config` 에 `to` 의 이름으로 적고, `to` 에는 그 열쇠를 강제 명령
         (`pcagent.py`)으로 묶어 놓는다. `via` 는 거쳐 갈 PC 의 이름이다 — 그 PC 로 가는 길이 먼저 있어야 하고, 거치는 쪽 열쇠가 이 길의
-        포트를 열게 된다. 정하지 않은 포트는 하나도 안 열린다."""
+        포트를 열게 된다. 정하지 않은 포트는 하나도 안 열린다. `agent` 는 `to` 에서 돌 `pcagent.py` 의 자리다."""
         w = self.wires[to.name] = Wire(to)
-        w.frm, w.permitlisten, w.permitopen = frm, [*permitlisten], [*permitopen]
+        w.frm, w.permitlisten, w.permitopen, w.agent = frm, [*permitlisten], [*permitopen], agent
         if via:
             hop = self.wires[via]
             hop.permitopen.append(f"127.0.0.1:{w.port}")
@@ -277,10 +280,10 @@ class Lab:
                   + (f"  ProxyJump {via}\n" if via else ""), append=True)
         return w
 
-    def bridge(self, frm, name, feed=False):
-        """`frm` 에서 `name` 으로 진짜 다리(`pclink.py run`)를 띄운다. `feed` 면 거울도 나른다."""
+    def bridge(self, frm, name, feed=False, errand=False):
+        """`frm` 에서 `name` 으로 진짜 다리(`pclink.py run`)를 띄운다. `feed` 면 거울도, `errand` 면 부탁과 허가와 콘솔의 소켓도 나른다."""
         b = frm.spawn([PYTHON, f"{CODE}/pclink.py", "run", "--name", name, "--target", name, "--ssh-config",
-                       f"{HOME}/.ssh/config", *(["--feed"] if feed else [])], f"link-{name}", kind=Bridge)
+                       f"{HOME}/.ssh/config", *(["--feed"] if feed else []), *(["--errand"] if errand else [])], f"link-{name}", kind=Bridge)
         b.name = name
         return b
 
@@ -598,7 +601,7 @@ class Wire:
 
     def grant(self):
         """받는 PC 의 `authorized_keys` 를 이 길의 것 한 줄로 쓴다."""
-        opts = [f'command="{PYTHON} {CODE}/pcagent.py"', "restrict", "port-forwarding",
+        opts = [f'command="{PYTHON} {self.agent}"', "restrict", "port-forwarding",
                 *(f'permitopen="{x}"' for x in self.permitopen or [CLOSED]),
                 *(f'permitlisten="{x}"' for x in self.permitlisten or [CLOSED])]
         self.to.write(".ssh/authorized_keys", f"{','.join(opts)} {self.frm.key()}\n")

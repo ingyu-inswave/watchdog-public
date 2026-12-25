@@ -102,8 +102,7 @@ def test_scheduled_text_is_not_sent_again(conn, api, quick, tmp_path, monkeypatc
 def test_resume_does_not_put_the_same_text_twice(conn, api, quick):  # noqa: F811
     id8, sid = start(api)
     rest(api, id8)
-    with frozen(sid):
-        got = api.resume(sid, "이어서 할 글", "/tmp")
+    with frozen(sid), pytest.raises(driver.Unsure, match="들어갔는지 모른다"):
+        api.resume(sid, "이어서 할 글", "/tmp")
     assert settled(api, id8, sid, "이어서 할 글") == 1
-    assert not got.ok and "들어갔는지 모른다" in got.out, got
     assert api.resume(sid, "다음 글", "/tmp").ok            # 풀린 뒤에는 전처럼 넣는다

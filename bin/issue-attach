@@ -105,6 +105,17 @@ def linked_issues(bg, src):
         return None, f"응답을 못 읽었다: {e}"
 
 
+def link_lines(data):
+    """붙은 이슈의 줄들 — `data` 는 `GET /api/session/<id8>/issues` 의 답이다. `session-issue-context.py` 가 이 꼴을 읽는다."""
+    out = []
+    for r in data["issues"]:
+        mark = "★" if r["id"] == data["primary"] else " "
+        # 일반 대화(이슈 #20544)는 끝에 표식을 단다 — 훅이 읽는다. `kind` 가 없는 옛 콘솔 응답은 지금 꼴 그대로다.
+        chat = CHAT_MARK if r.get("kind") == "chat" else ""
+        out.append(f"{mark} #{r['id']} [{r['state']}] {r['title']} ({r['origin']}){chat}")
+    return out
+
+
 def main(argv):
     parsed = parse_args(argv)
     if parsed is None:
@@ -147,11 +158,7 @@ def main(argv):
         if not data["issues"]:
             print(f"{bg} — 붙은 이슈가 없다")
             return 0
-        for r in data["issues"]:
-            mark = "★" if r["id"] == data["primary"] else " "
-            # 일반 대화(이슈 #20544)는 끝에 표식을 단다 — 훅이 읽는다. `kind` 가 없는 옛 콘솔 응답은 지금 꼴 그대로다.
-            chat = CHAT_MARK if r.get("kind") == "chat" else ""
-            print(f"{mark} #{r['id']} [{r['state']}] {r['title']} ({r['origin']}){chat}")
+        print("\n".join(link_lines(data)))
         return 0
     rc = 0
     for n in nums:

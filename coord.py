@@ -39,6 +39,7 @@ import repos
 import sessguard
 import sessionchat
 import tracker
+import transcript
 from config import OPS_SVC_BASE
 
 COORD_TAG = tracker.COORD_TAG
@@ -47,6 +48,8 @@ LEDGER_LOG_TAG = "[계획 원장]"
 CALL_LOG_TAG = "[조정]"
 PROMPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "prompts", "coordinator.md")
+WAKE_UNSURE = "떴는지 모른다"
+UP_WAIT_S, UP_EVERY_S = 6.0, 0.5        # 이미 도는 조정자의 소켓이 등록부에 서기를 기다리는 때
 EVENT_LABEL = {"close": "닫힘", "merge": "머지", "merge_fail": "머지 실패",
                "decision": "결정 필요", "finding": "발견", "stall": "멈춤", "release": "보류 풀림"}
 # 조각 세션이 조정 이슈 로그에 남기는 발견 줄(이슈 #841) — 판 밖 발견, 머지를 기다릴 잔여, 합격선 안에서 끝내지
@@ -78,23 +81,41 @@ def parent_coord(conn, iid, row=None):
 
 
 class Elsewhere(sessguard.RegistryError):
-    """칸의 조정자가 다른 PC 에 있다(이슈 #20676). 글은 `sessguard.elsewhere_why` 다."""
+    """칸의 조정자가 닿지 않는 PC 에 있다(이슈 #20676). 글은 PC 이름으로 시작한다(`sessguard.away_why`)."""
+
+
+def _slot_row(slot, registry):
+    """칸의 세션의 `(산 등록부 행 또는 None, 그 세션이 있는 PC — 이 PC 면 빈 글)`."""
+    sid = slot.get("sid") or ""
+    r = next((x for x in registry() if x["bg"] == slot["bg_id"] or (sid and x["sid"] == sid)), None)
+    return r, r.get("pc", "") if r is not None else sessguard.home_pc(sid=sid, bg=slot["bg_id"])
+
+
+def slot_pc(conn):
+    """칸의 조정자가 있는 다른 PC, 이 PC 거나 칸이 비었으면 빈 글(이슈 #20676) — 조정 이슈를 잇는 것은 묶인 세션이 아니라 이 조정자다.
+    못 읽으면 `sessguard.RegistryError`."""
+    slot = tracker.coord_slot(conn)
+    return "" if slot is None else _slot_row(slot, sessguard.registry_rows)[1]
 
 
 def slot_state(slot, *, registry=None, agents_all=None):
     """칸의 세션 — ('live', 레지스트리 행) · ('stopped', agents --all 행) · ('gone', 사유).
-    조회 실패는 예외로 올린다 — 부르는 쪽이 '못 물어봤다'로 거절한다. 다른 PC 에 있는 조정자(이슈 #20676)는 끝났어도 그렇다:
-    여기서 글을 넣을 수 없고, 「사라짐」으로 접으면 조정자가 둘이 된다."""
+    조회 실패는 예외로 올린다 — 부르는 쪽이 '못 물어봤다'로 거절한다. 닿지 않는 PC 의 조정자(이슈 #20676)는 끝났어도 그렇다:
+    여기서 글을 넣을 수 없고, 「사라짐」으로 접으면 조정자가 둘이 된다. 닿는 PC 에서 끝난 것은 `stopped` 이고 폴더는 거울의 잡 상태다 —
+    그것을 모르면 역시 `Elsewhere` 다."""
     registry = registry or sessguard.registry_rows
     agents_all = agents_all or dispatch.agents_all
     sid = slot.get("sid") or ""
-    r = next((x for x in registry()
-              if x["bg"] == slot["bg_id"] or (sid and x["sid"] == sid)), None)
-    away = r.get("pc", "") if r is not None else sessguard.home_pc(sid=sid, bg=slot["bg_id"])
-    if away:
-        raise Elsewhere(sessguard.elsewhere_why(away))
+    r, away = _slot_row(slot, registry)
+    if why := sessguard.away_why(away):
+        raise Elsewhere(why)
     if r is not None:
         return "live", r
+    if away:
+        job = sessionchat.far_job(away, sid, slot["bg_id"])
+        if not claude_run.RESUME_SID_RE.match(job["sid"]) or not claude_run.RESUME_CWD_RE.match(job["cwd"] or ""):
+            raise Elsewhere(f"{away} 에서 끝난 세션인데 작업 폴더를 모른다")
+        return "stopped", {**job, "pc": away}
     # 보관 자리로 옮긴 끝난 조정자는 `--all` 목록에 없다 — 되돌린 뒤 묻는다(이슈 #2134). 안 그러면 「사라짐」으로
     # 접혀 맥락 없는 새 세대가 뜬다.
     claude_run.unarchive(slot["bg_id"])
@@ -216,12 +237,15 @@ def _reach_slot(conn, slot, msg, *, registry, agents_all, post, resume):
     (갈래, 값) 하나를 돌려준다. 새 세대 발사는 부르는 쪽이 한다(무엇을 실어 띄울지가 다르다).
 
     - ("unknown", 사유) 칸 세션의 상태를 못 물어봤다 — 「없다」로 접지 않는다.
-    - ("elsewhere", 사유) 칸의 조정자가 다른 PC 에 있다 — 글도 안 넣고 깨우지도 새로 띄우지도 않는다(이슈 #20676).
+    - ("elsewhere", 사유) 칸의 조정자가 닿지 않는 PC 에 있다 — 글도 안 넣고 깨우지도 새로 띄우지도 않는다(이슈 #20676).
+    - ("unsure", 사유) 떴는지, 글이 들어갔는지 모른다 — 깨우기 자리는 유예 동안 쥔다. 바로 다시 하면 둘이 된다.
+    - ("starting", 사유) 다른 PC 의 산 조정자가 유예를 넘기고도 소켓을 안 적었다. 배달은 실패로 센다.
     - ("starting", None) 띄운 지 `sessionchat.RESUME_GRACE_S` 안인데 레지스트리에 아직 없다
       (`_launched_just_now`). 그때의 멈춤은 시작 중인 세션이라 이어 깨우면 `--resume` 사본이
       뜨고(#746), 사라짐은 아직 안 보이는 것이라 새로 띄우면 조정자가 둘이 된다.
     - ("posted", sid) · ("post-failed", 사유) — 산 조정자의 소켓에 넣었다 · 소켓이 거절했다.
-    - ("waking", None) 다른 요청이 그 세션을 깨우는 중이거나 막 깨웠다(`sessionchat._claim_wake`).
+      등록부에 섰는데 소켓을 아직 안 적은 세션도 이것이다.
+    - ("waking", None) 다른 요청이 그 세션을 깨우는 중이거나 막 깨웠다(`sessionchat._claim_wake`). 이미 도는데 소켓이 안 선 것도 같다.
     - ("woke", sid) · ("wake-failed", 사유) — 멈춘 조정자를 이어 깨웠다 · 못 깨웠다. 깨우기 자리는
       세션 대화와 함께 쓴다: 성공이면 유예 동안 쥐고, 실패·예외면 바로 놓는다.
     - ("gone", 사유) 이어 깨울 수 없다(`claude agents --all` 에 없음·작업 폴더 없음).
@@ -240,11 +264,10 @@ def _reach_slot(conn, slot, msg, *, registry, agents_all, post, resume):
     if state != "live" and _launched_just_now(slot):
         return "starting", None
     if state == "live":
-        try:
-            post(x["sock"], msg)
-        except peersock.PeerError as e:
-            return "post-failed", str(e)
-        return "posted", x["sid"]
+        way, got = _post_slot(x, msg, post)
+        if way == "starting" and not (_launched_just_now(slot) or sessionchat.waking(x["sid"])):   # 방금 깨운 것도 적는 중이다
+            got = f"수신 소켓을 안 적었다{_on(x)}"            # 띄운 지 오래다 — 배달이 센다
+        return way, got
     if state == "gone":
         return "gone", x
     sid = x["sid"]
@@ -252,13 +275,48 @@ def _reach_slot(conn, slot, msg, *, registry, agents_all, post, resume):
         return "waking", None
     woke, out = False, ""
     try:
-        try:
-            woke, out = resume(sid, msg, x["cwd"])
-        except Exception as e:  # noqa: BLE001
-            woke, out = False, _err(e)
+        woke, out = sessionchat._call_resume(resume, sid, msg, x["cwd"], here=not x.get("pc"))
     finally:
-        sessionchat._release_wake(sid, woke)
+        sessionchat._release_wake(sid, woke is not False)
+    if woke is None:
+        return "unsure", f"{WAKE_UNSURE} — {(out or '')[:120]}{_on(x)}"
+    if woke == sessionchat.RUNS:            # 글은 안 들어갔다 — 소켓이 선 뒤에 넣는다
+        up = _when_up(sid, registry or sessguard.registry_rows)
+        return ("waking", None) if up is None else _post_slot(up, msg, post)
     return ("woke", sid) if woke else ("wake-failed", (out or "")[:120])
+
+
+def _post_slot(row, msg, post):
+    """산 조정자(`row`, 레지스트리 행)의 소켓에 글을 넣는다 → `_reach_slot` 의 답."""
+    if row.get("pc") and not row["sock"]:
+        return "starting", None
+    try:
+        post(row["sock"], msg)
+    except peersock.PeerError as e:
+        if sessionchat.put_off(e):
+            return "elsewhere", sessionchat.shut_why(row["sid"]) or str(e)
+        if row.get("pc") and isinstance(e, peersock.Unsure):
+            return "unsure", f"{sessionchat.UNSURE_FAIL} — {e}{_on(row)}"
+        return "post-failed", str(e)
+    return "posted", row["sid"]
+
+
+def _on(row):
+    """까닭 뒤에 붙이는 그 세션의 PC, 이 PC 면 빈 글."""
+    return f" ({sessguard.pc_label(row['pc'])})" if row.get("pc") else ""
+
+
+def _when_up(sid, registry):
+    """이미 도는 세션의 소켓이 등록부에 서기를 `UP_WAIT_S` 까지 기다린다 → 그 행, 안 섰으면 None."""
+    end = time.monotonic() + UP_WAIT_S
+    while True:
+        try:
+            row = next((r for r in registry() if r["sid"] == sid and r["sock"]), None)
+        except sessguard.RegistryError:
+            row = None
+        if row is not None or time.monotonic() >= end:
+            return row
+        time.sleep(UP_EVERY_S)
 
 
 def _call_locked(conn, iid, *, who, text, model, effort, registry, agents_all, post,
@@ -304,6 +362,8 @@ def _call_locked(conn, iid, *, who, text, model, effort, registry, agents_all, p
         return True, f"launched · {bg} ({gen}세대 이슈 조정 세션 — {how})"
     if way == "elsewhere":
         return False, f"launch-blocked: {gen}세대 이슈 조정 세션 {bg} — {x}"
+    if way == "unsure":
+        return False, f"launch-failed: {x}({gen}세대 이슈 조정 세션 {bg})"
     if way == "unknown":
         return False, f"launch-blocked: 이슈 조정 세션 상태를 못 물어봤다 — {x}"
     if way == "starting":
@@ -329,12 +389,13 @@ def _launch_new(conn, iid, *, who, text, model, effort, gen, why, run, registry,
         pending = tracker.coord_events_pending(conn)
         lead = "\n\n".join(x for x in (lead_extra,
                                        call_message(iid, row["title"], who, text)) if x)
-        prompt = build_prompt(conn, gen, lead=lead, pending=pending)
+        read = _read_before(conn, pending)
+        prompt = build_prompt(conn, gen, lead=lead, pending=[e for e in pending if e["id"] not in read])
     except Exception as e:  # noqa: BLE001 — 띄우기 전이다: 칸·사건은 그대로 두고 줄로 돌려준다
         return False, f"launch-failed: 이슈 조정 세션 발사문을 못 지었다 — {_err(e)}"
     try:
         # 조정자 세대 발사는 늘 사람 없는 길이다 — 「안 정함」이면 발사 자리가 저장소를 묻는 카드를 올린다(이슈 #20179 판 2)
-        cwd, _eid = dispatch.launch_place(conn, iid, kind="auto")
+        cwd, _pc = dispatch.launch_place(conn, iid, kind="auto", pc="")          # 조정자는 늘 관제소 PC 에서 돈다
     except repos.NoLaunchRepo as e:      # 띄우기 전이다 — 칸·사건은 그대로, 사유를 줄로 돌려준다
         if getattr(e, "asked", None):
             # 저장소를 묻는 카드를 올렸다 — 실패가 아니라 막힌 줄이다(`_auto_launch` 와 같은 꼴). 카드 알림 하나만 가게 부르는 쪽
@@ -409,6 +470,7 @@ def check_wake(conn, bg, *, resume):
 # ── 조각 사건 — 기록·우편·배달·찌르기(spec 8절) ─────────────────────────────
 
 DELIVER_ALERT_TRIES = 5
+READ_BYTES = 8 * 1024 * 1024        # 떴는지 모른 배달의 사건이 읽혔나 볼 기록의 꼬리 — 10분치 일이 든다
 # 배달이 콘솔의 조정자 잠금(`_LOCK`)을 기다리는 상한 — `call` 이 이어 깨우기(~20초) 동안 쥔다.
 DELIVER_LOCK_WAIT_S = 120
 POKE_TIMEOUT_S = 5
@@ -468,6 +530,33 @@ def event_message(evs, now=None):
             + prompt_pieces.protect("\n".join(event_line(e) for e in evs)))
 
 
+def _read_before(conn, evs):
+    """앞선 배달이 맺지 못한 사건(선점이 묵은 채 남은 것) 가운데 칸의 조정자가 이미 읽은 것의 번호. 떴는지 모르는 채 끝난 배달은 선점을 안 풀므로
+    그 표식이 여기까지 온다. 읽은 글에 그 사건의 줄이 있으면 읽은 것이다."""
+    old = [e for e in evs if e["claimed_at"]]
+    slot = tracker.coord_slot(conn) if old else None
+    if not slot or not slot["sid"]:
+        return set()
+    said = transcript.heard(transcript.tail_rows(transcript.path_sure(slot["sid"]) or "", READ_BYTES))
+    return {e["id"] for e in old if any(event_line(e).strip() in x for x in said)}
+
+
+def _just_linked(slot):
+    """칸의 조정자가 다른 PC 에 있고 그 다리가 방금 이어졌나 — 끊긴 동안의 기록이 거울에 아직 다 안 왔을 수 있다."""
+    try:
+        pc = sessguard.elsewhere(sid=slot["sid"], bg=slot["bg_id"])
+    except sessguard.RegistryError:
+        return False
+    if not pc:
+        return False
+    import pclink               # 함수 안 — 다른 PC 를 만질 때만 쓴다
+    since = next((r.get("since") for r in pclink.links() if r["name"] == pc), "")
+    try:
+        return sessguard._age_s(since or "", None) < sessguard.SEEN_SEC
+    except (TypeError, ValueError):
+        return False
+
+
 def _alert_undelivered(rows, why):
     notify.emit("coord", f"🧭 이슈 조정자에게 사건을 못 보냈다({len(rows)}건)",
                 body=f"{DELIVER_ALERT_TRIES}번 실패 — {why[:200]}",
@@ -476,10 +565,19 @@ def _alert_undelivered(rows, why):
                 about="", gist=f"조정 하위 이슈 사건 {len(rows)}건이 이슈 조정자에게 안 갔다 — {DELIVER_ALERT_TRIES}번 실패")
 
 
-def _failed(conn, ids, alert, why):
-    """보내기 실패 — 선점을 풀고 tries 를 올린다. 어떤 사건이 막 DELIVER_ALERT_TRIES 번째로 실패했으면
+def _put_back(conn, evs, count):
+    """사건을 우편에 돌려 둔다 — 앞선 배달이 맺지 못한 것(`_read_before`)은 다시 선점해 그 표식을 남긴다. 바뀐 뒤 행들."""
+    rows = tracker.coord_event_release(conn, [e["id"] for e in evs], count=count)
+    for e in evs:
+        if e["claimed_at"]:
+            tracker.coord_event_claim(conn, e["id"])
+    return rows
+
+
+def _failed(conn, evs, alert, why):
+    """보내기 실패 — 우편에 돌려 두고 tries 를 올린다. 어떤 사건이 막 DELIVER_ALERT_TRIES 번째로 실패했으면
     사람에게 한 번 알린다(그 뒤의 실패는 조용하다 — 같은 알림이 5분마다 쌓이지 않게)."""
-    rows = tracker.coord_event_release(conn, ids, count=True)
+    rows = _put_back(conn, evs, count=True)
     hit = [r for r in rows if r["tries"] == DELIVER_ALERT_TRIES]
     if hit:
         try:
@@ -495,7 +593,8 @@ def deliver_all(*, conn=None, registry=None, agents_all=None, post=None, resume=
     없음)·`no-coordinator`(칸이 비었다 — 우편에 남아 다음 조정자 발사문이 싣는다)·`posted`·`woke`·
     `launched`(새 세대가 발사문에 싣는다)·`waking`(뜨는 중이거나 깨우는 중 — 다음 찌르기가 보낸다)·`held`(새 세대를 띄울
     조정 이슈가 저장소를 안 정해 발사 자리가 카드를 올렸다 — 실패로 세지 않는다, 이슈 #20179 판 2)·
-    `failed`·`busy`(잠금을 못 잡았다).
+    `unsure`(떴는지, 들어갔는지 모른다 — 실패로 세지 않고 선점을 쥔 채 두었다가 10분 뒤 차례에 읽혔나부터 본다)·`failed`·
+    `busy`(잠금을 못 잡았다).
 
     **콘솔 프로세스 안에서만 부른다**(`/api/coord/deliver`·`poke`, 모듈 독스트링) — 칸 경로는 `call` 과
     같은 `_reach_slot` 이다. 같은 사건이 두 번 가지 않는 것은 사건 선점(`coord_event_claim`)이 지킨다."""
@@ -527,19 +626,32 @@ def _deliver_locked(conn, *, registry, agents_all, post, resume, run, alert):
         return "no-coordinator"
     evs = [e for e in tracker.coord_events_pending(conn)
            if tracker.coord_event_claim(conn, e["id"])]
+    if read := _read_before(conn, evs):
+        tracker.coord_event_done(conn, read)
+        evs = [e for e in evs if e["id"] not in read]
     if not evs:
         return "none"
+    if any(e["claimed_at"] for e in evs) and _just_linked(slot):
+        _put_back(conn, evs, count=False)           # 「안 읽었다」를 아직 못 믿는다 — 다음 선점 차례에 다시 본다
+        return "waking"
     ids = [e["id"] for e in evs]
     way, x = _reach_slot(conn, slot, event_message(evs), registry=registry,
                          agents_all=agents_all, post=post, resume=resume)
     if way in ("posted", "woke"):
         tracker.coord_event_done(conn, ids)
         return way
+    if way == "starting" and x:
+        return _failed(conn, evs, alert, f"이슈 조정 세션 — {x}")
     if way in ("starting", "waking"):
         # 뜨는 중이거나 다른 요청이 깨우는 중인 조정자 — 다시 깨우거나 2세대를 띄우지 않는다(#746).
         # 실패로 세지 않고 우편에 돌려 둔다 — 다음 사건이나 5분 점검이 보낸다.
-        tracker.coord_event_release(conn, ids, count=False)
+        _put_back(conn, evs, count=False)
         return "waking"
+    if way == "unsure":
+        # 처음 모른 것은 들어갔을 수 있어 안 센다. 읽혔나 보고 다시 보낸 것이 또 모름이면 센다 — 안 세면 아무도 모르게 되풀이된다
+        if again := [e for e in evs if e["claimed_at"]]:
+            _failed(conn, again, alert, f"이슈 조정 세션 — {x}")
+        return "unsure"
     if way == "gone":
         # 이어 깨울 수 없다 — 새 조정자가 발사문에 사건을 싣는다(spec 8절 「coord.call 로」).
         # `_launch_new` 가 우편을 다시 읽어 싣고 성공하면 보낸 것으로 찍으므로 선점부터 푼다.
@@ -552,10 +664,10 @@ def _deliver_locked(conn, *, registry, agents_all, post, resume, run, alert):
             # 저장소를 안 정한 조정 이슈 — 발사 자리가 카드를 올렸다. 실패로 세지 않고 우편에 둔다(위에서 이미 풀었다) — 답한 뒤
             # 결정 재개가 띄운 새 세대가 발사문에 싣는다.
             return "held"
-        return "launched" if ok else _failed(conn, ids, alert, line)
+        return "launched" if ok else _failed(conn, evs, alert, line)
     why = {"unknown": "이슈 조정 세션 상태를 못 물어봤다", "elsewhere": "이슈 조정 세션", "post-failed": "소켓",
            "wake-failed": "이어 깨우기"}[way]
-    return _failed(conn, ids, alert, f"{why} — {x}")
+    return _failed(conn, evs, alert, f"{why} — {x}")
 
 
 def deliver_async():
@@ -578,6 +690,12 @@ def _console_token_path():
     return config.TOKEN_PATH
 
 
+def _console_open(req, timeout):
+    """콘솔에 보낸다 — 작업자 PC 면 다리의 소켓으로(이슈 #20676)."""
+    op = config.console_opener(req.full_url)
+    return urllib.request.urlopen(req, timeout=timeout) if op is None else op.open(req, timeout=timeout)
+
+
 def poke(*, urlopen=None):
     """콘솔에 「못 보낸 사건을 보내라」를 알린다 — 알렸으면 True. 실패는 False 로 삼킨다(사건은 우편에
     남고 핵심 tick(`tick.py`) 5분 점검이 다시 찌른다). 사건을 우편에 쓴 자리가 부른다.
@@ -594,7 +712,7 @@ def poke(*, urlopen=None):
     req = urllib.request.Request(f"{OPS_SVC_BASE}/api/coord/deliver", data=b"",
                                  method="POST", headers={"X-Watchdog-Token": token})
     try:
-        with (urlopen or urllib.request.urlopen)(req, timeout=POKE_TIMEOUT_S) as r:
+        with (urlopen or _console_open)(req, timeout=POKE_TIMEOUT_S) as r:
             return 200 <= r.status < 300
     except Exception:  # noqa: BLE001 — 콘솔이 내려가 있어도 사건은 우편에 남는다
         return False
@@ -620,7 +738,7 @@ def call_via_console(conn, iid, *, who, model, effort, urlopen=None):
     req = urllib.request.Request(f"{OPS_SVC_BASE}/api/coord/call?{q}", data=b"",
                                  method="POST", headers={"X-Watchdog-Token": token})
     try:
-        with (urlopen or urllib.request.urlopen)(req, timeout=CALL_VIA_CONSOLE_TIMEOUT_S) as r:
+        with (urlopen or _console_open)(req, timeout=CALL_VIA_CONSOLE_TIMEOUT_S) as r:
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
         try:
@@ -628,7 +746,8 @@ def call_via_console(conn, iid, *, who, model, effort, urlopen=None):
         except Exception:  # noqa: BLE001 — 본문을 못 읽어도 코드는 말한다
             status, raw = e.code, b""
     except Exception as e:  # noqa: BLE001 — 닿지 못했다·시간 초과·TLS
-        return False, f"{_VIA_CONSOLE_FAIL}{_err(e)}"
+        why = config.console_unlinked(OPS_SVC_BASE)
+        return False, f"{_VIA_CONSOLE_FAIL}{_err(e)}" + (f" — {why}" if why else "")
     text = raw.decode("utf-8", "replace")
     try:
         obj = json.loads(text)
@@ -648,12 +767,12 @@ def call_via_console(conn, iid, *, who, model, effort, urlopen=None):
 STALL_MIN = 15
 # 멈춤 후보의 시계 — `{"조각 번호": "처음 본 시각"}` JSON 하나(`tracker.setting_get/set`).
 STALL_SEEN_KEY = "coord.stall_seen"
-# 이 표식이 있으면 그 재개(push·머지 재개, 판 밖 발사 자리, 계정 여유 — 이슈 #20259)가 조각에 세션을 띄우므로 멈춤이 아니라 대기다.
+# 이 표식이 있으면 그 재개(push·머지 재개, 판 밖 발사 자리, 계정 여유 — 이슈 #20259, 다른 PC — 이슈 #20676)가 조각에 세션을 띄우므로 멈춤이 아니라 대기다.
 # `wait:decision` 은 넣지 않는다 — 열린 결정이 있으면 이미 후보가 아니고, 결정이 다 닫혔는데 남은 표식은
 # 낡아서 아무것도 띄우지 않는다(#863 이 그 꼴이었다). 이름은 `issues.WAIT_TAGS` 에서 결정 표식을 뺀 것과
 # 같아야 한다 — coord 는 issues·batch 를 맨 위에서 import 할 수 없어(둘이 coord 를 부른다) 한 번 더 적고,
 # 같은지는 tests/test_coord_stall.py 가 잰다.
-STALL_WAIT_TAGS = ("wait:push", "wait:merge", tracker.WAIT_SLOT_TAG, tracker.WAIT_ACCT_TAG)
+STALL_WAIT_TAGS = ("wait:push", "wait:merge", tracker.WAIT_SLOT_TAG, tracker.WAIT_ACCT_TAG, tracker.WAIT_PC_TAG)
 
 
 def check_stalled(conn, *, now=None, registry=None, alert=None):

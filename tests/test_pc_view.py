@@ -5,9 +5,12 @@
 import re
 import time
 
+import pytest
+
 import pc_view
 import pcs
 import helpers
+from test_linewords import NOW as LINE_NOW, line_of, merge, row, run
 from test_pcs_judge import ROW, _st, NOW
 
 
@@ -233,7 +236,7 @@ def test_settings_card_panel_per_pc_and_new():
     assert "지우기" not in new and "pc-now" not in new and "폰에서는 등록 값까지만" in new        # 새 PC 판은 칸만(결정 20·35)
     lap = _panel(h, "lap")
     assert 'action="/settings/pc/update"' in lap and 'type="hidden" name="name" value="lap"' in lap
-    assert lap.count('name="name"') == 3                                 # 고치기 폼·빼 두기 폼·지우기 폼
+    assert lap.count('name="name"') == 4                                 # 고치기·빼 두기·다시 점검·지우기 폼
     assert '<details class="pc-del"' in lap and "lap 을 지운다" in lap and "이 PC 저장" in lap and "그만" in lap
     assert 'href="#sec-pc"' in lap and 'href="#pc-edit-lap"' in h and 'href="#pc-new"' in h
 
@@ -275,7 +278,9 @@ def test_settings_card_browser_rules_match_validate():
     """칸마다 브라우저가 먼저 막는다(결정 39) — 범위가 `pcs.validate` 와 같다."""
     new = _new_panel(pc_view.settings_card("T", _board()))
     assert re.search(r'<input[^>]*name="name"[^>]*required', new) and re.search(r'<input[^>]*name="ssh"[^>]*required', new)
-    assert re.search(r'name="slots"[^>]*min="0"[^>]*max="64"', new) and re.search(r'name="session_slots"[^>]*min="0"[^>]*max="16"', new)
+    assert re.search(r'name="slots"[^>]*min="0"[^>]*max="64"', new) and '<input type="hidden" name="session_slots" value="0">' in new
+    up = _panel(pc_view.settings_card("T", pcs.board([{**ROW, "jobs": "session"}], {}, NOW, session_up={"lap"})), "lap")
+    assert re.search(r'name="session_slots"[^>]*min="0"[^>]*max="16"', up)
     assert re.search(r'name="rank"[^>]*min="1"[^>]*max="999"', new)
 
 
@@ -406,3 +411,133 @@ def test_card_lists_who_waits_for_the_pc():
     assert many.count("<li>기다림 · edge") == 3 and "… 그리고 기다림 2건" in many
     other = pcs.board([ROW], {"lap": _st()}, NOW, runs=[run(4, "queued", 180, pc="other"), run(5, "queued", 180, pc="")])
     assert other[0]["waits"] == [] and "기다림 ·" not in _card(_page(other), "lap")
+
+
+# ── 시험 줄이 켜진 카드(이슈 #2669) ─────────────────────────────────────────────
+
+def _line(waiting=(), running=(), **kw):
+    """`linestate.read` 꼴 — PC 이름은 이 파일의 `lap`."""
+    return line_of(waiting=waiting, running=running, **kw)
+
+
+def _run(**kw):
+    kw.setdefault("pc", "lap")
+    return run(**kw)
+
+
+def _wait(**kw):
+    kw.setdefault("can", ["lap"])
+    kw.setdefault("cands", ["lap"])
+    return row(**kw)
+
+
+def _lined(line, board=None, **kw):
+    return _page(_board() if board is None else board, line=line, **kw)
+
+
+def test_running_pc_says_so_and_has_one_seat():
+    card = _card(_lined(_line(running=[_run()])), "lap")
+    assert '<span class="st mut">' in card and "시험 도는 중" in card and "받는다</span>" not in card
+    assert '<span class="msr" aria-hidden="true">progress_activity</span>시험 도는 중</span>' in card      # 멈춘 그림
+    assert "<b>0</b> / 1" in card
+
+
+def test_idle_pc_with_the_line_on_keeps_the_word_and_one_seat():
+    card = _card(_lined(_line()), "lap")
+    assert "받는다" in card and "<b>1</b> / 1" in card and "pruns" not in card and "줄에서 보기" not in card
+
+
+@pytest.mark.parametrize("running,free", [(False, 1), (True, 0)])
+def test_overloaded_pc_keeps_its_one_seat_because_the_line_still_sends_work(running, free):
+    board = pcs.board([ROW], {"lap": _st(load5_core=0.3, load15_core=1.8)}, NOW)
+    assert {r["code"] for r in board[0]["reasons"]} == {"busy"}
+    h = _lined(_line(running=[_run()] if running else []), board)
+    card = _card(h, "lap")
+    assert "과부하" in card and f"<b>{free}</b> / 1" in card
+    assert f'빈 실행 자리 <b class="num">{free}</b>' in h, "요약의 합은 카드와 같은 PC 를 센다"
+    assert f"빈 자리 {free} / 1" in h
+
+
+def test_a_taken_out_pc_has_no_free_seat_with_the_line_on():
+    board = pcs.board([{**ROW, "off_until": -1}], {"lap": _st()}, NOW)
+    h = _lined(_line(), board)
+    assert "<b>0</b> / 1" in _card(h, "lap") and '빈 실행 자리 <b class="num">0</b>' in h
+
+
+def test_unread_line_leaves_the_total_unread_even_when_no_pc_takes():
+    board = pcs.board([{**ROW, "off_until": -1}], {"lap": _st()}, NOW)
+    assert '빈 실행 자리 <b class="num">못 읽음</b>' in _lined({"unread": True}, board)
+
+
+def test_line_off_keeps_the_registered_seats_and_words():
+    off = _line(running=[_run()], on=False)
+    assert _lined(off) == _page(_board()) and "<b>3</b> / 3" in _card(_lined(off), "lap")
+
+
+def test_running_lines_name_the_caller_issues_and_time():
+    reqs = [{"id": q, "issue_id": i, "title": ""} for q, i in ((3247, 2645), (3248, 2647), (3249, 2644))]
+    lead = merge(pc="lap", reqs=reqs, issue_ids=[2645, 2647, 2644], started=LINE_NOW - 9 * 60)
+    called = _run(cls="batch", label="batch-gate develop", state="called", called=LINE_NOW - 20)
+    card = _card(_lined(_line(running=[lead, called])), "lap")
+    assert "<li>EdgeSquare 머지 3건 함께 · #2645 #2647 #2644 · 9분째</li>" in card
+    assert "<li>EdgeSquare 배치 · 배치 게이트 · 시작하는 중</li>" in card
+
+
+def test_waits_are_the_rows_this_pc_can_take_three_and_the_rest():
+    rows = [_wait(issue_ids=[2650 + n], came=LINE_NOW - 240) for n in range(5)]
+    rows.insert(0, _wait(issue_ids=[2600], can=["x1"]))
+    card = _card(_lined(_line(waiting=rows)), "lap")
+    assert '<li class="h">기다림 5건</li>' in card
+    assert "<li><b>2번째</b> #2650 · 4분째</li>" in card and card.count("번째</b>") == 3 and "<li>외 2건</li>" in card
+    assert '<a class="ln-go" href="/merge#line">줄에서 보기</a>' in card
+
+
+def test_off_pc_counts_what_it_would_take_again():
+    board = pcs.board([{**ROW, "off_until": -1}], {"lap": _st()}, NOW)
+    rows = [_wait(can=["x1"], cands=["lap", "x1"]) for _ in range(5)] + [_wait(can=["x1"], cands=["x1"])]
+    card = _card(_lined(_line(waiting=rows), board), "lap")
+    assert '<li class="h">다시 쓰면 받을 기다림 5건</li>' in card and "번째</b>" not in card
+    assert "<b>0</b> / 1" in card and "줄에서 보기" in card
+
+
+def test_halted_line_drops_the_wait_list():
+    card = _card(_lined(_line(waiting=[_wait()], halted=LINE_NOW - 600)), "lap")
+    assert "<li>줄이 멈춰 있다</li>" in card and "번째</b>" not in card and "기다림 1건" not in card
+
+
+def test_unread_line_says_so_instead_of_taking():
+    h = _lined({"unread": True})
+    card = _card(h, "lap")
+    assert "못 읽음</span>" in card and ">sync</span>" in card and "받는다</span>" not in card
+    assert "<b>못 읽음</b></dd>" in card and "CPU 기다림" in card and "빈 실행 자리 <b class=\"num\">못 읽음</b>" in h
+    assert "빈 자리 못 읽음" in h
+    off = _card(_lined({"unread": True}, pcs.board([{**ROW, "off_until": -1}], {"lap": _st()}, NOW)), "lap")
+    assert "안 받는다" in off and "빼 둠" in _why(off)
+
+
+def test_glance_and_summary_follow_the_line():
+    h = _lined(_line(running=[_run()]))
+    glance = h.split('<ul class="glance"', 1)[1].split("</ul>", 1)[0]
+    assert "시험 도는 중" in glance and "빈 자리 0 / 1" in glance and "spin" not in glance
+    assert '빈 실행 자리 <b class="num">0</b>' in h
+
+
+def test_line_link_carries_the_address_prefix(monkeypatch):
+    import config
+    monkeypatch.setattr(config, "BASE_PATH", "/u/x")
+    assert 'href="/u/x/merge#line"' in _lined(_line(running=[_run()]))
+
+
+def test_route_hands_the_line_to_the_pc_tab(monkeypatch):
+    import console
+    import defaults
+    import tracker
+    monkeypatch.setattr(console, "_load_snapshot", lambda: None)
+    monkeypatch.setattr(pcs, "current_board", lambda now=None: _board())
+    conn = tracker.connect()
+    defaults.put(conn, "line.on", "1")
+    conn.commit()
+    conn.close()
+    with helpers.LiveConsole() as c:
+        _code, body = c.get(pc_view.PATH)
+    assert "<b>1</b> / 1" in _card(body, "lap")

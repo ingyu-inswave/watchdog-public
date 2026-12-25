@@ -12,6 +12,7 @@ import forcerelay
 import prompt_pieces
 import talk
 import tracker
+from test_talk_box_handoff import _save, repo  # noqa: E402,F401
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SID = "aaaaaaaa-1111-4222-8333-944455556666"
@@ -157,6 +158,118 @@ def test_parts_rows():
     _t, none = forcerelay.build_brief(_facts(directive="", directive_at="", handoff="", decisions=[]), first_msg=False)
     assert none[0][1] == "없음" and none[1][1] == "없음" and none[3][1] == "없음"
     assert none[-1][1] == "없음" and parts[-1][1] == "글 칸의 글"
+
+
+def test_an_api_session_does_not_get_the_state_of_the_original_repository(conn):
+    """상자의 세션은 클론에서 일한다. 원래 저장소에 있는 남의 브랜치와 고친 파일을 옛 세션의 것으로 적지 않는다."""
+    iid = tracker.create(conn, "판", size="M")
+    tracker.add_session(conn, iid, "lbl", SID, "aaaaaaaa", origin="launch")
+    asked = []
+
+    def git(cwd, args):
+        asked.append(args)
+        return "someone-else\n" if args[0] == "rev-parse" else " M theirs.py\n"
+    old = {"bg": "aaaaaaaa", "sid": SID, "status": "idle", "busy": False, "cwd": "/repo", "sock": ""}
+
+    def brief():
+        f = forcerelay.gather(conn, iid, old, tail=lambda p: [], path_for=lambda sid: None, git=git, handoff=lambda i: "", current=lambda i: None)
+        return forcerelay.build_brief(f, first_msg=False)
+    text, parts = brief()                       # Claude 세션의 글은 그대로다
+    assert "## 작업 폴더\n/repo · someone-else — 커밋 안 한 파일 1개\n M theirs.py\n" in text and parts[2][1] == "/repo · 커밋 안 한 파일 1개"
+    asked.clear()
+    tracker.bg_launch_add(conn, "aaaaaaaa", via="x", driver="api")
+    conn.execute("UPDATE bg_launch SET driver='api' WHERE bg_id='aaaaaaaa'")
+    text, parts = brief()
+    assert asked == [] and "someone-else" not in text and "theirs.py" not in text and "커밋 안 한 파일" not in text + parts[2][1]
+    assert "/repo 저장소의 `api/aaaaaaaa/<브랜치>`" in text and "옛 상자에만" in text and "api/aaaaaaaa/" in parts[2][1]
+
+
+@pytest.fixture
+def boxed(conn, repo):  # noqa: F811
+    """이슈에 붙은 API 세션 하나와, 원래 저장소에 있는 남의 `HANDOFF.md`(같은 이슈 번호의 워크트리)."""
+    iid = tracker.create(conn, "판", size="M")
+    tracker.add_session(conn, iid, "lbl", SID, "aaaaaaaa", origin="launch")
+    tracker.bg_launch_add(conn, "aaaaaaaa", via="x", driver="api")
+    conn.execute("UPDATE bg_launch SET driver='api' WHERE bg_id='aaaaaaaa'")
+    conn.commit()
+    other = repo / ".claude" / "worktrees" / f"i{iid}-x" / "HANDOFF.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("남의 인계문")
+
+    def brief():
+        f = forcerelay.gather(conn, iid, {"bg": "aaaaaaaa", "sid": SID, "busy": False, "cwd": str(repo)}, tail=lambda p: [], path_for=lambda sid: None)
+        return forcerelay.build_brief(f, first_msg=False)
+    brief.other = str(other)
+    return brief
+
+
+def _hand(text):
+    return text.split("## HANDOFF.md\n")[1].split("\n\n## 작업 폴더")[0]
+
+
+def test_an_api_session_hands_over_the_handoff_it_saved(boxed, repo):  # noqa: F811
+    """새 상자는 그 ref 를 못 본다. 이름만 적지 않고 글을 싣는다. 원래 저장소의 워크트리에 있는 것은 다른 사람의 것이다."""
+    text, parts = boxed()
+    assert _hand(text) == "옛 세션이 저장한 인계문이 없다" and parts[1] == ("HANDOFF.md", "없음", 0)
+    assert boxed.other not in text and "남의 인계문" not in text
+    _save(repo, "aaaaaaaa", "옛 판", at=50)
+    _save(repo, "aaaaaaaa", "# 이을 일\n{wd_bin} 은 글자다", at=90, branch="i1-x")
+    _save(repo, "bbbbbbbb", "다른 세션의 판", at=99)
+    text, parts = boxed()
+    assert "# 이을 일\n{{wd_bin}} 은 글자다" in _hand(text) and "`i1-x`" in _hand(text) and "먼저 읽어라" in _hand(text)
+    assert "잘랐다" not in _hand(text)
+    assert "옛 판" not in text and "다른 세션의 판" not in text and boxed.other not in text
+    assert "i1-x" in parts[1][1] and parts[1][2] > 0
+    assert prompt_pieces.fill_machine(text).count("{wd_bin} 은 글자다") == 1
+
+
+@pytest.mark.parametrize("name", ["claude", "api"])
+@pytest.mark.parametrize("old", ["claude", "api"])
+def test_the_old_chat_is_offered_only_to_a_session_that_can_open_it(conn, boxed, monkeypatch, name, old):  # noqa: F811
+    """새 세션이 어디서 도는지로 가른다. 옛 세션이 API 여도 Claude 로 넘기면 이 머신의 기록을 읽을 수 있다."""
+    monkeypatch.setattr(forcerelay.driver, "pick", lambda conn=None: name)
+    if old == "claude":
+        conn.execute("UPDATE bg_launch SET driver='' WHERE bg_id='aaaaaaaa'")
+        conn.commit()
+    text, parts = boxed()
+    more, told = text.split("## 더 읽기\n")[1], dict((p[0], p[1]) for p in parts)["옛 대화 기록"]
+    assert ("session-tail" in more, "결정 카드로 묻는다" in more) == ((True, False) if name == "claude" else (False, True))
+    assert told == ("경로와 더 읽는 명령" if name == "claude" else "새 세션이 못 연다")
+
+
+def test_held_texts_point_at_the_old_chat_only_when_it_opens(boxed, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(forcerelay, "last_texts", lambda *a, **k: [])
+    f = {"iid": 1, "n": 1, "texts_held": True, "box": "api/aaaaaaaa/"}
+    held = {to: forcerelay.build_brief({**_facts(), **f, "texts": [], "to_box": to}, first_msg=False)[0] for to in (True, False)}
+    assert "더 읽기」의 옛 대화 기록을 읽어라" in held[False] and "더 읽기」의" not in held[True]
+
+
+def test_a_huge_saved_handoff_still_leaves_room_in_the_brief(boxed, repo):  # noqa: F811
+    """가림이 글을 늘려도 인계문 합계의 상한을 지키고, 잘랐다고 말한다."""
+    _save(repo, "aaaaaaaa", "{wd_a}" * 50_000, at=50)
+    text, _parts = boxed()
+    assert len(text) <= forcerelay.BRIEF_MAX and "300,000바이트" in _hand(text) and "잘랐다" in _hand(text)
+    assert "## 더 읽기" in text and "`api/aaaaaaaa/<브랜치>`" in text
+
+
+def test_a_claude_session_still_points_at_the_worktree_file(conn, boxed, repo):  # noqa: F811
+    _save(repo, "aaaaaaaa", "상자의 판", at=50)
+    conn.execute("UPDATE bg_launch SET driver='' WHERE bg_id='aaaaaaaa'")
+    conn.commit()
+    text, parts = boxed()
+    assert _hand(text) == f"{boxed.other} — 먼저 읽어라" and parts[1][:2] == ("HANDOFF.md", boxed.other)
+    assert "origin/" not in text and "상자" not in text
+
+
+def test_a_handoff_from_before_the_chat_became_an_issue_stays_out(boxed, repo, monkeypatch):  # noqa: F811
+    """대화였던 팀 번호의 인계문은 팀 기록으로 간다. 이슈로 바꾸기 전에 저장한 것은 싣지 않는다."""
+    import plainchat
+    import talk_data as tk
+    _save(repo, "aaaaaaaa", "바꾸기 전의 글", at=50)
+    monkeypatch.setattr(plainchat, "team_since", lambda conn, iid: tk.loc(100)[:19])
+    assert "바꾸기 전의 글" not in boxed()[0]
+    _save(repo, "aaaaaaaa", "바꾼 뒤의 글", at=150)
+    assert "바꾼 뒤의 글" in boxed()[0]
 
 
 def test_gather_reads_sources(conn, tmp_path):

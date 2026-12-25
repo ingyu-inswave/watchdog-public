@@ -79,6 +79,8 @@ const pill = (page) => page.evaluate(() => { const p = document.querySelector('.
   return { text: p.textContent, role: p.getAttribute('role'), display: s.display, top: Math.round(r.top), mid: Math.round(r.left + r.width / 2),
            head: Math.round(t.left + t.width / 2), fs: s.fontSize }; });
 const shown = (page) => page.waitForFunction(() => { const p = document.querySelector('.vzpill'); return p && p.textContent; });
+/* 알약 글은 크기보다 한 차례 늦게 들어간다(`setTimeout 0`) — 앞 누름의 글을 읽지 않게 그 글을 기다린다. 안 오면 아래 견주기가 진다 */
+const said = (page, pct) => page.waitForFunction((t) => document.querySelector('.vzpill').textContent.includes(t), ' ' + pct + '%', { timeout: 5000 }).catch(() => {});
 const blur = (page) => page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
 try {
   { const { ctx, page } = await open('on', { viewport: { width: 1280, height: 800 } });
@@ -88,13 +90,13 @@ try {
     d.up = { fz: await fz(page), uz: await page.evaluate(() => document.documentElement.style.getPropertyValue('--uz')), pill: await pill(page) };
     await page.waitForFunction(() => !document.querySelector('.vzpill').textContent, null, { timeout: 3000 });
     d.gone = await pill(page);
-    await page.keyboard.press('Minus'); await page.keyboard.press('Minus'); await shown(page);
+    await page.keyboard.press('Minus'); await page.keyboard.press('Minus'); await said(page, 86);
     d.down2 = { fz: await fz(page), pill: (await pill(page)).text };
     await page.keyboard.press('Shift+Equal'); d.plus = await fz(page);
     for (let i = 0; i < 12; i++) await page.keyboard.press('Minus');
-    await page.waitForTimeout(20); d.floor = { fz: await fz(page), pill: (await pill(page)).text };
+    await said(page, 57); d.floor = { fz: await fz(page), pill: (await pill(page)).text };
     for (let i = 0; i < 12; i++) await page.keyboard.press('Equal');
-    await page.waitForTimeout(20); d.ceil = { fz: await fz(page), pill: (await pill(page)).text };
+    await said(page, 171); d.ceil = { fz: await fz(page), pill: (await pill(page)).text };
     await page.keyboard.press('Minus'); await page.keyboard.press('Minus'); await page.keyboard.press('Minus');   /* 24 → 18 */
     d.mid = await fz(page);
     /* 글 칸 — 글자로 들어가고 크기는 그대로 */

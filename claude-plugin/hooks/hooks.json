@@ -1,12 +1,12 @@
 {
-  "description": "관제소 세션 훅 열 — 붙은 이슈 주입, 코드 코멘트 우편함, 워크트리 삭제 가드(옛 settings.json 배치 그대로), 권한 요청 폰 답과 heredoc 안 $$( 막기(이슈 #1992), 관제소 멈춤 문(이슈 #2112), 팀 규칙 한 겹(이슈 #2294 판 D), 대화 글로만 물은 턴 되돌리기(이슈 #20153), 모델 안 적은 subagent 호출에 설정 모델 채우기(이슈 #20339)",
+  "description": "관제소 세션 훅 열 — 붙은 이슈 주입, 코드 코멘트 우편함, 워크트리 삭제 가드(옛 settings.json 배치 그대로), 권한 요청 폰 답과 heredoc 안 $$( 막기(이슈 #1992), 관제소 멈춤 문(이슈 #2112)과 작업 허가(이슈 #20676), 팀 규칙 한 겹(이슈 #2294 판 D), 대화 글로만 물은 턴 되돌리기(이슈 #20153), 모델 안 적은 subagent 호출에 설정 모델 채우기(이슈 #20339)",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/session-issue-context.py\"",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/session-issue-context.py\" 2",
             "timeout": 5
           },
           {
@@ -91,8 +91,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-stop-gate.sh\"",
-            "timeout": 5
+            "command": "exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-stop-gate.sh\"",
+            "timeout": 259200
           }
         ]
       },

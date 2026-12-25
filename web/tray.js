@@ -227,6 +227,7 @@
         return;
       }
       trayDraw();
+      if(j&&j.error&&(j.unsure||j.mode==='resume')){trayFlash(j.error);return;}   // 들어갔을 수 있다. 바구니는 두고 다시 보낼지는 사람이 정한다(이슈 #20643)
       trayFlash('못 보냈다 — HTTP '+r.status+(j&&(j.error||j.note)?' — '+(j.error||j.note):''));   // P16b
     })
     .catch(function(){sending=false;trayDraw();trayFlash('못 보냈다 — 연결 실패(바구니는 그대로)');});

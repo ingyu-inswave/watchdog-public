@@ -322,11 +322,25 @@ _PAN_NO = rf"\d+(?=\s|$|{_SEP})"
 _SKIP_PANS_RE = re.compile(rf"\s*판\s*({_PAN_NO}(?:\s*{_SEP}\s*(?:판\s*)?{_PAN_NO})*)")
 
 
+def _numbers(conn, iid: int) -> tuple[int, int | None]:
+    """(지금 번호, 팀으로 올리기 전 개인 번호 또는 None) — `iid` 는 어느 쪽 번호여도 된다(이슈 #20733).
+
+    올리기는 머지 요청 행과 처음 만든 때를 옛 번호에 남기므로, 판의 근거를 찾는 자리는 두 번호를 한 이슈로 본다."""
+    import teamrange          # 함수 안 — merge_queue._stale_prefix_refusal 과 같다
+    if not teamrange.joined(conn):          # 합류 안 한 콘솔은 팀 모듈을 싣지 않는다
+        return iid, None
+    import teampromote
+    now = teampromote.promoted_to(conn, iid) or iid
+    return now, teampromote.promoted_from(conn, now)
+
+
 def _landed_rows(conn, iid: int) -> list[tuple[str, str]]:
     """이 이슈의 merged 머지 요청마다 (머지 커밋 sha, 저장소 키), 최근 것부터. sha 는 `detail` 첫 토큰이다
-    (`links.merge_sha_of` 와 같은 규약). sha 꼴이 아닌 첫 토큰(옛 행의 사유 글)은 뺀다."""
+    (`links.merge_sha_of` 와 같은 규약). sha 꼴이 아닌 첫 토큰(옛 행의 사유 글)은 뺀다.
+    팀으로 올린 이슈면 옛 번호의 행도 이 이슈의 것이다(`_numbers`)."""
     out = []
-    for r in reversed(tracker.merge_reqs_for(conn, iid)):
+    rows = [r for n in _numbers(conn, iid) if n is not None for r in tracker.merge_reqs_for(conn, n)]
+    for r in sorted(rows, key=lambda r: r["id"], reverse=True):
         if r.get("state") != "merged":
             continue
         first = (r.get("detail") or "").partition(" ")[0]
@@ -479,16 +493,21 @@ def split_carrier(conn, iid: int, k: int, sha: str) -> int:
 
     근거는 둘이 함께 서야 한다 — ① 이 이슈의 「[판 나눔] 판 k」 결정에 사람이 「나눈다」로 답했다(`check_skip` 과 같은
     잣대) ② 이 이슈 로그에 그 결정 주소에서 나눈 이슈로 가는 처리 줄이 있고, 그 이슈는 이 이슈가 아니며 결정보다 뒤에
-    만들어졌다(먼저 있던 아무 이슈를 끌어오지 못한다). 받는 sha 는 그 이슈 자신의 착지 머지 sha 뿐이다."""
+    만들어졌다(먼저 있던 아무 이슈를 끌어오지 못한다). 받는 sha 는 그 이슈 자신의 착지 머지 sha 뿐이다.
+    팀으로 올린 이슈는 두 번호가 한 이슈다(`_numbers`) — 결정 주소도 어느 번호든 되고, 만든 때는 옛 번호의 것으로 잰다
+    (새 행의 만든 때는 올린 때라, 그것으로 재면 먼저 있던 이슈가 올리기로 새것이 된다)."""
     if len((sha or "").strip()) < 7:
         return 0
+    now, old = _numbers(conn, iid)
     for addr, other in split_links(conn, iid):
-        if other == iid:
+        other_now, other_old = _numbers(conn, other)
+        if other_now == now:
             continue
-        row, why = _pan_decision(conn, iid, k, addr, SPLIT_TAG, SPLIT_YES, "판 나눔")
+        asked = old if old is not None and addr.startswith(f"{old}.") else iid
+        row, why = _pan_decision(conn, asked, k, addr, SPLIT_TAG, SPLIT_YES, "판 나눔")
         if why:
             continue
-        orow = tracker.get(conn, other)
+        orow = tracker.get(conn, other_now if other_old is None else other_old)
         if orow is None or (orow["created"] or "")[:19] < (row["created"] or "")[:19]:
             continue
         if any(sha_matches(sha, s) for s in landed_shas(conn, other)):

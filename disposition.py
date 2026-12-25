@@ -21,11 +21,13 @@ import sys
 
 import config
 import defaults
+import driver
 import notify
 import recheck
 import repo_state
 import repos
 import requirement
+import secretary_ledger
 import tracker
 
 # 처분 셋 — 효과 줄·요약·표본 대조가 이 글자로 센다. 이슈 조정자의 「자가 승인」(판 3)은 효과 줄에만 쓴다.
@@ -52,7 +54,7 @@ SRC_KIND = "dispose"
 # 되돌림 줄은 사람 손(`web`)일 때만 센다(`release_by_hand` 가 `by_hand()` 일 때만 쓴다).
 BATCH_SRC = "batch"
 # 거절 사유 키 — `check` 가 돌려주는 키(판 3 이 「계획 승인」을 더한다). 요약이 거절 줄을 이 글자로 가른다.
-REFUSE_KEYS = ("꺼짐", "발견처", "신원", "상한", "위험", "크기", "머지 큐", "같은 일", "계획 승인")
+REFUSE_KEYS = ("꺼짐", "발견처", "신원", "상한", "위험", "크기", "머지 큐", "같은 일", "계획 승인", "팀")
 # 세션 자체 결정(`decisions.record_self_decision`)의 제목 머리 — 닫기 게이트(`tracker.unregistered_register_answers`)가
 # 이 머리를 `REGISTER_ASK_RE` 로 알아보고, 고른 보기가 「등록만」·「이 판에서 이어서」면 처리 줄을 요구한다(「기록만」은
 # 요구하지 않는다). 보기 머리 셋은 고르지 않은 보기(보기 2·3)로도 그대로 쓴다.
@@ -264,6 +266,9 @@ def check(conn, kind, origin, fields, sid, *, agents, now=None):
     if kind == "등록만":
         hit = conn.execute("SELECT id FROM issue_task WHERE title=? AND state<>'done' ORDER BY id LIMIT 1",
                            (title,)).fetchone()
+        if hit and driver.pins() and hit["id"] not in box_bound(conn, sid):
+            # 상자는 남의 이슈를 알 수 없다 — 번호는 거절 줄(발견처 로그, 상자가 읽는다)에도 안 적는다
+            return "같은 일", "같은 제목의 열린 이슈가 이미 있다 — 새로 만들지 않는다. 필요하면 결정 카드로 묻는다"
         if hit:
             n = hit["id"]
             return "같은 일", (f"같은 제목의 열린 이슈 #{n} 이 있다 — `기록만 --covered {n}` 로 다시 불러라")
@@ -298,6 +303,70 @@ def _restore_src(prev):
         tracker.clear_src()
     else:
         tracker.set_src(*prev)
+
+
+# ── API 구동기의 상자가 여는 새 이슈(이슈 #20643) ───────────────────────
+# 상자는 등록만 한다. 만든 이슈에는 만드는 자리에서 「사람이 띄울 판」 표식과 구동기 표식을 함께 달고, `위임대기` 는 안 단다 — 그 표식은
+# 요약 뒤에 `release` 가 「사람이 띄울 판」까지 떼는 길이라 사람이 안 눌러도 뜰 수 있게 된다. 하루 상한은 위임 처분의 것을 함께 쓴다.
+
+BOX_SAME_TITLE = ("방금 같은 제목의 이슈가 만들어졌다 — 만들지 않았다. 다시 만들지 말고, 필요하면 이 이슈의 로그나 결정 카드로 남긴다")
+# 콜론이 없어도 관제소의 동작을 바꾸는 태그 — 상자가 달면 그 이슈가 조정 이슈, 조수, 기술지원 창의 대상이 된다
+BOX_RESERVED_TAGS = frozenset({tracker.COORD_TAG, tracker.OUTSIDE_TAG, *tracker.SPAWN_TAGS, secretary_ledger.TAG,
+                               secretary_ledger.TEMP_TAG, HOLD_TAG, "위임감사", "묵은정리", "기술지원", "도구잇기",
+                               tracker.PROMISE_TAG})      # 사람이 바란 일로 읽힌다(`tracker.asker_of`)
+
+
+def box_hold_tags(tags):
+    """상자가 만드는 이슈의 태그 — 「사람이 띄울 판」과 구동기 표식을 더한다. 만든 뒤에 달면 그 틈에 돈 tick 이 띄울 수 있다."""
+    return tracker.norm_tags(f"{tags or ''},{tracker.NO_LAUNCH_TAG},{tracker.DRIVER_TAG_PREFIX}{driver.pins()}")
+
+
+def box_bound(conn, sid):
+    """상자의 세션이 묶인 이슈들 — 발사·승계 행이 앞이고, 없으면 붙은 이슈다."""
+    return requirement.bound_issues(conn, sid) or [r["issue_id"] for r in tracker.issues_of_session(conn, sid)]
+
+
+def box_origin(conn, sid):
+    """새 이슈의 발견처와 하루 상한 → `(번호, 거절문)`."""
+    bound = box_bound(conn, sid) if sid else []
+    if not bound:
+        return None, "이 세션이 어느 이슈의 것인지 몰라 새 이슈를 만들지 않았다 — 사람에게 부탁한다"
+    why = _check_cap(conn, bound[0], _day())
+    return (None, f"{why} — 새 이슈를 만들지 않는다. 결정 카드로 묻는다") if why else (bound[0], "")
+
+
+def box_tags_why(conn, sid, raw):
+    """상자가 적은 태그의 거절문 — 콜론이 붙은 것은 이 세션의 저장소(`repo:<키>`)만 받는다."""
+    own = {repos.repo_key_for(conn, i) for i in box_bound(conn, sid)} - {""}
+    for t in (p.strip() for p in (raw or "").split(",")):
+        if t.startswith(repos.REPO_TAG_PREFIX) and t[len(repos.REPO_TAG_PREFIX):].strip() in own:
+            continue
+        if ":" in t:
+            return f"태그 {t!r} 는 상자에서 못 단다 — 그 태그를 빼고 본문에 적는다"
+        if t in BOX_RESERVED_TAGS:
+            return f"태그 {t!r} 는 관제소의 동작을 바꿔 상자에서 못 단다 — 그 태그를 빼고 본문에 적는다"
+    return ""
+
+
+def box_team_why(conn, sid, tags):
+    """새 이슈가 팀 서버로 올라가는데 이 세션의 이슈가 팀 것이 아니면 거절문 — 상자 안의 글을 팀으로 내보내지 않는다."""
+    import teamsync  # 함수 안 — 합류하지 않은 콘솔은 판정만 묻는다
+    if any(tracker.teamsync_for_issue(conn, i) is not None for i in box_bound(conn, sid)):
+        return ""
+    if teamsync.judge(conn, tags, [], None):
+        return "그 저장소의 새 이슈는 팀 서버로 올라가 상자에서 만들지 않는다 — 이 이슈의 로그나 결정 카드로 남긴다"
+    return ""
+
+
+def box_record(conn, origin, new, title, sid):
+    """상자의 `issue-new` 를 위임 처분 「등록만」으로 센다 — 하루 상한과 위임 처분 요약이 같은 줄을 읽는다."""
+    prev = _request_src()
+    try:
+        tracker.set_src(SRC_KIND, "등록만", sid)
+        tracker.add_log(conn, origin, f"{HEAD} 등록만 #{new} 「{title}」")
+        tracker.add_log(conn, new, f"{ORIGIN_HEAD} #{origin} 에서 상자 안 세션이 등록 — 사람이 띄운다")
+    finally:
+        _restore_src(prev)
 
 
 # ── 효과(Task 2) ───────────────────────────────────────────────────────
@@ -398,12 +467,16 @@ def act(conn, kind, origin, fields, sid, *, agents=None, now=None, bin_=""):
     if kind == "등록만":
         # 저장소 태그(이슈 #2005) — `--repo` 가 이기고, 없으면 발견처의 `repo:` 를 잇는다. 둘 다 없는데 저장소가 둘
         # 이상이면 입력 실수로 400 이다(정책 거절이 아니다 — 줄을 안 남기고, `--repo` 를 붙여 다시 부르면 된다).
-        key = f["repo"] or repos.issue_tag_repo(conn, origin)
+        # 상자는 `--repo` 를 못 준다 — 발견처에 태그가 없으면 그 세션이 뜬 저장소(`repo_key_for`)를 잇는다
+        key = f["repo"] or repos.issue_tag_repo(conn, origin) or (repos.repo_key_for(conn, origin) if driver.pins() else "")
         if key:
             repo_tag = f"{repos.REPO_TAG_PREFIX}{key}"
         elif len(config.MERGE_REPOS) >= 2:
             return 400, repos.missing_repo_refusal(
                 f"발견처 #{origin} 에 `repo:` 태그가 없어 새 이슈의 저장소를 모른다")
+    box = driver.pins() if kind == "등록만" else ""
+    if box and (why_team := box_team_why(conn, (sid or "").strip(), repo_tag)):
+        return 409, refuse(conn, kind, origin, f, "팀", why_team)
     import decisions
     bin_ = bin_ or config.CLI_BIN
     title, why = f["title"], f["why"]
@@ -415,8 +488,9 @@ def act(conn, kind, origin, fields, sid, *, agents=None, now=None, bin_=""):
         over = tuple(CHOICE_HEADS[k] for k in KINDS if k != kind)
         if kind == "등록만":
             row = tracker.get(conn, origin)
-            new = tracker.create(conn, title, body=f["body"], size=f["size"],
-                                 tags=tracker.norm_tags(f"{tracker.NO_LAUNCH_TAG},{HOLD_TAG},{repo_tag}"), owner="",
+            tags = (box_hold_tags(repo_tag) if box
+                    else tracker.norm_tags(f"{tracker.NO_LAUNCH_TAG},{HOLD_TAG},{repo_tag}"))
+            new = tracker.create(conn, title, body=f["body"], size=f["size"], tags=tags, owner="",
                                  req_id=requirement.req_of(row), inherit_req=False, from_id=origin,
                                  # 판 밖 등록은 부모를 잇지 않아 팀 승계(`teamsync.inherit`)를 못 탄다 — 담당은 원 이슈의 것(이슈 #20113),
                                  # 원 이슈가 개인이거나 담당이 비었으면 이 콘솔의 사람(이슈 #20177)
@@ -424,7 +498,8 @@ def act(conn, kind, origin, fields, sid, *, agents=None, now=None, bin_=""):
                                            or tracker.console_login(conn)))
             if not new:
                 raise RuntimeError("새 이슈를 만들지 못했다")
-            done.append(f"#{new} 생성(hold:no-launch·위임대기)")
+            held = "hold:no-launch" if box else "hold:no-launch·위임대기"
+            done.append(f"#{new} 생성({held})")
             if f["dep"] == "1":
                 reason = tracker.add_dep(conn, new, origin)
                 if reason is not None:
@@ -432,7 +507,8 @@ def act(conn, kind, origin, fields, sid, *, agents=None, now=None, bin_=""):
                 done.append(f"선행 #{origin}")
             _did, seq = decisions.record_self_decision(
                 conn, origin, title=f"{SELF_TITLE} {title}",
-                chose=f"등록만 — {repo_state.josa(f'#{new}', '을', '를')} 띄우지 않고 위임 처분 요약에 싣는다", over=over, why=why)
+                chose=(f"등록만 — {repo_state.josa(f'#{new}', '을', '를')} 띄우지 않고 "
+                       + ("사람이 띄운다" if box else "위임 처분 요약에 싣는다")), over=over, why=why)
             done.append(f"결정 {origin}.{seq}")
             tracker.add_log(conn, origin, f"{tracker.REGISTER_DONE_TAG} {origin}.{seq} → #{new} (위임 처분)")
             done.append(f"처리 줄 {origin}.{seq}")
@@ -442,6 +518,8 @@ def act(conn, kind, origin, fields, sid, *, agents=None, now=None, bin_=""):
             tracker.add_log(conn, origin, f"{HEAD} 등록만 #{new} 「{title}」")
             done.append(f"#{origin} {HEAD} 줄")
             tracker.add_log(conn, new, f"{ORIGIN_HEAD} #{origin} 에서 위임 처분으로 등록 — {why}")
+            if box:
+                return 200, f"등록만 #{new} — 띄우지 않는다(hold:no-launch). 사람이 띄운다 · 결정 {origin}.{seq}"
             return 200, (f"등록만 #{new} — 띄우지 않는다(hold:no-launch·위임대기). 다음 위임 처분 요약에 실리고 "
                          f"그다음 요약 때 풀린다 · 결정 {origin}.{seq}")
         if kind == "기록만":

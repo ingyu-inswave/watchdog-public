@@ -319,6 +319,9 @@ def test_no_new_raw_list_queries():
         # 이름을 잃는다. 정확성은 `test_sentact_view.py` 의 옮긴 글 시험이 지킨다.
         ("tools/watchdog/sentact.py", "moved_all"),
         ("tools/watchdog/sessionchat.py", "links_stamp"),
+        # 이슈 #20676 판 4 — 떴다는 답은 왔는데 회차가 안 선 띄우기. 목록이 아니라 일 행(`work`)이고, 이슈 표는 지운 이슈를 빼는 데만 본다. 뷰로 좁히면
+        # 인박스 글에서 띄우다 죽은 세션이 회차로 안 선다. 정확성은 `test_far_launch.py::test_인박스_글에서_띄우다_죽은_것도_회차로_세운다` 가 지킨다.
+        ("tools/watchdog/tracker.py", "loose_launches"),
     }
     bad = []
     for path in _leak_scan_files():
@@ -372,7 +375,7 @@ def test_live_view_readers_are_listed():
         ("batch.py", "retry_missed_wakes"),        # 그 깨우기를 못 전했을 때 다시 전하기
         ("batch.py", "notice_failed_merge_waits"), # 기다리던 머지가 실패했다고 알리기
         ("batch.py", "push_waiters"),              # push 를 기다리는 대화
-        ("batch.py", "acct_waiters"),              # 계정 여유에 막혀 맡긴 대화
+        ("batch.py", "_held_rows"),                # 계정 여유에 막히거나 다른 PC 를 기다리며 맡긴 대화
         ("decisions.py", "render_page"),           # 대화가 올린 결정 카드의 제목과 재개 표식
         ("decisions.py", "_scope_test"),           # 기록 보기가 보는 저장소의 대화 결정을 남긴다
         ("plainlist.py", "_rows"),                 # 대화 목록 — `plain_chat` 에 든 행만 조인한다

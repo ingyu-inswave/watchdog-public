@@ -11,6 +11,7 @@ cross-session-messaging 「The session's inbox socket」). 스크립트는 JSON 
 라이브 폴더를 건드리지 않게)."""
 import json
 import os
+import re
 import socket
 
 import claude_run
@@ -27,11 +28,10 @@ class RegistryError(Exception):
 
 
 class Elsewhere(RegistryError):
-    """다른 PC 의 세션이라 그 소켓에 여기서 못 닿는다(이슈 #20676). 글은 `sessguard.elsewhere_why` 이고 `pc` 가 그 PC 다."""
+    """닿지 않는 PC 의 세션이나 소켓이라 도는지도 모른다(이슈 #20676). 글은 `sessguard.away_why` 이고 `pc` 가 그 PC 다."""
 
-    def __init__(self, pc):
-        import sessguard        # 함수 안 — `_claude_lookup` 과 같다
-        super().__init__(sessguard.elsewhere_why(pc))
+    def __init__(self, pc, why):
+        super().__init__(why)
         self.pc = pc
 
 
@@ -48,30 +48,58 @@ def root():
                               or claudedirs.sub("sessions") or DEFAULT_ROOT)
 
 
+_FAR = re.compile(r"([a-z0-9][a-z0-9-]*)!(/.*)", re.S)
+
+
+def far(pc, sock):
+    """다른 PC 의 소켓을 나르는 글 `<PC>!<그 PC 의 소켓 자리>`. 이 PC(빈 글)거나 자리가 없으면 `sock` 그대로다."""
+    return f"{pc}!{sock}" if pc and sock else sock
+
+
+def split(sock):
+    """소켓 글 → `(PC, 그 PC 의 자리)`. 이 PC 의 소켓이면 PC 가 빈 글이다. 이 PC 의 자리는 절대경로라 그 안의 `!` 와 안 섞인다."""
+    m = _FAR.fullmatch(sock or "")
+    return m.groups() if m else ("", sock)
+
+
+def there(sock):
+    """그 소켓이 있나 — `os.path.exists` 의 자리에 쓴다. 다른 PC 의 것은 그 PC 가 잰 값(`sock_ok`)이고, 닿지 않는 PC 면 거짓이 아니라
+    `Elsewhere` 다. 그 PC 도 못 쟀으면 있는 쪽이다 — 넣어 보면 거기서 답한다."""
+    pc, at = split(sock)
+    if not pc:
+        return bool(at) and os.path.exists(at)
+    import sessguard            # 함수 안 — `_claude_lookup` 과 같다
+    if why := sessguard.away_why(pc):
+        raise Elsewhere(pc, why)
+    try:
+        return any(r["sock"] == at and more["sock_ok"] is not False for r, more, _job in sessguard._mirrored([pc]))
+    except sessguard.RegistryError as e:
+        raise RegistryError(str(e)) from e
+
+
 def lookup(sid):
     """sid → 행 dict 또는 None. Claude 등록부를 먼저 보고 없을 때만 그 세션의 구동기에 묻는다(이슈 #20632). 못 물었으면 RegistryError 다.
 
-    다른 PC 의 산 목록에 있거나 닿지 않는 PC 에 사는 세션(이슈 #20676)은 RegistryError 의 하위인 Elsewhere 다 — 그 소켓은 여기서 못 닿고,
-    None 을 내면 부르는 쪽이 「꺼졌다」로 읽고 같은 세션을 이 PC 에 또 띄운다."""
-    hit = _claude_lookup(sid)
-    if hit is not None:
-        return hit
-    _refuse_far(sid)
-    return _driver_lookup(sid)
+    닿는 PC 에서 도는 세션(이슈 #20676)은 `sock` 이 `far` 의 글이고 `pid` 가 0 인 행이다(소켓을 아직 안 적었으면 `sock` 이 빈 글). 닿지 않는
+    PC 의 것은 RegistryError 의 하위인 Elsewhere 다 — None 을 내면 부르는 쪽이 「꺼졌다」로 읽고 같은 세션을 또 띄운다."""
+    hit = _claude_lookup(sid) or _far_lookup(sid)
+    return _driver_lookup(sid) if hit is None else hit
 
 
-def _refuse_far(sid):
+def _far_lookup(sid):
     import sessguard            # 함수 안 — `_claude_lookup` 과 같다
     try:
         if not sid or not sessguard.has_far():
-            return
-        pc = next((more["pc"] for r, more, _job in sessguard._mirrored() if r["sid"] == sid), "")
+            return None
+        r, pc = next(((r, more["pc"]) for r, more, _job in sessguard._mirrored() if r["sid"] == sid), (None, ""))
+        # 닿는 PC 에서 끝난 세션은 정말 꺼진 것이라 지나간다. 막 뜬 세션은 아직 거울에 없을 수 있고, 그때의 이어 띄우기는 그 PC 가 거절한다(`errand._runs`)
         home = pc or sessguard.home_pc(sid=sid)
-        refuse = pc or sessguard.lost_why(home)
+        why = sessguard.away_why(pc) if pc else sessguard.lost_why(home)
     except sessguard.RegistryError as e:
         raise RegistryError(str(e)) from e
-    if refuse:                  # 닿는 PC 에서 끝난 세션은 정말 꺼진 것이라 지나간다
-        raise Elsewhere(home)
+    if why:
+        raise Elsewhere(home, why)
+    return r and {"pid": 0, "sock": far(pc, r["sock"]), "status": r["status"], "cwd": r["cwd"], "name": r["name"]}
 
 
 def _driver_lookup(sid):
@@ -128,8 +156,9 @@ def frame(text):
 
 
 def post(sock, text, *, timeout=TIMEOUT_S):
-    """소켓에 한 줄 쓴다. 답은 기다리지 않는다(세션은 응답을 쓰지 않는다 — 실측). 빈 소켓(다른 PC 의 세션)은 PeerError 다."""
-    if not sock:
+    """소켓에 한 줄 쓴다. 답은 기다리지 않는다(세션은 응답을 쓰지 않는다 — 실측). 빈 소켓과 다른 PC 의 소켓 글(`far`)은 PeerError 다 —
+    다른 PC 로는 `dispatch.post_chat` 이 부탁으로 보낸다."""
+    if not sock or split(sock)[0]:
         raise PeerError("이 PC 에 그 세션의 소켓이 없다")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)

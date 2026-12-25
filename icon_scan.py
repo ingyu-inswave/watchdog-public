@@ -51,6 +51,7 @@ def _constant_icons(nav=True):
     import console  # noqa: F401 — import 가 켠 플러그인의 메뉴를 SUBNAV 에 넣는다(아래 셋째 열)
     import issues
     import links
+    import linewords
     import merge_queue
     import merge_rows_view
     import notifications
@@ -129,6 +130,8 @@ def _constant_icons(nav=True):
             | {ic for _k, _n, ic, _t in pace.LIMIT_ACTS}
             # 수리 세션 「고치는 연장」(이슈 #20504) — 알약 표·확인 폼 인자·PC 상태 튜플이라 정규식이 못 본다(`handyman` 이 폰트에서 빠진다)
             | {merge_queue.REPAIR_ICON, pc_view.FIX_ICON}
+            # 무거운 시험 줄의 상태 아이콘(이슈 #2669) — `linewords.state`·`pc_state` 가 이름을 돌려준다
+            | set(linewords.ICONS)
             | {perf_view.ACT_ICON}              # 성능 탭 「이 화면」의 PC 칸(이슈 #20559)
             # 대화 목록 행의 상태 아이콘(이슈 #20544) — `plainlist.STATES` 튜플의 둘째 열. 상태 점인 줄은 이름이 없다.
             | {ic for _w, ic in plainlist.STATES.values() if ic}

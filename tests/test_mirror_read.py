@@ -16,6 +16,7 @@ import dispatch
 import helpers
 import launchgate
 import mirror
+import pcs
 import peersock
 import sessguard
 import sessionchat
@@ -119,7 +120,16 @@ def agents(monkeypatch):
     return mine
 
 
+def signed(conn, *names):
+    """관제소에 등록한 PC 들 — 등록에 없는 PC 는 돌아오기를 기다리지 않는다(`sessguard._kept`)."""
+    for name in names:
+        if pcs.get(conn, name) is None:
+            pcs.add(conn, {"name": name, "ssh": "me@h", "slots": 1, "jobs": "session", "session_slots": 1, "on_mode": "always", "rank": 1,
+                           "only_on_power": 0, "only_on_net": "", "wd_dir": ""}, 1_800_000_000.0)
+
+
 def issue(conn, sid="", pc="", title="일", **kw):
+    signed(conn, "w1", "w2")
     iid = tracker.create(conn, title, size="M")
     if sid:
         tracker.add_session(conn, iid, "t", claude_sid=sid, bg_id=sid[:8], pc=pc, **kw)
@@ -193,13 +203,14 @@ def test_거울이_없으면_답이_그대로이고_stat_둘로_끝난다(wd, he
 
 # ── 등록부와 산 목록 ───────────────────────────────────────────────────────
 
-def test_다른_PC_의_행은_뒤에_서고_신호와_소켓이_없다(wd, here):
+def test_다른_PC_의_행은_뒤에_서고_이_PC_의_것으로_안_읽힌다(wd, here):
     here(A)
     Pc("w1").live(far_row(B))
     mine, far = sessguard.registry_rows()
     assert list(mine) == CELLS and mine["sid"] == A
     assert far == {**dict.fromkeys(CELLS, ""), "sid": B, "bg": B[:8], "pid": 0, "status": "idle", "status_at": 5, "started_at": 3,
-                   "cwd": "/w/x", "kind": "bg", "spare": False, "name": "멀리", "pc": "w1", "lost": False, "sock_ok": True}
+                   "cwd": "/w/x", "kind": "bg", "spare": False, "name": "멀리", "sock": "w1!/tmp/far.sock", "pc": "w1",
+                   "lost": False, "sock_ok": True, "proc": {"pid": 4242, "start": "77"}}
     # 앞을 받는 부름(시작 시각을 준 것)도 다른 PC 의 행을 뺀 적이 없다
     assert [r["sid"] for r in sessguard.registry_rows(read_start=lambda pid: "100")] == [A, B]
 
@@ -250,7 +261,7 @@ def test_다른_PC_의_산_세션이_있으면_거절하고_정지를_안_보낸
     tracker.bg_launch_add(conn, A[:8], via="test")
     Pc("w1").live(far_row(A))
     v = sessguard.check_start(conn, iid)
-    assert not v.ok and "w1" in v.reason and v.live[0]["pc"] == "w1" and not v.live[0]["sock"]
+    assert not v.ok and "w1" in v.reason and v.live[0]["pc"] == "w1"
     stopped = []
     ok, why = sessguard.clear_for_launch(conn, iid, stop=lambda bg: stopped.append(bg) or (True, "stopped"))
     assert not ok and stopped == []
@@ -335,7 +346,7 @@ def test_정지는_다른_PC_에_안_가고_확인도_안_된다(wd, conn, monke
     issue(conn, A, pc="w1")
     monkeypatch.setattr(dispatch.subprocess, "run", lambda *a, **k: pytest.fail("명령을 냈다"))
     w1 = Pc("w1").live(far_row(A))
-    assert STOP(A[:8]) == (False, "이 세션은 w1 에 있다 — 여기서는 볼 수만 있다")
+    assert STOP(A[:8]) == (False, "w1 에 지금 일을 시킬 수 없다 — 다리가 이어지지 않았다")
     w1.age(60)
     ok, why = STOP(A[:8])
     assert not ok and "닿지 않는다" in why
@@ -350,7 +361,7 @@ def test_정지는_다른_PC_에_안_가고_확인도_안_된다(wd, conn, monke
 
 def test_다른_PC_의_세션에는_글을_못_넣고_꺼졌다고도_안_한다(wd, conn):
     w1 = Pc("w1").live(far_row(A))
-    with pytest.raises(peersock.RegistryError, match="w1 에 있다"):
+    with pytest.raises(peersock.RegistryError, match="다리가 이어지지 않았다"):
         peersock.lookup(A)
     w1.age(60)
     with pytest.raises(peersock.RegistryError, match="닿지 않는다"):
@@ -494,7 +505,9 @@ def test_멈춤_표식은_거울까지_읽고_풀기는_이_PC_만_한다(wd, co
     got = sessionctl.marker(A)
     assert (got["id"], got["turn"], got["offset"], got["mtime_ns"]) == (7, "turn-1", 120, os.stat(stop).st_mtime_ns)
     assert sessionctl.has_gate(A) and not sessionctl.has_gate(A, here=True) and sessionctl.marker(A, here=True) is None
-    assert sessionctl.release(conn, A) is False and sessionctl.cancel(conn, 1, A, rows=[])[0] == 409
+    with pytest.raises(sessionctl.Stuck, match="못 풀었다 — w1"):        # 다리가 없다
+        sessionctl.release(conn, A)
+    assert sessionctl.cancel(conn, 1, A, rows=[])[0] == 409
     [row] = sessguard.registry_rows()
     iid = issue(conn, A, pc="w1")
     code, said = sessionctl.stop(conn, iid, A, reg_row=row, rows=[], path=None)
@@ -991,14 +1004,14 @@ def test_조정자가_다른_PC_에_있거나_모르면_사라졌다고_안_한�
     slot = {"sid": A, "bg_id": A[:8]}
     state = lambda: coord.slot_state(slot, agents_all=lambda: [])  # noqa: E731
     w1 = Pc("w1").live(far_row(A))
-    with pytest.raises(sessguard.RegistryError, match="w1 에 있다"):
+    with pytest.raises(sessguard.RegistryError, match="w1 에 지금 일을 시킬 수 없다"):
         state()
     w1.live(age=60)
     issue(conn, A, pc="w1")
     with pytest.raises(sessguard.RegistryError, match="닿지 않는다"):
         state()
     w1.live()                       # 닿고, 거기서 끝났다 — 여기에 새 세대를 띄우지 않는다
-    with pytest.raises(sessguard.RegistryError, match="w1 에 있다"):
+    with pytest.raises(sessguard.RegistryError, match="w1 에 지금 일을 시킬 수 없다"):
         state()
     here(A, sock="/tmp/a.sock")
     assert state()[0] == "live"

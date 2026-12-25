@@ -263,6 +263,17 @@ def test_handover_releases_the_stop(conn, env, iid):
     assert sessionctl.marker(sd.SID) is None and len(env.posts) == 1
 
 
+def test_a_stop_that_could_not_be_released_is_written_in_the_issue(conn, env, iid, monkeypatch):
+    """저절로 넘긴 글이라 응답을 볼 화면이 없다(다른 PC 의 세션, 이슈 #20676). 글은 갔다."""
+    def stuck(*a):
+        raise sessionctl.Stuck(sessionctl.CANCEL_UNSURE)
+    monkeypatch.setattr(sessionctl, "release", stuck)
+    _held(env, conn, iid)
+    env.tick()
+    assert len(env.posts) == 1
+    assert any(sessionctl.CANCEL_UNSURE in r["text"] for r in tracker.logs(conn, iid))
+
+
 def test_zero_is_today(conn, env, iid):
     code, obj = env.send(conn, iid, hold=0)
     assert (code, obj) == (200, {"ok": True, "state": "sent", "mode": "socket", "mid": obj["mid"], "chat_id": obj["chat_id"]})

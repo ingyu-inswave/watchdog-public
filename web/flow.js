@@ -215,7 +215,7 @@
     if (g && h) (want === 'diag' ? f : h).appendChild(g);
     if (go && acts) {                                       /* 시트 — 밀어 둔 결정의 「답하기」는 숨은 줄로 왔다가 펴면 바닥에 선다 */
       (want === 'dfr' ? f : acts).appendChild(go);
-      go.querySelector('button').className = want === 'dfr' ? 'sd-b sd-pri' : 'sd-b sd-line';
+      go.querySelector('button,a').className = want === 'dfr' ? 'sd-b sd-pri' : 'sd-b sd-line';
     }
     if (want) b.setAttribute('data-pri', want); else b.removeAttribute('data-pri');
   }

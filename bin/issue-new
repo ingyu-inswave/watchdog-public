@@ -30,6 +30,9 @@
 있거나, `--now`·`--parent` 등록이거나, 붙은 이슈를 못 읽었으면(관제소 불통) 내지 않는다. 안내일 뿐이라
 종료코드를 바꾸지 않는다. stdout 1행 형식은 어느 쪽에서도 그대로다.
 
+**API 구동기의 상자 안**(`WATCHDOG_DRIVER=api`, 이슈 #20643)에서는 등록만 한다. `--now`·`--attach`·`--parent`·
+`--owner`·`--dep`·`--model`·`--effort`·`--project`·`--src-mid` 는 등록 전에 거절하고, 만든 이슈는 사람이 띄운다.
+
 `issue-followup` 과 갈린다: 저건 **부모 이슈의 후속**을 다는 길이라 부모
 번호가 필요하고 계보·태그를 승계하며 자동 이어발사까지 탄다. 무인 배치가
 밤중에 처음 발견한 실패에는 부모가 없다 — 그걸 후속으로 달면 계보가
@@ -574,6 +577,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _ADDED_RE = re.compile(r"[?&]added=(\d+)")
+# API 구동기의 상자 안에서는 새 주소 대신 번호만 적힌 글이 온다(이슈 #20643)
+_ADDED_BODY_RE = re.compile(r"\Aadded=(\d+)\s*\Z")
+
+
+def box_refusal(now, attach, parent, owner, deps, model, effort, projects, src_mid):
+    """상자에서 못 쓰는 옵션의 거절문, 없으면 ''. 상자는 등록만 하고, 등록 뒤에 따로 부르는 붙이기·담당·선행·발사 옵션은 중계가
+    거절하므로 등록 전에 말한다."""
+    for on, opt, why in ((now, "--now", "띄우는 것은 사람이다"), (attach, "--attach", "새 이슈는 이 세션이 맡지 않는다"),
+                         (parent is not None, "--parent", "본문에 관계를 적는다"), (owner, "--owner", "담당은 사람이 정한다"),
+                         (deps, "--dep", "선행은 본문에 적는다"), (model or effort, "--model·--effort", "발사 옵션은 사람이 정한다"),
+                         (projects, "--project", "프로젝트는 사람이 묶는다"), (src_mid, "--src-mid", "상자에는 사람 글 번호가 없다")):
+        if on:
+            return f"{opt} 는 상자에서 못 쓴다 — {why}. 그 옵션을 빼고 등록만 한다"
+    return ""
 
 
 def _apply_owner_dep(iid, owner, deps, src=None):
@@ -772,7 +789,9 @@ def main(argv):
         err = now_error(size, owner, deps, parent)
     if err:
         sys.exit(f"{err}\n{USAGE}")
-    why = repo_error(repo) or repo_tag_conflict(tags, repo)
+    box = os.environ.get("WATCHDOG_DRIVER") == "api"
+    why = (box_refusal(now, attach, parent, owner, deps, model, effort, projects, src_mid) if box else "")
+    why = why or repo_error(repo) or repo_tag_conflict(tags, repo)
     if why:
         sys.exit(why)
     tags = with_repo_tag(tags, repo)
@@ -805,6 +824,9 @@ def main(argv):
         with cli_request("issue-new", "/issues/new", data=data, method="POST", timeout=30,
                          opener=_NoRedirect, resolved=src, src_mid=src_mid) as resp:
             loc = resp.headers.get("Location", "")
+            if not loc and box:
+                made = _ADDED_BODY_RE.match(resp.read(64).decode("utf-8", "replace"))
+                loc = f"?added={made.group(1)}" if made else ""
     except urllib.error.HTTPError as e:
         if e.code in (301, 302, 303, 307, 308):
             loc = e.headers.get("Location", "")
@@ -840,6 +862,9 @@ def main(argv):
         # 이 세션이 맡은 일이다 — 띄우는 명령을 권하면 같은 이슈에 둘째 세션이 뜬다.
         return
     # 띄우는 길은 stderr 로만 알린다 — stdout 1행(`#<번호> <URL>`)을 그대로 읽는 호출자가 있다(이슈 #1284).
+    if box:
+        print("띄우지 않았다 — 사람이 관제소에서 띄운다", file=sys.stderr)
+        return
     print(f"띄우려면: {_launch_cmd(iid)}", file=sys.stderr)
     hint = dep_launch_hint(deps, tags, owner)
     if hint:

@@ -309,6 +309,7 @@ PLAIN = frozenset((
     "search.find.merge",
     "search.find.settings",
     "search.find.todos",
+    "secret.keep",
     "sessions.cost_view",
     "share.often",
     "share.recent",

@@ -455,7 +455,10 @@
   function didOf(a){ return a.getAttribute('data-did'); }
   function parked(a){ return a.getAttribute('data-parked') === '1'; }
   function todos(){ return arts().filter(todo); }
-  function mains(){ return todos().filter(function(a){ return !parked(a); }); }
+  /* 비밀값 카드(이슈 #20726) — 여기서 답하지 않고 값 넣는 화면으로 간다. 남은 결정으로는 세지만 고르는 수·「다음」·「보낼 답」에는 들지 않는다 */
+  function secret(a){ return !!a && a.getAttribute('data-kind') === 'secret'; }
+  function onSecret(){ var a = cur(); return secret(a) && isOpen(a); }
+  function mains(){ return todos().filter(function(a){ return !parked(a) && !secret(a); }); }
   /* 여럿인가(이슈 #20056 판단 7) — 밀어 두지 않은 남은 결정이 둘 이상. 하나면 지금까지처럼 그 장에서 바로 보낸다 */
   function multi(){ return mains().length > 1; }
   function filled(a){ return Object.keys(st(didOf(a)).fill).length > 0; }
@@ -465,7 +468,7 @@
   /* 이 장의 단추가 「다음」인가 — 여럿이 아니면 밀어 둔 결정은 그 장에서 바로 보낸다(판단 21) */
   function gated(a){ return !!a && rv() && (multi() || !parked(a)); }
   /* 하나짜리 — 기본값을 미리 골라 둘 장(서버 `decision_panel.models` 와 같은 규칙) */
-  function solo(){ var m = mains(), t = m.length ? m : todos(); return t.length === 1 ? t[0] : null; }
+  function solo(){ var m = mains(), z = todos(), t = m.length || z.some(function(a){ return secret(a) && !parked(a); }) ? m : z.filter(function(a){ return !secret(a); }); return t.length === 1 ? t[0] : null; }
   /* 미리 고르기를 지금 남은 수에 맞춘다(판단 8, 문항 4) — 사람이 손대지 않은 장(`sel` 이 없다)만: 하나뿐이고 제안이 기본값이면 켜고, 다시
      여럿이 되면 비운다. 그래서 「골랐다」는 수에 기계가 고른 답이 들지 않는다 */
   function preset(){
@@ -485,7 +488,7 @@
     return out;
   }
   /* 골랐나 — 보기를 다 골랐거나 글·파일이 있다. 그림 상한을 넘은 결정은 보낼 수 없어 안 고른 것으로 센다(문항 22) */
-  function chosen(a){ var k = look(a); return !over(k.d) && (k.draft || complete(k.s)); }
+  function chosen(a){ if (secret(a)) return false; var k = look(a); return !over(k.d) && (k.draft || complete(k.s)); }
   /* 「보낼 답」에서 나갈 장들 — 여럿이면 골라 둔 밀어 둔 결정도 같이(판단 21), 하나면 그 하나 */
   function outgo(){ return (multi() ? todos() : mains()).filter(chosen); }
   function saveText(){ if (rev || !open) return; var ta = $('[data-dc-text]'), d = curDid ? st(curDid) : null; if (ta && d && !d.done) d.text = ta.value; }      /* 접힌 채 새로 실린 카드의 글 칸은 아직 안 채운 것이다 — 읽으면 초안의 글을 지운다 */
@@ -575,10 +578,10 @@
   /* 머리 — 넘길 장이 있거나 일괄 단추가 섰을 때만 한 줄(이슈 #20562 판단 5). 남은 수와 세션 낱말(`leftWord`)은 접기 줄과 장 맨 아래 줄이 말한다 */
   var leftWord = '';
   function head(){
-    var all = arts(), a = cur(), i = all.indexOf(a), n = all.length, left = todos().length, done = n - left, m = mains().length;
+    var all = arts(), a = cur(), i = all.indexOf(a), n = all.length, left = todos().length, done = n - left, z = todos().filter(parked).length;
     var one = rv(), nav = n > 1 || rev, h = $('.dc-head');
     txt('.dc-i', i + 1); txt('.dc-n', n); txt('.dc-pg .dc-done', done);
-    leftWord = '남은 ' + left + '건 · ' + wordOf(flag('live'), flag('wait'), m ? left - m : 0);
+    leftWord = '남은 ' + left + '건 · ' + wordOf(flag('live'), flag('wait'), z < left ? z : 0);
     $$('.dc-foot .dc-w').forEach(function(el){ if (el.textContent !== leftWord) el.textContent = leftWord; });
     card.setAttribute('aria-label', '결정 카드 — 남은 ' + left + '건');
     hide('.dc-pg .done', !done || one);
@@ -700,6 +703,8 @@
     footLock();
     hide('[data-dc-qnote]', !(qnote && cqUp));
     card.classList.remove('ready');
+    /* 비밀값 장에는 쓸 칸이 없다. 대화 작성 줄도 보통 장처럼 숨는다 — 바로 밑에 서 있으면 사람이 거기에 값을 친다. 물으려면 접는다 */
+    var sec = !rev && onSecret();
     if (rev) { paintRev(); return; }
     var counts = rv() && (multi() || many);          /* 접기 줄 왼쪽이 고른 수다 */
     if (sum) { sum.hidden = !counts; if (counts) sumPaint(sum); }
@@ -711,6 +716,14 @@
       var dg = a ? D[a.getAttribute('data-did')] : null, gone = !!(dg && dg.gone);
       setHtml($('[data-dc-msg]'), gone ? msgHtml('warn', icon('info'), GONE) : '');
       nowPaint(null, true);
+      return;
+    }
+    if (sec) {
+      setHtml($('[data-dc-msg]'), wmsg ? msgHtml('bad', icon('warning'), wmsg) : '');
+      keptLine(0);
+      hide('.dc-row,[data-dc-tray],[data-dc-seg],[data-dc-grace]', true);
+      drawer(false);
+      nowPaint(null);
       return;
     }
     var k = look(a), d = k.d, m = k.m, addr = m.addr, n = d.imgs.length;
@@ -845,6 +858,7 @@
   }
   function stayHtml(a, k){
     var ov = over(k.d);
+    if (secret(a)) return '<span class="a">' + (parked(a) ? '밀어 둔 결정 — 그대로 둔다' : '값 넣는 화면에서 넣는다') + '</span>';
     if (parked(a) && !(multi() && (ov || k.s.picked))) return '<span class="a">밀어 둔 결정 — 그대로 둔다</span>';
     if (ov) return badLine(ov);
     return '<span class="a">' + (k.s.picked ? '물음 ' + k.s.n + '개 중 ' + k.s.picked + '개만 골랐다' : k.s.prop ? '아직 안 골랐다' : '아직 안 골랐다 — 세션 제안이 없다') + '</span>';
@@ -1047,6 +1061,9 @@
         if (act.hasAttribute(k)) foc = '[' + k + (act.getAttribute(k) ? '="' + act.getAttribute(k) + '"' : '') + ']';
       });
       if (o && n) o.parentNode.replaceChild(n, o);
+      /* 비밀값 장뿐이던 카드의 답 칸에는 글 칸이 없다 — 글로 답할 결정이 새로 왔으면 답 칸도 새것으로(잃을 글과 파일이 없다) */
+      var na = nc.querySelector('.dc-ans');
+      if (na && !ans.querySelector('[data-dc-text]') && na.querySelector('[data-dc-text]')) ans.parentNode.replaceChild(na, ans);
       if (twin) {
         var at = false;
         [].slice.call(box.children).forEach(function(x){ if (x !== keep) box.removeChild(x); });
@@ -1330,6 +1347,9 @@
       if (had && a) { a.tabIndex = -1; a.focus({preventScroll: true}); }
       return;
     }
+    /* 여기서 답할 것은 다 나갔고 비밀값 장이 남았다 — 하나짜리를 답했을 때(`step`)처럼 그 장을 보인다 */
+    a = todos().filter(function(x){ return secret(x) && !parked(x); })[0];
+    if (a) { show(didOf(a)); band(); if (had) { a.tabIndex = -1; a.focus({preventScroll: true}); } return; }
     fold(false);
     redraw();
     if (had) outs.focus({preventScroll: true});
@@ -1341,7 +1361,7 @@
   function next(){
     var all = arts(), i = all.indexOf(cur()), to = null;
     saveText();
-    if (!ret) to = all.slice(i + 1).filter(function(a){ return todo(a) && !parked(a); })[0];
+    if (!ret) to = all.slice(i + 1).filter(function(a){ return todo(a) && !parked(a) && !secret(a); })[0];
     if (to) show(didOf(to)); else review();
   }
   function tapNext(){ if (Date.now() - lastGo < againMs()) return; lastGo = Date.now(); next(); }
@@ -1425,7 +1445,7 @@
   /* ── 파일 더하기(판단 22) ── 그림이든 아니든 받는다(이슈 #20600). 미리보기 주소는 그림만 */
   function add(list){
     var a = cur();
-    if (!isOpen(a)) return;
+    if (!isOpen(a) || secret(a)) return;
     var d = st(curDid);
     if (busy(d)) return;
     [].forEach.call(list || [], function(f){
@@ -1451,7 +1471,7 @@
   function token(){ var t = card ? card.querySelector('input[name=token]') : null; return t ? t.value : ''; }
   function send(){
     var a = cur();
-    if (!isOpen(a) || gated(a)) return;            /* 여럿이면 「보낼 답」에서만 나간다 */
+    if (!isOpen(a) || secret(a) || gated(a)) return;            /* 여럿이면 「보낼 답」에서만 나간다 */
     var k = look(a), d = k.d;
     if (d.done || busy(d) || k.L.off || Date.now() - lastGo < againMs()) return;      /* 받아진 결정은 다시 보내지 않는다(Ctrl+Enter 도 여기로 온다) */
     if (over(d)) { toLimit(); return; }            /* 상한을 넘은 결정은 보내지 않는다(판단 23) */
@@ -1976,6 +1996,11 @@
   function covered(t){ return !!(window.wdHere && window.wdHere.isOpen()) && !(card && card.contains(t)); }
   document.addEventListener('keydown', function(e){
     if (!open || !card || e.isComposing || covered(e.target)) return;
+    /* 비밀값 장에서는 대화 작성 줄이 함께 서 있다 — 거기서 누른 키는 대화 것이다. 카드에서는 Ctrl+Enter 가 보낼 것이 없다 */
+    if (onSecret()) {
+      if (!card.contains(e.target) && e.target !== document.body) return;
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); return; }
+    }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target && e.target.matches) {
       var many = rev || gated(cur());
       if (e.target.matches('[data-dc-text]') || (many && (card.contains(e.target) || e.target === document.body) && !document.querySelector('dialog[open]'))) {
@@ -2055,7 +2080,7 @@
     var dt = e.dataTransfer, t = e.target;
     if (!dt || !dt.types || [].indexOf.call(dt.types, 'Files') < 0) return '';
     if (!open || !card || !t || !card.contains(t)) return '';
-    return isOpen(cur()) && !busy(st(curDid)) ? 'add' : 'eat';
+    return isOpen(cur()) && !secret(cur()) && !busy(st(curDid)) ? 'add' : 'eat';
   }
   function dropMark(on){ if (card && card.classList) card.classList.toggle('dc-drop', !!on); }
   document.addEventListener('dragover', function(e){

@@ -363,6 +363,7 @@ def poll(conn, rid, *, start=0, sig=None, layout=None, live=False, now=None, tex
                    "open": _default_open(kind, s, view)}
              for key, kind, s in _blocks(view)}
     b = view["band"]
+    merge_band.attach_spot(conn, [b], merge_band.line_reader(conn, now))   # 시험 줄에서 기다리면 머리 띠는 줄의 말(이슈 #2669)
     if texts_out is not None:
         for p in chunk["parts"]:
             texts_out[p["key"]] = texts_out.get(p["key"], "") + p["text"]

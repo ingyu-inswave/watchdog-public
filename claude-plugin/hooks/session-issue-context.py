@@ -131,14 +131,17 @@ def linked_output():
     return p.stdout or ""
 
 
-GATE_VERSION = "1"
+GATE_VERSION = "1"                # 인자가 없을 때 — 배포 앞에 뜬 세션은 제 옛 `hooks.json` 대로 인자 없이 부른다
 
 
-def write_cap():
+def write_cap(argv=()):
     """멈춤 문 판 번호를 `<session-ctl>/<sid>/cap` 에 쓴다(이슈 #2112 판 2, 설계 5.7·결정 42).
 
     관제소는 이 파일이 있으면 이 세션에 멈춤 문(`session-stop-gate.sh`)이 있다고 본다. 관제소 없는 머신
-    (`wdtree.tree()` 빈 값)엔 디렉터리를 만들지 않는다. 실패는 삼킨다 — 출력도 없다."""
+    (`wdtree.tree()` 빈 값)엔 디렉터리를 만들지 않는다. 실패는 삼킨다 — 출력도 없다.
+
+    번호는 `hooks.json` 의 명령이 인자로 준다: 1 멈춤, 2 멈춤과 작업 허가(이슈 #20676). 2 는 문의 시한이 사흘이라 기다릴 수 있다는
+    말이라 시한과 같은 파일에서 와야 한다 — 여기 적으면 시한 5초로 뜬 세션도 압축 뒤에 2 를 적는다."""
     sid = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
     if not sid or not wdtree.tree():
         return
@@ -147,7 +150,7 @@ def write_cap():
         d = os.path.join(root, sid)
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "cap"), "w", encoding="utf-8") as f:
-            f.write(GATE_VERSION + "\n")
+            f.write((argv[0] if argv and re.fullmatch(r"[0-9]{1,4}", argv[0]) else GATE_VERSION) + "\n")
     except OSError:
         pass
 
@@ -163,7 +166,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        write_cap()
+        write_cap(sys.argv[1:])
     except Exception:                                       # noqa: BLE001
         pass
     try:

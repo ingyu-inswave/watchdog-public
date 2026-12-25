@@ -7,6 +7,9 @@
     FAIL    모델 서버가 거절한 턴
     SUB …   하위 일꾼을 띄운다. 뒤의 글이 일꾼의 글이다(`SUB ASK` 면 일꾼이 권한을 묻는다)
     JOB 3   명령을 뒤로 보내고 답한다. 3초 뒤 끝나면 `job` 목록에서 빠지고 스스로 턴을 연다
+    QUIZ    사람에게 묻는 말로 답한다. 사람 글이 아닌 것을 받은 뒤에는 묻지 않는다
+    NAG     무엇을 받든 다음 사람 글이 올 때까지 묻는 말로 답한다
+    TOK 500 그 부름의 토큰이 500개다
     AMP     `cmd &` 처럼 명령을 떼어 놓고 답한다. 목록에 없다
     그 밖   「끝났다」
 
@@ -57,6 +60,7 @@ class FakeOc:
         self.root, self.word, self.slow_s = str(root), word, slow_s
         os.makedirs(self.root, exist_ok=True)
         self.lock = threading.RLock()
+        self.sizes = {}            # 메시지 id → 그 답의 토큰(TOK)
         self.dead = False
         self.asked = {}            # 요청 id → {"req", "ev", "answer"}
         self.runs = {}             # 도는 세션 → 끊으라는 신호
@@ -163,15 +167,15 @@ class FakeOc:
             self.sessions[info["id"]] = s
         return info
 
-    def put(self, sid, kind, payload, delivery):
-        """줄에 넣고, 쉬는 세션이면 돌린다."""
+    def put(self, sid, kind, payload, delivery, resume=True):
+        """줄에 넣고, 쉬는 세션이면 돌린다. `resume` 이 거짓이면 줄에만 세운다."""
         with self.lock:
             s = self.get(sid)
             item = {"id": self.new_id("msg", s), "sessionID": sid, "time": {"created": self.now()}, "type": kind, "payload": payload,
                     "delivery": delivery}
             with self.edit(s):
                 s["inbox"].append(item)
-            if sid not in self.runs:
+            if resume and sid not in self.runs:
                 self.runs[sid] = threading.Event()
                 threading.Thread(target=self.run, args=(s, self.runs[sid]), daemon=True).start()
             return item
@@ -284,9 +288,12 @@ class FakeOc:
                 break
             called = called or m["type"] == "assistant"
         words = set(re.findall(r"[A-Z]+", text))
+        nag = "NAG" in next((x["text"] for x in reversed(s["messages"]) if x["type"] == "user"), "")
         with self.edit(s):
             m = self.add(s, "assistant", agent="build", model={k: v for k, v in (s["info"].get("model") or {"id": "ds", "providerID": "wd"}).items()
                                                               if k in ("id", "providerID")}, content=[])
+        if tok := re.search(r"TOK (\d+)", text):
+            self.sizes[m["id"]] = int(tok[1])
         if "FAIL" in words:
             err = {"type": "provider.invalid-request", "message": "bad model", "status": 400, "response": {"body": "{}"}}
             with self.edit(s):
@@ -304,7 +311,7 @@ class FakeOc:
             m["content"].append({"type": "text", "text": "반쯤 " if "SLOW" in words else ""})
         self.rest(s, m, ev, self.slow_s if "SLOW" in words and not called else STEP_S)
         with self.edit(s):
-            m["content"][0]["text"] += "끝났다"
+            m["content"][0]["text"] += "어느 쪽으로 할까요?" if nag or "QUIZ" in words else "끝났다"
             self.finish(m, "stop")
         return False
 
@@ -407,7 +414,9 @@ class FakeOc:
         t = m["time"]
         t.setdefault("streamed", self.now())
         t["completed"] = self.now()
-        m.update(finish=how, rawFinish=how.replace("-", "_"), cost=0.001, tokens=_tokens(1000, 20))
+        n = self.sizes.get(m["id"])
+        m.update(finish=how, rawFinish=how.replace("-", "_"), cost=0.001, tokens=_tokens(1000, 20) if n is None else
+                 {**_tokens(0, 20), "input": n - 20})
 
     def close(self, m, *, error, tool):
         """끊긴 답을 닫는다. 다 안 돈 도구는 `tool` 의 오류로 끝난다."""
@@ -528,6 +537,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not isinstance(body.get("text"), str):
                     raise _Refused(400, "InvalidRequestError", 'Missing key\n  at ["text"]', kind="Payload")
                 return {"data": oc.put(sid, "user", {"text": body["text"]}, body.get("delivery") or "steer")}
+            case ["POST", "session", sid, "synthetic"]:
+                if not isinstance(body.get("text"), str):
+                    raise _Refused(400, "InvalidRequestError", 'Missing key\n  at ["text"]', kind="Payload")
+                return {"data": oc.put(sid, "synthetic", {k: body[k] for k in ("metadata", "text", "description") if k in body},
+                                       body.get("delivery") or "steer", body.get("resume") is not False)}
             case ["POST", "session", sid, "interrupt"]:
                 return {"interrupted": oc.interrupt(sid)}
             case ["GET", "session", sid, "message"]:

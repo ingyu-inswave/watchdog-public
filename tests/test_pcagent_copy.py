@@ -528,10 +528,10 @@ def test_copy_tidy_skips_a_symlinked_day_and_goes_on_after_a_failure(tmp_path, c
 # ── 판 ───────────────────────────────────────────────────────────────────
 
 def test_versions(pc):
-    assert pc.ask("version")["version"] == pcagent.AGENT_VERSION == 9 and pcs.COPY_AGENT_MIN == 6 and pcs.AGENT_MIN == 4
+    assert pc.ask("version")["version"] == pcagent.AGENT_VERSION == 10 and pcs.COPY_AGENT_MIN == 6 and pcs.AGENT_MIN == 4
     for verb in ("copy-begin", "copy-rsync", "copy-keep", "copy-put", "copy-done", "copy-tidy"):
         assert "    " + verb in pcagent.__doc__
-    pc.patch_agent("AGENT_VERSION = 9", "AGENT_VERSION = 5")
+    pc.patch_agent("AGENT_VERSION = 10", "AGENT_VERSION = 5")
     assert pc.ask("version")["version"] == 5
 
 

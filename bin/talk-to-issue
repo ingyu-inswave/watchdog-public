@@ -9,6 +9,9 @@
 바꾸고 나면 합격선, 리포트, 머지, 닫기 절차를 찍는다. 그 대화의 세션이 불렀으면 그 글이 곧 안내이고 관제소가 따로 알리지 않는다.
 이미 이슈가 된 대화면(사람이 「이슈로 바꾸기」를 먼저 눌렀다) 제목과 본문만 고친다. 여러 번 불러도 된다.
 
+작업자 PC 에서는 안내를 자리표시 그대로 받아 그 PC 의 명령 자리로 채운다(이슈 #20676). 이것을 안 청하는 옛 판의 명령은 관제소 PC 의
+자리로 채운 글을 받는다 — 두 PC 의 자리가 다르면 적힌 명령이 「그런 파일이 없다」로 진다.
+
 토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`(폼 필드), 주소는 `WATCHDOG_OPS`(기본값 config.OPS_SVC_BASE) —
 issue-promote-ask 와 같은 관례다."""
 import json
@@ -17,6 +20,8 @@ import sys
 import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import owner  # noqa: E402
+import prompt_pieces  # noqa: E402
 from config import cli_request, cli_token, cli_wants_help  # noqa: E402
 
 USAGE = 'usage: talk-to-issue <대화번호> "<제목>" [--body-file <파일>]'
@@ -62,12 +67,16 @@ def main(argv):
         print("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)", file=sys.stderr)
         return 1
     base = base.rstrip("/")
+    far = owner.worker()
     try:
         with cli_request("talk-to-issue", f"/talk/{n}/promote",
-                         data={"token": token, "cli": "1", "title": title, "body": body}, method="POST",
+                         data={"token": token, "cli": "1", "title": title, "body": body, **({"raw": "1"} if far else {})}, method="POST",
                          timeout=60, resolved=(token, base)) as resp:
             obj = json.loads(resp.read().decode("utf-8", "replace"))
-        print(f"issue #{n} {obj.get('title', title)}\n\n{obj.get('text', '')}".strip())
+        text = obj.get("text", "")
+        if far:
+            text = prompt_pieces.fill_machine(text)
+        print(f"issue #{n} {obj.get('title', title)}\n\n{text}".strip())
         return 0
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", "replace").strip()

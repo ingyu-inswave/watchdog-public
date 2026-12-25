@@ -28,7 +28,10 @@
 
 발송처는 env `WATCHDOG_NOTIFY_SINKS`, site.toml `notify.sinks`, discord 순으로 정한다.
 
-**종료 코드는 항상 0 이다.** 알림이 실패해도 세션이 막히면 안 된다 — 인자가 틀렸을
+**작업자 PC(이슈 #20676)에서는 폴백이 없다** — 그 PC 의 발송처와 원장은 관제소의 것이 아니라서, 닿지 못했으면 그 말을 stderr 에 남기고 1 로
+끝난다. 알림이 안 간 것을 세션이 알아야 한다.
+
+**그 밖의 종료 코드는 항상 0 이다.** 알림이 실패해도 세션이 막히면 안 된다 — 인자가 틀렸을
 때와 발송이 실패했을 때 모두 stderr 에 한 줄만 남기고 0 으로 끝난다.
 
 **`--test` 만 예외다**(이슈 #1108) — 고정 제목의 시험 알림 1건을 게이트(조용시간·음소거·
@@ -80,6 +83,10 @@ def main(argv):
         from config import cli_token
         src = cli_token()
         if not src[0] or not _post_console(a, src):
+            import owner
+            if owner.worker():
+                print(f"[notify] 알리지 못했다 — 관제소에 닿지 못했다: {a.why if src[0] else '토큰이 없다'}", file=sys.stderr)
+                return 1
             _emit_local(a)
     except Exception as e:  # noqa: BLE001 — 알림 실패가 세션을 막으면 안 된다
         print(f"[notify] 알리지 못했다: {e}", file=sys.stderr)
@@ -115,7 +122,8 @@ def _post_console(a, src=None):
             msg = raw[:300]
         print(f"[notify] 관제소가 거절했다({e.code}): {msg}", file=sys.stderr)
         return True
-    except urllib.error.URLError:  # 보내기 전 — 콘솔에 닿지 못했다
+    except urllib.error.URLError as e:  # 보내기 전 — 콘솔에 닿지 못했다
+        a.why = str(e.reason)
         return False
     except OSError as e:  # 보낸 뒤 — 응답을 못 받았다(전달 여부 모름)
         print(f"[notify] 관제소 응답 없음(전달 여부 모름): {e}", file=sys.stderr)

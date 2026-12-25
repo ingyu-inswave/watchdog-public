@@ -2195,9 +2195,9 @@ def test_render_page_subtitle_counts_approved_backlog(conn):
         rid = tracker.merge_req_create(conn, iid, f"f{i}", "초록")
         tracker.merge_req_mark(conn, rid, "approved", "")
     html = merge_queue.render_page("tok")
-    # 머리 부제는 걷었다(이슈 #2413 판단 2) — 백로그 수는 「도는 중 · 차례」 절 머리와 줄 행 「차례 N」이 말한다
+    # 머리 부제는 걷었다(이슈 #2413 판단 2) — 백로그 수는 「도는 중 · 차례」 절 머리와 줄 행 「대기 N」이 말한다
     assert "도는 중 0 · 차례 3 · " in html
-    assert '<span class="mq-tm num">차례 3</span>' in html
+    assert '<span class="mq-tm num">대기 3</span>' in html
 
 
 def test_render_page_auto_card_reflects_setting_both_ways(conn):
