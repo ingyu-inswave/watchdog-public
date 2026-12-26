@@ -315,7 +315,13 @@ def fed():
 
 
 def gone(pid):
-    return wait(lambda: pcagent._who(pid) is None or "zombie" in open(f"/proc/{pid}/status").read())
+    def ended():
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                return "zombie" in f.read()
+        except (FileNotFoundError, ProcessLookupError):     # 여는 사이에 거둬졌다
+            return True
+    return wait(ended)
 
 
 def rss(pid):

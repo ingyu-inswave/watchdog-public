@@ -64,6 +64,13 @@ class Link:
             json.dump({"name": self.pc, "state": pclink.LINKED, "errand": {"up": up, "why": why}}, f)
 
 
+def posted(name):
+    """저장소가 없는 작업자의 거울 — 진짜 작업자처럼 워크트리 목록(`feeder.Trees`)을 올린다. 안 올린 PC 의 이슈는 「단계 모름」이다."""
+    pc = Pc(name)
+    pc.put(mirror.TREES, json.dumps({"repos": {}, "lost": {}}))
+    return pc
+
+
 class Scene:
     """한 관제소의 이슈와 세션 — `far()` 를 부르기 전에는 다른 PC 가 없다."""
 
@@ -98,7 +105,7 @@ class Scene:
 
     def far(self):
         """w1 에 이슈 세션과 이슈 없는 세션, 190초째 닿지 않는 w2 에 이슈 세션."""
-        w1, w2 = Pc("w1"), Pc("w2")
+        w1, w2 = posted("w1"), posted("w2")
         w1.record(NEAR, record(NEAR))
         w1.record(FREE, record(FREE))
         w2.record(LOST, record(LOST))
@@ -299,6 +306,15 @@ def test_끝난_세션의_대화는_뜰_PC_의_길이_바뀌면_도장이_바뀐
     assert first[1] == "" and shut[1] == "away" and shut[0] != first[0] and look() == first
 
 
+# ── 이슈 정보 ──────────────────────────────────────────────────────────────
+
+def test_이슈_정보의_머리와_세션_칸은_닿지_않는_PC_의_세션을_모름으로_말한다(three):
+    import issues
+    near, lost, here = (text(issues.render_issue_detail("t", three.iid[k], agents={a["id"]: a for a in dispatch.agents()})[1]) for k in ("near", "lost", "here"))
+    assert "도는 중 —" in near and "도는 중 —" in here and "모름" not in near + here
+    assert re.search(r"모름 — .*이 있는 w2 가 3분째 닿지 않는다 마지막 값은 일하는 중", lost) and "모름 · w2 3분째 안 닿음" in lost and "도는 중 —" not in lost
+
+
 # ── 이슈 목록 ──────────────────────────────────────────────────────────────
 
 def test_이슈_행이_닿는_PC_는_이름을_닿지_않는_PC_는_모름을_말한다(three):
@@ -461,7 +477,7 @@ def test_세션이_다른_PC_에_있어도_화면이_묻는_SQL_수가_같다(sc
         os.unlink(os.path.join(sessguard.root(), f"{pid}.json"))
         os.unlink(scene.projects / "-home-here" / f"{sid}.jsonl")
     del scene.mine[1:]
-    w1, w2 = Pc("w1"), Pc("w2")
+    w1, w2 = posted("w1"), posted("w2")
     w1.record(NEAR, record(NEAR))
     w2.record(LOST, record(LOST))
     w1.live(busy(NEAR))

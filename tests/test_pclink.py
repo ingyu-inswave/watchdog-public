@@ -11,6 +11,7 @@ import json
 import os
 import re
 import runpy
+import selectors
 import shlex
 import shutil
 import signal
@@ -20,11 +21,14 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 import pytest
 
 import dbdoor
 import errand
+import farpipe
+import farside
 import helpers
 import mirror
 import owner
@@ -191,7 +195,7 @@ def test_a_dropped_ssh_is_linked_again_under_a_new_name(far):
     b.until(pclink.LINKED)
     here = os.path.join(far.home, "run", "db.sock")
     first = os.readlink(here)
-    [sshd] = [p for p in far.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+    [sshd] = far.ends("sshd-session")
     os.kill(sshd, signal.SIGKILL)
     wait(lambda: len(far.agents()) == 2 and os.path.lexists(here) and os.readlink(here) != first)
     b.until(pclink.LINKED)
@@ -394,7 +398,7 @@ def test_an_old_agent_is_linked_without_the_mirror(ready):
         assert ask(f.far) == b"PING" and "판 8" in b.row()["mirror"]["why"] and not os.path.exists(os.path.join(f.home, "mirror"))
         words = [(c[-1].endswith(" feed=w1"), "-R" in c) for c in f.calls()]
         assert words == ([(True, True), (False, True)] if ready else [(True, True), (True, False), (False, False), (False, True)])
-        [sshd] = [p for p in f.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+        [sshd] = f.ends("sshd-session")
         os.kill(sshd, signal.SIGKILL)
         wait(lambda: len(f.calls()) >= len(words) + 2)  # 그사이 새것이 됐을 수 있어 다시 물어본다
         assert f.calls()[len(words)][-1].endswith(" feed=w1") and not f.calls()[-1][-1].endswith(" feed=w1")
@@ -413,14 +417,14 @@ def test_the_flood_does_not_delay_pulses_and_the_small_copy(fed):
                "for i in range(80):\n    send({'feed': 'add', 'f': 'projects/p/a.jsonl', 'at': i * 65536, 'mtime': 1}, b'x' * 65536)\n    time.sleep(0.05)\n"
                "note('done', '1')\n")
     b = Bridge(fed, loopback=False, feed=True, name="w1", const={"QUIET_SEC": 3, "SLIM_SEC": 0.1})
-    b.until(pclink.LINKED)
+    since, calls = b.until(pclink.LINKED)["since"], len(fed.calls())       # 바쁜 기계에서는 처음 잇는 데 여러 번 두드린다
     open(os.path.join(fed.d, "code", "go"), "w").close()
     wait(lambda: b.row().get("slim", {}).get("at"))
     slim_during = not fed.fed("done")
     wait(lambda: fed.fed("done"))
     path = os.path.join(fed.home, "mirror", "w1", "projects", "p", "a.jsonl")
     wait(lambda: os.path.exists(path) and os.path.getsize(path) == 80 * 65536)
-    assert slim_during and len(fed.calls()) == 1 and os.path.exists(os.path.join(fed.far, "tracker.db"))
+    assert slim_during and (b.row()["since"], len(fed.calls())) == (since, calls) and os.path.exists(os.path.join(fed.far, "tracker.db"))
 
 
 # ── 부탁 ──────────────────────────────────────────────────────────────────
@@ -539,6 +543,252 @@ def test_the_link_without_errands_is_the_one_we_had(asked):
     assert asked.calls()[0][-1].endswith(" feed=w1") and drop(NEWS[0])[0] == "away"
     assert len(forwards(asked.calls()[0])) == 1 and "permit" not in b.row()
     assert not {"work-permit", "pc-name", "console.sock"} & set(os.listdir(os.path.join(asked.far, "run")))
+
+
+def test_the_window_opens_and_closes_with_the_link(asked):
+    """창구는 부탁의 자식이 뜬 뒤 스스로 두드려 본 것만 「열렸다」이고, 다리가 끝나면 소켓이 남지 않는다. `kill -9` 로 남은 것은 다음 다리가 치운다."""
+    b = window(asked)
+    path = farside.hub_sock("w1")
+    wait(lambda: b.row().get("far", {}).get("up"))
+    assert farside.ask("w1", "ping", {}, timeout=5)[1] == b"" and os.stat(path).st_mode & 0o777 == 0o600
+    b.p.kill()
+    b.p.wait()
+    assert os.path.lexists(path)
+    b = bridge(asked)
+    wait(lambda: b.row().get("pid") == b.p.pid and b.row()["far"]["up"])
+    b.p.terminate()
+    b.p.wait(10)
+    assert not os.path.lexists(path) and not b.row()["far"]["up"]
+    with pytest.raises(farside.Away, match="w1 이 닿지 않는다"):
+        farside.ask("w1", "ping", {}, timeout=5)
+
+
+def window(asked, **kw):
+    """부탁의 자식은 가짜이고 창구는 진짜인 작업자."""
+    ear = socket.socket(socket.AF_UNIX)
+    ear.bind(os.path.join(asked.far, "run", "far.sock"))
+    ear.listen()
+    asked.ears.append(ear)
+    tie = os.pipe()
+    threading.Thread(target=farside.serve, args=(ear, tie[0], os.pidfd_open(os.getpid())), daemon=True).start()
+    errander(asked, ECHO)
+    return bridge(asked, **kw)
+
+
+def test_the_window_has_its_own_ssh(asked):
+    """창구로 큰 것을 받는 동안 다리의 ssh 는 비어 있어야 한다. 같은 자리에 같은 열쇠와 옵션으로 가고, 저쪽에서 아무 명령도 안 돌린다."""
+    b = window(asked)
+    wait(lambda: b.row().get("far", {}).get("up"))
+    [bridge_ssh], [argv] = asked.calls(), asked.calls(".far")
+    assert "-L" not in bridge_ssh and "-N" not in bridge_ssh and "-R" not in argv
+    more = ["-N", "-o", "StreamLocalBindUnlink=yes", "-L", f"{farside.hub_sock('w1')}:{farside.worker_sock()}"]
+    assert argv == [*pclink.SSH_OPTS, "-F", "/c", "-i", "/k", "-o", "IdentitiesOnly=yes", *more, "--", "box"]
+    b.p.kill()
+    wait(lambda: not asked.living())                    # `-N` 은 표준 입력이 닫혀도 안 끝난다
+
+
+def test_only_the_window_is_dialed_again(asked):
+    """창구의 ssh 가 혼자 죽으면 다리와 부탁은 그대로이고 창구만 다시 선다."""
+    b = window(asked, const={"FAR_GAP_SEC": 1})
+    wait(lambda: b.row().get("far", {}).get("up"))
+    up(b)
+    [pid], since, calls, fars = asked.ends("ssh", window=True), b.row()["since"], len(asked.calls()), len(asked.calls(".far"))
+    kids = len(asked.fed("e-pids"))
+    os.kill(pid, signal.SIGKILL)
+    wait(lambda: "ssh 가 끝났다" in b.row()["far"]["why"])
+    assert drop("b" * 32)[0] == "done" and not os.path.lexists(farside.hub_sock("w1"))
+    with pytest.raises(farside.Away, match="ssh 가 끝났다"):
+        farside.ask("w1", "ping", {}, timeout=5)
+    wait(lambda: b.row()["far"]["up"])
+    assert farside.ask("w1", "ping", {}, timeout=5)[1] == b"" and asked.ends("ssh", window=True) != [pid]
+    assert (b.row()["since"], len(asked.calls()), len(asked.fed("e-pids"))) == (since, calls, kids) and len(asked.calls(".far")) == fars + 1
+
+
+def test_the_window_waits_for_the_child_and_goes_with_the_generation(asked):
+    """서버를 띄우는 자식이 없으면 ssh 도 없다. 번호가 바뀌면 다리와 함께 진다."""
+    errander(asked, "")
+    b = bridge(asked)
+    b.until(pclink.LINKED)
+    time.sleep(0.5)
+    assert asked.calls(".far") == [] and asked.ends("ssh", window=True) == []
+    b.p.terminate()
+    b.p.wait(10)
+    b = window(asked, const={"REFUSED_SEC": 0.2, "RETRY_MAX_SEC": 1})
+    wait(lambda: b.row().get("far", {}).get("up"))
+    [pid] = asked.ends("ssh", window=True)
+    asked.owner(asked.home, True, 2)
+    wait(lambda: pid not in asked.ends("ssh", window=True) and b.row()["state"] != pclink.LINKED)
+    assert b.p.poll() is None and not os.path.lexists(farside.hub_sock("w1"))
+
+
+def test_the_window_is_retried_more_and_more_rarely(home, monkeypatch):
+    """붙어 있던 시간이 짧으면 사이를 두 배씩 늘리고, 오래 붙어 있었거나 다리를 새로 이으면 처음부터 센다. 안 이어지는 것은 시한에 끝낸다."""
+    link, _said = linked()
+    monkeypatch.setattr(link, "ssh_argv", lambda *a: ["sleep", "60"])
+    link.sel, link.asks.said, f, now, gaps = selectors.DefaultSelector(), "", link.far, 1000.0, []
+    try:
+        f.open()
+        for _ in range(7):
+            f.turn(now)
+            p = f.p
+            assert f.turn(now + pclink.FAR_OPEN_SEC - 1) <= now + pclink.FAR_OPEN_SEC and f.p is p
+            now += pclink.FAR_OPEN_SEC
+            again = f.turn(now)
+            assert f.p is None and p.returncode == -signal.SIGKILL and f"{pclink.FAR_OPEN_SEC}초" in f.row["why"]
+            assert f.turn(again - 0.1) == again and f.p is None
+            gaps.append(again - now)
+            now = again
+        assert gaps[:3] == [pclink.FAR_GAP_SEC * n for n in (1, 2, 4)] and gaps[-2:] == [pclink.FAR_GAP_MAX_SEC] * 2
+        f.turn(now)
+        f.live = True
+        f.p.kill()
+        f.p.wait()
+        now += pclink.FAR_GAP_MAX_SEC + 1
+        assert f.turn(now) == now + pclink.FAR_GAP_SEC and "ssh 가 끝났다" in f.row["why"]
+        f.gap, f.again = 60, now + 60
+        f.open()                                        # 다리를 새로 이었다 — 앞 이음에서 잡은 때를 안 기다린다
+        f.turn(now)
+        assert f.p and f.gap == pclink.FAR_GAP_SEC
+    finally:
+        f.cut()
+        link.sel.close()
+
+
+def test_a_signal_while_the_window_is_put_away_does_not_break_the_second_try(home, monkeypatch):
+    """신호는 `cut` 의 아무 줄에서나 예외로 솟고, `run` 이 `cut` 을 한 번 더 부른다. 표준 오류를 닫는 자리에서 솟아도 그 두 번째는 지지 않는다."""
+    link, _said = linked()
+    monkeypatch.setattr(link, "ssh_argv", lambda *a: ["sleep", "60"])
+    link.sel, link.asks.said, f = selectors.DefaultSelector(), "", link.far
+    with link.sel:
+        f.open()
+        f.turn(1000.0)
+        p, close = f.p, f.p.stderr.close
+
+        def struck():
+            close()
+            raise KeyboardInterrupt
+        monkeypatch.setattr(p, "stderr", types.SimpleNamespace(close=struck, fileno=p.stderr.fileno))
+        with pytest.raises(KeyboardInterrupt):
+            f.cut()
+        f.cut()
+        assert p.returncode == -signal.SIGKILL and f.p is None
+
+
+def test_a_commit_on_the_worker_stands_on_the_hub_within_ten_seconds(asked, tmp_path, monkeypatch):
+    """작업자의 지문 재기, 다리의 따라가기, 창구 위의 git 이 모두 진짜다. 목록을 나르는 길만 파일로 놓는다(`tests/test_feeder.py` 가 잰다)."""
+    import pathlib
+
+    import feeder
+    import gather
+    from test_farside import commit, git, init, registry
+    hub, far, wt = tmp_path / "hub", tmp_path / "far", tmp_path / "wt"
+    for d in (hub, far):
+        d.mkdir()
+        init(d)
+    commit(far, "하나")
+    git(far, "worktree", "add", "-q", "-b", "i1", str(wt))
+    registry(pathlib.Path(asked.home), edge=hub)
+    monkeypatch.setattr(farside, "repo_path", lambda key: str(far))
+    monkeypatch.setattr(gather, "rows", lambda: {"edge": gather.Repo(str(far), "main", "", True)})
+    place = pathlib.Path(asked.home, "mirror", "w1", "trees.json")
+    place.parent.mkdir(parents=True)
+    trees, stop = feeder.Trees("w1"), threading.Event()
+
+    def feed():
+        while not stop.wait(feeder.TREES_SEC):
+            trees.turn()
+            if data := trees.take():
+                (place.parent / "new").write_bytes(data)
+                os.replace(place.parent / "new", place)
+    t = threading.Thread(target=feed, daemon=True)
+    t.start()
+    try:
+        b = window(asked)
+        on = lambda: gather._refs(str(hub), "refs/heads/i1").get("refs/heads/i1")       # noqa: E731
+        wait(on)
+        assert git(hub, "branch", "--list").stdout.split() == ["i1"]        # 저쪽의 기준 브랜치는 `refs/heads` 에 안 선다
+        sha, at = commit(wt, "둘"), time.monotonic()
+        wait(lambda: on() == sha, 10)
+        assert time.monotonic() - at < 10
+        row = wait(lambda: (r := b.row()["gather"]["edge"]) and not r["busy"] and r)
+        assert row["at"] and row["why"] == "" and row["kept"] == {}
+        line, link = runpy.run_path(os.path.join(WD, "bin", "pc-link"))["_link_line"], pclink.links()[0]
+        assert "모음 edge — 마지막으로 받은 때 20" in line(link) and "남겨 둔" not in line(link)
+        gone = {"n": 6, "last": [["x", sha, "20261225-101112"]], "many": "12-25 10:11 에 브랜치 5개가 한꺼번에 없어졌다"}
+        assert f"한꺼번에 없어졌다, 그 PC 에서 없어져 남겨 둔 것 6개(x {sha[:10]} …)" in line({**link, "gather": {"edge": {**row, "gone": gone}}})
+    finally:
+        stop.set()
+        t.join()
+
+
+def test_nobody_gathers_without_another_pc(asked):
+    errander(asked, ECHO)
+    b = bridge(asked, loopback=True, name="loopback")
+    up(b)
+    assert "gather" not in b.row() and not os.path.exists(os.path.join(asked.home, "run", "gather"))
+
+
+@pytest.mark.parametrize("how,why", [("file", "소켓이 아닌 것"), ("folder", "진짜 폴더가 아니다"), ("nolocal", "local forwarding"), ("deny", "permitopen")])
+def test_a_window_that_cannot_open_is_told_and_the_link_stays(asked, how, why):
+    run = os.path.join(asked.home, "run")
+    os.makedirs(run, mode=0o700, exist_ok=True)
+    if how == "file":
+        os.mkdir(os.path.join(run, "far"), 0o700)
+        open(farside.hub_sock("w1"), "w").close()
+    elif how == "folder":
+        os.symlink(asked.pchome, os.path.join(run, "far"))
+    else:
+        with open(asked.mode, "w") as f:
+            f.write(how)
+    b = window(asked)
+    up(b)
+    wait(lambda: why in b.row()["far"]["why"])
+    assert b.row()["state"] == pclink.LINKED and not b.row()["far"]["up"] and drop("a" * 32)[0] == "done"
+    with pytest.raises(farside.Away, match=why):
+        farside.ask("w1", "ping", {}, timeout=5)
+    line = runpy.run_path(os.path.join(WD, "bin", "pc-link"))["_link_line"](pclink.links()[0])
+    assert "창구 — 안 닿는다" in line and why in line
+    if how == "file":
+        assert os.path.isfile(farside.hub_sock("w1"))
+
+
+def test_a_child_that_could_not_place_the_window_says_why(home, monkeypatch):
+    link, _said = linked()
+    link.asks.heard({"errand": "up", "code": "", "far": "창구를  못\n놓았다"}, b"")
+    monkeypatch.setattr(farpipe, "dial", lambda *a: (_ for _ in ()).throw(farpipe.Cut("x")))
+    assert link.far._knock() == (False, "창구를 못 놓았다")
+
+
+def test_an_old_peer_is_why_there_is_no_window_not_a_cut_link(home, monkeypatch):
+    """앞 이음의 까닭이 창구 없이 이은 뒤에도 남지 않는다. sshd 의 거절은 이 이음에서 안 풀리니 드물게 두드린다."""
+    link, _said = linked()
+    monkeypatch.setattr(link.asks, "_listen", lambda: None)
+    link.far.tell(False, "다리가 끊겼다")
+    link.mute = True
+    link._heard({"ok": True, "link": 1, "version": 8}, b"")
+    assert "옛것" in link.far.row["why"] and not link.far.row["up"] and link.far.turn(1.0) == float("inf") and "옛것" in link.far.row["why"]
+    link.mute = False
+    link._heard({"ok": True, "link": 1, "version": 9, "code": "c0de", "plugin": True}, b"")
+    assert link.far.row["why"] == ""
+    link.asks.said, link.far.p, link.far.live = "", types.SimpleNamespace(poll=lambda: None), True
+    for why, gap in ((pclink.FAR_SHUT, pclink.FAR_SEC), ("다른 까닭", pclink.FAR_BAD_SEC)):
+        link.far.knock = threading.Thread(target=int), [(False, why)]
+        link.far.knock[0].start()
+        link.far.knock[0].join()
+        link.far.turn(100.0)
+        assert link.far.due == 100.0 + gap
+        link.far.knock = None
+
+
+@pytest.mark.parametrize("kw", [{}, {"feed": True}, {"loopback": True, "feed": True}])
+def test_a_link_without_errands_has_no_window(short_dir, monkeypatch, kw):
+    home = str(short_dir)
+    monkeypatch.setenv("WATCHDOG_HOME", home)
+    pclink._make_run()
+    link = pclink.Link("w1", "box", **kw)
+    assert "-L" not in link.argv("0a0a0a0a") and link.far is None and not os.path.exists(os.path.join(home, "run", "far"))
+    link = pclink.Link("w1", "box", errand=True, **{**kw, "feed": False})
+    assert "-L" not in link.argv("0a0a0a0a") and link.far.argv().count("-L") == 1
 
 
 def forwards(argv):
@@ -796,7 +1046,7 @@ def test_not_sent_and_not_known_are_told_apart(asked, how):
     errander(asked, ECHO)
     b = bridge(asked)
     up(b)
-    [sshd] = [p for p in asked.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+    [sshd] = asked.ends("sshd-session")
     os.kill(sshd, signal.SIGSTOP)
     big = together(lambda: drop(NEWS[0], pad="x" * 3_000_000))
     wait(lambda: b.row()["errand"]["running"] == 1)
@@ -972,7 +1222,7 @@ def test_callers_in_line_hear_not_done_when_the_link_dies(asked):
         idle.connect(os.path.join(asked.home, "run", "ask", "w1.sock"))
         end = together(*[lambda i=i: drop(NEWS[i]) for i in range(2)])
         time.sleep(0.5)
-        [sshd] = [p for p in asked.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+        [sshd] = asked.ends("sshd-session")
         os.kill(sshd, signal.SIGKILL)
         assert [x[0] for x in end()] == ["away"] * 2 and asked.fed("e-heard") == []
 
@@ -1070,7 +1320,7 @@ def test_an_old_agent_is_linked_without_errands(more, words, mirror, monkeypatch
             wait(lambda: b.row()["mirror"]["live"])
         else:
             assert "판 8" in b.row()["mirror"]["why"]
-        [sshd] = [p for p in f.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+        [sshd] = f.ends("sshd-session")
         os.kill(sshd, signal.SIGKILL)
         wait(lambda: len(f.calls()) > len(words))       # 그사이 새것이 됐을 수 있어 다시 물어본다
         assert f.calls()[len(words)][-1].endswith(" errand=w1") and f.fed("e-pids") == []
@@ -1098,7 +1348,7 @@ def test_an_old_agent_that_became_new_gets_errands(monkeypatch):
             text = fh.read().replace(new.d, f.d)
         with open(os.path.join(f.d, "agent.py"), "w", encoding="utf-8") as fh:
             fh.write(text)
-        [sshd] = [p for p in f.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+        [sshd] = f.ends("sshd-session")
         os.kill(sshd, signal.SIGKILL)
         up(b)
         assert os.path.lexists(os.path.join(f.far, "run", "console.sock"))
@@ -1590,7 +1840,7 @@ def test_a_hung_push_does_not_hold_the_bridge_and_backs_off(works, verb, step):
     assert 2 <= w.words().count(verb) <= 4              # 1.5+0.5, 1.5+1, 1.5+2 …
     b.p.terminate()
     assert b.p.wait(10) == 0
-    wait(lambda: not [p for p in w.f.living() if (pcagent._who(p) or [""])[0] == "ssh"])
+    wait(lambda: not w.f.ends("ssh") and not w.f.ends("ssh", window=True))
 
 
 @pytest.mark.parametrize("sig", [signal.SIGKILL, signal.SIGTERM])
@@ -1619,7 +1869,7 @@ def test_the_reason_and_the_pace_outlive_the_link(works):
     b = w.bridge(gap=30)
     stuck(b, "묶음을 풀 수 없다")
     for n in (2, 3):
-        [sshd] = [p for p in w.f.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+        [sshd] = w.f.ends("sshd-session")
         os.kill(sshd, signal.SIGKILL)
         wait(lambda: len(w.f.calls()) == n and b.row()["state"] == pclink.LINKED)
         time.sleep(0.5)
@@ -1736,7 +1986,7 @@ def test_the_real_feeder_and_sink():
         wait(same)
         wait(lambda: os.path.exists(os.path.join(far.home, "mirror", "loopback", "facts", sid + ".json")))
         inode, got = os.stat(copy).st_ino, b.row()["mirror"]["bytes"]
-        [sshd] = [p for p in far.living() if (pcagent._who(p) or [""])[0] == "sshd-session"]
+        [sshd] = far.ends("sshd-session")
         os.kill(sshd, signal.SIGKILL)
         with open(rec, "ab") as f:
             f.write(line * 10)
@@ -2014,9 +2264,14 @@ def test_errands_on_and_off_touch_the_link_only(home, site, sysd, tmp_path, monk
 def test_every_file_the_errand_child_calls_restarts_the_link():
     """빠지면 고친 배포 뒤에 옛 자식이 옛 방식으로 띄우고 보낸다."""
     wd = os.path.dirname(os.path.abspath(pclink.__file__))
-    with open(os.path.join(wd, "errand.py"), encoding="utf-8") as f:
-        used = {f"{a.name}.py" for node in ast.walk(ast.parse(f.read())) if isinstance(node, ast.Import) for a in node.names}
-    used = {f for f in used if os.path.isfile(os.path.join(wd, f))} - {"sessionchat.py"}       # 관제소의 정산만 부른다. 넣으면 화면을 고친 배포마다 부탁이 끊긴다
+    used = set()
+    for name in ("errand.py", "farside.py", "wtread.py", "gather.py", "showhost.py"):      # 뒤의 둘은 머리의 import 만 — 몸통 안의 것은 관제소 쪽이 부른다
+        with open(os.path.join(wd, name), encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for node in ast.walk(tree) if name in ("errand.py", "farside.py") else tree.body:
+            used |= {f"{a.name}.py" for a in node.names} if isinstance(node, ast.Import) else set()
+            used |= {f"{node.module}.py"} if isinstance(node, ast.ImportFrom) else set()
+    used = {f for f in used if os.path.isfile(os.path.join(wd, f))} - {"sessionchat.py", "repo_state.py"}      # 관제소만 부른다(정산, 안 닿는 까닭의 조사). 넣으면 화면을 고친 배포마다 부탁이 끊긴다
     assert {"dispatch.py", "driver.py", "claude_run.py"} <= used
     assert used - {*pclink.UNIT_CODE} == set(pclink.ERRAND_CODE) - {"errand.py"} and "errand.py" in pclink.ERRAND_CODE
 
@@ -2376,7 +2631,7 @@ def test_real_ssh_end_to_end():
         b.until(pclink.LINKED)
         here = os.path.join(far.home, "run", "db.sock")
         first = os.readlink(here)
-        [ssh] = [p for p in far.living() if (pcagent._who(p) or [""])[0] == "ssh"]
+        [ssh] = far.ends("ssh")
         os.kill(ssh, signal.SIGKILL)
         wait(lambda: os.path.lexists(here) and os.readlink(here) != first)
         assert write("b") == 2
@@ -2413,7 +2668,7 @@ def test_real_ssh_cut_in_the_middle_of_an_errand(monkeypatch):
         deaf.stdout.readline()                          # SIGTERM 을 안 듣는다 — 부탁이 몇 초 걸린다
         end = together(lambda: _kill(deaf.pid, NEWS[0]))
         time.sleep(1)
-        [ssh] = [p for p in far.living() if (pcagent._who(p) or [""])[0] == "ssh"]
+        [ssh] = far.ends("ssh")
         assert deaf.poll() is None
         os.kill(ssh, signal.SIGKILL)
         assert end() == ["unsure"] and deaf.poll() is None
@@ -2423,6 +2678,31 @@ def test_real_ssh_cut_in_the_middle_of_an_errand(monkeypatch):
         assert state in ("done", "failed") and "gone" in got       # 답이 있다. 걷히는 것을 언제 봤나는 시험의 `poll` 이 정한다
         b.p.terminate()
         assert b.p.wait(15) == 0
+        wait(lambda: not far.living())
+    finally:
+        far.close()
+
+
+def test_real_ssh_of_the_window_dies_and_stands_alone(monkeypatch):
+    """진짜 ssh 의 `-N` 으로 창구가 서고, 그것만 죽이면 그것만 다시 서고, 다리를 `kill -9` 하면 함께 사라진다."""
+    if why := _ssh_works():
+        pytest.skip(f"ssh localhost 가 묻지 않고는 안 된다: {why}")
+    far = Far()
+    try:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHDOG_", "PYTEST_"))}
+        env.update(WATCHDOG_HOME=far.home, WATCHDOG_PLUGIN_PATH="", WATCHDOG_PLUGINS="")
+        monkeypatch.setenv("WATCHDOG_HOME", far.home)
+        b = Bridge.__new__(Bridge)
+        b.far, b.name = far, "loopback"
+        b.p = far.spawn([sys.executable, os.path.join(WD, "pclink.py"), "run", "--name", "loopback", "--target", "localhost", "--loopback", "--errand"],
+                        env=env)
+        wait(lambda: b.row().get("far", {}).get("up"))
+        [pid], since = far.ends("ssh", window=True), b.row()["since"]
+        os.kill(pid, signal.SIGKILL)
+        wait(lambda: not b.row()["far"]["up"])
+        wait(lambda: b.row()["far"]["up"])
+        assert farside.ask("loopback", "ping", {}, timeout=5)[1] == b"" and b.row()["since"] == since and len(far.ends("ssh", window=True)) == 1
+        b.p.kill()
         wait(lambda: not far.living())
     finally:
         far.close()

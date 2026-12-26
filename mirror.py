@@ -29,7 +29,8 @@ LOST_SEC = 10                   # 산 목록이 이보다 묵으면 그 PC 는 �
 AHEAD_SEC = 1                   # 수정 시각이 이보다 앞날이면 모른다
 LOOP = "loopback"
 ROOT_ENV = "WATCHDOG_MIRROR_DIR"
-KINDS = frozenset(("facts", "projects", "jobs", "statusline", "tasks", "session-ctl", "code-inbox", "proof", "scratch"))
+TREES = "trees.json"            # 폴더 없이 바로 서는 하나 — 저장소마다 ref 의 지문과 워크트리 목록(`feeder.Trees`)
+KINDS = frozenset(("facts", "projects", "jobs", "statusline", "tasks", "session-ctl", "code-inbox", "proof", "scratch", "merge-gate"))
 ACK_EVERY = 64 * 1024
 TAIL_LEN = 4096
 PROBE_LEN = 64 * 1024           # 꽉 찬 디스크가 풀렸나 볼 때 적어 보는 크기 — 기록 한 조각
@@ -61,6 +62,7 @@ FREE_PART = 0.10                # 거울이 선 디스크에 남기는 몫
 KEEP_SEC = 14 * 86400           # 이 안의 것은 feeder 가 다시 보낸다(`feeder.SWEEP_DAYS`) — 안 지운다
 SPARE_BYTES = 3 << 30           # 정리가 한도 아래로 더 비우는 몫 — 다음 정리까지 받을 자리
 RESUME_BYTES = 64 << 20         # 멈춘 뒤 이만큼 비어야 다시 받는다 — 문턱에서 켜졌다 꺼졌다 하지 않게
+GATE_FLOOR = 64 << 20           # 게이트 로그의 바닥 — 몇 MB 라 남기는 몫(`FREE_PART`)과 거울의 한도는 안 본다. 막히면 화면이 빌드의 까닭을 못 읽는다
 ROOM_SEC, ROOM_FULL_SEC = 600, 30       # 거울의 크기를 다시 재는 사이 — 받는 때, 멈춘 때
 TRIM_SEC, RETRY_SEC = 86400, 3600      # 정리의 사이, 던진 뒤 다시 하기까지
 _ISSUE = re.compile(r"#([0-9]+)\b")      # 세션 이름의 이슈 — `feeder._ISSUE` 와 같다
@@ -74,7 +76,7 @@ Trimmed = collections.namedtuple("Trimmed", "removed skipped")
 
 # rows: 산 행(모르면 마지막 값, 한 번도 못 읽었으면 None) · age: 마지막으로 들은 뒤 초(파일이 없으면 None) · boot: 부팅 번호
 Live = collections.namedtuple("Live", "pc rows age lost boot")
-_Heard = collections.namedtuple("_Heard", "rows boot sids bgs places")
+_Heard = collections.namedtuple("_Heard", "rows boot sids bgs places since")
 
 _live = {}          # live.json 경로 → (파일 지문, _Heard 또는 None, 깨졌나)
 _index = {}         # <PC>/projects 경로 → (폴더 지문, {sid: [기록 경로]})
@@ -115,6 +117,8 @@ def _name(s):
 
 def _target(f):
     parts = _parts(f)
+    if parts == [TREES]:
+        return parts
     if len(parts) < 2 or parts[0] not in KINDS:
         raise _Bad("거울의 자리가 아니다")
     return parts
@@ -243,6 +247,7 @@ class Sink:
         self._need = 0              # 자리가 없어 못 적은 가장 큰 파일
         self._left = set()          # 치우다 진 자리 — 산 목록을 받을 때마다 다시 치운다
         self._last = None           # 마지막으로 적은 산 목록 (내용, inode)
+        self._since = time.time()   # 이 다리가 선 때 — 산 목록에 싣는다(`up_sec`)
         self._sweep()
         self._bump()                # 앞의 다리가 기록을 만들고 곧바로 죽었을 수 있다
 
@@ -277,6 +282,12 @@ class Sink:
                 with contextlib.suppress(OSError):
                     os.unlink(os.path.join(root(), _TRIMMED))
         return self._full
+
+    def _no_room(self, kind, n):
+        """그 갈래를 `n` 바이트 더 받을 자리가 없는 까닭, 받으면 빈 글."""
+        if kind == "merge-gate":
+            return gate_full(n)
+        return self._room(n) if kind in BULK else ""
 
     def take(self, head, data):
         """말 하나. 어떤 `head`·`data` 가 와도 던지지 않는다(`say` 가 던지는 것은 올라간다). 틀린 것은 그 말만 버리고, 버리거나 못 적은
@@ -413,14 +424,14 @@ class Sink:
 
     def _on_add(self, head, data):
         parts = _target(head.get("f"))
-        if parts[0] not in ("projects", "tasks"):
+        if parts[0] not in ("projects", "tasks", "merge-gate"):
             raise _Bad("덧붙이는 자리가 아니다")
         at, mtime = _int(head.get("at")), _int(head.get("mtime"))
         with self._dir(parts, False) as (dfd, name):
             st = None if dfd is None else _regular(dfd, name)
             if at != (st.st_size if st else 0):
                 return self._at(head["f"], dfd, name, st)
-        if parts[0] in BULK and (why := self._room(len(data))):
+        if why := self._no_room(parts[0], len(data)):
             return self._refused("add", head, why)
         with self._dir(parts, True) as (dfd, name):
             fd = os.open(name, _WRITE | os.O_CREAT, 0o600, dir_fd=dfd)
@@ -453,7 +464,7 @@ class Sink:
         if at == 0:
             self._abandon(f)
         put = self._puts.get(f)
-        if not put and parts[0] in BULK and (why := self._room(size)):     # 받기 시작한 것은 마저 받는다
+        if not put and (why := self._no_room(parts[0], size)):     # 받기 시작한 것은 마저 받는다
             return self._refused("put", head, why)
         if (at and (not put or put[1:] != [at, size])) or at + len(data) > size:
             self._abandon(f)
@@ -544,7 +555,7 @@ class Sink:
                 os.utime(name, dir_fd=dfd, follow_symlinks=False)      # 「마지막으로 들은 때」
                 self._disk, self._down, self._need = "", "", 0
                 return
-        body = {"v": 1, "pc": self.pc, "rows": rows, "boot": boot, "at": time.time(), **at}
+        body = {"v": 1, "pc": self.pc, "rows": rows, "boot": boot, "at": time.time(), "since": self._since, **at}
         self._replace(["live.json"], json.dumps(body).encode())
         self._last = (key, os.lstat(os.path.join(self._base(), "live.json")).st_ino)
         self._disk, self._down, self._need = "", "", 0
@@ -627,7 +638,7 @@ def _parse_live(path):
         raise _Bad("산 목록의 꼴이 아니다")
     rows = tuple(r for r, _why in map(_row, rows) if r is not None)       # `Sink` 가 이미 봤지만 옛 코드가 적은 거울도 있다
     ids = [frozenset(r[k] for r in rows if isinstance(r.get(k), str) and r[k]) for k in ("sid", "bg")]
-    return _Heard(rows, boot, *ids, (_folders(d.get("repos")), _folders(d.get("trust"))))
+    return _Heard(rows, boot, *ids, (_folders(d.get("repos")), _folders(d.get("trust"))), d.get("since"))
 
 
 def _folders(v):
@@ -670,6 +681,13 @@ def live(pc):
     got, mtime, gone = _heard(pc)
     return Live(pc, None if got is None else [dict(r) for r in got.rows],
                 None if mtime is None else time.time() - mtime, gone, got.boot if got else "")
+
+
+def up_sec(pc):
+    """지금 다리가 선 뒤의 초. 모르면 끝없음."""
+    got = _heard(pc)[0]
+    since = got.since if got else None
+    return time.time() - since if isinstance(since, (int, float)) else float("inf")
 
 
 def places(pc):
@@ -906,6 +924,15 @@ def _disk_free():
     return u.free, u.total
 
 
+def gate_full(n=0):
+    """게이트 로그 `n` 바이트를 받을 자리도 없으면 그 까닭(남은 양까지), 아니면 빈 글 — 받는 쪽(`Sink`)과 화면(`gatelog`)이 같이 쓴다."""
+    try:
+        free, _ = _disk_free()
+    except OSError:
+        return ""
+    return "" if free - n >= GATE_FLOOR else f"관제소 PC 의 디스크에 자리가 없다(남은 {free / (1 << 20):.0f}MB)"
+
+
 def _session_files(base):
     """PC 하나의 거울에서 세션마다의 파일 → `{sid: [(경로, stat)]}` — 기록과 그 하위, 작업 출력, 사실, 상태 줄."""
     out = {}
@@ -1044,6 +1071,9 @@ def trim(now=None):
         return done
     if not names:
         return done
+    import gatelog
+    for pc in names:
+        gatelog.prune(top=os.path.join(root(), pc, gatelog.KIND))
     over = {pc: _size(os.path.join(root(), pc)) - (LIMIT_BYTES - SPARE_BYTES) for pc in names}
     free, total = _disk_free()
     short = total * FREE_PART + SPARE_BYTES - free

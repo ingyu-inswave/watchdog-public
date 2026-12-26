@@ -713,7 +713,15 @@ def test_module_never_writes_through_git():
     src = open(os.path.join(here, "livediff.py"), encoding="utf-8").read()
     argv = set(re.findall(r'_git\w*\([^,]+,\s*"([a-z-]+)"', src))
     argv |= set(re.findall(r'"git", "-C", \w+, "([a-z-]+)"', src))
-    assert argv <= {"status", "diff", "show", "merge-base", "rev-parse"}, argv
+    # 다른 PC 의 창구와 함께 쓰는 읽기(#20676). `git(…)`·`git_rc(…)`·`_repo_git(wt, …)`·`gitlog._run(…)` 이 git 을 부르는 꼴 전부다
+    src = open(os.path.join(here, "wtread.py"), encoding="utf-8").read()
+    shared = set(re.findall(r'\bgit(?:_rc)?\(\s*"([a-z-]+)"', src)) | set(re.findall(r'(?:_repo_git\(wt|_run\(wt\.repo), "([a-z-]+)"', src))
+    assert {"ls-files", "merge-base", "status"} <= shared
+    assert argv | shared <= {"status", "diff", "show", "merge-base", "rev-parse", "cat-file", "ls-files", "for-each-ref"}, argv | shared
+    # 쓰는 것은 임시 색인을 세우는 둘과 임시 객체 폴더에 적는 하나다. 저장소의 색인과 객체가 그대로인지는 `test_wtread.py` 가 실물로 잰다
+    assert set(re.findall(r'\*git, "([a-z-]+)"', src)) == {"update-index"}
+    assert set(re.findall(r'tmp_git\(\s*"([a-z-]+)"', src)) == {"hash-object", "rev-parse", "update-index"}
+    assert src.count('"update-index"') == src.count('"GIT_INDEX_FILE"') == 2 and src.count('"hash-object"') == src.count('"GIT_OBJECT_DIRECTORY": ') == 1
 
 
 def test_data_attributes_are_unique_to_livediff():

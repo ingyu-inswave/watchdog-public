@@ -27,7 +27,6 @@
 import datetime as _dt
 import os
 import re
-import subprocess
 import time
 
 import auth
@@ -37,6 +36,7 @@ import codeview
 import config
 import fetchstate
 import gitlog
+import pcmark
 import remotebranch
 import remoteview
 import tracker
@@ -96,34 +96,12 @@ def _label(repo):
     return os.path.basename(real.rstrip("/"))
 
 
-def _list(repo):
-    """[(경로, 브랜치 또는 "")] — `git worktree list` 순서 그대로(첫 줄이 본체).
-    git 실패는 빈 목록(부분 출력을 믿지 않는다 — `codeopen.worktree_map` 과 같다)."""
-    try:
-        r = subprocess.run(["git", "-C", repo, "worktree", "list", "--porcelain"],
-                           capture_output=True, text=True, timeout=codeopen.GIT_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if r.returncode != 0:
-        return []
-    out, path, branch = [], None, ""
-    for line in r.stdout.splitlines() + [""]:
-        if line.startswith("worktree "):
-            path, branch = line[len("worktree "):].strip() or None, ""
-        elif line.startswith("branch "):
-            branch = line[len("branch "):].strip().removeprefix("refs/heads/")
-        elif line == "" and path:
-            out.append((path, branch))
-            path = None
-    return out
-
-
 def repo_rows(repo):
     """한 저장소의 줄 [{slug, branch, ts, kind, url, path}] — kind 는 main·branch·other·view, 이미 표시 순서다.
     view 는 등록 저장소의 원격 보기 워크트리다(결정 62 — 화면이 「기타」에서 빼 원격 보기 줄로 올린다). 없어진
     워크트리·규약 밖 이름은 빠진다(`codeopen` 과 같은 이유)."""
     rows = []
-    for i, (path, branch) in enumerate(_list(repo)):
+    for i, (path, branch) in enumerate(codeopen._porcelain(repo)):
         slug = os.path.basename(path.rstrip("/"))
         if not os.path.isdir(path) or not codeopen.SLUG_RE.match(slug):
             continue
@@ -305,7 +283,8 @@ def _remote_row(rm, r, view, *, mine=False, back="/o", new_tab=False, lead="", s
     if r.name in rm.fresh:
         tags += ui.pill("ok", "방금 받음") + " "
     if is_view and (view["cur"] or {}).get("sha") == r.sha:
-        btn = (f'<a class="btn sm quiet" href="{ui.esc(ui.url("/o/" + remoteview.slug(key)))}" '
+        btn = remoteview.open_link(key, "") if remoteview.far(key) else (
+               f'<a class="btn sm quiet" href="{ui.esc(ui.url("/o/" + remoteview.slug(key)))}" '
                f'title="지금 원격 보기 그대로 code-server 를 연다(바꾸지 않는다)">{ui.icon("open_in_new") if sheet else ""}code-server 에서 열기</a>')
     else:
         btn = remoteview.switch_form(key, r.name, r.sha, back, label="원격 보기 바꿔 열기", new_tab=new_tab,
@@ -404,7 +383,8 @@ def _commit_line(key, sha):
 def _view_html(rm, view):
     """원격 보기 줄(결정 62·66·97·12)과 보관 줄(결정 11). 원격 보기가 없고 진행·실패 기록도 없으면 빈 글(결정 8)."""
     key = rm.key
-    if not (view["exists"] or view["job"] or view["failure"]):
+    dark = view.get("unknown")
+    if not (view["exists"] or view["job"] or view["failure"] or dark and view["cur"]):
         return ""
     cur, prev, job, fail = view["cur"] or {}, view["prev"], view["job"], view["failure"]
     slug = remoteview.slug(key)
@@ -442,6 +422,10 @@ def _view_html(rm, view):
         bits = ["사람이 셸에서 원격 보기를 옮겼거나 바꾸기 기록이 없다 — 어느 원격 줄도 지금 원격 보기로 치지 않는다"]
     elif view["exists"]:
         name, author, subj, bits = "원격 보기 — HEAD 를 못 읽었다", "", "", []
+    elif dark:
+        pc = remoteview.far(key)
+        name, author, subj = "원격 보기 — 있는지 모른다", "", ""
+        bits = [f"{ui.esc(pc)} 에서 답을 못 들었다. 바꾸기를 누르면 먼저 묻는다" if pc else "git 이 워크트리 목록을 못 냈다"]
     else:
         name, author, subj, bits = "원격 보기 아직 없음", "", "", ["처음 바꾸기가 만든다"]
     prev_name = _short((prev or {}).get("branch"))
@@ -462,7 +446,12 @@ def _view_html(rm, view):
     detail = " · ".join(b for b in bits if b)
     main_inner = (f'<div class="row-name">{badge}<span data-fi="0">{ui.esc(name)}</span>{gone}</div>'
                   f'<div class="row-detail">{detail}</div>')
-    if view["exists"]:
+    if (pc := remoteview.far(key)) and view["exists"]:          # 다른 PC 의 폴더는 여기서 못 연다
+        row = (f'<div class="row pkview" data-f="{f}"><div class="row-main" title="{ui.esc(view["path"])}">'
+               f'<div class="row-name">{badge}<span data-fi="0">{ui.esc(name)}</span>{gone} {pcmark.label(pc)}</div>'
+               f'<div class="row-detail">{detail}{" · " if detail else ""}{ui.esc(pc)} 의 폴더라 {ui.esc(pc)} 에서 연다'
+               f'{f" · {remotebranch.when(at)} 에 들은 것" if (at := view.get("at")) else ""}</div></div>{side}{back_btn}</div>')
+    elif view["exists"]:
         row = (f'<div class="row pkrow pkview" data-slug="{ui.esc(slug)}" '
                f'data-href="{ui.esc(ui.url("/o/" + slug))}" data-f="{f}">'
                f'<a class="row-main" href="{ui.esc(ui.url("/o/" + slug))}" '

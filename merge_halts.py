@@ -25,6 +25,7 @@ import re
 from collections import Counter
 
 import config
+import gatelog
 import merge_worker
 import tracker
 
@@ -132,18 +133,26 @@ def _key(row):
     return row.get("repo") or config.MERGE_REPO_DEFAULT
 
 
-def _verdict(row, p, log_reader, memo):
+def _whole(row, stamp, now):
+    """끝난 행의 로그가 다 왔나 — 작업자가 돈 게이트의 것은 상태보다 늦게 온다(이슈 #20676)."""
+    end = _parse(stamp)
+    done, short = gatelog.standing(row["id"], row.get("gate_log") or "", (now - end).total_seconds() if end else None)
+    return done and not short
+
+
+def _verdict(row, p, log_reader, memo, now):
     """끝난 failed 행 하나 → (정지인가, 원인 이름 목록, 부하 수). `memo` 는 `{rid: (끝난 시각, 요약, 판정)}` 이다 —
     끝난 행의 게이트 로그는 안 바뀌므로 번호로 기억한다(4초 조각이 줄 표를 다시 그린다, 이슈 #20179 판 3).
-    끝난 시각·요약이 다르면 다른 행으로 보고 다시 읽는다. 로그가 아직 없는 행(None)은 기억하지 않는다."""
+    끝난 시각·요약이 다르면 다른 행으로 보고 다시 읽는다. 로그가 아직 없거나(None) 덜 온 행은 기억하지 않는다."""
     rid, stamp, detail = row["id"], _end(row, p), row.get("detail") or ""
     got = memo.get(rid) if memo is not None else None
     if got is not None and got[0] == stamp and got[1] == detail:
         return got[2]
+    whole = memo is not None and _whole(row, stamp, now)
     raw = log_reader(rid)
     log = raw or ""
     out = (True, *causes(log, row, p)) if is_halt(row, p, log) else (False, [], 0)
-    if memo is not None and raw is not None:
+    if whole and raw is not None:
         memo[rid] = (stamp, detail, out)
     return out
 
@@ -176,7 +185,7 @@ def today_halts(conn, now, log_reader, rows=None, memo=None):
     spans, tally, load, n, lane = {}, Counter(), 0, 0, {}
     for r in sorted(fails, key=lambda x: (_end(x, prog.get(x["id"])), x["id"])):
         p = prog.get(r["id"])
-        halt, names, k = _verdict(r, p, log_reader, memo)
+        halt, names, k = _verdict(r, p, log_reader, memo, now)
         if not halt:
             continue
         start = _parse(_end(r, p))

@@ -69,10 +69,14 @@ _ADDR_STRINGS = ("x-forwarded-for", "x-real-ip")
 # 상수가 지우는 목록 밖에서 쓰이지 않는지는 `test_drop_only_exception_is_used_only_to_drop` 가 잰다.
 _DROP_ONLY = {("relayproto.py", "DROP_SOURCE_ADDR_HEADER")}
 
+# 이름 단 예외 둘(이슈 #20676) — 다른 PC 의 `/show` 포트를 사내에서 대신 읽을 때, 그 앱의 쿠키를 보는 기기마다 따로 담는 자리의 이름이다. 그 이름이
+# 자리를 고르는 데만 쓰이는지는 `test_seat_only_exception_only_picks_a_cookie_jar` 가 잰다.
+_SEAT_ONLY = {("showproxy.py", "seat")}
+
 
 def _drop_only_assign(rel, anc):
     return isinstance(anc, ast.Assign) and any(
-        isinstance(t, ast.Name) and (rel, t.id) in _DROP_ONLY for t in anc.targets)
+        isinstance(t, ast.Name) and (rel, t.id) in _DROP_ONLY | _SEAT_ONLY for t in anc.targets)
 
 
 def _address_hits(rel, tree):
@@ -162,6 +166,19 @@ def test_drop_only_exception_is_used_only_to_drop():
                 f"{rel}:{n.lineno} — {name} 이 지우는 목록 밖에서 쓰인다"
         assert uses, f"{rel} 에 {name} 쓰임이 없다 — 예외를 지워라"
     assert relayproto.DROP_SOURCE_ADDR_HEADER in relayproto.REQ_DROP
+
+
+def test_seat_only_exception_only_picks_a_cookie_jar():
+    """`seat` 는 「비었나」와 `view(…)` 의 인자로만 읽힌다 — 다른 데 쓰이면 출처 주소가 권한을 가르는 길이 된다."""
+    for rel, name in _SEAT_ONLY:
+        tree = ast.parse((WD / rel).read_text(encoding="utf-8"))
+        up = _parents(tree)
+        uses = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)]
+        for n in uses:
+            by = up.get(n)
+            assert (isinstance(by, ast.UnaryOp) and isinstance(by.op, ast.Not)) or (
+                isinstance(by, ast.Call) and getattr(by.func, "id", "") == "view"), f"{rel}:{n.lineno} — {name} 이 자리를 고르는 것 밖에서 쓰인다"
+        assert uses, f"{rel} 에 {name} 쓰임이 없다 — 예외를 지워라"
 
 
 # ── 3. 역할 문자열 비교는 people.py 안에만 ───────────────────────────────────

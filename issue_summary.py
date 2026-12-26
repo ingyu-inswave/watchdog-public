@@ -30,6 +30,7 @@ import claude_run
 import defaults
 import driver
 import reserve
+import textlinks
 import tracker
 import ui
 from mdrender import md_html
@@ -554,11 +555,17 @@ def _meta_line(row):
     return '<p class="meta">' + " · ".join(bits) + "</p>"
 
 
+def _body_html(body):
+    """요약 글 — 여러 세션의 기록을 옮긴 것이라 경로가 어느 PC 의 것인지 모른다."""
+    with textlinks.by(None):
+        return md_html(body)
+
+
 def _older_block(rows):
     items = "".join(
         '<div class="row"><div class="row-main"><div class="row-detail">'
         f'{ui.ts(r.get("finished") or r["started"], both=True)} · {ui.esc(r["model"])}'
-        f'</div>{md_html(r["body"])}</div></div>' for r in rows)
+        f'</div>{_body_html(r["body"])}</div></div>' for r in rows)
     return (f'<details class="fold-inline"><summary>이전 요약 {len(rows)}건</summary>'
             f'<div class="rows">{items}</div></details>')
 
@@ -612,7 +619,7 @@ def render_card(token, iid, back, detail_url, rows, snap, now=None):
         axes = stale_axes(_basis(latest), content_basis(snap)) if snap else []
         if axes:
             head_pill = ui.pill("warn", "낡음 — 요약 뒤 " + " · ".join(axes))
-        inner.append(md_html(latest["body"]))
+        inner.append(_body_html(latest["body"]))
         inner.append(_meta_line(latest))
         inner.append(_start_form(token, iid, back, "refresh", "다시 요약",
                                  "지금 기록으로 요약을 새로 쓴다 — 이전 요약은 이력에 남는다"))

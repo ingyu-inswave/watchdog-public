@@ -9,9 +9,12 @@ import config
 import heavyline
 import linepump
 import lineseat
+import linestate
+import linewords
 import merge_worker
 import pcrun
 import pcs
+import sessguard
 import tracker
 
 NOW = 1_765_335_600.0
@@ -619,3 +622,112 @@ def test_line_flags_say_where_a_kind_may_go():
 def test_a_copied_db_is_not_the_live_one(tmp_path):
     assert linepump._live_db(linepump.wdhome.path("tracker.db"))
     assert not linepump._live_db(str(tmp_path / "copy.db"))
+
+
+@pytest.mark.parametrize("skip", ["next", "wait"])
+def test_a_home_that_is_away_does_not_hold_a_pc_for_its_merge(w, monkeypatch, skip):
+    """집이 끊긴 저장소의 자리는 시험 PC 를 안 부른다 — 뒤의 저장소가 바로 가고, 이어지면 제 차례로 돌아온다(이슈 #20676)."""
+    tracker.setting_set(w.conn, "line.skip", skip)
+    monkeypatch.setitem(config.MERGE_REPOS, "demo", {**config.MERGE_REPOS["demo"], "home": "w1", "deploy": None})
+    gone = {"w1": "w1 가 닿지 않는다"}
+    monkeypatch.setattr(sessguard, "away_why", lambda pc: gone.get(pc, ""))
+    board = (TOWER, LG, _pc("w1", takes=False, codes=("down",)))
+    away, _ = w.merge(repo="demo", kind="far", tower=False)
+    good, _ = w.merge(repo="two", kind="far", tower=False, issue=2)
+    w.tick(board=board)
+    assert w.merges == ["two"] and w.row(good)["pc"] == "lg" and not w.row(away)["called"]
+    for t in range(10, 2 * pcs.RUN_STALE_S, 10):
+        w.tick(NOW + t, board=board)
+    assert "demo" not in w.merges and w.row(away)["pc"] == ""
+    line = linestate.read(w.conn, NOW + 2 * pcs.RUN_STALE_S - 10, list(board))
+    said = linewords.why(next(r for r in line["waiting"] if r["repo"] == "demo"), line)
+    assert said["text"] == "w1 이 닿지 않아 머지가 섰다"
+    pcs.run_update(w.conn, good, now=NOW + 700, state="done", rc=0)
+    gone.clear()
+    w.tick(NOW + 710, board=board)
+    assert w.merges[-1] == "demo" and w.row(away)["pc"] == "lg" and w.row(away)["came"] == NOW
+    rows = pcs.line_rows(pcs.live_runs(w.conn, NOW + 710), list(board), NOW + 710, hot_wait=0)
+    assert not any(r.get("away") for r in rows)
+
+
+@pytest.mark.parametrize("code", ["closed", "auth"])
+def test_a_home_that_takes_no_tests_merges_out_of_turn_even_while_the_hub_does(w, monkeypatch, code):
+    """머지의 「이 머신」은 저장소의 집이다 — 관제소 PC 가 비었다고 갈 데가 있는 것이 아니다."""
+    monkeypatch.setitem(config.MERGE_REPOS, "demo", {**config.MERGE_REPOS["demo"], "home": "w1", "deploy": None})
+    monkeypatch.setattr(sessguard, "away_why", lambda pc: "")
+    board = (TOWER, _pc("w1", takes=False, codes=(code,)))
+    rid, _ = w.merge(remote=False)
+    for sec in (0, 60, 119):
+        assert w.tick(NOW + sec, board=board)["called"] == []
+    assert w.tick(NOW + 120, board=board)["called"] == [rid] and w.merges == ["demo"]
+
+
+def test_an_away_front_does_not_hide_a_stuck_seat_behind_it(w, monkeypatch):
+    monkeypatch.setitem(config.MERGE_REPOS, "demo", {**config.MERGE_REPOS["demo"], "home": "w1", "deploy": None})
+    monkeypatch.setattr(sessguard, "away_why", lambda pc: "w1 가 닿지 않는다")
+    w.merge(repo="demo", kind="far", tower=False)
+    later, board = NOW + 2 * linepump.STUCK_S, (TOWER, LG_DOWN)
+
+    def stuck():
+        w.conn.execute("UPDATE pc_run SET beat=?", (int(later),))      # 펌프가 돌아 소식이 새것인 자리
+        w.conn.commit()
+        return linepump.stuck(w.conn, later, list(board), "batch", 0)
+    assert stuck() is None
+    job, _ = w.job(kind="far", tower=False)
+    assert stuck()["row"]["id"] == job
+
+
+def _away_homes(w, monkeypatch, *repos_):
+    for repo in repos_:
+        monkeypatch.setitem(config.MERGE_REPOS, repo, {**config.MERGE_REPOS[repo], "home": "w1", "deploy": None})
+    gone = {"w1": "w1 에 닿지 않는다"}
+    monkeypatch.setattr(sessguard, "away_why", lambda pc: gone.get(pc, ""))
+    return gone
+
+
+def _note_row(kw):
+    return {"id": 1, "kind": "blocked", "dedup": kw["dedup"], "title": "", "url": "", "issue_id": None}
+
+
+def test_a_merge_standing_for_an_away_home_is_told_once_per_home_and_taken_back(w, monkeypatch):
+    """집이 끊겨 선 머지는 한 시간 뒤 집마다 한 번 알린다 — 자리가 없는 요청도 든다. 다시 움직이면 거둔다(이슈 #20676)."""
+    import retract
+    gone = _away_homes(w, monkeypatch, "demo", "two")
+    w.merge(repo="demo", kind="far", tower=False)
+    w.conn.execute("INSERT INTO merge_request(issue_id,repo,branch,base,state,created,updated) VALUES (2,'two','b2','main','approved','','')")
+    w.conn.commit()
+    w.tick(board=[TOWER, LG])
+    w.tick(NOW + linepump.STUCK_S - 10, board=[TOWER, LG])
+    assert w.told == []
+    w.tick(NOW + linepump.STUCK_S + 10, board=[TOWER, LG])
+    w.tick(NOW + linepump.STUCK_S + 20, board=[TOWER, LG])
+    assert len(w.told) == 1
+    kind, title, kw = w.told[0]
+    assert (kind, title) == ("blocked", "머지가 섰다")
+    assert all(x in kw["body"] for x in ("w1", "demo", "two", "pc-link status")), kw["body"]
+    assert retract.resolved(w.conn, _note_row(kw), "", {}) is False
+    gone.clear()
+    w.tick(NOW + linepump.STUCK_S + 30, board=[TOWER, LG])
+    assert retract.resolved(w.conn, _note_row(kw), "", {}) is True
+    gone["w1"] = "w1 에 닿지 않는다"                      # 또 끊기면 한 시간을 새로 재고 새 알림이다
+    w.tick(NOW + 2 * linepump.STUCK_S, board=[TOWER, LG])
+    assert len(w.told) == 1
+    w.tick(NOW + 3 * linepump.STUCK_S + 10, board=[TOWER, LG])
+    assert len(w.told) == 2 and w.told[1][2]["dedup"] != kw["dedup"]
+
+
+def test_a_repo_that_grew_a_deploy_is_told_how_to_move_back_even_with_the_line_off(w, monkeypatch):
+    _away_homes(w, monkeypatch, "demo").clear()
+    monkeypatch.setitem(config.MERGE_REPOS, "demo", {**config.MERGE_REPOS["demo"], "deploy": ["true"]})
+    tracker.setting_set(w.conn, "line.on", "0")
+    w.merge(repo="demo")
+    w.tick(board=[])
+    w.tick(NOW + linepump.STUCK_S + 10, board=[])
+    assert len(w.told) == 1 and "bin/pc home demo" in w.told[0][2]["body"]
+
+
+def test_no_request_waiting_is_nothing_to_tell(w, monkeypatch):
+    _away_homes(w, monkeypatch, "demo")
+    w.tick(board=[TOWER, LG])
+    w.tick(NOW + linepump.STUCK_S + 10, board=[TOWER, LG])
+    assert w.told == []

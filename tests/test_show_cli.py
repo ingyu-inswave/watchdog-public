@@ -192,7 +192,7 @@ def test_handle_api_unknown_action_is_404():
 
 
 def test_replaced_registration_line(monkeypatch, capsys):
-    """다른 폴더에서 다시 등록해 열쇠가 바뀌었으면 「이미 등록돼 있다」가 아니라 바꿨다고 말한다(R-T11-1)."""
+    """다시 등록해 열쇠가 바뀌었으면 「이미 등록돼 있다」가 아니라 바꿨다고 말한다(R-T11-1)."""
     import importlib.machinery
     import importlib.util
     loader = importlib.machinery.SourceFileLoader("show_cli", os.path.join(WD, "bin", "show"))
@@ -204,4 +204,4 @@ def test_replaced_registration_line(monkeypatch, capsys):
     assert mod.main(["show", "http://127.0.0.1:9/"]) == 0
     out = capsys.readouterr()
     assert out.out.strip() == "https://c/show/k/"
-    assert "다른 폴더" in out.err and "이미 등록" not in out.err and "경고 한 줄" in out.err
+    assert "새 열쇠" in out.err and "이미 등록" not in out.err and "경고 한 줄" in out.err

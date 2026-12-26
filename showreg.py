@@ -351,15 +351,25 @@ def probe_is_console(origin):
     return heads.get("server", "").startswith(SERVER_NAME_PORTAL) or CONSOLE_MARKER in body
 
 
-def check_port(url):
-    """주소 대상 → (target, workdir, pid). 먼저 걸린 것이 까닭이다. target 은 `scheme://호스트(소문자):포트`, pid 는 관제소가
-    아니라고 잰 그 리슨 프로세스(`check_live` 가 바뀌었는지 본다)."""
+def _origin(url):
+    """주소 → 등록하는 글자 `scheme://호스트(소문자):포트`. 꼴이 아니면 빈 글."""
     try:
         p = urllib.parse.urlsplit((url or "").strip())
         scheme, host, port = p.scheme.lower(), (p.hostname or "").lower(), p.port
     except ValueError:
-        scheme, host, port = "", "", None
+        return ""
     if scheme not in ("http", "https") or not host or not port:
+        return ""
+    return f"{scheme}://[{host}]:{port}" if ":" in host else f"{scheme}://{host}:{port}"
+
+
+def check_port(url):
+    """주소 대상 → (target, workdir, pid). 먼저 걸린 것이 까닭이다. target 은 `scheme://호스트(소문자):포트`, pid 는 관제소가
+    아니라고 잰 그 리슨 프로세스(`check_live` 가 바뀌었는지 본다)."""
+    target = _origin(url)
+    p = urllib.parse.urlsplit(target)
+    host, port = p.hostname, p.port
+    if not target:
         raise Refused(f"주소 꼴이 아니다: {url!r} — http(s)://호스트:포트/경로")
     if not local_host(host):
         raise Refused(f"이 머신의 주소가 아니다: {host}")
@@ -373,8 +383,6 @@ def check_port(url):
     if not who.cwd:
         # 작업 폴더가 비면 열 때의 대조(`check_live`)가 다른 프로그램을 못 가른다 — 받지 않는다
         raise Refused(f"{port} 를 쥔 프로세스의 작업 폴더를 읽지 못했다")
-    netloc = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
-    target = f"{scheme}://{netloc}"
     if probe_is_console(target):
         raise Refused("관제소(사본 포함)·팀 포털은 열지 않는다")
     return target, who.cwd, who.pid
@@ -392,11 +400,17 @@ def url_sub(url):
                         f"{sub}?{p.query}" if p.query else sub)
 
 
-def check_live(row):
+def check_live(row, *, save=None):
     """지금 열어도 되나 — 빈 값이면 된다. 포트: 이름이 이 머신 밖을 가리킴 `far`(등록 뒤 DNS 가 바뀌었다), 듣는 서버 없음
     `down`, 남의 계정이거나 작업 폴더가 바뀜 `moved`, 리슨 pid 가 등록 때와 달라 다시 물었더니 관제소(사본 포함)·팀 포털
     `console`, 그 물음이 답을 못 받음 `unsure`(R-T11-3 — 같은 폴더에서 사본 콘솔을 같은 포트로 띄운 것을 거른다). 관제소가
-    아닌 새 pid 는 기억해 다시 묻지 않는다 — 같은 폴더에서 다시 띄운 보통 앱은 열린다. 폴더·파일: 그 자리에 없음 `gone`."""
+    아닌 새 pid 는 기억해 다시 묻지 않는다 — 같은 폴더에서 다시 띄운 보통 앱은 열린다. 폴더·파일: 그 자리에 없음 `gone`.
+
+    `save(열쇠, pid)` 는 다시 잰 pid 를 적는 자리다(없으면 표). 작업자 PC 는 DB 를 안 연다.
+
+    다른 PC 의 행이면 그 PC 가 잰 까닭이고, 못 들었으면 `FAR_WHY` 의 낱말이다 — 이 PC 의 같은 경로와 포트는 안 본다."""
+    if row.get("pc"):
+        return _far_live(row)
     if row.get("kind") == "port":
         try:
             p = urllib.parse.urlsplit(row.get("target") or "")
@@ -421,9 +435,32 @@ def check_live(row):
                 return "unsure"
             with _cache_lock:
                 _probed[key] = who.pid
-            _save_pid(key, who.pid)
+            (save or _save_pid)(key, who.pid)
         return ""
     return "" if locate(row) is not None else "gone"
+
+
+# 다른 PC 의 것을 못 연 까닭 — `check_live` 의 나머지 낱말은 그 PC 가 잰 것이다. `away` PC 나 창구가 안 닿는다(꺼졌는지 지워졌는지 모른다),
+# `unkept` 그 PC 에 이 열쇠가 안 적혀 있다, `busy` 닿았는데 자리가 다 찼다, `unread` 닿았는데 못 읽었다.
+FAR_WHY = ("away", "unkept", "busy", "unread")
+_SEEN_WHY = ("", "far", "down", "moved", "console", "unsure", "gone")
+FAR_LIVE_SEC = 2 * PROBE_SEC + 2      # 그 PC 가 새 프로그램이 관제소인지 물어보는 데 걸리는 만큼은 기다린다
+
+
+def _far_live(row):
+    import farside
+    try:
+        head, _body = farside.ask(row["pc"], "show", {"key": row["key"]}, timeout=FAR_LIVE_SEC)
+    except farside.Trouble as e:
+        return far_why(e)
+    return head.get("why") if head.get("why") in _SEEN_WHY else "unread"
+
+
+def far_why(e):
+    """창구에서 온 `farside.Trouble` → 까닭 낱말."""
+    if e.code in ("away", "busy", "far", "down", "moved", "console", "unsure"):
+        return e.code
+    return {"lost": "gone", "refused": "unkept"}.get(e.code, "unread")
 
 
 def _save_pid(key, pid):
@@ -452,6 +489,8 @@ def check_live_cached(row, *, fresh=False):
         if hit and hit[0] > now:
             return hit[1]
     why = check_live(row)
+    if why == "busy":                         # 곧 빈다 — 10초 동안 믿으면 쪽의 나머지 파일이 다 진다
+        return why
     with _cache_lock:
         if len(_live) >= _CACHE_MAX:
             for k in [k for k, (exp, _w) in _live.items() if exp <= now]:
@@ -467,15 +506,109 @@ def _cutoff(now):
     return t.strftime(_FMT)
 
 
+def measure(target):
+    """대상을 이 PC 에서 잰다 → `(kind, 유일한 글자, 작업 폴더, pid)`. 거절은 `Refused`. 작업자 PC 도 이 함수로 제 것을 잰다(`showhost.add`)."""
+    if target.startswith(("http://", "https://")):
+        return ("port", *check_port(target))
+    if os.path.isdir(target):
+        return "folder", check_folder(target), "", 0
+    return "file", check_file(target), "", 0
+
+
 def purge(conn, now):
-    """`last_opened`(없으면 `created`)가 `PURGE_DAYS` 보다 오래된 행을 지운다 → 지운 수. 내 링크가 쓰는 행은 안 열었어도
+    """`last_opened`(없으면 `created`)가 `PURGE_DAYS` 보다 오래된 행을 지운다 → 지운 수. 다른 PC 의 것이면 그 PC 의 열쇠도 거둔다. 내 링크가 쓰는 행은 안 열었어도
     남긴다 — 메뉴에 선 링크가 404 가 되지 않게(이슈 #20434)."""
     import mylinks              # 늦은 import — mylinks 가 이 모듈을 쓴다(고리)
     keep = sorted(mylinks.show_keys(conn))
-    cur = conn.execute("DELETE FROM show WHERE COALESCE(NULLIF(last_opened,''), created) < ?"
-                       f" AND key NOT IN ({','.join('?' * len(keep))})", (_cutoff(now), *keep))
+    rows = conn.execute("DELETE FROM show WHERE COALESCE(NULLIF(last_opened,''), created) < ?"
+                        f" AND key NOT IN ({','.join('?' * len(keep))}) RETURNING key, pc", (_cutoff(now), *keep)).fetchall()
     conn.commit()
-    return cur.rowcount
+    _take_back(rows)
+    return len(rows)
+
+
+def _take_back(rows):
+    """지운 행 가운데 다른 PC 의 열쇠를 그 PC 에서도 거두게 한다. 뒤에서 하고 져도 둔다 — 행이 없으면 관제소가 그 열쇠를 묻지 않는다."""
+    far = [(r["pc"], r["key"]) for r in rows if r["pc"]]
+
+    def run():
+        import errand
+        for pc, key in far:
+            try:
+                errand.call(pc, "show_add", {"op": "drop", "key": key})
+            except (errand.Refused, errand.Unsure) as e:
+                print(f"[show] {pc} 의 열쇠를 못 거뒀다: {e}", file=sys.stderr, flush=True)
+    if far:
+        threading.Thread(target=run, name="show-drop", daemon=True).start()
+
+
+def worker_pc(conn, name):
+    """등록된 작업자 PC 의 이름인가."""
+    import mirror
+    import pcs
+    row = pcs.get(conn, name) if isinstance(name, str) and mirror._PC.fullmatch(name) else None
+    return row is not None and row["ssh"] != "local"
+
+
+def on_pc(conn, pc, origin):
+    """작업자 `pc` 의 포트라고 볼 주소인가 — 「내 PC」라는 글자이거나, 그 PC 가 등록해 둔 것의 호스트다."""
+    if not worker_pc(conn, pc):
+        return False
+    host = urllib.parse.urlsplit(origin).hostname
+    return config.says_here(host) or any(urllib.parse.urlsplit(r["target"]).hostname == host for r in
+                                         conn.execute("SELECT target FROM show WHERE pc=? AND kind='port'", (pc,)))
+
+
+UNKNOWN_PC = "부른 명령이 어느 PC 에서 도는지 몰라 등록하지 않았다"
+
+
+def caller_pc(conn, told, session=""):
+    """등록하라고 부른 명령이 있는 PC — 이 PC(관제소)면 빈 글, 모르면 `Refused`. 경로와 포트가 두 PC 에서 같은 글자라, 짐작하면 남의 것이 열린다.
+
+    `told` 는 명령이 댄 제 PC(`config.PC_HEADER` 머리)다: 작업자의 이름, 관제소 PC 면 `-`. 안 댔으면 다른 PC 가 있을 때만 부른 세션
+    (`session`, 8자)이 어디 있나로 가린다 — `merge_queue.far_caller` 와 같은 차례다."""
+    import dispatch
+    import mirror
+    import sessguard
+    told, session = (told or "").strip(), (session or "").strip().lower()
+    if told in (dispatch.CONSOLE_PC, mirror.LOOP):
+        return ""
+    if told:
+        if not worker_pc(conn, told):
+            raise Refused(f"{UNKNOWN_PC}(등록 안 된 PC: {told[:40]})")
+        return told
+    try:
+        if not sessguard.has_far():
+            return ""
+        if pc := sessguard.elsewhere(bg=session):
+            return pc
+    except sessguard.RegistryError as e:
+        raise Refused(f"{UNKNOWN_PC}({e})") from None
+    if session and (sessguard.alive_here(bg=session) or dispatch._job_dir_exists(session)):
+        return ""
+    raise Refused(UNKNOWN_PC)
+
+
+def _measure_far(conn, pc, target):
+    """작업자 `pc` 가 제 것을 재고 열쇠를 적게 한다 → `showhost.add` 의 답과, 바뀐 옛 열쇠들. 표에 있는 대상이면 그 열쇠를 이어 쓰고, 그
+    열쇠가 여는 것이 달라졌으면 옛 열쇠가 바뀐 것이 된다."""
+    import errand
+    guess = _origin(target) if target.startswith(("http://", "https://")) else os.path.normpath(target)
+    key, gone = secrets.token_hex(16), []
+    for _ in range(3):
+        old = find_target(conn, guess, pc) or {"key": "", "workdir": ""}
+        try:
+            got = errand.call(pc, "show_add", {"op": "add", "key": key, "target": target, "old": old["key"],
+                                               "workdir": old["workdir"]})
+        except (errand.Refused, errand.Unsure) as e:
+            raise Refused(str(e)) from None
+        if got["replaced"]:
+            gone.append(old["key"])
+        there = find_target(conn, got["target"], pc)
+        if there is None or there["key"] in (got["key"], old["key"]):
+            break
+        guess = got["target"]                # 링크를 푼 경로로 이미 있다(또는 막 생겼다) — 그 열쇠로 다시 적는다
+    return got, gone
 
 
 def get(conn, key):
@@ -490,35 +623,39 @@ def find_target(conn, target, pc=""):
     return dict(row) if row else None
 
 
-def register(conn, target, *, issue, title, session, now):
+def register(conn, target, *, issue, title, session, now, pc=""):
     """대상을 등록한다 → (행, 이미 있었나). 같은 대상이면 있던 행(제목·이슈·포트의 첫 경로 `sub` 는 새 값이 있을 때만
-    고친다).
+    고친다). 열쇠가 바뀌어도 안 준 값은 옛 행에서 이어받는다. 다른 폴더의 프로그램이 물려받은 포트는 잇지 않는다.
 
     포트는 **같은 대상이고 지금 잰 작업 폴더도 같아야** 있던 행이다(R-T11-1). 폴더가 다르면 다른 프로그램이다 — 옛 행을 끄고
     (`off`, 옛 주소는 없는 주소 — 「물려받으면 닫힌다」) 새 열쇠로 넣고, 돌려주는 행에 `replaced`(옛 열쇠)를 붙인다. 옛 열쇠를 쓰던
     내 링크는 새 열쇠로 옮긴다(이슈 #20434).
 
-    여는 자리와 포트를 이 PC 에서 재므로 관제소 PC 의 행(`pc=''`)만 찾고 넣는다(이슈 #20676)."""
+    `pc` 는 대상이 있는 PC 다(이슈 #20676, ''=관제소 PC). 다른 PC 의 것은 그 PC 가 재고 열쇠를 적는다(`_measure_far`)."""
     purge(conn, now)
     target = (target or "").strip()
-    pid, sub = 0, ""
-    if target.startswith(("http://", "https://")):
-        kind, (norm, workdir, pid), sub = "port", check_port(target), url_sub(target)
-    elif os.path.isdir(target):
-        kind, norm, workdir = "folder", check_folder(target), ""
+    key, replaced, was = "", [], {}
+    if pc:
+        got, replaced = _measure_far(conn, pc, target)
+        key, kind, norm, workdir, pid = (got[k] for k in ("key", "kind", "target", "workdir", "pid"))
+        for gone in replaced:
+            row = get(conn, gone)
+            if row and (row["kind"] != "port" or row["workdir"] == workdir):
+                was = row
+            off(conn, gone)
     else:
-        kind, norm, workdir = "file", check_file(target), ""
+        kind, norm, workdir, pid = measure(target)
+    sub = url_sub(target) if kind == "port" else ""
     title = (title or "").strip()
-    replaced = ""
-    old = conn.execute("SELECT key, workdir FROM show WHERE pc='' AND target=?", (norm,)).fetchone()
+    old = conn.execute("SELECT key, workdir FROM show WHERE pc=? AND target=?", (pc, norm)).fetchone()
     if old is not None and kind == "port" and old["workdir"] != workdir:
         off(conn, old["key"])
-        replaced = old["key"]
-    # 충돌 대상은 안 적는다 — 유일함이 `target` 인 표와 `(pc, target)` 인 표(이슈 #20676) 둘 다에서 돈다.
+        replaced.append(old["key"])
     cur = conn.execute(
-        "INSERT INTO show(key, kind, target, workdir, title, issue, session, created, pid, sub)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-        (secrets.token_hex(16), kind, norm, workdir, title, issue, session or "", now, pid, sub))
+        "INSERT INTO show(key, kind, target, workdir, title, issue, session, created, pid, sub, pc)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+        (key or secrets.token_hex(16), kind, norm, workdir, title or was.get("title") or "",
+         was.get("issue") if issue is None else issue, session or "", now, pid, sub or was.get("sub") or "", pc))
     existing = cur.rowcount == 0
     if existing:
         sets, args = [], []
@@ -535,18 +672,21 @@ def register(conn, target, *, issue, title, session, now):
             sets.append("pid=?")              # 방금 관제소가 아니라고 잰 pid
             args.append(pid)
         if sets:
-            conn.execute(f"UPDATE show SET {', '.join(sets)} WHERE pc='' AND target=?", (*args, norm))
+            conn.execute(f"UPDATE show SET {', '.join(sets)} WHERE pc=? AND target=?", (*args, pc, norm))
     conn.commit()
-    row = dict(conn.execute("SELECT * FROM show WHERE pc='' AND target=?", (norm,)).fetchone())
+    row = find_target(conn, norm, pc)
+    if row is None:
+        raise Refused("등록하는 사이에 이 등록이 바뀌었다 — 다시 등록한다")
     if existing:
         forget(row["key"])
     if replaced:
         import mylinks          # 늦은 import(고리)
         try:
-            mylinks.swap_key(conn, replaced, row["key"])
+            for gone in replaced:
+                mylinks.swap_key(conn, gone, row["key"])
         except sqlite3.Error as e:      # 옛 등록은 이미 바뀌고 커밋됐다 — 내 링크의 열쇠 갈이가 막혀도 등록은 성공이다
             print(f"[show] 내 링크의 등록 열쇠를 못 갈았다({e.__class__.__name__}): {e}", file=sys.stderr, flush=True)
-        row["replaced"] = replaced
+        row["replaced"] = replaced[-1]
     return row, existing
 
 
@@ -556,14 +696,17 @@ _CARD_SEE = re.compile(r"^\s*볼\s*것\s*(?:\d{1,2})?\s*[:：]\s*(.*?)\s+https?:
 _CARD_TAIL = ".,;)」』"
 
 
-def card_refusals(conn, text, *, issue):
+def card_refusals(conn, text, *, issue, told="", session=""):
     """결정 카드 글 속 「이 머신 포트」 주소를 등록해 본다(설계 4.4) → 못 연 것마다 (주소, 까닭). 빈 목록이면 카드를 받는다.
 
     ` — ` 로 나뉜 한 칸(배경 칸·볼 것 칸)에 `(사내 전용)` 이 있으면 그 칸의 주소는 건너뛴다. 이미 등록됐고 지금도
     열리는 대상(`check_live` 가 빈 값)은 다시 등록하지 않는다. 행이 있어도 다른 폴더의 서버가 포트를 물려받았거나 꺼졌으면 `register` 로
     다시 잰다 — 물려받은 포트는 새 열쇠가 되고 꺼진 포트는 거절된다. 같은 origin 은 한 번만 잰다. 판정(`config.port_origin`) 밖의 주소(관제소, 바깥, 사내 전용 origin)는 보지 않는다 —
-    사내 전용 origin 은 지금처럼 `/offsite/` 안내 화면 몫이다. 볼 것 칸이면 그 라벨을 등록 이름으로 준다."""
-    out, seen = [], set()
+    사내 전용 origin 은 지금처럼 `/offsite/` 안내 화면 몫이다. 볼 것 칸이면 그 라벨을 등록 이름으로 준다.
+
+    `told`·`session` 은 카드를 올린 명령의 PC 와 세션이다(`caller_pc`). 작업자가 올린 카드의 `localhost`·루프백 주소는 그 PC 의 포트이고,
+    관제소 자신의 주소(루프백이어도)와 관제소 PC 의 주소로 적은 것은 누가 올렸든 관제소의 것이다."""
+    out, seen, pc = [], set(), None
     for seg in (text or "").split(" — "):
         if INTERNAL_ONLY_MARK in seg:
             continue
@@ -575,15 +718,23 @@ def card_refusals(conn, text, *, issue):
                 p = urllib.parse.urlsplit(u)
             except ValueError:
                 continue
-            origin = config.port_origin(p.scheme, p.netloc)
-            if origin is None or origin in seen:
+            origin, here = config.port_origin(p.scheme, p.netloc), config.says_here(p.hostname) and _origin(u)
+            if here and (config.is_console(p.scheme, p.hostname, p.port) or here in config.internal_only_origins()):
+                here = ""                     # 관제소가 스스로 내주는 주소다 — 작업자의 세션도 그대로 옮겨 적는다
+            if not (origin or here) or (origin or here) in seen:
                 continue
-            seen.add(origin)
-            row = find_target(conn, origin)
-            if row is not None and not check_live(row):
-                continue
+            seen.add(origin or here)
             try:
-                register(conn, u, issue=issue, title=label, session="", now=tracker._now())
+                if here and pc is None:
+                    pc = caller_pc(conn, told, session)
+                at = pc if here else ""
+                if not at and not origin:
+                    continue
+                origin = here if at else origin
+                row = find_target(conn, origin, at)
+                if row is not None and not at and not check_live(row):
+                    continue
+                register(conn, u, issue=issue, title=label, session="", now=tracker._now(), pc=at)
             except Refused as e:
                 out.append((u, str(e)))
     return out
@@ -598,11 +749,12 @@ def list_rows(conn, now):
 def off(conn, key):
     """등록을 끈다(행을 지운다) → 있었나. 대리가 쥔 쿠키·저장소 자리도 버린다(`showproxy.drop_key`)."""
     import showproxy            # 늦은 import — showproxy 가 이 모듈을 쓴다(고리)
-    cur = conn.execute("DELETE FROM show WHERE key=?", (key,))
+    rows = conn.execute("DELETE FROM show WHERE key=? RETURNING key, pc", (key,)).fetchall()
     conn.commit()
     forget(key)
     showproxy.drop_key(key)
-    return cur.rowcount > 0
+    _take_back(rows)
+    return bool(rows)
 
 
 def touch(conn, key, now):
@@ -667,6 +819,82 @@ def locate(row):
         except OSError:
             continue
     return None
+
+
+def _natural(name):
+    """`2-x.png` 가 `10-x.png` 앞에 오게 — 숫자 마디는 수로 견준다."""
+    return [(0, int(t), "") if t.isdigit() else (1, 0, t.lower()) for t in re.split(r"(\d+)", name) if t]
+
+
+def listing_entries(root, dpath):
+    """폴더 하나의 보일 항목 → (폴더 이름들, [(파일 이름, 크기)]). 숨은 이름(`.` 로 시작 — `.git` 포함)·링크·비밀 이름은 뺀다
+    (`fileview.is_secret`, 뿌리 바로 아래는 `top` 막이까지) — `resolve_under` 가 열지 않을 것은 목록에도 없다."""
+    top = os.path.realpath(dpath) == os.path.realpath(root)
+    paths, names = fileview._secret_paths(), fileview.secret_names()
+    dirs, files = [], []
+    try:
+        with os.scandir(dpath) as it:
+            entries = list(it)
+    except OSError:
+        entries = []
+    for e in entries:
+        if e.name.startswith("."):
+            continue
+        try:
+            st = os.lstat(e.path)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or fileview.is_secret(e.path, st, paths=paths, names=names, top=top):
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            dirs.append(e.name)
+        elif stat.S_ISREG(st.st_mode):
+            files.append((e.name, st.st_size))
+    dirs.sort(key=_natural)
+    files.sort(key=lambda f: _natural(f[0]))
+    return dirs, files
+
+
+def file_sibling(root, name):
+    """파일 등록의 옆 파일 — html·md 가 상대 경로로 부르는 그림·css 를 그 파일이 든 폴더에서 찾는다(이슈 #20400). 폴더로
+    등록할 수 없는 폴더(체크아웃·잡 뿌리, 홈)면 None — 저장소 뿌리의 파일 하나가 저장소 전체를 열지 않는다. 막이는 폴더 등록과
+    같은 `resolve_under` 이고, 목록과 폴더 302 는 내지 않는다(빈 이름·끝 `/` 는 없는 파일)."""
+    parts = name.split("/")
+    if any(p.lower() == ".git" for p in parts):
+        return None
+    try:
+        folder = check_folder(os.path.dirname(root))
+    except (Refused, OSError):
+        return None
+    code, path = fileview.resolve_under(folder, parts)
+    return path if code == 200 else None
+
+
+def resolve(row, name):
+    """폴더·파일 행에서 열쇠 뒤의 경로 `name`(퍼센트를 푼 글)이 가리키는 것 → `(kind, 실제 경로, 뿌리, 조각)`. 콘솔(`showroute`)과 작업자의
+    창구(`showhost`)가 같은 막이를 지난다. 탈출(`..`·링크·`.git`·비밀 이름)과 없는 것은 가르지 않는다 — 비밀은 있는지도 말하지 않는다.
+
+    `file` 보통 파일, `list` index.html 없는 폴더(이슈 #20398), `move` 끝 `/` 없이 온 폴더, `none` 없는 파일, `lost` 등록한 것이 그 자리에 없다."""
+    root = locate(row)
+    if root is None:
+        return "lost", None, None, []
+    if os.path.realpath(root) != root:
+        return "none", None, root, []        # 등록 뒤 위 폴더가 링크로 바뀌었다 — `locate` 는 마지막 조각만 잰다
+    if row.get("kind") == "file":
+        path = root if name == os.path.basename(root) else file_sibling(root, name)
+        return "file" if path else "none", path, root, []
+    parts = name.split("/")
+    if any(p.lower() == ".git" for p in parts):
+        return "none", None, root, []
+    index = parts[-1] == ""
+    if index:
+        parts[-1] = "index.html"
+    code, path = fileview.resolve_under(root, parts)
+    if code == 200:
+        return "file", path, root, parts
+    parts = parts[:-1] if index else parts
+    code, path = fileview.resolve_under(root, parts, folder=True)
+    return ("none", None, root, []) if code != 200 else ("list" if index else "move", path, root, parts)
 
 
 def first_sub(row, sub=None):
@@ -742,13 +970,14 @@ def _row_json(row, sub=None):
     """목록·등록 응답의 한 행. 등록은 방금 준 경로·질의(`sub`, 빈 글이면 뿌리)를, 목록(None)은 행이 기억한 첫 경로를 잇는다."""
     return {"key": row["key"], "kind": row["kind"], "target": row["target"], "title": row["title"],
             "issue": row["issue"], "created": row["created"], "last_opened": row["last_opened"],
-            "url": public_url(row, sub)}
+            "url": public_url(row, sub), **({"pc": row["pc"]} if row["pc"] else {})}
 
 
-def handle_api(action, form, session):
+def handle_api(action, form, session, told=""):
     """`POST /api/show/<동작>` → `(HTTP 코드, 사전)`. `register`(칸 `target`·`issue`·`title`)·`list`·`off`(칸 `key`).
     거절은 400 `{"error": 까닭}`, 없는 열쇠 끄기와 모르는 동작은 404. `session` 은 `X-Watchdog-Session` 머리(8자).
     `off` 는 행과 이 프로세스의 캐시(`forget`)만 지운다. 등록 응답의 `share_url` 은 포털 확인 화면 주소다(없으면 빈 값).
+    `told` 는 부른 명령이 댄 제 PC(`config.PC_HEADER`)이고 등록에만 쓴다(`caller_pc`). 다른 PC 의 행에만 `pc` 칸이 있다.
     `warn` 은 등록은 됐지만 사람이 알 것 — 한 줄에 하나고 없으면 칸도 없다."""
     if action not in ("register", "list", "off"):
         return 404, {"error": f"모르는 동작: {action}"}
@@ -768,7 +997,8 @@ def handle_api(action, form, session):
         given = _form(form, "target")
         try:
             row, existing = register(conn, given, issue=int(raw_issue) if raw_issue else None,
-                                     title=_form(form, "title"), session=(session or "").strip()[:8], now=now)
+                                     title=_form(form, "title"), session=(session or "").strip()[:8], now=now,
+                                     pc=caller_pc(conn, told, (session or "")[:8]))
         except Refused as e:
             return 400, {"error": str(e)}
         sub = url_sub(given) if row["kind"] == "port" else None
@@ -779,7 +1009,7 @@ def handle_api(action, form, session):
         if sub and not first_sub(row, sub):
             warn.append("준 경로는 관제소 주소로 낼 수 없는 꼴(`..`·`%2F`·역슬래시)이라 뿌리 주소를 냈다")
         port = urllib.parse.urlsplit(row["target"]).port if row["kind"] == "port" else None
-        if port and loopback_only(port):
+        if port and not row["pc"] and loopback_only(port):
             warn.append(f"{port} 가 루프백(127.0.0.1·::1)에만 듣는다 — 사내 링크를 다른 기기(VPN 폰·다른 PC)에서 열려면 "
                         f"0.0.0.0 으로 띄운다(도메인 주소로는 관제소를 거쳐 그대로 열린다)")
         if warn:

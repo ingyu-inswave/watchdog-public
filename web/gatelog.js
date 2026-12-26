@@ -147,6 +147,8 @@
       tail.innerHTML = tailHTML;
       var seen = tail.querySelector('[data-gl-seen]');
       if (seen) seen.textContent = hms(seenAt);
+      var wait = tail.querySelector('[data-gl-wait]');            // 끝났는데 작업자의 로그가 덜 왔다(이슈 #20676)
+      if (wait) wait.textContent = d.wait ? d.wait + ' · ' : '';
     }
     tick();
     if (follow) toBottom();

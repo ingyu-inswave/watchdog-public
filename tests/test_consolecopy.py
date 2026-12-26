@@ -311,6 +311,59 @@ def test_branch_that_became_a_folder(w):
     assert "refs/heads/a/b" in refs and "refs/heads/a" not in refs
 
 
+def test_refs_taken_from_another_pc_do_not_go_twice(w, monkeypatch):
+    def there():
+        return {r for r in git(w.pc.copy / "repo/app.git", "for-each-ref", "--format=%(refname)").split() if r.startswith("refs/pc/")}
+    old = git(w.repo, "rev-parse", "main")
+    git_commit(w.repo, "둘", **{"a.txt": "b\n"})
+    new = git(w.repo, "rev-parse", "main")
+    for ref, sha in (("heads/same", new), ("pc/lab/heads/same", new), ("pc/lab/shown/same", new), ("pc/lab/moving/same", new), ("pc/lab/heads/main", old), ("handoff/h", new),
+                     ("pc/lab/handoff/h", new), ("pc/lab/heads/only", old), ("pc/lab/gone/20261225-101112/heads/same", new), ("remotes/origin/main", new), ("pc/lab/origin/main", new)):
+        git(w.repo, "update-ref", "refs/" + ref, sha)
+    session_pc(w)
+    monkeypatch.setattr(cc.sessguard, "has_far", lambda: True)
+    ok, line = w.send()
+    assert ok, line
+    kept = {"refs/pc/lab/shown/same", "refs/pc/lab/heads/main", "refs/pc/lab/heads/only", "refs/pc/lab/gone/20261225-101112/heads/same"}
+    assert there() == kept
+    git(w.repo, "update-ref", "-d", "refs/pc/lab/heads/only")
+    assert w.send(NOW + DAY)[0]
+    assert there() == kept - {"refs/pc/lab/heads/only"}, "뺀 것이 있어도 따라 지운다"
+
+
+def session_pc(w):
+    c = w.conn()
+    c.execute("UPDATE pc SET jobs='session' WHERE ssh<>'local'")
+    c.commit()
+    c.close()
+
+
+def test_without_a_session_pc_nobody_is_asked_about_far_ones(w, monkeypatch):
+    """사본 PC 만 있는 한 PC 구성 — `has_far` 는 SQL 이다."""
+    git(w.repo, "update-ref", "refs/pc/lab/heads/main", "main")
+    asked = []
+    monkeypatch.setattr(cc.sessguard, "has_far", lambda: asked.append(1) or True)
+    ok, line = w.send()
+    assert ok, line
+    assert not asked
+    assert "refs/pc/lab/heads/main" in git(w.pc.copy / "repo/app.git", "for-each-ref", "--format=%(refname)").split()
+
+
+@pytest.mark.parametrize("far", ["없다", "모른다", "너무 많다"])
+def test_nothing_is_left_out_of_the_copy_when_it_would_not_help(w, monkeypatch, far):
+    git(w.repo, "update-ref", "refs/pc/lab/heads/main", "main")
+    if far == "모른다":
+        def has_far():
+            raise cc.sessguard.RegistryError("x")
+        monkeypatch.setattr(cc.sessguard, "has_far", has_far)
+    elif far == "너무 많다":
+        monkeypatch.setattr(cc.sessguard, "has_far", lambda: True)
+        monkeypatch.setattr(cc, "_TWICE_MAX", 0)
+    w.argv.clear()
+    assert cc._twice(str(w.repo)) == []
+    assert bool(w.argv) == (far == "너무 많다")
+
+
 def test_every_stash_goes_and_hooks_do_not_run(w):
     hook = put(w.repo / ".git/hooks/pre-push", f"#!/bin/sh\ntouch {w.tmp}/ran\nexit 1\n", 0o755)
     for n in (1, 2):

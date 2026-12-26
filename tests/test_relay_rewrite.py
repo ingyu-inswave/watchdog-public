@@ -276,10 +276,10 @@ def _fake_reg(monkeypatch, rows, refuse=None, live=""):
     import showreg
     monkeypatch.setattr(showreg, "check_live", lambda row: live)
     monkeypatch.setattr(showreg, "find_target",
-                        lambda conn, t: {"key": rows[t], "kind": "port", "target": t} if t in rows else None)
+                        lambda conn, t, pc="": {"key": rows[t], "kind": "port", "target": t} if t in rows else None)
     calls = []
 
-    def reg(conn, target, *, issue, title, session, now):
+    def reg(conn, target, *, issue, title, session, now, pc=""):
         calls.append(target)
         if refuse:
             raise showreg.Refused(refuse)

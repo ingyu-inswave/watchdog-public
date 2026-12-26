@@ -454,10 +454,26 @@ def _repo_order(inp_merges):
     return list(dict.fromkeys(keys + sorted(config.MERGE_REPOS)))
 
 
+def _far_plan(wt, rel, notes):
+    """다른 PC 의 워크트리의 계획서 — 관제소가 받은 그 PC 의 커밋에서 읽는다. 아직 커밋 안 한 것은 빈 글이다."""
+    try:
+        return wl.plan_text(wt.repo, wt.head, rel) if wt.head else ""
+    except wl.GitError as e:
+        notes.append(f"git 기록을 못 읽었다 — {wt.slug}: {e}")
+        return ""
+
+
 def _ledger_for(conn, rnd, issue, *, live, notes, merges=()):
     """원장 고르기(spec 5.4·5.5). 조정 이슈는 본문 원장, 도는 회차는 워크트리, 끝난 회차는 사본 → git 인계 기록."""
     if tracker.has_coord_tag(issue.get("tags")):
         return wl.coord_tasks(issue.get("body") or "")
+    if live and rnd.pc:
+        got, whys = wl.far_ledger(rnd.iid, rnd.pc)
+        notes += [f"{rnd.pc} 의 원장을 못 읽었다 — {w}" for w in whys]
+        if got is None:
+            return None
+        kind, rel, text, wt = got
+        return _sdd(text, rel, lambda p: _far_plan(wt, p, notes)) if kind == "sdd" else wl.parse_handoff(text, file=rel)
     if live:
         found, errs = wl.worktrees_for(rnd.iid)
         notes += [f"git 기록을 못 읽었다 — {e}" for e in errs]

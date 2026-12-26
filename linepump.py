@@ -3,7 +3,9 @@
 `pc-run` 은 붙어서 제 차례를 묻지만, 머지 워커와 배치 작업은 자리(`lineseat`)만 두고 떠난다. 펌프가 그 행들을 대신해 소식을 잇고,
 차례를 묻고, 불리면 부른 쪽을 띄운다. 띄운 부름은 `fired` 에 적는다 — 콘솔 둘이 겹쳐 돌아도 한 부름에 한 번만 띄운다.
 갈 PC 가 하나도 없는 채 `pcrun.DOWN_GRACE_S` 가 이어진 자리는 차례 없이 띄운다(`alone`) — 붙어 기다리는 `pc-run` 의 `line_blind` 와 같다.
-줄을 끄면 자리를 모두 거두고 옛 방식으로 띄운다."""
+줄을 끄면 자리를 모두 거두고 옛 방식으로 띄운다.
+집(이슈 #20676) 때문에 머지가 `STUCK_S` 동안 선 것도 여기서 알린다(`_tell_away`) — 줄을 꺼도, 자리가 없는 요청이어도."""
+import contextlib
 import json
 import os
 import sys
@@ -104,6 +106,10 @@ def _ask(row, board, now, beat):
 
     `line` 에 함께 남기는 것: `gone` 은 다른 PC 에만 가는 머지에 받는 다른 PC 가 없기 시작한 때, `none` 은 이 머신까지 쳐도 갈 PC 가 없기
     시작한 때다. 이어진 시간만 센다. `alone` 은 `none` 이 `pcrun.DOWN_GRACE_S` 를 넘었다는 표지다(`lineseat.seats` 의 `blind`)."""
+    if row["caller"] == "merge" and (home := (config.MERGE_REPOS.get(row["repo"]) or {}).get("home")):
+        import mergehome            # 함수 안 — 집이 있는 머지 행에서만 쓴다
+        if not mergehome.halted(row["repo"], home):         # 못 도는 집의 자리는 까닭이 풀리기를 기다린다
+            board = pcs._seen_from(board, home)
     line = json.loads(row["line"])
     seat = line.get("seat") or {"tower": line["tower"], "remote": line["remote"]}
     flags, unseen = {"tower": seat["tower"], "remote": False, "skip": []}, False
@@ -170,7 +176,7 @@ def stuck(conn, now, board, after_merge, hot_wait):
         return None                     # 갈 PC 가 없는 것인지 모른다
     live = {r["id"]: r for r in pcs.live_runs(conn, now)}
     rows = pcs.line_rows(live.values(), board, now, hot_wait=hot_wait)
-    front = min((r for r in rows if not r["running"]), key=lambda r: heavyline.order_key(r, after_merge), default=None)
+    front = min((r for r in rows if not r["running"] and not r.get("away")), key=lambda r: heavyline.order_key(r, after_merge), default=None)
     if front is None or now - front["came"] <= STUCK_S or heavyline.holds(front, now):
         return None
     held = [r for r in rows if heavyline.holds(r, now)]
@@ -199,7 +205,9 @@ def _tell_stuck(conn, now, board, after_merge, hot_wait, emit):
     if got is None or TOLD in got["row"]["note"]:
         return
     me, free, refused = got["row"], got["free"], got["refused"]
-    why = (f"{'·'.join(free)} 가 비었는데 시작하지 못했다" if free else f"{'·'.join(refused)} 가 거절했다" if refused else pcrun.NO_PC)
+    import repo_state       # 함수 안 — 조사 도우미만 쓴다
+    why = (f"{repo_state.josa('·'.join(free), '이', '가')} 비었는데 시작하지 못했다" if free
+           else f"{repo_state.josa('·'.join(refused), '이', '가')} 거절했다" if refused else pcrun.NO_PC)
     try:
         emit("batch", "무거운 시험 줄이 멈췄다", prio=4, about="무거운 시험 줄", gist="무거운 시험 줄의 맨 앞이 한 시간 넘게 못 떠난다",
              body=f"맨 앞 시험이 {int(now - me['came']) // 60}분째 못 떠난다 — {why} · {me['repo']} {me['label'] or me['kind']}",
@@ -212,12 +220,81 @@ def _tell_stuck(conn, now, board, after_merge, hot_wait, emit):
     conn.commit()
 
 
+def _may_stand():
+    """집이 다른 PC 인 저장소가 있거나 있었을 수 있나 — 관제소 PC 하나면 DB 를 안 묻는다."""
+    if any(spec.get("home") for spec in config.MERGE_REPOS.values()):
+        return True
+    import sessguard
+    with contextlib.suppress(sessguard.RegistryError):
+        return sessguard.has_far()
+    return False
+
+
+def _standing(conn):
+    """집 때문에 선 머지 → (`{집: {저장소: 막힌 까닭, 안 닿을 뿐이면 빈 글}}`, 닿는지 못 물은 집들)."""
+    import mergehome
+    import sessguard
+    out, unknown = {}, set()
+    for repo, spec in config.MERGE_REPOS.items():
+        home = spec.get("home") or ""
+        if not home or not conn.execute("SELECT 1 FROM merge_request WHERE repo=? AND state IN ('approved','running')", (repo,)).fetchone():
+            continue
+        why = mergehome.barred(repo)
+        if not why:
+            try:
+                if not sessguard.away_why(home):
+                    continue
+            except sessguard.RegistryError:
+                unknown.add(home)
+                continue
+        out.setdefault(home, {})[repo] = why
+    return out, unknown
+
+
+def _away_text(conn, home, repos):
+    """알림의 본문 — 어느 PC 의 어느 저장소이고 무엇을 하면 되나."""
+    import repo_state       # 함수 안 — 조사 도우미만 쓴다
+    minutes = STUCK_S // 60
+    out = []
+    if away := [r for r, why in repos.items() if not why]:
+        out.append(f"{repo_state.josa(home, '이', '가')} 닿지 않아 {'·'.join(away)} 의 머지가 {minutes}분 넘게 섰다 — {home} 의 전원과 네트워크를 본다"
+                   "(`bin/pc-link status`). 이어지면 저절로 다시 돈다")
+    hub = conn.execute("SELECT name FROM pc WHERE ssh='local'").fetchone()
+    out += [f"{why}: `bin/pc home {r} {hub[0] if hub else '<관제소 PC 이름>'}`" for r, why in repos.items() if why]
+    return " / ".join(out)
+
+
+def _tell_away(conn, now, emit):
+    """집 때문에 선 지 `STUCK_S` 가 지난 머지를 집마다 한 번 알린다. 설정 `retract.AWAY_KEY` 의 표 `{집: {since, dedup, told}}` 가 그 시작과
+    알림을 든다 — 다시 움직이면 표에서 빠지고, 거두기(`retract`)는 표에 없는 dedup 을 해소로 본다."""
+    if not _may_stand():
+        return
+    import retract
+    import tracker
+    was = retract.away_homes(conn) or {}
+    standing, unknown = _standing(conn)
+    seen = {h: v for h, v in was.items() if h in unknown}           # 못 물은 집은 그대로 둔다 — 풀린 것이 아니다
+    for home, repos in standing.items():
+        seen[home] = entry = was.get(home) or {"since": int(now), "dedup": f"{retract.AWAY_HEAD}{home}:{int(now)}", "told": False}
+        if entry["told"] or now - entry["since"] < STUCK_S:
+            continue
+        try:
+            emit("blocked", "머지가 섰다", prio=4, about=f"머지 · {home}", gist=f"{home} 때문에 머지가 한 시간 넘게 섰다",
+                 body=_away_text(conn, home, repos), url=f"{config.OPS_SVC_BASE.rstrip('/')}/merge", dedup=entry["dedup"])
+            seen[home] = {**entry, "told": True}
+        except Exception:  # noqa: BLE001 — 알림이 터져도 줄은 돈다. 다음 회차가 다시 알린다
+            traceback.print_exc()
+    if seen != was:
+        tracker.setting_set(conn, retract.AWAY_KEY, json.dumps(seen, sort_keys=True))
+
+
 def tick(conn, now, *, board, spawn_merge, launch_job, emit):
     """펌프 한 회차 → `{"called": 이번에 띄운 행 id 들, "dropped": 거둔 행 id 들}`.
 
     `spawn_merge(repo)`·`launch_job(jid, rid, pc, step)` 은 띄웠으면 참이다. 차례표가 없으면 `rid=0, pc=""`, 차례 없이 띄우는 자리면
     `pc=""` 만이다. `step` 은 `""` 이나 `"publish"`."""
     import defaults
+    _tell_away(conn, now, emit)
     if not defaults.get(conn, "line.on"):
         return {"called": [], "dropped": _release(conn, now, spawn_merge, launch_job)}
     called, dropped, beat, repos = [], [], {}, set()
@@ -267,7 +344,7 @@ def one_round(now):
     try:
         on = defaults.get(conn, "line.on")
         pcrun.remember_line(on)         # 콘솔을 거치지 않는 맨 `pytest`(`fullslots`)도 켜고 끈 것을 한 회차 안에 안다
-        if on or _seats(conn):
+        if on or _seats(conn) or _may_stand():
             tick(conn, now, board=pcs.current_board(now) if on else [], spawn_merge=_spawn_merge, launch_job=_launch_job, emit=notify.emit)
     finally:
         conn.close()

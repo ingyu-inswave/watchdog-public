@@ -9,6 +9,8 @@ import subprocess
 
 from test_decpanel_js import PW, needs_browser
 
+import config
+import showproxy
 import ui
 
 _JS = r"""
@@ -324,3 +326,62 @@ def test_shim_slot_defects_and_authorization(tmp_path):
         assert v["show"] == f"Bearer o{n}" and v["auth"] is None, v
     assert a["1"]["app"] == "1"
     assert a["2"]["method"] == "POST" and a["2"]["tunnel"] == "PUT"
+
+
+_JS_FAR = r"""
+import { chromium } from '__PW__';
+import fs from 'fs';
+const P = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const b = await chromium.launch(), out = [];
+try {
+  for (const d of P.docs) {
+    const page = await (await b.newContext()).newPage();
+    await page.route('**/*', (r) => r.fulfill({ status: 200, body: r.request().url() === d.at ? d.doc : '',
+      headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': 'sandbox allow-scripts' } }));
+    await page.goto(d.at);
+    out.push(await page.evaluate((urls) => urls.map((u) => {
+      const a = document.createElement('a'), box = document.createElement('div'), css = document.createElement('style');
+      a.setAttribute('href', u);
+      const once = a.getAttribute('href');
+      a.setAttribute('href', once);
+      box.innerHTML = `<a href="${u}">x</a>`;
+      box.innerHTML = box.innerHTML;
+      css.textContent = `a{background:url("${u}")}`;
+      return [once, a.getAttribute('href'), box.firstChild.getAttribute('href'), css.textContent.slice(18, -3)];
+    }), d.urls));
+  }
+} finally { await b.close(); }
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_browser
+def test_a_far_apps_addresses_go_where_the_proxy_sends_them(tmp_path, monkeypatch):
+    """다른 PC 의 앱이 스크립트로 지은 주소(이슈 #20676) — 응답을 바꾸는 `showproxy._Far` 와 같은 곳으로 가고, 두 번 바꿔도 같다."""
+    monkeypatch.setattr(config, "OPS_SVC_BASE", "http://127.0.0.1:8097")
+    row, front = {"pc": "w1", "target": "http://192.0.2.7:5173"}, "/c/x/show/k1"
+    hosts = ("127.0.0.1", "localhost", "LocalHost", "a.localhost", "0.0.0.0", "[::1]", "192.0.2.7", "me@localhost", "192.0.2.8", "localhost.example.com", "127.1", "0", "2130706433", "00")
+    urls = [f"{lead}//{host}{port}{rest}" for lead in ("http:", "https:", "") for host in hosts
+            for port in (":5173", ":9000", ":8097", "") for rest in ("", "/a?b=1", "?c")]
+    urls += ["///localhost:9000/a", "http:\\\\localhost:9000\\a", "http:/localhost:9000/a", "http://localhost:/a"]
+    urls += ["HTTP:\\localhost:9000/a", "https:/localhost:9000/a", "http:/me@127.0.0.1:5173"]
+    docs, want = [], []
+    for guest, at in ((False, "http://out.example/c/x/show/k1/"), (True, "http://out.example/c/x/show/k1/"), (False, "http://localhost:7001/c/x/show/k1/")):
+        far = showproxy._Far(row, front, "/c/x", guest)
+        cfg = {"front": front, "origin": row["target"], "state": front + "/s", "local": {}, "session": {}, "cookie": "", "far": far.shim()}
+        docs.append({"at": at, "urls": [*urls, "http://localhost:7001/z", front + "/z", "/c/x/offsite/http@w1/localhost:9000/z"],
+                     "doc": f"<!doctype html><script>window.__SHOW__={json.dumps(cfg)};</script><script>{ui.SHOWSHIM_JS}</script><body></body>"})
+        want.append([far.body(f'<a href="{u}">'.encode(), True).decode()[9:-2] for u in urls])
+    assert "w1" not in json.dumps(docs[1]["doc"].split("</script>")[0]) and "8097" not in docs[1]["doc"].split("</script>")[0]
+    (tmp_path / "p.json").write_text(json.dumps({"docs": docs}), encoding="utf-8")
+    js = tmp_path / "far.mjs"
+    js.write_text(_JS_FAR.replace("__PW__", os.path.join(PW, "index.mjs")), encoding="utf-8")
+    p = subprocess.run(["node", str(js), str(tmp_path / "p.json")], capture_output=True, text=True, timeout=180)
+    assert p.returncode == 0, p.stderr[-3000:]
+    got = json.loads(p.stdout.strip().splitlines()[-1])
+    for n in range(3):
+        for u, g, w in zip(urls, got[n], want[n]):
+            assert {x.replace("\\", "/") for x in g} == {w.replace("\\", "/")}, (n, u, g, w)
+    own, done, asked = got[2][len(urls):]
+    assert own == [front + "/z"] * 2 + ["http://localhost:7001/z"] * 2, "루프백으로 연 창의 제 주소는 다른 PC 가 없을 때와 같다"
+    assert set(done) == {front + "/z"} and set(asked) == {"/c/x/offsite/http@w1/localhost:9000/z"}

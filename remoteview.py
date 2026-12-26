@@ -17,25 +17,35 @@ C25·C26·C27·C29).
 
 **상태 파일**은 `tracker.DB_PATH` 옆 `remote-view/<키>.json` 이다 — 부를 때 계산하므로 사본 콘솔·시험이 저절로
 떨어진다(새 설정값이 아니다).
+
+**원격 보기는 저장소의 집에 산다**(이슈 #20676). 집이 다른 PC 면 진행 작업과 상태 파일은 관제소가 그대로 들고, 폴더를 읽고 바꾸는 걸음 하나하나가
+그 PC 로 가는 부탁(`errand` 의 `remote_view`, 몸통은 `do`)이다. 답마다 그때의 자리(있나, HEAD, 보관 묶음)가 함께 와 상태 파일의 `there` 에 남고,
+화면은 그것만 읽는다 — 화면을 여는 것이 부탁이 되지 않는다. 했는지 모르는 걸음은 `WriteTimeout` 이라 작업이 `unknown` 으로 서고, 저절로 다시 하지 않는다.
 """
 import datetime
+import fcntl
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 
 import codeopen
 import config
 import tracker
 import ui
+import wdhome
 
 PREFIX = "remote-view-"
+_DARK = "모름"               # 지금 원격 보기의 이름 자리 — 집에 못 물었다. 「없음」은 물어서 없는 것이다
 KEEP_NS = "refs/watchdog/remote-view/{key}/keep/"
 GIT_TIMEOUT_SEC = 120       # 읽기 git(rev-parse·status·log·diff…) 의 상한
 # 파일을 바꾸는 git(`worktree add`·`checkout`·`reset --hard`·`clean`·`add -A`·`apply`·`worktree remove`)의 상한 —
@@ -68,6 +78,8 @@ def _repo(key):
     """등록된 저장소 경로 또는 None."""
     if not isinstance(key, str) or not tracker.PROJECT_KEY_RE.fullmatch(key):
         return None
+    if top := getattr(_side, "tops", {}).get(key):
+        return top
     # 경로 글자 하나만 읽는다 — `config.merge_repo` 의 사본(deepcopy)을 안 쓴다. 이슈 화면 한 장이 워크트리마다
     # 이 길을 타 사본을 1,375번 떴다(0.06초, 이슈 #20027)
     spec = config.MERGE_REPOS.get(key)
@@ -105,6 +117,225 @@ def _need(key):
     if not p:
         raise RemoteViewError(f"등록되지 않은 저장소: {str(key)[:40]}")
     return _repo(key), p
+
+
+# ── 집이 다른 PC 인 저장소(이슈 #20676) ─────────────────────────────────────
+
+_side = threading.local()       # 부탁의 몸통이 도는 스레드 — `tops` 에 {저장소 키: 이 PC 의 자리}, `lock` 에 쥔 잠금. 작업의 스레드 — `pins` 에 {저장소 키: 시작한 집}
+ACTS = ("look", "clear", "make", "unmake", "switch", "keep", "fits", "restore", "drop")
+ANSWER_MAX = 900 << 10          # `errand.ANSWER_MAX` 안에 남긴다
+WAIT_SEC = 2                    # 오래 걸리는 걸음이 끝났나 다시 묻는 사이
+CUT_SEC = 60                    # 묻는 길이 이만큼 끊겨 있으면 그만 기다린다
+LOOK_SEC = 10                   # 「시작했다」로만 남은 걸음이 정말 도는지 그 PC 의 잠금으로 보는 사이
+
+
+def far(key):
+    """원격 보기가 사는 다른 PC, 이 PC 면 빈 글. 작업의 스레드에서는 시작한 집과 지금 집이 다르면 `RemoteViewError` 다 — 다음 걸음이 새 집으로 가지 않는다."""
+    if key in getattr(_side, "tops", {}):
+        return ""
+    now = (config.MERGE_REPOS.get(key) or {}).get("home") or ""
+    was = getattr(_side, "pins", {}).get(key, now)
+    if was != now:
+        was, now = was or "관제소 PC", now or "관제소 PC"
+        raise RemoteViewError(f"하는 사이 이 저장소의 집이 {was} 에서 {now} 로 바뀌어 멈췄다. {now} 의 원격 보기는 건드리지 않았다")
+    return now
+
+
+@contextmanager
+def _pinned(key, pc):
+    """작업 하나를 시작한 집 `pc`(이 PC 면 빈 글)에 묶는다."""
+    old = getattr(_side, "pins", {})
+    _side.pins = {**old, key: pc}
+    try:
+        yield
+    finally:
+        _side.pins = old
+
+
+def _there(key, st=None):
+    """그 PC 가 마지막으로 말한 자리. 물은 적이 없거나 집이 바뀌었으면 빈 사전이다. `unsure` 면 그 뒤에 무엇이 바뀌었는지 모른다."""
+    got = (load(key) if st is None else st).get("there") or {}
+    return got if got.get("pc") == far(key) else {}
+
+
+def _blind(key, st):
+    """집이 다른 PC 이고 원격 보기가 지금 어떤지 모르나 — 물은 적이 없다, 답을 잃었다, HEAD 를 못 읽었다. 「없다」와 다르다."""
+    if not far(key):
+        return False
+    there = _there(key, st)
+    return not there or bool(there.get("unsure") or there.get("exists") and not there.get("head"))
+
+
+def _heard(key, pc, there):
+    """그 PC 가 말한 자리를 때와 함께 적는다. 자리를 못 들었으면(빈 것) 아는 HEAD 를 지우고 `unsure` 를 단다."""
+    def fn(st):
+        old = st.get("there") or {}
+        st["there"] = {"pc": pc, "at": _now_iso(), **there} if there else {**(old if old.get("pc") == pc else {}), "pc": pc, "head": "", "unsure": True}
+    _edit(key, fn)
+
+
+def _send(key, act, **cells):
+    """걸음 하나를 집에 시킨다 → 답. 안 했거나 졌으면 `RemoteViewError`, 바꾸는 걸음을 했는지 모르면 `WriteTimeout`."""
+    import errand
+    pc, id = far(key), uuid.uuid4().hex
+    try:
+        got = errand.call(pc, "remote_view", {"repo": key, "act": act, **cells}, id=id)
+    except errand.Refused as e:
+        raise RemoteViewError(f"{pc} 에서 하지 않았다 — {e.reason}") from None
+    except errand.Unsure as e:
+        if act in ("look", "fits"):
+            raise RemoteViewError(f"{pc} 에 묻다가 끊겼다 — {e.reason}") from None
+        got = _await(key, pc, id, e.reason)
+    if got.get("busy"):
+        raise RemoteViewError(f"{pc} 에서 {_BUSY}")
+    _heard(key, pc, got.get("there"))
+    if got.get("err"):
+        raise RemoteViewError(f"{pc} 에서: {got['err']}")      # 두 PC 의 같은 경로는 다른 폴더다
+    return got
+
+
+def _idle(key, pc):
+    """그 PC 에서 이 저장소의 걸음이 안 돌면 거기가 말한 자리, 돌거나 모르면 None."""
+    import errand
+    try:
+        got = errand.call(pc, "remote_view", {"repo": key, "act": "look"}, timeout=GIT_TIMEOUT_SEC)
+    except (errand.Refused, errand.Unsure):
+        return None
+    return None if got.get("busy") else got.get("there") or {}
+
+
+def _await(key, pc, id, why):
+    """시한 안에 답을 못 들은 걸음이 끝났나 그 PC 의 장부에 묻는다 — 큰 저장소의 파일 바꾸기는 부탁의 시한보다 길다. 다시 시키지는 않는다.
+
+    하던 프로세스가 죽은 걸음은 장부에 「시작했다」로 영영 남는다. 그 걸음의 잠금은 git 이 끝날 때까지 남으므로(`tied`), 잠금이 빈 것을 본 뒤에도 장부가
+    「시작했다」면 답은 더 오지 않는다. 그때 그 PC 가 말한 자리를 적고 끝낸다."""
+    import errand
+    began = heard = looked = time.monotonic()
+    there = None
+    while time.monotonic() - began < GIT_WRITE_TIMEOUT_SEC and time.monotonic() - heard < CUT_SEC:
+        if time.monotonic() - looked >= LOOK_SEC:             # 장부보다 먼저 본다 — 그 사이에 끝난 것은 장부가 말한다
+            there, looked = _idle(key, pc), time.monotonic()
+        try:
+            state, got = errand.ask_what(pc, id)
+        except errand.Unsure as e:
+            why = e.reason
+        else:
+            heard = time.monotonic()
+            if state == "done":
+                return got
+            if state in ("none", "refused"):
+                raise RemoteViewError(f"{pc} 에서 하지 않았다 — {got.get('reason') or '그 PC 가 받지 않았다'}")
+            if state != "started":
+                why = got.get("reason") or why
+                break
+            if there is not None:
+                why = "하다가 멈췄다"
+                break
+        time.sleep(WAIT_SEC)
+    _heard(key, pc, there)
+    raise WriteTimeout(f"{pc}: {why}")
+
+
+_BUSY = "앞의 일이 아직 돈다. 끝난 뒤 다시 누른다"
+# 잠금을 물려받아 쥐고 git 하나를 돌리는 프로세스. git 에는 잠금을 안 물려준다 — git 이 뒤에 남기는 것(`gc --detach`·credential 데몬)이 쥐고 있으면
+# 쓰기가 끝나도 안 풀린다. 시한은 부른 쪽이 죽은 때의 것이다.
+_TIE = """import os, signal, subprocess, sys
+signal.signal(signal.SIGALRM, lambda *a: os.killpg(0, signal.SIGKILL))
+signal.alarm(int(sys.argv[1]))
+rc = subprocess.Popen(sys.argv[2:]).wait()
+sys.exit(rc if rc >= 0 else 128 - rc)"""
+TIE_SPARE_SEC = 10
+
+
+def tied(argv, fds, sec):
+    """`argv`(git)가 끝날 때까지 `fds` 의 잠금이 남게 하는 → `(argv, Popen 에 더할 값)`. 부른 프로세스가 먼저 죽어도 남는다. 멈출 때는 묶음째 죽인다."""
+    return ([sys.executable, "-ISc", _TIE, str(int(sec) + TIE_SPARE_SEC), *argv], {"pass_fds": tuple(fds), "start_new_session": True})
+
+
+@contextmanager
+def _here(key, lock):
+    import mergehome
+    _side.tops, _side.lock = {key: mergehome._mine(key)[0]}, lock.fileno()
+    try:
+        yield
+    finally:
+        _side.tops, _side.lock = {}, None
+
+
+def _hold_lock(key):
+    """이 저장소의 원격 보기를 만지는 걸음 하나의 잠금 → 열린 파일, 다른 것이 쥐었으면 None. 부탁의 자식이 갈려도 앞의 git 이 쥐고 있다."""
+    folder = wdhome.path("run", "remote-view")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    f = open(os.path.join(folder, key + ".lock"), "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return None
+    return f
+
+
+def do(a):
+    """부탁 `remote_view` 의 몸통 — 집인 이 PC 에서 걸음 하나를 하고 `{…답, "err": git 의 한 줄, "there": 지금 자리}` 를 낸다. DB 와 상태 파일은 안 연다.
+    앞의 걸음이 아직 돌면 `look` 은 `{"busy": True}` 이고 나머지는 거절이다."""
+    import work
+    key, act = a["repo"], a["act"]
+    need = {"make": ("sha",), "switch": ("sha",), "keep": ("branch", "n"), "fits": ("n", "base"), "restore": ("n", "here"), "drop": ("n",)}.get(act, ())
+    if act not in ACTS or {*a} != {"repo", "act", *need}:
+        raise work.Refused("칸이 그 일의 것이 아니다")
+    lock = _hold_lock(key)
+    if lock is None:
+        if act == "look":
+            return {"busy": True}
+        raise work.Refused(_BUSY)
+    try:
+        with _here(key, lock):
+            try:
+                out = _do(key, act, a)
+            except WriteTimeout as e:
+                raise subprocess.TimeoutExpired(str(e), GIT_WRITE_TIMEOUT_SEC) from None
+            except RemoteViewError as e:
+                out = {"err": str(e)}
+            try:
+                out["there"] = _spot(key)
+            except RemoteViewError:                           # 한 일의 답은 살린다 — 관제소는 자리를 모르는 것으로 적는다
+                return out
+            if len(json.dumps(out, ensure_ascii=False).encode("utf-8", "replace")) > ANSWER_MAX:
+                for k in out["there"]["keeps"]:             # 파일이 아주 많은 묶음 — 이름은 앞의 것만 나른다
+                    k["files"] = k["files"][:_FILES_MAX]
+                out["dirty"] = out.get("dirty", [])[:_FILES_MAX]
+            return out
+    finally:
+        lock.close()
+
+
+def _do(key, act, a):
+    if act == "look":
+        half = listed(key) and half_made(key)
+        return {"half": half, "dirty": [] if half or not _standing(key) else dirty(key)}
+    if act == "clear":
+        return {"did": clear_stray(key)}
+    if act == "make":
+        return {"did": ensure(key, a["sha"])}
+    elif act == "unmake":
+        _remove_half(key)
+    elif act == "switch":
+        switch_files(key, a["sha"])
+    elif act == "keep":
+        return {"n": _keep_at(key, a["branch"], a["n"])}
+    elif act == "fits":
+        return {"ok": _applies_on_base(key, _find(key, a["n"])) if a["base"] else can_restore(key, a["n"])}
+    elif act == "restore":
+        return {"did": restore(key, a["n"], here=a["here"])}
+    elif act == "drop":
+        drop(key, a["n"])
+    return {}
+
+
+def _spot(key):
+    lock = lock_info(key)
+    return {"path": path_for(key), "exists": listed(key), "standing": _standing(key), "stray": _stray(key), "head": head(key),
+            "keeps": [asdict(k) for k in keeps(key)], "lock": asdict(lock) if lock else None}
 
 
 # ── 상태 파일(C29) ──────────────────────────────────────────────────────────
@@ -156,10 +387,11 @@ def _run(cwd, *args, stdin=None, env=None, binary=False, write=False):
     `write` 는 워크트리 파일·인덱스를 바꾸는 git 이다 — 상한이 `GIT_WRITE_TIMEOUT_SEC` 다."""
     full_env = {**os.environ, **env} if env else None
     limit = GIT_WRITE_TIMEOUT_SEC if write else GIT_TIMEOUT_SEC
+    lock = getattr(_side, "lock", None) if write else None
     try:
-        p = subprocess.run(["git", *_HOOKLESS, "-C", cwd, *args], input=stdin, capture_output=True,
-                           env=full_env, timeout=limit,
-                           **({} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}))
+        p = (subprocess.run if lock is None else _run_tied)(
+            ["git", *_HOOKLESS, "-C", cwd, *args], input=stdin, capture_output=True, env=full_env, timeout=limit,
+            **({} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}))
     except subprocess.TimeoutExpired:
         raise (WriteTimeout if write else RemoteViewError)(
             f"git {' '.join(args[:2])} 가 {limit}초 안에 안 끝났다")
@@ -167,6 +399,22 @@ def _run(cwd, *args, stdin=None, env=None, binary=False, write=False):
         raise RemoteViewError(f"git 을 띄우지 못했다: {e}")
     err = p.stderr.decode("utf-8", "replace") if binary else (p.stderr or "")
     return p.returncode, p.stdout, err
+
+
+def _run_tied(argv, *, input, capture_output, timeout, **kw):
+    """`subprocess.run` 과 같고, 이 걸음의 잠금을 git 이 끝날 때까지 남긴다."""
+    argv, more = tied(argv, (_side.lock,), timeout)
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL if input is None else subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          **more, **kw) as p:
+        try:
+            out, err = p.communicate(input, timeout=timeout)
+        except BaseException:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
 
 def _line(err, rc):
@@ -188,22 +436,28 @@ def _check_sha(sha):
         raise ValueError(f"sha 는 40자 16진: {str(sha)[:60]!r}")
 
 
-def _entry(key):
-    """`git worktree list` 의 원격 보기 항목이 있으면 그 경로(git 이 적은 그대로), 없으면 None."""
+def _entry(key, sec):
+    """`git worktree list` 의 원격 보기 항목이 있으면 그 경로(git 이 적은 그대로), 없으면 None. 목록을 못 읽으면 `RemoteViewError` 다 — 없다고 읽으면
+    있는 폴더를 치운다."""
     repo, p = _need(key)
     want = os.path.realpath(p)
-    for path, _branch in codeopen._porcelain(repo):
-        if os.path.realpath(path) == want:
-            return path
-    return None
+    try:
+        rows = codeopen.read_trees(repo, sec)
+    except codeopen.Unread as e:
+        raise RemoteViewError(f"워크트리 목록을 못 읽어 아무것도 안 했다 — {e}") from None
+    return next((path for path, _branch in rows if os.path.realpath(path) == want), None)
 
 
-def listed(key):
-    return _entry(key) is not None
+def listed(key, sec=GIT_TIMEOUT_SEC):
+    if far(key):
+        return bool(_there(key).get("exists"))
+    return _entry(key, sec) is not None
 
 
 def head(key):
     """원격 보기 HEAD sha — 자리가 없거나 못 읽으면 ""."""
+    if far(key):
+        return _there(key).get("head") or ""
     p = path_for(key)
     if not p or not os.path.isdir(p):
         return ""
@@ -212,27 +466,38 @@ def head(key):
     return out if rc == 0 and _SHA_RE.match(out) else ""
 
 
+def _standing(key):
+    """등록돼 있고 폴더도 있나."""
+    return bool(_there(key).get("standing")) if far(key) else listed(key) and os.path.isdir(path_for(key))
+
+
+def _stray(key):
+    """자리에 무엇이 있는데 `git worktree list` 에 없나."""
+    return bool(_there(key).get("stray")) if far(key) else os.path.lexists(path_for(key)) and not listed(key)
+
+
 def ensure(key, sha):
-    """없으면 `sha` 에 detached 로 만든다. 이미 있으면 아무것도 안 한다(바꾸기는 `switch_files`).
+    """없으면 `sha` 에 detached 로 만든다 → 만들었나. 이미 있으면 아무것도 안 한다(바꾸기는 `switch_files`).
 
     등록은 됐는데 폴더가 지워진 항목(prunable)이면 `--force` 로 그 자리를 다시 쓴다 — git 이 「자리가 이미
     등록됐다」로 거절하는 경우이고, 그 자리는 이 기능만 쓴다(결정 61)."""
+    if far(key):
+        return _send(key, "make", sha=sha).get("did") is not False
     _check_sha(sha)
     repo, p = _need(key)
     registered = listed(key)
     if registered and os.path.isdir(p):
-        return
+        return False
     force = ("--force",) if registered else ()
     _git(repo, "worktree", "add", *force, "--detach", p, sha, write=True)
+    return True
 
 
 def _lock_reason(key):
     """원격 보기 항목의 `worktree list --porcelain` 잠금 — 잠기지 않았거나 항목이 없으면 None, 잠겼으면 까닭 글
-    (없으면 "")."""
+    (없으면 ""). 못 읽으면 `RemoteViewError`."""
     repo, p = _need(key)
-    rc, out, _e = _run(repo, "worktree", "list", "--porcelain")
-    if rc != 0:
-        return None
+    out = _git(repo, "worktree", "list", "--porcelain")
     want, cur, lock = os.path.realpath(p), None, None
     for line in out.splitlines() + [""]:
         if line.startswith("worktree "):
@@ -250,6 +515,8 @@ def half_made(key):
     """`worktree add` 가 끝나지 못하고 남긴 항목(`locked initializing`)인가 — 머지 전 리뷰. 그 자리로 도는 git 이
     있으면(`ps` 읽기) 아직 만드는 중이라 RemoteViewError. 그 밖의 잠금(사람이 건 `worktree lock`)과 남은
     `index.lock` 은 만들다 만 것이 아니다(결정 84 — 잠금 파일은 사람이 판단한다)."""
+    if far(key):
+        return bool(_send(key, "look")["half"])
     if _lock_reason(key) != "initializing":
         return False
     if _git_running_in(path_for(key)):
@@ -257,14 +524,78 @@ def half_made(key):
     return True
 
 
+def _files_in(p):
+    """폴더에 든 파일이 하나라도 있나(제 `.git` 은 빼고). 못 훑으면 `RemoteViewError`."""
+    def no(e):
+        raise RemoteViewError(f"{p} 를 못 훑어 지우지 않았다 — {e.strerror}")
+    for at, dirs, files in os.walk(p, onerror=no):
+        links = [d for d in dirs if os.path.islink(os.path.join(at, d))]
+        if links or [f for f in files if not (at == p and f == ".git")]:
+            return True
+    return False
+
+
+def _admin_env(repo, p):
+    """`.git` 이 지워진 폴더 `p` 를 저장소의 관리 폴더로 읽는 환경. 제 `.git` 이 있으면 빈 사전, 관리 폴더를 못 찾으면 None."""
+    if os.path.lexists(os.path.join(p, ".git")):
+        return {}
+    top = os.path.join(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), "worktrees")
+    for name in os.listdir(top) if os.path.isdir(top) else ():
+        try:
+            with open(os.path.join(top, name, "gitdir"), encoding="utf-8") as f:
+                back = f.read().strip()
+        except OSError:
+            continue
+        if os.path.realpath(os.path.dirname(back)) == os.path.realpath(p):
+            return {"GIT_DIR": os.path.join(top, name), "GIT_WORK_TREE": p}
+    return None
+
+
+def _only_here(repo, p):
+    """git 이 아는 원격 보기 폴더를 지우면 잃는 파일 — 끝 커밋에 없는 내용이다(무시 목록은 빼고). 만들다 만 폴더는 제 인덱스가 없어 임시 인덱스로 잰다.
+    아직 안 써진 파일과, 쓰다 끊긴 파일(커밋의 것의 앞부분)은 잃을 것이 아니다."""
+    if not _files_in(p):
+        return []
+    own = _admin_env(repo, p)
+    if own is None or os.path.realpath(_git(p, "rev-parse", "--show-toplevel", env=own).strip()) != os.path.realpath(p):
+        raise RemoteViewError(f"{p} 가 워크트리로 안 읽혀 지우지 않았다 — 그 폴더를 옮기거나 지운 뒤 다시 누른다")
+    index = _git(p, "rev-parse", "--path-format=absolute", "--git-path", "index", env=own).strip()
+    cut = not os.path.exists(index)                           # 체크아웃이 끝나야 생긴다 — 있으면 끊긴 파일은 없다
+    out = []
+    with tempfile.TemporaryDirectory(prefix="rv-half-") as td:
+        env = {**own, "GIT_INDEX_FILE": os.path.join(td, "index")}
+        _git(p, "read-tree", "HEAD", env=env)
+        for xy, rel in _changed(p, env=env):
+            at = os.path.join(p, rel)
+            if xy[1] == "D":
+                continue
+            if cut and xy[1] == "M" and not os.path.islink(at):
+                want = _git(p, "cat-file", "--filters", f"HEAD:{rel}", binary=True, env=own)
+                with open(at, "rb") as f:
+                    got = f.read()
+                if len(got) < len(want) and want.startswith(got):
+                    continue
+            out.append(rel)
+    return out
+
+
+def _spare(repo, p):
+    """git 이 아는 폴더 `p` 를 지워도 잃을 것이 없을 때만 돌아온다."""
+    if os.path.isdir(p) and (lost := _only_here(repo, p)):
+        raise RemoteViewError(f"커밋 안 된 파일이 {len(lost)}개 있어 지우지 않았다({lost[0][:80]}) — {p} 의 것을 옮겨 둔 뒤 다시 누른다")
+
+
 def clear_stray(key):
     """만들다 만 원격 보기를 지운다(5.2 재시작 치우기) — 자리에 폴더가 있는데 `git worktree list` 에 없는 것과,
     `locked initializing` 으로 남은 항목(`half_made`)이다. 다 만든 워크트리는 — `index.lock` 이 들었든 아니든 —
-    건드리지 않는다."""
+    건드리지 않는다. 잃을 파일이 있거나 있는지 모르면 지우지 않고 `RemoteViewError` 다."""
+    if far(key):
+        return _send(key, "clear")["did"]
     repo, p = _need(key)
     if listed(key):
         if not half_made(key):
             return False
+        _spare(repo, p)
         _run(repo, "worktree", "remove", "-f", "-f", p, write=True)
         if listed(key):                                   # 폴더가 반쯤이라 remove 가 못 지웠다 — 풀고 걷는다
             _run(repo, "worktree", "unlock", p)
@@ -274,32 +605,44 @@ def clear_stray(key):
         return True
     if not os.path.lexists(p):
         return False
-    if os.path.islink(p) or not os.path.isdir(p):
+    if os.path.islink(p):
         os.unlink(p)
-    else:
-        shutil.rmtree(p)
+        return True
+    if not os.path.isdir(p) or _files_in(p):                  # 어느 커밋의 것인지 git 도 모른다
+        raise RemoteViewError(f"git 이 모르는 파일이 있어 지우지 않았다 — {p} 를 옮기거나 지운 뒤 다시 누른다")
+    shutil.rmtree(p)
     return True
 
 
-def dirty(key):
-    """고친 파일(결정 71) — `git status --porcelain` 의 경로. 무시 목록 파일은 git 이 기본으로 내지 않는다."""
-    _repo_path, p = _need(key)
-    out = _git(p, "status", "--porcelain", "-z")
-    paths, items, i = [], out.split("\0"), 0
+def _changed(p, **kw):
+    """`git status --porcelain` → [(두 글자, 경로)]."""
+    out = _git(p, "status", "--porcelain", "-z", **kw)
+    got, items, i = [], out.split("\0"), 0
     while i < len(items):
         it = items[i]
         i += 1
         if len(it) < 4:
             continue
-        paths.append(it[3:])
+        got.append((it[:2], it[3:]))
         if it[0] in "RC":                         # 이름 바꿈은 옛 이름이 한 칸 더 온다
             i += 1
-    return paths
+    return got
+
+
+def dirty(key):
+    """고친 파일(결정 71) — `git status --porcelain` 의 경로. 무시 목록 파일은 git 이 기본으로 내지 않는다."""
+    if far(key):
+        return _send(key, "look")["dirty"]
+    _repo_path, p = _need(key)
+    return [rel for _xy, rel in _changed(p)]
 
 
 def switch_files(key, sha):
     """원격 보기 파일을 `sha` 로 바꾼다(detached). 고친 파일이 있으면 바꾸지 않는다 — 보관 없이 바꾸는 길은
     없다(결정 10)."""
+    if far(key):
+        _send(key, "switch", sha=sha)
+        return
     _check_sha(sha)
     _repo_path, p = _need(key)
     if dirty(key):
@@ -325,6 +668,8 @@ def _ns(key):
 
 def _keep_refs(key):
     """{번호: sha}."""
+    if far(key):
+        return {k["n"]: k["sha"] for k in _there(key).get("keeps") or ()}
     repo, _p = _need(key)
     ns = _ns(key)
     out = _git(repo, "for-each-ref", "--format=%(refname)%1f%(objectname)", ns)
@@ -344,6 +689,13 @@ def keep(key, branch):
     본 인덱스를 건드리지 않게 임시 `GIT_INDEX_FILE` 에 `read-tree HEAD` → `add -A` → `write-tree` 한다. 번호는
     상태 파일의 `next_keep` 과 지금 있는 ref 의 다음 수 가운데 큰 것이다 — 상태 파일을 잃어도 묶음을 덮지 않는다
     (그래도 `update-ref` 는 「없을 때만」으로 친다)."""
+    floor = int(load(key).get("next_keep") or 1)
+    n = _send(key, "keep", branch=branch, n=floor)["n"] if far(key) else _keep_at(key, branch, floor)
+    _edit(key, lambda st: st.update(next_keep=n + 1))
+    return n
+
+
+def _keep_at(key, branch, floor):
     repo, p = _need(key)
     if not dirty(key):
         raise RemoteViewError("보관할 고친 파일이 없다")
@@ -358,12 +710,8 @@ def keep(key, branch):
     at = datetime.datetime.now().isoformat(timespec="seconds")
     commit = _git(p, "commit-tree", "--no-gpg-sign", tree, "-p", base,
                   "-m", f"remote-view keep {branch} {at}", env=_KEEP_ENV).strip()
-    st = load(key)
-    have = _keep_refs(key)
-    n = max(int(st.get("next_keep") or 1), max(have, default=0) + 1)
+    n = max(floor, max(_keep_refs(key), default=0) + 1)
     _git(repo, "update-ref", _ns(key) + str(n), commit, "")
-    st["next_keep"] = n + 1
-    save(key, st)
     _git(p, "reset", "--hard", "-q", "HEAD", write=True)
     _git(p, "clean", "-fdq", write=True)          # `-x` 가 없어 무시 파일은 남는다
     return n
@@ -385,10 +733,17 @@ def _keep_of(key, n, sha):
 
 def keeps(key):
     """보관 묶음 — 새것부터."""
+    if far(key):
+        return [Keep(**k) for k in _there(key).get("keeps") or ()]
     return [_keep_of(key, n, sha) for n, sha in sorted(_keep_refs(key).items(), reverse=True)]
 
 
 def _find(key, n):
+    if far(key):
+        got = next((k for k in keeps(key) if k.n == int(n)), None)
+        if got is None:
+            raise RemoteViewError(f"보관 묶음 {n} 이 없다")
+        return got
     sha = _keep_refs(key).get(int(n))
     if not sha:
         raise RemoteViewError(f"보관 묶음 {n} 이 없다")
@@ -402,6 +757,8 @@ def _patch(key, k):
 
 def can_restore(key, n):
     """묶음 `n` 이 지금 원격 보기 위에 겹치지 않고 적용되나(`git apply --check`) — 아무것도 안 바꾼다."""
+    if far(key):
+        return _send(key, "fits", n=n, base=False)["ok"]
     _repo_path, p = _need(key)
     patch = _patch(key, _find(key, n))
     if not patch:
@@ -416,6 +773,8 @@ def restore(key, n, here):
 
     `here=False`(「보관 때 커밋으로 바꾸고 되살리기」)는 부르는 쪽이 먼저 `switch_files(key, keep.base)` 를
     한다 — 여기서는 HEAD 가 보관 때 커밋인지만 확인한다."""
+    if far(key):
+        return _send(key, "restore", n=n, here=here)["did"]
     repo, p = _need(key)
     k = _find(key, n)
     if not here and head(key) != k.base:
@@ -434,6 +793,9 @@ def restore(key, n, here):
 
 def drop(key, n):
     """묶음 `n` 을 지운다(사람이 목록에서 고른 때만 — 결정 72)."""
+    if far(key):
+        _send(key, "drop", n=n)
+        return
     repo, _p = _need(key)
     k = _find(key, n)
     _git(repo, "update-ref", "-d", _ns(key) + str(k.n), k.sha)
@@ -476,6 +838,9 @@ def _git_running_in(path):
 def lock_info(key):
     """원격 보기의 `index.lock` 이 있으면 그 정보, 없으면 None. 아무것도 지우지 않는다 — 실행 중인 git 이 없을
     때만 사람이 복사할 `rm` 명령을 싣는다."""
+    if far(key):
+        got = _there(key).get("lock")
+        return LockInfo(**got) if got else None
     p = path_for(key)
     if not p or not os.path.isdir(p):
         return None
@@ -521,6 +886,7 @@ _PLAN = {"switch": (STEP_FETCH, STEP_DECIDE, STEP_COUNT, STEP_CONFIRM, STEP_SWIT
          "restore": (STEP_COUNT, STEP_OVERLAP, STEP_CONFIRM, STEP_SWITCH, STEP_RESTORE),
          "restore_here": (STEP_COUNT, STEP_OVERLAP, STEP_CONFIRM, STEP_RESTORE)}
 
+_DROPPING = "만들다 만 원격 보기 워크트리를 지운다"
 _CANCEL_NEW = "취소됨 — 새 요청이 왔다"
 _REFUSE_CANCEL = "바꾸기를 시작해 끝까지 간다"
 _FILES_MAX = 300
@@ -568,7 +934,16 @@ def _recover(key, st):
     with _st_lock(key):
         if j.get("state") == "run":
             j["state"] = "unknown"
-            j["note"] = f"콘솔이 다시 켜져 결과를 모른다 — 원격 보기는 지금 {head(key)[:10] or '없음'}"
+            now = "모름"
+            if j.get("pc"):                                   # 적힌 자리는 하던 걸음 앞의 것이다. `head` 는 이 상태 파일을 다시 읽는다
+                if st.get("there"):
+                    st["there"].update(head="", unsure=True)
+            else:
+                try:
+                    now = "모름" if far(key) else head(key)[:10] or "없음"
+                except RemoteViewError:
+                    pass
+            j["note"] = f"콘솔이 다시 켜져 결과를 모른다 — 원격 보기는 지금 {now}"
         else:
             j["state"] = "cancelled"
             j["note"] = "콘솔이 다시 켜졌다"
@@ -725,6 +1100,7 @@ def start_switch(key, branch, seen, back, path="", kind="switch"):
         spec = dict(config.merge_repo(key) or {}, key=key)
         if branch in ("", "origin/", "origin/HEAD") or not remotebranch.listed(spec, branch):
             raise NotFound(f"목록에 없는 브랜치: {branch[:80]}")
+    pc = far(key)
 
     def mk(st):
         prev = st.get("prev") or {}
@@ -735,11 +1111,16 @@ def start_switch(key, branch, seen, back, path="", kind="switch"):
         if hit:
             return hit + (False,)
         extra = {"prev_sha": prev.get("sha") or ""} if kind == "back" else {}
-        plan = "switch" if listed(key) else "create"
+        if pc:
+            extra["pc"] = pc
+        try:
+            plan = "switch" if _blind(key, st) or listed(key, codeopen.GIT_TIMEOUT) else "create"
+        except RemoteViewError:                               # 단계의 이름일 뿐이다 — 있나는 작업이 다시 본다
+            plan = "switch"
         return _new_job(st, kind, b, seen, back, path, plan, frm=_cur_label(key, st), **extra), "", True
     n, msg, made = _edit(key, mk)
     if made:
-        _spawn(lambda: _guard(key, n, lambda: _switch_body(key, n, fetch=True)))
+        _spawn(lambda: _guard(key, n, pc, lambda: _switch_body(key, n, fetch=True)))
     return n, msg
 
 
@@ -752,6 +1133,7 @@ def start_restore(key, keep_no, to, back):
         k = _find(key, int(keep_no))
     except (RemoteViewError, ValueError):
         raise NotFound(f"보관 묶음 {keep_no} 이 없다")
+    pc = far(key)
     kind = "restore" if to == "branch" else "restore_here"
 
     def mk(st):
@@ -760,22 +1142,32 @@ def start_restore(key, keep_no, to, back):
             return hit[0], False
         b = k.branch if kind == "restore" else (st.get("cur") or {}).get("branch") or ""
         return _new_job(st, kind, b, "", back, "", kind, frm=_cur_label(key, st), keep_no=k.n,
-                        target=k.base if kind == "restore" else ""), True
+                        target=k.base if kind == "restore" else "", **({"pc": pc} if pc else {})), True
     n, made = _edit(key, mk)
     if made:
-        _spawn(lambda: _guard(key, n, lambda: _restore_body(key, n)))
+        _spawn(lambda: _guard(key, n, pc, lambda: _restore_body(key, n)))
     return n
 
 
-def _guard(key, n, body):
+def _guard(key, n, pc, body):
     """작업 스레드 몸 — 무엇이 던져지든 실패로 적는다(작업이 `run` 으로 남지 않게). 파일을 바꾸는 git 의
-    타임아웃만 `unknown` 이다(`_unknown`)."""
+    타임아웃만 `unknown` 이다(`_unknown`). `pc` 는 작업을 시작한 집이고, 도중에 집이 바뀌면 다음 걸음 앞에서 멈춘다(`far`)."""
     try:
-        body()
+        with _pinned(key, pc):
+            body()
     except WriteTimeout as e:
         _unknown(key, n, e)
     except Exception as e:                                   # noqa: BLE001 — 한 줄로 적고 끝낸다
         _fail(key, n, e)
+
+
+def _left(key, n, note):
+    """취소된 처음 만들기가 치우다 졌다 — 끝난 작업이라 `_upd` 가 안 고친다. 「지운다」로 남기지 않는다."""
+    def fn(st):
+        j = _job_of(st, n)
+        if j and j.get("state") == "cancelled" and j.get("note") == _DROPPING:
+            j["note"] = note
+    _edit(key, fn)
 
 
 def _unknown(key, n, exc):
@@ -784,7 +1176,7 @@ def _unknown(key, n, exc):
     `locked initializing` 항목을 지우고, 남은 `index.lock` 은 잠금 실패 화면이 사람에게 보인다(결정 84)."""
     err = (str(exc).strip().splitlines() or [exc.__class__.__name__])[-1][:_ERR_MAX]
     try:
-        now = head(key)[:10] or "없음"
+        now = head(key)[:10] or ("모름" if _blind(key, load(key)) else "없음")
     except Exception:                                         # noqa: BLE001 — 읽는 git 마저 막혔다(머지 전 재리뷰)
         now = "모름"
 
@@ -792,7 +1184,8 @@ def _unknown(key, n, exc):
         j["state"], j["err"], j["phase"] = "unknown", err, "end"
         j["note"] = f"{err} — 결과를 모른다. 원격 보기는 지금 {now}"
         _close_steps(j, "fail")
-    _upd(key, n, fn)
+    if not _upd(key, n, fn):
+        _left(key, n, f"만들던 원격 보기 워크트리가 남았는지 모른다 — {err}")
 
 
 def _fail(key, n, exc):
@@ -805,7 +1198,8 @@ def _fail(key, n, exc):
         j["lock"] = asdict(info) if info else None
         _close_steps(j, "fail")
         st["last_failure"] = {"branch": j.get("branch"), "at": _now_iso(), "err": err, "why": why}
-    _upd(key, n, fn)
+    if not _upd(key, n, fn):
+        _left(key, n, f"만들던 원격 보기 워크트리를 치우지 못했다 — {err}")
 
 
 def _target(repo, j):
@@ -820,6 +1214,7 @@ def _target(repo, j):
 def _finish(key, n, target, *, move, cur_branch=None):
     """끝 — `move` 면 `prev ← cur`, `cur ← (브랜치, target)`, `last_failure` 지움(성공한 바꾸기만)."""
     repo, _p = _need(key)
+    far(key)                                                  # 하는 사이 집이 바뀌었으면 「바꿨다」가 아니다
 
     def fn(j, st):
         if move:
@@ -835,8 +1230,12 @@ def _finish(key, n, target, *, move, cur_branch=None):
 
 def _remove_half(key):
     """처음 만들기 취소 — 만들다 만 원격 보기만 지운다."""
+    if far(key):
+        _send(key, "unmake")
+        return
     repo, p = _need(key)
     if listed(key):                                       # `-f -f` — `locked initializing` 항목도 지운다
+        _spare(repo, p)
         _run(repo, "worktree", "remove", "-f", "-f", p, write=True)
     clear_stray(key)
 
@@ -844,7 +1243,12 @@ def _remove_half(key):
 def _switch_body(key, n, *, fetch):
     repo, p = _need(key)
     with _work_lock(key):                 # 머지 전 재리뷰 — 취소된 처음 만들기가 아직 `worktree add` 중이면 그것이
-        if (os.path.lexists(p) and not listed(key)) or (listed(key) and half_made(key)):   # 치울 때까지 기다린다
+        if far(key):                      # 그 PC 의 지금 자리부터 읽는다 — 아는 것은 마지막 답의 것이다
+            half = half_made(key)
+            stray = half or _stray(key)
+        else:
+            stray = _stray(key) or (listed(key) and half_made(key))   # 치울 때까지 기다린다
+        if stray:
             if not _upd(key, n, lambda j, st: _step(j, STEP_STRAY)):
                 return
             clear_stray(key)
@@ -868,11 +1272,12 @@ def _switch_body(key, n, *, fetch):
         st = load(key)
         j = _job_of(st, n)
         target = _target(repo, j)
-        if not (listed(key) and os.path.isdir(p)):
+        if not _standing(key):
             if not _upd(key, n, lambda j, st: (_step(j, STEP_CREATE), j.update(phase="create", target=target,
                                                                                  plan=list(_PLAN["create"])))):
                 return
-            ensure(key, target)
+            if ensure(key, target) is False:                  # 이 작업이 만든 것이 아니다 — 바꾸지도 치우지도 않는다
+                raise RemoteViewError("그사이 원격 보기가 이미 서 있어 그대로 두었다. 다시 누르면 그것을 바꾼다")
             if not _finish(key, n, target, move=True):
                 _remove_half(key)
                 _edit(key, lambda st: (_job_of(st, n) or {}).update(note="만들다 만 원격 보기 워크트리를 지웠다"))
@@ -895,6 +1300,8 @@ def _restore_body(key, n):
         j = _job_of(st, n)
         if j is None or j.get("state") != "run":
             return
+        if far(key):
+            _send(key, "look")
         if not listed(key):
             raise RemoteViewError("원격 보기가 없다")
         k = _find(key, j["keep_no"])
@@ -916,6 +1323,8 @@ def _restore_body(key, n):
 
 def _applies_on_base(key, k):
     """보관 때 커밋 위에 그 묶음이 겹치지 않고 얹히나 — 임시 인덱스에서만 잰다(워크트리를 안 건드린다)."""
+    if far(key):
+        return _send(key, "fits", n=k.n, base=True)["ok"]
     _repo_path, p = _need(key)
     patch = _patch(key, k)
     if not patch:
@@ -950,8 +1359,9 @@ def go(key, n, stash, to=""):
                 break
         _close_steps(j)
         j.update(state="run", stash=bool(stash), phase="switch")
-    _edit(key, fn)
-    _spawn(lambda: _guard(key, n, lambda: _continue(key, n)))
+        return j.get("pc") or ""
+    pc = _edit(key, fn)
+    _spawn(lambda: _guard(key, n, pc, lambda: _continue(key, n)))
 
 
 def _continue(key, n):
@@ -974,8 +1384,7 @@ def _continue(key, n):
         if files:
             if not _upd(key, n, lambda j, st: _step(j, STEP_KEEP)):
                 return
-            with _st_lock(key):                               # keep 은 next_keep 을 스스로 적는다 — 그 뒤 다시 읽는다
-                kn = keep(key, (load(key).get("cur") or {}).get("branch") or j["branch"])
+            kn = keep(key, (load(key).get("cur") or {}).get("branch") or j["branch"])      # 상태 잠금 밖 — 다른 누름이 거절을 바로 듣는다
             _upd(key, n, lambda j, st: j.update(kept=kn))
         if kind in ("switch", "back"):
             _upd(key, n, lambda j, st: _step(j, STEP_SWITCH))
@@ -1027,8 +1436,9 @@ def _offline_continue(key, n, *, fetch):
                 break
         _close_steps(j)
         j.update(state="run", err="", phase="fetch")
-    _edit(key, fn)
-    _spawn(lambda: _guard(key, n, lambda: _switch_body(key, n, fetch=fetch)))
+        return j.get("pc") or ""
+    pc = _edit(key, fn)
+    _spawn(lambda: _guard(key, n, pc, lambda: _switch_body(key, n, fetch=fetch)))
 
 
 def as_is(key, n):
@@ -1042,7 +1452,7 @@ def as_is(key, n):
         _close_steps(j)
         j.update(state="opened_as_is", result=head(key), phase="end")
     _edit(key, fn)
-    return f"/o/{slug(key)}"
+    return f"/o/remote-view/{key}?job={n}" if far(key) else f"/o/{slug(key)}"
 
 
 def cancel(key, n):
@@ -1055,7 +1465,7 @@ def cancel(key, n):
         s, ph = j.get("state"), j.get("phase")
         if s == "run" and ph in ("fetch", "create") or s in WAITS:
             if ph == "create":
-                j["note"] = "만들다 만 원격 보기 워크트리를 지운다"
+                j["note"] = _DROPPING
             _close_steps(j, "done")
             j.update(state="cancelled", phase="end")
             return j.get("back") or "/o"
@@ -1075,6 +1485,8 @@ def next_url(key, job):
     """끝 화면 뒤 주소(결정 15) — 앱 경로 또는 code-server 바깥 주소. 겹쳐 멈춘 되살리기는 보관한 편집(s10)."""
     if job.get("state") == "stopped_clash":
         return f"/o/remote-view/{key}/stash?clash={job.get('keep_no')}"
+    if far(key):                                              # 다른 PC 의 폴더는 관제소의 code-server 로 못 연다
+        return f"/o/remote-view/{key}?job={job.get('no')}"
     path = job.get("path") or ""
     if path:
         import gitlog
@@ -1088,15 +1500,19 @@ def view_state(key):
     """/o 원격 보기 줄용 요약(결정 66·97·12)."""
     import fetchstate
     st = load(key)
-    exists = bool(path_for(key)) and listed(key)
+    blind = _blind(key, st)
+    try:
+        exists = bool(path_for(key)) and listed(key, codeopen.GIT_TIMEOUT)
+    except RemoteViewError:                                   # 목록을 못 읽었다 — 없는 것이 아니다
+        exists, blind = False, True
     h = head(key) if exists else ""
     cur, prev = st.get("cur"), st.get("prev")
     j = st.get("last_job")
     job = ({"no": j["no"], "state": j["state"], "branch": j.get("branch")}
            if isinstance(j, dict) and j.get("state") in ("run",) + WAITS else None)
     repo = _repo(key)
-    return {"exists": exists, "cur": cur, "prev": prev, "head": h,
-            "head_known": bool(cur and h and h == cur.get("sha")),
+    return {"exists": exists, "unknown": blind, "at": _there(key, st).get("at") or "" if far(key) else "", "cur": cur, "prev": prev, "head": h,
+            "head_known": bool(cur and h and h == cur.get("sha")), "path": _there(key).get("path") or "" if far(key) else path_for(key),
             "job": job, "failure": st.get("last_failure"),
             "keeps": len(_keep_refs(key)) if exists else 0,
             "prev_gone": fetchstate.gone(key, prev.get("branch")) if prev else None,
@@ -1121,7 +1537,10 @@ def _form(action, fields, label, cls, *, extra="", ic=""):
 
 
 def switch_form(key, branch, seen, back, *, label, path="", new_tab=False, primary=False, ic=""):
-    """원격 보기를 바꾸는 단추 하나짜리 POST 폼(결정 15·91) — Task 6·8·9 가 단추를 이 함수로만 그린다."""
+    """원격 보기를 바꾸는 단추 하나짜리 POST 폼(결정 15·91) — Task 6·8·9 가 단추를 이 함수로만 그린다. 집이 다른 PC 면 여는 것이 아니라 그 PC 의 것을
+    바꾸기만 하므로 이름이 그 말이다."""
+    if (pc := far(key)) and label.endswith("열기"):
+        label, ic = f"{pc} 의 원격 보기 바꾸기", ic and "swap_horiz"
     fields = {"branch": branch, "seen": seen or "", "back": back or "/o"}
     if path:
         fields["path"] = path
@@ -1149,12 +1568,29 @@ def _steps_html(j):
         rows.append(f'<li class="{ui.esc(st)}">{ic}<span>{ui.esc(s["name"])}{note}</span>'
                     f'<span class="grow"></span><span class="el">{el}</span></li>')
     if j.get("state") in ("run",) + WAITS:
-        pend = [x for x in (j.get("plan") or []) if x not in names] + [STEP_OPEN]
+        pend = [x for x in (j.get("plan") or []) if x not in names] + ([] if j.get("pc") else [STEP_OPEN])
         rows += [f'<li class="wait">{ui.icon("schedule")}<span>{ui.esc(x)}</span></li>' for x in pend]
     return f'<ol class="steps" aria-live="polite">{"".join(rows)}</ol>'
 
 
+def open_link(key, cls, icon=""):
+    """지금 원격 보기를 그대로 여는 링크. 집이 다른 PC 면 어디 펴 있는지의 글이다."""
+    if pc := far(key):
+        return f'<span class="meta" title="{ui.esc(_there(key).get("path") or "")}">{ui.esc(pc)} 의 원격 보기에 폈다</span>'
+    return (f'<a class="{cls}" href="{ui.esc(ui.url("/o/" + slug(key)))}" target="_blank" rel="noopener" '
+            f'title="지금 원격 보기 그대로 code-server 를 연다(바꾸지 않는다)">{icon}code-server 에서 열기</a>')
+
+
+def _far_note(key):
+    """다른 PC 에 편 원격 보기의 자리와 다음 할 일."""
+    pc = far(key)
+    return (f'<p class="stamp">폴더는 {ui.esc(pc)} 의 <code>{ui.esc(_there(key).get("path") or path_for(key))}</code> 다. 관제소에서는 이 폴더를 못 여니 '
+            f'{ui.esc(pc)} 에서 연다. 파일만 볼 것이면 <a href="{ui.url("/o")}">/o 의 「변경 보기」</a>로 본다.</p>')
+
+
 def _cur_label(key, st):
+    if _blind(key, st):
+        return _DARK
     cur = st.get("cur") or {}
     h = head(key)
     if not h:
@@ -1162,6 +1598,11 @@ def _cur_label(key, st):
     if not cur or cur.get("sha") != h:
         return f"HEAD {h[:10]}"
     return _short(cur.get("branch"))
+
+
+def _stays(label):
+    """「원격 보기…」에 이을 말 — 지금 어떤지 모르면 「그대로」라고 하지 않는다."""
+    return "가 지금 어떤지는 모른다" if label == _DARK else f"는 그대로 {label} 다"
 
 
 def _head_html(frm, to_short, sha, done):
@@ -1175,7 +1616,10 @@ def _status(kind, icon_name, inner, role="status"):
     return f'<div class="status {kind}" role="{role}">{ui.icon(icon_name)}<div>{inner}</div></div>'
 
 
-def _unsaved(cur_short, to_text):
+def _unsaved(key, cur_short, to_text):
+    if pc := far(key):
+        return (f'<b>{ui.esc(pc)} 에서 원격 보기({ui.esc(cur_short)})를 편집기로 열어 두었으면 저장하지 않은 편집을 먼저 저장한다.</b> '
+                f'이 화면은 저장하지 않은 편집을 볼 수 없다. 바꾸면 그 폴더의 파일이 {ui.esc(to_text)} 의 내용으로 바뀐다.')
     return (f'<b>code-server 에서 원격 보기({ui.esc(cur_short)})에 저장하지 않은 편집이 있으면 먼저 저장한다.</b> '
             f'이 화면은 저장하지 않은 편집을 볼 수 없다. 바꾸면 code-server 에 열린 파일이 {ui.esc(to_text)} 의 '
             f'내용으로 바뀌고, 저장하지 않은 편집은 새 브랜치에 섞이거나 잃을 수 있다.')
@@ -1196,11 +1640,12 @@ def _job_html(key, st, j):
     to_short = _short(j.get("branch"))
     target = j.get("target") or ""
     now_label = _cur_label(key, st)
-    frm = j.get("from") or now_label
+    made = any(x.get("name") == STEP_CREATE and x.get("state") == "done" for x in j.get("steps") or ())
+    frm = "없음" if made else j.get("from") or now_label          # 새로 만들었으면 앞에는 없었다 — 누를 때 못 물었어도 이제 안다
     base = f"/o/remote-view/{key}"
     jp = f"{base}/job/{n}"
     cancel_btn = _form(f"{base}/cancel", {"job": str(n)}, "취소", "btn sm ghost")
-    as_is_btn = _form(f"{jp}/as-is", {}, f"바꾸지 않고 {now_label} 그대로 열기", "btn sm ghost")
+    as_is_btn = _form(f"{jp}/as-is", {}, "바꾸지 않고 " + ("" if now_label == _DARK else f"{now_label} ") + "그대로 " + ("두기" if far(key) else "열기"), "btn sm ghost")
     out = []
     if j.get("replaced"):
         r = j["replaced"]
@@ -1230,13 +1675,13 @@ def _job_html(key, st, j):
             inner = (f'<p><b>원격 보기({ui.esc(now_label)})에 고친 파일 {cnt}개가 있다.</b> 아직 아무것도 안 바꿨다.</p>'
                      '<p class="stamp">버리지 않는다. 보관하면 /o 원격 보기 아래 「보관한 편집」에서 되살린다. 센 것은 '
                      'git 이 아는 고친 파일과 새 파일이다(무시 목록의 빌드 산출물은 세지 않고 그대로 남는다).</p>'
-                     f'<p class="stamp">{_unsaved(now_label, to_text)}</p>')
+                     f'<p class="stamp">{_unsaved(key, now_label, to_text)}</p>')
             out.append(_status("warn", "warning", inner, "alert"))
             out.append(_file_rows(files))
             main = _form(f"{jp}/go", {"stash": "1", "to": "branch" if kind == "restore" else ""},
                          f"보관하고 {main_label}", "btn sm", ic="inventory_2")
         else:
-            inner = (f'<p>{_unsaved(now_label, to_text)}</p>'
+            inner = (f'<p>{_unsaved(key, now_label, to_text)}</p>'
                      '<p class="stamp">git 이 아는 고친 파일은 없다(방금 셌다). 저장해서 고친 파일이 생기면 아래 단추를 '
                      '누를 때 다시 세어, 보관할지 한 번 더 묻는다. 아직 아무것도 안 바꿨다.</p>')
             out.append(_status("warn", "warning", inner, "alert"))
@@ -1259,12 +1704,12 @@ def _job_html(key, st, j):
     elif state == "done":
         out.append(_done_html(key, j))
     elif state == "opened_as_is":
-        out.append(_status("ok", "check_circle", f'<p><b>바꾸지 않고 열었다 — 원격 보기는 그대로 '
-                                                  f'{ui.esc(now_label)} 다.</b></p>'))
+        out.append(_status("ok", "check_circle", f'<p><b>바꾸지 않{"았" if far(key) else "고 열었"}다 — 원격 보기'
+                                                  f'{ui.esc(_stays(now_label))}.</b></p>' + (_far_note(key) if far(key) else "")))
     elif state == "cancelled":
         note = j.get("note") or ""
         lead = (f"취소됨 — {note}" if note == "콘솔이 다시 켜졌다"
-                else f"취소했다 — 원격 보기는 그대로 {now_label} 다.")
+                else f"취소했다 — 원격 보기{_stays(now_label)}.")
         extra = "" if note == "콘솔이 다시 켜졌다" else (f" {note}." if note else " 기다리던 것만 그만뒀다.")
         out.append(_status("ok", "check_circle", f'<p><b>{ui.esc(lead)}</b>{ui.esc(extra)}</p>'))
         back = j.get("back") or ""
@@ -1275,7 +1720,9 @@ def _job_html(key, st, j):
         else:
             out.append(f'<div class="btnrow"><a class="btn sm ghost" href="{ui.url("/o")}">/o 로</a></div>')
     elif state == "unknown":
-        out.append(_status("warn", "warning", f'<p><b>{ui.esc(j.get("note") or "결과를 모른다")}</b></p>'))
+        out.append(_status("warn", "warning", f'<p><b>{ui.esc(j.get("note") or "결과를 모른다")}</b></p>' + (
+            f'<p class="stamp">{ui.esc(far(key))} 에서 아직 돌고 있을 수 있다. 저절로 다시 하지 않는다. 잠시 뒤 <a href="{ui.url("/o")}">/o</a> 에서 다시 고르면 '
+            '그 PC 의 지금 상태부터 읽는다.</p>' if far(key) else "")))
     elif state == "stopped_clash":
         why = j.get("clash_why")
         lead = "되살리지 않았다 — 고친 파일이 있다." if why == "dirty" else "되살리지 못했다 — 겹친다."
@@ -1305,8 +1752,8 @@ _WHY_TEXT = {"lock": "잠금 파일이 남아 git 이 이 워크트리를 못 �
 
 
 def _fail_html(key, j, now_label):
-    gone = "만들지 않았다" if not j.get("from") and now_label == "없음" else f"그대로 {now_label} 다"
-    parts = [f'<p><b>바꾸지 못했다 — 원격 보기는 {ui.esc(gone)}.</b></p>']
+    gone = "는 만들지 않았다" if not j.get("from") and now_label == "없음" else _stays(now_label)
+    parts = [f'<p><b>바꾸지 못했다 — 원격 보기{ui.esc(gone)}.</b></p>']
     why = j.get("why") or ""
     if why in _WHY_TEXT:
         parts.append(f"<p>{_WHY_TEXT[why]}</p>")
@@ -1318,14 +1765,14 @@ def _fail_html(key, j, now_label):
                      f'<dt>이 워크트리에서 실행 중인 git</dt><dd>{run}</dd></dl>')
         if info.get("cmd"):
             parts.append('<p>실행 중인 git 이 없는데 잠금 파일이 남았다면 앞선 git 이 비정상으로 끝난 것이다. 지울지는 '
-                         '사람이 판단한다 — 이 화면은 지우지 않는다. 지운다면 터미널에서:</p>'
+                         f'사람이 판단한다 — 이 화면은 지우지 않는다. 지운다면 {ui.esc(far(key) + " 의 ") if far(key) else ""}터미널에서:</p>'
                          f'<div class="cmd"><code>{ui.esc(info["cmd"])}</code>'
                          f'<button class="btn sm ghost" type="button" data-copy="{ui.esc(info["cmd"])}" '
                          'title="명령을 클립보드에 담는다 — 실행하지 않는다">명령 복사</button></div>')
     else:
         parts.append(f'<p>{ui.esc(_short(j.get("branch")))} 로 바꾸려다 멈췄다. 다시 해 보거나 /o 에서 다른 것을 고른다.</p>')
     if j.get("err"):
-        parts.append(f'<p class="stamp">git 이 남긴 말: {ui.esc(j["err"])}</p>')
+        parts.append(f'<p class="stamp">{"까닭" if far(key) else "git 이 남긴 말"}: {ui.esc(j["err"])}</p>')
     retry = ""
     if j.get("kind") in ("switch", "back") and j.get("branch"):
         retry = switch_form(key, j["branch"], j.get("target") or "", j.get("back") or "/o", label="다시 해 보기",
@@ -1355,6 +1802,8 @@ def _done_html(key, j):
     more = f"누를 때 본 커밋 뒤로 커밋 {ahead}개가 더 왔다 — 그것까지 연다. " if ahead else ""
     if j.get("kept"):
         more += f"고친 파일은 보관했다(묶음 {int(j['kept'])}). "
+    if far(key):
+        return _status("ok", "check_circle", f'<p><b>{lead}</b></p>{_far_note(key)}' + (f'<p class="stamp">{more}{tail}</p>' if more or tail else ""))
     return _status("ok", "check_circle",
                    f'<p><b>{lead}</b> code-server 로 넘어간다.</p>'
                    f'<p class="stamp">{more}넘어가지 않으면 <a href="{ui.esc(ui.addr(next_url(key, j)))}">여기</a>. {tail}</p>')
@@ -1379,7 +1828,7 @@ def job_json(key, n):
     if n < j["no"]:
         return 200, {"state": "old", "steps": [], "html": _old_html(key, st), "next": ""}
     steps = [{"name": s["name"], "state": s.get("state"), "sec": _sec(s)} for s in j.get("steps") or []]
-    nxt = ui.addr(next_url(key, j)) if j["state"] in _REDIRECTS else ""
+    nxt = ui.addr(next_url(key, j)) if j["state"] in _REDIRECTS and not (j["state"] == "done" and far(key)) else ""
     return 200, {"state": j["state"], "steps": steps, "html": _job_html(key, st, j), "next": nxt}
 
 
@@ -1472,9 +1921,10 @@ def render_stash(key, clash=""):
     st = load(key)
     now_label = _cur_label(key, st)
     ks = keeps(key)
+    blind = _blind(key, st)
     j = st.get("last_job") or {}
     out = [f'<div class="headmeta"><b>보관한 편집</b><span>· {ui.esc(key)} 원격 보기</span>'
-           f'<span>· {len(ks)}묶음, 새것부터</span></div>']
+           f'<span>· {f"{len(ks)}묶음, 새것부터" if ks or not blind else "몇 묶음인지 모른다"}</span></div>']
     if clash.isdigit() and j.get("state") == "stopped_clash" and str(j.get("keep_no")) == clash:
         if j.get("clash_why") == "dirty":
             out.append(_status("bad", "report_problem",
@@ -1486,7 +1936,12 @@ def render_stash(key, clash=""):
                                '충돌한다. 먼저 확인했으므로 아무것도 안 바꿨고 보관은 그대로다.</p>'
                                '<p class="stamp">기본 길(「… 로 바꾸고 되살리기」)은 보관할 때의 커밋 위에 얹으므로 '
                                '겹치지 않는다.</p>', "alert"))
-    if not ks:
+    if not ks and blind:
+        old = st.get("there") or {}
+        n = len(old.get("keeps") or ()) if old.get("pc") != far(key) else 0
+        out.append(f'<p>{ui.esc(far(key))} 에 보관한 편집이 있는지 모른다. 원격 보기를 바꿀 때 묻는다.'
+                   + (f' 앞의 집 {ui.esc(old.get("pc"))} 에는 {n}묶음이 남아 있었다.' if n else "") + f'</p><p><a href="{ui.url("/o")}">/o 로</a></p>')
+    elif not ks:
         out.append(f'<p>보관한 편집이 없다.</p><p><a href="{ui.url("/o")}">/o 로</a></p>')
     else:
         out.append('<p class="note">원격 보기를 바꿀 때 보관한 것이다. 보관한 브랜치의 그때 끝 커밋으로 바꾸며 되살리는 것이 '
@@ -1504,8 +1959,9 @@ def render_stash(key, clash=""):
                            ic="restore")
                    + _form(f"{sp}/{k.n}/restore", {"to": "here", "back": sp},
                            f"지금 원격 보기({now_label}) 위에 되살리기", "btn sm ghost")
-                   + f'<a class="btn sm ghost" href="{ui.url(f"/git/{key}/{k.base}..{k.sha}")}">'
-                     f'{ui.icon("difference")} 바뀐 줄 보기</a></div>'
+                   + ("" if far(key) else                       # 묶음의 커밋은 그 PC 에만 있다
+                      f'<a class="btn sm ghost" href="{ui.url(f"/git/{key}/{k.base}..{k.sha}")}">'
+                      f'{ui.icon("difference")} 바뀐 줄 보기</a>') + '</div>'
                    + '<div class="btnrow"><span class="grow"></span>'
                    + _form(f"{sp}/{k.n}/drop", {}, "이 묶음 지우기", "btn sm danger",
                            extra=f' onsubmit="return confirm({ui.esc(confirm)})"', ic="delete")

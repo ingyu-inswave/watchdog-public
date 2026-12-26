@@ -120,7 +120,7 @@ def predict(repo_path, base_ref, ahead, my_sha, *, budget_s=BUDGET_S):
             raise _Fail(f"내 브랜치 끝을 못 읽었다: {my_sha or '(빈 값)'}")
         stack, used = base, []
         for item in ahead:
-            sha = (item.get("sha") and g.sha(item["sha"])) or g.sha(f'refs/heads/{item["branch"]}')
+            sha = (item.get("sha") and g.sha(item["sha"])) or g.sha(ref(item["branch"], item.get("pc") or ""))
             if sha is None:
                 out["skipped"].append({**_who(item), "why": "브랜치를 못 읽었다"})
                 continue
@@ -179,16 +179,21 @@ def queue_ahead(conn, repo, branch):
     빈 `repo` 칸은 기본 저장소로 눕힌다(`tracker._merge_repo_where` 와 같은 근거)."""
     marks = ",".join("?" * len(tracker.MERGE_OPEN_STATES))
     rows = conn.execute(
-        f"SELECT id, issue_id, branch, head_sha FROM merge_request WHERE state IN ({marks}) "
+        f"SELECT id, issue_id, branch, head_sha, pc FROM merge_request WHERE state IN ({marks}) "
         "AND COALESCE(NULLIF(repo,''), ?) = ? AND branch <> ? "
         "ORDER BY CASE state WHEN 'running' THEN 0 ELSE 1 END, id ASC",
         (*tracker.MERGE_OPEN_STATES, config.MERGE_REPO_DEFAULT, repo, branch)).fetchall()
-    return [{"rid": r["id"], "issue_id": r["issue_id"], "branch": r["branch"], "sha": r["head_sha"] or ""}
-            for r in rows]
+    return [{"rid": r["id"], "issue_id": r["issue_id"], "branch": r["branch"], "sha": r["head_sha"] or "",
+             **({"pc": r["pc"]} if r["pc"] else {})} for r in rows]
 
 
-def branch_state(repo_path, branch, *, budget_s=5):
-    """메인 체크아웃 refs 에서 `branch` 를 잰다 → `("present", sha)` · `("absent", "")` · `("unknown", "")`.
+def ref(branch, pc=""):
+    """그 브랜치의 온 이름 — `pc` 가 다른 PC 면 거기서 받아 둔 것이다(이슈 #20676, `gather.pull`)."""
+    return f"refs/pc/{pc}/heads/{branch}" if pc else f"refs/heads/{branch}"
+
+
+def branch_state(repo_path, branch, *, pc="", budget_s=5):
+    """메인 체크아웃 refs 에서 `branch`(`pc` 가 있으면 그 PC 에서 받아 둔 것)를 잰다 → `("present", sha)` · `("absent", "")` · `("unknown", "")`.
 
     **「없다」와 「못 쟀다」를 가른다**(이슈 #1709) — `rev-parse --verify --quiet` 의 rc 1 만 「없다」다. 경로가 없음·
     시간 초과·OSError·그 밖의 rc(git 저장소가 아님 128 등)는 「못 쟀다」다. 등록 거절은 「없다」에서만 한다 —
@@ -197,7 +202,7 @@ def branch_state(repo_path, branch, *, budget_s=5):
         if not repo_path or not os.path.isdir(repo_path):
             return "unknown", ""
         rc, out, _e = _Git(repo_path, budget_s).run(
-            "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
+            "rev-parse", "--verify", "--quiet", f"{ref(branch, pc)}^{{commit}}")
     except _Fail:
         return "unknown", ""
     out = out.strip()

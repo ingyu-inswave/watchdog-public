@@ -118,17 +118,22 @@ def _repo_file(repo, ref, path, line, q):
     path = urllib.parse.unquote(path)
     if any(p in ("", ".", "..") for p in path.split("/")):
         return ""
-    obj = f"{ref}:{path}"
+    return _blob(spec["path"], f"{ref}:{path}", line, q, "이 기준에서 파일을 못 읽었다 — 열면 코드 화면이 까닭을 말한다",
+                 "열면 코드 화면이 읽는다")
+
+
+def _blob(top, obj, line, q, gone, slow):
+    """저장소 `top` 의 `<커밋>:<경로>` 하나. `gone` 은 없을 때, `slow` 는 git 이 늦을 때 덧붙이는 글."""
     try:
-        rc, out = _git(spec["path"], "cat-file", "-s", obj)
+        rc, out = _git(top, "cat-file", "-s", obj)
         if rc != 0:
-            return _meta("이 기준에서 파일을 못 읽었다 — 열면 코드 화면이 까닭을 말한다")
+            return _meta(gone)
         size = int(out.strip() or 0)
         if size > MAX_BYTES:
             return _meta(f"큰 파일 {_size(size)} — 미리보기는 {_size(MAX_BYTES)}까지")
-        rc, raw = _git(spec["path"], "cat-file", "blob", obj)
+        rc, raw = _git(top, "cat-file", "blob", obj)
     except _GitSlow:
-        return _meta(f"git 이 {GIT_TIMEOUT}초 시간 안에 답하지 않았다 — 열면 코드 화면이 읽는다")
+        return _meta(f"git 이 {GIT_TIMEOUT}초 시간 안에 답하지 않았다 — {slow}")
     text = _blob_text(raw) if rc == 0 else None
     if text is None:
         return _meta(f"이진 파일 · {_size(size)}")
@@ -161,13 +166,18 @@ def _place_file(place, parts, line, q):
 
 def _worktree_file(wdir, path, line, q):
     """워크트리 자리 — 목록의 그 워크트리 슬롯 `files` 에 든 경로만, 워크트리 화면과 같은 풀이(`livediff`)로 읽는다.
-    상태 조회(git)를 부르지 않는다 — 허용 범위는 목록이 정한다."""
+    상태 조회(git)를 부르지 않는다 — 허용 범위는 목록이 정한다. 다른 PC 의 것은 창구에 묻지 않고 목록이 적은 떠 둔 커밋에서 읽는다."""
     man = branchsearch.load_manifest()
     if man is None:
         return ""
-    if not any(s.get("kind") == "worktree" and s.get("dir") == wdir and path in (man.files.get(s["slot"]) or {})
-               for s in man.slots):
+    slot = next((s for s in man.slots if s.get("kind") == "worktree" and s.get("dir") == wdir
+                 and path in (man.files.get(s["slot"]) or {})), None)
+    if slot is None:
         return ""
+    if slot.get("snap"):
+        spec = config.merge_repo("edge")
+        return _blob(spec["path"], f"{slot['snap']}:{path}", line, q, "떠 둔 것이 사라졌다 — 다음 모으기에서 목록이 바뀐다",
+                     "열면 워크트리 화면이 읽는다") if spec else ""
     try:
         full = livediff.work_file(livediff.resolve(wdir), livediff.norm_path(path))
     except livediff.NotFound:

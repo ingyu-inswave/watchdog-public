@@ -1797,7 +1797,7 @@ def merge_hook_last(conn, repo):
     return out
 
 
-def run_merge_hooks(conn, repo, rows):
+def run_merge_hooks(conn, repo, rows, *, owed=False):
     """머지 뒤 작업(`[[on.merge]]`) — 머지 워커가 한 패스의 배포·push 뒤에 저장소마다 한 번 부른다(하위 설계 3 의
     8.2·8.3). `rows` 는 이번 패스에 그 저장소로 머지된 요청 행들이다. 돌려주는 것은 작업마다 한 줄이다.
 
@@ -1813,6 +1813,9 @@ def run_merge_hooks(conn, repo, rows):
     작업당 로그 한 줄 `[머지 훅 실패] <작업> — …` 을 남긴다(`_report_merge_hook_failures` — 분리 실행의 실패도 같은
     꼴이다). 큐는 세우지 않는다 — 머지는 이미 끝난 사실이다.
 
+    **저장소의 집이 작업자면 둘로 갈린다**(이슈 #20676). `command` 는 집에서 돌고, 세션을 띄우는 나머지는 관제소에 시킨다(`mergehome.ready`).
+    `owed` 는 그 시킨 것을 관제소가 도는 부름이라 `command` 를 건너뛴다.
+
     선언을 못 쓰는 저장소(꺼짐·경로 없음·선언 오류, R6)는 돌리지 않고 건너뜀 한 줄만 돌려준다. 실패로 세면 사람이
     선언을 고치기 전까지 그 저장소의 머지마다 알림이 난다. 선언에서 사라진 작업의 켜진 행도 건너뛴다(다음 동기화가 끈다)."""
     jobs = merge_hook_jobs(conn, repo)
@@ -1826,11 +1829,17 @@ def run_merge_hooks(conn, repo, rows):
         return [f"{repo}: 선언을 쓸 수 없어 머지 뒤 작업을 건너뛰었다 — {why}"[:300]]
     refs = merge_worker._merged_issue_refs(rows)
     line = f"{repo} 에 머지 {len(rows)}건({refs})이 들어갔다 — 머지 뒤 작업이다."
-    out, failed = [], []
+    out, failed, ask = [], [], []
+    import owner
     for job in jobs:
         task = repo_jobs.find(m, "merge", repo_jobs.task_key_of(repo, job["key"]))
         if task is None:
             out.append(f"{job['key']}: 건너뛰었다 — 선언에 없는 작업이다")
+            continue
+        if owed and task.action == "command":
+            continue
+        if task.action != "command" and owner.worker():
+            ask.append(job["key"])
             continue
         if task.action == "command" and task.detach:
             if _arm_merge_hook(conn, job["id"], [r["issue_id"] for r in rows], tracker._now()):
@@ -1857,6 +1866,13 @@ def run_merge_hooks(conn, repo, rows):
         out.append(f"{job['key']}: {label} — {detail}"[:300])
         if ok is False:
             failed.append((job["name"], detail))
+    if ask:
+        import mergehome
+        try:
+            mergehome.ready(conn, repo, [r["id"] for r in rows])
+            out += [f"{k}: 관제소 PC 에 시켰다" for k in ask]
+        except Exception as e:                              # noqa: BLE001 — 착지와 함께 적어 두었다. 이 패스가 끝난 것을 보고 점검이 한다
+            out += [f"{k}: 관제소 PC 의 다음 점검이 한다 — {e.__class__.__name__}: {e}"[:300] for k in ask]
     if failed:
         _report_merge_hook_failures(conn, repo, rows, failed)
     return out
@@ -1959,9 +1975,12 @@ def _fire_merge_hook(conn, job):
 def fire_merge_hooks(repo):
     """그 저장소의 대기 중인 락 밖 머지 훅을 띄운다 — 머지 워커가 **락을 놓은 뒤** 부른다(`merge_worker.drain`).
     돌려주는 것은 띄움·미룸·실패마다 한 줄이다. 제 접속을 열고 **예외를 내지 않는다**(drain 의 계약) — 사고는
-    stderr 와 돌려줄 한 줄로 남기고, 남은 대기는 tick(`run_due`)이 줍는다."""
+    stderr 와 돌려줄 한 줄로 남기고, 남은 대기는 tick(`run_due`)이 줍는다. 집이 다른 PC 면 거기를 깨운다."""
     out = []
     try:
+        import mergehome
+        if mergehome.nudge(repo):
+            return out
         conn = tracker.connect()
         try:
             for job in merge_hook_jobs(conn, repo):
@@ -2346,9 +2365,13 @@ def run_repo_job(jid, slot, sched_id=None, tip="", *, prev=None, issues=(), seat
                 task, err = None, "앞 실행이 돌고 있는데 대기를 다시 세우지 못했다 — 이번 실행은 빠졌다"
         if task is not None and task.lock:
             import merge_worker  # 지연 import — 워커는 batch 를 지연 import 한다
+            import mergehome
+            if why := mergehome.lock_why(job["repo_key"]):  # 집이 다른 PC 면 여기의 락은 아무것도 안 막는다(이슈 #20676)
+                detail = f"건너뜀 — {why}"                    # 돌 때마다 알려도 사람이 할 것이 없다 — 까닭은 화면에 선다
+                tracker.batch_mark_run(conn, jid, sched_id, slot or "", True, detail)
+                return None, detail
             try:
-                lock = merge_worker.acquire_lock(job["repo_key"])     # 그 작업 저장소의 락(이슈 #1538)
-                bad_key = ""
+                lock, bad_key = merge_worker.acquire_lock(job["repo_key"]), ""             # 그 작업 저장소의 락(이슈 #1538)
             except ValueError as e:                         # 키 꼴 밖 — 락 이름에 못 싣는다
                 lock, bad_key = None, str(e)
             if bad_key:
@@ -2612,7 +2635,10 @@ def run_due(now=None):
         # 락 밖 머지 훅(이슈 #2380) — 머지 워커가 락을 놓은 뒤 못 띄운 대기(앞 실행이 돌고 있었다·워커가 그 사이
         # 죽었다)를 줍는다. 앞 실행이 아직 돌면 대기는 그대로 남는다. 실패는 `_fire_merge_hook` 가 「머지 훅 실패」로
         # 이미 알렸다 — 「배치 실패」에 다시 싣지 않는다(실패 하나에 알림 하나).
+        import mergehome
         for job in _merge_hooks_due(conn, all_jobs, now):
+            if mergehome.nudge(job["repo_key"]):            # 집이 다른 PC 다 — 거기의 워커가 줍는다(이슈 #20676)
+                continue
             ok, detail = _fire_merge_hook(conn, job)
             if ok is None:
                 continue
@@ -4012,17 +4038,53 @@ def acct_waiters(conn):
 
 def _held_rows(conn):
     """→ (계정 여유를 기다리는 내 이슈 행, 다른 PC 를 기다리는 이슈 행, 알린 PC 의 글 `PC_TOLD_KEY`). 배치 차례마다 도니 SQL 하나로 읽는다 — 왼쪽이
-    늘 한 줄이라 기다리는 이슈가 없어도 셋째가 온다. 다른 PC 쪽은 담당과 요건을 안 거른다: 담당이 옮겨 갔으면 맡긴 것을 걷어야 하고, 요건에도 답이 온다."""
+    늘 한 줄이라 기다리는 이슈가 없어도 셋째가 온다. 앞 차례가 집은 채 끊긴 이슈(`ACCT_CLAIM_KEY`)는 표식이 없어도 첫째에 든다. 다른 PC 쪽은 담당과 요건을 안 거른다: 담당이 옮겨 갔으면 맡긴 것을 걷어야 하고, 요건에도 답이 온다."""
     mine = tracker.mine_clause(conn, "issue_live.id")     # 팀 이슈는 내 담당만(이슈 #2294 판 C 3.9)
     acct, pc = (f"instr(',' || issue_live.tags || ',', ',{t},') > 0" for t in (tracker.WAIT_ACCT_TAG, tracker.WAIT_PC_TAG))
-    acct = f"({acct} AND issue_live.is_req=0 AND {mine})"
+    cut = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - ACCT_CLAIM_SEC))
+    acct = (f"""(({acct} OR json_extract(one.claim, '$."' || issue_live.id || '"')<'{cut}')"""
+            f" AND issue_live.is_req=0 AND {mine})")
     rows = [dict(r) for r in conn.execute(
         f"SELECT issue_live.*, one.told AS _told, {acct} AS _acct, {pc} AS _pc"
-        f" FROM (SELECT (SELECT value FROM setting WHERE key='{PC_TOLD_KEY}') AS told) one"
+        f" FROM (SELECT (SELECT value FROM setting WHERE key='{PC_TOLD_KEY}') AS told,"
+        f" (SELECT value FROM setting WHERE key='{ACCT_CLAIM_KEY}') AS claim) one"
         f" LEFT JOIN issue_live ON issue_live.state<>'done' AND ({acct} OR {pc}) ORDER BY issue_live.id")]
     told = rows[0]["_told"] or ""
     cut = [(r["_acct"], r["_pc"], {k: v for k, v in r.items() if not k.startswith("_")}) for r in rows if r["id"] is not None]
     return [r for a, _p, r in cut if a], [r for _a, p, r in cut if p], told
+
+
+ACCT_CLAIM_KEY = "acct.resume_claim"     # 지금 띄우느라 표식을 뗀 이슈들과 뗀 때(JSON `{이슈: 때}`). 차례가 끝까지 가면 그 차례의 것을 지운다
+ACCT_CLAIM_SEC = 300                     # 이만큼 묵었으면 그 차례는 끊긴 것이다. `batch.service` 의 시한(3분)보다 길다
+
+
+def _acct_claim(conn, iid):
+    """띄우기 전에 표식을 뗀다 → 집었나. 떼면서 집은 것을 함께 적는다. 그 뒤에 프로세스가 끊기면 다음 차례가 그 글을 보고 다시 집는다."""
+    if not tracker.claim_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG, commit=False):
+        conn.rollback()
+        return False
+    # 칸이 이슈마다라 앞 차례가 끊긴 것의 적힘을 뒤 차례의 딴 이슈가 안 덮는다
+    conn.execute("INSERT INTO setting(key,value,updated) VALUES(?,json_object(?,?),?) ON CONFLICT(key) DO UPDATE SET"
+                 " value=json_set(setting.value,?,?), updated=excluded.updated",
+                 (ACCT_CLAIM_KEY, str(iid), tracker._now(), tracker._now(), f'$."{int(iid)}"', tracker._now()))
+    conn.commit()
+    return True
+
+
+def _acct_unclaim(conn, ids):
+    """`_acct_claim` 이 적은 것 가운데 `ids` 를 걷는다. 빈 사전이 되면 행째 지운다."""
+    for iid in ids:
+        conn.execute("UPDATE setting SET value=json_remove(value,?) WHERE key=?", (f'$."{int(iid)}"', ACCT_CLAIM_KEY))
+    conn.execute("DELETE FROM setting WHERE key=? AND value='{}'", (ACCT_CLAIM_KEY,))
+    conn.commit()
+
+
+def _acct_maybe_up(conn, iid, at):
+    """맡긴 뒤의 띄우기 일이 거절도 실패도 아닌데 회차가 안 섰나 — 띄우다(또는 뜬 뒤 적기 전에) 끊긴 것이다. 이 PC 에 뜬 세션은 회차 행이 없으면
+    재발사 가드가 못 본다."""
+    return (conn.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND created>=?", (iid, at)).fetchone() is None
+            and conn.execute("SELECT 1 FROM work WHERE issue_id=? AND kind IN ('launch','session') AND created>=?"
+                             " AND state NOT IN ('refused','failed','cancelled') LIMIT 1", (iid, at)).fetchone() is not None)
 
 
 def _acct_waiters(conn, rows):
@@ -4103,7 +4165,7 @@ def resume_on_acct(now=None):
     옵션·부른 세션(`caller`·`lease_kind`) 그대로 `issues._auto_launch` 로 다시 부른다(사건 `acct_wait` 의 detail). 부른 세션을
     빼면 이어달리기를 맡긴 세션이 아직 살아 있을 때 재발사 가드가 막는다(최종 리뷰 I1).
 
-    표식은 **띄우기 전에** 조건부로 뗀다(`claim_issue_tag` — tick 이 겹쳐도 한쪽만 띄운다). 맡긴 뒤 세션 행이 붙었으면(사람이
+    표식은 **띄우기 전에** 조건부로 뗀다(`_acct_claim` — tick 이 겹쳐도 한쪽만 띄운다). 띄우다 프로세스가 끊기면 `ACCT_CLAIM_SEC` 뒤의 차례가 다시 집는다. 맡긴 뒤 세션 행이 붙었으면(사람이
     띄웠다) 표식만 떼고 건너뛴다 — 같은 초에 붙은 행도 센다(시각이 초 단위다). 떴으면 `wait:push`·`wait:merge` 도 뗀다(그
     재개가 한 번 더 띄우지 않게). 날짜 깨우기(`by="date"`)였으면 깨운 줄을 `_wake_due` 와 같은 꼴로 남긴다(`_wake_mark`) —
     안 남기면 다음 판 깨우기 차례가 같은 이슈를 또 깨운다.
@@ -4138,7 +4200,21 @@ def resume_on_acct(now=None):
         if state == "full":
             return launched, " · ".join(lines)
         left = ACCT_RESUME_MAX
+        taken, unsure = [], set()
+        for row, _d, _eid, at in waiters:
+            if _acct_parked(row):
+                continue
+            iid = row["id"]                     # 앞 차례가 띄우다 끊겼다. 그새 회차가 섰으면 아래의 세션 행이 거른다
+            if _acct_maybe_up(conn, iid, at):
+                unsure.add(iid)
+                tracker.add_log(conn, iid, f"{ACCT_RESUME_FAIL_HEAD} 앞 차례가 띄우다 끊겨 떴는지 모른다 — 다시 안 띄우니 세션 목록을 보고 띄운다")
+                lines.append(f"#{iid} 떴는지 몰라 다시 안 띄운다")
+            else:
+                tracker.add_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG)
+            _acct_unclaim(conn, [iid])
         for row, d, _eid, at in waiters:
+            if row["id"] in unsure:
+                continue
             if left <= 0:
                 break
             iid = row["id"]
@@ -4148,8 +4224,9 @@ def resume_on_acct(now=None):
                     continue
                 if catalog_off(conn, "pan-wake"):   # 판 깨우기 잡이 꺼지면 이 예약도 안 뜬다 — 표식은 그대로 둔다(예약 창 WAKE_OFF 의 말과 같다)
                     continue
-                if not tracker.claim_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG):
+                if not _acct_claim(conn, iid):
                     continue
+                taken.append(iid)
                 left -= 1
                 out = _room_wake(conn, row, wake)
                 lines.append(f"#{iid} 계정 여유 예약 — {out}")
@@ -4165,8 +4242,9 @@ def resume_on_acct(now=None):
                     tracker.add_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG)
                     left += 1
                 continue
-            if not tracker.claim_issue_tag(conn, iid, tracker.WAIT_ACCT_TAG):
+            if not _acct_claim(conn, iid):
                 continue                   # 다른 tick 이 먼저 집었다
+            taken.append(iid)
             left -= 1
             if conn.execute("SELECT 1 FROM issue_session WHERE issue_id=? AND created>=?", (iid, at)).fetchone():
                 tracker.add_log(conn, iid, f"{ACCT_RESUME_HEAD} 그새 세션이 떠 건너뛴다")
@@ -4198,6 +4276,7 @@ def resume_on_acct(now=None):
                 left += 1
             else:
                 tracker.add_log(conn, iid, f"{ACCT_RESUME_FAIL_HEAD} {line[:150]} — 표식은 되달지 않는다")
+        _acct_unclaim(conn, taken)
     finally:
         conn.close()
     return launched, " · ".join(lines)
@@ -5025,7 +5104,11 @@ def settle_asks(conn) -> list:
             _wake_mark(conn, iid, wake.get("k") or 0, wake["date"], "launched")
 
     def undone(r, pc, why):
-        iid = r["issue_id"]
+        iid, tie = r["issue_id"], r["payload"].get("tie") or {}
+        if tie.get("origin") == "repair":                       # 머지 수리는 이슈의 띄우기 기록이 없다. 보류로 돌려 tick 이 다시 띄운다
+            import merge_worker  # 지연 import — 워커는 batch 를 지연 import 한다
+            merge_worker.repair_not_started(conn, tie.get("rid"), tie.get("verdict"), why, since=r.get("created") or "")
+            return
         heads = (issues.LAUNCH_UNSURE_HEAD, issues.LAUNCH_NOT_HEAD)
         last = next((x["text"] for x in tracker.logs(conn, iid) if x["text"].startswith(heads)), "") if iid else ""
         if last.startswith(issues.LAUNCH_UNSURE_HEAD):          # 모른다고 적은 이슈에만, 한 번
@@ -7473,7 +7556,7 @@ SKIP_NOTE = ("「건너뜀」은 예정대로 돌았지만 띄울 일이 없었�
 
 
 # 초록이지만 아무것도 안 띄운 행의 첫 줄 — 게이트가 접었거나(`_launch`) 다른 스케줄에 흡수됐다(`_fire`). 수동 접두가 앞에 붙을 수 있다.
-_IDLE_RE = re.compile(r"(?:\[수동[^\]]*\] )?(?:게이트 — 발사 안 함|건너뜀 — \S+ 스케줄에 흡수)")
+_IDLE_RE = re.compile(r"(?:\[수동[^\]]*\] )?(?:게이트 — 발사 안 함|건너뜀 — (?:\S+ 스케줄에 흡수|머지 락이 있어야))")
 
 
 def run_label(job, ok, detail=""):
@@ -9668,7 +9751,8 @@ if __name__ == "__main__":
     os.environ.setdefault("PYTHONUNBUFFERED", "1")
     import owner
     import pclink
-    owner.require("배치")
+    if sys.argv[1:2] != ["--repo-job"]:         # 저장소의 집이 작업자면 락 밖 머지 훅이 거기서 이 꼴로 돈다(이슈 #20676)
+        owner.require("배치")
     pclink.ensure()     # DB 를 열기 앞이어야 한다 — 켜졌으면 이 프로그램도 문으로 연다(이슈 #20676)
     if len(sys.argv) > 1 and sys.argv[1] == "--repo-job":
         # 저장소 `command` 작업의 분리 유닛(이슈 #1155, `_spawn_repo_job`) — tick 의 편승 단계는 안 돈다.

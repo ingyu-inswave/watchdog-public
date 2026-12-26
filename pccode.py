@@ -7,7 +7,8 @@
   `docs/.status.json` 은 묶음에 없다.
 - **비밀값은 묶음에 안 들어간다.** 뿌리에서는 아는 이름만 담고, 그 아래에서는 비밀의 이름과 심링크와 이 관제소의 비밀 파일과 바이트가 같은
   파일을 뺀다. 뺀 이름은 배포가 말한다. 개인 플러그인(`[plugins] path`)은 배포 사본 밖이라 안 간다.
-- **사이트 설정은 가려 쓴다**(`site_text`). `SITE_KEEP` 에 적은 칸만 가고, 새 칸은 시험이 어느 쪽인지 묻는다.
+- **사이트 설정은 가려 쓴다**(`site_text`). `SITE_KEEP` 에 적은 칸만 가고, 새 칸은 시험이 어느 쪽인지 묻는다. 플러그인의 칸은 켠
+  플러그인이 `FAR_SITE` 에 이름을 적은 것만 간다.
 - **무엇을 보낼지는 배포가 정한다**(`prepare` 가 `want.json` 에). 다리가 그때그때 재면 아직 배포 안 한 원본의 `bin/` 과 옛 배포 사본이 섞인
   코드를 보낸다. 관제소의 주소도 함께 적는다. 다리의 유닛은 콘솔의 환경변수를 모른다.
 - **앞 배포가 적은 것은 보낼 것이 아니다**(`placed`). 묶을 때의 배포 사본을 함께 적어 두고, 지금의 것과 다르면 적은 것이 없는 셈 친다.
@@ -26,6 +27,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import tarfile
 import tempfile
@@ -65,6 +67,8 @@ SITE_DROP = ("auth", "backup", "claude.wrapper", "code.latest_worktree", "consol
              "console.serve_python", "dashboard", "field", "firebase", "instance.issue_start", "links", "menu", "migrate", "paths.personal_src", "pc", "pcrun",
              "plugins", "publish", "repo_suggest", "repos", "retention", "search", "server", "team.promote_without_asking", "team.token_file",
              "team_portal", "tls", "usage", "work_hours")
+
+FAR_SITE = "FAR_SITE"           # 플러그인 폴더의 표식 — 한 줄에 하나씩 적은 제 칸만 `plugins` 의 예외로 간다. 작업자에서 도는 그 플러그인의 몸통이 읽는 칸이다
 
 Row = collections.namedtuple("Row", "name path exe digest")     # path 가 바이트면 자리가 아니라 여기서 지은 내용이다
 Want = collections.namedtuple("Want", "code path facts")        # facts 는 관제소의 주소 `{"url", "bind", "port"}`
@@ -289,6 +293,15 @@ def _plugins():
             if os.path.dirname(d) == core and not os.path.isfile(os.path.join(d, config.OFF_MARK))]
 
 
+def _plugin_keys(name):
+    """플러그인 `name` 이 작업자에 보내 달라고 적은 제 설정 칸(`FAR_SITE`). 표식이 없으면 없다."""
+    try:
+        with open(os.path.join(config.WD_DIR, "plugins", name, FAR_SITE), encoding="utf-8") as f:
+            return [k for k in f.read().split() if re.fullmatch(r"[a-z][a-z0-9_]*", k)]
+    except FileNotFoundError:
+        return []
+
+
 def site_text(at):
     """작업자의 `site.toml`. `at` 은 `facts` 의 꼴이다."""
     tables = {}
@@ -296,7 +309,8 @@ def site_text(at):
     def put(dotted, v):
         table, _, key = dotted.rpartition(".")
         tables.setdefault(table, {})[key] = v
-    for dotted in SITE_KEEP:
+    on = _plugins()
+    for dotted in (*SITE_KEEP, *(f"plugins.{n}.{k}" for n in on for k in _plugin_keys(n))):
         v = sitecfg.get(dotted)
         if v not in (None, "", []):
             put(dotted, _tilde(v))
@@ -305,7 +319,7 @@ def site_text(at):
     put("claude.run_ssh", "local")              # 그 PC 의 세션은 그 PC 가 띄운다
     put("paths.cli_bin", PLACE + "/bin")
     put("paths.deploy_dir", PLACE)
-    put("plugins.enabled", _plugins())
+    put("plugins.enabled", on)
     return "\n".join([SITE_HEAD, *(ln for t in sorted(tables) for ln in ("", f"[{t}]", *(f"{k} = {_toml(v)}" for k, v in sorted(tables[t].items()))))]) + "\n"
 
 

@@ -5224,7 +5224,7 @@ details.fold-inline.wf-fold>summary{padding:6px 12px;font-size:calc(12px * var(-
   .wf-row.lost>.wf-go>.wf-st>.wf-v[data-v=pc]{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
   /* 닿는 PC 의 행 — 둘째 줄로 밀리면 상태 낱말이 안 보이니 한 줄에 두고 PC 이름이 먼저 자리를 내준다 */
   .wf-row:not(.mb-row)>.wf-go>.wf-st:has(>.wf-v[data-v=pc]>.pc-n){flex-wrap:nowrap}
-  .wf-st>.wf-v[data-v=pc]:has(>.pc-n){display:flex;align-items:center;flex:0 9 auto;min-width:3em}
+  .wf-st>.wf-v[data-v=pc]:has(>.pc-n){display:flex;align-items:center;flex:0 9 auto;min-width:4em}
   .wf-st>.wf-v[data-v=pc]>.pc-n{min-width:0;max-width:100%;line-height:1.25}
   .wf-st>.wf-v.m1::before,.wf-st>.wf-v:not(.xm)~.wf-v:not(.xm)::before{content:"·";margin:0 4px;color:var(--muted);font-weight:400}
   .wf-cost{display:none}

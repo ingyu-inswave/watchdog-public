@@ -1292,6 +1292,12 @@ def _repo_fold(conn, row):
     return repo_pick.fold(st, judged, repo_pick.team_tails(conn, judged), extra=alone), not stop
 
 
+@textlinks.drawn_by(textlinks.by_row, 0)
+def _log_html(lg):
+    return (f'<div class="row"><div class="row-main">{textlinks.esc(lg["text"])}'
+            f'</div><div class="row-detail">{ui.ts(lg["at"])}</div></div>')
+
+
 def render_detail(token, iid):
     """GET /inbox/<id> — 조각 상세: 본문 + 덧붙임 목록 + 묶인 자식 목록 +
     덧붙이기 폼 + 묶기 셀렉트(다른 최상위 조각). 없거나 조각이 아니면 None —
@@ -1332,10 +1338,7 @@ def render_detail(token, iid):
     body += f'<div class="row-detail">{ui.ago(row["updated"])}</div></div>'
 
     if logs:
-        body += '<div class="card">' + "".join(
-            f'<div class="row"><div class="row-main">{textlinks.esc(lg["text"])}'
-            f'</div><div class="row-detail">{ui.ts(lg["at"])}</div></div>'
-            for lg in logs) + '</div>'
+        body += '<div class="card">' + "".join(map(_log_html, logs)) + '</div>'
 
     if children:
         # 하위 조각 카드는 자식 하나하나가 행인 목록이다(j/k, 이슈 #780 3k).

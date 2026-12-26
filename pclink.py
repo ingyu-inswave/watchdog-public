@@ -15,6 +15,11 @@
   그 PC 의 다른 사용자가 로그인 없는 화면을 연다. 부탁을 나르는 작업자에게만 넘기고 관제소 PC 자신에게는 안 넘긴다.
 - **부탁도 이 길로 간다**(`errand`, 판 4). 이어진 동안 `run/ask/<이름>.sock` 을 듣고(`_Asks`), 받은 부탁을 짝의 자식 `errand.py` 에게 나르고 답을
   돌려준다. 말의 뜻과 다리의 몫은 `errand.py` 에 있다. 다리는 부탁의 값을 안 읽고 안 적는다.
+- **창구는 이 프로세스의 다른 ssh 가 잇는다**(`farside`, 판 5). 부탁을 나르는 다리에만 `ssh -N -L` 하나를 더 띄워 `run/far/<이름>.sock` 을 그 PC 의
+  `run/far.sock` 에 잇는다. 큰 읽기와 저장소 받기가 문과 맥박을 늦추지 않게 하려는 것이다. 지면 까닭을 상태의 `far` 칸에 적고 그것만 다시 띄운다. 이어진
+  동안 스스로 두드려(`_Far`) 닿는지를 적는다.
+- **작업자의 브랜치를 모으는 것도 이 프로세스다**(`gather.Follow`). 창구가 닿는 동안 거울의 `trees.json` 을 보고 지문이 바뀐 저장소만 스레드에서 받는다.
+  저장소마다 받은 때와 못 받은 까닭을 상태의 `gather` 칸에 적는다. 이 PC 자신에게는 하지 않는다.
 - **작업자에는 이 관제소와 같은 코드를 놓은 뒤에만 부탁을 보낸다**(`_Code`). 보내는 것은 이 다리와 다른 ssh 라 그동안에도 맥박과 문과 허가는 그대로다.
   이 PC 자신에게는 하지 않는다.
 - **작업 허가도 이 길로 준다**(`Link._grant`). 부탁을 나르는 짝이 맥박마다 묻고, 답이 오면 물은 때를 제 PC 의 `run/work-permit` 에
@@ -50,6 +55,9 @@ import threading
 import time
 
 import dbdoor
+import farpipe
+import farside
+import gather
 import mirror
 import owner
 import pcagent
@@ -75,6 +83,10 @@ CODE_SAME_SEC = 10                              # 배포 사본이 묶을 때의
 CODE_SAY_MAX = 1 << 16
 ASK_CALLERS, ASK_BACKLOG = 128, 128
 ASK_READ_SEC, ASK_SEND_SEC = 60, 10     # 말을 다 보내기까지, 답을 다 읽기까지 기다리는 시간
+FAR_SEC, FAR_BAD_SEC, FAR_WAIT_SEC = 15, 3, 5            # 창구를 두드리는 사이 · 안 될 때의 사이 · 답을 기다리는 시간
+FAR_GAP_SEC, FAR_GAP_MAX_SEC, FAR_OPEN_SEC = 3, 60, 20   # 진 창구의 ssh 를 다시 띄우기까지 · 띄운 것이 자리를 놓기까지 기다리는 시간
+FAR_SHUT = ("그 PC 의 sshd 가 창구로 넘기기를 거절했다 — ~/.ssh/authorized_keys 의 관제소 열쇠 줄에서 permitopen 을 빼라"
+            '(command="…",restrict,port-forwarding,permitlisten="127.0.0.1:1"). sshd 는 새 이음부터 새 줄을 보니 고친 뒤 `bin/pc-link restart` 로 다리를 다시 잇는다')
 _ASK_ID = re.compile(r"[0-9a-f]{32}")
 _ASK_NAME = re.compile(r"[a-z_]{1,32}")
 _CODE = re.compile(r"[0-9A-Za-z]{0,64}")                # 짝의 코드 지문. 빈 글은 「관제소 자신의 코드」다
@@ -93,10 +105,12 @@ UNIT_CODE = ("dbdoor.py", "pclink.py", "pcagent.py", "pccode.py", "slimdb.py", "
 # 거울이 보내는 것을 정하는 파일. 거울을 켰을 때만 보고, 바뀌면 다리만 다시 띄운다. 빠진 파일을 고치면 옛 feeder 의 사실을 새 콘솔이 모두
 # 버린다(`sessfacts.ours`) — 답은 맞아 아무 데도 안 남는다. 그물은 `tests/test_pclink.py`
 FEED_CODE = ("feeder.py", "mirror.py", "sessfacts.py", "transcript.py", "stuck.py", "claude-plugin/lib/asktext.py", "sessguard.py",
-             "claude_run.py", "bgtasks.py", "claudedirs.py", "codeinbox.py", "sessionctl.py")
-# 부탁의 자식이 바로 싣는 파일. 부탁을 켰을 때만 보고, 바뀌면 다리만 다시 띄운다
+             "claude_run.py", "bgtasks.py", "claudedirs.py", "codeinbox.py", "sessionctl.py", "gather.py", "farside.py", "farpipe.py", "gatelog.py")
+# 부탁의 자식과 창구의 서버가 바로 싣는 파일. 부탁을 켰을 때만 보고, 바뀌면 다리만 다시 띄운다
 ERRAND_CODE = ("errand.py", "work.py", "dispatch.py", "driver.py", "claude_run.py", "sessionctl.py", "codeinbox.py", "peersock.py", "sessguard.py",
-               "forcerelay.py", "issue_file.py", "transcript.py", "prompt_pieces.py", "mirror.py", "pcs.py", "relaylate.py")
+               "forcerelay.py", "issue_file.py", "transcript.py", "prompt_pieces.py", "mirror.py", "pcs.py", "relaylate.py", "farside.py", "farpipe.py",
+               "wtread.py", "gather.py", "codeopen.py", "pathrule.py", "showhost.py", "showreg.py", "fileview.py", "repohome.py", "mergehome.py",
+               "worktree_archive.py", "worktree_procs.py", "plugin_registry.py", "remoteview.py")
 DOOR_SOCK = "door.sock"
 DRAIN_SEC = 3.0             # 걷기 앞에서 붙은 연결이 빠지기를 기다리는 시간. 콘솔이 뜨는 길에서도 불려 짧다
 _UP = ("active", "activating", "reloading", "refreshing")
@@ -120,6 +134,22 @@ def _write_json(path, row):
     except BaseException:
         os.unlink(tmp)
         raise
+
+
+def _own_folder(folder):
+    """소켓을 둘 폴더(0700)를 갖춘다. 이 사용자의 진짜 폴더가 아니면 `OSError`."""
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(folder, 0o700)
+    st = os.lstat(folder)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise OSError(f"{folder} 가 이 사용자의 진짜 폴더가 아니다")
+    if stat.S_IMODE(st.st_mode) != 0o700:
+        os.chmod(folder, 0o700)
+
+
+def _oneline(said, most=300):
+    """짝이 보낸 까닭 → 상태에 적을 한 줄."""
+    return " ".join(str(said or "").encode("utf-8", "replace").decode().split())[:most]
 
 
 def _now(ahead=0):
@@ -286,6 +316,7 @@ class _Asks:
         self.link, self.path = link, run_path("ask", f"{link.name}.sock")
         self.ear, self.up, self.no = None, False, ""         # `no` 는 지금 못 받는 까닭
         self.said, self.dead = None, ""                      # 산 자식이 말한 제 코드의 지문 · 없으면 왜 없나
+        self.far = ""                                        # 그 자식이 창구를 못 놓은 까닭
         self.site = ""                                       # 그 자식이 읽고 뜬 사이트 설정의 지문
         self.calls, self.asks = {}, {}                       # 이은 차례대로의 `_Caller` · 번호 → `_Ask`
         self.row, self.saved = {"up": False, "code": "", "running": 0, "why": "", "at": ""}, 0.0
@@ -314,13 +345,7 @@ class _Asks:
     def _listen(self):
         """앞의 다리가 남긴 소켓 파일은 바꿔 끼운다 — 같은 이름의 다리는 하나뿐이다(`Link._alone`). 우리 소켓이 아니면 안 건드린다."""
         folder = os.path.dirname(self.path)
-        with contextlib.suppress(FileExistsError):
-            os.mkdir(folder, 0o700)
-        st = os.lstat(folder)
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
-            raise OSError(f"{folder} 가 이 사용자의 진짜 폴더가 아니다")
-        if stat.S_IMODE(st.st_mode) != 0o700:
-            os.chmod(folder, 0o700)
+        _own_folder(folder)
         if os.path.lexists(self.path) and not pcagent._own_sock(self.path):
             raise OSError(f"{self.path} 에 이 다리의 소켓이 아닌 것이 있다")
         # 다 갖춘 뒤에 이름을 바꾼다 — 아직 안 듣는 소켓이 보이지 않게. 끝 이름보다 짧으면 경로가 긴 PC 에서 묶기만 되고 아무도 못 붙는다
@@ -467,7 +492,8 @@ class _Asks:
             known = isinstance(code, str) and _CODE.fullmatch(code)
             self.said = code if kind == "up" and known else None
             self.site = site if isinstance(site := row.get("site"), str) else ""
-            self.dead = "" if self.said is not None else "짝의 코드 지문을 못 읽어 부탁을 안 보낸다" if kind == "up" else " ".join(str(row.get("why") or "까닭 없이 끝났다").encode("utf-8", "replace").decode().split())[:300]
+            self.far = _oneline(row.get("far"))
+            self.dead = "" if self.said is not None else "짝의 코드 지문을 못 읽어 부탁을 안 보낸다" if kind == "up" else _oneline(row.get("why") or "까닭 없이 끝났다")
             self._lost()
             self.tell(running=0)
             if self.link.code:
@@ -536,6 +562,164 @@ class _Asks:
         if (row := {**self.row, **cells}) != self.row:
             self.row, self.saved = row, time.monotonic()
             self.link.save()
+
+
+def _with_parent():
+    """→ `preexec_fn`: 다리가 어떤 신호로 죽든 함께 죽는다. `-N` 인 ssh 는 표준 입력을 안 읽어, 관이 닫혀 끝나는 다리의 ssh 와 달리 혼자 남는다."""
+    me, tie = os.getpid(), pcagent._parent_tie()
+
+    def go():
+        if tie:
+            tie()
+        if os.getppid() != me:                           # 묶기 앞에서 벌써 죽었다
+            os._exit(1)
+    return go
+
+
+class _Far:
+    """창구의 관제소 쪽 끝. 제 ssh 를 하나 쥐고, 이어진 동안 `ping` 으로 닿는지를 재 상태의 `far` 칸에 적는다. 부탁의 자식이 듣는 소켓을 쥐고 있어, 그 자식이
+    살았는데 말없이 끊기면 sshd 가 거절한 것이다.
+
+    **다리의 ssh 에 얹지 않는다.** 저장소를 처음 받는 몇 분 동안 같은 ssh 의 작은 물음 하나가 5ms 에서 1초로 늘고(12-26 에 무선으로 쟀다), 그러면 그
+    작업자의 DB 문이 걸음마다 1초씩 락을 쥔다. 이 ssh 는 다리가 이어지고 부탁의 자식이 뜬 뒤에 띄운다. 지면 이것만 점점 드물게 다시 띄우고, 다리와 함께
+    끝낸다."""
+
+    def __init__(self, link):
+        self.link, self.path = link, farside.hub_sock(link.name)
+        self.row = {"up": False, "why": "", "at": ""}
+        self.no = ""                                         # 이번 이음에 창구가 없는 까닭
+        self.p, self.err, self.at, self.live = None, b"", 0.0, False       # 창구의 ssh · 그 표준 오류의 끝 · 띄운 때 · 자리를 놓았나
+        self.gap, self.again = FAR_GAP_SEC, 0.0              # 다시 띄우기까지 · 그때
+        self.due, self.knock = 0.0, None                     # 다음에 두드릴 때 · 두드리는 중인 `(스레드, 답)`
+
+    def open(self, no=""):
+        """다리가 이어졌다."""
+        self.no, self.gap, self.again = no, FAR_GAP_SEC, 0.0
+        self.tell(False, no)
+
+    def argv(self):
+        return self.link.ssh_argv([], ["-N", "-o", "StreamLocalBindUnlink=yes", "-L", f"{self.path}:{farside.worker_sock()}"])
+
+    def turn(self, now):
+        """→ 다음에 볼 때. 두드리기는 스레드가 한다."""
+        if self.no:
+            return float("inf")
+        if self.link.asks.said is None:                      # 서버를 띄우는 자식이 없다. 벌써 뜬 ssh 는 둔다 — 새 자식의 소켓에도 이어진다
+            self.knock, self.due, self.again = None, 0.0, 0.0
+            if self.row["up"] or self.row["why"]:
+                self.tell(False, self.link.asks.dead)
+            return float("inf")
+        if self.p and (self.p.poll() is not None or not self.live and now >= self.at + FAR_OPEN_SEC):
+            self._over(now)
+        if not self.p and now >= self.again:
+            self._start(now)
+        if not self.p:
+            return self.again
+        if not self.live:
+            if not pcagent._own_sock(self.path):
+                return now + 0.2
+            self.live, self.due = True, 0.0
+        if self.knock and not self.knock[0].is_alive():
+            up, why = self.knock[1][0]
+            self.knock, self.due = None, now + (FAR_SEC if up or why == FAR_SHUT else FAR_BAD_SEC)     # sshd 의 거절은 이 이음에서 안 풀린다
+            self.tell(up, why)
+        if not self.knock and now >= self.due:
+            got = []
+            self.knock = threading.Thread(target=lambda: got.append(self._knock()), daemon=True), got
+            self.knock[0].start()
+        return now + 0.2 if self.knock else self.due
+
+    def _start(self, now):
+        """ssh 를 띄운다. 그 이름의 것을 무엇이든 지우고 묶으므로 우리 소켓인지 먼저 보고, 남은 것은 치워 둔다 — 파일이 다시 서면 새 ssh 가 묶은 것이다."""
+        self.err, self.at = b"", now
+        try:
+            _own_folder(os.path.dirname(self.path))
+            if os.path.lexists(self.path):
+                if not pcagent._own_sock(self.path):
+                    raise OSError(f"{self.path} 에 이 다리의 소켓이 아닌 것이 있다")
+                os.unlink(self.path)
+        except OSError as e:
+            self._later(now, f"창구를 놓을 자리를 못 잡았다: {e.strerror or e}")
+            return
+        try:
+            self.p = subprocess.Popen(self.argv(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=_with_parent())
+        except (OSError, subprocess.SubprocessError) as e:
+            self._later(now, f"창구의 ssh 를 못 띄웠다: {e}")
+            return
+        os.set_blocking(self.p.stderr.fileno(), False)
+        self.link.sel.register(self.p.stderr, selectors.EVENT_READ, self)
+
+    def ready(self):
+        """ssh 가 표준 오류에 적었거나 끝났다. 거절마다 한 줄을 적으므로 읽어 주지 않으면 관이 차 ssh 가 선다."""
+        if not self._read():
+            self.link.sel.unregister(self.p.stderr)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.p.wait(1)
+
+    def _read(self):
+        """→ 더 올 것이 있나."""
+        try:
+            data = os.read(self.p.stderr.fileno(), 1 << 16)
+        except BlockingIOError:
+            return True
+        self.err = (self.err + data)[-ERR_KEEP:]
+        return bool(data)
+
+    def _over(self, now):
+        """ssh 가 끝났거나 시한이 지나도록 자리를 못 놓았다."""
+        rc, live = self.p.poll(), self.live
+        self._drop()
+        if now - self.at > FAR_GAP_MAX_SEC:                  # 오래 붙어 있었다
+            self.gap = FAR_GAP_SEC
+        said = [x.strip() for x in self.err.decode("utf-8", "replace").splitlines() if x.strip()]
+        why = f"{FAR_OPEN_SEC}초 안에 안 이어진다" if rc is None else f"ssh 가 끝났다({' / '.join(said[-2:])[:300] or f'종료 코드 {rc}'})"
+        self._later(now, f"창구의 {why}" if live else f"ssh 가 창구를 못 놓았다: {why}")
+
+    def _later(self, now, why):
+        self.again, self.gap = now + self.gap, min(self.gap * 2, FAR_GAP_MAX_SEC)
+        self.tell(False, why)
+
+    def _drop(self):
+        """ssh 를 끝내고 소켓 파일을 치운다 — 부르는 쪽이 곧바로 「안 닿는다」로 읽는다."""
+        p = self.p
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+        self._read()
+        with contextlib.suppress(KeyError):                  # `ready` 가 뺐거나 고리가 끝났다
+            self.link.sel.unregister(p.stderr)
+        with contextlib.suppress(OSError):
+            if pcagent._own_sock(self.path):
+                os.unlink(self.path)
+        self.p, self.live, self.knock = None, False, None    # 닫기 앞이다 — 사이에 신호가 오면 `run` 이 `cut` 을 한 번 더 부른다
+        p.stderr.close()
+
+    def _knock(self):
+        """→ `(닿나, 안 닿는 까닭)`."""
+        try:
+            sock, row = farpipe.dial(self.path, {"do": "ping"}, time.monotonic() + FAR_WAIT_SEC)
+            sock.close()
+            return (True, "") if row.get("ok") is True or row.get("code") == "busy" else (False, f"창구가 거절했다: {row.get('why')}")
+        except farpipe.Cut:
+            return False, self.link.asks.far or FAR_SHUT
+        except TimeoutError:
+            return False, f"그 PC 의 창구가 {FAR_WAIT_SEC}초 안에 답하지 않는다"
+        except Exception as e:  # noqa: BLE001 — 까닭은 상태에 선다
+            return False, f"창구에 못 닿았다: {getattr(e, 'strerror', '') or e}"
+
+    def cut(self):
+        """다리가 끝났다."""
+        if self.p:
+            self._drop()
+            self.tell(False, "다리가 끊겼다")
+
+    def tell(self, up, why):
+        if (up, why) != (self.row["up"], self.row["why"]):
+            self.row = {"up": up, "why": why, "at": _now()}
+            if self.link.linked:
+                if up or why:
+                    print(f"[다리 {self.link.name}] 창구: {why or '열렸다'}", flush=True)
+                self.link.save()
 
 
 def _console_at(at=None):
@@ -793,6 +977,8 @@ class Link:
         self.slim = _Slim(self)
         self.mirror = _Mirror(self) if feed else None
         self.asks = _Asks(self) if errand else None
+        self.far = _Far(self) if errand else None
+        self.gather = None if loopback or not errand else gather.Follow(name, self.save)
         self.code, self.console = None if loopback or not errand else _Code(self), ""      # `console` 은 이번 이음이 넘긴 콘솔의 자리
         self.permit = self.permit_why = ""              # 작업 허가를 마지막으로 준 때 · 짝이 못 적은 까닭
         self.plain = self.mute = False                  # 짝이 옛것이라 이번에는 거울 없이 · 부탁 없이 잇는다
@@ -815,7 +1001,8 @@ class Link:
         try:
             _write_json(run_path(f"link-{self.name}.json"),
                         {**self.row, "slim": self.slim.row, **({"mirror": self.mirror.row} if self.mirror else {}),
-                         **({"errand": self.asks.row} if self.asks else {}), **({"code": self.code.row} if self.code else {}),
+                         **({"errand": self.asks.row, "far": self.far.row} if self.asks else {}), **({"code": self.code.row} if self.code else {}),
+                         **({"gather": self.gather.row} if self.gather else {}),
                          **{k: v for k, v in (("permit", self.permit), ("permit_why", self.permit_why)) if v}})
             return True
         except OSError as e:            # 디스크가 찼다고 DB 로 가는 길을 끊지 않는다
@@ -834,7 +1021,7 @@ class Link:
         if type(row["permit"]) is not int:
             return
         self._still()
-        why = " ".join(str(row.get("why") or "").encode("utf-8", "replace").decode().split())[:300]
+        why = _oneline(row.get("why"))
         if why != self.permit_why:
             print(f"[다리 {self.name}] 작업 허가: {f'짝이 못 적었다({why})' if why else '다시 적는다'}", file=sys.stderr, flush=True)
         self.permit, self.permit_why = _now(1), why
@@ -880,7 +1067,7 @@ class Link:
 
     def ssh_argv(self, words, more=()):
         return [self.ssh, *SSH_OPTS, *(["-F", self.ssh_config] if self.ssh_config else []),
-                *(["-i", self.key, "-o", "IdentitiesOnly=yes"] if self.key else []), *more, "--", self.target, shlex.join(words)]
+                *(["-i", self.key, "-o", "IdentitiesOnly=yes"] if self.key else []), *more, "--", self.target, *([shlex.join(words)] if words else [])]
 
     def push(self, name, data):
         """덩어리 하나를 보낼 줄에 세운다. 답은 `took` 이 받는다. 짝이 그 이름을 모르면 거절한다(`pcagent.LINK_BLOBS`)."""
@@ -926,6 +1113,7 @@ class Link:
                 finally:
                     if self.asks:                       # ssh 를 끝내기(몇 초)를 부르는 쪽이 기다리지 않게 먼저
                         self.asks.cut()
+                        self.far.cut()
                     if self.code:
                         self.code.cut()
         finally:
@@ -947,12 +1135,14 @@ class Link:
                 stale = self.mirror.turn(now) if self.mirror and not self.plain else float("inf")
                 stale = min(stale, self.asks.turn(now)) if self.asks else stale
                 stale = min(stale, self.code.turn(now)) if self.code else stale
+                stale = min(stale, self.far.turn(now)) if self.far else stale
+                stale = min(stale, self.gather.turn(now, self.far.row["up"])) if self.gather else stale
             if bool(self.out.size and not shut) != writing:
                 writing = not writing
                 (sel.register(p.stdin, selectors.EVENT_WRITE) if writing else sel.unregister(p.stdin))
             for key, mask in sel.select(max(0.0, min(sent + PULSE_SEC, heard + QUIET_SEC, stale, now + (1 if self.slim.thread else PULSE_SEC)) - now)):
                 if key.data is not None:
-                    self.asks.ready(key.data, mask)
+                    self.far.ready() if key.data is self.far else self.asks.ready(key.data, mask)
                     continue
                 if key.fileobj is p.stdin:
                     try:
@@ -1012,6 +1202,7 @@ class Link:
                 self.code.open(row)
             if self.asks:
                 self.asks.open(f"짝의 pcagent 가 판 {row.get('version')} 이라 부탁을 모른다 — 새것으로 바꿔야 한다" if self.mute else "")
+                self.far.open("그 PC 의 짝이 부탁을 모르는 옛것이라 창구가 없다" if self.mute else "")
 
     def _gone(self, p, err):
         """표준 출력이 닫혔다 → 까닭을 담은 `_End`."""
@@ -1079,6 +1270,8 @@ class Link:
             return self._keep()
         except _Stop:
             self._hang_up(GRACE_SEC)
+            if self.far:                                # 신호가 `once` 의 끝맺음 가운데 왔으면 남아 있다
+                self.far.cut()
             if lock is not None:                        # 기다리던 다리가 산 다리의 지금을 덮어쓰지 않게
                 self.tell(OFF, "끝내라는 신호를 받았다")
             return 0

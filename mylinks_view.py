@@ -19,6 +19,7 @@ import urllib.parse
 
 import config
 import mylinks
+import pcmark
 import plugin_registry
 import sitecfg
 import tracker
@@ -30,9 +31,9 @@ PATHS = (*LINK_PATHS, RELEASE_PATH)
 
 _NOTE = "#sec-links .lk-note"
 _BAD_ROW = "되돌릴 링크를 읽지 못했다."
-_RELINK = ("moved", "gone", "unsure")       # 다시 이으면 풀릴 수 있는 까닭 — 나머지는 주소를 고쳐야 한다
+_RELINK = ("moved", "gone", "unsure", "unkept")       # 다시 이으면 풀릴 수 있는 까닭 — 나머지는 주소를 고쳐야 한다
 
-# 마지막으로 안 것 {링크 id: (주소, 등록 열쇠, 까닭, 이 PC 인가, 루프백인가)} — 주소나 열쇠가 바뀌면 안 쓴다. `look` 이 통째로 갈아 끼운다.
+# 마지막으로 안 것 {링크 id: (주소, 등록 열쇠, 까닭, 이 PC 인가, 루프백인가, 등록한 다른 PC)} — 주소나 열쇠가 바뀌면 안 쓴다. `look` 이 통째로 갈아 끼운다.
 _SEEN = {}
 _SEEN_LOCK = threading.Lock()
 
@@ -75,7 +76,7 @@ def _judge(url):
 
 
 def _known(row):
-    """그릴 때 아는 (까닭, 이 PC 인가, 루프백인가) — 모르는 칸은 빈 값·None."""
+    """그릴 때 아는 (까닭, 이 PC 인가, 루프백인가, 등록한 다른 PC) — 모르는 칸은 빈 값·None."""
     with _SEEN_LOCK:
         seen = _SEEN.get(row["id"])
     if seen and seen[:2] == (row["url"], row["show"]):
@@ -83,7 +84,7 @@ def _known(row):
     here, loop = _quick(row["url"])
     if here is None and row["show"]:
         here = True                         # 이 PC 의 주소만 등록된다
-    return "", here, loop
+    return "", here, loop, ""
 
 
 def _forget(link_id):
@@ -117,8 +118,11 @@ def _slot(name, inner):
     return f'<span class="lk-slot" data-slot="{name}">{inner}</span>'
 
 
-def _way_html(row, here, loop):
-    """행의 길 낱말 — 어디서나 열리면 빈 글이고 안 열리는 곳이 있을 때만 말한다. 아직 모르면 빈 글이다."""
+def _way_html(row, here, loop, pc=""):
+    """행의 길 낱말 — 어디서나 열리면 빈 글이고 안 열리는 곳이 있을 때만 말한다. 아직 모르면 빈 글이다. 다른 PC 의 서버는 관제소를 거쳐 어디서나
+    열리니 그 PC 의 이름만 선다."""
+    if pc:
+        return f'<span class="lk-w">{pcmark.label(pc)}</span>'
     if not here or loop is None or (row["show"] and ui.domain()):
         return ""
     return f'<span class="lk-w">{"관제소 PC 에서만" if loop else "사내 망에서만"}</span>'
@@ -135,25 +139,32 @@ def _unread_why():
 
 
 def _status_html(why):
+    if why in ("away", "busy", "unread"):           # 닫힌 것이 아니라 모르는 것이다
+        return _unread_html()
     if why == "down":
         return f'<span class="lk-st">{ui.icon("cloud_off")}도구 꺼짐</span>'
     return f'<span class="lk-st wr">{ui.icon("warning")}닫힘</span>' if why else ""
 
 
-def _why_html(row, why):
-    """펼친 칸 맨 위의 까닭 줄. 「닫힘」 하나에 까닭이 다섯이라 글과 「다시 잇기」가 갈린다."""
+def _why_html(row, why, pc=""):
+    """펼친 칸 맨 위의 까닭 줄. 「닫힘」 하나에 까닭이 여럿이라 글과 「다시 잇기」가 갈린다. `pc` 는 그 포트를 등록한 다른 PC 다."""
     if not why:
         return ""
-    port = _port(row["url"])
+    port = f"{ui.esc(pc)} 의 {_port(row['url'])}" if pc else _port(row["url"])
     if why == "down":
         return (f'<div class="lk-why qt">{ui.icon("cloud_off")}<span>지금 {port} 에서 듣는 서버가 없다. '
                 '도구를 켜면 이 링크로 다시 열린다.</span></div>')
     josa = "를" if port[-1:] in ("2", "4", "5", "9") else "을"
+    at = port if pc else f"포트 {port}"
     text = {
+        "away": f"{ui.esc(pc)} 에 닿지 않아 지금 열리는지 모른다. 다시 닿으면 이 링크로 열린다.",
+        "busy": f"{ui.esc(pc)} 의 화면을 보는 사람이 많아 지금 열리는지 모른다. 잠시 뒤 화면을 새로고침한다.",
+        "unread": f"{ui.esc(pc)} 에서 읽다가 져 지금 열리는지 모른다. 잠시 뒤 화면을 새로고침한다.",
+        "unkept": f"{ui.esc(pc)} 에 이 등록이 남아 있지 않아 닫았다. 도구를 띄운 뒤 다시 잇는다.",
         "gone": "이 링크의 포트 등록이 없어 닫았다. 도구를 띄운 뒤 다시 잇는다.",
-        "unsure": f"포트 {port} 의 프로그램이 답하지 않아 닫아 두었다. 도구가 답하는지 본 뒤 다시 잇는다.",
-        "console": f"포트 {port} 에서 관제소가 답해 닫았다. 도구의 주소가 맞는지 보고 고친다.",
-        "far": "이 주소가 지금은 이 PC 를 가리키지 않아 닫았다. 주소를 고친다.",
+        "unsure": f"{at} 의 프로그램이 답하지 않아 닫아 두었다. 도구가 답하는지 본 뒤 다시 잇는다.",
+        "console": f"{at} 에서 관제소가 답해 닫았다. 도구의 주소가 맞는지 보고 고친다.",
+        "far": f"이 주소가 지금은 {'그' if pc else '이'} PC 를 가리키지 않아 닫았다. 주소를 고친다.",
     }.get(why, f"{port} {josa} 다른 폴더의 프로그램이 쓰고 있어 닫았다. 지금 뜬 것이 이 도구가 맞으면 다시 잇는다.")
     again = (f'<button type="button" class="btn sm ghost" {_do("relink", _post("relink"), {"id": row["id"]})}>다시 잇기</button>'
              if why in _RELINK else "")
@@ -223,7 +234,7 @@ def _filled(form):
 
 
 def _row_html(token, row, i, n, *, is_open, form, errors, fresh):
-    why, here, loop = _known(row)
+    why, here, loop, pc = _known(row)
     rid, name, url = row["id"], ui.esc(row["name"]), _as_is(row["url"])
     # 바깥 주소의 감춘 「여는 길」은 처음 값(폰에서도 열기)이다 — 안쪽 주소로 고치면 그것이 나타난다. 모르는 이름 주소는 저장된 쪽을 지킨다
     f = _filled(form) if form else {"name": row["name"], "url": row["url"], "via": bool(row["show"]) or here is False,
@@ -238,9 +249,9 @@ def _row_html(token, row, i, n, *, is_open, form, errors, fresh):
     return (f'<li{cls} data-id="{rid}">'
             f'<details class="lk-d" name="lk"{" open" if is_open else ""}><summary title="고치기"><span class="lk-tx">'
             f'<span class="lk-n">{name}</span><span class="lk-u"><span title="{url}">{url}</span>'
-            f'{_slot("way", _way_html(row, here, loop))}</span></span>{_slot("st", _status_html(why))}'
+            f'{_slot("way", _way_html(row, here, loop, pc))}</span></span>{_slot("st", _status_html(why))}'
             f'<span class="lk-x">{ui.icon("expand_more")}</span></summary>'
-            f'<div class="lk-ed">{_slot("why", _why_html(row, why))}<div class="lk-top">'
+            f'<div class="lk-ed">{_slot("why", _why_html(row, why, pc))}<div class="lk-top">'
             f'<a class="lk-open" href="{ui.esc(ui.addr(mylinks.href(row)))}" target="_blank" rel="noopener">'
             f'{ui.icon("open_in_new")}<span>열어 보기</span></a>{steps}</div>'
             f'{_form(token, f, errors, link_id=rid, typed=bool(form))}</div></details></li>')
@@ -539,7 +550,7 @@ def _look_row(row, reg):
     """링크 하나를 잰다 → `_SEEN` 의 값. 못 재면 None. 일꾼 스레드라 DB 는 건드리지 않는다 — 등록(`reg`)은 요청 스레드가 읽어 왔다."""
     try:
         here, loop = _judge(row["url"])
-        return row["url"], row["show"], mylinks.why_of(reg) if row["show"] else "", here, loop
+        return row["url"], row["show"], mylinks.why_of(reg) if row["show"] else "", here, loop, (reg or {}).get("pc") or ""
     except Exception:  # noqa: BLE001 — 한 줄을 못 재도 나머지는 채운다
         return None
 
@@ -578,12 +589,12 @@ def _act_look(conn, form):
     out = {}
     for r in rows:
         if r["id"] in got:
-            _u, _s, why, here, loop = got[r["id"]]
-            out[r["id"]] = {"st": _status_html(why), "why": _why_html(r, why), "way": _way_html(r, here, loop),
+            _u, _s, why, here, loop, pc = got[r["id"]]
+            out[r["id"]] = {"st": _status_html(why), "why": _why_html(r, why, pc), "way": _way_html(r, here, loop, pc),
                             "here": bool(here), "loop": bool(loop)}
         else:
-            _why, here, loop = _known(r)           # 기다리지 않고 아는 만큼 — 상태 칸은 「확인 못 함」
-            out[r["id"]] = {"st": _unread_html(), "why": _unread_why(), "way": _way_html(r, here, loop),
+            _why, here, loop, pc = _known(r)           # 기다리지 않고 아는 만큼 — 상태 칸은 「확인 못 함」
+            out[r["id"]] = {"st": _unread_html(), "why": _unread_why(), "way": _way_html(r, here, loop, pc),
                             "here": bool(here), "loop": bool(loop), "unread": True}
     return 200, {"rows": out}
 

@@ -1072,7 +1072,7 @@ CREATE TABLE IF NOT EXISTS session_ctl (
   updated TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_session_ctl_sid ON session_ctl(sid);
 -- show: 세션이 관제소 주소로 보여 줄 것의 등록부(이슈 #20059 판 2, `showreg`). key 는 임의 128비트 16진 32자,
---   kind folder|file|port, target 은 폴더·파일이면 실제 경로·주소면 `scheme://host:port`(같은 대상은 한 행), workdir 는
+--   kind folder|file|port, target 은 폴더·파일이면 실제 경로·주소면 `scheme://host:port`(한 PC 의 같은 대상은 한 행, 옛 표는 `_show_by_pc` 가 다시 짓는다), workdir 는
 --   주소를 쥔 프로세스의 작업 폴더(폴더·파일은 빈 값). issue 는 이슈 번호를 적어 두기만 한다 — 칸 이름에 `_id` 를 안 쓰는
 --   것은 팀 올리기의 번호 바꿔 달기를 따라가지 않아서다. 30일 동안 안 연 행(`last_opened`, 없으면 `created`)은 지운다.
 --   시각은 `_now()` 꼴(로컬). pid 는 포트 행의 관제소가 아니라고 잰 리슨 pid — 바뀌면 `showreg.check_live` 가 다시 묻는다
@@ -1081,7 +1081,7 @@ CREATE INDEX IF NOT EXISTS idx_session_ctl_sid ON session_ctl(sid);
 CREATE TABLE IF NOT EXISTS show (
   key TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
-  target TEXT NOT NULL UNIQUE,
+  target TEXT NOT NULL,
   workdir TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL DEFAULT '',
   issue INTEGER,
@@ -1090,7 +1090,8 @@ CREATE TABLE IF NOT EXISTS show (
   last_opened TEXT NOT NULL DEFAULT '',
   pid INTEGER NOT NULL DEFAULT 0,
   sub TEXT NOT NULL DEFAULT '',
-  pc TEXT NOT NULL DEFAULT '');
+  pc TEXT NOT NULL DEFAULT '',
+  UNIQUE(pc, target));
 -- pc: 관제소가 일을 나눠 보내는 PC 등록부(이슈 #20228 판 2, `pcs`). name 은 영소문자·숫자·`-` 24자, ssh 는 `local`(이 머신) 또는
 --   `[사용자@]호스트`. jobs run(무거운 실행만)|session(세션까지), session_slots 는 jobs=session 일 때만 0 이 아니다. on_mode always|sometimes —
 --   sometimes 는 꺼져도 알리지 않는다. rank 는 고르는 차례(작을수록 먼저). only_on_power 1 이면 전원에 꽂혔을 때만, only_on_net 은 IPv4
@@ -1344,6 +1345,8 @@ _MIGRATE_COLS = {
         ("merge_redirect", "TEXT NOT NULL DEFAULT ''"),
         # 팀 레포 표시(이슈 #2294 판 B 2.4) — 서버 행은 모두 1, 콘솔 행은 판 C 가 받은 팀 레포에 채운다.
         ("team", "INTEGER NOT NULL DEFAULT 0"),
+        # 저장소의 집(이슈 #20676) — 머지 워커가 돌고 기준 브랜치의 원본이 있는 PC 의 이름. ''=관제소 PC.
+        ("home", "TEXT NOT NULL DEFAULT ''"),
     ),
     "issue": (
         ("kind", "TEXT NOT NULL DEFAULT 'normal'"),
@@ -1577,6 +1580,9 @@ _MIGRATE_COLS = {
         ("perm_mode", "TEXT NOT NULL DEFAULT ''"),
         ("pc", "TEXT NOT NULL DEFAULT ''"),           # 띄울 PC(이슈 #20676), ''=관제소 PC
     ),
+    "launch_ask": (
+        ("pc", "TEXT NOT NULL DEFAULT ''"),           # 합칠 브랜치가 있는 PC(이슈 #20676), ''=관제소 PC
+    ),
     "batch_job": (
         # 사용자 편집분(이슈 #130 1항) — 시드(`batch.SEED`)가 든 dow·at 을
         # **덮지 않고 옆에 둔다**. `batch_job_upsert` 는 배포마다 정의를 다시
@@ -1642,9 +1648,11 @@ _MIGRATE_COLS = {
         # 한 게이트로 묶기(이슈 #20701) — 뜻은 `merge_request` 표의 주석.
         ("pack", "TEXT NOT NULL DEFAULT ''"),
         ("bundle", "INTEGER NOT NULL DEFAULT 0"),
-        # 브랜치가 있는 PC(이슈 #20676), ''=관제소 PC — 등록 때 그 이슈의 세션 행에서 물려받는다(`merge_req_create`).
+        # 브랜치가 있는 PC(이슈 #20676), ''=관제소 PC — 등록 때 부른 명령의 PC 로 정한다(`merge_queue.caller_pc`·`shown_for`).
         # CREATE TABLE 에 안 적는 까닭은 `issue_session.pc` 와 같다.
         ("pc", "TEXT NOT NULL DEFAULT ''"),
+        # 게이트 로그가 있는 작업자의 이름과 끝 글의 지문(이슈 #20676, `gatelog.mark`), ''=관제소 PC 의 것이거나 없다.
+        ("gate_log", "TEXT NOT NULL DEFAULT ''"),
     ),
     "issue_commit": (
         # GitHub 저장소 슬러그(이슈 #139 후속) — `org/repo` 만 담는다.
@@ -1990,6 +1998,31 @@ def norm_tags(raw):
     return ",".join(seen)
 
 
+def _show_by_pc(conn):
+    """`show` 의 유일함을 `target` 에서 `(pc, target)` 으로 바꾼다(이슈 #20676) — 홈 자리가 같아 두 PC 의 같은 경로와 포트가 다른 것이다. SQLite 는
+    있는 표의 유일함을 못 바꿔 새로 지어 옮긴다. 한 트랜잭션이라 도중에 죽으면 옛 표 그대로이고, 함께 연 접속은 잠금 안에서 다시 본다."""
+    def old():
+        cols = conn.execute("SELECT group_concat(c.name) FROM pragma_index_list('show') i, pragma_index_info(i.name) c"
+                            " WHERE i.\"unique\" GROUP BY i.name").fetchall()
+        return any(r[0] == "target" for r in cols)
+    if not old():
+        return
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if old():
+            made = re.search(r"CREATE TABLE IF NOT EXISTS show (\(.*?\));", SCHEMA, re.S)[1]
+            names = ", ".join(r["name"] for r in conn.execute("PRAGMA table_info(show)"))
+            conn.execute(f"CREATE TABLE show_by_pc {made}")
+            conn.execute(f"INSERT INTO show_by_pc({names}) SELECT {names} FROM show ORDER BY rowid")
+            conn.execute("DROP TABLE show")
+            conn.execute("ALTER TABLE show_by_pc RENAME TO show")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 LOCAL_EXECUTOR = work.LOCAL_EXECUTOR    # 개인 사람에 묶이는 씨앗 실행기의 id
 
 
@@ -2053,6 +2086,7 @@ def _prepare(conn):
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
     _migrate(conn)
+    _show_by_pc(conn)
     conn.executescript(JOURNAL_SCHEMA)
     _seed_people(conn)
     _migrate_notification_read(conn)
@@ -2386,7 +2420,7 @@ def set_src(kind, detail="", session=None, user=None):
 
 def clear_src():
     """심은 출처를 지운다 — `set_src` 의 짝(요청 finally). 짝 기록(`set_src_mid`)도 함께 지운다."""
-    _src.kind = _src.detail = _src.session = _src.mid = ""
+    _src.kind = _src.detail = _src.session = _src.mid = _src.pc = ""
     _src.user = None
 
 
@@ -2411,6 +2445,16 @@ def set_src_mid(mid):
     `create`·`add_log` 는 이 값을 스스로 쓰지 않는다 — 핸들러가 `src_mid_now()` 를 골라 명시 인자로 넘긴다(인계 후속의
     부모 기록 줄처럼 같은 요청 안의 다른 쓰기가 짝으로 잡히면 「글 → 간 곳」이 어긋난다)."""
     _src.mid = _mid_ok(mid)
+
+
+def set_src_pc(told):
+    """이 스레드의 요청을 부른 명령이 댄 제 PC(`config.PC_HEADER` 머리)를 심는다(이슈 #20676). 지우는 것은 `clear_src` 다."""
+    _src.pc = told or ""
+
+
+def src_pc_now():
+    """지금 이 스레드에 심긴 그 글. 안 댔으면 ''."""
+    return getattr(_src, "pc", "") or ""
 
 
 def src_mid_now():
@@ -5925,7 +5969,7 @@ _BRANCH_RE = re.compile(r"\A[A-Za-z0-9][\w./\-]*\Z")
 
 
 def merge_req_create(conn, issue_id, branch, green, base=None, repo=None, *, executor=None, requested_by=None,
-                     head_sha="", pan=0):
+                     head_sha="", pan=0, pc=""):
     """머지 대기 등록. 형식 밖 브랜치·base 와 동일·빈 green(검증 증적)·**같은
     저장소** 같은 브랜치의 열린 중복이면 None — green 을 필수로 받는 이유는
     스키마 주석 참조(리뷰 안 거친 브랜치가 조용히 큐를 타면 게이트가 무너진다).
@@ -5950,8 +5994,8 @@ def merge_req_create(conn, issue_id, branch, green, base=None, repo=None, *, exe
 
     `pan` 은 이 머지가 끝내는 판 장부의 판 번호다(이슈 #1779, 0 = 없음). 팀 모드 갈래도 같은 칸에 적는다(이슈 #2078).
 
-    `pc` 칸은 그 이슈의 가장 새 세션 행이 사는 PC 다(이슈 #20676) — 브랜치가 그 PC 에 있다. 커밋 메시지로 우연히 붙은 `commit` 행과
-    머지가 돈 자리에서 뜨는 `repair` 행과 그 인계 세대(`repair_line`)는 세지 않는다. 그런 행이 없으면 관제소 PC('')다."""
+    `pc` 는 그 브랜치의 워크트리가 있는 PC 다(이슈 #20676, 관제소 PC 면 ''). 부른 명령이 어디 있나로 `merge_queue.caller_pc` 가 정한 값이다 —
+    세션 행에서 짐작하면 이름이 같은 남의 브랜치를 올린다."""
     repo = repo or config.MERGE_REPO_DEFAULT
     if executor is not None:
         import repos  # 지연 import — repos 가 tracker 를 쓴다
@@ -5978,10 +6022,6 @@ def merge_req_create(conn, issue_id, branch, green, base=None, repo=None, *, exe
             (repo, branch, *MERGE_OPEN_STATES)).fetchone():
         return None
     now = _now()
-    mine = conn.execute("SELECT bg_id,origin,pc FROM issue_session WHERE issue_id=? AND origin<>'commit' ORDER BY id DESC",
-                        (issue_id,)).fetchall()
-    skip = repair_line(conn, issue_id, mine) if any(r["pc"] for r in mine) else set()       # 다른 PC 의 행이 없으면 답은 ''
-    pc = next((r["pc"] for r in mine if r["origin"] != "repair" and r["bg_id"] not in skip), "")
     if executor is None:
         cur = conn.execute(
             "INSERT INTO merge_request(issue_id,repo,branch,base,green,state,"
@@ -6282,15 +6322,28 @@ def ledger_copies(conn, issue_id):
         "SELECT * FROM ledger_copy WHERE issue_id=? ORDER BY id", (int(issue_id),))]
 
 
-def merge_req_mark(conn, rid, state, detail=""):
-    """상태 전이 + 사유 기록. 허용 목록 밖 상태는 False(아무것도 안 바꾼다)."""
+def _commit_with(conn, cur, also):
+    """요청의 상태를 바꾼 그 트랜잭션에 `setting` 행들(`also` — `(열쇠, 값)`)도 적고 commit 한다(이슈 #20676). 바꾼 행이 없으면 안 적는다. 하나라도
+    지면 둘 다 없던 일이다 — 끝난 요청과 그 뒷일 가운데 하나만 남는 때가 없다."""
+    try:
+        for key, value in also if cur.rowcount > 0 else ():
+            conn.execute(_SETTING_PUT, (key, value, _now()))
+        conn.commit()
+    except Exception:
+        if also:
+            conn.rollback()
+        raise
+    return cur.rowcount > 0
+
+
+def merge_req_mark(conn, rid, state, detail="", also=()):
+    """상태 전이 + 사유 기록. 허용 목록 밖 상태는 False(아무것도 안 바꾼다). `also` 는 함께 적을 `setting` 행이다(`_commit_with`)."""
     if state not in MERGE_STATES:
         return False
     cur = conn.execute(
         "UPDATE merge_request SET state=?, detail=?, updated=? WHERE id=?",
         (state, detail, _now(), rid))
-    conn.commit()
-    return cur.rowcount > 0
+    return _commit_with(conn, cur, also)
 
 
 def merge_req_set_work(conn, rid, work_id):
@@ -6302,6 +6355,12 @@ def merge_req_set_work(conn, rid, work_id):
 def merge_req_set_bundle(conn, rid, *, pack=None, bundle=None):
     """묶기 두 칸(이슈 #20701, 뜻은 `merge_request` 표의 주석) 가운데 준 것만 적는다. 상태·사유는 안 건드린다."""
     conn.execute("UPDATE merge_request SET pack=COALESCE(?, pack), bundle=COALESCE(?, bundle) WHERE id=?", (pack, bundle, rid))
+    conn.commit()
+
+
+def merge_req_set_log(conn, rid, mark):
+    """`gate_log` 칸을 적는다(이슈 #20676). 상태·사유는 안 건드린다."""
+    conn.execute("UPDATE merge_request SET gate_log=? WHERE id=?", (mark, rid))
     conn.commit()
 
 
@@ -6330,7 +6389,7 @@ def merge_req_claim(conn, rid, detail="처리 중"):
     return cur.rowcount > 0
 
 
-def merge_req_mark_if(conn, rid, allowed, state, detail="", clear_bump=False):
+def merge_req_mark_if(conn, rid, allowed, state, detail="", clear_bump=False, also=()):
     """허용 상태일 때만 전이한다(compare-and-swap) — 사람 버튼 공용.
 
     `merge_req_cancel` 과 같은 이유의 범용판이다(독립 리뷰 Minor, 이슈 #165):
@@ -6343,7 +6402,7 @@ def merge_req_mark_if(conn, rid, allowed, state, detail="", clear_bump=False):
     안 된다.
 
     `clear_bump` 는 당김(이슈 #2362)을 지운다 — 재시도(failed→approved)가 쓴다. 당긴 채 실패한 요청의 옛 당김이
-    남으면 재시도한 행이 줄 맨 앞에 끼어든다."""
+    남으면 재시도한 행이 줄 맨 앞에 끼어든다. `also` 는 함께 적을 `setting` 행이다(`_commit_with`)."""
     if state not in MERGE_STATES:
         return False
     marks = ",".join("?" * len(allowed))
@@ -6352,8 +6411,7 @@ def merge_req_mark_if(conn, rid, allowed, state, detail="", clear_bump=False):
         f"UPDATE merge_request SET state=?, detail=?, updated=?{unbump} "
         f"WHERE id=? AND state IN ({marks})",
         (state, detail, _now(), rid, *allowed))
-    conn.commit()
-    return cur.rowcount > 0
+    return _commit_with(conn, cur, also)
 
 
 def merge_req_cancel(conn, rid, detail="사람이 취소"):
@@ -6389,12 +6447,12 @@ def setting_get(conn, key, default=""):
     return r["value"] if r else default
 
 
+_SETTING_PUT = ("INSERT INTO setting(key,value,updated) VALUES(?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated")
+
+
 def setting_set(conn, key, value):
-    now = _now()
-    conn.execute(
-        "INSERT INTO setting(key,value,updated) VALUES(?,?,?) "
-        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=?",
-        (key, str(value), now, now))
+    conn.execute(_SETTING_PUT, (key, str(value), _now()))
     conn.commit()
 
 
@@ -9546,9 +9604,9 @@ _ASKED = """payload LIKE '%"ask": "%'"""          # 다리로 보낸 일의 값�
 
 
 # 됐다는 답은 왔는데 그 세션이 아직 이슈의 회차가 아닌 띄우기 — 부른 쪽이 `issue_session` 을 적기 전이거나 적기 전에 죽었다. 사람에게 알리고 접은
-# 것(`unknown`)과 이슈 없는 띄우기는 뺀다. 일 정리(`work.prune`)가 값을 비우면 `_ASKED` 가 뺀다
+# 것(`unknown`)과 이슈 없는 띄우기는 뺀다. 머지 수리는 회차가 아니라 `repair` 행으로 선다. 일 정리(`work.prune`)가 값을 비우면 `_ASKED` 가 뺀다
 LOOSE_LAUNCH = """(state='done' AND issue_id IS NOT NULL AND kind IN ('launch','session') AND json_valid(result) AND CASE WHEN json_valid(result) THEN
- json_extract(result,'$.unknown') IS NULL AND NOT EXISTS (SELECT 1 FROM issue_session s WHERE s.issue_id=work.issue_id AND s.origin='launch'
+ json_extract(result,'$.unknown') IS NULL AND NOT EXISTS (SELECT 1 FROM issue_session s WHERE s.issue_id=work.issue_id AND s.origin IN ('launch','repair')
  AND s.bg_id=NULLIF(json_extract(work.result,'$.id8'),'')) END)"""
 
 

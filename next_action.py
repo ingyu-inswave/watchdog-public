@@ -231,6 +231,7 @@ def fail_hit(req, issue, now):
             "repo_label": merge_queue._repo_label(merge_queue._repo_of(req)), "base": req.get("base") or "",
             "branch": req.get("branch") or "", "at": req.get("updated") or req.get("created") or "",
             "detail": detail, "wait_min": _minutes(req.get("updated") or req.get("created"), now),
+            "gate_log": req.get("gate_log") or "",
             # 재시도 확인 글이 「아직 안 들었다」를 말해도 되나(결정 33) — 못 쟀으면 None(`branch_in_base` 기억에서 읽는다)
             "in_base": merge_queue.branch_in_base(req)}
 

@@ -1,7 +1,8 @@
 """콘솔 `/show/<열쇠>/…` — 세션이 등록한 폴더·파일·서버를 관제소 주소로 낸다(이슈 #20059 판 2, 설계 4.2).
 
 등록부는 `showreg` 다. 여기는 요청 하나를 받아 무엇을 낼지 정한다 — 폴더·파일은 콘솔이 직접 읽어 내고, 포트는 사내면 그 서버로
-302, 표로 온 사외면 대리(`showproxy`)다.
+302, 표로 온 사외면 대리(`showproxy`)다. 다른 PC 의 행(`pc`, 이슈 #20676)은 이 PC 의 디스크와 포트를 안 보고 창구(`farside`)로 그 PC 에 열쇠로 묻는다 —
+포트는 사내에서도 대리한다(브라우저가 그 PC 에 못 닿는다). 그때도 사내는 읽기뿐이다.
 
 **모든 응답이 격리 머리(`isolate.csp(앞부분)`)와 CORS 를 단다** — 200·302·404·405·413·502 모두. 표로 온 응답에 `sandbox` CSP 가
 없으면 `console.Handler._send_bytes` 가 글 없는 404 로 접는다(판 1 교훈). 그래서 응답은 이 모듈의 발신 자리(`send_error`·
@@ -15,11 +16,12 @@
 """
 import datetime
 import html
+import json
 import os
 import re
 import sqlite3
 import ssl
-import stat
+import typing
 import urllib.parse
 
 import codeview
@@ -27,6 +29,7 @@ import config
 import fileview
 import isolate
 import mdrender
+import pcmark
 import relayproto
 import showproxy
 import showreg
@@ -82,9 +85,14 @@ _WHY = {
     "down": "미리보기 서버(포트 {port})가 꺼져 있다",
     "moved": "포트 {port} 를 다른 폴더의 프로그램이 쥐고 있다",
     "gone": "등록한 폴더(파일)가 그 자리에서 지워졌다 — 워크트리·잡 폴더를 정리하면 이렇게 된다(관제소 고장이 아니다)",
-    "far": "포트 {port} 의 등록 주소가 이 머신을 가리키지 않는다",
+    "far": "포트 {port} 의 등록 주소가 {here} 가리키지 않는다",
     "console": "포트 {port} 를 관제소(사본 포함)·팀 포털이 쥐고 있다 — 열지 않는다",
     "unsure": "포트 {port} 를 새로 쥔 서버가 관제소인지 확인하지 못했다 — 열지 않는다",
+    "away": "{pc} 에 닿지 않는다 — 꺼졌는지 지워졌는지는 모른다, 다시 닿으면 열린다",
+    "unkept": "{pc} 에 이 등록이 남아 있지 않다 — 세션이 다시 등록하면 열린다",
+    "busy": "{pc} 의 화면을 보는 사람이 많다 — 잠시 뒤 다시 연다",
+    "unread": "{pc} 에서 읽다가 졌다 — 잠시 뒤 다시 연다",
+    "other": "이 화면이 같은 PC 의 다른 서버로 보냈다 — 공유한 것은 이 서버뿐이라 열지 않는다",
 }
 
 
@@ -148,21 +156,26 @@ def _issue_link(issue):
     return path
 
 
-def why_text(row, why):
-    """`showreg.check_live` 의 까닭 → 사람이 읽는 한 줄 — `/show/` 의 이유 화면과 `/offsite/<스킴>/…` 안내 화면이 함께 쓴다."""
+def why_text(row, why, guest=False):
+    """`showreg.check_live` 의 까닭 → 사람이 읽는 한 줄 — `/show/` 의 이유 화면과 `/offsite/<스킴>/…` 안내 화면이 함께 쓴다. 손님에게는 PC 의
+    이름을 말하지 않는다."""
     try:
         port = urllib.parse.urlsplit(row.get("target") or "").port
     except ValueError:
         port = None
-    return _WHY.get(why, _WHY["gone"]).format(port=port if port is not None else "?")
+    pc = row.get("pc") or ""
+    return _WHY.get(why, _WHY["gone"]).format(port=port if port is not None else "?", pc="그 PC" if guest else pc,
+                                              here="그 PC 를" if pc else "이 머신을")
 
 
 def fail_page(row, why, guest=False):
     """열 수 없을 때의 단독 HTML(셸·쓰기 토큰 없음) — 무엇이 왜 안 되는지와 누가(이슈) 언제 등록했는지. 손님에게는 까닭 한 줄만
     낸다 — 이슈와 제목, 등록한 때는 공유한 것이 아니다."""
-    msg = why_text(row, why)
-    head = tail = link = ""
+    msg = why_text(row, why, guest)
+    head = tail = link = mark = ""
     if not guest:
+        mark = pcmark.label(row.get("pc")) if why not in showreg.FAR_WHY else ""
+        mark = mark and mark + " · "
         when = _when(row.get("created"))
         issue = row.get("issue")
         tail = f" · #{int(issue)} 이 {when} 에 등록" if issue else f" · {when} 에 등록"
@@ -177,7 +190,7 @@ def fail_page(row, why, guest=False):
             '<style>body{font:15px/1.6 system-ui,sans-serif;margin:2rem 1rem;color:#222;background:#fff}'
             'h1{font-size:1.1rem}a{color:#0b57d0}code{overflow-wrap:anywhere;word-break:break-all}'
             '@media (prefers-color-scheme:dark){body{color:#ddd;background:#16181c}a{color:#8ab4f8}}</style>'
-            f'</head><body>{head}<p>{html.escape(msg + tail)}</p>{link}</body></html>')
+            f'</head><body>{head}<p>{mark}{html.escape(msg + tail)}</p>{link}</body></html>')
 
 
 def send_fail_page(handler, row, why, front_url):
@@ -196,12 +209,12 @@ def _touch(key):
         conn.close()
 
 
-def _send_media(handler, front_url, path, size, ctype):
-    """mp4 — 구간 요청(`Range`)을 받는 `_send_media_file` 에 격리 머리와 CORS 를 실어 넘긴다(416 에도)."""
+def _send_media(handler, front_url, path, size, ctype, opened=None):
+    """mp4 — 구간 요청(`Range`)을 받는 `_send_media_file` 에 격리 머리와 CORS 를 실어 넘긴다(416 에도). `opened` 는 연 파일(다른 PC 의 것)이다."""
     hdrs = base_headers(front_url) + _NOSNIFF + _NO_STORE
     names = ["Content-Type", "Accept-Ranges", "Content-Range", *(k for k, _v in hdrs), "Content-Length"]
     cors = isolate.cors_headers(names)
-    return handler._send_media_file(path, size, ctype, hdrs + cors, fail_headers=hdrs + cors)
+    return handler._send_media_file(path, size, ctype, hdrs + cors, fail_headers=hdrs + cors, opened=opened)
 
 
 def inside_location(row, rest, query, host_header):
@@ -260,45 +273,11 @@ _LIST_STYLE = (
 )
 
 
-def _natural(name):
-    """`2-x.png` 가 `10-x.png` 앞에 오게 — 숫자 마디는 수로 견준다."""
-    return [(0, int(t), "") if t.isdigit() else (1, 0, t.lower()) for t in re.split(r"(\d+)", name) if t]
-
-
 def _human_size(n):
     for unit in ("B", "KB", "MB"):
         if n < 1024 or unit == "MB":
             return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
         n /= 1024
-
-
-def listing_entries(root, dpath):
-    """폴더 하나의 보일 항목 → (폴더 이름들, [(파일 이름, 크기)]). 숨은 이름(`.` 로 시작 — `.git` 포함)·링크·비밀 이름은 뺀다
-    (`fileview.is_secret`, 뿌리 바로 아래는 `top` 막이까지) — `resolve_under` 가 열지 않을 것은 목록에도 없다."""
-    top = os.path.realpath(dpath) == os.path.realpath(root)
-    paths, names = fileview._secret_paths(), fileview.secret_names()
-    dirs, files = [], []
-    try:
-        with os.scandir(dpath) as it:
-            entries = list(it)
-    except OSError:
-        entries = []
-    for e in entries:
-        if e.name.startswith("."):
-            continue
-        try:
-            st = os.lstat(e.path)
-        except OSError:
-            continue
-        if stat.S_ISLNK(st.st_mode) or fileview.is_secret(e.path, st, paths=paths, names=names, top=top):
-            continue
-        if stat.S_ISDIR(st.st_mode):
-            dirs.append(e.name)
-        elif stat.S_ISREG(st.st_mode):
-            files.append((e.name, st.st_size))
-    dirs.sort(key=_natural)
-    files.sort(key=lambda f: _natural(f[0]))
-    return dirs, files
 
 
 EAGER_THUMBS = 12      # 첫 화면에 서는 썸네일 수 — 지연 로딩이면 폰에서 첫 화면이 빈 칸으로 서 있다가 늦게 찬다(실측)
@@ -308,11 +287,10 @@ def _load(i, eager):
     return "eager" if i <= eager else "lazy"
 
 
-def listing_page(row, root, dpath, dparts):
+def listing_page(row, dirs, files, dparts, mark=""):
     """index.html 없는 폴더의 목록 화면(이슈 #20398) — 그림은 넘겨 보는 띠(한 장씩, 누르면 원본)와 썸네일 모음(누르면 띠의 그 장),
     그 밖의 파일은 이름 링크, 하위 폴더는 같은 규칙의 목록으로. 링크는 모두 상대 주소라 사내·사외(표) 어느 앞부분에서도 산다.
-    스크립트 없이 CSS 스크롤 맞춤만 쓴다 — 격리 문서라도 같다."""
-    dirs, files = listing_entries(root, dpath)
+    스크립트 없이 CSS 스크롤 맞춤만 쓴다 — 격리 문서라도 같다. `dirs`·`files` 는 `showreg.listing_entries` 의 답, `mark` 는 PC 이름 표지다."""
     rel = lambda n: html.escape(urllib.parse.quote(n), quote=True)   # noqa: E731 — 그 폴더 안 상대 주소(접두 없음)
     imgs = [(n, s) for n, s in files if os.path.splitext(n)[1][1:].lower() in IMAGE_EXTS]
     others = [f for f in files if f not in imgs]
@@ -323,7 +301,7 @@ def listing_page(row, root, dpath, dparts):
     out = ['<!doctype html><html lang="ko"><head><meta charset="utf-8">',
            '<meta name="viewport" content="width=device-width,initial-scale=1">',
            f"<title>{title}</title><style>{_LIST_STYLE}</style></head><body>",
-           f"<header><h1>{title}{(' · ' + where) if where else ''}</h1><p>{counts}"
+           f"<header><h1>{title}{(' · ' + where) if where else ''}</h1><p>{mark}{counts}"
            + (' · <a href="../">위 폴더</a>' if dparts else "") + "</p></header>"]
     if imgs:
         n = len(imgs)
@@ -354,25 +332,11 @@ def listing_page(row, root, dpath, dparts):
     return "".join(out)
 
 
-def _send_listing(handler, row, root, dpath, dparts, front_url):
-    page = listing_page(row, root, dpath, dparts).encode("utf-8")
+def _send_listing(handler, row, dirs, files, dparts, front_url):
+    mark = pcmark.label(row.get("pc")) if not tlsserve.relay_guest(handler) else ""
+    page = listing_page(row, dirs, files, dparts, mark and mark + " · ").encode("utf-8")
     handler._send_bytes(200, page, TYPES["html"], base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
     return 200
-
-
-def _file_sibling(root, name):
-    """파일 등록의 옆 파일 — html·md 가 상대 경로로 부르는 그림·css 를 그 파일이 든 폴더에서 찾는다(이슈 #20400). 폴더로
-    등록할 수 없는 폴더(체크아웃·잡 뿌리, 홈)면 None — 저장소 뿌리의 파일 하나가 저장소 전체를 열지 않는다. 막이는 폴더 등록과
-    같은 `resolve_under` 이고, 목록과 폴더 302 는 내지 않는다(빈 이름·끝 `/` 는 없는 파일)."""
-    parts = name.split("/")
-    if any(p.lower() == ".git" for p in parts):
-        return None
-    try:
-        folder = showreg.check_folder(os.path.dirname(root))
-    except (showreg.Refused, OSError):
-        return None
-    code, path = fileview.resolve_under(folder, parts)
-    return path if code == 200 else None
 
 
 def _serve_local(handler, method, row, rest, front_url, query=""):
@@ -381,41 +345,21 @@ def _serve_local(handler, method, row, rest, front_url, query=""):
     if method != "GET":
         send_error(handler, front_url, 405, "읽기만 된다")
         return 405
-    root = showreg.locate(row)
-    if root is None:
+    name, far = urllib.parse.unquote(rest), bool(row.get("pc"))
+    kind, path, size, data, opened, parts = _read_far(row, name) if far else _look_here(row, name)
+    if kind in showreg.FAR_WHY:
+        send_error(handler, front_url, 502, why_text(row, kind, tlsserve.relay_guest(handler)))
+        return 502
+    if kind == "lost":
         send_error(handler, front_url, 502, "등록한 폴더(파일)가 그 자리에서 지워졌다 — 정리된 것이다, 관제소 고장이 아니다")
         return 502
-    if os.path.realpath(root) != root:
-        # 등록 뒤 위 폴더가 링크로 바뀌었다 — `locate` 는 마지막 조각만 잰다
-        send_error(handler, front_url, 404, "없는 파일이다")
-        return 404
-    name = urllib.parse.unquote(rest)
-    if row.get("kind") == "file":
-        path = root if name == os.path.basename(root) else _file_sibling(root, name)
-    else:
-        parts = name.split("/")
-        dotgit = any(p.lower() == ".git" for p in parts)
-        if parts[-1] == "":
-            parts[-1] = "index.html"
-        code, path = (404, None) if dotgit else fileview.resolve_under(root, parts)
-        if code != 200:
-            path = None
-        if path is None and not dotgit:
-            # index.html 없는 폴더 뿌리는 목록으로, 끝 `/` 없이 온 폴더는 `/` 를 붙여 돌린다(이슈 #20398) — 막이는 같은 `resolve_under`
-            index = name == "" or name.endswith("/")
-            dparts = parts[:-1] if index else parts
-            dcode, dpath = fileview.resolve_under(root, dparts, folder=True)
-            if dcode == 200 and index:
-                return _send_listing(handler, row, root, dpath, dparts, front_url)
-            if dcode == 200:
-                loc = urllib.parse.quote(dparts[-1]) + "/" + (f"?{query}" if query else "")
-                handler._send_bytes(302, b"", "text/plain; charset=utf-8",
-                                    (("Location", loc),) + base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
-                return 302
-    try:
-        size = os.stat(path).st_size if path else None
-    except OSError:
-        size = None
+    if kind == "list":
+        return _send_listing(handler, row, *data, parts, front_url)
+    if kind == "move":
+        loc = urllib.parse.quote(parts[-1]) + "/" + (f"?{query}" if query else "")
+        handler._send_bytes(302, b"", "text/plain; charset=utf-8",
+                            (("Location", loc),) + base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
+        return 302
     if size is None:
         send_error(handler, front_url, 404, "없는 파일이다")
         return 404
@@ -430,12 +374,13 @@ def _serve_local(handler, method, row, rest, front_url, query=""):
         send_error(handler, front_url, 404, f"파일이 {FILE_MAX // (1024 * 1024)}MiB 를 넘어 보여 주지 않는다 — 파일은 있다")
         return 404
     if ctype == "video/mp4":
-        return _send_media(handler, front_url, path, size, ctype)
-    try:
-        with open(path, "rb") as f:
-            data = f.read(FILE_MAX + 1)
-    except OSError:
-        data = None
+        return _send_media(handler, front_url, path, size, ctype, opened)
+    if not far:
+        try:
+            with open(path, "rb") as f:
+                data = f.read(FILE_MAX + 1)
+        except OSError:
+            data = None
     if data is None or len(data) > FILE_MAX:
         send_error(handler, front_url, 404, "없는 파일이다")
         return 404
@@ -446,6 +391,54 @@ def _serve_local(handler, method, row, rest, front_url, query=""):
         data = showproxy.inject_tag(data, STORE_TAG)
     handler._send_bytes(200, data, ctype, base_headers(front_url) + _NOSNIFF + _NO_STORE, show=True)
     return 200
+
+
+class _Got(typing.NamedTuple):
+    """열쇠 뒤의 경로 하나를 본 것. `path` 는 이 PC 면 경로이고 다른 PC 면 파일 이름이다. `size` 가 None 이면 없는 파일이고, 목록이면 `data` 가
+    `(폴더, 파일)` 이다. `opened` 는 다른 PC 의 연 파일이다."""
+    kind: str
+    path: str = ""
+    size: int | None = None
+    data: object = None
+    opened: object = None
+    parts: object = ()
+
+
+def _look_here(row, name):
+    kind, path, root, parts = showreg.resolve(row, name)
+    if kind == "list":
+        return _Got(kind, data=showreg.listing_entries(root, path), parts=parts)
+    try:
+        size = os.stat(path).st_size if path and kind == "file" else None
+    except OSError:
+        size = None
+    return _Got(kind, path, size, parts=parts)
+
+
+def _read_far(row, name):
+    """그 PC 에 열쇠와 경로로 묻는다 → `_Got`. `kind` 는 `showreg.resolve` 의 것이거나, 못 물었으면
+    `showreg.FAR_WHY` 의 낱말이다. 보여 줄 형식이 아니거나 구간으로 낼 것은 크기만 묻는다."""
+    import farside
+    if (why := showreg.check_live_cached(row)) in showreg.FAR_WHY:
+        return _Got(why)          # 딸린 파일마다 끊긴 다리를 기다리지 않는다
+
+    def ask(at, size):
+        return farside.ask(row["pc"], "show", {"key": row["key"], "file": name, "at": at, "size": size}, timeout=fileview.FAR_SEC)
+    ext = os.path.splitext(name)[1][1:].lower()
+    whole = name.endswith("/") or not name or ext in MD_EXTS or TYPES.get(ext, "video/mp4") != "video/mp4"
+    try:
+        head, data = ask(0, FILE_MAX + 1 if whole else 0)
+        if head["kind"] == "file":
+            return _Got("file", head["name"], head["size"], data, fileview.FarFile(ask, head, data))
+        if head["kind"] == "list":
+            got = json.loads(data)
+            return _Got("list", data=(got["dirs"], got["files"]), parts=head["parts"])
+        return _Got("move", parts=[head["name"]])
+    except farside.Gone:
+        return _Got("none")
+    except farside.Trouble as e:
+        why = showreg.far_why(e)
+        return _Got("lost" if why == "gone" else why if why in showreg.FAR_WHY else "unread")
 
 
 def handle(handler, method, u, length):
@@ -476,7 +469,7 @@ def handle(handler, method, u, length):
         _touch(key)
     if row.get("kind") in ("folder", "file"):
         return _serve_local(handler, method, row, rest, front_url, u.query)
-    if not relay:
+    if not relay and not row.get("pc"):
         if method != "GET":
             send_error(handler, front_url, 405, "읽기만 된다")
             return 405

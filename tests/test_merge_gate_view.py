@@ -419,4 +419,17 @@ def test_screen_links_point_at_the_gate_page_api_keeps_plain():
     # 화면 링크에 평문 주소가 남은 곳은 API `log` 칸 하나뿐이다(`bin/merge-status` 가 읽는다)
     plain = [ln.strip() for name, text in src.items() for ln in text.splitlines()
              if re.search(r"merge/\{[^}]*\}/log", ln) and not ln.strip().startswith("#")]
-    assert plain == ['out["log"] = f"/merge/{r[\'id\']}/log" if gatelog.exists(r["id"]) else None'], plain
+    assert plain == ['out["log"] = f"/merge/{r[\'id\']}/log" if gatelog.linked(r) else None'], plain
+
+
+def test_a_gate_of_a_home_that_went_silent_is_not_called_running(conn, monkeypatch):
+    """집이 다른 PC 면 어디서 도는지 대고, 그 PC 가 안 닿으면 도는 띠 대신 마지막 값이라는 한 줄이 선다(이슈 #20676). 계속 묻는다."""
+    rid = _edge_running(conn)
+    monkeypatch.setitem(gv.config.MERGE_REPOS, "edge", {**gv.config.MERGE_REPOS["edge"], "home": "w1"})
+    lost = [""]
+    monkeypatch.setattr(gv.pcmark, "lost_text", lambda pc: lost[0])
+    page = _markup(gv.render_page(conn, rid)[1])
+    assert '<span class="pc-n">w1</span> 에서 돈다' in page and "mp-track" in page
+    lost[0] = "w1 이 3분째 닿지 않는다 · 마지막 값"
+    out = gv.poll(conn, rid)
+    assert out["live"] and "마지막 값" in out["band_html"] and "mp-track" not in out["band_html"]

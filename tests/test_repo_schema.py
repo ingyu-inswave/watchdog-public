@@ -28,7 +28,7 @@ def test_table_columns(conn):
     assert cols("repo") == [
         "key", "label", "github", "base", "project_id", "manifest_path", "enabled",
         "maint_executor", "merge_executor", "created", "updated", "merge_redirect",
-        "team"]   # team 은 이슈 #2294 판 B 2.4 — _MIGRATE_COLS 가 끝에 붙인다
+        "team", "home"]   # team 은 이슈 #2294 판 B 2.4 — _MIGRATE_COLS 가 끝에 붙인다
     assert cols("executor_repo") == [
         "executor_id", "repo_key", "local_path", "trusted", "manifest_sha",
         "manifest_ok", "manifest_text", "manifest_error", "reported_at"]

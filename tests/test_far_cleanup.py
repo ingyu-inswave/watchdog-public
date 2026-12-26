@@ -226,8 +226,6 @@ def test_그_PC_의_시계가_늦어도_다시_일한_세션은_처음부터_센
 import merge_queue  # noqa: E402
 from test_mirror_read import Pc  # noqa: E402
 
-FAR_MERGE = "w1 의 브랜치는 아직 여기서 머지하지 못한다"
-
 
 @pytest.fixture
 def follow(conn):  # noqa: F811
@@ -248,10 +246,10 @@ def follow(conn):  # noqa: F811
 
 
 @pytest.mark.parametrize("body", ["", "## 합격선\n- 된다\n"])
-def test_다른_PC_의_머지를_기다리는_후속은_적기_전에_거절한다(follow, body):  # noqa: F811
+def test_어느_PC_인지_모르는_머지를_기다리는_후속만_적기_전에_거절한다(follow, body):  # noqa: F811
     Pc("w1").live(far_row(A))
-    assert follow(A, body=body) == (409, FAR_MERGE, False)
-    assert follow(B, "w1", body=body) == (409, FAR_MERGE, False)            # 갓 떠 거울이 아직 모르는 세션
+    assert follow(A, body=body)[::2] == (200, True)
+    assert follow(B, "w1", body=body)[::2] == (200, True)                   # 갓 떠 거울이 아직 모르는 세션
     assert follow(C, body=body) == (409, merge_queue.UNKNOWN_PC, False)
 
 

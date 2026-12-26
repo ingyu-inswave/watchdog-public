@@ -28,6 +28,7 @@ import defaults
 import deploymark
 import linewords
 import links
+import pcmark
 import pcs
 import pcwait
 import plugin_registry
@@ -99,6 +100,8 @@ def _repo_facts(conn, key, reqs, now):
     steps = codestage.steps_of(spec, (lgate or {}).get("name") or "")
     rf = _blank(key, spec.get("label") or key, base, steps, push_how)
     rf["progress"] = _progress(conn, reqs, now)
+    if any(r.get("state") == "running" for r in reqs) and (lost := pcmark.lost_home(key)):
+        rf["lost"] = lost
     if len(steps) == 1:
         return rf                                    # 끝 단계가 머지다 — git 을 안 잰다
     merged = [(r, links.merge_sha_of(r)) for r in reqs]

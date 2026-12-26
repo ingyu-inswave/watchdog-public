@@ -254,7 +254,7 @@ def fetch_now(repo_keys):
     for k in repo_keys:
         if config.merge_repo(k) is None:
             continue
-        cache.cached(f"merge-push-pending-{k}", lambda k=k: list(merge_queue.push_pending(k)),
+        cache.cached(merge_queue.push_pending_key(k), lambda k=k: list(merge_queue.push_pending(k)),
                      fresh=True, ttl=TTL_SEC)
         with _MU:
             st = _STATE.get(k)

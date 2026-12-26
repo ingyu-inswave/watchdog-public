@@ -70,14 +70,23 @@ def _env(write: bool, extra: dict | None) -> dict:
     return env
 
 
-def _exec(path: str, args: list[str], env: dict, timeout, cap: int) -> Run:
+_held = threading.local()
+
+
+def hold(tie) -> None:
+    """이 스레드의 쓰기 git 을 띄우는 법을 바꾼다 — `tie(argv, 시한)` → `(argv, Popen 에 더할 값)`, 되돌리려면 None. 부른 프로세스가 먼저 죽어도 그 git 이
+    끝날 때까지 쓰기 잠금을 남기려는 것이다(`gblock.writing`)."""
+    _held.tie = tie
+
+
+def _exec(path: str, args: list[str], env: dict, timeout, cap: int, tie=None) -> Run:
     argv = ["git", "-C", path, *args]
     if _hook is not None:
         _hook(argv, env)
+    argv, more = tie(argv, timeout) if tie else (argv, {"start_new_session": True})
     try:
         # 새 세션(프로세스 묶음)으로 띄워 시간 초과 때 git 아래 자식(ssh·별칭 셸)까지 함께 죽인다
-        p = subprocess.Popen(argv, shell=False, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             start_new_session=True)
+        p = subprocess.Popen(argv, shell=False, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **more)
     except OSError as e:
         raise GitError(500, f"git 실행 실패: {e}") from None
     try:
@@ -121,7 +130,7 @@ def run(path: str, args: list[str], *, write: bool = False, net: bool = False,
         env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"
         if env_extra:
             env.update(env_extra)                  # 호출자 지정이 마지막에 이긴다
-    r = _exec(path, args, env, timeout, cap)
+    r = _exec(path, args, env, timeout, cap, getattr(_held, "tie", None) if write else None)
     if ok is not None and r.rc not in ok:
         body = (r.err or r.out)[:_ERR_CAP]
         raise GitError(500, f"git {args[0]} 실패: {body}", output=(r.out + r.err)[:cap])

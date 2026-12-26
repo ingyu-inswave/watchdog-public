@@ -4,24 +4,47 @@
 머지 워커 락 → busy 검사.
 어느 갈래로 나가든 잡은 것을 역순으로 푼다. `merge_worker`·`sessguard`·`sessionlist` 는
 함수 안에서 import 한다(시험이 임시 저장소만으로 도는 것을 지키려는 것이다).
+
+작업자 PC 에서는 쓰기(부탁의 자식)와 미리보기(창구)가 다른 프로세스다(이슈 #20676). 그 둘은 `shared` 를 켜고 `run/bench/` 의 파일 잠금을 함께
+쥐고 본다 — 관제소가 답을 잃은 쓰기가 아직 도는지도 이것으로 안다. 부탁의 자식은 배포마다 갈리고 git 은 그보다 오래 돌 수 있어, 쥔 잠금(머지 워커의
+것까지)을 그 git 이 끝날 때까지 남긴다(`remoteview.tied`). 관제소에서는 꺼져 있다.
 """
 import contextlib
+import fcntl
+import hashlib
 import os
 import threading
 
 import gbgit
+import wdhome
 from gbgit import GitError
 
 MERGE_QUEUE_BUSY = "머지 큐가 이 저장소를 쓰는 중 — 잠시 뒤 다시"
 WRITE_BUSY = "이 저장소에서 다른 쓰기 작업이 진행 중"
 
-_locks: dict[str, threading.Lock] = {}
+_locks: dict[tuple, threading.Lock] = {}      # (PC, 실제 경로) → 잠금
 _table = threading.Lock()                    # `_locks` 표를 지키는 잠금
+shared = False                               # 이 프로세스의 쓰기를 다른 프로세스도 보나(`gbfar` 의 작업자 쪽이 켠다)
 
 
-def _key_lock(key: str) -> threading.Lock:
+def _lock_of(repo) -> threading.Lock:
+    """키가 달라도 같은 PC 의 같은 실제 폴더면 한 잠금이다."""
+    key = repo.pc, os.path.realpath(str(repo.path))
     with _table:
         return _locks.setdefault(key, threading.Lock())
+
+
+def _flock(repo, how):
+    """`run/bench/` 의 이 저장소 파일을 잡는다 → 열린 파일, 못 잡으면 None."""
+    folder = wdhome.path("run", "bench")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    f = open(os.path.join(folder, hashlib.sha256(os.path.realpath(str(repo.path)).encode()).hexdigest()[:32] + ".lock"), "a")
+    try:
+        fcntl.flock(f, how | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return None
+    return f
 
 
 @contextlib.contextmanager
@@ -32,11 +55,15 @@ def writing(repo, registered=None):
     브랜치 ref 를 함께 쓰므로 `r:` 키로 쓸 때와 똑같이 그 머지 워커 락을 잡는다. 작업대의 다른 쓰기가 그 등록 저장소를
     쥐었으면 머지 큐 탓이 아니라 작업대 자신의 사유(`WRITE_BUSY`)로 거절한다. 판정은 HTTP 층(`gbpage._twin`)이 한다."""
     mq = repo if repo.kind == "r" else registered
-    lk = _key_lock(os.path.realpath(str(repo.path)))     # 키가 달라도 같은 실제 폴더면 한 잠금
+    lk = _lock_of(repo)
     if not lk.acquire(blocking=False):
         raise GitError(409, WRITE_BUSY)
-    held = None
+    held = seen = None
     try:
+        if shared:
+            seen = _flock(repo, fcntl.LOCK_EX)
+            if seen is None:
+                raise GitError(409, WRITE_BUSY)
         if mq is not repo and mq is not None and own_write_busy(mq):
             raise GitError(409, WRITE_BUSY)          # 작업대의 다른 쓰기가 공통 폴더를 나누는 등록 저장소를 쥐었다
         if mq is not None:
@@ -50,10 +77,18 @@ def writing(repo, registered=None):
         reason = gbgit.busy_reason(repo.path)
         if reason:
             raise GitError(409, f"쓰기 거부: {reason}")
+        if seen is not None:
+            import remoteview
+            fds = [f.fileno() for f in (seen, *(held._files if held is not None else ()))]
+            gbgit.hold(lambda argv, sec: remoteview.tied(argv, fds, sec))
         yield
     finally:
+        if seen is not None:
+            gbgit.hold(None)
         if held is not None:
             held.close()
+        if seen is not None:
+            seen.close()
         lk.release()
 
 
@@ -62,7 +97,15 @@ def own_write_busy(repo) -> bool:
 
     등록 저장소면 그 쓰기가 머지 워커 락도 쥐고 있어 `merge_queue_busy` 가 True 로 나온다. 미리보기는 이것을 먼저 봐
     「머지 큐가 쓰는 중」으로 잘못 말하지 않는다."""
-    return _key_lock(os.path.realpath(str(repo.path))).locked()
+    if _lock_of(repo).locked():
+        return True
+    if not shared:
+        return False
+    f = _flock(repo, fcntl.LOCK_SH)
+    if f is None:
+        return True
+    f.close()
+    return False
 
 
 def merge_queue_busy(repo) -> bool | None:

@@ -265,6 +265,16 @@ def _own_row(what, fn):
         led.close()
 
 
+def put(cells):
+    """이 스레드에서 도는 일의 값에 그 칸들을 더한다 → 적었나. 도는 일이 없으면 적을 데도 없다."""
+    def go(conn, rid):
+        p = json.loads(conn.execute("SELECT payload FROM work WHERE id=?", (rid,)).fetchone()["payload"])
+        conn.execute("UPDATE work SET payload=? WHERE id=?", (_json({**p, **cells}), rid))
+        conn.commit()
+        return True
+    return current_id() is not None and _own_row("put", go) is True
+
+
 def strip(cells):
     """이 스레드에서 도는 일의 값에서 그 칸들을 지운다 → 지웠나. 적힌 행이 없으면 지울 것도 없다."""
     def go(conn, rid):
@@ -464,6 +474,16 @@ def open_rows(conn, kind, *, executor_id=LOCAL_EXECUTOR, states=("uncertain",), 
         except (TypeError, ValueError):
             r["payload"] = {}
     return rows
+
+
+def ask_release(conn, row, asked):
+    """사람이 확인 불가를 풀라고 했는데 재는 PC 가 여기가 아니다 — 일(`open_rows` 의 `row`)의 페이로드에 적어 두면 그 PC 의 재기가 못 잴 때
+    보고 푼다. `asked` 는 누른 요청과 그때의 모습이고, None 이면 적어 둔 것을 거둔다. `updated`(화면의 「바뀐 때」)는 안 옮긴다."""
+    payload = {k: v for k, v in row["payload"].items() if k != "release"}
+    if asked:
+        payload["release"] = asked
+    conn.execute("UPDATE work SET payload=? WHERE id=? AND state='uncertain'", (_json(payload), row["id"]))
+    conn.commit()
 
 
 def settle(conn, work_id, state, result, *, how):

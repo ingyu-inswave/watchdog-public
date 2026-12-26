@@ -72,7 +72,7 @@ def _md_inline(escaped, email=False, local=False):
     escaped = _MD_CODE_RE.sub(lambda m: f"<code>{m[1].replace('*', _STAR)}</code>", escaped)
     escaped = _MD_BOLD_RE.sub(r"<b>\1</b>", escaped)
     escaped = _MD_ITAL_RE.sub(r"<i>\1</i>", escaped).replace(_STAR, "*")
-    escaped = _sub_links(_HTTP, lambda m: m.expand(r'<a href="\2" target="_blank" rel="noopener">\1</a>'), escaped)
+    escaped = _sub_links(_HTTP, (lambda m: m.expand(r'<a href="\2" target="_blank" rel="noopener">\1</a>')) if email else _md_link, escaped)
     if local:
         # 인라인 코드 안의 `[글](#닻)` 은 예시 글자라 링크로 걸지 않는다(#1619 리뷰 Minor 2). 글 칸 안의 코드는 받는다
         # (`[`이름`](#닻)`, 이슈 #20234) — 그래서 코드 조각으로 쪼개지 않고 맞은 자리가 코드 안인지를 본다.
@@ -97,6 +97,16 @@ def _md_inline(escaped, email=False, local=False):
     # 맨 URL·실재 경로를 새 창 링크로(이슈 #1638) — `[글](주소)`·`[글](#닻)` 앵커 안은 건드리지 않는다. 메일엔 걸지 않는다:
     # 경로 링크는 콘솔 안 상대 주소라 메일에선 갈 곳이 없고, 메일 본문은 종전과 글자 하나까지 같아야 한다.
     return escaped if email else textlinks.html(escaped)
+
+
+def _md_link(m):
+    """`[글](주소)` — 다른 PC 의 `localhost` 는 그 PC 의 서버로 가고, 누가 썼는지 모르면 `글(주소)` 라는 글자다(`textlinks.url_href`)."""
+    url = html.unescape(m[2])
+    href = textlinks.url_href(url)
+    if href is None:
+        return f"{m[1]}({m[2]})"
+    abs_url = m[2] if href == url else ui.esc(href)
+    return f'<a href="{abs_url}" target="_blank" rel="noopener">{m[1]}</a>'
 
 
 _CODE_SPAN_RE = re.compile(r"<code>.*?</code>")

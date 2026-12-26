@@ -18,9 +18,11 @@ import issues
 import launchgate
 import merge_queue
 import pan_ledger
+import pcmark
 import preflight
 import recheck
 import repo_pick
+import repo_state
 import repos
 import reserve
 import resvact
@@ -326,6 +328,9 @@ def _run_text(c):
                 f"{name}이 쉬는 채 남았다. 내가 멈추고 {nv._round_no(c.ctx)}회차를 띄워야 이어진다")
     if lv.get("design"):
         return f"설계 끝 — {name}이 계획 승인을 받고 멈췄다", moved
+    if pc := lv.get("lost"):                # 닿지 않는 PC 의 세션(이슈 #20676)
+        return (f"{pcmark.UNKNOWN} — {name}이 있는 {pcmark.lost_text(pc).split(' · ')[0] or repo_state.josa(pc, '을', '를') + ' 못 읽었다'}",
+                " · ".join(x for x in (f"{pcmark.LAST}은 {'쉬는' if lv['idle'] else '일하는'} 중", moved) if x))
     if lv["idle"]:
         return f"쉬는 중 — {name}이 턴을 끝내고 기다린다", moved
     return f"도는 중 — {name}이 일한다", moved

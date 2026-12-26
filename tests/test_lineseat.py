@@ -7,6 +7,7 @@ import pytest
 
 import heavyline
 import lineseat
+import owner
 import pcrun
 import pcs
 import tracker
@@ -223,3 +224,32 @@ def test_old_db_gets_the_seat_columns(tmp_path):
         assert [r[1] for r in c.execute("PRAGMA table_info(pc_run)")] == fresh
     finally:
         c.close()
+
+
+def _pcs(conn, monkeypatch, *names):
+    monkeypatch.setattr(pcs, "rows", lambda c: [{"name": n, "ssh": "local" if n == "hub1" else f"u@{n}"} for n in names])
+
+
+def test_this_machine_is_the_worker_itself_at_a_worker_home(conn, monkeypatch):
+    """관제소의 `local` 행은 관제소에서만 이 머신이다(이슈 #20676)."""
+    _pcs(conn, monkeypatch, "hub1", "w1")
+    assert lineseat.here(conn) == {"hub1"}
+    monkeypatch.setattr(owner, "worker", lambda: True)
+    monkeypatch.setattr(owner, "pc_name", lambda: "w1")
+    assert lineseat.here(conn) == {"w1"}
+    rid = _stand(conn, now=NOW - 9999)
+    got = lineseat.take_here(conn, rid)
+    assert got[0] == "w1" and _row(conn, rid)["pc"] == "w1"
+    got[1].close()
+
+
+def test_a_worker_that_does_not_know_its_name_takes_nothing(conn, monkeypatch):
+    """이름 없이 도는 행은 관제소 PC 를 쥔 것으로 읽힌다."""
+    _pcs(conn, monkeypatch, "hub1", "w1")
+    monkeypatch.setattr(owner, "worker", lambda: True)
+    monkeypatch.setattr(owner, "pc_name", lambda: "")
+    rid = _stand(conn, now=NOW - 9999)
+    assert lineseat.here(conn) == set() and lineseat.take_here(conn, rid) is None and _row(conn, rid)["state"] == "queued"
+    lock = pcrun.heavy_slot(wait_s=0)
+    assert lock is not None, "잠금을 도로 놓았다"
+    lock.close()

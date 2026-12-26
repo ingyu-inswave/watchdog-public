@@ -1711,12 +1711,15 @@ def see_html(pairs, *, aria="볼 것"):
     links = ""
     for label, url in pairs or ():
         try:
-            if not ui.addr(url):          # 빈 값과 못 쓰는 값(제어 문자 든 `/` 경로 — ValueError)은 링크를 안 만든다
+            if (at := textlinks.url_at(url)) is None:       # 누가 쓴 `localhost` 인지 모른다
+                links += f'<li><span>{ui.esc(label)}</span> {ui.as_written(ui.esc(url))}</li>'
+                continue
+            if not ui.addr(at):           # 빈 값과 못 쓰는 값(제어 문자 든 `/` 경로 — ValueError)은 링크를 안 만든다
                 continue
         except ValueError:
             continue
         # 접두는 칸 자리에서 `ui.addr` 로 붙인다 — 그물(`test_base_path`)이 f-string 식 안의 호출만 접두로 인정한다
-        links += (f'<li><a href="{ui.esc(ui.addr(url))}" target="_blank" rel="noopener">{ui.icon("open_in_new")}'
+        links += (f'<li><a href="{ui.esc(ui.addr(at))}" target="_blank" rel="noopener">{ui.icon("open_in_new")}'
                       f'<span>{ui.esc(label)}</span></a></li>')   # 링크 안 — 라벨 속 주소로 <a> 를 겹쳐 만들지 않는다
     return f'<ul class="dsee" aria-label="{ui.esc(aria)}">{links}</ul>' if links else ""
 
@@ -2211,6 +2214,7 @@ def _folded_see(m):
     return {**m, "see": [*m["see"], *more]} if more else m
 
 
+@textlinks.drawn_by(textlinks.by_decision, 1)
 def _open_row(token, row, m, *, af, dk, kept, ctx=()):
     """열린 결정 한 건. `ctx` 는 `context_lines` 가 고른 그 결정의 줄 목록(§5.3) — 호출부가 화면마다 한 번 읽어 넘긴다.
     (`/decisions` 열림 보기의 밀어두기 단추는 그 보기가 목록만이 되며 대화 결정 카드 아래 줄로 갔다 — 이슈 #2403 판단 19.)"""
@@ -2320,6 +2324,7 @@ def decision_area(token, iid, rows, *, on, keep=(), data_key="", anchor=True, to
             '<div class="resbox" role="status" aria-live="polite"></div>' + "".join(out) + '</div>')
 
 
+@textlinks.drawn_by(textlinks.by_decision, 1)
 @textlinks.one_text()
 def _decision_row(token, row, *, focus=False, readonly=False, carried_ref="", keep=(), data_key="", ctx=(), gone=(), fix=""):
     """결정 한 건. `.row`/`.row-name`/`.meta` 는 이 파일이 새로 만든 이름이
@@ -2629,6 +2634,7 @@ def pick_option(q, row):
     return n
 
 
+@textlinks.drawn_by(textlinks.by_decision, 1)
 def _revert_row(token, row, *, locked=False, gone=()):
     """자동 확정분 한 줄 — `.row.rowform` 관용구 그대로(글은
     왼쪽에서 자라고, 폼은 오른쪽에 고정폭으로 붙었다가 좁은 화면에서
@@ -3474,10 +3480,10 @@ TARGET_HEAD = "합칠 것:"
 _LAUNCH_HEAD_RE = re.compile(r"띄울\s*것\s*(?:\d+\s*건)?\s*[:：]")
 
 
-def with_merge_target(text, label, branch):
+def with_merge_target(text, label, branch, pc=""):
     """머지 승인 카드 글의 배경 맨 앞(목적 칸 다음)에 「합칠 것: <저장소> 저장소의 <브랜치> 브랜치」 칸을 넣는다 — 접히거나 잘리는
-    화면에서도 보이는 자리다."""
-    return _with_lines(text, [f"{TARGET_HEAD} {label} 저장소의 {branch} 브랜치"])
+    화면에서도 보이는 자리다. 다른 PC 의 브랜치면(`pc`) 「<PC> 에 있는 <브랜치> 브랜치」다."""
+    return _with_lines(text, [f"{TARGET_HEAD} {label} 저장소의 {pc and pc + ' 에 있는 '}{branch} 브랜치"])
 
 
 def with_launch_targets(text, items):

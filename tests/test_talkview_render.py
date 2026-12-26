@@ -82,6 +82,12 @@ def test_handoff_seam_prefers_paired_remainder_log_then_says_it_is_gone():
     assert "3회차 · " in h and "None" not in h                       # 앞 회차를 모르는 인계(from_n None)도 선다
 
 
+def test_handoff_seam_of_an_unread_pc_says_unknown_and_opens_the_reason():
+    h = _render([{"kind": "seam", "key": "s:00000003", "ms": tk.ms(180), "th": _th(3, "handoff"), "sub": "", "text_log": None, "cut": None,
+                  "ho": "unknown"}])
+    assert "인계문이 있는지 모른다" in h and 'href="/issues/9/handoff"' in h and talkview.HANDOFF_GONE not in h
+
+
 def test_ledger_seam_points_at_the_ledger_and_never_at_a_handoff_file():
     """조수는 HANDOFF.md 를 안 쓴다(이슈 #20640) — 이음매는 원장을 말하고, 마지막 것만 원장 자리로 간다."""
     a, b = ({"kind": "seam", "key": f"s:{n:08x}", "ms": tk.ms(n * 60), "th": _th(n, "handoff"), "sub": "", "text_log": None,
@@ -1034,7 +1040,7 @@ def test_body_popup_empty_body_is_a_muted_line(monkeypatch):
 def test_body_popup_link_keeps_the_base_path(monkeypatch):
     """#20420 ④ — 「정보 면 전체 보기」 는 이웃 링크처럼 경로 접두(`ui.base()`)를 단다."""
     monkeypatch.setattr(ui, "base", lambda: "/wd")
-    html = talkview._bodypop_html(7, "제목", "")
+    html = talkview._bodypop_html(7, "제목", {"body": ""})
     assert '<a class="tk-bpl" href="/wd/issues/7#info" data-face-go>' in html
 
 

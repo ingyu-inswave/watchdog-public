@@ -38,7 +38,10 @@ import fetchstate
 import gitlog
 import remotebranch
 import symbols
+import textlinks
+import pcmark
 import ui
+import wtread
 
 # 리포트 렌더 함수는 관제소 트리 안 `diff-report/` 에서 싣는다(이슈 #1052) — 배포 사본도 그 자리를 함께 옮긴다.
 DIFF_REPORT_DIR = os.path.join(config.WD_DIR, "diff-report")
@@ -220,8 +223,13 @@ def _page(msg, title="코드"):
     return ui.page(title, body, active="/code")
 
 
-def _not_found(msg):
-    body = ui.alert("찾지 못했다", msg, "저장소 키·ref·경로를 확인하라.")
+class _NotYet(NotFound):
+    """다른 PC 에 있는데 아직 못 받은 브랜치."""
+
+
+def _not_found(e):
+    body = ui.alert("아직 못 받았다" if isinstance(e, _NotYet) else "찾지 못했다", str(e),
+                    "그 PC 가 다시 닿으면 저절로 받는다." if isinstance(e, _NotYet) else "저장소 키·ref·경로를 확인하라.")
     return Resp(404, ui.page("코드", body, active="/code"))
 
 
@@ -403,6 +411,7 @@ def handle(raw_path, q, token=""):
     repo_key, ref, action, sub = parse(raw_path)
     _set_tabctx(repo_key, ref, _tabs_param(q))
     _set_token(token)
+    wtread.page_waits(_carried(repo_key, ref))
     try:
         if not repo_key:
             return render_landing(q)
@@ -410,9 +419,11 @@ def handle(raw_path, q, token=""):
             raise NotFound("없는 동작: " + action[:40])     # rev-parse 보다 먼저 — git 0회
         try:
             spec, sha = resolve_ref(repo_key, ref)
-        except NotFound:
-            moved = _gone_ref(repo_key, ref, action, sub, q)
+        except NotFound as e:
+            moved = _brought(repo_key, ref, action, sub, q) or _gone_ref(repo_key, ref, action, sub, q)
             if moved is None:
+                if whys := [*wtread.far_trees().lost.values()]:
+                    raise NotFound(f"{e} — 다른 PC 에 있는지는 모른다: {' · '.join(whys)}") from None
                 raise
             return moved
         if not action:
@@ -422,7 +433,7 @@ def handle(raw_path, q, token=""):
         if action == "changes":
             # git 만 쓴다 — `_dispatch_file` 앞이라야 처음 여는 브랜치가 「스냅샷
             # 준비 중」 없이 바로 변경 목록으로 선다(IDE 형 진입점, 이슈 #695 M).
-            return render_changes(spec, ref, sha, q)
+            return render_changes(spec, ref, _meet(spec, ref, sha, q, card=True), q)
         if action in ("blob", "diff") and _first(q, "frag") == "band":
             # 큰 범위의 앞·다음 띠(이슈 #1374 결정 85) — git 만 쓴다, 스냅샷을 안 기다린다.
             return _band_frag(spec, ref, action, sub, q)
@@ -430,12 +441,14 @@ def handle(raw_path, q, token=""):
             # 자동 갱신 지문(이슈 #746 Task 7) — `_dispatch_file` 앞이라야 스냅샷
             # 「준비 중」을 안 기다린다(`_wt_fp` 머리말). git 만 쓴다.
             return _wt_fp(spec, ref, sub, q)
+        if action in _WORK_ACTIONS:
+            sha = _meet(spec, ref, sha, q)
         return _dispatch_file(spec, ref, sha, action, sub, q)   # Task 4·5 가 채운다
     except NotFound as e:
         kind = _frag_kind(action, q)
         if kind:
             return Resp(404, _frag(kind, ui.alert("찾지 못했다", str(e))))
-        return _not_found(str(e))
+        return _not_found(e)
     except Exception as e:  # noqa: BLE001 — GitError 도 그 밖의 결함도 페이지로
         kind = _frag_kind(action, q)
         if kind == "late":                   # 단추를 풀지 않게 까닭을 단다(`web/codelate.js`)
@@ -446,6 +459,8 @@ def handle(raw_path, q, token=""):
     finally:
         _set_tabctx()                        # 스레드 재사용 — 다음 요청으로 안 샌다
         _set_token()
+        wtread.page_waits(None)
+        _FAR.v = None
 
 
 def _pending_body(spec, ref, action, sub, q, snap):
@@ -1808,19 +1823,24 @@ def _uncommitted_card(spec, ref):
     import livediff                 # 순환 회피
     wt = _solo_wt(spec, ref)
     if wt is None:
-        return ""
-    wt_mode = os.path.realpath(wt.path) != os.path.realpath(spec["path"])
+        return _spread_card(spec, ref)
+    wt_mode = not wt.main if wt.pc else os.path.realpath(wt.path) != os.path.realpath(spec["path"])
     head = (f'<div class="card"><div class="card-head"><span class="card-title">'
             f'미커밋 — 워크트리 {ui.esc(wt.slug)}</span>'
             f'<a href="{ui.addr(ui.esc(livediff.url(wt.slug)))}">{ui.icon("visibility")} 관전 화면</a></div>')
     try:
-        ch = livediff.changes(wt, livediff.VIEW_WT)
+        ch = _far_pair(wt)[1] if wt.pc else livediff.changes(wt, livediff.VIEW_WT)
+    except _Committed as e:
+        return head + ui.alert("같은 이름의 다른 브랜치다", str(e)) + "</div>"
+    except livediff.Unknown as e:
+        return head + ui.alert("미커밋 — 모름", str(e)) + "</div>"
     except Exception as e:  # noqa: BLE001 — 카드 하나가 커밋 카드까지 「조회 실패」 로 끌지 않게
         return head + ui.alert("미커밋 조회 실패", str(e) or e.__class__.__name__) + "</div>"
+    head += livediff._away_note(wt, ch)
     if not ch.rows:
         return head + ui.empty("미커밋 변경 없음") + "</div>"
     rows = []
-    nodiff = _nodiff(wt.path, [c.path for c in ch.rows if c.add and not (str(c.add).isdigit()
+    nodiff = _nodiff(spec["path"] if wt.pc else wt.path, [c.path for c in ch.rows if c.add and not (str(c.add).isdigit()
                                                                        and str(c.dele).isdigit())])
     for c in ch.rows:
         href = (url(spec["key"], ref, "blob", c.path) if wt_mode
@@ -1904,7 +1924,7 @@ def render_changes(spec, ref, sha, q):
                         "견줄 base 를 바꿔라.")
     else:
         main = _committed_card(spec, ref, sha, base, mb)
-    return page(main, _uncommitted_card(spec, ref))
+    return page(main, _uncommitted_card(spec, ref) + _unknown_card(spec, ref))
 
 
 # ── 원격 브랜치 변경 화면(이슈 #1374 Task 8 — spec 5.3·5.4, 결정 3·30~32·35·37·48~55·73·75·81·83·88~90·95) ──────
@@ -2352,9 +2372,7 @@ def _remote_changes(spec, ref, sha, q):
         view = {"head_known": False, "cur": None}
     cur = view.get("cur") or {}
     if view.get("head_known") and cur.get("branch") == ref and cur.get("sha") == sha:
-        sw = (f'<a class="btn sm" href="{ui.esc(ui.url("/o/" + remoteview.slug(key)))}" target="_blank" '
-              f'rel="noopener" title="지금 원격 보기 그대로 code-server 를 연다(바꾸지 않는다)">'
-              f'{ui.icon("open_in_new")} code-server 에서 열기</a>')
+        sw = remoteview.open_link(key, "btn sm", ui.icon("open_in_new") + " ")
     else:
         sw = remoteview.switch_form(key, ref, to, back, label="원격 보기 바꿔 열기", new_tab=True, primary=True,
                                     ic="open_in_new")
@@ -2613,6 +2631,8 @@ def _rv_file_tool(spec, ref, sha, path, back):
         here = cur.get("branch") == ref and cur.get("sha") == sha and remoteview.head(key) == sha
     except Exception:  # noqa: BLE001 — 원격 보기 상태를 못 읽어도 바꾸기 단추는 선다
         here = False
+    if here and remoteview.far(key):
+        return remoteview.open_link(key, "")
     base = codeopen.local_base()
     if here and base and dr is not None:
         u = dr.code_url(base, remoteview.path_for(key), path, None)
@@ -2724,15 +2744,15 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
     blob = url(key, ref, "blob", path)
     wt_meta, wt_unc = "", wtv is not None and path in wtv.unc
     if wt_err:
-        wt_meta = f'<span class="meta">작업 트리 조회 실패 — 커밋본: {ui.esc(wt_err)}</span>'
+        wt_meta = f'<span class="meta">{_err_text(wt_err)}</span>'
     elif wtv is not None:
-        mode = f'작업 트리{" · 미커밋" if wt_unc else ""}'
+        mode = f'{_mode_name(wtv)}{" · 미커밋" if wt_unc else ""}'
         commit_link = ("" if is_new else
                        f'<a href="{ui.addr(ui.esc(url(key, ref, "blob", path, wt="0")))}">커밋본 보기</a>')
         tail = f' · {commit_link}' if commit_link else ""
         if chip:
             try:
-                fp0 = _wt_file_fp(wtv.wt, path)
+                fp0 = _far_file_fp(wtv.head, path) if wtv.wt.pc else _wt_file_fp(wtv.wt, path)
                 # `data-wttfp0`(P38, 리뷰 M8 격상) — 렌더 시점의 트리 지문. `_wt_view` 가
                 # 이미 구한 `wtv.all`(VIEW_ALL 의 Changes)로 `livediff._fp_of` 를 바로 써서
                 # `git diff`/`status` 를 다시 안 돈다 — `livediff.fingerprint(wt, VIEW_ALL)`
@@ -2757,7 +2777,8 @@ def blob_head(spec, ref, sha, path, size, nlines, q, current="code", wtv=None, c
                 wt_meta = (f'<span class="wtstate" data-wtfp="{ui.addr(ui.esc(url(key, ref, "blob", path, wtfp="f")))}"'
                            f' data-wttfp="{ui.addr(ui.esc(url(key, ref, "blob", path, wtfp="t")))}"'
                            f' data-wtfp0="{ui.esc(fp0)}" data-wttfp0="{ui.esc(tfp0)}"{wtunc_attr}>'
-                           f'{mode} · <span class="wtago">방금</span> 갱신{tail}</span>')
+                           # 끊긴 PC 의 것에는 「방금 갱신」을 안 적는다. 지문은 그대로 보아 다시 닿으면 이어진다
+                           + (f'{mode}{tail}</span>' if wtv.all.away else f'{mode} · <span class="wtago">방금</span> 갱신{tail}</span>'))
         else:
             wt_meta = f'{mode}{tail}'
     elif _first(q, "wt") == "0" and _wt_of(spec, ref, {}) is not None:
@@ -3351,9 +3372,10 @@ def render_blob(spec, ref, sha, snap, path, q, wtv=None, wt_err=""):
         # 머리글 id 는 `/docs` 와 같은 길(Slugger + plain_heading)이고, 줄 닻 `id="L<n>"` 은 기본(렌더) 모드만 단다 — 원문 모드는
         # 코드 줄이 그 id 를 가지니 렌더 접이엔 안 단다(이슈 #20571, `esq-view <md>:<줄>` 주소가 렌더 블록에 닿게).
         slugger = docsections.Slugger()
-        md_body = mdrender.md_html(
-            text, anchors=lambda raw: slugger(docsections.plain_heading(raw)),
-            links=_md_links(spec, ref, snap, path, q, wtv), line_ids=not md_src)
+        with textlinks.by(_pc_shown(ref)):
+            md_body = mdrender.md_html(
+                text, anchors=lambda raw: slugger(docsections.plain_heading(raw)),
+                links=_md_links(spec, ref, snap, path, q, wtv), line_ids=not md_src)
         rendered = _ask_face(f'<div class="card mdread">{md_body}</div>')
         if md_src:
             find = _first(q, "f").strip()[:codecache.Q_MAX]
@@ -3965,7 +3987,9 @@ def render_tree(spec, ref, sha, snap, path, q=None, wtv=None):
     # 이 디렉터리로 좁힌 검색 — 새 파라미터 없이 좁힘 칸(`g`)을 채운다.
     here = url(key, ref, g=_scope_glob(path))
     # 작업 트리 조회 실패는 전체 페이지에서만 보인다(P19) — 조각은 위에서 이미 반환했다.
-    wt_note = f'<p class="meta">작업 트리 조회 실패 — 커밋본: {ui.esc(wt_err)}</p>' if wt_err else ""
+    wt_note = f'<p class="meta">{_err_text(wt_err)}</p>' if wt_err else ""
+    if wtv is not None and wtv.wt.pc:
+        wt_note = f'<p class="meta">{_mode_name(wtv)}</p>'
     rng_note = (f'<p class="meta">{ui.esc(_range_label(spec, rng))} 범위로 표시한다 — 바뀐 파일 {len(changed):,}개가 든 '
                 f'곳에 「변경」 표식</p>') if rng else ""
     # 레일 칸의 처음 값(C33) — 트리 화면 GET 의 `q`(랜딩 파일 찾기의 「트리에서 N개 모두 보기」가 싣는다).
@@ -4071,7 +4095,9 @@ def render_landing(q):
     repos = [(key, dict(spec, key=key)) for key, spec in config.MERGE_REPOS.items()]
     cards = [_landing_card(spec, fetched_no=fetched.get(key)) for key, spec in repos]
     running = any(fetchstate.state(key)["state"] == "run" for key, _spec in repos)
-    body = (_landing_find(qv, running=running) + _landing_empty(repos)
+    blind = "".join(ui.alert("다른 PC 의 워크트리를 모른다", why, "아래 목록에 그 PC 의 것이 빠져 있다 — 없는 것이 아니다.")
+                    for why in wtread.far_trees().lost.values())
+    body = (_landing_find(qv, running=running) + blind + _landing_empty(repos)
             + f'<div class="cardgrid wide" id="lgrid" data-lgrid aria-live="polite">{"".join(cards)}</div>'
             f'<p class="meta" id="lkeys">필터 칸에서: 위·아래 화살표 {_cards_word(len(repos))}줄 고르기 · Enter 열기 · Esc 비우기. '
             f'칸 밖에서: f · / 필터 칸</p>')
@@ -4177,7 +4203,7 @@ def _landing_card(spec, *, fetched_no=None):
     import remoteview
     key, label, base = spec["key"], spec["label"], spec["base"]
     recent = _recent_shas(key)
-    held = _branch_map(spec["path"])                    # 브랜치 → 워크트리 경로 목록(30초 캐시, 위생 5)
+    held = _held_everywhere(spec)                       # 브랜치 → 워크트리 경로 목록(30초 캐시, 위생 5)과 다른 PC 의 것
     note, refs, meta = "", [], {}
     try:
         refs = remotebranch.all_refs(spec)
@@ -4312,6 +4338,8 @@ def _memo_row(old, fresh, key, lead, r, wt_paths, now, *, base=False, more=False
 def held_count_text(pr):
     """워크트리 셈 글 하나(`livediff.Probe`) — `/live` 목록과 같은 셈이고 조회가 실패한 워크트리만 「조회 실패」다.
     첫 화면 뒤 `/code/held-counts` 가 이 글을 줄의 `data-lcount` 칸에 채운다(문구는 여기 한 곳)."""
+    if pr.unknown:
+        return " · 모름" + (f"({_snap_clock(pr.snap_at)}에 떠 둔 것이 있다)" if pr.snap_at else "")
     return HELD_COUNT_FAIL if pr.err else f" · 이 판 {pr.n_all:,}개 · 미커밋 {pr.n_wt:,}개"
 
 
@@ -4326,12 +4354,35 @@ def held_counts_json(q=None):
         if not _open_repo_root(spec):
             continue
         wanted |= {os.path.realpath(p) for ps in _branch_map(spec["path"]).values() for p in (ps or [])}
-    if not wanted:
+    far = list(wtread.far_trees().trees.values())
+    if not wanted and not far:
         return 200, {}
-    wts = [wt for wt in livediff.worktrees().values() if os.path.realpath(wt.path) in wanted]
+    wts = [wt for wt in livediff.worktrees().values() if os.path.realpath(wt.path) in wanted] + far
     if not wts:
         return 200, {}
-    return 200, {os.path.realpath(p.wt.path): held_count_text(p) for p in livediff.probe_all_cached(wts)}
+    return 200, {_held_key(p.wt if p.wt.pc else p.wt.path): held_count_text(p) for p in livediff.probe_all_cached(wts)}
+
+
+def _held_key(p):
+    """줄의 셈 칸 이름 — 이 PC 의 것은 실경로, 다른 PC 의 것(`WT`)은 `WT.key`."""
+    return os.path.realpath(p) if isinstance(p, str) else p.key
+
+
+def _held_name(p):
+    return os.path.basename(p.rstrip("/")) if isinstance(p, str) else p.slug
+
+
+def _held_everywhere(spec):
+    """{브랜치: [이 PC 의 워크트리 경로, 다른 PC 의 `WT`, …]}. 관제소의 그 이름이 다른 브랜치면 다른 PC 의 것은 안 단다."""
+    held = _branch_map(spec["path"])
+    far = [w for w in _far_trees(spec) if w.branch and not (w.main and w.branch == spec["base"])]
+    if not far:
+        return held
+    held, tips = {k: list(v or []) for k, v in held.items()}, _far_tips(spec["path"])
+    for w in far:
+        if _same_name(tips, w):
+            held.setdefault(w.branch, []).append(w)
+    return held
 
 
 def _branch_row(key, lead, r, wt_paths, *, base=False, more=False, now=None):
@@ -4342,9 +4393,9 @@ def _branch_row(key, lead, r, wt_paths, *, base=False, more=False, now=None):
     채운다(이슈 #20060 판 4). 거르기 칸은 이름 하나(로컬 줄 — 결정 20), `more` 는 안 칠 때 숨는 줄(결정 46 — 펼침
     5 + 접이 15 밖). `now` 는 시각 글의 「지금」이다(줄 기억과 같은 값을 쓴다)."""
     name = r.name
-    wt = "".join(" " + ui.pill("ok", "워크트리 " + os.path.basename(p.rstrip("/")), "edit")
+    wt = "".join(" " + ui.pill("ok", "워크트리 " + _held_name(p), "edit")
                  for p in wt_paths)
-    counts = "".join(f'<span data-lcount="{ui.esc(os.path.realpath(p))}"></span>' for p in wt_paths)
+    counts = "".join(f'<span data-lcount="{ui.esc(_held_key(p))}"></span>' for p in wt_paths)
     attrs = f' data-ref="{ui.esc(name)}" data-repo="{ui.esc(key)}" data-f="{_ff(name)}"'
     head = f'{lead}<code>{ui.esc(r.sha[:10])}</code> · {ui.esc(r.subject)}'
     if not more:                    # 폰 한 줄 꼬리에서 이 마디만 준다 — 2천 개 넘는 숨은 줄에는 요소를 더하지 않는다
@@ -4555,6 +4606,246 @@ def _live_wt(spec, held_path):
     return None
 
 
+# ── 다른 PC 의 워크트리(이슈 #20676 판 5) ───────────────────────────────────
+#
+# 이 PC 의 워크트리와 같은 화면으로 연다. 커밋된 내용은 관제소의 저장소에서, 그 위의 바뀐 것은 그 PC 에서 온다. 둘의 커밋이 다르면 없는
+# 줄을 칠하므로 화면을 그리기 전에 맞춘다(`_meet`). 브랜치 이름은 두 가지다. 관제소의 `refs/heads/<이름>` 이 그 PC 의 것이면 이름
+# 그대로이고, 관제소에 같은 이름의 다른 브랜치가 있거나 여러 PC 에 펴져 있으면 `refs/pc/<PC>/heads/<이름>` 이다(`far_name`).
+
+_WORK_ACTIONS = ("blob", "raw", "tree", "wtdiff", "trace")      # 작업 트리를 겹쳐 그리는 동작
+_FAR = threading.local()        # 이 요청이 읽은 (WT, (이 판 전체, 지금 편집 중) 또는 예외)
+_FAR_REF = re.compile(r"refs/pc/([^/]+)/heads/(.+)")
+_FAR_TIPS_SEC = 10
+_FAR_TIPS = {}                  # 저장소 → (만료 monotonic, {ref: sha})
+_CARRY = {}                     # (저장소 키, ref) → (만료 monotonic, 남은 초). `_brought` 의 302 를 따라온 요청이 앞 요청의 몫을 이어 쓴다
+_CARRY_SEC = 10
+
+
+class _Committed(Exception):
+    """작업 트리를 못 읽은 것이 아니라 이 이름으로는 커밋본이 맞다."""
+
+
+class _Because(str):
+    """`wt_err` 가운데 실패가 아닌 까닭 — 앞에 「조회 실패」를 안 붙인다."""
+
+    def __new__(cls, e):
+        return super().__new__(cls, str(e))
+
+
+def _err_text(why):
+    return ("커밋본 — " if isinstance(why, _Because) or why.startswith(wtread.SLOW) else "작업 트리 조회 실패 — 커밋본: ") + ui.esc(why)
+
+
+def _mode_name(wtv):
+    pc, ch = wtv.wt.pc, wtv.all
+    if not pc:
+        return "작업 트리"
+    if not ch.away:
+        return f"{pcmark.label(pc)} 작업 트리"
+    import livediff                 # 순환 회피
+    return ui.esc(livediff.snap_text(wtv.wt, ch))
+
+
+def _snap_clock(iso):
+    import livediff                 # 순환 회피
+    return livediff._clock(iso)
+
+
+def _far_trees(spec):
+    return [w for w in wtread.far_trees().trees.values() if w.repo == spec["path"]]
+
+
+def _holders(spec, ref):
+    """이 ref 를 잡은 워크트리 `(이 PC 의 경로들, 다른 PC 의 WT 들)`. 기준 브랜치를 편 다른 PC 의 본체는 안 센다 — PC 마다 하나씩 있다."""
+    far, one = _far_trees(spec), _FAR_REF.fullmatch(ref)
+    if one:
+        return [], [w for w in far if (w.pc, w.branch) == one.groups()]
+    return _branch_map(spec["path"]).get(ref) or [], [w for w in far if w.branch == ref and not (w.main and ref == spec["base"])]
+
+
+def _far_tips(repo_path, fresh=False):
+    """{ref: sha} — `refs/heads` 와 다른 PC 에서 받은 것. 못 읽으면 빈 사전이고 기억하지 않는다."""
+    now, hit = time.monotonic(), _FAR_TIPS.get(repo_path)
+    if hit and hit[0] > now and not fresh:
+        return hit[1]
+    try:
+        out = gitlog._git(repo_path, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/pc")
+    except gitlog.GitError:
+        return {}
+    got = {name: sha for sha, _sp, name in (ln.partition(" ") for ln in out.splitlines())}
+    _FAR_TIPS[repo_path] = (now + _FAR_TIPS_SEC, got)
+    return got
+
+
+def _same_name(tips, wt):
+    """관제소의 `refs/heads/<브랜치>` 가 그 PC 의 그 브랜치인가."""
+    own = tips.get(f"refs/heads/{wt.branch}")
+    return bool(own) and own in (tips.get(f"refs/pc/{wt.pc}/heads/{wt.branch}"), tips.get(f"refs/pc/{wt.pc}/shown/{wt.branch}"))
+
+
+def far_name(wt):
+    """다른 PC 의 워크트리를 여는 `/code` 주소의 ref. 브랜치가 없으면(detached) 빈 글. 창구에 안 묻는다."""
+    if not wt.branch:
+        return ""
+    paths, far = _holders({"path": wt.repo, "base": wt.trunk}, wt.branch)
+    alone = not paths and len(far) == 1
+    return wt.branch if alone and _same_name(_far_tips(wt.repo), wt) else f"refs/pc/{wt.pc}/heads/{wt.branch}"
+
+
+def _far_wt(spec, ref):
+    """이 ref 가 다른 PC 의 워크트리 하나를 가리키면 그것. 이 PC 의 것이면 None 이고 `git worktree list` 를 새로 안 띄운다."""
+    if not _far_trees(spec) or not _open_repo_root(spec) or codecache.SHA40.match(ref):
+        return None
+    paths, far = _holders(spec, ref)
+    return far[0] if not paths and len(far) == 1 else None
+
+
+def _has_commit(spec, sha):
+    return bool(sha) and gitlog._run(spec["path"], "cat-file", "-e", f"{sha}^{{commit}}")[0] == 0
+
+
+def _pull(spec, wt):
+    """그 PC 의 브랜치를 화면의 몫 안에서 받는다 → 못 받은 까닭(받았으면 빈 글). 몫을 넘는 큰 받기는 뒤의 모음이 끝낸다."""
+    try:
+        import gather
+        with wtread.spent(wtread.SCREEN_SEC) as sec:
+            got = gather.pull(spec["key"], wt.pc, wt.branch or None, sec=sec)
+    except Exception as e:  # noqa: BLE001 — 받기에 져도 화면은 커밋본으로 선다
+        return str(e) or e.__class__.__name__
+    finally:
+        _FAR_TIPS.pop(spec["path"], None)
+    return str((got or {}).get("why") or "")
+
+
+def _meet(spec, ref, sha, q, card=False):
+    """다른 PC 의 워크트리면 그 PC 의 바뀐 것을 읽고, 화면이 읽을 커밋을 그 PC 의 HEAD 로 맞춰 준다. 관제소에 없는 커밋이면 먼저 받는다.
+    읽은 것이나 진 까닭은 `_FAR` 에 두어 뒤의 그리기가 다시 안 묻는다."""
+    wt = None if _first(q, "wt") == "0" else _far_wt(spec, ref)
+    if wt is None or (wt.main and not card):        # 본체는 미커밋 카드에만 선다(`_wt_of` 의 `skip_main`)
+        return sha
+    try:
+        got = wtread.pair(wt)
+    except Exception as e:  # noqa: BLE001 — `_wt_pair`·미커밋 카드가 까닭을 적는다
+        _FAR.v = (wt, e)
+        return sha
+    _FAR.v, head = (wt, got), got[1].head
+    if head == sha:
+        return sha
+    why = "" if _has_commit(spec, head) else _pull(spec, wt) or "받았는데도 그 커밋이 없다"
+    if why and not _has_commit(spec, head):
+        _FAR.v = (wt, gitlog.GitError(f"{wt.pc} 의 커밋 {head[:10]} 을 아직 못 받았다: {why}"))
+        return sha
+    if not _FAR_REF.fullmatch(ref) and not _same_name(_far_tips(spec["path"], fresh=True), wt):
+        _FAR.v = (wt, _Committed(f"관제소의 {ref} 는 {wt.pc} 의 같은 이름 브랜치와 다른 것이다. "
+                                 f"{wt.pc} 의 것은 refs/pc/{wt.pc}/heads/{wt.branch} 로 연다"))
+        return sha
+    return head
+
+
+def _far_pair(wt):
+    """`wtread.pair` — 이 요청이 이미 읽었으면 그것이다."""
+    had = getattr(_FAR, "v", None)
+    got = had[1] if had and had[0] == wt else wtread.pair(wt)
+    if isinstance(got, Exception):
+        raise got
+    return got
+
+
+def _carried(repo_key, ref):
+    """이 요청이 다른 PC 를 기다릴 수 있는 초. `_brought` 의 302 를 따라온 요청이면 앞 요청이 남긴 것이다."""
+    until, left = _CARRY.pop((repo_key, ref), (0, 0))
+    return left if time.monotonic() < until else wtread.SCREEN_SEC
+
+
+def _brought(repo_key, ref, action, sub, q):
+    """관제소에 없는 ref 가 다른 PC 에 펴져 있으면 받아서 그 이름으로 다시 연다. 아니면 None."""
+    spec = config.merge_repo(repo_key)
+    try:
+        wt = spec and _far_wt(dict(spec, key=repo_key), _single_ref(ref))
+    except NotFound:
+        return None
+    if not wt:
+        return None
+    why = _pull(dict(spec, key=repo_key), wt)
+    left = wtread.page_left()
+    tips = _far_tips(spec["path"], fresh=True)
+    for name in (f"refs/heads/{ref}", f"refs/pc/{wt.pc}/heads/{wt.branch}"):
+        if name in tips:
+            to = name.removeprefix("refs/heads/")
+            _CARRY[repo_key, to] = (time.monotonic() + _CARRY_SEC, left)
+            return Resp(302, "", headers=(("Location", url(repo_key, to, action, norm_path(sub), **q)),))
+    raise _NotYet(f"{ref} 는 {wt.pc} 에 있는데 아직 못 받았다" + (f" · {why}" if why else ""))
+
+
+def _pc_shown(ref):
+    """이 화면이 보이는 판이 다른 PC 의 것이면 그 PC, 아니면 빈 글 — 글 속 절대 경로가 가리키는 PC 다."""
+    had, one = getattr(_FAR, "v", None), _FAR_REF.fullmatch(ref)
+    return one[1] if one else had[0].pc if had and not isinstance(had[1], _Committed) else ""
+
+
+def _spread(spec, ref):
+    """이 브랜치가 여러 PC 에 펴져 있어 커밋본으로 물러났으면 그 까닭, 아니면 빈 글."""
+    if not _far_trees(spec) or not _open_repo_root(spec) or codecache.SHA40.match(ref):
+        return ""
+    paths, far = _holders(spec, ref)
+    if not far or len(paths) + len(far) < 2:
+        return ""
+    where = [*(["관제소 PC"] if paths else []), *sorted({w.pc for w in far})]
+    return _Because(f"이 브랜치가 {', '.join(where)} 에 함께 펴져 있다")
+
+
+def _spread_card(spec, ref):
+    why = _spread(spec, ref)
+    if not why:
+        return ""
+    links = "".join(f'<div class="row"><a class="row-main" href="{ui.addr(ui.esc(url(spec["key"], far_name(w), "changes")))}">'
+                    f'<div class="row-name">{ui.esc(w.slug)}</div></a></div>' for w in _holders(spec, ref)[1])
+    return (f'<div class="card"><div class="card-head"><span class="card-title">미커밋</span></div>'
+            f'<p class="meta">{ui.esc(why)}. PC 마다 따로 연다.</p><div class="rows">{links}</div></div>')
+
+
+def _unknown_pcs(spec, ref):
+    """이 ref 를 펴 두었을 수 있는데 워크트리 목록을 모르는 PC → 까닭. 그 PC 에서 받은 같은 이름의 브랜치가 있을 때만이다 — 기준 브랜치는 PC 마다
+    있어 세지 않는다. 모르는 PC 가 없으면 아무것도 안 묻는다."""
+    lost, one = wtread.far_trees().lost, _FAR_REF.fullmatch(ref)
+    if not lost or not _open_repo_root(spec) or codecache.SHA40.match(ref) or ref == spec["base"]:
+        return {}
+    pcs = [one[1]] if one else sorted(m[1] for name in _far_tips(spec["path"]) if (m := _FAR_REF.fullmatch(name)) and m[2] == ref)
+    return {pc: why for pc in pcs if (why := lost.get(pc) or lost.get(""))}
+
+
+def _unknown_text(spec, ref):
+    return _Because(" · ".join(f"{pc} 의 커밋 안 한 것은 모른다({why})" for pc, why in got.items())) if (got := _unknown_pcs(spec, ref)) else ""
+
+
+def _unknown_card(spec, ref):
+    return "".join('<div class="card"><div class="card-head"><span class="card-title">미커밋 — ' + ui.esc(pc) + "</span></div>"
+                   + ui.alert("미커밋 — 모름", why, "바뀐 것이 없는 것이 아니다.") + "</div>" for pc, why in _unknown_pcs(spec, ref).items())
+
+
+def _far_file_fp(ch, path):
+    """다른 PC 의 파일 지문 — `ch` 는 HEAD 대비 바뀐 것. 끊겨서 떠 둔 것으로 물러나거나 다시 이어진 것도 바뀐 것이다."""
+    c = ch.by_path.get(path)
+    return hashlib.sha1(f"{ch.head}:{c.sig if c else 'clean'}:{ch.snap}".encode()).hexdigest()[:16]
+
+
+def _far_fp(spec, wt, path, tree):
+    """자동 갱신의 지문 — 물음 하나에 창구 한 번. 안 닿고 떠 둔 것도 없으면 `{"away": PC}` 라 화면이 있던 것을 둔 채 물러선다."""
+    import livediff
+    headers = (("Cache-Control", "no-store"),)
+    try:
+        ch = livediff.changes(wt, livediff.VIEW_ALL if tree else livediff.VIEW_WT)
+    except livediff.NoWorktree:
+        return Resp(404, '{"error": "작업 트리 보기가 아니다"}', ctype="application/json")
+    except livediff.Unknown:
+        return Resp(200, json.dumps({"away": wt.pc}), ctype="application/json", headers=headers)
+    # 아직 안 받은 커밋이면 파일이 있는지 여기서 모른다 — 404 로 답하면 화면이 「지워졌다」로 읽는다
+    if path not in ch.by_path and _has_commit(spec, ch.head) and gitlog._run(spec["path"], "cat-file", "-e", f"{ch.head}:{path}")[0]:
+        return Resp(404, '{"error": "작업 트리 보기가 아니다"}', ctype="application/json")
+    fp = livediff._fp_of(wt, ch, livediff.VIEW_ALL).get("fp", "") if tree else _far_file_fp(ch, path)
+    return Resp(200, json.dumps({"fp": fp}), ctype="application/json", headers=headers)
+
+
 # ── 작업 트리 보기(이슈 #746 판 2) ─────────────────────────────────────────
 # 워크트리가 하나 붙은 **기능** 브랜치 ref 는 지금 디스크를 보여 준다(미커밋 포함). 판정은
 # `_uncommitted_card` 와 같되(브랜치 · 워크트리 정확히 하나 · `/live` 허용목록) 본 체크아웃은
@@ -4587,9 +4878,11 @@ def _solo_wt(spec, ref, *, skip_main=False):
     path_is_404_after_snapshot`(경로 검사 뒤 git 호출 0회 전제)가 깨진다(실측)."""
     if not _open_repo_root(spec) or codecache.SHA40.match(ref):
         return None
-    paths = _branch_map(spec["path"]).get(ref) or []
-    if len(paths) != 1:
+    paths, far = _holders(spec, ref)
+    if len(paths) + len(far) != 1:
         return None
+    if far:
+        return None if skip_main and far[0].main else far[0]
     if skip_main and os.path.realpath(paths[0]) == os.path.realpath(spec["path"]):
         return None
     return _live_wt(spec, paths[0])
@@ -4633,8 +4926,11 @@ def _wt_view(wt, snap):
     스냅샷도 새 이름이라 옛 경로가 애초에 안 보인다). `changed` 에도 "이름변경"(R)
     표식으로 얹어 레일이 그 옛 행을 깨끗한 채로 두지 않는다."""
     import livediff                 # 순환 회피 — livediff 가 이 모듈을 최상단에서 import 한다
-    ch_all = livediff.changes(wt, livediff.VIEW_ALL)
-    ch_head = livediff.changes(wt, livediff.VIEW_WT)
+    if wt.pc:
+        ch_all, ch_head = _far_pair(wt)
+    else:
+        ch_all = livediff.changes(wt, livediff.VIEW_ALL)
+        ch_head = livediff.changes(wt, livediff.VIEW_WT)
     files = getattr(snap, "fileset", None)
     new = () if files is None else tuple(sorted(
         p for p, c in ch_all.by_path.items() if c.code != "D" and p not in files))
@@ -4680,11 +4976,14 @@ def _wt_pair(spec, ref, snap, q):
     합쳐 스냅샷 모드와 "조회 실패해서 스냅샷으로 물러남"을 구분 못 했다 — 사용자가
     작업 중인 파일을 보고 있다고 믿었는데 실은 옛 스냅샷이면 그 착각이 더 위험하다).
     호출부(`blob_head`)가 이 사유를 메타 줄로 낸다."""
+    import livediff                 # 순환 회피
     wt = _wt_of(spec, ref, q)
     if wt is None:
-        return None, None, ""
+        return None, None, "" if _first(q, "wt") == "0" else _spread(spec, ref) or _unknown_text(spec, ref)
     try:
         return wt, _wt_view(wt, snap), ""
+    except (_Committed, livediff.Unknown) as e:
+        return wt, None, _Because(e)
     except Exception as e:  # noqa: BLE001 — 작업 트리 조회 실패는 스냅샷 모드로 물러난다(P19)
         return wt, None, str(e) or e.__class__.__name__
 
@@ -4709,9 +5008,17 @@ def _load_work(wtv, path, limit=None):
     import livediff
     limit = CODE_VIEW_MAX_BYTES if limit is None else limit
     c = wtv.head.by_path[path]
+    if wtv.wt.pc and c.code != "D" and limit == CODE_VIEW_MAX_BYTES:
+        try:
+            wtread.fetch(wtv.wt, [c], work=limit)       # 차이와 내용을 한 번에 — 뒤의 줄 칠(`_wt_lines`)이 같은 차이를 쓴다
+        except gitlog.GitError as e:
+            return None, None, b"", str(e), False
     data, why, cut = livediff._read_work(wtv.wt, c, limit)
     if why:
         return None, None, b"", why, False
+    if wtv.wt.pc:
+        size = c.sig.partition(":")[2]
+        return viewer_kind(path, data[:8192]), int(size) if cut and size.isdigit() else len(data), data, "", cut
     full = livediff.work_file(wtv.wt, path)
     try:
         size = len(data) if (full is None or os.path.islink(full)) else os.path.getsize(full)
@@ -4759,6 +5066,10 @@ def _wt_fp(spec, ref, sub, q):
     import livediff
     p = norm_path(sub)
     wt = _wt_of(spec, ref, q)
+    if wt is not None and wt.pc and p:
+        return _far_fp(spec, wt, p, _first(q, "wtfp") == "t")
+    if wt is None and p and _first(q, "wt") != "0" and (pcs := _unknown_pcs(spec, ref)):
+        return Resp(200, json.dumps({"away": ", ".join(pcs)}), ctype="application/json", headers=(("Cache-Control", "no-store"),))
     if wt is None or not p or not _wt_status_has(wt, p):
         return Resp(404, '{"error": "작업 트리 보기가 아니다"}', ctype="application/json")
     fp = (livediff.fingerprint(wt, livediff.VIEW_ALL).get("fp", "") if _first(q, "wtfp") == "t"
@@ -4789,7 +5100,7 @@ def _wt_gone(spec, ref, sha, snap, path, q, wtv, why, moved_to=None):
     elif c is not None and c.code == "D":
         title = "작업 트리에서 지웠다"
     else:
-        title = "작업 트리에서 못 읽었다"
+        title = "작업 트리를 읽는 데 오래 걸린다" if why.startswith(wtread.SLOW) else "작업 트리에서 못 읽었다"
     links = []
     if moved_to is not None:
         links.append(f'<a href="{ui.addr(ui.esc(url(key, ref, "blob", moved_to)))}">옮긴 파일 보기</a>')

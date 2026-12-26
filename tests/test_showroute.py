@@ -351,7 +351,7 @@ def test_fail_page_for_guest_is_the_reason_only(why):
     row = {"key": "0" * 32, "kind": "port", "target": "http://127.0.0.1:8104", "issue": 2438,
            "created": "2026-12-07T23:13:05", "workdir": "/w", "title": "비밀 제목", "session": "", "last_opened": ""}
     page = showroute.fail_page(row, why, guest=True)
-    assert f"<body><p>{showroute.why_text(row, why)}</p></body>" in page
+    assert f"<body><p>{showroute.why_text(row, why, guest=True)}</p></body>" in page
     for leak in ("2438", "/issues", "비밀 제목", "12-07", "23:13", "에 등록", "<a "):
         assert leak not in page, leak
     owner = showroute.fail_page(row, why)

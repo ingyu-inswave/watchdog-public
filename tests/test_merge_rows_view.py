@@ -348,3 +348,11 @@ def test_row_without_tail_has_no_dangling_dot():
     """꼬리 글이 빈 행(머지됨)의 둘째 줄이 가운뎃점으로 끝나지 않는다."""
     h = V.item_html({"id": 7, "title": "t", "word": "머지됨", "kind": "ok", "repo_label": "appone", "tail": ""})
     assert 'title="큐 7 · appone"' in h and "appone · <" not in h
+
+
+def test_a_row_of_another_pc_names_it_once():
+    """브랜치가 있는 다른 PC 를 한 번 댄다. 까닭이 이미 그 이름으로 시작하면 표지가 없고, 이 PC 의 것에는 아무것도 없다."""
+    mark = '<span class="pc-n">w1</span>'
+    assert mark in V.item_html(_item(pc="w1", tail="다음 차례"))
+    assert mark not in V.item_html(_item(pc="w1", tail="보류 — w1 에 닿지 않아 브랜치 a 를 못 받았다"))
+    assert "pc-n" not in V.item_html(_item(pc="")) + V.item_html(_item())

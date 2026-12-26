@@ -12,7 +12,9 @@ import pytest
 import config
 import dispatch
 import errand
+import farside
 import feeder
+import gather
 import issue_file
 import issue_file_view
 import issues
@@ -65,8 +67,10 @@ class Asked(Road):
 
 
 @pytest.fixture
-def road(wd):  # noqa: F811
+def road(wd, monkeypatch):  # noqa: F811
     r = Asked(wd)
+    r.led = []                      # 기준 브랜치를 맞춘 자리 — 진짜는 창구로 git 을 나른다(`test_gather`)
+    monkeypatch.setattr(gather, "lead", lambda key, pc, sec: r.led.append((key, pc, len(r.did))) or "")
     r.say = lambda name, args: ("done", {**GOOD, "launch": OUT, "stop": {"stopped": True, "out": "stopped"}}[name])
     yield r
     r.shut()
@@ -372,6 +376,28 @@ def test_쉬는_옛_세션은_그_PC_에서_끄고_띄운다(conn, road, local, 
     road.say = say
     assert auto(conn, iid, by="answer").startswith("launched")
     assert road.names() == ["stop", "launch"] and local == []
+
+
+def test_방금_띄운_세션을_멈추면_끝난_것으로_본다(conn, road, local):
+    """멈춘 뒤의 물음이 「아직 산 목록에 안 보인다」로 읽으면 세션만 끄고 안 띄운다."""
+    iid = new(conn)
+    there()
+    assert press(conn, iid, pc="w1").kind == "ok"
+    assert "방금 띄웠다" in sessguard.clear_for_launch(conn, iid, pick="w1")[1]      # 누가 멈춘 것이 아니면 아직 안 보이는 것이다
+    there(far_row(A))
+    road.say = lambda name, args: there() and ("done", {"stopped": True, "out": "stopped"})
+    assert sessguard.clear_for_launch(conn, iid, pick="w1") == (True, "stopped")
+    assert road.names() == ["launch", "stop"] and local == []
+
+
+def test_방금_띄운_세션을_사람이_멈추고_띄워도_끝난_것으로_본다(conn, road, local):
+    iid = new(conn)
+    there()
+    assert press(conn, iid, pc="w1").kind == "ok"
+    there(far_row(A))
+    road.say = lambda name, args: there() and ("done", {"stopped": True, "out": "stopped"})
+    assert issues._stop_for_manual(conn, iid, pick="w1") == (True, "")
+    assert road.names() == ["launch", "stop"]
 
 
 def test_일하는_세션이_그_PC_에_있으면_안_띄운다(conn, road, local):
@@ -905,6 +931,10 @@ def test_계정_여유로_맡긴_이슈도_길이_닫힌_동안_표식과_몫을
     monkeypatch.setattr(launchgate, "acct_block", lambda *a, **k: "")
     there()
     before = logs(conn, iid)
+    with monkeypatch.context() as m:                    # 기준 브랜치를 시한 안에 못 보내 물러난 것도 같다
+        m.setattr(dispatch, "_lead", lambda pc, cwd: (_ for _ in ()).throw(dispatch._NoBase("away", "기준 브랜치를 보내는 중이다")))
+        assert batch.resume_on_acct()[0] == 0 and road.names() == []
+        assert tracker.WAIT_ACCT_TAG in tracker.get(conn, iid)["tags"] and logs(conn, iid) == before and told == []
     for answer in (("refused", {"code": "away", "reason": "준비"}), None):
         road.say = lambda name, args, answer=answer: answer
         assert batch.resume_on_acct()[0] == 0
@@ -1457,6 +1487,60 @@ def test_첨부를_놓는_사이_같은_이슈를_띄운_일이_있으면_안_�
     road.say = meanwhile
     res = RUN(issue_file_view.prompt_block(iid, tracker.files_for(conn, iid)), f"i{iid}x1", cwd="/w", pc="w1", issue_id=iid)
     assert (road.names() == ["put"], isinstance(res, dispatch.PutOff), res[1] == 2) == (refused, refused, refused)
+
+
+def _behind(c, iid):
+    return [x for x in logs(c, iid) if x.startswith("[기준 브랜치]")]
+
+
+def test_띄우기_직전에_그_PC_의_기준_브랜치를_맞춘다(road, conn, local, tmp_path):
+    there()
+    iid = tracker.create(conn, "일", size="M")
+    issue_file.save(conn, iid, "a.log", b"log")
+    say = road.say
+    road.say = lambda name, args: say(name, args) if name != "put" else ("done", {"done": True, "at": 3, "file": f"/w/{args['path']}"})
+    tree = tmp_path / "aa" / ".claude" / "worktrees" / "x"
+    assert RUN(issue_file_view.prompt_block(iid, tracker.files_for(conn, iid)), 1, cwd=str(tree), pc="w1", issue_id=iid)[1] == 0
+    assert road.names() == ["put", "launch"] and road.led == [("aa", "w1", 1)] and _behind(conn, iid) == []
+    road.led.clear()
+    for at, pc in (("aa-fork", "w1"), ("aa", "")):
+        got = RUN("해라", 2, cwd=str(tmp_path / at), pc=pc, issue_id=new(conn))
+        assert got[1] == 0, got
+    assert road.led == [], "저장소가 아닌 자리와 이 PC 의 발사는 묻지 않는다"
+
+
+@pytest.mark.parametrize("e", [farside.Away("열쇠 줄이 창구를 막는다"), farside.Failed("자리가 없다", "busy"), farside.Failed("판이 다르다", "version"),
+                               farside.Failed("곧 다시 잇는다", "closing"), OSError(28, "자리가 없다")])
+def test_기준_브랜치를_지금_못_맞추면_안_띄우고_까닭을_세운다(road, conn, monkeypatch, tmp_path, e):
+    def lead(key, pc, sec):
+        raise e
+    monkeypatch.setattr(gather, "lead", lead)
+    there()
+    iid = new(conn)
+    res = RUN("해라", 1, cwd=str(tmp_path / "aa"), pc="w1", issue_id=iid)
+    assert isinstance(res, dispatch.PutOff) and res[1] == 2 and road.did == [] and rows(conn) == [] and _behind(conn, iid) == []
+    assert getattr(e, "why", "자리가 없다") in res.why and res.why.endswith("기다린다")
+
+
+@pytest.mark.parametrize("how", ["까닭", "failed", "gone", "모른다"])
+def test_기준_브랜치가_못_따라가도_띄우고_한_줄_적는다(road, conn, monkeypatch, tmp_path, how):
+    def lead(key, pc, sec):
+        if how == "failed":
+            raise farside.Failed("손댄 것이 있다")
+        if how == "gone":
+            raise farside.Gone("손댄 것이 있다")
+        return "손댄 것이 있다"
+    monkeypatch.setattr(gather, "lead", lead)
+    there()
+    iid = new(conn)
+    if how == "모른다":
+        road.say = lambda name, args: None
+        with pytest.raises(errand.Unsure):
+            RUN("해라", 1, cwd=str(tmp_path / "aa"), pc="w1", issue_id=iid)
+    else:
+        assert RUN("해라", 1, cwd=str(tmp_path / "aa"), pc="w1", issue_id=iid)[1] == 0
+    line, = _behind(conn, iid)
+    assert "w1" in line and "손댄 것이 있다" in line
 
 
 def test_첨부를_놓는_사이_선_띄우기는_글이_그대로여도_본다(conn, road, local, monkeypatch):  # noqa: F811

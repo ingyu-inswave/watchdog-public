@@ -237,7 +237,7 @@ def test_settings_card_panel_per_pc_and_new():
     lap = _panel(h, "lap")
     assert 'action="/settings/pc/update"' in lap and 'type="hidden" name="name" value="lap"' in lap
     assert lap.count('name="name"') == 4                                 # 고치기·빼 두기·다시 점검·지우기 폼
-    assert '<details class="pc-del"' in lap and "lap 을 지운다" in lap and "이 PC 저장" in lap and "그만" in lap
+    assert '<details class="pc-del"' in lap and "lap 를 지운다" in lap and "이 PC 저장" in lap and "그만" in lap
     assert 'href="#sec-pc"' in lap and 'href="#pc-edit-lap"' in h and 'href="#pc-new"' in h
 
 

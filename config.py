@@ -704,15 +704,64 @@ def console_ports():
     return out
 
 
-def port_origin(scheme, hostport):
+def _address(host):
+    """주소 글자면 그 주소, 이름이면 None. `127.1`·`0` 처럼 줄여 적은 IPv4 는 브라우저처럼 읽는다."""
+    import ipaddress            # 함수 안 — 이 모듈은 짧은 명령마다 실린다
+    import socket
+    try:
+        if re.fullmatch(r"[0-9.]+", host):
+            host = socket.inet_ntoa(socket.inet_aton(host))
+        ip = ipaddress.ip_address(host)
+    except (OSError, ValueError):
+        return None
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def says_here(host):
+    """「내 PC」라는 글자(루프백 주소, `localhost`, 개발 서버가 찍는 `0.0.0.0`)인가. 쓴 PC 마다 다른 곳이다 — 머신의 이름은 푸는 PC 마다 뜻이 달라
+    넣지 않는다."""
+    host = (host or "").lower().strip("[]")
+    if (ip := _address(host)) is None:
+        return ("." + host.rstrip(".")).endswith(".localhost")
+    return ip.is_loopback or ip.is_unspecified
+
+
+def _two_loopbacks(a, b):
+    a, b = _address(a), _address(b)
+    return bool(a and b and a.is_loopback and b.is_loopback and a.version == b.version and a != b)
+
+
+def is_console(scheme, host, port):
+    """관제소 자신의 주소인가 — 누가 썼든 관제소의 것이다. 관제소 주소가 루프백이면 「내 PC」라는 다른 글자로 적은 것도 같다. 다만 루프백
+    주소끼리는 같은 판이면 같은 주소여야 한다(`127.0.0.2` 는 `127.0.0.1` 이 아니고, `[::1]` 은 `localhost` 가 풀리는 주소다)."""
+    host = (host or "").lower().strip("[]")
+    for b in console_bases():
+        p = urllib.parse.urlsplit(b)
+        if (scheme, port) == (p.scheme, p.port or {"http": 80, "https": 443}[p.scheme]) and (
+                host == p.hostname or says_here(host) and says_here(p.hostname) and not _two_loopbacks(host, p.hostname)):
+            return True
+    return False
+
+
+def pc_port_path(scheme, host, port, pc):
+    """작업자 `pc` 의 포트를 여는 관제소 안 주소의 앞부분(끝 `/` 와 접두 없음) — `/offsite/<스킴>@<PC>/<호스트:포트>`."""
+    return f"{OFFSITE_PATH}{scheme}@{pc}/{_hostport_key(host)}:{port}"
+
+
+def port_origin(scheme, hostport, pc=""):
     """`스킴`·`호스트:포트` 가 「이 머신 포트」면 `스킴://호스트:포트`, 아니면 None(설계 4.3). 바꾸기·되돌리기·`/offsite/` 안내
-    화면·알림·결정 카드가 모두 이 판정 하나를 쓴다 — 관제소 포트와 사내 전용 origin 은 지금 규칙의 몫이라 뺀다."""
+    화면·알림·결정 카드가 모두 이 판정 하나를 쓴다 — 관제소 포트와 사내 전용 origin 은 지금 규칙의 몫이라 뺀다.
+
+    `pc` 는 그 주소를 쓴 PC 다(빈 글이면 관제소 PC). 작업자가 쓴 루프백 주소는 그 PC 의 포트이고, 누가 썼는지 모르면(None) 루프백 주소는
+    None 이다 — 관제소 PC 의 같은 포트로 짐작하지 않는다. 관제소의 주소로 적은 것은 누가 썼든 관제소의 포트다."""
     if scheme not in _PORT_SCHEMES or not isinstance(hostport, str):
         return None
     m = re.fullmatch(_PORT_HOSTPORT, hostport)
     if not m:
         return None
     host, port = m.group(1).lower(), int(m.group(2))
+    if pc != "" and says_here(host):
+        return f"{scheme}://{host}:{port}" if pc and 0 < port <= 65535 else None
     if host not in port_hosts() or not 0 < port <= 65535 or port in console_ports():
         return None
     origin = f"{scheme}://{host}:{port}"
@@ -723,12 +772,20 @@ _PORT_URL = re.compile(r"(https?)://((?:[0-9A-Za-z.-]+|\[[0-9A-Fa-f:.]+\]):\d{1,
 
 
 def port_offsite_url(url, outside):
-    """주소 하나가 「이 머신 포트」로 시작하면 `<outside>/offsite/<스킴>/<호스트:포트><나머지>`, 아니면 받은 그대로(순수 — 알림 몫)."""
+    """주소 하나가 「이 머신 포트」로 시작하면 `<outside>/offsite/<스킴>/<호스트:포트><나머지>`, 아니면 받은 그대로(알림 몫).
+    알림은 어느 PC 가 썼는지 모른다 — 다른 PC 가 있으면 루프백 주소는 그대로 둔다."""
     if not isinstance(url, str) or not url:
         return url
     m = _PORT_URL.match(url)
     if not m or port_origin(m.group(1), m.group(2)) is None:
         return url
+    if says_here(m.group(2).rpartition(":")[0]):
+        import sessguard        # 늦은 import(고리)
+        try:
+            if sessguard.has_far():
+                return url
+        except sessguard.RegistryError:
+            return url
     return f"{outside.rstrip('/')}{OFFSITE_PATH}{m.group(1)}/{m.group(2)}{url[m.end():]}"
 
 
@@ -1875,6 +1932,22 @@ def _er_snapshot(er):
                                      "manifest_text", "manifest_error"))
 
 
+def _own_executor(conn, rp, key):
+    """이 PC 가 잰 선언을 적는 `executor_repo` 행의 이름. 관제소 PC 는 `local` 이고, 작업자 PC(저장소의 집, 이슈 #20676)는 `pc:<이름>` 이다 — 거기서
+    잰 값이 관제소의 행을 덮으면 관제소의 화면과 명령이 남의 체크아웃을 읽은 값으로 돈다. 자리는 관제소의 행을 따른다. 제 이름을 모르면 빈 글이다."""
+    import owner
+    if not owner.worker():
+        return _LOCAL_EXECUTOR
+    me = owner.pc_name()
+    if not me:
+        return ""
+    hub = conn.execute("SELECT local_path FROM executor_repo WHERE executor_id=? AND repo_key=?", (_LOCAL_EXECUTOR, key)).fetchone()
+    mine = conn.execute("SELECT local_path FROM executor_repo WHERE executor_id=? AND repo_key=?", ("pc:" + me, key)).fetchone()
+    if hub and (not mine or mine["local_path"] != hub["local_path"]):
+        rp.bind(conn, key, "pc:" + me, hub["local_path"])
+    return "pc:" + me
+
+
 def _merge_repo_fresh(key):
     """등록 행을 실행 직전에 다시 잰다(하위 설계 3 의 4.1 「쓰기 직전에 읽는다」). `repos.probe` 가
     `origin/<base>` sha 를 다시 재고 바뀌었으면 선언을 다시 읽는다. 판정이 지연 사전과 달라졌으면
@@ -1888,11 +1961,15 @@ def _merge_repo_fresh(key):
         try:
             row = _rp.get(conn, key)
             if row is not None:
+                who = _own_executor(conn, _rp, key)
+                if not who:
+                    _PROBLEMS[key] = "이 PC 의 이름을 아직 못 받아 선언을 잴 자리를 모른다"
+                    return None
                 before = conn.execute(
                     "SELECT * FROM executor_repo WHERE executor_id=? AND repo_key=?",
-                    (_LOCAL_EXECUTOR, key)).fetchone()
+                    (who, key)).fetchone()
                 before = dict(before) if before else None
-                er = _rp.probe(conn, key, _LOCAL_EXECUTOR)
+                er = _rp.probe(conn, key, who)
                 reg = _rp.pairs(conn, _LOCAL_EXECUTOR)
         finally:
             conn.close()

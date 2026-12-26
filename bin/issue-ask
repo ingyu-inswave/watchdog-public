@@ -82,7 +82,7 @@ import sys
 import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import cli_link, cli_request, cli_token, cli_wants_help  # noqa: E402
+from config import cli_link, cli_request, cli_token, cli_wants_help, here_headers  # noqa: E402
 
 
 class _Parser(argparse.ArgumentParser):
@@ -284,7 +284,7 @@ def _with_notes(a, text, hints):
 
 def _post(iid, text, token, base):
     with cli_request("issue-ask", f"/issues/{iid}/log", data={"token": token, "text": text}, method="POST",
-                     timeout=30, resolved=(token, base)):
+                     timeout=30, resolved=(token, base), headers=here_headers()):
         pass
 
 
@@ -293,7 +293,7 @@ def _check(iid, text, token, base):
     콘솔(404)이면 지금까지처럼 그냥 올린다."""
     try:
         with cli_request("issue-ask", f"/issues/{iid}/log/check", data={"token": token, "text": text}, method="POST",
-                         timeout=30, resolved=(token, base)):
+                         timeout=30, resolved=(token, base), headers=here_headers()):
             pass
     except urllib.error.HTTPError as e:
         if e.code != 404:
@@ -308,7 +308,7 @@ def _post_approve(a, repo, text, token, base, *, check=False):
     if check:
         data["check"] = "1"
     with cli_request("issue-ask", f"/issues/{a.issue}/approve-ask", data=data, method="POST", timeout=60,
-                     resolved=(token, base)) as r:
+                     resolved=(token, base), headers=here_headers()) as r:
         return r.read().decode("utf-8", "replace").strip()
 
 

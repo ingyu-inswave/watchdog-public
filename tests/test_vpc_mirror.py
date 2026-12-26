@@ -208,13 +208,13 @@ class Stage(Office):
     def rel(self, n):
         return os.path.relpath(self.fake[n]["record"], vpc.HOME)
 
-    def told_lag(self, name, n, a, b):
+    def told_lag(self, name, n, a, b, pace):
         got = sorted(self.lag(n, a, b))
         raw, own = [x for x, _ in got], sorted(x - s for x, s in got)
         self.told.setdefault(name, {})[n] = {"n": len(got), "median": round(statistics.median(raw), 2), "max": round(raw[-1], 2),
                                              "own_max": round(own[-1], 2), "stall_max": round(max(s for _, s in got), 2)}
         assert len(got) >= (b - a) * 0.5, f"{n}: {b - a:.0f}초에 글이 {len(got)} 줄뿐이다"
-        assert own[-1] <= LINE_SEC, f"{n}: 새 줄이 늦다 {self.told[name][n]}"
+        assert pace.within(own[-1], LINE_SEC), f"{n}: 새 줄이 늦다 {self.told[name][n]}"
 
     # 장면
 
@@ -340,26 +340,26 @@ class Stage(Office):
     def steady(self):
         """다 이어져 있을 때의 늦음."""
         assert self.tick() == []
-        t = time.monotonic()
+        t, pace = time.monotonic(), vpc.Pace()
         time.sleep(STEADY + 3)
         for n in WORKERS:
-            self.told_lag("steady", n, t, t + STEADY)
+            self.told_lag("steady", n, t, t + STEADY, pace)
 
     def cut(self):
         """w1 의 전원을 뽑고 w2 의 망을 말없이 끊는다."""
-        t = time.monotonic()
+        t, pace = time.monotonic(), vpc.Pace()
         self.w["w1"].kill()
         self.lab.wires["w2"].silence()
         took = {n: vpc.wait(lambda n=n: self.turned(n, True, t), 30, f"{n} 을 모른다고 하는 것") - t for n in ("w1", "w2")}
         self.told["lost_sec"] = {n: round(s, 1) for n, s in took.items()}
-        assert max(took.values()) <= LOST_SEC, took
+        assert pace.within(max(took.values()), LOST_SEC), took
         self.told["lost_in_issues_sec"] = {n: round(vpc.wait(lambda n=n: self.listing.turned(n, True, t), 40, f"이슈 목록의 {n} 이 모름이 되는 것") - t, 1)
                                            for n in ("w1", "w2")}
-        assert max(self.told["lost_in_issues_sec"].values()) <= LOST_SEC, self.told["lost_in_issues_sec"]
+        assert pace.within(max(self.told["lost_in_issues_sec"].values()), LOST_SEC), self.told["lost_in_issues_sec"]
         quiet = self.listing.got
         self.on_screen(WORKERS, ("w1", "w2"))
         self.told["lost_on_screen_sec"] = round(time.monotonic() - t, 1)
-        assert self.told["lost_on_screen_sec"] <= LOST_SEC, self.told["lost_on_screen_sec"]
+        assert pace.within(self.told["lost_on_screen_sec"], LOST_SEC), self.told["lost_on_screen_sec"]
         assert "닿지 않는다" in self.get(f"/issues/{self.issue['w1']}/talk")[1]
         rows = self.rows()
         assert {n: rows["registry"][self.sid(n)]["lost"] for n in WORKERS} == {"w1": True, "w2": True, "w3": False, "w4": False}
@@ -376,18 +376,18 @@ class Stage(Office):
         assert self.listing.got - quiet <= 2, self.told["list_draws_while_lost"]
         for n in ("w3", "w4"):
             assert self.turned(n, True, t) is None and not self.listing.turned(n, True, t), f"{n} 까지 모른다고 했다"
-            self.told_lag("after_cut", n, t, t + AFTER)
+            self.told_lag("after_cut", n, t, t + AFTER, pace)
 
     def back(self):
         """둘을 다시 잇는다. w1 의 세션은 전원과 함께 끝났다가 다시 뜨고, w2 의 세션은 그동안에도 돌았다."""
-        w1, t = self.w["w1"], time.monotonic()
+        w1, t, pace = self.w["w1"], time.monotonic(), vpc.Pace()
         self.lab.wires["w2"].restore()
         w1.boot()
         w1.start_sshd()
         took = {n: round(vpc.wait(lambda n=n: self.turned(n, False, t), 60, f"{n} 이 다시 닿는 것") - t, 1) for n in ("w1", "w2")}
         self.told["back_sec"] = took
         self.told["back_in_issues_sec"] = round(vpc.wait(lambda: self.listing.turned("w2", False, t), 60, "이슈 목록의 w2 가 돌아오는 것") - t, 1)
-        assert self.told["back_in_issues_sec"] <= took["w2"] + 5, (self.told["back_in_issues_sec"], took)
+        assert pace.within(self.told["back_in_issues_sec"] - took["w2"], 5), (self.told["back_in_issues_sec"], took)
         vpc.wait(lambda: self.sid("w1") not in self.rows()["registry"], 10, "전원과 함께 끝난 세션이 산 목록에서 빠지는 것")
         ok = self.starts()
         assert not ok["w1"][0] and "마지막 세션이 w1" in ok["w1"][1], ok["w1"]
@@ -448,11 +448,11 @@ class Stage(Office):
     def bridges(self):
         """다리만 죽었다 뜬다(w2). 처음부터 다시 보내지 않고, 있던 파일에 이어 쓴다."""
         at, t = self.tower.path(f".watchdog/mirror/w2/{self.rel('w2')[len('.claude/'):]}"), time.monotonic()
-        was = os.stat(at)
+        was, pace = os.stat(at), vpc.Pace()
         self.link["w2"].kill()
         sec = vpc.wait(lambda: self.turned("w2", True, t), 30, "다리가 죽은 것을 모른다고 하는 것") - t
         self.told["link_lost_sec"] = round(sec, 1)
-        assert sec <= LOST_SEC, sec
+        assert pace.within(sec, LOST_SEC), sec
         t = time.monotonic()
         self.bridge("w2")
         self.told["relink_sec"] = round(vpc.wait(lambda: self.turned("w2", False, t), 60, "w2 의 산 목록") - t, 1)
@@ -475,10 +475,10 @@ class Stage(Office):
         for n in WORKERS:
             wrote = self.wrote(n, t, t1)
             vpc.wait(lambda n=n, wrote=wrote: wrote <= set(self.watch[n].seen), 30, f"{n} 이 그동안 쓴 글이 화면에 서는 것")
-        t = time.monotonic()
+        t, pace = time.monotonic(), vpc.Pace()
         time.sleep(8 + 3)
         for n in WORKERS:
-            self.told_lag("after_restart", n, t, t + 8)
+            self.told_lag("after_restart", n, t, t + 8, pace)
         self.same("restart")
 
     # 다른 PC 의 세션을 건드리기

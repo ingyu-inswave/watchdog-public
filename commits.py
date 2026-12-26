@@ -215,7 +215,7 @@ def _err_line(rc, err):
     return (tail[-1] if tail else f"종료코드 {rc}")[:160]
 
 
-def _branch_map(path, base):
+def _branch_map(path, *bases):
     """미머지 커밋의 **로컬 브랜치 이름** {sha: branch}. 실패하면 빈 사전.
 
     `--branches` 로 `refs/heads/*` 만 훑는 이유: `--all` 로 훑으면 `%S` 가
@@ -230,7 +230,7 @@ def _branch_map(path, base):
     try:
         rc, out, _err = gitlog._run(path, "log", f"--exclude={BOX_REFS}",
                                     "--branches", "--no-color",
-                                    "--source", "--not", base,
+                                    "--source", "--not", *bases,
                                     f"--format=%H{SEP}%S",
                                     timeout=SCAN_TIMEOUT_SEC)
     except gitlog.GitError:
@@ -276,15 +276,19 @@ def _repo_rows(key, spec):
         # 이 검사 한 번이 렌더 길목의 프로세스 두 번을 아낀다.
         return [], "저장소 경로가 없다"
     hide = [f"--exclude={r}" for r in (f"refs/heads/{BOX_REFS}", *COPY_REFS)]    # git 은 바로 뒤의 `--all` 하나에만 건다
+    import merge_worker    # 집이 다른 PC 면 관제소의 기준 브랜치는 뒤처질 수 있다 — 받아 둔 집의 것으로 잰다(이슈 #20676)
+    far = merge_worker._home_base(key, path, base)
+    bases = [base, far] if far else [base]          # 어느 쪽이든 들었으면 머지된 것이다 — 관제소의 것이 앞설 때도 있다
     try:
-        rc, out, err = gitlog._run(path, "log", *hide, "--all", "--no-color",
+        # 착지의 머지 커밋은 집의 것(`refs/pc/`)에만 있을 수 있어 후보에 더한다
+        rc, out, err = gitlog._run(path, "log", *hide, "--all", *([far] if far else []), "--no-color",
                                    f"--since={SCAN_SINCE}", "-n", str(SCAN_MAX),
                                    f"--format={LOG_FORMAT}",
                                    timeout=SCAN_TIMEOUT_SEC)
         if rc != 0:
             return [], _err_line(rc, err)
         rc2, unm, err2 = gitlog._run(path, "rev-list", *hide, "--all", "--not",
-                                     base, "--", timeout=SCAN_TIMEOUT_SEC)
+                                     *bases, "--", timeout=SCAN_TIMEOUT_SEC)
         if rc2 != 0:
             return [], _err_line(rc2, err2)
     except gitlog.GitError as e:
@@ -292,7 +296,7 @@ def _repo_rows(key, spec):
     except OSError as e:
         return [], f"{e.__class__.__name__}: {e}"[:160]
     unmerged = {ln.strip().lower() for ln in unm.splitlines() if ln.strip()}
-    branches = _branch_map(path, base) if unmerged else {}
+    branches = _branch_map(path, *bases) if unmerged else {}
     # `gh_repo` 는 저장소 키에서 낸다(`git config remote.origin.url` 을 또
     # 안 친다) — `render_card` 가 이 값을 `GH_TO_KEY` 로 되접어 관제소 뷰
     # 링크를 만들기 때문에, 왕복이 보장된 값이어야 링크가 산다.

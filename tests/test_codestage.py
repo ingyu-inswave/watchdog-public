@@ -82,6 +82,15 @@ def test_judge_queue_states():
     assert cs.judge(_req(2114, 2401, "edge", "canceled"), rf, NOW) is None
 
 
+def test_judge_running_on_an_unreachable_home_is_unknown():
+    """집이 안 닿으면 돌던 머지가 아직 도는지 모른다 — 단계도 시작 시각도 안 말한다(이슈 #20676)."""
+    rf = _rf("watchdog", lost="w1 이 25초째 닿지 않는다 · 마지막 값",
+             progress={7: {"stage": "test", "idx": 2, "total": 5, "start_hm": "18:18", "remote": False}})
+    it = cs.judge(_req(7, 1, "watchdog", "running"), rf, NOW)
+    assert _kwd(it) == ("wait", "모름")
+    assert it["det"] == "관제소 큐 7 모름 — w1 이 25초째 닿지 않는다 · 마지막 값" and "18:18" not in str(it["steps"])
+
+
 def test_judge_running_uses_progress():
     rf = _rf("watchdog", progress={7: {"stage": "test", "idx": 2, "total": 5, "start_hm": "18:18", "remote": False}})
     it = cs.judge(_req(7, 1, "watchdog", "running"), rf, NOW)

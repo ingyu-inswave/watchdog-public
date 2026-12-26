@@ -1777,9 +1777,11 @@ class _Run:
                         return None
                     if not self.line and self.merge_waits(name):      # 줄에서는 머지가 PC 의 차례를 기다린다 — 도는 것을 안 멈춘다
                         self.cancel(target, rid)
-                        self.say(f"PC-RUN {name} 를 머지 게이트에 비켜 준다 — 처음부터 다시 돈다")
+                        import repo_state       # 함수 안 — 조사 도우미만 쓴다
+                        who = repo_state.josa(name, "을", "를")
+                        self.say(f"PC-RUN {who} 머지 게이트에 비켜 준다 — 처음부터 다시 돈다")
                         self.skip.add(name)
-                        self.ledger(pc="", state="queued", note=f"{name} 를 머지 게이트에 비켜 줬다")
+                        self.ledger(pc="", state="queued", note=f"{who} 머지 게이트에 비켜 줬다")
                         return None
 
     def merge_waits(self, name):

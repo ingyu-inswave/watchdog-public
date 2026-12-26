@@ -386,6 +386,7 @@ def _log_edit_link(e, detail_url, word=False):
             + ui.tip("이 기록을 고치거나 지운다") + f'>{ui.icon("edit_note")}{" 기록 고치기" if word else ""}</a>')
 
 
+@textlinks.drawn_by(textlinks.by_row, 0)
 def _log_body(e, detail_url, *, locked=False, word=False):
     """로그 한 줄의 글 html — 전문(줄바꿈 보존), 출처 배지, 고치기 연필. 결정 물음 상자가 물음을 남긴
     로그를 펼 때 쓴다(`timeline._dec_q`) — 그 줄은 타임라인에 따로 서지 않으므로 고치기 길이 여기 있어야
@@ -418,6 +419,7 @@ _RC0_WORDS = {"[push]": (re.compile(r"(\S+) → (\S+) — rc=0(?!\d)"), r"\1 저
 _LINK_RE = re.compile(r"<a\b[^>]*>.*?</a>", re.S)
 
 
+@textlinks.drawn_by(textlinks.by_row, 4)
 def _log_row(token, iid, back, detail_url, e, editlog, *, locked=False, rounds=None):
     """상세 기록의 로그 한 줄(이슈 #20621, `timeline.line`) — 머리표는 대괄호 없이 흐리게, 글은 첫 글줄에서 마크다운 기호를 걷은 것이다. 저장된 글은
     그대로다. 사람이 쓴 글과 `[완료]` 는 두 줄까지 보인다(`.say`).
@@ -451,6 +453,7 @@ def _log_row(token, iid, back, detail_url, e, editlog, *, locked=False, rounds=N
                          src=_log_src_badge(e, rounds or {}), full=more + ("" if locked else _log_edit_link(e, detail_url, True)))
 
 
+@textlinks.drawn_by(textlinks.by_row, 4)
 def _log_item(token, iid, back, detail_url, e, editlog, *, locked=False):
     """동작 판 세로선의 로그 항목 하나(이슈 #1081) — 종전 「댓글·결정 로그」 카드의 행을 옮겼다. 상세의 꼴은 `_log_row` 다.
     행 id(`log<id>`)·고치기 연필(`?editlog=`)·태그 줄 접기(이슈 #802)·출처 배지(이슈 #619)는 그대로다.
@@ -2619,6 +2622,10 @@ def _session_row(iid, token, r, agents, issue_title, n=None, reg=None):
             badge = session_pill("perm")
         else:
             badge = ui.pill("idle" if live["status"] == "idle" else "ok", reg_word(live["status"]))
+        if live.get("lost"):            # 닿지 않는 PC 의 세션은 도는지 모른다(이슈 #20676)
+            badge = ui.pill("idle", f"{pcmark.UNKNOWN} · {pcmark.lost_short(live['pc']) or live['pc']}")
+        elif live.get("pc"):
+            badge = f'{pcmark.label(live["pc"])} {badge}'
     # 발사 직후 agents 조회가 실패했으면 claude_sid 가 비어 있다 — 살아 있는
     # 목록에 그 세션이 있으면 여기서 채운다(화면이 스스로 낫는다).
     sid = r.get("claude_sid") or ""
@@ -3316,6 +3323,8 @@ def _chain_state_lines(state, *, iid=None, raw=None, err="", act=True, known=Non
             more += f'<p class="cs-sub"{tip}><span class="cs-k">다시</span> {body}</p>'
         if o.get("handoff") and not with_handoff:
             more += f'<p class="cs-sub"><span class="cs-k">인계</span> {_handoff_word(o["id"])}</p>'
+        elif o.get("handoff_unknown"):
+            more += f'<p class="cs-sub"><span class="cs-k">인계</span> {_handoff_word(o["id"])} 모름 — {ui.esc(o["handoff_unknown"])}</p>'
         if mine and o["kind"] == "run":
             more += f'<p class="cs-sub"><a href="#sessions">{CHAIN_SESS_LINK}</a></p>'
         elif mine and act and o["kind"] in CHAIN_ACT_KINDS and not state.get("live_unknown"):
@@ -3333,6 +3342,9 @@ HANDOFF_SECRET = "HANDOFF.md 를 열지 않았다 — 비밀 자리로 보인다
 HANDOFF_BIG = "HANDOFF.md 가 커서 그리지 않는다"
 HANDOFF_NOT_TEXT = "HANDOFF.md 가 글 파일이 아니라 그리지 않는다"
 HANDOFF_MISSING = "HANDOFF.md 가 없다"
+HANDOFF_UNKNOWN = "HANDOFF.md 가 있는지 모른다"
+HANDOFF_OLD = "마지막으로 읽은 HANDOFF.md 다"
+HANDOFF_WAIT_SEC = 3.0          # 다른 PC 의 인계문을 처음 읽을 때 기다리는 시간(이슈 #20676)
 
 
 def _handoff_secret(path):
@@ -3357,6 +3369,7 @@ def render_handoff(iid):
     경로는 `chain_state.find_handoff(N)` 값뿐이다 — 요청에서 경로를 받지 않는다. 머리 「HANDOFF.md — #N 제목」, 메타 줄
     「#N 계보로 돌아가기」 · 고친 때 · 바이트, 그 아래 절대 경로 한 줄, 본문은 이슈 본문과 같은 `md_html`. 응답 꼴:
     비밀 그물에 걸리면 403 + 상자, `fileview.TEXT_MAX_BYTES` 를 넘거나 UTF-8 이 아니면 200 + 상자, 파일·이슈가 없으면 404.
+    다른 PC 의 워크트리에 있으면(이슈 #20676) 그 PC 에서 읽은 글을 그리고, 못 읽어 있는지 모르면 200 + 상자다.
     붙은 API 세션이 상자에서 저장한 인계문(`chain_state.box_handoffs`, 이슈 #20643)은 그 아래에 새것부터 `BOX_HANDOFFS_SHOWN` 개까지 잇고
     나머지는 수로 말한다. 파일이 없어도 있으면 200 이다. 상자가 지은 글이라 md 로 그리지 않고 글자 그대로, 앞부분만 보인다.
     (code, html)."""
@@ -3378,8 +3391,9 @@ def render_handoff(iid):
     title = f'HANDOFF.md — #{int(iid)} {row["title"]}'
 
     def card(when, size, where, body):
+        at = f" · {ui.esc(ui.fmt_dt(when))}" if when else ""
         return (f'<div class="card hf"><div class="card-head"><span class="card-title">{ui.esc(title)}</span></div>'
-                f'<p class="meta">{link} · {ui.esc(ui.fmt_dt(when))} · {size:,}바이트</p>'
+                f'<p class="meta">{link}{at} · {size:,}바이트</p>'
                 f'<p class="meta hf-path">{ui.esc(where)}</p>{body}</div>')
 
     def raw(text, size):
@@ -3392,6 +3406,16 @@ def render_handoff(iid):
     if rest:
         boxes += f'<p class="meta">상자에서 저장한 더 오래된 인계문 {rest}개는 싣지 않았다. refs/handoff/api/ 아래에 있다.</p>'
     path = chain_state.find_handoff(iid)
+    if not path.startswith("/"):
+        path, text, why = chain_state.far_handoff(iid, wait=HANDOFF_WAIT_SEC)
+        if path and _handoff_secret(path.partition(":")[2]):
+            return 403, page(ui.alert(HANDOFF_SECRET, path) + back + boxes)
+        if path:
+            with textlinks.by(path.partition(":")[0]):
+                body = md_html(text)
+            return 200, page(card("", len(text.encode()), path, (ui.alert(HANDOFF_OLD, why) if why else "") + body) + boxes, title=title)
+        if why:
+            return 200, page(ui.alert(HANDOFF_UNKNOWN, why) + back + boxes)
     if not path:
         if boxes:
             return 200, page(boxes, title=title)
@@ -4696,7 +4720,8 @@ def render_issue_detail(token, iid, agents=None, agents_error="",
     if waiting:
         body_html = ""
     elif row["body"]:
-        text = md_html(row["body"])
+        with textlinks.by_row(row):
+            text = md_html(row["body"])
         if secretary_ledger.is_secretary(row):
             text = secretary_ledger.anchored(text)
         body_html = (f'<input type="checkbox" class="bodytog" id="bodytog{row["id"]}" data-keep-tab="body" data-fresh-ignore '
@@ -9354,8 +9379,8 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
     (`YYYY-MM-DDTHH:MM`, 이슈 #20485 3-2). wait_room='1'(`--wait-room`)은 때 대신 계정 여유가 돌아오면 띄운다(`_handoff_wait_room`) —
     wait_until 과 같이 못 쓰고 다른 넘김 축과의 규칙은 같다.
 
-    다른 PC 의 세션이 부른 wait_merge 는 아무것도 남기기 전에 409 다(이슈 #20676) — 그 브랜치는 아직 여기서 머지하지 못해 깨울 착지가 안 온다.
-    가르는 것은 머지 요청과 같은 `merge_queue.far_caller` 이고 `told_pc` 는 `config.PC_HEADER` 머리다."""
+    어느 PC 에서 불렀는지 모르는 wait_merge 는 아무것도 남기기 전에 409 다(이슈 #20676) — 머지 요청도 거절되어 깨울 착지가 안 온다.
+    가르는 것은 머지 요청과 같은 `merge_queue.caller_pc` 이고 `told_pc` 는 `config.PC_HEADER` 머리다."""
     bin_ = cli_bin_for(auth.current())
     title = (title or "").strip()
     if not title:
@@ -9376,7 +9401,7 @@ def handle_handoff_api(iid, title, body, launch="", wait_push="",
                      "같이 못 쓴다 — 아무것도 만들지 않았다")
     if wait_merge == "1":
         import merge_queue  # 함수 안 — merge_queue → batch → issues 순환
-        if why := merge_queue.far_caller(told_pc):
+        if why := merge_queue.caller_pc(told_pc)[1]:
             return 409, why
     try:
         conn = tracker.connect()
@@ -9844,18 +9869,20 @@ def bind_settled(conn, r, got):
     결과다. 발사 길(`_auto_launch`·`_launch_core`)이 뜬 뒤에 하는 일을 `tie`(`_road`)로 뒤늦게 한다. 두 번 불러도 한 번이고, 못 하면 예외가 올라 다음
     정산이 다시 부른다.
 
+    머지 수리(`tie.origin`)는 `repair` 행으로 선다 — 이슈의 상태, 방향, 깨우기 표식은 안 건드린다.
+
     그 사이에 바뀐 것을 덮지 않는다. 닫힌 이슈는 다시 열지 않고, 그 세션이 벌써 이 이슈에 적은 것이 있으면 상태와 표식은 그 세션이 고친
-    것이라 둔다. 닫힌 이슈의 세션이나 이 이슈의 다른 산 세션과 함께 돌고 있으면 사람에게 알린다 — 어느 것도 끄지 않는다."""
+    것이라 둔다. 닫힌 이슈의 세션(수리는 빼고)이나 이 이슈의 다른 산 세션과 함께 돌고 있으면 사람에게 알린다 — 어느 것도 끄지 않는다."""
     p, iid, bg = r["payload"], r["issue_id"], got.get("id8") or ""
     row = tracker.get(conn, iid) if iid and bg else None
     if row is None:
         return
     have = [s for s in tracker.sessions_for(conn, iid) if s["bg_id"] == bg]
-    if any(s["origin"] == "launch" for s in have):
+    if any(s["origin"] in ("launch", "repair") for s in have):
         return
     tie, pc = p.get("tie") or {}, got.get("pc") or ""
     auto, caller, where = bool(tie.get("by")), tie.get("caller") or "", sessguard.pc_label(pc or mirror.LOOP)
-    closed = row["state"] == "done"
+    closed = row["state"] == "done" and tie.get("origin") != "repair"       # 수리는 닫힌 이슈 위에서 뜬다
     rows = sessguard.registry_rows()
     others = [s for s in sessguard.live_bound(conn, iid, rows) if s["bg"] not in (bg, caller)]
     said = conn.execute("SELECT 1 FROM issue_log WHERE issue_id=? AND src_session=? AND at>=? LIMIT 1", (iid, bg, r["created"])).fetchone()
@@ -9866,6 +9893,13 @@ def bind_settled(conn, r, got):
                     url=f"{OPS_SVC_BASE}/issues/{iid}", prio=4, issue_id=iid, tags=["no_entry"], lane="alert",
                     dedup=f"settled_live:{r['id']}", about="",
                     gist=f"{where} 에 세션이 돌고 있다 — " + ("이슈는 닫혔다" if closed else "다른 세션도 떴다"))
+    if tie.get("origin") == "repair":       # 머지 수리는 이슈의 회차가 아니다 — `merge_worker.launch_repair` 가 뜬 뒤에 적는 것만 적는다
+        if have:
+            tracker.detach_session(conn, bg, iid)
+        tracker.add_session(conn, iid, got.get("via") or p.get("display") or "", next((s["claude_sid"] for s in have), ""), bg,
+                            skip_perms=p.get("skip_perms"), origin="repair", pc=pc, at=r["created"])
+        tracker.add_log(conn, iid, f"[머지 수리 발사] {tie.get('branch') or ''} — 세션 {bg}(떴는지 모르다가 {where} 에서 찾았다)")
+        return
     if tie.get("lease") and caller and not closed and all(x["new_bg"] != bg for x in tracker.leases_open(conn, iid)):
         sessguard.open_lease(conn, iid, tie["lease"], caller, bg)
     farwait.covered(conn, iid, r["created"])     # 맡겨 둔 회차가 바로 이것이다. 띄운 뒤에 온 답만 남는다
@@ -11393,7 +11427,7 @@ def _cli_decision_refusal(iid, text, *, approve=""):
         if refusal:
             return refusal
         # 카드에 실린 이 머신 포트 주소를 사내 망 밖에서도 열리게 등록해 본다(이슈 #20059 판 3, 설계 4.4).
-        bad = showreg.card_refusals(conn, text, issue=iid)
+        bad = showreg.card_refusals(conn, text, issue=iid, told=tracker.src_pc_now(), session=tracker._src_now()[2])
     finally:
         conn.close()
     return _show_refusal_message(bad) if bad else ""
@@ -11605,19 +11639,28 @@ def handle_approve_ask(iid, form):
         spec = config.merge_repo(repo) if repo else None
         if not branch or spec is None:
             return 400, f"머지 승인에는 브랜치와 등록된 저장소 키가 있어야 한다(키: {' · '.join(sorted(config.MERGE_REPOS))})", ""
-        if merge_predict.branch_state(os.path.expanduser(spec.get("path") or ""), branch)[0] == "absent":
-            return 400, f"저장소 {repo} 에 브랜치 {branch} 가 없다 — 이름과 저장소가 맞는지, 커밋했는지 확인한다", ""
+        path = os.path.expanduser(spec.get("path") or "")
+        import merge_queue      # 함수 안 — merge_queue → batch → issues 순환
+        # 어느 PC 의 브랜치인가(이슈 #20676) — 승인이 그 PC 의 것에만 서니 등록과 같은 자리로 정한다. 모르면 등록도 거절되니 묻지 않는다
+        pc, why = merge_queue.caller_pc(tracker.src_pc_now())
+        if not pc and not why:
+            pc, why = merge_queue.shown_for(path, branch)
+        if why:
+            return 409, f"승인 카드를 올리지 않았다 — {why}", ""
+        if (merge_queue.pull_branch(repo, pc, branch) if pc else
+                merge_predict.branch_state(path, branch))[0] == "absent":
+            return 400, f"{pc and pc + ' 의 '}저장소 {repo} 에 브랜치 {branch} 가 없다 — 이름과 저장소가 맞는지, 커밋했는지 확인한다", ""
     elif kind == "launch":
-        repo = ""
+        repo = pc = ""
         try:
             branch = ",".join(str(n) for n in launchmode.launch_numbers(_f(form, "issues")))
         except ValueError:
             return 400, "띄우기 승인에는 띄울 이슈 번호가 있어야 한다 — --issues 20666,20667", ""
     else:
-        repo = branch = ""
+        repo = branch = pc = ""
     try:
         problems = dmod.lint_decision(text, approve=kind)
-        if kind == "merge" and not problems and not dmod.same_choice(text, launchmode.card_text(None, text, kind, repo, branch)):
+        if kind == "merge" and not problems and not dmod.same_choice(text, launchmode.card_text(None, text, kind, repo, branch, pc)):
             problems = [f"승인 카드: 브랜치 이름 {branch} 을 넣으면 카드의 보기가 다르게 읽힌다 — 브랜치 이름을 바꾼다."]
         refusal = dmod.lint_message(problems) if problems else _cli_decision_refusal(iid, text, approve=kind)
         if refusal:
@@ -11631,7 +11674,7 @@ def handle_approve_ask(iid, form):
                 return 422, f"승인 카드를 올리지 않았다 — {why}", ""
             if _f(form, "check") == "1":
                 return 200, "ok", ""
-            did = launchmode.ask(conn, iid, text, kind=kind, repo=repo, branch=branch)
+            did = launchmode.ask(conn, iid, text, kind=kind, repo=repo, branch=branch, **({"pc": pc} if pc else {}))
             _record_coord_event(conn, iid, "decision", lambda: tracker.parse_decision(text)["title"])
             d, title = tracker.get_decision(conn, did), row["title"]
         finally:
@@ -12105,7 +12148,7 @@ def _stop_with_look(conn, iid, *, pick=None, wait_s=None, sleep=None, clock=None
         ok, why = sessguard.stop_confirm(s["bg"], wait_s=wait_s, sleep=sleep, clock=clock)
         if not ok:
             return False, f"{s['bg']} 을 멈추지 못했다 — {why}", "stopfail"
-    after = sessguard.check_start(conn, iid, there=None, pick=pick)
+    after = sessguard.check_start(conn, iid, there=None, pick=pick, over={s["bg"] for s in v.live})     # 막 띄운 것을 멈추면 목록에 없다
     if not after.ok:
         return False, after.reason, _guard_look(after, stop_first=True)
     try:

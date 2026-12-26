@@ -107,4 +107,4 @@ def test_scope_repo_is_escaped(monkeypatch):
 def test_js_order_query_then_scope_then_last_opened():
     src = open(JS, encoding="utf-8").read()
     assert "const SEEN = root.dataset.scopeRepo || '';" in src
-    assert "[FIRST, SEEN, remembered()].find(has)" in src
+    assert "want = [FIRST, SEEN, remembered()]" in src and "want.find(has)" in src

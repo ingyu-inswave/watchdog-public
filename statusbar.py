@@ -41,6 +41,7 @@ import merge_lane
 import merge_progress
 import merge_queue
 import merge_worker
+import pcmark
 import notify
 import permask
 import plugin_registry
@@ -204,9 +205,12 @@ def _merge(conn, now):
     out = []
     for key in dict.fromkeys([*config.MERGE_REPOS, *(merge_worker._repo_key(r) for r in live)]):
         mine_ = [r for r in live if merge_worker._repo_key(r) == key]
-        out.append({"key": key, "repo": merge_queue._repo_label(key), "halt": _halt(halts[key]) if halts.get(key) else None,
-                    "run": next((steps[r["id"]] for r in mine_ if r["id"] in steps), None),
-                    "wait": sum(1 for r in mine_ if r["state"] != "running")})
+        row = {"key": key, "repo": merge_queue._repo_label(key), "halt": _halt(halts[key]) if halts.get(key) else None,
+               "run": next((steps[r["id"]] for r in mine_ if r["id"] in steps), None),
+               "wait": sum(1 for r in mine_ if r["state"] != "running")}
+        if any(r["state"] == "running" for r in mine_) and (lost := pcmark.lost_home(key)):
+            row.update(run=None, lost=lost)                 # 집이 안 닿는다(이슈 #20676) — 아직 도는지 모른다
+        out.append(row)
     return out
 
 
@@ -785,6 +789,8 @@ def _lane_text(x):
         parts.append(f"멈춤 — {_cut(x['halt']['text'], 160)}")
     if x["run"]:
         parts.append(f"도는 중 — 단계 {x['run'][0]}/{x['run'][1]}" + (f"({x['run'][2]})" if x["run"][2] else ""))
+    if x.get("lost"):
+        parts.append(f"모름 — {x['lost']}")
     if x["wait"]:
         parts.append(f"대기 {x['wait']}")
     return f"{x['repo']} " + (", ".join(parts) or "쉼")
@@ -805,6 +811,8 @@ def _c_merge(v, now, fresh):
         return _cell("merge", tip, body, level="stop", fresh=new, icon=ui.icon("report_problem"))
     if run:
         return _cell("merge", tip, _mk("sb-run") + _n(f"{run[0][0]}/{run[0][1]}" if len(run) == 1 else f"{len(run)}곳"))
+    if any(x.get("lost") for x in v):
+        return _cell("merge", tip, _mk("sb-off") + _n("모름"))
     if wait:
         return _cell("merge", tip, _n(f"대기 {wait}"))
     return _cell("merge", tip, _mk("sb-off") + _n("쉼"), calm=True)
@@ -1112,6 +1120,8 @@ def _b_merge(vals, now):
             out += _val("멈춤", "stop") + _sub(f"{x['halt']['why']} {_clock(x['halt']['at'], now)}".strip(), "sb-sub sb-opt")
         if x["run"]:
             out += _mk("sb-run") + _n(f"{x['run'][0]}/{x['run'][1]}") + (_sub(f"단계 {x['run'][2]}") if x["run"][2] else "")
+        if x.get("lost"):
+            out += _sub("모름")
         if x["wait"]:
             out += _sub("대기") + _n(x["wait"])
         return _kv(ui.esc(x["repo"]), out or _mk("sb-off") + _sub("쉼"))
@@ -1119,7 +1129,7 @@ def _b_merge(vals, now):
     def draw(v):
         if not v:
             return '<span class="sb-empty">등록된 저장소가 없다</span>'
-        busy = lambda x: (not x["halt"], not x["run"], not x["wait"])       # noqa: E731
+        busy = lambda x: (not x["halt"], not x["run"] and not x.get("lost"), not x["wait"])       # noqa: E731
         shown = v if len(v) <= LANES else sorted(v, key=busy)[:LANES]
         return "".join(lane(x) for x in shown) + (_kv("", _sub(f"외 {len(v) - LANES}곳")) if len(v) > LANES else "")
     return _section("ops.merge", "머지 큐", "/merge", _rows(vals["merge"], draw))

@@ -183,7 +183,7 @@ def show_keys(conn):
 
 def why(conn, row):
     """관제소를 거쳐 여는 링크가 안 열리는 까닭 — 열리면 빈 값. 등록이 없으면 `gone`, 나머지는 `showreg.check_live` 의
-    `down`·`moved`·`console`·`unsure`·`far` 그대로다. 적은 주소로 여는 링크는 늘 빈 값이다. 포트를 물으니 몇 초 걸릴 수 있다."""
+    `down`·`moved`·`console`·`unsure`·`far`, 다른 PC 의 것이면 `showreg.FAR_WHY` 그대로다. 적은 주소로 여는 링크는 늘 빈 값이다. 포트를 물으니 몇 초 걸릴 수 있다."""
     import showreg
     if not row["show"]:
         return ""
@@ -241,10 +241,13 @@ def _find(rows, link_id):
     raise ValueError(_GONE)
 
 
-def _register(conn, name, url):
-    """이 머신 포트를 등록한다 → 열쇠. 거절은 `showreg.Refused` 그대로."""
+def _register(conn, name, url, was=""):
+    """이 머신 포트를 등록한다 → 열쇠. 거절은 `showreg.Refused` 그대로. `was` 는 이 링크가 쓰던 열쇠다 — 그것이 다른 PC 의 것이고 주소의 호스트가
+    같으면 그 PC 에 등록한다. 같은 글자의 주소가 관제소에서는 딴 프로그램이다."""
     import showreg
-    row, _existing = showreg.register(conn, url, issue=None, title=name, session="", now=tracker._now())
+    old = showreg.get(conn, was) if was else None
+    at = {"pc": old["pc"]} if old and old.get("pc") and _host(old["target"]) == _host(url) else {}
+    row, _existing = showreg.register(conn, url, issue=None, title=name, session="", now=tracker._now(), **at)
     return row["key"]
 
 
@@ -285,7 +288,7 @@ def edit(conn, id, name, url, *, show):
     old = rows[_find(rows, id)]
     _check(rows, name, url, id)
     keep = bool(show) and _covers(conn, old["show"], url)
-    key = _register(conn, name, url) if show and not keep else ""
+    key = _register(conn, name, url, old["show"]) if show and not keep else ""
 
     def work(rows):
         row = rows[_find(rows, id)]
@@ -334,7 +337,7 @@ def relink(conn, id):
     """닫힌 링크의 포트를 지금 뜬 프로그램으로 다시 등록한다 → 고친 행. 같은 등록을 쓰던 다른 링크도 함께 옮긴다."""
     rows = load(conn)
     old = dict(rows[_find(rows, id)])
-    key = _register(conn, old["name"], old["url"])
+    key = _register(conn, old["name"], old["url"], old["show"])
 
     def work(rows):
         row = rows[_find(rows, id)]

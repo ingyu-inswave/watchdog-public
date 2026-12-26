@@ -38,7 +38,7 @@ def manifest_path():
 class Manifest(NamedTuple):
     built: float
     slots: tuple           # 슬롯 dict(D1)
-    over: tuple            # 안 본 곳(`cap`·`no-base`)
+    over: tuple            # 안 본 곳(`cap`·`no-base`·`link`)
     pending: tuple         # 아직 못 모은 곳 `{kind, label}`
     retired: tuple         # 목록에서 빠진 슬롯 `{slot, at}`
     files: dict            # {슬롯 이름: {경로: 파일 dict}}

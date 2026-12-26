@@ -456,6 +456,11 @@ def _text(flat, key, limit=None):
 
 # ── 무거운 시험 한 줄(이슈 #20701) — 원장 행을 `heavyline` 에 물어 차례를 준다 ─────────────────
 
+def _seen_from(board, home):
+    """작업자 PC `home` 에서 본 등록부 — `home` 이 `local` 이고, 거기서 ssh 로 갈 길이 없는 관제소 PC 는 빠진다."""
+    return [{**p, "ssh": "local"} if p["name"] == home else p for p in board if p.get("ssh") != "local"]
+
+
 def line_rows(runs, board, now, *, hot_wait, join=False):
     """`live_runs` 행 → `heavyline` 행. 도는 행은 모두 든다(옛 방식도 PC 를 쥔다). 기다리는 행은 줄에 선 것(`line` 이 있는 것)만 —
     옛 방식의 기다림은 아무도 막지 않는다. 앞 호출에 매인 행(`rides`)도 빠진다 — PC 를 쓰지 않으니 줄에 선 것이 아니다. `hot_wait` 은 초.
@@ -470,9 +475,15 @@ def line_rows(runs, board, now, *, hot_wait, join=False):
         row = {"id": r["id"], "cls": r["caller"], "repo": r["repo"], "kind": r["kind"], "came": r["came"],
                "bump": r.get("bump") or 0, "pc": pc, "called": r["called"], "running": running, "can": (), "same": r["same"] if join else ""}
         if not running:
-            ask = json.loads(r["line"])
-            row["can"] = heavyline.eligible(row, board, now, tower=ask["tower"], remote=ask["remote"], skip=ask["skip"],
-                                            hot_wait=hot_wait)
+            ask, home = json.loads(r["line"]), ""
+            if r["caller"] == "merge":              # 머지 워커는 저장소의 집에서 돈다 — 「이 머신」이 거기다(이슈 #20676)
+                home = (config.MERGE_REPOS.get(r["repo"]) or {}).get("home") or ""
+            import mergehome            # 함수 안 — 집이 있는 머지 행에서만 쓴다
+            if why := home and mergehome.halted(r["repo"], home):
+                row["away"] = why       # 집에서 못 도는 머지는 PC 를 안 부른다. 자리와 온 때는 그대로라 풀리면 제 차례다
+            else:
+                row["can"] = heavyline.eligible(row, _seen_from(board, home) if home else board, now, tower=ask["tower"],
+                                                remote=ask["remote"], skip=ask["skip"], hot_wait=hot_wait)
         out.append(row)
     return out
 
@@ -753,7 +764,7 @@ def _api_full_ask(flat, session, now):
 
 def handle_api(action, form, session, *, now):
     """`POST /api/pcs/<동작>` → `(코드, 사전)`. `list`(`root` 를 주면 그 저장소 키도, `goes=1` 이면 저장소마다 갈 일도 — `pcgoes.look`, `merge_soon` 은 머지 몫으로 비워 둘 때인가, `batch_wait` 는 배치가 자리를 기다리는 초, 실행마다 `yields` 는 머지 게이트에 비켜 줄 실행인가) · `off`(`name`·`for`) · `on`(`name`) ·
-    `run-begin`(`repo`|`root`·`kind`·`caller`·`label`·`sha`·`issue`·`same`) · `run-update`(`id`·고칠 칸) · `run-fix`(`id` — 이제 코드를 읽는다, 답의 `riders` 는 맨 수, `run_fix`) · `full-ask`(`root`·`why`·`issue`, 답은 `_api_full_ask`) · `run-turn`(`id`·`tower`·`remote`·
+    `home`(`repo`·`pc` — 저장소의 집을 보거나 바꾼다, `repohome`) · `run-begin`(`repo`|`root`·`kind`·`caller`·`label`·`sha`·`issue`·`same`) · `run-update`(`id`·고칠 칸) · `run-fix`(`id` — 이제 코드를 읽는다, 답의 `riders` 는 맨 수, `run_fix`) · `full-ask`(`root`·`why`·`issue`, 답은 `_api_full_ask`) · `run-turn`(`id`·`tower`·`remote`·
     `skip`·`unread` — 한 줄의 차례, `run_turn`. 줄이 꺼졌으면 `off` 가 참이고 부른 쪽은 옛 방식으로 돈다). `list` 의 `line` 은 한 줄이 켜졌나(설정 `line.on`). 거절 400·없는 이름·행 404·모르는 동작 404.
 
     빼 둔 이를 남기는 `by` 는 `cli:<세션>` 이다(세션 머리가 비면 `cli`)."""
@@ -797,6 +808,9 @@ def handle_api(action, form, session, *, now):
             return 400, {"error": str(e)}
         except (TypeError, ValueError):
             return 400, {"error": "칸 값이 맞지 않는다"}
+    if action == "home":
+        import repohome
+        return repohome.handle_api(_flat(form))
     if action not in ("off", "on"):
         return 404, {"error": f"모르는 동작: {action}"}
     code, res = _dispatch(action, form, f"cli:{session}" if session else "cli", now)
@@ -1781,7 +1795,7 @@ def check_report(row, reply, probe, *, key_path, pub_key, wd_dir, console_url):
                else "PC 쪽 프로그램이 없거나 답이 틀리다 — 아래를 사람이 한 번 한다")
             lines += [f"  $ ssh {target} 'mkdir -p {_AGENT_DIR}'", _scp_line(target, wd_dir),
                       "  PC 의 ~/.ssh/authorized_keys 에 이 한 줄을 넣는다:",
-                      f'  command="python3 {_AGENT_DIR}/pcagent.py",restrict {pub_key}']
+                      f'  command="python3 {_AGENT_DIR}/pcagent.py",restrict,port-forwarding,permitlisten="127.0.0.1:1" {pub_key}']
             return lines, False
         ok("ssh 가 닿는다")
     s = normalize(reply.data)

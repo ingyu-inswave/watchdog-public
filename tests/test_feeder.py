@@ -2500,3 +2500,135 @@ def test_wip_clears_what_dead_snapshots_left(repo, tmp_path, monkeypatch):
     monkeypatch.setattr(w, "turn", lambda: seen.append("뜸") or setattr(w, "stopping", True) or 1.0)
     w._run()
     assert seen == ["걷음", "뜸"]
+
+
+# ── 저장소의 지문과 워크트리 목록(이슈 #20676 판 5) ─────────────────────────
+
+@pytest.fixture
+def trees(repo, monkeypatch):
+    """저장소 하나를 아는 `Trees`. `git` 은 부른 git 의 일들이다."""
+    import gather
+    clock, asked, real = Clock(), [], gather._git
+    monkeypatch.setattr(gather, "rows", lambda: {"edge": gather.Repo(str(repo), "main", "", True), "off": gather.Repo(str(repo), "", "", False),
+                                                 "none": gather.Repo(str(repo / "nowhere"), "", "", True)})
+    monkeypatch.setattr(gather, "_git", lambda top, *a, **kw: asked.append(a[0]) or real(top, *a, **kw))
+    monkeypatch.setattr(feeder, "RACY_SEC", 0)
+    t = feeder.Trees(PC, clock=clock)
+    t.at, t.asked = clock, asked
+    return t
+
+
+def said(t):
+    t.at.t += feeder.TREES_SEC
+    t.turn()
+    out = t.take()
+    return out and json.loads(out)
+
+
+def test_trees_tells_the_worktrees_as_git_and_codeopen_say_them(repo, trees):
+    import codeopen
+    for name in ("i1", "따옴표 '\"와 빈칸", "a\\b"):
+        git(repo, "worktree", "add", "-q", "-b", f"b{len(name)}", str(repo.parent / name))
+    git(repo, "worktree", "add", "-q", "--detach", str(repo.parent / "떨어짐"))
+    got = said(trees)
+    assert set(got["repos"]) == {"edge"} and got["lost"] == {}
+    rows = got["repos"]["edge"]["trees"]
+    assert [(r["path"], r["branch"]) for r in rows] == codeopen._porcelain(str(repo)) and len(rows) == 5
+    head = git(repo, "rev-parse", "HEAD").strip()
+    assert {r["head"] for r in rows} == {head} and [r["main"] for r in rows] == [True] + [False] * 4
+    assert {r["ts"] for r in rows} == {int(git(repo, "log", "-1", "--format=%ct"))}
+
+
+def test_trees_calls_git_only_after_something_moved(repo, trees):
+    wt = add_wt(repo, "wt-1")
+    first = said(trees)["repos"]["edge"]
+    trees.asked.clear()
+    for _ in range(5):
+        assert said(trees) is None
+    assert trees.asked == []
+    moves = [lambda: git(wt, "commit", "-q", "--allow-empty", "-m", "하나"), lambda: git(repo, "pack-refs", "--all"),
+             lambda: git(wt, "commit", "-q", "--allow-empty", "-m", "둘"),
+             lambda: git(repo, "branch", "깊은/이름/하나"), lambda: git(repo, "update-ref", "refs/handoff/i1", "HEAD"),
+             lambda: git(repo, "update-ref", f"refs/wip/{PC}/x", "HEAD"), lambda: git(repo, "update-ref", "refs/remotes/origin/main", "HEAD"),
+             lambda: git(repo, "worktree", "add", "-q", str(repo.parent / "뒤에"), "깊은/이름/하나"),     # ref 는 그대로이고 워크트리만 섰다
+             lambda: git(wt, "checkout", "-q", "--detach"), lambda: git(repo, "branch", "-D", "wt-1")]
+    seen = {first["tips"]}
+    for n, move in enumerate(moves):
+        trees.asked.clear()
+        move()
+        got = said(trees)
+        assert trees.asked, n
+        if n != 1:                                          # 묶기는 값을 안 바꾼다
+            assert got["repos"]["edge"]["tips"] not in seen, n
+            seen.add(got["repos"]["edge"]["tips"])
+        else:
+            assert got is None
+    trees.asked.clear()
+    trees.at.t += feeder.TREES_FULL_SEC
+    assert said(trees) is None and trees.asked              # 놓친 것이 있어도 1분이면 본다
+
+
+def test_trees_reads_again_what_moved_just_now(repo, trees, monkeypatch):
+    monkeypatch.setattr(feeder, "RACY_SEC", 3600)
+    said(trees)
+    trees.asked.clear()
+    assert said(trees) is None and trees.asked
+
+
+def test_trees_keeps_the_last_list_when_git_fails_and_says_why_when_there_was_none(repo, trees, monkeypatch):
+    import gather
+    good, ok = gather._git, [False]
+
+    def flaky(top, *a, **kw):
+        if ok[0]:
+            return good(top, *a, **kw)
+        trees.asked.append(a[0])
+        raise gather.Failed("git 이 졌다")
+    monkeypatch.setattr(gather, "_git", flaky)
+    got = said(trees)
+    assert got["repos"] == {} and got["lost"] == {"edge": "git 이 졌다"}
+    trees.asked.clear()
+    assert said(trees) is None and not trees.asked          # 진 git 을 2초마다 부르지 않는다
+    ok[0] = True
+    trees.at.t += feeder.TREES_BAD_SEC
+    got = said(trees)
+    assert got["lost"] == {} and len(got["repos"]["edge"]["trees"]) == 1
+    ok[0] = False
+    git(repo, "branch", "새것")
+    assert said(trees) is None
+    monkeypatch.setattr(gather, "rows", lambda: (_ for _ in ()).throw(gather.Failed("사본이 없다")))
+    trees.at.t += feeder.PLACES_SEC
+    assert said(trees) is None
+    ok[0] = True
+    trees.at.t += feeder.TREES_BAD_SEC
+    assert said(trees)["repos"]["edge"]["tips"] != got["repos"]["edge"]["tips"]
+
+
+def test_trees_reach_the_mirror_and_go_again_after_a_refusal(tmp_path, monkeypatch, repo, trees):
+    monkeypatch.setenv("WATCHDOG_HOME", str(tmp_path / "wd"))
+    (tmp_path / "wd").mkdir()
+    heard, sent = [], []
+
+    class Out:
+        def send(self, head, data):
+            sent.append(head)
+            sink.take(head, data)
+
+        def room(self):
+            return True
+    sink = feeder.mirror.Sink(PC, heard.append)
+    f = feeder.Feeder(PC, Out(), trees=trees)
+    trees.turn()
+    place = os.path.join(feeder.mirror.root(), PC, feeder.mirror.TREES)
+    with monkeypatch.context() as m:
+        m.setattr(os, "pwrite", lambda *a: (_ for _ in ()).throw(OSError(28, "꽉 찼다")))
+        assert f._first(0) and heard[-1]["why"] and not os.path.exists(place)
+    f.hear(heard.pop(), 0)
+    assert not f._first(0)
+    trees.at.t += feeder.PAUSE_SEC
+    assert f._first(0) and feeder.mirror.read_json(place)["repos"]["edge"]["trees"][0]["path"] == str(repo)
+    assert not f._first(0) and [h["f"] for h in sent] == ["trees.json"] * 2
+
+
+def test_no_trees_for_the_hub_itself():
+    assert feeder._trees_for("w1", True) is None and isinstance(feeder._trees_for("w1", False), feeder.Trees)

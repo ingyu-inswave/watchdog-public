@@ -1665,7 +1665,7 @@ def as_written(inner):
 _URL_RE = re.compile(r"https?://[^\s<>\"'()「」`가-힣ㄱ-ㆎ]*[^\s<>\"'()「」`가-힣ㄱ-ㆎ.,;:]")
 
 
-def esc_links(v, path_href=None):
+def esc_links(v, path_href=None, url_href=None):
     """`esc` 한 글에서 `https?://` 주소만 새 창 링크로 감싼다. 스킴은 둘뿐이라 `javascript:` 는 글자로 남는다.
 
     원문에서 주소를 찾고 조각마다 `esc` 를 씌운다 — 이스케이프된 글에서 찾으면 `&quot;` 의 `;` 가 주소 끝에 붙는다.
@@ -1673,16 +1673,28 @@ def esc_links(v, path_href=None):
 
     `path_href`(이슈 #1638)를 주면 주소 밖 조각에서 파일 경로 후보(`_PATH_RE`)도 찾아 `path_href(경로, 줄)` 에
     묻는다 — 주소(접두까지 붙은 콘솔 안 주소)를 돌려주면 원문 그대로를 새 창 링크로, None 이면 글자로 둔다. 이 모듈은
-    경로가 실재하는지 모른다(순수 계층) — 판정은 `textlinks` 몫이다. 안 주면 출력이 종전과 글자 하나까지 같다."""
+    경로가 실재하는지 모른다(순수 계층) — 판정은 `textlinks` 몫이다. 안 주면 출력이 종전과 글자 하나까지 같다.
+
+    `url_href`(이슈 #20676)도 같은 꼴로 주소마다 묻는다 — 받은 주소를 그대로 돌려주면 지금 링크, 다른 주소면 그리로 가는 링크, None 이면 글자다."""
     t = "" if v is None else str(v)
     out, at = [], 0
     for m in _URL_RE.finditer(t):
         out.append(_esc_paths(t[at:m.start()], path_href))
-        abs_url = esc(m.group(0))   # 늘 `https?://` 절대 주소라 접두(`base()`)를 안 붙인다
-        out.append(f'<a href="{abs_url}" target="_blank" rel="noopener">{abs_url}</a>')
+        out.append(_esc_url(m.group(0), url_href))
         at = m.end()
     out.append(_esc_paths(t[at:], path_href))
     return "".join(out)
+
+
+def _esc_url(url, url_href):
+    href, abs_url = url if url_href is None else url_href(url), esc(url)   # 늘 `https?://` 절대 주소라 접두(`base()`)를 안 붙인다
+    if href == url:
+        return f'<a href="{abs_url}" target="_blank" rel="noopener">{abs_url}</a>'
+    said = as_written(abs_url)      # 다른 PC 의 주소다 — 응답 바꾸기가 관제소의 같은 포트로 읽지 않게 한다
+    if href is None:
+        return said
+    path_url = esc(href)            # `url_href` 가 접두까지 붙여 돌려준 콘솔 안 주소다
+    return f'<a href="{path_url}" target="_blank" rel="noopener">{said}</a>'
 
 
 # 글 속 파일 경로 후보(이슈 #1638) — 절대(`/a/b…`)·`~/…`·「/」 를 품은 상대(`webapp-manager/src/X.java`). 앞이 경로
@@ -1751,7 +1763,7 @@ def _esc_paths(t, path_href):
 _TAG_SPLIT_RE = re.compile(r"(<[^>]*>)")
 
 
-def link_html(escaped_html, path_href=None):
+def link_html(escaped_html, path_href=None, url_href=None):
     """**이미 이스케이프된 HTML** 의 태그 사이 글 조각에서 주소와(`path_href` 가 있으면) 경로를 새 창 링크로(이슈 #1638).
 
     `<a …>…</a>` 안(`_ANCHOR_SPLIT_RE`)과 태그 속성은 건드리지 않는다 — 겹친 앵커가 안 생기고 `title=` 의 글이 링크가
@@ -1766,7 +1778,7 @@ def link_html(escaped_html, path_href=None):
             if j % 2 or not ("://" in bit or (path_href is not None and ("/" in bit or ":" in bit))):
                 out.append(bit)
             else:
-                out.append(esc_links(html.unescape(bit), path_href))
+                out.append(esc_links(html.unescape(bit), path_href, url_href))
     return "".join(out)
 
 

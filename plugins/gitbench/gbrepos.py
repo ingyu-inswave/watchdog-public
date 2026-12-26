@@ -8,8 +8,8 @@ import os
 import re
 from collections import namedtuple
 
-# kind: "r" 등록 · "w" 작업 폴더. base: 등록 저장소의 기준 브랜치(작업 폴더는 "").
-Repo = namedtuple("Repo", "key name kind path base")
+# kind: "r" 등록 · "w" 작업 폴더. base: 등록 저장소의 기준 브랜치(작업 폴더는 ""). pc: 이 PC 의 것이면 빈 글 — 두 PC 의 같은 경로는 다른 폴더다.
+Repo = namedtuple("Repo", "key name kind path base pc", defaults=("",))
 
 _NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
 
@@ -90,13 +90,14 @@ def find(key: str, merge_repos: dict, roots: list[str]) -> Repo | None:
 
 
 def configured() -> tuple[dict, list[str]]:
-    """실제 설정 — `config.MERGE_REPOS` 를 `{키: {"path", "base"}}` 로, 사이트 설정의 roots 를 `~` 펴서."""
+    """실제 설정 — `config.MERGE_REPOS` 를 `{키: {"path", "base"}}` 로, 사이트 설정의 roots 를. 둘 다 `~` 를 편다."""
     import config
     import sitecfg
     merge = {}
     for k, spec in config.MERGE_REPOS.items():
         spec = spec or {}
-        merge[k] = {"path": spec.get("path"), "base": spec.get("base", "")}
+        path = spec.get("path")
+        merge[k] = {"path": os.path.expanduser(path) if isinstance(path, str) else path, "base": spec.get("base", "")}
     roots = sitecfg.section("gitbench").get("roots", [])
     if not isinstance(roots, list):
         roots = []

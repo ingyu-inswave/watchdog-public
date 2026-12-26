@@ -807,6 +807,15 @@ def test_못_적으면_작업자에게_까닭과_지금_크기를_말한다(monk
     assert w.read(T) == b"abcd" and os.listdir(w.path("projects", "-home-x")) == ["s1.jsonl"]
 
 
+def test_trees_는_폴더_없이_바로_선다():
+    w = Worker()
+    w.put("trees.json", b'{"repos":')
+    w.put("trees.json", b'{"repos": {}}')
+    assert w.read("trees.json") == b'{"repos": {}}' and w.said == []
+    w.put("live.json", b"{}")                       # 그 이름 하나뿐이다
+    assert w.said[0]["why"] and not os.path.exists(w.path("live.json"))
+
+
 @pytest.mark.parametrize("f", ["jobs/b/state.json", "statusline/s.json", "facts/s.json", "code-inbox/where/s.json"])
 def test_add_는_projects_와_tasks_만_받는다(f):
     w = Worker()

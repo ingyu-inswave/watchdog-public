@@ -2386,8 +2386,8 @@ def test_process_merge_timeout_during_post_merge_hook_is_recorded_as_merged(
     진짜 `sleep` 훅 + 진짜 짧은 타임아웃으로 그 상태를 짓는다."""
     monkeypatch.setattr(merge_worker, "run_gate",
                         lambda spec, b, base, _rid=None, _msg=None: (True, "게이트 초록"))
-    monkeypatch.setattr(merge_worker, "GIT_TIMEOUT_SEC", 2)
-    _slow_hook(repo, "post-merge")
+    monkeypatch.setattr(merge_worker, "GIT_TIMEOUT_SEC", 6)      # 2초면 바쁜 기계에서 커밋을 쓰기도 전에 끊긴다
+    _slow_hook(repo, "post-merge", 20)
     repairs = []
     monkeypatch.setattr(merge_worker, "launch_repair",
                         lambda row, verdict, detail: repairs.append(verdict))

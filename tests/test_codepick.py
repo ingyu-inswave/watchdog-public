@@ -5,6 +5,7 @@
 ③ 바로가기 글자는 화면 글자와 한 표처럼 겹침 검사를 받고, 팔레트(screens())에는 안 섞인다.
 """
 import copy
+import json
 import os
 import subprocess
 import sys
@@ -17,8 +18,10 @@ from helpers import LiveConsole  # noqa: E402
 import codepick  # noqa: E402
 import config  # noqa: E402
 import hotkeys  # noqa: E402
+import mirror  # noqa: E402
 import plugin_registry  # noqa: E402
 import ui  # noqa: E402
+import wtread  # noqa: E402
 
 # code-server 링크를 재는 파일 — 사이트 설정 없는 스위트(이슈 #1050)에서 주소를 세운다.
 pytestmark = pytest.mark.usefixtures("code_server_base")
@@ -115,6 +118,27 @@ def test_render_tabs_numbers_and_urls(repo, tmp_path, monkeypatch):
     assert f'href="https://h:8443/?folder={str(repo).replace("/", "%2F")}"' in html
     assert '<span class="pknum">5</span>' in html             # 다섯 줄 — 1~5 번호
     assert ui.CODEPICK_JS in html
+
+
+def test_a_branch_of_another_pc_gets_no_code_server_link(repo, tmp_path, monkeypatch):
+    """code-server 는 이 PC 의 폴더만 연다. 다른 PC 의 워크트리는 관제소의 저장소에 브랜치가 와 있고 목록에 있어도, 같은 이름의 폴더가 이 PC 에
+    있어도 줄이 안 는다."""
+    monkeypatch.setattr(config, "MERGE_REPOS", {"proj": {"path": str(repo), "base": "main", "label": "proj"}})
+    monkeypatch.setattr(config, "CODE_OPEN_REPOS", (str(repo),))
+    alone = codepick.render([str(repo)])
+    _git(repo, "update-ref", "refs/pc/w1/heads/faraway", "main")
+    _git(repo, "update-ref", "refs/heads/faraway", "main")
+    here = tmp_path / "faraway"
+    here.mkdir()
+    rows = [{"path": str(p), "branch": b, "head": "", "main": m, "ts": 1}
+            for p, b, m in ((repo, "main", True), (here, "faraway", False), (repo / ".worktrees" / "busy", "faraway2", False))]
+    d = tmp_path / "mirror" / "w1"
+    d.mkdir(parents=True)
+    (d / "trees.json").write_text(json.dumps({"at": 1, "repos": {"proj": {"tips": "x", "trees": rows}}}))
+    monkeypatch.setenv(mirror.ROOT_ENV, str(tmp_path / "mirror"))
+    assert {"w1:faraway", "w1:busy"} <= set(wtread.far_trees().trees)
+    html = codepick.render([str(repo)])
+    assert html == alone and "faraway" not in html and "w1:" not in html
 
 
 def test_render_numbers_only_first_nine(tmp_path, monkeypatch):

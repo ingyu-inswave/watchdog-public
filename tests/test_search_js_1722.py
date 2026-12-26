@@ -192,6 +192,16 @@ def test_skip_head_with_only_worktree_skips():
     assert got == {"title": "안 본 워크트리 2곳", "sub": "커밋 안 된 파일 400개 넘음 1 · 아직 모으지 못함 1"}
 
 
+def test_a_worktree_that_left_files_out_says_which_and_why():
+    ch = _over(n_cap=0, n_nobase=0, wt=1)
+    ch["note"]["over"].append({"kind": "worktree", "label": "w1:i7", "dir": "w1:i7", "ref": None, "pc": "w1", "changed": 2, "reason": "link"})
+    head, rows = _node(_INFO + """console.log(JSON.stringify([S.skipHead(info(D)), S.skipRows(info(D), 'X', null)]));""", ch)
+    assert head["sub"] == "커밋 안 된 파일 400개 넘음 1 · 심링크 폴더 아래라 일부를 안 모음 1"
+    assert [(r["title"], r["sub"], r["href"]) for r in rows] == [
+        ("wt-x 미커밋", "커밋 안 된 파일 401개 · 워크트리 화면에서 보기", "/live/wt-x"),
+        ("w1:i7 미커밋", "관제소 PC 에서 심링크인 폴더 아래의 새 파일 2개는 안 모았다 · 워크트리 화면에서 보기", "/live/w1%3Ai7")]
+
+
 def test_branch_zero_copy():
     got = _node(_INFO + """
       var i = info(D[0]);

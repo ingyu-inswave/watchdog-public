@@ -8,7 +8,7 @@
 머지 큐의 락을 쥐지 않는다. 도는 동안에도 머지와 배포는 계속되고, 재고 발행하는 것은 시작할 때 읽은 sha 다.
 
 종료코드: 0 초록이거나 할 일이 없다(잇달아 못 잰 첫째와 둘째도), 1 main 이나 발행본의 시험이 빨강, 2 세 번 넘게 잇달아 못 쟀거나 선언에
-`gate.all`·`gate.rerun` 이 없다, 3 초록인데 발행이 멈췄다. 배치는 0 이 아니면 그때마다 사람에게 알린다.
+`gate.all`·`gate.rerun` 이 없거나 저장소의 집이 다른 PC 다, 3 초록인데 발행이 멈췄다. 배치는 0 이 아니면 그때마다 사람에게 알린다.
 
 기록은 `mainfix.update` 로만 고친다: `last`(잰 커밋 `sha`, `verdict`, 진 시험, 탓, 아직 못 연 수리 이슈 `todo`, 발행 `publish`), `green`(마지막
 초록 커밋), `published`(마지막으로 발행한 커밋), `unsure`(잇달아 못 잰 수), `fix` 와 `seen`(`mainfix` 의 칸).
@@ -665,8 +665,28 @@ def _first(tests):
     return tests[0][:120] + (f" 외 {len(tests) - 1}건" if len(tests) > 1 else "")
 
 
+def _elsewhere(repo):
+    """저장소의 집이 다른 PC 라 여기서 못 재는 까닭, 재도 되면 빈 글(이슈 #20676). 여기의 기준 브랜치는 받아 둔 사본이고 발행도 집의 몫이다."""
+    import config
+    import farside
+    import mergehome
+    top = os.path.realpath(repo)
+    for key, spec in config.MERGE_REPOS.items():
+        if spec.get("path") and os.path.realpath(spec["path"]) == top:
+            try:
+                pc = mergehome.where(key)
+            except farside.Trouble as e:
+                return f"재지 않았다 — {e.why}"
+            if pc is not None:
+                return f"재지 않았다 — {key} 의 집이 {pc or mergehome.HUB_WORD} 다. 거기서 재는 길은 아직 없다"
+    return ""
+
+
 def run(repo, state_path, *, publish=True, fix=True):
     """전체 시험 한 차례 → 종료코드(머리말)."""
+    if why := _elsewhere(repo):
+        print(f"[main-check] {why}", flush=True)
+        return 2
     called = Called(os.environ)
     try:
         return _run(os.path.realpath(repo), os.path.abspath(state_path), called, publish=publish, fix=fix)

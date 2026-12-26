@@ -268,16 +268,22 @@ def _live(conn):
     import livediff
     branch = {r["path"]: r["branch"] for r in codeopen.worktree_rows({p: p for p in config.CODE_OPEN_REPOS})}
     out = []
-    for wt in livediff.worktrees().values():
-        br = branch.get(wt.path) or ""
+    for wt in (*livediff.worktrees().values(), *_live_far()):
+        br = wt.branch if wt.pc else branch.get(wt.path) or ""
         out.append(Entry(wt.slug, wt.slug, f"관전 · {br or 'detached'}",
                          (norm(wt.slug), norm(br), norm(os.path.basename(wt.repo.rstrip("/"))), "", "")))
     return out
 
 
+def _live_far():
+    """다른 PC 의 워크트리(이슈 #20676) — 그 PC 가 올린 목록에서 읽고 묻지 않는다."""
+    import wtread
+    return wtread.far_trees().trees.values()
+
+
 def _live_version(conn):
-    """저장소마다 `.git/worktrees` 의 mtime — 워크트리가 생기거나 지워지면 바뀐다(프로세스를 안 띄운다). 없으면 None."""
-    out = []
+    """저장소마다 `.git/worktrees` 의 mtime — 워크트리가 생기거나 지워지면 바뀐다(프로세스를 안 띄운다). 없으면 None. 다른 PC 의 것은 이름과 브랜치다."""
+    out = [(wt.slug, wt.branch) for wt in _live_far()]
     for repo in config.CODE_OPEN_REPOS:
         try:
             out.append((repo, os.stat(os.path.join(repo, ".git", "worktrees")).st_mtime_ns))
@@ -288,7 +294,7 @@ def _live_version(conn):
 
 def _live_count(conn):
     import livediff
-    return len(livediff.worktrees())
+    return len(livediff.worktrees()) + len(_live_far())
 
 
 register(Source("todos", "search.find.todos", "할 일", "/todos", "할 일",

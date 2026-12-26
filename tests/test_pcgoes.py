@@ -293,6 +293,21 @@ def test_repo_rows_tell_unread_from_undeclared(monkeypatch):
     rows = {r["key"]: r for r in pcgoes.repo_rows()}
     assert set(rows) >= {"one", "two"} and "off" not in rows and rows["one"]["name"] == "하나" and rows["one"]["why"] == ""
     assert rows["two"]["why"] == "아직 읽지 않았다" and rows["two"]["kinds"] == {}
+    monkeypatch.setattr(config, "merge_repo", lambda k: {"home": "w1", "remote": {"client": config.PCRUN_CLIENT, "args": ["u", "-x"]},
+                                                         "pcrun": {"kinds": {"u": SPEC}}})
+    one = next(r for r in pcgoes.repo_rows() if r["key"] == "one")
+    assert (one["home"], one["gate_kind"]) == ("w1", "u")
+
+
+def test_the_merge_gate_of_a_repository_that_lives_on_a_worker():
+    """집이 작업자인 저장소의 머지는 거기서 게이트를 고른다(`pcs._seen_from`) — 「관제소로 간다, 집은 씨앗이 없다」만 말하면 거짓이다."""
+    board = [pc("t", ssh="local"), pc("a")]
+    repos_ = [{**repo("one", unit={}, lint={}), "home": "a", "gate": True, "gate_kind": "unit"}]
+    v = look(board, repos_, checks={"a": ck("me@a.example", seeds={"one": "none"})})
+    unit, lint = kind(v), kind(v, 0, 1)
+    assert "머지 게이트는 a 에서 고른다 — 관제소 PC 로는 안 간다" in pcgoes.to_text(unit) and "머지 게이트" not in pcgoes.to_text(lint)
+    why = {n["why"].endswith("(머지 게이트는 이 PC 에서 바로 돈다)") for n in unit["no"] if n["pc"] == "a"}
+    assert why == {True} and not lint["no"][0]["why"].endswith(")"), (unit, lint)
 
 
 def test_goes_of_is_none_without_another_pc_or_on_failure(monkeypatch):

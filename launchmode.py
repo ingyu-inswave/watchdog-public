@@ -146,18 +146,30 @@ def _numbers(conn, iid):
 
 
 def open_merge_ok(conn, iid):
-    """착지하지 않은 머지 승인 — 저장소·브랜치마다 가장 최근 것 하나. 승인한 뒤에 그 브랜치가 착지했으면(`merge_request` 의
+    """착지하지 않은 머지 승인 — 저장소·브랜치·그 브랜치가 있는 PC(`_ok_pc`)마다 가장 최근 것 하나. 승인한 뒤에 그 브랜치가 착지했으면(`merge_request` 의
     merged 행이 승인 `at` 과 같거나 늦다) 다 쓴 승인이라, 같은 이름을 다시 올리면 새로 묻는다. 착지 전 실패는 승인을 닫지 않는다."""
     rows = conn.execute("SELECT * FROM launch_ok WHERE issue_id=? AND kind='merge' ORDER BY id", (iid,)).fetchall()
-    return list({(r["repo"], r["branch"]): r for r in rows if not _spent(conn, r)}.values())
+    return list({(r["repo"], r["branch"], _ok_pc(conn, r)): r for r in rows if not _spent(conn, r)}.values())
+
+
+def _ok_pc(conn, ok):
+    """그 승인이 본 브랜치가 있는 PC, 관제소 PC 면 ''(이슈 #20676). 이름이 같아도 PC 가 다르면 사람이 안 본 브랜치라 승인도 따로다. 카드의
+    행(`launch_ask`)이 든다."""
+    r = conn.execute("SELECT pc FROM launch_ask WHERE did=?", (ok["did"],)).fetchone()
+    return r["pc"] if r else ""
+
+
+def _of(pc):
+    """글에서 브랜치 앞에 붙일 말 — 다른 PC 의 것이면 「<PC> 의 」."""
+    return f"{pc} 의 " if pc else ""
 
 
 def _spent(conn, ok):
-    """다 쓴 머지 승인인가 — 승인한 뒤에 그 브랜치가 착지했다."""
+    """다 쓴 머지 승인인가 — 승인한 뒤에 그 PC 의 그 브랜치가 착지했다."""
     ids = _numbers(conn, ok["issue_id"])
     return conn.execute(
-        f"SELECT 1 FROM merge_request WHERE issue_id IN ({','.join('?' * len(ids))}) AND repo=? AND branch=?"
-        " AND state='merged' AND updated>=? LIMIT 1", (*ids, ok["repo"], ok["branch"], ok["at"])).fetchone() is not None
+        f"SELECT 1 FROM merge_request WHERE issue_id IN ({','.join('?' * len(ids))}) AND repo=? AND branch=? AND pc=?"
+        " AND state='merged' AND updated>=? LIMIT 1", (*ids, ok["repo"], ok["branch"], _ok_pc(conn, ok), ok["at"])).fetchone() is not None
 
 
 # ── 승인을 묻고 적는다 ────────────────────────────────────────────────
@@ -177,9 +189,9 @@ def _current(conn, did):
     return r["new_id"] if r and r["new_id"] is not None else did
 
 
-def card_text(conn, text, kind, repo, branch):
+def card_text(conn, text, kind, repo, branch, pc=""):
     """머지 승인 카드의 글에 「합칠 것」 줄을, 띄우기 승인 카드에 「띄울 것」 줄을 넣는다(설계 승인이면 그대로). 승인이 적히는 것을
-    관제소가 적는 줄이라 세션이 쓴 배경과 어긋나면 사람이 알아본다."""
+    관제소가 적는 줄이라 세션이 쓴 배경과 어긋나면 사람이 알아본다. 다른 PC 의 브랜치면 그 PC 의 이름(`pc`)도 적는다."""
     if not branch:
         return text
     import decisions  # 함수 안 — decisions 가 이 모듈을 함수 안에서 부른다
@@ -187,21 +199,21 @@ def card_text(conn, text, kind, repo, branch):
         rows = [(n, tracker.get(conn, n)) for n in launch_numbers(branch)]
         return decisions.with_launch_targets(text, [(n, r["title"] if r else "") for n, r in rows])
     label = (config.merge_repo(repo) or {}).get("label") or repo
-    return decisions.with_merge_target(text, label, branch)
+    return decisions.with_merge_target(text, label, branch, pc)
 
 
-def ask(conn, iid, text, *, kind, repo="", branch=""):
+def ask(conn, iid, text, *, kind, repo="", branch="", pc=""):
     """승인 카드 `text`(`decisions.compose_approve`)를 로그와 결정으로 남기고 무엇을 묻나를 `launch_ask` 에 적는다 → 결정 번호.
-    글 검사와 저장소·브랜치 확인은 부르는 쪽(`issues.handle_approve_ask`) 몫이다. 보기는 둘뿐이라 「현 상태 유지」를 안 붙인다.
+    글 검사와 저장소·브랜치 확인은 부르는 쪽(`issues.handle_approve_ask`) 몫이다. `pc` 는 그 브랜치가 있는 다른 PC 다(이슈 #20676). 보기는 둘뿐이라 「현 상태 유지」를 안 붙인다.
     커밋한다."""
-    text = card_text(conn, text, kind, repo, branch)
+    text = card_text(conn, text, kind, repo, branch, pc)
     lid = tracker.add_log(conn, iid, text, src_mid=tracker.src_mid_now())
     d = tracker.parse_decision(text)
     did = tracker.add_decision(conn, iid, log_id=lid, title=d["title"], body=d["body"], options=d["options"],
                                default_opt=d["default_opt"], default_note=d["default_note"])
     with conn:
-        conn.execute("INSERT OR REPLACE INTO launch_ask(did, issue_id, kind, repo, branch, at) VALUES(?, ?, ?, ?, ?, ?)",
-                     (did, iid, kind, repo, branch, tracker._now()))
+        conn.execute("INSERT OR REPLACE INTO launch_ask(did, issue_id, kind, repo, branch, at, pc) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                     (did, iid, kind, repo, branch, tracker._now(), pc))
     now = _current(conn, did)             # 만들기와 적기 사이에 동기화가 번호를 바꿨을 수 있다
     if now != did:
         with conn:
@@ -213,7 +225,7 @@ def approve_on_answer(conn, did, opt, by):
     """결정 `did` 에 답이 저장된 바로 뒤, 그 요청 안에서 부른다 → 승인으로 적었으면 True.
 
     승인은 승인 카드의 첫 보기를 사람이 관제소 화면에서 고른 것뿐이다. `answered_by` 는 보지 않는다 — 세션이 `issue-answer` 를
-    플래그 없이 쳐도 `user` 로 남는다. 사람이 첫 보기가 아닌 답을 하면 같은 것(이슈·종류·저장소·브랜치)에 먼저 받은 승인도 거둔다:
+    플래그 없이 쳐도 `user` 로 남는다. 사람이 첫 보기가 아닌 답을 하면 같은 것(이슈·종류·저장소·브랜치·그 PC)에 먼저 받은 승인도 거둔다:
     카드가 「그때까지 아무것도 합치지 않는다」고 말했으니 머지 큐에 선 요청도 내린다(`_pull`). 세션의 답은 승인을 주지도 거두지도
     않고 머지 큐도 안 건드린다. 사람의 승인이 적히지 않거나 거둬지면 이슈 로그에 한 줄을 남긴다. 커밋한다."""
     hand = by == "user" and tracker.by_hand_now()
@@ -233,18 +245,18 @@ def approve_on_answer(conn, did, opt, by):
         return opt == YES
     if opt != YES:
         if hand:
-            where = " FROM launch_ok WHERE issue_id=? AND kind=? AND repo=? AND branch=?"
             with conn:
-                oks = conn.execute("SELECT *" + where, key).fetchall()
-                conn.execute("DELETE" + where, key)
-            _pull(conn, key, oks, addr, "의 답으로")
+                oks = [r for r in conn.execute("SELECT * FROM launch_ok WHERE issue_id=? AND kind=? AND repo=? AND branch=?", key)
+                       if _ok_pc(conn, r) == a["pc"]]
+                conn.executemany("DELETE FROM launch_ok WHERE id=?", [(r["id"],) for r in oks])
+            _pull(conn, key, oks, addr, "의 답으로", a["pc"])
         return False
     if not hand:
         tracker.add_log(conn, a["issue_id"], f"{tag} 결정 {addr} 의 답은 사람이 관제소 화면에서 고른 것이 아니라 승인으로 치지 않았다")
         return False
     with conn:
         conn.execute("INSERT INTO launch_ok(issue_id, kind, repo, branch, did, tip, at) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                     (*key, a["did"], _tip(a["repo"], a["branch"]), tracker._now()))
+                     (*key, a["did"], _tip(a["repo"], a["branch"], a["pc"]), tracker._now()))
     return True
 
 
@@ -259,18 +271,19 @@ def reopened(conn, did, oks):
         if ok["kind"] == "launch":            # 띄우면 행이 지워진다 — 남은 행은 아직 안 쓴 승인이고 머지 큐와 상관없다
             continue
         iid, kind, repo, branch = key = (ok["issue_id"], ok["kind"], ok["repo"], ok["branch"])
-        left = design_ok(conn, iid) if kind == "design" else ok if _spent(conn, ok) else _merge_ok(conn, iid, repo, branch)
+        pc = _ok_pc(conn, ok)
+        left = design_ok(conn, iid) if kind == "design" else ok if _spent(conn, ok) else _merge_ok(conn, iid, repo, branch, pc)
         if left is None:
-            _pull(conn, key, [ok], f"{d['issue_id']}.{d['seq']}" if d else str(did), "의 답을 다시 열어")
+            _pull(conn, key, [ok], f"{d['issue_id']}.{d['seq']}" if d else str(did), "의 답을 다시 열어", pc)
 
 
 _PRESSED = ("사람이 승인", "사람이 재시도")      # 머지 화면의 단추로 막이를 지난 행의 detail(`merge_queue._transition`)
 
 
-def _pull(conn, key, oks, addr, how):
+def _pull(conn, key, oks, addr, how, pc=""):
     """승인 `oks` 를 거둔 뒤 머지 큐를 맞추고 이슈 로그에 한 줄(거둔 것도 내린 것도 없으면 안 남긴다).
 
-    머지 승인이면 그 저장소와 브랜치의 요청을 내린다. 설계 승인이면 그것으로 막이를 지난 요청만이다: 지금도 승인을 받는 방향이고,
+    머지 승인이면 그 저장소와 브랜치(`pc` 의 것)의 요청을 내린다. 설계 승인이면 그것으로 막이를 지난 요청만이다: 지금도 승인을 받는 방향이고,
     승인한 뒤에 등록했거나 단추를 눌렀고, 따로 받은 머지 승인이 없는 것. 나머지는 두고 로그에 이름을 댄다. 쓰기는 사람의 취소와
     같은 조건부 전이라(`tracker.merge_req_cancel`) 워커가 이미 집은 요청은 안 건드린다. 커밋한다."""
     iid, kind, repo, branch = key
@@ -279,12 +292,12 @@ def _pull(conn, key, oks, addr, how):
         f"SELECT * FROM merge_request WHERE issue_id IN ({','.join('?' * len(ids))})"
         f" AND state IN ({','.join('?' * len(tracker.MERGE_OPEN_STATES))}) ORDER BY id", (*ids, *tracker.MERGE_OPEN_STATES)).fetchall()
     if kind == "merge":
-        hit, kept = [r for r in reqs if (r["repo"], r["branch"]) == (repo, branch)], []
+        hit, kept = [r for r in reqs if (r["repo"], r["branch"], r["pc"]) == (repo, branch, pc)], []
     else:
         since = min((o["at"] for o in oks), default=None)
         hit = [r for r in reqs if since and mode not in ("", "do")
                and (r["updated"] if r["detail"] in _PRESSED else r["created"]) >= since
-               and _merge_ok(conn, iid, r["repo"], r["branch"]) is None]
+               and _merge_ok(conn, iid, r["repo"], r["branch"], r["pc"]) is None]
         kept = [r for r in reqs if r not in hit] if oks else []
     out, busy = [], []
     for r in hit:
@@ -296,7 +309,7 @@ def _pull(conn, key, oks, addr, how):
     for head, rows in (("머지 큐에서 내렸다", out), ("이미 합치기 시작해 내리지 못했다", busy),
                        ("이 승인 없이도 합칠 수 있는 요청이라 그대로 간다", kept)):
         if rows:
-            said.append(f"{head}: " + ", ".join(f"큐 {r['id']}({r['repo']} {r['branch']})" for r in rows))
+            said.append(f"{head}: " + ", ".join(f"큐 {r['id']}({r['repo']} {_of(r['pc'])}{r['branch']})" for r in rows))
     if said:
         tracker.add_log(conn, iid, f"{KIND_TAG[kind]} 결정 {addr} {how} " + ". ".join(said))
 
@@ -306,9 +319,9 @@ def _repo_path(repo):
     return os.path.expanduser((spec or {}).get("path") or "")
 
 
-def _tip(repo, branch):
-    """지금 브랜치 끝 sha — 설계 승인이거나 못 재면 ''."""
-    return merge_predict.branch_sha(_repo_path(repo), branch) if branch else ""
+def _tip(repo, branch, pc=""):
+    """지금 브랜치 끝 sha — 설계 승인이거나 못 재면 ''. `pc` 가 있으면 거기서 받아 둔 끝이다(이슈 #20676)."""
+    return merge_predict.branch_state(_repo_path(repo), branch, **({"pc": pc} if pc else {}))[1] if branch else ""
 
 
 def move(conn, old, new, did_map):
@@ -334,8 +347,8 @@ def move(conn, old, new, did_map):
 def carry(conn, did, to_did, kid):
     """열린 결정 `did` 가 후속 이슈 `kid` 의 `to_did` 로 이월됐다 — 승인 카드면 새 카드의 답도 승인으로 서게 잇는다. 커밋한다."""
     with conn:
-        conn.execute("INSERT OR REPLACE INTO launch_ask(did, issue_id, kind, repo, branch, at)"
-                     " SELECT ?, ?, kind, repo, branch, at FROM launch_ask WHERE did=?", (to_did, kid, did))
+        conn.execute("INSERT OR REPLACE INTO launch_ask(did, issue_id, kind, repo, branch, at, pc)"
+                     " SELECT ?, ?, kind, repo, branch, at, pc FROM launch_ask WHERE did=?", (to_did, kid, did))
 
 
 # ── 「위임대기」 이슈의 띄우기 승인(이슈 #20693) ─────────────────────────
@@ -426,8 +439,8 @@ def spend_launch(conn, iid, *, commit=True):
 
 # ── 머지 등록의 막이 ──────────────────────────────────────────────────
 
-def _merge_ok(conn, iid, repo, branch):
-    return next((r for r in open_merge_ok(conn, iid) if (r["repo"], r["branch"]) == (repo, branch)), None)
+def _merge_ok(conn, iid, repo, branch, pc):
+    return next((r for r in open_merge_ok(conn, iid) if (r["repo"], r["branch"], _ok_pc(conn, r)) == (repo, branch, pc)), None)
 
 
 def _live(conn, iid):
@@ -462,14 +475,15 @@ def _gate(conn, iid):
     return ("merge", mode, src) if mode in GATED else ("", "", None)
 
 
-def lacking(conn, iid, repo, branch):
+def lacking(conn, iid, repo, branch, pc=""):
     """이 이슈가 사람 승인을 받아야 하는데 없으면 `(까닭, 승인을 청할 명령)`, 합쳐도 되면 None. 방향이 「처리」거나, 비었고 빌릴
-    방향도 없으면(`_gate`) 승인 표를 읽지 않는다. 「설계까지」·「조사만」은 원래 머지까지 가지 않는 방향이라 머지 승인을 요구한다."""
+    방향도 없으면(`_gate`) 승인 표를 읽지 않는다. 「설계까지」·「조사만」은 원래 머지까지 가지 않는 방향이라 머지 승인을 요구한다.
+    `pc` 는 그 브랜치가 있는 다른 PC 다: 딴 PC 의 같은 이름에 받은 승인은 안 친다(이슈 #20676)."""
     iid, branch = _live(conn, iid), (branch or "").strip()
     kind, mode, src = _gate(conn, iid)
     if not kind:
         return None
-    if (design_ok(conn, iid) if kind == "design" else _merge_ok(conn, iid, repo, branch)) is not None:
+    if (design_ok(conn, iid) if kind == "design" else _merge_ok(conn, iid, repo, branch, pc)) is not None:
         return None
     name = defaults.SESSION_MODE_WORD[mode]
     head = f"이 이슈의 방향은 「{name}」 인데 " if src is None else (
@@ -478,7 +492,7 @@ def lacking(conn, iid, repo, branch):
     if kind == "design":
         return (head + f"사람의 {KIND_TAG[kind]} 이 없다",
                 cmd + '--goal "<이 이슈가 하려는 것>" --bg "<무엇을 어떻게 바꾸나>" --see "설계서 => <절대경로>"')
-    return (head + f"저장소 {repo} 브랜치 {branch} 에 사람의 {KIND_TAG[kind]} 이 없다",
+    return (head + f"저장소 {repo} {_of(pc)}브랜치 {branch} 에 사람의 {KIND_TAG[kind]} 이 없다",
             cmd + f'--branch {shlex.quote(branch)} --repo {repo} --goal "<이 이슈가 하려는 것>" --bg "<무엇이 바뀌나>"'
               ' --see "결과 리포트 => <주소>"'
             + (f"\n답은 #{iid} 로 온다 — {config.CLI_BIN}/issue-attach {iid} 로 이 세션을 붙이고 {config.CLI_BIN}/issue-wait-decision {iid} "
@@ -493,19 +507,19 @@ def hand_hint(conn, iid):
     return f"카드 없이 합치려면 이슈 #{_live(conn, iid)} 의 「편집」에서 「방향」을 「처리」로 바꾼 뒤 다시 누른다."
 
 
-def refusal(conn, iid, repo, branch):
+def refusal(conn, iid, repo, branch, pc=""):
     """머지 등록의 거절 글(409 본문 — 까닭과 칠 명령), 등록해도 되면 ""(`lacking`). CLI 가 세션에 찍는 글이라 방향을 바꾸는 길
     (`hand_hint`)은 안 적는다."""
-    miss = lacking(conn, iid, repo, branch)
+    miss = lacking(conn, iid, repo, branch, pc)
     return f"등록하지 않았다 — {miss[0]}. 승인을 청하고 답을 기다린다:\n{miss[1]}" if miss else ""
 
 
-def tip_note(conn, iid, repo, branch, head):
+def tip_note(conn, iid, repo, branch, head, pc=""):
     """승인할 때 본 브랜치 끝과 등록하는 끝 `head` 가 다르면 이슈 로그에 남길 한 줄, 같거나 모르면 ""."""
     iid = _live(conn, iid)
     if _gate(conn, iid)[0] != "merge":
         return ""
-    ok = _merge_ok(conn, iid, repo, (branch or "").strip())
+    ok = _merge_ok(conn, iid, repo, (branch or "").strip(), pc)
     if ok is None or not ok["tip"] or not head or ok["tip"] == head:
         return ""
     n = merge_predict.commits_after(_repo_path(repo), ok["tip"], head)
@@ -542,9 +556,10 @@ def stop_section(conn, iid, mode, *, bin_="{wd_bin}"):
         name = "머지 전 확인"
         oks = open_merge_ok(conn, iid) if conn is not None else []
         if oks:
-            lines = [f"브랜치 {o['branch']} 의 머지는 {_cite(conn, o['did'])}승인됐다. 다시 묻지 말고 merge-request 로 "
+            lines = [f"{_of(_ok_pc(conn, o))}브랜치 {o['branch']} 의 머지는 {_cite(conn, o['did'])}승인됐다. 다시 묻지 말고 merge-request 로 "
                      "등록하고 아래대로 닫는다." for o in oks]
-            lines.append("다른 브랜치는 새로 승인을 청한다.")
+            far = any(_ok_pc(conn, o) for o in oks)
+            lines.append("다른 브랜치" + ("와 다른 PC 의 같은 이름은" if far else "는") + " 새로 승인을 청한다.")
         else:
             lines = ["만들고 시험하고 결과 리포트(issue-report)를 붙인 뒤, merge-request 를 부르기 전에 "
                      f'`{bin_}/issue-ask {iid} --approve merge --branch <브랜치> --goal "<이 이슈가 하려는 것>" '

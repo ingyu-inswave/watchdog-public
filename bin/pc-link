@@ -53,6 +53,16 @@ def _link_line(x):
         ok = e.get("up") and x["alive"] and x["state"] == pclink.LINKED
         line += (f"\n    부탁 — {'받는다' if ok else '못 받는다'}, 도는 것 {e.get('running') or 0}개"
                  + (f", 마지막 까닭 {e.get('at')} {e['why']}" if e.get("why") else ""))
+    f = x.get("far")
+    if isinstance(f, dict):
+        ok = f.get("up") and x["alive"] and x["state"] == pclink.LINKED
+        line += f"\n    창구 — {'열려 있다' if ok else '안 닿는다'}" + (f", {f['why']}" if f.get("why") else "")
+    for key, g in sorted((x.get("gather") or {}).items()):
+        said = [g[k] for k in ("why", "base", "send") if g.get(k)] + ([f"안 옮긴 브랜치 {len(g['kept'])}개"] if g.get("kept") else [])
+        if gone := g.get("gone"):
+            said += [gone["many"]] * bool(gone["many"]) + [
+                f"그 PC 에서 없어져 남겨 둔 것 {gone['n']}개({', '.join(f'{n} {sha[:10]}' for n, sha, _at in gone['last'])}{' …' if gone['n'] > len(gone['last']) else ''})"]
+        line += f"\n    모음 {key} — " + ", ".join([f"마지막으로 받은 때 {g.get('at') or '아직 없음'}"] + ["받는 중"] * bool(g.get("busy")) + said)
     c = x.get("code")
     if isinstance(c, dict):
         line += (f"\n    코드 — {c.get('at')[:8] if c.get('at') else '아직 못 맞췄다'}" + (f", {pclink._Code.SAY[c['now']]}" if c.get("now") in pclink._Code.SAY else "")

@@ -60,7 +60,7 @@ def test_check_green(lc, tmp_path):
 def test_check_auth_failure_prints_install_commands(lc, tmp_path):
     p = run_pc(lc, "check", "pc-a", env=fake_ssh(tmp_path, {}))
     assert p.returncode == 1
-    assert 'command="python3 ~/.local/share/watchdog-pc/pcagent.py",restrict ssh-ed25519 AAAAtest watchdog-pc' in p.stdout
+    assert 'command="python3 ~/.local/share/watchdog-pc/pcagent.py",restrict,port-forwarding,permitlisten="127.0.0.1:1" ssh-ed25519 AAAAtest watchdog-pc' in p.stdout
     assert "$ scp " in p.stdout and "pcagent.py user@pc-a.example:.local/share/watchdog-pc/pcagent.py" in p.stdout
 
 def test_check_report_session_pc_token_mode():

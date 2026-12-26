@@ -26,6 +26,7 @@ import gitlog
 import livediff
 import tracker
 import workledger
+import wtread
 
 
 def _ref(raw):
@@ -48,15 +49,23 @@ def worktree_index():
     더운 동안엔 그게 `/merge` 렌더의 **유일한** git 이었다(이 배선 전 `/merge`
     는 git 을 아예 안 쳤다).
 
-    조회 실패는 빈 목록이다 — 관전 항목이 안 나올 뿐 화면은 선다."""
+    조회 실패는 빈 목록이다 — 관전 항목이 안 나올 뿐 화면은 선다.
+
+    다른 PC 의 것(`WT.pc`)도 든다(이슈 #20676). 이 PC 의 경로를 되찾는 데 쓰는 자리는 그것을 뺀다 — 같은 경로가 두 PC 에 있다."""
     try:
-        return livediff.worktrees()
+        here = livediff.worktrees()
     except OSError:
-        return {}
+        here = {}
+    return {**here, **far} if (far := workledger.far_trees().trees) else here
 
 
-def _watch_slug(spec, branch, branch_map, worktrees=None):
-    """(저장소, 브랜치)를 잡은 워크트리가 **정확히 하나**일 때 그 슬러그, 아니면 "".
+def _far_of(trees, repo_path, branch):
+    """그 저장소의 그 브랜치를 편 다른 PC 의 워크트리들."""
+    return [wt for wt in trees.values() if wt.pc and wt.branch == branch and wt.repo == repo_path]
+
+
+def _watch_wt(spec, branch, branch_map, worktrees=None):
+    """(저장소, 브랜치)를 잡은 워크트리가 다른 PC 까지 쳐서 **정확히 하나**일 때 그 `WT`, 아니면 None.
 
     슬러그를 `os.path.basename` 으로 지어 내지 않는다 — `livediff.worktrees()` 는
     저장소 간 이름이 겹친 슬러그를 통째로 빼므로(fail-closed), 지어 낸 이름은 그
@@ -70,16 +79,17 @@ def _watch_slug(spec, branch, branch_map, worktrees=None):
     잡고 있다는 사실은 그대로다.
     """
     paths = [p for p in (branch_map.get(branch) or []) if p]
-    if not paths:
-        return ""
-    root = os.path.realpath(spec.get("path") or "")
     if worktrees is None:
-        worktrees = worktree_index()
+        worktrees = worktree_index() if paths else workledger.far_trees().trees
+    far = _far_of(worktrees, spec.get("path"), branch)
+    if not paths:
+        return far[0] if len(far) == 1 else None
+    root = os.path.realpath(spec.get("path") or "")
     try:
-        known = {os.path.realpath(wt.path): wt for wt in worktrees.values()}
+        known = {os.path.realpath(wt.path): wt for wt in worktrees.values() if not wt.pc}
     except OSError:
-        return ""
-    held, hit = 0, None
+        return None
+    held, hit = len(far), None
     for p in paths:
         real = os.path.realpath(p)
         wt = known.get(real)
@@ -89,7 +99,9 @@ def _watch_slug(spec, branch, branch_map, worktrees=None):
                 hit = wt
         elif real == root or real.startswith(root + os.sep):
             held += 1
-    return hit.slug if held == 1 and hit is not None else ""
+    if not held:
+        return None
+    return (hit or (far[0] if far else None)) if held == 1 else None
 
 
 # 바로가기 셋의 라벨과 아이콘(이슈 #1119, spec 1113 §4.7) — 화면에 보이는 이름과 그림은 **여기 한 벌**이다.
@@ -118,7 +130,7 @@ def merge_sha_of(req):
 
 
 def branch_entries(repo, branch, base=None, *, state="", merge_sha="",
-                   branch_map=None, worktrees=None):
+                   branch_map=None, worktrees=None, pc=""):
     """브랜치 바로가기 묶음 [(라벨, href, 아이콘), ...](이슈 #715 → #1119). **그 순간 열리는 것만** 낸다 —
     대상이 하나로 안 정해지는 항목은 빠지고, 저장소·브랜치 자체가 형식 밖이면 빈 list 다.
 
@@ -138,6 +150,9 @@ def branch_entries(repo, branch, base=None, *, state="", merge_sha="",
     `git worktree list` 가 뜬다 — `Probe` 가 그 한 벌이다). 둘 다 안 주면 이 함수가 스스로 묻되 **이 저장소만**
     묻는다 — 무인자 기본값(`codeopen.branch_map()`)은 저장소를 섞어 주므로, 여기서 저장소를 한 번 더 좁히는
     편이 호출부 실수에 안전하다.
+
+    `pc` 는 이 브랜치가 어느 다른 PC 의 것인지 아는 때(머지 요청의 `pc`)의 그 PC 다. 그러면 그 PC 의 워크트리만 보고, 그것이 없어진 뒤에도
+    「코드」가 그 PC 에서 받은 브랜치를 연다 — 관제소의 같은 이름은 딴 브랜치일 수 있다.
     """
     spec = config.merge_repo(repo)
     ref = _ref(branch)
@@ -158,6 +173,13 @@ def branch_entries(repo, branch, base=None, *, state="", merge_sha="",
     # 물음("이 워크트리가 지금 무엇을 바꾸고 있나")에 대상이 없다.
     if ref in ((spec.get("base") or "").strip(), base_ref):
         return []
+    if pc:
+        far = [w for w in _far_of(workledger.far_trees().trees, spec["path"], ref) if w.pc == pc]
+        wt, name = far[0] if len(far) == 1 else None, f"refs/pc/{pc}/heads/{ref}"
+    else:
+        if branch_map is None:
+            branch_map = codeopen.branch_map([spec["path"]])
+        wt, name = _watch_wt(spec, ref, branch_map, worktrees), ref
     out = []
     if (state or "").strip() == "merged" or merge_sha:
         sha = merge_sha if gitlog.SHA_RE.fullmatch(merge_sha or "") else ""
@@ -165,11 +187,9 @@ def branch_entries(repo, branch, base=None, *, state="", merge_sha="",
             out.append((CHANGES_LABEL, f"/git/{repo}/{sha}", ICON[CHANGES_LABEL]))
     else:
         out.append((CHANGES_LABEL,
-                    codeview.url(repo, ref, "changes", base=base_ref or None),
+                    codeview.url(repo, codeview.far_name(wt) if wt and wt.pc else name, "changes", base=base_ref or None),
                     ICON[CHANGES_LABEL]))
-    if branch_map is None:
-        branch_map = codeopen.branch_map([spec["path"]])
-    slug = _watch_slug(spec, ref, branch_map, worktrees)
+    slug = wt.slug if wt else ""
     edit = _edit_slug(repo, ref, slug)
     if edit:
         out.append((EDIT_LABEL, codeopen.url(edit), ICON[EDIT_LABEL]))
@@ -181,8 +201,8 @@ def branch_entries(repo, branch, base=None, *, state="", merge_sha="",
 def _edit_slug(repo, ref, slug):
     """「code-server」 바로가기의 슬러그, 없으면 "".
 
-    관전과 같은 워크트리(`slug`)를 `local_base()` 가 있을 때만 연다."""
-    return slug if slug and codeopen.local_base() else ""
+    관전과 같은 워크트리(`slug`)를 `local_base()` 가 있을 때만 연다. 다른 PC 의 것(`<PC>:<이름>`)은 code-server 의 주소가 하나라 못 연다."""
+    return slug if slug and ":" not in slug and codeopen.local_base() else ""
 
 
 def branch_map_for(repo):
@@ -221,6 +241,7 @@ class Probe:
 
     def __init__(self, worktrees=None):
         self._maps, self._folders, self._wts, self._by_issue = {}, {}, worktrees, None
+        self._far_probes = self._lost = None
 
     def branch_map(self, repo):
         if repo not in self._maps:
@@ -238,7 +259,8 @@ class Probe:
         return self._wts
 
     def issue_folders(self, iid):
-        """이슈 번호 → [(저장소 키, 워크트리 경로)] — 폴더 이름 규칙(`workledger.issue_of_folder`)으로 저장소 횡단."""
+        """이슈 번호 → [(저장소 키, 워크트리 경로)] — 폴더 이름 규칙(`workledger.issue_of_folder`)으로 저장소 횡단. 다른 PC 의 것은 경로
+        자리에 `WT` 가 든다 — 글자가 같은 이 PC 의 폴더로 읽히지 않게."""
         if self._by_issue is None:
             idx = {}
             for key in config.MERGE_REPOS:
@@ -246,6 +268,10 @@ class Probe:
                     n = workledger.issue_of_folder(slug)
                     if n is not None:
                         idx.setdefault(n, []).extend((key, p) for p in paths if p)
+            for wt in workledger.far_trees().trees.values():
+                n = workledger.issue_of_folder(wt.path)
+                if n is not None:
+                    idx.setdefault(n, []).append((wt.repo_key, wt))
             self._by_issue = idx
         return self._by_issue.get(int(iid), [])
 
@@ -254,13 +280,38 @@ class Probe:
         """이슈 번호 폴더의 작업(이슈 #20145 r2 4절) — None 폴더 없음 · "?" 하나라도 못 읽음 · "code" 문서 아닌 파일을 고쳤다 ·
         "doc" 문서만 · "none" 아무것도. 폴더마다 커밋(`base...HEAD`)과 안 커밋한 것(`git status`)을 함께 본다(`folder_state`)."""
         hits = self.issue_folders(iid)
-        if not hits:
+        got = [folder_state(key, at) if isinstance(at, str) else far_state(at, self.far_probe(at)) for key, at in hits]
+        if int(iid) in self.lost_issues():
+            got.append("?")
+        if not got:
             return None
-        got = [folder_state(key, path) for key, path in hits]
         for k in ("?", "code", "doc"):
             if k in got:
                 return k
         return "none"
+
+    def far_probe(self, wt):
+        """다른 PC 의 워크트리의 마지막 셈. 창구는 뒤에서 묻는다. 화면 한 장에 한 번 전부를 받아 둔다."""
+        if self._far_probes is None:
+            self._far_probes = {p.wt.key: p for p in wtread.far_probes(workledger.far_trees().trees.values())}
+        return self._far_probes.get(wt.key)
+
+    def lost_issues(self):
+        """워크트리 목록을 모르는 PC 에서 세션이 돈 이슈들 — 폴더가 안 보여도 「없다」고 못 한다."""
+        if self._lost is None:
+            lost = workledger.far_trees().lost
+            self._lost = _issues_on(lost) if lost else frozenset()
+        return self._lost
+
+
+def _issues_on(pcs):
+    """그 PC 들에서 세션이 돈 이슈 번호. 빈 이름이 들면(거울을 통째로 못 읽었다) 다른 PC 전부다."""
+    conn = tracker.connect()
+    try:
+        rows = conn.execute("SELECT DISTINCT issue_id, pc FROM issue_session WHERE pc<>'' AND issue_id IS NOT NULL").fetchall()
+    finally:
+        conn.close()
+    return frozenset(r["issue_id"] for r in rows if "" in pcs or r["pc"] in pcs)
 
 
 # 작업 폴더 읽기의 기억(이슈 #20145 r2 16절) — 커밋 diff 는 (폴더, HEAD, base) sha 로, `git status` 는 30초. 화면마다 git 이 폴더 수만큼만 뜬다.
@@ -310,6 +361,30 @@ def folder_state(repo, path):
     return issuestage.classify(list(old[1]) + list(paths))
 
 
+def far_state(wt, probe):
+    """`folder_state` 의 다른 PC 판 — 커밋한 것은 관제소가 받은 커밋에서, 안 커밋한 것은 창구의 마지막 셈(`Probe.names`)에서 읽는다. 닿지 않으면
+    마지막으로 본 것으로 답하고, 본 적이 없으면 "?" 다. 새 커밋을 아직 안 받았거나 이름이 잘려 왔으면 "code" 만 확실하다."""
+    import issuestage
+    base = (config.merge_repo(wt.repo_key) or {}).get("base") or ""
+    if probe is not None and not probe.unknown:
+        if not probe.head:
+            return "?"
+        _STATUS_MEMO[wt.key] = (probe.head, tuple(probe.names), len(probe.names) == probe.n_wt)
+    seen = _STATUS_MEMO.get(wt.key)
+    if not base or seen is None:
+        return "?"
+    head, paths, sure = seen
+    old = _DIFF_MEMO.get(wt.key)
+    try:
+        shas = (head, _git(wt.repo, "rev-parse", "--verify", f"{base}^{{commit}}").strip())
+        if not old or old[0] != shas:
+            _DIFF_MEMO[wt.key] = old = (shas, tuple(_git(wt.repo, "diff", "--name-only", f"{shas[1]}...{head}").split("\n")))
+    except (OSError, subprocess.SubprocessError):
+        sure = False
+    got = issuestage.classify([*(old[1] if old else ()), *paths])
+    return got if sure or got == "code" else "?"
+
+
 def req_paths(req):
     """머지 요청이 담은 파일 목록, 못 읽으면 None — 머지된 것은 머지 커밋의 첫 부모와의 diff, 아니면 `base...branch`. sha 로 기억한다
     (문서만 담은 요청을 가르는 재료, 이슈 #20145 r2 판단 3)."""
@@ -347,9 +422,13 @@ def merge_queue_repo(req):
 # 브랜치를 잡은 워크트리가 하나일 때)와 머지 커밋 sha(머지된 요청일 때)이고 기본값이 빈 문자열이다 — 앞 넷의 자리
 # 순서는 그대로라 인덱스로 읽거나 넷만 넘겨 만드는 자리는 안 움직인다. **워크트리 칸은 `branch_of_issue` 만
 # 채운다** — 요청 행에서 바로 만드는 `of_request`(흐름 행)는 비워 둔다. 바로가기 묶음은 이 칸이 아니라 브랜치 맵으로
-# 워크트리를 다시 재므로(`_watch_slug`) 칸이 비어도 링크는 같다.
-BranchOf = collections.namedtuple("BranchOf", "repo branch base state worktree merge_sha",
-                                  defaults=("", ""))
+# 워크트리를 다시 재므로(`_watch_wt`) 칸이 비어도 링크는 같다.
+class BranchOf(collections.namedtuple("BranchOf", "repo branch base state worktree merge_sha", defaults=("", ""))):
+    __slots__ = ()
+    pc = ""                                  # 다른 PC 의 것은 `FarBranchOf` 다
+
+
+FarBranchOf = collections.namedtuple("FarBranchOf", (*BranchOf._fields, "pc"))
 
 
 def of_request(row):
@@ -363,12 +442,14 @@ def of_request(row):
     branch = _ref(row.get("branch"))
     if not branch or config.merge_repo(repo) is None:
         return None
-    return BranchOf(repo, branch, _ref(row.get("base")) or None,
-                    (row.get("state") or "").strip(), "", merge_sha_of(row))
+    got = BranchOf(repo, branch, _ref(row.get("base")) or None,
+                   (row.get("state") or "").strip(), "", merge_sha_of(row))
+    return FarBranchOf(*got, row["pc"]) if row.get("pc") else got
 
 
-def _held_by(probe, repo, branch):
-    paths = [p for p in (probe.branch_map(repo).get(branch) or []) if p]
+def _held_by(probe, repo, branch, pc=""):
+    paths = [] if pc else [p for p in (probe.branch_map(repo).get(branch) or []) if p]
+    paths += [wt.key for wt in _far_of(workledger.far_trees().trees, (config.merge_repo(repo) or {}).get("path"), branch) if pc in ("", wt.pc)]
     return paths[0] if len(paths) == 1 else ""
 
 
@@ -379,6 +460,8 @@ def _from_folder(probe, iid):
     if len(hits) != 1:
         return None
     repo, path = hits[0]
+    if not isinstance(path, str):
+        return FarBranchOf(repo, branch, None, "", path.key, "", path.pc) if (branch := _ref(path.branch)) else None
     real = os.path.realpath(path)
     names = [b for b, paths in probe.branch_map(repo).items()
              if any(os.path.realpath(p) == real for p in paths or [])]
@@ -399,10 +482,12 @@ def folder_watch(probe, iid):
     hits = probe.issue_folders(iid)
     if len(hits) != 1:
         return ""
+    if not isinstance(hits[0][1], str):
+        return livediff.url(hits[0][1].slug)
     real = os.path.realpath(hits[0][1])
     try:
         for wt in probe.worktrees().values():
-            if os.path.realpath(wt.path) == real:
+            if not wt.pc and os.path.realpath(wt.path) == real:
                 return livediff.url(wt.slug)
     except OSError:
         return ""
@@ -450,7 +535,7 @@ def branch_of_issue(conn, iid, *, probe=None):
             got = BranchOf(repo, branch, None, "")
         else:
             return _from_folder(probe, iid)
-    return got._replace(worktree=_held_by(probe, got.repo, got.branch))
+    return got._replace(worktree=_held_by(probe, got.repo, got.branch, got.pc))
 
 
 def shortcuts(b, probe):
@@ -458,4 +543,4 @@ def shortcuts(b, probe):
     if b is None:
         return []
     return branch_entries(b.repo, b.branch, b.base, state=b.state, merge_sha=b.merge_sha,
-                          branch_map=probe.branch_map(b.repo), worktrees=probe.worktrees())
+                          branch_map=None if b.pc else probe.branch_map(b.repo), worktrees=probe.worktrees(), pc=b.pc)

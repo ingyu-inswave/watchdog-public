@@ -242,3 +242,22 @@ def test_shell_console_env_does_not_reach_the_suite(tmp_path):
     assert got == {k: None for k in _SHELL_CONSOLE_ENV}
     assert base == "http://127.0.0.1:8097"
     assert token_path != str(tok)
+
+
+# ── 운영의 「부탁을 보낸 적 있다」 표시(이슈 #20739) ─────────────────────────
+def test_the_errand_mark_of_this_machine_does_not_reach_the_suite(tmp_path):
+    """진짜 홈에 표시(`errand.used`)가 있어도 시험은 「보낸 적 없다」에서 시작하고, 시험이 표시해도 진짜 홈에는 안 선다. 제 뿌리를 둔 시험은
+    제 자리를 본다. 12-26 에 시험 하나가 만든 그 파일 때문에 다른 PC 가 없는 목록이 등록부를 읽어 두 시험이 졌다."""
+    import os
+
+    import errand
+    import wdhome
+    live = os.path.join(wdhome.root(), "run", errand._LOCK)
+    was = os.path.exists(live) and os.stat(live).st_ctime_ns
+    assert not errand.used()
+    errand._mark_used()
+    assert errand.used() and wdhome.path("run", errand._LOCK) != live
+    assert (os.path.exists(live) and os.stat(live).st_ctime_ns) == was
+    with pytest.MonkeyPatch.context() as m:
+        m.setenv("WATCHDOG_HOME", str(tmp_path / "home"))
+        assert not errand.used() and wdhome.path("run", errand._LOCK) == str(tmp_path / "home" / "run" / errand._LOCK)

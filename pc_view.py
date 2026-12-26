@@ -717,14 +717,16 @@ def _form(token, row, *, new, rank):
 
 def _delete_box(token, name):
     """지우기 확인(결정 20) — `<details>` 요약이 「지우기」 ↔ 「그만」으로 바뀌고, 펼치면 한 문장과 한 단추. 도는 것 잠금은 판 3 몫이다."""
+    import repo_state       # 함수 안 — 조사 도우미만 쓴다
     n = ui.esc(name)
+    eul = ui.esc(repo_state.josa(name, "을", "를")[len(name):].strip())
     return (f'<details class="pc-del"><summary class="pbtn dg"><span class="when-closed">{ui.icon("delete")}{n} 지우기</span>'
             f'<span class="when-open">그만</span></summary>'
-            f'<div class="pc-cf" role="group" aria-label="{n} 지우기 확인"><p><b>{n}</b> 을 등록에서 지운다. '
+            f'<div class="pc-cf" role="group" aria-label="{n} 지우기 확인"><p><b>{n}</b> {eul} 등록에서 지운다. '
             f'PC 쪽 키 줄과 pcagent 는 그 PC 에서 따로 지운다(설치 안내 「되돌리기」).</p>'
             f'<form method="post" action="{ui.esc(ui.addr(FORM_PATHS[FORM_OPS.index("delete")]))}">'
             f'{_hid(token)}<input type="hidden" name="name" value="{n}">'
-            f'<button class="pbtn dg" type="submit">{ui.icon("delete")}{n} 을 지운다</button></form></div></details>')
+            f'<button class="pbtn dg" type="submit">{ui.icon("delete")}{n} {eul} 지운다</button></form></div></details>')
 
 
 def _on_cells(p):

@@ -125,9 +125,15 @@
 .ask .ask-none{padding:8px 0;color:var(--muted)}
 ::highlight(wd-ask){background-color:var(--sel-bg)}
 /* ── 문서를 읽는 화면의 몫 ── 파일 머리의 단추는 경로 줄 오른쪽 끝에, `/docs` 문서는 돌아가는 줄 오른쪽 끝에 선다. 폰은 떠 있는 ＋ 의 「이 화면」 칸이 대신 누르니 감추고(`.agrp` 와 같다),
-   판이 선 동안 하단 줄·＋·조수 단추가 비킨다 */
+   판이 선 동안 하단 줄·＋·조수 단추가 비킨다.
+   단추는 흐름 밖이라 경로 줄보다 아래로 내려온 몫이 둘째 줄(브랜치·크기) 위에 선다(이슈 #20738) — 두 줄 모두 단추 앞에서 접고,
+   좁은 창은 접을 폭이 없어 경로 줄을 단추 밑까지 세운다 */
 .filehead:has(>.askopen){position:relative}
-.filehead:has(>.askopen) .crumbs{padding-right:calc(152px * var(--uz, 1))}
+.filehead:has(>.askopen) :is(.crumbs,.meta){padding-right:calc(152px * var(--uz, 1))}
+@media (max-width:719.98px){
+  .filehead:has(>.askopen) .crumbs{min-height:32px}
+  .filehead:has(>.askopen) .meta{padding-right:0}
+}
 .askopen{flex:none;display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0 8px;border:1px solid var(--control-border);border-radius:8px;
   background:var(--surface);color:var(--text);font-size:calc(14px * var(--uz, 1));cursor:pointer;white-space:nowrap}
 .askopen:hover{background:var(--surface-2)}
@@ -136,7 +142,7 @@
 html:not(.hkon) .askopen kbd{display:none}      /* 단축키 끔 */
 @media (max-width:1179px) and (pointer:coarse){
   html.here-on :is(body>nav,body>.fab,body>.fabgauge,body>.secbtn,body>.edgeband){display:none}
-  .filehead:has(>.askopen) .crumbs{padding-right:0}
+  .filehead:has(>.askopen) :is(.crumbs,.meta){padding-right:0}
   .askopen{min-height:44px}
   .askopen kbd{display:none}
   .filehead .askopen{position:static;order:2}

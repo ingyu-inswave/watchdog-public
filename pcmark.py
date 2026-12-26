@@ -48,6 +48,13 @@ def lost_short(pc):
     return f"{pc} 안 닿음" if age is None else f"{pc} {_ago(age)} 안 닿음"
 
 
+def lost_home(repo):
+    """그 저장소의 집이 모르는 작업자 PC 면 `lost_text`, 닿거나 집이 이 PC 면 빈 글 — 거기서 도는 머지를 「도는 중」이라 할 수 있나."""
+    import config
+    home = (config.MERGE_REPOS.get(repo) or {}).get("home")
+    return lost_text(home) if home else ""
+
+
 def lost_pcs():
     """모르는 PC 의 이름들(차례대로, 자기 자신의 거울은 뺀다). 거울을 못 훑으면 `["?"]` — 이름이 아닌 값 하나로 「바뀌었다」만 알린다. 이 모음이
     바뀔 때만 지어 둔 화면을 다시 짓고 열린 화면을 부른다(`changes.lost_from`, `console._pb_state`)."""

@@ -83,6 +83,21 @@ def test_run_item_tail_and_time():
 
 # ── 자동 차례 ───────────────────────────────────────────────────────────────
 
+def test_a_run_of_a_home_that_went_silent_is_unknown(monkeypatch):
+    """집이 안 닿으면 돌던 머지가 아직 도는지 모른다 — 「도는 중」도 지난 시간도 말하지 않고 줄도 같다(이슈 #20676)."""
+    f = _facts(rows=[{**_mr(1, "running"), "pc": "w1"}], bands={1: _run_band()}, titles={7: "제목"})
+    monkeypatch.setitem(merge_rows.config.MERGE_REPOS, "edge", {**merge_rows.config.MERGE_REPOS["edge"], "home": "w1"})
+    lost = [""]
+    monkeypatch.setattr(merge_rows.pcmark, "lost_text", lambda pc: lost[0])
+    assert _live(f, 1)["word"] == "도는 중"
+    lost[0] = "w1 이 3분째 닿지 않는다 · 마지막 값"
+    it, lane = _live(f, 1), next(x for x in merge_rows.lane_rows(f) if x["key"] == "edge")
+    assert (it["word"], it["tail"], it["time"], it["band"]) == ("모름", "모름 — " + lost[0], "시각 모름", None)
+    assert lane["word"] == "모름" and lane["cells"]["now"] == ("lost", "#7 모름") and lane["cells"]["gate"] == "#7 모름"
+    page = merge_rows.merge_queue.merge_rows_view.item_html(it) + merge_rows.merge_queue.merge_rows_view.lane_html(lane)
+    assert "progress_activity" not in page and page.count("priority_high") >= 2
+
+
 def test_queue_item_tail_and_time():
     it = _live(_facts(rows=[_mr(1, "approved")], bands={1: _q_band()}), 1)
     assert (it["tail"], it["time"], it["kind"], it["word"]) == ("다음 차례 · 15:06 시작", "15:18쯤 머지", "queue",
@@ -113,6 +128,12 @@ def test_queue_item_in_halted_lane():
     f = _facts(rows=q, bands=bands, **halt)
     it = _live(f, 53)
     assert (it["tail"], it["time"]) == ("정지 — 풀려야 2째 · 시작 시각 모름", "시각 모름")
+
+
+def test_a_queue_item_of_a_home_nobody_could_ask_says_no_start_time():
+    rows, bands = [_mr(2, "approved")], {2: _q_band()}
+    assert _live(_facts(rows=rows, bands=bands), 2)["tail"] == "다음 차례 · 15:06 시작"
+    assert _live(_facts(rows=rows, bands=bands, unsure={"edge"}), 2)["tail"] == "다음 차례 · 시작 시각 모름"
 
 
 def test_queue_item_after_merge_work():

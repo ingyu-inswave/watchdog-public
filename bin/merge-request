@@ -76,7 +76,6 @@ import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-import owner  # noqa: E402 — 이 PC 가 작업자인가(이슈 #20676)
 import pubgate  # noqa: E402 — 발행 빠른 검사(이슈 #20102)
 from config import (_GIT_LOCATION_ENV, MERGE_REPOS,  # noqa: E402
                     cli_request, cli_token, here_headers, self_repo)
@@ -345,11 +344,9 @@ def main(argv):
     if parsed is None:
         sys.exit(USAGE)
     iid, branch, green, repo, mode, pan = parsed
-    pc = owner.pc_name()
-    if not pc:              # 작업자의 요청은 콘솔이 거절한다 — 여기서 저장소를 고르다 지면 엉뚱한 까닭이 보인다
-        repo = choose_repo(repo, branch)
-        if MERGE_REPOS:
-            refuse_on_publish_hits(repo, branch)
+    repo = choose_repo(repo, branch)            # 작업자 PC 에서도 여기의 브랜치로 정한다 — 콘솔은 이 PC 의 폴더를 못 본다(이슈 #20676)
+    if MERGE_REPOS:
+        refuse_on_publish_hits(repo, branch)
     token, base = cli_token()
     if not token:
         sys.exit("토큰이 없다 — WATCHDOG_TOKEN 또는 $WATCHDOG_HOME/token(기본 ~/.watchdog/token)")

@@ -61,6 +61,7 @@ import sessionwake
 import stuck       # 막혀 쉬는 세션이 무엇을 기다리나(이슈 #20698)
 import talkhl      # 대화 면 칠하기 — codeview·pygments 는 talkhl 함수 안에서만 실린다(CLI 적재 비용 0)
 import talkmedia   # 대화 면 그림 칸(#2245 판 3) — talkmedia 는 sessionchat 을 함수 안에서만 싣는다
+import textlinks
 import tracker
 import transcript
 import ui
@@ -3295,10 +3296,11 @@ def session_lines(rows, ctx):
     lines = []
     turns = _turns(rows)
     ctx.turns = [tn for tn, _tk in turns]
-    for tn, tk in turns:
-        lines.extend(turn_lines(tn, tk, ctx))
-    for c in ctx.tail():
-        lines.extend(ctx.mine(c))
+    with textlinks.by_session(ctx.sid):
+        for tn, tk in turns:
+            lines.extend(turn_lines(tn, tk, ctx))
+        for c in ctx.tail():
+            lines.extend(ctx.mine(c))
     return lines
 
 
@@ -4314,9 +4316,10 @@ def render_fragment(conn, iid, sid, *, token, agents, agents_err="", stamp_in=""
     pairs, reg_rows, rows, chats, nl, path = v["pairs"], v["reg_rows"], v["rows"], v["chats"], v["nl"], v["path"]
     holds = tracker.hold_chats(conn, iid, sid)
     drawn, lads, files = with_holds(conn, iid, v, holds)
-    log, keys = render_log(rows, drawn, lads, iid=iid, files=files, alive=v["alive"], acts=v["acts"], now=now,
-                           now_kind=nl["kind"], now_tool_id=(nl["tool"] or {}).get("id"), reg=reg_rows, names=v["names"],
-                           is_console=v["is_console"], ctls=v["ctls"])
+    with textlinks.by_session(sid):
+        log, keys = render_log(rows, drawn, lads, iid=iid, files=files, alive=v["alive"], acts=v["acts"], now=now,
+                               now_kind=nl["kind"], now_tool_id=(nl["tool"] or {}).get("id"), reg=reg_rows, names=v["names"],
+                               is_console=v["is_console"], ctls=v["ctls"])
     if not v["has_file"]:
         log.insert(0, _keyed(keys("empty"), "div", "empty",
                              f'<b>{EMPTY_NO_FILE[0]}</b><span class="meta">{EMPTY_NO_FILE[1]}</span>'))

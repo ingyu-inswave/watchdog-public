@@ -1,10 +1,12 @@
 """pccode — 작업자 PC 에 줄 코드 묶음과 사이트 설정(이슈 #20676 판 4 과제 4)."""
 import contextlib
 import fcntl
+import glob
 import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -242,13 +244,19 @@ def test_the_code_finds_every_file_it_reads_by_path(real):
     assert gone == []
 
 
-def test_errand_serve_starts_from_the_bundle_and_tells_its_fingerprint(real):
+def test_errand_serve_starts_from_the_bundle_and_tells_its_fingerprint(real, short_dir):
     top, code, *_ = real
     _h, env = _worker_env(top)
+    env["WATCHDOG_HOME"] = str(short_dir)                   # 창구의 소켓 이름이 107바이트를 안 넘게
     p = subprocess.Popen([sys.executable, str(top / "code" / "errand.py"), "serve", "--pc", "w1"], env=env, cwd="/", stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        assert json.loads(p.stdout.readline()) == {"errand": "up", "code": code}
+        assert json.loads(p.stdout.readline()) == {"errand": "up", "code": code, "far": ""}
+        with socket.socket(socket.AF_UNIX) as s:            # `far` 가 비면 소켓을 놓은 것이고, 답은 묶음의 `farside.py` 가 떠야 온다
+            s.settimeout(30)
+            s.connect(os.path.join(str(short_dir), "run", "far.sock"))
+            s.sendall(b'{"v":1,"do":"nope"}\n')
+            assert json.loads(s.makefile("rb").readline())["ok"] is False
         p.stdin.close()
         assert p.wait(30) == 0
     finally:
@@ -377,6 +385,9 @@ bin = "@HOME@/tools/claude"
 path = ["~/wd-personal"]
 [plugins.google]
 mail_signature = "SECRETISH"
+[plugins.gitbench]
+roots = ["@HOME@/work", "/srv/work"]
+token = "SECRETISH"
 [plugins.apirun]
 enabled = true
 [plugins.apirun.places.lab]
@@ -435,6 +446,7 @@ def test_the_worker_site_keeps_what_a_worker_reads_and_nothing_else(home, monkey
         "repos": {"neutral_dir": "~/none"}, "code": {"repos": ["~/git/a"], "server_url": "https://code.test"}, "team": {"url": "https://team.test"},
         "paths": {"cli_bin": "~/.local/share/watchdog-pc/code/bin", "deploy_dir": "~/.local/share/watchdog-pc/code", "ctx_cmd": "ctx --json"}}
     assert os.path.expanduser(d["paths"]["deploy_dir"]) == os.path.join(pcagent.ROOT, "code")
+    assert plugins.pop("gitbench") == {"roots": ["~/work", "/srv/work"]}
     assert list(plugins) == ["enabled"] and "google" in plugins["enabled"] and "apirun" not in plugins["enabled"]
     assert text.startswith(pccode.SITE_HEAD)
 
@@ -443,6 +455,29 @@ def test_a_console_that_turned_plugins_off_has_workers_without_them(home, monkey
     monkeypatch.delenv("WATCHDOG_PLUGINS", raising=False)       # 전체 시험이 켤 목록을 환경변수로 주고, 그것이 이긴다
     monkeypatch.setattr(config, "PLUGINS_ENABLED", ["webpush", "내것"])
     assert tomllib.loads(pccode.site_text({"url": "u", "bind": "b", "port": 1}))["plugins"] == {"enabled": ["webpush"]}
+
+
+def test_only_the_keys_a_plugin_names_go_and_only_while_it_is_on(home, tmp_path, monkeypatch):
+    """`[plugins.*]` 는 통째로 안 가고, 켠 플러그인이 `FAR_SITE` 에 이름을 적은 칸만 간다."""
+    monkeypatch.delenv("WATCHDOG_PLUGINS", raising=False)
+    monkeypatch.setenv("WATCHDOG_PLUGIN_PATH", str(tmp_path / "ext"))
+    monkeypatch.setattr(config, "WD_DIR", str(tmp_path / "wd"))
+    monkeypatch.setattr(config, "enabled_plugin_dirs", lambda: {"one": str(tmp_path / "wd/plugins/one"), "two": str(tmp_path / "wd/plugins/two"),
+                                                                "ext": str(tmp_path / "ext/ext")})
+    for at in ("wd/plugins/one", "wd/plugins/two", "wd/plugins/off", "ext/ext"):
+        (tmp_path / at).mkdir(parents=True)
+        if "two" not in at:
+            (tmp_path / at / pccode.FAR_SITE).write_text("folder\nenabled.x\n../me\n")
+    monkeypatch.setenv("WATCHDOG_SITE", _put(home, "s.toml", "".join(
+        f'[plugins.{n}]\nfolder = "{n}"\nother = "SECRETISH"\n' for n in ("one", "two", "off", "ext"))))
+    sitecfg.reset_for_tests()
+    assert tomllib.loads(pccode.site_text({"url": "u", "bind": "b", "port": 1}))["plugins"] == {"enabled": ["one", "two"], "one": {"folder": "one"}}
+
+
+def test_the_git_bench_sends_its_folders_and_nothing_else():
+    assert pccode._plugin_keys("gitbench") == ["roots"]
+    named = {os.path.basename(os.path.dirname(p)) for p in glob.glob(os.path.join(HERE, "plugins", "*", pccode.FAR_SITE))}
+    assert named == {"gitbench"}                    # 더하면 그 칸이 비밀값이 아닌지 본다
 
 
 def test_a_port_given_only_by_the_environment_is_written(real, home):

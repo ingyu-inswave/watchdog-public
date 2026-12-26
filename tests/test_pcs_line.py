@@ -9,6 +9,7 @@ import config
 import defaults
 import heavyline
 import pcs
+import sessguard
 import tracker
 
 NOW = 1_765_335_600.0
@@ -87,6 +88,21 @@ def test_two_askers_never_get_the_same_pc(conn):
     assert (third["pc"], third["ahead"]) == ("", 0) and third["why"].endswith("가 비면 시작한다")
     assert _row(conn, a)["called"] == int(NOW) and _row(conn, a)["pc"] == first["pc"]
     assert _row(conn, c)["pc"] == "" and _row(conn, c)["called"] == 0
+
+
+def test_a_merge_seat_goes_to_the_machine_its_worker_runs_on(conn, monkeypatch):
+    """집이 작업자인 저장소의 머지는 그 작업자가 「이 머신」이다(이슈 #20676). 관제소 PC 로는 거기서 갈 길이 없다."""
+    board = [*BOARD, _pc("w1")]
+    monkeypatch.setitem(config.MERGE_REPOS, "demo", {**config.MERGE_REPOS["edge"], "home": "w1"})
+    monkeypatch.setattr(sessguard, "away_why", lambda pc: "")          # 이어져 있다
+    a, b, s = _begin(conn, "merge"), _begin(conn, "merge", came=NOW + 1), _begin(conn, came=NOW + 2)
+
+    def can(rid, **flags):
+        _turn(conn, rid, board=[{**p, "takes": False} for p in board], **flags)
+        return next(r["can"] for r in pcs.line_rows(pcs.live_runs(conn, NOW), board, NOW, hot_wait=0) if r["id"] == rid)
+    assert can(a, remote=False) == ("w1",) and can(b, tower=False) == ("lg",) and can(s, remote=False) == ("tower",)
+    monkeypatch.setitem(config.MERGE_REPOS, "demo", config.MERGE_REPOS["edge"])
+    assert can(a, remote=False) == ("tower",) and can(b, tower=False) == ("lg", "w1")
 
 
 def test_eight_threads_get_two_different_pcs(conn):

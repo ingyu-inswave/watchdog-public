@@ -30,10 +30,11 @@
   // 정기 점검(10초)이 아닌 틱에 손을 떼는 흔한 경우 그 되풀이가 "무슨 변화인지 몰라
   // 안전하게 전체로" 로 떨어져 P37 이 지키려던 선택을 다시 지운다.
   var fpF=st.getAttribute('data-wtfp0')||null,fpT=st.getAttribute('data-wttfp0')||null,
-      fails=0,timer=0,ticks=0,heldFile=false,heldTree=false,lastOk=Date.now(),stopped=false;
+      fails=0,timer=0,ticks=0,away='',heldFile=false,heldTree=false,lastOk=Date.now(),stopped=false;
   function wtAgo(){
     var e=st.querySelector('.wtago');if(!e||stopped)return;
     var s=Math.round((Date.now()-lastOk)/1000);
+    if(away){e.textContent=away+' 의 지금을 모른다 — '+s+'초 전';return;}
     e.textContent=(heldFile||heldTree)?'변경 있음 — 선택을 풀거나 펼친 조각을 닫으면 갱신':(s<3?'방금':s+'초 전');
   }
   /* 갈지 않고 기다릴 때(판정 P1d·P37) — 카드(`.wtcode` — 코드·md 렌더 둘 다) 안 선택,
@@ -158,6 +159,8 @@
     var tree=(ticks%TREE_EVERY===0)||heldTree;
     Promise.all([wtJson(st.getAttribute('data-wtfp')),tree?wtJson(st.getAttribute('data-wttfp')):null])
     .then(function(rs){
+      away=rs[0].away||(rs[1]&&rs[1].away)||'';        // 다른 PC 가 끊겼거나 그 목록을 모른다(이슈 #20676) — 있던 것을 둔 채 물러선다
+      if(away)throw new Error('away');
       var f=rs[0].fp,t=rs[1]&&rs[1].fp;
       var fileChanged=heldFile||(fpF!==null&&f!==fpF);
       var treeChanged=heldTree||(!!t&&fpT!==null&&t!==fpT);

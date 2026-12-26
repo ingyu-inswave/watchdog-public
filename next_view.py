@@ -169,7 +169,7 @@ def _main_action(d, *, token, filled=False, back=flow.NOW_BACK):
                      fields=(("back", flow.NOW_RETRY_BACK if back == flow.NOW_BACK else back),),
                      confirm=retry_confirm(h), filled=filled, main=True)
         sec = ""
-        if gatelog.exists(h["rid"]):
+        if gatelog.linked({"id": h["rid"], "gate_log": h.get("gate_log")}):
             sec = _link(f'/merge/{h["rid"]}/log', "로그", ui.icon("history"), "머지 게이트 로그 — 실패한 테스트가 여기 있다",
                         sec=not filled)
         return main, sec
@@ -652,7 +652,8 @@ def launch_ctx(conn, iid, got, *, look="", fresh=False, measure=False, registry=
                            "n": _round_of(ctx["rounds"], s0["bg"], s0["sid"]),
                            "idle": s0["status"] == "idle", "status": s0["status"],
                            "min": max(0, (now_ms - at) // 60000) if at else None,
-                           "design": issues.design_round_done(conn, iid, s0)}
+                           "design": issues.design_round_done(conn, iid, s0),
+                           **({"lost": s0["pc"]} if s0.get("lost") else {})}
     if reg_rows is not None and row.get("state") != "done":
         # 목록·계보 카드와 같은 사슬 판정 — 대기 꼬리표가 남았어도 끊김(발사 실패 뒤 아무도 안 띄움)이면 저절로 이어 뜨지
         # 않으니 띄우기 갈래로 간다(이슈 #1969). 까닭 줄은 그 갈래의 `_miss_reason`(자동 길이 띄우지 못한 로그)이다
@@ -1055,6 +1056,8 @@ def _dg_first(d):
 def _dg_kind(ctx):
     """결론의 갈래 → 머리 아이콘 이름(`_ic`). 색은 시안 4절 — 내 차례 `--warn`, 지난 예약 `--danger`, 예약 `--accent`, 나머지 회색."""
     k, ran = ctx["diag"].kind, bool(ctx["rounds"])
+    if k == "run" and (ctx["live"] or {}).get("lost"):
+        return "unknown"   # 닿지 않는 PC 의 세션 — 도는지 모른다(이슈 #20676)
     if k == diagnose.ASK_KIND:          # 팀원 요청 — 내 차례면 답 기다림 색, 남의 차례면 기다림
         return "ask" if (ctx.get("ask") or {}).get("mine") else "dep"
     if k == "done" and (ctx["diag"].left or ctx["diag"].unread):

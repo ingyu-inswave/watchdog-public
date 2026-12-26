@@ -17,6 +17,10 @@
 *키*이고 git 이 도는 경로는 그 *값*이다. `<경로>` 는 **지금 그 갈래의 변경 집합에
 있는 것만** 통과한다 — 변경 집합 밖은 404 이고, 그 한 줄이 임의 파일 읽기를 막는다.
 
+다른 PC 의 워크트리(이슈 #20676)는 슬러그가 `<PC>:<이름>` 이고 같은 화면으로 연다. 읽는 함수마다 머리에서
+`wt.pc` 를 보고 `wtread` 로 가른다 — 그 PC 의 창구에 묻고, 안 닿으면 떠 둔 것을 시각과 함께 보이고, 그것도 없으면
+「모른다」(`Unknown`)다. 그쪽의 파일도 같은 관문을 지나고, 그 PC 가 한 번 더 막는다.
+
 읽기 전용이다 — 이 모듈은 `git` 을 조회로만 부른다(status·diff·show·merge-base·
 rev-parse). 쓰기 계열(`read-tree`·`checkout`·`stash`)은 하나도 없다.
 
@@ -25,6 +29,8 @@ rev-parse). 쓰기 계열(`read-tree`·`checkout`·`stash`)은 하나도 없다.
 상세가 한다). POST 라우트는 하나도 안 만든다.
 """
 import dataclasses
+import datetime
+import functools
 import hashlib
 import io
 import csv
@@ -44,9 +50,18 @@ import codeview
 import config
 import driver
 import gitlog
+import pcmark
+import repo_state
+import textlinks
 import ui
+import wtread
 
 from concurrent.futures import ThreadPoolExecutor
+
+# 다른 PC 의 창구(`wtread.do_*`)와 함께 쓰는 값과 읽기 — 정본은 `wtread` 다
+from wtread import (VIEW_ALL, VIEW_WT, WT, Change, Changes, Probe, _fold_xy, parse_name_status_z,  # noqa: F401
+                    parse_numstat_z, parse_status_z, work_file)
+from wtread import diff_lines as _diff_lines, stat_sig as _stat_sig
 
 NotFound = gitlog.NotFound
 Resp = codeview.Resp
@@ -78,14 +93,6 @@ STREAM_PER_FILE = 300           # 한 파일이 스트림에서 차지할 수 �
 # 그림은 줄 비용이 사실상 0 인데 정보 밀도는 가장 높다 — 예산 루프 **밖의 별도
 # 패스**로 골라야 이 성질이 지켜진다(루프 안 특례로 넣으면 예산이 다시 먹는다).
 STREAM_IMAGES = 6
-
-# `diff_report.render_diff` 가 **안 그리는** 머리줄. 「전문 보기 — N줄 더」가
-# 거짓말을 안 하려면 남은 줄을 셀 때 같은 줄을 빼야 한다. 전문을 한 번 더
-# 렌더해서 세지 않는 이유는 이 머신의 OOM 이력이다(`codeview.py`
-# PREVIEW_MAX_BYTES 주석) — 큰 diff 를 세자고 HTML 로 다시 부풀릴 수는 없다.
-# 두 곳이 갈리면 `test_diff_rest_count_agrees_with_the_renderer` 가 빨개진다.
-DIFF_SKIP_PREFIXES = ("diff --git", "index ", "--- ", "+++ ", "new file",
-                      "deleted file", "old mode", "new mode")
 
 # 폴링 주기(ms). 목록은 워크트리 수만큼 git 을 도니 느리게, 상세는 촘촘히.
 # **10초인 이유는 벽시계가 아니라 CPU 다**(리뷰 Important 6): 목록 한 번이 git
@@ -119,9 +126,8 @@ CHANGES_TTL_SEC = 1.5
 # 화면을 계속 다시 받는다. 16자리 hex 와 절대 안 겹치는 글자로 둔다.
 GONE_FP = "gone"                # 이 갈래의 변경 집합에 없는 경로
 ERR_FP = "err"                  # 지문조차 못 구했다(그때는 다시 받는 게 맞다)
+AWAY_FP = "away"                # 다른 PC 에 안 닿고 떠 둔 것도 없다 — 닿으면 지문이 달라져 저절로 이어진다
 
-VIEW_ALL = "all"                # 이 판 전체 — merge-base 대비(기본)
-VIEW_WT = "wt"                  # 지금 편집 중 — HEAD 대비
 VIEWS = ((VIEW_ALL, "이 판 전체"), (VIEW_WT, "지금 편집 중"))
 
 # 변경 코드 → (알약 종류, 사람 말). git 의 XY·name-status 를 한 글자로 접은 뒤 쓴다.
@@ -134,14 +140,6 @@ KIND_LABEL = {"image": "이미지", "binary": "이진", "md": "문서", "json": 
 
 
 # ── 워크트리 허용목록 ─────────────────────────────────────────────────────
-
-@dataclasses.dataclass(frozen=True)
-class WT:
-    slug: str
-    path: str
-    repo: str          # 이 워크트리가 속한 저장소 루트
-    trunk: str         # 이 저장소의 base 브랜치(`config.MERGE_REPOS[*]["base"]`)
-
 
 def _trunk_map():
     """저장소 루트 → base 브랜치. **정본은 `config.MERGE_REPOS` 다** — 머지 큐가
@@ -162,7 +160,10 @@ def worktrees():
     열면 사람이 엉뚱한 워크트리를 자기 것으로 믿는다, `codeopen.resolve` 와 같은 판단).
 
     **원격 보기 워크트리는 뺀다**(이슈 #1374 C26) — 세션이 도는 워크트리가 아니다. `codeopen.worktree_map` 은
-    그대로 두어 `/o/remote-view-<키>` 302 는 산다."""
+    그대로 두어 `/o/remote-view-<키>` 302 는 산다.
+
+    **이 PC 의 것만이다.** 부르는 쪽이 값의 경로를 이 PC 의 디스크로 읽는다 — 다른 PC 의 같은 경로는 다른 폴더다. 둘을 함께 보일
+    화면은 `wtread.far_trees` 를 더한다."""
     import remoteview
     trunks = _trunk_map()
     views = remoteview.view_paths()
@@ -183,8 +184,19 @@ class NoWorktree(NotFound):
     갈래)은 여기선 전부 같은 404 로 되돈다."""
 
 
+class Unknown(gitlog.GitError):
+    """다른 PC 에 안 닿고 떠 둔 것도 없어 **모른다**(이슈 #20676). 「바뀐 것 없음」이나 404 가 아니다. `GitError` 라 모르는 부르는 쪽도
+    「조회 실패」로 낸다. `again` 이면 앞 물음에는 닿았다가 도중에 끊긴 것이다 — 다시 물으면 곧 다른 답이 나온다. `away` 는 닿지 않은 것을
+    아는 때만 참이다."""
+
+    def __init__(self, why, again=False, away=False):
+        super().__init__(why)
+        self.again, self.away = again, away
+
+
 def resolve(slug):
-    wt = worktrees().get(slug or "")
+    slug = slug or ""
+    wt = wtread.far_tree(slug) if ":" in slug else worktrees().get(slug)
     if wt is None:
         raise NoWorktree("없는 워크트리: " + str(slug)[:60])
     return wt
@@ -258,18 +270,22 @@ def _show_bytes(wt_path, rev, path):
     return p.stdout
 
 
+def _base_bytes(wt, ch, c):
+    """기준 시점의 바이트. 다른 PC 의 것도 관제소의 저장소에서 읽는다 — 기준 커밋은 대개 여기 있다."""
+    if wt.pc and _git_rc(wt.repo, "cat-file", "-e", ch.base + "^{commit}")[0]:
+        raise gitlog.GitError(f"기준 커밋 {ch.base[:10]} 을 아직 안 받았다")
+    return _show_bytes(wt.repo if wt.pc else wt.path, ch.base, c.orig or c.path)
+
+
 def head_info(wt_path):
-    """(HEAD sha, 브랜치 이름 또는 ""). 한 번의 rev-parse 로 둘 다 — detached 는
-    `--abbrev-ref` 가 `HEAD` 를 내므로 빈 이름으로 접는다."""
-    out = _git(wt_path, "rev-parse", "HEAD", "--abbrev-ref", "HEAD").split()
-    sha = out[0] if out else ""
-    name = out[1] if len(out) > 1 else ""
-    return sha, ("" if name == "HEAD" else name)
+    """(HEAD sha, 브랜치 이름 또는 "")."""
+    return wtread.head_info(functools.partial(_git, wt_path))
 
 
 def baseline(wt, view):
     """(기준 ref, 사람 말, 사유). 못 잡으면 ref 는 빈 문자열 — 화면이 그 사유를
-    말하고 `지금 편집 중` 갈래로 안내한다(조용히 HEAD 로 눕히지 않는다)."""
+    말하고 `지금 편집 중` 갈래로 안내한다(조용히 HEAD 로 눕히지 않는다). 이 PC 의
+    워크트리만 묻는다 — 다른 PC 의 기준은 `wtread` 가 정한다."""
     if view == VIEW_WT:
         return "HEAD", "HEAD(미커밋만)", ""
     if not wt.trunk:
@@ -285,161 +301,24 @@ def baseline(wt, view):
 
 # ── 변경 집합 ─────────────────────────────────────────────────────────────
 
-@dataclasses.dataclass
-class Change:
-    code: str          # A M D R C T ? U
-    path: str
-    orig: str = ""     # 이름변경·복사의 옛 경로
-    raw: str = ""      # git 원문 코드(XY 또는 R100) — 접기 전 값을 title 로 낸다
-    add: str = ""      # numstat +
-    dele: str = ""     # numstat -
-
-
-@dataclasses.dataclass
-class Changes:
-    view: str
-    base: str
-    base_label: str
-    base_err: str
-    head: str
-    branch: str
-    rows: list
-    total: int
-    truncated: bool
-    by_path: dict
-    # `git status` 가 낸 경로 전부 = 「지금 편집 중」 갈래의 집합. 두 갈래 모두
-    # status 를 부르므로 공짜로 들고 다닌다 — 파일 화면의 갈래 알약이 "저쪽에도
-    # 이 파일이 있나"를 git 재호출 없이 판정하는 자리다(리뷰 Important 2).
-    status_paths: set = dataclasses.field(default_factory=set)
-
-
-def _fold_xy(xy):
-    """porcelain 의 XY 두 글자 → 한 글자. `??` 는 미추적, 그 밖은 index(X)를
-    우선하되 비었으면 worktree(Y). `MM`(스테이지 뒤 재수정)은 M 이다."""
-    xy = (xy or "  ")[:2]
-    if xy[0] == "?":
-        return "?"
-    if "U" in xy or xy in ("AA", "DD"):
-        return "U"
-    return (xy[0] if xy[0] not in (" ", "?") else xy[1]).strip() or "M"
-
-
-def parse_status_z(raw):
-    """`git status --porcelain -z -uall` → [Change]. `-z` 는 경로를 인용하지
-    않는다(따옴표 파싱이 필요 없다). 이름변경 항목은 `XY <새경로>\\0<옛경로>\\0`
-    로 **새 경로가 먼저** 온다 — `--name-status -z` 와 순서가 반대다."""
-    parts = (raw or "").split("\0")
-    out, i = [], 0
-    while i < len(parts):
-        rec = parts[i]
-        i += 1
-        if len(rec) < 4 or rec[2] != " ":
-            continue
-        xy, path = rec[:2], rec[3:]
-        code, orig = _fold_xy(xy), ""
-        if xy[0] in ("R", "C") or xy[1] in ("R", "C"):
-            orig = parts[i] if i < len(parts) else ""
-            i += 1
-        out.append(Change(code=code, path=path, orig=orig, raw=xy))
-    return out
-
-
-def parse_name_status_z(raw):
-    """`git diff --name-status -z <base>` → [Change]. 레코드는 `상태\\0경로\\0`,
-    이름·복사는 `R100\\0옛경로\\0새경로\\0`(**옛 경로가 먼저**)."""
-    parts = [p for p in (raw or "").split("\0")]
-    out, i = [], 0
-    while i < len(parts):
-        st = parts[i]
-        i += 1
-        if not st:
-            continue
-        code = st[0]
-        if code in ("R", "C"):
-            orig = parts[i] if i < len(parts) else ""
-            path = parts[i + 1] if i + 1 < len(parts) else ""
-            i += 2
-            if not path:
-                continue
-            out.append(Change(code=code, path=path, orig=orig, raw=st))
-            continue
-        path = parts[i] if i < len(parts) else ""
-        i += 1
-        if not path:
-            continue
-        out.append(Change(code=code, path=path, raw=st))
-    return out
-
-
-def parse_numstat_z(raw):
-    """`git diff --numstat -z <base>` → {경로: (+, -)}. 이진은 `-\\t-` 로 온다.
-    이름변경은 경로 자리가 비고 옛·새 경로가 별도 NUL 필드로 따라온다."""
-    parts = (raw or "").split("\0")
-    out, i = {}, 0
-    while i < len(parts):
-        rec = parts[i]
-        i += 1
-        if not rec:
-            continue
-        f = rec.split("\t")
-        if len(f) < 3:
-            continue
-        add, dele, path = f[0], f[1], f[2]
-        if path == "":
-            frm = parts[i] if i < len(parts) else ""
-            i += 1
-            to = parts[i] if i < len(parts) else ""
-            i += 1
-            path = to or frm
-        if path:
-            out[path] = (add, dele)
-    return out
-
-
 def view_of(raw):
     v = (raw or "").strip()
     return v if v in (VIEW_ALL, VIEW_WT) else VIEW_ALL
 
 
 def changes(wt, view):
-    """이 갈래의 변경 집합 — **경로 허용목록의 값**이다.
-
-    `이 판 전체`: `git diff --name-status -z <base>`(커밋분+미커밋분) **더하기**
-    미추적 파일. 미추적은 `git diff` 에 절대 안 나오므로 status 로 따로 걷는다.
-    `지금 편집 중`: `git status --porcelain -z -uall` 하나로 끝난다(스테이지·
-    작업트리·미추적을 전부 든다)."""
+    """이 갈래의 변경 집합 — **경로 허용목록의 값**이다. 무엇을 걷는지는 `wtread.read_rows` 다."""
+    if wt.pc:
+        return wtread.far_changes(wt, view)
     head, branch = head_info(wt.path)
     base, base_label, base_err = baseline(wt, view)
-    rows = []
     if base_err:
         return Changes(view, "", "", base_err, head, branch, [], 0, False, {}, set())
-    if view == VIEW_WT:
-        rows = parse_status_z(_git(wt.path, "status", "--porcelain", "-z", "-uall"))
-        st_paths = {c.path for c in rows}
-        numstat = parse_numstat_z(_git(wt.path, "diff", "--numstat", "-z", "HEAD"))
-    else:
-        rows = parse_name_status_z(
-            _git(wt.path, "diff", "--name-status", "-z", base))
-        seen = {r.path for r in rows}
-        st = parse_status_z(_git(wt.path, "status", "--porcelain", "-z", "-uall"))
-        st_paths = {c.path for c in st}
-        # 미추적은 `git diff` 관할 밖이다 — 여기서 안 얹으면 방금 만든 파일이
-        # 「이 판 전체」에서 통째로 안 보인다.
-        rows += [c for c in st if c.code == "?" and c.path not in seen]
-        numstat = parse_numstat_z(_git(wt.path, "diff", "--numstat", "-z", base))
-    for c in rows:
-        n = numstat.get(c.path)
-        if n:
-            c.add, c.dele = n
-    rows.sort(key=lambda c: c.path)
-    by_path = {c.path: c for c in rows}
-    total = len(rows)
-    shown = rows[:LIST_MAX]
-    return Changes(view, base, base_label, "", head, branch, shown, total,
-                   total > LIST_MAX, by_path, st_paths)
+    rows, st_paths = wtread.read_rows(functools.partial(_git, wt.path), view, base)
+    return wtread.pack(view, base, base_label, head, branch, rows, st_paths, LIST_MAX)
 
 
-_changes_cache = {}                  # (슬러그, 절대경로, 갈래) → (잰 시각, Changes)
+_changes_cache = {}                  # (슬러그, PC, 절대경로, 갈래) → (잰 시각, Changes)
 _changes_lock = threading.Lock()     # 캐시 dict 보호
 _changes_keylock = {}                # 키별 계산 잠금 — 같은 키 동시 요청은 한 번만 돈다
 
@@ -456,7 +335,8 @@ def _copy_changes(ch):
 
 
 def changes_cached(wt, view, *, fresh=False):
-    """`changes()` 의 짧은 TTL 메모 — **`render_section`(`?sec=1`) 한 곳만 쓴다.**
+    """`changes()` 의 짧은 TTL 메모 — **`render_section`(`?sec=1`) 한 곳만 쓴다**
+    (다른 PC 의 `raw` 도 쓴다 — 지문을 안 내는 응답이라 아래 까닭에 안 걸리고, 그림 여러 장이 한꺼번에 온다).
 
     왜 필요한가(재리뷰 Critical): 절 조각은 요청마다 변경 집합을 처음부터 다시
     세웠다(이 머신 실측 2026-09-07 · CPU: EdgeSquare 131ms · site-a-sse-leak-v3 139ms ·
@@ -477,7 +357,7 @@ def changes_cached(wt, view, *, fresh=False):
     같은 키를 동시에 물으면 하나만 git 을 돌고 나머지는 그 결과를 받는다(키별 잠금이라
     다른 워크트리끼리는 안 기다린다). 계산을 잠금 밖에 두면 동시에 몰린 N 개가 전부
     빗나가 메모가 있으나 마나 해진다."""
-    key = (wt.slug, wt.path, view)
+    key = (wt.slug, wt.pc, wt.path, view)
     if not fresh:
         hit = _changes_fresh_hit(key)
         if hit is not None:
@@ -522,6 +402,8 @@ def alt_has(wt, ch, path):
     (`handle` 의 NotFound 갈래), 여기서 fail-closed 로 굴면 멀쩡한 링크만 죽는다."""
     if ch.view == VIEW_ALL:
         return path in ch.status_paths
+    if wt.pc:                   # 미커밋이면 거의 늘 갈림점 대비로도 바뀌어 있다 — 그 PC 에 한 번 더 묻지 않는다
+        return True
     try:
         base, _label, err = baseline(wt, VIEW_ALL)
         if err:
@@ -535,58 +417,9 @@ def alt_has(wt, ch, path):
 
 # ── 작업트리 파일 읽기(심링크 방어) ───────────────────────────────────────
 
-def work_file(wt, path):
-    """워크트리 안 실체 경로 — realpath 가 워크트리 아래일 때만. 없거나 밖을
-    가리키면 None(`codeview._snap_file` 과 같은 방어). 실측 근거: `?? CLAUDE.md`
-    는 `~/.claude/project-configs/…` 로 나가는 심링크다.
-
-    **심링크는 그 자신을 받아들인다**(P25, 이슈 #746 I1 재리뷰) — 가리키는
-    대상이 존재하는지·파일인지는 안 본다(`os.path.isfile` 만 보면 대상이 없거나
-    디렉터리인 심링크가 조용히 빠지고, 대상이 있으면 **그 대상을 연 것**과
-    다를 게 없어져 버린다 — 정확히 이게 뚫린 자리였다: `.gitignore` 된 파일을
-    가리키는 심링크가 `git status` 엔 심링크 자신(`??`)만 미추적으로 찍히므로,
-    대상을 그대로 열면 gitignore 관문을 심링크 하나로 우회한다).
-
-    **판정은 여전히 대상(realpath)이 결정한다**(재리뷰로 정정 — 이전 문구가
-    "자기 자신이 워크트리 경계 안에 있으면"이라 적어 심링크 파일 자신의 위치가
-    기준인 것처럼 읽혔다. 심링크 파일은 `path`(관문을 지난 상대 경로)로 만들어져
-    **늘** 워크트리 안이라 그 조건은 항상 참이고 아무것도 안 가른다). 아래
-    `real == root or real.startswith(root + os.sep)` 판정 그대로 — 대상이 안을
-    가리키면(realpath 가 워크트리 아래로 풀리면) 이 함수는 **심링크 경로 자체**
-    를 낸다 — 호출부(`_read_work`·`_row_kind`·`render_raw`)가 `os.path.islink`
-    로 다시 갈라 **따라가지 않고** 그 글자(`os.readlink`)를 낸다(git 의 심링크
-    blob 과 같은 뜻). 대상이 밖을 가리키면(realpath 가 워크트리 밖으로 풀리면)
-    **심링크 파일 자신은 안에 있어도** 여전히 거부한다 — 이 판정 자체는
-    그대로다(기존 테스트 불변, `test_symlink_pointing_outside_the_worktree_is_
-    not_read`)."""
-    full = os.path.join(wt.path, path)
-    root = os.path.realpath(wt.path)
-    try:
-        if not (os.path.islink(full) or os.path.isfile(full)):
-            return None
-        real = os.path.realpath(full)
-    except OSError:
-        return None
-    return full if real == root or real.startswith(root + os.sep) else None
-
-
-def _stat_sig(wt, path):
-    """지문 재료 — `lstat`(심링크를 따라가지 않는다: 링크가 다른 곳을 가리키게
-    바뀐 것도 변경이다 — 이미 P25 와 같은 정책이다, 이슈 #746 I1 재리뷰로 재확인).
-    없으면 `-`."""
-    try:
-        st = os.lstat(os.path.join(wt.path, path))
-        return f"{int(st.st_mtime_ns)}:{st.st_size}"
-    except OSError:
-        return "-"
-
-
-def _mtime_ns(wt, path):
-    """정렬용 수정 시각(ns). **`_stat_sig` 를 다시 쓴다** — 따로 stat 하면 두 곳이
-    심링크 정책(lstat)에서 갈릴 수 있다. 사라진 파일(`-`)은 -1 이라 맨 뒤로 간다."""
-    sig = _stat_sig(wt, path)
-    head = sig.split(":", 1)[0]
-    return int(head) if head.isdigit() else -1
+def _sig(wt, c):
+    """변경 하나의 지문 재료 — 다른 PC 의 것은 그 PC 가 재서 함께 보냈다."""
+    return c.sig if wt.pc else _stat_sig(wt, c.path)
 
 
 def stream_order(wt, ch):
@@ -597,7 +430,7 @@ def stream_order(wt, ch):
     그래서 전수(`ch.by_path`)에서 세운 뒤 자른다. 대화창처럼 "방금 뭘 했나"가
     맨 위에 오는 것이 이 화면의 존재 이유라, 자르기보다 순서가 먼저다."""
     rows = list(ch.by_path.values())
-    rows.sort(key=lambda c: (-_mtime_ns(wt, c.path), c.path))
+    rows.sort(key=lambda c: (-wtread.sig_ns(_sig(wt, c)), c.path))
     return rows
 
 
@@ -609,10 +442,15 @@ def _sec_sig(wt, c):
     절을 고쳐도 값이 안 갈려 폴링이 그 변경을 통째로 놓쳤다 — 재료는 언제나
     값으로 해시한다(모듈 전체 지문 `fingerprint` 가 `_stat_sig` 를 파일마다
     넣는 것과 같은 이유)."""
-    return f"{c.code}:{c.add or '0'}:{c.dele or '0'}:{_stat_sig(wt, c.path)}"
+    return f"{c.code}:{c.add or '0'}:{c.dele or '0'}:{_sig(wt, c)}"
 
 
 # ── 지문(폴링) ────────────────────────────────────────────────────────────
+
+def _snap_mark(ch):
+    """떠 둔 것을 보이는 중이라는 표 — 바뀐 것이 없어도 닿은 때와 지문이 갈려야 화면이 다시 이어진다. 이 PC 의 것이면 빈 글이다."""
+    return "|snap:" + ch.snap if ch.away else ""
+
 
 def file_fp(wt, ch, path):
     """**한 파일만의 지문**(리뷰 Important 7). 파일 화면이 워크트리 전체 지문을
@@ -636,11 +474,11 @@ def file_fp(wt, ch, path):
     한 번 다시 받아 정상 화면으로 복귀한다."""
     c = ch.by_path.get(path)
     if c is None:
-        return GONE_FP
+        return GONE_FP + _snap_mark(ch)      # 떠 둔 것에 없는 것과 정말 없는 것은 다른 화면이다
     h = hashlib.sha1()
     h.update(f"{ch.head}|{ch.base}|{ch.view}|{path}|{ch.base_err}".encode())
     h.update(f"|{c.code}|{c.orig}|{c.add}|{c.dele}|"
-             f"{_stat_sig(wt, path)}".encode())
+             f"{_sig(wt, c)}{_snap_mark(ch)}".encode())
     return h.hexdigest()[:16]
 
 
@@ -667,14 +505,14 @@ def _fp_of(wt, ch, view, path=None):
         return {"fp": file_fp(wt, ch, path), "n": ch.total,
                 "head": ch.head[:10], "at": int(time.time())}
     h = hashlib.sha1()
-    h.update(f"{ch.head}|{ch.base}|{view}|{ch.total}|{ch.base_err}".encode())
+    h.update(f"{ch.head}|{ch.base}|{view}|{ch.total}|{ch.base_err}{_snap_mark(ch)}".encode())
     for c in sorted(ch.by_path.values(), key=lambda c: c.path):
-        h.update(f"\n{c.code}|{c.path}|{_stat_sig(wt, c.path)}".encode())
+        h.update(f"\n{c.code}|{c.path}|{_sig(wt, c)}".encode())
     return {"fp": h.hexdigest()[:16], "n": ch.total, "head": ch.head[:10],
             "at": int(time.time())}
 
 
-def index_fingerprint(wt_list, sess):
+def index_fingerprint(wt_list, sess, lost=()):
     """목록 화면의 지문. **순서에 안 흔들린다** — 재료를 정렬해 놓고 셈한다.
 
     그러지 않았을 때 실제로 난 일(2026-09-07 재분류): `/live?fp=1` 은 `probe_all_cached`
@@ -696,8 +534,9 @@ def index_fingerprint(wt_list, sess):
     내용이 같은데 지문만 흔들린다(같은 계열의 사각)."""
     rows = []
     for p in wt_list:
-        sig = "?" if p.err else f"{p.head}|{p.n_all}|{p.n_wt}"
+        sig = f"?{p.snap_at}{p.unknown or ''}" if p.err else f"{p.head}|{p.n_all}|{p.n_wt}"
         rows.append(f"{p.wt.slug}|{sig}")
+    rows += [f"{pc}:|모름" for pc in lost]
     h = hashlib.sha1()
     for line in sorted(rows):
         h.update(("\n" + line).encode())
@@ -713,7 +552,7 @@ def index_fingerprint(wt_list, sess):
 # ── 라이브 세션 ───────────────────────────────────────────────────────────
 
 def sessions_by_worktree(agents, wt_map, closed=()):
-    """{워크트리 절대경로: [세션 행]}. `claude agents --json` 의 `cwd` 를 허용목록
+    """{워크트리(`WT.key`, 이 PC 의 것은 절대경로): [세션 행]}. `claude agents --json` 의 `cwd` 를 허용목록
     경로에 맞춘다 — cwd 는 워크트리 루트일 수도, 그 **하위 디렉터리**일 수도 있다.
     어디에도 안 맞는 cwd 는 버린다.
 
@@ -725,16 +564,24 @@ def sessions_by_worktree(agents, wt_map, closed=()):
     처음 띄운 cwd(대개 메인 체크아웃)에 붙어 「사람을 기다림」·「일함」으로 서지만, 이슈는 이미 닫혔다.
 
     **가장 긴 일치를 고른다**: `.worktrees/` 가 저장소 루트 아래라 루트도 접두로
-    걸린다 — 짧은 쪽을 고르면 모든 워크트리 세션이 메인 체크아웃에 붙는다."""
+    걸린다 — 짧은 쪽을 고르면 모든 워크트리 세션이 메인 체크아웃에 붙는다.
+
+    다른 PC 의 세션(`pc`)은 그 PC 의 워크트리에만 붙는다. 그 PC 의 경로라 여기서 심링크를 풀지 않는다."""
     out = {}
     if not agents:
         return out
-    roots = sorted({os.path.realpath(w.path): w.path for w in wt_map.values()}.items(),
+    roots = sorted({os.path.realpath(w.path): w.path for w in wt_map.values() if not w.pc}.items(),
                    key=lambda kv: -len(kv[0]))
+    far = sorted((w for w in wt_map.values() if w.pc), key=lambda w: -len(w.path))
     closed = set(closed or ())
     for a in (agents.values() if isinstance(agents, dict) else agents):
         cwd = str((a or {}).get("cwd") or "")
-        if not cwd or not a.get("pid") or a.get("pc") or str(a.get("id") or "") in closed:
+        if not cwd or not a.get("pid") or str(a.get("id") or "") in closed:
+            continue
+        if a.get("pc"):
+            hit = next((w for w in far if w.pc == a["pc"] and (cwd + "/").startswith(w.path.rstrip("/") + "/")), None)
+            if hit:
+                out.setdefault(hit.key, []).append(a)
             continue
         try:
             real = os.path.realpath(cwd)
@@ -772,15 +619,21 @@ _SESSION_BADGE = {"working": ("ok", "play_circle"), "busy": ("ok", "play_circle"
                   "waiting": ("warn", "hourglass_top"), "done": ("idle", "check_circle")}
 
 
+LOST_STATE = "모름"
+
+
 def session_state(a):
-    """세션 행의 상태 한 낱말 — `state` 가 먼저, 없으면 `status`. 배지·구획·목록 지문이 이 하나를 읽는다."""
+    """세션 행의 상태 한 낱말 — `state` 가 먼저, 없으면 `status`. 배지·구획·목록 지문이 이 하나를 읽는다. 끊긴 PC 의 세션은
+    마지막 값을 지금인 것처럼 내지 않는다."""
+    if a.get("lost"):
+        return LOST_STATE
     return str(a.get("state") or a.get("status") or "").strip()
 
 
 def _moving(rows):
-    """워크트리의 세션들 → 0 사람을 기다린다, 1 일한다, None 쉰다. 여럿이면 앞선 쪽이다."""
+    """워크트리의 세션들 → 0 사람을 기다린다, 1 일한다(도는지 모르는 것도 — 쉰다고 하지 않는다), None 쉰다. 여럿이면 앞선 쪽이다."""
     kinds = {_SESSION_BADGE.get(session_state(a), ("idle", ""))[0] for a in rows or ()}
-    return 0 if "warn" in kinds else 1 if "ok" in kinds else None
+    return 0 if "warn" in kinds else 1 if "ok" in kinds or any(a.get("lost") for a in rows or ()) else None
 
 
 def session_badges(rows):
@@ -851,6 +704,8 @@ def check_path(ch, sub):
     (`by_path` 는 전수) 상한이 열람을 막지는 않는다."""
     p = norm_path(sub)
     c = ch.by_path.get(p)
+    if c is None and ch.away:
+        raise Unknown(f"{ch.away}. 떠 둔 것에는 이 파일이 없다: {p[:60]}")
     if c is None:
         raise NotFound("이 갈래의 변경 목록에 없는 경로: " + p[:60])
     return c
@@ -1379,17 +1234,6 @@ def _view_chips(slug, view, path="", alt_ok=True):
 
 # ── 목록 화면 `/live` ─────────────────────────────────────────────────────
 
-@dataclasses.dataclass
-class Probe:
-    wt: WT
-    head: str = ""
-    branch: str = ""
-    base: str = ""
-    n_all: int = 0
-    n_wt: int = 0
-    err: str = ""
-
-
 def probe(wt):
     p = Probe(wt=wt)
     try:
@@ -1420,6 +1264,7 @@ def probe_all(wts):
         return list(ex.map(probe, rows))
 
 
+FAR_WAIT_SEC = 1.0              # 다른 PC 의 셈이 한 번도 없을 때만 목록이 기다리는 시간
 _probe_cache = {"at": 0.0, "key": None, "rows": None}
 _probe_lock = threading.Lock()
 
@@ -1440,8 +1285,12 @@ def probe_all_cached(wts):
     "가끔 그러다 저절로 낫는" 것처럼 보이게 만든 장본인이다(한 번 정렬되고 나면 그 뒤
     호출은 값이 맞는다). 지문을 순서 무관으로 만든 것과 **둘 다** 해야 이 계열이 닫힌다:
     하나만 하면 증상만 가려진다. 얕은 사본이면 충분하다 — 흔들리는 건 목록의 순서지
-    `Probe` 자신이 아니다(아무도 안 고친다)."""
+    `Probe` 자신이 아니다(아무도 안 고친다).
+
+    다른 PC 의 것은 여기서 기다리지 않는다(`wtread.far_probes` — 마지막 값, 처음이면 `FAR_WAIT_SEC` 까지)."""
     rows = list(wts)
+    if far := [w for w in rows if w.pc]:
+        return probe_all_cached([w for w in rows if not w.pc]) + wtread.far_probes(far, FAR_WAIT_SEC)
     key = tuple(sorted((w.slug, w.path) for w in rows))
     now = time.monotonic()
     with _probe_lock:
@@ -1454,6 +1303,31 @@ def probe_all_cached(wts):
     return list(got)
 
 
+def _name(wt):
+    """사람이 읽는 이름 — 슬러그에서 PC 이름을 뺀 것이다."""
+    return wt.slug.partition(":")[2] if wt.pc else wt.slug
+
+
+def _title(wt):
+    """그 워크트리 화면의 제목. 같은 이름의 이 PC 것과 갈리게 PC 를 뒤에 댄다."""
+    return _slug_title(wt.slug)
+
+
+def _slug_title(slug):
+    pc, far, name = slug.partition(":")
+    return f"{name} · {pc}" if far else slug
+
+
+def snap_text(wt, ch):
+    """떠 둔 것을 보이는 까닭과 뜬 때 한 줄 — 「w1 이 닿지 않는다 · 20:14에 떠 둔 것」."""
+    return f"{slow_text(wt, ch.away)} · {_clock(ch.snap_at)}에 떠 둔 것"
+
+
+def slow_text(wt, why):
+    """화면의 몫이 다한 까닭이면 어느 PC 인지로 바꾼다."""
+    return repo_state.josa(wt.pc, "이", "가") + " 오래 걸린다" if why.startswith(wtread.SLOW) else why
+
+
 def _wt_row(p, sess_rows):
     wt = p.wt
     where = os.path.basename(wt.repo.rstrip("/")) or wt.repo
@@ -1463,7 +1337,9 @@ def _wt_row(p, sess_rows):
         bits.append(f'{ui.icon("graph_1")} <code>{ui.esc(p.branch)}</code>')
     else:
         bits.append(f'<code>detached {ui.esc(p.head[:10])}</code>')
-    if p.err:
+    if p.unknown:
+        bits.append(f'<b>모름</b> · {ui.esc(p.err)}' + (f' · {_clock(p.snap_at)}에 떠 둔 것이 있다' if p.snap_at else ''))
+    elif p.err:
         bits.append(f'<b>조회 실패: {ui.esc(p.err)}</b>')
     else:
         bits.append(f'이 판 <b>{p.n_all:,}</b>개')
@@ -1471,8 +1347,9 @@ def _wt_row(p, sess_rows):
     bits.append(ui.esc(where))
     # 필터 칸의 행 속성(이슈 #20485 판단 56·57) — 맞출 글은 슬러그·브랜치·저장소 이름, 착지 열쇠는 슬러그, 칠하기는 이름 링크
     find = ui.find_attrs(" ".join(x for x in (wt.slug, p.branch, where) if x), (), wt.slug)
+    mark = "" if p.unknown and p.err.startswith(wt.pc) else pcmark.label(wt.pc)      # 까닭이 그 PC 이름으로 시작하면 두 번 안 적는다
     return (f'<div class="row"{find}><div class="row-main"><div class="row-name">'
-            f'<a href="{ui.addr(ui.esc(url(wt.slug)))}" data-wd-name>{ui.esc(wt.slug)}</a> {badges}</div>'
+            f'<a href="{ui.addr(ui.esc(url(wt.slug)))}" data-wd-name>{ui.esc(_name(wt))}</a> {mark and mark + " "}{badges}</div>'
             f'<div class="row-detail">{" · ".join(bits)}</div></div></div>')
 
 
@@ -1481,12 +1358,14 @@ def _rest_fold(probes, sess):
     (지문에도 없다) 미커밋 셈에서 뺀다."""
     if not probes:
         return ""
-    failed = sum(1 for p in probes if p.err)
+    failed = sum(1 for p in probes if p.err and not p.unknown)
+    unknown = sum(1 for p in probes if p.unknown)
     dirty = sum(1 for p in probes if p.n_wt and not p.err)
     line = " · ".join([f"쉬는 워크트리 {len(probes):,}"]
                       + ([f"미커밋 있는 것 {dirty:,}"] if dirty else [])
-                      + ([f"조회 실패 {failed:,}"] if failed else []))
-    rows = "".join(_wt_row(p, sess.get(p.wt.path)) for p in
+                      + ([f"조회 실패 {failed:,}"] if failed else [])
+                      + ([f"모름 {unknown:,}"] if unknown else []))
+    rows = "".join(_wt_row(p, sess.get(p.wt.key)) for p in
                    sorted(probes, key=lambda p: (0 if p.err else 1 if p.n_wt else 2, -p.n_all, p.wt.slug.lower())))
     return f'<details class="card" data-wd-fgroup data-keep-tab="rest"><summary>{line}</summary><div class="rows">{rows}</div></details>'
 
@@ -1497,23 +1376,43 @@ def index_find_bar(q):
     return ui.row_find_bar("워크트리·브랜치", "워크트리", q=((q.get("q") or [""])[0] if q else "").strip())
 
 
+def _clock(iso):
+    """떠 둔 시각 — 오늘이면 시와 분, 아니면 날짜까지."""
+    try:
+        at = datetime.datetime.fromisoformat(iso).astimezone()
+    except ValueError:
+        return "모르는 때"
+    return at.strftime("%H:%M" if at.date() == datetime.datetime.now().date() else "%m-%d %H:%M")
+
+
+def _everywhere():
+    """이 PC 와 다른 PC 들의 워크트리 → `({슬러그: WT}, {목록을 모르는 PC: 까닭})`."""
+    far = wtread.far_trees()
+    return {**worktrees(), **far.trees}, far.lost
+
+
 def render_index(q, agents, agents_error, closed=()):
-    wts = worktrees()
+    wts, lost = _everywhere()
     probes = probe_all_cached(wts.values())
     sess = sessions_by_worktree(agents, wts, closed) if agents is not None else {}
     sess_known = agents is not None
     # 세션을 못 물어봤으면 무엇이 쉬는지 모른다 — 접지 않고 한 목록으로 다 보인다.
-    rank = {p.wt.path: _moving(sess.get(p.wt.path)) if sess_known else 0 for p in probes}
-    shown = sorted((p for p in probes if rank[p.wt.path] is not None),
-                   key=lambda p: (rank[p.wt.path], 0 if (p.err or p.n_all) else 1, -p.n_all, p.wt.slug.lower()))
+    rank = {p.wt.key: _moving(sess.get(p.wt.key)) if sess_known else 0 for p in probes}
+    shown = sorted((p for p in probes if rank[p.wt.key] is not None),
+                   key=lambda p: (rank[p.wt.key], 0 if (p.err or p.n_all) else 1, -p.n_all, p.wt.slug.lower()))
     note = ""
     if not sess_known:
         note = ui.alert(
             "라이브 세션을 못 물어봤다",
             agents_error or f"{driver.agents_word()} 조회 실패",
             "아래 목록에 세션 배지가 빠져 있다 — '세션 없음'이 아니라 '모른다'다.")
-    rows = "".join(_wt_row(p, sess.get(p.wt.path)) for p in shown)
-    moving = f" · 움직이는 것 {len(shown):,}" if sess_known else ""
+    for why in lost.values():
+        note += ui.alert("다른 PC 의 워크트리를 모른다", why, "아래 목록에 그 PC 의 것이 빠져 있다 — 없는 것이 아니다.")
+    rows = "".join(_wt_row(p, sess.get(p.wt.key)) for p in shown)
+    moving = ""
+    if sess_known:
+        known = sum(_moving([a for a in sess.get(p.wt.key) or () if not a.get("lost")]) is not None for p in shown)
+        moving = f" · 움직이는 것 {known:,}" + (f" · 모름 {len(shown) - known:,}" if len(shown) > known else "")
     body = (f'<div class="card"><p class="meta">{_live_pill()} · '
             f'워크트리 {len(probes):,}개{moving}</p></div>'
             + note
@@ -1527,9 +1426,9 @@ def render_index(q, agents, agents_error, closed=()):
             + f'<div data-wd-rows><i hidden data-wd-total-n="{len(probes)}"></i>'
             + (f'<div class="card" data-wd-fgroup><div class="rows">{rows}</div></div>' if rows
                else ui.empty("지금 움직이는 워크트리가 없다" if probes else "워크트리가 없다"))
-            + _rest_fold([p for p in probes if rank[p.wt.path] is None], sess)
+            + _rest_fold([p for p in probes if rank[p.wt.key] is None], sess)
             + ui.filter_zero("워크트리가") + '</div>')
-    return _wrap(body, fp=index_fingerprint(probes, sess if sess_known else None)["fp"],
+    return _wrap(body, fp=index_fingerprint(probes, sess if sess_known else None, lost)["fp"],
                  v_url=url(fp="1"), frag_url=url(frag="1"), poll=POLL_MS_INDEX)
 
 
@@ -1550,6 +1449,8 @@ def _row_kind(wt, c):
         return "image"
     if ext in codeview.BINARY_EXT:
         return "binary"
+    if wt.pc:
+        return codeview.viewer_kind(c.path, b"\0" if c.nul else b"")
     full = work_file(wt, c.path)
     head = b""
     if full:
@@ -1589,13 +1490,6 @@ def _sec_head(wt, ch, c, kind):
             f'<span title="{ui.esc(c.raw)}">{ui.pill(tone, label)}</span> · {nums}'
             f'<span class="lvkind">{ui.esc(KIND_LABEL.get(kind, kind))}</span>{orig}'
             f'</div></div></div>')
-
-
-def _diff_lines(text):
-    """`diff_report.render_diff` 가 실제로 그릴 줄 수. 「N줄 더」의 셈이다 —
-    `DIFF_SKIP_PREFIXES` 머리 주석이 왜 다시 렌더하지 않는지의 SOT."""
-    return sum(1 for ln in (text or "").splitlines()
-               if not ln.startswith(DIFF_SKIP_PREFIXES))
 
 
 def _diff_body(wt, ch, c, *, full=False):
@@ -1689,12 +1583,18 @@ def render_stream(wt, ch):
     바깥이 제자리다."""
     rows = stream_order(wt, ch)[:LIST_MAX]
     kinds = {c.path: _row_kind(wt, c) for c in rows}
+    stop = "한 번에 받을 만큼 다 받았다 · 접힌 것은 눌러서 편다"
+    if wt.pc:
+        try:
+            wtread.fetch(wt, [c for c in rows if kinds[c.path] != "image"], lines=STREAM_BUDGET, per=min(STREAM_PER_FILE, DIFF_MAX_LINES))
+        except gitlog.GitError as e:            # 목록은 이미 받았다 — 버리면 다시 받느라 헛돈다
+            stop = f"내용을 못 받았다({ui.esc(str(e))}) · 눌러서 편다"
     imgs = []
     for c in rows:
         if kinds[c.path] == "image" and len(imgs) < STREAM_IMAGES:
             imgs.append(c.path)
     open_imgs = set(imgs)
-    out, used, opened, cut = [], 0, 0, False
+    out, used, opened, cut, told = [], 0, 0, False, False
     for c in rows:
         kind = kinds[c.path]
         if kind == "image":
@@ -1702,7 +1602,11 @@ def render_stream(wt, ch):
             out.append(section(wt, ch, c, kind=kind, collapsed=shut)[0])
             opened += 0 if shut else 1
             continue
-        if cut:
+        shut = not wtread.held(c)               # 다른 PC 가 이번에 안 보낸 것 — 그 뒤에 온 것은 그대로 편다
+        if shut and not cut and not told:
+            told = True
+            out.append(f'<div class="lvcut">{stop}</div>')
+        if cut or shut:
             out.append(section(wt, ch, c, kind=kind, collapsed=True)[0])
             continue
         html, n = section(wt, ch, c, kind=kind)
@@ -1743,13 +1647,21 @@ def _stream_hint():
             '<kbd>n</kbd>/<kbd>p</kbd> 변경 · </span>파일 머리를 누르면 그 파일만 전문</p>')
 
 
+def _away_note(wt, ch):
+    """다른 PC 에 안 닿아 떠 둔 것을 보이는 중이면 그 까닭과 뜬 시각."""
+    if not ch.away:
+        return ""
+    return ui.stale_chip(snap_text(wt, ch), "그 뒤에 바뀐 것은 모른다. 다시 닿으면 저절로 이어진다."
+                         + (f" 뜰 때 빠진 파일이 {ch.skipped:,}개 있다." if ch.skipped else ""))
+
+
 def render_worktree(wt, view, q):
     ch = changes(wt, view)
     head = (f'<div class="card"><p class="meta">{_live_pill()} · '
             f'<code>{ui.esc(ch.branch or ("detached " + ch.head[:10]))}</code> · '
             f'HEAD <code>{ui.esc(ch.head[:10])}</code>'
             f'{" · 기준 " + ui.esc(ch.base_label) if ch.base_label else ""}</p>'
-            f'{_view_chips(wt.slug, view)}</div>')
+            f'{_view_chips(wt.slug, view)}</div>' + _away_note(wt, ch))
     stream = False
     if ch.base_err:
         body = head + ui.alert(
@@ -1763,6 +1675,8 @@ def render_worktree(wt, view, q):
                      f'<a class="chip" href="{ui.addr(ui.esc(url(wt.slug)))}">이 판 전체 보기</a></p>')
         else:
             empty = ui.empty("기준(갈림점) 대비 바뀐 파일이 없다")
+        if ch.away:
+            empty = ui.empty("떠 둘 때에는 바뀐 파일이 없었다")
         body = head + f'<div class="card">{empty}</div>'
     else:
         stream = True
@@ -1821,32 +1735,13 @@ def _lost_section(msg):
 # ── 파일 화면 `/live/<슬러그>/f/<경로>` ───────────────────────────────────
 
 def _diff_text(wt, ch, c):
-    """이 파일 하나의 unified diff 원문."""
-    if c.code == "?":
-        # 미추적은 HEAD 블롭이 없다. **`--no-index` 를 쓴다** — 통째로 "추가"로
-        # 손수 그리는 대신 git 이 같은 unified diff 를 내주므로 추적/미추적이
-        # `dr.render_diff` 한 갈래로 렌더된다(두 번째 렌더러를 안 만든다). 덤으로
-        # 이진 판정도 git 이 한다("Binary files … differ"). **rc 1 은 정상**(다르다)
-        # 이라 `_git` 이 아니라 `_git_rc` 로 부른다.
-        rc, out, err = _git_rc(wt.path, "diff", "--no-index", "--", os.devnull, c.path)
-        if rc not in (0, 1):
-            raise gitlog.GitError(err.strip().splitlines()[-1] if err.strip()
-                                  else f"종료코드 {rc}")
-        if rc == 1 and not out and err.strip():
-            # **rc 1 은 두 가지 뜻을 겸한다** — "다르다"(정상)와 진짜 실패
-            # (`error: Could not access …`). 후자를 그냥 돌려주면 빈 stdout 이
-            # `_diff_card` 에서 「차이 없음」으로 그려져 **못 읽은 것과 같은 게
-            # 구분이 안 된다**(규칙 5). 실측 재현: 디렉터리 심링크는 `git status
-            # -uall` 이 미추적으로 내고 목록에 서는데 여기서 rc 1 + 빈 출력 +
-            # stderr 가 나온다. 목록을 뜬 뒤 세션이 파일을 지우는 경합도 같은 자리다.
-            raise gitlog.GitError(err.strip().splitlines()[-1])
-        return out
-    args = ["diff", ch.base, "--", f":(literal){c.path}"]
-    if c.orig:
-        # 이름변경은 옛 경로까지 함께 넘겨야 git 이 rename 으로 짝짓는다 —
-        # 새 경로만 주면 "새 파일 전체 추가"로 보인다.
-        args.append(f":(literal){c.orig}")
-    return _git(wt.path, *args)
+    """이 파일 하나의 unified diff 원문. 읽는 법은 `wtread.read_diff` 다."""
+    if wt.pc:
+        return wtread.diff(wt, ch, c)
+    text, why = wtread.read_diff(functools.partial(_git, wt.path), functools.partial(_git_rc, wt.path), ch.base, c.code, c.path, c.orig)
+    if why:
+        raise gitlog.GitError(why)
+    return text
 
 
 def _read_work(wt, c, limit=None):
@@ -1868,6 +1763,11 @@ def _read_work(wt, c, limit=None):
     limit = TEXT_MAX_BYTES if limit is None else limit
     if c.code == "D":
         return b"", "이 갈래에서 지워진 파일이다", False
+    if wt.pc:
+        try:
+            return wtread.work(wt, c, limit)
+        except Unknown as e:
+            return b"", str(e), False
     full = work_file(wt, c.path)
     if full is None:
         return b"", "워크트리 안 실체 파일이 아니다(심링크가 밖을 가리키거나 사라졌다)", False
@@ -1882,15 +1782,15 @@ def _read_work(wt, c, limit=None):
     return (data[:limit], "", True) if len(data) > limit else (data, "", False)
 
 
-def _kind_of(wt, ch, c):
-    data, why, over = _read_work(wt, c)
+def _kind_of(wt, ch, c, limit=None):
+    data, why, over = _read_work(wt, c, limit)
     if data or not why:
         return codeview.viewer_kind(c.path, data[:SNIFF]), data, why, over
     # 삭제된 파일은 기준 시점 블롭 머리로 유형을 판정한다(확장자만으로는 못 가른다).
     head = b""
     if c.code != "?" and ch.base:
         try:
-            head = _show_bytes(wt.path, ch.base, c.orig or c.path)[:SNIFF]
+            head = _base_bytes(wt, ch, c)[:SNIFF]
         except (gitlog.GitError, NotFound):
             head = b""
     return codeview.viewer_kind(c.path, head), b"", why, False
@@ -1939,7 +1839,7 @@ def _file_head(wt, ch, c, view, fp, alt_ok):
             f'<a href="{ui.addr(ui.esc(url(wt.slug, "raw", c.path, view=v, fp=fp)))}">raw</a>']
     return (f'<div class="card"><div class="crumbs"><b>{ui.esc(c.path)}</b></div>'
             f'<p class="meta">{_live_pill()} · {ui.pill(tone, label)} · '
-            f'{ui.esc(wt.slug)} · HEAD <code>{ui.esc(ch.head[:10])}</code>'
+            f'{ui.esc(_name(wt))} · {(m := pcmark.label(wt.pc)) and m + " · "}HEAD <code>{ui.esc(ch.head[:10])}</code>'
             f'{" · 기준 " + ui.esc(ch.base_label) if ch.base_label else ""}</p>'
             f'{_view_chips(wt.slug, view, c.path, alt_ok)}'
             f'<p class="acts">{" · ".join(acts)}</p></div>')
@@ -1973,12 +1873,16 @@ def render_file(wt, view, sub, q):
     if ch.base_err:
         raise gitlog.GitError(ch.base_err)
     c = check_path(ch, sub)
-    kind, data, why, over = _kind_of(wt, ch, c)
+    limit = None
+    if wt.pc:                   # 차이와 내용을 한 번에 받는다. 내용을 그리는 것은 문서와 표뿐이다
+        limit = TEXT_MAX_BYTES if _row_kind(wt, c) in ("md", "csv") else SNIFF
+        wtread.fetch(wt, [c], work=limit)
+    kind, data, why, over = _kind_of(wt, ch, c, limit)
     v = None if view == VIEW_ALL else view
     # **지문은 여기서 한 번만 센다** — 앵커(폴링)·이미지 URL·raw 링크가 같은 값을
     # 써야 한다. 파일 단위 지문이라 남의 파일이 바뀌어도 이 화면은 안 갈린다.
     fp = file_fp(wt, ch, c.path)
-    body = _file_head(wt, ch, c, view, fp, alt_has(wt, ch, c.path))
+    body = _file_head(wt, ch, c, view, fp, alt_has(wt, ch, c.path)) + _away_note(wt, ch)
     if kind == "image":
         # 그림 칸의 규칙(전후 두 장 · URL 지문)은 `_img_body` 가 SOT 다 — 스트림의
         # 절과 **같은 함수**를 써야 한 쪽만 지문을 잃는 일이 안 생긴다.
@@ -1997,7 +1901,8 @@ def render_file(wt, view, sub, q):
     elif kind == "md":
         text = data.decode("utf-8", "replace")
         if text:
-            body += f'<div class="card">{mdrender.md_html(text)}</div>'
+            with textlinks.by(wt.pc):
+                body += f'<div class="card">{mdrender.md_html(text)}</div>'
             if over:
                 body += _over_note(wt, c, view, fp, "본문")
         elif why:
@@ -2033,31 +1938,38 @@ def render_file(wt, view, sub, q):
 
 # ── raw ───────────────────────────────────────────────────────────────────
 
+def _too_big():
+    return Resp(413, f"{RAW_MAX_BYTES:,} B 를 넘는다\n".encode(), "text/plain; charset=utf-8")
+
+
 def render_raw(wt, view, sub, q):
-    ch = changes(wt, view)
+    ch = changes_cached(wt, view) if wt.pc else changes(wt, view)
     c = check_path(ch, sub)
     want_base = (q.get("a") or [""])[0] == "1"
     if want_base:
         if c.code in ("A", "?") or not ch.base:
             raise NotFound("기준 시점에 없던 파일이다: " + c.path[:60])
-        data = _show_bytes(wt.path, ch.base, c.orig or c.path)
+        data = _base_bytes(wt, ch, c)
     else:
         if c.code == "D":
             raise NotFound("이 갈래에서 지워진 파일이다: " + c.path[:60])
-        full = work_file(wt, c.path)
-        if full is None:
+        if wt.pc:
+            data, why, over = wtread.work(wt, c, RAW_MAX_BYTES)
+            if why:
+                raise NotFound(f"{why}: {c.path[:60]}")
+            if over:
+                return _too_big()
+        elif (full := work_file(wt, c.path)) is None:
             raise NotFound("워크트리 안 실체 파일이 아니다: " + c.path[:60])
-        if os.path.islink(full):
+        elif os.path.islink(full):
             data = os.readlink(os.fsencode(full))   # P25 — 따라가지 않는다, bytes 로(work_file 주석)
         else:
             if os.stat(full).st_size > RAW_MAX_BYTES:
-                return Resp(413, f"{RAW_MAX_BYTES:,} B 를 넘는다\n".encode(),
-                            "text/plain; charset=utf-8")
+                return _too_big()
             with open(full, "rb") as f:
                 data = f.read(RAW_MAX_BYTES + 1)
     if len(data) > RAW_MAX_BYTES:
-        return Resp(413, f"{RAW_MAX_BYTES:,} B 를 넘는다\n".encode(),
-                    "text/plain; charset=utf-8")
+        return _too_big()
     name = c.path.rsplit("/", 1)[-1]
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     if ext in codeview.IMAGE_TYPES:
@@ -2101,6 +2013,8 @@ def advertised_fp(slug, action, sub, view):
         wt = resolve(slug)
         path = norm_path(sub) if (action == "f" and sub) else None
         return fingerprint(wt, view, path)["fp"]
+    except Unknown:
+        return AWAY_FP
     except Exception:  # noqa: BLE001 — 광고값을 못 구한 것도 화면을 죽이지 않는다
         return ERR_FP
 
@@ -2140,6 +2054,21 @@ def _not_found(msg, slug="", action="", sub="", view=VIEW_ALL, gone=False):
     return Resp(404, _shell("관전", body, stream=True))   # 폴링으로 스트림이 들어올 수 있다 — `p` 는 「이전 변경」
 
 
+def _unknown(e, slug, action, sub, view, frag):
+    """다른 PC 를 모르는 화면. 까닭을 내고 **폴링은 이어 둔다** — 닿으면 지문이 달라져 저절로 제 화면으로 돌아온다."""
+    if action == "v":
+        return Resp(200, json.dumps({"fp": AWAY_FP, "n": 0, "head": "", "at": int(time.time())}), "application/json; charset=utf-8")
+    if action == "raw":
+        return Resp(503, f"{e}\n".encode(), "text/plain; charset=utf-8")
+    v_url, frag_url = _anchor_urls(slug, action, sub, view)
+    body = _wrap(ui.alert("지금은 모른다", str(e), "바뀐 것이 없다는 뜻이 아니다. 다시 닿으면 저절로 이어진다.")
+                 + f'<div class="card"><p class="meta">{_live_pill()} · '
+                 f'<a href="{ui.base()}/live">{ui.icon("visibility")} 워크트리 전체</a></p></div>',
+                 fp=ERR_FP if e.again else advertised_fp(slug, action, sub, view),
+                 v_url=v_url, frag_url=frag_url, poll=POLL_MS_STREAM)
+    return Resp(200, body if frag else _shell(_slug_title(slug), body, subtitle="라이브 관전", stream=True))
+
+
 def _page(msg):
     return Resp(200, ui.page("관전", f'<div class="card">{ui.esc(msg)}</div>',
                              active=NAV_HOME))
@@ -2164,10 +2093,10 @@ def handle(raw_path, q, agents=None, agents_error="", closed=()):
     try:
         if not slug:
             if (q.get("fp") or [""])[0] == "1":
-                wts = worktrees()
+                wts, lost = _everywhere()
                 probes = probe_all_cached(wts.values())
                 sess = sessions_by_worktree(agents, wts, closed) if agents is not None else {}
-                fp = index_fingerprint(probes, sess if agents is not None else None)
+                fp = index_fingerprint(probes, sess if agents is not None else None, lost)
                 return Resp(200, json.dumps(fp), "application/json; charset=utf-8")
             inner = render_index(q, agents, agents_error, closed)
             if frag:
@@ -2192,10 +2121,10 @@ def handle(raw_path, q, agents=None, agents_error="", closed=()):
             inner = render_file(wt, view, sub, q)
             title = norm_path(sub).rsplit("/", 1)[-1]
             return Resp(200, inner if frag
-                        else _shell(title, inner, subtitle=f"{wt.slug} · 관전"))
+                        else _shell(title, inner, subtitle=f"{_title(wt)} · 관전"))
         inner = render_worktree(wt, view, q)
         return Resp(200, inner if frag
-                    else _shell(wt.slug, inner, subtitle="라이브 관전", stream=True))
+                    else _shell(_title(wt), inner, subtitle="라이브 관전", stream=True))
     except NotFound as e:
         if sec:
             return Resp(200, _lost_section(str(e)))
@@ -2213,6 +2142,8 @@ def handle(raw_path, q, agents=None, agents_error="", closed=()):
         msg = str(e) or e.__class__.__name__
         if sec:
             return Resp(200, _lost_section(msg))
+        if isinstance(e, Unknown):
+            return _unknown(e, slug, action, sub, view, frag)
         v_url, frag_url = _anchor_urls(slug, action, sub, view)
         if frag:
             # 여기도 같은 계열이다 — 광고값을 `ERR_FP` 로 박아 두면 `/v` 가 멀쩡히

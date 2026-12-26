@@ -5,6 +5,8 @@
     pc check <이름>                 # 이 머신에서 그 PC 로 ssh 를 불러 보고 모자란 것과 사람이 칠 명령을 찍는다
     pc seed <이름>                  # 저장소 안에서 — 그 PC 의 받는 저장소에 지금 HEAD 를 씨앗으로 심는다(첫 한 번은 오래 걸린다)
     pc idle <종류>                  # 저장소 안에서 — 타워가 바쁘고 그 종류를 받을 한가한 PC 가 있으면 그 이름(없으면 종료코드 1)
+    pc repo <저장소> <이름>         # 저장소가 없는 작업자 PC 에 같은 자리로 놓고 기준 브랜치를 보낸다(처음이면 오래 걸린다)
+    pc home <저장소> [<이름>]       # 그 저장소의 집(머지가 도는 PC)을 본다 — 이름을 주면 그 PC 로 옮긴다
     pc off <이름> --for <길이>      # 일을 안 받게 빼 둔다 — 30m·3h(1분~7일)·today·until_on
     pc on <이름>                    # 빼 둔 것을 푼다
 
@@ -22,12 +24,18 @@ PC 를 더하고 고치고 지우는 일은 없다 — 설정 화면 「PC」 �
 `idle` 은 작은 시험을 PC 로 보낼지 스크립트가 묻는 자리다(이슈 #20545). 이름만 표준 출력에 찍고 까닭은 표준 오류로 낸다.
 타워가 안 바쁘거나, 머지 게이트 몫으로 한 대만 남았거나, 자리·메모리가 없으면 1 이다 — 부른 쪽은 하던 대로 이 머신에서 돈다.
 
+`repo` 는 관제소 PC 에서만 돌고, 세션을 돌리는 PC 의 다리로 간다(이슈 #20676). 저장소가 이미 있으면 기준 브랜치만 맞춘다 — 다시 쳐도 된다.
+폴더 신뢰는 사람이 그 PC 에서 한 번 고른다(칠 명령을 찍는다).
+
+`home` 은 콘솔이 한다(`repohome`). 도는 머지나 집힌 요청이 있거나, 새 집이 집이 될 채비가 안 됐으면 까닭을 말하고 안 옮긴다.
+
 종료코드: 0 성공(`check` 는 모두 ✔) · 1 콘솔이 거절(토큰 없음·불일치 포함)·점검 ✘·없는 이름·씨앗 push 실패·등록 안 된 저장소 ·
 2 콘솔에 못 닿음·인자 오류·저장소 밖에서 `seed`.
 토큰은 `WATCHDOG_TOKEN` 또는 `~/.watchdog/token`, 주소는 `WATCHDOG_OPS` — `merge-bump`·`relay` 와 같은 관례다."""
 import argparse
 import json
 import os
+import shlex
 import sys
 import time
 import urllib.error
@@ -42,10 +50,13 @@ import pcsnap  # noqa: E402
 import sitecfg  # noqa: E402
 
 
-def call(action, form, src):
+HOME_SEC = 180        # 집을 옮기는 동안 두 PC 와 원격에 묻는다
+
+
+def call(action, form, src, timeout=30):
     """콘솔 한 번 → `(HTTP 코드, 사전)`. 못 닿으면 `(None, {"error": 까닭})`."""
     try:
-        with config.cli_request("pc", f"/api/pcs/{action}", data=form, method="POST", timeout=30, resolved=src) as r:
+        with config.cli_request("pc", f"/api/pcs/{action}", data=form, method="POST", timeout=timeout, resolved=src) as r:
             return r.status, json.loads(r.read().decode("utf-8", "replace") or "{}")
     except urllib.error.HTTPError as e:  # URLError 의 하위 — 먼저 가른다
         raw = e.read().decode("utf-8", "replace").strip()
@@ -153,6 +164,91 @@ def cmd_seed(name, src):
     return 1
 
 
+def cmd_repo(key, name, src):
+    """저장소 하나를 작업자 PC 에 놓는다 — 콘솔은 30초를 넘기면 끊어, 이 프로세스가 다리와 창구로 바로 한다."""
+    import errand
+    import farside
+    import gather
+    import mirror
+    import owner
+
+    def no(text, rc=1):
+        print(f"{name}: {text}", file=sys.stderr)
+        return rc
+    if owner.worker():
+        return no("관제소 PC 에서 친다", 2)
+    board, _repo, rc = _board(src)
+    if board is None:
+        return rc
+    row = next((p for p in board if p["name"] == name), None)
+    if row is None:
+        print(f"그런 PC 가 없다 — {name}", file=sys.stderr)
+        return 1
+    if row["ssh"] == "local" or row["jobs"] != "session":
+        return no("관제소 PC 다 — 놓을 것이 없다" if row["ssh"] == "local" else "세션을 돌리는 PC 가 아니다(설정 화면 「PC」 카드)")
+    try:
+        repo = gather.rows().get(key)
+        if not repo or not repo.enabled or not repo.path:
+            return no(f"등록 안 됐거나 꺼진 저장소다 — {key}")
+        if repo.home == name:
+            return no(f"{key} 의 집이라 이미 거기 있어야 한다 — 기준 브랜치를 보낼 다른 자리가 없다")
+        origin = _origin(repo.path)
+        try:
+            errand.TABLE["repo_new"].check({"repo": key, "origin": origin})
+        except errand.Refused:
+            origin = ""
+        got = errand.call(name, "repo_new", {"repo": key, "origin": origin})
+        print(f"{name}: {key} {'를 만들었다' if got.get('made') else '는 이미 있다'} — {got.get('path')}")
+        if got.get("made") and not origin:
+            print("  · 원격 origin 은 안 적었다 — 이 PC 에 없거나 옮길 수 없는 꼴이다")
+        print(f"{name}: 기준 브랜치 {repo.base} 를 보낸다(처음이면 오래 걸린다)", flush=True)
+        start = time.monotonic()
+        why = gather.lead(key, name, sec=gather.FETCH_SEC)          # 처음 보내기는 저장소 전체다
+    except errand.Unsure as e:
+        return no(f"됐는지 모른다 — {e.reason}. 다시 쳐도 된다")
+    except errand.Refused as e:
+        return no(f"안 했다 — {e.reason}")
+    except farside.Trouble as e:
+        return no(f"못 보냈다 — {e.why}")
+    if why:
+        return no(f"기준 브랜치를 못 맞췄다 — {why}")
+    print(f"{name}: 기준 브랜치가 집의 것과 같다 — {time.monotonic() - start:.1f}초")
+    try:
+        trust = mirror.places(name)[1]
+    except mirror.Unreadable:
+        trust = None
+    if got.get("path") not in (trust or ()):
+        print("  세션을 띄우려면 그 PC 의 그 폴더에서 claude 를 한 번 실행해 신뢰를 고른다:")
+        print(f"  $ ssh -t {row['ssh']} {shlex.quote('cd ' + shlex.quote(str(got.get('path'))) + ' && claude')}")
+    return 0
+
+
+def cmd_home(key, name, src):
+    """저장소의 집을 보거나 옮긴다."""
+    code, obj = call("home", {"repo": key, **({"pc": name} if name else {})}, src, timeout=HOME_SEC)
+    if code != 200:
+        rc = _fail(code, obj)
+        if code is None and name:
+            print(f"옮겼는지 모른다 — `pc home {key}` 로 본다", file=sys.stderr)
+        return rc
+    if name:
+        print(obj["text"])
+        return 0
+    how = (f"안 닿는다({obj['reach']})" if obj["reach"] else f"닿았지만 못 봤다({obj['unseen']})" if obj.get("unseen") else "이어져 있다")
+    print(f"{key} 의 집: {obj['home']}" + ("" if obj["hub"] else f" — {how}"))
+    for why in obj["stuck"]:
+        print(f"  지금은 못 옮긴다: {why}")
+    if not obj["stuck"]:
+        print(f"  옮기려면: pc home {key} <이름>")
+    return 0
+
+
+def _origin(path):
+    """이 PC 의 원격 origin 주소에서 자격을 뺀 것. 없으면 빈 글."""
+    import consolecopy
+    return consolecopy.clean_url(pcrun._git_out(path, "config", "--get", "remote.origin.url") or "")
+
+
 def cmd_idle(kind, src):
     """지금 자리 저장소 선언의 종류를 받을 한가한 PC 이름을 찍는다 → 0, 없으면 1(까닭은 표준 오류)."""
     top, root = pcrun._roots(os.getcwd())
@@ -175,6 +271,12 @@ def main(argv):
     sub.add_parser("check").add_argument("name")
     sub.add_parser("seed").add_argument("name")
     sub.add_parser("idle").add_argument("kind")
+    lay = sub.add_parser("repo")
+    lay.add_argument("key")
+    lay.add_argument("name")
+    home = sub.add_parser("home")
+    home.add_argument("key")
+    home.add_argument("name", nargs="?", default="")
     off = sub.add_parser("off")
     off.add_argument("name")
     off.add_argument("--for", dest="length", required=True, help="30m·3h(1분~7일)·today·until_on")
@@ -194,6 +296,10 @@ def main(argv):
         return cmd_check(n.name, src)
     if n.cmd == "seed":
         return cmd_seed(n.name, src)
+    if n.cmd == "repo":
+        return cmd_repo(n.key, n.name, src)
+    if n.cmd == "home":
+        return cmd_home(n.key, n.name, src)
     form = {"name": n.name, **({"for": n.length} if n.cmd == "off" else {})}
     code, obj = call(n.cmd, form, src)
     if code != 200:

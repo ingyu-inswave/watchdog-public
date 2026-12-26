@@ -26,13 +26,47 @@
     var head = s.slice(at, at + FRONT.length * 3 + 1);
     return begins(head, FRONT + '/') || begins(head.replace(/%7e/gi, '~'), FRONT + '/');
   }
+  /* 다른 PC 의 앱이면(`C.far`, 이슈 #20676) 「내 PC」와 등록한 호스트로 적은 주소는 그 PC 의 포트다 — `showproxy._Far` 와 같은 규칙이다.
+     등록한 포트면 앞부분, 다른 포트면 관제소의 `offsite` 안내 화면, 손님이면 `other`. 관제소 자신의 주소(`own`)는 그대로 둔다 */
+  var FAR = C.far || null;
+  /* 빗금 하나는 `http:` 뒤에서만 주소다. 뒤돌아보기를 안 쓰니 스킴 자리가 둘이다(1·2), 그다음이 호스트 3·포트 4·다음 글자 5 */
+  var NET = '(?:(?:(https?):)?[/\\\\]{2,}|(http):[/\\\\])(?:[^/\\\\?#@"\'\\s<>]*@)?([0-9a-z.-]+|\\[[0-9a-f:.]+\\])(?::(\\d{0,5}))?(?=([/\\\\?#"\'\\s)<>&]|$))';
+  var NET_RE = new RegExp('^' + NET, 'i');
+  var HERE = /^(?:localhost|.+\.localhost|127(?:\.\d+){1,3}|0(?:\.0){0,3}|::1?|::ffff:(?:127\.[\d.]+|0\.0\.0\.0|7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0))$/;
+  function isHere(host) {
+    var h = host.toLowerCase();
+    if (/^[\d.]+$/.test(h)) try { h = new URL('http://' + h).hostname; } catch (e) { /* 주소 글자가 아니다 */ }   /* `2130706433`·`00` */
+    return HERE.test(h.replace(/^\[|\]$/g, '').replace(/\.$/, ''));
+  }
+  function spot(scheme, host, port) {
+    scheme = (scheme || FAR.scheme).toLowerCase(); host = host.toLowerCase();
+    var bare = host.replace(/^\[|\]$/g, ''), n = Number(port || (scheme === 'https' ? 443 : 80));
+    var here = isHere(host);
+    if (!here && bare !== FAR.host) return null;
+    if (scheme === FAR.scheme && n === FAR.port) return FRONT;
+    if (FAR.other) return FAR.other;
+    if (here && FAR.own.some(function (o) { return o[0] === scheme && o[1] === n; })) return null;
+    return FAR.offsite + scheme + '@' + FAR.pc + '/' + host + ':' + n;
+  }
+  /* 관제소를 루프백으로 연 창에서 쪽이 제 주소로 지은 것은 관제소의 것이다 */
+  var ME = FAR && NET_RE.exec(SELF);
+  if (ME && isHere(ME[3])) FAR.own.push([ME[1].toLowerCase(), Number(ME[4] || (ME[1].toLowerCase() === 'https' ? 443 : 80))]);
+  /* 바꿀 주소면 바꾼 글, 아니면 null */
+  function farPort(s) {
+    var m = FAR && NET_RE.exec(s), to = m && spot(m[1] || m[2], m[3], m[4]);
+    if (!to) return null;
+    var c = m[5], rest = '/' + s.slice(m[0].length + (c === '/' || c === '\\' ? 1 : 0));
+    return to === FRONT && under(rest) ? rest : to + rest;
+  }
   function slashPath(s, at) { var c = s.charAt(at + 1); return s.charAt(at) === '/' && c !== '/' && c !== '\\'; }
 
   /* `/x`(`//`·`/\` 아님, 이미 `front/` 아래 아님) → `front/x`. `origin/x` → `front/x`. 이 문서의 origin 으로 푼 `/x`
      (Request 객체·`new URL` 꼴)도 앞부분 밖이면 같다. 그 밖(상대·다른 호스트)은 그대로. */
   function fix(u) {
     if (u == null) return u;
-    var s = String(u);
+    var s = String(u), far = farPort(s);
+    if (far) return far;
+    if (FAR && FAR.offsite && begins(s, FAR.offsite)) return s;      /* 이미 바꾼 것 */
     if (s.charAt(0) === '/') return slashPath(s, 0) && !under(s) ? FRONT + s : s;
     var low = s.toLowerCase();
     if (ORIGIN && begins(low, ORIGIN.toLowerCase()) && slashPath(s, ORIGIN.length)) {
@@ -48,15 +82,23 @@
      앞 글자 막기는 뒤돌아보기 대신 앞 글자를 lead 에 넣어 되돌려 쓴다(뒤돌아보기를 모르는 Safari 16.4 미만에서 대역째 죽지 않게) */
   function esc(s) { return s.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&'); }
   var START = '(' + (ORIGIN ? esc(ORIGIN) + '/|' : '') + '/(?![/\\\\]))';
-  var HTML_RE = new RegExp('((?:^|[^\\w-])(?:href|src|action|formaction|poster|data)\\s*=\\s*["\']|url\\(\\s*["\']?' +
-                           '|@import\\s+["\'])' + START, 'gi');
-  var CSS_RE = new RegExp('(url\\(\\s*["\']?|@import\\s+["\'])' + START, 'gi');
+  var LEAD_HTML = '((?:^|[^\\w-])(?:href|src|action|formaction|poster|data)\\s*=\\s*["\']|url\\(\\s*["\']?|@import\\s+["\'])';
+  var LEAD_CSS = '(url\\(\\s*["\']?|@import\\s+["\'])';
+  var HTML_RE = new RegExp(LEAD_HTML + START, 'gi'), CSS_RE = new RegExp(LEAD_CSS + START, 'gi');
   /* 앞부분 아래인 것은 그대로(`origin/front/x` 는 `/front/x`) — `fix` 와 같은 규칙 */
   function toFront(m, lead, start, at, all) {
+    if (FAR && FAR.offsite && begins(all, FAR.offsite, at + lead.length)) return m;
     return under(all, at + lead.length + start.length - 1) ? lead + '/' : lead + FRONT + '/';
   }
-  function fixHtml(s) { return s.replace(HTML_RE, toFront); }
-  function fixCss(s) { return s.replace(CSS_RE, toFront); }
+  function toFar(m, lead, scheme, single, host, port, next) {
+    var to = spot(scheme || single, host, port);
+    return to ? lead + to + (next === '/' || next === '\\' ? '' : '/') : m;
+  }
+  function fixAll(re, lead) {
+    var far = FAR && new RegExp(lead + NET, 'gi');
+    return function (s) { s = s.replace(re, toFront); return far ? s.replace(far, toFar) : s; };
+  }
+  var fixHtml = fixAll(HTML_RE, LEAD_HTML), fixCss = fixAll(CSS_RE, LEAD_CSS);
 
   /* ── 상태(저장소·스크립트 쿠키) 보내기 ──────────────────────────────── */
 

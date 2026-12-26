@@ -25,6 +25,7 @@ import sys
 
 import defaults
 import merge_progress as mp
+import pcmark
 import tracker
 import ui
 
@@ -189,6 +190,13 @@ def _run_body(b, place):
     return out
 
 
+def _lost_body(b, lost, place):
+    """집이 안 닿는 저장소에서 돌던 머지(이슈 #20676) — 아직 도는지 모른다. 지난 시간과 단계는 말하지 않는다."""
+    head = f'<div class="mp-head">{_repo(b)}<span class="mp-st stale">{ui.icon("sync")} 모름</span></div>'
+    acts = f'<div class="mp-acts">{_log_btn(b)}</div>' if place == "head" else ""
+    return head + f'<p class="mp-eta">{ui.esc(lost)}. 아직 도는지 모른다</p>' + acts
+
+
 def _ahead_txt(b):
     a, n = b.get("ahead"), b.get("ahead_n") or 0
     if not n or not a:
@@ -259,7 +267,10 @@ def _fail_body(b, place, token):
 def band_html(b, *, place="head", token=""):
     """띠 하나(`<section class="mp">`). place: `head`(상세 머리 — 단추 있음) · `panel`(작업 흐름 패널 — 단추 없음)."""
     st = b["state"]
-    if st == "running":
+    lost = pcmark.lost_home(b.get("repo")) if st == "running" else ""
+    if lost:
+        body = _lost_body(b, lost, place)
+    elif st == "running":
         body = _run_body(b, place)
     elif st in ("waiting", "approved"):
         body = _wait_body(b, place)
@@ -271,7 +282,7 @@ def band_html(b, *, place="head", token=""):
         body = (f'<div class="mp-head">{_repo(b)}<span class="mp-st">'
                 f'{ui.esc(b.get("word") or st)}</span></div>')
     live = " data-mplive" if st in LIVE_STATES else ""
-    return (f'<section class="mp" data-state="{ui.esc(b.get("kind") or st)}" data-rid="{int(b["rid"])}"{live} '
+    return (f'<section class="mp" data-state="{"lost" if lost else ui.esc(b.get("kind") or st)}" data-rid="{int(b["rid"])}"{live} '
             f'aria-label="머지 진행">{body}</section>')
 
 

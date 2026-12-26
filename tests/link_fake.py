@@ -1,4 +1,5 @@
-"""다리 시험의 가짜 `ssh` 와 `sshd`(이슈 #20676) — `-R` 의 유닉스 소켓들을 그 너머의 소켓이나 `주소:포트` 에 이어 주고 명령을 돌린다. `sshd-session` 은 진짜처럼 따로 도는
+"""다리 시험의 가짜 `ssh` 와 `sshd`(이슈 #20676) — `-R` 의 유닉스 소켓들을 그 너머의 소켓이나 `주소:포트` 에,
+`-L` 의 것은 작업자의 소켓에 이어 주고 명령을 돌린다(`mode` 가 `deny` 면 `-L` 로 온 것을 말없이 끊고, `nolocal` 이면 못 묶어 끝난다). `-N` 이면 명령 없이 잇기만 하고, 진짜처럼 표준 입력이 닫혀도 안 끝난다. `sshd-session` 은 진짜처럼 따로 도는
 프로세스이고 이름도 같다. 죽어도 소켓 파일은 남는다(실물이 그렇다)."""
 import contextlib
 import json
@@ -19,7 +20,8 @@ FAST = {"LINK_PULSE_S": 0.2, "LINK_QUIET_S": 3, "LINK_SOCK_S": 1}
 SSH = """#!{python}
 import json, os, subprocess, sys
 a, far = sys.argv[1:], os.environ.get("FAKE_FAR", "")
-with open({log!r} + (".code" if a[-1].startswith("code-") else ""), "a") as f:
+only = "-N" in a
+with open({log!r} + (".far" if only else ".code" if a[-1].startswith("code-") else ""), "a") as f:
     f.write(json.dumps(a) + "\\n")
 try:
     mode = open({mode!r}).read()
@@ -35,10 +37,18 @@ for i, x in enumerate(a):
         if not os.path.isdir(os.path.dirname(remote)):
             sys.exit("Error: remote port forwarding failed for listen path " + remote)
         pairs += [remote, local]
+    if x == "-L":
+        if mode == "nolocal":
+            sys.exit("unix_listener: cannot bind to path x: No space left on device\\nCould not request local forwarding.")
+        here, _, there = a[i + 1].partition(":")
+        if os.path.lexists(here) and "StreamLocalBindUnlink=yes" in a:
+            os.unlink(here)
+        there = there.replace(os.environ["WATCHDOG_HOME"], far) if far else there
+        pairs += [here, there + ".no" * (mode == "deny")]
 env = dict(os.environ, SSH_CONNECTION="127.0.0.1 1 127.0.0.1 22")
-if far:
+if far and not only:
     env.update(WATCHDOG_HOME=far, HOME={pchome!r}, SSH_ORIGINAL_COMMAND=a[-1])
-p = subprocess.Popen([{sshd!r}, a[-1], *pairs], env=env, start_new_session=True)
+p = subprocess.Popen([{sshd!r}, "-N" if only else a[-1], *pairs], env=env, start_new_session=True, stdin=subprocess.PIPE if only else None)
 sys.exit(p.wait() and "Connection to localhost closed by remote host." or 0)
 """
 
@@ -49,8 +59,9 @@ def pump(a, b):
     try:
         while True:
             d = a.recv(65536)
-            if not d:
-                break
+            if not d:                       # 보내는 쪽만 닫았다 — ssh 도 그쪽만 닫고 답은 마저 나른다
+                b.shutdown(socket.SHUT_WR)
+                return
             b.sendall(d)
     except OSError:
         pass
@@ -83,6 +94,9 @@ for remote, local in zip(pairs[::2], pairs[1::2]):
     ear.bind(remote)
     ear.listen()
     threading.Thread(target=serve, args=(ear, local), daemon=True).start()
+if words == "-N":
+    os.read(0, 1)                           # ssh 가 죽었다
+    os._exit(0)
 agent = {python!r} + " " + {agent!r}
 if "SSH_ORIGINAL_COMMAND" in os.environ:
     words = agent
@@ -237,7 +251,7 @@ class Far:
             return []
 
     def calls(self, more=""):
-        """부른 ssh 의 인자들. `more` 가 `.code` 면 코드를 놓는 것들이다."""
+        """부른 ssh 의 인자들. `more` 가 `.code` 면 코드를 놓는 것들이고 `.far` 면 창구의 것들이다."""
         try:
             with open(self.log + more, encoding="utf-8") as f:
                 return [json.loads(x) for x in f]
@@ -267,6 +281,15 @@ class Far:
                         out.append(int(pid))
             except OSError:
                 pass
+        return out
+
+    def ends(self, name, window=False):
+        """다리의 ssh(`ssh`)나 그 저쪽 끝(`sshd-session`)의 번호들. `window` 면 창구의 것이다."""
+        out = []
+        for pid in self.living():
+            with contextlib.suppress(OSError), open(f"/proc/{pid}/comm") as f, open(f"/proc/{pid}/cmdline", "rb") as g:
+                words = g.read().split(b"\0")
+                out += [pid] * (f.read().strip() == name and (b"-N" in words) == window)
         return out
 
 

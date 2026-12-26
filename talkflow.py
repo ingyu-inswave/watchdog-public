@@ -615,13 +615,18 @@ def _hm(ms):
 
 def _handoff_place(iid, issue, last, saved=False):
     """`[잔여 본문]` 로그 없는 인계 이음매가 가리킬 것(이슈 #20640) — `last` 는 이 이슈의 마지막 인계인가(지금 있는 파일·원장이 그 인계의 것이다).
-    조수는 `ledger`(원장 자리로 가는 링크) 또는 `told`(원장으로 넘겼다는 글), 그 밖은 `file`(HANDOFF.md 가 지금 있다) 또는 `gone`. 파일은
+    조수는 `ledger`(원장 자리로 가는 링크) 또는 `told`(원장으로 넘겼다는 글), 그 밖은 `file`(HANDOFF.md 가 지금 있다), `unknown`(그 회차가 돈 PC 를
+    못 읽어 있는지 모른다) 또는 `gone`. 파일은
     읽기 화면(`issues.render_handoff`)과 같은 `chain_state.find_handoff` 로 찾는다 — 링크가 섰는데 화면이 404 인 일이 없게.
     `saved` 는 앞 세션이 이 이슈에 붙은 API 세션이고 상자에서 저장한 인계문이 있다는 뜻이다(이슈 #20643). 그 글은 워크트리가 아니라
     ref 에 남아 있어 마지막 인계가 아니어도 `file` 이다."""
     if secretary_ledger.is_secretary(issue):
         return "ledger" if last and secretary_ledger.section(issue["body"]) else "told"
-    return "file" if saved or (last and chain_state.find_handoff(iid)) else "gone"
+    if saved:
+        return "file"
+    if not last:
+        return "gone"
+    return "file" if chain_state.find_handoff(iid) else "unknown" if chain_state.far_handoff(iid)[2] else "gone"
 
 
 def build(conn, iid, *, frm="", before="", session="", recv="", agents=None, registry=(), now=None,

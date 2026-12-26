@@ -233,6 +233,36 @@ def test_room_back_launches_oldest_three_with_the_original_path(conn, fired):
     assert any(t.startswith(batch.ACCT_RESUME_HEAD) for t in _logs(conn, ids[0]))
 
 
+class _Cut(BaseException):
+    """시한을 넘긴 배치 프로세스를 systemd 가 끊은 것."""
+
+
+@pytest.mark.parametrize("rose", [False, True])
+def test_a_tick_cut_while_launching_is_picked_up_later(conn, fired, monkeypatch, rose):
+    """표식을 떼고 띄우는 사이 끊기면 그 표식을 되달 사람이 없었다. 먼저 묵기를 기다리고, 그새 떴으면 표식만 거둔다."""
+    _room(95)
+    first, second = _park(conn), _park(conn)
+    _room(40)
+
+    def cut(*_a, **_k):
+        raise _Cut
+    with monkeypatch.context() as m:
+        m.setattr(batch, "_launch_parked", cut)
+        with pytest.raises(_Cut):
+            batch.resume_on_acct()
+    tags = lambda iid: tracker.get(conn, iid)["tags"].split(",")        # noqa: E731
+    assert tracker.WAIT_ACCT_TAG not in tags(first) and [r["id"] for r, *_ in batch.acct_waiters(conn)] == [second]
+    monkeypatch.setattr(batch, "ACCT_CLAIM_SEC", -5)
+    if rose:
+        tracker.add_session(conn, first, "t", bg_id="cafe0001", claude_sid="sid-x", origin="launch")
+    with monkeypatch.context() as m:                                    # 여유가 없는 차례는 그대로 둔다
+        _room(95)
+        assert batch.resume_on_acct()[0] == 0 and [r["id"] for r, *_ in batch.acct_waiters(conn)] == [first, second]
+        _room(40)
+    assert batch.resume_on_acct()[0] == (1 if rose else 2) and fired == ([second] if rose else [first, second])
+    assert tracker.WAIT_ACCT_TAG not in tags(first) + tags(second) and batch.acct_waiters(conn) == []
+
+
 def test_resume_claims_push_and_merge_marks(conn, fired):
     _room(95)
     iid = _park(conn, tags="wait:push,wait:merge")
@@ -452,3 +482,46 @@ def test_brake_does_not_block_roomy_active_for_busier_next(conn, by):
             {"name": "a2", "weekly_pct": 88, "resets_at": None, "active": False}]
     acctroom.publish(rows, switch_pct=95, next_name="a2")
     assert launchgate.acct_block(conn, by) is None
+
+
+def test_a_cut_issue_is_not_forgotten_when_the_next_tick_takes_another(conn, fired, monkeypatch):
+    """끊긴 뒤 5분이 안 지난 차례가 다른 대기 이슈를 띄워도 앞 이슈의 적힘이 남는다."""
+    _room(95)
+    first, second = _park(conn), _park(conn)
+    _room(40)
+
+    def cut(*_a, **_k):
+        raise _Cut
+    with monkeypatch.context() as m:
+        m.setattr(batch, "_launch_parked", cut)
+        with pytest.raises(_Cut):
+            batch.resume_on_acct()
+    batch.resume_on_acct()
+    monkeypatch.setattr(batch, "ACCT_CLAIM_SEC", -5)
+    batch.resume_on_acct()
+    assert fired == [second, first] and tracker.setting_get(conn, batch.ACCT_CLAIM_KEY) in (None, "")
+
+
+@pytest.mark.parametrize("state", ["started", "done", "failed"])
+def test_a_cut_after_the_launch_row_is_not_launched_again(conn, fired, monkeypatch, state):
+    """띄우기 일은 섰는데 회차 행을 적기 전에 끊긴 것. 실패한 일이면 다시 띄운다."""
+    _room(95)
+    iid = _park(conn)
+    _room(40)
+
+    def cut(conn_, iid_, *_a, **_k):
+        conn_.execute("INSERT INTO work(executor_id,kind,state,issue_id,created,updated) VALUES('local','launch',?,?,?,?)",
+                      (state, iid_, tracker._now(), tracker._now()))
+        conn_.commit()
+        raise _Cut
+    with monkeypatch.context() as m:
+        m.setattr(batch, "_launch_parked", cut)
+        with pytest.raises(_Cut):
+            batch.resume_on_acct()
+    monkeypatch.setattr(batch, "ACCT_CLAIM_SEC", -5)
+    batch.resume_on_acct()
+    batch.resume_on_acct()
+    assert fired == ([iid] if state == "failed" else [])
+    assert batch.acct_waiters(conn) == []
+    said = [t for t in _logs(conn, iid) if t.startswith(batch.ACCT_RESUME_FAIL_HEAD)]
+    assert len(said) == (0 if state == "failed" else 1)

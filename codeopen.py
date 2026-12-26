@@ -37,17 +37,31 @@ def _repos():
     return tuple(config.CODE_OPEN_REPOS)
 
 
+class Unread(Exception):
+    """워크트리 목록을 못 읽었다 — 「없다」가 아니다."""
+
+
 def _porcelain(repo):
+    """`read_trees` 와 같고, 못 읽으면 빈 목록이다. 「목록에 없다」로 무엇을 지우는 자리는 이것을 쓰지 않는다."""
+    try:
+        return read_trees(repo)
+    except Unread:
+        return []
+
+
+def read_trees(repo, timeout=GIT_TIMEOUT):
     """`git worktree list --porcelain` → [(경로, 브랜치 또는 "")] — git 이 낸 순서 그대로(첫 줄이 본체).
-    git 실패는 빈 목록이다(실패한 git 의 부분 출력을 믿지 않는다)."""
+    git 이 지거나 `timeout` 초를 넘기면 `Unread` 다(실패한 git 의 부분 출력을 믿지 않는다)."""
     try:
         r = subprocess.run(
             ["git", "-C", repo, "worktree", "list", "--porcelain"],
-            capture_output=True, text=True, timeout=GIT_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
-        return []
+            capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Unread(f"git 이 {timeout}초 안에 답하지 않았다") from None
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as e:
+        raise Unread(f"git 을 못 돌렸다({type(e).__name__})") from None
     if r.returncode != 0:
-        return []
+        raise Unread((r.stderr.strip().splitlines() or [f"종료코드 {r.returncode}"])[-1][:200])
     out, path, branch = [], None, ""
     for line in r.stdout.splitlines() + [""]:
         if line.startswith("worktree "):
@@ -115,26 +129,9 @@ def branch_map(repos=None):
     없어진 디렉터리는 `worktree_map` 과 같은 이유로 뺀다."""
     out = {}
     for repo in (repos if repos is not None else _repos()):
-        try:
-            r = subprocess.run(
-                ["git", "-C", repo, "worktree", "list", "--porcelain"],
-                capture_output=True, text=True, timeout=GIT_TIMEOUT)
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if r.returncode != 0:
-            continue
-        path = None
-        for line in r.stdout.splitlines() + [""]:
-            if line.startswith("worktree "):
-                path = line[len("worktree "):].strip() or None
-            elif line.startswith("branch ") and path:
-                name = line[len("branch "):].strip()
-                if name.startswith("refs/heads/"):
-                    name = name[len("refs/heads/"):]
-                if os.path.isdir(path):
-                    out.setdefault(name, []).append(path)
-            elif line == "":
-                path = None
+        for path, branch in _porcelain(repo):
+            if branch and os.path.isdir(path):
+                out.setdefault(branch, []).append(path)
     return out
 
 

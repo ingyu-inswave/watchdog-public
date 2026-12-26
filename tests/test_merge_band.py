@@ -99,6 +99,18 @@ def test_running_band_words_and_live_markup(conn):
     assert "4초마다 다시 받는 중 — 위 값은 멈춘 값이다" in t
 
 
+def test_a_running_band_whose_home_is_unreachable_says_unknown(conn, monkeypatch):
+    """집이 안 닿으면 돌던 머지가 아직 도는지 모른다 — 「도는 중」도 지난 시간도 단계도 말하지 않는다(이슈 #20676)."""
+    import pcmark
+    _history(conn, 5)
+    iid = tracker.create(conn, "도는 이슈", size="M")
+    _running(conn, iid, T0, done=[("pytest", 85)], cur="plugin-edgesquare")
+    monkeypatch.setattr(pcmark, "lost_home", lambda repo: "w1 이 25초째 닿지 않는다 · 마지막 값")
+    h = _one(conn, iid, T0 + dt.timedelta(seconds=100))
+    assert "모름" in _text(h) and "w1 이 25초째 닿지 않는다" in h and "data-mplive" in h
+    assert "도는 중" not in h and "data-mpel" not in h and "progress_activity" not in h
+
+
 def test_running_late_shows_deadline_sentence(conn):
     _history(conn, 5)
     iid = tracker.create(conn, "늦는 이슈", size="M")

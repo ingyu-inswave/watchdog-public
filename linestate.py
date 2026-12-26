@@ -123,12 +123,15 @@ def _terms(conn, repo):
 
 
 def _post_merge(conn, repo, spec):
-    """그 저장소가 머지 뒤 작업 중인가(`merge_rows._post_why` 와 같은 판정) — 도는 요청이 없는데 배포가 돌거나 명시 `--repo` 워커가 있다."""
+    """그 저장소의 차례를 미리 못 그리나 — 도는 요청이 없는데 배포가 돌거나 명시 `--repo` 워커가 있거나(`merge_rows._post_why` 와 같은 판정),
+    집이 다른 PC 인데 거기서 도는지 모른다."""
     import merge_queue
     import merge_worker
+    import mergehome
     if any(merge_queue._repo_of(q) == repo for q in tracker.merge_reqs(conn, "running")):
         return False
     return (repo in (merge_queue.worker_lanes() or ())
+            or bool((spec or {}).get("home")) and mergehome.running(repo) is None
             or bool(merge_queue._deploying() and merge_worker.deploy_spec(spec)))
 
 
@@ -285,6 +288,7 @@ def read(conn, now=None, board=None):
                 "waiter": r["waiter"], "sha": r["sha"], "issue_ids": list(dict.fromkeys(i for i in issues if i is not None)),
                 "reqs": reqs, "title": "", "pc": x["pc"], "state": "", "came": x["came"], "called": r["called"], "started": 0.0,
                 "riders": len(tied.get(r["id"], ())), "no": 0, "can": list(x["can"]), "same": x["same"], "late": False, "ride": 0,
+                "away": x.get("away", ""),
                 **_marks(r, board, now, x["can"])}
 
     running = [{**row(x), "state": "run" if x["running"] else "called",

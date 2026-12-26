@@ -74,6 +74,7 @@ FOLD_TEXT = "{span}회차 · 보관 기간이 지나 대화가 없다 · {n}개"
 EXPIRED_TAIL = "이 회차 대화는 보관 기간이 지나 없다"
 HANDOFF_VIEW = "HANDOFF 보기"
 HANDOFF_GONE = "인계문은 그 워크트리에 있었다 — 지금 찾을 수 없다"
+HANDOFF_UNKNOWN = "인계문이 있는지 모른다"       # 읽기 화면이 못 읽은 까닭을 말한다
 # 조수는 HANDOFF.md 를 쓰지 않고 자기 이슈 본문의 원장으로 넘긴다(이슈 #20640)
 LEDGER_VIEW = f"{secretary_ledger.NAME} 원장 보기"
 LEDGER_TOLD = f"{secretary_ledger.NAME} 원장으로 넘겼다"
@@ -291,13 +292,14 @@ def _hist_parts(iid, ev):
     k, row = ev["kind"], ev.get("row") or {}
     if k == "create":
         return "note_add", "", "등록"
-    if k == "log" and ev.get("temp"):
-        return _temp_line(ev["temp"])
     if k == "log":
-        t = talkacts.flow_text(row.get("text") or "")
-        if t:                                   # `[모델]` 기록 줄은 「모델 바꿈 · …」(이슈 #20061)
-            return "memory", "", _clip(t)
-        return "label_outline", "", _clip(row.get("text"))
+        with textlinks.by_row(row):
+            if ev.get("temp"):
+                return _temp_line(ev["temp"])
+            t = talkacts.flow_text(row.get("text") or "")
+            if t:                                   # `[모델]` 기록 줄은 「모델 바꿈 · …」(이슈 #20061)
+                return "memory", "", _clip(t)
+            return "label_outline", "", _clip(row.get("text"))
     if k == "dec_q":
         return _dec_q(iid, ev)
     if k == "dec_a":
@@ -466,14 +468,17 @@ def _seam(iid, it, key, items):
                  f'data-brief="{ui.base()}/issues/{int(iid)}/relay-now/brief?sid8={ui.esc(sid8)}">'
                  f'<summary>{ui.icon("article")}{label}</summary><div class="full"></div></details>')
     elif log:
-        extra = (f'<details class="ho" data-k="{ui.esc(key)}:ho"><summary>{ui.icon("article")}{HANDOFF_VIEW}</summary>'
-                 f'<div class="full">{textlinks.esc(log.get("text") or "")}</div></details>')
+        with textlinks.by_row(log):
+            extra = (f'<details class="ho" data-k="{ui.esc(key)}:ho"><summary>{ui.icon("article")}{HANDOFF_VIEW}</summary>'
+                     f'<div class="full">{textlinks.esc(log.get("text") or "")}</div></details>')
     elif it.get("ho") == "ledger":
         body += " · " + _a(f"/issues/{int(iid)}#{secretary_ledger.ANCHOR}", LEDGER_VIEW)
     elif it.get("ho") == "told":
         body += f' · <span class="gone">{LEDGER_TOLD}</span>'
     elif it.get("ho") == "file":
         body += " · " + _a(f"/issues/{int(iid)}/handoff", HANDOFF_VIEW)
+    elif it.get("ho") == "unknown":
+        body += " · " + _a(f"/issues/{int(iid)}/handoff", HANDOFF_UNKNOWN)
     elif it.get("ho") == "gone":
         body += f' · <span class="gone">{HANDOFF_GONE}</span>'
     return _keyed(key, "div", "seam", f'<div class="in"><span class="t">{body}</span></div>{extra}'
@@ -2190,14 +2195,15 @@ def _hmore_html():
             f'aria-haspopup="menu" aria-expanded="false" aria-controls="tk-menu">{ui.icon("more_horiz")}</button>')
 
 
-def _bodypop_html(iid, title, body):
+def _bodypop_html(iid, title, issue):
     """본문 팝업(이슈 #20420 ④, 결정 20420.1) — 머리 제목(폰 `.tk-tt`·넓은 창 `.tk-title`, 단계 껍데기는 `h1.sg-t`)을 누르면 선다.
     「이 대화를 시작한 이유」 머리 · `#번호 제목` · 이슈 본문(정보 면 본문과 같은 `md_html`) · 「정보 면 전체 보기」 링크 · 닫기.
     본문이 비면 흐린 한 줄. 데스크톱은 이 `<dialog>` 를 가운데 모달로(`showModal`), 폰은 안 마크업(`.tk-bpin`)을 셸 시트
     (`esqSheet` — 끌어 닫기·스크림·Esc·뒤로 가기)에 옮겨 연다. 여닫기는 `web/talkbody.js`. 뿌리 자식이고 머리 줄 밖이다."""
     iid = int(iid)
-    text = str(body or "").strip()
-    inner = md_html(text) if text else f'<p class="muted tk-bpe">{BODYPOP_EMPTY}</p>'
+    text = str(issue.get("body") or "").strip()
+    with textlinks.by_row(issue):
+        inner = md_html(text) if text else f'<p class="muted tk-bpe">{BODYPOP_EMPTY}</p>'
     return (f'<dialog class="tk-bodypop" aria-labelledby="tk-bp-t">'
             f'<div class="tk-bpin"><div class="tk-bph"><h2 class="tk-bpt" id="tk-bp-t">{BODYPOP_HEAD}</h2>'
             f'<button type="button" class="btn ghost tk-bpx" data-bp-close title="{BODYPOP_CLOSE}" aria-label="{BODYPOP_CLOSE}">'
@@ -2796,7 +2802,7 @@ def render_page(token, iid, *, session="", agents, registry):
     head = (f'<header class="hd">{_sec_back_html() if role else ""}{ident}{ui.esc(title)}</span>{_sec_head_html(role)}{faces}{_find_html()}{tl_btn}{_win_html(iid, session)}{_dock_html()}{_views_html()}'
             f'{_theme_html(_win_item(iid, session))}{_zoom_html()}{_dmore_html()}'
             f'{_bar_html(iid, title, tags=issue.get("tags") or "", place=place)}</header>{_menu_html(iid, first, token=token, facts=facts, role=role, session=session, plain=plain, models=models)}'
-            f'{"" if plain else _bodypop_html(iid, title, issue.get("body"))}')
+            f'{"" if plain else _bodypop_html(iid, title, issue)}')
     quick = _quick_of(issue)
     # 대화 목록 펼침 판. 뿌리(`#sessionchat.talk`)가 자리 기준이다
     tl_panel = _tl_panel()

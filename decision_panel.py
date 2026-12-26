@@ -315,6 +315,7 @@ def _fix_mark(m):
     return ' data-fix="2"' if tracker.is_approve_opts(m["opts"]) else ""
 
 
+@textlinks.drawn_by(textlinks.by_decision, 0)
 def _block(row, m, iid, prior, many, flow=False, titled=False, link=True):
     did = int(_g(row, "id"))
     if m["secret"]:
@@ -624,6 +625,7 @@ def card_fill(opn, oms, cur_m):
     return None
 
 
+@textlinks.drawn_by(textlinks.by_decision, 2)
 @textlinks.one_text()
 def _card_article(token, iid, row, m, *, cur, rest, wait_tag=False, same_goal=False):
     """카드 한 장(`article.dc-d`) — 열린 결정은 머리·배경·보기·아래 줄, 답한 결정은 「답함 — 답」과 그림 줄만(판단 12).

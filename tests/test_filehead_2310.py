@@ -210,10 +210,25 @@ function look(){
     base: R(q('.fbase')).w, wt: R(q('.fwt')), here: !!(q('.fabhere') && getComputedStyle(q('.fabhere')).display !== 'none'),
     md: R(md), mdScroll: md && [...md.querySelectorAll('.mdt,pre')].map((e) => e.scrollWidth - e.clientWidth), code: code && R(code.parentNode) };
 }
+/* 「여기서 묻기」 단추 밑에 깔린 글(이슈 #20738) — 둘째 줄이 짧을 때와, 상태 글이 붙어 길어졌을 때 */
+function covered(){
+  const btn = document.querySelector('.filehead .askopen'), meta = document.querySelector('.filehead .meta');
+  if (!btn || !btn.getClientRects().length) return null;
+  btn.querySelector('.msr').style.cssText = 'width:17px;overflow:hidden';      /* 여기엔 아이콘 폰트가 없어 이름이 글자로 선다 */
+  const under = () => { const a = btn.getBoundingClientRect(), out = [];
+    for (const e of [document.querySelector('.filehead .crumbs'), meta, document.querySelector('.filehead .acts')]) {
+      const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+      for (let t; (t = w.nextNode());) { if (!t.data.trim() || t.parentElement.closest('style')) continue;
+        const r = document.createRange(); r.selectNodeContents(t);
+        for (const q of r.getClientRects()) if (q.width && q.left < a.right && q.right > a.left && q.top < a.bottom && q.bottom > a.top) out.push(t.data.trim().slice(0, 20)); } }
+    return out; };
+  const now = under(); meta.append(' · 커밋본 — 다른 PC 가 닿지 않는다'.repeat(8)); return { now, long: under() };
+}
 try {
   const W = { phone: PHONE, nojs: { ...PHONE, javaScriptEnabled: false }, m390: { viewport: { width: 390, height: 844 } }, desk: { viewport: { width: 1600, height: 900 } } };
   for (const name of Object.keys(P)) for (const [k, o] of Object.entries(W)) {
-    const { ctx, page } = await open(name, o); out.m[name + '_' + k] = await page.evaluate(look); await ctx.close(); }
+    const { ctx, page } = await open(name, o); out.m[name + '_' + k] = await page.evaluate(look);
+    (out.cover ||= {})[name + '_' + k] = await page.evaluate(covered); await ctx.close(); }
   /* 앞이 잘린 경로에서 보이는 마지막 폴더를 손가락으로 누른다 */
   { const { ctx, page, seen } = await open('deep', PHONE), l = (await page.evaluate(look)).links.pop();
     await page.touchscreen.tap(l.x, l.y); await page.waitForURL((u) => u.pathname !== '/start'); out.crumbTap = seen; await ctx.close(); }
@@ -272,6 +287,7 @@ def test_in_a_real_browser(changes_wt, tmp_path, monkeypatch):
     _check_phone_head(out["m"])
     assert out["crumbTap"] == [f"GET /code/edge/{LONG_BR}/tree/" + DEEP.rsplit("/", 1)[0]]
     _check_sheet(out)
+    _check_ask_button(out["cover"])
     _check_reading_width(out["m"]["md_desk"], out["m"]["deep_desk"])
 
 
@@ -306,6 +322,14 @@ def _check_sheet(out):
     s = out["sheet"]
     assert s["rows"] == ["원격 보기", "이 폴더 검색", "원문", "직전 diff", "문자열 기록", "기록", "여기서 묻기"]
     assert out["rows"] == [[k, [s["want"][k]]] for k in s["keys"] if k != "ask"] and s["want"]["rv"] == "POST /o/remote-view/edge/switch"
+
+
+def _check_ask_button(cover):
+    """마우스 창에서 단추가 글을 덮지 않는다(이슈 #20738). 폰은 단추가 없다."""
+    for name in ("md", "deep", "remote"):
+        assert cover[f"{name}_phone"] is None, name
+        for w in ("m390", "desk"):
+            assert cover[f"{name}_{w}"] == {"now": [], "long": []}, (name, w)
 
 
 def _check_reading_width(d, c):

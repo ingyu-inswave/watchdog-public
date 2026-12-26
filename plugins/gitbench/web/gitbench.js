@@ -94,7 +94,7 @@
 
   // ── 상태 ──────────────────────────────────────────────
   const S = {
-    repos: null, reposErr: null, key: null,
+    repos: null, reposErr: null, awaits: '', key: null,
     refs: null, refsErr: null,
     primary: 'HEAD', logRef: null, cmp: false, msgQ: '', auQ: '',
     log: [], logDone: false, logBusy: false, logErr: null, logMoreErr: null,
@@ -108,15 +108,21 @@
     stack: ['br'], scrolls: [],
     focusKey: null,
     favs: new Set(), view: loadView(),                    // 즐겨찾기(전체 ref, 저장소마다 서버에서 읽음), 보기 설정(이 기기)
-    deleted: [], toast: null,                             // 지운 브랜치 기록 [{name, sha, at}](작업 폴더만), 10초 알림
+    deleted: [], toast: null,                             // 지운 브랜치 기록 [{name, sha, at, unsure}](작업 폴더만), 10초 알림
+    unsure: null, looking: false, lost: null,             // 됐는지 모르는 쓰기(작업자 PC 의 저장소만), 묻는 중, 물어도 모른 채 끝난 것
   };
-  const seq = { repos: 0, refs: 0, log: 0, det: 0, diff: 0, fetch: 0, dlg: 0, favs: 0, deleted: 0 };
+  const seq = { repos: 0, refs: 0, log: 0, det: 0, diff: 0, fetch: 0, dlg: 0, favs: 0, deleted: 0, unsure: 0 };
   const timers = {};
   function later(name, ms, fn) { clearTimeout(timers[name]); timers[name] = setTimeout(fn, ms); }
   // 알림 자리 — 다시 그릴 때마다 갈아엎는 뿌리 밖에 두어, 마우스·포커스가 올라 있는 동안 시간을 멈춘 상태가 다시 그리기로 끊기지 않게 한다
   const toastHost = h('div', { class: 'toastbox', role: 'status' });
   root.after(toastHost);
   const repoRow = () => (S.repos || []).find(r => r.key === S.key) || null;
+  // 작업자 PC 의 저장소(키가 `…@<PC>`, 이슈 #20676) — 닿지 않는 동안 서버가 `readonly` 에 까닭을 싣는다. 그동안 쓰기의 입구를 그리지 않고 키는 까닭만 말한다
+  // 됐는지 모르는 쓰기가 남은 동안도 같다 — 서버가 새 쓰기를 모두 거절한다
+  const readonly = () => { const r = repoRow(); return (r && r.readonly) || (S.unsure ? unsureText(S.unsure) + (S.unsure.running ? '' : ' — 「다시 보기」로 그것부터 가린다') : ''); };
+  function barred() { const why = readonly(); if (why) note(why); return !!why; }
+  const openable = () => (S.repos || []).filter(r => !r.unknown);
   const curName = () => (S.refs ? S.refs.current : null);
   const curFull = () => (curName() ? 'refs/heads/' + curName() : null);
   const localInfo = name => (S.refs ? S.refs.local.find(l => l.name === name) : null);
@@ -160,9 +166,14 @@
       if (my !== seq.repos) return;
       S.repos = Array.isArray(rows) ? rows : [];
       S.reposErr = null;
-      const has = k => k && S.repos.some(r => r.key === k);
+      if (S.repos.some(r => r.wait)) later('repos', 1500, () => loadRepos(true));     // 다른 PC 의 목록은 서버가 뒤에서 잰다 — 다 쟀을 때 다시 읽는다
+      const has = k => k && openable().some(r => r.key === k);
       if (keep && has(S.key)) { render(); return; }
-      const k = [FIRST, SEEN, remembered()].find(has) || (S.repos[0] ? S.repos[0].key : null);
+      const want = [FIRST, SEEN, remembered()], pc = String(want.find(Boolean) || '').split('@')[1];
+      // 열려던 저장소의 PC 를 아직 재는 중이면 기다린다 — 딴 저장소를 열고 주소까지 바꾸면 거기에 쓰게 된다(이슈 #20676)
+      S.awaits = !S.key && !has(want.find(Boolean)) && S.repos.some(r => r.wait && r.pc === pc) ? pc : '';
+      if (S.awaits) { render(); return; }
+      const k = want.find(has) || (openable()[0] ? openable()[0].key : null);
       switchRepo(k);
     } catch (e) {
       if (my !== seq.repos) return;
@@ -186,14 +197,15 @@
     S.picked = new Set(); S.anchor = null; S.selMode = false; S.menu = null;   // 옛 저장소의 고름은 새 저장소에서 뜻이 없다(규칙 9)
     S.favs = new Set();                                                    // 즐겨찾기도 저장소마다다 — 새로 읽는다
     S.deleted = []; S.toast = null; renderToast();                         // 지운 기록·되살리기 알림도 저장소마다다
+    S.unsure = null; S.lost = null; S.looking = false;
     clearLog(); clearCommit();
     for (const n of Object.keys(seq)) if (n !== 'repos') seq[n]++;         // 옛 저장소의 늦은 응답은 버린다
-    if (k) { remember(k); setUrl(k); loadRefs(); loadFavs(); loadDeleted(); loadLog(); }
+    if (k) { remember(k); setUrl(k); loadRefs(); loadFavs(); loadDeleted(); loadUnsure(); loadLog(); }
     render();
   }
   function reloadAll() {
     S.status = null;
-    loadRepos(true); loadRefs(); loadFavs(); loadDeleted(); loadLog();
+    loadRepos(true); loadRefs(); loadFavs(); loadDeleted(); loadUnsure(); loadLog();
     render();
   }
   // 즐겨찾기 — 이 PC 의 로컬 파일이 정본이라 화면 값은 서버 응답으로만 바꾼다(낙관적 갱신 없음)
@@ -240,6 +252,8 @@
     } catch (e) {
       if (my !== seq.refs || key !== S.key) return;
       S.refsErr = e.message;
+      const row = repoRow();
+      if (row && row.pc && !row.lost && e.body && e.body.far === 'away') row.lost = row.readonly = e.message;      // 목록보다 먼저 끊긴 것을 알았다
     }
     render();
   }
@@ -323,7 +337,7 @@
   }
   // 가져오기(판단 6) — 미리보기 없이 바로. 끝나면 막대 상태 글과 refs 다시, 실패면 상자에 까닭과 출력
   async function doFetch() {
-    if (!S.key || S.fetching) return;
+    if (!S.key || S.fetching || barred()) return;
     const my = ++seq.fetch, key = S.key;
     S.fetching = true;
     S.status = { kind: 'busy', text: '가져오는 중' };
@@ -343,13 +357,14 @@
       if (kindOf(S.logRef) === 'remote' || S.cmp) loadLog();
     } catch (e) {
       if (my !== seq.fetch || key !== S.key) return;
-      // 4xx 만 「안 함」이다. 0·5xx 는 사외 길 30초 머리 시한에 끊겼을 수 있어 가져오기가 끝났는지 모른다 — 어느 쪽이든 refs 를 다시 읽는다
-      const known = refused(e.status);
+      // 4xx 와 안 나간 것(far)만 「안 함」이다. 0·5xx 는 사외 길 30초 머리 시한에 끊겼을 수 있어 가져오기가 끝났는지 모른다 — 어느 쪽이든 refs 를 다시 읽는다
+      const known = refused(e.status, e.body);
       S.status = { kind: 'bad', text: (known ? '가져오기 안 함: ' : '가져오기 결과를 모른다: ') + e.message };
       loadRefs();
       if (kindOf(S.logRef) === 'remote' || S.cmp) loadLog();         // 결과를 모르면 원격 브랜치 커밋 표도 옛 것일 수 있다
+      if (caught(e.status, e.message, e.body)) return;
       const out = e.body && typeof e.body.output === 'string' ? e.body.output : '';
-      openDlg({ t: 'fetchfail', unknown: !known, msg: e.message, code: e.status, output: out }, 'fetch');
+      openDlg({ t: 'fetchfail', unknown: !known, msg: e.message, code: e.status, output: out, body: e.body }, 'fetch');
     } finally {
       if (my === seq.fetch && key === S.key) { S.fetching = false; render(); }
     }
@@ -373,7 +388,7 @@
     return rs.find(r => up.startsWith(r + '/')) || null;
   }
   function openWrite(op, arg) {
-    if (!S.key || !OP_NAME[op] || (op !== 'pull' && !arg)) return;
+    if (!S.key || !OP_NAME[op] || (op !== 'pull' && !arg) || barred()) return;
     if (S.dlg && S.dlg.phase === 'running') return;                  // 실행 중에는 새 상자를 열지 않는다
     const d = { t: op, phase: 'loading', arg: arg || null, pv: null, err: null, fetchNote: null, fetchFrom: null };
     openDlg(d, S.dlg ? (S.dlgBack || 'refresh') : null);              // 상자에서 다시 열면 처음 연 자리를 그대로 돌려준다
@@ -399,6 +414,7 @@
           const f = await postForm(keyUrl() + '/fetch', fields);
           if (f && f.ok === false) d.fetchNote = { msg: 'git 이 가져오기를 거절했다', output: typeof f.output === 'string' ? f.output : '' };
         } catch (e) {
+          if (key !== S.key || caught(e.status, e.message, e.body, !live())) return;
           d.fetchNote = { msg: e.message + (e.status ? ' (' + e.status + ')' : ''), output: e.body && typeof e.body.output === 'string' ? e.body.output : '' };
         }
         d.fetchFrom = null;                                             // 불러오는 줄은 이제 「미리보기 불러오는 중」
@@ -435,7 +451,7 @@
     catch (e) { err = { msg: e.message, code: e.status, body: e.body || {} }; }
     if (key !== S.key) return;
     afterWrite();
-    if (my !== seq.dlg) return;
+    if (err && caught(err.code, err.msg, err.body) || my !== seq.dlg) return;
     S.dlg = { t: 'result', op: d.t, arg: d.arg, phase: 'done', pv: pv, res: res, err: err };
     S.focusKey = 'dlgt';
     render();
@@ -493,7 +509,7 @@
   // 확인 상자 — 보낼 것이 있으면 update-preview(읽기만)로 세션 수와 등록 저장소 줄을 받아 다른 미리보기처럼 머리에 보인다(규칙 12·판단 17).
   // 보낼 것이 0이면 부르지 않고 안내만
   function openUpdate() {
-    if (!S.key || (S.dlg && S.dlg.phase === 'running')) return;
+    if (!S.key || (S.dlg && S.dlg.phase === 'running') || barred()) return;
     const { send, dropped } = sendable();
     const d = { t: 'upd', phase: send.length ? 'loading' : 'guide', send, dropped, pv: null, err: null };
     openDlg(d, S.dlg ? (S.dlgBack || 'upd') : null);
@@ -526,7 +542,7 @@
     catch (e) { err = { msg: e.message, code: e.status, body: e.body || {} }; }
     if (key !== S.key) return;
     afterWrite();
-    if (my !== seq.dlg) return;
+    if (err && caught(err.code, err.msg, err.body) || my !== seq.dlg) return;
     S.dlg = { t: 'updres', phase: 'done', send, res, err };
     S.focusKey = 'dlgt';
     render();
@@ -537,7 +553,8 @@
   // 지운 뒤 10초 알림의 「되살리기」가 같은 이름·sha 로 되만든다. 등록 저장소에서는 입구도 묶음도 그리지 않는다(서버도 403)
   const isDel = id => String(id || '').startsWith('del:');
   // 등록 저장소와 git 공통 폴더를 나누는 작업 폴더(sharesWith — 그 저장소의 linked worktree)는 등록 저장소로 친다(서버도 403)
-  function isWork() { const r = repoRow(); return !!r && r.kind === 'w' && !r.sharesWith; }
+  function ownWork() { const r = repoRow(); return !!r && r.kind === 'w' && !r.sharesWith; }
+  function isWork() { return ownWork() && !readonly(); }
   // 지운 기록의 행 id — 같은 이름이 sha 를 달리해 여럿이면 앞(최근)만 `del:<이름>`, 나머지는 `del:<이름>@<sha8>`
   function delId(d, i) { return 'del:' + d.name + (S.deleted.findIndex(x => x.name === d.name) === i ? '' : '@' + s8(d.sha)); }
   function delRec(id) { return S.deleted.find((d, i) => delId(d, i) === id) || null; }
@@ -578,7 +595,11 @@
     openDlg(d, back || (S.dlg ? (S.dlgBack || 'refresh') : null));
     loadPreview(d);
   }
-  function openRestoreRow(id) { const r = delRec(id); if (r) openRestore(r.name, r.sha, 't:' + id); }
+  function openRestoreRow(id) {
+    const r = delRec(id);
+    if (r && r.unsure && S.unsure) openDlg({ t: 'unsure', phase: 'done' }, 't:' + id);
+    else if (r && !barred()) openRestore(r.name, r.sha, 't:' + id);
+  }
   async function runDel() {
     const d = S.dlg;
     if (!d || d.t !== 'del' || d.phase !== 'preview' || !d.pv || !d.pv.canDelete) return;
@@ -589,15 +610,22 @@
     try { res = await postForm(keyUrl() + '/delete-branch', { branch: pv.branch, expectSha: pv.sha }); }
     catch (e) { err = { msg: e.message, code: e.status, body: e.body || {} }; }
     if (key !== S.key) return;
-    if (res && res.ok && S.logRef === pv.branch) { S.logRef = null; S.cmp = false; }   // 지운 브랜치의 커밋을 읽으려다 400 이 나지 않게 — afterWrite 가 HEAD 로 읽는다
+    dropLog(res, pv.branch);
     afterWrite(); loadDeleted();
-    if (my !== seq.dlg) return;
-    if (res && res.ok) {                                              // 지웠다 — 상자는 닫고 10초 알림(되살리기)
+    if (err && caught(err.code, err.msg, err.body) || my !== seq.dlg) return;
+    tidyDone('del', pv.name, pv.branch, pv.sha, res, err);
+  }
+  // 지운 브랜치의 커밋을 읽으려다 400 이 나지 않게 — 뒤따르는 afterWrite 가 HEAD 로 읽는다
+  function dropLog(res, ref) { if (res && res.ok && S.logRef === ref) { S.logRef = null; S.cmp = false; } }
+  // 지우기·되살리기의 끝 — 됐으면 상자를 닫고 10초 알림(지웠으면 되살리기), 409·git 거절·결과 모름은 상자에 남긴다
+  function tidyDone(op, name, arg, sha, res, err) {
+    if (res && res.ok) {
       S.dlg = null; S.dlgBack = null; S.focusKey = 't:HEAD';
-      toast(res.name + ' 지움', 'undo', '되살리기', { name: res.name, sha: res.sha });
+      if (op === 'del') toast(res.name + ' 지움', 'undo', '되살리기', { name: res.name, sha: res.sha });
+      else toast(res.name + ' 되살림 — ' + s8(res.sha));
       render(); return;
     }
-    S.dlg = { t: 'tidyres', op: 'del', name: pv.name, arg: pv.branch, sha: pv.sha, res, err };   // 409·git 거절·결과 모름은 상자에 남긴다
+    S.dlg = { t: 'tidyres', op, name, arg, sha, res, err };
     S.focusKey = 'dlgt';
     render();
   }
@@ -614,15 +642,8 @@
     const { res, err } = await postRestore(d.name, d.sha);
     if (key !== S.key) return;
     afterWrite(); loadDeleted();
-    if (my !== seq.dlg) return;
-    if (res && res.ok) {
-      S.dlg = null; S.dlgBack = null; S.focusKey = 't:HEAD';
-      toast(res.name + ' 되살림 — ' + s8(res.sha));
-      render(); return;
-    }
-    S.dlg = { t: 'tidyres', op: 'restore', name: d.name, arg: d.sha, sha: d.sha, res, err };
-    S.focusKey = 'dlgt';
-    render();
+    if (err && caught(err.code, err.msg, err.body) || my !== seq.dlg) return;
+    tidyDone('restore', d.name, d.sha, d.sha, res, err);
   }
   // 알림의 「되살리기」 — 방금 지운 것이라 미리보기 없이 같은 이름·sha 로 바로 되만든다(판단 24). 막히면(같은 이름 생김 등) 상자로 까닭을 보인다
   async function undoDelete(p) {
@@ -633,7 +654,90 @@
     if (key !== S.key) return;
     afterWrite(); loadDeleted();
     if (res && res.ok) { S.focusKey = 't:HEAD'; toast(res.name + ' 되살림 — ' + s8(res.sha)); render(); return; }
+    if (err && caught(err.code, err.msg, err.body)) return;
     openDlg({ t: 'tidyres', op: 'restore', name: p.name, arg: p.sha, sha: p.sha, res, err }, 't:HEAD');
+  }
+
+  // ── 됐는지 모르는 쓰기(작업자 PC 의 저장소, 이슈 #20676) ──────────
+  // 답을 잃은 쓰기를 관제소가 하나 기억하고(`GET …/unsure`), 사람이 「다시 보기」를 누를 때만 그 PC 에 물어 가린다(`POST …/look`). 다시 하는 단추는
+  // 어디에도 없다 — 남은 동안 쓰기의 입구도 그리지 않는다(`readonly`)
+  const farPc = () => { const r = repoRow(); return (r && r.pc) || ''; };
+  function unsureText(u) { return u.say + '(' + fmtDate(u.at) + ')' + (u.running ? ' — ' + farPc() + ' 에서 하는 중이다. 끝나면 쓰기가 다시 열린다' : ' — 됐는지 모른다'); }
+  // 무엇에 한 쓰기인가 — 시킨 칸 그대로
+  function unsureWhat(u) {
+    const f = u.form || {}, one = n => (f[n] || [])[0] || '';
+    if (f.branches) return nameList(f.branches);
+    if (one('from')) return shortOf(one('from')) + ' → ' + one('expectInto');
+    return one('name') || (one('branch') ? shortOf(one('branch')) : '') || one('expectInto') || one('remote') || '원격 모두';
+  }
+  // 쓰기가 진 까닭이 「됐는지 모른다」면 그 상자를 세운다 → 세웠나. 답 없이 끊긴 것(콘솔까지의 길)은 관제소의 기억을 읽어 가른다
+  function caught(code, msg, body, quiet) {
+    const u = body && body.far === 'unsure' ? body.unsure : null;
+    if (!u) { if (!refused(code, body)) loadUnsure(true); return false; }
+    S.unsure = u; S.lost = null;
+    if (quiet) { render(); return true; }
+    swapDlg({ t: 'unsure', phase: 'done', again: code === 409, msg: code === 409 ? '' : msg }, 'look');
+    return true;
+  }
+  function swapDlg(d, backFk) { S.menu = null; S.dlg = d; S.dlgBack = backFk; S.focusKey = 'dlgt'; render(); }
+  async function loadUnsure(swap) {
+    if (!S.key || !farPc() || S.fetching && !swap) return;             // 이 창이 기다리는 가져오기는 제 줄이 있다
+    const my = ++seq.unsure, key = S.key, was = S.unsure;
+    let got = null;
+    try { got = (await call(keyUrl() + '/unsure')).unsure || null; }
+    catch (e) {
+      if (my !== seq.unsure || key !== S.key) return;
+      S.status = { kind: 'bad', text: '됐는지 모르는 쓰기가 남았는지 읽지 못했다: ' + e.message };
+      if (was && was.running) later('unsure', 3000, () => loadUnsure(swap));      // 다른 탭의 쓰기가 끝났나는 계속 묻는다
+      render(); return;
+    }
+    if (my !== seq.unsure || key !== S.key || S.looking) return;
+    S.unsure = got;
+    if (got && got.running) later('unsure', 3000, () => loadUnsure(swap));
+    if (got) {
+      S.lost = null;
+      if (swap && S.dlg && ['result', 'updres', 'tidyres', 'fetchfail'].includes(S.dlg.t)) { swapDlg({ t: 'unsure', phase: 'done' }, 'look'); return; }
+    } else if (was) {
+      if (S.dlg && S.dlg.t === 'unsure') S.dlg = null;
+      afterWrite(); loadDeleted();
+      note(was.say + ' — 끝났다. 브랜치를 다시 읽었다');
+      return;
+    }
+    render();
+  }
+  async function lookUnsure() {
+    const u = S.unsure, key = S.key;
+    if (!u || S.looking) return;
+    S.looking = true;
+    render();
+    let r = null, bad = null;
+    try { r = await postForm(keyUrl() + '/look', { id: u.id }); } catch (e) { bad = e; }
+    if (key !== S.key) return;
+    S.looking = false;
+    if (bad || r.state === 'running') { swapDlg({ t: 'unsure', phase: 'done', bad: bad && bad.message, still: !bad }, 'look'); return; }
+    S.unsure = null;
+    const f = u.form || {}, one = n => (f[n] || [])[0] || '';
+    if (r.state === 'answered') dropLog(r.status === 200 && u.act === 'delete-branch' ? r.body : null, one('branch'));
+    afterWrite(); loadDeleted();
+    if (r.state === 'answered') { showAnswer(u, r.status, r.body || {}, one); return; }
+    if (r.state === 'undone') { swapDlg({ t: 'undone', phase: 'done', u, why: r.why }, 'refresh'); return; }
+    if (r.state === 'lost') { S.lost = Object.assign({}, u, { why: r.why, hint: r.hint }); swapDlg({ t: 'lost', phase: 'done' }, 'refresh'); return; }
+    S.dlg = null; S.focusKey = 'refresh';
+    note(u.say + ' — 다른 창에서 이미 가려졌다. 브랜치를 다시 읽었다');
+  }
+  // 늦게 들은 답 — 제때 왔으면 섰을 그 자리에 세운다
+  function showAnswer(u, status, body, one) {
+    const res = status === 200 ? body : null, err = res ? null : { msg: body.error || '응답 ' + status, code: status, body };
+    if (u.act === 'delete-branch') { tidyDone('del', shortOf(one('branch')), one('branch'), one('expectSha'), res, err); return; }
+    if (u.act === 'restore-branch') { tidyDone('restore', one('name'), one('sha'), one('sha'), res, err); return; }
+    if (u.act === 'update-selected') { swapDlg({ t: 'updres', phase: 'done', send: (u.form || {}).branches || [], res, err }, 'refresh'); return; }
+    if (u.act !== 'fetch') {
+      swapDlg({ t: 'result', op: u.act, arg: one(u.act === 'push' ? 'branch' : 'from') || null, phase: 'done', pv: one('expectInto') ? { into: one('expectInto') } : null,
+        res, err }, 'refresh');
+    } else if (res && res.ok !== false) {
+      S.dlg = null; S.focusKey = 'refresh'; S.status = { kind: 'ok', text: '가져오기 — 됐다', at: Date.now() };
+      render();
+    } else swapDlg({ t: 'fetchfail', rejected: !!res, msg: res ? 'git 이 가져오기를 거절했다' : err.msg, code: res ? 0 : status, output: String(body.output || '') }, 'refresh');
   }
   // 10초 알림(role=status, 뿌리 밖 자리) — 마우스나 포커스가 올라 있으면 시간을 멈추고 내려가면 남은 시간(최소 3초)으로 다시 잰다(WCAG 2.2.1)
   function toast(text, act, label, payload) {
@@ -699,9 +803,15 @@
     const children = favs.map(l => ({ type: 'leaf', id: l.full, leaf: l, fav: true })).concat(emit(top));
     return { type: 'group', id: gid, label, children, count: leaves.length };
   }
+  // 지운 브랜치 — 작업 폴더에서 기록이 있을 때만, 기본 접힘(S.collapsed 초기값). 쓰기가 막힌 동안에도 읽힌다
+  function deletedGroup() {
+    if (!ownWork() || !S.deleted.length) return [];
+    const kids = S.deleted.map((d, i) => ({ type: 'leaf', id: delId(d, i), leaf: { full: delId(d, i), disp: d.name, kind: 'deleted', info: d } }));
+    return [{ type: 'group', id: 'g:deleted', label: '지운 브랜치', children: kids, count: kids.length }];
+  }
   function treeGroups() {
     const R = S.refs;
-    if (!R) return [];
+    if (!R) return deletedGroup();
     const out = [folder('g:local', '로컬', R.local.map(l => ({ full: l.ref, disp: l.name, kind: 'local', info: l })))];
     const byRem = new Map();
     for (const r of R.remote) {
@@ -718,11 +828,7 @@
       out.push({ type: 'group', id: 'g:tags', label: '태그', count: R.tags.length,
         children: tags.filter(n => n.fav).concat(tags.filter(n => !n.fav)) });
     }
-    if (isWork() && S.deleted.length) {                                // 지운 브랜치 — 작업 폴더에서 기록이 있을 때만, 기본 접힘(S.collapsed 초기값)
-      const kids = S.deleted.map((d, i) => ({ type: 'leaf', id: delId(d, i), leaf: { full: delId(d, i), disp: d.name, kind: 'deleted', info: d } }));
-      out.push({ type: 'group', id: 'g:deleted', label: '지운 브랜치', children: kids, count: kids.length });
-    }
-    return out;
+    return out.concat(deletedGroup());
   }
   function visibleRows() {
     const out = [{ type: 'head', id: 'HEAD', depth: 0 }];
@@ -788,7 +894,7 @@
         open ? icon('expand_more', 'chev') : icon('chevron_right', 'chev'),
         h('span', { class: 'nm' }, r.label, ' ', h('span', { class: 'n num' }, r.nocount ? '' : String(r.count))),
         // 폰 고르기 모드 둘째 입구(판단 10) — 로컬 묶음 머리. 누름은 단추가 받고 묶음 접기로 번지지 않는다
-        phone && r.id === 'g:local' && !S.selMode ? h('button', { class: 'grpact', 'data-act': 'selmode', 'data-fk': 'grpsel' }, '업데이트할 것 고르기') : null);
+        phone && r.id === 'g:local' && !S.selMode && !readonly() ? h('button', { class: 'grpact', 'data-act': 'selmode', 'data-fk': 'grpsel' }, '업데이트할 것 고르기') : null);
     }
     const l = r.leaf, name = r.fav || !S.view.group ? l.disp : l.disp.split('/').pop();   // 폴더 밖에 선 잎은 전체 이름을 보인다
     let inner, badges = [];
@@ -800,21 +906,25 @@
       inner = h('span', { class: 'nm' }, name); cls.push('dim');
     } else if (l.kind === 'deleted') {                                // 지운 브랜치 — 이름 · sha 8자 · 지운 때. 누르면 되살리기 미리보기
       inner = h('span', { class: 'nm' }, l.disp, ' ', h('span', { class: 'mono muted' }, s8(l.info.sha)));
-      badges = [h('span', { class: 'date' }, fmtDate(l.info.at))]; cls.push('dim');
+      badges = [l.info.unsure ? h('span', { class: 'tag warn' }, '됐는지 모른다') : null, h('span', { class: 'date' }, fmtDate(l.info.at))]; cls.push('dim');
     } else {
       inner = h('span', { class: 'nm' }, l.disp); cls.push('dim');
       badges = [h('span', { class: 'date' }, String(l.info.date || '').slice(0, 10))];
     }
     if (sel && l.kind !== 'local' && !cls.includes('dim')) cls.push('dim');
-    const tip = l.kind === 'local' ? l.disp + ' · upstream ' + (l.info.upstream || '없음') : l.kind === 'deleted' ? '지운 브랜치 ' + l.disp + ' — 눌러 되살리기' : l.disp;
+    const tip = l.kind === 'local' ? l.disp + ' · upstream ' + (l.info.upstream || '없음') : l.kind === 'deleted' ? '지운 브랜치 ' + l.disp + (l.info.unsure ? ' — ' + (S.unsure ? S.unsure.say + '가 ' : '') + '됐는지 모른다' : readonly() ? '' : ' — 눌러 되살리기') : l.disp;
     return h('li', Object.assign(base, { class: cls.join(' '), 'aria-selected': String(isSel), title: phone ? null : tip }),
       sel ? checkEl(r) : null, r.fav ? icon('star', 'msr--fill star') : null, inner, h('span', { class: 'badges' }, badges));
   }
   function treeBody(phone) {
-    if (S.refsErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '브랜치를 읽지 못했다'), h('div', null, S.refsErr),
-      h('button', { class: 'btn', 'data-act': 'rerefs', 'data-fk': 'rerefs', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기'));
-    if (!S.refs) return h('div', { class: 'busy' }, icon('hourglass_top'), '브랜치 불러오는 중');
+    if (!S.refs && !S.refsErr) return h('div', { class: 'busy' }, icon('hourglass_top'), '브랜치 불러오는 중');
     const rows = visibleRows();
+    if (S.refsErr) {                                                   // 지운 기록은 관제소가 들고 있어 그 PC 가 끊겨도 읽힌다
+      const at = rows.findIndex(r => r.id === 'g:deleted'), kept = at < 0 ? [] : rows.slice(at);
+      return [h('div', { class: 'empty' }, h('div', { class: 'lead' }, '브랜치를 읽지 못했다'), whyEl(S.refsErr),
+        h('button', { class: 'btn', 'data-act': 'rerefs', 'data-fk': 'rerefs', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기')),
+      kept.length ? h('ul', { class: 'tree', role: 'tree', 'aria-label': '지운 브랜치' }, kept.map(r => rowEl(r, phone, kept[0].id))) : null];
+    }
     const ids = rows.map(r => r.id);
     const tabTarget = ids.includes(S.primary) ? S.primary : ids[0];
     return h('ul', { class: 'tree', role: 'tree', 'aria-label': 'ref 트리', 'aria-multiselectable': String(!phone || S.selMode) },
@@ -843,7 +953,7 @@
       h('button', { 'data-act': 'cmp', 'data-v': '1', 'aria-pressed': String(S.cmp), 'data-fk': 'cmp1' }, curName() + ' 에 없는 것'));
   }
   function logEmpty(phone) {
-    if (S.logErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '커밋을 읽지 못했다'), h('div', null, S.logErr),
+    if (S.logErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '커밋을 읽지 못했다'), whyEl(S.logErr),
       h('button', { class: 'btn', 'data-act': 'relog', 'data-fk': 'relog', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기'));
     if (S.logBusy && !S.log.length) return h('div', { class: 'busy' }, icon('hourglass_top'), shortOf(S.logRef) + ' 커밋 불러오는 중');
     if (S.log.length) return null;
@@ -908,7 +1018,7 @@
   }
   function detBody(phone) {
     if (!S.commit) return h('div', { class: 'empty' }, h('div', null, '커밋을 고르면 메시지와 바뀐 파일이 여기 선다.'));
-    if (S.detErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '커밋을 읽지 못했다'), h('div', null, S.detErr),
+    if (S.detErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '커밋을 읽지 못했다'), whyEl(S.detErr),
       h('button', { class: 'btn', 'data-act': 'redet', 'data-fk': 'redet', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기'));
     if (!S.det) return h('div', { class: 'busy' }, icon('hourglass_top'), '커밋 ' + s8(S.commit) + ' 불러오는 중');
     const [subj, body] = msgParts(S.det.message);
@@ -938,7 +1048,7 @@
     return { rows: out, head };
   }
   function diffBody() {
-    if (S.diffErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '차이를 읽지 못했다'), h('div', null, S.diffErr),
+    if (S.diffErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '차이를 읽지 못했다'), whyEl(S.diffErr),
       h('button', { class: 'btn', 'data-act': 'rediff', 'data-fk': 'rediff', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기'));
     if (!S.diff) return h('div', { class: 'busy' }, icon('hourglass_top'), '차이 불러오는 중');
     if (S.diff.binary) return h('div', { class: 'empty' }, h('div', null, '바이너리 파일이라 차이를 글로 보이지 않는다.'));
@@ -979,20 +1089,35 @@
     const st = S.status;
     if (st && !statusStale(st))
       return h('span', { class: 'stline ' + st.kind, role: 'status', title: st.text }, statusIcon(st.kind), h('span', { class: 'ell' }, st.text));
+    const r = repoRow();
+    if (!S.refs && r && r.pc) return null;                          // 다른 PC 의 것을 아직 모른다 — 「가져온 적 없음」이 아니다
     const ago = agoText(S.refs);
     return h('span', { class: 'stline ago', title: ago }, h('span', { class: 'ell', 'data-ago': '1' }, ago));
   }
+  // 저장소의 묶음 — 이 PC 의 두 갈래 다음에 다른 PC 마다 하나. 안 닿는 PC 의 것도 남기고 묶음의 이름이 그 까닭을 말한다
+  function repoGroups() {
+    const rs = S.repos || [], out = [['r', '등록 저장소'], ['w', '작업 폴더']].map(g => ({ label: g[1], rows: rs.filter(r => !r.pc && r.kind === g[0]) }));
+    for (const pc of new Set(rs.filter(r => r.pc || r.unknown).map(r => r.pc))) {
+      const of = rs.filter(r => (r.pc || r.unknown) && r.pc === pc);
+      out.push({ label: pc || '다른 PC', pc, lost: of[0].unknown || of[0].lost, rows: of });
+    }
+    return out.filter(g => g.rows.length);
+  }
+  // PC 이름 표지 — 다른 화면의 `pcmark.label` 과 같은 마디다(셸 CSS 가 칠한다)
+  function pcMark(pc) {
+    if (!pc) return null;
+    const el = document.createElement('span');
+    el.className = 'pc-n'; el.textContent = pc;
+    return el;
+  }
   function repoOptions() {
-    const grp = (kind, label) => {
-      const rs = (S.repos || []).filter(r => r.kind === kind);
-      return rs.length ? h('optgroup', { label }, rs.map(r => h('option', { value: r.key, selected: r.key === S.key, title: r.path }, r.name))) : null;
-    };
-    return [grp('r', '등록 저장소'), grp('w', '작업 폴더')];
+    return repoGroups().map(g => h('optgroup', { label: g.label + (g.lost ? ' — ' + g.lost : '') }, g.rows.map(r =>
+      h('option', { value: r.key, selected: r.key === S.key, disabled: !!r.unknown, title: r.path }, r.unknown ? r.name + ' — 저장소를 모른다' : r.name))));
   }
   function kindName(r) { return r && r.kind === 'r' ? '등록 저장소' : '작업 폴더'; }
   function curPill(phone) {
     const r = repoRow();
-    const name = S.refs ? (S.refs.current || 'detached') : (r && r.current) || 'detached';
+    const name = S.refs ? (S.refs.current || 'detached') : (r && r.current) || (r && r.pc ? '모름' : 'detached');
     if (phone) return h('span', { class: 'curline' }, h('b', null, name), abBadges(localInfo(curName()), true));
     return h('span', { class: 'pill cur', title: '현재 브랜치 ' + name }, h('span', { class: 'ell' }, name), abBadges(localInfo(curName())));
   }
@@ -1031,6 +1156,23 @@
         title: n ? '고른 로컬 ' + n + '개를 각자의 upstream 으로 빨리감기 (u) — 확인부터' : NO_UPD },
         icon('fast_forward'), '선택 업데이트', n ? h('span', { class: 'cnt num' }, n99(n)) : null)];
   }
+  // 작업자 PC 의 저장소를 보는 동안의 한 줄 — 안 닿을 때만 선다
+  function farLine() {
+    const r = repoRow();
+    if (!r || !r.pc || !r.lost) return null;
+    return h('div', { class: 'notice', role: 'note' }, icon('warning', 's16'), h('span', null, r.lost));
+  }
+  // 못 읽은 칸의 까닭 — 위의 한 줄이 그 PC 가 안 닿는다고 이미 말하면 뺀다
+  function whyEl(why) { return farLine() ? null : h('div', null, why); }
+  // 됐는지 모르는 쓰기의 한 줄 — 화면을 다시 열어도 선다. 물어도 모른 채 끝난 것은 서버가 이미 걷었으므로 사람이 닫을 때까지 여기 남는다
+  function unsureLine() {
+    const u = S.unsure, l = S.lost;
+    if (!u && !l) return null;
+    return h('div', { class: 'notice unsure', role: 'note' }, u && u.running ? icon('hourglass_top', 's16') : icon('warning', 's16'),
+      h('span', null, u ? unsureText(u) : l.say + '(' + fmtDate(l.at) + ') — 됐는지 더 알 길이 없다. ' + l.hint),
+      u ? h('button', { class: 'btn', 'data-act': 'look', 'data-fk': 'look', disabled: S.looking }, S.looking ? '묻는 중' : '다시 보기')
+        : h('button', { class: 'btn', 'data-act': 'unlost', 'data-fk': 'unlost' }, '봤다'));
+  }
   // 사외 길 안내(판단 18) — 데스크톱은 막대 바로 아래, 폰은 저장소 줄 바로 아래 한 번. 미리보기 안에서는 되풀이하지 않는다
   function relayLine() {
     return RELAY ? h('div', { class: 'notice', role: 'note' }, icon('info', 's16'), h('span', null, RELAY)) : null;
@@ -1044,7 +1186,7 @@
     return h('div', { class: 'bar', role: 'toolbar', 'aria-label': '저장소와 쓰기' },
       h('div', { class: 'bl' },
         h('select', { class: 'repo', 'data-fk': 'repo', 'aria-label': '저장소', title: r ? kindName(r) + ' · ' + r.path : null }, repoOptions()),
-        h('span', { class: 'kindtag', title: r ? r.path : null }, kindName(r)),
+        h('span', { class: 'kindtag', title: r ? r.path : null }, kindName(r)), pcMark(r && r.pc),
         curPill(), dirtyPill(), statusEl(),
         h('button', { class: 'ibtn', 'data-act': 'refresh', 'data-fk': 'refresh', title: '다시 읽기', 'aria-label': '다시 읽기' }, icon('refresh'))),
       // 오른쪽 끝 둘: 안전한 무리(단축키·가져오기) | 세로 구분선 | 위험 무리(Pull·Push·머지·선택 업데이트, 판단 49·규칙 1-5).
@@ -1052,8 +1194,8 @@
       h('div', { class: 'br' },
         h('div', { class: 'bsafe' },
           h('button', { class: 'ibtn', 'data-act': 'keys', 'data-fk': 'keys', title: '이 화면 단축키 (?)', 'aria-label': '이 화면 단축키' }, icon('keyboard')),
-          fetchBtn(false)),
-        h('div', { class: 'brisk', role: 'group', 'aria-label': '원격·여럿에 닿는 쓰기' }, writeBtns())));
+          readonly() ? null : fetchBtn(false)),
+        readonly() ? null : h('div', { class: 'brisk', role: 'group', 'aria-label': '원격·여럿에 닿는 쓰기' }, writeBtns())));
   }
   function treePane() {
     return h('section', { class: 'pane tree-pane', 'aria-label': '브랜치와 태그' },
@@ -1114,8 +1256,7 @@
     const [grp, fav] = viewChecks();
     return h('div', { class: 'menu', role: 'menu', 'aria-label': '보기 설정', style: 'left:' + S.menu.x + 'px;top:' + S.menu.y + 'px' },
       grp, fav,
-      h('hr'),
-      item('selbehind', 'menu:inc', icon('download'), '들어올 것 있는 로컬 모두 고르기'),
+      readonly() ? null : [h('hr'), item('selbehind', 'menu:inc', icon('download'), '들어올 것 있는 로컬 모두 고르기')],
       h('hr'),
       item('expandall', 'menu:open', icon('unfold_more'), '모두 펼치기'),
       item('collapseall', 'menu:close', icon('unfold_less'), '모두 접기'));
@@ -1130,17 +1271,17 @@
       h('button', { role: 'menuitem', 'data-act': why ? null : act, 'data-id': id, 'data-fk': 'rmenu:' + fk, tabindex: '-1',
         'aria-disabled': why ? 'true' : null, 'aria-describedby': why ? 'gb-rmwhy' : null }, ic, label, kbd ? h('span', { class: 'kbd' }, kbd) : null),
       why ? h('div', { class: 'why', id: 'gb-rmwhy' }, why) : null];
-    if (isDel(id)) out.push(item('rowrestore', 'restore', icon('restore'), '되살리기'));
+    if (isDel(id)) out.push(item('rowrestore', 'restore', icon('restore'), '되살리기', null, readonly()));
     else {
       out.push(item('rowlog', 'log', icon('commit'), '커밋 보기'));
       if (id !== 'HEAD' && id !== curFull()) {
         if (curFull()) out.push(item('rowcmp', 'cmp', icon('difference'), '현재 브랜치(' + cur + ')와 비교', 'c'));
-        out.push(item('merge', 'merge', icon('merge'), '현재 브랜치(' + cur + ')에 머지', 'm'));
+        if (!readonly()) out.push(item('merge', 'merge', icon('merge'), '현재 브랜치(' + cur + ')에 머지', 'm'));
       }
-      if (kindOf(id) === 'local') out.push(item('push', 'push', icon('upload'), 'push', 'p'));
+      if (kindOf(id) === 'local' && !readonly()) out.push(item('push', 'push', icon('upload'), 'push', 'p'));
       if (id !== 'HEAD') out.push(item('fav', 'fav', icon('star', S.favs.has(id) ? 'msr--fill' : ''), S.favs.has(id) ? '즐겨찾기 빼기' : '즐겨찾기 넣기', 's'));
       const n = pickedLocals().length;
-      if (n) out.push(item('upd', 'upd', icon('fast_forward'), '선택 업데이트(' + n + '개)', 'u'));
+      if (n && !readonly()) out.push(item('upd', 'upd', icon('fast_forward'), '선택 업데이트(' + n + '개)', 'u'));
       if (isWork() && kindOf(id) === 'local')
         out.push(h('hr'), item('rowdel', 'del', icon('delete_outline'), '브랜치 지우기', 'Delete', delBlock(id)));
     }
@@ -1163,7 +1304,7 @@
     return out;
   }
   function deskView() {
-    return [deskBar(), relayLine(), h('div', { class: 'panes' + (S.diffMode ? ' diffmode' : '') },
+    return [deskBar(), relayLine(), farLine(), unsureLine(), h('div', { class: 'panes' + (S.diffMode ? ' diffmode' : '') },
       S.diffMode ? diffPanes() : [treePane(), logPane(), detPane()]), viewMenu(), rowMenu()];
   }
 
@@ -1180,12 +1321,12 @@
     return [h('div', { class: 'mrepo' },
       h('button', { class: 'card', 'data-act': 'repos', 'data-fk': 'repos', 'aria-haspopup': 'dialog' },
         h('span', { class: 'grow', style: 'min-width:0' },
-          h('span', { class: 't' }, h('span', { class: 'ell' }, r ? r.name : '저장소'), h('span', { class: 'kindtag' }, kindName(r))),
+          h('span', { class: 't' }, h('span', { class: 'ell' }, r ? r.name : '저장소'), h('span', { class: 'kindtag' }, kindName(r)), pcMark(r && r.pc)),
           h('span', { class: 's' }, curPill(true), dirtyPill(), statusEl())),
         icon('expand_more')),
       h('button', { class: 'ibtn', 'data-act': 'refresh', 'data-fk': 'refresh', 'data-ptr-press': '', 'aria-label': '다시 읽기', 'data-tip': '다시 읽기' }, icon('refresh'))),
-    relayLine(),
-    h('div', { class: 'macts' }, fetchBtn(true), pullBtn(true), pushBtn(true)),
+    relayLine(), farLine(), unsureLine(),
+    readonly() ? null : h('div', { class: 'macts' }, fetchBtn(true), pullBtn(true), pushBtn(true)),
     h('div', { class: 'mfilt' }, h('div', { class: 'filt' }, icon('filter_list'),
       h('input', { class: 'inp', id: 'gb-tfilt', 'data-fk': 'tfilt', placeholder: '브랜치 필터', value: S.filter, 'aria-label': '브랜치 필터', autocomplete: 'off' })),
       // 보기 설정 입구(판단 20·Ruling F) — 트리 안이 아니라 거르기 줄 옆에 둔다. 즐겨찾기만 보기로 묶음이 다 가려져도 풀 길이 남는다
@@ -1375,19 +1516,26 @@
   }
   // 4xx 만 서버가 실행 전에 거절한 것이다. 0(연결 끊김)·5xx 는 실행이 끝났을 수 있다 — 사외 길은 응답 머리를 30초만 기다려
   // (relayproto.RESP_HEAD_TIMEOUT) 180초까지 도는 push·pull·머지가 끝나기 전에 504 를 돌려준다
-  function refused(code) { return code >= 400 && code < 500; }
+  // 안 한 것을 아나 — 4xx, 그리고 다른 PC 로 안 나간 것(`far` 가 있고 「됐는지 모른다」가 아닌 것)
+  function refused(code, body) { return code >= 400 && code < 500 || !!(body && body.far && body.far !== 'unsure'); }
+  function infoLine(text) { return h('div', { class: 'line li' }, icon('info'), h('div', null, text)); }
+  // 다른 PC 로 안 나간 쓰기의 다음 걸음
+  function farNext(body) {
+    const next = { away: '그 PC 가 다시 이어진 뒤 누른다.', busy: '잠시 뒤 다시 누른다.', refused: '위의 까닭을 고친 뒤 다시 누른다.' }[body && body.far];
+    return next ? infoLine('저장소는 그대로다. ' + next) : null;
+  }
   // 실행 결과(요약 §3.2~3.4 「결과 글」) — 채운 단추 0개(점검표 8). 409 같은 사전 조건 불일치는 「<동작> 안 함」과 다시 미리보기(판단 17)
   function resultModel(d) {
     const op = OP_NAME[d.op], pv = d.pv || {}, res = d.res || {}, err = d.err, title = writeTitle(d.op, d.arg, d.pv);
     const lines = [], extra = [];
-    if (err && !refused(err.code)) {
+    if (err && !refused(err.code, err.body)) {
       lines.push(badLine(op + ' 결과를 모른다: ' + err.msg + (err.code ? ' (' + err.code + ')' : '')));
       lines.push(h('div', { class: 'line li' }, icon('info'),
         h('div', null, '서버가 끝까지 답하지 않았다 — 실행이 끝났을 수도 있다. 다시 읽은 브랜치와 커밋 로그로 확인한다.')));
       return { title, body: h('div', { class: 'lines' }, lines), btns: [closeBtn(), btn('repv', '다시 미리보기')] };
     }
     if (err) {
-      lines.push(badLine(op + ' 안 함: ' + err.msg + (err.code ? ' (' + err.code + ')' : '')));
+      lines.push(badLine(op + ' 안 함: ' + err.msg + (err.code ? ' (' + err.code + ')' : '')), farNext(err.body));
       const dirty = err.body && Array.isArray(err.body.dirty) ? err.body.dirty : [];
       if (dirty.length) extra.push(sect('먼저 정리할 파일(커밋 안 한 변경)', true), plist(dirty));
       const out = err.body && typeof err.body.output === 'string' ? err.body.output : '';
@@ -1417,11 +1565,11 @@
   }
   // 폰 행 시트(판단 10·32) — 길게 누른 트리 행, 또는 커밋 쪽 머리의 more_horiz. 다른 브랜치 push·머지는 여기서
   function rowModel(d) {
-    const id = d.id, b = id === 'HEAD' ? curFull() : kindOf(id) === 'local' ? id : null;
+    const id = d.id, ro = readonly(), b = ro ? null : id === 'HEAD' ? curFull() : kindOf(id) === 'local' ? id : null;
     const items = [h('li', null, h('button', { 'data-act': 'rowlog', 'data-id': id, 'data-fk': 'row:log' }, icon('commit'), '커밋 보기'))];
     if (b) items.push(h('li', null, h('button', { 'data-act': 'push', 'data-id': b, 'data-fk': 'row:push' }, icon('upload'),
       h('span', { style: 'flex:1;min-width:0' }, 'push', h('span', { class: 'sub' }, shortOf(b) + ' — 미리보기부터')))));
-    if (id !== 'HEAD' && id !== curFull() && String(id).startsWith('refs/'))
+    if (!ro && id !== 'HEAD' && id !== curFull() && String(id).startsWith('refs/'))
       items.push(h('li', null, h('button', { 'data-act': 'merge', 'data-id': id, 'data-fk': 'row:merge' }, icon('merge'),
         h('span', { style: 'flex:1;min-width:0' }, '현재 브랜치(' + (curName() || 'detached') + ')에 머지', h('span', { class: 'sub' }, '미리보기부터')))));
     // 폰 고르기 모드 입구(판단 10) — 이 행을 고른 채로 브랜치 쪽에 돌아가 행 누름이 고름이 된다
@@ -1501,7 +1649,7 @@
   }
   function updResultModel(d) {
     const res = d.res || {}, err = d.err, title0 = '선택 업데이트 — ' + d.send.length + '개';
-    if (err && !refused(err.code)) {
+    if (err && !refused(err.code, err.body)) {
       return { title: title0, body: h('div', { class: 'lines' },
         badLine('선택 업데이트 결과를 모른다: ' + err.msg + (err.code ? ' (' + err.code + ')' : '')),
         h('div', { class: 'line li' }, icon('info'),
@@ -1510,7 +1658,7 @@
     }
     if (err) {
       const out = err.body && typeof err.body.output === 'string' ? err.body.output : '';
-      return { title: title0, body: [h('div', { class: 'lines' }, badLine('선택 업데이트 안 함: ' + err.msg + (err.code ? ' (' + err.code + ')' : ''))),
+      return { title: title0, body: [h('div', { class: 'lines' }, badLine('선택 업데이트 안 함: ' + err.msg + (err.code ? ' (' + err.code + ')' : '')), farNext(err.body)),
         outFold(out, true)], btns: [closeBtn(), btn('repv', '다시 미리보기')] };
     }
     const rows = Array.isArray(res.results) ? res.results : [];
@@ -1562,21 +1710,45 @@
   function tidyResultModel(d) {
     const del = d.op === 'del', label = del ? '지우기' : '되살리기', title = (del ? '브랜치 지우기 — ' : '되살리기 — ') + d.name;
     const err = d.err, res = d.res || {};
-    if (err && !refused(err.code)) {
+    if (err && !refused(err.code, err.body)) {
       return { title, body: h('div', { class: 'lines' }, badLine(label + ' 결과를 모른다: ' + err.msg + (err.code ? ' (' + err.code + ')' : '')),
         h('div', { class: 'line li' }, icon('info'), h('div', null, '서버가 끝까지 답하지 않았다 — 끝났을 수도 있다. 다시 읽은 브랜치와 「지운 브랜치」로 확인한다.'))),
       btns: [closeBtn(), btn('repv', '다시 미리보기')] };
     }
     if (err) {
       const out = err.body && typeof err.body.output === 'string' ? err.body.output : '';
-      return { title, body: [h('div', { class: 'lines' }, badLine(label + ' 안 함: ' + err.msg + (err.code ? ' (' + err.code + ')' : ''))), outFold(out, true)],
+      return { title, body: [h('div', { class: 'lines' }, badLine(label + ' 안 함: ' + err.msg + (err.code ? ' (' + err.code + ')' : '')), farNext(err.body)), outFold(out, true)],
         btns: [closeBtn(), btn('repv', '다시 미리보기')] };
     }
     return { title, body: [h('div', { class: 'lines' }, badLine(label + ' 실패 — git 이 거절했다. 브랜치는 그대로다.')),
       outFold(typeof res.output === 'string' ? res.output : '', true)], btns: [closeBtn()] };
   }
+  function unsureModel(d) {
+    const u = S.unsure, pc = farPc(), lines = [];
+    if (d.again) lines.push(infoLine('방금 누른 것은 하지 않았다. 앞에 시킨 이것부터 가린다.'));
+    if (d.bad) lines.push(badLine('아직 못 가렸다: ' + d.bad + '. 이어진 뒤 다시 본다.'));
+    if (d.still || u.running) lines.push(warnLine(pc + ' 에서 아직 하는 중이다. 잠시 뒤 다시 본다.'));
+    else lines.push(warnLine('됐는지 모른다. ' + pc + ' 의 답을 듣지 못해, 했을 수도 있고 안 했을 수도 있다.', d.msg ? h('div', { class: 'small muted' }, d.msg.replace(u.say + ': ', '').replace(/\.? 됐는지 모른다$/, '')) : null));
+    return { title: u.say + ' — 됐는지 모른다', body: [h('div', { class: 'lines' }, lines), kv([['PC', pc], ['무엇', unsureWhat(u)], ['시킨 때', h('span', { class: 'num' }, fmtDate(u.at))]]),
+      h('div', { class: 'lines' }, infoLine('「다시 보기」를 누르면 어디까지 했는지 ' + pc + ' 에 묻는다. 가려질 때까지 이 저장소에는 새로 쓰지 않고, 저절로 다시 하지도 않는다.'))],
+    btns: [closeBtn(), btn('look', S.looking ? '묻는 중' : '다시 보기', { disabled: S.looking })] };
+  }
+  function undoneModel(d) {
+    return { title: d.u.say + ' — 안 했다', body: [h('div', { class: 'lines' }, infoLine('안 했다: ' + (d.why || '그 PC 가 하지 않았다고 답했다'))),
+      kv([['PC', farPc()], ['무엇', unsureWhat(d.u)], ['시킨 때', h('span', { class: 'num' }, fmtDate(d.u.at))]]),
+      h('div', { class: 'lines' }, infoLine('쓰기가 다시 열렸다. 필요하면 처음부터 다시 한다.'))], btns: [closeBtn()] };
+  }
+  function lostModel() {
+    const l = S.lost;
+    return { title: l.say + ' — 더 알 길이 없다', body: [h('div', { class: 'lines' }, badLine('됐는지 더 알 길이 없다: ' + l.why)),
+      kv([['PC', farPc()], ['무엇', unsureWhat(l)], ['시킨 때', h('span', { class: 'num' }, fmtDate(l.at))], ['볼 것', l.hint]]),
+      h('div', { class: 'lines' }, infoLine('저절로 다시 하지 않는다. 위의 것을 직접 보고 다시 할지 정한다.'))], btns: [closeBtn()] };
+  }
   function dlgModel() {
     const d = S.dlg;
+    if (d.t === 'unsure') return unsureModel(d);
+    if (d.t === 'undone') return undoneModel(d);
+    if (d.t === 'lost') return lostModel();
     if (d.t === 'del') return delModel(d);
     if (d.t === 'restore') return restoreModel(d);
     if (d.t === 'tidyres') return tidyResultModel(d);
@@ -1594,22 +1766,19 @@
     if (d.t === 'row') return rowModel(d);
     if (d.t === 'fetchfail') {
       return { title: d.rejected ? '가져오기 실패' : d.unknown ? '가져오기 결과를 모름' : '가져오기 안 함', body: [h('div', { class: 'lines' },
-        badLine(d.msg + (d.code ? ' (' + d.code + ')' : '')),
+        badLine(d.msg + (d.code ? ' (' + d.code + ')' : '')), farNext(d.body),
         d.unknown ? h('div', { class: 'line li' }, icon('info'),
           h('div', null, '서버가 끝까지 답하지 않았다 — 가져오기가 끝났을 수도 있다. 다시 읽은 브랜치로 확인한다.')) : null),
       d.output ? h('pre', { class: 'out' }, d.output) : null] };
     }
     if (d.t === 'repos') {
-      const grp = (kind, label) => {
-        const rs = (S.repos || []).filter(r => r.kind === kind);
-        if (!rs.length) return null;
-        return [h('div', { class: 'sgrp' }, label), h('ul', { class: 'sacts' }, rs.map(r => h('li', null,
+      const grp = g => [h('div', { class: 'sgrp' }, pcMark(g.pc) || g.label, g.lost ? ' ' + g.lost : null),
+        h('ul', { class: 'sacts' }, g.rows.filter(r => !r.unknown).map(r => h('li', null,
           h('button', { 'data-act': 'pickrepo', 'data-id': r.key, 'data-fk': 'repo:' + r.key, 'aria-current': String(r.key === S.key) },
             r.key === S.key ? icon('check') : icon('folder_open'),
             h('span', { style: 'flex:1;min-width:0' }, r.name,
               h('span', { class: 'sub' }, r.path + (r.dirty > 0 ? ' · 바뀐 파일 ' + r.dirty : '')))))))];
-      };
-      return { title: '저장소', flush: true, body: [grp('r', '등록 저장소'), grp('w', '작업 폴더')] };
+      return { title: '저장소', flush: true, body: repoGroups().map(grp) };
     }
     const k = (a, b) => [h('dt', null, a), h('dd', null, b)];
     return { title: '이 화면 단축키', body: h('dl', { class: 'keys' },
@@ -1655,7 +1824,10 @@
     if (S.reposErr) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '저장소 목록을 읽지 못했다'), h('div', null, S.reposErr),
       h('button', { class: 'btn', 'data-act': 'rerepos', 'data-fk': 'rerepos', 'data-keep-label': 'next' }, icon('refresh'), '다시 읽기'));
     if (!S.repos) return h('div', { class: 'busy' }, icon('hourglass_top'), '저장소 목록 불러오는 중');
-    if (!S.repos.length) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '고를 저장소가 없다'),
+    if (S.awaits) return h('div', { class: 'busy' }, icon('hourglass_top'), S.awaits + ' 의 저장소 목록 읽는 중');
+    const mute = S.repos.filter(r => r.unknown);
+    if (!openable().length) return h('div', { class: 'empty' }, h('div', { class: 'lead' }, '고를 저장소가 없다'),
+      mute.length ? h('div', null, mute.map(r => r.name + ' — ' + r.unknown).join(' · ')) : null,
       h('div', null, '관제소에 등록한 저장소가 없고, 사이트 설정 [plugins.gitbench] roots 아래에도 git 폴더가 없다.'),
       h('a', { class: 'btn', href: WDB + '/repos', 'data-fk': 'addrepo', 'data-keep-label': 'next' }, icon('add'), '저장소 더하기'));
     return null;
@@ -1839,7 +2011,7 @@
       case 'clrlog': S.msgQ = ''; S.auQ = ''; loadLog(); break;
       case 'relog': loadLog(); break;
       case 'relogmore': S.logMoreErr = null; loadLog(true); return;
-      case 'rerefs': loadRefs(); break;
+      case 'rerefs': loadRefs(); if (farLine()) loadRepos(true); break;
       case 'redet': S.detErr = null; S.detBusy = true; loadDetail(); break;
       case 'rediff': loadDiff(); break;
       case 'rerepos': loadRepos(true); break;
@@ -1849,6 +2021,8 @@
       case 'push': openWrite('push', id); return;
       case 'merge': openWrite('merge', id); return;
       case 'run': runWrite(); return;
+      case 'look': lookUnsure(); return;
+      case 'unlost': S.lost = null; S.focusKey = 'refresh'; break;
       case 'repv': {
         const d = S.dlg;
         if (!d) return;
@@ -2126,7 +2300,7 @@
     // 글자는 물리 자리로 읽는다 — 한글 자판에서도 같은 키다(이슈 #20292). 흘린 `ㅔ` 를 키 층이 `p`(화면 보내기)로 받지 않게. Shift 글자는 맵에 없다
     const K0 = window._kb0, kc = ev.shiftKey ? k : (K0 && K0.ch ? K0.ch(ev) : k);
     const fn = map[kc];
-    if (fn) { stop(); fn(); }
+    if (fn) { stop(); if (!('flpmu'.includes(kc) && barred())) fn(); }     // 쓰기 다섯은 대상이 있나보다 쓸 수 있나가 먼저다
   }
   window.addEventListener('keydown', onKey, true);
 

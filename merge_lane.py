@@ -62,8 +62,10 @@ def hosts_of(key):
     `config.dash_machine_names()`(없으면 대시보드 기본 이름)에서 — 코드에 적지 않는다. 예외는 빈 이름들."""
     try:
         names = _role_names()
-        local = statusline_merge.host_label(os.uname().nodename)
         spec = config.MERGE_REPOS.get(key) or {}
+        local = statusline_merge.host_label(os.uname().nodename)
+        if home := spec.get("home"):            # 집이 다른 PC 면 거기가 「이 머신」의 자리다(이슈 #20676)
+            local, names = home, {**names, "local": ""}
         remote = statusline_merge.remote_host_names(key) if spec.get("remote") else []
         if remote:
             short = remote[0]
@@ -162,7 +164,7 @@ def _speed(band, pace):
     return "보통 기록 없음"
 
 
-def machine_html(key, hosts, band, load, now, *, pace=""):
+def machine_html(key, hosts, band, load, now, *, pace="", lost=""):
     """「장비」 단계(판단 14·16) — 값은 장비 긴 이름, 글은 게이트 빠르기와 1분 부하·게이트 몫(또는 왜 없는지)."""
     del key
     hosts = hosts or _EMPTY_HOSTS
@@ -173,7 +175,7 @@ def machine_html(key, hosts, band, load, now, *, pace=""):
         value = ((hosts.get("long") or "") + (f" + {hosts['laptop']}" if hosts.get("laptop") else "")
                  + (f" · {hosts['fallback']}" if hosts.get("fallback") else ""))
     if not band:
-        text = NO_RUN_TEXT
+        text = lost or NO_RUN_TEXT
     else:
         sp = _speed(band, pace)
         if line and line.get("load_pct") is not None:
@@ -274,7 +276,8 @@ def _holders_html(wait):
                else ui.esc(f'{r.get("repo") or ""} {r.get("kind") or ""}'.strip()))
         if one not in seen:
             seen.append(one)
-    return f'<p class="meta">지금 {ui.esc(wait["pc"])} 를 쓰는 실행: {", ".join(seen)}</p>' if seen else ""
+    import repo_state       # 함수 안 — 조사 도우미만 쓴다
+    return f'<p class="meta">지금 {ui.esc(repo_state.josa(wait["pc"], "을", "를"))} 쓰는 실행: {", ".join(seen)}</p>' if seen else ""
 
 
 def batch_html(lane_ans, now, wait=None, said=""):
@@ -360,9 +363,9 @@ def out_html(key, push_how, pending, push_next, hooks, now, pending_err=""):
 
 def steps_html(key, spec, *, normal, band, hosts, lane_ans, pending, push_next, hooks, load, now, pace="",
                normal_text="", push_how="", pending_err="", batch_wait=None,
-               batch_said=""):
-    """줄 판 단계 목록 — 장비 · 머지 게이트 · 배치 게이트 · push/머지 뒤."""
-    return ('<ol class="mq-steps">' + machine_html(key, hosts, band, load, now, pace=pace)
+               batch_said="", lost=""):
+    """줄 판 단계 목록 — 장비 · 머지 게이트 · 배치 게이트 · push/머지 뒤. `lost` 는 그 장비가 안 닿는 까닭이다(이슈 #20676)."""
+    return ('<ol class="mq-steps">' + machine_html(key, hosts, band, load, now, pace=pace, lost=lost)
             + gate_html(key, spec, normal, band, hosts, lane_ans, now, normal_text=normal_text, pace=pace)
             + batch_html(lane_ans, now, batch_wait, batch_said) + out_html(key, push_how, pending, push_next, hooks, now, pending_err) + "</ol>")
 

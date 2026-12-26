@@ -10,6 +10,7 @@ import keytable
 import mylinks_view
 import settings_page
 import tracker
+import wtread
 from helpers import sync_index
 
 
@@ -316,3 +317,14 @@ def test_live_source_lists_worktrees_and_tolerates_a_missing_repo(conn, tmp_path
     e = got["i1-tree"]
     assert e.title == "i1-tree" and e.sub == "관전 · feat/나무" and e.fields == ("i1 tree", "feat 나무", "repo", "", "")
     assert got["i2-loose"].sub == "관전 · detached"
+
+
+def test_live_source_lists_the_worktrees_of_other_pcs(conn, monkeypatch):
+    """관전 화면이 세우는 것과 같은 이름이고, 그 PC 의 목록이 바뀌면 다시 짓는다."""
+    src, trees = findlist.SOURCES["live"], {}
+    monkeypatch.setattr(wtread, "far_trees", lambda: wtread.Far(trees, {}))
+    n, v = findlist.count(conn, "live"), src.version(conn)
+    trees["w1:i7"] = wtread.WT("w1:i7", "/srv/x/i7", "/r/edge", "develop", "w1", "edge", "feat", "a" * 40)
+    e, = [e for e in src.items(conn) if e.at == "w1:i7"]
+    assert e.sub == "관전 · feat" and e.fields[:3] == (findlist.norm("w1:i7"), "feat", "edge")
+    assert findlist.count(conn, "live") == n + 1 and src.version(conn) != v

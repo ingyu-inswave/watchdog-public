@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config  # noqa: E402
 import merge_queue  # noqa: E402
 import merge_worker  # noqa: E402
+import owner  # noqa: E402
 import repos  # noqa: E402
 import tracker  # noqa: E402
 
@@ -202,6 +203,32 @@ def test_merge_repo_fresh_rereads_on_new_sha(tmp_path):
     assert config.merge_repo("rk", fresh=True)["path"] == str(clone)
     assert config.repo_problem("rk") == ""
     assert "rk" in config.MERGE_REPOS
+
+
+def test_a_worker_home_measures_into_its_own_row(tmp_path, monkeypatch):
+    """집의 워커가 잰 값이 관제소의 행을 안 덮는다(이슈 #20676). 자리는 관제소의 행이 정한다."""
+    clone = _register(tmp_path)
+    config.merge_repo("rk", fresh=True)
+
+    def row(who):
+        conn = tracker.connect()
+        try:
+            return repos._er(conn, "rk", who)
+        finally:
+            conn.close()
+    hub = row("local")
+    monkeypatch.setattr(owner, "worker", lambda: True)
+    monkeypatch.setattr(owner, "pc_name", lambda: "")
+    assert config.merge_repo("rk", fresh=True) is None and "이름을 아직 못 받아" in config.repo_problem("rk")
+    monkeypatch.setattr(owner, "pc_name", lambda: "local")              # PC 로 등록할 수 있는 이름이다
+    _push_change(clone, MINIMAL.replace("bin/t", "bin/w"))
+    assert config.merge_repo("rk", fresh=True)["gate"] == ["bin/w"]
+    assert row("local") == hub and row("pc:local")["manifest_sha"] != hub["manifest_sha"]
+    conn = tracker.connect()
+    repos.bind(conn, "rk", "local", str(tmp_path / "moved"))
+    conn.close()
+    config.merge_repo("rk", fresh=True)
+    assert row("pc:local")["local_path"] == str(tmp_path / "moved")
 
 
 def test_merge_repo_fresh_returns_copy(tmp_path):

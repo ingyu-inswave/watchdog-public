@@ -15,8 +15,10 @@
 - D5·D6 회차·목록·지우기는 `sync` — 색인기 원천 `changes`(60초, 개인 모드만)가 부른다. 목록은 임시 파일에 써
   `os.replace` 로 바꿔 건다. 목록에서 빠진 슬롯은 `retired` 에 적었다가 `RETIRE_SEC` 뒤에 지운다 — 목록을 읽은 검색이
   그 사이 rg 에 넘긴 슬롯이 사라지지 않게.
+- 다른 PC 의 워크트리(이슈 #20676 판 5)는 그 PC 가 떠 둔 커밋(`refs/wip/<PC>/*`)에서 모은다. 창구에 묻지 않는다. 그 PC 의 목록에
+  있는 워크트리만이고 본체는 뺀다. 슬롯은 워크트리와 같은 꼴에 `pc` 와 `snap`(떠 둔 커밋)이 더 있고 `when` 은 떠 둔 때다.
 
-**모든 git 은 `git()` 한 함수로만 부른다** — argv 머리가 늘 `git --no-optional-locks` 다. 다른 세션이 일하는
+**이 PC 의 워크트리에서 도는 git 은 `git()` 한 함수로만 부른다** — argv 머리가 늘 `git --no-optional-locks` 다. 다른 세션이 일하는
 워크트리에서 배경 git 이 `index.lock` 을 잡으면 그 세션의 git 이 실패한다(D4).
 """
 import fnmatch
@@ -35,6 +37,7 @@ import codecache
 import codeview
 import config
 import gitlog
+import wtread
 
 FILE_MAX_BYTES = 1 << 20
 TMP_PREFIX = ".tmp-"
@@ -48,10 +51,12 @@ class GitFailure(Exception):
     """git 이 `ok` 밖의 종료코드로 끝났거나 시한 안에 안 끝났다."""
 
 
-def git(path, *args, data=None, ok=(0,)):
+def git(path, *args, data=None, ok=(0,), literal=True):
     """`git --no-optional-locks -C <path> -c core.quotePath=false --literal-pathspecs <args…>` 의 stdout 바이트.
-    경로 인자는 글자 그대로다(`--literal-pathspecs` — `*`·`[`·`:(` 가 든 경로가 패턴으로 읽히지 않게)."""
-    argv = ["git", "--no-optional-locks", "-C", path, "-c", "core.quotePath=false", "--literal-pathspecs", *args]
+    경로 인자는 글자 그대로다(`--literal-pathspecs` — `*`·`[`·`:(` 가 든 경로가 패턴으로 읽히지 않게).
+    그 깃발을 거절하는 명령(`check-ignore`)만 `literal=False` 로 부른다."""
+    argv = ["git", "--no-optional-locks", "-C", path, "-c", "core.quotePath=false",
+            *(["--literal-pathspecs"] if literal else []), *args]
     try:
         p = subprocess.run(argv, input=data, capture_output=True, timeout=gitlog.GIT_TIMEOUT_SEC)
     except subprocess.TimeoutExpired as e:
@@ -277,22 +282,22 @@ def write_slot(root, name, bodies):
     return final
 
 
-def build_branch(repo, develop, plan, root, now):
-    """`<root>/<슬롯>` 을 짓고 슬롯 dict 를 낸다(D1)."""
-    g = plan.group
-    span = (plan.base, g.sha, "--")
-    paths = [p for _, p in plan.entries]
+def _rev_files(repo, develop, base, sha, entries, only=()):
+    """커밋 둘(`base`..`sha`)에서 남길 줄 → `(files, {경로: 본문})`. `entries` 는 (상태, 경로)이고, 그것이 바뀐 것 전부가 아니면
+    `only` 로 git 이 볼 경로를 좁힌다."""
+    span = (base, sha, "--", *only)
+    paths = [p for _, p in entries]
     blocks = parse_patch(git(repo, "diff", *_PATCH_OPTS, "--diff-filter=d", *span))
-    if len(blocks) == len(plan.entries):                 # 항목마다 블록 하나 — 타입 바뀜(T) 없음
+    if len(blocks) == len(entries):                      # 항목마다 블록 하나 — 타입 바뀜(T) 없음
         by_path = dict(zip(paths, blocks))
     else:
         by_path = _pair(_z_pairs(git(repo, "diff", "--name-status", "-z", "--no-renames", "--diff-filter=d", *span)),
                         blocks)
         if by_path is None:
-            by_path = _per_file(repo, ("--diff-filter=d", plan.base, g.sha), paths)
-    todo = [(st, p, by_path[p]) for st, p in plan.entries
+            by_path = _per_file(repo, ("--diff-filter=d", base, sha), paths)
+    todo = [(st, p, by_path[p]) for st, p in entries
             if p in by_path and not by_path[p]["binary"] and safe_path(p)]
-    names = [f"{g.sha}:{p}" for _, p, _ in todo] + [f"{develop}:{p}" for _, p, _ in todo]
+    names = [f"{sha}:{p}" for _, p, _ in todo] + [f"{develop}:{p}" for _, p, _ in todo]
     blobs = read_blobs(repo, names)
     mine, theirs = blobs[:len(todo)], blobs[len(todo):]
     files, bodies = [], {}
@@ -303,6 +308,13 @@ def build_branch(repo, develop, plan, root, now):
         files.append({"path": path, "st": st, "kept": n, "mtime": None})
         if n:
             bodies[path] = out
+    return files, bodies
+
+
+def build_branch(repo, develop, plan, root, now):
+    """`<root>/<슬롯>` 을 짓고 슬롯 dict 를 낸다(D1)."""
+    g = plan.group
+    files, bodies = _rev_files(repo, develop, plan.base, g.sha, plan.entries)
     name = slot_name("b", g.label, plan.sig)
     write_slot(root, name, bodies)
     return {"slot": name, "kind": "branch", "label": g.label, "ref": g.ref, "dir": None, "sha": g.sha,
@@ -347,6 +359,10 @@ def excluded(wt_path, path, *, untracked):
     if os.path.islink(full):
         if not os.path.realpath(full).startswith(os.path.realpath(wt_path) + os.sep):
             return True
+    return _left_out(path, untracked)
+
+
+def _left_out(path, untracked):
     dirs = path.split("/")[:-1]
     if untracked and (any(d in config.CHANGES_BUILD_DIRS for d in dirs)
                       or any(d in config.CHANGES_NESTED_BUILD_DIRS for d in dirs[1:])):
@@ -467,13 +483,142 @@ def build_worktree(repo, develop, plan, root, now):
             "built": now, "sig": plan.sig}
 
 
+# ── 다른 PC 의 워크트리: 떠 둔 커밋 ───────────────────────────────────────────────
+
+class Snap(NamedTuple):
+    pc: str
+    path: str              # 그 PC 의 절대경로
+    dir: str               # `<PC>:<폴더 이름>`(`wtread.WT.slug`)
+    ref: str | None        # 관제소에서 그 브랜치를 여는 ref 의 전체 이름, 브랜치가 없으면 None
+    sha: str               # 떠 둔 커밋
+    parent: str            # 뜰 때의 HEAD
+    at: int                # 뜬 때(epoch 초)
+
+
+def _far_ref(wt):
+    name = codeview.far_name(wt)
+    return None if not name else name if name.startswith("refs/") else f"refs/heads/{name}"
+
+
+def list_snaps(repo):
+    """`(떠 둔 것들(이름순), 못 읽은 PC → 그 PC 의 목록에 있는 이름들)`. 이름들이 None 이면 목록부터 모른다. 다른 PC 가 없으면 git 을 안
+    부른다. 떠 둔 것이 없는 워크트리는 커밋 안 한 것이 없거나 아직 안 뜬 것이라 자리가 아니다."""
+    far = wtread.far_trees()
+    blind, by_pc, out = dict.fromkeys(far.lost), {}, []
+    for wt in far.trees.values():
+        if wt.repo == repo and not wt.main:
+            by_pc.setdefault(wt.pc, []).append(wt)
+    for pc, wts in by_pc.items():
+        try:
+            held = wtread._snaps(repo, pc)
+        except (gitlog.GitError, TypeError):              # TypeError — 메시지의 `path` 가 글이 아니다
+            blind[pc] = {wt.slug for wt in wts}
+            continue
+        for wt in wts:
+            r = held.get(wt.path)
+            if r is not None:
+                out.append(Snap(pc, wt.path, wt.slug, _far_ref(wt), r["sha"], r["parent"], r["at"]))
+    return sorted(out, key=lambda s: s.dir), blind
+
+
+class SnapPlan(NamedTuple):
+    snap: Snap
+    entries: tuple         # (상태 "A"|"M", 경로)
+    sig: str
+    left: int              # 못 가려 안 모은 새 파일(`_under_link`)
+
+
+def _leads_out(snap, path, target):
+    """심링크가 그 워크트리 밖을 가리키나 — 폴더가 이 PC 에 없어 글자로만 본다."""
+    full = os.path.normpath(os.path.join(snap.path, os.path.dirname(path), target))
+    return not full.startswith(os.path.normpath(snap.path) + os.sep)
+
+
+def _under_link(repo, paths):
+    """관제소의 본체에서 심링크인 폴더 아래의 경로들. git 은 이런 경로가 하나만 섞여도 물음을 통째로 거절해, 무시된 것인지 못 가린다."""
+    links = {}
+
+    def link(d):
+        if d not in links:
+            links[d] = bool(d) and (link(os.path.dirname(d)) or os.path.islink(os.path.join(repo, d)))
+        return links[d]
+    return {p for p in paths if link(os.path.dirname(p))}
+
+
+def _ignored(repo, paths):
+    """무시 규칙에 걸리는 새 파일. 떠 둔 커밋에는 인계문이나 로컬 설정도 담기는데 어느 것이 무시된 것인지는 안 적혀 있어 관제소
+    저장소의 규칙으로 다시 가른다."""
+    if not paths:
+        return set()
+    raw = git(repo, "check-ignore", "--no-index", "-z", "--stdin", data="".join(f"./{p}\0" for p in paths).encode(), ok=(0, 1),
+              literal=False)                               # `./` — `:(` 나 `:!` 로 시작하는 이름을 패턴의 머리로 읽지 않게
+    return {p.removeprefix("./") for p in raw.decode("utf-8", "replace").split("\0")}
+
+
+def _link_over(label, n, ref, pc):
+    return _over("worktree", label, n, "link", dir=label, ref=ref, pc=pc)
+
+
+def plan_snap(repo, develop, snap):
+    """지을 것의 계획. dict 면 `over` 항목(`cap`, 모을 것이 못 가린 파일뿐이면 `link`), None 이면 남는 파일이 0개다. 고르는 것은
+    `plan_worktree` 와 같다 — 새 파일은 모두 추적 안 된 것으로 본다."""
+    parts = git(repo, "diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--diff-filter=d", snap.parent, snap.sha, "--").split(b"\0")
+    rows = []
+    for head, name in zip(parts[::2], parts[1::2]):
+        _old, mode, _was, oid, st = head.decode("ascii", "replace").split(" ")
+        path = name.decode("utf-8", "replace")
+        if mode in ("100644", "100755", "120000") and safe_path(path) and not _left_out(path, st == "A"):
+            rows.append(("A" if st == "A" else "M", path, mode, oid))
+    new = [p for st, p, _, _ in rows if st == "A"]
+    blind = _under_link(repo, new)
+    drop = blind | _ignored(repo, [p for p in new if p not in blind])
+    rows = [r for r in rows if r[1] not in drop]
+    if rows:
+        sizes = git(repo, "cat-file", "--batch-check=%(objectsize)", data="".join(f"{r[3]}\n" for r in rows).encode()).split(b"\n")
+        rows = [r for r, n in zip(rows, sizes) if n.isdigit() and int(n) <= FILE_MAX_BYTES]
+    links = [r for r in rows if r[2] == "120000"]
+    out = {r[1] for r, body in zip(links, read_blobs(repo, [r[3] for r in links]))
+           if body is None or _leads_out(snap, r[1], os.fsdecode(body))}
+    entries = tuple((st, p) for st, p, _, _ in rows if p not in out)
+    if not entries:
+        return _link_over(snap.dir, len(blind), snap.ref, snap.pc) if blind else None
+    if len(entries) > codeview.CHANGED_MAX_FILES:
+        return _over("worktree", snap.dir, len(entries), "cap", dir=snap.dir, ref=snap.ref, pc=snap.pc)
+    paths = [p for _, p in entries]
+    tree = git(repo, "ls-tree", develop, "--", *paths)
+    sig = hashlib.sha1("\0".join((snap.dir, snap.sha, *paths, "")).encode("utf-8", "surrogateescape") + tree).hexdigest()
+    return SnapPlan(snap, entries, sig, len(blind))
+
+
+def build_snap(repo, develop, plan, root, now):
+    """`<root>/<슬롯>` 을 짓고 슬롯 dict 를 낸다. 남길 줄은 뜰 때의 HEAD 에도 develop 에도 없는 줄이다."""
+    s = plan.snap
+    files, bodies = _rev_files(repo, develop, s.parent, s.sha, plan.entries, [p for _, p in plan.entries])
+    name = slot_name("w", s.dir, plan.sig)
+    write_slot(root, name, bodies)
+    return {"slot": name, "kind": "worktree", "label": s.dir, "ref": s.ref, "dir": s.dir, "sha": s.parent, "base": s.parent,
+            "aliases": [], "files": files, "changed": len(plan.entries), "when": s.at, "built": now, "sig": plan.sig,
+            "pc": s.pc, "snap": s.sha, **({"left": plan.left} if plan.left else {})}
+
+
+def _unseen(blind, by_dir):
+    """못 읽은 PC 의 자리들 — 지난 목록의 것을 그대로 두고, 지난 것이 하나도 없으면 PC 하나를 못 모은 곳으로 적는다."""
+    out = []
+    for pc, known in blind.items():                      # 빈 이름은 거울을 통째로 못 읽은 것이다
+        olds = [it for d, it in by_dir.items() if it.get("pc") and pc in ("", it["pc"]) and (known is None or d in known)]
+        out += [(None, it, {k: it.get(k) for k in ("kind", "label", "dir", "ref", "pc")}) for it in olds]
+        if not olds:
+            out.append((None, None, {"kind": "worktree", "label": pc or "다른 PC"}))
+    return out
+
+
 # ── 회차(D5)·목록 걸기·지우기(D6) ─────────────────────────────────────────────────
 
 RETIRE_SEC = 600
 _SLOT_DIR = re.compile(r"[bw]-[A-Za-z0-9._-]+")   # 슬롯 이름 꼴 전체(`fullmatch`) — `/` 가 든 이름(`b-/../x`)은 슬롯이 아니다
 # 지난 회차들이 잰 것. 브랜치는 (sha, develop) 마다 결과가 정해지므로 다시 재지 않는다. 워크트리는 서명을 status 로
 # 회차마다 다시 재야 해서, 한 순회(모든 워크트리를 한 번씩 잰 데까지) 안에서 이미 잰 곳만 건넌다.
-_MEMO = {}                 # ("b", sha, develop) → ("slot", dict) | ("over", dict) | ("empty", None)
+_MEMO = {}                 # ("b", sha, develop) · ("s", 다른 PC 의 워크트리, 떠 둔 커밋, develop) → ("slot", dict) | ("over", dict) | ("empty", None)
 _WT_MEMO = {}              # 디렉터리 이름 → (서명 | None, 위와 같은 꼴)
 _WT_CYCLE = set()          # 이번 순회에서 잰 워크트리 디렉터리 이름 — 회차가 끝까지 돌면 비운다
 
@@ -488,7 +633,7 @@ def _well_formed(item):
     if not isinstance(item, dict):
         return False
     aliases, slot = item.get("aliases") or [], item.get("slot")
-    return (all(isinstance(item.get(k), (str, type(None))) for k in ("kind", "label", "sha", "dir"))
+    return (all(isinstance(item.get(k), (str, type(None))) for k in ("kind", "label", "sha", "dir", "pc"))
             and isinstance(aliases, list) and all(isinstance(a, str) for a in aliases)
             and ("slot" not in item or (isinstance(slot, str) and _SLOT_DIR.fullmatch(slot) is not None)))
 
@@ -580,7 +725,7 @@ def _prune(root, live, retired, expired, t):
 def sync(*, over=lambda: False, now=time.time):
     """한 회차(D5 ①~⑤) → `{"more", "note"}`. `over()` 가 참이면(원천 예산이 다 됐다) 남은 곳은 다음 회차로 넘기고
     `more` 를 세운다 — 한 회차는 적어도 한 곳은 잰다. 한 곳의 git 실패는 그곳만 `pending`(지난 자리가 있으면 그것)에
-    남긴다. edge 저장소·develop·ref 목록·워크트리 목록을 못 읽으면 회차 전체 실패로 예외를 낸다(목록은 그대로)."""
+    남긴다. 다른 PC 하나를 못 읽은 것도 그 PC 의 자리만이다. edge 저장소·develop·ref 목록·워크트리 목록을 못 읽으면 회차 전체 실패로 예외를 낸다(목록은 그대로)."""
     t = now()
     spec = config.code_repo("edge")
     if not spec:
@@ -592,11 +737,12 @@ def sync(*, over=lambda: False, now=time.time):
     old = branchsearch.load_manifest()
     by_name, by_sha, by_dir = _old_index(old)
     groups, wts = list_refs(repo, develop, spec["base"]), list_worktrees(repo, spec)       # ①
-    places, more, stepped, memo = [], False, False, {}
+    snaps, blind = list_snaps(repo)
+    places, more, stepped, memo, broke = [], False, False, {}, set()
 
-    for g in groups:                                                                     # ②
-        key = ("b", g.sha, develop)
-        prev = next((by_name[n] for n in (g.label, *g.aliases) if n in by_name), None) or by_sha.get(g.sha)
+    def settled(key, prev, plan_it, build_it):
+        """내용이 열쇠로 정해지는 자리(커밋) 하나의 결과. 이번에 못 쟀으면 None."""
+        nonlocal more, stepped
         got = _MEMO.get(key)
         if got is not None and not _alive(root, got):
             got = None
@@ -606,7 +752,7 @@ def sync(*, over=lambda: False, now=time.time):
             else:
                 stepped = True
                 try:
-                    plan = plan_branch(repo, develop, g)
+                    plan = plan_it()
                     if plan is None:
                         got = ("empty", None)
                     elif isinstance(plan, dict):
@@ -614,14 +760,19 @@ def sync(*, over=lambda: False, now=time.time):
                     elif prev is not None and prev.get("sig") == plan.sig and _alive(root, ("slot", prev)):
                         got = ("slot", prev)
                     else:
-                        got = ("slot", build_branch(repo, develop, plan, root, now()))
+                        got = ("slot", build_it(plan))
                 except (GitFailure, OSError):
                     got = None
+                    broke.add(key)
         if got is not None:
             memo[key] = got
+        return got
+
+    for g in groups:                                                                     # ②
+        prev = next((by_name[n] for n in (g.label, *g.aliases) if n in by_name), None) or by_sha.get(g.sha)
+        got = settled(("b", g.sha, develop), prev, lambda: plan_branch(repo, develop, g),
+                      lambda plan: build_branch(repo, develop, plan, root, now()))
         places.append((got, prev, {"kind": "branch", "label": g.label, "ref": g.ref, "aliases": list(g.aliases)}))
-    _MEMO.clear()
-    _MEMO.update(memo)
 
     for wt in wts:                                                                       # ③
         prev = by_dir.get(wt.dir)
@@ -651,6 +802,16 @@ def sync(*, over=lambda: False, now=time.time):
             except (GitFailure, OSError):
                 got = None
         places.append((got, prev, {"kind": "worktree", "label": wt.dir, "dir": wt.dir, "ref": wt.ref}))
+
+    for sn in snaps:
+        prev = by_dir.get(sn.dir)
+        got = settled(("s", sn.dir, sn.sha, develop), prev, lambda: plan_snap(repo, develop, sn),
+                      lambda plan: build_snap(repo, develop, plan, root, now()))
+        places.append((got, prev, {"kind": "worktree", "label": sn.dir, "dir": sn.dir, "ref": sn.ref, "pc": sn.pc}))
+    places += _unseen(blind, by_dir)
+    _MEMO.clear()
+    _MEMO.update(memo)
+
     current = {wt.dir for wt in wts}
     for d in [d for d in _WT_MEMO if d not in current]:
         del _WT_MEMO[d]
@@ -658,6 +819,10 @@ def sync(*, over=lambda: False, now=time.time):
         _WT_CYCLE.clear()
 
     slots, overs, pending = _resolve(root, places)
+    overs += [_link_over(s["dir"], s["left"], s["ref"], s["pc"]) for s in slots if s.get("pc") and type(s.get("left")) is int]
+    # 다른 PC 의 것은 읽다 졌으면 지난 자리를 쓰더라도 못 모은 곳이다. 같은 커밋이라 다음에도 질 수 있어, 말하지 않으면 낡은 줄이 지금 것으로 읽힌다
+    pending += [p for sn in snaps if ("s", sn.dir, sn.sha, develop) in broke
+                and (p := {"kind": "worktree", "label": sn.dir}) not in pending]
     live = {s["slot"] for s in slots}
     retired, seen = [], set()
     for r in [*(old.retired if old else ()), *({"slot": s["slot"], "at": t} for s in (old.slots if old else ()))]:

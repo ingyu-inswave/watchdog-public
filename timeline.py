@@ -527,7 +527,7 @@ def merge_parts(e):
     else:
         what = f' {ui.esc(text)}' if text else ""
     log = (f' · <a href="{ui.base()}/merge/{int(m["id"])}/gate">게이트 로그</a>'
-           if gatelog.exists(m["id"]) else "")
+           if gatelog.linked(m) else "")
     return icon, ic, f'<span class="who">{ui.esc(word)}</span>{what} · 큐 {int(m["id"])}{log}', ""
 
 

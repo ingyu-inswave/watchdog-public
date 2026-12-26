@@ -14,6 +14,7 @@ build 28)고 나머지는 git 에 이미 있는 소스다. **git 이 모르는 �
 RESTORE.md 에 경고로 남긴다(독립 리뷰 Critical, 2026-08-20).
 """
 import datetime as dt
+import filecmp
 import importlib.util
 import json
 import os
@@ -138,7 +139,7 @@ def running_slot(repo, worktree_path):
     return None
 
 
-def safe_to_remove(repo, worktree_path, branch, base, *, slots=True):
+def safe_to_remove(repo, worktree_path, branch, base, *, slots=True, tip=None):
     """제거해도 되나 — 통과 None, 아니면 사유.
 
     spec §4.2 의 네 가지를 본다: 경로가 있는지 · 지금 체크아웃된 브랜치가
@@ -158,10 +159,14 @@ def safe_to_remove(repo, worktree_path, branch, base, *, slots=True):
     그대로다(슬롯을 가진 저장소가 실수로 검사를 건너뛰는 일은 없다).
 
     **원격 보기 워크트리는 맨 앞에서 거절한다**(이슈 #1374 C26) — 저장소마다 하나인 영구 워크트리다. detached
-    라 아래 HEAD 검사도 거절하지만, 그 사유(「HEAD 를 못 읽었다」)는 사람이 고칠 거리로 읽히므로 전용 사유를 낸다."""
-    import remoteview
-    if remoteview.key_of_path(worktree_path):
-        return "원격 보기 워크트리다(영구) — 지우지 않는다"
+    라 아래 HEAD 검사도 거절하지만, 그 사유(「HEAD 를 못 읽었다」)는 사람이 고칠 거리로 읽히므로 전용 사유를 낸다.
+
+    `tip` 은 머지한 끝의 sha 다(이슈 #20676 — 작업자 PC 에서 부른다). 주면 `base` 를 안 보고 HEAD 가 그것 그대로일 때만 통과한다. 작업자의
+    기준 브랜치는 낡아 있어 머지된 것도 「미머지」로 읽힌다. 등록 표를 읽는 `remoteview` 도 안 싣는다 — detached 는 HEAD 검사가 거절한다."""
+    if tip is None:
+        import remoteview
+        if remoteview.key_of_path(worktree_path):
+            return "원격 보기 워크트리다(영구) — 지우지 않는다"
     if not os.path.isdir(worktree_path):
         return f"워크트리 경로가 없다: {worktree_path}"
     rc, head, err = _git(worktree_path, "symbolic-ref", "--short", "HEAD")
@@ -174,6 +179,9 @@ def safe_to_remove(repo, worktree_path, branch, base, *, slots=True):
         slot = running_slot(repo, worktree_path)
         if slot:
             return slot
+    if tip is not None:
+        rc, now, _e = _git(worktree_path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+        return None if rc == 0 and tip and now == tip else f"HEAD 가 머지한 끝({tip[:10]})이 아니다 — 지우지 않는다"
     rc, out, _e = _git(worktree_path, "log", "--oneline", f"{base}..HEAD")
     if rc == 0 and out:
         n = len(out.splitlines())
@@ -437,16 +445,19 @@ def dirty_reason(worktree_path):
         return "미커밋 변경이 있다 — 사람이 봐야 한다"
     if rc != 0:
         return f"미커밋 변경을 확인 못 했다(rc={rc}): {err[:120]}"
-    files = [f for f in _untracked(worktree_path)
-             if not os.path.islink(os.path.join(str(worktree_path), f))]
+    rc, out, err = _git(worktree_path, "ls-files", "--others", "--exclude-standard", "-z")
+    if rc != 0:                     # `_untracked` 는 실패를 빈 목록으로 준다 — 여기서는 「깨끗하다」로 읽힌다
+        return f"untracked 파일을 확인 못 했다(rc={rc}): {err[:120]}"
+    files = [f for f in out.split("\0")
+             if f and not os.path.islink(os.path.join(str(worktree_path), f))]
     if files:
         return (f"untracked 파일 {len(files)}개가 있다({files[0]}"
                 f"{' 외' if len(files) > 1 else ''}) — 사람이 봐야 한다")
     return None
 
 
-def find_archive(branch, sha):
-    """(브랜치, sha) 시점의 백업 디렉토리 경로 — 없으면 None.
+def find_archive(branch, sha, ok=None):
+    """(브랜치, sha) 시점의 백업 디렉토리 경로 — 없으면 None. `ok(경로)` 를 주면 그것이 참인 것만 친다.
 
     **브랜치가 먼저다** — `hooks/worktree-archive-guard.py` 와 같은 규칙. sha 부터
     보면 방금 분기해 같은 커밋을 가리키는 다른 브랜치의 백업이 거짓 통과한다.
@@ -464,9 +475,60 @@ def find_archive(branch, sha):
                 meta = json.load(f)
         except (OSError, ValueError):
             continue
-        if meta.get("branch") == branch and meta.get("sha") == sha:
+        if meta.get("branch") == branch and meta.get("sha") == sha and (ok is None or ok(path)):
             return path
     return None
+
+
+def archived_at(path):
+    """그 백업을 뜬 때(`YYYY-MM-DDTHH:MM:SS`). 못 읽으면 빈 글이다."""
+    try:
+        with open(os.path.join(path, "meta.json"), encoding="utf-8") as f:
+            return str(json.load(f).get("archived_at") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def holds_work(path):
+    """그 백업에 미커밋 변경이나 untracked 파일이 들었나 — 깨끗할 때 뜬 것이면 거짓이다. 못 읽어도 거짓이다."""
+    try:
+        with open(os.path.join(path, "meta.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+        return bool(meta.get("has_patch") or meta.get("untracked_count"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def holds_files(path, worktree, rels):
+    """백업 `path` 가 워크트리의 무시되는 파일 `rels` 를 지금 바이트 그대로 들었나(이슈 #20676). 링크이거나 보통 파일이 아니거나 못 읽으면 거짓이다."""
+    try:
+        for rel in rels:
+            a, b = os.path.join(worktree, rel), os.path.join(path, "ignored", rel)
+            if os.path.islink(a) or not os.path.isfile(a) or not filecmp.cmp(a, b, shallow=False):
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def holds_now(path, worktree):
+    """백업 `path` 가 그 워크트리에 지금 있는 손댄 것을 모두 그대로 들었나(이슈 #20676). 백업한 뒤에 손댔거나, 못 담은 것이 있거나, 하나라도 못 읽으면
+    거짓이다. 링크는 `dirty_reason` 처럼 안 친다."""
+    def data(p):
+        with open(p, "rb") as f:
+            return f.read()
+    try:
+        rc, diff, _e = _git_bytes(worktree, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD")
+        patch = os.path.join(path, "uncommitted.patch")
+        if rc or diff != (data(patch) if os.path.exists(patch) else b""):
+            return False
+        rc, out, _e = _git(worktree, "ls-files", "--others", "--exclude-standard", "-z")
+        if rc:
+            return False
+        return all(data(os.path.join(worktree, f)) == data(os.path.join(path, "untracked", f))
+                   for f in out.split("\0") if f and not os.path.islink(os.path.join(worktree, f)))
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def prune(days=None):

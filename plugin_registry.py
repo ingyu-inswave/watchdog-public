@@ -93,6 +93,13 @@ Host 에서는 키가 없으므로, 없을 때의 값은 플러그인이 스스�
 빈 파일 `DRIVER` 를 둔 플러그인만 싣는다(`load_drivers`). 표식 없이 `reg.driver` 를 부르면 그 플러그인을 끈다 — 콘솔에서만 실려
 콘솔 밖에서는 없는 구동기가 되는 것을 막는다. 바깥에 한 약속(`plugin_api.PROMISED_REG`)은 아니다.
 
+창구 읽기(`reg.far_read`, 이슈 #20676 판 5): 관제소 PC 가 작업자 PC 에 물을 때 그 PC 에서 답할 함수를 `farside.VERBS` 의 동사 이름으로 넣는다.
+작업자의 창구 프로세스는 콘솔이 아니므로 `far_read(이름)` 이 처음 불릴 때 빈 파일 `FAR_READ` 를 둔 켠 플러그인만 싣는다. 표식과 약속의
+규칙은 구동기와 같다.
+
+부탁의 몸통(`reg.far_do`): 관제소 PC 가 작업자 PC 에 시킨 일을 그 PC 에서 돌릴 함수를 `errand.TABLE` 의 이름으로 넣는다. 읽기와 다른 프로세스
+(`errand.py serve`)가 싣고 표식은 `FAR_DO` 다. 나머지는 창구 읽기와 같다.
+
 계약 판(`plugin_api`, 이슈 #20434 판 3): 플러그인이 모듈 최상위에 `API = 1` 을 적으면 `exec_module` 직후 `_check_api` 가 받는
 판(`plugin_api.ACCEPTED`)인지 잰다. 줄이 없으면 옛날처럼 싣고, 안 맞으면 `register` 를 부르기 전에 그 플러그인만 끈다
 (`load_all` 과 `load_headless` 계열 `_exec_register` 둘 다). 약속의 표와 판을 올리는 때는 `plugin_api` 머리말이 정본이다.
@@ -147,6 +154,8 @@ OPTIONAL_METHODS = {"docs": ("search_sections",), "sessions": ("names_by_id",)}
 # 등록된 제공자 {자리: 객체}. 콘솔 프로세스에서만 찬다 — 밖에서는 `sessionref.NULL` 갈래다.
 PROVIDERS = {}
 DRIVER_MARK = "DRIVER"      # 플러그인 디렉터리의 빈 파일 — 구동기를 넣는 플러그인이라는 표식(이슈 #20632)
+FAR_READ_MARK = "FAR_READ"  # 같은 꼴의 표식 — 창구 읽기를 넣는 플러그인(이슈 #20676)
+FAR_DO_MARK = "FAR_DO"      # 같은 꼴의 표식 — 부탁의 몸통을 넣는 플러그인(이슈 #20676)
 
 
 def provider_method(slot, name):
@@ -229,7 +238,11 @@ def screen_views(screen):
     return list(SCREEN_VIEWS.get(screen, ()))
 # 콘솔 밖 프로세스의 지연 등록(판 D) — 플러그인은 프로세스당 한 번 싣고, 자리 종류마다 한 번 넣는다.
 HEADLESS_KINDS = ("sinks", "batch", "ticks", "ops", "pieces", "backups", "schema", "retention", "timers", "resolvers",
-                  "drivers")
+                  "far_reads", "far_dos", "drivers")
+# 창구 읽기(이슈 #20676) {동사 이름: 함수} — 작업자 PC 의 창구가 `far_read` 로 읽는다. 콘솔(`load_all`)에서는 안 찬다.
+FAR_READS = {}
+# 부탁의 몸통(이슈 #20676) {부탁 이름: 함수} — 작업자 PC 의 부탁 자식이 `far_do` 로 읽는다. 콘솔에서는 안 찬다.
+FAR_DOS = {}
 # 검색 파일 출처(판 E) {갈래: (플러그인, list_fn, read_fn, 접두)} — 콘솔 프로세스에서만 찬다.
 SEARCH_SOURCES = {}
 # 백업 대상(판 E) [(플러그인, "tree", 이름, path_fn)] — 콘솔은 load_all, bin/backup-state 는 load_headless.
@@ -355,6 +368,8 @@ class Reg:
         self.settings = []      # [(spec, group)] — ⑥ 설정 항목(판 G)
         self.page_scripts = []  # [web/ 아래 파일 이름] — 전 화면 스크립트(판 G)
         self.drivers = []       # [구동기 객체] — 이슈 #20632
+        self.far_reads = {}
+        self.far_dos = {}
         self.scope_skips = []   # [앱 경로 접두] — `repo=` 를 다른 뜻으로 읽는 경로(이슈 #20179 판 6)
         self.scope_follows = []  # [(앱 경로, 이름)] — 보는 저장소를 따라가는 화면(이슈 #20183 판 3)
 
@@ -499,6 +514,26 @@ class Reg:
         """세션 구동기 하나(이슈 #20632, 계약은 `driver` 머리말). 모으기만 하고 이름·메서드·겹침은 `driver.check` 가 본다.
         플러그인 디렉터리에 빈 파일 `DRIVER` 가 있어야 한다(`_driver_mark_check`)."""
         self.drivers.append(obj)
+
+    def far_read(self, name, fn):
+        """창구의 동사 `name`(`farside.VERBS`)에 이 PC 가 답할 함수(이슈 #20676). `fn(값) -> (답의 칸, 바이트)` 이고 값의 꼴은 `fn` 이 스스로
+        본다. 플러그인 디렉터리에 빈 파일 `FAR_READ` 가 있어야 한다(`_mark_check`)."""
+        self._far("창구 읽기", self.far_reads, name, fn)
+
+    def far_do(self, name, fn):
+        """부탁 `name`(`errand.TABLE`)을 이 PC 에서 돌릴 함수(이슈 #20676). `fn(값) -> 답 사전` 이고 값의 꼴은 `fn` 이 스스로 본다. 안 한 것은
+        `work.Refused` 로 말하고, 그 밖의 예외는 「했는지 모른다」가 된다. 플러그인 디렉터리에 빈 파일 `FAR_DO` 가 있어야 한다."""
+        self._far("부탁의 몸통", self.far_dos, name, fn)
+
+    @staticmethod
+    def _far(what, have, name, fn):
+        if not (isinstance(name, str) and re.fullmatch(r"[a-z][a-z_]*", name)):
+            raise ValueError(f"{what}의 이름은 [a-z][a-z_]* 꼴이어야 한다: {name!r}")
+        if not callable(fn):
+            raise ValueError(f"{what}: 함수가 아니다: {fn!r}")
+        if name in have:
+            raise ValueError(f"{what}가 겹친다: {name}")
+        have[name] = fn
 
     def batch(self, key, item, *, run=None, gate=None, after_launch=None, trigger="schedule", after=0):
         """배치 카탈로그 한 줄(③). `item` 은 `batch.CATALOG` 의 값 꼴이고, 그 안의 `run`·`gate`·
@@ -795,10 +830,20 @@ def _drivers_add(entries):
 MARK_WHY = f"reg.driver 를 부르는 플러그인은 디렉터리에 빈 파일 {DRIVER_MARK} 를 둔다"
 
 
-def _driver_mark_check(reg, d):
-    """`reg.driver` 를 부른 플러그인에 표식 파일이 있나 — 없으면 콘솔 밖(`load_drivers`)이 못 찾는다."""
+def _mark_check(reg, d):
+    """`reg.driver`·`reg.far_read`·`reg.far_do` 를 부른 플러그인에 표식 파일이 있나 — 없으면 콘솔 밖(`load_drivers`·`far_read`·`far_do`)이 못 찾는다."""
     if reg.drivers and not os.path.isfile(os.path.join(d, DRIVER_MARK)):
         raise ValueError(MARK_WHY)
+    if reg.far_reads and not os.path.isfile(os.path.join(d, FAR_READ_MARK)):
+        raise ValueError(f"reg.far_read 를 부르는 플러그인은 디렉터리에 빈 파일 {FAR_READ_MARK} 를 둔다")
+    if reg.far_dos and not os.path.isfile(os.path.join(d, FAR_DO_MARK)):
+        raise ValueError(f"reg.far_do 를 부르는 플러그인은 디렉터리에 빈 파일 {FAR_DO_MARK} 를 둔다")
+
+
+def _far_add(what, table, more):
+    if taken := sorted(more.keys() & table.keys()):
+        raise ValueError(f"{what} 이름이 겹친다: {taken}")
+    table.update(more)
 
 
 def _views_check(plugin, entries, taken):
@@ -1330,6 +1375,10 @@ def load_headless(kinds, env=None, plugins_dir=None, only=None):
                 elif kind == "resolvers":
                     # 종류가 발송처와 갈라져 있어 접두가 겹쳐도 이 종류만 실패로 남는다(발송처는 제 종류에서 따로 든다)
                     notify.register_resolvers(reg.notify_resolvers)
+                elif kind == "far_reads":
+                    _far_add("창구 읽기", FAR_READS, reg.far_reads)
+                elif kind == "far_dos":
+                    _far_add("부탁의 몸통", FAR_DOS, reg.far_dos)
                 elif kind == "drivers":
                     _drivers_add([(name, o) for o in reg.drivers])
                 else:
@@ -1357,10 +1406,31 @@ def load_sinks(env=None, plugins_dir=None):
     return [s for n in found_names for s, _ in _HEADLESS[n].sinks]
 
 
-def _driver_dirs(env=None, plugins_dir=None):
-    """켠 플러그인 가운데 표식(`DRIVER_MARK`)이 든 것 {이름: 디렉터리}."""
+def _driver_dirs(env=None, plugins_dir=None, mark=DRIVER_MARK):
+    """켠 플러그인 가운데 표식이 든 것 {이름: 디렉터리}."""
     return {n: d for n, d in config.enabled_plugin_dirs(env, plugins_dir).items()
-            if os.path.isfile(os.path.join(d, DRIVER_MARK))}
+            if os.path.isfile(os.path.join(d, mark))}
+
+
+def far_read(name):
+    """창구 읽기 `name` 의 `(함수, 까닭)` — 없으면 함수가 None 이고, 까닭은 켰는데 못 실은 플러그인의 것(안 켰으면 빈 글)이다. 처음 불릴 때 표식이 든
+    켠 플러그인을 싣고, 못 실은 것은 다음 물음에 다시 해 본다."""
+    return _far_of(name, FAR_READS, "far_reads", FAR_READ_MARK)
+
+
+def far_do(name):
+    """부탁의 몸통 `name` 의 `(함수, 까닭)` — `far_read` 와 같은 규칙이다."""
+    return _far_of(name, FAR_DOS, "far_dos", FAR_DO_MARK)
+
+
+def _far_of(name, table, kind, mark):
+    if name not in table:
+        only = set(_driver_dirs(plugins_dir=PLUGINS_DIR, mark=mark))
+        if only:
+            load_headless((kind,), only=only)
+        if name not in table:
+            return None, " · ".join(f"{n}: {HEADLESS_FAILED[(n, kind)]}" for n in sorted(only) if (n, kind) in HEADLESS_FAILED)
+    return table[name], ""
 
 
 def load_drivers(env=None, plugins_dir=None):
@@ -1445,7 +1515,7 @@ def _exec_register(name, d):
             reg = Reg(name)
             register(reg)
             _check_shadow(d)
-            _driver_mark_check(reg, d)
+            _mark_check(reg, d)
     except (Exception, SystemExit) as e:  # noqa: BLE001 — 한 플러그인의 실패가 다른 일을 막으면 안 된다
         sys.modules.pop(modname, None)
         if added:
@@ -1489,7 +1559,7 @@ def _load_one(host, name, d):
             if taken:
                 raise ValueError(f"제공자 자리를 이미 누가 차지했다: {taken}")
             _check_shadow(d)
-            _driver_mark_check(reg, d)
+            _mark_check(reg, d)
             drivers = [(name, o) for o in reg.drivers]
             host.check_drivers(drivers)
             host.check_batch(reg.batches)

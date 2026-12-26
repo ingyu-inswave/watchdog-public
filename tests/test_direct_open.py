@@ -38,7 +38,7 @@ def reg(https_console_base, monkeypatch):
     st = {"rows": {APP: KEY}, "live": ""}
     monkeypatch.setattr(showreg, "check_live", lambda row: st["live"])
     monkeypatch.setattr(showreg, "find_target",
-                        lambda conn, t: {"key": st["rows"][t], "kind": "port", "target": t} if t in st["rows"] else None)
+                        lambda conn, t, pc="": {"key": st["rows"][t], "kind": "port", "target": t} if t in st["rows"] else None)
     return st
 
 

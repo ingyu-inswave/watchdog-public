@@ -385,10 +385,9 @@ def _current_reqs(reqs, round_start, closed):
 
 
 def _open_fails(all_reqs, superseded):
-    """사람이 다시 올려야 할 실패 — 해소 안 됐고(`superseded_fn`), 같은 (저장소, 브랜치, base)의 더 늦은 요청이 아직
+    """사람이 다시 올려야 할 실패 — 해소 안 됐고(`superseded_fn`), 같은 일(`merge_queue._same_work`)의 더 늦은 요청이 아직
     돌지 않는 것. 793 실패 뒤 796 이 도는 중이면 793 은 재시도 거리가 아니다(재시도가 같은 브랜치 요청을 하나 더 세운다)."""
-    def key(r):
-        return (merge_queue._repo_of(r), r.get("branch"), r.get("base"))
+    key = merge_queue._same_work
     live = {}
     for r in all_reqs:
         if r["state"] in _ACTIVE:

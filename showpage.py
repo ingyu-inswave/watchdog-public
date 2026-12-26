@@ -13,6 +13,7 @@ import json
 import sqlite3
 import urllib.parse
 
+import pcmark
 import showreg
 import tracker
 import ui
@@ -46,6 +47,8 @@ def _row_html(row, token):
     name = showreg.show_name(row)
     share = showreg.share_url(row)
     facts = [ui.esc(_kind(row))]
+    if mark := pcmark.label(row["pc"]):
+        facts.insert(0, mark)
     if row["issue"] is not None:
         facts.append(f'<a href="{ui.addr(ui.esc("/issues/%d" % int(row["issue"])))}">#{int(row["issue"])}</a>')
     facts.append("등록 " + ui.ts(row["created"]))

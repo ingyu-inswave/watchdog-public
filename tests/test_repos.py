@@ -792,6 +792,33 @@ def test_trusted_rules(tmp_path):
 
 
 
+# ------------------------------------------------------------------ 저장소의 집(이슈 #20676)
+
+def test_home_is_empty_for_the_console_pc_and_only_a_known_pc_can_be_one(conn):
+    repos.add(conn, "edge", github="o/edge", base="develop")
+    for name, ssh in (("desk", "local"), ("lab", "me@lab")):
+        conn.execute("INSERT INTO pc (name, ssh, created, updated) VALUES (?, ?, 't', 't')", (name, ssh))
+    assert repos.get(conn, "edge")["home"] == ""
+    assert repos.set_home(conn, "edge", " lab ") == "lab" and repos.get(conn, "edge")["home"] == "lab"
+    assert repos.set_home(conn, "edge", "desk") == "" and repos.get(conn, "edge")["home"] == ""
+    repos.set_home(conn, "edge", "lab")
+    assert repos.set_home(conn, "edge", "") == "" and repos.get(conn, "edge")["home"] == ""
+    for key, pc in (("edge", "nope"), ("없음", "lab")):
+        with pytest.raises(ValueError):
+            repos.set_home(conn, key, pc)
+    assert repos.get(conn, "edge")["home"] == ""
+
+
+def test_the_spec_says_home_only_when_a_worker_has_it():
+    row, er = _rows()
+    for er in (er, {**er, "manifest_ok": 0, "manifest_text": "", "manifest_error": repos.ABSENT + ": x"}):
+        plain, why = repos.spec_of({k: v for k, v in dict(row).items() if k != "home"}, er, {})
+        assert plain and not why and "home" not in plain
+        assert repos.spec_of({**row, "home": ""}, er, {}) == (plain, "")
+        assert repos.spec_of({**row, "home": "lab"}, er, {}) == ({**plain, "home": "lab"}, "")
+
+
+
 # ------------------------------------------------------------------ 머지 안 받음(이슈 #1165 A6)
 
 def test_redirect_keeps_jobs_and_browse(conn):

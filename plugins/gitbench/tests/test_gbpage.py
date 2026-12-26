@@ -427,7 +427,7 @@ def test_js_fetch_unknown_outcome_rereads_refs():
     src = _src(JS)
     fetch = _fn(src, "doFetch")
     catch = fetch[fetch.index("} catch (e) {"):fetch.index("} finally {")]
-    assert "const known = refused(e.status);" in catch
+    assert "const known = refused(e.status, e.body);" in catch
     assert "(known ? '가져오기 안 함: ' : '가져오기 결과를 모른다: ')" in catch
     assert "loadRefs();" in catch and "unknown: !known" in catch
     assert "가져오기가 끝났을 수도 있다. 다시 읽은 브랜치로 확인한다." in _fn(src, "dlgModel")
@@ -474,7 +474,7 @@ def test_js_write_unknown_outcome_for_0_and_5xx():
     src = _src(JS)
     assert "code >= 400 && code < 500" in _fn(src, "refused")
     res = _fn(src, "resultModel")
-    i, j = res.index("if (err && !refused(err.code))"), res.index("' 안 함: '")
+    i, j = res.index("if (err && !refused(err.code, err.body))"), res.index("' 안 함: '")
     assert i < j, "모름 가름이 「안 함」보다 먼저"
     unknown = res[i:j]
     assert "' 결과를 모른다: '" in unknown and "다시 읽은 브랜치와 커밋 로그로 확인한다" in unknown and "'repv'" in unknown
@@ -583,7 +583,7 @@ def test_js_update_unknown_outcome_and_refusal():
     """Task 7 의 가름을 선택 업데이트 POST 에도 — 4xx 만 「안 함」, 0·5xx 는 「결과를 모른다」. 결과 상자에 채운 단추 없음."""
     src = _src(JS)
     res = _fn(src, "updResultModel")
-    i, j = res.index("if (err && !refused(err.code))"), res.index("'선택 업데이트 안 함: '")
+    i, j = res.index("if (err && !refused(err.code, err.body))"), res.index("'선택 업데이트 안 함: '")
     assert i < j
     assert "'선택 업데이트 결과를 모른다: '" in res[i:j] and "다시 읽은 브랜치로 확인한다" in res[i:j]
     assert "runBtn(" not in res and "btn('repv', '다시 미리보기')" in res
@@ -1177,11 +1177,12 @@ def test_js_delete_preview_and_run():
         assert word in dm, word
     rd = _fn(src, "runDel")
     assert "keyUrl() + '/delete-branch'" in rd and "{ branch: pv.branch, expectSha: pv.sha }" in rd
-    assert "afterWrite(); loadDeleted();" in rd and "res && res.ok" in rd
-    assert "' 지움', 'undo', '되살리기'" in rd                         # 성공이면 상자를 닫고 10초 알림
-    assert "t: 'tidyres'" in rd                                       # 409·git 거절·결과 모름은 결과 상자
+    assert "afterWrite(); loadDeleted();" in rd and "tidyDone('del'" in rd
+    td = _fn(src, "tidyDone")
+    assert "res && res.ok" in td and "' 지움', 'undo', '되살리기'" in td   # 성공이면 상자를 닫고 10초 알림
+    assert "t: 'tidyres'" in td                                       # 409·git 거절·결과 모름은 결과 상자
     tm = _fn(src, "tidyResultModel")
-    assert "refused(err.code)" in tm and "btn('repv', '다시 미리보기')" in tm and "res.output" in tm
+    assert "refused(err.code, err.body)" in tm and "btn('repv', '다시 미리보기')" in tm and "res.output" in tm
     act = _fn(src, "act")
     assert "d.t === 'tidyres'" in act and "openDel(d.arg)" in act
     assert "S.dlg.t === 'del'" in _fn(src, "runWrite") and "runDel()" in _fn(src, "runWrite")
@@ -1194,11 +1195,11 @@ def test_js_restore_preview_toast_and_deleted_group():
     assert "keyUrl() + '/restore-branch'" in _fn(src, "postRestore") and "{ name, sha }" in _fn(src, "postRestore")
     rm = _fn(src, "restoreModel")
     assert "'sha'" in rm and "'지운 때'" in rm and "upstream 은 다시 잇지 않는다" in rm and "pv.canRestore" in rm
-    assert "' 되살림 — ' + s8(res.sha)" in _fn(src, "runRestore")
+    assert "' 되살림 — ' + s8(res.sha)" in _fn(src, "tidyDone") and "tidyDone('restore'" in _fn(src, "runRestore")
     # 묶음 — 작업 폴더이고 기록이 있을 때만 트리 끝, 기본 접힘, 잎은 이름 · sha 8자 · 지운 때. 등록 저장소에서는 안 그린다
     assert "new Set(['g:tags', 'g:deleted'])" in src
-    tg = _fn(src, "treeGroups")
-    assert "isWork() && S.deleted.length" in tg and "'지운 브랜치'" in tg and tg.index("'g:tags'") < tg.index("'g:deleted'")
+    tg, dg = _fn(src, "treeGroups"), _fn(src, "deletedGroup")
+    assert "!ownWork() || !S.deleted.length" in dg and "'지운 브랜치'" in dg and tg.index("'g:tags'") < tg.index("out.concat(deletedGroup())")
     re_ = _fn(src, "rowEl")
     assert "l.kind === 'deleted'" in re_ and "s8(l.info.sha)" in re_ and "fmtDate(l.info.at)" in re_ and "눌러 되살리기" in re_
     assert "isDel(id)" in src[src.index("root.addEventListener('click'"):] and "openRestoreRow(id)" in src
@@ -1237,9 +1238,9 @@ def test_js_phone_view_sheet_and_row_sheet_delete():
 
 def test_js_is_work_follows_shares_with():
     """I4 — 등록 저장소와 공통 폴더를 나누는 작업 폴더(목록 행 `sharesWith`)는 화면도 등록 저장소로 친다: 지우기 입구·
-    Delete 키·「지운 브랜치」 묶음이 모두 `isWork()` 를 거치므로 그 함수 하나가 `sharesWith` 를 본다."""
-    fn = _fn(_src(JS), "isWork")
-    assert "r.kind === 'w' && !r.sharesWith" in fn
+    Delete 키·「지운 브랜치」 묶음이 모두 `ownWork()` 를 거치므로 그 함수 하나가 `sharesWith` 를 본다."""
+    src = _src(JS)
+    assert "ownWork()" in _fn(src, "isWork") and "r.kind === 'w' && !r.sharesWith" in _fn(src, "ownWork")
 
 
 def test_set_url_keeps_the_other_query_keys():

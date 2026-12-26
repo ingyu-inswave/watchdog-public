@@ -68,13 +68,17 @@ import dbdoor  # noqa: E402
 import deploymark  # noqa: E402
 import dispatch  # noqa: E402
 import driver  # noqa: E402
+import errand  # noqa: E402
+import farside  # noqa: E402
 import gate_stages  # noqa: E402
 import gatefail  # noqa: E402
 import gatelog  # noqa: E402
 import launchgate  # noqa: E402
 import lineseat  # noqa: E402
 import mainfix  # noqa: E402
+import merge_predict  # noqa: E402
 import mergebundle  # noqa: E402
+import mergehome  # noqa: E402
 import notify  # noqa: E402
 import owner  # noqa: E402
 import pcrun  # noqa: E402
@@ -594,7 +598,7 @@ def reap_lost_running(conn, repo):
         spec = config.merge_repo(_repo_key(row))
         if spec is None:
             continue
-        verdict, sha = _measure_git(spec["path"], row["base"], row["branch"])
+        verdict, sha = _measure_git(spec["path"], row["base"], row["branch"], head=row["head_sha"], **_pc_kw(row))
         if verdict == "merged":
             _late_merged(conn, row, sha, row["base"], row["branch"])
         elif verdict == "failed":
@@ -959,7 +963,8 @@ def drain(limit=50, repo=None):
     락 아래). 자동 경로(발사·`--tick`)는 늘 저장소를 준다.
 
     락을 못 잡으면 **아무것도 안 하고** 즉시 나간다 — 그 저장소 워커가 이미 돈다는
-    뜻이고, 둘이 같은 메인 체크아웃의 git 을 만지면 서로를 깨뜨린다.
+    뜻이고, 둘이 같은 메인 체크아웃의 git 을 만지면 서로를 깨뜨린다. 저장소의 집이 이 PC 가 아니어도 그렇다(이슈 #20676,
+    `mergehome.not_here` — 락을 쥔 뒤에 본다). `--tick` 의 그 자리 drain 과 손 실행도 여기서 막힌다.
 
     **정지는 저장소별이다**(이슈 #170) — 그 저장소가 정지 중이면 **상태를 안 건드린 채** 건너뛴다. 줄이
     저장소마다가 된 뒤로 한 패스는 한 저장소라, claude-home 게이트 red 가 EdgeSquare 머지를 얼릴 길은 아예 없다
@@ -982,9 +987,14 @@ def drain(limit=50, repo=None):
                 "skipped": "다른 워커가 돌고 있다"}
     out = {"merged": 0, "failed": 0, "held": 0, "raced": 0, "stopped": False}
     calls, blocked = set(), {}                         # 집어 본 줄의 부름들, 잴 수 없는 저장소
+    barred = ""                                        # 여기서 머지만 막힌 까닭(`mergehome.not_here`)
+    later = []
+    token = _FAR_LATER.set(later)
     try:
         conn = tracker.connect()
         try:
+            if why := mergehome.not_here(repo, conn, settling=True):
+                return {**out, "skipped": why}
             # 죽은 워커가 남긴 `merge_local` 을 먼저 잰다(팀 콘솔 P2) — 락을 쥔 이 자리만 부른다.
             # 잴 수 없는 저장소(`blocked`)는 정지 저장소와 같은 갈래로 건너뛴다. 재기 자체가 죽으면
             # (DB 오류) 보고에만 남기고 큐는 돈다 — 확인 불가 요청은 `running` 이라 다시 집히지 않는다.
@@ -996,6 +1006,7 @@ def drain(limit=50, repo=None):
             except Exception as e:  # noqa: BLE001 — 재기가 큐를 죽이면 안 된다
                 blocked = {}
                 out["uncertain_error"] = f"{e.__class__.__name__}: {e}"[:200]
+            barred = mergehome.not_here(repo, conn)         # 재기 뒤, 집기 앞 — 여기서 머지만 막힌 저장소
             reap_stale_running(conn, repo)
             try:
                 if not blocked and "uncertain_error" not in out:
@@ -1023,7 +1034,7 @@ def drain(limit=50, repo=None):
             merged_rows = {}
             merged_all = {}
             drain_t0, took = _clock(), False
-            for _ in range(limit):
+            for _ in range(0 if barred else limit):
                 # 보류(held)된 항목은 approved 로 남아 다시 뽑히므로, 한 번
                 # 돈 것은 건너뛴다 — 안 그러면 같은 항목을 무한히 집는다.
                 row, seat = _next_row(conn, held, repo, calls)
@@ -1080,6 +1091,7 @@ def drain(limit=50, repo=None):
                     out["raced"] += 1
                     held.add(row["id"])
                     continue
+                _forget_log(conn, row)
                 took, riders = True, []                    # riders 는 이 요청의 게이트에 함께 태운 요청들(`_board` 가 채운다)
                 # **예상 못 한 예외도 큐를 죽이면 안 된다**(최종 리뷰 C1
                 # 재현): 게이트의 `bin/esq-test` 가 없는 옛 base 브랜치는
@@ -1178,6 +1190,7 @@ def drain(limit=50, repo=None):
             if skipped_repos:
                 skipped.append("큐 정지 상태인 저장소는 건너뛰었다: "
                                + ", ".join(skipped_repos))
+            skipped += [barred] if barred else []
             skipped += [f"확인 불가 — {why}" for why in blocked.values()]
             if skipped:
                 out["skipped"] = " · ".join(skipped)
@@ -1190,8 +1203,9 @@ def drain(limit=50, repo=None):
         # 조용히 안 돈다(최종 리뷰 C1). 예전엔 `sqlite3.Error` 만 잡았다.
         out["error"] = f"{e.__class__.__name__}: {e}"
     finally:
+        _FAR_LATER.reset(token)
         lock.close()
-    if out.get("merged"):
+    if out.get("merged") or owner.worker():            # 집이 작업자면 남은 대기를 관제소가 워커를 깨워 돌린다(`mergehome.nudge`)
         # 락 밖 머지 훅(`detach = true`, 이슈 #2380)은 락 안에서 대기만 섰다 — 락을 놓은 **뒤**에 띄워야 긴 작업이
         # 이 저장소의 다음 머지를 붙들지 않는다. 못 띄운 대기는 tick 이 줍는다. (이 자리를 만든 공개 레포 발행은 이제
         # 머지 훅이 아니라 3시간 주기 작업 `public-publish` 다.)
@@ -1201,8 +1215,9 @@ def drain(limit=50, repo=None):
     if out.get("redeployed"):
         # 락을 놓은 **뒤**에 띄운다 — 쥔 채 띄우면 새 워커가 이 락을 못 잡고 곧 나간다.
         out["respawned"] = _respawn(repo)
-    elif not blocked and "error" not in out and _called_late(repo, calls):
+    elif not blocked and not barred and "error" not in out and _called_late(repo, calls):
         out["respawned"] = _respawn(repo)
+    _tidy_later(later)         # 맨 뒤다 — 느린 PC 를 기다리는 동안 남은 일이 없다
     return out
 
 
@@ -1479,7 +1494,7 @@ def _seat_take(conn, call):
     if call["call"] == "blind":        # 차례를 받을 길이 없다 — 이 머신이 비었을 때만 차례 없이 돈다
         got = lineseat.take_here(conn, call["id"])
         return got and (Seat(call["id"], got[0], True), got[1])
-    here = {p["name"] for p in pcs.rows(conn) if p["ssh"] == "local"}      # 집기 앞에 읽는다 — 집은 뒤에 터지면 아무도 안 도는 채 PC 를 쥔다
+    here = lineseat.here(conn)      # 집기 앞에 읽는다 — 집은 뒤에 터지면 아무도 안 도는 채 PC 를 쥔다
     pc = lineseat.take(conn, call["id"], now=time.time())
     if not pc:
         return None
@@ -1534,7 +1549,7 @@ def _board(conn, row, prev_detail, seat):
         for r in mergebundle.riders({**row, "detail": prev_detail}, rows, {}, len(rows) + 1):
             if len(seat.riders) >= room:
                 break
-            if precheck(r)[0]:
+            if _pull(r, wait=BOARD_WAIT_SEC)[1] or precheck(r)[0]:
                 continue                               # 까닭은 제 차례에 말한다
             try:
                 got = tracker.merge_req_claim(conn, r["id"], f'처리 중 — 큐 {row["id"]} 과 한 묶음이다')
@@ -1542,6 +1557,7 @@ def _board(conn, row, prev_detail, seat):
                 _put_back(conn, r["id"], r["detail"])
                 raise
             if got:
+                _forget_log(conn, r)
                 seat.riders.append(Rider(r, r["detail"]))
                 _progress_pick(conn, r["id"])          # 게이트 시각은 앞장에만 적는다 — 판 수를 요청 수로 세지 않게
         if seat.riders:
@@ -1563,7 +1579,7 @@ def _get_off(conn, riders):
             continue
         try:
             if r.finished:
-                tracker.merge_req_mark_if(conn, r.row["id"], ("running",), "merged", r.sha)
+                tracker.merge_req_mark_if(conn, r.row["id"], ("running",), "merged", r.sha, also=_owes(conn, r.row))
             elif not _late_merged(conn, r.row, r.sha, r.row["base"], r.row["branch"]):
                 # 머지됨까지는 적고 던졌다. 이미 깬 이슈는 태그가 없어 두 번 안 깬다
                 _resume_waiters(conn, r.row, r.sha)
@@ -1833,8 +1849,83 @@ def dirty_paths(repo_path):
     return paths, None
 
 
-def merge_paths(repo_path, base, branch):
-    """머지가 건드릴 경로 — base...branch 의 세 점 diff.
+def _ref(row, full=False):
+    """이 요청의 브랜치를 git 에 댈 이름(이슈 #20676). 다른 PC 의 것은 거기서 받아 둔 `refs/pc/<PC>/heads/<브랜치>` 다 — 이름이 같은 이 PC 의
+    브랜치와 안 섞인다. 이 PC 의 것(`_here`)은 맨 이름이고 `full` 이면 `refs/heads/` 를 붙인다. 이 파일에서 `row["branch"]` 는 사람에게 보이는
+    글과 폴더 이름에만 쓴다(그물 `tests/test_far_merge_ref.py`)."""
+    if _here(row):
+        return merge_predict.ref(row["branch"]) if full else row["branch"]
+    return merge_predict.ref(row["branch"], row.get("pc") or mergehome.hub())
+
+
+def _here(row):
+    """그 요청의 브랜치가 이 PC 의 것인가. `pc` 가 빈 행은 관제소의 것이라, 워커가 작업자(저장소의 집)에서 돌면 남의 것이다. 제 이름을 모르는
+    작업자에게는 무엇도 제 것이 아니다."""
+    me = owner.pc_name()
+    return (row.get("pc") or "") == me and (bool(me) or not owner.worker())
+
+
+def _hook_name(row):
+    """머지 훅이 읽을 브랜치 이름. 다른 PC 의 것은 `<PC>:<브랜치>` 다(이슈 #20676) — 훅은 이름으로 이 PC 의 dev 슬롯을 거두는데 여기의 같은 이름은 딴
+    브랜치다. 콜론은 브랜치 이름에 못 들어 무엇과도 안 맞는다."""
+    return row["branch"] if _here(row) else f'{row.get("pc") or mergehome.hub()}:{row["branch"]}'
+
+
+def _pc_kw(row):
+    """브랜치의 이름을 받는 함수에 함께 줄 PC — 관제소의 행이면 빈 사전이다."""
+    return {"pc": row["pc"]} if row.get("pc") else {}
+
+
+PULL_SEC = 120          # 다른 PC 의 브랜치 하나를 받는 초. 움직일 때마다 모음이 미리 받아 두어 보통은 묻기 한 번이다
+BOARD_WAIT_SEC = 20     # 태울 요청을 고르며 남의 받기를 기다리는 초 — 안 태워도 제 차례가 오니 앞장을 오래 안 세운다
+
+
+def _pull(row, wait=PULL_SEC):
+    """다른 PC 의 요청이면 그 브랜치를 지금 거기서 받아 온다(이슈 #20676) → `(받은 끝, 못 받은 까닭, 다시 집어도 같은가)`. 이 PC 의 요청이면
+    묻지 않고 `("", "", False)` 다. 워커가 작업자(저장소의 집)에서 돌면 관제소가 날라 준다(`mergehome.fresh`). 까닭이 있으면 받아 둔 옛 끝이 남아 있어도 그것으로 가지 않는다 — 그 PC 가 지금 무엇을 들었는지 모른다.
+    닿았고 그 브랜치가 없다는 답만 셋째가 참이다. `wait` 은 같은 저장소의 남의 받기를 기다리는 초다 — 짧으면 큰 저장소를 처음 받는 동안
+    게이트한 판을 버린다."""
+    pc, branch = row.get("pc") or "", row.get("branch")
+    if _here(row):
+        return "", "", False
+    who = pc or mergehome.HUB_WORD
+    import gather
+    try:
+        sha = mergehome.fresh(_repo_key(row), pc, branch, wait=wait) if owner.worker() else \
+            gather.pull(_repo_key(row), pc, branch, sec=PULL_SEC, wait=wait)["sha"]
+    except farside.Gone as e:
+        return "", f"{BRANCH_ABSENT_HEAD}{branch} — {e.why}. 이미 삭제됐는지, 머지 요청의 브랜치명이 맞는지 확인해라", True
+    except farside.Away as e:
+        return "", f"{who} 에 닿지 않아 브랜치 {branch} 를 못 받았다{'' if e.why.endswith('닿지 않는다') else f' — {e.why}'}", False
+    except farside.Trouble as e:
+        return "", f"{who} 에서 브랜치 {branch} 를 못 받았다 — {e.why}", False
+    except Exception as e:  # noqa: BLE001 — 무엇으로 졌든 못 받은 것이다
+        return "", f"{who} 에서 브랜치 {branch} 를 못 받았다 — {e.__class__.__name__}: {e}", False
+    return (sha, "", False) if sha else ("", f"{who} 에서 브랜치 {branch} 를 못 받았다 — 받은 끝을 못 읽었다", False)
+
+
+def _moved(repo_path, row, tip, far=""):
+    """`tip` 을 잰 뒤로 그 요청의 브랜치가 움직였나. `far` 는 원천 PC 에서 방금 받은 끝이다(`_pull`) — 받아 둔 ref 는 그새 다리가 옮길 수 있어
+    둘 다 잰 끝이어야 한다."""
+    rc, now, _e = _git(repo_path, "rev-parse", "--verify", "--quiet", f"{_ref(row, True)}^{{commit}}")
+    return rc != 0 or now != tip or bool(far) and far != tip
+
+
+def _hold_far(conn, rid, row, reason, prev_detail):
+    """다른 PC 의 브랜치를 못 받은 보류. `HOLD_LIMIT` 에 안 센다 — 그 PC 가 돌아오면 저절로 간다. 뒤에 붙는 까닭은 다시 이을 때마다
+    달라지니 알림은 앞머리가 바뀔 때만 낸다."""
+    _mark(conn, rid, "approved", reason)
+    last = row["detail"] if prev_detail is _UNSET else prev_detail
+    if not (last or "").startswith(reason.partition(" — ")[0]):
+        pc = row.get("pc") or mergehome.HUB_WORD
+        when = "그 PC 가 이어지면 다시 간다" if reason.startswith(f"{pc} 에 닿지 않아") else "다음 차례에 다시 받는다"
+        _notify(row, "머지 보류", reason, about="",
+                gist=f'{pc} 의 브랜치를 못 받아 머지가 보류됐다 — {when}. 안 올릴 것이면 머지 큐에서 취소한다')
+    return False, reason, "held"
+
+
+def merge_paths(repo_path, base, ref):
+    """머지가 건드릴 경로 — base...ref 의 세 점 diff.
     반환은 (경로집합, None) 또는 실패 시 (None, 사유).
 
     두 점(`base branch`)이 아니라 세 점이다. 두 점은 base 가 앞선 변경까지
@@ -1845,10 +1936,10 @@ def merge_paths(repo_path, base, branch):
     rename 탐지가 켜져 있어도 새 경로 한 줄만 낸다(2026-08-20 실측). 그래서
     여기엔 rename 특수 처리가 없다 — rename 쪽 안전은 dirty_paths 의 몫이다."""
     rc, out, err = _git(repo_path, "diff", "--name-only", "-z",
-                        f"{base}...{branch}")
+                        f"{base}...{ref}")
     if rc != 0:
         return None, (f"머지 대상 경로 확인 실패(rc={rc}): {err or '원인 불명'} "
-                      f"— {base} 와 {branch} 가 공통 조상을 공유하는지 확인해라")
+                      f"— {base} 와 {ref} 가 공통 조상을 공유하는지 확인해라")
     fields = out.split("\0") if out else []
     return {f for f in fields if f}, None
 
@@ -1874,8 +1965,8 @@ def hold_paths_reason(spec, base, target):
             f"덮이거나 지워진다. 브랜치에 기준 브랜치({base})를 머지하고 그 파일들을 그쪽과 같게 되돌려 커밋하면 다시 집는다")
 
 
-def full_first_reason(spec, base, branch):
-    """`branch` 가 전체 시험을 먼저 받는 까닭(이슈 #20121), 짧은 점검이면 되면 빈 글.
+def full_first_reason(spec, base, ref):
+    """`ref` 가 전체 시험을 먼저 받는 까닭(이슈 #20121), 짧은 점검이면 되면 빈 글.
 
     선언 `[gate.quick]` 의 `full_paths`(git glob)를 바꿨거나, 시험 폴더를 뺀 `*.py` 에서 더하거나 지운 줄이 `full_grep` 에
     걸린 요청이다. 못 재면 전체 시험이다. `--no-renames` 를 빼지 마라 — 스키마 줄이 든 파일을 통째로 옮긴 요청이 안 걸린다."""
@@ -1883,7 +1974,7 @@ def full_first_reason(spec, base, branch):
     looks = (("바꾼 파일", (), [f":(top,glob){g}" for g in q["full_paths"]]),
              ("DB 스키마 줄을 바꾼 파일", (f'-G{q["full_grep"]}',), [":(top,glob)**/*.py", ":(top,exclude,glob)**/tests/**"]))
     for what, grep, paths in looks:
-        rc, out, err = _git(spec["path"], "diff", "--name-only", "--no-renames", "-z", *grep, f"{base}...{branch}", "--", *paths)
+        rc, out, err = _git(spec["path"], "diff", "--name-only", "--no-renames", "-z", *grep, f"{base}...{ref}", "--", *paths)
         if rc != 0:
             return f"전체 시험을 먼저 받을 요청인지 못 쟀다(rc={rc}): {(err or '원인 불명')[:200]}"
         hit = sorted(f for f in out.split("\0") if f)
@@ -1943,7 +2034,7 @@ def precheck(row):
         return (f"{repo_path} 가 {head} 에 있다 — {row['base']} 로 옮긴 뒤 "
                 "실행해라"), False
     rc, _out, err = _git(repo_path, "rev-parse", "--verify", "--quiet",
-                         row["branch"] + "^{commit}")
+                         _ref(row) + "^{commit}")
     if rc == 1:
         # 유일한 terminal — 다시 집어도 같은 답이다(위 docstring).
         # **rc 를 뭉개면 안 된다**(독립 리뷰 I2): `rev-parse --quiet` 는 진짜
@@ -1957,13 +2048,13 @@ def precheck(row):
     if rc != 0:
         return (f"브랜치 확인 실패(rc={rc}): {err or '원인 불명'} — "
                 f"{row['branch']}"), False
-    held = hold_paths_reason(spec, row["base"], row["branch"])
+    held = hold_paths_reason(spec, row["base"], _ref(row))
     if held:
         return held, False
     dirty, derr = dirty_paths(repo_path)
     if dirty is None:
         return f"미커밋 목록을 못 읽었다 — {derr}", False
-    touched, terr = merge_paths(repo_path, row["base"], row["branch"])
+    touched, terr = merge_paths(repo_path, row["base"], _ref(row))
     if touched is None:
         return f"머지 대상 경로를 못 읽었다 — {terr}", False
     overlap = dirty & touched
@@ -1989,7 +2080,7 @@ def precheck(row):
     return None, False
 
 
-def base_is_merged(repo_path, base, branch):
+def base_is_merged(repo_path, base, ref):
     """브랜치가 현재 base 를 이미 담고 있나 — 참이면 게이트를 생략한다.
 
     2026-08-20 실측 사고: 큐 등록 시점엔 base 를 담고 있었는데, 사람이 버튼을
@@ -1997,7 +2088,7 @@ def base_is_merged(repo_path, base, branch):
     함수가 "base 가 그새 움직였나"를 판정해 게이트 재실행 여부를 가른다.
     생략해도 저장소가 `[gate.skip_check]` 를 선언했으면 그 짧은 점검은 돈다(이슈 #2285, `run_skip_check`)."""
     rc, _out, _err = _git(repo_path, "merge-base", "--is-ancestor", base,
-                          branch)
+                          ref)
     return rc == 0
 
 
@@ -2178,7 +2269,22 @@ def _as_text(v):
 def _save_gate_log(rid, text):
     """spec 4-1 — rid 없는 호출(테스트·손 실행)은 안 쓴다. 실패는 gatelog 가 삼킨다."""
     if rid is not None:
-        gatelog.write(rid, text)
+        _tell_log(rid, text, gatelog.write(rid, text))
+
+
+def _tell_log(rid, text=None, wrote=True):
+    """작업자에서 도는 게이트의 로그가 어느 PC 에 있고 끝 글이 무엇인지 행에 적는다 — 화면은 상태보다 늦게 오는 로그를 이것으로 기다린다(이슈 #20676)."""
+    if rid is not None and owner.worker():
+        _progress_conn(None, lambda c: tracker.merge_req_set_log(c, rid, gatelog.mark(owner.pc_name(), text, wrote)))
+
+
+def _forget_log(conn, row):
+    """집(관제소)에서 다시 도는 행에 남은 작업자의 `gate_log` 를 지운다 — 옛 파일로 새 로그의 끝을 가리지 않게."""
+    if row.get("gate_log") and not owner.worker():
+        try:
+            tracker.merge_req_set_log(conn, row["id"], "")
+        except Exception as e:  # noqa: BLE001 — 집은 요청을 `running` 으로 남기고 죽지 않게
+            print(f"[merge_worker] 옛 게이트 로그 표지를 못 지웠다: {e.__class__.__name__}: {e}", file=sys.stderr, flush=True)
 
 
 # ── 원격 게이트(이슈 #803, spec 9.2) ─────────────────────────────────────────
@@ -2574,6 +2680,7 @@ class _GateLive:
         self._q = queue.SimpleQueue()
         self._pos = len(head.encode("utf-8", "replace"))
         self._f = gatelog.open_live(rid, head)
+        _tell_log(rid)
         self._written = set()
         self._sig = None
         self.drain(force=True)
@@ -3085,7 +3192,7 @@ def _couple(spec, temp, base, chain, riders):
     dropped = []
     for r in riders:
         rid, branch, head = r.row["id"], r.row["branch"], chain[-1]["merge"]
-        rc, tip, _e = _git(temp, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
+        rc, tip, _e = _git(temp, "rev-parse", "--verify", "--quiet", f"{_ref(r.row, True)}^{{commit}}")
         if rc != 0 or not tip or hold_paths_reason(spec, base, tip):
             dropped.append(rid)
             continue
@@ -3093,7 +3200,7 @@ def _couple(spec, temp, base, chain, riders):
         if rc == 0:
             rc, merge_sha, _e = _git(temp, "rev-parse", "HEAD")
             if rc == 0 and merge_sha:
-                chain.append({"rid": rid, "branch": branch, "tip": tip, "base": head, "merge": merge_sha})
+                chain.append({"rid": rid, "branch": branch, "tip": tip, "base": head, "merge": merge_sha, **_pc_kw(r.row)})
                 continue
         dropped.append(rid)
         _git(temp, "merge", "--abort")
@@ -3104,7 +3211,7 @@ def _couple(spec, temp, base, chain, riders):
     return dropped, ""
 
 
-def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, riders=()):
+def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, riders=(), pc=""):
     """base 끝에서 최종 머지 커밋 M 을 미리 만들어 그 저장소의 게이트를 돌린다.
     (초록?, 요약, 게이트 기록) — 기록은 초록일 때만 `{"merge": M, "base": 게이트한 base 끝,
     "branch": 게이트한 브랜치 끝}` 이고 그 밖은 None 이다. 게이트가 재실행으로 넘긴 테스트가 있으면 기록에
@@ -3161,8 +3268,10 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, rider
     가려 적어야 해서 `process` 몫이다(`_bundle_moved`).
 
     **명세 사본에 `red_record` 표지가 있으면**(`_gate_copy`, 이슈 #20121) 빨강에도 기록을 준다 — 잰 세 sha 와 게이트 출력
-    `"text"`. 부르는 쪽이 빨강을 base 와 견줘 이 M 을 올릴 수 있다. 표지가 없으면 빨강의 기록은 None 이다."""
-    repo_path = spec["path"]
+    `"text"`. 부르는 쪽이 빨강을 base 와 견줘 이 M 을 올릴 수 있다. 표지가 없으면 빨강의 기록은 None 이다.
+
+    `pc` 는 그 브랜치가 있는 작업자다(`_pc_kw`, 이슈 #20676). 비면 관제소다. 이 PC 가 아니면 거기서 받아 둔 끝을 읽는다."""
+    repo_path, ref = spec["path"], _ref({"branch": branch, "pc": pc}, True)
     temp = os.path.join(repo_path, ".worktrees", f"_gate-{branch}")
     # 이전 실행의 반쯤 등록된 잔재를 먼저 치운다
     _cleanup_temp_worktree(repo_path, temp)
@@ -3172,7 +3281,7 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, rider
     if rc != 0 or not base_tip:
         return False, f"경합: 게이트 기준 {base} 의 끝을 못 읽었다: {err[:200]}", None
     rc, branch_tip, err = _git(repo_path, "rev-parse", "--verify", "--quiet",
-                               f"refs/heads/{branch}^{{commit}}")
+                               f"{ref}^{{commit}}")
     if rc != 0 or not branch_tip:
         return False, f"경합: 게이트할 브랜치 {branch} 의 끝을 못 읽었다: {err[:200]}", None
     try:
@@ -3217,7 +3326,7 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, rider
             rc, head, err = _git(temp, "rev-parse", "HEAD")
             if rc != 0 or not head:
                 return False, f"보류: 묶을 머지 커밋 SHA 를 못 읽었다: {err[:200]}", None
-            chain.append({"rid": rid, "branch": branch, "tip": branch_tip, "base": base_tip, "merge": head})
+            chain.append({"rid": rid, "branch": branch, "tip": branch_tip, "base": base_tip, "merge": head, **_pc_kw({"pc": pc})})
             dropped, stuck = _couple(spec, temp, base, chain, riders)
             if stuck:
                 return False, stuck, None
@@ -3253,7 +3362,8 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, rider
             if claim:
                 _ledger_finish(temp, *claim, "infra", "", f"머지 큐 {rid}")
             if seat is not None:
-                return False, f"{LINE_BACK}{seat.pc} 로 불렸는데 원격 게이트가 꺼졌다", None
+                import repo_state       # 함수 안 — 조사 도우미만 쓴다
+                return False, f"{LINE_BACK}{repo_state.josa(seat.pc, '으로', '로')} 불렸는데 원격 게이트가 꺼졌다", None
             _line_stand(spec, rid, remote)
             return False, LINE_WAIT, None
         if seat is not None and heavy:
@@ -3310,7 +3420,7 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, rider
         # 게이트 도중 그 브랜치에 커밋이 들어왔으면 M 은 그 커밋을 안 담는다 — 올리면
         # 그 커밋이 머지된 줄 알고 큐가 끝난다. 보류로 돌려 다음 tick 이 새 끝으로 다시
         # 게이트를 돈다.
-        rc_n, now, _e = _git(repo_path, "rev-parse", f"refs/heads/{branch}")
+        rc_n, now, _e = _git(repo_path, "rev-parse", ref)
         if len(chain) < 2 and (rc_n != 0 or now != branch_tip):
             return False, f"보류: 게이트 도중 {mergebundle.MOVED}{note_tail}", None
         gated = {"merge": merge_sha, "base": base_tip, "branch": branch_tip, **extra}
@@ -3324,7 +3434,7 @@ def run_gate(spec, branch, base, rid=None, msg=None, *, merged_base=False, rider
 SKIP_CHECK_HITS_MAX = 5        # 생략 점검 빨강 요약에 싣는 줄 상한 — `적중`·`진 테스트` 각각
 
 
-def run_skip_check(spec, branch, rid=None):
+def run_skip_check(spec, branch, rid=None, *, pc=""):
     """게이트 생략 갈래의 짧은 점검(이슈 #2285) → (초록?, 요약, 잰 브랜치 끝 sha 또는 None).
 
     브랜치가 base 를 이미 담으면(`base_is_merged`) 게이트를 통째로 건너뛴다 — 큐 2015 는 등록 초록 문구가 pytest
@@ -3341,7 +3451,7 @@ def run_skip_check(spec, branch, rid=None):
     되돌리고 세 번째면 경합으로 내린다. 점검 명령이 없거나 못 돌면 빨강이다(`_local_gate` 와 같은 이유)."""
     sc = spec["skip_check"]
     repo_path = spec["path"]
-    rc, tip, err = _git(repo_path, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
+    rc, tip, err = _git(repo_path, "rev-parse", "--verify", "--quiet", f"{_ref({'branch': branch, 'pc': pc}, True)}^{{commit}}")
     if rc != 0 or not tip:
         return False, f"보류: 생략 점검할 브랜치 {branch} 의 끝을 못 읽었다: {err[:200]}", None
     temp = os.path.join(repo_path, ".worktrees", f"_skip-{branch}")
@@ -3431,7 +3541,7 @@ def _gate_quick(conn, rid, row, spec, msg):
       짧은 점검만 받았으면 보류한다."""
     base, branch, q = row["base"], row["branch"], spec["quick"]
     full = gate_timeout(spec)
-    why = full_first_reason(spec, base, branch)
+    why = full_first_reason(spec, base, _ref(row))
     if why:
         _mark(conn, rid, "running", "전체 시험 앞 — 임시 자리를 재는 중")
         short = tmpsweep.room_for_full()
@@ -3445,7 +3555,7 @@ def _gate_quick(conn, rid, row, spec, msg):
         what, one = runs.pop(0)
         _mark(conn, rid, "running", f"{what} 실행 중")
         t0 = _clock()
-        ok, summary, gated = _gate_result(run_gate(one, branch, base, rid, msg))
+        ok, summary, gated = _gate_result(run_gate(one, branch, base, rid, msg, **_pc_kw(row)))
         took = _clock() - t0
         if gated is None and not ok:
             # 빨강이 아니거나(갈래는 요약의 머리가 정한다) 판정한 출력이 없는 빨강이다 — 견줄 이름이 없다
@@ -3458,7 +3568,7 @@ def _gate_quick(conn, rid, row, spec, msg):
             return True, summary, gated, f"{what} 초록"
         _mark(conn, rid, "running", f"{what} 빨강 — 진 시험을 {base} 에서 다시 도는 중")
         theirs, mine = _against_base(spec, branch, gated, base)
-        rc, now, _e = _git(spec["path"], "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
+        rc, now, _e = _git(spec["path"], "rev-parse", "--verify", "--quiet", f"{_ref(row, True)}^{{commit}}")
         if rc != 0 or now != gated["branch"]:
             return False, f"보류: {base} 와 견주는 동안 브랜치가 움직였다 — 다시 게이트한다", None, ""
         if not mine and gatefail.ran_all(gated["text"], one["gate_marks"]):
@@ -3480,7 +3590,7 @@ def _progress_again(conn, rid):
     _progress_conn(conn, go)
 
 
-def run_sync(spec, branch, rid=None):
+def run_sync(spec, target, rid=None):
     """게이트 전에 원 저장소를 base 로 따라 받는다(`[sync]` 선언, 이슈 #2420) → (갈래, 요약).
 
     base 체크아웃에서 선언한 명령(포크의 `bin/upstream-sync --no-push`)을 돈다. 갈래는 넷이다.
@@ -3516,7 +3626,7 @@ def run_sync(spec, branch, rid=None):
     if rc == 1:
         rc_t, out, _err = _git(repo_path, "merge-tree", "--write-tree", "--name-only", "--no-messages", base, ref)
         if rc_t == 1:
-            if base_is_merged(repo_path, ref, branch):
+            if base_is_merged(repo_path, ref, target):
                 return "skip", f"{ref} 따라 받기는 건너뛰었다 — 브랜치가 이미 담았다"
             files = [x for x in out.splitlines()[1:] if x.strip()]
             more = f" 외 {len(files) - 5}건" if len(files) > 5 else ""
@@ -3693,6 +3803,25 @@ def settle_uncertain(conn, repo=None):
             out[verdict] += 1
             continue
         rid, reason = p.get("request"), verdict.split(":", 1)[-1]
+        if asked := p.get("release"):       # 관제소에서 사람이 풀라고 했다(`clear_uncertain`) — 여기서도 못 재면 푼다
+            row = tracker.merge_req(conn, asked["request"])
+            held, keep = "", False
+            if row is None or _seen_row(row) != asked["was"]:
+                held = "누른 뒤 요청이 그새 바뀌어 안 풀었다. 지금 모습을 보고 다시 누른다"
+            elif (landed := _landed(p, row)) is None:
+                held, keep = "등록 저장소가 막혀 착지했는지 못 재 아직 안 풀었다. 등록을 고치면 다시 잰다", True
+            elif landed:
+                held = "착지한 머지라 안 푼다. 끝나지 않은 머지를 걷으면(`git merge --quit`) 머지됨으로 선다"
+            elif _release_uncertain(conn, row["id"], row, [wrow])[0]:
+                continue
+            if held:
+                reason += f" — {held}"
+                if not keep:
+                    work.ask_release(conn, wrow, None)
+                # 단추의 답은 집에서 재기 앞에 나갔다 — 안 푼 까닭은 누름마다 알림으로 간다
+                _notify({"issue_id": p.get("issue"), "branch": p.get("branch"), "repo": repo}, "확인 불가 안 풀었다", held,
+                        kind="blocked", dedup=f"merge_uncertain_held:{wrow['id']}:{asked.get('at')}",
+                        about="", gist=f"{repo} 확인 불가를 안 풀었다")
         release = uncertain_release_hint(rid)
         out["blocked"].setdefault(repo, f"큐 {rid}: {reason} — 풀기: {release}")
         # **일 하나에 알림 한 건**(dedup 은 일 id) — 이 판 전엔 죽은 워커의 요청이 30분 뒤 다시 돌고 실패면
@@ -3703,6 +3832,21 @@ def settle_uncertain(conn, repo=None):
                 kind="blocked", dedup=f"merge_uncertain:{wrow['id']}",
                 about="", gist=f"{repo} 머지 확인 불가 — 저장소 큐가 섰다")
     return out
+
+
+def _seen_row(row):
+    """사람이 「확인 불가 풀기」를 누를 때 본 요청의 모습 — 달라졌으면 그 누름은 버린다."""
+    return [row["state"], row["detail"], row["updated"]]
+
+
+def _landed(payload, row):
+    """그 브랜치 끝이 이미 base 에 있나 — 끝나지 않은 머지가 남아 `_measure` 가 못 잰 체크아웃에서도 본다. 착지한 머지는 `failed` 로 안 푼다.
+    등록이 막혀 못 보면 None 이다."""
+    spec = config.merge_repo(_repo_key(row))
+    if spec is None:
+        return None
+    return _measure_git(spec["path"], row["base"], row["branch"], tip=_put_tip(payload, row["id"]),
+                                             head=row["head_sha"], unfinished=False, **_pc_kw(row))[0] == "merged"
 
 
 def uncertain_release_hint(rid):
@@ -3744,7 +3888,7 @@ def _measure(conn, wrow):
     spec = config.merge_repo(p.get("repo") or config.MERGE_REPO_DEFAULT)
     if spec is None:
         return "unknown:등록 저장소가 막혔다"
-    verdict, what = _measure_git(spec["path"], base, branch)
+    verdict, what = _measure_git(spec["path"], base, branch, tip=_put_tip(p, rid), head=row["head_sha"], **_pc_kw(row))
     if verdict == "unknown":
         return f"unknown:{what}"
     merged, sha = verdict == "merged", what
@@ -3780,7 +3924,8 @@ def _settle_riders(conn, payload):
     lead = payload.get("request")
     together = (tracker.merge_req(conn, lead) or {}).get("state") == "merged"
     for row in rows:
-        verdict, what = _measure_git(spec["path"], row["base"], row["branch"])
+        verdict, what = _measure_git(spec["path"], row["base"], row["branch"], tip=_put_tip(payload, row["id"]), head=row["head_sha"],
+                                     **_pc_kw(row))
         if verdict == "unknown":
             return what
         if verdict == "failed":
@@ -3797,21 +3942,32 @@ def _settle_riders(conn, payload):
 LATE_FAILED_WHY = "실행기가 머지 도중 멈췄다 — base 에 머지가 없다. 다시 등록하라"
 
 
-def _measure_git(path, base, branch):
+def _put_tip(payload, rid):
+    """올리기 바로 앞에 그 일에 적어 둔 끝(`_process`), 없으면 빈 글."""
+    return (payload.get("tips") or {}).get(str(rid), "")
+
+
+def _measure_git(path, base, branch, *, pc="", tip="", head="", unfinished=True):
     """체크아웃 `path` 에서 「`branch` 끝이 로컬 `base` 의 조상인가」를 잰다 → ("merged", 줄인 sha) · ("failed", "")
     · ("unknown", 사유). sha 는 그 브랜치를 base 로 들인 첫 커밋(`--ancestry-path`)이다. failed 면 그 브랜치의 게이트
-    임시 워크트리(`_gate-<브랜치>`, 생략 점검의 `_skip-<브랜치>`, 빨강을 견주던 `_base-<브랜치>`)를 치운다."""
-    rc, _o, _e = _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD")
-    if rc == 0:
+    임시 워크트리(`_gate-<브랜치>`, 생략 점검의 `_skip-<브랜치>`, 빨강을 견주던 `_base-<브랜치>`)를 치운다. `pc` 는 그 브랜치가 있는 다른 PC 다.
+
+    워커가 죽은 뒤에도 브랜치는 움직이고 지워진다. `tip`(올리려던 끝)이 있으면 이름 대신 그것으로 잰다. 없는데 브랜치도 없으면 등록 때의
+    끝 `head` 로 잰다. `unfinished` 가 거짓이면 끝나지 않은 머지가 있어도 이력만 본다."""
+    ref = tip or _ref({"branch": branch, "pc": pc})
+    if unfinished and _git(path, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0:
         return "unknown", "메인 체크아웃에 끝나지 않은 머지가 있다"
-    rc, out, err = _git(path, "merge-base", "--is-ancestor", branch, base)
+    rc, out, err = _git(path, "merge-base", "--is-ancestor", ref, base)
+    if rc not in (0, 1) and head and not tip and _git(path, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")[0] == 1:
+        ref = head
+        rc, out, err = _git(path, "merge-base", "--is-ancestor", ref, base)
     if rc not in (0, 1):
         line = ((err or out or f"rc={rc}").splitlines() or [""])[0]
         return "unknown", f"git {line[:150]}"
     if rc == 0:
         _rc, listing, _e = _git(path, "rev-list", "--ancestry-path", "--reverse",
-                                f"{branch}..{base}")
-        first = (listing.splitlines() or [branch])[0]
+                                f"{ref}..{base}")
+        first = (listing.splitlines() or [ref])[0]
         rc2, sha, _e = _git(path, "rev-parse", "--short", first)
         return "merged", (sha if rc2 == 0 and sha else "?")
     _cleanup_temp_worktree(path, os.path.join(path, ".worktrees", f"_gate-{branch}"))
@@ -3826,7 +3982,7 @@ def _late_merged(conn, row, sha, base, branch, allowed=("running",)):
     아니면 아무것도 안 하고 False."""
     rid = row["id"]
     detail = f"{sha} — 확인 불가 뒤 잼: 실행기가 머지 도중 멈췄고 머지는 {base} 에 있다"
-    if not tracker.merge_req_mark_if(conn, rid, allowed, "merged", detail):
+    if not tracker.merge_req_mark_if(conn, rid, allowed, "merged", detail, also=_owes(conn, row)):
         return False
     _log(conn, row["issue_id"],
          f"{tracker.MERGED_LATE_LOG_HEAD} {branch} → {base} ({sha}) — 워커가 도중에 멈췄다. "
@@ -3853,7 +4009,8 @@ def _late_failed(conn, row, branch, allowed=("running",)):
 
 
 def clear_uncertain(conn, rid):
-    """사람이 확인 불가를 푼다 — (풀었나, 한 줄).
+    """사람이 확인 불가를 푼다 — (풀었나, 한 줄). 저장소의 집이 다른 PC 면 첫 값이 None 이다: 여기서 안 재고, 부른 쪽이 그 집의 워커를
+    깨운다. 관제소의 체크아웃은 집을 뒤따라가는 사본이라 여기서 재면 착지한 머지를 실패로 적는다. 그 집이 안 닿으면 아무것도 안 적는다.
 
     **먼저 다시 잰다**(`_measure`) — 사람이 메인 체크아웃을 정리했으면(예: 훅 도중 죽어 커밋은 base 에
     있는데 남은 `MERGE_HEAD` 를 `git merge --quit` 로 걷음) 진실대로 `merged`·`failed` 로 정리한다.
@@ -3869,6 +4026,16 @@ def clear_uncertain(conn, rid):
             if w["id"] == row.get("work_id") or rid in (w["payload"].get("request"), *w["payload"].get("riders", ()))]
     if not mine:
         return False, "확인 불가 상태가 아니다"
+    try:
+        home = mergehome.where(_repo_key(row))
+    except farside.Trouble as e:
+        return False, f"{e.why} — 잠시 뒤 다시 누른다"
+    if home is not None:
+        if home and (why := mergehome.unreachable(home)):
+            return False, f"{why}. 집이 닿아야 한다 — 닿은 뒤 다시 누른다"
+        for w in mine:
+            work.ask_release(conn, w, {"request": rid, "was": _seen_row(row), "at": tracker._now()})
+        return None, f"집({home or mergehome.HUB_WORD})에서 다시 잰다. 거기서도 못 재면 거기서 푼다"
     measured = []
     for w in mine:
         try:
@@ -3880,6 +4047,11 @@ def clear_uncertain(conn, rid):
     if measured:
         label = "머지됨" if "merged" in measured else "실패"
         return True, f"다시 재서 정리했다 — {label}"
+    return _release_uncertain(conn, rid, row, mine)
+
+
+def _release_uncertain(conn, rid, row, mine):
+    """잴 수 없는 확인 불가를 사람의 말대로 푼다 → (풀었나, 한 줄). `row` 는 누른 요청, `mine` 은 그 일들이다."""
     why = "확인 불가를 사람이 풀었다"
     # **요청을 먼저 내리고 일을 닫는다**(이슈 #20701) — 여기는 저장소 락이 없다. 일부터 닫으면 그 사이에 도는 워커가 「일은 끝났는데
     # `running` 인 요청」으로 보고 대기로 되살린다(`reap_lost_running`). 한 묶음이던 요청도 머지됐는지 모르기는 같아 함께 내린다.
@@ -3985,7 +4157,12 @@ def _process(rid, prev_detail=_UNSET):
         # 이건 그 위의 관측성/창 축소일 뿐이다(위 docstring).
         _mark(conn, rid, "running", "처리 중")
         _progress_pick(conn, rid)                      # 집은 때(이슈 #1328 D1)
-        reason, terminal = precheck(row)
+        # 다른 PC 의 브랜치는 읽기 직전에 받는다(이슈 #20676). 모르는 저장소는 `precheck` 이 거른다
+        came, reason, terminal = _pull(row) if _spec(row) else ("", "", False)
+        if reason and not terminal:
+            return _hold_far(conn, rid, row, reason, prev_detail)
+        if not reason:
+            reason, terminal = precheck(row)
         # `precheck` 이 미등록 저장소를 이미 terminal 로 걸렀다 — 여기까지
         # 왔으면 spec 은 None 이 아니다(그 순서를 뒤집지 마라).
         spec = _spec(row)
@@ -4024,12 +4201,12 @@ def _process(rid, prev_detail=_UNSET):
         sync_note = ""
         if spec.get("sync"):
             _mark(conn, rid, "running", f'{spec["sync"]["ref"]} 를 따라 받는 중')
-            kind, summary = run_sync(spec, row["branch"], rid)
+            kind, summary = run_sync(spec, _ref(row), rid)
             if kind == "hold":
                 held, _k, reason = _hold_next(conn, rid, row, prev_detail, summary)
                 return held or _fail_holds(conn, rid, row, reason, why=_SYNC_HOLDS_WHY, prefix=_SYNC_HOLDS_PREFIX)
             if kind == "conflict":
-                _mark(conn, rid, "failed", summary)
+                _mark(conn, rid, "failed", summary, _owes(conn, row, "sync_conflict", summary))
                 _log(conn, row["issue_id"], f'[머지 실패] {row["branch"]} — {summary[:400]}')
                 return _halt_and_repair(conn, rid, row, summary, "sync_conflict")
             sync_note = summary
@@ -4042,7 +4219,7 @@ def _process(rid, prev_detail=_UNSET):
         # 임시 워크트리에만 있으므로 run_gate 로 간다. CLI 가 없거나 깨졌으면 run_gate 가 `_LEDGER_OLD_SKIP` 을
         # 내고 옛 생략 갈래로 온다. 기록 저장소가 아니면 지금 그대로다.
         ledger = bool(spec.get("gate_ledger"))
-        merged_base = base_is_merged(repo_path, row["base"], row["branch"])
+        merged_base = base_is_merged(repo_path, row["base"], came or _ref(row))
         # **정지를 건 이슈의 행은 게이트를 건너뛰지 않는다**(이슈 #1527, 설계 6장) — 그 행의 머지 트리 초록이 정지를
         # 푸는 근거라, 브랜치가 base 를 담았다는 것만으로 건너뛰면 근거 없이 풀린다. 기록 재사용(같은 트리 초록)은
         # 근거로 친다. 허용 목록 생략(`allow:`)과 옛 규칙의 생략(`_LEDGER_OLD_SKIP`)은 안 친다 — 옛 생략을 막으려고
@@ -4062,7 +4239,7 @@ def _process(rid, prev_detail=_UNSET):
                   else "게이트 실행 중 — 트리 기록을 본다" if merged_base
                   else "게이트 실행 중 — base 가 움직였다")
             ok, summary, gated = _gate_result(
-                run_gate(spec, row["branch"], row["base"], rid, msg,
+                run_gate(spec, row["branch"], row["base"], rid, msg, **_pc_kw(row),
                          **({"merged_base": merged_base and not releases} if ledger else {}),
                          **({"riders": seat.riders} if seat is not None and seat.riders else {})))
             if ok and summary == _LEDGER_OLD_SKIP:
@@ -4075,7 +4252,7 @@ def _process(rid, prev_detail=_UNSET):
             gate_note = NO_GATE_NOTE
         if not gate_ran and spec.get("skip_check"):
             _mark(conn, rid, "running", "생략 점검 실행 중 — 브랜치가 base 를 담았다")
-            ok, summary, checked = run_skip_check(spec, row["branch"], rid)
+            ok, summary, checked = run_skip_check(spec, row["branch"], rid, **_pc_kw(row))
             if ok:
                 gate_note = summary
             else:
@@ -4119,7 +4296,7 @@ def _process(rid, prev_detail=_UNSET):
                         _set_bundle(conn, rid, pack=mergebundle.pack_text([rid]))      # 고쳐 다시 올려도 안 묶인다
                     if quick:
                         summary += NO_HALT_TAIL
-                _mark(conn, rid, "failed", summary)
+                _mark(conn, rid, "failed", summary, () if verdict == "contention" else _owes(conn, row, verdict, summary))
                 if verdict == "contention":
                     # **경합은 수리할 것이 없다**(이슈 #551) — index.lock·
                     # 더티 트리와의 순간 겹침이라 워크트리도 브랜치도 멀쩡
@@ -4185,39 +4362,55 @@ def _process(rid, prev_detail=_UNSET):
         staged_hold = _wait_index_clean(repo_path)
         if staged_hold:
             return _hold_plain(conn, rid, row, staged_hold, prev_detail)
+        # **올리기 직전에 원천 PC 에서 한 번 더 받는다**(이슈 #20676) — 받아 둔 ref 는 그 PC 가 끊긴 사이의 커밋을 모른다. 아래의 막이들은
+        # 여기서 받은 것을 본다. 못 받으면 올리지 않는다.
+        far_tips = {}
+        for m in chain if bundled else ({"rid": rid},):
+            rider = next((r for r in seat.riders if r.row["id"] == m["rid"]), None) if bundled else None
+            far_tips[m["rid"]], away, _gone = _pull(rider.row if rider else row)
+            if away and rider is None:
+                return _hold_far(conn, rid, row, away, prev_detail)
+            if away:                                   # 혼자 섰을 때와 같은 보류다 — 여기서 알려야 제 차례가 같은 까닭으로 읽고 잠자코 있어도 된다
+                _hold_far(conn, m["rid"], rider.row, away, rider.detail)
+                rider.detail = away
+                _put_back(conn, rid, prev_detail)
+                seat.again = True
+                return False, f'묶음을 올리지 않았다 — 큐 {m["rid"]}: {away}', "held"
         # **게이트 뒤 브랜치가 움직였으면 올리지 않는다**(이슈 #1137 독립 리뷰 Important 1) —
         # run_gate 는 게이트가 끝난 순간만 대조하고, 위 스테이지 대기가 그 뒤 최대 30초다.
         # 그사이 들어온 커밋은 M 에 없으니 올리고 「머지 완료」 로 적으면 그 커밋이 머지된
         # 줄로 기록된다. 보류해 다음 tick 이 새 끝으로 다시 게이트한다. 이 확인 뒤로는 브랜치
         # 이름이 아니라 게이트한 끝(sha)만 쓴다 — 목록·3-way 머지·타임아웃 판정 모두.
-        target = row["branch"]
+        target = _ref(row)
         if bundled:
             target = gated["branch"]                   # 움직였는지는 올리기 직전에 사슬을 통째로 본다
         elif gated is not None:
-            rc_b, tip_now, _e = _git(repo_path, "rev-parse", "--verify", "--quiet",
-                                     f'refs/heads/{row["branch"]}^{{commit}}')
-            if rc_b != 0 or tip_now != gated["branch"]:
+            if _moved(repo_path, row, gated["branch"], far_tips[rid]):
                 held, k, reason = _hold_next(conn, rid, row, prev_detail,
                                              f"보류: 게이트 뒤 {mergebundle.MOVED} — 다시 게이트한다")
                 return held or _fail_holds(conn, rid, row, reason)
             target = gated["branch"]
         elif checked is not None:
             # 생략 점검(이슈 #2285)도 같다 — 잰 끝 뒤에 들어온 커밋은 아무도 안 쟀다. 잰 sha 만 머지한다.
-            rc_b, tip_now, _e = _git(repo_path, "rev-parse", "--verify", "--quiet",
-                                     f'refs/heads/{row["branch"]}^{{commit}}')
-            if rc_b != 0 or tip_now != checked:
+            if _moved(repo_path, row, checked, far_tips[rid]):
                 held, k, reason = _hold_next(conn, rid, row, prev_detail,
                                              f"보류: 생략 점검 뒤 {mergebundle.MOVED} — 다시 점검한다")
                 return held or _fail_holds(conn, rid, row, reason)
             target = checked
+        elif came:
+            # 아무것도 안 잰 갈래도 처음 받은 끝만 올린다 — 「브랜치가 base 를 담았다」를 그 끝에서 봤다
+            if _moved(repo_path, row, came, far_tips[rid]):
+                held, k, reason = _hold_next(conn, rid, row, prev_detail, f"보류: 받아 온 뒤 {mergebundle.MOVED} — 다시 받는다")
+                return held or _fail_holds(conn, rid, row, reason)
+            target = came
         # 보류 경로는 **올릴 끝에서** 한 번 더 본다(이슈 #20114) — precheck 은 게이트 전이라 그 뒤 들어온 커밋을 못 봤고,
         # 덮인 산 파일은 git 에 없어 되살릴 수 없다.
         path_hold = hold_paths_reason(spec, row["base"], target)
         if path_hold:
             return _hold_plain(conn, rid, row, path_hold, prev_detail)
         # 3-way 머지가 sha 를 받아도 훅은 브랜치 이름을 읽어야 한다(아래 ff 와 같은 이유).
-        reflog = {"env_extra": {"GIT_REFLOG_ACTION": f'merge {row["branch"]}'}} \
-            if gated is not None or checked is not None else {}
+        reflog = {"env_extra": {"GIT_REFLOG_ACTION": f"merge {_hook_name(row)}"}} \
+            if gated is not None or checked is not None or came else {}
         # **커밋 목록은 머지 전에 걷는다**(이슈 #139) — 머지 뒤엔
         # `base..branch` 가 비어 아무것도 안 나온다. 박는 건 성사된 뒤다.
         exclude = {"exclude": spec["sync"]["ref"]} if spec.get("sync") else {}
@@ -4225,7 +4418,7 @@ def _process(rid, prev_detail=_UNSET):
         if bundled:
             # 태운 요청의 범위는 사슬에서 제 앞까지다 — 앞 요청이 담은 커밋을 두 번 적지 않는다
             pending = {rid: pending, **{m["rid"]: branch_commits(repo_path, m["base"], m["tip"], **exclude) for m in chain[1:]}}
-            stale = _bundle_moved(conn, rid, row, prev_detail, seat, chain, repo_path, "게이트 뒤")
+            stale = _bundle_moved(conn, rid, row, prev_detail, seat, chain, repo_path, "게이트 뒤", far_tips)
             if stale:
                 return stale
         # **게이트한 M 이 있으면 base 를 M 으로 fast-forward 한다**(이슈 #1137) — base 가
@@ -4242,6 +4435,10 @@ def _process(rid, prev_detail=_UNSET):
         # 눌러 담는다(모듈 상단 계약 주석) — 여기서 예외를 또 잡을 필요는
         # 없다. rc==124 로 타임아웃만 골라 구분된 메시지를 낸다(2026-08-20
         # 독립 리뷰 Minor: try/except 는 절대 발동하지 않는 죽은 코드였다).
+        # 이 뒤에 죽으면 올라갔는지를 이것으로 잰다(`_measure_git`). 아무것도 안 잰 이 PC 의 브랜치는 이름뿐이라 안 적는다
+        tips = {m["rid"]: m["tip"] for m in chain} if bundled else {rid: target} if target != _ref(row) else {}
+        if tips:
+            work.put({"tips": tips})
         how, fallback = "--no-ff", ""
         for attempt in range(2):
             if gated is not None and not fallback:
@@ -4267,7 +4464,7 @@ def _process(rid, prev_detail=_UNSET):
                 # 훅이 머지한 브랜치를 읽는 자리(EdgeSquare post-merge 의 슬롯 회수)가
                 # `GIT_REFLOG_ACTION` 이다 — 안 맞추면 「merge <M 의 sha>」 가 되어 브랜치를 잃는다.
                 # 묶음이면 훅이 거둘 브랜치가 여럿이다 — `WATCHDOG_MERGED_BRANCHES` 로도 빈칸으로 이어 준다(이슈 #20701).
-                names = " ".join(m["branch"] for m in chain) if bundled else row["branch"]
+                names = " ".join(map(_hook_name, chain)) if bundled else _hook_name(row)
                 rc, out, err = _git_merge_retrying_index_lock(
                     repo_path, "--ff-only", gated["merge"],
                     env_extra={"GIT_REFLOG_ACTION": f"merge {names}",
@@ -4293,7 +4490,7 @@ def _process(rid, prev_detail=_UNSET):
             kw = {"how_txt": how_txt, "tail": fb_tail + done_tail, "late": late, "release": release}
             if bundled:
                 return _finish_bundle(conn, row, spec, seat, chain, pending, **kw)
-            return _finish_merged(conn, row, spec, sha, pending=pending, tree=(sha, gated), **kw)
+            return _finish_merged(conn, row, spec, sha, pending=pending, tree=(sha, gated, target), **kw)
 
         def landed():
             """시한에 끊긴 머지가 성사됐나. 묶음은 사슬의 끝이 HEAD 에 들었나로 잰다 — 방금 만든 커밋이라 예전 머지와 헷갈리지 않고,
@@ -4345,7 +4542,7 @@ def _process(rid, prev_detail=_UNSET):
             detail = ("merge 타임아웃 — 커밋은 남지 않았다, abort 시도함: "
                       + (err or out)[:200])
             _git(repo_path, "merge", "--abort")
-            _mark(conn, rid, "failed", detail + fail_tail)
+            _mark(conn, rid, "failed", detail + fail_tail, _owes(conn, row, "conflict", detail))
             _log(conn, row["issue_id"],
                  f'[머지 실패] {row["branch"]} — {detail[:120]}{fail_tail}')
             launch_repair(row, "conflict", detail)
@@ -4371,7 +4568,7 @@ def _process(rid, prev_detail=_UNSET):
                 _notify(row, "머지 경합", _contention_notice(row, detail),
                         about="", gist="머지가 다른 git 작업과 겹쳤다 — 재시도하거나 재등록")
                 return False, detail, "contention"
-            _mark(conn, rid, "failed", detail)
+            _mark(conn, rid, "failed", detail, _owes(conn, row, "conflict", detail))
             _log(conn, row["issue_id"],
                  f'[머지 실패] {row["branch"]} — {detail[:120]}')
             launch_repair(row, "conflict", detail)
@@ -4388,12 +4585,12 @@ def _finish_merged(conn, row, spec, sha, *, how_txt, tail, pending, late=False, 
     기다리던 이슈 깨우기의 차례다.
 
     `late` 는 merge 명령이 시한에 끊겼는데 커밋은 남은 때다. `pending` 은 올리기 전에 걷은 `branch_commits` 의 결과, `tree` 는 대조할
-    `(올라간 끝의 sha, 게이트 기록)` 이고 없으면 대조하지 않는다(묶음). `release` 는 이 머지가 정지를 풀 초록이면 그
+    `(올라간 끝의 sha, 게이트 기록, 올린 브랜치의 끝)` 이고 없으면 대조하지 않는다(묶음). `release` 는 이 머지가 정지를 풀 초록이면 그
     게이트 요약이다(이슈 #1527)."""
     rid, repo_path = row["id"], spec["path"]
     if late:
         _mark(conn, rid, "merged", f"{sha} — merge 명령은 타임아웃했지만 커밋은 남았다"
-                                   "(post-merge 훅이 늦은 것으로 보인다)")
+                                   "(post-merge 훅이 늦은 것으로 보인다)", _owes(conn, row))
         _log(conn, row["issue_id"],
              f'{tracker.MERGED_LOG_HEAD} {row["branch"]} → {row["base"]} {how_txt} '
              f'({sha}) — merge 명령은 타임아웃했지만 커밋은 남았다. '
@@ -4401,7 +4598,7 @@ def _finish_merged(conn, row, spec, sha, *, how_txt, tail, pending, late=False, 
         _notify(row, "머지 완료(타임아웃)",
                 f"{sha} — 커밋은 남았다. 훅이 끝났는지 확인해라", kind="merge")
     else:
-        _mark(conn, rid, "merged", sha)
+        _mark(conn, rid, "merged", sha, _owes(conn, row))
         # push 는 저장소 축이다 — 이 줄이 "배치 규칙대로" 로 박혀 있으면
         # 머지 뒤 곧장 미는 저장소(이슈 #777)에서 거짓말이 된다.
         push_note = ("push 는 이 패스 끝에 자동(origin)"
@@ -4412,7 +4609,7 @@ def _finish_merged(conn, row, spec, sha, *, how_txt, tail, pending, late=False, 
     entries, err = pending
     _record_commits(conn, row, entries, repo_path, err)
     if tree is not None:
-        _tree_check(conn, row, tree[0], repo_path, tree[1])
+        _tree_check(conn, row, tree[0], repo_path, *tree[1:])
     if release is not None:
         _auto_release(conn, row, release)              # 정지를 건 이슈의 행이 초록으로 머지됐다(이슈 #1527)
     archive_after_merge(conn, row, sha)
@@ -4431,15 +4628,16 @@ def _set_bundle(conn, rid, **cols):
         print(f"[merge_worker] 묶음 칸을 못 적었다({rid}): {e}", file=sys.stderr, flush=True)
 
 
-def _bundle_moved(conn, rid, row, prev_detail, seat, chain, repo_path, when):
+def _bundle_moved(conn, rid, row, prev_detail, seat, chain, repo_path, when, far_tips=None):
     """잰 뒤로 사슬의 브랜치가 하나라도 움직였거나 태운 요청이 `running` 이 아니면(사람이 취소했다) 아무것도 안 올리는 `_process` 의 결과,
-    그대로면 None. 보류는 움직인 요청에만 센다. 나머지는 집기 전 글로 돌아가고, 앞장은 온 때를 지닌 채 바로 다시 선다."""
+    그대로면 None. 보류는 움직인 요청에만 센다. 나머지는 집기 전 글로 돌아가고, 앞장은 온 때를 지닌 채 바로 다시 선다. `far_tips` 는
+    요청마다 원천 PC 에서 방금 받은 끝이다(`_moved`)."""
     moved, gone = [], []
     for m in chain:
-        rc, tip, _e = _git(repo_path, "rev-parse", "--verify", "--quiet", f'refs/heads/{m["branch"]}^{{commit}}')
+        off = _moved(repo_path, m, m["tip"], (far_tips or {}).get(m["rid"], ""))
         if m["rid"] != rid and (tracker.merge_req(conn, m["rid"]) or {}).get("state") != "running":
             gone.append(m["rid"])
-        elif rc != 0 or tip != m["tip"]:
+        elif off:
             moved.append(m["rid"])
     if not moved and not gone:
         return None
@@ -4611,6 +4809,9 @@ def _halt_and_repair(conn, rid, row, summary, verdict):
 def _many_reds(conn, rid, row, reds):
     """수리 세션을 띄우는 대신 사람을 부른다. 로그 머리는 「자동 길이 띄우지 못하고 남긴 로그」 목록(`next_view.AUTO_MISS_HEADS`)에
     있는 것을 쓴다."""
+    if owner.worker():                      # 실패와 함께 적어 둔 수리를 거둔다(이슈 #20676)
+        with contextlib.suppress(sqlite3.Error):
+            mergehome.forgive(conn, "repair", rid)
     _log(conn, row["issue_id"],
          f'[머지 수리 미발사] {row["branch"]} (큐 {rid}) — 같은 이슈 {reds}회 연속 빨강, '
          "수리 세션을 더 띄우지 않는다 — 사람 판단 필요")
@@ -4671,7 +4872,11 @@ def _resume_waiters(conn, row, sha):
 
     성공 갈래의 **마지막**에 둔다 — 커밋 기록·트리 검사·워크트리 백업이
     끝난 뒤라야 깨어난 세션이 머지된 develop 을 본다. 재개 실패는 머지
-    실패가 아니다(머지는 이미 사실) — 삼키고 로그 한 줄로 남긴다."""
+    실패가 아니다(머지는 이미 사실) — 삼키고 로그 한 줄로 남긴다.
+    작업자(저장소의 집)에서는 머지됨과 함께 적어 둔 것(`_owes`)을 하라고 관제소를 찌른다(이슈 #20676)."""
+    if owner.worker():
+        mergehome.poke("resume", _repo_key(row))
+        return
     # 판 번호를 단 머지면 그 판에 끝남을 적는다(이슈 #1779) — 재개보다 먼저라야 깨어난 세션이 끝남이 적힌 장부를
     # 본다. 장부 쓰기 실패도 머지 실패가 아니다 — 로그 한 줄로 남기고 재개는 계속한다. 로그 줄의 판 번호는 칸 그대로
     # 미리 읽는다 — 판 장부 모듈의 import 가 깨졌을 때 핸들러가 같은 import 로 다시 터져 재개를 건너뛰지 않게.
@@ -4724,9 +4929,26 @@ def _row_pan(row):
     return pan_ledger.row_pan(row)
 
 
-def _mark(conn, rid, state, detail=""):
+def _owes(conn, row, verdict="", detail=""):
+    """작업자(저장소의 집)에서 끝난 요청의 뒷일 가운데 관제소가 할 것 — 끝 상태를 적는 그 트랜잭션에 함께 적는다. 뒤에 따로 적으면 사이에 망이
+    끊기거나 집이 꺼졌을 때 무엇을 빚졌는지 아는 것이 없다. `verdict` 가 있으면 진 요청의 수리이고 없으면 머지된 것이다."""
+    if not owner.worker():
+        return ()
+    repo, rid = _repo_key(row), row["id"]
+    if verdict:
+        return (mergehome.debt("repair", repo, rid, verdict=verdict, detail=detail),)
+    import batch  # 지연 import — 워커는 배치 골격을 평소 모른다
     try:
-        tracker.merge_req_mark(conn, rid, state, detail)
+        hooks = bool(batch.merge_hook_jobs(conn, repo))
+    except Exception:  # noqa: BLE001 — 모르면 적어 둔다. 없으면 관제소가 할 것이 없을 뿐이다
+        hooks = True
+    return tuple(mergehome.debt(what, repo, rid) for what in (("resume", "hooks") if hooks else ("resume",)))
+
+
+def _mark(conn, rid, state, detail="", owes=()):
+    """`owes` 는 함께 적을 뒷일이다(`_owes`)."""
+    try:
+        tracker.merge_req_mark(conn, rid, state, detail, owes)
     except sqlite3.Error:
         pass
     if state in ("merged", "failed"):
@@ -4747,8 +4969,8 @@ def _log(conn, iid, line):
         pass  # 머지는 이미 사실 — 로그 실패로 실패를 말하면 재실행을 부른다
 
 
-def branch_commits(repo_path, base, branch, exclude=""):
-    """`base..branch` 의 커밋들 → (entries, 실패 사유 or None).
+def branch_commits(repo_path, base, ref, exclude=""):
+    """`base..ref` 의 커밋들 → (entries, 실패 사유 or None).
 
     **머지 전에 걷어야 한다** — 머지가 끝나면 그 범위는 비어(브랜치가 base
     의 조상이 된다) 정확히 아무것도 안 나온다. 그래서 `process` 는 `git
@@ -4767,9 +4989,9 @@ def branch_commits(repo_path, base, branch, exclude=""):
 
     `exclude` 는 빼고 걷을 ref 다(이슈 #2420) — 포크가 원 저장소 충돌을 브랜치에서 풀어 오면 `base..branch` 에 밀린 원
     저장소 커밋이 모두 들어와, 남의 커밋이 이 이슈 것으로 박히거나 상한(200건)을 넘어 제 커밋까지 안 박힌다."""
-    rc, out, err = _git(repo_path, *commits.log_argv([f"{base}..{branch}", *([f"^{exclude}"] if exclude else [])]))
+    rc, out, err = _git(repo_path, *commits.log_argv([f"{base}..{ref}", *([f"^{exclude}"] if exclude else [])]))
     if rc != 0:
-        return [], (f"git log {base}..{branch} 실패(rc={rc}): "
+        return [], (f"git log {base}..{ref} 실패(rc={rc}): "
                     f"{err or out or '원인 불명'}")
     return commits.parse_log(out), None
 
@@ -4837,7 +5059,7 @@ def _save_commits(conn, row, entries, err, slug):
         return 0
 
 
-def _merge_landed(repo_path, branch):
+def _merge_landed(repo_path, ref):
     """타임아웃된 `git merge` 가 실제로 커밋을 남겼나.
 
     **`MERGE_HEAD` 는 보지 않는다 — 이 함수가 존재하는 바로 그 상황에서
@@ -4864,7 +5086,7 @@ def _merge_landed(repo_path, branch):
     rc1, second, _e1 = _git(repo_path, "rev-parse", "--verify", "--quiet",
                             "HEAD^2")
     rc2, tip, _e2 = _git(repo_path, "rev-parse", "--verify", "--quiet",
-                         branch + "^{commit}")
+                         ref + "^{commit}")
     return rc1 == 0 and rc2 == 0 and bool(second) and second == tip
 
 
@@ -4894,7 +5116,7 @@ def _autosync_only_count(repo_path, sha, since=None):
     return 0
 
 
-def _tree_check(conn, row, sha, repo_path, gated=None):
+def _tree_check(conn, row, sha, repo_path, gated=None, tip=""):
     """게이트 트리 == 머지 트리인지 대조한다. 다르면 로그로 남기고, 그
     경고를 **볼 사람**에게 보낸다.
 
@@ -4912,19 +5134,19 @@ def _tree_check(conn, row, sha, repo_path, gated=None):
     자식 로그도 없이 원 이슈에 한 줄만 남긴다(이슈 #992).
 
     git 으로 재는 몫(`_tree_facts`)과 DB 에 적는 몫(`_tree_record`)이 따로다."""
-    facts = _tree_facts(row, sha, repo_path, gated)
+    facts = _tree_facts(row, sha, repo_path, gated, tip)
     _tree_record(conn, row, facts)
 
 
-def _tree_facts(row, sha, repo_path, gated=None):
+def _tree_facts(row, sha, repo_path, gated=None, tip=""):
     """게이트 트리와 머지 트리를 잰다 → `{"sha", "differ", "autosync"}`. 같거나 못 재면 `differ` 가 거짓이다.
-    `autosync` 는 다를 때만 잰다(`_autosync_only_count`)."""
+    `autosync` 는 다를 때만 잰다(`_autosync_only_count`). 게이트 기록이 없으면 올린 끝 `tip` 과 견준다 — 이름은 그새 움직인다."""
     if gated:
         rc1, t1, _e = _git(repo_path, "rev-parse", f"{sha}^{{tree}}")
         rc2, t2, _e = _git(repo_path, "rev-parse", f'{gated["merge"]}^{{tree}}')
     else:
         rc1, t1, _e = _git(repo_path, "rev-parse", f'{row["base"]}^{{tree}}')
-        rc2, t2, _e = _git(repo_path, "rev-parse", f'{row["branch"]}^{{tree}}')
+        rc2, t2, _e = _git(repo_path, "rev-parse", f'{tip or _ref(row)}^{{tree}}')
     if not (rc1 == 0 and rc2 == 0 and t1 != t2):
         return {"sha": sha, "differ": False, "autosync": 0}
     return {"sha": sha, "differ": True,
@@ -5036,7 +5258,7 @@ def repair_display(row):
     return f'merge-{int(row["id"])}-{row["branch"]}'
 
 
-def repair_prompt(row, verdict, detail):
+def repair_prompt(row, verdict, detail, base_ref=""):
     """수리 세션에게 줄 지시문.
 
     **세션은 develop 을 만지지 않는다** — 워크트리에서 고쳐 관제소 `merge-request`
@@ -5048,8 +5270,12 @@ def repair_prompt(row, verdict, detail):
 
     **게이트 명령은 spec 에서 조립한다**(이슈 #170) — 여기에 `bin/esq-test`
     를 박아 두면 claude-home 세션에게 그 저장소엔 없는 명령을 시킨다. 세션은
-    없는 명령을 보고 "무엇을 돌려야 초록인가" 를 스스로 지어내게 된다."""
+    없는 명령을 보고 "무엇을 돌려야 초록인가" 를 스스로 지어내게 된다.
+
+    다른 PC 의 행이면 그 PC 에서 도는 세션의 글이다(이슈 #20676). `base_ref` 는 관제소가 거기 보내 둔 지금의 기준 브랜치이고 명령 자리는 그
+    PC 가 채운다."""
     spec = _spec(row)
+    bin_ = "{wd_bin}" if row.get("pc") else config.CLI_BIN
     gate = _gate_cmd(spec) or "그 저장소의 게이트"
     base = row["base"]
     # 판 번호를 단 머지면 다시 올리는 명령에도 단다(이슈 #1779) — 서버가 실패 행에서 물려받는 것이 그물이고 이것은
@@ -5066,10 +5292,18 @@ def repair_prompt(row, verdict, detail):
         f"마라 — 직접 머지하지 말고, {base} 를 체크아웃하거나 push 하지 "
         f'마라. 수리는 이 브랜치(`{row["branch"]}`)의 워크트리 안에서만 '
         # 저장소 안의 `bin/` 이 아니라 관제소 CLI 다 — EdgeSquare 엔 `bin/merge-request` 가 없다(이슈 #1456)
-        f"하고, 끝나면 `{config.CLI_BIN}/merge-request "
+        f"하고, 끝나면 `{bin_}/merge-request "
         f'{row["issue_id"]} {row["branch"]} --green "<무엇이 초록인지>"{pan_arg}` 로 '
         "큐에 다시 등록해라. 그러면 자동 워커가 게이트를 다시 돌리고 순서대로 "
         "민다 — 직접 머지하면 이 검증을 건너뛰게 된다.\n\n")
+    if base_ref and not row.get("pc"):
+        common += (f"**이 저장소의 머지는 다른 PC 에서 돈다.** 여기의 `{base}` 는 낡았을 수 있다. 관제소가 거기의 지금 `{base}` 를 `{base_ref}` 로 받아 "
+                   f"두었다 — 아래의 base 는 모두 그것이다. 합칠 때는 `git merge {base_ref}` 를 하고, 그 이름은 옮기거나 지우지 마라. "
+                   "실패 내용에 적힌 임시 폴더는 그 PC 에 있어 여기서는 안 열린다.\n\n")
+    elif base_ref:
+        common += (f'**이 세션은 `{row["pc"]}` 에서 돈다.** 여기의 `{base}` 는 낡았을 수 있다. 관제소가 지금의 `{base}` 를 `{base_ref}` 로 '
+                   f"보내 두었다 — 아래의 base 는 모두 그것이다. 합칠 때는 `git merge {base_ref}` 를 하고, 그 이름은 옮기거나 지우지 마라. "
+                   "실패 내용에 적힌 게이트 로그와 임시 폴더는 관제소 PC 에 있어 여기서는 안 열린다.\n\n")
     if spec and (spec.get("remote") or {}).get("client") == PCRUN_CLIENT:
         # **세션의 게이트 호출은 등록 PC 로 보내진다**(pc-run, #20228 판 6) — 15분 넘게 걸려 전경 Bash 시한(10분)에
         # 끊기면 PC 실행도 취소되고, 69 는 인프라 실패다. 그 뜻을 모르는 수리 세션은 69 를 빨강으로 읽고 없는 결함을
@@ -5079,7 +5313,7 @@ def repair_prompt(row, verdict, detail):
     if verdict == "conflict":
         # 풀기 전에 대기열을 먼저 본다(이슈 #1539) — 지금 base 에만 맞춰 풀고 줄 끝에 서면, 앞에 선 요청이 같은 줄을
         # 건드릴 때 그 요청이 착지한 뒤 또 진다(2026-11-06 큐 1272·1275·1280). 그 요청을 기다렸다 한 번만 푼다.
-        common += (f"먼저 `{config.CLI_BIN}/merge-request {row['issue_id']} {row['branch']} "
+        common += (f"먼저 `{bin_}/merge-request {row['issue_id']} {row['branch']} "
                    '--green "<같은 증적>" --check` 로 대기열 충돌을 예측해라. 다른 이슈의 앞선 대기 요청과 '
                    "충돌한다고 나오면 지금 풀지 말고 같은 명령을 `--wait` 로 불러 멈춰라 — 그 요청이 머지된 뒤 "
                    "다시 떠 한 번만 푼다(이 이슈가 닫혀 있었으면 `--wait` 가 다시 연다 — 멈출 때 닫지 마라). 그렇지 않으면 아래대로 "
@@ -5117,7 +5351,7 @@ def repair_prompt(row, verdict, detail):
         return common + (
             f"할 일: 이 저장소는 포크라 큐가 게이트 전에 원 저장소 `{ref}` 를 `{base}` 로 따라 받는데, 거기서 충돌했다. "
             "이 브랜치 탓이 아닐 수 있다. **이 실패로 이 저장소의 머지 큐가 정지했다.** 충돌은 이 브랜치에서 푼다 — "
-            f"워크트리에서 `git merge {base}` 로 base 를 먼저 합치고, `{fetch}` 뒤 `git merge {ref}` 를 해 충돌을 "
+            f"워크트리에서 `git merge {base_ref or base}` 로 base 를 먼저 합치고, `{fetch}` 뒤 `git merge {ref}` 를 해 충돌을 "
             f"해결하고 커밋해라(rebase 하지 마라). {test}재등록 직전에 `{fetch}` 를 한 번 더 해 `{ref}` 가 움직였으면 "
             f"다시 merge 해라 — 큐는 브랜치가 지금의 `{ref}` 를 담고 있을 때만 따라 받기를 건너뛰고 게이트로 간다. "
             "충돌 해결의 판단 근거를 이슈 로그에 한 줄 남겨라. ") + release
@@ -5182,13 +5416,122 @@ _REPAIR_TITLE = {
 # 결과 화면(`merge_queue.handle_repair`)이 이 꼬리로 둘을 가른다
 HELD_DRIVER_TAIL = "구동기가 돌아오면 tick 이 다시 띄운다"
 HELD_FAR_TAIL = "그 세션이 끝난 것을 알게 되면 tick 이 다시 띄운다"
+HELD_AWAY_TAIL = "그 PC 가 이어지면 tick 이 다시 띄운다"
 HELD_GONE_TAIL = "저절로는 안 뜬다 — 머지 큐에서 「수리 세션 띄우기」를 눌러라"          # 등록에서 지운 PC — 기다려도 알 길이 없다
+UNSTARTED_LIMIT = 3                     # 안 뜬 것으로 밝혀진 수리를 다시 띄우는 상한 — 넘으면 사람에게 넘긴다
 
 
 def _driver_alert(why, iid):
     """구동기의 거절로 못 띄운 수리를 알린다 — 관제소 전체에 하루 한 통(`issues.driver_alert`)."""
     import issues  # 지연 import — issues 는 무겁고 거절할 때만 쓴다
     issues.driver_alert(why, f"#{iid} 의 머지 수리")
+
+
+def _far_seat(row):
+    """다른 PC 의 요청을 고칠 자리(이슈 #20676) → `(워크트리, 거기서 보이는 지금 기준 브랜치의 이름, 못 찾은 까닭, 기다리면 되는 까닭인가)`.
+
+    워크트리는 그 PC 가 올린 목록에서 찾고 지금도 그 브랜치인지 그 PC 에 묻는다. 기준 브랜치는 `refs/pc/<이 PC>/heads/<base>` 로 보낸다 — 거기 펴진
+    기준 브랜치를 안 건드리면서 충돌을 풀 커밋이 그 PC 에 있게 한다."""
+    import gather
+    import wtread
+    pc, key, branch, base = row["pc"], _repo_key(row), row["branch"], row["base"]
+    try:
+        tree = next((t for t in wtread._list_of(pc).get(key, ()) if t["branch"] == branch), None)
+        if tree is None:
+            if _list_older(pc, row):
+                return "", "", f"{pc} 의 목록에 아직 그 워크트리가 없다", True
+            return "", "", f"{pc} 에 워크트리 없음", False
+        _head, data = farside.ask(pc, "probe", {"repos": {key: [[tree["path"], []]]}}, timeout=gather.ASK_SEC)
+        now = json.loads(data)[tree["path"]]
+        if now[1] != branch:
+            return "", "", f"{pc} 의 {tree['path']} 에 그 브랜치가 없다({now[5] or now[1] or 'detached'})", False
+        home = gather.home(key)
+        ref = f"refs/heads/{base}" if home in ("", pc) else f"refs/pc/{home}/heads/{base}"
+        if home != pc:
+            ref = next(iter(gather.push(key, pc, [ref], sec=PULL_SEC)))
+        return tree["path"], ref, "", False
+    except farside.Trouble as e:
+        return "", "", f"{pc}: {e.why}", isinstance(e, farside.Away) or e.code == "busy"       # 그 밖은 이어져도 안 풀린다
+    except (OSError, ValueError, LookupError, TypeError) as e:
+        return "", "", f"{pc} 의 워크트리를 못 읽었다({e.__class__.__name__})", True
+
+
+def _list_older(pc, row):
+    """그 PC 의 워크트리 목록이 요청보다 먼저 온 것인가 — 만든 지 몇 초 안의 워크트리는 아직 목록에 없다. 파일 시각은 관제소의 시계다. 요청의
+    시각은 초에서 끊겨 같은 초면 먼저 온 것으로 친다."""
+    import mirror
+    if not row.get("created"):
+        return False
+    came = os.stat(os.path.join(mirror.root(), pc, "trees.json")).st_mtime
+    return came < dt.datetime.fromisoformat(row["created"]).timestamp() + 1
+
+
+def _repair_place(row):
+    """`sessguard.clear_for_launch` 에 줄 수리의 자리 — 브랜치가 있는 PC 다."""
+    return {"pick": row["pc"]} if row.get("pc") else {"here": True}
+
+
+def _hold_repair(conn, row, title, why, tail):
+    """보류 줄 — 큐 번호와 판정을 박는다. 막은 것이 풀린 뒤 `sweep_held_repairs` 가 이 줄로 행과 판정을 되찾아 다시 띄운다(이슈 #959, 형식은
+    `_HELD_RE`)."""
+    _log(conn, row["issue_id"], f'[머지 수리 보류] {row["branch"]} (큐 {row["id"]} · {title}) — {why[:150]} — {tail}')
+
+
+def _put_off_repair(row, title, detail, why):
+    """그 PC 가 지금 못 받아 미룬 수리 — 보류 줄과 알림 한 통. 이어진 PC 가 발사를 거듭 못 받으면 훑을 때마다 여기 온다 — 훑기가 부른
+    것(`swept`)은 앞의 보류 줄이 있으면 조용하다. 워커의 새 실패와 사람의 누름은 알린다(「재시도」는 같은 큐 번호를 다시 쓴다)."""
+    told = False
+    try:
+        with contextlib.closing(tracker.connect()) as conn:
+            told = row.get("swept") and any((m := _HELD_RE.match(x["text"])) and int(m.group(1)) == row["id"] and x["text"].endswith(HELD_AWAY_TAIL)
+                       for x in tracker.logs(conn, row["issue_id"]))
+            _hold_repair(conn, row, title, why, HELD_AWAY_TAIL)
+    except Exception:  # noqa: BLE001 — 못 적었으면 저절로는 안 뜬다. 알림은 가야 한다
+        why, told = why + " — 보류를 못 적어 저절로는 안 뜬다", False
+    if told:
+        return
+    import repo_state       # 함수 안 — 조사 도우미만 쓴다
+    _notify(row, title, f"{detail[:90]} / 수리 세션 미발사 — {why[:90]}", about="",
+            gist=f'{title} — {repo_state.josa(row["pc"], "이", "가")} 지금 못 받아 수리 세션을 미뤘다')
+
+
+def _unstarted(conn, row, since):
+    """`repair_not_started` 가 이번 실패(가장 새 `[머지 실패]` 줄) 뒤에 건 보류의 수. None 이면 할 일이 없다 — 그 부탁(`since` 에 보냈다) 뒤에
+    사람에게 넘겼거나, 수리가 떴거나 재개됐다. 넘긴 뒤에 사람이 띄운 부탁이 안 뜨면 수를 돌려줘 사람에게 다시 알리게 한다."""
+    n = 0
+    for x in tracker.logs(conn, row["issue_id"]):
+        text = x["text"] or ""
+        if text.startswith(f'[머지 실패] {row["branch"]} '):
+            break
+        m = _RESUMED_RE.match(text)
+        if text.startswith(f'[머지 수리 넘김] {row["branch"]} (큐 {row["id"]})') and (not since or x["at"] >= since):
+            return None
+        if since and (text.startswith(f'[머지 수리 발사] {row["branch"]} ') and x["at"] >= since
+                      or m and int(m.group(1)) == row["id"] and x["at"] > since):       # 같은 초의 재개는 이 부탁을 보낸 그 재개다
+            return None
+        m = _HELD_RE.match(text)
+        n += bool(m and int(m.group(1)) == row["id"] and f'수리 세션이 {row["pc"]} 에 안 떴다' in text)
+    return n
+
+
+def repair_not_started(conn, rid, verdict, why, since=""):
+    """떴는지 모르던 수리가 안 뜬 것으로 밝혀졌다(`errand.settle`) — 보류 줄과 알림을 남겨 tick 이 다시 띄운다. 다시 띄운 것이 거절되면 여느 발사 실패처럼
+    사람에게 간다. 안 뜬 것이 `UNSTARTED_LIMIT` 번을 넘으면 보류 없이 사람에게 넘긴다. 두 번 불러도 한 번이고, 요청이 이미 `failed` 를 벗어났거나
+    그 부탁(`since`) 뒤에 사람이 띄웠으면 아무것도 안 한다."""
+    row = tracker.merge_req(conn, rid) if rid else None
+    if not row or row["state"] != "failed" or _held(conn, row):
+        return
+    n = _unstarted(conn, row, since)
+    if n is None:
+        return
+    title = _REPAIR_TITLE.get(verdict, f"머지 실패({verdict})")
+    why = f"수리 세션이 {row['pc']} 에 안 떴다" + (f"({' '.join(why.split())[:60]})" if why else "")
+    if n >= UNSTARTED_LIMIT:
+        _log(conn, row["issue_id"], f'[머지 수리 넘김] {row["branch"]} (큐 {row["id"]}) — {why[:150]}. {n}번 다시 띄웠다 — 더 안 띄운다')
+        _notify(row, title, f"{why} / {n}번 다시 띄웠다 — 직접 봐야 한다", about="", gist=f"{title} — 수리 세션이 거듭 안 떠서 직접 봐야 한다")
+        return
+    _hold_repair(conn, row, title, why, HELD_AWAY_TAIL)
+    _notify(row, title, f"{why} — {HELD_AWAY_TAIL}", about="", gist=f"{title} — 수리 세션이 안 떠서 다시 띄우려 기다린다")
 
 
 def launch_repair(row, verdict, detail):
@@ -5212,12 +5555,16 @@ def launch_repair(row, verdict, detail):
     쪽이 더 비싸다. 띄우면 `repair` 묶음 행을 남긴다 — 그 행이 있어야 다음 가드가 이
     세션을 산 세션으로 센다.
 
-    **브랜치가 있는 이 PC 에서 띄운다**(이슈 #20676) — 앞 회차가 다른 PC 에서 돌았어도 끝난 것이 확실하면 여기서 고친다. 거기서 돌거나 끝났는지
-    모르면 보류다(`clear_for_launch(here=)`).
+    **브랜치가 있는 PC 에서 띄운다**(이슈 #20676) — 이 PC 의 행이면 앞 회차가 다른 PC 에서 돌았어도 끝난 것이 확실하면 여기서 고친다. 거기서 돌거나
+    끝났는지 모르면 보류다(`clear_for_launch(here=)`). 다른 PC 의 행이면 거기의 워크트리를 찾아 지금의 기준 브랜치를 보낸 뒤(`_far_seat`) 가드를
+    묻고 그 PC 에 띄운다. 지금 안 닿으면 보류이고 이어진 tick 이 띄운다.
 
     **구동기의 거절(이슈 #20632)은 가드보다 앞에서 묻는다** — 가드가 쉬는 세션을 멈추므로 그 뒤에 거절을 받으면 세션만 잃는다.
     거절이면 산 세션 때와 같은 머리의 보류 줄을 남겨 구동기가 돌아온 tick 이 띄운다."""
     title = _REPAIR_TITLE.get(verdict, f"머지 실패({verdict})")
+    if owner.worker():                      # 집에서는 못 띄운다. 여기의 같은 이름 워크트리는 딴 브랜치일 수도 있다(이슈 #20676)
+        mergehome.poke("repair", _repo_key(row))        # 할 일은 실패와 함께 적혀 있다(`_owes`)
+        return
     # **그 브랜치의 워크트리에서 시작시킨다** — 프롬프트는 "이 브랜치의
     # 워크트리 안에서만 고쳐라" 라고 말하는데 정작 어디인지는 안 말한다.
     # `cwd` 를 안 주면 `dispatch.run_claude` 의 기본값이 `~` 라 세션이 홈에서
@@ -5228,11 +5575,21 @@ def launch_repair(row, verdict, detail):
     # 홈에서 권한 없이 도는 것이 된다. 워크트리가 사라진 상태는 어차피 사람
     # 손이 가야 하니 알림으로 넘긴다.
     spec = _spec(row)
-    wt = _worktree_for(spec["path"], row["branch"]) if spec else None
+    far_pc = row.get("pc") or ""            # 여기의 같은 이름은 다른 브랜치의 워크트리다(이슈 #20676)
+    base_ref, lack, later = "", "워크트리 없음", False
+    if far_pc and spec:
+        wt, base_ref, lack, later = _far_seat(row)
+    else:
+        wt = _worktree_for(spec["path"], row["branch"]) if spec else None
+        base_ref = mergehome.base_here(_repo_key(row))[0] if wt else ""
+    if not wt and later:
+        _put_off_repair(row, title, detail, lack)
+        return
     if not wt:
         _notify(row, title,
-                f'{detail[:120]} / 워크트리 없음 — 수리 세션 미발사, 직접 봐야 한다',
-                about="", gist=f"{title} — 워크트리가 없어 수리 세션을 못 띄웠다")
+                f'{detail[:120]} / {lack} — 수리 세션 미발사, 직접 봐야 한다',
+                about="", gist=f"{title} — {far_pc} 에서 고칠 자리를 못 잡아 수리 세션을 못 띄웠다" if far_pc
+                else f"{title} — 워크트리가 없어 수리 세션을 못 띄웠다")
         return
     # 한 이슈에 산 세션은 하나다(이슈 #841) — 발사 **앞**에서 묻는다. 연결을 여는 데서
     # 터지든 판정 중에 터지든 못 물었으면 띄우지 않는다(fail-closed). 이 함수는 어떤
@@ -5241,15 +5598,13 @@ def launch_repair(row, verdict, detail):
         conn = tracker.connect()
         try:
             refused = driver.refusal(conn, row["issue_id"])
-            cleared, reason = (False, refused) if refused else sessguard.clear_for_launch(conn, row["issue_id"], here=True)
+            cleared, reason = (False, refused) if refused else sessguard.clear_for_launch(
+                conn, row["issue_id"], **_repair_place(row))
             far = launchgate.is_far(reason)
             if not cleared:
-                # 큐 번호와 판정을 박는다 — 막은 것이 풀린 뒤 `sweep_held_repairs` 가
-                # 이 줄로 행과 판정을 되찾아 다시 띄운다(이슈 #959, 형식은 `_HELD_RE`).
                 tail = HELD_DRIVER_TAIL if refused else (HELD_FAR_TAIL if sessguard.waits(reason) else HELD_GONE_TAIL) if far \
                     else "산 세션이 끝나면 tick 이 다시 띄운다"
-                _log(conn, row["issue_id"],
-                     f'[머지 수리 보류] {row["branch"]} (큐 {row["id"]} · {title}) — {reason[:150]} — {tail}')
+                _hold_repair(conn, row, title, reason, tail)
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001 — 가드를 못 물었으면 띄우지 않는다
@@ -5269,15 +5624,24 @@ def launch_repair(row, verdict, detail):
         # 무인 발사 — 권한은 명시 bypass. 안 주면 auto 모드 분류기가
         # `bin/esq-test`·`git commit`·push 를 막아 수리 세션이 사람에게
         # 떠넘기고 끝난다(08-28 큐 91 실측, 이슈 #267).
-        _label, rc, out = dispatch.run_claude(
-            repair_prompt(row, verdict, detail), seq=row["id"],
+        res = dispatch.run_claude(
+            repair_prompt(row, verdict, detail, **({"base_ref": base_ref} if base_ref else {})), seq=row["id"],
             cwd=wt, display=repair_display(row), skip_perms=True,
-            issue_id=row["issue_id"])       # seq 가 머지 요청 번호라 이슈를 따로 싣는다 — 담당 문턱(판 C 3.9)
+            issue_id=row["issue_id"],       # seq 가 머지 요청 번호라 이슈를 따로 싣는다 — 담당 문턱(판 C 3.9)
+            **({"pc": far_pc, "tie": {"origin": "repair", "branch": row["branch"], "rid": row["id"], "verdict": verdict}} if far_pc else {}))
+        _label, rc, out = res
+    except errand.Unsure as e:              # 보냈는데 떴는지 모른다 — 다시 띄우면 둘이 된다. 정산(`errand.settle`)이 확인해 이슈에 붙인다
+        _notify(row, title, f"{detail[:90]} / 수리 세션이 {far_pc} 에 떴는지 모른다 — {e.reason[:60]}",
+                about="", gist=f"{title} — 수리 세션이 떴는지 {far_pc} 에 확인하는 중이다")
+        return
     except Exception as e:  # noqa: BLE001 — 발사 실패도 process 로 새면 안 된다
         _notify(row, title,
                 f'{detail[:120]} / 수리 세션 발사 실패'
                 f'({e.__class__.__name__}) — 직접 봐야 한다',
                 about="", gist=f"{title} — 수리 세션 발사에 실패했다")
+        return
+    if far_pc and isinstance(res, dispatch.PutOff):
+        _put_off_repair(row, title, detail, res.why or out)
         return
     if rc != 0:
         # CLI 가 낸 거절 사유를 싣는다(이슈 #755). 워크트리가 신뢰 폴더 밑이
@@ -5311,7 +5675,9 @@ def launch_repair(row, verdict, detail):
                 # `repair` 묶음 행 — 가드(`sessguard`)가 이 세션을 그 이슈의 산 세션으로
                 # 센다(이슈 #841). 같은 연결로 쓰고, 실패는 아래 바깥 except 가 받는다.
                 tracker.add_session(conn, row["issue_id"], _label, "", bg,
-                                    skip_perms=1, origin="repair", pc=sessguard.row_pc(bg=bg))
+                                    skip_perms=1, origin="repair", pc=far_pc or sessguard.row_pc(bg=bg))
+                import issues  # 지연 import — issues 는 무겁다
+                issues._await_seen(conn, row["issue_id"], far_pc, bg)
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001 — 뒷정리 실패도 process 로 새면 안 된다
@@ -5326,7 +5692,7 @@ def launch_repair(row, verdict, detail):
 
 def archive_after_merge(conn, row, sha, *, retry=False):
     """머지된 브랜치의 워크트리를 백업하고 정리한다. 결과 문자열을 돌려준다
-    (`removed`·`kept: <사유>`·`failed: <사유>`·`no-worktree`) — 머지 경로는
+    (`removed`·`kept: <사유>`·`failed: <사유>`·`no-worktree`, 다른 PC 의 것을 락 밖으로 미뤘으면 `later`) — 머지 경로는
     그 값으로 분기하지 않고, 재시도 스윕이 tick 보고에 싣는다.
 
     **그 이슈에 산 세션이 있으면 지우지 않는다**(이슈 #1779 판 2) — `kept: 산 세션`, 레지스트리를 못 읽으면
@@ -5392,11 +5758,21 @@ def archive_after_merge(conn, row, sha, *, retry=False):
                  f'[워크트리 백업 실패] {branch} — {_unknown_repo_reason(row)}')
             return "failed: 모르는 저장소"
         repo_path = spec["path"]
+        if owner.worker():                      # 받아 둔 남의 브랜치만 걷는다. 세션이 도는지는 관제소가 안다. 거기의 정리 스윕이 그 워크트리의 PC 에서 치운다(이슈 #20676)
+            if not _here(row):
+                mergehome.drop_landed(_repo_key(row), _ref(row, True), _merged_tip(_repo_key(row), repo_path, base, sha))
+            return "later"
+        if row.get("pc"):                       # 워크트리가 거기 있다. 여기의 같은 이름은 다른 브랜치다(이슈 #20676)
+            later = None if retry else _FAR_LATER.get()
+            if later is None:
+                return _tidy_far(conn, row["pc"], [(row, sha)], retry=retry)[0]
+            later.append((row, sha, _last_session(conn, issue_id)))
+            return "later"
         wt = _worktree_for(repo_path, branch)
         if wt is None:
             return "no-worktree"
         copy_sdd_ledgers(conn, row, wt, quiet=retry)  # 이슈 #1024 — 제거 전에. 안 던진다(재시도 스윕은 로그 없이)
-        rc, branch_sha, _e = _git(repo_path, "rev-parse", branch)
+        rc, branch_sha, _e = _git(repo_path, "rev-parse", _ref({**row, "branch": branch}))
         if retry:
             # 백업 재사용은 sha 로 찾는데 sha 는 커밋만 말한다 — 1차 백업 뒤
             # 얹힌 미커밋 작업은 그 백업에 없다. 더러우면 지우지 않는다(C1).
@@ -5417,33 +5793,15 @@ def archive_after_merge(conn, row, sha, *, retry=False):
                          "남긴다) — archive() 가 실패 시 자체 정리하지만 혹시 "
                          f"남았다면 {worktree_archive.ARCHIVE_DIR} 아래를 확인해라")
                 return f"failed: 백업 실패 — {e}"
-        # 그 이슈에 산 세션이 있으면 지우지 않는다(이슈 #1779 판 2, 사용자 승인 1779.4) — 인계하고 멈추려는
-        # 세션도 센다. 세션이 끝난 뒤는 지금의 정리 스윕(`sweep_leftover_worktrees`, retry=True)이 지운다.
-        try:
-            rows = sessguard.registry_rows()
-            live = sessguard.live_bound(conn, issue_id, rows)
-            # 못 실은 구동기의 세션은 등록부에 없다(이슈 #20632) — 「없다」가 아니라 「못 물어봤다」다
-            # 닿지 않는 PC 의 세션도 같다(이슈 #20676)
-            unseen = "" if live else (sessguard._broken_driver_hold(conn, issue_id, set())
-                                      or sessguard.lost_hold(conn, issue_id, rows))
-            if unseen:
-                raise sessguard.RegistryError(unseen)
-        except sessguard.RegistryError as e:
+        status, why = _session_hold(conn, issue_id)
+        if status:
             if not retry:
-                _log(conn, issue_id,
-                     f'[워크트리 보관] {branch} — 제거는 건너뛴다: 세션 확인 실패 — {str(e)[:150]}')
-            return "kept: 세션 확인 실패"
-        if live:
-            if not retry:
-                bgs = ", ".join(s["bg"] for s in live)
-                _log(conn, issue_id,
-                     f"[워크트리 보관] {branch} — 산 세션 {bgs} 이 이 이슈에서 일하는 중이라 "
-                     "제거를 미룬다(세션이 끝나면 정리 스윕이 지운다)")
-            return "kept: 산 세션"
+                _log(conn, issue_id, f"[워크트리 보관] {branch} — {why}")
+            return status
         # `slots` 는 spec 이 준다(이슈 #170) — dev 슬롯 개념이 없는 저장소
         # 에선 `running_slot` 이 `<repo>/bin/dev-ls` 부재로 상수 거절이 돼
         # 백업만 서고 제거는 영영 안 된다.
-        reason = worktree_archive.safe_to_remove(repo_path, wt, branch, base,
+        reason = worktree_archive.safe_to_remove(repo_path, wt, branch, _home_base(_repo_key(row), repo_path, base) or base,
                                                  slots=spec["slots"])
         if reason:
             if not retry:
@@ -5480,6 +5838,195 @@ def archive_after_merge(conn, row, sha, *, retry=False):
              f'({e.__class__.__name__}: {e}){where} — 워크트리를 직접 '
              "확인해라")
         return f"failed: {e.__class__.__name__}"
+
+
+# 저장소 락을 쥔 자리(`drain`, `merge_queue.run`)가 착지한 다른 PC 의 워크트리를 모아 두는 목록이다(이슈 #20676). 그 PC 가 느리면 정리에 몇 분이 걸려 락을
+# 놓은 뒤 `_tidy_later` 가 치운다. 그 앞에 죽으면 정리 스윕이 한다. None 이면 그 자리에서 치운다.
+_FAR_LATER = contextvars.ContextVar("far_tidy_later", default=None)
+
+
+def _tidy_later(later):
+    """모아 둔 `(행, 머지한 sha, 그때 이 이슈의 가장 새 세션 행)` 을 PC 마다 묶어 치운다. 락 밖에서 부른다. 던지지 않는다 — 머지는 이미 사실이다."""
+    if not later:
+        return
+    by_pc = {}
+    for x in later:
+        by_pc.setdefault(x[0]["pc"], []).append(x)
+    try:
+        with contextlib.closing(tracker.connect()) as conn:
+            for pc, xs in by_pc.items():
+                for i in range(0, len(xs), errand.TREES_MAX):
+                    part = xs[i:i + errand.TREES_MAX]
+                    try:
+                        _tidy_far(conn, pc, [(row, sha) for row, sha, _last in part], since=[last for _row, _sha, last in part])
+                    except Exception as e:  # noqa: BLE001 — 한 PC 의 탈이 다른 PC 의 몫을 막지 않는다
+                        for row, _sha, _last in part:
+                            _log(conn, row.get("issue_id"), f'[워크트리 정리 실패] {row.get("branch")} — {pc} 의 워크트리를 치우다 멈췄다'
+                                                            f"({e.__class__.__name__}: {e}). 정리 스윕이 다시 한다")
+    except Exception as e:  # noqa: BLE001 — 남은 것은 정리 스윕이 한다
+        print(f"[merge_worker] 다른 PC 의 워크트리를 못 치웠다: {e.__class__.__name__}: {e}", file=sys.stderr, flush=True)
+
+
+def _last_session(conn, issue_id):
+    return conn.execute("SELECT COALESCE(MAX(id), 0) FROM issue_session WHERE issue_id=?", (issue_id,)).fetchone()[0]
+
+
+def _just_woken(conn, issue_id, last):
+    """세션 행 `last` 뒤로 이 이슈에 세션이 떴거나 뜨는 중인가 → 까닭 또는 빈 글. 착지가 깨운 회차는 그 PC 의 등록부에 아직 없을 수 있다."""
+    going = "SELECT 1 FROM work WHERE issue_id=? AND kind IN ('launch','session') AND state IN ('leased','started','uncertain') LIMIT 1"
+    if _last_session(conn, issue_id) <= last and conn.execute(going, (issue_id,)).fetchone() is None:
+        return ""
+    return "이 이슈의 세션이 방금 떴거나 뜨는 중이다(끝나면 정리 스윕이 지운다)"
+
+
+def _session_hold(conn, issue_id):
+    """그 이슈에 산 세션이 있어 워크트리를 남겨야 하나 → `(상태, 로그에 적을 까닭)`, 없으면 빈 글 둘(이슈 #1779 판 2, 사용자 승인 1779.4). 인계하고
+    멈추려는 세션도 센다. 세션이 끝난 뒤는 정리 스윕(`sweep_leftover_worktrees`)이 지운다."""
+    try:
+        rows = sessguard.registry_rows()
+        live = sessguard.live_bound(conn, issue_id, rows)
+        # 못 실은 구동기의 세션은 등록부에 없다(이슈 #20632) — 「없다」가 아니라 「못 물어봤다」다
+        # 닿지 않는 PC 의 세션도 같다(이슈 #20676)
+        unseen = "" if live else (sessguard._broken_driver_hold(conn, issue_id, set())
+                                  or sessguard.lost_hold(conn, issue_id, rows))
+        if unseen:
+            raise sessguard.RegistryError(unseen)
+    except sessguard.RegistryError as e:
+        return "kept: 세션 확인 실패", f"제거는 건너뛴다: 세션 확인 실패 — {str(e)[:150]}"
+    if live:
+        return "kept: 산 세션", (f'산 세션 {", ".join(s["bg"] for s in live)} 이 이 이슈에서 일하는 중이라 '
+                              "제거를 미룬다(세션이 끝나면 정리 스윕이 지운다)")
+    return "", ""
+
+
+def _home_base(key, repo_path, base):
+    """집이 다른 PC 인 저장소를 관제소에서 볼 때 「기준 브랜치에 들었나」를 물을 ref, 그 밖에는 빈 글이다(이슈 #20676) — 부르는 쪽은 비면 제 기준
+    브랜치에 묻는다. 관제소의 기준 브랜치는 손댄 것이 있으면 못 따라와, 착지한 것을 끝내 「안 머지됐다」로 읽는다. 받아 둔 ref 는 뒤처질 수만
+    있어 덜 지우는 쪽으로 틀린다. 집을 못 읽었거나 받아 둔 것이 없어도 빈 글이다 — 없는 ref 를 대면 `safe_to_remove` 가 통과시킨다."""
+    if owner.worker():
+        return ""
+    import gather
+    try:
+        home = gather.home(key)
+        ref = gather._base_ref(gather.Repo(repo_path, base, home, True)) if home else ""
+    except farside.Trouble:
+        return ""
+    return ref if ref and _git(repo_path, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")[0] == 0 else ""
+
+
+def _merged_tip(key, repo_path, base, sha):
+    """머지 커밋 `sha` 가 들인 브랜치의 끝 — 둘째 부모다(이슈 #20676). 다른 PC 의 워크트리는 HEAD 가 이것 그대로일 때만 지운다. 조상인지만 보면
+    같은 이름으로 기준 브랜치에서 새로 판 것도 「머지됨」이다. 지금 기준 브랜치에 든 머지가 아니거나 못 읽으면 빈 글이다."""
+    if not re.fullmatch(r"[0-9a-f]{7,64}", sha or ""):
+        return ""
+    rc, tip, _e = _git(repo_path, "rev-parse", "--verify", "--quiet", f"{sha}^2^{{commit}}")
+    if rc or not tip or _git(repo_path, "merge-base", "--is-ancestor", sha, _home_base(key, repo_path, base) or f"refs/heads/{base}")[0]:
+        return ""
+    return tip
+
+
+def _far_trees(pc, name, trees):
+    """정리의 한 걸음을 그 PC 에 시킨다 → `([워크트리마다의 답] 또는 None, 못 들은 까닭, 했을 수도 있나)`. 다시 보내지 않는다."""
+    try:
+        got = errand.call(pc, name, {"trees": trees}).get("trees")
+    except errand.Refused as e:
+        return None, e.reason, False
+    except errand.Unsure as e:
+        return None, e.reason, True
+    if not isinstance(got, list) or len(got) != len(trees) or not all(isinstance(x, dict) for x in got):
+        return None, f"{pc} 의 답을 못 읽었다", True
+    return got, "", False
+
+
+def _tidy_far(conn, pc, items, *, retry=False, since=None):
+    """다른 PC 에 있는 머지된 워크트리들을 그 PC 에서 치운다(이슈 #20676) → `items`(`(행, 머지한 sha)`)마다 `archive_after_merge` 의 답.
+
+    두 걸음이다. `wt_keep` 이 원장을 읽고 백업한 뒤 HEAD 를 말하면, 여기서 원장을 적고 그 HEAD 가 머지한 끝인지와 산 세션이 없는지를 보고,
+    `wt_drop` 이 그 HEAD 그대로일 때만 지운다. 묶음 하나가 걸음마다 부탁 하나다. 안 닿거나 도중에 끊기면 그대로 두고 정리 스윕이 처음부터 다시 한다.
+    손댄 것은 관제소의 워크트리처럼 다룬다: 착지 바로 뒤면 백업이 그것을 모두 들었는지 그 PC 가 보고 지우고, 훑기(`retry`)는 남긴다. `since` 는 `items` 마다
+    착지할 때의 가장 새 세션 행이다(`_just_woken`)."""
+    out, asks = [""] * len(items), []
+
+    def done(i, status, why="", tag="워크트리 보관"):
+        out[i] = status
+        if why and not retry:
+            _log(conn, items[i][0].get("issue_id"), f'[{tag}] {items[i][0].get("branch")} — {why}')
+    for i, (row, sha) in enumerate(items):
+        spec = _spec(row)
+        if spec is None:
+            done(i, "failed: 모르는 저장소", _unknown_repo_reason(row), "워크트리 백업 실패")
+            continue
+        tip = _merged_tip(_repo_key(row), spec["path"], row["base"], sha)
+        held = retry and _session_hold(conn, row.get("issue_id"))[0]     # 훑기에서 못 지울 것을 알면 그 PC 가 백업을 늘리지 않는다
+        asks.append((i, spec, {"repo": _repo_key(row), "branch": row["branch"], "base": row["base"], "merged": sha if tip else "", "tip": tip,
+                               "issue": row.get("issue_id") or 0, **({"held": True} if held else {})}))
+    if not asks:
+        return out
+    got, why, _maybe = _far_trees(pc, "wt_keep", [a for _i, _s, a in asks])
+    if got is None:
+        for i, _spec_, _a in asks:
+            done(i, f"kept: {why}", f"{pc} 의 워크트리를 못 치웠다: {why}. 정리 스윕이 다시 한다")
+        return out
+    drops = []
+    for (i, spec, a), t in zip(asks, got):
+        row = items[i][0]
+        if t.get("gone"):
+            out[i] = "no-worktree"
+            continue
+        head, path, backup = (str(t.get(k) or "") for k in ("head", "path", "backup"))
+        if not (head and path and backup):
+            why = str(t.get("why") or "답을 못 읽었다")[:200]
+            done(i, f"kept: {why}", f"{pc} 의 워크트리를 못 치웠다: {why}")
+            continue
+        unwritten = _far_ledgers(conn, row, pc, path, t, quiet=retry)
+        when = f', {t["at"]} 에 뜬 것' if t.get("at") else ""       # 손댄 것이 있으면 그 뒤에 바뀐 것은 거기 없다
+        at = f"{pc} 의 {path}(백업은 {pc} 의 {backup}{when})"
+        if unwritten:                       # 지우면 원장이 백업에만 남는다. 훑기가 처음부터 다시 한다
+            done(i, f"kept: {unwritten}", f"{at} — {unwritten}. 지우지 않는다")
+        elif head != a["tip"]:
+            why = "머지한 끝을 못 읽었다" if not a["tip"] else f'HEAD 가 머지한 끝({a["tip"][:10]})이 아니다'
+            done(i, f"kept: {why}", f"{at} — {why}. 지우지 않는다")
+        elif t.get("dirty") and retry:
+            out[i] = f'kept: {t["dirty"]} — {at}'
+        elif since and (why := _just_woken(conn, row.get("issue_id"), since[i])):
+            done(i, "kept: 방금 뜬 세션", f"{at} — {why}")
+        elif (held := _session_hold(conn, row.get("issue_id")))[0]:
+            done(i, held[0], f"{at} — {held[1]}")
+        else:
+            drops.append((i, at, backup, {"repo": a["repo"], "branch": a["branch"], "path": path, "sha": a["tip"], "slots": bool(spec["slots"]),
+                                         "work": not retry, "left": t.get("left") or []}))
+    if not drops:
+        return out
+    got, why, maybe = _far_trees(pc, "wt_drop", [a for _i, _at, _b, a in drops])
+    for n, (i, at, backup, a) in enumerate(drops):
+        t = got[n] if got is not None else {"why": f"지웠는지 모른다({why})" if maybe else why}
+        if t.get("removed") is True:
+            out[i], issue_id = "removed", items[i][0].get("issue_id")
+            _log(conn, issue_id, f'[워크트리 정리] {a["branch"]} {"재시도로 제거" if retry else "백업 후 제거"} — '
+                                 f'복원은 {pc} 의 {os.path.join(backup, "RESTORE.md")}')
+            if t.get("procs"):
+                _log(conn, issue_id, f'[워크트리 프로세스] {a["branch"]} — {pc} 에서 {str(t["procs"])[:600]}')
+        elif t.get("gone"):
+            out[i] = "no-worktree"
+        else:
+            why_not = str(t.get("why") or "답을 못 읽었다")[:300]
+            done(i, f"kept: {why_not}", f"{at} — 제거는 건너뛴다: {why_not}")
+    return out
+
+
+def _far_ledgers(conn, row, pc, path, got, quiet):
+    """`copy_sdd_ledgers` 의 다른 PC 몫 — 거기서 읽어 온 원장을 적는다. 자리는 `<PC>:<경로>` 다. 두 PC 의 같은 경로는 다른 폴더다. 못 적었으면
+    까닭을 답한다."""
+    branch, issue_id = row["branch"], row.get("issue_id")
+    try:
+        for rel, text in got.get("ledgers") or ():
+            tracker.ledger_copy_add(conn, issue_id=issue_id, repo=row.get("repo", ""), branch=branch, wt_path=f"{pc}:{path}", file_path=rel, content=text)
+    except Exception as e:  # noqa: BLE001
+        return f"원장 사본을 DB 에 못 적었다({e.__class__.__name__}: {e})"
+    if got.get("left") and not quiet:
+        _log(conn, issue_id, f'[원장 사본 건너뜀] {branch} {", ".join(map(str, got["left"]))[:300]} — 크거나 못 읽어 DB 에 안 적었다. '
+                             f'{pc} 의 백업이 그대로 들지 못하면 워크트리를 남긴다')
+    return ""
 
 
 def _reap_worktree_procs(conn, issue_id, branch, wt):
@@ -5580,6 +6127,8 @@ def sweep_leftover_worktrees(conn, days=LEFTOVER_DAYS, limit=LEFTOVER_LIMIT):
     사람이 그 워크트리를 쓰는 중이다. 큐를 다시 타면 그때 `archive_after_merge` 가
     새로 돈다.
 
+    다른 PC 의 행은 그 PC 가 올린 목록에 아직 있는 것만 모아 PC 마다 한 번 묻는다(`_sweep_far`, 이슈 #20676).
+
     같은 (저장소, 브랜치)가 여러 행에 있으면(재등록) 최신 행 하나만 본다 —
     `merge_reqs` 가 id 내림차순이라 처음 만난 것이 최신이다.
 
@@ -5595,13 +6144,17 @@ def sweep_leftover_worktrees(conn, days=LEFTOVER_DAYS, limit=LEFTOVER_LIMIT):
     seen = set()
     listings = {}
     candidates = []
+    far = {}
     for row in tracker.merge_reqs(conn, state="merged"):
         if (row.get("updated") or "") < cutoff:
             continue
-        key = (_repo_key(row), row.get("branch"))
+        key = (_repo_key(row), row.get("branch"), row.get("pc") or "")
         if key in seen:
             continue
         seen.add(key)
+        if row.get("pc"):
+            far.setdefault(row["pc"], []).append(row)  # 그 워크트리는 다른 PC 에 있다
+            continue
         # 경로만 본다 — 탐침하지 않는다(행마다 git·DB 쓰기가 붙던 자리).
         spec = config.merge_repo(_repo_key(row))
         if spec is None:
@@ -5621,11 +6174,13 @@ def sweep_leftover_worktrees(conn, days=LEFTOVER_DAYS, limit=LEFTOVER_LIMIT):
         rc = 1
         if re.fullmatch(r"[0-9a-f]{7,40}", merged_sha):
             rc, _o, _e = _git(repo_path, "merge-base", "--is-ancestor",
-                              branch, merged_sha)
+                              _ref(row), merged_sha)
         if rc != 0:
             out["kept_unmerged"] += 1
             continue
         candidates.append(row)
+    for pc, rows in far.items():
+        _sweep_far(conn, pc, rows, limit, out)
     if not candidates:
         return out
     start = int(time.time() // 300) % len(candidates)
@@ -5638,18 +6193,53 @@ def sweep_leftover_worktrees(conn, days=LEFTOVER_DAYS, limit=LEFTOVER_LIMIT):
         # merged 행의 detail 은 sha 로 시작한다(타임아웃 갈래는 사유가 뒤에
         # 붙는다) — RESTORE.md 머리에 sha 만 실리게 첫 토큰만 넘긴다.
         merged_sha = ((row.get("detail") or "").split() or [""])[0]
-        status = archive_after_merge(conn, row, merged_sha, retry=True)
-        if status == "removed":
-            out["removed"] += 1
-        elif status.startswith("kept"):
-            out["kept"] += 1
-            out["reasons"].append(f"{branch}: {status[6:][:120]}")
-            if DIRTY_NOTE in status:
-                _note_dirty_leftover_once(conn, row, status[6:])
-        elif status.startswith("failed"):
-            out["failed"] += 1
-            out["reasons"].append(f"{branch}: {status[8:][:120]}")
+        _tally(conn, out, row, archive_after_merge(conn, row, merged_sha, retry=True), branch)
     return out
+
+
+def _tally(conn, out, row, status, name):
+    if status == "removed":
+        out["removed"] += 1
+    elif status.startswith("kept"):
+        out["kept"] += 1
+        out["reasons"].append(f"{name}: {status[6:][:120]}")
+        if DIRTY_NOTE in status:
+            _note_dirty_leftover_once(conn, row, status[6:])
+    elif status.startswith("failed"):
+        out["failed"] += 1
+        out["reasons"].append(f"{name}: {status[8:][:120]}")
+
+
+def _sweep_far(conn, pc, rows, limit, out):
+    """한 PC 의 잔존을 묶어 한 번 묻는다. 목록은 그 PC 가 올려 둔 것이라 남은 것이 없으면 아무것도 안 묻는다. 못 읽은 목록은 「없다」가 아니다."""
+    import wtread
+    try:
+        trees = wtread._list_of(pc)
+    except (OSError, ValueError) as e:
+        out["reasons"].append(f"{pc}: {wtread._why_no_list(pc, e)}"[:160])
+        return
+    todo = []
+    for row in rows:
+        spec, sha = config.merge_repo(_repo_key(row)), ((row.get("detail") or "").split() or [""])[0]
+        tree = next((t for t in trees.get(_repo_key(row), ()) if t["branch"] == row.get("branch") and not t["main"]), None)
+        if spec is None or tree is None:
+            continue
+        tip = _merged_tip(_repo_key(row), spec["path"], row["base"], sha)
+        if not tip or tree["head"] not in ("", tip):
+            out["kept_unmerged"] += 1
+        else:
+            todo.append((row, sha))
+    if not todo:
+        return
+    start = int(time.time() // 300) % len(todo)
+    todo = todo[start:] + todo[:start]
+    out["deferred"] += len(todo[limit:])
+    try:
+        got = _tidy_far(conn, pc, todo[:limit], retry=True)
+    except Exception as e:  # noqa: BLE001 — 한 PC 의 탈이 다른 PC 의 몫을 막지 않는다
+        got = [f"failed: {e.__class__.__name__}: {e}"] * len(todo[:limit])
+    for (row, _sha), status in zip(todo, got):
+        _tally(conn, out, row, status, f'{pc}:{row.get("branch")}')
 
 
 # `launch_repair` 의 보류 줄과 재집기의 재개 줄(이슈 #959). 큐 번호로 행에 잇는다 —
@@ -5718,7 +6308,7 @@ def held_sweeper(rows, days=HELD_REPAIR_DAYS, now=None):
     cutoff = ((now or dt.datetime.now()) - dt.timedelta(days=days)).isoformat(timespec="seconds")
 
     def lane(r):
-        return _repo_key(r), r.get("branch"), r.get("executor") or ""
+        return _repo_key(r), r.get("branch"), r.get("executor") or "", r.get("pc") or ""       # 다른 PC 의 같은 이름은 딴 브랜치다
     latest = {}
     for r in rows:
         latest[lane(r)] = max(latest.get(lane(r), 0), r["id"])
@@ -5766,7 +6356,8 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
             out["reasons"].append(f"{branch}: {why[:120]}")
             continue
         try:
-            cleared, reason = sessguard.clear_for_launch(conn, row["issue_id"], here=True)
+            _wt, _ref_there, reason, later = _far_seat(row) if row.get("pc") else ("", "", "", False)     # 안 닿는 동안 줄과 알림이 쌓이지 않게
+            cleared, reason = (False, reason) if later else sessguard.clear_for_launch(conn, row["issue_id"], **_repair_place(row))
         except Exception as e:  # noqa: BLE001 — 못 물었으면 띄우지 않는다
             cleared, reason = False, f"가드 확인 실패({e.__class__.__name__})"
         if not cleared:
@@ -5776,7 +6367,7 @@ def sweep_held_repairs(conn, days=HELD_REPAIR_DAYS, limit=HELD_REPAIR_LIMIT):
         _log(conn, row["issue_id"],
              f'[머지 수리 재개] {branch} (큐 {row["id"]}) — 보류하게 한 세션이 끝났다, '
              "수리 세션을 다시 띄운다(이슈 #959)")
-        launch_repair(row, verdict, row.get("detail") or "")
+        launch_repair(dict(row, swept=True) if row.get("pc") else row, verdict, row.get("detail") or "")
         out["relaunched"] += 1
     return out
 
@@ -5943,11 +6534,13 @@ def main(argv):
     가장 나쁜 실패 모드다."""
     global _ENTRY_STAMP
     _ENTRY_STAMP = (LOCK_DIR, deploy_stamp())          # 맨 먼저 — 견줄 기준은 진입 시점이다(`_pass_stamp`)
-    tick, drain_cli = "--tick" in argv, "--drain" in argv
+    tick, drain_cli, owed = "--tick" in argv, "--drain" in argv, "--owed" in argv
     has_repo, repo = _repo_arg(argv)
-    if not (tick or drain_cli) or (has_repo and not valid_repo_key(repo)):
-        print("usage: merge_worker.py --drain [--repo <저장소>] | --tick")
+    if not (tick or drain_cli or owed) or (has_repo and not valid_repo_key(repo)):
+        print("usage: merge_worker.py --drain [--repo <저장소>] | --tick | --owed")
         return 2
+    if owed:
+        owner.require("merge_worker --owed")
     if tick:
         # 5분 점검은 관제소 PC 만 돈다. `--drain` 은 막지 않는다 — 작업자 PC 가 DB 문으로 머지를 돌린다(이슈 #20676).
         owner.require("merge_worker --tick")
@@ -5958,6 +6551,9 @@ def main(argv):
         print(f"모르는 저장소다: {repo}\nusage: merge_worker.py --drain [--repo <저장소>] | --tick")
         return 2
     _preload()
+    if owed:
+        print(mergehome.pay())
+        return 0
     if tick:
         result = {}
         try:
@@ -5996,6 +6592,12 @@ def main(argv):
             result["stray_procs"] = sweep_stray_procs()
         except Exception as e:  # noqa: BLE001 — 새면 위 단계 보고까지 잃는다
             result["stray_proc_error"] = f"{e.__class__.__name__}: {e}"
+        # 작업자가 집인 저장소의 뒷일 가운데 못 찔러 남은 것(이슈 #20676) — 위 단계들과 독립이다.
+        try:
+            if mergehome._others():
+                result["owed"] = mergehome.pay()
+        except Exception as e:  # noqa: BLE001 — 새면 위 단계 보고까지 잃는다
+            result["owed_error"] = f"{e.__class__.__name__}: {e}"
         # 보류된 수리 재집기(이슈 #959) — 위 단계들과 독립이다.
         try:
             conn = tracker.connect()

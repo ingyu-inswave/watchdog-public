@@ -40,6 +40,10 @@ FROM_KEY = "notify.clear_from_id"     # 쓸기 시작점 — 이 id 뒤 행부�
 REPAIR_KEY = "notify.repair_stuck"
 REPAIR_HEAD = "repair_stuck:"
 
+# 집 때문에 선 머지 알림(`linepump._tell_away`, 이슈 #20676) — 지금 선 집의 표 `{집: {since, dedup, told}}` 와 그 dedup 의 머리
+AWAY_KEY = "notify.merge_away"
+AWAY_HEAD = "merge_away:"
+
 _DECISION_URL = re.compile(r"/(?:decisions\?d=|secret/)(\d+)\Z")     # 비밀값 카드의 알림은 값 넣는 화면으로 간다(`tracker.decision_path`)
 _MERGE_TITLE = re.compile(r"(.+?): #(\d+) (\S+)\Z")     # merge_worker `_notify` 꼴 `<라벨>: #<iid> <branch>`
 # 머지된 **뒤의** 실패(merge_worker `_deploy_after_drain`·`_push_after_drain`) — 머지 요청은 이미 merged 라 머지
@@ -192,13 +196,29 @@ def _session_blocked(conn, row, agents_state):
     return _issue_done(conn, row["issue_id"])
 
 
-def repairs_stuck(conn):
-    """지금 막힌 자동 수리·배치 세션의 표 `{열쇠: dedup}`. 아직 적은 적이 없거나 못 읽으면 None(모름)."""
+def _table(conn, key):
+    """설정에 든 JSON 사전. 아직 적은 적이 없거나 못 읽으면 None(모름)."""
     try:
-        got = json.loads(tracker.setting_get(conn, REPAIR_KEY, ""))
+        got = json.loads(tracker.setting_get(conn, key, ""))
     except ValueError:
         return None
     return got if isinstance(got, dict) else None
+
+
+def repairs_stuck(conn):
+    """지금 막힌 자동 수리·배치 세션의 표 `{열쇠: dedup}`, 모르면 None."""
+    return _table(conn, REPAIR_KEY)
+
+
+def away_homes(conn):
+    """지금 집 때문에 머지가 선 집의 표, 모르면 None."""
+    return _table(conn, AWAY_KEY)
+
+
+def _merge_moves(conn, row):
+    """그 집이 표에서 빠졌나 — 다시 움직였거나, 또 서서 새 알림이 맡는다."""
+    now = away_homes(conn)
+    return now is not None and row["dedup"] not in [v["dedup"] for v in now.values()]
 
 
 def _repair_stuck(conn, row):
@@ -356,6 +376,8 @@ def resolved(conn, row, now, agents_state, agents_at=None):
         return _session_blocked(conn, row, agents_state)
     if kind == "blocked" and (row["dedup"] or "").startswith(REPAIR_HEAD):
         return _repair_stuck(conn, row)
+    if kind == "blocked" and (row["dedup"] or "").startswith(AWAY_HEAD):
+        return _merge_moves(conn, row)
     if kind in ("merge_fail", "blocked"):
         return _merge(conn, row)
     if kind == "report_ask":

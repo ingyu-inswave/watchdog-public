@@ -1115,6 +1115,17 @@ def test_merge_running_shows_step_and_reads_bands_only_then(conn, monkeypatch):
     assert "pytest" in b.reply("ops")["pane"]["html"] and len(calls) == 2
 
 
+def test_merge_on_an_unreachable_home_says_unknown_not_running(conn, monkeypatch):
+    """집이 안 닿으면 돌던 머지가 아직 도는지 모른다 — 「도는 중」도 「쉼」도 아니다(이슈 #20676)."""
+    import pcmark
+    _req(conn, "running")
+    monkeypatch.setattr(pcmark, "lost_home", lambda repo: "w1 이 25초째 닿지 않는다 · 마지막 값")
+    got = board().reply("ops")
+    h, pane = got["line"]["merge"], got["pane"]["html"]
+    assert text(h) == "머지 모름" and "sb-run" not in h and "sb-calm" not in cls(h) and "w1 이 25초째" in h
+    assert "도는 중" not in h + pane and re.search(r"EdgeSquare 모름", text(pane))
+
+
 def _halt(conn, *keys):
     for k in keys:
         tracker.setting_set(conn, merge_worker.halt_key(k), f"{iso(hours=1)} · 큐 7 #3 b {merge_worker.GATE_HALT} — 빨강")

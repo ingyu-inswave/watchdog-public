@@ -777,10 +777,12 @@
     if (!info || !info.skip) return null;
     var bo = kinds(info.over, 'branch'), wo = kinds(info.over, 'worktree'), bp = kinds(info.pending, 'branch');
     var cap = bo.filter(function(o){ return o.reason === 'cap'; }).length, nob = bo.length - cap;
+    var ln = wo.filter(function(o){ return o.reason === 'link'; }), big = wo.length - ln.length;
     var parts = [];
     if (cap) parts.push('변경 파일 400개 넘음 ' + cap);
     if (nob) parts.push('develop 과 공통 조상 없음 ' + nob);
-    if (wo.length) parts.push('커밋 안 된 파일 400개 넘음 ' + wo.length);
+    if (big) parts.push('커밋 안 된 파일 400개 넘음 ' + big);
+    if (ln.length) parts.push('심링크 폴더 아래라 일부를 안 모음 ' + ln.length);
     if (info.pending.length) parts.push('아직 모으지 못함 ' + info.pending.length);
     var nb = bo.length + bp.length;
     return {title: nb ? '안 본 브랜치 ' + nb + '곳' : '안 본 워크트리 ' + info.skip + '곳', sub: parts.join(' · ')};
@@ -814,7 +816,8 @@
     kinds(info.over, 'worktree').forEach(function(w, j){
       var dir = w.dir || w.label;
       out.push({_skip: 'wt', key: 'skip:wt:' + j + ':' + dir, title: dir + ' 미커밋', dir: dir,
-                sub: '커밋 안 된 파일 ' + commas(w.changed) + '개 · 워크트리 화면에서 보기', tail: '',
+                sub: (w.reason === 'link' ? '관제소 PC 에서 심링크인 폴더 아래의 새 파일 ' + commas(w.changed) + '개는 안 모았다'
+                                          : '커밋 안 된 파일 ' + commas(w.changed) + '개') + ' · 워크트리 화면에서 보기', tail: '',
                 href: /*app*/'/live/' + encodeURIComponent(dir)});
     });
     return out;

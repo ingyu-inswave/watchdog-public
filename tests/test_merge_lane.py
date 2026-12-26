@@ -28,6 +28,8 @@ def test_hosts_of_names_by_role(monkeypatch):
     assert merge_lane.hosts_of("c")["laptop"] == ""
     monkeypatch.setattr(merge_lane.statusline_merge, "remote_host_names", lambda k: [])
     assert merge_lane.hosts_of("a")["short"] == "hp" and merge_lane.hosts_of("a")["fallback"] == ""
+    config.MERGE_REPOS["b"]["home"] = "w1"                       # 집이 다른 PC 면 거기서 돈다
+    assert merge_lane.hosts_of("b")["short"] == merge_lane.hosts_of("b")["long"] == "w1"
 
     def boom(k):
         raise OSError("x")

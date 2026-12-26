@@ -117,6 +117,7 @@ import jump  # noqa: E402
 import merge_band  # noqa: E402 — 머지 진행 띠 조각(이슈 #1328)
 import merge_queue  # noqa: E402
 import merge_gate_view  # noqa: E402 — 게이트 로그 보기(이슈 #1328 라운드 2)
+import mergehome  # noqa: E402 — 저장소의 집이 부르는 문(이슈 #20676)
 import notifications  # noqa: E402
 import todos  # noqa: E402
 import pan_ledger  # noqa: E402 — 판 장부 상태 바꾸기(이슈 #1779)
@@ -3349,6 +3350,9 @@ POST_ROUTES = routes.Registry([
     # 설정 폼 다섯(아래 `FORM_PATHS`), 값 GET(`pc_view.DATA_PATH`), 화면 GET(`pc_view.PATH`, Task 8).
     routes.Route("POST", "prefix", "/api/pcs/", "_post_api_pcs",
                  auth="header", body="form", resp="json", name="/api/pcs/<action>"),
+    # 저장소의 집(다른 PC 의 머지 워커)이 부른다(이슈 #20676) — 남의 브랜치를 받아 집으로 보낸다. 본문은 urlencode 폼, 응답 JSON
+    routes.Route("POST", "prefix", "/api/gather/", "_post_api_gather",
+                 auth="header", body="form", resp="json", name="/api/gather/<action>"),
     routes.Route("POST", "prefix", "/api/guard/", "_post_api_guard",
                  auth="header", body="none", resp="json",
                  name="/api/guard/relay"),
@@ -4195,36 +4199,42 @@ def _infra_host(headers):
 # `/offsite/<호스트:포트>`(code-server·미리보기 8100·터미널)는 첫 마디가 `http`·`https` 가 아니라 갈래가 섞이지 않는다.
 
 def offsite_port(path, query=""):
-    """`/offsite/<스킴>/<호스트:포트>/<나머지>` → (origin, sub) — sub 는 `<나머지>[?질의]`. 판정(`config.port_origin`) 밖·꼴이
-    틀리면 None."""
+    """`/offsite/<스킴>[@<PC>]/<호스트:포트>/<나머지>` → (origin, sub, pc) — sub 는 `<나머지>[?질의]`. 판정(`config.port_origin`) 밖·꼴이
+    틀리면 None. `pc` 는 그 `localhost` 를 쓴 작업자 PC 다(`textlinks.url_href`, `showproxy._Far`) — 질의에 실으면 그 서버의 질의와 섞인다. 그
+    PC 의 주소가 맞는지는 `offsite_route` 가 등록부로 본다."""
     if not path.startswith(config.OFFSITE_PATH):
         return None
     scheme, _s, rest = path[len(config.OFFSITE_PATH):].partition("/")
     hostport, _s, sub = rest.partition("/")
-    origin = config.port_origin(scheme, hostport)
+    scheme, at, pc = urllib.parse.unquote(scheme).partition("@")
+    if at and not pc:
+        return None
+    origin = showreg._origin(f"{scheme}://{hostport}") or None if pc else config.port_origin(scheme, hostport)
     if origin is None:
         return None
     sub = sub + (f"?{query}" if query else "")
     if any(ord(c) < 0x21 or ord(c) == 0x7F for c in sub):
         return None
-    return origin, sub
+    return origin, sub, pc
 
 
-def _offsite_port_page(path, query, origin, sub, why=""):
+def _offsite_port_page(path, query, origin, sub, why="", pc=""):
     """「이 머신 포트」 안내 화면 — 「열기」 폼(같은 주소로 POST)과 원래 주소 줄. `why`(등록 거절 까닭, 또는 등록된 행을 지금 못 여는
-    까닭)가 있으면 머리에 상자를 두고 단추는 남긴다. 그때는 바로 열기를 켠 기기도 튀지 않는다 — 원래 주소도 안 열린다."""
+    까닭)가 있으면 머리에 상자를 두고 단추는 남긴다. 그때는 바로 열기를 켠 기기도 튀지 않는다 — 원래 주소도 안 열린다. 작업자 PC 의 서버(`pc`)는 이 브라우저가
+    닿을 원래 주소가 없어 그 줄이 없다."""
     target = origin + "/" + sub if sub else origin
     port = origin.rsplit(":", 1)[1]
     alert = ui.alert("열 수 없다", why, "「열기」를 누르면 지금 이 포트를 쥔 서버로 다시 등록해 본다. "
                      "꺼졌으면 서버를 먼저 띄운다.") if why else ""
-    return _offsite_doc("관제소 PC 의 서버", (
+    where = f"작업자 PC {pcmark.label(pc)}" if pc else "관제소 PC"
+    return _offsite_doc(f"{'작업자' if pc else '관제소'} PC 의 서버", (
         f'{alert}'
-        f'<p>세션이 관제소 PC 에 띄운 서버(포트 {ui.esc(port)})입니다. 「열기」를 누르면 관제소 주소로 열립니다. 내 로그인으로만 열립니다.</p>'
+        f'<p>세션이 {where} 에 띄운 서버(포트 {ui.esc(port)})입니다. 「열기」를 누르면 관제소 주소로 열립니다. 내 로그인으로만 열립니다.</p>'
         f'<form method="post" action="{ui.addr(ui.esc(path + ("?" + query if query else "")))}" id="offsite-register">'
         f'{ui.hidden("token", auth.page_token())}'
         '<div class="btns"><button class="btn sm" type="submit">열기</button></div></form>'
-        '<p class="meta" style="margin-top:16px">사내 망이나 VPN 에서는 원래 주소로도 열립니다.</p>'
-        + _offsite_original(target)), "" if why else target)
+        + ("" if pc else '<p class="meta" style="margin-top:16px">사내 망이나 VPN 에서는 원래 주소로도 열립니다.</p>'
+           + _offsite_original(target))), "" if why or pc else target)
 
 
 def offsite_hop_wanted(headers):
@@ -4265,26 +4275,30 @@ def offsite_route(method, path, query, form, hop=False):
             return 404, _not_found(path), None
         code, body = offsite_page(path, query)
         return code, body, None
-    origin, sub = hit
+    origin, sub, pc = hit
     if method == "POST":
         if not auth.form_ok((form.get("token") or [""])[0]):
             return 403, _page("토큰 불일치"), None
         try:
             conn = tracker.connect()
             try:
+                if pc and not showreg.on_pc(conn, pc, origin):
+                    return 404, _not_found(path), None
                 row, _existing = showreg.register(conn, origin + "/" + sub, issue=None, title="", session="",
-                                                  now=tracker._now())
+                                                  now=tracker._now(), pc=pc)
             finally:
                 conn.close()
         except showreg.Refused as e:
-            return 200, _offsite_port_page(path, query, origin, sub, why=str(e)), None
+            return 200, _offsite_port_page(path, query, origin, sub, why=str(e), pc=pc), None
         except sqlite3.Error as e:
             return 500, _page(f"등록하지 못했다: {e}"), None
         return 302, "", f"/show/{row['key']}/{sub}"
     try:
         conn = tracker.connect()
         try:
-            row = showreg.find_target(conn, origin)
+            if pc and not showreg.on_pc(conn, pc, origin):
+                return 404, _not_found(path), None
+            row = showreg.find_target(conn, origin, pc)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -4292,8 +4306,8 @@ def offsite_route(method, path, query, form, hop=False):
     why = showreg.check_live(row) if row is not None else ""
     if row is not None and not why:
         show = f"/show/{row['key']}/{sub}"
-        return (200, _offsite_hop(origin + "/" + sub, show), None) if hop else (302, "", show)
-    return 200, _offsite_port_page(path, query, origin, sub, why=showroute.why_text(row, why) if why else ""), None
+        return (200, _offsite_hop(origin + "/" + sub, show), None) if hop and not pc else (302, "", show)
+    return 200, _offsite_port_page(path, query, origin, sub, why=showroute.why_text(row, why) if why else "", pc=pc), None
 
 
 def screen_response(path, query):
@@ -5026,13 +5040,14 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         return code
 
-    def _send_media_file(self, path, size, ctype, headers=(), *, fail_headers=()):
+    def _send_media_file(self, path, size, ctype, headers=(), *, fail_headers=(), opened=None):
         """디스크의 음성·영상 파일 — `_send_media` 와 같은 200·206·416 계약이지만 **요청 구간만** 읽는다(이슈 #2245 판 3,
         어긋난 자리 1): `seek` 한 뒤 `MEDIA_CHUNK` 씩 끊어 읽어 보낸다(49MB 영상을 요청마다 통째로 올리지 않는다). 상태
         코드를 돌려준다. 보내는 중 파일이 줄어 약속한 길이를 못 채우면 연결을 닫는다(받는 쪽이 짧은 본문을 알아채게).
         받는 쪽이 중간에 끊으면(브라우저는 `preload="metadata"` 뒤 `bytes=0-` 연결을 흔히 끊는다) 쓰기 쪽 OSError 는 정상
         종료다 — 연결을 닫고 조용히 끝낸다(`_stream_response` 와 같은 꼴). `_do_get` 의 500 갈래로 가면 이미 나간 상태줄 뒤에
-        500 을 덧쓰고 journal 에 traceback 이 남는다. `fail_headers` 는 416 에도 실을 머리다(`/show/` 의 격리 머리·CORS)."""
+        500 을 덧쓰고 journal 에 traceback 이 남는다. `fail_headers` 는 416 에도 실을 머리다(`/show/` 의 격리 머리·CORS).
+        `opened` 를 주면 `path` 대신 그것을 읽는다(다른 PC 의 파일, `fileview.FarFile`)."""
         rng = byte_range(self.headers.get("Range"), size)
         if rng == "unsatisfiable":
             self.send_response(416)
@@ -5045,7 +5060,7 @@ class Handler(BaseHTTPRequestHandler):
         start, end = (0, size - 1) if rng is None else rng
         code = 200 if rng is None else 206
         try:
-            f = open(path, "rb")
+            f = opened or open(path, "rb")
         except OSError:
             self._send(404, _page("없는 첨부 — 본문 파일이 사라졌다", active="/issues"))
             return 404
@@ -5926,16 +5941,17 @@ class Handler(BaseHTTPRequestHandler):
                 # 그대로 내므로 _send_plain(text/plain + nosniff). 없으면 404 평문 —
                 # 이 기능 전의 요청이거나 gatelog 가 최신 500장 밖으로 정리한 행이다.
                 rid, action = merge_queue.parse_merge_path(u.path)
+                short = merge_queue.log_short(rid) if action == "log" else ""      # 읽기 앞에 묻는다
                 text = gatelog.read(rid) if rid is not None and action == "log" else None
                 if text is None:
                     _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 404)
-                    self._send_plain(404, "게이트 로그가 없다 — 이 기능 전의 요청이거나 정리로 지워졌다")
+                    self._send_plain(404, merge_queue.log_absent(rid))
                     return
                 # 도는 동안은 지금까지 받은 부분이다(이슈 #1328 결정 20) — 표지 헤더를 단다. 끝난 뒤 내용은 그대로다.
                 extra = (((merge_queue.GATE_RUNNING_HEADER, "1"),)
                          if merge_queue.gate_running(rid) else ())
                 _log("GET", self.path, bool(self.headers.get("X-Watchdog-Token")), 200)
-                self._send_plain(200, text, extra)
+                self._send_plain(200, f"{text.rstrip()}\n[관제소] {short}\n" if short else text, extra)
                 return
             elif u.path == "/go":
                 # 번호로 바로 가기(이슈 #835) — 번호 해석은 jump.go 한 곳이다.
@@ -8228,7 +8244,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             code, obj = showreg.handle_api(u.path[len("/api/show/"):], form,
-                                           (self.headers.get("X-Watchdog-Session") or "").strip())
+                                           (self.headers.get("X-Watchdog-Session") or "").strip(),
+                                           self.headers.get(config.PC_HEADER) or "")
         except Exception as e:  # noqa: BLE001 — `/api/` 는 오류도 JSON 이다
             traceback.print_exc()
             code, obj = 500, {"error": f"처리하지 못했다: {e.__class__.__name__}"}
@@ -8243,6 +8260,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             code, obj = pcs.handle_api(u.path[len("/api/pcs/"):], form,
                                        (self.headers.get("X-Watchdog-Session") or "").strip(), now=time.time())
+        except Exception as e:  # noqa: BLE001 — `/api/` 는 오류도 JSON 이다
+            traceback.print_exc()
+            code, obj = 500, {"error": f"처리하지 못했다: {e.__class__.__name__}"}
+        _log("POST", self.path, True, code)
+        self._send_json(code, json.dumps(obj, ensure_ascii=False))
+
+    def _post_api_gather(self, u, length):
+        """POST /api/gather/<action> — 헤더 토큰은 표가 이미 쟀다(`_run_post_route`). 동작은 `mergehome.handle_api`."""
+        form = self._read_form(length, '{"error": "본문이 끊겼다"}')
+        if form is None:
+            return
+        try:
+            code, obj = mergehome.handle_api(u.path[len("/api/gather/"):], form, (self.headers.get(config.PC_HEADER) or "").strip())
         except Exception as e:  # noqa: BLE001 — `/api/` 는 오류도 JSON 이다
             traceback.print_exc()
             code, obj = 500, {"error": f"처리하지 못했다: {e.__class__.__name__}"}
@@ -9481,6 +9511,7 @@ class Handler(BaseHTTPRequestHandler):
         ui.bind_request_view(_view_read)     # do_GET 과 같다 — POST 가 그리는 화면도 같은 뿌리 값
         tracker.set_src(*self._req_src(), user=auth.acting_user())   # 사람 칸 — 콘솔은 비워 둔다(`acting_user`)
         tracker.set_src_mid(self._req_mid())    # 짝 기록(이슈 #20161 판 2) — 지우는 것은 아래 `clear_src`
+        tracker.set_src_pc(self.headers.get(config.PC_HEADER))
         mgr = _PREBUILD if _human_press(self.path, self.headers) else None     # 누른 뒤에는 미리 지은 옛 화면을 안 낸다(이슈 #20669)
         if mgr is not None:
             mgr.press_begin()

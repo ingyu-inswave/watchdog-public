@@ -14,6 +14,7 @@ import threading
 import time
 
 import heavyline
+import owner
 import pcrun
 import pcs
 
@@ -110,15 +111,23 @@ def take_blind(conn, rid, pc, *, now):
                         "CASE WHEN json_valid(line) THEN json_extract(line, '$.alone') END)", now, id=rid, pc=pc, old=now - pcrun.LINE_BLIND_S)
 
 
+def here(conn):
+    """이 머신의 등록 이름들. 등록부의 `local` 은 관제소 PC 라, 집이 작업자인 저장소의 워커(이슈 #20676)에게는 다리가 적어 준 제 이름이 이 머신이다."""
+    if owner.worker():
+        return {owner.pc_name()} - {""}
+    return {p["name"] for p in pcs.rows(conn) if p["ssh"] == "local"}
+
+
 def take_here(conn, rid):
     """`blind` 자리를 이 머신에서 도는 것으로 집는다 → `(이 머신의 등록 이름, 혼자 쥔 heavy.lock)`. 지금 여기서 무거운 시험이 돌거나 그새
-    보통 자리가 됐으면 None 이고 자리는 그대로다. 등록부에 이 머신이 없으면 이름은 빈 글이다(`pcs.line_rows` 가 이 머신으로 본다)."""
+    보통 자리가 됐으면 None 이고 자리는 그대로다. 등록부에 이 머신이 없으면 이름은 빈 글이다(`pcs.line_rows` 가 관제소 PC 로 본다 — 그래서 제 이름을
+    모르는 작업자 PC 는 안 집는다)."""
     lock = pcrun.heavy_slot(wait_s=0)
     if lock is None:
         return None
     try:
-        pc = min((p["name"] for p in pcs.rows(conn) if p["ssh"] == "local"), default="")
-        if take_blind(conn, rid, pc, now=time.time()):
+        pc = min(here(conn), default="")
+        if (pc or not owner.worker()) and take_blind(conn, rid, pc, now=time.time()):
             return pc, lock
     except BaseException:
         lock.close()

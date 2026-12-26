@@ -275,6 +275,12 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "real_systemd(why): 진짜 systemd-run 을 부르는 테스트(까닭 필수) — tests/unitguard.py")
 
 
+def pytest_collection_modifyitems(items):
+    """가상 PC 의 시험을 맨 앞에 세운다(이슈 #20676). 한 기계에 한 벌만 서는데 파일 이름으로는 맨 끝이라, 늦게 시작해 레인의 끝을 늘리고 일이
+    떨어진 워커들이 훔쳐 가 서로를 기다렸다. 앞이면 xdist 의 첫 워커가 처음부터 차례로 돈다."""
+    items.sort(key=lambda it: not it.path.name.startswith("test_vpc_"))
+
+
 # 안 닫은 DB 연결 거두기(이슈 #20552) — `sqlite3.Connection` 은 제 문장 캐시(`lru_cache`)와 서로 가리켜, `close()` 를 빠뜨리면 참조가 0 이
 # 돼도 순환 gc 가 늙은 세대까지 돌아야 파일이 닫힌다. 객체가 많이 쌓인 워커에서는 그 gc 가 수천 시험에 한 번이라, 워커 6 으로 도는 발행본 시험이
 # systemd 유닛의 소프트 한도 1024 에 닿아 뒤 시험이 줄줄이 `[Errno 24]` 로 졌다(한 워커 675 까지 실측). 셸은 한도가 높아 손으로 돌리면 안 진다.
@@ -602,6 +608,24 @@ def _fixed_shared_token(monkeypatch, _page_token_file):
 @pytest.fixture(autouse=True)
 def _isolate_tracker_db(tmp_path, monkeypatch):
     monkeypatch.setattr(tracker, "DB_PATH", str(tmp_path / "tracker-test.db"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_run_locks(tmp_path, monkeypatch):
+    """`run/gather`(받기)와 `run/bench`(Git 작업대)의 잠금 파일은 진짜 홈에 안 만든다(이슈 #20676) — 게이트가 도는 PC 에서 운영의 잠금과
+    같은 파일이 된다. 부탁을 보낸 적이 있다는 표시(`errand.used`)도 같다(이슈 #20739) — 시험 하나가 진짜 홈에 만들면 그 뒤로 운영과 다른
+    시험이 모두 「보낸 적 있다」로 읽는다. 제 뿌리를 둔 시험(`WATCHDOG_HOME`·`HOME`)은 그 자리 그대로다."""
+    import errand
+    import wdhome
+    real, live = wdhome.path, wdhome.root()
+    mine = ("run", "gather"), ("run", "bench"), ("run", errand._LOCK)
+
+    def path(*parts):
+        got = real(*parts)
+        if parts[:2] in mine and wdhome.root() == live:
+            return os.path.join(str(tmp_path), *parts)
+        return got
+    monkeypatch.setattr(wdhome, "path", path)
 
 
 @pytest.fixture(autouse=True)

@@ -22,6 +22,7 @@ import gatelog
 import gate_stages as gs
 import merge_band
 import merge_progress as mp
+import pcmark
 import tracker
 import ui
 
@@ -308,8 +309,13 @@ def pick_label(view):
     return f'{cur["name"]} · {cur["n"]}/{total} 단계'
 
 
-def end_html(view):
-    """끝난 뒤 도구 줄 오른쪽 — 「머지됨 HH:MM · 판정 줄로」(결정 23). 판정 줄이 없는 실패는 실패 단계로 간다."""
+def end_html(view, short=""):
+    """끝난 뒤 도구 줄 오른쪽 — 「머지됨 HH:MM · 판정 줄로」(결정 23). 판정 줄이 없는 실패는 실패 단계로 간다. `short` 는 로그의 뒤가 빠졌을 수
+    있다는 말이다(`gatelog.standing`)."""
+    return _end(view) + (f" · {ui.esc(short)}" if short else "")
+
+
+def _end(view):
     b = view["band"]
     hm = b.get("finished_hm") or ""
     if view["state"] == "merged":
@@ -342,16 +348,19 @@ def poll(conn, rid, *, start=0, sig=None, layout=None, live=False, now=None, tex
     읽는 차례가 뜻이다: 상태 → 로그 파일 → 진행 모델. 단계 경계 사건은 워커가 그 줄을 쓴 **뒤에** 적으므로, 파일을 먼저
     읽으면 받은 줄의 경계는 대개 이미 적혀 있다. 그래도 늦게 적힌 경계가 이미 보낸 바이트 안에 서면 다음 받기의 `sig` 가
     달라져 처음부터 다시 준다. 끝났는지(`final`)는 파일을 읽기 **전** 상태와 모델 상태가 둘 다 끝일 때만 참이다 — 끝으로
-    바뀌는 사이에 읽은 파일은 정본이 아닐 수 있다."""
+    바뀌는 사이에 읽은 파일은 정본이 아닐 수 있다. 작업자가 돈 게이트의 로그는 상태보다 늦게 오므로 그 끝까지 와야 끝이다(이슈 #20676) —
+    그 전에는 `wait` 가 무엇을 기다리는지 말하고 화면은 계속 묻는다."""
     row = tracker.merge_req(conn, rid)
     if row is None:
         return None
     final0 = row["state"] not in LIVE
+    whole, note = gatelog.standing(rid, row.get("gate_log") or "", mp._sec(mp._dt(row["updated"]), mp._now(now))) if final0 \
+        else (True, gatelog.blocked(row.get("gate_log") or ""))
     data = read_log(rid)
     view = mp.gate_view(conn, rid, now)
     if view is None:
         return None
-    final = final0 and view["state"] not in LIVE
+    final = final0 and whole and view["state"] not in LIVE
     bounds = _bounds(view)
     lay = _layout(view)
     rebuild = (bool(live) and final) or (layout is not None and layout != lay) \
@@ -363,6 +372,7 @@ def poll(conn, rid, *, start=0, sig=None, layout=None, live=False, now=None, tex
                    "open": _default_open(kind, s, view)}
              for key, kind, s in _blocks(view)}
     b = view["band"]
+    lost = "" if final else pcmark.lost_home(view["repo"])          # 집이 안 닿는다(이슈 #20676) — 아직 도는지 모른다
     merge_band.attach_spot(conn, [b], merge_band.line_reader(conn, now))   # 시험 줄에서 기다리면 머리 띠는 줄의 말(이슈 #2669)
     if texts_out is not None:
         for p in chunk["parts"]:
@@ -372,7 +382,7 @@ def poll(conn, rid, *, start=0, sig=None, layout=None, live=False, now=None, tex
         "state": view["state"], "word": view["word"], "kind": b.get("kind") or "",
         "live": not final, "running": view["running"], "final": final,
         "remote_batch": view["remote_batch"], "no_stage_split": not split(view),
-        "band_html": merge_band.band_html(b, place=BAND_PLACE),
+        "band_html": ui.stale_chip(lost, "아직 도는지 모른다. 이어지면 저절로 이어 받는다") if lost else merge_band.band_html(b, place=BAND_PLACE),
         "stages": [_stage_json(s) for s in view["stages"]], "lanes": [_stage_json(s) for s in view["lanes"]],
         "idx": b.get("idx"), "total": b.get("total"),
         "verdict": view["verdict"], "has_log": view["has_log"],
@@ -382,7 +392,8 @@ def poll(conn, rid, *, start=0, sig=None, layout=None, live=False, now=None, tex
         "more": chunk["end"] < chunk["limit"], "missing": chunk["missing"],
         "sig": _sig(bounds, chunk["end"]), "lines": lines, "heads": heads,
         "index_html": _index_rows(view, lines), "pick": pick_label(view),
-        "end_html": end_html(view) if final else None,
+        "end_html": end_html(view, note) if final else None,
+        "wait": "" if final else note,
         "now_epoch": b.get("now_epoch"), "poll_sec": POLL_SEC,
         "_view": view,
     }
@@ -423,12 +434,14 @@ def render_page(conn, rid, now=None):
     back = (f'<p class="gl-back"><a href="{ui.base()}/issues/{iid}">{ui.icon("arrow_back")} #{iid} 으로</a>'
             + (f' · {ui.esc(out["repo"])}' if out["repo"] else "")
             + f' · 브랜치 <code>{ui.esc(out["branch"])}</code>'
-            f' · <a href="{ui.base()}/merge/{int(rid)}/log">{ui.icon("description")} 원문 텍스트</a></p>')
+            + (f' · {pcmark.label(home)} 에서 돈다' if live and (home := (config.MERGE_REPOS.get(out["repo"]) or {}).get("home")) else "")
+            + f' · <a href="{ui.base()}/merge/{int(rid)}/log">{ui.icon("description")} 원문 텍스트</a></p>')
     sw = ('<label class="gl-sw" data-gl-swl><input type="checkbox" role="switch" checked data-gl-follow>'
           ' 새 줄 따라가기</label>') if follow else ""
     endw = (f'<span class="gl-endw" data-gl-endw>{out["end_html"]}</span>' if out["end_html"]
             else '<span class="gl-endw" data-gl-endw hidden></span>')
-    tail = (f'<div class="gl-tail" data-gl-tail>마지막으로 받은 시각 <span class="num" data-gl-seen></span> · '
+    tail = (f'<div class="gl-tail" data-gl-tail><span data-gl-wait>{ui.esc(out["wait"] and out["wait"] + " · ")}</span>'
+            f'마지막으로 받은 시각 <span class="num" data-gl-seen></span> · '
             f'{POLL_SEC}초마다 이어 받는다</div>') if live else ""
     fab = '<button class="btn gl-fab" type="button" data-gl-fab hidden>맨 아래로</button>' if follow else ""
     idx = out["index_html"]

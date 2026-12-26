@@ -180,6 +180,45 @@ def resolve_under(root, parts, *, folder=False):
     return 200, real
 
 
+class FarFile:
+    """다른 PC 의 파일을 연 파일처럼 읽는다 — 창구에 `CHUNK` 씩 묻는다. `ask(at, size)` 는 `farside.ask` 의 답이고, `head`·`first` 는 이미 받은
+    첫 답(크기와 때, 0 부터의 바이트)이다. 읽는 사이 그 파일이 바뀌었거나 창구가 끊기면 거기서 끝난다 — 받는 쪽은 짧은 본문으로 안다."""
+    CHUNK = 4 << 20
+
+    def __init__(self, ask, head, first=b""):
+        self._ask, self._seen = ask, (head["size"], head["mtime"])
+        self.size, self._at, self._from, self._buf = head["size"], 0, 0, first
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        self._buf = b""
+
+    def seek(self, at):
+        self._at = at
+
+    def read(self, n):
+        import farside
+        i = self._at - self._from
+        if not 0 <= i < len(self._buf):
+            if self._at >= self.size:
+                return b""
+            try:
+                head, data = self._ask(self._at, min(self.CHUNK, self.size - self._at))
+            except farside.Trouble:
+                return b""
+            if head.get("kind") != "file" or (head["size"], head["mtime"]) != self._seen:
+                return b""
+            self._from, self._buf, i = self._at, data, 0
+        out = self._buf[i:i + n]
+        self._at += len(out)
+        return out
+
+
 def _ext(path):
     base = os.path.basename(path)
     return base.rsplit(".", 1)[-1].lower() if "." in base else ""
@@ -201,14 +240,23 @@ def _text(head, size):
         return None
 
 
-def _viewer(place, parts, text):
+def _viewer(place, parts, text, pc=""):
     name = parts[-1]
     lines, mode = codeview.code_lines(name, text)
     dl = PREFIX + urllib.parse.quote(place) + "/" + "/".join(urllib.parse.quote(p) for p in parts) + "?dl=1"
-    head = (f'<div class="card"><div class="card-head"><b>{ui.esc(name)}</b>'
+    if pc:
+        dl += "&pc=" + urllib.parse.quote(pc)
+    head = (f'<div class="card"><div class="card-head"><b>{ui.esc(name)}</b>{_pc_label(pc)}'
             f' <span class="meta">{ui.esc(place)}/{ui.esc("/".join(parts))}</span>'
             f' <a class="meta" href="{ui.esc(ui.url(dl))}">내려받기</a></div></div>')
     return ui.page(name, head + codeview._code_block(lines, mode), active="/search")
+
+
+def _pc_label(pc):
+    if not pc:
+        return ""
+    import pcmark               # 함수 안 — 작업자의 창구도 이 모듈을 싣는다
+    return " " + pcmark.label(pc)
 
 
 def open_regular(real):
@@ -244,16 +292,18 @@ def copy_exact(src, dst, size, chunk=CHUNK):
 
 
 def handle(raw_path, q=None):
-    """GET 한 건 → `Resp`. 내려받기·inline 이면 `stream` 에 연 파일이 들어 있다(부르는 쪽이 닫는다)."""
+    """GET 한 건 → `Resp`. 내려받기·inline 이면 `stream` 에 연 파일이 들어 있다(부르는 쪽이 닫는다). `?pc=` 가 있으면 그 PC 의 파일이고, 이
+    PC 의 같은 자리는 보지 않는다."""
     q = q or {}
     try:
         place, parts = split(raw_path)
     except UnicodeDecodeError:
         return Resp(404, _gone("주소를 읽지 못했다"))
+    if pc := (q.get("pc") or [""])[0]:
+        return _handle_far(pc, place, parts, q)
     code, real = resolve(place, parts)
     if code == 403:
-        return Resp(403, ui.page("파일", ui.alert("열 수 없다", "허용 자리 밖을 가리킨다.",
-                                                 "주소의 `..`·링크를 빼고 다시 열어라."), active="/search"))
+        return Resp(403, _outside())
     if code != 200:
         return Resp(404, _gone("그 자리에 그 파일이 없다"))
     got = open_regular(real)
@@ -261,22 +311,64 @@ def handle(raw_path, q=None):
         return Resp(404, _gone("파일을 열지 못했다(사라졌거나 정규 파일이 아니다)"))
     f, st = got
     try:
-        want_dl = (q.get("dl") or [""])[0] == "1"
-        if not want_dl and st.st_size <= TEXT_MAX_BYTES:
-            head = f.read(TEXT_MAX_BYTES + 1)
-            text = _text(head, len(head))
-            if text is not None:
-                f.close()
-                return Resp(200, _viewer(place, parts, text))
-            f.seek(0)
-        ctype = None if want_dl else INLINE_TYPES.get(_ext(real))
-        disp = _disposition("inline" if ctype else "attachment", parts[-1])
-        headers = (("Content-Type", ctype or "application/octet-stream"),
-                   ("Content-Disposition", disp)) + RAW_HEADERS
-        return Resp(200, headers=headers, stream=f, size=st.st_size)
+        return _opened(place, parts, f, st.st_size, q)
     except BaseException:
         f.close()
         raise
+
+
+def _opened(place, parts, f, size, q, pc=""):
+    """연 파일 → 글이면 뷰어, 아니면 그 파일을 실은 `Resp`."""
+    want_dl = (q.get("dl") or [""])[0] == "1"
+    if not want_dl and size <= TEXT_MAX_BYTES:
+        head = f.read(TEXT_MAX_BYTES + 1)
+        text = _text(head, len(head))
+        if text is not None:
+            f.close()
+            return Resp(200, _viewer(place, parts, text, pc))
+        f.seek(0)
+    ctype = None if want_dl else INLINE_TYPES.get(_ext(parts[-1]))
+    disp = _disposition("inline" if ctype else "attachment", parts[-1])
+    headers = (("Content-Type", ctype or "application/octet-stream"),
+               ("Content-Disposition", disp)) + RAW_HEADERS
+    return Resp(200, headers=headers, stream=f, size=size)
+
+
+FAR_SEC = 20                    # 다른 PC 의 바이트 한 번(많아야 16MiB)을 기다리는 시간 — 다리가 끊겼으면 곧바로 안다
+
+
+def _handle_far(pc, place, parts, q):
+    """작업자 PC 의 자리에서 읽는다. 막이는 그 PC 가 제 설정으로 지난다(`showhost.do_place`). 등록된 작업자의 이름이 아니면 거절이다."""
+    import farside
+    import showreg
+    import tracker
+    conn = tracker.connect_ro()
+    try:
+        known = showreg.worker_pc(conn, pc)
+    finally:
+        conn.close()
+    if not known:
+        return Resp(404, _gone("등록된 작업자 PC 의 이름이 아니다"))
+
+    def ask(at, size):
+        return farside.ask(pc, "place", {"place": place, "file": "/".join(parts), "at": at, "size": size}, timeout=FAR_SEC)
+    try:
+        head, first = ask(0, TEXT_MAX_BYTES + 1)
+    except farside.Gone as e:
+        return Resp(404, _gone(f"{pc}: {e.why}"))
+    except farside.Failed as e:
+        return Resp(403, _outside()) if e.code == "refused" else Resp(502, _unread(f"{pc} 에서 읽지 못했다", e.why))
+    except farside.Away as e:
+        return Resp(502, _unread(f"{pc} 에 닿지 않는다", e.why))
+    return _opened(place, parts, FarFile(ask, head, first), head["size"], q, pc)
+
+
+def _unread(title, why):
+    return ui.page("파일", ui.alert(title, why, "파일이 없다는 뜻이 아니다. 다시 닿으면 열린다."), active="/search")
+
+
+def _outside():
+    return ui.page("파일", ui.alert("열 수 없다", "허용 자리 밖을 가리킨다.", "주소의 `..`·링크를 빼고 다시 열어라."), active="/search")
 
 
 def _gone(msg):

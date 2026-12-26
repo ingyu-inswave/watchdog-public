@@ -6,6 +6,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import socket
 import sqlite3
@@ -24,6 +25,7 @@ import codeinbox
 import dispatch
 import driver
 import errand
+import farside
 import forcerelay
 import issue_file
 import pcagent
@@ -31,6 +33,7 @@ import peersock
 import sessguard
 import tracker
 import work
+from helpers import git, git_commit
 
 REPO = Path(__file__).resolve().parent.parent
 SID = "5b3b7d3e-1574-4558-b56f-e851c81f5ece"
@@ -146,7 +149,8 @@ def child(home):
     def make(**kw):
         c = Child(home, **kw)
         made.append(c)
-        assert c.until(lambda h: h["errand"] == "up")[0]["code"] == ""      # 개발 나무
+        c.up = c.until(lambda h: h["errand"] == "up")[0]
+        assert c.up["code"] == ""                       # 개발 나무
         return c
     yield make
     for c in made:
@@ -346,6 +350,62 @@ def test_the_code_mark_is_the_folder_name(tmp_path):
         link = tmp_path / f"to-{name}"
         link.symlink_to(d)
         assert errand._mark_of(str(link / "errand.py")) == want
+
+
+def test_the_window_stands_before_up_and_goes_with_the_child(child, home):
+    c = child()
+    assert c.up["far"] == ""
+    os.makedirs(home / "run" / "far", exist_ok=True)
+    os.symlink("../far.sock", home / "run" / "far" / "w1.sock")
+    pid = farside.ask("w1", "ping", {}, timeout=20)[0]["pid"]
+    assert pid != c.p.pid
+    c.p.kill()
+    end = time.monotonic() + 20
+    while (who := pcagent._who(pid)) and who[1] != "Z":
+        assert time.monotonic() < end
+        time.sleep(0.02)
+
+
+# 창구를 놓기 앞에서 멈춰 선다 — 싣는 데 오래 걸리는 바쁜 PC 의 자식
+GATED = """
+import os, time, farside
+_keep = farside.keep
+def keep(log):
+    open(os.environ['STUB_LOG'] + '.gate', 'w').close()
+    while not os.path.exists(os.environ['STUB_LOG'] + '.go'):
+        time.sleep(0.01)
+    return _keep(log)
+farside.keep = keep
+"""
+
+
+def test_a_child_that_was_cut_while_loading_does_not_take_the_window_back(child, home):
+    """다리가 끊겨 걷힌 자식이 뒤늦게 다 싣고 창구를 놓으러 와도, 이름은 늦게 뜬 새 자식의 것으로 남는다."""
+    old = Child(home, more=GATED)
+    try:
+        end = time.monotonic() + 30
+        while not (home / "stub.log.gate").exists():
+            assert time.monotonic() < end and old.p.poll() is None, old.err.read_text()
+            time.sleep(0.01)
+        old.p.stdin.close()                             # 다리가 끊겼다
+        assert child().up["far"] == ""                  # 다시 이은 다리의 새 자식
+        os.makedirs(home / "run" / "far", exist_ok=True)
+        os.symlink("../far.sock", home / "run" / "far" / "w1.sock")
+        pid = farside.ask("w1", "ping", {}, timeout=20)[0]["pid"]
+        name = os.stat(home / "run" / "far.sock").st_ino
+        (home / "stub.log.go").touch()
+        assert old.p.wait(20) == 0
+        assert os.stat(home / "run" / "far.sock").st_ino == name
+        assert farside.ask("w1", "ping", {}, timeout=5)[0]["pid"] == pid
+    finally:
+        old.stop()
+
+
+def test_errands_go_on_without_a_window(child, home):
+    os.makedirs(home / "run" / "far.sock")
+    c = child()
+    assert "소켓이 아닌 것" in c.up["far"]
+    assert c.end(c.do("stop", {"bg_id": BG, "n": 1}))[1] == "done"
 
 
 # ── 장부 ────────────────────────────────────────────────────────────────────
@@ -856,6 +916,88 @@ def test_put_refuses_links(body, home):
     assert os.listdir(out) == ["victim"] and (out / "victim").read_text() == "그대로"
 
 
+# ── 저장소 ──
+
+@pytest.fixture
+def app(home, monkeypatch):
+    """작은 사본의 등록 표 — `app` 의 자리는 아직 없다."""
+    top = home / "git" / "app"
+    got = [({"key": key, "base": "main", "enabled": on}, {"local_path": str(path)}) for key, on, path in (("app", 1, top), ("off", 0, home / "off"))]
+    monkeypatch.setattr("config._registry_rows", lambda: got)
+    return top
+
+
+def test_a_repo_is_laid_once_and_then_follows_the_base(body, app, home):
+    src = home / "src"
+    src.mkdir()
+    git(src, "init", "-q", "-b", "main")
+    git_commit(src, "첫", **{"a.txt": "a\n"})
+    one = git(src, "rev-parse", "HEAD")
+    assert body("base", {"repo": "app", "sha": one})[1]["code"] == "refused"
+    assert body("repo_new", {"repo": "app", "origin": "git@github.com:o/app.git"}) == ("done", {"path": str(app), "made": True})
+    assert git(app, "remote", "get-url", "origin") == "git@github.com:o/app.git" and git(app, "symbolic-ref", "HEAD") == "refs/heads/main"
+    assert body("repo_new", {"repo": "app", "origin": ""}) == ("done", {"path": str(app), "made": False})
+    assert os.listdir(app.parent) == ["app"]
+
+    state, got = body("base", {"repo": "app", "sha": one})
+    assert state == "done" and got["why"], "아직 안 받은 커밋이다"
+    git(app, "fetch", "-q", str(src), "main:refs/pc/tower/heads/main")
+    assert body("base", {"repo": "app", "sha": one}) == ("done", {"why": ""})
+    assert (app / "a.txt").read_text() == "a\n" and git(app, "status", "--porcelain") == ""
+
+    git_commit(src, "둘", **{"a.txt": "b\n"})
+    two = git(src, "rev-parse", "HEAD")
+    git(app, "fetch", "-q", str(src), "main:refs/pc/tower/heads/main")
+    (app / "a.txt").write_text("고치는 중\n")
+    state, got = body("base", {"repo": "app", "sha": two})
+    assert state == "done" and got["why"] and git(app, "rev-parse", "main") == one and (app / "a.txt").read_text() == "고치는 중\n"
+    git(app, "checkout", "-q", "a.txt")
+    assert body("base", {"repo": "app", "sha": two}) == ("done", {"why": ""}) and (app / "a.txt").read_text() == "b\n"
+
+
+def test_a_repo_is_not_laid_over_anything(body, app, home):
+    app.mkdir(parents=True)
+    assert body("repo_new", {"repo": "app", "origin": ""})[1]["made"] is True, "빈 폴더는 쓴다"
+    shutil.rmtree(app)
+    app.mkdir()
+    (app / "내것").write_text("x")
+    got = body("repo_new", {"repo": "app", "origin": ""})
+    assert got[0] == "refused" and got[1]["code"] == "refused" and os.listdir(app) == ["내것"]
+    shutil.rmtree(app)
+    (home / "딴곳").mkdir()
+    app.symlink_to(home / "딴곳")
+    assert body("repo_new", {"repo": "app", "origin": ""})[0] == "refused" and os.listdir(home / "딴곳") == []
+    assert body("repo_new", {"repo": "off", "origin": ""})[0] == body("repo_new", {"repo": "none", "origin": ""})[0] == "refused"
+    assert os.listdir(app.parent) == ["app"]
+
+
+def test_a_repo_that_could_not_be_laid_leaves_nothing(body, app, home, monkeypatch):
+    (home / "bin").mkdir()
+    (home / "bin" / "git").write_text("#!/bin/sh\n[ \"$1\" = init ] && exec /usr/bin/git \"$@\"\nexit 3\n")
+    (home / "bin" / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{home / 'bin'}:{os.environ['PATH']}")
+    got = body("repo_new", {"repo": "app", "origin": "https://example.com/app.git"})
+    assert got[0] == "failed" and got[1]["code"] == "error" and os.listdir(app.parent) == []
+
+
+def test_only_an_address_that_is_not_a_command_can_be_an_origin():
+    check = errand.TABLE["repo_new"].check
+    for good in ("", "https://github.com/o/r.git", "ssh://git@host:22/o/r", "git@github.com:o/r.git", "github-team:o/r", "/srv/git/r.git"):
+        assert check({"repo": "app", "origin": good})
+    for bad in ("ext::sh -c x", "ext::sh", "fd::7", "-oProxyCommand=x", "--upload-pack=x", "ssh://-oProxyCommand=x/y", "-x@h:o", "h:-x", "http://h/r",
+                "file:///etc", "https://h/r\nx", "https://h/a b", "r", "../r", None, 3):
+        with pytest.raises(errand.Refused):
+            check({"repo": "app", "origin": bad})
+    for bad in ({"repo": "../x", "sha": "a" * 40}, {"repo": "app", "sha": "main"}, {"repo": "app", "sha": "a" * 40, "base": "x"}):
+        with pytest.raises(errand.Refused):
+            errand.TABLE["base"].check(bad)
+
+
+def test_two_errands_on_one_repo_wait_for_each_other():
+    a, b = errand._keys("repo_new", {"repo": "app"}), errand._keys("base", {"repo": "app"})
+    assert a == b and a.isdisjoint(errand._keys("base", {"repo": "edge"}))
+
+
 def test_put_takes_a_root_that_is_a_link(body, home):
     """첨부 폴더 자체를 큰 디스크로 돌려 둔 자리 — 놓은 사람은 이 PC 의 주인이다."""
     (home / "big").mkdir()
@@ -1023,4 +1165,6 @@ def test_call_through_a_bridge_to_a_real_child(bridge, child, home):
 
 def test_the_table():
     assert {k: v.timeout for k, v in errand.TABLE.items()} == {
-        "launch": 30, "resume": 30, "stop": 20, "chat": 10, "code_mail": 10, "mark": 10, "job": 10, "kill": 15, "put": 60}
+        "launch": 30, "resume": 30, "stop": 20, "chat": 10, "code_mail": 10, "mark": 10, "job": 10, "kill": 15, "put": 60,
+        "base": 60, "repo_new": 60, "show_add": 15, "wt_keep": 120, "wt_drop": 120, "bench": 200, "remote_view": 120,
+        "merge_spawn": 15, "git_push": 200, "git_fetch": 200}

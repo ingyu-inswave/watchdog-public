@@ -82,7 +82,8 @@ def source(path, seed=1):
     assert repos.validate_manifest(MANIFEST, base="main")[1] == ""
     for key, ok, text, err, on in (("zeta", 1, MANIFEST, "", 1), ("bad", 0, "x", "필수 키 없음: gate", 1), ("alpha", 1, MANIFEST, "", 1),
                                    ("off", 1, MANIFEST, "", 0)):
-        add(conn, "repo", key=key, label="관제소", github=f"o/{key}", base="main", enabled=on, created=at(0), updated=at(0))
+        add(conn, "repo", key=key, label="관제소", github=f"o/{key}", base="main", enabled=on, created=at(0), updated=at(0),
+            home="lab" if key == "alpha" else "")
         add(conn, "executor_repo", executor_id="local", repo_key=key, local_path=f"/src/{key}", trusted=1, manifest_sha="a1", manifest_ok=ok,
             manifest_text=text, manifest_error=err, reported_at=at(0))
     add(conn, "executor_repo", executor_id="남의것", repo_key="zeta", local_path="/other")
@@ -187,6 +188,7 @@ def test_registry(two, monkeypatch):
                      for r, e in rows], config.repos(), config._first_registry_key(), config._registry_has("off")))
     assert got[0] == got[1]
     assert list(got[0][1]) == ["zeta", "alpha"] and got[0][2] == "zeta"
+    assert got[0][1]["alpha"]["home"] == "lab" and "home" not in got[0][1]["zeta"]
 
 
 def hook():

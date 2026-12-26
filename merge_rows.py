@@ -28,10 +28,12 @@ import merge_progress
 import merge_queue
 import merge_worker
 import linewords
+import pcmark
 import pcwait
 import tracker
 import ui
 
+UNSURE = "모름"                # 집이 안 닿는 저장소에서 돌던 머지의 상태 낱말
 WORD = {"wait": "승인 대기", "fail": "실패", "run": "도는 중", "queue": "자동 차례", "ok": "머지됨", "off": "취소",
         "unc": "확인 불가", "fix": "수리 중", "fixw": "머지 기다림",
         "fixh": "수리 보류", "stop": "멈춤"}
@@ -98,7 +100,8 @@ def _item(facts, r, kind, tail, time, *, band=None, folded=(), sig=None, tail_fo
             "title": _title(facts, r, " (수리)" if _is_repair(facts, r) else ""),
             "repo": repo, "repo_label": merge_queue._repo_label(repo), "tail": tail, "time": time,
             "band": band, "two": kind not in ("ok", "off") or bool(folded), "folded": folded, "row": r,
-            "sig": row_sig(facts, r) if sig is None else sig, "tail_fold": tail_fold}
+            "sig": row_sig(facts, r) if sig is None else sig, "tail_fold": tail_fold,
+            "pc": r.get("pc") or ""}
 
 
 def _rep_sig(rep):
@@ -260,6 +263,8 @@ def run_time(b):
 def _run_item(facts, r, pos=None):
     b = (facts.get("bands") or {}).get(r["id"])
     sig = row_sig(facts, r, pos)
+    if lost := pcmark.lost_home(_repo(r)):          # 집이 안 닿는다(이슈 #20676) — 아직 도는지, 끝났는지 모른다
+        return {**_item(facts, r, "run", f"모름 — {lost}", UNKNOWN, sig=sig + "|lost"), "lost": True, "word": UNSURE}
     if b is None:
         return _item(facts, r, "run", "진행 자료 없음", UNKNOWN, sig=sig)
     return _item(facts, r, "run", run_tail(b), run_time(b), band=b, sig=sig, tail_fold=run_norm(b))
@@ -275,7 +280,7 @@ def _queue_item(facts, r, pos, sigpos=None):
     if spot and not (post and spot[0] == "wait"):       # 머지 뒤 작업 동안 기다림의 까닭은 그 작업이다 — 표의 「지금」 칸과 같다
         return _item(facts, r, "queue", spot[1], spot[2], sig=row_sig(facts, r, sigpos))
     b = (facts.get("bands") or {}).get(r["id"]) or {}
-    unknown = bool(b.get("start_unknown")) or not b.get("expect_start_hm")
+    unknown = bool(b.get("start_unknown")) or not b.get("expect_start_hm") or repo in facts.get("unsure", ())   # 집에 못 물었다
     parts = []
     if halted:
         if repair_row(facts, repo) is None:
@@ -828,6 +833,8 @@ def lane_rows(facts):
                 stage = (b.get("current") or {}).get("name") or (
                     "원격 게이트" if b.get("remote_batch") else "게이트")
             now_cell = ("run", f"#{issue} {stage}")
+            if lost := pcmark.lost_home(key):
+                state, gate, now_cell = f"#{issue}(큐 {int(run['id'])}) 모름 — {lost}", f"#{issue} {UNSURE}", ("lost", f"#{issue} {UNSURE}")
         elif _post_why(facts, key):
             kind = "post"
             why = "배포가 도는 중" if _post_why(facts, key) == "deploy" else "워커가 줄을 쥐고 있다"
@@ -843,7 +850,7 @@ def lane_rows(facts):
             now_cell = ("ok", "쉼")
         out_tail, out_cell = _out_part(facts, key)
         today_cells, today_tail = _today_part(facts, key)
-        out.append({"key": key, "label": merge_queue._repo_label(key), "kind": kind, "word": LANE_WORD[kind],
+        out.append({"key": key, "label": merge_queue._repo_label(key), "kind": kind, "word": UNSURE if now_cell[0] == "lost" else LANE_WORD[kind],
                     "q": len(queued),
                     "tail": [state] + ([today_tail] if today_tail else []) + ([f"배치 게이트 {bw}"] if bw else [])
                             + ([out_tail] if out_tail else []),

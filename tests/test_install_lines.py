@@ -10,6 +10,7 @@ import types
 import pytest
 
 import installjoin
+from server import portal  # noqa: F401  # 먼저 실어야 이 파일만 돌려도 서로 부르는 `install_portal` 이 다 실린다
 from server import install_portal
 
 WD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

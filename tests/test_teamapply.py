@@ -315,10 +315,10 @@ def test_apply_writes_no_outbox(conn):
 # ── 부딪힘 다섯(판 E 3.6) ─────────────────────────────────────────────
 
 REPO_COLS = {"key", "label", "github", "base", "project_id", "manifest_path", "enabled", "maint_executor",
-             "merge_executor", "created", "updated", "merge_redirect", "team"}
+             "merge_executor", "created", "updated", "merge_redirect", "team", "home"}
 ADOPT_CHANGED = {"team", "label", "project_id", "enabled", "updated"}
 ADOPT_UNCHANGED = {"key", "github", "base", "manifest_path", "maint_executor", "merge_executor", "created",
-                   "merge_redirect"}
+                   "merge_redirect", "home"}      # home: 내 PC 가운데 어디에 저장소가 있나 — 이 관제소만의 값
 
 
 def _repo(conn, key, github, **kw):
@@ -337,7 +337,7 @@ def _reconcile(conn, fn, row):
 def test_rule_g_adopts_keeps_merge_cols(conn):
     assert {r[1] for r in conn.execute("PRAGMA table_info(repo)")} == REPO_COLS == ADOPT_CHANGED | ADOPT_UNCHANGED
     tp = _project(conn, "tp", team=1)
-    _repo(conn, "edge", "Org/Edge")
+    _repo(conn, "edge", "Org/Edge", home="lap")
     before = dict(_row(conn, "SELECT * FROM repo WHERE key='edge'"))
     got = _reconcile(conn, teamapply.reconcile_repo,
                      {"key": "edge", "label": "팀 엣지", "github": "org/edge", "base": "main", "project": "tp",

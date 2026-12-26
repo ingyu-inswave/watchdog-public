@@ -43,7 +43,8 @@ def has_remote(board):
 # ── 재료 읽기 ────────────────────────────────────────────────────────────────
 
 def repo_rows():
-    """등록한 저장소마다 `{"key", "name", "kinds", "gate", "why"}`, 등록 순. `gate` 는 머지 게이트를 PC 로 보내는 저장소인가다. `why` 는 선언을 못 읽은 까닭이다(그때 「정해져 있지 않다」고 하지 않는다)."""
+    """등록한 저장소마다 `{"key", "name", "kinds", "gate", "gate_kind", "home", "why"}`, 등록 순. `gate` 는 머지 게이트를 PC 로 보내는 저장소인가고
+    `gate_kind` 는 그때 부르는 종류, `home` 은 머지가 도는 작업자(빈 글이면 관제소 PC)다. `why` 는 선언을 못 읽은 까닭이다(그때 「정해져 있지 않다」고 하지 않는다)."""
     import tracker
     conn = tracker.connect()
     try:
@@ -55,9 +56,11 @@ def repo_rows():
         if not r["enabled"]:
             continue
         spec = config.merge_repo(r["key"])
+        remote = (spec or {}).get("remote") or {}
+        gate = remote.get("client") == config.PCRUN_CLIENT
         out.append({"key": r["key"], "name": (spec or {}).get("label") or r["label"] or r["key"],
                     "kinds": ((spec or {}).get("pcrun") or {}).get("kinds") or {},
-                    "gate": ((spec or {}).get("remote") or {}).get("client") == config.PCRUN_CLIENT,
+                    "gate": gate, "gate_kind": next(iter(remote.get("args") or ()), "") if gate else "", "home": (spec or {}).get("home") or "",
                     "why": "" if spec else config.repo_problem(r["key"]).removesuffix("선언 오류: ") or "아직 읽지 않았다"})
     return out
 
@@ -192,12 +195,15 @@ def view(board, rows, seen, checks, now, *, site, busy_load=0, tower=None, line=
     for r in rows:
         kinds = []
         for kind, spec in r["kinds"].items():
-            row = {"kind": kind, "to": [], "no": [], "maybe": [], "shut": []}
+            home = r.get("home", "") if kind == r.get("gate_kind") else ""       # 머지 게이트는 집이 본 등록부로 고른다(`pcs._seen_from`)
+            row = {"kind": kind, "to": [], "no": [], "maybe": [], "shut": [], "home": home}
             for p in board:
                 me, check = per[p["name"]], checks.get(p["name"])
                 why, unsure = gap(r["key"], kind, spec, p, seen, check if check and check.get("ssh") == p["ssh"] else None, site,
                                   line=line, gate=r.get("gate", False))
                 if why:
+                    if home == p["name"]:
+                        why += " (머지 게이트는 이 PC 에서 바로 돈다)"
                     if p["ssh"] != "local":              # 관제소 PC 에서 안 도는 것은 못 가는 것이 아니라 그렇게 정한 것이다
                         row["no"].append({"pc": p["name"], "why": why})
                         me["no"].append({"repo": r["name"], "kind": kind, "why": why})
@@ -296,7 +302,8 @@ def last_text(last, now, repo=True):
 
 def to_text(k):
     """종류 하나가 갈 PC 들 — 지금 안 받는 PC 는 그렇다고 적는다(까닭은 PC 의 줄이 말한다)."""
-    return ", ".join(pc + ("(지금 안 받는다)" if pc in k["shut"] else "") for pc in k["to"]) or "갈 PC 가 없다"
+    to = ", ".join(pc + ("(지금 안 받는다)" if pc in k["shut"] else "") for pc in k["to"]) or "갈 PC 가 없다"
+    return to + (f" (머지 게이트는 {k['home']} 에서 고른다 — 관제소 PC 로는 안 간다)" if k.get("home") else "")
 
 
 def go_text(me):

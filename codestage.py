@@ -20,7 +20,8 @@
      "landed": {sha: iso}, "pre": frozenset, "deploy": None | {"running", "pending", "bad", "logs": {iid: [(at, text)]}},
      "gate": None | {"name", "cover": {sha: {"start", "finish", "ok", "failed_lanes"}}, "running_since",
                      "last_start", "next", "repair_next", "waiting": 「lg 자리 기다림 · 3분」 | ""},
-     "push_next": iso | "", "progress": {rid: {"stage", "idx", "total", "start_hm", "remote"}}}
+     "push_next": iso | "", "progress": {rid: {"stage", "idx", "total", "start_hm", "remote"}},
+     "lost": 집이 안 닿는 까닭(도는 요청이 있을 때만 싣는다)}
 
 `landed` = 끝 단계를 지난 머지 sha(머지 행 글 그대로) → 그 시각(모르면 ""), `pre` = 판정했고 끝 단계 전인 sha. 둘 어디에도
 없는 sha 는 못 잰 것이다. `err` 가 비지 않으면 그 저장소의 머지된 행은 모두 단계 모름(사유 = `err`)."""
@@ -132,6 +133,8 @@ def judge(req, rf, now):
     if state == "waiting":
         return _item(req, rf, "me", "승인 대기", f"{L} 큐 {rid} — 머지 큐에서 승인", 0,
                      [("me", GATE, f"큐 {rid} 승인 모드 — 사람이 승인해야 돈다", "")])
+    if state == "running" and (lost := rf.get("lost")):          # 집이 안 닿는다(이슈 #20676) — 아직 도는지 모른다
+        return _item(req, rf, "wait", "모름", f"{L} 큐 {rid} 모름 — {lost}", 0, [("wait", GATE, f"큐 {rid} 모름 — {lost}", "")])
     if state == "running":
         p = (rf.get("progress") or {}).get(rid) or {}
         remote = bool(p.get("remote"))

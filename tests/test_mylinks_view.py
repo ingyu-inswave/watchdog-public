@@ -587,7 +587,7 @@ def test_every_posting_button_names_a_route(monkeypatch):
     """카드의 단추가 든 주소가 길 표에 있는 것뿐이다 — 스크립트는 이 주소로만 보낸다."""
     _skips(monkeypatch, [("gitbench", "hung", "")], [(2, "위키", "wiki.example.com", "까닭")])
     rows = [_row(1, show=KEY), _row(2, "둘")]
-    mylinks_view._SEEN[rows[0]["id"]] = (rows[0]["url"], KEY, "moved", True, True)
+    mylinks_view._SEEN[rows[0]["id"]] = (rows[0]["url"], KEY, "moved", True, True, "")
     html = (mylinks_view.skipped_card("T") + mylinks_view.links_card("T", rows, note={"t": "지웠다", "undo": (_row(3), 0)})
             + mylinks_view.broken_card("T", OSError()))
     got = set(re.findall(r'(?:data-post|data-look|action)="([^"]+)"', html))

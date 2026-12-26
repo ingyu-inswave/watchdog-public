@@ -18,19 +18,20 @@
 
 아이콘 이름은 `ui.icon("이름")` 글자 그대로 쓴다(`icon_scan` 이 줍는다)."""
 import merge_band
+import pcmark
 import ui
 
 # 상태 여섯(판단 6) + 머지 뒤 작업(줄, 판단 34 — 차례 기다림과 같은 아이콘) + 전부 보기의 취소 행.
 ICON = {"run": "progress_activity", "queue": "schedule", "post": "schedule", "wait": "priority_high",
         "halt": "pause_circle", "fail": "warning", "ok": "check_circle", "off": "delete_outline",
         "unc": "warning", "fix": "progress_activity", "fixw": "schedule", "fixh": "schedule",
-        "stop": "report_problem", "call": "play_arrow"}
+        "stop": "report_problem", "call": "play_arrow", "lost": "priority_high"}
 # 딕트 룩업이라 소스 스캔이 못 본다 — `icon_scan._constant_icons` 가 이 표를 읽는다.
 # 색 클래스 — 머지 뒤 작업은 차례 기다림과 같은 흐림이다. 그 밖은 kind 이름 그대로(`k-<kind>`).
 # 확인 불가(판 2)는 실패와 같은 색 — 손댈 것이다. 수리 중은 도는 중 색, 기다리는 수리는 차례 색이다(이슈 #20030·#20040).
 # 도는 중·수리 중 아이콘은 `ui.icon` 이 돌린다(이슈 #20252) — 수리 중도 「수리 중」 알약과 같은 도는 아이콘이다.
 # 지금 선 줄의 도는 행(`stop`, 이슈 #20179 판단 84)은 정지 색이다.
-KCLASS = {"post": "queue", "unc": "fail", "call": "run", "fix": "run", "fixw": "queue", "fixh": "queue", "stop": "halt"}
+KCLASS = {"post": "queue", "unc": "fail", "call": "run", "fix": "run", "fixw": "queue", "fixh": "queue", "stop": "halt", "lost": "queue"}
 CELL_HEAD = ("저장소", "지금", "대기", "머지 게이트", "배치 게이트", "내보내기", "오늘 머지", "오늘 정지")
 _HEAD_RIGHT = ("대기", "오늘 머지")   # 수 칸 — 머리도 오른쪽(`.r`)
 # 머리 풍선 글(시안 r1 — 「오늘 정지」는 지난 정지라 지금 상태와 헷갈리지 않게)
@@ -82,11 +83,13 @@ def item_html(item, body=None, find=""):
         l2_html = f'{ui.esc(a)}<span class="mq-pn">{ui.esc(fold)}</span>{ui.esc(b)}'
     else:
         l2_html = ui.esc(l2)
+    if (pc := item.get("pc")) and f"{pc} 에" not in tail and not item.get("lost"):         # 브랜치가 있는 다른 PC(이슈 #20676). 까닭이 이미 대면 한 번만 적는다
+        l2_html = f"{pcmark.label(pc)} {l2_html}"
     return (f'<div class="mq-item" id="{key}" tabindex="-1" data-kind="{ui.esc(item.get("kind", ""))}" '
             f'data-mpkeep="{key}"{_sig(item)}{find}>'
             f'<button type="button" class="mq-row{" two" if item.get("two") else ""}" '
             f'aria-label="{ui.esc(word)} {ui.esc(title)}">'
-            + _ic(item.get("kind", ""))
+            + _ic("lost" if item.get("lost") else item.get("kind", ""))
             + f'<span class="mq-main"><span class="mq-l1" title="{ui.esc(title)}">{ui.esc(title)}</span>'
               f'<span class="mq-l2" title="{ui.esc(l2)}">{l2_html}</span>{track}</span>'
               f'<span class="mq-tm num">{ui.esc(item.get("time", ""))}</span></button>'
@@ -125,7 +128,7 @@ def lane_html(lane, body=None):
     return (f'<div class="mq-item mq-lane{halt}" id="{ui.esc(key)}" tabindex="-1" '
             f'data-kind="{ui.esc(lane.get("kind", ""))}" data-mpkeep="{ui.esc(key)}"{_sig(lane)}>'
             f'<button type="button" class="mq-row" aria-label="{ui.esc(label)} 머지 {ui.esc(word)}">'
-            + _ic(lane.get("kind", ""))
+            + _ic("lost" if (cells.get("now") or ("",))[0] == "lost" else lane.get("kind", ""))
             + f'<span class="mq-main"><span class="mq-l1"><span class="w">{ui.esc(label)}</span>'
               f'<span class="mq-lw"> · <span class="w">{ui.esc(word)}</span></span></span>'
               f'<span class="mq-l2" title="{ui.esc(tail)}">{ui.esc(tail)}</span></span>'

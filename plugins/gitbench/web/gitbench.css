@@ -95,6 +95,12 @@
 /* 사외 길 안내 한 줄(판단 18) — 막대 바로 아래, 폰은 저장소 줄 바로 아래 */
 .gb-app .gb-notice{display:flex;align-items:center;gap:8px;font-size:calc(12px * var(--uz, 1));color:var(--muted);padding:0 0 8px}
 .gb-phone .gb-notice{align-items:flex-start;padding:8px 4px 0}
+/* 됐는지 모르는 쓰기의 줄 — 사람이 할 일이 있어 본문 글자색이고 단추가 끝에 선다 */
+.gb-app .gb-notice.gb-unsure{align-items:center;color:var(--text)}
+.gb-app .gb-unsure .msr{color:var(--warn)}
+.gb-app .gb-unsure>span:nth-child(2){min-width:0;overflow-wrap:anywhere}
+.gb-phone .gb-unsure>span:nth-child(2){flex:1}
+.gb-app .gb-unsure .gb-btn{flex:none}
 
 /* 세 칸(판단 2) — 트리 · 커밋 1fr · 상세. 트리와 상세는 창 폭을 따라 넓어진다(팀원 요청 #2513): 16%·22% 가 한계 밑인 1280 에서는 예전 256 · 352
    와 같고, 넓은 창에서 420 · 560 까지 자란다. 높이는 스크립트가 창 바닥까지 잰다(--gb-h) */
@@ -352,7 +358,8 @@
 /* 폰 첫 쪽 쓰기 단추 세 칸 44px(판단 13) — 가져오기 · Pull · Push, 쪽과 함께 스크롤된다 */
 .gb-phone .gb-macts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:12px 0}
 .gb-phone .gb-macts .gb-btn{padding:0 8px}
-.gb-phone .gb-macts .gb-btn,.gb-phone .gb-mnav .gb-btn,.gb-phone .gb-empty .gb-btn{height:44px;justify-content:center}
+.gb-phone .gb-macts .gb-btn,.gb-phone .gb-mnav .gb-btn,.gb-phone .gb-empty .gb-btn,.gb-phone .gb-unsure .gb-btn{height:44px;justify-content:center}
+.gb-phone .gb-notice+.gb-mfilt{margin-top:8px}
 .gb-phone .gb-mfilt{padding:0 0 8px;display:flex;align-items:center;gap:8px}
 .gb-phone .gb-mfilt .gb-filt{flex:1}
 .gb-phone .gb-mfilt .gb-inp{height:44px}

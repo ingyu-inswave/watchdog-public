@@ -417,7 +417,6 @@ LOST_TAIL = " — 그 PC 의 세션이 도는지 모른다"
 UNSURE_TAIL = " — 다시 이어지면 확인한다"
 WAIT_TAIL = " 기다린다"
 UNLISTED_TAIL = " — 이 이슈는 사람이 띄워야 뜬다"
-FAR_MERGE = " 의 브랜치는 아직 여기서 머지하지 못한다"          # 앞에 PC 이름. 머지 요청과 머지를 기다리는 후속이 같은 글을 쓴다
 _CLOSED = " 에 지금 일을 시킬 수 없다"
 
 
@@ -518,7 +517,8 @@ def unlisted(conn, pc):
             page.unlisted[pc] = pcs.get(conn, pc) is None
         return page.unlisted[pc]
     except Exception as e:  # noqa: BLE001 — 못 읽은 것은 「지웠다」가 아니다
-        raise RegistryError(f"{pc} 이 등록된 PC 인지 못 읽었다 — {e}") from e
+        import repo_state           # 함수 안 — 조사 도우미만 쓴다
+        raise RegistryError(f"{repo_state.josa(pc, '이', '가')} 등록된 PC 인지 못 읽었다 — {e}") from e
 
 
 def unlisted_why(pc):
@@ -756,27 +756,28 @@ def _kept(conn, iid, rows, bound):
     return left, block
 
 
-def _away(conn, iid, rows, there="", *, bound=None, skip=(), wake=False, pick=None):
+def _away(conn, iid, rows, there="", *, bound=None, skip=(), wake=False, pick=None, over=()):
     """이 이슈의 새 세션을 `there`(빈 글이면 이 PC, None 이면 `launch_pc` 가 고를 자리)에서 띄우는 것을 다른 PC 가 막나 → `_Away`. `pick` 은 사람이
     고른 PC 이고 앞 회차의 PC 와 달라도 된다. 닿는 PC 의 산 세션은 이 PC 의 것과 같이 `live_bound` 가 센다. 발사 문(`launchgate`)과 가드(`check_start`)와
     끄기 앞의 물음(`start_elsewhere`)이 모두 이 하나로 판정한다. 갈리면 문은 지나가고 가드가 거절해, 잠깐 끊긴 PC 하나가 이슈에 「사람이 띄울
-    판」을 단다(이슈 #20676). `skip` 은 안 세는 산 세션이고 `wake` 면 `home` 을 안 본다. 다른 PC 가 없으면 이슈의 SQL 이 없다."""
+    판」을 단다(이슈 #20676). `skip` 은 안 세는 산 세션이고 `wake` 면 `home` 을 안 본다. `over` 는 방금 정지를 확인한 세션이다 — 산 목록에 없는
+    것이 「아직 안 보인다」가 아니라 끝난 것이다. 다른 PC 가 없으면 이슈의 SQL 이 없다."""
     pick, there = pick and _picked(pick), there and _picked(there)
     try:
         far = _far_in(rows)
     except RegistryError as e:
         return _Away("error", "", str(e))
     if not far:
-        return _sent(conn, iid, rows, bound, skip, wake) if _asking() else _Away()
+        return _sent(conn, iid, rows, bound, {*skip, *over}, wake) if _asking() else _Away()
     every = _bound(conn, iid) if bound is None else bound
     try:
         left, gone = (every, "") if wake else _kept(conn, iid, rows, every)
     except RegistryError as e:
         return _Away("error", "", str(e))
-    return _away_of(conn, iid, rows, there, every, left, gone, skip, wake, pick)._replace(left=left)
+    return _away_of(conn, iid, rows, there, every, left, gone, skip, wake, pick, over)._replace(left=left)
 
 
-def _away_of(conn, iid, rows, there, every, bound, gone, skip, wake, pick):
+def _away_of(conn, iid, rows, there, every, bound, gone, skip, wake, pick, over=()):
     """`_away` 의 몸 — 다른 PC 가 있을 때. `every` 는 묶인 세션 전부, `bound`·`gone` 은 `_kept` 의 값이다."""
     live = [s for s in live_bound(conn, iid, rows, bound) if s["bg"] not in skip]
     pc = next((s["pc"] for s in live if s.get("pc") and not s["lost"] and away_why(s["pc"])), "")
@@ -785,7 +786,7 @@ def _away_of(conn, iid, rows, there, every, bound, gone, skip, wake, pick):
     pc, why = _lost(conn, iid, rows, bound)
     if why:
         return _Away("lost", pc, why)
-    sent = _sent(conn, iid, rows, every, skip, wake)
+    sent = _sent(conn, iid, rows, every, {*skip, *over}, wake)
     if sent.why or wake:
         return sent
     if gone and not tracker.pressed():
@@ -1222,7 +1223,7 @@ def _stop_unseen_why(bg):
 
 
 def check_start(conn, iid, caller="", *, wake=False, registry=None, now=None, stop=None, alert=None, relay_ok=False,
-                there="", pick=None):
+                there="", pick=None, over=()):
     """이 이슈에 세션을 시작하거나 깨워도 되나 — Verdict.
 
     caller 는 시작·깨우기의 당사자(이어 깨울 세션, 인계를 부른 세션)의 bg id 다 — 자기는
@@ -1254,7 +1255,9 @@ def check_start(conn, iid, caller="", *, wake=False, registry=None, now=None, st
 
     넘기는 중 표식(`tracker.relay_active`, 이슈 #20300 새 세션으로 넘어가기)이 서 있으면 잠금 판정 앞에서
     `RELAY_MARK_WHY` 로 거절한다 — 끄고 띄우는 사이의 틈에 다른 입구(자동 발사·깨우기·조수 시작)가 세션을 띄우지 않게.
-    넘기는 일 자신만 `relay_ok=True` 로 지나간다. 300초 넘게 안 바뀐 표식은 낡은 것이라 막지 않는다."""
+    넘기는 일 자신만 `relay_ok=True` 로 지나간다. 300초 넘게 안 바뀐 표식은 낡은 것이라 막지 않는다.
+
+    `over` 는 부른 쪽이 방금 정지를 확인한 세션이다(`_away`). 산 세션인지는 그대로 본다."""
     registry = registry or registry_rows
     resolve_leases(conn, iid=iid, registry=registry, stop=stop, alert=alert, now=now)
     try:
@@ -1273,7 +1276,7 @@ def check_start(conn, iid, caller="", *, wake=False, registry=None, now=None, st
                        lease=lease)
     bound = _bound(conn, iid)
     skip = {caller} | ({lease["old_bg"]} if lease else set())
-    away = _away(conn, iid, rows, there, bound=bound, skip=skip, wake=wake, pick=pick)
+    away = _away(conn, iid, rows, there, bound=bound, skip=skip, wake=wake, pick=pick, over=over)
     if away.kind == "lost":     # 산 세션 목록보다 먼저 — 멈추고 띄우는 길(`clear_for_launch`)이 모르는 세션에 정지를 보내지 않게
         return Verdict(False, away.why, lease=lease)
     live = tuple(s for s in live_bound(conn, iid, rows, bound if away.left is None else away.left) if s["bg"] not in skip)
@@ -1509,8 +1512,8 @@ def clear_for_launch(conn, iid, caller="", *, owned=None, registry=None, stop=No
     정지 확인이 통과해도 살아 있다. 가드는 닫히는 쪽으로 틀려야 한다."""
     pick = dispatch.CONSOLE_PC if here else pick
 
-    def verdict():
-        return check_start(conn, iid, caller, registry=registry, stop=stop, now=now, there=there, pick=pick)
+    def verdict(over=()):
+        return check_start(conn, iid, caller, registry=registry, stop=stop, now=now, there=there, pick=pick, over=over)
 
     v = verdict()
     if v.ok:
@@ -1540,7 +1543,7 @@ def clear_for_launch(conn, iid, caller="", *, owned=None, registry=None, stop=No
                                wait_s=w, sleep=sleep, clock=clock)
         if not ok:
             return False, f"쉬는 세션 {s['bg']} 을 멈추지 못했다 — {why}"
-    after = verdict()
+    after = verdict({s["bg"] for s in v.live})
     if not after.ok:
         return False, after.reason
     names = ", ".join(s["bg"] for s in v.live)

@@ -196,12 +196,12 @@ def test_수리_세션이_거듭_넘겨도_다음_회차는_일하던_PC_로_간
     assert sessguard.check_start(conn, iid, there=None).ok and not sessguard.check_start(conn, iid, there="").ok
 
 
-def test_수리_세대가_올린_머지의_PC_도_일하던_PC_다(conn, road, local, here, metas):  # noqa: F811
+def test_머지_요청의_PC_는_세션_행에서_짐작하지_않는다(conn, road, local, here, metas):  # noqa: F811
     iid = repaired(conn)
     here(B)
     hand_over(conn, iid, B, D, here, 12)
-    rid = tracker.merge_req_create(conn, iid, "b", "초록", repo="edge")
-    assert tracker.merge_req(conn, rid)["pc"] == "w1"
+    a, b = (tracker.merge_req_create(conn, iid, x, "초록", repo="edge", **kw) for x, kw in (("a", {}), ("b", {"pc": "w1"})))
+    assert [tracker.merge_req(conn, r)["pc"] for r in (a, b)] == ["", "w1"]
 
 
 def test_수리가_아닌_승계_회차는_앞_회차로_친다(conn, road, local):  # noqa: F811

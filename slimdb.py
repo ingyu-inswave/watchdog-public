@@ -40,7 +40,7 @@ TEAM, OWN = "team.srv.cs.", "team.own."     # `defaults.TEAM_PREFIX` · `OWN_PRE
 
 _SCHEMA = """
 CREATE TABLE repo(key TEXT PRIMARY KEY, label TEXT, github TEXT, base TEXT, project_id INTEGER, manifest_path TEXT, enabled INTEGER,
-  maint_executor TEXT, merge_executor TEXT, merge_redirect TEXT, team INTEGER);
+  maint_executor TEXT, merge_executor TEXT, merge_redirect TEXT, team INTEGER, home TEXT);
 CREATE TABLE executor_repo(executor_id TEXT, repo_key TEXT, local_path TEXT, trusted INTEGER, manifest_sha TEXT, manifest_ok INTEGER,
   manifest_text TEXT, manifest_error TEXT, PRIMARY KEY(executor_id, repo_key));
 CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT);
@@ -104,7 +104,7 @@ def _settings(ask):
 
 def _pick(ask):
     """원본에서 `{표: (칸들, 행들)}`. 차례가 곧 바이트라 모든 질의에 차례를 적는다."""
-    repo = "key, label, github, base, project_id, manifest_path, enabled, maint_executor, merge_executor, merge_redirect, team"
+    repo = "key, label, github, base, project_id, manifest_path, enabled, maint_executor, merge_executor, merge_redirect, team, home"
     exe = "executor_id, repo_key, local_path, trusted, manifest_sha, manifest_ok, manifest_text, manifest_error"
     live_cols = "id, repo, state, issue_id, branch, base, created, updated, executor, bump"
     prog = ("mr_id, picked_at, gate_start_at, gate_end_at, finished_at, gate_where, gate_profile, gate_skipped, gate_ok, gate_timeout,"

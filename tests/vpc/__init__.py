@@ -1,6 +1,7 @@
 """가상 PC — 한 PC 안에 홈과 프로세스 목록과 호스트 이름이 갈린 PC 여럿을 세워 관제소를 진짜 명령으로 돌린다
 (이슈 #20676 판 2, 설계서 11.1절). 쓰는 시험은 `tests/test_vpc_door.py`(문과 다리), `tests/test_vpc_mirror.py`(거울과 콘솔), `tests/test_vpc_code.py`(코드 놓기),
-`tests/test_vpc_launch.py`(띄우기와 말 걸기)다. 안에서 도는 것 가운데 시험의 것은 넷이다: `writer.py`(DB 쓰기), `fakeclaude.py`(가짜 Claude 세션의
+`tests/test_vpc_launch.py`(띄우기와 말 걸기), `tests/test_vpc_repos.py`(작업자의 저장소와 관제소에서 도는 머지), `tests/test_vpc_home.py`(작업자에서
+도는 머지)다. 안에서 도는 것 가운데 시험의 것은 넷이다: `writer.py`(DB 쓰기), `fakeclaude.py`(가짜 Claude 세션의
 기록), `fakecli.py`(명령줄로 뜨고 훅을 부르는 가짜 `claude`), `look.py`(판정이 바뀐 때와 타이머가 밀린 때). 콘솔을 모는 몸통은 `stage.py` 다.
 
     with vpc.Lab() as lab:
@@ -22,6 +23,8 @@
   프로세스를 모두 죽인다. 임시 폴더는 SIGKILL 이면 남고, `Lab(sweep=True)` 면 딸린 프로세스 하나가 그것까지 지운다.
 - **운영의 상태 폴더에 못 닿는다.** PC 안의 것은 모두 `WATCHDOG_HOME` 이 그 PC 의 임시 홈이고 바깥 플러그인이 꺼져 있다. 켤 때마다 안에서 홈의
   표지(`MARK`)를 읽어 정말 임시 홈인지 보고, 아니면 던진다. 장면을 모는 이 프로세스도 `Lab` 이 서 있는 동안 `WATCHDOG_HOME` 이 임시 폴더다.
+- **초를 재는 줄은 `Pace` 로 본다.** 전체 시험과 함께 돌아 기계가 밀린 구간이면 한도를 넓히고, 한가하면 합격선 그대로다. 합격선을 잰 값이라고
+  말하려면 한가한 기계에서 이 파일만 돌린다.
 - **상수를 줄이는 자리가 없다.** 안에서 도는 것은 운영의 명령 그대로다. 기다림이 긴 장면은 `together` 로 나란히 돌린다."""
 import contextlib
 import fcntl
@@ -60,7 +63,7 @@ _SWEEP = ("import os,shutil,sys,time\nwhile os.read(0,1): pass\nfor _ in range(1
 _INIT = "import os,signal\nsignal.signal(signal.SIGCHLD,signal.SIG_IGN)\nos.write(1,b'up')\nwhile os.read(0,1): pass"
 
 
-BUSY_SEC, AGAIN_SEC = 600, 60           # 앞의 한 벌을 기다리는 초: 한 실행의 두 파일이 서로를 기다리는 몫까지, 진 것만 다시 돌 때(시한 300)
+BUSY_SEC, AGAIN_SEC = 1200, 60          # 앞의 것을 기다리는 초: 한 실행의 여섯 파일이 모두 한꺼번에 줄을 서는 몫까지(한가할 때 합이 약 800), 진 것만 다시 돌 때(시한 300)
 NOT_RUN = "시한 안에 차례가 안 와 못 쟀다"      # 건너뛴 까닭의 머리. `bin/claude-test --rerun` 이 이 글을 보고 「통과」로 안 센다
 
 
@@ -81,14 +84,44 @@ def not_run(why):
     pytest.skip(why)
 
 
+# 전체 시험이 함께 도는 기계는 디스크와 CPU 를 기다리느라 몇 초씩 멎는다. 그 구간에 잰 초는 이만큼 넓힌 한도로 본다. 한가한 기계에서는 한도가 그대로다.
+SLACK = 4
+SQUEEZED = {"io": ("full", 0.15), "cpu": ("some", 0.10)}     # 구간 가운데 멎어 있던 몫. 한가하면 io 5%·cpu 1% 밑, 전체 시험이 도는 lg 는 io 40~56%, 타워는 cpu 10~40%
+
+
+def _psi():
+    """이 기계가 켜진 뒤 자원을 기다리며 멎어 있던 초의 합 — `/proc/pressure`. 못 읽는 기계면 0 이라 한도를 안 넓힌다."""
+    out = {}
+    for res, (kind, _) in SQUEEZED.items():
+        out[res] = 0.0
+        with contextlib.suppress(OSError), open(f"/proc/pressure/{res}", encoding="ascii") as f:
+            out[res] = next((int(ln.rpartition("total=")[2]) / 1e6 for ln in f if ln.startswith(kind)), 0.0)
+    return out
+
+
+class Pace:
+    """한 구간 동안 이 기계가 밀렸나. 만든 때부터 잰다."""
+
+    def __init__(self):
+        self.t, self.was = time.monotonic(), _psi()
+
+    def squeezed(self):
+        sec, now = max(time.monotonic() - self.t, 0.001), _psi()
+        return any((now[r] - self.was[r]) / sec >= share for r, (_, share) in SQUEEZED.items())
+
+    def within(self, sec, limit):
+        """잰 `sec` 가 `limit` 초 안인가. 밀린 구간이면 `SLACK` 배까지 본다."""
+        return sec <= limit or (sec <= limit * SLACK and self.squeezed())
+
+
 def wait(fn, sec, what):
-    """`fn()` 이 참이 될 때까지 → 그 값. 끝내 아니면 `what` 을 말하며 진다."""
-    until = time.monotonic() + sec
+    """`fn()` 이 참이 될 때까지 → 그 값. 끝내 아니면 `what` 을 말하며 진다. 기다리는 동안 기계가 밀렸으면 `SLACK` 배까지 더 기다린다."""
+    pace = Pace()
     while True:
         got = fn()
         if got:
             return got
-        if time.monotonic() >= until:
+        if not pace.within(time.monotonic() - pace.t, sec):
             raise AssertionError(f"{sec:g}초 안에 안 됐다: {what}")
         time.sleep(0.03)
 
@@ -266,13 +299,15 @@ class Lab:
     def wire(self, frm, to, *, via=None, permitopen=(), permitlisten=(), agent=CODE + "/pcagent.py"):
         """`frm` 에서 `to` 로 가는 ssh 길. `frm` 의 `~/.ssh/config` 에 `to` 의 이름으로 적고, `to` 에는 그 열쇠를 강제 명령
         (`pcagent.py`)으로 묶어 놓는다. `via` 는 거쳐 갈 PC 의 이름이다 — 그 PC 로 가는 길이 먼저 있어야 하고, 거치는 쪽 열쇠가 이 길의
-        포트를 열게 된다. 정하지 않은 포트는 하나도 안 열린다. `agent` 는 `to` 에서 돌 `pcagent.py` 의 자리다."""
+        포트를 열게 된다. 정하지 않은 포트는 하나도 안 열린다. `permitopen=None` 이면 그 칸을 아예 안 적는다 — 창구(`farside`)가 되는 줄이다. 적으면
+        sshd 가 소켓으로 넘기는 것까지 막는다. `agent` 는 `to` 에서 돌 `pcagent.py` 의 자리다."""
         w = self.wires[to.name] = Wire(to)
-        w.frm, w.permitlisten, w.permitopen, w.agent = frm, [*permitlisten], [*permitopen], agent
+        w.frm, w.permitlisten, w.permitopen, w.agent = frm, [*permitlisten], None if permitopen is None else [*permitopen], agent
         if via:
             hop = self.wires[via]
-            hop.permitopen.append(f"127.0.0.1:{w.port}")
-            hop.grant()
+            if hop.permitopen is not None:
+                hop.permitopen.append(f"127.0.0.1:{w.port}")
+                hop.grant()
         w.grant()
         frm.write(".ssh/known_hosts", f"{to.name} {to.host_key()}\n", append=True)
         frm.write(".ssh/config", f"Host {to.name}\n  HostName 127.0.0.1\n  Port {w.port}\n  HostKeyAlias {to.name}\n"
@@ -602,7 +637,7 @@ class Wire:
     def grant(self):
         """받는 PC 의 `authorized_keys` 를 이 길의 것 한 줄로 쓴다."""
         opts = [f'command="{PYTHON} {self.agent}"', "restrict", "port-forwarding",
-                *(f'permitopen="{x}"' for x in self.permitopen or [CLOSED]),
+                *(f'permitopen="{x}"' for x in ([] if self.permitopen is None else self.permitopen or [CLOSED])),
                 *(f'permitlisten="{x}"' for x in self.permitlisten or [CLOSED])]
         self.to.write(".ssh/authorized_keys", f"{','.join(opts)} {self.frm.key()}\n")
 

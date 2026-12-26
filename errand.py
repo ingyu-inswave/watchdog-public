@@ -24,6 +24,7 @@
 1. 부르는 쪽의 말을 끝까지 받은 뒤에만 나른다. 반만 오고 끊긴 말은 버린다 — 부르는 쪽은 그것을 「안 했다」로 읽는다.
 2. 이어지지 않았거나 이번 자식의 `up` 을 아직 못 들었으면 `{"errand":"end","id",…,"state":"refused","len"}` + `{"code":"away","reason"}` 로 답하고
    끊는다. `what` 에도 같다. 듣는 소켓이 아예 없어도 부르는 쪽은 같은 뜻으로 읽는다.
+   `up` 의 `far` 는 창구(`farside`)를 못 놓은 까닭이다. 빈 글이면 놓았다 — 이 자식이 소켓을 쥐고 있고 서버는 따로 도는 프로세스다.
 3. `do`·`what` 을 말과 바이트 그대로 자식의 표준 입력으로 보내고, 자식이 낸 `got`·`end`·`is` 를 번호로 찾아 그 번호를 기다리는 **모든** 이음에
    그대로 돌려준다. 기다리는 이음을 먼저 적고 나서 보낸다. 기다리는 이음이 없는 답은 버린다. `end` 나 `is` 를 주면 그 이음은 끝이다.
 4. `do` 의 첫 바이트가 짝 쪽으로 나간 뒤에 다리나 자식이 끊기면(새 `up` 이 오는 것도 자식이 바뀐 것이다) 답 없이 이음을 닫거나 `failed` + `unsure` 로
@@ -38,10 +39,12 @@ import base64
 import contextlib
 import datetime
 import fcntl
+import glob
 import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import stat
@@ -52,6 +55,7 @@ import time
 import uuid
 from typing import Callable, NamedTuple
 
+import farside
 import pcagent
 import wdhome
 import work
@@ -66,6 +70,10 @@ VALUE_MAX = PIECE_MAX * 4 // 3 + (1 << 20)      # 값의 JSON — 조각은 base
 FRAME_MAX = VALUE_MAX
 ANSWER_MAX = 1 << 20
 ASK_SEC = 10
+TREES_MAX = 20                  # 머지 뒤 정리 한 부탁의 워크트리
+TREES_SEC = 90                  # 그 부탁이 새 워크트리를 시작하는 시간 — 시한 안에 답해야 한 것까지는 남는다
+LEDGER_MAX = 256 << 10          # 원장 파일 하나(`merge_worker.LEDGER_COPY_MAX_BYTES` 와 같다)
+LEDGERS_MAX = ANSWER_MAX - (64 << 10)       # 한 답에 싣는 원장의 합
 
 STATES = ("started", "done", "refused", "failed")
 ASKED = "관제소가 먼저 물어 「안 했다」고 답한 번호다 — 하지 않는다"
@@ -247,6 +255,12 @@ def _only(_opt=(), **cells):
     return check
 
 
+def _rows(_opt=(), **cells):
+    """칸이 같은 사전의 목록 — 하나라도 꼴이 틀리면 거절이다. `_opt` 는 빠져도 되는 칸이다."""
+    one = _only(_opt, **cells)
+    return lambda v: isinstance(v, list) and 0 < len(v) <= TREES_MAX and all(one(x) is x for x in v)
+
+
 def _by_op(**kinds):
     """`op` 마다 칸이 다른 부탁."""
     def check(args):
@@ -260,14 +274,34 @@ def _by_op(**kinds):
 _BG = _like(r"[0-9a-f]{8}")
 _SID = _like(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _OP = _like(r"[a-z_]+")
+_LEDGER_PATH = _like(r"\.superpowers/sdd/(?!\.\.?/)[^/\x00]+/progress\.md")
+
+
+def _ledger_paths(v):
+    return isinstance(v, list) and all(map(_LEDGER_PATH, v))
+
+
 # 발사 argv 는 셸이 한 번 더 푼다(`claude_run._SHELL`) — 셸이 뜻을 두는 글자와 빈칸이 든 폴더와 이름은 안 받는다
 _CWD = _like(r"~|~?(/[^/\s\x00-\x1f;&|<>$`\"'\\()*?\[\]{}!#~]+)+/?")
 _SEQ = _like(r"[0-9A-Za-z][0-9A-Za-z_.:-]{0,127}")
+_REPO = _like(farside._REPO.pattern)
+_SHA = _like(r"[0-9a-f]{40}|[0-9a-f]{64}")
+# https·ssh·scp 꼴과 절대경로. `ext::sh -c …` 처럼 git 이 명령으로 돌리는 주소와 `-` 로 시작하는 이름은 안 받는다
+_ORIGIN = _like(r"|https://[^\s\x00-\x1f\x7f/-][^\s\x00-\x1f\x7f]*"
+                r"|ssh://([A-Za-z0-9_][\w.-]*@)?[A-Za-z0-9\[][^\s\x00-\x1f\x7f]*"
+                r"|([A-Za-z0-9_][\w.-]*@)?[A-Za-z0-9][A-Za-z0-9._-]*:(?!:|//)[^\s\x00-\x1f\x7f-][^\s\x00-\x1f\x7f]*"
+                r"|/[^\s\x00-\x1f\x7f]+")
+_KEY = _like(r"[0-9a-f]{32}")
+_BRANCH = _like(r"(?!-)[^\s\x00-\x1f\x7f~^:?*\[\\]{1,255}")
 _ATTACHED = _like(r"[0-9]{1,18}/(small/)?[0-9]{1,18}")
 
 
 def _seq(v):
     return _number(0)(v) or _SEQ(v)
+
+
+def _form(v):
+    return isinstance(v, dict) and all(isinstance(k, str) and isinstance(x, list) and x and all(map(_text, x)) for k, x in v.items())
 
 
 def _launch_check(args):
@@ -329,11 +363,17 @@ def _row(sid):
     for r in sessguard._claude_rows(broken=broken):
         if sid == r["sid"] or sid[:8] == r["bg"]:
             return r
+    _unread(broken)
+    return None
+
+
+def _unread(broken):
+    """못 읽은 등록부 파일 가운데 산 프로세스의 것이 있으면 `RegistryError` — 그것이 어느 세션인지 몰라 「없다」고 말할 수 없다."""
+    import sessguard
     for name in broken:
         pid = name.partition(".")[0]
         if not pid.isdecimal() or sessguard.proc_start(int(pid)) is not None:
             raise sessguard.RegistryError(f"{name} 이 깨졌다")
-    return None
 
 
 def _resume(a):
@@ -526,6 +566,246 @@ def _put(a):
                     os.close(x)
 
 
+@contextlib.contextmanager
+def _looking():
+    """저장소를 보다가 진 것 — 바꾸기 전에 멈춘 것이라 거절이다."""
+    try:
+        yield
+    except farside.Trouble as e:
+        raise Refused("refused", e.why) from None
+
+
+def _base(a):
+    """받아 둔 커밋으로 이 PC 의 기준 브랜치를 따라가게 한다. 못 따라간 것도 `done` 이고 `why` 가 그 까닭이다 — 띄우기는 그대로 간다."""
+    import gather
+    with _looking():
+        top = farside.repo_path(a["repo"])
+        return "done", {"why": gather.follow_base(top, gather.rows()[a["repo"]].base or "main", a["sha"])}
+
+
+def _repo_new(a):
+    """등록 저장소의 자리에 빈 저장소를 놓는다. 커밋은 관제소가 창구로 보내고 `base` 가 편다. 이미 저장소면 그대로 둔다(`made` 가 거짓)."""
+    import gather
+    with _looking():
+        repo = gather.rows().get(a["repo"])
+    if not repo or not repo.enabled or not os.path.isabs(repo.path):
+        raise Refused("refused", "이 PC 의 작은 사본에 등록 안 된 저장소다")
+    top = os.path.normpath(repo.path)
+    if any(os.path.lexists(os.path.join(top, x)) for x in (".git", "HEAD")):
+        return "done", {"path": top, "made": False}
+    # 곁에서 다 짓고 이름만 바꾼다 — 도중에 죽어도 원격 없는 저장소가 「이미 있다」로 읽히지 않는다
+    new = f"{top}.new-{uuid.uuid4().hex[:8]}"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        with _writing("저장소의 자리를 못 만들었다"):
+            if os.path.lexists(top) and (os.path.islink(top) or not os.path.isdir(top) or os.listdir(top)):
+                raise Refused("refused", f"그 PC 의 {top} 에 저장소가 아닌 것이 있다 — 비우거나 옮긴 뒤 다시 한다")
+            os.makedirs(new)
+            for args in (("init", "-q", "-b", repo.base or "main"), *([("remote", "add", "origin", a["origin"])] if a["origin"] else [])):
+                p = subprocess.run(["git", *args], cwd=new, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                                   timeout=20)
+                if p.returncode:
+                    raise _Undone(f"git {args[0]} 가 졌다({p.returncode})")
+            os.rename(new, top)
+    except subprocess.TimeoutExpired:
+        raise _Undone("git 이 20초 안에 안 끝났다") from None
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
+    return "done", {"path": top, "made": True}
+
+
+def _show_add(a):
+    """보여 줄 것을 이 PC 에서 재어 열쇠를 적거나(`add`) 거둔다(`drop`)."""
+    import showhost
+    import showreg
+    if a["op"] == "drop":
+        return "done", {"gone": showhost.drop(a["key"])}
+    try:
+        return "done", showhost.add(a["key"], a["target"], a["old"], a["workdir"])
+    except showreg.Refused as e:
+        raise Refused("refused", str(e)) from None
+
+
+def _each(trees, one):
+    """워크트리마다 `one` — 하나가 져도 나머지는 간다. 시간을 다 쓰면 남은 것은 손대지 않고 그렇다고 답한다."""
+    out, end = [], time.monotonic() + TREES_SEC
+    for t in trees:
+        if time.monotonic() >= end:
+            out.append({"why": "앞의 워크트리에 시간을 다 써서 못 봤다"})
+            continue
+        try:
+            out.append(one(t))
+        except farside.Trouble as e:
+            out.append({"why": e.why})
+        except Exception as e:  # noqa: BLE001 — 모르면 남긴다
+            out.append({"why": f"하다가 멈췄다({_where(e)})"})
+    return "done", {"trees": out}
+
+
+def _tree_of(t):
+    """머지한 브랜치가 펴진 워크트리 → (저장소, 자리). 없으면 `Gone`, 지울 수 없는 자리면 `Failed`."""
+    import codeopen
+    top = farside.repo_path(t["repo"])
+    have = codeopen._porcelain(top)
+    if not have:                    # 저장소가 있으면 본체 한 줄은 늘 있다
+        raise farside.Failed("워크트리 목록을 못 읽었다")
+    at = [path for path, branch in have if branch == t["branch"]]
+    if len(at) > 1:
+        raise farside.Failed(f"그 브랜치가 워크트리 {len(at)}곳에 펴져 있다")
+    if not at or not os.path.isdir(at[0]):
+        raise farside.Gone("그 브랜치의 워크트리가 없다")
+    if at[0] == have[0][0]:
+        raise farside.Failed("그 브랜치가 본체에 펴져 있다")
+    return top, at[0]
+
+
+def _ledgers(at, room):
+    """작업 원장 → `([[경로, 글], …], [못 실은 경로, …])`. `room` 은 이 답에 남은 바이트 하나짜리 목록이고, 못 실은 것은 크거나 못 읽은 것이다."""
+    import wtread
+    got, left = [], []
+    for path in sorted(glob.glob(os.path.join(glob.escape(at), *wtread.SDD_GLOB))):
+        rel = os.path.relpath(path, at)
+        try:
+            data, st = wtread.read_in(at, rel, 0, LEDGER_MAX + 1)
+            text = data.decode("utf-8", "replace") if stat.S_ISREG(st.st_mode) and len(data) <= LEDGER_MAX else None
+        except (OSError, farside.Trouble):
+            text = None
+        size = 0 if text is None else len(_json([rel, text]))
+        if text is None or size > room[0]:
+            left.append(rel)
+        else:
+            room[0] -= size
+            got.append([rel, text])
+    return got, left
+
+
+def _runs_in(at):
+    """이 PC 의 산 세션 가운데 `at` 밑에서 도는 것의 번호 — 등록부를 못 읽으면 `sessguard.RegistryError` 다."""
+    import sessguard
+    real, broken = os.path.realpath(at) + "/", []
+    rows = sessguard._claude_rows(broken=broken)
+    here = [r["bg"] or r["sid"][:8] for r in rows if r["cwd"] and f"{os.path.realpath(r['cwd'])}/".startswith(real)]
+    _unread(broken)
+    return here
+
+
+def _wt_keep(a):
+    """머지 뒤 정리의 첫 걸음 — 원장을 읽고 백업한다. 지우는 것은 없다(오래된 백업만 걷는다). 답은 워크트리마다 `{path, head, backup, dirty, ledgers,
+    left}`, 없으면 `{"gone"}`, 못 했으면 `{"why"}` 다. 못 실은 원장은 백업에 함께 담는다."""
+    import sessguard
+    import worktree_archive as wa
+    wa.prune()
+    room = [LEDGERS_MAX]
+
+    def one(t):
+        try:
+            top, at = _tree_of(t)
+        except farside.Gone as e:
+            return {"gone": e.why}
+        rc, head, _err = wa._git(at, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+        if rc or not head:
+            raise farside.Failed("워크트리의 HEAD 를 못 읽었다")
+        ledgers, left = _ledgers(at, room)
+        dirty = wa.dirty_reason(at) or ""
+        can = [x for x in left if os.path.isfile(os.path.join(at, x)) and not os.path.islink(os.path.join(at, x))]
+        # 앞서 뜬 것은 못 실은 원장이 그대로 들었을 때만 다시 쓴다. 손댄 것이 있으면 깨끗할 때 뜬 것은 안 쓴다
+        out = wa.find_archive(t["branch"], head, lambda p: (not dirty or wa.holds_work(p)) and wa.holds_files(p, at, can))
+        if not out:
+            # 못 지울 것이 뻔하면(관제소가 `held` 라 했거나 거기서 세션이 돈다) 못 실은 원장이 바뀌었다고 새로 뜨지 않는다 — 훑을 때마다 백업이 는다.
+            # 앞의 것을 말해도 둘째 걸음이 원장을 다시 대 보고 안 지운다
+            out = can and wa.find_archive(t["branch"], head)
+            if out and not t.get("held"):
+                try:
+                    out = out if _runs_in(at) else None
+                except sessguard.RegistryError:
+                    pass                        # 모르면 지우지도 못한다
+        out = out or wa.archive(top, at, t["branch"], head, t["base"], t["merged"] if head == t["tip"] else "", t["issue"] or None,
+                                ignored=can)
+        return {"path": at, "head": head, "backup": out, "at": wa.archived_at(out), "dirty": dirty, "ledgers": ledgers, "left": left}
+    return _each(a["trees"], one)
+
+
+def _wt_drop(a):
+    """둘째 걸음 — 첫 걸음이 본 것 그대로일 때만 지우고 남은 프로세스를 거둔다. 자리, HEAD, 백업, dev 슬롯, 손댄 것, 거기서 도는 세션 가운데 하나라도 어긋나거나
+    못 읽으면 남긴다. `work` 면 손댄 것이 있어도 백업이 그것을 모두 그대로 들었으면 지운다(착지 바로 뒤, 관제소의 워크트리와 같다). 답은 워크트리마다 `{"removed", "procs"}`·`{"gone"}`·`{"why"}` 다."""
+    import sessguard
+    import worktree_archive as wa
+    import worktree_procs
+
+    def one(t):
+        try:
+            top, at = _tree_of(t)
+        except farside.Gone as e:
+            return {"gone": e.why}
+        if at != t["path"]:
+            return {"why": f"워크트리의 자리가 {at} 로 바뀌었다"}
+        backup = wa.find_archive(t["branch"], t["sha"], lambda p: wa.holds_files(p, at, t["left"]))
+        if not backup:
+            return {"why": f'원장 {", ".join(t["left"])[:200]} 이 백업에 그대로 들어 있지 않다(못 읽거나 그 뒤에 바뀌었다)'
+                           if wa.find_archive(t["branch"], t["sha"]) else "백업이 없다"}
+        why = wa.safe_to_remove(top, at, t["branch"], "", slots=t["slots"], tip=t["sha"])
+        if why:
+            return {"why": why}
+        why = wa.dirty_reason(at)
+        if why and not (t["work"] and wa.holds_now(backup, at)):
+            return {"why": why}
+        try:
+            here = _runs_in(at)
+        except sessguard.RegistryError as e:
+            return {"why": f"세션 등록부를 못 읽었다({str(e)[:100]})"}
+        if here:
+            return {"why": f"산 세션 {', '.join(here)} 이 거기서 돈다"}
+        rc, _o, err = wa._git(top, "worktree", "remove", "--force", at)
+        if rc:
+            return {"why": f"제거 실패 — {err[:150]}"}
+        try:
+            line = worktree_procs.summary_line(worktree_procs.sweep(under=at))
+        except Exception as e:  # noqa: BLE001 — 지운 것은 이미 지웠다
+            line = f"남은 프로세스를 못 거뒀다({_where(e)})"
+        return {"removed": True, "procs": line}
+    return _each(a["trees"], one)
+
+
+def _at_home(a, do):
+    """이 PC 가 집인 저장소에서 머지 쪽 일 하나 — 집이 아니거나 저장소가 없으면 거절이다."""
+    import mergehome
+    with _looking():
+        return getattr(mergehome, do)(a["repo"])
+
+
+def _merge_spawn(a):
+    """그 저장소의 머지 워커를 띄운다. 이미 돌면 새것이 곧 나간다."""
+    if not _at_home(a, "do_spawn"):
+        raise _Undone("머지 워커가 안 떴다")
+    return "done", {}
+
+
+def _git_push(a):
+    return "done", _at_home(a, "do_push")
+
+
+def _git_fetch(a):
+    return "done", _at_home(a, "do_fetch")
+
+
+def _remote_view(a):
+    """원격 보기 워크트리의 걸음 하나 — 이 PC 가 그 저장소의 집일 때만이다."""
+    import remoteview
+    with _looking():
+        return "done", remoteview.do(a)
+
+
+def _plugin_do(name):
+    """플러그인이 돌리는 부탁 — 몸통은 `reg.far_do(<이름>, …)` 가 넣은 함수이고 값의 뜻도 거기서 본다. 이 파일은 어느 플러그인인지 모른다."""
+    def run(a):
+        import plugin_registry
+        do, why = plugin_registry.far_do(name)
+        if do is None:
+            raise Refused("refused", f"그 PC 에서 이 일을 하는 플러그인을 못 실었다({why})" if why else "그 PC 에서 이 일을 하는 플러그인이 꺼져 있다")
+        return "done", do(a)
+    return run
+
+
 TABLE = {
     "launch": Errand(_launch, _launch_check, 30),
     "resume": Errand(_resume, _only(session_id=_SID, prompt=_text, cwd=_like(r"/[A-Za-z0-9._@+/-]+")), 30),
@@ -541,6 +821,19 @@ TABLE = {
                                                       effort=_maybe(_one_of("EFFORT_LEVELS")))), 10),
     "kill": Errand(_kill, _only(pid=_number(2, 1 << 22), start=_like(r"[0-9]{1,20}")), 15),
     "put": Errand(_put, _only(path=_ATTACHED, off=_number(0), size=_number(0), sha256=_like(r"[0-9a-f]{64}"), data=_text), 60),
+    "base": Errand(_base, _only(repo=_REPO, sha=_SHA), 60),
+    "repo_new": Errand(_repo_new, _only(repo=_REPO, origin=_ORIGIN), 60),
+    "show_add": Errand(_show_add, _by_op(add=_only(op=_OP, key=_KEY, target=_text, old=_like(r"|[0-9a-f]{32}"), workdir=_text),
+                                         drop=_only(op=_OP, key=_KEY)), 15),
+    "wt_keep": Errand(_wt_keep, _only(trees=_rows(("held",), held=_flag, repo=_REPO, branch=_BRANCH, base=_BRANCH, merged=_like(r"|[0-9a-f]{7,64}"),
+                                                  tip=_like(r"|[0-9a-f]{40}|[0-9a-f]{64}"), issue=_number(0))), 120),
+    "wt_drop": Errand(_wt_drop, _only(trees=_rows(repo=_REPO, branch=_BRANCH, path=_like(r"/[^\x00-\x1f\x7f]+"), sha=_SHA, slots=_flag, work=_flag, left=_ledger_paths)), 120),
+    "merge_spawn": Errand(_merge_spawn, _only(repo=_REPO), 15),
+    "git_push": Errand(_git_push, _only(repo=_REPO), 200),
+    "git_fetch": Errand(_git_fetch, _only(repo=_REPO), 200),
+    "remote_view": Errand(_remote_view, _only(("sha", "branch", "n", "base", "here"), repo=_REPO, act=_like(r"[a-z]+"), sha=_SHA, branch=_text, n=_number(1),
+                                              base=_flag, here=_flag), 120),
+    "bench": Errand(_plugin_do("bench"), _only(("recorded",), act=_like(r"[a-z][a-z-]*"), key=_text, form=_form, recorded=_flag), 200),
 }
 
 
@@ -595,6 +888,14 @@ def _keys(name, a):
         return {f"{cell}:{mine}"} | ({r["bg"], r["sid"][:8]} if r else set())
     if name == "put":
         return {f"put:{a.get('path')}"}
+    if name == "show_add":
+        return {f"show:{v}" for v in (a.get("key"), a.get("old")) if v}
+    if name in ("base", "repo_new"):
+        return {f"repo:{a.get('repo')}"}
+    if name in ("git_push", "git_fetch"):
+        return {f"push:{a.get('repo')}"}
+    if name in ("wt_keep", "wt_drop"):          # 띄우기 앞의 `base` 는 안 기다리게 이름을 가른다
+        return {f"wt:{t.get('repo')}" for t in a.get("trees") or () if isinstance(t, dict)} if isinstance(a.get("trees"), list) else set()
     return {str(v)[:8] for v in (a.get("session_id"), a.get("sid"), a.get("bg_id")) if v}
 
 
@@ -811,8 +1112,10 @@ def serve(pc):
     server = _Server(Book(wdhome.path("run", "errands")), out.send, log)
     frames = pcagent._Frames(cap=FRAME_MAX)
     threading.Thread(target=_sweeping, args=(server.book,), name="errand-sweep", daemon=True).start()
+    if far := farside.keep(log):
+        log(far)
     _late_relays(log)
-    out.send({"errand": "up", "code": _mark_of(__file__)})
+    out.send({"errand": "up", "code": _mark_of(__file__), "far": far})
     try:
         while data := os.read(came, 1 << 16):
             for head, tail in frames.feed(data):

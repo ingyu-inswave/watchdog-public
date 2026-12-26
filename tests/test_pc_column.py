@@ -102,8 +102,9 @@ def old(tmp_path):
 
 
 def _rows(c, cut=False):
-    """표마다의 행을 넣은 차례로. `cut` 이면 맨 끝 칸(`pc`)을 뗀다."""
-    return {t: [tuple(r)[:-1] if cut else tuple(r) for r in c.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in TABLES}
+    """표마다의 행을 넣은 차례로. `cut` 이면 맨 끝에 더한 칸(`pc`, `merge_request` 는 `gate_log` 도)을 뗀다."""
+    return {t: [tuple(r)[:-(1 + (t == "merge_request"))] if cut else tuple(r) for r in c.execute(f"SELECT * FROM {t} ORDER BY rowid")]
+            for t in TABLES}
 
 
 def _cols(c, t):
@@ -122,7 +123,8 @@ def _moved(p, rows):
         assert _rows(c, cut=True) == rows
         for t in TABLES:
             assert {r[0] for r in c.execute(f"SELECT pc FROM {t}")} == {""}
-        assert _uniq(c) == ["key", "target"]
+        assert {r[0] for r in c.execute("SELECT gate_log FROM merge_request")} == {""}
+        assert _uniq(c) == ["key", "pc,target"]
         assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         c.close()
@@ -152,7 +154,7 @@ def test_old_and_new_db_have_the_same_tables(old, tmp_path):
     try:
         for t in TABLES:
             assert _cols(a, t) == _cols(b, t), t
-            assert _cols(a, t)[-1] == ("pc", "TEXT", 1, "''", 0), t
+            assert ("pc", "TEXT", 1, "''", 0) in _cols(a, t), t
         assert _uniq(a) == _uniq(b)
     finally:
         a.close()
@@ -171,7 +173,8 @@ tracker.connect(sys.argv[1], factory=C)
 """
 
 
-@pytest.mark.parametrize("at", ["ALTER TABLE show ADD COLUMN pc", "ALTER TABLE merge_request ADD COLUMN pc"])
+@pytest.mark.parametrize("at", ["ALTER TABLE show ADD COLUMN pc", "ALTER TABLE merge_request ADD COLUMN pc",
+                                "CREATE TABLE show_by_pc", "DROP TABLE show", "ALTER TABLE show_by_pc"])
 def test_killed_midway_is_finished_by_the_next_open(old, at):
     p, rows = old
     r = subprocess.run([sys.executable, "-c", KILL, p, at], cwd=ROOT, capture_output=True, text=True, timeout=60)
@@ -234,7 +237,7 @@ OLD_INSERTS = (
      "executor,requested_by,pan) VALUES(?,?,?,?,?,'waiting','',?,?,?,?,?)",
      (9, "r", "two", "main", "g", "t", "t", "e", 1, 0)),
     ("show", "INSERT INTO show(key, kind, target, workdir, title, issue, session, created, pid, sub)"
-     " VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(target) DO NOTHING",
+     " VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
      ("k9", "folder", "/w/새 자리", "", "", None, "", "t", 0, "")),
 )
 
@@ -259,20 +262,7 @@ def conn(tmp_path):
     c.close()
 
 
-def _by_pc(conn):
-    """`show` 를 유일함이 `(pc, target)` 인 꼴로 손으로 다시 짓는다 — 뒤의 배포가 바꿀 꼴이다."""
-    sql = conn.execute("SELECT sql FROM sqlite_master WHERE name='show'").fetchone()[0]
-    sql = sql.replace("target TEXT NOT NULL UNIQUE", "target TEXT NOT NULL")
-    conn.execute("DROP TABLE show")
-    conn.execute(sql[:sql.rindex(")")] + ", UNIQUE(pc, target))")
-    conn.commit()
-    assert _uniq(conn) == ["key", "pc,target"]
-
-
-@pytest.mark.parametrize("by_pc", [False, True], ids=["target", "pc-target"])
-def test_register_on_both_shapes(conn, tmp_path, monkeypatch, by_pc):
-    if by_pc:
-        _by_pc(conn)
+def test_register_keeps_one_row_for_one_target(conn, tmp_path, monkeypatch):
     monkeypatch.setattr(showreg, "check_folder", lambda t: t)
     d, now = str(tmp_path), tracker._now()
     row, existing = showreg.register(conn, d, issue=None, title="처음", session="", now=now)
@@ -283,7 +273,6 @@ def test_register_on_both_shapes(conn, tmp_path, monkeypatch, by_pc):
 
 
 def test_same_target_stands_on_two_pcs(conn):
-    _by_pc(conn)
     put = "INSERT INTO show(key, kind, target, created, pc) VALUES(?, 'port', 'http://127.0.0.1:1', 't', ?)"
     conn.execute(put, ("a", ""))
     conn.execute(put, ("b", "lg"))
@@ -295,7 +284,6 @@ def test_same_target_stands_on_two_pcs(conn):
 
 
 def test_register_leaves_the_other_pcs_row_alone(conn, tmp_path, monkeypatch):
-    _by_pc(conn)
     monkeypatch.setattr(showreg, "check_folder", lambda t: t)
     d, now = str(tmp_path), tracker._now()
     conn.execute("INSERT INTO show(key, kind, target, title, created, pc) VALUES('far', 'folder', ?, '저쪽', ?, 'lg')", (d, now))
@@ -332,50 +320,23 @@ def test_pc_of_session(conn):
     assert tracker.pc_of_session(conn) == tracker.pc_of_session(conn, sid="", bg="") == ""
 
 
-def test_merge_request_takes_pc_from_the_newest_session(conn, monkeypatch):
+def test_merge_request_takes_the_pc_it_is_given(conn, monkeypatch):
+    """PC 는 부른 명령의 자리로 정한 값이다 — 세션 행에서 짐작하면 이름이 같은 남의 브랜치를 올린다."""
     import config
     monkeypatch.setattr(config, "merge_repo", lambda k: {"base": "main"})
     iid = tracker.create(conn, "이슈", size="M")
-
-    def pc(branch):
-        return tracker.merge_req(conn, tracker.merge_req_create(conn, iid, branch, "초록", repo="r"))["pc"]
-    assert pc("none") == ""
     tracker.add_session(conn, iid, "t", "", "aaaaaaaa", pc="lg")
-    assert pc("one") == "lg"
-    other = tracker.create(conn, "다른 이슈", size="M")
-    tracker.add_session(conn, other, "t", "", "bbbbbbbb", pc="x1")
-    assert pc("two") == "lg"
-    tracker.add_session(conn, iid, "t", "", "cccccccc")
-    assert pc("three") == ""
+
+    def pc(branch, **kw):
+        return tracker.merge_req(conn, tracker.merge_req_create(conn, iid, branch, "초록", repo="r", **kw))["pc"]
+    assert (pc("hub"), pc("far", pc="x1")) == ("", "x1")
 
 
-@pytest.mark.parametrize("origin", ["commit", "repair"])
-def test_merge_request_skips_commit_and_repair_rows(conn, monkeypatch, origin):
-    import config
-    monkeypatch.setattr(config, "merge_repo", lambda k: {"base": "main"})
-    iid = tracker.create(conn, "이슈", size="M")
-
-    def pc(branch):
-        return tracker.merge_req(conn, tracker.merge_req_create(conn, iid, branch, "초록", repo="r"))["pc"]
-
-    def put(bg, where):
-        if origin == "repair":
-            assert tracker.add_session(conn, iid, "t", "", bg, origin=origin, pc=where)
-        else:
-            assert tracker.attach_session(conn, iid, bg, {}, origin=origin, pc=where)
-    put("aaaaaaaa", "x1")
-    assert pc("only") == ""                                   # 세는 행이 없으면 관제소 PC
-    tracker.add_session(conn, iid, "t", "", "bbbbbbbb", pc="lg")
-    put("cccccccc", "x1")
-    assert pc("newer") == "lg"                                # 더 새 행이어도 건너뛴다
-
-
-def test_team_executor_merge_takes_pc_too(conn, monkeypatch):
+def test_team_executor_merge_takes_the_pc_too(conn, monkeypatch):
     import repos
     monkeypatch.setattr(repos, "get", lambda c, k: {"enabled": 1, "base": "main"})
     iid = tracker.create(conn, "이슈", size="M")
-    tracker.add_session(conn, iid, "t", "", "aaaaaaaa", pc="lg")
-    rid = tracker.merge_req_create(conn, iid, "b", "초록", repo="r", executor="e", requested_by=1, pan=2)
+    rid = tracker.merge_req_create(conn, iid, "b", "초록", repo="r", executor="e", requested_by=1, pan=2, pc="lg")
     r = tracker.merge_req(conn, rid)
     assert (r["pc"], r["executor"], r["requested_by"], r["pan"]) == ("lg", "e", 1, 2)
 

@@ -191,6 +191,7 @@ def test_git_failure_discards_partial_output(tmp_path, monkeypatch):
     class _R:
         returncode = 1
         stdout = f"worktree {real}\n"
+        stderr = ""
 
     monkeypatch.setattr(codeopen.subprocess, "run", lambda *a, **k: _R())
     assert codeopen.worktree_map(["/anything"]) == {}

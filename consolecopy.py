@@ -34,6 +34,7 @@ import copystate
 import defaults
 import deploymark
 import pcs
+import sessguard
 import showreg
 import sitecfg
 import state_backup
@@ -375,6 +376,33 @@ def _git_out(path, *args):
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
+_TWICE_MAX = 500          # 빼는 줄마다 git 이 ref 전부와 견준다 — 6,000줄이면 27초이고, 겹친 채 보내면 0.2초다
+
+
+def _twice(path):
+    """다른 PC 에서 받아 둔 ref 가운데 사본에 두 번 실을 까닭이 없는 것을 빼는 refspec 들(이슈 #20676). 같은 값이 `refs/heads`·`refs/handoff` 에
+    있는 것과, `refs/remotes/origin` 으로 옮겨 놓는 `origin/*`, 옮기는 중의 표지 `moving/*` 이다. `shown/*` 은 보낸다 — 없으면 되살린 관제소가 옮겨 놓은 브랜치를 제 것으로
+    알아 다시는 따라가지 않는다. `gone/*` 도 보낸다 — 그 PC 에서 없어진 브랜치의 마지막 한 벌이다. 다른 PC 가 없으면 git 을 안 부른다. 모르면 다 보낸다."""
+    try:
+        if not sessguard.has_far():
+            return []
+    except sessguard.RegistryError:
+        return []
+    refs = dict(ln.split(" ") for ln in _git_out(path, "for-each-ref", "--format=%(refname) %(objectname)",
+                                                 "refs/heads", "refs/handoff", "refs/pc").splitlines())
+    same, origins = [], set()
+    for ref, sha in refs.items():
+        _refs, ns, *rest = ref.split("/", 3)
+        if ns != "pc" or len(rest) < 2:
+            continue
+        pc, name = rest
+        if name.startswith(("origin/", "moving/")):
+            origins.add(f"^refs/pc/{pc}/{name.split('/')[0]}/*")
+        elif name.startswith(("heads/", "handoff/")) and refs.get("refs/" + name) == sha:
+            same.append("^" + ref)
+    return sorted(origins) + (same if len(same) <= _TWICE_MAX else [])
+
+
 def _code_commit():
     top = _git_out(config.WD_DIR, "rev-parse", "--show-toplevel")
     if top and os.path.realpath(top) == os.path.realpath(config.WD_DIR):
@@ -396,6 +424,7 @@ def _literal(name):
 class _Round:
     def __init__(self, conn, pc, now):
         self.conn, self.pc, self.now, self.target = conn, pc, now, ""
+        self.far = False            # 세션 PC 를 등록했나. 없으면 다른 PC 의 ref 를 가리러 DB 에 더 묻지 않는다
         self.day = time.strftime("%Y%m%d", time.localtime(now))
         self.end = time.monotonic() + RUN_MAX_SEC
         self.notes, self.jobs = _notes(pc), []
@@ -495,9 +524,12 @@ class _Round:
     # -- 차례 --
 
     def connect(self):
-        row = pcs.get(self.conn, self.pc)
+        rows = pcs.rows(self.conn)
+        self.far = any(r["jobs"] == "session" and r["ssh"] != "local" for r in rows)
+        row = next((r for r in rows if r["name"] == self.pc), None)
         if row is None or row["ssh"] == "local":
-            raise Stop(f"등록 안 된 PC: {self.pc}" if row is None else f"{self.pc} 는 이 PC 다")
+            import repo_state       # 함수 안 — 조사 도우미만 쓴다
+            raise Stop(f"등록 안 된 PC: {self.pc}" if row is None else f"{repo_state.josa(self.pc, '은', '는')} 이 PC 다")
         self.target = row["ssh"]
         reply = pcs.call(self.target, ["version"])
         if reply.kind != "ok":
@@ -635,6 +667,7 @@ class _Round:
         # git 은 `refs/stash` 를 안 보내고, 둘째부터의 stash 는 reflog 에만 있다.
         for n, sha in enumerate(_git_out(path, "stash", "list", "--format=%H").split()):
             specs.append(f"+{sha}:refs/kept/stash" + (f"-{n}" if n else ""))
+        specs += _twice(path) if self.far else []
         ssh = shlex.join([config.PC_SSH_BIN, "-i", config.PC_SSH_KEY, *pcs.PUSH_SSH_OPTS])
         argv = ["git", "-C", path]
         for c in ("core.hooksPath=/dev/null", "push.gpgSign=false", "push.recurseSubmodules=no", "push.followTags=false", "gc.auto=0"):

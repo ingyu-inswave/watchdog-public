@@ -339,10 +339,11 @@ def _body_html(r):
 
 def _linked(text, cut):
     """이스케이프 + 맨 URL·실재 경로 링크. 잘린 글(`cut`)이면 끝 낱말은 글자로 둔다(`_body_html`)."""
-    if not cut:
-        return textlinks.esc(text)
-    i = max(text.rfind(" "), text.rfind("\n"))
-    return textlinks.esc(text[:i]) + ui.esc(text[i:]) if i >= 0 else ui.esc(text)
+    with textlinks.by(None):            # 알림 행에는 보낸 PC 가 없다
+        if not cut:
+            return textlinks.esc(text)
+        i = max(text.rfind(" "), text.rfind("\n"))
+        return textlinks.esc(text[:i]) + ui.esc(text[i:]) if i >= 0 else ui.esc(text)
 
 
 # 폰 알림과 같은 꼴(이슈 #20425, 설계서 `specs/2026-12-14-push-redesign-20415-design.md` §5.2) — 원장 행의 제목·본문은 호출부가

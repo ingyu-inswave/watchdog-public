@@ -17,6 +17,7 @@ import urllib.parse
 
 import project_file   # 첨부 카드·파일 정리(순환 없음 — project_file 은 projects 를 안 쓴다)
 import reserve
+import textlinks
 import tracker
 import ui
 import workspan
@@ -299,6 +300,12 @@ def _edit_fields(values, state):
             + f'<select name="state">{opts}</select>')
 
 
+def _brief_html(text):
+    """브리프 글 — 판마다 다른 세션이 고쳐 쓴 것이라 경로가 어느 PC 의 것인지 모른다."""
+    with textlinks.by(None):
+        return md_html(text)
+
+
 def _brief_card(token, row, known=frozenset()):
     # 맥락 쌓기는 카드 **머리**에 둔다(이슈 #68 2항) — 브리프에 한 줄 얹는
     # 것이 이 화면에서 가장 잦은 동작인데, 전문 textarea 를 열어 맨 위에
@@ -318,7 +325,7 @@ def _brief_card(token, row, known=frozenset()):
             # 읽기 칸만 링크를 건다(이슈 #715) — 아래 편집 textarea 는
             # 원문 그대로여야 한다. 앵커가 거기 들어가면 다음 저장이
             # 마크업째 브리프에 굳는다.
-            + (ui.link_refs(md_html(row["brief"]), known)
+            + (ui.link_refs(_brief_html(row["brief"]), known)
                if row["brief"].strip()
                else ui.empty("브리프가 비었다 — 맥락을 쌓거나 전문을 써라"))
             + '<div class="btns end"><label class="btn sm ghost" for="edittog-brief"'

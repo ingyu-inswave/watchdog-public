@@ -366,8 +366,12 @@ def test_clear_stray_removes_unregistered_folder_only(pair):
     a, _b = _two_branches(pair)
     assert remoteview.clear_stray(KEY) is False      # 자리가 없으면 할 일 없음
     os.makedirs(os.path.join(_rv(), "half"))
-    with open(os.path.join(_rv(), "half", "f"), "w") as f:
+    left = os.path.join(_rv(), "half", "f")
+    with open(left, "w") as f:
         f.write("만들다 만\n")
+    with pytest.raises(remoteview.RemoteViewError, match="지우지 않았다"):
+        remoteview.clear_stray(KEY)                  # 어느 커밋의 것인지 git 도 모르는 파일이다
+    os.unlink(left)
     assert remoteview.clear_stray(KEY) is True
     assert not os.path.exists(_rv())
     assert os.path.isdir(os.path.join(str(pair.mine), ".worktrees")), "자리 밖은 그대로"
@@ -377,6 +381,91 @@ def test_clear_stray_removes_unregistered_folder_only(pair):
     assert remoteview.clear_stray(KEY) is False      # 등록된 워크트리는 건드리지 않는다
     assert os.path.exists(os.path.join(gitdir, "index.lock"))
     assert remoteview.head(KEY) == a
+
+
+def _half(sha, pair):
+    """`worktree add` 가 다 폈는데 잠금을 못 풀고 죽은 자리 → 그 관리 폴더."""
+    git(pair.mine, "worktree", "add", "-q", "--detach", _rv(), sha)
+    gitdir = git(_rv(), "rev-parse", "--absolute-git-dir")
+    with open(os.path.join(gitdir, "locked"), "w") as f:
+        f.write("initializing")
+    return gitdir
+
+
+@pytest.mark.parametrize("rel,text", [("a.txt", "고침\n"), ("a.txt", "a1\n"), ("새것", "새것\n")])
+def test_a_half_made_view_with_an_edit_is_kept(pair, monkeypatch, rel, text):
+    monkeypatch.setattr(remoteview, "_ps_lines", lambda: [])
+    a, _b = _two_branches(pair)
+    _half(a, pair)
+    at = os.path.join(_rv(), rel)
+    with open(at, "w") as f:
+        f.write(text)
+    for clear in (remoteview.clear_stray, remoteview._remove_half):
+        with pytest.raises(remoteview.RemoteViewError, match="지우지 않았다"):
+            clear(KEY)
+    assert open(at).read() == text and remoteview.listed(KEY)
+
+
+@pytest.mark.parametrize("left", [["a.txt"], [], ["a.txt", ".gitignore", "build/x"]])
+def test_a_half_made_view_without_its_git_file_is_cleared_when_nothing_of_a_person_is_in_it(pair, monkeypatch, left):
+    """치우던 `worktree remove` 가 `.git` 만 먼저 지우고 죽은 자리다."""
+    monkeypatch.setattr(remoteview, "_ps_lines", lambda: [])
+    a, _b = _two_branches(pair)
+    _half(a, pair)
+    os.unlink(os.path.join(_rv(), ".git"))
+    for at, _dirs, files in os.walk(_rv()):
+        for f in files:
+            rel = os.path.relpath(os.path.join(at, f), _rv())
+            if rel not in left:
+                os.unlink(os.path.join(at, f))
+    if "build/x" in left:
+        os.makedirs(os.path.join(_rv(), "build"), exist_ok=True)
+        with open(os.path.join(_rv(), "build", "x"), "w") as f:
+            f.write("지은 것\n")
+    assert remoteview.clear_stray(KEY) is True
+    assert not os.path.exists(_rv()) and not remoteview.listed(KEY)
+
+
+@pytest.mark.parametrize("rel,text", [("a.txt", "고침\n"), ("새것", "새것\n")])
+def test_an_edit_stays_in_a_view_without_its_git_file(pair, monkeypatch, rel, text):
+    monkeypatch.setattr(remoteview, "_ps_lines", lambda: [])
+    a, _b = _two_branches(pair)
+    _half(a, pair)
+    os.unlink(os.path.join(_rv(), ".git"))
+    at = os.path.join(_rv(), rel)
+    with open(at, "w") as f:
+        f.write(text)
+    for clear in (remoteview.clear_stray, remoteview._remove_half):
+        with pytest.raises(remoteview.RemoteViewError, match="옮겨 둔 뒤 다시 누른다"):
+            clear(KEY)
+    assert open(at).read() == text and remoteview.listed(KEY)
+
+
+def test_a_file_cut_in_the_middle_of_the_checkout_is_nothing_to_lose(pair, monkeypatch):
+    monkeypatch.setattr(remoteview, "_ps_lines", lambda: [])
+    a, _b = _two_branches(pair)
+    os.unlink(os.path.join(_half(a, pair), "index"))             # 체크아웃이 끝나야 생긴다
+    with open(os.path.join(_rv(), "a.txt"), "w") as f:
+        f.write("a1\na")
+    assert remoteview.clear_stray(KEY) is True and not os.path.exists(_rv()) and not remoteview.listed(KEY)
+
+
+def test_a_list_git_did_not_give_deletes_nothing_and_is_not_none(pair, monkeypatch):
+    a, _b = _two_branches(pair)
+    remoteview.ensure(KEY, a)
+    edit = os.path.join(_rv(), "a.txt")
+    with open(edit, "w") as f:
+        f.write("고침\n")
+
+    def no(repo, timeout=0):
+        raise codeopen.Unread("git 이 5초 안에 답하지 않았다")
+    monkeypatch.setattr(codeopen, "read_trees", no)
+    for do in (remoteview.clear_stray, remoteview._remove_half, remoteview.listed, remoteview._stray, lambda key: remoteview.ensure(key, a)):
+        with pytest.raises(remoteview.RemoteViewError, match="목록을 못 읽어"):
+            do(KEY)
+    vs = remoteview.view_state(KEY)
+    assert (vs["exists"], vs["unknown"]) == (False, True) and codeopen._porcelain(str(pair.mine)) == []
+    assert open(edit).read() == "고침\n"
 
 
 # ── 정리 도구 예외(C26, 결정 61·62) ─────────────────────────────────────────

@@ -9,6 +9,8 @@
 `POST` + `X-Show-Method` 를 `TUNNEL` 메서드로 되돌린다. 응답·본문은 사외 주소 바꾸기(`config.outside_rewrite`)와 되돌리기
 (`Handler._relay_unrewrite_body`)를 거치지 않는다 — 발신은 `Handler._send_bytes(…, show=True)`·`Handler._send_show_stream` 뿐.
 연결 전에 포트 주인과 이름(`showreg.check_live_cached` — 10초 캐시)을 요청마다 잰다.
+
+다른 PC 의 포트(`row["pc"]`, 이슈 #20676)는 표가 없는 사내 요청도 이리로 온다 — 읽기만이고, 앞부분에 표가 없고, 보는 사람은 그 기기의 주소다.
 """
 import dataclasses
 import datetime
@@ -49,6 +51,7 @@ GONE_POLL_SEC = 1.0                     # 윗 서버를 기다리는 사이 손�
 GUEST_STATE_KEYS_MAX = 2000             # 손님 자리의 저장소 한 칸(local·session)의 열쇠 수 상한 — 주인에게는 없다
 _CHUNK = 64 * 1024
 _PREFIX_STATE = "__show/"
+OTHER_SUB = _PREFIX_STATE + "elsewhere"      # 손님의 화면이 같은 PC 의 다른 포트로 갈 때 대신 여는 자리 — 주소와 PC 를 말하지 않는다
 
 _HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer",
         "trailers", "transfer-encoding", "upgrade"}
@@ -291,6 +294,72 @@ def rewrite_location(value, origin, app_front):
     return value
 
 
+# 다른 PC 의 앱이 적은 「내 PC」와 제 주소는 그 PC 의 포트다(이슈 #20676) — 그대로 내면 보는 쪽의, 관제소 PC 면 관제소의 같은 포트가 열린다
+_NET = r"""(?:(https?):)?(?:[/\\]{2,}|(?<=http:)[/\\])(?:[^/\\?#@"'\s<>]*@)?([0-9A-Za-z.-]+|\[[0-9A-Fa-f:.]+\])(?::(\d{0,5}))?(?=[/\\?#"'\s)<>&]|$)"""
+_NET_RE = re.compile(_NET, re.I)
+_FAR_CSS = re.compile(_LEAD_CSS + _NET.encode(), re.I)
+_FAR_HTML = re.compile(_LEAD_HTML[:-1] + rb"""|(?<![\w-])content\s*=\s*["']\s*[\d.]+\s*[;,]\s*(?:url\s*=\s*)?)""" + _NET.encode(), re.I)
+_REFRESH_RE = re.compile(r"""(\s*[\d.]+\s*[;,]\s*(?:url\s*=\s*)?["']?)(.+)""", re.I | re.S)
+
+
+class _Far:
+    """다른 PC 의 앱이 낸 주소가 갈 곳. `front` 는 앞부분, `base` 는 관제소 안 주소에 붙일 접두다(`Location` 은 `send_header` 가 붙이니 빈 글)."""
+
+    def __init__(self, row, front, base, guest):
+        p = urllib.parse.urlsplit(row["target"])
+        self.scheme, self.host, self.port, self.pc = p.scheme, p.hostname, p.port, row["pc"]
+        self.front, self.base, self.guest = front, base, guest
+
+    def spot(self, scheme, host, port):
+        """그 origin 대신 쓸 앞부분(끝 `/` 없음), 이 앱의 PC 를 가리키지 않으면 None. 등록한 포트면 `front`, 다른 포트면 그 PC 의 포트로 물어
+        여는 안내 화면이고 손님에게는 `OTHER_SUB` 다. 관제소 자신의 주소는 앱이 적어도 관제소의 것이다."""
+        scheme, host = (scheme or self.scheme).lower(), host.lower().strip("[]")
+        port = int(port or {"http": 80, "https": 443}[scheme])
+        if not (config.says_here(host) or host == self.host):
+            return None
+        if (scheme, port) == (self.scheme, self.port):
+            return self.front
+        if self.guest:
+            return f"{self.front}/{OTHER_SUB}"
+        return None if config.is_console(scheme, host, port) else self.base + config.pc_port_path(scheme, host, port, self.pc)
+
+    def location(self, value, origin):
+        """`Location` 한 값. 질의에 든 주소는 그 앱이 읽을 글이라, 사외 주소 바꾸기(`Handler.send_header`)가 못 알아보게 적는다."""
+        value = value.strip()
+        m = _NET_RE.match(value)
+        to = self.spot(*m.groups()) if m else None
+        if to is not None:
+            rest = value[m.end():]
+            value = to if to.endswith(OTHER_SUB) else f"{to}/{rest[1:] if rest[:1] in ('/', chr(92)) else rest}"
+        elif not m:
+            value = rewrite_location(value, origin, self.front)
+        if config.request_is_relay():
+            head, sep, rest = value.partition("://")
+            keep = head + sep if head.lower() in ("http", "https") else ""
+            value = keep + value[len(keep):].replace("://", "%3A//")
+        return value
+
+    def refresh(self, value, origin):
+        m = _REFRESH_RE.fullmatch(value)
+        return m.group(1) + self.location(m.group(2), origin) if m else value
+
+    def body(self, data, html):
+        def sub(m):
+            to = self.spot(*(g and g.decode("ascii") for g in m.groups()[1:]))
+            if to is None:
+                return m.group()
+            return m.group("lead") + to.encode() + (b"" if data[m.end():m.end() + 1] in (b"/", b"\\") else b"/")
+        return (_FAR_HTML if html else _FAR_CSS).sub(sub, data)
+
+    def shim(self):
+        """대역이 같은 규칙으로 바꿀 재료(`web/showshim.js` 의 `farPort`)."""
+        own = [] if self.guest else [urllib.parse.urlsplit(b) for b in config.console_bases()]
+        return {"scheme": self.scheme, "host": self.host, "port": self.port,
+                "other": f"{self.front}/{OTHER_SUB}" if self.guest else "",
+                "offsite": "" if self.guest else f"{self.base}{config.OFFSITE_PATH}", "pc": "" if self.guest else self.pc,
+                "own": [[p.scheme, p.port or {"http": 80, "https": 443}[p.scheme]] for p in own if config.says_here(p.hostname)]}
+
+
 _HEAD_RE = re.compile(rb"<head(?:\s[^>]*)?>", re.I)
 _HTML_RE = re.compile(rb"<html(?:\s[^>]*)?>", re.I)
 _HEAD_STOP_RE = re.compile(rb"<script|</head|<body|<!--", re.I)     # 주석 속 메타를 자리로 잡으면 대역이 주석에 든다
@@ -369,11 +438,17 @@ def cache_header(upstream, guest=False):
 
 # ── 대리 ─────────────────────────────────────────────────────────────────────
 
+def _cut_why(row):
+    """말하다가 끊긴 까닭. 다른 PC 면 다시 잰다 — 다리가 끊긴 것과 그 서버가 꺼진 것이 여기서는 같은 꼴이다."""
+    return (showreg.check_live_cached(row, fresh=True) or "unread") if row.get("pc") else "down"
+
+
 def _fail(handler, row, why, doc, front_url):
     if doc:
         showroute.send_fail_page(handler, row, why, front_url)
     else:
-        showroute.send_error(handler, front_url, 502, "미리보기 서버에 닿지 못했다")
+        showroute.send_error(handler, front_url, 502,
+                             showroute.why_text(row, why, tlsserve.relay_guest(handler)) if row.get("pc") else "미리보기 서버에 닿지 못했다")
     return 502
 
 
@@ -481,18 +556,39 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(self.sock, server_hostname=self._sni)
 
 
-def _connect(target):
+class _Carried(http.client.HTTPConnection):
+    """다른 PC 의 포트 — 창구의 이음 위에서 말한다. https 도 그 이음에 그대로 흐르니 TLS 는 여기서 건다."""
+
+    def __init__(self, row, host, port, ctx):
+        super().__init__(host, port, timeout=CONNECT_SEC)
+        self._row, self._ctx = row, ctx
+
+    def connect(self):
+        import farside
+        self.sock = farside.stream(self._row["pc"], "show", {"key": self._row["key"], "port": self.port})
+        self.sock.settimeout(self.timeout)
+        if self._ctx is not None:
+            self.sock = self._ctx.wrap_socket(self.sock, server_hostname=self.host)
+
+
+def _loose_tls():
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE               # 등록한 PC 의 서버다 — 사설 인증서도 받는다
+    return ctx
+
+
+def _connect(row):
     """등록 대상 → (연결, Host 머리 값) 또는 (None, …). 이름을 **여기서 한 번** 풀어 모든 주소가 이 머신인지 재고
     (`showreg.local_addrs`) 잰 IP 로 직접 잇는다 — `check_live` 뒤에 이름이 바뀌어도(DNS 재바인딩) 바깥으로 가지 않는다."""
-    p = urllib.parse.urlsplit(target)
+    p = urllib.parse.urlsplit(row.get("target") or "")
+    if row.get("pc"):
+        return _Carried(row, p.hostname, p.port, _loose_tls() if p.scheme == "https" else None), p.netloc
     addrs = showreg.local_addrs(p.hostname) if p.hostname else []
     if not addrs:
         return None, p.netloc
     if p.scheme == "https":
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE           # 이 머신의 서버다 — 사설 인증서도 받는다
-        conn = _PinnedHTTPS(addrs[0], p.port, p.hostname, timeout=CONNECT_SEC, context=ctx)
+        conn = _PinnedHTTPS(addrs[0], p.port, p.hostname, timeout=CONNECT_SEC, context=_loose_tls())
     else:
         conn = http.client.HTTPConnection(addrs[0], p.port, timeout=CONNECT_SEC)
     return conn, p.netloc
@@ -531,13 +627,14 @@ def _base_type(ctype):
 _guest_slots = threading.BoundedSemaphore(GUEST_UPSTREAMS_MAX)
 
 
-def _hang_up_with_guest(conn, sock, done):
+def _hang_up_with_guest(conn, sock, done, gone=0):
     """손님이 떠나면(중계가 소켓쌍을 양쪽 다 닫는다 — `relay_client._Stream.abort`) 윗 연결 `sock` 을 끊어 막힌 읽기를 깨운다. `done`
-    까지 돈다. 쓰기 쪽만 닫힌 것은 요청을 다 보낸 산 손님이라 `POLLHUP` 만 본다."""
+    까지 돈다. 쓰기 쪽만 닫힌 것은 요청을 다 보낸 산 손님이라 `POLLHUP` 만 본다. 사내의 기기(TCP)는 떠나도 저쪽 반만 닫혀 `gone` 에 `POLLRDHUP`
+    를 준다."""
     while not done.wait(GONE_POLL_SEC):
         try:
             poller = select.poll()
-            poller.register(conn.fileno(), 0)              # 0 — 끊김(HUP)과 오류만
+            poller.register(conn.fileno(), gone)           # 0 — 끊김(HUP)과 오류만
             if not poller.poll(0):
                 continue
         except (OSError, ValueError):
@@ -550,18 +647,23 @@ def _hang_up_with_guest(conn, sock, done):
 
 
 def forward(handler, row, method, sub, query, length):
-    """표로 온 사외 요청 하나를 등록한 서버에 묻고 답한다 → 낸 상태 코드(설계 4.6, 판 2 계획 Task 5)."""
+    """표로 온 사외 요청 하나를(다른 PC 의 포트면 사내의 읽기도) 등록한 서버에 묻고 답한다 → 낸 상태 코드(설계 4.6, 판 2 계획 Task 5)."""
     key = row["key"]
     front_url = showroute.front(handler, key)
-    viewer = tlsserve.relay_viewer(handler)
-    if not viewer:
+    seat, ticket, far = tlsserve.relay_viewer(handler), config.request_ticket(), bool(row.get("pc"))
+    if far and method == "GET" and not config.request_is_relay():
+        # 권한이 아니라 앱의 쿠키를 기기마다 따로 담는 자리의 이름이다(사내의 읽기는 누구나 된다). `relay_viewer` 의 꼴이 아니라 사외의 자리와 안 섞인다
+        seat = f"@{handler.client_address[0]}"
+    if not seat:
         showroute.send_error(handler, front_url, 404, "없는 주소다")
         return 404
-    app_front = f"/~{config.request_ticket()}/show/{key}"
+    app_front = (f"/~{ticket}" if ticket else "") + f"/show/{key}"
     guest = tlsserve.relay_guest(handler)
-    v = view(key, viewer, time.time(), guest)
+    v = view(key, seat, time.time(), guest)
     if sub == showroute.STATE_SUB and method == "POST":
         return _state(handler, v, length, front_url, config.base_path() + app_front)
+    if sub.startswith(OTHER_SUB):
+        return _fail(handler, row, "other", showroute.is_document(handler), front_url)
     if sub.startswith(_PREFIX_STATE):
         showroute.send_error(handler, front_url, 404, "없는 주소다")
         return 404
@@ -582,10 +684,11 @@ def forward(handler, row, method, sub, query, length):
     if len(body) != length:
         showroute.send_error(handler, front_url, 400, "본문이 끊겼다")
         return 400
-    if not guest:
+    if not guest and not far:
         return _ask(handler, row, v, real, sub, query, body, doc, front_url, app_front)
-    # 떠난 손님의 조용한 SSE 는 서버의 손님 자리(12)가 먼저 비어, 여기서 안 세면 콘솔 스레드와 윗 연결이 끝없이 쌓인다
-    if not _guest_slots.acquire(blocking=False):
+    # 떠난 손님의 조용한 SSE 는 서버의 손님 자리(12)가 먼저 비어, 여기서 안 세면 콘솔 스레드와 윗 연결이 끝없이 쌓인다.
+    # 다른 PC 의 포트는 그 PC 가 함께 흘리는 자리도 정해져 있어 주인이 떠난 것도 본다
+    if guest and not _guest_slots.acquire(blocking=False):
         showroute.send_error(handler, front_url, 503, "보는 사람이 많다 — 잠시 뒤 다시 연다")
         return 503
     done = threading.Event()
@@ -593,25 +696,28 @@ def forward(handler, row, method, sub, query, length):
         return _ask(handler, row, v, real, sub, query, body, doc, front_url, app_front, done)
     finally:
         done.set()
-        _guest_slots.release()
+        if guest:
+            _guest_slots.release()
 
 
 def _ask(handler, row, v, real, sub, query, body, doc, front_url, app_front, done=None):
-    """윗 서버에 묻고 답을 끝까지 낸다 → 낸 상태 코드. 돌아오면 윗 연결은 닫혀 있다. `done`(손님만)은 부른 쪽이 끝났다고 켜는 표시다."""
+    """윗 서버에 묻고 답을 끝까지 낸다 → 낸 상태 코드. 돌아오면 윗 연결은 닫혀 있다. `done`(손님과 다른 PC 의 포트만)은 부른 쪽이 끝났다고 켜는 표시다."""
+    from farside import Trouble
     origin, guest, now = row.get("target") or "", v.guest, time.time()
     path = "/" + sub
     # 요청줄은 latin-1 로 풀려 온다 — 같은 바이트로 되돌려 아스키 밖만 퍼센트 꼴로(이미 퍼센트 꼴인 것은 그대로)
     target_path = urllib.parse.quote(path, safe=_PATH_SAFE, encoding="latin-1")
     if query:
         target_path += "?" + urllib.parse.quote(query, safe=_PATH_SAFE, encoding="latin-1")
-    conn, netloc = _connect(origin)
+    conn, netloc = _connect(row)
     if conn is None:
         return _fail(handler, row, "far", doc, front_url)
     try:
         conn.connect()
         sock = conn.sock
         if done is not None:
-            threading.Thread(target=_hang_up_with_guest, args=(handler.connection, sock, done), daemon=True).start()
+            threading.Thread(target=_hang_up_with_guest, args=(handler.connection, sock, done, 0 if config.request_is_relay() else select.POLLRDHUP),
+                             daemon=True).start()
         sock.settimeout(HEAD_SEC)
         conn.putrequest(real, target_path, skip_host=True, skip_accept_encoding=True)
         for k, val in _req_headers(handler, netloc, v.jar.header(path, now), len(body), real, doc):
@@ -619,9 +725,14 @@ def _ask(handler, row, v, real, sub, query, body, doc, front_url, app_front, don
         conn.endheaders(body or None)
         resp = conn.getresponse()
         sock.settimeout(STREAM_IDLE_SEC)
+    except Trouble as e:
+        conn.close()
+        return _fail(handler, row, showreg.far_why(e), doc, front_url)
     except (OSError, http.client.HTTPException, ValueError):
         conn.close()
-        return _fail(handler, row, "down", doc, front_url)
+        return _fail(handler, row, _cut_why(row), doc, front_url)
+    front_path = config.base_path() + app_front
+    far = _Far(row, front_path, config.base_path(), guest) if row.get("pc") else None
     upstream = resp.getheaders()
     listed = {t.strip().lower() for t in (resp.getheader("Connection") or "").split(",")}
     now = time.time()
@@ -634,7 +745,9 @@ def _ask(handler, row, v, real, sub, query, body, doc, front_url, app_front, don
         if lk in _RESP_DROP or lk in listed or lk.startswith("access-control-"):
             continue
         if lk == "location":
-            val = rewrite_location(val, origin, app_front)
+            val = _Far(row, app_front, "", guest).location(val, origin) if far else rewrite_location(val, origin, app_front)
+        elif far and lk == "refresh":
+            val = far.refresh(val, origin)
         out.append((k, val))
     out.extend(showroute.base_headers(front_url))
     status = resp.status
@@ -659,20 +772,20 @@ def _ask(handler, row, v, real, sub, query, body, doc, front_url, app_front, don
         except (OSError, http.client.HTTPException):
             resp.close()
             conn.close()
-            return _fail(handler, row, "down", doc, front_url)
+            return _fail(handler, row, _cut_why(row), doc, front_url)
         cc = "no-store" if html_doc else cache_header(upstream, guest)
         if len(data) > TEXT_MAX:
             handler._send_show_stream(status, out + [("Cache-Control", cc)], _Stream(resp, conn, data))
             return status
         resp.close()
         conn.close()
-        front_path = config.base_path() + app_front
+        data = rewrite_html(data, front_path, origin) if html_doc else rewrite_css(data, front_path, origin)
+        if far:
+            data = far.body(data, html_doc)
         if html_doc:
             cfg = {"front": front_path, "origin": origin, "state": f"{front_path}/{showroute.STATE_SUB}",
-                   "local": dict(v.local), "session": dict(v.session), "cookie": v.jar.script(path, now)}
-            data = inject_shim(rewrite_html(data, front_path, origin), cfg)
-        else:
-            data = rewrite_css(data, front_path, origin)
+                   "local": dict(v.local), "session": dict(v.session), "cookie": v.jar.script(path, now), **({"far": far.shim()} if far else {})}
+            data = inject_shim(data, cfg)
         # `_send_bytes` 가 압축하면 `Vary` 를 단다 — 윗 `Vary` 와 두 줄이 되지 않게 뗀다
         heads = tuple((k, val) for k, val in out if k.lower() != "vary") + (("Cache-Control", cc),)
         handler._send_bytes(status, data, None, heads, show=True)

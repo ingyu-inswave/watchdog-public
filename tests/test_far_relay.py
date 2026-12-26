@@ -27,14 +27,13 @@ from test_merge_request_cli import _cli_module
 
 # ── 머지 요청 ──────────────────────────────────────────────────────────────
 
-FAR_MERGE = "w1 의 브랜치는 아직 여기서 머지하지 못한다"
-
-
 @pytest.fixture
 def ask(conn, monkeypatch):  # noqa: F811
-    """`merge-request` 하나 → (코드, 글, 남은 것이 있나)."""
+    """`merge-request` 하나 → (코드, 글, 남은 것이 있나). 받기와 git 은 대역이다 — 진짜는 `test_far_merge` 가 잰다."""
+    monkeypatch.setattr(merge_queue, "pull_branch", lambda repo, pc, branch: ("present", ""))
+    monkeypatch.setattr(merge_queue, "shown_for", lambda *a: ("", ""))
     monkeypatch.setattr(merge_predict, "branch_state", lambda *a, **k: ("present", "headsha"))
-    monkeypatch.setattr(merge_predict, "for_request", lambda *a, **k: ("headsha", {"status": "clean", "rivals": [], "files": []}))
+    monkeypatch.setattr(merge_predict, "for_request", lambda *a, **k: ("headsha", {"status": "clean", "rivals": [], "files": [], "skipped": [], "stacked": 0, "elapsed": 0.0, "note": ""}))
     monkeypatch.setattr(merge_queue, "spawn_worker", lambda *a, **k: None)
     monkeypatch.setattr(notify, "emit", lambda *a, **k: 1)
     signed(conn, "w1")
@@ -51,21 +50,26 @@ def ask(conn, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.parametrize("mode", ["", "check", "anyway", "wait"])
-def test_다른_PC_의_머지_요청은_적기_전에_거절한다(ask, conn, mode):  # noqa: F811
+def test_다른_PC_의_머지_요청은_그_PC_의_브랜치로_적는다(ask, conn, mode):  # noqa: F811
     Pc("w1").live(far_row(A))
-    assert ask(A, mode=mode) == (409, FAR_MERGE, False)
+    code, text, wrote = ask(A, mode=mode, repo="edge")
+    assert (code, wrote, _pcs(conn)) == (200, mode != "check", [] if mode == "check" else ["w1"]), text
+
+
+def _pcs(conn):  # noqa: F811
+    return [r["pc"] for r in tracker.merge_reqs(conn)]
 
 
 @pytest.mark.parametrize("age", [0, 600])
 def test_갓_뜬_작업자의_세션은_머리의_PC_로_안다(ask, conn, age):  # noqa: F811
     """거울도 세션 행도 아직 그 세션을 모른다. 끊긴 PC 여도 같다."""
     Pc("w1").live(age=age)
-    assert ask(A, "w1") == (409, FAR_MERGE, False)
+    assert ask(A, "w1", repo="edge")[0] == 200 and _pcs(conn) == ["w1"]
 
 
-def test_거울이_아직_없는_작업자도_머리로_거절한다(ask, conn):  # noqa: F811
+def test_거울이_아직_없는_작업자도_머리로_안다(ask, conn):  # noqa: F811
     assert not sessguard.has_far()
-    assert ask(A, "w1") == (409, FAR_MERGE, False)
+    assert ask(A, "w1", repo="edge")[0] == 200 and _pcs(conn) == ["w1"]
 
 
 @pytest.mark.parametrize("sid, told_pc", [(A, ""), ("", ""), (A, "?"), ("", "이상한 이름 <b>")])
@@ -95,7 +99,8 @@ def test_관제소_PC_의_명령은_흔적이_없어도_이_PC_다(ask, conn, si
 
 def test_관제소_PC_라고_해도_다른_PC_에_있는_세션이면_거절한다(ask, conn):  # noqa: F811
     Pc("w1").live(far_row(A))
-    assert ask(A, "-") == (409, FAR_MERGE, False)
+    code, text, wrote = ask(A, "-")
+    assert code == 409 and text.startswith(merge_queue.UNKNOWN_PC) and "w1" in text and not wrote
 
 
 def test_자기_다리의_세션은_이_PC_의_것이다(ask, conn, here):  # noqa: F811
@@ -110,12 +115,13 @@ def test_다른_PC_가_없으면_누가_불러도_같다(ask, conn):  # noqa: F8
 
 @pytest.mark.parametrize("worker, name, want", [(False, "", "-"), (True, "w1", "w1"), (True, "", "?")])
 def test_명령은_제_PC_를_머리에_싣는다(monkeypatch, worker, name, want):
-    cli, got = _cli_module(), []
+    cli, got, checked = _cli_module(), [], []
+    monkeypatch.setattr(cli, "MERGE_REPOS", {"aa": {}})
     monkeypatch.setattr(owner, "worker", lambda: worker)
     monkeypatch.setattr(owner, "pc_name", lambda: name)
     assert name or worker or config.here_headers() == {config.PC_HEADER: merge_queue.dispatch.CONSOLE_PC}
-    monkeypatch.setattr(cli, "choose_repo", lambda repo, branch: "aa" if not name else pytest.fail("작업자의 폴더로 저장소를 골랐다"))
-    monkeypatch.setattr(cli, "refuse_on_publish_hits", lambda *a: None)
+    monkeypatch.setattr(cli, "choose_repo", lambda repo, branch: "aa")
+    monkeypatch.setattr(cli, "refuse_on_publish_hits", lambda *a: checked.append(a))
     monkeypatch.setattr(cli, "cli_token", lambda: ("t", "http://127.0.0.1:1"))
 
     class Said:
@@ -133,13 +139,15 @@ def test_명령은_제_PC_를_머리에_싣는다(monkeypatch, worker, name, wan
     monkeypatch.setattr(config, "console_opener", lambda *a: None)
     cli.main(["merge-request", "7", "b", "--green", "초록"])
     assert got[0].get_header(config.PC_HEADER.capitalize()) == want
+    assert "repo=aa" in got[0].full_url + (got[0].data or b"").decode() and checked == [("aa", "b")]      # 작업자도 저장소를 스스로 고르고 발행 점검을 한다
 
 
 def test_콘솔이_머리를_넘긴다(monkeypatch):
     got = []
+    monkeypatch.setattr(merge_queue, "handle_request_api", lambda *a, told_pc="", **k: (200, told_pc))
     me = types.SimpleNamespace(headers={config.PC_HEADER: "w1"}, path="/issues/7/merge-request", _send_plain=lambda *a: got.append(a))
     console.Handler._post_merge_request(me, urllib.parse.urlparse(me.path + "?branch=b&green=x"), 0)
-    assert got == [(409, FAR_MERGE)]
+    assert got == [(200, "w1")]
 
 
 # ── 새 세션으로 넘어가기 ───────────────────────────────────────────────────

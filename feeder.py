@@ -15,9 +15,12 @@
   있나를 그것으로 정한다. 옆 스레드(`Places`)가 재고, 못 읽은 칸은 안 싣는다. loopback 은 안 잰다.
 - **커밋 안 한 변경은 옆 스레드(`Wip`)가 뜬다**(`wipsnap`). 이 고리는 산 세션의 폴더를 넘기고 요약(`wip`)을 받아 보낼 뿐이라
   git 이 오래 걸려도 안 밀린다. loopback 은 안 뜬다 — 관제소 PC 의 10분 사본 배치가 이미 뜬다.
+- **저장소마다 ref 의 지문과 워크트리 목록을 `trees.json` 으로 올린다**(`Trees`, 판 5). 관제소의 모음(`gather.Follow`)이 지문이 바뀐 저장소만 받는다. 옆
+  스레드가 재고 바뀌었을 때만 보낸다. loopback 은 안 잰다.
 """
 import argparse
 import collections
+import contextlib
 import datetime
 import errno
 import hashlib
@@ -34,6 +37,8 @@ import bgtasks
 import claude_run
 import claudedirs
 import codeinbox
+import gatelog
+import gather
 import mirror
 import sessfacts
 import sessguard
@@ -51,7 +56,10 @@ SMALL_SEC, META_SEC = 1.0, 5.0  # 하위 기록의 이름표는 한 번 쓰이�
 TASK_SEC = 2.0
 TASK_MAX = 5 << 20              # 넘으면 끝의 절반만 남기고 다시 세운다 — 넘을 때마다 5MB 를 다시 안 보내게
 TASK_DIR_SEC = 60
+GATE_SEC, GATE_MAX = 1.0, gatelog.SEND   # 머지 게이트의 로그 — 가장 최근에 바뀐 것만 본다
 PLACES_SEC = 20
+TREES_SEC, TREES_FULL_SEC, TREES_BAD_SEC = 2, 60, 10    # git 없이 지문 보기 · 그래도 git 으로 한 번 · 못 읽은 뒤
+RACY_SEC = 0.05                 # 이보다 갓 바뀐 폴더는 같은 시각에 또 바뀔 수 있다
 KEEP_SEC, KEEP_MAX_SEC = 600, 1800      # 끝난 세션을 더 보는 시간, 덜 보냈어도 놓는 시간
 FACT_SEC, SCAN_SEC = 1.0, 10.0
 FACT_REST = 2                   # 사실을 뽑은 시간의 이 곱만큼 쉰다 — 바쁜 세션이 많아도 코어의 셋 중 하나까지
@@ -611,9 +619,9 @@ class Feeder:
 
     `step(now)` 의 `now` 는 단조 시계이고 `clock` 은 파일 시각과 견줄 벽시계다."""
 
-    def __init__(self, pc, out, *, loopback=False, clock=time.time, read_start=None, wip=None, places=None):
+    def __init__(self, pc, out, *, loopback=False, clock=time.time, read_start=None, wip=None, places=None, trees=None):
         self.pc, self.out, self.loopback, self.clock = pc, out, loopback, clock
-        self.places = places
+        self.places, self.trees = places, trees
         self.wip = wip
         self.read_start = read_start or sessguard.proc_start
         self.now = 0.0
@@ -630,7 +638,7 @@ class Feeder:
         self.asks, self.asking, self.waiting = collections.deque(), {}, []
         self.probe_asks = collections.deque()       # 끝난 세션의 물음 — 많을 수 있어 산 세션의 것 뒤에 선다
         self.blind, self.said = False, 0.0          # 산 목록을 못 낸다, 마지막으로 말한 때
-        self.due = dict.fromkeys(("live", "rec", "slow", "small", "task", "taskdir", "ended"), 0.0)
+        self.due = dict.fromkeys(("live", "rec", "slow", "small", "task", "taskdir", "ended", "gate"), 0.0)
         self.fact_free = 0.0
         self.tmp = {}                               # 세션 번호 → [작업 출력 폴더]
         self.back = None                            # 지금 메우는 파일
@@ -644,6 +652,7 @@ class Feeder:
         self.owed = collections.deque()             # 다 못 올리고 놓은 세션 (번호, 행, 딴 잡, 기록 자리)
         self.past_hold = 0.0
         self.pasts, self.probes = [], {}            # 견주는 것, 자리 → _Probe
+        self.gate = _Sess("")                       # 머지 게이트 로그의 주인 — 산 세션처럼 제 차례를 받는다
         self.where = {}                             # 처음 훑을 때 본 세션 번호 → 기록 자리
         self.lanes = [] if loopback else [[self._sweep, SWEEP_SEC, None, 0.0], [self._issues, ISSUE_SEC, None, 0.0]]
         self.known = {}                             # 이슈 → {자리: 보낸 벌의 도장}
@@ -669,6 +678,9 @@ class Feeder:
         f = msg["f"]
         x = self.asking.get(f) or (self.back if self.back and self.back.rel == f else self.files.get(f))
         size, tail, why, mtime = msg.get("size"), msg.get("tail"), msg.get("why"), msg.get("mtime")
+        if f == mirror.TREES and why and self.trees:
+            self.trees.again()
+            return
         if x is None and why and f.startswith("facts/"):
             s = self.sessions.get(f[6:-5])
             if s:                                   # 사실을 못 적었다 — 쉬었다 다시 뽑는다
@@ -765,6 +777,8 @@ class Feeder:
         if self._tick("task", now, TASK_SEC):
             for s in self.sessions.values():
                 self._try(s, "작업 출력", now, self._look_tasks, s, now)
+        if not self.loopback and self._tick("gate", now, GATE_SEC):
+            self._try(self.gate, "게이트 로그", now, self._look_gate, now)
 
     # ── 산 목록 ──
 
@@ -1048,6 +1062,28 @@ class Feeder:
             self._look_at(x, now)
         s.tasked = True
 
+    def _look_gate(self, now):
+        """머지 게이트의 로그(`gatelog`). 화면이 읽는 자리가 바이트 번호라 자르지 않는다. 여기서 지워진 것은 거울에 남고 관제소가 제 수로 지운다."""
+        found = []
+        try:
+            with os.scandir(gatelog.DIR) as it:
+                for e in it:
+                    if e.name.endswith(".log") and e.name[:-4].isdecimal():
+                        with contextlib.suppress(OSError):
+                            found.append((e.stat(follow_symlinks=False).st_mtime_ns, e.path))
+        except OSError as e:
+            if e.errno not in _GONE:
+                return
+        keep, tasks = {p for _at, p in sorted(found)[-GATE_MAX:]}, self.gate.tasks
+        for path in [p for p in tasks if p not in keep]:
+            self._drop(tasks.pop(path))
+        for path in keep:
+            if path not in tasks:
+                x = tasks[path] = self._track(_Rec(path, f"{gatelog.KIND}/{os.path.basename(path)}"))
+                x.owner = self.gate
+            if not tasks[path].asleep():
+                self._look_at(tasks[path], now)
+
     def _drop(self, x):
         """이 파일을 놓는다."""
         if self.files.get(x.rel) is x:
@@ -1138,6 +1174,10 @@ class Feeder:
         report = self.wip and self.wip.take()
         if report:
             self._send({"feed": "wip"}, report)
+            return True
+        trees = self.trees and self.trees.take()
+        if trees:
+            self._send({"feed": "put", "f": mirror.TREES, "at": 0, "size": len(trees), "mtime": int(self.clock() * 1e9)}, trees)
             return True
         return any(s.ready and self._send_facts(s) for s in self.sessions.values())
 
@@ -1686,6 +1726,133 @@ class Places:
             time.sleep(PLACES_SEC)
 
 
+class _Tree:
+    """저장소 하나의 마지막으로 읽은 것."""
+
+    def __init__(self):
+        self.marks, self.due, self.row, self.why = None, 0.0, None, ""
+
+
+class Trees:
+    """등록 저장소마다 ref 의 지문(`tips`)과 워크트리 목록. `start` 가 스레드 하나를 띄우고 산 목록 고리는 `take` 와 `again` 만 부른다.
+
+    `TREES_SEC` 마다 git 없이 파일의 시각만 본다. ref 를 적으면 옆에 `.lock` 이 섰다 사라져 그 폴더의 시각이 바뀐다. 시각이 바뀌었거나
+    `TREES_FULL_SEC` 이 지났을 때만 git 을 부른다. 못 읽은 저장소는 앞의 것을 두고, 처음부터 못 읽었으면 `lost` 에 까닭을 적는다."""
+
+    def __init__(self, pc, *, clock=time.monotonic):
+        self.pc, self.clock = pc, clock
+        self.repos, self.repos_due = None, 0.0      # 키 → 자리
+        self.all = {}                               # 키 → _Tree
+        self.cond = threading.Lock()
+        self.body = self.last = self.data = None    # 마지막으로 만든 것 · 보낸 적 있는 글 · 아직 안 보낸 글
+        self.again_at = None
+
+    def take(self):
+        with self.cond:
+            if self.again_at is not None and self.clock() >= self.again_at:
+                self.data, self.again_at = self.data or self.last, None
+            out, self.data = self.data, None
+            self.last = out or self.last
+        return out
+
+    def again(self):
+        """저쪽이 못 적었다. 쉬었다 다시 보낸다."""
+        with self.cond:
+            self.again_at = self.clock() + PAUSE_SEC
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        while True:
+            try:
+                self.turn()
+            except Exception as e:                  # noqa: BLE001 — 다음 차례에 다시 본다
+                _fault("워크트리 목록", e)
+            time.sleep(TREES_SEC)
+
+    def turn(self):
+        now = self.clock()
+        if now >= self.repos_due:
+            self.repos_due = now + PLACES_SEC
+            with contextlib.suppress(gather.Failed):        # 작은 사본이 아직 없다 — 앞의 것을 쓴다
+                self.repos = {k: r.path for k, r in gather.rows().items() if r.enabled and r.path}
+        if self.repos is None:
+            return
+        here = {k: p for k, p in self.repos.items() if os.path.isdir(p)}
+        self.all = {k: self.all.get(k) or _Tree() for k in here}
+        for key, path in here.items():
+            self._look(self.all[key], path, now)
+        body = {"repos": {k: t.row for k, t in self.all.items() if t.row}, "lost": {k: t.why for k, t in self.all.items() if not t.row}}
+        if body != self.body:
+            self.body = body
+            with self.cond:
+                self.data = json.dumps({"at": _now(), **body}).encode()
+
+    def _look(self, t, path, now):
+        try:
+            marks, fresh = self._marks(path)
+            if now < t.due and (t.why or marks == t.marks):
+                return
+            t.row, t.why, t.due = self._read(path), "", now + TREES_FULL_SEC
+            t.marks = None if fresh else marks      # 읽기 앞에서 잰 것이라 읽는 사이의 변화는 다음 차례에 걸린다
+        except (OSError, gather.Failed) as e:
+            if t.marks is not None or now >= t.due:
+                _fault(f"워크트리 목록 {path}", e)
+            t.marks, t.due, t.why = None, now + TREES_BAD_SEC, _why(e) or type(e).__name__
+
+    def _marks(self, path):
+        """→ `(파일과 폴더의 도장들, 방금 바뀌었나)`."""
+        top = os.path.join(path, ".git")
+        if not os.path.isdir(top):                  # 워크트리 자리이거나 bare 다
+            top = gather._common(path)
+        got, newest = [], 0
+
+        def stamp(p):
+            nonlocal newest
+            try:
+                st = os.stat(p)
+            except (FileNotFoundError, NotADirectoryError):
+                got.append(None)
+                return False
+            newest = max(newest, st.st_mtime_ns)
+            got.append((st.st_mtime_ns, st.st_size, st.st_ino))
+            return True
+        for n in ("packed-refs", "HEAD", "reftable/tables.list"):
+            stamp(os.path.join(top, n))
+        left = [os.path.join(top, "refs", *d) for d in (("heads",), ("handoff",), ("wip", self.pc), ("remotes", "origin"))]
+        while left:
+            d = left.pop()
+            if stamp(d):
+                with contextlib.suppress(FileNotFoundError), os.scandir(d) as it:
+                    left += sorted(e.path for e in it if e.is_dir(follow_symlinks=False))
+        trees = os.path.join(top, "worktrees")
+        if stamp(trees):
+            for n in sorted(os.listdir(trees)):
+                stamp(os.path.join(trees, n, "HEAD"))
+                stamp(os.path.join(trees, n, "gitdir"))
+        return got, newest >= time.time_ns() - RACY_SEC * 1e9
+
+    def _read(self, path):
+        refs = gather._git(path, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/handoff", f"refs/wip/{self.pc}",
+                           "refs/remotes/origin")
+        rows = []
+        for i, block in enumerate(gather._git(path, "worktree", "list", "--porcelain", "-z").split("\0\0")):
+            cells = dict(x.partition(" ")[::2] for x in block.split("\0") if x)
+            at = cells.get("worktree", "")
+            if "bare" in cells or not at or at != at.strip() or "\n" in at:    # 빈칸으로 끝나거나 줄바꿈이 든 자리는 `codeopen` 도 못 읽는다
+                continue
+            head = cells.get("HEAD", "")
+            rows.append({"path": at, "branch": cells.get("branch", "").removeprefix("refs/heads/"), "head": head if head.strip("0") else "",
+                         "main": i == 0})
+        heads = sorted({r["head"] for r in rows if r["head"]})
+        when = dict(x.split()[::-1] for x in gather._git(path, "rev-list", "--no-walk", "--timestamp", *heads).splitlines()) if heads else {}
+        for r in rows:
+            r["ts"] = int(when.get(r["head"], 0))
+        said = refs + json.dumps([[r["path"], r["branch"]] for r in rows])
+        return {"tips": hashlib.sha256(said.encode("utf-8", "surrogateescape")).hexdigest(), "trees": rows}
+
+
 def _why(e):
     return " ".join(str(e).split())[:WIP_WHY_MAX]
 
@@ -1945,6 +2112,10 @@ def _places_for(loopback):
     return None if loopback else Places()
 
 
+def _trees_for(pc, loopback):
+    return None if loopback else Trees(pc)
+
+
 def _wip_for(pc, loopback):
     return None if loopback else Wip(pc)
 
@@ -2089,11 +2260,13 @@ def main(argv=None):
     out = os.dup(1)
     os.dup2(2, 1)                   # 딴 모듈의 print 가 말 사이에 끼지 않게
     pipe = _Pipe(out)
-    wip, places = _wip_for(a.pc, a.loopback), _places_for(a.loopback)
+    wip, places, trees = _wip_for(a.pc, a.loopback), _places_for(a.loopback), _trees_for(a.pc, a.loopback)
     try:
-        feeder = Feeder(a.pc, pipe, loopback=a.loopback, wip=wip, places=places)
+        feeder = Feeder(a.pc, pipe, loopback=a.loopback, wip=wip, places=places, trees=trees)
         if places:
             places.start()
+        if trees:
+            trees.start()
         if wip:
             wip.start()
         run(feeder, pipe, 0)

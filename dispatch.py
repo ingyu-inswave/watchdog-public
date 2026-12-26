@@ -183,7 +183,8 @@ def _goes(p, sid="", bg=""):
     """`_where` — 값에 적힌 PC 와 다르면 거절이다. 그 번호를 딴 PC 에 쓰면 나중에 적힌 PC 가 「안 했다」고 답한다."""
     pc = _where(sid, bg)
     if p.get("pc", pc) != pc:
-        raise work.Refused(f"세션이 그새 {p['pc']} 에서 {pc or '이 PC'} 로 옮겨 갔다 — 하지 않았다")
+        import repo_state       # 함수 안 — 조사 도우미만 쓴다
+        raise work.Refused(f"세션이 그새 {p['pc']} 에서 {repo_state.josa(pc or '이 PC', '으로', '로')} 옮겨 갔다 — 하지 않았다")
     return pc
 
 
@@ -365,6 +366,59 @@ def _launches(iid, after=None):
         raise errand.Refused("ledger", "일 기록을 못 읽었다") from e
 
 
+LEAD_SEC = 20        # 띄우기 앞에서 기준 브랜치를 맞추는 데 쓰는 전체 시간. 배치 차례(3분)와 머지 큐의 잠금이 이 뒤에 선다
+
+
+class _NoBase(errand.Refused):
+    """띄울 PC 의 기준 브랜치를 못 맞춘 채 물러난 것. 까닭을 줄에 그대로 세운다 — PC 는 닿는데 창구만 막힌 때 「닿지 않는다」로 읽히지 않게."""
+
+
+def _lead(pc, cwd):
+    """띄우기 직전에 `cwd` 의 저장소의 기준 브랜치를 그 PC 에서 집의 것과 같게 한다(`gather.lead`) → 못 맞춘 까닭, 맞췄거나 저장소가 없는 자리면 빈 글.
+    PC 나 창구가 지금 안 닿거나 `LEAD_SEC` 안에 못 맞추면 `errand.Refused("away")` 다. 그 밖의 까닭(손댄 것이 있다, 갈라졌다)으로는 안 막는다."""
+    import farside
+    import gather
+    import repos
+    import tracker
+    try:
+        conn = tracker.connect()
+        try:
+            at = conn.execute("SELECT repo_key, local_path FROM executor_repo JOIN repo ON repo.key=repo_key"
+                              " WHERE enabled=1 AND executor_id IN ('local', ?)", (pc,)).fetchall()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as e:
+        raise errand.Refused("ledger", "등록 저장소를 못 읽었다") from e
+    key = repos.longest_match(cwd, [tuple(r) for r in at])
+    if not key:
+        return ""
+    try:
+        return gather.lead(key, pc, sec=LEAD_SEC)
+    except OSError as e:                # 잠금 파일도 못 열었다(디스크가 찼다) — 아직 아무것도 안 보냈다
+        raise _NoBase("away", f"{pc} 의 {key} 기준 브랜치를 지금 못 맞춘다: {e}") from None
+    except farside.Trouble as e:
+        if e.code == "busy" or e.code in NOT_NOW:
+            raise _NoBase("away", f"{pc} 의 {key} 기준 브랜치를 지금 못 맞춘다: {e.why}") from None
+        return e.why
+
+
+def _tell_behind(iid, pc, why):
+    """기준 브랜치가 뒤진 채 띄웠다는 한 줄 — 저널, 이슈가 있으면 그 로그."""
+    if not why:
+        return
+    text = f"[기준 브랜치] {pc} 의 기준 브랜치를 집의 것과 못 맞춘 채 띄웠다 — {why}"
+    print(f"[dispatch] {text}", file=sys.stderr, flush=True)
+    if iid is None:
+        return
+    import tracker
+    with contextlib.suppress(sqlite3.Error, OSError):       # 세션은 이미 떴다
+        conn = tracker.connect()
+        try:
+            tracker.add_log(conn, iid, text)
+        finally:
+            conn.close()
+
+
 def _lease(name):
     """Claude 밖의 구동기는 띄우기 전에 저장소를 떠 온다. 기본 임대(60초)를 넘기면 도는 발사가 `uncertain` 으로 적힌다."""
     return {} if name == driver.CLAUDE else {"lease_sec": 900}
@@ -426,6 +480,7 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
     payload = {"prompt": prompt, "seq": seq, "cwd": cwd, "model": model, "once": once,
                "display": display, "effort": effort, "skip_perms": skip_perms,
                "perm_mode": perm_mode}
+    behind = ""
     try:
         name = driver.pick()
         if no := driver.issue_refusal(name, None, iid):
@@ -443,6 +498,7 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
             import issue_file
             mark = _launches(iid) if iid else 0
             payload["prompt"] = issue_file.far_prompt(pc, prompt)
+            behind = _lead(pc, cwd)
             # 놓는 동안에는 띄우는 중이라는 기록이 없어 다른 프로세스의 가드가 지나간다 — 그새 선 띄우기가 있으면 물러선다
             if iid and _launches(iid, after=mark):
                 raise errand.Refused("rival", "첨부를 놓는 사이 같은 이슈를 띄운 일이 있다")
@@ -452,11 +508,15 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
             payload |= {**_asked(to), "tie": {**(tie or {}), "before": before}}
         elif pc:
             raise errand.Refused("ledger", "산 목록을 못 읽었다")
-        res = work.run(kind, payload, issue_id=iid, **_lease(name))
+        try:
+            res = work.run(kind, payload, issue_id=iid, **_lease(name))
+        except errand.Unsure:
+            _tell_behind(iid, pc, behind)
+            raise
     except (Elsewhere, errand.Refused) as e:
         off = isinstance(e, Elsewhere) or e.code in NOT_NOW + NOT_HERE
         res = (PutOff if off else tuple)((display or claude_run.session_name(seq, prompt), 2, f"refused: {e}"))
-        if off and not isinstance(e, Elsewhere) and e.code in NOT_HERE:
+        if off and not isinstance(e, Elsewhere) and (e.code in NOT_HERE or isinstance(e, _NoBase)):
             import sessguard    # 함수 안 — sessguard 가 이 모듈을 싣는다
             res.why = f"{e.reason} —{sessguard.WAIT_TAIL}"
         return res
@@ -465,6 +525,7 @@ def run_claude(prompt, seq, cwd="~", model=None, once=False, display="",
         # 이름은 발사가 됐다면 붙었을 `claude --name`(display, 비면 wrapper 라벨 — `build_argv` 와 같다, 이슈 #1994).
         return (display or claude_run.session_name(seq, prompt), 2, f"refused: {e}")
     if res[1] == 0:
+        _tell_behind(iid, pc, behind)
         _take_over(take)
         used, note = swapped(name, (model, effort), (payload["model"], payload["effort"]), iid, picked)
         if used:
@@ -972,7 +1033,8 @@ def _h_stop(p):
         rows = agents()
         new = next((a for a in rows if a.get("id") == after), None)
         if new is None or new.get("lost"):
-            why = "agents 목록에 없다" if new is None else f"도는지 모른다({new['pc']} 이 닿지 않는다)"
+            import repo_state       # 함수 안 — 조사 도우미만 쓴다
+            why = "agents 목록에 없다" if new is None else f"도는지 모른다({repo_state.josa(new['pc'], '이', '가')} 닿지 않는다)"
             raise work.Refused(f"새 세션 {after} 이 {why} — 옛 세션 {p['bg_id']} 은 그대로 둔다"
                                "(STOP-SKIPPED)")
     idle_by = p.get("idle_by") or ""

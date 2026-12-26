@@ -156,6 +156,24 @@ def set_merge_redirect(conn, key, url):
         raise ValueError(f"등록되지 않은 저장소: {key}")
 
 
+def set_home(conn, key, pc, *, commit=True):
+    """저장소의 집을 정하고 적은 이름을 돌려준다(이슈 #20676). 빈 이름과 관제소 PC 의 이름은 빈 글로 적는다 — 관제소 PC 의 이름은 사람이 바꿀 수
+    있고, 다른 PC 가 없는 구성에는 그 이름이 없다. 모르는 PC 와 등록되지 않은 저장소는 ValueError. 도는 머지가 있나는 부르는 쪽이 본다."""
+    pc = (pc or "").strip()
+    if pc:
+        r = conn.execute("SELECT ssh FROM pc WHERE name=?", (pc,)).fetchone()
+        if not r:
+            raise ValueError(f"없는 PC: {pc}")
+        if r["ssh"] == "local":
+            pc = ""
+    cur = conn.execute("UPDATE repo SET home=?, updated=? WHERE key=?", (pc, tracker._now(), key))
+    if commit:
+        conn.commit()
+    if not cur.rowcount:
+        raise ValueError(f"등록되지 않은 저장소: {key}")
+    return pc
+
+
 def _er(conn, key, executor_id):
     r = conn.execute("SELECT * FROM executor_repo WHERE executor_id=? AND repo_key=?",
                      (executor_id, key)).fetchone()
@@ -1960,7 +1978,7 @@ def _overrides_remote(overrides):
 
 def spec_of(repo_row, er_row, overrides):
     """등록 행 + 실행기 행(선언 사본) + 덮기 → 지금 명세 사전 모양(`label`·`path`·`github`·`base`·
-    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`gate_bundle`(선언에 있을 때만, 이슈 #20701)·`remote`(`local_share` 는 선언에 있을 때만)·`skip_check`(선언에 있을 때만, 이슈 #2285)·`sync`(선언에 있을 때만, 이슈 #2420)·`hold_paths`(선언에 있을 때만, 이슈 #20114)·`gate_all`·`gate_rerun`·`quick`(선언에 있을 때만, 이슈 #20121)·`slots`·`submit`·`push`·`deploy`). `(명세, "")` 또는 `(None, 사유)`.
+    `gate`·`gate_cwd`·`gate_marks`·`gate_timeout`(선언에 있을 때만)·`gate_ledger`(없으면 False)·`gate_bundle`(선언에 있을 때만, 이슈 #20701)·`remote`(`local_share` 는 선언에 있을 때만)·`skip_check`(선언에 있을 때만, 이슈 #2285)·`sync`(선언에 있을 때만, 이슈 #2420)·`hold_paths`(선언에 있을 때만, 이슈 #20114)·`gate_all`·`gate_rerun`·`quick`(선언에 있을 때만, 이슈 #20121)·`slots`·`submit`·`push`·`deploy`·`home`(집이 작업자 PC 일 때만, 이슈 #20676)). `(명세, "")` 또는 `(None, 사유)`.
     `code`·`jobs`·`on` 은 명세에 넣지 않는다(P1 은 검증만)."""
     repo_row = dict(repo_row)
     er_row = dict(er_row) if er_row else None
@@ -2032,7 +2050,13 @@ def spec_of(repo_row, er_row, overrides):
                 spec["push"][k] = p[k]
     if "deploy" in m:
         spec["deploy"] = {k: m["deploy"][k] for k in ("cmd", "cwd", "timeout") if k in m["deploy"]}
-    return spec, ""
+    return {**spec, **_home_of(repo_row)}, ""
+
+
+def _home_of(repo_row):
+    """명세에 실을 집(이슈 #20676) — 관제소 PC 면 칸이 없다. 칸이 없는 옛 작은 사본도 같다."""
+    home = repo_row.get("home") or ""
+    return {"home": home} if home else {}
 
 
 def _bare_spec(repo_row, er_row, overrides):
@@ -2045,4 +2069,4 @@ def _bare_spec(repo_row, er_row, overrides):
         return None, str(e)
     return {"label": repo_row.get("label") or repo_row["key"], "path": er_row["local_path"], "github": repo_row.get("github") or "",
             "base": repo_row.get("base") or "main", "gate": [], "gate_cwd": "", "gate_marks": (), "slots": False,
-            "gate_ledger": False, "submit": None, "no_manifest": True}, ""
+            "gate_ledger": False, "submit": None, "no_manifest": True, **_home_of(repo_row)}, ""

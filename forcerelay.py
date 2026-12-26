@@ -46,9 +46,12 @@ import tooltoken
 import tracker
 import transcript
 import work
+import workledger
+import wtread
 
 BRIEF_MAX = issues.CONTINUE_BODY_MAX       # 인계문 합계 — `[잔여 본문]` 상한과 같다(8000)
 DIRECTIVE_MAX = 2000                       # 이번 회차 지시
+FAR_WAIT_SEC = 3.0                         # 다른 PC 의 HANDOFF.md 를 처음 읽을 때 기다리는 시간
 DIRTY_LINES = 20                           # 작업 폴더 `git status --porcelain` 앞 줄
 DECISIONS_MAX = 10                         # 열린 결정 제목
 LOG_LINES = issues.PROMPT_LOG_MAX          # 이슈 기록 마지막 줄
@@ -146,6 +149,26 @@ def _decision_titles(conn, iid):
     return out
 
 
+def _far_work(iid, pc, cwd):
+    """다른 PC 의 세션의 작업 폴더와 인계문 → `gather` 의 칸들. `hand_seen`·`work_seen` 이 거짓이면 못 읽은 것이고 「없다」가 아니다. 떠 둔 것으로 답했으면
+    그 시각이 `work_at` 이다."""
+    out = {"hand_seen": False, "work_seen": False, "work_at": ""}
+    try:
+        hand, _text, why = chain_state.far_handoff(iid, pc=pc, wait=FAR_WAIT_SEC)
+        out.update(handoff=hand.partition(":")[2], hand_seen=bool(hand) or not why)
+    except Exception:  # noqa: BLE001 — 칸 하나가 져도 나머지로 짓는다
+        pass
+    try:
+        inside = [w for w in workledger.far_trees().trees.values() if w.pc == pc and (cwd + "/").startswith(w.path + "/")]
+        if inside:
+            ch = wtread.far_changes(max(inside, key=lambda w: len(w.path)), wtread.VIEW_WT)
+            out.update(branch=ch.branch or "HEAD", work_seen=True, work_at=ch.snap_at if ch.away else "",
+                       dirty=[f"{c.raw or c.code} {c.orig and c.orig + ' -> '}{c.path}" for c in ch.by_path.values()])
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def _box_hand(id8, since):
     """API 세션이 저장해 원래 저장소에 와 있는 가장 새 인계문 → {"branch", "at", "text", "size"}, 없으면 None. `since`(`plainchat.team_since`)가
     있으면 그 뒤에 저장한 것만이다 — 이 글은 팀 기록으로 간다."""
@@ -163,8 +186,8 @@ def _box_hand(id8, since):
 def gather(conn, iid, old, *, tail=transcript.tail_rows, path_for=transcript.path_sure, git=None, handoff=None,
            current=None):
     """인계문 재료 — `old` 는 `sessguard.live_bound` 행(끌 옛 세션). 읽기만 한다. 칸 하나가 실패해도 빈 값으로 지어진다.
-    `n` 은 옛 세션의 회차 번호(정보 면 타임라인과 같은 수, `sessionchat._round_n`)다. 다른 PC 의 세션(`pc`, 이슈 #20676)이면 git 과 HANDOFF.md 를 안
-    찾는다 — 이 PC 의 같은 이름은 다른 폴더다. 인계문은 못 본 것과 까닭을 말하고, 새 세션은 그 PC 에서 떠 직접 본다.
+    `n` 은 옛 세션의 회차 번호(정보 면 타임라인과 같은 수, `sessionchat._round_n`)다. 다른 PC 의 세션(`pc`, 이슈 #20676)이면 이 PC 의 git 과
+    폴더를 안 본다 — 이 PC 의 같은 이름은 다른 폴더다. 그 PC 의 것을 창구로 읽고(`_far_work`), 못 읽은 것은 까닭을 말한다.
 
     API 구동기의 세션(이슈 #20643)은 상자 안의 클론에서 일한다. 행의 `cwd` 는 원래 저장소라, 거기서 읽은 브랜치와 고친 파일은 다른 사람의
     것이다. 읽지 않고 `box` 에 가져온 브랜치의 자리를 적는다. `handoff`(이슈 번호로 찾은 워크트리의 `HANDOFF.md`)도 남의 것이라 묻지 않고,
@@ -193,6 +216,7 @@ def gather(conn, iid, old, *, tail=transcript.tail_rows, path_for=transcript.pat
         hand, box_hand = ("", _box_hand(id8, since)) if box else ("" if pc else handoff(iid) or "", None)
     except Exception:  # noqa: BLE001
         hand, box_hand = "", None
+    far = _far_work(iid, pc, cwd) if pc else {}
     ask = (lambda args: "") if pc or box else (lambda args: _ask(git, cwd, args))
     return {
         "iid": int(iid), "n": _round_n(conn, iid, old), "sid8": sid[:8] or old.get("bg") or "",
@@ -200,6 +224,7 @@ def gather(conn, iid, old, *, tail=transcript.tail_rows, path_for=transcript.pat
         "directive": (cur or {}).get("body") or "", "directive_at": at, "handoff": hand, "box_hand": box_hand,
         "pc": pc, "cwd": cwd, "box": box, "branch": ask(["rev-parse", "--abbrev-ref", "HEAD"]).strip(),
         "dirty": [ln for ln in ask(["status", "--porcelain"]).splitlines() if ln.strip()],
+        **far,
         "decisions": _decision_titles(conn, iid),
         "logs": _log_lines(conn, iid, cur["id"] if cur else None),
         "texts": last_texts(rows, since=since), "texts_held": since is not None, "transcript": path,
@@ -257,17 +282,19 @@ def _sections(f, first_msg, cut):
     s["directive"] = "## 이번 회차 지시\n" + (p(d) if d else "없음 — 이 회차는 인계문 없이 떴다")
 
     hand, pc = f.get("handoff") or "", f.get("pc") or ""
-    s["handoff"] = "## HANDOFF.md\n" + (f"{pc} 의 폴더라 관제소가 못 찾아봤다 — 작업 폴더에 있으면 먼저 읽어라" if pc
+    s["handoff"] = "## HANDOFF.md\n" + (f"{pc} 의 폴더라 관제소가 못 찾아봤다 — 작업 폴더에 있으면 먼저 읽어라" if pc and not f.get("hand_seen")
                                         else _box_hand_text(f.get("box_hand")) if f.get("box")
                                         else f"{hand} — 먼저 읽어라" if hand else "없음")
 
     dirty = list(f.get("dirty") or [])
     shown = dirty[:max(0, DIRTY_LINES - cut["dirty"])]
-    lines = [f"{p(f.get('cwd') or '?')} · {p(f.get('branch') or '?')} — 커밋 안 한 파일 {len(dirty)}개"]
+    lines = [f"{p(f.get('cwd') or '?')}{pc and ' · ' + pc} · {p(f.get('branch') or '?')} — 커밋 안 한 파일 {len(dirty)}개"]
+    if f.get("work_at"):
+        lines.append(f"({f['work_at'][:16].replace('T', ' ')} 에 떠 둔 것이다 — 그 뒤에 바뀐 것은 모른다. 먼저 `git status` 로 확인해라)")
     lines += [p(x) for x in shown]
     if len(dirty) > len(shown):
         lines.append(f"(외 {len(dirty) - len(shown)}줄 — 작업 폴더에서 `git status`)")
-    if pc:
+    if pc and not f.get("work_seen"):
         lines = [f"{p(f.get('cwd') or '?')} · {pc} — 그 PC 의 폴더라 관제소가 브랜치와 커밋 안 한 파일을 못 봤다. 먼저 `git status` 로 확인해라"]
     elif f.get("box"):
         lines = box_work(f["box"], f.get("cwd"))
@@ -339,11 +366,12 @@ def build_brief(f, *, first_msg):
     at = f.get("directive_at") or ""
     dirty = f.get("dirty") or []
     far = f"{f['pc']} 의 폴더라 못 봤다" if f.get("pc") else ""
+    far_hand, far = far if not f.get("hand_seen") else "", far if not f.get("work_seen") else ""
     decs = f.get("decisions") or []
     parts = [
         ("이번 회차 지시", f"이슈 기록 [잔여 본문] {at[11:16]}" if f.get("directive") else "없음",
          len(s["directive"]) if f.get("directive") else 0),
-        ("HANDOFF.md", far or f.get("handoff") or (f"옛 세션이 저장한 글 · 브랜치 {f['box_hand']['branch']}" if f.get("box_hand") else "없음"),
+        ("HANDOFF.md", far_hand or f.get("handoff") or (f"옛 세션이 저장한 글 · 브랜치 {f['box_hand']['branch']}" if f.get("box_hand") else "없음"),
          len(s["handoff"]) if f.get("handoff") or f.get("box_hand") else 0),
         ("작업 폴더", f"커밋한 것은 {f['box']}<브랜치> · 커밋 안 한 것은 옛 상자에만" if f.get("box")
          else f"{f.get('cwd') or '?'} · 커밋 안 한 파일{far and '은 ' + far or f' {len(dirty)}개'}", len(s["work"])),
@@ -1268,7 +1296,7 @@ def preview(conn, iid, *, registry=None, deps=None):
     model, eff = driver.launch_values(opts.get("model"), opts.get("effort"))     # `-` 는 「effort 기본」 자리 값이다(tracker·coord 와 같이 빈 값으로)
     return 200, {"ok": 1, "n_old": f["n"], "n_new": len(tracker.sessions_for(conn, iid)) + 1,
                  "busy": state == "busy", "state": state, "sec": sec, "cwd": old.get("cwd") or "",
-                 "dirty": None if f["pc"] else len(f["dirty"]), "box": f["box"], "model": talkacts.label(model, None if eff in ("", "-") else eff),
+                 "dirty": None if f["pc"] and not f["work_seen"] else len(f["dirty"]), "box": f["box"], "model": talkacts.label(model, None if eff in ("", "-") else eff),
                  "parts": [list(p) for p in parts], "len": len(text), "text": text}
 
 

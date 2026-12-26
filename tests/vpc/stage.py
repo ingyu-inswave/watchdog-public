@@ -2,6 +2,7 @@
 import contextlib
 import http.client
 import json
+import random
 import socket
 import time
 import urllib.parse
@@ -14,13 +15,17 @@ CONSOLE = "import runpy, sys\nimport config\nconfig.PREVIEW_PORT = int(sys.argv[
 
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """지금 빈 포트. 커널이 나가는 이음에 내주는 범위 밖에서 고른다 — 그 안의 것은 듣기까지의 몇 초 사이에 남이 쓴다."""
+    while True:
+        port = random.randrange(20000, 32000)
+        with socket.socket() as s, contextlib.suppress(OSError):
+            s.bind(("127.0.0.1", port))
+            return port
 
 
 class Office:
     """`Stage(Office)` 가 `tower`(PC)를 두고 `site` 를 부른 뒤 `start_console` 한다."""
+    PLUGINS = {"WATCHDOG_PLUGINS": ""}                  # 콘솔의 환경. 비우면 사이트 설정에 적은 플러그인이 켜진다
 
     @staticmethod
     def own(pc, here):
@@ -35,7 +40,7 @@ class Office:
 
     def start_console(self):
         self.console = self.tower.spawn(self.tower.py_argv(CONSOLE.format(vpc.CODE + "/console.py"), self.preview), "console", env={
-            "WATCHDOG_TIMERLESS": "0", "WATCHDOG_PLUGINS": "", "PYTHONPYCACHEPREFIX": vpc.HOME + "/.cache/pyc"})
+            "WATCHDOG_TIMERLESS": "0", **self.PLUGINS, "PYTHONPYCACHEPREFIX": vpc.HOME + "/.cache/pyc"})
         t0 = time.monotonic()
 
         def up():

@@ -168,7 +168,7 @@ def _calls(line, skip_ahead):
              "called": now, "running": r["state"] == "run", "can": (), "same": r["same"]} for r in line["running"]]
     rows += [{"id": r["id"], "cls": r["cls"], "repo": r["repo"], "kind": r["kind"], "came": i,
               "pc": r["pc"] if r["late"] else "", "called": now - heavyline.CALL_S if r["late"] else 0, "running": False,
-              "can": r["can"], "same": r["same"]} for i, r in enumerate(line["waiting"])]
+              "can": r["can"], "same": r["same"], "away": r.get("away", "")} for i, r in enumerate(line["waiting"])]
     return heavyline.next_calls(rows, heavyline.open_pcs(line["pcs"]), now, skip_ahead=skip_ahead, after_merge="came",
                                 speed=line["speed"])
 
@@ -187,7 +187,7 @@ def _blocker(line, i):
             busy.add(calls[x["id"]])
             if x["cls"] == "merge":
                 lanes.add(x["repo"])
-        elif not (x["cls"] == "merge" and x["repo"] in lanes) and x["same"] not in keys:
+        elif not x.get("away") and not (x["cls"] == "merge" and x["repo"] in lanes) and x["same"] not in keys:
             mine = line["waiting"][i]["can"]
             return x if any(n not in busy for n in mine) or not set(x["can"]) & set(mine) else None
         if x["same"]:
@@ -231,6 +231,8 @@ def _reason(row, line):
         if called or twin:
             return _said("same", "시작하는 같은 시험과 함께 시작" if called else f"{twin['no']}번째와 함께 시작",
                          "같은 워크트리의 같은 시험이라 한 번만 돌고 결과를 함께 받는다")
+    if row.get("away"):
+        return _said("none", row["away"], f"{row['away']}. 풀리면 제 차례로 돌아온다", phone="머지 섰음")
     if not can:
         if any("unseen" in _codes(p) for p in cands):
             return _said("unseen", "PC 를 재는 중", "관제소가 막 떠서 PC 를 재고 있다. 30초 안에 정해진다")

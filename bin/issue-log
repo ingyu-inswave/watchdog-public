@@ -21,7 +21,7 @@ import urllib.error
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import (SRC_MID_HELP, cli_link, cli_option_shaped, cli_request, cli_token, cli_wants_help,  # noqa: E402
+from config import (SRC_MID_HELP, cli_link, cli_option_shaped, cli_request, cli_token, cli_wants_help, here_headers,  # noqa: E402
                     split_src_mid)
 
 USAGE = f'usage: issue-log <이슈번호> "<로그 한 줄>" {SRC_MID_HELP}'
@@ -55,7 +55,7 @@ def main(argv):
         # 성공은 302 → 상세로 리다이렉트다(urllib 이 따라간 최종 200 == 성공).
         # 실패(403·404·500)만 HTTPError 로 떨어진다.
         with cli_request("issue-log", f"/issues/{iid}/log", data=data, method="POST", timeout=30, resolved=(token, base),
-                         src_mid=src_mid):
+                         src_mid=src_mid, headers=here_headers()):
             pass
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace").strip()

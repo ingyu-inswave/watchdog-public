@@ -4,7 +4,8 @@
 
     {"id", "cls": "merge|batch|session", "repo", "kind", "came": epoch 초(처음 온 때), "bump": 당긴 정도,
      "pc": 도는·불린 PC(없으면 ""), "called": 부른 epoch(안 불렀으면 0), "running": 도나,
-     "can": 갈 수 있는 PC 이름들(`eligible`), "same": 같은 시험인지 가르는 열쇠(없거나 "" 면 안 가른다)}
+     "can": 갈 수 있는 PC 이름들(`eligible`), "same": 같은 시험인지 가르는 열쇠(없거나 "" 면 안 가른다),
+     "away": 저장소의 집에서 머지가 못 도는 까닭(있을 때만) — 안 불리고, 설정 「기다린다」에서도 뒤를 안 붙든다}
 
 규칙(설계 2.2): 머지, 배치, 세션 차례이고 같은 급은 온 차례다. PC 가 비면 줄의 앞에서부터 그 PC 에서 돌 수 있는 첫 시험이 간다.
 같은 저장소의 머지는 한 번에 하나다. 같은 시험(`same`)이 앞에서 기다리면 뒤 행은 안 불린다 — 앞 행이 시작할 때 그 결과에 매인다(`pcs.run_fix`).
@@ -74,7 +75,7 @@ def next_calls(rows, pcs, now, *, skip_ahead=True, after_merge="batch", speed=No
     lanes = {r["repo"] for r in held if r["cls"] == "merge"}
     out = {}
     for r in _waiting(rows, now, after_merge):
-        if r["cls"] == "merge" and r["repo"] in lanes or _behind_same(r, rows, now, after_merge):
+        if r.get("away") or r["cls"] == "merge" and r["repo"] in lanes or _behind_same(r, rows, now, after_merge):
             continue
         free = [p for p in pcs if p in r["can"] and p not in busy]
         if not free:
@@ -96,6 +97,8 @@ def place(rid, rows, now, *, after_merge="batch"):
     if me is None:
         return 0, ""
     ahead = line.index(me)
+    if me.get("away"):
+        return ahead, me["away"]
     if me["cls"] == "merge" and any(r["repo"] == me["repo"] and r["cls"] == "merge" and holds(r, now) for r in rows):
         return ahead, "같은 저장소의 앞 요청을 기다린다"
     if _behind_same(me, rows, now, after_merge):

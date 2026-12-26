@@ -9,6 +9,7 @@ git 을 돌리지 않는다. `issues`·`batch`·`flow`·`now_model` 은 이 모�
 
 `live` 는 산 세션이 있는 이슈 번호 집합이다. **None 은 「레지스트리를 못 읽었다」** — 그때 run·broken·past·close 는 판정하지 않고
 (거짓 끊김 방지) why 끝에 「· 세션 확인 불가」를 붙인다. 빈 집합은 「읽었고 산 것이 없다」다."""
+import contextlib
 import datetime as _dt
 import glob as _glob
 import os
@@ -110,7 +111,7 @@ def _tags(row):
 
 
 def _sessions(conn, iid):
-    return conn.execute("SELECT bg_id, created FROM issue_session WHERE issue_id=? ORDER BY created, id",
+    return conn.execute("SELECT bg_id, created, pc FROM issue_session WHERE issue_id=? ORDER BY created, id",
                         (iid,)).fetchall()
 
 
@@ -515,7 +516,40 @@ def restart_text(kind, iid, *, had_session, handoff):
 
 def find_handoff(iid):
     """이슈 `iid` 의 HANDOFF.md 절대경로, 없으면 ''. 등록된 저장소마다 워크트리 자리 아래 `i<N>*` 폴더를 파일 glob 으로만
-    찾는다(git 을 돌리지 않는다 — `links.branch_of_issue` 는 쓰지 않는다). 폴더 이름 규칙은 `workledger.issue_of_folder`."""
+    찾는다(git 을 돌리지 않는다 — `links.branch_of_issue` 는 쓰지 않는다). 폴더 이름 규칙은 `workledger.issue_of_folder`.
+    이 PC 에 없고 다른 PC 의 워크트리에 있으면 `<PC>:<절대경로>` 다(이슈 #20676). 모르는 것은 '' 이고 그때의 까닭은 `far_handoff` 가 준다."""
+    return _handoff_here(iid) or far_handoff(iid)[0]
+
+
+def far_handoff(iid, ran=None, pc=None, wait=0.0):
+    """다른 PC(`pc` 를 주면 그 PC)의 이 이슈 워크트리에 있는 인계문 → (`<PC>:<절대경로>`, 글, 까닭). 없으면 셋 다 '' 다. 경로 없이
+    까닭만 있으면 있는지 모르는 것이고, 경로와 함께 있으면 지금 못 읽어 앞서 읽은 것이다. 읽은 적이 없을 때만 `wait` 초까지 기다린다. `ran` 은 이 이슈의
+    세션이 돈 PC 들이다(안 주면 찾는다) — 그 PC 의 워크트리 목록을 모르면 「없다」가 아니다."""
+    far = workledger.far_trees()
+    if not far.trees and not far.lost and not pc:
+        return "", "", ""
+    import livediff
+    import wtread
+    if ran is None and far.lost and not pc:
+        with contextlib.closing(tracker.connect()) as conn:
+            ran = {s["pc"] for s in _sessions(conn, iid)}
+    ran = set(ran or ()) - {""}
+    whys = [workledger.far_lost(pc)] if pc else [why for name, why in far.lost.items() if ran and (name in ran or not name)]
+    whys = [w for w in whys if w]
+    for wt in workledger.far_folders(iid, pc):
+        try:
+            got, old, _away = workledger.ledger_of(wt, wait)
+        except livediff.Unknown as e:
+            whys.append(f"{wt.slug}: {e}")
+            continue
+        if got["handoff"] is not None:
+            return f"{wt.key}/{wtread.HANDOFF}", got["handoff"], old
+        if wtread.HANDOFF in got["bad"]:
+            whys.append(f"{wt.slug}: {wtread.HANDOFF} 를 못 읽었다")
+    return "", "", " · ".join(whys)
+
+
+def _handoff_here(iid):
     found = []
     for key in sorted(config.MERGE_REPOS):
         repo = (config.MERGE_REPOS[key].get("path") or "")
@@ -606,11 +640,15 @@ def _open_row(conn, r, role, live, today):
     """열린 이슈 행 하나 → `build` 의 `open` 원소(`next` 는 부른 쪽이 한꺼번에 채운다). 부모 칸 사슬의 열린 구성원과
     일 층의 사슬 밖 막는 것·남겨 둔 것(`work["open"]`)이 같은 꼴·같은 판정을 쓴다."""
     k = kind_of(conn, r, live=live, today=today)
-    handoff = find_handoff(r["id"])
+    handoff, rounds, unknown = _handoff_here(r["id"]), _sessions(conn, r["id"]), ""
+    if not handoff:
+        handoff, _text, why = far_handoff(r["id"], {s["pc"] for s in rounds})
+        unknown = "" if handoff else why
     return {"id": r["id"], "title": r["title"], "state": r["state"], "role": role, "kind": k["kind"],
             "word": k["word"], "why": k["why"], "miss": k["miss"], "refs": ref_ids(k),
-            "restart": restart_text(k, r["id"], had_session=bool(_sessions(conn, r["id"])), handoff=handoff),
-            "handoff": handoff, "at": (k["broken"] or {}).get("at") or ""}
+            "restart": restart_text(k, r["id"], had_session=bool(rounds), handoff=handoff),
+            "handoff": handoff, "at": (k["broken"] or {}).get("at") or "",
+            **({"handoff_unknown": unknown} if unknown else {})}
 
 
 def _work_error(e):

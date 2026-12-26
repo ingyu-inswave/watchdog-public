@@ -19,6 +19,7 @@ import re
 import sqlite3
 import subprocess
 import threading
+import time
 from typing import NamedTuple
 
 import cache
@@ -155,6 +156,7 @@ def _show(repo_path, rev, rel):
 
 _LOG_MEMO = {}                            # 저장소 경로 → ((base 커밋 SHA, refs/handoff/* 목록), 판 줄들)
 HANDOFF_REF_PREFIX = "refs/handoff/"
+FAR_HANDOFF_REFS = "refs/pc/*/handoff/**"  # 다른 PC 에서 받은 것(이슈 #20676). 브랜치 이름에 `/` 가 든다
 SNAPSHOT_WALK_MAX = 500                   # ref 하나에서 거슬러 오르는 판 수 상한
 SNAPSHOT_CHUNK = 20                       # 사슬을 한 번의 log 로 읽는 판 수
 # API 구동기가 상자에서 가져온 인계문(이슈 #20643)은 `refs/handoff/api/<세션 id 앞 8자>/<브랜치>` 다. `<id8>` 은 관제소가 정한 자리이고
@@ -220,17 +222,20 @@ def shared_heads():
 
 
 def _heads(repo_path, base):
-    """(base 가 가리키는 커밋 SHA, `refs/handoff/*` 의 `이름 끝SHA` 줄들, 그 가운데 상자에서 가져온 줄들) — `shared_heads` 안이면 저장소마다
+    """(base 가 가리키는 커밋 SHA, 인계 ref 의 `이름 끝SHA` 줄들, 그 가운데 상자에서 가져온 줄들) — `shared_heads` 안이면 저장소마다
     한 번만 묻는다. 상자의 줄은 둘째에 안 든다(이슈 #20643) — 제목의 `[#N]` 으로 고르면 남의 이슈에 설 수 있고, 끼면 상자가 판을 가져올
     때마다 log 기억이 버려진다."""
     import commits                            # 화면 모듈까지 딸려 온다
     memo = getattr(_SHARE, "heads", None)
     if memo is not None and (repo_path, base) in memo:
         return memo[repo_path, base]
+    far = (FAR_HANDOFF_REFS,) if _far()[0] else ()
     head = _git(repo_path, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").strip()
     refs, box = [], []
-    for ln in _git(repo_path, "for-each-ref", "--format=%(refname) %(objectname)", HANDOFF_REF_PREFIX).splitlines(True):
-        (box if fnmatch.fnmatchcase(ln.partition(" ")[0], HANDOFF_REF_PREFIX + commits.BOX_REFS) else refs).append(ln)
+    for ln in _git(repo_path, "for-each-ref", "--format=%(refname) %(objectname)", HANDOFF_REF_PREFIX, *far).splitlines(True):
+        name = ln.partition(" ")[0]
+        if not fnmatch.fnmatchcase(name, "refs/pc/*/handoff/" + commits.BOX_REFS):      # 다른 PC 에서 받은 상자의 줄은 어느 세션의 것인지 못 가른다
+            (box if fnmatch.fnmatchcase(name, HANDOFF_REF_PREFIX + commits.BOX_REFS) else refs).append(ln)
     got = (head, "".join(refs), "".join(box))
     if memo is not None:
         memo[repo_path, base] = got
@@ -413,6 +418,46 @@ def worktrees_for(iid):
     return found, errs
 
 
+_FAR = {}                                 # (거울 자리, DB 파일) → (읽은 때, 다른 PC 가 있나, `wtread.Far`)
+FAR_TTL_S = 1.0
+
+
+def _far():
+    """다른 PC 가 있나(`sessguard.has_far`)와 그 워크트리. 답을 잠깐 쥔다 — 이슈마다 묻는 화면에서도 `mirror/` 를 한 번만 본다."""
+    import mirror
+    import sessguard
+    import tracker
+    import wtread
+    key, now = (mirror.root(), tracker.DB_PATH), time.monotonic()
+    hit = _FAR.get(key)
+    if hit is None or now - hit[0] >= FAR_TTL_S:
+        try:
+            on = sessguard.has_far()
+            got = wtread.far_trees() if on else wtread.Far({}, {})
+        except sessguard.RegistryError as e:
+            on, got = True, wtread.Far({}, {"": str(e)})
+        hit = _FAR[key] = (now, on, got)
+    return hit[1:]
+
+
+def far_trees():
+    """다른 PC 의 워크트리 `wtread.Far`(이슈 #20676) — 이슈 화면들이 함께 쓴다. 창구에 안 묻고 안 던진다: 목록을 모르는 PC 는 `lost` 에 까닭과 함께
+    든다."""
+    return _far()[1]
+
+
+def far_lost(pc):
+    """그 PC 의 워크트리 목록을 모르는 까닭, 알면 ''."""
+    import mirror
+    lost = far_trees().lost
+    return lost.get(pc) or lost.get("") or ("" if os.path.isdir(os.path.join(mirror.root(), pc)) else f"{pc} 의 거울이 없다")
+
+
+def far_folders(iid, pc=None):
+    """다른 PC 에 있는 이 이슈의 워크트리 `[WT]`, 슬러그 순. `pc` 를 주면 그 PC 의 것만."""
+    return [wt for _slug, wt in sorted(far_trees().trees.items()) if issue_of_folder(wt.path) == int(iid) and pc in (None, wt.pc)]
+
+
 def sdd_live(wt_path):
     out = []
     for p in sorted(glob.glob(os.path.join(wt_path, *SDD_GLOB))):
@@ -422,6 +467,53 @@ def sdd_live(wt_path):
         except OSError:
             continue
     return out
+
+
+_READ = {}                                # `WT.key` → (읽은 시각, `wtread.ledger` 의 사전)
+
+
+def ledger_of(wt, wait=0.0):
+    """다른 PC 의 워크트리의 원장과 인계문 → (`wtread.ledger` 의 사전, 못 읽어 앞서 읽은 것을 낼 때만 그 시각과 까닭, 그 까닭이 안 닿은 것인가). 읽은 적이 없으면
+    `livediff.Unknown`. 닿았는데 그 워크트리가 없으면 앞서 읽은 것도 버리고 빈 사전이다."""
+    import livediff
+    import wtread
+    try:
+        got = wtread.ledger(wt, wait)
+    except livediff.NoWorktree:
+        _READ.pop(wt.key, None)
+        return {"sdd": [], "handoff": None, "bad": []}, "", False
+    except livediff.Unknown as e:
+        if wt.key not in _READ:
+            raise
+        at, got = _READ[wt.key]
+        return got, f"{time.strftime('%m-%d %H:%M', time.localtime(at))} 에 읽은 것이다 — {e}", e.away
+    keep = {w.key for w in far_trees().trees.values()}
+    for k in [k for k in list(_READ) if k not in keep]:
+        _READ.pop(k, None)
+    _READ[wt.key] = (time.time(), got)
+    return got, "", False
+
+
+def far_ledger(iid, pc):
+    """다른 PC 에서 도는 회차의 원장 → (`("sdd", 자리, 글, WT)` 나 `("handoff", 자리, 글, WT)`, 없으면 None · 못 읽은 까닭들). 마지막으로 읽은
+    것이고 기다리지 않는다. 까닭이 있으면 None 은 「원장이 없다」가 아니다."""
+    import livediff
+    whys = [why] if (why := far_lost(pc)) else []
+    for wt in far_folders(iid, pc):
+        try:
+            got, old, away = ledger_of(wt)
+        except livediff.Unknown as e:
+            whys.append(f"{wt.slug}: {e}")
+            continue
+        if old and not away:                     # 닿지 않는 PC 의 회차인 것은 행이 말한다
+            whys.append(f"{wt.slug}: {old}")
+        whys += [f"{wt.slug}: {rel} 를 못 읽었다" for rel in got["bad"]]
+        if got["sdd"]:
+            rel, text = got["sdd"][-1]
+            return ("sdd", rel, text, wt), whys
+        if got["handoff"] is not None:
+            return ("handoff", "HANDOFF.md", got["handoff"], wt), whys
+    return None, whys
 
 
 def sdd_copies(conn, iid):

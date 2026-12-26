@@ -24,9 +24,17 @@
 한 화면이 경로 수십 개를 그려도 git 을 매번 띄우지 않게 base sha·워크트리 목록·워크트리에 물은 답을 짧은 시한(`TTL_SEC`)
 으로 메모한다. base 판의 `ls-tree` 목록은 통합검색과 한 벌(`gitlog.tree_files`)이다.
 
+**글을 쓴 PC**(이슈 #20676): 세션이 적은 절대 경로는 그 세션이 도는 PC 의 것이다. 홈 자리가 같아 관제소 PC 의 같은 경로에는 다른 파일이 있다.
+글을 그리는 쪽이 `with by_session(…)`·`by_row(…)`·`by_decision(…)` 로 누가 썼는지 대면, 다른 PC 의 글은 이 PC 의 디스크를 안 보고 그 PC 가
+올린 목록(`wtread.far_trees`)과 받아 둔 커밋으로만 푼다. 어느 PC 인지 모르면 절대 경로와 워크트리 경로는 글자로 둔다. `localhost` 와 루프백
+주소도 같다(`url_href`). 대지 않은 글은 이 PC 의 것이다. 다른 PC 가 없으면 답이 늘 그것이고, 경로 후보가 있을 때 30초에 한 번 `mirror/` 를
+`stat` 한다.
+
 **글 하나의 상한**(이슈 #20727) — 글은 이슈 로그와 API 세션의 상자로도 들어오고, 그리는 동안 콘솔의 다른 화면이 함께 기다린다. 글 하나를
 그리는 동안(`one_text`) 같은 후보는 한 번만 풀고 저장소·자리 표도 한 번만 읽는다. base 판의 목록에 없어 디스크를 봐야 하는 서로 다른 후보는
 `DISK_MAX` 개까지만 풀고, 그 뒤는 글자로 둔다(base 판에 있는 경로는 끝까지 링크가 선다). 워크트리의 git 에 묻는 것도 `ASK_MAX` 번까지다.
+다른 PC 의 글도 같은 몫을 쓴다. 그 PC 의 워크트리마다 base 판과 다른 파일만 한 번 묻고(`_far_diffs`) 후보는 base 판의 목록과 그 차이로 푼다.
+글 하나에 쓴 쪽이 여럿일 수 있어(결정 판) 후보의 메모는 쓴 쪽마다 따로다.
 
 **순환 import**: `codeview` 가 `mdrender` 를 싣고 `mdrender` 가 이 모듈을 싣는다. 그래서 `codeview`·`fileview`·`livediff`·
 `gitlog` 는 함수 안에서 늦게 싣는다.
@@ -34,6 +42,7 @@
 import concurrent.futures
 import contextlib
 import functools
+import glob
 import os
 import threading
 import time
@@ -43,15 +52,20 @@ import config
 import ui
 
 TTL_SEC = 30
+FAR_FILES_SEC = 30         # 다른 PC 의 커밋 안 한 파일 이름을 뒤에서 새로 읽는 간격
+FAR_DIFF_SEC = 3600        # 두 커밋의 차이는 안 바뀐다 — 안 쓰는 것을 걷으려고만 시한을 둔다
 DISK_MAX = 700             # 글 하나가 디스크까지 가서 찾는 서로 다른 후보 수 — 안전 막이라 설정으로 빼지 않는다
 ASK_MAX = 30               # 글 하나가 워크트리의 git 에 묻고 기다리는 횟수(한 번에 3~10ms, 나란히 묻는 여덟은 한 번으로 센다) — 이것도 안전 막이
 ASK_WORKERS = 8            # 경로 하나가 여러 워크트리에 있으면 나란히 묻는다
 PATH_MAX = 4096            # 리눅스가 받는 경로 길이 — 더 긴 것은 있을 수 없고, 푸는 데 조각 수의 제곱이 든다
-_MEMO = {}                 # 열쇠 → (만료 monotonic, 값) — base sha·워크트리 목록·워크트리에 물은 답
+_MEMO = {}                 # 열쇠 → (만료 monotonic, 값) — base sha·워크트리 목록·워크트리에 물은 답·다른 PC 의 것
 _NAMES = {}                # 저장소 자리 → (그 파일 집합, {파일 이름: [경로]}) — 맨 이름 풀기(이슈 #1643)
 _DIRNAMES = {}             # 저장소 자리 → (그 폴더 집합, {폴더 이름: [경로]}) — 접미사 풀기(이슈 #1723)
+_COUNTS = {}               # 저장소 자리 → (그 파일 집합, {폴더: 그 아래 파일 수}) — 다른 PC 가 비운 폴더 가리기(이슈 #20676)
 _SETS = {}                 # 저장소 자리 → (sha, (파일 집합, 폴더 집합) 또는 None) — 저장소마다 최근 판 하나
 _LOCK = threading.Lock()
+_BY = threading.local()    # `.who` — 지금 그리는 글을 쓴 쪽(`by`·`by_session`·`by_row`·`by_decision`)
+_ANY_PC = ("cli", "tool", "sync")     # 세션을 모르면 어느 PC 에서 왔는지도 모르는 출처(`tracker.SRC_LABEL`)
 _TEXT = threading.local()  # .now — 지금 그리는 글 하나의 메모 {열쇠: 값}(`one_text` 안에서만 있다)
 
 
@@ -62,6 +76,7 @@ def clear():
         _SETS.clear()
         _NAMES.clear()
         _DIRNAMES.clear()
+        _COUNTS.clear()
 
 
 @contextlib.contextmanager
@@ -105,13 +120,13 @@ def _spend(what, cap, n=1):
 @one_text()
 def esc(v):
     """`ui.esc` 대신 — 맨 URL 과 실재하는 경로를 새 창 링크로 감싼 글."""
-    return ui.esc_links(v, path_href)
+    return ui.esc_links(v, path_href, url_href)
 
 
 @one_text()
 def html(escaped):
     """이미 이스케이프된 HTML(md 렌더 결과 등)의 글 조각에 같은 링크를 건다(`ui.link_html`)."""
-    return ui.link_html(escaped, path_href)
+    return ui.link_html(escaped, path_href, url_href)
 
 
 def path_href(path, line=None):
@@ -124,7 +139,7 @@ def path_url(path, line=None):
     """`path_href` 와 같되 접두를 붙이지 않은 콘솔 안 경로 — 접두를 붙이는 쪽이 따로 있는 자리용(문서 화면 상대 링크,
     `mdrender.md_html(links=…)`, 이슈 #20234)."""
     try:
-        got = _in_text(("path", path, bool(line)), lambda: _resolve_within(path, line))
+        got = _in_text(("path", getattr(_BY, "who", None), path, bool(line)), lambda: _resolve_within(path, line))
     except Exception:  # noqa: BLE001 — 링크 판정 실패로 화면이 죽으면 안 된다(git·OSError·그 밖)
         return None
     if got is None:
@@ -133,6 +148,136 @@ def path_url(path, line=None):
     if line and is_file:
         url += f"#L{int(line)}"
     return url
+
+
+def url_href(url):
+    """글 속 `http(s)` 주소 → 그것을 여는 주소. 거의 늘 받은 그대로다. 「내 PC」라고 적은 주소(`localhost`·루프백)는 쓴 PC 의 포트라, 작업자의
+    글이면 그 PC 의 서버를 여는 관제소 주소(접두까지)이고, 누가 썼는지 모르면 None 이다."""
+    at = url_at(url)
+    return ui.base() + at if at and at.startswith("/") else at
+
+
+def url_at(url):
+    """`url_href` 와 같되 접두를 붙이지 않는다 — 접두를 붙이는 쪽이 따로 있는 자리용."""
+    try:
+        p = urllib.parse.urlsplit(url)
+        port = p.port or {"http": 80, "https": 443}[p.scheme]
+    except (KeyError, ValueError):
+        return url
+    if not config.says_here(p.hostname) or config.is_console(p.scheme, p.hostname, port):
+        return url
+    if (pc := _pc()) == "":
+        return url
+    if not pc or "@" in p.netloc:
+        return None
+    host = f"[{p.hostname}]" if ":" in p.hostname else p.hostname
+    return f"{config.OFFSITE_PATH}{p.scheme}@{pc}/{host}:{port}/" + url.split("://", 1)[1][len(p.netloc):].removeprefix("/")
+
+
+# ── 글을 쓴 PC(이슈 #20676) ───────────────────────────────────────────────
+
+class _Writer:
+    """`with` 안에서 그리는 글을 쓴 쪽. 어느 PC 인지는 경로 후보나 루프백 주소가 나온 때 찾는다 — 그런 것이 없는 글에는 아무것도 안 묻는다."""
+
+    def __init__(self, who):
+        self.who = who
+
+    def __enter__(self):
+        self.was, _BY.who = getattr(_BY, "who", None), self.who
+
+    def __exit__(self, *exc):
+        _BY.who = self.was
+
+
+def by(pc):
+    """그 PC 의 글. 빈 글은 이 PC, None 은 「어느 PC 인지 모른다」."""
+    return _Writer(("pc", pc))
+
+
+def by_session(sid="", bg=""):
+    """그 세션이 쓴 글."""
+    return _Writer(("session", sid or "", bg or (sid or "")[:8]))
+
+
+def by_row(row):
+    """출처 칸(`src_kind`·`src_session`)이 있는 행의 글 — 이슈 본문과 기록. 칸을 안 읽어 온 행은 모르는 것이다."""
+    keys = row.keys()
+    return _Writer(("row", row["src_kind"] or "", row["src_session"] or "") if "src_kind" in keys and "src_session" in keys else ("pc", None))
+
+
+def by_decision(row):
+    """결정의 글 — 그 결정을 남긴 기록 줄(`log_id`)을 쓴 쪽이다."""
+    return _Writer(("log", row["log_id"] if "log_id" in row.keys() else None))
+
+
+def drawn_by(which, at):
+    """함수가 그리는 글 전부를 `at` 번째 인자가 가리키는 쪽의 것으로 — `@textlinks.drawn_by(textlinks.by_row, 0)`."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def run(*args, **kw):
+            with which(args[at]):
+                return fn(*args, **kw)
+        return run
+    return wrap
+
+
+def _pc():
+    """지금 그리는 글을 쓴 PC. 이 PC 면 빈 글, 모르면 None."""
+    who = getattr(_BY, "who", None)
+    if who is None or who[0] == "pc" and who[1] is not None:
+        return who[1] if who else ""
+    return _in_text(("writer", who), lambda: _pc_now(who))
+
+
+def _pc_now(who):
+    import mirror
+    import tracker
+    at = (mirror.root(), tracker.DB_PATH)
+    far = _memo(("far", at), _has_far)
+    return _memo((who, at), lambda: _pc_of(who)) if far else "" if far is False else None
+
+
+def _has_far():
+    import sessguard
+    try:
+        return sessguard.has_far()
+    except sessguard.RegistryError:
+        return None
+
+
+def _pc_of(who):
+    import sessguard
+    import tracker
+    kind, *a = who
+    if kind == "pc":
+        return None
+    try:
+        conn = tracker.connect()
+        try:
+            if kind == "log":
+                r = conn.execute("SELECT src_kind, src_session FROM issue_log WHERE id=?", (a[0],)).fetchone()
+                if r is None:
+                    return None
+                a = [r["src_kind"], r["src_session"]]
+            if kind != "session":
+                if not a[1]:
+                    return None if a[0] in _ANY_PC else ""
+                a = ["", a[1]]
+            sid, bg = a
+            told = tracker.pc_of_session(conn, sid=sid, bg=bg, unknown=None) is not None
+        finally:
+            conn.close()
+        return sessguard.home_pc(sid, bg) or ("" if told or _trace_here(bg) else None)
+    except Exception:  # noqa: BLE001 — 못 읽은 것은 「이 PC 의 글」이 아니다
+        return None
+
+
+def _trace_here(bg):
+    """어느 표에도 없는 세션의 잡이나 기록이 이 PC 에 있나."""
+    import dispatch
+    import transcript
+    return bool(bg) and (dispatch._job_dir_exists(bg) or
+                         bool(glob.glob(os.path.join(glob.escape(transcript.projects_root()), "*", glob.escape(bg) + "-*.jsonl"))))
 
 
 # ── 판정 ──────────────────────────────────────────────────────────────────
@@ -168,7 +313,7 @@ def _resolve(path, line=None):
         absp = raw
     else:
         return _relative("/".join(parts), raw.endswith("/"))
-    return _absolute(os.path.normpath(absp))
+    return _absolute(os.path.normpath(absp), raw.endswith("/"))
 
 
 def _relative(rel, trail):
@@ -199,6 +344,9 @@ def _relative_wt(rel, trail):
     문서 경로를 상대로 적는다. 첫 조각이 뿌리에 있는 워크트리만 stat 한 번으로 거르고(`_wt_tops`), 디스크에 있는 워크트리에만
     git 을 묻는다(`.gitignore` 된 것은 `/code` 가 못 여니 뺀다). 여덟씩 나란히 묻는다 — 무시된 폴더(`build/…`)는 모든 워크트리에
     있어 끝까지 물어야 한다."""
+    pc = _pc()
+    if pc != "":
+        return _relative_far(pc, rel, trail)
     hits = []
     there = [w for w in _wt_tops().get(rel.split("/", 1)[0], ()) if os.path.exists(f"{w[0]}/{rel}")]
     for i in range(0, len(there), ASK_WORKERS):
@@ -223,6 +371,9 @@ def _root_wt(rel, trail):
     기록은 `.worktrees/<이름>/docs/…` 처럼 본 체크아웃 뿌리에서 본 꼴로 워크트리 파일을 적는다. 그 자리는 `.gitignore`
     라 base 판에 없고, `_relative_wt` 는 워크트리 **안** 상대 경로만 보니 둘 다 못 찾던 구멍이다. 뿌리마다 stat 한 번이고,
     워크트리 판정은 절대 경로 갈래와 같은 허용목록(`_worktrees`)·`ls-files` 답을 쓴다."""
+    pc = _pc()
+    if pc != "":
+        return _root_far(pc, rel, trail)
     hits = []
     for _key, rpath, _base in _repos():
         absp = os.path.normpath(os.path.join(rpath, rel))
@@ -315,8 +466,11 @@ def _dirnames(path, dirs):
     return out
 
 
-def _absolute(absp):
+def _absolute(absp, trail=False):
     _spend("disk", DISK_MAX)
+    pc = _pc()
+    if pc != "":
+        return _absolute_far(pc, absp, trail)
     real = os.path.realpath(absp)      # 후보 하나에 한 번 — 뿌리마다 다시 풀면 워크트리 50개에 50번이다
     pres = _in_text("wt-pre", lambda: tuple(r.rstrip("/") + "/" for w in _worktrees() for r in w[:2]))
     inside = (absp + "/").startswith(pres) or (real + "/").startswith(pres)      # 아니면 워크트리마다 물을 것이 없다
@@ -358,6 +512,176 @@ def _absolute(absp):
     return None
 
 
+# 다른 PC 의 글(이슈 #20676) — 경로를 글자로만 견준다. 이 PC 의 디스크에 물으면 같은 글자의 다른 파일이 답한다. `pc` 가 None(모른다)이면 맞는 것이 없다.
+
+def _relative_far(pc, rel, trail):
+    """`_relative_wt` 의 다른 PC 몫."""
+    hits = []
+    wts = [w for w in _far_wts(pc) if not w.main]
+    for wt, action in zip(wts, _far_actions(wts, rel, trail)):
+        name = action and _far_name(wt)
+        if name:
+            hits.append((wt.repo_key, name, action))
+            if len(hits) > 1:
+                break
+    return hits
+
+
+def _root_far(pc, rel, trail):
+    """`_root_wt` 의 다른 PC 몫 — 뿌리는 그 PC 의 본체 자리다."""
+    hits = set()
+    for top in {wt.path for wt in _far_wts(pc) if wt.main}:
+        absp = os.path.normpath(os.path.join(top, rel))
+        wt, inner = _far_holder(pc, absp)
+        action = None if wt is None or wt.main else _far_actions([wt], inner, trail)[0]
+        name = action and _far_name(wt)
+        if name:
+            hits.add((_code_url(wt.repo_key, name, action, inner), action == "blob"))
+    return hits.pop() if len(hits) == 1 else None
+
+
+def _absolute_far(pc, absp, trail):
+    """`_absolute` 의 다른 PC 몫. 저장소 밖 파일이 정말 있는지는 못 본다 — 확장자가 있는 이름만 링크하고, 여는 때 그 PC 가 답한다."""
+    if pc is None:
+        return None
+    wt, rel = _far_holder(pc, absp)
+    action = None if wt is None else _far_actions([wt], rel, trail)[0]
+    name = action and _far_name(wt)
+    if name:
+        return _code_url(wt.repo_key, name, action, rel), action == "blob"
+    if trail or not os.path.splitext(absp)[1]:
+        return None
+    import fileview
+    places, paths, names = _in_text("far-places", lambda: (
+        [(place, os.path.normpath(root)) for place, root in sorted(fileview.places().items(), key=lambda kv: -len(kv[1])) if root],
+        fileview._secret_paths(), fileview.secret_names()))
+    for place, top in places:
+        rel = _rel_under(absp, absp, (top,))
+        if not rel:
+            continue
+        cur = top
+        for part in rel.split("/"):
+            cur = os.path.join(cur, part)
+            if fileview.is_secret(cur, None, paths=paths, names=names):
+                return None
+        return "/f/" + urllib.parse.quote(place, safe="") + "/" + urllib.parse.quote(rel) + "?pc=" + urllib.parse.quote(pc, safe=""), True
+    return None
+
+
+def _far_wts(pc):
+    """그 PC 의 워크트리들(본체도), 깊은 자리 먼저. 글 하나 안에서는 같은 목록이다."""
+    def load():
+        import wtread
+        return tuple(sorted((w for w in wtread.far_trees().trees.values() if w.pc == pc), key=lambda w: -len(w.path)))
+    return _in_text(("farwts", pc), lambda: _memo(("farwts", pc), load)) if pc else ()
+
+
+def _far_holder(pc, absp):
+    """이 경로가 든 가장 안쪽 워크트리와 그 안의 상대 경로. 없으면 (None, "")."""
+    pres = _in_text(("far-pre", pc), lambda: tuple(os.path.normpath(w.path) + "/" for w in _far_wts(pc)))
+    if (absp + "/").startswith(pres):
+        for wt, pre in zip(_far_wts(pc), pres):
+            if (absp + "/").startswith(pre):
+                return wt, absp[len(pre):]
+    return None, ""
+
+
+def _far_actions(wts, rel, trail):
+    """워크트리마다 이 경로를 여는 화면(`blob`·`tree`, 없으면 None) — `wts` 와 같은 순서."""
+    out = []
+    for wt, diff in zip(wts, _far_diffs(wts) if rel else [None] * len(wts)):
+        if diff is None:
+            out.append(None)
+            continue
+        (files, dirs), new, gone, new_dirs, emptied = diff
+        out.append("blob" if not trail and (rel in new or rel in files and rel not in gone)
+                   else "tree" if rel in new_dirs or rel in dirs and rel not in emptied else None)
+    return out
+
+
+def _far_diffs(wts):
+    """다른 PC 의 워크트리마다 (base 판의 집합들, 더한 파일, 없앤 파일, 더한 폴더, 비운 폴더) — `wts` 와 같은 순서이고, 그 커밋을 아직 안 받았으면
+    None. 커밋한 것은 받아 둔 HEAD 와 base 판의 차이로 묻는다. 안 물어 본 것만 `ASK_WORKERS` 씩 나란히 묻고 그 한 번을 글 하나의 몫(`ASK_MAX`)에
+    센다. 넘기면 `_Spent`. 커밋 안 한 것은 마지막으로 읽은 값이고 뒤에서 새로 읽는다(처음에는 커밋된 것뿐이다). 본체는 `/code` 가 커밋본으로만
+    여니 늘 커밋된 것이다."""
+    return _in_text(("fardiffs", tuple(w.key for w in wts)), lambda: _load_far_diffs(wts))
+
+
+def _load_far_diffs(wts):
+    bases = {key: (path, *got) for key, path, base in _repos() if (got := _base_at(path, base))}
+    keys = {("fardiff", wt.repo, bases[wt.repo_key][1], wt.head): None for wt in wts if wt.head and wt.repo_key in bases}
+    _warm(keys, lambda k: _far_diff(*k[1:]))
+    out = []
+    for wt in wts:
+        at = bases.get(wt.repo_key) if wt.head else None
+        diff = at and _far_diff(wt.repo, at[1], wt.head)
+        out.append(_far_sets(wt, *at, *diff) if diff else None)
+    return out
+
+
+def _far_diff(repo, base_sha, head):
+    """두 커밋 사이에 (더한 파일, 없앤 파일) — 또는 None(git 실패). 파일 목록 전체를 뜨지 않아 큰 저장소에서도 몇 ms 다."""
+    def load():
+        import gitlog
+        try:
+            raw = gitlog._git(repo, "diff-tree", "-r", "-z", "--no-renames", "--name-status", base_sha, head, "--").split("\0")
+        except (gitlog.GitError, OSError):
+            return None
+        rows = list(zip(raw[::2], raw[1::2]))
+        return frozenset(p for c, p in rows if c == "A"), frozenset(p for c, p in rows if c == "D")
+    return _memo(("fardiff", repo, base_sha, head), load, FAR_DIFF_SEC)
+
+
+def _far_sets(wt, path, sha, sets, added, deleted):
+    """그 차이에 커밋 안 한 것을 얹은 `_far_diffs` 의 한 칸."""
+    import livediff
+    import wtread
+    rows = ()
+    if not wt.main:
+        ch = wtread._later(("links", wt.key), FAR_FILES_SEC, lambda: livediff.changes(wt, livediff.VIEW_WT), 0)
+        rows = () if ch is None or isinstance(ch, Exception) else ch.rows
+
+    def load():
+        files = sets[0]
+        away = {c.path for c in rows if c.code == "D"} | {c.orig for c in rows if c.code.startswith("R") and c.orig}
+        here = {c.path for c in rows if c.code != "D"}
+        new, gone = (added - away) | (here - files), ((deleted | away) - here) & files
+        new_dirs, emptied = _dirs(new), frozenset()
+        if gone:
+            total, left = _dircounts(path, files), _count_dirs(gone)
+            emptied = frozenset(d for d, n in left.items() if n == total[d] and d not in new_dirs)
+        return rows, (sets, new, gone, new_dirs, emptied)
+    # 값이 `rows` 를 쥔다 — 기억하는 동안 그 `id` 를 다른 것이 안 쓴다
+    return _memo(("farsets", wt.key, sha, wt.head, id(rows)), load)[1]
+
+
+def _count_dirs(files):
+    """{폴더: 그 아래(깊은 것까지) 파일 수}."""
+    out = {}
+    for f in files:
+        i = f.rfind("/")
+        while i > 0:
+            d = f[:i]
+            out[d] = out.get(d, 0) + 1
+            i = f.rfind("/", 0, i)
+    return out
+
+
+def _dircounts(path, files):
+    """base 판의 `_count_dirs` — `_names` 와 같은 수명."""
+    hit = _COUNTS.get(path)
+    if hit is None or hit[0] is not files:
+        hit = (files, _count_dirs(files))
+        with _LOCK:
+            _COUNTS[path] = hit
+    return hit[1]
+
+
+def _far_name(wt):
+    import codeview
+    return _memo(("farname", wt.key, wt.branch, wt.head), lambda: codeview.far_name(wt))
+
+
 def _rel_under(absp, real, roots):
     """`absp`(실제 경로 `real`)가 뿌리 `roots`(적은 꼴, 실제 경로) 아래면 그 상대 경로(뿌리 자체는 빈 글), 아니면 None.
     적은 꼴과 실제 경로(심링크 푼 것) 둘 다 본다. 실제 경로는 부르는 쪽이 미리 푼다(렌더당 realpath 수를 줄인다)."""
@@ -381,7 +705,8 @@ def _code_url(key, ref, action, rel):
 
 # ── 재료(메모) ────────────────────────────────────────────────────────────
 
-def _memo(key, load):
+def _memo(key, load, sec=TTL_SEC):
+    """`sec` 초 쥔다. 못 읽은 것(None)은 길어도 `TTL_SEC` 다."""
     now = time.monotonic()
     hit = _MEMO.get(key)
     if hit is not None and hit[0] > now:
@@ -392,7 +717,7 @@ def _memo(key, load):
         # 묻지 않아 덮어써지지도 않는다. 안 걷으면 콘솔 재시작까지 쌓인다(#1638 리뷰).
         for k in [k for k, (exp, _v) in _MEMO.items() if exp <= now]:
             del _MEMO[k]
-        _MEMO[key] = (now + TTL_SEC, val)
+        _MEMO[key] = (now + (TTL_SEC if val is None else sec), val)
     return val
 
 
@@ -417,6 +742,12 @@ def _load_repos():
 def _base_sets(path, base):
     """`_base_sets_now` 를 글 하나에 한 번만 — 후보마다 저장소 수만큼 부르는 자리다."""
     return _in_text(("base", path, base), lambda: _base_sets_now(path, base))
+
+
+def _base_at(path, base):
+    """(base 판의 sha, `_base_sets`) 또는 None — 그 사이 다른 스레드가 판을 바꿨어도 둘의 짝은 맞다."""
+    sets, held = _base_sets(path, base), _SETS.get(path)
+    return (held[0], sets) if sets is not None and held is not None and held[1] is sets else None
 
 
 def _base_sets_now(path, base):
@@ -554,11 +885,19 @@ def _wt_ask(paths, rel):
     """워크트리마다 `rel` 을 판정할 `_wt_sets` — `paths` 와 같은 순서. 메모에 없는 것은 나란히 묻고, 그 한 번을 글 하나의 몫(`ASK_MAX`)에
     센다. 몫을 넘기면 `_Spent`."""
     at, old_dir = _scope(rel)
-    now = time.monotonic()
-    cold = [p for p in paths if (hit := _MEMO.get(("wtfiles", p, at))) is None or hit[0] <= now]
-    if cold:
-        _spend("ask", ASK_MAX)
-    if len(cold) > 1:
-        with concurrent.futures.ThreadPoolExecutor(ASK_WORKERS) as pool:
-            list(pool.map(lambda p: _wt_sets(p, at, old_dir), cold))
+    _warm([("wtfiles", p, at) for p in paths], lambda k: _wt_sets(k[1], at, old_dir))
     return [_wt_sets(p, at, old_dir) for p in paths]
+
+
+def _warm(keys, ask):
+    """`_MEMO` 에 없는 열쇠를 `ASK_WORKERS` 씩 나란히 물어 채운다. 나란히 묻는 한 번마다 글 하나의 몫에서 하나를 쓴다."""
+    now = time.monotonic()
+    cold = [k for k in keys if (hit := _MEMO.get(k)) is None or hit[0] <= now]
+    for i in range(0, len(cold), ASK_WORKERS):
+        _spend("ask", ASK_MAX)
+        batch = cold[i:i + ASK_WORKERS]
+        if len(batch) > 1:
+            with concurrent.futures.ThreadPoolExecutor(ASK_WORKERS) as pool:
+                list(pool.map(ask, batch))
+        else:
+            ask(batch[0])

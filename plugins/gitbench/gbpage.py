@@ -18,11 +18,15 @@
 등록 저장소의 머지 워커 락을 잡는다. 지운 기록은
 `gbstore` 에 git 보다 먼저 적고(`gbwrite.delete_branch` 의 `record`), 되살린 뒤 뺀다. 되살리기는 그 기록에 있는
 (이름, sha) 짝만 받는다(없으면 미리보기 `canRestore` 거짓·실행 409 `지운 기록에 없는 브랜치다`).
+
+읽기의 몸통은 `read`, 쓰기의 몸통은 `write` 하나다. 이 PC 의 저장소는 `api_get`·`api_post` 가 바로 부르고, 키 뒤에 `@<PC>` 가 붙은 것은 `gbfar` 가
+그 PC 에 물어(읽기는 창구, 쓰기는 부탁) 거기서 돈다(이슈 #20676).
 """
 import json
 import os
 import urllib.parse
 
+import gbfar
 import gbgit
 import gblock
 import gbrepos
@@ -60,13 +64,20 @@ def _store_err(e: gbstore.StoreError):
     return _json(500, {"error": str(e)})
 
 
-def _favorite(repo, form):
+def _favorite(key, form):
     """`POST favorite` — 본문 `ref`(전체 이름만)·`on`(`1`|`0`). 켤 때만 있는지 본다(지워진 ref 도 끌 수는 있어야 한다)."""
     ref, on = _one(form, "ref"), _one(form, "on")
     if on not in ("1", "0"):
         raise GitError(400, "on 은 1 또는 0")
     if not isinstance(ref, str) or not ref.startswith("refs/"):
         raise GitError(400, "ref 는 전체 ref 이름(refs/heads·refs/remotes·refs/tags/…)만 받음")
+    if pc := gbfar.pc_of(key):
+        if on == "1" and not gbfar.has_ref(pc, key, ref):
+            raise GitError(400, f"{ref} 를 찾을 수 없음")
+        return _json(200, {"favorites": gbstore.set_favorite(key, ref, on == "1")})
+    repo = _lookup(key)
+    if repo is None:
+        return _json(404, {"error": "저장소 없음"})
     if on == "1":
         ref = gbgit.resolve_ref(repo.path, ref)[0]
     else:
@@ -202,17 +213,36 @@ def _lookup(key):
     return gbrepos.find(key, merge, roots)
 
 
+def local_rows():
+    """이 PC 의 저장소 목록."""
+    merge, roots = gbrepos.configured()
+    rows = gbrepos.scan(merge, roots)
+    commons = _registered_commons(rows)
+    return [_repo_row(r, commons) for r in rows]
+
+
 def api_get(path, q, token=""):
     try:
         if path == "/gitbench/api/repos":
-            merge, roots = gbrepos.configured()
-            rows = gbrepos.scan(merge, roots)
-            commons = _registered_commons(rows)
-            return _json(200, [_repo_row(r, commons) for r in rows])
+            return _json(200, local_rows() + gbfar.rows())
         sp = _split(path)
         if sp is None:
             return _json(404, {"error": "없는 주소"})
         key, act, tail = sp
+        if pc := gbfar.pc_of(key):
+            got = gbfar.get(pc, key, act, tail, q)
+            return (*got, JSON) if got else _json(404, {"error": "없는 주소"})
+        code, text, ctype = read(key, act, tail, q)
+        return code, gbfar.with_home("", key, act, code, text), ctype
+    except GitError as e:
+        return _err(e)
+    except gbstore.StoreError as e:
+        return _store_err(e)
+
+
+def read(key, act, tail, q, recorded=None):
+    """이 PC 의 저장소 `key` 의 읽기 하나 → `(코드, 본문 글, ctype)`. `recorded` 는 되살릴 짝이 지운 기록에 있나다 — 기록을 든 관제소가 물을 때 준다."""
+    try:
         repo = _lookup(key)
         if repo is None:
             return _json(404, {"error": "저장소 없음"})
@@ -247,7 +277,8 @@ def api_get(path, q, token=""):
         if act == "restore-preview" and tail is None:
             _work_only(repo)
             name, sha = _one(q, "name"), _one(q, "sha")
-            return _preview(repo, gbwrite.restore_plan(p, name, sha, recorded=_recorded(repo, name, sha)), "canRestore")
+            return _preview(repo, gbwrite.restore_plan(p, name, sha, recorded=_recorded(repo, name, sha) if recorded is None else recorded),
+                            "canRestore")
         if act == "update-preview" and tail is None:
             # 선택 업데이트 확인 상자의 머리 줄(규칙 12·판단 17) — 판정은 가져온 뒤라 미리 할 것이 없고, 진행 중 표지·세션 수·
             # 등록 저장소 줄만 다른 미리보기와 같은 꼴로 돌려준다. 읽기만 한다
@@ -267,11 +298,27 @@ def api_post(path, form, token=""):
         if sp is None:
             return _json(404, {"error": "없는 주소"})
         key, act, tail = sp
+        if act == "favorite" and tail is None:
+            return _favorite(key, form)
+        if pc := gbfar.pc_of(key):
+            got = gbfar.post(pc, key, act, form) if tail is None else None
+            return (*got, JSON) if got else _json(404, {"error": "없는 주소"})
+        act = act if tail is None else ""
+        gbfar.refuse_while_merging("", key, act)
+    except GitError as e:
+        return _err(e)
+    except gbstore.StoreError as e:
+        return _store_err(e)
+    return write(key, act, form)
+
+
+def write(key, act, form, recorded=None, keep=None):
+    """이 PC 의 저장소 `key` 에 쓰기 하나 → `(코드, 본문 글, ctype)`. 지운 기록을 다른 PC(관제소)가 들면 `recorded`(되살릴 짝이 기록에 있나)와
+    `keep`(`gbwrite.delete_branch` 의 `(record, unrecord)`)을 주고, 그때 이 PC 의 기록 파일은 안 건드린다."""
+    try:
         repo = _lookup(key)
         if repo is None:
             return _json(404, {"error": "저장소 없음"})
-        if tail is not None:
-            return _json(404, {"error": "없는 주소"})
         p = repo.path
         mq = _twin(repo)                    # 등록 저장소와 공통 폴더를 나누는 작업 폴더 — 쓰기는 그 머지 워커 락도 잡는다
         if act == "fetch":
@@ -299,22 +346,19 @@ def api_post(path, form, token=""):
             with gblock.writing(repo, mq):
                 res = gbwrite.update_selected(p, branches)
             return _json(200, _cut_update(res))
-        if act == "favorite":
-            return _favorite(repo, form)
         if act == "delete-branch":
             _work_only(repo)
             key = repo.key
+            record, unrecord = keep or (lambda n, s: gbstore.add_deleted(key, n, s), lambda n, s: gbstore.drop_deleted(key, n, s))
             with gblock.writing(repo, mq):
-                res = gbwrite.delete_branch(p, _one(form, "branch"), _one(form, "expectSha"),
-                                            lambda n, s: gbstore.add_deleted(key, n, s),
-                                            lambda n, s: gbstore.drop_deleted(key, n, s))
+                res = gbwrite.delete_branch(p, _one(form, "branch"), _one(form, "expectSha"), record, unrecord)
             return _json(200, _cut(res))
         if act == "restore-branch":
             _work_only(repo)
             name, sha = _one(form, "name"), _one(form, "sha")
             with gblock.writing(repo, mq):
-                res = gbwrite.restore_branch(p, name, sha, recorded=_recorded(repo, name, sha))
-                if res["ok"]:
+                res = gbwrite.restore_branch(p, name, sha, recorded=_recorded(repo, name, sha) if recorded is None else recorded)
+                if res["ok"] and recorded is None:
                     gbstore.drop_deleted(repo.key, res["name"], res["sha"])
             return _json(200, _cut(res))
         return _json(404, {"error": "없는 주소"})

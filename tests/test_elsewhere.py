@@ -305,4 +305,4 @@ def test_세션_행을_쓰는_자리는_모두_PC_를_준다():
                     and isinstance(n.func.value, ast.Name) and n.func.value.id == "tracker"):
                 seen.append(name)
                 assert any(k.arg == "pc" for k in n.keywords), f"{name}:{n.lineno}"
-    assert len(seen) == 9, seen
+    assert len(seen) == 10, seen

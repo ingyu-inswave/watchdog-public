@@ -629,7 +629,7 @@ def card(https_console_base, code_server_base, monkeypatch):
     """`register` 대역 — 부른 (대상, 이슈, 제목) 을 쌓고, `refuse` 에 든 까닭이 있으면 그것으로 거절한다."""
     calls, refuse = [], {}
 
-    def fake_register(conn, target, *, issue, title, session, now):
+    def fake_register(conn, target, *, issue, title, session, now, pc=""):
         calls.append((target, issue, title))
         if refuse:
             raise showreg.Refused(refuse["why"])
