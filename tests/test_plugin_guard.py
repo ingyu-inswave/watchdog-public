@@ -282,9 +282,9 @@ def test_clock_thread_imports_nothing(tmp_path, monkeypatch):
 
     def no_import(name, *a, **kw):
         raise AssertionError(f"시계 스레드가 {name} 을 import 했다")
-    monkeypatch.setattr(builtins, "__import__", no_import)
-    saved = plugin_registry._hold("bad", str(tmp_path), "h", path)
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(builtins, "__import__", no_import)
+        saved = plugin_registry._hold("bad", str(tmp_path), "h", path)
     assert saved and json.loads(pathlib.Path(path).read_text(encoding="utf-8"))["bad"]["hash"] == "h"
 
 

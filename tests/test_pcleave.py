@@ -948,7 +948,6 @@ def test_낮추기는_저장과_함께_선다(conn, site, form, monkeypatch):  #
     with pytest.raises(Kill):
         pcs._dispatch("update", {**{k: str(v) for k, v in PC.items()}, "name": "w1", "ssh": "me@w1", "jobs": "run", "session_slots": "0", "rank": "7"}, "나", NOW)
     assert row(conn) == was
-    monkeypatch.undo()
 
 
 def test_미는_것은_한_번에_하나다(conn, site):  # noqa: F811

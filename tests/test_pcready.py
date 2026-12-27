@@ -453,7 +453,6 @@ def test_old_broken_and_other_records_are_unknown(hub, monkeypatch):
         monkeypatch.setattr(pcready.time, "time", lambda shift=shift: now + shift)
         st = pcready.state("w1")
         assert not st["known"] and not st["ok"] and st["back"] and "하루" in pcready.takes("w1", "edge")[1]
-    monkeypatch.undo()
 
 
 def test_a_broken_record_is_unknown(hub):

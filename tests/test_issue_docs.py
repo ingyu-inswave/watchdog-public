@@ -376,14 +376,14 @@ def test_round_label_only_with_two_or_more_rounds():
 def test_round_uses_timeline_normalization_for_utc_times(monkeypatch):
     """`Z` 커밋 시각도 타임라인과 같은 회차에 든다 — 글자 비교면 11:30 을 15:00 앞(1회차)으로 읽는다."""
     import time
-    monkeypatch.setenv("TZ", "Asia/Seoul")
-    time.tzset()
     try:
-        rounds = [{"id": 2, "created": "2026-10-27T15:00:00"}, {"id": 1, "created": "2026-10-27T10:00:00"}]
-        html = _card([_doc("docs/notes/a.md", at="2026-10-27T11:30:00Z")], sessions=rounds)
-        assert "2회차" in html and "1회차" not in html          # 11:30Z = 20:30 KST
+        with monkeypatch.context() as mp:
+            mp.setenv("TZ", "Asia/Seoul")
+            time.tzset()
+            rounds = [{"id": 2, "created": "2026-10-27T15:00:00"}, {"id": 1, "created": "2026-10-27T10:00:00"}]
+            html = _card([_doc("docs/notes/a.md", at="2026-10-27T11:30:00Z")], sessions=rounds)
+            assert "2회차" in html and "1회차" not in html          # 11:30Z = 20:30 KST
     finally:
-        monkeypatch.undo()
         time.tzset()
 
 

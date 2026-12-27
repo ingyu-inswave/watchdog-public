@@ -21,6 +21,7 @@ from test_plain_talk import _page
 
 TEXT = "머지큐 왜 처리가 시작되지않지?"
 REPLY = "앞 요청이 게이트에서 멈춰 있다."
+REAL_INBOUND_OK = sessionchat.inbound_ok        # 아래 `_quiet` 가 덮기 전의 것
 
 
 @pytest.fixture(autouse=True)
@@ -181,7 +182,7 @@ def test_value_line_does_not_complain_about_a_missing_statusline_file(conn, tmp_
 def test_inbound_ok_reads_the_settings_file_and_remembers_it_by_mtime(tmp_path, monkeypatch):
     import claudedirs
     import os
-    monkeypatch.undo()
+    monkeypatch.setattr(sessionchat, "inbound_ok", REAL_INBOUND_OK)
     monkeypatch.setattr(claudedirs, "sub", lambda name: str(tmp_path / name))
     monkeypatch.setattr(sessionchat, "_INBOUND", {})
     f = tmp_path / "settings.json"

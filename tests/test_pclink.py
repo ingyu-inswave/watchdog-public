@@ -2904,12 +2904,9 @@ def test_turning_everything_off_drops_the_mirror(home, site, sysd, monkeypatch):
     pclink.ensure()
     (home / "mirror" / "loopback").mkdir(parents=True)
     site(False, True)
-    monkeypatch.setattr(mirror, "forget", lambda pc: (_ for _ in ()).throw(OSError("바쁘다")))
-    assert "거울을 못 지웠다" in pclink.ensure() and (home / "run" / pclink.MARK).exists()
-    monkeypatch.undo()
-    monkeypatch.setenv("WATCHDOG_HOME", str(home))
-    monkeypatch.setenv("PATH", f"{sysd.d}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(sysd.d))
+    with monkeypatch.context() as mp:
+        mp.setattr(mirror, "forget", lambda pc: (_ for _ in ()).throw(OSError("바쁘다")))
+        assert "거울을 못 지웠다" in pclink.ensure() and (home / "run" / pclink.MARK).exists()
     assert pclink.ensure() == "" and not (home / "mirror" / "loopback").exists() and not (home / "run" / pclink.MARK).exists()
 
 

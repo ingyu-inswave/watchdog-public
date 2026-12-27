@@ -4856,12 +4856,12 @@ def test_wt_lines_diff_failure_is_visible_not_silent(changes_wt, monkeypatch):
     이 모듈은 조회 실패를 눈에 보이게 말하는 규칙이 이미 있다(P19 개정과 같은 결)."""
     def boom(wt, ch, c):
         raise gitlog.GitError("가상 표식 조회 오류")
-    monkeypatch.setattr(livediff, "_diff_text", boom)
-    body = codeview.handle("/code/edge/feat/blob/doc/r.md", {"v": ["src"]}).body
+    with monkeypatch.context() as mp:
+        mp.setattr(livediff, "_diff_text", boom)
+        body = codeview.handle("/code/edge/feat/blob/doc/r.md", {"v": ["src"]}).body
     assert "바뀐 줄 표식 조회 실패" in body and "가상 표식 조회 오류" in body
     assert 'id="L1"' in body            # 코드 카드는 그대로 선다 — 전체 페이지 에러가 아니다
     # 대조(P18) — 정상일 땐(원래 함수로 복원) 그 안내가 없다.
-    monkeypatch.undo()
     ok = codeview.handle("/code/edge/feat/blob/doc/r.md", {"v": ["src"]}).body
     assert "바뀐 줄 표식 조회 실패" not in ok
 

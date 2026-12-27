@@ -85,13 +85,12 @@ def test_a_refused_log_holds_last_and_the_time(g, monkeypatch):
     g.round("2026-01-01-000001")
     g.w.run(20)
     said = len(g.w.wire.of("drop", R + "/*"))
-    monkeypatch.setattr(mirror, "gate_full", lambda n=0: "자리가 없다")
-    g.round("2026-01-02-000001", red="it")
-    g.w.run(60)
-    assert json.loads(g.w.got(f"{R}/last.json"))["out"].endswith("2026-01-01-000001")
-    assert len(g.w.wire.of("drop", R + "/*")) <= said + 1           # 새 회차를 보기 전의 것 하나까지
-    monkeypatch.undo()
-    monkeypatch.setenv("WATCHDOG_HOME", str(g.w.tmp / "wd"))
+    with monkeypatch.context() as mp:
+        mp.setattr(mirror, "gate_full", lambda n=0: "자리가 없다")
+        g.round("2026-01-02-000001", red="it")
+        g.w.run(60)
+        assert json.loads(g.w.got(f"{R}/last.json"))["out"].endswith("2026-01-01-000001")
+        assert len(g.w.wire.of("drop", R + "/*")) <= said + 1           # 새 회차를 보기 전의 것 하나까지
     g.w.run(120)
     assert json.loads(g.w.got(f"{R}/last.json"))["out"].endswith("2026-01-02-000001")
 

@@ -334,9 +334,9 @@ def test_plan_and_meetings_register_their_views(monkeypatch):
     import plan
     from plugins.meetings import meetings
     import plugin_registry
-    monkeypatch.setattr(plugin_registry, "screen_views", lambda screen: [])
-    assert ui.nav_views("/plan") == []           # 등록 보기가 없으면 간트 하나뿐이라 고를 보기가 아니다
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(plugin_registry, "screen_views", lambda screen: [])
+        assert ui.nav_views("/plan") == []           # 등록 보기가 없으면 간트 하나뿐이라 고를 보기가 아니다
     assert ui.nav_views("/plan")[-1] == ("/plan?view=gantt", "간트") and len(ui.nav_views("/plan")) >= 2
     assert ui.nav_views("/meetings") == [("/meetings", "확인 필요부터"), ("/meetings?sort=date", "날짜순")]
     assert plan._nav_views()[-1] == ("/plan?view=gantt", "간트")

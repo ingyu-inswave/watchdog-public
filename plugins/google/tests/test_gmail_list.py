@@ -61,14 +61,14 @@ def test_internal_date_is_local_time_converted_to_utc(monkeypatch):
 
     **TZ 를 테스트가 고정한다** — 머신 시간대에 기대면 `TZ=UTC` 인 CI·컨테이너에서
     `time.mktime` → `calendar.timegm` 변이가 통과한다(독립 리뷰가 실측했다)."""
-    monkeypatch.setenv("TZ", "Asia/Seoul")
-    time.tzset()
     try:
-        a = gmail._internal_date(b'1 (INTERNALDATE "22-Sep-2026 01:23:45 +0900")')
-        b = gmail._internal_date(b'1 (INTERNALDATE "21-Sep-2026 16:23:45 +0000")')
-        assert a == b == "2026-09-21T16:23:45+00:00"
+        with monkeypatch.context() as mp:
+            mp.setenv("TZ", "Asia/Seoul")
+            time.tzset()
+            a = gmail._internal_date(b'1 (INTERNALDATE "22-Sep-2026 01:23:45 +0900")')
+            b = gmail._internal_date(b'1 (INTERNALDATE "21-Sep-2026 16:23:45 +0000")')
+            assert a == b == "2026-09-21T16:23:45+00:00"
     finally:
-        monkeypatch.undo()
         time.tzset()
 
 

@@ -58,15 +58,15 @@ def test_old_row_keeps_empty_src(tmp_path, monkeypatch):
     cols = dict(tracker._MIGRATE_COLS)
     cols["issue"] = tuple((c, d) for c, d in cols["issue"]
                           if not c.startswith("src_"))
-    monkeypatch.setattr(tracker, "_MIGRATE_COLS", cols)
-    old = tracker.connect(p)
-    assert "src_kind" not in {r["name"]
-                              for r in old.execute("PRAGMA table_info(issue)")}
-    old.execute("INSERT INTO issue(title,created,updated)"
-                " VALUES('옛 이슈','2026-01-01T00:00:00','2026-01-01T00:00:00')")
-    old.commit()
-    old.close()
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(tracker, "_MIGRATE_COLS", cols)
+        old = tracker.connect(p)
+        assert "src_kind" not in {r["name"]
+                                  for r in old.execute("PRAGMA table_info(issue)")}
+        old.execute("INSERT INTO issue(title,created,updated)"
+                    " VALUES('옛 이슈','2026-01-01T00:00:00','2026-01-01T00:00:00')")
+        old.commit()
+        old.close()
     c = tracker.connect(p)
     row = c.execute("SELECT * FROM issue WHERE title='옛 이슈'").fetchone()
     assert (row["src_kind"], row["src_detail"], row["src_session"]) == ("", "", "")
@@ -312,16 +312,16 @@ def test_old_rows_keep_empty_src_mid(tmp_path, monkeypatch):
     cols = dict(tracker._MIGRATE_COLS)
     for t in ("issue", "issue_log"):
         cols[t] = tuple((c, d) for c, d in cols[t] if not c.startswith("src_"))
-    monkeypatch.setattr(tracker, "_MIGRATE_COLS", cols)
-    old = tracker.connect(p)
-    for t in ("issue", "issue_log"):
-        assert "src_mid" not in {r["name"] for r in old.execute(f"PRAGMA table_info({t})")}
-    old.execute("INSERT INTO issue(title,created,updated)"
-                " VALUES('옛 이슈','2026-01-01T00:00:00','2026-01-01T00:00:00')")
-    old.execute("INSERT INTO issue_log(issue_id,at,text) VALUES(1,'2026-01-01T00:00:00','옛 줄')")
-    old.commit()
-    old.close()
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(tracker, "_MIGRATE_COLS", cols)
+        old = tracker.connect(p)
+        for t in ("issue", "issue_log"):
+            assert "src_mid" not in {r["name"] for r in old.execute(f"PRAGMA table_info({t})")}
+        old.execute("INSERT INTO issue(title,created,updated)"
+                    " VALUES('옛 이슈','2026-01-01T00:00:00','2026-01-01T00:00:00')")
+        old.execute("INSERT INTO issue_log(issue_id,at,text) VALUES(1,'2026-01-01T00:00:00','옛 줄')")
+        old.commit()
+        old.close()
     c = tracker.connect(p)
     assert c.execute("SELECT src_mid FROM issue WHERE title='옛 이슈'").fetchone()[0] == ""
     assert c.execute("SELECT src_mid FROM issue_log WHERE text='옛 줄'").fetchone()[0] == ""

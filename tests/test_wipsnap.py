@@ -191,10 +191,10 @@ def test_user_config_hooks_and_signing_stay_out(repo, tmp_path, monkeypatch):
                  ("status.showUntrackedFiles", "no"), ("core.splitIndex", "true"), ("core.logAllRefUpdates", "true")):
         git(repo, "config", k, str(v))
     (wt / "n").write_text("n")
-    monkeypatch.setenv("GIT_INDEX_FILE", "/없음/index")  # 훅 안에서 불린 꼴
-    row = snap(repo)["w1"]
+    with monkeypatch.context() as mp:
+        mp.setenv("GIT_INDEX_FILE", "/없음/index")  # 훅 안에서 불린 꼴
+        row = snap(repo)["w1"]
     assert row["error"] is None and row["commit"] and not (tmp_path / "ran").exists()
-    monkeypatch.undo()
     assert git(repo, "log", "-1", "--format=%an %ae %cn", row["commit"]) == "watchdog-wip wip@watchdog watchdog-wip"
 
 

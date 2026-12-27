@@ -271,9 +271,9 @@ def test_enabled_closes_to_false_on_any_exception(run, monkeypatch):
     r = run
     assert relay.enabled(r.conn) is True
     relay._invalidate_enabled()
-    monkeypatch.setattr(relay.settings, "get", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
-    assert relay.enabled(r.conn, fresh=True) is False
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(relay.settings, "get", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
+        assert relay.enabled(r.conn, fresh=True) is False
     assert relay.enabled(r.conn, fresh=True) is True
 
 

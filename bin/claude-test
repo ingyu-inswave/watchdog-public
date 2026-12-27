@@ -329,7 +329,7 @@ PRECHECK = {
     "tests/test_batch_eff_net.py": "배치의 죽은 칸을 읽는 코드가 새로 생겼는지(1)",
     "tests/test_no_team_mode.py": "걷은 팀 모드 이름이 되살아났는지(1)",
     "tests/test_icon_aria.py": "글 없는 아이콘 단추에 이름이 있는지(1)",
-    "tests/test_conftest_root.py": "시험이 루트 conftest 를 import 하지 않는지(1)",
+    "tests/test_conftest_root.py": "시험이 루트 conftest 를 import 하지 않는지(1), 되돌리기로 운영 자리의 가림을 풀지 않는지(이슈 #20755)",
     "tests/test_relocated_install.py": "커밋된 트리를 남의 자리에 풀어도 콘솔이 뜨는지(1)",
     "tests/test_dbbench_scrub.py": "DB 작업대 코드에 커밋 가림 훅이 지울 꼴이 없는지(작업 트리 초록·커밋본만 깨짐)",
     "tests/test_no_default_launch.py": "이슈 없이 세션을 띄우는 호출이 새로 생겨 저장소를 안 밝혔는지(트리 전체, 이슈 #20179)",

@@ -620,7 +620,6 @@ def test_rail_foot_on_and_off(monkeypatch):
             assert html.endswith(f'레일 펴기</span></button></div></aside><script src="{ui.MENUCNT_JS_URL}"></script>'
                                  f'<script src="{ui.SCOPE_JS_URL}"></script>'), mode
             assert html.index('<a class="drfoot') < html.index('<button class="dfold"'), mode   # 레일 접기는 단축키 줄 아래
-        monkeypatch.undo()
         ui.set_hotkeys(hotkeys.factory(), False)
         for mode, html in _rail_foot_cases(monkeypatch):
             foot = html[html.index('<a class="drfoot off"'):]

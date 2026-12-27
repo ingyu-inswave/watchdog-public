@@ -262,11 +262,11 @@ def test_publishing_never_leaves_the_console(more):
 def test_errand_refuses_when_this_pc_is_not_the_home(monkeypatch):
     args = {"repo": "edge", "job": 3, "key": "repo.edge.t", "timeout": 60, "far": "0" * 32}
     seen = []
-    monkeypatch.setattr(mergehome, "_mine", lambda repo: seen.append(repo))
-    monkeypatch.setattr(batch, "_spawn_repo_job", lambda job, *a, **kw: seen.append((job, a, kw)) or True)
-    assert errand._repo_job(args) == ("done", {})
+    with monkeypatch.context() as mp:
+        mp.setattr(mergehome, "_mine", lambda repo: seen.append(repo))
+        mp.setattr(batch, "_spawn_repo_job", lambda job, *a, **kw: seen.append((job, a, kw)) or True)
+        assert errand._repo_job(args) == ("done", {})
     assert seen == ["edge", ({"id": 3, "key": "repo.edge.t"}, ("", None, ""),
                              {"prev": None, "timeout": 60, "seat": "", "step": "", "far": "0" * 32})]
-    monkeypatch.undo()
     with pytest.raises(errand.Refused):
         errand._repo_job(args)

@@ -360,11 +360,11 @@ def test_golden_normalisation_does_not_swallow_an_empty_host():
 
 def test_a_stage_cell_draws_its_own_cell_label_and_a_desk_slot_none(monkeypatch):
     """폰 단계 칸 문서는 머리를 감추므로 이름표를 `data-app-cell` 꼴로 몸 끝에 따로 싣는다(머리 안에는 안 싣는다). 데스크톱 칸·보통 화면은 그 꼴이 아니다."""
-    monkeypatch.setattr(ui, "stage_slot_on", lambda: True)
-    out = _plain()
+    with monkeypatch.context() as mp:
+        mp.setattr(ui, "stage_slot_on", lambda: True)
+        out = _plain()
     assert len(re.findall(r'<span class="appname"[^>]*data-app-cell[^>]*hidden></span>', out)) == 1 and out.count("data-app-name") == 1
     assert "data-app-name" not in re.search(r'<div class="top".*?</h1>', out, re.S).group(0)
-    monkeypatch.undo()
     assert "data-app-cell" not in _plain() and "data-app-name" in _plain()
     ui.set_slot(True)
     try:

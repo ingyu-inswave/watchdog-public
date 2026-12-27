@@ -58,14 +58,14 @@ def test_offset_aware_moves_to_local_naive_stays(monkeypatch):
     TZ 는 monkeypatch 로 건다 — 맨 `os.environ` 은 프로세스 전역에 남아 뒤
     테스트의 시간대를 바꾼다(독립 리뷰 Minor)."""
     import time
-    monkeypatch.setenv("TZ", "Asia/Seoul")
-    time.tzset()
     try:
-        assert ui.fmt_dt("2026-08-18T04:00:00Z", now=NOW) == "08-18 13:00"
-        assert ui.fmt_dt("2026-08-18T13:00:00", now=NOW) == "08-18 13:00"
+        with monkeypatch.context() as mp:
+            mp.setenv("TZ", "Asia/Seoul")
+            time.tzset()
+            assert ui.fmt_dt("2026-08-18T04:00:00Z", now=NOW) == "08-18 13:00"
+            assert ui.fmt_dt("2026-08-18T13:00:00", now=NOW) == "08-18 13:00"
     finally:
-        monkeypatch.undo()                    # env 를 되돌리고
-        time.tzset()                          # C 런타임에도 다시 읽힌다
+        time.tzset()                          # 되돌린 env 를 C 런타임에도 다시 읽힌다
 
 
 def test_old_values_show_the_date_not_n_days_ago():

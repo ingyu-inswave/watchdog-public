@@ -613,11 +613,11 @@ def _sent_from_console(conn, iid, sid, at):
 
 def test_nothing_is_pushed_for_a_chat_that_a_human_sits_at_in_a_terminal(conn, sent, monkeypatch):
     iid, sid = _chat(conn, "터미널에서 친 글이다 여기")
-    _terminal(monkeypatch, sid)
-    _check(conn)
-    assert sent == []
-    assert _pushed(conn, iid)                      # 안 보낸 것도 알린 것으로 적는다 — 터미널을 닫은 뒤 지난 답이 뒤늦게 울리지 않는다
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        _terminal(mp, sid)
+        _check(conn)
+        assert sent == []
+        assert _pushed(conn, iid)                      # 안 보낸 것도 알린 것으로 적는다 — 터미널을 닫은 뒤 지난 답이 뒤늦게 울리지 않는다
     _check(conn)
     assert sent == []
 

@@ -17,16 +17,15 @@ import gpaths  # noqa: E402
 
 
 @pytest.fixture
-def gp(tmp_path, monkeypatch):
+def gp(tmp_path):
     home = tmp_path / "home"
     (home / ".claude" / "tools" / "gmail").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("WATCHDOG_GOOGLE_DIR", str(tmp_path / "state"))
-    for k in ("WATCHDOG_GOOGLE_CREDENTIALS", "WATCHDOG_GOOGLE_PY"):
-        monkeypatch.delenv(k, raising=False)
-    mod = importlib.reload(gpaths)
-    yield mod
-    monkeypatch.undo()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("HOME", str(home))
+        mp.setenv("WATCHDOG_GOOGLE_DIR", str(tmp_path / "state"))
+        for k in ("WATCHDOG_GOOGLE_CREDENTIALS", "WATCHDOG_GOOGLE_PY"):
+            mp.delenv(k, raising=False)
+        yield importlib.reload(gpaths)
     importlib.reload(gpaths)
 
 
@@ -55,14 +54,14 @@ def test_state_path_when_neither_exists(gp):
 
 
 def test_state_dir_default_is_watchdog_google(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("WATCHDOG_GOOGLE_DIR", raising=False)
     try:
-        mod = importlib.reload(gpaths)
-        assert mod.STATE_DIR == str(tmp_path / ".watchdog" / "google")
-        assert mod.LEGACY_DIR == str(tmp_path / ".claude" / "tools" / "gmail")
+        with monkeypatch.context() as mp:
+            mp.setenv("HOME", str(tmp_path))
+            mp.delenv("WATCHDOG_GOOGLE_DIR", raising=False)
+            mod = importlib.reload(gpaths)
+            assert mod.STATE_DIR == str(tmp_path / ".watchdog" / "google")
+            assert mod.LEGACY_DIR == str(tmp_path / ".claude" / "tools" / "gmail")
     finally:
-        monkeypatch.undo()
         importlib.reload(gpaths)
 
 

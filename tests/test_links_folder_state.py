@@ -38,13 +38,13 @@ def _spy(monkeypatch):
 
 def test_reads_take_no_index_lock_and_see_uncommitted_code(tmp_path, monkeypatch):
     r = _repo(tmp_path)
-    monkeypatch.setattr(config, "merge_repo", lambda key, **kw: {"base": "main"})
-    monkeypatch.setattr(links, "_DIFF_MEMO", {})
-    monkeypatch.setattr(links, "_STATUS_MEMO", {})
-    (r / "b.py").write_text("x = 1\n")       # 커밋 안 한 코드
-    calls = _spy(monkeypatch)
-    assert REAL_FOLDER_STATE("k", str(r)) == "code"
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(config, "merge_repo", lambda key, **kw: {"base": "main"})
+        mp.setattr(links, "_DIFF_MEMO", {})
+        mp.setattr(links, "_STATUS_MEMO", {})
+        (r / "b.py").write_text("x = 1\n")       # 커밋 안 한 코드
+        calls = _spy(mp)
+        assert REAL_FOLDER_STATE("k", str(r)) == "code"
     # 산 세션이 같은 워크트리에서 커밋하는 동안 돈다 — `git status` 가 index.lock 을 잡으면 그 커밋이 깨진다
     assert calls and all(a[:2] == ["git", "--no-optional-locks"] for a in calls)
 

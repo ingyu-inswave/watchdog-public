@@ -60,13 +60,13 @@ def test_google_gapi_dir_holds_the_scripts(monkeypatch):
     assert os.path.realpath(google_gapi.GAPI_DIR) == os.path.realpath(GAPI)
     for name in ("gcal.py", "gmail.py", "gchat.py"):
         assert os.path.isfile(os.path.join(google_gapi.GAPI_DIR, name)), name
-    monkeypatch.delenv("WATCHDOG_GOOGLE_GAPI", raising=False)
     try:
-        mod = importlib.reload(google_gapi)
-        assert os.path.dirname(os.path.abspath(mod.__file__)) == GOOGLE
-        assert mod.GAPI_DIR == os.path.join(GOOGLE, "gapi")
+        with monkeypatch.context() as mp:
+            mp.delenv("WATCHDOG_GOOGLE_GAPI", raising=False)
+            mod = importlib.reload(google_gapi)
+            assert os.path.dirname(os.path.abspath(mod.__file__)) == GOOGLE
+            assert mod.GAPI_DIR == os.path.join(GOOGLE, "gapi")
     finally:
-        monkeypatch.undo()
         importlib.reload(google_gapi)
 
 
@@ -131,12 +131,12 @@ def test_default_python_matches_setup_venv_place(monkeypatch):
     """콘솔(`google_gapi.GOOGLE_PY`)의 기본 실행기가 setup-venv 가 만드는 자리와 같다."""
     import importlib
     import google_gapi
-    monkeypatch.delenv("WATCHDOG_GOOGLE_PY", raising=False)
     try:
-        mod = importlib.reload(google_gapi)
-        assert mod.GOOGLE_PY == os.path.expanduser("~/.watchdog/google/venv/bin/python")
+        with monkeypatch.context() as mp:
+            mp.delenv("WATCHDOG_GOOGLE_PY", raising=False)
+            mod = importlib.reload(google_gapi)
+            assert mod.GOOGLE_PY == os.path.expanduser("~/.watchdog/google/venv/bin/python")
     finally:
-        monkeypatch.undo()
         importlib.reload(google_gapi)
     src = open(os.path.join(GOOGLE, "bin", "setup-venv"), encoding="utf-8").read()
     assert '${WATCHDOG_GOOGLE_VENV:-${WATCHDOG_HOME:-$HOME/.watchdog}/google/venv}' in src

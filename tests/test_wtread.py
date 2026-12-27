@@ -22,6 +22,8 @@ import workledger
 import wtread
 from test_codecache import _commit, _g
 
+REAL_ASK = farside.ask                          # `World` 가 덮기 전의 것
+
 PNG = b"\x89PNG\r\n\x1a\n\0" + b"A" * 40
 
 
@@ -874,12 +876,8 @@ COUNTS = {"목록": (9, 1), "스트림": (12, 0), "지문": (6, 0), "파일": (7
 # ── 소켓까지 ──────────────────────────────────────────────────────────────
 
 def test_through_the_real_socket(world, short_dir, monkeypatch):
-    monkeypatch.undo()                                         # `farside.ask` 를 진짜로 되돌리고 나머지는 다시 세운다
+    monkeypatch.setattr(farside, "ask", REAL_ASK)              # `world` 가 바꾼 길만 진짜로 되돌린다
     monkeypatch.setenv("WATCHDOG_HOME", str(short_dir))
-    monkeypatch.setenv(mirror.ROOT_ENV, str(world.mirror))
-    monkeypatch.setattr(config, "CODE_OPEN_REPOS", (str(world.hub),))
-    monkeypatch.setitem(config.MERGE_REPOS, "app", {"path": str(world.hub), "base": "main", "label": "app"})
-    monkeypatch.setattr(farside, "repo_path", world._repo_path)
     assert "지금은 모른다" in page("/live/w1%3Ai7")
     ear = farside.place()
     os.makedirs(short_dir / "run/far")

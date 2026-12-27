@@ -186,12 +186,12 @@ def test_after_create_failure_still_answers_the_issue(conn, monkeypatch):
     되돌리기는 내놓지 않는다(무엇이 남았는지 확실하지 않다)."""
     def boom(*a, **k):
         raise sqlite3.OperationalError("database is locked")
-    monkeypatch.setattr(tracker, "add_log", boom)
-    code, got = _post(text="#새곳 회신 받기", gal="wait")
+    with monkeypatch.context() as mp:
+        mp.setattr(tracker, "add_log", boom)
+        code, got = _post(text="#새곳 회신 받기", gal="wait")
     assert code == 200 and got["ok"] is True and got["undo"] is None
     assert tracker.get(conn, got["iid"])["title"] == "회신 받기"
     assert got["said"].startswith("「기다리는 것」에 담았다") and "새곳" in got["said"]
-    monkeypatch.undo()
     code, again = _post(text="#새곳 회신 받기", gal="wait")
     assert again["iid"] == got["iid"] and _issues(conn) == 1
 

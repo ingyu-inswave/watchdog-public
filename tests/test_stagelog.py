@@ -543,7 +543,6 @@ def test_worker_retries_after_skip_and_after_error(tmp_path, monkeypatch):
         g.once()
     except RuntimeError:
         pass
-    monkeypatch.undo()
     assert g.w.retry is True
 
 

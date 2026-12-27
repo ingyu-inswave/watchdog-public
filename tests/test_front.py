@@ -16,6 +16,7 @@ import units
 import wdhome
 
 ME = "192.0.2.10"
+REAL_HERE = front.here                          # 아래 `ctl` 이 덮기 전의 것
 NAMES = ["watchdog-front.socket", "watchdog-front.service", "watchdog-front-preview.socket", "watchdog-front-preview.service"]
 
 
@@ -102,9 +103,7 @@ def test_a_wrong_port_is_refused(ctl, port):
 
 
 def test_an_address_of_another_pc_is_said_not_installed(ctl, monkeypatch):
-    monkeypatch.undo()
-    monkeypatch.setenv("WATCHDOG_HOME", str(ctl.d.parent / "wd"))
-    monkeypatch.setattr(front, "proxyd", lambda: "/x")
+    monkeypatch.setattr(front, "here", REAL_HERE)
     assert front.here(ME) is False                                      # 문서용 대역 — 어느 PC 에도 없다
     with pytest.raises(front.Failed, match=f"이 PC 에 {ME} 이 없다"):
         place(ctl)

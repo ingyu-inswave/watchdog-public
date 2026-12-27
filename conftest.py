@@ -355,6 +355,25 @@ def pytest_runtest_teardown(item, nextitem):
     return res
 
 
+# 되돌리기 막이(이슈 #20755) — 아래 격리 고정물들이 시험과 같은 `monkeypatch` 객체로 운영 자리를 가린다. 시험이 `undo()` 를 부르면 제가 건
+# 것만이 아니라 그 가림까지 풀려, 그 뒤에 저장하는 줄이 운영 `~/.watchdog` 에 쓴다(12-27 실측: 시험 자료가 운영 리포트 폴더에 섰다). 그래서
+# 시험이 쥔 `undo()` 는 아무것도 풀지 않고 그 시험을 지게 한다. `context()` 는 제가 건 것만 되돌리는 딴 객체를 주므로 그대로 연다.
+class _MaskedPatch(pytest.MonkeyPatch):
+    context = pytest.MonkeyPatch.context            # 물려받은 것은 이 갈래로 만들어, 묶음을 나올 때도 진다
+
+    def undo(self):
+        pytest.fail("monkeypatch.undo() 는 conftest 가 운영 자리를 가려 둔 것까지 푼다 — 되돌릴 것만 "
+                    "`with monkeypatch.context() as mp:` 안에서 바꿔라(이슈 #20755). 시험 끝에서는 저절로 되돌아간다")
+
+
+@pytest.fixture
+def monkeypatch():
+    """pytest 의 `monkeypatch` 와 같고 시험이 부르는 `undo()` 만 막는다."""
+    mp = _MaskedPatch()
+    yield mp
+    pytest.MonkeyPatch.undo(mp)
+
+
 @pytest.fixture(autouse=True)
 def _needs_places(request):
     """`helpers.needs_claude_home(...)`·`helpers.needs_personal(...)` 표지가 붙은 테스트 — 그 자리가 없으면 작업

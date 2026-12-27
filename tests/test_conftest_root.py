@@ -37,6 +37,48 @@ def test_root_conftest_imports_no_plugin_module():
     assert not (names & plugin_mods), f"루트 conftest 가 플러그인 모듈을 import 한다: {sorted(names & plugin_mods)}"
 
 
+# ── 되돌리기가 운영 자리의 가림을 못 푼다(이슈 #20755) ───────────────────────
+
+def test_undo_fails_the_test_and_keeps_the_masks(tmp_path, monkeypatch):
+    import issue_report
+    import tracker
+    masked = (tracker.DB_PATH, issue_report.REPORTS_DIR)
+    assert all(str(p).startswith(str(tmp_path)) for p in masked)
+    monkeypatch.setenv("WD_20755", "1")
+    with pytest.raises(pytest.fail.Exception, match=r"monkeypatch\.context\(\)"):
+        getattr(monkeypatch, "undo")()              # 아래 소스 검사에 안 걸리는 꼴 — 부르면 지는지를 잰다
+    assert (tracker.DB_PATH, issue_report.REPORTS_DIR) == masked
+
+
+def test_context_puts_back_only_its_own(monkeypatch):
+    import os
+    import issue_report
+    masked = issue_report.REPORTS_DIR
+    assert "WD_20755" not in os.environ             # 앞 시험이 건 것은 끝에서 되돌아갔다
+    monkeypatch.setenv("WD_20755", "밖")
+    with monkeypatch.context() as mp:
+        mp.setenv("WD_20755", "안")
+        mp.setattr(issue_report, "REPORTS_DIR", "/없음")
+        mp.undo()                                   # 제 것만 푸는 객체라 막지 않는다
+        assert os.environ["WD_20755"] == "밖" and issue_report.REPORTS_DIR == masked
+        mp.setenv("WD_20755", "안")
+    assert os.environ["WD_20755"] == "밖" and issue_report.REPORTS_DIR == masked
+
+
+def test_no_test_calls_undo_on_the_shared_monkeypatch():
+    """부르면 그 시험이 지지만(`_MaskedPatch`), 머지 게이트의 짧은 점검은 시험 대부분을 안 돈다 — 소스에서도 본다."""
+    import ast
+    hits = []
+    for p in [WD / "conftest.py", *sorted(WD.glob("tests/**/*.py")), *sorted(WD.glob("plugins/**/tests/**/*.py"))]:
+        text = p.read_text(encoding="utf-8")
+        if "monkeypatch.undo(" not in text:
+            continue
+        hits += [f"{p.relative_to(WD)}:{n.lineno}" for n in ast.walk(ast.parse(text))
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "undo"
+                 and isinstance(n.func.value, ast.Name) and n.func.value.id == "monkeypatch"]
+    assert hits == [], f"conftest 의 가림까지 푼다 — `with monkeypatch.context() as mp:` 로: {hits}"
+
+
 # ── 안 닫은 연결 거두기(이슈 #20552) ─────────────────────────────────────────
 
 def test_unclosed_connections_are_collected_before_the_fd_limit(request, tmp_path):

@@ -53,19 +53,19 @@ def test_shared_columns_attach_on_old_db_copy(tmp_path, monkeypatch):
     for table, cols in NEW_COLS.items():
         drop = {c for c, _ in cols}
         stripped[table] = tuple((c, d) for c, d in stripped.get(table, ()) if c not in drop)
-    monkeypatch.setattr(tracker, "_MIGRATE_COLS", stripped)
-    old = tracker.connect(p)
-    for table, cols in NEW_COLS.items():
-        assert not ({c for c, _ in cols} & _cols(old, table)), table
-    iid = tracker.create(old, "옛 이슈", size="M", src=("web", "", ""))
-    rid = tracker.add_report(old, iid, "옛 리포트", 10, todos=[("", "옛 할 일")])
-    tracker.add_file(old, iid, "a.txt", 3)
-    old.execute("INSERT INTO issue_decision(issue_id, seq, title, created) VALUES(?,1,'옛 결정',?)", (iid, AT))
-    old.execute("INSERT INTO project(key, name, created, updated) VALUES('old','옛',?,?)", (AT, AT))
-    old.execute("INSERT INTO repo(key, base, created, updated) VALUES('old','main',?,?)", (AT, AT))
-    old.commit()
-    old.close()
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(tracker, "_MIGRATE_COLS", stripped)
+        old = tracker.connect(p)
+        for table, cols in NEW_COLS.items():
+            assert not ({c for c, _ in cols} & _cols(old, table)), table
+        iid = tracker.create(old, "옛 이슈", size="M", src=("web", "", ""))
+        rid = tracker.add_report(old, iid, "옛 리포트", 10, todos=[("", "옛 할 일")])
+        tracker.add_file(old, iid, "a.txt", 3)
+        old.execute("INSERT INTO issue_decision(issue_id, seq, title, created) VALUES(?,1,'옛 결정',?)", (iid, AT))
+        old.execute("INSERT INTO project(key, name, created, updated) VALUES('old','옛',?,?)", (AT, AT))
+        old.execute("INSERT INTO repo(key, base, created, updated) VALUES('old','main',?,?)", (AT, AT))
+        old.commit()
+        old.close()
     # 두 번 열어도 멱등이다(ALTER 를 다시 하지 않는다).
     tracker.connect(p).close()
     c = tracker.connect(p)

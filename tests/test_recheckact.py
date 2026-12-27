@@ -179,11 +179,11 @@ def test_clear_marks_manual_first(conn, make, monkeypatch):
 
     def boom(*a, **k):                                     # 날짜 지우기가 실패하면 먼저 단 표식도 남지 않는다(한 트랜잭션)
         raise sqlite3.OperationalError("시험")
-    monkeypatch.setattr(tracker, "recheck_clear", boom)
-    with pytest.raises(sqlite3.OperationalError):
-        _clear(conn, iid)
-    assert (_three(conn, iid), _tags(conn, iid)) == before
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(tracker, "recheck_clear", boom)
+        with pytest.raises(sqlite3.OperationalError):
+            _clear(conn, iid)
+        assert (_three(conn, iid), _tags(conn, iid)) == before
     monkeypatch.setattr(sessionlist, "_assembled", lambda *a, **k: (([], [], 0), None))
     order = []
     real_tag, real_clear = tracker.add_issue_tag, tracker.recheck_clear

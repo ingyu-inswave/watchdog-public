@@ -327,11 +327,9 @@ def test_mem_tight_reads_meminfo_and_fails_closed(monkeypatch):
     import io
 
     def meminfo(text):
-        monkeypatch.setattr(builtins, "open", lambda *a, **k: io.StringIO(text))
-        try:
+        with monkeypatch.context() as mp:
+            mp.setattr(builtins, "open", lambda *a, **k: io.StringIO(text))
             return pace.mem_tight()
-        finally:
-            monkeypatch.undo()
     assert meminfo("MemTotal: 1000 kB\nMemAvailable: 149 kB\n") and not meminfo("MemTotal: 1000 kB\nMemAvailable: 150 kB\n")
     assert meminfo("MemTotal: 1000 kB\n") and meminfo("")                    # 못 읽으면 모자란 것으로 본다
 

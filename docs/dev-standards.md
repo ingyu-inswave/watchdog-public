@@ -88,6 +88,7 @@
 | 규칙 | 그물 |
 |---|---|
 | 시험은 루트 conftest 가 실리는 꼴로만 돌린다. `-c /dev/null` 처럼 conftest 를 빼면 시험이 라이브 `tracker.db` 에 쓴다 | 없음 |
+| 시험 안에서 건 것을 되돌릴 때는 `with monkeypatch.context() as mp:` 를 쓴다. `monkeypatch.undo()` 는 conftest 가 운영 자리를 가려 둔 것까지 풀어, 부른 시험이 진다 | 루트 conftest, `tests/test_conftest_root.py` |
 | 바꾼 곳의 시험과 `bin/claude-test --only precheck` 는 머지 큐에 올리기 전에 직접 돌린다 | 머지 큐 짧은 점검 |
 | 핵심 시험은 플러그인을 켰든 껐든 같다. 플러그인 밖 파일은 그 플러그인을 가리키지 않는다 | `tests/test_layer_boundary.py` |
 | 핵심이 답하는 주소는 플러그인이 가로채지 못한다. 손 갈래 주소를 더하면 `console.CORE_HAND_ADDRS` 나 `CORE_SUBTREES` 에 적는다 | `tests/test_core_addrs.py` |

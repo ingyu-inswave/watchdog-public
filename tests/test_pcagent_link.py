@@ -765,11 +765,11 @@ def test_the_name_is_there_before_the_console_link(asked, monkeypatch):
     with socket.socket(socket.AF_UNIX) as a, socket.socket(socket.AF_UNIX) as b:
         a.bind(os.path.join(run, f"db.{N1}.sock"))
         b.bind(os.path.join(run, f"console.{N1}.sock"))
-        monkeypatch.setattr(pcagent, "_write_atomic", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
-        with pytest.raises(pcagent.Refusal, match="No space left") as e:
-            pcagent._link_take(run, N1, 3, False, "w1")
-        assert e.value.code == "error" and not {"db.sock", "console.sock"} & set(os.listdir(run))
-        monkeypatch.undo()
+        with monkeypatch.context() as mp:
+            mp.setattr(pcagent, "_write_atomic", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+            with pytest.raises(pcagent.Refusal, match="No space left") as e:
+                pcagent._link_take(run, N1, 3, False, "w1")
+            assert e.value.code == "error" and not {"db.sock", "console.sock"} & set(os.listdir(run))
         monkeypatch.setattr(os, "replace", lambda x, y: (seen.append(os.path.basename(y)), real(x, y)))
         pcagent._link_take(run, N1, 3, False, "w1")
         assert set(seen) == {"pc-name", "db.sock", "console.sock", "link-gen"} and seen.index("pc-name") < seen.index("console.sock")

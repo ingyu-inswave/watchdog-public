@@ -45,11 +45,11 @@ NOW = datetime(2026, 12, 24, 10, 0)
 
 
 @pytest.fixture(autouse=True)
-def seoul(monkeypatch):
-    monkeypatch.setenv("TZ", "Asia/Seoul")
-    time.tzset()
-    yield
-    monkeypatch.undo()
+def seoul():
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("TZ", "Asia/Seoul")
+        time.tzset()
+        yield
     time.tzset()
 
 

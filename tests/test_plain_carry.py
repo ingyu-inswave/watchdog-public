@@ -270,9 +270,9 @@ def test_undo_cannot_slip_into_a_rewrite(conn, monkeypatch):  # noqa: F811
         finally:
             other.close()
         return real(c, n, **kw)
-    monkeypatch.setattr(tracker, "update", update)
-    plainchat.to_issue(conn, iid, "새 제목", "새 본문", told=True)
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(tracker, "update", update)
+        plainchat.to_issue(conn, iid, "새 제목", "새 본문", told=True)
     row = plainchat.get(conn, iid)
     assert seen == ["OperationalError"]
     assert (row["kind"], row["title"], row["issue_body"], row["promoted_told"]) == ("normal", "새 제목", "새 본문", 1)

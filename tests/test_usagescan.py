@@ -367,16 +367,16 @@ def test_일꾼이_죽어도_시간_제한에서_멈추고_다음_회차가_잇�
             os.kill(os.getpid(), signal.SIGKILL)
         return real(task)
     killer.__module__, killer.__qualname__ = "usagescan", "_work"   # fork 일꾼이 같은 이름으로 찾게
-    monkeypatch.setattr(usagescan, "_work", killer)
-    monkeypatch.setattr(usagescan, "POOL_MIN_BYTES", 0)
-    fork = multiprocessing.get_context("fork")
-    monkeypatch.setattr(usagescan.multiprocessing, "get_context", lambda _n: fork)
-    t0 = time.monotonic()
-    got = usagescan.scan_once(conn, str(root), workers=2, max_sec=2)
-    assert time.monotonic() - t0 < 15
-    assert got["partial"] == 1 and got["read"] < 12
-    assert "usagescan" in capsys.readouterr().err
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(usagescan, "_work", killer)
+        mp.setattr(usagescan, "POOL_MIN_BYTES", 0)
+        fork = multiprocessing.get_context("fork")
+        mp.setattr(usagescan.multiprocessing, "get_context", lambda _n: fork)
+        t0 = time.monotonic()
+        got = usagescan.scan_once(conn, str(root), workers=2, max_sec=2)
+        assert time.monotonic() - t0 < 15
+        assert got["partial"] == 1 and got["read"] < 12
+        assert "usagescan" in capsys.readouterr().err
     got = usagescan.scan_once(conn, str(root), workers=1)
     assert got["partial"] == 0
     fresh = usagescan.connect(str(tmp_path / "fresh.db"))
